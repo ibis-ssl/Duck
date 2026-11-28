@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | 同一 `SimulationControlDatagramRelay` の停止・破棄重複を安全にする（小） | [課題 #181](https://github.com/ibis-ssl/Duck/issues/181)、[下書き PR #182](https://github.com/ibis-ssl/Duck/pull/182)、`main` 起点 `a89f4a753a9e84b9df880e1c064178ed180da6fb` | 共有登録・複数停止／破棄の焦点試験と対象コミットの標準自動検証が成功し、通常レビューと独立最終レビューを終える。転送経路は維持する。実通信、Windows上のホスト停止、試合全体受入は別の未確認事項として扱う。 |
 
-実装対象コミット `e38f5d4647b819ceeb3f4f97265c73d2ee2ffa06` で通常再レビュー合格、必須指摘0件。NR-001 は決定的な停止ゲート、待機者のキャンセル分離、共有停止の単一実行、解放後の反復呼び出しを焦点試験4件で確認して解消した。標準自動検証も成功。独立最終レビューは未開始。[実装・検証・通常レビュー記録](../../reports/issue-181-implementation-verification-normal-review-20261128.md)を参照。
+実装対象コミット `e38f5d4647b819ceeb3f4f97265c73d2ee2ffa06` の通常再レビューは合格、必須指摘0件。独立レビュー `06f1f24899c20f7d724329d73d021eaacd69fac5` は製品コード指摘なし、テスト証拠の必須指摘 IFR-181-01/02 を提示した。これに対しテストファイルだけを修正し、ゲート待機・provider/relay 後片付けへ段階名付き10秒期限を設定した。`SimulationControlDatagramRelayTests` の焦点4件は一時 .NET 10.0.404 SDK で4/4成功。修正確認依頼と同じ独立レビュアーへの再開は親の次工程。詳細は[IFR-181 通常修正確認記録](../../reports/issue-181-ifr-181-fix-verification-20261128.md)を参照。
 
 ### 起動前の Proto 準備（課題158）
 
