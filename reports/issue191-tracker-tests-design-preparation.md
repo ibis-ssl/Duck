@@ -1,70 +1,40 @@
-# #191 Tracker.Tests 設計整備の準備記録
+# #191 Tracker.Tests 設計整備・通常レビュー対応記録
 
-## 対象と重複
+## 対象と履歴
 
-2026-11-28 時点の Duck main: `6cfdd691dd2cd3bbd0a042caf4da173e473313a0`。
-CodexSkill main: `7d43d1d8b5b51d01c3598f32e4da6d34dd3cdc71`。
-両方の origin/main を取得した。公開中の PR の変更ファイルを比較した結果は次のとおり。
+Duck main: `6cfdd691dd2cd3bbd0a042caf4da173e473313a0`。CodexSkill main: `7d43d1d8b5b51d01c3598f32e4da6d34dd3cdc71`。
+初回準備（PR #195 HEAD `58c7a7f`）では同一パスを編集せず図4点と対応記録を用意した。その後、各旧PR自身の差分と main を照合し、本文2点へ反映（`ff73f55`）、旧 #102 と現行経路を区別（`2da09c4`）。本文未編集は初回の履歴であり、現在の状態ではない。
 
-| 対象 | 重複 PR | 扱い |
+| 対象 | 同一パスの旧PR | 実編集の判断 |
 | --- | --- | --- |
-| [テスト保守性詳細設計](../Tracker/Design/Core/tracker-test-maintainability-detail-design.md) | [#67](https://github.com/ibis-ssl/Duck/pull/67) | 本文は変更せず、分割前の記述を履歴として扱う案を準備する。 |
-| [全体受入試験設計](../Tracker/Design/Testing/aspire-fullstack-fixture-stability-design.md) | [#88](https://github.com/ibis-ssl/Duck/pull/88)、[#126](https://github.com/ibis-ssl/Duck/pull/126) | 本文は変更せず、現行の受入経路を整理する案を準備する。 |
+| [保守性詳細設計](../Tracker/Design/Core/tracker-test-maintainability-detail-design.md) | [#67](https://github.com/ibis-ssl/Duck/pull/67) | PR自身の6箇所の文言変更を保護。現行構成・受入条件は独立した節に追加。 |
+| [全体受入試験設計](../Tracker/Design/Testing/aspire-fullstack-fixture-stability-design.md) | [#88](https://github.com/ibis-ssl/Duck/pull/88)、[#126](https://github.com/ibis-ssl/Duck/pull/126) | #88 は参照専用の旧版ファイル追加で #102 節なし。#126 の対象は main と同じ blob（SHA-256 `7b3f419150d7bfb102a8486e1607606155b3cf0b6a75f21544274cf441b284b5`）。同一パスを実編集の重複とみなさず、現行節へ追記し旧 #99/#102 の契約を保存。 |
 
-重複のない図4点を先に作成した。重複解消後、各設計本文へ相対リンクで組み込み、下記の対応表を反映する。現時点で設計本文の更新完了とはしない。
+## 通常レビュー対応
 
-## 保守性詳細設計の更新案
+対象レビュー HEAD: `2da09c4f764278255e8d2debcf9110ad03afd510`。
 
-旧単一クラスを分割する計画ではなく、現行の責務境界を示す。対象はテストであり、製品の構成変更ではない。
-
-![追跡エンジンと Coordinator の契約試験](../Tracker/Design/Core/tracker-tests-responsibility-overview.dio.svg)
-
-[TrackerContractFixture](../Tracker/Tracker.Tests/Contracts/TrackerContractFixture.cs) が Engine と設定を生成し、TestData が入力を生成する。Coordinator の試験は通知・送信・診断の観測を扱う。図はこの二つの代表経路であり、全テスト一覧ではない。外部 AppHost を起動する経路と混同しない。
-
-![入力時刻順の契約試験の具体例](../Tracker/Design/Core/tracker-tests-buffering-detail.dio.svg)
-
-| 事象 | 受入条件 | 既存試験の根拠 |
-| --- | --- | --- |
-| 到着順と観測時刻順が異なる | 2.0、1.0、3.0 秒の順に入力。並べ替え幅 100 ms、統合幅 20 ms。2番目で 1.0 秒、3番目で 2.0 秒が確定 | [TrackerEngineBufferingContractTests](../Tracker/Tracker.Tests/Contracts/TrackerEngineBufferingContractTests.cs) の Update_FlushesBufferedDetectionsInEventTimeOrder_WhenArrivalOrderDiffers |
-| 統合幅を超過 | 1.000、1.025 秒、統合幅 10 ms。別の2フレームとして確定 | 同上の Update_SplitsFrames_WhenObservationsExceedMergeWindow |
-| 確定したフレーム、派生イベント | スナップショット更新と送信、イベントの通知順を確認 | [TrackerCoordinatorFrameFlowTests](../Tracker/Tracker.Tests/TrackerCoordinatorFrameFlowTests.cs) |
-| 形状変更、設定切替 | 旧世代の状態や入力を持ち越さない | [TrackerEngineGeometryProfileContractTests](../Tracker/Tracker.Tests/Contracts/TrackerEngineGeometryProfileContractTests.cs)、[TrackerCoordinatorResetAndProfileTests](../Tracker/Tracker.Tests/TrackerCoordinatorResetAndProfileTests.cs) |
-| ロボット、ボール、接触、場外 | 責務ごとに独立した契約を保つ | [Contracts](../Tracker/Tracker.Tests/Contracts)：RobotTracking、BallTracking、KickContact、BallLeftField の各契約試験 |
-| 診断記録 | キャプチャー時の診断内容、読み取りを確認 | [TrackerCoordinatorDiagnosticsCaptureTests](../Tracker/Tracker.Tests/TrackerCoordinatorDiagnosticsCaptureTests.cs)、[TrackerRenderSnapshotLogReaderTests](../Tracker/Tracker.Tests/TrackerRenderSnapshotLogReaderTests.cs) |
-
-追加計画: 文書の差分で旧クラスへの参照を整理し、既存メソッド名と検証条件を保つ。試験実装の追加や変更は今回の対象外。
-
-## 全体受入試験設計の更新案
-
-![全体受入試験の起動・観測境界](../Tracker/Design/Testing/tracker-tests-fullstack-overview.dio.svg)
-
-[Tracker.Tests.csproj](../Tracker/Tracker.Tests/Tracker.Tests.csproj) は通常のビルドで AspireFullStackAcceptanceTests.cs を除外する。全体受入は `RunAspireFullStackAcceptance=true` で有効にする。[CI の起動と受入の定義](../.github/workflows/dotnet-test.yml) では AppHost を先に起動し、準備完了後に試験を呼ぶ。試験メソッド自体は AppHost を起動しない。
-
-[FullStack_ReachesActiveRefereeAndMovesCraneRobot](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L423) では `DUCK_ASPIRE_STACK_ID` と同一実行の manifest を読み、動的な endpoint を解決する。Game Controller の WebSocket 操作と RefereeDriver の HTTP 観測、Simulator control relay による初期配置、DebugHost の Vision・比較観測を使う。Simulator の Vision は Duck RuntimeHost/Tracker と DebugHost の入力であり、比較時の Tracker 出力は DebugHost の観測対象となる。試験はホスト側で UDP 審判・Vision を直接受信する経路ではない。
-
-![移動・審判状態の判定](../Tracker/Design/Testing/tracker-tests-fullstack-motion-detail.dio.svg)
-
-右側の監視は移動から比較、最終状態確認を含む callback と並行する。再開時は残時間で ACTIVE を取得し直し、新しい Vision を基準にする。図の監視・再開分岐の詳細は次表のとおり。
-
-| 事象 | 受入条件・失敗 | 既存試験の根拠 |
-| --- | --- | --- |
-| チーム名・色・実行識別子 | 既定 crane / YELLOW、別実行 manifest や BLUE は拒否 | [CraneFixtureSettingsTests](../Tracker/Tracker.Tests/CraneFixtureSettingsTests.cs)、[CraneFixtureManifestTests](../Tracker/Tracker.Tests/CraneFixtureManifestTests.cs) |
-| チーム情報欠落・回復 | 最大3要求、1秒間隔、最終要求後1秒の猶予、回復上限10秒 | [RefereeReadinessStateTests](../Tracker/Tracker.Tests/RefereeReadinessStateTests.cs) |
-| 起動済み環境の初期確認 | 2分の全体信号期限、HALT と期待名が一致、初期配置後の Vision、ACTIVE への遷移 | [AspireFullStackAcceptanceTests](../Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs) |
-| ACTIVE 後に Vision が来ない | 60秒の移動枠内に新しい Yellow Vision がない場合 VISION_INGRESS_FAILURE | 同上 |
-| 同じロボットの移動 | 同一チーム・ID で 100 mm 以上。別 ID、Yellow を含まない frame は不可 | [RobotMotionAcceptanceVerifierTests](../Tracker/Tracker.Tests/RobotMotionAcceptanceVerifierTests.cs) |
-| 移動後の比較・再確認 | Duck、ER-Force、TIGERs の3役割と3組の Compared を確認。最終状態の ready、進行指令、counter が一致。移動・比較期限超過は DCP_MOTION_FAILURE | AspireFullStackAcceptanceTests |
-| 進行指令の喪失 | HALT、direct-free STOP は残り時間で再開。それ以外は状態喪失診断。UDP の回帰経路では停止注入から REFEREE_STATE_LOSS を検証する | AspireFullStackAcceptanceTests、[ActiveRefereeMotionWaitTests](../Tracker/Tracker.Tests/ActiveRefereeMotionWaitTests.cs) |
-| 後始末 | 同じ実行の所有資源だけを後始末し、試験結果・診断を保存 | CI の起動と受入の定義 |
-
-上記は実装・既存試験から読んだ契約であり、今回の実測ではない。追加計画は重複解消後の文書反映と、その時点の HEAD での再照合のみ。実機、手動 CI、コード、設定、テスト実装は対象外。
+| 指摘 | 対応・根拠 |
+| --- | --- |
+| Core の責務境界 | [TrackerCoordinatorDiagnosticsCaptureTests.cs](../Tracker/Tracker.Tests/TrackerCoordinatorDiagnosticsCaptureTests.cs) 23–93行はファイルやディレクトリを生成しないことと送信成功数1を検証。ホスト記録は [VisionPacketCaptureTests.cs](../Tracker/Tracker.Tests/VisionPacketCaptureTests.cs)、読み取りは [TrackerRenderSnapshotLogReaderTests.cs](../Tracker/Tracker.Tests/TrackerRenderSnapshotLogReaderTests.cs) へ分離。 |
+| 並行監視と再開 | [AspireFullStackAcceptanceTests.cs](../Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs) 649–823行の外側の共通期限、初回 Vision、並行監視、再開、再基準取得を図示。状態喪失時点で期限超過済みなら REFEREE_STATE_LOSS、再開待ち中の期限切れは DCP_MOTION_FAILURE。1376行以降の最終確認の3理由も記載。 |
+| 旧契約と現行契約 | [RefereeDriver.cs](../Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs) の IsActive、DriveToActiveAsync、ContinueMatchUntilPostGameAsync、IsCurrentForceStartContext、SelectNormalMatchContinueAction を照合。旧 #99 の2指令、現行の4指令、試合継続の選択条件を区別。 |
+| 試験根拠と追加計画 | [RefereeDriverFixtureTests.cs](../Tracker/Tracker.Tests/RefereeDriverFixtureTests.cs)、[RobotMotionAcceptanceVerifierTests.cs](../Tracker/Tracker.Tests/RobotMotionAcceptanceVerifierTests.cs)、AspireFullStackAcceptanceTests の個別メソッド、[DockerContainerWrapperLifecycleTests.cs](../Tracker/Tracker.Tests/DockerContainerWrapperLifecycleTests.cs) を本文で対応。共通期限・初回 Vision・再開からの基準取得の合成検証は追加計画とし、実施済みとは扱わない。 |
+| 設計の処理例とデータ方向 | [TrackerEngineBufferingContractTests.cs](../Tracker/Tracker.Tests/Contracts/TrackerEngineBufferingContractTests.cs) 20–53行に合わせ入力値、CommittedFrames を記載。 [AppHost Program.cs](../Testing/Duck.Testing.AppHost/Program.cs)、AspireFullStackAcceptanceTests の接続先、[workflow](../.github/workflows/dotnet-test.yml) を照合し、移動試験による起動済み環境の観測と同一ロック競合試験（2545–2698行）を区別。 |
+| 記録 | 初回準備の状態と現行の本文編集を区別し、こちらの記録へ反映。 |
 
 ## 図と文書の確認
 
-- 独立 SVG の描画: Inkscape で4図とも原寸幅400 px、縮小幅360 px の PNG を生成。文字、矢印、境界、切れを目視確認。
-- 埋め込みモデル: SVG の content 属性から mxfile、mxGraphModel を展開。4図ともラベル、頂点、矢印の接続先、独立 SVG の線数を確認。
-- Draw.io CLI は未導入。Draw.io による再描画、編集・保存・再読込は未確認。静的画像・構造確認をアプリでの確認と同一視しない。
-- 設計本文は既存 PR と重複するため未編集。図は本記録から相対リンクする。重複解消後に本文の文書検査と相対リンク確認を再実施する。
-- reports 配下の記録はリポジトリの Markdown 検査対象外。相対リンクの参照先を別途確認する。
-- 変更前の対象2文書を指定して `lint:md:text`、`lint:md:spell`、`lint:md:whitelist` を実行し、いずれも終了コード0。記録は対象リストに含まれないことを確認した。
-- 記録からの相対リンク22件は全て参照先が存在する。設計本文未変更のため、記録の確認は更新後の本文検査を代替しない。
+- [Core 責務図](../Tracker/Design/Core/tracker-tests-responsibility-overview.dio.svg)
+- [入力の契約試験図](../Tracker/Design/Core/tracker-tests-buffering-detail.dio.svg)
+- [全体受入試験の接続図](../Tracker/Design/Testing/tracker-tests-fullstack-overview.dio.svg)
+- [移動・比較判定詳細図](../Tracker/Design/Testing/tracker-tests-fullstack-motion-detail.dio.svg)
+
+対象は文書2点、対応する図4点、直接対応する記録のみ。製品コード・テスト実装・旧PRは変更せず、製品テスト、実機、手動CI、画面操作、マージは行わない。
+
+- 独立 SVG: 4図とも Inkscape の原寸（400 / 420 / 460 px）と縮小360 px の画像を出力し、各画像を目視確認。
+- 埋め込みモデル: mxfile、mxGraphModel、ラベル、頂点と接続先を展開確認。更新3図はさらに端点と経由点が独立 SVG の polyline と一致することを確認（責務図 11頂点8辺、接続図 10頂点11辺、移動詳細図 16頂点17辺）。既存入力例図は7頂点6辺。
+- Draw.io CLI は未導入。アプリによる再描画、編集・保存・再読込は未確認。構造検査と静的描画を実アプリ確認と同一視しない。
+- 対象2文書の textlint、cspell、whitelist はすべて終了コード0。報告は文書検査の対象外。
+- 相対リンク・文書内リンク: 本文2点28件、記録17件、計45件を確認。git diff --check 成功。
+- 状態喪失時点の期限超過、再開待ち中の期限切れ、初回・再開後の基準取得を組み合わせた試験は未実施の追加計画。製品試験の結果は主張しない。

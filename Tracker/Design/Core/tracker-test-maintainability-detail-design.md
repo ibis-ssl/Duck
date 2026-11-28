@@ -8,22 +8,25 @@
 
 ## 現行のテスト構成と受入条件
 
-以下の図は追跡エンジンと `TrackerCoordinator` の代表的な契約テストの範囲を示す。テストは補助処理から入力と対象のインスタンスを生成し、結果を直接検証する。全体受入試験のように起動済みの AppHost へ接続する経路ではない。
+以下の図は追跡エンジンと `TrackerCoordinator` の契約テスト、および独立したホストの記録・読み取りテストの範囲を示す。テストは補助処理から入力と対象のインスタンスを生成し、結果を直接検証する。全体受入試験のように起動済みの AppHost へ接続する経路ではない。
 
-![追跡エンジンと 送信・通知の契約テスト](tracker-tests-responsibility-overview.dio.svg)
+![追跡エンジンと送信・通知の契約テスト](tracker-tests-responsibility-overview.dio.svg)
 
 - `TrackerContractFixture` と `TrackerContractTestData` で追跡エンジンの入力を準備する。
-- `TrackerCoordinator` のテストでは送信や通知、診断記録を確認する。
+- `Tracker.Core` の `TrackerCoordinator` はスナップショットを更新し、送信と通知を行う。記録用の設定があっても診断ファイルや付属ファイルを直接生成しない。
+- ホストの記録処理は `Tracker.Core` と分離する。記録の生成・停止をホスト側のテストで確認し、記録の読み取りは別のテストで確認する。
 
 ### 入力の到着順と確定順の検証例
 
 ![入力時刻順の契約テスト](tracker-tests-buffering-detail.dio.svg)
 
-| 処理 | 入力・設定 | 期待する結果 |
-| --- | --- | --- |
-| 最初の入力 | 2.0 秒、並べ替え幅 100 ms、統合幅 20 ms | 後続入力の準備（戻り値は検証しない）。 |
-| 2 番目の入力 | 1.0 秒 | 確定した追跡結果は 1.0 秒の 1 件。 |
-| 3 番目の入力 | 3.0 秒 | 確定した追跡結果は 2.0 秒の 1 件。 |
+並べ替え幅は 100 ms、統合幅は 20 ms とする。
+
+| 到着順 | 観測時刻（秒） | `frameNumber` | `cameraId` | ボール X | `CommittedFrames` の期待値 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 2.0 | 20 | 2 | 200 | 戻り値は検証しない。 |
+| 2 | 1.0 | 10 | 1 | 100 | 1 件、`DataTimestampNs=1000000000`。 |
+| 3 | 3.0 | 30 | 1 | 300 | 1 件、`DataTimestampNs=2000000000`。 |
 
 この例は [`TrackerEngineBufferingContractTests.cs`](../../Tracker.Tests/Contracts/TrackerEngineBufferingContractTests.cs) の既存テストに対応する。
 
@@ -36,7 +39,9 @@
 | 確定結果と派生イベント | スナップショットの更新と送信、通知順を確認する。 | [`TrackerCoordinatorFrameFlowTests.cs`](../../Tracker.Tests/TrackerCoordinatorFrameFlowTests.cs) |
 | 状態の初期化 | 通知前に状態を消去する。 | [`TrackerCoordinatorResetAndProfileTests.cs`](../../Tracker.Tests/TrackerCoordinatorResetAndProfileTests.cs) |
 | ロボット・ボールの追跡、接触、場外 | 観測の統合、接触・キックの分類、場外に出た位置の契約を確認する。 | [`TrackerEngineRobotTrackingContractTests.cs`](../../Tracker.Tests/Contracts/TrackerEngineRobotTrackingContractTests.cs)、[`TrackerEngineBallTrackingContractTests.cs`](../../Tracker.Tests/Contracts/TrackerEngineBallTrackingContractTests.cs)、[`TrackerEngineKickContactContractTests.cs`](../../Tracker.Tests/Contracts/TrackerEngineKickContactContractTests.cs)、[`TrackerEngineBallLeftFieldContractTests.cs`](../../Tracker.Tests/Contracts/TrackerEngineBallLeftFieldContractTests.cs) |
-| 診断記録 | 診断の保存と読み取りを確認する。 | [`TrackerCoordinatorDiagnosticsCaptureTests.cs`](../../Tracker.Tests/TrackerCoordinatorDiagnosticsCaptureTests.cs)、[`TrackerRenderSnapshotLogReaderTests.cs`](../../Tracker.Tests/TrackerRenderSnapshotLogReaderTests.cs) |
+| `Tracker.Core` の記録境界 | 設定や記録用の準備があってもファイル・記録先を生成せず、送信 1 件、送信成功数 1 を維持する。 | [`TrackerCoordinatorDiagnosticsCaptureTests.cs`](../../Tracker.Tests/TrackerCoordinatorDiagnosticsCaptureTests.cs) の `ProcessPacket_WithCaptureSession_DoesNotWriteDiagnosticsOrRenderSidecarsFromCoreCoordinator`、`ProcessPacket_WithConfiguredDiagnosticsFile_DoesNotWriteDiagnosticsFileFromCoreCoordinator` |
+| ホストの記録 | 記録を有効にすると付属ファイルを生成し、画面操作がなくても記録する。 | [`VisionPacketCaptureTests.cs`](../../Tracker.Tests/VisionPacketCaptureTests.cs) の `Capture_WhenEnabled_WritesDiagnosticsSampleSidecarMetadataAndRecords`、`DiagnosticsSampleCaptureLoop_WhenCaptureEnabled_WritesSamplesWithoutHomeUi` |
+| 記録の読み取り | 対応する追跡結果を返し、破損や欠落を拒否する。 | [`TrackerRenderSnapshotLogReaderTests.cs`](../../Tracker.Tests/TrackerRenderSnapshotLogReaderTests.cs) の `ReadFrame_ReturnsSnapshotMatchingDiagnosticsFrame`、`ReadFrame_ReturnsErrorForCorruptRenderSnapshot`、`ReadFrame_ReturnsErrorForRenderSnapshotMissingFrame` |
 
 現在は追跡エンジンと `TrackerCoordinator` の契約テストが責務別のファイルに分かれている。以降の分割前の構成、分割方針、実行順序は `TRACKER-035` の設計履歴として保持する。今後のテスト追加では既存の責務別クラスを使い、入力条件、期待値、イベント順序を確認する。追加のテスト実装は本整備の対象外とする。
 
