@@ -28,7 +28,11 @@
 
 ![検出情報を含む追跡更新の詳細](tracker-engine-update.dio.svg)
 
-図は検出情報がある入力と制御要求だけの入力の経路を示す。制御要求だけの場合も `TrackerEngine.Update` は処理を進めるが、検出情報の受付・破棄判定を通らず、未確定分の処理へ進む。設定プロファイルの切り替えやフィールド形状の大幅変更では `ClearPendingStateAndAdvanceLateCutoff` を呼ぶ。形状変更時だけ強制確定を指定する。画面操作の競合は #184 の設計に委ねる。
+図は検出情報がある入力と制御要求だけの入力を示す。`TrackerEngine.Update` は [処理順](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L52-L105) に従い、まず設定プロファイルの切り替え要求を扱う。要求があれば設定と名前を切り替え、切り替え前の `MergeWindowNs` で `ClearPendingStateAndAdvanceLateCutoff` を呼び、`ProfileSwitched` を追加する。要求がなければ設定の名前を使用する。
+
+次に形状がある場合だけ `CreateGeometrySnapshot` と `ShouldResetForGeometryChange` を呼ぶ。[初期化判定](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Engine/TrackerEngine/Geometry.cs#L11-L25) は初回の形状では成立せず、既存形状がある場合は長さ・幅の差が設定閾値以上、またはゴールの幅・深さに差があれば成立する。大幅変更時だけ切り替え後の有効な設定で旧状態を消去し、`GeometryReset` を追加して強制確定を指定する。初回または小幅の変更でも形状があれば `geometrySnapshot` を更新する。形状がなければ更新せず、検出情報の処理に進む。
+
+同一入力で設定プロファイルの切り替えと形状の大幅変更が成立した場合、`ProfileSwitched`、`GeometryReset`、確定があれば `WorldFrameCommitted` の順となる。制御要求だけの場合は検出情報の受付・破棄判定を通らず、未確定分の処理へ進む。画面操作の競合は #184 の設計に委ねる。
 
 ## 実装詳細
 
@@ -68,7 +72,7 @@ var flushCutoffTimestampNs = maxSeenDetectionTimestampNs.Value - settings.Reorde
 
 ![時系列境界での入力と期待結果](tracker-engine-buffer-example.dio.svg)
 
-既存テスト（[該当箇所](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/Contracts/TrackerEngineBufferingContractTests.cs#L315-L364)）の例。`ReorderWindowNs` = 50,000,000、`MergeWindowNs` = 20,000,000。値はテスト入力と期待値であり、実測結果ではない。時刻は説明上秒で表す。
+既存テスト（[該当箇所](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/Contracts/TrackerEngineBufferingContractTests.cs#L315-L364)）の例。`ReorderWindowNs` = 50,000,000、`MergeWindowNs` = 20,000,000。値はテスト入力と期待値であり、実測結果ではない。時刻は説明上秒で表す。図の列は左から時刻順であり、間隔は時間差に比例しない。確定境界と各観測の組の終端を比較し、確定対象を A、B の順で処理する。
 
 | 入力順 | カメラ ID / 入力番号 | 観測時刻 / ボール X | 確定境界 | 期待する確定結果 |
 | --- | --- | --- | --- | --- |
