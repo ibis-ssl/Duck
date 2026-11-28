@@ -29,11 +29,15 @@ DebugHost は RuntimeHost の追跡処理と別の実行体であり、SSL-Visio
 
 ![全体構成における DebugHost](debughost-overview.dio.svg)
 
-![未加工入力の受信から表示まで](raw-vision-receive.dio.svg)
+![表示と独立した記録経路](debughost-output.dio.svg)
+
+![未加工入力の受信判定](raw-vision-receive.dio.svg)
+
+![描画時の状態の固定](raw-vision-display.dio.svg)
 
 | 処理 | 入力・条件の例 | 結果 |
 | --- | --- | --- |
-| 受信 | UDP 10006（既定） | SSL-Vision を復号 |
+| 受信 | UDP 10020（同梱設定の解決値） | SSL-Vision を復号 |
 | 復号成功 | カメラ 0、観測フレーム 12 | 最新の検出情報とカメラ別状態を更新 |
 | 復号失敗 | 不正な protobuf | エラー数を加算。直前の正常状態は維持 |
 | 表示更新 | 100 ms ごと | 最新の表示用状態から SVG を描く |
@@ -46,7 +50,7 @@ DebugHost は RuntimeHost の追跡処理と別の実行体であり、SSL-Visio
 `appsettings.json` の `VisionReceiver` 設定階層を使う。
 
 - `MulticastAddress`: 既定値 `224.5.23.2`
-- `Port`: 受信に使う通信ポート（既定値 10006）
+- `Port`: 受信に使う通信ポート。型の初期値は 10006。同梱の `appsettings.json` は最上位と `sim` の双方で 10020 を指定するため、同梱設定での解決値は 10020。
 - `InterfaceAddress`: マルチキャストグループへの参加に使う、この端末の IPv4 通信アドレス。未設定時は、この端末で利用可能な IPv4 通信アドレスから候補を自動解決する
 - `Profiles.<name>`: 設定プロファイルごとの受信設定の上書き。`MulticastAddress` / `Port` / `InterfaceAddress` を同名のトラッカーの設定プロファイルに追従させたい場合に使う
 
@@ -73,7 +77,7 @@ DebugHost は RuntimeHost の追跡処理と別の実行体であり、SSL-Visio
 - 少なくとも 1 つ成功すれば受信開始を継続する
 - 一部の通信アドレスでの参加失敗は警告ログに残す
 
-デコード成功時は `VisionPacketStore` を更新し、失敗時はエラー数を増やし、直前の正常状態を保持する。
+デコード成功時は `VisionPacketStore` を更新し、失敗時はエラー数を増やし、直前の正常状態を保持する。どちらも停止要求や設定変更がなければ次の UDP パケットの受信へ進む。
 
 ## 状態の保持
 
@@ -91,6 +95,8 @@ DebugHost は RuntimeHost の追跡処理と別の実行体であり、SSL-Visio
 - 最新の解析エラーメッセージ
 
 UI には変更不能なスナップショットを返し、描画中にロックを保持しない。
+
+[表示状態の取得処理](../../Tracker.DebugHost/Vision/VisionLiveDisplaySnapshotProvider.cs) の `CaptureRenderTickSnapshot` は、採取時刻と更新番号を決め、`VisionPacketStore`、`TrackedSnapshotStore`、`ExternalTrackerSnapshotStore` から各1回取得する。三つの状態を一つの画面更新時点で固定して表示用に合成する。これは受信時刻の完全な同期を保証するものではない。
 
 ## 入力する通信データ
 
@@ -133,7 +139,7 @@ raw vision viewer の主要コンポーネントは次の通り。
 
 - `Home.razor`
   - 画面全体の親
-  - `VisionPacketStore.GetSnapshot()` の結果を定期取得し、小さな画面ヘッダーと左右の表示領域を構成する
+  - `VisionLiveDisplaySnapshotProvider.CaptureRenderTickSnapshot()` の結果を定期取得し、小さな画面ヘッダーと左右の表示領域を構成する
 - `VisionFieldCanvas.razor`
   - フィールドを描く SVG の親コンポーネント
   - 拡大縮小と表示位置の状態、外周の背景、フィールド本体、子マーカーの配置、座標軸とカーソル座標の重ね表示を担当する
@@ -158,8 +164,8 @@ raw vision viewer の主要コンポーネントは次の通り。
 
 ### `Home.razor`
 
-- `VisionPacketSnapshot`
-  - 状態の保存先から取得した UI 用スナップショット
+- `VisionLiveDisplayRenderSnapshot`
+  - 表示状態の取得処理から受け取る固定済みの3系統の状態
 - `selectedViewKey`
   - 集約表示とカメラ別表示の切り替え状態
 - サイドバーを折りたたんだ状態を前提に、フィールドを中心とする主表示を構成する
@@ -324,6 +330,8 @@ diagnostics sample tick の周期は、トラッカーの追跡結果の確定�
 - RV-01：正常な検出情報と形状を独立して保持し、復号失敗で直前の正常状態を失わない。
 - RV-02：カメラ別と集約の表示切り替えで、同じ最新状態を参照する。
 - RV-03：形状がない場合も既定寸法と原点で投影できる。
+- RV-04：画面更新ごとに三つの保存先から各1回取得し、固定済みの状態から描画と比較を行う。
+- RV-05：設定型の初期値と同梱設定の解決値を区別する。
 
 ## テスト方針
 
@@ -332,6 +340,10 @@ diagnostics sample tick の周期は、トラッカーの追跡結果の確定�
 | RV-01 | `VisionPacketStoreTests`、`VisionReceiverServiceTests` | 正常入力の保持と異常入力の計数 |
 | RV-02 | `VisionLiveComparisonViewStateTests`、`VisionPacketStoreTests` | 表示元を分けて保持 |
 | RV-03 | `VisionFieldProjectionTests` | 既定寸法、座標変換と逆変換 |
+| RV-04 | `RuntimeHostDebugHostReadSideSnapshotBoundaryTests` | 三つの保存先を各1回取得 |
+| RV-05 | `VisionReceiverConfigurationResolverTests` と同梱設定の照合 | 初期値 10006、同梱設定 10020 |
+| RV-01 | `HostDiagnosticsCompositionTests.DebugVisionUsesActualParserAndKeepsGeometryOutOfDetectionCount` | 実復号と検出件数を区別 |
+| RV-01 | 試験計画：正常・異常・正常の順に3パケット受信 | 異常後も受信を継続し、正常状態を更新 |
 
 - `VisionPacketStore` が検出情報のみを含むパケットを保持できる
 - `VisionPacketStore` がフィールド形状のみを含むパケットを保持できる

@@ -45,7 +45,11 @@ Game Controller は `224.5.23.1:11003` の唯一の送信者とする。TIGERs �
 
 コンテナ配置と RuntimeHost の識別制御は[主設計](aspire-simulation-test-environment.md)に従う。DebugHost 固有の入力・表示経路を次に示す。
 
-![比較デバッグの全体経路](debughost-comparison-overview.dio.svg)
+![比較時の入力経路](../DebugHost/debughost-overview.dio.svg)
+
+![表示と独立した記録経路](../DebugHost/debughost-output.dio.svg)
+
+![ライブ表示と準備判定の分離](debughost-comparison-overview.dio.svg)
 
 ## RefereeDriver の共通契約
 
@@ -134,15 +138,21 @@ AppHost から最低限、次を上書きする。
 
 ![比較の準備判定経路](debughost-comparison-readiness.dio.svg)
 
+![コンテナ診断と HTTP 応答](debughost-comparison-health.dio.svg)
+
 [比較準備判定処理](../../Tracker.DebugHost/Tracking/TrackerComparisonReadiness.cs) は現在時刻以前かつ 5 秒以内の受信を抽出する。[比較状態の HTTP 応答処理](../../Tracker.DebugHost/Tracking/DebugHostHealthEndpoints.cs) は `Testing:Mode=comparison` の場合に比較を判定する。コンテナでは各送信元の受信診断の準備状態も要求する。
 
 | 入力例 | 判定 | HTTP 応答 |
 | --- | --- | --- |
-| `ibis=A`、`TIGERs=B`、`ER-FORCE=C`、全受信 5 秒以内 | 三者の識別子が一意 | 200 / 準備完了（`IsReady=true`）。コンテナでは診断も準備済み |
+| 比較モード以外 | 外部追跡状態の取得前に応答 | 200 / `mode=disabled, ready=true` |
+| `ibis=A`、`TIGERs=B`、`ER-FORCE=C`、受信が現在からちょうど5秒前 | 三者が一意。コンテナでは診断も準備済みと仮定 | 200、`IsReady=true`、`Pairs` 3組 |
 | `ibis=A` が二つの通信先 | 同一の役割・UUID | 一つの識別子、最新受信を比較に使用 |
-| `ibis=A`、`TIGERs=A` | 識別子が競合 | 503 / 競合（`ConflictingRoles`） |
-| `ER-FORCE` の受信が 5 秒を超過 | 役割不足 | 503 / 不足（`MissingRoles`） |
-| 比較モード以外 | 判定対象外 | 200 / 対象外（`mode=disabled, ready=true`） |
+| `ibis=A`、`TIGERs=A` | 識別子の競合 | 503、`ConflictingRoles` に両役割、`Pairs=[]` |
+| `ibis=A` と `ibis=B` が同時に新しい | 一つの役割に複数の識別子 | 503、`ConflictingRoles` に Duck、`Pairs=[]` |
+| `ER-FORCE` の受信が5秒を超過、または現在より未来 | 役割不足 | 503、`MissingRoles` に当該役割、`Pairs=[]` |
+| 三者が一意、コンテナで受信診断が不足 | 役割判定は成功、診断は不足 | 503、`IsReady=false, MissingRoles=[], ConflictingRoles=[]`、`Pairs` 3組 |
+
+[差分の算出処理](../../Tracker.DebugHost/Tracking/TrackerDifferenceSnapshotEvaluator.cs) は役割判定が成立したときだけ全3組を計算し、追跡フレームが欠けた組は欠落状態で返す。受信診断による HTTP の準備可否と各組の比較可否は別である。
 
 ボールの距離上限は `TrackerComparison:BallDistanceGateMeters`（既定 0.5 m）とする。比較の物体対応と画面の時刻基準は本書を正本とする。
 
@@ -191,9 +201,7 @@ CaptureOn では既存の追跡パケットの状態記録の補助ファイル�
 
 トラッカーごとのボール追跡識別子は同一性を保証しないため、異なるトラッカー間の対応付けキーには使わない。
 
-両送信元が単一ボールだけを出している場合はその二つを比較する。
-
-複数ボールが存在する場合は X/Y 平面の位置距離に基づく一対一対応を行う。各送信元の `TrackedFrame.balls` に現れる順序を送信元内の順序番号として保持し、追跡識別子は対応付けに使わない。有限な X/Y 座標を持つ二つのボールについて、ユーザー設定の距離上限以下の組だけを候補とする。距離が上限と等しい組は候補に含め、上限を越える組は候補に含めない。
+単一ボール同士も含め、X/Y 平面の位置距離に基づく一対一対応を行う。各送信元の `TrackedFrame.balls` に現れる順序を送信元内の順序番号として保持し、追跡識別子は対応付けに使わない。有限な X/Y 座標を持つ二つのボールについて、ユーザー設定の距離上限以下の組だけを候補とする。距離が上限と等しい組は候補に含め、上限を越える組は候補に含めない。
 
 対応付けの結果は、まず候補の組の中で対応する組数を最大化し、次に全組の X/Y 距離合計を最小化する。同じ組数かつ同じ距離合計になる解が複数ある場合は、`(reference source-local index, comparison source-local index)` の組を基準側の順序番号、比較側の順序番号の順に並べた列を辞書順比較し、最小の列を採用する。特定の対応付けの方式は要求しないが、この優先順位と同順位の決定規則から得られる結果は実装によらず同一でなければならない。候補へ使えない位置のボールと、採用した組に含まれないボールは対応なしとする。
 
@@ -202,9 +210,20 @@ CaptureOn では既存の追跡パケットの状態記録の補助ファイル�
 - X/Y/Z 位置と位置差。
 - X/Y/Z 速度と速度差。
 
+[差分計算](../../Tracker.DebugHost/Tracking/TrackerDifferenceCalculator.cs) の入力例を示す。下表は Y=0、位置と上限の単位は m、順序番号は0始まりとする。
+
+| 基準側の X | 比較側の X | 上限 | 結果 |
+| --- | --- | --- | --- |
+| 0 | 0.5 | 0.5 | (0,0) が対応 |
+| 0 | 1 | 0.5 | 両側とも対応なし |
+| `NaN` | 0 | 0.5 | 有限座標ではないため対応なし |
+| 0, 5 | 0, -5 | 5 | 組数を優先し (0,1)、(1,0) |
+| 0, 2 | 1, 1 | 2 | 同順位から (0,0)、(1,1) |
+| 0, 4 | 3 | 10 | (1,0) が対応、基準側の順序番号0は対応なし |
+
 ## 差分 UI
 
-`Tracker.DebugHost` のライブ表示の比較画面と `/diagnostics` に共通の `Tracker Difference` 表示用の状態表現を追加する。
+`Home.razor` の `Tracker Difference` は選択した二つの追跡状態の数値差分を表示する。未加工入力を選んだ場合や追跡状態が欠落した場合は数値差分を得られないことを示す。診断画面の `Tracker Comparison` は選択した採取時点と保存済みの対応を使う比較再生であり、ライブ表示と同じ数値差分表を提供する契約ではない。詳細は[診断閲覧設計](../DebugHost/debug-host-cli-ui-detail-design.md)を参照する。
 
 最低限、次を確認できるようにする。
 
@@ -294,6 +313,18 @@ DebugHost の対象を絞った試験では次を固定する。
 - 欠落 / 対応なし物体を差分 0として扱わない。
 - ライブ表示の重ね合わせ表示と数値差分が同じ状態の組を使う。
 - 再生の三送信元が同じ選択中の診断採取時点を基準にし、選択時点より後の状態を使わない。
+
+準備判定・差分の受け入れ条件と試験を次に対応付ける。実行結果ではなく、試験内容と計画を示す。
+
+| 条件 | 既存試験・計画 | 期待結果 |
+| --- | --- | --- |
+| CB-01：役割と識別子 | `TrackerComparisonReadinessTests` | 欠落・古い時刻・競合は準備不足 |
+| CB-02：診断と比較可否を分離 | `HostDiagnosticsCompositionTests`、`TrackerDifferenceSnapshotEvaluatorTests` | コンテナで診断不足は503。役割不足では組を計算しない |
+| CB-03：複数球の対応 | `TrackerDifferenceCalculatorTests` | 上限・有限座標、組数、距離合計、同順位、欠落を判定 |
+| CB-03：単一球の境界 | 試験計画：上表の単一球3例を与える | 上限と有限座標で対応可否を判定 |
+| CB-04：固定済みの2表示元 | `VisionLiveComparisonViewStateTests` | 描画と数値差分を同じ状態から算出 |
+| CB-05：保存時点との対応 | `RuntimeHostDiagnosticsSampleBoundaryContractTests`、`TrackerDiagnosticsComparisonViewStateTests` | 採取時点の復元、旧形式の制限 |
+| CB-01、CB-02 | 試験計画：比較無効、5秒ちょうどと超過、未来の受信時刻、全役割一意で診断不足 | 上表の HTTP 応答と各一覧・組の内容を確認 |
 
 ## 実装単位
 

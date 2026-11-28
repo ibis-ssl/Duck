@@ -27,16 +27,30 @@
 
 ![DebugHost の全体経路](debughost-overview.dio.svg)
 
-![診断画面の入力形式と結果](diagnostics-read.dio.svg)
+![表示と独立した記録経路](debughost-output.dio.svg)
+
+![記録一覧の取得](diagnostics-list.dio.svg)
+
+![記録形式と読み取り結果](diagnostics-read.dio.svg)
+
+![比較再生の対応付け](diagnostics-alignment.dio.svg)
 
 | 入力 | 選択・判定 | 表示結果 |
 | --- | --- | --- |
 | 完成した MCAP | 診断ディレクトリから選択 | 最大 10,000 件のログ。再生操作なし |
 | 未確定の途中ファイル | 一覧・読み取り対象外 | 選択不可 |
 | CaptureOn の記録 | 採取時点を選択 | 比較・フィールド表示 |
-| 対応情報の欠落 | 旧形式または非対応 | 制限・推定を明示 |
+| 一つの保存元の列挙失敗 | 他の保存元を列挙 | 取得できた一覧と警告 |
+| 選択なし | 一覧が空 | 記録の表示なし |
+| 読み取り失敗 | 不存在・途中名・MCAP の破損など | エラー情報を表示 |
+| 保存済み対応あり | 採取時点と表示元が一致 | 保存済みの状態を表示 |
+| 採取時点あり、対応なし | 選択時点以前の候補あり | 同じ表示元の最新状態 |
+| 旧診断行のみ | 自前追跡時刻から候補を推定 | 推定による比較 |
+| 候補なし | 代替候補もない | 比較不可または制限を表示 |
 
-DebugHost の閲覧境界は [診断ログ読み取り処理](../../Tracker.DebugHost/Tracking/TrackerDiagnosticsLogReader.cs) と [診断画面](../../Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs) にある。録画・再生の実装差分は #151 / #177 の担当範囲とし、旧補助ファイルの契約は変更しない。
+DebugHost の閲覧境界は [診断ログ読み取り処理](../../Tracker.DebugHost/Tracking/TrackerDiagnosticsLogReader.cs) と [診断画面](../../Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs) にある。一覧は保存元ごとに障害を分離する。完成 MCAP の選択後は記録情報や比較の索引を作らない。読み取り処理がエラー情報を返したときは画面に表示する。
+
+録画・再生の実装差分は #151 / #177 の担当範囲とし、旧補助ファイルの契約は変更しない。
 
 ## 起動単位の MCAP 診断ログ（課題 #151）
 
@@ -378,3 +392,6 @@ Field source の選択肢は次の通りとする。
 | 完成 MCAP の閲覧 | `TrackerDiagnosticsMcapReaderTests` | 完成ファイルからログ表示、途中ファイルは対象外 |
 | 記録の選択時点 | `TrackerDiagnosticsReplayTimelineIndexTests` | 選択時点の索引を参照 |
 | 比較の読み取り | `TrackerDiagnosticsComparisonViewStateTests`、`CaptureReplayTests` | 保存された対応を使用し、欠落時に制限を示す |
+| 一覧の部分障害 | `TrackerDiagnosticsMcapReaderTests` | MCAP または CaptureOn の列挙障害を警告し、他の保存元を選択可能 |
+| 採取時点の独立 | `RuntimeHostDiagnosticsSampleBoundaryContractTests` | 追跡結果の確定が進まなくても採取時点を保持。旧描画記録のみでは新方式の復元を行わない |
+| 読み取り失敗 | 試験計画：選択した MCAP を読み取り不能にする | エラー情報を表示し、成功とは扱わない |

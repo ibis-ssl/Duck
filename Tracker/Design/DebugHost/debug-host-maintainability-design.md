@@ -9,7 +9,7 @@ CaptureOn 比較ログの機能仕様は `debug-host-cli-ui-detail-design.md` �
 ## 対象範囲
 
 - `Tracker/Tracker.CaptureReplay/Program.cs`
-- `Tracker/Tracker.DebugHost/Tracking/TrackerCoordinator.cs`
+- 旧配置（履歴）：`Tracker/Tracker.DebugHost/Tracking/TrackerCoordinator.cs`。現行は [追跡調整処理](../../Tracker.Core/Runtime/TrackerCoordinator.cs) と [結果配信](../../Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs)、[設定切り替え](../../Tracker.Core/Runtime/TrackerCoordinator.ProfileSwitch.cs)。
 - `Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor`
 - `Tracker.DebugHost/Tracking` の診断、render snapshot、設定プロファイルの切り替えに関わる処理
 - `Tracker.DebugHost/Vision` のキャプチャー、受信、状態の保存に関わる既存の責務境界の確認
@@ -40,7 +40,9 @@ CaptureOn 比較ログの機能仕様は `debug-host-cli-ui-detail-design.md` �
 
 ![全体の責務境界](debughost-overview.dio.svg)
 
-旧 TrackerCoordinator の責務分離は履歴として保持する。現行の実時間追跡は RuntimeHost が担当し、DebugHost は [起動処理](../../Tracker.DebugHost/Program.cs) で受信、診断、表示の依存を登録する。設定入力・反映の仕様は #172、録画・再生契約は #151 / #177 の範囲とし、ここでは責務分離による外部契約の維持を扱う。
+![表示と独立した記録経路](debughost-output.dio.svg)
+
+旧 TrackerCoordinator の責務分離は履歴として保持する。現行の型は `Tracker.Core/Runtime/TrackerCoordinator.cs` にあり、両ホストの共通処理である。現行の実時間追跡は RuntimeHost が担当し、DebugHost は [起動処理](../../Tracker.DebugHost/Program.cs) で受信、診断、表示の依存を登録する。設定入力・反映の仕様は #172、録画・再生契約は #151 / #177 の範囲とし、ここでは責務分離による外部契約の維持を扱う。
 
 | 境界 | 入力 | 結果 |
 | --- | --- | --- |
@@ -87,7 +89,7 @@ CaptureReplay:
 - `--detail-filter` と `--max-details` による詳細行数と省略件数が変わらない。
 - `--settings` で `appsettings.json` 形式の設定と capture metadata の両方を読める。
 
-TrackerCoordinator:
+旧作業の追跡調整処理（履歴）：
 
 - 1 入力に複数の `CommittedFrames` がある場合、すべての追跡結果をイベント順に処理する。
 - 確定済みの追跡結果が 0 件の通常入力では、送信、保存状態の更新、通知先への通知をしない。
@@ -127,3 +129,6 @@ TrackerCoordinator:
 | MH-01 | `RuntimeHostDebugHostReadSideSnapshotBoundaryTests` | 実時間処理と表示の境界を維持 |
 | MH-02 | `VisionPacketCaptureRuntimeControlTests` | 記録開始を拒否 |
 | MH-03 | `TrackerDiagnosticsComparisonViewStateTests` | 選択時点に対応する比較 |
+| MH-03 | `RuntimeHostDiagnosticsSampleBoundaryContractTests` | 採取時点と追跡結果の確定を分離 |
+| MH-01 | `HostDiagnosticsCompositionTests` | 実復号と診断情報の HTTP 応答を接続 |
+| MH-02 | 試験計画：再生専用の実行体を起動 | UDP 受信・送信と記録開始が無効 |
