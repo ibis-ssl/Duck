@@ -19,6 +19,9 @@ internal sealed class SimulationControlDatagramRelay : IHostedService, IAsyncDis
     private readonly UdpPortRelay[] relays;
     private readonly ILogger<SimulationControlDatagramRelay> logger;
     private readonly CancellationTokenSource stop = new();
+    private readonly object stopLock = new();
+    private Task? stopTask;
+    private int stopDisposed;
 
     internal SimulationControlDatagramRelay(
         IPAddress simulatorAddress,
@@ -56,24 +59,42 @@ internal sealed class SimulationControlDatagramRelay : IHostedService, IAsyncDis
         return Task.CompletedTask;
     }
 
-    public async Task StopAsync(CancellationToken cancellationToken)
+    public Task StopAsync(CancellationToken cancellationToken)
+    {
+        Task stopping;
+        lock (stopLock)
+        {
+            stopping = stopTask ??= StopCoreAsync();
+        }
+
+        return stopping.WaitAsync(cancellationToken);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            await StopAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (Interlocked.Exchange(ref stopDisposed, 1) == 0)
+                stop.Dispose();
+        }
+    }
+
+    private async Task StopCoreAsync()
     {
         stop.Cancel();
         foreach (var relay in relays)
             relay.DisposeSockets();
         try
         {
-            await Task.WhenAll(relays.Select(relay => relay.Completion)).WaitAsync(cancellationToken).ConfigureAwait(false);
+            await Task.WhenAll(relays.Select(relay => relay.Completion)).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         catch (ObjectDisposedException) when (stop.IsCancellationRequested) { }
         catch (SocketException) when (stop.IsCancellationRequested) { }
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        await StopAsync(CancellationToken.None).ConfigureAwait(false);
-        stop.Dispose();
     }
 
     private void LogControl(byte[] packet, IPEndPoint client, DateTimeOffset receivedAtUtc, DateTimeOffset forwardedAtUtc)

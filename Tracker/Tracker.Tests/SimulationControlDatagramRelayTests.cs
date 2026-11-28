@@ -1,5 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Duck.Testing.RefereeDriver.Hosting;
 using Google.Protobuf;
 using Xunit;
@@ -8,6 +10,43 @@ namespace Tracker.Tests;
 
 public sealed class SimulationControlDatagramRelayTests
 {
+    [Fact]
+    public async Task SharedHostedServiceRegistrationCanBeStoppedAndDisposedByProvider()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(provider => new SimulationControlDatagramRelay(
+            IPAddress.Loopback,
+            controlListenPort: 0,
+            blueListenPort: 0));
+        services.AddHostedService(provider => provider.GetRequiredService<SimulationControlDatagramRelay>());
+
+        var provider = services.BuildServiceProvider();
+        var relay = provider.GetRequiredService<SimulationControlDatagramRelay>();
+        var hostedService = Assert.IsAssignableFrom<IHostedService>(
+            Assert.Single(provider.GetServices<IHostedService>()));
+
+        Assert.Same(relay, hostedService);
+        await relay.StartAsync(CancellationToken.None);
+        await provider.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task StopAndDisposeCanBeCalledMultipleTimes()
+    {
+        var relay = new SimulationControlDatagramRelay(
+            IPAddress.Loopback,
+            controlListenPort: 0,
+            blueListenPort: 0);
+
+        await relay.StartAsync(CancellationToken.None);
+        var shutdownCalls = Enumerable.Range(0, 4)
+            .Select(_ => relay.StopAsync(CancellationToken.None))
+            .Concat(Enumerable.Range(0, 3).Select(_ => relay.DisposeAsync().AsTask()));
+        await Task.WhenAll(shutdownCalls);
+        await relay.StopAsync(CancellationToken.None);
+        await relay.DisposeAsync();
+    }
+
     [Fact]
     public async Task BlueCommandAndSimulatorResponseAreForwardedByteForByte()
     {
