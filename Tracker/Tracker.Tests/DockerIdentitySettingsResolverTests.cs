@@ -1,4 +1,5 @@
 using Duck.Testing.AppHost;
+using Microsoft.Extensions.Configuration;
 
 namespace Tracker.Tests;
 
@@ -43,11 +44,137 @@ public sealed class DockerIdentitySettingsResolverTests
     }
 
     [Fact]
+    public void DcpDockerResolverMatchesTheSelectedExecutableAfterItsDirectoryIsPrepended()
+    {
+        using var directory = new TemporaryDirectory();
+        var selectedDirectory = Directory.CreateDirectory(Path.Combine(directory.Path, "selected")).FullName;
+        var decoyDirectory = Directory.CreateDirectory(Path.Combine(directory.Path, "decoy")).FullName;
+        var selected = Path.Combine(selectedDirectory, "docker.exe");
+        File.WriteAllText(selected, "selected");
+        File.WriteAllText(Path.Combine(decoyDirectory, "docker.exe"), "decoy");
+        var inheritedPath = string.Join(';', decoyDirectory, selectedDirectory);
+        var childPath = DockerIdentitySettingsResolver.PrependExecutableDirectoryToPath(selected, inheritedPath);
+
+        var resolved = DockerIdentitySettingsResolver.ResolveDcpDockerExecutable(selected, childPath, null, isWindows: true);
+
+        Assert.Equal(Path.GetFullPath(selected), resolved);
+    }
+
+    [Fact]
+    public void DcpDockerResolverRejectsAnAliasOrDifferentPathEvenWhenBothFilesHaveTheDockerBasename()
+    {
+        using var directory = new TemporaryDirectory();
+        var selectedDirectory = Directory.CreateDirectory(Path.Combine(directory.Path, "selected")).FullName;
+        var otherDirectory = Directory.CreateDirectory(Path.Combine(directory.Path, "other")).FullName;
+        var alias = Path.Combine(selectedDirectory, "docker-alt.exe");
+        var otherDocker = Path.Combine(otherDirectory, "docker.exe");
+        File.WriteAllText(alias, "alias");
+        File.WriteAllText(Path.Combine(selectedDirectory, "docker.exe"), "different same-directory CLI");
+        File.WriteAllText(otherDocker, "different same-name CLI");
+
+        var aliasFailure = Assert.Throws<InvalidOperationException>(() =>
+            DockerIdentitySettingsResolver.ResolveDcpDockerExecutable(alias, selectedDirectory, null, isWindows: true));
+        var pathFailure = Assert.Throws<InvalidOperationException>(() =>
+            DockerIdentitySettingsResolver.ResolveDcpDockerExecutable(otherDocker, selectedDirectory, null, isWindows: true));
+
+        Assert.Contains("differs from the executable DCP resolves", aliasFailure.Message, StringComparison.Ordinal);
+        Assert.Contains("differs from the executable DCP resolves", pathFailure.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DcpDockerResolverRejectsDifferentCurrentDirectoryCommandBeforePathLookup()
+    {
+        using var directory = new TemporaryDirectory();
+        var selectedDirectory = Directory.CreateDirectory(Path.Combine(directory.Path, "selected")).FullName;
+        var selected = Path.Combine(selectedDirectory, "docker.exe");
+        File.WriteAllText(selected, "selected");
+        File.WriteAllText(Path.Combine(directory.Path, "docker.exe"), "current-directory shadow");
+
+        var failure = Assert.Throws<InvalidOperationException>(() =>
+            DockerIdentitySettingsResolver.ResolveDcpDockerExecutable(selected, selectedDirectory, null,
+                isWindows: true, workingDirectory: directory.Path, skipCurrentDirectory: false));
+
+        Assert.Contains("ErrDot", failure.Message, StringComparison.Ordinal);
+        var withSearchDisabled = DockerIdentitySettingsResolver.ResolveDcpDockerExecutable(selected, selectedDirectory, null,
+            isWindows: true, workingDirectory: directory.Path, skipCurrentDirectory: true);
+        Assert.Equal(Path.GetFullPath(selected), withSearchDisabled);
+    }
+
+    [Fact]
+    public void DcpDockerResolverRejectsPathextWhitespaceAndUsesGoExtensionOrdering()
+    {
+        using var directory = new TemporaryDirectory();
+        var selectedDirectory = Directory.CreateDirectory(Path.Combine(directory.Path, "selected")).FullName;
+        var selected = Path.Combine(selectedDirectory, "docker.exe");
+        File.WriteAllText(selected, "selected");
+
+        var failure = Assert.Throws<InvalidOperationException>(() =>
+            DockerIdentitySettingsResolver.ResolveDcpDockerExecutable(selected, selectedDirectory, ".exe ;.bat",
+                isWindows: true, workingDirectory: directory.Path, skipCurrentDirectory: true));
+
+        Assert.Contains("PATHEXT contains whitespace", failure.Message, StringComparison.Ordinal);
+        var exactGoPathext = DockerIdentitySettingsResolver.ResolveDcpDockerExecutable(selected, selectedDirectory, ".EXE;.BAT",
+            isWindows: true, workingDirectory: directory.Path, skipCurrentDirectory: true);
+        Assert.Equal(Path.GetFullPath(selected), exactGoPathext);
+    }
+
+    [Fact]
+    public void DcpDockerResolverRejectsRelativeAndQuotedPathEntriesBeforeSearchingThem()
+    {
+        using var directory = new TemporaryDirectory();
+        var selectedDirectory = Directory.CreateDirectory(Path.Combine(directory.Path, "selected")).FullName;
+        var selected = Path.Combine(selectedDirectory, "docker.exe");
+        File.WriteAllText(selected, "selected");
+        var relativeDirectory = Path.GetRelativePath(Directory.GetCurrentDirectory(), selectedDirectory);
+
+        var relativeFailure = Assert.Throws<InvalidOperationException>(() =>
+            DockerIdentitySettingsResolver.ResolveDcpDockerExecutable(selected,
+                string.Join(';', relativeDirectory, selectedDirectory), null,
+                isWindows: true, workingDirectory: directory.Path, skipCurrentDirectory: true));
+        Assert.Contains("relative entry", relativeFailure.Message, StringComparison.Ordinal);
+
+        var quotedFailure = Assert.Throws<InvalidOperationException>(() =>
+            DockerIdentitySettingsResolver.ResolveDcpDockerExecutable(selected,
+                string.Join(';', $"\"{selectedDirectory}\"", selectedDirectory), null,
+                isWindows: true, workingDirectory: directory.Path, skipCurrentDirectory: true));
+        Assert.Contains("quoted entry", quotedFailure.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DcpDockerResolverRejectsCurrentDirectoryCandidateForDefaultDockerCommand()
+    {
+        using var directory = new TemporaryDirectory();
+        var selectedDirectory = Directory.CreateDirectory(Path.Combine(directory.Path, "selected")).FullName;
+        File.WriteAllText(Path.Combine(selectedDirectory, "docker.exe"), "selected docker");
+        File.WriteAllText(Path.Combine(directory.Path, "docker.exe"), "current directory docker");
+
+        var failure = Assert.Throws<InvalidOperationException>(() =>
+            DockerIdentitySettingsResolver.ResolveDcpDockerExecutable("docker", selectedDirectory, ".exe",
+                isWindows: true, workingDirectory: directory.Path, skipCurrentDirectory: false));
+
+        Assert.Contains("ErrDot", failure.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DcpRuntimeSelectorUsesBuilderConfigurationWithoutChangingProcessEnvironment()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        var originalDockerContext = Environment.GetEnvironmentVariable("DOCKER_CONTEXT");
+
+        DockerIdentitySettingsResolver.ConfigureDcpContainerRuntime(configuration);
+
+        Assert.Equal("docker", configuration["DcpPublisher:ContainerRuntime"]);
+        Assert.Equal(originalDockerContext, Environment.GetEnvironmentVariable("DOCKER_CONTEXT"));
+        Assert.Null(configuration["DOCKER_CONTEXT"]);
+    }
+
+    [Fact]
     public async Task ResolvesActiveContextAndEngineWhenNeitherIsConfigured()
     {
         var calls = new List<IReadOnlyList<string>>();
         var results = new Queue<DockerStdioCommandResult>([
-            new(0, "desktop-linux\n", string.Empty),
+            new(0, "default\n", string.Empty),
+            new(0, "engine-123\n", string.Empty),
             new(0, "engine-123\n", string.Empty),
         ]);
 
@@ -59,12 +186,89 @@ public sealed class DockerIdentitySettingsResolverTests
                 calls.Add(arguments);
                 return Task.FromResult(results.Dequeue());
             },
-            CancellationToken.None);
+            CancellationToken.None,
+            requireActiveContextForDcp: true);
 
-        Assert.Equal(new DockerIdentitySettings("desktop-linux", "engine-123"), resolved);
-        Assert.Equal(2, calls.Count);
+        Assert.Equal(new DockerIdentitySettings("default", "engine-123"), resolved);
+        Assert.Equal(3, calls.Count);
         Assert.Equal(new[] { "context", "show" }, calls[0]);
-        Assert.Equal(new[] { "--context", "desktop-linux", "info", "--format", "{{.ID}}" }, calls[1]);
+        Assert.Equal(new[] { "--context", "default", "info", "--format", "{{.ID}}" }, calls[1]);
+        Assert.Equal(new[] { "info", "--format", "{{.ID}}" }, calls[2]);
+    }
+
+    [Fact]
+    public async Task TreatsWhitespaceContextAsUnspecifiedAndConfirmsTheEffectiveEngine()
+    {
+        var calls = new List<IReadOnlyList<string>>();
+        var results = new Queue<DockerStdioCommandResult>([
+            new(0, "default\n", string.Empty),
+            new(0, "engine-123\n", string.Empty),
+            new(0, "engine-123\n", string.Empty),
+        ]);
+
+        var resolved = await DockerIdentitySettingsResolver.ResolveAsync(
+            " \t ",
+            null,
+            (arguments, _, _) =>
+            {
+                calls.Add(arguments);
+                return Task.FromResult(results.Dequeue());
+            },
+            CancellationToken.None,
+            requireActiveContextForDcp: true);
+
+        Assert.Equal(new DockerIdentitySettings("default", "engine-123"), resolved);
+        Assert.Equal(new[] { "context", "show" }, calls[0]);
+        Assert.Equal(new[] { "--context", "default", "info", "--format", "{{.ID}}" }, calls[1]);
+        Assert.Equal(new[] { "info", "--format", "{{.ID}}" }, calls[2]);
+    }
+
+    [Fact]
+    public async Task RejectsEffectiveDcpEngineMismatchBeforeReturningIdentity()
+    {
+        var calls = new List<IReadOnlyList<string>>();
+        var results = new Queue<DockerStdioCommandResult>([
+            new(0, "default\n", string.Empty),
+            new(0, "context-engine\n", string.Empty),
+            new(0, "environment-engine\n", string.Empty),
+        ]);
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            DockerIdentitySettingsResolver.ResolveAsync(
+                null,
+                null,
+                (arguments, _, _) =>
+                {
+                    calls.Add(arguments);
+                    return Task.FromResult(results.Dequeue());
+                },
+                CancellationToken.None,
+                requireActiveContextForDcp: true));
+
+        Assert.Contains("DCP's inherited Docker CLI environment resolves Engine", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("No fetch, generation, checkout, or match startup", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(3, calls.Count);
+    }
+
+    [Fact]
+    public async Task RejectsNonActiveDcpContextBeforeReadingEngineIdentity()
+    {
+        var calls = new List<IReadOnlyList<string>>();
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            DockerIdentitySettingsResolver.ResolveAsync(
+                "desktop-linux",
+                null,
+                (arguments, _, _) =>
+                {
+                    calls.Add(arguments);
+                    return Task.FromResult(new DockerStdioCommandResult(0, "default\n", string.Empty));
+                },
+                CancellationToken.None,
+                requireActiveContextForDcp: true));
+
+        Assert.Contains("has no supported setting for a separate Docker context", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("No fetch, generation, checkout, or match startup", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(new[] { "context", "show" }, Assert.Single(calls));
     }
 
     [Fact]
@@ -127,5 +331,11 @@ public sealed class DockerIdentitySettingsResolverTests
 
         Assert.Contains("no single Docker Engine ID", exception.Message);
         Assert.Contains("docker --context desktop-linux info", exception.Message);
+    }
+
+    private sealed class TemporaryDirectory : IDisposable
+    {
+        public string Path { get; } = Directory.CreateTempSubdirectory("duck-docker-identity-test-").FullName;
+        public void Dispose() => Directory.Delete(Path, recursive: true);
     }
 }

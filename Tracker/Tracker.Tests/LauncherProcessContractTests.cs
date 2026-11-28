@@ -8,6 +8,108 @@ namespace Tracker.Tests;
 public sealed class LauncherProcessContractTests
 {
     [Fact]
+    public async Task CapturedPreparationChildFailsWithoutWaitingForItsOwnFetchPrompt()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var root = FindDuckRepositoryRoot();
+        using var temporary = new TemporaryDirectory();
+        var bin = Path.Combine(temporary.Path, "bin");
+        Directory.CreateDirectory(bin);
+        var docker = Path.Combine(bin, "docker");
+        await File.WriteAllTextAsync(docker, "#!/bin/sh\nif [ \"$1\" = context ] && [ \"$2\" = show ]; then echo desktop-linux; exit 0; fi\nif { [ \"$3\" = info ] && [ \"$4\" = --format ] && [ \"$5\" = '{{.ID}}' ]; } || { [ \"$1\" = info ] && [ \"$2\" = --format ] && [ \"$3\" = '{{.ID}}' ]; }; then echo TEST-ENGINE; exit 0; fi\nprintf 'Error response from daemon: No such image' >&2\nexit 1\n");
+        File.SetUnixFileMode(docker, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var output = Path.Combine(root, "Tracker", "Tracker.Tests", "obj", "captured-preparation", Guid.NewGuid().ToString("N"), "apphost-output");
+        var start = new ProcessStartInfo("dotnet")
+        {
+            WorkingDirectory = root,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        foreach (var argument in new[] { "run", "--file", Path.Combine(root, "scripts", "prepare-match-inputs.cs"), "--",
+                     "--match-mode", "--output", output }) start.ArgumentList.Add(argument);
+        start.Environment["PATH"] = bin + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
+        start.Environment["DOTNET_NOLOGO"] = "1";
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the preparation child process.");
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        try { await process.WaitForExitAsync(timeout.Token); }
+        catch (OperationCanceledException)
+        {
+            process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync();
+            throw;
+        }
+        var capturedOutput = await stdout;
+        var capturedError = await stderr;
+
+        Assert.NotEqual(0, process.ExitCode);
+        Assert.Contains("was not approved", capturedError, StringComparison.Ordinal);
+        Assert.DoesNotContain("Enter FETCH", capturedOutput + capturedError, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(output));
+    }
+
+    [Fact]
+    public async Task FileBasedPlanRejectsRegularFileOutputBeforeInvokingDocker()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var root = FindDuckRepositoryRoot();
+        var scratch = Path.Combine(root, "Tracker", "Tracker.Tests", "obj", "file-plan-output-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(scratch);
+        var output = Path.Combine(scratch, "not-a-directory");
+        var marker = Path.Combine(scratch, "docker-called");
+        var docker = Path.Combine(scratch, "docker");
+        await File.WriteAllTextAsync(output, "keep-this-file");
+        await File.WriteAllTextAsync(docker, "#!/bin/sh\nprintf called > \"$DUCK_DOCKER_MARKER\"\nexit 1\n");
+        File.SetUnixFileMode(docker, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var start = new ProcessStartInfo("dotnet")
+        {
+            WorkingDirectory = root,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        foreach (var argument in new[]
+                 {
+                     "run", "--file", Path.Combine(root, "scripts", "prepare-match-inputs.cs"), "--",
+                     "--plan-match-mode", "--output", output, "--docker-cli", docker,
+                 }) start.ArgumentList.Add(argument);
+        start.Environment["DUCK_DOCKER_MARKER"] = marker;
+        start.Environment["DOTNET_NOLOGO"] = "1";
+        start.Environment["DOTNET_CLI_HOME"] = scratch;
+        start.Environment["XDG_DATA_HOME"] = Path.Combine(scratch, "xdg-data");
+        start.Environment["LOCALAPPDATA"] = Path.Combine(scratch, "local-app-data");
+        start.Environment["TMPDIR"] = scratch;
+        start.Environment["TMP"] = scratch;
+        start.Environment["TEMP"] = scratch;
+        try
+        {
+            using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the file-based match planner.");
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            try { await process.WaitForExitAsync(timeout.Token); }
+            catch (OperationCanceledException)
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync();
+                throw;
+            }
+
+            Assert.NotEqual(0, process.ExitCode);
+            Assert.Contains("exists but is not a directory", await stderr, StringComparison.Ordinal);
+            Assert.DoesNotContain("Enter FETCH", await stdout, StringComparison.Ordinal);
+            Assert.False(File.Exists(marker));
+            Assert.Equal("keep-this-file", await File.ReadAllTextAsync(output));
+        }
+        finally
+        {
+            if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task InteractivePreparationShowsExactPlanAndFetchesOnlyAfterApproval()
     {
         using var fixture = await SubmoduleFixture.CreateAsync();
@@ -1313,6 +1415,154 @@ public sealed class LauncherProcessContractTests
         Assert.True(Directory.Exists(fixture.Worktree("ssl-game-controller")));
         Assert.True(Directory.Exists(fixture.Worktree("ssl-simulation-protocol")));
         Assert.False(File.Exists(filter.MarkerPath));
+    }
+
+    [Fact]
+    public async Task ApprovedProtoPreparationStopsWhenLocalWorkingCopyStateChanges()
+    {
+        using var fixture = await SubmoduleFixture.CreateAsync();
+        var filter = await CreateGlobalLfsFilterEnvironmentAsync(fixture.Root, string.Empty);
+        await Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, filter.Environment);
+        var approved = await Launcher.InspectProtoPreparationPlanAsync(fixture.Root, filter.Environment);
+        Assert.Empty(approved.LocalWorkingCopies);
+        var worktree = fixture.Worktree("ssl-game-controller");
+        Directory.Delete(worktree, recursive: true);
+        var fetches = 0;
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, filter.Environment,
+                prepareMissing: true,
+                fetchMissing: (_, _, _) => { fetches++; return Task.CompletedTask; },
+                expectedPlan: approved));
+
+        Assert.Contains("Static Proto preparation state changed after approval", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(0, fetches);
+    }
+
+    [Fact]
+    public async Task CompleteProtoPlanIsRecheckedWithoutApprovalBeforeReturningToMatchStartup()
+    {
+        using var fixture = await SubmoduleFixture.CreateAsync();
+        var filter = await CreateGlobalLfsFilterEnvironmentAsync(fixture.Root, string.Empty);
+        await Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, filter.Environment);
+        var planned = await Launcher.InspectProtoPreparationPlanAsync(fixture.Root, filter.Environment);
+        Assert.Empty(planned.MissingStores);
+        Assert.Empty(planned.LocalWorkingCopies);
+        var unexpectedWorktree = fixture.Worktree("ssl-game-controller");
+        Directory.Delete(unexpectedWorktree, recursive: true);
+        var fetches = 0;
+        var placements = 0;
+        var matchStarts = 0;
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, filter.Environment,
+                prepareMissing: false,
+                fetchMissing: (_, _, _) => { fetches++; return Task.CompletedTask; },
+                placeStagedStore: (_, _) => placements++,
+                expectedPlan: planned);
+            matchStarts++;
+        });
+
+        Assert.Contains("Static Proto preparation state changed after approval", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(0, fetches);
+        Assert.Equal(0, placements);
+        Assert.Equal(0, matchStarts);
+    }
+
+    [Fact]
+    public async Task CompleteUnchangedProtoPlanPassesRecheckWithoutApproval()
+    {
+        using var fixture = await SubmoduleFixture.CreateAsync();
+        var filter = await CreateGlobalLfsFilterEnvironmentAsync(fixture.Root, string.Empty);
+        await Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, filter.Environment);
+        var planned = await Launcher.InspectProtoPreparationPlanAsync(fixture.Root, filter.Environment);
+        var order = new List<string>();
+
+        await Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, filter.Environment,
+            prepareMissing: false,
+            fetchMissing: (_, _, _) => { order.Add("fetch"); return Task.CompletedTask; },
+            placeStagedStore: (_, _) => order.Add("place"),
+            expectedPlan: planned);
+        order.Add("match-start");
+
+        Assert.Empty(planned.MissingStores);
+        Assert.Empty(planned.LocalWorkingCopies);
+        Assert.Equal(new[] { "match-start" }, order);
+    }
+
+    [Fact]
+    public async Task CompleteProtoPlanStopsWhenStaticProtoInputsChangeWithoutApproval()
+    {
+        using var fixture = await SubmoduleFixture.CreateAsync();
+        var filter = await CreateGlobalLfsFilterEnvironmentAsync(fixture.Root, string.Empty);
+        await Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, filter.Environment);
+        var planned = await Launcher.InspectProtoPreparationPlanAsync(fixture.Root, filter.Environment);
+        Assert.Empty(planned.LocalWorkingCopies);
+        var modulesPath = Path.Combine(fixture.Root, ".gitmodules");
+        var modules = await File.ReadAllTextAsync(modulesPath);
+        await File.WriteAllTextAsync(modulesPath,
+            modules.Replace("https://github.com/RoboCup-SSL/ssl-game-controller", "https://example.invalid/changed", StringComparison.Ordinal));
+        var fetches = 0;
+        var placements = 0;
+        var matchStarts = 0;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, filter.Environment,
+                prepareMissing: false,
+                fetchMissing: (_, _, _) => { fetches++; return Task.CompletedTask; },
+                placeStagedStore: (_, _) => placements++,
+                expectedPlan: planned);
+            matchStarts++;
+        });
+
+        Assert.Equal(0, fetches);
+        Assert.Equal(0, placements);
+        Assert.Equal(0, matchStarts);
+    }
+
+    [Fact]
+    public async Task ExistingRegularFileIsRejectedAsMatchResultDirectoryBeforePreparationCallback()
+    {
+        using var temporary = new TemporaryDirectory();
+        var root = Path.Combine(temporary.Path, "repo");
+        Directory.CreateDirectory(root);
+        var output = Path.Combine(root, "artifacts", "duck-simulation", "stack");
+        Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+        File.WriteAllText(output, "preserve");
+        var protoPreparations = 0;
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Launcher.RunAfterValidatingOwnedOutputAsync(root, output, "match result output", () =>
+            {
+                protoPreparations++;
+                return Task.CompletedTask;
+            }));
+
+        Assert.Contains("not a directory", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(0, protoPreparations);
+        Assert.Equal("preserve", File.ReadAllText(output));
+    }
+
+    [Fact]
+    public async Task ExistingResultDirectoryPassesValidationAndThenAllowsPreparation()
+    {
+        using var temporary = new TemporaryDirectory();
+        var root = Path.Combine(temporary.Path, "repo");
+        Directory.CreateDirectory(root);
+        var output = Path.Combine(root, "artifacts", "duck-simulation", "stack");
+        Directory.CreateDirectory(output);
+        var sequence = new List<string>();
+
+        await Launcher.RunAfterValidatingOwnedOutputAsync(root, output, "match result output", () =>
+        {
+            sequence.Add("proto-preparation");
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(new[] { "proto-preparation" }, sequence);
+        Assert.True(Directory.Exists(output));
     }
 
     /// <summary>起動処理の回帰条件と、既存のファイルやプロセスを保護する契約を確認します。</summary>

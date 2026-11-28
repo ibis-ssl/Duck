@@ -202,6 +202,11 @@ if (usePersistentContainerLifetime &&
     throw new InvalidOperationException(
         "Persistent container lifetime requires stable Testing:StackOwnership:StackId and Testing:Diagnostics:RunId values.");
 }
+var testingMode = builder.Configuration["Testing:Mode"] ?? "base";
+var windowsMatchIdentityRequired = testingMode == "match" ||
+    !string.IsNullOrWhiteSpace(builder.Configuration["Testing:WindowsMatch:ResultDirectory"]);
+if (windowsMatchIdentityRequired)
+    DockerIdentitySettingsResolver.ConfigureDcpContainerRuntime(builder.Configuration);
 var identityDockerContext = builder.Configuration["Testing:IdentityControl:DockerContext"];
 var identityExpectedEngineId = builder.Configuration["Testing:IdentityControl:ExpectedEngineId"];
 var identitySettingsWereExplicitlyConfigured =
@@ -210,6 +215,14 @@ var identitySettingsWereExplicitlyConfigured =
 var identityDockerExecutable = DockerIdentitySettingsResolver.ResolveExecutable(
     builder.Configuration["Testing:IdentityControl:DockerExecutable"]);
 DockerIdentitySettingsResolver.EnsureExecutableDirectoryOnProcessPath(identityDockerExecutable);
+if (windowsMatchIdentityRequired)
+{
+    identityDockerExecutable = DockerIdentitySettingsResolver.ResolveDcpDockerExecutable(
+        identityDockerExecutable,
+        Environment.GetEnvironmentVariable("PATH"),
+        Environment.GetEnvironmentVariable("PATHEXT"),
+        workingDirectory: Directory.GetCurrentDirectory());
+}
 async Task ResolveDockerIdentityAsync()
 {
     var runner = new DockerCliCommandRunner(identityDockerExecutable);
@@ -221,7 +234,8 @@ async Task ResolveDockerIdentityAsync()
             maximumOutputCharacters: 1024,
             timeout,
             cancellationToken),
-        CancellationToken.None);
+        CancellationToken.None,
+        requireActiveContextForDcp: windowsMatchIdentityRequired);
     identityDockerContext = resolved.ContextName;
     identityExpectedEngineId = resolved.ExpectedEngineId;
 }
@@ -242,6 +256,24 @@ IResourceBuilder<ContainerResource> AddPublishedContainer(string resourceName, s
 }
 
 static bool IsEnabled(string? value) => bool.TryParse(value, out var enabled) && enabled;
+
+static Task<bool> ConfirmFixedImagePreparationAsync(IReadOnlyList<WindowsDevelopmentMatchInputs.FixedImage> images)
+{
+    Console.WriteLine("The following fixed Windows match images are missing. Only these exact official pinned images will be fetched:");
+    foreach (var image in images)
+    {
+        Console.WriteLine($"  {image.Reference}");
+        Console.WriteLine($"  Pinned source: {image.PinnedReference}");
+        Console.WriteLine($"  linux/amd64 digest: {image.PlatformDigest}");
+    }
+    if (Console.IsInputRedirected)
+    {
+        Console.Error.WriteLine("Input is redirected or non-interactive. No external fetch was attempted; rerun interactively and enter FETCH to approve.");
+        return Task.FromResult(false);
+    }
+    Console.WriteLine("Enter FETCH to approve this exact plan (anything else stops):");
+    return Task.FromResult(string.Equals(Console.ReadLine(), "FETCH", StringComparison.Ordinal));
+}
 
 const string composeHostNetworkingKey = "Testing:Compose:HostNetworkingEnabled";
 var composeHostNetworkingSetting = builder.Configuration[composeHostNetworkingKey];
@@ -698,7 +730,6 @@ if (IsEnabled(builder.Configuration["Testing:GameControllerVisionOnly"]))
     return 0;
 }
 
-var testingMode = builder.Configuration["Testing:Mode"] ?? "base";
 if (testingMode is not "base" and not "comparison" and not "match")
 {
     throw new InvalidOperationException($"Unsupported Testing:Mode '{testingMode}'. Supported modes are 'base', 'comparison', and 'match'.");
@@ -709,9 +740,19 @@ if (matchReadinessOnly && testingMode != "match")
 {
     throw new InvalidOperationException("Testing:MatchReadinessOnly can only be used with Testing:Mode=match.");
 }
-if (testingMode == "match" && !matchReadinessOnly &&
-    IsEnabled(builder.Configuration["Testing:Match:RequirePreparedInputs"]))
+if (testingMode == "match" && !matchReadinessOnly)
 {
+    if (OperatingSystem.IsWindows())
+    {
+        // Resolve the exact CLI/context/Engine read-only before any direct-entry image or
+        // output preparation, then keep that target bound through every Docker operation.
+        await ResolveDockerIdentityAsync();
+        MatchInputPreparation.ValidateOwnedOutputDirectory(repositoryRoot, AppContext.BaseDirectory);
+        await MatchInputPreparation.PrepareAsync(repositoryRoot, AppContext.BaseDirectory, includeAutoRefAgent: true,
+            allowFetch: false, directMatchMode: true,
+            dockerTarget: new MatchInputPreparation.DockerTarget(
+                identityDockerExecutable, identityDockerContext!, identityExpectedEngineId!));
+    }
     MatchPreparedInputs.RequireAvailable(repositoryRoot, AppContext.BaseDirectory);
 }
 // Resolve the active engine before registering DCP ownership/readiness observers.
@@ -829,6 +870,7 @@ var duckRunId = builder.Configuration["Testing:Diagnostics:RunId"] ?? Guid.NewGu
 IReadOnlyList<ComposeBindMount>? windowsMatchMounts = null;
 if (windowsMatchDirectory is not null)
 {
+    MatchInputPreparation.ValidateOwnedOutputDirectory(repositoryRoot, windowsMatchDirectory);
     if (!OperatingSystem.IsWindows() || !useDevelopmentUdpTransfer ||
         IsEnabled(builder.Configuration["Testing:Compose:PullMissingImages"]) ||
         simulatorImageTag != WindowsDevelopmentMatchInputs.SimulatorTag ||
@@ -1072,8 +1114,16 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
     {
         var prepareMissing = IsEnabled(builder.Configuration["Testing:WindowsMatch:PrepareMissing"]);
         using var deadline = new CancellationTokenSource(prepareMissing ? TimeSpan.FromMinutes(10) : TimeSpan.FromSeconds(30));
+        var confirmMissing = IsEnabled(builder.Configuration["Testing:WindowsMatch:ConfirmMissing"])
+            ? new Func<IReadOnlyList<WindowsDevelopmentMatchInputs.FixedImage>, Task<bool>>(ConfirmFixedImagePreparationAsync)
+            : null;
         var preflight = await WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, identityExpectedEngineId!,
-            new DockerComposeCommandRunner(), deadline.Token, prepareMissing);
+            new DockerComposeCommandRunner(), deadline.Token, prepareMissing, confirmMissing,
+            (builder.Configuration["Testing:WindowsMatch:ApprovedImagePins"] ?? "")
+                .Split(';', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal));
+        var preparedWindowsInputs = MatchInputPreparation.Inspect(repositoryRoot, AppContext.BaseDirectory, includeAutoRefAgent: false);
+        if (preparedWindowsInputs.Missing.Count != 0)
+            throw new InvalidOperationException("Windows match inputs were not prepared before AppHost startup; no match resources were registered.");
         var gameControllerEndpoint = ((IResourceWithEndpoints)gameController.Resource).GetEndpoint("game-controller-control");
         var healthEndpoint = ((IResourceWithEndpoints)duck.Resource).GetEndpoint("vision-health");
         builder.Services.AddHostedService(services => new WindowsDevelopmentMatch(

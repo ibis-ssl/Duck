@@ -54,24 +54,9 @@ internal static class WindowsDevelopmentMatchInputs
 
     internal sealed record FixedImage(string Service, string Reference, string PinnedReference, string PlatformDigest);
 
-    internal static IReadOnlyList<FixedImage> FixedImages { get; } =
-    [
-        new("simulator", $"ghcr.io/ibis-ssl/framework-simulatorcli:{SimulatorTag}",
-            "ghcr.io/ibis-ssl/framework-simulatorcli@sha256:f505fcb144ca5fcadcbfa828c814df0262e3112f6038fdbccf4da10bae580f79",
-            "sha256:9573c7cc1551868010218394147a719a9aefb70469df1a807e85dce0f9aa5554"),
-        new("cm4-sim", $"ghcr.io/ibis-ssl/orion-cm4-sim:{Cm4Tag}",
-            "ghcr.io/ibis-ssl/orion-cm4-sim@sha256:aef193194cce7c1c3729ac344065945b3d92c0a7ccdca0d5036cc472a8bfa61a",
-            "sha256:e67b773e8b1391d755ec93d4dce30af074481fe02c1cdca21754aa1273c6223b"),
-        new("game-controller", "robocupssl/ssl-game-controller:3.20.3",
-            "robocupssl/ssl-game-controller@sha256:d62d772de063c2951f600a0b7898803f97822f4f46a412a731e42f7d82a99dc7",
-            "sha256:bd0d621373098bbf6f27243a2c1b9a219d6402a96dd30b9825ded5258c106721"),
-        new("crane", $"ghcr.io/ibis-ssl/crane:{CraneTag}",
-            "ghcr.io/ibis-ssl/crane@sha256:db6ab99009f98003c2f078e5d0820004a8e726c7a293965e7022ecfdb1bb2a49",
-            "sha256:ce12b180bc689c792178b9c0990038f5f3acab9fd461f914356167cd170d47ac"),
-        new("transfer-base", "mcr.microsoft.com/dotnet/runtime@sha256:0cf09aaccf6a9f68900aed4c73fb28fe25bb59ec85de4dea08ba02240a8635f3",
-            "mcr.microsoft.com/dotnet/runtime@sha256:0cf09aaccf6a9f68900aed4c73fb28fe25bb59ec85de4dea08ba02240a8635f3",
-            "sha256:1bac183f0f5e1b7dd58cf1083fa79e6310d47afe3ca5c9130c910ebba7720929"),
-    ];
+    internal static IReadOnlyList<FixedImage> FixedImages { get; } = MatchInputPreparation.WindowsFixedImagePins
+        .Select(image => new FixedImage(image.Service, image.Reference, image.PinnedReference, image.PlatformDigest))
+        .ToArray();
 
     internal static async Task<string> PrepareImageAsync(FixedImage image,
         Func<string, Task<bool>> exists, Func<string, Task> verify, Func<string, Task> pull)
@@ -117,7 +102,9 @@ internal static class WindowsDevelopmentMatchInputs
     }
 
     internal static async Task<WindowsMatchPreflight> ReadImagesAsync(ComposeSimulationStack stack,
-        string engineId, IComposeCommandRunner runner, CancellationToken cancellationToken, bool prepareMissing = false)
+        string engineId, IComposeCommandRunner runner, CancellationToken cancellationToken, bool prepareMissing = false,
+        Func<IReadOnlyList<FixedImage>, Task<bool>>? confirmMissing = null,
+        IReadOnlySet<string>? approvedImagePins = null)
     {
         if (stack.DockerContextName != DockerContext)
             throw new InvalidOperationException($"The development match requires the active '{DockerContext}' context.");
@@ -218,6 +205,12 @@ internal static class WindowsDevelopmentMatchInputs
                 else if (reference != fixedImage.PinnedReference && await Exists(fixedImage.PinnedReference))
                     await Check(fixedImage.PinnedReference);
             }
+            var missingImages = references.Where(pair => !prepared.ContainsKey(pair.Service))
+                .Select(pair => FixedImages.Single(image => image.Service == pair.Service)).ToArray();
+            if (approvedImagePins is not null && missingImages.Any(image => !approvedImagePins.Contains(image.PinnedReference)))
+                throw new InvalidOperationException("A fixed Windows image is missing outside the approved preparation plan; no image was pulled and Duck was not started.");
+            if (missingImages.Length > 0 && confirmMissing is not null && !await confirmMissing(missingImages))
+                throw new InvalidOperationException("Fixed image preparation was not explicitly approved; Duck was not started.");
             foreach (var (service, reference) in references)
             {
                 var fixedImage = FixedImages.Single(image => image.Service == service);
@@ -246,6 +239,18 @@ internal static class WindowsDevelopmentMatchInputs
                     stack.Services.Single(item => item.ServiceName == service).UsePreparedImage(actual.Reference);
             }
             stack.Services.Single(item => item.ServiceName == "development-udp-transfer").UsePreparedPlatform();
+            // Preparation may pull only the approved missing pins above. Before Docker Compose
+            // can start any resource, independently read every immutable execution reference
+            // again and fail closed if its platform, digest, or local presence changed.
+            images.Clear();
+            foreach (var image in FixedImages)
+            {
+                var actual = await Inspect(image.Service, image.PinnedReference);
+                VerifyFixedImage(image, actual);
+                if (actual.Reference != image.PinnedReference)
+                    throw new InvalidDataException($"Final fixed image reference differs from the approved digest for {image.Service}; no match resources were started.");
+                images.Add(actual);
+            }
             await VerifyEngine();
         }
         else

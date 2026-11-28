@@ -140,11 +140,12 @@ jobs:
 
           readelf --file-header "$output_dir/cm4-transport-control" \
             | sed -n '/Class:/p; /Data:/p; /Machine:/p'
-          if readelf --program-headers "$output_dir/cm4-transport-control" | grep -q 'INTERP'; then
+          program_headers="$(readelf --program-headers "$output_dir/cm4-transport-control")"
+          if grep -q 'INTERP' <<< "$program_headers"; then
             echo 'static helper unexpectedly declares an ELF interpreter' >&2
             exit 1
           fi
-          dynamic_entries="$(readelf --dynamic "$output_dir/cm4-transport-control" 2>&1 || true)"
+          dynamic_entries="$(readelf --dynamic "$output_dir/cm4-transport-control" 2>&1)"
           if grep -q '(NEEDED)' <<< "$dynamic_entries"; then
             echo 'static helper unexpectedly declares dynamic dependencies' >&2
             exit 1
@@ -200,9 +201,22 @@ jobs:
                       stream.close()
           PY
 
-          apphost_debug_assets="$GITHUB_WORKSPACE/Testing/Duck.Testing.AppHost/obj/Debug/net10.0"
+          apphost_debug_assets="$GITHUB_WORKSPACE/Testing/Duck.Testing.AppHost/bin/Debug/net10.0"
           mkdir -p "$apphost_debug_assets"
           install -m 0755 "$output_dir/cm4-transport-control" "$apphost_debug_assets/cm4-transport-control"
+          sha256sum "$output_dir/cm4-transport-control" \
+            native/cm4-transport/control_main_posix.c \
+            native/cm4-transport/transport_control_frontend.c \
+            native/cm4-transport/transport_control_frontend.h \
+            native/cm4-transport/transport_core.c \
+            native/cm4-transport/transport_core.h \
+            native/cm4-transport/transport_path_policy.c \
+            native/cm4-transport/transport_path_policy.h \
+            native/cm4-transport/transport_server_posix.c \
+            native/cm4-transport/transport_server_posix.h \
+            > "$output_dir/cm4-transport-control.sha256"
+          install -m 0644 "$output_dir/cm4-transport-control.sha256" \
+            "$apphost_debug_assets/cm4-transport-control.sha256"
 
       - name: Build AutoRef game-log activation agent
         shell: bash
@@ -211,8 +225,21 @@ jobs:
           results_dir="$GITHUB_WORKSPACE/artifacts/test-results"
           mkdir -p "$results_dir"
           bash scripts/build_autoref_game_log_agent.sh \
-            "$GITHUB_WORKSPACE/Testing/Duck.Testing.AppHost/obj/Debug/net10.0/autoref-game-log-agent.jar" \
+            "$GITHUB_WORKSPACE/Testing/Duck.Testing.AppHost/bin/Debug/net10.0/autoref-game-log-agent.jar" \
             "$results_dir"
+
+      - name: Prepare Linux match Docker contexts for tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet publish Tracker/Tracker.RuntimeHost/Tracker.RuntimeHost.csproj \
+            --configuration Release \
+            --output Tracker/Tracker.RuntimeHost/bin/Release/net10.0/publish \
+            -m:1 /nr:false
+          dotnet publish Testing/Duck.Testing.RefereeDriver.Host/Duck.Testing.RefereeDriver.Host.csproj \
+            --configuration Release \
+            --output Testing/Duck.Testing.RefereeDriver.Host/bin/Release/net10.0/publish \
+            -m:1 /nr:false
 
       - name: Run dotnet test
         id: dotnet_test
@@ -675,19 +702,33 @@ jobs:
           readelf --file-header "$cm4_helper_dir/cm4-transport-control" \
             | sed -n '/Class:/p; /Data:/p; /Machine:/p' \
             > "$results_dir/cm4-helper-elf-header.txt" || exit $?
-          if readelf --program-headers "$cm4_helper_dir/cm4-transport-control" | grep -q 'INTERP'; then
+          program_headers="$(readelf --program-headers "$cm4_helper_dir/cm4-transport-control")" || exit $?
+          if grep -q 'INTERP' <<< "$program_headers"; then
             echo 'static CM4 helper unexpectedly declares an ELF interpreter' >&2
             exit 1
           fi
-          dynamic_entries="$(readelf --dynamic "$cm4_helper_dir/cm4-transport-control" 2>&1 || true)"
+          dynamic_entries="$(readelf --dynamic "$cm4_helper_dir/cm4-transport-control" 2>&1)" || exit $?
           if grep -q '(NEEDED)' <<< "$dynamic_entries"; then
             echo 'static CM4 helper unexpectedly declares dynamic dependencies' >&2
             exit 1
           fi
-          apphost_debug_assets="$GITHUB_WORKSPACE/Testing/Duck.Testing.AppHost/obj/Debug/net10.0"
+          sha256sum "$cm4_helper_dir/cm4-transport-control" \
+            native/cm4-transport/control_main_posix.c \
+            native/cm4-transport/transport_control_frontend.c \
+            native/cm4-transport/transport_control_frontend.h \
+            native/cm4-transport/transport_core.c \
+            native/cm4-transport/transport_core.h \
+            native/cm4-transport/transport_path_policy.c \
+            native/cm4-transport/transport_path_policy.h \
+            native/cm4-transport/transport_server_posix.c \
+            native/cm4-transport/transport_server_posix.h \
+            > "$cm4_helper_dir/cm4-transport-control.sha256" || exit $?
+          apphost_debug_assets="$GITHUB_WORKSPACE/Testing/Duck.Testing.AppHost/bin/Debug/net10.0"
           mkdir -p "$apphost_debug_assets"
           install -m 0755 "$cm4_helper_dir/cm4-transport-control" \
             "$apphost_debug_assets/cm4-transport-control" || exit $?
+          install -m 0644 "$cm4_helper_dir/cm4-transport-control.sha256" \
+            "$apphost_debug_assets/cm4-transport-control.sha256" || exit $?
           test -x "$apphost_debug_assets/cm4-transport-control" || exit 1
 
           bash scripts/build_autoref_game_log_agent.sh \
@@ -707,12 +748,18 @@ jobs:
             echo 'CM4 transport helper was not copied into the AppHost output.' >&2
             exit 1
           fi
-          apphost_autoref_agent="$GITHUB_WORKSPACE/Testing/Duck.Testing.AppHost/bin/Debug/net10.0/autoref-game-log-agent.jar"
-          if [[ ! -f "$apphost_autoref_agent" ]] || ! cmp -s \
-            "$apphost_debug_assets/autoref-game-log-agent.jar" "$apphost_autoref_agent"; then
-            echo 'AutoRef game-log activation agent was not copied into the AppHost output.' >&2
+          test -f "$GITHUB_WORKSPACE/Testing/Duck.Testing.AppHost/bin/Debug/net10.0/cm4-transport-control.sha256" || {
+            echo 'CM4 transport comparison file was not copied into the AppHost output.' >&2
+            exit 1
+          }
+          if [[ ! -f "$apphost_debug_assets/autoref-game-log-agent.jar" ]]; then
+            echo 'AutoRef game-log activation agent was not prepared in the AppHost output.' >&2
             exit 1
           fi
+          test -f "$GITHUB_WORKSPACE/Testing/Duck.Testing.AppHost/bin/Debug/net10.0/autoref-game-log-agent.jar.sha256" || {
+            echo 'AutoRef comparison file was not copied into the AppHost output.' >&2
+            exit 1
+          }
           stat -c 'mode=%a size=%s path=%n' "$apphost_cm4_helper" \
             > "$results_dir/cm4-helper-apphost-output.txt"
 

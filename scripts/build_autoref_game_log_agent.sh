@@ -23,3 +23,4 @@ jar --create --file "$output_jar" --manifest "$build_root/manifest.mf" -C "$clas
   2> "$evidence_dir/autoref-game-log-agent-jar.stderr.log"
 jar --list --file "$output_jar" > "$evidence_dir/autoref-game-log-agent-contents.txt"
 sha256sum "$output_jar" > "$evidence_dir/autoref-game-log-agent.sha256"
+sha256sum "$output_jar" "$agent_source" > "$output_jar.sha256"

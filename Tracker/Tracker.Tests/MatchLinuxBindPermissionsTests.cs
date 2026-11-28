@@ -91,18 +91,30 @@ public sealed class MatchLinuxBindPermissionsTests
         Assert.Equal(tempMode, File.GetUnixFileMode(Path.GetTempPath()));
     }
 
-    private static Task<IDistributedApplicationTestingBuilder> CreateMatchModelAsync()
+    private static async Task<IDistributedApplicationTestingBuilder> CreateMatchModelAsync()
     {
         var key = "issue51-permission-test-" + Guid.NewGuid().ToString("N");
+        const string expectedEngineId = "issue51-permission-test-engine";
+        var fakeDockerExecutable = AppHostApplicationModelTests.CreateFakeDockerExecutable(expectedEngineId);
         // CreateAsync composes the model only; never Build/Start this fixture or launch Docker.
-        return DistributedApplicationTestingBuilder.CreateAsync<Projects.Duck_Testing_AppHost>(
-        [
-            "--Testing:Mode=match",
-            "--Testing:Diagnostics:RunId=" + key,
-            "--Testing:StackOwnership:StackId=" + key,
-            "--Testing:StackOwnership:LockPath=" + Path.Combine(Path.GetTempPath(), key + ".lock"),
-            "--Testing:Crane:FixtureManifestPath=" + Path.Combine(Path.GetTempPath(), key + ".json"),
-        ]);
+        try
+        {
+            return await DistributedApplicationTestingBuilder.CreateAsync<Projects.Duck_Testing_AppHost>(
+            [
+                "--Testing:Mode=match",
+                "--Testing:IdentityControl:DockerContext=desktop-linux",
+                "--Testing:IdentityControl:ExpectedEngineId=" + expectedEngineId,
+                "--Testing:IdentityControl:DockerExecutable=" + fakeDockerExecutable,
+                "--Testing:Diagnostics:RunId=" + key,
+                "--Testing:StackOwnership:StackId=" + key,
+                "--Testing:StackOwnership:LockPath=" + Path.Combine(Path.GetTempPath(), key + ".lock"),
+                "--Testing:Crane:FixtureManifestPath=" + Path.Combine(Path.GetTempPath(), key + ".json"),
+            ]);
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(fakeDockerExecutable)!, recursive: true);
+        }
     }
 
     [DllImport("libc", EntryPoint = "getegid")]

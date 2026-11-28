@@ -140,33 +140,57 @@ publish_project \
   "Duck.Testing.RefereeDriver.Host.runtimeconfig.json"
 
 native_helper="${RUNNER_TEMP:?RUNNER_TEMP is required}/cm4-transport-native/cm4-transport-control"
+native_helper_comparison="$native_helper.sha256"
 if [[ ! -f "$native_helper" ]]; then
   printf 'Required statically verified CM4 transport helper is missing: %s\n' "$native_helper" >&2
   exit 1
 fi
+if [[ ! -f "$native_helper_comparison" ]] || [[ "$(wc -l < "$native_helper_comparison" | tr -d ' ')" != 10 ]]; then
+  printf 'Required ten-line CM4 helper comparison file is missing or incomplete: %s\n' "$native_helper_comparison" >&2
+  exit 1
+fi
 
 apphost_project="$repo_root/Testing/Duck.Testing.AppHost"
-apphost_staging="$apphost_project/obj/Release/net10.0"
 apphost_build_output="$apphost_project/bin/Release/net10.0"
 apphost_publish="$publish_root/Duck.Testing.AppHost"
-mkdir -p "$apphost_staging" "$apphost_publish"
-install -m 0755 "$native_helper" "$apphost_staging/cm4-transport-control"
+mkdir -p "$apphost_build_output" "$apphost_publish"
+apphost_helper="$apphost_build_output/cm4-transport-control"
+apphost_helper_comparison="$apphost_build_output/cm4-transport-control.sha256"
+if [[ -e "$apphost_helper" || -e "$apphost_helper_comparison" ]]; then
+  if [[ ! -f "$apphost_helper" || ! -f "$apphost_helper_comparison" ]] || \
+    ! cmp -s "$native_helper" "$apphost_helper" || \
+    ! cmp -s "$native_helper_comparison" "$apphost_helper_comparison"; then
+    echo 'Existing AppHost Release helper pair is incomplete or mismatched; leaving it untouched.' >&2
+    exit 1
+  fi
+else
+  install -m 0755 "$native_helper" "$apphost_helper"
+  install -m 0644 "$native_helper_comparison" "$apphost_helper_comparison"
+fi
 dotnet build "$apphost_project" \
   --configuration Release \
   --no-restore \
   >"$evidence_root/Duck.Testing.AppHost.build.stdout.log" \
   2>"$evidence_root/Duck.Testing.AppHost.build.stderr.log"
 
-apphost_helper="$apphost_build_output/cm4-transport-control"
 if [[ ! -f "$apphost_helper" ]]; then
   printf 'Required helper is missing from the AppHost build output: %s\n' "$apphost_helper" >&2
+  exit 1
+fi
+if [[ ! -f "$apphost_helper_comparison" ]]; then
+  printf 'Required helper comparison file is missing from the AppHost build output: %s\n' "$apphost_helper_comparison" >&2
   exit 1
 fi
 if ! cmp -s "$native_helper" "$apphost_helper"; then
   printf 'AppHost build output differs from the statically verified CM4 helper.\n' >&2
   exit 1
 fi
+if ! cmp -s "$native_helper_comparison" "$apphost_helper_comparison"; then
+  printf 'AppHost build output differs from the CM4 helper comparison file.\n' >&2
+  exit 1
+fi
 cp -- "$apphost_helper" "$apphost_publish/cm4-transport-control"
+cp -- "$apphost_helper_comparison" "$apphost_publish/cm4-transport-control.sha256"
 
 python3 "$repo_root/scripts/tests/test-debughost-portable-pdb.py"
 
@@ -190,6 +214,8 @@ mkdir -p "$bundle_root/RuntimeHost" "$bundle_root/Duck.Testing.AppHost"
 cp -a "$publish_root/Tracker.RuntimeHost/." "$bundle_root/RuntimeHost/"
 install -m 0755 "$apphost_publish/cm4-transport-control" \
   "$bundle_root/Duck.Testing.AppHost/cm4-transport-control"
+install -m 0644 "$apphost_publish/cm4-transport-control.sha256" \
+  "$bundle_root/Duck.Testing.AppHost/cm4-transport-control.sha256"
 
 python3 - "$bundle_root" "$repo_root" <<'PY'
 import hashlib
@@ -227,6 +253,8 @@ if not any(item["path"] == "RuntimeHost/Tracker.RuntimeHost.dll" for item in ass
     raise SystemExit("RuntimeHost publish output is incomplete.")
 if not any(item["path"] == "Duck.Testing.AppHost/cm4-transport-control" for item in assets):
     raise SystemExit("Verified CM4 helper is missing from the bundle.")
+if not any(item["path"] == "Duck.Testing.AppHost/cm4-transport-control.sha256" for item in assets):
+    raise SystemExit("Verified CM4 helper comparison file is missing from the bundle.")
 
 manifest = {
     "schemaVersion": 1,
