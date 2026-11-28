@@ -77,8 +77,8 @@ Windows 上の `AppHost` と `Docker Desktop` の比較モードでは、同一�
 | `ACTIVE` 後に新しい `Yellow` `Vision` がない | 期限までに取得できなければ `VISION_INGRESS_FAILURE`。 |
 | ロボットの移動 | 同じ `Yellow` のロボット ID が 100 mm 以上移動したことを確認する。 |
 | 比較・最終状態 | Duck、ER-Force、TIGERs の 3 役割、3 組の `Compared`、最終審判状態の準備完了と、進行指令・指令番号の一致を確認する。 |
-| 移動・比較の期限切れ | `DCP_MOTION_FAILURE` とする。 |
-| 進行指令の喪失 | `HALT` または直接の再開指令を次に持つ `STOP` で、残り時間があれば再開を待つ。再開対象外または期限超過済みなら `REFEREE_STATE_LOSS`。 |
+| 移動・比較・最終審判確認中の期限切れ | 期限による待機の中断は `DCP_MOTION_FAILURE` とする。最終審判確認中も進行指令を監視し、状態喪失と判定した場合は再開可否の判定へ進む。 |
+| 進行指令の喪失 | `HALT` または直接の再開指令を次に持つ `STOP` で、残り時間があれば再開を待つ。再開対象外、または再開可否の判定時点で `motionBudget.IsCancellationRequested` が真なら `REFEREE_STATE_LOSS`。状態喪失を観測した瞬間ではなく、診断の取得を含む処理後の判定時点で確認する。 |
 | 再開待ちの期限切れ | 残り時間で進行状態へ戻れなければ `DCP_MOTION_FAILURE`。再開成功時は新しい観測時刻と `Vision` を基準に戻る。 |
 | 進行指令の観測時刻の欠落 | `REFEREE_FIXTURE_FAILURE`。 |
 | 最終審判情報が未準備・欠落 | `REFEREE_FINAL_STATE_NOT_READY`。 |
@@ -91,6 +91,8 @@ Windows 上の `AppHost` と `Docker Desktop` の比較モードでは、同一�
 | --- | --- | --- |
 | 設定の欠落・不正値 | 別実行の設定ファイル、不正なチーム名、`BLUE` を拒否する。 | [`CraneFixtureSettingsTests.cs`](../../Tracker.Tests/CraneFixtureSettingsTests.cs)、[`CraneFixtureManifestTests.cs`](../../Tracker.Tests/CraneFixtureManifestTests.cs) |
 | チーム情報の欠落と回復 | 最大 3 回の設定要求、1 秒の間隔と確認猶予、最大 10 秒の回復期限を守る。 | [`RefereeReadinessStateTests.cs`](../../Tracker.Tests/RefereeReadinessStateTests.cs) |
+| 起動制御による回復 | チーム情報の欠落・不一致で準備未完了となり、有効な情報で復旧する。中断時は所有資源を後始末する。 | [`DockerContainerWrapperLifecycleTests.cs`](../../Tracker.Tests/DockerContainerWrapperLifecycleTests.cs) の `RealGameControllerMonitorDrivesWrapperThroughMissingMismatchRecoveryAndCancellationCleanup` |
+| 起動制御の回復期限 | 3 回の設定要求の後も 10 秒の期限までは回復中とし、期限に達すると失敗終了して後始末する。 | 同上の `RealGameControllerMonitorKeepsWrapperRecoveringUntilTenSecondDeadline` |
 | 移動の入力境界 | `Yellow` の検出なし、別 ID、100 mm 未満は移動成功と判定しない。 | [`RobotMotionAcceptanceVerifierTests.cs`](../../Tracker.Tests/RobotMotionAcceptanceVerifierTests.cs) の `FindMovement_DoesNotTreatAFrameWithoutYellowDetectionsAsMovement`、`FindMovement_RequiresTheSameTeamAndRobotIdentity`、`FindMovement_RequiresTheMinimumDistanceAndReportsObservedMovement` |
 | 進行前の検出 | 古い検出では移動成功と判定せず、新しい基準からの移動だけを受け付ける。 | [`AspireFullStackAcceptanceTests.cs`](../../Tracker.Tests/AspireFullStackAcceptanceTests.cs) の `PreActiveCachedYellowFrameCannotSatisfyMotionAfterActiveBaseline` |
 | 比較待ちの期限超過 | 最後の観測応答を失敗診断に含める。 | 同上の `LiveComparisonWaitIncludesLastHealthResponseWhenPredicateTimesOut` |
@@ -108,7 +110,9 @@ Windows 上の `AppHost` と `Docker Desktop` の比較モードでは、同一�
 | --- | --- |
 | 初回の検出が期限内に届かない | 共通の期限を消費し、`VISION_INGRESS_FAILURE` になることを確認する。 |
 | 再開を含む共通期限 | 状態喪失から再開し、新しい基準を取得しても 60 秒の期限が補充されないことを確認する。 |
-| 再開対象だが残り時間がない、または再開待ちで期限切れ | 状態喪失時に期限超過済みの場合と再開待ち中の期限切れを区別する。 |
+| 再開対象だが残り時間がない、または再開待ちで期限切れ | 再開可否の判定時点で期限超過済みの場合と再開待ち中の期限切れを区別する。 |
+| 進行指令の観測時刻の欠落 | 対応する観測時刻を取得できない場合に `REFEREE_FIXTURE_FAILURE` となることを確認する。 |
+| 最終審判確認中の期限切れと状態喪失 | 応答待ちの期限切れは `DCP_MOTION_FAILURE`、並行監視で状態喪失を検出した場合は再開可否の判定へ進むことを確認する。 |
 
 追加のテスト実装および実行は本整備の対象外とする。
 
