@@ -12,7 +12,7 @@
 
 - `Tracker.DebugHost` の CaptureOn の記録単位と比較ログの関連付け
 - `TrackerConnectionLib` を使った official tracker packet のキャプチャー
-- CaptureOn の1回の記録保存先に、本体、記録情報、描画状態、トラッカーパケットの状態記録、診断標本をそれぞれ別ファイルとして保存する契約。過去の記録情報に残る旧診断ログの保存先は、読み取りに限って参照する
+- CaptureOn の1回の記録保存先に、本体、記録情報、トラッカーパケットの状態記録、診断標本を別ファイルとして保存する契約。旧診断ログ、描画状態、対応記録は既存の読み取り契約であり、現行ホストでの生成は要件としない
 - CaptureOn の比較に使う診断標本、状態記録、対応付けの読み取り契約。起動単位 MCAP のホスト診断ログは後述の課題 #151 節で定め、記録情報から参照しない
 - `/diagnostics` または `Tracker.CaptureReplay` で、後から外部トラッカーのスナップショットを再生・比較表示するための入力契約
 
@@ -119,14 +119,16 @@ tracker packet snapshot の主記録は、既存の `.tracker-diagnostics.log` �
 
 session folder は `VisionReceiver:PacketCapture:DirectoryPath` 配下に作成し、名前には既存の `<prefix>-<timestamp>-<guid>` 形式の共通名を使う。フォルダ内のファイル名も同じ共通名を含めるか、または `packets.jsonl.gz` のような用途名を使う。どちらの場合も capture metadata から相対パスで辿れるようにし、既存の共通名を揃える考え方は、session folder 名またはフォルダ内のファイル名で維持する。
 
-session folder には、少なくとも次を配置できるようにする。
+現行の [ホスト登録](../../Tracker.DebugHost/Program.cs) と各保存処理に基づく記録の生成経路を示す。CaptureOn が有効な場合に、入力や採取に応じて次の成果物を同じ記録単位へ保存する。
 
-- キャプチャー本体
-- capture metadata
-- トラッカーの診断用の補助ファイルと `diagnostics-samples.jsonl`
-- render snapshot（旧形式の表示やフィールド形状などの補助情報）
-- tracker packet snapshot の snapshot sidecar（JSONL）
-- alignment sidecar（JSONL）
+| 成果物 | 生成経路 |
+| --- | --- |
+| キャプチャー本体 | `VisionReceiverService` の受信から `VisionPacketCaptureWriter` へ渡す |
+| 記録情報 | `VisionPacketCaptureSession` が記録開始時に生成し、各保存処理が更新する |
+| `diagnostics-samples.jsonl` | `DiagnosticsSampleHostedService` が [診断標本の採取処理](../../Tracker.DebugHost/Tracking/DiagnosticsSampleCaptureLoop.cs) を呼ぶ。表示画面の有無に依存しない |
+| `tracker-packet-snapshots.jsonl` | 追跡受信が有効な場合に `TrackerConnectionLibSnapshotRecorder` が受信した追跡パケットを保存する |
+
+[記録情報の生成処理](../../Tracker.DebugHost/Vision/VisionPacketCaptureSession.cs) が示す旧診断ログ、描画記録、対応記録への相対パスは、ファイルの生成を意味しない。描画・対応記録の書き込み処理は依存登録されているが、現行ホストには `CaptureFrame`、`CaptureRenderSnapshot`、`CaptureDiagnosticsEntry` を呼ぶ生成経路がない。診断標本の採取処理もこれらを呼ばない。旧形式・部品試験の契約として以下に残る説明は、このホスト生成経路と区別する。
 
 記録情報には保存先と、キャプチャー本体、診断標本、画面表示用の補助ファイル、追跡結果・時刻の対応付け記録の補助ファイルへの相対パスを記録する。過去の記録情報に `DiagnosticsLogPath` がある場合は、旧形式の診断ログを既存の読み取り処理で読むために使う。新規 CaptureOn の `DiagnosticsLogPath` は既存の診断標本表示との対応付けに使う値であり、旧形式のログや起動単位の MCAP を生成する設定ではない。起動ごとの MCAP は記録情報から参照しない。`DiagnosticsSampleLog`、`TrackerSnapshotLog`、`TrackerSnapshotAlignmentLog` は、それぞれ作成状態・記録数・省略数・エラー数を個別に保持する。一つの補助ファイルの成否を他の成否に当てはめない。
 
@@ -149,7 +151,7 @@ sidecar JSONL の各記録は、後から外部トラッカーの追跡結果を
 - 元データから作れるボール・ロボット数、チーム・ロボット ID、代表位置、表示元情報の概要など、比較・一覧表示用の概要情報
 - デコード失敗、追跡フレームの欠落、時刻の欠落などを示す、処理を省略した理由やエラーの情報
 
-tracker snapshot の alignment sidecar は、`tracker-packet-snapshots.jsonl` とは別の `tracker-snapshot-alignment.jsonl` とする。スナップショット記録自体へ診断記録との対応を埋め込むと、同じスナップショットを複数の診断記録、Field source、aggregate source から参照するときに、重複と後方互換の分岐が増える。また、snapshot sidecar の破損と、対応付け情報の破損を分けて扱いにくくなる。別ファイルにすることで、前者は受信パケットの主記録、後者は再生用の索引として責務を分け、対応付けが欠落または破損しても、元のスナップショット保存の成否を独立に診断できる。
+既存記録の読み取りと部品試験で扱う tracker snapshot の alignment sidecar は、`tracker-packet-snapshots.jsonl` とは別の `tracker-snapshot-alignment.jsonl` とする。スナップショット記録自体へ診断記録との対応を埋め込むと、同じスナップショットを複数の診断記録、Field source、aggregate source から参照するときに、重複と後方互換の分岐が増える。また、snapshot sidecar の破損と、対応付け情報の破損を分けて扱いにくくなる。別ファイルにすることで、前者は受信パケットの主記録、後者は再生用の索引として責務を分け、対応付けが欠落または破損しても、元のスナップショット保存の成否を独立に診断できる。
 
 alignment sidecar の各記録は、CaptureOn 中の diagnostics sample tick または旧形式の診断記録と tracker source snapshot を同じキャプチャーの時系列で対応付けるため、少なくとも次を保持する。新規記録の `Vision Input` / `ibis tracker` は diagnostics sample sidecar 自体から復元し、alignment sidecar は主に外部トラッカーの tracker snapshot を選択時点へ対応付けるために使う。
 
@@ -248,9 +250,9 @@ tracker snapshot の比較は、timeline scrubber の操作や playback tick の
 
 新規記録の再生位置は diagnostics sample tick で進む。`Vision Input` と `ibis tracker` は各 diagnostics sample tick に保存された未加工入力・追跡結果の概要を使い、ER-FORCE のように外部トラッカーがより高頻度でも、外部側の受信時点だけを replay timeline へ追加しない。外部トラッカーは選択中の diagnostics sample tick に対応する保存済みの alignment sidecar、またはその時点以前の latest-before snapshot を描画・比較へ使う。
 
-保存時の alignment sidecar は、外部トラッカーを含む tracker source snapshot を diagnostics sample tick などの診断側の選択時点へ対応付ける補助索引として使う。高頻度な外部トラッカーの各 tracker snapshot は失わず保存するが、新規記録の replay timeline の選択軸は diagnostics sample sidecar とし、`Vision Input` / `ibis tracker` を render snapshot から復元するためには使わない。
+既存の alignment sidecar がある場合は、外部トラッカーを含む tracker source snapshot を診断側の選択時点へ対応付ける補助索引として読む。現行ホストで新たに生成する契約ではない。高頻度な外部トラッカーの各 tracker snapshot は失わず保存するが、新規記録の replay timeline の選択軸は diagnostics sample sidecar とし、`Vision Input` / `ibis tracker` を render snapshot から復元するためには使わない。
 
-保存形式は既存ファイル名 `tracker-snapshot-alignment.jsonl` を維持し、第2版の整理された記録へ置き換えることを推奨する。別の補助ファイルは、capture metadata、状態、読み取り処理、手動検証の分岐が増え、性能面でも不利なため作らない。互換性は `TRACKER-059` の非要件とし、第1版の読み取りによる代用、省略可能な項目による代用、旧位置引数のコンストラクターを維持するための分岐は入れない。
+既存の対応記録の保存形式は `tracker-snapshot-alignment.jsonl` の第2版の仕様とする。以下は既存記録の読み取りと部品の契約であり、現行ホストの生成要件ではない。別の補助ファイルは、capture metadata、状態、読み取り処理、手動検証の分岐が増え、性能面でも不利なため作らない。互換性は `TRACKER-059` の非要件とし、第1版の読み取りによる代用、省略可能な項目による代用、旧位置引数のコンストラクターを維持するための分岐は入れない。
 
 第2版の記録は、`replayTimelineIndex`、`replayTimelineReceivedAt`、`replayTimelineKind`、`diagnosticsLineNumber?`、`renderFrameNumber?`、`renderReceivedAt?`、`renderMatchRule`、`sourceKey`、`sourceRole`、`sourceLabel`、`remoteEndpoint`、`trackerSnapshotRecordIndex?`、`trackerSnapshotReceivedAt?`、`receivedAtDeltaTicks`、`status` を明示的な項目として持つ。読み取り処理はログを開くときに第2版の JSONL を 1 回だけ読み、再生時点の配列、表示元識別子の索引、基準時点以前の最新描画を探す索引、トラッカーの表示元の索引を構築する。
 
@@ -374,11 +376,11 @@ Field source の選択肢は次の通りとする。
 
 - DC-01：CaptureOn 中に見えている追跡パケットを、自前のパケットも除外せず補助 JSONL ファイルに保存できる。
 - DC-02：トラッカーの受信処理は起動時に解決した自前トラッカーの送信先を既定で監視し、`Tracker:Receive:MulticastAddress` / `Port` の指定時は受信処理独自の受信先を監視できる。
-- DC-03：同じ CaptureOn の記録単位で生成されるキャプチャー、capture metadata、トラッカーの診断記録、`diagnostics-samples.jsonl`、render snapshot、tracker packet snapshot の snapshot sidecar（JSONL）、alignment sidecar（JSONL）が一つの session folder にまとまる。異なる CaptureOn の開始時点に属するログは別フォルダに分かれる。
-- DC-04：capture metadata から session folder と、各ファイルへの相対パスを辿れる。
+- DC-03：現行ホストで生成するキャプチャー本体、記録情報、診断標本、受信した追跡パケットの状態記録が一つの記録単位の保存先にまとまる。異なる CaptureOn の開始時点に属する記録は別フォルダに分かれる。旧診断ログ、描画記録、対応記録の同時生成は要件としない。
+- DC-04：記録情報から保存先と各記録への相対パスを辿れる。参照情報と実ファイルの存在を区別し、旧形式の参照があっても生成済みとは扱わない。
 - DC-05：Capture Off から再度記録を開始するときに、session folder とスナップショットの書き込み処理が切り替わり、前のフォルダへ追記しない。
 - DC-06：他のトラッカーが存在しない新規記録でも diagnostics sample sidecar を作成でき、`Vision Input` / `ibis tracker` を同じ diagnostics sample tick から再生できる。旧 render snapshot だけの記録は機能制限付きの旧形式として扱う。
-- DC-07：旧診断ログ・旧 render snapshot の補助ファイルは現行の比較再生へ代用しない。diagnostics sample sidecar がある最新経路では `Vision Input` / `ibis tracker` を diagnostics sample tick の採取記録から復元し、tracker snapshot / alignment sidecar がある場合だけ外部トラッカーの比較情報を追加する。
+- DC-07：旧診断ログ・旧 render snapshot の補助ファイルは現行の比較再生へ代用しない。diagnostics sample sidecar がある最新経路では `Vision Input` / `ibis tracker` を diagnostics sample tick の採取記録から復元し、tracker snapshot の記録がある場合は外部トラッカーの比較情報を追加する。既存の alignment sidecar があれば優先するが、新規生成を必須としない。
 - DC-08：外部トラッカーのスナップショットを、`Tracker.CaptureReplay` の CLI 出力と `/diagnostics` の `Tracker Comparison` 領域と再生機能で、再生・比較表示できる。
 - DC-09：`/diagnostics` の左右のフィールド表示で `Vision Input`、`ibis tracker`、`External`、`Unknown`、source label を選択でき、既定は左 `Vision Input`、右 `ibis tracker` とする。新規記録の既定2表示元は diagnostics sample sidecar の同一 diagnostics sample tick から復元される。
 - DC-10：`Tracker Comparison` 領域を折りたたんでも、Field source selector とフィールド描画を使える。
@@ -386,7 +388,7 @@ Field source の選択肢は次の通りとする。
 - DC-12：外部トラッカーが diagnostics sample tick より高頻度でも、新規記録の再生位置は diagnostics sample tick で進む。外部トラッカーは選択中の diagnostics sample tick に対応する alignment sidecar、または選択時点以前の latest-before snapshot として表示・比較する。
 - DC-13：等倍速の `Play` は毎秒30回相当の表示更新で、wall-clock の経過時間に対応する最新の replay timeline tick へ追従し、高頻度な更新を全件逐次描画して遅れ続けない。
 - DC-14：再生 UI は再生・早送り・停止の従来のボタン配置を持ち、速度選択側に `等倍速`、`4x`、`16x`、`64x` の小さなタブを表示する。
-- DC-15：保存時の alignment sidecar は、外部トラッカーの tracker snapshot と diagnostics sample tick などの診断側の選択時点を対応付け、対応がない場合でも latest-before snapshot を選ぶための索引として使える。
+- DC-15：現行ホストの診断標本と追跡パケットの状態記録から、選択時点以前の同じ表示元の最新状態を選べる。既存の対応記録がある場合の読み取りと、対応記録を直接書く部品の契約は別であり、現行ホストへの生成の組み込みを要件としない。
 - DC-16：再生位置のドラッグ、再生更新、表示元変更で、追跡パケットや対応付けの補助 JSONL ファイル全体を再読込しない。
 
 
@@ -408,10 +410,10 @@ Field source の選択肢は次の通りとする。
 | --- | --- | --- |
 | DC-01 | `TrackerCaptureOnSessionSnapshotContractTests`、試験計画：自前と外部の受信パケットを記録 | 両者の追跡記録を保存 |
 | DC-02 | 試験計画：送信先を変えずに受信先の上書き有無を比較 | 既定と指定受信先で受信 |
-| DC-03、DC-04 | `TrackerCaptureOnSessionSnapshotContractTests.CaptureOnSession_MetadataListsRelativePathsUnderOneSessionFolder` | 生パケット、記録情報、診断記録、描画記録の存在と相対パスを検査。追跡記録と対応記録のファイルの存在は検査せず、相対パスと記録情報上の未作成・記録数0を確認 |
+| DC-03、DC-04 | `TrackerCaptureOnSessionSnapshotContractTests.CaptureOnSession_MetadataListsRelativePathsUnderOneSessionFolder` | 生パケット、記録情報、診断記録、描画記録の存在と相対パスを検査。ただし後二者は `TrackerCoordinatorTestFactory.CaptureArtifactObserver` が試験用に生成。追跡記録と対応記録は相対パスと記録情報上の未作成・記録数0を検査するだけ |
 | DC-03、DC-04 | `VisionPacketCaptureTests.Capture_WhenEnabled_WritesDiagnosticsSampleSidecarMetadataAndRecords` | 診断標本の保存、記録情報の相対パス、作成状態、記録数2を検査 |
-| DC-03、DC-04 | `TrackerCaptureOnSessionSnapshotContractTests.TrackerSnapshotAlignmentWriter_WritesSeparateSidecarAndMetadata` | 追跡記録と対応記録の存在と相対パスを検査し、対応記録の件数と外部追跡との対応を確認 |
-| DC-03、DC-04 | 未実施の試験計画：一つの記録単位で全成果物を同時に生成する | 全成果物が同じ保存先に存在し、記録情報から相対パスで辿れる |
+| DC-03、DC-04、DC-15 | `TrackerCaptureOnSessionSnapshotContractTests.TrackerSnapshotAlignmentWriter_WritesSeparateSidecarAndMetadata` | 部品への直接入力で追跡記録と対応記録の存在と相対パスを検査し、対応記録の件数と外部追跡との対応を確認。現行ホストでの生成は検査しない |
+| DC-03、DC-04 | 未実施の試験計画：現行ホストの記録を有効にして視覚と追跡の入力を与える | 本体、記録情報、診断標本、追跡パケットの状態記録が同じ保存先に生成され、記録情報から辿れる。旧診断ログ、描画記録、対応記録の生成は対象外 |
 | DC-05 | `TrackerCaptureOnSessionSnapshotContractTests.CaptureOnSession_ReenabledCaptureCreatesDifferentSessionFolder` | 生パケットの記録を停止・再開すると、異なる二つの保存先が作られる |
 | DC-05 | `TrackerLiveExternalTrackerReceiverTddTests.CaptureOnOffReOn_LiveTrackerConnection_WritesDifferentSessionsToDifferentFolders` | 外部追跡の記録を停止・再開すると別の保存先へ切り替わり、停止中の5402は保存せず5401と5403を別々に保存 |
 | DC-06、DC-07 | `VisionPacketCaptureTests`、`RuntimeHostDiagnosticsSampleBoundaryContractTests` | 採取時点で復元し、旧描画記録のみでは代用しない |
@@ -422,5 +424,7 @@ Field source の選択肢は次の通りとする。
 | DC-12 | `RuntimeHostDiagnosticsSampleBoundaryContractTests`、`TrackerDiagnosticsComparisonViewStateTests` | 外部追跡の周期と独立した採取時点、未来の候補を使わない |
 | DC-13 | `DiagnosticsPlaybackStateTests`、試験計画：高頻度記録の等倍再生を計測 | 約毎秒30回の更新で実時間に追従 |
 | DC-14 | `DiagnosticsPlaybackStateTests` | 操作ボタンと速度選択を分離 |
-| DC-15 | `TrackerCaptureOnSessionSnapshotContractTests`、`TrackerDiagnosticsComparisonViewStateTests` | 対応記録と選択時点以前の候補 |
+| DC-15 | `TrackerDiagnosticsComparisonViewStateTests.LoadFieldSourceFrame_WithSavedAlignment_UsesExternalSnapshotWhenDataTimestampRangesDoNotOverlap` | 保存済み対応を持つ記録の読み取り |
+| DC-15 | `TrackerDiagnosticsComparisonViewStateTests.LoadFieldSourceFrame_WithSelectedReplayTimelineWithoutAlignment_UsesLatestBeforeSnapshotByReceivedAt` と `Load_WithSelectedReplayTimeline_WhenOnlyFutureSourceSnapshotExists_ReturnsMissingWithoutFutureFallback` | 対応記録なしで選択時点以前の候補を使い、未来の候補を使わない |
+| DC-15 | 未実施の試験計画：現行ホストが生成した診断標本と追跡パケットの状態記録を読み戻す | 同じ表示元の選択時点以前の最新状態を選ぶ。対応記録は生成しない |
 | DC-16 | `TrackerDiagnosticsComparisonViewStateTests` | 同じ記録を選択中は索引を再利用 |
