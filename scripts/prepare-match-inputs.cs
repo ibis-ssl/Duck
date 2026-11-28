@@ -170,14 +170,19 @@ internal static class MatchInputPreparation
         var targets = new List<string>();
         var missingRuntime = new List<string>();
         var missingBuilders = new List<string>();
-        foreach (var image in imagePins.DistinctBy(image => image.Reference, StringComparer.Ordinal))
+        foreach (var imageGroup in imagePins.GroupBy(image => image.Reference, StringComparer.Ordinal))
         {
+            var image = imageGroup.First();
+            var roles = imageGroup.Select(item => item.Kind).Distinct(StringComparer.Ordinal).OrderBy(kind => kind, StringComparer.Ordinal).ToArray();
+            var digests = imageGroup.Select(item => item.ExpectedDigest).Distinct(StringComparer.Ordinal).ToArray();
+            if (digests.Length != 1)
+                throw new InvalidDataException($"Fixed image '{image.Reference}' was assigned conflicting platform digests.");
             var inspect = await InspectPinnedImageAsync(run, image.Reference);
             if (inspect.ExitCode == 0)
             {
-                if (!VerifyPinnedImageInspection(inspect.Stdout, image.Reference, image.ExpectedDigest))
+                if (!VerifyPinnedImageInspection(inspect.Stdout, image.Reference, digests[0]))
                     throw new InvalidDataException($"Existing fixed image '{image.Reference}' does not match its pinned Linux/amd64 platform digest; it was left untouched.");
-                var windowsPin = includeWindowsImages
+                var windowsPin = includeWindowsImages && roles.Contains("runtime", StringComparer.Ordinal)
                     ? WindowsFixedImagePins.FirstOrDefault(pin => pin.PinnedReference == image.Reference)
                     : null;
                 if (windowsPin is not null)
@@ -191,9 +196,13 @@ internal static class MatchInputPreparation
             }
             else if (IsMissingImage(inspect.Stderr))
             {
-                targets.Add($"{image.Kind} image {image.Reference} (linux/amd64 {image.ExpectedDigest})");
-                if (image.Kind == "runtime") missingRuntime.Add(image.Reference);
-                else missingBuilders.Add(image.Reference);
+                foreach (var role in roles)
+                {
+                    if (role == "runtime") missingRuntime.Add(image.Reference);
+                    else if (role == "builder") missingBuilders.Add(image.Reference);
+                }
+                var roleDescription = string.Join(" and ", roles.Select(role => role == "builder" ? "generation builder" : "match runtime"));
+                targets.Add($"fixed image {image.Reference} (linux/amd64 {digests[0]}) for {roleDescription}");
             }
             else
                 throw new InvalidOperationException($"Could not inspect fixed image '{image.Reference}': {inspect.Stderr.Trim()} {inspect.Stdout.Trim()}".Trim());
@@ -205,6 +214,8 @@ internal static class MatchInputPreparation
                 var inspect = await InspectPinnedImageAsync(run, image.Reference);
                 if (inspect.ExitCode == 0)
                 {
+                    if (missingRuntime.Contains(image.PinnedReference, StringComparer.Ordinal))
+                        throw new InvalidDataException($"Expected image tag '{image.Reference}' is present without its fixed digest reference; no preparation was attempted.");
                     if (!VerifyPinnedImageInspection(inspect.Stdout, image.PinnedReference, image.PlatformDigest))
                         throw new InvalidDataException($"Existing image tag '{image.Reference}' does not match its fixed digest and Linux/amd64 platform; it was left untouched.");
                     var defaultInspect = await InspectDefaultImageAsync(run, image.Reference);
@@ -310,6 +321,7 @@ internal static class MatchInputPreparation
             if (args.Length < 1 || args[0] is not ("--plan-windows-match" or "--plan-match-mode" or "--windows-match" or "--match-mode"))
                 throw new ArgumentException("Usage: dotnet run --file scripts/prepare-match-inputs.cs -- --plan-windows-match|--plan-match-mode|--windows-match|--match-mode [--output <directory>] [--allow-fetch] [--approved-plan-sha256 <hex> --approved-plan-base64 <value> --approved-targets-base64 <value>]");
             var allowFetch = false;
+            var validateApprovedPlanOnly = false;
             string? outputDirectoryOption = null;
             string? approvedPlanFingerprint = null;
             string? approvedPlanBase64 = null;
@@ -321,6 +333,12 @@ internal static class MatchInputPreparation
                 {
                     if (allowFetch) throw new ArgumentException("--allow-fetch may be specified only once.");
                     allowFetch = true;
+                    continue;
+                }
+                if (option == "--validate-approved-plan")
+                {
+                    if (validateApprovedPlanOnly) throw new ArgumentException("--validate-approved-plan may be specified only once.");
+                    validateApprovedPlanOnly = true;
                     continue;
                 }
                 if (option is not ("--output" or "--approved-plan-sha256" or "--approved-plan-base64" or "--approved-targets-base64") ||
@@ -351,6 +369,8 @@ internal static class MatchInputPreparation
             var hasApprovalInput = approvedPlanFingerprint is not null || approvedPlanBase64 is not null || approvedTargetsBase64 is not null;
             if (hasApprovalInput && (approvedPlanFingerprint is null || approvedPlanBase64 is null || approvedTargetsBase64 is null))
                 throw new ArgumentException("An approved plan, its fingerprint, and its authorized targets must be supplied together.");
+            if (validateApprovedPlanOnly && (!hasApprovalInput || args[0] != "--windows-match"))
+                throw new ArgumentException("--validate-approved-plan requires an explicit approved Windows match plan.");
             ReadOnlyPlan? approvedPlan = null;
             string[]? approvedTargets = null;
             if (hasApprovalInput)
@@ -383,7 +403,8 @@ internal static class MatchInputPreparation
             }
             await PrepareAsync(root, output, includeAutoRef, allowFetch, directMatchMode: directMatch,
                 includeWindowsImages: !directMatch, approvedPlanFingerprint: approvedPlanFingerprint,
-                approvedPlan: approvedPlan, approvedTargets: approvedTargets);
+                approvedPlan: approvedPlan, approvedTargets: approvedTargets,
+                validateApprovedPlanOnly: validateApprovedPlanOnly);
             return 0;
         }
         catch (Exception ex)
@@ -397,7 +418,8 @@ internal static class MatchInputPreparation
         bool allowFetch, Func<string, IReadOnlyList<string>, Task<(int ExitCode, string Stdout, string Stderr)>>? run = null,
         Func<IReadOnlyList<string>, Task<bool>>? confirmFetch = null, bool directMatchMode = false,
         bool includeWindowsImages = false, string? approvedPlanFingerprint = null,
-        ReadOnlyPlan? approvedPlan = null, IReadOnlyList<string>? approvedTargets = null)
+        ReadOnlyPlan? approvedPlan = null, IReadOnlyList<string>? approvedTargets = null,
+        bool validateApprovedPlanOnly = false)
     {
         root = Path.GetFullPath(root);
         outputDirectory = Path.GetFullPath(outputDirectory);
@@ -435,6 +457,8 @@ internal static class MatchInputPreparation
 
         if (approvedPlan is not null)
             await VerifyApprovedImageStateAsync(plan, readOnlyPlan, directMatchMode, includeWindowsImages, run);
+
+        if (validateApprovedPlanOnly) return;
 
         if (plan.Missing.Count == 0) return;
         var missingDescription = string.Join(Environment.NewLine,

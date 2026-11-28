@@ -96,6 +96,10 @@ public sealed class SimulationLauncherTests
             await File.WriteAllTextAsync(docker, $$"""
                 #!/bin/sh
                 printf '%s\n' "$*" >> "$DUCK_TEST_DOCKER_LOG"
+                if [ "$3" = info ]; then
+                  printf '{"Mirrors":[],"IndexConfigs":{},"InsecureRegistryCIDRs":["127.0.0.0/8","::1/128"]}\n'
+                  exit 0
+                fi
                 if [ "$3" = image ] && [ "$4" = inspect ] && [ "$9" = "$DUCK_TEST_CHANGED_REF" ]; then
                   count=0
                   if [ -f "$DUCK_TEST_INSPECT_COUNT" ]; then count=$(cat "$DUCK_TEST_INSPECT_COUNT"); fi
@@ -126,7 +130,6 @@ public sealed class SimulationLauncherTests
 
             var plan = await Launcher.ReadMatchPreparationPlanAsync(
                 FindDotnetExecutable(), root, output, directMatchMode: false, processEnvironment);
-
             Assert.Contains(plan.MissingInputs, item => item.Contains("CM4 Linux helper", StringComparison.Ordinal));
             Assert.DoesNotContain(plan.MissingInputs, item => item.Contains("AutoRef", StringComparison.Ordinal));
             Assert.Contains(plan.MissingBuilderImagePins, reference => reference.Contains("crane", StringComparison.Ordinal));
@@ -142,24 +145,136 @@ public sealed class SimulationLauncherTests
             var planCommands = await File.ReadAllLinesAsync(dockerLog);
             Assert.NotEmpty(planCommands);
             Assert.All(planCommands, command => Assert.Contains("image inspect", command, StringComparison.Ordinal));
-
-            File.Delete(dockerLog);
-            var helper = Launcher.BuildMatchPreparationArguments(root, Launcher.Options.Parse(["--play-match"]),
-                allowFetch: true, approvedPlanFingerprint: plan.PlanFingerprint, approvedPlan: plan,
-                authorizedTargets: plan.FetchTargets, outputDirectory: output);
-            var prepare = await RunFileBasedAsync(root, "scripts/prepare-match-inputs.cs",
-                helper.Skip(4).ToArray(), processEnvironment, leaveStandardInputOpen: true);
-            Assert.NotEqual(0, prepare.ExitCode);
-            Assert.Contains("became missing outside the approved plan", prepare.Stderr, StringComparison.OrdinalIgnoreCase);
-            var recheckCommands = await File.ReadAllLinesAsync(dockerLog);
-            Assert.NotEmpty(recheckCommands);
-            Assert.All(recheckCommands, command => Assert.Contains("image inspect", command, StringComparison.Ordinal));
-            Assert.DoesNotContain(recheckCommands, command => command.Contains(" pull ", StringComparison.Ordinal) ||
-                command.Contains(" run ", StringComparison.Ordinal));
-            Assert.False(Directory.Exists(output));
-
         }
         finally { sandbox.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task FileBasedApprovalMatrixPreservesCraneRolesAndStopsInvalidPlansBeforeStartup()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var crane = MatchInputPreparation.StandardCraneBuilderImage;
+        var allRuntimePins = MatchInputPreparation.WindowsFixedImagePins.Select(image => image.PinnedReference).ToArray();
+        var cases = new[]
+        {
+            new ApprovalMatrixCase("all fixed images present", [], null, "ready"),
+            new ApprovalMatrixCase("Crane only missing", [crane], null, "crane-only"),
+            new ApprovalMatrixCase("all fixed images missing", allRuntimePins, null, "all-missing"),
+            new ApprovalMatrixCase("expected tag without fixed alias", [],
+                MatchInputPreparation.WindowsFixedImagePins.First(image => image.Reference != image.PinnedReference), "tag-only"),
+            new ApprovalMatrixCase("image missing after approval", [], null, "after-approval"),
+        };
+        var observed = new List<string>();
+        foreach (var scenario in cases)
+        {
+            var sandbox = Directory.CreateTempSubdirectory("duck-file-based-approval-matrix-");
+            try
+            {
+                var root = FindRepositoryRoot();
+                var dockerLog = Path.Combine(sandbox.FullName, "docker-commands.log");
+                var output = Path.Combine(sandbox.FullName, "apphost-output");
+                var missing = scenario.MissingFixedImages.ToArray();
+                var tagOnlyReference = scenario.TagOnlyImage?.PinnedReference;
+                WriteDockerStub(sandbox, dockerLog, tagOnlyReference: tagOnlyReference);
+                var environment = DockerEnvironment(sandbox, dockerLog, defaultArchitecture: "amd64",
+                    tagOnlyReference: tagOnlyReference, missingFixedImages: missing);
+
+                var planResult = await RunFileBasedAsync(root, "scripts/prepare-match-inputs.cs",
+                    ["--plan-windows-match", "--output", output], environment);
+                if (scenario.Kind == "tag-only")
+                {
+                    Assert.NotEqual(0, planResult.ExitCode);
+                    Assert.Contains("present without its fixed digest reference", planResult.Stderr, StringComparison.OrdinalIgnoreCase);
+                    var planningCommands = await File.ReadAllLinesAsync(dockerLog);
+                    Assert.NotEmpty(planningCommands);
+                    Assert.All(planningCommands, command => Assert.Contains("image inspect", command, StringComparison.Ordinal));
+                    Assert.DoesNotContain(planningCommands, command => command.Contains(" pull ", StringComparison.Ordinal) ||
+                        command.Contains(" run ", StringComparison.Ordinal));
+                    Assert.False(Directory.Exists(output));
+                    observed.Add("tag-only: rejected during plan; no output, pull, or generation");
+                    continue;
+                }
+
+                var plan = await Launcher.ReadMatchPreparationPlanAsync(
+                    FindDotnetExecutable(), root, output, directMatchMode: false, environment);
+                if (scenario.Kind == "crane-only" || scenario.Kind == "all-missing")
+                {
+                    Assert.Contains(crane, plan.MissingBuilderImagePins, StringComparer.Ordinal);
+                    Assert.Contains(crane, plan.MissingRuntimeImagePins, StringComparer.Ordinal);
+                    var craneTarget = Assert.Single(plan.FetchTargets, target => target.Contains(crane, StringComparison.Ordinal));
+                    Assert.Contains("generation builder", craneTarget, StringComparison.Ordinal);
+                    Assert.Contains("match runtime", craneTarget, StringComparison.Ordinal);
+                }
+                if (scenario.Kind == "all-missing")
+                    Assert.Equal(allRuntimePins.OrderBy(pin => pin, StringComparer.Ordinal),
+                        plan.MissingRuntimeImagePins.OrderBy(pin => pin, StringComparer.Ordinal));
+
+                var combined = Launcher.BuildCombinedPreparationTargets(new Launcher.ProtoPreparationReadOnlyPlan([], []), plan);
+                Assert.True(await Launcher.ConfirmMatchPreparationAsync(combined, () => false, () => "FETCH", _ => { }, _ => { }));
+                File.Delete(dockerLog);
+                var approvedAllowFetch = Launcher.Options.Parse(["--play-match"]);
+
+                if (scenario.Kind == "after-approval")
+                {
+                    var changedImage = MatchInputPreparation.WindowsFixedImagePins.First();
+                    environment["DUCK_TEST_MISSING_FIXED_IMAGES"] = System.Text.Json.JsonSerializer.Serialize(new[] { changedImage.PinnedReference });
+                    var startupActions = new List<string>();
+                    var validationError = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                    {
+                        await Launcher.ValidateApprovedMatchPreparationAsync(FindDotnetExecutable(), root, approvedAllowFetch,
+                            allowFetch: true, approvedPlan: plan, outputDirectory: output, environment: environment);
+                        startupActions.AddRange(["Proto placement", "runtime publish", "AppHost build"]);
+                    });
+                    Assert.Contains("became missing outside the approved plan", validationError.Message, StringComparison.OrdinalIgnoreCase);
+                    Assert.Empty(startupActions);
+                    Assert.False(Directory.Exists(output));
+                    var commands = await File.ReadAllLinesAsync(dockerLog);
+                    Assert.NotEmpty(commands);
+                    Assert.All(commands, command => Assert.Contains("image inspect", command, StringComparison.Ordinal));
+                    Assert.DoesNotContain(commands, command => command.Contains(" pull ", StringComparison.Ordinal) ||
+                        command.Contains(" run ", StringComparison.Ordinal));
+                    observed.Add("after approval: validation rejected; no pull, generation, Proto placement, publish, or build");
+                    continue;
+                }
+
+                var execution = Launcher.BuildMatchPreparationArguments(root, approvedAllowFetch, allowFetch: true,
+                    plan.PlanFingerprint, plan, plan.FetchTargets, output);
+                var result = await RunFileBasedAsync(root, "scripts/prepare-match-inputs.cs",
+                    execution.Skip(4).ToArray(), environment, leaveStandardInputOpen: true);
+                Assert.Equal(0, result.ExitCode);
+                var executionCommands = await File.ReadAllLinesAsync(dockerLog);
+                Assert.Contains(executionCommands, command => command.Contains(" run ", StringComparison.Ordinal));
+                Assert.DoesNotContain(executionCommands, command => command.Contains(" pull ", StringComparison.Ordinal) &&
+                    !command.EndsWith(crane, StringComparison.Ordinal));
+                var pulls = File.Exists(Path.Combine(sandbox.FullName, "docker-pulls.log"))
+                    ? await File.ReadAllLinesAsync(Path.Combine(sandbox.FullName, "docker-pulls.log")) : [];
+                if (scenario.Kind == "ready")
+                {
+                    Assert.Empty(pulls);
+                    observed.Add("all fixed images present: validation and generation passed");
+                }
+                else
+                {
+                    Assert.Equal([crane], pulls);
+                    observed.Add(scenario.Kind == "crane-only"
+                        ? "Crane only missing: builder/runtime roles approved once; one Crane pull and generation passed"
+                        : "all fixed images missing: approved Crane pull and generation passed; runtime pins remain for AppHost");
+                }
+                Assert.True(File.Exists(Path.Combine(output, "cm4-transport-control")));
+                Assert.True(File.Exists(Path.Combine(output, "cm4-transport-control.sha256")));
+            }
+            finally { sandbox.Delete(recursive: true); }
+        }
+
+        Assert.Equal(cases.Length, observed.Count);
+        Assert.Equal(new[]
+        {
+            "all fixed images present: validation and generation passed",
+            "Crane only missing: builder/runtime roles approved once; one Crane pull and generation passed",
+            "all fixed images missing: approved Crane pull and generation passed; runtime pins remain for AppHost",
+            "tag-only: rejected during plan; no output, pull, or generation",
+            "after approval: validation rejected; no pull, generation, Proto placement, publish, or build",
+        }, observed);
     }
 
     [Fact]
@@ -350,20 +465,13 @@ public sealed class SimulationLauncherTests
             WriteDockerStub(sandbox, dockerLog, tagOnlyReference: image.PinnedReference);
             var environment = DockerEnvironment(sandbox, dockerLog, defaultArchitecture: "amd64",
                 tagOnlyReference: image.PinnedReference);
-            var approvedPlan = await Launcher.ReadMatchPreparationPlanAsync(
-                FindDotnetExecutable(), FindRepositoryRoot(), output, directMatchMode: false, environment);
-            Assert.Contains(image.PinnedReference, approvedPlan.MissingRuntimeImagePins, StringComparer.Ordinal);
-            var helper = Launcher.BuildMatchPreparationArguments(FindRepositoryRoot(), Launcher.Options.Parse(["--play-match"]),
-                allowFetch: true, approvedPlan.PlanFingerprint, approvedPlan, approvedPlan.FetchTargets, output);
+            var plan = await RunFileBasedAsync(FindRepositoryRoot(), "scripts/prepare-match-inputs.cs",
+                ["--plan-windows-match", "--output", output], environment);
 
-            File.Delete(dockerLog);
-            var preparation = await RunFileBasedAsync(FindRepositoryRoot(), "scripts/prepare-match-inputs.cs",
-                helper.Skip(4).ToArray(), environment, leaveStandardInputOpen: true);
-
-            Assert.NotEqual(0, preparation.ExitCode);
-            Assert.Contains("present without its fixed digest reference", preparation.Stderr, StringComparison.OrdinalIgnoreCase);
-            Assert.DoesNotContain("Enter FETCH", preparation.Stdout, StringComparison.Ordinal);
-            Assert.DoesNotContain("Enter FETCH", preparation.Stderr, StringComparison.Ordinal);
+            Assert.NotEqual(0, plan.ExitCode);
+            Assert.Contains("present without its fixed digest reference", plan.Stderr, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("Enter FETCH", plan.Stdout, StringComparison.Ordinal);
+            Assert.DoesNotContain("Enter FETCH", plan.Stderr, StringComparison.Ordinal);
             var commands = await File.ReadAllLinesAsync(dockerLog);
             Assert.NotEmpty(commands);
             Assert.All(commands, command => Assert.Contains("image inspect", command, StringComparison.Ordinal));
@@ -386,6 +494,17 @@ public sealed class SimulationLauncherTests
             args = sys.argv[1:]
             with open(os.environ["DUCK_TEST_DOCKER_LOG"], "a", encoding="utf-8") as log:
                 log.write(" ".join(args) + "\n")
+            if "info" in args:
+                print('{"Mirrors":[],"IndexConfigs":{},"InsecureRegistryCIDRs":["127.0.0.0/8","::1/128"]}')
+                sys.exit(0)
+            if "pull" in args:
+                reference = args[-1]
+                if reference != os.environ["DUCK_TEST_CRANE_IMAGE"]:
+                    print("unexpected test pull: " + reference, file=sys.stderr)
+                    sys.exit(2)
+                with open(os.environ["DUCK_TEST_PULLS_FILE"], "a", encoding="utf-8") as pulls:
+                    pulls.write(reference + "\n")
+                sys.exit(0)
             if "image" in args and "inspect" in args:
                 reference = args[-1]
                 if reference == os.environ.get("DUCK_TEST_TAG_ONLY_REF") and "--platform" in args:
@@ -408,6 +527,15 @@ public sealed class SimulationLauncherTests
                     sys.exit(2)
                 digest, pinned_reference = pins[reference]
                 if pinned_reference == os.environ.get("DUCK_TEST_APPROVED_MISSING_REF"):
+                    print("Error response from daemon: No such image", file=sys.stderr)
+                    sys.exit(1)
+                missing_fixed = json.loads(os.environ["DUCK_TEST_MISSING_FIXED_IMAGES"])
+                try:
+                    with open(os.environ["DUCK_TEST_PULLS_FILE"], encoding="utf-8") as pulls_file:
+                        pulled = {line.strip() for line in pulls_file if line.strip()}
+                except FileNotFoundError:
+                    pulled = set()
+                if pinned_reference in missing_fixed and pinned_reference not in pulled:
                     print("Error response from daemon: No such image", file=sys.stderr)
                     sys.exit(1)
                 architecture = "amd64" if "--platform" in args else os.environ["DUCK_TEST_DEFAULT_ARCH"]
@@ -455,7 +583,7 @@ public sealed class SimulationLauncherTests
         string defaultArchitecture, string? changedReference = null, string? inspectCount = null,
         string? arm64DefaultReference = null, string? tagOnlyReference = null,
         string? approvedMissingReference = null, string? defaultArchitectureDriftReference = null,
-        string? defaultArchitectureDriftCount = null)
+        string? defaultArchitectureDriftCount = null, IReadOnlyList<string>? missingFixedImages = null)
     {
         var pins = MatchInputPreparation.WindowsFixedImagePins.ToDictionary(
             image => image.PinnedReference, image => new[] { image.PlatformDigest, image.PinnedReference }, StringComparer.Ordinal);
@@ -475,6 +603,8 @@ public sealed class SimulationLauncherTests
             ["TMP"] = sandbox.FullName,
             ["TEMP"] = sandbox.FullName,
             ["DUCK_TEST_DOCKER_LOG"] = dockerLog,
+            ["DUCK_TEST_PULLS_FILE"] = Path.Combine(sandbox.FullName, "docker-pulls.log"),
+            ["DUCK_TEST_MISSING_FIXED_IMAGES"] = System.Text.Json.JsonSerializer.Serialize(missingFixedImages ?? []),
             ["DUCK_TEST_DEFAULT_ARCH"] = defaultArchitecture,
             ["DUCK_TEST_FIXED_IMAGE_PINS"] = System.Text.Json.JsonSerializer.Serialize(pins),
             ["DUCK_TEST_CHANGED_REF"] = changedReference,
@@ -486,6 +616,9 @@ public sealed class SimulationLauncherTests
             ["DUCK_TEST_DEFAULT_DRIFT_COUNT"] = defaultArchitectureDriftCount,
         };
     }
+
+    private sealed record ApprovalMatrixCase(string Name, string[] MissingFixedImages,
+        MatchInputPreparation.FixedImagePin? TagOnlyImage, string Kind);
 
     private static async Task<(int ExitCode, string Stdout, string Stderr)> RunFileBasedAsync(string root, string script,
         string[] arguments, IReadOnlyDictionary<string, string?> environment, string standardInput = "", bool leaveStandardInputOpen = false)

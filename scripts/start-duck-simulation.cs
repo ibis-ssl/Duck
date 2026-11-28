@@ -52,11 +52,11 @@ static class Launcher
             var gitEnvironment = CreateRestrictedGitEnvironment();
             var approvedMissingInputs = options.PrepareMissing;
             MatchPreparationReadOnlyPlan? inputPlan = null;
+            var matchInputOutputPath = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0");
             if (options.PlayMatch)
             {
                 var protoPlan = await InspectProtoPreparationPlanAsync(root, gitEnvironment);
-                var outputPath = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0");
-                inputPlan = await ReadMatchPreparationPlanAsync(dotnet, root, outputPath, directMatchMode: false);
+                inputPlan = await ReadMatchPreparationPlanAsync(dotnet, root, matchInputOutputPath, directMatchMode: false);
                 DisplayMatchPreparationPlan(protoPlan, inputPlan);
                 var allFetchTargets = BuildCombinedPreparationTargets(protoPlan, inputPlan);
                 if (allFetchTargets.Length > 0 && !options.PrepareMissing)
@@ -65,6 +65,8 @@ static class Launcher
                         throw new InvalidOperationException("Fixed match preparation was not approved; no fetch, generation, or match startup was attempted.");
                     approvedMissingInputs = true;
                 }
+                await ValidateApprovedMatchPreparationAsync(dotnet, root, options,
+                    options.PrepareMissing || approvedMissingInputs, inputPlan, matchInputOutputPath);
                 await PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment, prepareMissing: approvedMissingInputs,
                     expectedMissingStores: protoPlan.MissingStores);
             }
@@ -2062,9 +2064,11 @@ static class Launcher
 
     internal static string[] BuildMatchPreparationArguments(string root, Options options, bool allowFetch,
         string? approvedPlanFingerprint = null, MatchPreparationReadOnlyPlan? approvedPlan = null,
-        IReadOnlyList<string>? authorizedTargets = null, string? outputDirectory = null)
+        IReadOnlyList<string>? authorizedTargets = null, string? outputDirectory = null, bool validateApprovedPlanOnly = false)
     {
         if (!options.PlayMatch) return [];
+        if (validateApprovedPlanOnly && (approvedPlan is null || authorizedTargets is null || string.IsNullOrWhiteSpace(approvedPlanFingerprint)))
+            throw new ArgumentException("Approved-plan validation requires the approved plan, its fingerprint, and its authorized targets.");
         var arguments = new List<string>
         {
             "run", "--file", Path.Combine(root, "scripts", "prepare-match-inputs.cs"), "--", "--windows-match",
@@ -2085,7 +2089,27 @@ static class Launcher
             arguments.Add(Convert.ToBase64String(Encoding.UTF8.GetBytes(
                 JsonSerializer.Serialize(authorizedTargets.ToArray(), LauncherJsonContext.Default.StringArray))));
         }
+        if (validateApprovedPlanOnly) arguments.Add("--validate-approved-plan");
         return [.. arguments];
+    }
+
+    internal static async Task ValidateApprovedMatchPreparationAsync(string dotnet, string root, Options options,
+        bool allowFetch, MatchPreparationReadOnlyPlan approvedPlan, string outputDirectory,
+        IReadOnlyDictionary<string, string?>? environment = null)
+    {
+        var arguments = BuildMatchPreparationArguments(root, options, allowFetch,
+            approvedPlan.PlanFingerprint, approvedPlan, approvedPlan.FetchTargets, outputDirectory,
+            validateApprovedPlanOnly: true);
+        if (arguments.Length > 0)
+        {
+            const string step = "Revalidate approved fixed match inputs before Proto placement or build";
+            Console.WriteLine($"==> {step}");
+            var result = await CaptureAsync(dotnet, arguments, root, environment);
+            Console.Write(result.Stdout);
+            Console.Error.Write(result.Stderr);
+            if (result.ExitCode != 0)
+                throw new InvalidOperationException($"{step} failed with exit code {result.ExitCode}: {result.Stderr.Trim()} {result.Stdout.Trim()}".Trim());
+        }
     }
 }
 
