@@ -41,6 +41,51 @@ Windows 上の `AppHost` と `Docker Desktop` の比較モードでは、同一�
 
 実行の終了後は同じ実行が所有するコンテナ、`AppHost` / DCP プロセス、排他ファイル、Dashboard と割当て接続先の待受停止を確認する。既存の DCP 所有境界を使い、別所有者の資源を停止・削除しない。2026-11-01 の一回の成功証拠は[同一実行受入報告](../../../reports/issue102-103-same-run-acceptance-20261101.md)に記録した。この証拠は #102/#103 の対象実行を示すもので、PR #96 または親 #78 全体の正式完了を意味しない。
 
+## 現行の全体受入試験の構成
+
+![全体受入試験の起動・観測境界](tracker-tests-fullstack-overview.dio.svg)
+
+上記の課題別の記述は各段階の設計契約を示す。現在の比較受入経路は以下の処理を行う。
+
+通常の `Tracker.Tests` のビルドでは全体受入試験を含めない。`RunAspireFullStackAcceptance=true` を指定したときだけ対象の試験を含める。CI は AppHost を起動し、準備完了後に試験を実行する。開発環境でも起動担当が AppHost を起動する。
+
+試験メソッドは AppHost を起動せず、`DUCK_ASPIRE_STACK_ID` と実行ごとの設定ファイルから対象を特定する。動的な接続先を解決し、次の処理を行う。
+
+| 処理 | 試験側の操作と観測 |
+| --- | --- |
+| `HALT` とチーム名確認 | Game Controller の WebSocket 操作と RefereeDriver の HTTP 観測。 |
+| 初期配置と `Vision` 確認 | Simulator の制御中継を介して配置を要求し、DebugHost で `Vision` を確認する。 |
+| `ACTIVE` へ移行 | Game Controller の状態遷移（`HALT`、`STOP`、`PREPARE`、`NORMAL_START`）を操作し、RefereeDriver で進行状態を確認する。 |
+| 移動と比較 | Simulator から Duck RuntimeHost と DebugHost への `Vision`、DebugHost が受信する追跡結果を観測する。 |
+| 結果と後始末 | 試験は受入結果と診断を保存する。起動担当は同一実行の資源の後始末を行う。 |
+
+### 移動・比較の判定
+
+![移動・比較・審判状態の判定](tracker-tests-fullstack-motion-detail.dio.svg)
+
+全体の信号待機期限は 2 分とする。`ACTIVE` 観測後の移動、比較、最終審判確認には共通の 60 秒の期限を使う。進行指令の監視は移動、比較、最終審判確認と並行する。
+
+| 事象 | 条件・期待する結果 |
+| --- | --- |
+| `ACTIVE` 後に新しい `Yellow` `Vision` がない | 期限までに取得できなければ `VISION_INGRESS_FAILURE`。 |
+| ロボットの移動 | 同じ `Yellow` のロボット ID が 100 mm 以上移動したことを確認する。 |
+| 比較・最終状態 | Duck、ER-Force、TIGERs の 3 役割、3 組の `Compared`、最終審判状態の準備完了と、進行指令・指令番号の一致を確認する。 |
+| 移動・比較の期限切れ | `DCP_MOTION_FAILURE` とする。 |
+| 進行指令の喪失 | `HALT` または `DirectFreeBlue` または `DirectFreeYellow` を次の指令とする `STOP` では残り時間で進行状態へ戻り、新しい `Vision` を基準とする。それ以外は状態喪失として診断する。 |
+| 最終審判状態の不一致 | 受入失敗とする。 |
+
+### 受入条件とテストの対応
+
+| 事象 | 受入条件 | 既存テスト |
+| --- | --- | --- |
+| 設定の欠落・不正値 | 別実行の設定ファイル、不正なチーム名、`BLUE` を拒否する。 | [`CraneFixtureSettingsTests.cs`](../../Tracker.Tests/CraneFixtureSettingsTests.cs)、[`CraneFixtureManifestTests.cs`](../../Tracker.Tests/CraneFixtureManifestTests.cs) |
+| チーム情報の欠落と回復 | 最大 3 回の設定要求、1 秒の間隔と確認猶予、最大 10 秒の回復期限を守る。 | [`RefereeReadinessStateTests.cs`](../../Tracker.Tests/RefereeReadinessStateTests.cs) |
+| 移動の入力境界 | `Yellow` の検出なし、別 ID、100 mm 未満は移動成功と判定しない。 | [`RobotMotionAcceptanceVerifierTests.cs`](../../Tracker.Tests/RobotMotionAcceptanceVerifierTests.cs) |
+| 審判状態の喪失 | 停止指令を受けた際に移動待ちを中断し、診断を返す。 | [`ActiveRefereeMotionWaitTests.cs`](../../Tracker.Tests/ActiveRefereeMotionWaitTests.cs) |
+| 同一実行の全体受入 | 起動後のチーム名、初期配置、進行状態、移動、比較、最終状態の順で確認する。 | [`AspireFullStackAcceptanceTests.cs`](../../Tracker.Tests/AspireFullStackAcceptanceTests.cs) |
+
+機能単位のテストは全体受入試験の成功を代替しない。追加のテスト実装は本整備の対象外とする。
+
 ## 設定契約
 
 | 設定 | 既定値 | 用途 |
