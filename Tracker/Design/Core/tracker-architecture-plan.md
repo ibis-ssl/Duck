@@ -41,7 +41,9 @@
 | --- | --- | --- |
 | `ProfileSwitched` / `GeometryReset` | 設定適用または最新状態の消去、`NotifyObservers` | 生成しない |
 | `WorldFrameCommitted` | 対応する確定済みの追跡フレームごとに `TrackedSnapshotStore` を更新、`PublishFrame`、`NotifyObservers` | 各確定済みの追跡フレームから生成 |
-| `KickDetected` / `ContactChanged` / `BallLeftField` | 対応する追跡フレームがあれば `NotifyObservers` | 生成しない |
+| `KickDetected` | 対応する追跡フレームがあり、`KickedBall` が `null` でない場合に `NotifyObservers` | 生成しない |
+| `ContactChanged` | 対応する追跡フレームがあれば `NotifyObservers` | 生成しない |
+| `BallLeftField` | 対応する追跡フレームがあり、`BallLeftField` が `null` でない場合に `NotifyObservers` | 生成しない |
 | 通知なし／処理終了 | 結果を返す | 新たに生成しない |
 
 確定 0 件の場合は公式形式のパケットを生成しないが、初期化通知だけを処理する場合がある。複数件なら各 `WorldFrameCommitted` を処理する。`PublishFrame` は `TrackerPacketGenerator` と `ITrackerPacketPublisher` を呼ぶ。実装の `UdpTrackerPacketPublisher` は [送信有効時のみ UDP へ送る](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/UdpTrackerPacketPublisher.cs#L67-L81)。
@@ -569,9 +571,9 @@ Timestamp = ToSeconds(frame.DataTimestampNs),
 2. キャプチャーが有効な場合は、デコード前の UDP パケットの元データのバイト列と受信時刻を `jsonl.gz` に保存する
 3. 未加工の入力パケットを `VisionPacketStore` に反映する
 4. 同じ未加工の入力パケットを `TrackerCoordinator` が `TrackerEngine` に流す
-5. `TrackerEngine` が `TrackerFrame` を更新する
-6. `TrackerPacketGenerator` が公式形式の `TrackerWrapperPacket` を生成する
-7. 送信処理が UDP マルチキャストへ送信する
+5. `TrackerEngine` が観測の組を 0 件以上の `TrackerFrame` として確定し、イベントとともに返す
+6. `TrackerCoordinator` が通知順に処理し、確定済みの追跡フレームすべてについて最新状態を保存し、`TrackerPacketGenerator` が公式形式の `TrackerWrapperPacket` を生成する。確定 0 件なら生成しないが、初期化通知があれば処理する
+7. `UdpTrackerPacketPublisher` が UDP 送信有効時だけ、生成されたパケットをマルチキャストへ送信する
 8. UI は未加工入力のスナップショットまたは追跡スナップショットをボタンで切り替えて描画する
 
 CaptureOn の比較ログを有効にする場合は、上記の自前トラッカーの一連の処理とは別に、`Tracker.DebugHost` が `TrackerConnectionLib` 経由で official tracker packet をキャプチャーする。キャプチャーした `TrackerWrapperPacket` は自前トラッカーのものも除外せず、受信できた追跡パケットをすべて、CaptureOn の session folder にある tracker packet snapshot sidecar JSONL へ保存する。自前トラッカーか外部トラッカーかの判別結果は、保存後の source role、source label、source metadata として扱い、判別できない場合も保存する。`Tracker.Core` の入力や状態更新には流さない。

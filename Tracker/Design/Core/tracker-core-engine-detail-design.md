@@ -81,7 +81,29 @@ var flushCutoffTimestampNs = maxSeenDetectionTimestampNs.Value - settings.Reorde
 | 3 | 3 / 12 | 1.060 s / 120 mm | 1.010 s | 終端 1.020 s が境界より後、0 件 |
 | 4 | 1 / 20 | 2.000 s / 200 mm | 1.950 s | 1.000 s のボール X は 105 mm、1.060 s は別の追跡フレーム。2.000 s は保留 |
 
-`CommitGroup` はボール、ロボット、接触・フィールド外退出・キックの順で状態を構成し、`TrackerFrame` とイベントを確定する。公式形式への変換と単位の具体例は [全体設計の公式形式への変換](tracker-architecture-plan.md#公式形式への変換) を参照する。
+`CommitGroup` はボール、ロボット、接触・フィールド外退出・キックの順で状態を構成し、`TrackerFrame` とイベントを確定する。状態の構成順と通知の追加順は異なる。確定対象の各観測の組について追跡フレーム 1 件を確定し、次の順にイベントを追加してから次の組へ進む（[確定と通知の処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L181-L235)）。
+
+| 順番 | イベント | 追加条件 |
+| --- | --- | --- |
+| 1 | `WorldFrameCommitted` | 確定する各観測の組につき 1 件 |
+| 2 | `KickDetected` | `kickUpdate.KickDetected` |
+| 3 | `ContactChanged` | `DidBallContactChange` |
+| 4 | `BallLeftField` | `DidBallLeaveField` |
+
+初期化通知は観測の組ごとのイベントとは別であり、確定件数によらず先に追加される。以下の W、K、C、L は上表の 1、2、3、4 に対応し、括弧内のイベントは条件成立時のみ追加する。
+
+| 確定件数・条件 | 期待するイベントの並び |
+| --- | --- |
+| 0 件、初期化なし | 空 |
+| 0 件、初期化のみ | `ProfileSwitched` または `GeometryReset`、両方ならこの順 |
+| 1 件（初期化なしの例） | W1 → (K1) → (C1) → (L1) |
+| 複数件（2 件の例） | 初期化通知があれば先頭 → W1 → (K1) → (C1) → (L1) → W2 → (K2) → (C2) → (L2) |
+
+添字は確定順を表す。例えば既存の [通知順のテスト](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/TrackerCoordinatorFrameFlowTests.cs#L70-L99) は `world-frame:2` → `kick:2` → `contact:2` を期待する。これはこの入力の期待値であり、全条件の実測結果ではない。
+
+`TrackerCoordinator.DispatchResult` はイベントの順序を保持して通知する。ただし `KickDetected` と `BallLeftField` は対応する追跡フレームがあることに加え、各 `KickedBall` と `BallLeftField` が `null` でないことを要する（[通知条件](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L26-L55)）。
+
+公式形式への変換と単位の具体例は [全体設計の公式形式への変換](tracker-architecture-plan.md#公式形式への変換) を参照する。
 
 ### 追跡の更新と派生状態
 
