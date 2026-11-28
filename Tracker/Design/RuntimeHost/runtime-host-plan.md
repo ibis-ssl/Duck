@@ -6,7 +6,18 @@ SSL-Vision の検出情報から追跡結果を周期的に生成・送信する
 
 ## 実装方針
 
+図では処理名の下に実装関数名を示す。表の関数名から定義を参照できる。同名の関数は表の定義が示す型で区別する。外部実装や概念上の分岐結果には関数名を作らない。
+
 ![Duck 内の RuntimeHost の位置](runtime-host-overview.dio.svg)
+
+| 図の処理名 | 実装関数名（定義への参照） | 説明 |
+| --- | --- | --- |
+| SSL-Vision / Simulator | 外部実装 | 検出情報の送信元。Duck 内に送信元の実装定義はない。 |
+| AppHost | [`Add`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs#L132) | 開発構成の資源を登録する。 |
+| Tracker.RuntimeHost | [`AddRuntimeHost`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeHostServiceCollectionExtensions.cs#L19)、[`ProcessLatestPacket`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeHostOperationLoop.cs#L30) | 受信・周期処理・送信の実行体。 |
+| `Tracker.Core` | [`ProcessPacket`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L51) | 共通の追跡処理を呼ぶ。 |
+| Game Controller Crane | 外部実装 | 追跡結果の受信先。Duck 内に受信処理の実装定義はない。 |
+| Tracker.DebugHost | [`CaptureRenderTickSnapshot`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.DebugHost/Vision/VisionLiveDisplaySnapshotProvider.cs#L36) | 表示用の読み取り状態を固定する代表関数。 |
 
 `Tracker.RuntimeHost` は画面を持たない .NET 10 の実行体である。`Tracker.Core` を同一プロセス内で利用し、公式形式の追跡結果を通信先へ送る。将来の AutoRef mode も同一プロセスに置ける境界を残すが、判定処理の実装は対象外とする。`Tracker.Executer` / `Tracker.Executor` はトラッカー専用の名称になるため採らない。
 
@@ -51,6 +62,30 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profil
 
 ![単体起動の代表的な処理](runtime-host-standalone.dio.svg)
 
+| 図の処理名 | 実装関数名（定義への参照） | 説明 |
+| --- | --- | --- |
+| 起動・設定解決 | [`ApplyOverrides`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeHostCommandLine.cs#L21)、[`Resolve`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeTrackerConfigurationResolver.cs#L17)、[`AddRuntimeHost`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeHostServiceCollectionExtensions.cs#L19) | CLI 設定、設定プロファイルの解決と実行処理の登録。 |
+| 設定は有効？ | [`ValidateProfileArguments`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeHostCommandLine.cs#L41)、[`ResolveProfile`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeTrackerConfigurationResolver.cs#L55)、[`AddRuntimeHost`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeHostServiceCollectionExtensions.cs#L19) | CLI の指定と設定プロファイルの存在を検証する。周期の検証は起動時の登録処理で行う。 |
+| 起動失敗 | 分岐結果 | 不正な設定で起動を拒否する結果。独立した関数ではない。 |
+| 受信処理 | [`RunAsync`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeVisionReceiverService.cs#L55)（`RuntimeVisionReceiverService`） | 受信待ちを繰り返す。 |
+| 周期処理 | [`RunAsync`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeHostLifecycleService.cs#L43)（`RuntimeHostLifecycleService`） | 設定周期で処理を繰り返す。 |
+| SSL-Vision UDP 受信待ち | [`RunAsync`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeVisionReceiverService.cs#L55)（`RuntimeVisionReceiverService`） | UDP の受信を待つ。 |
+| 復号できる？ | [`ProcessDatagram`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeVisionReceiverService.cs#L155) | 受信パケットの復号を試みる。 |
+| 破棄・記録 受信継続 | [`RecordDecodeFailure`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeVisionReceiverService.cs#L441) | 復号失敗を記録し、受信待ちに戻る。 |
+| 最新分を保存 | [`StorePacket`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeVisionPacketBuffer.cs#L15) | 受信時刻と複製を保持する。 |
+| 最新値バッファ カメラごと | [`StorePacket`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeVisionPacketBuffer.cs#L15)、[`TryTakeLatestBatch`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeVisionPacketBuffer.cs#L36) | 最新値を保持し、取り出した分を除く。検出情報なしは別枠。 |
+| 周期待ち 既定 16 ms・設定可 | [`WaitForNextTickAsync`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeHostPeriodicTickSource.cs#L42) | 設定で指定された周期まで待つ。 |
+| 追跡有効・ 未処理あり？ | [`ProcessLatestPacket`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeHostOperationLoop.cs#L30) | 追跡の有効性と未処理分の有無を確認し、受信時刻順に取り出す。 |
+| 処理なし 次周期 | [`RunAsync`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeHostLifecycleService.cs#L43)（`RuntimeHostLifecycleService`） | 追跡を呼ばず次の周期へ進む。 |
+| 共通処理：追跡 | [`ProcessPacket`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L51) | 取り出した各パケットで追跡処理を呼ぶ。 |
+| 確定あり？ | [`DispatchResult`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11) | 確定結果があるときだけ新規の追跡結果を更新する。 |
+| 出力なし 次周期 | 分岐結果 | 確定0件では新規出力なし。残る未処理分を処理し次の周期へ進む。 |
+| 最新状態を更新 | [`UpdateLatestFrame`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.Core/Runtime/TrackedSnapshotStore.cs#L44) | 確定した追跡結果の最新状態を更新する。 |
+| パケット生成 | [`Generate`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.Core/Proto/TrackerPacketGenerator.cs#L39) | 公式形式のパケットを作る。 |
+| UDP 送信 有効？ | [`Publish`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.Core/Runtime/UdpTrackerPacketPublisher.cs#L70) | UDP 送信設定を確認する。 |
+| 非送信 次周期 | [`Publish`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.Core/Runtime/UdpTrackerPacketPublisher.cs#L70) | 送信無効なら UDP に送らず戻る。 |
+| UDP 送信 次の周期 | [`Publish`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.Core/Runtime/UdpTrackerPacketPublisher.cs#L70) | 有効時に送信し、残る未処理分を処理して次の周期へ進む。 |
+
 `RuntimeVisionReceiverService` は UDP を受信し、`SSL_WrapperPacket` を復号する。復号失敗は受信診断に記録して破棄し、次の受信を続ける。受信と周期処理は独立して動作し、接点は最新値バッファだけとする。`RuntimeVisionPacketBuffer` が受信時刻とパケットの複製を保持する。検出情報はカメラ番号ごとの最新分、検出情報を持たないパケットは別の一件を保持する。
 
 `RuntimeHostLifecycleService` は周期ごとに `RuntimeHostOperationLoop.ProcessLatestPacket` を呼ぶ。追跡が有効な場合だけ未処理分を一括で取り出し、受信時刻順に `TrackerCoordinator.ProcessPacket` へ渡す。取り出した分はバッファから除く。追跡が無効、または未処理分がなくても次の周期を待つ。追跡フレームの確定数が 0 の場合、確定済みの追跡結果に対する新しいスナップショットの更新と UDP 送信は行わない（形状変更による状態の消去とは別）。確定した追跡フレームごとに最新状態を更新し、パケットを生成する。UDP 送信が無効でも状態の更新とパケット生成は行う。
@@ -80,6 +115,16 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profil
 ### 開発構成
 
 ![開発用 `base` の代表的な通信経路](runtime-host-development.dio.svg)
+
+| 図の処理名 | 実装関数名（定義への参照） | 説明 |
+| --- | --- | --- |
+| Simulator（Docker） | 外部実装 | 検出情報を送信する外部製品。 |
+| Linux 転送（検出情報） | [`ForwardAsync`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L97) | Linux 側で受けた検出情報を Windows に転送する。 |
+| Windows 転送（検出情報） | [`ExecuteTransferAsync`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Testing/Duck.Testing.AppHost/WindowsDevelopmentUdpTransfer.cs#L58)、[`ForwardAsync`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L97) | Windows 側で転送された検出情報を RuntimeHost の受信先に送る。 |
+| RuntimeHost（Windows） | [`ProcessDatagram`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeVisionReceiverService.cs#L155)、[`ProcessLatestPacket`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeHostOperationLoop.cs#L30)、[`Publish`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.Core/Runtime/UdpTrackerPacketPublisher.cs#L70) | 検出情報を受け、周期処理から追跡結果を送信する。 |
+| Windows 転送（追跡結果） | [`ExecuteTransferAsync`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Testing/Duck.Testing.AppHost/WindowsDevelopmentUdpTransfer.cs#L58)、[`ForwardAsync`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L97) | 追跡結果を Windows から Linux へ転送する。 |
+| Linux 転送（追跡結果） | [`ForwardAsync`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L97) | 転送された追跡結果を Docker 内の製品へ送る。 |
+| Game Controller / Crane | 外部実装 | 追跡結果を受ける外部製品。 |
 
 Windows の既定の開発用 `base` は、.NET 10 SDK と Linux コンテナを実行できる Docker Desktop を使う。詳細な準備、終了、転送の契約は [開発用 UDP 転送設計](../../../Testing/duck-development-udp-design.md) に委ねる。
 
