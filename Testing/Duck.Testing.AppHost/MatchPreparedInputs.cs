@@ -23,7 +23,9 @@ internal static class MatchPreparedInputs
         }
 
         Require(Path.Combine(appHostOutput, BaseSimulationResourceRegistration.Cm4TransportHelperAssetName));
+        Require(Path.Combine(appHostOutput, BaseSimulationResourceRegistration.Cm4TransportHelperAssetName + ".sha256"));
         Require(Path.Combine(appHostOutput, "autoref-game-log-agent.jar"));
+        Require(Path.Combine(appHostOutput, "autoref-game-log-agent.jar.sha256"));
         Require(Path.Combine(appHostOutput, "crane-launch-overlay"));
         RequirePublish("Tracker/Tracker.RuntimeHost", "Tracker.RuntimeHost",
             "appsettings.json", "Tracker.Core.dll", "TrackerConnectionLib.dll",
@@ -41,5 +43,9 @@ internal static class MatchPreparedInputs
                 "and Publish Linux match Docker contexts (Release publish of Tracker.RuntimeHost and " +
                 "Duck.Testing.RefereeDriver.Host) before running AppHost without a build.");
         }
+
+        var plan = MatchInputPreparation.Inspect(repositoryRoot, appHostOutput, includeAutoRefAgent: true);
+        if (plan.Missing.Count != 0 || plan.Ready.Count != 2)
+            throw new InvalidOperationException("Match prepared input comparison files are missing or stale; no match resources were started.");
     }
 }

@@ -51,6 +51,9 @@ static class Launcher
             var gitEnvironment = CreateRestrictedGitEnvironment();
             await PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment, options.PrepareMissing,
                 confirmMissing: options.PrepareMissing ? null : ConfirmProtoPreparationAsync);
+            var prepareArguments = BuildMatchPreparationArguments(root, options);
+            if (prepareArguments.Length > 0)
+                await RunCheckedAsync(dotnet, prepareArguments, root, null, "Prepare fixed Windows match inputs");
             var sourceCommit = options.PlayMatch
                 ? (await RunGitAsync(root, gitEnvironment, "rev-parse", "HEAD")).Trim()
                 : null;
@@ -91,7 +94,8 @@ static class Launcher
                 ["Testing__Compose__DevelopmentUdpTransfer"] = options.HostRuntime ? "true" : null,
                 ["Testing__Compose__PullMissingImages"] = options.PlayMatch ? "false" : "true",
                 ["Testing__WindowsMatch__ResultDirectory"] = options.PlayMatch ? artifactDirectory : null,
-                ["Testing__WindowsMatch__PrepareMissing"] = options.PrepareMissing ? "true" : "false",
+                ["Testing__WindowsMatch__PrepareMissing"] = options.PlayMatch ? "true" : "false",
+                ["Testing__WindowsMatch__ConfirmMissing"] = options.PlayMatch && !options.PrepareMissing ? "true" : "false",
                 ["Testing__WindowsMatch__SourceCommit"] = sourceCommit,
                 ["Testing__WindowsMatch__HalfSeconds"] = options.PlayMatch ? options.HalfSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
                 ["Testing__Compose__StandardBaseEnabled"] = options.HostRuntime ? null : "true",
@@ -1899,5 +1903,16 @@ static class Launcher
                 throw new ArgumentException("--play-match requires the Windows native RuntimeHost session.");
             return new Options(persistent, stop, hostRuntime, id ?? "duck-local-development", playMatch, halfSeconds ?? 45, prepareMissing);
         }
+    }
+
+    internal static string[] BuildMatchPreparationArguments(string root, Options options)
+    {
+        if (!options.PlayMatch) return [];
+        var arguments = new List<string>
+        {
+            "run", "--file", Path.Combine(root, "scripts", "prepare-match-inputs.cs"), "--", "--windows-match",
+        };
+        if (options.PrepareMissing) arguments.Add("--allow-fetch");
+        return [.. arguments];
     }
 }

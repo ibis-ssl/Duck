@@ -30,6 +30,18 @@ public sealed class SimulationLauncherTests
     }
 
     [Fact]
+    public void StandardMatchEntryInvokesSharedInputPreparationAndOnlyExplicitOptionGrantsFetch()
+    {
+        var standard = Launcher.BuildMatchPreparationArguments("/repo", Launcher.Options.Parse(["--play-match"]));
+        Assert.Equal(new[] { "run", "--file", Path.Combine("/repo", "scripts", "prepare-match-inputs.cs"), "--", "--windows-match" }, standard);
+
+        var explicitApproval = Launcher.BuildMatchPreparationArguments("/repo",
+            Launcher.Options.Parse(["--play-match", "--prepare-missing"]));
+        Assert.Equal([.. standard, "--allow-fetch"], explicitApproval);
+        Assert.Empty(Launcher.BuildMatchPreparationArguments("/repo", Launcher.Options.Parse([])));
+    }
+
+    [Fact]
     public void HalfSecondsRequiresMatch() =>
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--half-seconds", "60"]));
 

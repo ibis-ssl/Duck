@@ -4,6 +4,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <DefineConstants>$(DefineConstants);DUCK_MATCH_INPUT_PREPARATION_LIBRARY</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
@@ -37,12 +38,24 @@
              Link="autoref-game-log-agent.jar"
              CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(IntermediateOutputPath)autoref-game-log-agent.jar.sha256"
+             Condition="Exists('$(IntermediateOutputPath)autoref-game-log-agent.jar.sha256')"
+             Link="autoref-game-log-agent.jar.sha256"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup Condition="Exists('$(IntermediateOutputPath)cm4-transport-control') and '$(DuckHostRuntimeProfile)' != 'true'">
     <Content Include="$(IntermediateOutputPath)cm4-transport-control"
              Link="cm4-transport-control"
              CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(IntermediateOutputPath)cm4-transport-control.sha256"
+             Link="cm4-transport-control.sha256"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\..\scripts\prepare-match-inputs.cs" Link="MatchInputPreparation.cs" />
   </ItemGroup>
   <Target Name="PublishCraneLaunchOverlay" BeforeTargets="CopyFilesToOutputDirectory" Condition="'$(DuckHostRuntimeProfile)' != 'true'">
     <PropertyGroup>

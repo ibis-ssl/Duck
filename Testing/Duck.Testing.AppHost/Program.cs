@@ -243,6 +243,24 @@ IResourceBuilder<ContainerResource> AddPublishedContainer(string resourceName, s
 
 static bool IsEnabled(string? value) => bool.TryParse(value, out var enabled) && enabled;
 
+static Task<bool> ConfirmFixedImagePreparationAsync(IReadOnlyList<WindowsDevelopmentMatchInputs.FixedImage> images)
+{
+    Console.WriteLine("The following fixed Windows match images are missing. Only these exact official pinned images will be fetched:");
+    foreach (var image in images)
+    {
+        Console.WriteLine($"  {image.Reference}");
+        Console.WriteLine($"  Pinned source: {image.PinnedReference}");
+        Console.WriteLine($"  linux/amd64 digest: {image.PlatformDigest}");
+    }
+    if (Console.IsInputRedirected)
+    {
+        Console.Error.WriteLine("Input is redirected or non-interactive. No external fetch was attempted; rerun interactively and enter FETCH to approve.");
+        return Task.FromResult(false);
+    }
+    Console.WriteLine("Enter FETCH to approve this exact plan (anything else stops):");
+    return Task.FromResult(string.Equals(Console.ReadLine(), "FETCH", StringComparison.Ordinal));
+}
+
 const string composeHostNetworkingKey = "Testing:Compose:HostNetworkingEnabled";
 var composeHostNetworkingSetting = builder.Configuration[composeHostNetworkingKey];
 if (composeHostNetworkingSetting is not null && !bool.TryParse(composeHostNetworkingSetting, out _))
@@ -712,6 +730,9 @@ if (matchReadinessOnly && testingMode != "match")
 if (testingMode == "match" && !matchReadinessOnly &&
     IsEnabled(builder.Configuration["Testing:Match:RequirePreparedInputs"]))
 {
+    if (OperatingSystem.IsWindows())
+        await MatchInputPreparation.PrepareAsync(repositoryRoot, AppContext.BaseDirectory, includeAutoRefAgent: true,
+            allowFetch: false);
     MatchPreparedInputs.RequireAvailable(repositoryRoot, AppContext.BaseDirectory);
 }
 // Resolve the active engine before registering DCP ownership/readiness observers.
@@ -1072,8 +1093,13 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
     {
         var prepareMissing = IsEnabled(builder.Configuration["Testing:WindowsMatch:PrepareMissing"]);
         using var deadline = new CancellationTokenSource(prepareMissing ? TimeSpan.FromMinutes(10) : TimeSpan.FromSeconds(30));
+        var confirmMissing = IsEnabled(builder.Configuration["Testing:WindowsMatch:ConfirmMissing"])
+            ? new Func<IReadOnlyList<WindowsDevelopmentMatchInputs.FixedImage>, Task<bool>>(ConfirmFixedImagePreparationAsync)
+            : null;
         var preflight = await WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, identityExpectedEngineId!,
-            new DockerComposeCommandRunner(), deadline.Token, prepareMissing);
+            new DockerComposeCommandRunner(), deadline.Token, prepareMissing, confirmMissing);
+        await MatchInputPreparation.PrepareAsync(repositoryRoot, AppContext.BaseDirectory, includeAutoRefAgent: false,
+            allowFetch: true);
         var gameControllerEndpoint = ((IResourceWithEndpoints)gameController.Resource).GetEndpoint("game-controller-control");
         var healthEndpoint = ((IResourceWithEndpoints)duck.Resource).GetEndpoint("vision-health");
         builder.Services.AddHostedService(services => new WindowsDevelopmentMatch(

@@ -5,6 +5,154 @@ namespace Tracker.Tests;
 public sealed class FixedInputPreparationTests
 {
     [Fact]
+    public void MatchPreparationReusesOnlyCurrentArtifactAndComparisonPairs()
+    {
+        var root = Directory.CreateTempSubdirectory("duck-match-inputs-");
+        try
+        {
+            var output = Path.Combine(root.FullName, "out");
+            var pair = WritePreparedHelper(root.FullName, output);
+            var ready = MatchInputPreparation.Inspect(root.FullName, output, includeAutoRefAgent: false);
+            var reused = Assert.Single(ready.Ready);
+            Assert.Equal(pair.Name, reused.Name);
+            Assert.Equal(pair.ArtifactPath, reused.ArtifactPath);
+            Assert.Equal(pair.ComparisonPath, reused.ComparisonPath);
+            Assert.Empty(ready.Missing);
+
+            File.Delete(pair.ComparisonPath);
+            Assert.Throws<InvalidDataException>(() => MatchInputPreparation.Inspect(root.FullName, output, includeAutoRefAgent: false));
+            Assert.Equal("verified-helper", File.ReadAllText(pair.ArtifactPath));
+
+            WriteHelperManifest(pair);
+            File.AppendAllText(Path.Combine(pair.SourcePath, "transport_core.c"), "stale");
+            Assert.Throws<InvalidDataException>(() => MatchInputPreparation.Inspect(root.FullName, output, includeAutoRefAgent: false));
+            Assert.Equal("verified-helper", File.ReadAllText(pair.ArtifactPath));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task MatchPreparationStagesAndVerifiesBeforePlacingGeneratedInputs()
+    {
+        var root = Directory.CreateTempSubdirectory("duck-match-inputs-");
+        try
+        {
+            var output = Path.Combine(root.FullName, "out");
+            var runs = new List<string[]>();
+            async Task<(int ExitCode, string Stdout, string Stderr)> Run(string executable, IReadOnlyList<string> arguments)
+            {
+                runs.Add(arguments.ToArray());
+                if (arguments.Contains("image")) return (0,
+                    $"sha256:crane|linux|amd64|{MatchInputPreparation.CraneBuilderPlatformDigest}|[\"{MatchInputPreparation.CraneBuilderImage}\"]", "");
+                if (arguments.Contains("run"))
+                {
+                    var volume = arguments.SkipWhile(item => item != "--volume").Skip(1).First(item => item.EndsWith(":/out:rw", StringComparison.Ordinal));
+                    var stage = volume[..^":/out:rw".Length];
+                    var pair = CreateSourceAndOutputPair(root.FullName, stage);
+                    WriteHelperManifest(pair);
+                    Assert.True(MatchInputPreparation.ValidateGenerated(root.FullName, stage, includeAutoRefAgent: false),
+                        $"Fake generator did not produce a valid helper pair. args={string.Join(" | ", arguments)}; manifest={File.ReadAllText(pair.ComparisonPath)}");
+                    return (0, "", "");
+                }
+                throw new InvalidOperationException($"Unexpected fake command: {string.Join(' ', arguments)}");
+            }
+
+            await MatchInputPreparation.PrepareAsync(root.FullName, output, includeAutoRefAgent: false, allowFetch: false, run: Run);
+
+            var result = MatchInputPreparation.Inspect(root.FullName, output, includeAutoRefAgent: false);
+            Assert.Empty(result.Missing);
+            Assert.Single(result.Ready);
+            Assert.Contains(runs, args => args.Contains("run"));
+            Assert.DoesNotContain(runs, args => args.Contains("pull"));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task MatchPreparationRefusalAndGenerationFailureLeaveNoPartialOutput()
+    {
+        var root = Directory.CreateTempSubdirectory("duck-match-inputs-");
+        try
+        {
+            var output = Path.Combine(root.FullName, "out");
+            var commands = new List<string[]>();
+            async Task<(int ExitCode, string Stdout, string Stderr)> MissingImage(string executable, IReadOnlyList<string> arguments)
+            {
+                commands.Add(arguments.ToArray());
+                return (1, "", "Error response from daemon: No such image");
+            }
+            var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => MatchInputPreparation.PrepareAsync(
+                root.FullName, output, includeAutoRefAgent: false, allowFetch: false, run: MissingImage,
+                confirmFetch: _ => Task.FromResult(false)));
+            Assert.Contains("was not approved", refused.Message);
+            Assert.DoesNotContain(commands, args => args.Contains("pull") || args.Contains("run"));
+            Assert.False(Directory.Exists(output));
+
+            commands.Clear();
+            async Task<(int ExitCode, string Stdout, string Stderr)> FailGenerator(string executable, IReadOnlyList<string> arguments)
+            {
+                commands.Add(arguments.ToArray());
+                return arguments.Contains("image")
+                    ? (0, $"sha256:crane|linux|amd64|{MatchInputPreparation.CraneBuilderPlatformDigest}|[\"{MatchInputPreparation.CraneBuilderImage}\"]", "")
+                    : (1, "", "compiler unavailable");
+            }
+            var generationFailure = await Assert.ThrowsAsync<InvalidOperationException>(() => MatchInputPreparation.PrepareAsync(
+                root.FullName, output, includeAutoRefAgent: false, allowFetch: false, run: FailGenerator));
+            Assert.Contains(Path.Combine(output, "cm4-transport-control.sha256"), generationFailure.Message);
+            Assert.False(Directory.Exists(output));
+            Assert.DoesNotContain(commands, args => args.Contains("pull"));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task FixedBuilderConsentRequiresExactInteractiveFetch()
+    {
+        var target = new[] { "ghcr.io/ibis-ssl/crane@sha256:fixed -> Docker context 'desktop-linux'" };
+        var output = new List<string>();
+        var redirected = await MatchInputPreparation.ConfirmFetchAsync(target, () => true,
+            () => throw new InvalidOperationException("must not read redirected input"), output.Add, _ => { });
+        Assert.False(redirected);
+        Assert.Contains(output, line => line.Contains("ghcr.io/ibis-ssl/crane@sha256:fixed", StringComparison.Ordinal));
+        Assert.False(await MatchInputPreparation.ConfirmFetchAsync(target, () => false, () => "no", _ => { }, _ => { }));
+        Assert.True(await MatchInputPreparation.ConfirmFetchAsync(target, () => false, () => "FETCH", _ => { }, _ => { }));
+    }
+
+    private static MatchInputPreparation.AssetPair WritePreparedHelper(string root, string output)
+    {
+        var pair = CreateSourceAndOutputPair(root, output);
+        WriteHelperManifest(pair);
+        return pair;
+    }
+
+    private static MatchInputPreparation.AssetPair CreateSourceAndOutputPair(string root, string output)
+    {
+        var source = Path.Combine(root, "native", "cm4-transport");
+        Directory.CreateDirectory(source);
+        var files = new[]
+        {
+            "control_main_posix.c", "transport_control_frontend.c", "transport_control_frontend.h",
+            "transport_core.c", "transport_core.h", "transport_path_policy.c", "transport_path_policy.h",
+            "transport_server_posix.c", "transport_server_posix.h",
+        };
+        foreach (var name in files)
+            if (!File.Exists(Path.Combine(source, name))) File.WriteAllText(Path.Combine(source, name), name);
+        Directory.CreateDirectory(output);
+        var artifact = Path.Combine(output, "cm4-transport-control");
+        if (!File.Exists(artifact)) File.WriteAllText(artifact, "verified-helper");
+        return new("CM4 Linux helper", artifact, artifact + ".sha256", source, files);
+    }
+
+    private static void WriteHelperManifest(MatchInputPreparation.AssetPair pair)
+    {
+        var lines = new List<string> { $"{Hash(pair.ArtifactPath)}  /out/cm4-transport-control" };
+        lines.AddRange(pair.SourceFiles.Select(name => $"{Hash(Path.Combine(pair.SourcePath, name))}  native/cm4-transport/{name}"));
+        File.WriteAllLines(pair.ComparisonPath, lines);
+    }
+
+    private static string Hash(string path) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
+
+    [Fact]
     public async Task ProtoPreparationConfirmationDisplaysPinnedPlanAndRejectsNonInteractiveEmptyAndEofInput()
     {
         var plan = new[] { new Launcher.ProtoPreparationTarget("ssl-game-controller",
@@ -193,6 +341,10 @@ public sealed class FixedInputPreparationTests
                 Assert.Equal(pullFailure ? 1 : 0, runner.Pulls.Count);
                 return;
             }
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => WindowsDevelopmentMatchInputs.ReadImagesAsync(stack,
+                "engine-id", runner, CancellationToken.None, prepareMissing: true, confirmMissing: _ => Task.FromResult(false)));
+            Assert.Empty(runner.Pulls);
 
             var result = await WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, "engine-id", runner,
                 CancellationToken.None, prepareMissing: true);

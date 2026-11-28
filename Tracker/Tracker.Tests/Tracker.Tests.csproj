@@ -5,7 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
-    <DefineConstants>$(DefineConstants);DUCK_LAUNCHER_TESTS</DefineConstants>
+    <DefineConstants>$(DefineConstants);DUCK_LAUNCHER_TESTS;DUCK_MATCH_INPUT_PREPARATION_LIBRARY</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
@@ -19,6 +19,7 @@
   <ItemGroup>
     <Using Include="Xunit" />
     <Compile Include="..\..\scripts\start-duck-simulation.cs" Link="SimulationLauncher.cs" />
+    <Compile Include="..\..\scripts\prepare-match-inputs.cs" Link="MatchInputPreparation.cs" />
   </ItemGroup>
 
   <ItemGroup>

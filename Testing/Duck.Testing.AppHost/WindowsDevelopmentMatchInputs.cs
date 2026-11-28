@@ -117,7 +117,8 @@ internal static class WindowsDevelopmentMatchInputs
     }
 
     internal static async Task<WindowsMatchPreflight> ReadImagesAsync(ComposeSimulationStack stack,
-        string engineId, IComposeCommandRunner runner, CancellationToken cancellationToken, bool prepareMissing = false)
+        string engineId, IComposeCommandRunner runner, CancellationToken cancellationToken, bool prepareMissing = false,
+        Func<IReadOnlyList<FixedImage>, Task<bool>>? confirmMissing = null)
     {
         if (stack.DockerContextName != DockerContext)
             throw new InvalidOperationException($"The development match requires the active '{DockerContext}' context.");
@@ -218,6 +219,10 @@ internal static class WindowsDevelopmentMatchInputs
                 else if (reference != fixedImage.PinnedReference && await Exists(fixedImage.PinnedReference))
                     await Check(fixedImage.PinnedReference);
             }
+            var missingImages = references.Where(pair => !prepared.ContainsKey(pair.Service))
+                .Select(pair => FixedImages.Single(image => image.Service == pair.Service)).ToArray();
+            if (missingImages.Length > 0 && confirmMissing is not null && !await confirmMissing(missingImages))
+                throw new InvalidOperationException("Fixed image preparation was not explicitly approved; Duck was not started.");
             foreach (var (service, reference) in references)
             {
                 var fixedImage = FixedImages.Single(image => image.Service == service);
