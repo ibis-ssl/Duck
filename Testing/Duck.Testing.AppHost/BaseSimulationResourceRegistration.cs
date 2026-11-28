@@ -53,7 +53,8 @@ internal sealed record BaseSimulationRegistrationOptions(
     bool HostRuntimeProfile = false,
     ComposeSimulationStack? ComposeStack = null,
     IReadOnlyList<ComposeBindMount>? WindowsMatchGameControllerMounts = null,
-    bool MatchParticipantsEnabled = false);
+    bool MatchParticipantsEnabled = false,
+    string? WindowsMatchRelayBuildContext = null);
 
 /// <summary>登録済みの通常シミュレーション資源をまとめた結果です。</summary>
 /// <param name="Duck">Duck リソースです。</param>
@@ -88,7 +89,8 @@ internal static class BaseSimulationResourceRegistration
         ComposeSimulationStack composeStack,
         DockerContainerSpec spec,
         bool isOwner = false,
-        bool usesBridgeNetwork = false)
+        bool usesBridgeNetwork = false,
+        IEnumerable<string>? dependsOn = null)
     {
         var resource = composeStack.AddService(
             builder,
@@ -99,7 +101,8 @@ internal static class BaseSimulationResourceRegistration
             spec.Environment,
             mounts: spec.Mounts.Select(mount => new ComposeBindMount(mount.Source, mount.Target, mount.ReadOnly)),
             isOwner: isOwner,
-            usesBridgeNetwork: usesBridgeNetwork);
+            usesBridgeNetwork: usesBridgeNetwork,
+            dependsOn: dependsOn);
         return builder.CreateResourceBuilder<IResourceWithWaitSupport>(resource);
     }
 
@@ -427,6 +430,25 @@ internal static class BaseSimulationResourceRegistration
             var sumatraProtocolPath = Path.Combine(assetRoot, "Fixtures", "match", "simulation_protocol_tigers.xml");
             var sumatraUserConfigPath = Path.Combine(assetRoot, "Fixtures", "match", "sumatra-user.xml");
             var autoRefModuliConfigPath = Path.Combine(assetRoot, "Fixtures", "match", "autoreferee.xml");
+            var relayBuildContext = options.WindowsMatchRelayBuildContext ??
+                throw new InvalidOperationException("Windows match participants require the published relay host context.");
+            var relayResource = composeStack.AddService(
+                builder,
+                "match-controller",
+                "match-controller",
+                image: null,
+                environment: new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["SimulationControlRelay__Enabled"] = "true",
+                    ["SimulationControlRelay__SimulatorHost"] = "simulator",
+                    ["RefereeDriver__Enabled"] = "false",
+                },
+                dependsOn: ["simulator"],
+                usesBridgeNetwork: true,
+                buildContext: relayBuildContext);
+            composeStack.Services.Single(service => ReferenceEquals(service.Resource, relayResource)).UsePreparedPlatform();
+            var matchControllerRelay = builder.CreateResourceBuilder<IResourceWithWaitSupport>(relayResource);
+            matchControllerRelay.WaitFor(simulator);
 
             tigersBlue = AddComposeContainer(builder, composeStack, new DockerContainerSpec(
                 "tigers-blue", "tigersmannheim/sumatra:latest",
@@ -435,16 +457,18 @@ internal static class BaseSimulationResourceRegistration
                 new Dictionary<string, string>(StringComparer.Ordinal), options.StackId, options.DuckRunId,
                 [new(sumatraProtocolPath, "/Sumatra/config/moduli/simulation_protocol.xml", ReadOnly: true),
                     new(sumatraUserConfigPath, "/Sumatra/config/user.xml", ReadOnly: true)]),
-                usesBridgeNetwork: true);
+                usesBridgeNetwork: true,
+                dependsOn: ["simulator", "game-controller", "match-controller"]);
             autoRefTigers = AddComposeContainer(builder, composeStack, new DockerContainerSpec(
                 "autoref-tigers", "tigersmannheim/auto-referee:latest",
                 ["--active", "--headless", "--visionAddress", "224.5.23.2:10020",
                     "--refereeAddress", "224.5.23.1:11003", "--trackerAddress", "224.5.23.2:11010"],
                 new Dictionary<string, string>(StringComparer.Ordinal), options.StackId, options.DuckRunId,
                 [new(autoRefModuliConfigPath, "/config/moduli/autoreferee.xml", ReadOnly: true)]),
-                usesBridgeNetwork: true);
-            tigersBlue.WaitFor(simulator).WaitFor(gameController);
-            autoRefTigers.WaitFor(simulator).WaitFor(gameController);
+                usesBridgeNetwork: true,
+                dependsOn: ["simulator", "game-controller", "match-controller"]);
+            tigersBlue.WaitFor(simulator).WaitFor(gameController).WaitFor(matchControllerRelay);
+            autoRefTigers.WaitFor(simulator).WaitFor(gameController).WaitFor(matchControllerRelay);
         }
 
         IResourceBuilder<IResourceWithWaitSupport>? cm4Simulator = null;

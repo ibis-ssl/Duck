@@ -197,6 +197,12 @@ static class Launcher
             }
             await RunCheckedAsync(dotnet, ["publish", publishProject, "--configuration", "Release", "-m:1", "/nr:false"],
                 root, environment, $"Publish {publishProject}");
+            if (options.PlayMatch)
+            {
+                var relayProject = "Testing/Duck.Testing.RefereeDriver.Host/Duck.Testing.RefereeDriver.Host.csproj";
+                await RunCheckedAsync(dotnet, ["publish", relayProject, "--configuration", "Release", "-m:1", "/nr:false"],
+                    root, environment, "Publish relay-only match controller");
+            }
 
             var appHostBuildArguments = new List<string> { "build", appHostProject, "--configuration", "Debug", "-m:1", "/nr:false" };
             if (options.HostRuntime)
@@ -232,6 +238,11 @@ static class Launcher
                 required.Add("Tracker/Tracker.RuntimeHost/bin/Debug/net10.0/Tracker.RuntimeHost.dll");
                 required.Add($"{TransferProjectDirectory}/bin/Release/net10.0/publish/Dockerfile");
                 required.Add($"{TransferProjectDirectory}/bin/Release/net10.0/publish/Duck.Testing.DevelopmentUdpTransfer.dll");
+                if (options.PlayMatch)
+                {
+                    required.Add("Testing/Duck.Testing.RefereeDriver.Host/bin/Release/net10.0/publish/Dockerfile");
+                    required.Add("Testing/Duck.Testing.RefereeDriver.Host/bin/Release/net10.0/publish/Duck.Testing.RefereeDriver.Host.dll");
+                }
             }
             else
             {

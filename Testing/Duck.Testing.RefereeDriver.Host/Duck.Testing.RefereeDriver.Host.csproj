@@ -8,6 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <None Update="Dockerfile" CopyToPublishDirectory="PreserveNewest" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="..\Duck.Testing.RefereeDriver\Duck.Testing.RefereeDriver.csproj" />
     <InternalsVisibleTo Include="Tracker.Tests" />

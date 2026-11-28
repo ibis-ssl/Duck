@@ -32,6 +32,7 @@ public sealed class AppHostApplicationModelTests
         Assert.DoesNotContain(appHost.Resources, resource => resource.Name == "duck-udp-boundary-relay");
         Assert.DoesNotContain(appHost.Resources, resource => resource.Name == "duck-tracker-udp-ingress");
         Assert.DoesNotContain(appHost.Resources, resource => resource.Name is "tigers-blue" or "autoref-tigers");
+        Assert.DoesNotContain(appHost.Resources, resource => resource.Name == "match-controller");
         var runtimeHost = Assert.IsType<ExecutableResource>(Find(appHost, "duck-host-runtime"));
         var cm4 = Assert.IsType<ComposeServiceResource>(Find(appHost, "cm4-sim"));
         Assert.IsType<ComposeServiceResource>(Find(appHost, "simulator"));
@@ -1688,11 +1689,32 @@ public sealed class AppHostApplicationModelTests
         var crane = Assert.Single(compose.Services, service => service.ServiceName == "crane");
         var blue = Assert.Single(compose.Services, service => service.ServiceName == "tigers-blue");
         var autoRef = Assert.Single(compose.Services, service => service.ServiceName == "autoref-tigers");
+        var relay = Assert.Single(compose.Services, service => service.ServiceName == "match-controller");
+        var repositoryRoot = FindRepositoryRoot();
 
         Assert.Equal("ghcr.io/ibis-ssl/orion-cm4-sim:d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a", cm4.Image);
         Assert.Equal("ghcr.io/ibis-ssl/framework-simulatorcli:a52b6bd", simulator.Image);
         Assert.Equal("robocupssl/ssl-game-controller:3.20.3", gameController.Image);
         Assert.Equal("ghcr.io/ibis-ssl/crane:scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d", crane.Image);
+        Assert.Null(relay.Image);
+        Assert.Equal(
+            Path.Combine(repositoryRoot, "Testing", "Duck.Testing.RefereeDriver.Host", "bin", "Release", "net10.0", "publish"),
+            relay.BuildContext);
+        Assert.Equal(["simulator"], relay.DependsOn);
+        Assert.Equal(["simulator", "game-controller", "match-controller"], blue.DependsOn);
+        Assert.Equal(["simulator", "game-controller", "match-controller"], autoRef.DependsOn);
+        Assert.True(relay.UsesBridgeNetwork);
+        Assert.False(relay.SharesOwnerNamespace);
+        Assert.Equal("linux/amd64", relay.Platform);
+        Assert.Equal("true", relay.Environment["SimulationControlRelay__Enabled"]);
+        Assert.Equal("simulator", relay.Environment["SimulationControlRelay__SimulatorHost"]);
+        Assert.Equal("false", relay.Environment["RefereeDriver__Enabled"]);
+        Assert.Equal(10300, Duck.Testing.RefereeDriver.Hosting.SimulationControlDatagramRelay.SimulatorControlPort);
+        Assert.Equal(10301, Duck.Testing.RefereeDriver.Hosting.SimulationControlDatagramRelay.SimulatorBlueTeamPort);
+        var relayDockerfile = Path.Combine(repositoryRoot, "Testing", "Duck.Testing.RefereeDriver.Host", "Dockerfile");
+        Assert.Contains(
+            "FROM mcr.microsoft.com/dotnet/aspnet@sha256:8af87eba5e7cdafb1514d7388be287365da97c132509e84dfe252ffd552398ca",
+            File.ReadAllText(relayDockerfile), StringComparison.Ordinal);
         Assert.Equal(["-visionAddress", "224.5.23.2:10020", "-trackerAddress", "224.5.23.2:11010",
                 "-publishAddress", "224.5.23.1:11003", "-address", ":8082"], gameController.Command);
         var controlEndpoint = Assert.Single(gameController.Resource.Annotations.OfType<EndpointAnnotation>(), endpoint =>
@@ -1722,7 +1744,11 @@ public sealed class AppHostApplicationModelTests
         Assert.Contains("autoref-tigers:", manifest);
         Assert.Contains("duck-simulation", manifest);
         Assert.Equal(3, manifest.Split("network_mode: \"service:cm4-sim\"", StringSplitOptions.None).Length - 1);
-        Assert.Equal(3, manifest.Split("      - duck-simulation", StringSplitOptions.None).Length - 1);
+        Assert.Equal(4, manifest.Split("      - duck-simulation", StringSplitOptions.None).Length - 1);
+        Assert.Contains("match-controller:", manifest);
+        Assert.Contains("SimulationControlRelay__Enabled=true", manifest);
+        Assert.Contains("SimulationControlRelay__SimulatorHost=simulator", manifest);
+        Assert.Contains("platform: \"linux/amd64\"", manifest);
     }
 
     /// <summary>試合運営コントローラーが必須の試合リソースの準備を待って開始するよう構成されることを確認します。</summary>

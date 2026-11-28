@@ -929,7 +929,11 @@ var baseResources = BaseSimulationResourceRegistration.Add(
         ComposeStack: composeStack,
         WindowsMatchGameControllerMounts: windowsMatchMounts,
         MatchParticipantsEnabled: hostRuntimeDockerPeripherals && testingMode == "base" &&
-            IsEnabled(builder.Configuration["Testing:Match:ParticipantsEnabled"])),
+            IsEnabled(builder.Configuration["Testing:Match:ParticipantsEnabled"]),
+        WindowsMatchRelayBuildContext: hostRuntimeDockerPeripherals && testingMode == "base" &&
+            IsEnabled(builder.Configuration["Testing:Match:ParticipantsEnabled"])
+                ? Path.Combine(repositoryRoot, "Testing", "Duck.Testing.RefereeDriver.Host", "bin", "Release", "net10.0", "publish")
+                : null),
     simulatorResource =>
     {
         if (hostRuntimeDockerPeripherals && testingMode != "base")
