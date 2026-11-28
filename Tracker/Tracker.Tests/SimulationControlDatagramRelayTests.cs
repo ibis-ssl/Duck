@@ -1,5 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Duck.Testing.RefereeDriver.Hosting;
 using Google.Protobuf;
 using Xunit;
@@ -8,6 +10,170 @@ namespace Tracker.Tests;
 
 public sealed class SimulationControlDatagramRelayTests
 {
+    private static readonly TimeSpan ShutdownTimeout = TimeSpan.FromSeconds(10);
+
+    [Fact]
+    public async Task SharedHostedServiceRegistrationCanBeStoppedAndDisposedByProvider()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(provider => new SimulationControlDatagramRelay(
+            IPAddress.Loopback,
+            controlListenPort: 0,
+            blueListenPort: 0));
+        services.AddHostedService(provider => provider.GetRequiredService<SimulationControlDatagramRelay>());
+
+        var provider = services.BuildServiceProvider();
+        Exception? testFailure = null;
+        try
+        {
+            var relay = provider.GetRequiredService<SimulationControlDatagramRelay>();
+            var hostedService = Assert.IsAssignableFrom<IHostedService>(
+                Assert.Single(provider.GetServices<IHostedService>()));
+
+            Assert.Same(relay, hostedService);
+            await WaitWithinTimeoutAsync(relay.StartAsync(CancellationToken.None), "relay startup before DI provider disposal");
+        }
+        catch (Exception exception)
+        {
+            testFailure = exception;
+            throw;
+        }
+        finally
+        {
+            try
+            {
+                await WaitWithinTimeoutAsync(
+                    provider.DisposeAsync().AsTask(),
+                    "DI provider asynchronous disposal");
+            }
+            catch when (testFailure is not null)
+            {
+                // Keep a failure from the test body as the primary failure.
+            }
+        }
+    }
+
+    [Fact]
+    public async Task CancelledWaiterDoesNotCancelSharedShutdownOrOtherWaiters()
+    {
+        var stopGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopCoreCalls = 0;
+        var relay = new SimulationControlDatagramRelay(
+            IPAddress.Loopback,
+            controlListenPort: 0,
+            blueListenPort: 0,
+            stopCompletionGate: () =>
+            {
+                Interlocked.Increment(ref stopCoreCalls);
+                stopEntered.TrySetResult();
+                return stopGate.Task;
+            });
+
+        using var cancelledWaiterSource = new CancellationTokenSource();
+        Task? cancelledWaiter = null;
+        Task[] stopWaiters = [];
+        Task[] disposeWaiters = [];
+        Exception? testFailure = null;
+        try
+        {
+            await WaitWithinTimeoutAsync(relay.StartAsync(CancellationToken.None), "relay startup before shared shutdown");
+            cancelledWaiter = relay.StopAsync(cancelledWaiterSource.Token);
+            await WaitWithinTimeoutAsync(stopEntered.Task, "initial StopAsync entering shared shutdown");
+
+            stopWaiters = Enumerable.Range(0, 3)
+                .Select(_ => relay.StopAsync(CancellationToken.None))
+                .ToArray();
+            disposeWaiters = Enumerable.Range(0, 2)
+                .Select(_ => relay.DisposeAsync().AsTask())
+                .ToArray();
+
+            Assert.Equal(1, stopCoreCalls);
+            Assert.False(cancelledWaiter.IsCompleted, "The cancellable waiter should be pending at the shutdown gate.");
+            for (var index = 0; index < stopWaiters.Length; index++)
+            {
+                Assert.False(stopWaiters[index].IsCompleted, $"StopAsync waiter {index} should be pending at the shutdown gate.");
+            }
+            for (var index = 0; index < disposeWaiters.Length; index++)
+            {
+                Assert.False(disposeWaiters[index].IsCompleted, $"DisposeAsync waiter {index} should be pending at the shutdown gate.");
+            }
+
+            cancelledWaiterSource.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => WaitWithinTimeoutAsync(cancelledWaiter, "cancelled StopAsync waiter completion"));
+            Assert.Equal(1, stopCoreCalls);
+            for (var index = 0; index < stopWaiters.Length; index++)
+            {
+                Assert.False(stopWaiters[index].IsCompleted, $"StopAsync waiter {index} should remain pending after another waiter's cancellation.");
+            }
+            for (var index = 0; index < disposeWaiters.Length; index++)
+            {
+                Assert.False(disposeWaiters[index].IsCompleted, $"DisposeAsync waiter {index} should remain pending after another waiter's cancellation.");
+            }
+
+            stopGate.TrySetResult();
+            await WaitWithinTimeoutAsync(
+                Task.WhenAll(stopWaiters.Concat(disposeWaiters)),
+                "shared StopAsync and DisposeAsync waiters completing after gate release");
+            await WaitWithinTimeoutAsync(relay.StopAsync(CancellationToken.None), "repeated StopAsync after shutdown");
+            await WaitWithinTimeoutAsync(relay.DisposeAsync().AsTask(), "first repeated DisposeAsync after shutdown");
+            await WaitWithinTimeoutAsync(relay.DisposeAsync().AsTask(), "second repeated DisposeAsync after shutdown");
+            Assert.Equal(1, stopCoreCalls);
+        }
+        catch (Exception exception)
+        {
+            testFailure = exception;
+            throw;
+        }
+        finally
+        {
+            stopGate.TrySetResult();
+            var pendingWaiters = stopWaiters.Concat(disposeWaiters).ToList();
+            if (cancelledWaiter is not null && !cancelledWaiter.IsCanceled)
+            {
+                pendingWaiters.Add(cancelledWaiter);
+            }
+
+            try
+            {
+                if (pendingWaiters.Count > 0)
+                {
+                    await WaitWithinTimeoutAsync(
+                        Task.WhenAll(pendingWaiters),
+                        "started shutdown waiters during cleanup");
+                }
+            }
+            catch when (testFailure is not null)
+            {
+                // Preserve the test-body failure while still attempting relay disposal.
+            }
+            finally
+            {
+                try
+                {
+                    await WaitWithinTimeoutAsync(relay.DisposeAsync().AsTask(), "relay disposal during cleanup");
+                }
+                catch when (testFailure is not null)
+                {
+                    // Keep cleanup failures from replacing the test-body failure.
+                }
+            }
+        }
+    }
+
+    private static async Task WaitWithinTimeoutAsync(Task task, string operation)
+    {
+        try
+        {
+            await task.WaitAsync(ShutdownTimeout);
+        }
+        catch (TimeoutException exception)
+        {
+            throw new TimeoutException($"Timed out waiting for {operation}.", exception);
+        }
+    }
+
     [Fact]
     public async Task BlueCommandAndSimulatorResponseAreForwardedByteForByte()
     {
