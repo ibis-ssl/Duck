@@ -228,6 +228,19 @@ jobs:
             "$GITHUB_WORKSPACE/Testing/Duck.Testing.AppHost/obj/Debug/net10.0/autoref-game-log-agent.jar" \
             "$results_dir"
 
+      - name: Prepare Linux match Docker contexts for tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet publish Tracker/Tracker.RuntimeHost/Tracker.RuntimeHost.csproj \
+            --configuration Release \
+            --output Tracker/Tracker.RuntimeHost/bin/Release/net10.0/publish \
+            -m:1 /nr:false
+          dotnet publish Testing/Duck.Testing.RefereeDriver.Host/Duck.Testing.RefereeDriver.Host.csproj \
+            --configuration Release \
+            --output Testing/Duck.Testing.RefereeDriver.Host/bin/Release/net10.0/publish \
+            -m:1 /nr:false
+
       - name: Run dotnet test
         id: dotnet_test
         shell: bash
