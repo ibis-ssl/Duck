@@ -112,6 +112,7 @@ public sealed class FixedInputPreparationTests
         try
         {
             var output = Path.Combine(root.FullName, "out");
+            _ = CreateSourceAndOutputPair(root.FullName, Path.Combine(root.FullName, "seed"));
             var runs = new List<string[]>();
             async Task<(int ExitCode, string Stdout, string Stderr)> Run(string executable, IReadOnlyList<string> arguments)
             {
@@ -149,6 +150,7 @@ public sealed class FixedInputPreparationTests
         try
         {
             var output = Path.Combine(root.FullName, "out");
+            _ = CreateSourceAndOutputPair(root.FullName, Path.Combine(root.FullName, "seed"));
             var enteredInspection = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var releaseInspection = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var generatorRuns = 0;
@@ -194,6 +196,7 @@ public sealed class FixedInputPreparationTests
         try
         {
             var output = Path.Combine(root.FullName, "out");
+            _ = CreateSourceAndOutputPair(root.FullName, Path.Combine(root.FullName, "seed"));
             var commands = new List<string[]>();
             async Task<(int ExitCode, string Stdout, string Stderr)> MissingImage(string executable, IReadOnlyList<string> arguments)
             {
