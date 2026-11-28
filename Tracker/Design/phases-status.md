@@ -1,3 +1,7 @@
+## 課題 #172 の設計参照
+
+課題 #172 の設計は[詳細設計](DebugHost/live-tracker-settings-detail-design.md)と[下書き PR #184](https://github.com/ibis-ssl/Duck/pull/184)を参照する。
+
 ## 2026-11-24 課題158の通常再レビュー完了
 
 [下書き PR #159](https://github.com/ibis-ssl/Duck/pull/159) の通常再レビューと修正確認を完了した。[検証と指摘ごとの記録](../../reports/issue-158-independent-review-fixes-20261124.md)を基に、親が独立再レビューへ進む。
@@ -53,8 +57,6 @@
 - 全体ゲート: README の全体dotnet testを `bdb6be1` で実行した旧ローカル結果は15 failed / 1346 passed / 2 skippedで、全15件の詳細ログは未保存。これは履歴として保持する。最新 exact-HEAD CI `42487979593` および workflow_dispatch `42488259296` では同全体dotnet testがsuccessし、Linux publishもsuccess。新HEADでの結果を旧ローカル失敗へ付け替えたり、旧失敗を解決した理由を全て個別確定したりはしない。
 
 ## 2026-11-08 #53 initial source-attribution status
-# 工程の状況
-
 規則: この文書は `task-breakdown-planner`、`task-consistency-manager`、`progress-sync-manager` からのみ更新する。
 
 ## ASPIRE全体の統括
