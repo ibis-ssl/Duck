@@ -4,6 +4,14 @@
 
 ## 現在の作業
 
+### 試合制御中継サービスの終了処理（課題 #181 / 下書き PR #182）
+
+| 対象・規模 | 前提 | 終了条件 |
+| --- | --- | --- |
+| 同一 `SimulationControlDatagramRelay` の停止・破棄重複を安全にする（小） | [課題 #181](https://github.com/ibis-ssl/Duck/issues/181)、[下書き PR #182](https://github.com/ibis-ssl/Duck/pull/182)、`main` 起点 `a89f4a753a9e84b9df880e1c064178ed180da6fb` | 共有登録・複数停止／破棄の焦点試験と対象コミットの標準自動検証が成功し、通常レビューと独立最終レビューを終える。転送経路は維持する。実通信、Windows上のホスト停止、試合全体受入は別の未確認事項として扱う。 |
+
+実装対象コミット `e38f5d4647b819ceeb3f4f97265c73d2ee2ffa06` で通常再レビュー合格、必須指摘0件。NR-001 は決定的な停止ゲート、待機者のキャンセル分離、共有停止の単一実行、解放後の反復呼び出しを焦点試験4件で確認して解消した。標準自動検証も成功。独立最終レビューは未開始。[実装・検証・通常レビュー記録](../../reports/issue-181-implementation-verification-normal-review-20261128.md)を参照。
+
 ### 起動前の Proto 準備（課題158）
 
 [下書き PR #159](https://github.com/ibis-ssl/Duck/pull/159) の実装 `692464cf095ee42d33ea1573f354e25458b45319` は通常再レビュー合格。IFR-01〜04 の修正確認と検証は[対応報告](../../reports/issue-158-independent-review-fixes-20261124.md)を参照。独立再レビューは親の確認待ち。
