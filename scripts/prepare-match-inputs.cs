@@ -169,6 +169,7 @@ internal static class MatchInputPreparation
         var targets = new List<string>();
         var missingRuntime = new List<string>();
         var missingBuilders = new List<string>();
+        var platformImageIds = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var image in imagePins.DistinctBy(image => image.Reference, StringComparer.Ordinal))
         {
             var inspect = await InspectPinnedImageAsync(run, image.Reference);
@@ -176,6 +177,19 @@ internal static class MatchInputPreparation
             {
                 if (!VerifyPinnedImageInspection(inspect.Stdout, image.Reference, image.ExpectedDigest))
                     throw new InvalidDataException($"Existing fixed image '{image.Reference}' does not match its pinned Linux/amd64 platform digest; it was left untouched.");
+                var fields = inspect.Stdout.Trim().Split('|', 5);
+                if (fields.Length == 5) platformImageIds[image.Reference] = fields[0];
+                var windowsPin = includeWindowsImages
+                    ? WindowsFixedImagePins.FirstOrDefault(pin => pin.PinnedReference == image.Reference)
+                    : null;
+                if (windowsPin is not null)
+                {
+                    var defaultInspect = await InspectDefaultImageAsync(run, image.Reference);
+                    if (defaultInspect.ExitCode != 0 ||
+                        !VerifyDefaultPlatformImageInspection(defaultInspect.Stdout, image.Reference,
+                            windowsPin.PlatformDigest, platformImageIds.GetValueOrDefault(image.Reference)))
+                        throw new InvalidDataException($"Default fixed image platform differs from its pinned linux/amd64 image for '{image.Reference}'; it was left untouched.");
+                }
             }
             else if (IsMissingImage(inspect.Stderr))
             {
@@ -191,8 +205,16 @@ internal static class MatchInputPreparation
             foreach (var image in WindowsFixedImagePins.Where(image => image.Reference != image.PinnedReference))
             {
                 var inspect = await InspectPinnedImageAsync(run, image.Reference);
-                if (inspect.ExitCode == 0 && !VerifyPinnedImageInspection(inspect.Stdout, image.PinnedReference, image.PlatformDigest))
-                    throw new InvalidDataException($"Existing image tag '{image.Reference}' does not match its fixed digest and Linux/amd64 platform; it was left untouched.");
+                if (inspect.ExitCode == 0)
+                {
+                    if (!VerifyPinnedImageInspection(inspect.Stdout, image.PinnedReference, image.PlatformDigest))
+                        throw new InvalidDataException($"Existing image tag '{image.Reference}' does not match its fixed digest and Linux/amd64 platform; it was left untouched.");
+                    var pinnedImageId = platformImageIds.GetValueOrDefault(image.PinnedReference);
+                    var defaultInspect = await InspectDefaultImageAsync(run, image.Reference);
+                    if (defaultInspect.ExitCode != 0 || !VerifyDefaultPlatformImageInspection(defaultInspect.Stdout,
+                            image.PinnedReference, image.PlatformDigest, pinnedImageId))
+                        throw new InvalidDataException($"Default image tag '{image.Reference}' does not select its fixed linux/amd64 digest; it was left untouched.");
+                }
                 if (inspect.ExitCode != 0 && !IsMissingImage(inspect.Stderr))
                     throw new InvalidOperationException($"Could not inspect image tag '{image.Reference}': {inspect.Stderr.Trim()} {inspect.Stdout.Trim()}".Trim());
             }
@@ -227,6 +249,34 @@ internal static class MatchInputPreparation
         Func<string, IReadOnlyList<string>, Task<(int ExitCode, string Stdout, string Stderr)>> run, string reference) =>
         run("docker", ["--context", DockerContext, "image", "inspect", "--platform", "linux/amd64", "--format",
             "{{.Id}}|{{.Os}}|{{.Architecture}}|{{if .Descriptor}}{{.Descriptor.digest}}{{end}}|{{json .RepoDigests}}", reference]);
+
+    private static Task<(int ExitCode, string Stdout, string Stderr)> InspectDefaultImageAsync(
+        Func<string, IReadOnlyList<string>, Task<(int ExitCode, string Stdout, string Stderr)>> run, string reference) =>
+        run("docker", ["--context", DockerContext, "image", "inspect", "--format",
+            "{{.Id}}|{{.Os}}|{{.Architecture}}||{{json .RepoDigests}}", reference]);
+
+    private static bool VerifyDefaultPlatformImageInspection(string value, string pinnedReference,
+        string expectedPlatformDigest, string? expectedImageId)
+    {
+        try
+        {
+            var fields = value.Trim().Split('|', 5);
+            if (fields.Length != 5 || fields[0] != expectedImageId || fields[1] != "linux" || fields[2] != "amd64")
+                return false;
+            using var digestDocument = JsonDocument.Parse(fields[4]);
+            var digests = digestDocument.RootElement.EnumerateArray().Select(item => item.GetString() ?? "");
+            var separator = pinnedReference.LastIndexOf("@sha256:", StringComparison.Ordinal);
+            var selectedPlatformReference = separator >= 0
+                ? pinnedReference[..separator] + "@" + expectedPlatformDigest
+                : pinnedReference;
+            return digests.Any(digest => digest.Equals(pinnedReference, StringComparison.OrdinalIgnoreCase) ||
+                digest.Equals(selectedPlatformReference, StringComparison.OrdinalIgnoreCase));
+        }
+        catch (Exception ex) when (ex is JsonException or FormatException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
 
     private static bool IsMissingImage(string stderr) => stderr.Contains("No such image", StringComparison.Ordinal) ||
         stderr.Contains("No such object", StringComparison.Ordinal);

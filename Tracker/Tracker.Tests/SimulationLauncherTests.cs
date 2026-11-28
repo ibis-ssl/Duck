@@ -106,10 +106,15 @@ public sealed class SimulationLauncherTests
                     exit 0
                   fi
                 fi
+                if [ "$3" = image ] && [ "$4" = inspect ] && [ "$5" = --format ] && [ "$7" = "$DUCK_TEST_CHANGED_REF" ]; then
+                  printf 'sha256:transfer|linux|amd64||["%s"]\n' "$DUCK_TEST_CHANGED_REF"
+                  exit 0
+                fi
                 echo 'Error response from daemon: No such image' >&2
                 exit 1
                 """);
-            File.SetUnixFileMode(docker, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(docker, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             var processEnvironment = new Dictionary<string, string?>(StringComparer.Ordinal)
             {
                 ["PATH"] = sandbox.FullName + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH"),
@@ -154,8 +159,157 @@ public sealed class SimulationLauncherTests
         finally { sandbox.Delete(recursive: true); }
     }
 
+    [Fact]
+    public async Task FileBasedWindowsPlanRejectsArm64DefaultReferenceBeforeAnyPreparation()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var sandbox = Directory.CreateTempSubdirectory("duck-file-based-arm64-plan-");
+        try
+        {
+            var dockerLog = Path.Combine(sandbox.FullName, "docker-commands.log");
+            var wrongDefaultAlias = MatchInputPreparation.WindowsFixedImagePins.First(image => image.Reference != image.PinnedReference);
+            WriteDockerStub(sandbox, dockerLog, arm64DefaultReference: wrongDefaultAlias.Reference);
+            var output = Path.Combine(sandbox.FullName, "apphost-output");
+            var environment = DockerEnvironment(sandbox, dockerLog, defaultArchitecture: "amd64",
+                arm64DefaultReference: wrongDefaultAlias.Reference);
+
+            var plan = await RunFileBasedAsync(FindRepositoryRoot(), "scripts/prepare-match-inputs.cs",
+                ["--plan-windows-match", "--output", output], environment);
+
+            Assert.NotEqual(0, plan.ExitCode);
+            Assert.Contains("Default image tag", plan.Stderr, StringComparison.Ordinal);
+            Assert.Contains("does not select its fixed linux/amd64 digest", plan.Stderr, StringComparison.Ordinal);
+            var commands = await File.ReadAllLinesAsync(dockerLog);
+            Assert.NotEmpty(commands);
+            Assert.All(commands, command => Assert.Contains("image inspect", command, StringComparison.Ordinal));
+            var aliasInspections = commands.Where(command => command.EndsWith(wrongDefaultAlias.Reference, StringComparison.Ordinal)).ToArray();
+            Assert.Contains(aliasInspections, command => command.Contains("inspect --platform linux/amd64", StringComparison.Ordinal));
+            Assert.Contains(aliasInspections, command => command.Contains("image inspect --format", StringComparison.Ordinal) &&
+                !command.Contains("--platform", StringComparison.Ordinal));
+            Assert.DoesNotContain(commands, command => command.Contains(" pull ", StringComparison.Ordinal) ||
+                command.Contains(" run ", StringComparison.Ordinal));
+            Assert.False(Directory.Exists(output));
+        }
+        finally { sandbox.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task FileBasedPreparationRejectsNewRuntimeFetchAfterConfirmedPlanWithoutRepromptOrMutation()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var sandbox = Directory.CreateTempSubdirectory("duck-file-based-plan-widening-");
+        try
+        {
+            var dockerLog = Path.Combine(sandbox.FullName, "docker-commands.log");
+            var inspectCount = Path.Combine(sandbox.FullName, "changed-image-inspects.txt");
+            var changedImage = MatchInputPreparation.WindowsFixedImagePins[^1];
+            WriteDockerStub(sandbox, dockerLog, changedImage.Reference, inspectCount);
+            var output = Path.Combine(sandbox.FullName, "apphost-output");
+            var environment = DockerEnvironment(sandbox, dockerLog, defaultArchitecture: "amd64", changedImage.Reference, inspectCount);
+
+            var approvedPlan = await Launcher.ReadMatchPreparationPlanAsync(
+                FindDotnetExecutable(), FindRepositoryRoot(), output, directMatchMode: false, environment);
+            var targets = Launcher.BuildCombinedPreparationTargets(
+                new Launcher.ProtoPreparationReadOnlyPlan([], []), approvedPlan);
+            Assert.DoesNotContain(targets, target => target.Contains(changedImage.PinnedReference, StringComparison.Ordinal));
+            var displayed = new List<string>();
+            Assert.True(await Launcher.ConfirmMatchPreparationAsync(targets, () => false, () => "FETCH", displayed.Add, _ => { }));
+            Assert.Contains(displayed, line => line.Contains("Enter FETCH", StringComparison.Ordinal));
+
+            var helper = Launcher.BuildMatchPreparationArguments(FindRepositoryRoot(), Launcher.Options.Parse(["--play-match"]),
+                allowFetch: true, approvedPlan.PlanFingerprint);
+            File.Delete(dockerLog);
+            var preparation = await RunFileBasedAsync(FindRepositoryRoot(), "scripts/prepare-match-inputs.cs", helper.Skip(4).ToArray(),
+                environment, standardInput: "FETCH\n");
+
+            Assert.NotEqual(0, preparation.ExitCode);
+            Assert.Contains("changed after the displayed approval plan", preparation.Stderr, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("Enter FETCH", preparation.Stdout, StringComparison.Ordinal);
+            Assert.DoesNotContain("Enter FETCH", preparation.Stderr, StringComparison.Ordinal);
+            var commands = await File.ReadAllLinesAsync(dockerLog);
+            Assert.NotEmpty(commands);
+            Assert.All(commands, command => Assert.Contains("image inspect", command, StringComparison.Ordinal));
+            Assert.DoesNotContain(commands, command => command.Contains(" pull ", StringComparison.Ordinal) ||
+                command.Contains(" run ", StringComparison.Ordinal));
+            Assert.False(Directory.Exists(output));
+        }
+        finally { sandbox.Delete(recursive: true); }
+    }
+
+    private static void WriteDockerStub(DirectoryInfo sandbox, string dockerLog,
+        string? changedReference = null, string? inspectCount = null, string? arm64DefaultReference = null)
+    {
+        var docker = Path.Combine(sandbox.FullName, "docker");
+        File.WriteAllText(docker, """
+            #!/usr/bin/env python3
+            import json, os, sys
+            args = sys.argv[1:]
+            with open(os.environ["DUCK_TEST_DOCKER_LOG"], "a", encoding="utf-8") as log:
+                log.write(" ".join(args) + "\n")
+            if "image" in args and "inspect" in args:
+                reference = args[-1]
+                if reference == os.environ.get("DUCK_TEST_CHANGED_REF"):
+                    count_path = os.environ["DUCK_TEST_INSPECT_COUNT"]
+                    try:
+                        with open(count_path, encoding="utf-8") as source: count = int(source.read())
+                    except FileNotFoundError:
+                        count = 0
+                    count += 1
+                    with open(count_path, "w", encoding="utf-8") as target: target.write(str(count))
+                    if "--platform" in args and count >= 2:
+                        print("Error response from daemon: No such image", file=sys.stderr)
+                        sys.exit(1)
+                pins = json.loads(os.environ["DUCK_TEST_FIXED_IMAGE_PINS"])
+                if reference not in pins:
+                    print("unexpected test image: " + reference, file=sys.stderr)
+                    sys.exit(2)
+                digest, pinned_reference = pins[reference]
+                architecture = "amd64" if "--platform" in args else os.environ["DUCK_TEST_DEFAULT_ARCH"]
+                if "--platform" not in args and reference == os.environ.get("DUCK_TEST_ARM64_REF"):
+                    architecture = "arm64"
+                image_id = "sha256:" + architecture
+                print(f'{image_id}|linux|{architecture}|{digest}|[{json.dumps(pinned_reference)}]')
+                sys.exit(0)
+            print("unexpected command", file=sys.stderr)
+            sys.exit(2)
+            """);
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(docker, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    }
+
+    private static Dictionary<string, string?> DockerEnvironment(DirectoryInfo sandbox, string dockerLog,
+        string defaultArchitecture, string? changedReference = null, string? inspectCount = null,
+        string? arm64DefaultReference = null)
+    {
+        var pins = MatchInputPreparation.WindowsFixedImagePins.ToDictionary(
+            image => image.PinnedReference, image => new[] { image.PlatformDigest, image.PinnedReference }, StringComparer.Ordinal);
+        foreach (var image in MatchInputPreparation.WindowsFixedImagePins)
+            pins[image.Reference] = [image.PlatformDigest, image.PinnedReference];
+        pins[MatchInputPreparation.StandardCraneBuilderImage] =
+            [MatchInputPreparation.StandardCraneBuilderPlatformDigest, MatchInputPreparation.StandardCraneBuilderImage];
+        return new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["PATH"] = sandbox.FullName + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH"),
+            ["DOTNET_ROOT"] = "/workspace/.duck-env/dotnet",
+            ["DOTNET_CLI_HOME"] = "/workspace/.duck-env/dotnet-home",
+            ["HOME"] = "/workspace/.duck-env/dotnet-home",
+            ["XDG_DATA_HOME"] = "/workspace/.duck-env/dotnet-home/.local/share",
+            ["TMPDIR"] = "/tmp",
+            ["TMP"] = "/tmp",
+            ["TEMP"] = "/tmp",
+            ["NUGET_PACKAGES"] = "/workspace/.duck-env/nuget-packages",
+            ["NUGET_HTTP_CACHE_PATH"] = "/workspace/.duck-env/nuget-http-cache",
+            ["DUCK_TEST_DOCKER_LOG"] = dockerLog,
+            ["DUCK_TEST_DEFAULT_ARCH"] = defaultArchitecture,
+            ["DUCK_TEST_FIXED_IMAGE_PINS"] = System.Text.Json.JsonSerializer.Serialize(pins),
+            ["DUCK_TEST_CHANGED_REF"] = changedReference,
+            ["DUCK_TEST_INSPECT_COUNT"] = inspectCount,
+            ["DUCK_TEST_ARM64_REF"] = arm64DefaultReference,
+        };
+    }
+
     private static async Task<(int ExitCode, string Stdout, string Stderr)> RunFileBasedAsync(string root, string script,
-        string[] arguments, IReadOnlyDictionary<string, string?> environment)
+        string[] arguments, IReadOnlyDictionary<string, string?> environment, string standardInput = "")
     {
         var start = new System.Diagnostics.ProcessStartInfo(FindDotnetExecutable())
         {
@@ -172,9 +326,10 @@ public sealed class SimulationLauncherTests
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         foreach (var (key, value) in environment) start.Environment[key] = value;
         using var process = System.Diagnostics.Process.Start(start)!;
-        process.StandardInput.Close();
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
+        await process.StandardInput.WriteAsync(standardInput);
+        process.StandardInput.Close();
         await process.WaitForExitAsync();
         return (process.ExitCode, await stdout, await stderr);
     }
