@@ -127,7 +127,7 @@ public sealed class FixedInputPreparationTests
             await MatchInputPreparation.PrepareAsync(root.FullName, output, includeAutoRefAgent: true,
                 allowFetch: false, run: Run, confirmFetch: _ => Task.FromResult(true), directMatchMode: true);
 
-            Assert.Equal(2, imageInspections.Count);
+            Assert.Equal(3, imageInspections.Count);
             Assert.Single(generators);
             Assert.All(imageInspections, image => Assert.Equal(MatchInputPreparation.SumatraBuilderImage, image));
             Assert.Equal(MatchInputPreparation.SumatraBuilderImage, Assert.Single(generators));
@@ -227,7 +227,8 @@ public sealed class FixedInputPreparationTests
                 allowFetch: true, run: Run, directMatchMode: false, includeWindowsImages: true,
                 approvedPlanFingerprint: MatchInputPreparation.Fingerprint(readOnly));
 
-            Assert.Equal(plannedInspections, inspected.Skip(plannedInspections.Length));
+            Assert.Equal(plannedInspections, inspected.Take(plannedInspections.Length));
+            Assert.Contains(MatchInputPreparation.WindowsFixedImagePins[0].PinnedReference, inspected);
             Assert.Empty(MatchInputPreparation.Inspect(root.FullName, output, includeAutoRefAgent: false).Missing);
             Assert.True(File.Exists(Path.Combine(output, "cm4-transport-control")));
             Assert.True(File.Exists(Path.Combine(output, "cm4-transport-control.sha256")));

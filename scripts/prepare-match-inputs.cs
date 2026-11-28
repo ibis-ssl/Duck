@@ -25,6 +25,8 @@ internal static class MatchInputPreparation
     internal const string CraneBuilderPlatformDigest = StandardCraneBuilderPlatformDigest;
     internal const string DockerContext = "desktop-linux";
 
+    internal sealed record DockerTarget(string Executable, string Context, string EngineId);
+
     private static readonly string[] Cm4Sources =
     [
         "control_main_posix.c", "transport_control_frontend.c", "transport_control_frontend.h",
@@ -38,7 +40,27 @@ internal static class MatchInputPreparation
     internal sealed record PreparationPlan(IReadOnlyList<AssetPair> Ready, IReadOnlyList<AssetPair> Missing);
     internal sealed record ReadOnlyPlan(IReadOnlyList<string> MissingInputs, IReadOnlyList<string> FetchTargets,
         IReadOnlyList<string> MissingRuntimeImagePins, IReadOnlyList<string> MissingBuilderImagePins,
-        IReadOnlyList<string> FixedRuntimeImagePins, IReadOnlyList<string> FixedRuntimeImagePlans);
+        IReadOnlyList<string> FixedRuntimeImagePins, IReadOnlyList<string> FixedRuntimeImagePlans)
+    {
+        public string DockerExecutable { get; init; } = "docker";
+        public string DockerContext { get; init; } = MatchInputPreparation.DockerContext;
+        public string DockerEngineId { get; init; } = "";
+    }
+
+    internal static void ValidateOwnedOutputDirectory(string root, string outputDirectory,
+        Func<string, FileAttributes>? inspectAttributes = null)
+    {
+        var fullRoot = Path.GetFullPath(root);
+        var fullOutput = Path.GetFullPath(outputDirectory);
+        var relative = Path.GetRelativePath(fullRoot, fullOutput);
+        if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            throw new InvalidDataException($"Match preparation output '{fullOutput}' is outside this working copy '{fullRoot}'; no files were changed.");
+        if (relative.Equals(".git", StringComparison.OrdinalIgnoreCase) ||
+            relative.StartsWith(".git" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Match preparation output cannot be inside this working copy's Git metadata; no files were changed.");
+
+        _ = GetInspectedPathAttributes(fullOutput, "match preparation output", inspectAttributes);
+    }
 
     internal sealed record FixedImagePin(string Service, string Reference, string PinnedReference, string PlatformDigest);
 
@@ -51,8 +73,11 @@ internal static class MatchInputPreparation
         new("transfer-base", "mcr.microsoft.com/dotnet/runtime@sha256:0cf09aaccf6a9f68900aed4c73fb28fe25bb59ec85de4dea08ba02240a8635f3", "mcr.microsoft.com/dotnet/runtime@sha256:0cf09aaccf6a9f68900aed4c73fb28fe25bb59ec85de4dea08ba02240a8635f3", "sha256:1bac183f0f5e1b7dd58cf1083fa79e6310d47afe3ca5c9130c910ebba7720929"),
     ];
 
-    internal static PreparationPlan Inspect(string root, string outputDirectory, bool includeAutoRefAgent)
+    internal static PreparationPlan Inspect(string root, string outputDirectory, bool includeAutoRefAgent,
+        bool validateOwnedOutput = true)
     {
+        if (validateOwnedOutput) ValidateOwnedOutputDirectory(root, outputDirectory);
+        outputDirectory = Path.GetFullPath(outputDirectory);
         var pairs = new List<AssetPair>
         {
             new("CM4 Linux helper", Path.Combine(outputDirectory, "cm4-transport-control"),
@@ -127,7 +152,9 @@ internal static class MatchInputPreparation
     {
         try
         {
-            var plan = Inspect(root, stagingDirectory, includeAutoRefAgent);
+            // Staging is a fresh per-process directory under the OS temp root. The public
+            // destination is independently checked before staging, generation, and placement.
+            var plan = Inspect(root, stagingDirectory, includeAutoRefAgent, validateOwnedOutput: false);
             return plan.Missing.Count == 0 && plan.Ready.Count == (includeAutoRefAgent ? 2 : 1);
         }
         catch (InvalidDataException) { return false; }
@@ -150,10 +177,12 @@ internal static class MatchInputPreparation
 
     internal static async Task<ReadOnlyPlan> BuildReadOnlyPlanAsync(string root, string outputDirectory,
         bool includeAutoRefAgent, bool directMatchMode, bool includeWindowsImages,
-        Func<string, IReadOnlyList<string>, Task<(int ExitCode, string Stdout, string Stderr)>>? run = null)
+        Func<string, IReadOnlyList<string>, Task<(int ExitCode, string Stdout, string Stderr)>>? run = null,
+        DockerTarget? dockerTarget = null)
     {
         root = Path.GetFullPath(root);
         outputDirectory = Path.GetFullPath(outputDirectory);
+        ValidateOwnedOutputDirectory(root, outputDirectory);
         var assets = Inspect(root, outputDirectory, includeAutoRefAgent);
         var missing = DescribeMissingInputs(assets.Missing);
         var imagePins = RequiredBuilderPins(assets.Missing, directMatchMode)
@@ -167,6 +196,11 @@ internal static class MatchInputPreparation
         }
 
         run ??= RunProcessAsync;
+        if (dockerTarget is not null)
+        {
+            run = BindDockerTarget(run, dockerTarget);
+            await VerifyDockerEngineAsync(run, dockerTarget);
+        }
         var targets = new List<string>();
         var missingRuntime = new List<string>();
         var missingBuilders = new List<string>();
@@ -228,10 +262,15 @@ internal static class MatchInputPreparation
             }
         }
         targets.AddRange(missing.Select(item => $"generate {item}"));
-        return new(missing, targets, missingRuntime, missingBuilders,
+        return new ReadOnlyPlan(missing, targets, missingRuntime, missingBuilders,
             includeWindowsImages ? WindowsFixedImagePins.Select(image => image.PinnedReference).ToArray() : [],
             includeWindowsImages ? WindowsFixedImagePins.Select(image =>
-                $"{image.Service}: {image.PinnedReference} (linux/amd64 {image.PlatformDigest})").ToArray() : []);
+                $"{image.Service}: {image.PinnedReference} (linux/amd64 {image.PlatformDigest})").ToArray() : [])
+        {
+            DockerExecutable = dockerTarget?.Executable ?? "docker",
+            DockerContext = dockerTarget?.Context ?? DockerContext,
+            DockerEngineId = dockerTarget?.EngineId ?? "",
+        };
     }
 
     internal static string Fingerprint(ReadOnlyPlan plan)
@@ -265,6 +304,51 @@ internal static class MatchInputPreparation
         Func<string, IReadOnlyList<string>, Task<(int ExitCode, string Stdout, string Stderr)>> run, string reference) =>
         run("docker", ["--context", DockerContext, "image", "inspect", "--format",
             "{{.Id}}|{{.Os}}|{{.Architecture}}||{{json .RepoDigests}}", reference]);
+
+    private static Func<string, IReadOnlyList<string>, Task<(int ExitCode, string Stdout, string Stderr)>> BindDockerTarget(
+        Func<string, IReadOnlyList<string>, Task<(int ExitCode, string Stdout, string Stderr)>> run, DockerTarget target) =>
+        (_, arguments) =>
+        {
+            var selectedArguments = arguments.ToArray();
+            for (var index = 0; index < selectedArguments.Length - 1; index++)
+            {
+                if (selectedArguments[index] == "--context")
+                    selectedArguments[index + 1] = target.Context;
+            }
+            return run(target.Executable, selectedArguments);
+        };
+
+    private static async Task VerifyDockerEngineAsync(
+        Func<string, IReadOnlyList<string>, Task<(int ExitCode, string Stdout, string Stderr)>> run,
+        DockerTarget target)
+    {
+        if (string.IsNullOrWhiteSpace(target.EngineId))
+            throw new InvalidOperationException("No read-only Docker Engine identity was supplied; no preparation was attempted.");
+        var result = await run(target.Executable,
+            ["--context", target.Context, "info", "--format", "{{.ID}}"]);
+        if (result.ExitCode != 0)
+            throw new InvalidOperationException($"Could not verify Docker Engine '{target.EngineId}' through context '{target.Context}'; no preparation was attempted: {result.Stderr.Trim()}");
+        var actual = result.Stdout.Trim();
+        if (string.IsNullOrWhiteSpace(actual) || actual.Contains('\n') || actual.Contains('\r') ||
+            !string.Equals(actual, target.EngineId, StringComparison.Ordinal))
+            throw new InvalidOperationException($"Docker CLI/Engine selection changed from the approved Engine '{target.EngineId}' for context '{target.Context}'; no preparation was attempted.");
+    }
+
+    private static async Task<string> ReadDockerEngineIdAsync(
+        Func<string, IReadOnlyList<string>, Task<(int ExitCode, string Stdout, string Stderr)>> run,
+        string dockerExecutable, string dockerContext, string? expectedEngineId)
+    {
+        var result = await run(dockerExecutable, ["--context", dockerContext, "info", "--format", "{{.ID}}"]);
+        if (result.ExitCode != 0)
+            throw new InvalidOperationException($"Could not read Docker Engine identity for context '{dockerContext}'; no preparation was attempted: {result.Stderr.Trim()}");
+        var actual = result.Stdout.Trim();
+        if (string.IsNullOrWhiteSpace(actual) || actual.Contains('\n') || actual.Contains('\r'))
+            throw new InvalidDataException($"Docker CLI returned no single Engine ID for context '{dockerContext}'; no preparation was attempted.");
+        if (!string.IsNullOrWhiteSpace(expectedEngineId) &&
+            !string.Equals(actual, expectedEngineId, StringComparison.Ordinal))
+            throw new InvalidOperationException($"Docker Engine for context '{dockerContext}' does not match the parent-approved Engine; no preparation was attempted.");
+        return actual;
+    }
 
     private static bool VerifyDefaultPlatformImageInspection(string value, string pinnedReference,
         string expectedPlatformDigest)
@@ -326,6 +410,9 @@ internal static class MatchInputPreparation
             string? approvedPlanFingerprint = null;
             string? approvedPlanBase64 = null;
             string? approvedTargetsBase64 = null;
+            string? dockerExecutableOption = null;
+            string? dockerContextOption = null;
+            string? dockerEngineIdOption = null;
             for (var index = 1; index < args.Length; index++)
             {
                 var option = args[index];
@@ -341,12 +428,25 @@ internal static class MatchInputPreparation
                     validateApprovedPlanOnly = true;
                     continue;
                 }
-                if (option is not ("--output" or "--approved-plan-sha256" or "--approved-plan-base64" or "--approved-targets-base64") ||
+                if (option is not ("--output" or "--approved-plan-sha256" or "--approved-plan-base64" or "--approved-targets-base64" or
+                    "--docker-cli" or "--docker-context" or "--docker-engine-id") ||
                     index + 1 >= args.Length)
                     throw new ArgumentException($"Unknown or incomplete match preparation option '{option}'.");
                 var value = args[++index];
                 switch (option)
                 {
+                    case "--docker-cli":
+                        if (dockerExecutableOption is not null || string.IsNullOrWhiteSpace(value)) throw new ArgumentException("--docker-cli requires one executable path.");
+                        dockerExecutableOption = value;
+                        break;
+                    case "--docker-context":
+                        if (dockerContextOption is not null || string.IsNullOrWhiteSpace(value)) throw new ArgumentException("--docker-context requires one context name.");
+                        dockerContextOption = value;
+                        break;
+                    case "--docker-engine-id":
+                        if (dockerEngineIdOption is not null || string.IsNullOrWhiteSpace(value)) throw new ArgumentException("--docker-engine-id requires one Engine ID.");
+                        dockerEngineIdOption = value;
+                        break;
                     case "--output":
                         if (outputDirectoryOption is not null) throw new ArgumentException("--output may be specified only once.");
                         outputDirectoryOption = value;
@@ -392,19 +492,28 @@ internal static class MatchInputPreparation
             var root = FindRoot();
             var output = outputDirectoryOption ??
                 Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0");
+            var dockerExecutable = dockerExecutableOption ?? "docker";
+            var dockerContext = dockerContextOption ?? DockerContext;
+            Func<string, IReadOnlyList<string>, Task<(int ExitCode, string Stdout, string Stderr)>> rawDockerRun = RunProcessAsync;
+            var unresolvedTarget = new DockerTarget(dockerExecutable, dockerContext, "");
+            var selectedDockerRun = BindDockerTarget(rawDockerRun, unresolvedTarget);
+            var actualEngineId = await ReadDockerEngineIdAsync(selectedDockerRun, dockerExecutable, dockerContext, dockerEngineIdOption);
+            var dockerTarget = new DockerTarget(dockerExecutable, dockerContext, actualEngineId);
+            var dockerRun = BindDockerTarget(rawDockerRun, dockerTarget);
             var directMatch = args[0] is "--match-mode" or "--plan-match-mode";
             var includeAutoRef = directMatch;
             if (args[0] is "--plan-windows-match" or "--plan-match-mode")
             {
                 var plan = await BuildReadOnlyPlanAsync(root, output, includeAutoRef,
-                    directMatchMode: directMatch, includeWindowsImages: args[0] == "--plan-windows-match");
+                    directMatchMode: directMatch, includeWindowsImages: args[0] == "--plan-windows-match",
+                    run: dockerRun, dockerTarget: dockerTarget);
                 Console.WriteLine(JsonSerializer.Serialize(plan, PreparationJsonContext.Default.ReadOnlyPlan));
                 return 0;
             }
-            await PrepareAsync(root, output, includeAutoRef, allowFetch, directMatchMode: directMatch,
+            await PrepareAsync(root, output, includeAutoRef, allowFetch, run: dockerRun, directMatchMode: directMatch,
                 includeWindowsImages: !directMatch, approvedPlanFingerprint: approvedPlanFingerprint,
                 approvedPlan: approvedPlan, approvedTargets: approvedTargets,
-                validateApprovedPlanOnly: validateApprovedPlanOnly);
+                validateApprovedPlanOnly: validateApprovedPlanOnly, dockerTarget: dockerTarget);
             return 0;
         }
         catch (Exception ex)
@@ -419,17 +528,24 @@ internal static class MatchInputPreparation
         Func<IReadOnlyList<string>, Task<bool>>? confirmFetch = null, bool directMatchMode = false,
         bool includeWindowsImages = false, string? approvedPlanFingerprint = null,
         ReadOnlyPlan? approvedPlan = null, IReadOnlyList<string>? approvedTargets = null,
-        bool validateApprovedPlanOnly = false)
+        bool validateApprovedPlanOnly = false, DockerTarget? dockerTarget = null)
     {
         root = Path.GetFullPath(root);
         outputDirectory = Path.GetFullPath(outputDirectory);
+        ValidateOwnedOutputDirectory(root, outputDirectory);
         run ??= RunProcessAsync;
+        if (dockerTarget is not null) run = BindDockerTarget(run, dockerTarget);
         // Standalone callers need the lease while planning so parallel invocations cannot both
         // inspect and then generate the same missing outputs. The parent launcher already has
         // an approved plan, so its child takes the lease only after receiving that approval.
         using var standaloneOutputLease = approvedPlan is null ? AcquireOutputLease(outputDirectory) : null;
         var readOnlyPlan = approvedPlan ?? await BuildReadOnlyPlanAsync(root, outputDirectory, includeAutoRefAgent,
-            directMatchMode, includeWindowsImages, run);
+            directMatchMode, includeWindowsImages, run, dockerTarget);
+        if (dockerTarget is not null &&
+            (!string.Equals(readOnlyPlan.DockerExecutable, dockerTarget.Executable, StringComparison.Ordinal) ||
+             !string.Equals(readOnlyPlan.DockerContext, dockerTarget.Context, StringComparison.Ordinal) ||
+             !string.Equals(readOnlyPlan.DockerEngineId, dockerTarget.EngineId, StringComparison.Ordinal)))
+            throw new InvalidOperationException("The approved fixed-input plan belongs to a different Docker CLI or Engine; no preparation was attempted.");
         if (approvedPlanFingerprint is not null &&
             !Fingerprint(readOnlyPlan).Equals(approvedPlanFingerprint, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Fixed match inputs changed after the displayed approval plan; no fetch, generation, or match startup was attempted.");
@@ -443,6 +559,8 @@ internal static class MatchInputPreparation
             throw new InvalidOperationException("Fixed match preparation was not approved; no image was pulled, output generated, or match started.");
 
         using var approvedOutputLease = approvedPlan is null ? null : AcquireOutputLease(outputDirectory);
+        ValidateOwnedOutputDirectory(root, outputDirectory);
+        if (dockerTarget is not null) await VerifyDockerEngineAsync(run, dockerTarget);
         PreparationPlan plan;
         try
         {
@@ -455,8 +573,8 @@ internal static class MatchInputPreparation
         if (!DescribeMissingInputs(plan.Missing).SequenceEqual(readOnlyPlan.MissingInputs, StringComparer.Ordinal))
             throw new InvalidOperationException("AppHost output state changed after approval while waiting for the output lock; no fetch, generation, or match startup was attempted.");
 
-        if (approvedPlan is not null)
-            await VerifyApprovedImageStateAsync(plan, readOnlyPlan, directMatchMode, includeWindowsImages, run);
+        var stillMissingBuilderPins = await VerifyApprovedImageStateAsync(
+            plan, readOnlyPlan, directMatchMode, includeWindowsImages, run);
 
         if (validateApprovedPlanOnly) return;
 
@@ -465,15 +583,16 @@ internal static class MatchInputPreparation
             plan.Missing.Select(pair => $"  {pair.Name}: sources '{pair.SourcePath}' -> '{pair.ArtifactPath}' and '{pair.ComparisonPath}'"));
         var missingSummary = $"Required inputs not yet available:{Environment.NewLine}{missingDescription}";
         var images = RequiredBuilderPins(plan.Missing, directMatchMode).ToList();
-        var missingBuilderPins = readOnlyPlan.MissingBuilderImagePins.ToHashSet(StringComparer.Ordinal);
-        var missingImages = images.Where(image => missingBuilderPins.Contains(image.Reference)).ToList();
+        var missingImages = images.Where(image => stillMissingBuilderPins.Contains(image.Reference)).ToList();
         if (missingImages.Count > 0)
         {
+            if (dockerTarget is not null) await VerifyDockerEngineAsync(run, dockerTarget);
             var registry = await run("docker", ["--context", DockerContext, "info", "--format", "{{json .RegistryConfig}}"]);
             if (registry.ExitCode != 0) throw new InvalidOperationException($"Could not inspect Docker registry configuration: {registry.Stderr}");
             VerifyOfficialRegistryConfiguration(registry.Stdout);
             foreach (var image in missingImages)
             {
+                if (dockerTarget is not null) await VerifyDockerEngineAsync(run, dockerTarget);
                 var pull = await run("docker", ["--context", DockerContext, "pull", "--platform", "linux/amd64", image.Reference]);
                 if (pull.ExitCode != 0) throw new InvalidOperationException($"Could not fetch fixed build image '{image.Reference}': {pull.Stderr.Trim()} {pull.Stdout.Trim()}".Trim());
                 var inspect = await InspectPinnedImageAsync(run, image.Reference);
@@ -486,6 +605,8 @@ internal static class MatchInputPreparation
         Directory.CreateDirectory(stage);
         try
         {
+            ValidateOwnedOutputDirectory(root, outputDirectory);
+            if (dockerTarget is not null) await VerifyDockerEngineAsync(run, dockerTarget);
             var repoMount = Path.GetFullPath(root);
             var stageMount = Path.GetFullPath(stage);
             var dockerArguments = new List<string>
@@ -496,6 +617,7 @@ internal static class MatchInputPreparation
             };
             if (plan.Missing.Any(pair => pair.Name == "CM4 Linux helper"))
             {
+                if (dockerTarget is not null) await VerifyDockerEngineAsync(run, dockerTarget);
                 var craneImage = directMatchMode ? MatchCraneBuilderImage : StandardCraneBuilderImage;
                 var helper = await run("docker", [.. dockerArguments, "--entrypoint", "/bin/sh", craneImage,
                     "/repo/scripts/prepare-cm4-transport.sh", "/repo", "/out"]);
@@ -503,6 +625,7 @@ internal static class MatchInputPreparation
             }
             if (plan.Missing.Any(pair => pair.Name == "AutoRef game-log agent"))
             {
+                if (dockerTarget is not null) await VerifyDockerEngineAsync(run, dockerTarget);
                 var agent = await run("docker", [.. dockerArguments, "--entrypoint", "/bin/sh", SumatraBuilderImage,
                     "/repo/scripts/prepare-autoref-game-log-agent.sh", "/repo", "/out"]);
                 if (agent.ExitCode != 0) throw new InvalidOperationException($"AutoRef agent generation failed in the fixed Sumatra image: {agent.Stderr.Trim()} {agent.Stdout.Trim()}".Trim() + Environment.NewLine + missingSummary);
@@ -510,6 +633,8 @@ internal static class MatchInputPreparation
             if (!ValidateGenerated(root, stage, plan.Missing))
                 throw new InvalidDataException("Generated match inputs failed source and output comparison; existing files were left untouched." + Environment.NewLine + missingSummary);
 
+            ValidateOwnedOutputDirectory(root, outputDirectory);
+            if (dockerTarget is not null) await VerifyDockerEngineAsync(run, dockerTarget);
             Directory.CreateDirectory(outputDirectory);
             foreach (var pair in plan.Missing)
             {
@@ -537,11 +662,12 @@ internal static class MatchInputPreparation
         if (after.Missing.Count != 0) throw new InvalidOperationException("Fixed match input preparation did not produce every required file.");
     }
 
-    private static async Task VerifyApprovedImageStateAsync(PreparationPlan outputPlan, ReadOnlyPlan approvedPlan,
+    private static async Task<HashSet<string>> VerifyApprovedImageStateAsync(PreparationPlan outputPlan, ReadOnlyPlan approvedPlan,
         bool directMatchMode, bool includeWindowsImages,
         Func<string, IReadOnlyList<string>, Task<(int ExitCode, string Stdout, string Stderr)>> run)
     {
         var approvedMissingBuilders = approvedPlan.MissingBuilderImagePins.ToHashSet(StringComparer.Ordinal);
+        var stillMissingApprovedBuilders = new HashSet<string>(StringComparer.Ordinal);
         foreach (var builder in RequiredBuilderPins(outputPlan.Missing, directMatchMode))
         {
             var inspect = await InspectPinnedImageAsync(run, builder.Reference);
@@ -554,6 +680,7 @@ internal static class MatchInputPreparation
             {
                 // This exact pull was included in the user's approved plan and remains handled
                 // by the existing bounded pull-and-verify path below.
+                stillMissingApprovedBuilders.Add(builder.Reference);
             }
             else if (IsMissingImage(inspect.Stderr))
                 throw new InvalidOperationException($"Fixed builder image '{builder.Reference}' became missing outside the approved plan; no fetch or generation was attempted.");
@@ -561,7 +688,7 @@ internal static class MatchInputPreparation
                 throw new InvalidOperationException($"Could not re-inspect fixed builder image '{builder.Reference}': {inspect.Stderr.Trim()} {inspect.Stdout.Trim()}".Trim());
         }
 
-        if (!includeWindowsImages) return;
+        if (!includeWindowsImages) return stillMissingApprovedBuilders;
         var approvedMissingRuntime = approvedPlan.MissingRuntimeImagePins.ToHashSet(StringComparer.Ordinal);
         foreach (var image in WindowsFixedImagePins)
         {
@@ -597,6 +724,7 @@ internal static class MatchInputPreparation
             else if (!IsMissingImage(expectedTag.Stderr))
                 throw new InvalidOperationException($"Could not re-inspect expected image tag '{image.Reference}': {expectedTag.Stderr.Trim()} {expectedTag.Stdout.Trim()}".Trim());
         }
+        return stillMissingApprovedBuilders;
     }
 
     internal static void VerifyOfficialRegistryConfiguration(string json)
@@ -637,6 +765,41 @@ internal static class MatchInputPreparation
         var stderr = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync();
         return (process.ExitCode, await stdout, await stderr);
+    }
+
+    private static FileAttributes? GetInspectedPathAttributes(string path, string description,
+        Func<string, FileAttributes>? inspectAttributes = null)
+    {
+        var fullPath = Path.GetFullPath(path);
+        var chain = new Stack<string>();
+        string? current = fullPath;
+        while (current is not null)
+        {
+            chain.Push(current);
+            var parent = Path.GetDirectoryName(current);
+            if (string.Equals(parent, current, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) break;
+            current = parent;
+        }
+        var missing = false;
+        FileAttributes? result = null;
+        while (chain.Count > 0)
+        {
+            var entry = chain.Pop();
+            FileAttributes attributes;
+            try { attributes = (inspectAttributes ?? File.GetAttributes)(entry); }
+            catch (FileNotFoundException) { missing = true; continue; }
+            catch (DirectoryNotFoundException) { missing = true; continue; }
+            catch (Exception ex)
+            {
+                throw new InvalidDataException($"The {description} could not be inspected at '{entry}'; no files were changed.", ex);
+            }
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException($"The {description} contains a symlink or reparse point at '{entry}'; no files were changed.");
+            if (chain.Count > 0 && (attributes & FileAttributes.Directory) == 0)
+                throw new InvalidDataException($"The {description} has a non-directory ancestor at '{entry}'; no files were changed.");
+            result = attributes;
+        }
+        return missing ? null : result;
     }
 
     private static Task<bool> ConfirmFetchAsync(IReadOnlyList<string> targets) =>

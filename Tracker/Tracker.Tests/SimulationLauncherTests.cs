@@ -91,7 +91,7 @@ public sealed class SimulationLauncherTests
             var docker = Path.Combine(sandbox.FullName, "docker");
             var dockerLog = Path.Combine(sandbox.FullName, "docker-commands.log");
             var inspectCount = Path.Combine(sandbox.FullName, "transfer-inspects.txt");
-            var output = Path.Combine(sandbox.FullName, "apphost-output");
+            var output = FileBasedOutput(sandbox);
             var changedImage = MatchInputPreparation.WindowsFixedImagePins[^1];
             await File.WriteAllTextAsync(docker, $$"""
                 #!/bin/sh
@@ -144,9 +144,10 @@ public sealed class SimulationLauncherTests
             Assert.False(await Launcher.ConfirmMatchPreparationAsync(combined, () => false, () => "no", _ => { }, _ => { }));
             var planCommands = await File.ReadAllLinesAsync(dockerLog);
             Assert.NotEmpty(planCommands);
-            Assert.All(planCommands, command => Assert.Contains("image inspect", command, StringComparison.Ordinal));
+                    Assert.All(planCommands, command => Assert.True(command.Contains("image inspect", StringComparison.Ordinal) ||
+                        command.Contains("info --format {{.ID}}", StringComparison.Ordinal)));
         }
-        finally { sandbox.Delete(recursive: true); }
+        finally { DeleteFileBasedOutput(sandbox); sandbox.Delete(recursive: true); }
     }
 
     [Fact]
@@ -172,7 +173,7 @@ public sealed class SimulationLauncherTests
             {
                 var root = FindRepositoryRoot();
                 var dockerLog = Path.Combine(sandbox.FullName, "docker-commands.log");
-                var output = Path.Combine(sandbox.FullName, "apphost-output");
+                var output = FileBasedOutput(sandbox);
                 var missing = scenario.MissingFixedImages.ToArray();
                 var tagOnlyReference = scenario.TagOnlyImage?.PinnedReference;
                 WriteDockerStub(sandbox, dockerLog, tagOnlyReference: tagOnlyReference);
@@ -187,7 +188,8 @@ public sealed class SimulationLauncherTests
                     Assert.Contains("present without its fixed digest reference", planResult.Stderr, StringComparison.OrdinalIgnoreCase);
                     var planningCommands = await File.ReadAllLinesAsync(dockerLog);
                     Assert.NotEmpty(planningCommands);
-                    Assert.All(planningCommands, command => Assert.Contains("image inspect", command, StringComparison.Ordinal));
+                    Assert.All(planningCommands, command => Assert.True(command.Contains("image inspect", StringComparison.Ordinal) ||
+                        command.Contains("info --format {{.ID}}", StringComparison.Ordinal)));
                     Assert.DoesNotContain(planningCommands, command => command.Contains(" pull ", StringComparison.Ordinal) ||
                         command.Contains(" run ", StringComparison.Ordinal));
                     Assert.False(Directory.Exists(output));
@@ -230,7 +232,8 @@ public sealed class SimulationLauncherTests
                     Assert.False(Directory.Exists(output));
                     var commands = await File.ReadAllLinesAsync(dockerLog);
                     Assert.NotEmpty(commands);
-                    Assert.All(commands, command => Assert.Contains("image inspect", command, StringComparison.Ordinal));
+                    Assert.All(commands, command => Assert.True(command.Contains("image inspect", StringComparison.Ordinal) ||
+                        command.Contains("info --format {{.ID}}", StringComparison.Ordinal)));
                     Assert.DoesNotContain(commands, command => command.Contains(" pull ", StringComparison.Ordinal) ||
                         command.Contains(" run ", StringComparison.Ordinal));
                     observed.Add("after approval: validation rejected; no pull, generation, Proto placement, publish, or build");
@@ -263,7 +266,7 @@ public sealed class SimulationLauncherTests
                 Assert.True(File.Exists(Path.Combine(output, "cm4-transport-control")));
                 Assert.True(File.Exists(Path.Combine(output, "cm4-transport-control.sha256")));
             }
-            finally { sandbox.Delete(recursive: true); }
+            finally { DeleteFileBasedOutput(sandbox); sandbox.Delete(recursive: true); }
         }
 
         Assert.Equal(cases.Length, observed.Count);
@@ -287,7 +290,7 @@ public sealed class SimulationLauncherTests
             var dockerLog = Path.Combine(sandbox.FullName, "docker-commands.log");
             var wrongDefaultAlias = MatchInputPreparation.WindowsFixedImagePins.First(image => image.Reference != image.PinnedReference);
             WriteDockerStub(sandbox, dockerLog, arm64DefaultReference: wrongDefaultAlias.Reference);
-            var output = Path.Combine(sandbox.FullName, "apphost-output");
+            var output = FileBasedOutput(sandbox);
             var environment = DockerEnvironment(sandbox, dockerLog, defaultArchitecture: "amd64",
                 arm64DefaultReference: wrongDefaultAlias.Reference);
 
@@ -299,7 +302,8 @@ public sealed class SimulationLauncherTests
             Assert.Contains("does not select its fixed linux/amd64 digest", plan.Stderr, StringComparison.Ordinal);
             var commands = await File.ReadAllLinesAsync(dockerLog);
             Assert.NotEmpty(commands);
-            Assert.All(commands, command => Assert.Contains("image inspect", command, StringComparison.Ordinal));
+            Assert.All(commands, command => Assert.True(command.Contains("image inspect", StringComparison.Ordinal) ||
+                command.Contains("info --format {{.ID}}", StringComparison.Ordinal)));
             var aliasInspections = commands.Where(command => command.EndsWith(wrongDefaultAlias.Reference, StringComparison.Ordinal)).ToArray();
             Assert.Contains(aliasInspections, command => command.Contains("inspect --platform linux/amd64", StringComparison.Ordinal));
             Assert.Contains(aliasInspections, command => command.Contains("image inspect --format", StringComparison.Ordinal) &&
@@ -308,7 +312,7 @@ public sealed class SimulationLauncherTests
                 command.Contains(" run ", StringComparison.Ordinal));
             Assert.False(Directory.Exists(output));
         }
-        finally { sandbox.Delete(recursive: true); }
+        finally { DeleteFileBasedOutput(sandbox); sandbox.Delete(recursive: true); }
     }
 
     [Fact]
@@ -319,7 +323,7 @@ public sealed class SimulationLauncherTests
         try
         {
             var dockerLog = Path.Combine(sandbox.FullName, "docker-commands.log");
-            var output = Path.Combine(sandbox.FullName, "apphost-output");
+            var output = FileBasedOutput(sandbox);
             WriteDockerStub(sandbox, dockerLog);
             var environment = DockerEnvironment(sandbox, dockerLog, defaultArchitecture: "amd64");
 
@@ -338,12 +342,12 @@ public sealed class SimulationLauncherTests
             var commands = await File.ReadAllLinesAsync(dockerLog);
             Assert.Contains(commands, command => command.Contains(" run ", StringComparison.Ordinal));
             Assert.All(commands, command => Assert.True(command.Contains("image inspect", StringComparison.Ordinal) ||
-                command.Contains(" run ", StringComparison.Ordinal)));
+                command.Contains(" run ", StringComparison.Ordinal) || command.Contains("info --format {{.ID}}", StringComparison.Ordinal)));
             Assert.DoesNotContain(commands, command => command.Contains(" pull ", StringComparison.Ordinal));
             Assert.True(File.Exists(Path.Combine(output, "cm4-transport-control")));
             Assert.True(File.Exists(Path.Combine(output, "cm4-transport-control.sha256")));
         }
-        finally { sandbox.Delete(recursive: true); }
+        finally { DeleteFileBasedOutput(sandbox); sandbox.Delete(recursive: true); }
     }
 
     [Fact]
@@ -354,7 +358,7 @@ public sealed class SimulationLauncherTests
         try
         {
             var dockerLog = Path.Combine(sandbox.FullName, "docker-commands.log");
-            var output = Path.Combine(sandbox.FullName, "apphost-output");
+            var output = FileBasedOutput(sandbox);
             var image = MatchInputPreparation.WindowsFixedImagePins.First();
             WriteDockerStub(sandbox, dockerLog, approvedMissingReference: image.PinnedReference);
             var environment = DockerEnvironment(sandbox, dockerLog, defaultArchitecture: "amd64",
@@ -377,7 +381,7 @@ public sealed class SimulationLauncherTests
             Assert.True(File.Exists(Path.Combine(output, "cm4-transport-control")));
             Assert.True(File.Exists(Path.Combine(output, "cm4-transport-control.sha256")));
         }
-        finally { sandbox.Delete(recursive: true); }
+        finally { DeleteFileBasedOutput(sandbox); sandbox.Delete(recursive: true); }
     }
 
     [Fact]
@@ -389,7 +393,7 @@ public sealed class SimulationLauncherTests
         {
             var dockerLog = Path.Combine(sandbox.FullName, "docker-commands.log");
             var driftCount = Path.Combine(sandbox.FullName, "default-inspect-count.txt");
-            var output = Path.Combine(sandbox.FullName, "apphost-output");
+            var output = FileBasedOutput(sandbox);
             var image = MatchInputPreparation.WindowsFixedImagePins.First();
             WriteDockerStub(sandbox, dockerLog, defaultArchitectureDriftReference: image.PinnedReference,
                 defaultArchitectureDriftCount: driftCount);
@@ -409,12 +413,13 @@ public sealed class SimulationLauncherTests
             Assert.DoesNotContain("Enter FETCH", preparation.Stdout, StringComparison.Ordinal);
             var commands = await File.ReadAllLinesAsync(dockerLog);
             Assert.NotEmpty(commands);
-            Assert.All(commands, command => Assert.Contains("image inspect", command, StringComparison.Ordinal));
+            Assert.All(commands, command => Assert.True(command.Contains("image inspect", StringComparison.Ordinal) ||
+                command.Contains("info --format {{.ID}}", StringComparison.Ordinal)));
             Assert.DoesNotContain(commands, command => command.Contains(" pull ", StringComparison.Ordinal) ||
                 command.Contains(" run ", StringComparison.Ordinal));
             Assert.False(Directory.Exists(output));
         }
-        finally { sandbox.Delete(recursive: true); }
+        finally { DeleteFileBasedOutput(sandbox); sandbox.Delete(recursive: true); }
     }
 
     [Fact]
@@ -425,7 +430,7 @@ public sealed class SimulationLauncherTests
         try
         {
             var dockerLog = Path.Combine(sandbox.FullName, "docker-commands.log");
-            var output = Path.Combine(sandbox.FullName, "apphost-output");
+            var output = FileBasedOutput(sandbox);
             WriteDockerStub(sandbox, dockerLog);
             var environment = DockerEnvironment(sandbox, dockerLog, defaultArchitecture: "amd64");
             var approvedPlan = await Launcher.ReadMatchPreparationPlanAsync(
@@ -447,9 +452,48 @@ public sealed class SimulationLauncherTests
             Assert.DoesNotContain("Enter FETCH", preparation.Stderr, StringComparison.Ordinal);
             Assert.False(File.Exists(Path.Combine(output, "cm4-transport-control.sha256")));
             Assert.Equal("concurrent writer", await File.ReadAllTextAsync(partialArtifact));
-            Assert.False(File.Exists(dockerLog) && (await File.ReadAllLinesAsync(dockerLog)).Length > 0);
+            var commands = File.Exists(dockerLog) ? await File.ReadAllLinesAsync(dockerLog) : [];
+            Assert.All(commands, command => Assert.Contains("info --format {{.ID}}", command, StringComparison.Ordinal));
         }
-        finally { sandbox.Delete(recursive: true); }
+        finally { DeleteFileBasedOutput(sandbox); sandbox.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task FileBasedPlanUsesSelectedDockerCliAndStopsOnEngineMismatchBeforeImageInspection()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var sandbox = Directory.CreateTempSubdirectory("duck-file-based-docker-target-");
+        try
+        {
+            var root = FindRepositoryRoot();
+            var selectedLog = Path.Combine(sandbox.FullName, "selected.log");
+            var decoyLog = Path.Combine(sandbox.FullName, "decoy.log");
+            var selected = Path.Combine(sandbox.FullName, "selected-docker");
+            var decoyDirectory = Path.Combine(sandbox.FullName, "path");
+            Directory.CreateDirectory(decoyDirectory);
+            WriteDockerStub(sandbox, selectedLog);
+            var selectedPath = Path.Combine(sandbox.FullName, "docker");
+            File.Move(selectedPath, selected);
+            var decoy = Path.Combine(decoyDirectory, "docker");
+            await File.WriteAllTextAsync(decoy, $"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{decoyLog}'\necho DECOY-ENGINE\n");
+            File.SetUnixFileMode(decoy, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var output = FileBasedOutput(sandbox);
+            var environment = DockerEnvironment(sandbox, selectedLog, defaultArchitecture: "amd64");
+            environment["PATH"] = decoyDirectory + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
+
+            var plan = await RunFileBasedAsync(root, "scripts/prepare-match-inputs.cs",
+                ["--plan-windows-match", "--output", output, "--docker-cli", selected,
+                    "--docker-context", "desktop-linux", "--docker-engine-id", "parent-engine"], environment);
+
+            Assert.NotEqual(0, plan.ExitCode);
+            Assert.Contains("does not match the parent-approved Engine", plan.Stderr, StringComparison.Ordinal);
+            var commands = await File.ReadAllLinesAsync(selectedLog);
+            Assert.Single(commands);
+            Assert.Contains("info --format {{.ID}}", Assert.Single(commands), StringComparison.Ordinal);
+            Assert.False(File.Exists(decoyLog));
+            Assert.False(Directory.Exists(output));
+        }
+        finally { DeleteFileBasedOutput(sandbox); sandbox.Delete(recursive: true); }
     }
 
     [Fact]
@@ -460,7 +504,7 @@ public sealed class SimulationLauncherTests
         try
         {
             var dockerLog = Path.Combine(sandbox.FullName, "docker-commands.log");
-            var output = Path.Combine(sandbox.FullName, "apphost-output");
+            var output = FileBasedOutput(sandbox);
             var image = MatchInputPreparation.WindowsFixedImagePins.First(item => item.Reference != item.PinnedReference);
             WriteDockerStub(sandbox, dockerLog, tagOnlyReference: image.PinnedReference);
             var environment = DockerEnvironment(sandbox, dockerLog, defaultArchitecture: "amd64",
@@ -474,12 +518,13 @@ public sealed class SimulationLauncherTests
             Assert.DoesNotContain("Enter FETCH", plan.Stderr, StringComparison.Ordinal);
             var commands = await File.ReadAllLinesAsync(dockerLog);
             Assert.NotEmpty(commands);
-            Assert.All(commands, command => Assert.Contains("image inspect", command, StringComparison.Ordinal));
+            Assert.All(commands, command => Assert.True(command.Contains("image inspect", StringComparison.Ordinal) ||
+                command.Contains("info --format {{.ID}}", StringComparison.Ordinal)));
             Assert.DoesNotContain(commands, command => command.Contains(" pull ", StringComparison.Ordinal) ||
                 command.Contains(" run ", StringComparison.Ordinal));
             Assert.False(Directory.Exists(output));
         }
-        finally { sandbox.Delete(recursive: true); }
+        finally { DeleteFileBasedOutput(sandbox); sandbox.Delete(recursive: true); }
     }
 
     private static void WriteDockerStub(DirectoryInfo sandbox, string dockerLog,
@@ -674,6 +719,18 @@ public sealed class SimulationLauncherTests
             Path.GetFileNameWithoutExtension(processPath).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
             return processPath;
         return "dotnet";
+    }
+
+    private static string FileBasedOutput(DirectoryInfo sandbox) => Path.Combine(
+        FindRepositoryRoot(), "Tracker", "Tracker.Tests", "obj", "duck-file-based", sandbox.Name, "apphost-output");
+
+    private static void DeleteFileBasedOutput(DirectoryInfo sandbox)
+    {
+        var testRoot = Path.Combine(FindRepositoryRoot(), "Tracker", "Tracker.Tests", "obj", "duck-file-based");
+        var scenario = Path.GetFullPath(Path.Combine(testRoot, sandbox.Name));
+        if (scenario.StartsWith(Path.GetFullPath(testRoot) + Path.DirectorySeparatorChar,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) && Directory.Exists(scenario))
+            Directory.Delete(scenario, recursive: true);
     }
 
     [Fact]

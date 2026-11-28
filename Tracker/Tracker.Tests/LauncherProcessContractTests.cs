@@ -16,9 +16,9 @@ public sealed class LauncherProcessContractTests
         var bin = Path.Combine(temporary.Path, "bin");
         Directory.CreateDirectory(bin);
         var docker = Path.Combine(bin, "docker");
-        await File.WriteAllTextAsync(docker, "#!/bin/sh\nprintf 'Error response from daemon: No such image' >&2\nexit 1\n");
+        await File.WriteAllTextAsync(docker, "#!/bin/sh\nif [ \"$3\" = info ] && [ \"$5\" = '{{.ID}}' ]; then echo TEST-ENGINE; exit 0; fi\nprintf 'Error response from daemon: No such image' >&2\nexit 1\n");
         File.SetUnixFileMode(docker, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        var output = Path.Combine(temporary.Path, "apphost-output");
+        var output = Path.Combine(root, "Tracker", "Tracker.Tests", "obj", "captured-preparation", Guid.NewGuid().ToString("N"), "apphost-output");
         var start = new ProcessStartInfo("dotnet")
         {
             WorkingDirectory = root,
@@ -1356,6 +1356,28 @@ public sealed class LauncherProcessContractTests
         Assert.True(Directory.Exists(fixture.Worktree("ssl-game-controller")));
         Assert.True(Directory.Exists(fixture.Worktree("ssl-simulation-protocol")));
         Assert.False(File.Exists(filter.MarkerPath));
+    }
+
+    [Fact]
+    public async Task ApprovedProtoPreparationStopsWhenLocalWorkingCopyStateChanges()
+    {
+        using var fixture = await SubmoduleFixture.CreateAsync();
+        var filter = await CreateGlobalLfsFilterEnvironmentAsync(fixture.Root, string.Empty);
+        await Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, filter.Environment);
+        var approved = await Launcher.InspectProtoPreparationPlanAsync(fixture.Root, filter.Environment);
+        Assert.Empty(approved.LocalWorkingCopies);
+        var worktree = fixture.Worktree("ssl-game-controller");
+        Directory.Delete(worktree, recursive: true);
+        var fetches = 0;
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, filter.Environment,
+                prepareMissing: true,
+                fetchMissing: (_, _, _) => { fetches++; return Task.CompletedTask; },
+                expectedPlan: approved));
+
+        Assert.Contains("Static Proto preparation state changed after approval", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(0, fetches);
     }
 
     /// <summary>起動処理の回帰条件と、既存のファイルやプロセスを保護する契約を確認します。</summary>

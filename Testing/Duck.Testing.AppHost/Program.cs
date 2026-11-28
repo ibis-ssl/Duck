@@ -730,8 +730,16 @@ if (matchReadinessOnly && testingMode != "match")
 if (testingMode == "match" && !matchReadinessOnly)
 {
     if (OperatingSystem.IsWindows())
+    {
+        // Resolve the exact CLI/context/Engine read-only before any direct-entry image or
+        // output preparation, then keep that target bound through every Docker operation.
+        await ResolveDockerIdentityAsync();
+        MatchInputPreparation.ValidateOwnedOutputDirectory(repositoryRoot, AppContext.BaseDirectory);
         await MatchInputPreparation.PrepareAsync(repositoryRoot, AppContext.BaseDirectory, includeAutoRefAgent: true,
-            allowFetch: false, directMatchMode: true);
+            allowFetch: false, directMatchMode: true,
+            dockerTarget: new MatchInputPreparation.DockerTarget(
+                identityDockerExecutable, identityDockerContext!, identityExpectedEngineId!));
+    }
     MatchPreparedInputs.RequireAvailable(repositoryRoot, AppContext.BaseDirectory);
 }
 // Resolve the active engine before registering DCP ownership/readiness observers.
@@ -849,6 +857,7 @@ var duckRunId = builder.Configuration["Testing:Diagnostics:RunId"] ?? Guid.NewGu
 IReadOnlyList<ComposeBindMount>? windowsMatchMounts = null;
 if (windowsMatchDirectory is not null)
 {
+    MatchInputPreparation.ValidateOwnedOutputDirectory(repositoryRoot, windowsMatchDirectory);
     if (!OperatingSystem.IsWindows() || !useDevelopmentUdpTransfer ||
         IsEnabled(builder.Configuration["Testing:Compose:PullMissingImages"]) ||
         simulatorImageTag != WindowsDevelopmentMatchInputs.SimulatorTag ||

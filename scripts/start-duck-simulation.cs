@@ -18,6 +18,7 @@ return await Launcher.RunAsync(args);
 static class Launcher
 {
     private const string StackLockName = "duck-aspire-stack.lock";
+    private const string WindowsMatchDockerContext = "desktop-linux";
     private const string TransferProjectDirectory = "Testing/Duck.Testing.DevelopmentUdpTransfer";
     private static readonly ProtoSubmodule[] RequiredProtoSubmodules =
     [
@@ -50,13 +51,18 @@ static class Launcher
                 throw new InvalidOperationException(".NET SDK 10.0 is required. This launcher does not install software.");
 
             var gitEnvironment = CreateRestrictedGitEnvironment();
+            var dockerEngineId = options.PlayMatch
+                ? await ReadDockerEngineIdAsync(docker, WindowsMatchDockerContext)
+                : null;
             var approvedMissingInputs = options.PrepareMissing;
             MatchPreparationReadOnlyPlan? inputPlan = null;
             var matchInputOutputPath = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0");
             if (options.PlayMatch)
             {
+                EnsureOwnedOutputPath(root, matchInputOutputPath, "AppHost match input output");
                 var protoPlan = await InspectProtoPreparationPlanAsync(root, gitEnvironment);
-                inputPlan = await ReadMatchPreparationPlanAsync(dotnet, root, matchInputOutputPath, directMatchMode: false);
+                inputPlan = await ReadMatchPreparationPlanAsync(dotnet, root, matchInputOutputPath, directMatchMode: false,
+                    dockerExecutable: docker, dockerContext: WindowsMatchDockerContext, dockerEngineId: dockerEngineId);
                 DisplayMatchPreparationPlan(protoPlan, inputPlan);
                 var allFetchTargets = BuildCombinedPreparationTargets(protoPlan, inputPlan);
                 if (allFetchTargets.Length > 0 && !options.PrepareMissing)
@@ -65,10 +71,14 @@ static class Launcher
                         throw new InvalidOperationException("Fixed match preparation was not approved; no fetch, generation, or match startup was attempted.");
                     approvedMissingInputs = true;
                 }
+                var currentProtoPlan = await InspectProtoPreparationPlanAsync(root, gitEnvironment);
+                if (!SameProtoReadOnlyPlan(protoPlan, currentProtoPlan))
+                    throw new InvalidOperationException("Static Proto preparation state changed after approval; no fetch, checkout, build, or match startup was attempted.");
                 await ValidateApprovedMatchPreparationAsync(dotnet, root, options,
                     options.PrepareMissing || approvedMissingInputs, inputPlan, matchInputOutputPath);
-                await PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment, prepareMissing: approvedMissingInputs,
-                    expectedMissingStores: protoPlan.MissingStores);
+                await EnsureDockerEngineAsync(docker, WindowsMatchDockerContext, dockerEngineId);
+        await PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment, prepareMissing: approvedMissingInputs,
+                    expectedMissingStores: protoPlan.MissingStores, expectedPlan: protoPlan);
             }
             else
             {
@@ -88,6 +98,7 @@ static class Launcher
             var lifetime = options.Persistent ? "persistent" : "session";
             var mode = options.HostRuntime ? "base-host-runtime" : "base-helper-free-compose";
             var artifactDirectory = Path.Combine(root, "artifacts", "duck-simulation", stackId);
+            EnsureOwnedOutputPath(root, artifactDirectory, "match result output");
             Directory.CreateDirectory(artifactDirectory);
             var launchId = $"{DateTime.UtcNow:yyyyMMddTHHmmssfffZ}-{Guid.NewGuid():N}";
             var fixtureManifest = Path.Combine(artifactDirectory, $"crane-fixture-{launchId}.json");
@@ -138,8 +149,8 @@ static class Launcher
                 ["Testing__Crane__DiagnosticsPath"] = diagnosticsPath,
                 ["Testing__IdentityControl__SafeTracePath"] = safeTracePath,
                 ["DUCK_ASPIRE_STACK_ID"] = stackId, ["DUCK_ASPIRE_FIXTURE_MANIFEST"] = fixtureManifest,
-                ["Testing__IdentityControl__DockerContext"] = null,
-                ["Testing__IdentityControl__ExpectedEngineId"] = null,
+                ["Testing__IdentityControl__DockerContext"] = options.PlayMatch ? WindowsMatchDockerContext : null,
+                ["Testing__IdentityControl__ExpectedEngineId"] = dockerEngineId,
                 ["Testing__IdentityControl__DockerExecutable"] = docker
             };
             foreach (var setting in gitEnvironment) environment[setting.Key] = setting.Value;
@@ -148,6 +159,12 @@ static class Launcher
             var publishProject = options.HostRuntime
                 ? $"{TransferProjectDirectory}/Duck.Testing.DevelopmentUdpTransfer.csproj"
                 : "Tracker/Tracker.RuntimeHost/Tracker.RuntimeHost.csproj";
+            if (options.PlayMatch)
+            {
+                EnsureOwnedOutputPath(root, matchInputOutputPath, "AppHost match input output");
+                EnsureOwnedOutputPath(root, artifactDirectory, "match result output");
+                await EnsureDockerEngineAsync(docker, WindowsMatchDockerContext, dockerEngineId!);
+            }
             await RunCheckedAsync(dotnet, ["publish", publishProject, "--configuration", "Release", "-m:1", "/nr:false"],
                 root, environment, $"Publish {publishProject}");
 
@@ -155,6 +172,11 @@ static class Launcher
             if (options.HostRuntime)
             {
                 appHostBuildArguments.Add("-p:DuckHostRuntimeProfile=true");
+            }
+            if (options.PlayMatch)
+            {
+                EnsureOwnedOutputPath(root, matchInputOutputPath, "AppHost match input output");
+                await EnsureDockerEngineAsync(docker, WindowsMatchDockerContext, dockerEngineId!);
             }
             await RunCheckedAsync(dotnet, appHostBuildArguments.ToArray(), root, environment, "Build AppHost");
 
@@ -226,23 +248,27 @@ static class Launcher
         var missingStores = stores.Select(item => new ProtoPreparationTarget(item.Module.Name, item.Module.Commit,
             OfficialProtoUrl(item.Module.Name), item.GitDir,
             Path.GetFullPath(Path.Combine(root, item.Module.Path.Replace('/', Path.DirectorySeparatorChar))))).ToArray();
-        var localCopies = new List<string>();
-        foreach (var module in RequiredProtoSubmodules)
+        return new(missingStores, ReadMissingLocalProtoWorkingCopies(root, inspectAttributes));
+    }
+
+    private static string[] ReadMissingLocalProtoWorkingCopies(string root,
+        Func<string, FileAttributes>? inspectAttributes = null) => RequiredProtoSubmodules
+        .Where(module =>
         {
             var worktree = Path.Combine(root, module.Path.Replace('/', Path.DirectorySeparatorChar));
-            if (GetInspectedPathAttributes(worktree, $"Proto working copy '{module.Path}'", inspectAttributes) is null ||
-                GetInspectedPathAttributes(Path.Combine(worktree, ".git"), $"Proto working copy metadata '{module.Path}/.git'", inspectAttributes) is null)
-                localCopies.Add(Path.GetFullPath(worktree));
-        }
-        return new(missingStores, localCopies);
-    }
+            return GetInspectedPathAttributes(worktree, $"Proto working copy '{module.Path}'", inspectAttributes) is null ||
+                GetInspectedPathAttributes(Path.Combine(worktree, ".git"), $"Proto working copy metadata '{module.Path}/.git'", inspectAttributes) is null;
+        })
+        .Select(module => Path.GetFullPath(Path.Combine(root, module.Path.Replace('/', Path.DirectorySeparatorChar))))
+        .ToArray();
 
     internal static async Task PrepareAndValidateProtoSubmodulesAsync(string root, IReadOnlyDictionary<string, string?>? gitEnvironment = null, bool prepareMissing = false, Func<string, string, string, Task>? fetchMissing = null,
         Func<IReadOnlyList<ProtoPreparationTarget>, Task<bool>>? confirmMissing = null,
         Func<string, FileAttributes>? inspectAttributes = null, Func<string, byte[]>? readProtoFile = null,
         Func<string, Task<(int ExitCode, string Stdout, string Stderr)>>? captureUpdateConfig = null,
         Action<string, string>? placeStagedStore = null, Action<string>? cleanupStagingArea = null,
-        IReadOnlyList<ProtoPreparationTarget>? expectedMissingStores = null)
+        IReadOnlyList<ProtoPreparationTarget>? expectedMissingStores = null,
+        ProtoPreparationReadOnlyPlan? expectedPlan = null)
     {
         gitEnvironment ??= CreateRestrictedGitEnvironment();
         if (Environment.GetEnvironmentVariable("GIT_INDEX_FILE") is not null ||
@@ -252,6 +278,20 @@ static class Launcher
             throw new InvalidOperationException("The restricted Git environment is incomplete; no Proto files were changed.");
         if (prepareMissing || confirmMissing is not null)
         {
+            if (expectedPlan is not null)
+            {
+                // Compare both the object-store plan and the local checkout set first. A
+                // newly appeared checkout is a plan change even if later static validation
+                // would reject it for a different reason.
+                var localCopies = ReadMissingLocalProtoWorkingCopies(root, inspectAttributes);
+                if (!expectedPlan.LocalWorkingCopies.SequenceEqual(localCopies, OperatingSystem.IsWindows()
+                        ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal))
+                    throw new InvalidOperationException("Static Proto preparation state changed after approval; no fetch, checkout, build, or match startup was attempted.");
+                var currentPlan = await InspectProtoPreparationPlanAsync(root, gitEnvironment, inspectAttributes,
+                    readProtoFile, captureUpdateConfig);
+                if (!SameProtoReadOnlyPlan(expectedPlan, currentPlan))
+                    throw new InvalidOperationException("Static Proto preparation state changed after approval; no fetch, checkout, build, or match startup was attempted.");
+            }
             var stores = new List<(ProtoSubmodule Module, string GitDir)>();
             await InspectProtoStateAsync(root, gitEnvironment, stores, validateStaticInputsWhenStoresMissing: confirmMissing is not null,
                 inspectAttributes: inspectAttributes, readProtoFile: readProtoFile, captureUpdateConfig: captureUpdateConfig);
@@ -376,6 +416,11 @@ static class Launcher
     private static bool SamePreparationPlan(IReadOnlyList<ProtoPreparationTarget> approved, IReadOnlyList<ProtoPreparationTarget> current) =>
         approved.Count == current.Count && approved.Zip(current).All(pair => pair.First == pair.Second);
 
+    private static bool SameProtoReadOnlyPlan(ProtoPreparationReadOnlyPlan approved, ProtoPreparationReadOnlyPlan current) =>
+        SamePreparationPlan(approved.MissingStores, current.MissingStores) &&
+        approved.LocalWorkingCopies.SequenceEqual(current.LocalWorkingCopies, OperatingSystem.IsWindows()
+            ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
     private static Task<bool> ConfirmProtoPreparationAsync(IReadOnlyList<ProtoPreparationTarget> plan)
     {
         return ConfirmProtoPreparationAsync(plan, () => Console.IsInputRedirected, Console.ReadLine, Console.WriteLine, Console.Error.WriteLine);
@@ -408,6 +453,9 @@ static class Launcher
         string[] FixedRuntimeImagePlans)
     {
         internal string PlanFingerprint { get; init; } = "";
+        public string DockerExecutable { get; init; } = "docker";
+        public string DockerContext { get; init; } = WindowsMatchDockerContext;
+        public string DockerEngineId { get; init; } = "";
     }
 
     internal static string[] BuildCombinedPreparationTargets(ProtoPreparationReadOnlyPlan protoPlan,
@@ -419,14 +467,21 @@ static class Launcher
         $"Proto {target.Name}: {target.Url} @ {target.Commit}; object store {target.ObjectStorePath}; working copy {target.WorkingCopyPath}";
 
     internal static async Task<MatchPreparationReadOnlyPlan> ReadMatchPreparationPlanAsync(string dotnet, string root,
-        string outputDirectory, bool directMatchMode, IReadOnlyDictionary<string, string?>? environment = null)
+        string outputDirectory, bool directMatchMode, IReadOnlyDictionary<string, string?>? environment = null,
+        string? dockerExecutable = null, string? dockerContext = null, string? dockerEngineId = null)
     {
-        var arguments = new[]
+        var arguments = new List<string>
         {
             "run", "--file", Path.Combine(root, "scripts", "prepare-match-inputs.cs"), "--",
             directMatchMode ? "--plan-match-mode" : "--plan-windows-match", "--output", outputDirectory,
         };
-        var result = await CaptureAsync(dotnet, arguments, root, environment);
+        if (dockerExecutable is not null)
+        {
+            arguments.AddRange(["--docker-cli", dockerExecutable,
+                "--docker-context", dockerContext ?? WindowsMatchDockerContext,
+                "--docker-engine-id", dockerEngineId ?? throw new ArgumentException("A read-only Docker Engine ID is required when selecting the CLI.")]);
+        }
+        var result = await CaptureAsync(dotnet, [.. arguments], root, environment);
         if (result.ExitCode != 0)
             throw new InvalidOperationException($"Read-only fixed match input inspection failed ({result.ExitCode}): {result.Stderr.Trim()} {result.Stdout.Trim()}".Trim());
         try
@@ -1654,6 +1709,20 @@ static class Launcher
         _ = GetInspectedPathAttributes(fullPath, "Proto path", inspectAttributes);
     }
 
+    internal static void EnsureOwnedOutputPath(string root, string path, string description,
+        Func<string, FileAttributes>? inspectAttributes = null)
+    {
+        var fullRoot = Path.GetFullPath(root);
+        var fullPath = Path.GetFullPath(path);
+        var relative = Path.GetRelativePath(fullRoot, fullPath);
+        if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            throw new InvalidOperationException($"The {description} '{fullPath}' is outside this working copy '{fullRoot}'; no files were changed.");
+        if (relative.Equals(".git", StringComparison.OrdinalIgnoreCase) ||
+            relative.StartsWith(".git" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"The {description} cannot be inside this working copy's Git metadata; no files were changed.");
+        _ = GetInspectedPathAttributes(fullPath, description, inspectAttributes);
+    }
+
     private static void EnsureNoReparsePointAncestors(string path, string description,
         Func<string, FileAttributes>? inspectAttributes = null)
     {
@@ -1674,14 +1743,15 @@ static class Launcher
             if (string.Equals(parent, current, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) break;
             current = parent;
         }
+        var missing = false;
         FileAttributes? result = null;
         while (chain.Count > 0)
         {
             var entry = chain.Pop();
             FileAttributes attributes;
             try { attributes = (inspectAttributes ?? File.GetAttributes)(entry); }
-            catch (FileNotFoundException) { return null; }
-            catch (DirectoryNotFoundException) { return null; }
+            catch (FileNotFoundException) { missing = true; continue; }
+            catch (DirectoryNotFoundException) { missing = true; continue; }
             catch (Exception ex)
             {
                 throw new InvalidOperationException($"The {description} could not be inspected at '{entry}'. No Proto files were changed.", ex);
@@ -1692,7 +1762,7 @@ static class Launcher
                 throw new InvalidOperationException($"The {description} has a non-directory ancestor at '{entry}'. No Proto files were changed.");
             result = attributes;
         }
-        return result;
+        return missing ? null : result;
     }
 
     private static bool PathsEqual(string left, string right) => string.Equals(
@@ -1962,6 +2032,25 @@ static class Launcher
             : FindExecutable("docker") ?? throw new InvalidOperationException("Docker CLI was not found. Start the already-installed Docker Desktop and ensure its CLI is available.");
     }
 
+    private static async Task<string> ReadDockerEngineIdAsync(string docker, string context)
+    {
+        var result = await CaptureAsync(docker, ["--context", context, "info", "--format", "{{.ID}}"],
+            Environment.CurrentDirectory, null);
+        if (result.ExitCode != 0)
+            throw new InvalidOperationException($"Could not read Docker Engine identity for context '{context}' before match preparation: {result.Stderr.Trim()}");
+        var id = result.Stdout.Trim();
+        if (string.IsNullOrWhiteSpace(id) || id.Contains('\n') || id.Contains('\r'))
+            throw new InvalidDataException($"Docker CLI returned no single Engine ID for context '{context}'; no preparation was attempted.");
+        return id;
+    }
+
+    private static async Task EnsureDockerEngineAsync(string docker, string context, string expectedEngineId)
+    {
+        var current = await ReadDockerEngineIdAsync(docker, context);
+        if (!string.Equals(current, expectedEngineId, StringComparison.Ordinal))
+            throw new InvalidOperationException($"Docker CLI or Engine changed from the approved Engine '{expectedEngineId}' for context '{context}'; no preparation was attempted.");
+    }
+
     private static string? FindExecutable(string name)
     {
         var path = Environment.GetEnvironmentVariable("PATH") ?? "";
@@ -2074,6 +2163,10 @@ static class Launcher
             "run", "--file", Path.Combine(root, "scripts", "prepare-match-inputs.cs"), "--", "--windows-match",
             "--output", outputDirectory ?? Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0"),
         };
+        if (approvedPlan is not null)
+            arguments.AddRange(["--docker-cli", approvedPlan.DockerExecutable,
+                "--docker-context", approvedPlan.DockerContext,
+                "--docker-engine-id", approvedPlan.DockerEngineId]);
         if (allowFetch) arguments.Add("--allow-fetch");
         if (!string.IsNullOrWhiteSpace(approvedPlanFingerprint))
         {
