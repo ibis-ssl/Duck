@@ -203,7 +203,9 @@ if (usePersistentContainerLifetime &&
         "Persistent container lifetime requires stable Testing:StackOwnership:StackId and Testing:Diagnostics:RunId values.");
 }
 var testingMode = builder.Configuration["Testing:Mode"] ?? "base";
-if (testingMode == "match")
+var windowsMatchIdentityRequired = testingMode == "match" ||
+    !string.IsNullOrWhiteSpace(builder.Configuration["Testing:WindowsMatch:ResultDirectory"]);
+if (windowsMatchIdentityRequired)
     DockerIdentitySettingsResolver.ConfigureDcpContainerRuntime(builder.Configuration);
 var identityDockerContext = builder.Configuration["Testing:IdentityControl:DockerContext"];
 var identityExpectedEngineId = builder.Configuration["Testing:IdentityControl:ExpectedEngineId"];
@@ -213,6 +215,14 @@ var identitySettingsWereExplicitlyConfigured =
 var identityDockerExecutable = DockerIdentitySettingsResolver.ResolveExecutable(
     builder.Configuration["Testing:IdentityControl:DockerExecutable"]);
 DockerIdentitySettingsResolver.EnsureExecutableDirectoryOnProcessPath(identityDockerExecutable);
+if (windowsMatchIdentityRequired)
+{
+    identityDockerExecutable = DockerIdentitySettingsResolver.ResolveDcpDockerExecutable(
+        identityDockerExecutable,
+        Environment.GetEnvironmentVariable("PATH"),
+        Environment.GetEnvironmentVariable("PATHEXT"),
+        workingDirectory: Directory.GetCurrentDirectory());
+}
 async Task ResolveDockerIdentityAsync()
 {
     var runner = new DockerCliCommandRunner(identityDockerExecutable);
@@ -225,7 +235,7 @@ async Task ResolveDockerIdentityAsync()
             timeout,
             cancellationToken),
         CancellationToken.None,
-        requireActiveContextForDcp: testingMode == "match");
+        requireActiveContextForDcp: windowsMatchIdentityRequired);
     identityDockerContext = resolved.ContextName;
     identityExpectedEngineId = resolved.ExpectedEngineId;
 }

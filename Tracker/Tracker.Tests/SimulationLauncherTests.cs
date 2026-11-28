@@ -58,6 +58,115 @@ public sealed class SimulationLauncherTests
     }
 
     [Fact]
+    public async Task DcpPreflightUsesTheSameResolvedCliContextAndEffectiveEngine()
+    {
+        using var sandbox = new TemporaryDirectory("duck-dcp-cli-identity-");
+        var selectedDirectory = Directory.CreateDirectory(Path.Combine(sandbox.Path, "selected")).FullName;
+        var decoyDirectory = Directory.CreateDirectory(Path.Combine(sandbox.Path, "decoy")).FullName;
+        var selectedCli = Path.Combine(selectedDirectory, "docker.exe");
+        File.WriteAllText(selectedCli, "selected Docker CLI");
+        File.WriteAllText(Path.Combine(decoyDirectory, "docker.exe"), "decoy Docker CLI");
+        var calls = new List<(string Executable, IReadOnlyList<string> Arguments)>();
+
+        var engineId = await Launcher.ReadDockerEngineIdForDcpAsync(
+            selectedCli,
+            "default",
+            (executable, arguments) =>
+            {
+                calls.Add((executable, arguments));
+                var output = arguments.SequenceEqual(["context", "show"]) ? "default\n" : "engine-123\n";
+                return Task.FromResult((0, output, string.Empty));
+            },
+            processPath: string.Join(';', decoyDirectory, selectedDirectory),
+            isWindows: true);
+
+        Assert.Equal("engine-123", engineId);
+        Assert.Equal(3, calls.Count);
+        Assert.All(calls, call => Assert.Equal(Path.GetFullPath(selectedCli), call.Executable));
+        Assert.Equal(new[] { "context", "show" }, calls[0].Arguments);
+        Assert.Equal(new[] { "--context", "default", "info", "--format", "{{.ID}}" }, calls[1].Arguments);
+        Assert.Equal(new[] { "info", "--format", "{{.ID}}" }, calls[2].Arguments);
+    }
+
+    [Fact]
+    public async Task DcpPreflightRejectsCliAliasBeforeAnyDockerReadOrPreparation()
+    {
+        using var sandbox = new TemporaryDirectory("duck-dcp-cli-alias-");
+        var directory = sandbox.Path;
+        var alias = Path.Combine(directory, "docker-alt.exe");
+        File.WriteAllText(alias, "selected alias");
+        File.WriteAllText(Path.Combine(directory, "docker.exe"), "DCP's actual Docker CLI");
+        var calls = 0;
+        var preparationStarted = false;
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await Launcher.ReadDockerEngineIdForDcpAsync(alias, "default",
+                (_, _) => { calls++; return Task.FromResult((0, "engine-123", string.Empty)); },
+                processPath: directory, isWindows: true);
+            preparationStarted = true;
+        });
+
+        Assert.Contains("differs from the executable DCP resolves", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(0, calls);
+        Assert.False(preparationStarted);
+    }
+
+    [Fact]
+    public async Task DcpPreflightRejectsCurrentDirectoryShadowBeforeAnyDockerReadOrPreparation()
+    {
+        using var sandbox = new TemporaryDirectory("duck-dcp-cwd-shadow-");
+        var selectedDirectory = Directory.CreateDirectory(Path.Combine(sandbox.Path, "selected")).FullName;
+        var selectedCli = Path.Combine(selectedDirectory, "docker.exe");
+        File.WriteAllText(selectedCli, "selected Docker CLI");
+        File.WriteAllText(Path.Combine(sandbox.Path, "docker.exe"), "DCP current-directory shadow");
+        var calls = 0;
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Launcher.ReadDockerEngineIdForDcpAsync(selectedCli, "default",
+                (_, _) => { calls++; return Task.FromResult((0, "engine-123", string.Empty)); },
+                processPath: selectedDirectory, isWindows: true, workingDirectory: sandbox.Path));
+
+        Assert.Contains("differs from the executable DCP resolves", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public async Task DcpPreflightRejectsContextAndEffectiveEngineDriftBeforePreparation()
+    {
+        using var sandbox = new TemporaryDirectory("duck-dcp-engine-drift-");
+        var directory = sandbox.Path;
+        var docker = Path.Combine(directory, "docker.exe");
+        File.WriteAllText(docker, "Docker CLI");
+        var calls = 0;
+        var contextMismatch = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Launcher.ReadDockerEngineIdForDcpAsync(docker, "desktop-linux",
+                (_, arguments) =>
+                {
+                    calls++;
+                    return Task.FromResult((0, "default\n", string.Empty));
+                }, processPath: directory, isWindows: true));
+        Assert.Contains("cannot set a Docker context separately for DCP", contextMismatch.Message, StringComparison.Ordinal);
+        Assert.Equal(1, calls);
+
+        calls = 0;
+        var engineMismatch = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Launcher.ReadDockerEngineIdForDcpAsync(docker, "default",
+                (_, arguments) =>
+                {
+                    calls++;
+                    var output = arguments.SequenceEqual(["context", "show"]) ? "default\n"
+                        : arguments.SequenceEqual(["info", "--format", "{{.ID}}"])
+                            ? "environment-engine\n" : "context-engine\n";
+                    return Task.FromResult((0, output, string.Empty));
+                }, processPath: directory, isWindows: true));
+
+        Assert.Contains("DCP's inherited Docker CLI environment resolves Engine", engineMismatch.Message, StringComparison.Ordinal);
+        Assert.Contains("No fetch, generation, checkout, or match startup", engineMismatch.Message, StringComparison.Ordinal);
+        Assert.Equal(3, calls);
+    }
+
+    [Fact]
     public async Task CombinedMatchPlanListsProtoAssetsAndImagesBeforeARefusalStartsAnyWork()
     {
         var proto = new Launcher.ProtoPreparationReadOnlyPlan(
@@ -802,5 +911,11 @@ public sealed class SimulationLauncherTests
     public void StoppingAPersistentStackRequiresAnExplicitId()
     {
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--stop-persistent"]));
+    }
+
+    private sealed class TemporaryDirectory(string prefix) : IDisposable
+    {
+        public string Path { get; } = Directory.CreateTempSubdirectory(prefix).FullName;
+        public void Dispose() => Directory.Delete(Path, recursive: true);
     }
 }
