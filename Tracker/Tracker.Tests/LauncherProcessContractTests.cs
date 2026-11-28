@@ -16,7 +16,7 @@ public sealed class LauncherProcessContractTests
         var bin = Path.Combine(temporary.Path, "bin");
         Directory.CreateDirectory(bin);
         var docker = Path.Combine(bin, "docker");
-        await File.WriteAllTextAsync(docker, "#!/bin/sh\nif [ \"$3\" = info ] && [ \"$5\" = '{{.ID}}' ]; then echo TEST-ENGINE; exit 0; fi\nprintf 'Error response from daemon: No such image' >&2\nexit 1\n");
+        await File.WriteAllTextAsync(docker, "#!/bin/sh\nif [ \"$1\" = context ] && [ \"$2\" = show ]; then echo desktop-linux; exit 0; fi\nif { [ \"$3\" = info ] && [ \"$4\" = --format ] && [ \"$5\" = '{{.ID}}' ]; } || { [ \"$1\" = info ] && [ \"$2\" = --format ] && [ \"$3\" = '{{.ID}}' ]; }; then echo TEST-ENGINE; exit 0; fi\nprintf 'Error response from daemon: No such image' >&2\nexit 1\n");
         File.SetUnixFileMode(docker, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var output = Path.Combine(root, "Tracker", "Tracker.Tests", "obj", "captured-preparation", Guid.NewGuid().ToString("N"), "apphost-output");
         var start = new ProcessStartInfo("dotnet")
