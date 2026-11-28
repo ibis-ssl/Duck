@@ -12,13 +12,13 @@ public sealed class LauncherProcessContractTests
     {
         if (OperatingSystem.IsWindows()) return;
         var root = FindDuckRepositoryRoot();
-        using var temporary = Directory.CreateTempSubdirectory("duck-child-plan-");
-        var bin = Path.Combine(temporary.FullName, "bin");
+        using var temporary = new TemporaryDirectory();
+        var bin = Path.Combine(temporary.Path, "bin");
         Directory.CreateDirectory(bin);
         var docker = Path.Combine(bin, "docker");
         await File.WriteAllTextAsync(docker, "#!/bin/sh\nprintf 'Error response from daemon: No such image' >&2\nexit 1\n");
         File.SetUnixFileMode(docker, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        var output = Path.Combine(temporary.FullName, "apphost-output");
+        var output = Path.Combine(temporary.Path, "apphost-output");
         var start = new ProcessStartInfo("dotnet")
         {
             WorkingDirectory = root,
