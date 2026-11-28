@@ -57,6 +57,8 @@
 - 全体ゲート: README の全体dotnet testを `bdb6be1` で実行した旧ローカル結果は15 failed / 1346 passed / 2 skippedで、全15件の詳細ログは未保存。これは履歴として保持する。最新 exact-HEAD CI `42487979593` および workflow_dispatch `42488259296` では同全体dotnet testがsuccessし、Linux publishもsuccess。新HEADでの結果を旧ローカル失敗へ付け替えたり、旧失敗を解決した理由を全て個別確定したりはしない。
 
 ## 2026-11-08 #53 initial source-attribution status
+# 工程の状況
+
 規則: この文書は `task-breakdown-planner`、`task-consistency-manager`、`progress-sync-manager` からのみ更新する。
 
 ## ASPIRE全体の統括

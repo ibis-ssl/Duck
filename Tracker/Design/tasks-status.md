@@ -6,7 +6,7 @@
 
 ### 課題 #172 の設計参照
 
-課題 #172 の設計は[詳細設計](DebugHost/live-tracker-settings-detail-design.md)と[下書き PR #184](https://github.com/ibis-ssl/Duck/pull/184)を参照する。課題 #167 のレビュー記録は保持し、両案の重複取り込みは不要。
+課題 #172 の設計は[詳細設計](DebugHost/live-tracker-settings-detail-design.md)と[下書き PR #184](https://github.com/ibis-ssl/Duck/pull/184)を参照する。PR #167 のレビュー記録は保持し、両案の重複取り込みは不要。
 
 ### 試合制御中継サービスの終了処理（課題 #181 / 下書き PR #182）
 
