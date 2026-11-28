@@ -27,19 +27,19 @@
 
 DebugHost は RuntimeHost の追跡処理と別の実行体であり、SSL-Vision を直接受けて表示する。比較モードの外部追跡結果は [比較デバッグ設計](../Testing/tracker-comparison-debug-design.md) に従う。
 
-![ソフト全体の中の DebugHost](debughost-overview.dio.svg)
+![全体構成における DebugHost](debughost-overview.dio.svg)
 
 ![未加工入力の受信から表示まで](raw-vision-receive.dio.svg)
 
 | 処理 | 入力・条件の例 | 結果 |
 | --- | --- | --- |
 | 受信 | UDP 10006（既定） | SSL-Vision を復号 |
-| 復号成功 | camera 0、frame 12 | 最新の検出情報とカメラ別状態を更新 |
+| 復号成功 | カメラ 0、観測フレーム 12 | 最新の検出情報とカメラ別状態を更新 |
 | 復号失敗 | 不正な protobuf | エラー数を加算。直前の正常状態は維持 |
 | 表示更新 | 100 ms ごと | 最新の表示用状態から SVG を描く |
 | 投影 | 形状なし、座標 (0, 0) mm | 12000 × 9000 mm の既定フィールド、SVG (500, 360) |
 
-実装境界は [VisionReceiverService](../../Tracker.DebugHost/Vision/VisionReceiverService.cs)、[VisionPacketStore](../../Tracker.DebugHost/Vision/VisionPacketStore.cs)、[Home](../../Tracker.DebugHost/Components/Pages/Home.razor)、[VisionFieldProjection](../../Tracker.DebugHost/Vision/VisionFieldProjection.cs) とする。
+実装境界は [視覚受信処理](../../Tracker.DebugHost/Vision/VisionReceiverService.cs)、[受信状態の保持](../../Tracker.DebugHost/Vision/VisionPacketStore.cs)、[ライブ表示](../../Tracker.DebugHost/Components/Pages/Home.razor)、[座標変換](../../Tracker.DebugHost/Vision/VisionFieldProjection.cs) とする。
 
 ## 設定
 

@@ -29,24 +29,24 @@ CaptureOn 比較ログの機能仕様は `debug-host-cli-ui-detail-design.md` �
 
 詳細な実装証跡とレビューは次を正とする。
 
-- [reports/tracker-034-server-worker-20260511074000.md](../../../reports/tracker-034-server-worker-20260511074000.md)
-- [reports/tracker-034-comment-followup-worker-20260511082000.md](../../../reports/tracker-034-comment-followup-worker-20260511082000.md)
-- [reports/tracker-034-review-20260511081000.md](../../../reports/tracker-034-review-20260511081000.md)
-- [reports/tracker-034-review-r2-20260511083000.md](../../../reports/tracker-034-review-r2-20260511083000.md)
+- [責務分離の実装記録](../../../reports/tracker-034-server-worker-20260511074000.md)
+- [コメント追加の実装記録](../../../reports/tracker-034-comment-followup-worker-20260511082000.md)
+- [初回レビュー記録](../../../reports/tracker-034-review-20260511081000.md)
+- [再レビュー記録](../../../reports/tracker-034-review-r2-20260511083000.md)
 
-旧作業一覧上の位置づけは、[tracker-history-000-038.md](../Core/tracker-history-000-038.md) の `TRACKER-034` と「保守」の段階に記録している。
+旧作業一覧上の位置づけは、[追跡機能の設計履歴](../Core/tracker-history-000-038.md) の `TRACKER-034` と「保守」の段階に記録している。
 
 ## 実装方針
 
 ![全体の責務境界](debughost-overview.dio.svg)
 
-旧 TrackerCoordinator の責務分離は履歴として保持する。現行の実時間追跡は RuntimeHost が担当し、DebugHost は [Program](../../Tracker.DebugHost/Program.cs) で受信、診断、表示の依存を登録する。設定入力・反映の仕様は #172、録画・再生契約は #151 / #177 の範囲とし、ここでは責務分離による外部契約の維持を扱う。
+旧 TrackerCoordinator の責務分離は履歴として保持する。現行の実時間追跡は RuntimeHost が担当し、DebugHost は [起動処理](../../Tracker.DebugHost/Program.cs) で受信、診断、表示の依存を登録する。設定入力・反映の仕様は #172、録画・再生契約は #151 / #177 の範囲とし、ここでは責務分離による外部契約の維持を扱う。
 
 | 境界 | 入力 | 結果 |
 | --- | --- | --- |
-| Program | ReplayOnly = true | 視覚受信の登録を省き、追跡受信・送信・記録開始を無効化 |
-| Home | 100 ms の表示更新 | 最新状態を表示 |
-| Diagnostics | 記録一覧と選択 | 記録形式に応じてログまたは比較を表示 |
+| 起動処理 | 再生専用が有効 | 視覚受信の登録を省き、追跡受信・送信・記録開始を無効化 |
+| ライブ表示 | 100 ms の表示更新 | 最新状態を表示 |
+| 診断画面 | 記録一覧と選択 | 記録形式に応じてログまたは比較を表示 |
 
 ## 分割方針
 
