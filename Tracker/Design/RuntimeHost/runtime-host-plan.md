@@ -1,153 +1,138 @@
 # Tracker.RuntimeHost 設計
 
-本書で raw vision は SSL-Vision の検出情報を指す。カメラの画像や動画そのものではない。
-
 ## 目的
 
-`Tracker.RuntimeHost`[^tracker-runtime-host] は、トラッカーと将来の AutoRef mode[^autoref-mode]を同一プロセス[^same-process]で低遅延に実行する、実運用を想定し、画面を持たない実行体[^headless-host]とする。Web UI[^web-ui]、diagnostics replay[^diagnostics-replay]、キャプチャーの確認画面[^capture-viewer]は `Tracker.DebugHost`[^tracker-debug-host] へ分離し、描画やログ保存の負荷がトラッカーと AutoRef の実時間処理へ影響しないようにする。
+SSL-Vision の検出情報から追跡結果を周期的に生成・送信する処理を、画面表示や診断データの再生から分離する。単体でも開発環境でも同じ実行体を使い、実時間処理に専念できる構造にする。
 
-## 命名
+## 実装方針
 
-- `Tracker.RuntimeHost`: トラッカーの実時間処理[^tracker-operation]と将来の AutoRef mode を同一プロセスで実行する、実運用向けの実行体。
-- `Tracker.DebugHost`: 旧 `Tracker.Server` から名前を変更した診断用の実行体。Web UI、raw vision viewer[^raw-vision-viewer]、診断、キャプチャーと再生、比較表示を担当する。
-- `Tracker.Core`: 追跡アルゴリズム[^tracker-algorithm]、契約、副作用のない状態表現、実運用と診断の実行体に共通する処理を置く。
+![Duck 内の RuntimeHost の位置](runtime-host-overview.dio.svg)
 
-`Tracker.Executer` / `Tracker.Executor` は採用しない。今回の実行体はトラッカー専用ではなく、将来の AutoRef mode も同居する試合時の実行環境だからである。
+`Tracker.RuntimeHost` は画面を持たない .NET 10 の実行体である。`Tracker.Core` を同一プロセス内で利用し、公式形式の追跡結果を通信先へ送る。将来の AutoRef mode も同一プロセスに置ける境界を残すが、判定処理の実装は対象外とする。`Tracker.Executer` / `Tracker.Executor` はトラッカー専用の名称になるため採らない。
 
-## 責務境界
+| 構成要素 | 責務 | 境界 |
+| --- | --- | --- |
+| RuntimeHost | 受信・設定の解決・周期処理・送信 | DebugHost の型や画面を参照しない |
+| `Tracker.Core` | 追跡状態、設定に従う実行処理、公式形式への変換 | 画面・診断ログの保存と再生を参照しない |
+| DebugHost（旧 Tracker.Server） | 検出情報・追跡結果の表示、キャプチャー、再生、比較 | UDP の購読または `Tracker.Core` の読み取り用スナップショットを使う |
+| AppHost | 開発環境の起動と通信経路の準備 | 製品の追跡処理を変更しない |
 
-`Tracker.RuntimeHost` は次を担当する。
+raw vision は SSL-Vision の検出情報を指し、カメラの画像や動画そのものではない。
 
-- SSL-Vision 入力の受信、または実運用向けの受信処理との接続。
-- トラッカーの周期処理の実行。
-- 追跡結果のパケット送信。
-- 将来の AutoRef mode を同一プロセスへ入れるための動作モードの分離。
-- 実時間処理の性能を優先する設定と起動経路。
+## 実装詳細
 
-`Tracker.RuntimeHost` は次を担当しない。
+### 単体起動と設定
 
-- Web UI の描画。
-- diagnostics replay の UI。
-- キャプチャーの確認画面。
-- 診断用の comparison panel。
-- 旧ログ形式の互換維持。
+リポジトリの最上位から起動する例（[README の単体起動](../../../README.md#trackerruntimehost-の場合)）。
 
-`Tracker.DebugHost` は次を担当する。
+```bash
+dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profile sim
+```
 
-- Web UI と診断表示。
-- raw vision、自前の追跡結果、3rd party tracker の追跡結果の可視化。
-- キャプチャー、再生、比較。
-- RuntimeHost または送信された追跡結果の購読と、診断用データの採取・保存。
+`RuntimeHostCommandLine` は .NET のコマンドライン設定と対応表を使って `--profile <name>` または `--profile=<name>` を `Tracker:ActiveProfileName` に反映する。環境変数・設定ファイルからも設定を受け、`RuntimeTrackerConfigurationResolver` が既存の設定プロファイルを解決し、`TrackerRuntimeResolvedOptions` を生成する。CLI から設定プロファイルの定義は作らない。
 
-`Tracker.DebugHost` はトラッカーの周期処理を主実行責務として持たない。診断用に同一リポジトリの共通部品を使っても、画面描画や診断ログの保存が RuntimeHost の処理周期を支配しない構造にする。
+設定ファイルの値は [`appsettings.json`](../../Tracker.RuntimeHost/appsettings.json) を参照する。汎用の設定合成方式は [#170](https://github.com/ibis-ssl/Duck/issues/170) の設計に委ねる。
 
-## AutoRef 方針
+| 入力・操作 | 条件 | 採用値・結果 |
+| --- | --- | --- |
+| 引数なし | 設定ファイルの値を変更しない | `sim`、送信先 `224.5.23.2:11010` |
+| `--profile=default` | 既存の名前 | `224.5.23.2:10010` |
+| `--profile fast` | 既存の名前 | `224.5.23.2:10011` |
+| `--profile=` または値なし | 不正な CLI 指定 | 起動失敗。既定値で代用しない |
+| `--profile unknown` | 名前が設定にない | 設定解決で失敗 |
+| 設定の `ActiveProfileName` が空 | CLI の空指定とは別 | `default` が存在すれば採用、なければ失敗 |
+| `RuntimeHost:OperationLoopIntervalMilliseconds` | 既定値 16 ms、0 以下 | 正の値で周期を決める。0 以下は起動時の検証エラー |
 
-AutoRef 実装は今回の対象外とする。ただし `Tracker.RuntimeHost` は将来の AutoRef mode を同一プロセスに内包できる名前と責務境界にする。想定する動作モードは次のように扱う。
+`sim` では順序補正の時間幅も 10 ms（`ReorderWindowNs=10000000`）となる。これは受信後の周期 16 ms とは別の値である。
 
-- トラッカーのみを動かすモード。
-- トラッカーと AutoRef を動かすモード。
+運用時に調整する値は設定に出す。通信形式の項目名など、固定すべき契約は設定化しない。
 
-AutoRef mode は、追跡結果をプロセス外通信で再購読する前提にしない。試合時の性能を優先するため、RuntimeHost 内でトラッカーの状態と AutoRef の判定処理を同居できる境界を残す。
+### 単体の受信と周期処理
 
-## RuntimeHost 設定方針
+![単体起動の代表的な処理](runtime-host-standalone.dio.svg)
 
-RuntimeHost の実行周期はソースコード内に数値を直接埋め込まない。`Tracker.RuntimeHost` の初期構成では `RuntimeHost:OperationLoopIntervalMilliseconds` を設定として公開し、主処理と制御処理はこの値を使って周期を決める。0 以下の値は性能調整の意図を曖昧にするため、既定値で代用せず、起動時の設定検証エラーとする。
+`RuntimeVisionReceiverService` は UDP を受信し、`SSL_WrapperPacket` を復号する。受信と周期処理は独立し、`RuntimeVisionPacketBuffer` が受信時刻とパケットの複製を保持する。検出情報はカメラ番号ごとの最新分、検出情報を持たないパケットは別の一件を保持する。
 
-`Tracker.RuntimeHost` の実装で追加する調整値は、実運用で変更する可能性があるものを設定オブジェクトや設定ファイルに出す。通信規約の名前、補助ファイル名、記録に付随する情報の項目名など、再生や通信形式の契約として固定すべき値は設定化しない。
+`RuntimeHostLifecycleService` は周期ごとに `RuntimeHostOperationLoop.ProcessLatestPacket` を呼ぶ。追跡が有効な場合だけ未処理分を一括で取り出し、受信時刻順に `TrackerCoordinator.ProcessPacket` へ渡す。取り出した分はバッファから除く。
 
-## 周期処理の分離方針
+| 処理 | 条件・例 | 結果 |
+| --- | --- | --- |
+| 受信 | 設定ファイルの `224.5.23.2:10020/UDP`、`ListenAddress` は `0.0.0.0` | 全 IPv4 で待ち受ける。設定を省略した型のポート既定値は 10006 |
+| 受信 | `InterfaceAddress` 未指定／指定 | 利用可能な IPv4 の候補／指定された IPv4 でマルチキャストに参加する |
+| 受信 | 参加候補なし、または全候補で参加失敗 | 起動時に受信を開始できない。一部で参加成功なら警告して継続 |
+| 受信 | マルチキャスト以外の IPv4 を指定 | マルチキャストに参加せず、指定した待受先で UDP を受ける |
+| 受信 | `VisionReceiver:Enabled=false` | 受信口を開かない |
+| 復号 | 正常／不正な通信形式 | 保存・受信診断の更新／破棄・復号失敗の記録 |
+| 保存 | カメラ 0 の A、カメラ 1 の B、カメラ 0 の C の順に受信 | 次の周期で B、C の順に処理。A は上書き（説明用の例） |
+| 周期処理 | `Tracker:Enabled=false` または未処理分なし | 追跡処理を呼ばない |
+| 確定 | 追跡フレームが確定 | 最新スナップショットを更新し、公式形式のパケットを生成する |
+| 送信 | `Tracker:PublishUdp=true` | 例：`sim` では `224.5.23.2:11010/UDP` へ送信。送信元名と UUID はともに `ibis` |
+| 送信 | `Tracker:PublishUdp=false` | UDP へ送信しない |
+| 送信 | 送信時に例外 | 失敗を統計に記録する |
 
-トラッカーの周期処理は、Web UI を提供するサーバーのライブ表示の処理と、診断ログの保存・再生処理の両方から切り離す。
+### 共通実行処理の境界（`RUNTIME-HOST-005`、`RUNTIME-HOST-009`）
 
-- トラッカーの周期処理は、追跡状態の更新と送信を最優先する。
-- DebugHost のライブ表示は、変更されない最新のスナップショットまたは送信された出力を読む側に回る。
-- 診断ログの保存・再生は DebugHost 側で一定周期でデータを採取する処理として扱い、トラッカーの追跡結果の確定周期と同じ周期での保存を要求しない。
-- 旧 render snapshot の補助ファイルとの互換は非要件とし、新規ログ保存と新規キャプチャーの性能を優先する。
+`TrackerCoordinator` は `ITrackerEngine.Update` を直列に実行し、`TrackerUpdateResult.EmittedEvents` の順でイベントを処理する。設定プロファイルの切り替えの制御要求を管理し、確定済み追跡フレームごとに `TrackedSnapshotStore` を更新する。`TrackerPacketGenerator` が公式形式の `TrackerWrapperPacket` を生成し、`ITrackerPacketPublisher` へ送信を依頼する。送信設定の反映、成功・失敗の統計と通知も共通実行処理の責務とする。
 
-### `RUNTIME-HOST-005`: `Tracker.Core` の共通実行処理の境界
+`Tracker.Core` は DebugHost の名前空間、Blazor、`VisionPacketCaptureSession`、`TrackerRenderSnapshot`、`TrackerPacketSnapshotLog`、`TrackerSnapshotAlignmentLog` を参照しない。DebugHost の受信・記録経路が `Tracker.Core` を利用する場合も、`TrackerRuntimeResolvedOptions` を渡し、診断固有の `TrackerResolvedOptions` に依存させない。
 
-`RUNTIME-HOST-005` では新規 `Tracker.RuntimeHost` プロジェクトの初期構成は作らない。先に `Tracker.DebugHost` が持っていたトラッカーの周期処理を `Tracker.Core` 内の UI 非依存の実行処理へ抽出し、将来 `Tracker.RuntimeHost` プロジェクトからそのまま再利用できる形にする。
+### 開発構成
 
-`Tracker.Core` の共通実行処理は次を担当する。
+![開発用 `base` の代表的な通信経路](runtime-host-development.dio.svg)
 
-- `ITrackerEngine.Update` の直列実行。
-- 設定プロファイルの切り替え要求の待機中・処理中の管理と、観測データを伴わない制御要求の処理。
-- `TrackerUpdateResult.EmittedEvents` の順でのイベント処理。
-- 確定済みの追跡フレームごとの最新スナップショットの更新。
-- 公式形式の `TrackerWrapperPacket` の生成と、`ITrackerPacketPublisher` への送信依頼。
-- 送信設定の反映、送信成功・失敗の統計、通知先への通知。
+Windows の既定の開発用 `base` は、.NET 10 SDK と Linux コンテナを実行できる Docker Desktop を使う。詳細な準備、終了、転送の契約は [開発用 UDP 転送設計](../../../Testing/duck-development-udp-design.md) に委ねる。
 
-`Tracker.Core` の共通実行処理は次を参照しない。
+| 起動経路 | RuntimeHost の配置 | ビジョンの受信元／追跡結果の送信先 |
+| --- | --- | --- |
+| 単体起動 | 起動した OS のプロセス | SSL-Vision 互換の送信元／設定した UDP の通信先 |
+| `dotnet run --file scripts/start-duck-simulation.cs`（引数なし、または `--host-runtime`） | Windows、`Debug` 構成 | Windows 転送のループバック／WSL の仮想ネットワークインターフェース上の Windows 転送 |
+| 同起動ツールの `--helper-free-compose` または `--persistent` | Docker、`Release` 発行物 | Docker 内の Simulator／Game Controller・Crane |
 
-- `Tracker.DebugHost` の名前空間とプロジェクト。
-- Blazor / Web UI。
-- 診断ログのファイル保存。
-- キャプチャーの書き込み・読み取り処理。
-- `VisionPacketCaptureSession`。
-- `TrackerRenderSnapshot`。
-- `TrackerPacketSnapshotLog`。
-- `TrackerSnapshotAlignmentLog`。
+開発用 `base` の `sim` は、Simulator の `224.5.23.2:10020/UDP` を入力、追跡結果の `224.5.23.2:11010/UDP` を出力とする。Windows 構成では両側の製品通信をマルチキャストのまま保ち、境界のみ UDP ユニキャストで運ぶ。AppHost が受信インターフェースと送信インターフェースを設定する。RuntimeHost が開発用の転送を内包するわけではない。
 
-DebugHost の `VisionReceiverService` は、UDP のデコード、未加工入力の状態保存、キャプチャーの後に `Tracker.Core.TrackerCoordinator.ProcessPacket` を呼ぶ接続用の処理として残してよい。DebugHost 固有の診断設定の解決結果は `TrackerResolvedOptions` として残すが、`Tracker.Core` の周期処理が受け取る設定の構造は `TrackerRuntimeResolvedOptions` に分離し、`Tracker.Core` が DebugHost の型を参照しないようにする。
+| 方向 | 送信元 → 転送 → 受信先 |
+| --- | --- |
+| 検出情報 | Simulator → Linux 転送 → Windows 転送 → RuntimeHost |
+| 追跡結果 | RuntimeHost → Windows 転送 → Linux 転送 → Game Controller・Crane |
 
-### `RUNTIME-HOST-006`: DebugHost のライブ表示のためのスナップショットの境界
+開発用の観測経路として、`Tracker:Receive:Enabled` を有効にすると RuntimeHost は外部の公式形式の追跡結果を受信し、受信診断に記録する。既定は無効で、受信先の既定は `224.5.23.2:11010`。この経路は上図の追跡処理への入力ではない。
 
-`RUNTIME-HOST-006` では、DebugHost のライブ表示で必要な状態を、描画更新ごとにまとめて固定する。`Home.razor` は `VisionPacketStore` / `TrackedSnapshotStore` を直接受け取らず、`VisionLiveDisplaySnapshotProvider` から `VisionLiveDisplayRenderSnapshot` を 1 回取得する。このスナップショットは、同じ UI render tick の raw vision、自前の追跡結果、3rd party tracker の読み取り用のスナップショット、比較用の `VisionLiveComparisonRenderSnapshot` を同時に保持する。
+AppHost の比較構成では DebugHost などを追加する。試合準備やチーム情報の設定・反映、転送の再作成手順は [#128](https://github.com/ibis-ssl/Duck/issues/128) および [開発環境の説明](../../../Testing/README.md) を参照する。
 
-`VisionLiveComparisonSnapshotComposer` は状態の保存先を直接読まない。提供側が固定済みの未加工入力、自前の追跡結果、外部トラッカーのスナップショットを渡し、合成処理はその値から比較用の source option、Layer A/B、詳細表示を生成する。これにより、`Raw` / `Tracked` / `Compare` の各表示は同じ UI render tick のスナップショットから派生し、比較のために未加工入力や追跡結果の保存先を再読取しない。
+### 診断と表示の境界（`RUNTIME-HOST-006`、`RUNTIME-HOST-007`）
 
-外部トラッカーについては、`MultiTrackerManager<TrackerPacketAdapter>` の変更可能な状態を描画経路で直接読まない。`ExternalTrackerSnapshotStore` が管理側の更新イベントからパケットと付随情報を複製済み DTO として保持し、ライブ表示への提供側はその読み取り用スナップショットだけを読む。`TrackerConnectionLibReceiverHostedService` と CaptureOn の記録処理は従来どおり管理側の更新経路に接続し、`RUNTIME-HOST-006` では diagnostics sample sidecar や RuntimeHost の初期構成へ踏み込まない。
+RuntimeHost の処理周期を画面表示や再生に従属させない。`VisionLiveDisplaySnapshotProvider` が同じ描画更新時点の読み取り用スナップショットを作る境界、外部追跡結果の複製、診断用データの独立した採取周期は DebugHost の責務である。詳細は [DebugHost の設計](../DebugHost/debug-host-maintainability-design.md) と [表示・キャプチャー設計](../DebugHost/raw-vision-viewer-plan.md) を参照する。旧形式の完全互換を求めない。以前の設計で定めた画面と診断採取の詳細は参照先に残し、RuntimeHost の設計には重複させない。
 
-### `RUNTIME-HOST-007`: DebugHost の diagnostics sample sidecar を使う高速な保存・再生処理
+RuntimeHost の診断出力は MCAP の境界を利用するが、記録の契約や再生方法は [診断ログの設計](../DebugHost/debug-host-cli-ui-detail-design.md) に委ねる。UI、MCAP、将来の AutoRef の実装は本書の対象外とする。
 
-`RUNTIME-HOST-007` では RuntimeHost の初期構成へ踏み込まず、DebugHost で CaptureOn 中に作成するキャプチャーに diagnostics sample sidecar を追加する。`DiagnosticsSampleHostedService` は UI 表示の有無に依存せず、一定周期で診断用データを採取する処理として動作する。`VisionLiveDisplaySnapshotProvider` から未加工入力と自前の追跡結果の最新スナップショットを固定し、同じ採取時点の記録として `diagnostics-samples.jsonl` へ保存する。採取周期は `VisionReceiver:PacketCapture:DiagnosticsSampleIntervalMilliseconds` で設定し、既定値は `100` ms、0 以下は既定値へ戻す。`Home.razor` の更新処理はライブ表示の描画更新だけを担当し、診断ログの保存周期を決めない。キャプチャーの付随情報は `DiagnosticsSampleSidecarPath` と `DiagnosticsSampleLog` を持つ。
+### 想定事象
 
-diagnostics replay と比較は、diagnostics sample sidecar が存在するキャプチャーでは、diagnostics sample tick を replay timeline の主な時点として使う。Field source の `Vision Input` と `ibis tracker` は、旧 render snapshot の補助ファイルではなく、採取した診断記録に含まれる入力・追跡結果の概要から復元する。旧 render snapshot の補助ファイルだけを持ち、diagnostics sample sidecar を持たないキャプチャーは、非対応または機能を制限した旧形式として扱い、処理負荷の大きい互換経路は復活させない。
+| ID | 区分 | 対象処理 | 条件 |
+| --- | --- | --- | --- |
+| S-01 | 通常 | 起動・設定 | 既存の `sim` または `fast` |
+| S-02 | 失敗 | 起動・設定 | 空の CLI 指定、存在しない名前、周期 0 |
+| S-03 | 通常 | 受信・保存・周期処理 | 複数のカメラから検出情報を受信 |
+| S-04 | 境界・失敗 | 復号・周期処理 | 不正なパケット、未処理分なし、追跡無効 |
+| S-05 | 通常 | 確定・送信 | 追跡フレームの確定、送信有効／無効 |
+| S-06 | 通常 | 開発構成 | Windows の `base`、または Docker 内の `base` |
+| S-07 | 境界 | 共通実行処理・診断と表示 | 画面表示や診断採取の周期が変わる |
 
-### `RUNTIME-HOST-009`: RuntimeHost の通常処理
+## 受け入れ条件
 
-`RUNTIME-HOST-009` では `Tracker.RuntimeHost` に画面なしで動作する SSL-Vision 受信処理とトラッカーの周期処理を実装する。RuntimeHost は `VisionReceiver` の設定階層から、`MulticastAddress`（SSL-Vision のマルチキャスト通信先）、`Port`（UDP の通信ポート）、必要に応じて指定する `InterfaceAddress`（この端末でマルチキャストグループへ参加するときに使う IPv4 の値）を読み取り、DebugHost の `VisionReceiverService`、未加工入力の保存処理、キャプチャーの書き込み処理、診断画面に依存せずに `SSL_WrapperPacket` を受信する。
+- AC-01（S-01、S-02）：設定に従って周期と送信先を選び、不正な指定では起動を拒否する。
+- AC-02（S-03、S-04）：有効な未処理分をカメラごとに保持し、受信時刻順に一度だけ渡す。不正な通信形式は保存しない。
+- AC-03（S-05）：確定済み追跡フレームから最新スナップショットと公式形式の出力を生成し、UDP 送信の有効化設定に従う。
+- AC-04（S-06）：開発環境でも製品側の入出力形式とポートを維持し、境界の転送を AppHost 側に分離する。
+- AC-05（S-07）：RuntimeHost と `Tracker.Core` は表示・再生の実装に依存せず、画面更新から追跡処理を駆動しない。
 
-受信処理は、カメラごとに最新パケットを保持するバッファへ、パケットと受信時刻を保存する。トラッカーの周期処理は、このバッファを `RuntimeHost:OperationLoopIntervalMilliseconds` に従う周期で読み取り、未処理のカメラごとの最新パケットを受信時刻順に `TrackerCoordinator.ProcessPacket` へ渡す。同じカメラから処理周期の間に複数パケットが届いた場合は最新だけを残し、異なるカメラのパケットを単一の保存先への上書きで落とさない。実行周期はソースコード内の固定値にせず、`RuntimeHostOptions` の検証済み設定値だけから決める。
+## テスト内容
 
-RuntimeHost は `Tracker` の設定階層から、追跡の有効化、source name（追跡結果の送信元名）、UUID、UDP 送信の有効化、設定プロファイルごとの送信先、追跡エンジンの設定を解決して `TrackerRuntimeResolvedOptions` を作る。`Tracker.Core` 側の `TrackerCoordinator`、`TrackedSnapshotStore`、`ITrackerPacketPublisher` / `UdpTrackerPacketPublisher`、`TrackerPacketGenerator` を DI で組み立て、確定済みの追跡フレームごとに公式形式の `TrackerWrapperPacket` を送信し、同じ共通実行処理で最新の追跡スナップショットを更新する。
+| テスト ID | 条件 | 方法 | 期待結果 |
+| --- | --- | --- | --- |
+| T-01 | AC-01 | [`RuntimeHostOperationLoopTests`](../../Tracker.Tests/RuntimeHostOperationLoopTests.cs)、[`RuntimeHostScaffoldContractTests`](../../Tracker.Tests/RuntimeHostScaffoldContractTests.cs) | 設定による選択と不正な設定の拒否 |
+| T-02 | AC-02 | [`RuntimeHostOperationLoopTests`](../../Tracker.Tests/RuntimeHostOperationLoopTests.cs)、[`RuntimeVisionReceiverDiagnosticsTddTests`](../../Tracker.Tests/RuntimeVisionReceiverDiagnosticsTddTests.cs) | カメラごとの最新分、正常な復号と不正な通信形式の破棄。未処理分なし・追跡無効は追加の確認条件とする |
+| T-03 | AC-03 | [`RuntimeHostOperationLoopTests`](../../Tracker.Tests/RuntimeHostOperationLoopTests.cs)、[`TrackerCoordinatorFrameFlowTests`](../../Tracker.Tests/TrackerCoordinatorFrameFlowTests.cs) | 確定済み追跡フレーム、送信と最新スナップショットが対応する |
+| T-04 | AC-04 | 開発用 UDP 転送設計に従い製品側の受信と送信を観測する | 同じ入出力形式で受信・送信できる |
+| T-05 | AC-05 | [`RuntimeHostDependencyBoundaryContractTests`](../../Tracker.Tests/RuntimeHostDependencyBoundaryContractTests.cs)、[`RuntimeHostDiagnosticsSampleBoundaryContractTests`](../../Tracker.Tests/RuntimeHostDiagnosticsSampleBoundaryContractTests.cs) | 依存関係と採取周期の分離を保つ |
 
-起動時の設定プロファイルの選択は、設定ファイルの `Tracker:ActiveProfileName` を既定にする。ただし、運用時の切り替え確認では `Tracker.RuntimeHost` の CLI 引数 `--profile <name>` または `--profile=<name>` がこれを上書きできるようにする。CLI 引数の解決は .NET のコマンドライン設定を読み込む仕組みと、引数から設定項目への対応表を使い、将来の短縮引数も同じ対応表に追加できる形にする。CLI による設定プロファイルの上書きは `Tracker:Profiles:<name>` の既存の設定プロファイルだけを選択し、設定プロファイルの定義自体は CLI から生成しない。不正な空指定や値なし指定は起動時に明示的に失敗させ、誤って `default` の設定プロファイルで代用しない。
-
-DebugHost が読む最新の追跡スナップショットは、RuntimeHost から DebugHost プロジェクトへ直接依存して公開しない。DebugHost 側は、公式形式の `TrackerWrapperPacket` の送受信経路、または `Tracker.Core` の共通実行処理の境界に沿った読み取り用スナップショットを読む側として成立させる。`RUNTIME-HOST-009` では RuntimeHost の正常系を実行可能な契約テストで固定し、DebugHost の UI、diagnostics replay、キャプチャーの確認画面の手動検証は `RUNTIME-HOST-010` に残す。
-
-## 設計資料配置
-
-設計資料は `Tracker/Design/` を正本の配置先とする。
-
-- `Tracker/Design/Core/`: 追跡アルゴリズム、契約、副作用のない処理。
-- `Tracker/Design/DebugHost/`: Web UI、診断、raw vision viewer、キャプチャーと再生。
-- `Tracker/Design/RuntimeHost/`: RuntimeHost、プロセス分離、将来の AutoRef mode。
-- `Tracker/Design/Archive/`: 旧進捗管理ファイルの保存先。現在の進捗管理には使わない。
-
-## 対象外
-
-- AutoRef の判定処理の実装。
-- レフェリープログラムの判定規則を実行する処理の実装。
-- 旧診断ログ形式の完全互換。
-- `BreakingChanges` の作成。
-
-## テスト方針
-
-- RuntimeHost が Web UI プロジェクトを参照しないことを、プロジェクト参照・依存関係のテストで固定する。
-- RuntimeHost のトラッカーの周期処理が、診断ログの保存・再生 API を直接呼ばないことを契約テストで固定する。
-- DebugHost が追跡結果を読む側であり、トラッカーの周期処理を画面描画の更新周期から駆動しないことを契約テストで固定する。
-- diagnostics sample tick がトラッカーの追跡フレームの確定周期に依存しないことを回帰検証で固定する。
-
-[^tracker-runtime-host]: Tracker.RuntimeHost: トラッカーの実時間処理と将来の AutoRef mode を同一プロセスで動かす、実運用を想定し、画面を持たない実行体。
-[^autoref-mode]: AutoRef mode: レフェリープログラム相当の判定処理をトラッカーと同一プロセスで動かす将来のモード。今回の実装対象ではない。
-[^same-process]: 同一プロセス: トラッカーと将来の AutoRef の判定処理を、プロセス外通信なしで同じ OS プロセス内に置く実行形態。
-[^headless-host]: 画面を持たない実行体: Web UI を持たず、入出力と実時間処理を主目的に起動する実行体。
-[^web-ui]: Web UI: ブラウザーで見る診断画面。RuntimeHost の実時間処理から分離する。
-[^diagnostics-replay]: diagnostics replay: 採取した診断データやログを DebugHost 側で再生し、未加工入力と追跡結果を比較する診断機能。
-[^capture-viewer]: キャプチャーの確認画面: 保存済みのキャプチャーの内容を確認する診断用の表示機能。
-[^tracker-debug-host]: Tracker.DebugHost: 旧 `Tracker.Server` から名前を変更した診断用の実行体。Web UI、診断、キャプチャーと再生、比較表示を担当する。
-[^tracker-operation]: トラッカーの実時間処理: SSL-Vision 入力から追跡状態を更新し、公式形式の `TrackerWrapperPacket` を送信する処理。
-[^raw-vision-viewer]: raw vision viewer: SSL-Vision の検出情報とフィールド形状をフィールド上に表示する DebugHost の画面。
-[^tracker-algorithm]: 追跡アルゴリズム: 未加工の検出情報からボールとロボットの追跡状態を、同じ入力に対して同じ結果になるよう生成する `Tracker.Core` 側の処理。
+実測結果と受け入れ状況は検証記録に分ける。
