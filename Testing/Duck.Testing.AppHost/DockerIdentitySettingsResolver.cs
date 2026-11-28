@@ -54,6 +54,8 @@ internal static class DockerIdentitySettingsResolver
         }
 
         var skipCurrent = skipCurrentDirectory ?? Environment.GetEnvironmentVariable("NoDefaultCurrentDirectoryInExePath") is not null;
+        if (windows && !skipCurrent && !string.IsNullOrWhiteSpace(workingDirectory) && !Path.IsPathRooted(workingDirectory))
+            throw new InvalidOperationException("DCP's Windows working directory is not absolute; no Docker identity or match preparation was attempted.");
         var resolved = ResolveDcpCommandOnPath(path, pathExt, windows, workingDirectory, skipCurrent);
         if (resolved is null)
             throw new InvalidOperationException("DCP's 'docker' command could not be resolved from the AppHost child PATH; no Docker identity or match preparation was attempted.");
@@ -87,6 +89,10 @@ internal static class DockerIdentitySettingsResolver
         foreach (var entry in entries)
         {
             if (string.IsNullOrEmpty(entry)) continue;
+            if (windows && entry.Contains('"'))
+                throw new InvalidOperationException("DCP's Windows PATH contains a quoted entry before its Docker CLI can be proven; no Docker identity or match preparation was attempted.");
+            if (windows && !Path.IsPathRooted(entry) && HasWindowsCommand(entry, extensions))
+                throw new InvalidOperationException("DCP's Windows PATH resolves Docker through a relative entry, which Go os/exec rejects with ErrDot by default; no Docker identity or match preparation was attempted.");
             var candidate = Path.Combine(entry, "docker");
             if (windows)
             {
@@ -116,10 +122,17 @@ internal static class DockerIdentitySettingsResolver
         return null;
     }
 
+    private static bool HasWindowsCommand(string directory, IReadOnlyList<string> extensions) =>
+        extensions.Any(extension =>
+        {
+            var candidate = Path.Combine(directory, "docker" + extension);
+            return File.Exists(candidate) && (File.GetAttributes(candidate) & FileAttributes.Directory) == 0;
+        });
+
     private static string[] ParseWindowsPathExtensions(string? pathExt)
     {
         if (string.IsNullOrWhiteSpace(pathExt)) return [".com", ".exe", ".bat", ".cmd"];
-        return pathExt.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        return pathExt.ToLowerInvariant().Split(';', StringSplitOptions.RemoveEmptyEntries)
             .Select(extension => extension.StartsWith('.') ? extension : "." + extension)
             .ToArray();
     }

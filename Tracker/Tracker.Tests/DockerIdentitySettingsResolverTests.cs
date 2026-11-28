@@ -101,6 +101,46 @@ public sealed class DockerIdentitySettingsResolverTests
     }
 
     [Fact]
+    public void DcpDockerResolverUsesGoPathextWithoutTrimmingWhitespace()
+    {
+        using var directory = new TemporaryDirectory();
+        var selectedDirectory = Directory.CreateDirectory(Path.Combine(directory.Path, "selected")).FullName;
+        var selected = Path.Combine(selectedDirectory, "docker.exe");
+        File.WriteAllText(selected, "selected");
+
+        var failure = Assert.Throws<InvalidOperationException>(() =>
+            DockerIdentitySettingsResolver.ResolveDcpDockerExecutable(selected, selectedDirectory, ".exe ;.bat",
+                isWindows: true, workingDirectory: directory.Path, skipCurrentDirectory: true));
+
+        Assert.Contains("could not be resolved", failure.Message, StringComparison.Ordinal);
+        var exactGoPathext = DockerIdentitySettingsResolver.ResolveDcpDockerExecutable(selected, selectedDirectory, ".EXE;.BAT",
+            isWindows: true, workingDirectory: directory.Path, skipCurrentDirectory: true);
+        Assert.Equal(Path.GetFullPath(selected), exactGoPathext);
+    }
+
+    [Fact]
+    public void DcpDockerResolverRejectsRelativeAndQuotedPathEntriesBeforeSearchingThem()
+    {
+        using var directory = new TemporaryDirectory();
+        var selectedDirectory = Directory.CreateDirectory(Path.Combine(directory.Path, "selected")).FullName;
+        var selected = Path.Combine(selectedDirectory, "docker.exe");
+        File.WriteAllText(selected, "selected");
+        var relativeDirectory = Path.GetRelativePath(Directory.GetCurrentDirectory(), selectedDirectory);
+
+        var relativeFailure = Assert.Throws<InvalidOperationException>(() =>
+            DockerIdentitySettingsResolver.ResolveDcpDockerExecutable(selected,
+                string.Join(';', relativeDirectory, selectedDirectory), null,
+                isWindows: true, workingDirectory: directory.Path, skipCurrentDirectory: true));
+        Assert.Contains("relative entry", relativeFailure.Message, StringComparison.Ordinal);
+
+        var quotedFailure = Assert.Throws<InvalidOperationException>(() =>
+            DockerIdentitySettingsResolver.ResolveDcpDockerExecutable(selected,
+                string.Join(';', $"\"{selectedDirectory}\"", selectedDirectory), null,
+                isWindows: true, workingDirectory: directory.Path, skipCurrentDirectory: true));
+        Assert.Contains("quoted entry", quotedFailure.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void DcpRuntimeSelectorUsesBuilderConfigurationWithoutChangingProcessEnvironment()
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection().Build();

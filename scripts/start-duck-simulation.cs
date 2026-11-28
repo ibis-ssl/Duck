@@ -85,7 +85,8 @@ static class Launcher
                         throw new InvalidOperationException("Static Proto preparation state changed after approval; no fetch, checkout, build, or match startup was attempted.");
                     await ValidateApprovedMatchPreparationAsync(dotnet, root, options,
                         options.PrepareMissing || approvedMissingInputs, inputPlan, matchInputOutputPath);
-                    await EnsureDockerEngineAsync(docker, WindowsMatchDockerContext, dockerEngineId);
+                    await VerifyDcpDockerIdentityAsync(docker, WindowsMatchDockerContext, dockerEngineId,
+                        workingDirectory: root);
                     await PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment, prepareMissing: approvedMissingInputs,
                         expectedMissingStores: protoPlan.MissingStores, expectedPlan: protoPlan);
                 });
@@ -172,7 +173,8 @@ static class Launcher
             {
                 EnsureOwnedOutputPath(root, matchInputOutputPath, "AppHost match input output");
                 EnsureOwnedOutputPath(root, artifactDirectory, "match result output");
-                await EnsureDockerEngineAsync(docker, WindowsMatchDockerContext, dockerEngineId!);
+                await VerifyDcpDockerIdentityAsync(docker, WindowsMatchDockerContext, dockerEngineId!,
+                    workingDirectory: root);
             }
             await RunCheckedAsync(dotnet, ["publish", publishProject, "--configuration", "Release", "-m:1", "/nr:false"],
                 root, environment, $"Publish {publishProject}");
@@ -185,7 +187,8 @@ static class Launcher
             if (options.PlayMatch)
             {
                 EnsureOwnedOutputPath(root, matchInputOutputPath, "AppHost match input output");
-                await EnsureDockerEngineAsync(docker, WindowsMatchDockerContext, dockerEngineId!);
+                await VerifyDcpDockerIdentityAsync(docker, WindowsMatchDockerContext, dockerEngineId!,
+                    workingDirectory: root);
             }
             await RunCheckedAsync(dotnet, appHostBuildArguments.ToArray(), root, environment, "Build AppHost");
 
@@ -196,7 +199,12 @@ static class Launcher
                     ? Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0")
                     : null);
             if (prepareArguments.Length > 0)
+            {
+                if (options.PlayMatch)
+                    await VerifyDcpDockerIdentityAsync(docker, WindowsMatchDockerContext, dockerEngineId!,
+                        workingDirectory: root);
                 await RunCheckedAsync(dotnet, prepareArguments, root, null, "Prepare fixed Windows match inputs");
+            }
             var required = new List<string> { "Testing/Duck.Testing.AppHost/bin/Debug/net10.0/Duck.Testing.AppHost.exe" };
             if (options.HostRuntime)
             {
@@ -218,6 +226,9 @@ static class Launcher
                 : "Docker context and Engine ID are resolved by AppHost; match settings and browser actions remain manual.");
             var logPath = Path.Combine(artifactDirectory, $"apphost-{launchId}.stdout-stderr.log");
             environment["DUCK_LAUNCHER_REDIRECTED_OUTPUT"] = "1";
+            if (options.PlayMatch)
+                await VerifyDcpDockerIdentityAsync(docker, WindowsMatchDockerContext, dockerEngineId!,
+                    workingDirectory: root);
             var exit = await RunLoggedAsync(appHostExe, [], root, environment, logPath,
                 CreateFailureCleanup(options.Persistent, () => StopPersistentAsync(docker, stackId)));
             if (exit != 0)
@@ -2096,6 +2107,17 @@ static class Launcher
         return selectedEngineId;
     }
 
+    internal static async Task<string> VerifyDcpDockerIdentityAsync(string docker, string context, string expectedEngineId,
+        Func<string, IReadOnlyList<string>, Task<(int ExitCode, string Stdout, string Stderr)>>? capture = null,
+        string? processPath = null, string? pathExt = null, bool? isWindows = null, string? workingDirectory = null)
+    {
+        var actualEngineId = await ReadDockerEngineIdForDcpAsync(docker, context, capture,
+            processPath, pathExt, isWindows, workingDirectory).ConfigureAwait(false);
+        if (!string.Equals(actualEngineId, expectedEngineId, StringComparison.Ordinal))
+            throw new InvalidOperationException($"The Docker CLI, context, or effective Engine changed from approved Engine '{expectedEngineId}' to '{actualEngineId}'; no match input was placed, fetched, generated, or started.");
+        return actualEngineId;
+    }
+
     internal static void EnsureDcpContextMatchesActiveCli(string selectedContext, string activeContext)
     {
         if (!string.Equals(selectedContext, activeContext, StringComparison.Ordinal))
@@ -2155,11 +2177,13 @@ static class Launcher
     {
         var extensions = windows
             ? string.IsNullOrWhiteSpace(pathExt) ? new[] { ".com", ".exe", ".bat", ".cmd" } :
-                pathExt.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                pathExt.ToLowerInvariant().Split(';', StringSplitOptions.RemoveEmptyEntries)
                     .Select(extension => extension.StartsWith('.') ? extension : "." + extension).ToArray()
             : Array.Empty<string>();
         if (windows && !skipCurrentDirectory && !string.IsNullOrWhiteSpace(workingDirectory))
         {
+            if (!Path.IsPathRooted(workingDirectory))
+                throw new InvalidOperationException("DCP's Windows working directory is not absolute; no Docker identity or match preparation was attempted.");
             var cwdMatch = FindWindowsCommand(workingDirectory, extensions);
             if (cwdMatch is not null) return cwdMatch;
         }
@@ -2167,6 +2191,10 @@ static class Launcher
         var entries = (processPath ?? string.Empty).Split(windows ? ';' : ':', StringSplitOptions.RemoveEmptyEntries);
         foreach (var entry in entries)
         {
+            if (windows && entry.Contains('"'))
+                throw new InvalidOperationException("DCP's Windows PATH contains a quoted entry before its Docker CLI can be proven; no Docker identity or match preparation was attempted.");
+            if (windows && !Path.IsPathRooted(entry) && FindWindowsCommand(entry, extensions) is not null)
+                throw new InvalidOperationException("DCP's Windows PATH contains a relative entry, which Go os/exec rejects with ErrDot by default; no Docker identity or match preparation was attempted.");
             var candidate = Path.Combine(entry, "docker");
             IEnumerable<string> candidates = windows ? extensions.Select(extension => candidate + extension) : [candidate];
             foreach (var executable in candidates)
@@ -2200,13 +2228,6 @@ static class Launcher
         if (string.IsNullOrWhiteSpace(trimmed) || trimmed.Contains('\n') || trimmed.Contains('\r'))
             throw new InvalidDataException($"Docker CLI returned no single {description} for '{target}'; no preparation was attempted.");
         return trimmed;
-    }
-
-    private static async Task EnsureDockerEngineAsync(string docker, string context, string expectedEngineId)
-    {
-        var current = await ReadDockerEngineIdAsync(docker, context);
-        if (!string.Equals(current, expectedEngineId, StringComparison.Ordinal))
-            throw new InvalidOperationException($"Docker CLI or Engine changed from the approved Engine '{expectedEngineId}' for context '{context}'; no preparation was attempted.");
     }
 
     private static string? FindExecutable(string name)

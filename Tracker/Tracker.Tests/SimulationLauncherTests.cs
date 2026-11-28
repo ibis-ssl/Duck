@@ -68,9 +68,10 @@ public sealed class SimulationLauncherTests
         File.WriteAllText(Path.Combine(decoyDirectory, "docker.exe"), "decoy Docker CLI");
         var calls = new List<(string Executable, IReadOnlyList<string> Arguments)>();
 
-        var engineId = await Launcher.ReadDockerEngineIdForDcpAsync(
+        var engineId = await Launcher.VerifyDcpDockerIdentityAsync(
             selectedCli,
             "default",
+            "engine-123",
             (executable, arguments) =>
             {
                 calls.Add((executable, arguments));
@@ -132,6 +133,22 @@ public sealed class SimulationLauncherTests
     }
 
     [Fact]
+    public void DcpPreflightSkipsRelativePathEntriesThatCannotResolveDocker()
+    {
+        using var sandbox = new TemporaryDirectory("duck-dcp-empty-relative-path-");
+        var relativeDirectory = Directory.CreateDirectory(Path.Combine(sandbox.Path, "relative")).FullName;
+        var selectedDirectory = Directory.CreateDirectory(Path.Combine(sandbox.Path, "selected")).FullName;
+        var docker = Path.Combine(selectedDirectory, "docker.exe");
+        File.WriteAllText(docker, "Docker CLI");
+        var relativeEntry = Path.GetRelativePath(Directory.GetCurrentDirectory(), relativeDirectory);
+
+        var resolved = Launcher.ResolveDcpDockerExecutablePath(docker,
+            string.Join(';', relativeEntry, selectedDirectory), isWindows: true, skipCurrentDirectory: true);
+
+        Assert.Equal(Path.GetFullPath(docker), resolved);
+    }
+
+    [Fact]
     public async Task DcpPreflightRejectsContextAndEffectiveEngineDriftBeforePreparation()
     {
         using var sandbox = new TemporaryDirectory("duck-dcp-engine-drift-");
@@ -164,6 +181,42 @@ public sealed class SimulationLauncherTests
         Assert.Contains("DCP's inherited Docker CLI environment resolves Engine", engineMismatch.Message, StringComparison.Ordinal);
         Assert.Contains("No fetch, generation, checkout, or match startup", engineMismatch.Message, StringComparison.Ordinal);
         Assert.Equal(3, calls);
+    }
+
+    [Fact]
+    public async Task DcpIdentityRecheckRejectsEffectiveEndpointChangeAfterConfirmationBeforeMutation()
+    {
+        using var sandbox = new TemporaryDirectory("duck-dcp-confirmation-drift-");
+        var directory = sandbox.Path;
+        var docker = Path.Combine(directory, "docker.exe");
+        File.WriteAllText(docker, "Docker CLI");
+        var state = "approved-engine";
+        var calls = 0;
+        Task<(int ExitCode, string Stdout, string Stderr)> Capture(string _, IReadOnlyList<string> arguments)
+        {
+            calls++;
+            var output = arguments.SequenceEqual(["context", "show"]) ? "default\n" : state + "\n";
+            return Task.FromResult((0, output, string.Empty));
+        }
+
+        var approved = await Launcher.ReadDockerEngineIdForDcpAsync(docker, "default", Capture,
+            processPath: directory, isWindows: true);
+        Assert.Equal("approved-engine", approved);
+        var userConfirmed = true;
+        state = "changed-effective-engine";
+        var mutated = false;
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            Assert.True(userConfirmed);
+            await Launcher.VerifyDcpDockerIdentityAsync(docker, "default", approved, Capture,
+                processPath: directory, isWindows: true);
+            mutated = true; // Represents the first approved checkout/image/helper side effect.
+        });
+
+        Assert.Contains("effective Engine changed", failure.Message, StringComparison.Ordinal);
+        Assert.False(mutated);
+        Assert.Equal(6, calls);
     }
 
     [Fact]

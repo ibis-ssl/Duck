@@ -2533,17 +2533,24 @@ public sealed class AppHostApplicationModelTests
         var configuration = Directory.GetParent(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar))!.Name;
         var fakeProjectOutput = Path.Combine(
             repositoryRoot!.FullName, "Testing", "Duck.Testing.FakeDockerCli", "bin", configuration, "net10.0");
-        var executableName = OperatingSystem.IsWindows() ? "Duck.Testing.FakeDockerCli.exe" : "Duck.Testing.FakeDockerCli";
-        var sourceExecutable = Path.Combine(fakeProjectOutput, executableName);
+        var sourceExecutableName = OperatingSystem.IsWindows() ? "Duck.Testing.FakeDockerCli.exe" : "Duck.Testing.FakeDockerCli";
+        var executableName = OperatingSystem.IsWindows() ? "docker.exe" : "docker";
+        var sourceExecutable = Path.Combine(fakeProjectOutput, sourceExecutableName);
         Assert.True(File.Exists(sourceExecutable), $"Fake Docker CLI was not built: {sourceExecutable}");
 
         var directory = Path.Combine(Path.GetTempPath(), "duck-fake-docker-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
-        foreach (var suffix in new[] { executableName, "Duck.Testing.FakeDockerCli.dll", "Duck.Testing.FakeDockerCli.deps.json", "Duck.Testing.FakeDockerCli.runtimeconfig.json" })
+        foreach (var (sourceName, targetName) in new[]
+                 {
+                     (sourceExecutableName, executableName),
+                     ("Duck.Testing.FakeDockerCli.dll", "Duck.Testing.FakeDockerCli.dll"),
+                     ("Duck.Testing.FakeDockerCli.deps.json", "Duck.Testing.FakeDockerCli.deps.json"),
+                     ("Duck.Testing.FakeDockerCli.runtimeconfig.json", "Duck.Testing.FakeDockerCli.runtimeconfig.json"),
+                 })
         {
-            var source = Path.Combine(fakeProjectOutput, suffix);
+            var source = Path.Combine(fakeProjectOutput, sourceName);
             if (File.Exists(source))
-                File.Copy(source, Path.Combine(directory, suffix));
+                File.Copy(source, Path.Combine(directory, targetName));
         }
         if (!OperatingSystem.IsWindows())
             File.SetUnixFileMode(Path.Combine(directory, executableName), File.GetUnixFileMode(sourceExecutable));
