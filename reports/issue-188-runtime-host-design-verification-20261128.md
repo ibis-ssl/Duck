@@ -50,4 +50,12 @@ Draw.io CLI の PNG 出力を SVG ごとに独立して試したが、CLI が未
 | GitHub Markdown API（gfm、context ibis-ssl/Duck） | 成功。画像 3、表 7、主要見出し 5 |
 | git diff --check | 0 |
 
-初回の文書検査で固有名・語彙の指摘を受け、型名・実際の設定名はコード表記、一般語は許可されている日本語に修正した。許可一覧は変更していない。検証記録は既存の lint 除外範囲 reports/ にあり、設計書のみを対象に限定検査した。全体 lint は本子課題外の設計・検証結果も拾うため実施しない。GitHub 上での実際のブラウザー描画確認は別途限界として扱う。テスト計画の実行、製品起動、実機通信、手動 CI は実施していない。
+初回の文書検査で固有名・語彙の指摘を受け、型名・実際の設定名はコード表記、一般語は許可されている日本語に修正した。許可一覧は変更していない。検証記録は既存の lint 除外範囲 reports/ にあり、設計書のみを対象に限定検査した。全体 lint は本子課題外の設計・検証結果も拾うため実施しない。テスト計画の実行、製品起動、実機通信、手動 CI は実施していない。
+
+## GitHub 上での確認
+
+通常 push 後、設計書と図のコミット `1802257639b5914c41f4c8f122fd1f63c34dac5c` を GitHub の実際の blob HTML で取得し、画像 3 枚、表 7 個を確認した。3 枚の SVG は GitHub の raw データとローカルのバイト列が一致した。
+
+[設計書の GitHub Preview](https://github.com/ibis-ssl/Duck/blob/docs/issue-188-runtimehost/Tracker/Design/RuntimeHost/runtime-host-plan.md) を実際の Chrome で開き、目次見出し・相対リンク・3 枚の画像が Markdown 本文に表示されることを確認した。DOM の画像は全件 complete=true、自然幅と表示幅はすべて 540 px、高さは 645 / 1146 / 792 px。スマートフォン幅については上記の独立 SVG 描画で確認しており、GitHub の実機スマートフォン UI は未確認。
+
+[Draft PR #194](https://github.com/ibis-ssl/Duck/pull/194) の差分が設計書、SVG 3 枚、検証記録の 5 ファイルのみであることを確認した。
