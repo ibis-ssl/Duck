@@ -128,8 +128,20 @@ internal static class WindowsDevelopmentMatchInputs
         var references = stack.Services.Where(service => service.Image is not null)
             .Select(service => (Service: service.ServiceName, Reference: service.Image!))
             .Append((Service: "transfer-base", Reference: baseReference)).ToArray();
-        if (references.Length != 5)
-            throw new InvalidOperationException("The development match requires the four perimeter images and the transfer base.");
+        var participantServices = new HashSet<string>(["tigers-blue", "autoref-tigers"], StringComparer.Ordinal);
+        var requiredServices = FixedImages.Where(image => !participantServices.Contains(image.Service))
+            .Select(image => image.Service).ToHashSet(StringComparer.Ordinal);
+        var suppliedServices = references.Select(image => image.Service).ToHashSet(StringComparer.Ordinal);
+        var suppliedParticipants = suppliedServices.Count(participantServices.Contains);
+        if (!requiredServices.IsSubsetOf(suppliedServices) ||
+            suppliedParticipants is not (0 or 2) || references.Length != requiredServices.Count + suppliedParticipants)
+            throw new InvalidOperationException("The development match image references must contain all standard inputs and either both match participants or neither.");
+        foreach (var (service, reference) in references)
+        {
+            var fixedImage = FixedImages.SingleOrDefault(image => image.Service == service);
+            if (fixedImage is null || fixedImage.Reference != reference)
+                throw new InvalidDataException($"Unexpected fixed Windows image reference for {service}; no image was pulled.");
+        }
 
         var images = new List<WindowsMatchImage>();
         async Task<WindowsMatchImage> Inspect(string service, string reference)

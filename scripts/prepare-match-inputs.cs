@@ -73,6 +73,8 @@ internal static class MatchInputPreparation
         new("game-controller", "robocupssl/ssl-game-controller:3.20.3", "robocupssl/ssl-game-controller@sha256:d62d772de063c2951f600a0b7898803f97822f4f46a412a731e42f7d82a99dc7", "sha256:bd0d621373098bbf6f27243a2c1b9a219d6402a96dd30b9825ded5258c106721"),
         new("crane", "ghcr.io/ibis-ssl/crane:scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d", StandardCraneBuilderImage, StandardCraneBuilderPlatformDigest),
         new("transfer-base", "mcr.microsoft.com/dotnet/runtime@sha256:0cf09aaccf6a9f68900aed4c73fb28fe25bb59ec85de4dea08ba02240a8635f3", "mcr.microsoft.com/dotnet/runtime@sha256:0cf09aaccf6a9f68900aed4c73fb28fe25bb59ec85de4dea08ba02240a8635f3", "sha256:1bac183f0f5e1b7dd58cf1083fa79e6310d47afe3ca5c9130c910ebba7720929"),
+        new("tigers-blue", "tigersmannheim/sumatra:latest", SumatraBuilderImage, SumatraBuilderPlatformDigest),
+        new("autoref-tigers", "tigersmannheim/auto-referee:latest", "tigersmannheim/auto-referee@sha256:e3571a2c10218522483d25261426681dd75a734f66c0c85877fec61481a158a3", "sha256:96dd8417c1fcf4025ee0a20c8210954068440991989587b68ecdea7d27db6b3d"),
     ];
 
     internal static PreparationPlan Inspect(string root, string outputDirectory, bool includeAutoRefAgent,

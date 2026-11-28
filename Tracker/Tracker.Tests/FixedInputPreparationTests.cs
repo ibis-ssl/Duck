@@ -5,6 +5,56 @@ namespace Tracker.Tests;
 public sealed class FixedInputPreparationTests
 {
     [Fact]
+    public void WindowsMatchPlanAndAppHostShareTheExistingBlueAndAutoRefPins()
+    {
+        var pins = MatchInputPreparation.WindowsFixedImagePins;
+        var appHostPins = WindowsDevelopmentMatchInputs.FixedImages;
+
+        var blue = Assert.Single(pins, image => image.Service == "tigers-blue");
+        Assert.Equal("tigersmannheim/sumatra:latest", blue.Reference);
+        Assert.Equal("tigersmannheim/sumatra@sha256:9ad3f65410f1c33b5b00400390dd3fb85c35ba6d76500fa68b4d51b4c3cd90c1", blue.PinnedReference);
+        Assert.Equal("sha256:0c05451f26aeb21bffde4c3d6858b6f441bd6bfaf8286f0ecd799241cb1fbc6c", blue.PlatformDigest);
+
+        var autoRef = Assert.Single(pins, image => image.Service == "autoref-tigers");
+        Assert.Equal("tigersmannheim/auto-referee:latest", autoRef.Reference);
+        Assert.Equal("tigersmannheim/auto-referee@sha256:e3571a2c10218522483d25261426681dd75a734f66c0c85877fec61481a158a3", autoRef.PinnedReference);
+        Assert.Equal("sha256:96dd8417c1fcf4025ee0a20c8210954068440991989587b68ecdea7d27db6b3d", autoRef.PlatformDigest);
+
+        Assert.Equal(pins.Count, appHostPins.Count);
+        Assert.Equal(pins.Select(image => (image.Service, image.Reference, image.PinnedReference, image.PlatformDigest)),
+            appHostPins.Select(image => (image.Service, image.Reference, image.PinnedReference, image.PlatformDigest)));
+        Assert.Equal(7, pins.Count);
+    }
+
+    [Fact]
+    public async Task WindowsPreflightKeepsTheExistingFiveInputsWhenParticipantsAreNotRegistered()
+    {
+        var temporary = Directory.CreateTempSubdirectory("duck-windows-five-inputs-");
+        try
+        {
+            var stack = new ComposeSimulationStack("windows-five-inputs", Path.Combine(temporary.FullName, "compose.yml"),
+                "docker", WindowsDevelopmentMatchInputs.DockerContext);
+            var builder = Aspire.Hosting.DistributedApplication.CreateBuilder([]);
+            foreach (var image in WindowsDevelopmentMatchInputs.FixedImages.Where(image =>
+                         image.Service is not ("transfer-base" or "tigers-blue" or "autoref-tigers")))
+                stack.AddService(builder, image.Service, image.Service, image.Reference,
+                    isOwner: image.Service == "cm4-sim");
+            await File.WriteAllTextAsync(Path.Combine(temporary.FullName, "Dockerfile"), FixedTransferDockerfile);
+            stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", null,
+                buildContext: temporary.FullName);
+
+            var runner = new FixedImageRunner(false, false, false, allPresent: true);
+            var result = await WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, "engine-id", runner,
+                CancellationToken.None, prepareMissing: true);
+
+            Assert.Equal(5, stack.Services.Count);
+            Assert.Equal(7, result.Images.Count);
+            Assert.Empty(runner.Pulls);
+        }
+        finally { temporary.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task DirectAndStandardPlansUseTheirOwnCranePinsAndOnlyNeededBuilders()
     {
         var root = Directory.CreateTempSubdirectory("duck-match-plan-");
@@ -268,15 +318,20 @@ public sealed class FixedInputPreparationTests
                 includeAutoRefAgent: false, directMatchMode: false, includeWindowsImages: true, run: Run);
             var plannedInspections = inspected.ToArray();
             Assert.NotEmpty(plannedInspections);
-            Assert.DoesNotContain(MatchInputPreparation.SumatraBuilderImage, plannedInspections);
-            Assert.DoesNotContain(readOnly.MissingInputs, item => item.Contains("AutoRef", StringComparison.Ordinal));
+            Assert.Equal(7, readOnly.FixedRuntimeImagePins.Count);
+            Assert.Contains(MatchInputPreparation.WindowsFixedImagePins.Single(image => image.Service == "tigers-blue").PinnedReference,
+                plannedInspections);
+            Assert.Contains(MatchInputPreparation.WindowsFixedImagePins.Single(image => image.Service == "autoref-tigers").PinnedReference,
+                plannedInspections);
 
             await MatchInputPreparation.PrepareAsync(root.FullName, output, includeAutoRefAgent: false,
                 allowFetch: true, run: Run, directMatchMode: false, includeWindowsImages: true,
                 approvedPlanFingerprint: MatchInputPreparation.Fingerprint(readOnly));
 
             Assert.Equal(plannedInspections, inspected.Take(plannedInspections.Length));
-            Assert.Contains(MatchInputPreparation.WindowsFixedImagePins[0].PinnedReference, inspected);
+            Assert.Equal(7, MatchInputPreparation.WindowsFixedImagePins.Count);
+            Assert.Contains(MatchInputPreparation.WindowsFixedImagePins.Single(image => image.Service == "tigers-blue").PinnedReference, inspected);
+            Assert.Contains(MatchInputPreparation.WindowsFixedImagePins.Single(image => image.Service == "autoref-tigers").PinnedReference, inspected);
             Assert.Empty(MatchInputPreparation.Inspect(root.FullName, output, includeAutoRefAgent: false).Missing);
             Assert.True(File.Exists(Path.Combine(output, "cm4-transport-control")));
             Assert.True(File.Exists(Path.Combine(output, "cm4-transport-control.sha256")));
@@ -699,7 +754,7 @@ public sealed class FixedInputPreparationTests
             var absent = WindowsDevelopmentMatchInputs.FixedImages.Single(image => image.Service == "simulator");
             Assert.Equal(absent.PinnedReference, Assert.Single(runner.Pulls));
             Assert.Equal(absent.PinnedReference, stack.Services.Single(service => service.ServiceName == "simulator").Image);
-            Assert.Equal(5, result.Images.Count);
+            Assert.Equal(7, result.Images.Count);
             Assert.All(stack.Services, service => Assert.Equal("linux/amd64", service.Platform));
             Assert.All(result.Images, image => Assert.Contains("@sha256:", image.Reference));
             Assert.Contains("platform:", stack.RenderYaml());
@@ -760,7 +815,7 @@ public sealed class FixedInputPreparationTests
             Assert.Empty(runner.Pulls);
             // The no-opt-in path retains its existing first-FROM preflight.
             var ordinary = await WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, "engine-id", runner, CancellationToken.None);
-            Assert.Equal(5, ordinary.Images.Count);
+            Assert.Equal(7, ordinary.Images.Count);
             Assert.All(stack.Services, service => Assert.Null(service.Platform));
             Assert.Empty(runner.Pulls);
             Assert.DoesNotContain("platform:", stack.RenderYaml());
