@@ -4,7 +4,7 @@ Duck #128 のWindows開発環境では、Duck RuntimeHostをWindowsで起動し�
 
 ![開発環境の Windows と Docker の UDP 転送設計](duck-development-udp.dio.svg)
 
-図の編集元ファイルは[draw.io](duck-development-udp.drawio)です。図は開発用`base`設定におけるWindowsの既定構成を示します。TIGERsは別設定で扱います。
+図の編集元ファイルは[draw.io](duck-development-udp.drawio)です。図は開発用`base`設定におけるWindowsの既定構成を示します。TIGERsは別設定で扱います。 Windows 転送は `WindowsDevelopmentUdpTransfer`、両側の共通転送処理は `UdpTransfer` が担う。図は構成・責務・接続関係を示し、関数単位の処理は後述の詳細図で示す。
 
 ## 本番と共通の部分と開発環境の違い
 
@@ -72,11 +72,50 @@ Linux 内で受信を確認済みの構成は `--helper-free-compose` で選ぶ�
 
 ### 実装詳細
 
-冒頭の全体図に対し、次の詳細図は UDP の各方向と公開ポート更新の位置を上から順に示す。図中の受信・送信は転送の処理であり、製品側の受信成功を表すものではない。
+冒頭の全体図に対し、詳細図はビジョンの転送、トラッカーの転送、公開ポートの更新に分けて示す。図中の受信・送信は転送の処理であり、製品側の受信成功を表すものではない。型名と関数名を別行にした箇所も、表では一つの名前で示す。
 
-![ビジョンとトラッカーの転送処理](duck-development-udp-flow.dio.svg)
+#### ビジョンの転送
 
-図の編集元は [draw.io](duck-development-udp-flow.drawio)。
+![ビジョンの転送の処理](duck-development-udp-flow.dio.svg)
+
+| 処理名 | 関数名 | 短い説明 |
+| --- | --- | --- |
+| Simulator からの入力（外部） | —（外部） | 製品側からのマルチキャスト入力。製品内部の関数は対象外。 |
+| Linux のビジョン転送 | [`UdpTransfer.ListenMulticast`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L23-L38)、[`UdpTransfer.ForwardAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L97-L115) | eth0 で受けるソケットを準備し、Windows へ送信する。 |
+| Windows のビジョン転送 | [`UdpTransfer.SendMulticast`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L45-L60)、[`UdpTransfer.ForwardAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L97-L115) | マルチキャスト送信口を準備し、ループバックで受信したデータを再送する。 |
+| Duck のビジョン受信 | [`RuntimeVisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.RuntimeHost/RuntimeVisionReceiverService.cs#L55-L112) | 製品側の UDP 受信処理。 |
+
+図の編集元は [draw.io](duck-development-udp-flow.drawio)。Linux 側のソケット準備と転送開始は [`Program.cs` の型や関数に属さない処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/Program.cs#L22-L31) にある。
+
+#### トラッカーの転送
+
+![トラッカーの転送の処理](duck-development-udp-tracker-flow.dio.svg)
+
+| 処理名 | 関数名 | 短い説明 |
+| --- | --- | --- |
+| Duck のトラッカー送信 | [`UdpTrackerPacketPublisher.Publish`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/UdpTrackerPacketPublisher.cs#L70-L82) | 製品側のトラッカーデータを送信する。 |
+| Windows の受信・公開先参照 | [`WindowsDevelopmentUdpTransfer.ExecuteTransferAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/WindowsDevelopmentUdpTransfer.cs#L58-L84)、[`UdpTransfer.ListenMulticast`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L23-L38)、[`UdpTransfer.ForwardAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L97-L115) | 受信口を準備し、受信ごとに割り当てを参照する。送信先取得はラムダ式である。 |
+| 公開ポートの割り当て（条件） | —（条件） | 割り当て情報の有無で分岐する。独立した関数ではない。 |
+| 割り当てあり：送信 | [`UdpTransfer.ForwardAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L97-L115) | 取得した公開ポートへデータを送信する。 |
+| Linux のトラッカー再送 | [`UdpTransfer.SendMulticast`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L45-L60)、[`UdpTransfer.ForwardAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L97-L115) | eth0 のマルチキャスト送信口を準備し、受信口 39111 のデータを再送する。 |
+| 製品の受信経路（外部） | —（外部） | Linux 内の製品への受信経路。製品自身の受信成功を意味しない。 |
+| 割り当てなし：送信せず失敗 | [`UdpTransfer.RunAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L73-L95)、[`AppHostTerminationState.MarkFailed`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/AppHostTerminationState.cs#L15) | 送信先取得の例外で並行転送を停止し、異常終了値を記録する。 |
+
+図の編集元は [draw.io](duck-development-udp-tracker-flow.drawio)。
+
+#### 公開ポートの更新
+
+![公開ポートの更新の処理](duck-development-udp-port-flow.dio.svg)
+
+| 処理名 | 関数名 | 短い説明 |
+| --- | --- | --- |
+| 起動時の公開ポート取得 | [`ComposeSimulationStackOwner.ProjectPublishedPortsAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/ComposeSimulationStack.cs#L810-L834) | Docker Compose の公開ポートを取得する。 |
+| CM4 の置き換え検出 | [`ComposeSimulationStackOwner.MonitorAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/ComposeSimulationStack.cs#L912-L933) | 実行中のコンテナ ID を比較し、置き換えを検出した場合だけ次へ進む。 |
+| 従属サービスの再作成 | [`ComposeSimulationStackOwner.RecreateOwnerNamespaceFollowersAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/ComposeSimulationStack.cs#L1009-L1028) | 名前空間を共有する従属サービスを再作成する。 |
+| 公開ポートの再取得・反映 | [`ComposeSimulationStackOwner.ProjectPublishedPortsAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/ComposeSimulationStack.cs#L810-L834)、[`ComposeEndpointProjection.SetAllocatedPort`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/ComposeEndpointProjection.cs#L18-L34) | 公開ポートを再取得して割り当て情報へ反映する。 |
+| 更新後の割り当て（説明例） | —（説明例） | 更新された割り当ては次のトラッカー送信で参照される。固定値ではない。 |
+
+図の編集元は [draw.io](duck-development-udp-port-flow.drawio)。
 
 **ビジョン（Linux → Windows）:** Simulator が Linux 内の `224.5.23.2:10020/UDP` に送信する。Game Controller と Crane は同じ名前空間で直接受信する経路を持つ。Linux 転送は `eth0` で受信し、起動時に IPv4 を解決した `host.docker.internal:39109/UDP` に送る。Windows 転送は `127.0.0.1:39109/UDP` で待ち受け、ループバック上の `224.5.23.2:10020/UDP` に再送する。Duck は `VisionReceiver:InterfaceAddress` でループバックを選ぶ。
 
