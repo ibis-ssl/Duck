@@ -43,7 +43,7 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profil
 | 設定の `ActiveProfileName` が空 | CLI の空指定とは別 | `default` が存在すれば採用、なければ失敗 |
 | `RuntimeHost:OperationLoopIntervalMilliseconds` | 既定値 16 ms、0 以下 | 正の値で周期を決める。0 以下は起動時の検証エラー |
 
-`sim` では順序補正の時間幅も 10 ms（`ReorderWindowNs=10000000`）となる。これは受信後の周期 16 ms とは別の値である。
+`sim` では順序補正の時間幅も 10 ms（`ReorderWindowNs=10000000`）となる。これは受信と独立した処理周期の既定値 16 ms とは別の値である。
 
 運用時に調整する値は設定に出す。通信形式の項目名など、固定すべき契約は設定化しない。
 
@@ -51,9 +51,9 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profil
 
 ![単体起動の代表的な処理](runtime-host-standalone.dio.svg)
 
-`RuntimeVisionReceiverService` は UDP を受信し、`SSL_WrapperPacket` を復号する。受信と周期処理は独立し、`RuntimeVisionPacketBuffer` が受信時刻とパケットの複製を保持する。検出情報はカメラ番号ごとの最新分、検出情報を持たないパケットは別の一件を保持する。
+`RuntimeVisionReceiverService` は UDP を受信し、`SSL_WrapperPacket` を復号する。復号失敗は受信診断に記録して破棄し、次の受信を続ける。受信と周期処理は独立して動作し、接点は最新値バッファだけとする。`RuntimeVisionPacketBuffer` が受信時刻とパケットの複製を保持する。検出情報はカメラ番号ごとの最新分、検出情報を持たないパケットは別の一件を保持する。
 
-`RuntimeHostLifecycleService` は周期ごとに `RuntimeHostOperationLoop.ProcessLatestPacket` を呼ぶ。追跡が有効な場合だけ未処理分を一括で取り出し、受信時刻順に `TrackerCoordinator.ProcessPacket` へ渡す。取り出した分はバッファから除く。
+`RuntimeHostLifecycleService` は周期ごとに `RuntimeHostOperationLoop.ProcessLatestPacket` を呼ぶ。追跡が有効な場合だけ未処理分を一括で取り出し、受信時刻順に `TrackerCoordinator.ProcessPacket` へ渡す。取り出した分はバッファから除く。追跡が無効、または未処理分がなくても次の周期を待つ。追跡フレームの確定数が 0 の場合、確定済みの追跡結果に対する新しいスナップショットの更新と UDP 送信は行わない（形状変更による状態の消去とは別）。確定した追跡フレームごとに最新状態を更新し、パケットを生成する。UDP 送信が無効でも状態の更新とパケット生成は行う。
 
 | 処理 | 条件・例 | 結果 |
 | --- | --- | --- |
@@ -62,12 +62,13 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profil
 | 受信 | 参加候補なし、または全候補で参加失敗 | 起動時に受信を開始できない。一部で参加成功なら警告して継続 |
 | 受信 | マルチキャスト以外の IPv4 を指定 | マルチキャストに参加せず、指定した待受先で UDP を受ける |
 | 受信 | `VisionReceiver:Enabled=false` | 受信口を開かない |
-| 復号 | 正常／不正な通信形式 | 保存・受信診断の更新／破棄・復号失敗の記録 |
-| 保存 | カメラ 0 の A、カメラ 1 の B、カメラ 0 の C の順に受信 | 次の周期で B、C の順に処理。A は上書き（説明用の例） |
-| 周期処理 | `Tracker:Enabled=false` または未処理分なし | 追跡処理を呼ばない |
+| 復号 | 正常／不正な通信形式 | 保存・受信診断の更新／破棄・復号失敗の記録と受信の継続 |
+| 保存 | 同じ処理周期の間にカメラ 0 の A、カメラ 1 の B、カメラ 0 の C を順に受信 | 次の周期で B、C の順に処理。A は上書きされ、新規の受信がなければ次の周期に B、C を再処理しない（説明用の例） |
+| 周期処理 | `Tracker:Enabled=false` または未処理分なし | 追跡処理を呼ばず、次の周期を待つ |
+| 確定 | 確定した追跡フレームが 0 件 | 新しい追跡スナップショットも UDP 送信もなし。次の周期を待つ |
 | 確定 | 追跡フレームが確定 | 最新スナップショットを更新し、公式形式のパケットを生成する |
 | 送信 | `Tracker:PublishUdp=true` | 例：`sim` では `224.5.23.2:11010/UDP` へ送信。送信元名と UUID はともに `ibis` |
-| 送信 | `Tracker:PublishUdp=false` | UDP へ送信しない |
+| 送信 | `Tracker:PublishUdp=false` | 最新状態の更新とパケット生成は行うが、UDP へ送信しない |
 | 送信 | 送信時に例外 | 失敗を統計に記録する |
 
 ### 共通実行処理の境界（`RUNTIME-HOST-005`、`RUNTIME-HOST-009`）
@@ -97,6 +98,13 @@ Windows の既定の開発用 `base` は、.NET 10 SDK と Linux コンテナを
 
 開発用の観測経路として、`Tracker:Receive:Enabled` を有効にすると RuntimeHost は外部の公式形式の追跡結果を受信し、受信診断に記録する。既定は無効で、受信先の既定は `224.5.23.2:11010`。この経路は上図の追跡処理への入力ではない。
 
+AppHost が選ぶ構成ごとに、RuntimeHost の入出力の役割が異なる。
+
+| 開発構成 | RuntimeHost の役割 | AppHost が選ぶ送受信設定 |
+| --- | --- | --- |
+| `base` | 検出情報を受信し、自ら追跡結果を送信 | `sim`、UDP 送信は有効、送信先 `224.5.23.2:11010` |
+| `match` | 検出情報を受信し、外部トラッカーの公式形式出力を観測。自らの UDP 出力は停止 | `Tracker__PublishUdp=false`、`Tracker__Receive__Enabled=true`、受信先 `224.5.23.2:11010`（`Tracker__Receive__MulticastAddress` と `Tracker__Receive__Port`） |
+
 AppHost の比較構成では DebugHost などを追加する。試合準備やチーム情報の設定・反映、転送の再作成手順は [#128](https://github.com/ibis-ssl/Duck/issues/128) および [開発環境の説明](../../../Testing/README.md) を参照する。
 
 ### 診断と表示の境界（`RUNTIME-HOST-006`、`RUNTIME-HOST-007`）
@@ -113,26 +121,36 @@ RuntimeHost の診断出力は MCAP の境界を利用するが、記録の契�
 | S-02 | 失敗 | 起動・設定 | 空の CLI 指定、存在しない名前、周期 0 |
 | S-03 | 通常 | 受信・保存・周期処理 | 複数のカメラから検出情報を受信 |
 | S-04 | 境界・失敗 | 復号・周期処理 | 不正なパケット、未処理分なし、追跡無効 |
-| S-05 | 通常 | 確定・送信 | 追跡フレームの確定、送信有効／無効 |
-| S-06 | 通常 | 開発構成 | Windows の `base`、または Docker 内の `base` |
+| S-05 | 通常 | 確定・送信 | 追跡フレームの確定 0 件／1 件以上、送信有効／無効 |
+| S-06 | 通常 | 開発構成 | Windows／Docker の `base`、または Docker の `match` |
 | S-07 | 境界 | 共通実行処理・診断と表示 | 画面表示や診断採取の周期が変わる |
 
 ## 受け入れ条件
 
 - AC-01（S-01、S-02）：設定に従って周期と送信先を選び、不正な指定では起動を拒否する。
-- AC-02（S-03、S-04）：有効な未処理分をカメラごとに保持し、受信時刻順に一度だけ渡す。不正な通信形式は保存しない。
-- AC-03（S-05）：確定済み追跡フレームから最新スナップショットと公式形式の出力を生成し、UDP 送信の有効化設定に従う。
-- AC-04（S-06）：開発環境でも製品側の入出力形式とポートを維持し、境界の転送を AppHost 側に分離する。
+- AC-02（S-03、S-04）：有効な未処理分をカメラごとに保持し、受信時刻順に一度だけ渡す。不正な通信形式は保存せず受信を続ける。追加の受信がなければ次の周期に同じ入力を処理しない。
+- AC-03（S-05）：確定済み追跡フレームからだけ最新スナップショットと公式形式の出力を生成し、UDP 送信の有効化設定に従う。確定 0 件なら新たな追跡結果の更新・送信はない。送信無効時も確定結果は更新するが UDP へは送信しない。
+- AC-04（S-06）：開発環境でも製品側の入出力形式とポートを維持し、境界の転送を AppHost 側に分離する。`match` では自らの UDP 出力を停止し、外部の追跡結果を観測する。
 - AC-05（S-07）：RuntimeHost と `Tracker.Core` は表示・再生の実装に依存せず、画面更新から追跡処理を駆動しない。
 
 ## テスト内容
 
-| テスト ID | 条件 | 方法 | 期待結果 |
+既存のテストは確認する契約を示す。追加の確認計画は既存テストとは区別し、実施結果は本書に含めない。
+
+| テスト ID | 条件 | 既存テスト・追加の確認計画 | 期待結果 |
 | --- | --- | --- | --- |
 | T-01 | AC-01 | [`RuntimeHostOperationLoopTests`](../../Tracker.Tests/RuntimeHostOperationLoopTests.cs)、[`RuntimeHostScaffoldContractTests`](../../Tracker.Tests/RuntimeHostScaffoldContractTests.cs) | 設定による選択と不正な設定の拒否 |
-| T-02 | AC-02 | [`RuntimeHostOperationLoopTests`](../../Tracker.Tests/RuntimeHostOperationLoopTests.cs)、[`RuntimeVisionReceiverDiagnosticsTddTests`](../../Tracker.Tests/RuntimeVisionReceiverDiagnosticsTddTests.cs) | カメラごとの最新分、正常な復号と不正な通信形式の破棄。未処理分なし・追跡無効は追加の確認条件とする |
-| T-03 | AC-03 | [`RuntimeHostOperationLoopTests`](../../Tracker.Tests/RuntimeHostOperationLoopTests.cs)、[`TrackerCoordinatorFrameFlowTests`](../../Tracker.Tests/TrackerCoordinatorFrameFlowTests.cs) | 確定済み追跡フレーム、送信と最新スナップショットが対応する |
-| T-04 | AC-04 | 開発用 UDP 転送設計に従い製品側の受信と送信を観測する | 同じ入出力形式で受信・送信できる |
-| T-05 | AC-05 | [`RuntimeHostDependencyBoundaryContractTests`](../../Tracker.Tests/RuntimeHostDependencyBoundaryContractTests.cs)、[`RuntimeHostDiagnosticsSampleBoundaryContractTests`](../../Tracker.Tests/RuntimeHostDiagnosticsSampleBoundaryContractTests.cs) | 依存関係と採取周期の分離を保つ |
+| T-02 | AC-02 | [`RuntimeHostOperationLoopTests`](../../Tracker.Tests/RuntimeHostOperationLoopTests.cs)、[`RuntimeVisionReceiverDiagnosticsTddTests`](../../Tracker.Tests/RuntimeVisionReceiverDiagnosticsTddTests.cs) | 既存：カメラごとの最新分、正常な復号と不正な通信形式の破棄。追加計画：同じ周期内の A/B/C の次の周期に B、C だけを処理し、新たな受信なしでさらに次の周期を迎えても重複処理しない。追跡無効でも処理せず次の周期を待つ |
+| T-03 | AC-03 | [`RuntimeHostOperationLoopTests`](../../Tracker.Tests/RuntimeHostOperationLoopTests.cs)、[`TrackerCoordinatorFrameFlowTests`](../../Tracker.Tests/TrackerCoordinatorFrameFlowTests.cs) | 既存：確定済み追跡フレーム、送信と最新スナップショットが対応する。追加計画：確定 0 件なら新規の追跡結果更新・送信なし。送信無効なら確定結果を更新しても UDP 送信は 0 件 |
+| T-04 | AC-04 | 追加計画：下表の構成別の観測先を確認する | `base` の入出力が到達し、`match` の自前送信停止・外部受信が区別できる |
+| T-05 | AC-05 | [`RuntimeHostDependencyBoundaryContractTests`](../../Tracker.Tests/RuntimeHostDependencyBoundaryContractTests.cs)、[`RuntimeHostDiagnosticsSampleBoundaryContractTests`](../../Tracker.Tests/RuntimeHostDiagnosticsSampleBoundaryContractTests.cs)、[`RuntimeHostSharedOperationLoopBoundaryTests`](../../Tracker.Tests/RuntimeHostSharedOperationLoopBoundaryTests.cs)、[`RuntimeHostDebugHostReadSideSnapshotBoundaryTests`](../../Tracker.Tests/RuntimeHostDebugHostReadSideSnapshotBoundaryTests.cs) | 既存：`Tracker.Core` の依存禁止、DebugHost の表示・診断処理からの周期処理駆動禁止、同じ描画時点での取得、採取周期の分離を保つ |
+
+T-04 の観測計画（実施結果ではない）。
+
+| 構成 | 観測先 | 期待結果 |
+| --- | --- | --- |
+| Windows の `base` | Windows 上の RuntimeHost の受信ログ、Windows／Linux 転送、Game Controller と Crane の受信ログ | RuntimeHost の `VisionPacketsReceivedTotal` が増加。転送を経て `224.5.23.2:11010/UDP` の公式形式出力を両製品が受信する |
+| Docker の `base` | RuntimeHost の `/health/vision` と Game Controller、Crane の受信 | 検出情報の復号件数が増え、公式形式の出力を両製品が受信する。Crane の `/world_model` の `tracker_detected=true`、`available_tracker=true` を確認する |
+| Docker の `match` | RuntimeHost の `/health/vision`、UDP の送信元とパケット | `trackerDiagnostics` の外部追跡結果の復号件数が増え、`trackerReceiverEnabled=true`。UDP の送信元を確認し、RuntimeHost 自身からの UDP 送信はない |
 
 実測結果と受け入れ状況は検証記録に分ける。
