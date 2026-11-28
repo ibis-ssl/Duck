@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 39067)
-Total output lines: 2369
-
 ﻿// Run from the repository root with: dotnet run --file scripts/start-duck-simulation.cs [-- --persistent|--stop-persistent ...]
 // This .NET 10 file-based app prepares and starts Duck's base AppHost without a PowerShell dependency.
 using System.Diagnostics;
@@ -857,7 +854,548 @@ static class Launcher
         }
         await Git("init", "--bare", "--template=", store);
         await Git("--git-dir", store, "-c", "http.sslVerify=true", "-c", "http.followRedirects=false",
-            "-c", "credential.helper=", "fetch", "--no-tags", "--no-recurse-submodules", "--depth=1", url, commit…9067 tokens truncated…a target; effective Proto inputs are indeterminate and no Proto files were changed.");
+            "-c", "credential.helper=", "fetch", "--no-tags", "--no-recurse-submodules", "--depth=1", url, commit);
+        await Git("--git-dir", store, "update-ref", "HEAD", commit);
+        await Git("--git-dir", store, "config", "remote.origin.url", url);
+        await Git("--git-dir", store, "config", "core.bare", "false");
+    }
+
+    private static async Task EnsurePreparedProtoCheckoutCleanAsync(ProtoSubmodule module, string worktree,
+        IReadOnlyDictionary<string, string?> gitEnvironment)
+    {
+        var indexEntries = await RunGitAsync(worktree, gitEnvironment, "ls-files", "-v", "-z");
+        foreach (var entry in indexEntries.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (entry.Length < 3 || entry[1] != ' ')
+                throw LocalProtoAssetFailure(module, $"the saved index returned an unreadable entry '{entry}'");
+            var tag = entry[0];
+            if (char.IsLower(tag) || tag == 'S')
+                throw LocalProtoAssetFailure(module, $"saved index flags hide worktree changes for '{entry[2..]}' (tag '{tag}')");
+        }
+        var status = await RunGitAsync(worktree, gitEnvironment, "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching");
+        if (!string.IsNullOrWhiteSpace(status))
+            throw new InvalidOperationException($"Existing Proto checkout '{module.Path}' has tracked, untracked, or ignored changes; it was left untouched. First status entry: {status.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)[0]}");
+    }
+
+    private static InvalidOperationException LocalProtoAssetFailure(ProtoSubmodule module, string actualState, Exception? inner = null) =>
+        new($"Local Proto asset check failed for '{module.Path}': expected SHA {module.Commit}; actual local state: {actualState}. No submodule files were changed by this check. Safe next step: follow the manual Issue #158 preparation instructions in Testing/README.md, resolve the reported local state, and rerun the check.", inner);
+
+    /// <summary>固定 Proto tree に適用される外部 filter がないことをテスト用に検査します。</summary>
+    /// <param name="gitDirectory">検査対象の Git ディレクトリです。</param>
+    /// <param name="commit">検査する固定 commit です。</param>
+    /// <param name="environment">外部通信を制限する Git 環境です。</param>
+    internal static Task VerifyNoApplicableFiltersForTestsAsync(string gitDirectory, string commit, IReadOnlyDictionary<string, string?> environment) =>
+        VerifyNoApplicableFiltersAsync(gitDirectory, new ProtoSubmodule("test", "test", commit), environment);
+
+    /// <summary>保存済み index と固定 Proto tree の一致をテスト用に検査します。</summary>
+    /// <param name="gitDirectory">検査対象の Git ディレクトリです。</param>
+    /// <param name="path">診断に使う対象パスです。</param>
+    /// <param name="commit">照合する固定 commit です。</param>
+    /// <param name="environment">外部通信を制限する Git 環境です。</param>
+    /// <param name="required">既存 checkout 用の index が必須かを示します。</param>
+    internal static Task VerifyModuleIndexForTestsAsync(string gitDirectory, string path, string commit,
+        IReadOnlyDictionary<string, string?> environment, bool required) =>
+        VerifyModuleIndexAsync(gitDirectory, new ProtoSubmodule("test", path, commit), environment, required);
+
+    private static async Task VerifyNoApplicableFiltersAsync(string gitDirectory, ProtoSubmodule submodule, IReadOnlyDictionary<string, string?> environment, string? worktree = null)
+    {
+        var listing = await RunGitStrictAsync(Environment.CurrentDirectory, environment,
+            "--git-dir", gitDirectory, "ls-tree", "-r", "-z", "--full-tree", submodule.Commit);
+        var paths = new List<string>();
+        foreach (var entry in listing.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var separator = entry.IndexOf('\t');
+            if (separator <= 0) throw new InvalidOperationException($"Git returned an unreadable tree entry while checking filters for '{submodule.Path}'.");
+            var metadata = entry[..separator].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (metadata.Length != 3) throw new InvalidOperationException($"Git returned an unreadable tree entry while checking filters for '{submodule.Path}'.");
+            if (metadata[1] == "blob") paths.Add(entry[(separator + 1)..]);
+        }
+        if (paths.Count == 0) throw new InvalidOperationException($"Pinned Proto submodule '{submodule.Path}' has no checkout blobs to inspect for filters.");
+
+        var info = new ProcessStartInfo("git")
+        {
+            WorkingDirectory = Environment.CurrentDirectory,
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardInputEncoding = new UTF8Encoding(false, true),
+            StandardOutputEncoding = new UTF8Encoding(false, true),
+            StandardErrorEncoding = new UTF8Encoding(false, true),
+        };
+        var attributeArguments = worktree is null
+            ? new[] { "--git-dir", gitDirectory, "check-attr", "--all", "--source", submodule.Commit, "-z", "--stdin" }
+            : new[] { "-C", worktree, "check-attr", "--all", "-z", "--stdin" };
+        foreach (var argument in attributeArguments)
+            info.ArgumentList.Add(argument);
+        foreach (var setting in environment)
+        {
+            if (setting.Value is null) info.Environment.Remove(setting.Key);
+            else info.Environment[setting.Key] = setting.Value;
+        }
+
+        using var process = Process.Start(info) ?? throw new InvalidOperationException("Could not start Git attribute inspection.");
+        var stdoutTask = process.StandardOutput.ReadToEndAsync();
+        var stderrTask = process.StandardError.ReadToEndAsync();
+        try
+        {
+            var input = Encoding.UTF8.GetBytes(string.Join('\0', paths) + '\0');
+            await process.StandardInput.BaseStream.WriteAsync(input);
+            process.StandardInput.Close();
+            await process.WaitForExitAsync();
+            var stdout = await stdoutTask;
+            var stderr = await stderrTask;
+            if (process.ExitCode != 0 || !string.IsNullOrEmpty(stderr))
+                throw new InvalidOperationException($"Effective filter attributes for '{submodule.Path}' could not be inspected safely. Git exited {process.ExitCode}: {stderr.Trim()}".Trim());
+
+            var fields = stdout.Length == 0 ? Array.Empty<string>() : stdout.Split('\0', StringSplitOptions.None);
+            if (fields.Length != 0 && (fields[^1].Length != 0 || (fields.Length - 1) % 3 != 0))
+                throw new InvalidOperationException($"Git returned an incomplete filter-attribute result for '{submodule.Path}'; no Proto files were changed.");
+            var knownPaths = paths.ToHashSet(StringComparer.Ordinal);
+            for (var i = 0; i < fields.Length / 3; i++)
+            {
+                var outputPath = fields[i * 3];
+                var attribute = fields[i * 3 + 1];
+                var value = fields[i * 3 + 2];
+                if (!knownPaths.Contains(outputPath) || string.IsNullOrEmpty(attribute))
+                    throw new InvalidOperationException($"Git returned an ambiguous filter-attribute result for '{submodule.Path}'; no Proto files were changed.");
+                if (attribute != "filter") continue;
+                if (value == "unset" && !await HasUnsetFilterHelperAsync(gitDirectory, environment)) continue;
+                if (value != "unset")
+                    throw new InvalidOperationException($"Checkout filter '{value}' applies to '{submodule.Path}/{outputPath}'. External Git filters are not started; no Proto files were changed.");
+                throw new InvalidOperationException($"Checkout filter attribute for '{submodule.Path}/{outputPath}' cannot be distinguished from an explicit unset filter value with an effective helper. No Proto files were changed.");
+            }
+        }
+        catch
+        {
+            if (!process.HasExited)
+            {
+                try { process.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) when (process.HasExited) { }
+            }
+            try { await process.WaitForExitAsync(); } catch { }
+            throw;
+        }
+    }
+
+    private static async Task VerifyModuleIndexAsync(string gitDirectory, ProtoSubmodule submodule, IReadOnlyDictionary<string, string?> environment, bool required)
+    {
+        FileAttributes gitDirectoryAttributes;
+        try
+        {
+            gitDirectoryAttributes = File.GetAttributes(gitDirectory);
+        }
+        catch (Exception ex)
+        {
+            throw LocalProtoAssetFailure(submodule, $"saved Git directory '{gitDirectory}' could not be inspected", ex);
+        }
+        if ((gitDirectoryAttributes & FileAttributes.Directory) == 0 || (gitDirectoryAttributes & FileAttributes.ReparsePoint) != 0)
+            throw LocalProtoAssetFailure(submodule, $"saved Git directory '{gitDirectory}' is not a regular directory");
+
+        var indexPath = Path.Combine(gitDirectory, "index");
+        FileAttributes attributes;
+        try
+        {
+            attributes = File.GetAttributes(indexPath);
+        }
+        catch (FileNotFoundException) when (!required)
+        {
+            return;
+        }
+        catch (FileNotFoundException ex)
+        {
+            throw LocalProtoAssetFailure(submodule, "existing checkout has no saved index; it was left untouched", ex);
+        }
+        catch (DirectoryNotFoundException ex)
+        {
+            throw LocalProtoAssetFailure(submodule, "saved index path is unavailable; it was left untouched", ex);
+        }
+        catch (Exception ex)
+        {
+            throw LocalProtoAssetFailure(submodule, $"saved index could not be read safely; it was left untouched ({ex.Message})", ex);
+        }
+        if ((attributes & FileAttributes.ReparsePoint) != 0 || (attributes & FileAttributes.Directory) != 0)
+            throw LocalProtoAssetFailure(submodule, $"saved index path '{indexPath}' is a reparse point or not a regular file; it was left untouched");
+        string index;
+        string tree;
+        try
+        {
+            index = await RunGitAsync(Environment.CurrentDirectory, environment, "--git-dir", gitDirectory, "ls-files", "--stage", "-z");
+            tree = await RunGitAsync(Environment.CurrentDirectory, environment, "--git-dir", gitDirectory, "ls-tree", "-r", "-z", "--full-tree", submodule.Commit);
+        }
+        catch (Exception ex)
+        {
+            throw LocalProtoAssetFailure(submodule, $"saved index or pinned tree query failed: {ex.Message}", ex);
+        }
+        var expected = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var entry in tree.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var tab = entry.IndexOf('\t');
+            if (tab < 0) throw LocalProtoAssetFailure(submodule, "pinned tree query returned an unreadable entry");
+            var metadata = entry[..tab].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (metadata.Length != 3 || metadata[1] is not ("blob" or "commit"))
+                throw LocalProtoAssetFailure(submodule, "pinned tree query returned an unsupported entry");
+            expected[entry[(tab + 1)..]] = $"{metadata[0]} {metadata[2]}";
+        }
+        var actual = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var entry in index.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var tab = entry.IndexOf('\t');
+            if (tab < 0) throw LocalProtoAssetFailure(submodule, "saved index query returned an unmerged or unreadable entry; it was left untouched");
+            var metadata = entry[..tab].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (metadata.Length != 3 || metadata[2] != "0" || !actual.TryAdd(entry[(tab + 1)..], $"{metadata[0]} {metadata[1]}"))
+                throw LocalProtoAssetFailure(submodule, "saved index query returned conflicts or duplicate entries; it was left untouched");
+        }
+        if (actual.Count != expected.Count || expected.Any(pair => !actual.TryGetValue(pair.Key, out var value) || value != pair.Value))
+            throw LocalProtoAssetFailure(submodule, $"saved index differs from pinned tree {submodule.Commit}; it was left untouched");
+    }
+
+    private static async Task<bool> HasUnsetFilterHelperAsync(string gitDirectory, IReadOnlyDictionary<string, string?> environment)
+    {
+        foreach (var operation in new[] { "clean", "smudge", "process" })
+        {
+            var result = await CaptureAsync("git", ["--git-dir", gitDirectory, "config", "--get-all", $"filter.unset.{operation}"], Environment.CurrentDirectory, environment);
+            if (result.ExitCode == 0) return true;
+            if (result.ExitCode != 1 || !string.IsNullOrEmpty(result.Stderr))
+                throw new InvalidOperationException($"The effective filter.unset.{operation} helper could not be inspected safely. No Proto files were changed. {result.Stderr.Trim()}".Trim());
+        }
+        return false;
+    }
+
+    private static async Task<Dictionary<string, byte[]>> VerifyObjectClosureAsync(string gitDir, ProtoSubmodule submodule, IReadOnlyDictionary<string, string?> environment)
+    {
+        try
+        {
+            var tree = (await RunGitAsync(Environment.CurrentDirectory, environment, "--git-dir", gitDir, "rev-parse", $"{submodule.Commit}^{{tree}}")).Trim();
+            var listing = await RunGitAsync(Environment.CurrentDirectory, environment, "--git-dir", gitDir, "ls-tree", "-r", "-t", "-z", "--full-tree", submodule.Commit);
+            var objects = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [submodule.Commit] = "commit", [tree] = "tree" };
+            var protoObjects = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var entry in listing.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var tab = entry.IndexOf('\t');
+                if (tab < 0) throw new InvalidOperationException("The local object listing could not be parsed.");
+                var metadata = entry[..tab].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (metadata.Length != 3) throw new InvalidOperationException("A local object entry could not be parsed.");
+                if (metadata[1] is "tree" or "blob")
+                {
+                    if (objects.TryGetValue(metadata[2], out var previousType) && previousType != metadata[1])
+                        throw new InvalidOperationException($"Object {metadata[2]} has conflicting types in the pinned tree.");
+                    objects[metadata[2]] = metadata[1];
+                }
+                var path = entry[(tab + 1)..];
+                if (metadata[1] == "blob" && path.StartsWith("proto/", StringComparison.Ordinal) && path.EndsWith(".proto", StringComparison.Ordinal))
+                    protoObjects[path] = metadata[2];
+            }
+
+            if (protoObjects.Count == 0) throw new InvalidOperationException("The pinned tree has no Proto files to verify.");
+            var verifiedObjects = await VerifyObjectBatchAsync(gitDir, objects, protoObjects.Values.ToHashSet(StringComparer.OrdinalIgnoreCase), environment);
+            return protoObjects.ToDictionary(pair => pair.Key, pair => verifiedObjects[pair.Value], StringComparer.Ordinal);
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw LocalProtoAssetFailure(submodule,
+                $"object closure is missing, corrupt, or could not be verified; no fetch was attempted. {ex.Message}", ex);
+        }
+    }
+
+    private static async Task<Dictionary<string, byte[]>> VerifyObjectBatchAsync(string gitDir, IReadOnlyDictionary<string, string> objects,
+        IReadOnlySet<string> retain, IReadOnlyDictionary<string, string?> environment)
+    {
+        var info = new ProcessStartInfo("git")
+        {
+            WorkingDirectory = Environment.CurrentDirectory,
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        info.ArgumentList.Add("--git-dir"); info.ArgumentList.Add(gitDir);
+        info.ArgumentList.Add("cat-file"); info.ArgumentList.Add("--batch");
+        foreach (var pair in environment)
+        {
+            if (pair.Value is null) info.Environment.Remove(pair.Key);
+            else info.Environment[pair.Key] = pair.Value;
+        }
+        using var process = Process.Start(info) ?? throw new InvalidOperationException("Could not start Git object closure inspection.");
+        var stderr = process.StandardError.ReadToEndAsync();
+        try
+        {
+            using var stdout = new BufferedStream(process.StandardOutput.BaseStream, 64 * 1024);
+            var verifiedProtoObjects = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+            var readTask = ReadAndVerifyObjectBatchAsync(stdout, objects, retain, verifiedProtoObjects);
+            var requested = Encoding.ASCII.GetBytes(string.Join('\n', objects.Keys) + "\n");
+            async Task WriteRequestsAsync()
+            {
+                await process.StandardInput.BaseStream.WriteAsync(requested);
+                process.StandardInput.Close();
+            }
+            var writeTask = WriteRequestsAsync();
+            if (await Task.WhenAny(readTask, writeTask) == readTask)
+                await readTask;
+            await writeTask;
+            await readTask;
+            await process.WaitForExitAsync();
+            var error = await stderr;
+            if (process.ExitCode != 0 || !string.IsNullOrEmpty(error))
+                throw new InvalidOperationException($"Git could not read the complete local Proto object batch: {error.Trim()}");
+            return verifiedProtoObjects;
+        }
+        catch
+        {
+            if (!process.HasExited)
+            {
+                try { process.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) when (process.HasExited) { }
+            }
+            try { await process.WaitForExitAsync(); } catch { }
+            throw;
+        }
+    }
+
+    private static async Task ReadAndVerifyObjectBatchAsync(Stream output, IReadOnlyDictionary<string, string> objects,
+        IReadOnlySet<string> retain, Dictionary<string, byte[]> retainedObjects)
+    {
+        foreach (var (requestedOid, expectedType) in objects)
+        {
+            var line = await ReadAsciiLineAsync(output, 256)
+                ?? throw new InvalidOperationException($"Git object batch ended before object {requestedOid} was returned.");
+            var headerFields = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (headerFields.Length != 3 || !string.Equals(headerFields[0], requestedOid, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(headerFields[1], expectedType, StringComparison.Ordinal) ||
+                !long.TryParse(headerFields[2], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var size) || size < 0)
+                throw new InvalidOperationException($"Git returned an invalid or missing object header for {requestedOid}: '{line}'.");
+
+            var algorithm = requestedOid.Length switch
+            {
+                40 => HashAlgorithmName.SHA1,
+                64 => HashAlgorithmName.SHA256,
+                _ => throw new InvalidOperationException($"Object ID '{requestedOid}' has an unsupported format.")
+            };
+            using var hash = IncrementalHash.CreateHash(algorithm);
+            hash.AppendData(Encoding.ASCII.GetBytes($"{expectedType} {size}\0"));
+            MemoryStream? capture = null;
+            if (retain.Contains(requestedOid))
+            {
+                if (size > int.MaxValue) throw new InvalidOperationException($"Proto object {requestedOid} is too large to verify as an input file.");
+                capture = new MemoryStream(checked((int)size));
+            }
+
+            var buffer = new byte[81920];
+            long remaining = size;
+            while (remaining > 0)
+            {
+                var count = (int)Math.Min(buffer.Length, remaining);
+                var read = await output.ReadAsync(buffer.AsMemory(0, count));
+                if (read == 0) throw new InvalidOperationException($"Git truncated object {requestedOid} in its batch output.");
+                hash.AppendData(buffer.AsSpan(0, read));
+                if (capture is not null) await capture.WriteAsync(buffer.AsMemory(0, read));
+                remaining -= read;
+            }
+            if (await ReadBatchByteAsync(output) != '\n')
+                throw new InvalidOperationException($"Git returned an invalid terminator for object {requestedOid}.");
+            var actualOid = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+            if (!string.Equals(actualOid, requestedOid, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"Object {requestedOid} failed its content hash check (actual {actualOid}).");
+            if (capture is not null)
+            {
+                retainedObjects[requestedOid] = capture.ToArray();
+                capture.Dispose();
+            }
+        }
+        if (await ReadBatchByteAsync(output) != -1)
+            throw new InvalidOperationException("Git returned unexpected trailing data after the local object batch.");
+    }
+
+    private static async Task<string?> ReadAsciiLineAsync(Stream stream, int maximumLength)
+    {
+        var bytes = new List<byte>();
+        while (true)
+        {
+            var value = await ReadBatchByteAsync(stream);
+            if (value == -1) return bytes.Count == 0 ? null : throw new InvalidOperationException("Git returned a truncated object header.");
+            if (value == '\n') return Encoding.ASCII.GetString(bytes.ToArray());
+            if (bytes.Count >= maximumLength) throw new InvalidOperationException("Git returned an oversized object header.");
+            bytes.Add((byte)value);
+        }
+    }
+
+    private static async Task<int> ReadBatchByteAsync(Stream stream)
+    {
+        var value = new byte[1];
+        var read = await stream.ReadAsync(value.AsMemory());
+        return read == 0 ? -1 : value[0];
+    }
+
+    private static (string Include, string Root, string[] Excludes, string[] AdditionalImportDirs)[] VerifyProtoProjectConfiguration(
+        string root, Func<string, FileAttributes>? inspectAttributes = null)
+    {
+        var projectPath = Path.Combine(root, "SslProto", "SslProto.csproj");
+        if (!File.Exists(projectPath)) throw new InvalidOperationException("SslProto/SslProto.csproj is missing; Proto inputs cannot be verified.");
+        var project = LoadBuildXml(projectPath);
+        VerifyReviewedProtoDeclarations(projectPath, project, isProject: true, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        var projectDirectory = Path.GetDirectoryName(projectPath)!;
+        var propertiesPath = ResolveDirectoryBuildPropsPath(root, projectDirectory);
+        var properties = propertiesPath is null ? null : LoadOptionalBuildFile(propertiesPath, "Directory.Build.props", inspectAttributes);
+        if (properties is not null && propertiesPath is not null)
+            VerifyReviewedProtoDeclarations(propertiesPath, properties!, isProject: false, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        var buildSettings = ReadProtoBuildSettings(projectPath, project, propertiesPath, properties);
+        if (buildSettings.ContainsKey("Protobuf_StandardImportsPath"))
+            throw new InvalidOperationException("Protobuf_StandardImportsPath is explicitly changed by the project, loaded Directory.Build.props, or process environment; the standard import set is indeterminate and no Proto files were changed.");
+        if (!buildSettings.TryGetValue("ImportDirectoryBuildTargets", out var importTargets) || !string.Equals(importTargets, "false", StringComparison.OrdinalIgnoreCase))
+        {
+            var targetsPath = ResolveDirectoryBuildTargetsPath(root, projectDirectory, buildSettings);
+            var targets = targetsPath is null ? null : LoadOptionalBuildFile(targetsPath, "Directory.Build.targets", inspectAttributes);
+            if (targets is not null)
+            {
+                VerifyReviewedProtoDeclarations(targetsPath!, targets, isProject: false, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+                if (ReadProtoBuildSettings(targetsPath!, targets, null, null, includeSelectors: false)
+                    .ContainsKey("Protobuf_StandardImportsPath"))
+                    throw new InvalidOperationException($"Loaded build file '{targetsPath}' changes Protobuf_StandardImportsPath; the standard import set is indeterminate and no Proto files were changed.");
+            }
+        }
+        var items = project.Descendants().Where(IsProtobufItem).ToArray();
+        if (items.Length != 2) throw new InvalidOperationException("SslProto.csproj must contain exactly the two reviewed Protobuf input groups.");
+        var expected = new[]
+        {
+            (Include: "src/external/ssl-game-controller/proto/**/*.proto", Root: "src/external/ssl-game-controller/proto", Excludes: Array.Empty<string>(), Additional: Array.Empty<string>()),
+            (Include: "src/external/ssl-simulation-protocol/proto/**/*.proto", Root: "src/external/ssl-simulation-protocol/proto", Excludes: new[] { "src/external/ssl-simulation-protocol/proto/ssl_gc_common.proto", "src/external/ssl-simulation-protocol/proto/ssl_vision_geometry.proto", "src/external/ssl-simulation-protocol/proto/ssl_vision_detection.proto" }, Additional: new[] { "src/external/ssl-game-controller/proto/state", "src/external/ssl-game-controller/proto/vision" }),
+        };
+        for (var i = 0; i < expected.Length; i++)
+        {
+            var item = items[i];
+            var rule = expected[i];
+            var protoCompile = item.Attribute("ProtoCompile")?.Value ?? item.Elements().FirstOrDefault(element => element.Name.LocalName == "ProtoCompile")?.Value;
+            if (protoCompile is not null && !string.Equals(protoCompile.Trim(), "true", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"SslProto.csproj Protobuf item #{i + 1} sets ProtoCompile to '{protoCompile.Trim()}'; the effective compile input is not the reviewed default, so no Proto files were changed.");
+            if (item.Attribute("Include")?.Value.Trim() != rule.Include || item.Attribute("ProtoRoot")?.Value.Trim() != rule.Root)
+                throw new InvalidOperationException($"SslProto.csproj Protobuf include or ProtoRoot #{i + 1} is ambiguous or unexpected.");
+            var actualExcludes = SplitMsBuildList(item.Attribute("Exclude")?.Value);
+            if (!actualExcludes.SequenceEqual(rule.Excludes, StringComparer.Ordinal))
+                throw new InvalidOperationException($"SslProto.csproj Protobuf exclude set #{i + 1} differs from the reviewed contract: {string.Join(", ", actualExcludes)}");
+            var actualAdditional = SplitMsBuildList(item.Attribute("AdditionalImportDirs")?.Value);
+            if (!actualAdditional.SequenceEqual(rule.Additional, StringComparer.Ordinal))
+                throw new InvalidOperationException($"SslProto.csproj AdditionalImportDirs #{i + 1} differs from the reviewed contract: {string.Join(", ", actualAdditional)}");
+        }
+
+        return expected;
+    }
+
+    private static Task VerifyProtoInputsAsync(string root,
+        IReadOnlyDictionary<string, Dictionary<string, byte[]>> contentsBySubmodule,
+        Func<string, FileAttributes>? inspectAttributes = null)
+    {
+        var expected = VerifyProtoProjectConfiguration(root, inspectAttributes);
+        var filesBySubmodule = new Dictionary<string, Dictionary<string, byte[]>>(StringComparer.Ordinal);
+        foreach (var submodule in RequiredProtoSubmodules)
+        {
+            if (!contentsBySubmodule.TryGetValue(submodule.Name, out var files) || files.Count == 0)
+                throw LocalProtoAssetFailure(submodule, "verified Proto objects are unavailable");
+            filesBySubmodule.Add(submodule.Name, files);
+        }
+
+        var gameFiles = filesBySubmodule["ssl-game-controller"];
+        var simulationFiles = filesBySubmodule["ssl-simulation-protocol"];
+        var excludedPaths = expected[1].Excludes.Select(path => path["src/external/ssl-simulation-protocol/".Length..]).ToHashSet(StringComparer.Ordinal);
+        foreach (var excluded in excludedPaths)
+            if (!simulationFiles.ContainsKey(excluded)) throw LocalProtoAssetFailure(RequiredProtoSubmodules[1], $"pinned tree is missing expected Proto input '{excluded}'");
+
+        var gameInputs = gameFiles.Keys.ToHashSet(StringComparer.Ordinal);
+        var simulationInputs = simulationFiles.Keys.Where(path => !excludedPaths.Contains(path)).ToHashSet(StringComparer.Ordinal);
+        var protoContents = new List<(string Module, string Path, string Content)>();
+        foreach (var file in gameInputs.Select(path => ("ssl-game-controller", path, gameFiles[path]))
+            .Concat(simulationInputs.Select(path => ("ssl-simulation-protocol", path, simulationFiles[path]))))
+        {
+            string content;
+            try { content = new UTF8Encoding(false, true).GetString(file.Item3); }
+            catch (DecoderFallbackException ex)
+            {
+                throw new InvalidOperationException($"Pinned Proto input '{file.Item1}/{file.Item2}' is not valid UTF-8.", ex);
+            }
+            protoContents.Add((file.Item1, file.Item2, content));
+        }
+
+        var gameImportDirs = new[] { "proto" };
+        var simulationImportDirs = new[] { "proto", "proto/state", "proto/vision" };
+        foreach (var importDir in new[] { "proto/state", "proto/vision" })
+            if (!gameFiles.Keys.Any(path => path.StartsWith(importDir + "/", StringComparison.Ordinal)))
+                throw LocalProtoAssetFailure(RequiredProtoSubmodules[0], $"pinned tree has no Proto input in required import directory 'ssl-game-controller/{importDir}'");
+
+        foreach (var spec in RequiredProtoSubmodules)
+        {
+            var worktree = Path.Combine(root, spec.Path.Replace('/', Path.DirectorySeparatorChar));
+            if (!File.Exists(Path.Combine(worktree, ".git")) && !Directory.Exists(Path.Combine(worktree, ".git"))) continue;
+            var included = spec.Name == "ssl-game-controller" ? gameInputs : simulationInputs;
+            var pinnedFiles = spec.Name == "ssl-game-controller" ? gameFiles : simulationFiles;
+            VerifyMaterializedProtoFiles(root, spec, included, pinnedFiles);
+            if (spec.Name == "ssl-game-controller")
+                foreach (var importDir in new[] { "proto/state", "proto/vision" })
+                    if (!Directory.Exists(Path.Combine(worktree, importDir.Replace('/', Path.DirectorySeparatorChar))))
+                        throw LocalProtoAssetFailure(spec, $"prepared checkout is missing required import directory '{importDir}'");
+        }
+
+        foreach (var input in protoContents)
+        {
+            var importDirs = input.Module == "ssl-game-controller" ? gameImportDirs : simulationImportDirs;
+            foreach (Match match in Regex.Matches(input.Content, @"(?m)^\s*import\s+(?:(?:public|weak)\s+)?""([^""]+)""\s*;"))
+            {
+                var import = match.Groups[1].Value;
+                if (Path.IsPathRooted(import) || import.Split('/').Any(part => part == ".."))
+                    throw new InvalidOperationException($"Proto import '{import}' in '{input.Module}/{input.Path}' escapes its import roots.");
+                if (import.StartsWith("google/protobuf/", StringComparison.Ordinal)) continue;
+                var found = importDirs.Any(directory =>
+                    input.Module == "ssl-game-controller"
+                        ? gameFiles.ContainsKey($"{directory}/{import}")
+                        : simulationFiles.ContainsKey($"{directory}/{import}") || gameFiles.ContainsKey($"{directory}/{import}"));
+                if (!found)
+                {
+                    var module = RequiredProtoSubmodules.Single(item => item.Name == input.Module);
+                    throw LocalProtoAssetFailure(module, $"pinned tree has no required import '{import}' referenced by '{input.Path}'");
+                }
+            }
+        }
+
+        if (gameInputs.Count == 0 || simulationInputs.Count == 0)
+            throw new InvalidOperationException("The reviewed Protobuf include/exclude rules resolved to an empty input set.");
+        return Task.CompletedTask;
+    }
+
+    /// <summary>実効 Proto 入力に関係する宣言だけを静的に確認し、未確定なら配置前に停止します。</summary>
+    private static void VerifyReviewedProtoDeclarations(string path, XDocument document, bool isProject, HashSet<string> visited)
+    {
+        var fullPath = Path.GetFullPath(path);
+        if (!visited.Add(fullPath)) return;
+        var root = document.Root;
+        if (root is null) throw new InvalidOperationException($"Build file '{path}' has no XML root; Proto inputs are indeterminate and no Proto files were changed.");
+        if (isProject && root.Attribute("Condition") is not null)
+            throw new InvalidOperationException($"SslProto.csproj has a project-level Condition; Proto inputs are indeterminate and no Proto files were changed.");
+
+        foreach (var item in document.Descendants().Where(IsProtobufItem))
+        {
+            if (item.Attribute("Update") is not null || item.Attribute("Remove") is not null)
+                throw new InvalidOperationException($"Build file '{path}' updates or removes Protobuf items; the effective Proto inputs are indeterminate and no Proto files were changed.");
+            if (!isProject)
+                throw new InvalidOperationException($"Loaded build file '{path}' declares Protobuf items; the effective Proto inputs are not the reviewed project declarations and no Proto files were changed.");
+            for (var ancestor = item; ancestor is not null; ancestor = ancestor.Parent)
+            {
+                if (ancestor.Attribute("Condition") is not null || ancestor.Name.LocalName is "Choose" or "When" or "Target")
+                    throw new InvalidOperationException("SslProto.csproj gates a Protobuf declaration with a condition or target; effective Proto inputs are indeterminate and no Proto files were changed.");
+            }
+            var protoCompile = item.Attribute("ProtoCompile")?.Value ?? item.Elements().FirstOrDefault(element => element.Name.LocalName == "ProtoCompile")?.Value;
+            if (protoCompile is not null && !string.Equals(protoCompile.Trim(), "true", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"Build file '{path}' changes ProtoCompile metadata to '{protoCompile.Trim()}'; effective Proto inputs are indeterminate and no Proto files were changed.");
+        }
+
+        foreach (var declaration in document.Descendants().Where(element => element.Name.LocalName is "EnableDefaultProtobufItems" or "ProtoCompile"))
+        {
+            if (declaration.Ancestors().Any(IsProtobufItem)) continue;
+            var value = declaration.Value.Trim();
+            if (declaration.Name.LocalName == "ProtoCompile" && string.Equals(value, "true", StringComparison.OrdinalIgnoreCase)) continue;
+            throw new InvalidOperationException($"Build file '{path}' declares {declaration.Name.LocalName}, which can alter effective Proto inputs; no Proto files were changed.");
+        }
+
+        foreach (var output in document.Descendants().Where(element => element.Name.LocalName == "Output" &&
+                     string.Equals(element.Attribute("ItemName")?.Value, "Protobuf", StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException($"Build file '{path}' creates Protobuf items from a target; effective Proto inputs are indeterminate and no Proto files were changed.");
 
         foreach (var import in document.Descendants().Where(element => element.Name.LocalName == "Import"))
         {
