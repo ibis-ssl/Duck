@@ -20,11 +20,76 @@
 - テストファイルの分割設計
 - 追跡アルゴリズム、設定値、通信形式での出力の仕様変更
 
-## 現状の巨大ファイルと責務
+## 実装方針
+
+全体の入出力は [トラッカー全体設計のデータの流れ](tracker-architecture-plan.md#データの流れ) を参照する。本書はそのうち `TrackerEngine.Update`、`TrackerFrame`、`TrackerPacketGenerator` の内部責務を分け、公開境界と挙動を維持する設計である。
+
+![検出情報を含む追跡更新の詳細](tracker-engine-update.dio.svg)
+
+図は検出情報を含む入力の経路を示す。制御要求だけの場合も `TrackerEngine.Update` は処理を進めるが、検出情報の受付・破棄判定を通らず、未確定分の処理へ進む。設定プロファイルの切り替えやフィールド形状の大幅変更では `ClearPendingStateAndAdvanceLateCutoff` を呼ぶ。形状変更時の強制確定も本文の条件に従う。
+
+## 実装詳細
+
+### 時系列の処理
+
+`SelectEventTimeSeconds` は観測時刻を選び、`BuildDetectionGroups` は未確定の観測を時刻・カメラ ID・入力の観測フレームの番号順で統合する。`FlushCommittedFrames` は確定可能な観測の組だけを `CommitGroup` へ渡す。遅延到着の検出を捨てた場合も、既存の未確定分は確定判定の対象とする。
+
+ソースコードの抜粋（[該当箇所](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Engine/TrackerEngine/DetectionBuffer.cs#L44-L47)）：
+
+```csharp
+return detection.TCapture > 0 ? detection.TCapture : detection.TSent;
+```
+
+確定可能な時刻の境界のソースコード（[該当箇所](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L33-L35)）：
+
+```csharp
+var flushCutoffTimestampNs = maxSeenDetectionTimestampNs.Value - settings.ReorderWindowNs;
+```
+
+| 処理 | 条件 | 期待する結果 |
+| --- | --- | --- |
+| `SelectEventTimeSeconds` | `TCapture` > 0 | `TCapture` を採用 |
+| `SelectEventTimeSeconds` | `TCapture` <= 0 | `TSent` を採用 |
+| `TrackerEngine.Update` | event time が確定済みの観測の組の終端以下 | 破棄し `LatePacketDropCount` を増やす |
+| `BuildDetectionGroups` | 最初の観測からの差が `MergeWindowNs` 以下 | 同じ観測の組へ追加 |
+| `BuildDetectionGroups` | 差が `MergeWindowNs` を超える | 別の観測の組へ追加 |
+| `FlushCommittedFrames` | 通常時、観測の組の終端が確定境界以下 | `CommitGroup` へ渡す |
+| `FlushCommittedFrames` | 通常時、確定境界より後 | 保留 |
+
+![時系列境界での入力と期待結果](tracker-engine-buffer-example.dio.svg)
+
+既存テスト（[該当箇所](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/Contracts/TrackerEngineBufferingContractTests.cs#L315-L364)）の例。`ReorderWindowNs` = 50,000,000、`MergeWindowNs` = 20,000,000。値はテスト入力と期待値であり、実測結果ではない。時刻は説明上秒で表す。
+
+| 入力順 | カメラ ID / 入力番号 | 観測時刻 / ボール X | 確定境界 | 期待する確定結果 |
+| --- | --- | --- | --- | --- |
+| 1 | 1 / 10 | 1.000 s / 100 mm | 0.950 s | 保留 |
+| 2 | 2 / 11 | 1.015 s / 110 mm | 0.965 s | 同じ観測の組、保留 |
+| 3 | 3 / 12 | 1.060 s / 120 mm | 1.010 s | 終端 1.020 s が境界より後、0 件 |
+| 4 | 1 / 20 | 2.000 s / 200 mm | 1.950 s | 1.000 s のボール X は 105 mm、1.060 s は別の追跡フレーム |
+
+`CommitGroup` はボール、ロボット、接触・フィールド外退出・キックの順で状態を構成し、`TrackerFrame` とイベントを確定する。公式形式への変換と単位の具体例は [全体設計の公式形式への変換](tracker-architecture-plan.md#公式形式への変換) を参照する。
+
+### 追跡の更新と派生状態
+
+`CommitGroup` の処理条件は次のとおり。詳細な推定方法は [全体設計のアルゴリズム設計](tracker-architecture-plan.md#アルゴリズム設計) を参照する。
+
+| 処理 | 条件 | 期待する結果 |
+| --- | --- | --- |
+| `UpdateCameraBallTrackStates` → `CollectMergedBallStates` | 複数カメラから同じボールを観測 | 統合したボールの状態を生成 |
+| `AssignMergedBallIdentity` → `IsFreshPreviousPrimaryBall` | 前回の primary ball が継続条件を満たす | 主対象を先頭に置く |
+| `UpdateCameraRobotTrackStates` → `CollectMergedRobotStates` | 同じロボット ID に近傍観測と遠方の外れ値がある | 近傍観測を優先 |
+| `CreateBallContactState` → `CreateBallLeftFieldState` → `UpdateKickState` | 接触・退出・キックの各判定条件に該当 | 派生状態を更新 |
+
+次は既存テストの期待値の例である。実測値ではない。
+
+- [ボール統合のテスト](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/Contracts/TrackerEngineBallTrackingContractTests.cs#L20-L53)：カメラ 1 の 1.000 s / (100, 200) mm、カメラ 2 の 1.010 s / (140, 240) mm（いずれも信頼度 1.0）を受け、2.000 s / (400, 500) mm の入力で確定する。設定は `ReorderWindowNs` = 50,000,000、`MergeWindowNs` = 20,000,000。統合結果は (120, 220) mm、観測元はカメラ 1 と 2。
+- [ロボットの外れ値のテスト](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/Contracts/TrackerEngineRobotTrackingContractTests.cs#L380-L428)：`TrackerTeam.Yellow` の ID 1 の初期観測はカメラ 0 の 1.000 s / (5160, -2000) mm とカメラ 1 の 1.005 s / (5162, -1998) mm（向きはともに 2.9 rad）。次にカメラ 0 の 1.100 s / (-5275, -2255) mm / 3.2 rad、カメラ 1 の 1.105 s / (5161, -1997) mm / 2.9 rad を受け、1.200 s のボールだけの入力で確定する。設定は `ReorderWindowNs` = 0、`MergeWindowNs` = 20,000,000。確定結果の X は 5100〜5200 mm、Y は -2050〜-1950 mm。
+
+### 分割前の巨大ファイルと責務
 
 ### `TrackerExecutionContracts.cs`
 
-現状は約 2200 行を超え、次の責務が 1 ファイルに混在している。
+分割前は約 2200 行を超え、次の責務が 1 ファイルに混在している。
 
 - 追跡エンジンの公開契約
   - `ITrackerEngine`
@@ -84,7 +149,7 @@
 
 ### `TrackerModelContracts.cs`
 
-現状は約 230 行で、内部で使うフィールド全体の状態表現、フィールド形状のスナップショット、追跡状態、接触・キック・フィールド外判定などの派生状態、source detection、チームの列挙型が 1 ファイルにまとまっている。行数は `TrackerExecutionContracts.cs` より小さいが、公開 DTO が多く、`TRACKER-033` の日本語コメント追加時に責務単位で分けた方が読みやすい。
+分割前は約 230 行で、内部で使うフィールド全体の状態表現、フィールド形状のスナップショット、追跡状態、接触・キック・フィールド外判定などの派生状態、source detection、チームの列挙型が 1 ファイルにまとまっている。行数は `TrackerExecutionContracts.cs` より小さいが、公開 DTO が多く、`TRACKER-033` の日本語コメント追加時に責務単位で分けた方が読みやすい。
 
 主な責務:
 
@@ -96,7 +161,7 @@
 
 ### `TrackerPacketGenerator.cs`
 
-現状は約 190 行で、`TrackerFrame` から公式形式の `TrackerWrapperPacket` への変換を担っている。巨大ではないが、`Tracker.Core` の公開境界として日本語コメント追加対象に含める。
+分割前は約 190 行で、`TrackerFrame` から公式形式の `TrackerWrapperPacket` への変換を担っている。巨大ではないが、`Tracker.Core` の公開境界として日本語コメント追加対象に含める。
 
 主な責務:
 
@@ -370,7 +435,34 @@
 - `TrackerPacketGenerator` は `KickedBall` が `IsStillMoving == true` の場合だけ公式形式の `kicked_ball` を出す。
 - `Capabilities` の内容と順序を変えない。
 
-## 検証観点
+## 受け入れ条件
+
+| 事象 ID | 区分 | 対象処理 | 前提・操作 |
+| --- | --- | --- | --- |
+| S-01 | 通常 | `TrackerEngine.Update` | 到着順と観測時刻順が異なる |
+| S-02 | 境界 | `FlushCommittedFrames` | 観測の組の終端まで確定境界が進まない |
+| S-03 | 失敗 | `TrackerEngine.Update` | 確定済みの観測の組の終端以下の遅延観測が届く |
+| S-04 | 境界 | `ClearPendingStateAndAdvanceLateCutoff` | 設定または形状変更による初期化 |
+| S-05 | 通常 | `CommitGroup` | ボール・ロボットの観測と派生状態の変化 |
+| S-06 | 通常 | `TrackerPacketGenerator` | 確定済みの追跡フレームの変換 |
+
+- AC-01（S-01、S-02、S-03）：時刻順、統合範囲、確定件数、遅延破棄を維持する。
+- AC-02（S-04）：旧状態を消去し、イベント順序と追跡フレームの番号の継続を維持する。
+- AC-03（S-05）：追跡対象の識別、更新、統合、派生イベントの契約を維持する。
+- AC-04（S-06）：公開契約と公式形式の変換・出力順序を維持する。
+
+## テスト内容
+
+| テスト ID | 対応条件 | 方法 | 期待結果 |
+| --- | --- | --- | --- |
+| T-01 | AC-01（S-01） | `Update_FlushesBufferedDetectionsInEventTimeOrder_WhenArrivalOrderDiffers` | 観測時刻順に確定 |
+| T-02 | AC-01（S-02） | `Update_WaitsForTheOldestGroupMergeWindowToCloseBeforeFlushingIt` | 境界例の確定結果と一致 |
+| T-03 | AC-01（S-03） | `Update_DropsLatePacketsThatFallInsideAnAlreadyCommittedMergeWindow` | 遅延観測を破棄 |
+| T-04 | AC-02 | `TrackerEngineGeometryProfileContractTests` | 初期化条件、イベント順、番号の継続が一致 |
+| T-05 | AC-03 | `TrackerEngineBallTrackingContractTests`、`TrackerEngineRobotTrackingContractTests`、`TrackerEngineKickContactContractTests`、`TrackerEngineBallLeftFieldContractTests` | 統合、識別、更新、接触、キック、退出が契約どおり |
+| T-06 | AC-04 | `TrackerCoreContractSurfaceTests`、`TrackerPacketGeneratorContractTests` | 公開型、変換、出力条件と順序が一致 |
+
+### 検証観点
 
 `TRACKER-033` で対象を絞って検証する際は、少なくとも次を含める。
 
@@ -415,7 +507,7 @@
 DOTNET_CLI_HOME="$PWD/.codex-dotnet-home" \
 NUGET_PACKAGES="$PWD/.codex-nuget-packages" \
 dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj \
-  --filter "FullyQualifiedName~TrackerCoreContractSurfaceTests|FullyQualifiedName~TrackerEngineTemporalContractTests|FullyQualifiedName~TrackerPacketGeneratorContractTests|FullyQualifiedName~TrackerCoordinatorTests" \
+  --filter "FullyQualifiedName~TrackerCoreContractSurfaceTests|FullyQualifiedName~TrackerEngineBufferingContractTests|FullyQualifiedName~TrackerEngineGeometryProfileContractTests|FullyQualifiedName~TrackerEngineBallTrackingContractTests|FullyQualifiedName~TrackerEngineRobotTrackingContractTests|FullyQualifiedName~TrackerEngineKickContactContractTests|FullyQualifiedName~TrackerEngineBallLeftFieldContractTests|FullyQualifiedName~TrackerPacketGeneratorContractTests|FullyQualifiedName~TrackerCoordinatorTests" \
   -m:1 /nr:false
 ```
 

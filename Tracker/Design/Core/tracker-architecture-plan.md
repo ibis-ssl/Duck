@@ -29,7 +29,11 @@
 - 自動レフェリーの判定処理を今回の対象範囲で実装すること
 - 永続化や再生データベースを初期版で持つこと
 
-## 基本方針
+## 実装方針
+
+![全体での追跡エンジンの位置](tracker-core-overview.dio.svg)
+
+青色の「対象」部分が本書の `Tracker.Core` の責務である。受信・送信・記録・表示は外側の責務として分ける。追跡内部の入力受付から確定までの詳細は [追跡エンジンの詳細設計](tracker-core-engine-detail-design.md) を参照する。図は検出情報を追跡出力へ変換する経路を示し、確定結果がないときは公式形式の新しい追跡フレームを生成しない。
 
 ### 実行形態
 
@@ -67,7 +71,9 @@ TIGERs および公式の通信形式の調査結果は次を参照する。
 
 この設計書では要点のみを書く。クラス名ごとの根拠や読み取り結果は調査メモ側に寄せる。
 
-## 入力する通信データ
+## 実装詳細
+
+### 入力する通信データ
 
 トラッカーが直接扱う入力の型は次の通り。
 
@@ -515,6 +521,34 @@ Capture Off 中は `tracker-packet-snapshots.jsonl`、alignment sidecar、diagno
   - 可視化のみ
 
 ## データの流れ
+
+### 公式形式への変換
+
+![公式形式への単位変換例](tracker-packet-conversion.dio.svg)
+
+`TrackerPacketGenerator.Generate` は確定済みの `TrackerFrame` を受け取り、観測時刻を使う。次はソースコードの抜粋（[該当箇所](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Proto/TrackerPacketGenerator.cs#L41-L45)）。
+
+```csharp
+Timestamp = ToSeconds(frame.DataTimestampNs),
+```
+
+次の例は既存の単位変換テスト（[該当箇所](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/Contracts/TrackerPacketGeneratorContractTests.cs#L86-L114)）の入力と期待値であり、実測値ではない。入力のボールは 1 個で、内部追跡 ID と primary ball の指定はともに 10。
+
+| 項目 | 入力 | 期待する出力 |
+| --- | --- | --- |
+| `DataTimestampNs` | 12,500,000,000 ns | `timestamp` = 12.5 s |
+| ボール位置 | (1200, -3400, 150) mm | (1.2, -3.4, 0.15) m |
+| ボール速度 | (2500, -1250, 300) mm/s | (2.5, -1.25, 0.3) m/s |
+| primary ball | ID 10 | `Balls[0]` に配置 |
+
+| 処理 | 条件 | 期待する結果 |
+| --- | --- | --- |
+| `TrackerEngine.Update` | 確定可能な観測の組なし | `CommittedFrames` は空 |
+| `TrackerPacketGenerator.Generate` | 確定した `TrackerFrame` | 観測時刻と内部単位を公式形式に変換 |
+| `TrackerPacketGenerator.Generate` | `KickedBall.IsStillMoving` が `true` | `kicked_ball` を出力 |
+| `TrackerPacketGenerator.Generate` | `KickedBall` が `null` または停止 | `kicked_ball` を出力しない |
+
+### 受信から配信まで
 
 1. `VisionReceiverService` が `SSL_WrapperPacket` を受信する
 2. キャプチャーが有効な場合は、デコード前の UDP パケットの元データのバイト列と受信時刻を `jsonl.gz` に保存する
@@ -1073,7 +1107,32 @@ TIGERs 由来で重視する点:
 - 最終接触者
 - ボールのフィールド内外
 
-## テスト方針
+## 受け入れ条件
+
+| 事象 ID | 対象処理 | 前提・入力 |
+| --- | --- | --- |
+| S-01 | `TrackerEngine.Update` | 観測が確定境界に達する、または未達 |
+| S-02 | `TrackerPacketGenerator.Generate` | 確定済みの追跡フレームの内部単位・観測時刻を受ける |
+| S-03 | `TrackerPacketGenerator.Generate` | 複数のボール・ロボット、継続中または停止したキックを受ける |
+| S-04 | `TrackerEngine.Update` | 設定プロファイルやフィールド形状が変わる |
+
+- AC-01（S-01）：観測時刻順に確定し、統合時間幅を守り、0 件以上の確定済みの追跡フレームすべてを返す。
+- AC-02（S-02）：時刻・位置・速度を公式形式の単位に変換する。
+- AC-03（S-03）：主対象を先頭に置き、安定した順序で出力し、移動中のキックだけを出力する。
+- AC-04（S-04）：追跡状態を初期化する条件とイベント順序を維持し、追跡フレームの番号を戻さない。
+
+## テスト内容
+
+| テスト ID | 受け入れ条件 | 方法 | 期待結果 |
+| --- | --- | --- | --- |
+| T-01 | AC-01 | `TrackerEngineBufferingContractTests` | 時刻順・統合幅・遅延到着と確定件数が契約どおり |
+| T-02 | AC-02 | `Generate_ConvertsInternalUnitsAndUsesFrameDataTimestamp` | 上記の変換例と一致 |
+| T-03 | AC-03 | `TrackerPacketGeneratorContractTests` | 主対象、安定順、対応機能、キックの出力条件が一致 |
+| T-04 | AC-04 | `TrackerEngineGeometryProfileContractTests` | 初期化と通知順、番号の継続が契約どおり |
+
+詳細な追跡処理の事象・受け入れ条件・テストは [追跡エンジンの詳細設計](tracker-core-engine-detail-design.md) に記す。
+
+### テスト方針
 
 TDD の最初の対象は `Tracker.Core` の中核契約に限定する。
 
@@ -1156,9 +1215,9 @@ TDD の最初の対象は `Tracker.Core` の中核契約に限定する。
 4. `TRACKER-004` で内部状態表現・状態型・イベントと通知先の契約（`TrackerEvent` / `ITrackerObserver`）を固定する
 5. `TRACKER-005` でパケットの生成処理実装へ進む
 
-## 承認条件
+## 設計変更の管理
 
-`TRACKER-000` の設計承認は完了済みであり、以後はこの設計書を正本として契約段階以降を進める。
+本書を契約の正本として扱う。設計承認の履歴は [トラッカー履歴](tracker-history-000-038.md) を参照する。
 
 - 仕様変更や作業再分割があれば先にこの設計書と進捗管理ファイルを同期する
 - 契約段階では先行する失敗テストと契約の範囲を先に固定する
