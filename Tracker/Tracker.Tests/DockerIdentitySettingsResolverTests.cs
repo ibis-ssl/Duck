@@ -1,4 +1,5 @@
 using Duck.Testing.AppHost;
+using System.Diagnostics;
 
 namespace Tracker.Tests;
 
@@ -40,6 +41,48 @@ public sealed class DockerIdentitySettingsResolverTests
             path);
 
         Assert.Equal(path, result);
+    }
+
+    [Fact]
+    public async Task AspireDockerTargetUsesExplicitContextAcrossAChildProcessBoundary()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var environment = new Dictionary<string, string?>();
+        DockerIdentitySettingsResolver.ConfigureAspireDockerTarget("selected-context", "engine-123",
+            (key, value) => environment[key] = value);
+        Assert.Equal("docker", environment["ASPIRE_CONTAINER_RUNTIME"]);
+        Assert.Equal("selected-context", environment["DOCKER_CONTEXT"]);
+
+        var start = new ProcessStartInfo("/bin/sh")
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        start.ArgumentList.Add("-c");
+        start.ArgumentList.Add("printf '%s|%s' \"$ASPIRE_CONTAINER_RUNTIME\" \"$DOCKER_CONTEXT\"");
+        foreach (var setting in environment) start.Environment[setting.Key] = setting.Value;
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the synthetic child process.");
+        var output = await process.StandardOutput.ReadToEndAsync();
+        var error = await process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+
+        Assert.Equal(0, process.ExitCode);
+        Assert.Empty(error);
+        Assert.Equal("docker|selected-context", output);
+    }
+
+    [Fact]
+    public void AspireDockerTargetRejectsMissingEngineIdentityBeforeConfiguringDescendants()
+    {
+        var environment = new Dictionary<string, string?>();
+
+        var failure = Assert.Throws<ArgumentException>(() =>
+            DockerIdentitySettingsResolver.ConfigureAspireDockerTarget("selected-context", " ",
+                (key, value) => environment[key] = value));
+
+        Assert.Equal("expectedEngineId", failure.ParamName);
+        Assert.Empty(environment);
     }
 
     [Fact]

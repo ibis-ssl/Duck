@@ -202,6 +202,7 @@ if (usePersistentContainerLifetime &&
     throw new InvalidOperationException(
         "Persistent container lifetime requires stable Testing:StackOwnership:StackId and Testing:Diagnostics:RunId values.");
 }
+var testingMode = builder.Configuration["Testing:Mode"] ?? "base";
 var identityDockerContext = builder.Configuration["Testing:IdentityControl:DockerContext"];
 var identityExpectedEngineId = builder.Configuration["Testing:IdentityControl:ExpectedEngineId"];
 var identitySettingsWereExplicitlyConfigured =
@@ -224,6 +225,8 @@ async Task ResolveDockerIdentityAsync()
         CancellationToken.None);
     identityDockerContext = resolved.ContextName;
     identityExpectedEngineId = resolved.ExpectedEngineId;
+    if (testingMode == "match")
+        DockerIdentitySettingsResolver.ConfigureAspireDockerTarget(identityDockerContext, identityExpectedEngineId);
 }
 var identityHandoffStates = new ContainerIdentityHandoffStateStore();
 builder.Services.AddSingleton(identityHandoffStates);
@@ -716,7 +719,6 @@ if (IsEnabled(builder.Configuration["Testing:GameControllerVisionOnly"]))
     return 0;
 }
 
-var testingMode = builder.Configuration["Testing:Mode"] ?? "base";
 if (testingMode is not "base" and not "comparison" and not "match")
 {
     throw new InvalidOperationException($"Unsupported Testing:Mode '{testingMode}'. Supported modes are 'base', 'comparison', and 'match'.");

@@ -30,6 +30,19 @@ internal static class DockerIdentitySettingsResolver
             Environment.SetEnvironmentVariable("PATH", updatedPath);
     }
 
+    /// <summary>Configures Aspire and Docker CLI descendants to use the identity already resolved by this AppHost.</summary>
+    internal static void ConfigureAspireDockerTarget(string contextName, string expectedEngineId,
+        Action<string, string?>? setEnvironment = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(contextName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(expectedEngineId);
+        setEnvironment ??= Environment.SetEnvironmentVariable;
+        // Aspire's supported runtime selector makes DCP use Docker. Docker's supported
+        // DOCKER_CONTEXT setting binds DCP's docker CLI calls to the same context.
+        setEnvironment("ASPIRE_CONTAINER_RUNTIME", "docker");
+        setEnvironment("DOCKER_CONTEXT", contextName);
+    }
+
     internal static string PrependExecutableDirectoryToPath(string executable, string? path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executable);

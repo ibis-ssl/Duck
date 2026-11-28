@@ -51,6 +51,9 @@ static class Launcher
                 throw new InvalidOperationException(".NET SDK 10.0 is required. This launcher does not install software.");
 
             var gitEnvironment = CreateRestrictedGitEnvironment();
+            var stackId = options.Persistent ? options.StackId : $"local-{DateTime.UtcNow:yyyyMMddTHHmmssZ}-{Guid.NewGuid():N}";
+            ValidateStackId(stackId);
+            var artifactDirectory = Path.Combine(root, "artifacts", "duck-simulation", stackId);
             var dockerEngineId = options.PlayMatch
                 ? await ReadDockerEngineIdAsync(docker, WindowsMatchDockerContext)
                 : null;
@@ -59,26 +62,29 @@ static class Launcher
             var matchInputOutputPath = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0");
             if (options.PlayMatch)
             {
-                EnsureOwnedOutputPath(root, matchInputOutputPath, "AppHost match input output");
-                var protoPlan = await InspectProtoPreparationPlanAsync(root, gitEnvironment);
-                inputPlan = await ReadMatchPreparationPlanAsync(dotnet, root, matchInputOutputPath, directMatchMode: false,
-                    dockerExecutable: docker, dockerContext: WindowsMatchDockerContext, dockerEngineId: dockerEngineId);
-                DisplayMatchPreparationPlan(protoPlan, inputPlan);
-                var allFetchTargets = BuildCombinedPreparationTargets(protoPlan, inputPlan);
-                if (allFetchTargets.Length > 0 && !options.PrepareMissing)
+                await RunAfterValidatingOwnedOutputAsync(root, artifactDirectory, "match result output", async () =>
                 {
-                    if (!await ConfirmMatchPreparationAsync(allFetchTargets))
-                        throw new InvalidOperationException("Fixed match preparation was not approved; no fetch, generation, or match startup was attempted.");
-                    approvedMissingInputs = true;
-                }
-                var currentProtoPlan = await InspectProtoPreparationPlanAsync(root, gitEnvironment);
-                if (!SameProtoReadOnlyPlan(protoPlan, currentProtoPlan))
-                    throw new InvalidOperationException("Static Proto preparation state changed after approval; no fetch, checkout, build, or match startup was attempted.");
-                await ValidateApprovedMatchPreparationAsync(dotnet, root, options,
-                    options.PrepareMissing || approvedMissingInputs, inputPlan, matchInputOutputPath);
-                await EnsureDockerEngineAsync(docker, WindowsMatchDockerContext, dockerEngineId);
-        await PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment, prepareMissing: approvedMissingInputs,
-                    expectedMissingStores: protoPlan.MissingStores, expectedPlan: protoPlan);
+                    EnsureOwnedOutputPath(root, matchInputOutputPath, "AppHost match input output");
+                    var protoPlan = await InspectProtoPreparationPlanAsync(root, gitEnvironment);
+                    inputPlan = await ReadMatchPreparationPlanAsync(dotnet, root, matchInputOutputPath, directMatchMode: false,
+                        dockerExecutable: docker, dockerContext: WindowsMatchDockerContext, dockerEngineId: dockerEngineId);
+                    DisplayMatchPreparationPlan(protoPlan, inputPlan);
+                    var allFetchTargets = BuildCombinedPreparationTargets(protoPlan, inputPlan);
+                    if (allFetchTargets.Length > 0 && !options.PrepareMissing)
+                    {
+                        if (!await ConfirmMatchPreparationAsync(allFetchTargets))
+                            throw new InvalidOperationException("Fixed match preparation was not approved; no fetch, generation, or match startup was attempted.");
+                        approvedMissingInputs = true;
+                    }
+                    var currentProtoPlan = await InspectProtoPreparationPlanAsync(root, gitEnvironment);
+                    if (!SameProtoReadOnlyPlan(protoPlan, currentProtoPlan))
+                        throw new InvalidOperationException("Static Proto preparation state changed after approval; no fetch, checkout, build, or match startup was attempted.");
+                    await ValidateApprovedMatchPreparationAsync(dotnet, root, options,
+                        options.PrepareMissing || approvedMissingInputs, inputPlan, matchInputOutputPath);
+                    await EnsureDockerEngineAsync(docker, WindowsMatchDockerContext, dockerEngineId);
+                    await PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment, prepareMissing: approvedMissingInputs,
+                        expectedMissingStores: protoPlan.MissingStores, expectedPlan: protoPlan);
+                });
             }
             else
             {
@@ -92,12 +98,9 @@ static class Launcher
                 !string.IsNullOrWhiteSpace(await RunGitAsync(root, gitEnvironment, "status", "--porcelain", "--untracked-files=normal")))
                 throw new InvalidOperationException("--play-match requires a clean checkout so the recorded commit identifies the source.");
 
-            var stackId = options.Persistent ? options.StackId : $"local-{DateTime.UtcNow:yyyyMMddTHHmmssZ}-{Guid.NewGuid():N}";
-            ValidateStackId(stackId);
             var runId = stackId;
             var lifetime = options.Persistent ? "persistent" : "session";
             var mode = options.HostRuntime ? "base-host-runtime" : "base-helper-free-compose";
-            var artifactDirectory = Path.Combine(root, "artifacts", "duck-simulation", stackId);
             EnsureOwnedOutputPath(root, artifactDirectory, "match result output");
             Directory.CreateDirectory(artifactDirectory);
             var launchId = $"{DateTime.UtcNow:yyyyMMddTHHmmssfffZ}-{Guid.NewGuid():N}";
@@ -276,22 +279,21 @@ static class Launcher
             throw new InvalidOperationException("GIT_INDEX_FILE redirects Git to an alternate parent index; no Proto files were changed.");
         if (gitEnvironment.GetValueOrDefault("GIT_ALLOW_PROTOCOL") != string.Empty || gitEnvironment.GetValueOrDefault("GIT_NO_LAZY_FETCH") != "1")
             throw new InvalidOperationException("The restricted Git environment is incomplete; no Proto files were changed.");
+        if (expectedPlan is not null)
+        {
+            // Recheck the complete static Proto plan immediately before any preparation,
+            // even when every input was present and no confirmation was needed.
+            var localCopies = ReadMissingLocalProtoWorkingCopies(root, inspectAttributes);
+            if (!expectedPlan.LocalWorkingCopies.SequenceEqual(localCopies, OperatingSystem.IsWindows()
+                    ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal))
+                throw new InvalidOperationException("Static Proto preparation state changed after approval; no fetch, checkout, build, or match startup was attempted.");
+            var currentPlan = await InspectProtoPreparationPlanAsync(root, gitEnvironment, inspectAttributes,
+                readProtoFile, captureUpdateConfig);
+            if (!SameProtoReadOnlyPlan(expectedPlan, currentPlan))
+                throw new InvalidOperationException("Static Proto preparation state changed after approval; no fetch, checkout, build, or match startup was attempted.");
+        }
         if (prepareMissing || confirmMissing is not null)
         {
-            if (expectedPlan is not null)
-            {
-                // Compare both the object-store plan and the local checkout set first. A
-                // newly appeared checkout is a plan change even if later static validation
-                // would reject it for a different reason.
-                var localCopies = ReadMissingLocalProtoWorkingCopies(root, inspectAttributes);
-                if (!expectedPlan.LocalWorkingCopies.SequenceEqual(localCopies, OperatingSystem.IsWindows()
-                        ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal))
-                    throw new InvalidOperationException("Static Proto preparation state changed after approval; no fetch, checkout, build, or match startup was attempted.");
-                var currentPlan = await InspectProtoPreparationPlanAsync(root, gitEnvironment, inspectAttributes,
-                    readProtoFile, captureUpdateConfig);
-                if (!SameProtoReadOnlyPlan(expectedPlan, currentPlan))
-                    throw new InvalidOperationException("Static Proto preparation state changed after approval; no fetch, checkout, build, or match startup was attempted.");
-            }
             var stores = new List<(ProtoSubmodule Module, string GitDir)>();
             await InspectProtoStateAsync(root, gitEnvironment, stores, validateStaticInputsWhenStoresMissing: confirmMissing is not null,
                 inspectAttributes: inspectAttributes, readProtoFile: readProtoFile, captureUpdateConfig: captureUpdateConfig);
@@ -1720,7 +1722,17 @@ static class Launcher
         if (relative.Equals(".git", StringComparison.OrdinalIgnoreCase) ||
             relative.StartsWith(".git" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException($"The {description} cannot be inside this working copy's Git metadata; no files were changed.");
-        _ = GetInspectedPathAttributes(fullPath, description, inspectAttributes);
+        var attributes = GetInspectedPathAttributes(fullPath, description, inspectAttributes);
+        if (attributes is not null && (attributes.Value & FileAttributes.Directory) == 0)
+            throw new InvalidOperationException($"The {description} '{fullPath}' exists but is not a directory; no files were changed.");
+    }
+
+    internal static async Task RunAfterValidatingOwnedOutputAsync(string root, string path, string description,
+        Func<Task> next, Func<string, FileAttributes>? inspectAttributes = null)
+    {
+        ArgumentNullException.ThrowIfNull(next);
+        EnsureOwnedOutputPath(root, path, description, inspectAttributes);
+        await next();
     }
 
     private static void EnsureNoReparsePointAncestors(string path, string description,

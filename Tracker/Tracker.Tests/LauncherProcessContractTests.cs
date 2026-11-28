@@ -1380,6 +1380,132 @@ public sealed class LauncherProcessContractTests
         Assert.Equal(0, fetches);
     }
 
+    [Fact]
+    public async Task CompleteProtoPlanIsRecheckedWithoutApprovalBeforeReturningToMatchStartup()
+    {
+        using var fixture = await SubmoduleFixture.CreateAsync();
+        var filter = await CreateGlobalLfsFilterEnvironmentAsync(fixture.Root, string.Empty);
+        await Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, filter.Environment);
+        var planned = await Launcher.InspectProtoPreparationPlanAsync(fixture.Root, filter.Environment);
+        Assert.Empty(planned.MissingStores);
+        Assert.Empty(planned.LocalWorkingCopies);
+        var unexpectedWorktree = fixture.Worktree("ssl-game-controller");
+        Directory.Delete(unexpectedWorktree, recursive: true);
+        var fetches = 0;
+        var placements = 0;
+        var matchStarts = 0;
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, filter.Environment,
+                prepareMissing: false,
+                fetchMissing: (_, _, _) => { fetches++; return Task.CompletedTask; },
+                placeStagedStore: (_, _) => placements++,
+                expectedPlan: planned);
+            matchStarts++;
+        });
+
+        Assert.Contains("Static Proto preparation state changed after approval", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(0, fetches);
+        Assert.Equal(0, placements);
+        Assert.Equal(0, matchStarts);
+    }
+
+    [Fact]
+    public async Task CompleteUnchangedProtoPlanPassesRecheckWithoutApproval()
+    {
+        using var fixture = await SubmoduleFixture.CreateAsync();
+        var filter = await CreateGlobalLfsFilterEnvironmentAsync(fixture.Root, string.Empty);
+        await Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, filter.Environment);
+        var planned = await Launcher.InspectProtoPreparationPlanAsync(fixture.Root, filter.Environment);
+        var order = new List<string>();
+
+        await Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, filter.Environment,
+            prepareMissing: false,
+            fetchMissing: (_, _, _) => { order.Add("fetch"); return Task.CompletedTask; },
+            placeStagedStore: (_, _) => order.Add("place"),
+            expectedPlan: planned);
+        order.Add("match-start");
+
+        Assert.Empty(planned.MissingStores);
+        Assert.Empty(planned.LocalWorkingCopies);
+        Assert.Equal(new[] { "match-start" }, order);
+    }
+
+    [Fact]
+    public async Task CompleteProtoPlanStopsWhenStaticProtoInputsChangeWithoutApproval()
+    {
+        using var fixture = await SubmoduleFixture.CreateAsync();
+        var filter = await CreateGlobalLfsFilterEnvironmentAsync(fixture.Root, string.Empty);
+        await Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, filter.Environment);
+        var planned = await Launcher.InspectProtoPreparationPlanAsync(fixture.Root, filter.Environment);
+        Assert.Empty(planned.LocalWorkingCopies);
+        var modulesPath = Path.Combine(fixture.Root, ".gitmodules");
+        var modules = await File.ReadAllTextAsync(modulesPath);
+        await File.WriteAllTextAsync(modulesPath,
+            modules.Replace("https://github.com/RoboCup-SSL/ssl-game-controller", "https://example.invalid/changed", StringComparison.Ordinal));
+        var fetches = 0;
+        var placements = 0;
+        var matchStarts = 0;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, filter.Environment,
+                prepareMissing: false,
+                fetchMissing: (_, _, _) => { fetches++; return Task.CompletedTask; },
+                placeStagedStore: (_, _) => placements++,
+                expectedPlan: planned);
+            matchStarts++;
+        });
+
+        Assert.Equal(0, fetches);
+        Assert.Equal(0, placements);
+        Assert.Equal(0, matchStarts);
+    }
+
+    [Fact]
+    public async Task ExistingRegularFileIsRejectedAsMatchResultDirectoryBeforePreparationCallback()
+    {
+        using var temporary = new TemporaryDirectory();
+        var root = Path.Combine(temporary.Path, "repo");
+        Directory.CreateDirectory(root);
+        var output = Path.Combine(root, "artifacts", "duck-simulation", "stack");
+        Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+        File.WriteAllText(output, "preserve");
+        var protoPreparations = 0;
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Launcher.RunAfterValidatingOwnedOutputAsync(root, output, "match result output", () =>
+            {
+                protoPreparations++;
+                return Task.CompletedTask;
+            }));
+
+        Assert.Contains("not a directory", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(0, protoPreparations);
+        Assert.Equal("preserve", File.ReadAllText(output));
+    }
+
+    [Fact]
+    public async Task ExistingResultDirectoryPassesValidationAndThenAllowsPreparation()
+    {
+        using var temporary = new TemporaryDirectory();
+        var root = Path.Combine(temporary.Path, "repo");
+        Directory.CreateDirectory(root);
+        var output = Path.Combine(root, "artifacts", "duck-simulation", "stack");
+        Directory.CreateDirectory(output);
+        var sequence = new List<string>();
+
+        await Launcher.RunAfterValidatingOwnedOutputAsync(root, output, "match result output", () =>
+        {
+            sequence.Add("proto-preparation");
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(new[] { "proto-preparation" }, sequence);
+        Assert.True(Directory.Exists(output));
+    }
+
     /// <summary>起動処理の回帰条件と、既存のファイルやプロセスを保護する契約を確認します。</summary>
     [Fact]
     public async Task UnreadableAttributeSourceStopsBeforeEitherSubmoduleIsPlaced()
