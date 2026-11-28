@@ -2175,11 +2175,19 @@ static class Launcher
     private static string? ResolveDcpCommandOnPath(string? processPath, string? pathExt, bool windows,
         string? workingDirectory, bool skipCurrentDirectory)
     {
-        var extensions = windows
-            ? string.IsNullOrWhiteSpace(pathExt) ? new[] { ".com", ".exe", ".bat", ".cmd" } :
-                pathExt.ToLowerInvariant().Split(';', StringSplitOptions.RemoveEmptyEntries)
-                    .Select(extension => extension.StartsWith('.') ? extension : "." + extension).ToArray()
-            : Array.Empty<string>();
+        string[] extensions;
+        if (windows && !string.IsNullOrWhiteSpace(pathExt))
+        {
+            var configuredExtensions = pathExt.ToLowerInvariant().Split(';', StringSplitOptions.RemoveEmptyEntries);
+            if (configuredExtensions.Any(extension => extension.Any(char.IsWhiteSpace)))
+                throw new InvalidOperationException("DCP's Windows PATHEXT contains whitespace that cannot be proven equivalent to Windows command lookup; no Docker identity or match preparation was attempted.");
+            extensions = configuredExtensions
+                .Select(extension => extension.StartsWith('.') ? extension : "." + extension).ToArray();
+        }
+        else
+        {
+            extensions = windows ? [".com", ".exe", ".bat", ".cmd"] : [];
+        }
         if (windows && !skipCurrentDirectory && !string.IsNullOrWhiteSpace(workingDirectory))
         {
             if (!Path.IsPathRooted(workingDirectory))

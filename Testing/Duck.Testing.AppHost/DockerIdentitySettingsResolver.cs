@@ -132,7 +132,10 @@ internal static class DockerIdentitySettingsResolver
     private static string[] ParseWindowsPathExtensions(string? pathExt)
     {
         if (string.IsNullOrWhiteSpace(pathExt)) return [".com", ".exe", ".bat", ".cmd"];
-        return pathExt.ToLowerInvariant().Split(';', StringSplitOptions.RemoveEmptyEntries)
+        var extensions = pathExt.ToLowerInvariant().Split(';', StringSplitOptions.RemoveEmptyEntries);
+        if (extensions.Any(extension => extension.Any(char.IsWhiteSpace)))
+            throw new InvalidOperationException("DCP's Windows PATHEXT contains whitespace that cannot be proven equivalent to Windows command lookup; no Docker identity or match preparation was attempted.");
+        return extensions
             .Select(extension => extension.StartsWith('.') ? extension : "." + extension)
             .ToArray();
     }

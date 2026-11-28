@@ -101,7 +101,7 @@ public sealed class DockerIdentitySettingsResolverTests
     }
 
     [Fact]
-    public void DcpDockerResolverUsesGoPathextWithoutTrimmingWhitespace()
+    public void DcpDockerResolverRejectsPathextWhitespaceAndUsesGoExtensionOrdering()
     {
         using var directory = new TemporaryDirectory();
         var selectedDirectory = Directory.CreateDirectory(Path.Combine(directory.Path, "selected")).FullName;
@@ -112,7 +112,7 @@ public sealed class DockerIdentitySettingsResolverTests
             DockerIdentitySettingsResolver.ResolveDcpDockerExecutable(selected, selectedDirectory, ".exe ;.bat",
                 isWindows: true, workingDirectory: directory.Path, skipCurrentDirectory: true));
 
-        Assert.Contains("could not be resolved", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("PATHEXT contains whitespace", failure.Message, StringComparison.Ordinal);
         var exactGoPathext = DockerIdentitySettingsResolver.ResolveDcpDockerExecutable(selected, selectedDirectory, ".EXE;.BAT",
             isWindows: true, workingDirectory: directory.Path, skipCurrentDirectory: true);
         Assert.Equal(Path.GetFullPath(selected), exactGoPathext);

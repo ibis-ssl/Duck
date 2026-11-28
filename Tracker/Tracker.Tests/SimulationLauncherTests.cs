@@ -149,6 +149,21 @@ public sealed class SimulationLauncherTests
     }
 
     [Fact]
+    public void DcpPreflightRejectsPathextWhitespaceBeforeDockerReadOrPreparation()
+    {
+        using var sandbox = new TemporaryDirectory("duck-dcp-pathext-whitespace-");
+        var directory = sandbox.Path;
+        var docker = Path.Combine(directory, "docker.exe");
+        File.WriteAllText(docker, "Docker CLI");
+
+        var failure = Assert.Throws<InvalidOperationException>(() =>
+            Launcher.ResolveDcpDockerExecutablePath(docker, directory, ".exe ;.bat",
+                isWindows: true, skipCurrentDirectory: true));
+
+        Assert.Contains("PATHEXT contains whitespace", failure.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task DcpPreflightRejectsContextAndEffectiveEngineDriftBeforePreparation()
     {
         using var sandbox = new TemporaryDirectory("duck-dcp-engine-drift-");
