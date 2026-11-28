@@ -90,6 +90,74 @@ public sealed class SimulationLauncherTests
     }
 
     [Fact]
+    public async Task DcpIdentityChecksPassTheResolvedProcessContextToEveryCapture()
+    {
+        using var sandbox = new TemporaryDirectory("duck-dcp-process-context-");
+        var selectedDirectory = Directory.CreateDirectory(Path.Combine(sandbox.Path, "selected")).FullName;
+        var decoyDirectory = Directory.CreateDirectory(Path.Combine(sandbox.Path, "decoy")).FullName;
+        var workingDirectory = Directory.CreateDirectory(Path.Combine(sandbox.Path, "work")).FullName;
+        var docker = Path.Combine(selectedDirectory, "docker.exe");
+        File.WriteAllText(docker, "selected Docker CLI");
+        File.WriteAllText(Path.Combine(decoyDirectory, "docker.exe"), "decoy Docker CLI");
+        var processPath = string.Join(';', decoyDirectory, selectedDirectory);
+        var selectedPath = Launcher.PrependExecutableDirectoryToPath(docker, processPath, isWindows: true);
+        var processEnvironment = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["PATH"] = selectedPath,
+            ["PATHEXT"] = ".CMD;.EXE",
+            ["NoDefaultCurrentDirectoryInExePath"] = "1",
+            ["DOCKER_CONFIG"] = Path.Combine(sandbox.Path, "docker-config"),
+        };
+        var captures = new List<(string Executable, string[] Arguments, string WorkingDirectory,
+            Dictionary<string, string?>? Environment)>();
+        Task<(int ExitCode, string Stdout, string Stderr)> CaptureWithContext(string executable,
+            IReadOnlyList<string> arguments, string cwd, IReadOnlyDictionary<string, string?>? environment)
+        {
+            captures.Add((executable, arguments.ToArray(), cwd,
+                environment?.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal)));
+            var output = arguments.SequenceEqual(["context", "show"]) ? "default\n" : "engine-context\n";
+            return Task.FromResult((0, output, string.Empty));
+        }
+
+        var approved = await Launcher.ReadDockerEngineIdForDcpAsync(docker, "default",
+            processPath: processPath, pathExt: ".CMD;.EXE", isWindows: true,
+            workingDirectory: workingDirectory, skipCurrentDirectory: true,
+            processEnvironment: processEnvironment, captureWithProcessContext: CaptureWithContext);
+        var afterApproval = await Launcher.VerifyDcpDockerIdentityAsync(docker, "default", approved,
+            processPath: processPath, pathExt: ".CMD;.EXE", isWindows: true,
+            workingDirectory: workingDirectory, skipCurrentDirectory: true,
+            processEnvironment: processEnvironment, captureWithProcessContext: CaptureWithContext);
+        var appHostHandoff = await Launcher.VerifyDcpDockerIdentityAsync(docker, "default", approved,
+            processPath: processPath, pathExt: ".CMD;.EXE", isWindows: true,
+            workingDirectory: workingDirectory, skipCurrentDirectory: true,
+            processEnvironment: processEnvironment, captureWithProcessContext: CaptureWithContext);
+
+        Assert.Equal("engine-context", approved);
+        Assert.Equal(approved, afterApproval);
+        Assert.Equal(approved, appHostHandoff);
+        Assert.Equal(9, captures.Count);
+        Assert.All(captures, capture =>
+        {
+            Assert.Equal(Path.GetFullPath(docker), capture.Executable);
+            Assert.Equal(workingDirectory, capture.WorkingDirectory);
+            Assert.True(capture.Arguments.SequenceEqual(["context", "show"]) ||
+                capture.Arguments.SequenceEqual(["--context", "default", "info", "--format", "{{.ID}}"] ) ||
+                capture.Arguments.SequenceEqual(["info", "--format", "{{.ID}}"]));
+            Assert.Equal(selectedPath, capture.Environment!["PATH"]);
+            Assert.Equal(".CMD;.EXE", capture.Environment["PATHEXT"]);
+            Assert.Equal("1", capture.Environment["NoDefaultCurrentDirectoryInExePath"]);
+            Assert.Equal(Path.Combine(sandbox.Path, "docker-config"), capture.Environment["DOCKER_CONFIG"]);
+        });
+        Assert.Equal(new[] { "context", "show" }, captures[0].Arguments);
+        Assert.Equal(new[] { "--context", "default", "info", "--format", "{{.ID}}" }, captures[1].Arguments);
+        Assert.Equal(new[] { "info", "--format", "{{.ID}}" }, captures[2].Arguments);
+        Assert.Equal(captures.Take(3).Select(call => string.Join(' ', call.Arguments)),
+            captures.Skip(3).Take(3).Select(call => string.Join(' ', call.Arguments)));
+        Assert.Equal(captures.Take(3).Select(call => string.Join(' ', call.Arguments)),
+            captures.Skip(6).Take(3).Select(call => string.Join(' ', call.Arguments)));
+    }
+
+    [Fact]
     public async Task DcpPreflightRejectsCliAliasBeforeAnyDockerReadOrPreparation()
     {
         using var sandbox = new TemporaryDirectory("duck-dcp-cli-alias-");

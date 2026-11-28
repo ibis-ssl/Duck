@@ -51,6 +51,14 @@ static class Launcher
             var dockerProcessPath = options.PlayMatch
                 ? PrependExecutableDirectoryToPath(docker, Environment.GetEnvironmentVariable("PATH"))
                 : null;
+            var dockerProcessEnvironment = options.PlayMatch
+                ? new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["PATH"] = dockerProcessPath,
+                    ["PATHEXT"] = dockerPathExt,
+                    ["NoDefaultCurrentDirectoryInExePath"] = Environment.GetEnvironmentVariable("NoDefaultCurrentDirectoryInExePath"),
+                }
+                : null;
             if (options.PlayMatch)
                 docker = ResolveDcpDockerExecutablePath(docker,
                     dockerProcessPath, dockerPathExt, workingDirectory: dockerWorkingDirectory,
@@ -67,7 +75,7 @@ static class Launcher
             var dockerEngineId = options.PlayMatch
                 ? await ReadDockerEngineIdForDcpAsync(docker, WindowsMatchDockerContext,
                     processPath: dockerProcessPath, pathExt: dockerPathExt, workingDirectory: dockerWorkingDirectory,
-                    skipCurrentDirectory: dockerSkipCurrentDirectory)
+                    skipCurrentDirectory: dockerSkipCurrentDirectory, processEnvironment: dockerProcessEnvironment)
                 : null;
             var approvedMissingInputs = options.PrepareMissing;
             MatchPreparationReadOnlyPlan? inputPlan = null;
@@ -95,7 +103,7 @@ static class Launcher
                         options.PrepareMissing || approvedMissingInputs, inputPlan, matchInputOutputPath);
                     await VerifyDcpDockerIdentityAsync(docker, WindowsMatchDockerContext, dockerEngineId,
                         processPath: dockerProcessPath, pathExt: dockerPathExt, workingDirectory: dockerWorkingDirectory,
-                        skipCurrentDirectory: dockerSkipCurrentDirectory);
+                        skipCurrentDirectory: dockerSkipCurrentDirectory, processEnvironment: dockerProcessEnvironment);
                     await PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment, prepareMissing: approvedMissingInputs,
                         expectedMissingStores: protoPlan.MissingStores, expectedPlan: protoPlan);
                 });
@@ -169,12 +177,9 @@ static class Launcher
                 ["Testing__IdentityControl__DockerContext"] = options.PlayMatch ? WindowsMatchDockerContext : null,
                 ["Testing__IdentityControl__ExpectedEngineId"] = dockerEngineId,
                 ["Testing__IdentityControl__DockerExecutable"] = docker,
-                ["PATHEXT"] = options.PlayMatch ? dockerPathExt : null,
-                ["NoDefaultCurrentDirectoryInExePath"] = options.PlayMatch
-                    ? Environment.GetEnvironmentVariable("NoDefaultCurrentDirectoryInExePath") : null
             };
-            if (options.PlayMatch)
-                environment["PATH"] = dockerProcessPath;
+            if (dockerProcessEnvironment is not null)
+                foreach (var setting in dockerProcessEnvironment) environment[setting.Key] = setting.Value;
             foreach (var setting in gitEnvironment) environment[setting.Key] = setting.Value;
 
             Directory.SetCurrentDirectory(root);
@@ -187,7 +192,7 @@ static class Launcher
                 EnsureOwnedOutputPath(root, artifactDirectory, "match result output");
                 await VerifyDcpDockerIdentityAsync(docker, WindowsMatchDockerContext, dockerEngineId!,
                     processPath: dockerProcessPath, pathExt: dockerPathExt, workingDirectory: dockerWorkingDirectory,
-                    skipCurrentDirectory: dockerSkipCurrentDirectory);
+                    skipCurrentDirectory: dockerSkipCurrentDirectory, processEnvironment: dockerProcessEnvironment);
             }
             await RunCheckedAsync(dotnet, ["publish", publishProject, "--configuration", "Release", "-m:1", "/nr:false"],
                 root, environment, $"Publish {publishProject}");
@@ -202,7 +207,7 @@ static class Launcher
                 EnsureOwnedOutputPath(root, matchInputOutputPath, "AppHost match input output");
                 await VerifyDcpDockerIdentityAsync(docker, WindowsMatchDockerContext, dockerEngineId!,
                     processPath: dockerProcessPath, pathExt: dockerPathExt, workingDirectory: dockerWorkingDirectory,
-                    skipCurrentDirectory: dockerSkipCurrentDirectory);
+                    skipCurrentDirectory: dockerSkipCurrentDirectory, processEnvironment: dockerProcessEnvironment);
             }
             await RunCheckedAsync(dotnet, appHostBuildArguments.ToArray(), root, environment, "Build AppHost");
 
@@ -217,7 +222,7 @@ static class Launcher
                 if (options.PlayMatch)
                     await VerifyDcpDockerIdentityAsync(docker, WindowsMatchDockerContext, dockerEngineId!,
                         processPath: dockerProcessPath, pathExt: dockerPathExt, workingDirectory: dockerWorkingDirectory,
-                        skipCurrentDirectory: dockerSkipCurrentDirectory);
+                        skipCurrentDirectory: dockerSkipCurrentDirectory, processEnvironment: dockerProcessEnvironment);
                 await RunCheckedAsync(dotnet, prepareArguments, root, null, "Prepare fixed Windows match inputs");
             }
             var required = new List<string> { "Testing/Duck.Testing.AppHost/bin/Debug/net10.0/Duck.Testing.AppHost.exe" };
@@ -244,7 +249,7 @@ static class Launcher
             if (options.PlayMatch)
                 await VerifyDcpDockerIdentityAsync(docker, WindowsMatchDockerContext, dockerEngineId!,
                     processPath: dockerProcessPath, pathExt: dockerPathExt, workingDirectory: dockerWorkingDirectory,
-                    skipCurrentDirectory: dockerSkipCurrentDirectory);
+                    skipCurrentDirectory: dockerSkipCurrentDirectory, processEnvironment: dockerProcessEnvironment);
             var exit = await RunLoggedAsync(appHostExe, [], root, environment, logPath,
                 CreateFailureCleanup(options.Persistent, () => StopPersistentAsync(docker, stackId)));
             if (exit != 0)
@@ -2092,7 +2097,9 @@ static class Launcher
     internal static async Task<string> ReadDockerEngineIdForDcpAsync(string docker, string context,
         Func<string, IReadOnlyList<string>, Task<(int ExitCode, string Stdout, string Stderr)>>? capture = null,
         string? processPath = null, string? pathExt = null, bool? isWindows = null, string? workingDirectory = null,
-        bool? skipCurrentDirectory = null)
+        bool? skipCurrentDirectory = null, IReadOnlyDictionary<string, string?>? processEnvironment = null,
+        Func<string, IReadOnlyList<string>, string, IReadOnlyDictionary<string, string?>?,
+            Task<(int ExitCode, string Stdout, string Stderr)>>? captureWithProcessContext = null)
     {
         var windows = isWindows ?? OperatingSystem.IsWindows();
         var selectedPath = PrependExecutableDirectoryToPath(docker,
@@ -2101,22 +2108,27 @@ static class Launcher
         workingDirectory ??= Environment.CurrentDirectory;
         var resolvedDcpCli = ResolveDcpDockerExecutablePath(docker, selectedPath, pathExt, windows,
             workingDirectory, skipCurrentDirectory ?? Environment.GetEnvironmentVariable("NoDefaultCurrentDirectoryInExePath") is not null);
-        capture ??= async (executable, arguments) =>
+        async Task<(int ExitCode, string Stdout, string Stderr)> CaptureDockerAsync(string executable,
+            IReadOnlyList<string> arguments)
         {
-            var result = await CaptureAsync(executable, [.. arguments]);
+            if (captureWithProcessContext is not null)
+                return await captureWithProcessContext(executable, arguments, workingDirectory, processEnvironment).ConfigureAwait(false);
+            if (capture is not null)
+                return await capture(executable, arguments).ConfigureAwait(false);
+            var result = await CaptureAsync(executable, [.. arguments], workingDirectory, processEnvironment).ConfigureAwait(false);
             return (result.ExitCode, result.Stdout, result.Stderr);
-        };
+        }
 
-        var active = await capture(resolvedDcpCli, ["context", "show"]);
+        var active = await CaptureDockerAsync(resolvedDcpCli, ["context", "show"]);
         if (active.ExitCode != 0)
             throw new InvalidOperationException($"Could not read the active Docker context before match preparation; no fetch, generation, checkout, or match startup was attempted: {active.Stderr.Trim()}");
         EnsureDcpContextMatchesActiveCli(context, active.Stdout.Trim());
-        var selected = await capture(resolvedDcpCli, ["--context", context, "info", "--format", "{{.ID}}"]).ConfigureAwait(false);
+        var selected = await CaptureDockerAsync(resolvedDcpCli, ["--context", context, "info", "--format", "{{.ID}}"]).ConfigureAwait(false);
         if (selected.ExitCode != 0)
             throw new InvalidOperationException($"Could not read Docker Engine identity for context '{context}' before match preparation: {selected.Stderr.Trim()}");
         var selectedEngineId = ReadSingleDockerValue(selected.Stdout, "context Docker Engine ID", context);
 
-        var effective = await capture(resolvedDcpCli, ["info", "--format", "{{.ID}}"]).ConfigureAwait(false);
+        var effective = await CaptureDockerAsync(resolvedDcpCli, ["info", "--format", "{{.ID}}"]).ConfigureAwait(false);
         if (effective.ExitCode != 0)
             throw new InvalidOperationException($"Could not read the effective Docker Engine used by DCP before match preparation: {effective.Stderr.Trim()}");
         var effectiveEngineId = ReadSingleDockerValue(effective.Stdout, "effective Docker Engine ID", "DCP's inherited Docker CLI environment");
@@ -2129,10 +2141,13 @@ static class Launcher
     internal static async Task<string> VerifyDcpDockerIdentityAsync(string docker, string context, string expectedEngineId,
         Func<string, IReadOnlyList<string>, Task<(int ExitCode, string Stdout, string Stderr)>>? capture = null,
         string? processPath = null, string? pathExt = null, bool? isWindows = null, string? workingDirectory = null,
-        bool? skipCurrentDirectory = null)
+        bool? skipCurrentDirectory = null, IReadOnlyDictionary<string, string?>? processEnvironment = null,
+        Func<string, IReadOnlyList<string>, string, IReadOnlyDictionary<string, string?>?,
+            Task<(int ExitCode, string Stdout, string Stderr)>>? captureWithProcessContext = null)
     {
         var actualEngineId = await ReadDockerEngineIdForDcpAsync(docker, context, capture,
-            processPath, pathExt, isWindows, workingDirectory, skipCurrentDirectory).ConfigureAwait(false);
+            processPath, pathExt, isWindows, workingDirectory, skipCurrentDirectory, processEnvironment,
+            captureWithProcessContext).ConfigureAwait(false);
         if (!string.Equals(actualEngineId, expectedEngineId, StringComparison.Ordinal))
             throw new InvalidOperationException($"The Docker CLI, context, or effective Engine changed from approved Engine '{expectedEngineId}' to '{actualEngineId}'; no match input was placed, fetched, generated, or started.");
         return actualEngineId;
