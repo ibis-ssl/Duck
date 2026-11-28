@@ -185,6 +185,57 @@ public sealed class FixedInputPreparationTests
     }
 
     [Fact]
+    public async Task WindowsPlanAndPreparationUseTheSameFixedImageInspectionAndGenerateNormalOutput()
+    {
+        var root = Directory.CreateTempSubdirectory("duck-match-shared-image-plan-");
+        try
+        {
+            var output = Path.Combine(root.FullName, "out");
+            _ = CreateSourceAndOutputPair(root.FullName, Path.Combine(root.FullName, "seed"));
+            var inspected = new List<string>();
+            var fixedImages = MatchInputPreparation.WindowsFixedImagePins;
+            Task<(int ExitCode, string Stdout, string Stderr)> Run(string _, IReadOnlyList<string> arguments)
+            {
+                if (arguments.Contains("image"))
+                {
+                    var reference = arguments[^1];
+                    inspected.Add(reference);
+                    var pin = fixedImages.FirstOrDefault(image => image.PinnedReference == reference || image.Reference == reference)
+                        ?? throw new InvalidOperationException($"Unexpected fixed image reference: {reference}");
+                    return Task.FromResult((0,
+                        $"sha256:image|linux|amd64|{pin.PlatformDigest}|[\"{pin.PinnedReference}\"]", ""));
+                }
+                if (arguments.Contains("run"))
+                {
+                    var volume = arguments.SkipWhile(item => item != "--volume").Skip(1)
+                        .First(item => item.EndsWith(":/out:rw", StringComparison.Ordinal));
+                    var pair = CreateSourceAndOutputPair(root.FullName, volume[..^":/out:rw".Length]);
+                    WriteHelperManifest(pair);
+                    return Task.FromResult((0, "", ""));
+                }
+                throw new InvalidOperationException("No pull is expected for the already pinned builder images.");
+            }
+
+            var readOnly = await MatchInputPreparation.BuildReadOnlyPlanAsync(root.FullName, output,
+                includeAutoRefAgent: false, directMatchMode: false, includeWindowsImages: true, run: Run);
+            var plannedInspections = inspected.ToArray();
+            Assert.NotEmpty(plannedInspections);
+            Assert.DoesNotContain(MatchInputPreparation.SumatraBuilderImage, plannedInspections);
+            Assert.DoesNotContain(readOnly.MissingInputs, item => item.Contains("AutoRef", StringComparison.Ordinal));
+
+            await MatchInputPreparation.PrepareAsync(root.FullName, output, includeAutoRefAgent: false,
+                allowFetch: true, run: Run, directMatchMode: false, includeWindowsImages: true,
+                approvedPlanFingerprint: MatchInputPreparation.Fingerprint(readOnly));
+
+            Assert.Equal(plannedInspections, inspected.Skip(plannedInspections.Length));
+            Assert.Empty(MatchInputPreparation.Inspect(root.FullName, output, includeAutoRefAgent: false).Missing);
+            Assert.True(File.Exists(Path.Combine(output, "cm4-transport-control")));
+            Assert.True(File.Exists(Path.Combine(output, "cm4-transport-control.sha256")));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void MatchPreparationReusesOnlyCurrentArtifactAndComparisonPairs()
     {
         var root = Directory.CreateTempSubdirectory("duck-match-inputs-");

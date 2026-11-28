@@ -90,21 +90,43 @@ public sealed class SimulationLauncherTests
         {
             var docker = Path.Combine(sandbox.FullName, "docker");
             var dockerLog = Path.Combine(sandbox.FullName, "docker-commands.log");
+            var inspectCount = Path.Combine(sandbox.FullName, "transfer-inspects.txt");
             var output = Path.Combine(sandbox.FullName, "apphost-output");
-            await File.WriteAllTextAsync(docker, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$DUCK_TEST_DOCKER_LOG\"\necho 'Error response from daemon: No such image' >&2\nexit 1\n");
+            var changedImage = MatchInputPreparation.WindowsFixedImagePins[^1];
+            await File.WriteAllTextAsync(docker, $$"""
+                #!/bin/sh
+                printf '%s\n' "$*" >> "$DUCK_TEST_DOCKER_LOG"
+                if [ "$3" = image ] && [ "$4" = inspect ] && [ "$9" = "$DUCK_TEST_CHANGED_REF" ]; then
+                  count=0
+                  if [ -f "$DUCK_TEST_INSPECT_COUNT" ]; then count=$(cat "$DUCK_TEST_INSPECT_COUNT"); fi
+                  count=$((count + 1))
+                  printf '%s' "$count" > "$DUCK_TEST_INSPECT_COUNT"
+                  if [ "$count" -ge 2 ]; then
+                    printf 'sha256:transfer|linux|amd64|%s|["%s"]\n' "$DUCK_TEST_CHANGED_DIGEST" "$9"
+                    exit 0
+                  fi
+                fi
+                echo 'Error response from daemon: No such image' >&2
+                exit 1
+                """);
             File.SetUnixFileMode(docker, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             var processEnvironment = new Dictionary<string, string?>(StringComparer.Ordinal)
             {
                 ["PATH"] = sandbox.FullName + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH"),
                 ["DUCK_TEST_DOCKER_LOG"] = dockerLog,
+                ["DUCK_TEST_INSPECT_COUNT"] = inspectCount,
+                ["DUCK_TEST_CHANGED_REF"] = changedImage.PinnedReference,
+                ["DUCK_TEST_CHANGED_DIGEST"] = changedImage.PlatformDigest,
             };
 
             var plan = await Launcher.ReadMatchPreparationPlanAsync(
                 FindDotnetExecutable(), root, output, directMatchMode: false, processEnvironment);
 
             Assert.Contains(plan.MissingInputs, item => item.Contains("CM4 Linux helper", StringComparison.Ordinal));
-            Assert.Contains(plan.MissingInputs, item => item.Contains("AutoRef game-log agent", StringComparison.Ordinal));
+            Assert.DoesNotContain(plan.MissingInputs, item => item.Contains("AutoRef", StringComparison.Ordinal));
             Assert.Contains(plan.MissingBuilderImagePins, reference => reference.Contains("crane", StringComparison.Ordinal));
+            Assert.DoesNotContain(plan.MissingBuilderImagePins,
+                reference => reference == MatchInputPreparation.SumatraBuilderImage);
             Assert.NotEmpty(plan.FixedRuntimeImagePlans);
             var proto = new Launcher.ProtoPreparationReadOnlyPlan(
                 [new Launcher.ProtoPreparationTarget("ssl-simulation-protocol", "fixed", "https://example.invalid/proto", "/repo/.git/modules/proto", "/repo/SslProto/proto")], []);
@@ -118,13 +140,14 @@ public sealed class SimulationLauncherTests
 
             File.Delete(dockerLog);
             var prepare = await RunFileBasedAsync(root, "scripts/prepare-match-inputs.cs",
-                ["--windows-match", "--output", output, "--approved-plan-sha256", plan.PlanFingerprint], processEnvironment);
+                ["--windows-match", "--output", output, "--allow-fetch", "--approved-plan-sha256", plan.PlanFingerprint], processEnvironment);
             Assert.NotEqual(0, prepare.ExitCode);
-            Assert.Contains("no external fetch was attempted", prepare.Stderr, StringComparison.OrdinalIgnoreCase);
-            Assert.DoesNotContain("changed after the displayed approval plan", prepare.Stderr, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("changed after the displayed approval plan", prepare.Stderr, StringComparison.OrdinalIgnoreCase);
             var refusedCommands = await File.ReadAllLinesAsync(dockerLog);
             Assert.NotEmpty(refusedCommands);
             Assert.All(refusedCommands, command => Assert.Contains("image inspect", command, StringComparison.Ordinal));
+            Assert.DoesNotContain(refusedCommands, command => command.Contains(" pull ", StringComparison.Ordinal) ||
+                command.Contains(" run ", StringComparison.Ordinal));
             Assert.False(Directory.Exists(output));
 
         }

@@ -33,26 +33,6 @@
              Link="crane-launch-overlay"
              CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="$(OutputPath)cm4-transport-control"
-             Condition="Exists('$(OutputPath)cm4-transport-control') and '$(DuckHostRuntimeProfile)' != 'true'"
-             Link="cm4-transport-control"
-             CopyToOutputDirectory="PreserveNewest"
-             CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="$(OutputPath)cm4-transport-control.sha256"
-             Condition="Exists('$(OutputPath)cm4-transport-control.sha256') and '$(DuckHostRuntimeProfile)' != 'true'"
-             Link="cm4-transport-control.sha256"
-             CopyToOutputDirectory="PreserveNewest"
-             CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="$(OutputPath)autoref-game-log-agent.jar"
-             Condition="Exists('$(OutputPath)autoref-game-log-agent.jar')"
-             Link="autoref-game-log-agent.jar"
-             CopyToOutputDirectory="PreserveNewest"
-             CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="$(OutputPath)autoref-game-log-agent.jar.sha256"
-             Condition="Exists('$(OutputPath)autoref-game-log-agent.jar.sha256')"
-             Link="autoref-game-log-agent.jar.sha256"
-             CopyToOutputDirectory="PreserveNewest"
-             CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\..\scripts\prepare-match-inputs.cs" Link="MatchInputPreparation.cs" />

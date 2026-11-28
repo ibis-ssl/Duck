@@ -57,4 +57,17 @@
     <Compile Remove="AspireFullStackAcceptanceTests.cs" />
   </ItemGroup>
 
+  <Target Name="CopyPreparedAppHostAssetsToTestOutput" AfterTargets="Build">
+    <ItemGroup>
+      <PreparedAppHostAsset Include="$(MSBuildProjectDirectory)/../../Testing/Duck.Testing.AppHost/bin/$(Configuration)/net10.0/cm4-transport-control"
+                            Condition="Exists('$(MSBuildProjectDirectory)/../../Testing/Duck.Testing.AppHost/bin/$(Configuration)/net10.0/cm4-transport-control')" />
+      <PreparedAppHostAsset Include="$(MSBuildProjectDirectory)/../../Testing/Duck.Testing.AppHost/bin/$(Configuration)/net10.0/cm4-transport-control.sha256"
+                            Condition="Exists('$(MSBuildProjectDirectory)/../../Testing/Duck.Testing.AppHost/bin/$(Configuration)/net10.0/cm4-transport-control.sha256')" />
+      <PreparedAppHostAsset Include="$(MSBuildProjectDirectory)/../../Testing/Duck.Testing.AppHost/bin/$(Configuration)/net10.0/autoref-game-log-agent.jar"
+                            Condition="Exists('$(MSBuildProjectDirectory)/../../Testing/Duck.Testing.AppHost/bin/$(Configuration)/net10.0/autoref-game-log-agent.jar')" />
+      <PreparedAppHostAsset Include="$(MSBuildProjectDirectory)/../../Testing/Duck.Testing.AppHost/bin/$(Configuration)/net10.0/autoref-game-log-agent.jar.sha256"
+                            Condition="Exists('$(MSBuildProjectDirectory)/../../Testing/Duck.Testing.AppHost/bin/$(Configuration)/net10.0/autoref-game-log-agent.jar.sha256')" />
+    </ItemGroup>
+    <Copy SourceFiles="@(PreparedAppHostAsset)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

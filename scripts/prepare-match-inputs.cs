@@ -204,6 +204,12 @@ internal static class MatchInputPreparation
                 $"{image.Service}: {image.PinnedReference} (linux/amd64 {image.PlatformDigest})").ToArray() : []);
     }
 
+    internal static string Fingerprint(ReadOnlyPlan plan)
+    {
+        var json = JsonSerializer.Serialize(plan, PreparationJsonContext.Default.ReadOnlyPlan);
+        return Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(json))).ToLowerInvariant();
+    }
+
     private static IReadOnlyList<(string Reference, string PlatformDigest)> RequiredBuilderPins(
         IReadOnlyList<AssetPair> missing, bool directMatchMode)
     {
@@ -270,8 +276,8 @@ internal static class MatchInputPreparation
             var root = FindRoot();
             var output = outputOption >= 0 ? args[outputOption + 1] :
                 Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0");
-            var includeAutoRef = args[0] is "--plan-windows-match" or "--plan-match-mode" or "--windows-match" or "--match-mode";
             var directMatch = args[0] is "--match-mode" or "--plan-match-mode";
+            var includeAutoRef = directMatch;
             if (args[0] is "--plan-windows-match" or "--plan-match-mode")
             {
                 var plan = await BuildReadOnlyPlanAsync(root, output, includeAutoRef,
@@ -279,16 +285,8 @@ internal static class MatchInputPreparation
                 Console.WriteLine(JsonSerializer.Serialize(plan, PreparationJsonContext.Default.ReadOnlyPlan));
                 return 0;
             }
-            if (approvedPlanFingerprint is not null)
-            {
-                var approvedPlan = await BuildReadOnlyPlanAsync(root, output, includeAutoRef,
-                    directMatchMode: directMatch, includeWindowsImages: !directMatch);
-                var currentJson = JsonSerializer.Serialize(approvedPlan, PreparationJsonContext.Default.ReadOnlyPlan);
-                var currentFingerprint = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(currentJson))).ToLowerInvariant();
-                if (!currentFingerprint.Equals(approvedPlanFingerprint, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("Fixed match inputs changed after the displayed approval plan; no fetch, generation, or match startup was attempted.");
-            }
-            await PrepareAsync(root, output, includeAutoRef, allowFetch, directMatchMode: directMatch);
+            await PrepareAsync(root, output, includeAutoRef, allowFetch, directMatchMode: directMatch,
+                includeWindowsImages: !directMatch, approvedPlanFingerprint: approvedPlanFingerprint);
             return 0;
         }
         catch (Exception ex)
@@ -300,35 +298,28 @@ internal static class MatchInputPreparation
 
     internal static async Task PrepareAsync(string root, string outputDirectory, bool includeAutoRefAgent,
         bool allowFetch, Func<string, IReadOnlyList<string>, Task<(int ExitCode, string Stdout, string Stderr)>>? run = null,
-        Func<IReadOnlyList<string>, Task<bool>>? confirmFetch = null, bool directMatchMode = false)
+        Func<IReadOnlyList<string>, Task<bool>>? confirmFetch = null, bool directMatchMode = false,
+        bool includeWindowsImages = false, string? approvedPlanFingerprint = null)
     {
         root = Path.GetFullPath(root);
         outputDirectory = Path.GetFullPath(outputDirectory);
         using var outputLease = AcquireOutputLease(outputDirectory);
+        run ??= RunProcessAsync;
+        var readOnlyPlan = await BuildReadOnlyPlanAsync(root, outputDirectory, includeAutoRefAgent,
+            directMatchMode, includeWindowsImages, run);
+        if (approvedPlanFingerprint is not null &&
+            !Fingerprint(readOnlyPlan).Equals(approvedPlanFingerprint, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Fixed match inputs changed after the displayed approval plan; no fetch, generation, or match startup was attempted.");
+
         var plan = Inspect(root, outputDirectory, includeAutoRefAgent);
         if (plan.Missing.Count == 0) return;
         var missingDescription = string.Join(Environment.NewLine,
             plan.Missing.Select(pair => $"  {pair.Name}: sources '{pair.SourcePath}' -> '{pair.ArtifactPath}' and '{pair.ComparisonPath}'"));
         var missingSummary = $"Required inputs not yet available:{Environment.NewLine}{missingDescription}";
-        run ??= RunProcessAsync;
         var images = RequiredBuilderPins(plan.Missing, directMatchMode).ToList();
-
-        var missingImages = new List<(string Reference, string PlatformDigest)>();
-        foreach (var image in images)
-        {
-            var inspect = await InspectImageAsync(run, image.Reference);
-            if (inspect.ExitCode == 0)
-            {
-                if (!VerifyPinnedImageInspection(inspect.Stdout, image.Reference, image.PlatformDigest))
-                    throw new InvalidDataException($"Existing build image '{image.Reference}' is not the fixed Linux/amd64 image; it was left untouched.");
-            }
-            else if (IsMissingImage(inspect.Stderr)) missingImages.Add(image);
-            else throw new InvalidOperationException($"Could not inspect fixed build image '{image.Reference}': {inspect.Stderr.Trim()} {inspect.Stdout.Trim()}".Trim());
-        }
-
-        var targets = missingImages.Select(image => $"{image.Reference} -> Docker context '{DockerContext}' (fixed build image)")
-            .Concat(plan.Missing.Select(pair => $"{pair.Name}: sources '{pair.SourcePath}' -> '{pair.ArtifactPath}' and '{pair.ComparisonPath}'"))
-            .ToArray();
+        var missingBuilderPins = readOnlyPlan.MissingBuilderImagePins.ToHashSet(StringComparer.Ordinal);
+        var missingImages = images.Where(image => missingBuilderPins.Contains(image.Reference)).ToList();
+        var targets = readOnlyPlan.FetchTargets;
         // The launcher supplies this grant only after approving its combined Proto/image/output plan.
         // Standalone callers must authorize even generation when all pinned builder images are cached.
         var approved = allowFetch || await (confirmFetch ?? ConfirmFetchAsync)(targets);
@@ -344,7 +335,7 @@ internal static class MatchInputPreparation
             {
                 var pull = await run("docker", ["--context", DockerContext, "pull", "--platform", "linux/amd64", image.Reference]);
                 if (pull.ExitCode != 0) throw new InvalidOperationException($"Could not fetch fixed build image '{image.Reference}': {pull.Stderr.Trim()} {pull.Stdout.Trim()}".Trim());
-                var inspect = await InspectImageAsync(run, image.Reference);
+                var inspect = await InspectPinnedImageAsync(run, image.Reference);
                 if (inspect.ExitCode != 0 || !VerifyPinnedImageInspection(inspect.Stdout, image.Reference, image.PlatformDigest))
                     throw new InvalidDataException($"Fetched build image '{image.Reference}' did not match the fixed Linux/amd64 image.");
             }
@@ -433,11 +424,6 @@ internal static class MatchInputPreparation
             throw new InvalidOperationException($"Match input preparation for '{outputDirectory}' is already running in this checkout; no outputs were changed.", ex);
         }
     }
-
-    private static async Task<(int ExitCode, string Stdout, string Stderr)> InspectImageAsync(
-        Func<string, IReadOnlyList<string>, Task<(int ExitCode, string Stdout, string Stderr)>> run, string image) =>
-        await run("docker", ["--context", DockerContext, "image", "inspect", "--platform", "linux/amd64", "--format",
-            "{{.Id}}|{{.Os}}|{{.Architecture}}|{{if .Descriptor}}{{.Descriptor.digest}}{{end}}|{{json .RepoDigests}}", image]);
 
     private static async Task<(int ExitCode, string Stdout, string Stderr)> RunProcessAsync(string executable, IReadOnlyList<string> arguments)
     {
