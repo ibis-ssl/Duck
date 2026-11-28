@@ -51,6 +51,65 @@ public sealed class LauncherProcessContractTests
     }
 
     [Fact]
+    public async Task FileBasedPlanRejectsRegularFileOutputBeforeInvokingDocker()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var root = FindDuckRepositoryRoot();
+        var scratch = Path.Combine(root, "Tracker", "Tracker.Tests", "obj", "file-plan-output-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(scratch);
+        var output = Path.Combine(scratch, "not-a-directory");
+        var marker = Path.Combine(scratch, "docker-called");
+        var docker = Path.Combine(scratch, "docker");
+        await File.WriteAllTextAsync(output, "keep-this-file");
+        await File.WriteAllTextAsync(docker, "#!/bin/sh\nprintf called > \"$DUCK_DOCKER_MARKER\"\nexit 1\n");
+        File.SetUnixFileMode(docker, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var start = new ProcessStartInfo("dotnet")
+        {
+            WorkingDirectory = root,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        foreach (var argument in new[]
+                 {
+                     "run", "--file", Path.Combine(root, "scripts", "prepare-match-inputs.cs"), "--",
+                     "--plan-match-mode", "--output", output, "--docker-cli", docker,
+                 }) start.ArgumentList.Add(argument);
+        start.Environment["DUCK_DOCKER_MARKER"] = marker;
+        start.Environment["DOTNET_NOLOGO"] = "1";
+        start.Environment["DOTNET_CLI_HOME"] = scratch;
+        start.Environment["XDG_DATA_HOME"] = Path.Combine(scratch, "xdg-data");
+        start.Environment["LOCALAPPDATA"] = Path.Combine(scratch, "local-app-data");
+        start.Environment["TMPDIR"] = scratch;
+        start.Environment["TMP"] = scratch;
+        start.Environment["TEMP"] = scratch;
+        try
+        {
+            using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the file-based match planner.");
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            try { await process.WaitForExitAsync(timeout.Token); }
+            catch (OperationCanceledException)
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync();
+                throw;
+            }
+
+            Assert.NotEqual(0, process.ExitCode);
+            Assert.Contains("exists but is not a directory", await stderr, StringComparison.Ordinal);
+            Assert.DoesNotContain("Enter FETCH", await stdout, StringComparison.Ordinal);
+            Assert.False(File.Exists(marker));
+            Assert.Equal("keep-this-file", await File.ReadAllTextAsync(output));
+        }
+        finally
+        {
+            if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task InteractivePreparationShowsExactPlanAndFetchesOnlyAfterApproval()
     {
         using var fixture = await SubmoduleFixture.CreateAsync();

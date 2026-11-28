@@ -46,6 +46,18 @@ public sealed class SimulationLauncherTests
     }
 
     [Fact]
+    public void DcpContextGuardAllowsTheActiveContextButRejectsASeparateContextBeforePreparation()
+    {
+        Launcher.EnsureDcpContextMatchesActiveCli("default", "default");
+
+        var failure = Assert.Throws<InvalidOperationException>(() =>
+            Launcher.EnsureDcpContextMatchesActiveCli("desktop-linux", "default"));
+
+        Assert.Contains("cannot set a Docker context separately for DCP", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("No fetch, generation, checkout, or match startup", failure.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task CombinedMatchPlanListsProtoAssetsAndImagesBeforeARefusalStartsAnyWork()
     {
         var proto = new Launcher.ProtoPreparationReadOnlyPlan(

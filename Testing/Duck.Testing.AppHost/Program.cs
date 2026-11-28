@@ -203,6 +203,8 @@ if (usePersistentContainerLifetime &&
         "Persistent container lifetime requires stable Testing:StackOwnership:StackId and Testing:Diagnostics:RunId values.");
 }
 var testingMode = builder.Configuration["Testing:Mode"] ?? "base";
+if (testingMode == "match")
+    DockerIdentitySettingsResolver.ConfigureDcpContainerRuntime(builder.Configuration);
 var identityDockerContext = builder.Configuration["Testing:IdentityControl:DockerContext"];
 var identityExpectedEngineId = builder.Configuration["Testing:IdentityControl:ExpectedEngineId"];
 var identitySettingsWereExplicitlyConfigured =
@@ -222,11 +224,10 @@ async Task ResolveDockerIdentityAsync()
             maximumOutputCharacters: 1024,
             timeout,
             cancellationToken),
-        CancellationToken.None);
+        CancellationToken.None,
+        requireActiveContextForDcp: testingMode == "match");
     identityDockerContext = resolved.ContextName;
     identityExpectedEngineId = resolved.ExpectedEngineId;
-    if (testingMode == "match")
-        DockerIdentitySettingsResolver.ConfigureAspireDockerTarget(identityDockerContext, identityExpectedEngineId);
 }
 var identityHandoffStates = new ContainerIdentityHandoffStateStore();
 builder.Services.AddSingleton(identityHandoffStates);

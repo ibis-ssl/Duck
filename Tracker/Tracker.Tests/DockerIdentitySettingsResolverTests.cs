@@ -1,5 +1,5 @@
 using Duck.Testing.AppHost;
-using System.Diagnostics;
+using Microsoft.Extensions.Configuration;
 
 namespace Tracker.Tests;
 
@@ -44,45 +44,16 @@ public sealed class DockerIdentitySettingsResolverTests
     }
 
     [Fact]
-    public async Task AspireDockerTargetUsesExplicitContextAcrossAChildProcessBoundary()
+    public void DcpRuntimeSelectorUsesBuilderConfigurationWithoutChangingProcessEnvironment()
     {
-        if (OperatingSystem.IsWindows()) return;
-        var environment = new Dictionary<string, string?>();
-        DockerIdentitySettingsResolver.ConfigureAspireDockerTarget("selected-context", "engine-123",
-            (key, value) => environment[key] = value);
-        Assert.Equal("docker", environment["ASPIRE_CONTAINER_RUNTIME"]);
-        Assert.Equal("selected-context", environment["DOCKER_CONTEXT"]);
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        var originalDockerContext = Environment.GetEnvironmentVariable("DOCKER_CONTEXT");
 
-        var start = new ProcessStartInfo("/bin/sh")
-        {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
-        start.ArgumentList.Add("-c");
-        start.ArgumentList.Add("printf '%s|%s' \"$ASPIRE_CONTAINER_RUNTIME\" \"$DOCKER_CONTEXT\"");
-        foreach (var setting in environment) start.Environment[setting.Key] = setting.Value;
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the synthetic child process.");
-        var output = await process.StandardOutput.ReadToEndAsync();
-        var error = await process.StandardError.ReadToEndAsync();
-        await process.WaitForExitAsync();
+        DockerIdentitySettingsResolver.ConfigureDcpContainerRuntime(configuration);
 
-        Assert.Equal(0, process.ExitCode);
-        Assert.Empty(error);
-        Assert.Equal("docker|selected-context", output);
-    }
-
-    [Fact]
-    public void AspireDockerTargetRejectsMissingEngineIdentityBeforeConfiguringDescendants()
-    {
-        var environment = new Dictionary<string, string?>();
-
-        var failure = Assert.Throws<ArgumentException>(() =>
-            DockerIdentitySettingsResolver.ConfigureAspireDockerTarget("selected-context", " ",
-                (key, value) => environment[key] = value));
-
-        Assert.Equal("expectedEngineId", failure.ParamName);
-        Assert.Empty(environment);
+        Assert.Equal("docker", configuration["DcpPublisher:ContainerRuntime"]);
+        Assert.Equal(originalDockerContext, Environment.GetEnvironmentVariable("DOCKER_CONTEXT"));
+        Assert.Null(configuration["DOCKER_CONTEXT"]);
     }
 
     [Fact]
@@ -90,7 +61,7 @@ public sealed class DockerIdentitySettingsResolverTests
     {
         var calls = new List<IReadOnlyList<string>>();
         var results = new Queue<DockerStdioCommandResult>([
-            new(0, "desktop-linux\n", string.Empty),
+            new(0, "default\n", string.Empty),
             new(0, "engine-123\n", string.Empty),
         ]);
 
@@ -102,12 +73,34 @@ public sealed class DockerIdentitySettingsResolverTests
                 calls.Add(arguments);
                 return Task.FromResult(results.Dequeue());
             },
-            CancellationToken.None);
+            CancellationToken.None,
+            requireActiveContextForDcp: true);
 
-        Assert.Equal(new DockerIdentitySettings("desktop-linux", "engine-123"), resolved);
+        Assert.Equal(new DockerIdentitySettings("default", "engine-123"), resolved);
         Assert.Equal(2, calls.Count);
         Assert.Equal(new[] { "context", "show" }, calls[0]);
-        Assert.Equal(new[] { "--context", "desktop-linux", "info", "--format", "{{.ID}}" }, calls[1]);
+        Assert.Equal(new[] { "--context", "default", "info", "--format", "{{.ID}}" }, calls[1]);
+    }
+
+    [Fact]
+    public async Task RejectsNonActiveDcpContextBeforeReadingEngineIdentity()
+    {
+        var calls = new List<IReadOnlyList<string>>();
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            DockerIdentitySettingsResolver.ResolveAsync(
+                "desktop-linux",
+                null,
+                (arguments, _, _) =>
+                {
+                    calls.Add(arguments);
+                    return Task.FromResult(new DockerStdioCommandResult(0, "default\n", string.Empty));
+                },
+                CancellationToken.None,
+                requireActiveContextForDcp: true));
+
+        Assert.Contains("has no supported setting for a separate Docker context", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("No fetch, generation, checkout, or match startup", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(new[] { "context", "show" }, Assert.Single(calls));
     }
 
     [Fact]

@@ -59,7 +59,9 @@ internal static class MatchInputPreparation
             relative.StartsWith(".git" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Match preparation output cannot be inside this working copy's Git metadata; no files were changed.");
 
-        _ = GetInspectedPathAttributes(fullOutput, "match preparation output", inspectAttributes);
+        var attributes = GetInspectedPathAttributes(fullOutput, "match preparation output", inspectAttributes);
+        if (attributes is not null && (attributes.Value & FileAttributes.Directory) == 0)
+            throw new InvalidDataException($"Match preparation output '{fullOutput}' exists but is not a directory; no files were changed.");
     }
 
     internal sealed record FixedImagePin(string Service, string Reference, string PinnedReference, string PlatformDigest);
@@ -492,6 +494,9 @@ internal static class MatchInputPreparation
             var root = FindRoot();
             var output = outputDirectoryOption ??
                 Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0");
+            // Validate output shape before even the read-only Docker identity query. In
+            // particular, a regular file must not be mistaken for an output directory.
+            ValidateOwnedOutputDirectory(root, output);
             var dockerExecutable = dockerExecutableOption ?? "docker";
             var dockerContext = dockerContextOption ?? DockerContext;
             Func<string, IReadOnlyList<string>, Task<(int ExitCode, string Stdout, string Stderr)>> rawDockerRun = RunProcessAsync;

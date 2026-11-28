@@ -55,7 +55,7 @@ static class Launcher
             ValidateStackId(stackId);
             var artifactDirectory = Path.Combine(root, "artifacts", "duck-simulation", stackId);
             var dockerEngineId = options.PlayMatch
-                ? await ReadDockerEngineIdAsync(docker, WindowsMatchDockerContext)
+                ? await ReadDockerEngineIdForDcpAsync(docker, WindowsMatchDockerContext)
                 : null;
             var approvedMissingInputs = options.PrepareMissing;
             MatchPreparationReadOnlyPlan? inputPlan = null;
@@ -2054,6 +2054,22 @@ static class Launcher
         if (string.IsNullOrWhiteSpace(id) || id.Contains('\n') || id.Contains('\r'))
             throw new InvalidDataException($"Docker CLI returned no single Engine ID for context '{context}'; no preparation was attempted.");
         return id;
+    }
+
+    private static async Task<string> ReadDockerEngineIdForDcpAsync(string docker, string context)
+    {
+        var active = await CaptureAsync(docker, "context", "show");
+        if (active.ExitCode != 0)
+            throw new InvalidOperationException($"Could not read the active Docker context before match preparation; no fetch, generation, checkout, or match startup was attempted: {active.Stderr.Trim()}");
+        EnsureDcpContextMatchesActiveCli(context, active.Stdout.Trim());
+        return await ReadDockerEngineIdAsync(docker, context);
+    }
+
+    internal static void EnsureDcpContextMatchesActiveCli(string selectedContext, string activeContext)
+    {
+        if (!string.Equals(selectedContext, activeContext, StringComparison.Ordinal))
+            throw new InvalidOperationException(
+                $"Aspire 13.5.4 cannot set a Docker context separately for DCP. The match preparation context '{selectedContext}' is not the active Docker CLI context '{activeContext}'; activate the intended context before preparation. No fetch, generation, checkout, or match startup was attempted.");
     }
 
     private static async Task EnsureDockerEngineAsync(string docker, string context, string expectedEngineId)

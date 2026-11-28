@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using Microsoft.Extensions.Configuration;
 
 namespace Duck.Testing.AppHost;
 
@@ -30,17 +31,11 @@ internal static class DockerIdentitySettingsResolver
             Environment.SetEnvironmentVariable("PATH", updatedPath);
     }
 
-    /// <summary>Configures Aspire and Docker CLI descendants to use the identity already resolved by this AppHost.</summary>
-    internal static void ConfigureAspireDockerTarget(string contextName, string expectedEngineId,
-        Action<string, string?>? setEnvironment = null)
+    /// <summary>Uses Aspire's supported DcpPublisher setting to select the container runtime.</summary>
+    internal static void ConfigureDcpContainerRuntime(IConfiguration configuration)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(contextName);
-        ArgumentException.ThrowIfNullOrWhiteSpace(expectedEngineId);
-        setEnvironment ??= Environment.SetEnvironmentVariable;
-        // Aspire's supported runtime selector makes DCP use Docker. Docker's supported
-        // DOCKER_CONTEXT setting binds DCP's docker CLI calls to the same context.
-        setEnvironment("ASPIRE_CONTAINER_RUNTIME", "docker");
-        setEnvironment("DOCKER_CONTEXT", contextName);
+        ArgumentNullException.ThrowIfNull(configuration);
+        configuration["DcpPublisher:ContainerRuntime"] = "docker";
     }
 
     internal static string PrependExecutableDirectoryToPath(string executable, string? path)
@@ -96,19 +91,27 @@ internal static class DockerIdentitySettingsResolver
         string? configuredContext,
         string? configuredEngineId,
         Func<IReadOnlyList<string>, TimeSpan, CancellationToken, Task<DockerStdioCommandResult>> capture,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool requireActiveContextForDcp = false)
     {
         ArgumentNullException.ThrowIfNull(capture);
 
         var context = configuredContext?.Trim();
-        if (string.IsNullOrWhiteSpace(context))
+        string? activeContext = null;
+        if (string.IsNullOrWhiteSpace(context) || requireActiveContextForDcp)
         {
             var contextResult = await CaptureAsync(
                 capture,
                 ["context", "show"],
                 "Could not determine the active Docker context. Ensure the Docker CLI is available and run `docker context show` successfully.",
                 cancellationToken).ConfigureAwait(false);
-            context = ReadSingleValue(contextResult, "active Docker context", "docker context show");
+            activeContext = ReadSingleValue(contextResult, "active Docker context", "docker context show");
+            context ??= activeContext;
+        }
+        if (requireActiveContextForDcp && !string.Equals(context, activeContext, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"Aspire 13.5.4 can select the DCP container runtime but has no supported setting for a separate Docker context. The selected context '{context}' is not the active Docker CLI context '{activeContext}'; activate the intended context before match preparation. No fetch, generation, checkout, or match startup was attempted.");
         }
 
         var engineResult = await CaptureAsync(
