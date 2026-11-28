@@ -31,20 +31,51 @@ public sealed class SimulationControlDatagramRelayTests
     }
 
     [Fact]
-    public async Task StopAndDisposeCanBeCalledMultipleTimes()
+    public async Task CancelledWaiterDoesNotCancelSharedShutdownOrOtherWaiters()
     {
+        var stopGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopCoreCalls = 0;
         var relay = new SimulationControlDatagramRelay(
             IPAddress.Loopback,
             controlListenPort: 0,
-            blueListenPort: 0);
+            blueListenPort: 0,
+            stopCompletionGate: () =>
+            {
+                Interlocked.Increment(ref stopCoreCalls);
+                stopEntered.TrySetResult();
+                return stopGate.Task;
+            });
 
         await relay.StartAsync(CancellationToken.None);
-        var shutdownCalls = Enumerable.Range(0, 4)
+        using var cancelledWaiterSource = new CancellationTokenSource();
+        var cancelledWaiter = relay.StopAsync(cancelledWaiterSource.Token);
+        await stopEntered.Task;
+
+        var stopWaiters = Enumerable.Range(0, 3)
             .Select(_ => relay.StopAsync(CancellationToken.None))
-            .Concat(Enumerable.Range(0, 3).Select(_ => relay.DisposeAsync().AsTask()));
-        await Task.WhenAll(shutdownCalls);
+            .ToArray();
+        var disposeWaiters = Enumerable.Range(0, 2)
+            .Select(_ => relay.DisposeAsync().AsTask())
+            .ToArray();
+
+        Assert.Equal(1, stopCoreCalls);
+        Assert.False(cancelledWaiter.IsCompleted);
+        Assert.All(stopWaiters, waiter => Assert.False(waiter.IsCompleted));
+        Assert.All(disposeWaiters, waiter => Assert.False(waiter.IsCompleted));
+
+        cancelledWaiterSource.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelledWaiter);
+        Assert.Equal(1, stopCoreCalls);
+        Assert.All(stopWaiters, waiter => Assert.False(waiter.IsCompleted));
+        Assert.All(disposeWaiters, waiter => Assert.False(waiter.IsCompleted));
+
+        stopGate.SetResult();
+        await Task.WhenAll(stopWaiters.Concat(disposeWaiters));
         await relay.StopAsync(CancellationToken.None);
         await relay.DisposeAsync();
+        await relay.DisposeAsync();
+        Assert.Equal(1, stopCoreCalls);
     }
 
     [Fact]

@@ -18,6 +18,7 @@ internal sealed class SimulationControlDatagramRelay : IHostedService, IAsyncDis
 
     private readonly UdpPortRelay[] relays;
     private readonly ILogger<SimulationControlDatagramRelay> logger;
+    private readonly Func<Task>? stopCompletionGate;
     private readonly CancellationTokenSource stop = new();
     private readonly object stopLock = new();
     private Task? stopTask;
@@ -29,7 +30,8 @@ internal sealed class SimulationControlDatagramRelay : IHostedService, IAsyncDis
         int blueListenPort = SimulatorBlueTeamPort,
         int controlSimulatorPort = SimulatorControlPort,
         int blueSimulatorPort = SimulatorBlueTeamPort,
-        ILogger<SimulationControlDatagramRelay>? logger = null)
+        ILogger<SimulationControlDatagramRelay>? logger = null,
+        Func<Task>? stopCompletionGate = null)
     {
         ArgumentNullException.ThrowIfNull(simulatorAddress);
         if (simulatorAddress.AddressFamily != AddressFamily.InterNetwork ||
@@ -38,6 +40,7 @@ internal sealed class SimulationControlDatagramRelay : IHostedService, IAsyncDis
             throw new ArgumentException("Simulator address must be a unicast IPv4 address.", nameof(simulatorAddress));
 
         this.logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<SimulationControlDatagramRelay>.Instance;
+        this.stopCompletionGate = stopCompletionGate;
         relays =
         [
             new UdpPortRelay("control", simulatorAddress, controlSimulatorPort, controlListenPort, LogControl),
@@ -90,7 +93,10 @@ internal sealed class SimulationControlDatagramRelay : IHostedService, IAsyncDis
             relay.DisposeSockets();
         try
         {
-            await Task.WhenAll(relays.Select(relay => relay.Completion)).ConfigureAwait(false);
+            var completions = relays.Select(relay => relay.Completion);
+            if (stopCompletionGate is not null)
+                completions = completions.Append(stopCompletionGate());
+            await Task.WhenAll(completions).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         catch (ObjectDisposedException) when (stop.IsCancellationRequested) { }
