@@ -146,7 +146,7 @@ AppHost から最低限、次を上書きする。
 | --- | --- | --- |
 | 比較モード以外 | 外部追跡状態の取得前に応答 | 200 / `mode=disabled, ready=true` |
 | `ibis=A`、`TIGERs=B`、`ER-FORCE=C`、受信が現在からちょうど5秒前 | 三者が一意。コンテナでは診断も準備済みと仮定 | 200、`IsReady=true`、`Pairs` 3組 |
-| `ibis=A` が二つの通信先 | 同一の役割・UUID | 一つの識別子、最新受信を比較に使用 |
+| `ibis=A` が二つの通信先。他の2役割も5秒以内で一意 | 一つの識別子、最新受信を比較に使用 | 非コンテナまたは受信診断が準備済みなら200。コンテナで受信診断が不足なら503。いずれも `Pairs` 3組 |
 | `ibis=A`、`TIGERs=A` | 識別子の競合 | 503、`ConflictingRoles` に両役割、`Pairs=[]` |
 | `ibis=A` と `ibis=B` が同時に新しい | 一つの役割に複数の識別子 | 503、`ConflictingRoles` に Duck、`Pairs=[]` |
 | `ER-FORCE` の受信が5秒を超過、または現在より未来 | 役割不足 | 503、`MissingRoles` に当該役割、`Pairs=[]` |
@@ -196,6 +196,14 @@ CaptureOn では既存の追跡パケットの状態記録の補助ファイル�
 - 角速度の差。
 
 片方だけに存在するロボットは数値 0 として比較せず、`Missing in <source>` として別の差分種別にする。
+
+`TrackerDifferenceCalculatorTests.Calculate_RobotsMatchesByTeamAndIdAndReportsMissingWithoutZeroDelta` の実際の試験入力と期待値を示す。
+
+| 色と識別番号 | 基準側 X/Y | 比較側 X/Y | 状態と位置差 |
+| --- | --- | --- | --- |
+| 青 3 | 1 / 2 | 4 / 6 | `Matched`、(3, 4) |
+| 黄 3 | 10 / 20 | なし | `MissingInComparison`、位置差・速度差は `null` |
+| 黄 4 | なし | 100 / 200 | `MissingInReference`、位置差は `null` |
 
 ### ボール
 
@@ -345,14 +353,29 @@ DebugHost の対象を絞った試験では次を固定する。
 
 ## 受け入れ条件
 
-- 一回の Windows Aspire 起動で、Duck／TIGERs／ER-Force／DebugHostと全UDP参加者を同じDCP管理のDocker Desktopブリッジへ起動できる。DCPが唯一のコンテナ管理者である。
-- 両比較追跡器は準備完了した simulator／Game Controllerを待つ。DebugHostは起動後に三つの比較対象の役割に対応する別々の識別子と新しいパケットを確認する。受信を待つ起動循環を作らない。
-- 三トラッカーが同じ未加工の検出情報の受信経路を入力として使用する。
-- DebugHost が三送信元の公式形式の追跡パケットを別送信元として識別できる。
-- ライブ表示で分割表示／重ね合わせ表示と数値差分を確認できる。
-- CaptureOn 後に同じ選択時点へ三送信元を対応付けて再現できる。
-- ロボットの位置・速度・角度・存在差と、ボールの対応・位置・速度・存在差を追跡できる。
-- 時刻差が物体差と分離して表示され、古い状態を同時刻の結果と誤認しない。
-- 比較機能が利用できない場合でも通常の Duck + Crane シミュレーション試験は維持される。
-- Windowsの実機でブリッジ内のマルチキャストと同じマルチキャストの宛先／ポートの複数受信を示す。他OSは個別確認し、未確認OSを対応済みと扱わない。
-- WindowsからのGame Controller／比較画面操作、限定TCP待受、所有IDを確認したデバッグ接続、記録の取り出しと停止後の再生を主設計の条件で示す。
+- CA-01：一回の Windows Aspire 起動で、Duck／TIGERs／ER-Force／DebugHostと全UDP参加者を同じDCP管理のDocker Desktopブリッジへ起動できる。DCPが唯一のコンテナ管理者である。
+- CA-02：両比較追跡器は準備完了した simulator／Game Controllerを待つ。DebugHostは起動後に三つの比較対象の役割に対応する別々の識別子と新しいパケットを確認する。受信を待つ起動循環を作らない。
+- CA-03：三トラッカーが同じ未加工の検出情報の受信経路を入力として使用する。
+- CA-04：DebugHost が三送信元の公式形式の追跡パケットを別送信元として識別できる。
+- CA-05：ライブ表示で分割表示／重ね合わせ表示と数値差分を確認できる。
+- CA-06：CaptureOn 後に同じ選択時点へ三送信元を対応付けて再現できる。
+- CA-07：ロボットの位置・速度・角度・存在差と、ボールの対応・位置・速度・存在差を追跡できる。
+- CA-08：時刻差が物体差と分離して表示され、古い状態を同時刻の結果と誤認しない。
+- CA-09：比較機能が利用できない場合でも通常の Duck + Crane シミュレーション試験は維持される。
+- CA-10：Windowsの実機でブリッジ内のマルチキャストと同じマルチキャストの宛先／ポートの複数受信を示す。他OSは個別確認し、未確認OSを対応済みと扱わない。
+- CA-11：WindowsからのGame Controller／比較画面操作、限定TCP待受、所有IDを確認したデバッグ接続、記録の取り出しと停止後の再生を主設計の条件で示す。
+
+
+| 条件 | 既存試験・計画 | 期待結果 |
+| --- | --- | --- |
+| CA-01 | `AppHostApplicationModelTests`、試験計画：Windows の同一 DCP 管理環境で起動 | 全資源が同じ構成で起動し、所有者は DCP のみ |
+| CA-02 | `AppHostApplicationModelTests`、CB-01、CB-02 | 起動の待機と受信後の準備確認を分離 |
+| CA-03 | 試験計画：三追跡器で同じ視覚検出の受信を観測 | 同一の入力を使用 |
+| CA-04 | `TrackerComparisonReadinessTests`、`HostDiagnosticsCompositionTests` | 三送信元を区別 |
+| CA-05 | CB-04、試験計画：画面で分割・重ね合わせと数値差を確認 | 同じ状態を表示と比較に使用 |
+| CA-06 | CB-05、試験計画：三送信元を記録して同じ採取時点を選ぶ | 未来の状態を使わず再現 |
+| CA-07 | `TrackerDifferenceCalculatorTests`、CB-03 | 位置・速度・角度・存在差を判定 |
+| CA-08 | `VisionLiveComparisonViewStateTests`、試験計画：時刻差のある状態を表示 | 数値差と時刻差を区別 |
+| CA-09 | 試験計画：外部追跡器が利用できない構成で通常試験を実行 | Duck と Crane の通常試験を維持 |
+| CA-10 | 試験計画：Windows と他の対象 OS で通信を個別確認 | 参加者自身の受信と複数受信を確認 |
+| CA-11 | 試験計画：主設計の操作、待受、所有確認、記録と再生を実施 | 主設計の条件を満たす |

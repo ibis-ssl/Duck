@@ -339,7 +339,8 @@ diagnostics sample tick の周期は、トラッカーの追跡結果の確定�
 | --- | --- | --- |
 | RV-01 | `VisionPacketStoreTests`、`VisionReceiverServiceTests` | 正常入力の保持と異常入力の計数 |
 | RV-02 | `VisionLiveComparisonViewStateTests`、`VisionPacketStoreTests` | 表示元を分けて保持 |
-| RV-03 | `VisionFieldProjectionTests` | 既定寸法、座標変換と逆変換 |
+| RV-03 | `VisionFieldProjectionTests` | 原点の中央への投影、端点が表示領域内、形状なしの既定寸法 |
+| RV-03 | 試験計画：原点以外の座標を投影し逆変換 | 入力座標に戻る |
 | RV-04 | `RuntimeHostDebugHostReadSideSnapshotBoundaryTests` | 三つの保存先を各1回取得 |
 | RV-05 | `VisionReceiverConfigurationResolverTests` と同梱設定の照合 | 初期値 10006、同梱設定 10020 |
 | RV-01 | `HostDiagnosticsCompositionTests.DebugVisionUsesActualParserAndKeepsGeometryOutOfDetectionCount` | 実復号と検出件数を区別 |

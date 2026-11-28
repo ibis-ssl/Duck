@@ -45,8 +45,10 @@
 | 読み取り失敗 | 不存在・途中名・MCAP の破損など | エラー情報を表示 |
 | 保存済み対応あり | 採取時点と表示元が一致 | 保存済みの状態を表示 |
 | 採取時点あり、対応なし | 選択時点以前の候補あり | 同じ表示元の最新状態 |
-| 旧診断行のみ | 自前追跡時刻から候補を推定 | 推定による比較 |
+| 旧形式のみ | 現行の比較再生の適用外 | 新規経路では復元しない |
 | 候補なし | 代替候補もない | 比較不可または制限を表示 |
+
+上表と図は現行記録の設計を示す。旧形式の読み取りは既存の履歴上の契約であり、今後の改修・再利用の対象外とする。旧診断行だけでは比較を推定しない。既存の推定経路も記録情報、追跡記録、自前の比較基準が揃わなければ推定できない。起動単位の MCAP はこの比較再生に入れない。
 
 DebugHost の閲覧境界は [診断ログ読み取り処理](../../Tracker.DebugHost/Tracking/TrackerDiagnosticsLogReader.cs) と [診断画面](../../Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs) にある。一覧は保存元ごとに障害を分離する。完成 MCAP の選択後は記録情報や比較の索引を作らない。読み取り処理がエラー情報を返したときは画面に表示する。
 
@@ -198,6 +200,8 @@ CaptureOn 直後、キャプチャー本体の保存先がまだ作成されて�
 他のトラッカーが存在しない場合、既存のキャプチャー、診断ログ、render snapshot の内容上の挙動は変えない。capture metadata には、snapshot sidecar が未作成、または記録 0 件である状態を明示できるようにする。
 
 ## 診断ログ・再生の最新経路と旧形式の表示
+
+以下に残る旧形式の説明は既存の読み取り契約の履歴であり、現行の適用範囲には含めない。
 
 CaptureOn 比較ログの読み取り処理、`Tracker.CaptureReplay`、再生画面は、記録情報にある相対パスからトラッカーパケットの状態記録、診断標本の補助ファイル、必要なデータを取得する。新規記録では、最新の未加工入力と追跡結果の状態記録を基準に追加情報を読む。過去のキャプチャーや旧診断ログで保存先、状態記録の補助ファイル、診断標本の補助ファイルが欠落する場合は、新規経路の正常系ではなく、旧形式、推定、機能制限付きの表示として扱う。課題 #151 の起動単位 `MCAP` は、CaptureOn 再生とは独立したログ表示機能で読み、ここで定義する再生経路には入れない。
 
@@ -368,22 +372,23 @@ Field source の選択肢は次の通りとする。
 
 ## 受け入れ条件
 
-- CaptureOn 中に見えている追跡パケットを、自前のパケットも除外せず補助 JSONL ファイルに保存できる。
-- トラッカーの受信処理は起動時に解決した自前トラッカーの送信先を既定で監視し、`Tracker:Receive:MulticastAddress` / `Port` の指定時は受信処理独自の受信先を監視できる。
-- 同じ CaptureOn の記録単位で生成されるキャプチャー、capture metadata、トラッカーの診断記録、`diagnostics-samples.jsonl`、render snapshot、tracker packet snapshot の snapshot sidecar（JSONL）、alignment sidecar（JSONL）が一つの session folder にまとまる。異なる CaptureOn の開始時点に属するログは別フォルダに分かれる。
-- capture metadata から session folder と、各ファイルへの相対パスを辿れる。
-- Capture Off から再度記録を開始するときに、session folder とスナップショットの書き込み処理が切り替わり、前のフォルダへ追記しない。
-- 他のトラッカーが存在しない新規記録でも diagnostics sample sidecar を作成でき、`Vision Input` / `ibis tracker` を同じ diagnostics sample tick から再生できる。旧 render snapshot だけの記録は機能制限付きの旧形式として扱う。
-- 旧診断ログ・旧 render snapshot の補助ファイルは旧形式または推定表示として扱う。diagnostics sample sidecar がある最新経路では `Vision Input` / `ibis tracker` を diagnostics sample tick の採取記録から復元し、tracker snapshot / alignment sidecar がある場合だけ外部トラッカーの比較情報を追加する。
-- 外部トラッカーのスナップショットを、`Tracker.CaptureReplay` の CLI 出力と `/diagnostics` の `Tracker Comparison` 領域と再生機能で、再生・比較表示できる。
-- `/diagnostics` の左右のフィールド表示で `Vision Input`、`ibis tracker`、`External`、`Unknown`、source label を選択でき、既定は左 `Vision Input`、右 `ibis tracker` とする。新規記録の既定2表示元は diagnostics sample sidecar の同一 diagnostics sample tick から復元される。
-- `Tracker Comparison` 領域を折りたたんでも、Field source selector とフィールド描画を使える。
-- `/diagnostics` の重ね表示方式で、左右の選択欄の2つの表示元を同じフィールドへ重ね、層ごとの色分け、凡例、表示・非表示を確認できる。
-- 外部トラッカーが diagnostics sample tick より高頻度でも、新規記録の再生位置は diagnostics sample tick で進む。外部トラッカーは選択中の diagnostics sample tick に対応する alignment sidecar、または選択時点以前の latest-before snapshot として表示・比較する。
-- 等倍速の `Play` は毎秒30回相当の表示更新で、wall-clock の経過時間に対応する最新の replay timeline tick へ追従し、高頻度な更新を全件逐次描画して遅れ続けない。
-- 再生 UI は再生・早送り・停止の従来のボタン配置を持ち、速度選択側に `等倍速`、`4x`、`16x`、`64x` の小さなタブを表示する。
-- 保存時の alignment sidecar は、外部トラッカーの tracker snapshot と diagnostics sample tick などの診断側の選択時点を対応付け、対応がない場合でも latest-before snapshot を選ぶための索引として使える。
-- 再生位置のドラッグ、再生更新、表示元変更で、追跡パケットや対応付けの補助 JSONL ファイル全体を再読込しない。
+- DC-01：CaptureOn 中に見えている追跡パケットを、自前のパケットも除外せず補助 JSONL ファイルに保存できる。
+- DC-02：トラッカーの受信処理は起動時に解決した自前トラッカーの送信先を既定で監視し、`Tracker:Receive:MulticastAddress` / `Port` の指定時は受信処理独自の受信先を監視できる。
+- DC-03：同じ CaptureOn の記録単位で生成されるキャプチャー、capture metadata、トラッカーの診断記録、`diagnostics-samples.jsonl`、render snapshot、tracker packet snapshot の snapshot sidecar（JSONL）、alignment sidecar（JSONL）が一つの session folder にまとまる。異なる CaptureOn の開始時点に属するログは別フォルダに分かれる。
+- DC-04：capture metadata から session folder と、各ファイルへの相対パスを辿れる。
+- DC-05：Capture Off から再度記録を開始するときに、session folder とスナップショットの書き込み処理が切り替わり、前のフォルダへ追記しない。
+- DC-06：他のトラッカーが存在しない新規記録でも diagnostics sample sidecar を作成でき、`Vision Input` / `ibis tracker` を同じ diagnostics sample tick から再生できる。旧 render snapshot だけの記録は機能制限付きの旧形式として扱う。
+- DC-07：旧診断ログ・旧 render snapshot の補助ファイルは現行の比較再生へ代用しない。diagnostics sample sidecar がある最新経路では `Vision Input` / `ibis tracker` を diagnostics sample tick の採取記録から復元し、tracker snapshot / alignment sidecar がある場合だけ外部トラッカーの比較情報を追加する。
+- DC-08：外部トラッカーのスナップショットを、`Tracker.CaptureReplay` の CLI 出力と `/diagnostics` の `Tracker Comparison` 領域と再生機能で、再生・比較表示できる。
+- DC-09：`/diagnostics` の左右のフィールド表示で `Vision Input`、`ibis tracker`、`External`、`Unknown`、source label を選択でき、既定は左 `Vision Input`、右 `ibis tracker` とする。新規記録の既定2表示元は diagnostics sample sidecar の同一 diagnostics sample tick から復元される。
+- DC-10：`Tracker Comparison` 領域を折りたたんでも、Field source selector とフィールド描画を使える。
+- DC-11：`/diagnostics` の重ね表示方式で、左右の選択欄の2つの表示元を同じフィールドへ重ね、層ごとの色分け、凡例、表示・非表示を確認できる。
+- DC-12：外部トラッカーが diagnostics sample tick より高頻度でも、新規記録の再生位置は diagnostics sample tick で進む。外部トラッカーは選択中の diagnostics sample tick に対応する alignment sidecar、または選択時点以前の latest-before snapshot として表示・比較する。
+- DC-13：等倍速の `Play` は毎秒30回相当の表示更新で、wall-clock の経過時間に対応する最新の replay timeline tick へ追従し、高頻度な更新を全件逐次描画して遅れ続けない。
+- DC-14：再生 UI は再生・早送り・停止の従来のボタン配置を持ち、速度選択側に `等倍速`、`4x`、`16x`、`64x` の小さなタブを表示する。
+- DC-15：保存時の alignment sidecar は、外部トラッカーの tracker snapshot と diagnostics sample tick などの診断側の選択時点を対応付け、対応がない場合でも latest-before snapshot を選ぶための索引として使える。
+- DC-16：再生位置のドラッグ、再生更新、表示元変更で、追跡パケットや対応付けの補助 JSONL ファイル全体を再読込しない。
+
 
 ## テスト内容
 
@@ -395,3 +400,23 @@ Field source の選択肢は次の通りとする。
 | 一覧の部分障害 | `TrackerDiagnosticsMcapReaderTests` | MCAP または CaptureOn の列挙障害を警告し、他の保存元を選択可能 |
 | 採取時点の独立 | `RuntimeHostDiagnosticsSampleBoundaryContractTests` | 追跡結果の確定が進まなくても採取時点を保持。旧描画記録のみでは新方式の復元を行わない |
 | 読み取り失敗 | 試験計画：選択した MCAP を読み取り不能にする | エラー情報を表示し、成功とは扱わない |
+
+
+記録・再生の受け入れ条件と対応する試験を示す。試験計画は未実施の内容である。
+
+| 条件 | 既存試験・計画 | 期待結果 |
+| --- | --- | --- |
+| DC-01 | `TrackerCaptureOnSessionSnapshotContractTests`、試験計画：自前と外部の受信パケットを記録 | 両者の追跡記録を保存 |
+| DC-02 | 試験計画：送信先を変えずに受信先の上書き有無を比較 | 既定と指定受信先で受信 |
+| DC-03、DC-04 | `TrackerCaptureOnSessionSnapshotContractTests.CaptureOnSession_MetadataListsRelativePathsUnderOneSessionFolder` | 一つの記録単位と相対パスを保持 |
+| DC-05 | `TrackerCaptureOnSessionSnapshotContractTests.CaptureOnSession_ReenabledCaptureCreatesDifferentSessionFolder` | 再開時に別の保存先を使う |
+| DC-06、DC-07 | `VisionPacketCaptureTests`、`RuntimeHostDiagnosticsSampleBoundaryContractTests` | 採取時点で復元し、旧描画記録のみでは代用しない |
+| DC-08 | `CaptureReplayTests`、`TrackerDiagnosticsComparisonViewStateTests` | 外部追跡記録の比較 |
+| DC-09 | `TrackerDiagnosticsComparisonViewStateTests`、`RuntimeHostDiagnosticsSampleBoundaryContractTests` | 選択肢と同一採取時点の復元 |
+| DC-10 | `TrackerDiagnosticsComparisonViewStateTests`、試験計画：比較領域を折りたたむ | 左右の選択と描画を維持 |
+| DC-11 | `TrackerDiagnosticsComparisonViewStateTests`、`DiagnosticsFieldViewFactoryTests`、試験計画：画面で2層の色と凡例を確認 | 2層の表示・非表示を確認 |
+| DC-12 | `RuntimeHostDiagnosticsSampleBoundaryContractTests`、`TrackerDiagnosticsComparisonViewStateTests` | 外部追跡の周期と独立した採取時点、未来の候補を使わない |
+| DC-13 | `DiagnosticsPlaybackStateTests`、試験計画：高頻度記録の等倍再生を計測 | 約毎秒30回の更新で実時間に追従 |
+| DC-14 | `DiagnosticsPlaybackStateTests` | 操作ボタンと速度選択を分離 |
+| DC-15 | `TrackerCaptureOnSessionSnapshotContractTests`、`TrackerDiagnosticsComparisonViewStateTests` | 対応記録と選択時点以前の候補 |
+| DC-16 | `TrackerDiagnosticsComparisonViewStateTests` | 同じ記録を選択中は索引を再利用 |
