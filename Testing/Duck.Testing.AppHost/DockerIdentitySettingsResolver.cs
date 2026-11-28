@@ -81,7 +81,8 @@ internal static class DockerIdentitySettingsResolver
         {
             var cwdMatch = FindWindowsCommand(workingDirectory, extensions);
             if (cwdMatch is not null)
-                return cwdMatch;
+                throw new InvalidOperationException(
+                    $"DCP's Windows current-directory lookup resolves 'docker' to '{cwdMatch}', which Go os/exec rejects with ErrDot by default; no Docker identity or match preparation was attempted.");
         }
 
         var separator = windows ? ';' : ':';

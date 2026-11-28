@@ -326,20 +326,21 @@ internal static class MatchInputPreparation
     {
         if (string.IsNullOrWhiteSpace(target.EngineId))
             throw new InvalidOperationException("No read-only Docker Engine identity was supplied; no preparation was attempted.");
-        var result = await run(target.Executable,
-            ["--context", target.Context, "info", "--format", "{{.ID}}"]);
-        if (result.ExitCode != 0)
-            throw new InvalidOperationException($"Could not verify Docker Engine '{target.EngineId}' through context '{target.Context}'; no preparation was attempted: {result.Stderr.Trim()}");
-        var actual = result.Stdout.Trim();
-        if (string.IsNullOrWhiteSpace(actual) || actual.Contains('\n') || actual.Contains('\r') ||
-            !string.Equals(actual, target.EngineId, StringComparison.Ordinal))
-            throw new InvalidOperationException($"Docker CLI/Engine selection changed from the approved Engine '{target.EngineId}' for context '{target.Context}'; no preparation was attempted.");
+        _ = await ReadDockerEngineIdAsync(run, target.Executable, target.Context, target.EngineId);
     }
 
     private static async Task<string> ReadDockerEngineIdAsync(
         Func<string, IReadOnlyList<string>, Task<(int ExitCode, string Stdout, string Stderr)>> run,
         string dockerExecutable, string dockerContext, string? expectedEngineId)
     {
+        var activeContextResult = await run(dockerExecutable, ["context", "show"]);
+        if (activeContextResult.ExitCode != 0)
+            throw new InvalidOperationException($"Could not read the active Docker context before match preparation; no preparation was attempted: {activeContextResult.Stderr.Trim()}");
+        var activeContext = activeContextResult.Stdout.Trim();
+        if (string.IsNullOrWhiteSpace(activeContext) || activeContext.Contains('\n') || activeContext.Contains('\r') ||
+            !string.Equals(activeContext, dockerContext, StringComparison.Ordinal))
+            throw new InvalidOperationException($"DCP inherits active Docker context '{activeContext}', which differs from approved context '{dockerContext}'; no preparation was attempted.");
+
         var result = await run(dockerExecutable, ["--context", dockerContext, "info", "--format", "{{.ID}}"]);
         if (result.ExitCode != 0)
             throw new InvalidOperationException($"Could not read Docker Engine identity for context '{dockerContext}'; no preparation was attempted: {result.Stderr.Trim()}");
@@ -349,6 +350,14 @@ internal static class MatchInputPreparation
         if (!string.IsNullOrWhiteSpace(expectedEngineId) &&
             !string.Equals(actual, expectedEngineId, StringComparison.Ordinal))
             throw new InvalidOperationException($"Docker Engine for context '{dockerContext}' does not match the parent-approved Engine; no preparation was attempted.");
+
+        var effectiveResult = await run(dockerExecutable, ["info", "--format", "{{.ID}}"]);
+        if (effectiveResult.ExitCode != 0)
+            throw new InvalidOperationException($"Could not read DCP's effective Docker Engine for context '{dockerContext}'; no preparation was attempted: {effectiveResult.Stderr.Trim()}");
+        var effective = effectiveResult.Stdout.Trim();
+        if (string.IsNullOrWhiteSpace(effective) || effective.Contains('\n') || effective.Contains('\r') ||
+            !string.Equals(effective, actual, StringComparison.Ordinal))
+            throw new InvalidOperationException($"DCP's effective Docker Engine changed from approved Engine '{actual}' for context '{dockerContext}'; no preparation was attempted.");
         return actual;
     }
 

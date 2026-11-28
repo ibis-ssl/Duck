@@ -128,7 +128,7 @@ public sealed class SimulationLauncherTests
                 (_, _) => { calls++; return Task.FromResult((0, "engine-123", string.Empty)); },
                 processPath: selectedDirectory, isWindows: true, workingDirectory: sandbox.Path));
 
-        Assert.Contains("differs from the executable DCP resolves", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("ErrDot", failure.Message, StringComparison.Ordinal);
         Assert.Equal(0, calls);
     }
 
@@ -161,6 +161,62 @@ public sealed class SimulationLauncherTests
                 isWindows: true, skipCurrentDirectory: true));
 
         Assert.Contains("PATHEXT contains whitespace", failure.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DefaultDockerCommandRejectsCurrentDirectoryCandidateBeforeIdentityRead()
+    {
+        using var sandbox = new TemporaryDirectory("duck-dcp-cwd-default-command-");
+        var selectedDirectory = Directory.CreateDirectory(Path.Combine(sandbox.Path, "selected")).FullName;
+        File.WriteAllText(Path.Combine(selectedDirectory, "docker.exe"), "selected Docker CLI");
+        File.WriteAllText(Path.Combine(sandbox.Path, "docker.exe"), "CWD shadow");
+
+        var failure = Assert.Throws<InvalidOperationException>(() =>
+            Launcher.ResolveDcpDockerExecutablePath("docker", selectedDirectory, ".exe",
+                isWindows: true, workingDirectory: sandbox.Path, skipCurrentDirectory: false));
+
+        Assert.Contains("ErrDot", failure.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task DcpIdentityChecksUseAmbientPathextAndSameLookupForApprovalAndHandoff()
+    {
+        using var sandbox = new TemporaryDirectory("duck-dcp-ambient-lookup-");
+        var oldPath = Environment.GetEnvironmentVariable("PATH");
+        var oldPathExt = Environment.GetEnvironmentVariable("PATHEXT");
+        var oldDirectory = Environment.CurrentDirectory;
+        try
+        {
+            var workingDirectory = Directory.CreateDirectory(Path.Combine(sandbox.Path, "work")).FullName;
+            Environment.CurrentDirectory = workingDirectory;
+            var docker = Path.Combine(sandbox.Path, "docker.cmd");
+            File.WriteAllText(docker, "selected Docker CLI");
+            File.WriteAllText(Path.Combine(sandbox.Path, "docker.exe"), "PATH order decoy");
+            Environment.SetEnvironmentVariable("PATH", sandbox.Path);
+            Environment.SetEnvironmentVariable("PATHEXT", ".CMD;.EXE");
+            var calls = new List<string>();
+
+            Task<(int ExitCode, string Stdout, string Stderr)> Capture(string executable, IReadOnlyList<string> arguments)
+            {
+                calls.Add(executable);
+                var stdout = arguments.SequenceEqual(["context", "show"]) ? "default\n" : "engine-ambient\n";
+                return Task.FromResult((0, stdout, string.Empty));
+            }
+
+            var approved = await Launcher.ReadDockerEngineIdForDcpAsync(docker, "default", Capture, isWindows: true);
+            var rechecked = await Launcher.VerifyDcpDockerIdentityAsync(docker, "default", approved, Capture,
+                isWindows: true);
+
+            Assert.Equal("engine-ambient", rechecked);
+            Assert.Equal(6, calls.Count);
+            Assert.All(calls, executable => Assert.Equal(Path.GetFullPath(docker), executable));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PATH", oldPath);
+            Environment.SetEnvironmentVariable("PATHEXT", oldPathExt);
+            Environment.CurrentDirectory = oldDirectory;
+        }
     }
 
     [Fact]
@@ -285,6 +341,15 @@ public sealed class SimulationLauncherTests
             await File.WriteAllTextAsync(docker, $$"""
                 #!/bin/sh
                 printf '%s\n' "$*" >> "$DUCK_TEST_DOCKER_LOG"
+                if [ "$1" = context ] && [ "$2" = show ]; then
+                  printf 'desktop-linux\n'
+                  exit 0
+                fi
+                if { [ "$3" = info ] && [ "$4" = --format ] && [ "${#5}" -lt 20 ]; } ||
+                   { [ "$1" = info ] && [ "$2" = --format ]; }; then
+                  printf 'duck-test-engine\n'
+                  exit 0
+                fi
                 if [ "$3" = info ]; then
                   printf '{"Mirrors":[],"IndexConfigs":{},"InsecureRegistryCIDRs":["127.0.0.0/8","::1/128"]}\n'
                   exit 0
@@ -334,7 +399,7 @@ public sealed class SimulationLauncherTests
             var planCommands = await File.ReadAllLinesAsync(dockerLog);
             Assert.NotEmpty(planCommands);
                     Assert.All(planCommands, command => Assert.True(command.Contains("image inspect", StringComparison.Ordinal) ||
-                        command.Contains("info --format {{.ID}}", StringComparison.Ordinal)));
+                        command.Contains("info --format {{.ID}}", StringComparison.Ordinal) || command == "context show"));
         }
         finally { DeleteFileBasedOutput(sandbox); sandbox.Delete(recursive: true); }
     }
@@ -378,7 +443,7 @@ public sealed class SimulationLauncherTests
                     var planningCommands = await File.ReadAllLinesAsync(dockerLog);
                     Assert.NotEmpty(planningCommands);
                     Assert.All(planningCommands, command => Assert.True(command.Contains("image inspect", StringComparison.Ordinal) ||
-                        command.Contains("info --format {{.ID}}", StringComparison.Ordinal)));
+                        command.Contains("info --format {{.ID}}", StringComparison.Ordinal) || command == "context show"));
                     Assert.DoesNotContain(planningCommands, command => command.Contains(" pull ", StringComparison.Ordinal) ||
                         command.Contains(" run ", StringComparison.Ordinal));
                     Assert.False(Directory.Exists(output));
@@ -422,7 +487,7 @@ public sealed class SimulationLauncherTests
                     var commands = await File.ReadAllLinesAsync(dockerLog);
                     Assert.NotEmpty(commands);
                     Assert.All(commands, command => Assert.True(command.Contains("image inspect", StringComparison.Ordinal) ||
-                        command.Contains("info --format {{.ID}}", StringComparison.Ordinal)));
+                        command.Contains("info --format {{.ID}}", StringComparison.Ordinal) || command == "context show"));
                     Assert.DoesNotContain(commands, command => command.Contains(" pull ", StringComparison.Ordinal) ||
                         command.Contains(" run ", StringComparison.Ordinal));
                     observed.Add("after approval: validation rejected; no pull, generation, Proto placement, publish, or build");
@@ -492,7 +557,7 @@ public sealed class SimulationLauncherTests
             var commands = await File.ReadAllLinesAsync(dockerLog);
             Assert.NotEmpty(commands);
             Assert.All(commands, command => Assert.True(command.Contains("image inspect", StringComparison.Ordinal) ||
-                command.Contains("info --format {{.ID}}", StringComparison.Ordinal)));
+                command.Contains("info --format {{.ID}}", StringComparison.Ordinal) || command == "context show"));
             var aliasInspections = commands.Where(command => command.EndsWith(wrongDefaultAlias.Reference, StringComparison.Ordinal)).ToArray();
             Assert.Contains(aliasInspections, command => command.Contains("inspect --platform linux/amd64", StringComparison.Ordinal));
             Assert.Contains(aliasInspections, command => command.Contains("image inspect --format", StringComparison.Ordinal) &&
@@ -531,7 +596,7 @@ public sealed class SimulationLauncherTests
             var commands = await File.ReadAllLinesAsync(dockerLog);
             Assert.Contains(commands, command => command.Contains(" run ", StringComparison.Ordinal));
             Assert.All(commands, command => Assert.True(command.Contains("image inspect", StringComparison.Ordinal) ||
-                command.Contains(" run ", StringComparison.Ordinal) || command.Contains("info --format {{.ID}}", StringComparison.Ordinal)));
+                command.Contains(" run ", StringComparison.Ordinal) || command.Contains("info --format {{.ID}}", StringComparison.Ordinal) || command == "context show"));
             Assert.DoesNotContain(commands, command => command.Contains(" pull ", StringComparison.Ordinal));
             Assert.True(File.Exists(Path.Combine(output, "cm4-transport-control")));
             Assert.True(File.Exists(Path.Combine(output, "cm4-transport-control.sha256")));
@@ -603,7 +668,7 @@ public sealed class SimulationLauncherTests
             var commands = await File.ReadAllLinesAsync(dockerLog);
             Assert.NotEmpty(commands);
             Assert.All(commands, command => Assert.True(command.Contains("image inspect", StringComparison.Ordinal) ||
-                command.Contains("info --format {{.ID}}", StringComparison.Ordinal)));
+                command.Contains("info --format {{.ID}}", StringComparison.Ordinal) || command == "context show"));
             Assert.DoesNotContain(commands, command => command.Contains(" pull ", StringComparison.Ordinal) ||
                 command.Contains(" run ", StringComparison.Ordinal));
             Assert.False(Directory.Exists(output));
@@ -642,7 +707,7 @@ public sealed class SimulationLauncherTests
             Assert.False(File.Exists(Path.Combine(output, "cm4-transport-control.sha256")));
             Assert.Equal("concurrent writer", await File.ReadAllTextAsync(partialArtifact));
             var commands = File.Exists(dockerLog) ? await File.ReadAllLinesAsync(dockerLog) : [];
-            Assert.All(commands, command => Assert.Contains("info --format {{.ID}}", command, StringComparison.Ordinal));
+            Assert.All(commands, command => Assert.True(command.Contains("info --format {{.ID}}", StringComparison.Ordinal) || command == "context show"));
         }
         finally { DeleteFileBasedOutput(sandbox); sandbox.Delete(recursive: true); }
     }
@@ -677,8 +742,8 @@ public sealed class SimulationLauncherTests
             Assert.NotEqual(0, plan.ExitCode);
             Assert.Contains("does not match the parent-approved Engine", plan.Stderr, StringComparison.Ordinal);
             var commands = await File.ReadAllLinesAsync(selectedLog);
-            Assert.Single(commands);
-            Assert.Contains("info --format {{.ID}}", Assert.Single(commands), StringComparison.Ordinal);
+            Assert.Contains("context show", commands, StringComparer.Ordinal);
+            Assert.DoesNotContain(commands, command => command.Contains("image inspect", StringComparison.Ordinal));
             Assert.False(File.Exists(decoyLog));
             Assert.False(Directory.Exists(output));
         }
@@ -708,7 +773,7 @@ public sealed class SimulationLauncherTests
             var commands = await File.ReadAllLinesAsync(dockerLog);
             Assert.NotEmpty(commands);
             Assert.All(commands, command => Assert.True(command.Contains("image inspect", StringComparison.Ordinal) ||
-                command.Contains("info --format {{.ID}}", StringComparison.Ordinal)));
+                command.Contains("info --format {{.ID}}", StringComparison.Ordinal) || command == "context show"));
             Assert.DoesNotContain(commands, command => command.Contains(" pull ", StringComparison.Ordinal) ||
                 command.Contains(" run ", StringComparison.Ordinal));
             Assert.False(Directory.Exists(output));
@@ -728,6 +793,13 @@ public sealed class SimulationLauncherTests
             args = sys.argv[1:]
             with open(os.environ["DUCK_TEST_DOCKER_LOG"], "a", encoding="utf-8") as log:
                 log.write(" ".join(args) + "\n")
+            if args == ["context", "show"]:
+                print("desktop-linux")
+                sys.exit(0)
+            if args in (["--context", "desktop-linux", "info", "--format", "{{.ID}}"],
+                        ["info", "--format", "{{.ID}}"]):
+                print("duck-test-engine")
+                sys.exit(0)
             if "info" in args:
                 print('{"Mirrors":[],"IndexConfigs":{},"InsecureRegistryCIDRs":["127.0.0.0/8","::1/128"]}')
                 sys.exit(0)

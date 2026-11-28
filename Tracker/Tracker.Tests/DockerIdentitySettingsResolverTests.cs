@@ -94,7 +94,7 @@ public sealed class DockerIdentitySettingsResolverTests
             DockerIdentitySettingsResolver.ResolveDcpDockerExecutable(selected, selectedDirectory, null,
                 isWindows: true, workingDirectory: directory.Path, skipCurrentDirectory: false));
 
-        Assert.Contains("differs from the executable DCP resolves", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("ErrDot", failure.Message, StringComparison.Ordinal);
         var withSearchDisabled = DockerIdentitySettingsResolver.ResolveDcpDockerExecutable(selected, selectedDirectory, null,
             isWindows: true, workingDirectory: directory.Path, skipCurrentDirectory: true);
         Assert.Equal(Path.GetFullPath(selected), withSearchDisabled);
@@ -138,6 +138,21 @@ public sealed class DockerIdentitySettingsResolverTests
                 string.Join(';', $"\"{selectedDirectory}\"", selectedDirectory), null,
                 isWindows: true, workingDirectory: directory.Path, skipCurrentDirectory: true));
         Assert.Contains("quoted entry", quotedFailure.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DcpDockerResolverRejectsCurrentDirectoryCandidateForDefaultDockerCommand()
+    {
+        using var directory = new TemporaryDirectory();
+        var selectedDirectory = Directory.CreateDirectory(Path.Combine(directory.Path, "selected")).FullName;
+        File.WriteAllText(Path.Combine(selectedDirectory, "docker.exe"), "selected docker");
+        File.WriteAllText(Path.Combine(directory.Path, "docker.exe"), "current directory docker");
+
+        var failure = Assert.Throws<InvalidOperationException>(() =>
+            DockerIdentitySettingsResolver.ResolveDcpDockerExecutable("docker", selectedDirectory, ".exe",
+                isWindows: true, workingDirectory: directory.Path, skipCurrentDirectory: false));
+
+        Assert.Contains("ErrDot", failure.Message, StringComparison.Ordinal);
     }
 
     [Fact]

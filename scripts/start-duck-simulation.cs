@@ -45,10 +45,16 @@ static class Launcher
             }
 
             EnsureWindows();
+            var dockerPathExt = Environment.GetEnvironmentVariable("PATHEXT");
+            var dockerWorkingDirectory = root;
+            var dockerSkipCurrentDirectory = Environment.GetEnvironmentVariable("NoDefaultCurrentDirectoryInExePath") is not null;
+            var dockerProcessPath = options.PlayMatch
+                ? PrependExecutableDirectoryToPath(docker, Environment.GetEnvironmentVariable("PATH"))
+                : null;
             if (options.PlayMatch)
                 docker = ResolveDcpDockerExecutablePath(docker,
-                    PrependExecutableDirectoryToPath(docker, Environment.GetEnvironmentVariable("PATH")),
-                    Environment.GetEnvironmentVariable("PATHEXT"), workingDirectory: root);
+                    dockerProcessPath, dockerPathExt, workingDirectory: dockerWorkingDirectory,
+                    skipCurrentDirectory: dockerSkipCurrentDirectory);
             var dotnet = FindExecutable("dotnet") ?? throw new InvalidOperationException(".NET SDK 10.0 is required; dotnet was not found.");
             var sdkList = await CaptureAsync(dotnet, "--list-sdks");
             if (sdkList.ExitCode != 0 || !sdkList.Stdout.Split('\n').Any(line => line.TrimStart().StartsWith("10.0.", StringComparison.Ordinal)))
@@ -59,7 +65,9 @@ static class Launcher
             ValidateStackId(stackId);
             var artifactDirectory = Path.Combine(root, "artifacts", "duck-simulation", stackId);
             var dockerEngineId = options.PlayMatch
-                ? await ReadDockerEngineIdForDcpAsync(docker, WindowsMatchDockerContext, workingDirectory: root)
+                ? await ReadDockerEngineIdForDcpAsync(docker, WindowsMatchDockerContext,
+                    processPath: dockerProcessPath, pathExt: dockerPathExt, workingDirectory: dockerWorkingDirectory,
+                    skipCurrentDirectory: dockerSkipCurrentDirectory)
                 : null;
             var approvedMissingInputs = options.PrepareMissing;
             MatchPreparationReadOnlyPlan? inputPlan = null;
@@ -86,7 +94,8 @@ static class Launcher
                     await ValidateApprovedMatchPreparationAsync(dotnet, root, options,
                         options.PrepareMissing || approvedMissingInputs, inputPlan, matchInputOutputPath);
                     await VerifyDcpDockerIdentityAsync(docker, WindowsMatchDockerContext, dockerEngineId,
-                        workingDirectory: root);
+                        processPath: dockerProcessPath, pathExt: dockerPathExt, workingDirectory: dockerWorkingDirectory,
+                        skipCurrentDirectory: dockerSkipCurrentDirectory);
                     await PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment, prepareMissing: approvedMissingInputs,
                         expectedMissingStores: protoPlan.MissingStores, expectedPlan: protoPlan);
                 });
@@ -159,10 +168,13 @@ static class Launcher
                 ["DUCK_ASPIRE_STACK_ID"] = stackId, ["DUCK_ASPIRE_FIXTURE_MANIFEST"] = fixtureManifest,
                 ["Testing__IdentityControl__DockerContext"] = options.PlayMatch ? WindowsMatchDockerContext : null,
                 ["Testing__IdentityControl__ExpectedEngineId"] = dockerEngineId,
-                ["Testing__IdentityControl__DockerExecutable"] = docker
+                ["Testing__IdentityControl__DockerExecutable"] = docker,
+                ["PATHEXT"] = options.PlayMatch ? dockerPathExt : null,
+                ["NoDefaultCurrentDirectoryInExePath"] = options.PlayMatch
+                    ? Environment.GetEnvironmentVariable("NoDefaultCurrentDirectoryInExePath") : null
             };
             if (options.PlayMatch)
-                environment["PATH"] = PrependExecutableDirectoryToPath(docker, Environment.GetEnvironmentVariable("PATH"));
+                environment["PATH"] = dockerProcessPath;
             foreach (var setting in gitEnvironment) environment[setting.Key] = setting.Value;
 
             Directory.SetCurrentDirectory(root);
@@ -174,7 +186,8 @@ static class Launcher
                 EnsureOwnedOutputPath(root, matchInputOutputPath, "AppHost match input output");
                 EnsureOwnedOutputPath(root, artifactDirectory, "match result output");
                 await VerifyDcpDockerIdentityAsync(docker, WindowsMatchDockerContext, dockerEngineId!,
-                    workingDirectory: root);
+                    processPath: dockerProcessPath, pathExt: dockerPathExt, workingDirectory: dockerWorkingDirectory,
+                    skipCurrentDirectory: dockerSkipCurrentDirectory);
             }
             await RunCheckedAsync(dotnet, ["publish", publishProject, "--configuration", "Release", "-m:1", "/nr:false"],
                 root, environment, $"Publish {publishProject}");
@@ -188,7 +201,8 @@ static class Launcher
             {
                 EnsureOwnedOutputPath(root, matchInputOutputPath, "AppHost match input output");
                 await VerifyDcpDockerIdentityAsync(docker, WindowsMatchDockerContext, dockerEngineId!,
-                    workingDirectory: root);
+                    processPath: dockerProcessPath, pathExt: dockerPathExt, workingDirectory: dockerWorkingDirectory,
+                    skipCurrentDirectory: dockerSkipCurrentDirectory);
             }
             await RunCheckedAsync(dotnet, appHostBuildArguments.ToArray(), root, environment, "Build AppHost");
 
@@ -202,7 +216,8 @@ static class Launcher
             {
                 if (options.PlayMatch)
                     await VerifyDcpDockerIdentityAsync(docker, WindowsMatchDockerContext, dockerEngineId!,
-                        workingDirectory: root);
+                        processPath: dockerProcessPath, pathExt: dockerPathExt, workingDirectory: dockerWorkingDirectory,
+                        skipCurrentDirectory: dockerSkipCurrentDirectory);
                 await RunCheckedAsync(dotnet, prepareArguments, root, null, "Prepare fixed Windows match inputs");
             }
             var required = new List<string> { "Testing/Duck.Testing.AppHost/bin/Debug/net10.0/Duck.Testing.AppHost.exe" };
@@ -228,7 +243,8 @@ static class Launcher
             environment["DUCK_LAUNCHER_REDIRECTED_OUTPUT"] = "1";
             if (options.PlayMatch)
                 await VerifyDcpDockerIdentityAsync(docker, WindowsMatchDockerContext, dockerEngineId!,
-                    workingDirectory: root);
+                    processPath: dockerProcessPath, pathExt: dockerPathExt, workingDirectory: dockerWorkingDirectory,
+                    skipCurrentDirectory: dockerSkipCurrentDirectory);
             var exit = await RunLoggedAsync(appHostExe, [], root, environment, logPath,
                 CreateFailureCleanup(options.Persistent, () => StopPersistentAsync(docker, stackId)));
             if (exit != 0)
@@ -2075,13 +2091,16 @@ static class Launcher
 
     internal static async Task<string> ReadDockerEngineIdForDcpAsync(string docker, string context,
         Func<string, IReadOnlyList<string>, Task<(int ExitCode, string Stdout, string Stderr)>>? capture = null,
-        string? processPath = null, string? pathExt = null, bool? isWindows = null, string? workingDirectory = null)
+        string? processPath = null, string? pathExt = null, bool? isWindows = null, string? workingDirectory = null,
+        bool? skipCurrentDirectory = null)
     {
         var windows = isWindows ?? OperatingSystem.IsWindows();
         var selectedPath = PrependExecutableDirectoryToPath(docker,
             processPath ?? Environment.GetEnvironmentVariable("PATH"), windows);
+        pathExt ??= Environment.GetEnvironmentVariable("PATHEXT");
+        workingDirectory ??= Environment.CurrentDirectory;
         var resolvedDcpCli = ResolveDcpDockerExecutablePath(docker, selectedPath, pathExt, windows,
-            workingDirectory, Environment.GetEnvironmentVariable("NoDefaultCurrentDirectoryInExePath") is not null);
+            workingDirectory, skipCurrentDirectory ?? Environment.GetEnvironmentVariable("NoDefaultCurrentDirectoryInExePath") is not null);
         capture ??= async (executable, arguments) =>
         {
             var result = await CaptureAsync(executable, [.. arguments]);
@@ -2109,10 +2128,11 @@ static class Launcher
 
     internal static async Task<string> VerifyDcpDockerIdentityAsync(string docker, string context, string expectedEngineId,
         Func<string, IReadOnlyList<string>, Task<(int ExitCode, string Stdout, string Stderr)>>? capture = null,
-        string? processPath = null, string? pathExt = null, bool? isWindows = null, string? workingDirectory = null)
+        string? processPath = null, string? pathExt = null, bool? isWindows = null, string? workingDirectory = null,
+        bool? skipCurrentDirectory = null)
     {
         var actualEngineId = await ReadDockerEngineIdForDcpAsync(docker, context, capture,
-            processPath, pathExt, isWindows, workingDirectory).ConfigureAwait(false);
+            processPath, pathExt, isWindows, workingDirectory, skipCurrentDirectory).ConfigureAwait(false);
         if (!string.Equals(actualEngineId, expectedEngineId, StringComparison.Ordinal))
             throw new InvalidOperationException($"The Docker CLI, context, or effective Engine changed from approved Engine '{expectedEngineId}' to '{actualEngineId}'; no match input was placed, fetched, generated, or started.");
         return actualEngineId;
@@ -2193,7 +2213,8 @@ static class Launcher
             if (!Path.IsPathRooted(workingDirectory))
                 throw new InvalidOperationException("DCP's Windows working directory is not absolute; no Docker identity or match preparation was attempted.");
             var cwdMatch = FindWindowsCommand(workingDirectory, extensions);
-            if (cwdMatch is not null) return cwdMatch;
+            if (cwdMatch is not null)
+                throw new InvalidOperationException($"DCP's Windows current-directory lookup resolves 'docker' to '{cwdMatch}', which Go os/exec rejects with ErrDot by default; no Docker identity or match preparation was attempted.");
         }
 
         var entries = (processPath ?? string.Empty).Split(windows ? ';' : ':', StringSplitOptions.RemoveEmptyEntries);

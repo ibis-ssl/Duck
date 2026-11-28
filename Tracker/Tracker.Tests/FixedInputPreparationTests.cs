@@ -139,6 +139,54 @@ public sealed class FixedInputPreparationTests
     }
 
     [Fact]
+    public async Task DirectPreparationRechecksEffectiveEngineAfterConsentBeforeAnyPullOrGeneration()
+    {
+        var root = Directory.CreateTempSubdirectory("duck-direct-effective-engine-drift-");
+        try
+        {
+            _ = CreateSourceAndOutputPair(root.FullName, Path.Combine(root.FullName, "seed"));
+            var java = Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "AutoRefGameLogAgent");
+            Directory.CreateDirectory(java);
+            await File.WriteAllTextAsync(Path.Combine(java, "AutoRefGameLogAgent.java"), "class AutoRefGameLogAgent {}\n");
+            var output = Path.Combine(root.FullName, "out");
+            var engine = "approved-engine";
+            var confirmed = false;
+            var preparations = new List<string[]>();
+            Task<(int ExitCode, string Stdout, string Stderr)> Run(string _, IReadOnlyList<string> arguments)
+            {
+                var args = arguments.ToArray();
+                if (args.Contains("pull") || args.Contains("run")) preparations.Add(args);
+                if (args.SequenceEqual(["context", "show"])) return Task.FromResult((0, "desktop-linux\n", ""));
+                if (args.SequenceEqual(["--context", "desktop-linux", "info", "--format", "{{.ID}}"]))
+                    return Task.FromResult((0, "approved-engine\n", ""));
+                if (args.SequenceEqual(["info", "--format", "{{.ID}}"]))
+                    return Task.FromResult((0, engine + "\n", ""));
+                if (args.Contains("image")) return Task.FromResult((1, "", "Error response from daemon: No such image"));
+                if (args.Contains("{{json .RegistryConfig}}", StringComparer.Ordinal))
+                    return Task.FromResult((0, "{\"Mirrors\":null,\"IndexConfigs\":null,\"InsecureRegistryCIDRs\":null}", ""));
+                if (args.Contains("pull") || args.Contains("run")) return Task.FromResult((0, "", ""));
+                return Task.FromResult((0, "", ""));
+            }
+
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => MatchInputPreparation.PrepareAsync(
+                root.FullName, output, includeAutoRefAgent: true, allowFetch: false, run: Run,
+                confirmFetch: _ =>
+                {
+                    confirmed = true;
+                    engine = "changed-effective-engine";
+                    return Task.FromResult(true);
+                }, directMatchMode: true,
+                dockerTarget: new MatchInputPreparation.DockerTarget("docker", "desktop-linux", "approved-engine")));
+
+            Assert.True(confirmed);
+            Assert.Contains("effective", error.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Empty(preparations);
+            Assert.False(Directory.Exists(output));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task BuilderPlanAndExecutionAcceptTheSamePinnedPlatformDigestAndRejectMismatch()
     {
         var root = Directory.CreateTempSubdirectory("duck-match-builder-digest-");
