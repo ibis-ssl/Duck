@@ -51,18 +51,24 @@ Windows 上の `AppHost` と `Docker Desktop` の比較モードでは、同一�
 
 上記の課題別の記述は各段階の設計契約を示す。現在の比較受入経路は以下の処理を行う。
 
-現在の比較受入では `DriveToActiveAsync` が `NORMAL_START` までの状態遷移を確認する。試合継続の `ContinueMatchUntilPostGameAsync` では別の条件で `FORCE_START` を選択する。審判観測が `STOP` または `HALT`、API の状態が `Stop` で、終了時刻による次の段階への移行が優先されない場合に、次の審判指令と API の次指令が `FORCE_START` で一致する場合に限る。現在の API 状態と観測の段階・指令・状態の一致、次指令と操作の対象チーム `UNKNOWN`、操作の `READY_MANUAL`、継続を妨げる条件がないことを確認して送信する。過去の #102 の開始手順とは別の機能である。
+現在の比較受入では `DriveToActiveAsync` が `NORMAL_START` までの状態遷移を確認する。
+
+- 通常開始: 現在の準備指令・指令番号・段階・チーム名・得点・次指令を保つ。審判情報の `PREPARE_KICKOFF_BLUE` または `PREPARE_KICKOFF_YELLOW` と、API の指令と状態がともに `Kickoff` であること、前半または後半の開始前の準備段階、得点、対象チームの一致を確認する。審判情報の次指令は `NORMAL_START`、API の次指令は `KICKOFF` と対象チームである。送信前に現在の API 情報を再読し、対応する段階・指令・状態・得点・次指令が一致し、`NORMAL_START` の対象 `UNKNOWN`、`READY_AUTO`、継続を妨げる条件なしの場合に送信する。
+- 開始済み: 準備の直後の指令番号で `NormalStart`、前半または後半、チーム名・得点が同じで、先行する時刻がある場合は新しい時刻を持ち、API の段階が対応し、指令が `NormalStart`、状態が `Kickoff` または `Running` の開始済み状態なら再送しない。
+- 試合継続: `ContinueMatchUntilPostGameAsync` は通常開始とは別の機能である。休憩段階 `NormalHalfTime` は残時間にかかわらず他の操作より先に扱い、審判の `STOP` または `HALT` で残時間が 0 以下の場合に限り `NEXT_STAGE`、それ以外は待機する。休憩段階以外の `HALT` は API の `Halt` と対応し、`RESUME_FROM_HALT` を選ぶ。審判の `HALT` と API の `Stop` は対応しない。
+- 試合継続の `FORCE_START`: 前半・後半の残時間による段階移行が優先されず、審判の `STOP` と API の `Stop` が対応し、次の審判指令と API の次指令が `FORCE_START` で一致する場合に選ぶ。現在の API 状態と観測の段階・指令・状態の一致、次指令と操作の対象チーム `UNKNOWN`、操作の `READY_MANUAL`、継続を妨げる条件がないことを確認して送信する。過去の #102 の開始手順とは別である。
 
 通常の `Tracker.Tests` のビルドでは全体受入試験を含めない。`RunAspireFullStackAcceptance=true` を指定したときだけ対象の試験を含める。CI は AppHost を起動し、準備完了後に試験を実行する。開発環境でも起動担当が AppHost を起動する。
 
-図は移動確認の `FullStack_ReachesActiveRefereeAndMovesCraneRobot` に限る。この試験メソッドは AppHost を起動せず、`DUCK_ASPIRE_STACK_ID` と実行ごとの設定ファイルから対象を特定する。動的な接続先を解決し、次の処理を行う。
+図は移動確認の `FullStack_ReachesActiveRefereeAndMovesCraneRobot` に限る。この試験メソッドは AppHost を起動せず、`DUCK_ASPIRE_STACK_ID` と実行ごとの設定ファイルから対象を特定する。動的な接続先を解決する。図の点線内は起動済み AppHost の同一実行に属する資源であり、試験の判定と診断出力はその外側で行う。
 
 | 処理 | 試験側の操作と観測 |
 | --- | --- |
 | `HALT` とチーム名確認 | 試験 → Game Controller は `WebSocket` 操作。Game Controller → RefereeDriver は内部 `UDP` の審判情報、RefereeDriver → 試験は `HTTP` の観測結果。 |
 | 初期配置と `Vision` 確認 | 試験 → `Simulator control relay` は `HTTP`、中継 → Simulator は内部 `UDP` の配置要求。DebugHost の観測結果を読む。 |
 | `ACTIVE` へ移行 | Game Controller の状態遷移（`HALT`、`STOP`、`PREPARE`、`NORMAL_START`）を操作し、RefereeDriver で進行状態を確認する。 |
-| 移動と比較 | Simulator → Duck RuntimeHost・DebugHost は内部 `UDP` の `Vision`、`Tracker` → DebugHost は追跡結果の内部 `UDP`。DebugHost → 試験は `HTTP` の観測結果。 |
+| 比較用入力と観測 | Simulator → Duck RuntimeHost・TIGERs・ER-Force・DebugHost は内部 `UDP` の `Vision`。Duck、TIGERs、ER-Force → DebugHost は追跡結果の内部 `UDP`。DebugHost は追跡処理・送信をせず、受信と比較の観測結果を `HTTP` で返す。 |
+| 移動・比較・最終審判の判定 | 試験は DebugHost の新しい黄色ロボット検出から移動を判定し、比較結果の 3 役割・3 組を確認する。RefereeDriver の状態を再読し、移動・比較・最終審判の条件を判定する。全体図のこの処理を次の詳細図に示す。 |
 | 結果と後始末 | 試験は受入結果と診断を保存する。起動担当は同一実行の資源の後始末を行う。 |
 | 同一ロックの競合試験（図とは別） | `SecondAppHostWithSameLockIsRejectedWithoutDisruptingFirstStack` は CI の先行 AppHost を引き継ぎ、開発環境では先行側も起動する。両方で同じロックの 2 台目を起動し、競合による異常終了、2 台目の所有コンテナなし、先行プロセスとコンテナ ID の維持を確認する。別ロックの 2 試合の並列実行を確認する試験ではない。 |
 
@@ -70,7 +76,7 @@ Windows 上の `AppHost` と `Docker Desktop` の比較モードでは、同一�
 
 ![移動・比較・審判状態の判定](tracker-tests-fullstack-motion-detail.dio.svg)
 
-全体の信号待機期限は 2 分とする。`ACTIVE` 観測後の移動、比較、最終審判確認には共通の 60 秒の期限を使う。進行指令の監視は移動、比較、最終審判確認と並行する。監視の `IsActive` は、当初の #99 の `NormalStart`、`ForceStart` に加え、`DirectFreeBlue` と `DirectFreeYellow` も進行中とする。状態喪失時に相手の待機を中断する契約は維持する。再開では同じ期限を使い、進行指令の新しい観測時刻と、それより新しい黄色ロボットの検出を再取得する。
+全体の信号待機期限は 2 分とする。`ACTIVE` 観測後の移動、比較、最終審判確認には共通の 60 秒の期限を使う。進行指令の監視は移動、比較、最終審判確認と並行する。監視の `IsActive` は、当初の #99 の `NormalStart`、`ForceStart` に加え、`DirectFreeBlue` と `DirectFreeYellow` も進行中とする。状態喪失時に相手の待機を中断する契約は維持する。並行監視中の指令番号の不連続は状態喪失とは別の失敗であり、再開可否の判定へ進まない。再開では同じ期限を使い、進行指令の新しい観測時刻と、それより新しい黄色ロボットの検出を再取得する。
 
 | 事象 | 条件・期待する結果 |
 | --- | --- |
@@ -78,12 +84,13 @@ Windows 上の `AppHost` と `Docker Desktop` の比較モードでは、同一�
 | ロボットの移動 | 同じ `Yellow` のロボット ID が 100 mm 以上移動したことを確認する。 |
 | 比較・最終状態 | Duck、ER-Force、TIGERs の 3 役割、3 組の `Compared`、最終審判状態の準備完了と、進行指令・指令番号の一致を確認する。 |
 | 移動・比較・最終審判確認中の期限切れ | 期限による待機の中断は `DCP_MOTION_FAILURE` とする。最終審判確認中も進行指令を監視し、状態喪失と判定した場合は再開可否の判定へ進む。 |
+| 並行監視中の指令番号の不連続 | `HttpRefereeCommandSource` が次の指令番号を待つとき、同じ送信元・受信世代の適切な履歴でも欠けた番号を埋められなければ `RefereeCommandCounterGapException`（`REFEREE_COUNTER_GAP`）。監視が失敗し、移動・比較・最終確認を中断して、観測された状態の診断を残す。状態喪失による再開とは別の経路である。 |
 | 進行指令の喪失 | `HALT` または直接の再開指令を次に持つ `STOP` で、残り時間があれば再開を待つ。再開対象外、または再開可否の判定時点で `motionBudget.IsCancellationRequested` が真なら `REFEREE_STATE_LOSS`。状態喪失を観測した瞬間ではなく、診断の取得を含む処理後の判定時点で確認する。 |
 | 再開待ちの期限切れ | 残り時間で進行状態へ戻れなければ `DCP_MOTION_FAILURE`。再開成功時は新しい観測時刻と `Vision` を基準に戻る。 |
 | 進行指令の観測時刻の欠落 | `REFEREE_FIXTURE_FAILURE`。 |
 | 最終審判情報が未準備・欠落 | `REFEREE_FINAL_STATE_NOT_READY`。 |
 | 最終審判指令または直後の指令番号への変化 | `REFEREE_FINAL_STATE_CHANGED`。 |
-| 最終審判指令番号の不連続 | `REFEREE_COUNTER_GAP`。 |
+| 最終審判指令番号の不連続 | 最終状態の再読結果が進行時の指令番号とその直後の番号のどちらでもない場合、`REFEREE_COUNTER_GAP`。並行監視の例外とは別の最終判定であり、再開しない。 |
 
 ### 受入条件とテストの対応
 
@@ -96,9 +103,10 @@ Windows 上の `AppHost` と `Docker Desktop` の比較モードでは、同一�
 | 移動の入力境界 | `Yellow` の検出なし、別 ID、100 mm 未満は移動成功と判定しない。 | [`RobotMotionAcceptanceVerifierTests.cs`](../../Tracker.Tests/RobotMotionAcceptanceVerifierTests.cs) の `FindMovement_DoesNotTreatAFrameWithoutYellowDetectionsAsMovement`、`FindMovement_RequiresTheSameTeamAndRobotIdentity`、`FindMovement_RequiresTheMinimumDistanceAndReportsObservedMovement` |
 | 進行前の検出 | 古い検出では移動成功と判定せず、新しい基準からの移動だけを受け付ける。 | [`AspireFullStackAcceptanceTests.cs`](../../Tracker.Tests/AspireFullStackAcceptanceTests.cs) の `PreActiveCachedYellowFrameCannotSatisfyMotionAfterActiveBaseline` |
 | 比較待ちの期限超過 | 最後の観測応答を失敗診断に含める。 | 同上の `LiveComparisonWaitIncludesLastHealthResponseWhenPredicateTimesOut` |
+| 並行監視の指令番号の不連続に関係する入力境界 | 指令番号が飛んだ場合に失敗とし、別送信元の履歴を使わない。最終状態の再読とは別の検査。 | 同上の `HttpRefereeCommandSourceFailsClosedWhenCommandCounterSkips`、`HttpRefereeCommandSourceDoesNotFillCounterGapFromAnotherUdpSource` |
 | 最終状態の不一致 | 未準備、指令変更、指令番号欠番の理由を区別する。 | 同上の `FinalRefereeCheckRejectsNonReadyOrChangedActiveSnapshot` |
 | 審判状態の喪失 | 停止指令を受けた際に移動待ちを中断し、診断を返す。 | [`ActiveRefereeMotionWaitTests.cs`](../../Tracker.Tests/ActiveRefereeMotionWaitTests.cs) |
-| 進行状態への遷移 | `HALT` から停止・準備を経て `NORMAL_START` を確認し、準備なしの `FORCE_START` は拒否する。 | [`RefereeDriverFixtureTests.cs`](../../Tracker.Tests/RefereeDriverFixtureTests.cs) の `DriveToActiveAsyncResumesFromHaltThenAdvancesFromStop`、`DriveToActiveAsyncUsesNormalStartAfterPreparationCommand`、`DriveToActiveAsyncRejectsForceStartWithoutObservedPreparation` |
+| 進行状態への遷移 | `HALT` から停止・準備を経て `NORMAL_START` を確認し、準備なしの `FORCE_START` は拒否する。 | [`RefereeDriverFixtureTests.cs`](../../Tracker.Tests/RefereeDriverFixtureTests.cs) の `DriveToActiveAsyncResumesFromHaltThenAdvancesFromStop`、`DriveToActiveAsyncUsesNormalStartAfterPreparationCommand`、`DriveToActiveAsyncWaitsForCurrentNormalStartReadyAutoAction`、`DriveToActiveAsyncRejectsForceStartWithoutObservedPreparation` |
 | 直接の再開指令 | 公式の配置指令を観測し、進行指令を受け付ける。 | [`RefereeDriverFixtureTests.cs`](../../Tracker.Tests/RefereeDriverFixtureTests.cs) の `WaitForDirectFreeAfterStopAsyncObservesOfficialPlacementBeforeDirectFree`、`WaitForMotionWhileActiveAsyncAcceptsDirectFreeCommand` |
 | 試合継続の開始指令 | API と審判の一致、手動操作の準備完了を確認する。 | 同上の `ContinueMatchIssuesReadyManualForceStartForStoppedNextCommandEvenWhileClockHasTimeLeft`、`ContinueMatchWaitsWhenForceStartDoesNotMatchLatestApiContext`、`ContinueMatchWaitsWhenForceStartIsNotUnblockedManual` |
 | 所有者の異なる資源と後始末 | 所有資源だけを停止・削除する。 | [`DockerContainerWrapperLifecycleTests.cs`](../../Tracker.Tests/DockerContainerWrapperLifecycleTests.cs) の `GracefulShutdownStopsAndRemovesOnlyTheVerifiedOwnedContainer`、`OwnershipMismatchFailsReadinessAndLeavesTheForeignContainerUntouched` |
@@ -112,6 +120,7 @@ Windows 上の `AppHost` と `Docker Desktop` の比較モードでは、同一�
 | 再開を含む共通期限 | 状態喪失から再開し、新しい基準を取得しても 60 秒の期限が補充されないことを確認する。 |
 | 再開対象だが残り時間がない、または再開待ちで期限切れ | 再開可否の判定時点で期限超過済みの場合と再開待ち中の期限切れを区別する。 |
 | 進行指令の観測時刻の欠落 | 対応する観測時刻を取得できない場合に `REFEREE_FIXTURE_FAILURE` となることを確認する。 |
+| 並行監視中の指令番号不連続と他の処理の組み合わせ | 移動、比較、最終確認の各待機中に次の指令番号の欠落を検出し、`REFEREE_COUNTER_GAP` で失敗して相手の待機を中断する。再開可否へ進まないことと、最終確認自身の不連続による失敗経路とを区別する。 |
 | 最終審判確認中の期限切れと状態喪失 | 応答待ちの期限切れは `DCP_MOTION_FAILURE`、並行監視で状態喪失を検出した場合は再開可否の判定へ進むことを確認する。 |
 
 追加のテスト実装および実行は本整備の対象外とする。
