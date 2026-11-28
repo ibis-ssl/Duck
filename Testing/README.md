@@ -126,7 +126,9 @@ dotnet run --file scripts/start-duck-simulation.cs -- --stop-persistent --stack-
 dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 ```
 
-起動ツールは通信定義を既存の固定内容と照合し、CM4 補助プログラムと生成時入力の10行の照合ファイルを固定 Crane イメージ内の `cc` で生成します。AutoRef が有効な直接 `match` モードでは、固定 Sumatra イメージ内の JDK で Java agent を生成します。生成は通信なしの一時出力で行い、照合に合格した新規ファイルだけを AppHost の中間出力へ配置します。既存の不一致や不完全な成果物は上書きせず停止します。固定イメージの取得が必要な場合は、配布元と Linux/amd64 の固定 digest を確認し、`FETCH` または `--prepare-missing` の明示承諾後にだけ取得します。拒否、空入力、入力終了、非対話、既存データの不一致、生成・配置・再検査の失敗では試合を開始しません。転送イメージは引き続き固定ベースからこの Compose プロジェクトで生成します。
+起動ツールは、Proto、固定イメージ、CM4 補助プログラムと照合ファイルを読み取り専用で先に一括点検し、取得元・固定版・生成先を一つの計画として表示します。承諾は親ランチャーだけが受け、子の生成プロセスは計画済みの入力だけを扱います。固定 Crane イメージ内の `cc` で必要な成果物を通信なしの一時出力に生成し、照合に合格した組だけを AppHost の実際の出力先 `bin/Debug/net10.0` に配置します。既存の正しい組は再利用し、不一致や片方欠落は上書きせず停止します。拒否、空入力、入力終了、非対話、既存データの不一致、生成・配置・再検査の失敗では試合を開始しません。AutoRef agent は直接 `match` モードでだけ必要なときに生成します。転送イメージは引き続き固定ベースからこの Compose プロジェクトで生成します。
+
+標準構成の Crane builder は固定 `ce12b180…`、直接 `match` の Crane builder は別の固定 `40435ed8…` を使います。`ce12b180…` に `cc` があるかは未確認のため、存在・生成を確認できなければ停止します。直接 `match` の Sumatra は固定 OCI index 参照から取得し、Linux/amd64 の platform digest `0c05451f…` を照合します。この値を Docker image ID と比較しません。ホストの .NET 10 SDK、Git、Docker Desktop と WSL は事前に必要です。起動ツールはそれらを導入しません。
 
 初回に取得を明示承諾して起動する場合は、次の指定を使えます。
 
@@ -151,7 +153,7 @@ CM4 補助プログラムの要否は、起動経路とモードで決まりま�
 | `cm4-transport-control` と `cm4-transport-control.sha256` | 旧 DCP の `base`／`comparison` で CM4 simulator を使う場合と、旧 DCP の `match` で必要な Linux x64 補助プログラムと9ソース・本体を照合するファイルです。 | Windows の試合入口では、固定 Crane イメージ内の `cc` がある場合に通信なしで一時出力へ生成し、10行すべてを照合してから配置します。標準 Crane の現行 Linux/amd64 ダイジェストは固定していますが、その版にコンパイラーがあることと生成成功は未確認です。`cc` がない場合は試合を始めず停止します。固定版と照合ファイルに不一致がある既存出力は上書きしません。GitHub Actions は Ubuntu 上で生成します。共有ネットワーク名前空間構成では使いません。 |
 | `autoref-game-log-agent.jar` と `.sha256` | 直接 `match` の AutoRef コンテナに付ける Java エージェントです。AutoRef のモジュールが有効になった後、既存の `GameLogRecorder` を開始します。標準 `--play-match` の固定５入力には含めません。 | Windows の直接 `match` 起動でこのファイルが不足している場合だけ、固定 Sumatra イメージ内の JDK を使い、`javac --release 17` と `jar` で生成・照合します。既存出力が正しければ Sumatra は使いません。GitHub Actions は Ubuntu 上で既存ビルドスクリプトを実行してから AppHost をビルドします。 |
 
-コピー元は AppHost プロジェクトの `$(IntermediateOutputPath)` です。上記の `Debug` 手順では `Testing/Duck.Testing.AppHost/obj/Debug/net10.0` に準備し、ビルド時に `bin/Debug/net10.0` へコピーされます。`Release` など別の構成では中間出力先も変わります。Windows の標準試合入口と直接 `match` 入口は必要なファイルを起動前に共通手順で検査・生成します。既存の固定 Proto、イメージ、通信経路、試合既定時間は変更しません。
+Windows の標準試合入口と直接 `match` 入口は AppHost の実行先 `bin/Debug/net10.0` を準備先・参照先として共用し、同じ checkout の並行生成を排他します。Linux CI は Release／Debug の AppHost ビルドへ渡す staging として `obj` を使い、helper と照合ファイルの両方が出力へコピーされたことを検査します。既存の固定 Proto、イメージ、通信経路、試合既定時間は変更しません。
 
 一方、Crane の起動を補助する `crane-launch-overlay` は AppHost のビルドで Linux x64 向けに自動発行されます。この処理は CM4 補助プログラムや Java エージェントとは別です。
 
@@ -176,7 +178,7 @@ AppHost が異常終了したときは、端末に表示された起動ツール
 
 PR #135 で検討した旧 DCP での実現方式は採用していません。現行の Docker Compose では、CM4 を共有ネットワーク名前空間の起点とする方式を採用しています。失敗の実測記録と Docker 構成に関する仮説は分けて保持し、Docker 資源作成失敗の実測はありません。レビュー時に案として挙がった模擬器の応答先 `127.0.0.1`、機体制御側の指令 `12345/UDP`・設定 `12350/UDP`・応答用一斉送信、DCP 成立条件の再評価、I81-07H 重複見出しの整理は当時の記録であり、現在の構成や新しい実測の根拠にはしません（[PR #135 通常レビューの4件](https://github.com/ibis-ssl/Duck/pull/135#issuecomment-6997075946)）。
 
-Windows の標準 `--play-match` は Linux 補助プログラムを起動前に検査し、固定 Crane イメージに `cc` があれば通信なしのコンテナで生成・照合します。直接 `match` では、AutoRef エージェントが不足している場合だけ Sumatra イメージの JDK で生成します。どちらも生成物が不足、古い、または不一致なら試合を開始しません。固定 Crane の現行ダイジェスト上での `cc` の有無と実生成は未確認です。
+Windows の標準 `--play-match` は Linux 補助プログラムを起動前に検査し、固定標準 Crane `ce12b180…` に `cc` があれば通信なしのコンテナで生成・照合します。直接 `match` では別の固定 Crane `40435ed8…` を選び、AutoRef エージェントが不足している場合だけ固定 Sumatra の JDK で生成します。Sumatra の `0c05451f…` は OCI index digest ではなく Linux/amd64 platform digest です。どちらも生成物が不足、古い、または不一致なら試合を開始しません。標準 Crane の `cc` と現行版での実生成は未確認です。
 
 関連する実装・検証記録は [Aspire シミュレーションテスト環境](../Tracker/Design/Testing/aspire-simulation-test-environment.md) と [課題 49 のフォローアップ記録](../Tracker/Design/Testing/issue49-kickoff-api-phase-followup.md)を参照してください。
 

@@ -30,11 +30,18 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic -static \
   native/cm4-transport/control_main_posix.c \
   -o "$helper"
 
-if readelf --program-headers "$helper" | grep -q 'INTERP'; then
+program_headers=$(readelf --program-headers "$helper") || {
+  printf 'Could not inspect CM4 helper program headers with readelf.\n' >&2
+  exit 1
+}
+if printf '%s\n' "$program_headers" | grep -q 'INTERP'; then
   printf 'CM4 helper unexpectedly declares an ELF interpreter\n' >&2
   exit 1
 fi
-dynamic_entries=$(readelf --dynamic "$helper" 2>&1 || true)
+dynamic_entries=$(readelf --dynamic "$helper" 2>&1) || {
+  printf 'Could not inspect CM4 helper dynamic entries with readelf.\n' >&2
+  exit 1
+}
 if printf '%s\n' "$dynamic_entries" | grep -q '(NEEDED)'; then
   printf 'CM4 helper unexpectedly declares dynamic dependencies\n' >&2
   exit 1

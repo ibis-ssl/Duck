@@ -8,6 +8,49 @@ namespace Tracker.Tests;
 public sealed class LauncherProcessContractTests
 {
     [Fact]
+    public async Task CapturedPreparationChildFailsWithoutWaitingForItsOwnFetchPrompt()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var root = FindDuckRepositoryRoot();
+        using var temporary = Directory.CreateTempSubdirectory("duck-child-plan-");
+        var bin = Path.Combine(temporary.FullName, "bin");
+        Directory.CreateDirectory(bin);
+        var docker = Path.Combine(bin, "docker");
+        await File.WriteAllTextAsync(docker, "#!/bin/sh\nprintf 'Error response from daemon: No such image' >&2\nexit 1\n");
+        File.SetUnixFileMode(docker, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var output = Path.Combine(temporary.FullName, "apphost-output");
+        var start = new ProcessStartInfo("dotnet")
+        {
+            WorkingDirectory = root,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        foreach (var argument in new[] { "run", "--file", Path.Combine(root, "scripts", "prepare-match-inputs.cs"), "--",
+                     "--match-mode", "--output", output }) start.ArgumentList.Add(argument);
+        start.Environment["PATH"] = bin + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
+        start.Environment["DOTNET_NOLOGO"] = "1";
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the preparation child process.");
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        try { await process.WaitForExitAsync(timeout.Token); }
+        catch (OperationCanceledException)
+        {
+            process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync();
+            throw;
+        }
+        var capturedOutput = await stdout;
+        var capturedError = await stderr;
+
+        Assert.NotEqual(0, process.ExitCode);
+        Assert.Contains("was not approved", capturedError, StringComparison.Ordinal);
+        Assert.DoesNotContain("Enter FETCH", capturedOutput + capturedError, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(output));
+    }
+
+    [Fact]
     public async Task InteractivePreparationShowsExactPlanAndFetchesOnlyAfterApproval()
     {
         using var fixture = await SubmoduleFixture.CreateAsync();

@@ -82,9 +82,9 @@ Windows と Docker Desktop の固定構成では、先行版の標準起動で�
 
 起動時に現在の Git コミットと実行 ID を記録する。Proto は既存の起動前検査を通し、Docker Desktop の `desktop-linux`、Linux amd64 の固定５参照をローカルで確認する。対象は Simulator `a52b6bd`、CM4 `d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a`、Game Controller `3.20.3`、Crane `scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d`、転送の Dockerfile が指定する .NET runtime digest。イメージの ID、digest とプラットフォームを実行記録に残す。
 
-通常の `--play-match` は、試合を開始する前に Proto、既存の固定５イメージ、CM4 補助プログラムと生成時入力の照合ファイルを共通の準備経路で点検する。標準 `--play-match` の固定５入力に AutoRef agent は含まれない。正しいローカル入力はそのまま使う。不足の外部取得は、既存の公式配布元・固定版・明示承諾の手順を使い、取得対象と保存先をまとめて表示する。拒否、非対話、取得または再照合の失敗では試合を開始しない。生成物は専用の一時出力へ作り、検証済みの新規入力だけを所定のビルド入力へ配置する。既存の不一致データや作業コピーは上書きしない。
+通常の `--play-match` は AppHost より前に Proto、固定５イメージ、CM4 helper とその照合ファイルを読み取り専用で一括点検する。正しいローカル入力は再利用し、不足分の取得元・固定版・生成先を一つの計画にまとめて親ランチャーが表示する。子プロセスは承諾を尋ねず、親が承諾した対象に限定して実行する。拒否、非対話、取得または再照合の失敗では試合を開始しない。生成物は専用の一時出力へ作り、検証済みの組だけを AppHost 実行時に参照する `bin/Debug/net10.0` へ配置する。既存の不一致データや作業コピーは上書きしない。AutoRef agent は別途、直接 `match` モードでだけ不足時に生成する。
 
-CM4 helper の生成には固定 Crane イメージ内の `cc` を使う。標準 Crane の Linux/amd64 ダイジェストは `ce12b180bc689c792178b9c0990038f5f3acab9fd461f914356167cd170d47ac` だが、この固定版で `cc` が存在するか、生成に成功するかは未確認である。ツールがない場合は明示して試合を開始しない。#178 の別 Crane ダイジェストでの生成実測を標準版の能力証明として扱わない。直接 `match` では AutoRef agent が不足している場合だけ、同じ `0c05451f26aeb21bffde4c3d6858b6f441bd6bfaf8286f0ecd799241cb1fbc6c` Sumatra イメージを取得承諾の方針に従って使い、Java 17 向け JAR を生成・照合する。
+CM4 helper の生成にはモードごとに固定した Crane イメージ内の `cc` を使う。標準 Crane の Linux/amd64 digest は `ce12b180bc689c792178b9c0990038f5f3acab9fd461f914356167cd170d47ac`、直接 `match` 用 Crane の digest は `40435ed83e7a6c4f79a029fe576f1e3c771b38f5606377b4450668ef5dd4392b` であり、互いに代用しない。標準版で `cc` が存在するか、生成に成功するかは未確認である。ツールがない場合は明示して試合を開始しない。直接 `match` では AutoRef agent が不足している場合だけ、固定 Sumatra OCI index 参照を既存の承諾方針で使い、Linux/amd64 platform digest `0c05451f26aeb21bffde4c3d6858b6f441bd6bfaf8286f0ecd799241cb1fbc6c` を確認して Java 17 向け JAR を生成・照合する。この platform digest は image ID ではない。ホスト .NET 10 SDK は既存入口の前提であり、自動導入しない。
 
 準備の共有境界は AppHost 起動より前とする。AppHost が試合を開始する段階では必要な入力をすべて検証済みにし、録画有効時の記録先設定とマウントは既存の録画フックに委ねる。準備処理は録画の設定・保存形式・終了判定を変更しない。したがって録画入口との最終互換性は、両変更を統合した候補の標準試合入口で確認する。
 

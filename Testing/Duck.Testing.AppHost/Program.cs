@@ -727,12 +727,11 @@ if (matchReadinessOnly && testingMode != "match")
 {
     throw new InvalidOperationException("Testing:MatchReadinessOnly can only be used with Testing:Mode=match.");
 }
-if (testingMode == "match" && !matchReadinessOnly &&
-    IsEnabled(builder.Configuration["Testing:Match:RequirePreparedInputs"]))
+if (testingMode == "match" && !matchReadinessOnly)
 {
     if (OperatingSystem.IsWindows())
         await MatchInputPreparation.PrepareAsync(repositoryRoot, AppContext.BaseDirectory, includeAutoRefAgent: true,
-            allowFetch: false);
+            allowFetch: false, directMatchMode: true);
     MatchPreparedInputs.RequireAvailable(repositoryRoot, AppContext.BaseDirectory);
 }
 // Resolve the active engine before registering DCP ownership/readiness observers.
@@ -1097,9 +1096,12 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
             ? new Func<IReadOnlyList<WindowsDevelopmentMatchInputs.FixedImage>, Task<bool>>(ConfirmFixedImagePreparationAsync)
             : null;
         var preflight = await WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, identityExpectedEngineId!,
-            new DockerComposeCommandRunner(), deadline.Token, prepareMissing, confirmMissing);
-        await MatchInputPreparation.PrepareAsync(repositoryRoot, AppContext.BaseDirectory, includeAutoRefAgent: false,
-            allowFetch: true);
+            new DockerComposeCommandRunner(), deadline.Token, prepareMissing, confirmMissing,
+            (builder.Configuration["Testing:WindowsMatch:ApprovedImagePins"] ?? "")
+                .Split(';', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal));
+        var preparedWindowsInputs = MatchInputPreparation.Inspect(repositoryRoot, AppContext.BaseDirectory, includeAutoRefAgent: false);
+        if (preparedWindowsInputs.Missing.Count != 0)
+            throw new InvalidOperationException("Windows match inputs were not prepared before AppHost startup; no match resources were registered.");
         var gameControllerEndpoint = ((IResourceWithEndpoints)gameController.Resource).GetEndpoint("game-controller-control");
         var healthEndpoint = ((IResourceWithEndpoints)duck.Resource).GetEndpoint("vision-health");
         builder.Services.AddHostedService(services => new WindowsDevelopmentMatch(

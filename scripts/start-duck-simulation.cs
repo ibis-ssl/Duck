@@ -49,11 +49,29 @@ static class Launcher
                 throw new InvalidOperationException(".NET SDK 10.0 is required. This launcher does not install software.");
 
             var gitEnvironment = CreateRestrictedGitEnvironment();
-            await PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment, options.PrepareMissing,
-                confirmMissing: options.PrepareMissing ? null : ConfirmProtoPreparationAsync);
-            var prepareArguments = BuildMatchPreparationArguments(root, options);
-            if (prepareArguments.Length > 0)
-                await RunCheckedAsync(dotnet, prepareArguments, root, null, "Prepare fixed Windows match inputs");
+            var approvedMissingInputs = options.PrepareMissing;
+            MatchPreparationReadOnlyPlan? inputPlan = null;
+            if (options.PlayMatch)
+            {
+                var protoPlan = await InspectProtoPreparationPlanAsync(root, gitEnvironment);
+                var outputPath = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0");
+                inputPlan = await ReadMatchPreparationPlanAsync(dotnet, root, outputPath, directMatchMode: false);
+                DisplayMatchPreparationPlan(protoPlan, inputPlan);
+                var allFetchTargets = BuildCombinedPreparationTargets(protoPlan, inputPlan);
+                if (allFetchTargets.Length > 0 && !options.PrepareMissing)
+                {
+                    if (!await ConfirmMatchPreparationAsync(allFetchTargets))
+                        throw new InvalidOperationException("Fixed match preparation was not approved; no fetch, generation, or match startup was attempted.");
+                    approvedMissingInputs = true;
+                }
+                await PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment, prepareMissing: approvedMissingInputs,
+                    expectedMissingStores: protoPlan.MissingStores);
+            }
+            else
+            {
+                await PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment, options.PrepareMissing,
+                    confirmMissing: options.PrepareMissing ? null : ConfirmProtoPreparationAsync);
+            }
             var sourceCommit = options.PlayMatch
                 ? (await RunGitAsync(root, gitEnvironment, "rev-parse", "HEAD")).Trim()
                 : null;
@@ -95,7 +113,12 @@ static class Launcher
                 ["Testing__Compose__PullMissingImages"] = options.PlayMatch ? "false" : "true",
                 ["Testing__WindowsMatch__ResultDirectory"] = options.PlayMatch ? artifactDirectory : null,
                 ["Testing__WindowsMatch__PrepareMissing"] = options.PlayMatch ? "true" : "false",
-                ["Testing__WindowsMatch__ConfirmMissing"] = options.PlayMatch && !options.PrepareMissing ? "true" : "false",
+                ["Testing__WindowsMatch__ApprovedImagePins"] = options.PlayMatch
+                    ? string.Join(";", options.PrepareMissing
+                        ? MatchInputPreparation.WindowsFixedImagePins.Select(image => image.PinnedReference)
+                        : inputPlan?.MissingRuntimeImagePins ?? [])
+                    : null,
+                ["Testing__WindowsMatch__ConfirmMissing"] = "false",
                 ["Testing__WindowsMatch__SourceCommit"] = sourceCommit,
                 ["Testing__WindowsMatch__HalfSeconds"] = options.PlayMatch ? options.HalfSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
                 ["Testing__Compose__StandardBaseEnabled"] = options.HostRuntime ? null : "true",
@@ -131,6 +154,12 @@ static class Launcher
                 appHostBuildArguments.Add("-p:DuckHostRuntimeProfile=true");
             }
             await RunCheckedAsync(dotnet, appHostBuildArguments.ToArray(), root, environment, "Build AppHost");
+
+            var allowBuilderFetch = options.PrepareMissing ||
+                approvedMissingInputs && inputPlan is { MissingBuilderImagePins.Length: > 0 };
+            var prepareArguments = BuildMatchPreparationArguments(root, options, allowBuilderFetch);
+            if (prepareArguments.Length > 0)
+                await RunCheckedAsync(dotnet, prepareArguments, root, null, "Prepare fixed Windows match inputs");
             var required = new List<string> { "Testing/Duck.Testing.AppHost/bin/Debug/net10.0/Duck.Testing.AppHost.exe" };
             if (options.HostRuntime)
             {
@@ -172,11 +201,42 @@ static class Launcher
     }
 
     /// <summary>通常起動より前に Proto submodule を読取り検査し、既存 object だけで安全に配置できる場合に限り準備します。</summary>
+    internal sealed record ProtoPreparationReadOnlyPlan(IReadOnlyList<ProtoPreparationTarget> MissingStores, IReadOnlyList<string> LocalWorkingCopies);
+
+    internal static async Task<ProtoPreparationReadOnlyPlan> InspectProtoPreparationPlanAsync(string root,
+        IReadOnlyDictionary<string, string?>? gitEnvironment = null,
+        Func<string, FileAttributes>? inspectAttributes = null, Func<string, byte[]>? readProtoFile = null,
+        Func<string, Task<(int ExitCode, string Stdout, string Stderr)>>? captureUpdateConfig = null)
+    {
+        gitEnvironment ??= CreateRestrictedGitEnvironment();
+        if (Environment.GetEnvironmentVariable("GIT_INDEX_FILE") is not null ||
+            gitEnvironment.TryGetValue("GIT_INDEX_FILE", out var alternateIndex) && alternateIndex is not null)
+            throw new InvalidOperationException("GIT_INDEX_FILE redirects Git to an alternate parent index; no Proto files were changed.");
+        if (gitEnvironment.GetValueOrDefault("GIT_ALLOW_PROTOCOL") != string.Empty || gitEnvironment.GetValueOrDefault("GIT_NO_LAZY_FETCH") != "1")
+            throw new InvalidOperationException("The restricted Git environment is incomplete; no Proto files were changed.");
+        var stores = new List<(ProtoSubmodule Module, string GitDir)>();
+        await InspectProtoStateAsync(root, gitEnvironment, stores, validateStaticInputsWhenStoresMissing: true,
+            inspectAttributes: inspectAttributes, readProtoFile: readProtoFile, captureUpdateConfig: captureUpdateConfig);
+        var missingStores = stores.Select(item => new ProtoPreparationTarget(item.Module.Name, item.Module.Commit,
+            OfficialProtoUrl(item.Module.Name), item.GitDir,
+            Path.GetFullPath(Path.Combine(root, item.Module.Path.Replace('/', Path.DirectorySeparatorChar))))).ToArray();
+        var localCopies = new List<string>();
+        foreach (var module in RequiredProtoSubmodules)
+        {
+            var worktree = Path.Combine(root, module.Path.Replace('/', Path.DirectorySeparatorChar));
+            if (GetInspectedPathAttributes(worktree, $"Proto working copy '{module.Path}'", inspectAttributes) is null ||
+                GetInspectedPathAttributes(Path.Combine(worktree, ".git"), $"Proto working copy metadata '{module.Path}/.git'", inspectAttributes) is null)
+                localCopies.Add(Path.GetFullPath(worktree));
+        }
+        return new(missingStores, localCopies);
+    }
+
     internal static async Task PrepareAndValidateProtoSubmodulesAsync(string root, IReadOnlyDictionary<string, string?>? gitEnvironment = null, bool prepareMissing = false, Func<string, string, string, Task>? fetchMissing = null,
         Func<IReadOnlyList<ProtoPreparationTarget>, Task<bool>>? confirmMissing = null,
         Func<string, FileAttributes>? inspectAttributes = null, Func<string, byte[]>? readProtoFile = null,
         Func<string, Task<(int ExitCode, string Stdout, string Stderr)>>? captureUpdateConfig = null,
-        Action<string, string>? placeStagedStore = null, Action<string>? cleanupStagingArea = null)
+        Action<string, string>? placeStagedStore = null, Action<string>? cleanupStagingArea = null,
+        IReadOnlyList<ProtoPreparationTarget>? expectedMissingStores = null)
     {
         gitEnvironment ??= CreateRestrictedGitEnvironment();
         if (Environment.GetEnvironmentVariable("GIT_INDEX_FILE") is not null ||
@@ -189,6 +249,14 @@ static class Launcher
             var stores = new List<(ProtoSubmodule Module, string GitDir)>();
             await InspectProtoStateAsync(root, gitEnvironment, stores, validateStaticInputsWhenStoresMissing: confirmMissing is not null,
                 inspectAttributes: inspectAttributes, readProtoFile: readProtoFile, captureUpdateConfig: captureUpdateConfig);
+            if (expectedMissingStores is not null)
+            {
+                var actualPlan = stores.Select(item => new ProtoPreparationTarget(item.Module.Name, item.Module.Commit,
+                    OfficialProtoUrl(item.Module.Name), item.GitDir,
+                    Path.GetFullPath(Path.Combine(root, item.Module.Path.Replace('/', Path.DirectorySeparatorChar))))).ToArray();
+                if (!SamePreparationPlan(expectedMissingStores, actualPlan))
+                    throw new InvalidOperationException("Fixed Proto preparation plan changed after read-only inspection; no external fetch was attempted.");
+            }
             if (!prepareMissing && stores.Count > 0)
             {
                 var plan = stores.Select(item => new ProtoPreparationTarget(item.Module.Name, item.Module.Commit,
@@ -328,6 +396,80 @@ static class Launcher
     }
 
     internal sealed record ProtoPreparationTarget(string Name, string Commit, string Url, string ObjectStorePath, string WorkingCopyPath);
+
+    internal sealed record MatchPreparationReadOnlyPlan(string[] MissingInputs, string[] FetchTargets,
+        string[] MissingRuntimeImagePins, string[] MissingBuilderImagePins);
+
+    internal static string[] BuildCombinedPreparationTargets(ProtoPreparationReadOnlyPlan protoPlan,
+        MatchPreparationReadOnlyPlan inputPlan) => protoPlan.MissingStores.Select(FormatProtoPreparationTarget)
+        .Concat(protoPlan.LocalWorkingCopies.Select(path => $"restore local Proto checkout {path} (from approved fixed object store)"))
+        .Concat(inputPlan.FetchTargets).ToArray();
+
+    private static string FormatProtoPreparationTarget(ProtoPreparationTarget target) =>
+        $"Proto {target.Name}: {target.Url} @ {target.Commit}; object store {target.ObjectStorePath}; working copy {target.WorkingCopyPath}";
+
+    internal static async Task<MatchPreparationReadOnlyPlan> ReadMatchPreparationPlanAsync(string dotnet, string root, string outputDirectory, bool directMatchMode)
+    {
+        var arguments = new[]
+        {
+            "run", "--file", Path.Combine(root, "scripts", "prepare-match-inputs.cs"), "--",
+            directMatchMode ? "--plan-match-mode" : "--plan-windows-match", "--output", outputDirectory,
+        };
+        var result = await CaptureAsync(dotnet, arguments, root, null);
+        if (result.ExitCode != 0)
+            throw new InvalidOperationException($"Read-only fixed match input inspection failed ({result.ExitCode}): {result.Stderr.Trim()} {result.Stdout.Trim()}".Trim());
+        try
+        {
+            var planJson = result.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .LastOrDefault(line => line.StartsWith('{'))
+                ?? throw new JsonException("No JSON preparation plan was returned.");
+            return JsonSerializer.Deserialize<MatchPreparationReadOnlyPlan>(planJson)
+                ?? throw new JsonException("No preparation plan was returned.");
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException($"Read-only fixed match input inspection returned an invalid plan: {ex.Message}", ex);
+        }
+    }
+
+    internal static void DisplayMatchPreparationPlan(ProtoPreparationReadOnlyPlan protoPlan, MatchPreparationReadOnlyPlan inputPlan,
+        Action<string>? writeLine = null)
+    {
+        writeLine ??= Console.WriteLine;
+        writeLine("Read-only Windows match preparation plan (no files or images have been changed):");
+        if (protoPlan.MissingStores.Count == 0 && protoPlan.LocalWorkingCopies.Count == 0 && inputPlan.MissingInputs.Length == 0 && inputPlan.FetchTargets.Length == 0)
+            writeLine("  All required Proto, CM4, fixed-image, and AppHost inputs are present and match their pins.");
+        foreach (var target in protoPlan.MissingStores)
+        {
+            writeLine($"  Proto {target.Name}: commit {target.Commit}; official source {target.Url}");
+            writeLine($"    object store: {target.ObjectStorePath}");
+            writeLine($"    working copy: {target.WorkingCopyPath}");
+        }
+        foreach (var path in protoPlan.LocalWorkingCopies)
+            writeLine($"  Local-only Proto checkout: {path}");
+        foreach (var target in inputPlan.FetchTargets)
+            writeLine($"  Planned input: {target}");
+    }
+
+    internal static async Task<bool> ConfirmMatchPreparationAsync(IReadOnlyList<string> targets,
+        Func<bool>? isInputRedirected = null, Func<string?>? readLine = null,
+        Action<string>? writeLine = null, Action<string>? writeError = null)
+    {
+        isInputRedirected ??= () => Console.IsInputRedirected;
+        readLine ??= Console.ReadLine;
+        writeLine ??= Console.WriteLine;
+        writeError ??= Console.Error.WriteLine;
+        if (targets.Count == 0) return true;
+        if (isInputRedirected())
+        {
+            writeError("Input is redirected or non-interactive. No fetch or generation was attempted; use --prepare-missing to explicitly approve preparation.");
+            return false;
+        }
+        writeLine("The complete read-only plan below is ready for preparation; no listed files or images have been changed:");
+        foreach (var target in targets) writeLine($"  {target}");
+        writeLine("Enter FETCH to approve this complete plan (anything else stops):");
+        return string.Equals(readLine(), "FETCH", StringComparison.Ordinal);
+    }
 
     /// <summary>すべての Git 子孫で transport と lazy fetch を拒否し、hook を存在しない場所へ隔離します。</summary>
     internal static IReadOnlyDictionary<string, string?> CreateRestrictedGitEnvironment()
@@ -1905,14 +2047,15 @@ static class Launcher
         }
     }
 
-    internal static string[] BuildMatchPreparationArguments(string root, Options options)
+    internal static string[] BuildMatchPreparationArguments(string root, Options options, bool allowFetch)
     {
         if (!options.PlayMatch) return [];
         var arguments = new List<string>
         {
             "run", "--file", Path.Combine(root, "scripts", "prepare-match-inputs.cs"), "--", "--windows-match",
+            "--output", Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0"),
         };
-        if (options.PrepareMissing) arguments.Add("--allow-fetch");
+        if (allowFetch) arguments.Add("--allow-fetch");
         return [.. arguments];
     }
 }

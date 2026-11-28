@@ -32,13 +32,42 @@ public sealed class SimulationLauncherTests
     [Fact]
     public void StandardMatchEntryInvokesSharedInputPreparationAndOnlyExplicitOptionGrantsFetch()
     {
-        var standard = Launcher.BuildMatchPreparationArguments("/repo", Launcher.Options.Parse(["--play-match"]));
-        Assert.Equal(new[] { "run", "--file", Path.Combine("/repo", "scripts", "prepare-match-inputs.cs"), "--", "--windows-match" }, standard);
+        var standard = Launcher.BuildMatchPreparationArguments("/repo", Launcher.Options.Parse(["--play-match"]), allowFetch: false);
+        Assert.Equal(new[] { "run", "--file", Path.Combine("/repo", "scripts", "prepare-match-inputs.cs"), "--", "--windows-match",
+            "--output", Path.Combine("/repo", "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0") }, standard);
 
-        var explicitApproval = Launcher.BuildMatchPreparationArguments("/repo",
-            Launcher.Options.Parse(["--play-match", "--prepare-missing"]));
-        Assert.Equal([.. standard, "--allow-fetch"], explicitApproval);
-        Assert.Empty(Launcher.BuildMatchPreparationArguments("/repo", Launcher.Options.Parse([])));
+        var approved = Launcher.BuildMatchPreparationArguments("/repo",
+            Launcher.Options.Parse(["--play-match"]), allowFetch: true);
+        Assert.Equal([.. standard, "--allow-fetch"], approved);
+        Assert.Empty(Launcher.BuildMatchPreparationArguments("/repo", Launcher.Options.Parse([]), allowFetch: true));
+    }
+
+    [Fact]
+    public async Task CombinedMatchPlanListsProtoAssetsAndImagesBeforeARefusalStartsAnyWork()
+    {
+        var proto = new Launcher.ProtoPreparationReadOnlyPlan(
+            [new Launcher.ProtoPreparationTarget("ssl-simulation-protocol", "fixed-commit",
+                "https://github.com/RoboCup-SSL/ssl-simulation-protocol", "/repo/.git/modules/proto", "/repo/SslProto/proto")],
+            []);
+        var inputs = new Launcher.MatchPreparationReadOnlyPlan(
+            ["CM4 Linux helper: /repo/bin/cm4-transport-control and /repo/bin/cm4-transport-control.sha256"],
+            ["generate CM4 Linux helper", "builder image fixed/ref@sha256:builder", "runtime image fixed/ref@sha256:runtime"],
+            ["fixed/ref@sha256:runtime"], ["fixed/ref@sha256:builder"]);
+        var targets = Launcher.BuildCombinedPreparationTargets(proto, inputs);
+        var displayed = new List<string>();
+        Launcher.DisplayMatchPreparationPlan(proto, inputs, displayed.Add);
+        var writes = 0;
+        var result = await Launcher.ConfirmMatchPreparationAsync(targets, () => false, () => "no",
+            displayed.Add, _ => { });
+        if (result) writes++;
+
+        Assert.False(result);
+        Assert.Equal(0, writes);
+        Assert.Contains(targets, target => target.Contains("fixed-commit", StringComparison.Ordinal));
+        Assert.Contains(targets, target => target.Contains("builder", StringComparison.Ordinal));
+        Assert.Contains(targets, target => target.Contains("runtime", StringComparison.Ordinal));
+        Assert.Contains(displayed, line => line.Contains("CM4 Linux helper", StringComparison.Ordinal));
+        Assert.Contains(displayed, line => line.Contains("Enter FETCH", StringComparison.Ordinal));
     }
 
     [Fact]
