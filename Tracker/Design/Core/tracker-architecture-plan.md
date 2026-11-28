@@ -33,7 +33,22 @@
 
 ![全体での追跡エンジンの位置](tracker-core-overview.dio.svg)
 
-青色の「対象」部分が本書の `Tracker.Core` の責務である。受信・送信・記録・表示は外側の責務として分ける。追跡内部の入力受付から確定までの詳細は [追跡エンジンの詳細設計](tracker-core-engine-detail-design.md) を参照する。図は検出情報を追跡出力へ変換する経路を示し、確定結果がないときは公式形式の新しい追跡フレームを生成しない。
+破線の枠内が `Tracker.Core` プロジェクトの責務であり、青色は今回詳述する追跡更新と公式形式への変換である。受信の入口と表示・診断・通知先は外側に置く。破線の矢印は外部への接続を示す。図中の `RuntimeHost` の入口は [`RuntimeHostOperationLoop`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.RuntimeHost/RuntimeHostOperationLoop.cs#L42-L45)、`DebugHost` の入口は [`VisionReceiverService`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L128-L131) である。両者はそれぞれの `TrackerCoordinator.ProcessPacket` に入力する。
+
+`TrackerCoordinator` は `TrackerEngine.Update` の結果を受け、`DispatchResult` で通知順に処理する（[該当箇所](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11-L57)）。
+
+| 通知 | `DispatchResult` の処理 | 公式形式のパケット |
+| --- | --- | --- |
+| `ProfileSwitched` / `GeometryReset` | 設定適用または最新状態の消去、`NotifyObservers` | 生成しない |
+| `WorldFrameCommitted` | 対応する確定済みの追跡フレームごとに `TrackedSnapshotStore` を更新、`PublishFrame`、`NotifyObservers` | 各確定済みの追跡フレームから生成 |
+| `KickDetected` / `ContactChanged` / `BallLeftField` | 対応する追跡フレームがあれば `NotifyObservers` | 生成しない |
+| 通知なし／処理終了 | 結果を返す | 新たに生成しない |
+
+確定 0 件の場合は公式形式のパケットを生成しないが、初期化通知だけを処理する場合がある。複数件なら各 `WorldFrameCommitted` を処理する。`PublishFrame` は `TrackerPacketGenerator` と `ITrackerPacketPublisher` を呼ぶ。実装の `UdpTrackerPacketPublisher` は [送信有効時のみ UDP へ送る](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/UdpTrackerPacketPublisher.cs#L67-L81)。
+
+`TrackedSnapshotStore` の参照先は [RuntimeHost の診断](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.RuntimeHost/RuntimeVisionDiagnosticsHttpService.cs#L61-L65) と [DebugHost の表示](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Vision/VisionLiveDisplaySnapshotProvider.cs#L36-L48)。`NotifyObservers` は登録済みの `ITrackerObserver` に通知する。例えば [DebugHost の登録](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Program.cs#L75-L86) がある。保存は最新状態の保持であり、記録ファイルの保存とは区別する。
+
+追跡内部の入力受付から確定までの詳細は [追跡エンジンの詳細設計](tracker-core-engine-detail-design.md) を参照する。
 
 ### 実行形態
 
@@ -1115,11 +1130,14 @@ TIGERs 由来で重視する点:
 | S-02 | `TrackerPacketGenerator.Generate` | 確定済みの追跡フレームの内部単位・観測時刻を受ける |
 | S-03 | `TrackerPacketGenerator.Generate` | 複数のボール・ロボット、継続中または停止したキックを受ける |
 | S-04 | `TrackerEngine.Update` | 設定プロファイルやフィールド形状が変わる |
+| S-05 | `DispatchResult` | 確定 0 件、初期化通知のみ、または複数件の確定 |
 
 - AC-01（S-01）：観測時刻順に確定し、統合時間幅を守り、0 件以上の確定済みの追跡フレームすべてを返す。
 - AC-02（S-02）：時刻・位置・速度を公式形式の単位に変換する。
 - AC-03（S-03）：主対象を先頭に置き、安定した順序で出力し、移動中のキックだけを出力する。
 - AC-04（S-04）：追跡状態を初期化する条件とイベント順序を維持し、追跡フレームの番号を戻さない。
+
+- AC-05（S-05）：確定分ごとに保存・変換・配信・通知し、確定 0 件では変換しない。初期化通知は確定件数にかかわらず処理する。
 
 ## テスト内容
 
@@ -1129,6 +1147,7 @@ TIGERs 由来で重視する点:
 | T-02 | AC-02 | `Generate_ConvertsInternalUnitsAndUsesFrameDataTimestamp` | 上記の変換例と一致 |
 | T-03 | AC-03 | `TrackerPacketGeneratorContractTests` | 主対象、安定順、対応機能、キックの出力条件が一致 |
 | T-04 | AC-04 | `TrackerEngineGeometryProfileContractTests` | 初期化と通知順、番号の継続が契約どおり |
+| T-05 | AC-05 | `TrackerCoordinatorFrameFlowTests`、`TrackerCoordinatorResetAndProfileTests` と、確定複数件を与える追加テストを計画 | 通知順、保存、配信、確定なしの場合の処理が契約どおり |
 
 詳細な追跡処理の事象・受け入れ条件・テストは [追跡エンジンの詳細設計](tracker-core-engine-detail-design.md) に記す。
 

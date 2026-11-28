@@ -10,9 +10,11 @@
 
 ## 対象範囲
 
-- `Tracker/Tracker.Core/TrackerExecutionContracts.cs`
-- `Tracker/Tracker.Core/TrackerModelContracts.cs`
-- `Tracker/Tracker.Core/TrackerPacketGenerator.cs`
+- `Tracker/Tracker.Core/Engine/` と `Tracker/Tracker.Core/Configuration/` — 公開契約、追跡エンジン、設定
+- `Tracker/Tracker.Core/Model/` — 状態表現
+- `Tracker/Tracker.Core/Proto/TrackerPacketGenerator.cs` — 公式形式への変換
+
+上記は現行構成である。分割前の3ファイルは [分割前の巨大ファイルと責務](#分割前の巨大ファイルと責務) に当時の構成として残す。
 
 対象外:
 
@@ -26,13 +28,13 @@
 
 ![検出情報を含む追跡更新の詳細](tracker-engine-update.dio.svg)
 
-図は検出情報を含む入力の経路を示す。制御要求だけの場合も `TrackerEngine.Update` は処理を進めるが、検出情報の受付・破棄判定を通らず、未確定分の処理へ進む。設定プロファイルの切り替えやフィールド形状の大幅変更では `ClearPendingStateAndAdvanceLateCutoff` を呼ぶ。形状変更時の強制確定も本文の条件に従う。
+図は検出情報がある入力と制御要求だけの入力の経路を示す。制御要求だけの場合も `TrackerEngine.Update` は処理を進めるが、検出情報の受付・破棄判定を通らず、未確定分の処理へ進む。設定プロファイルの切り替えやフィールド形状の大幅変更では `ClearPendingStateAndAdvanceLateCutoff` を呼ぶ。形状変更時だけ強制確定を指定する。画面操作の競合は #184 の設計に委ねる。
 
 ## 実装詳細
 
 ### 時系列の処理
 
-`SelectEventTimeSeconds` は観測時刻を選び、`BuildDetectionGroups` は未確定の観測を時刻・カメラ ID・入力の観測フレームの番号順で統合する。`FlushCommittedFrames` は確定可能な観測の組だけを `CommitGroup` へ渡す。遅延到着の検出を捨てた場合も、既存の未確定分は確定判定の対象とする。
+`SelectEventTimeSeconds` は観測時刻を選び、`BuildDetectionGroups` は未確定の観測を時刻・カメラ ID・入力の観測フレームの番号順で統合する。`FlushCommittedFrames` は確定可能な観測の組だけを `CommitGroup` へ渡す。遅延到着の検出を捨てた場合も、既存の未確定分は確定判定の対象とする。正常受付では `pendingDetections` に追加し、`maxSeenDetectionTimestampNs` を更新する（[受付処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L87-L115)）。確定対象すべてに対して順に `CommitGroup` を呼び、残りは保持する（[確定処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L16-L58)）。
 
 ソースコードの抜粋（[該当箇所](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Engine/TrackerEngine/DetectionBuffer.cs#L44-L47)）：
 
@@ -50,11 +52,19 @@ var flushCutoffTimestampNs = maxSeenDetectionTimestampNs.Value - settings.Reorde
 | --- | --- | --- |
 | `SelectEventTimeSeconds` | `TCapture` > 0 | `TCapture` を採用 |
 | `SelectEventTimeSeconds` | `TCapture` <= 0 | `TSent` を採用 |
-| `TrackerEngine.Update` | event time が確定済みの観測の組の終端以下 | 破棄し `LatePacketDropCount` を増やす |
+| `TrackerEngine.Update` | event time が遅延境界（`lastCommittedGroupCloseTimestampNs`）以下 | 破棄し `LatePacketDropCount` を増やす |
+| `TrackerEngine.Update` | 遅延境界がない、または event time が境界より後 | バッファに追加し最大観測時刻を更新 |
 | `BuildDetectionGroups` | 最初の観測からの差が `MergeWindowNs` 以下 | 同じ観測の組へ追加 |
 | `BuildDetectionGroups` | 差が `MergeWindowNs` を超える | 別の観測の組へ追加 |
 | `FlushCommittedFrames` | 通常時、観測の組の終端が確定境界以下 | `CommitGroup` へ渡す |
-| `FlushCommittedFrames` | 通常時、確定境界より後 | 保留 |
+| `FlushCommittedFrames` | 通常時、観測の組の終端が確定境界より後 | 保留 |
+| `FlushCommittedFrames` | フィールド形状の大幅変更で強制確定 | 初期化後の観測の組をすべて確定対象とする |
+| `ClearPendingStateAndAdvanceLateCutoff` | 初期化時に未確定の観測が残っている | 破棄する観測の組の最大終端と従来の遅延境界の大きい方を採用し、旧状態を消去 |
+| `FlushCommittedFrames` | 未確定分なし、または確定対象なし | 確定 0 件。初期化通知があれば結果に残る |
+
+遅延境界は直近の確定済みの観測の組の終端だけでなく、初期化で破棄した観測の組の終端まで進む場合がある（[初期化処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L64-L96)）。通常の確定境界とは別の値である。形状変更時は初期化の後に新しい観測を受け付け、`forceFlushBufferedGroups` を指定する（[形状変更処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L69-L105)）。
+
+既存の [形状変更テスト](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/Contracts/TrackerEngineGeometryProfileContractTests.cs#L88-L127) では、`ReorderWindowNs` = 100,000,000、`MergeWindowNs` = 20,000,000。9000 × 6000 mm の形状で 1.000 s / X = 100 mm を保留した後、9400 × 6400 mm の形状と 2.000 s / X = 200 mm の観測を同時に入力する。旧観測の組は破棄され、初期化直後の遅延境界は少なくとも 1.020 s へ進む。通常の確定境界は 1.900 s だが強制確定により 2.000 s の追跡フレーム 1 件を確定し、`GeometryReset`、`WorldFrameCommitted` の順で通知することを期待する。遅延境界そのものはソースコードから導いた値であり、この既存テストでは直接検証していない。
 
 ![時系列境界での入力と期待結果](tracker-engine-buffer-example.dio.svg)
 
@@ -65,7 +75,7 @@ var flushCutoffTimestampNs = maxSeenDetectionTimestampNs.Value - settings.Reorde
 | 1 | 1 / 10 | 1.000 s / 100 mm | 0.950 s | 保留 |
 | 2 | 2 / 11 | 1.015 s / 110 mm | 0.965 s | 同じ観測の組、保留 |
 | 3 | 3 / 12 | 1.060 s / 120 mm | 1.010 s | 終端 1.020 s が境界より後、0 件 |
-| 4 | 1 / 20 | 2.000 s / 200 mm | 1.950 s | 1.000 s のボール X は 105 mm、1.060 s は別の追跡フレーム |
+| 4 | 1 / 20 | 2.000 s / 200 mm | 1.950 s | 1.000 s のボール X は 105 mm、1.060 s は別の追跡フレーム。2.000 s は保留 |
 
 `CommitGroup` はボール、ロボット、接触・フィールド外退出・キックの順で状態を構成し、`TrackerFrame` とイベントを確定する。公式形式への変換と単位の具体例は [全体設計の公式形式への変換](tracker-architecture-plan.md#公式形式への変換) を参照する。
 
@@ -441,13 +451,15 @@ var flushCutoffTimestampNs = maxSeenDetectionTimestampNs.Value - settings.Reorde
 | --- | --- | --- | --- |
 | S-01 | 通常 | `TrackerEngine.Update` | 到着順と観測時刻順が異なる |
 | S-02 | 境界 | `FlushCommittedFrames` | 観測の組の終端まで確定境界が進まない |
-| S-03 | 失敗 | `TrackerEngine.Update` | 確定済みの観測の組の終端以下の遅延観測が届く |
+| S-03 | 失敗 | `TrackerEngine.Update` | 遅延境界以下の観測が届く |
 | S-04 | 境界 | `ClearPendingStateAndAdvanceLateCutoff` | 設定または形状変更による初期化 |
 | S-05 | 通常 | `CommitGroup` | ボール・ロボットの観測と派生状態の変化 |
 | S-06 | 通常 | `TrackerPacketGenerator` | 確定済みの追跡フレームの変換 |
+| S-07 | 境界 | `FlushCommittedFrames` | 大幅な形状変更と新しい検出情報を同時に入力 |
+| S-08 | 失敗 | `TrackerEngine.Update` | 初期化で破棄した観測の組の終端以下の観測が後から届く |
 
 - AC-01（S-01、S-02、S-03）：時刻順、統合範囲、確定件数、遅延破棄を維持する。
-- AC-02（S-04）：旧状態を消去し、イベント順序と追跡フレームの番号の継続を維持する。
+- AC-02（S-04、S-07、S-08）：旧状態を消去し、遅延境界を後退させない。形状変更時の強制確定、イベント順序と追跡フレームの番号の継続を維持する。
 - AC-03（S-05）：追跡対象の識別、更新、統合、派生イベントの契約を維持する。
 - AC-04（S-06）：公開契約と公式形式の変換・出力順序を維持する。
 
@@ -458,9 +470,10 @@ var flushCutoffTimestampNs = maxSeenDetectionTimestampNs.Value - settings.Reorde
 | T-01 | AC-01（S-01） | `Update_FlushesBufferedDetectionsInEventTimeOrder_WhenArrivalOrderDiffers` | 観測時刻順に確定 |
 | T-02 | AC-01（S-02） | `Update_WaitsForTheOldestGroupMergeWindowToCloseBeforeFlushingIt` | 境界例の確定結果と一致 |
 | T-03 | AC-01（S-03） | `Update_DropsLatePacketsThatFallInsideAnAlreadyCommittedMergeWindow` | 遅延観測を破棄 |
-| T-04 | AC-02 | `TrackerEngineGeometryProfileContractTests` | 初期化条件、イベント順、番号の継続が一致 |
+| T-04 | AC-02（S-04、S-07） | `TrackerEngineGeometryProfileContractTests` | 初期化条件、形状変更時の強制確定、イベント順、番号の継続が一致 |
 | T-05 | AC-03 | `TrackerEngineBallTrackingContractTests`、`TrackerEngineRobotTrackingContractTests`、`TrackerEngineKickContactContractTests`、`TrackerEngineBallLeftFieldContractTests` | 統合、識別、更新、接触、キック、退出が契約どおり |
 | T-06 | AC-04 | `TrackerCoreContractSurfaceTests`、`TrackerPacketGeneratorContractTests` | 公開型、変換、出力条件と順序が一致 |
+| T-07 | AC-02（S-08） | 制御要求だけで初期化し、破棄した観測の組の終端ちょうどの観測を後から入力するテストを計画 | 遅延破棄される |
 
 ### 検証観点
 
@@ -507,7 +520,7 @@ var flushCutoffTimestampNs = maxSeenDetectionTimestampNs.Value - settings.Reorde
 DOTNET_CLI_HOME="$PWD/.codex-dotnet-home" \
 NUGET_PACKAGES="$PWD/.codex-nuget-packages" \
 dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj \
-  --filter "FullyQualifiedName~TrackerCoreContractSurfaceTests|FullyQualifiedName~TrackerEngineBufferingContractTests|FullyQualifiedName~TrackerEngineGeometryProfileContractTests|FullyQualifiedName~TrackerEngineBallTrackingContractTests|FullyQualifiedName~TrackerEngineRobotTrackingContractTests|FullyQualifiedName~TrackerEngineKickContactContractTests|FullyQualifiedName~TrackerEngineBallLeftFieldContractTests|FullyQualifiedName~TrackerPacketGeneratorContractTests|FullyQualifiedName~TrackerCoordinatorTests" \
+  --filter "FullyQualifiedName~TrackerCoreContractSurfaceTests|FullyQualifiedName~TrackerEngineBufferingContractTests|FullyQualifiedName~TrackerEngineGeometryProfileContractTests|FullyQualifiedName~TrackerEngineBallTrackingContractTests|FullyQualifiedName~TrackerEngineRobotTrackingContractTests|FullyQualifiedName~TrackerEngineKickContactContractTests|FullyQualifiedName~TrackerEngineBallLeftFieldContractTests|FullyQualifiedName~TrackerPacketGeneratorContractTests|FullyQualifiedName~TrackerCoordinatorFrameFlowTests|FullyQualifiedName~TrackerCoordinatorResetAndProfileTests" \
   -m:1 /nr:false
 ```
 
