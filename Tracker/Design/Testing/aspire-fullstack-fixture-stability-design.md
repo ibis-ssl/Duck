@@ -54,7 +54,7 @@ Windows 上の `AppHost` と `Docker Desktop` の比較モードでは、同一�
 現在の比較受入では `DriveToActiveAsync` が `NORMAL_START` までの状態遷移を確認する。
 
 - 通常開始: 現在の準備指令・指令番号・段階・チーム名・得点・次指令を保つ。審判情報の `PREPARE_KICKOFF_BLUE` または `PREPARE_KICKOFF_YELLOW` と、API の指令と状態がともに `Kickoff` であること、前半または後半の開始前の準備段階、得点、対象チームの一致を確認する。審判情報の次指令は `NORMAL_START`、API の次指令は `KICKOFF` と対象チームである。送信前に現在の API 情報を再読し、対応する段階・指令・状態・得点・次指令が一致し、`NORMAL_START` の対象 `UNKNOWN`、`READY_AUTO`、継続を妨げる条件なしの場合に送信する。
-- 開始済み: 準備の直後の指令番号で `NormalStart`、前半または後半、チーム名・得点が同じで、先行する時刻がある場合は新しい時刻を持ち、API の段階が対応し、指令が `NormalStart`、状態が `Kickoff` または `Running` の開始済み状態なら再送しない。
+- 開始済み: 準備の直後の指令番号で `NormalStart`、前半または後半、チーム名・得点が同じで、先行する時刻がある場合は新しい時刻を持ち、API の段階が対応し、`GameControllerStateMapping.MatchesUdpCommand(api, active)` が真なら再送しない。この経路では API の指令が `NormalStart`、状態が `Kickoff` または `Running` となる場合が例であり、判定の一般条件は対応する指令・状態の組である。
 - 試合継続: `ContinueMatchUntilPostGameAsync` は通常開始とは別の機能である。休憩段階 `NormalHalfTime` は残時間にかかわらず他の操作より先に扱い、審判の `STOP` または `HALT` で残時間が 0 以下の場合に限り `NEXT_STAGE`、それ以外は待機する。休憩段階以外の `HALT` は API の `Halt` と対応し、`RESUME_FROM_HALT` を選ぶ。審判の `HALT` と API の `Stop` は対応しない。
 - 試合継続の `FORCE_START`: 前半・後半の残時間による段階移行が優先されず、審判の `STOP` と API の `Stop` が対応し、次の審判指令と API の次指令が `FORCE_START` で一致する場合に選ぶ。現在の API 状態と観測の段階・指令・状態の一致、次指令と操作の対象チーム `UNKNOWN`、操作の `READY_MANUAL`、継続を妨げる条件がないことを確認して送信する。過去の #102 の開始手順とは別である。
 
@@ -107,8 +107,12 @@ Windows 上の `AppHost` と `Docker Desktop` の比較モードでは、同一�
 | 最終状態の不一致 | 未準備、指令変更、指令番号欠番の理由を区別する。 | 同上の `FinalRefereeCheckRejectsNonReadyOrChangedActiveSnapshot` |
 | 審判状態の喪失 | 停止指令を受けた際に移動待ちを中断し、診断を返す。 | [`ActiveRefereeMotionWaitTests.cs`](../../Tracker.Tests/ActiveRefereeMotionWaitTests.cs) |
 | 進行状態への遷移 | `HALT` から停止・準備を経て `NORMAL_START` を確認し、準備なしの `FORCE_START` は拒否する。 | [`RefereeDriverFixtureTests.cs`](../../Tracker.Tests/RefereeDriverFixtureTests.cs) の `DriveToActiveAsyncResumesFromHaltThenAdvancesFromStop`、`DriveToActiveAsyncUsesNormalStartAfterPreparationCommand`、`DriveToActiveAsyncWaitsForCurrentNormalStartReadyAutoAction`、`DriveToActiveAsyncRejectsForceStartWithoutObservedPreparation` |
+| 既に通常開始済み | 準備の直後に対応する開始済みの状態を取得した場合は再送しない。試験例は指令番号 11 の準備から 12 の `NormalStart` を取得し、送信操作は `NextCommand` のみ、準備確認の読み取りは 0 回と判定する。 | [`HttpLifecycleWaitsForFreshMatchedKickoffAndReadyAutoBeforeNormalStart`](../../Tracker.Tests/AspireFullStackAcceptanceTests.cs#L231-L249) |
 | 直接の再開指令 | 公式の配置指令を観測し、進行指令を受け付ける。 | [`RefereeDriverFixtureTests.cs`](../../Tracker.Tests/RefereeDriverFixtureTests.cs) の `WaitForDirectFreeAfterStopAsyncObservesOfficialPlacementBeforeDirectFree`、`WaitForMotionWhileActiveAsyncAcceptsDirectFreeCommand` |
 | 試合継続の開始指令 | API と審判の一致、手動操作の準備完了を確認する。 | 同上の `ContinueMatchIssuesReadyManualForceStartForStoppedNextCommandEvenWhileClockHasTimeLeft`、`ContinueMatchWaitsWhenForceStartDoesNotMatchLatestApiContext`、`ContinueMatchWaitsWhenForceStartIsNotUnblockedManual` |
+| 休憩段階の待機と段階移行 | 残り 5 秒の `HALT` では待機し、残時間が -1 秒となったときに `NEXT_STAGE` を選ぶ。期待する操作列と試合終了を確認する。 | [`ContinueMatchUntilPostGameUsesFreshManualActionsAcrossBothNormalHalves`](../../Tracker.Tests/RefereeDriverFixtureTests.cs#L313-L354) |
+| 残時間が 0 の段階移行 | 前半の `STOP` で残時間が 0 のとき、次指令が `FORCE_START` であっても操作列は `NextStage` のみとし、その後は期限到達となることを確認する。 | [`ContinueMatchUsesOfferedNextStageAtRoundedZeroAndDoesNotChooseLaterKickoff`](../../Tracker.Tests/RefereeDriverFixtureTests.cs#L806-L828) |
+| 審判と API の不一致 | 審判の `HALT` と API の指令・状態 `Stop` の組を拒否し、明示的に対応する組だけを受け付ける。 | [`MatchesOnlyExplicitCommandAndPhasePairs`](../../Tracker.Tests/GameControllerStateMappingTests.cs#L150-L188) |
 | 所有者の異なる資源と後始末 | 所有資源だけを停止・削除する。 | [`DockerContainerWrapperLifecycleTests.cs`](../../Tracker.Tests/DockerContainerWrapperLifecycleTests.cs) の `GracefulShutdownStopsAndRemovesOnlyTheVerifiedOwnedContainer`、`OwnershipMismatchFailsReadinessAndLeavesTheForeignContainerUntouched` |
 | 同一実行の全体受入 | 起動後のチーム名、初期配置、進行状態、移動、比較、最終状態の順で確認する。 | [`AspireFullStackAcceptanceTests.cs`](../../Tracker.Tests/AspireFullStackAcceptanceTests.cs) の `FullStack_ReachesActiveRefereeAndMovesCraneRobot` |
 
