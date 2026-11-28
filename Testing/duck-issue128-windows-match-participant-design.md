@@ -15,6 +15,8 @@
 - `WindowsDevelopmentMatch` は別の確認を持つ。AppHost resource の `duck-host-runtime` が Running になるまで待ち、割当済み health URL が loopback であること、vision decode counter と source が新鮮なこと、Tracker publish count が進むこと、Crane Tracker 出力があることを確認する。これは MatchParticipantStatusProjection の Docker identity protocol とは別で、RuntimeHost の OS process ID/generation を比較する明示検査ではない。従って full match-controller/Projection を使う案では Docker reachability と current process identity/stale response rejection を別々に設計・試験する必要がある。既存 Windows orchestration を維持し relay-only とするなら、新しい identity machinery は重複実装せず、resource-state wait と fresh health/Tracker/Crane probes をそのまま使う。ただし、relay-only registration は現在の RefereeDriverApplication にないため、小さな relay-only composition seam とその endpoint/network test は必要。
 - `autoref-game-log-agent.jar` と SHA-256 は `MatchInputPreparation` の直接 match 入力であり、AutoRef の `GameLogRecorder` モジュール開始を補助する `JAVA_TOOL_OPTIONS=-javaagent:...` として付く。AutoRef の起動そのものには不要で、AutoRef game-log を既存どおり記録する場合にだけ必要。Windows 標準の `WindowsDevelopmentMatch` の現在の受入判定はこの archive を要求していないため、JAR を追加するなら既存の記録条件を採用するか決めてから、既存の fixed-input plan/検証経路に載せる。別形式の出力は追加しない。
 - `scripts/prepare-match-inputs.cs` の Windows 標準計画は現状 AutoRef agent を含めず、`Testing:Mode=base` の CM4 helper/照合ファイル準備を行う。JAR を含める場合も既存の承認済み入力計画・固定イメージ経路に追加し、AppHost 起動後の暗黙生成にしない。
+- Windows のイメージ準備は参加者を含まない。`WindowsFixedImagePins` は simulator/CM4/Game Controller/Crane/transfer-base の5 service。`WindowsDevelopmentMatchInputs.ReadImagesAsync` も Compose image と transfer base の5件を必須とし、それ以外の service image を拒否する。`linux-image-lock.json` には Sumatra/AutoRef/ASP.NET image の index と linux/amd64 digest があるが、それらは Windows preparation plan の承認済み pin ではない。参加者を Windows Compose に追加する前に同 pin を Windows plan/approval へ明示的に接続する必要がある。
+- `start-duck-simulation.cs` の host-runtime publish は現在 DevelopmentUdpTransfer だけ。既存 RefereeDriver Host を Compose relay-only service として reuse するには Release publish Docker context を作り、現行 host image Dockerfile の ASP.NET base digest も fixed Windows image plan に入れる必要がある。Compose 起動は `--pull never` なので、この context/image を明示準備しないまま参加者だけ追加しても安全な起動計画にはならない。
 
 ## 最小の設計候補
 
@@ -43,8 +45,10 @@
 - 既存 `WindowsHostRuntimeProfileUsesRequiredUdpEndpointsAndDoesNotRegisterDuckImage`: 2/2 pass。Duck が Windows host RuntimeHost、CM4/標準 Crane、Game Controller UDP model にあることを確認。
 - 既存 `MatchReadinessOnlyModeRegistersParticipantsWithoutControlWorker`: 2/2 pass。MatchMode の参加者登録 (Blue/AutoRef/SSL recorder) をモデルで確認。
 - 既存 Windows orchestration の freshness/ownership tests (`TransportUsesFreshDetectionAndTrackerDeltasRatherThanHostReadiness`, `SetupAndPostSetupVisionEvidenceUsesFreshRuntimeDecodeWithoutClaimingRemoteReceipt`, `MatchOptionUsesTheExistingOwnedWindowsSession`): 3/3 pass。これらは synthesize した観測と image evidence を扱い、Windows RuntimeHost の OS process ID/generation や Compose からの `duck` 到達性を検証するものではない。
+- 既存 `SimulationControlDatagramRelayTests`: 4/4 pass。UDP relay 本体は既存のまま使用可能だが、`RefereeDriverApplication.Build` は relay を `MatchController:Enabled` の枝内だけで登録し、現時点では relay-only 起動設定はない。
+- 追加した `WindowsBaseMatchParticipantsKeepStandardRuntimeCraneAndCm4Composition` は赤。`Testing:Mode=base`, `Testing:RuntimeHostOnWindows=true`, `Testing:Match:ParticipantsEnabled=true` の app-model で `tigers-blue` が未登録という期待箇所で失敗し、現在の参加者登録が `MatchMode` のみであることを確認した。期待内容には標準の CM4/Simulator/Game Controller/Crane references、外部 Duck、録画なし、参加者の既存 multicast destination を含めた。緑化には participant registration と Windows image preflight/approval が一緒に必要。
 - `AppHostApplicationModelTests.MatchMode*` 7 tests は実行したが、すべて AppHost エントリポイント前提の `MatchPreparedInputs.RequireAvailable` で失敗。ローカルに CM4 helper/JAR と Release publish artifacts がなく、docker image は使っていない。テスト内容の assertion failure ではない。
-- 期待する「Windows base + participants」は未実装なので、その組合せの red/green test はまだ書いていない。先に relay-only service seam と readinessの持ち主を確定し、既存の resource/model test にこの新組合せを追加してから実装するのが最小リスク。
+- `Windows base + participants` の green はまだない。Blue の固定 `match-controller` 宛てに対応する relay-only mode と、参加者/relay runtime images を existing pinned image consent plan から準備する契約が未実装。先にその2境界を加え、既存 AppHost model に全組合せを通すのが最小リスク。
 
 ## 残る設計判断
 

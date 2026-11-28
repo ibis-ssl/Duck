@@ -1662,6 +1662,61 @@ public sealed class AppHostApplicationModelTests
             CraneTargetAddressSettings.ExpectedResourceEnvironmentKey].ToString());
     }
 
+    /// <summary>Windows の標準試合だけ参加者を追加し、Duck host/CM4/標準 Crane の構成を維持する。</summary>
+    [Fact]
+    public async Task WindowsBaseMatchParticipantsKeepStandardRuntimeCraneAndCm4Composition()
+    {
+        using var appHost = await CreateAppHostAsync(
+            "--Testing:Mode=base",
+            "--Testing:RuntimeHostOnWindows=true",
+            "--Testing:Match:ParticipantsEnabled=true",
+            "--Testing:Crane:Planner=visibility_graph",
+            "--Testing:Compose:PullMissingImages=false");
+
+        Assert.DoesNotContain(appHost.Resources, resource => resource.Name == "duck");
+        Assert.IsType<ExecutableResource>(Find(appHost, "duck-host-runtime"));
+        Assert.Contains(appHost.Resources, resource => resource.Name == "tigers-blue");
+        Assert.Contains(appHost.Resources, resource => resource.Name == "autoref-tigers");
+        Assert.DoesNotContain(appHost.Resources, resource => resource.Name == "ssl-log-recorder");
+
+        using var services = appHost.Services.BuildServiceProvider();
+        var compose = services.GetRequiredService<ComposeSimulationStack>();
+        var cm4 = Assert.Single(compose.Services, service => service.ServiceName == "cm4-sim");
+        var simulator = Assert.Single(compose.Services, service => service.ServiceName == "simulator");
+        var gameController = Assert.Single(compose.Services, service => service.ServiceName == "game-controller");
+        var crane = Assert.Single(compose.Services, service => service.ServiceName == "crane");
+        var blue = Assert.Single(compose.Services, service => service.ServiceName == "tigers-blue");
+        var autoRef = Assert.Single(compose.Services, service => service.ServiceName == "autoref-tigers");
+
+        Assert.Equal("ghcr.io/ibis-ssl/orion-cm4-sim:d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a", cm4.Image);
+        Assert.Equal("ghcr.io/ibis-ssl/framework-simulatorcli:a52b6bd", simulator.Image);
+        Assert.Equal("robocupssl/ssl-game-controller:3.20.3", gameController.Image);
+        Assert.Equal("ghcr.io/ibis-ssl/crane:scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d", crane.Image);
+        Assert.Equal(["-visionAddress", "224.5.23.2:10020", "-trackerAddress", "224.5.23.2:11010",
+                "-publishAddress", "224.5.23.1:11003", "-address", ":8082"], gameController.Command);
+        var controlEndpoint = Assert.Single(gameController.Resource.Annotations.OfType<EndpointAnnotation>(), endpoint =>
+            endpoint.Name == "game-controller-control");
+        Assert.Equal(8082, controlEndpoint.TargetPort);
+        Assert.Null(controlEndpoint.Port);
+        Assert.Equal("127.0.0.1", controlEndpoint.TargetHost);
+        Assert.False(controlEndpoint.IsProxied);
+        Assert.Contains("--aiBlue", blue.Command);
+        Assert.Contains("224.5.23.2:10020", blue.Command);
+        Assert.Contains("224.5.23.1:11003", blue.Command);
+        var sumatraUserConfig = Path.Combine(AppContext.BaseDirectory, "Fixtures", "match", "sumatra-user.xml");
+        Assert.Contains("<staticHostname>match-controller</staticHostname>",
+            File.ReadAllText(sumatraUserConfig), StringComparison.Ordinal);
+        Assert.Contains("224.5.23.2:10020", autoRef.Command);
+        Assert.Contains("224.5.23.1:11003", autoRef.Command);
+        Assert.Contains("224.5.23.2:11010", autoRef.Command);
+        Assert.All([blue, autoRef], service =>
+        {
+            Assert.False(service.SharesOwnerNamespace);
+            Assert.False(service.UsesBridgeNetwork);
+        });
+        Assert.Contains("duck-simulation", compose.RenderYaml());
+    }
+
     /// <summary>試合運営コントローラーが必須の試合リソースの準備を待って開始するよう構成されることを確認します。</summary>
     /// <returns>非同期の検証処理を表すタスクです。</returns>
     [Fact]
