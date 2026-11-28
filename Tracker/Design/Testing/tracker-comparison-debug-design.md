@@ -1,7 +1,5 @@
 # トラッカー比較デバッグ 設計
 
-> 現行の移行設計。以下のコンテナ配置とWindows操作は未実装・未受入である。主設計と一緒に実装・受入を行う。
-
 ## 目的
 
 Aspire のシミュレーション試験環境で、同じ SSL-Vision 入力を Duck、TIGERs、ER-Force のトラッカーへ同時に与え、出力差を `Tracker.DebugHost` で確認できるようにする。
@@ -45,48 +43,9 @@ Game Controller は `224.5.23.1:11003` の唯一の送信者とする。TIGERs �
 
 比較モードでも、診断識別情報の宛先選択にホスト側HTTPを使わず、AppHostが照合した完全なコンテナ識別子を使う。AppHostは `ResourceNotificationService.WatchAsync` の実通知と `TryGetCurrentState` の現在状態について、登録資源参照、不透明なResourceId、役割名、完全なcontainer.idを照合する。明示opt-in時は設定されたDocker contextと期待EngineIDを確認し、完全ID・Running状態・当該RunId/roleラベルをinspectした後だけ同じ完全IDへ `exec` する。検証失敗は `exec` を行わない。これはDocker Desktop context内の当該Run資源照合であり、DCP endpointの直接比較や通知全順序の保証ではない。通常構成とRuntimeHostOnly選択はDesktop bridgeを暗黙に有効化しない。AppHostは同じコンテナ内で `dotnet Tracker.RuntimeHost.dll --identity-control` を実行し、固定Unixソケットで常駐RuntimeHostと `prepare` / `challenge` / `commit` を行う。コンテナの起動・停止・削除はDCPだけが管理し、HTTPは利用者向け診断表示に限る。RunId/ResourceId/役割名/完全ContainerId/Generationと実行プロセスのBootIdの対応を検査し、受理後に受信状態を初期化する。起動時にResourceIdが未確定の経路ではRunIdと期待役割を先に固定し、ResourceIdは未帰属のまま保持する。役割名の一致だけではResourceIdをbindせず、AppHostが対象コンテナを照合した同一UDS接続の初回commit成功で初めて確定する。ResourceIdを起動時に明示する既存経路は厳格一致を維持する。これは識別情報の受渡し契約であり、外部トラッカーが正常に復号したこと、送信UDPパケットのコンテナ起源、実Docker Desktop上での `exec` 成功を証明しない.
 
-```mermaid
-flowchart LR
- subgraph win[Windows]
-  browser[ブラウザー]
-  host[127.0.0.1 / 動的 TCP]
-  app[AppHost / DCP]
- end
- subgraph bridge[Docker Desktop / 同じ DCP 管理ブリッジ]
-  sim[simulator]
-  gc[GC / 唯一の 11003 送信者]
-  duck[Duck / ibis]
-  tigers[TIGERs tracker / AI 無効]
-  erforce[ER-Force tracker]
-  debug[DebugHost / 追跡・UDP送信無効]
-  ref[RefereeDriver / 単一受信・自身診断]
-  checks[各資源内の準備確認]
-  sim -. 10020 .-> duck
-  sim -. 10020 .-> tigers
-  sim -. 10020 .-> erforce
-  sim -. 10020 .-> debug
-  sim -. 10020 .-> gc
-  gc -. 11003 .-> tigers
-  gc -. 11003 .-> erforce
-  gc -. 11003 .-> ref
-  duck -. 11010 .-> debug
-  tigers -. 11010 .-> debug
-  erforce -. 11010 .-> debug
-  duck -. 11010 .-> gc
-  tigers -. 11010 .-> gc
-  erforce -. 11010 .-> gc
-  debug -. 三者の受信・新しさ .-> checks
-  ref -. WebSocket /api/control / 観測・明示制御 .-> gc
-  ref -. 自身の診断 / 内部39110 .-> checks
- end
- app -. 選択コンテナの管理 .-> bridge
- browser -. HTTP / WebSocket .-> host
- host -. TCP 8082 / GC UI・API .-> gc
- host -. TCP 8080 / 比較画面 .-> debug
- host -. TCP 39110 / RefereeDriver 診断 .-> ref
-```
+コンテナ配置と RuntimeHost の識別制御は[主設計](aspire-simulation-test-environment.md)に従う。DebugHost 固有の入力・表示経路を次に示す。
 
-破線は未実装・未受入の経路を表す。Crane と cm4-sim の制御は主設計の通信契約に従う。コンテナの名前解決、数値 IP、127.0.0.1、再作成後の接続先更新と、Aspire 13.5.4 の 127.0.0.1 待受は主設計の確認契約を満たすまで阻害として残す。
+![比較デバッグの全体経路](debughost-comparison-overview.dio.svg)
 
 ## RefereeDriver の共通契約
 
@@ -171,6 +130,22 @@ comparison mode の `Ready` は endpoint 数ではなく、Duck / TIGERs / ER-Fo
 
 live comparison の role selector は `Duck` / `TIGERs` / `ER-Force` を固定の選択肢とし、各 role から一意な comparison source identity を参照する。CaptureOn の保存では既存の endpoint-sensitive source key を維持し、通常の diagnostics replay にある `External` / `Unknown` / source label の aggregate source option も変更しない。comparison mode の replay だけが、保存済みの source name / UUID / remote endpoint に同じ logical role resolver と UUID 優先 identity 規則を再適用して三 role を解決する。したがって live と replay の role 判定は同じ契約を使いながら、既存 DebugHost の汎用 source-label replay 契約は維持する。
 
+## DebugHost の準備判定
+
+![比較 health の判定経路](debughost-comparison-readiness.dio.svg)
+
+[TrackerComparisonReadiness](../../Tracker.DebugHost/Tracking/TrackerComparisonReadiness.cs) は現在時刻以前かつ 5 秒以内の受信を抽出する。[DebugHostHealthEndpoints](../../Tracker.DebugHost/Tracking/DebugHostHealthEndpoints.cs) は `Testing:Mode=comparison` の場合に比較を判定する。コンテナでは各 source の受信診断の準備状態も要求する。
+
+| 入力例 | 判定 | HTTP / 結果 |
+| --- | --- | --- |
+| ibis=A、TIGERs=B、ER-FORCE=C、全受信 5 秒以内 | 三者の identity が一意 | 200 / IsReady=true（コンテナでは診断も準備済み） |
+| ibis=A が二つの endpoint | 同一 role・UUID | 一つの identity、最新受信を比較に使用 |
+| ibis=A、TIGERs=A | identity が競合 | 503 / ConflictingRoles |
+| ER-FORCE の受信が 5 秒を超過 | role 不足 | 503 / MissingRoles |
+| 比較モード以外 | 判定対象外 | 200 / mode=disabled、ready=true |
+
+ball の距離上限は `TrackerComparison:BallDistanceGateMeters`（既定 0.5 m）とする。比較の物体対応と UI の時刻基準は本書を正本とする。
+
 ## 比較の時刻基準
 
 ### ライブ比較
@@ -254,7 +229,7 @@ assignment の結果は、まず候補 edge 内で対応する pair 数を最大
 5. CaptureOn／CaptureOff で記録を確定し、`%LOCALAPPDATA%\\Duck\\Aspire\\<run-id>\\captures` に raw vision、診断、三者の追跡情報と時刻・送信元の関連ファイルが残ったことを確認する。コンテナの `/data/captures` とこの保存先を割り当てる。
 6. `/diagnostics` では同じ diagnostics sample tick に三者を合わせる。取り出す場合は Windows の記録保存先全体を複製する。後日の再生専用起動は保存先を `/data/replay` へ読み取り専用で割り当てる。通常停止や再作成で元記録を削除しない。
 
-Windowsでの接続方法、デバッグ用配布物、保存先の読み書きの権限、再生時の読み取り専用動作は未実装・未検証である。操作手順を記述したことは成功の証拠ではない。
+Windows の接続、配布物、保存先の権限、再生時の読み取り専用動作はそれぞれ独立した受け入れ条件とする。
 
 再生専用の起動は主設計の `Testing:DebugHost:ReplayOnly=true` と `Testing:DebugHost:ReplayDirectoryPath` を明示し、`DebugHost` だけを起動する。`/data/replay` はホスト上の既存保存先を読み取り専用で割り当て、`CaptureOn` と実行制御による記録開始、UDP送受信・追跡データ送信を無効にする。保存元は変更・削除しない。
 通常用 `DebugHost` の基底、固定参照、発行出力の入力元は[Linux配布設計](aspire-simulation-test-environment.md#linux-向け通常コンテナの配布定義-i81-04b2)のI81-04B2に従う。`/vsdbg/vsdbg` などの追加デバッグ資材とWindowsからの接続はI81-04B3および実機受入で別に確認し、通常用コンテナイメージの定義を成功根拠にしない。
@@ -337,7 +312,7 @@ DebugHost の focused test では次を固定する。
 - 初期段階での統計的な優劣判定や tracker ranking。
 - 比較結果の CSV / JSON export。
 
-## 完了条件
+## 受け入れ条件
 
 - 一回の Windows Aspire 起動で、Duck／TIGERs／ER-Force／DebugHostと全UDP参加者を同じDCP管理のDocker Desktopブリッジへ起動できる。DCPが唯一のコンテナ管理者である。
 - 両比較追跡器は準備完了した simulator／Game Controllerを待つ。DebugHostは起動後に三つの比較対象の役割に対応する別々の識別子と新しいパケットを確認する。受信を待つ起動循環を作らない。

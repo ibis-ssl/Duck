@@ -29,12 +29,24 @@ CaptureOn 比較ログの機能仕様は `debug-host-cli-ui-detail-design.md` �
 
 詳細な実装証跡とレビューは次を正とする。
 
-- `reports/tracker-034-server-worker-20260511074000.md`
-- `reports/tracker-034-comment-followup-worker-20260511082000.md`
-- `reports/tracker-034-review-20260511081000.md`
-- `reports/tracker-034-review-r2-20260511083000.md`
+- [reports/tracker-034-server-worker-20260511074000.md](../../../reports/tracker-034-server-worker-20260511074000.md)
+- [reports/tracker-034-comment-followup-worker-20260511082000.md](../../../reports/tracker-034-comment-followup-worker-20260511082000.md)
+- [reports/tracker-034-review-20260511081000.md](../../../reports/tracker-034-review-20260511081000.md)
+- [reports/tracker-034-review-r2-20260511083000.md](../../../reports/tracker-034-review-r2-20260511083000.md)
 
-旧作業一覧上の位置づけは、`tracker-history-000-038.md` の `TRACKER-034` と「保守」の段階に記録している。
+旧作業一覧上の位置づけは、[tracker-history-000-038.md](../Core/tracker-history-000-038.md) の `TRACKER-034` と「保守」の段階に記録している。
+
+## 実装方針
+
+![全体の責務境界](debughost-overview.dio.svg)
+
+旧 TrackerCoordinator の責務分離は履歴として保持する。現行の実時間追跡は RuntimeHost が担当し、DebugHost は [Program](../../Tracker.DebugHost/Program.cs) で受信、診断、表示の依存を登録する。設定入力・反映の仕様は #172、録画・再生契約は #151 / #177 の範囲とし、ここでは責務分離による外部契約の維持を扱う。
+
+| 境界 | 入力 | 結果 |
+| --- | --- | --- |
+| Program | ReplayOnly = true | 視覚受信の登録を省き、追跡受信・送信・記録開始を無効化 |
+| Home | 100 ms の表示更新 | 最新状態を表示 |
+| Diagnostics | 記録一覧と選択 | 記録形式に応じてログまたは比較を表示 |
 
 ## 分割方針
 
@@ -102,8 +114,16 @@ TrackerCoordinator:
 - 診断画面は画面構造の記述と状態更新が結びついているため、partial class に分割する際に `selectedEntry`、`profileMetadata`、`selectedRenderSnapshot` の同期順序を崩しやすい。
 - コメント追加時に設計意図を広げすぎると、実装契約と異なる将来仕様を書いてしまう。
 
-## 完了状態
+## 受け入れ条件
 
-- `Program.cs`、`TrackerCoordinator.cs`、`Diagnostics.razor` は責務別ファイルへ分割済み。
-- `public` / `internal` の主要なクラス、プロパティ、メソッドに日本語コメントを追加済み。
-- CaptureReplay、TrackerCoordinator、診断画面の既存挙動の維持に関する検証観点は、`TRACKER-034` の報告書に記録済み。
+- MH-01：起動、受信、状態保持と表示の責務を混同しない。
+- MH-02：再生専用では UDP 受信と記録開始を禁止する。
+- MH-03：診断画面の記録選択と比較結果の対応を維持する。
+
+## テスト内容
+
+| 条件 | テスト | 期待結果 |
+| --- | --- | --- |
+| MH-01 | `RuntimeHostDebugHostReadSideSnapshotBoundaryTests` | 実時間処理と表示の境界を維持 |
+| MH-02 | `VisionPacketCaptureRuntimeControlTests` | 記録開始を拒否 |
+| MH-03 | `TrackerDiagnosticsComparisonViewStateTests` | 選択時点に対応する比較 |

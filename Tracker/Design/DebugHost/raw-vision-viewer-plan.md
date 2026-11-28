@@ -18,17 +18,35 @@
 
 ## 対象外
 
-- `TrackerConnectionLib` は使わない
-- パケットの永続化はしない
+- 未加工入力の復号には `TrackerConnectionLib` を使わない（外部追跡結果の受信は別経路）
+- 表示そのものはパケットの永続化を要求しない。記録契約は[診断設計](debug-host-cli-ui-detail-design.md)に従う。
 - 未加工の検出情報を超える追跡処理、状態推定処理、フィールド全体の状態表現の解釈は入れない
 - 本番寄りのトラッカーの実時間処理と将来の自動レフェリーモードは `Tracker.RuntimeHost` の責務とし、DebugHost の Web UI の描画と診断ログの保存から切り離す
+
+## 実装方針
+
+DebugHost は RuntimeHost の追跡処理と別の実行体であり、SSL-Vision を直接受けて表示する。比較モードの外部追跡結果は [比較デバッグ設計](../Testing/tracker-comparison-debug-design.md) に従う。
+
+![ソフト全体の中の DebugHost](debughost-overview.dio.svg)
+
+![未加工入力の受信から表示まで](raw-vision-receive.dio.svg)
+
+| 処理 | 入力・条件の例 | 結果 |
+| --- | --- | --- |
+| 受信 | UDP 10006（既定） | SSL-Vision を復号 |
+| 復号成功 | camera 0、frame 12 | 最新の検出情報とカメラ別状態を更新 |
+| 復号失敗 | 不正な protobuf | エラー数を加算。直前の正常状態は維持 |
+| 表示更新 | 100 ms ごと | 最新の表示用状態から SVG を描く |
+| 投影 | 形状なし、座標 (0, 0) mm | 12000 × 9000 mm の既定フィールド、SVG (500, 360) |
+
+実装境界は [VisionReceiverService](../../Tracker.DebugHost/Vision/VisionReceiverService.cs)、[VisionPacketStore](../../Tracker.DebugHost/Vision/VisionPacketStore.cs)、[Home](../../Tracker.DebugHost/Components/Pages/Home.razor)、[VisionFieldProjection](../../Tracker.DebugHost/Vision/VisionFieldProjection.cs) とする。
 
 ## 設定
 
 `appsettings.json` の `VisionReceiver` 設定階層を使う。
 
 - `MulticastAddress`: 既定値 `224.5.23.2`
-- `Port`: 受信に使う通信ポート
+- `Port`: 受信に使う通信ポート（既定値 10006）
 - `InterfaceAddress`: マルチキャストグループへの参加に使う、この端末の IPv4 通信アドレス。未設定時は、この端末で利用可能な IPv4 通信アドレスから候補を自動解決する
 - `Profiles.<name>`: 設定プロファイルごとの受信設定の上書き。`MulticastAddress` / `Port` / `InterfaceAddress` を同名のトラッカーの設定プロファイルに追従させたい場合に使う
 
@@ -301,7 +319,19 @@ diagnostics sample tick の周期は、トラッカーの追跡結果の確定�
 - 再生中は再生ボタンを停止ボタン表示へ切り替え、早送り中は早送りボタンを停止ボタン表示へ切り替える
 - 再生・早送りは最後の記録に到達したら停止して先頭へ戻し、ログの切り替え時や記録が無いときには再生状態を停止状態へ戻す
 
+## 受け入れ条件
+
+- RV-01：正常な検出情報と形状を独立して保持し、復号失敗で直前の正常状態を失わない。
+- RV-02：カメラ別と集約の表示切り替えで、同じ最新状態を参照する。
+- RV-03：形状がない場合も既定寸法と原点で投影できる。
+
 ## テスト方針
+
+| 条件 | テスト | 期待結果 |
+| --- | --- | --- |
+| RV-01 | `VisionPacketStoreTests`、`VisionReceiverServiceTests` | 正常入力の保持と異常入力の計数 |
+| RV-02 | `VisionLiveComparisonViewStateTests`、`VisionPacketStoreTests` | 表示元を分けて保持 |
+| RV-03 | `VisionFieldProjectionTests` | 既定寸法、座標変換と逆変換 |
 
 - `VisionPacketStore` が検出情報のみを含むパケットを保持できる
 - `VisionPacketStore` がフィールド形状のみを含むパケットを保持できる

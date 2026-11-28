@@ -23,13 +23,26 @@
 - 既存のキャプチャー、診断ログ、render snapshot のデータ構造の破壊的変更
 - 旧保守性改善作業の巨大ファイル分割、履歴の退避、追跡処理の軽量化
 
+## 実装方針
+
+![DebugHost の全体経路](debughost-overview.dio.svg)
+
+![診断画面の入力形式と結果](diagnostics-read.dio.svg)
+
+| 入力 | 選択・判定 | 表示結果 |
+| --- | --- | --- |
+| 完成した .mcap | 診断ディレクトリから選択 | 最大 10,000 件のログ。再生操作なし |
+| .mcap.partial | 一覧・読み取り対象外 | 選択不可 |
+| CaptureOn の記録 | 採取時点を選択 | 比較・フィールド表示 |
+| 対応情報の欠落 | 旧形式または非対応 | 制限・推定を明示 |
+
+DebugHost の閲覧境界は [TrackerDiagnosticsLogReader](../../Tracker.DebugHost/Tracking/TrackerDiagnosticsLogReader.cs) と [Diagnostics](../../Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs) にある。録画・再生の実装差分は #151 / #177 の担当範囲とし、旧補助ファイルの契約は変更しない。
+
 ## 起動単位の MCAP 診断ログ（課題 #151）
 
 この節の診断ログは、`Tracker.RuntimeHost` と `Tracker.DebugHost` の `ILogger` に記録する診断情報を指す。CaptureOn の入力パケット、`diagnostics-samples.jsonl`、追跡結果・時刻の対応付け記録の補助ファイル、外部トラッカーの記録とは別に保存する。これらを MCAP に変換せず、MCAP の読み取りにキャプチャー情報を必要としない。
 
-![Duck の診断ログを起動から MCAP の読み戻しまで追う図](diagnostics-mcap-flow.dio.svg)
-
-図の各部: [共通の記録経路](#共通の記録経路) · [起動ごとに MCAP を1本作成](#起動ごとに-mcap-を1本作成) · [停止結果を判定](#停止結果を判定)（[正常停止](#正常停止)／[ホスト障害と記録障害](#ホスト障害と記録障害)） · [DebugHost の読み戻し](#debughost-の読み戻し)。
+起動単位の記録・停止契約は以下の本文を参照する。DebugHost の閲覧経路は上の「診断画面の入力形式と結果」に示す。
 
 <a id="入力と記録契約"></a>
 ### 共通の記録経路
@@ -72,7 +85,7 @@
 
 ### 対応資産と検証境界
 
-`Fizzy.McapSharp` 0.2.0 の取得済み NuGet 資産には Linux x64、Linux arm64、Windows x64 向けの実行用ファイルが含まれる。資産の同梱は各環境でのビルド・読み込み・実行成功を意味しない。[実動作記録](https://github.com/ibis-ssl/Duck/pull/154#issuecomment-7091991620)のとおり、Linux x64 と FA780 の Windows x64 では Duck 単体を正常停止し、完成した `MCAP` 1本から `foxglove.Log` の5件を確認した。Linux は公式 `mcap` 0.4.0、Windows は `Fizzy.McapSharp` の読み取り機能で読み戻した。Windows の標準権限、公式 `mcap` との互換性、異常停止、Aspire の外部ログ、実運用負荷、Foxglove の画面表示、試合再生データとの同居は未検証。
+対象資産は `Fizzy.McapSharp` 0.2.0 の Linux x64、Linux arm64、Windows x64。各環境でのビルド・読み込み・実行、正常停止および異常停止は別の検証条件とする。実動作記録は [PR #154 の記録](https://github.com/ibis-ssl/Duck/pull/154#issuecomment-7091991620) を参照する。
 
 ## 責務境界
 
@@ -339,27 +352,7 @@ Field source の選択肢は次の通りとする。
 
 実装対象は `TrackerDiagnosticsComparisonUiState`、`TrackerDiagnosticsComparisonViewStateReader`、`Diagnostics.razor` / `.cs` / `.css`、診断用の重ね表示コンポーネント、`DiagnosticsFieldViewFactory`、関連する対象を絞ったテスト、必要なら `Tracker.DebugHost/README.md` に限定する。対象外は、受信処理、スナップショットの書き込み、capture metadata のデータ構造、`Tracker.Core` の追跡アルゴリズム、`Tracker.CaptureReplay` の出力変更、任意個数の表示元の重ね合わせ、設定の永続化とする。
 
-## 後続作業への固定事項
-
-- `TRACKER-047` では、既存の `TrackerSnapshotReplayReader` / `TrackerReplayIntegrationTddTests` のレビューを完了する。対象を絞った4件、関連する39件、`Tracker.Tests` 全体191件が成功した実装検証済み状態を保持し、`gpt-5.5 high` によるレビューで進行を妨げる指摘がないことを確認する。指摘が出た場合は、修正・再検証・第2回レビューまで完了する。
-- `TRACKER-048` では、診断ログの再生処理へ比較表示と比較出力を接続する。capture metadata の相対パスから snapshot sidecar を読み、source role / source label、tracked frame timestamp、ボール・ロボット数、元データの復元状態、近傍時刻の比較概要を、`Tracker.CaptureReplay` または診断再生で確認可能にする。既存のキャプチャー、診断ログ、render snapshot の表示を壊さない。
-- `TRACKER-049` では、診断比較の設計と進捗管理を再同期する。CLI 比較実装は保持し、`/diagnostics` の UI 比較を PR のレビュー準備完了前の固定作業へ入れ、後続作業の依存関係と完了条件を明確にする。
-- `TRACKER-050` では、診断比較の読み取り処理と表示状態の契約を追加する。診断ログのファイルパスから capture metadata と補助ファイルを解決し、表示元一覧、選択中の表示元の絞り込み、選択中の記録の比較、補助ファイルの状態、省略・エラー件数を、UI から独立した状態表現として固定する。
-- `TRACKER-051` では、`/diagnostics` の UI へ比較表示と表示元の絞り込みを接続する。選択中のログ・記録・再生時点と比較の表示状態を同期し、既存の render snapshot、設定ダイアログ、時系列表示、再生操作、大きさを変更可能なレイアウトを壊さない。
-- `TRACKER-052` では、CaptureOn 比較ログの運用文書と手動検証の証跡を、UI 比較完了後の実態へ更新する。CLI はエージェント・検証用、通常確認は `/diagnostics` の `Tracker Comparison` 領域を主経路として説明する。
-- `TRACKER-054` では、トラッカーの受信処理の受信先を上書きする設定を追加する。既定は起動時に解決した自前トラッカーの送信先を監視し、`Tracker:Receive:MulticastAddress` / `Port` の指定時は受信処理独自の受信先を監視する。実行中の設定プロファイルの切り替え後のソケット再構成は対象外とし、起動時固定として README と設計に明記する。
-- `TRACKER-055` では、diagnostics playback と timeline scrubber の操作が遅い問題を解消する。更新時は軽量な索引キャッシュから比較を更新し、補助ファイルのサイズに比例する再読込へ戻さない。
-- `TRACKER-056` では、`Tracker Comparison` 領域を折りたたみ可能にし、左右の Field source を `Vision Input`、`ibis tracker`、`External`、`Unknown`、source label から選べるようにする。既定は左 `Vision Input`、右が自前トラッカーの出力とする。トラッカーの表示元は、選択中の診断記録に対する対応付け、または当時の近傍時刻のスナップショットを描画する。`All` は Field source には使わない。
-- `TRACKER-057` では、必須ではない要望としてフィールドの重ね合わせ表示を追加し、`TRACKER-056` の左右の Field source selector と `TrackerDiagnosticsFieldSourceFrame` を再利用する。最小実装は左右2つの表示元の重ね合わせ、層の色分け、凡例、表示・非表示に限定し、任意個数の重ね合わせや設定の永続化は含めない。実装が複雑化する場合は、PR のレビュー準備完了前に延期の判断を報告書へ明記する。
-- `TRACKER-053` では、PR #9 のレビュー準備を完了する。PR 本文を `TRACKER-040` から最終状態まで更新し、最終検証、レビュー証跡、リスク整理、進捗同期、下書き解除の判断材料を揃える。
-- `TRACKER-058` では、新規キャプチャーの保存時の alignment sidecar を追加し、外部トラッカーの時刻が自前と異なる時刻系でも、Field source と CLI 比較が保存済みの対応付けを優先できるようにする。
-- `TRACKER-059` では、診断再生の時系列を利用可能な最速の source cadence へ合わせる。再生・早送り・位置のドラッグは診断記録の件数ではなく統合した replay timeline を使い、高速トラッカーの時点では、raw vision と render snapshot をその時点以前の最新のもので保持する。対応付け用の補助ファイルは既存ファイル名のまま第2版の整理された記録へ置き換え、診断ログ行だけでなく高速トラッカーの source sample ごとの alignment record を残す。互換用の代用処理は入れず、ログを開くときの索引構築と、更新・位置移動時の `O(1)` または探索量を制限した参照を優先する。
-- `TRACKER-060` では、等倍速の `Play` だけを毎秒30回相当の表示更新で wall-clock の経過時間へ追従させる。開始時点の `ReceivedAt` と開始時の wall-clock から目標の収録時刻を計算し、その時刻以下の最新再生時点を表示対象にする。保存済みの第2版の対応付け、位置の操作、Field source 選択、比較は任意時点を比較できる経路として維持し、早送りでは既存の調査用の収録時刻差を倍率で割る挙動を壊さない。
-- `TRACKER-061` では診断再生の `等倍速` と `4x` / `16x` / `64x` を別の再生選択肢として表現したが、ユーザー意図より操作ボタンが大きく変わりすぎたため、`TRACKER-062` で UI 形状を修正する。`TRACKER-062` では再生・早送り・停止の従来配置を戻し、速度選択側の小さなタブに `等倍速`、`4x`、`16x`、`64x` を並べる。`等倍速` は `DiagnosticsPlaybackMode.Play`、各倍率は `DiagnosticsPlaybackMode.FastForward` と該当倍率に対応する。保存済みの第2版の対応付け、位置の操作、Field source 選択、比較、`TRACKER-060` の実時間追従、`TRACKER-059` の早送りで時点を間引かない挙動は壊さない。
-- `TRACKER-063` では `TRACKER-062` のボタン配置を維持したまま、早送り速度の選択中に再生ボタンが `等倍速` へ戻す挙動を修正する。再生ボタンは現在選択中の速度で開始する操作とし、早送り倍率を選択中なら `FastForward` で開始する。固定の `4x` / `16x` / `64x` だけに依存せず、`等倍速` と可変の早送り倍率入力を小さく並べ、倍率の正規化やタイマー下限によって64倍超の倍率を無効化しない。
-- `TRACKER-059` 以降のソケット抽象化等の堅牢性の改善は、今回の PR へ含める判断が明示された場合、またはユーザー承認がある場合だけ追加する。
-
-## 完了条件
+## 受け入れ条件
 
 - CaptureOn 中に見えている追跡パケットを、自前のパケットも除外せず補助 JSONL ファイルに保存できる。
 - トラッカーの受信処理は起動時に解決した自前トラッカーの送信先を既定で監視し、`Tracker:Receive:MulticastAddress` / `Port` の指定時は受信処理独自の受信先を監視できる。
@@ -377,4 +370,11 @@ Field source の選択肢は次の通りとする。
 - 再生 UI は再生・早送り・停止の従来のボタン配置を持ち、速度選択側に `等倍速`、`4x`、`16x`、`64x` の小さなタブを表示する。
 - 保存時の alignment sidecar は、外部トラッカーの tracker snapshot と diagnostics sample tick などの診断側の選択時点を対応付け、対応がない場合でも latest-before snapshot を選ぶための索引として使える。
 - 再生位置のドラッグ、再生更新、表示元変更で、追跡パケットや対応付けの補助 JSONL ファイル全体を再読込しない。
-- 小さな作業ごとに TDD、レビュー、コミット、PR の確認を完了している。
+
+## テスト内容
+
+| 条件 | テスト | 期待結果 |
+| --- | --- | --- |
+| 完成 MCAP の閲覧 | `TrackerDiagnosticsMcapReaderTests` | 完成ファイルからログ表示、途中ファイルは対象外 |
+| 記録の選択時点 | `TrackerDiagnosticsReplayTimelineIndexTests` | 選択時点の索引を参照 |
+| 比較の読み取り | `TrackerDiagnosticsComparisonViewStateTests`、`CaptureReplayTests` | 保存された対応を使用し、欠落時に制限を示す |
