@@ -59,13 +59,66 @@ Linux 内で受信を確認済みの構成は `--helper-free-compose` で選ぶ�
 
 ## 転送の契約
 
-**ビジョン:** SimulatorはLinux内の`224.5.23.2:10020/UDP`に送信し、Game ControllerとCraneは直接受信する。Linux転送はUDPデータを複製して`host.docker.internal`の開発用ポートへ送り、Windows転送からループバック上の同じ受信先と製品ポートへ送り返す。Duckは既存の`VisionReceiver:InterfaceAddress`を使い、ループバック上で`224.5.23.2`を受信先に登録する。
+### 目的と責務
 
-**トラッカー:** Duckは`224.5.23.2:11010/UDP`に送信する。AppHostでは既存の`Tracker:Profiles:sim:Publish:InterfaceName`にWindowsのWSL仮想ネットワークアダプターを指定する。Windows転送は同じアダプターで`224.5.23.2`を受信先に登録し、Linux転送がループバック上に公開するポートへUDPユニキャストを送る。Linux転送はCM4の共有ネットワーク名前空間内にある`eth0`からトラッカーデータをマルチキャストする。
+製品の通信先・ポート・UDP データ形式を変えず、Windows と Docker の境界だけをユニキャストで接続する。対象は開発用 `base` 構成のビジョンとトラッカーの通常の転送処理であり、CM4 の応答は既存の共有ネットワーク名前空間内で扱う。試合の起動・進行・固定入力の準備はこの転送の契約に含めない。
 
-各転送は一方向につき受信口と出力先を一つ持ち、UDPデータの内容と境界を保つ。Linux転送はビジョンだけをマルチキャストから取り込み、Windows転送はトラッカーだけを取り込む。CM4の応答は既存の共有ネットワーク名前空間内で扱う。
+| 配置 | 担当する処理 | 担当しない処理 |
+| --- | --- | --- |
+| Windows の AppHost | WSL 仮想ネットワークアダプターの選択、公開ポートの取得と更新 | 製品データの復号 |
+| Windows の転送 | ビジョンをループバックへ再送、トラッカーを動的公開ポートへ送信 | Linux 内の製品受信の判定 |
+| Docker の Linux 転送 | ビジョンを Windows へ送信、トラッカーを共有ネットワーク名前空間へ再送 | CM4 の応答の転送 |
+| 製品 | 既存のマルチキャストによる送受信 | 開発用の境界ポートの管理 |
 
-Windowsのビジョン転送は`127.0.0.1:39109/UDP`だけで受信する。Linuxのトラッカー転送受信口`39111/UDP`はWindowsのループバック上で動的に公開する。AppHostはWSL仮想ネットワークアダプターを一意に選べない場合やポートを確保できない場合、理由を表示して終了する。
+### 実装詳細
+
+冒頭の全体図に対し、次の詳細図は UDP の各方向と公開ポート更新の位置を上から順に示す。図中の受信・送信は転送の処理であり、製品側の受信成功を表すものではない。
+
+![ビジョンとトラッカーの転送処理](duck-development-udp-flow.dio.svg)
+
+図の編集元は [draw.io](duck-development-udp-flow.drawio)。
+
+**ビジョン（Linux → Windows）:** Simulator が Linux 内の `224.5.23.2:10020/UDP` に送信する。Game Controller と Crane は同じ名前空間で直接受信する経路を持つ。Linux 転送は `eth0` で受信し、起動時に IPv4 を解決した `host.docker.internal:39109/UDP` に送る。Windows 転送は `127.0.0.1:39109/UDP` で待ち受け、ループバック上の `224.5.23.2:10020/UDP` に再送する。Duck は `VisionReceiver:InterfaceAddress` でループバックを選ぶ。
+
+**トラッカー（Windows → Linux）:** Duck は `Tracker:Profiles:sim:Publish:InterfaceName` で指定された WSL 仮想ネットワークアダプターから `224.5.23.2:11010/UDP` に送信する。Windows 転送は同じアダプターで受信し、送信ごとに公開ポートを参照して `127.0.0.1` へ送る。公開先は CM4 の共有ネットワーク名前空間の `39111/UDP` であり、Linux 転送は全 IPv4 アドレスで待ち受け、`eth0` から `224.5.23.2:11010/UDP` に再送する。
+
+双方とも受信した UDP データの内容・長さを変更せず、受信一回につき一回送信する。分割・結合・復号・再送保証は行わない。UDP の送信成功は相手の受信成功を意味しない。送信元アドレスや送信元ポートの維持は契約に含めない。
+
+根拠: [Linux の受信・送信設定](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/Program.cs#L10-L31)、[Windows の受信・送信設定](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/WindowsDevelopmentUdpTransfer.cs#L58-L84)、[製品のインターフェース設定](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/Program.cs#L904-L905)、[UDP データ単位の送信](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L97-L115)。
+
+### 公開ポートの取得と更新
+
+AppHost は Linux 転送の `tracker-transport` を登録し、同じ割り当て情報を Windows 転送へ渡す。起動時には Docker Compose の公開ポートを取得する。CM4 の実行中のコンテナを監視し、置き換えを検出すると名前空間を共有する従属サービスを再作成して公開ポートを取得し直す。変更後の割り当てを参照するのは次の UDP データの送信時であり、Windows 転送を再作成する必要はない。再作成中の到達や欠落のない通信は保証しない。
+
+根拠: [転送の登録](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/Program.cs#L1031-L1040)、[公開ポートの取得](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/ComposeSimulationStack.cs#L810-L834)、[CM4 の監視](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/ComposeSimulationStack.cs#L912-L933)、[従属サービスの再作成](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/ComposeSimulationStack.cs#L1009-L1028)。
+
+次は後掲の11月18日の先行版記録にある公開ポート値を借りた説明例であり、固定設定でも現行候補の受け入れ結果でもない。各行の入力を一つの UDP データとする。例えば説明用の 3 バイト `01 02 03` を入力すると、転送先があり Linux の受信口まで到達する場合は両転送とも同じ 3 バイトを一回ずつ送る（製品が復号できるデータの例ではない）。
+
+| 事象 | Windows のトラッカー入力 | 送信ごとに参照する公開先 | Linux の受信口 | Linux のトラッカー出力 |
+| --- | --- | --- | --- | --- |
+| 更新前 | `224.5.23.2:11010` | `127.0.0.1:64076` | `39111/UDP` | `224.5.23.2:11010` |
+| 更新後 | 同じ | `127.0.0.1:60463` | 同じ | 同じ |
+| 割り当てなし | 同じ | なし（送信しない） | 到達しない | 再送なし |
+
+### 想定事象と受け入れ条件
+
+| 事象 ID | 条件 | 期待結果 |
+| --- | --- | --- |
+| S-01 | ビジョンまたはトラッカーを受信し送信先が確定 | AC-01: 内容と長さを維持して該当方向のみに送信する |
+| S-02 | CM4 の置き換え後、公開ポートが更新される | AC-02: 次のトラッカー送信で新しい割り当てを使う |
+| S-03 | トラッカーを受信した時点で送信先の割り当てがない | AC-03: 送信先取得で例外を発生させ、この UDP データを送信しない。同じ Windows サービスの並行するビジョン転送も停止し、AppHost の異常終了を記録する（終了値 1） |
+| S-04 | WSL 仮想ネットワークアダプターを一意に選べない、または必要な受信ポートを確保できない | AC-04: 理由を示して起動または転送を失敗とする |
+
+S-03 は割り当てなしの場合の契約であり、古い割り当てが残っている場合や UDP が途中で失われた場合の検出を保証しない。
+
+### テスト内容
+
+| テスト ID | 対応 | 方法と期待結果 |
+| --- | --- | --- |
+| T-01 | AC-01 | 各方向で長さ・内容の異なる UDP を送り、受信側で一件ずつ内容を照合する計画。送信ログと Duck・Game Controller・Crane 自身の受信を別々に確認する |
+| T-02 | AC-02 | [既存の公開ポート試験](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/ComposeSimulationStackTests.cs#L15-L54) と [既存の再作成試験](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/ComposeSimulationStackTests.cs#L228-L278) を参照する。後者は Game Controller の TCP 割り当てを模擬する試験であり、トラッカーの UDP 復旧や Crane の受信試験ではない。トラッカーの更新前後の到達確認は別の試験計画とする |
+| T-03 | AC-03 | 割り当てなしのトラッカー入力を与え、送信されず異常終了が記録されることを確認する計画 |
+| T-04 | AC-04 | [既存のポート確保失敗試験](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/ComposeSimulationStackTests.cs#L362-L380) は終了値 1 を期待する。アダプター選択失敗は別の試験計画とする |
 
 ## 実装範囲と受け入れ条件
 
