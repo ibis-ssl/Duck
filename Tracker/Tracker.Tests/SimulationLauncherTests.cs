@@ -145,13 +145,17 @@ public sealed class SimulationLauncherTests
 
             File.Delete(dockerLog);
             var helper = Launcher.BuildMatchPreparationArguments(root, Launcher.Options.Parse(["--play-match"]),
-                allowFetch: true, approvedPlanFingerprint: new string('f', 64), approvedPlan: plan,
+                allowFetch: true, approvedPlanFingerprint: plan.PlanFingerprint, approvedPlan: plan,
                 authorizedTargets: plan.FetchTargets, outputDirectory: output);
             var prepare = await RunFileBasedAsync(root, "scripts/prepare-match-inputs.cs",
                 helper.Skip(4).ToArray(), processEnvironment, leaveStandardInputOpen: true);
             Assert.NotEqual(0, prepare.ExitCode);
-            Assert.Contains("changed after the displayed approval plan", prepare.Stderr, StringComparison.OrdinalIgnoreCase);
-            Assert.False(File.Exists(dockerLog));
+            Assert.Contains("became missing outside the approved plan", prepare.Stderr, StringComparison.OrdinalIgnoreCase);
+            var recheckCommands = await File.ReadAllLinesAsync(dockerLog);
+            Assert.NotEmpty(recheckCommands);
+            Assert.All(recheckCommands, command => Assert.Contains("image inspect", command, StringComparison.Ordinal));
+            Assert.DoesNotContain(recheckCommands, command => command.Contains(" pull ", StringComparison.Ordinal) ||
+                command.Contains(" run ", StringComparison.Ordinal));
             Assert.False(Directory.Exists(output));
 
         }
@@ -217,12 +221,83 @@ public sealed class SimulationLauncherTests
 
             Assert.Equal(0, preparation.ExitCode);
             var commands = await File.ReadAllLinesAsync(dockerLog);
-            Assert.Single(commands);
-            Assert.Contains(" run ", commands[0], StringComparison.Ordinal);
-            Assert.DoesNotContain(commands, command => command.Contains(" pull ", StringComparison.Ordinal) ||
-                command.Contains("image inspect", StringComparison.Ordinal));
+            Assert.Contains(commands, command => command.Contains(" run ", StringComparison.Ordinal));
+            Assert.All(commands, command => Assert.True(command.Contains("image inspect", StringComparison.Ordinal) ||
+                command.Contains(" run ", StringComparison.Ordinal)));
+            Assert.DoesNotContain(commands, command => command.Contains(" pull ", StringComparison.Ordinal));
             Assert.True(File.Exists(Path.Combine(output, "cm4-transport-control")));
             Assert.True(File.Exists(Path.Combine(output, "cm4-transport-control.sha256")));
+        }
+        finally { sandbox.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task FileBasedApprovedPreparationAllowsRuntimeImageMissingInApprovedPlan()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var sandbox = Directory.CreateTempSubdirectory("duck-file-based-approved-missing-runtime-");
+        try
+        {
+            var dockerLog = Path.Combine(sandbox.FullName, "docker-commands.log");
+            var output = Path.Combine(sandbox.FullName, "apphost-output");
+            var image = MatchInputPreparation.WindowsFixedImagePins.First();
+            WriteDockerStub(sandbox, dockerLog, approvedMissingReference: image.PinnedReference);
+            var environment = DockerEnvironment(sandbox, dockerLog, defaultArchitecture: "amd64",
+                approvedMissingReference: image.PinnedReference);
+            var approvedPlan = await Launcher.ReadMatchPreparationPlanAsync(
+                FindDotnetExecutable(), FindRepositoryRoot(), output, directMatchMode: false, environment);
+            Assert.Contains(image.PinnedReference, approvedPlan.MissingRuntimeImagePins, StringComparer.Ordinal);
+            var helper = Launcher.BuildMatchPreparationArguments(FindRepositoryRoot(), Launcher.Options.Parse(["--play-match"]),
+                allowFetch: true, approvedPlan.PlanFingerprint, approvedPlan, approvedPlan.FetchTargets, output);
+
+            File.Delete(dockerLog);
+            var preparation = await RunFileBasedAsync(FindRepositoryRoot(), "scripts/prepare-match-inputs.cs",
+                helper.Skip(4).ToArray(), environment, leaveStandardInputOpen: true);
+
+            Assert.Equal(0, preparation.ExitCode);
+            Assert.DoesNotContain("Enter FETCH", preparation.Stdout, StringComparison.Ordinal);
+            var commands = await File.ReadAllLinesAsync(dockerLog);
+            Assert.Contains(commands, command => command.Contains(" run ", StringComparison.Ordinal));
+            Assert.DoesNotContain(commands, command => command.Contains(" pull ", StringComparison.Ordinal));
+            Assert.True(File.Exists(Path.Combine(output, "cm4-transport-control")));
+            Assert.True(File.Exists(Path.Combine(output, "cm4-transport-control.sha256")));
+        }
+        finally { sandbox.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task FileBasedApprovedPreparationStopsIfDefaultImageChangesToArm64()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var sandbox = Directory.CreateTempSubdirectory("duck-file-based-default-arm64-drift-");
+        try
+        {
+            var dockerLog = Path.Combine(sandbox.FullName, "docker-commands.log");
+            var driftCount = Path.Combine(sandbox.FullName, "default-inspect-count.txt");
+            var output = Path.Combine(sandbox.FullName, "apphost-output");
+            var image = MatchInputPreparation.WindowsFixedImagePins.First();
+            WriteDockerStub(sandbox, dockerLog, defaultArchitectureDriftReference: image.PinnedReference,
+                defaultArchitectureDriftCount: driftCount);
+            var environment = DockerEnvironment(sandbox, dockerLog, defaultArchitecture: "amd64",
+                defaultArchitectureDriftReference: image.PinnedReference, defaultArchitectureDriftCount: driftCount);
+            var approvedPlan = await Launcher.ReadMatchPreparationPlanAsync(
+                FindDotnetExecutable(), FindRepositoryRoot(), output, directMatchMode: false, environment);
+            var helper = Launcher.BuildMatchPreparationArguments(FindRepositoryRoot(), Launcher.Options.Parse(["--play-match"]),
+                allowFetch: true, approvedPlan.PlanFingerprint, approvedPlan, approvedPlan.FetchTargets, output);
+
+            File.Delete(dockerLog);
+            var preparation = await RunFileBasedAsync(FindRepositoryRoot(), "scripts/prepare-match-inputs.cs",
+                helper.Skip(4).ToArray(), environment, leaveStandardInputOpen: true);
+
+            Assert.NotEqual(0, preparation.ExitCode);
+            Assert.Contains("Default fixed runtime image platform changed after approval", preparation.Stderr, StringComparison.Ordinal);
+            Assert.DoesNotContain("Enter FETCH", preparation.Stdout, StringComparison.Ordinal);
+            var commands = await File.ReadAllLinesAsync(dockerLog);
+            Assert.NotEmpty(commands);
+            Assert.All(commands, command => Assert.Contains("image inspect", command, StringComparison.Ordinal));
+            Assert.DoesNotContain(commands, command => command.Contains(" pull ", StringComparison.Ordinal) ||
+                command.Contains(" run ", StringComparison.Ordinal));
+            Assert.False(Directory.Exists(output));
         }
         finally { sandbox.Delete(recursive: true); }
     }
@@ -262,8 +337,47 @@ public sealed class SimulationLauncherTests
         finally { sandbox.Delete(recursive: true); }
     }
 
+    [Fact]
+    public async Task FileBasedApprovedPreparationRejectsExpectedTagWithoutFixedDigestAlias()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var sandbox = Directory.CreateTempSubdirectory("duck-file-based-tag-only-");
+        try
+        {
+            var dockerLog = Path.Combine(sandbox.FullName, "docker-commands.log");
+            var output = Path.Combine(sandbox.FullName, "apphost-output");
+            var image = MatchInputPreparation.WindowsFixedImagePins.First(item => item.Reference != item.PinnedReference);
+            WriteDockerStub(sandbox, dockerLog, tagOnlyReference: image.PinnedReference);
+            var environment = DockerEnvironment(sandbox, dockerLog, defaultArchitecture: "amd64",
+                tagOnlyReference: image.PinnedReference);
+            var approvedPlan = await Launcher.ReadMatchPreparationPlanAsync(
+                FindDotnetExecutable(), FindRepositoryRoot(), output, directMatchMode: false, environment);
+            Assert.Contains(image.PinnedReference, approvedPlan.MissingRuntimeImagePins, StringComparer.Ordinal);
+            var helper = Launcher.BuildMatchPreparationArguments(FindRepositoryRoot(), Launcher.Options.Parse(["--play-match"]),
+                allowFetch: true, approvedPlan.PlanFingerprint, approvedPlan, approvedPlan.FetchTargets, output);
+
+            File.Delete(dockerLog);
+            var preparation = await RunFileBasedAsync(FindRepositoryRoot(), "scripts/prepare-match-inputs.cs",
+                helper.Skip(4).ToArray(), environment, leaveStandardInputOpen: true);
+
+            Assert.NotEqual(0, preparation.ExitCode);
+            Assert.Contains("present without its fixed digest reference", preparation.Stderr, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("Enter FETCH", preparation.Stdout, StringComparison.Ordinal);
+            Assert.DoesNotContain("Enter FETCH", preparation.Stderr, StringComparison.Ordinal);
+            var commands = await File.ReadAllLinesAsync(dockerLog);
+            Assert.NotEmpty(commands);
+            Assert.All(commands, command => Assert.Contains("image inspect", command, StringComparison.Ordinal));
+            Assert.DoesNotContain(commands, command => command.Contains(" pull ", StringComparison.Ordinal) ||
+                command.Contains(" run ", StringComparison.Ordinal));
+            Assert.False(Directory.Exists(output));
+        }
+        finally { sandbox.Delete(recursive: true); }
+    }
+
     private static void WriteDockerStub(DirectoryInfo sandbox, string dockerLog,
-        string? changedReference = null, string? inspectCount = null, string? arm64DefaultReference = null)
+        string? changedReference = null, string? inspectCount = null, string? arm64DefaultReference = null,
+        string? tagOnlyReference = null, string? approvedMissingReference = null,
+        string? defaultArchitectureDriftReference = null, string? defaultArchitectureDriftCount = null)
     {
         var docker = Path.Combine(sandbox.FullName, "docker");
         File.WriteAllText(docker, """
@@ -274,6 +388,9 @@ public sealed class SimulationLauncherTests
                 log.write(" ".join(args) + "\n")
             if "image" in args and "inspect" in args:
                 reference = args[-1]
+                if reference == os.environ.get("DUCK_TEST_TAG_ONLY_REF") and "--platform" in args:
+                    print("Error response from daemon: No such image", file=sys.stderr)
+                    sys.exit(1)
                 if reference == os.environ.get("DUCK_TEST_CHANGED_REF"):
                     count_path = os.environ["DUCK_TEST_INSPECT_COUNT"]
                     try:
@@ -290,9 +407,22 @@ public sealed class SimulationLauncherTests
                     print("unexpected test image: " + reference, file=sys.stderr)
                     sys.exit(2)
                 digest, pinned_reference = pins[reference]
+                if pinned_reference == os.environ.get("DUCK_TEST_APPROVED_MISSING_REF"):
+                    print("Error response from daemon: No such image", file=sys.stderr)
+                    sys.exit(1)
                 architecture = "amd64" if "--platform" in args else os.environ["DUCK_TEST_DEFAULT_ARCH"]
                 if "--platform" not in args and reference == os.environ.get("DUCK_TEST_ARM64_REF"):
                     architecture = "arm64"
+                if "--platform" not in args and reference == os.environ.get("DUCK_TEST_DEFAULT_DRIFT_REF"):
+                    count_path = os.environ["DUCK_TEST_DEFAULT_DRIFT_COUNT"]
+                    try:
+                        with open(count_path, encoding="utf-8") as source: count = int(source.read())
+                    except FileNotFoundError:
+                        count = 0
+                    count += 1
+                    with open(count_path, "w", encoding="utf-8") as target: target.write(str(count))
+                    if count >= 2:
+                        architecture = "arm64"
                 image_id = "sha256:" + ("platform" if "--platform" in args else "default")
                 print(f'{image_id}|linux|{architecture}|{digest}|[{json.dumps(pinned_reference)}]')
                 sys.exit(0)
@@ -323,7 +453,9 @@ public sealed class SimulationLauncherTests
 
     private static Dictionary<string, string?> DockerEnvironment(DirectoryInfo sandbox, string dockerLog,
         string defaultArchitecture, string? changedReference = null, string? inspectCount = null,
-        string? arm64DefaultReference = null)
+        string? arm64DefaultReference = null, string? tagOnlyReference = null,
+        string? approvedMissingReference = null, string? defaultArchitectureDriftReference = null,
+        string? defaultArchitectureDriftCount = null)
     {
         var pins = MatchInputPreparation.WindowsFixedImagePins.ToDictionary(
             image => image.PinnedReference, image => new[] { image.PlatformDigest, image.PinnedReference }, StringComparer.Ordinal);
@@ -348,6 +480,10 @@ public sealed class SimulationLauncherTests
             ["DUCK_TEST_CHANGED_REF"] = changedReference,
             ["DUCK_TEST_INSPECT_COUNT"] = inspectCount,
             ["DUCK_TEST_ARM64_REF"] = arm64DefaultReference,
+            ["DUCK_TEST_TAG_ONLY_REF"] = tagOnlyReference,
+            ["DUCK_TEST_APPROVED_MISSING_REF"] = approvedMissingReference,
+            ["DUCK_TEST_DEFAULT_DRIFT_REF"] = defaultArchitectureDriftReference,
+            ["DUCK_TEST_DEFAULT_DRIFT_COUNT"] = defaultArchitectureDriftCount,
         };
     }
 

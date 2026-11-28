@@ -433,6 +433,9 @@ internal static class MatchInputPreparation
         if (!DescribeMissingInputs(plan.Missing).SequenceEqual(readOnlyPlan.MissingInputs, StringComparer.Ordinal))
             throw new InvalidOperationException("AppHost output state changed after approval while waiting for the output lock; no fetch, generation, or match startup was attempted.");
 
+        if (approvedPlan is not null)
+            await VerifyApprovedImageStateAsync(plan, readOnlyPlan, directMatchMode, includeWindowsImages, run);
+
         if (plan.Missing.Count == 0) return;
         var missingDescription = string.Join(Environment.NewLine,
             plan.Missing.Select(pair => $"  {pair.Name}: sources '{pair.SourcePath}' -> '{pair.ArtifactPath}' and '{pair.ComparisonPath}'"));
@@ -508,6 +511,68 @@ internal static class MatchInputPreparation
         }
         var after = Inspect(root, outputDirectory, includeAutoRefAgent);
         if (after.Missing.Count != 0) throw new InvalidOperationException("Fixed match input preparation did not produce every required file.");
+    }
+
+    private static async Task VerifyApprovedImageStateAsync(PreparationPlan outputPlan, ReadOnlyPlan approvedPlan,
+        bool directMatchMode, bool includeWindowsImages,
+        Func<string, IReadOnlyList<string>, Task<(int ExitCode, string Stdout, string Stderr)>> run)
+    {
+        var approvedMissingBuilders = approvedPlan.MissingBuilderImagePins.ToHashSet(StringComparer.Ordinal);
+        foreach (var builder in RequiredBuilderPins(outputPlan.Missing, directMatchMode))
+        {
+            var inspect = await InspectPinnedImageAsync(run, builder.Reference);
+            if (inspect.ExitCode == 0)
+            {
+                if (!VerifyPinnedImageInspection(inspect.Stdout, builder.Reference, builder.PlatformDigest))
+                    throw new InvalidDataException($"Fixed builder image '{builder.Reference}' changed after approval; no fetch or generation was attempted.");
+            }
+            else if (IsMissingImage(inspect.Stderr) && approvedMissingBuilders.Contains(builder.Reference))
+            {
+                // This exact pull was included in the user's approved plan and remains handled
+                // by the existing bounded pull-and-verify path below.
+            }
+            else if (IsMissingImage(inspect.Stderr))
+                throw new InvalidOperationException($"Fixed builder image '{builder.Reference}' became missing outside the approved plan; no fetch or generation was attempted.");
+            else
+                throw new InvalidOperationException($"Could not re-inspect fixed builder image '{builder.Reference}': {inspect.Stderr.Trim()} {inspect.Stdout.Trim()}".Trim());
+        }
+
+        if (!includeWindowsImages) return;
+        var approvedMissingRuntime = approvedPlan.MissingRuntimeImagePins.ToHashSet(StringComparer.Ordinal);
+        foreach (var image in WindowsFixedImagePins)
+        {
+            var pinned = await InspectPinnedImageAsync(run, image.PinnedReference);
+            var pinnedMissing = pinned.ExitCode != 0 && IsMissingImage(pinned.Stderr);
+            if (pinned.ExitCode == 0)
+            {
+                if (!VerifyPinnedImageInspection(pinned.Stdout, image.PinnedReference, image.PlatformDigest))
+                    throw new InvalidDataException($"Fixed runtime image '{image.PinnedReference}' changed after approval; no fetch or generation was attempted.");
+                var defaultPinned = await InspectDefaultImageAsync(run, image.PinnedReference);
+                if (defaultPinned.ExitCode != 0 ||
+                    !VerifyDefaultPlatformImageInspection(defaultPinned.Stdout, image.PinnedReference, image.PlatformDigest))
+                    throw new InvalidDataException($"Default fixed runtime image platform changed after approval for '{image.PinnedReference}'; no fetch or generation was attempted.");
+            }
+            else if (!pinnedMissing)
+                throw new InvalidOperationException($"Could not re-inspect fixed runtime image '{image.PinnedReference}': {pinned.Stderr.Trim()} {pinned.Stdout.Trim()}".Trim());
+            else if (!approvedMissingRuntime.Contains(image.PinnedReference))
+                throw new InvalidOperationException($"Fixed runtime image '{image.PinnedReference}' became missing outside the approved plan; no fetch or generation was attempted.");
+
+            if (image.Reference == image.PinnedReference) continue;
+            var expectedTag = await InspectPinnedImageAsync(run, image.Reference);
+            if (expectedTag.ExitCode == 0)
+            {
+                if (pinnedMissing)
+                    throw new InvalidDataException($"Expected image tag '{image.Reference}' is present without its fixed digest reference; no pull or generation was attempted.");
+                if (!VerifyPinnedImageInspection(expectedTag.Stdout, image.PinnedReference, image.PlatformDigest))
+                    throw new InvalidDataException($"Expected image tag '{image.Reference}' changed after approval; no fetch or generation was attempted.");
+                var defaultTag = await InspectDefaultImageAsync(run, image.Reference);
+                if (defaultTag.ExitCode != 0 ||
+                    !VerifyDefaultPlatformImageInspection(defaultTag.Stdout, image.PinnedReference, image.PlatformDigest))
+                    throw new InvalidDataException($"Default image tag '{image.Reference}' changed after approval; no fetch or generation was attempted.");
+            }
+            else if (!IsMissingImage(expectedTag.Stderr))
+                throw new InvalidOperationException($"Could not re-inspect expected image tag '{image.Reference}': {expectedTag.Stderr.Trim()} {expectedTag.Stdout.Trim()}".Trim());
+        }
     }
 
     internal static void VerifyOfficialRegistryConfiguration(string json)

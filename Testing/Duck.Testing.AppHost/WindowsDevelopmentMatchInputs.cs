@@ -239,6 +239,18 @@ internal static class WindowsDevelopmentMatchInputs
                     stack.Services.Single(item => item.ServiceName == service).UsePreparedImage(actual.Reference);
             }
             stack.Services.Single(item => item.ServiceName == "development-udp-transfer").UsePreparedPlatform();
+            // Preparation may pull only the approved missing pins above. Before Docker Compose
+            // can start any resource, independently read every immutable execution reference
+            // again and fail closed if its platform, digest, or local presence changed.
+            images.Clear();
+            foreach (var image in FixedImages)
+            {
+                var actual = await Inspect(image.Service, image.PinnedReference);
+                VerifyFixedImage(image, actual);
+                if (actual.Reference != image.PinnedReference)
+                    throw new InvalidDataException($"Final fixed image reference differs from the approved digest for {image.Service}; no match resources were started.");
+                images.Add(actual);
+            }
             await VerifyEngine();
         }
         else

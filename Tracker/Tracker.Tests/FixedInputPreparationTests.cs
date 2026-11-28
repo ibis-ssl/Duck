@@ -661,6 +661,31 @@ public sealed class FixedInputPreparationTests
         finally { temporary.Delete(recursive: true); }
     }
 
+    [Fact]
+    public async Task ApprovedPreflightRechecksFixedImagesReadOnlyBeforeReturning()
+    {
+        var temporary = Directory.CreateTempSubdirectory("duck-fixed-final-inspection-");
+        try
+        {
+            var stack = new ComposeSimulationStack("fixed-final-inspection", Path.Combine(temporary.FullName, "compose.yml"),
+                "docker", WindowsDevelopmentMatchInputs.DockerContext);
+            var builder = Aspire.Hosting.DistributedApplication.CreateBuilder([]);
+            foreach (var fixedImage in WindowsDevelopmentMatchInputs.FixedImages.Where(image => image.Service != "transfer-base"))
+                stack.AddService(builder, fixedImage.Service, fixedImage.Service, fixedImage.Reference,
+                    isOwner: fixedImage.Service == "cm4-sim");
+            await File.WriteAllTextAsync(Path.Combine(temporary.FullName, "Dockerfile"), FixedTransferDockerfile);
+            stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", null, buildContext: temporary.FullName);
+            var runner = new FixedImageRunner(false, false, false, allPresent: true, disappearDuringFinalRead: true);
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => WindowsDevelopmentMatchInputs.ReadImagesAsync(
+                stack, "engine-id", runner, CancellationToken.None, prepareMissing: true,
+                approvedImagePins: new HashSet<string>(StringComparer.Ordinal)));
+
+            Assert.Empty(runner.Pulls);
+        }
+        finally { temporary.Delete(recursive: true); }
+    }
+
     [Theory]
     [InlineData("RUN echo changed\n")]
     [InlineData("FROM mcr.microsoft.com/dotnet/runtime:latest\n")]
@@ -694,9 +719,11 @@ public sealed class FixedInputPreparationTests
         finally { temporary.Delete(recursive: true); }
     }
 
-    private sealed class FixedImageRunner(bool mismatch, bool pullFailure, bool wrongDefaultPlatform, bool allPresent = false) : IComposeCommandRunner
+    private sealed class FixedImageRunner(bool mismatch, bool pullFailure, bool wrongDefaultPlatform, bool allPresent = false,
+        bool disappearDuringFinalRead = false) : IComposeCommandRunner
     {
         public List<string> Pulls { get; } = [];
+        private int finalPinnedInspections;
         public Task<ComposeCommandResult> RunAsync(string executable, IReadOnlyList<string> arguments, CancellationToken token)
         {
             ComposeCommandResult Result(int exit, string output = "", string error = "") => new(exit, output, error);
@@ -712,6 +739,9 @@ public sealed class FixedInputPreparationTests
             }
             var image = WindowsDevelopmentMatchInputs.FixedImages.Single(item => item.Reference == reference || item.PinnedReference == reference);
             if (!allPresent && image.Service == "simulator" && !Pulls.Contains(reference))
+                return Task.FromResult(Result(1, error: $"Error response from daemon: No such image: {reference}"));
+            if (disappearDuringFinalRead && image.Service == "simulator" && reference == image.PinnedReference &&
+                arguments.Contains("--platform") && Interlocked.Increment(ref finalPinnedInspections) >= 2)
                 return Task.FromResult(Result(1, error: $"Error response from daemon: No such image: {reference}"));
             var digest = mismatch && image.Service == "crane" ? "sha256:other" : image.PlatformDigest;
             return Task.FromResult(Result(0, System.Text.Json.JsonSerializer.Serialize(new
