@@ -144,15 +144,14 @@ public sealed class SimulationLauncherTests
             Assert.All(planCommands, command => Assert.Contains("image inspect", command, StringComparison.Ordinal));
 
             File.Delete(dockerLog);
+            var helper = Launcher.BuildMatchPreparationArguments(root, Launcher.Options.Parse(["--play-match"]),
+                allowFetch: true, approvedPlanFingerprint: new string('f', 64), approvedPlan: plan,
+                authorizedTargets: plan.FetchTargets, outputDirectory: output);
             var prepare = await RunFileBasedAsync(root, "scripts/prepare-match-inputs.cs",
-                ["--windows-match", "--output", output, "--allow-fetch", "--approved-plan-sha256", plan.PlanFingerprint], processEnvironment);
+                helper.Skip(4).ToArray(), processEnvironment, leaveStandardInputOpen: true);
             Assert.NotEqual(0, prepare.ExitCode);
             Assert.Contains("changed after the displayed approval plan", prepare.Stderr, StringComparison.OrdinalIgnoreCase);
-            var refusedCommands = await File.ReadAllLinesAsync(dockerLog);
-            Assert.NotEmpty(refusedCommands);
-            Assert.All(refusedCommands, command => Assert.Contains("image inspect", command, StringComparison.Ordinal));
-            Assert.DoesNotContain(refusedCommands, command => command.Contains(" pull ", StringComparison.Ordinal) ||
-                command.Contains(" run ", StringComparison.Ordinal));
+            Assert.False(File.Exists(dockerLog));
             Assert.False(Directory.Exists(output));
 
         }
@@ -194,44 +193,71 @@ public sealed class SimulationLauncherTests
     }
 
     [Fact]
-    public async Task FileBasedPreparationRejectsNewRuntimeFetchAfterConfirmedPlanWithoutRepromptOrMutation()
+    public async Task FileBasedPreparationUsesApprovedPlanAndSameOutputForUnchangedState()
     {
         if (OperatingSystem.IsWindows()) return;
-        var sandbox = Directory.CreateTempSubdirectory("duck-file-based-plan-widening-");
+        var sandbox = Directory.CreateTempSubdirectory("duck-file-based-plan-control-");
         try
         {
             var dockerLog = Path.Combine(sandbox.FullName, "docker-commands.log");
-            var inspectCount = Path.Combine(sandbox.FullName, "changed-image-inspects.txt");
-            var changedImage = MatchInputPreparation.WindowsFixedImagePins[^1];
-            WriteDockerStub(sandbox, dockerLog, changedImage.Reference, inspectCount);
             var output = Path.Combine(sandbox.FullName, "apphost-output");
-            var environment = DockerEnvironment(sandbox, dockerLog, defaultArchitecture: "amd64", changedImage.Reference, inspectCount);
+            WriteDockerStub(sandbox, dockerLog);
+            var environment = DockerEnvironment(sandbox, dockerLog, defaultArchitecture: "amd64");
 
             var approvedPlan = await Launcher.ReadMatchPreparationPlanAsync(
                 FindDotnetExecutable(), FindRepositoryRoot(), output, directMatchMode: false, environment);
-            var targets = Launcher.BuildCombinedPreparationTargets(
-                new Launcher.ProtoPreparationReadOnlyPlan([], []), approvedPlan);
-            Assert.DoesNotContain(targets, target => target.Contains(changedImage.PinnedReference, StringComparison.Ordinal));
-            var displayed = new List<string>();
-            Assert.True(await Launcher.ConfirmMatchPreparationAsync(targets, () => false, () => "FETCH", displayed.Add, _ => { }));
-            Assert.Contains(displayed, line => line.Contains("Enter FETCH", StringComparison.Ordinal));
-
+            Assert.Single(approvedPlan.MissingInputs);
             var helper = Launcher.BuildMatchPreparationArguments(FindRepositoryRoot(), Launcher.Options.Parse(["--play-match"]),
-                allowFetch: true, approvedPlan.PlanFingerprint);
+                allowFetch: true, approvedPlan.PlanFingerprint, approvedPlan, approvedPlan.FetchTargets, output);
+            Assert.Contains(output, helper, StringComparer.Ordinal);
+
             File.Delete(dockerLog);
             var preparation = await RunFileBasedAsync(FindRepositoryRoot(), "scripts/prepare-match-inputs.cs", helper.Skip(4).ToArray(),
-                environment, standardInput: "FETCH\n");
+                environment, leaveStandardInputOpen: true);
+
+            Assert.Equal(0, preparation.ExitCode);
+            var commands = await File.ReadAllLinesAsync(dockerLog);
+            Assert.Single(commands);
+            Assert.Contains(" run ", commands[0], StringComparison.Ordinal);
+            Assert.DoesNotContain(commands, command => command.Contains(" pull ", StringComparison.Ordinal) ||
+                command.Contains("image inspect", StringComparison.Ordinal));
+            Assert.True(File.Exists(Path.Combine(output, "cm4-transport-control")));
+            Assert.True(File.Exists(Path.Combine(output, "cm4-transport-control.sha256")));
+        }
+        finally { sandbox.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task FileBasedPreparationStopsOnOutputStateDriftWithoutPromptFetchOrGeneration()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var sandbox = Directory.CreateTempSubdirectory("duck-file-based-output-drift-");
+        try
+        {
+            var dockerLog = Path.Combine(sandbox.FullName, "docker-commands.log");
+            var output = Path.Combine(sandbox.FullName, "apphost-output");
+            WriteDockerStub(sandbox, dockerLog);
+            var environment = DockerEnvironment(sandbox, dockerLog, defaultArchitecture: "amd64");
+            var approvedPlan = await Launcher.ReadMatchPreparationPlanAsync(
+                FindDotnetExecutable(), FindRepositoryRoot(), output, directMatchMode: false, environment);
+            var helper = Launcher.BuildMatchPreparationArguments(FindRepositoryRoot(), Launcher.Options.Parse(["--play-match"]),
+                allowFetch: true, approvedPlan.PlanFingerprint, approvedPlan, approvedPlan.FetchTargets, output);
+
+            // Simulate another writer changing the output after approval and before the child takes the lock.
+            Directory.CreateDirectory(output);
+            var partialArtifact = Path.Combine(output, "cm4-transport-control");
+            await File.WriteAllTextAsync(partialArtifact, "concurrent writer");
+            File.Delete(dockerLog);
+            var preparation = await RunFileBasedAsync(FindRepositoryRoot(), "scripts/prepare-match-inputs.cs", helper.Skip(4).ToArray(),
+                environment, leaveStandardInputOpen: true);
 
             Assert.NotEqual(0, preparation.ExitCode);
-            Assert.Contains("changed after the displayed approval plan", preparation.Stderr, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("output state changed after approval", preparation.Stderr, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("Enter FETCH", preparation.Stdout, StringComparison.Ordinal);
             Assert.DoesNotContain("Enter FETCH", preparation.Stderr, StringComparison.Ordinal);
-            var commands = await File.ReadAllLinesAsync(dockerLog);
-            Assert.NotEmpty(commands);
-            Assert.All(commands, command => Assert.Contains("image inspect", command, StringComparison.Ordinal));
-            Assert.DoesNotContain(commands, command => command.Contains(" pull ", StringComparison.Ordinal) ||
-                command.Contains(" run ", StringComparison.Ordinal));
-            Assert.False(Directory.Exists(output));
+            Assert.False(File.Exists(Path.Combine(output, "cm4-transport-control.sha256")));
+            Assert.Equal("concurrent writer", await File.ReadAllTextAsync(partialArtifact));
+            Assert.False(File.Exists(dockerLog) && (await File.ReadAllLinesAsync(dockerLog)).Length > 0);
         }
         finally { sandbox.Delete(recursive: true); }
     }
@@ -242,7 +268,7 @@ public sealed class SimulationLauncherTests
         var docker = Path.Combine(sandbox.FullName, "docker");
         File.WriteAllText(docker, """
             #!/usr/bin/env python3
-            import json, os, sys
+            import hashlib, json, os, pathlib, sys
             args = sys.argv[1:]
             with open(os.environ["DUCK_TEST_DOCKER_LOG"], "a", encoding="utf-8") as log:
                 log.write(" ".join(args) + "\n")
@@ -267,8 +293,26 @@ public sealed class SimulationLauncherTests
                 architecture = "amd64" if "--platform" in args else os.environ["DUCK_TEST_DEFAULT_ARCH"]
                 if "--platform" not in args and reference == os.environ.get("DUCK_TEST_ARM64_REF"):
                     architecture = "arm64"
-                image_id = "sha256:" + architecture
+                image_id = "sha256:" + ("platform" if "--platform" in args else "default")
                 print(f'{image_id}|linux|{architecture}|{digest}|[{json.dumps(pinned_reference)}]')
+                sys.exit(0)
+            if "run" in args:
+                crane = os.environ["DUCK_TEST_CRANE_IMAGE"]
+                if crane not in args or "/repo/scripts/prepare-cm4-transport.sh" not in args:
+                    print("unexpected generator target", file=sys.stderr)
+                    sys.exit(2)
+                output = pathlib.Path(next(arg.split(":/out:", 1)[0] for arg in args if arg.endswith(":/out:rw")))
+                repo = pathlib.Path(os.environ["DUCK_TEST_REPOSITORY"])
+                artifact = output / "cm4-transport-control"
+                artifact.write_bytes(b"generated by simulated approved crane image")
+                sources = ["control_main_posix.c", "transport_control_frontend.c", "transport_control_frontend.h",
+                           "transport_core.c", "transport_core.h", "transport_path_policy.c", "transport_path_policy.h",
+                           "transport_server_posix.c", "transport_server_posix.h"]
+                entries = [(artifact, artifact.name)]
+                entries.extend((repo / "native" / "cm4-transport" / name, name) for name in sources)
+                with open(output / "cm4-transport-control.sha256", "w", encoding="utf-8") as checksum:
+                    for path, name in entries:
+                        checksum.write(hashlib.sha256(path.read_bytes()).hexdigest() + "  " + name + "\n")
                 sys.exit(0)
             print("unexpected command", file=sys.stderr)
             sys.exit(2)
@@ -290,6 +334,8 @@ public sealed class SimulationLauncherTests
         return new Dictionary<string, string?>(StringComparer.Ordinal)
         {
             ["PATH"] = sandbox.FullName + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH"),
+            ["DUCK_TEST_REPOSITORY"] = FindRepositoryRoot(),
+            ["DUCK_TEST_CRANE_IMAGE"] = MatchInputPreparation.StandardCraneBuilderImage,
             ["DOTNET_CLI_HOME"] = sandbox.FullName,
             ["HOME"] = sandbox.FullName,
             ["XDG_DATA_HOME"] = Path.Combine(sandbox.FullName, ".local", "share"),
@@ -306,7 +352,7 @@ public sealed class SimulationLauncherTests
     }
 
     private static async Task<(int ExitCode, string Stdout, string Stderr)> RunFileBasedAsync(string root, string script,
-        string[] arguments, IReadOnlyDictionary<string, string?> environment, string standardInput = "")
+        string[] arguments, IReadOnlyDictionary<string, string?> environment, string standardInput = "", bool leaveStandardInputOpen = false)
     {
         var start = new System.Diagnostics.ProcessStartInfo(FindDotnetExecutable())
         {
@@ -325,9 +371,17 @@ public sealed class SimulationLauncherTests
         using var process = System.Diagnostics.Process.Start(start)!;
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
-        await process.StandardInput.WriteAsync(standardInput);
-        process.StandardInput.Close();
-        await process.WaitForExitAsync();
+        if (!leaveStandardInputOpen)
+        {
+            await process.StandardInput.WriteAsync(standardInput);
+            process.StandardInput.Close();
+        }
+        try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20)); }
+        catch (TimeoutException)
+        {
+            process.Kill(entireProcessTree: true);
+            throw new TimeoutException("The file-based command waited for standard input instead of completing.");
+        }
         return (process.ExitCode, await stdout, await stderr);
     }
 

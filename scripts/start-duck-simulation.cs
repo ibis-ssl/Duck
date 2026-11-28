@@ -158,7 +158,10 @@ static class Launcher
 
             var allowPreparation = options.PrepareMissing || approvedMissingInputs;
             var prepareArguments = BuildMatchPreparationArguments(root, options, allowPreparation,
-                inputPlan?.PlanFingerprint);
+                inputPlan?.PlanFingerprint, inputPlan,
+                inputPlan?.FetchTargets, options.PlayMatch
+                    ? Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0")
+                    : null);
             if (prepareArguments.Length > 0)
                 await RunCheckedAsync(dotnet, prepareArguments, root, null, "Prepare fixed Windows match inputs");
             var required = new List<string> { "Testing/Duck.Testing.AppHost/bin/Debug/net10.0/Duck.Testing.AppHost.exe" };
@@ -2058,13 +2061,14 @@ static class Launcher
     }
 
     internal static string[] BuildMatchPreparationArguments(string root, Options options, bool allowFetch,
-        string? approvedPlanFingerprint = null)
+        string? approvedPlanFingerprint = null, MatchPreparationReadOnlyPlan? approvedPlan = null,
+        IReadOnlyList<string>? authorizedTargets = null, string? outputDirectory = null)
     {
         if (!options.PlayMatch) return [];
         var arguments = new List<string>
         {
             "run", "--file", Path.Combine(root, "scripts", "prepare-match-inputs.cs"), "--", "--windows-match",
-            "--output", Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0"),
+            "--output", outputDirectory ?? Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0"),
         };
         if (allowFetch) arguments.Add("--allow-fetch");
         if (!string.IsNullOrWhiteSpace(approvedPlanFingerprint))
@@ -2072,9 +2076,19 @@ static class Launcher
             arguments.Add("--approved-plan-sha256");
             arguments.Add(approvedPlanFingerprint);
         }
+        if (approvedPlan is not null && authorizedTargets is not null)
+        {
+            arguments.Add("--approved-plan-base64");
+            arguments.Add(Convert.ToBase64String(Encoding.UTF8.GetBytes(
+                JsonSerializer.Serialize(approvedPlan, LauncherJsonContext.Default.MatchPreparationReadOnlyPlan))));
+            arguments.Add("--approved-targets-base64");
+            arguments.Add(Convert.ToBase64String(Encoding.UTF8.GetBytes(
+                JsonSerializer.Serialize(authorizedTargets.ToArray(), LauncherJsonContext.Default.StringArray))));
+        }
         return [.. arguments];
     }
 }
 
 [JsonSerializable(typeof(Launcher.MatchPreparationReadOnlyPlan))]
+[JsonSerializable(typeof(string[]))]
 internal partial class LauncherJsonContext : JsonSerializerContext { }

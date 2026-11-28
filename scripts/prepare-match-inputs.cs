@@ -1,6 +1,7 @@
 // Run from the repository root with: dotnet run --file scripts/prepare-match-inputs.cs -- --mode windows|match
 using System.Diagnostics;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -154,7 +155,7 @@ internal static class MatchInputPreparation
         root = Path.GetFullPath(root);
         outputDirectory = Path.GetFullPath(outputDirectory);
         var assets = Inspect(root, outputDirectory, includeAutoRefAgent);
-        var missing = assets.Missing.Select(pair => $"{pair.Name}: {pair.ArtifactPath} and {pair.ComparisonPath} (from {pair.SourcePath})").ToArray();
+        var missing = DescribeMissingInputs(assets.Missing);
         var imagePins = RequiredBuilderPins(assets.Missing, directMatchMode)
             .Select(image => (image.Reference, ExpectedDigest: image.PlatformDigest, Kind: "builder")).ToList();
         if (includeWindowsImages)
@@ -169,7 +170,6 @@ internal static class MatchInputPreparation
         var targets = new List<string>();
         var missingRuntime = new List<string>();
         var missingBuilders = new List<string>();
-        var platformImageIds = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var image in imagePins.DistinctBy(image => image.Reference, StringComparer.Ordinal))
         {
             var inspect = await InspectPinnedImageAsync(run, image.Reference);
@@ -177,8 +177,6 @@ internal static class MatchInputPreparation
             {
                 if (!VerifyPinnedImageInspection(inspect.Stdout, image.Reference, image.ExpectedDigest))
                     throw new InvalidDataException($"Existing fixed image '{image.Reference}' does not match its pinned Linux/amd64 platform digest; it was left untouched.");
-                var fields = inspect.Stdout.Trim().Split('|', 5);
-                if (fields.Length == 5) platformImageIds[image.Reference] = fields[0];
                 var windowsPin = includeWindowsImages
                     ? WindowsFixedImagePins.FirstOrDefault(pin => pin.PinnedReference == image.Reference)
                     : null;
@@ -187,7 +185,7 @@ internal static class MatchInputPreparation
                     var defaultInspect = await InspectDefaultImageAsync(run, image.Reference);
                     if (defaultInspect.ExitCode != 0 ||
                         !VerifyDefaultPlatformImageInspection(defaultInspect.Stdout, image.Reference,
-                            windowsPin.PlatformDigest, platformImageIds.GetValueOrDefault(image.Reference)))
+                            windowsPin.PlatformDigest))
                         throw new InvalidDataException($"Default fixed image platform differs from its pinned linux/amd64 image for '{image.Reference}'; it was left untouched.");
                 }
             }
@@ -209,10 +207,9 @@ internal static class MatchInputPreparation
                 {
                     if (!VerifyPinnedImageInspection(inspect.Stdout, image.PinnedReference, image.PlatformDigest))
                         throw new InvalidDataException($"Existing image tag '{image.Reference}' does not match its fixed digest and Linux/amd64 platform; it was left untouched.");
-                    var pinnedImageId = platformImageIds.GetValueOrDefault(image.PinnedReference);
                     var defaultInspect = await InspectDefaultImageAsync(run, image.Reference);
                     if (defaultInspect.ExitCode != 0 || !VerifyDefaultPlatformImageInspection(defaultInspect.Stdout,
-                            image.PinnedReference, image.PlatformDigest, pinnedImageId))
+                            image.PinnedReference, image.PlatformDigest))
                         throw new InvalidDataException($"Default image tag '{image.Reference}' does not select its fixed linux/amd64 digest; it was left untouched.");
                 }
                 if (inspect.ExitCode != 0 && !IsMissingImage(inspect.Stderr))
@@ -231,6 +228,9 @@ internal static class MatchInputPreparation
         var json = JsonSerializer.Serialize(plan, PreparationJsonContext.Default.ReadOnlyPlan);
         return Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(json))).ToLowerInvariant();
     }
+
+    private static string[] DescribeMissingInputs(IReadOnlyList<AssetPair> missing) =>
+        missing.Select(pair => $"{pair.Name}: {pair.ArtifactPath} and {pair.ComparisonPath} (from {pair.SourcePath})").ToArray();
 
     private static IReadOnlyList<(string Reference, string PlatformDigest)> RequiredBuilderPins(
         IReadOnlyList<AssetPair> missing, bool directMatchMode)
@@ -256,12 +256,12 @@ internal static class MatchInputPreparation
             "{{.Id}}|{{.Os}}|{{.Architecture}}||{{json .RepoDigests}}", reference]);
 
     private static bool VerifyDefaultPlatformImageInspection(string value, string pinnedReference,
-        string expectedPlatformDigest, string? expectedImageId)
+        string expectedPlatformDigest)
     {
         try
         {
             var fields = value.Trim().Split('|', 5);
-            if (fields.Length != 5 || fields[0] != expectedImageId || fields[1] != "linux" || fields[2] != "amd64")
+            if (fields.Length != 5 || string.IsNullOrWhiteSpace(fields[0]) || fields[1] != "linux" || fields[2] != "amd64")
                 return false;
             using var digestDocument = JsonDocument.Parse(fields[4]);
             var digests = digestDocument.RootElement.EnumerateArray().Select(item => item.GetString() ?? "");
@@ -307,24 +307,70 @@ internal static class MatchInputPreparation
     {
         try
         {
-            if (args.Length is < 1 or > 6 || args[0] is not ("--plan-windows-match" or "--plan-match-mode" or "--windows-match" or "--match-mode"))
-                throw new ArgumentException("Usage: dotnet run --file scripts/prepare-match-inputs.cs -- --plan-windows-match|--plan-match-mode|--windows-match|--match-mode [--output <directory>] [--allow-fetch] [--approved-plan-sha256 <hex>]");
-            var allowFetch = args.Contains("--allow-fetch", StringComparer.Ordinal);
-            var outputOption = Array.IndexOf(args, "--output");
-            if (outputOption >= 0 && (outputOption + 1 >= args.Length || outputOption != 1))
-                throw new ArgumentException("--output requires a directory immediately after the mode.");
-            var approvedPlanOption = Array.IndexOf(args, "--approved-plan-sha256");
-            if (approvedPlanOption >= 0 && (approvedPlanOption + 1 >= args.Length || args[approvedPlanOption + 1].Length != 64 ||
-                    !args[approvedPlanOption + 1].All(Uri.IsHexDigit)))
-                throw new ArgumentException("--approved-plan-sha256 requires a 64-character SHA-256 value.");
-            var approvedPlanFingerprint = approvedPlanOption >= 0 ? args[approvedPlanOption + 1] : null;
-            if (args.Skip(1).Any(arg => arg != "--allow-fetch" && arg != "--output" &&
-                    arg != "--approved-plan-sha256" &&
-                    !(outputOption >= 0 && arg == args[outputOption + 1]) &&
-                    !(approvedPlanOption >= 0 && arg == args[approvedPlanOption + 1])))
-                throw new ArgumentException("Unknown match preparation option.");
+            if (args.Length < 1 || args[0] is not ("--plan-windows-match" or "--plan-match-mode" or "--windows-match" or "--match-mode"))
+                throw new ArgumentException("Usage: dotnet run --file scripts/prepare-match-inputs.cs -- --plan-windows-match|--plan-match-mode|--windows-match|--match-mode [--output <directory>] [--allow-fetch] [--approved-plan-sha256 <hex> --approved-plan-base64 <value> --approved-targets-base64 <value>]");
+            var allowFetch = false;
+            string? outputDirectoryOption = null;
+            string? approvedPlanFingerprint = null;
+            string? approvedPlanBase64 = null;
+            string? approvedTargetsBase64 = null;
+            for (var index = 1; index < args.Length; index++)
+            {
+                var option = args[index];
+                if (option == "--allow-fetch")
+                {
+                    if (allowFetch) throw new ArgumentException("--allow-fetch may be specified only once.");
+                    allowFetch = true;
+                    continue;
+                }
+                if (option is not ("--output" or "--approved-plan-sha256" or "--approved-plan-base64" or "--approved-targets-base64") ||
+                    index + 1 >= args.Length)
+                    throw new ArgumentException($"Unknown or incomplete match preparation option '{option}'.");
+                var value = args[++index];
+                switch (option)
+                {
+                    case "--output":
+                        if (outputDirectoryOption is not null) throw new ArgumentException("--output may be specified only once.");
+                        outputDirectoryOption = value;
+                        break;
+                    case "--approved-plan-sha256":
+                        if (approvedPlanFingerprint is not null || value.Length != 64 || !value.All(Uri.IsHexDigit))
+                            throw new ArgumentException("--approved-plan-sha256 requires one 64-character SHA-256 value.");
+                        approvedPlanFingerprint = value;
+                        break;
+                    case "--approved-plan-base64":
+                        if (approvedPlanBase64 is not null) throw new ArgumentException("--approved-plan-base64 may be specified only once.");
+                        approvedPlanBase64 = value;
+                        break;
+                    case "--approved-targets-base64":
+                        if (approvedTargetsBase64 is not null) throw new ArgumentException("--approved-targets-base64 may be specified only once.");
+                        approvedTargetsBase64 = value;
+                        break;
+                }
+            }
+            var hasApprovalInput = approvedPlanFingerprint is not null || approvedPlanBase64 is not null || approvedTargetsBase64 is not null;
+            if (hasApprovalInput && (approvedPlanFingerprint is null || approvedPlanBase64 is null || approvedTargetsBase64 is null))
+                throw new ArgumentException("An approved plan, its fingerprint, and its authorized targets must be supplied together.");
+            ReadOnlyPlan? approvedPlan = null;
+            string[]? approvedTargets = null;
+            if (hasApprovalInput)
+            {
+                try
+                {
+                    var planJson = Encoding.UTF8.GetString(Convert.FromBase64String(approvedPlanBase64!));
+                    approvedPlan = JsonSerializer.Deserialize(planJson, PreparationJsonContext.Default.ReadOnlyPlan)
+                        ?? throw new JsonException("The approved plan is empty.");
+                    var targetsJson = Encoding.UTF8.GetString(Convert.FromBase64String(approvedTargetsBase64!));
+                    approvedTargets = JsonSerializer.Deserialize(targetsJson, PreparationJsonContext.Default.StringArray)
+                        ?? throw new JsonException("The approved target list is empty.");
+                }
+                catch (Exception ex) when (ex is FormatException or JsonException)
+                {
+                    throw new ArgumentException($"The explicit approved plan or target list is invalid: {ex.Message}", ex);
+                }
+            }
             var root = FindRoot();
-            var output = outputOption >= 0 ? args[outputOption + 1] :
+            var output = outputDirectoryOption ??
                 Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0");
             var directMatch = args[0] is "--match-mode" or "--plan-match-mode";
             var includeAutoRef = directMatch;
@@ -336,7 +382,8 @@ internal static class MatchInputPreparation
                 return 0;
             }
             await PrepareAsync(root, output, includeAutoRef, allowFetch, directMatchMode: directMatch,
-                includeWindowsImages: !directMatch, approvedPlanFingerprint: approvedPlanFingerprint);
+                includeWindowsImages: !directMatch, approvedPlanFingerprint: approvedPlanFingerprint,
+                approvedPlan: approvedPlan, approvedTargets: approvedTargets);
             return 0;
         }
         catch (Exception ex)
@@ -349,19 +396,43 @@ internal static class MatchInputPreparation
     internal static async Task PrepareAsync(string root, string outputDirectory, bool includeAutoRefAgent,
         bool allowFetch, Func<string, IReadOnlyList<string>, Task<(int ExitCode, string Stdout, string Stderr)>>? run = null,
         Func<IReadOnlyList<string>, Task<bool>>? confirmFetch = null, bool directMatchMode = false,
-        bool includeWindowsImages = false, string? approvedPlanFingerprint = null)
+        bool includeWindowsImages = false, string? approvedPlanFingerprint = null,
+        ReadOnlyPlan? approvedPlan = null, IReadOnlyList<string>? approvedTargets = null)
     {
         root = Path.GetFullPath(root);
         outputDirectory = Path.GetFullPath(outputDirectory);
-        using var outputLease = AcquireOutputLease(outputDirectory);
         run ??= RunProcessAsync;
-        var readOnlyPlan = await BuildReadOnlyPlanAsync(root, outputDirectory, includeAutoRefAgent,
+        // Standalone callers need the lease while planning so parallel invocations cannot both
+        // inspect and then generate the same missing outputs. The parent launcher already has
+        // an approved plan, so its child takes the lease only after receiving that approval.
+        using var standaloneOutputLease = approvedPlan is null ? AcquireOutputLease(outputDirectory) : null;
+        var readOnlyPlan = approvedPlan ?? await BuildReadOnlyPlanAsync(root, outputDirectory, includeAutoRefAgent,
             directMatchMode, includeWindowsImages, run);
         if (approvedPlanFingerprint is not null &&
             !Fingerprint(readOnlyPlan).Equals(approvedPlanFingerprint, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Fixed match inputs changed after the displayed approval plan; no fetch, generation, or match startup was attempted.");
 
-        var plan = Inspect(root, outputDirectory, includeAutoRefAgent);
+        var targets = approvedTargets?.ToArray() ?? readOnlyPlan.FetchTargets.ToArray();
+        if (!targets.SequenceEqual(readOnlyPlan.FetchTargets, StringComparer.Ordinal))
+            throw new InvalidOperationException("The authorized match preparation targets do not match the approved plan; no fetch, generation, or match startup was attempted.");
+
+        var approved = allowFetch || targets.Length == 0 || await (confirmFetch ?? ConfirmFetchAsync)(targets);
+        if (!approved)
+            throw new InvalidOperationException("Fixed match preparation was not approved; no image was pulled, output generated, or match started.");
+
+        using var approvedOutputLease = approvedPlan is null ? null : AcquireOutputLease(outputDirectory);
+        PreparationPlan plan;
+        try
+        {
+            plan = Inspect(root, outputDirectory, includeAutoRefAgent);
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new InvalidOperationException("AppHost output state changed after approval while waiting for the output lock; no fetch, generation, or match startup was attempted.", ex);
+        }
+        if (!DescribeMissingInputs(plan.Missing).SequenceEqual(readOnlyPlan.MissingInputs, StringComparer.Ordinal))
+            throw new InvalidOperationException("AppHost output state changed after approval while waiting for the output lock; no fetch, generation, or match startup was attempted.");
+
         if (plan.Missing.Count == 0) return;
         var missingDescription = string.Join(Environment.NewLine,
             plan.Missing.Select(pair => $"  {pair.Name}: sources '{pair.SourcePath}' -> '{pair.ArtifactPath}' and '{pair.ComparisonPath}'"));
@@ -369,13 +440,6 @@ internal static class MatchInputPreparation
         var images = RequiredBuilderPins(plan.Missing, directMatchMode).ToList();
         var missingBuilderPins = readOnlyPlan.MissingBuilderImagePins.ToHashSet(StringComparer.Ordinal);
         var missingImages = images.Where(image => missingBuilderPins.Contains(image.Reference)).ToList();
-        var targets = readOnlyPlan.FetchTargets;
-        // The launcher supplies this grant only after approving its combined Proto/image/output plan.
-        // Standalone callers must authorize even generation when all pinned builder images are cached.
-        var approved = allowFetch || await (confirmFetch ?? ConfirmFetchAsync)(targets);
-        if (!approved)
-            throw new InvalidOperationException("Fixed match preparation was not approved; no image was pulled, output generated, or match started.");
-
         if (missingImages.Count > 0)
         {
             var registry = await run("docker", ["--context", DockerContext, "info", "--format", "{{json .RegistryConfig}}"]);
@@ -522,4 +586,5 @@ internal static class MatchInputPreparation
 }
 
 [JsonSerializable(typeof(MatchInputPreparation.ReadOnlyPlan))]
+[JsonSerializable(typeof(string[]))]
 internal partial class PreparationJsonContext : JsonSerializerContext { }
