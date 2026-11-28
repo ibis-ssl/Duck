@@ -927,7 +927,9 @@ var baseResources = BaseSimulationResourceRegistration.Add(
         MatchMode: testingMode == "match",
         HostRuntimeProfile: hostRuntimeDockerPeripherals,
         ComposeStack: composeStack,
-        WindowsMatchGameControllerMounts: windowsMatchMounts),
+        WindowsMatchGameControllerMounts: windowsMatchMounts,
+        MatchParticipantsEnabled: hostRuntimeDockerPeripherals && testingMode == "base" &&
+            IsEnabled(builder.Configuration["Testing:Match:ParticipantsEnabled"])),
     simulatorResource =>
     {
         if (hostRuntimeDockerPeripherals && testingMode != "base")

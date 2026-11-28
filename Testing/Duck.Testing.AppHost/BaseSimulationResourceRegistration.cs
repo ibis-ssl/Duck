@@ -52,7 +52,8 @@ internal sealed record BaseSimulationRegistrationOptions(
     bool MatchMode = false,
     bool HostRuntimeProfile = false,
     ComposeSimulationStack? ComposeStack = null,
-    IReadOnlyList<ComposeBindMount>? WindowsMatchGameControllerMounts = null);
+    IReadOnlyList<ComposeBindMount>? WindowsMatchGameControllerMounts = null,
+    bool MatchParticipantsEnabled = false);
 
 /// <summary>登録済みの通常シミュレーション資源をまとめた結果です。</summary>
 /// <param name="Duck">Duck リソースです。</param>
@@ -86,7 +87,8 @@ internal static class BaseSimulationResourceRegistration
         IDistributedApplicationBuilder builder,
         ComposeSimulationStack composeStack,
         DockerContainerSpec spec,
-        bool isOwner = false)
+        bool isOwner = false,
+        bool usesBridgeNetwork = false)
     {
         var resource = composeStack.AddService(
             builder,
@@ -96,7 +98,8 @@ internal static class BaseSimulationResourceRegistration
             spec.ContainerArguments,
             spec.Environment,
             mounts: spec.Mounts.Select(mount => new ComposeBindMount(mount.Source, mount.Target, mount.ReadOnly)),
-            isOwner: isOwner);
+            isOwner: isOwner,
+            usesBridgeNetwork: usesBridgeNetwork);
         return builder.CreateResourceBuilder<IResourceWithWaitSupport>(resource);
     }
 
@@ -413,6 +416,35 @@ internal static class BaseSimulationResourceRegistration
             recorder.WithImageSHA256("d7ee410736512340602baa88f03762bfc3c5b590a3f91097e5b7e0bb45b7207b");
             recorder.WithContainerRuntimeArgs("--stop-signal", "SIGINT", "--stop-timeout", "30");
             sslLogRecorder = AsResourceBuilder(builder, recorder);
+        }
+        else if (options.MatchParticipantsEnabled)
+        {
+            var composeStack = options.ComposeStack ??
+                throw new InvalidOperationException("Windows match participants require the existing Compose stack.");
+            if (!options.HostRuntimeProfile)
+                throw new InvalidOperationException("Windows match participants require the Windows host RuntimeHost profile.");
+            var assetRoot = Path.GetFullPath(appHostAssetRoot ?? AppContext.BaseDirectory);
+            var sumatraProtocolPath = Path.Combine(assetRoot, "Fixtures", "match", "simulation_protocol_tigers.xml");
+            var sumatraUserConfigPath = Path.Combine(assetRoot, "Fixtures", "match", "sumatra-user.xml");
+            var autoRefModuliConfigPath = Path.Combine(assetRoot, "Fixtures", "match", "autoreferee.xml");
+
+            tigersBlue = AddComposeContainer(builder, composeStack, new DockerContainerSpec(
+                "tigers-blue", "tigersmannheim/sumatra:latest",
+                ["--headless", "--aiBlue", "--visionAddress", "224.5.23.2:10020",
+                    "--refereeAddress", "224.5.23.1:11003", "--matchStats", "--moduli", "simulation_protocol"],
+                new Dictionary<string, string>(StringComparer.Ordinal), options.StackId, options.DuckRunId,
+                [new(sumatraProtocolPath, "/Sumatra/config/moduli/simulation_protocol.xml", ReadOnly: true),
+                    new(sumatraUserConfigPath, "/Sumatra/config/user.xml", ReadOnly: true)]),
+                usesBridgeNetwork: true);
+            autoRefTigers = AddComposeContainer(builder, composeStack, new DockerContainerSpec(
+                "autoref-tigers", "tigersmannheim/auto-referee:latest",
+                ["--active", "--headless", "--visionAddress", "224.5.23.2:10020",
+                    "--refereeAddress", "224.5.23.1:11003", "--trackerAddress", "224.5.23.2:11010"],
+                new Dictionary<string, string>(StringComparer.Ordinal), options.StackId, options.DuckRunId,
+                [new(autoRefModuliConfigPath, "/config/moduli/autoreferee.xml", ReadOnly: true)]),
+                usesBridgeNetwork: true);
+            tigersBlue.WaitFor(simulator).WaitFor(gameController);
+            autoRefTigers.WaitFor(simulator).WaitFor(gameController);
         }
 
         IResourceBuilder<IResourceWithWaitSupport>? cm4Simulator = null;

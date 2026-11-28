@@ -31,6 +31,7 @@ public sealed class AppHostApplicationModelTests
         Assert.DoesNotContain(appHost.Resources, resource => resource.Name == "debug-host");
         Assert.DoesNotContain(appHost.Resources, resource => resource.Name == "duck-udp-boundary-relay");
         Assert.DoesNotContain(appHost.Resources, resource => resource.Name == "duck-tracker-udp-ingress");
+        Assert.DoesNotContain(appHost.Resources, resource => resource.Name is "tigers-blue" or "autoref-tigers");
         var runtimeHost = Assert.IsType<ExecutableResource>(Find(appHost, "duck-host-runtime"));
         var cm4 = Assert.IsType<ComposeServiceResource>(Find(appHost, "cm4-sim"));
         Assert.IsType<ComposeServiceResource>(Find(appHost, "simulator"));
@@ -1712,9 +1713,16 @@ public sealed class AppHostApplicationModelTests
         Assert.All([blue, autoRef], service =>
         {
             Assert.False(service.SharesOwnerNamespace);
-            Assert.False(service.UsesBridgeNetwork);
+            Assert.True(service.UsesBridgeNetwork);
         });
-        Assert.Contains("duck-simulation", compose.RenderYaml());
+        Assert.Equal("tigersmannheim/sumatra:latest", blue.Image);
+        Assert.Equal("tigersmannheim/auto-referee:latest", autoRef.Image);
+        var manifest = compose.RenderYaml();
+        Assert.Contains("tigers-blue:", manifest);
+        Assert.Contains("autoref-tigers:", manifest);
+        Assert.Contains("duck-simulation", manifest);
+        Assert.Equal(3, manifest.Split("network_mode: \"service:cm4-sim\"", StringSplitOptions.None).Length - 1);
+        Assert.Equal(3, manifest.Split("      - duck-simulation", StringSplitOptions.None).Length - 1);
     }
 
     /// <summary>試合運営コントローラーが必須の試合リソースの準備を待って開始するよう構成されることを確認します。</summary>
