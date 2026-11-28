@@ -22,6 +22,31 @@ namespace Tracker.Tests;
 public sealed class RefereeDriverHostAutoDriveTests
 {
     [Fact]
+    public async Task RelayOnlyModeRegistersExistingSimulationRelayWithoutMatchOrRefereeWorkers()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["RefereeDriver:Enabled"] = "false",
+            ["SimulationControlRelay:Enabled"] = "true",
+            ["SimulationControlRelay:SimulatorHost"] = "127.0.0.1",
+        });
+
+        await using var app = RefereeDriverApplication.Build(builder);
+        var hosted = app.Services.GetServices<IHostedService>().ToArray();
+
+        var relay = Assert.Single(hosted.OfType<SimulationControlDatagramRelay>());
+        Assert.Equal(SimulationControlDatagramRelay.SimulatorControlPort, relay.ControlListenPort);
+        Assert.Equal(SimulationControlDatagramRelay.SimulatorBlueTeamPort, relay.BlueListenPort);
+        Assert.Null(app.Services.GetService<RefereeReceiveService>());
+        Assert.Null(app.Services.GetService<RefereeApiMatcher>());
+        Assert.Null(app.Services.GetService<IGameControllerControlClient>());
+        Assert.DoesNotContain(hosted, worker => worker is MatchControllerWorker);
+        Assert.DoesNotContain(hosted, worker => worker is RefereeObservationWorker);
+        Assert.DoesNotContain(hosted, worker => worker is RefereeAutoDriveWorker);
+    }
+
+    [Fact]
     public async Task MatchControllerConfigurationRegistersLifecycleWorkerInsteadOfStartOnlyWorker()
     {
         var transports = new Transports();

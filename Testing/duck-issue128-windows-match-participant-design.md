@@ -23,7 +23,7 @@
 1. `Testing:Mode` と独立した参加者登録スイッチ（例 `Testing:Match:ParticipantsEnabled`）を一つ設ける。既存 match mode では既定で有効、Windows `--play-match` では明示的に有効、通常 base では無効とする。
 2. `BaseSimulationRegistrationOptions.MatchMode` は既存のイメージ・CM4/Crane・GC match fixture 契約に残す。参加者の登録ブロックだけを新しいスイッチへ分離する。標準 Windows では base の Simulator/GC/Crane/CM4 設定と pinned preparation を維持する。
 3. Blue/AutoRef/SSL recorder の UDP 宛先を小さな純粋な構成値に集約し、resource command/config の生成に使う。テストは固定宛先を文字列比較し、対象 resource の役割と各 destination の対応を確認する。
-4. Sumatra の `match-controller` 宛てを維持するため、既存 `SimulationControlDatagramRelay` だけを動かす relay-only service path を既存 Compose network に接続し、simulator IPv4 と Game Controller に届くことを model/合成 endpoint test で確認する。full `MatchControllerWorker` を再利用する場合は、`duck` health URL が Windows RuntimeHost に到達する手段と Docker identity projection の代替根拠がないため、現状の案では使わない。relay-only 登録が示せない限り participant switch を Windows 起動設定へ露出しない。新しい relay 実装や別の転送基盤は作らない。
+4. Sumatra の `match-controller` 宛てを維持するため、既存 `SimulationControlDatagramRelay` のみを起動する `SimulationControlRelay:Enabled=true` host mode を追加した。これは `RefereeDriver:Enabled=false` のまま relay hosted service だけを登録し、MatchControllerWorker と referee worker は登録しない。次の必要境界は既存 release-published RefereeDriver Host を Docker 上で relay-only に起動し、`match-controller` DNS alias と同じ Compose network から `simulator` を解決すること。Windows `WindowsDevelopmentMatch` はそのまま match controller として維持する。新しい relay 実装や別の転送基盤は作らない。
 5. `ssl-log-recorder` と AutoRef agent JAR は既存の試合記録を必要とする場合だけ登録・準備する。現在の Windows match acceptance は試合進行/vision/tracker と result JSON を確認するため、JAR の有無を独立に決める。MCAP 以外の記録形式は作らない。
 
 ## 構成テスト候補
@@ -45,10 +45,10 @@
 - 既存 `WindowsHostRuntimeProfileUsesRequiredUdpEndpointsAndDoesNotRegisterDuckImage`: 2/2 pass。Duck が Windows host RuntimeHost、CM4/標準 Crane、Game Controller UDP model にあることを確認。
 - 既存 `MatchReadinessOnlyModeRegistersParticipantsWithoutControlWorker`: 2/2 pass。MatchMode の参加者登録 (Blue/AutoRef/SSL recorder) をモデルで確認。
 - 既存 Windows orchestration の freshness/ownership tests (`TransportUsesFreshDetectionAndTrackerDeltasRatherThanHostReadiness`, `SetupAndPostSetupVisionEvidenceUsesFreshRuntimeDecodeWithoutClaimingRemoteReceipt`, `MatchOptionUsesTheExistingOwnedWindowsSession`): 3/3 pass。これらは synthesize した観測と image evidence を扱い、Windows RuntimeHost の OS process ID/generation や Compose からの `duck` 到達性を検証するものではない。
-- 既存 `SimulationControlDatagramRelayTests`: 4/4 pass。UDP relay 本体は既存のまま使用可能だが、`RefereeDriverApplication.Build` は relay を `MatchController:Enabled` の枝内だけで登録し、現時点では relay-only 起動設定はない。
+- 既存 relay datagram tests と controller worker regression (`SimulationControlDatagramRelayTests`, `MatchControllerConfigurationRegistersLifecycleWorkerInsteadOfStartOnlyWorker`) に新しい relay-only host model test を加え、6/6 pass。新テストは既存 relay が登録され、試合/Referee worker と control client は登録されないこと、relay listen port が固定 10300/10301 であることを確認する。socket を bind せず、Docker も使わない。
 - 追加した `WindowsBaseMatchParticipantsKeepStandardRuntimeCraneAndCm4Composition` は赤。`Testing:Mode=base`, `Testing:RuntimeHostOnWindows=true`, `Testing:Match:ParticipantsEnabled=true` の app-model で `tigers-blue` が未登録という期待箇所で失敗し、現在の参加者登録が `MatchMode` のみであることを確認した。期待内容には標準の CM4/Simulator/Game Controller/Crane references、外部 Duck、録画なし、参加者の既存 multicast destination を含めた。緑化には participant registration と Windows image preflight/approval が一緒に必要。
 - `AppHostApplicationModelTests.MatchMode*` 7 tests は実行したが、すべて AppHost エントリポイント前提の `MatchPreparedInputs.RequireAvailable` で失敗。ローカルに CM4 helper/JAR と Release publish artifacts がなく、docker image は使っていない。テスト内容の assertion failure ではない。
-- `Windows base + participants` の green はまだない。Blue の固定 `match-controller` 宛てに対応する relay-only mode と、参加者/relay runtime images を existing pinned image consent plan から準備する契約が未実装。先にその2境界を加え、既存 AppHost model に全組合せを通すのが最小リスク。
+- `Windows base + participants` の green はまだない。relay-only host mode は追加したが Windows `--play-match` の Compose/DCP graph には未登録。Sumatra の固定 `match-controller` DNS と Compose simulator の UDP 10300/10301 経路、Blue/AutoRef の固定 image pins と approval plan、participant resource startup/readiness は未実装。新規参加者は Windows launcher の現行 fixed-image plan に含まれない。誤って未承認起動にならないよう、このスイッチは Windows launcher から有効化していない。
 
 ## 残る設計判断
 

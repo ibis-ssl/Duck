@@ -20,8 +20,18 @@ internal static class RefereeDriverApplication
     internal static WebApplication Build(WebApplicationBuilder builder)
     {
         var configuration = builder.Configuration;
-        if (!bool.TryParse(configuration["RefereeDriver:Enabled"], out var enabled) || !enabled)
+        var enabled = bool.TryParse(configuration["RefereeDriver:Enabled"], out var selectedDriver) && selectedDriver;
+        var relayOnly = bool.TryParse(configuration["SimulationControlRelay:Enabled"], out var selectedRelay) && selectedRelay;
+        if (enabled && relayOnly)
+            throw new InvalidOperationException("SimulationControlRelay:Enabled is a relay-only host mode and cannot be combined with RefereeDriver:Enabled=true.");
+        if (!enabled && !relayOnly)
             return builder.Build();
+
+        if (!enabled)
+        {
+            AddSimulationControlRelay(builder, configuration["SimulationControlRelay:SimulatorHost"] ?? "simulator");
+            return builder.Build();
+        }
 
         var container = bool.TryParse(configuration["Testing:ContainerMode"], out var selected) && selected;
         var endpoint = ReadEndpoint(configuration["RefereeDriver:GameControllerUri"], container,
@@ -93,14 +103,7 @@ internal static class RefereeDriverApplication
                     simulationRelayEnabled)
                 {
                     var simulatorHost = configuration["MatchController:SimulatorHost"] ?? "simulator";
-                    var simulatorAddress = Dns.GetHostAddresses(simulatorHost)
-                        .FirstOrDefault(address => address.AddressFamily == AddressFamily.InterNetwork)
-                        ?? throw new InvalidOperationException($"Simulator host '{simulatorHost}' did not resolve to IPv4.");
-                    builder.Services.AddSingleton(provider => new SimulationControlDatagramRelay(
-                        simulatorAddress,
-                        logger: provider.GetRequiredService<ILogger<SimulationControlDatagramRelay>>()));
-                    builder.Services.AddHostedService(provider =>
-                        provider.GetRequiredService<SimulationControlDatagramRelay>());
+                    AddSimulationControlRelay(builder, simulatorHost);
                 }
                 builder.Services.AddHostedService<MatchControllerWorker>();
             }
@@ -113,6 +116,18 @@ internal static class RefereeDriverApplication
         var app = builder.Build();
         RefereeDriverHost.MapHealth(app);
         return app;
+    }
+
+    private static void AddSimulationControlRelay(WebApplicationBuilder builder, string simulatorHost)
+    {
+        var simulatorAddress = Dns.GetHostAddresses(simulatorHost)
+            .FirstOrDefault(address => address.AddressFamily == AddressFamily.InterNetwork)
+            ?? throw new InvalidOperationException($"Simulator host '{simulatorHost}' did not resolve to IPv4.");
+        builder.Services.AddSingleton(provider => new SimulationControlDatagramRelay(
+            simulatorAddress,
+            logger: provider.GetRequiredService<ILogger<SimulationControlDatagramRelay>>()));
+        builder.Services.AddHostedService(provider =>
+            provider.GetRequiredService<SimulationControlDatagramRelay>());
     }
 
     /// <summary>Enable source capture only for an explicitly configured match results mount.</summary>
