@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 #if !DUCK_MATCH_INPUT_PREPARATION_LIBRARY
 return await MatchInputPreparation.RunAsync(args);
@@ -35,7 +36,8 @@ internal static class MatchInputPreparation
 
     internal sealed record PreparationPlan(IReadOnlyList<AssetPair> Ready, IReadOnlyList<AssetPair> Missing);
     internal sealed record ReadOnlyPlan(IReadOnlyList<string> MissingInputs, IReadOnlyList<string> FetchTargets,
-        IReadOnlyList<string> MissingRuntimeImagePins, IReadOnlyList<string> MissingBuilderImagePins);
+        IReadOnlyList<string> MissingRuntimeImagePins, IReadOnlyList<string> MissingBuilderImagePins,
+        IReadOnlyList<string> FixedRuntimeImagePins, IReadOnlyList<string> FixedRuntimeImagePlans);
 
     internal sealed record FixedImagePin(string Service, string Reference, string PinnedReference, string PlatformDigest);
 
@@ -130,6 +132,21 @@ internal static class MatchInputPreparation
         catch (InvalidDataException) { return false; }
     }
 
+    private static bool ValidateGenerated(string root, string stagingDirectory, IReadOnlyList<AssetPair> expectedPairs)
+    {
+        foreach (var pair in expectedPairs)
+        {
+            var stagedPair = pair with
+            {
+                ArtifactPath = Path.Combine(stagingDirectory, Path.GetFileName(pair.ArtifactPath)),
+                ComparisonPath = Path.Combine(stagingDirectory, Path.GetFileName(pair.ComparisonPath)),
+            };
+            if (!File.Exists(stagedPair.ArtifactPath) || !File.Exists(stagedPair.ComparisonPath) || !Verify(stagedPair))
+                return false;
+        }
+        return true;
+    }
+
     internal static async Task<ReadOnlyPlan> BuildReadOnlyPlanAsync(string root, string outputDirectory,
         bool includeAutoRefAgent, bool directMatchMode, bool includeWindowsImages,
         Func<string, IReadOnlyList<string>, Task<(int ExitCode, string Stdout, string Stderr)>>? run = null)
@@ -138,16 +155,8 @@ internal static class MatchInputPreparation
         outputDirectory = Path.GetFullPath(outputDirectory);
         var assets = Inspect(root, outputDirectory, includeAutoRefAgent);
         var missing = assets.Missing.Select(pair => $"{pair.Name}: {pair.ArtifactPath} and {pair.ComparisonPath} (from {pair.SourcePath})").ToArray();
-        var imagePins = new List<(string Reference, string ExpectedDigest, string Kind)>();
-        if (assets.Missing.Any(pair => pair.Name == "CM4 Linux helper"))
-        {
-            var crane = directMatchMode
-                ? (MatchCraneBuilderImage, MatchCraneBuilderPlatformDigest)
-                : (StandardCraneBuilderImage, StandardCraneBuilderPlatformDigest);
-            imagePins.Add((crane.Item1, crane.Item2, "builder"));
-        }
-        if (assets.Missing.Any(pair => pair.Name == "AutoRef game-log agent"))
-            imagePins.Add((SumatraBuilderImage, SumatraBuilderPlatformDigest, "builder"));
+        var imagePins = RequiredBuilderPins(assets.Missing, directMatchMode)
+            .Select(image => (image.Reference, ExpectedDigest: image.PlatformDigest, Kind: "builder")).ToList();
         if (includeWindowsImages)
         {
             foreach (var image in WindowsFixedImagePins)
@@ -189,7 +198,23 @@ internal static class MatchInputPreparation
             }
         }
         targets.AddRange(missing.Select(item => $"generate {item}"));
-        return new(missing, targets, missingRuntime, missingBuilders);
+        return new(missing, targets, missingRuntime, missingBuilders,
+            includeWindowsImages ? WindowsFixedImagePins.Select(image => image.PinnedReference).ToArray() : [],
+            includeWindowsImages ? WindowsFixedImagePins.Select(image =>
+                $"{image.Service}: {image.PinnedReference} (linux/amd64 {image.PlatformDigest})").ToArray() : []);
+    }
+
+    private static IReadOnlyList<(string Reference, string PlatformDigest)> RequiredBuilderPins(
+        IReadOnlyList<AssetPair> missing, bool directMatchMode)
+    {
+        var pins = new List<(string Reference, string PlatformDigest)>();
+        if (missing.Any(pair => pair.Name == "CM4 Linux helper"))
+            pins.Add(directMatchMode
+                ? (MatchCraneBuilderImage, MatchCraneBuilderPlatformDigest)
+                : (StandardCraneBuilderImage, StandardCraneBuilderPlatformDigest));
+        if (missing.Any(pair => pair.Name == "AutoRef game-log agent"))
+            pins.Add((SumatraBuilderImage, SumatraBuilderPlatformDigest));
+        return pins;
     }
 
     private static Task<(int ExitCode, string Stdout, string Stderr)> InspectPinnedImageAsync(
@@ -226,26 +251,42 @@ internal static class MatchInputPreparation
     {
         try
         {
-            if (args.Length is < 1 or > 5 || args[0] is not ("--plan-windows-match" or "--plan-match-mode" or "--windows-match" or "--match-mode"))
-                throw new ArgumentException("Usage: dotnet run --file scripts/prepare-match-inputs.cs -- --plan-windows-match|--plan-match-mode|--windows-match|--match-mode [--output <directory>] [--allow-fetch]");
+            if (args.Length is < 1 or > 6 || args[0] is not ("--plan-windows-match" or "--plan-match-mode" or "--windows-match" or "--match-mode"))
+                throw new ArgumentException("Usage: dotnet run --file scripts/prepare-match-inputs.cs -- --plan-windows-match|--plan-match-mode|--windows-match|--match-mode [--output <directory>] [--allow-fetch] [--approved-plan-sha256 <hex>]");
             var allowFetch = args.Contains("--allow-fetch", StringComparer.Ordinal);
             var outputOption = Array.IndexOf(args, "--output");
             if (outputOption >= 0 && (outputOption + 1 >= args.Length || outputOption != 1))
                 throw new ArgumentException("--output requires a directory immediately after the mode.");
+            var approvedPlanOption = Array.IndexOf(args, "--approved-plan-sha256");
+            if (approvedPlanOption >= 0 && (approvedPlanOption + 1 >= args.Length || args[approvedPlanOption + 1].Length != 64 ||
+                    !args[approvedPlanOption + 1].All(Uri.IsHexDigit)))
+                throw new ArgumentException("--approved-plan-sha256 requires a 64-character SHA-256 value.");
+            var approvedPlanFingerprint = approvedPlanOption >= 0 ? args[approvedPlanOption + 1] : null;
             if (args.Skip(1).Any(arg => arg != "--allow-fetch" && arg != "--output" &&
-                    !(outputOption >= 0 && arg == args[outputOption + 1])))
+                    arg != "--approved-plan-sha256" &&
+                    !(outputOption >= 0 && arg == args[outputOption + 1]) &&
+                    !(approvedPlanOption >= 0 && arg == args[approvedPlanOption + 1])))
                 throw new ArgumentException("Unknown match preparation option.");
             var root = FindRoot();
             var output = outputOption >= 0 ? args[outputOption + 1] :
                 Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0");
-            var includeAutoRef = args[0] is "--match-mode" or "--plan-match-mode";
-            var directMatch = includeAutoRef;
+            var includeAutoRef = args[0] is "--plan-windows-match" or "--plan-match-mode" or "--windows-match" or "--match-mode";
+            var directMatch = args[0] is "--match-mode" or "--plan-match-mode";
             if (args[0] is "--plan-windows-match" or "--plan-match-mode")
             {
                 var plan = await BuildReadOnlyPlanAsync(root, output, includeAutoRef,
                     directMatchMode: directMatch, includeWindowsImages: args[0] == "--plan-windows-match");
-                Console.WriteLine(JsonSerializer.Serialize(plan));
+                Console.WriteLine(JsonSerializer.Serialize(plan, PreparationJsonContext.Default.ReadOnlyPlan));
                 return 0;
+            }
+            if (approvedPlanFingerprint is not null)
+            {
+                var approvedPlan = await BuildReadOnlyPlanAsync(root, output, includeAutoRef,
+                    directMatchMode: directMatch, includeWindowsImages: !directMatch);
+                var currentJson = JsonSerializer.Serialize(approvedPlan, PreparationJsonContext.Default.ReadOnlyPlan);
+                var currentFingerprint = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(currentJson))).ToLowerInvariant();
+                if (!currentFingerprint.Equals(approvedPlanFingerprint, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Fixed match inputs changed after the displayed approval plan; no fetch, generation, or match startup was attempted.");
             }
             await PrepareAsync(root, output, includeAutoRef, allowFetch, directMatchMode: directMatch);
             return 0;
@@ -270,37 +311,32 @@ internal static class MatchInputPreparation
             plan.Missing.Select(pair => $"  {pair.Name}: sources '{pair.SourcePath}' -> '{pair.ArtifactPath}' and '{pair.ComparisonPath}'"));
         var missingSummary = $"Required inputs not yet available:{Environment.NewLine}{missingDescription}";
         run ??= RunProcessAsync;
-        var craneImage = directMatchMode
-            ? (MatchCraneBuilderImage, MatchCraneBuilderPlatformDigest)
-            : (StandardCraneBuilderImage, StandardCraneBuilderPlatformDigest);
-        var images = new List<(string Reference, string ExpectedImageId, string ExpectedPlatformDigest)>
-        {
-            (craneImage.Item1, "", craneImage.Item2),
-        };
-        if (includeAutoRefAgent) images.Add((SumatraBuilderImage, "", SumatraBuilderPlatformDigest));
+        var images = RequiredBuilderPins(plan.Missing, directMatchMode).ToList();
 
-        var missingImages = new List<(string Reference, string ExpectedImageId, string ExpectedPlatformDigest)>();
+        var missingImages = new List<(string Reference, string PlatformDigest)>();
         foreach (var image in images)
         {
             var inspect = await InspectImageAsync(run, image.Reference);
             if (inspect.ExitCode == 0)
             {
-                if (!VerifyImageInspection(inspect.Stdout, image.Reference, image.ExpectedImageId, image.ExpectedPlatformDigest))
+                if (!VerifyPinnedImageInspection(inspect.Stdout, image.Reference, image.PlatformDigest))
                     throw new InvalidDataException($"Existing build image '{image.Reference}' is not the fixed Linux/amd64 image; it was left untouched.");
             }
-            else if (inspect.Stderr.Contains("No such image", StringComparison.Ordinal)) missingImages.Add(image);
+            else if (IsMissingImage(inspect.Stderr)) missingImages.Add(image);
             else throw new InvalidOperationException($"Could not inspect fixed build image '{image.Reference}': {inspect.Stderr.Trim()} {inspect.Stdout.Trim()}".Trim());
         }
 
+        var targets = missingImages.Select(image => $"{image.Reference} -> Docker context '{DockerContext}' (fixed build image)")
+            .Concat(plan.Missing.Select(pair => $"{pair.Name}: sources '{pair.SourcePath}' -> '{pair.ArtifactPath}' and '{pair.ComparisonPath}'"))
+            .ToArray();
+        // The launcher supplies this grant only after approving its combined Proto/image/output plan.
+        // Standalone callers must authorize even generation when all pinned builder images are cached.
+        var approved = allowFetch || await (confirmFetch ?? ConfirmFetchAsync)(targets);
+        if (!approved)
+            throw new InvalidOperationException("Fixed match preparation was not approved; no image was pulled, output generated, or match started.");
+
         if (missingImages.Count > 0)
         {
-            var targets = missingImages.Select(image => $"{image.Reference} -> Docker context '{DockerContext}' (fixed build image)")
-                .Concat(plan.Missing.Select(pair => $"{pair.Name}: sources '{pair.SourcePath}' -> '{pair.ArtifactPath}' and '{pair.ComparisonPath}'"))
-                .ToArray();
-            // Captured child processes must never wait for consent on a hidden console prompt.
-            var approved = allowFetch || await (confirmFetch ?? (_ => Task.FromResult(false)))(targets);
-            if (!approved)
-                throw new InvalidOperationException("Fixed build image acquisition was not approved; no image was pulled and Duck was not started.");
             var registry = await run("docker", ["--context", DockerContext, "info", "--format", "{{json .RegistryConfig}}"]);
             if (registry.ExitCode != 0) throw new InvalidOperationException($"Could not inspect Docker registry configuration: {registry.Stderr}");
             VerifyOfficialRegistryConfiguration(registry.Stdout);
@@ -309,7 +345,7 @@ internal static class MatchInputPreparation
                 var pull = await run("docker", ["--context", DockerContext, "pull", "--platform", "linux/amd64", image.Reference]);
                 if (pull.ExitCode != 0) throw new InvalidOperationException($"Could not fetch fixed build image '{image.Reference}': {pull.Stderr.Trim()} {pull.Stdout.Trim()}".Trim());
                 var inspect = await InspectImageAsync(run, image.Reference);
-                if (inspect.ExitCode != 0 || !VerifyImageInspection(inspect.Stdout, image.Reference, image.ExpectedImageId, image.ExpectedPlatformDigest))
+                if (inspect.ExitCode != 0 || !VerifyPinnedImageInspection(inspect.Stdout, image.Reference, image.PlatformDigest))
                     throw new InvalidDataException($"Fetched build image '{image.Reference}' did not match the fixed Linux/amd64 image.");
             }
         }
@@ -326,16 +362,20 @@ internal static class MatchInputPreparation
                 "--network=none", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev",
                 "--volume", $"{repoMount}:/repo:ro", "--volume", $"{stageMount}:/out:rw",
             };
-            var helper = await run("docker", [.. dockerArguments, "--entrypoint", "/bin/sh", craneImage.Item1,
-                "/repo/scripts/prepare-cm4-transport.sh", "/repo", "/out"]);
-            if (helper.ExitCode != 0) throw new InvalidOperationException($"CM4 helper generation failed in the fixed Crane image '{craneImage.Item1}': {helper.Stderr.Trim()} {helper.Stdout.Trim()}".Trim() + Environment.NewLine + missingSummary);
-            if (includeAutoRefAgent)
+            if (plan.Missing.Any(pair => pair.Name == "CM4 Linux helper"))
+            {
+                var craneImage = directMatchMode ? MatchCraneBuilderImage : StandardCraneBuilderImage;
+                var helper = await run("docker", [.. dockerArguments, "--entrypoint", "/bin/sh", craneImage,
+                    "/repo/scripts/prepare-cm4-transport.sh", "/repo", "/out"]);
+                if (helper.ExitCode != 0) throw new InvalidOperationException($"CM4 helper generation failed in the fixed Crane image '{craneImage}': {helper.Stderr.Trim()} {helper.Stdout.Trim()}".Trim() + Environment.NewLine + missingSummary);
+            }
+            if (plan.Missing.Any(pair => pair.Name == "AutoRef game-log agent"))
             {
                 var agent = await run("docker", [.. dockerArguments, "--entrypoint", "/bin/sh", SumatraBuilderImage,
                     "/repo/scripts/prepare-autoref-game-log-agent.sh", "/repo", "/out"]);
                 if (agent.ExitCode != 0) throw new InvalidOperationException($"AutoRef agent generation failed in the fixed Sumatra image: {agent.Stderr.Trim()} {agent.Stdout.Trim()}".Trim() + Environment.NewLine + missingSummary);
             }
-            if (!ValidateGenerated(root, stage, includeAutoRefAgent))
+            if (!ValidateGenerated(root, stage, plan.Missing))
                 throw new InvalidDataException("Generated match inputs failed source and output comparison; existing files were left untouched." + Environment.NewLine + missingSummary);
 
             Directory.CreateDirectory(outputDirectory);
@@ -399,27 +439,6 @@ internal static class MatchInputPreparation
         await run("docker", ["--context", DockerContext, "image", "inspect", "--platform", "linux/amd64", "--format",
             "{{.Id}}|{{.Os}}|{{.Architecture}}|{{if .Descriptor}}{{.Descriptor.digest}}{{end}}|{{json .RepoDigests}}", image]);
 
-    private static bool VerifyImageInspection(string value, string reference, string expectedImageId, string expectedPlatformDigest)
-    {
-        try
-        {
-            var fields = value.Trim().Split('|', 5);
-            if (fields.Length != 5 || fields[1] != "linux" || fields[2] != "amd64" ||
-                expectedImageId.Length > 0 && !fields[0].Equals(expectedImageId, StringComparison.OrdinalIgnoreCase) ||
-                expectedPlatformDigest.Length > 0 && !fields[3].Equals(expectedPlatformDigest, StringComparison.OrdinalIgnoreCase))
-                return false;
-            using var digestDocument = JsonDocument.Parse(fields[4]);
-            var digests = digestDocument.RootElement.EnumerateArray().Select(item => item.GetString() ?? "").ToArray();
-            if (reference.Contains("@sha256:", StringComparison.Ordinal))
-                return digests.Any(digest => digest.Equals(reference, StringComparison.OrdinalIgnoreCase));
-            return true;
-        }
-        catch (Exception ex) when (ex is JsonException or FormatException or InvalidOperationException)
-        {
-            return false;
-        }
-    }
-
     private static async Task<(int ExitCode, string Stdout, string Stderr)> RunProcessAsync(string executable, IReadOnlyList<string> arguments)
     {
         var start = new ProcessStartInfo(executable) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
@@ -465,3 +484,6 @@ internal static class MatchInputPreparation
         throw new InvalidOperationException("Run from the Duck repository root.");
     }
 }
+
+[JsonSerializable(typeof(MatchInputPreparation.ReadOnlyPlan))]
+internal partial class PreparationJsonContext : JsonSerializerContext { }

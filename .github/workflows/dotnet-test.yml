@@ -201,7 +201,7 @@ jobs:
                       stream.close()
           PY
 
-          apphost_debug_assets="$GITHUB_WORKSPACE/Testing/Duck.Testing.AppHost/obj/Debug/net10.0"
+          apphost_debug_assets="$GITHUB_WORKSPACE/Testing/Duck.Testing.AppHost/bin/Debug/net10.0"
           mkdir -p "$apphost_debug_assets"
           install -m 0755 "$output_dir/cm4-transport-control" "$apphost_debug_assets/cm4-transport-control"
           sha256sum "$output_dir/cm4-transport-control" \
@@ -225,7 +225,7 @@ jobs:
           results_dir="$GITHUB_WORKSPACE/artifacts/test-results"
           mkdir -p "$results_dir"
           bash scripts/build_autoref_game_log_agent.sh \
-            "$GITHUB_WORKSPACE/Testing/Duck.Testing.AppHost/obj/Debug/net10.0/autoref-game-log-agent.jar" \
+            "$GITHUB_WORKSPACE/Testing/Duck.Testing.AppHost/bin/Debug/net10.0/autoref-game-log-agent.jar" \
             "$results_dir"
 
       - name: Prepare Linux match Docker contexts for tests
@@ -723,7 +723,7 @@ jobs:
             native/cm4-transport/transport_server_posix.c \
             native/cm4-transport/transport_server_posix.h \
             > "$cm4_helper_dir/cm4-transport-control.sha256" || exit $?
-          apphost_debug_assets="$GITHUB_WORKSPACE/Testing/Duck.Testing.AppHost/obj/Debug/net10.0"
+          apphost_debug_assets="$GITHUB_WORKSPACE/Testing/Duck.Testing.AppHost/bin/Debug/net10.0"
           mkdir -p "$apphost_debug_assets"
           install -m 0755 "$cm4_helper_dir/cm4-transport-control" \
             "$apphost_debug_assets/cm4-transport-control" || exit $?
@@ -752,10 +752,8 @@ jobs:
             echo 'CM4 transport comparison file was not copied into the AppHost output.' >&2
             exit 1
           }
-          apphost_autoref_agent="$GITHUB_WORKSPACE/Testing/Duck.Testing.AppHost/bin/Debug/net10.0/autoref-game-log-agent.jar"
-          if [[ ! -f "$apphost_autoref_agent" ]] || ! cmp -s \
-            "$apphost_debug_assets/autoref-game-log-agent.jar" "$apphost_autoref_agent"; then
-            echo 'AutoRef game-log activation agent was not copied into the AppHost output.' >&2
+          if [[ ! -f "$apphost_debug_assets/autoref-game-log-agent.jar" ]]; then
+            echo 'AutoRef game-log activation agent was not prepared in the AppHost output.' >&2
             exit 1
           fi
           test -f "$GITHUB_WORKSPACE/Testing/Duck.Testing.AppHost/bin/Debug/net10.0/autoref-game-log-agent.jar.sha256" || {

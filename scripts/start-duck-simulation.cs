@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
@@ -115,7 +116,7 @@ static class Launcher
                 ["Testing__WindowsMatch__PrepareMissing"] = options.PlayMatch ? "true" : "false",
                 ["Testing__WindowsMatch__ApprovedImagePins"] = options.PlayMatch
                     ? string.Join(";", options.PrepareMissing
-                        ? MatchInputPreparation.WindowsFixedImagePins.Select(image => image.PinnedReference)
+                        ? inputPlan?.FixedRuntimeImagePins ?? []
                         : inputPlan?.MissingRuntimeImagePins ?? [])
                     : null,
                 ["Testing__WindowsMatch__ConfirmMissing"] = "false",
@@ -155,9 +156,9 @@ static class Launcher
             }
             await RunCheckedAsync(dotnet, appHostBuildArguments.ToArray(), root, environment, "Build AppHost");
 
-            var allowBuilderFetch = options.PrepareMissing ||
-                approvedMissingInputs && inputPlan is { MissingBuilderImagePins.Length: > 0 };
-            var prepareArguments = BuildMatchPreparationArguments(root, options, allowBuilderFetch);
+            var allowPreparation = options.PrepareMissing || approvedMissingInputs;
+            var prepareArguments = BuildMatchPreparationArguments(root, options, allowPreparation,
+                inputPlan?.PlanFingerprint);
             if (prepareArguments.Length > 0)
                 await RunCheckedAsync(dotnet, prepareArguments, root, null, "Prepare fixed Windows match inputs");
             var required = new List<string> { "Testing/Duck.Testing.AppHost/bin/Debug/net10.0/Duck.Testing.AppHost.exe" };
@@ -398,7 +399,11 @@ static class Launcher
     internal sealed record ProtoPreparationTarget(string Name, string Commit, string Url, string ObjectStorePath, string WorkingCopyPath);
 
     internal sealed record MatchPreparationReadOnlyPlan(string[] MissingInputs, string[] FetchTargets,
-        string[] MissingRuntimeImagePins, string[] MissingBuilderImagePins);
+        string[] MissingRuntimeImagePins, string[] MissingBuilderImagePins, string[] FixedRuntimeImagePins,
+        string[] FixedRuntimeImagePlans)
+    {
+        internal string PlanFingerprint { get; init; } = "";
+    }
 
     internal static string[] BuildCombinedPreparationTargets(ProtoPreparationReadOnlyPlan protoPlan,
         MatchPreparationReadOnlyPlan inputPlan) => protoPlan.MissingStores.Select(FormatProtoPreparationTarget)
@@ -408,14 +413,15 @@ static class Launcher
     private static string FormatProtoPreparationTarget(ProtoPreparationTarget target) =>
         $"Proto {target.Name}: {target.Url} @ {target.Commit}; object store {target.ObjectStorePath}; working copy {target.WorkingCopyPath}";
 
-    internal static async Task<MatchPreparationReadOnlyPlan> ReadMatchPreparationPlanAsync(string dotnet, string root, string outputDirectory, bool directMatchMode)
+    internal static async Task<MatchPreparationReadOnlyPlan> ReadMatchPreparationPlanAsync(string dotnet, string root,
+        string outputDirectory, bool directMatchMode, IReadOnlyDictionary<string, string?>? environment = null)
     {
         var arguments = new[]
         {
             "run", "--file", Path.Combine(root, "scripts", "prepare-match-inputs.cs"), "--",
             directMatchMode ? "--plan-match-mode" : "--plan-windows-match", "--output", outputDirectory,
         };
-        var result = await CaptureAsync(dotnet, arguments, root, null);
+        var result = await CaptureAsync(dotnet, arguments, root, environment);
         if (result.ExitCode != 0)
             throw new InvalidOperationException($"Read-only fixed match input inspection failed ({result.ExitCode}): {result.Stderr.Trim()} {result.Stdout.Trim()}".Trim());
         try
@@ -423,8 +429,10 @@ static class Launcher
             var planJson = result.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 .LastOrDefault(line => line.StartsWith('{'))
                 ?? throw new JsonException("No JSON preparation plan was returned.");
-            return JsonSerializer.Deserialize<MatchPreparationReadOnlyPlan>(planJson)
+            var plan = JsonSerializer.Deserialize(planJson, LauncherJsonContext.Default.MatchPreparationReadOnlyPlan)
                 ?? throw new JsonException("No preparation plan was returned.");
+            var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(planJson))).ToLowerInvariant();
+            return plan with { PlanFingerprint = fingerprint };
         }
         catch (JsonException ex)
         {
@@ -449,6 +457,8 @@ static class Launcher
             writeLine($"  Local-only Proto checkout: {path}");
         foreach (var target in inputPlan.FetchTargets)
             writeLine($"  Planned input: {target}");
+        foreach (var image in inputPlan.FixedRuntimeImagePlans)
+            writeLine($"  Fixed runtime image: {image}");
     }
 
     internal static async Task<bool> ConfirmMatchPreparationAsync(IReadOnlyList<string> targets,
@@ -2047,7 +2057,8 @@ static class Launcher
         }
     }
 
-    internal static string[] BuildMatchPreparationArguments(string root, Options options, bool allowFetch)
+    internal static string[] BuildMatchPreparationArguments(string root, Options options, bool allowFetch,
+        string? approvedPlanFingerprint = null)
     {
         if (!options.PlayMatch) return [];
         var arguments = new List<string>
@@ -2056,6 +2067,14 @@ static class Launcher
             "--output", Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0"),
         };
         if (allowFetch) arguments.Add("--allow-fetch");
+        if (!string.IsNullOrWhiteSpace(approvedPlanFingerprint))
+        {
+            arguments.Add("--approved-plan-sha256");
+            arguments.Add(approvedPlanFingerprint);
+        }
         return [.. arguments];
     }
 }
+
+[JsonSerializable(typeof(Launcher.MatchPreparationReadOnlyPlan))]
+internal partial class LauncherJsonContext : JsonSerializerContext { }

@@ -39,6 +39,9 @@ public sealed class SimulationLauncherTests
         var approved = Launcher.BuildMatchPreparationArguments("/repo",
             Launcher.Options.Parse(["--play-match"]), allowFetch: true);
         Assert.Equal([.. standard, "--allow-fetch"], approved);
+        var scoped = Launcher.BuildMatchPreparationArguments("/repo", Launcher.Options.Parse(["--play-match"]),
+            allowFetch: true, approvedPlanFingerprint: new string('a', 64));
+        Assert.Equal([.. standard, "--allow-fetch", "--approved-plan-sha256", new string('a', 64)], scoped);
         Assert.Empty(Launcher.BuildMatchPreparationArguments("/repo", Launcher.Options.Parse([]), allowFetch: true));
     }
 
@@ -52,7 +55,8 @@ public sealed class SimulationLauncherTests
         var inputs = new Launcher.MatchPreparationReadOnlyPlan(
             ["CM4 Linux helper: /repo/bin/cm4-transport-control and /repo/bin/cm4-transport-control.sha256"],
             ["generate CM4 Linux helper", "builder image fixed/ref@sha256:builder", "runtime image fixed/ref@sha256:runtime"],
-            ["fixed/ref@sha256:runtime"], ["fixed/ref@sha256:builder"]);
+            ["fixed/ref@sha256:runtime"], ["fixed/ref@sha256:builder"],
+            ["fixed/ref@sha256:runtime"], ["simulator: fixed/ref@sha256:runtime (linux/amd64 sha256:runtime)"]);
         var targets = Launcher.BuildCombinedPreparationTargets(proto, inputs);
         var displayed = new List<string>();
         Launcher.DisplayMatchPreparationPlan(proto, inputs, displayed.Add);
@@ -67,7 +71,111 @@ public sealed class SimulationLauncherTests
         Assert.Contains(targets, target => target.Contains("builder", StringComparison.Ordinal));
         Assert.Contains(targets, target => target.Contains("runtime", StringComparison.Ordinal));
         Assert.Contains(displayed, line => line.Contains("CM4 Linux helper", StringComparison.Ordinal));
+        Assert.Contains(displayed, line => line.Contains("linux/amd64 sha256:runtime", StringComparison.Ordinal));
         Assert.Contains(displayed, line => line.Contains("Enter FETCH", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task FileBasedPreparationPlanCompilesAndRoundTripsThroughParentBeforeAnyMutation()
+    {
+        var root = FindRepositoryRoot();
+        var launcher = await RunFileBasedAsync(root, "scripts/start-duck-simulation.cs", ["--bad"], new Dictionary<string, string?>());
+        Assert.NotEqual(0, launcher.ExitCode);
+        Assert.Contains("Unknown argument '--bad'", launcher.Stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain("MatchInputPreparation", launcher.Stderr, StringComparison.Ordinal);
+        if (OperatingSystem.IsWindows()) return;
+
+        var sandbox = Directory.CreateTempSubdirectory("duck-file-based-plan-");
+        try
+        {
+            var docker = Path.Combine(sandbox.FullName, "docker");
+            var dockerLog = Path.Combine(sandbox.FullName, "docker-commands.log");
+            var output = Path.Combine(sandbox.FullName, "apphost-output");
+            await File.WriteAllTextAsync(docker, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$DUCK_TEST_DOCKER_LOG\"\necho 'Error response from daemon: No such image' >&2\nexit 1\n");
+            File.SetUnixFileMode(docker, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var processEnvironment = new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                ["PATH"] = sandbox.FullName + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH"),
+                ["DUCK_TEST_DOCKER_LOG"] = dockerLog,
+            };
+
+            var plan = await Launcher.ReadMatchPreparationPlanAsync(
+                FindDotnetExecutable(), root, output, directMatchMode: false, processEnvironment);
+
+            Assert.Contains(plan.MissingInputs, item => item.Contains("CM4 Linux helper", StringComparison.Ordinal));
+            Assert.Contains(plan.MissingInputs, item => item.Contains("AutoRef game-log agent", StringComparison.Ordinal));
+            Assert.Contains(plan.MissingBuilderImagePins, reference => reference.Contains("crane", StringComparison.Ordinal));
+            Assert.NotEmpty(plan.FixedRuntimeImagePlans);
+            var proto = new Launcher.ProtoPreparationReadOnlyPlan(
+                [new Launcher.ProtoPreparationTarget("ssl-simulation-protocol", "fixed", "https://example.invalid/proto", "/repo/.git/modules/proto", "/repo/SslProto/proto")], []);
+            var combined = Launcher.BuildCombinedPreparationTargets(proto, plan);
+            Assert.Contains(combined, item => item.Contains("ssl-simulation-protocol", StringComparison.Ordinal));
+            Assert.Contains(combined, item => item.Contains("CM4 Linux helper", StringComparison.Ordinal));
+            Assert.False(await Launcher.ConfirmMatchPreparationAsync(combined, () => false, () => "no", _ => { }, _ => { }));
+            var planCommands = await File.ReadAllLinesAsync(dockerLog);
+            Assert.NotEmpty(planCommands);
+            Assert.All(planCommands, command => Assert.Contains("image inspect", command, StringComparison.Ordinal));
+
+            File.Delete(dockerLog);
+            var prepare = await RunFileBasedAsync(root, "scripts/prepare-match-inputs.cs",
+                ["--windows-match", "--output", output, "--approved-plan-sha256", plan.PlanFingerprint], processEnvironment);
+            Assert.NotEqual(0, prepare.ExitCode);
+            Assert.Contains("no external fetch was attempted", prepare.Stderr, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("changed after the displayed approval plan", prepare.Stderr, StringComparison.OrdinalIgnoreCase);
+            var refusedCommands = await File.ReadAllLinesAsync(dockerLog);
+            Assert.NotEmpty(refusedCommands);
+            Assert.All(refusedCommands, command => Assert.Contains("image inspect", command, StringComparison.Ordinal));
+            Assert.False(Directory.Exists(output));
+
+        }
+        finally { sandbox.Delete(recursive: true); }
+    }
+
+    private static async Task<(int ExitCode, string Stdout, string Stderr)> RunFileBasedAsync(string root, string script,
+        string[] arguments, IReadOnlyDictionary<string, string?> environment)
+    {
+        var start = new System.Diagnostics.ProcessStartInfo(FindDotnetExecutable())
+        {
+            WorkingDirectory = root,
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        start.ArgumentList.Add("run");
+        start.ArgumentList.Add("--file");
+        start.ArgumentList.Add(Path.Combine(root, script));
+        start.ArgumentList.Add("--");
+        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        foreach (var (key, value) in environment) start.Environment[key] = value;
+        using var process = System.Diagnostics.Process.Start(start)!;
+        process.StandardInput.Close();
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        return (process.ExitCode, await stdout, await stderr);
+    }
+
+    private static string FindRepositoryRoot()
+    {
+        for (var directory = new DirectoryInfo(Environment.CurrentDirectory); directory is not null; directory = directory.Parent)
+            if (File.Exists(Path.Combine(directory.FullName, "Duck.sln")) || File.Exists(Path.Combine(directory.FullName, "Duck.slnx")))
+                return directory.FullName;
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+            if (File.Exists(Path.Combine(directory.FullName, "Duck.sln")) || File.Exists(Path.Combine(directory.FullName, "Duck.slnx")))
+                return directory.FullName;
+        throw new DirectoryNotFoundException("Could not locate the Duck repository root from the test output directory.");
+    }
+
+    private static string FindDotnetExecutable()
+    {
+        var host = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH");
+        if (!string.IsNullOrWhiteSpace(host) && File.Exists(host)) return host;
+        var processPath = Environment.ProcessPath;
+        if (!string.IsNullOrWhiteSpace(processPath) &&
+            Path.GetFileNameWithoutExtension(processPath).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+            return processPath;
+        return "dotnet";
     }
 
     [Fact]

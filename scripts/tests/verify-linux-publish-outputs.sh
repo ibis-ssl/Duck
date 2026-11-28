@@ -151,20 +151,28 @@ if [[ ! -f "$native_helper_comparison" ]] || [[ "$(wc -l < "$native_helper_compa
 fi
 
 apphost_project="$repo_root/Testing/Duck.Testing.AppHost"
-apphost_staging="$apphost_project/obj/Release/net10.0"
 apphost_build_output="$apphost_project/bin/Release/net10.0"
 apphost_publish="$publish_root/Duck.Testing.AppHost"
-mkdir -p "$apphost_staging" "$apphost_publish"
-install -m 0755 "$native_helper" "$apphost_staging/cm4-transport-control"
-install -m 0644 "$native_helper_comparison" "$apphost_staging/cm4-transport-control.sha256"
+mkdir -p "$apphost_build_output" "$apphost_publish"
+apphost_helper="$apphost_build_output/cm4-transport-control"
+apphost_helper_comparison="$apphost_build_output/cm4-transport-control.sha256"
+if [[ -e "$apphost_helper" || -e "$apphost_helper_comparison" ]]; then
+  if [[ ! -f "$apphost_helper" || ! -f "$apphost_helper_comparison" ]] || \
+    ! cmp -s "$native_helper" "$apphost_helper" || \
+    ! cmp -s "$native_helper_comparison" "$apphost_helper_comparison"; then
+    echo 'Existing AppHost Release helper pair is incomplete or mismatched; leaving it untouched.' >&2
+    exit 1
+  fi
+else
+  install -m 0755 "$native_helper" "$apphost_helper"
+  install -m 0644 "$native_helper_comparison" "$apphost_helper_comparison"
+fi
 dotnet build "$apphost_project" \
   --configuration Release \
   --no-restore \
   >"$evidence_root/Duck.Testing.AppHost.build.stdout.log" \
   2>"$evidence_root/Duck.Testing.AppHost.build.stderr.log"
 
-apphost_helper="$apphost_build_output/cm4-transport-control"
-apphost_helper_comparison="$apphost_build_output/cm4-transport-control.sha256"
 if [[ ! -f "$apphost_helper" ]]; then
   printf 'Required helper is missing from the AppHost build output: %s\n' "$apphost_helper" >&2
   exit 1

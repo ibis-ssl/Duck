@@ -79,6 +79,112 @@ public sealed class FixedInputPreparationTests
     }
 
     [Fact]
+    public async Task DirectPreparationWithCurrentCm4AndMissingJarUsesOnlyThePinnedSumatraGenerator()
+    {
+        var root = Directory.CreateTempSubdirectory("duck-match-selective-execution-");
+        try
+        {
+            var output = Path.Combine(root.FullName, "out");
+            var helper = WritePreparedHelper(root.FullName, output);
+            var java = Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "AutoRefGameLogAgent");
+            Directory.CreateDirectory(java);
+            await File.WriteAllTextAsync(Path.Combine(java, "AutoRefGameLogAgent.java"), "class AutoRefGameLogAgent {}\n");
+            var imageInspections = new List<string>();
+            var generators = new List<string>();
+            async Task<(int ExitCode, string Stdout, string Stderr)> Run(string executable, IReadOnlyList<string> arguments)
+            {
+                if (arguments.Contains("image"))
+                {
+                    var image = arguments[^1];
+                    imageInspections.Add(image);
+                    Assert.Equal(MatchInputPreparation.SumatraBuilderImage, image);
+                    return (0, $"sha256:sumatra|linux|amd64|{MatchInputPreparation.SumatraBuilderPlatformDigest}|[\"{MatchInputPreparation.SumatraBuilderImage}\"]", "");
+                }
+                if (arguments.Contains("run"))
+                {
+                    var entrypoint = Array.IndexOf(arguments.ToArray(), "--entrypoint");
+                    var image = arguments[entrypoint + 2];
+                    generators.Add(image);
+                    Assert.Equal(MatchInputPreparation.SumatraBuilderImage, image);
+                    var volume = arguments.SkipWhile(item => item != "--volume").Skip(1)
+                        .First(item => item.EndsWith(":/out:rw", StringComparison.Ordinal));
+                    var stage = volume[..^":/out:rw".Length];
+                    var jar = Path.Combine(stage, "autoref-game-log-agent.jar");
+                    await File.WriteAllTextAsync(jar, "generated-agent");
+                    var comparison = Path.Combine(stage, "autoref-game-log-agent.jar.sha256");
+                    await File.WriteAllLinesAsync(comparison,
+                    [
+                        $"{Hash(jar)}  /out/autoref-game-log-agent.jar",
+                        $"{Hash(Path.Combine(java, "AutoRefGameLogAgent.java"))}  AutoRefGameLogAgent.java",
+                    ]);
+                    return (0, "", "");
+                }
+                throw new InvalidOperationException("Only the fixed Sumatra image inspection and generator are expected.");
+            }
+
+            _ = await MatchInputPreparation.BuildReadOnlyPlanAsync(root.FullName, output,
+                includeAutoRefAgent: true, directMatchMode: true, includeWindowsImages: false, run: Run);
+            await MatchInputPreparation.PrepareAsync(root.FullName, output, includeAutoRefAgent: true,
+                allowFetch: false, run: Run, confirmFetch: _ => Task.FromResult(true), directMatchMode: true);
+
+            Assert.Equal(2, imageInspections.Count);
+            Assert.Single(generators);
+            Assert.All(imageInspections, image => Assert.Equal(MatchInputPreparation.SumatraBuilderImage, image));
+            Assert.Equal(MatchInputPreparation.SumatraBuilderImage, Assert.Single(generators));
+            Assert.True(MatchInputPreparation.Verify(helper));
+            Assert.Empty(MatchInputPreparation.Inspect(root.FullName, output, includeAutoRefAgent: true).Missing);
+            Assert.DoesNotContain(MatchInputPreparation.MatchCraneBuilderImage, imageInspections);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task BuilderPlanAndExecutionAcceptTheSamePinnedPlatformDigestAndRejectMismatch()
+    {
+        var root = Directory.CreateTempSubdirectory("duck-match-builder-digest-");
+        try
+        {
+            _ = CreateSourceAndOutputPair(root.FullName, Path.Combine(root.FullName, "seed"));
+            var output = Path.Combine(root.FullName, "out");
+            var crane = MatchInputPreparation.StandardCraneBuilderImage;
+            var platformSpecificRepoDigest = crane[..crane.LastIndexOf('@')] + "@" + MatchInputPreparation.StandardCraneBuilderPlatformDigest;
+            var correctInspection = $"sha256:crane|linux|amd64|{MatchInputPreparation.StandardCraneBuilderPlatformDigest}|[\"{platformSpecificRepoDigest}\"]";
+            Task<(int ExitCode, string Stdout, string Stderr)> Correct(string _, IReadOnlyList<string> __) =>
+                Task.FromResult((0, correctInspection, ""));
+            var plan = await MatchInputPreparation.BuildReadOnlyPlanAsync(root.FullName, output,
+                includeAutoRefAgent: false, directMatchMode: false, includeWindowsImages: false, run: Correct);
+            Assert.Empty(plan.MissingBuilderImagePins);
+
+            var generatorRuns = 0;
+            async Task<(int ExitCode, string Stdout, string Stderr)> Execute(string _, IReadOnlyList<string> arguments)
+            {
+                if (arguments.Contains("run"))
+                {
+                    generatorRuns++;
+                    var volume = arguments.SkipWhile(item => item != "--volume").Skip(1).First(item => item.EndsWith(":/out:rw", StringComparison.Ordinal));
+                    var pair = CreateSourceAndOutputPair(root.FullName, volume[..^":/out:rw".Length]);
+                    WriteHelperManifest(pair);
+                }
+                return (0, correctInspection, "");
+            }
+            await MatchInputPreparation.PrepareAsync(root.FullName, output, includeAutoRefAgent: false,
+                allowFetch: false, run: Execute, confirmFetch: _ => Task.FromResult(true), directMatchMode: false);
+            Assert.Equal(1, generatorRuns);
+
+            var mismatch = $"sha256:crane|linux|amd64|sha256:wrong|[\"{platformSpecificRepoDigest}\"]";
+            Task<(int ExitCode, string Stdout, string Stderr)> Wrong(string _, IReadOnlyList<string> __) =>
+                Task.FromResult((0, mismatch, ""));
+            await Assert.ThrowsAsync<InvalidDataException>(() => MatchInputPreparation.BuildReadOnlyPlanAsync(root.FullName,
+                output + "-missing", includeAutoRefAgent: false, directMatchMode: false, includeWindowsImages: false, run: Wrong));
+            var missingOutput = output + "-mismatch-execution";
+            await Assert.ThrowsAsync<InvalidDataException>(() => MatchInputPreparation.PrepareAsync(root.FullName, missingOutput,
+                includeAutoRefAgent: false, allowFetch: false, run: Wrong, directMatchMode: false));
+            Assert.False(Directory.Exists(missingOutput));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void MatchPreparationReusesOnlyCurrentArtifactAndComparisonPairs()
     {
         var root = Directory.CreateTempSubdirectory("duck-match-inputs-");
@@ -132,7 +238,8 @@ public sealed class FixedInputPreparationTests
                 throw new InvalidOperationException($"Unexpected fake command: {string.Join(' ', arguments)}");
             }
 
-            await MatchInputPreparation.PrepareAsync(root.FullName, output, includeAutoRefAgent: false, allowFetch: false, run: Run);
+            await MatchInputPreparation.PrepareAsync(root.FullName, output, includeAutoRefAgent: false, allowFetch: false,
+                run: Run, confirmFetch: _ => Task.FromResult(true));
 
             var result = MatchInputPreparation.Inspect(root.FullName, output, includeAutoRefAgent: false);
             Assert.Empty(result.Missing);
@@ -175,7 +282,7 @@ public sealed class FixedInputPreparationTests
             }
 
             var first = MatchInputPreparation.PrepareAsync(root.FullName, output, includeAutoRefAgent: false,
-                allowFetch: false, run: Run);
+                allowFetch: false, run: Run, confirmFetch: _ => Task.FromResult(true));
             await enteredInspection.Task;
             var conflict = await Assert.ThrowsAsync<InvalidOperationException>(() => MatchInputPreparation.PrepareAsync(
                 root.FullName, output, includeAutoRefAgent: false, allowFetch: false,
@@ -211,6 +318,19 @@ public sealed class FixedInputPreparationTests
             Assert.False(Directory.Exists(output));
 
             commands.Clear();
+            async Task<(int ExitCode, string Stdout, string Stderr)> CachedImage(string executable, IReadOnlyList<string> arguments)
+            {
+                commands.Add(arguments.ToArray());
+                return (0, $"sha256:crane|linux|amd64|{MatchInputPreparation.StandardCraneBuilderPlatformDigest}|[\"{MatchInputPreparation.StandardCraneBuilderImage}\"]", "");
+            }
+            var cachedRefused = await Assert.ThrowsAsync<InvalidOperationException>(() => MatchInputPreparation.PrepareAsync(
+                root.FullName, output, includeAutoRefAgent: false, allowFetch: false, run: CachedImage,
+                confirmFetch: _ => Task.FromResult(false)));
+            Assert.Contains("was not approved", cachedRefused.Message);
+            Assert.DoesNotContain(commands, args => args.Contains("pull") || args.Contains("run"));
+            Assert.False(Directory.Exists(output));
+
+            commands.Clear();
             async Task<(int ExitCode, string Stdout, string Stderr)> FailGenerator(string executable, IReadOnlyList<string> arguments)
             {
                 commands.Add(arguments.ToArray());
@@ -219,7 +339,8 @@ public sealed class FixedInputPreparationTests
                     : (1, "", "compiler unavailable");
             }
             var generationFailure = await Assert.ThrowsAsync<InvalidOperationException>(() => MatchInputPreparation.PrepareAsync(
-                root.FullName, output, includeAutoRefAgent: false, allowFetch: false, run: FailGenerator));
+                root.FullName, output, includeAutoRefAgent: false, allowFetch: false, run: FailGenerator,
+                confirmFetch: _ => Task.FromResult(true)));
             Assert.Contains(Path.Combine(output, "cm4-transport-control.sha256"), generationFailure.Message);
             Assert.False(Directory.Exists(output));
             Assert.DoesNotContain(commands, args => args.Contains("pull"));
