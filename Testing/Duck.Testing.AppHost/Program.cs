@@ -899,7 +899,10 @@ var composeStack = hostRuntimeDockerPeripherals || useHelperFreeStandardCompose 
         builder, identityDockerExecutable, identityDockerContext, stackId, duckRunId,
         hostRuntimeDockerPeripherals && useComposeHostNetworking,
         retainOnAppHostStop: usePersistentContainerLifetime,
-        pullMissingImages: IsEnabled(builder.Configuration["Testing:Compose:PullMissingImages"]))
+        pullMissingImages: IsEnabled(builder.Configuration["Testing:Compose:PullMissingImages"]),
+        unexpectedStopDiagnosticsPath: windowsMatchDirectory is null
+            ? null
+            : Path.Combine(windowsMatchDirectory, "match-controller-stop-diagnostics.json"))
     : null;
 var baseResources = BaseSimulationResourceRegistration.Add(
     builder,

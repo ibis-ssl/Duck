@@ -129,7 +129,8 @@ internal sealed class ComposeSimulationStack(
     string? stackId = null,
     string? runId = null,
     bool retainOnAppHostStop = false,
-    bool pullMissingImages = false)
+    bool pullMissingImages = false,
+    string? unexpectedStopDiagnosticsPath = null)
 {
     /// <summary>ネットワーク名前空間を所有する CM4 シミュレーターの Compose サービス名です。</summary>
     public const string OwnerServiceName = "cm4-sim";
@@ -162,6 +163,8 @@ internal sealed class ComposeSimulationStack(
     public bool RetainOnAppHostStop { get; } = retainOnAppHostStop;
     /// <summary>不足しているイメージを Compose 起動時に取得するかどうかを示します。</summary>
     public bool PullMissingImages { get; } = pullMissingImages;
+    /// <summary>match-controller の予期しない停止時に保存する診断ファイルのパスです。</summary>
+    public string? UnexpectedStopDiagnosticsPath { get; } = unexpectedStopDiagnosticsPath;
     /// <summary>スタックに登録された Compose サービスです。</summary>
     public IReadOnlyList<ComposeServiceDefinition> Services => services;
     /// <summary>ホストへ公開する Compose エンドポイントです。</summary>
@@ -451,7 +454,8 @@ internal static class ComposeSimulationStackRegistration
         string runId,
         bool useHostNetworking = false,
         bool retainOnAppHostStop = false,
-        bool pullMissingImages = false)
+        bool pullMissingImages = false,
+        string? unexpectedStopDiagnosticsPath = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentException.ThrowIfNullOrWhiteSpace(dockerExecutable);
@@ -461,7 +465,7 @@ internal static class ComposeSimulationStackRegistration
         var composeFilePath = Path.Combine(Path.GetTempPath(), $"{projectName}.compose.yaml");
         var stack = new ComposeSimulationStack(
             projectName, composeFilePath, dockerExecutable, dockerContextName, useHostNetworking,
-            stackId, runId, retainOnAppHostStop, pullMissingImages);
+            stackId, runId, retainOnAppHostStop, pullMissingImages, unexpectedStopDiagnosticsPath);
         builder.Services.AddSingleton(stack);
         builder.Services.AddSingleton<ComposeSimulationStackOwner>();
         builder.Services.AddSingleton<IHostedService>(services => services.GetRequiredService<ComposeSimulationStackOwner>());
@@ -954,6 +958,8 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
                     .Where(serviceName => !running.Contains(serviceName)).ToArray();
                 if (missing.Length > 0)
                 {
+                    if (missing.Contains("match-controller", StringComparer.Ordinal))
+                        await TryCaptureUnexpectedMatchControllerStopAsync(cancellationToken).ConfigureAwait(false);
                     throw new InvalidOperationException(
                         $"Compose services stopped unexpectedly: {string.Join(", ", missing)}.");
                 }
@@ -1022,6 +1028,202 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
         return result.StandardOutput.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
             .ToHashSet(StringComparer.Ordinal);
     }
+
+    private async Task TryCaptureUnexpectedMatchControllerStopAsync(CancellationToken cancellationToken)
+    {
+        var path = stack.UnexpectedStopDiagnosticsPath;
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+
+        const string serviceName = "match-controller";
+        var capturedAt = DateTimeOffset.UtcNow;
+        var captureStatus = "container_not_found";
+        var ownershipVerified = false;
+        string? containerId = null;
+        string? status = null;
+        int? exitCode = null;
+        bool? oomKilled = null;
+        string? startedAt = null;
+        string? finishedAt = null;
+        var logLines = Array.Empty<string>();
+
+        try
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(8));
+            var listed = await runner.RunAsync(stack.DockerExecutable,
+                ComposeArguments("ps", "--all", "--quiet", serviceName), deadline.Token).ConfigureAwait(false);
+            var containerIds = listed.ExitCode == 0
+                ? listed.StandardOutput.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                : [];
+            if (listed.ExitCode != 0)
+            {
+                captureStatus = "container_lookup_failed";
+            }
+            else if (containerIds.Length != 1 || !IsDockerContainerId(containerIds[0]))
+            {
+                captureStatus = containerIds.Length == 0 ? "container_not_found" : "container_lookup_ambiguous";
+            }
+            else
+            {
+                var inspectArguments = stack.DockerContextName is { Length: > 0 } context
+                    ? new[] { "--context", context, "inspect", "--type", "container", "--format", "{{json .}}", containerIds[0] }
+                    : new[] { "inspect", "--type", "container", "--format", "{{json .}}", containerIds[0] };
+                var inspected = await runner.RunAsync(stack.DockerExecutable, inspectArguments, deadline.Token).ConfigureAwait(false);
+                if (inspected.ExitCode != 0)
+                {
+                    captureStatus = "container_inspect_failed";
+                }
+                else if (!TryReadOwnedMatchController(inspected.StandardOutput, containerIds[0], out var state))
+                {
+                    captureStatus = "ownership_unverified";
+                }
+                else
+                {
+                    ownershipVerified = true;
+                    containerId = containerIds[0];
+                    status = state.Status;
+                    exitCode = state.ExitCode;
+                    oomKilled = state.OomKilled;
+                    startedAt = state.StartedAt;
+                    finishedAt = state.FinishedAt;
+
+                    var logsResult = await runner.RunAsync(stack.DockerExecutable,
+                        ComposeArguments("logs", "--tail", "100", "--no-color", "--timestamps", serviceName), deadline.Token)
+                        .ConfigureAwait(false);
+                    if (logsResult.ExitCode == 0)
+                    {
+                        captureStatus = "captured";
+                        logLines = SanitizeLogLines(logsResult.StandardOutput);
+                    }
+                    else
+                    {
+                        captureStatus = "logs_unavailable";
+                    }
+                }
+            }
+
+            var record = new
+            {
+                capturedAtUtc = capturedAt,
+                project = stack.ProjectName,
+                service = serviceName,
+                containerId,
+                ownershipVerified,
+                captureStatus,
+                status,
+                exitCode,
+                oomKilled,
+                startedAt,
+                finishedAt,
+                logLines,
+            };
+            await WriteUnexpectedStopDiagnosticsAsync(path, JsonSerializer.Serialize(record), deadline.Token).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            // Diagnostics are best effort. The original monitor exception still marks the AppHost failed
+            // and requests shutdown so its normal cleanup path can run.
+            try
+            {
+                resourceLogger.GetLogger(stack.Services[0].Resource).LogWarning(
+                    "Best-effort match-controller stop diagnostics failed ({DiagnosticFailureType}); monitor shutdown will continue.",
+                    exception.GetType().Name);
+            }
+            catch
+            {
+                // A diagnostics logging failure must not replace the original Compose monitor failure.
+            }
+        }
+    }
+
+    private bool TryReadOwnedMatchController(string json, string expectedContainerId, out MatchControllerContainerState state)
+    {
+        state = default!;
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            var labels = root.GetProperty("Config").GetProperty("Labels");
+            var owned = root.GetProperty("Id").GetString() == expectedContainerId &&
+                ReadLabel(labels, DockerContainerSpec.OwnerLabel) == DockerContainerSpec.OwnerValue &&
+                ReadLabel(labels, DockerContainerSpec.StackLabel) == stack.StackId &&
+                ReadLabel(labels, DockerContainerSpec.RunLabel) == stack.RunId &&
+                ReadLabel(labels, DockerContainerSpec.ResourceLabel) == "compose-match-controller" &&
+                ReadLabel(labels, "com.docker.compose.project") == stack.ProjectName &&
+                ReadLabel(labels, "com.docker.compose.service") == "match-controller";
+            if (!owned)
+                return false;
+
+            var dockerState = root.GetProperty("State");
+            state = new MatchControllerContainerState(
+                ReadString(dockerState, "Status"),
+                ReadInt32(dockerState, "ExitCode"),
+                ReadBoolean(dockerState, "OOMKilled"),
+                ReadString(dockerState, "StartedAt"),
+                ReadString(dockerState, "FinishedAt"));
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+        catch (KeyNotFoundException)
+        {
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private static string? ReadLabel(JsonElement labels, string name) =>
+        labels.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static string? ReadString(JsonElement value, string name) =>
+        value.TryGetProperty(name, out var property) && property.ValueKind == JsonValueKind.String ? property.GetString() : null;
+
+    private static int? ReadInt32(JsonElement value, string name) =>
+        value.TryGetProperty(name, out var property) && property.TryGetInt32(out var result) ? result : null;
+
+    private static bool? ReadBoolean(JsonElement value, string name) =>
+        value.TryGetProperty(name, out var property) && property.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? property.GetBoolean()
+            : null;
+
+    private static bool IsDockerContainerId(string value) =>
+        value.Length is >= 12 and <= 64 && value.All(Uri.IsHexDigit);
+
+    private static string[] SanitizeLogLines(string logs) => logs
+        .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+        .Select(CraneProbeDiagnostics.Sanitize)
+        .TakeLast(100)
+        .ToArray();
+
+    private static async Task WriteUnexpectedStopDiagnosticsAsync(string path, string json, CancellationToken cancellationToken)
+    {
+        var fullPath = Path.GetFullPath(path);
+        var temporaryPath = fullPath + ".pending";
+        try
+        {
+            await File.WriteAllTextAsync(temporaryPath, json, cancellationToken).ConfigureAwait(false);
+            File.Move(temporaryPath, fullPath, overwrite: false);
+        }
+        finally
+        {
+            try { File.Delete(temporaryPath); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    private sealed record MatchControllerContainerState(
+        string? Status,
+        int? ExitCode,
+        bool? OomKilled,
+        string? StartedAt,
+        string? FinishedAt);
 
     private async Task RecreateOwnerNamespaceFollowersAsync(
         string replacementOwnerId,
