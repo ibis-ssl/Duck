@@ -92,41 +92,9 @@ TIGERs AI 対 Crane の開始経路は別課題 #43 / #49 で実装する。`mat
 
 図の破線は未実装の管理・起動経路を表す。各資源内の UDP 準備確認機能もブリッジ内で動く。別所有者のコンテナはネットワークに加えない。
 
-```mermaid
-flowchart LR
- subgraph win[Windows]
-  browser[利用者のブラウザー]
-  app[AppHost]
-  dcp[DCP]
-  ports[127.0.0.1 / 動的 TCP 接続先]
-  app -. 資源モデル .-> dcp
-  browser -. HTTP / WebSocket .-> ports
- end
- subgraph desktop[Docker Desktop]
-  engine[Docker Engine]
-  subgraph bridge[当該実行の DCP 管理ブリッジ]
-   sim[simulator]
-   gc[Game Controller]
-   duck[Duck / RuntimeHost]
-   ref[RefereeDriver / 11003 受信を含む]
-   crane[Crane]
-   cm4[cm4-sim / 選択時]
-   checks[各資源内の UDP 準備確認機能]
-   subgraph optional[比較モード]
-    tigers[TIGERs tracker]
-    erforce[ER-Force tracker]
-    debug[DebugHost サーバー]
-   end
-  end
-  foreign[別所有者のコンテナ / 保護対象]
- end
- dcp -. 全選択コンテナの作成・監視・停止 .-> engine
- engine -. 選択資源を同じブリッジで実行 .-> bridge
- ports -. GC 内部 TCP 8082 .-> gc
- ports -. DebugHost 内部 TCP 8080 .-> debug
- ports -. RefereeDriver 内部 HTTP 39110 .-> ref
- ports -. 用途を限定した HTTP 準備確認 .-> checks
-```
+![AppHost の配置と資源の責務](aspire-apphost-placement.dio.svg)
+
+図は配置と責務境界を示す概念図である。公開 TCP 接続先は図中の対応先に限り、資源間の通信経路は後述の通信構成図で示す。
 
 ### Docker context と Engine ID の解決
 
@@ -175,53 +143,7 @@ Game Controllerの資源に追加する `reconfigure-game-controller-endpoint` �
 
 別所有者・古い通知、世代交代、部分命令失敗、時間超過、取消では新しい接続先を公開せず、停止済みRefereeDriverを古い接続先で再開しない。Game Controllerの予期しない停止または新世代通知でも接続先を直ちに無効化し、DCP通知処理自体を直列化制御の解放待ちにせず、所有確認済みRefereeDriverへDCP停止を要求する。取消・時間超過・失敗で開始命令が保留中または完了結果不明の場合は、後着する `Running` 通知を監視し、停止状態へ戻ったことを確認するまで次の再構成命令を受け付けない。遅れて開始が完了した場合も、同じ実行ID／役割／完全IDの所有確認後にDCP停止し、古い接続先で復帰させない。新世代と接続先を順序付き再構成命令で確認するまで再開しない。Dockerによる直接停止・削除や、他の資源／所有者への操作は行わない。
 
-```mermaid
-flowchart LR
- subgraph win[Windows]
-  browser[ブラウザー]
-  gcPort[127.0.0.1 / GC 割当 TCP]
-  debugPort[127.0.0.1 / DebugHost 割当 TCP]
- end
- subgraph bridge[Docker Desktop / 同じ DCP 管理ブリッジ]
-  sim[simulator]
-  gc[Game Controller / 唯一の 11003 送信者]
-  duck[Duck]
-  debug[DebugHost / 追跡無効]
-  tigers[TIGERs tracker / AI 無効]
-  erforce[ER-Force tracker]
-  ref[RefereeDriver / 単一受信・自身診断]
-  crane[Crane]
-  cm4[cm4-sim]
-  checks[各資源内の準備確認]
-  sim -. 10020 / SSL-Vision .-> duck
-  sim -. 10020 .-> debug
-  sim -. 10020 .-> tigers
-  sim -. 10020 .-> erforce
-  sim -. 10020 .-> gc
-  duck -. 11010 .-> debug
-  tigers -. 11010 .-> debug
-  erforce -. 11010 .-> debug
-  duck -. 11010 .-> gc
-  tigers -. 11010 .-> gc
-  erforce -. 11010 .-> gc
-  gc -. 11003 .-> tigers
-  gc -. 11003 .-> erforce
-  gc -. 11003 .-> ref
-  gc -. 11003 .-> crane
-  sim -. 10020 の受信証跡 .-> checks
-  gc -. 11003 の受信証跡 .-> checks
-  duck -. 11010 の受信証跡 .-> checks
-  crane -. 制御 UDP / 契約確認対象 .-> cm4
-  cm4 -. 制御 UDP / 契約確認対象 .-> sim
-  sim -. 応答 UDP / 契約確認対象 .-> cm4
-  cm4 -. 応答 UDP / 契約確認対象 .-> crane
-  ref -. WebSocket /api/control / 観測・明示制御 .-> gc
- end
- browser -. HTTP / WebSocket .-> gcPort
- gcPort -. TCP 8082 .-> gc
- browser -. HTTP / 比較画面 .-> debugPort
- debugPort -. TCP 8080 .-> debug
-```
+![AppHost の通信構成](aspire-apphost-communication.dio.svg)
 
 破線は設計上の通信で、実測済みを示さない。準備確認は対応する資源内で行い、独立観測器の受信だけでサービス自身の受信を代用しない。10300、10301、10302等の未確定の制御契約を、図の既知経路へ推測で割り当てない。
 
@@ -389,41 +311,36 @@ RefereeDriver は内部 API に接続し、API の状態と11003の審判情報�
 
 各資源の準備確認はブリッジ内で採取した診断を HTTP で DCP／AppHostへ伝える。ホストの旧起動管理で動く `VisionServiceReadiness`、`TrackerPacketReadinessMonitor`、`GameControllerReadinessMonitor` の マルチキャスト受信を残さない。診断の期限切れ、復号失敗、対象IDの変更では準備未完了へ戻す。`WaitFor` は開始順を定め、障害後の自動再起動を保証しない。
 
-```mermaid
-sequenceDiagram
- participant User as 利用者 / Windows ブラウザー
- participant App as Windows AppHost
- participant DCP as Windows DCP
- participant Engine as Docker Desktop Engine
- participant Sim as simulator / ブリッジ
- participant Receivers as Duck・比較追跡器・DebugHost / ブリッジ
- participant GC as Game Controller / ブリッジ
- participant Ref as RefereeDriver / ブリッジ
- Note over User,Ref: 移行後の管理・通信経路。実機未受入。
- User-->>App: 選択資源を起動
- App-->>DCP: 全コンテナと接続先のモデル
- DCP-->>Engine: 同じ実行ネットワークで作成・監視
- Engine-->>Sim: 起動
- Engine-->>Receivers: 起動して受信を開始
- Engine-->>GC: 起動
- Engine-->>Ref: 起動
- Note over Sim,Receivers: 開始と通信準備を分け、受信待ちの循環依存を作らない
- Sim-->>Receivers: 10020 / 同じ視覚検出
- Receivers-->>GC: 11010 / 追跡情報
- Receivers-->>App: 各資源自身の限定 HTTP 受信・復号診断
- Ref-->>App: 自身の GET /health/referee / 内部39110
- App-->>User: Dashboard に GC と DebugHost の localhost URL
- User-->>GC: 127.0.0.1 動的 TCP 経由の UI / API 操作
- Ref-->>GC: 内部 WebSocket /api/control / 観測・明示制御
- GC-->>Ref: API 状態と内部 11003 審判情報
- Ref-->>App: 同じ状態遷移を確認した証跡
- User-->>Receivers: localhost TCP 経由の比較画面・CaptureOn / Off
- User-->>App: 停止・取消
- App-->>DCP: 所有資源だけ停止
- DCP-->>Engine: 所有 ID を照合して停止・削除
- Note over DCP,Engine: 別所有者と Windows 保存記録は保護する
- DCP-->>App: 停止結果と証跡
-```
+標準 DCP 資源の登録と準備判定を示す。設計上の処理であり、実機受入済みを示さない。通知監視と準備確認は独立して呼び出され、所有情報を共有する。資源ごとの準備判定は一つの呼び出しでいずれか一つを選択する。Simulator の復号診断を用いる分岐は、ホスト上の RuntimeHost を使わない標準構成である。
+
+![標準 DCP 資源の準備判定](aspire-apphost-readiness.dio.svg)
+
+| 処理名 | 関数名 | 短い説明 |
+| --- | --- | --- |
+| 共通資源と起動依存を登録 | [`BaseSimulationResourceRegistration.Add`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs#L132) | 標準資源の場合は Duck が Simulator の開始を待つように構成する。 |
+| 準備確認を登録 | [`DcpBaseResourceReadinessRegistration.Add`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1271) | 通知監視、所有照合、資源別の準備確認を登録する。 |
+| 資源通知を監視 | [`DcpBaseResourceReadinessObserver.ExecuteAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1189) | 通知を監視し、最新版の資源通知を反映して所有確認を要求する。 |
+| 現在の資源通知を反映 | [`DcpBaseResourceReadinessEventConsumer.Observe`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L632) | 登録資源の現在の状態と識別情報を反映する。 |
+| 所有情報を照合 | [`DcpBaseResourceOwnershipEventConsumer.VerifyCurrentAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceOwnershipEventConsumer.cs#L38) | 通知監視からの再検証の要求を受け、現在の所有情報を照合する。 |
+| 準備確認の呼び出しを振り分け | [`DcpBaseResourceReadinessHealthCheck.CheckHealthAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1675) | 登録された確認方法を選択し、準備判定の結果を返す。 |
+| Simulator の準備を判定 | [`DcpBaseSimulatorVisionReadinessProbe.CheckAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1892) | 現在の Simulator と Duck の所有情報を照合し、Duck の新しい復号診断を検査する。 |
+| 復号進行を記録 | [`DcpBaseResourceReadinessRegistry.ObserveSimulatorVision`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L552) | 同じ資源世代の復号数が増えたことを確認する。初回の観測だけでは準備完了にしない。 |
+| Crane の準備を判定 | [`DcpBaseCraneReadinessProbe.CheckAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1447) | 現在の所有資源の準備状態を判定する。 |
+| Game Controller の準備を判定 | [`DcpBaseGameControllerReadinessProbe.CheckAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1713) | 現在の所有資源の制御 API 応答を確認する。 |
+| 登録状態を取得 | [`DcpBaseResourceReadinessRegistry.Get`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L344) | 資源別の確認処理がない場合に現在の登録状態を取得する。 |
+
+資源の配置は[配置案](#配置案)、通信の向きは[通信構成図](aspire-apphost-communication.dio.svg)を参照する。利用者は Dashboard の Game Controller と DebugHost の URL から UI・API 操作と比較画面・`CaptureOn / Off` を利用する。RefereeDriver の API と審判情報の照合は前述の通信契約による。
+
+次の図は標準 DCP 資源の停止境界と、AppHost が管理する CM4 前景実行の終了処理を示す。DCP 内部の停止・削除は外部機構であり、Duck が実装した関数としては扱わない。停止結果と証跡を返し、別所有者と Windows 保存記録を保護することは設計上の契約である。停止通知の監視とホストの停止時処理は独立して呼び出されるため、通知の到着順や回収成功は保証しない。
+
+![標準 DCP 資源の停止と回収](aspire-apphost-shutdown.dio.svg)
+
+| 処理名 | 関数名 | 短い説明 |
+| --- | --- | --- |
+| CM4 の停止通知を照合 | [`OwnedCm4TransportServerSessionManager.ObserveResourceEvent`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L813) | 現行の終端通知と対象の資源 ID・完全なコンテナ ID が一致するときだけ、対象前景実行の停止確認を記録する。 |
+| 通知監視を停止 | [`DcpBaseResourceReadinessObserver.StopAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1180) | 監視の停止後、CM4 前景実行管理がある場合だけ回収処理を呼び出す。 |
+| 停止確認済み前景実行を回収 | [`OwnedCm4TransportServerSessionManager.ReapConfirmedStoppedSessionAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1040) | 停止通知とホスト側の実行終了の両方を確認してから、対象前景実行を解放する。未確認の場合は解放せず戻る。 |
+| 終了済み実行を解放 | [`DockerCliForegroundSession.DisposeAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/ContainerIdentityExecHandoff.cs#L545) | ホスト側の実行の終了を確認し、出力の処理完了後にプロセスの保持情報を解放する。 |
 
 図の利用者からコンテナへの TCP 線は、前述の Windows 127.0.0.1 動的接続先を経由する。製品の UDP が Windows へ出る経路を表さない。正常停止は15秒以内とし、取消、部分失敗、個別再作成、一括停止で当該実行の資源だけを後始末する。固定する SDK は13.5.4であり、過去に観測した DCP 0.25.13を現在の Windows 実行版とみなさない。
 
