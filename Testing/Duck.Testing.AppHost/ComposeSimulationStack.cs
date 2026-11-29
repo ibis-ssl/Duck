@@ -1031,6 +1031,7 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
 
     private async Task TryCaptureUnexpectedMatchControllerStopAsync(CancellationToken cancellationToken)
     {
+        const int maxDiagnosticRecordCharacters = 256 * 1024;
         var path = stack.UnexpectedStopDiagnosticsPath;
         if (string.IsNullOrWhiteSpace(path))
             return;
@@ -1045,6 +1046,7 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
         bool? oomKilled = null;
         string? startedAt = null;
         string? finishedAt = null;
+        string? error = null;
         var logLines = Array.Empty<string>();
 
         try
@@ -1081,15 +1083,21 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
                 else
                 {
                     ownershipVerified = true;
-                    containerId = containerIds[0];
-                    status = state.Status;
+                    containerId = state.ContainerId;
+                    status = LimitNullableCharacters(state.Status, maxCharacters: 128);
                     exitCode = state.ExitCode;
                     oomKilled = state.OomKilled;
-                    startedAt = state.StartedAt;
-                    finishedAt = state.FinishedAt;
+                    startedAt = LimitNullableCharacters(state.StartedAt, maxCharacters: 128);
+                    finishedAt = LimitNullableCharacters(state.FinishedAt, maxCharacters: 128);
+                    // Drop unexpectedly large daemon errors instead of sanitizing unbounded input.
+                    error = state.Error is { Length: <= 2 * 1024 }
+                        ? SanitizeAndLimit(state.Error, maxCharacters: 1024)
+                        : null;
 
-                    var logsResult = await runner.RunAsync(stack.DockerExecutable,
-                        ComposeArguments("logs", "--tail", "100", "--no-color", "--timestamps", serviceName), deadline.Token)
+                    var logsArguments = stack.DockerContextName is { Length: > 0 } logContext
+                        ? new[] { "--context", logContext, "logs", "--tail", "100", "--timestamps", state.ContainerId }
+                        : new[] { "logs", "--tail", "100", "--timestamps", state.ContainerId };
+                    var logsResult = await runner.RunAsync(stack.DockerExecutable, logsArguments, deadline.Token)
                         .ConfigureAwait(false);
                     if (logsResult.ExitCode == 0)
                     {
@@ -1106,7 +1114,7 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
             var record = new
             {
                 capturedAtUtc = capturedAt,
-                project = stack.ProjectName,
+                project = LimitNullableCharacters(stack.ProjectName, maxCharacters: 128),
                 service = serviceName,
                 containerId,
                 ownershipVerified,
@@ -1116,9 +1124,13 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
                 oomKilled,
                 startedAt,
                 finishedAt,
+                error,
                 logLines,
             };
-            await WriteUnexpectedStopDiagnosticsAsync(path, JsonSerializer.Serialize(record), deadline.Token).ConfigureAwait(false);
+            var json = JsonSerializer.Serialize(record);
+            if (json.Length > maxDiagnosticRecordCharacters)
+                throw new InvalidOperationException("The bounded match-controller diagnostics exceeded the record size limit.");
+            await WriteUnexpectedStopDiagnosticsAsync(path, json, deadline.Token).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
@@ -1145,7 +1157,9 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
             using var document = JsonDocument.Parse(json);
             var root = document.RootElement;
             var labels = root.GetProperty("Config").GetProperty("Labels");
-            var owned = root.GetProperty("Id").GetString() == expectedContainerId &&
+            var inspectedContainerId = root.GetProperty("Id").GetString();
+            var owned = IsFullDockerContainerId(inspectedContainerId) &&
+                inspectedContainerId!.StartsWith(expectedContainerId, StringComparison.OrdinalIgnoreCase) &&
                 ReadLabel(labels, DockerContainerSpec.OwnerLabel) == DockerContainerSpec.OwnerValue &&
                 ReadLabel(labels, DockerContainerSpec.StackLabel) == stack.StackId &&
                 ReadLabel(labels, DockerContainerSpec.RunLabel) == stack.RunId &&
@@ -1157,11 +1171,13 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
 
             var dockerState = root.GetProperty("State");
             state = new MatchControllerContainerState(
+                inspectedContainerId!,
                 ReadString(dockerState, "Status"),
                 ReadInt32(dockerState, "ExitCode"),
                 ReadBoolean(dockerState, "OOMKilled"),
                 ReadString(dockerState, "StartedAt"),
-                ReadString(dockerState, "FinishedAt"));
+                ReadString(dockerState, "FinishedAt"),
+                ReadString(dockerState, "Error"));
             return true;
         }
         catch (JsonException)
@@ -1195,11 +1211,57 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
     private static bool IsDockerContainerId(string value) =>
         value.Length is >= 12 and <= 64 && value.All(Uri.IsHexDigit);
 
-    private static string[] SanitizeLogLines(string logs) => logs
-        .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
-        .Select(CraneProbeDiagnostics.Sanitize)
-        .TakeLast(100)
-        .ToArray();
+    private static bool IsFullDockerContainerId(string? value) =>
+        value is { Length: 64 } && value.All(Uri.IsHexDigit);
+
+    private static string? SanitizeAndLimit(string? value, int maxCharacters)
+    {
+        if (value is null)
+            return null;
+
+        var sanitized = CraneProbeDiagnostics.Sanitize(value);
+        return LimitCharacters(sanitized, maxCharacters);
+    }
+
+    private static string? LimitNullableCharacters(string? value, int maxCharacters) =>
+        value is null ? null : LimitCharacters(value, maxCharacters);
+
+    private static string[] SanitizeLogLines(string logs)
+    {
+        const int maxLineCharacters = 2 * 1024;
+        const int maxTotalCharacters = 32 * 1024;
+        var recentLines = logs.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).TakeLast(100).ToArray();
+        var result = new List<string>(recentLines.Length);
+        var remainingCharacters = maxTotalCharacters;
+        for (var index = recentLines.Length - 1; index >= 0 && remainingCharacters > 0; index--)
+        {
+            // Omit overlong raw lines entirely so the sanitizer never processes unbounded input or leaves a partial secret.
+            if (recentLines[index].Length > maxLineCharacters)
+                continue;
+
+            var line = LimitCharacters(CraneProbeDiagnostics.Sanitize(recentLines[index]), maxLineCharacters);
+            line = LimitCharacters(line, remainingCharacters);
+            result.Add(line);
+            remainingCharacters -= line.Length;
+        }
+        result.Reverse();
+        return result.ToArray();
+    }
+
+    private static string LimitCharacters(string value, int maxCharacters)
+    {
+        if (value.Length <= maxCharacters)
+            return value;
+
+        const string marker = "…[truncated]";
+        if (maxCharacters <= marker.Length)
+            return value[..maxCharacters];
+
+        var contentLength = maxCharacters - marker.Length;
+        if (contentLength > 0 && char.IsHighSurrogate(value[contentLength - 1]))
+            contentLength--;
+        return value[..contentLength] + marker;
+    }
 
     private static async Task WriteUnexpectedStopDiagnosticsAsync(string path, string json, CancellationToken cancellationToken)
     {
@@ -1219,11 +1281,13 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
     }
 
     private sealed record MatchControllerContainerState(
+        string ContainerId,
         string? Status,
         int? ExitCode,
         bool? OomKilled,
         string? StartedAt,
-        string? FinishedAt);
+        string? FinishedAt,
+        string? Error);
 
     private async Task RecreateOwnerNamespaceFollowersAsync(
         string replacementOwnerId,
