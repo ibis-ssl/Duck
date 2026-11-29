@@ -9,7 +9,7 @@ namespace Duck.Testing.RefereeDriver.Hosting;
 
 internal static class SimulationControlRelayStartupDiagnostics
 {
-    internal const string ManagedEntryPointReached = "MATCH_RELAY_STAGE=managed-entrypoint";
+    internal const string RelayOnlyInitializationStarted = "MATCH_RELAY_STAGE=relay-only-initialization";
     internal const string SimulatorResolved = "MATCH_RELAY_STAGE=simulator-name-resolved";
     internal const string ControlListenerBound = "MATCH_RELAY_STAGE=control-listener-bound";
     internal const string ControlUpstreamBound = "MATCH_RELAY_STAGE=control-upstream-bound";
@@ -18,7 +18,7 @@ internal static class SimulationControlRelayStartupDiagnostics
 
     internal static readonly string[] AllowedMarkers =
     [
-        ManagedEntryPointReached,
+        RelayOnlyInitializationStarted,
         SimulatorResolved,
         ControlListenerBound,
         ControlUpstreamBound,

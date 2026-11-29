@@ -613,7 +613,7 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
 {
     private static readonly HashSet<string> AllowedMatchControllerStartupMarkers = new(StringComparer.Ordinal)
     {
-        "MATCH_RELAY_STAGE=managed-entrypoint",
+        "MATCH_RELAY_STAGE=relay-only-initialization",
         "MATCH_RELAY_STAGE=simulator-name-resolved",
         "MATCH_RELAY_STAGE=control-listener-bound",
         "MATCH_RELAY_STAGE=control-upstream-bound",
@@ -1056,10 +1056,8 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
         bool? oomKilled = null;
         string? startedAt = null;
         string? finishedAt = null;
-        string? error = null;
+        bool hasDockerError = false;
         string? imageId = null;
-        var processCaptureStatus = "unavailable";
-        var allowlistedExecutables = Array.Empty<string>();
         var logLines = Array.Empty<string>();
 
         try
@@ -1102,22 +1100,8 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
                     oomKilled = state.OomKilled;
                     startedAt = LimitNullableCharacters(state.StartedAt, maxCharacters: 128);
                     finishedAt = LimitNullableCharacters(state.FinishedAt, maxCharacters: 128);
-                    // Drop unexpectedly large daemon errors instead of sanitizing unbounded input.
-                    error = state.Error is { Length: <= 2 * 1024 }
-                        ? SanitizeAndLimit(state.Error, maxCharacters: 1024)
-                        : null;
+                    hasDockerError = state.Error is { Length: > 0 };
                     imageId = state.ImageId;
-
-                    var topArguments = stack.DockerContextName is { Length: > 0 } topContext
-                        ? new[] { "--context", topContext, "top", state.ContainerId, "-eo", "comm" }
-                        : new[] { "top", state.ContainerId, "-eo", "comm" };
-                    var topResult = await runner.RunAsync(stack.DockerExecutable, topArguments, deadline.Token)
-                        .ConfigureAwait(false);
-                    if (topResult.ExitCode == 0)
-                    {
-                        processCaptureStatus = "captured";
-                        allowlistedExecutables = ReadAllowlistedRelayExecutables(topResult.StandardOutput);
-                    }
 
                     var logsArguments = stack.DockerContextName is { Length: > 0 } logContext
                         ? new[] { "--context", logContext, "logs", "--tail", "100", "--timestamps", state.ContainerId }
@@ -1127,7 +1111,7 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
                     if (logsResult.ExitCode == 0)
                     {
                         captureStatus = "captured";
-                        logLines = SanitizeLogLines(logsResult.StandardOutput);
+                        logLines = SanitizeLogLines(logsResult.StandardOutput + "\n" + logsResult.StandardError);
                     }
                     else
                     {
@@ -1149,9 +1133,8 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
                 oomKilled,
                 startedAt,
                 finishedAt,
-                error,
+                hasDockerError,
                 imageId,
-                processInfo = new { status = processCaptureStatus, allowlistedExecutables },
                 logLines,
             };
             var json = JsonSerializer.Serialize(record);
@@ -1250,34 +1233,6 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
                 ? imageId.ToLowerInvariant()
                 : null;
     }
-
-    private static string[] ReadAllowlistedRelayExecutables(string output)
-    {
-        const string allowedExecutable = "dotnet";
-        return output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Any(line => string.Equals(line, allowedExecutable, StringComparison.OrdinalIgnoreCase))
-                ? [allowedExecutable]
-                : [];
-    }
-
-    private static string? SanitizeAndLimit(string? value, int maxCharacters)
-    {
-        if (value is null)
-            return null;
-
-        var sanitized = CraneProbeDiagnostics.Sanitize(value);
-        if (ContainsAddressOrPathValue(sanitized))
-            return null;
-        return LimitCharacters(sanitized, maxCharacters);
-    }
-
-    private static bool ContainsAddressOrPathValue(string value) =>
-        value.IndexOfAny(['/', '\\', ':', '.']) >= 0 ||
-        value.Contains("host", StringComparison.OrdinalIgnoreCase) ||
-        value.Contains("address", StringComparison.OrdinalIgnoreCase) ||
-        value.Contains("endpoint", StringComparison.OrdinalIgnoreCase) ||
-        value.Contains("simulator", StringComparison.OrdinalIgnoreCase) ||
-        value.Contains("localhost", StringComparison.OrdinalIgnoreCase);
 
     private static string? LimitNullableCharacters(string? value, int maxCharacters) =>
         value is null ? null : LimitCharacters(value, maxCharacters);

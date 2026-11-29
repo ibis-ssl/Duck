@@ -129,7 +129,7 @@ internal static class RefereeDriverApplication
         if (emitStartupMarkers)
         {
             SimulationControlRelayStartupDiagnostics.Write(
-                SimulationControlRelayStartupDiagnostics.ManagedEntryPointReached, markerWriter);
+                SimulationControlRelayStartupDiagnostics.RelayOnlyInitializationStarted, markerWriter);
         }
         var simulatorAddress = Dns.GetHostAddresses(simulatorHost)
             .FirstOrDefault(address => address.AddressFamily == AddressFamily.InterNetwork)

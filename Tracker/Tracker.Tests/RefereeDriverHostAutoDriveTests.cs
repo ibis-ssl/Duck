@@ -99,7 +99,7 @@ public sealed class RefereeDriverHostAutoDriveTests
         SimulationControlRelayStartupDiagnostics.Write("private-address-and-token", written.Add);
         Assert.Empty(written);
 
-        var marker = SimulationControlRelayStartupDiagnostics.ManagedEntryPointReached;
+        var marker = SimulationControlRelayStartupDiagnostics.RelayOnlyInitializationStarted;
         SimulationControlRelayStartupDiagnostics.Write(marker, _ => throw new IOException("synthetic writer failure"));
     }
 
