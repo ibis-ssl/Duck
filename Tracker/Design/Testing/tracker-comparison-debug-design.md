@@ -45,7 +45,11 @@ Game Controller は `224.5.23.1:11003` の唯一の送信者とする。TIGERs �
 
 コンテナ配置と RuntimeHost の識別制御は[主設計](aspire-simulation-test-environment.md)に従う。DebugHost 固有の入力・表示経路を次に示す。
 
+[Duck 全体から DebugHost への案内](../DebugHost/debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ)を参照する。
+
 ### 受信の全体構成
+
+入口：Simulator の視覚送信と三追跡器の追跡送信 → DebugHost が別々に受信 → 最新の視覚・外部追跡状態。
 
 ![受信の全体構成](../DebugHost/debughost-overview.dio.svg)
 
@@ -53,15 +57,21 @@ Game Controller は `224.5.23.1:11003` の唯一の送信者とする。TIGERs �
 
 ### CaptureOn の記録
 
+入口：視覚受信・追跡更新・独立した診断採取 → それぞれ有効時だけ保存 → 本体・記録情報・追跡記録・診断標本。
+
 記録の3経路の図と関数対応は[視覚パケットの記録](../DebugHost/debug-host-cli-ui-detail-design.md#視覚パケットの記録)、[追跡器更新の記録](../DebugHost/debug-host-cli-ui-detail-design.md#追跡器更新の記録)、[独立した診断標本の記録](../DebugHost/debug-host-cli-ui-detail-design.md#独立した診断標本の記録)を参照する。
 
 ### 起動単位の MCAP 記録
+
+入口：各ホストの `ILogger` → 起動単位で診断情報を記録 → 正常停止で完成 MCAP。
 
 ![起動単位の MCAP 記録](../DebugHost/debughost-mcap-overview.dio.svg)
 
 起動単位の MCAP の記録だけを示す。CaptureOn の開始・停止とは独立する。
 
 ### ライブ表示と比較
+
+入口：`Home` の画面更新周期 → 保存状態を取得して選択表示元を比較 → 描画と比較可能な場合の数値差。
 
 ![ライブ表示と比較](debughost-comparison-overview.dio.svg)
 
@@ -152,6 +162,8 @@ AppHost から最低限、次を上書きする。
 
 ## DebugHost の準備判定
 
+入口：HTTP の比較準備要求 → 外部追跡状態の役割と鮮度を評価 → 準備判定の候補と差分。
+
 ![比較の準備判定経路](debughost-comparison-readiness.dio.svg)
 
 | 処理名 | 関数名 | 短い説明 |
@@ -167,6 +179,8 @@ AppHost から最低限、次を上書きする。
 | コンテナの受信診断を確認 | —（状態・概念） | 別図で HTTP の準備判定を示す。 |
 
 ### コンテナの受信診断
+
+入口：比較準備要求で3役割が一意 → 受信診断を照合 → HTTP の準備判定と差分。
 
 ![コンテナの受信診断](debughost-comparison-health.dio.svg)
 

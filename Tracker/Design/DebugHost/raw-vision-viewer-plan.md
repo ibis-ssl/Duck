@@ -26,7 +26,11 @@
 
 DebugHost は RuntimeHost の追跡処理と別の実行体であり、SSL-Vision を直接受けて表示する。比較モードの外部追跡結果は [比較デバッグ設計](../Testing/tracker-comparison-debug-design.md) に従う。
 
+[Duck 全体から DebugHost への案内](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ)を参照する。
+
 ### 受信の全体構成
+
+入口：Simulator の視覚送信と三追跡器の追跡送信 → DebugHost が別々に受信 → 最新の視覚・外部追跡状態。
 
 ![受信の全体構成](debughost-overview.dio.svg)
 
@@ -34,25 +38,35 @@ DebugHost は RuntimeHost の追跡処理と別の実行体であり、SSL-Visio
 
 ### ライブ表示と比較
 
+入口：`Home` の画面更新周期 → 保存状態を取得して選択表示元を比較 → 描画と比較可能な場合の数値差。
+
 ![ライブ表示と比較](../Testing/debughost-comparison-overview.dio.svg)
 
 三つの保存先から同じ画面更新でそれぞれ取得する。[画面更新の詳細](raw-vision-viewer-plan.md#画面更新の詳細)を参照する。二つの表示元は描画できるが、数値差は追跡結果同士で両方に追跡情報がある場合だけ算出する。HTTP の準備判定は別の情報取得時点を持つ。
 
 ### 比較の準備判定
 
+入口：HTTP の比較準備要求 → 役割・鮮度・受信診断を評価 → HTTP 応答。
+
 画面更新とは独立して要求時点の準備状態を判定する。[比較の準備判定の詳細図と関数対応](../Testing/tracker-comparison-debug-design.md#debughost-の準備判定)を参照する。
 
 ### CaptureOn の記録
 
+入口：視覚受信・追跡更新・独立した診断採取 → それぞれ有効時だけ保存 → 本体・記録情報・追跡記録・診断標本。
+
 記録の3経路の図と関数対応は[視覚パケットの記録](debug-host-cli-ui-detail-design.md#視覚パケットの記録)、[追跡器更新の記録](debug-host-cli-ui-detail-design.md#追跡器更新の記録)、[独立した診断標本の記録](debug-host-cli-ui-detail-design.md#独立した診断標本の記録)を参照する。
 
 ### 起動単位の MCAP 記録
+
+入口：各ホストの `ILogger` → 起動単位で診断情報を記録 → 正常停止で完成 MCAP。
 
 ![起動単位の MCAP 記録](debughost-mcap-overview.dio.svg)
 
 起動単位の MCAP の記録だけを示す。CaptureOn の開始・停止とは独立する。
 
 ### 視覚受信の詳細
+
+入口：視覚 UDP の受信 → 復号し保存状態を更新 → 最新の視覚状態または受信エラー数。
 
 ![視覚受信の詳細](raw-vision-receive.dio.svg)
 
@@ -66,6 +80,8 @@ DebugHost は RuntimeHost の追跡処理と別の実行体であり、SSL-Visio
 | 受信を継続 | [`VisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L65) | 停止や設定変更がなければ次の受信を待つ。 |
 
 ### 画面更新の詳細
+
+入口：`Home` の100 msの画面更新 → 3系統の最新状態を固定 → 描画と比較結果。
 
 ![画面更新の詳細](raw-vision-display.dio.svg)
 

@@ -24,7 +24,22 @@
 
 ## 実装方針
 
+### Duck 全体から DebugHost へ
+
+![Duck 全体から DebugHost への案内](debughost-guide.dio.svg)
+
+比較構成での接続と処理の位置を示す。黄は外部、緑は Duck 本体の `Tracker.RuntimeHost`、青は `Tracker.DebugHost`、灰色は保存データである。①〜④は参照先の番号であり、順番に実行する処理ではない。比較構成では DebugHost 自身の追跡と UDP 送信は無効とする。起動単位 MCAP はホストごとに独立する。別の実行体である `Tracker.CaptureReplay` の読み戻しは[診断ログ・再生の最新経路と旧形式の表示](#診断ログ再生の最新経路と旧形式の表示)を参照する。
+
+| 番号 | 読む節 |
+| --- | --- |
+| ① 受信 | [受信の全体構成](#受信の全体構成)、[視覚受信の詳細](raw-vision-viewer-plan.md#視覚受信の詳細) |
+| ② 表示・準備判定 | [ライブ表示と比較](#ライブ表示と比較)、[画面更新の詳細](raw-vision-viewer-plan.md#画面更新の詳細)、[比較の準備判定](#比較の準備判定) |
+| ③ 記録 | [視覚パケット](#視覚パケットの記録)、[追跡器更新](#追跡器更新の記録)、[診断標本](#独立した診断標本の記録)、[起動単位 MCAP](#起動単位の-mcap-記録) |
+| ④ 閲覧・再生 | [記録一覧](#記録一覧の取得)、[選択した記録の読み取り](#選択した記録の読み取り)、[比較再生の対応付け](#比較再生の対応付け) |
+
 ### 受信の全体構成
+
+入口：Simulator の視覚送信と三追跡器の追跡送信 → DebugHost が別々に受信 → 最新の視覚・外部追跡状態。
 
 ![受信の全体構成](debughost-overview.dio.svg)
 
@@ -32,11 +47,15 @@
 
 ### ライブ表示と比較
 
+入口：`Home` の画面更新周期 → 保存状態を取得して選択表示元を比較 → 描画と比較可能な場合の数値差。
+
 ![ライブ表示と比較](../Testing/debughost-comparison-overview.dio.svg)
 
 三つの保存先から同じ画面更新でそれぞれ取得する。[画面更新の詳細](raw-vision-viewer-plan.md#画面更新の詳細)を参照する。二つの表示元は描画できるが、数値差は追跡結果同士で両方に追跡情報がある場合だけ算出する。HTTP の準備判定は別の情報取得時点を持つ。
 
 ### 比較の準備判定
+
+入口：HTTP の比較準備要求 → 役割・鮮度・受信診断を評価 → HTTP 応答。
 
 ![比較の準備判定](../Testing/debughost-comparison-readiness.dio.svg)
 
@@ -56,7 +75,11 @@
 
 ### CaptureOn の記録
 
+入口：視覚受信・追跡更新・独立した診断採取 → それぞれ有効時だけ保存 → 本体・記録情報・追跡記録・診断標本。
+
 #### 視覚パケットの記録
+
+入口：視覚受信処理が UDP パケットを渡す → 復号前に CaptureOn の状態を確認 → 本体と記録情報。
 
 ![視覚パケットの記録](debughost-output.dio.svg)
 
@@ -72,6 +95,8 @@
 
 #### 追跡器更新の記録
 
+入口：`MultiTrackerManager` の受信更新 → パケットの有無と記録状態を確認 → 追跡記録と記録情報。
+
 ![追跡器更新の記録](debughost-tracker-capture.dio.svg)
 
 | 処理名 | 関数名 | 短い説明 |
@@ -86,6 +111,8 @@
 追跡受信が有効で更新されたパケットがある場合に記録する。記録が無効なら書き込まない。
 
 #### 独立した診断標本の記録
+
+入口：診断採取の常駐処理が周期ごとに呼ぶ → 最新状態を固定し有効時に保存 → 診断標本と記録情報。
 
 ![独立した診断標本の記録](debughost-sample-capture.dio.svg)
 
@@ -103,11 +130,15 @@
 
 ### 起動単位の MCAP 記録
 
+入口：各ホストの `ILogger` → 起動単位で診断情報を記録 → 正常停止で完成 MCAP。
+
 ![起動単位の MCAP 記録](debughost-mcap-overview.dio.svg)
 
 起動単位の MCAP の記録だけを示す。CaptureOn の開始・停止とは独立する。
 
 ### 記録一覧の取得
+
+入口：診断画面の初期表示または一覧更新 → 保存元ごとに列挙 → 選択可能な一覧と警告。
 
 ![記録一覧の取得](diagnostics-list.dio.svg)
 
@@ -124,6 +155,8 @@
 | 選択あり | —（状態・概念） | 選択した記録の読み取りへ進む。 |
 
 ### 選択した記録の読み取り
+
+入口：診断画面の初期表示・一覧更新・記録選択 → 形式別に読み取る → ログまたは再生用の状態。
 
 ![選択した記録の読み取り](diagnostics-read.dio.svg)
 
@@ -146,6 +179,8 @@
 | 描画状態・比較状態を同期 | [`LoadSelectedRenderSnapshot`](https://github.com/ibis-ssl/Duck/blob/6ec0589e5ef08444bbffe1119bac658e156e202f/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs#L925)、[`SyncComparisonState`](https://github.com/ibis-ssl/Duck/blob/6ec0589e5ef08444bbffe1119bac658e156e202f/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs#L667) | 採取時点ありでは選択処理の内部、なしでは読み取り処理から直接呼ぶ。 |
 
 ### 比較再生の対応付け
+
+入口：診断画面の採取時点と表示元 → 対応状態または時点以前の候補を取得 → 描画と比較結果。
 
 ![比較再生の対応付け](diagnostics-alignment.dio.svg)
 
