@@ -57,16 +57,23 @@ public sealed class RuntimeIdentityControlNonCooperativeLivenessTests
         using var cleanup = new CancellationTokenSource();
         var relayTask = Task.Run(() => RuntimeIdentityControlRelay.RunAsync(
             input, output, socketPath, cleanup.Token, TimeSpan.FromMilliseconds(150), clock));
+        Exception? testFailure = null;
         try
         {
             Assert.True(await Task.WhenAny(output.Entered, Task.Delay(TimeSpan.FromSeconds(2))) == output.Entered,
                 "The relay did not enter the output flush.");
-            await AssertDeadlineAsync(clock, relayTask, await output.Entered, () => output.IsReleased);
+            var result = await AssertDeadlineAsync(clock, relayTask, await output.Entered, () => output.IsReleased);
+            Assert.NotEqual(130, result);
+        }
+        catch (Exception error)
+        {
+            testFailure = error;
+            throw;
         }
         finally
         {
             output.Release();
-            cleanup.Cancel();
+            await ReapAsync(cleanup, relayTask, testFailure);
         }
     }
 
@@ -80,20 +87,27 @@ public sealed class RuntimeIdentityControlNonCooperativeLivenessTests
         var relayTask = Task.Run(() => RuntimeIdentityControlRelay.RunAsync(
             input, output, Path.Combine(Path.GetTempPath(), $"missing-{Guid.NewGuid():N}.sock"),
             cleanup.Token, TimeSpan.FromMilliseconds(150), clock));
+        Exception? testFailure = null;
         try
         {
             Assert.True(await Task.WhenAny(input.Entered, Task.Delay(TimeSpan.FromSeconds(2))) == input.Entered,
                 "The relay did not enter the input read.");
-            await AssertDeadlineAsync(clock, relayTask, await input.Entered, () => input.IsReleased);
+            var result = await AssertDeadlineAsync(clock, relayTask, await input.Entered, () => input.IsReleased);
+            Assert.Equal(2, result);
+        }
+        catch (Exception error)
+        {
+            testFailure = error;
+            throw;
         }
         finally
         {
             input.Release();
-            cleanup.Cancel();
+            await ReapAsync(cleanup, relayTask, testFailure);
         }
     }
 
-    private static async Task AssertDeadlineAsync(
+    private static async Task<int> AssertDeadlineAsync(
         ManualDeadlineClock clock, Task<int> relayTask, CancellationToken operationToken, Func<bool> isReleased)
     {
         clock.Advance(TimeSpan.FromMilliseconds(149));
@@ -105,8 +119,32 @@ public sealed class RuntimeIdentityControlNonCooperativeLivenessTests
         Assert.True(operationToken.IsCancellationRequested, "The operation must receive cancellation at 150 ms.");
         Assert.True(await Task.WhenAny(relayTask, Task.Delay(TimeSpan.FromSeconds(1))) == relayTask,
             "The relay did not terminate after the operation deadline.");
-        Assert.Equal(2, await relayTask);
+        var result = await relayTask;
         Assert.False(isReleased(), "The non-cooperative operation must still be blocked when the relay exits.");
+        return result;
+    }
+
+    private static async Task ReapAsync(CancellationTokenSource cleanup, Task<int> relayTask, Exception? testFailure)
+    {
+        var cancellationError = await Record.ExceptionAsync(() => cleanup.CancelAsync());
+        var reapError = await Record.ExceptionAsync(async () =>
+            await relayTask.WaitAsync(TimeSpan.FromSeconds(2)));
+
+        // A late fault must still be observed if the bounded wait itself fails.
+        if (reapError is TimeoutException)
+            _ = relayTask.ContinueWith(static task => _ = task.Exception,
+                CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+
+        var cleanupErrors = new[] { cancellationError, reapError }
+            .Where(error => error is not null && !ReferenceEquals(error, testFailure))
+            .Cast<Exception>().ToArray();
+        if (cleanupErrors.Length == 0) return;
+
+        if (testFailure is not null)
+            throw new AggregateException("The test failed and relay cleanup also failed.", [testFailure, .. cleanupErrors]);
+
+        throw new AggregateException("Relay cleanup failed.", cleanupErrors);
     }
 
     private sealed class SynchronousBlockingTextWriter(bool blockWriteLine) : TextWriter
