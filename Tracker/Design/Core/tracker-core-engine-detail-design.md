@@ -28,6 +28,21 @@
 
 ![検出情報を含む追跡更新の詳細](tracker-engine-update.dio.svg)
 
+| 処理 | 実装関数 | 責務 |
+| --- | --- | --- |
+| 入力と処理開始 | [`TrackerEngine.Update`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40) | 入力と設定、任意の切り替え要求を受け取る。 |
+| 設定プロファイルの切り替え | [`Update`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40)、[`ClearPendingStateAndAdvanceLateCutoff`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L64) | 要求がある場合は切り替え前の設定で旧状態を消去し、通知を追加する。要求がない場合は名前を設定する。 |
+| 形状の変換と初期化判定 | [`CreateGeometrySnapshot`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/Geometry.cs#L31)、[`ShouldResetForGeometryChange`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/Geometry.cs#L11) | 形状がある場合のみ内部表現へ変換し、初回か大幅変更かを判定する。 |
+| 形状の大幅変更時のみ初期化 | [`ClearPendingStateAndAdvanceLateCutoff`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L64)、[`Update`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40) | 大幅変更時だけ有効な設定で旧状態を消去し、通知と強制確定を指定する。形状がある場合は内部表現を更新する。 |
+| 検出情報の受付 | [`CreateBufferedDetection`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/DetectionBuffer.cs#L11)、[`SelectEventTimeSeconds`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/DetectionBuffer.cs#L44)、[`Update`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40) | 検出がある場合のみ観測時刻を選び、遅延境界以下は破棄して計数し、それ以外は未確定分として保持する。 |
+| 未確定分の確定判定 | [`FlushCommittedFrames`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L11) | 未確定分がなければ確定 0 件。あれば観測時刻・カメラ ID・入力番号順に並べ替える。 |
+| 観測の組を構成 | [`BuildDetectionGroups`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/DetectionBuffer.cs#L52) | 並べ替え済みの観測を統合する時間幅で組に分ける。初期化時の破棄境界算出にも使用する。 |
+| 確定する組を選ぶ | [`FlushCommittedFrames`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L11) | 通常は組の終端と確定境界を比較し、強制時は全組を対象とする。対象がなければ確定 0 件、それ以外は残りを保持する。 |
+| 各組の追跡結果と通知を確定 | [`CommitGroup`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L101) | 確定対象の各組から追跡フレームを生成し、関連イベントを順に追加する。 |
+| 結果を返す | [`Update`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40) | 確定結果・イベント・遅延破棄件数を返す。 |
+
+図中の `Update` は `TrackerEngine.Update`、それ以外の関数も同じクラスの非公開の処理である。各段階の矢印は実行順を示し、条件に該当しない処理は飛ばす。確定 0 件の場合は残りの確定処理を飛ばして結果を返す。設定切り替え、形状変更、検出の有無を同じ図に示すのは、同一入力で成立した条件によって消去する状態、確定条件、通知順が変わるためである。
+
 図は検出情報がある入力と制御要求だけの入力を示す。`TrackerEngine.Update` は [処理順](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L52-L105) に従い、まず設定プロファイルの切り替え要求を扱う。要求があれば設定と名前を切り替え、切り替え前の `MergeWindowNs` で `ClearPendingStateAndAdvanceLateCutoff` を呼び、`ProfileSwitched` を追加する。要求がなければ設定の名前を使用する。
 
 次に形状がある場合だけ `CreateGeometrySnapshot` と `ShouldResetForGeometryChange` を呼ぶ。[初期化判定](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Engine/TrackerEngine/Geometry.cs#L11-L25) は初回の形状では成立せず、既存形状がある場合は長さ・幅の差が設定閾値以上、またはゴールの幅・深さに差があれば成立する。大幅変更時だけ切り替え後の有効な設定で旧状態を消去し、`GeometryReset` を追加して強制確定を指定する。初回または小幅の変更でも形状があれば `geometrySnapshot` を更新する。形状がなければ更新せず、検出情報の処理に進む。

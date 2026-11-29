@@ -541,7 +541,19 @@ Capture Off 中は `tracker-packet-snapshots.jsonl`、alignment sidecar、diagno
 
 ### 公式形式への変換
 
-![公式形式への単位変換例](tracker-packet-conversion.dio.svg)
+![公式形式への変換手順](tracker-packet-conversion.dio.svg)
+
+| 処理 | 実装関数 | 責務 |
+| --- | --- | --- |
+| 確定済みの追跡フレームを受け取る | [`TrackerPacketGenerator.Generate`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Proto/TrackerPacketGenerator.cs#L39) | 内部の `TrackerFrame` を公式形式へ変換する入口。 |
+| 番号と観測時刻を設定 | [`Generate`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Proto/TrackerPacketGenerator.cs#L39)、[`ToSeconds`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Proto/TrackerPacketGenerator.cs#L214) | 追跡フレームの番号を維持し、観測時刻を ns から s に変換する。 |
+| ボールの順序と変換 | [`OrderBalls`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Proto/TrackerPacketGenerator.cs#L71)、[`CreateTrackedBall`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Proto/TrackerPacketGenerator.cs#L95) | 主対象を先頭にし、残りは可視性・最終観測時刻・内部追跡 ID の安定順。位置と速度を変換する。 |
+| ロボットの順序と変換 | [`GetRobotSortKey`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Proto/TrackerPacketGenerator.cs#L199)、[`CreateTrackedRobot`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Proto/TrackerPacketGenerator.cs#L118) | チーム、ロボット ID の順に並べ、位置・速度を変換する。角度と角速度の単位は維持する。 |
+| 対応機能を設定 | [`Generate`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Proto/TrackerPacketGenerator.cs#L39) | 定義済みの `Capabilities` を順に追加する。 |
+| 継続中のキックだけ変換 | [`Generate`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Proto/TrackerPacketGenerator.cs#L39)、[`CreateKickedBall`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Proto/TrackerPacketGenerator.cs#L146) | 移動中の場合だけ開始位置、速度、時刻などを変換し、存在する任意項目を設定する。 |
+| 公式形式を返す | [`Generate`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Proto/TrackerPacketGenerator.cs#L39) | 変換後の追跡フレームに UUID と名前を付けて返す。 |
+
+図中の `Generate` は `TrackerPacketGenerator.Generate`、それ以外の関数も同じクラスの非公開の処理である。矢印は生成器内の実行順を示す。ボールとロボット、キックを同じ図に示すのは、同じ追跡フレームの生成順とそれぞれの出力条件を比較するためである。単位変換の数値例は下表に示す。
 
 `TrackerPacketGenerator.Generate` は確定済みの `TrackerFrame` を受け取り、観測時刻を使う。次はソースコードの抜粋（[該当箇所](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Proto/TrackerPacketGenerator.cs#L41-L45)）。
 
