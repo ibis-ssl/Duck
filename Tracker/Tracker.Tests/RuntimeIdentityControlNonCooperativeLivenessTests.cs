@@ -53,32 +53,60 @@ public sealed class RuntimeIdentityControlNonCooperativeLivenessTests
         });
         using var input = new StringReader(prepare + "\n");
         var output = new NonCooperativeFlushTextWriter();
+        var clock = new ManualDeadlineClock();
+        using var cleanup = new CancellationTokenSource();
         var relayTask = Task.Run(() => RuntimeIdentityControlRelay.RunAsync(
-            input, output, socketPath, CancellationToken.None, TimeSpan.FromMilliseconds(150)));
-        await output.Entered.WaitAsync(TimeSpan.FromSeconds(2));
-        var completedWithoutRelease = await Task.WhenAny(relayTask, Task.Delay(TimeSpan.FromSeconds(1))) == relayTask;
-        output.Release();
-        var result = await relayTask.WaitAsync(TimeSpan.FromSeconds(2));
-
-        Assert.True(completedWithoutRelease, "A flush that ignores cancellation must not hold the relay past its deadline.");
-        Assert.NotEqual(130, result);
+            input, output, socketPath, cleanup.Token, TimeSpan.FromMilliseconds(150), clock));
+        try
+        {
+            Assert.True(await Task.WhenAny(output.Entered, Task.Delay(TimeSpan.FromSeconds(2))) == output.Entered,
+                "The relay did not enter the output flush.");
+            await AssertDeadlineAsync(clock, relayTask, await output.Entered, () => output.IsReleased);
+        }
+        finally
+        {
+            output.Release();
+            cleanup.Cancel();
+        }
     }
 
     [Fact]
     public async Task RelayReturnsWhenInputReadIgnoresCancellationToken()
     {
         var input = new NonCooperativeTextReader();
-        var output = new StringWriter();
+        using var output = new StringWriter();
+        var clock = new ManualDeadlineClock();
+        using var cleanup = new CancellationTokenSource();
         var relayTask = Task.Run(() => RuntimeIdentityControlRelay.RunAsync(
             input, output, Path.Combine(Path.GetTempPath(), $"missing-{Guid.NewGuid():N}.sock"),
-            CancellationToken.None, TimeSpan.FromMilliseconds(150)));
-        await input.Entered.WaitAsync(TimeSpan.FromSeconds(2));
-        var completedWithoutRelease = await Task.WhenAny(relayTask, Task.Delay(TimeSpan.FromSeconds(1))) == relayTask;
-        input.Release();
-        var result = await relayTask.WaitAsync(TimeSpan.FromSeconds(2));
+            cleanup.Token, TimeSpan.FromMilliseconds(150), clock));
+        try
+        {
+            Assert.True(await Task.WhenAny(input.Entered, Task.Delay(TimeSpan.FromSeconds(2))) == input.Entered,
+                "The relay did not enter the input read.");
+            await AssertDeadlineAsync(clock, relayTask, await input.Entered, () => input.IsReleased);
+        }
+        finally
+        {
+            input.Release();
+            cleanup.Cancel();
+        }
+    }
 
-        Assert.True(completedWithoutRelease, "An input reader that ignores cancellation must not hold the relay past its deadline.");
-        Assert.Equal(2, result);
+    private static async Task AssertDeadlineAsync(
+        ManualDeadlineClock clock, Task<int> relayTask, CancellationToken operationToken, Func<bool> isReleased)
+    {
+        clock.Advance(TimeSpan.FromMilliseconds(149));
+        Assert.False(operationToken.IsCancellationRequested);
+        Assert.False(relayTask.IsCompleted);
+        Assert.False(isReleased());
+
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.True(operationToken.IsCancellationRequested, "The operation must receive cancellation at 150 ms.");
+        Assert.True(await Task.WhenAny(relayTask, Task.Delay(TimeSpan.FromSeconds(1))) == relayTask,
+            "The relay did not terminate after the operation deadline.");
+        Assert.Equal(2, await relayTask);
+        Assert.False(isReleased(), "The non-cooperative operation must still be blocked when the relay exits.");
     }
 
     private sealed class SynchronousBlockingTextWriter(bool blockWriteLine) : TextWriter
@@ -108,15 +136,16 @@ public sealed class RuntimeIdentityControlNonCooperativeLivenessTests
 
     private sealed class NonCooperativeFlushTextWriter : TextWriter
     {
-        private readonly TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<CancellationToken> entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public override Encoding Encoding => Encoding.UTF8;
-        public Task Entered => entered.Task;
+        public Task<CancellationToken> Entered => entered.Task;
+        public bool IsReleased => release.Task.IsCompleted;
         public void Release() => release.TrySetResult();
         public override Task WriteLineAsync(string? value) => Task.CompletedTask;
         public override Task FlushAsync(CancellationToken cancellationToken)
         {
-            entered.TrySetResult();
+            entered.TrySetResult(cancellationToken);
             return release.Task;
         }
     }
@@ -124,12 +153,13 @@ public sealed class RuntimeIdentityControlNonCooperativeLivenessTests
     private sealed class NonCooperativeTextReader : TextReader
     {
         private readonly TaskCompletionSource<int> release = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public Task Entered => entered.Task;
+        private readonly TaskCompletionSource<CancellationToken> entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<CancellationToken> Entered => entered.Task;
+        public bool IsReleased => release.Task.IsCompleted;
         public void Release() => release.TrySetResult(0);
         public override ValueTask<int> ReadAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
         {
-            entered.TrySetResult();
+            entered.TrySetResult(cancellationToken);
             return new ValueTask<int>(release.Task);
         }
     }
