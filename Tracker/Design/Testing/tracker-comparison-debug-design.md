@@ -49,13 +49,27 @@ Game Controller は `224.5.23.1:11003` の唯一の送信者とする。TIGERs �
 
 ![受信の全体構成](../DebugHost/debughost-overview.dio.svg)
 
-全体構成と責務の境界。直接受信と三つの追跡器の受信を区別する。
+全体構成と責務の境界。視覚受信は `VisionPacketStore`、追跡受信は `MultiTrackerManager` の更新を受ける `ExternalTrackerSnapshotStore` に保持する。自前の追跡が有効で追跡結果が確定した場合は `TrackedSnapshotStore` も更新する。これら三つの保存先からの取得は[ライブ表示と比較](#ライブ表示と比較)に示す。
 
 ### CaptureOn の記録
 
-![CaptureOn の記録](../DebugHost/debughost-output.dio.svg)
+#### 視覚パケットの記録
 
-CaptureOn の記録だけを示す。受信または診断標本の採取に応じて記録し、保存済みの記録を閲覧する。
+![視覚パケットの記録](../DebugHost/debughost-output.dio.svg)
+
+復号前の受信パケットを記録する。記録が有効な場合だけ本体を保存する。
+
+#### 追跡器更新の記録
+
+![追跡器更新の記録](../DebugHost/debughost-tracker-capture.dio.svg)
+
+追跡受信が有効で更新されたパケットがある場合に記録する。記録が無効なら書き込まない。
+
+#### 独立した診断標本の記録
+
+![独立した診断標本の記録](../DebugHost/debughost-sample-capture.dio.svg)
+
+受信の発生や画面更新に依存せず、採取周期ごとに記録する。最初の対象入力または採取で記録単位を開始し、記録情報を同じ保存先へ更新する。
 
 ### 起動単位の MCAP 記録
 
@@ -67,7 +81,7 @@ CaptureOn の記録だけを示す。受信または診断標本の採取に応�
 
 ![ライブ表示と比較](debughost-comparison-overview.dio.svg)
 
-ライブ表示と選択した二つの表示元の差分を示す。HTTP の準備判定は別の情報取得時点を持つ。
+三つの保存先から同じ画面更新でそれぞれ取得する。[画面更新の詳細](../DebugHost/raw-vision-viewer-plan.md#画面更新の詳細)を参照する。二つの表示元は描画できるが、数値差は追跡結果同士で両方に追跡情報がある場合だけ算出する。HTTP の準備判定は別の情報取得時点を持つ。
 
 ## RefereeDriver の共通契約
 
@@ -158,14 +172,14 @@ AppHost から最低限、次を上書きする。
 
 | 処理名 | 関数名 | 短い説明 |
 | --- | --- | --- |
-| 比較モードか | [`GetComparisonHealthResult`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/DebugHostHealthEndpoints.cs#L33) | 比較無効の場合は早期応答する。 |
+| `GET /health/comparison` | [`GetComparisonHealthResult`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/DebugHostHealthEndpoints.cs#L33) | 比較モードを判定し、無効なら早期応答する。 |
 | 比較無効 | —（状態・概念） | 200 と無効状態を返す。 |
 | 比較有効 | —（状態・概念） | 外部追跡状態を取得する条件。 |
-| 比較用の状態を評価 | [`ExternalTrackerSnapshotStore.GetSnapshot`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/ExternalTrackerSnapshotStore.cs#L31)、[`TrackerDifferenceSnapshotEvaluator.Evaluate`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/TrackerDifferenceSnapshotEvaluator.cs#L12) | 外部追跡状態を取得し比較処理へ渡す。 |
-| 5 秒以内・役割を照合 | [`TrackerComparisonReadiness.Evaluate`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/TrackerComparisonReadiness.cs#L9) | 現在以前の5秒以内の受信を抽出し、役割と識別子の一意性を判定する。 |
+| 比較用の状態を評価 | [`ExternalTrackerSnapshotStore.GetSnapshot`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/ExternalTrackerSnapshotStore.cs#L31)、[`TrackerDifferenceSnapshotEvaluator.Evaluate`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/TrackerDifferenceSnapshotEvaluator.cs#L12) | 外部追跡状態を取得して比較処理へ渡す。 |
+| 現在以前・5 秒以内 | [`TrackerComparisonReadiness.Evaluate`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/TrackerComparisonReadiness.cs#L9)、[`TrackerComparisonSourceResolver.Resolve`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/TrackerComparisonSourceResolver.cs#L6) | 現在以前の5秒以内の受信を抽出し、役割と識別子の一意性を判定する。 |
 | 欠落または競合 | —（状態・概念） | 503、組は空。 |
-| 3役割が一意 | —（状態・概念） | 差分を算出する条件。 |
-| 全3組の差分を算出 | [`CalculatePair`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/TrackerDifferenceSnapshotEvaluator.cs#L49) | 役割の準備判定と組ごとの差分を生成する。 |
+| 3役割が一意 | —（状態・概念） | 全3組を計算する条件。 |
+| 全3組の差分と欠落判定 | [`CalculatePair`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/TrackerDifferenceSnapshotEvaluator.cs#L49) | 各組の追跡結果の有無と物体差を判定する。役割の準備判定は行わない。 |
 | コンテナの受信診断を確認 | —（状態・概念） | 別図で HTTP の準備判定を示す。 |
 
 ### コンテナの受信診断

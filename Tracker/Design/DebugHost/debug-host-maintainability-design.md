@@ -42,13 +42,13 @@ CaptureOn 比較ログの機能仕様は `debug-host-cli-ui-detail-design.md` �
 
 ![受信の全体構成](debughost-overview.dio.svg)
 
-全体構成と責務の境界。直接受信と三つの追跡器の受信を区別する。
+全体構成と責務の境界。視覚受信は `VisionPacketStore`、追跡受信は `MultiTrackerManager` の更新を受ける `ExternalTrackerSnapshotStore` に保持する。自前の追跡が有効で追跡結果が確定した場合は `TrackedSnapshotStore` も更新する。これら三つの保存先からの取得は[ライブ表示と比較](#ライブ表示と比較)に示す。
 
 ### ライブ表示と比較
 
 ![ライブ表示と比較](../Testing/debughost-comparison-overview.dio.svg)
 
-ライブ表示と選択した二つの表示元の差分を示す。HTTP の準備判定は別の情報取得時点を持つ。
+三つの保存先から同じ画面更新でそれぞれ取得する。[画面更新の詳細](raw-vision-viewer-plan.md#画面更新の詳細)を参照する。二つの表示元は描画できるが、数値差は追跡結果同士で両方に追跡情報がある場合だけ算出する。HTTP の準備判定は別の情報取得時点を持つ。
 
 ### 比較の準備判定
 
@@ -56,9 +56,23 @@ CaptureOn 比較ログの機能仕様は `debug-host-cli-ui-detail-design.md` �
 
 ### CaptureOn の記録
 
-![CaptureOn の記録](debughost-output.dio.svg)
+#### 視覚パケットの記録
 
-CaptureOn の記録だけを示す。受信または診断標本の採取に応じて記録し、保存済みの記録を閲覧する。
+![視覚パケットの記録](debughost-output.dio.svg)
+
+復号前の受信パケットを記録する。記録が有効な場合だけ本体を保存する。
+
+#### 追跡器更新の記録
+
+![追跡器更新の記録](debughost-tracker-capture.dio.svg)
+
+追跡受信が有効で更新されたパケットがある場合に記録する。記録が無効なら書き込まない。
+
+#### 独立した診断標本の記録
+
+![独立した診断標本の記録](debughost-sample-capture.dio.svg)
+
+受信の発生や画面更新に依存せず、採取周期ごとに記録する。最初の対象入力または採取で記録単位を開始し、記録情報を同じ保存先へ更新する。
 
 ### 起動単位の MCAP 記録
 
