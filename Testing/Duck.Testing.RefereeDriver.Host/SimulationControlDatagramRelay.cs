@@ -7,6 +7,44 @@ using Microsoft.Extensions.Logging;
 
 namespace Duck.Testing.RefereeDriver.Hosting;
 
+internal static class SimulationControlRelayStartupDiagnostics
+{
+    internal const string ManagedEntryPointReached = "MATCH_RELAY_STAGE=managed-entrypoint";
+    internal const string SimulatorResolved = "MATCH_RELAY_STAGE=simulator-name-resolved";
+    internal const string ControlListenerBound = "MATCH_RELAY_STAGE=control-listener-bound";
+    internal const string ControlUpstreamBound = "MATCH_RELAY_STAGE=control-upstream-bound";
+    internal const string BlueListenerBound = "MATCH_RELAY_STAGE=blue-listener-bound";
+    internal const string BlueUpstreamBound = "MATCH_RELAY_STAGE=blue-upstream-bound";
+
+    internal static readonly string[] AllowedMarkers =
+    [
+        ManagedEntryPointReached,
+        SimulatorResolved,
+        ControlListenerBound,
+        ControlUpstreamBound,
+        BlueListenerBound,
+        BlueUpstreamBound,
+    ];
+
+    internal static void Write(string marker, Action<string>? writer = null)
+    {
+        if (!AllowedMarkers.Contains(marker, StringComparer.Ordinal))
+            return;
+
+        try
+        {
+            if (writer is null)
+                Console.Error.WriteLine(marker);
+            else
+                writer(marker);
+        }
+        catch
+        {
+            // A failed diagnostic marker must not affect relay construction or service behavior.
+        }
+    }
+}
+
 /// <summary>
 /// Transparently forwards Sumatra's existing simulation-control UDP traffic while recording
 /// timestamped Blue robot commands and Simulator responses for a MATCH diagnostic.
@@ -28,7 +66,8 @@ internal sealed class SimulationControlDatagramRelay : IHostedService, IAsyncDis
         int blueListenPort = SimulatorBlueTeamPort,
         int controlSimulatorPort = SimulatorControlPort,
         int blueSimulatorPort = SimulatorBlueTeamPort,
-        ILogger<SimulationControlDatagramRelay>? logger = null)
+        ILogger<SimulationControlDatagramRelay>? logger = null,
+        Action<string>? startupMarkerWriter = null)
     {
         ArgumentNullException.ThrowIfNull(simulatorAddress);
         if (simulatorAddress.AddressFamily != AddressFamily.InterNetwork ||
@@ -39,8 +78,8 @@ internal sealed class SimulationControlDatagramRelay : IHostedService, IAsyncDis
         this.logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<SimulationControlDatagramRelay>.Instance;
         relays =
         [
-            new UdpPortRelay("control", simulatorAddress, controlSimulatorPort, controlListenPort, LogControl),
-            new UdpPortRelay("blue", simulatorAddress, blueSimulatorPort, blueListenPort, LogBlueCommand),
+            new UdpPortRelay("control", simulatorAddress, controlSimulatorPort, controlListenPort, LogControl, startupMarkerWriter),
+            new UdpPortRelay("blue", simulatorAddress, blueSimulatorPort, blueListenPort, LogBlueCommand, startupMarkerWriter),
         ];
     }
 
@@ -170,18 +209,47 @@ internal sealed class SimulationControlDatagramRelay : IHostedService, IAsyncDis
         }
     }
 
-    private sealed class UdpPortRelay(
-        string name,
-        IPAddress simulatorAddress,
-        int simulatorPort,
-        int listenPort,
-        Action<byte[], IPEndPoint, DateTimeOffset, DateTimeOffset> observe)
+    private sealed class UdpPortRelay
     {
-        private readonly UdpClient incoming = new(new IPEndPoint(IPAddress.Any, listenPort));
-        private readonly UdpClient upstream = new(new IPEndPoint(IPAddress.Any, 0));
+        private readonly string name;
+        private readonly IPAddress simulatorAddress;
+        private readonly int simulatorPort;
+        private readonly Action<byte[], IPEndPoint, DateTimeOffset, DateTimeOffset> observe;
+        private readonly Action<string>? startupMarkerWriter;
+        private readonly UdpClient incoming;
+        private readonly UdpClient upstream;
         private IPEndPoint? lastClient;
         private Task requests = Task.CompletedTask;
         private Task responses = Task.CompletedTask;
+
+        internal UdpPortRelay(
+            string name,
+            IPAddress simulatorAddress,
+            int simulatorPort,
+            int listenPort,
+            Action<byte[], IPEndPoint, DateTimeOffset, DateTimeOffset> observe,
+            Action<string>? startupMarkerWriter)
+        {
+            this.name = name;
+            this.simulatorAddress = simulatorAddress;
+            this.simulatorPort = simulatorPort;
+            this.observe = observe;
+            this.startupMarkerWriter = startupMarkerWriter;
+            incoming = new UdpClient(new IPEndPoint(IPAddress.Any, listenPort));
+            SimulationControlRelayStartupDiagnostics.Write(name switch
+            {
+                "control" => SimulationControlRelayStartupDiagnostics.ControlListenerBound,
+                "blue" => SimulationControlRelayStartupDiagnostics.BlueListenerBound,
+                _ => string.Empty,
+            }, startupMarkerWriter);
+            upstream = new UdpClient(new IPEndPoint(IPAddress.Any, 0));
+            SimulationControlRelayStartupDiagnostics.Write(name switch
+            {
+                "control" => SimulationControlRelayStartupDiagnostics.ControlUpstreamBound,
+                "blue" => SimulationControlRelayStartupDiagnostics.BlueUpstreamBound,
+                _ => string.Empty,
+            }, startupMarkerWriter);
+        }
 
         internal IPAddress SimulatorAddress => simulatorAddress;
         internal int ListenPort => ((IPEndPoint)incoming.Client.LocalEndPoint!).Port;

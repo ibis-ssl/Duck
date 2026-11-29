@@ -12,6 +12,39 @@ namespace Tracker.Tests;
 public sealed class SimulationControlDatagramRelayTests
 {
     [Fact]
+    public async Task StartupReportsEachCompletedUdpBindWithoutExposingBoundValues()
+    {
+        var markers = new List<string>();
+        await using var relay = new SimulationControlDatagramRelay(IPAddress.Loopback,
+            controlListenPort: 0, blueListenPort: 0,
+            startupMarkerWriter: markers.Add);
+
+        Assert.Equal(
+            [
+                SimulationControlRelayStartupDiagnostics.ControlListenerBound,
+                SimulationControlRelayStartupDiagnostics.ControlUpstreamBound,
+                SimulationControlRelayStartupDiagnostics.BlueListenerBound,
+                SimulationControlRelayStartupDiagnostics.BlueUpstreamBound,
+            ],
+            markers);
+        Assert.DoesNotContain(relay.ControlListenPort.ToString(), string.Join('\n', markers), StringComparison.Ordinal);
+        Assert.DoesNotContain(relay.BlueListenPort.ToString(), string.Join('\n', markers), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task MarkerWriterFailureDoesNotPreventRelayConstructionOrCleanup()
+    {
+        var expected = new IOException("synthetic marker failure");
+        await using var relay = new SimulationControlDatagramRelay(IPAddress.Loopback,
+            controlListenPort: 0, blueListenPort: 0,
+            startupMarkerWriter: _ => throw expected);
+
+        Assert.InRange(relay.ControlListenPort, 1, 65535);
+        Assert.InRange(relay.BlueListenPort, 1, 65535);
+        await relay.StopAsync(CancellationToken.None);
+    }
+
+    [Fact]
     public async Task HostedStopThenServiceProviderDisposalOfBothRegistrationsIsSafe()
     {
         var services = new ServiceCollection();

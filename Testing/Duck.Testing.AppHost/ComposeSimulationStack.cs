@@ -611,6 +611,16 @@ internal sealed class DockerComposeCommandRunner : IComposeCommandRunner
 /// <summary>Compose プロジェクトの起動、状態通知、監視、停止をホストライフサイクルに結び付けます。</summary>
 internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
 {
+    private static readonly HashSet<string> AllowedMatchControllerStartupMarkers = new(StringComparer.Ordinal)
+    {
+        "MATCH_RELAY_STAGE=managed-entrypoint",
+        "MATCH_RELAY_STAGE=simulator-name-resolved",
+        "MATCH_RELAY_STAGE=control-listener-bound",
+        "MATCH_RELAY_STAGE=control-upstream-bound",
+        "MATCH_RELAY_STAGE=blue-listener-bound",
+        "MATCH_RELAY_STAGE=blue-upstream-bound",
+    };
+
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan OwnerReplacementWaitTimeout = TimeSpan.FromMinutes(2);
     private readonly ComposeSimulationStack stack;
@@ -1047,6 +1057,9 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
         string? startedAt = null;
         string? finishedAt = null;
         string? error = null;
+        string? imageId = null;
+        var processCaptureStatus = "unavailable";
+        var allowlistedExecutables = Array.Empty<string>();
         var logLines = Array.Empty<string>();
 
         try
@@ -1093,6 +1106,18 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
                     error = state.Error is { Length: <= 2 * 1024 }
                         ? SanitizeAndLimit(state.Error, maxCharacters: 1024)
                         : null;
+                    imageId = state.ImageId;
+
+                    var topArguments = stack.DockerContextName is { Length: > 0 } topContext
+                        ? new[] { "--context", topContext, "top", state.ContainerId, "-eo", "comm" }
+                        : new[] { "top", state.ContainerId, "-eo", "comm" };
+                    var topResult = await runner.RunAsync(stack.DockerExecutable, topArguments, deadline.Token)
+                        .ConfigureAwait(false);
+                    if (topResult.ExitCode == 0)
+                    {
+                        processCaptureStatus = "captured";
+                        allowlistedExecutables = ReadAllowlistedRelayExecutables(topResult.StandardOutput);
+                    }
 
                     var logsArguments = stack.DockerContextName is { Length: > 0 } logContext
                         ? new[] { "--context", logContext, "logs", "--tail", "100", "--timestamps", state.ContainerId }
@@ -1125,6 +1150,8 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
                 startedAt,
                 finishedAt,
                 error,
+                imageId,
+                processInfo = new { status = processCaptureStatus, allowlistedExecutables },
                 logLines,
             };
             var json = JsonSerializer.Serialize(record);
@@ -1172,6 +1199,7 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
             var dockerState = root.GetProperty("State");
             state = new MatchControllerContainerState(
                 inspectedContainerId!,
+                ReadSafeImageId(root),
                 ReadString(dockerState, "Status"),
                 ReadInt32(dockerState, "ExitCode"),
                 ReadBoolean(dockerState, "OOMKilled"),
@@ -1214,38 +1242,74 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
     private static bool IsFullDockerContainerId(string? value) =>
         value is { Length: 64 } && value.All(Uri.IsHexDigit);
 
+    private static string? ReadSafeImageId(JsonElement container)
+    {
+        var imageId = ReadString(container, "Image");
+        return imageId is { Length: 71 } && imageId.StartsWith("sha256:", StringComparison.Ordinal) &&
+            imageId[7..].All(Uri.IsHexDigit)
+                ? imageId.ToLowerInvariant()
+                : null;
+    }
+
+    private static string[] ReadAllowlistedRelayExecutables(string output)
+    {
+        const string allowedExecutable = "dotnet";
+        return output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Any(line => string.Equals(line, allowedExecutable, StringComparison.OrdinalIgnoreCase))
+                ? [allowedExecutable]
+                : [];
+    }
+
     private static string? SanitizeAndLimit(string? value, int maxCharacters)
     {
         if (value is null)
             return null;
 
         var sanitized = CraneProbeDiagnostics.Sanitize(value);
+        if (ContainsAddressOrPathValue(sanitized))
+            return null;
         return LimitCharacters(sanitized, maxCharacters);
     }
+
+    private static bool ContainsAddressOrPathValue(string value) =>
+        value.IndexOfAny(['/', '\\', ':', '.']) >= 0 ||
+        value.Contains("host", StringComparison.OrdinalIgnoreCase) ||
+        value.Contains("address", StringComparison.OrdinalIgnoreCase) ||
+        value.Contains("endpoint", StringComparison.OrdinalIgnoreCase) ||
+        value.Contains("simulator", StringComparison.OrdinalIgnoreCase) ||
+        value.Contains("localhost", StringComparison.OrdinalIgnoreCase);
 
     private static string? LimitNullableCharacters(string? value, int maxCharacters) =>
         value is null ? null : LimitCharacters(value, maxCharacters);
 
     private static string[] SanitizeLogLines(string logs)
     {
-        const int maxLineCharacters = 2 * 1024;
+        const int maxMarkerCharacters = 80;
         const int maxTotalCharacters = 32 * 1024;
-        var recentLines = logs.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).TakeLast(100).ToArray();
-        var result = new List<string>(recentLines.Length);
+        var markerLines = logs.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+            .TakeLast(100)
+            .Select(StripDockerTimestamp)
+            .Where(line => line.Length <= maxMarkerCharacters && AllowedMatchControllerStartupMarkers.Contains(line))
+            .TakeLast(100)
+            .ToArray();
+        var result = new List<string>(markerLines.Length);
         var remainingCharacters = maxTotalCharacters;
-        for (var index = recentLines.Length - 1; index >= 0 && remainingCharacters > 0; index--)
+        for (var index = markerLines.Length - 1; index >= 0 && remainingCharacters > 0; index--)
         {
-            // Omit overlong raw lines entirely so the sanitizer never processes unbounded input or leaves a partial secret.
-            if (recentLines[index].Length > maxLineCharacters)
-                continue;
-
-            var line = LimitCharacters(CraneProbeDiagnostics.Sanitize(recentLines[index]), maxLineCharacters);
-            line = LimitCharacters(line, remainingCharacters);
+            var line = LimitCharacters(markerLines[index], remainingCharacters);
             result.Add(line);
             remainingCharacters -= line.Length;
         }
         result.Reverse();
         return result.ToArray();
+    }
+
+    private static string StripDockerTimestamp(string line)
+    {
+        var separator = line.IndexOf(' ');
+        return separator >= 0 && DateTimeOffset.TryParse(line.AsSpan(0, separator), out _)
+            ? line[(separator + 1)..]
+            : line;
     }
 
     private static string LimitCharacters(string value, int maxCharacters)
@@ -1282,6 +1346,7 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
 
     private sealed record MatchControllerContainerState(
         string ContainerId,
+        string? ImageId,
         string? Status,
         int? ExitCode,
         bool? OomKilled,

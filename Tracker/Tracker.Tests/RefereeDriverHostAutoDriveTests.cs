@@ -24,6 +24,7 @@ public sealed class RefereeDriverHostAutoDriveTests
     [Fact]
     public async Task RelayOnlyModeRegistersExistingSimulationRelayWithoutMatchOrRefereeWorkers()
     {
+        var markers = new List<string>();
         var builder = WebApplication.CreateBuilder();
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -32,7 +33,7 @@ public sealed class RefereeDriverHostAutoDriveTests
             ["SimulationControlRelay:SimulatorHost"] = "127.0.0.1",
         });
 
-        await using var app = RefereeDriverApplication.Build(builder);
+        await using var app = RefereeDriverApplication.Build(builder, markers.Add);
         var hosted = app.Services.GetServices<IHostedService>().ToArray();
 
         var relay = Assert.Single(hosted.OfType<SimulationControlDatagramRelay>());
@@ -44,11 +45,13 @@ public sealed class RefereeDriverHostAutoDriveTests
         Assert.DoesNotContain(hosted, worker => worker is MatchControllerWorker);
         Assert.DoesNotContain(hosted, worker => worker is RefereeObservationWorker);
         Assert.DoesNotContain(hosted, worker => worker is RefereeAutoDriveWorker);
+        Assert.Equal(SimulationControlRelayStartupDiagnostics.AllowedMarkers, markers);
     }
 
     [Fact]
     public async Task MatchControllerConfigurationRegistersLifecycleWorkerInsteadOfStartOnlyWorker()
     {
+        var markers = new List<string>();
         var transports = new Transports();
         var builder = Fixture.CreateBuilder(transports, enabled: "true", autoDrive: null);
         var resultPath = Path.Combine(Path.GetTempPath(), "issue49-match-controller-result.json");
@@ -60,13 +63,44 @@ public sealed class RefereeDriverHostAutoDriveTests
             ["MatchController:ParticipantStatusPath"] = Path.Combine(Path.GetTempPath(), "issue49-match-controller-participants.json"),
             ["MatchController:ResultPath"] = resultPath,
         });
-        await using var app = RefereeDriverApplication.Build(builder);
+        await using var app = RefereeDriverApplication.Build(builder, markers.Add);
 
         var workers = app.Services.GetServices<IHostedService>().ToArray();
 
         Assert.Contains(workers, worker => worker is MatchControllerWorker);
         Assert.DoesNotContain(workers, worker => worker is RefereeAutoDriveWorker);
+        Assert.Empty(markers);
         transports.Dispose();
+    }
+
+    [Fact]
+    public async Task MatchControllerOwnedRelayDoesNotEmitRelayOnlyStartupMarkers()
+    {
+        var markers = new List<string>();
+        var builder = WebApplication.CreateBuilder();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["RefereeDriver:Enabled"] = "true",
+            ["RefereeDriver:GameControllerUri"] = "ws://game-controller:8082/api/control",
+            ["MatchController:Enabled"] = "true",
+            ["MatchController:SimulationControlRelayEnabled"] = "true",
+            ["MatchController:SimulatorHost"] = "127.0.0.1",
+        });
+
+        await using var app = RefereeDriverApplication.Build(builder, markers.Add);
+
+        Assert.Empty(markers);
+    }
+
+    [Fact]
+    public void RelayStartupMarkerWriterFailureIsSwallowedAndUnallowlistedMarkersAreIgnored()
+    {
+        var written = new List<string>();
+        SimulationControlRelayStartupDiagnostics.Write("private-address-and-token", written.Add);
+        Assert.Empty(written);
+
+        var marker = SimulationControlRelayStartupDiagnostics.ManagedEntryPointReached;
+        SimulationControlRelayStartupDiagnostics.Write(marker, _ => throw new IOException("synthetic writer failure"));
     }
 
     [Theory]

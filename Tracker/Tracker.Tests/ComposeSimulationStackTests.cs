@@ -2,6 +2,7 @@
 using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
 using Duck.Testing.AppHost;
+using Duck.Testing.RefereeDriver.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -364,6 +365,7 @@ public sealed class ComposeSimulationStackTests
     [Theory]
     [InlineData(1500, true)]
     [InlineData(8192, false)]
+    [InlineData(100, false)]
     public async Task ComposeMonitorFailureCapturesOwnedMatchControllerBeforeCleanup(
         int stateErrorLength,
         bool expectStateError)
@@ -385,9 +387,14 @@ public sealed class ComposeSimulationStackTests
         var inspectedContainer = JsonSerializer.Serialize(new
         {
             Id = new string('c', 64),
+            Image = "sha256:" + new string('a', 64),
+            Path = "/private/image/path",
+            Args = new[] { "--private-argument", "private-argument-secret-sentinel" },
             Config = new
             {
+                Entrypoint = new[] { "dotnet", "/private/entrypoint.dll" },
                 Env = new[] { "TOKEN=container-env-secret-sentinel" },
+                Cmd = new[] { "--private-command", "private-command-secret-sentinel" },
                 Labels = new Dictionary<string, string>
                 {
                     [DockerContainerSpec.OwnerLabel] = DockerContainerSpec.OwnerValue,
@@ -405,21 +412,24 @@ public sealed class ComposeSimulationStackTests
                 OOMKilled = true,
                 StartedAt = "2026-11-29T01:02:03Z",
                 FinishedAt = "2026-11-29T01:02:04Z",
-                Error = "token=controller-error-secret-sentinel; " + new string('e', stateErrorLength),
+                Error = stateErrorLength == 100
+                    ? "token=controller-error-secret-sentinel host=simulator 10.20.30.40:10300 /private/state-error"
+                    : "token=controller-error-secret-sentinel; " + new string('e', stateErrorLength),
             },
         });
         var logLines = Enumerable.Range(0, 105)
-            .Select(index => index == 50
-                ? "token=compose-log-secret-sentinel; " + new string('s', 350)
-                : index == 103
-                    ? $"oversized-controller-line-{index:000}:" + new string('l', 8192)
-                    : $"controller-line-{index:000}:" + new string('x', 350))
+            .Select(index => index % 3 == 0
+                ? $"2026-11-29T01:02:{index % 60:00}Z {SimulationControlRelayStartupDiagnostics.AllowedMarkers[index % SimulationControlRelayStartupDiagnostics.AllowedMarkers.Length]}"
+                : index == 50
+                    ? "2026-11-29T01:02:50Z address=10.20.30.40 token=compose-log-secret-sentinel"
+                    : "2026-11-29T01:02:51Z /private/relay/path --password=relay-secret-sentinel")
             .ToArray();
         var runner = new FakeComposeCommandRunner(
             runningServices: ["cm4-sim", "simulator", "game-controller", "crane"],
             matchControllerContainerId: new string('c', 12),
             matchControllerInspection: inspectedContainer,
-            matchControllerLogs: string.Join('\n', logLines));
+            matchControllerLogs: string.Join('\n', logLines),
+            matchControllerTop: "COMMAND\ndotnet\nsh\n/path/secret-child --private-argument");
         using var app = builder.Build();
         var owner = CreateOwner(app, stack, runner, TimeSpan.FromMilliseconds(10));
 
@@ -438,6 +448,11 @@ public sealed class ComposeSimulationStackTests
             Assert.Equal("2026-11-29T01:02:03Z", rootElement.GetProperty("startedAt").GetString());
             Assert.Equal("2026-11-29T01:02:04Z", rootElement.GetProperty("finishedAt").GetString());
             Assert.Equal(new string('c', 64), rootElement.GetProperty("containerId").GetString());
+            Assert.Equal("sha256:" + new string('a', 64), rootElement.GetProperty("imageId").GetString());
+            var processInfo = rootElement.GetProperty("processInfo");
+            Assert.Equal("captured", processInfo.GetProperty("status").GetString());
+            Assert.Equal(["dotnet"], processInfo.GetProperty("allowlistedExecutables").EnumerateArray()
+                .Select(item => item.GetString()).ToArray());
             var errorProperty = rootElement.GetProperty("error");
             if (expectStateError)
             {
@@ -452,15 +467,23 @@ public sealed class ComposeSimulationStackTests
             var persisted = await File.ReadAllTextAsync(diagnosticPath);
             Assert.DoesNotContain("controller-error-secret-sentinel", persisted, StringComparison.Ordinal);
             Assert.DoesNotContain("container-env-secret-sentinel", persisted, StringComparison.Ordinal);
+            Assert.DoesNotContain("10.20.30.40", persisted, StringComparison.Ordinal);
+            Assert.DoesNotContain("/private/state-error", persisted, StringComparison.Ordinal);
             var savedLogs = rootElement.GetProperty("logLines").EnumerateArray().Select(line => line.GetString()!).ToArray();
             Assert.True(savedLogs.Length <= 100);
-            Assert.True(savedLogs.All(line => line.Length <= 2 * 1024));
+            Assert.All(savedLogs, line => Assert.Contains(SimulationControlRelayStartupDiagnostics.AllowedMarkers, marker => marker == line));
+            Assert.All(savedLogs, line => Assert.True(line.Length <= 80));
             Assert.True(savedLogs.Sum(line => line.Length) <= 32 * 1024);
-            Assert.Contains(savedLogs, line => line.StartsWith("controller-line-104:", StringComparison.Ordinal));
-            Assert.DoesNotContain(savedLogs, line => line.StartsWith("oversized-controller-line-103:", StringComparison.Ordinal));
-            Assert.Contains(savedLogs, line => line.Contains("token=[REDACTED]", StringComparison.Ordinal));
+            Assert.NotEmpty(savedLogs);
             Assert.True(persisted.Length <= 256 * 1024);
             Assert.DoesNotContain("compose-log-secret-sentinel", persisted, StringComparison.Ordinal);
+            Assert.DoesNotContain("10.20.30.40", persisted, StringComparison.Ordinal);
+            Assert.DoesNotContain("/private/relay/path", persisted, StringComparison.Ordinal);
+            Assert.DoesNotContain("/private/entrypoint.dll", persisted, StringComparison.Ordinal);
+            Assert.DoesNotContain("/path/secret-child", persisted, StringComparison.Ordinal);
+            Assert.DoesNotContain("relay-secret-sentinel", persisted, StringComparison.Ordinal);
+            Assert.DoesNotContain("private-command-secret-sentinel", persisted, StringComparison.Ordinal);
+            Assert.DoesNotContain("private-argument-secret-sentinel", persisted, StringComparison.Ordinal);
 
             var inspectIndex = runner.Calls.FindIndex(call => call.Contains("inspect", StringComparer.Ordinal));
             var logsIndex = runner.Calls.FindIndex(call => call.Contains("logs", StringComparer.Ordinal));
@@ -469,6 +492,9 @@ public sealed class ComposeSimulationStackTests
                 "The exact owned container must be inspected and its logs saved before Compose cleanup.");
             var logsCall = runner.Calls[logsIndex];
             Assert.Equal(["--context", "fixture-context", "logs", "--tail", "100", "--timestamps", new string('c', 64)], logsCall);
+            var topIndex = runner.Calls.FindIndex(call => call.Contains("top", StringComparer.Ordinal));
+            Assert.True(topIndex > inspectIndex && topIndex < logsIndex);
+            Assert.Equal(["--context", "fixture-context", "top", new string('c', 64), "-eo", "comm"], runner.Calls[topIndex]);
             Assert.Equal(1, AppHostTerminationState.ExitCode);
         }
         finally
@@ -524,6 +550,7 @@ public sealed class ComposeSimulationStackTests
             await RunUntilMonitorStopsAndCleanupAsync(app, owner);
 
             Assert.DoesNotContain(runner.Calls, call => call.Contains("logs", StringComparer.Ordinal));
+            Assert.DoesNotContain(runner.Calls, call => call.Contains("top", StringComparer.Ordinal));
             Assert.Contains(runner.Calls, call => call.Contains("down", StringComparer.Ordinal));
             Assert.Equal(1, AppHostTerminationState.ExitCode);
             Assert.True(File.Exists(diagnosticPath));
@@ -578,6 +605,65 @@ public sealed class ComposeSimulationStackTests
         {
             if (File.Exists(diagnosticPath)) File.Delete(diagnosticPath);
             if (File.Exists(stack.ComposeFilePath)) File.Delete(stack.ComposeFilePath);
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>追加した docker top 診断が例外を返しても元の match-controller 停止失敗を保ち、後片付けを続けることを確認します。</summary>
+    [Fact]
+    public async Task ComposeMonitorTopDiagnosticExceptionDoesNotHideOriginalFailureOrCleanup()
+    {
+        AppHostTerminationState.Reset();
+        var root = Path.Combine(Path.GetTempPath(), $"duck-controller-top-diagnostic-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        var composeFile = Path.Combine(root, "compose.yaml");
+        var diagnosticPath = Path.Combine(root, "match-controller-stop-diagnostics.json");
+        var builder = CreateBuilder();
+        var stack = new ComposeSimulationStack("duck-controller-top-diagnostic", composeFile, "docker",
+            stackId: "top-stack", runId: "top-run", unexpectedStopDiagnosticsPath: diagnosticPath);
+        _ = stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:locked", isOwner: true);
+        _ = stack.AddService(builder, "match-controller", "match-controller", image: null,
+            buildContext: root, usesBridgeNetwork: true);
+        var containerId = new string('f', 64);
+        var inspection = JsonSerializer.Serialize(new
+        {
+            Id = containerId,
+            Image = "sha256:" + new string('b', 64),
+            Config = new
+            {
+                Labels = new Dictionary<string, string>
+                {
+                    [DockerContainerSpec.OwnerLabel] = DockerContainerSpec.OwnerValue,
+                    [DockerContainerSpec.StackLabel] = stack.StackId,
+                    [DockerContainerSpec.RunLabel] = stack.RunId,
+                    [DockerContainerSpec.ResourceLabel] = "compose-match-controller",
+                    ["com.docker.compose.project"] = stack.ProjectName,
+                    ["com.docker.compose.service"] = "match-controller",
+                },
+            },
+            State = new { Status = "exited", ExitCode = 139, OOMKilled = false },
+        });
+        var runner = new FakeComposeCommandRunner(
+            runningServices: ["cm4-sim", "simulator", "game-controller", "crane"],
+            matchControllerContainerId: containerId,
+            matchControllerInspection: inspection,
+            throwMatchControllerTop: true);
+        using var app = builder.Build();
+        var owner = CreateOwner(app, stack, runner, TimeSpan.FromMilliseconds(10));
+
+        try
+        {
+            await RunUntilMonitorStopsAndCleanupAsync(app, owner);
+
+            Assert.Equal(1, AppHostTerminationState.ExitCode);
+            Assert.Contains(runner.Calls, call => call.Contains("top", StringComparer.Ordinal));
+            Assert.Contains(runner.Calls, call => call.Contains("down", StringComparer.Ordinal));
+            Assert.False(File.Exists(diagnosticPath));
+        }
+        finally
+        {
+            if (File.Exists(diagnosticPath)) File.Delete(diagnosticPath);
+            if (File.Exists(composeFile)) File.Delete(composeFile);
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }
@@ -838,6 +924,8 @@ public sealed class ComposeSimulationStackTests
         string? matchControllerContainerId = null,
         string? matchControllerInspection = null,
         string? matchControllerLogs = null,
+        string? matchControllerTop = null,
+        bool throwMatchControllerTop = false,
         bool failMatchControllerInspection = false) : IComposeCommandRunner
     {
         /// <summary>Compose CLI に渡された引数列を記録します。</summary>
@@ -886,6 +974,12 @@ public sealed class ComposeSimulationStackTests
                 return Task.FromResult(failMatchControllerInspection
                     ? new ComposeCommandResult(17, "", "simulated inspect failure")
                     : new ComposeCommandResult(0, matchControllerInspection ?? "", ""));
+            }
+            if (arguments.Contains("top", StringComparer.Ordinal))
+            {
+                if (throwMatchControllerTop)
+                    throw new IOException("simulated docker top failure");
+                return Task.FromResult(new ComposeCommandResult(0, matchControllerTop ?? "COMMAND\ndotnet", ""));
             }
             if (arguments.Contains("logs", StringComparer.Ordinal))
             {

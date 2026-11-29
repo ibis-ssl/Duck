@@ -17,7 +17,7 @@ namespace Duck.Testing.RefereeDriver.Hosting;
 internal static class RefereeDriverApplication
 {
     /// <summary>明示有効化時だけ構成を検査し、単一受信・API観測・内部診断を登録する。</summary>
-    internal static WebApplication Build(WebApplicationBuilder builder)
+    internal static WebApplication Build(WebApplicationBuilder builder, Action<string>? relayStartupMarkerWriter = null)
     {
         var configuration = builder.Configuration;
         var enabled = bool.TryParse(configuration["RefereeDriver:Enabled"], out var selectedDriver) && selectedDriver;
@@ -29,7 +29,8 @@ internal static class RefereeDriverApplication
 
         if (!enabled)
         {
-            AddSimulationControlRelay(builder, configuration["SimulationControlRelay:SimulatorHost"] ?? "simulator");
+            AddSimulationControlRelay(builder, configuration["SimulationControlRelay:SimulatorHost"] ?? "simulator",
+                relayStartupMarkerWriter, emitStartupMarkers: true);
             return builder.Build();
         }
 
@@ -103,7 +104,7 @@ internal static class RefereeDriverApplication
                     simulationRelayEnabled)
                 {
                     var simulatorHost = configuration["MatchController:SimulatorHost"] ?? "simulator";
-                    AddSimulationControlRelay(builder, simulatorHost);
+                    AddSimulationControlRelay(builder, simulatorHost, relayStartupMarkerWriter, emitStartupMarkers: false);
                 }
                 builder.Services.AddHostedService<MatchControllerWorker>();
             }
@@ -118,14 +119,30 @@ internal static class RefereeDriverApplication
         return app;
     }
 
-    private static void AddSimulationControlRelay(WebApplicationBuilder builder, string simulatorHost)
+    private static void AddSimulationControlRelay(
+        WebApplicationBuilder builder,
+        string simulatorHost,
+        Action<string>? startupMarkerWriter,
+        bool emitStartupMarkers)
     {
+        Action<string>? markerWriter = emitStartupMarkers ? startupMarkerWriter : static _ => { };
+        if (emitStartupMarkers)
+        {
+            SimulationControlRelayStartupDiagnostics.Write(
+                SimulationControlRelayStartupDiagnostics.ManagedEntryPointReached, markerWriter);
+        }
         var simulatorAddress = Dns.GetHostAddresses(simulatorHost)
             .FirstOrDefault(address => address.AddressFamily == AddressFamily.InterNetwork)
             ?? throw new InvalidOperationException($"Simulator host '{simulatorHost}' did not resolve to IPv4.");
+        if (emitStartupMarkers)
+        {
+            SimulationControlRelayStartupDiagnostics.Write(SimulationControlRelayStartupDiagnostics.SimulatorResolved,
+                markerWriter);
+        }
         builder.Services.AddSingleton(provider => new SimulationControlDatagramRelay(
             simulatorAddress,
-            logger: provider.GetRequiredService<ILogger<SimulationControlDatagramRelay>>()));
+            logger: provider.GetRequiredService<ILogger<SimulationControlDatagramRelay>>(),
+            startupMarkerWriter: markerWriter));
         builder.Services.AddHostedService(provider =>
             provider.GetRequiredService<SimulationControlDatagramRelay>());
     }
