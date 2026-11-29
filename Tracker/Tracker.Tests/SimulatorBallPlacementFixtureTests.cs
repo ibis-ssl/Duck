@@ -5,6 +5,105 @@ namespace Tracker.Tests;
 
 public sealed class SimulatorBallPlacementFixtureTests
 {
+    [Fact]
+    public async Task WindowsConsumesNaturalGoalAndHandlesLaterOppositeGoalWithoutHalfTimeTeleport()
+    {
+        var sender = new RecordingSimulatorControlClient();
+        var blueGoal = ScoreSnapshot();
+        var blueApi = CurrentApiSnapshot();
+        var yellowGoal = blueGoal with { CommandCounter = 21, PacketTimestamp = 210,
+            YellowScore = 1, NextCommand = Referee.Types.Command.PrepareKickoffBlue };
+        var yellowApi = blueApi with { YellowScore = 1, NextCommandForTeam = "BLUE" };
+        var yellowBlocked = BlockedKickoff() with { YellowScore = 1, NextCommandForTeam = "BLUE",
+            ContinueActions = [new("NEXT_COMMAND", "BLUE", "BLOCKED", true, ["Ball is away from placement pos"])] };
+        var fixture = WindowsFixture(new SequenceControlClient(ReadyKickoff(), yellowBlocked), sender);
+        await fixture.ObserveAsync(new(10, blueGoal, "Stop", "Stop", "NORMAL_FIRST_HALF", null, blueApi), default);
+        await fixture.ObserveAsync(new(11, yellowGoal, "Stop", "Stop", "NORMAL_FIRST_HALF", null, yellowApi), default);
+        Assert.Equal(1, sender.SendCalls);
+        Assert.Equal(1u, fixture.Events.Last().YellowScore);
+
+        sender = new();
+        fixture = WindowsFixture(new SequenceControlClient(ReadyKickoff(), BlockedBlueSecondHalfKickoff()), sender);
+        await fixture.ObserveAsync(new(10, blueGoal, "Stop", "Stop", "NORMAL_FIRST_HALF", null, blueApi), default);
+        var half = blueGoal with { Stage = Referee.Types.Stage.NormalSecondHalfPre, CommandCounter = 30,
+            PacketTimestamp = 300, NextCommand = Referee.Types.Command.PrepareKickoffBlue };
+        await fixture.ObserveAsync(new(11, half, "Stop", "Stop", "NORMAL_SECOND_HALF_PRE", null, BlueSecondHalfKickoffApi()), default);
+        Assert.Equal(0, sender.SendCalls);
+    }
+
+    [Fact]
+    public async Task WindowsClosesUnconfirmedOfficialEpisodeBeforeIndependentGoal()
+    {
+        var sender = new RecordingSimulatorControlClient();
+        var officialState = new GameControllerContinuationState("BallPlacement", "BallPlacement",
+            "NORMAL_FIRST_HALF", null, [], "DIRECT", "BLUE", 0, 0, 2.5f, -1.25f);
+        var fixture = WindowsFixture(new SequenceControlClient(officialState, BlockedKickoff()), sender, official: true);
+        var udp = new RefereeCommandSnapshot(Referee.Types.Command.BallPlacementYellow, 10,
+            Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 100,
+            NextCommand: Referee.Types.Command.DirectFreeBlue, DesignatedPositionX: 2500, DesignatedPositionY: -1250);
+        var api = new GameControllerMatchSnapshot(GameControllerCommandKind.BallPlacement,
+            GameControllerMatchPhase.BallPlacement, "NORMAL_FIRST_HALF", NextCommand: "DIRECT",
+            NextCommandForTeam: "BLUE", BlueScore: 0, YellowScore: 0, PlacementX: 2.5f, PlacementY: -1.25f,
+            CommandForTeam: "YELLOW", PhaseForTeam: "YELLOW");
+        await fixture.ObserveAsync(new(1, udp, "BallPlacement", "BallPlacement", "NORMAL_FIRST_HALF", null, api), default);
+        await fixture.ObserveAsync(new(2, ScoreSnapshot(), "Stop", "Stop", "NORMAL_FIRST_HALF", null, CurrentApiSnapshot()), default);
+        Assert.Equal(2, sender.SendCalls);
+        Assert.Equal("unconfirmed_closed", fixture.Events[0].Status);
+        Assert.Equal("goal_center", fixture.Events[1].PlacementKind);
+        Assert.Equal("sent_unconfirmed", fixture.Events[1].Status);
+    }
+
+    [Theory]
+    [InlineData(false, false, "send_outcome_unknown")]
+    [InlineData(true, false, "identity_lost")]
+    [InlineData(true, true, "sent_unconfirmed")]
+    public async Task WindowsDispatchRecordsLocalCompletionAndIdentitySeparately(bool sendCompletes, bool sameIdentity, string status)
+    {
+        var sender = new RecordingSimulatorControlClient();
+        var calls = 0;
+        var fixture = new BallPlacementFixtureCore(
+            new RefereeDriverFixture(new EmptyRefereeSource(), new SequenceControlClient(BlockedKickoff())),
+            _ => Task.FromResult(++calls == 1 || sameIdentity), _ => Task.FromResult(true),
+            (x, y, token) => sendCompletes ? sender.SendBallToPositionAsync(x, y, token) : throw new OperationCanceledException(),
+            (_, _) => Task.CompletedTask, new string('a', 64), "run-a",
+            new(Referee.Types.Command.NormalStart, 9, Stage: Referee.Types.Stage.NormalFirstHalf),
+            BallPlacementModes.WindowsDefault, false);
+        var observation = new RefereeLifecycleObservation(10, ScoreSnapshot(), "Stop", "Stop", "NORMAL_FIRST_HALF", null, CurrentApiSnapshot());
+        if (status == "sent_unconfirmed") await fixture.ObserveAsync(observation, default);
+        else await Assert.ThrowsAnyAsync<Exception>(() => fixture.ObserveAsync(observation, default));
+        var result = Assert.Single(fixture.Events);
+        Assert.Equal(status, result.Status);
+        Assert.NotNull(result.DispatchEvidence!.SendStartedAtUtc);
+        Assert.Equal(sendCompletes, result.DispatchEvidence.SendCompletedAtUtc.HasValue);
+    }
+
+    [Theory]
+    [InlineData(false, "identity_lost_before_send")]
+    [InlineData(true, "identity_unconfirmed_before_send")]
+    public async Task WindowsBlocksDispatchAndRecordsPrecheckFailure(bool throws, string status)
+    {
+        var sender = new RecordingSimulatorControlClient();
+        var fixture = new BallPlacementFixtureCore(
+            new RefereeDriverFixture(new EmptyRefereeSource(), new SequenceControlClient(BlockedKickoff())),
+            _ => throws ? Task.FromException<bool>(new OperationCanceledException()) : Task.FromResult(false),
+            _ => Task.FromResult(true), sender.SendBallToPositionAsync, (_, _) => Task.CompletedTask,
+            new string('a', 64), "run-a", new(Referee.Types.Command.NormalStart, 9, Stage: Referee.Types.Stage.NormalFirstHalf),
+            BallPlacementModes.WindowsDefault, false);
+        await Assert.ThrowsAnyAsync<Exception>(() => fixture.ObserveAsync(
+            new(10, ScoreSnapshot(), "Stop", "Stop", "NORMAL_FIRST_HALF", null, CurrentApiSnapshot()), default));
+        Assert.Equal(0, sender.SendCalls);
+        var result = Assert.Single(fixture.Events);
+        Assert.Equal(status, result.Status);
+        Assert.Null(result.DispatchEvidence);
+    }
+
+    private static BallPlacementFixtureCore WindowsFixture(IGameControllerControlClient control,
+        RecordingSimulatorControlClient sender, bool official = false) =>
+        new(new RefereeDriverFixture(new EmptyRefereeSource(), control), _ => Task.FromResult(true),
+            _ => Task.FromResult(true), sender.SendBallToPositionAsync, (_, _) => Task.CompletedTask,
+            new string('a', 64), "run-a", new(Referee.Types.Command.NormalStart, 9, Stage: Referee.Types.Stage.NormalFirstHalf),
+            new(true, official), false);
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]

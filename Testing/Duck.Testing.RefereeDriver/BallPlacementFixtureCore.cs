@@ -56,6 +56,7 @@ internal class BallPlacementFixtureCore(
         }.ToByteArray();
     }
 
+    private WindowsGoalEpisode? windowsGoal;
     private uint handledBlueScore = baselineSnapshot.BlueScore;
     private uint handledYellowScore = baselineSnapshot.YellowScore;
     private PendingPlacement? pending;
@@ -145,22 +146,46 @@ internal class BallPlacementFixtureCore(
         var isPendingSecondHalfKickoff = secondHalfEpisodeStillActive &&
             observation.Udp.NextCommand == Referee.Types.Command.PrepareKickoffBlue;
 
+        var udp = observation.Udp;
+        // Windows consumes every observed score transition, even if the goal STOP was missed
+        // or the controller naturally left it. Only the precise scored STOP episode may send.
+        if (!includeOtherFixtures)
+        {
+            if (udp.BlueScore != handledBlueScore || udp.YellowScore != handledYellowScore)
+            {
+                var expected = udp.BlueScore > handledBlueScore && udp.YellowScore == handledYellowScore ? "YELLOW" :
+                    udp.YellowScore > handledYellowScore && udp.BlueScore == handledBlueScore ? "BLUE" : null;
+                windowsGoal = expected is not null && IsWindowsGoalStop(observation, expected)
+                    ? new(handledBlueScore, handledYellowScore, udp, expected) : null;
+                handledBlueScore = udp.BlueScore;
+                handledYellowScore = udp.YellowScore;
+            }
+            if (windowsGoal is { } goal && (goal.Stop.Stage != udp.Stage ||
+                goal.Stop.CommandCounter != udp.CommandCounter || !IsWindowsGoalStop(observation, goal.Team)))
+                windowsGoal = null;
+        }
+
         PendingPlacement? superseded = null;
         if (pending is { } outstanding)
         {
             TraceFixture("pending_confirmation_enter", observation);
             await ConfirmPlacementAsync(observation, outstanding, cancellationToken).ConfigureAwait(false);
             TraceFixture("pending_confirmation_return", observation);
-            if (pending is null || !IsNewOfficialPlacementEpisode(observation, outstanding))
+            if (!includeOtherFixtures && pending is not null && IsNewWindowsPlacementContext(observation, outstanding))
+            {
+                ReplacePendingEvent(outstanding, observation, "unconfirmed_closed",
+                    "A later fresh score/stage context closed the previous placement; success was not observed.");
+                pending = null;
+            }
+            else if (pending is null || !IsNewOfficialPlacementEpisode(observation, outstanding))
                 return;
 
             // GC may fail/cancel a placement and select a different restart. A later official
             // request must still pass the full UDP/API/control and simulator-identity checks below.
             // Do not pretend that the earlier placement succeeded.
-            superseded = outstanding;
+            if (pending is not null) superseded = outstanding;
         }
 
-        var udp = observation.Udp;
         if (udp.BlueScore < handledBlueScore || udp.YellowScore < handledYellowScore)
         {
             handledBlueScore = udp.BlueScore;
@@ -168,7 +193,9 @@ internal class BallPlacementFixtureCore(
             return;
         }
 
-        var hasScoreIncrease = udp.BlueScore > handledBlueScore || udp.YellowScore > handledYellowScore;
+        var hasScoreIncrease = includeOtherFixtures
+            ? udp.BlueScore > handledBlueScore || udp.YellowScore > handledYellowScore
+            : windowsGoal is not null;
         var isOfficialPlacement = TryGetPlacementTeam(udp.Command, out var placementTeam);
         string? penaltyTeam = null;
         var isPenaltySetup = includeOtherFixtures && TryGetPenaltyTeam(udp.NextCommand, out penaltyTeam) &&
@@ -192,6 +219,7 @@ internal class BallPlacementFixtureCore(
             {
                 handledBlueScore = udp.BlueScore;
                 handledYellowScore = udp.YellowScore;
+                windowsGoal = null;
             }
             Events.Add(new("disabled", udp.BlueScore, udp.YellowScore, udp.CommandCounter,
                 observation.RequestSequence, containerId, runId, "Placement assistance disabled.",
@@ -212,10 +240,13 @@ internal class BallPlacementFixtureCore(
             : isPenaltySetup
                 ? IsEligiblePenaltySetup(udp, api, action, out placementX, out placementY,
                     out penaltyTeam, out reason)
-                : IsEligiblePlacement(udp, api, action, handledBlueScore, handledYellowScore,
-                    isPendingSecondHalfKickoff, out placementX, out placementY, out reason);
+                : IsEligiblePlacement(udp, api, action, windowsGoal?.PreviousBlueScore ?? handledBlueScore,
+                    windowsGoal?.PreviousYellowScore ?? handledYellowScore, isPendingSecondHalfKickoff, out placementX, out placementY, out reason);
         if (!eligible)
         {
+            if (!includeOtherFixtures && windowsGoal is { } scored && !isOfficialPlacement &&
+                IsNaturallyReady(observation, action, scored.Team))
+                windowsGoal = null;
             TraceFixture("not_sent", observation, reason);
             if (reportedNotSent.Add((udp.BlueScore, udp.YellowScore, udp.Stage)))
                 Events.Add(new("not_sent", udp.BlueScore, udp.YellowScore, udp.CommandCounter,
@@ -224,30 +255,92 @@ internal class BallPlacementFixtureCore(
             return;
         }
 
-        if (!await isCurrentSimulator(cancellationToken).ConfigureAwait(false))
+        bool identityBeforeSend;
+        try { identityBeforeSend = await isCurrentSimulator(cancellationToken).ConfigureAwait(false); }
+        catch (Exception exception)
         {
-            if (reportedNotSent.Add((udp.BlueScore, udp.YellowScore, udp.Stage)))
-                Events.Add(new("not_sent", udp.BlueScore, udp.YellowScore, udp.CommandCounter,
+            if (!includeOtherFixtures)
+                Events.Add(new("identity_unconfirmed_before_send", udp.BlueScore, udp.YellowScore, udp.CommandCounter,
+                    observation.RequestSequence, containerId, runId,
+                    $"No dispatch: identity check interrupted ({exception.GetType().Name}).",
+                    PlacementKind: placementKind, PlacementActor: "none", ContinuationAtDecision: action));
+            throw;
+        }
+        if (!identityBeforeSend)
+        {
+            if (!includeOtherFixtures || reportedNotSent.Add((udp.BlueScore, udp.YellowScore, udp.Stage)))
+                Events.Add(new(includeOtherFixtures ? "not_sent" : "identity_lost_before_send", udp.BlueScore, udp.YellowScore, udp.CommandCounter,
                     observation.RequestSequence, containerId, runId,
                     "Simulator identity changed or is no longer Running.",
                     PlacementKind: placementKind, PlacementActor: "none", ContinuationAtDecision: action));
+            if (!includeOtherFixtures)
+                throw new InvalidOperationException("Verified simulator placement target identity changed before dispatch.");
             return;
         }
 
         handledBlueScore = udp.BlueScore;
         handledYellowScore = udp.YellowScore;
         pendingSecondHalfKickoff = null;
+        windowsGoal = null;
         if (isOfficialPlacement)
             handledOfficialPlacements.Add((udp.CommandCounter, udp.Command));
         if (isPenaltySetup)
             handledPenaltySetups.Add((udp.CommandCounter, udp.NextCommand!.Value));
         TraceFixture("placement_send_enter", observation, new { X = placementX, Y = placementY });
         var sendStartedAtUtc = DateTimeOffset.UtcNow;
-        await sendBall(placementX, placementY, cancellationToken).ConfigureAwait(false);
-        var sendCompletedAtUtc = DateTimeOffset.UtcNow;
-        TraceFixture("placement_send_return", observation, new { X = placementX, Y = placementY });
-        if (!await isCurrentSimulator(cancellationToken).ConfigureAwait(false))
+        DateTimeOffset? sendCompletedAtUtc = null;
+        var dispatch = new SimulatorPlacementDispatchEvidence(
+            runId, observation.RequestSequence, sendStartedAtUtc, null,
+            udp.Command.ToString(), udp.CommandCounter, udp.PacketTimestamp, udp.Stage?.ToString(),
+            udp.NextCommand?.ToString(), udp.BlueScore, udp.YellowScore,
+            api!.Command.ToString(), api.Phase.ToString(), api.Stage, api.NextCommand, api.NextCommandForTeam,
+            api.CommandForTeam, api.BlueScore, api.YellowScore, placementX, placementY);
+        var started = new BallPlacementFixtureEvent("send_started", udp.BlueScore, udp.YellowScore,
+            udp.CommandCounter, observation.RequestSequence, containerId, runId, "Ball-only dispatch started.",
+            dispatch, PlacementKind: placementKind, PlacementActor: "simulator_fixture", ContinuationAtDecision: action);
+        var dispatchIndex = Events.Count;
+        if (!includeOtherFixtures) Events.Add(started);
+        try
+        {
+            await sendBall(placementX, placementY, cancellationToken).ConfigureAwait(false);
+            sendCompletedAtUtc = DateTimeOffset.UtcNow;
+            TraceFixture("placement_send_return", observation, new { X = placementX, Y = placementY });
+            if (!includeOtherFixtures) Events[dispatchIndex] = started with
+            {
+                Status = "sent_unconfirmed",
+                Reason = "Local send completed; delivery and simulator identity after send are not yet confirmed.",
+                DispatchEvidence = dispatch with { SendCompletedAtUtc = sendCompletedAtUtc },
+            };
+        }
+        catch (Exception exception)
+        {
+            if (!includeOtherFixtures) Events[dispatchIndex] = started with
+            {
+                Status = "send_outcome_unknown",
+                Reason = $"Dispatch interrupted ({exception.GetType().Name}); application is not established.",
+            };
+            throw;
+        }
+        bool current;
+        try { current = await isCurrentSimulator(cancellationToken).ConfigureAwait(false); }
+        catch (Exception exception)
+        {
+            if (!includeOtherFixtures) Events[dispatchIndex] = Events[dispatchIndex] with
+            {
+                Status = "identity_unconfirmed",
+                Reason = $"Local send completed, post-send identity could not be checked ({exception.GetType().Name}).",
+            };
+            throw;
+        }
+        if (!current)
+        {
+            if (!includeOtherFixtures) Events[dispatchIndex] = Events[dispatchIndex] with
+            {
+                Status = "identity_lost",
+                Reason = "Local send completed, but verified simulator/transfer namespace identity changed.",
+            };
             throw new InvalidOperationException("Simulator identity changed while sending the official ball-placement fixture.");
+        }
 
         if (superseded is not null)
         {
@@ -267,32 +360,56 @@ internal class BallPlacementFixtureCore(
             udp.CommandCounter, observation.RequestSequence, containerId,
             runId,
             $"Sent ball-only TeleportBall({placementX.ToString(CultureInfo.InvariantCulture)},{placementY.ToString(CultureInfo.InvariantCulture)}) on simulator SSL control port 10300.",
-            new SimulatorPlacementDispatchEvidence(
-                runId,
-                observation.RequestSequence,
-                sendStartedAtUtc,
-                sendCompletedAtUtc,
-                udp.Command.ToString(),
-                udp.CommandCounter,
-                udp.PacketTimestamp,
-                udp.Stage?.ToString(),
-                udp.NextCommand?.ToString(),
-                udp.BlueScore,
-                udp.YellowScore,
-                observation.ApiSnapshot!.Command.ToString(),
-                observation.ApiSnapshot.Phase.ToString(),
-                observation.ApiSnapshot.Stage,
-                observation.ApiSnapshot.NextCommand,
-                observation.ApiSnapshot.NextCommandForTeam,
-                observation.ApiSnapshot.CommandForTeam,
-                observation.ApiSnapshot.BlueScore,
-                observation.ApiSnapshot.YellowScore,
-                placementX,
-                placementY), PlacementKind: placementKind, PlacementActor: "simulator_fixture", ContinuationAtDecision: action);
-        Events.Add(sent);
+            dispatch with { SendCompletedAtUtc = sendCompletedAtUtc }, PlacementKind: placementKind,
+            PlacementActor: "simulator_fixture", ContinuationAtDecision: action);
+        if (includeOtherFixtures) Events.Add(sent);
+        else Events[dispatchIndex] = sent;
         pending = new(sent, observation.ApiSnapshot, observation.RequestSequence, placementX, placementY,
             isOfficialPlacement ? placementTeam : null,
             isPenaltySetup ? penaltyTeam : restartTeam, udp.PacketTimestamp, isPenaltySetup);
+    }
+
+    private sealed record WindowsGoalEpisode(uint PreviousBlueScore, uint PreviousYellowScore,
+        RefereeCommandSnapshot Stop, string Team);
+
+    private static bool IsWindowsGoalStop(RefereeLifecycleObservation observation, string team)
+    {
+        var udp = observation.Udp;
+        return udp.Stage is Referee.Types.Stage.NormalFirstHalf or Referee.Types.Stage.NormalSecondHalf &&
+            udp.Command is Referee.Types.Command.Stop or Referee.Types.Command.Halt &&
+            udp.NextCommand == (team == "BLUE" ? Referee.Types.Command.PrepareKickoffBlue : Referee.Types.Command.PrepareKickoffYellow);
+    }
+
+    private static bool IsNaturallyReady(RefereeLifecycleObservation observation, GameControllerContinuationState? state, string team) =>
+        state is { Command: "Stop", Phase: "Stop", NextCommand: "KICKOFF" } &&
+        state.Stage == observation.ApiSnapshot?.Stage && state.NextCommandForTeam == team &&
+        state.BlueScore == observation.Udp.BlueScore && state.YellowScore == observation.Udp.YellowScore &&
+        state.ContinueActions.Any(action => action.Type == "NEXT_COMMAND" && action.ForTeam == team &&
+            action.State is "READY_AUTO" or "READY_MANUAL" && !action.HasContinuationIssues);
+
+    private static bool IsNewWindowsPlacementContext(RefereeLifecycleObservation observation, PendingPlacement outstanding)
+    {
+        var udp = observation.Udp;
+        var api = observation.ApiSnapshot;
+        return observation.RequestSequence > outstanding.RequestSequence &&
+            udp.CommandCounter > outstanding.Event.CommandCounter &&
+            outstanding.PacketTimestamp is { } before && udp.PacketTimestamp is { } after && after > before &&
+            api is not null && GameControllerStateMapping.MatchesUdpCommand(api, udp) &&
+            GameControllerStateMapping.TryParseStage(api.Stage, out var stage) && stage == udp.Stage &&
+            api.BlueScore == udp.BlueScore && api.YellowScore == udp.YellowScore &&
+            (udp.BlueScore != outstanding.Event.BlueScore || udp.YellowScore != outstanding.Event.YellowScore ||
+                api.Stage != outstanding.ApiSnapshot?.Stage);
+    }
+
+    private void ReplacePendingEvent(PendingPlacement outstanding, RefereeLifecycleObservation observation,
+        string status, string reason)
+    {
+        var index = Events.FindLastIndex(item => item.Status == "sent_unconfirmed" &&
+            item.CommandCounter == outstanding.Event.CommandCounter);
+        if (index >= 0) Events[index] = outstanding.Event with
+        {
+            Status = status, ObservationSequence = observation.RequestSequence, Reason = reason,
+        };
     }
 
     internal static bool IsEligibleGoalPlacement(
@@ -654,7 +771,11 @@ internal class BallPlacementFixtureCore(
 
         TraceFixture("confirmation_identity_enter", observation);
         if (!await isCurrentSimulator(cancellationToken).ConfigureAwait(false))
+        {
+            if (!includeOtherFixtures)
+                ReplacePendingEvent(outstanding, observation, "identity_lost", "Simulator identity changed before placement confirmation.");
             throw new InvalidOperationException("Simulator identity changed before the fresh placement confirmation.");
+        }
         TraceFixture("confirmation_identity_return", observation);
         TraceFixture("confirmation_control_enter", observation);
         var continuation = await driver.ReadContinuationStateAsync(cancellationToken).ConfigureAwait(false);
@@ -693,7 +814,11 @@ internal class BallPlacementFixtureCore(
         }
 
         if (!await isCurrentSimulator(cancellationToken).ConfigureAwait(false))
+        {
+            if (!includeOtherFixtures)
+                ReplacePendingEvent(outstanding, observation, "identity_lost", "Simulator identity changed while confirming placement.");
             throw new InvalidOperationException("Simulator identity changed while confirming ball placement.");
+        }
 
         var index = Events.FindLastIndex(item => item.Status == "sent_unconfirmed" &&
             item.CommandCounter == outstanding.Event.CommandCounter);

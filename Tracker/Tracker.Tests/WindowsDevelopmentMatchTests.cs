@@ -332,6 +332,75 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.DoesNotContain("foreign/simulator", Assert.Single(logger.Entries), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void MissedFirstGoalStopDoesNotLoseNextOppositeGoal()
+    {
+        var baseline = new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 10,
+            Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 100);
+        var witness = new WindowsGoalPlacementObservation(baseline);
+        var first = baseline with { CommandCounter = 12, PacketTimestamp = 120, BlueScore = 1 };
+        var running = new GameControllerMatchSnapshot(GameControllerCommandKind.NormalStart,
+            GameControllerMatchPhase.Running, "NORMAL_FIRST_HALF", BlueScore: 1, YellowScore: 0);
+        Assert.False(witness.Observe(new(1, first, "NormalStart", "Running", "NORMAL_FIRST_HALF", null, running)));
+        Assert.Null(Assert.Single(witness.Events).Stop);
+        var second = first with { Command = Referee.Types.Command.Stop, CommandCounter = 21, PacketTimestamp = 210,
+            YellowScore = 1, NextCommand = Referee.Types.Command.PrepareKickoffBlue };
+        var stop = new GameControllerMatchSnapshot(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop,
+            "NORMAL_FIRST_HALF", NextCommand: "KICKOFF", NextCommandForTeam: "BLUE",
+            BlueScore: 1, YellowScore: 1, PlacementX: 0, PlacementY: 0);
+        Assert.True(witness.Observe(new(2, second, "Stop", "Stop", "NORMAL_FIRST_HALF", null, stop)));
+        Assert.Equal(2, witness.Events.Count);
+        Assert.Equal(second, witness.Events[1].Stop);
+        Assert.Equal("BLUE", witness.Events[1].ExpectedTeam);
+    }
+
+    [Fact]
+    public void NonfiniteVisionSampleDoesNotPreventEntireResultSerialization()
+    {
+        var baseline = new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 10,
+            Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 100);
+        var witness = new WindowsGoalPlacementObservation(baseline);
+        var stop = baseline with { Command = Referee.Types.Command.Stop, CommandCounter = 11,
+            PacketTimestamp = 110, YellowScore = 1, NextCommand = Referee.Types.Command.PrepareKickoffBlue };
+        var api = new GameControllerMatchSnapshot(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop,
+            "NORMAL_FIRST_HALF", NextCommand: "KICKOFF", NextCommandForTeam: "BLUE", BlueScore: 0, YellowScore: 1,
+            PlacementX: 0, PlacementY: 0);
+        Assert.True(witness.Observe(new(1, stop, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api)));
+        witness.RecordBaseline(new(1, 0, 1, [new(1000, 0)]));
+        witness.RecordCenterSample(new(2, 0, 2, [new(float.NaN, float.PositiveInfinity)]));
+        Assert.Null(Assert.Single(witness.Events).Center);
+        var json = WindowsDevelopmentMatch.SerializeMatchResult(new { status = "cancelled", goalPlacementObservations = witness.Events });
+        using var result = JsonDocument.Parse(json);
+        Assert.Equal("cancelled", result.RootElement.GetProperty("status").GetString());
+        var sample = result.RootElement.GetProperty("goalPlacementObservations")[0].GetProperty("lastBallSample");
+        Assert.Equal("NaN", sample.GetProperty("balls")[0].GetProperty("xmm").GetString());
+        Assert.Equal("Infinity", sample.GetProperty("balls")[0].GetProperty("ymm").GetString());
+    }
+
+    [Fact]
+    public void PlacementTargetPinsTransferAndRejectsDifferentNamespacesOrRestart()
+    {
+        var owner = new WindowsMatchPlacementIdentity(new string('a', 64), "owner-image", "time", 1, "bridge", "/netns/one", "net:[123]");
+        var simulator = new WindowsMatchPlacementIdentity(new string('b', 64), "sim-image", "time", 2,
+            "container:" + owner.ContainerId, null, "net:[123]");
+        var transfer = new WindowsMatchPlacementIdentity(new string('c', 64), "transfer-image", "time", 3,
+            "container:" + owner.ContainerId, null, "net:[123]");
+        var target = Assert.IsType<WindowsMatchPlacementTarget>(WindowsMatchPlacementTarget.Create(owner, simulator, transfer));
+        var args = target.CreateSendArguments([1, 2, 3]);
+        Assert.Equal(new[] { "exec", transfer.ContainerId, "dotnet", "/app/Duck.Testing.DevelopmentUdpTransfer.dll",
+            "--send-simulator-control", "AQID", "--expected-netns", "net:[123]" }, args);
+        Assert.Null(WindowsMatchPlacementTarget.Create(owner, simulator, transfer with { NetworkMode = "container:other" }));
+        Assert.Null(WindowsMatchPlacementTarget.Create(owner, simulator, transfer with { NetworkNamespace = "net:[999]" }));
+        Assert.Null(WindowsMatchPlacementTarget.Create(owner, simulator with { NetworkNamespace = null }, transfer));
+        Assert.False(Duck.Testing.DevelopmentUdpTransfer.UdpTransfer.MatchesNetworkNamespace("net:[123]", "net:[124]"));
+        Assert.False(Duck.Testing.DevelopmentUdpTransfer.UdpTransfer.MatchesNetworkNamespace("unexpected", "unexpected"));
+        Assert.True(Duck.Testing.DevelopmentUdpTransfer.UdpTransfer.MatchesNetworkNamespace("net:[123]", "net:[123]"));
+        Assert.Null(WindowsMatchPlacementTarget.Create(owner, simulator with { SandboxKey = "/netns/other" }, transfer));
+        Assert.Null(WindowsMatchPlacementTarget.Create(owner, simulator, transfer with { ContainerId = simulator.ContainerId }));
+        Assert.NotEqual(target, WindowsMatchPlacementTarget.Create(owner, simulator, transfer with { StartedAt = "later", Pid = 4 }));
+        Assert.NotEqual(target, WindowsMatchPlacementTarget.Create(owner with { StartedAt = "later", Pid = 5 }, simulator, transfer));
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
