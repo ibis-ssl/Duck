@@ -53,18 +53,77 @@ public sealed class SimulatorInitialSetupResponseTests
         var sender = new SimulatorBallControlClient((IPEndPoint)simulator.Client.LocalEndPoint!, timeout, clock);
         var receive = simulator.ReceiveAsync();
 
-        await sender.SendInitialOwnHalfSetupAsync(false, CancellationToken.None, CancellationToken.None);
-        await receive.WaitAsync(TimeSpan.FromSeconds(2));
+        Task<SimulatorResponseObservation?>? completion = null;
+        try
+        {
+            await sender.SendInitialOwnHalfSetupAsync(false, CancellationToken.None, CancellationToken.None);
+            await receive.WaitAsync(TimeSpan.FromSeconds(2));
 
-        var completion = sender.CompleteInitialSetupObservationAsync();
-        Assert.False(completion.IsCompleted);
-        clock.Advance(timeout - TimeSpan.FromTicks(1));
-        Assert.False(completion.IsCompleted);
-        clock.Advance(TimeSpan.FromTicks(1));
-        var observation = await completion.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal([timeout], clock.RegisteredDueTimes);
+            Assert.Equal(0, clock.FiredCount);
+            completion = sender.CompleteInitialSetupObservationAsync();
+            Assert.False(completion.IsCompleted);
+            clock.Advance(timeout - TimeSpan.FromTicks(1));
+            Assert.Equal(0, clock.FiredCount);
+            Assert.False(completion.IsCompleted);
+            clock.Advance(TimeSpan.FromTicks(1));
+            Assert.Equal(1, clock.FiredCount);
+            var observation = await completion.WaitAsync(TimeSpan.FromSeconds(2));
 
-        Assert.Equal("no_response_observed", observation!.Status);
-        Assert.Contains("within 0.04s", observation.Reason);
+            Assert.Equal("no_response_observed", observation!.Status);
+            Assert.Contains("within 0.04s", observation.Reason);
+        }
+        finally
+        {
+            await ReapObservationAsync(sender, clock, timeout, completion);
+        }
+    }
+
+    [Fact]
+    public async Task CompletingInitialSetupBeforeDeadlineStillObservesUdpResponse()
+    {
+        using var simulator = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var clock = new ManualDeadlineClock();
+        var timeout = TimeSpan.FromMilliseconds(40);
+        var sender = new SimulatorBallControlClient((IPEndPoint)simulator.Client.LocalEndPoint!, timeout, clock);
+
+        Task<SimulatorResponseObservation?>? completion = null;
+        try
+        {
+            await sender.SendInitialOwnHalfSetupAsync(false, CancellationToken.None, CancellationToken.None);
+            var sent = await simulator.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(2));
+
+            Assert.Equal([timeout], clock.RegisteredDueTimes);
+            Assert.Equal(0, clock.FiredCount);
+            completion = sender.CompleteInitialSetupObservationAsync();
+            clock.Advance(timeout - TimeSpan.FromTicks(1));
+            Assert.Equal(0, clock.FiredCount);
+
+            var response = new SimulatorResponse().ToByteArray();
+            await simulator.SendAsync(response, sent.RemoteEndPoint);
+            var observation = await completion.WaitAsync(TimeSpan.FromSeconds(2));
+
+            Assert.Equal("response_received", observation!.Status);
+            Assert.Equal(response.Length, observation.DatagramBytes);
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(response)), observation.ResponseDatagramSha256);
+            Assert.Equal(0, clock.FiredCount);
+        }
+        finally
+        {
+            await ReapObservationAsync(sender, clock, timeout, completion);
+        }
+    }
+
+    private static async Task ReapObservationAsync(
+        SimulatorBallControlClient sender,
+        ManualDeadlineClock clock,
+        TimeSpan timeout,
+        Task<SimulatorResponseObservation?>? completion)
+    {
+        completion ??= sender.CompleteInitialSetupObservationAsync();
+        if (clock.FiredCount == 0)
+            clock.Advance(timeout);
+        _ = await Record.ExceptionAsync(async () => await completion.WaitAsync(TimeSpan.FromSeconds(2)));
     }
 
     /// <summary>観測期限用の単発timerを実時間に依存せず進める。</summary>
@@ -72,14 +131,22 @@ public sealed class SimulatorInitialSetupResponseTests
     {
         private readonly object gate = new();
         private readonly List<ManualTimer> timers = [];
+        private readonly List<TimeSpan> registeredDueTimes = [];
         private long timestamp;
+        private int firedCount;
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override long GetTimestamp() { lock (gate) return timestamp; }
+        public IReadOnlyList<TimeSpan> RegisteredDueTimes { get { lock (gate) return registeredDueTimes.ToArray(); } }
+        public int FiredCount { get { lock (gate) return firedCount; } }
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
             var timer = new ManualTimer(this, callback, state);
-            lock (gate) timers.Add(timer);
+            lock (gate)
+            {
+                timers.Add(timer);
+                registeredDueTimes.Add(dueTime);
+            }
             timer.Change(dueTime, period);
             return timer;
         }
@@ -92,7 +159,10 @@ public sealed class SimulatorInitialSetupResponseTests
                 timestamp += elapsed.Ticks;
                 foreach (var timer in timers)
                     if (timer.TakeDueCallback(timestamp) is { } callback)
+                    {
                         callbacks.Add(callback);
+                        firedCount++;
+                    }
             }
             foreach (var callback in callbacks) callback();
         }
