@@ -3,6 +3,8 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Aspire.Hosting.ApplicationModel;
 using Duck.Testing.AppHost;
+using Duck.Testing.RefereeDriver;
+using Microsoft.Extensions.Configuration;
 using Duck.Testing.DevelopmentUdpTransfer;
 using System.Net;
 using System.Net.Sockets;
@@ -1078,6 +1080,9 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         builder.Services.AddHostedService(services => new WindowsDevelopmentMatch(
             stack, gameControllerEndpoint, duck.Resource.Name, healthEndpoint,
             windowsMatchDirectory, windowsMatchSourceCommit!, craneTeamName, preflight,
+            new BallPlacementModes(
+                builder.Configuration.GetValue("Testing:WindowsMatch:GoalCenterPlacement", BallPlacementModes.WindowsDefault.GoalCenter),
+                builder.Configuration.GetValue("Testing:WindowsMatch:OfficialBallPlacement", BallPlacementModes.WindowsDefault.OfficialPlacement)),
             services.GetRequiredService<ResourceNotificationService>(),
             services.GetRequiredService<IHostApplicationLifetime>(),
             services.GetRequiredService<ILogger<WindowsDevelopmentMatch>>()));

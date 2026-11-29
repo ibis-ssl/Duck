@@ -332,6 +332,57 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.DoesNotContain("foreign/simulator", Assert.Single(logger.Entries), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void MatchPlacementModesAreIndependent(bool disableGoal, bool enableOfficial)
+    {
+        var args = new List<string> { "--play-match" };
+        if (disableGoal) args.Add("--no-goal-center-placement");
+        if (enableOfficial) args.Add("--official-ball-placement");
+        var match = Launcher.Options.Parse(args.ToArray());
+        Assert.Equal(!disableGoal, match.GoalCenterPlacement);
+        Assert.Equal(enableOfficial, match.OfficialBallPlacement);
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--no-goal-center-placement"]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--official-ball-placement"]));
+        Assert.False(Launcher.Options.Parse(["--play-match", "--no-official-ball-placement"]).OfficialBallPlacement);
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--no-official-ball-placement"]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--official-ball-placement", "--no-official-ball-placement"]));
+        Assert.Equal(new BallPlacementModes(true, true), BallPlacementModes.ExistingHost);
+    }
+
+    [Fact]
+    public void YellowGoalCenterAndBlueKickoffAreIndependentEvidence()
+    {
+        var baseline = new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 10,
+            Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 100);
+        var witness = new WindowsGoalPlacementObservation(baseline);
+        var stop = baseline with { Command = Referee.Types.Command.Stop, CommandCounter = 11,
+            PacketTimestamp = 110, YellowScore = 1, NextCommand = Referee.Types.Command.PrepareKickoffBlue };
+        var stopApi = new GameControllerMatchSnapshot(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop,
+            "NORMAL_FIRST_HALF", NextCommand: "KICKOFF", NextCommandForTeam: "BLUE",
+            BlueScore: 0, YellowScore: 1, PlacementX: 0, PlacementY: 0);
+        Assert.True(witness.Observe(new(1, stop, "Stop", "Stop", "NORMAL_FIRST_HALF", null, stopApi)));
+        witness.RecordBaseline(new(1, 0, 1, [new(1500, 0)]));
+        witness.RecordCenterSample(new(2, 0, 1, [new(0, 0)]));
+        Assert.Null(Assert.Single(witness.Events).Center);
+        witness.RecordCenterSample(new(3, 0, 2, [new(0, 0)]));
+        Assert.NotNull(Assert.Single(witness.Events).Center);
+        Assert.Null(Assert.Single(witness.Events).NormalStart);
+        var prepare = stop with { Command = Referee.Types.Command.PrepareKickoffBlue,
+            CommandCounter = 12, PacketTimestamp = 120 };
+        var prepareApi = stopApi with { Command = GameControllerCommandKind.Kickoff,
+            Phase = GameControllerMatchPhase.Kickoff, PhaseForTeam = "BLUE", CommandForTeam = "BLUE" };
+        witness.Observe(new(2, prepare, "Kickoff", "Kickoff", "NORMAL_FIRST_HALF", null, prepareApi));
+        Assert.Null(Assert.Single(witness.Events).NormalStart);
+        var start = prepare with { Command = Referee.Types.Command.NormalStart, CommandCounter = 13, PacketTimestamp = 130 };
+        witness.Observe(new(3, start, "NormalStart", "Kickoff", "NORMAL_FIRST_HALF", null,
+            prepareApi with { Command = GameControllerCommandKind.NormalStart, CommandForTeam = "UNKNOWN" }));
+        Assert.Equal(start, Assert.Single(witness.Events).NormalStart);
+    }
+
     [Fact]
     public void MatchOptionUsesTheExistingOwnedWindowsSession()
     {

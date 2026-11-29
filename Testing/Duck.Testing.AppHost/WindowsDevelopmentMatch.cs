@@ -25,6 +25,7 @@ internal sealed class WindowsDevelopmentMatch(
     string sourceCommit,
     string yellowTeam,
     WindowsMatchPreflight preflight,
+    BallPlacementModes placementModes,
     ResourceNotificationService notifications,
     IHostApplicationLifetime lifetime,
     ILogger<WindowsDevelopmentMatch> logger) : BackgroundService
@@ -59,6 +60,8 @@ internal sealed class WindowsDevelopmentMatch(
         Task<WindowsMatchVisionObservationEvidence>? postSetupVisionTask = null;
         WindowsMatchVisionObservationEvidence? postSetupVision = null;
         string? failure = null;
+        BallPlacementFixtureCore? placementFixture = null;
+        WindowsGoalPlacementObservation? goalObservation = null;
         try
         {
             using var startup = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -150,6 +153,15 @@ internal sealed class WindowsDevelopmentMatch(
                 }
             }
 
+            var ownedSimulator = imageEvidence.Single(item => item.Service == "simulator" &&
+                item.VerificationStatus == "verified");
+            placementFixture = new BallPlacementFixtureCore(driver,
+                token => IsCurrentMatchSimulatorAsync(ownedSimulator, token),
+                token => IsCurrentMatchSimulatorAsync(ownedSimulator, token),
+                (x, y, token) => udp.SendSimulatorControlAsync(BallPlacementFixtureCore.CreateBallPlacementCommand(x, y), token),
+                (_, _) => throw new InvalidOperationException("Initial setup belongs to the Windows startup path."),
+                ownedSimulator.ContainerId, stack.RunId, initial.Udp, placementModes, includeOtherFixtures: false);
+            goalObservation = new WindowsGoalPlacementObservation(initial.Udp);
             stage = "match";
             logger.LogInformation("Windows match is in play and the stage clock is advancing.");
             using var match = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -159,6 +171,12 @@ internal sealed class WindowsDevelopmentMatch(
             termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, MaximumDuration, stoppingToken,
                 async (sample, token) =>
                 {
+                    var newGoal = goalObservation.Observe(sample);
+                    if (newGoal)
+                        goalObservation.RecordBaseline(await TryReadBallVisionAsync(udp, token));
+                    await placementFixture.ObserveAsync(sample, token);
+                    if (goalObservation.NeedsCenterSample)
+                        goalObservation.RecordCenterSample(await TryReadBallVisionAsync(udp, token));
                     // The shared continuation gate drives the normal stages. Centre the
                     // existing fixture again if the second-half preparation is blocked.
                     if (sample.Udp.Stage == Referee.Types.Stage.NormalSecondHalfPre &&
@@ -218,6 +236,8 @@ internal sealed class WindowsDevelopmentMatch(
                     visionBefore = before, visionAfter = after, firstVision, firstTracker, finalTracker, firstWorldModel, finalWorldModel,
                     kickoff, inPlayProgress = progress.Evidence, termination, continuationAtFailure,
                     startDiagnostics = startDiagnostics.Snapshot(), continuationDiagnostics, simulatorSetup, postSetupVision,
+                    placementModes, ballPlacementEvents = placementFixture?.Events,
+                    goalPlacementObservations = goalObservation?.Events,
                 }, JsonOptions),
                 new { actions = startDiagnostics.Snapshot(), simulatorSetup, postSetupVision },
                 continuationDiagnostics,
@@ -422,8 +442,36 @@ internal sealed class WindowsDevelopmentMatch(
         {
             var datagram = await udp.ObserveAsync("vision", token);
             if (SSL_WrapperPacket.Parser.ParseFrom(datagram).Detection is { } detection)
-                return new(detection.FrameNumber, detection.CameraId, detection.TCapture);
+                return new(detection.FrameNumber, detection.CameraId, detection.TCapture,
+                    detection.Balls.Select(ball => new WindowsMatchBallPosition(ball.X, ball.Y)).ToArray());
         }
+    }
+
+    private static async Task<WindowsMatchVisionSample?> TryReadBallVisionAsync(ComposeMatchUdp udp, CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(1));
+        try { return await ReadLinuxVisionAsync(udp, deadline.Token); }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { return null; }
+        catch (Exception exception) when (exception is InvalidDataException or FormatException or InvalidOperationException or Google.Protobuf.InvalidProtocolBufferException)
+        { return null; }
+    }
+
+    private async Task<bool> IsCurrentMatchSimulatorAsync(WindowsMatchRunningImageEvidence expected, CancellationToken token)
+    {
+        if (expected.ContainerId is not { Length: 64 } id || expected.RuntimeImage is null)
+            return false;
+        var current = await ComposeAsync(token, "ps", "--quiet", "simulator");
+        if (current != id)
+            return false;
+        var json = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
+            ["inspect", "--type", "container", "--format", "{{json .}}", id], token);
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        return HasOwnedContainerLabels(root, "simulator") &&
+            ReadInspectString(root, "Id") == id && ReadInspectString(root, "Image") == expected.RuntimeImage &&
+            root.TryGetProperty("State", out var state) && ReadInspectString(state, "Status") == "running" &&
+            (!state.TryGetProperty("Health", out var health) || ReadInspectString(health, "Status") != "unhealthy");
     }
 
     private async Task VerifyRunningImagesAsync(List<WindowsMatchRunningImageEvidence> evidence, CancellationToken token)
@@ -706,7 +754,91 @@ internal sealed record WindowsMatchRunningImageEvidence(
 }
 
 internal sealed record WindowsMatchTrackerSample(string SourceName, string Uuid, uint FrameNumber, double Timestamp);
-internal sealed record WindowsMatchVisionSample(uint FrameNumber, uint CameraId, double CaptureTime);
+internal sealed record WindowsMatchBallPosition(float Xmm, float Ymm);
+internal sealed record WindowsMatchVisionSample(uint FrameNumber, uint CameraId, double CaptureTime,
+    IReadOnlyList<WindowsMatchBallPosition>? Balls = null);
+internal sealed record WindowsGoalPlacementEvidence(uint BlueScore, uint YellowScore, string ExpectedTeam,
+    RefereeCommandSnapshot Stop, WindowsMatchVisionSample? Baseline = null,
+    WindowsMatchVisionSample? Center = null, WindowsMatchVisionSample? LastBallSample = null, RefereeCommandSnapshot? Prepare = null,
+    RefereeCommandSnapshot? NormalStart = null);
+
+/// <summary>Observational only: a measured center and the actual kickoff are independent evidence.</summary>
+internal sealed class WindowsGoalPlacementObservation(RefereeCommandSnapshot baseline)
+{
+    private uint blue = baseline.BlueScore, yellow = baseline.YellowScore;
+    private bool prepareArmed;
+    internal List<WindowsGoalPlacementEvidence> Events { get; } = [];
+    private WindowsGoalPlacementEvidence? Current => Events.LastOrDefault();
+    internal bool NeedsCenterSample { get; private set; }
+
+    internal bool Observe(RefereeLifecycleObservation observation)
+    {
+        var udp = observation.Udp;
+        var api = observation.ApiSnapshot;
+        var expectedTeam = udp.BlueScore > blue && udp.YellowScore == yellow ? "YELLOW" :
+            udp.YellowScore > yellow && udp.BlueScore == blue ? "BLUE" : null;
+        if (expectedTeam is not null && udp.Command == Referee.Types.Command.Stop &&
+            udp.NextCommand == (expectedTeam == "BLUE" ? Referee.Types.Command.PrepareKickoffBlue : Referee.Types.Command.PrepareKickoffYellow) &&
+            api is { Command: GameControllerCommandKind.Stop, NextCommand: "KICKOFF" } &&
+            api.NextCommandForTeam == expectedTeam && api.BlueScore == udp.BlueScore && api.YellowScore == udp.YellowScore &&
+            api.PlacementX is { } x && api.PlacementY is { } y && Math.Abs(x) <= 0.001f && Math.Abs(y) <= 0.001f)
+        {
+            blue = udp.BlueScore; yellow = udp.YellowScore;
+            Events.Add(new(blue, yellow, expectedTeam, udp));
+            prepareArmed = false;
+            NeedsCenterSample = true;
+            return true;
+        }
+        if (udp.BlueScore < blue || udp.YellowScore < yellow)
+        {
+            blue = udp.BlueScore; yellow = udp.YellowScore;
+        }
+        if (Current is not { } current || current.BlueScore != udp.BlueScore || current.YellowScore != udp.YellowScore ||
+            current.Stop.Stage != udp.Stage || udp.PacketTimestamp is not { } stamp ||
+            current.Stop.PacketTimestamp is not { } prior || stamp <= prior)
+        {
+            NeedsCenterSample = false;
+            prepareArmed = false;
+            return false;
+        }
+        if (udp.Command == (current.ExpectedTeam == "BLUE" ? Referee.Types.Command.PrepareKickoffBlue : Referee.Types.Command.PrepareKickoffYellow) &&
+            api?.Phase == GameControllerMatchPhase.Kickoff && api.PhaseForTeam == current.ExpectedTeam && udp.CommandCounter > current.Stop.CommandCounter)
+        {
+            if (!prepareArmed) Events[^1] = current = current with { Prepare = udp };
+            prepareArmed = true;
+        }
+        if (udp.Command == Referee.Types.Command.NormalStart && prepareArmed && current.NormalStart is null && current.Prepare is { } prepare &&
+            udp.CommandCounter > prepare.CommandCounter && udp.PacketTimestamp > prepare.PacketTimestamp &&
+            api?.Phase == GameControllerMatchPhase.Kickoff && api.PhaseForTeam == current.ExpectedTeam)
+            Events[^1] = current = current with { NormalStart = udp };
+        if (udp.Command != (current.ExpectedTeam == "BLUE" ? Referee.Types.Command.PrepareKickoffBlue : Referee.Types.Command.PrepareKickoffYellow))
+            prepareArmed = false;
+        NeedsCenterSample = current.Center is null && (udp.Command == Referee.Types.Command.Stop &&
+            udp.NextCommand == (current.ExpectedTeam == "BLUE" ? Referee.Types.Command.PrepareKickoffBlue : Referee.Types.Command.PrepareKickoffYellow) ||
+            udp.Command == (current.ExpectedTeam == "BLUE" ? Referee.Types.Command.PrepareKickoffBlue : Referee.Types.Command.PrepareKickoffYellow));
+        return false;
+    }
+
+    internal void RecordBaseline(WindowsMatchVisionSample? sample)
+    {
+        if (Current is { } current) Events[^1] = current with { Baseline = sample };
+    }
+    internal void RecordCenterSample(WindowsMatchVisionSample? sample)
+    {
+        if (NeedsCenterSample && Current is { } latest && sample is not null)
+            Events[^1] = latest with { LastBallSample = sample };
+        // GC fixture tolerance is 0.15 m; SSL Vision positions are mm.
+        if (NeedsCenterSample && Current is { Baseline: { } baselineSample } current &&
+            sample is { Balls.Count: 1 } && double.IsFinite(sample.CaptureTime) &&
+            sample.CaptureTime > baselineSample.CaptureTime &&
+            sample.Balls[0] is { } ball && float.IsFinite(ball.Xmm) && float.IsFinite(ball.Ymm) &&
+            Math.Sqrt((double)ball.Xmm * ball.Xmm + (double)ball.Ymm * ball.Ymm) <= 150)
+        {
+            Events[^1] = current with { Center = sample };
+            NeedsCenterSample = false;
+        }
+    }
+}
 internal sealed record WindowsMatchSimulatorSetupEvidence(
     string RunId, DateTimeOffset SendStartedAtUtc, DateTimeOffset? SendCompletedAtUtc, string LocalSendOutcome,
     string Acknowledgement, string Destination, int DatagramLength, string DatagramSha256,
