@@ -607,6 +607,8 @@ CaptureOn の比較ログがある場合、`Tracker.CaptureReplay` は session f
 
 ### 設定プロファイルの切り替え
 
+実行中の画面調整と設定値復元の詳細は[追跡設定調整 詳細設計](../DebugHost/live-tracker-settings-detail-design.md)を参照する。同じ設定内の同値要求では追跡状態を初期化しない。
+
 設定値は個別項目だけでなく、まとまりで切り替えられるようにする。
 
 `Profiles` は 2 個以上の設定プロファイルを保持できるようにする。

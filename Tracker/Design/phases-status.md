@@ -1,3 +1,7 @@
+## 課題 #172 の設計参照
+
+課題 #172 の設計は[詳細設計](DebugHost/live-tracker-settings-detail-design.md)と[下書き PR #184](https://github.com/ibis-ssl/Duck/pull/184)を参照する。
+
 ## 2026-11-24 課題158の通常再レビュー完了
 
 [下書き PR #159](https://github.com/ibis-ssl/Duck/pull/159) の通常再レビューと修正確認を完了した。[検証と指摘ごとの記録](../../reports/issue-158-independent-review-fixes-20261124.md)を基に、親が独立再レビューへ進む。
