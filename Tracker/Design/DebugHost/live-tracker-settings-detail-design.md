@@ -10,7 +10,7 @@ Tracked 画面で DebugHost 内の自前トラッカーを調整する際、設�
 
 ![Duck 全体の変更位置](live-tracker-settings-overview.dio.svg)
 
-現行の SSL-Vision 受信から自前追跡、追跡結果の保持・画面表示・UDP 出力、記録までを示す。表示・比較では raw vision、自前と外部の追跡結果を合成する。RuntimeHost は同じ `Tracker.Core` の追跡処理を使うが、DebugHost とは別の実行状態を持つ。審判 UDP は試験の RefereeDriver が受信し、自前追跡には直接入力しない。RuntimeHost と外部トラッカーの比較用受信、再生専用、記録形式は変更対象外である。
+この全体図は個々の関数ではなく構成と責務を示す。現行の SSL-Vision 受信から自前追跡、追跡結果の保持・画面表示・UDP 出力、記録までを示す。`VisionReceiverService` は受信データを記録処理へ渡し、復号後のデータを保持処理と自前追跡へ別々に渡す。自前追跡は `VisionPacketStore` から読み戻さない（[受信処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L117-L131)、[復号と保持処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L154-L165)）。表示・比較では raw vision、自前と外部の追跡結果を合成する。RuntimeHost は同じ `Tracker.Core` の追跡処理を使うが、DebugHost とは別の実行状態を持つ。審判 UDP は試験の RefereeDriver が受信し、自前追跡には直接入力しない。RuntimeHost と外部トラッカーの比較用受信、再生専用、記録形式は変更対象外である。
 
 設定ファイルは起動時と設定切り替え時の値解決に使う。下段は上段の DebugHost 内の追跡制御に対する設計であり、別の追跡処理を追加しない。青は今回の変更箇所、青の破線は未実装の設計経路を示す。記録開始との排他、受付時の設定固定、画面への実効値・世代・結果の返却を示し、将来の録画用 MCAP と現行の CaptureOn を区別する。要求受付と適用の条件・分岐は下の[詳細手順](#詳細手順)を参照する。
 
@@ -30,9 +30,21 @@ coordinator.RequestProfileSwitch(
 
 ### 詳細手順
 
-![画面から適用結果までのやり取り（未実装の設計）](live-tracker-settings-sequence.dio.svg)
+![現行の設定切り替え要求（正常受付の例）](live-tracker-settings-sequence.dio.svg)
 
-値変更が正常に完了する際の担当ごとのやり取りを示す。結果の伝達方式は規定せず、受付条件と分岐は次の図に示す。
+| 処理名 | 関数名 | 短い説明 |
+| --- | --- | --- |
+| 画面入口 | [`RequestProfileSwitchAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Components/Pages/Home.razor#L532-L536) | 選択した設定名で設定を切り替える。 |
+| API 入口 | [`MapPost`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Program.cs#L151-L157)（`Program.cs`） | `POST /api/tracker/profile-switch/{profileName}` で同じ設定要求を受け付ける。 |
+| 設定要求 | [`TrackerProfileRequestService.RequestProfileSwitch`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Tracking/TrackerProfileRequestService.cs#L16-L25) | 画面と API の共通入口。 |
+| 値解決 | [`TrackerConfigurationResolver.Resolve`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Tracking/TrackerConfigurationResolver.cs#L29-L42) | 指定した設定と上書き値から解決済み設定を作る。未登録の設定名は例外となる。 |
+| 追跡制御へ要求 | [`TrackerCoordinator.RequestProfileSwitch`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L65-L98) | 同値の要求は処理不要の場合があり、処理中の要求は待ちに保持する。処理可能な要求は追跡処理へ渡す。 |
+| 処理開始時 | [`TrackerEngine.Update`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40-L63) | [制御処理の呼び出し](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L113-L118) で設定切り替えを処理し、`TrackerUpdateResult` を返す。 |
+| 画面 | [`CaptureLiveDisplaySnapshot`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Components/Pages/Home.razor#L710-L715) | 受付呼び出しの後に表示用の状態を取得する。 |
+| API | [`Results.Accepted`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Program.cs#L155-L156) | 正常受付時は HTTP 202 を返す。適用完了を保証しない。 |
+| 未実装の設計 | —（設計案） | 画面編集、世代照合、記録との排他、実効値・世代・結果の返却、API の HTTP 409。 |
+
+現行の画面または API の正常受付例を示す。処理中は待ち要求として戻る場合もある。青い枠は未実装の設計であり、実装関数や結果の伝達方式を規定しない。記録外での HTTP 409 は承認前の新規設計案である。受付条件と分岐は次の図に示す。
 
 ![追跡設定の要求を受け付けて適用する詳細手順](live-tracker-settings-flow.dio.svg)
 
