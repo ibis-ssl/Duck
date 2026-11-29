@@ -444,6 +444,27 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(new BallPlacementModes(true, true), BallPlacementModes.ExistingHost);
     }
 
+    [Theory]
+    [InlineData(11u, true)]
+    [InlineData(12u, false)]
+    public void GoalEvidenceRecognizesOnlyAdjacentScoredHaltToStop(uint stopCounter, bool expected)
+    {
+        var baseline = new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 9,
+            Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 90);
+        var witness = new WindowsGoalPlacementObservation(baseline);
+        var halt = baseline with { Command = Referee.Types.Command.Halt, CommandCounter = 10, PacketTimestamp = 100,
+            YellowScore = 1, NextCommand = Referee.Types.Command.PrepareKickoffBlue };
+        var api = new GameControllerMatchSnapshot(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop,
+            "NORMAL_FIRST_HALF", NextCommand: "KICKOFF", NextCommandForTeam: "BLUE",
+            BlueScore: 0, YellowScore: 1, PlacementX: 0, PlacementY: 0);
+        var haltApi = api with { Command = GameControllerCommandKind.Halt, Phase = GameControllerMatchPhase.Halt };
+        Assert.False(witness.Observe(new(1, halt, "Halt", "Halt", "NORMAL_FIRST_HALF", null, haltApi)));
+        var stop = halt with { Command = Referee.Types.Command.Stop, CommandCounter = stopCounter, PacketTimestamp = 110 };
+        Assert.Equal(expected, witness.Observe(new(2, stop, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api)));
+        Assert.Equal(expected, witness.NeedsCenterSample);
+        Assert.Equal(expected ? stop : null, Assert.Single(witness.Events).Stop);
+    }
+
     [Fact]
     public void YellowGoalCenterAndBlueKickoffAreIndependentEvidence()
     {

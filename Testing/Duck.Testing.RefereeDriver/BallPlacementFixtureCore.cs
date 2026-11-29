@@ -169,9 +169,18 @@ internal class BallPlacementFixtureCore(
                 handledBlueScore = udp.BlueScore;
                 handledYellowScore = udp.YellowScore;
             }
-            if (windowsGoal is { } goal && (goal.Stop.Stage != udp.Stage ||
-                goal.Stop.CommandCounter != udp.CommandCounter || !IsWindowsGoalStop(observation, goal.Team)))
-                windowsGoal = null;
+            if (windowsGoal is { } goal)
+            {
+                if (goal.Stop.Stage != udp.Stage || !IsWindowsGoalStop(observation, goal.Team))
+                    windowsGoal = null;
+                else if (goal.Stop.CommandCounter != udp.CommandCounter || goal.Stop.Command != udp.Command)
+                {
+                    // A scored HALT may be followed by the controller's adjacent STOP.
+                    // Transfer only this observed episode, never an unrelated later STOP.
+                    windowsGoal = IsAdjacentScoredHaltToStop(goal.Stop, previous, observation)
+                        ? goal with { Stop = udp } : null;
+                }
+            }
         }
 
         PendingPlacement? superseded = null;
@@ -251,6 +260,13 @@ internal class BallPlacementFixtureCore(
                     out penaltyTeam, out reason)
                 : IsEligiblePlacement(udp, api, action, windowsGoal?.PreviousBlueScore ?? handledBlueScore,
                     windowsGoal?.PreviousYellowScore ?? handledYellowScore, isPendingSecondHalfKickoff, out placementX, out placementY, out reason);
+        // On Windows the scored HALT is evidence of an episode, not authority to place.
+        // Wait for the matching STOP even if the API has already advanced to STOP.
+        if (!includeOtherFixtures && !isOfficialPlacement && udp.Command != Referee.Types.Command.Stop && eligible)
+        {
+            eligible = false;
+            reason = "Waiting for the scored STOP rather than sending from HALT.";
+        }
         if (!eligible)
         {
             if (!includeOtherFixtures && windowsGoal is { } scored && !isOfficialPlacement &&
@@ -438,7 +454,25 @@ internal class BallPlacementFixtureCore(
             udp.NextCommand == (team == "BLUE" ? Referee.Types.Command.PrepareKickoffBlue : Referee.Types.Command.PrepareKickoffYellow);
     }
 
+    internal static bool IsAdjacentScoredHaltToStop(RefereeCommandSnapshot halt,
+        RefereeLifecycleObservation? previous, RefereeLifecycleObservation current)
+    {
+        var stop = current.Udp;
+        return previous is { } prior && prior.RequestSequence < current.RequestSequence &&
+            halt.Command == Referee.Types.Command.Halt && stop.Command == Referee.Types.Command.Stop &&
+            halt.CommandCounter < uint.MaxValue && stop.CommandCounter == halt.CommandCounter + 1 &&
+            prior.Udp.Command == Referee.Types.Command.Halt && prior.Udp.CommandCounter == halt.CommandCounter &&
+            prior.Udp.Stage == halt.Stage && stop.Stage == halt.Stage &&
+            prior.Udp.BlueScore == halt.BlueScore && prior.Udp.YellowScore == halt.YellowScore &&
+            stop.BlueScore == halt.BlueScore && stop.YellowScore == halt.YellowScore &&
+            prior.Udp.NextCommand == halt.NextCommand && stop.NextCommand == halt.NextCommand &&
+            halt.PacketTimestamp is { } first && prior.Udp.PacketTimestamp is { } latest &&
+            stop.PacketTimestamp is { } after && latest >= first && after > latest;
+    }
+
     private static bool IsNaturallyReady(RefereeLifecycleObservation observation, GameControllerContinuationState? state, string team) =>
+        observation.Udp.Command == Referee.Types.Command.Stop &&
+        observation.ApiSnapshot?.Command == GameControllerCommandKind.Stop &&
         state is { Command: "Stop", Phase: "Stop", NextCommand: "KICKOFF" } &&
         state.Stage == observation.ApiSnapshot?.Stage && state.NextCommandForTeam == team &&
         state.BlueScore == observation.Udp.BlueScore && state.YellowScore == observation.Udp.YellowScore &&

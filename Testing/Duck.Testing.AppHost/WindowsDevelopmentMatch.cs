@@ -854,12 +854,16 @@ internal sealed class WindowsGoalPlacementObservation(RefereeCommandSnapshot bas
 {
     private uint blue = baseline.BlueScore, yellow = baseline.YellowScore;
     private bool prepareArmed;
+    private uint? promotedStopCounter;
+    private RefereeLifecycleObservation? previousObservation;
     internal List<WindowsGoalPlacementEvidence> Events { get; } = [];
     private WindowsGoalPlacementEvidence? Current => Events.LastOrDefault();
     internal bool NeedsCenterSample { get; private set; }
 
     internal bool Observe(RefereeLifecycleObservation observation)
     {
+        var previous = previousObservation;
+        previousObservation = observation;
         var udp = observation.Udp;
         var api = observation.ApiSnapshot;
         var expectedTeam = udp.BlueScore > blue && udp.YellowScore == yellow ? "YELLOW" :
@@ -868,6 +872,7 @@ internal sealed class WindowsGoalPlacementObservation(RefereeCommandSnapshot bas
         if (changed)
         {
             blue = udp.BlueScore; yellow = udp.YellowScore;
+            promotedStopCounter = null;
             prepareArmed = false;
             NeedsCenterSample = false;
             if (expectedTeam is not null)
@@ -877,11 +882,25 @@ internal sealed class WindowsGoalPlacementObservation(RefereeCommandSnapshot bas
             current.FirstScoreObservation is not { } first || first.Stage != udp.Stage ||
             udp.PacketTimestamp is not { } stamp || first.PacketTimestamp is not { } prior || stamp < prior)
         {
+            promotedStopCounter = null;
             NeedsCenterSample = false;
             prepareArmed = false;
             return false;
         }
-        if (current.Stop is null && first.CommandCounter == udp.CommandCounter && udp.Stage is Referee.Types.Stage.NormalFirstHalf or Referee.Types.Stage.NormalSecondHalf &&
+        if (current.Stop is null && first.Command == Referee.Types.Command.Halt)
+        {
+            if (BallPlacementFixtureCore.IsAdjacentScoredHaltToStop(first, previous, observation))
+                promotedStopCounter = udp.CommandCounter;
+            else if (udp.Command != Referee.Types.Command.Stop || promotedStopCounter != udp.CommandCounter ||
+                udp.NextCommand != first.NextCommand || previous is not { } previousStop ||
+                previousStop.RequestSequence >= observation.RequestSequence ||
+                previousStop.Udp.PacketTimestamp is not { } previousStamp || stamp <= previousStamp)
+                promotedStopCounter = null;
+        }
+        var scoredStop = first.Command == Referee.Types.Command.Halt
+            ? promotedStopCounter == udp.CommandCounter
+            : first.CommandCounter == udp.CommandCounter;
+        if (current.Stop is null && scoredStop && udp.Stage is Referee.Types.Stage.NormalFirstHalf or Referee.Types.Stage.NormalSecondHalf &&
             udp.Command == Referee.Types.Command.Stop &&
             udp.NextCommand == (current.ExpectedTeam == "BLUE" ? Referee.Types.Command.PrepareKickoffBlue : Referee.Types.Command.PrepareKickoffYellow) &&
             api is { Command: GameControllerCommandKind.Stop, Phase: GameControllerMatchPhase.Stop, NextCommand: "KICKOFF" } &&

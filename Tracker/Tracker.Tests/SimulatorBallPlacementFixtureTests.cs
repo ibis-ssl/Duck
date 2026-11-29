@@ -5,6 +5,91 @@ namespace Tracker.Tests;
 
 public sealed class SimulatorBallPlacementFixtureTests
 {
+    [Theory]
+    [InlineData("adjacent_stop", true)]
+    [InlineData("halt_api_already_stop", true)]
+    [InlineData("halt_api_already_ready", true)]
+    [InlineData("wrong_team", false)]
+    [InlineData("changed_stage", false)]
+    [InlineData("corrected_score", false)]
+    [InlineData("counter_gap", false)]
+    [InlineData("old_packet", false)]
+    [InlineData("intervening_direct", false)]
+    [InlineData("natural_ready", false)]
+    [InlineData("post_game", false)]
+    public async Task WindowsWaitsForScoredHaltToAdjacentStop(string scenario, bool expectedSend)
+    {
+        var sender = new RecordingSimulatorControlClient();
+        var halt = ScoreSnapshot() with { Command = Referee.Types.Command.Halt, CommandCounter = 10,
+            PacketTimestamp = 100, BlueScore = 0, YellowScore = 1, NextCommand = Referee.Types.Command.PrepareKickoffBlue };
+        var stop = halt with { Command = Referee.Types.Command.Stop, CommandCounter = 11, PacketTimestamp = 110 };
+        var stopApi = CurrentApiSnapshot() with { BlueScore = 0, YellowScore = 1, NextCommandForTeam = "BLUE" };
+        var haltApi = stopApi with { Command = GameControllerCommandKind.Halt, Phase = GameControllerMatchPhase.Halt };
+        var blocked = BlockedKickoff() with { BlueScore = 0, YellowScore = 1, NextCommandForTeam = "BLUE",
+            ContinueActions = [new("NEXT_COMMAND", "BLUE", "BLOCKED", true, ["Ball is away from placement pos"])] };
+        var haltState = blocked with { Command = "Halt", Phase = "Halt" };
+        var ready = blocked with { ContinueActions = [new("NEXT_COMMAND", "BLUE", "READY_AUTO", false, [])] };
+        var initialState = scenario == "halt_api_already_stop" ? blocked :
+            scenario == "halt_api_already_ready" ? ready : haltState;
+        var initialApi = scenario is "halt_api_already_stop" or "halt_api_already_ready" ? stopApi : haltApi;
+        var fixture = WindowsFixture(new SequenceControlClient(initialState, scenario == "natural_ready" ? ready : blocked), sender);
+        await fixture.ObserveAsync(new(1, halt, initialApi.Command.ToString(), initialApi.Phase.ToString(), "NORMAL_FIRST_HALF", null, initialApi), default);
+        Assert.Empty(sender.Placements);
+        Assert.Equal("not_sent", Assert.Single(fixture.Events).Status);
+        if (scenario == "wrong_team") stop = stop with { NextCommand = Referee.Types.Command.PrepareKickoffYellow };
+        if (scenario == "changed_stage") stop = stop with { Stage = Referee.Types.Stage.NormalSecondHalf };
+        if (scenario == "corrected_score") stop = stop with { YellowScore = 0 };
+        if (scenario == "counter_gap") stop = stop with { CommandCounter = 12 };
+        if (scenario == "old_packet") stop = stop with { PacketTimestamp = 100 };
+        if (scenario == "post_game") stop = stop with { Stage = Referee.Types.Stage.PostGame };
+        if (scenario == "intervening_direct")
+            await fixture.ObserveAsync(new(2, halt with { Command = Referee.Types.Command.DirectFreeBlue,
+                CommandCounter = 11, PacketTimestamp = 105 }, "Direct", "FreeKick", "NORMAL_FIRST_HALF", null,
+                stopApi with { Command = GameControllerCommandKind.Direct, Phase = GameControllerMatchPhase.FreeKick }), default);
+        await fixture.ObserveAsync(new(3, stop, "Stop", "Stop", "NORMAL_FIRST_HALF", null, stopApi), default);
+        Assert.Equal(expectedSend ? 1 : 0, sender.SendCalls);
+        if (expectedSend)
+        {
+            Assert.Equal((0f, 0f), Assert.Single(sender.Placements));
+            Assert.Equal((uint)11, fixture.Events.Last().CommandCounter);
+            await fixture.ObserveAsync(new(4, stop with { PacketTimestamp = 120 }, "Stop", "Stop", "NORMAL_FIRST_HALF", null, stopApi), default);
+            Assert.Single(sender.Placements);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WindowsPromotedStopStillRequiresFreshMatchingContextBeforeDispatch(bool progress)
+    {
+        var sender = new RecordingSimulatorControlClient();
+        var halt = ScoreSnapshot() with { Command = Referee.Types.Command.Halt, CommandCounter = 10, PacketTimestamp = 100 };
+        var stop = halt with { Command = Referee.Types.Command.Stop, CommandCounter = 11, PacketTimestamp = 110 };
+        var stopApi = CurrentApiSnapshot();
+        var haltApi = stopApi with { Command = GameControllerCommandKind.Halt, Phase = GameControllerMatchPhase.Halt };
+        var haltState = BlockedKickoff() with { Command = "Halt", Phase = "Halt" };
+        var calls = 0;
+        var fixture = new BallPlacementFixtureCore(
+            new RefereeDriverFixture(new EmptyRefereeSource(), new SequenceControlClient(haltState, BlockedKickoff(), BlockedKickoff())),
+            _ => Task.FromResult(true), _ => Task.FromResult(true), sender.SendBallToPositionAsync,
+            (_, _) => Task.CompletedTask, new string('a', 64), "run-a",
+            new(Referee.Types.Command.NormalStart, 9, Stage: Referee.Types.Stage.NormalFirstHalf),
+            BallPlacementModes.WindowsDefault, false, (sequence, _) =>
+            {
+                calls++;
+                var refreshed = stop with { PacketTimestamp = 120 };
+                if (progress) refreshed = refreshed with { Command = Referee.Types.Command.PrepareKickoffYellow, CommandCounter = 12 };
+                return Task.FromResult(new RefereeLifecycleObservation(sequence + 1, refreshed,
+                    "Stop", "Stop", "NORMAL_FIRST_HALF", null, stopApi));
+            });
+        await fixture.ObserveAsync(new(1, halt, "Halt", "Halt", "NORMAL_FIRST_HALF", null, haltApi), default);
+        Assert.Empty(sender.Placements);
+        await fixture.ObserveAsync(new(2, stop, "Stop", "Stop", "NORMAL_FIRST_HALF", null, stopApi), default);
+        Assert.Equal(1, calls);
+        Assert.Equal(progress ? 0 : 1, sender.SendCalls);
+        Assert.Equal(progress ? "stale_before_send" : "sent_unconfirmed", fixture.Events.Last().Status);
+    }
+
     [Fact]
     public async Task WindowsConsumesNaturalGoalAndHandlesLaterOppositeGoalWithoutHalfTimeTeleport()
     {
