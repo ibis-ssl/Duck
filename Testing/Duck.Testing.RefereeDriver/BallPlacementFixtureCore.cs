@@ -35,7 +35,8 @@ internal class BallPlacementFixtureCore(
     string? runId,
     RefereeCommandSnapshot baselineSnapshot,
     BallPlacementModes modes,
-    bool includeOtherFixtures)
+    bool includeOtherFixtures,
+    Func<long, CancellationToken, Task<RefereeLifecycleObservation>>? freshBeforeDispatch = null)
 {
     internal static byte[] CreateBallPlacementCommand(float x, float y)
     {
@@ -147,6 +148,14 @@ internal class BallPlacementFixtureCore(
             observation.Udp.NextCommand == Referee.Types.Command.PrepareKickoffBlue;
 
         var udp = observation.Udp;
+        // A lingering BALL_PLACEMENT command is not an active request after POST_GAME.
+        // Preserve the existing Linux fixture behavior.
+        if (!includeOtherFixtures && udp.Stage == Referee.Types.Stage.PostGame)
+        {
+            windowsGoal = null;
+            return;
+        }
+
         // Windows consumes every observed score transition, even if the goal STOP was missed
         // or the controller naturally left it. Only the precise scored STOP episode may send.
         if (!includeOtherFixtures)
@@ -174,7 +183,7 @@ internal class BallPlacementFixtureCore(
             if (!includeOtherFixtures && pending is not null && IsNewWindowsPlacementContext(observation, outstanding))
             {
                 ReplacePendingEvent(outstanding, observation, "unconfirmed_closed",
-                    "A later fresh score/stage context closed the previous placement; success was not observed.");
+                    "A later fresh placement/score/stage context closed the previous placement; success was not observed.");
                 pending = null;
             }
             else if (pending is null || !IsNewOfficialPlacementEpisode(observation, outstanding))
@@ -277,6 +286,55 @@ internal class BallPlacementFixtureCore(
                 throw new InvalidOperationException("Verified simulator placement target identity changed before dispatch.");
             return;
         }
+
+        // Windows reads a fresh aligned referee/API sample after the identity preflight.
+        // Never send based on the preflight's earlier stopped context.
+        if (!includeOtherFixtures && freshBeforeDispatch is not null)
+        {
+            var refreshed = await freshBeforeDispatch(observation.RequestSequence, cancellationToken).ConfigureAwait(false);
+            var freshUdp = refreshed.Udp;
+            var freshApi = refreshed.ApiSnapshot;
+            var freshAction = await driver.ReadContinuationStateAsync(cancellationToken).ConfigureAwait(false);
+            var freshObservation = refreshed.RequestSequence > observation.RequestSequence &&
+                udp.PacketTimestamp is { } before && freshUdp.PacketTimestamp is { } after && after > before;
+            var sameEpisode = freshUdp.CommandCounter == udp.CommandCounter && freshUdp.Command == udp.Command &&
+                freshUdp.Stage == udp.Stage && freshUdp.BlueScore == udp.BlueScore && freshUdp.YellowScore == udp.YellowScore &&
+                freshUdp.NextCommand == udp.NextCommand;
+            var sameContext = freshObservation && sameEpisode &&
+                freshUdp.Stage != Referee.Types.Stage.PostGame &&
+                freshUdp.DesignatedPositionX == udp.DesignatedPositionX &&
+                freshUdp.DesignatedPositionY == udp.DesignatedPositionY;
+            float freshX = 0, freshY = 0;
+            string? freshRestart = null;
+            var stillEligible = sameContext && (isOfficialPlacement
+                ? IsEligibleOfficialPlacement(freshUdp, freshApi, freshAction, placementTeam!, out freshX, out freshY,
+                    out freshRestart, out _)
+                : IsEligiblePlacement(freshUdp, freshApi, freshAction, windowsGoal?.PreviousBlueScore ?? handledBlueScore,
+                    windowsGoal?.PreviousYellowScore ?? handledYellowScore, false, out freshX, out freshY, out _));
+            if (!stillEligible || freshX != placementX || freshY != placementY ||
+                (isOfficialPlacement && freshRestart != restartTeam))
+            {
+                Events.Add(new("stale_before_send", udp.BlueScore, udp.YellowScore, udp.CommandCounter,
+                    refreshed.RequestSequence, containerId, runId,
+                    "No dispatch: referee context or placement eligibility changed during preflight.",
+                    PlacementKind: placementKind, PlacementActor: "none", ContinuationAtDecision: freshAction));
+                if (!sameContext || (!isOfficialPlacement && windowsGoal is { } scored &&
+                    IsNaturallyReady(refreshed, freshAction, scored.Team)))
+                    windowsGoal = null;
+                // An updated designated position in the same official episode is not a
+                // dispatched request. Re-evaluate it from the next fresh observation;
+                // only proven progression retires an unsent episode. Actual sends still
+                // consume the command key below, including subsequent target changes.
+                if (freshObservation && !sameEpisode && isOfficialPlacement)
+                    handledOfficialPlacements.Add((udp.CommandCounter, udp.Command));
+                return;
+            }
+            observation = refreshed;
+            udp = freshUdp;
+            api = freshApi;
+            action = freshAction;
+        }
+        cancellationToken.ThrowIfCancellationRequested();
 
         handledBlueScore = udp.BlueScore;
         handledYellowScore = udp.YellowScore;
@@ -398,7 +456,8 @@ internal class BallPlacementFixtureCore(
             GameControllerStateMapping.TryParseStage(api.Stage, out var stage) && stage == udp.Stage &&
             api.BlueScore == udp.BlueScore && api.YellowScore == udp.YellowScore &&
             (udp.BlueScore != outstanding.Event.BlueScore || udp.YellowScore != outstanding.Event.YellowScore ||
-                api.Stage != outstanding.ApiSnapshot?.Stage);
+                api.Stage != outstanding.ApiSnapshot?.Stage ||
+                (outstanding.PlacementTeam is null && TryGetPlacementTeam(udp.Command, out _)));
     }
 
     private void ReplacePendingEvent(PendingPlacement outstanding, RefereeLifecycleObservation observation,

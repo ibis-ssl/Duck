@@ -1064,7 +1064,8 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
     var linuxTransfer = stack.AddService(builder, "development-udp-transfer", "development-udp-transfer",
         image: null,
         endpoints: [new ComposeServiceEndpoint(endpointName, UdpTransfer.LinuxTrackerTransportPort, ProtocolType.Udp)],
-        buildContext: publishDirectory);
+        buildContext: publishDirectory,
+        sharePidNamespaceWith: windowsMatchDirectory is not null ? "simulator" : null);
     stack.AddPublishedEndpoint(linuxTransfer, endpointName, UdpTransfer.LinuxTrackerTransportPort, ProtocolType.Udp);
     var endpoint = linuxTransfer.Annotations.OfType<EndpointAnnotation>().Single(a => a.Name == endpointName);
     builder.Services.AddHostedService(services => new WindowsDevelopmentUdpTransfer(

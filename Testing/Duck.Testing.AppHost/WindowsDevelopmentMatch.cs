@@ -168,7 +168,7 @@ internal sealed class WindowsDevelopmentMatch(
                 token => IsCurrentPlacementTargetAsync(placementTarget, imageEvidence, token),
                 (x, y, token) => SendPinnedSimulatorControlAsync(placementTarget, BallPlacementFixtureCore.CreateBallPlacementCommand(x, y), token),
                 (_, _) => throw new InvalidOperationException("Initial setup belongs to the Windows startup path."),
-                placementTarget.Simulator.ContainerId, stack.RunId, initial.Udp, placementModes, includeOtherFixtures: false);
+                placementTarget.Simulator.ContainerId, stack.RunId, initial.Udp, placementModes, includeOtherFixtures: false, freshBeforeDispatch: observation.WaitForNextAsync);
             goalObservation = new WindowsGoalPlacementObservation(initial.Udp);
             stage = "match";
             logger.LogInformation("Windows match is in play and the stage clock is advancing.");
@@ -486,7 +486,10 @@ internal sealed class WindowsDevelopmentMatch(
             var networkNamespace = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
                 ["exec", id, "readlink", "/proc/self/ns/net"], token);
             if (!UdpTransfer.MatchesNetworkNamespace(networkNamespace, networkNamespace)) return null;
-            identity = identity with { NetworkNamespace = networkNamespace };
+            var processNamespace = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
+                ["exec", id, "readlink", "/proc/self/ns/pid"], token);
+            if (!UdpTransfer.MatchesProcessNamespace(processNamespace, processNamespace)) return null;
+            identity = identity with { NetworkNamespace = networkNamespace, ProcessNamespace = processNamespace };
             if (identity is null) return null;
             identities.Add(service, identity);
         }
@@ -792,7 +795,7 @@ internal sealed record WindowsMatchRunningImageEvidence(
 
 // The shared owner namespace and exact process identities are pinned, not just service names.
 internal sealed record WindowsMatchPlacementIdentity(string ContainerId, string Image, string StartedAt, int Pid,
-    string NetworkMode, string? SandboxKey, string? NetworkNamespace = null)
+    string NetworkMode, string? SandboxKey, string? NetworkNamespace = null, string? ProcessNamespace = null, string? PidMode = null)
 {
     internal static WindowsMatchPlacementIdentity? Read(JsonElement root, WindowsMatchRunningImageEvidence expected, bool owned)
     {
@@ -807,7 +810,7 @@ internal sealed record WindowsMatchPlacementIdentity(string ContainerId, string 
             !root.TryGetProperty("HostConfig", out var host) || String(host, "NetworkMode") is not { Length: > 0 } mode ||
             !root.TryGetProperty("NetworkSettings", out var network))
             return null;
-        return new(id, image, started, pid, mode, String(network, "SandboxKey"));
+        return new(id, image, started, pid, mode, String(network, "SandboxKey"), PidMode: String(host, "PidMode"));
     }
 }
 
@@ -824,6 +827,9 @@ internal sealed record WindowsMatchPlacementTarget(WindowsMatchPlacementIdentity
             simulator.NetworkMode == mode && transfer.NetworkMode == mode &&
             UdpTransfer.MatchesNetworkNamespace(owner.NetworkNamespace, simulator.NetworkNamespace) &&
             UdpTransfer.MatchesNetworkNamespace(owner.NetworkNamespace, transfer.NetworkNamespace) &&
+            transfer.PidMode == "container:" + simulator.ContainerId &&
+            UdpTransfer.MatchesProcessNamespace(simulator.ProcessNamespace, transfer.ProcessNamespace) &&
+            owner.ProcessNamespace != simulator.ProcessNamespace &&
             (string.IsNullOrEmpty(simulator.SandboxKey) || simulator.SandboxKey == owner.SandboxKey) &&
             (string.IsNullOrEmpty(transfer.SandboxKey) || transfer.SandboxKey == owner.SandboxKey)
             ? new(owner, simulator, transfer) : null;
@@ -831,7 +837,7 @@ internal sealed record WindowsMatchPlacementTarget(WindowsMatchPlacementIdentity
 
     internal string[] CreateSendArguments(byte[] datagram) =>
         ["exec", Transfer.ContainerId, "dotnet", "/app/Duck.Testing.DevelopmentUdpTransfer.dll",
-            "--send-simulator-control", Convert.ToBase64String(datagram), "--expected-netns", Owner.NetworkNamespace!];
+            "--send-simulator-control", Convert.ToBase64String(datagram), "--expected-netns", Owner.NetworkNamespace!, "--expected-pidns", Simulator.ProcessNamespace!];
 }
 
 internal sealed record WindowsMatchTrackerSample(string SourceName, string Uuid, uint FrameNumber, double Timestamp);

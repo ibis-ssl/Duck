@@ -377,19 +377,41 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal("Infinity", sample.GetProperty("balls")[0].GetProperty("ymm").GetString());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MatchOnlyTransferSharesSimulatorPidNamespace(bool match)
+    {
+        var builder = DistributedApplication.CreateBuilder([]);
+        var stack = new ComposeSimulationStack("pid-scope", "compose.yml", "docker", WindowsDevelopmentMatchInputs.DockerContext);
+        stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "owner:fixed", isOwner: true);
+        stack.AddService(builder, "simulator", "simulator", SimulatorReference);
+        stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", image: null,
+            buildContext: ".", sharePidNamespaceWith: match ? "simulator" : null);
+        var transfer = stack.Services.Single(service => service.ServiceName == "development-udp-transfer");
+        Assert.Equal(match ? "simulator" : null, transfer.SharePidNamespaceWith);
+        Assert.Equal(match, transfer.DependsOn.Contains("simulator"));
+        Assert.Equal(match, stack.RenderYaml().Contains("pid: \"service:simulator\"", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void PlacementTargetPinsTransferAndRejectsDifferentNamespacesOrRestart()
     {
-        var owner = new WindowsMatchPlacementIdentity(new string('a', 64), "owner-image", "time", 1, "bridge", "/netns/one", "net:[123]");
+        var owner = new WindowsMatchPlacementIdentity(new string('a', 64), "owner-image", "time", 1, "bridge", "/netns/one", "net:[123]", "pid:[1]");
         var simulator = new WindowsMatchPlacementIdentity(new string('b', 64), "sim-image", "time", 2,
-            "container:" + owner.ContainerId, null, "net:[123]");
+            "container:" + owner.ContainerId, null, "net:[123]", "pid:[2]");
         var transfer = new WindowsMatchPlacementIdentity(new string('c', 64), "transfer-image", "time", 3,
-            "container:" + owner.ContainerId, null, "net:[123]");
+            "container:" + owner.ContainerId, null, "net:[123]", "pid:[2]", "container:" + simulator.ContainerId);
         var target = Assert.IsType<WindowsMatchPlacementTarget>(WindowsMatchPlacementTarget.Create(owner, simulator, transfer));
         var args = target.CreateSendArguments([1, 2, 3]);
         Assert.Equal(new[] { "exec", transfer.ContainerId, "dotnet", "/app/Duck.Testing.DevelopmentUdpTransfer.dll",
-            "--send-simulator-control", "AQID", "--expected-netns", "net:[123]" }, args);
+            "--send-simulator-control", "AQID", "--expected-netns", "net:[123]", "--expected-pidns", "pid:[2]" }, args);
         Assert.Null(WindowsMatchPlacementTarget.Create(owner, simulator, transfer with { NetworkMode = "container:other" }));
+        // Same transfer and network, Simulator replacement must not bind to the old PID namespace.
+        Assert.Null(WindowsMatchPlacementTarget.Create(owner, simulator with { ContainerId = new string('d', 64),
+            ProcessNamespace = "pid:[3]" }, transfer));
+        Assert.Null(WindowsMatchPlacementTarget.Create(owner, simulator, transfer with { ProcessNamespace = "pid:[4]" }));
+        Assert.Null(WindowsMatchPlacementTarget.Create(owner, simulator, transfer with { PidMode = null }));
         Assert.Null(WindowsMatchPlacementTarget.Create(owner, simulator, transfer with { NetworkNamespace = "net:[999]" }));
         Assert.Null(WindowsMatchPlacementTarget.Create(owner, simulator with { NetworkNamespace = null }, transfer));
         Assert.False(Duck.Testing.DevelopmentUdpTransfer.UdpTransfer.MatchesNetworkNamespace("net:[123]", "net:[124]"));

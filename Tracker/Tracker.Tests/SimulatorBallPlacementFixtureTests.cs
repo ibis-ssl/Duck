@@ -32,6 +32,149 @@ public sealed class SimulatorBallPlacementFixtureTests
     }
 
     [Fact]
+    public async Task WindowsClosesUnconfirmedGoalBeforeIndependentOfficialPlacementAtSameScoreAndHalf()
+    {
+        var sender = new RecordingSimulatorControlClient();
+        var state = new GameControllerContinuationState("BallPlacement", "BallPlacement",
+            "NORMAL_FIRST_HALF", null, [], "DIRECT", "BLUE", 1, 0, 2.5f, -1.25f);
+        var fixture = WindowsFixture(new SequenceControlClient(BlockedKickoff(), state), sender, official: true);
+        await fixture.ObserveAsync(new(1, ScoreSnapshot(), "Stop", "Stop", "NORMAL_FIRST_HALF", null, CurrentApiSnapshot()), default);
+        var udp = new RefereeCommandSnapshot(Referee.Types.Command.BallPlacementYellow, 20,
+            Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 200, BlueScore: 1,
+            NextCommand: Referee.Types.Command.DirectFreeBlue, DesignatedPositionX: 2500, DesignatedPositionY: -1250);
+        var api = new GameControllerMatchSnapshot(GameControllerCommandKind.BallPlacement,
+            GameControllerMatchPhase.BallPlacement, "NORMAL_FIRST_HALF", NextCommand: "DIRECT",
+            NextCommandForTeam: "BLUE", BlueScore: 1, YellowScore: 0, PlacementX: 2.5f, PlacementY: -1.25f,
+            CommandForTeam: "YELLOW", PhaseForTeam: "YELLOW");
+        await fixture.ObserveAsync(new(2, udp, "BallPlacement", "BallPlacement", "NORMAL_FIRST_HALF", null, api), default);
+        Assert.Equal(2, sender.SendCalls);
+        Assert.Equal("unconfirmed_closed", fixture.Events[0].Status);
+        Assert.Equal("official", fixture.Events[1].PlacementKind);
+    }
+
+    [Theory]
+    [InlineData("fresh", true)]
+    [InlineData("advanced", false)]
+    [InlineData("ready", false)]
+    [InlineData("old_packet", false)]
+    [InlineData("post_game", false)]
+    public async Task WindowsRechecksCurrentRefereeAndEligibilityAfterPreflight(string scenario, bool send)
+    {
+        var sender = new RecordingSimulatorControlClient();
+        var udp = ScoreSnapshot();
+        var api = CurrentApiSnapshot();
+        var refreshed = udp with { PacketTimestamp = 120 };
+        if (scenario == "advanced") refreshed = refreshed with { CommandCounter = 12, Command = Referee.Types.Command.PrepareKickoffYellow };
+        if (scenario == "old_packet") refreshed = refreshed with { PacketTimestamp = udp.PacketTimestamp };
+        if (scenario == "post_game") refreshed = refreshed with { Stage = Referee.Types.Stage.PostGame };
+        var driver = new RefereeDriverFixture(new EmptyRefereeSource(),
+            new SequenceControlClient(BlockedKickoff(), scenario == "ready" ? ReadyKickoff() : BlockedKickoff()));
+        var preflight = false;
+        var fixture = new BallPlacementFixtureCore(driver, _ => { preflight = true; return Task.FromResult(true); },
+            _ => Task.FromResult(true), sender.SendBallToPositionAsync, (_, _) => Task.CompletedTask,
+            new string('a', 64), "run-a", new(Referee.Types.Command.NormalStart, 9, Stage: Referee.Types.Stage.NormalFirstHalf),
+            BallPlacementModes.WindowsDefault, false,
+            (sequence, _) => { Assert.True(preflight); return Task.FromResult(new RefereeLifecycleObservation(
+                sequence + 1, refreshed, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api)); });
+        await fixture.ObserveAsync(new(1, udp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api), default);
+        Assert.Equal(send ? 1 : 0, sender.SendCalls);
+        Assert.Equal(send ? "sent_unconfirmed" : "stale_before_send", Assert.Single(fixture.Events).Status);
+    }
+
+    [Theory]
+    [InlineData("initial_post_game")]
+    [InlineData("refresh_post_game")]
+    [InlineData("refresh_direct")]
+    public async Task WindowsOfficialPlacementDoesNotSendAfterGameOrRestart(string scenario)
+    {
+        var sender = new RecordingSimulatorControlClient();
+        var (udp, api, state) = OfficialRequest(10, 100, 2.5f, -1.25f);
+        if (scenario == "initial_post_game")
+        {
+            udp = udp with { Stage = Referee.Types.Stage.PostGame };
+            api = api with { Stage = "POST_GAME" };
+            state = state with { Stage = "POST_GAME" };
+        }
+        var latest = udp with { PacketTimestamp = 110 };
+        var latestApi = api;
+        var latestState = state;
+        if (scenario == "refresh_post_game")
+        {
+            latest = latest with { Stage = Referee.Types.Stage.PostGame };
+            latestApi = latestApi with { Stage = "POST_GAME" };
+            latestState = latestState with { Stage = "POST_GAME" };
+        }
+        if (scenario == "refresh_direct")
+        {
+            latest = latest with { Command = Referee.Types.Command.DirectFreeBlue, CommandCounter = 11 };
+            latestApi = latestApi with { Command = GameControllerCommandKind.Direct, Phase = GameControllerMatchPhase.FreeKick,
+                CommandForTeam = "BLUE", PhaseForTeam = "BLUE" };
+            latestState = latestState with { Command = "Direct", Phase = "FreeKick" };
+        }
+        var fixture = WindowsOfficialFixture(sender, new SequenceControlClient(state, latestState),
+            (sequence, _) => Task.FromResult(new RefereeLifecycleObservation(sequence + 1, latest,
+                latestApi.Command.ToString(), latestApi.Phase.ToString(), latestApi.Stage, null, latestApi)));
+        await fixture.ObserveAsync(new(1, udp, "BallPlacement", "BallPlacement", api.Stage, null, api), default);
+        Assert.Empty(sender.Placements);
+    }
+
+    [Fact]
+    public async Task WindowsOfficialPlacementReevaluatesSameCounterUpdatedTargetWithoutResending()
+    {
+        var sender = new RecordingSimulatorControlClient();
+        var (oldUdp, oldApi, oldState) = OfficialRequest(10, 100, 2.5f, -1.25f);
+        var (newUdp, newApi, newState) = OfficialRequest(10, 110, 1.5f, 2.0f);
+        var freshCalls = 0;
+        var fixture = WindowsOfficialFixture(sender,
+            new SequenceControlClient(oldState, newState, newState, newState),
+            (sequence, _) =>
+            {
+                freshCalls++;
+                return Task.FromResult(new RefereeLifecycleObservation(sequence + 1,
+                    newUdp with { PacketTimestamp = (ulong)(110 + (freshCalls - 1) * 20) },
+                    "BallPlacement", "BallPlacement", "NORMAL_FIRST_HALF", null, newApi));
+            });
+        await fixture.ObserveAsync(new(1, oldUdp, "BallPlacement", "BallPlacement", "NORMAL_FIRST_HALF", null, oldApi), default);
+        Assert.Empty(sender.Placements);
+        await fixture.ObserveAsync(new(3, newUdp with { PacketTimestamp = 120 }, "BallPlacement", "BallPlacement", "NORMAL_FIRST_HALF", null, newApi), default);
+        Assert.Equal((1.5f, 2.0f), Assert.Single(sender.Placements));
+        await fixture.ObserveAsync(new(5, newUdp with { PacketTimestamp = 140 }, "BallPlacement", "BallPlacement", "NORMAL_FIRST_HALF", null, newApi), default);
+        var (thirdUdp, thirdApi, _) = OfficialRequest(10, 150, 3.0f, 0.5f);
+        await fixture.ObserveAsync(new(6, thirdUdp, "BallPlacement", "BallPlacement", "NORMAL_FIRST_HALF", null, thirdApi), default);
+        Assert.Single(sender.Placements);
+        Assert.Equal(2, freshCalls);
+    }
+
+    [Fact]
+    public async Task WindowsOfficialPlacementDoesNotRequireGoalDistanceBlockerWhileCommandIsActive()
+    {
+        var sender = new RecordingSimulatorControlClient();
+        var (udp, api, state) = OfficialRequest(10, 100, 2.5f, -1.25f);
+        var fixture = WindowsOfficialFixture(sender, new SequenceControlClient(state, state),
+            (sequence, _) => Task.FromResult(new RefereeLifecycleObservation(sequence + 1,
+                udp with { PacketTimestamp = 110 }, "BallPlacement", "BallPlacement", "NORMAL_FIRST_HALF", null, api)));
+        await fixture.ObserveAsync(new(1, udp, "BallPlacement", "BallPlacement", "NORMAL_FIRST_HALF", null, api), default);
+        Assert.Equal((2.5f, -1.25f), Assert.Single(sender.Placements));
+    }
+
+    private static (RefereeCommandSnapshot Udp, GameControllerMatchSnapshot Api, GameControllerContinuationState State)
+        OfficialRequest(uint counter, ulong timestamp, float x, float y) =>
+        (new(Referee.Types.Command.BallPlacementYellow, counter, Stage: Referee.Types.Stage.NormalFirstHalf,
+            PacketTimestamp: timestamp, NextCommand: Referee.Types.Command.DirectFreeBlue,
+            DesignatedPositionX: x * 1000, DesignatedPositionY: y * 1000),
+        new(GameControllerCommandKind.BallPlacement, GameControllerMatchPhase.BallPlacement, "NORMAL_FIRST_HALF",
+            NextCommand: "DIRECT", NextCommandForTeam: "BLUE", BlueScore: 0, YellowScore: 0,
+            PlacementX: x, PlacementY: y, CommandForTeam: "YELLOW", PhaseForTeam: "YELLOW"),
+        new("BallPlacement", "BallPlacement", "NORMAL_FIRST_HALF", null, [], "DIRECT", "BLUE", 0, 0, x, y));
+
+    private static BallPlacementFixtureCore WindowsOfficialFixture(RecordingSimulatorControlClient sender,
+        IGameControllerControlClient control, Func<long, CancellationToken, Task<RefereeLifecycleObservation>> refresh) =>
+        new(new RefereeDriverFixture(new EmptyRefereeSource(), control), _ => Task.FromResult(true),
+            _ => Task.FromResult(true), sender.SendBallToPositionAsync, (_, _) => Task.CompletedTask,
+            new string('a', 64), "run-a", new(Referee.Types.Command.NormalStart, 9, Stage: Referee.Types.Stage.NormalFirstHalf),
+            new(true, true), false, refresh);
+
+    [Fact]
     public async Task WindowsClosesUnconfirmedOfficialEpisodeBeforeIndependentGoal()
     {
         var sender = new RecordingSimulatorControlClient();
