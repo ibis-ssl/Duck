@@ -369,6 +369,8 @@ RefereeDriver は内部 API に接続し、API の状態と11003の審判情報�
 | 停止確認済み前景実行を回収 | [`OwnedCm4TransportServerSessionManager.ReapConfirmedStoppedSessionAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1040) | 前景実行の存在（`session is not null`）、同じ資源の停止確認（`sessionResourceStopped`）、終了処理の正常完了（`session.Completion.IsCompletedSuccessfully`）の3条件がすべて成立した場合だけ対象前景実行を回収する。いずれかが不成立なら回収せず戻る。終了値が0であることは条件に含まれない。 |
 | 終了済み実行を解放 | [`DockerCliForegroundSession.DisposeAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/ContainerIdentityExecHandoff.cs#L545) | ホスト側の実行の終了を確認し、出力の処理完了後にプロセスの保持情報を解放する。 |
 
+回収の排他待ち中に取消が成立した場合、`WaitAsync` が中断され、回収処理を開始しない。`DisposeAsync` が例外で終了した場合、同じ前景実行の管理情報を解除する処理へ進まず、正常回収とはならない。取得済みの排他は `finally` で解除する。
+
 図の利用者からコンテナへの TCP 線は、前述の Windows 127.0.0.1 動的接続先を経由する。製品の UDP が Windows へ出る経路を表さない。正常停止は15秒以内とし、取消、部分失敗、個別再作成、一括停止で当該実行の資源だけを後始末する。固定する SDK は13.5.4であり、過去に観測した DCP 0.25.13を現在の Windows 実行版とみなさない。
 
 ## 優先受入条件
