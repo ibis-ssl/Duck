@@ -53,23 +53,7 @@ Game Controller は `224.5.23.1:11003` の唯一の送信者とする。TIGERs �
 
 ### CaptureOn の記録
 
-#### 視覚パケットの記録
-
-![視覚パケットの記録](../DebugHost/debughost-output.dio.svg)
-
-復号前の受信パケットを記録する。記録が有効な場合だけ本体を保存する。
-
-#### 追跡器更新の記録
-
-![追跡器更新の記録](../DebugHost/debughost-tracker-capture.dio.svg)
-
-追跡受信が有効で更新されたパケットがある場合に記録する。記録が無効なら書き込まない。
-
-#### 独立した診断標本の記録
-
-![独立した診断標本の記録](../DebugHost/debughost-sample-capture.dio.svg)
-
-受信の発生や画面更新に依存せず、採取周期ごとに記録する。最初の対象入力または採取で記録単位を開始し、記録情報を同じ保存先へ更新する。
+記録の3経路の図と関数対応は[視覚パケットの記録](../DebugHost/debug-host-cli-ui-detail-design.md#視覚パケットの記録)、[追跡器更新の記録](../DebugHost/debug-host-cli-ui-detail-design.md#追跡器更新の記録)、[独立した診断標本の記録](../DebugHost/debug-host-cli-ui-detail-design.md#独立した診断標本の記録)を参照する。
 
 ### 起動単位の MCAP 記録
 

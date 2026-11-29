@@ -60,17 +60,44 @@
 
 ![視覚パケットの記録](debughost-output.dio.svg)
 
+| 処理名 | 関数名 | 短い説明 |
+| --- | --- | --- |
+| 視覚 UDP パケットを受信 | [`VisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/6ec0589e5ef08444bbffe1119bac658e156e202f/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L65) | UDP パケットを受け、復号前に記録処理へ渡す。 |
+| 復号前のパケットを記録 | [`VisionPacketCaptureWriter.Capture`](https://github.com/ibis-ssl/Duck/blob/6ec0589e5ef08444bbffe1119bac658e156e202f/Tracker/Tracker.DebugHost/Vision/VisionPacketCaptureWriter.cs#L33) | 記録が有効なら本体へ追記し、無効なら停止する。 |
+| CaptureOn | —（状態・概念） | 保存が有効な状態。 |
+| Capture Off | —（状態・概念） | 保存しない状態。 |
+| 記録単位の本体 | —（状態・概念） | 保存済みの本体と記録情報。 |
+
 復号前の受信パケットを記録する。記録が有効な場合だけ本体を保存する。
 
 #### 追跡器更新の記録
 
 ![追跡器更新の記録](debughost-tracker-capture.dio.svg)
 
+| 処理名 | 関数名 | 短い説明 |
+| --- | --- | --- |
+| 受信が有効な追跡器の更新 | —（状態・概念） | 受信更新の入力。 |
+| パケットのある更新を受け取る | [`CaptureTrackerUpdate`](https://github.com/ibis-ssl/Duck/blob/6ec0589e5ef08444bbffe1119bac658e156e202f/Tracker/Tracker.DebugHost/Tracking/TrackerConnectionLibSnapshotRecorder.cs#L33) | `TrackerConnectionLibSnapshotRecorder` が更新にパケットがある場合だけ書き込み処理へ渡す。 |
+| 追跡パケットの記録 | [`CapturePacket`](https://github.com/ibis-ssl/Duck/blob/6ec0589e5ef08444bbffe1119bac658e156e202f/Tracker/Tracker.DebugHost/Tracking/TrackerPacketSnapshotLogWriter.cs#L104)、[`Append`](https://github.com/ibis-ssl/Duck/blob/6ec0589e5ef08444bbffe1119bac658e156e202f/Tracker/Tracker.DebugHost/Tracking/TrackerPacketSnapshotLogWriter.cs#L154) | `TrackerPacketSnapshotLogWriter` が記録を作り、記録が有効な場合だけ追記する。 |
+| CaptureOn | —（状態・概念） | 保存が有効な状態。 |
+| Capture Off | —（状態・概念） | 保存しない状態。 |
+| `tracker-packet-snapshots.jsonl` | —（状態・概念） | 追跡記録と記録情報。 |
+
 追跡受信が有効で更新されたパケットがある場合に記録する。記録が無効なら書き込まない。
 
 #### 独立した診断標本の記録
 
 ![独立した診断標本の記録](debughost-sample-capture.dio.svg)
+
+| 処理名 | 関数名 | 短い説明 |
+| --- | --- | --- |
+| 独立した診断採取周期 | [`DiagnosticsSampleHostedService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/6ec0589e5ef08444bbffe1119bac658e156e202f/Tracker/Tracker.DebugHost/Tracking/DiagnosticsSampleHostedService.cs#L48) | 常駐処理が一定間隔で採取処理を呼ぶ。 |
+| CaptureOn の確認 | [`CaptureOnce`](https://github.com/ibis-ssl/Duck/blob/6ec0589e5ef08444bbffe1119bac658e156e202f/Tracker/Tracker.DebugHost/Tracking/DiagnosticsSampleCaptureLoop.cs#L30) | `DiagnosticsSampleCaptureLoop` が有効なら採取へ、無効なら停止へ進む。 |
+| 有効 | —（状態・概念） | 採取する条件。 |
+| 無効 | —（状態・概念） | 保存を停止する条件。 |
+| 3系統の状態を固定 | [`CaptureRenderTickSnapshot`](https://github.com/ibis-ssl/Duck/blob/6ec0589e5ef08444bbffe1119bac658e156e202f/Tracker/Tracker.DebugHost/Vision/VisionLiveDisplaySnapshotProvider.cs#L36) | 未加工・自前追跡・外部追跡を固定する。 |
+| 診断標本を保存 | [`CaptureSample`](https://github.com/ibis-ssl/Duck/blob/6ec0589e5ef08444bbffe1119bac658e156e202f/Tracker/Tracker.DebugHost/Tracking/DiagnosticsSampleLog.cs#L260) | `DiagnosticsSampleLogWriter` が記録有効時に採取記録を保存する。 |
+| `diagnostics-samples.jsonl` | —（状態・概念） | 診断標本と記録情報。 |
 
 受信の発生や画面更新に依存せず、採取周期ごとに記録する。最初の対象入力または採取で記録単位を開始し、記録情報を同じ保存先へ更新する。
 
@@ -104,16 +131,19 @@
 | --- | --- | --- |
 | 選択した記録を読み取る | [`LoadSelectedFile`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs#L141) | 選択有無を判定する。 |
 | 選択なし | —（状態・概念） | 状態を空にする。 |
-| 選択あり | —（状態・概念） | 選択を読み取り処理に渡す。 |
-| 記録を読み取る | [`ReadFile`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/TrackerDiagnosticsLogReader.cs#L99)、[`IsIncompleteFile`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/TrackerDiagnosticsLogReader.cs#L234)、[`ReadMcapFile`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/TrackerDiagnosticsLogReader.cs#L549)、[`ReadMetadataBackedFile`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/TrackerDiagnosticsLogReader.cs#L504) | 途中名・不存在・読み取り障害を判定し、完成 MCAP または記録情報に応じて読み取る。 |
-| `.partial`・不存在 | —（状態・概念） | 読み取り障害を含めエラー情報を画面へ通知する。 |
-| 取得できた記録 | —（状態・概念） | 形式による分岐。 |
-| 完成 MCAP | —（状態・概念） | 最大10,000件のログのみを閲覧する。 |
-| CaptureOn | —（状態・概念） | 診断標本を使う再生経路。 |
-| 再生時系列の索引を取得 | [`LoadReplayTimelineIndex`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs#L1041) | 記録に含まれる採取時点の索引を取得する。 |
-| 採取時点なし | —（状態・概念） | 採取時点がない状態を示す。旧形式の読み取りは現行記録の欠落の代用にしない。 |
-| 採取時点あり | —（状態・概念） | 初期の選択や操作による選択を行う。 |
-| 採取時点を選択 | [`SelectReplayTimelineTick`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs#L248) | 選択時点を更新し、比較と描画の状態を同期する。 |
+| 選択あり | —（状態・概念） | 再生を停止して読み取りへ進む。 |
+| 状態を同期して終了 | [`SyncComparisonState`](https://github.com/ibis-ssl/Duck/blob/6ec0589e5ef08444bbffe1119bac658e156e202f/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs#L667) | 選択なしの場合の比較状態を同期して戻る。 |
+| 記録を読み取る | [`ReadFile`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/TrackerDiagnosticsLogReader.cs#L99)、[`IsIncompleteFile`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/TrackerDiagnosticsLogReader.cs#L234)、[`ReadMcapFile`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/TrackerDiagnosticsLogReader.cs#L549)、[`ReadMetadataBackedFile`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/TrackerDiagnosticsLogReader.cs#L504) | `.partial`、不存在、読み取り障害を判定して読み取る。 |
+| 読み取り結果を保持 | —（状態・概念） | エラー情報があれば画面に通知するが、エラー情報だけで読み取り後の処理を終了しない。 |
+| MCAP の選択か | —（状態・概念） | 読み取り結果に関係なく選択形式で分岐する。 |
+| MCAP | —（状態・概念） | 旧索引を読み込まず戻る。完成 MCAP の最大10,000件の閲覧。 |
+| 非 MCAP | —（状態・概念） | 記録の補助情報を使う経路へ進む。 |
+| 設定情報・形状を取得 | [`LoadProfileMetadataIndex`](https://github.com/ibis-ssl/Duck/blob/6ec0589e5ef08444bbffe1119bac658e156e202f/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs#L970)、[`LoadRawGeometryIndex`](https://github.com/ibis-ssl/Duck/blob/6ec0589e5ef08444bbffe1119bac658e156e202f/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs#L978)、[`UpdateProfileMetadataForSelectedEntry`](https://github.com/ibis-ssl/Duck/blob/6ec0589e5ef08444bbffe1119bac658e156e202f/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs#L984) | 記録情報と視覚形状の索引を取得し、選択行の設定情報を更新する。 |
+| 描画・再生時系列の索引を取得 | [`LoadRenderSnapshotIndex`](https://github.com/ibis-ssl/Duck/blob/6ec0589e5ef08444bbffe1119bac658e156e202f/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs#L1021)、[`LoadReplayTimelineIndex`](https://github.com/ibis-ssl/Duck/blob/6ec0589e5ef08444bbffe1119bac658e156e202f/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs#L1041) | 描画記録と診断採取時点の索引を取得する。 |
+| 採取時点なし | —（状態・概念） | 選択処理を通らず、描画・比較の状態同期へ進む。 |
+| 採取時点あり | —（状態・概念） | 先頭の採取時点で選択処理へ進む。 |
+| 採取時点を選択 | [`SelectReplayTimelineTick`](https://github.com/ibis-ssl/Duck/blob/6ec0589e5ef08444bbffe1119bac658e156e202f/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs#L248) | 採取時点と選択行を更新し、設定情報を更新してから内部で描画と比較の状態を同期する。 |
+| 描画状態・比較状態を同期 | [`LoadSelectedRenderSnapshot`](https://github.com/ibis-ssl/Duck/blob/6ec0589e5ef08444bbffe1119bac658e156e202f/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs#L925)、[`SyncComparisonState`](https://github.com/ibis-ssl/Duck/blob/6ec0589e5ef08444bbffe1119bac658e156e202f/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs#L667) | 採取時点ありでは選択処理の内部、なしでは読み取り処理から直接呼ぶ。 |
 
 ### 比較再生の対応付け
 
@@ -149,7 +179,7 @@
 
 上表と図は現行記録の設計を示す。旧形式の読み取りは既存の履歴上の契約であり、今後の改修・再利用の対象外とする。旧診断行だけでは比較を推定しない。既存の推定経路も記録情報、追跡記録、自前の比較基準が揃わなければ推定できない。起動単位の MCAP はこの比較再生に入れない。
 
-DebugHost の閲覧境界は [診断ログ読み取り処理](../../Tracker.DebugHost/Tracking/TrackerDiagnosticsLogReader.cs) と [診断画面](../../Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs) にある。一覧は保存元ごとに障害を分離する。完成 MCAP の選択後は記録情報や比較の索引を作らない。読み取り処理がエラー情報を返したときは画面に表示する。
+DebugHost の閲覧境界は [診断ログ読み取り処理](../../Tracker.DebugHost/Tracking/TrackerDiagnosticsLogReader.cs) と [診断画面](../../Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs) にある。一覧は保存元ごとに障害を分離する。完成 MCAP の選択後は記録情報や比較の索引を作らない。読み取り処理がエラー情報を返したときは画面に表示する。エラー情報の有無は読み取り後の早期終了の条件ではなく、MCAP の選択の場合だけ補助情報の索引を読み込まず終了する。
 
 録画・再生の実装差分は #151 / #177 の担当範囲とし、旧補助ファイルの契約は変更しない。
 
