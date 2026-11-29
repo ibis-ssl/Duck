@@ -38,9 +38,35 @@ CaptureOn 比較ログの機能仕様は `debug-host-cli-ui-detail-design.md` �
 
 ## 実装方針
 
-![全体の責務境界](debughost-overview.dio.svg)
+### 受信の全体構成
 
-![表示と独立した記録経路](debughost-output.dio.svg)
+![受信の全体構成](debughost-overview.dio.svg)
+
+全体構成と責務の境界。直接受信と三つの追跡器の受信を区別する。
+
+### ライブ表示と比較
+
+![ライブ表示と比較](../Testing/debughost-comparison-overview.dio.svg)
+
+ライブ表示と選択した二つの表示元の差分を示す。HTTP の準備判定は別の情報取得時点を持つ。
+
+### 比較の準備判定
+
+画面更新とは独立して要求時点の準備状態を判定する。[比較の準備判定の詳細図と関数対応](../Testing/tracker-comparison-debug-design.md#debughost-の準備判定)を参照する。
+
+### CaptureOn の記録
+
+![CaptureOn の記録](debughost-output.dio.svg)
+
+CaptureOn の記録だけを示す。受信または診断標本の採取に応じて記録し、保存済みの記録を閲覧する。
+
+### 起動単位の MCAP 記録
+
+![起動単位の MCAP 記録](debughost-mcap-overview.dio.svg)
+
+起動単位の MCAP の記録だけを示す。CaptureOn の開始・停止とは独立する。
+
+### 責務境界
 
 旧 TrackerCoordinator の責務分離は履歴として保持する。現行の型は `Tracker.Core/Runtime/TrackerCoordinator.cs` にあり、両ホストの共通処理である。現行の実時間追跡は RuntimeHost が担当し、DebugHost は [起動処理](../../Tracker.DebugHost/Program.cs) で受信、診断、表示の依存を登録する。設定入力・反映の仕様は #172、録画・再生契約は #151 / #177 の範囲とし、ここでは責務分離による外部契約の維持を扱う。
 

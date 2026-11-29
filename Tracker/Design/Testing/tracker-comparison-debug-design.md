@@ -45,11 +45,29 @@ Game Controller は `224.5.23.1:11003` の唯一の送信者とする。TIGERs �
 
 コンテナ配置と RuntimeHost の識別制御は[主設計](aspire-simulation-test-environment.md)に従う。DebugHost 固有の入力・表示経路を次に示す。
 
-![比較時の入力経路](../DebugHost/debughost-overview.dio.svg)
+### 受信の全体構成
 
-![表示と独立した記録経路](../DebugHost/debughost-output.dio.svg)
+![受信の全体構成](../DebugHost/debughost-overview.dio.svg)
 
-![ライブ表示と準備判定の分離](debughost-comparison-overview.dio.svg)
+全体構成と責務の境界。直接受信と三つの追跡器の受信を区別する。
+
+### CaptureOn の記録
+
+![CaptureOn の記録](../DebugHost/debughost-output.dio.svg)
+
+CaptureOn の記録だけを示す。受信または診断標本の採取に応じて記録し、保存済みの記録を閲覧する。
+
+### 起動単位の MCAP 記録
+
+![起動単位の MCAP 記録](../DebugHost/debughost-mcap-overview.dio.svg)
+
+起動単位の MCAP の記録だけを示す。CaptureOn の開始・停止とは独立する。
+
+### ライブ表示と比較
+
+![ライブ表示と比較](debughost-comparison-overview.dio.svg)
+
+ライブ表示と選択した二つの表示元の差分を示す。HTTP の準備判定は別の情報取得時点を持つ。
 
 ## RefereeDriver の共通契約
 
@@ -138,7 +156,29 @@ AppHost から最低限、次を上書きする。
 
 ![比較の準備判定経路](debughost-comparison-readiness.dio.svg)
 
-![コンテナ診断と HTTP 応答](debughost-comparison-health.dio.svg)
+| 処理名 | 関数名 | 短い説明 |
+| --- | --- | --- |
+| 比較モードか | [`GetComparisonHealthResult`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/DebugHostHealthEndpoints.cs#L33) | 比較無効の場合は早期応答する。 |
+| 比較無効 | —（状態・概念） | 200 と無効状態を返す。 |
+| 比較有効 | —（状態・概念） | 外部追跡状態を取得する条件。 |
+| 比較用の状態を評価 | [`ExternalTrackerSnapshotStore.GetSnapshot`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/ExternalTrackerSnapshotStore.cs#L31)、[`TrackerDifferenceSnapshotEvaluator.Evaluate`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/TrackerDifferenceSnapshotEvaluator.cs#L12) | 外部追跡状態を取得し比較処理へ渡す。 |
+| 5 秒以内・役割を照合 | [`TrackerComparisonReadiness.Evaluate`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/TrackerComparisonReadiness.cs#L9) | 現在以前の5秒以内の受信を抽出し、役割と識別子の一意性を判定する。 |
+| 欠落または競合 | —（状態・概念） | 503、組は空。 |
+| 3役割が一意 | —（状態・概念） | 差分を算出する条件。 |
+| 全3組の差分を算出 | [`CalculatePair`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/TrackerDifferenceSnapshotEvaluator.cs#L49) | 役割の準備判定と組ごとの差分を生成する。 |
+| コンテナの受信診断を確認 | —（状態・概念） | 別図で HTTP の準備判定を示す。 |
+
+### コンテナの受信診断
+
+![コンテナの受信診断](debughost-comparison-health.dio.svg)
+
+| 処理名 | 関数名 | 短い説明 |
+| --- | --- | --- |
+| 3役割が一意 | —（状態・概念） | 組の計算が終わった入力状態。 |
+| 各受信診断を照合 | [`GetComparisonHealthResult`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/DebugHostHealthEndpoints.cs#L33)、[`GetSnapshots`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Testing/Duck.Testing.Diagnostics/ServiceReceiveDiagnostics.cs#L170) | コンテナ時は送信元ごとの受信診断も照合する。 |
+| 非コンテナまたは | —（状態・概念） | 受信診断が準備済みなら HTTP 200。 |
+| コンテナで診断不足 | —（状態・概念） | HTTP 503、不足・競合の一覧は空。 |
+| いずれも `Pairs` を返す | —（状態・概念） | 計算した組を応答に含める。 |
 
 [比較準備判定処理](../../Tracker.DebugHost/Tracking/TrackerComparisonReadiness.cs) は現在時刻以前かつ 5 秒以内の受信を抽出する。[比較状態の HTTP 応答処理](../../Tracker.DebugHost/Tracking/DebugHostHealthEndpoints.cs) は `Testing:Mode=comparison` の場合に比較を判定する。コンテナでは各送信元の受信診断の準備状態も要求する。
 
@@ -364,7 +404,6 @@ DebugHost の対象を絞った試験では次を固定する。
 - CA-09：比較機能が利用できない場合でも通常の Duck + Crane シミュレーション試験は維持される。
 - CA-10：Windowsの実機でブリッジ内のマルチキャストと同じマルチキャストの宛先／ポートの複数受信を示す。他OSは個別確認し、未確認OSを対応済みと扱わない。
 - CA-11：WindowsからのGame Controller／比較画面操作、限定TCP待受、所有IDを確認したデバッグ接続、記録の取り出しと停止後の再生を主設計の条件で示す。
-
 
 | 条件 | 既存試験・計画 | 期待結果 |
 | --- | --- | --- |

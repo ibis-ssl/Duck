@@ -1,6 +1,5 @@
 # `SSL_WrapperPacket` raw vision 表示設計
 
-
 本書で raw vision は SSL-Vision の検出情報を指す。カメラの画像や動画そのものではない。
 ## 目的
 
@@ -27,13 +26,60 @@
 
 DebugHost は RuntimeHost の追跡処理と別の実行体であり、SSL-Vision を直接受けて表示する。比較モードの外部追跡結果は [比較デバッグ設計](../Testing/tracker-comparison-debug-design.md) に従う。
 
-![全体構成における DebugHost](debughost-overview.dio.svg)
+### 受信の全体構成
 
-![表示と独立した記録経路](debughost-output.dio.svg)
+![受信の全体構成](debughost-overview.dio.svg)
 
-![未加工入力の受信判定](raw-vision-receive.dio.svg)
+全体構成と責務の境界。直接受信と三つの追跡器の受信を区別する。
 
-![描画時の状態の固定](raw-vision-display.dio.svg)
+### ライブ表示と比較
+
+![ライブ表示と比較](../Testing/debughost-comparison-overview.dio.svg)
+
+ライブ表示と選択した二つの表示元の差分を示す。HTTP の準備判定は別の情報取得時点を持つ。
+
+### 比較の準備判定
+
+画面更新とは独立して要求時点の準備状態を判定する。[比較の準備判定の詳細図と関数対応](../Testing/tracker-comparison-debug-design.md#debughost-の準備判定)を参照する。
+
+### CaptureOn の記録
+
+![CaptureOn の記録](debughost-output.dio.svg)
+
+CaptureOn の記録だけを示す。受信または診断標本の採取に応じて記録し、保存済みの記録を閲覧する。
+
+### 起動単位の MCAP 記録
+
+![起動単位の MCAP 記録](debughost-mcap-overview.dio.svg)
+
+起動単位の MCAP の記録だけを示す。CaptureOn の開始・停止とは独立する。
+
+### 視覚受信の詳細
+
+![視覚受信の詳細](raw-vision-receive.dio.svg)
+
+| 処理名 | 関数名 | 短い説明 |
+| --- | --- | --- |
+| UDP / SSL_WrapperPacket | —（状態・概念） | 視覚パケットの入力。 |
+| 受信 | [`VisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L65) | UDP の受信を待つ。 |
+| 復号結果を判定 | [`DecodeDatagram`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L154) | 復号できた入力を保存処理へ渡す。 |
+| 成功：最新状態を更新 | [`StorePacket`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Vision/VisionPacketStore.cs#L56) | 最新状態を保持する。 |
+| 失敗：エラー数を加算 | [`RecordDecodeError`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Vision/VisionPacketStore.cs#L87) | 以前の正常状態は維持する。 |
+| 受信を継続 | [`VisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L65) | 停止や設定変更がなければ次の受信を待つ。 |
+
+### 画面更新の詳細
+
+![画面更新の詳細](raw-vision-display.dio.svg)
+
+| 処理名 | 関数名 | 短い説明 |
+| --- | --- | --- |
+| 100 ms の画面更新 | [`RefreshAsync`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Components/Pages/Home.razor#L348) | 一定間隔で最新状態を取得する。 |
+| 採取時刻・更新番号を固定 | [`CaptureRenderTickSnapshot`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Vision/VisionLiveDisplaySnapshotProvider.cs#L36) | 一度の画面更新で使う状態を固定する。 |
+| 各保存先を一度ずつ取得 | [`VisionPacketStore.GetSnapshot`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Vision/VisionPacketStore.cs#L20)、[`TrackedSnapshotStore.GetSnapshot`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.Core/Runtime/TrackedSnapshotStore.cs#L28)、[`ExternalTrackerSnapshotStore.GetSnapshot`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/ExternalTrackerSnapshotStore.cs#L31) | 未加工・自前追跡・外部追跡を取得する。 |
+| 固定済みの状態から表示用に合成 | [`CreateComparisonViewState`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Vision/VisionLiveDisplaySnapshotProvider.cs#L63) | 選択した表示元と表示方式で比較状態を作る。 |
+| `Home` で描画・比較 | —（状態・概念） | 表示結果。 |
+
+### 受信と表示の条件
 
 | 処理 | 入力・条件の例 | 結果 |
 | --- | --- | --- |
