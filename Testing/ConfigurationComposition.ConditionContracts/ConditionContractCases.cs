@@ -11,6 +11,15 @@ public static class ConditionContractCases
         ("(cameraCount < 4) && (ratio > 0.5)", ConditionOutcome.False)
     ];
 
+    // 別のオペランドだけで決まる式。左右の配置を入れ替え、停止の発生を観測する。
+    private static readonly (string Expression, ConditionOutcome Expected)[] DecisiveExpressions =
+    [
+        ("(cameraCount >= 4) || true", ConditionOutcome.True),
+        ("true || (cameraCount >= 4)", ConditionOutcome.True),
+        ("(cameraCount < 4) && false", ConditionOutcome.False),
+        ("false && (cameraCount < 4)", ConditionOutcome.False)
+    ];
+
     public static int Run(IConditionEvaluator evaluator, TextWriter? output = null)
     {
         output ??= Console.Out;
@@ -174,9 +183,24 @@ public static class ConditionContractCases
                 foreach (var (expression, expected) in StopExpressions)
                 {
                     Expect(evaluator.Evaluate(Input(expression)), expected);
-                    var result = evaluator.Evaluate(Input(expression) with { Limits = new(EvaluationSteps: 2) });
+                    var denied = false;
+                    var result = evaluator.Evaluate(Input(expression) with { Limits = new(EvaluationSteps: 2) },
+                        hooks: new(BudgetExceeded: () => denied = true));
+                    Require(denied, "予算による実行拒否の通知がない");
                     Expect(result, ConditionOutcome.EvaluationLimitExceeded);
                     Equal(2, result.ExecutedSteps);
+                }
+
+                foreach (var (expression, expected) in DecisiveExpressions)
+                {
+                    Expect(evaluator.Evaluate(Input(expression)), expected);
+                    var denied = false;
+                    var result = evaluator.Evaluate(Input(expression) with { Limits = new(EvaluationSteps: 2) },
+                        hooks: new(BudgetExceeded: () => denied = true));
+                    // 短絡で予算超過が発生しない評価順も許す。発生済みなら吸収を許さない。
+                    Require(result.ExecutedSteps <= 2, "実行予算を超過");
+                    Expect(result, denied ? ConditionOutcome.EvaluationLimitExceeded : expected);
+                    if (denied) Equal(2, result.ExecutedSteps);
                 }
             }),
             ("CC17 実行前取消は0ステップ", () =>
@@ -189,7 +213,7 @@ public static class ConditionContractCases
             }),
             ("CC18 実行中取消を論理演算で吸収しない", () =>
             {
-                foreach (var (expression, _) in StopExpressions)
+                foreach (var (expression, _) in StopExpressions.Concat(DecisiveExpressions))
                 {
                     using var cts = new CancellationTokenSource();
                     var observed = new List<int>();

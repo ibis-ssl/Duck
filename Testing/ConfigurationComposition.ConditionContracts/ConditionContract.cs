@@ -50,4 +50,6 @@ public interface IConditionEvaluator
 // 試験専用。実行開始後の取消、通常の式エラーを時刻や外部資源に依存せず再現する。
 // FaultedVariable は宣言・束縛済みの変数を読み取る瞬間だけ、候補の通常式エラー値にする。
 // 変数未宣言や型違いはこの仕組みで偽装しない。製品の入力APIに含めない。
-public sealed record ConditionTestHooks(Action<int>? StepEntered = null, string? FaultedVariable = null);
+// BudgetExceeded は予算で実行開始を拒否した瞬間の通知。結果の種別から推定しない。
+public sealed record ConditionTestHooks(Action<int>? StepEntered = null, string? FaultedVariable = null,
+    Action? BudgetExceeded = null);

@@ -237,7 +237,11 @@ internal sealed class CellyConditionEvaluator : IConditionEvaluator
         public void Enter()
         {
             CheckCancellation();
-            if (Steps >= maxSteps) throw new Rejected(ConditionOutcome.EvaluationLimitExceeded);
+            if (Steps >= maxSteps)
+            {
+                hooks?.BudgetExceeded?.Invoke();
+                throw new Rejected(ConditionOutcome.EvaluationLimitExceeded);
+            }
             Steps++;
             hooks?.StepEntered?.Invoke(Steps);
             CheckCancellation();
