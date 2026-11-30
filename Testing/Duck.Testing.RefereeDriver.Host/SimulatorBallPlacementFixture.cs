@@ -34,7 +34,7 @@ internal interface ISimulatorBallControlClient
 internal sealed class SimulatorBallControlClient(
     IPEndPoint? controlEndpoint = null,
     TimeSpan? responseObservationTimeout = null,
-    TimeProvider? responseObservationClock = null) : ISimulatorBallControlClient
+    TimeProvider? timeProvider = null) : ISimulatorBallControlClient
 {
     internal const string SimulatorResourceHost = "simulator";
     internal const int DefaultControlPort = 10300;
@@ -90,7 +90,7 @@ internal sealed class SimulatorBallControlClient(
         var payload = CreateInitialOwnHalfSetupCommand(blueTeamOnPositiveHalf);
         var sendCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         initialSetupResponse = new(client, endpoint, responseObservationTimeout ?? TimeSpan.FromSeconds(5),
-            observationCancellationToken, sendCompleted.Task, responseObservationClock);
+            observationCancellationToken, sendCompleted.Task, timeProvider ?? TimeProvider.System);
         try
         {
             try
