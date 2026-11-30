@@ -1,6 +1,6 @@
 namespace Tracker.Tests;
 
-/// <summary>読取期限用の単発timerを実時間に依存せず進める。</summary>
+/// <summary>単発の期限タイマーを実時間に依存せず進める。</summary>
 internal sealed class ManualDeadlineClock : TimeProvider
 {
     private readonly object gate = new();
@@ -19,7 +19,7 @@ internal sealed class ManualDeadlineClock : TimeProvider
         return timer;
     }
 
-    public void Advance(TimeSpan elapsed)
+    public int Advance(TimeSpan elapsed)
     {
         List<Action> callbacks = [];
         lock (gate)
@@ -30,6 +30,7 @@ internal sealed class ManualDeadlineClock : TimeProvider
                     callbacks.Add(callback);
         }
         foreach (var callback in callbacks) callback();
+        return callbacks.Count;
     }
 
     private sealed class ReadTimer(ManualDeadlineClock clock, TimerCallback callback, object? state) : ITimer
@@ -39,7 +40,7 @@ internal sealed class ManualDeadlineClock : TimeProvider
         public bool Change(TimeSpan dueTime, TimeSpan period)
         {
             if (period != Timeout.InfiniteTimeSpan)
-                throw new NotSupportedException("読取期限fixtureは単発timerだけを使用する。");
+                throw new NotSupportedException("ManualDeadlineClock supports only one-shot timers.");
             lock (clock.gate)
             {
                 if (disposed) return false;
