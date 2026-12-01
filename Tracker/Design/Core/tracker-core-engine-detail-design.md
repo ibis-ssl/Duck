@@ -26,7 +26,7 @@
 
 全体の入出力は [トラッカー全体設計のデータの流れ](tracker-architecture-plan.md#データの流れ) を参照する。本書はそのうち `TrackerEngine.Update`、`TrackerFrame`、`TrackerPacketGenerator` の内部責務を分け、公開境界と挙動を維持する設計である。
 
-![検出情報を含む追跡更新の詳細](tracker-engine-update.dio.svg)
+![検出情報を含む追跡更新の全体](tracker-engine-update.dio.svg)
 
 | 処理 | 実装関数 | 責務 |
 | --- | --- | --- |
@@ -39,6 +39,17 @@
 | 観測時刻を選ぶ | [`CreateBufferedDetection`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/DetectionBuffer.cs#L11)、[`SelectEventTimeSeconds`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/DetectionBuffer.cs#L44) | 検出がある場合のみ受付用の観測情報を作り、観測時刻を選ぶ。 |
 | 破棄 | [`Update`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40) | 遅延境界以下の観測を破棄し、件数を増やす。 |
 | 正常受付 | [`Update`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40) | 遅延境界より後または境界未設定の観測を保持し、最新観測時刻を更新する。 |
+| 未確定分を判定 | [`FlushCommittedFrames`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L11) | 検出の有無にかかわらず未確定分を調べる。[確定処理の詳細](#確定処理の詳細)を参照する。 |
+| 全確定結果・イベント・診断 | [`Update`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40) | 確定結果・イベント・遅延破棄件数を返す。 |
+
+### 確定処理の詳細
+
+上の図の「未確定分を判定」から進む。確定結果を返した後は、上の図の「全確定結果・イベント・診断」で結果をまとめる。
+
+![未確定分の判定と通知を追加する流れ](tracker-engine-update-commit.dio.svg)
+
+| 処理 | 実装関数 | 責務 |
+| --- | --- | --- |
 | 未確定分を判定 | [`FlushCommittedFrames`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L11) | 検出の有無にかかわらず未確定分を調べ、なければ確定 0 件を返す。 |
 | 時刻・カメラ・番号順 | [`BuildDetectionGroups`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/DetectionBuffer.cs#L52) | 時刻・カメラ ID・入力番号順に並べ替え済みの観測を統合する時間幅で組に分ける。 |
 | 全て確定対象 | [`FlushCommittedFrames`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L11) | 形状の大幅変更による強制確定では全組を対象とする。 |
@@ -46,7 +57,7 @@
 | 残りを保留 | [`FlushCommittedFrames`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L11) | 確定対象があれば残りの観測を保持し、対象がなければ確定 0 件を返す。 |
 | 1 組を確定 | [`CommitGroup`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L101) | 確定対象の各組から追跡フレームを生成する。 |
 | 各組の通知を順に追加 | [`CommitGroup`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L101) | 確定した組ごとに図の順で関連イベントを追加する。 |
-| 全確定結果・イベント・診断 | [`Update`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40) | 確定結果・イベント・遅延破棄件数を返す。 |
+| 確定結果を返す | [`FlushCommittedFrames`](https://github.com/ibis-ssl/Duck/blob/6f161daa692ec03e1ef593ec6b22c8348115fbf1/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L11) | 確定結果を返し、通知は呼び出し元のイベント列に追加する。 |
 
 図中の `Update` は `TrackerEngine.Update`、それ以外の関数も同じクラスの非公開の処理である。分岐の条件は各処理内の判定を示す。設定切り替え、形状変更、検出の有無を同じ図に示すのは、同一入力で成立した条件によって消去する状態、確定条件、通知順が変わるためである。
 
