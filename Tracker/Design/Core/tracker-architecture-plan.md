@@ -43,6 +43,13 @@
 
 ![イベントを処理する流れ](tracker-core-event-dispatch.dio.svg)
 
+| 図の処理名 | 関数名 | 処理の意味 |
+| --- | --- | --- |
+| 確定済み追跡結果を整理／次のイベント | [`DispatchResult`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11-L16) | `FrameNumber` で結果を引けるようにし、イベント列を順に読む。 |
+| 初期化通知 | [`DispatchResult`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L18-L26) | 選択した設定を適用するか、最新結果を消去して通知する。 |
+| 追跡結果の確定 | [`DispatchResult`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L27-L34)、[`PublishFrame`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L61-L73) | 対応する追跡結果があるとき、保持して配信し、通知する。 |
+| キック・接触・場外 | [`DispatchResult`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L36-L55)、[`NotifyObservers`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L75-L81) | 下表に示す条件を満たしたイベントを登録先に通知する。 |
+
 | 通知 | `DispatchResult` の処理 | 公式形式のパケット |
 | --- | --- | --- |
 | `ProfileSwitched` / `GeometryReset` | 設定適用または最新状態の消去、`NotifyObservers` | 生成しない |
