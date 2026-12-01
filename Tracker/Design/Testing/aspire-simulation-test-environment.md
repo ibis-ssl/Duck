@@ -56,7 +56,7 @@ DCP は Developer Control Plane の略称で、Aspire が内部で使う起動�
 | Docker | `development-udp-transfer` | Linux 側のビジョン・トラッカー転送 | 開発用 UDP 転送を選択。 |
 | Docker | `tigers-blue` | TIGERs の青チーム AI | 通常の `match` で登録。参照実装の Windows ホスト経路では登録しない。 |
 | Docker | `autoref-tigers` | 自動審判 | 通常の `match` で登録。参照実装の Windows ホスト経路では登録しない。 |
-| Docker | `match-controller` | 試合開始・進行の制御 | 通常の `match` で準備確認だけの実行を選ばない場合に登録。Windows ホスト経路の試合進行制御は AppHost 内で行う。 |
+| Docker | `match-controller` | 提示例：青 TIGERs の Simulator 指令転送のみ（`RefereeDriver__Enabled=false`）。通常の `match`：試合開始・進行の制御。 | 提示例では起動。通常の `match` では準備確認だけの実行を選ばない場合に登録。参照実装の Windows ホスト経路では登録せず、試合進行は AppHost 内で制御する。 |
 
 [Windows の自動試合で選ぶ設定](https://github.com/ibis-ssl/Duck/blob/f1d8ead6509e8abef7302b2e920b46fb5e2b336a/scripts/start-duck-simulation.cs#L86-L98)は `--play-match` でも `Testing:Mode=base` とし、[AppHost 内の試合進行制御](https://github.com/ibis-ssl/Duck/blob/f1d8ead6509e8abef7302b2e920b46fb5e2b336a/Testing/Duck.Testing.AppHost/Program.cs#L1071-L1084)を選ぶ。この実装では Docker 側の基本4資源に開発用 UDP 転送を加えた5サービスを登録する。`tigers-blue`、`autoref-tigers`、`ssl-log-recorder` は[通常の対戦モード用の資源登録](https://github.com/ibis-ssl/Duck/blob/f1d8ead6509e8abef7302b2e920b46fb5e2b336a/Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs#L329-L415)に含まれ、Windows ホスト経路には登録されない。したがって、提示された一覧での `ssl-log-recorder` の欠落を、通常の `match` の記録資源を除く設計変更とはしない。
 
