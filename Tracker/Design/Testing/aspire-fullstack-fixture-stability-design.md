@@ -47,7 +47,16 @@ Windows 上の `AppHost` と `Docker Desktop` の比較モードでは、同一�
 
 ## 現行の全体受入試験の構成
 
+**構成図：同一 AppHost の資源と通信**
+
 ![全体受入試験の起動・観測境界](tracker-tests-fullstack-overview.dio.svg)
+
+- 青は AppHost の資源、黄は枠外から操作・観測する受入試験。破線枠は同じ実行の境界。
+- 矢印は通信の向きを示し、処理順ではない。
+
+**実行順：準備から後始末まで**
+
+![全体受入試験の実行順](tracker-tests-fullstack-run-order.dio.svg)
 
 上記の課題別の記述は各段階の設計契約を示す。現在の比較受入経路は以下の処理を行う。
 
@@ -74,6 +83,12 @@ Windows 上の `AppHost` と `Docker Desktop` の比較モードでは、同一�
 
 ### 移動・比較の判定
 
+全体の実行順の「移動・比較・最終審判」の詳細。主経路を上から下へ読み、横に出る矢印は失敗・再開への分岐を示す。
+
+- 青い長方形：実行する処理。
+- 黄色のひし形：条件の判定。
+- 角を丸めた箱：灰色は開始状態、緑は成功、赤は失敗。
+
 ![移動・比較・審判状態の判定](tracker-tests-fullstack-motion-detail.dio.svg)
 
 
@@ -84,21 +99,23 @@ Windows 上の `AppHost` と `Docker Desktop` の比較モードでは、同一�
 | 基準 `Vision` 期限切れ（結果） | —（失敗結果） | 基準となる検出が期限内になければ `VISION_INGRESS_FAILURE`。 |
 | 並行監視（移動・比較・最終） | [`WaitForMotionWhileActiveAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L400)、[`WaitForStateLossAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L760)、[`WaitForChangeAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1977) | 移動・比較・最終確認と並行して `HttpRefereeCommandSource` の次の指令を監視し、相手の待機を中断する。 |
 | 監視の欠番（結果） | —（失敗結果） | 監視中の欠番による `REFEREE_COUNTER_GAP`。再開しない。 |
-| 状態喪失？（条件） | —（条件） | 並行監視の結果で状態喪失を扱う。 |
-| 再開対象・残時間あり？（条件） | —（条件） | 再開可否の判定時点に残り時間がある対象指令だけを再開する。 |
-| 100 mm 移動・3役割 / 3組？ | [`WaitForNewVisionAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1622)、[`FindMovementFromFreshVision`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1368)、[`WaitForLiveComparisonAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1675) | 新しい検出で移動を判定し、100 mm 以上であれば 3 役割・3 組の比較成立を待つ。 |
+| 進行指令を失った？ | —（条件） | 並行監視の結果で状態喪失を扱う。 |
+| 再開対象で残り時間あり？ | —（条件） | 再開可否の判定時点に残り時間がある対象指令だけを再開する。 |
+| 100 mm 移動・3組の比較が成立？ | [`WaitForNewVisionAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1622)、[`FindMovementFromFreshVision`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1368)、[`WaitForLiveComparisonAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1675) | 新しい検出で移動を判定し、100 mm 以上であれば 3 役割・3 組の比較成立を待つ。 |
 | 状態喪失診断 | [`RecordRefereeHealthAtFailure`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/AcceptanceRefereeCommandTestSupport.cs#L107)、[`CreateMotionFailure`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/AcceptanceRefereeCommandTestSupport.cs#L217) | 最新審判状態を記録し、再開しない状態喪失を失敗とする。 |
-| 期限内？（条件） | —（条件） | 同じ期限内で移動・比較の待機を継続する。 |
+| 期限内？ | —（条件） | 同じ期限内で移動・比較の待機を継続する。 |
 | 残り時間で再開 | [`DriveToActiveAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L141)、[`WaitForDirectFreeAfterStopAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L235) | `HALT` と直接の再開指令を次に持つ `STOP` に応じて復帰を待つ。 |
 | 期限切れ（結果） | —（失敗結果） | 移動・比較・最終確認中の期限切れは `DCP_MOTION_FAILURE`。 |
-| 再開できた？（条件） | —（条件） | 再開成功時は同じ期限内で新しい観測時刻と基準の取得に戻る。 |
+| 再開できた？ | —（条件） | 再開成功時は同じ期限内で新しい観測時刻と基準の取得に戻る。 |
 | 最終審判取得（並行監視中） | [`ReadCurrentAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L2031) |  `HttpRefereeCommandSource` で最終審判状態を読み取る。監視も継続する。 |
 | 再開期限切れ（結果） | —（失敗結果） | 再開待ち中の期限切れは `DCP_MOTION_FAILURE`。 |
-| 最終状態確認 | [`ValidateFinalActiveSnapshot`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1376) | 準備完了と指令・指令番号の一致を検証する。 |
+| 最終審判は一致？ | [`ValidateFinalActiveSnapshot`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1376) | 準備完了と指令・指令番号の一致を検証する。 |
 | 受入成功（結果） | —（結果） | 移動・比較・最終審判すべての条件を満たす。 |
 | 最終: 未準備・変化 指令番号の不連続（結果） | —（失敗結果） | 最終確認で未準備、状態変化、指令番号不連続を判別する。 |
 
-移動・比較・最終確認と審判状態監視を同じ図に残す理由は、両処理が共通の期限を使って並行し、状態喪失・期限切れ・指令番号不連続で結果が異なるためである。再開時もこの期限を補充しない。条件・状態・結果は独立した関数ではない。
+- 移動・比較・最終審判の確認と、審判状態の監視は並行する。
+- 60 秒の期限は共通で、途中で再開しても延長しない。
+- 状態喪失、期限切れ、指令番号の欠番は区別する。
 
 全体の信号待機期限は 2 分とする。`ACTIVE` 観測後の移動、比較、最終審判確認には共通の 60 秒の期限を使う。進行指令の監視は移動、比較、最終審判確認と並行する。監視の `IsActive` は、当初の #99 の `NormalStart`、`ForceStart` に加え、`DirectFreeBlue` と `DirectFreeYellow` も進行中とする。状態喪失時に相手の待機を中断する契約は維持する。並行監視中の指令番号の不連続は状態喪失とは別の失敗であり、再開可否の判定へ進まない。再開では同じ期限を使い、進行指令の新しい観測時刻と、それより新しい黄色ロボットの検出を再取得する。
 
