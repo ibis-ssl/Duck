@@ -42,6 +42,8 @@ CaptureOn 比較ログの機能仕様は `debug-host-cli-ui-detail-design.md` �
 
 ### 受信の全体構成
 
+全体図の [**① 受信：比較構成の接続**](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) の詳細です。視覚・追跡の受信と状態の保持を示します。
+
 入口：Simulator の視覚送信と三追跡器の追跡送信 → DebugHost が別々に受信 → 最新の視覚・外部追跡状態。
 
 ![受信の全体構成](debughost-overview.dio.svg)
@@ -49,6 +51,8 @@ CaptureOn 比較ログの機能仕様は `debug-host-cli-ui-detail-design.md` �
 全体構成と責務の境界。視覚受信は `VisionPacketStore`、追跡受信は `MultiTrackerManager` の更新を受ける `ExternalTrackerSnapshotStore` に保持する。自前の追跡が有効で追跡結果が確定した場合は `TrackedSnapshotStore` も更新する。これら三つの保存先からの取得は[ライブ表示と比較](#ライブ表示と比較)に示す。
 
 ### ライブ表示と比較
+
+全体図の [**② DebugHost：表示と準備判定**](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) の詳細です。①の保存状態を画面更新のたびに読み、描画と比較可能な場合の数値差へ渡します。
 
 入口：`Home` の画面更新周期 → 保存状態を取得して選択表示元を比較 → 描画と比較可能な場合の数値差。
 
@@ -58,17 +62,23 @@ CaptureOn 比較ログの機能仕様は `debug-host-cli-ui-detail-design.md` �
 
 ### 比較の準備判定
 
+全体図の [**② DebugHost：表示と準備判定**](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) の詳細です。①の外部追跡状態を HTTP 要求ごとに判定します。
+
 入口：HTTP の比較準備要求 → 役割・鮮度・受信診断を評価 → HTTP 応答。
 
 画面更新とは独立して要求時点の準備状態を判定する。[比較の準備判定の詳細図と関数対応](../Testing/tracker-comparison-debug-design.md#debughost-の準備判定)を参照する。
 
 ### CaptureOn の記録
 
+全体図の [**③ CaptureOn 3系統・起動単位 MCAP**](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) の詳細です。視覚の生パケット、追跡更新、独立した診断標本の記録を示します。
+
 入口：視覚受信・追跡更新・独立した診断採取 → それぞれ有効時だけ保存 → 本体・記録情報・追跡記録・診断標本。
 
 記録の3経路の図と関数対応は[視覚パケットの記録](debug-host-cli-ui-detail-design.md#視覚パケットの記録)、[追跡器更新の記録](debug-host-cli-ui-detail-design.md#追跡器更新の記録)、[独立した診断標本の記録](debug-host-cli-ui-detail-design.md#独立した診断標本の記録)を参照する。
 
 ### 起動単位の MCAP 記録
+
+全体図の [**③ CaptureOn 3系統・起動単位 MCAP**](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) の詳細です。各ホストの診断ログを CaptureOn とは独立して記録します。
 
 入口：各ホストの `ILogger` → 起動単位で診断情報を記録 → 正常停止で完成 MCAP。
 
@@ -77,6 +87,8 @@ CaptureOn 比較ログの機能仕様は `debug-host-cli-ui-detail-design.md` �
 起動単位の MCAP の記録だけを示す。CaptureOn の開始・停止とは独立する。
 
 ### 責務境界
+
+[全体図](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ)の①〜④を通して、各ホストがどこまで担当するかを示します。
 
 旧 TrackerCoordinator の責務分離は履歴として保持する。現行の型は `Tracker.Core/Runtime/TrackerCoordinator.cs` にあり、両ホストの共通処理である。現行の実時間追跡は RuntimeHost が担当し、DebugHost は [起動処理](../../Tracker.DebugHost/Program.cs) で受信、診断、表示の依存を登録する。設定入力・反映の仕様は #172、録画・再生契約は #151 / #177 の範囲とし、ここでは責務分離による外部契約の維持を扱う。
 

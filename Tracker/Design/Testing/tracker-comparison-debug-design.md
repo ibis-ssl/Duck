@@ -41,13 +41,24 @@ Game Controller は `224.5.23.1:11003` の唯一の送信者とする。TIGERs �
 
 ### RuntimeHost診断識別情報の制御経路
 
-比較モードでも、診断識別情報の宛先選択にホスト側HTTPを使わず、AppHostが照合した完全なコンテナ識別子を使う。AppHostは `ResourceNotificationService.WatchAsync` の実通知と `TryGetCurrentState` の現在状態について、登録資源参照、不透明なResourceId、役割名、完全なcontainer.idを照合する。明示opt-in時は設定されたDocker contextと期待EngineIDを確認し、完全ID・Running状態・当該RunId/roleラベルをinspectした後だけ同じ完全IDへ `exec` する。検証失敗は `exec` を行わない。これはDocker Desktop context内の当該Run資源照合であり、DCP endpointの直接比較や通知全順序の保証ではない。通常構成とRuntimeHostOnly選択はDesktop bridgeを暗黙に有効化しない。AppHostは同じコンテナ内で `dotnet Tracker.RuntimeHost.dll --identity-control` を実行し、固定Unixソケットで常駐RuntimeHostと `prepare` / `challenge` / `commit` を行う。コンテナの起動・停止・削除はDCPだけが管理し、HTTPは利用者向け診断表示に限る。RunId/ResourceId/役割名/完全ContainerId/Generationと実行プロセスのBootIdの対応を検査し、受理後に受信状態を初期化する。起動時にResourceIdが未確定の経路ではRunIdと期待役割を先に固定し、ResourceIdは未帰属のまま保持する。役割名の一致だけではResourceIdをbindせず、AppHostが対象コンテナを照合した同一UDS接続の初回commit成功で初めて確定する。ResourceIdを起動時に明示する既存経路は厳格一致を維持する。これは識別情報の受渡し契約であり、外部トラッカーが正常に復号したこと、送信UDPパケットのコンテナ起源、実Docker Desktop上での `exec` 成功を証明しない.
+比較モードで診断識別情報を渡すのは AppHost です。全体図の [**① 受信：比較構成の接続**](../DebugHost/debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) にある RuntimeHost の起動側で行う識別情報の受渡しです。DebugHost の受信・表示とは別の処理です。コンテナはホスト側の HTTP ではなく、照合した完全な識別子で選びます。
+
+| 段階 | 確認と処理 |
+| --- | --- |
+| 対象を選ぶ | `ResourceNotificationService.WatchAsync` の実通知と `TryGetCurrentState` の現在状態から、登録資源参照、不透明な `ResourceId`、役割名、完全な `container.id` を照合する。 |
+| 実行先を確かめる | 明示的に有効にした場合だけ、Docker Desktop の接続設定と期待する `EngineID` を確認する。完全な識別子、`Running` 状態、当該 `RunId` / 役割のラベルを `inspect` で照合してから、同じ完全な識別子へ `exec` を行う。照合に失敗したら実行しない。 |
+| 識別情報を渡す | 同じコンテナで `dotnet Tracker.RuntimeHost.dll --identity-control` を実行し、固定した Unix ソケットで常駐 RuntimeHost と `prepare`、`challenge`、`commit` を行う。`RunId`、`ResourceId`、役割名、完全な `ContainerId`、`Generation` と実行プロセスの `BootId` の対応を検査し、受理後に受信状態を初期化する。 |
+| 起動時に資源識別子が決まらない場合 | `RunId` と期待する役割を先に固定する。`ResourceId` は未帰属のまま保持し、役割名の一致だけでは確定しない。AppHost が照合した対象への同じ Unix ソケット接続で初回の `commit` が成功したときに確定する。起動時に明示された場合は厳格に一致を確認する。 |
+
+コンテナの起動・停止・削除は DCP だけが管理し、HTTP は利用者への診断表示に限る。通常構成と `RuntimeHostOnly` では Docker Desktop のブリッジを暗黙に有効化しない。照合範囲は Docker Desktop の接続設定内の当該実行資源に限り、DCP の接続先の直接比較や通知の全順序を保証しない。これは識別情報の受渡し契約であり、外部追跡器が正常に復号したこと、送信 UDP パケットのコンテナ起源、実 Docker Desktop 上での `exec` 成功を証明するものではない。
 
 コンテナ配置と RuntimeHost の識別制御は[主設計](aspire-simulation-test-environment.md)に従う。DebugHost 固有の入力・表示経路を次に示す。
 
 [Duck 全体から DebugHost への案内](../DebugHost/debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ)を参照する。
 
 ### 受信の全体構成
+
+全体図の [**① 受信：比較構成の接続**](../DebugHost/debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) の詳細です。視覚・追跡の受信と状態の保持を示します。
 
 入口：Simulator の視覚送信と三追跡器の追跡送信 → DebugHost が別々に受信 → 最新の視覚・外部追跡状態。
 
@@ -57,11 +68,15 @@ Game Controller は `224.5.23.1:11003` の唯一の送信者とする。TIGERs �
 
 ### CaptureOn の記録
 
+全体図の [**③ CaptureOn 3系統・起動単位 MCAP**](../DebugHost/debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) の詳細です。視覚の生パケット、追跡更新、独立した診断標本の記録を示します。
+
 入口：視覚受信・追跡更新・独立した診断採取 → それぞれ有効時だけ保存 → 本体・記録情報・追跡記録・診断標本。
 
 記録の3経路の図と関数対応は[視覚パケットの記録](../DebugHost/debug-host-cli-ui-detail-design.md#視覚パケットの記録)、[追跡器更新の記録](../DebugHost/debug-host-cli-ui-detail-design.md#追跡器更新の記録)、[独立した診断標本の記録](../DebugHost/debug-host-cli-ui-detail-design.md#独立した診断標本の記録)を参照する。
 
 ### 起動単位の MCAP 記録
+
+全体図の [**③ CaptureOn 3系統・起動単位 MCAP**](../DebugHost/debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) の詳細です。各ホストの診断ログを CaptureOn とは独立して記録します。
 
 入口：各ホストの `ILogger` → 起動単位で診断情報を記録 → 正常停止で完成 MCAP。
 
@@ -70,6 +85,8 @@ Game Controller は `224.5.23.1:11003` の唯一の送信者とする。TIGERs �
 起動単位の MCAP の記録だけを示す。CaptureOn の開始・停止とは独立する。
 
 ### ライブ表示と比較
+
+全体図の [**② DebugHost：表示と準備判定**](../DebugHost/debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) の詳細です。①の保存状態を画面更新のたびに読み、描画と比較可能な場合の数値差へ渡します。
 
 入口：`Home` の画面更新周期 → 保存状態を取得して選択表示元を比較 → 描画と比較可能な場合の数値差。
 
@@ -162,6 +179,8 @@ AppHost から最低限、次を上書きする。
 
 ## DebugHost の準備判定
 
+全体図の [**② DebugHost：表示と準備判定**](../DebugHost/debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) の詳細です。①で保持した外部追跡状態を比較要求の入口で読み、②の準備判定を返します。
+
 入口：HTTP の比較準備要求 → 外部追跡状態の役割と鮮度を評価 → 準備判定の候補と差分。
 
 ![比較の準備判定経路](debughost-comparison-readiness.dio.svg)
@@ -179,6 +198,8 @@ AppHost から最低限、次を上書きする。
 | コンテナの受信診断を確認 | —（状態・概念） | 別図で HTTP の準備判定を示す。 |
 
 ### コンテナの受信診断
+
+全体図の [**② DebugHost：表示と準備判定**](../DebugHost/debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) の詳細です。準備判定のうち、外部追跡の3役割がそろった後の確認です。
 
 入口：比較準備要求で3役割が一意 → 受信診断を照合 → HTTP の準備判定と差分。
 
