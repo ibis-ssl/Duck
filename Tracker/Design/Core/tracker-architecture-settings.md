@@ -1,0 +1,200 @@
+# 設定とその切り替え
+
+[全体設計と目次](tracker-architecture-plan.md#実装方針)の詳細です。全体図の入力から追跡に渡す設定と、実行中の切り替え条件を示します。
+
+## 設定
+
+`Tracker.DebugHost` 側に `Tracker` 設定階層を追加する前提とする。
+
+- `Enabled`
+- `PublishUdp`
+- `MulticastAddress`
+- `Port`
+- `SourceName`
+- `Uuid`
+- `Diagnostics`
+- `RobotTracker`
+- `BallTracker`
+- `KickDetector`
+- `RuntimeOverrides`
+- `Profiles`
+
+設定の大枠は次の形を想定する。
+
+- `ActiveProfileName`
+- `Profiles`
+  - `<profile-name>`
+    - `Publish`
+    - `RobotTracker`
+    - `BallTracker`
+    - `KickDetector`
+- `RuntimeOverrides`
+  - `Publish`
+  - `RobotTracker`
+  - `BallTracker`
+  - `KickDetector`
+- `Diagnostics`
+  - `FilePath`
+
+`VisionReceiver` 側は再生用のキャプチャー設定を持つ。
+
+- `PacketCapture`
+  - `Enabled`
+  - `DirectoryPath`
+  - `FilePrefix`
+  - `FlushEachPacket`
+
+キャプチャーは protobuf デコード前の UDP パケットの元データのバイト列を `jsonl.gz` に保存し、`receivedAt` と送信元の通信アドレスと通信ポートを同じ記録に持つ。保存された記録は順序通りに読み戻し、`SSL_WrapperPacket` へ復元してトラッカーへ再投入できるようにする。
+
+capture metadata には、適用中の設定プロファイルの名前だけでなく、`TrackerOptions` 全体の `Profiles` の設定値と、実行時の上書きを適用した解決済みの設定値を保存する。名前だけでは再生時に当時の調整値を復元できないため、キャプチャーと同時点の設定値を含める。CaptureOn の記録では、同じ session folder 配下にあるキャプチャー、トラッカーの診断ログ、render snapshot、`diagnostics-samples.jsonl`、tracker packet snapshot sidecar JSONL、tracker snapshot alignment sidecar JSONL の相対パスも保存する。`DiagnosticsSampleLog`、`TrackerSnapshotLog`、`TrackerSnapshotAlignmentLog` には作成状態と記録・省略・エラー件数を保持し、source identity の一覧、source role / source label、対応付けの状態、時刻の対応規則も capture metadata に含める。
+
+`Tracker.CaptureReplay` は、保存済みキャプチャーを `TrackerEngine` へ再投入する汎用 CLI とする。特定の不具合専用にせず、`packets`、`committed-frames`、`max-balls`、`max-robots`、`max-raw-balls` などの集計指標と、追跡結果の詳細の絞り込み条件式で自動テストや調査に使えるようにする。詳細は `frame` の番号でも絞り込めるようにし、ロボットの詳細には位置だけでなく向き・角速度も出して、未加工の検出情報と追跡結果の姿勢差分を CLI だけで比較できるようにする。`--settings` で `Tracker.DebugHost/appsettings.json` を読む場合は、適用中の設定プロファイルに `Tracker:RuntimeOverrides` を反映した追跡エンジンの設定を使う。
+
+raw vision に対して自前トラッカーが遅れて見える原因を調べる場合は、キャプチャーファイルを手作業で読むのではなく、`Tracker.CaptureReplay` の汎用分析出力を使う。CLI は、未加工の SSL-Vision パケットの収録時の受信周期と、再生で確定された自前トラッカーの追跡結果の収録時の受信時刻、観測データの時刻、確定の契機となった入力位置を同じ概要出力に載せる。これにより、並べ替えの猶予時間、統合する時間幅、検出情報の欠落、トラッカー側での追跡結果の確定保留のどれが遅延要因かを報告できるようにする。この出力は特定の記録ファイルの共通名や表示元名へ依存させず、`--analyze-latency` のような明示的なコマンドラインオプションで、次回以降の遅延、古い状態の残留、更新周期の調査にも再利用する。
+
+CaptureOn の比較ログがある場合、`Tracker.CaptureReplay` は session folder 内の tracker packet snapshot を保存する sidecar JSONL と alignment sidecar を capture metadata から読む。外部トラッカーのスナップショットを保存時の対応付けに従って自前トラッカーの確定済み追跡フレームと並べて再生・比較できるようにする。対応付けがない既存キャプチャーでは、時刻が近い記録を選ぶ規則を使い、正確な対応を保証しない推定であることを明示する。この CLI 比較経路はエージェント / 自動検証 / 調査用に保持し、診断 UI の実装後も削除しない。
+
+診断画面と再生操作は、新規キャプチャーでは diagnostics sample sidecar を replay timeline と `Vision Input` / `ibis tracker` の主な読み取り元にする。`Vision Input` は diagnostics sample sidecar の採取記録にある未加工入力の概要、自前トラッカーは同じ diagnostics sample tick の追跡結果の概要から復元し、外部トラッカーは tracker packet snapshot と alignment sidecar、または選択時点以前の latest-before snapshot を使う。表示元の識別情報・分類・表示名、追跡フレームの番号・時刻、対応付けの時刻差、ボール・ロボット数、元データの復元状態を画面上で確認できるようにする。capture metadata、diagnostics sample sidecar、`tracker-packet-snapshots.jsonl`、alignment sidecar の欠落・空・読み取りエラーは区別して表示し、旧 render snapshot しかない記録は旧形式または機能制限付きの表示として扱う。等倍速の通常再生は表示更新を毎秒30回相当に抑えて実行環境側の経過時間へ追従する一方、replay timeline の選択、Field source、比較では任意の diagnostics sample tick を選べる経路を維持する。
+
+未加工入力と追跡結果の診断で比較する検出情報は、現在届いたパケットではなく、確定済みの `TrackerFrame` を生成した元の検出情報群に結び付ける。これにより、並べ替えや統合の猶予時間で確定が遅れた追跡フレームと、未加工入力の件数、入力元の観測フレームの番号、カメラとの対応がずれない。
+
+`Tracker.DebugHost` の診断画面は、新規キャプチャーでは `diagnostics-samples.jsonl` に保存した同一採取時点の未加工入力と自前トラッカーの追跡結果を `Vision Input` / `ibis tracker` の描画元にする。`*.render-snapshots.jsonl.gz` は旧形式の表示やフィールド形状などの補助情報として残してよいが、新規記録の物体表示や replay timeline の主な入力にはしない。diagnostics sample sidecar がない旧記録は非対応または機能制限付きの旧形式として明示し、timeline scrubber の操作でも新規経路へ render snapshot を代用しない。フィールドの操作ではページ全体をスクロールさせず、フィールドの拡大縮小・表示位置の移動と画面スクロールが干渉しないレイアウトを維持する。
+
+既定配信先は公式形式のトラッカーの慣例値に合わせる。
+
+- `224.5.23.2:10010`
+
+ただし既定値は埋め込み固定せず、すべて設定から注入する。
+
+- マルチキャスト用の通信アドレス / 通信ポート / 表示元名 / UUID は設定から指定できるようにする
+- 追跡パラメーターは設定から指定できるようにする
+- 未加工入力・追跡結果診断ログの明示出力先は `Tracker:Diagnostics:FilePath` で設定できるようにする
+- キャプチャーは `VisionReceiver:PacketCapture:Enabled` を起動時の初期値として持ち、起動後は UI から有効・無効を切り替えられるようにする
+- 初期版標準である Kalman filter の process noise / measurement noise / 対応付けを許可する閾値も、設定として外部から指定可能にする
+- 近傍判定、可視性の減衰、キック速度の閾値、浮き球キック判定閾値も設定から指定できるようにする
+
+要望として、これらの設定は最終的に UI から動的変更できる構成にする。
+
+初期版では次の 2 段階で進める。
+
+1. `appsettings` と設定値のバインドにより、すべての設定を外部から指定可能にする
+2. 実行時設定保存領域を追加し、UI から変更した値を `TrackerCoordinator` が再読込できるようにする
+
+### 設定プロファイルの切り替え
+
+設定値は個別項目だけでなく、まとまりで切り替えられるようにする。
+
+`Profiles` は 2 個以上の設定プロファイルを保持できるようにする。
+
+初期例:
+
+- `Profiles.Simulation`
+- `Profiles.RealHardware`
+- `Profiles.RealHardwareB`
+
+それぞれの設定プロファイルには少なくとも次を含める。
+
+- raw vision 受信元
+  - `MulticastAddress`
+  - `Port`
+  - `InterfaceAddress`
+- 配信先
+  - `MulticastAddress`
+  - `Port`
+- `RobotTracker`
+  - process noise
+  - measurement noise
+  - 対応付けの判定
+  - 外れ値上限
+- `BallTracker`
+  - process noise
+  - measurement noise
+  - 対応付けの判定
+  - 外れ値上限
+  - 追跡寿命
+- `KickDetector`
+  - キック判定閾値
+  - 浮き球キック判定閾値
+  - 接触余白
+
+`RuntimeOverrides` の意図:
+
+- 選択中の設定プロファイルの上に一時上書きをかける
+- UI からの微調整はまずここへ入れる
+- 設定プロファイルそのものの保存は別操作に分ける
+- 初期版では UI の微調整はまず編集段階の上書き設定として `TrackerCoordinator` 側に保持し、追跡エンジンへは明示適用時のスナップショットだけを渡す
+- 適用待ちまたは処理中の要求に入った上書き設定のスナップショットは変更不能とし、その後の UI 編集は次の要求候補にだけ反映する
+
+切替要件:
+
+- 起動時に任意の設定プロファイルを 1 つ選べる
+- UI から登録済み設定プロファイルの一覧を選択できる
+- UI からの切替後は `TrackerCoordinator` が新しい設定プロファイルへの切替要求を追跡エンジンへ渡す
+- 同名の `VisionReceiver` 設定プロファイルが存在する場合、起動時と設定プロファイルの切り替え完了後にその受信元設定へ追従できる
+- 個別値の微調整は選択中の設定プロファイルに対する上書きとして扱えるようにする
+- 設定プロファイルは将来的に追加できる前提にする
+- `TrackerCoordinator` はユーザーが最終的に求める設定のスナップショットを保持し、設定プロファイルの選択や上書き設定の適用操作のたびに、その内容を最新の意図に合わせて置き換える
+- 未適用の切り替え要求がある間に別の設定プロファイルの選択が来た場合、`TrackerCoordinator` は適用待ちの要求を最新の要求で上書きし、要求を列として蓄積しない
+- `ProfileSwitched` は追跡エンジンへ実際に渡されて適用された `RequestVersion` に対してのみ 1 回通知される
+- 上書き設定の明示適用要求も初期版では同じ設定変更要求経路で扱い、設定プロファイルの名前と編集段階の上書き設定のスナップショットを組にして適用待ちの要求を置き換える
+- 処理中の要求がある間に上書き設定を編集しても、その要求は書き換えず、次の適用待ちの要求候補だけを更新する
+- 新しいユーザー操作で求める設定が、保持している最終的に求める設定と同値の場合だけ、重複とみなして新たな要求を作らない
+- 最終的に求める設定が適用済みの設定と同値でも、適用待ちまたは処理中の要求が別の設定を指している場合は、その差分を打ち消す要求を残す
+
+切替責務の境界:
+
+- `TrackerCoordinator`
+  - UI や設定保存領域から新しい設定プロファイルの選択を受け取る
+  - 最終的に求める設定のスナップショットを保持し、後続の設定プロファイルの選択や上書き設定の適用操作が来たら、最新の意図で置き換える
+  - 適用待ちの要求を 1 件だけ保持し、後続の設定プロファイルの選択や上書き設定の適用操作が来たら、最終的に求める設定へ収束する内容に上書きする
+  - 新しいユーザー操作で求める設定が、保持している最終的に求める設定と同値の場合だけ、変更不要として破棄する
+  - `Update` の呼び出し直前に適用待ちの要求を処理中の要求へ移し、結果の処理が完了するまで内容を固定する
+  - `ProfileSwitched` を受けるまでは、送信先や適用中の設定名の表示を切り替えない
+  - `ProfileSwitched` を受けた時点で、その処理中の要求に対応する適用済み設定のスナップショット、送信先、適用中の設定名の表示、`TrackedSnapshotStore` の現在の設定名を、原子的に切り替える
+  - 受信側の設定プロファイルの切り替えは、`ProfileSwitched` 後に通知を受ける側で行い、トラッカー側の適用中の設定プロファイルと受信元設定の、外部から観測できる切り替え時点を揃える
+  - 上記の状態遷移と保存状態の消去を完了してから、`OnProfileSwitched` を通知する
+  - 任意の `Update` の結果の処理後に適用待ちの要求が残る場合は、その場で、最終的に求める設定に一致するまで制御専用の `Update` を繰り返す
+  - `TrackerProfileSwitchRequest` を次の `ITrackerEngine.Update` へ 1 回だけ渡す
+- `ITrackerEngine`
+  - `TrackerProfileSwitchRequest` を受けたら `Update` の先頭で新しい設定プロファイルと `RuntimeOverrides` を確定する
+  - 解決済みの基本設定と上書き設定の変更不能なスナップショットを、要求そのものから読む
+  - `TrackerCoordinator` が重複要求を除外する前提とし、追跡エンジンは受け取った要求を実変更として扱う
+  - camera-local track、キック・接触の状態、未処理の入力バッファ、フィールド全体の状態のスナップショットを消去する
+  - 消去完了後に `ProfileSwitched` を `EmittedEvents` へ積む
+  - 同じ `Update` 呼び出し内で後続パケットを処理する場合、その確定処理結果は新しい設定プロファイルの状態だけを使う
+
+実行中のトラッカーの識別情報は設定プロファイルとは分離する。
+
+- `Uuid` はプロセス起動中に一定とし、設定プロファイルの切り替えでは変更しない
+- `SourceName` も初期版では起動時固定とし、設定プロファイルの切り替えでは変更しない
+- `MulticastAddress` / `Port` は設定プロファイルの切り替えで変えてよい
+- raw vision 受信元 `MulticastAddress` / `Port` / `InterfaceAddress` も設定プロファイルの切り替えで変えてよい
+
+設定プロファイルの切り替え時の状態規則:
+
+- `ITrackerEngine` は新しい設定プロファイルの適用時に camera-local track、キック・接触の状態、未処理の入力バッファ、フィールド全体の状態のスナップショットを消去する
+- 最新フィールド形状のスナップショットと実行中のトラッカーの識別情報は維持する
+- `frame_number` は単調増加を保つため継続する
+- これにより、以前の設定プロファイルで推定した状態を、新しい設定プロファイルへ持ち越さない
+- 設定プロファイルの切り替え要求を受けた `Update` 呼び出しでは、消去前に未処理の入力バッファを確定処理しない
+- その入力が検出情報を含む場合、消去後に新しい設定プロファイルの空状態へ積み直して処理する
+- これにより `ProfileSwitched` より後に通知される `WorldFrameCommitted` は必ず新しい設定プロファイルの状態だけから生成される
+
+初期実装では、設定プロファイルの切り替えは `appsettings` と実行時設定保存領域で扱う。
+
+### 状態推定設定
+
+状態推定と対応付けの判定の主要設定は外部から指定できるようにする。
+
+- ロボットの process noise
+- ロボットの measurement noise
+- ロボットの対応付けを許可する距離
+- ボールの process noise
+- ボールの measurement noise
+- ボールの対応付けを許可する距離
+- 未更新の状態を無効にするまでの時間
+- 可視性の減衰
+- キック閾値
+- 浮き球キック閾値
+
+設定源は固定しない。`Tracker.Core` は設定オブジェクトを受け取り、`Tracker.DebugHost` がデバッグ起動時の設定供給責務を持つ。
