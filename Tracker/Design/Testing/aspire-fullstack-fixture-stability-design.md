@@ -52,7 +52,7 @@
 
 ![移動・比較・審判状態の判定](tracker-tests-fullstack-motion-detail.dio.svg)
 
-横方向の「並行」は審判監視の開始を示し、破線は待機の中断を示す。灰色の箱は状態や処理結果の合流も示す。
+横方向の「並行」は審判監視の開始を示し、破線は待機の中断を示す。3 つの中断経路は接続点で共通の破線に合流し、移動・比較・最終確認の終了へ進む。灰色の箱は状態や処理結果の合流も示す。
 
 | 処理名 | 関数名 | 短い説明 |
 | --- | --- | --- |
@@ -67,16 +67,19 @@
 | 比較が準備完了で Duck・ER-Force・TIGERs の 3 役割一致・3 組すべて `Compared`？ | [`WaitForLiveComparisonAsync`](https://github.com/ibis-ssl/Duck/blob/f9540343aba7b437106b58d92eb8ec25fa18c205/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1675) | Duck、ER-Force、TIGERs の 3 役割と 3 組すべての比較成立を待つ。移動への再判定には戻らない。 |
 | 最終審判取得 | [`ReadCurrentAsync`](https://github.com/ibis-ssl/Duck/blob/f9540343aba7b437106b58d92eb8ec25fa18c205/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L2031) | 比較成立後に `HttpRefereeCommandSource` で最終審判を読み取る。 |
 | 最終審判は準備完了・時刻ありで指令・指令番号が一致？ | [`ValidateFinalActiveSnapshot`](https://github.com/ibis-ssl/Duck/blob/f9540343aba7b437106b58d92eb8ec25fa18c205/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1376) | 準備完了、観測時刻、指令と指令番号の一致を検証する。不一致は例外となる。 |
-| 移動・比較・最終確認の終了 | —（状態） | 成功または例外を返す。待機中断もこの経路に入る。 |
-| 監視側が先に完了、または試験側の完了時に監視も完了？ | [`WaitForMotionWhileActiveAsync`](https://github.com/ibis-ssl/Duck/blob/f9540343aba7b437106b58d92eb8ec25fa18c205/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L400) | 監視側の完了を優先し、どちらの結果でも残る待機を中断して終了を待つ。 |
+| 移動・比較・最終確認の終了 | —（状態） | 試験側の待機が成功または例外で完了する。待機中断もこの経路に入る。 |
+| `Task.WhenAny` 後の判定：監視側が選ばれた、または `refereeLossTask.IsCompleted`？ | [`WaitForMotionWhileActiveAsync`](https://github.com/ibis-ssl/Duck/blob/e5483ef97a3e8e0522d9d8632e5fed8ab17a9d4e/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L423-L437) | 先に完了した待機を受け取った後、監視側が選ばれたか、判定時点で監視側が完了済みかを確認する。どちらかを満たす場合は監視側を優先する。 |
+| 試験側の結果を確定／監視側の結果を確定 | [`await motionTask`](https://github.com/ibis-ssl/Duck/blob/e5483ef97a3e8e0522d9d8632e5fed8ab17a9d4e/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L436)、[`await refereeLossTask`](https://github.com/ibis-ssl/Duck/blob/e5483ef97a3e8e0522d9d8632e5fed8ab17a9d4e/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L432-L433) | 選ばれた側の結果または例外を確定する。監視側の状態喪失は `RefereeStateLostException` となる。 |
+| `finally`：結果を保持し残る待機を中断／試験側と監視側の終了を待つ | [`waitCancellation.Cancel()`](https://github.com/ibis-ssl/Duck/blob/e5483ef97a3e8e0522d9d8632e5fed8ab17a9d4e/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L440)、[`ObserveCompletionAsync`](https://github.com/ibis-ssl/Duck/blob/e5483ef97a3e8e0522d9d8632e5fed8ab17a9d4e/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L777) | 確定した結果を保持したまま残る待機を中断し、試験側、監視側の順に両方の終了を待つ。 |
+| 呼出元へ確定した結果を伝える | —（状態） | 両方の終了を待った後、確定済みの戻り値または例外を呼出元で処理する。 |
 | 試験側は成功？／監視結果は状態喪失？ | —（条件） | 試験側の結果が採用され、成功なら受入成功。監視側の状態喪失は下の共通処理へ進む。欠番や中断は失敗とする。 |
-| 状態喪失の共通処理 | [`RecordActiveStopVision`](https://github.com/ibis-ssl/Duck/blob/f9540343aba7b437106b58d92eb8ec25fa18c205/Tracker/Tracker.Tests/AcceptanceRefereeCommandTestSupport.cs#L188) | 移動中・比較中の喪失と最終審判確認時に監視側が観測済みの喪失は同じ `RefereeStateLostException` の処理へ進む。`STOP` の場合は検出の診断を残す。 |
+| 状態喪失の共通処理 | [`RecordActiveStopVision`](https://github.com/ibis-ssl/Duck/blob/f9540343aba7b437106b58d92eb8ec25fa18c205/Tracker/Tracker.Tests/AcceptanceRefereeCommandTestSupport.cs#L188) | 移動中・比較中の喪失と最終審判確認側の終了後の優先判定時点で監視側が観測済みの喪失は同じ `RefereeStateLostException` の処理へ進む。`STOP` の場合は検出の診断を残す。 |
 | `HALT` または直接再開の `STOP` かつ残り時間あり？ | —（条件） | `STOP` は次の指令が直接の再開指令の場合だけが対象。診断の取得後に共通期限を確認する。 |
 | 状態喪失診断 | [`RecordRefereeHealthAtFailure`](https://github.com/ibis-ssl/Duck/blob/f9540343aba7b437106b58d92eb8ec25fa18c205/Tracker/Tracker.Tests/AcceptanceRefereeCommandTestSupport.cs#L107)、[`CreateMotionFailure`](https://github.com/ibis-ssl/Duck/blob/f9540343aba7b437106b58d92eb8ec25fa18c205/Tracker/Tracker.Tests/AcceptanceRefereeCommandTestSupport.cs#L217) | 再開対象外または残り時間なしなら `REFEREE_STATE_LOSS`。 |
 | 残り時間で再開 | [`DriveToActiveAsync`](https://github.com/ibis-ssl/Duck/blob/f9540343aba7b437106b58d92eb8ec25fa18c205/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L141)、[`WaitForDirectFreeAfterStopAsync`](https://github.com/ibis-ssl/Duck/blob/f9540343aba7b437106b58d92eb8ec25fa18c205/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L235) | 対象指令に応じて復帰を待つ。成功時は同じ期限で観測時刻の取得に戻り、待機中の期限切れは `DCP_MOTION_FAILURE`。 |
 | 受入成功／各失敗（結果） | —（結果） | 各経路で結果を区別する。主な失敗の条件は下表に示す。 |
 
-全体の信号待機期限は 2 分とする。`ACTIVE` 観測後の移動、比較、最終審判確認には共通の 60 秒の期限を使う。進行指令の監視は移動、比較、最終審判確認と並行する。監視の `IsActive` は `NormalStart`、`ForceStart`、`DirectFreeBlue`、`DirectFreeYellow` を進行中と判定する。監視側が先に完了した場合と、移動・比較・最終確認側の完了時点ですでに監視側も完了している場合は、監視側の結果を優先する。状態喪失時は相手の待機を中断し、終了を待って同じ状態喪失処理へ進む。再開せず失敗した場合、`failure` に `REFEREE_STATE_LOSS`、`refereeStateLoss` に喪失時の審判情報を記録する。指令と指令番号は受信値のまま残す。並行監視中の指令番号の不連続は状態喪失とは別の失敗であり、再開可否の判定へ進まない。再開では同じ期限を使い、進行指令の新しい観測時刻と、それより新しい黄色ロボットの検出を再取得する。
+全体の信号待機期限は 2 分とする。`ACTIVE` 観測後の移動、比較、最終審判確認には共通の 60 秒の期限を使う。進行指令の監視は移動、比較、最終審判確認と並行する。監視の `IsActive` は `NormalStart`、`ForceStart`、`DirectFreeBlue`、`DirectFreeYellow` を進行中と判定する。[`WaitForMotionWhileActiveAsync` の並行待機と終了処理](https://github.com/ibis-ssl/Duck/blob/e5483ef97a3e8e0522d9d8632e5fed8ab17a9d4e/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L423-L443) では、`Task.WhenAny` の後に `completed == refereeLossTask || refereeLossTask.IsCompleted` を評価する。この判定時点で監視側が完了済みなら、試験側が先に完了していても監視側の結果を優先する。結果または例外を確定した後、`finally` で残る待機を中断し、`ObserveCompletionAsync` で試験側と監視側の終了を待つ。両方の終了後に呼出元へ戻り値または例外を伝え、成功または同じ状態喪失処理などへ進む。再開せず失敗した場合、`failure` に `REFEREE_STATE_LOSS`、`refereeStateLoss` に喪失時の審判情報を記録する。指令と指令番号は受信値のまま残す。並行監視中の指令番号の不連続は状態喪失とは別の失敗であり、再開可否の判定へ進まない。再開では同じ期限を使い、進行指令の新しい観測時刻と、それより新しい黄色ロボットの検出を再取得する。
 
 | 事象 | 条件・期待する結果 |
 | --- | --- |
