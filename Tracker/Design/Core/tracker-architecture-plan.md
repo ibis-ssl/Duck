@@ -33,9 +33,15 @@
 
 ![全体での追跡エンジンの位置](tracker-core-overview.dio.svg)
 
-破線の枠内が `Tracker.Core` プロジェクトの責務であり、青色は今回詳述する追跡更新と公式形式への変換である。受信の入口と表示・診断・通知先は外側に置く。破線の矢印は外部への接続を示す。図中の `RuntimeHost` の入口は [`RuntimeHostOperationLoop`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.RuntimeHost/RuntimeHostOperationLoop.cs#L42-L45)、`DebugHost` の入口は [`VisionReceiverService`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L128-L131) である。両者はそれぞれの `TrackerCoordinator.ProcessPacket` に入力する。
+青い箱は `Tracker.Core` が行う処理、灰色の箱は入出力である。全体図ではイベントごとの分岐を省き、下の詳細図で扱う。図中の `RuntimeHost` の入口は [`RuntimeHostOperationLoop`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.RuntimeHost/RuntimeHostOperationLoop.cs#L42-L45)、`DebugHost` の入口は [`VisionReceiverService`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L128-L131) である。両者はそれぞれの `TrackerCoordinator.ProcessPacket` に入力する。
 
 `TrackerCoordinator` は `TrackerEngine.Update` の結果を受け、`DispatchResult` で通知順に処理する（[該当箇所](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11-L57)）。
+
+### イベントの処理順
+
+全体図の「イベント順に結果を反映」の詳細。黄色は判定、青は処理、緑は終了を示す。条件の詳細は図の後の表を参照する。
+
+![イベントを処理する流れ](tracker-core-event-dispatch.dio.svg)
 
 | 通知 | `DispatchResult` の処理 | 公式形式のパケット |
 | --- | --- | --- |
@@ -46,7 +52,10 @@
 | `BallLeftField` | 対応する追跡フレームがあり、`BallLeftField` が `null` でない場合に `NotifyObservers` | 生成しない |
 | 通知なし／処理終了 | 結果を返す | 新たに生成しない |
 
-確定 0 件の場合は公式形式のパケットを生成しないが、初期化通知だけを処理する場合がある。複数件なら各 `WorldFrameCommitted` を処理する。`PublishFrame` は `TrackerPacketGenerator` と `ITrackerPacketPublisher` を呼ぶ。実装の `UdpTrackerPacketPublisher` は [送信有効時のみ UDP へ送る](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/UdpTrackerPacketPublisher.cs#L67-L81)。
+- 確定が0件なら公式形式のパケットは生成しない。初期化通知があれば処理する。
+- 複数件を確定した場合は、それぞれの `WorldFrameCommitted` を順番に処理する。
+
+`PublishFrame` は `TrackerPacketGenerator` と `ITrackerPacketPublisher` を呼ぶ。実装の `UdpTrackerPacketPublisher` は [送信有効時のみ UDP へ送る](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/UdpTrackerPacketPublisher.cs#L67-L81)。
 
 `TrackedSnapshotStore` の参照先は [RuntimeHost の診断](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.RuntimeHost/RuntimeVisionDiagnosticsHttpService.cs#L61-L65) と [DebugHost の表示](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Vision/VisionLiveDisplaySnapshotProvider.cs#L36-L48)。`NotifyObservers` は登録済みの `ITrackerObserver` に通知する。例えば [DebugHost の登録](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Program.cs#L75-L86) がある。保存は最新状態の保持であり、記録ファイルの保存とは区別する。
 
