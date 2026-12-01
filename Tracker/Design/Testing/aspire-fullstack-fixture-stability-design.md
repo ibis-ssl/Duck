@@ -56,6 +56,8 @@ Windows 上の `AppHost` と `Docker Desktop` の比較モードでは、同一�
 
 **実行順：準備から後始末まで**
 
+実行順を示す概念図。実際の関数と判定の対応は次の詳細図と表を参照する。
+
 ![全体受入試験の実行順](tracker-tests-fullstack-run-order.dio.svg)
 
 上記の課題別の記述は各段階の設計契約を示す。現在の比較受入経路は以下の処理を行う。
@@ -101,7 +103,7 @@ Windows 上の `AppHost` と `Docker Desktop` の比較モードでは、同一�
 | 監視の欠番（結果） | —（失敗結果） | 監視中の欠番による `REFEREE_COUNTER_GAP`。再開しない。 |
 | 進行指令を失った？ | —（条件） | 並行監視の結果で状態喪失を扱う。 |
 | 再開対象で残り時間あり？ | —（条件） | 再開可否の判定時点に残り時間がある対象指令だけを再開する。 |
-| 100 mm 移動・3組の比較が成立？ | [`WaitForNewVisionAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1622)、[`FindMovementFromFreshVision`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1368)、[`WaitForLiveComparisonAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1675) | 新しい検出で移動を判定し、100 mm 以上であれば 3 役割・3 組の比較成立を待つ。 |
+| 100 mm・3役割・3組を満たす？ | [`WaitForNewVisionAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1622)、[`FindMovementFromFreshVision`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1368)、[`WaitForLiveComparisonAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1675) | 新しい検出で移動を判定し、100 mm 以上であれば 3 役割・3 組の比較成立を待つ。 |
 | 状態喪失診断 | [`RecordRefereeHealthAtFailure`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/AcceptanceRefereeCommandTestSupport.cs#L107)、[`CreateMotionFailure`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/AcceptanceRefereeCommandTestSupport.cs#L217) | 最新審判状態を記録し、再開しない状態喪失を失敗とする。 |
 | 期限内？ | —（条件） | 同じ期限内で移動・比較の待機を継続する。 |
 | 残り時間で再開 | [`DriveToActiveAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L141)、[`WaitForDirectFreeAfterStopAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L235) | `HALT` と直接の再開指令を次に持つ `STOP` に応じて復帰を待つ。 |
