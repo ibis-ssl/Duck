@@ -14,7 +14,7 @@ Tracked 画面で DebugHost 内の自前トラッカーを調整する際、設�
 
 全体図は Duck の構成と各部の責務を示す。現行の SSL-Vision 受信から自前追跡、追跡結果の保持・画面表示・UDP 出力、記録までを示す。`VisionReceiverService` は受信データを記録処理へ渡し、復号後のデータを保持処理と自前追跡へ別々に渡す。自前追跡は `VisionPacketStore` から読み戻さない（[受信処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L117-L131)、[復号と保持処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L154-L165)）。表示・比較では raw vision、自前と外部の追跡結果を合成する。RuntimeHost は同じ `Tracker.Core` の追跡処理を使うが、DebugHost とは別の実行状態を持つ。審判 UDP は試験の RefereeDriver が受信し、自前追跡には直接入力しない。RuntimeHost と外部トラッカーの比較用受信、再生専用、記録形式は変更対象外である。
 
-設定ファイルは起動時と設定切り替え時の値解決に使う。下段は上段の DebugHost 内の追跡制御に対する設計であり、別の追跡処理を追加しない。青枠はこの設計が扱う変更箇所を示す。青の破線で囲んだ箱は、追跡結果とは別に取り扱う設定情報の処理や受け渡し先である。青の破線矢印はその設定情報の流れを示す。記録開始との排他、受付時の設定固定、画面への実効値・世代・結果の返却を示し、録画用 MCAP の設定保存と現行の CaptureOn を区別する。要求受付と適用の条件・分岐は下の[詳細手順](#詳細手順)を参照する。
+設定ファイルは起動時と設定切り替え時の値解決に使う。下段は上段の DebugHost 内の追跡制御に対する設計であり、別の追跡処理を追加しない。青枠はこの設計が扱う変更箇所を示す。青の破線で囲んだ箱は、追跡結果とは別に取り扱う設定情報の処理や受け渡し先である。青い破線矢印は、設定情報や録画開始要求の受け渡しを示す。記録開始との排他、受付時の設定固定、画面への実効値・世代・結果の返却を示し、録画用 MCAP の設定保存と現行の CaptureOn を区別する。要求受付と適用の条件・分岐は下の[詳細手順](#詳細手順)を参照する。
 
 [Tracked 画面案](live-tracker-settings-screen-mock.png) は全体の①に当たる。既存の設定切り替え欄の下に追加する設定欄の位置と、適用中の値と編集値の違いを示す。
 
@@ -32,9 +32,9 @@ coordinator.RequestProfileSwitch(
 
 ### 詳細手順
 
-**全体での位置：** ① 要求を受け付ける。
+**全体での位置：** ① 要求を受け付け、③ 追跡処理へ渡す。
 
-![全体での位置：① 要求を受け付ける](live-tracker-settings-location-normal.dio.svg)
+![全体での位置：① 要求を受け付け、③ 追跡処理へ渡す](live-tracker-settings-location-normal.dio.svg)
 
 ![現行の設定切り替え要求（正常受付の例）](live-tracker-settings-sequence.dio.svg)
 
