@@ -129,6 +129,26 @@ TIGERs 由来で重視する点:
 
 向きを連続した角度として扱い、`-pi` / `pi` 境界での跳びを状態管理側で吸収する。
 
+### 観測が欠落したときの状態例
+
+全体設計の「追跡を更新」の内部で、確定する観測の組ごとに行うカメラ単位のボール追跡を示す。
+
+![ボールの観測、予測だけの更新、復帰と削除](tracker-architecture-estimation.dio.svg)
+
+| 図の処理・状態 | 担当クラスと関数 | 意味 |
+| --- | --- | --- |
+| `BallTrackState を保持` | 状態・入力・出力 | 既存のカメラ別追跡状態。 |
+| `カメラ別の追跡状態を更新` | [`TrackerEngine.UpdateCameraBallTrackStates`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L11) | 確定する観測の組ごとに更新する。 |
+| `既存 track に割り当てた` | [`TrackerEngine.UpdateCameraBallTrackStates`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L11) | 対応付けを済ませた観測の有無を調べる。 |
+| `観測で補正｜例 1.100 s` | [`CreateObservedBallTrackState`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L113) | 既存の同じ追跡 ID の状態を予測し、観測で補正する。 |
+| `観測なし｜例 1.050 s` | [`TrackerEngine.CreatePredictedBallTrackState`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L139) | 観測が欠落した状態を予測し、可視性と品質を減衰する。 |
+| `予測結果があり Visibility > 0.01？` | [`TrackerEngine.UpdateCameraBallTrackStates`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L11) | 寿命超過による予測結果なし、または可視性 0.01 以下なら削除する。 |
+| `camera-local track を削除` | [`TrackerEngine.UpdateCameraBallTrackStates`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L11) | カメラ別の追跡一覧から取り除く。 |
+| `予測だけの BallTrackState を保持` | 状態・入力・出力 | 予測値を保持し、次の組であらためて観測との対応を調べる。 |
+
+例えばあるカメラで 1.000 s の組にボールの観測があり、1.050 s の組ではその観測が欠落した場合、`BallTrackState` は予測だけで更新される。最後に見えた時刻を維持し、可視性と品質は減衰する。1.100 s の組で予測に対応する観測が戻れば同じ追跡状態を補正する。欠落が続き、例えば保持時間を 1 s としたときに最後の観測から 1 s を超えた組を処理するか、可視性が 0.01 以下になれば、そのカメラの `BallTrackState` を削除する。時刻は観測の組の処理時刻であり、観測パケットを受信しないだけで直ちに削除することはない。
+
+
 ### ボール追跡
 
 ボールは ID がないため、対応付けを明示設計する。

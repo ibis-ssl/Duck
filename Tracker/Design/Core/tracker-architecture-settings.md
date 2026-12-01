@@ -4,45 +4,26 @@
 
 ## 設定
 
-`Tracker.DebugHost` 側に `Tracker` 設定階層を追加する前提とする。
+以下の設定例は [DebugHost の同梱設定](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.DebugHost/appsettings.json#L1-L125) に基づく。`default` と `sim` は設定の名前である。表の値は同梱例であり、実装の既定値は個別に記す。
 
-- `Enabled`
-- `PublishUdp`
-- `MulticastAddress`
-- `Port`
-- `SourceName`
-- `Uuid`
-- `Diagnostics`
-- `RobotTracker`
-- `BallTracker`
-- `KickDetector`
-- `RuntimeOverrides`
-- `Profiles`
+| 設定名 | 意味 | 単位 | 設定例 | 効く箇所 |
+| --- | --- | --- | --- | --- |
+| `Tracker:Enabled` | 追跡の起動 | なし | 無効 | 追跡の起動条件 |
+| `Tracker:PublishUdp` | UDP への送信 | なし | 有効 | 公式形式の配信 |
+| `Tracker:SourceName` | 表示元名 | なし | `ibis` | 公式形式の送信元 |
+| `Tracker:Uuid` | 送信元識別子 | なし | `ibis` | 公式形式の送信元 |
+| `Tracker:ActiveProfileName` | 起動時の設定名 | なし | `sim` | 設定の解決 |
+| `Tracker:Diagnostics:FilePath` | 診断ログの明示出力先 | なし | 未指定 | 診断ログ |
+| `Tracker:Profiles` | 名前付きの設定を保持 | なし | `default` と `sim` | 設定の解決 |
+| `Tracker:RuntimeOverrides` | 実行時の上書き | なし | 空の設定 | 設定プロファイルに適用 |
 
-設定の大枠は次の形を想定する。
-
-- `ActiveProfileName`
-- `Profiles`
-  - `<profile-name>`
-    - `Publish`
-    - `RobotTracker`
-    - `BallTracker`
-    - `KickDetector`
-- `RuntimeOverrides`
-  - `Publish`
-  - `RobotTracker`
-  - `BallTracker`
-  - `KickDetector`
-- `Diagnostics`
-  - `FilePath`
-
-`VisionReceiver` 側は再生用のキャプチャー設定を持つ。
-
-- `PacketCapture`
-  - `Enabled`
-  - `DirectoryPath`
-  - `FilePrefix`
-  - `FlushEachPacket`
+| 設定名 | 意味 | 単位 | 設定例 | 効く箇所 |
+| --- | --- | --- | --- | --- |
+| `VisionReceiver:PacketCapture:Enabled` | 起動時の収録 | なし | 無効 | 受信データの収録 |
+| `VisionReceiver:PacketCapture:DirectoryPath` | 保存先 | なし | `packet-captures` | 受信データの収録 |
+| `VisionReceiver:PacketCapture:FilePrefix` | ファイル名の接頭辞 | なし | `ssl-vision-packets` | 受信データの収録 |
+| `VisionReceiver:PacketCapture:FlushEachPacket` | パケットごとに書き出す | なし | 有効 | 収録ファイル |
+| `VisionReceiver:PacketCapture:DiagnosticsSampleIntervalMilliseconds` | 診断記録の採取間隔 | ms | `100` | 診断記録 |
 
 キャプチャーは protobuf デコード前の UDP パケットの元データのバイト列を `jsonl.gz` に保存し、`receivedAt` と送信元の通信アドレスと通信ポートを同じ記録に持つ。保存された記録は順序通りに読み戻し、`SSL_WrapperPacket` へ復元してトラッカーへ再投入できるようにする。
 
@@ -184,17 +165,39 @@ CaptureOn の比較ログがある場合、`Tracker.CaptureReplay` は session f
 
 ### 状態推定設定
 
-状態推定と対応付けの判定の主要設定は外部から指定できるようにする。
+表の名前は `Tracker:Profiles:<profile-name>` に続く。同梱の `default` の値を例として示し、`sim` で値が異なる項目は両方を記す。
 
-- ロボットの process noise
-- ロボットの measurement noise
-- ロボットの対応付けを許可する距離
-- ボールの process noise
-- ボールの measurement noise
-- ボールの対応付けを許可する距離
-- 未更新の状態を無効にするまでの時間
-- 可視性の減衰
-- キック閾値
-- 浮き球キック閾値
+| 設定名 | 意味 | 単位 | 設定例 | 効く箇所 |
+| --- | --- | --- | --- | --- |
+| `Publish:MulticastAddress` | 配信先の通信アドレス | なし | `224.5.23.2` | UDP 送信 |
+| `Publish:Port` | 配信先の通信ポート | なし | `default` `10010`、`sim` `11010` | UDP 送信 |
+| `Engine:ReorderWindowNs` | 確定前に到着順を補正する猶予 | ns | `100000000` | 確定境界 |
+| `Engine:MergeWindowNs` | 同じ組にまとめる観測時間幅 | ns | `20000000` | 観測の組分け |
+| `Engine:GeometryResetFieldLengthThresholdMm` | 初期化を行う長さの差 | mm | `500` | 形状変更判定 |
+| `Engine:GeometryResetFieldWidthThresholdMm` | 初期化を行う幅の差 | mm | `500` | 形状変更判定 |
+| `Engine:KalmanInitialVelocityVariance` | 初期速度の分散 | (mm/s)² | `10000.0` | 推定の初期化 |
+| `Engine:KalmanProcessNoiseScale` | 予測時の雑音に掛ける係数 | なし | `10000.0` | 状態予測 |
+| `Engine:MeasurementNoiseVarianceScale` | 観測の分散に掛ける係数 | なし | `100.0` | 観測補正 |
+| `RobotTracker:ProcessNoise` | 予測時の雑音の設定値 | 実装内の係数 | `0.1` | 位置・速度推定 |
+| `RobotTracker:MeasurementNoise` | 位置観測の雑音 | mm | `20.0` | 観測補正 |
+| `RobotTracker:VisibilityHalfLifeSeconds` | 可視性が半分になる時間 | s | `0.462756` | 観測欠落時の可視性 |
+| `RobotTracker:OutputVisibilityThreshold` | 出力する可視性の下限 | なし | `0.05` | 統合結果の選別 |
+| `RobotTracker:Gate` | 観測との対応距離を決める係数 | なし | `1.0` | 観測と追跡状態の対応付け |
+| `RobotTracker:OutlierLimitMm` | 外れ値の距離上限 | mm | `120.0` | 観測の選別 |
+| `RobotTracker:IdentitySwitchDistanceMm` | 別 ID への入れ替わりを調べる距離 | mm | `135.0` | ロボット観測の選別 |
+| `RobotTracker:OrientationMeasurementNoiseRad` | 向き観測の雑音 | rad | `0.05` | 向きの観測補正 |
+| `RobotTracker:OrientationProcessNoise` | 向きの予測に使う雑音の設定値 | 実装内の係数 | `0.05` | 向きの予測 |
+| `RobotTracker:InitialAngularVelocityVariance` | 初期角速度の分散 | (rad/s)² | `10.0` | 向き推定の初期化 |
+| `RobotTracker:AngularVelocityLimitRadPerS` | 角速度の上限 | rad/s | `6.283185307179586` | 向きの予測と補正 |
+| `BallTracker:ProcessNoise` | 予測時の雑音の設定値 | 実装内の係数 | `0.1` | 位置・速度推定 |
+| `BallTracker:MeasurementNoise` | 位置観測の雑音 | mm | `100.0` | 観測補正 |
+| `BallTracker:VisibilityHalfLifeSeconds` | 可視性が半分になる時間 | s | `1.0` | 観測欠落時の可視性 |
+| `BallTracker:OutputVisibilityThreshold` | 出力する可視性の下限 | なし | `0.0` | 統合結果の選別 |
+| `BallTracker:Gate` | 観測との対応距離を決める係数 | なし | `1.0` | 観測と追跡状態の対応付け |
+| `BallTracker:OutlierLimitMm` | 外れ値の距離上限 | mm | `120.0` | 観測の選別 |
+| `BallTracker:TrackLifetimeNs` | 最後に観測してから保持できる時間 | ns | `1000000000` | ボール予測と削除 |
+| `KickDetector:KickSpeedThresholdMmPerS` | 新規キックの平面速度閾値 | mm/s | `800.0` | キック検出 |
+| `KickDetector:ChipHeightThresholdMm` | 浮き球判定の高さ閾値 | mm | `120.0` | キックの種別判定 |
+| `KickDetector:ContactMarginMm` | 接触判定に加える距離 | mm | `25.0` | ボールとロボットの接触判定 |
 
-設定源は固定しない。`Tracker.Core` は設定オブジェクトを受け取り、`Tracker.DebugHost` がデバッグ起動時の設定供給責務を持つ。
+実装の既定値は [`TrackerEngineSettings`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Configuration/TrackerEngineSettings.cs#L7-L113) と [設定を読む処理](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/Settings.cs#L19-L304) を参照する。例えばキック速度は 800 mm/s、浮き球判定の高さは 120 mm、接触の余裕は 25 mm が実装の既定値である。ロボットとボールの可視性や距離は、解決済みの設定を各追跡処理が使う。

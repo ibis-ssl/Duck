@@ -8,21 +8,36 @@
 
 ![イベントを処理する流れ](tracker-core-event-dispatch.dio.svg)
 
-| 図の処理名 | 関数名 | 処理の意味 |
+| 図の処理・状態 | 担当クラスと関数 | 意味 |
 | --- | --- | --- |
-| 確定済み追跡結果を整理／次のイベント | [`DispatchResult`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11) | `FrameNumber` で結果を引けるようにし、イベント列を順に読む。 |
-| 初期化通知 | [`DispatchResult`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11)、[`NotifyObservers`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L74) | 選択した設定を適用するか、最新結果を消去して通知する。 |
-| 追跡結果の確定 | [`DispatchResult`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11)、[`PublishFrame`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L60)、[`NotifyObservers`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L74) | 対応する追跡結果があるとき、保持して配信し、通知する。 |
-| キック・接触・場外 | [`DispatchResult`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11)、[`NotifyObservers`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L74) | 下表に示す条件を満たしたイベントを登録先に通知する。 |
+| `確定済みフレームを FrameNumber で索引化` | [`TrackerCoordinator.DispatchResult`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11) | 確定分を番号で索引化する。 |
+| `EmittedEvents に 次のイベントがある？` | [`TrackerCoordinator.DispatchResult`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11) | 並べ替えず、イベント列の順番で読む。 |
+| `終了｜DispatchResult から戻る` | [`TrackerCoordinator.DispatchResult`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11) | 次のイベントがなければ処理を終える。 |
+| `ProfileSwitched？` | [`TrackerCoordinator.DispatchResult`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11) | 設定切替イベントを判定する。 |
+| `設定切替を反映して通知` | [`TrackerCoordinator.ApplyProfileSwitch`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.ProfileSwitch.cs#L11)、[`TrackedSnapshotStore.SwitchActiveProfile`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackedSnapshotStore.cs#L69)、[`TrackerCoordinator.NotifyObservers`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L74) | 設定を反映し、最新結果を消去してから `OnProfileSwitched` を通知する。 |
+| `GeometryReset？` | [`TrackerCoordinator.DispatchResult`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11) | 形状初期化イベントを判定する。 |
+| `最新結果を消去して通知` | [`TrackedSnapshotStore.ClearLatestFrame`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackedSnapshotStore.cs#L57)、[`TrackerCoordinator.NotifyObservers`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L74) | 最新結果を消去してから `OnGeometryReset` を通知する。 |
+| `WorldFrameCommitted で 対応フレームがある？` | [`TrackerCoordinator.DispatchResult`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11)、[`TrackerCoordinator.TryGetFrame`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L82) | 確定イベントと対応する確定結果の両方を確認する。 |
+| `最新結果を保持 → 配信 → 通知` | [`TrackedSnapshotStore.UpdateLatestFrame`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackedSnapshotStore.cs#L44)、[`TrackerCoordinator.PublishFrame`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L60)、[`TrackerCoordinator.NotifyObservers`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L74) | 保持、変換と配信、`OnWorldFrameCommitted` の順に処理する。 |
+| `KickDetected で 対応フレームと KickedBall がある？` | [`TrackerCoordinator.TryGetFrame`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L82) | 対応する確定結果があり、`KickedBall` がある場合に通知へ進む。 |
+| `キックを通知` | [`TrackerCoordinator.NotifyObservers`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L74) | `OnKickDetected` を通知する。 |
+| `ContactChanged で 対応フレームがある？` | [`TrackerCoordinator.TryGetFrame`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L82) | 対応する確定結果があれば通知へ進む。 |
+| `接触の変化を通知` | [`TrackerCoordinator.NotifyObservers`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L74) | `OnContactChanged` を通知する。 |
+| `BallLeftField で 対応フレームと BallLeftField がある？` | [`TrackerCoordinator.TryGetFrame`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L82) | 対応する確定結果があり、その `BallLeftField` がある場合に通知へ進む。 |
+| `場外退出を通知` | [`TrackerCoordinator.NotifyObservers`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L74) | `OnBallLeftField` を通知する。 |
+| `このイベントの処理なし｜次へ` | [`TrackerCoordinator.DispatchResult`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11) | 種別が対象外、または必要な確定結果や状態がない場合は次へ進む。 |
+| `次のイベントに進む` | [`TrackerCoordinator.DispatchResult`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11) | 当該イベントの処理後、次のイベントを調べる。 |
+| `対応フレーム：TrackerCoordinator.TryGetFrame` | [`TrackerCoordinator.TryGetFrame`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L82) | `FrameNumber` に対応する確定結果を調べる。 |
 
 | 通知 | `DispatchResult` の処理 | 公式形式のパケット |
 | --- | --- | --- |
-| `ProfileSwitched` / `GeometryReset` | 設定適用または最新状態の消去、`NotifyObservers` | 生成しない |
+| `ProfileSwitched` | `ApplyProfileSwitch` でイベントの設定名を適用する。設定名がなければ現在の設定名を使う。最新結果を消去して通知する。 | 生成しない |
+| `GeometryReset` | `ClearLatestFrame` で最新結果を消去してから通知する。 | 生成しない |
 | `WorldFrameCommitted` | 対応する確定済みの追跡フレームごとに `TrackedSnapshotStore` を更新、`PublishFrame`、`NotifyObservers` | 各確定済みの追跡フレームから生成 |
 | `KickDetected` | 対応する追跡フレームがあり、`KickedBall` が `null` でない場合に `NotifyObservers` | 生成しない |
 | `ContactChanged` | 対応する追跡フレームがあれば `NotifyObservers` | 生成しない |
 | `BallLeftField` | 対応する追跡フレームがあり、`BallLeftField` が `null` でない場合に `NotifyObservers` | 生成しない |
-| 通知なし／処理終了 | 結果を返す | 新たに生成しない |
+| 通知なし／処理終了 | イベント列の処理を終了する | 新たに生成しない |
 
 - 確定が0件なら公式形式のパケットは生成しない。初期化通知があれば処理する。
 - 複数件を確定した場合は、それぞれの `WorldFrameCommitted` を順番に処理する。
@@ -35,44 +50,16 @@
 
 ## キック検出
 
-キックは自動レフェリーに重要なので初期版から入れる。TIGERs の `BallFilterPreprocessor` のように、ボールの主追跡から分離した前処理段で扱う。
+確定した観測の組を [`TrackerEngine.CommitGroup`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L101) が処理し、主対象のボールと接触の状態からキックを判定する。判定と、検出済みキックの追跡は同じ `TrackerEngine` の次の処理で行う。
 
-候補条件:
+| 処理 | 入力 | 判定 | 出力 |
+| --- | --- | --- | --- |
+| 新規キックの検出 | 現在と直前の主対象ボール、現在と直前の接触状態、確定時刻、設定 | [`TryCreateKickEventState`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/Kick.cs#L70) が平面速度の閾値到達と直近の接触者を確認する。同一追跡 ID の直前速度が閾値以上なら再検出しない。対応する直前状態がなければ直前速度は 0 とする。[`SelectRecentContact`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/Kick.cs#L129) は 200 ms 以内の最新の接触者を選ぶ。 | `KickEventState` と新規検出。開始位置・時刻、初速度、接触したロボット ID、種別を格納し、`CommitGroup` が `KickDetected` を追加する。 |
+| 検出済みキックの追跡と停止判定 | 保持中のキックと現在の主対象ボール | [`UpdateKickState`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/Kick.cs#L11) は新規検出がない場合、同じ追跡 ID を追う。平面速度が 400 mm/s 未満の状態が連続 2 組に達すると停止とする。主対象なし、または ID が違う場合は状態を解除する。 | 新規の `KickDetected` は発生しない。停止時には位置と時刻を記録し、`IsStillMoving` を偽にする。公式形式の `kicked_ball` は移動中のみ出力する。 |
 
-- ボール速度が短時間で閾値以上に増加した
-- 増加直前に近傍ロボットの接触候補がある
-- ボール進行方向とロボット前方がある程度整合する
+例えば、同じボールの平面速度が 600 mm/s から 900 mm/s に上がり、100 ms 前に接触者が記録されていれば、既定閾値 800 mm/s に達して新規通知が出る。次の組も 900 mm/s なら、同じキックの追跡が続く。350 mm/s が 2 組続くと停止を記録する。
 
-処理方針:
-
-- 早期検出系と安定検出系の 2 系統を持てる構造にする
-- 推定結果がある場合はそちらを優先する
-- キック検出後は平面キック・浮き球キックの推定器へ流す
-
-初期版の最小実装:
-
-- 1 本の判定器から開始してよい
-- ただし構造は 2 系統へ増やせる形にしておく
-
-出力:
-
-- キックしたロボットの ID
-- キック開始時刻
-- 開始位置 / 初速度
-- 平面キック・浮き球キック候補
-- 停止予測があれば停止時刻 / 停止位置
-
-`kicked_ball` の寿命規則:
-
-- 公式の通信形式には、キック済みでボールが動き続けている間だけ出力する
-- 継続中のキックは、対応するボールの平面速度が `KickStillMovingSpeedThreshold` を下回る状態が `KickStillMovingGraceFrames` 続いたら消去する
-- 対応するボールの追跡状態が削除された場合、または `BallInvisibleTimeout` を超えて見えなくなった場合も消去する
-- 別のキックが確定した場合は古いキックを置き換える
-
-平面キックと浮き球キックは次で近似判定する。
-
-- `vz` または `z` 上昇が閾値以上なら浮き球キック候補
-- それ以外は平面キック候補
+[`IsChipKick`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/Kick.cs#L147) は高さ `ZMm` または上向き速度 `VZMmPerS` を `ChipHeightThresholdMm` の数値と比較し、どちらかが閾値以上なら `chip`、それ以外は `flat` とする。停止位置と時刻は停止判定時の状態から記録する。
 
 ## ボール接触
 

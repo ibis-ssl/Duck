@@ -177,6 +177,35 @@ Capture Off 中は `tracker-packet-snapshots.jsonl`、alignment sidecar、diagno
 
 ## データの流れ
 
+### 入力から公開までの経路
+
+全体設計の受信から公開までのうち、DebugHost を例に、受信・記録と確定結果の公開の境界を示す。
+
+![入力の受信、制御要求、確定結果の公開](tracker-architecture-io.dio.svg)
+
+| 図の処理・状態 | 担当クラスと関数 | 意味 |
+| --- | --- | --- |
+| `外部入力｜SSL-Vision UDP` | 状態・入力・出力 | SSL-Vision の受信元。 |
+| `UDP 受信・デコード` | [`VisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L65)、[`DecodeDatagram`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L154) | UDP で受信し、復号できた入力だけを先へ渡す。 |
+| `有効時に受信バイト列を記録（デコード前）` | [`VisionPacketCaptureWriter.Capture`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.DebugHost/Vision/VisionPacketCaptureWriter.cs#L33) | 収録時は復号前の受信バイト列をファイルへ書く。 |
+| `デコードできた入力をメモリーに反映` | [`VisionPacketStore.StorePacket`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.DebugHost/Vision/VisionPacketStore.cs#L56) | 入力を診断や表示用に保持する。 |
+| `SSL_WrapperPacket｜検出・形状・両方` | 状態・入力・出力 | 検出、形状、または両方を持つ受信入力。 |
+| `制御入力｜設定切替要求（観測なし）` | 状態・入力・出力 | 観測パケットを伴わない設定変更要求。 |
+| `有効時に受信入力を渡す` | [`TrackerCoordinator.ProcessPacket`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L51) | 追跡が有効な場合に受信済み入力を渡す。 |
+| `設定切替を要求` | [`TrackerCoordinator.RequestProfileSwitch`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L65) | 設定変更要求を渡し、必要なら制御専用の更新を行う。 |
+| `追跡処理｜観測入力 または 制御専用 Update` | [`TrackerCoordinator.ExecuteUpdates`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L100)、[`TrackerEngine.Update`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40) | 観測入力または制御専用で更新を行う。 |
+| `返されたイベントを順に処理` | [`TrackerCoordinator.DispatchResult`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11) | 確定件数と独立にイベント列を順に処理する。 |
+| `このイベントは対応フレームのある` | [`TrackerCoordinator.TryGetFrame`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L82) | 確定イベントと対応する確定結果がある場合に公開処理へ進む。 |
+| `このイベントから公式形式は生成しない` | 状態・入力・出力 | 確定なしでも初期化通知を処理する。 |
+| `最新結果をメモリーに保持（診断・表示）` | [`TrackedSnapshotStore.UpdateLatestFrame`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackedSnapshotStore.cs#L44) | 確定分ごとに最新結果をメモリに保持する。 |
+| `イベント条件に応じ登録先へ通知` | [`TrackerCoordinator.NotifyObservers`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L74) | イベントの条件が成立した登録先通知を行う。 |
+| `公式形式を生成・公開` | [`TrackerCoordinator.PublishFrame`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L60)、[`TrackerPacketGenerator.Generate`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Proto/TrackerPacketGenerator.cs#L39) | 確定結果を公式形式に変換し、送信処理へ渡す。 |
+| `送信有効時だけ UDP マルチキャストへ送信` | [`UdpTrackerPacketPublisher.Publish`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/UdpTrackerPacketPublisher.cs#L70) | 送信が有効なら UDP へ出力する。 |
+| `外部出力｜TrackerWrapperPacket` | 状態・入力・出力 | 生成した公式形式のパケット。 |
+
+観測入力は SSL-Vision の UDP から受け、DebugHost の収録が有効なら復号前のデータを記録する。記録した入力は追跡結果の保持先とは別である。制御要求だけでも追跡更新を呼び出せる。確定が 0 件なら公式形式の変換・配信は発生せず、初期化通知は処理する。確定した結果は最新分をメモリに保持し、公式形式への変換後に UDP 送信が有効なら配信する。[全体図](tracker-architecture-plan.md#実装方針)には RuntimeHost と DebugHost の両方の入口を示す。
+
+
 ### 公式形式への変換
 
 ![公式形式への単位変換例](tracker-packet-conversion.dio.svg)

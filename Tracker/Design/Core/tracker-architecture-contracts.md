@@ -96,6 +96,28 @@
 
 ## 契約詳細
 
+### 入力から確定・初期化までの例
+
+全体設計の「追跡を更新」から「イベント順に結果を反映」へ移る箇所を示す。
+
+![観測の保留・確定と初期化](tracker-architecture-contracts.dio.svg)
+
+| 図の処理・状態 | 担当クラスと関数 | 意味 |
+| --- | --- | --- |
+| `SSL_WrapperPacket.Detection` | 状態・入力・出力 | 受け取る検出情報の例。 |
+| `観測を保留 〔TrackerEngine.Update〕` | [`TrackerEngine.Update`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40) | 観測を時刻順の確定処理まで保持する。 |
+| `通常の観測入力  2.000 s` | 状態・入力・出力 | 確定境界を前に進める後続観測。 |
+| `設定切替要求 または 形状の大幅変更` | 状態・入力・出力 | 旧状態を破棄する入力の条件。 |
+| `確定可能な組を処理` | [`TrackerEngine.FlushCommittedFrames`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L11)、[`CommitGroup`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L101) | 確定対象の各組を順に処理する。 |
+| `旧観測と追跡状態を消去` | [`ClearPendingStateAndAdvanceLateCutoff`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L64) | 旧状態を消去し、破棄した観測の終端を遅延境界に反映する。 |
+| `A・B の組と 1.060 s の組を CommittedFrames へ` | 状態・入力・出力 | 確定結果と対応するイベントを返す。 |
+| `ProfileSwitched または GeometryReset` | [`TrackerCoordinator.DispatchResult`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11)、[`TrackedSnapshotStore.SwitchActiveProfile`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackedSnapshotStore.cs#L69)、[`TrackedSnapshotStore.ClearLatestFrame`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackedSnapshotStore.cs#L57) | 切替または形状更新で最新追跡結果を空にする。 |
+
+観測の例では、`MergeWindowNs` を 20,000,000、`ReorderWindowNs` を 50,000,000 とする。1.000 s と 1.015 s の観測が `pendingDetections` に入り、1.060 s の入力後の確定境界は 1.010 s となる。先頭の組の終端 1.020 s が境界より後のため `CommittedFrames` は 0 件である。2.000 s の入力で境界が 1.950 s に進むと、1.000 s と 1.015 s の組、次に 1.060 s の組が確定し、`WorldFrameCommitted` が確定ごとに入る。2.000 s の観測は保留する。[時系列の具体例](tracker-core-engine-detail-design.md#時系列の処理)で各組を確認できる。
+
+確定前に設定切替や形状の大幅変更が成立した場合、旧 `pendingDetections` を消去し、旧観測からの確定を防ぐ。公開側では `ProfileSwitched` による `SwitchActiveProfile`、または `GeometryReset` による `ClearLatestFrame` が最新結果を解除する。
+
+
 ### `ITrackerEngine`
 
 役割:

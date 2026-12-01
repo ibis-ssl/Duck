@@ -21,30 +21,23 @@
 
 ## 受け入れ条件
 
-| 事象 ID | 対象処理 | 前提・入力 |
-| --- | --- | --- |
-| S-01 | `TrackerEngine.Update` | 観測が確定境界に達する、または未達 |
-| S-02 | `TrackerPacketGenerator.Generate` | 確定済みの追跡フレームの内部単位・観測時刻を受ける |
-| S-03 | `TrackerPacketGenerator.Generate` | 複数のボール・ロボット、継続中または停止したキックを受ける |
-| S-04 | `TrackerEngine.Update` | 設定プロファイルやフィールド形状が変わる |
-| S-05 | `DispatchResult` | 確定 0 件、初期化通知のみ、または複数件の確定 |
-
-- AC-01（S-01）：観測時刻順に確定し、統合時間幅を守り、0 件以上の確定済みの追跡フレームすべてを返す。
-- AC-02（S-02）：時刻・位置・速度を公式形式の単位に変換する。
-- AC-03（S-03）：主対象を先頭に置き、安定した順序で出力し、移動中のキックだけを出力する。
-- AC-04（S-04）：追跡状態を初期化する条件とイベント順序を維持し、追跡フレームの番号を戻さない。
-
-- AC-05（S-05）：確定分ごとに保存・変換・配信・通知し、確定 0 件では変換しない。初期化通知は確定件数にかかわらず処理する。
+| 受け入れ条件 | 事象 ID | 対象処理 | 前提・入力 | 期待する結果 |
+| --- | --- | --- | --- | --- |
+| AC-01 | S-01 | `TrackerEngine.Update` | 観測が確定境界に達する、または未達 | 観測時刻順に確定し、統合時間幅を守り、0 件以上の確定済みの追跡フレームすべてを返す。 |
+| AC-02 | S-02 | `TrackerPacketGenerator.Generate` | 確定済みの追跡フレームの内部単位・観測時刻を受ける | 時刻・位置・速度を公式形式の単位に変換する。 |
+| AC-03 | S-03 | `TrackerPacketGenerator.Generate` | 複数のボール・ロボット、継続中または停止したキックを受ける | 主対象を先頭に置き、安定した順序で出力し、移動中のキックだけを出力する。 |
+| AC-04 | S-04 | `TrackerEngine.Update` | 設定プロファイルやフィールド形状が変わる | 追跡状態を初期化する条件とイベント順序を維持し、追跡フレームの番号を戻さない。 |
+| AC-05 | S-05 | `DispatchResult` | 確定 0 件、初期化通知のみ、または複数件の確定 | 確定分ごとに保存・変換・配信・通知し、確定 0 件では変換しない。初期化通知は確定件数にかかわらず処理する。 |
 
 ## テスト内容
 
 | テスト ID | 受け入れ条件 | 方法 | 期待結果 |
 | --- | --- | --- | --- |
-| T-01 | AC-01 | `TrackerEngineBufferingContractTests` | 時刻順・統合幅・遅延到着と確定件数が契約どおり |
-| T-02 | AC-02 | `Generate_ConvertsInternalUnitsAndUsesFrameDataTimestamp` | 上記の変換例と一致 |
-| T-03 | AC-03 | `TrackerPacketGeneratorContractTests` | 主対象、安定順、対応機能、キックの出力条件が一致 |
-| T-04 | AC-04 | `TrackerEngineGeometryProfileContractTests` | 初期化と通知順、番号の継続が契約どおり |
-| T-05 | AC-05 | `TrackerCoordinatorFrameFlowTests`、`TrackerCoordinatorResetAndProfileTests` と、確定複数件を与える追加テストを計画 | 通知順、保存、配信、確定なしの場合の処理が契約どおり |
+| T-01 | AC-01 | [`TrackerEngineBufferingContractTests`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Tests/Contracts/TrackerEngineBufferingContractTests.cs#L9) | 時刻順・統合幅・遅延到着と確定件数が契約どおり |
+| T-02 | AC-02 | [`Generate_ConvertsInternalUnitsAndUsesFrameDataTimestamp`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Tests/Contracts/TrackerPacketGeneratorContractTests.cs#L86) | 上記の変換例と一致 |
+| T-03 | AC-03 | [`TrackerPacketGeneratorContractTests`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Tests/Contracts/TrackerPacketGeneratorContractTests.cs#L9) | 主対象、安定順、対応機能、キックの出力条件が一致 |
+| T-04 | AC-04 | [`TrackerEngineGeometryProfileContractTests`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Tests/Contracts/TrackerEngineGeometryProfileContractTests.cs#L9) | 初期化と通知順、番号の継続が契約どおり |
+| T-05 | AC-05 | [`TrackerCoordinatorFrameFlowTests`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Tests/TrackerCoordinatorFrameFlowTests.cs#L12)、[`TrackerCoordinatorResetAndProfileTests`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Tests/TrackerCoordinatorResetAndProfileTests.cs#L12) と、確定複数件を与える追加テストを計画 | 通知順、保存、配信、確定なしの場合の処理が契約どおり |
 
 詳細な追跡処理の事象・受け入れ条件・テストは [追跡エンジンの詳細設計](tracker-core-engine-detail-design.md) に記す。
 
