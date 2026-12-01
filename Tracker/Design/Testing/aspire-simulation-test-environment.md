@@ -39,6 +39,27 @@ DCP は Developer Control Plane の略称で、Aspire が内部で使う起動�
 `Testing:Mode` は `base`、`comparison`、`match` のいずれかを選び、モードを混在させない。省略時は `base` を選ぶ。`base` は基本資源を登録し、`comparison` は比較専用資源を加える。`match` は対戦用の共通資源 `simulator`、`game-controller`、`crane`、`duck` に、Crane のロボット単位65バイトコマンドを11スロット715バイトの mode 4 パケットにまとめ、Simulator 用715バイト mode 3 パケットへ変換する `cm4-sim` を加え、比較専用の `tracker-tigers`、`tracker-erforce` は登録しない。対戦用のSimulator・Game Controller設定、TIGERs・AutoRef・記録資源、Crane・Duckの対戦設定は、それぞれ #46〜#48 の範囲で追加する。
 #46 では、`simulator` の固定引数、Game Controller の固定イメージ・制御 API、同コンテナへの試合時間設定と初期状態の割り当てを構成試験で固定する。TIGERs 資源への Sumatra 設定の割り当ては #47 の範囲とする。
 
+### Windows ホストでの自動試合の資源
+
+上記の一般構成と、Windows 上で RuntimeHost を動かす自動試合は区別する。[開発用 UDP 転送の全体図](../../../Testing/duck-development-udp-design.md)の Windows ホスト枠と Docker コンテナ枠が対応する配置である。[配置案](#配置案)の DCP ブリッジ内の Duck とは異なる。
+
+次の表は、ある Windows の自動試合で提示された Docker 側の8サービスと、対応するホスト側の処理を整理したものである。サービス名はイメージ名や実行ごとに生成されるコンテナ名ではない。8件すべてを自動試合の必須資源とはしない。
+
+| 配置 | サービス・処理 | 役割 | 起動条件 |
+| --- | --- | --- | --- |
+| Windows | AppHost | 資源の起動・管理、Windows 側の UDP 転送、試合進行制御 | ホスト構成を選択。試合進行制御は自動試合を明示した場合。 |
+| Windows | `duck-host-runtime`（`Tracker.RuntimeHost`） | ビジョン受信、Duck のトラッカー出力 | ホスト構成を選択。Duck コンテナは起動しない。 |
+| Docker | `simulator` | シミュレーション、ビジョン送信 | ホスト構成の基本資源。 |
+| Docker | `game-controller` | 審判情報の送信、試合状態の管理 | ホスト構成の基本資源。 |
+| Docker | `crane` | ロボットの制御 | ホスト構成の基本資源。 |
+| Docker | `cm4-sim` | Crane と Simulator の指令・応答経路 | CM4 を使う構成を選択。 |
+| Docker | `development-udp-transfer` | Linux 側のビジョン・トラッカー転送 | 開発用 UDP 転送を選択。 |
+| Docker | `tigers-blue` | TIGERs の青チーム AI | 通常の `match` で登録。参照実装の Windows ホスト経路では登録しない。 |
+| Docker | `autoref-tigers` | 自動審判 | 通常の `match` で登録。参照実装の Windows ホスト経路では登録しない。 |
+| Docker | `match-controller` | 試合開始・進行の制御 | 通常の `match` で準備確認だけの実行を選ばない場合に登録。Windows ホスト経路の試合進行制御は AppHost 内で行う。 |
+
+[Windows の自動試合で選ぶ設定](https://github.com/ibis-ssl/Duck/blob/f1d8ead6509e8abef7302b2e920b46fb5e2b336a/scripts/start-duck-simulation.cs#L86-L98)は `--play-match` でも `Testing:Mode=base` とし、[AppHost 内の試合進行制御](https://github.com/ibis-ssl/Duck/blob/f1d8ead6509e8abef7302b2e920b46fb5e2b336a/Testing/Duck.Testing.AppHost/Program.cs#L1071-L1084)を選ぶ。この実装では Docker 側の基本4資源に開発用 UDP 転送を加えた5サービスを登録する。`tigers-blue`、`autoref-tigers`、`ssl-log-recorder` は[通常の対戦モード用の資源登録](https://github.com/ibis-ssl/Duck/blob/f1d8ead6509e8abef7302b2e920b46fb5e2b336a/Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs#L329-L415)に含まれ、Windows ホスト経路には登録されない。したがって、提示された一覧での `ssl-log-recorder` の欠落を、通常の `match` の記録資源を除く設計変更とはしない。
+
 ### 対戦モードの MATCH-001（2026-11-12 改訂）
 
 本人の「cm4経由に揃えて下さい」という承認により、[固定済み #28 の設計](https://github.com/ibis-ssl/Duck/blob/dd9101deff40299907e5d9e25664af0fdce4d4e2/Tracker/Design/Testing/aspire-simulation-test-environment.md)にある CM4 除外条件を、MATCH-001 に限って次の条件へ改訂する。2026-09-29 時点の設計と旧条件は[履歴資料](aspire-simulation-test-environment-history.md)に保持する。
