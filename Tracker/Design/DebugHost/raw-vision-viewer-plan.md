@@ -64,17 +64,17 @@ DebugHost は RuntimeHost の追跡処理と別の実行体であり、SSL-Visio
 
 入口：視覚受信・追跡更新・独立した診断採取 → それぞれ有効時だけ保存 → 本体・記録情報・追跡記録・診断標本。
 
-記録の3経路の図と関数対応は[視覚パケットの記録](debug-host-cli-ui-detail-design.md#視覚パケットの記録)、[追跡器更新の記録](debug-host-cli-ui-detail-design.md#追跡器更新の記録)、[独立した診断標本の記録](debug-host-cli-ui-detail-design.md#独立した診断標本の記録)を参照する。
+記録の3経路の図と関数対応は[③-1 視覚パケットの記録](debug-host-cli-ui-detail-design.md#視覚パケットの記録)、[③-2 追跡器更新の記録](debug-host-cli-ui-detail-design.md#追跡器更新の記録)、[③-3 独立した診断標本の記録](debug-host-cli-ui-detail-design.md#独立した診断標本の記録)を参照する。
 
 ### 起動単位の MCAP 記録
 
-全体図の [**③ CaptureOn 3系統・起動単位 MCAP**](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) の詳細です。各ホストの診断ログを CaptureOn とは独立して記録します。
+全体図の [**③ CaptureOn 3系統・起動単位 MCAP**](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、③-4 起動単位の MCAP 記録の詳細です。各ホストの診断ログを CaptureOn とは独立して記録します。
 
-入口：各ホストの `ILogger` → 起動単位で診断情報を記録 → 正常停止で完成 MCAP。
+入口：各ホストの `ILogger` → 起動単位で診断情報を記録 → 正常停止かつ記録確定成功で完成 MCAP、障害時は完成名で公開しない。
 
-![起動単位の MCAP 記録](debughost-mcap-overview.dio.svg)
+![③-4 起動単位の MCAP 記録](debughost-mcap-overview.dio.svg)
 
-起動単位の MCAP の記録だけを示す。CaptureOn の開始・停止とは独立する。
+起動単位の MCAP の記録だけを示す。CaptureOn の開始・停止とは独立する。処理名と関数の対応は[③-4 起動単位の MCAP 記録](debug-host-cli-ui-detail-design.md#起動単位の-mcap-記録)を参照する。
 
 ### 視覚受信の詳細
 
