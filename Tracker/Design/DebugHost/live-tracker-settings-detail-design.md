@@ -139,6 +139,8 @@ coordinator.RequestProfileSwitch(
 
 ### 記録中の判定
 
+記録開始受付から排他解除までの経路は[記録用 MCAP の図](#記録用-mcap)を参照する。記録による排他中も、画面の編集欄での編集と未適用値の保持は続けられる。取消は[画面要求の受付条件](#画面要求の受付条件)と[所有者の照合](#待ち処理中の競合判定)に従う。
+
 記録開始受付から記録中、停止後の最終書き込みまで、適用・設計値へ戻す操作・設定切り替えを拒否する。画面で編集中の値は捨てず、編集欄に保持する。既存の共通要求受付で拒否し、要求を保留しない。既存の `POST /api/tracker/profile-switch/{profileName}` は HTTP 409 を返し、HTTP 202 を返さない。設定変更の適用待ち・処理中要求がある間だけ、その要求を理由に記録開始を拒否する。全要求の完了後は通常の記録開始条件に従って記録できる。停止指示だけでは変更を許可しない。新しい遠隔変更 API は作らない。現行の [API 実装](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Program.cs#L151-L157) は設定名のみを受け、既存の設定解決に成功して要求を受け付けた場合に HTTP 202 を返す。未登録の設定名は [既存の設定解決処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Tracking/TrackerConfigurationResolver.cs#L29-L38) で例外となる。この失敗経路は変更しない。記録による拒否時の HTTP 409 は [旧 PR #167 の設計](https://github.com/ibis-ssl/Duck/blob/7cd900fb866138757d0769b67b4e53aa654362c0/Tracker/Design/DebugHost/live-tracker-settings-detail-design.md#記録との関係) に明記された変更である。記録との排他は画面・既存 API 共通の要求受付とする。画面の世代・所有者の照合は画面要求に対する設計であり、API に同じ項目を追加しない。記録外の競合時の応答変更は後述の承認前の新規設計案とする。記録開始と設定変更は同じ制御境界で順序付ける。
 
 ### 適用済み世代の照合
@@ -243,11 +245,13 @@ coordinator.RequestProfileSwitch(
 
 ### 記録用 MCAP
 
-[主図の G 受付判定](#全体の変更位置)に記録開始要求が届いたときの分岐を示す。設定変更の受付側では[記録中の判定](#記録中の判定)を使う。
+[主図の G 受付判定](#全体の変更位置)で記録開始の可否を判定し、記録開始受付から最終書き込み完了まで設定要求との排他を維持する設計を示す。設定要求側は同じ判定を参照する。
 
-![G で設定変更の待ちと処理中を判定し、開始成立時に R 記録設定固定へ渡す](live-tracker-settings-record.dio.svg)
+![記録開始受付から排他解除までと、画面・API の設定要求受付](live-tracker-settings-record.dio.svg)
 
-R 記録設定固定と録画用 MCAP への設定保存は将来の設計である。現行画面の記録操作は [`ToggleCaptureAsync`](https://github.com/ibis-ssl/Duck/blob/69bac4130954ae00ec90d8b2dcf122beef411fa8/Tracker/Tracker.DebugHost/Components/Pages/Home.razor#L539-L554) が受ける。
+点線枠の記録開始受付・記録中・停止要求後の最終書き込み中は、画面の適用・復元・切り替えと既存 API の設定切り替え要求を[記録中の判定](#記録中の判定)に従って拒否する。排他解除後は[画面の通常の受付条件](#画面要求の受付条件)や[既存 API の設定解決](#詳細手順)へ進む。拒否した要求は保留しない。
+
+図の排他と R 記録設定固定、録画用 MCAP への設定保存は今回の設計上の責務である。現行画面の記録操作は [`ToggleCaptureAsync`](https://github.com/ibis-ssl/Duck/blob/21031003a3a755999760009480e7aaa367f6f51d/Tracker/Tracker.DebugHost/Components/Pages/Home.razor#L539-L554) が受け、停止時は記録状態を変更してから各記録処理を停止する。現行の [`TrackerProfileRequestService.RequestProfileSwitch`](https://github.com/ibis-ssl/Duck/blob/21031003a3a755999760009480e7aaa367f6f51d/Tracker/Tracker.DebugHost/Tracking/TrackerProfileRequestService.cs#L16-L26) は記録状態の照合をせず、解決した設定を追跡制御へ渡す。
 
 記録受付時点の適用済み設定構成と実効値を固定する。初回入力時に再解決せず、記録途中も書き換えない。その1回分の録画用 MCAP 内に保存し、将来の録画用 MCAP 単体から再生時に復元できるようにする。既存の録画形式、CaptureOn、capture metadata、補助成果物、起動単位の診断 MCAP は変更・統合しない。旧記録の移行も対象外とする。
 
