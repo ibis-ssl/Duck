@@ -2,42 +2,42 @@
 
 ## 目的と対象範囲
 
-Duck の視覚入力、三つの追跡結果の比較、TIGERs 対 Crane の試合を、選択した構成で検証する。標準構成では Windows の AppHost が試験資源を定義し、Aspire 13.5.4 の DCP が利用者の Docker Desktop で作成から停止・削除までを管理する。
+Duck の視覚入力、三つの追跡結果の比較、TIGERs 対 Crane の試合を、選択した構成で検証する。DCP 経路では Windows の AppHost が試験資源を定義し、Aspire 13.5.4 の DCP が利用者の Docker Desktop で作成から停止・削除までを管理する。
 
 ## 配置案
 
-図の破線は未実装の管理・起動経路を表す。各資源内の UDP 準備確認機能もブリッジ内で動く。別所有者のコンテナはネットワークに加えない。
+この図は DCP 経路の配置を示す。破線は未実装の管理・起動経路を表す。各資源内の UDP 準備確認機能もブリッジ内で動く。別所有者のコンテナはネットワークに加えない。
 
 ![AppHost の配置と資源の責務](aspire-apphost-placement.dio.svg)
 
-Windows には AppHost、DCP、ブラウザーを置く。DCP は専用ブリッジを作り、標準の `AddContainer` で登録した資源を管理する。標準構成の UDP 参加者は同じ DCP 管理ブリッジ内に置き、画面と制御には Dashboard の動的 TCP 接続先を使う。
+Windows には AppHost、DCP、ブラウザーを置く。DCP は専用ブリッジを作り、標準の `AddContainer` で登録した資源を管理する。DCP 経路の UDP 参加者は同じ DCP 管理ブリッジ内に置き、画面と制御には Dashboard の動的 TCP 接続先を使う。
 
 ## 起動と利用の流れ
 
-1. `Testing:Mode` で構成を一つ選ぶ。省略時は `base`。Docker の接続先と実行環境の識別子 を確定し、所有を確認できる資源だけを扱う。
+1. DCP 経路では `Testing:Mode` で構成を一つ選ぶ。省略時は `base`。Docker の接続先と実行環境の識別子 を確定し、所有を確認できる資源だけを扱う。
 2. Simulator を開始し、Duck が受信を始める。準備確認はサービス自身の診断で判定する。
 3. 比較時は Dashboard から DebugHost を開き、同じ時間窓の三つの追跡結果を比較する。対戦時は Game Controller API と新しい審判情報を照合して試合を進める。
 4. 記録を終了して保存を確認し、当該実行の資源を停止・回収する。
 
-| 構成 | 用途 |
+| 起動経路 | Duck の配置と通信 |
 | --- | --- |
-| `base` | 基本資源を起動して視覚入力と制御経路を確認する。 |
-| `comparison` | TIGERs・ER-Force の追跡器と DebugHost を加え、Duck と比較する。 |
-| `match` | TIGERs 対 Crane の試合を実行する。Crane の指令は CM4 を経由する。 |
+| DCP `base` | `duck` コンテナが視覚検出を受信し、追跡情報を11010へ送信する。 |
+| DCP `comparison` | Duck・TIGERs・ER-Force が11010へ送信し、DebugHost が三者を比較する。 |
+| DCP `match` | `duck` コンテナは11010の受信側。Sumatra が送信し、Duck の追跡情報送信は無効。Crane の指令は CM4 を経由する。 |
+| Windows の起動ツールの既定（引数なし・`--play-match`） | `base`。ホストの RuntimeHost と Docker Compose の周辺資源を開発用 UDP 転送で結ぶ。視覚検出は Docker → Windows、追跡情報は Windows → Docker。 |
+| 補助なし Docker Compose（`--helper-free-compose`） | `base`。コンテナの Duck が Docker Compose ネットワークに参加する。Windows を経由する UDP 転送は使わない。 |
 
-Windows ホスト上の RuntimeHost を使う自動試合は `base` を選ぶ。資源と役割の違いは[起動資源・対戦・配布](aspire-apphost-resources.md)に示す。
+[構成別の資源](aspire-apphost-resources.md)・[Windows 開発用 UDP 転送図](../../../Testing/duck-development-udp-design.md)
 
 ## 動作・通信・制限
 
-### 通信契約
-
-UDP はブリッジ内で完結させる。コンテナ IP を固定せず、資源名から接続先を解決する。マルチキャストの宛先とポートは維持し、各受信側はコンテナ内の IPv4 インターフェースで参加する。Windows の NIC を `InterfaceAddress` に渡さない。送信側のインターフェース、同時受信、再参加の挙動は実機受入で確認する。
+以下の通信表と図は DCP 経路を対象とする。UDP はブリッジ内で完結させる。コンテナ IP を固定せず、資源名から接続先を解決する。マルチキャストの宛先とポートは維持し、各受信側はコンテナ内の IPv4 インターフェースで参加する。Windows の NIC を `InterfaceAddress` に渡さない。送信側のインターフェース、同時受信、再参加の挙動は実機受入で確認する。
 
 | 用途 | 送受信と接続先 |
 | --- | --- |
 | 視覚検出 | simulator → Duck / DebugHost / TIGERs / ER-Force / Game Controller。 `224.5.23.2:10020/UDP`。選択資源が同じ新しい入力を受ける。 |
 | 審判情報 | Game Controller のみ → 比較追跡器、Crane、RefereeDriver、および必要な準備確認機能。 `224.5.23.1:11003/UDP`。各受信機能の実装は確認対象とする。 |
-| 追跡情報 | Duck / TIGERs / ER-Force → DebugHost と Game Controller 等の必要受信側。 `224.5.23.2:11010/UDP`。三者は公式形式と独立した送信元識別を保持する。 |
+| 追跡情報 | 比較時は Duck / TIGERs / ER-Force → DebugHost と Game Controller 等の必要受信側。 `224.5.23.2:11010/UDP`。対戦時は Sumatra → Duck・AutoRef 等。比較時の三者は公式形式と独立した送信元識別を保持する。 |
 | シミュレーション／チーム制御 | `10300/UDP`、`10301/UDP`、`10302/UDP`。構成で使う送信者・受信者を外部契約確認で確定する。 |
 | Crane 経路 | `12345/UDP`、`12346/UDP`。報告された `12350/UDP` の使用有無も確認する。 |
 | ロボット応答 | simulator の `50100 + robot-id/UDP` と、`224.5.20.(100 + robot-id):50100 + robot-id/UDP` の使用経路を確認する。 |
@@ -50,7 +50,7 @@ UDP はブリッジ内で完結させる。コンテナ IP を固定せず、資
 
 破線は設計上の通信で、実測済みを示さない。準備確認は対応する資源内で行い、独立観測器の受信だけでサービス自身の受信を代用しない。10300、10301、10302等の未確定の制御契約を、図の既知経路へ推測で割り当てない。
 
-UDP公開、マルチキャスト中継、ホストネットワーク、固定コンテナIPを前提にしない。TCPの公開は127.0.0.1の画面・制御・用途を確定した準備確認だけとする。利用者管理Ubuntuの別Docker Engine、別所有者のコンテナ、既存の記録を変更しない。Docker Desktop、WSL、Docker接続先、`PATH`、認証、ネットワーク、ホスト設定の恒久変更は本設計の作業に含めない。
+DCP 経路では UDP公開、マルチキャスト中継、ホストネットワーク、固定コンテナIPを前提にしない。TCPの公開は127.0.0.1の画面・制御・用途を確定した準備確認だけとする。利用者管理Ubuntuの別Docker Engine、別所有者のコンテナ、既存の記録を変更しない。Docker Desktop、WSL、Docker接続先、`PATH`、認証、ネットワーク、ホスト設定の恒久変更は本設計の作業に含めない。
 
 正常停止の上限は15秒とする。取消や部分失敗でも、別所有者の資源と Windows の保存記録を保護する。
 

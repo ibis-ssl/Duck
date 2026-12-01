@@ -4,6 +4,8 @@
 
 ## 配置と実装の改訂記録
 
+前景サーバーの起動配線、比較資源の旧起動管理、DebugHost の保存先割当てを未実装としていた段階は[改訂前の設計](https://github.com/ibis-ssl/Duck/blob/d1c398b230f88ff3d20f31ed9cb3afd359137dc3/Tracker/Design/Testing/aspire-simulation-test-environment.md)に記録する。
+
 - [OS 別の受入記録と移行前の構成](https://github.com/ibis-ssl/Duck/blob/d1c398b230f88ff3d20f31ed9cb3afd359137dc3/Tracker/Design/Testing/aspire-simulation-test-environment.md#L3-L17)
 - [対戦構成の改訂](https://github.com/ibis-ssl/Duck/blob/d1c398b230f88ff3d20f31ed9cb3afd359137dc3/Tracker/Design/Testing/aspire-simulation-test-environment.md#L63-L71)
 - [Windows での試合実測](https://github.com/ibis-ssl/Duck/blob/d1c398b230f88ff3d20f31ed9cb3afd359137dc3/Tracker/Design/Testing/aspire-simulation-test-environment.md#L128-L130)
