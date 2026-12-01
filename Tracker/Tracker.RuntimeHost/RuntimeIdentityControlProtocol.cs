@@ -36,10 +36,16 @@ internal static class RuntimeIdentityControlFraming
 {
     public const int MaximumLineCharacters = 64 * 1024;
 
-    public static async Task<string?> ReadLineAsync(TextReader reader, CancellationToken cancellationToken, TimeSpan timeout)
+    public static Task<string?> ReadLineAsync(TextReader reader, CancellationToken cancellationToken, TimeSpan timeout) =>
+        ReadLineAsync(reader, cancellationToken, timeout, null);
+
+    internal static async Task<string?> ReadLineAsync(TextReader reader, CancellationToken cancellationToken, TimeSpan timeout, TimeProvider? timeProvider)
     {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(timeout);
+        using var timer = timeProvider is null ? null : new CancellationTokenSource(timeout, timeProvider);
+        using var deadline = timer is null
+            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+            : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token);
+        if (timer is null) deadline.CancelAfter(timeout);
         var builder = new StringBuilder();
         var character = new char[1];
         while (true)
@@ -340,7 +346,11 @@ internal static class RuntimeIdentityControlRelay
     public static bool IsRelayCommand(string[] args) =>
         args.Length == 1 && string.Equals(args[0], "--identity-control", StringComparison.Ordinal);
 
-    public static async Task<int> RunAsync(TextReader input, TextWriter output, string socketPath, CancellationToken cancellationToken, TimeSpan? operationTimeout = null)
+    public static Task<int> RunAsync(TextReader input, TextWriter output, string socketPath, CancellationToken cancellationToken, TimeSpan? operationTimeout = null) =>
+        RunAsync(input, output, socketPath, cancellationToken, operationTimeout, null);
+
+    /// <summary>中継の各処理期限に試験用の時計を指定できる入口。</summary>
+    internal static async Task<int> RunAsync(TextReader input, TextWriter output, string socketPath, CancellationToken cancellationToken, TimeSpan? operationTimeout, TimeProvider? timeProvider)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(output);
@@ -350,39 +360,39 @@ internal static class RuntimeIdentityControlRelay
         try
         {
             var prepare = await RunWithDeadlineAsync(
-                token => RuntimeIdentityControlFraming.ReadLineAsync(input, token, timeout),
+                token => RuntimeIdentityControlFraming.ReadLineAsync(input, token, timeout, timeProvider),
                 cancellationToken,
-                timeout);
+                timeout, timeProvider);
             if (string.IsNullOrWhiteSpace(prepare)) return 2;
             using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
             await RunWithDeadlineAsync(
                 token => socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), token).AsTask(),
                 cancellationToken,
-                timeout);
+                timeout, timeProvider);
             using var stream = new NetworkStream(socket, ownsSocket: false);
             using var reader = new StreamReader(stream, Encoding.UTF8, false, 1024, leaveOpen: true);
             using var writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true) { AutoFlush = true };
-            await RunWithDeadlineAsync(token => writer.WriteLineAsync(prepare).WaitAsync(token), cancellationToken, timeout);
+            await RunWithDeadlineAsync(token => writer.WriteLineAsync(prepare).WaitAsync(token), cancellationToken, timeout, timeProvider);
             var challenge = await RunWithDeadlineAsync(
-                token => RuntimeIdentityControlFraming.ReadLineAsync(reader, token, timeout),
+                token => RuntimeIdentityControlFraming.ReadLineAsync(reader, token, timeout, timeProvider),
                 cancellationToken,
-                timeout);
+                timeout, timeProvider);
             if (string.IsNullOrWhiteSpace(challenge)) return 3;
-            await RunWithDeadlineAsync(token => output.WriteLineAsync(challenge).WaitAsync(token), cancellationToken, timeout);
-            await RunWithDeadlineAsync(token => output.FlushAsync(token), cancellationToken, timeout);
+            await RunWithDeadlineAsync(token => output.WriteLineAsync(challenge).WaitAsync(token), cancellationToken, timeout, timeProvider);
+            await RunWithDeadlineAsync(token => output.FlushAsync(token), cancellationToken, timeout, timeProvider);
             var commit = await RunWithDeadlineAsync(
-                token => RuntimeIdentityControlFraming.ReadLineAsync(input, token, timeout),
+                token => RuntimeIdentityControlFraming.ReadLineAsync(input, token, timeout, timeProvider),
                 cancellationToken,
-                timeout);
+                timeout, timeProvider);
             if (string.IsNullOrWhiteSpace(commit)) return 2;
-            await RunWithDeadlineAsync(token => writer.WriteLineAsync(commit).WaitAsync(token), cancellationToken, timeout);
+            await RunWithDeadlineAsync(token => writer.WriteLineAsync(commit).WaitAsync(token), cancellationToken, timeout, timeProvider);
             var result = await RunWithDeadlineAsync(
-                token => RuntimeIdentityControlFraming.ReadLineAsync(reader, token, timeout),
+                token => RuntimeIdentityControlFraming.ReadLineAsync(reader, token, timeout, timeProvider),
                 cancellationToken,
-                timeout);
+                timeout, timeProvider);
             if (string.IsNullOrWhiteSpace(result)) return 3;
-            await RunWithDeadlineAsync(token => output.WriteLineAsync(result).WaitAsync(token), cancellationToken, timeout);
-            await RunWithDeadlineAsync(token => output.FlushAsync(token), cancellationToken, timeout);
+            await RunWithDeadlineAsync(token => output.WriteLineAsync(result).WaitAsync(token), cancellationToken, timeout, timeProvider);
+            await RunWithDeadlineAsync(token => output.FlushAsync(token), cancellationToken, timeout, timeProvider);
             var response = JsonSerializer.Deserialize<RuntimeIdentityControlMessage>(result, JsonOptions);
             return response?.Accepted == true ? 0 : 1;
         }
@@ -394,20 +404,29 @@ internal static class RuntimeIdentityControlRelay
     }
 
     /// <summary>取消不能保証しない入出力も期限付きで待ち、呼出し側へ時間内に制御を戻す。</summary>
-    internal static async Task RunWithDeadlineAsync(Func<CancellationToken, Task> operation, CancellationToken cancellationToken, TimeSpan timeout)
+    internal static Task RunWithDeadlineAsync(Func<CancellationToken, Task> operation, CancellationToken cancellationToken, TimeSpan timeout) =>
+        RunWithDeadlineAsync(operation, cancellationToken, timeout, null);
+
+    private static async Task RunWithDeadlineAsync(Func<CancellationToken, Task> operation, CancellationToken cancellationToken, TimeSpan timeout, TimeProvider? timeProvider)
     {
         await RunWithDeadlineAsync(async token =>
         {
             await operation(token);
             return true;
-        }, cancellationToken, timeout);
+        }, cancellationToken, timeout, timeProvider);
     }
 
     /// <summary>処理の同期的な入口と非協力な非同期taskの双方を有限時間で待つ。</summary>
-    internal static async Task<T> RunWithDeadlineAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken cancellationToken, TimeSpan timeout)
+    internal static Task<T> RunWithDeadlineAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken cancellationToken, TimeSpan timeout) =>
+        RunWithDeadlineAsync(operation, cancellationToken, timeout, null);
+
+    private static async Task<T> RunWithDeadlineAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken cancellationToken, TimeSpan timeout, TimeProvider? timeProvider)
     {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(timeout);
+        using var timer = timeProvider is null ? null : new CancellationTokenSource(timeout, timeProvider);
+        using var deadline = timer is null
+            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+            : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token);
+        if (timer is null) deadline.CancelAfter(timeout);
         Task<T>? operationTask = null;
         try
         {

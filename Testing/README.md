@@ -2,7 +2,7 @@
 
 このページでは、Windows 上の Docker Desktop を使い、Aspire で開発用シミュレーション環境を起動する方法を説明します。
 
-日常の起動は、Docker Desktop を起動してリポジトリの最上位ディレクトリで `dotnet run --file scripts/start-duck-simulation.cs` を実行します。Windows 上の RuntimeHost と開発用 UDP 転送を起動します。FA780 での通信と終了の先行実測は [11月18日の実機記録](../reports/issue128-development-udp-fa780-20261118.md) を参照してください。これは先行版の結果です。PR #146 の現行候補では、指示により受入試験を実施していません。
+日常の起動は、Docker Desktop を起動してリポジトリの最上位ディレクトリで `dotnet run --file scripts/start-duck-simulation.cs` を実行します。Windows 上の RuntimeHost と開発用 UDP 転送を起動します。Windows 実機での通信と終了の先行実測は [課題 #128 の記録](https://github.com/ibis-ssl/Duck/issues/128) を参照してください。これは先行版の結果です。PR #146 の現行候補では、指示により受入試験を実施していません。
 
 ## 構成図
 
@@ -10,15 +10,15 @@
 
 ![Duckの開発・実行構成](duck-architecture.dio.svg)
 
-[編集用ソース](duck-architecture.drawio)も参照できます。SVG の単一ページ構造と、原図に対する埋込編集データの整合性を確認しています。画面上の重なりや日本語の読みやすさは未確認で、この原稿の PNG プレビューも未生成です。
+[編集用原図](duck-architecture.drawio)も参照できます。SVG の単一ページ構造と、原図に対する埋込編集データの整合性を確認しています。画面上の重なりや日本語の読みやすさは未確認で、この原稿の PNG 形式の確認用画像も未生成です。
 
 ## AppHost の役割
 
 `Testing/Duck.Testing.AppHost` は `Duck.slnx` に登録済みの Aspire AppHost です。AppHost は `base`、`comparison`、`match` の各構成を登録し、Aspire/DCP を通じて Docker Engine 上のシミュレーター、Game Controller、Crane、Duck RuntimeHost などを起動・管理します。本書の Windows 構成では、AppHost 自体は Windows 上で動く .NET プロセスです。
 
-図中のソースプロジェクトは編集元です。例えば `Tracker/Tracker.RuntimeHost` はソースの場所で、`dotnet publish` により `Tracker.RuntimeHost.dll` と依存ファイルが発行先に生成されます。AppHost は `Release` 構成の発行先と、そのプロジェクトの `Dockerfile` から `duck-runtime` イメージを作って `duck` リソースのコンテナを起動します。コンテナ内の起動対象は `/app` にコピーされた `Tracker.RuntimeHost.dll` で、実行コマンドは `dotnet Tracker.RuntimeHost.dll` です。
+図中のプロジェクトは編集元です。例えば `Tracker/Tracker.RuntimeHost` は編集元の場所で、`dotnet publish` により `Tracker.RuntimeHost.dll` と依存ファイルが発行先に生成されます。AppHost は `Release` 構成の発行先と、そのプロジェクトの `Dockerfile` から `duck-runtime` イメージを作って `duck` リソースのコンテナを起動します。コンテナ内の起動対象は `/app` にコピーされた `Tracker.RuntimeHost.dll` で、実行コマンドは `dotnet Tracker.RuntimeHost.dll` です。
 
-`Tracker/Tracker.Core` も編集元のソースプロジェクトで、発行物の `Tracker.Core.dll` は RuntimeHost などに組み込まれるライブラリです。図のコンテナ内の処理は、これらの発行済み実行物の動作を表します。DebugHost と `Duck.Testing.RefereeDriver.Host` も、それぞれの発行先からイメージを作り、コンテナ内で対応するホストの `.dll` を `dotnet` で起動します。
+`Tracker/Tracker.Core` も編集元のプロジェクトで、発行物の `Tracker.Core.dll` は RuntimeHost などに組み込まれるライブラリです。図のコンテナ内の処理は、これらの発行済み実行物の動作を表します。DebugHost と `Duck.Testing.RefereeDriver.Host` も、それぞれの発行先からイメージを作り、コンテナ内で対応するホストの `.dll` を `dotnet` で起動します。
 
 後述する `base` の `rvo2` 起動例では、シミュレーター、Game Controller、Crane、Duck RuntimeHost を起動します。`comparison` は比較対象や DebugHost を追加する構成、`match` は対戦相手、AutoRef、ログ記録、試合進行制御を含む構成です。通常の `base` 起動後は Game Controller の試合設定を画面から行います。
 
@@ -26,6 +26,7 @@ RuntimeHost を変更したら起動ツールを実行し直します。AppHost 
 
 ## Windows の前提条件
 
+- Git と WSL を用意します。
 - .NET 10 SDK。CI は `10.0.x` を使います。リポジトリに `global.json` はなく、SDK のパッチ版は固定されていません。
 - Docker Desktop を起動し、Linux コンテナを実行できる状態にします。AppHost は Docker CLI と選択中の Docker 接続先を使います。
 - Windowsで動かす既定構成では、Docker Desktop側で稼働中のWSL仮想アダプターが1つ必要です。
@@ -82,9 +83,9 @@ RuntimeHost のコードを変更したら、上記の `dotnet publish` を再�
 
 `scripts/start-duck-simulation.cs` は通常の `base` 構成を準備して起動します。引数なしで使うと、Windows 上で RuntimeHost を動かし、開発用 UDP 転送と Docker 側のサービスを起動します。
 
-通常起動では、成果物の発行・構築・Docker 操作に進む前に、2つのサブモジュールの参照先、既存の作業コピーと保存された `index`、固定版に必要なデータ一式、実際の `.proto` ファイルと固定版の内容一致、取り込み・除外の規則、サブモジュール内の読み込み先を検査します。ファイルの比較では、Git の変更検出結果に頼らず、固定版に記録された内容と作業コピーの実データを直接突き合わせます。Protobuf の標準定義の読み込みと NuGet パッケージの解決は、通常の復元・構築に委ねます。
+通常起動では、成果物の発行・構築・Docker 操作に進む前に、2つのサブモジュールの参照先、既存の作業コピーと保存された `index`、固定版に必要なデータ一式、実際の `.proto` ファイルと固定版の内容一致、取り込み・除外の規則、サブモジュール内の読み込み先を検査します。ファイルの比較では、Git の変更検出結果に頼らず、固定版に記録された内容と作業コピーの実データを直接突き合わせます。Protobuf の標準定義の読み込みと NuGet パッケージの解決は、通常の復元・構築の役割です。
 
-未初期化の保存先がある場合も、固定版に必要なすべてのデータを既存のローカル保管領域だけから検証し、外部通信や不足データの自動取得を行わずに標準配置できる場合だけ準備します。これとは別に、Git の処理に割り込む外部プログラムや、ファイルの読み書きを変換する外部プログラムが起動しないことも確認します。どちらかを確認できない場合は変更せず停止します。`--help` と `--stop-persistent` はこの検査を行いません。
+未初期化の保存先がある場合も、固定版に必要なすべてのデータを既存のローカル保管領域だけから検証し、外部通信や不足データの自動取得を行わずに標準配置できる場合だけ準備します。もう一つの確認事項は、Git の処理に割り込む外部プログラムや、ファイルの読み書きを変換する外部プログラムが起動しないことです。どちらかを確認できない場合は変更せず停止します。`--help` と `--stop-persistent` はこの検査を行いません。
 
 ```powershell
 dotnet run --file scripts/start-duck-simulation.cs
@@ -115,6 +116,21 @@ dotnet run --file scripts/start-duck-simulation.cs -- --stop-persistent --stack-
 ```
 
 `--host-runtime` は引数なしと同じ Windows 標準構成を選びます。経路と製品の配置は [開発用 UDP 転送設計図](duck-development-udp-design.md) を参照してください。`Testing:Compose:StandardBaseEnabled=false` を明示した従来の DCP 経路と `comparison` / `match` には CM4 関連処理が残ります。
+
+### Windows の試合を自動確認
+[Windows の前提条件](#windows-の前提条件)を満たした端末で、次の1コマンドを実行します。Git、.NET 10 SDK、Docker Desktop、WSL は事前に用意してください。固定通信定義の検査と安全な手元からの準備、依存関係の復元、発行とビルド、所有資源の起動・停止は起動ツールが行います。不足する固定通信定義のデータや固定イメージの外部取得、開発環境の導入や設定の変更は自動では行いません。
+
+変更のない checkout、起動済みの Docker Desktop の `desktop-linux`、および [固定５参照](duck-development-udp-design.md#windows-標準起動での試合確認) が揃った環境で、リポジトリの最上位から実行します。
+
+```powershell
+dotnet run --file scripts/start-duck-simulation.cs -- --play-match
+```
+
+起動ツールは Proto の既存検査を通し、AppHost は固定イメージのローカル ID・digest・Linux amd64 を照合してから起動します。不足した場合は準備失敗として終了します。固定コンテナのイメージはローカルのものを使い、転送イメージは固定ベースからこの Compose プロジェクトで生成します。
+
+前後半は既定で各45秒です。 `--play-match --half-seconds 60` のように指定すると、前後半を同じ秒数へ変更します。指定範囲は1から148秒までの整数です。試合の打ち切り上限5分は別の条件であり、変更しません。通信の確認後、初回キックオフ操作から 10 秒の間に審判の `NORMAL_START`、Game Controller の `RUNNING`、前半時計の減少を確認します。その後も試合を進め、`POST_GAME` と終了後の再受信を確認してから成功とします。最大試合時間は５分です。終了結果と検証に使ったサンプルは `artifacts/duck-simulation/<run-id>/windows-match-result.json` に残ります。同じ場所に起動条件と AppHost ログが残ります。中断には同じ端末の `Ctrl+C` を使います。
+
+フル試合 CI は候補コミットのブランチを指定し、`.NET tests` の手動実行で `mode=match` と `require_full_match=true` を選びます。`ASPIRE full-stack Linux acceptance` の完了と、試合 artifact の `status=passed`、`fullMatchPassed=true`、`initialKickoff`、`inPlayProgress` を確認します。Linux では正常キックオフ後に前半時計が進んだ二点を確認し、`MATCH_TRANSITION` の `in_play_progress` に時計の値を記録します。時間切れと、試合ジョブの省略は完走の条件を満たしません。この CI の試合構成は Linux 上のフルスタックです。Windows と Docker Desktop 間の実通信は Windows 実機の実行記録で確認します。
 
 AppHost を直接起動する従来手順では、RuntimeHost は Docker コンテナ内で動作します。AppHost がイメージのビルドに使う `Tracker.RuntimeHost` の `Release` 発行物を、起動前に手動で用意します。この手順は、起動ファイルの引数なしの既定構成とは別です。
 旧 `Testing:Compose:HostNetworkingEnabled=true` は起動時に拒否されます。転送なしの過去の直接経路試験では、Windows 上の RuntimeHost が受信したビジョンデータは0件でした。[直接経路の試験記録](../reports/issue128-relay-free-direct-path-20261118.md)。現在の起動ファイルは[開発用 UDP 転送](duck-development-udp-design.md)を使います。
@@ -189,3 +205,13 @@ flowchart LR
   end
   Native["Windows native RuntimeHost\n0 Vision packets in measured run"] -. "direct multicast unproven / failed sample" .-> Sim
 ```
+
+## 課題 #14: 比較構成の補助プログラムの準備
+
+旧 DCP の CM4 補助実行ファイルを必要とする場合は、全資源の起動前に実行ファイルと生成時の入力を照合します。Linux x64 の既存 C コンパイラーを使える環境では、リポジトリの最上位で次を実行します。
+
+```bash
+bash scripts/prepare-cm4-transport.sh Testing/Duck.Testing.AppHost/obj/Debug/net10.0
+```
+
+生成された `cm4-transport-control` と `cm4-transport-control.sha256` を一組として扱います。CI の同じソースに対する成果物にもこの2ファイルが含まれます。Windows では正規 CI の成果物とマニフェストを照合してから、この2ファイルだけを対応する中間出力先へ配置し、AppHost を再構築します。Release の場合は中間出力先も Release とします。異なるソースやハッシュの不一致、欠落、Linux x64 の静的実行形式でない場合は起動前に停止します。自動ダウンロードはしません。コンパイラーも正規成果物もない場合は準備できないため、起動を続けません。既存の #158 の Proto 準備とは別です。通常の補助プログラムなしの構成には適用しません。
