@@ -144,6 +144,10 @@ TIGERs および公式の通信形式の調査結果は次を参照する。
 
 [公式形式への変換と単位の例](tracker-architecture-io.md#公式形式への変換)を参照する。
 
+## 設定プロファイルの切り替え
+
+[設定プロファイルの切り替えの詳細](tracker-architecture-settings.md#設定プロファイルの切り替え)を参照する。
+
 ## アルゴリズム設計
 
 [追跡アルゴリズム設計](tracker-architecture-estimation.md#アルゴリズム設計)を参照する。
