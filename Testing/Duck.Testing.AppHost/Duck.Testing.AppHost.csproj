@@ -4,9 +4,11 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <DefineConstants>$(DefineConstants);DUCK_APPHOST</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <Compile Include="..\..\scripts\start-duck-simulation.cs" Link="FixedMatchDocker.cs" />
     <InternalsVisibleTo Include="Tracker.Tests" />
   </ItemGroup>
   <ItemGroup>

@@ -128,6 +128,14 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 
 起動ツールは Proto の既存検査を通し、AppHost は固定イメージのローカル ID・digest・Linux amd64 を照合してから起動します。不足した場合は準備失敗として終了します。固定コンテナのイメージはローカルのものを使い、転送イメージは固定ベースからこの Compose プロジェクトで生成します。
 
+初回に固定入力が不足している場合は、以下の指定で、公式配布元から不足する固定通信定義2件と標準イメージ5件を準備して試合へ進めます。
+
+```powershell
+dotnet run --file scripts/start-duck-simulation.cs -- --play-match --prepare-missing
+```
+
+この指定で準備モードを選びます。書き込み前に Proto とイメージを読み取り検査し、不足分の取得元、固定版、配置先を表示します。対話端末で `OK` を入力すると計画を再検査して準備を始めます。計画が変わった場合は新しい内容を表示して確認し直します。入力が揃っていれば確認を省きます。拒否、入力終了、非対話時は案内を表示して停止します。固定通信定義は公式 HTTPS URL と固定コミット、イメージは固定ダイジェストと Linux/amd64 で照合します。正しい手元の入力を再利用し、既存の作業コピーやタグを保護します。不一致、検査不能、取得失敗があれば起動前に停止します。標準5件の配布情報の照合と、この構成での実機試合の完走は別の受入項目です。
+
 前後半は既定で各45秒です。 `--play-match --half-seconds 60` のように指定すると、前後半を同じ秒数へ変更します。指定範囲は1から148秒までの整数です。試合の打ち切り上限5分は別の条件であり、変更しません。通信の確認後、初回キックオフ操作から 10 秒の間に審判の `NORMAL_START`、Game Controller の `RUNNING`、前半時計の減少を確認します。その後も試合を進め、`POST_GAME` と終了後の再受信を確認してから成功とします。最大試合時間は５分です。終了結果と検証に使ったサンプルは `artifacts/duck-simulation/<run-id>/windows-match-result.json` に残ります。同じ場所に起動条件と AppHost ログが残ります。中断には同じ端末の `Ctrl+C` を使います。
 
 フル試合 CI は候補コミットのブランチを指定し、`.NET tests` の手動実行で `mode=match` と `require_full_match=true` を選びます。`ASPIRE full-stack Linux acceptance` の完了と、試合 artifact の `status=passed`、`fullMatchPassed=true`、`initialKickoff`、`inPlayProgress` を確認します。Linux では正常キックオフ後に前半時計が進んだ二点を確認し、`MATCH_TRANSITION` の `in_play_progress` に時計の値を記録します。時間切れと、試合ジョブの省略は完走の条件を満たしません。この CI の試合構成は Linux 上のフルスタックです。Windows と Docker Desktop 間の実通信は Windows 実機の実行記録で確認します。
