@@ -33,6 +33,40 @@
 
 試合録画の完成名は、保存要件の検査に加え、録画を所有するホストの正常終了が確認できた場合に確定する。致命的な常駐処理の障害、停止処理の失敗、録画に必要な処理結果の欠落が発生した場合は、未確定の状態を維持する。
 
+## 全体での位置
+
+![試合録画の入出力と接続先](match-recording-context.dio.svg)
+
+| 図の要素 | クラス・関数 | 役割 |
+| --- | --- | --- |
+| SSL-Vision | 外部入力 | フィールド全域の観測を RuntimeHost に送る。 |
+| RuntimeHost | `RuntimeHostOperationLoop.ProcessLatestPacket` | 実効設定を適用し、採用入力を追跡処理へ渡す。 |
+| 試合 MCAP | ファイル | 試合中に保存した録画を再生側へ渡す。 |
+| CaptureReplay | `CaptureReplayCommand.Run` | 試合 MCAP を開いて、通常再生か再計算を選ぶ。 |
+| 試合中の追跡結果の配信 | `TrackerCoordinator.PublishFrame` | 確定した追跡結果を試合中に配信する。 |
+
+全体図の矢印はデータの受け渡しを示す。青は RuntimeHost の処理、黄は試合 MCAP、緑は CaptureReplay の処理、灰色は試合中の入出力を表す。
+
+## 録画の確定と再生の処理順
+
+![同じ試合 MCAP を使う通常再生と再計算の処理順](match-recording-flow.dio.svg)
+
+| 図の処理 | クラス・関数 | 処理内容 |
+| --- | --- | --- |
+| 全域生入力を保存 | `RuntimeMatchRecordingSession.WriteRaw` | デコード前の入力と受信順を保存する。 |
+| 実効設定を適用して採用入力を処理 | `RuntimeHostOperationLoop.ProcessLatestPacket` | 設定の変更を入力処理の前に適用し、採用入力を追跡処理へ渡す。 |
+| 採用順・設定・結果を保存 | `RuntimeMatchRecordingSession.WriteProcessed`、`RuntimeMatchRecordingSession.WriteSettingsChange` | 処理順、実効設定の世代、形状の変更、追跡状態と判定を記録する。設定を変更した位置は入力の処理順と同じ時系列に記録する。 |
+| 正常終了後に確定 | `RuntimeMatchRecordingHostRunner.RunAsync`、`RecordingMcapWriter.Complete` | ホストの正常終了と録画内容の検査が成功すると、試合 MCAP を完成名にする。障害や欠落時は未確定のままとする。 |
+| 試合 MCAP | ファイル | 全域生入力、採用順、適用設定と保存結果を一つに収める。 |
+| 再計算の指定？ | `CaptureReplayCommand.Run` | `--recalculate` の有無で同じファイルの読み方を選ぶ。 |
+| 保存結果を読む | `RecordingMcapReader.ReadForPlayback` | 通常再生に必要な保存結果を読み込む。 |
+| 保存結果を表示 | `CaptureReplayCommand.WritePlayback` | 保存した状態と判定を処理順に出力する。 |
+| 記録時の入力・設定を読む | `RecordingMcapReader.Read` | 再計算に必要な入力・設定・処理順を検査して読む。 |
+| 記録時の条件で再計算 | `CaptureReplayRunner.Run` | 記録された採用順と実効設定の適用位置を再現する。 |
+| 再計算結果を表示 | `CaptureReplayCommand.WriteRecordingSummary` | 再計算の集計を出力する。 |
+
+詳細図の矢印は処理順を示す。録画欄は入力と結果の保存を繰り返す区間をまとめて示す。色の意味は全体図と同じ。
+
 ## 受け入れ条件とテスト計画
 
 | 条件 | 確認方法 | 期待結果 |
