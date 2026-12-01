@@ -15,7 +15,7 @@
 
 偽は正常な除外です。未宣言の変数、評価の取消、処理上限の超過は、偽に読み替えません。複数の条件をまとめて評価する試験では、後続の条件が失敗した場合に、それまでの判断も呼び出し元へ返さないことを確認します。
 
-この試験で確認するのは **条件をどう判定するか** です。YAML の全体例、取り込みと上書きの順序、最終設定は [設定合成の設計書](../../Configuration/Design/configuration-composition-design.md) にあります。ここでの成功は、Duck 本体で YAML を合成・起動できることや、評価器の正式採用を意味しません。
+この試験で確認するのは **条件をどう判定するか** です。YAML の全体例、取り込みと上書きの順序、最終設定は [設定合成の設計書](https://github.com/ibis-ssl/Duck/blob/0f312ca7d18e4de891f31d43a6e07824c4ace249/Configuration/Design/duck-configuration-composition-usage.md#L117-L166) にあります。ここでの成功は、Duck 本体で YAML を合成・起動できることや、評価器の正式採用を意味しません。
 
 ## 実行
 
