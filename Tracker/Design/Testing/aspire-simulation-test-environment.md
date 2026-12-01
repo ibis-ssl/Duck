@@ -332,7 +332,7 @@ RefereeDriver は内部 API に接続し、API の状態と11003の審判情報�
 
 各資源の準備確認はブリッジ内で採取した診断を HTTP で DCP／AppHostへ伝える。ホストの旧起動管理で動く `VisionServiceReadiness`、`TrackerPacketReadinessMonitor`、`GameControllerReadinessMonitor` の マルチキャスト受信を残さない。診断の期限切れ、復号失敗、対象IDの変更では準備未完了へ戻す。`WaitFor` は開始順を定め、障害後の自動再起動を保証しない。
 
-標準 DCP 資源の登録と準備判定を示す。設計上の処理であり、実機受入済みを示さない。通知監視と準備確認は独立して呼び出され、所有情報を共有する。資源ごとの準備判定は一つの呼び出しでいずれか一つを選択する。Simulator の復号診断を用いる分岐は、ホスト上の RuntimeHost を使わない標準構成である。
+標準 DCP 資源の登録と準備判定を示す。設計上の処理であり、実機受入済みを示さない。通知監視と準備確認は独立して呼び出され、所有情報を共有する。資源ごとの準備判定は一つの呼び出しでいずれか一つを選択する。図の資源登録は配置図の AppHost と DCP に対応する。Simulator の復号診断を用いる確認処理は、役割が `simulator` かつ `hostRuntimeProfile` が偽の場合に登録する。Crane と Game Controller の確認処理はそれぞれの役割に対して登録する。
 
 ![標準 DCP 資源の準備判定](aspire-apphost-readiness.dio.svg)
 
@@ -345,12 +345,12 @@ RefereeDriver は内部 API に接続し、API の状態と11003の審判情報�
 | 再検証要求（矢印） | [`RequestVerification`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1194) | `ExecuteAsync` 内の関数。通知反映後に再検証の要求を通知し、同時の要求を容量1の通知へまとめる。 |
 | 再検証要求を待つ（独立処理） | [`DcpBaseResourceReadinessObserver.VerifyRequestedOwnershipAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1246) | 要求を待ち、現行の状態を取得する関数を渡して `VerifyCurrentAsync` を呼ぶ。 |
 | 所有情報を照合 | [`DcpBaseResourceOwnershipEventConsumer.VerifyCurrentAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceOwnershipEventConsumer.cs#L38) | 再検証処理から呼ばれ、現在の所有情報を照合する。 |
-| 準備確認の呼び出しを振り分け | [`DcpBaseResourceReadinessHealthCheck.CheckHealthAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1675) | Simulator、Crane、Game Controller の順で登録された確認方法を選び、その結果を返す。いずれも未登録なら状態を取得する。 |
+| 準備確認の呼び出しを振り分け | [`DcpBaseResourceReadinessHealthCheck.CheckHealthAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1675) | `simulatorVisionProbe`、`craneReadinessProbe`、`gameControllerReadinessProbe` の順に登録の有無を確認し、最初に登録されている確認処理の結果をそのまま返す。失敗結果、取消、例外では次の方法へ移らない。3種類すべて未登録の場合だけ、取消を確認してから登録状態を取得する。 |
 | Simulator の準備を判定 | [`DcpBaseSimulatorVisionReadinessProbe.CheckAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1892) | 現在の Simulator と Duck の所有情報を照合し、Duck の新しい復号診断を検査する。 |
 | 復号進行を記録 | [`DcpBaseResourceReadinessRegistry.ObserveSimulatorVision`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L552) | 同じ資源世代の復号数が増えたことを確認する。初回の観測だけでは準備完了にしない。 |
 | Crane の準備を判定 | [`DcpBaseCraneReadinessProbe.CheckAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1447) | 現在の所有資源の準備状態を判定する。 |
 | Game Controller の準備を判定 | [`DcpBaseGameControllerReadinessProbe.CheckAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1713) | 現在の所有資源の制御 API 応答を確認する。 |
-| 登録状態を取得 | [`DcpBaseResourceReadinessRegistry.Get`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L344) | 資源別の確認処理がない場合に現在の登録状態を取得する。 |
+| 登録状態を取得 | [`DcpBaseResourceReadinessRegistry.Get`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L344) | 3種類すべて未登録であり、取消が成立していない場合だけ現在の登録状態を取得する。 |
 
 準備判定の結果は資源ごとに異なる条件で決まる。開始済みの状態だけを準備完了と扱わない。
 
