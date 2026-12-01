@@ -8,60 +8,89 @@
 
 ## 現行の全体受入試験の構成
 
-**構成図：同一 AppHost の資源と通信**
+### 図1 比較構成のサービスと通信
 
-![全体受入試験の起動・観測境界](tracker-tests-fullstack-overview.dio.svg)
+![図1 比較構成のサービスと通信](tracker-tests-fullstack-overview.dio.svg)
 
-- 青は AppHost の資源、黄は枠外から操作・観測する受入試験。破線枠は同じ実行の境界。
-- 矢印は通信の向きを示し、処理順ではない。
+この図は `Testing:Mode=comparison` の全体受入試験で使う主なサービスを示す。
+AppHost が登録する資源には、起動対象のコンテナや実行プロセスがある。この図の破線枠内は、同じ実行で AppHost が管理する Docker コンテナである。
+Docker イメージはコンテナを起動する元である。例えば `duck-runtime` イメージから起動する `duck` コンテナ内で、`Tracker.RuntimeHost` が製品の追跡処理を実行する。
 
-**実行順：準備から後始末まで**
+| 実行主体・配置 | 役割 |
+| --- | --- |
+| 起動担当と AppHost | CI の起動手順、または開発時の起動担当が、ホスト上で AppHost を起動する。AppHost が Docker コンテナを登録し、依存関係に従って起動する。 |
+| 受入試験プロセス（枠外） | `dotnet test` で起動する。試験メソッドは起動済みの構成へ接続し、結果を判定する。 |
+| Duck RuntimeHost（`duck` コンテナ） | Simulator の `Vision` を受け、製品の追跡処理で結果を計算し、UDP で送る。 |
+| Game Controller、Simulator、`simulator-control-relay`（各コンテナ） | Game Controller が審判状態を遷移させ、指令を配信する。Simulator はロボットとボールの検出を `Vision` で配信する。中継は試験側の配置要求を Simulator に渡す。 |
+| TIGERs、ER-Force、Crane（各コンテナ） | TIGERs と ER-Force は比較用の追跡結果を送る。Crane は試験で移動を確認するロボットを制御する。図1は試験の操作と観測に使う通信を抜粋している。 |
+| RefereeDriver（`referee-driver` コンテナ） | Game Controller の審判 UDP を受信し、API の状態と照合した観測結果を `/health/referee` で返す。 |
+| DebugHost（`debug-host` コンテナ） | `Vision` と外部の追跡結果を UDP で受信する。`/health/comparison` で比較結果を返す。この構成では自身の追跡処理と追跡結果の送信を無効にする。 |
 
-実行順を示す概念図。実際の関数と判定の対応は次の詳細図と表を参照する。
+配置と設定は [AppHost のコンテナ登録](https://github.com/ibis-ssl/Duck/blob/a6ecaf0d0b1b8bba8c3908f84c2f7486148ce5cf/Testing/Duck.Testing.AppHost/Program.cs#L920-L1010) と [比較構成の観測サービス](https://github.com/ibis-ssl/Duck/blob/a6ecaf0d0b1b8bba8c3908f84c2f7486148ce5cf/Testing/Duck.Testing.AppHost/Program.cs#L1146-L1248) を参照する。
 
-![全体受入試験の実行順](tracker-tests-fullstack-run-order.dio.svg)
+### 図2 全体受入試験の実行順
 
-比較受入では `DriveToActiveAsync` が `NORMAL_START` までの状態遷移を確認する。
+![図2 全体受入試験の実行順](tracker-tests-fullstack-run-order.dio.svg)
 
-- 通常開始: 現在の準備指令・指令番号・段階・チーム名・得点・次指令を保つ。審判情報の `PREPARE_KICKOFF_BLUE` または `PREPARE_KICKOFF_YELLOW` と、API の指令と状態がともに `Kickoff` であること、前半または後半の開始前の準備段階、得点、対象チームの一致を確認する。審判情報の次指令は `NORMAL_START`、API の次指令は `KICKOFF` と対象チームである。送信前に現在の API 情報を再読し、対応する段階・指令・状態・得点・次指令が一致し、`NORMAL_START` の対象 `UNKNOWN`、`READY_AUTO`、継続を妨げる条件なしの場合に送信する。
-- 開始済み: 準備の直後の指令番号で `NormalStart`、前半または後半、チーム名・得点が同じで、先行する時刻がある場合は新しい時刻を持ち、API の段階が対応し、`GameControllerStateMapping.MatchesUdpCommand(api, active)` が真なら再送しない。この経路では API の指令が `NormalStart`、状態が `Kickoff` または `Running` となる場合が例であり、判定の一般条件は対応する指令・状態の組である。
-- 試合継続: `ContinueMatchUntilPostGameAsync` は通常開始とは別の機能である。休憩段階 `NormalHalfTime` は残時間にかかわらず他の操作より先に扱い、審判の `STOP` または `HALT` で残時間が 0 以下の場合に限り `NEXT_STAGE`、それ以外は待機する。休憩段階以外の `HALT` は API の `Halt` と対応し、`RESUME_FROM_HALT` を選ぶ。審判の `HALT` と API の `Stop` は対応しない。
-- 試合継続の `FORCE_START`: 前半・後半の残時間による段階移行が優先されず、審判の `STOP` と API の `Stop` が対応し、次の審判指令と API の次指令が `FORCE_START` で一致する場合に選ぶ。現在の API 状態と観測の段階・指令・状態の一致、次指令と操作の対象チーム `UNKNOWN`、操作の `READY_MANUAL`、継続を妨げる条件がないことを確認して送信する。
+`RunAspireFullStackAcceptance=true` を指定すると、この全体受入試験をビルドに含める。
+CI では AppHost の起動と準備完了確認の後、別の手順で受入試験プロセスを起動する。開発時も起動担当が AppHost を先に起動する。
+試験メソッド `FullStack_ReachesActiveRefereeAndMovesCraneRobot` は AppHost を起動しない。`DUCK_ASPIRE_STACK_ID` と実行ごとの設定ファイルで対象を特定し、接続先を解決する。 [CI の起動手順](https://github.com/ibis-ssl/Duck/blob/a6ecaf0d0b1b8bba8c3908f84c2f7486148ce5cf/.github/workflows/dotnet-test.yml#L749-L811) · [受入試験の接続処理](https://github.com/ibis-ssl/Duck/blob/a6ecaf0d0b1b8bba8c3908f84c2f7486148ce5cf/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L423-L469)
 
-通常の `Tracker.Tests` のビルドでは全体受入試験を含めない。`RunAspireFullStackAcceptance=true` を指定したときだけ対象の試験を含める。CI は AppHost を起動し、準備完了後に試験を実行する。開発環境でも起動担当が AppHost を起動する。
+比較受入は [図2の手順4](tracker-tests-fullstack-run-order.dio.svg) の一部である。移動を確認した後、[図3の比較成立判定](tracker-tests-fullstack-motion-detail.dio.svg) で Duck、ER-Force、TIGERs の3役割と3組すべての `Compared` を待つ。続けて最終審判状態を確認する。
 
-図は移動確認の `FullStack_ReachesActiveRefereeAndMovesCraneRobot` に限る。この試験メソッドは AppHost を起動せず、`DUCK_ASPIRE_STACK_ID` と実行ごとの設定ファイルから対象を特定する。動的な接続先を解決する。図の点線内は起動済み AppHost の同一実行に属する資源であり、試験の判定と診断出力はその外側で行う。
+#### 手順3の進行状態への移行
+
+試験プロセス内の `RefereeDriverFixture` が `DriveToActiveAsync` で Game Controller に操作を要求する。Game Controller が状態を遷移させて指令を配信し、RefereeDriver が配信を観測する。試験プロセスはその観測を読み、`NORMAL_START` への到達を確認する。
+この確認の後に、手順4の移動待ちと並行監視へ進む。開始に必要な準備の判定は次のとおり。 [開始準備の実装](https://github.com/ibis-ssl/Duck/blob/a6ecaf0d0b1b8bba8c3908f84c2f7486148ce5cf/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L290-L397)
+
+| 場合 | 確認する条件 | 試験プロセスの操作 |
+| --- | --- | --- |
+| 通常開始の準備 | 準備指令・指令番号・段階・チーム名・得点・次指令を保つ。審判情報は `PREPARE_KICKOFF_BLUE` または `PREPARE_KICKOFF_YELLOW`。API の指令と状態はいずれも `Kickoff`。前半または後半の開始前の段階、得点、対象チームが一致する。 | 審判情報の次指令 `NORMAL_START` と、API の次指令 `KICKOFF` および対象チームを照合する。 |
+| 通常開始の送信 | 再読した API で段階・指令・状態・得点・次指令が一致する。`NORMAL_START` の操作対象は `UNKNOWN`、状態は `READY_AUTO`。継続を妨げる条件がない。 | `NORMAL_START` を送信する。 |
+| 開始済み | 準備の直後の指令番号で `NormalStart` を受ける。段階は前半または後半。チーム名・得点は同じ。先行する時刻があれば、より新しい時刻が必要。API の段階が対応し、`GameControllerStateMapping.MatchesUdpCommand(api, active)` が真となる。 | 再送せずに進行状態を確認する。API の指令 `NormalStart` と状態 `Kickoff` または `Running` は、対応する組の例である。 |
+
+#### 図1〜図3の対象外となる試合継続
+
+`ContinueMatchUntilPostGameAsync` は試合進行を終了まで扱う。ここで説明する全体受入試験とは別に、`MatchControllerWorker` が呼び出す。 [試合継続の呼び出し](https://github.com/ibis-ssl/Duck/blob/a6ecaf0d0b1b8bba8c3908f84c2f7486148ce5cf/Testing/Duck.Testing.RefereeDriver.Host/MatchControllerWorker.cs#L370-L387)
+
+| 場合 | 継続条件と操作 |
+| --- | --- |
+| 休憩段階 `NormalHalfTime` | 残時間にかかわらず優先して扱う。審判が `STOP` または `HALT` で残時間が 0 以下の場合だけ `NEXT_STAGE` を選ぶ。それ以外は待機する。 |
+| 休憩段階以外の `HALT` | API の `Halt` と対応すれば `RESUME_FROM_HALT` を選ぶ。API の `Stop` とは対応しない。 |
+| `FORCE_START` | 前半・後半の残時間による段階移行が優先されない場合に判定する。審判の `STOP` と API の `Stop` が対応し、両方の次指令が `FORCE_START` で一致することを確認する。送信前に現在の API を再読する。段階・指令・状態の一致、次指令と操作の対象 `UNKNOWN`、操作の `READY_MANUAL`、継続を妨げる条件なしを確認して送信する。 |
+
+#### 試験の操作と観測
 
 | 処理 | 試験側の操作と観測 |
 | --- | --- |
 | `HALT` とチーム名確認 | 試験 → Game Controller は `WebSocket` 操作。Game Controller → RefereeDriver は内部 `UDP` の審判情報、RefereeDriver → 試験は `HTTP` の観測結果。 |
 | 初期配置と `Vision` 確認 | 試験 → `Simulator control relay` は `HTTP`、中継 → Simulator は内部 `UDP` の配置要求。DebugHost の観測結果を読む。 |
-| `ACTIVE` へ移行 | Game Controller の状態遷移（`HALT`、`STOP`、`PREPARE`、`NORMAL_START`）を操作し、RefereeDriver で進行状態を確認する。 |
+| `ACTIVE` へ移行 | 試験プロセスが操作を要求する。Game Controller が `HALT` から `STOP`、準備、`NORMAL_START` へ遷移させ、RefereeDriver が審判配信を観測する。試験プロセスが進行状態を確認する。 |
 | 比較用入力と観測 | Simulator → Duck RuntimeHost・TIGERs・ER-Force・DebugHost は内部 `UDP` の `Vision`。Duck、TIGERs、ER-Force → DebugHost は追跡結果の内部 `UDP`。DebugHost は追跡処理・送信をせず、受信と比較の観測結果を `HTTP` で返す。 |
-| 移動・比較・最終審判の判定 | 試験は DebugHost の新しい黄色ロボット検出から移動を判定し、比較結果の 3 役割・3 組を確認する。RefereeDriver の状態を再読し、移動・比較・最終審判の条件を判定する。全体図のこの処理を次の詳細図に示す。 |
+| 移動・比較・最終審判の判定 | 試験は DebugHost の新しい黄色ロボット検出から移動を判定し、比較結果の 3 役割・3 組を確認する。RefereeDriver の状態を再読し、移動・比較・最終審判の条件を判定する。[図2の手順4](tracker-tests-fullstack-run-order.dio.svg) を [図3](tracker-tests-fullstack-motion-detail.dio.svg) に示す。 |
 | 結果と後始末 | 試験は受入結果と診断を保存する。起動担当は同一実行の資源の後始末を行う。 |
 | 同一ロックの競合試験（図とは別） | `SecondAppHostWithSameLockIsRejectedWithoutDisruptingFirstStack` は CI の先行 AppHost を引き継ぎ、開発環境では先行側も起動する。両方で同じロックの 2 台目を起動し、競合による異常終了、2 台目の所有コンテナなし、先行プロセスとコンテナ ID の維持を確認する。別ロックの 2 試合の並列実行を確認する試験ではない。 |
 
-### 移動・比較の判定
+### 図3 手順4の移動・比較・最終審判
 
-全体の実行順の「移動・比較・最終審判」の詳細。主経路を上から下へ読み、横に出る矢印は失敗・再開への分岐を示す。
+[図2の手順4](tracker-tests-fullstack-run-order.dio.svg) を試験プロセス内の処理順で示す。RefereeDriver と DebugHost の観測を使う。主経路は上から下へ進む。
 
 - 青い長方形：実行する処理。
 - 黄色のひし形：条件の判定。
 - 角を丸めた箱：灰色は開始状態、緑は成功、赤は失敗。
 
-![移動・比較・審判状態の判定](tracker-tests-fullstack-motion-detail.dio.svg)
+![図3 手順4の移動・比較・最終審判](tracker-tests-fullstack-motion-detail.dio.svg)
 
 横方向の「並行」は審判監視の開始を示し、破線は待機の中断を示す。3 つの中断経路は接続点で共通の破線に合流し、移動・比較・最終確認の終了へ進む。灰色の箱は状態や処理結果の合流も示す。
 
 | 処理名 | 関数名 | 短い説明 |
 | --- | --- | --- |
-| 進行状態の確認 → `ACTIVE` | —（状態） | 全体の実行順の「進行状態の確認」から、「移動・比較・最終審判」へ進む。共通の 60 秒の期限を開始する。 |
+| 手順3で進行状態を確認 → `ACTIVE` | —（状態） | 図2の手順3から手順4へ進む。共通の 60 秒の期限を開始する。 |
 | `ACTIVE` 観測時刻あり？ | [`TryGetObservationTime`](https://github.com/ibis-ssl/Duck/blob/f9540343aba7b437106b58d92eb8ec25fa18c205/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1953) | 進行指令番号の観測時刻を取得できなければ `REFEREE_FIXTURE_FAILURE`。再開後もここから始める。 |
 | `ACTIVE` 後の `Yellow Vision` を待つ | [`WaitForYellowVisionAfterActiveObservationAsync`](https://github.com/ibis-ssl/Duck/blob/f9540343aba7b437106b58d92eb8ec25fa18c205/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1640) | 観測時刻より新しく、黄色ロボットの検出がある情報を待つ。期限切れは `VISION_INGRESS_FAILURE`。 |
 | 移動の基準を記録 | [`CaptureBaseline`](https://github.com/ibis-ssl/Duck/blob/f9540343aba7b437106b58d92eb8ec25fa18c205/Tracker/Tracker.Tests/RobotMotionAcceptanceVerifier.cs#L18) | 黄色ロボットの ID ごとに基準位置を記録し、直近の検出と受信時刻を更新する。 |
 | 移動・比較・最終確認の並行待機を開始 | [`WaitForMotionWhileActiveAsync`](https://github.com/ibis-ssl/Duck/blob/f9540343aba7b437106b58d92eb8ec25fa18c205/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L400) | 移動・比較・最終確認を行う側と審判監視側を並行して待つ。 |
-| 進行指令の喪失を待つ | [`WaitForStateLossAsync`](https://github.com/ibis-ssl/Duck/blob/f9540343aba7b437106b58d92eb8ec25fa18c205/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L760)、[`WaitForChangeAsync`](https://github.com/ibis-ssl/Duck/blob/f9540343aba7b437106b58d92eb8ec25fa18c205/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1977) | 次の指令を監視する。欠番は状態喪失と区別する。 |
+| 試験プロセスの並行監視 | [`WaitForStateLossAsync`](https://github.com/ibis-ssl/Duck/blob/f9540343aba7b437106b58d92eb8ec25fa18c205/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L760)、[`WaitForChangeAsync`](https://github.com/ibis-ssl/Duck/blob/f9540343aba7b437106b58d92eb8ec25fa18c205/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1977) | RefereeDriver の観測結果を読み、次の指令を監視する。欠番は状態喪失と区別する。 |
 | 新しい `Vision` を待つ | [`WaitForNewVisionAsync`](https://github.com/ibis-ssl/Duck/blob/f9540343aba7b437106b58d92eb8ec25fa18c205/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1622) | 直前の受信時刻より新しい検出を待つ。 |
 | 同じ `Yellow` ロボット ID で 100 mm 以上移動？ | [`FindMovementFromFreshVision`](https://github.com/ibis-ssl/Duck/blob/f9540343aba7b437106b58d92eb8ec25fa18c205/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1368)、[`FindMovement`](https://github.com/ibis-ssl/Duck/blob/f9540343aba7b437106b58d92eb8ec25fa18c205/Tracker/Tracker.Tests/RobotMotionAcceptanceVerifier.cs#L36) | 進行指令の観測時刻より新しい検出で、基準と同じ黄色ロボット ID の移動を判定する。未成立なら新しい検出を待つ。 |
 | 比較が準備完了で Duck・ER-Force・TIGERs の 3 役割一致・3 組すべて `Compared`？ | [`WaitForLiveComparisonAsync`](https://github.com/ibis-ssl/Duck/blob/f9540343aba7b437106b58d92eb8ec25fa18c205/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1675) | Duck、ER-Force、TIGERs の 3 役割と 3 組すべての比較成立を待つ。移動への再判定には戻らない。 |
@@ -79,7 +108,12 @@
 | 残り時間で再開 | [`DriveToActiveAsync`](https://github.com/ibis-ssl/Duck/blob/f9540343aba7b437106b58d92eb8ec25fa18c205/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L141)、[`WaitForDirectFreeAfterStopAsync`](https://github.com/ibis-ssl/Duck/blob/f9540343aba7b437106b58d92eb8ec25fa18c205/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L235) | 対象指令に応じて復帰を待つ。成功時は同じ期限で観測時刻の取得に戻り、待機中の期限切れは `DCP_MOTION_FAILURE`。 |
 | 受入成功／各失敗（結果） | —（結果） | 各経路で結果を区別する。主な失敗の条件は下表に示す。 |
 
-全体の信号待機期限は 2 分とする。`ACTIVE` 観測後の移動、比較、最終審判確認には共通の 60 秒の期限を使う。進行指令の監視は移動、比較、最終審判確認と並行する。監視の `IsActive` は `NormalStart`、`ForceStart`、`DirectFreeBlue`、`DirectFreeYellow` を進行中と判定する。[`WaitForMotionWhileActiveAsync` の並行待機と終了処理](https://github.com/ibis-ssl/Duck/blob/e5483ef97a3e8e0522d9d8632e5fed8ab17a9d4e/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L423-L443) では、`Task.WhenAny` の後に `completed == refereeLossTask || refereeLossTask.IsCompleted` を評価する。この判定時点で監視側が完了済みなら、試験側が先に完了していても監視側の結果を優先する。結果または例外を確定した後、`finally` で残る待機を中断し、`ObserveCompletionAsync` で試験側と監視側の終了を待つ。両方の終了後に呼出元へ戻り値または例外を伝え、成功または同じ状態喪失処理などへ進む。再開せず失敗した場合、`failure` に `REFEREE_STATE_LOSS`、`refereeStateLoss` に喪失時の審判情報を記録する。指令と指令番号は受信値のまま残す。並行監視中の指令番号の不連続は状態喪失とは別の失敗であり、再開可否の判定へ進まない。再開では同じ期限を使い、進行指令の新しい観測時刻と、それより新しい黄色ロボットの検出を再取得する。
+- 全体の信号待機期限は 2 分。進行状態の確認後は、移動、比較、最終審判に共通の 60 秒の期限を使う。再開でも延長しない。
+- 試験プロセスは移動、比較、最終審判の確認と並行して、RefereeDriver の観測結果を読む。`IsActive` は `NormalStart`、`ForceStart`、`DirectFreeBlue`、`DirectFreeYellow` を進行中と判定する。
+- `Task.WhenAny` の後に `completed == refereeLossTask || refereeLossTask.IsCompleted` を評価する。判定時点で監視側が完了済みなら、試験側が先に完了していても監視側の結果を優先する。 [並行待機と終了処理](https://github.com/ibis-ssl/Duck/blob/a6ecaf0d0b1b8bba8c3908f84c2f7486148ce5cf/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L423-L443)
+- 結果または例外を確定した後、`finally` で残る待機を中断する。`ObserveCompletionAsync` で両方の終了を待ってから、呼出元へ戻り値または例外を伝える。
+- 状態を喪失して再開せず失敗した場合は、`failure` に `REFEREE_STATE_LOSS` を記録する。`refereeStateLoss` に喪失時の審判情報を残す。指令と指令番号は受信値のまま記録する。
+- 並行監視中に指令番号が不連続なら、再開可否の判定へ進まずに失敗する。再開したときは進行指令の観測時刻を取得し、その時刻より新しい黄色ロボットの検出を待つ。
 
 | 事象 | 条件・期待する結果 |
 | --- | --- |
