@@ -1,3 +1,7 @@
+## 課題 #177 の工程
+
+[試合録画と通常再生の設計](DebugHost/match-recording-design.md)を基準に、固定起点へ録画と再計算の製品差分を取り込んだ。保存結果の通常再生、記録時条件での再計算、ホスト障害時の確定防止を焦点テストで確認する。作業範囲と終了条件は[作業状況](tasks-status.md)で管理する。
+
 ## 2026-11-26 課題128 kickoff `next_command` ローカル修正
 
 公開 HEAD `d9f5d8b3728a7cdf584f64b64037e3f03f89fc61` の通常 CI で `MatchControllerWorkerTests` 9件が失敗した。Linux match image に対応する上流 GC `e267c58abfe351b4051cd28e9380e60de6c028bb` の PREPARE UDP 生成を確認し、Linux wire 形の Yellow 4/2、Blue 5/2 と Windows 3.20.3 形の Yellow 4/4、Blue 5/5 の両方を受け入れる最小修正を作成した。どちらも同じ新鮮な API の KICKOFF/team/stage/score および `NORMAL_START / READY_AUTO` の照合を通す必要があり、開始後の新しい `NORMAL_START` 確認も維持する。
