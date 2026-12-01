@@ -46,8 +46,8 @@
 | 図の処理名 | 関数名 | 処理の意味 |
 | --- | --- | --- |
 | 確定済み追跡結果を整理／次のイベント | [`DispatchResult`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11) | `FrameNumber` で結果を引けるようにし、イベント列を順に読む。 |
-| 初期化通知 | [`DispatchResult`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11) | 選択した設定を適用するか、最新結果を消去して通知する。 |
-| 追跡結果の確定 | [`DispatchResult`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11)、[`PublishFrame`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L60) | 対応する追跡結果があるとき、保持して配信し、通知する。 |
+| 初期化通知 | [`DispatchResult`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11)、[`NotifyObservers`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L74) | 選択した設定を適用するか、最新結果を消去して通知する。 |
+| 追跡結果の確定 | [`DispatchResult`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11)、[`PublishFrame`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L60)、[`NotifyObservers`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L74) | 対応する追跡結果があるとき、保持して配信し、通知する。 |
 | キック・接触・場外 | [`DispatchResult`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11)、[`NotifyObservers`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L74) | 下表に示す条件を満たしたイベントを登録先に通知する。 |
 
 | 通知 | `DispatchResult` の処理 | 公式形式のパケット |
@@ -1272,3 +1272,4 @@ TDD の最初の対象は `Tracker.Core` の中核契約に限定する。
 - 配信はライブラリ + UDP
 - 表示画面は `ssl-vision-client` のように未加工入力・追跡結果をボタンで切り替える
 - 無関係な作業ディレクトリの変更は保護する
+
