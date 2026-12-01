@@ -12,12 +12,14 @@ Tracked 画面で操作者が送る変更と、既存 API で呼び出し元が�
 
 ![画面・API の設定変更と録画開始が共通の受付判定で分かれ、追跡・表示または記録へ届く経路](live-tracker-settings-overview.dio.svg)
 
-主図は上段の要求元から下へ読む。設定変更と記録開始が G で分かれ、それぞれの出力へ進む。青は今回の設計が扱う責務、灰は既存の経路。実線は要求・値・データ、破線は画面への応答を示す。主図の各責務は、次の詳細の入力と出力に対応する。
+主図は上段の要求元から下へ読む。設定変更と記録開始が G で分かれ、それぞれの出力へ進む。青は今回の設計が扱う責務、灰は既存の経路。実線の矢印は要求・値・データ、破線の矢印は画面への応答を示す。黄の点線枠と矢印のない点線は G 受付判定から承認前の設計案への参照を示す。主図の各責務は、次の詳細の入力と出力に対応する。
 
 | 主図の処理 | 入力 | 次に渡すもの・詳細 |
 | --- | --- | --- |
 | S 設定要求受付 | [画面の操作](#操作の入口)、既存 API の設定名 | 設定要求を G へ渡す。[現行の呼び出し順](#詳細手順) |
-| G 受付判定 | 設定要求または記録開始要求 | [画面の受付条件](#画面要求の受付条件)、[画面間の競合](#待ち処理中の競合判定)、[記録開始の条件](#記録用-mcap)を確認する。記録外の [API と画面の調停](#案2既存-api-と画面要求の調停)は承認前 |
+| G 受付判定 | 設定要求または記録開始要求 | [画面の受付条件](#画面要求の受付条件)、[画面間の競合](#待ち処理中の競合判定)、[記録開始の条件](#記録用-mcap)を確認する。 |
+| [案1：待ち要求の置換前検証と再検証](#案1待ち要求の置換前検証と再検証) | G 受付判定で待ち要求を置き換える場合 | 承認前の設計案への参照 |
+| [案2：既存 API と画面要求の調停](#案2既存-api-と画面要求の調停) | G 受付判定で記録外の API と画面要求が競合する場合 | 承認前の設計案への参照 |
 | A 設定反映 | G を通った変更要求 | [選択設定と実効値の比較](#設定切り替えの判定)を経て追跡に反映し、画面への適用結果を返す |
 | R 記録設定固定 | G で成立した記録開始と、その時点の適用済み設定 | [構成と実効値を固定](#記録用-mcap)し、その回の録画用 MCAP に保存する |
 
@@ -25,7 +27,7 @@ Tracked 画面で操作者が送る変更と、既存 API で呼び出し元が�
 
 [主図の A 設定反映](#全体の変更位置)から受け取る適用済み設定と、受信処理から届くカメラ観測が自前追跡の入力になる。
 
-![適用済み設定とカメラ観測を入力する自前追跡、表示用の状態合成と UDP 配信](live-tracker-settings-vision.dio.svg)
+![適用済み設定とカメラ観測を入力する自前追跡、表示用の状態合成から画面表示・記録への受け渡しと UDP 配信](live-tracker-settings-vision.dio.svg)
 
 | 処理名 | 担当クラス・関数 | 短い説明 |
 | --- | --- | --- |
@@ -39,6 +41,7 @@ Tracked 画面で操作者が送る変更と、既存 API で呼び出し元が�
 | 比較用受信 | [`TrackerConnectionLibReceiverHostedService.ProcessDecodedPacket`](https://github.com/ibis-ssl/Duck/blob/69bac4130954ae00ec90d8b2dcf122beef411fa8/Tracker/Tracker.DebugHost/Tracking/TrackerConnectionLibReceiverHostedService.cs#L60) | 復号した外部追跡結果を比較用に渡す。 |
 | 外部追跡結果の保持 | [`ExternalTrackerSnapshotStore.CaptureTrackerUpdate`](https://github.com/ibis-ssl/Duck/blob/69bac4130954ae00ec90d8b2dcf122beef411fa8/Tracker/Tracker.DebugHost/Tracking/ExternalTrackerSnapshotStore.cs#L52) | 比較用の最新状態を保持する。 |
 | 表示用の状態を合成 | [`VisionLiveDisplaySnapshotProvider.CaptureRenderTickSnapshot`](https://github.com/ibis-ssl/Duck/blob/69bac4130954ae00ec90d8b2dcf122beef411fa8/Tracker/Tracker.DebugHost/Vision/VisionLiveDisplaySnapshotProvider.cs#L36) | 観測と自前・外部の追跡結果から表示用の状態を取得する。 |
+| 画面表示 | [`Home.razor` の `CaptureLiveDisplaySnapshot`](https://github.com/ibis-ssl/Duck/blob/f2d888f56eac099c5bf96f5c2e9a1f8698162532/Tracker/Tracker.DebugHost/Components/Pages/Home.razor#L710-L716) | 表示用の状態を取得する。画面側で[観測・追跡画面](https://github.com/ibis-ssl/Duck/blob/f2d888f56eac099c5bf96f5c2e9a1f8698162532/Tracker/Tracker.DebugHost/Components/Pages/Home.razor#L73-L114)と [比較画面](https://github.com/ibis-ssl/Duck/blob/f2d888f56eac099c5bf96f5c2e9a1f8698162532/Tracker/Tracker.DebugHost/Components/Pages/Home.razor#L162-L207)に表示する。 |
 | 診断用の記録／CaptureOn | [`DiagnosticsSampleLogWriter.CaptureSample`](https://github.com/ibis-ssl/Duck/blob/69bac4130954ae00ec90d8b2dcf122beef411fa8/Tracker/Tracker.DebugHost/Tracking/DiagnosticsSampleLog.cs#L260) | 表示用の状態を診断用に記録する。 |
 
 `VisionReceiverService` は受信データを記録処理へ渡し、復号後のデータを保持処理と自前追跡へ別々に渡す。自前追跡は `VisionPacketStore` から読み戻さない（[受信処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L117-L131)、[復号と保持処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L154-L165)）。表示・比較では raw vision、自前と外部の追跡結果を合成する。RuntimeHost は同じ `Tracker.Core` の追跡処理を使うが、DebugHost とは別の実行状態を持つ。審判 UDP は試験の RefereeDriver が受信し、自前追跡には直接入力しない。RuntimeHost と外部トラッカーの比較用受信、再生専用、記録形式は変更対象外である。
