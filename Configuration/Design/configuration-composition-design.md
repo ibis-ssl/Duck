@@ -51,6 +51,21 @@ instances:
 | `port` | 8000 | 8001 | 8001 |
 | `enabled` | `true` | 指定なし | `true` |
 
+1. 共通設定 `parts/base.yaml` を適用します。
+2. 入口 `entry.yaml` の同名・同種別の設定を重ねます。
+
+この例で採用される設定は、次の2項目です。
+
+```yaml
+worker:
+  kind: service
+  settings:
+    port: 8001
+    enabled: true
+```
+
+この表示は説明用であり、合成結果の出力形式を定めるものではありません。
+
 呼出側は入口と引数を `CompositionRequest` にまとめ、合成結果を受け取る案です。
 
 ```csharp
@@ -72,6 +87,8 @@ CompositionResult result =
 ## 処理の流れ
 
 ![設定合成の処理の流れ](configuration-composition-flow.dio.svg)
+
+図の入力欄は、[利用例](#一般的な利用例)の `parts/base.yaml` と `entry.yaml` の抜粋です。結果欄の `port: 8001` と `enabled: true` は、同じ例の採用値です。
 
 ### 読込・解析
 
