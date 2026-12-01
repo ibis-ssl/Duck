@@ -58,13 +58,13 @@ Game Controller は `224.5.23.1:11003` の唯一の送信者とする。TIGERs �
 
 ### 受信の全体構成
 
-全体図の [**① 受信：比較構成の接続**](../DebugHost/debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) の詳細です。視覚・追跡の受信と状態の保持を示します。
+全体図の [**① 受信：比較構成の接続**](../DebugHost/debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、①-1 受信の全体構成です。視覚・外部追跡の受信と、有効な場合の自前追跡状態の保持を示します。
 
-入口：Simulator の視覚送信と三追跡器の追跡送信 → DebugHost が別々に受信 → 最新の視覚・外部追跡状態。
+入口：Simulator の視覚送信と三追跡器の追跡送信 → DebugHost が別々に受信 → 最新の視覚状態・外部追跡状態と、有効な場合の自前追跡状態。
 
-![受信の全体構成](../DebugHost/debughost-overview.dio.svg)
+![①-1 受信の全体構成](../DebugHost/debughost-overview.dio.svg)
 
-全体構成と責務の境界。視覚受信は `VisionPacketStore`、追跡受信は `MultiTrackerManager` の更新を受ける `ExternalTrackerSnapshotStore` に保持する。自前の追跡が有効で追跡結果が確定した場合は `TrackedSnapshotStore` も更新する。これら三つの保存先からの取得は[ライブ表示と比較](#ライブ表示と比較)に示す。
+視覚・外部追跡は別の UDP 経路で受ける。自前追跡が有効な場合のみ確定結果を `TrackedSnapshotStore` に保持する。比較構成では自前追跡を無効とし、RuntimeHost の Duck の結果は `ExternalTrackerSnapshotStore` に保持する。処理名と関数の対応は[①-1 受信の全体構成](../DebugHost/debug-host-cli-ui-detail-design.md#受信の全体構成)を参照する。これら三つの保存先からの取得は[ライブ表示と比較](#ライブ表示と比較)に示す。
 
 ### CaptureOn の記録
 

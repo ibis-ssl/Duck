@@ -28,11 +28,11 @@
 
 ![Duck 全体から DebugHost への案内](debughost-guide.dio.svg)
 
-比較構成での接続と処理の位置を示す。黄は外部、緑は Duck 本体の `Tracker.RuntimeHost`、青は `Tracker.DebugHost`、灰色は保存データである。①〜④および各詳細の番号は参照先を示し、処理の実行順を表さない。②-1の画面更新と②-2の HTTP 要求は独立する。比較構成では DebugHost 自身の追跡と UDP 送信は無効とする。起動単位 MCAP はホストごとに独立する。別の実行体である `Tracker.CaptureReplay` の読み戻しは[診断ログ・再生の最新経路と旧形式の表示](#診断ログ再生の最新経路と旧形式の表示)を参照する。
+比較構成での接続と処理の位置を示す。外部の送信元は黄、Duck 本体の `Tracker.RuntimeHost` は緑、`Tracker.DebugHost` 内の処理と状態保持は青、保存済みの記録ファイルは灰色で示し、箱の名称でも区別する。白は説明または複数の主体に共通する処理である。②の表示・準備判定の詳細図では、淡い青は入口、淡い灰は処理箱の背景にも使うため、灰色だけで保存データとは判断しない。①〜④および各詳細の番号は参照先を示し、処理の実行順を表さない。②-1の画面更新と②-2の HTTP 要求は独立する。比較構成では DebugHost 自身の追跡と UDP 送信は無効とする。起動単位 MCAP はホストごとに独立する。別の実行体である `Tracker.CaptureReplay` の読み戻しは[診断ログ・再生の最新経路と旧形式の表示](#診断ログ再生の最新経路と旧形式の表示)を参照する。
 
 | 全体図の処理 | 何を受け取り、どこへ渡すか | 詳細 |
 | --- | --- | --- |
-| ① 受信：比較構成の接続 | 視覚・追跡を受信し、最新状態を②の表示と判定、③の診断採取へ渡す。受信パケット・更新も③の記録へ渡す。 | [受信の全体構成](#受信の全体構成)、[視覚受信の詳細](raw-vision-viewer-plan.md#視覚受信の詳細) |
+| ① 受信：比較構成の接続 | 視覚 UDP と外部追跡 UDP を別々に受信する。自前追跡が有効で確定結果があれば自前追跡状態も保持する。比較構成では自前追跡を無効とし、Duck 本体の結果は外部追跡状態として保持する。最新状態を②・③へ、受信パケット・更新を③へ渡す。 | [①-1 受信の全体構成](#受信の全体構成)、[①-2 視覚受信の詳細](raw-vision-viewer-plan.md#視覚受信の詳細) |
 | ② DebugHost：表示と準備判定 | ①の状態から画面を描画する。数値差は両方が追跡元で双方に追跡情報がある場合だけ算出する。HTTP の準備判定は別経路で、3役割が一意なら受信診断も確認して応答する。 | [②-1 ライブ表示と比較](#ライブ表示と比較)、[画面更新の詳細](raw-vision-viewer-plan.md#画面更新の詳細)、[②-2 比較の準備判定](#比較の準備判定)、[②-3 コンテナの受信診断](../Testing/tracker-comparison-debug-design.md#コンテナの受信診断) |
 | ③ CaptureOn 3系統・起動単位 MCAP | ①の視覚受信パケット（復号前）、パケットのある追跡更新、独立した周期の診断標本を CaptureOn で保存する。起動単位 MCAP は CaptureOn と独立し、各ホストの正常停止と記録確定の成功後に完成名で公開する。 | [③-1 視覚パケットの記録](#視覚パケットの記録)、[③-2 追跡器更新の記録](#追跡器更新の記録)、[③-3 独立した診断標本の記録](#独立した診断標本の記録)、[③-4 起動単位の MCAP 記録](#起動単位の-mcap-記録) |
 | ④ DebugHost：閲覧・比較再生 | ③の完成 MCAP と CaptureOn の記録を一覧から選択する。完成 MCAP はログ閲覧へ、CaptureOn の記録は採取時点による描画・比較再生へ渡す。 | [④-1 記録一覧の取得](#記録一覧の取得)、[④-2 選択した記録の読み取り](#選択した記録の読み取り)、[④-3 比較再生の対応付け](#比較再生の対応付け) |
@@ -41,13 +41,24 @@
 
 ### 受信の全体構成
 
-全体図の [**① 受信：比較構成の接続**](#duck-全体から-debughost-へ) の詳細です。外部入力を種類ごとに受け、視覚と追跡の保存先へ渡す処理です。
+全体図の [**① 受信：比較構成の接続**](#duck-全体から-debughost-へ) のうち、①-1 受信の全体構成です。直接視覚を受ける経路、外部追跡結果を受ける経路、自前追跡が有効な場合の経路を示します。
 
-入口：Simulator の視覚送信と三追跡器の追跡送信 → DebugHost が別々に受信 → 最新の視覚・外部追跡状態。
+入口：Simulator の視覚送信と三追跡器の追跡送信 → DebugHost が別々に受信 → 最新の視覚状態・外部追跡状態と、有効な場合の自前追跡状態。
 
-![受信の全体構成](debughost-overview.dio.svg)
+![①-1 受信の全体構成](debughost-overview.dio.svg)
 
-全体構成と責務の境界。視覚受信は `VisionPacketStore`、追跡受信は `MultiTrackerManager` の更新を受ける `ExternalTrackerSnapshotStore` に保持する。自前の追跡が有効で追跡結果が確定した場合は `TrackedSnapshotStore` も更新する。これら三つの保存先からの取得は[ライブ表示と比較](#ライブ表示と比較)に示す。
+| 処理名 | 関数名 | 短い説明 |
+| --- | --- | --- |
+| 外部：Simulator / カメラ | —（状態・概念） | 視覚入力を送信する。 |
+| Duck 本体・外部追跡器 | —（状態・概念） | 別の実行体で追跡結果を生成し UDP で送信する。 |
+| DebugHost 直接受信 | [`VisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/46267b04c0e529921d61adb4798a6321c27a6056/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L65) | 視覚 UDP を受信する。 |
+| 復号成功で視覚状態を保持 | [`DecodeDatagram`](https://github.com/ibis-ssl/Duck/blob/46267b04c0e529921d61adb4798a6321c27a6056/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L154)、[`VisionPacketStore.StorePacket`](https://github.com/ibis-ssl/Duck/blob/46267b04c0e529921d61adb4798a6321c27a6056/Tracker/Tracker.DebugHost/Vision/VisionPacketStore.cs#L56) | 自前追跡の有効・無効と独立して復号した視覚状態を保持する。 |
+| 自前追跡が有効な場合 | [`TrackerCoordinator.ProcessPacket`](https://github.com/ibis-ssl/Duck/blob/46267b04c0e529921d61adb4798a6321c27a6056/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L51)、[`DispatchResult`](https://github.com/ibis-ssl/Duck/blob/46267b04c0e529921d61adb4798a6321c27a6056/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11) | DebugHost 内の追跡処理で確定結果を通知する。 |
+| 自前追跡状態を保持 | [`TrackedSnapshotStore.UpdateLatestFrame`](https://github.com/ibis-ssl/Duck/blob/46267b04c0e529921d61adb4798a6321c27a6056/Tracker/Tracker.Core/Runtime/TrackedSnapshotStore.cs#L44) | 確定結果を保持する。比較構成では視覚受信から自前追跡処理を呼ばない。 |
+| DebugHost 追跡受信 | [`TrackerConnectionLibReceiverHostedService.ProcessDecodedPacket`](https://github.com/ibis-ssl/Duck/blob/46267b04c0e529921d61adb4798a6321c27a6056/Tracker/Tracker.DebugHost/Tracking/TrackerConnectionLibReceiverHostedService.cs#L60) | `UdpTrackerReceiver` から `MultiTrackerManager` へ追跡パケットを渡す。 |
+| 外部追跡状態を保持 | [`ExternalTrackerSnapshotStore.CaptureTrackerUpdate`](https://github.com/ibis-ssl/Duck/blob/46267b04c0e529921d61adb4798a6321c27a6056/Tracker/Tracker.DebugHost/Tracking/ExternalTrackerSnapshotStore.cs#L52) | 更新イベントから外部追跡状態を保持する。RuntimeHost の Duck の送信結果もここに含む。 |
+
+比較構成の AppHost は DebugHost に `Tracker__Enabled=false`、`Tracker__PublishUdp=false`、`Tracker__Receive__Enabled=true` を設定する（[設定箇所](https://github.com/ibis-ssl/Duck/blob/46267b04c0e529921d61adb4798a6321c27a6056/Testing/Duck.Testing.AppHost/Program.cs#L1214)）。この構成では直接視覚を保持するが、DebugHost 内の `TrackedSnapshot.LatestFrame` は `null` のままである。別の実行体である RuntimeHost の追跡結果は外部追跡 UDP 経路で受信する。[①-2 視覚受信の詳細](raw-vision-viewer-plan.md#視覚受信の詳細)と[②-1 ライブ表示と比較](#ライブ表示と比較)を参照する。
 
 ### ライブ表示と比較
 

@@ -30,13 +30,13 @@ DebugHost は RuntimeHost の追跡処理と別の実行体であり、SSL-Visio
 
 ### 受信の全体構成
 
-全体図の [**① 受信：比較構成の接続**](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) の詳細です。視覚・追跡の受信と状態の保持を示します。
+全体図の [**① 受信：比較構成の接続**](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、①-1 受信の全体構成です。視覚・外部追跡の受信と、有効な場合の自前追跡状態の保持を示します。
 
-入口：Simulator の視覚送信と三追跡器の追跡送信 → DebugHost が別々に受信 → 最新の視覚・外部追跡状態。
+入口：Simulator の視覚送信と三追跡器の追跡送信 → DebugHost が別々に受信 → 最新の視覚状態・外部追跡状態と、有効な場合の自前追跡状態。
 
-![受信の全体構成](debughost-overview.dio.svg)
+![①-1 受信の全体構成](debughost-overview.dio.svg)
 
-全体構成と責務の境界。視覚受信は `VisionPacketStore`、追跡受信は `MultiTrackerManager` の更新を受ける `ExternalTrackerSnapshotStore` に保持する。自前の追跡が有効で追跡結果が確定した場合は `TrackedSnapshotStore` も更新する。これら三つの保存先からの取得は[ライブ表示と比較](#ライブ表示と比較)に示す。
+視覚・外部追跡は別の UDP 経路で受ける。自前追跡が有効な場合のみ確定結果を `TrackedSnapshotStore` に保持する。比較構成では自前追跡を無効とし、RuntimeHost の Duck の結果は `ExternalTrackerSnapshotStore` に保持する。処理名と関数の対応は[①-1 受信の全体構成](debug-host-cli-ui-detail-design.md#受信の全体構成)を参照する。これら三つの保存先からの取得は[ライブ表示と比較](#ライブ表示と比較)に示す。
 
 ### ライブ表示と比較
 
@@ -78,11 +78,11 @@ DebugHost は RuntimeHost の追跡処理と別の実行体であり、SSL-Visio
 
 ### 視覚受信の詳細
 
-全体図の [**① 受信：比較構成の接続**](./debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) の詳細です。Simulator・カメラからの視覚データを UDP で受け取り、②の画面表示で読める状態にします。
+全体図の [**① 受信：比較構成の接続**](./debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、①-2 視覚受信の詳細です。視覚データを UDP で受け、自前追跡が有効な場合だけ追跡処理へ渡し、②の画面表示で読める状態にします。
 
-入口：視覚 UDP の受信 → 復号し保存状態を更新 → 最新の視覚状態または受信エラー数。
+入口：視覚 UDP の受信 → 復号し視覚状態を更新 → 自前追跡が有効なら確定結果も保持。復号失敗時はエラー数を更新する。
 
-![視覚受信の詳細](raw-vision-receive.dio.svg)
+![①-2 視覚受信の詳細](raw-vision-receive.dio.svg)
 
 | 処理名 | 関数名 | 短い説明 |
 | --- | --- | --- |
@@ -91,21 +91,27 @@ DebugHost は RuntimeHost の追跡処理と別の実行体であり、SSL-Visio
 | 復号結果を判定 | [`DecodeDatagram`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L154) | 復号できた入力を保存処理へ渡す。 |
 | 成功：最新状態を更新 | [`StorePacket`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Vision/VisionPacketStore.cs#L56) | 最新状態を保持する。 |
 | 失敗：エラー数を加算 | [`RecordDecodeError`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Vision/VisionPacketStore.cs#L87) | 以前の正常状態は維持する。 |
-| 受信を継続 | [`VisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L65) | 停止や設定変更がなければ次の受信を待つ。 |
+| 自前追跡が有効か | [`VisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/46267b04c0e529921d61adb4798a6321c27a6056/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L65) | `Tracker:Enabled` を確認する。比較構成では無効のため追跡処理を呼ばない。 |
+| 無効・有効 | —（状態・概念） | 無効なら受信を継続し、有効なら追跡処理へ進む。 |
+| 追跡処理と確定結果の判定 | [`TrackerCoordinator.ProcessPacket`](https://github.com/ibis-ssl/Duck/blob/46267b04c0e529921d61adb4798a6321c27a6056/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L51)、[`DispatchResult`](https://github.com/ibis-ssl/Duck/blob/46267b04c0e529921d61adb4798a6321c27a6056/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11) | 確定結果が通知された場合に最新の追跡結果を更新する。 |
+| 確定結果なし・あり | —（状態・概念） | なしなら新しい追跡結果を保存せず、ありなら保存先を更新する。 |
+| 自前追跡の最新結果を保持 | [`TrackedSnapshotStore.UpdateLatestFrame`](https://github.com/ibis-ssl/Duck/blob/46267b04c0e529921d61adb4798a6321c27a6056/Tracker/Tracker.Core/Runtime/TrackedSnapshotStore.cs#L44) | DebugHost 内の確定結果を保存する。 |
+
+各経路は停止や設定変更がなければ受信を継続する。[①-1 受信の全体構成](debug-host-cli-ui-detail-design.md#受信の全体構成)と[②-1 画面更新の詳細](#画面更新の詳細)を参照する。
 
 ### 画面更新の詳細
 
-全体図の [**② DebugHost：表示と準備判定**](./debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) の詳細です。①の視覚・外部追跡状態と、自前追跡が有効な場合の追跡状態を画面更新のたびに読み、描画と比較に渡します。
+全体図の [**② DebugHost：表示と準備判定**](./debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、②-1 の画面更新の詳細です。[①-1 受信の全体構成](debug-host-cli-ui-detail-design.md#受信の全体構成)の三つの保存先を画面更新ごとに読み、描画と比較に渡します。自前追跡が無効の比較構成でも保存先を読み、`TrackedSnapshot.LatestFrame` は `null` となります。RuntimeHost の Duck の結果は外部追跡状態から取得します。
 
 入口：`Home` の100 msの画面更新 → 3系統の最新状態を固定 → 描画と比較結果。
 
-![画面更新の詳細](raw-vision-display.dio.svg)
+![②-1 画面更新の詳細](raw-vision-display.dio.svg)
 
 | 処理名 | 関数名 | 短い説明 |
 | --- | --- | --- |
 | 100 ms の画面更新 | [`RefreshAsync`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Components/Pages/Home.razor#L348) | 一定間隔で最新状態を取得する。 |
 | 採取時刻・更新番号を固定 | [`CaptureRenderTickSnapshot`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Vision/VisionLiveDisplaySnapshotProvider.cs#L36) | 一度の画面更新で使う状態を固定する。 |
-| 各保存先を一度ずつ取得 | [`VisionPacketStore.GetSnapshot`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Vision/VisionPacketStore.cs#L20)、[`TrackedSnapshotStore.GetSnapshot`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.Core/Runtime/TrackedSnapshotStore.cs#L28)、[`ExternalTrackerSnapshotStore.GetSnapshot`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/ExternalTrackerSnapshotStore.cs#L31) | 未加工・自前追跡・外部追跡を取得する。 |
+| 各保存先を一度ずつ取得 | [`VisionPacketStore.GetSnapshot`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Vision/VisionPacketStore.cs#L20)、[`TrackedSnapshotStore.GetSnapshot`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.Core/Runtime/TrackedSnapshotStore.cs#L28)、[`ExternalTrackerSnapshotStore.GetSnapshot`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/ExternalTrackerSnapshotStore.cs#L31) | 未加工・自前追跡・外部追跡を常に取得する。比較構成では自前追跡結果がなく、Duck 本体の結果は外部追跡状態に含まれる。 |
 | 固定済みの状態から表示用に合成 | [`CreateComparisonViewState`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Vision/VisionLiveDisplaySnapshotProvider.cs#L63) | 選択した表示元と表示方式で比較状態を作る。 |
 | `Home` で描画・比較 | —（状態・概念） | 表示結果。 |
 
