@@ -4,7 +4,7 @@
 
 ## 設定
 
-以下の設定例は [DebugHost の同梱設定](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.DebugHost/appsettings.json#L1-L125) に基づく。`default` と `sim` は設定の名前である。表の値は同梱例であり、実装の既定値は個別に記す。
+以下の設定例は [DebugHost の同梱設定](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.DebugHost/appsettings.json#L1-L125) に基づく。`default` と `sim` は、[同梱の `Tracker:Profiles` 3 件](https://github.com/ibis-ssl/Duck/blob/a02d31eda59250e6bc53ec79ca017a72b168703b/Tracker/Tracker.DebugHost/appsettings.json#L51-L177)のうち表で取り上げる 2 例である。表の値は同梱例であり、実装の既定値は個別に記す。
 
 | 設定名 | 意味 | 単位 | 設定例 | 効く箇所 |
 | --- | --- | --- | --- | --- |
