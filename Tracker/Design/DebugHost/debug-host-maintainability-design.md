@@ -52,21 +52,23 @@ CaptureOn 比較ログの機能仕様は `debug-host-cli-ui-detail-design.md` �
 
 ### ライブ表示と比較
 
-全体図の [**② DebugHost：表示と準備判定**](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) の詳細です。①の保存状態を画面更新のたびに読み、描画と比較可能な場合の数値差へ渡します。
+全体図の [**② DebugHost：表示と準備判定**](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、②-1 ライブ表示と比較の詳細です。①の保存状態を画面更新のたびに読み、描画と比較可能な場合の数値差へ渡します。
 
 入口：`Home` の画面更新周期 → 保存状態を取得して選択表示元を比較 → 描画と比較可能な場合の数値差。
 
-![ライブ表示と比較](../Testing/debughost-comparison-overview.dio.svg)
+![②-1 ライブ表示と比較](../Testing/debughost-comparison-overview.dio.svg)
+
+処理名と関数の対応は[②-1 ライブ表示と比較](debug-host-cli-ui-detail-design.md#ライブ表示と比較)を参照する。
 
 三つの保存先から同じ画面更新でそれぞれ取得する。[画面更新の詳細](raw-vision-viewer-plan.md#画面更新の詳細)を参照する。二つの表示元は描画できるが、数値差は追跡結果同士で両方に追跡情報がある場合だけ算出する。HTTP の準備判定は別の情報取得時点を持つ。
 
 ### 比較の準備判定
 
-全体図の [**② DebugHost：表示と準備判定**](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) の詳細です。①の外部追跡状態を HTTP 要求ごとに判定します。
+全体図の [**② DebugHost：表示と準備判定**](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、②-2 比較の準備判定の詳細です。①の外部追跡状態を HTTP 要求ごとに判定します。
 
 入口：HTTP の比較準備要求 → 役割・鮮度・受信診断を評価 → HTTP 応答。
 
-画面更新とは独立して要求時点の準備状態を判定する。[比較の準備判定の詳細図と関数対応](../Testing/tracker-comparison-debug-design.md#debughost-の準備判定)を参照する。
+画面更新とは独立して要求時点の準備状態を判定する。[②-2 比較の準備判定](../Testing/tracker-comparison-debug-design.md#比較の準備判定)と[②-3 コンテナの受信診断](../Testing/tracker-comparison-debug-design.md#コンテナの受信診断)を参照する。
 
 ### CaptureOn の記録
 

@@ -86,11 +86,13 @@ Game Controller は `224.5.23.1:11003` の唯一の送信者とする。TIGERs �
 
 ### ライブ表示と比較
 
-全体図の [**② DebugHost：表示と準備判定**](../DebugHost/debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) の詳細です。①の保存状態を画面更新のたびに読み、描画と比較可能な場合の数値差へ渡します。
+全体図の [**② DebugHost：表示と準備判定**](../DebugHost/debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、②-1 ライブ表示と比較の詳細です。①の保存状態を画面更新のたびに読み、描画と比較可能な場合の数値差へ渡します。
 
 入口：`Home` の画面更新周期 → 保存状態を取得して選択表示元を比較 → 描画と比較可能な場合の数値差。
 
-![ライブ表示と比較](debughost-comparison-overview.dio.svg)
+![②-1 ライブ表示と比較](debughost-comparison-overview.dio.svg)
+
+処理名と関数の対応は[②-1 ライブ表示と比較](../DebugHost/debug-host-cli-ui-detail-design.md#ライブ表示と比較)を参照する。
 
 三つの保存先から同じ画面更新でそれぞれ取得する。[画面更新の詳細](../DebugHost/raw-vision-viewer-plan.md#画面更新の詳細)を参照する。二つの表示元は描画できるが、数値差は追跡結果同士で両方に追跡情報がある場合だけ算出する。HTTP の準備判定は別の情報取得時点を持つ。
 
@@ -177,13 +179,14 @@ AppHost から最低限、次を上書きする。
 
 ライブ表示の比較対象の選択欄は `Duck` / `TIGERs` / `ER-Force` を固定の選択肢とし、各役割から一意な比較用の送信元識別子を参照する。CaptureOn の保存では既存の送信元の通信先を含む識別キーを維持し、通常の診断再生にある `External` / `Unknown` / 表示元名で集約した選択肢も変更しない。比較モードの再生だけが、保存済みの送信元名 / UUID / 送信元の通信先に同じ比較対象の役割の解決処理と UUID 優先識別子規則を再適用して三つの役割を解決する。したがってライブ表示と再生の役割判定は同じ契約を使いながら、既存 DebugHost の汎用表示元名による再生契約は維持する。
 
-## DebugHost の準備判定
+<a id="debughost-の準備判定"></a>
+## 比較の準備判定
 
-全体図の [**② DebugHost：表示と準備判定**](../DebugHost/debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) の詳細です。①で保持した外部追跡状態を比較要求の入口で読み、②の準備判定を返します。
+全体図の [**② DebugHost：表示と準備判定**](../DebugHost/debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、②-2 比較の準備判定の詳細です。①で保持した外部追跡状態を比較要求の入口で読み、準備判定の候補と差分を求めます。
 
 入口：HTTP の比較準備要求 → 外部追跡状態の役割と鮮度を評価 → 準備判定の候補と差分。
 
-![比較の準備判定経路](debughost-comparison-readiness.dio.svg)
+![②-2 比較の準備判定](debughost-comparison-readiness.dio.svg)
 
 | 処理名 | 関数名 | 短い説明 |
 | --- | --- | --- |
@@ -195,19 +198,19 @@ AppHost から最低限、次を上書きする。
 | 欠落または競合 | —（状態・概念） | 503、組は空。 |
 | 3役割が一意 | —（状態・概念） | 全3組を計算する条件。 |
 | 全3組の差分と欠落判定 | [`CalculatePair`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/TrackerDifferenceSnapshotEvaluator.cs#L49) | 各組の追跡結果の有無と物体差を判定する。役割の準備判定は行わない。 |
-| コンテナの受信診断を確認 | —（状態・概念） | 別図で HTTP の準備判定を示す。 |
+| ②-3 コンテナの受信診断 | —（状態・概念） | 3役割が一意の場合は[②-3 コンテナの受信診断](#コンテナの受信診断)へ進む。 |
 
 ### コンテナの受信診断
 
-全体図の [**② DebugHost：表示と準備判定**](../DebugHost/debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) の詳細です。準備判定のうち、外部追跡の3役割がそろった後の確認です。
+全体図の [**② DebugHost：表示と準備判定**](../DebugHost/debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、②-3 コンテナの受信診断の詳細です。[②-2 比較の準備判定](#比較の準備判定)で外部追跡の3役割が一意に決まった後の確認です。
 
 入口：比較準備要求で3役割が一意 → 受信診断を照合 → HTTP の準備判定と差分。
 
-![コンテナの受信診断](debughost-comparison-health.dio.svg)
+![②-3 コンテナの受信診断](debughost-comparison-health.dio.svg)
 
 | 処理名 | 関数名 | 短い説明 |
 | --- | --- | --- |
-| 3役割が一意 | —（状態・概念） | 組の計算が終わった入力状態。 |
+| ②-2 比較の準備判定から：3役割が一意・`Pairs` を計算済み | —（状態・概念） | 組の計算が終わった入力状態。 |
 | 各受信診断を照合 | [`GetComparisonHealthResult`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/DebugHostHealthEndpoints.cs#L33)、[`GetSnapshots`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Testing/Duck.Testing.Diagnostics/ServiceReceiveDiagnostics.cs#L170) | コンテナ時は送信元ごとの受信診断も照合する。 |
 | 非コンテナまたは | —（状態・概念） | 受信診断が準備済みなら HTTP 200。 |
 | コンテナで診断不足 | —（状態・概念） | HTTP 503、不足・競合の一覧は空。 |

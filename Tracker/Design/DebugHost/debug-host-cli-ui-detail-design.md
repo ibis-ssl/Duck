@@ -28,12 +28,12 @@
 
 ![Duck 全体から DebugHost への案内](debughost-guide.dio.svg)
 
-比較構成での接続と処理の位置を示す。黄は外部、緑は Duck 本体の `Tracker.RuntimeHost`、青は `Tracker.DebugHost`、灰色は保存データである。①〜④は参照先の番号であり、順番に実行する処理ではない。比較構成では DebugHost 自身の追跡と UDP 送信は無効とする。起動単位 MCAP はホストごとに独立する。別の実行体である `Tracker.CaptureReplay` の読み戻しは[診断ログ・再生の最新経路と旧形式の表示](#診断ログ再生の最新経路と旧形式の表示)を参照する。
+比較構成での接続と処理の位置を示す。黄は外部、緑は Duck 本体の `Tracker.RuntimeHost`、青は `Tracker.DebugHost`、灰色は保存データである。①〜④と②-1〜②-3は参照先の番号であり、処理の実行順を表さない。②-1の画面更新と②-2の HTTP 要求は独立する。比較構成では DebugHost 自身の追跡と UDP 送信は無効とする。起動単位 MCAP はホストごとに独立する。別の実行体である `Tracker.CaptureReplay` の読み戻しは[診断ログ・再生の最新経路と旧形式の表示](#診断ログ再生の最新経路と旧形式の表示)を参照する。
 
 | 全体図の処理 | 何を受け取り、どこへ渡すか | 詳細 |
 | --- | --- | --- |
 | ① 受信：比較構成の接続 | 視覚・追跡を受信し、最新状態を②の表示と判定、③の診断採取へ渡す。受信パケット・更新も③の記録へ渡す。 | [受信の全体構成](#受信の全体構成)、[視覚受信の詳細](raw-vision-viewer-plan.md#視覚受信の詳細) |
-| ② DebugHost：表示と準備判定 | ①の状態を読み、画面の描画と比較可能な場合の数値差、HTTP の準備判定を別々に返す。 | [ライブ表示と比較](#ライブ表示と比較)、[画面更新の詳細](raw-vision-viewer-plan.md#画面更新の詳細)、[比較の準備判定](#比較の準備判定)、[コンテナの受信診断](../Testing/tracker-comparison-debug-design.md#コンテナの受信診断) |
+| ② DebugHost：表示と準備判定 | ①の状態から画面を描画する。数値差は両方が追跡元で双方に追跡情報がある場合だけ算出する。HTTP の準備判定は別経路で、3役割が一意なら受信診断も確認して応答する。 | [②-1 ライブ表示と比較](#ライブ表示と比較)、[画面更新の詳細](raw-vision-viewer-plan.md#画面更新の詳細)、[②-2 比較の準備判定](#比較の準備判定)、[②-3 コンテナの受信診断](../Testing/tracker-comparison-debug-design.md#コンテナの受信診断) |
 | ③ CaptureOn 3系統・起動単位 MCAP | ①の視覚受信パケット（復号前）、追跡更新、独立した周期の診断標本を CaptureOn で保存する。各ホストの起動単位 MCAP は独立して保存する。 | [視覚パケット](#視覚パケットの記録)、[追跡器更新](#追跡器更新の記録)、[診断標本](#独立した診断標本の記録)、[起動単位 MCAP](#起動単位の-mcap-記録) |
 | ④ DebugHost：閲覧・比較再生 | ③の完成 MCAP はログ閲覧へ、CaptureOn の記録は採取時点による描画・比較再生へ渡す。 | [記録一覧](#記録一覧の取得)、[選択した記録の読み取り](#選択した記録の読み取り)、[比較再生の対応付け](#比較再生の対応付け) |
 
@@ -51,21 +51,30 @@
 
 ### ライブ表示と比較
 
-全体図の [**② DebugHost：表示と準備判定**](#duck-全体から-debughost-へ) の詳細です。①で保持した最新状態を使い、画面の描画と、条件を満たす場合の数値差を作ります。
+全体図の [**② DebugHost：表示と準備判定**](#duck-全体から-debughost-へ) のうち、②-1 ライブ表示と比較の詳細です。①で保持した最新状態から画面を描画し、両方が追跡元で双方に追跡情報がある場合だけ数値差を算出します。
 
 入口：`Home` の画面更新周期 → 保存状態を取得して選択表示元を比較 → 描画と比較可能な場合の数値差。
 
-![ライブ表示と比較](../Testing/debughost-comparison-overview.dio.svg)
+![②-1 ライブ表示と比較](../Testing/debughost-comparison-overview.dio.svg)
+
+| 処理名 | 関数名 | 短い説明 |
+| --- | --- | --- |
+| `VisionPacketStore`：視覚、`TrackedSnapshotStore`：自前追跡、`ExternalTrackerSnapshotStore`：外部追跡 | —（状態・概念） | 同じ画面更新で読み取る三つの保存先。 |
+| 同じ画面更新で各状態を固定 | [`VisionLiveDisplaySnapshotProvider.CaptureRenderTickSnapshot`](https://github.com/ibis-ssl/Duck/blob/26f85fc113d94d2810bf5833fd48242b3602c0a8/Tracker/Tracker.DebugHost/Vision/VisionLiveDisplaySnapshotProvider.cs#L36) | 比較と描画に使う状態を固定する。 |
+| 選択した2表示元を描画 | —（画面・概念） | `Home` で選択した表示元を描画する。 |
+| 両方が追跡元で双方に追跡情報があるか | [`VisionLiveComparisonViewState.CreateTrackerDifference`](https://github.com/ibis-ssl/Duck/blob/26f85fc113d94d2810bf5833fd48242b3602c0a8/Tracker/Tracker.DebugHost/Vision/VisionLiveComparisonViewState.cs#L262) | 両方が自前追跡または外部追跡で、対応する追跡フレームがある場合に限り比較する。 |
+| はい：数値差を算出 | —（状態・概念） | 比較可能な組として物体の差分を返す。 |
+| いいえ：数値差なし | —（状態・概念） | 比較対象外または追跡情報の欠落として数値差を返さない。 |
 
 三つの保存先から同じ画面更新でそれぞれ取得する。[画面更新の詳細](raw-vision-viewer-plan.md#画面更新の詳細)を参照する。二つの表示元は描画できるが、数値差は追跡結果同士で両方に追跡情報がある場合だけ算出する。HTTP の準備判定は別の情報取得時点を持つ。
 
 ### 比較の準備判定
 
-全体図の [**② DebugHost：表示と準備判定**](#duck-全体から-debughost-へ) の詳細です。①で保持した外部追跡状態を、画面更新とは別に HTTP 要求ごとに判定します。
+全体図の [**② DebugHost：表示と準備判定**](#duck-全体から-debughost-へ) のうち、②-2 比較の準備判定の詳細です。①で保持した外部追跡状態を、画面更新とは別に HTTP 要求ごとに判定します。
 
 入口：HTTP の比較準備要求 → 役割・鮮度・受信診断を評価 → HTTP 応答。
 
-![比較の準備判定](../Testing/debughost-comparison-readiness.dio.svg)
+![②-2 比較の準備判定](../Testing/debughost-comparison-readiness.dio.svg)
 
 | 処理名 | 関数名 | 短い説明 |
 | --- | --- | --- |
@@ -77,9 +86,9 @@
 | 欠落または競合 | —（状態・概念） | 503、組は空。 |
 | 3役割が一意 | —（状態・概念） | 全3組を計算する条件。 |
 | 全3組の差分と欠落判定 | [`CalculatePair`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/TrackerDifferenceSnapshotEvaluator.cs#L49) | 各組の追跡結果の有無と物体差を判定する。役割の準備判定は行わない。 |
-| コンテナの受信診断を確認 | —（状態・概念） | 別図で HTTP の準備判定を示す。 |
+| ②-3 コンテナの受信診断 | —（状態・概念） | 3役割が一意の場合は[②-3 コンテナの受信診断](../Testing/tracker-comparison-debug-design.md#コンテナの受信診断)で最終的な HTTP の準備判定を示す。 |
 
-画面更新とは独立して要求時点の準備状態を判定する。[コンテナ診断の詳細](../Testing/tracker-comparison-debug-design.md#debughost-の準備判定)を参照する。
+画面更新とは独立して要求時点の準備状態を判定する。[②-3 コンテナの受信診断](../Testing/tracker-comparison-debug-design.md#コンテナの受信診断)を参照する。
 
 ### CaptureOn の記録
 
