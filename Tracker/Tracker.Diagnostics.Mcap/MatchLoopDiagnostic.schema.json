@@ -1,0 +1,22 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Duck match loop diagnostic",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "kind": { "enum": ["loop", "match_outcome"] },
+    "runId": { "type": "string", "minLength": 1 },
+    "loopName": { "type": ["string", "null"] },
+    "iteration": { "type": ["integer", "null"], "minimum": 1 },
+    "matchOutcome": {
+      "enum": ["in_progress", "match_completed", "match_start_failed", "match_failed", "match_canceled"]
+    },
+    "observedAtUtc": { "type": "string", "format": "date-time" },
+    "record": { "type": ["object", "null"] }
+  },
+  "required": [
+    "schemaVersion", "kind", "runId", "loopName", "iteration",
+    "matchOutcome", "observedAtUtc", "record"
+  ],
+  "additionalProperties": false
+}

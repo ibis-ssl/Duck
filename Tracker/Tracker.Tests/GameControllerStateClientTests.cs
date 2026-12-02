@@ -6,6 +6,76 @@ namespace Tracker.Tests;
 
 public sealed class GameControllerStateClientTests
 {
+    [Fact]
+    public async Task ReadTimingIsCapturedBeforeWebSocketCloseCompletes()
+    {
+        var socket = new RecordingWebSocket(TimeSpan.FromMilliseconds(100),
+            """{"matchState":{"command":{"type":"HALT","forTeam":"UNKNOWN"},"gameState":{"type":"HALT"}}}""");
+        var client = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"),
+            (_, _) => Task.FromResult<WebSocket>(socket));
+
+        var result = await client.ReadMatchStateWithTimingAsync(CancellationToken.None);
+
+        Assert.NotNull(result.Snapshot);
+        Assert.NotNull(result.AcquiredAtUtc);
+        Assert.NotNull(socket.CloseCompletedAtUtc);
+        Assert.True(result.AcquiredAtUtc < socket.CloseCompletedAtUtc);
+        socket.Dispose();
+    }
+
+    [Fact]
+    public async Task ContinuationTimestampIsCapturedAfterMatchAndActionsBeforeCloseCompletes()
+    {
+        var socket = new RecordingWebSocket(TimeSpan.FromMilliseconds(100),
+            """{"matchState":{"command":{"type":"HALT","forTeam":"UNKNOWN"},"gameState":{"type":"HALT"}}}""",
+            """{"gcState":{"continueActions":[]}}""");
+        var client = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"),
+            (_, _) => Task.FromResult<WebSocket>(socket));
+
+        var result = await client.ReadContinuationStateWithTimingAsync(CancellationToken.None);
+
+        Assert.NotNull(result.State);
+        Assert.NotNull(result.AcquiredAtUtc);
+        Assert.NotNull(socket.CloseCompletedAtUtc);
+        Assert.True(result.AcquiredAtUtc < socket.CloseCompletedAtUtc);
+        socket.Dispose();
+    }
+
+    [Fact]
+    public async Task ContinuationFailureDiagnosticIsCapturedBeforeDelayedClose()
+    {
+        var socket = new RecordingWebSocket(TimeSpan.FromMilliseconds(100), "{");
+        var diagnostics = new List<GameControllerStateReadDiagnostic>();
+        var client = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"),
+            (_, _) => Task.FromResult<WebSocket>(socket), onReadDiagnostic: diagnostics.Add);
+
+        var result = await client.ReadContinuationStateWithTimingAsync(CancellationToken.None);
+
+        Assert.Null(result.State);
+        Assert.Null(result.AcquiredAtUtc);
+        var failure = Assert.Single(diagnostics);
+        Assert.Equal(GameControllerStateReadDiagnosticKind.MalformedJson, failure.Kind);
+        Assert.NotNull(socket.CloseCompletedAtUtc);
+        Assert.True(failure.ObservedAtUtc < socket.CloseCompletedAtUtc);
+        socket.Dispose();
+    }
+
+    [Fact]
+    public async Task UnknownMatchStateHasNoAcquisitionTimestamp()
+    {
+        var socket = new RecordingWebSocket(TimeSpan.FromMilliseconds(75),
+            """{"matchState":{"command":{"type":"UNKNOWN"},"gameState":{"type":"HALT"}}}""");
+        var client = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"),
+            (_, _) => Task.FromResult<WebSocket>(socket));
+
+        var result = await client.ReadMatchStateWithTimingAsync(CancellationToken.None);
+
+        Assert.Null(result.Snapshot);
+        Assert.Null(result.AcquiredAtUtc);
+        Assert.NotNull(socket.CloseCompletedAtUtc);
+        socket.Dispose();
+    }
+
     /// <summary>初期の別Outputを成功にせず、内部URIでHALTのmatchStateまで読み、書込みは行わない。</summary>
     [Fact]
     public async Task ReadsMatchStateAfterInitialNonMatchOutputsWithoutWriting()
@@ -45,15 +115,24 @@ public sealed class GameControllerStateClientTests
         }
     }
 
-    private sealed class RecordingWebSocket(params string[] messages) : WebSocket
+    internal sealed class RecordingWebSocket : WebSocket
     {
-        private readonly Queue<byte[]> messages = new(messages.Select(Encoding.UTF8.GetBytes));
+        private readonly Queue<byte[]> messages;
+        private readonly TimeSpan closeDelay;
         private WebSocketState state = WebSocketState.Open;
         private bool disposed;
+
+        public RecordingWebSocket(params string[] messages) : this(TimeSpan.Zero, messages) { }
+        public RecordingWebSocket(TimeSpan closeDelay, params string[] messages)
+        {
+            this.closeDelay = closeDelay;
+            this.messages = new(messages.Select(Encoding.UTF8.GetBytes));
+        }
 
         public int ReceiveCalls { get; private set; }
         public int SendCalls { get; private set; }
         public int DisposeCalls { get; private set; }
+        public DateTimeOffset? CloseCompletedAtUtc { get; private set; }
         public int RemainingMessages => messages.Count;
         public List<string> ReceivedOutputNames { get; } = [];
         public override WebSocketCloseStatus? CloseStatus => null;
@@ -101,11 +180,15 @@ public sealed class GameControllerStateClientTests
             return Task.CompletedTask;
         }
 
-        public override Task CloseOutputAsync(
+        public override async Task CloseOutputAsync(
             WebSocketCloseStatus closeStatus,
             string? statusDescription,
-            CancellationToken cancellationToken) =>
-            CloseAsync(closeStatus, statusDescription, cancellationToken);
+            CancellationToken cancellationToken)
+        {
+            if (closeDelay > TimeSpan.Zero) await Task.Delay(closeDelay, cancellationToken);
+            await CloseAsync(closeStatus, statusDescription, cancellationToken);
+            CloseCompletedAtUtc = DateTimeOffset.UtcNow;
+        }
 
         public override void Dispose()
         {

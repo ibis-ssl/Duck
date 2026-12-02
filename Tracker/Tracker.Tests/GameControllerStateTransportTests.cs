@@ -200,6 +200,320 @@ public sealed class GameControllerStateTransportTests
         }
     }
 
+    [Fact]
+    public async Task ReadDiagnosticDistinguishesInternalDeadlineFromMalformedJson()
+    {
+        var clock = new ManualReadClock();
+        var release = NewSignal();
+        using var deadlineSocket = new ScriptedSocket(new Frame(Encoding.UTF8.GetBytes(HaltJson), Release: release.Task));
+        var timeoutOptions = new GameControllerStateReadOptions { Timeout = TimeSpan.FromSeconds(2) };
+        var deadlineEvents = new List<GameControllerStateReadDiagnostic>();
+        var read = CreateClient(deadlineSocket, timeoutOptions, clock, deadlineEvents.Add)
+            .ReadMatchStateWithTimingAsync(CancellationToken.None);
+        await deadlineSocket.ReceiveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        clock.Advance(timeoutOptions.Timeout);
+        release.TrySetResult();
+        var timedOut = await read.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Null(timedOut.Snapshot);
+        Assert.Equal(GameControllerStateReadDiagnosticKind.InternalDeadlineExceeded, timedOut.DiagnosticKind);
+        Assert.Equal(GameControllerStateReadDiagnosticKind.InternalDeadlineExceeded, Assert.Single(deadlineEvents).Kind);
+        AssertClosedWithoutWrites(deadlineSocket);
+
+        var malformedEvents = new List<GameControllerStateReadDiagnostic>();
+        using var malformedSocket = new ScriptedSocket(new Frame(Encoding.UTF8.GetBytes("{")));
+        var malformed = await CreateClient(malformedSocket, onReadDiagnostic: malformedEvents.Add)
+            .ReadMatchStateWithTimingAsync(CancellationToken.None);
+        Assert.Null(malformed.Snapshot);
+        Assert.Equal(GameControllerStateReadDiagnosticKind.MalformedJson, malformed.DiagnosticKind);
+        Assert.Equal(GameControllerStateReadDiagnosticKind.MalformedJson, Assert.Single(malformedEvents).Kind);
+        AssertClosedWithoutWrites(malformedSocket);
+    }
+
+    [Fact]
+    public async Task ReadDiagnosticDistinguishesExternalCancellation()
+    {
+        var release = NewSignal();
+        using var cancellation = new CancellationTokenSource();
+        using var socket = new ScriptedSocket(new Frame(Encoding.UTF8.GetBytes(HaltJson), Release: release.Task));
+        var events = new List<GameControllerStateReadDiagnostic>();
+        var read = CreateClient(socket, onReadDiagnostic: events.Add).ReadMatchStateWithTimingAsync(cancellation.Token);
+        try
+        {
+            await socket.ReceiveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await cancellation.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);
+            Assert.Equal(GameControllerStateReadDiagnosticKind.ExternalCancellation, Assert.Single(events).Kind);
+            AssertClosedWithoutWrites(socket);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await cancellation.CancelAsync();
+            _ = await Record.ExceptionAsync(async () => await read.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.True(read.IsCompleted);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TimedReadDeadlineAndCallerCancellationPreserveDiagnosticOnPropagatedException(bool continuation)
+    {
+        var clock = new ManualReadClock();
+        var release = NewSignal();
+        using var cancellation = new CancellationTokenSource();
+        using var socket = new ScriptedSocket(new Frame(Encoding.UTF8.GetBytes(HaltJson), Release: release.Task));
+        var timeout = TimeSpan.FromSeconds(2);
+        var events = new List<GameControllerStateReadDiagnostic>();
+        var read = StartTimedRead(CreateClient(socket,
+            new GameControllerStateReadOptions { Timeout = timeout }, clock, events.Add), continuation,
+            cancellation.Token);
+        try
+        {
+            await socket.ReceiveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            clock.Advance(timeout);
+            await cancellation.CancelAsync();
+
+            var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);
+            var diagnostic = Assert.Single(events);
+            Assert.Equal(GameControllerStateReadDiagnosticKind.ExternalCancellation, diagnostic.Kind);
+            Assert.True(GameControllerStateClient.TryGetReadDiagnostic(exception, out var attached));
+            Assert.Equal(diagnostic, attached);
+            Assert.NotEqual(default, diagnostic.ObservedAtUtc);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await cancellation.CancelAsync();
+            _ = await Record.ExceptionAsync(async () => await read.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.True(read.IsCompleted);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TimedReadCallerCancellationBeforeDeadlineRemainsExternal(bool continuation)
+    {
+        var clock = new ManualReadClock();
+        var release = NewSignal();
+        using var cancellation = new CancellationTokenSource();
+        using var socket = new ScriptedSocket(new Frame(Encoding.UTF8.GetBytes(HaltJson), Release: release.Task,
+            IgnoreCancellationUntilRelease: true));
+        var timeout = TimeSpan.FromSeconds(2);
+        var events = new List<GameControllerStateReadDiagnostic>();
+        var read = StartTimedRead(CreateClient(socket,
+            new GameControllerStateReadOptions { Timeout = timeout }, clock, events.Add), continuation,
+            cancellation.Token);
+        try
+        {
+            await socket.ReceiveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            cancellation.Cancel();
+            Assert.False(read.IsCompleted);
+            clock.Advance(timeout);
+            release.TrySetResult();
+
+            var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);
+            var diagnostic = Assert.Single(events);
+            Assert.Equal(GameControllerStateReadDiagnosticKind.ExternalCancellation, diagnostic.Kind);
+            Assert.True(GameControllerStateClient.TryGetReadDiagnostic(exception, out var attached));
+            Assert.Equal(diagnostic, attached);
+            Assert.Equal(1, clock.UtcNowCalls);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await cancellation.CancelAsync();
+            _ = await Record.ExceptionAsync(async () => await read.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.True(read.IsCompleted);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TimedReadCallerCancellationDuringBoundaryTimestampUsesExternalDecisionOnce(bool continuation)
+    {
+        using var cancellation = new CancellationTokenSource();
+        var clock = new ManualReadClock(() => cancellation.Cancel());
+        var release = NewSignal();
+        using var socket = new ScriptedSocket(new Frame(Encoding.UTF8.GetBytes(HaltJson), Release: release.Task));
+        var timeout = TimeSpan.FromSeconds(2);
+        var events = new List<GameControllerStateReadDiagnostic>();
+        var read = StartTimedRead(CreateClient(socket,
+            new GameControllerStateReadOptions { Timeout = timeout }, clock, events.Add), continuation,
+            cancellation.Token);
+        try
+        {
+            await socket.ReceiveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            clock.Advance(timeout);
+
+            var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);
+            var diagnostic = Assert.Single(events);
+            Assert.Equal(GameControllerStateReadDiagnosticKind.ExternalCancellation, diagnostic.Kind);
+            Assert.True(GameControllerStateClient.TryGetReadDiagnostic(exception, out var attached));
+            Assert.Equal(diagnostic, attached);
+            Assert.Equal(1, clock.UtcNowCalls);
+            Assert.Equal(clock.GetUtcNowValue, diagnostic.ObservedAtUtc);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await cancellation.CancelAsync();
+            _ = await Record.ExceptionAsync(async () => await read.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.True(read.IsCompleted);
+        }
+    }
+
+    [Fact]
+    public async Task InitialReadCallerCancellationAtWebSocketFailurePreservesDiagnostic()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var events = new List<GameControllerStateReadDiagnostic>();
+        var client = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"),
+            (_, _) =>
+            {
+                cancellation.Cancel();
+                return Task.FromException<WebSocket>(new WebSocketException("cancelled during connect failure"));
+            }, onReadDiagnostic: events.Add);
+
+        var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await client.ReadMatchStateWithTimingAsync(cancellation.Token));
+
+        var diagnostic = Assert.Single(events);
+        Assert.Equal(GameControllerStateReadDiagnosticKind.ExternalCancellation, diagnostic.Kind);
+        Assert.True(GameControllerStateClient.TryGetReadDiagnostic(exception, out var attached));
+        Assert.Equal(diagnostic, attached);
+    }
+
+    [Fact]
+    public async Task ContinuationReadDiagnosticDistinguishesInternalDeadline()
+    {
+        var clock = new ManualReadClock();
+        var release = NewSignal();
+        using var deadlineSocket = new ScriptedSocket(new Frame(Encoding.UTF8.GetBytes(HaltJson), Release: release.Task));
+        var timeoutOptions = new GameControllerStateReadOptions { Timeout = TimeSpan.FromSeconds(2) };
+        var deadlineEvents = new List<GameControllerStateReadDiagnostic>();
+        var deadlineRead = CreateClient(deadlineSocket, timeoutOptions, clock, deadlineEvents.Add)
+            .ReadContinuationStateWithTimingAsync(CancellationToken.None);
+        await deadlineSocket.ReceiveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        clock.Advance(timeoutOptions.Timeout);
+        release.TrySetResult();
+        var timedOut = await deadlineRead.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Null(timedOut.State);
+        Assert.Equal(GameControllerStateReadDiagnosticKind.InternalDeadlineExceeded,
+            Assert.Single(deadlineEvents).Kind);
+        AssertClosedWithoutWrites(deadlineSocket);
+    }
+
+    [Fact]
+    public async Task ContinuationReadDiagnosticDistinguishesMalformedJson()
+    {
+        var malformedEvents = new List<GameControllerStateReadDiagnostic>();
+        using var malformedSocket = new ScriptedSocket(new Frame(Encoding.UTF8.GetBytes("{")));
+        var malformed = await CreateClient(malformedSocket, onReadDiagnostic: malformedEvents.Add)
+            .ReadContinuationStateWithTimingAsync(CancellationToken.None);
+        Assert.Null(malformed.State);
+        Assert.Null(malformed.AcquiredAtUtc);
+        Assert.Equal(GameControllerStateReadDiagnosticKind.MalformedJson, malformed.DiagnosticKind);
+        Assert.NotNull(malformed.FailureObservedAtUtc);
+        Assert.Equal(GameControllerStateReadDiagnosticKind.MalformedJson,
+            Assert.Single(malformedEvents).Kind);
+        AssertClosedWithoutWrites(malformedSocket);
+    }
+
+    [Fact]
+    public async Task ContinuationReadDiagnosticDistinguishesExternalCancellation()
+    {
+        var cancellationRelease = NewSignal();
+        using var cancellation = new CancellationTokenSource();
+        using var cancellationSocket = new ScriptedSocket(
+            new Frame(Encoding.UTF8.GetBytes(HaltJson), Release: cancellationRelease.Task));
+        var cancellationEvents = new List<GameControllerStateReadDiagnostic>();
+        var cancellationRead = CreateClient(cancellationSocket, onReadDiagnostic: cancellationEvents.Add)
+            .ReadContinuationStateWithTimingAsync(cancellation.Token);
+        try
+        {
+            await cancellationSocket.ReceiveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await cancellation.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancellationRead);
+            var cancellationDiagnostic = Assert.Single(cancellationEvents);
+            Assert.Equal(GameControllerStateReadDiagnosticKind.ExternalCancellation, cancellationDiagnostic.Kind);
+            AssertClosedWithoutWrites(cancellationSocket);
+        }
+        finally
+        {
+            cancellationRelease.TrySetResult();
+            await cancellation.CancelAsync();
+            _ = await Record.ExceptionAsync(async () => await cancellationRead.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.True(cancellationRead.IsCompleted);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PreCanceledReadEntryReportsExternalCancellationBoundary(bool continuation)
+    {
+        using var cancellation = new CancellationTokenSource();
+        await cancellation.CancelAsync();
+        var connectCalls = 0;
+        var diagnostics = new List<GameControllerStateReadDiagnostic>();
+        var client = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"),
+            (_, _) =>
+            {
+                connectCalls++;
+                throw new InvalidOperationException("A canceled read must not connect.");
+            }, onReadDiagnostic: diagnostics.Add);
+
+        var error = await Record.ExceptionAsync(async () =>
+        {
+            if (continuation)
+                _ = await client.ReadContinuationStateWithTimingAsync(cancellation.Token);
+            else
+                _ = await client.ReadMatchStateWithTimingAsync(cancellation.Token);
+        });
+
+        Assert.IsAssignableFrom<OperationCanceledException>(error);
+        Assert.Equal(0, connectCalls);
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal(GameControllerStateReadDiagnosticKind.ExternalCancellation, diagnostic.Kind);
+        Assert.True(GameControllerStateClient.TryGetReadDiagnostic(error!, out var attached));
+        Assert.Equal(diagnostic, attached);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StructurallyInvalidJsonReportsMalformedPayloadAtReadBoundary(bool continuation)
+    {
+        using var socket = new ScriptedSocket(TimeSpan.FromMilliseconds(75), Text("[]"));
+        var diagnostics = new List<GameControllerStateReadDiagnostic>();
+        var client = CreateClient(socket, onReadDiagnostic: diagnostics.Add);
+
+        if (continuation)
+        {
+            var result = await client.ReadContinuationStateWithTimingAsync(CancellationToken.None);
+            Assert.Null(result.State);
+            Assert.Null(result.AcquiredAtUtc);
+            Assert.Equal(GameControllerStateReadDiagnosticKind.MalformedJson, result.DiagnosticKind);
+            Assert.NotNull(result.FailureObservedAtUtc);
+        }
+        else
+        {
+            var result = await client.ReadMatchStateWithTimingAsync(CancellationToken.None);
+            Assert.Null(result.Snapshot);
+            Assert.Null(result.AcquiredAtUtc);
+            Assert.Equal(GameControllerStateReadDiagnosticKind.MalformedJson, result.DiagnosticKind);
+            Assert.NotNull(result.FailureObservedAtUtc);
+        }
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal(GameControllerStateReadDiagnosticKind.MalformedJson, diagnostic.Kind);
+        Assert.NotNull(socket.CloseCompletedAtUtc);
+        Assert.True(diagnostic.ObservedAtUtc < socket.CloseCompletedAtUtc);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -232,13 +546,20 @@ public sealed class GameControllerStateTransportTests
     private static GameControllerStateClient CreateClient(
         ScriptedSocket socket,
         GameControllerStateReadOptions? options = null,
-        TimeProvider? clock = null) =>
+        TimeProvider? clock = null,
+        Action<GameControllerStateReadDiagnostic>? onReadDiagnostic = null) =>
         new(new Uri("ws://game-controller:8082/api/control"),
             (_, token) =>
             {
                 token.ThrowIfCancellationRequested();
                 return Task.FromResult<WebSocket>(socket);
-            }, options, clock);
+            }, options, clock, onReadDiagnostic);
+
+    private static Task StartTimedRead(
+        GameControllerStateClient client, bool continuation, CancellationToken cancellationToken) =>
+        continuation
+            ? client.ReadContinuationStateWithTimingAsync(cancellationToken)
+            : client.ReadMatchStateWithTimingAsync(cancellationToken);
 
     private static Frame Text(string json) => new Frame(Encoding.UTF8.GetBytes(json));
 
@@ -252,26 +573,31 @@ public sealed class GameControllerStateTransportTests
         Assert.Equal(WebSocketState.Closed, socket.State);
     }
 
-    private sealed record Frame(
+    internal sealed record Frame(
         ReadOnlyMemory<byte> Payload,
         WebSocketMessageType Type = WebSocketMessageType.Text,
         bool End = true,
         Task? Release = null,
-        Exception? Failure = null);
+        Exception? Failure = null,
+        bool IgnoreCancellationUntilRelease = false);
 
-    private sealed class ScriptedSocket(params Frame[] frames) : WebSocket
+    internal sealed class ScriptedSocket(params Frame[] frames) : WebSocket
     {
+        private readonly TimeSpan closeDelay = TimeSpan.Zero;
         private readonly Queue<Frame> frames = new(frames);
         private WebSocketState state = WebSocketState.Open;
         private bool disposed;
         public int ReceiveCalls { get; private set; }
         public int SendCalls { get; private set; }
         public int DisposeCalls { get; private set; }
+        public DateTimeOffset? CloseCompletedAtUtc { get; private set; }
         public TaskCompletionSource ReceiveEntered { get; } = NewSignal();
         public override WebSocketCloseStatus? CloseStatus => null;
         public override string? CloseStatusDescription => null;
         public override WebSocketState State => state;
         public override string? SubProtocol => null;
+
+        public ScriptedSocket(TimeSpan closeDelay, params Frame[] frames) : this(frames) => this.closeDelay = closeDelay;
 
         public override async Task<WebSocketReceiveResult> ReceiveAsync(
             ArraySegment<byte> buffer, CancellationToken cancellationToken)
@@ -283,7 +609,12 @@ public sealed class GameControllerStateTransportTests
             ReceiveCalls++;
             ReceiveEntered.TrySetResult();
             if (frame.Release is not null)
-                await frame.Release.WaitAsync(cancellationToken);
+            {
+                if (frame.IgnoreCancellationUntilRelease)
+                    await frame.Release;
+                else
+                    await frame.Release.WaitAsync(cancellationToken);
+            }
             cancellationToken.ThrowIfCancellationRequested();
             if (frame.Failure is not null)
                 throw frame.Failure;
@@ -309,8 +640,14 @@ public sealed class GameControllerStateTransportTests
             state = WebSocketState.Closed;
             return Task.CompletedTask;
         }
-        public override Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription,
-            CancellationToken cancellationToken) => CloseAsync(closeStatus, statusDescription, cancellationToken);
+        public override async Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription,
+            CancellationToken cancellationToken)
+        {
+            if (closeDelay > TimeSpan.Zero)
+                await Task.Delay(closeDelay, cancellationToken);
+            await CloseAsync(closeStatus, statusDescription, cancellationToken);
+            CloseCompletedAtUtc = DateTimeOffset.UtcNow;
+        }
         public override void Dispose()
         {
             if (disposed) return;
@@ -321,15 +658,24 @@ public sealed class GameControllerStateTransportTests
     }
 
     /// <summary>読取期限用の単発timerを実時間に依存せず進める。</summary>
-    private sealed class ManualReadClock : TimeProvider
+    private sealed class ManualReadClock(Action? onGetUtcNow = null) : TimeProvider
     {
         private readonly object gate = new();
         private readonly List<ReadTimer> timers = [];
         private long timestamp;
+        private int utcNowCalls;
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override long GetTimestamp() { lock (gate) return timestamp; }
-        public override DateTimeOffset GetUtcNow() =>
+        public int UtcNowCalls => Volatile.Read(ref utcNowCalls);
+        public DateTimeOffset GetUtcNowValue =>
             new DateTimeOffset(2026, 10, 22, 0, 0, 0, TimeSpan.Zero) + TimeSpan.FromTicks(GetTimestamp());
+        public override DateTimeOffset GetUtcNow()
+        {
+            Interlocked.Increment(ref utcNowCalls);
+            var value = GetUtcNowValue;
+            onGetUtcNow?.Invoke();
+            return value;
+        }
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {

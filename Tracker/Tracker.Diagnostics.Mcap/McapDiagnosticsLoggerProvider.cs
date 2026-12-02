@@ -1,45 +1,63 @@
 ﻿using System.Text.Json;
+using System.Security.Cryptography;
 using Fizzy.McapSharp;
 using Microsoft.Extensions.Logging;
 
 namespace Tracker.Diagnostics.Mcap;
 
 /// <summary>
-/// Foxglove の標準 Log schema で ILogger の診断記録を一つの MCAP に保存する provider。
+/// Foxglove Log と Duck match loop の型付き診断を一つの MCAP に保存する provider。
 /// </summary>
-public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider
+public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopDiagnosticWriter
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private const int MaximumMatchLoopRecordCount = 8192;
+    private const long MaximumMatchLoopPayloadBytes = 8L * 1024 * 1024;
     private readonly object gate = new();
+    private readonly Dictionary<MatchLoopRecordId, MatchLoopReceipt> matchLoopReceipts = new();
     private McapWriter? writer;
     private readonly string partialPath;
     private readonly string completedPath;
     private ushort channelId;
+    private ushort? matchLoopChannelId;
     private readonly TimeProvider timeProvider;
+    private readonly string? matchLoopRunId;
+    private readonly string writerGeneration = Guid.NewGuid().ToString("N");
     private readonly bool isFileOutput;
     private ulong sequence;
+    private uint matchLoopSequence;
+    private long matchLoopPayloadBytes;
     private Exception? writeFailure;
+    private Exception? matchLoopChannelFailure;
     private bool completionAttempted;
     private bool ownsPartialPath;
 
     /// <summary>
     /// 起動ごとの一時 MCAP を作成し、正常な Complete 後だけ最終拡張子へ確定する。
     /// </summary>
-    public McapDiagnosticsLoggerProvider(string? directoryPath = null, TimeProvider? timeProvider = null)
+    public McapDiagnosticsLoggerProvider(string? directoryPath = null, TimeProvider? timeProvider = null,
+        string? matchLoopRunId = null, string? completedFileName = null)
     {
         this.timeProvider = timeProvider ?? TimeProvider.System;
+        this.matchLoopRunId = string.IsNullOrWhiteSpace(matchLoopRunId) ? null : matchLoopRunId;
         var resolvedDirectory = string.IsNullOrWhiteSpace(directoryPath)
             ? Path.Combine(AppContext.BaseDirectory, "diagnostic-logs")
             : Path.IsPathRooted(directoryPath)
                 ? directoryPath
                 : Path.Combine(AppContext.BaseDirectory, directoryPath);
         var startedAt = this.timeProvider.GetUtcNow();
+        if (completedFileName is not null && (!string.Equals(Path.GetFileName(completedFileName), completedFileName,
+                StringComparison.Ordinal) || !string.Equals(Path.GetExtension(completedFileName), ".mcap",
+                StringComparison.Ordinal)))
+            throw new ArgumentException("CompletedFileName must be a .mcap base file name.", nameof(completedFileName));
         var baseName = $"duck-diagnostics-{startedAt:yyyyMMddTHHmmssfffZ}-{Environment.ProcessId}-{Guid.NewGuid():N}";
-        completedPath = Path.Combine(resolvedDirectory, $"{baseName}.mcap");
+        completedPath = Path.Combine(resolvedDirectory, completedFileName ?? $"{baseName}.mcap");
         partialPath = $"{completedPath}.partial";
         isFileOutput = true;
         InitializeFileWriter(resolvedDirectory);
     }
+
+    public string WriterGeneration => writerGeneration;
 
     /// <summary>所有権境界の試験で明示パスへ排他的に出力する writer 境界。</summary>
     internal McapDiagnosticsLoggerProvider(string partialPath, string completedPath)
@@ -72,6 +90,8 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider
             writer = createdWriter;
 
             channelId = RegisterDiagnosticsChannel(createdWriter);
+            TryRegisterMatchLoopDiagnosticChannel(createdWriter);
+            TryRegisterMatchLoopRecordingMetadata(createdWriter);
         }
         catch (Exception exception)
         {
@@ -107,6 +127,8 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider
             });
             writer = createdWriter;
             channelId = RegisterDiagnosticsChannel(createdWriter);
+            TryRegisterMatchLoopDiagnosticChannel(createdWriter);
+            TryRegisterMatchLoopRecordingMetadata(createdWriter);
         }
         catch (Exception exception)
         {
@@ -123,6 +145,107 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider
     /// 以降の log 呼び出しで共通する category logger を返す。
     /// </summary>
     public ILogger CreateLogger(string categoryName) => new McapDiagnosticsLogger(this, categoryName);
+
+    /// <summary>型付き試合ループ診断を専用 topic に同期書き込みする。</summary>
+    public bool TryWriteMatchLoopDiagnostic(ReadOnlyMemory<byte> payload, DateTimeOffset observedAtUtc)
+    {
+        if (payload.IsEmpty) return false;
+
+        lock (gate)
+        {
+            return WriteMatchLoopDiagnosticLocked(payload.Span, observedAtUtc);
+        }
+    }
+
+    /// <summary>同一 writer 起動世代で、ID と完全な UTF-8 payload を照合して一度だけ書く。</summary>
+    public MatchLoopRecordWriteResult TryWriteMatchLoopRecord(MatchLoopRecordId recordId,
+        ReadOnlyMemory<byte> payload, DateTimeOffset observedAtUtc)
+    {
+        if (string.IsNullOrWhiteSpace(recordId.RunId) || string.IsNullOrWhiteSpace(recordId.LoopName) ||
+            recordId.Iteration < 1 || payload.IsEmpty)
+            return MatchLoopRecordWriteResult.Failed;
+
+        lock (gate)
+        {
+            if (completionAttempted || writeFailure is not null || matchLoopChannelFailure is not null ||
+                matchLoopChannelId is null || writer is null)
+                return MatchLoopRecordWriteResult.Failed;
+
+            if (matchLoopReceipts.TryGetValue(recordId, out var existing))
+            {
+                if (!existing.IsAccepted) return MatchLoopRecordWriteResult.Failed;
+                return payload.Span.SequenceEqual(existing.Payload)
+                    ? MatchLoopRecordWriteResult.Duplicate
+                    : MatchLoopRecordWriteResult.Conflict;
+            }
+
+            if (matchLoopReceipts.Count >= MaximumMatchLoopRecordCount ||
+                payload.Length > MaximumMatchLoopPayloadBytes - matchLoopPayloadBytes)
+                return MatchLoopRecordWriteResult.CapacityExceeded;
+
+            // Copy and reserve before touching MCAP. The gate keeps this provisional entry private.
+            var receipt = new MatchLoopReceipt(payload.ToArray());
+            matchLoopReceipts.Add(recordId, receipt);
+            matchLoopPayloadBytes += receipt.Payload.Length;
+            if (!WriteMatchLoopDiagnosticLocked(receipt.Payload, observedAtUtc))
+            {
+                matchLoopReceipts.Remove(recordId);
+                matchLoopPayloadBytes -= receipt.Payload.Length;
+                return MatchLoopRecordWriteResult.Failed;
+            }
+
+            // No allocation is needed after the synchronous MCAP write succeeds.
+            receipt.IsAccepted = true;
+            return MatchLoopRecordWriteResult.Written;
+        }
+    }
+
+    public bool TryGetMatchLoopRecordReceipt(MatchLoopRecordId recordId, out string payloadSha256)
+    {
+        lock (gate)
+        {
+            if (matchLoopReceipts.TryGetValue(recordId, out var receipt) && receipt.IsAccepted)
+            {
+                payloadSha256 = receipt.PayloadSha256;
+                return true;
+            }
+        }
+
+        payloadSha256 = string.Empty;
+        return false;
+    }
+
+    private bool WriteMatchLoopDiagnosticLocked(ReadOnlySpan<byte> payload, DateTimeOffset observedAtUtc)
+    {
+        if (payload.IsEmpty || completionAttempted || writeFailure is not null || matchLoopChannelFailure is not null ||
+            matchLoopChannelId is not { } loopChannelId) return false;
+        if (!TryToUnixNanoseconds(observedAtUtc, out var logTime) ||
+            !TryToUnixNanoseconds(timeProvider.GetUtcNow(), out var publishTime))
+            return false;
+
+        try
+        {
+            var currentSequence = matchLoopSequence;
+            matchLoopSequence = checked(matchLoopSequence + 1);
+            var header = new McapMessageHeader(loopChannelId, currentSequence, logTime, publishTime);
+            (writer ?? throw new ObjectDisposedException(nameof(McapDiagnosticsLoggerProvider)))
+                .WriteToKnownChannel(in header, payload);
+            return true;
+        }
+        catch (Exception exceptionDuringWrite)
+        {
+            writeFailure = exceptionDuringWrite;
+            Console.Error.WriteLine($"Duck 試合ループ MCAP への書き込みに失敗しました。未完了ファイル: {partialPath}; error: {exceptionDuringWrite}");
+            return false;
+        }
+    }
+
+    private sealed class MatchLoopReceipt(byte[] payload)
+    {
+        public byte[] Payload { get; } = payload;
+        public string PayloadSha256 { get; } = Convert.ToHexStringLower(SHA256.HashData(payload));
+        public bool IsAccepted { get; set; }
+    }
 
     /// <summary>
     /// MCAP の末尾を書き、永続化を要求して閉じてから最終ファイル名へ確定する。
@@ -340,6 +463,46 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider
         return writer.RegisterChannel("/diagnostics", "json", schemaId, null);
     }
 
+    private static ushort RegisterMatchLoopDiagnosticChannel(McapWriter writer)
+    {
+        using var stream = typeof(McapDiagnosticsLoggerProvider).Assembly
+            .GetManifestResourceStream("Tracker.Diagnostics.Mcap.MatchLoopDiagnostic.schema.json")
+            ?? throw new InvalidOperationException("Match loop diagnostic schema が assembly にありません。");
+        using var buffer = new MemoryStream();
+        stream.CopyTo(buffer);
+        var schemaId = writer.RegisterSchema("duck.match.LoopDiagnostic", "jsonschema", buffer.ToArray());
+        return writer.RegisterChannel("/duck/match/loop_diagnostic", "json", schemaId, null);
+    }
+
+    private void TryRegisterMatchLoopDiagnosticChannel(McapWriter writer)
+    {
+        try { matchLoopChannelId = RegisterMatchLoopDiagnosticChannel(writer); }
+        catch (Exception exception)
+        {
+            matchLoopChannelFailure = exception;
+            Console.Error.WriteLine($"Duck 試合ループ MCAP channel の登録に失敗しました。通常診断の記録は継続します: {exception}");
+        }
+    }
+
+    private void TryRegisterMatchLoopRecordingMetadata(McapWriter writer)
+    {
+        if (matchLoopRunId is null) return;
+        try
+        {
+            writer.WriteMetadata(new McapMetadata("duck.match.loop_recording",
+                new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["runId"] = matchLoopRunId,
+                    ["writerGeneration"] = writerGeneration,
+                }));
+        }
+        catch (Exception exception)
+        {
+            matchLoopChannelFailure ??= exception;
+            Console.Error.WriteLine($"Duck 試合ループ MCAP の帰属メタデータを記録できません。通常診断の記録は継続します: {exception}");
+        }
+    }
+
     private static ulong ToUnixNanoseconds(DateTimeOffset timestamp)
     {
         var ticks = timestamp.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks;
@@ -349,6 +512,19 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider
         }
 
         return checked((ulong)ticks * 100);
+    }
+
+    private static bool TryToUnixNanoseconds(DateTimeOffset timestamp, out ulong nanoseconds)
+    {
+        var ticks = timestamp.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks;
+        if (ticks < 0 || (ulong)ticks > ulong.MaxValue / 100)
+        {
+            nanoseconds = default;
+            return false;
+        }
+
+        nanoseconds = (ulong)ticks * 100;
+        return true;
     }
 
     private static int ToFoxgloveLevel(LogLevel logLevel) => logLevel switch

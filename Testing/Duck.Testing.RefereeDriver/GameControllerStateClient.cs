@@ -5,9 +5,25 @@ using System.Text.RegularExpressions;
 
 namespace Duck.Testing.RefereeDriver;
 
+public enum GameControllerStateReadDiagnosticKind
+{
+    InternalDeadlineExceeded,
+    MalformedJson,
+    ExternalCancellation,
+}
+
+internal sealed record GameControllerStateReadDiagnostic(GameControllerStateReadDiagnosticKind Kind,
+    DateTimeOffset ObservedAtUtc);
+
+internal sealed record GameControllerMatchStateReadResult(
+    GameControllerMatchSnapshot? Snapshot, DateTimeOffset? AcquiredAtUtc,
+    GameControllerStateReadDiagnosticKind? DiagnosticKind = null,
+    DateTimeOffset? FailureObservedAtUtc = null);
+
 /// <summary>注入された内部接続先から試合状態だけを読む観測専用clientの境界。</summary>
 internal sealed class GameControllerStateClient
 {
+    private const string ReadDiagnosticExceptionDataKey = "Duck.GameControllerStateReadDiagnostic";
     private static readonly Regex GoDurationPart = new(
         @"(?<value>\d+(?:\.\d+)?)(?<unit>ns|us|µs|ms|s|m|h)",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
@@ -15,12 +31,14 @@ internal sealed class GameControllerStateClient
     private readonly Func<Uri, CancellationToken, Task<WebSocket>> connect;
     private readonly GameControllerStateReadOptions options;
     private readonly TimeProvider clock;
+    private readonly Action<GameControllerStateReadDiagnostic>? onReadDiagnostic;
 
     internal GameControllerStateClient(
         Uri endpoint,
         Func<Uri, CancellationToken, Task<WebSocket>> connect,
         GameControllerStateReadOptions? options = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        Action<GameControllerStateReadDiagnostic>? onReadDiagnostic = null)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
         ArgumentNullException.ThrowIfNull(connect);
@@ -28,15 +46,20 @@ internal sealed class GameControllerStateClient
         this.connect = connect;
         this.options = options ?? new();
         clock = timeProvider ?? TimeProvider.System;
+        this.onReadDiagnostic = onReadDiagnostic;
     }
 
     /// <summary>接続と受信に同じ有限期限を適用し、初期Outputの後に対応済みの公開状態を観測する。呼出取消は伝播する。</summary>
     internal async Task<GameControllerMatchSnapshot?> ReadMatchStateAsync(CancellationToken cancellationToken)
+        => (await ReadMatchStateWithTimingAsync(cancellationToken).ConfigureAwait(false)).Snapshot;
+
+    /// <summary>公開状態の取得確定時刻を記録し、WebSocket close 待ちの前に呼出元へ引き渡す。</summary>
+    internal async Task<GameControllerMatchStateReadResult> ReadMatchStateWithTimingAsync(CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
+        ThrowIfAlreadyCancelled(cancellationToken);
         if (options.MaximumMessageBytes <= 0 || options.Timeout <= TimeSpan.Zero ||
             options.Timeout > TimeSpan.FromMilliseconds(uint.MaxValue - 1))
-            return null;
+            return new(null, null);
         var started = clock.GetTimestamp();
         using var deadline = new CancellationTokenSource(options.Timeout, clock);
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
@@ -51,20 +74,21 @@ internal sealed class GameControllerStateClient
             {
                 operationToken.ThrowIfCancellationRequested();
                 if (ReadWindowExpired(started))
-                    return null;
+                    return InternalDeadlineReadResult();
                 var received = await socket.ReceiveAsync(buffer.AsMemory(), operationToken).ConfigureAwait(false);
                 operationToken.ThrowIfCancellationRequested();
-                if (ReadWindowExpired(started) || received.MessageType != WebSocketMessageType.Text)
-                    return null;
+                if (ReadWindowExpired(started)) return InternalDeadlineReadResult();
+                if (received.MessageType != WebSocketMessageType.Text)
+                    return new(null, null);
                 if (message.Length + received.Count > options.MaximumMessageBytes)
-                    return null;
+                    return new(null, null);
                 message.Write(buffer, 0, received.Count);
                 if (!received.EndOfMessage)
                     continue;
 
                 using var output = JsonDocument.Parse(message.GetBuffer().AsMemory(0, (int)message.Length));
                 if (output.RootElement.ValueKind != JsonValueKind.Object)
-                    return null;
+                    return MatchFailure(GameControllerStateReadDiagnosticKind.MalformedJson);
                 if (!output.RootElement.TryGetProperty("matchState", out var matchState) ||
                     matchState.ValueKind == JsonValueKind.Null)
                 {
@@ -72,27 +96,71 @@ internal sealed class GameControllerStateClient
                     continue;
                 }
                 if (matchState.ValueKind != JsonValueKind.Object)
-                    return null;
+                    return MatchFailure(GameControllerStateReadDiagnosticKind.MalformedJson);
 
                 var normalized = GameControllerStateMapping.Normalize(matchState);
                 operationToken.ThrowIfCancellationRequested();
-                return ReadWindowExpired(started) ? null : normalized;
+                if (ReadWindowExpired(started)) return InternalDeadlineReadResult();
+                return new(normalized, normalized is null ? null : clock.GetUtcNow());
             }
         }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        catch (OperationCanceledException exception) when (deadline.IsCancellationRequested)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            return null;
+            var observedAtUtc = clock.GetUtcNow();
+            var callerCancellationWon = cancellationToken.IsCancellationRequested;
+            var kind = callerCancellationWon
+                ? GameControllerStateReadDiagnosticKind.ExternalCancellation
+                : GameControllerStateReadDiagnosticKind.InternalDeadlineExceeded;
+            var diagnostic = ReportReadDiagnostic(kind, observedAtUtc);
+            if (callerCancellationWon)
+            {
+                try { cancellationToken.ThrowIfCancellationRequested(); }
+                catch (OperationCanceledException callerCancellation)
+                {
+                    callerCancellation.Data[ReadDiagnosticExceptionDataKey] = diagnostic;
+                    throw;
+                }
+            }
+            return new(null, null, diagnostic.Kind, diagnostic.ObservedAtUtc);
+        }
+        catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
+        {
+            exception.Data[ReadDiagnosticExceptionDataKey] = ReportReadDiagnostic(
+                GameControllerStateReadDiagnosticKind.ExternalCancellation);
+            throw;
         }
         catch (JsonException)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            return null;
+            if (cancellationToken.IsCancellationRequested)
+            {
+                var diagnostic = ReportReadDiagnostic(GameControllerStateReadDiagnosticKind.ExternalCancellation);
+                try { cancellationToken.ThrowIfCancellationRequested(); }
+                catch (OperationCanceledException callerCancellation)
+                {
+                    callerCancellation.Data[ReadDiagnosticExceptionDataKey] = diagnostic;
+                    throw;
+                }
+            }
+            return MatchFailure(GameControllerStateReadDiagnosticKind.MalformedJson);
+        }
+        catch (WebSocketException) when (cancellationToken.IsCancellationRequested)
+        {
+            var diagnostic = ReportReadDiagnostic(GameControllerStateReadDiagnosticKind.ExternalCancellation);
+            try { cancellationToken.ThrowIfCancellationRequested(); }
+            catch (OperationCanceledException callerCancellation)
+            {
+                callerCancellation.Data[ReadDiagnosticExceptionDataKey] = diagnostic;
+                throw;
+            }
+            return new(null, null);
+        }
+        catch (WebSocketException) when (deadline.IsCancellationRequested)
+        {
+            return InternalDeadlineReadResult();
         }
         catch (WebSocketException)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            return null;
+            return new(null, null);
         }
         finally
         {
@@ -104,14 +172,60 @@ internal sealed class GameControllerStateClient
         }
     }
 
+    private GameControllerStateReadDiagnostic ReportReadDiagnostic(GameControllerStateReadDiagnosticKind kind)
+        => ReportReadDiagnostic(kind, clock.GetUtcNow());
+
+    private GameControllerStateReadDiagnostic ReportReadDiagnostic(
+        GameControllerStateReadDiagnosticKind kind, DateTimeOffset observedAtUtc)
+    {
+        var diagnostic = new GameControllerStateReadDiagnostic(kind, observedAtUtc);
+        try { onReadDiagnostic?.Invoke(diagnostic); }
+        catch { /* Diagnostic observation must not change the API read result. */ }
+        return diagnostic;
+    }
+
+    internal static bool TryGetReadDiagnostic(Exception exception, out GameControllerStateReadDiagnostic? diagnostic)
+    {
+        diagnostic = exception.Data[ReadDiagnosticExceptionDataKey] as GameControllerStateReadDiagnostic;
+        return diagnostic is not null;
+    }
+
+    private GameControllerMatchStateReadResult InternalDeadlineReadResult()
+    {
+        var diagnostic = ReportReadDiagnostic(GameControllerStateReadDiagnosticKind.InternalDeadlineExceeded);
+        return new(null, null, diagnostic.Kind, diagnostic.ObservedAtUtc);
+    }
+
+    private GameControllerMatchStateReadResult MatchFailure(GameControllerStateReadDiagnosticKind kind)
+    {
+        var diagnostic = ReportReadDiagnostic(kind);
+        return new(null, null, diagnostic.Kind, diagnostic.ObservedAtUtc);
+    }
+
+    private void ThrowIfAlreadyCancelled(CancellationToken cancellationToken)
+    {
+        if (!cancellationToken.IsCancellationRequested)
+            return;
+        var diagnostic = ReportReadDiagnostic(GameControllerStateReadDiagnosticKind.ExternalCancellation);
+        try { cancellationToken.ThrowIfCancellationRequested(); }
+        catch (OperationCanceledException exception)
+        {
+            exception.Data[ReadDiagnosticExceptionDataKey] = diagnostic;
+            throw;
+        }
+    }
+
     /// <summary>読取開始からの単調経過で期限到達と時計逆行を拒否し、遅い正常応答も成功にしない。</summary>
     /// <summary>Reads current match state and the controller's explicitly offered continue actions.</summary>
     internal async Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken cancellationToken)
+        => (await ReadContinuationStateWithTimingAsync(cancellationToken).ConfigureAwait(false)).State;
+
+    internal async Task<GameControllerContinuationStateReadResult> ReadContinuationStateWithTimingAsync(CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
+        ThrowIfAlreadyCancelled(cancellationToken);
         if (options.MaximumMessageBytes <= 0 || options.Timeout <= TimeSpan.Zero ||
             options.Timeout > TimeSpan.FromMilliseconds(uint.MaxValue - 1))
-            return null;
+            return new(null, null);
 
         var started = clock.GetTimestamp();
         using var deadline = new CancellationTokenSource(options.Timeout, clock);
@@ -127,15 +241,18 @@ internal sealed class GameControllerStateClient
             {
                 operation.Token.ThrowIfCancellationRequested();
                 if (ReadWindowExpired(started))
-                    return null;
+                    return ContinuationFailure(GameControllerStateReadDiagnosticKind.InternalDeadlineExceeded);
                 using var message = new MemoryStream();
                 while (true)
                 {
                     var received = await socket.ReceiveAsync(buffer.AsMemory(), operation.Token).ConfigureAwait(false);
                     operation.Token.ThrowIfCancellationRequested();
-                    if (ReadWindowExpired(started) || received.MessageType != WebSocketMessageType.Text ||
+                    var readWindowExpired = ReadWindowExpired(started);
+                    if (readWindowExpired || received.MessageType != WebSocketMessageType.Text ||
                         message.Length + received.Count > options.MaximumMessageBytes)
-                        return null;
+                        return readWindowExpired
+                            ? ContinuationFailure(GameControllerStateReadDiagnosticKind.InternalDeadlineExceeded)
+                            : new(null, null);
                     message.Write(buffer, 0, received.Count);
                     if (received.EndOfMessage)
                         break;
@@ -143,7 +260,7 @@ internal sealed class GameControllerStateClient
 
                 using var output = JsonDocument.Parse(message.GetBuffer().AsMemory(0, checked((int)message.Length)));
                 if (output.RootElement.ValueKind != JsonValueKind.Object)
-                    return null;
+                    return ContinuationFailure(GameControllerStateReadDiagnosticKind.MalformedJson);
                 if (output.RootElement.TryGetProperty("matchState", out var matchState) &&
                     matchState.ValueKind == JsonValueKind.Object)
                     match = GameControllerStateMapping.Normalize(matchState);
@@ -155,27 +272,71 @@ internal sealed class GameControllerStateClient
                 {
                     operation.Token.ThrowIfCancellationRequested();
                     if (ReadWindowExpired(started))
-                        return null;
-                    return new(match.Command.ToString(), match.Phase.ToString(), match.Stage,
+                        return ContinuationFailure(GameControllerStateReadDiagnosticKind.InternalDeadlineExceeded);
+                    var acquiredAtUtc = clock.GetUtcNow();
+                    return new(new GameControllerContinuationState(match.Command.ToString(), match.Phase.ToString(), match.Stage,
                         match.StageTimeLeft, actions, match.NextCommand, match.NextCommandForTeam,
-                        match.BlueScore, match.YellowScore, match.PlacementX, match.PlacementY);
+                        match.BlueScore, match.YellowScore, match.PlacementX, match.PlacementY), acquiredAtUtc);
                 }
             }
         }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        catch (OperationCanceledException exception) when (deadline.IsCancellationRequested)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            return null;
+            var observedAtUtc = clock.GetUtcNow();
+            var callerCancellationWon = cancellationToken.IsCancellationRequested;
+            var kind = callerCancellationWon
+                ? GameControllerStateReadDiagnosticKind.ExternalCancellation
+                : GameControllerStateReadDiagnosticKind.InternalDeadlineExceeded;
+            var diagnostic = ReportReadDiagnostic(kind, observedAtUtc);
+            if (callerCancellationWon)
+            {
+                try { cancellationToken.ThrowIfCancellationRequested(); }
+                catch (OperationCanceledException callerCancellation)
+                {
+                    callerCancellation.Data[ReadDiagnosticExceptionDataKey] = diagnostic;
+                    throw;
+                }
+            }
+            return new(null, null, diagnostic.Kind, diagnostic.ObservedAtUtc);
+        }
+        catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
+        {
+            exception.Data[ReadDiagnosticExceptionDataKey] = ReportReadDiagnostic(
+                GameControllerStateReadDiagnosticKind.ExternalCancellation);
+            throw;
         }
         catch (JsonException)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            return null;
+            if (cancellationToken.IsCancellationRequested)
+            {
+                var diagnostic = ReportReadDiagnostic(GameControllerStateReadDiagnosticKind.ExternalCancellation);
+                try { cancellationToken.ThrowIfCancellationRequested(); }
+                catch (OperationCanceledException callerCancellation)
+                {
+                    callerCancellation.Data[ReadDiagnosticExceptionDataKey] = diagnostic;
+                    throw;
+                }
+            }
+            return ContinuationFailure(GameControllerStateReadDiagnosticKind.MalformedJson);
+        }
+        catch (WebSocketException) when (cancellationToken.IsCancellationRequested)
+        {
+            var diagnostic = ReportReadDiagnostic(GameControllerStateReadDiagnosticKind.ExternalCancellation);
+            try { cancellationToken.ThrowIfCancellationRequested(); }
+            catch (OperationCanceledException callerCancellation)
+            {
+                callerCancellation.Data[ReadDiagnosticExceptionDataKey] = diagnostic;
+                throw;
+            }
+            return new(null, null);
+        }
+        catch (WebSocketException) when (deadline.IsCancellationRequested)
+        {
+            return ContinuationFailure(GameControllerStateReadDiagnosticKind.InternalDeadlineExceeded);
         }
         catch (WebSocketException)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            return null;
+            return new(null, null);
         }
         finally
         {
@@ -185,6 +346,13 @@ internal sealed class GameControllerStateClient
                 socket.Dispose();
             }
         }
+    }
+
+    private GameControllerContinuationStateReadResult ContinuationFailure(
+        GameControllerStateReadDiagnosticKind kind)
+    {
+        var diagnostic = ReportReadDiagnostic(kind);
+        return new(null, null, diagnostic.Kind, diagnostic.ObservedAtUtc);
     }
 
     private static IReadOnlyList<GameControllerContinueActionStatus>? ReadContinueActions(JsonElement gcState)

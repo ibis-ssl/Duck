@@ -60,6 +60,7 @@ static class Launcher
             var stackId = options.Persistent ? options.StackId : $"local-{DateTime.UtcNow:yyyyMMddTHHmmssZ}-{Guid.NewGuid():N}";
             ValidateStackId(stackId);
             var runId = stackId;
+            var expectedLoopDiagnosticMcapFile = $"duck-match-loop-{runId}.mcap";
             var lifetime = options.Persistent ? "persistent" : "session";
             var mode = options.HostRuntime ? "base-host-runtime" : "base-helper-free-compose";
             var artifactDirectory = Path.Combine(root, "artifacts", "duck-simulation", stackId);
@@ -90,6 +91,7 @@ static class Launcher
                 ["Testing__Compose__DevelopmentUdpTransfer"] = options.HostRuntime ? "true" : null,
                 ["Testing__Compose__PullMissingImages"] = options.PlayMatch ? "false" : "true",
                 ["Testing__WindowsMatch__ResultDirectory"] = options.PlayMatch ? artifactDirectory : null,
+                ["Testing__WindowsMatch__ExpectedLoopDiagnosticMcapFile"] = options.PlayMatch ? expectedLoopDiagnosticMcapFile : null,
                 ["Testing__WindowsMatch__SourceCommit"] = sourceCommit,
                 ["Testing__WindowsMatch__HalfSeconds"] = options.PlayMatch ? options.HalfSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
                 ["Testing__Compose__StandardBaseEnabled"] = options.HostRuntime ? null : "true",
@@ -148,6 +150,14 @@ static class Launcher
             environment["DUCK_LAUNCHER_REDIRECTED_OUTPUT"] = "1";
             var exit = await RunLoggedAsync(appHostExe, [], root, environment, logPath,
                 CreateFailureCleanup(options.Persistent, () => StopPersistentAsync(docker, stackId)));
+            if (options.PlayMatch)
+            {
+                var resultPath = Path.Combine(artifactDirectory, "windows-match-result.json");
+                var mcapDirectory = Path.Combine(artifactDirectory, "loop-diagnostics");
+                _ = await VerifyLoopRecordingWithoutChangingMatchExitAsync(exit, () => CaptureAsync(appHostExe,
+                    ["--verify-match-loop-recording", mcapDirectory, resultPath, runId, expectedLoopDiagnosticMcapFile],
+                    root, environment));
+            }
             if (exit != 0)
             {
                 Console.Error.WriteLine($"AppHost exited with code {exit}. See '{artifactDirectory}'.");
@@ -1444,6 +1454,25 @@ static class Launcher
     }
 
     private static Task<(int ExitCode, string Stdout, string Stderr)> CaptureAsync(string exe, params string[] args) => CaptureAsync(exe, args, Environment.CurrentDirectory, null);
+
+    internal static async Task<int> VerifyLoopRecordingWithoutChangingMatchExitAsync(int matchExitCode,
+        Func<Task<(int ExitCode, string Stdout, string Stderr)>> startVerification)
+    {
+        try
+        {
+            var verification = await startVerification();
+            Console.Write(verification.Stdout);
+            Console.Error.Write(verification.Stderr);
+            if (verification.ExitCode != 0)
+                Console.Error.WriteLine("Loop-recording verification failed; the saved match outcome and AppHost exit code are unchanged.");
+        }
+        catch (Exception exception)
+        {
+            Console.Error.WriteLine($"Loop-recording verifier could not start; the saved match outcome and AppHost exit code are unchanged: {exception.Message}");
+        }
+        return matchExitCode;
+    }
+
     private static async Task<(int ExitCode, string Stdout, string Stderr)> CaptureAsync(string exe, string[] args, string cwd, IReadOnlyDictionary<string, string?>? env)
     {
         using var process = Start(exe, args, cwd, env, redirect: true);
