@@ -7,6 +7,8 @@ public sealed class SimulationLauncherTests
     [InlineData("1")]
     [InlineData("60")]
     [InlineData("148")]
+    [InlineData("149")]
+    [InlineData("300")]
     public void MatchHalfSecondsAcceptsValidValues(string value)
     {
         var options = Launcher.Options.Parse(["--play-match", "--half-seconds", value]);
@@ -15,7 +17,7 @@ public sealed class SimulationLauncherTests
 
     [Theory]
     [InlineData("0")]
-    [InlineData("149")]
+    [InlineData("301")]
     [InlineData("abc")]
     public void MatchHalfSecondsRejectsInvalidValues(string value) =>
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--half-seconds", value]));
@@ -24,14 +26,57 @@ public sealed class SimulationLauncherTests
     public void MatchHalfSecondsDefaultsAndRejectsDuplicateOrMissingValue()
     {
         Assert.Equal(45, Launcher.Options.Parse(["--play-match"]).HalfSeconds);
+        Assert.Equal(2, Launcher.Options.Parse(["--play-match"]).HalfTimeSeconds);
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--half-seconds"]));
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--half-seconds", "45", "--half-seconds", "60"]));
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--helper-free-compose", "--half-seconds", "60"]));
     }
 
+    [Theory]
+    [InlineData("0")]
+    [InlineData("60")]
+    public void MatchHalfTimeSecondsAcceptsInclusiveBoundaries(string value)
+    {
+        var options = Launcher.Options.Parse(["--play-match", "--half-time-seconds", value]);
+        Assert.Equal(int.Parse(value), options.HalfTimeSeconds);
+    }
+
+    [Theory]
+    [InlineData("-1")]
+    [InlineData("61")]
+    [InlineData("abc")]
+    public void MatchHalfTimeSecondsRejectsValuesOutsideConfiguredRange(string value) =>
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--half-time-seconds", value]));
+
+    [Fact]
+    public void NormalDurationMatchSettingsReachFixtureAndControllerWhileBaseSettingsStayUntouched()
+    {
+        var normal = Launcher.Options.Parse(["--play-match", "--half-seconds", "300", "--half-time-seconds", "0"]);
+        var normalEnvironment = new Dictionary<string, string?>();
+        Launcher.ApplyMatchSettings(normalEnvironment, normal);
+
+        Assert.Equal("300", normalEnvironment["Testing__WindowsMatch__HalfSeconds"]);
+        Assert.Equal("0", normalEnvironment["Testing__WindowsMatch__HalfTimeSeconds"]);
+        Assert.Equal("00:30:00", normalEnvironment["MatchController__MaximumDuration"]);
+
+        var shortEnvironment = new Dictionary<string, string?>();
+        Launcher.ApplyMatchSettings(shortEnvironment, Launcher.Options.Parse(["--play-match"]));
+        Assert.Equal("45", shortEnvironment["Testing__WindowsMatch__HalfSeconds"]);
+        Assert.Equal("2", shortEnvironment["Testing__WindowsMatch__HalfTimeSeconds"]);
+        Assert.Equal("00:30:00", shortEnvironment["MatchController__MaximumDuration"]);
+
+        var baseEnvironment = new Dictionary<string, string?> { ["Testing__Mode"] = "base" };
+        Launcher.ApplyMatchSettings(baseEnvironment, Launcher.Options.Parse([]));
+        Assert.Equal(new Dictionary<string, string?> { ["Testing__Mode"] = "base" }, baseEnvironment);
+    }
+
     [Fact]
     public void HalfSecondsRequiresMatch() =>
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--half-seconds", "60"]));
+
+    [Fact]
+    public void HalfTimeSecondsRequiresMatch() =>
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--half-time-seconds", "0"]));
 
     /// <summary>引数なしでは Windows native session が選ばれ、明示指定と同じ設定になることを確認します。</summary>
     [Fact]
