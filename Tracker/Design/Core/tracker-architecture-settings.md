@@ -2,6 +2,16 @@
 
 [全体設計と目次](tracker-architecture-plan.md#実装方針)の詳細です。全体図の入力から追跡に渡す設定と、実行中の切り替え条件を示します。
 
+## 概要と全体図上の担当範囲
+
+ホストが設定値を読み込み、設定名と上書き値を解決して追跡・配信へ渡す経路と、実行中の切り替えを扱う。設定表は同梱例と実装既定値を区別する。
+
+共通図は[全体図](tracker-core-overview.dio.svg)です。次の作図では表の対象を目立たせ、前後の経路と他の処理も残したページ別図を追加します。予定名は引き継ぎ用で、まだ参照リンクを置きません。
+
+| 図の対象 | 入口・出口とつながり | 次の図のファイル名（予定） |
+| --- | --- | --- |
+| `runtime`・`debug`（設定の読込・選択） → `input`（`TrackerCoordinator.ProcessPacket`）／`engine`（`TrackerEngine.Update`） → `result`（`TrackerCoordinator.DispatchResult`） → `reset`（最新結果を消去／`SwitchActiveProfile`・`ClearLatestFrame`）または `store`／`packet`／`notify` | 選択・解決した設定を追跡処理に渡す。切替イベントは `reset` に進み、確定結果は `store`／`packet`／`notify` に進む。 | `tracker-architecture-settings-scope.dio.svg` |
+
 ## 設定
 
 設定例は [DebugHost の同梱設定](https://github.com/ibis-ssl/Duck/blob/71ee042ad92379d6b7d5ff0294a5eee203bc22c4/Tracker/Tracker.DebugHost/appsettings.json#L29-L177) に基づく。 `default` と `sim` は下の表で比較し、`fast` は差分を併記する。実装の既定値は同梱例と区別する。

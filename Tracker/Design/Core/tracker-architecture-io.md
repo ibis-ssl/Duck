@@ -2,6 +2,16 @@
 
 [全体設計と目次](tracker-architecture-plan.md#実装方針)の詳細です。全体図の「検出情報を受け取る」と「結果を配信する」に対応します。
 
+## 概要と全体図上の担当範囲
+
+ホストの入力から追跡結果の保持・公式形式の配信・通知までを扱う。受信源と後続処理の境界、記録と配信の担当を分ける。
+
+共通図は[全体図](tracker-core-overview.dio.svg)です。次の作図では表の対象を目立たせ、前後の経路と他の処理も残したページ別図を追加します。予定名は引き継ぎ用で、まだ参照リンクを置きません。
+
+| 図の対象 | 入口・出口とつながり | 次の図のファイル名（予定） |
+| --- | --- | --- |
+| `runtime`（RuntimeHost／`RuntimeHostOperationLoop`）・`debug`（DebugHost／`VisionReceiverService`） → `input`（受信済み入力を渡す／`TrackerCoordinator.ProcessPacket`） → `engine`（追跡を更新／`TrackerEngine.Update`） → `result`（`TrackerCoordinator.DispatchResult`） → `store`（`TrackedSnapshotStore`）／`packet`（`PublishFrame`）／`notify`（`NotifyObservers`） → `display`（診断・画面表示）／`udp`（UDP送信先）／`obs`（`ITrackerObserver`） | RuntimeHost と DebugHost から入力を受け、結果を保持・配信・通知する経路とホスト／追跡処理／外部出力の境界を詳述する。 | `tracker-architecture-io-scope.dio.svg` |
+
 ## 実装詳細
 
 ### 入力する通信データ

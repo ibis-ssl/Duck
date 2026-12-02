@@ -2,6 +2,16 @@
 
 [全体設計と目次](tracker-architecture-plan.md#実装方針)の詳細です。全体図の追跡エンジンが観測を統合し、位置や速度を推定する処理です。
 
+## 概要と全体図上の担当範囲
+
+観測されたロボットとボールをカメラごとに追跡し、時系列と状態推定を統合して確定可能なフィールド状態を作る。入口は検出情報、出口は `TrackerEngine.Update` が返す確定状態と派生イベントである。
+
+共通図は[全体図](tracker-core-overview.dio.svg)です。次の作図では表の対象を目立たせ、前後の経路と他の処理も残したページ別図を追加します。予定名は引き継ぎ用で、まだ参照リンクを置きません。
+
+| 図の対象 | 入口・出口とつながり | 次の図のファイル名（予定） |
+| --- | --- | --- |
+| `input`（受信済み入力を渡す／`TrackerCoordinator.ProcessPacket`） → `engine`（追跡を更新／`TrackerEngine.Update`） → `result`（イベント順に結果を反映／`TrackerCoordinator.DispatchResult`） | 受信済み入力を追跡処理に渡し、確定状態と派生イベントを返す。カメラ統合・推定の内部を詳述する。 | `tracker-architecture-estimation-scope.dio.svg` |
+
 ## アルゴリズム設計
 
 追跡は決定的な古典的手法とし、状態推定には線形 Kalman filter を使う。パーティクルフィルターや学習に基づく推定方式は使わない。
