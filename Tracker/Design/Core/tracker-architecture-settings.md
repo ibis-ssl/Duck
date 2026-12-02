@@ -4,7 +4,7 @@
 
 ## 設定
 
-以下の設定例は [DebugHost の同梱設定](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.DebugHost/appsettings.json#L1-L125) に基づく。`default` と `sim` は、[同梱の `Tracker:Profiles` 3 件](https://github.com/ibis-ssl/Duck/blob/a02d31eda59250e6bc53ec79ca017a72b168703b/Tracker/Tracker.DebugHost/appsettings.json#L51-L177)のうち表で取り上げる 2 例である。表の値は同梱例であり、実装の既定値は個別に記す。
+設定例は [DebugHost の同梱設定](https://github.com/ibis-ssl/Duck/blob/71ee042ad92379d6b7d5ff0294a5eee203bc22c4/Tracker/Tracker.DebugHost/appsettings.json#L29-L177) に基づく。 `default` と `sim` は下の表で比較し、`fast` は差分を併記する。実装の既定値は同梱例と区別する。
 
 | 設定名 | 意味 | 単位 | 設定例 | 効く箇所 |
 | --- | --- | --- | --- | --- |
@@ -13,9 +13,21 @@
 | `Tracker:SourceName` | 表示元名 | なし | `ibis` | 公式形式の送信元 |
 | `Tracker:Uuid` | 送信元識別子 | なし | `ibis` | 公式形式の送信元 |
 | `Tracker:ActiveProfileName` | 起動時の設定名 | なし | `sim` | 設定の解決 |
-| `Tracker:Diagnostics:FilePath` | 診断ログの明示出力先 | なし | 未指定 | 診断ログ |
-| `Tracker:Profiles` | 名前付きの設定を保持 | なし | `default` と `sim` | 設定の解決 |
+| `Tracker:Diagnostics:FilePath` | 既存の診断ログを読む任意のパス | なし | 未指定 | 診断ログの読み込み |
+| `Tracker:Diagnostics:DirectoryPath` | 新規 MCAP の保存先ディレクトリ | なし | `diagnostic-logs` | 診断ログの記録 |
+| `Tracker:Receive:Enabled` | 外部トラッカーの UDP 受信を有効にする | なし | `false` | 比較用パケットの受信 |
+| `Tracker:Receive:MulticastAddress` | 外部トラッカーの受信グループ | なし | `null` | 比較用パケットの受信 |
+| `Tracker:Receive:Port` | 外部トラッカーの受信ポート | なし | `null` | 比較用パケットの受信 |
+| `Tracker:Receive:InterfaceAddress` | 受信に使うローカル IP アドレス | なし | `null` | 比較用パケットの受信 |
+| `Tracker:Profiles:<profile-name>:Publish:InterfaceName` | 配信に使う送信インターフェース名 | なし | 未指定 | UDP 送信 |
+| `Tracker:Profiles` | 名前付きの設定を保持 | なし | `default`、`sim`、`fast` | 設定の解決 |
 | `Tracker:RuntimeOverrides` | 実行時の上書き | なし | 空の設定 | 設定プロファイルに適用 |
+
+上表は DebugHost の同梱値。`TrackerOptions` の既定値は、`Enabled` が `true`、`SourceName` と `Uuid` が `ibisduck-tracker`、`ActiveProfileName` が `default`。同梱の `fast` は `default` と比べて、配信ポートが `10011`、`RobotTracker:Gate` と `BallTracker:Gate` がともに `0.85`。
+
+設定解決では、明示した上書きセットがあればそのセットだけを使い、セット自体が未指定なら `Tracker:RuntimeOverrides` を使う。選んだセットに値がない場合は、既定の上書きセットではなくプロファイルの値に戻る。配信の `SourceName` と `Uuid` は例外で、未指定なら `Tracker` 直下の値を使う。`Engine` と `Publish:InterfaceName` はプロファイルから読む。[設定解決コード](https://github.com/ibis-ssl/Duck/blob/71ee042ad92379d6b7d5ff0294a5eee203bc22c4/Tracker/Tracker.DebugHost/Tracking/TrackerConfigurationResolver.cs)
+
+説明用の例として、`sim` の配信ポート `11010` は、使用する上書きセットの `Publish:Port` に `12000` を指定すると `12000` になる。外部トラッカーの受信では、`Tracker:Receive` のアドレスとポートを個別に優先し、`null` の項目だけ解決済みの配信先から補う。受信インターフェースは `Tracker:Receive:InterfaceAddress` を使う。[受信先の解決コード](https://github.com/ibis-ssl/Duck/blob/71ee042ad92379d6b7d5ff0294a5eee203bc22c4/Tracker/Tracker.DebugHost/Tracking/TrackerReceiveEndpointResolver.cs)
 
 | 設定名 | 意味 | 単位 | 設定例 | 効く箇所 |
 | --- | --- | --- | --- | --- |
