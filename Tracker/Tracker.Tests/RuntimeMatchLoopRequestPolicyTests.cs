@@ -1,3 +1,4 @@
+using System.Net;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -9,6 +10,15 @@ namespace Tracker.Tests;
 
 public sealed class RuntimeMatchLoopRequestPolicyTests
 {
+    [Theory]
+    [InlineData("WriterUnavailable", HttpStatusCode.ServiceUnavailable)]
+    [InlineData("CapacityExceeded", HttpStatusCode.InsufficientStorage)]
+    public void MatchLoopHttpStatusSeparatesTemporaryWriterUnavailabilityFromFullLedger(string resultName, HttpStatusCode expected)
+    {
+        var result = Enum.Parse<RuntimeVisionDiagnosticsHttpService.MatchLoopWriteResult>(resultName);
+        Assert.Equal(expected, RuntimeVisionDiagnosticsHttpService.MatchLoopHttpStatusCode(result));
+    }
+
     [Fact]
     public async Task CancellationBeforeTheFirstBodyReadDoesNotCallTheTypedWriter()
     {

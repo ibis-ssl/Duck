@@ -95,8 +95,8 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
     [InlineData("match_start_failed", RetryScenario.RecoverFromServiceUnavailable)]
     [InlineData("match_completed", RetryScenario.DeadlineExpires)]
     [InlineData("match_start_failed", RetryScenario.DeadlineExpires)]
-    [InlineData("match_completed", RetryScenario.PermanentRejection)]
-    [InlineData("match_start_failed", RetryScenario.PermanentRejection)]
+    [InlineData("match_completed", RetryScenario.LedgerCapacityExceeded)]
+    [InlineData("match_start_failed", RetryScenario.LedgerCapacityExceeded)]
     public async Task CompleteAsyncRetriesOnly503WithSamePayloadUntilDeadline(string outcome, RetryScenario scenario)
     {
         var handler = new RetryScenarioHandler(scenario);
@@ -116,7 +116,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
         {
             await sender.CompleteAsync(deadline, outcome);
 
-            var events = handler.TerminalRequestBodies.Select(body => JsonDocument.Parse(body)).ToArray();
+            var events = handler.TerminalResponses.Select(response => JsonDocument.Parse(response.Body)).ToArray();
             try
             {
                 var observations = events.Where(doc => doc.RootElement.GetProperty("kind").GetString() == "loop" &&
@@ -149,6 +149,12 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
                     Assert.Single(attempts);
                     Assert.Single(outcomes);
                     Assert.Equal(outcome, outcomes[0].RootElement.GetProperty("matchOutcome").GetString());
+                    var terminalResponses = handler.TerminalResponses;
+                    Assert.All(terminalResponses.Where(response => response.Body.AsSpan().IndexOf("match_outcome"u8) < 0),
+                        response => Assert.Equal(HttpStatusCode.InsufficientStorage, response.StatusCode));
+                    Assert.Equal(HttpStatusCode.Accepted,
+                        Assert.Single(terminalResponses, response =>
+                            response.Body.AsSpan().IndexOf("match_outcome"u8) >= 0).StatusCode);
                 }
             }
             finally
@@ -166,7 +172,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
     {
         RecoverFromServiceUnavailable,
         DeadlineExpires,
-        PermanentRejection,
+        LedgerCapacityExceeded,
     }
 
     private static RefereeLoopDecisionRecord CreateRecord(string loopName, long iteration, bool observed = false)
@@ -245,13 +251,13 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
 
     private sealed class RetryScenarioHandler(RetryScenario scenario) : HttpMessageHandler
     {
-        private readonly List<byte[]> terminalRequestBodies = [];
+        private readonly List<(byte[] Body, HttpStatusCode StatusCode)> terminalResponses = [];
         private readonly Dictionary<string, int> requestCounts = new(StringComparer.Ordinal);
         public TaskCompletionSource OrdinaryRequestEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseOrdinaryRequest { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public IReadOnlyList<byte[]> TerminalRequestBodies
+        public IReadOnlyList<(byte[] Body, HttpStatusCode StatusCode)> TerminalResponses
         {
-            get { lock (terminalRequestBodies) return terminalRequestBodies.ToArray(); }
+            get { lock (terminalResponses) return terminalResponses.ToArray(); }
         }
 
         protected override async Task<HttpResponseMessage> SendAsync(
@@ -278,17 +284,20 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
             {
                 requestCounts.TryGetValue(key, out count);
                 requestCounts[key] = ++count;
-                terminalRequestBodies.Add(body);
             }
 
-            return scenario switch
+            var responseStatus = scenario switch
             {
-                RetryScenario.RecoverFromServiceUnavailable => new HttpResponseMessage(
-                    count == 1 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.Accepted),
-                RetryScenario.DeadlineExpires => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
-                RetryScenario.PermanentRejection => new HttpResponseMessage(HttpStatusCode.BadRequest),
+                RetryScenario.RecoverFromServiceUnavailable =>
+                    count == 1 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.Accepted,
+                RetryScenario.DeadlineExpires => HttpStatusCode.ServiceUnavailable,
+                RetryScenario.LedgerCapacityExceeded => kind == "loop"
+                    ? HttpStatusCode.InsufficientStorage
+                    : HttpStatusCode.Accepted,
                 _ => throw new ArgumentOutOfRangeException(nameof(scenario)),
             };
+            lock (terminalResponses) terminalResponses.Add((body, responseStatus));
+            return new HttpResponseMessage(responseStatus);
         }
     }
 }

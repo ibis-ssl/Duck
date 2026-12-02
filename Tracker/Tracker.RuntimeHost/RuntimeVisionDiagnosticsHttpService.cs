@@ -191,13 +191,7 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
                 return;
             }
 
-            context.Response.StatusCode = writeResult switch
-            {
-                MatchLoopWriteResult.Written or MatchLoopWriteResult.Duplicate => (int)HttpStatusCode.Accepted,
-                MatchLoopWriteResult.Conflict => (int)HttpStatusCode.Conflict,
-                MatchLoopWriteResult.Invalid => (int)HttpStatusCode.BadRequest,
-                _ => (int)HttpStatusCode.ServiceUnavailable,
-            };
+            context.Response.StatusCode = (int)MatchLoopHttpStatusCode(writeResult);
             context.Response.Close();
         }
         catch (JsonException)
@@ -228,6 +222,15 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
         settings.GetValue<int?>("Testing:Diagnostics:Http:Port") is > 0 and <= 65535;
 
     internal enum MatchLoopWriteResult { Invalid, WriterUnavailable, CapacityExceeded, Written, Duplicate, Conflict }
+
+    internal static HttpStatusCode MatchLoopHttpStatusCode(MatchLoopWriteResult result) => result switch
+    {
+        MatchLoopWriteResult.Written or MatchLoopWriteResult.Duplicate => HttpStatusCode.Accepted,
+        MatchLoopWriteResult.Conflict => HttpStatusCode.Conflict,
+        MatchLoopWriteResult.Invalid => HttpStatusCode.BadRequest,
+        MatchLoopWriteResult.CapacityExceeded => HttpStatusCode.InsufficientStorage,
+        _ => HttpStatusCode.ServiceUnavailable,
+    };
 
     internal static async Task<MatchLoopWriteResult> ReadAndWriteMatchLoopEventAsync(Stream input, int maximumBytes,
         CancellationToken cancellationToken, string? expectedRunId, IMatchLoopDiagnosticWriter writer)
