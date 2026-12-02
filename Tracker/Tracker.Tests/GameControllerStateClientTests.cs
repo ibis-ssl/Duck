@@ -60,6 +60,22 @@ public sealed class GameControllerStateClientTests
         socket.Dispose();
     }
 
+    [Fact]
+    public async Task UnknownMatchStateHasNoAcquisitionTimestamp()
+    {
+        var socket = new RecordingWebSocket(TimeSpan.FromMilliseconds(75),
+            """{"matchState":{"command":{"type":"UNKNOWN"},"gameState":{"type":"HALT"}}}""");
+        var client = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"),
+            (_, _) => Task.FromResult<WebSocket>(socket));
+
+        var result = await client.ReadMatchStateWithTimingAsync(CancellationToken.None);
+
+        Assert.Null(result.Snapshot);
+        Assert.Null(result.AcquiredAtUtc);
+        Assert.NotNull(socket.CloseCompletedAtUtc);
+        socket.Dispose();
+    }
+
     /// <summary>初期の別Outputを成功にせず、内部URIでHALTのmatchStateまで読み、書込みは行わない。</summary>
     [Fact]
     public async Task ReadsMatchStateAfterInitialNonMatchOutputsWithoutWriting()

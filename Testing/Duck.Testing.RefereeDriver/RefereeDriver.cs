@@ -398,6 +398,7 @@ public sealed class RefereeDriverFixture
                     GameControllerContinueAction.ResumeFromHalt,
                     cancellationToken);
                 stopCapture.Decision = "send_completed_locally";
+                stopCapture.SetOperation(null);
             }
             catch (Exception exception)
             {
@@ -447,6 +448,7 @@ public sealed class RefereeDriverFixture
                 GameControllerContinueAction.NextCommand,
                 cancellationToken);
             nextCommandSend.Decision = "send_completed_locally";
+            nextCommandSend.SetOperation(null);
         }
         catch (Exception exception)
         {

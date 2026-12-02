@@ -321,6 +321,70 @@ public sealed class GameControllerStateTransportTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task PreCanceledReadEntryReportsExternalCancellationBoundary(bool continuation)
+    {
+        using var cancellation = new CancellationTokenSource();
+        await cancellation.CancelAsync();
+        var connectCalls = 0;
+        var diagnostics = new List<GameControllerStateReadDiagnostic>();
+        var client = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"),
+            (_, _) =>
+            {
+                connectCalls++;
+                throw new InvalidOperationException("A canceled read must not connect.");
+            }, onReadDiagnostic: diagnostics.Add);
+
+        var error = await Record.ExceptionAsync(async () =>
+        {
+            if (continuation)
+                _ = await client.ReadContinuationStateWithTimingAsync(cancellation.Token);
+            else
+                _ = await client.ReadMatchStateWithTimingAsync(cancellation.Token);
+        });
+
+        Assert.IsAssignableFrom<OperationCanceledException>(error);
+        Assert.Equal(0, connectCalls);
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal(GameControllerStateReadDiagnosticKind.ExternalCancellation, diagnostic.Kind);
+        Assert.True(GameControllerStateClient.TryGetReadDiagnostic(error!, out var attached));
+        Assert.Equal(diagnostic, attached);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StructurallyInvalidJsonReportsMalformedPayloadAtReadBoundary(bool continuation)
+    {
+        using var socket = new ScriptedSocket(TimeSpan.FromMilliseconds(75), Text("[]"));
+        var diagnostics = new List<GameControllerStateReadDiagnostic>();
+        var client = CreateClient(socket, onReadDiagnostic: diagnostics.Add);
+
+        if (continuation)
+        {
+            var result = await client.ReadContinuationStateWithTimingAsync(CancellationToken.None);
+            Assert.Null(result.State);
+            Assert.Null(result.AcquiredAtUtc);
+            Assert.Equal(GameControllerStateReadDiagnosticKind.MalformedJson, result.DiagnosticKind);
+            Assert.NotNull(result.FailureObservedAtUtc);
+        }
+        else
+        {
+            var result = await client.ReadMatchStateWithTimingAsync(CancellationToken.None);
+            Assert.Null(result.Snapshot);
+            Assert.Null(result.AcquiredAtUtc);
+            Assert.Equal(GameControllerStateReadDiagnosticKind.MalformedJson, result.DiagnosticKind);
+            Assert.NotNull(result.FailureObservedAtUtc);
+        }
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal(GameControllerStateReadDiagnosticKind.MalformedJson, diagnostic.Kind);
+        Assert.NotNull(socket.CloseCompletedAtUtc);
+        Assert.True(diagnostic.ObservedAtUtc < socket.CloseCompletedAtUtc);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task DefaultBudgetReadsFragmentedMatchHistoryLargerThanFourKiB(bool continuation)
     {
         var json = HaltJson[..^2] + ",\"gameEvents\":[{\"note\":\"" + new string('x', 32 * 1024) + "\"}]}}";

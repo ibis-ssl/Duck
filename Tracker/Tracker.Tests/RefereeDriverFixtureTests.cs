@@ -318,6 +318,7 @@ public sealed class RefereeDriverFixtureTests
         var client = new LifecycleControlClient(KickoffContinuation(preparation, "READY_AUTO"));
         var fixture = new RefereeDriverFixture(source, client,
             new SequenceLifecycleObservationSource(KickoffObservation(1, preparation)));
+        var loopRecords = new List<RefereeLoopDecisionRecord>();
 
         RefereeCommandSnapshot? stoppedAtCallback = null;
         await fixture.DriveToActiveAsync(CancellationToken.None, (stop, _) =>
@@ -325,13 +326,17 @@ public sealed class RefereeDriverFixtureTests
             stoppedAtCallback = stop;
             Assert.Equal([GameControllerContinueAction.ResumeFromHalt], client.Actions);
             return Task.CompletedTask;
-        });
+        }, onLoopDecision: loopRecords.Add);
 
         Assert.Equal(11u, stoppedAtCallback?.CommandCounter);
         Assert.Equal(Referee.Types.Command.Stop, stoppedAtCallback?.Command);
         Assert.Equal(
             ["ResumeFromHalt", "NextCommand", "NormalStart"],
             client.Actions.Select(action => action.ToString()));
+        Assert.Equal("completed", Assert.Single(Assert.Single(loopRecords,
+            record => record.LoopName == "start_initial" && record.Iteration == 2).Operations!).Outcome);
+        Assert.Equal("completed", Assert.Single(Assert.Single(loopRecords,
+            record => record.LoopName == "next_command_send").Operations!).Outcome);
     }
 
     [Fact]
