@@ -28,7 +28,8 @@ internal sealed class WindowsDevelopmentMatch(
     ResourceNotificationService notifications,
     IHostApplicationLifetime lifetime,
     ILogger<WindowsDevelopmentMatch> logger,
-    string loopDiagnosticToken) : BackgroundService
+    string loopDiagnosticToken,
+    string expectedLoopDiagnosticMcapFile) : BackgroundService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromMinutes(2);
@@ -246,6 +247,7 @@ internal sealed class WindowsDevelopmentMatch(
                     visionBefore = before, visionAfter = after, firstVision, firstTracker, finalTracker, firstWorldModel, finalWorldModel,
                     kickoff, inPlayProgress = progress.Evidence, termination, continuationAtFailure,
                     startDiagnostics = startDiagnostics.Snapshot(), continuationDiagnostics, simulatorSetup, postSetupVision,
+                    expectedLoopDiagnosticMcapFile,
                     loopDiagnosticDelivery,
                 }, JsonOptions),
                 new

@@ -5,8 +5,8 @@ using Fizzy.McapSharp;
 
 namespace Duck.Testing.AppHost;
 
-internal sealed record MatchLoopRecordingVerification(bool Passed, string? McapFile, int VerifiedLoopRecords,
-    int VerifiedOutcomeRecords, IReadOnlyList<string> Errors);
+internal sealed record MatchLoopRecordingVerification(bool Passed, string Status, string? McapFile,
+    int VerifiedLoopRecords, int VerifiedOutcomeRecords, IReadOnlyList<string> Errors);
 
 /// <summary>Verifies the one completed RuntimeHost MCAP selected by a per-trial output directory.</summary>
 internal static class MatchLoopRecordingVerifier
@@ -14,16 +14,24 @@ internal static class MatchLoopRecordingVerifier
     private const string MetadataName = "duck.match.loop_recording";
     private const string Topic = "/duck/match/loop_diagnostic";
 
+    internal static string ExpectedMcapFileName(string runId)
+    {
+        if (string.IsNullOrWhiteSpace(runId) || runId.Any(character =>
+                !(char.IsAsciiLetterOrDigit(character) || character is '-' or '_')))
+            throw new ArgumentException("Match runId is not safe for an output file name.", nameof(runId));
+        return $"duck-match-loop-{runId}.mcap";
+    }
+
     internal static async Task<MatchLoopRecordingVerification> VerifyAndPersistAsync(
-        string mcapDirectory, string resultPath, string expectedRunId)
+        string mcapDirectory, string resultPath, string expectedRunId, string expectedMcapFileName)
     {
         MatchLoopRecordingVerification report;
         try
         {
             using var result = JsonDocument.Parse(await File.ReadAllTextAsync(resultPath).ConfigureAwait(false));
-            report = Verify(mcapDirectory, result.RootElement, expectedRunId);
+            report = Verify(mcapDirectory, result.RootElement, expectedRunId, expectedMcapFileName);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException or InvalidOperationException)
         {
             report = Failure(null, $"Match result could not be read for MCAP verification: {exception.Message}");
         }
@@ -53,26 +61,37 @@ internal static class MatchLoopRecordingVerifier
         {
             report = Failure(report.McapFile,
                 $"Loop-recording verdict could not be added to the existing match result: {exception.Message}",
-                report.VerifiedLoopRecords, report.VerifiedOutcomeRecords);
+                report.VerifiedLoopRecords, report.VerifiedOutcomeRecords, report.Status);
         }
 
         return report;
     }
 
-    internal static MatchLoopRecordingVerification Verify(string mcapDirectory, JsonElement result, string expectedRunId)
+    internal static MatchLoopRecordingVerification Verify(string mcapDirectory, JsonElement result,
+        string expectedRunId, string expectedMcapFileName)
     {
         var errors = new List<string>();
         string? mcapPath = null;
         var verifiedLoops = 0;
         var verifiedOutcomes = 0;
+        var missingUnknownRecords = new List<string>();
         try
         {
             if (!Directory.Exists(mcapDirectory))
                 return Failure(null, "The per-trial MCAP directory does not exist.");
-            var files = Directory.EnumerateFiles(mcapDirectory, "*.mcap", SearchOption.TopDirectoryOnly).ToArray();
-            if (files.Length != 1)
-                return Failure(null, $"Expected exactly one completed MCAP in the per-trial directory; found {files.Length}.");
-            mcapPath = files[0];
+            if (result.ValueKind != JsonValueKind.Object)
+                return Failure(null, "The saved match result root is not a JSON object.");
+            if (!IsSafeMcapFileName(expectedMcapFileName))
+                return Failure(null, "The launch-time expected MCAP file name is invalid.");
+            var resultMcapFileName = ReadString(result, "expectedLoopDiagnosticMcapFile");
+            if (!string.Equals(resultMcapFileName, expectedMcapFileName, StringComparison.Ordinal))
+                errors.Add("The saved completed MCAP file name does not match the launch-time expected name.");
+            mcapPath = Path.Combine(Path.GetFullPath(mcapDirectory), expectedMcapFileName);
+            if (!File.Exists(mcapPath))
+            {
+                errors.Add("The expected completed MCAP file is missing.");
+                return new(false, "failed", expectedMcapFileName, verifiedLoops, verifiedOutcomes, errors);
+            }
 
             var resultRunId = ReadString(result, "runId");
             if (!string.Equals(resultRunId, expectedRunId, StringComparison.Ordinal))
@@ -115,6 +134,11 @@ internal static class MatchLoopRecordingVerifier
                 {
                     using var payload = JsonDocument.Parse(message.Data);
                     var root = payload.RootElement;
+                    if (root.ValueKind != JsonValueKind.Object)
+                    {
+                        errors.Add("A typed loop message root is not a JSON object.");
+                        continue;
+                    }
                     if (!root.TryGetProperty("schemaVersion", out var schemaVersion) ||
                         !schemaVersion.TryGetInt32(out var version) || version != 1)
                     {
@@ -151,6 +175,7 @@ internal static class MatchLoopRecordingVerifier
 
                     var loopName = ReadString(root, "loopName");
                     if (string.IsNullOrWhiteSpace(loopName) || !root.TryGetProperty("iteration", out var iterationValue) ||
+                        iterationValue.ValueKind != JsonValueKind.Number ||
                         !iterationValue.TryGetInt64(out var iteration) || iteration < 1)
                     {
                         errors.Add("The MCAP contains a loop record with an invalid ID.");
@@ -163,7 +188,7 @@ internal static class MatchLoopRecordingVerifier
                         continue;
                     }
                     var sha256 = Convert.ToHexStringLower(SHA256.HashData(message.Data));
-                    if (!string.Equals(sha256, expectedHash, StringComparison.OrdinalIgnoreCase))
+                    if (!string.Equals(sha256, expectedHash.PayloadSha256, StringComparison.OrdinalIgnoreCase))
                         errors.Add($"The MCAP payload for '{loopName}/{iteration}' differs from its saved ledger hash.");
                     if (!root.TryGetProperty("observedAtUtc", out var observedValue) ||
                         !observedValue.TryGetDateTimeOffset(out var observedAt))
@@ -185,35 +210,51 @@ internal static class MatchLoopRecordingVerifier
             foreach (var pair in expectedRecords)
             {
                 if (!messagesById.TryGetValue(pair.Key, out var actual))
-                    errors.Add($"The MCAP is missing ledger record '{pair.Key.LoopName}/{pair.Key.Iteration}'.");
-                else if (!string.Equals(actual.Sha256, pair.Value, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (pair.Value.State == "unknown")
+                        missingUnknownRecords.Add($"{pair.Key.LoopName}/{pair.Key.Iteration}");
+                    else
+                        errors.Add($"The MCAP is missing accepted ledger record '{pair.Key.LoopName}/{pair.Key.Iteration}'.");
+                }
+                else if (!string.Equals(actual.Sha256, pair.Value.PayloadSha256, StringComparison.OrdinalIgnoreCase))
                     errors.Add($"The ledger payload hash differs for '{pair.Key.LoopName}/{pair.Key.Iteration}'.");
             }
 
-            VerifyTail(delivery, "latestAttempt", "latestAttemptUnsendable", expectedRunId,
+            var latestAttemptVerified = VerifyTail(delivery, "latestAttempt", "hasLatestAttempt",
+                "latestAttemptUnsendable", expectedRunId,
                 expectedRecords, messagesById, errors);
-            VerifyTail(delivery, "latestValidObservation", "latestValidObservationUnsendable",
-                expectedRunId, expectedRecords, messagesById, errors);
+            var latestValidObservationVerified = VerifyTail(delivery, "latestValidObservation",
+                "hasLatestValidObservation", "latestValidObservationUnsendable", expectedRunId,
+                expectedRecords, messagesById, errors);
+
+            VerifyConflicts(delivery, errors);
 
             var status = ReadString(result, "status") ?? "";
             var kickoffObtained = result.TryGetProperty("kickoff", out var kickoff) && kickoff.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined);
             var expectedOutcome = WindowsDevelopmentMatch.ClassifyLoopMatchOutcome(status, kickoffObtained);
             if (outcomes.Count != 1 || !string.Equals(outcomes[0].MatchOutcome, expectedOutcome, StringComparison.Ordinal))
                 errors.Add($"Expected exactly one MCAP terminal outcome '{expectedOutcome}', found {outcomes.Count}.");
+
+            if (missingUnknownRecords.Count > 0 && latestAttemptVerified && latestValidObservationVerified && errors.Count == 0)
+                return Partial(Path.GetFileName(mcapPath), verifiedLoops, verifiedOutcomes,
+                    $"Terminal tails are present, but unresolved intermediate records are missing: {string.Join(", ", missingUnknownRecords)}.");
+            foreach (var id in missingUnknownRecords)
+                errors.Add($"The MCAP is missing unresolved ledger record '{id}'.");
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or ArgumentException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or ArgumentException or InvalidOperationException)
         {
             errors.Add($"The completed MCAP could not be verified: {exception.Message}");
         }
 
-        return new(errors.Count == 0, mcapPath is null ? null : Path.GetFileName(mcapPath),
+        return new(errors.Count == 0, errors.Count == 0 ? "complete" : "failed",
+            mcapPath is null ? null : Path.GetFileName(mcapPath),
             verifiedLoops, verifiedOutcomes, errors);
     }
 
-    private static Dictionary<(string LoopName, long Iteration), string> ReadExpectedRecords(
+    private static Dictionary<(string LoopName, long Iteration), (string PayloadSha256, string State)> ReadExpectedRecords(
         JsonElement delivery, string runId, List<string> errors)
     {
-        var expected = new Dictionary<(string, long), string>();
+        var expected = new Dictionary<(string, long), (string PayloadSha256, string State)>();
         if (!delivery.TryGetProperty("records", out var records) || records.ValueKind != JsonValueKind.Array)
         {
             errors.Add("The saved delivery ledger has no records array.");
@@ -222,45 +263,143 @@ internal static class MatchLoopRecordingVerifier
 
         foreach (var record in records.EnumerateArray())
         {
+            if (record.ValueKind != JsonValueKind.Object)
+            {
+                errors.Add("A delivery-ledger row is not a JSON object.");
+                continue;
+            }
+
             var state = ReadString(record, "state");
-            if (state is not ("accepted" or "unknown")) continue;
             var recordRunId = ReadString(record, "runId");
             var loopName = ReadString(record, "loopName");
-            var iteration = record.TryGetProperty("iteration", out var value) && value.TryGetInt64(out var parsed)
+            var iteration = record.TryGetProperty("iteration", out var value) && value.ValueKind == JsonValueKind.Number &&
+                value.TryGetInt64(out var parsed)
                 ? parsed : 0;
             var hash = ReadString(record, "payloadSha256");
             if (!string.Equals(recordRunId, runId, StringComparison.Ordinal) || string.IsNullOrWhiteSpace(loopName) ||
-                iteration < 1 || !IsSha256(hash))
+                iteration < 1 || state is not ("unsent" or "accepted" or "rejected" or "unknown") ||
+                !IsOptionalStringProperty(record, "payloadSha256") ||
+                !TryReadNonnegativeInt(record, "attempts", out _) ||
+                !TryReadOptionalInt(record, "lastHttpStatus") ||
+                !IsOptionalStringProperty(record, "resolution") ||
+                (hash is not null && !IsSha256(hash)) || ((state is "accepted" or "unknown") && !IsSha256(hash)))
             {
-                errors.Add("An accepted or unresolved delivery-ledger entry has an invalid ID, runId, or payload hash.");
+                errors.Add("A delivery-ledger entry has an invalid ID, runId, state, or payload hash.");
                 continue;
             }
-            if (!expected.TryAdd((loopName, iteration), hash!))
+            if ((state is "accepted" or "unknown") &&
+                !expected.TryAdd((loopName!, iteration), (hash!, state)))
                 errors.Add($"The delivery ledger repeats loop ID '{loopName}/{iteration}'.");
         }
         return expected;
     }
 
-    private static void VerifyTail(JsonElement delivery, string tailName, string unsendableName,
+    private static bool VerifyTail(JsonElement delivery, string tailName, string hasTailName, string unsendableName,
         string expectedRunId,
-        IReadOnlyDictionary<(string LoopName, long Iteration), string> expected,
+        IReadOnlyDictionary<(string LoopName, long Iteration), (string PayloadSha256, string State)> expected,
         IReadOnlyDictionary<(string LoopName, long Iteration), (string Sha256, ulong LogTime)> actual,
         List<string> errors)
     {
-        if (delivery.TryGetProperty(unsendableName, out var unsendable) && unsendable.ValueKind == JsonValueKind.True)
+        if (!TryReadBoolean(delivery, hasTailName, out var hasTail) ||
+            !TryReadBoolean(delivery, unsendableName, out var unsendable))
+        {
+            errors.Add($"The {tailName} presence metadata is missing or malformed.");
+            return false;
+        }
+        if (unsendable)
+        {
             errors.Add($"The required {tailName} could not be serialized for delivery.");
-        if (!delivery.TryGetProperty(tailName, out var tail) || tail.ValueKind == JsonValueKind.Null) return;
+            return false;
+        }
+        if (!delivery.TryGetProperty(tailName, out var tail))
+        {
+            errors.Add($"The {tailName} property is missing.");
+            return false;
+        }
+        if (!hasTail && tail.ValueKind == JsonValueKind.Null) return true; // No attempt/observation is distinct from a missing tail.
+        if (!hasTail || tail.ValueKind != JsonValueKind.Object)
+        {
+            errors.Add($"The required {tailName} is missing or has an unexpected JSON type.");
+            return false;
+        }
         var loopName = ReadString(tail, "loopName");
         var runId = ReadString(tail, "runId");
-        var iteration = tail.TryGetProperty("iteration", out var value) && value.TryGetInt64(out var parsed) ? parsed : 0;
+        var iteration = tail.TryGetProperty("iteration", out var value) && value.ValueKind == JsonValueKind.Number &&
+            value.TryGetInt64(out var parsed) ? parsed : 0;
         var hash = ReadString(tail, "payloadSha256");
         if (!string.Equals(runId, expectedRunId, StringComparison.Ordinal) ||
             string.IsNullOrWhiteSpace(loopName) || iteration < 1 || !IsSha256(hash) ||
-            !expected.TryGetValue((loopName!, iteration), out var expectedHash) ||
-            !string.Equals(expectedHash, hash, StringComparison.OrdinalIgnoreCase) ||
+            !expected.TryGetValue((loopName!, iteration), out var expectedRecord) ||
+            !string.Equals(expectedRecord.PayloadSha256, hash, StringComparison.OrdinalIgnoreCase) ||
             !actual.TryGetValue((loopName!, iteration), out var message) ||
             !string.Equals(message.Sha256, hash, StringComparison.OrdinalIgnoreCase))
+        {
             errors.Add($"The required {tailName} is absent or differs from the delivery ledger and MCAP.");
+            return false;
+        }
+        return true;
+    }
+
+    private static void VerifyConflicts(JsonElement delivery, List<string> errors)
+    {
+        if (!delivery.TryGetProperty("conflicts", out var conflicts) || conflicts.ValueKind != JsonValueKind.Array)
+        {
+            errors.Add("The delivery-ledger conflicts field is missing or malformed.");
+            return;
+        }
+        foreach (var conflict in conflicts.EnumerateArray())
+        {
+            if (conflict.ValueKind != JsonValueKind.Object)
+            {
+                errors.Add("A delivery conflict row is not a JSON object.");
+                continue;
+            }
+            var resolution = ReadString(conflict, "resolution");
+            var conflictRunId = ReadString(conflict, "runId");
+            var conflictLoopName = ReadString(conflict, "loopName");
+            var conflictState = ReadString(conflict, "state");
+            var conflictIterationValid = conflict.TryGetProperty("iteration", out var iteration) &&
+                iteration.ValueKind == JsonValueKind.Number && iteration.TryGetInt64(out var parsedIteration) && parsedIteration > 0;
+            var conflictHash = ReadString(conflict, "payloadSha256");
+            if (string.IsNullOrWhiteSpace(conflictRunId) || string.IsNullOrWhiteSpace(conflictLoopName) ||
+                string.IsNullOrWhiteSpace(conflictState) || !conflictIterationValid ||
+                !IsOptionalStringProperty(conflict, "payloadSha256") ||
+                conflictHash is not null && !IsSha256(conflictHash))
+            {
+                errors.Add("A delivery conflict row has malformed identity or content fields.");
+                continue;
+            }
+            if (resolution == "local_id_payload_conflict")
+                errors.Add("A local ID/payload conflict was recorded during delivery.");
+            else if (resolution is null)
+                errors.Add("A delivery conflict row has no string resolution.");
+        }
+    }
+
+    private static bool TryReadNonnegativeInt(JsonElement parent, string propertyName, out int value)
+    {
+        value = 0;
+        return parent.TryGetProperty(propertyName, out var property) && property.ValueKind == JsonValueKind.Number &&
+            property.TryGetInt32(out value) && value >= 0;
+    }
+
+    private static bool TryReadOptionalInt(JsonElement parent, string propertyName) =>
+        parent.TryGetProperty(propertyName, out var property) &&
+        (property.ValueKind == JsonValueKind.Null ||
+         property.ValueKind == JsonValueKind.Number && property.TryGetInt32(out _));
+
+    private static bool IsOptionalStringProperty(JsonElement parent, string propertyName) =>
+        parent.TryGetProperty(propertyName, out var property) &&
+        (property.ValueKind is JsonValueKind.Null or JsonValueKind.String);
+
+    private static bool TryReadBoolean(JsonElement parent, string propertyName, out bool value)
+    {
+        value = false;
+        if (parent.ValueKind != JsonValueKind.Object || !parent.TryGetProperty(propertyName, out var property) ||
+            property.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            return false;
+        value = property.GetBoolean();
+        return true;
     }
 
     private static bool TryToMcapTime(DateTimeOffset timestamp, out ulong nanoseconds)
@@ -276,10 +415,19 @@ internal static class MatchLoopRecordingVerifier
     }
 
     private static string? ReadString(JsonElement parent, string name) =>
-        parent.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(name, out var value) &&
+        value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     private static bool IsSha256(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
 
+    private static bool IsSafeMcapFileName(string value) => !string.IsNullOrWhiteSpace(value) &&
+        string.Equals(Path.GetFileName(value), value, StringComparison.Ordinal) &&
+        string.Equals(Path.GetExtension(value), ".mcap", StringComparison.Ordinal);
+
     private static MatchLoopRecordingVerification Failure(string? file, string error,
-        int verifiedLoops = 0, int verifiedOutcomes = 0) => new(false, file, verifiedLoops, verifiedOutcomes, [error]);
+        int verifiedLoops = 0, int verifiedOutcomes = 0, string status = "failed") =>
+        new(false, status, file, verifiedLoops, verifiedOutcomes, [error]);
+
+    private static MatchLoopRecordingVerification Partial(string? file, int verifiedLoops, int verifiedOutcomes,
+        string explanation) => new(false, "partial", file, verifiedLoops, verifiedOutcomes, [explanation]);
 }

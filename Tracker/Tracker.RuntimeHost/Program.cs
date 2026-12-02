@@ -35,7 +35,8 @@ else
 
     var diagnosticsLogProvider = new McapDiagnosticsLoggerProvider(
         builder.Configuration["Tracker:Diagnostics:DirectoryPath"],
-        matchLoopRunId: builder.Configuration["Testing:Diagnostics:MatchLoop:RunId"]);
+        matchLoopRunId: builder.Configuration["Testing:Diagnostics:MatchLoop:RunId"],
+        completedFileName: builder.Configuration["Tracker:Diagnostics:CompletedFileName"]);
     builder.Services.AddSingleton<IMatchLoopDiagnosticWriter>(diagnosticsLogProvider);
     var host = builder.Build();
     await McapDiagnosticsHostRunner.RunAsync(

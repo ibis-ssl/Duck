@@ -16,13 +16,13 @@ if (args.Length > 0 && args[0] == "--docker-wrapper")
 
 if (args.Length > 0 && args[0] == "--verify-match-loop-recording")
 {
-    if (args.Length != 4)
+    if (args.Length != 5)
     {
-        Console.Error.WriteLine("Usage: Duck.Testing.AppHost --verify-match-loop-recording <mcap-directory> <match-result.json> <run-id>");
+        Console.Error.WriteLine("Usage: Duck.Testing.AppHost --verify-match-loop-recording <mcap-directory> <match-result.json> <run-id> <expected-mcap-file>");
         return 2;
     }
 
-    var report = await MatchLoopRecordingVerifier.VerifyAndPersistAsync(args[1], args[2], args[3]);
+    var report = await MatchLoopRecordingVerifier.VerifyAndPersistAsync(args[1], args[2], args[3], args[4]);
     Console.WriteLine(JsonSerializer.Serialize(report, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
     return report.Passed ? 0 : 1;
 }
@@ -840,6 +840,13 @@ var fixtureManifestPath =
     CraneFixtureManifest.GetDefaultPath(stackId);
 
 var duckRunId = builder.Configuration["Testing:Diagnostics:RunId"] ?? Guid.NewGuid().ToString("N");
+var expectedLoopDiagnosticMcapFile = windowsMatchDirectory is null
+    ? null
+    : builder.Configuration["Testing:WindowsMatch:ExpectedLoopDiagnosticMcapFile"] ??
+      MatchLoopRecordingVerifier.ExpectedMcapFileName(duckRunId);
+if (windowsMatchDirectory is not null && !string.Equals(expectedLoopDiagnosticMcapFile,
+        MatchLoopRecordingVerifier.ExpectedMcapFileName(duckRunId), StringComparison.Ordinal))
+    throw new InvalidOperationException("The launcher expected loop-diagnostic MCAP file name does not match this runId.");
 IReadOnlyList<ComposeBindMount>? windowsMatchMounts = null;
 if (windowsMatchDirectory is not null)
 {
@@ -949,7 +956,8 @@ var baseResources = BaseSimulationResourceRegistration.Add(
             if (windowsMatchDirectory is not null)
             {
                 hostRuntime.WithEnvironment("Tracker__Diagnostics__DirectoryPath",
-                    Path.Combine(windowsMatchDirectory, "loop-diagnostics"));
+                        Path.Combine(windowsMatchDirectory, "loop-diagnostics"))
+                    .WithEnvironment("Tracker__Diagnostics__CompletedFileName", expectedLoopDiagnosticMcapFile);
             }
             hostRuntime.WithEndpoint(
                 port: 10020,
@@ -1107,7 +1115,8 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
             services.GetRequiredService<ResourceNotificationService>(),
             services.GetRequiredService<IHostApplicationLifetime>(),
             services.GetRequiredService<ILogger<WindowsDevelopmentMatch>>(),
-            loopDiagnosticToken));
+            loopDiagnosticToken,
+            expectedLoopDiagnosticMcapFile!));
     }
 }
 var simulatorDependency = builder.CreateResourceBuilder<IResource>(simulator.Resource);

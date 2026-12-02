@@ -36,7 +36,7 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
     /// 起動ごとの一時 MCAP を作成し、正常な Complete 後だけ最終拡張子へ確定する。
     /// </summary>
     public McapDiagnosticsLoggerProvider(string? directoryPath = null, TimeProvider? timeProvider = null,
-        string? matchLoopRunId = null)
+        string? matchLoopRunId = null, string? completedFileName = null)
     {
         this.timeProvider = timeProvider ?? TimeProvider.System;
         this.matchLoopRunId = string.IsNullOrWhiteSpace(matchLoopRunId) ? null : matchLoopRunId;
@@ -46,8 +46,12 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
                 ? directoryPath
                 : Path.Combine(AppContext.BaseDirectory, directoryPath);
         var startedAt = this.timeProvider.GetUtcNow();
+        if (completedFileName is not null && (!string.Equals(Path.GetFileName(completedFileName), completedFileName,
+                StringComparison.Ordinal) || !string.Equals(Path.GetExtension(completedFileName), ".mcap",
+                StringComparison.Ordinal)))
+            throw new ArgumentException("CompletedFileName must be a .mcap base file name.", nameof(completedFileName));
         var baseName = $"duck-diagnostics-{startedAt:yyyyMMddTHHmmssfffZ}-{Environment.ProcessId}-{Guid.NewGuid():N}";
-        completedPath = Path.Combine(resolvedDirectory, $"{baseName}.mcap");
+        completedPath = Path.Combine(resolvedDirectory, completedFileName ?? $"{baseName}.mcap");
         partialPath = $"{completedPath}.partial";
         isFileOutput = true;
         InitializeFileWriter(resolvedDirectory);

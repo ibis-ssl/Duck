@@ -164,7 +164,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
     {
         using var fixture = CreateMatchRecordingFixture(status, writeLoopRecord: true);
         var result = MatchLoopRecordingVerifier.Verify(fixture.DirectoryPath, fixture.Result.RootElement,
-            fixture.RunId);
+            fixture.RunId, fixture.McapFileName);
 
         Assert.True(result.Passed, string.Join("; ", result.Errors));
         Assert.Equal(1, result.VerifiedLoopRecords);
@@ -179,7 +179,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
             mcapRunId: "different-run");
 
         var result = MatchLoopRecordingVerifier.Verify(fixture.DirectoryPath, fixture.Result.RootElement,
-            fixture.RunId);
+            fixture.RunId, fixture.McapFileName);
 
         Assert.False(result.Passed);
         Assert.Contains(result.Errors, error => error.Contains("runId", StringComparison.OrdinalIgnoreCase));
@@ -192,7 +192,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
             deliveryWriterGeneration: "different-writer-generation");
 
         var result = MatchLoopRecordingVerifier.Verify(fixture.DirectoryPath, fixture.Result.RootElement,
-            fixture.RunId);
+            fixture.RunId, fixture.McapFileName);
 
         Assert.False(result.Passed);
         Assert.Contains(result.Errors, error => error.Contains("writer generation", StringComparison.OrdinalIgnoreCase));
@@ -204,11 +204,109 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         using var fixture = CreateMatchRecordingFixture("passed", writeLoopRecord: false);
 
         var result = MatchLoopRecordingVerifier.Verify(fixture.DirectoryPath, fixture.Result.RootElement,
-            fixture.RunId);
+            fixture.RunId, fixture.McapFileName);
 
         Assert.False(result.Passed);
-        Assert.Contains(result.Errors, error => error.Contains("missing ledger record", StringComparison.Ordinal));
+        Assert.Contains(result.Errors, error => error.Contains("missing accepted ledger record", StringComparison.Ordinal));
         Assert.Contains(result.Errors, error => error.Contains("latestAttempt", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void NoValidObservationIsDistinctFromMissingDeclaredObservationTail()
+    {
+        using var noObservation = CreateMatchRecordingFixture("start_failed", writeLoopRecord: true,
+            includeLatestValidObservationTail: false, hasLatestValidObservation: false);
+        var noObservationResult = MatchLoopRecordingVerifier.Verify(noObservation.DirectoryPath,
+            noObservation.Result.RootElement, noObservation.RunId, noObservation.McapFileName);
+        Assert.True(noObservationResult.Passed, string.Join("; ", noObservationResult.Errors));
+
+        using var missingTail = CreateMatchRecordingFixture("passed", writeLoopRecord: true,
+            includeLatestValidObservationTail: false, hasLatestValidObservation: true);
+        var missingTailResult = MatchLoopRecordingVerifier.Verify(missingTail.DirectoryPath,
+            missingTail.Result.RootElement, missingTail.RunId, missingTail.McapFileName);
+        Assert.False(missingTailResult.Passed);
+        Assert.Contains(missingTailResult.Errors, error => error.Contains("latestValidObservation", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void NoLoopAttemptIsDistinctFromMissingLatestAttemptTail()
+    {
+        using var noAttempt = CreateMatchRecordingFixture("start_failed", writeLoopRecord: false,
+            noLoopAttempts: true);
+        var noAttemptResult = MatchLoopRecordingVerifier.Verify(noAttempt.DirectoryPath,
+            noAttempt.Result.RootElement, noAttempt.RunId, noAttempt.McapFileName);
+        Assert.True(noAttemptResult.Passed, string.Join("; ", noAttemptResult.Errors));
+
+        using var missingTail = CreateMatchRecordingFixture("start_failed", writeLoopRecord: true,
+            includeLatestAttemptTail: false, hasLatestAttempt: true);
+        var missingTailResult = MatchLoopRecordingVerifier.Verify(missingTail.DirectoryPath,
+            missingTail.Result.RootElement, missingTail.RunId, missingTail.McapFileName);
+        Assert.False(missingTailResult.Passed);
+        Assert.Contains(missingTailResult.Errors, error => error.Contains("latestAttempt", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void MalformedLedgerRowsReturnDiagnosticFailureInsteadOfThrowing()
+    {
+        using var fixture = CreateMatchRecordingFixture("passed", writeLoopRecord: true, malformedLedgerRow: true);
+
+        var result = MatchLoopRecordingVerifier.Verify(fixture.DirectoryPath, fixture.Result.RootElement,
+            fixture.RunId, fixture.McapFileName);
+
+        Assert.False(result.Passed);
+        Assert.Contains(result.Errors, error => error.Contains("delivery-ledger row", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void MalformedLedgerFieldTypeReturnsDiagnosticFailureInsteadOfThrowing()
+    {
+        using var fixture = CreateMatchRecordingFixture("passed", writeLoopRecord: true,
+            malformedLedgerFieldType: true);
+
+        var result = MatchLoopRecordingVerifier.Verify(fixture.DirectoryPath, fixture.Result.RootElement,
+            fixture.RunId, fixture.McapFileName);
+
+        Assert.False(result.Passed);
+        Assert.Contains(result.Errors, error => error.Contains("invalid ID, runId, state, or payload hash", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void LocalIdPayloadConflictFailsRecordingVerification()
+    {
+        using var fixture = CreateMatchRecordingFixture("passed", writeLoopRecord: true,
+            localIdPayloadConflict: true);
+
+        var result = MatchLoopRecordingVerifier.Verify(fixture.DirectoryPath, fixture.Result.RootElement,
+            fixture.RunId, fixture.McapFileName);
+
+        Assert.False(result.Passed);
+        Assert.Contains(result.Errors, error => error.Contains("local ID/payload conflict", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void MissingUnknownIntermediateWithMatchingTailsIsReportedAsPartial()
+    {
+        using var fixture = CreateMatchRecordingFixture("passed", writeLoopRecord: true,
+            includeMissingUnknownIntermediate: true);
+
+        var result = MatchLoopRecordingVerifier.Verify(fixture.DirectoryPath, fixture.Result.RootElement,
+            fixture.RunId, fixture.McapFileName);
+
+        Assert.False(result.Passed);
+        Assert.Equal("partial", result.Status);
+        Assert.Contains(result.Errors, error => error.Contains("intermediate records are missing", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ReadbackUsesTheLaunchTimeCompletedFileName()
+    {
+        using var fixture = CreateMatchRecordingFixture("passed", writeLoopRecord: true);
+
+        var result = MatchLoopRecordingVerifier.Verify(fixture.DirectoryPath, fixture.Result.RootElement,
+            fixture.RunId, "duck-match-loop-other-run.mcap");
+
+        Assert.False(result.Passed);
+        Assert.Contains(result.Errors, error => error.Contains("expected completed MCAP file", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -218,7 +316,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
             writeOutcomeRecord: false);
 
         var result = MatchLoopRecordingVerifier.Verify(fixture.DirectoryPath, fixture.Result.RootElement,
-            fixture.RunId);
+            fixture.RunId, fixture.McapFileName);
 
         Assert.False(result.Passed);
         Assert.Contains(result.Errors, error => error.Contains("terminal outcome", StringComparison.Ordinal));
@@ -232,7 +330,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         await File.WriteAllBytesAsync(resultPath, JsonSerializer.SerializeToUtf8Bytes(fixture.Result.RootElement));
 
         var report = await MatchLoopRecordingVerifier.VerifyAndPersistAsync(
-            fixture.DirectoryPath, resultPath, fixture.RunId);
+            fixture.DirectoryPath, resultPath, fixture.RunId, fixture.McapFileName);
 
         using var saved = JsonDocument.Parse(await File.ReadAllTextAsync(resultPath));
         Assert.True(report.Passed, string.Join("; ", report.Errors));
@@ -241,12 +339,19 @@ public sealed class RuntimeMatchLoopDiagnosticTests
     }
 
     private static MatchRecordingFixture CreateMatchRecordingFixture(string status, bool writeLoopRecord,
-        string? mcapRunId = null, bool writeOutcomeRecord = true, string? deliveryWriterGeneration = null)
+        string? mcapRunId = null, bool writeOutcomeRecord = true, string? deliveryWriterGeneration = null,
+        bool includeLatestAttemptTail = true, bool hasLatestAttempt = true,
+        bool includeLatestValidObservationTail = true, bool hasLatestValidObservation = true,
+        bool includeMissingUnknownIntermediate = false, bool localIdPayloadConflict = false,
+        bool malformedLedgerRow = false, bool malformedLedgerFieldType = false,
+        bool noLoopAttempts = false)
     {
         var directory = Directory.CreateTempSubdirectory("duck-loop-verification-");
         var runId = "expected-loop-verification-run";
+        var mcapFileName = MatchLoopRecordingVerifier.ExpectedMcapFileName(runId);
         var writerRunId = mcapRunId ?? runId;
-        var provider = new McapDiagnosticsLoggerProvider(directory.FullName, matchLoopRunId: writerRunId);
+        var provider = new McapDiagnosticsLoggerProvider(directory.FullName, matchLoopRunId: writerRunId,
+            completedFileName: mcapFileName);
         var observedAt = DateTimeOffset.UtcNow.AddSeconds(-2);
         var payload = JsonSerializer.SerializeToUtf8Bytes(new
         {
@@ -279,10 +384,38 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         provider.Complete(hostSucceeded: true);
 
         var recordHash = Convert.ToHexStringLower(SHA256.HashData(payload));
+        var ledgerRecords = new List<object>();
+        if (!noLoopAttempts)
+            ledgerRecords.Add(new { runId, loopName = "continuation", iteration = 7L,
+                payloadSha256 = recordHash, state = "accepted", attempts = 1,
+                lastHttpStatus = 200, resolution = (string?)null });
+        if (includeMissingUnknownIntermediate)
+        {
+            var intermediate = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                schemaVersion = 1,
+                kind = "loop",
+                runId,
+                loopName = "continuation",
+                iteration = 6,
+                matchOutcome = "in_progress",
+                observedAtUtc = observedAt.AddMilliseconds(-20),
+                record = new { decision = "unconfirmed_intermediate" },
+            }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            ledgerRecords.Add(new { runId, loopName = "continuation", iteration = 6L,
+                payloadSha256 = Convert.ToHexStringLower(SHA256.HashData(intermediate)), state = "unknown",
+                attempts = 1, lastHttpStatus = 503, resolution = "response_unknown" });
+        }
+        if (malformedLedgerRow) ledgerRecords.Add("malformed-ledger-row");
+        if (malformedLedgerFieldType) ledgerRecords.Add(new { runId, loopName = "malformed",
+            iteration = "not-an-integer", payloadSha256 = new string('a', 64), state = "unknown",
+            attempts = 1, lastHttpStatus = 503, resolution = "response_unknown" });
+        var tail = new { runId, loopName = "continuation", iteration = 7L, payloadSha256 = recordHash };
         var resultJson = JsonSerializer.SerializeToUtf8Bytes(new
         {
             status,
             runId,
+            expectedLoopDiagnosticMcapFile = mcapFileName,
             kickoff = status == "passed" ? new { atUtc = observedAt } : null,
             loopDiagnosticDelivery = new
             {
@@ -290,29 +423,30 @@ public sealed class RuntimeMatchLoopDiagnosticTests
                 enqueued = 1,
                 rejected = 0,
                 deliveryFailures = 0,
-                records = new[]
-                {
-                    new { runId, loopName = "continuation", iteration = 7L,
-                        payloadSha256 = recordHash, state = "accepted", attempts = 1,
-                        lastHttpStatus = 200, resolution = (string?)null },
-                },
-                conflicts = Array.Empty<object>(),
-                latestAttempt = new { runId, loopName = "continuation", iteration = 7L, payloadSha256 = recordHash },
-                latestValidObservation = new { runId, loopName = "continuation", iteration = 7L, payloadSha256 = recordHash },
+                records = ledgerRecords,
+                conflicts = localIdPayloadConflict
+                    ? new object[] { new { runId, loopName = "continuation", iteration = 7L,
+                        payloadSha256 = new string('a', 64), state = "rejected", resolution = "local_id_payload_conflict" } }
+                    : Array.Empty<object>(),
+                latestAttempt = !noLoopAttempts && includeLatestAttemptTail ? tail : null,
+                latestValidObservation = !noLoopAttempts && includeLatestValidObservationTail ? tail : null,
+                hasLatestAttempt = !noLoopAttempts && hasLatestAttempt,
+                hasLatestValidObservation = !noLoopAttempts && hasLatestValidObservation,
                 latestAttemptUnsendable = false,
                 latestValidObservationUnsendable = false,
             },
         }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
-        return new MatchRecordingFixture(directory, JsonDocument.Parse(resultJson), runId, expectedOutcome);
+        return new MatchRecordingFixture(directory, JsonDocument.Parse(resultJson), runId, expectedOutcome, mcapFileName);
     }
 
     private sealed class MatchRecordingFixture(DirectoryInfo directory, JsonDocument result, string runId,
-        string expectedOutcome) : IDisposable
+        string expectedOutcome, string mcapFileName) : IDisposable
     {
         public string DirectoryPath { get; } = directory.FullName;
         public JsonDocument Result { get; } = result;
         public string RunId { get; } = runId;
         public string ExpectedOutcome { get; } = expectedOutcome;
+        public string McapFileName { get; } = mcapFileName;
 
         public void Dispose()
         {

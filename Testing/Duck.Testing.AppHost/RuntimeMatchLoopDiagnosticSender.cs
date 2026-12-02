@@ -177,6 +177,7 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
                         entry.LastHttpStatus, entry.Resolution))
                     .ToArray(), deliveryConflicts.Values.ToArray(),
                 ToSnapshotTail(latestAttempt), ToSnapshotTail(latestValidObservation),
+                hasLatestAttempt, hasLatestValidObservation,
                 latestAttemptUnsendable, latestValidObservationUnsendable);
         }
     }
@@ -579,6 +580,7 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         long DeliveryFailures, IReadOnlyList<MatchLoopDeliveryRecord> Records,
         IReadOnlyCollection<MatchLoopDeliveryConflict> Conflicts,
         MatchLoopDeliveryTail? LatestAttempt, MatchLoopDeliveryTail? LatestValidObservation,
+        bool HasLatestAttempt, bool HasLatestValidObservation,
         bool LatestAttemptUnsendable, bool LatestValidObservationUnsendable);
 
     internal sealed record MatchLoopDeliveryTail(string RunId, string LoopName, long Iteration, string PayloadSha256);
