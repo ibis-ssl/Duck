@@ -709,7 +709,7 @@ CaptureOn の比較ログがある場合、`Tracker.CaptureReplay` は session f
 
 ## 練習用の観測領域（課題27）
 
-状態: 提案中。対象は[課題27](https://github.com/ibis-ssl/Duck/issues/27)であり、この節は実装済みの契約を示すものではない。
+関連課題: [課題27](https://github.com/ibis-ssl/Duck/issues/27)
 
 ### 目的
 
