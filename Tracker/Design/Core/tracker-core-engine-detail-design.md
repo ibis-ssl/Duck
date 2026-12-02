@@ -2,6 +2,12 @@
 
 本書で raw vision は SSL-Vision の検出情報を指す。カメラの画像や動画そのものではない。
 
+## 概要と全体図上の担当範囲
+
+本書は追跡更新の内部を扱います。受信済みの入力を受け、設定・形状を反映し、観測を保留または確定します。確定結果とイベントは結果の反映へ渡ります。
+
+![全体図上の担当範囲（追跡エンジンの詳細設計）](tracker-core-engine-detail-scope.dio.svg)
+
 ## 目的
 
 本書は `Tracker.Core` 追跡エンジンの現行構成と実行順序、挙動を維持するための制約、受け入れ条件と対応テストを定める。
@@ -25,10 +31,6 @@
 ## 実装方針
 
 全体の入出力は [トラッカー全体設計のデータの流れ](tracker-architecture-plan.md#データの流れ) を参照する。本書はそのうち `TrackerEngine.Update`、`TrackerFrame`、`TrackerPacketGenerator` の内部責務を分け、公開境界と挙動を維持する設計である。
-
-### 全体図上の担当範囲
-
-共通図は[全体図](tracker-core-overview.dio.svg)です。本書はその `input` → `engine` → `result`（`TrackerCoordinator.DispatchResult`）を担当し、`TrackerEngine.Update` が返す `TrackerUpdateResult` の設定・形状の更新、観測の保留・確定を詳述します。確定結果は `result` から `store` / `packet` / `notify` へ渡ります。次の図工程ではこの範囲を目立たせ、隣接する結果公開の処理も残したページ別図 `tracker-core-engine-detail-scope.dio.svg` を追加します。この予定名へのリンクはまだ作りません。
 
 ![検出情報を含む追跡更新の全体](tracker-engine-update.dio.svg)
 

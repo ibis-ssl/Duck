@@ -6,11 +6,9 @@
 
 画面表示のデータ経路と受け入れ条件・テストを対応づける。条件ごとに対象処理、前提入力、期待結果が追えるようにする。
 
-共通図は[全体図](tracker-core-overview.dio.svg)です。次の作図では表の対象を目立たせ、前後の経路と他の処理も残したページ別図を追加します。予定名は引き継ぎ用で、まだ参照リンクを置きません。
+![全体図上の担当範囲（表示・受け入れ条件・テスト）](tracker-architecture-verification-scope.dio.svg)
 
-| 図の対象 | 入口・出口とつながり | 次の図のファイル名（予定） |
-| --- | --- | --- |
-| `input`（`TrackerCoordinator.ProcessPacket`） → `engine`（`TrackerEngine.Update`） → `result`（`TrackerCoordinator.DispatchResult`） → `store`（最新の追跡結果を保持）／`packet`（公式形式を生成・配信）／`notify`（登録先へ通知） → `display`（診断と画面表示） | 表示の流れと結果が観測できる終点を示し、受け入れ条件・テストを対応づける。 | `tracker-architecture-verification-scope.dio.svg` |
+診断と画面表示は保持された最新結果を参照します。受け入れ条件は、その結果を作る追跡更新や公式形式の出力も対象とします。
 
 ## UI 方針
 

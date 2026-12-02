@@ -6,11 +6,9 @@
 
 ホストが設定値を読み込み、設定名と上書き値を解決して追跡・配信へ渡す経路と、実行中の切り替えを扱う。設定表は同梱例と実装既定値を区別する。
 
-共通図は[全体図](tracker-core-overview.dio.svg)です。次の作図では表の対象を目立たせ、前後の経路と他の処理も残したページ別図を追加します。予定名は引き継ぎ用で、まだ参照リンクを置きません。
+![全体図上の担当範囲（設定とその切り替え）](tracker-architecture-settings-scope.dio.svg)
 
-| 図の対象 | 入口・出口とつながり | 次の図のファイル名（予定） |
-| --- | --- | --- |
-| `runtime`・`debug`（設定の読込・選択） → `input`（`TrackerCoordinator.ProcessPacket`）／`engine`（`TrackerEngine.Update`） → `result`（`TrackerCoordinator.DispatchResult`） → `reset`（最新結果を消去／`SwitchActiveProfile`・`ClearLatestFrame`）または `store`／`packet`／`notify` | 選択・解決した設定を追跡処理に渡す。切替イベントは `reset` に進み、確定結果は `store`／`packet`／`notify` に進む。 | `tracker-architecture-settings-scope.dio.svg` |
+ホストで解決した設定は追跡更新で使われます。実行中の設定切替では初期化が発生し、配信設定は切替の経路に応じて適用されます。
 
 ## 設定
 
@@ -72,6 +70,26 @@
 
 1. `appsettings` と設定値のバインドにより、すべての設定を外部から指定可能にする
 2. 実行時設定保存領域を追加し、UI から変更した値を `TrackerCoordinator` が再読込できるようにする
+
+### 設定の読み込み・選択・適用
+
+DebugHost の起動時に選ぶ設定と、実行中の切り替えで追跡・配信・受信へ反映する順序を示す。
+
+![設定の読み込み・選択・適用](tracker-architecture-settings.dio.svg)
+
+| 図の処理・条件・結果 | 担当クラスと関数 | 意味 |
+| --- | --- | --- |
+| 起動時の設定を読み込む | [DebugHost の `Program.cs`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.DebugHost/Program.cs#L44-L63) | `Tracker` と `VisionReceiver` を読み、`ActiveProfileName` を起動時に使う。 |
+| 実行中の設定名・上書き値を受け取る | [`TrackerProfileRequestService.RequestProfileSwitch`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.DebugHost/Tracking/TrackerProfileRequestService.cs#L16-L25) | 要求された設定名と任意の上書き値を設定の解決に渡す。 |
+| 選択した設定と上書き値を解決 | [`TrackerConfigurationResolver.Resolve`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.DebugHost/Tracking/TrackerConfigurationResolver.cs#L16-L68) | 設定名と上書き値から追跡設定と配信設定を作る。 |
+| 起動時の適用？ | [DebugHost の `Program.cs`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.DebugHost/Program.cs#L51-L79)、[`TrackerProfileRequestService.RequestProfileSwitch`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.DebugHost/Tracking/TrackerProfileRequestService.cs#L16-L25) | 起動時は初期設定に使う。実行中は切替要求として処理する。 |
+| 起動時の追跡設定・配信先を反映 / 同名の受信元設定があれば適用 | [`TrackerCoordinator`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L27-L45) のコンストラクター、[`VisionReceiverConfigurationResolver.Resolve`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.DebugHost/Vision/VisionReceiverConfigurationResolver.cs#L5-L29) | 追跡の初期設定を保持し、配信先を設定する。SSL-Vision の受信元は、同名の設定があれば個別の値を受信側の既定値に重ねる。 |
+| 適用待ちの設定を保持し、更新へ渡す | [`TrackerCoordinator.RequestProfileSwitch`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L65-L97)、[`TrackerCoordinator.PromotePendingRequest`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.Core/Runtime/TrackerCoordinator.ProfileSwitch.cs#L35-L50) | 適用待ちの要求を 1 件保持し、更新に使う設定を固定して渡す。 |
+| 更新の先頭で新設定へ切り替え、追跡状態を初期化 | [`TrackerEngine.Update`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40-L63) | `ProfileSwitched` を結果に積む。以降の観測処理には新しい設定を使う。 |
+| `ProfileSwitched` を受け、配信先と現在の設定名を反映 | [`TrackerCoordinator.ApplyProfileSwitch`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.Core/Runtime/TrackerCoordinator.ProfileSwitch.cs#L11-L29)、[`UdpTrackerPacketPublisher.ApplyConfiguration`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.Core/Runtime/UdpTrackerPacketPublisher.cs#L27-L42)、[`TrackedSnapshotStore.SwitchActiveProfile`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.Core/Runtime/TrackedSnapshotStore.cs#L69-L76) | 処理中の要求を適用済みに反映し、配信先と設定名を切り替えて最新結果を消去する。その後 `OnProfileSwitched` を通知する。 |
+| 通知後に SSL-Vision の受信元設定を解決・反映 | [`VisionReceiverProfileSwitchObserver.OnProfileSwitched`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.DebugHost/Vision/VisionReceiverProfileSwitchObserver.cs#L10-L14)、[`VisionReceiverConfigurationResolver.Resolve`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.DebugHost/Vision/VisionReceiverConfigurationResolver.cs#L5-L29)、[`VisionReceiverRuntimeOptionsStore.ApplyConfiguration`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.DebugHost/Vision/VisionReceiverRuntimeOptionsStore.cs#L22-L41) | 通知された設定名で受信元設定を解決し、受信側へ渡す。 |
+| 受信元設定が変わった？ / 現在の UDP 受信を続ける | [`VisionReceiverRuntimeOptionsStore.ApplyConfiguration`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.DebugHost/Vision/VisionReceiverRuntimeOptionsStore.cs#L22-L41) | 受信元設定が同じなら現在の受信を続ける。変更があれば現在の受信を中断する。 |
+| 新しい設定で UDP 受信を再開 | [`VisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L65-L91) | 更新された受信元設定から UDP ソケットを作り直す。変更通知で受信を中断する処理は [受信ループの該当箇所](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L133-L137) にある。 |
 
 ### 設定プロファイルの切り替え
 

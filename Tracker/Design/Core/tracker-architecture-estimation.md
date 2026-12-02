@@ -6,11 +6,23 @@
 
 観測されたロボットとボールをカメラごとに追跡し、時系列と状態推定を統合して確定可能なフィールド状態を作る。入口は検出情報、出口は `TrackerEngine.Update` が返す確定状態と派生イベントである。
 
-共通図は[全体図](tracker-core-overview.dio.svg)です。次の作図では表の対象を目立たせ、前後の経路と他の処理も残したページ別図を追加します。予定名は引き継ぎ用で、まだ参照リンクを置きません。
+![全体図上の担当範囲（ロボット・ボールの追跡とカメラ統合）](tracker-architecture-estimation-scope.dio.svg)
 
-| 図の対象 | 入口・出口とつながり | 次の図のファイル名（予定） |
+受信済みの検出情報を `TrackerEngine.Update` が受け取り、観測を時刻でまとめます。確定する組ごとにカメラ別の状態を更新・統合し、確定した状態と派生イベントを結果の反映へ渡します。
+
+### 検出情報から追跡結果まで
+
+![検出情報から追跡結果まで](tracker-architecture-estimation-flow.dio.svg)
+
+| 図の処理・状態 | 担当クラスと関数 | 結果 |
 | --- | --- | --- |
-| `input`（受信済み入力を渡す／`TrackerCoordinator.ProcessPacket`） → `engine`（追跡を更新／`TrackerEngine.Update`） → `result`（イベント順に結果を反映／`TrackerCoordinator.DispatchResult`） | 受信済み入力を追跡処理に渡し、確定状態と派生イベントを返す。カメラ統合・推定の内部を詳述する。 | `tracker-architecture-estimation-scope.dio.svg` |
+| 検出情報を受け取る | [`TrackerEngine.Update`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40) | 遅延判定を通過した検出情報を保持する。 |
+| 観測を時刻順にまとめる | [`TrackerEngine.FlushCommittedFrames`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L11) | 観測時刻で並べ、統合の時間幅で組にする。 |
+| 確定できる観測の組がある？ | [`TrackerEngine.FlushCommittedFrames`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L11) | 確定境界までに閉じた組を選ぶ。形状の大幅変更による強制確定では残っている組を選ぶ。 |
+| 確定結果なし | [`TrackerEngine.FlushCommittedFrames`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L11) | 未確定の組は保留する。初期化イベントまで抑止するわけではない。 |
+| カメラごとの状態を更新 | [`TrackerEngine.UpdateCameraBallTrackStates`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L11)、[`TrackerEngine.UpdateCameraRobotTrackStates`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTracking.cs#L11) | 観測との対応付けに応じて、カメラ別のボール・ロボットの状態を更新する。 |
+| 複数カメラの状態を統合 | [`TrackerEngine.CollectMergedBallStates`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L193)、[`TrackerEngine.CollectMergedRobotStates`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTracking.cs#L414) | カメラ別の状態から出力候補を集める。 |
+| 確定状態とイベントを返す | [`TrackerEngine.CommitGroup`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L101)、[`TrackerEngine.Update`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40) | 観測の組ごとの確定状態とイベントを `TrackerUpdateResult` で返す。 |
 
 ## アルゴリズム設計
 
@@ -163,8 +175,8 @@ TIGERs 由来で重視する点:
 | --- | --- | --- |
 | `BallTrackState を保持` | 状態・入力・出力 | 既存のカメラ別追跡状態。 |
 | `カメラ別の追跡状態を更新` | [`TrackerEngine.UpdateCameraBallTrackStates`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L11) | 確定する観測の組ごとに更新する。 |
-| `既存 track に割り当てた` | [`TrackerEngine.UpdateCameraBallTrackStates`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L11) | 対応付けを済ませた観測の有無を調べる。 |
-| `観測で補正｜例 1.100 s` | [`CreateObservedBallTrackState`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L113) | 既存の同じ追跡 ID の状態を予測し、観測で補正する。 |
+| `既存 track に割り当てた ボール観測あり？` | [`TrackerEngine.UpdateCameraBallTrackStates`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L11) | 対応付けを済ませた観測の有無を調べる。 |
+| `観測で補正｜例 1.100 s` | [`TrackerEngine.CreateObservedBallTrackState`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L113) | 既存の同じ追跡 ID の状態を予測し、観測で補正する。 |
 | `観測なし｜例 1.050 s` | [`TrackerEngine.CreatePredictedBallTrackState`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L139) | 観測が欠落した状態を予測し、可視性と品質を減衰する。 |
 | `予測結果があり Visibility > 0.01？` | [`TrackerEngine.UpdateCameraBallTrackStates`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L11) | 寿命超過による予測結果なし、または可視性 0.01 以下なら削除する。 |
 | `camera-local track を削除` | [`TrackerEngine.UpdateCameraBallTrackStates`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L11) | カメラ別の追跡一覧から取り除く。 |

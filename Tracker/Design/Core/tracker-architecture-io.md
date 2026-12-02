@@ -6,11 +6,9 @@
 
 ホストの入力から追跡結果の保持・公式形式の配信・通知までを扱う。受信源と後続処理の境界、記録と配信の担当を分ける。
 
-共通図は[全体図](tracker-core-overview.dio.svg)です。次の作図では表の対象を目立たせ、前後の経路と他の処理も残したページ別図を追加します。予定名は引き継ぎ用で、まだ参照リンクを置きません。
+![全体図上の担当範囲（入力・出力と通信経路）](tracker-architecture-io-scope.dio.svg)
 
-| 図の対象 | 入口・出口とつながり | 次の図のファイル名（予定） |
-| --- | --- | --- |
-| `runtime`（RuntimeHost／`RuntimeHostOperationLoop`）・`debug`（DebugHost／`VisionReceiverService`） → `input`（受信済み入力を渡す／`TrackerCoordinator.ProcessPacket`） → `engine`（追跡を更新／`TrackerEngine.Update`） → `result`（`TrackerCoordinator.DispatchResult`） → `store`（`TrackedSnapshotStore`）／`packet`（`PublishFrame`）／`notify`（`NotifyObservers`） → `display`（診断・画面表示）／`udp`（UDP送信先）／`obs`（`ITrackerObserver`） | RuntimeHost と DebugHost から入力を受け、結果を保持・配信・通知する経路とホスト／追跡処理／外部出力の境界を詳述する。 | `tracker-architecture-io-scope.dio.svg` |
+両ホストから追跡へ入力を渡します。確定結果の保持、公式形式の配信、通知はそれぞれ別の宛先に届きます。
 
 ## 実装詳細
 
@@ -164,8 +162,7 @@
 | `受信バイト列をデコード` | [`VisionReceiverService.DecodeDatagram`](https://github.com/ibis-ssl/Duck/blob/a02d31eda59250e6bc53ec79ca017a72b168703b/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L154-L170) | 受信バイト列を `SSL_WrapperPacket` に変換する。 |
 | `デコード成功？` | [`VisionReceiverService.DecodeDatagram`](https://github.com/ibis-ssl/Duck/blob/a02d31eda59250e6bc53ec79ca017a72b168703b/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L154-L170)、[`VisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/a02d31eda59250e6bc53ec79ca017a72b168703b/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L120-L130) | 成功した場合だけ入力を保持する。失敗した場合は診断に記録し、この入力を終了する。 |
 | `この入力を終了（デコード失敗）` | [`VisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/a02d31eda59250e6bc53ec79ca017a72b168703b/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L121-L127) | 保持や追跡に進まず、次の受信へ移る。 |
-| `デコードできた入力をメモリーに反映` | [`VisionPacketStore.StorePacket`](https://github.com/ibis-ssl/Duck/blob/a02d31eda59250e6bc53ec79ca017a72b168703b/Tracker/Tracker.DebugHost/Vision/VisionPacketStore.cs#L56) | 入力を診断や表示用に保持する。 |
-| `SSL_WrapperPacket｜検出・形状・両方` | 状態・入力・出力 | 検出、形状、または両方を持つ受信入力。 |
+| `デコードできた入力をメモリーに反映` | [`VisionPacketStore.StorePacket`](https://github.com/ibis-ssl/Duck/blob/a02d31eda59250e6bc53ec79ca017a72b168703b/Tracker/Tracker.DebugHost/Vision/VisionPacketStore.cs#L56) | 検出、形状、または両方を持つ `SSL_WrapperPacket` を診断や表示用に保持する。 |
 | `追跡が有効？` | [`VisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/a02d31eda59250e6bc53ec79ca017a72b168703b/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L128-L131) | 入力を保持した後、追跡が有効な場合だけ追跡処理に渡す。 |
 | `この入力を終了（追跡無効）` | [`VisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/a02d31eda59250e6bc53ec79ca017a72b168703b/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L128-L131) | 表示用の入力を保持した状態で次の受信へ移る。 |
 | `受信入力を追跡へ渡す` | [`TrackerCoordinator.ProcessPacket`](https://github.com/ibis-ssl/Duck/blob/a02d31eda59250e6bc53ec79ca017a72b168703b/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L51) | デコード済みの入力を追跡処理へ渡す。 |
@@ -174,15 +171,15 @@
 | `追跡処理｜観測入力 または 制御専用 Update` | [`TrackerCoordinator.ExecuteUpdates`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L100)、[`TrackerEngine.Update`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40) | 観測入力または制御専用で更新を行う。 |
 | `返されたイベントを順に処理` | [`TrackerCoordinator.DispatchResult`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11) | 確定件数と独立にイベント列を順に処理する。 |
 | `このイベントは対応フレームのある WorldFrameCommitted？` | [`TrackerCoordinator.DispatchResult`](https://github.com/ibis-ssl/Duck/blob/a02d31eda59250e6bc53ec79ca017a72b168703b/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L26-L34)、[`TrackerCoordinator.TryGetFrame`](https://github.com/ibis-ssl/Duck/blob/a02d31eda59250e6bc53ec79ca017a72b168703b/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L82-L94) | イベント種別と、番号に対応する確定済みの追跡フレームがそろえば公開処理へ進む。 |
-| `このイベントから公式形式は生成しない` | 状態・入力・出力 | 確定なしでも初期化通知を処理する。 |
+| `このイベントから公式形式は生成しない` | [`TrackerCoordinator.DispatchResult`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L15-L56) | 種別に応じて処理し、次のイベントへ進む。確定 0 件でも初期化イベントは処理する。 |
 | `最新結果をメモリーに保持（診断・表示）` | [`TrackedSnapshotStore.UpdateLatestFrame`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackedSnapshotStore.cs#L44) | 確定分ごとに最新結果をメモリに保持する。 |
-| `公式形式を生成・公開` | [`TrackerCoordinator.PublishFrame`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L60)、[`TrackerPacketGenerator.Generate`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Proto/TrackerPacketGenerator.cs#L39) | 確定結果を公式形式に変換し、送信処理へ渡す。 |
-| `送信有効時だけ UDP マルチキャストへ送信` | [`UdpTrackerPacketPublisher.Publish`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/UdpTrackerPacketPublisher.cs#L70) | 送信が有効なら UDP へ出力する。 |
-| `外部出力｜TrackerWrapperPacket` | 状態・入力・出力 | 生成した公式形式のパケット。 |
-| `イベント条件に応じ登録先へ通知` | [`TrackerCoordinator.NotifyObservers`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L74) | 確定イベントの通知は、最新結果の保持と公式形式の生成・送信処理の後に行う。ほかのイベントはそれぞれの条件に応じて通知する。 |
+| `公式形式を生成して送信処理へ渡す` | [`TrackerCoordinator.PublishFrame`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L60-L72)、[`TrackerPacketGenerator.Generate`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.Core/Proto/TrackerPacketGenerator.cs#L39) | 確定結果を公式形式へ変換し、送信処理を呼び出す。 |
+| `UDP 送信が有効？` | [`UdpTrackerPacketPublisher.Publish`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.Core/Runtime/UdpTrackerPacketPublisher.cs#L70-L77) | 有効なら UDP 送信へ進む。無効なら送信処理から戻り、確定イベントの通知へ進む。 |
+| `UDP マルチキャストへ送信` | [`UdpTrackerPacketPublisher.Publish`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.Core/Runtime/UdpTrackerPacketPublisher.cs#L79-L81) | `TrackerWrapperPacket` を外部の受信先へ送る。送信処理の後は確定イベントの通知へ進む。 |
+| `確定イベントを登録先へ通知` | [`TrackerCoordinator.NotifyObservers`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L74-L80)、[`ITrackerObserver`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/ITrackerObserver.cs#L18-L21) | 最新結果の保持と公式形式の生成・送信処理の後に `OnWorldFrameCommitted` を通知する。 |
+| `次のイベントへ（列末尾なら結果処理を終了）` | [`TrackerCoordinator.DispatchResult`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L15-L17) | イベントごとの処理を繰り返し、列を読み終えたら戻る。 |
 
-観測入力は SSL-Vision の UDP から受け、DebugHost の収録が有効ならデコード前のデータを記録する。デコードに成功した入力を診断・表示用に保持し、追跡が有効な場合だけ追跡処理へ渡す。記録した入力は追跡結果の保持先とは別である。制御要求だけでも追跡更新を呼び出せる。確定が 0 件なら公式形式の変換・配信は発生せず、初期化通知は処理する。確定した結果は最新分をメモリに保持し、公式形式への変換後に UDP 送信が有効なら配信する。[全体図](tracker-architecture-plan.md#実装方針)には RuntimeHost と DebugHost の両方の入口を示す。
-
+初期化や派生イベントの条件と通知順は [イベントの処理順](tracker-architecture-events.md#イベントの処理順) を参照する。収録ファイルと最新結果の保持先は [キャプチャーと再生の責務境界](#キャプチャーと再生の責務境界) に示す。
 
 ### 公式形式への変換
 
@@ -220,13 +217,6 @@ Timestamp = ToSeconds(frame.DataTimestampNs),
 
 ### 受信から配信まで
 
-1. `VisionReceiverService` が UDP パケットを受信する
-2. キャプチャーが有効な場合は、デコード前の UDP パケットの元データのバイト列と受信時刻を 記録側へ渡す
-3. `SSL_WrapperPacket` へのデコードに成功した場合だけ、入力を `VisionPacketStore` に反映する。失敗時は次の受信へ移る
-4. 追跡が有効な場合だけ、`TrackerCoordinator` が同じ入力を `TrackerEngine` に渡す
-5. `TrackerEngine` が観測の組を 0 件以上の `TrackerFrame` として確定し、イベントとともに返す
-6. `TrackerCoordinator` が通知順に処理し、確定済みの追跡フレームすべてについて最新状態を保存し、`TrackerPacketGenerator` が公式形式の `TrackerWrapperPacket` を生成する。確定 0 件なら生成しないが、初期化通知があれば処理する
-7. `UdpTrackerPacketPublisher` が UDP 送信有効時だけ、生成されたパケットをマルチキャストへ送信する
-8. UI は未加工入力のスナップショットまたは追跡スナップショットをボタンで切り替えて描画する
+受信、収録、デコード、追跡、配信の順序は [入力から公開までの経路](#入力から公開までの経路) を参照する。UI は未加工入力のスナップショットまたは追跡スナップショットをボタンで切り替えて描画する。
 
 比較用に受け取った外部トラッカーのパケットは、この追跡入力の経路には流さない。
