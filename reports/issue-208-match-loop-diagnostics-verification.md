@@ -24,3 +24,17 @@
 | 上限と末尾 | 件数とバイトの両方を個別に飽和させ、始動失敗後の復帰時に同一 MCAP の末尾と中間欠番を照合。末尾消失は診断失敗。 |
 | 受理・再送 | 部分書き込み後の応答消失、同一 ID の一致・競合、writer 故障と世代交代で、重複と二本目を成功扱いしない。 |
 | 期限と確定 | 正常・始動失敗・Ctrl+C の各経路で未送信と結果不明を区別し、進入済み書き込みと Complete の順序を検証。既存本文ログと型付きトピックを同一ファイルから別々に確認し、試合結果とは独立して診断を判定。 |
+
+## 再指摘に対する追加の受入確認（実装後）
+
+| 対象 | 入力と確認 |
+| --- | --- |
+| 開始判定 | HALT→STOP、古い PREPARE、NORMAL_START の前提不一致、API再読込で READY_AUTO、既開始の分岐を固定入力で通し、各周回の比較元・現値・時刻・分岐と既存指令順を照合する。 |
+| 初回時計 | 同じ counter で最初の適格値、等しい時計、古い packet timestamp、進んだ timestamp と減った時計を与え、最後の周だけで Evidence が成立することを照合する。 |
+| 二つの末尾 | 通常枠を飽和させて有効 N、現値取得前の失敗 N+1、始動失敗後の送信復帰を再現する。確定 MCAP で両 ID と元時刻または試行時刻を照合する。片方の欠落と同一 ID の重複を別々に注入し、診断失敗と試合結果が独立していることを確認する。 |
+
+## Ctrl+C と図の再確認
+
+- 固定基点の [ランチャーの共有コンソール処理](https://github.com/ibis-ssl/Duck/blob/af7e78b39197bf30495327f46b28668e2cc11fda/scripts/start-duck-simulation.cs#L1368-L1430)、[AppHost の結果保存と StopApplication](https://github.com/ibis-ssl/Duck/blob/af7e78b39197bf30495327f46b28668e2cc11fda/Testing/Duck.Testing.AppHost/WindowsDevelopmentMatch.cs#L209-L265)、[RuntimeHost runner の確定順](https://github.com/ibis-ssl/Duck/blob/af7e78b39197bf30495327f46b28668e2cc11fda/Tracker/Tracker.Diagnostics.Mcap/McapDiagnosticsHostRunner.cs#L32-L58) を照合した。
+- 実装後は初回中断で試合判断の取消だけが先行し、送信復帰時と15秒期限時の両方で、排出後に初めてホスト停止が始まることを確認する。二度目・強制中断では完成ファイルの有無にかかわらず診断成功にしない。
+- 静的 SVG は Inkscape、埋め込みモデルは XML の座標から Pillow で別々に再描画した。公式 Draw.io CLI での再描画は未確認。

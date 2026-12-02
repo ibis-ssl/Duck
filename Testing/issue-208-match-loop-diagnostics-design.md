@@ -24,11 +24,11 @@ MCAP の書き手は RuntimeHost の既存 McapDiagnosticsLoggerProvider に限�
 
 | 図の担当 | 配置と責務 |
 | --- | --- |
-| ① ランチャー | Windows。今回の runId・出力先を割り当て、終了後に完成 MCAP を読み戻す。 |
-| ② AppHost sender | Windows。判断ごとの確定記録を待たずに受け取り、末尾を保持して送る。既存結果 JSON に送信集計を残す。 |
-| ③ 既存 RuntimeHost listener | Windows。loopback POST を別処理枠へ渡し、writer の個別受理結果を HTTP で返す。GET は独立して応答する。 |
-| ④ 既存 writer | Windows。同期書き込みと ID 台帳更新を同じ排他区間で行う。停止時には書き込みを閉じてから確定する。 |
-| ⑤ 確定 MCAP | Windows。単一ファイル。ランチャーが runId・世代・欠落・末尾・重複・payload を照合する。 |
+| 1 ランチャー | Windows。今回の runId・出力先を割り当て、終了後に完成 MCAP を読み戻す。 |
+| 2 AppHost sender | Windows。判断ごとの確定記録を待たずに受け取り、末尾を保持して送る。既存結果 JSON に送信集計を残す。 |
+| 3 既存 RuntimeHost listener | Windows。loopback POST を別処理枠へ渡し、writer の個別受理結果を HTTP で返す。GET は独立して応答する。 |
+| 4 既存 writer | Windows。同期書き込みと ID 台帳更新を同じ排他区間で行う。AppHost のホスト停止で RuntimeHost を停止し、RuntimeHost の runner が書き込み終了後に確定を指示する。 |
+| 5 確定 MCAP | Windows。単一ファイル。ランチャーが runId・世代・欠落・末尾・重複・payload を照合する。 |
 | Docker の対戦・審判 | Simulator、CM4、Game Controller、Crane。既存の試合通信を維持する。診断の入力先は Windows loopback。 |
 
 ### 記録形式と適用範囲
@@ -46,6 +46,10 @@ MCAP の書き手は RuntimeHost の既存 McapDiagnosticsLoggerProvider に限�
 | 既存の順序と位置 | 実際に消費する入力 | 枠に追加する判定結果 |
 | --- | --- | --- |
 | AppHost の WaitForFirstKickoffOfferAsync で各 ReadContinuationStateAsync が返り、HasFirstKickoffOffer を評価する箇所 | initial.Udp.NextCommand と元 UDP 時刻、そこから得る BLUE / YELLOW / null。今回の API state の有無、Command、Phase、Stage、NextCommand、NextCommandForTeam、ContinueActions の順序と Type / State / HasContinuationIssues / ForTeam。API 取得時刻を周回ごとに付ける。 | チーム、STOP 状態・前半準備・次指令、次チーム、READY_AUTO かつ問題なしの対象チームの NEXT_COMMAND の判定。最初の不成立条件と continue、成立による return、読み取り・待機の失敗または取消。250ms 待機の失敗も同じ周回に含める。 |
+| `start_initial` の各待機試行（初回 HALT/STOP、HALT 後の STOP、NORMAL_START 確認） | 待機 cursor、比較元の initial または preparation と現 UDP の counter / packet timestamp / command。初回は比較元なし。 | HALT から RESUME_FROM_HALT、STOP から既存 NEXT_COMMAND 経路、取得失敗、不正・古い応答、または新しい NORMAL_START の確認。各待機を別の iteration とする。 |
+| `start_preparation` の NEXT_COMMAND 後の while 各周 | 直前 UDP（初回は STOP）と現 UDP の counter / packet timestamp / command。既存の追加観測では cursor、現 UDP と lifecycle の command・counter、API/UDP 整合判定の入力。 | PREPARE_KICKOFF 到達で break、既存の途中状態対応で continue、鮮度・整合不成立または取得失敗で throw。 |
+| `normal_start_readiness` の while 各周 | PREPARE_KICKOFF の基準スナップショットと現 UDP の command / counter / timestamp / stage / 黄チーム名 / 両得点 / next command、前回 cursor と現 sequence。API の command・phase・stage・各チームと得点、期待チーム、次指令と次チーム。既存の再読込値は別時刻で記録し、command / phase / stage / next command / team / 両得点と NORMAL_START / UNKNOWN / READY_AUTO / 問題なしを照合。 | 新しい NORMAL_START と整合 API なら既開始で return true。準備が変われば throw、API 不整合や未準備なら continue、準備成立なら return false で既存の送信へ。再読込未到達と読取失敗を区別する。 |
+| `initial_clock_progress` の AppHost while 各周と RefereeMatchProgress.Observe | 確認済み kickoff counter と現 UDP counter、cursor と requestSequence、現 UDP/API の stage・command、API phase、正の残り時計、packet timestamp。既存の first があれば、その counter / command / packet timestamp / 残り時計と元時刻を現値と並べる。 | kickoff counter 不一致は失敗。対象外・時計なし・鮮度不足は待機継続。最初の適格サンプルを基準に保持し、同じ指令で packet timestamp が増え、時計が基準より厳密に減った周に Evidence が成立。等値は待機継続。 |
 | 継続ループの WaitForNextAsync 直後から onObservation まで | 渡した cursor、返った RequestSequence、前回 UDP と今回 UDP の counter と packet timestamp、今回の command / stage / next command。AppHost の既存コールバックが使う secondHalfSetup、BlueTeamOnPositiveHalf、stage と command。 | 待機失敗、sequence 非増加、状態後退、ForceStart 境界、既存の後半準備コールバックの該当有無と送信結果。コールバックから同じ枠へ追記する。 |
 | pendingAction 判定から UDP POST_GAME 判定まで | pending の action / Before / Stage、今回 UDP と比較に使う前回 UDP。新鮮さ判定の counter / packet timestamp、効果判定の command / stage。 | 効果確認済みで pending 解除、状態変化なしで continue、期待効果不一致で失敗。続いて POST_GAME の新鮮さ判定と終了または失敗。 |
 | UDP/API 整合確認と初回の SelectNormalMatchContinueAction | UDP stage / command / next command、観測時点の API command / phase / stage / stage clock、API snapshot の有無と next command / team。 | 整合しない場合の continue、初回候補なしの continue、または最初の候補。 |
@@ -75,23 +79,19 @@ MCAP の書き手は RuntimeHost の既存 McapDiagnosticsLoggerProvider に限�
 
 ### 上限内に末尾用の枠を持つ
 
-送信待ちと送信中を合算して最大 8,192 件・8 MiB。うち 1 件・8 KiB を末尾用に予約し、通常枠は最大 8,191 件・8 MiB − 8 KiB とする。送信中も応答処理で解放するまで元の枠を占有する。バッチを組むための本文コピーは従来の 256 KiB 上限内の単一作業バッファとし、レコードの滞留先として使わない。個々の記録は従来どおり 8 KiB 以下。
+送信待ちと送信中を合算して最大 8,192 件・8 MiB。最終試行と最終有効観測のために各1件・8 KiB をこの上限の内側に予約する。通常枠は最大 8,190 件・8 MiB − 16 KiB。送信中も応答処理で解放するまで通常枠を占有し、予約枠と同一 ID を共有する場合は immutable payload を共有する。件数・バイトの合算は二重計上せず、バッチ作業バッファは既存の 256 KiB を上限とする。
 
-新しい観測はまず末尾枠に置く。以前の末尾が未送信なら通常枠へ移し、件数かバイト上限で移せなければ、中間欠落として数えて置き換える。送信側は通常枠の空きに末尾を移せるときだけ、末尾を送信中にする。送信中のデータは上書きせず、新着は予約枠に入る。観測生成終了時に最終 recordId と元時刻を固定し、通常枠が満杯なら未送信の中間を必要な分だけ破棄して、最終レコードを次の送信可能なバッチで優先する。進行中の要求はその既存期限に従い、最終レコードがすでに送信中または受理済みなら同じ ID を追加生成しない。
+最終試行は最新の確定した周回。最終有効観測は判断に使う現値を取得できた最新の周回で、判定不成立でも保持する。現値取得前の失敗では現値・観測 UTC を空にし、試行開始・失敗時刻、失敗箇所を残す。以前の比較元だけで有効観測に昇格させない。現値取得後の再読込失敗では、取得済みの現値を保持し、後段の失敗を追記する。両者が同じ ID のときは1件で両役を満たす。取得済みの現値が上限内に符号化できなければ期待 ID と時刻を保持し、古いレコードを代用せず診断失敗とする。
 
-枠の更新は試合側を単一 producer とし、送信側との受け渡しは原子的な所有権移転で行う。試合側は空き・送信・再試行を待たず、同期 I/O や待機ロックを使わない。最新観測が上限内に符号化できなければ、最終 ID と元時刻だけを固定長の状態へ保持し、古い値を最終扱いせず診断失敗とする。
+試合側は送信・空き・再試行を待たず、予約枠を原子的に更新する。両方の役割から外れた未送信記録を通常枠に移せない場合は中間欠落として数える。観測生成終了時に両 ID を固定し、未送信の中間を必要な分だけ破棄して両 ID を優先する。送信中のデータは上書きせず、受理済み ID は新規生成しない。
 
-### 結果の識別
-
-| 条件 | 記録・診断結果 |
+| 条件 | 読み戻しと診断判定 |
 | --- | --- |
-| 満杯で旧末尾や未送信中間を破棄 | 既存 result JSON の診断欄に loop ごとの件数、先頭・末尾 iteration、上限理由を出す。範囲の両端は欠落の目安であり、その間の全件欠落を意味しない。生成した loop ごとの最終 iteration と、同じ MCAP で読み戻した recordId を突き合わせ、欠番を特定する。再送の結果不明は破棄件数に入れない。 |
-| 最終 recordId と元時刻・内容が確定した MCAP にある | 末尾保存を確認する。中間欠落があれば診断は部分記録として表示する。 |
-| 最終記録が上限超過、送信不能、応答不明、または完成ファイルに見当たらない | 上限超過や未送信は診断失敗。応答不明は読み戻しで解消し、完成 MCAP がない、読めない、最終 ID がない、内容が一致しない場合は診断失敗とする。既存 result JSON の試合終了理由と別の欄で扱う。 |
+| 最終試行と最終有効観測が異なる | 同じ確定 MCAP から両 ID を各1件読み戻す。最終試行は分岐・失敗箇所・試行時刻、最終有効観測は元時刻・現値と payload を照合する。片方でも欠落・不一致なら診断失敗。 |
+| 同一 ID／有効観測が一度もない | 同一 ID は1件を両条件で検証。有効観測なしは既存 JSON に明示し、存在する最終試行を読み戻す。 |
+| 中間だけ欠落 | 既存 JSON の loop ごとの破棄件数と範囲、生成範囲と MCAP の ID から欠番を識別する。両末尾が検証できれば部分記録。 |
 
-### 始動失敗後に復帰する例
-
-送信停止中に通常枠が満杯になり、提示待ちの周回 812 と 813 が順に末尾枠に到着したとする。812 は通常枠へ移せず、破棄を数える。始動が失敗して観測生成が閉じる時点で、813 の recordId・元の API 観測時刻・状態を最終として固定する。既存排出期限内に送信が復帰したら、813 を優先して既存 RuntimeHost writer に渡す。writer が正常停止して MCAP が確定した後、同じファイルの型付きトピックから 813 を読み戻し、元の時刻と内容を照合する。起動失敗という試合結果はそのまま、診断は「末尾あり・中間欠落あり」となる。送信が期限内に復帰せず、読み戻しでも 813 を確認できない場合は診断失敗を記録する。使用するファイルは既存の MCAP と既存の試合結果 JSON。
+例として、送信停止中に有効な N を観測し、N+1 が現値取得前に失敗した場合、予約枠に N と N+1 が残る。始動失敗後に期限内で送信が復帰したら両方を優先し、同じ完成 MCAP に N の観測と N+1 の失敗が各1件あることを確認する。試合の開始失敗という結果は維持する。
 
 ### 受理契約
 
@@ -110,7 +110,7 @@ MCAP の書き手は RuntimeHost の既存 McapDiagnosticsLoggerProvider に限�
 
 ### AppHost の15秒期限
 
-判断終了時に producer を閉じ、末尾 ID・元時刻・符号化済み payload の SHA-256 とループ別の生成範囲を固定する。試合制御用の取消とは別に単調時計で最大15秒の送信期限を計る。期限では新規送信・再試行を終了して HTTP 側の待ちを取り消す。送信側の状態遷移と期限時の集計を直列化して、以下を ID 単位で区別する。
+判断終了時に producer を閉じ、最終試行と最終有効観測それぞれの ID・該当する時刻・符号化済み payload の SHA-256 とループ別の生成範囲を固定する。試合制御用の取消とは別に単調時計で最大15秒の送信期限を計る。期限では新規送信・再試行を終了して HTTP 側の待ちを取り消す。送信側の状態遷移と期限時の集計を直列化して、以下を ID 単位で区別する。
 
 | 期限時の状態 | 意味 |
 | --- | --- |
@@ -118,11 +118,19 @@ MCAP の書き手は RuntimeHost の既存 McapDiagnosticsLoggerProvider に限�
 | 結果不明 | 一度は送信 API に渡したが確定的な個別応答がない。部分バッチ、切断、期限取消を含む。取消は writer 未到達の証明に使わない。 |
 | 受理済み／明示拒否 | D208-04 の個別結果。以前の送信が不明で、その後にバッチ全体を受け付けなかった応答しか来ない場合は結果不明を維持する。 |
 
-AppHost は既存 `windows-match-result.json` に試合結果と診断の送信時点の情報を別の欄で保存してから既存の停止に進む。読み戻し用に runId・writer 世代・末尾情報、および writer に渡り得た ID と payload SHA-256 の照合情報を引き渡す。照合情報はレコード本体を持たない。同じ ID の再送は一行にまとめ、台帳の上限を超える場合は黙って照合情報を捨てず、診断の検証不能を明示する。
+AppHost は既存 `windows-match-result.json` に試合結果と診断の送信時点の情報を別の欄で保存してから既存の停止に進む。読み戻し用に runId・writer 世代・両末尾の情報、および writer に渡り得た ID と payload SHA-256 の照合情報を引き渡す。照合情報はレコード本体を持たない。同じ ID の再送は一行にまとめ、台帳の上限を超える場合は黙って照合情報を捨てず、診断の検証不能を明示する。
+
+### Ctrl+C の受け渡し
+
+固定基点のランチャーは `RunAppHostAsync` で共有コンソールの Ctrl+C を受け、自分の終了を抑えて AppHost の終了と出力回収を待つ。このハンドラーだけでは子プロセスへの同じコンソール通知を止められない。AppHost の既存の結果保存経路は `PersistResultAndStopAsync` の最後に `IHostApplicationLifetime.StopApplication()` を呼ぶ。
+
+開発試合ではランチャーを Ctrl+C の入口にし、AppHost と RuntimeHost をランチャーの Ctrl+C 配信範囲から隔離する。初回はランチャーが既存の親子プロセス境界に設ける専用の制御通知（起動時に渡す継承パイプ等）で AppHost の試合判断用 token だけを取り消す。AppHost は受付済みの判断を抜け、両末尾を固定して producer を閉じる。排出完了または独立した15秒期限まで AppHost ホストと RuntimeHost を維持する。結果保存後に AppHost が `StopApplication()` を呼び、ホストの資源停止経路で RuntimeHost に正常停止を届ける。POST listener はホストから停止を受けて受付を閉じる。
+
+ランチャーは二度目の Ctrl+C または既存の強制中断経路で協調停止を打ち切る。この場合は完成ファイルが残っていても当該試行の診断成功を報告しない。ランチャーは中断状態を既存結果欄または既存出力に記録し、試合の中断扱いを保持する。
 
 ### RuntimeHost の停止順
 
-RuntimeHost は 既存 listener の HTTP 受付停止で新規 POST を遮断し、本文・応答の待ちを取り消す。HTTP 側の停止はハンドラーの join を行わない。writer への進入は provider 側でも閉じ、書き込み開始判定と停止の境界を同じ排他契約で直列化する。境界より前に進入した同期書き込みは、成功・ID 台帳更新または故障記録まで同じ gate 内で完結する。残りのバッチ項目は進入できない。McapDiagnosticsHostRunner が呼ぶ `Complete` は同じ gate を取得してから実行するため、進入済みの書き込みを追い越さず、確定後の書き込みも起きない。HTTP 応答の送信はこの順序の条件に含めない。
+RuntimeHost はホスト停止を受け、既存 listener の HTTP 受付停止で新規 POST を遮断し、本文・応答の待ちを取り消す。HTTP 側の停止はハンドラーの join を行わない。writer への進入は provider 側でも閉じ、書き込み開始判定と停止の境界を同じ排他契約で直列化する。境界より前に進入した同期書き込みは、成功・ID 台帳更新または故障記録まで同じ gate 内で完結する。残りのバッチ項目は進入できない。McapDiagnosticsHostRunner が呼ぶ `Complete` は同じ gate を取得してから実行するため、進入済みの書き込みを追い越さず、確定後の書き込みも起きない。HTTP 応答の送信はこの順序の条件に含めない。
 
 15秒は AppHost の送信期限であり、同期ディスク I/O の完了期限ではない。停止監視の期限内に RuntimeHost の正常終了を観測できない場合は検証不能として診断失敗を記録する。既存の停止・強制終了方針の中で扱い、I/O が止まったまま別の処理で Complete したり .partial を完成扱いしたりしない。
 
@@ -134,9 +142,9 @@ RuntimeHost は 既存 listener の HTTP 受付停止で新規 POST を遮断し
 | --- | --- | --- |
 | 正常停止 | AppHost が送信集計を書いて停止を要求。RuntimeHost が正常に終了し、既存 Complete／FlushToDisk／close／rename を実行。 | AppHost の終了と writer の停止後、今回の完成名だけを開いて下記の検証を行う。 |
 | 開始失敗で AppHost が非ゼロ終了 | 試合失敗の結果を保存し、観測済みの末尾を優先して期限内に送る。RuntimeHost 自身の停止が正常なら同じ手順で確定する。 | 非ゼロ返却の分岐より前に同じ検証を行い、元の試合終了理由と終了コードを保持する。 |
-| Ctrl+C | 最初の取消で試合判断を止める。猶予が残る協調停止では別の送信期限を使い、その後 RuntimeHost を停止する。強制終了や停止期限切れでは確定を保証できない。 | 協調停止を観測できれば同じ検証。停止を観測できない、結果 JSON がない、または照合不能なら診断失敗として既存の出力に報告する。中断の終了扱いを保持する。 |
+| Ctrl+C | 初回は試合判断だけを取り消し、排出完了または15秒期限までは RuntimeHost を維持する。その後に AppHost ホストを止め、RuntimeHost を正常停止させる。 | 協調停止を観測できれば同じ検証。二度目・強制中断・停止期限切れ、結果 JSON 欠落、照合不能は診断失敗として既存の出力に報告する。中断の終了扱いを保持する。 |
 
-ランチャーは完成 MCAP のメタデータで runId・世代を検証し、型付きトピックで各 ID の出現回数、生成範囲に対する欠番、末尾 ID・元時刻、スキーマと payload の SHA-256 を確認する。受理済み ID の欠落や重複、他の runId、想定外 ID、内容不一致、末尾欠落は診断失敗。結果不明だった ID は有無と内容を読み戻して解決し、末尾が正しく中間だけが欠けた場合は部分記録とする。結果は既存 JSON の診断欄だけに反映し、保存不能時は既存ランチャー出力に報告する。試合の結果・終了コードは診断とは独立させる。
+ランチャーは完成 MCAP のメタデータで runId・世代を検証し、型付きトピックで各 ID の出現回数、生成範囲に対する欠番、両末尾 ID・該当する時刻、スキーマと payload の SHA-256 を確認する。受理済み ID の欠落や重複、他の runId、想定外 ID、内容不一致、末尾欠落は診断失敗。結果不明だった ID は有無と内容を読み戻して解決し、両末尾が正しく中間だけが欠けた場合は部分記録とする。結果は既存 JSON の診断欄だけに反映し、保存不能時は既存ランチャー出力に報告する。試合の結果・終了コードは診断とは独立させる。
 
 ## コード出典（固定基点）
 
