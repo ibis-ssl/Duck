@@ -45,48 +45,17 @@ Game Controller は `224.5.23.1:11003` の唯一の送信者とする。TIGERs �
 
 比較モードでも、診断識別情報の宛先選択にホスト側HTTPを使わず、AppHostが照合した完全なコンテナ識別子を使う。AppHostは `ResourceNotificationService.WatchAsync` の実通知と `TryGetCurrentState` の現在状態について、登録資源参照、不透明なResourceId、役割名、完全なcontainer.idを照合する。明示opt-in時は設定されたDocker contextと期待EngineIDを確認し、完全ID・Running状態・当該RunId/roleラベルをinspectした後だけ同じ完全IDへ `exec` する。検証失敗は `exec` を行わない。これはDocker Desktop context内の当該Run資源照合であり、DCP endpointの直接比較や通知全順序の保証ではない。通常構成とRuntimeHostOnly選択はDesktop bridgeを暗黙に有効化しない。AppHostは同じコンテナ内で `dotnet Tracker.RuntimeHost.dll --identity-control` を実行し、固定Unixソケットで常駐RuntimeHostと `prepare` / `challenge` / `commit` を行う。コンテナの起動・停止・削除はDCPだけが管理し、HTTPは利用者向け診断表示に限る。RunId/ResourceId/役割名/完全ContainerId/Generationと実行プロセスのBootIdの対応を検査し、受理後に受信状態を初期化する。起動時にResourceIdが未確定の経路ではRunIdと期待役割を先に固定し、ResourceIdは未帰属のまま保持する。役割名の一致だけではResourceIdをbindせず、AppHostが対象コンテナを照合した同一UDS接続の初回commit成功で初めて確定する。ResourceIdを起動時に明示する既存経路は厳格一致を維持する。これは識別情報の受渡し契約であり、外部トラッカーが正常に復号したこと、送信UDPパケットのコンテナ起源、実Docker Desktop上での `exec` 成功を証明しない.
 
-```mermaid
-flowchart LR
- subgraph win[Windows]
-  browser[ブラウザー]
-  host[127.0.0.1 / 動的 TCP]
-  app[AppHost / DCP]
- end
- subgraph bridge[Docker Desktop / 同じ DCP 管理ブリッジ]
-  sim[simulator]
-  gc[GC / 唯一の 11003 送信者]
-  duck[Duck / ibis]
-  tigers[TIGERs tracker / AI 無効]
-  erforce[ER-Force tracker]
-  debug[DebugHost / 追跡・UDP送信無効]
-  ref[RefereeDriver / 単一受信・自身診断]
-  checks[各資源内の準備確認]
-  sim -. 10020 .-> duck
-  sim -. 10020 .-> tigers
-  sim -. 10020 .-> erforce
-  sim -. 10020 .-> debug
-  sim -. 10020 .-> gc
-  gc -. 11003 .-> tigers
-  gc -. 11003 .-> erforce
-  gc -. 11003 .-> ref
-  duck -. 11010 .-> debug
-  tigers -. 11010 .-> debug
-  erforce -. 11010 .-> debug
-  duck -. 11010 .-> gc
-  tigers -. 11010 .-> gc
-  erforce -. 11010 .-> gc
-  debug -. 三者の受信・新しさ .-> checks
-  ref -. WebSocket /api/control / 観測・明示制御 .-> gc
-  ref -. 自身の診断 / 内部39110 .-> checks
- end
- app -. 選択コンテナの管理 .-> bridge
- browser -. HTTP / WebSocket .-> host
- host -. TCP 8082 / GC UI・API .-> gc
- host -. TCP 8080 / 比較画面 .-> debug
- host -. TCP 39110 / RefereeDriver 診断 .-> ref
-```
+比較の共通配置と通信経路は[全体設計の通信図](aspire-simulation-test-environment.md#動作・通信・制限)（[Draw.io SVG](aspire-apphost-communication.dio.svg)）を使う。同図にある三者の入力・出力と比較画面に、次の比較固有の対応を重ねて読む。
 
-破線は未実装・未受入の経路を表す。Crane と cm4-sim の制御は主設計の通信契約に従う。コンテナの名前解決、数値 IP、127.0.0.1、再作成後の接続先更新と、Aspire 13.5.4 の 127.0.0.1 待受は主設計の確認契約を満たすまで阻害として残す。
+![既存の AppHost 通信図](aspire-apphost-communication.dio.svg)
+
+| 比較送信元 | 入力 | 出力・比較先 |
+| --- | --- | --- |
+| Duck `Tracker.RuntimeHost` | simulator の SSL-Vision `224.5.23.2:10020` | 公式 `TrackerWrapperPacket` を `224.5.23.2:11010` へ送り、DebugHost と必要な受信側が受け取る。 |
+| TIGERs Sumatra tracker | 同じ SSL-Vision `224.5.23.2:10020` と Game Controller の審判情報 `224.5.23.1:11003` | 公式追跡情報を `224.5.23.2:11010` へ送り、AI は起動しない。 |
+| ER-Force AutoRef tracker | 同じ SSL-Vision `224.5.23.2:10020` と Game Controller の審判情報 `224.5.23.1:11003` | 追跡情報を `224.5.23.2:11010` へ送る。自身は Game Controller を同梱起動せず、11003を送信しない。 |
+
+DebugHost は三者の11010を比較入力として受信し、ブラウザーには割当済み127.0.0.1 TCP接続で比較画面を返す。各資源の準備証跡は資源内で確認する。AppHost から Duck RuntimeHost への所有識別情報の制御は、このUDP経路とは別の[RuntimeHost診断識別情報の制御経路](#runtimehost診断識別情報の制御経路)で扱う。通信図は経路を示し、実装・実測の証拠とはしない。
 
 ## RefereeDriver の共通契約
 
@@ -183,9 +152,9 @@ live comparison の role selector は `Duck` / `TIGERs` / `ER-Force` を固定�
 
 ### CaptureOn / replay
 
-CaptureOn では既存の tracker packet snapshot sidecar に Duck / TIGERs / ER-Force の raw `TrackerWrapperPacket` と source metadata をすべて保存する。
+DebugHost の CaptureOn は、raw vision capture と診断・追跡 packet snapshot・送信元および時刻対応の記録を同じセッションに保存する。既存実装の snapshot と alignment の保存処理は[packet snapshot writer](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Tracker/Tracker.DebugHost/Tracking/TrackerPacketSnapshotLogWriter.cs#L7-L10)、[alignment writer](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Tracker/Tracker.DebugHost/Tracking/TrackerSnapshotAlignmentLogWriter.cs#L7-L10)、[diagnostics sample writer](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Tracker/Tracker.DebugHost/Tracking/DiagnosticsSampleLog.cs#L198-L201)にある。これらは比較・診断セッションの現行保存実装の説明であり、別形式の補助ファイルを追加・必須化する要件ではない。
 
-replay では diagnostics sample tick を共通基準にする。各 source は保存済み alignment を優先し、対応が無い場合は同じ source の選択時点以前にある latest-before snapshot を使う。
+比較の replay では diagnostics sample tick を共通の選択時点にする。各 source はその時点以前の記録済み snapshot だけを対応付けに使い、後の snapshot は選ばない。比較 CaptureOn は試合録画とは別の保存経路であり、比較用の単一 MCAP が実装済みとはしない。試合録画は[録画設計](../DebugHost/match-recording-design.md#試合録画のデータ契約)に従い、1 回につき 1 本の MCAP に保存する。
 
 三つの source を比較する場合でも timeline cursor は一つとし、source ごとに別の時点へ移動させない。
 

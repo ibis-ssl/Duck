@@ -82,6 +82,8 @@ DCP 経路では UDP公開、マルチキャスト中継、ホストネットワ
 | `ASPIRE-DEBUG-001` | Windowsから当該所有IDのDebugHostへ標準入出力で接続し、同じ版のソースコード・デバッグ情報ファイルで停止／再開する。デバッグTCP公開なし、再作成後の対象更新、切断後のDCP管理を示す。 |
 | `ASPIRE-CAPTURE-001` | CaptureOff後にWindows保存先へ全関連ファイルが残る。停止・再作成後も取り出して再生でき、三者の識別子と時刻対応を保持する。読み取り専用再生が元記録を変えない。 |
 
+`ASPIRE-CAPTURE-001` は比較用 DebugHost CaptureOn の保存・再生条件であり、試合録画の単一 MCAP とは別契約である。試合録画は[録画設計](../DebugHost/match-recording-design.md#試合録画のデータ契約)を参照する。
+
 RefereeDriverの確認では、有効・無効、帰属欠落・短いID、古い入力、API不一致、停止、明示した自動制御と既定の観測専用を分ける。`GET /health/referee` の本文と200／503を同じ対象の受信世代・件数・単調経過時間に結び付ける。無効時404、内部39110待受、将来のWindows限定公開を個別に確認し、CIの組成試験をWindows実機受入へ転用しない。
 
 HTTP `GET` の400応答、ソケットの待受だけ、Linux別Docker Engineでの成功、WSL内での継続検証は Windows Docker Desktop の合格証拠ではない。macOSとmacOS Docker Desktopは非対応とし、`ASPIRE-007C`の実機受入は行わない。Linuxの対応は専用の実機受入で個別に確認し、Windowsの成功や未実施を代用しない。選択した版の外部接続契約、127.0.0.1限定待受、必要経路のいずれかが未確定なら受入を保留する。
