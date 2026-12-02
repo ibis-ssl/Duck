@@ -237,7 +237,11 @@ internal sealed class WindowsDevelopmentMatch(
                 postSetupVision = await postSetupVisionTask;
             if (loopDiagnosticSender is not null)
             {
-                await loopDiagnosticSender.CompleteAsync(TimeSpan.FromSeconds(15));
+                var loopMatchOutcome = outcome == "passed" ? "match_completed"
+                    : stoppingToken.IsCancellationRequested ? "match_canceled"
+                    : kickoff is null ? "match_start_failed"
+                    : "match_failed";
+                await loopDiagnosticSender.CompleteAsync(TimeSpan.FromSeconds(15), loopMatchOutcome);
                 await loopDiagnosticSender.DisposeAsync();
             }
             var loopDiagnosticDelivery = loopDiagnosticSender?.Snapshot();

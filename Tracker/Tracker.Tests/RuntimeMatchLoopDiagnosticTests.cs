@@ -1,14 +1,8 @@
-using System.Net;
-using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
-using Duck.Testing.AppHost;
-using Duck.Testing.Diagnostics;
 using Duck.Testing.RefereeDriver;
 using Fizzy.McapSharp;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
-using Tracker.Core;
 using Tracker.Diagnostics.Mcap;
 using Tracker.RuntimeHost;
 
@@ -19,93 +13,96 @@ public sealed class RuntimeMatchLoopDiagnosticTests
     [Theory]
     [InlineData("match_completed")]
     [InlineData("match_start_failed")]
-    public async Task RuntimeHostWritesLoopRecordIntoItsMcapAndReadsItBack(string decision)
+    public void TypedLoopAndOutcomeRecordsReadBackFromOneMcap(string matchOutcome)
     {
         var directory = Directory.CreateTempSubdirectory("duck-loop-mcap-");
-        var port = ReservePort();
-        const string token = "test-only-loop-token";
         const string runId = "loop-test-run";
-        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-        {
-            ["Testing:Mode"] = "base",
-            ["Testing:ContainerMode"] = "false",
-            ["Testing:Diagnostics:Http:Port"] = port.ToString(),
-            ["Testing:Diagnostics:MatchLoop:Enabled"] = "true",
-            ["Testing:Diagnostics:MatchLoop:Token"] = token,
-            ["Testing:Diagnostics:MatchLoop:RunId"] = runId,
-        }).Build();
+        var observedAtUtc = DateTimeOffset.UtcNow.AddMinutes(-1);
         var provider = new McapDiagnosticsLoggerProvider(directory.FullName);
-        using var loggerFactory = LoggerFactory.Create(builder => builder.AddProvider(provider));
-        var service = new RuntimeVisionDiagnosticsHttpService(
-            new RuntimeVisionReceiverDiagnostics(), new TrackedSnapshotStore(), configuration,
-            loggerFactory.CreateLogger<RuntimeVisionDiagnosticsHttpService>(), new McapHostExecutionFailure());
+        var record = JsonSerializer.Deserialize<RefereeLoopDecisionRecord>(
+            $$"""{"loopName":"continuation","iteration":9,"startedAtUtc":"{{observedAtUtc:O}}","completedAtUtc":"{{observedAtUtc.AddMilliseconds(5):O}}","observedTimestamps":{"udpReceivedAtUtc":"{{observedAtUtc:O}}","apiAcquiredAtUtc":null},"decision":"continue_no_action_selected"}""",
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Assert.NotNull(record);
 
         try
         {
-            await service.StartAsync(CancellationToken.None);
-            using var probe = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
-            var healthUri = new Uri($"http://127.0.0.1:{port}/health/vision");
-            await WaitForHealthAsync(probe, healthUri);
-
-            var record = JsonSerializer.Deserialize<RefereeLoopDecisionRecord>(
-                $$"""{"loopName":"continuation","iteration":9,"decision":"{{decision}}"}""",
-                new JsonSerializerOptions(JsonSerializerDefaults.Web));
-            Assert.NotNull(record);
-            await using (var sender = new RuntimeMatchLoopDiagnosticSender(
-                             new Uri($"http://127.0.0.1:{port}/"), runId, token))
+            var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+            var loopEvent = new
             {
-                Assert.True(sender.TryEnqueue(record));
-                await sender.CompleteAsync(TimeSpan.FromSeconds(5));
-                Assert.Equal((1L, 0L, 0L), sender.Snapshot());
-            }
+                schemaVersion = 1,
+                kind = "loop",
+                runId,
+                loopName = record.LoopName,
+                iteration = record.Iteration,
+                matchOutcome = "in_progress",
+                observedAtUtc,
+                record,
+            };
+            var loopBytes = JsonSerializer.SerializeToUtf8Bytes(loopEvent, options);
+            using var loopJson = JsonDocument.Parse(loopBytes);
+            Assert.Equal(RuntimeVisionDiagnosticsHttpService.MatchLoopWriteResult.Written,
+                RuntimeVisionDiagnosticsHttpService.WriteMatchLoopEvent(
+                    loopJson.RootElement, runId, loopBytes, provider, out var capturedAt));
+            Assert.Equal(observedAtUtc, capturedAt);
 
-            // The match outcome is independent from RuntimeHost's successful MCAP completion.
-            await service.StopAsync(CancellationToken.None);
+            var outcomeEvent = new
+            {
+                schemaVersion = 1,
+                kind = "match_outcome",
+                runId,
+                loopName = (string?)null,
+                iteration = (long?)null,
+                matchOutcome,
+                observedAtUtc = DateTimeOffset.UtcNow,
+                record = (object?)null,
+            };
+            var outcomeBytes = JsonSerializer.SerializeToUtf8Bytes(outcomeEvent, options);
+            using var outcomeJson = JsonDocument.Parse(outcomeBytes);
+            Assert.Equal(RuntimeVisionDiagnosticsHttpService.MatchLoopWriteResult.Written,
+                RuntimeVisionDiagnosticsHttpService.WriteMatchLoopEvent(
+                    outcomeJson.RootElement, runId, outcomeBytes, provider, out _));
+
+            provider.CreateLogger("RuntimeHost.Tests").LogInformation("ordinary diagnostic log remains available");
             provider.Complete(hostSucceeded: true);
 
             var path = Assert.Single(Directory.GetFiles(directory.FullName, "*.mcap"));
-            var messages = new McapReaderFactory(path).ReadMessages(
-                new McapMessageFilter { Topic = "/diagnostics" });
-            var loopMessage = Assert.Single(messages.Select(message =>
+            var reader = new McapReaderFactory(path);
+            Assert.NotEmpty(reader.ReadMessages(new McapMessageFilter { Topic = "/diagnostics" }));
+            var typedMessages = reader.ReadMessages(new McapMessageFilter { Topic = "/duck/match/loop_diagnostic" }).ToArray();
+            Assert.Equal(2, typedMessages.Length);
+            Assert.All(typedMessages, message => Assert.Equal("duck.match.LoopDiagnostic", message.Channel.Schema?.Name));
+
+            var loopMessage = Assert.Single(typedMessages, message =>
             {
                 using var candidate = JsonDocument.Parse(Encoding.UTF8.GetString(message.Data));
-                var text = candidate.RootElement.GetProperty("message").GetString() ?? string.Empty;
-                return (Message: message, Text: text);
-            }), item => item.Text.Contains("MATCH_LOOP_DIAGNOSTIC", StringComparison.Ordinal));
-            using var document = JsonDocument.Parse(Encoding.UTF8.GetString(loopMessage.Message.Data));
-            var text = document.RootElement.GetProperty("message").GetString();
-            Assert.Contains("MATCH_LOOP_DIAGNOSTIC", text, StringComparison.Ordinal);
-            Assert.Contains("\"loopName\":\"continuation\"", text, StringComparison.Ordinal);
-            Assert.Contains("\"iteration\":9", text, StringComparison.Ordinal);
-            Assert.Contains(decision, text, StringComparison.Ordinal);
+                return candidate.RootElement.GetProperty("kind").GetString() == "loop";
+            });
+            using var loopDocument = JsonDocument.Parse(Encoding.UTF8.GetString(loopMessage.Data));
+            var loop = loopDocument.RootElement;
+            Assert.Equal(runId, loop.GetProperty("runId").GetString());
+            Assert.Equal("continuation", loop.GetProperty("loopName").GetString());
+            Assert.Equal(9, loop.GetProperty("iteration").GetInt64());
+            Assert.Equal(observedAtUtc, loop.GetProperty("observedAtUtc").GetDateTimeOffset());
+            Assert.Equal(observedAtUtc, FromMcapTime(loopMessage.LogTime));
+            Assert.True(loopMessage.PublishTime >= loopMessage.LogTime);
+            Assert.Equal("in_progress", loop.GetProperty("matchOutcome").GetString());
+
+            var outcomeMessage = Assert.Single(typedMessages, message =>
+            {
+                using var candidate = JsonDocument.Parse(Encoding.UTF8.GetString(message.Data));
+                return candidate.RootElement.GetProperty("kind").GetString() == "match_outcome";
+            });
+            using var outcomeDocument = JsonDocument.Parse(Encoding.UTF8.GetString(outcomeMessage.Data));
+            Assert.Equal(runId, outcomeDocument.RootElement.GetProperty("runId").GetString());
+            Assert.Equal(matchOutcome, outcomeDocument.RootElement.GetProperty("matchOutcome").GetString());
         }
         finally
         {
-            await service.StopAsync(CancellationToken.None);
             provider.Dispose();
             directory.Delete(recursive: true);
         }
     }
 
-    private static async Task WaitForHealthAsync(HttpClient client, Uri uri)
-    {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        while (true)
-        {
-            try
-            {
-                using var response = await client.GetAsync(uri, timeout.Token);
-                if (response.StatusCode == HttpStatusCode.OK) return;
-            }
-            catch (HttpRequestException) { }
-            await Task.Delay(25, timeout.Token);
-        }
-    }
-
-    private static int ReservePort()
-    {
-        using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-        return ((IPEndPoint)socket.LocalEndPoint!).Port;
-    }
+    private static DateTimeOffset FromMcapTime(ulong nanoseconds) =>
+        DateTimeOffset.UnixEpoch.AddTicks(checked((long)(nanoseconds / 100)));
 }

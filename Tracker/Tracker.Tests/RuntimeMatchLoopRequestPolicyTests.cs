@@ -1,0 +1,125 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Extensions.Configuration;
+using Tracker.Diagnostics.Mcap;
+using Tracker.RuntimeHost;
+
+namespace Tracker.Tests;
+
+public sealed class RuntimeMatchLoopRequestPolicyTests
+{
+    [Fact]
+    public async Task BodyDeadlineDisposesAStreamThatIgnoresCancellationWithoutWaitingForItsRead()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        var stream = new NonCooperativeReadStream();
+        var timer = Stopwatch.StartNew();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            RuntimeVisionDiagnosticsHttpService.ReadRequestBodyAsync(
+                stream, RuntimeVisionDiagnosticsHttpService.MaximumMatchLoopPayloadBytes, deadline.Token));
+
+        Assert.True(stream.IsDisposed);
+        Assert.False(stream.ReadCompleted);
+        Assert.True(timer.Elapsed < TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
+    public void MatchLoopPostPolicyRequiresWindowsDevelopmentMatchAndNonemptyCredentials()
+    {
+        var settings = ValidSettings();
+        Assert.True(RuntimeVisionDiagnosticsHttpService.IsMatchLoopEndpointEnabled(settings, isWindows: true));
+        Assert.False(RuntimeVisionDiagnosticsHttpService.IsMatchLoopEndpointEnabled(settings, isWindows: false));
+
+        Assert.False(RuntimeVisionDiagnosticsHttpService.IsMatchLoopEndpointEnabled(
+            With(settings, "Testing:Diagnostics:MatchLoop:Token", ""), isWindows: true));
+        Assert.False(RuntimeVisionDiagnosticsHttpService.IsMatchLoopEndpointEnabled(
+            With(settings, "Testing:Diagnostics:MatchLoop:RunId", " "), isWindows: true));
+        Assert.False(RuntimeVisionDiagnosticsHttpService.IsMatchLoopEndpointEnabled(
+            With(settings, "Testing:ContainerMode", "true"), isWindows: true));
+        Assert.False(RuntimeVisionDiagnosticsHttpService.IsMatchLoopEndpointEnabled(
+            With(settings, "Testing:Mode", "match"), isWindows: true));
+        Assert.False(RuntimeVisionDiagnosticsHttpService.IsMatchLoopEndpointEnabled(
+            With(settings, "Testing:Diagnostics:Http:Port", "0"), isWindows: true));
+    }
+
+    [Theory]
+    [InlineData("\"9\"")]
+    [InlineData("[]")]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("9223372036854775808")]
+    public void MalformedIterationIsRejectedBeforeWriterDelivery(string iterationJson)
+    {
+        var observedAt = DateTimeOffset.UtcNow;
+        var json = "{\"schemaVersion\":1,\"kind\":\"loop\",\"runId\":\"test-run\",\"loopName\":\"continuation\",\"iteration\":" +
+            iterationJson + ",\"matchOutcome\":\"in_progress\",\"observedAtUtc\":\"" + observedAt.ToString("O") +
+            "\",\"record\":{\"loopName\":\"continuation\",\"iteration\":" + iterationJson + "}}";
+        using var document = JsonDocument.Parse(json);
+        var writer = new CountingWriter();
+
+        var result = RuntimeVisionDiagnosticsHttpService.WriteMatchLoopEvent(
+            document.RootElement, "test-run", Encoding.UTF8.GetBytes(json), writer, out _);
+
+        Assert.Equal(RuntimeVisionDiagnosticsHttpService.MatchLoopWriteResult.Invalid, result);
+        Assert.Equal(0, writer.WriteCount);
+    }
+
+    private static IConfiguration ValidSettings() => new ConfigurationBuilder()
+        .AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Testing:Diagnostics:Http:Enabled"] = "true",
+            ["Testing:Diagnostics:Http:Port"] = "39108",
+            ["Testing:Diagnostics:MatchLoop:Enabled"] = "true",
+            ["Testing:Diagnostics:MatchLoop:Token"] = "test-token",
+            ["Testing:Diagnostics:MatchLoop:RunId"] = "test-run",
+            ["Testing:Mode"] = "base",
+            ["Testing:ContainerMode"] = "false",
+        }).Build();
+
+    private static IConfiguration With(IConfiguration settings, string key, string value)
+    {
+        var values = settings.AsEnumerable().Where(pair => pair.Value is not null)
+            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
+        values[key] = value;
+        return new ConfigurationBuilder().AddInMemoryCollection(values).Build();
+    }
+
+    private sealed class CountingWriter : IMatchLoopDiagnosticWriter
+    {
+        public int WriteCount { get; private set; }
+
+        public bool TryWriteMatchLoopDiagnostic(ReadOnlyMemory<byte> payload, DateTimeOffset observedAtUtc)
+        {
+            WriteCount++;
+            return true;
+        }
+    }
+
+    private sealed class NonCooperativeReadStream : Stream
+    {
+        private readonly TaskCompletionSource<int> neverCompletes = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public bool IsDisposed { get; private set; }
+        public bool ReadCompleted => neverCompletes.Task.IsCompleted;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            new(neverCompletes.Task);
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Flush() => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            IsDisposed = true;
+            base.Dispose(disposing);
+        }
+    }
+}

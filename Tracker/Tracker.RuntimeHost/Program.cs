@@ -33,8 +33,9 @@ else
         builder.Services.AddHostedService<RuntimeVisionDiagnosticsHttpService>();
     }
 
-    var host = builder.Build();
     var diagnosticsLogProvider = new McapDiagnosticsLoggerProvider(builder.Configuration["Tracker:Diagnostics:DirectoryPath"]);
+    builder.Services.AddSingleton<IMatchLoopDiagnosticWriter>(diagnosticsLogProvider);
+    var host = builder.Build();
     await McapDiagnosticsHostRunner.RunAsync(
         host.Services.GetRequiredService<ILoggerFactory>(),
         diagnosticsLogProvider,

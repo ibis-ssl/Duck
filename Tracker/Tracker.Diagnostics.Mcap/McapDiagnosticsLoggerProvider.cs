@@ -5,9 +5,9 @@ using Microsoft.Extensions.Logging;
 namespace Tracker.Diagnostics.Mcap;
 
 /// <summary>
-/// Foxglove の標準 Log schema で ILogger の診断記録を一つの MCAP に保存する provider。
+/// Foxglove Log と Duck match loop の型付き診断を一つの MCAP に保存する provider。
 /// </summary>
-public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider
+public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopDiagnosticWriter
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly object gate = new();
@@ -15,10 +15,13 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider
     private readonly string partialPath;
     private readonly string completedPath;
     private ushort channelId;
+    private ushort? matchLoopChannelId;
     private readonly TimeProvider timeProvider;
     private readonly bool isFileOutput;
     private ulong sequence;
+    private uint matchLoopSequence;
     private Exception? writeFailure;
+    private Exception? matchLoopChannelFailure;
     private bool completionAttempted;
     private bool ownsPartialPath;
 
@@ -72,6 +75,7 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider
             writer = createdWriter;
 
             channelId = RegisterDiagnosticsChannel(createdWriter);
+            TryRegisterMatchLoopDiagnosticChannel(createdWriter);
         }
         catch (Exception exception)
         {
@@ -107,6 +111,7 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider
             });
             writer = createdWriter;
             channelId = RegisterDiagnosticsChannel(createdWriter);
+            TryRegisterMatchLoopDiagnosticChannel(createdWriter);
         }
         catch (Exception exception)
         {
@@ -123,6 +128,36 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider
     /// 以降の log 呼び出しで共通する category logger を返す。
     /// </summary>
     public ILogger CreateLogger(string categoryName) => new McapDiagnosticsLogger(this, categoryName);
+
+    /// <summary>型付き試合ループ診断を専用 topic に同期書き込みする。</summary>
+    public bool TryWriteMatchLoopDiagnostic(ReadOnlyMemory<byte> payload, DateTimeOffset observedAtUtc)
+    {
+        if (payload.IsEmpty) return false;
+
+        lock (gate)
+        {
+            if (completionAttempted || writeFailure is not null || matchLoopChannelFailure is not null ||
+                matchLoopChannelId is not { } loopChannelId) return false;
+
+            try
+            {
+                var logTime = ToUnixNanoseconds(observedAtUtc);
+                var publishTime = ToUnixNanoseconds(timeProvider.GetUtcNow());
+                var currentSequence = matchLoopSequence;
+                matchLoopSequence = checked(matchLoopSequence + 1);
+                var header = new McapMessageHeader(loopChannelId, currentSequence, logTime, publishTime);
+                (writer ?? throw new ObjectDisposedException(nameof(McapDiagnosticsLoggerProvider)))
+                    .WriteToKnownChannel(in header, payload.Span);
+                return true;
+            }
+            catch (Exception exceptionDuringWrite)
+            {
+                writeFailure = exceptionDuringWrite;
+                Console.Error.WriteLine($"Duck 試合ループ MCAP への書き込みに失敗しました。未完了ファイル: {partialPath}; error: {exceptionDuringWrite}");
+                return false;
+            }
+        }
+    }
 
     /// <summary>
     /// MCAP の末尾を書き、永続化を要求して閉じてから最終ファイル名へ確定する。
@@ -338,6 +373,27 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider
     {
         var schemaId = writer.RegisterSchema("foxglove.Log", "jsonschema", LoadSchema());
         return writer.RegisterChannel("/diagnostics", "json", schemaId, null);
+    }
+
+    private static ushort RegisterMatchLoopDiagnosticChannel(McapWriter writer)
+    {
+        using var stream = typeof(McapDiagnosticsLoggerProvider).Assembly
+            .GetManifestResourceStream("Tracker.Diagnostics.Mcap.MatchLoopDiagnostic.schema.json")
+            ?? throw new InvalidOperationException("Match loop diagnostic schema が assembly にありません。");
+        using var buffer = new MemoryStream();
+        stream.CopyTo(buffer);
+        var schemaId = writer.RegisterSchema("duck.match.LoopDiagnostic", "jsonschema", buffer.ToArray());
+        return writer.RegisterChannel("/duck/match/loop_diagnostic", "json", schemaId, null);
+    }
+
+    private void TryRegisterMatchLoopDiagnosticChannel(McapWriter writer)
+    {
+        try { matchLoopChannelId = RegisterMatchLoopDiagnosticChannel(writer); }
+        catch (Exception exception)
+        {
+            matchLoopChannelFailure = exception;
+            Console.Error.WriteLine($"Duck 試合ループ MCAP channel の登録に失敗しました。通常診断の記録は継続します: {exception}");
+        }
     }
 
     private static ulong ToUnixNanoseconds(DateTimeOffset timestamp)
