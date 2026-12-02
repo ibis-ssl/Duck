@@ -90,6 +90,85 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
         }
     }
 
+    [Theory]
+    [InlineData("match_completed", RetryScenario.RecoverFromServiceUnavailable)]
+    [InlineData("match_start_failed", RetryScenario.RecoverFromServiceUnavailable)]
+    [InlineData("match_completed", RetryScenario.DeadlineExpires)]
+    [InlineData("match_start_failed", RetryScenario.DeadlineExpires)]
+    [InlineData("match_completed", RetryScenario.PermanentRejection)]
+    [InlineData("match_start_failed", RetryScenario.PermanentRejection)]
+    public async Task CompleteAsyncRetriesOnly503WithSamePayloadUntilDeadline(string outcome, RetryScenario scenario)
+    {
+        var handler = new RetryScenarioHandler(scenario);
+        using var client = new HttpClient(handler);
+        await using var sender = new RuntimeMatchLoopDiagnosticSender(
+            new Uri("http://127.0.0.1:5000"), "tail-run", "test-token", client);
+
+        Assert.True(sender.TryEnqueue(CreateRecord("ordinary", 1)));
+        await handler.OrdinaryRequestEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(sender.TryEnqueue(CreateRecord("tail", 100, observed: true)));
+        Assert.True(sender.TryEnqueue(CreateRecord("tail", 101)));
+
+        var deadline = scenario == RetryScenario.DeadlineExpires
+            ? TimeSpan.FromMilliseconds(350)
+            : TimeSpan.FromSeconds(2);
+        try
+        {
+            await sender.CompleteAsync(deadline, outcome);
+
+            var events = handler.TerminalRequestBodies.Select(body => JsonDocument.Parse(body)).ToArray();
+            try
+            {
+                var observations = events.Where(doc => doc.RootElement.GetProperty("kind").GetString() == "loop" &&
+                    doc.RootElement.GetProperty("iteration").GetInt64() == 100).ToArray();
+                var attempts = events.Where(doc => doc.RootElement.GetProperty("kind").GetString() == "loop" &&
+                    doc.RootElement.GetProperty("iteration").GetInt64() == 101).ToArray();
+                var outcomes = events.Where(doc => doc.RootElement.GetProperty("kind").GetString() == "match_outcome").ToArray();
+
+                if (scenario == RetryScenario.RecoverFromServiceUnavailable)
+                {
+                    Assert.Equal(2, observations.Length);
+                    Assert.Equal(2, attempts.Length);
+                    Assert.Equal(2, outcomes.Length);
+                    JsonDocumentAssertions.IdenticalBodies(observations);
+                    JsonDocumentAssertions.IdenticalBodies(attempts);
+                    JsonDocumentAssertions.IdenticalBodies(outcomes);
+                    Assert.Equal(outcome, outcomes[^1].RootElement.GetProperty("matchOutcome").GetString());
+                }
+                else if (scenario == RetryScenario.DeadlineExpires)
+                {
+                    Assert.NotEmpty(observations);
+                    Assert.All(observations, doc => Assert.Equal(observations[0].RootElement.GetRawText(), doc.RootElement.GetRawText()));
+                    Assert.Empty(attempts);
+                    Assert.Empty(outcomes);
+                    Assert.True(observations.Length < 5);
+                }
+                else
+                {
+                    Assert.Single(observations);
+                    Assert.Single(attempts);
+                    Assert.Single(outcomes);
+                    Assert.Equal(outcome, outcomes[0].RootElement.GetProperty("matchOutcome").GetString());
+                }
+            }
+            finally
+            {
+                foreach (var document in events) document.Dispose();
+            }
+        }
+        finally
+        {
+            handler.ReleaseOrdinaryRequest.TrySetResult();
+        }
+    }
+
+    public enum RetryScenario
+    {
+        RecoverFromServiceUnavailable,
+        DeadlineExpires,
+        PermanentRejection,
+    }
+
     private static RefereeLoopDecisionRecord CreateRecord(string loopName, long iteration, bool observed = false)
     {
         var capture = new RefereeLoopDecisionCapture(loopName, iteration, null);
@@ -162,5 +241,64 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
             }
             return new HttpResponseMessage(HttpStatusCode.Accepted);
         }
+    }
+
+    private sealed class RetryScenarioHandler(RetryScenario scenario) : HttpMessageHandler
+    {
+        private readonly List<byte[]> terminalRequestBodies = [];
+        private readonly Dictionary<string, int> requestCounts = new(StringComparer.Ordinal);
+        public TaskCompletionSource OrdinaryRequestEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseOrdinaryRequest { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public IReadOnlyList<byte[]> TerminalRequestBodies
+        {
+            get { lock (terminalRequestBodies) return terminalRequestBodies.ToArray(); }
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var body = await request.Content!.ReadAsByteArrayAsync(cancellationToken);
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+            var kind = root.GetProperty("kind").GetString();
+            var isOrdinary = kind == "loop" && root.GetProperty("iteration").GetInt64() == 1;
+            if (isOrdinary)
+            {
+                OrdinaryRequestEntered.TrySetResult();
+                await ReleaseOrdinaryRequest.Task;
+                return new HttpResponseMessage(HttpStatusCode.Accepted);
+            }
+
+            var key = root.GetProperty("kind").GetString() + ":" +
+                (root.TryGetProperty("iteration", out var iteration) && iteration.ValueKind == JsonValueKind.Number
+                    ? iteration.GetInt64().ToString()
+                    : "outcome");
+            int count;
+            lock (requestCounts)
+            {
+                requestCounts.TryGetValue(key, out count);
+                requestCounts[key] = ++count;
+                terminalRequestBodies.Add(body);
+            }
+
+            return scenario switch
+            {
+                RetryScenario.RecoverFromServiceUnavailable => new HttpResponseMessage(
+                    count == 1 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.Accepted),
+                RetryScenario.DeadlineExpires => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
+                RetryScenario.PermanentRejection => new HttpResponseMessage(HttpStatusCode.BadRequest),
+                _ => throw new ArgumentOutOfRangeException(nameof(scenario)),
+            };
+        }
+    }
+}
+
+internal static class JsonDocumentAssertions
+{
+    public static void IdenticalBodies(JsonDocument[] documents)
+    {
+        Assert.NotEmpty(documents);
+        var expected = documents[0].RootElement.GetRawText();
+        Assert.All(documents, document => Assert.Equal(expected, document.RootElement.GetRawText()));
     }
 }

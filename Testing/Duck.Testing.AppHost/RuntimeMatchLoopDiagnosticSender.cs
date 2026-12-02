@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -11,6 +12,7 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan RetryDelay = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan TailDeliveryReserve = TimeSpan.FromSeconds(7);
     private readonly Uri endpoint;
     private readonly string runId;
@@ -153,7 +155,8 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         {
             try
             {
-                if (!await SendPayloadAsync(payload, deliveryCancellation.Token).ConfigureAwait(false))
+                var statusCode = await SendPayloadAsync(payload, deliveryCancellation.Token).ConfigureAwait(false);
+                if (!IsSuccessStatusCode(statusCode))
                     Interlocked.Increment(ref deliveryFailures);
             }
             catch
@@ -163,20 +166,35 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         }
     }
 
-    private async Task<bool> SendPayloadAsync(byte[] payload, CancellationToken cancellationToken)
+    private async Task<HttpStatusCode?> SendPayloadAsync(byte[] payload, CancellationToken cancellationToken)
     {
         try
         {
             using var content = new ByteArrayContent(payload);
             content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
             using var response = await httpClient.PostAsync(endpoint, content, cancellationToken).ConfigureAwait(false);
-            return response.IsSuccessStatusCode;
+            return response.StatusCode;
         }
-        catch { return false; }
+        catch { return null; }
     }
 
-    private Task<bool> SendTailPayloadAsync(byte[] payload, CancellationToken deadlineToken) =>
-        SendPayloadAsync(payload, deadlineToken);
+    private async Task<bool> SendTailPayloadAsync(byte[] payload, CancellationToken deadlineToken)
+    {
+        while (!deadlineToken.IsCancellationRequested)
+        {
+            var statusCode = await SendPayloadAsync(payload, deadlineToken).ConfigureAwait(false);
+            if (IsSuccessStatusCode(statusCode)) return true;
+            if (statusCode != HttpStatusCode.ServiceUnavailable) return false;
+
+            try { await Task.Delay(RetryDelay, deadlineToken).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return false; }
+        }
+
+        return false;
+    }
+
+    private static bool IsSuccessStatusCode(HttpStatusCode? statusCode) =>
+        statusCode is >= HttpStatusCode.OK and < HttpStatusCode.MultipleChoices;
 
     private void SetTail(RefereeLoopDecisionRecord record, byte[]? payload, bool currentObservation, bool unsendable)
     {
