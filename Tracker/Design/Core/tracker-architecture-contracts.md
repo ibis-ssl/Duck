@@ -159,7 +159,7 @@
 - 現在の設定プロファイル
 - 現在有効なキック・接触・場外退出に関する情報
 
-`ITrackerEngine` の初期版契約は「パケットを受けるたびに直ちに 1 件の追跡結果を出す」ではなく、バッファに積んだうえで確定可能な観測時刻群だけを順に確定処理する方式とする。
+`ITrackerEngine` は、パケットごとに直ちに 1 件の追跡結果を出すのではなく、検出情報をバッファに蓄積し、確定可能な観測時刻群を順に確定する。
 
 `TrackerUpdateResult` の返却規則:
 
@@ -193,7 +193,7 @@
 
 ### `TrackerCoordinator`
 
-`Tracker.Core` 側の実行時の責務境界として置く。`RUNTIME-HOST-005` では新規の `Tracker.RuntimeHost` プロジェクトは作らず、将来の RuntimeHost から再利用できる、UI に依存しない共通の周期処理を `Tracker.Core` に抽出する。
+`Tracker.Core` 側の実行時の責務境界として置く。RuntimeHost は `RuntimeHostOperationLoop` から、DebugHost は `VisionReceiverService` から `TrackerCoordinator.ProcessPacket` を呼び、UI に依存しない共通の追跡処理を利用する。
 
 役割:
 
@@ -233,7 +233,7 @@
 
 ### `TrackedSnapshotStore`
 
-`Tracker.Core` 側の実行時の状態を読み取るための保存先とする。DebugHost の UI と将来の RuntimeHost は、この保存先を介して最新の追跡フレーム、適用中の設定プロファイル、送信統計を読む。
+`Tracker.Core` 側の実行時の状態を読み取るための保存先とする。DebugHost の UI と RuntimeHost の診断処理は、この保存先を介して最新の追跡フレーム、適用中の設定プロファイル、送信統計を読む。
 
 最低限の内容:
 
