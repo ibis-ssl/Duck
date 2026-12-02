@@ -2,6 +2,7 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Threading.Channels;
 using Duck.Testing.RefereeDriver;
+using Tracker.Diagnostics.Mcap;
 
 namespace Duck.Testing.AppHost;
 
@@ -12,7 +13,9 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
     private readonly Uri endpoint;
     private readonly string runId;
     private readonly HttpClient httpClient;
+    private readonly bool ownsHttpClient;
     private readonly CancellationTokenSource deliveryCancellation = new();
+    private readonly object tailGate = new();
     private readonly Channel<byte[]> queue = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(64)
     {
         FullMode = BoundedChannelFullMode.Wait,
@@ -24,39 +27,60 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
     private long rejected;
     private long deliveryFailures;
     private int completed;
+    private bool hasLatestAttempt;
+    private TailRecord? latestAttempt;
+    private bool latestAttemptUnsendable;
+    private bool hasLatestValidObservation;
+    private TailRecord? latestValidObservation;
+    private bool latestValidObservationUnsendable;
 
-    internal RuntimeMatchLoopDiagnosticSender(Uri endpoint, string runId, string token)
+    internal RuntimeMatchLoopDiagnosticSender(Uri endpoint, string runId, string token, HttpClient? httpClient = null)
     {
         if (!endpoint.IsLoopback) throw new ArgumentException("RuntimeHost diagnostics must use loopback.", nameof(endpoint));
         this.endpoint = new UriBuilder(endpoint) { Path = "/diagnostics/match-loop" }.Uri;
         this.runId = runId;
-        httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
-        httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        httpClient.DefaultRequestHeaders.Add("X-Duck-RunId", runId);
+        ownsHttpClient = httpClient is null;
+        this.httpClient = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+        this.httpClient.Timeout = TimeSpan.FromSeconds(2);
+        this.httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        this.httpClient.DefaultRequestHeaders.Add("X-Duck-RunId", runId);
         pump = PumpAsync();
     }
 
     internal bool TryEnqueue(RefereeLoopDecisionRecord record)
     {
-        if (Volatile.Read(ref completed) != 0) return Reject();
-        try
+        lock (tailGate)
         {
-            var eventPayload = new RuntimeMatchLoopDiagnosticEvent(1, "loop", runId, record.LoopName,
-                record.Iteration, "in_progress", GetObservedAtUtc(record), record);
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(eventPayload, JsonOptions);
-            if (bytes.Length > 8 * 1024 || !queue.Writer.TryWrite(bytes)) return Reject();
+            if (completed != 0) return Reject();
+
+            var currentObservation = HasCurrentObservation(record);
+            byte[]? bytes = null;
+            try
+            {
+                var eventPayload = new RuntimeMatchLoopDiagnosticEvent(1, "loop", runId, record.LoopName,
+                    record.Iteration, "in_progress", GetObservedAtUtc(record), record);
+                bytes = JsonSerializer.SerializeToUtf8Bytes(eventPayload, JsonOptions);
+            }
+            catch
+            {
+                SetTail(record, null, currentObservation, unsendable: true);
+                return Reject();
+            }
+
+            var fitsPayloadLimit = bytes.Length <= 8 * 1024;
+            SetTail(record, fitsPayloadLimit ? bytes : null, currentObservation, unsendable: !fitsPayloadLimit);
+            if (!fitsPayloadLimit || !queue.Writer.TryWrite(bytes)) return Reject();
             Interlocked.Increment(ref enqueued);
             return true;
-        }
-        catch
-        {
-            return Reject();
         }
     }
 
     internal async Task CompleteAsync(TimeSpan drainTimeout, string matchOutcome)
     {
-        if (Interlocked.Exchange(ref completed, 1) == 0) queue.Writer.TryComplete();
+        lock (tailGate)
+        {
+            if (Interlocked.Exchange(ref completed, 1) == 0) queue.Writer.TryComplete();
+        }
         try { await pump.WaitAsync(drainTimeout).ConfigureAwait(false); }
         catch (TimeoutException)
         {
@@ -66,12 +90,40 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
             catch (TimeoutException) { Interlocked.Increment(ref deliveryFailures); }
         }
 
-        if (pump.IsCompleted && matchOutcome is "match_completed" or "match_start_failed" or "match_failed" or "match_canceled")
+        if (!pump.IsCompleted)
+        {
+            Interlocked.Increment(ref deliveryFailures);
+            return;
+        }
+
+        TailRecord? finalAttempt;
+        TailRecord? finalValidObservation;
+        bool finalAttemptMissing;
+        bool finalValidObservationMissing;
+        lock (tailGate)
+        {
+            finalAttempt = latestAttempt;
+            finalValidObservation = latestValidObservation;
+            finalAttemptMissing = hasLatestAttempt && latestAttemptUnsendable;
+            finalValidObservationMissing = hasLatestValidObservation && latestValidObservationUnsendable;
+        }
+
+        if (finalValidObservationMissing) Interlocked.Increment(ref deliveryFailures);
+        else if (finalValidObservation is not null &&
+            !await SendTailPayloadAsync(finalValidObservation.Payload).ConfigureAwait(false))
+            Interlocked.Increment(ref deliveryFailures);
+
+        if (finalAttemptMissing) Interlocked.Increment(ref deliveryFailures);
+        else if (finalAttempt is not null && !SameTail(finalAttempt, finalValidObservation) &&
+            !await SendTailPayloadAsync(finalAttempt.Payload).ConfigureAwait(false))
+            Interlocked.Increment(ref deliveryFailures);
+
+        if (matchOutcome is "match_completed" or "match_start_failed" or "match_failed" or "match_canceled")
         {
             var outcome = new RuntimeMatchLoopDiagnosticEvent(1, "match_outcome", runId, null, null,
                 matchOutcome, DateTimeOffset.UtcNow, null);
             var bytes = JsonSerializer.SerializeToUtf8Bytes(outcome, JsonOptions);
-            if (!await SendPayloadAsync(bytes).ConfigureAwait(false)) Interlocked.Increment(ref deliveryFailures);
+            if (!await SendTailPayloadAsync(bytes).ConfigureAwait(false)) Interlocked.Increment(ref deliveryFailures);
         }
     }
 
@@ -85,7 +137,7 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         else if (!pump.IsCompleted)
             deliveryCancellation.Cancel();
         deliveryCancellation.Dispose();
-        httpClient.Dispose();
+        if (ownsHttpClient) httpClient.Dispose();
     }
 
     private async Task PumpAsync()
@@ -94,7 +146,7 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         {
             try
             {
-                if (!await SendPayloadAsync(payload).ConfigureAwait(false))
+                if (!await SendPayloadAsync(payload, deliveryCancellation.Token).ConfigureAwait(false))
                     Interlocked.Increment(ref deliveryFailures);
             }
             catch
@@ -104,17 +156,39 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         }
     }
 
-    private async Task<bool> SendPayloadAsync(byte[] payload)
+    private async Task<bool> SendPayloadAsync(byte[] payload, CancellationToken cancellationToken)
     {
         try
         {
             using var content = new ByteArrayContent(payload);
             content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-            using var response = await httpClient.PostAsync(endpoint, content, deliveryCancellation.Token).ConfigureAwait(false);
+            using var response = await httpClient.PostAsync(endpoint, content, cancellationToken).ConfigureAwait(false);
             return response.IsSuccessStatusCode;
         }
         catch { return false; }
     }
+
+    private Task<bool> SendTailPayloadAsync(byte[] payload) => SendPayloadAsync(payload, CancellationToken.None);
+
+    private void SetTail(RefereeLoopDecisionRecord record, byte[]? payload, bool currentObservation, bool unsendable)
+    {
+        var tail = payload is null ? null : new TailRecord(
+            new MatchLoopRecordId(runId, record.LoopName, record.Iteration), payload);
+        hasLatestAttempt = true;
+        latestAttempt = tail;
+        latestAttemptUnsendable = unsendable;
+        if (!currentObservation) return;
+        hasLatestValidObservation = true;
+        latestValidObservation = tail;
+        latestValidObservationUnsendable = unsendable;
+    }
+
+    private static bool HasCurrentObservation(RefereeLoopDecisionRecord record) =>
+        record.ObservedSnapshot is not null || record.LifecycleObservation is not null ||
+        record.ContinuationState is not null;
+
+    private static bool SameTail(TailRecord left, TailRecord? right) => right is not null &&
+        left.Id == right.Id && left.Payload.AsSpan().SequenceEqual(right.Payload);
 
     internal static DateTimeOffset GetObservedAtUtc(RefereeLoopDecisionRecord record) =>
         record.ObservedTimestamps?.UdpReceivedAtUtc ??
@@ -136,6 +210,8 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         string MatchOutcome,
         DateTimeOffset ObservedAtUtc,
         RefereeLoopDecisionRecord? Record);
+
+    private sealed record TailRecord(MatchLoopRecordId Id, byte[] Payload);
 
     private bool Reject()
     {
