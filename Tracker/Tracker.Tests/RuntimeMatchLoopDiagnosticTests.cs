@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Security.Cryptography;
 using Duck.Testing.RefereeDriver;
 using Fizzy.McapSharp;
 using Microsoft.Extensions.Logging;
@@ -15,6 +16,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
     {
         var directory = Directory.CreateTempSubdirectory("duck-loop-time-range-");
         var provider = new McapDiagnosticsLoggerProvider(directory.FullName);
+        Assert.False(string.IsNullOrWhiteSpace(provider.WriterGeneration));
         try
         {
             var payload = Encoding.UTF8.GetBytes("{}");
@@ -73,6 +75,11 @@ public sealed class RuntimeMatchLoopDiagnosticTests
             Assert.Equal(RuntimeVisionDiagnosticsHttpService.MatchLoopWriteResult.Duplicate,
                 RuntimeVisionDiagnosticsHttpService.WriteMatchLoopEvent(
                     loopJson.RootElement, runId, loopBytes, provider, out _));
+            var receiptId = new MatchLoopRecordId(runId, record.LoopName, record.Iteration);
+            Assert.True(provider.TryGetMatchLoopRecordReceipt(receiptId, out var acceptedPayloadSha256));
+            Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(loopBytes)), acceptedPayloadSha256);
+            Assert.False(provider.TryGetMatchLoopRecordReceipt(
+                receiptId with { Iteration = receiptId.Iteration + 1 }, out _));
 
             var conflictingLoopEvent = new
             {

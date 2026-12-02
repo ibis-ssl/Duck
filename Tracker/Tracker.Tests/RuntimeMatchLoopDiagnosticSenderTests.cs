@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Duck.Testing.AppHost;
 using Duck.Testing.RefereeDriver;
@@ -17,11 +18,14 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
         await using var sender = new RuntimeMatchLoopDiagnosticSender(
             new Uri("http://127.0.0.1:5000"), "tail-run", "test-token", client);
 
-        Assert.True(sender.TryEnqueue(CreateRecord("ordinary", 1)));
+        var firstRecord = CreateRecord("ordinary", 1);
+        Assert.True(sender.TryEnqueue(firstRecord));
+        Assert.True(sender.TryEnqueue(firstRecord));
         await handler.FirstRequestEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         for (var iteration = 2; iteration <= 65; iteration++)
             Assert.True(sender.TryEnqueue(CreateRecord("ordinary", iteration)));
+        Assert.False(sender.TryEnqueue(CreateRecord("ordinary", 66)));
 
         var latestValid = CreateRecord("tail", 100, observed: true);
         var finalAttempt = CreateRecord("tail", 101);
@@ -41,7 +45,14 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
             Assert.Equal(1, loopEvents.Count(doc => doc.RootElement.GetProperty("iteration").GetInt64() == 101));
             Assert.Equal("match_outcome", events[^1].RootElement.GetProperty("kind").GetString());
             Assert.Equal(outcome, events[^1].RootElement.GetProperty("matchOutcome").GetString());
-            Assert.Equal((65, 2, 0), sender.Snapshot());
+            Assert.Equal((65, 3, 0), sender.Snapshot());
+            var duplicate = Assert.Single(sender.DeliverySnapshot().Records,
+                record => record.Iteration == 1);
+            Assert.Equal("accepted", duplicate.State);
+            Assert.Equal(1, duplicate.Attempts);
+            var undeliveredIntermediate = Assert.Single(sender.DeliverySnapshot().Records,
+                record => record.Iteration == 66);
+            Assert.Equal("unsent", undeliveredIntermediate.State);
         }
         finally
         {
@@ -142,6 +153,9 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
                     Assert.Empty(attempts);
                     Assert.Empty(outcomes);
                     Assert.True(observations.Length < 5);
+                    var delivery = sender.DeliverySnapshot();
+                    Assert.Equal("unknown", Assert.Single(delivery.Records, entry => entry.Iteration == 100).State);
+                    Assert.Equal("unsent", Assert.Single(delivery.Records, entry => entry.Iteration == 101).State);
                 }
                 else
                 {
@@ -155,6 +169,9 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
                     Assert.Equal(HttpStatusCode.Accepted,
                         Assert.Single(terminalResponses, response =>
                             response.Body.AsSpan().IndexOf("match_outcome"u8) >= 0).StatusCode);
+                    var delivery = sender.DeliverySnapshot();
+                    Assert.Equal("rejected", Assert.Single(delivery.Records, entry => entry.Iteration == 100).State);
+                    Assert.Equal("rejected", Assert.Single(delivery.Records, entry => entry.Iteration == 101).State);
                 }
             }
             finally
@@ -166,6 +183,35 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
         {
             handler.ReleaseOrdinaryRequest.TrySetResult();
         }
+    }
+
+    [Theory]
+    [InlineData("match_completed")]
+    [InlineData("match_start_failed")]
+    public async Task CompleteAsyncReconcilesUnknownDeliveryAgainstThePinnedWriterGeneration(string outcome)
+    {
+        var handler = new UnknownDeliveryReceiptHandler();
+        using var client = new HttpClient(handler);
+        await using var sender = new RuntimeMatchLoopDiagnosticSender(
+            new Uri("http://127.0.0.1:5000"), "tail-run", "test-token", client);
+
+        Assert.True(sender.TryEnqueue(CreateRecord("tail", 100, observed: true)));
+        await handler.UnknownPostCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(sender.TryEnqueue(CreateRecord("tail", 101)));
+        await handler.FinalAttemptAccepted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.Delay(TimeSpan.FromMilliseconds(25));
+
+        await sender.CompleteAsync(TimeSpan.FromSeconds(2), outcome);
+
+        var snapshot = sender.DeliverySnapshot();
+        Assert.Equal("test-generation", snapshot.WriterGeneration);
+        var reconciled = Assert.Single(snapshot.Records, entry => entry.Iteration == 100);
+        Assert.Equal("accepted", reconciled.State);
+        Assert.Equal("same_generation_receipt", reconciled.Resolution);
+        Assert.Equal(1, reconciled.Attempts);
+        Assert.Equal(1, handler.UnknownPostCount);
+        Assert.Equal("test-generation", handler.ReceiptRequestGeneration);
+        Assert.Equal(outcome, handler.MatchOutcome);
     }
 
     public enum RetryScenario
@@ -200,6 +246,11 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (request.Method == HttpMethod.Get)
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"writerGeneration\":\"test-generation\"}"),
+                };
             var body = await request.Content!.ReadAsByteArrayAsync(cancellationToken);
             var number = Interlocked.Increment(ref requestNumber);
             lock (requestBodies) requestBodies.Add(body);
@@ -225,6 +276,15 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (request.Method == HttpMethod.Get)
+            {
+                if (request.RequestUri?.AbsolutePath.EndsWith("/session", StringComparison.Ordinal) == true)
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("{\"writerGeneration\":\"test-generation\"}"),
+                    };
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }
             var body = await request.Content!.ReadAsByteArrayAsync(cancellationToken);
             var isOrdinaryLoop = false;
             using (var document = JsonDocument.Parse(body))
@@ -263,6 +323,15 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (request.Method == HttpMethod.Get)
+            {
+                if (request.RequestUri?.AbsolutePath.EndsWith("/session", StringComparison.Ordinal) == true)
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("{\"writerGeneration\":\"test-generation\"}"),
+                    };
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }
             var body = await request.Content!.ReadAsByteArrayAsync(cancellationToken);
             using var document = JsonDocument.Parse(body);
             var root = document.RootElement;
@@ -298,6 +367,69 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
             };
             lock (terminalResponses) terminalResponses.Add((body, responseStatus));
             return new HttpResponseMessage(responseStatus);
+        }
+    }
+
+    private sealed class UnknownDeliveryReceiptHandler : HttpMessageHandler
+    {
+        private readonly object gate = new();
+        private byte[]? acceptedUnknownPayload;
+        private string? receiptRequestGeneration;
+        private int unknownPostCount;
+
+        public TaskCompletionSource UnknownPostCompleted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource FinalAttemptAccepted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int UnknownPostCount => Volatile.Read(ref unknownPostCount);
+        public string? ReceiptRequestGeneration { get { lock (gate) return receiptRequestGeneration; } }
+        public string? MatchOutcome { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method == HttpMethod.Get)
+            {
+                if (request.RequestUri?.AbsolutePath.EndsWith("/session", StringComparison.Ordinal) == true)
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("{\"writerGeneration\":\"test-generation\"}"),
+                    };
+
+                lock (gate) receiptRequestGeneration = request.Headers.GetValues("X-Duck-Writer-Generation").Single();
+                byte[]? payload;
+                lock (gate) payload = acceptedUnknownPayload;
+                if (payload is null || request.RequestUri?.Query.Contains("iteration=100", StringComparison.Ordinal) != true)
+                    return new HttpResponseMessage(HttpStatusCode.NotFound);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(new
+                    {
+                        writerGeneration = "test-generation",
+                        payloadSha256 = Convert.ToHexStringLower(SHA256.HashData(payload)),
+                    })),
+                };
+            }
+
+            var body = await request.Content!.ReadAsByteArrayAsync(cancellationToken);
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+            var kind = root.GetProperty("kind").GetString();
+            if (kind == "match_outcome")
+            {
+                MatchOutcome = root.GetProperty("matchOutcome").GetString();
+                return new HttpResponseMessage(HttpStatusCode.Accepted);
+            }
+
+            var iteration = root.GetProperty("iteration").GetInt64();
+            if (iteration == 100)
+            {
+                lock (gate) acceptedUnknownPayload = body;
+                Interlocked.Increment(ref unknownPostCount);
+                UnknownPostCompleted.TrySetResult();
+                throw new HttpRequestException("The accepted response was lost.");
+            }
+
+            FinalAttemptAccepted.TrySetResult();
+            return new HttpResponseMessage(HttpStatusCode.Accepted);
         }
     }
 }

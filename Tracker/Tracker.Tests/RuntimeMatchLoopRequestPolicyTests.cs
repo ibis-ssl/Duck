@@ -143,6 +143,7 @@ public sealed class RuntimeMatchLoopRequestPolicyTests
 
     private sealed class CountingWriter : IMatchLoopDiagnosticWriter
     {
+        public string WriterGeneration { get; } = "test-generation";
         public int WriteCount { get; private set; }
 
         public bool TryWriteMatchLoopDiagnostic(ReadOnlyMemory<byte> payload, DateTimeOffset observedAtUtc)
@@ -156,6 +157,12 @@ public sealed class RuntimeMatchLoopRequestPolicyTests
         {
             WriteCount++;
             return MatchLoopRecordWriteResult.Written;
+        }
+
+        public bool TryGetMatchLoopRecordReceipt(MatchLoopRecordId recordId, out string payloadSha256)
+        {
+            payloadSha256 = string.Empty;
+            return false;
         }
     }
 

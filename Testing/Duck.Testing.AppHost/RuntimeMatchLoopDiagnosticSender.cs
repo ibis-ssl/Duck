@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading.Channels;
 using Duck.Testing.RefereeDriver;
@@ -20,7 +21,9 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
     private readonly bool ownsHttpClient;
     private readonly CancellationTokenSource deliveryCancellation = new();
     private readonly object tailGate = new();
-    private readonly Channel<byte[]> queue = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(64)
+    private readonly SemaphoreSlim writerGenerationGate = new(1, 1);
+    private readonly Dictionary<MatchLoopRecordId, DeliveryEntry> deliveryLedger = new();
+    private readonly Channel<PendingPayload> queue = Channel.CreateBounded<PendingPayload>(new BoundedChannelOptions(64)
     {
         FullMode = BoundedChannelFullMode.Wait,
         SingleReader = true,
@@ -37,6 +40,7 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
     private bool hasLatestValidObservation;
     private TailRecord? latestValidObservation;
     private bool latestValidObservationUnsendable;
+    private string? writerGeneration;
 
     internal RuntimeMatchLoopDiagnosticSender(Uri endpoint, string runId, string token, HttpClient? httpClient = null)
     {
@@ -68,12 +72,17 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
             catch
             {
                 SetTail(record, null, currentObservation, unsendable: true);
+                _ = RegisterDelivery(record, null);
                 return Reject();
             }
 
             var fitsPayloadLimit = bytes.Length <= 8 * 1024;
             SetTail(record, fitsPayloadLimit ? bytes : null, currentObservation, unsendable: !fitsPayloadLimit);
-            if (!fitsPayloadLimit || !queue.Writer.TryWrite(bytes)) return Reject();
+            var registration = RegisterDelivery(record, bytes);
+            if (registration == DeliveryRegistration.Conflict) return Reject();
+            if (registration == DeliveryRegistration.Duplicate) return true;
+            if (!fitsPayloadLimit || !queue.Writer.TryWrite(new PendingPayload(bytes,
+                    new MatchLoopRecordId(runId, record.LoopName, record.Iteration)))) return Reject();
             Interlocked.Increment(ref enqueued);
             return true;
         }
@@ -118,12 +127,13 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
 
         if (finalValidObservationMissing) Interlocked.Increment(ref deliveryFailures);
         else if (finalValidObservation is not null &&
-            !await SendTailPayloadAsync(finalValidObservation.Payload, completionDeadline.Token).ConfigureAwait(false))
+            !await SendTailPayloadAsync(finalValidObservation.Payload, finalValidObservation.Id,
+                completionDeadline.Token).ConfigureAwait(false))
             Interlocked.Increment(ref deliveryFailures);
 
         if (finalAttemptMissing) Interlocked.Increment(ref deliveryFailures);
         else if (finalAttempt is not null && !SameTail(finalAttempt, finalValidObservation) &&
-            !await SendTailPayloadAsync(finalAttempt.Payload, completionDeadline.Token).ConfigureAwait(false))
+            !await SendTailPayloadAsync(finalAttempt.Payload, finalAttempt.Id, completionDeadline.Token).ConfigureAwait(false))
             Interlocked.Increment(ref deliveryFailures);
 
         if (matchOutcome is "match_completed" or "match_start_failed" or "match_failed" or "match_canceled")
@@ -131,13 +141,30 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
             var outcome = new RuntimeMatchLoopDiagnosticEvent(1, "match_outcome", runId, null, null,
                 matchOutcome, DateTimeOffset.UtcNow, null);
             var bytes = JsonSerializer.SerializeToUtf8Bytes(outcome, JsonOptions);
-            if (!await SendTailPayloadAsync(bytes, completionDeadline.Token).ConfigureAwait(false))
+            if (!await SendTailPayloadAsync(bytes, null, completionDeadline.Token).ConfigureAwait(false))
                 Interlocked.Increment(ref deliveryFailures);
         }
+
+        await ReconcileUnknownEntriesAsync(completionDeadline.Token).ConfigureAwait(false);
     }
 
     internal (long Enqueued, long Rejected, long DeliveryFailures) Snapshot() =>
         (Interlocked.Read(ref enqueued), Interlocked.Read(ref rejected), Interlocked.Read(ref deliveryFailures));
+
+    internal MatchLoopDeliverySnapshot DeliverySnapshot()
+    {
+        lock (tailGate)
+        {
+            return new(writerGeneration, Interlocked.Read(ref enqueued), Interlocked.Read(ref rejected),
+                Interlocked.Read(ref deliveryFailures), deliveryLedger.Values
+                    .OrderBy(entry => entry.Id.LoopName, StringComparer.Ordinal)
+                    .ThenBy(entry => entry.Id.Iteration)
+                    .Select(entry => new MatchLoopDeliveryRecord(entry.Id.RunId, entry.Id.LoopName,
+                        entry.Id.Iteration, entry.PayloadSha256, entry.State, entry.Attempts,
+                        entry.LastHttpStatus, entry.Resolution))
+                    .ToArray());
+        }
+    }
 
     public async ValueTask DisposeAsync()
     {
@@ -151,38 +178,230 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
 
     private async Task PumpAsync()
     {
-        await foreach (var payload in queue.Reader.ReadAllAsync().ConfigureAwait(false))
+        try
         {
-            try
+            var generation = await EnsureWriterGenerationAsync(deliveryCancellation.Token).ConfigureAwait(false);
+            if (generation is null) return;
+
+            await foreach (var pending in queue.Reader.ReadAllAsync().ConfigureAwait(false))
             {
-                var statusCode = await SendPayloadAsync(payload, deliveryCancellation.Token).ConfigureAwait(false);
-                if (!IsSuccessStatusCode(statusCode))
-                    Interlocked.Increment(ref deliveryFailures);
-            }
-            catch
-            {
-                Interlocked.Increment(ref deliveryFailures);
+                try
+                {
+                    if (pending.Id is { } id)
+                        await SendRecordAsync(pending.Payload, id, deliveryCancellation.Token).ConfigureAwait(false);
+                    else
+                    {
+                        var statusCode = await SendPayloadAsync(pending.Payload, generation, deliveryCancellation.Token)
+                            .ConfigureAwait(false);
+                        if (!IsSuccessStatusCode(statusCode)) Interlocked.Increment(ref deliveryFailures);
+                    }
+
+                    if (pending.Id is { } sentId && GetEntryState(sentId) != "accepted")
+                        Interlocked.Increment(ref deliveryFailures);
+                }
+                catch { Interlocked.Increment(ref deliveryFailures); }
             }
         }
+        catch { Interlocked.Increment(ref deliveryFailures); }
     }
 
-    private async Task<HttpStatusCode?> SendPayloadAsync(byte[] payload, CancellationToken cancellationToken)
+    private async Task<HttpStatusCode?> SendPayloadAsync(byte[] payload, string generation,
+        CancellationToken cancellationToken)
     {
         try
         {
-            using var content = new ByteArrayContent(payload);
-            content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-            using var response = await httpClient.PostAsync(endpoint, content, cancellationToken).ConfigureAwait(false);
+            using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
+            request.Headers.Add("X-Duck-Writer-Generation", generation);
+            request.Content = new ByteArrayContent(payload);
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            using var response = await httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
             return response.StatusCode;
         }
         catch { return null; }
     }
 
-    private async Task<bool> SendTailPayloadAsync(byte[] payload, CancellationToken deadlineToken)
+    private async Task<HttpStatusCode?> SendRecordAsync(byte[] payload, MatchLoopRecordId id,
+        CancellationToken cancellationToken)
     {
+        if (GetEntryState(id) == "accepted") return HttpStatusCode.Accepted;
+        var generation = await EnsureWriterGenerationAsync(cancellationToken).ConfigureAwait(false);
+        if (generation is null) return null;
+
+        UpdateEntry(id, entry =>
+        {
+            entry.Attempts++;
+            entry.State = "unknown";
+            entry.Resolution = "awaiting_response";
+        });
+        var statusCode = await SendPayloadAsync(payload, generation, cancellationToken).ConfigureAwait(false);
+        UpdateEntry(id, entry =>
+        {
+            entry.LastHttpStatus = statusCode is null ? null : (int)statusCode.Value;
+            if (statusCode == HttpStatusCode.Accepted)
+            {
+                entry.State = "accepted";
+                entry.Resolution = "http_accepted";
+            }
+            else if (statusCode is not null && statusCode != HttpStatusCode.ServiceUnavailable &&
+                statusCode != HttpStatusCode.PreconditionFailed)
+            {
+                entry.State = "rejected";
+                entry.Resolution = $"http_{(int)statusCode.Value}";
+            }
+            else if (statusCode == HttpStatusCode.ServiceUnavailable)
+            {
+                if (entry.State != "unknown") entry.State = "rejected";
+                entry.Resolution = "temporary_unavailable";
+            }
+            else
+            {
+                entry.State = "unknown";
+                entry.Resolution = statusCode == HttpStatusCode.PreconditionFailed
+                    ? "writer_generation_mismatch"
+                    : "response_unknown";
+            }
+        });
+        return statusCode;
+    }
+
+    private async Task<string?> EnsureWriterGenerationAsync(CancellationToken cancellationToken)
+    {
+        lock (tailGate)
+        {
+            if (!string.IsNullOrWhiteSpace(writerGeneration)) return writerGeneration;
+        }
+
+        await writerGenerationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            lock (tailGate)
+            {
+                if (!string.IsNullOrWhiteSpace(writerGeneration)) return writerGeneration;
+            }
+
+            try
+            {
+                var sessionUri = new UriBuilder(endpoint) { Path = "/diagnostics/match-loop/session" }.Uri;
+                using var response = await httpClient.GetAsync(sessionUri, cancellationToken).ConfigureAwait(false);
+                if (response.StatusCode != HttpStatusCode.OK) return null;
+                using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+                using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+                var value = document.RootElement.GetProperty("writerGeneration").GetString();
+                if (string.IsNullOrWhiteSpace(value)) return null;
+                lock (tailGate) writerGeneration = value;
+                return value;
+            }
+            catch { return null; }
+        }
+        finally { writerGenerationGate.Release(); }
+    }
+
+    private string? GetEntryState(MatchLoopRecordId id)
+    {
+        lock (tailGate) return deliveryLedger.TryGetValue(id, out var entry) ? entry.State : null;
+    }
+
+    private void UpdateEntry(MatchLoopRecordId id, Action<DeliveryEntry> update)
+    {
+        lock (tailGate)
+        {
+            if (deliveryLedger.TryGetValue(id, out var entry)) update(entry);
+        }
+    }
+
+    private DeliveryRegistration RegisterDelivery(RefereeLoopDecisionRecord record, byte[]? payload)
+    {
+        var id = new MatchLoopRecordId(runId, record.LoopName, record.Iteration);
+        var hash = payload is null ? null : Convert.ToHexStringLower(SHA256.HashData(payload));
+        if (deliveryLedger.TryGetValue(id, out var existing))
+        {
+            if (string.Equals(existing.PayloadSha256, hash, StringComparison.Ordinal))
+                return DeliveryRegistration.Duplicate;
+            existing.State = "rejected";
+            existing.Resolution = "local_id_payload_conflict";
+            Interlocked.Increment(ref deliveryFailures);
+            return DeliveryRegistration.Conflict;
+        }
+
+        deliveryLedger.Add(id, new DeliveryEntry(id, hash));
+        return DeliveryRegistration.New;
+    }
+
+    private async Task ReconcileUnknownEntriesAsync(CancellationToken cancellationToken)
+    {
+        MatchLoopDeliveryRecord[] unknown;
+        lock (tailGate)
+        {
+            unknown = deliveryLedger.Values.Where(entry => entry.State == "unknown" &&
+                    !string.IsNullOrWhiteSpace(entry.PayloadSha256))
+                .Select(entry => new MatchLoopDeliveryRecord(entry.Id.RunId, entry.Id.LoopName,
+                    entry.Id.Iteration, entry.PayloadSha256, entry.State, entry.Attempts,
+                    entry.LastHttpStatus, entry.Resolution))
+                .ToArray();
+        }
+
+        foreach (var entry in unknown)
+        {
+            if (cancellationToken.IsCancellationRequested) break;
+            var id = new MatchLoopRecordId(entry.RunId, entry.LoopName, entry.Iteration);
+            var result = await QueryReceiptAsync(id, entry.PayloadSha256!, cancellationToken).ConfigureAwait(false);
+            if (result == ReceiptResolution.Accepted)
+                UpdateEntry(id, current => { current.State = "accepted"; current.Resolution = "same_generation_receipt"; });
+            else if (result == ReceiptResolution.NotFound)
+                UpdateEntry(id, current => { current.State = "rejected"; current.Resolution = "same_generation_not_found"; });
+            else
+                UpdateEntry(id, current => { current.State = "unknown"; current.Resolution = result.ToString().ToLowerInvariant(); });
+        }
+    }
+
+    private async Task<ReceiptResolution> QueryReceiptAsync(MatchLoopRecordId id, string payloadSha256,
+        CancellationToken cancellationToken)
+    {
+        var generation = await EnsureWriterGenerationAsync(cancellationToken).ConfigureAwait(false);
+        if (generation is null) return ReceiptResolution.Unknown;
+        var receiptUri = new UriBuilder(endpoint)
+        {
+            Path = "/diagnostics/match-loop/receipt",
+            Query = $"loopName={Uri.EscapeDataString(id.LoopName)}&iteration={id.Iteration}&payloadSha256={payloadSha256}",
+        }.Uri;
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, receiptUri);
+            request.Headers.Add("X-Duck-Writer-Generation", generation);
+            using var response = await httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            if (response.StatusCode == HttpStatusCode.NotFound) return ReceiptResolution.NotFound;
+            if (response.StatusCode == HttpStatusCode.PreconditionFailed) return ReceiptResolution.GenerationMismatch;
+            if (response.StatusCode != HttpStatusCode.OK) return ReceiptResolution.Unknown;
+            using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+            var actualHash = document.RootElement.GetProperty("payloadSha256").GetString();
+            return string.Equals(actualHash, payloadSha256, StringComparison.OrdinalIgnoreCase)
+                ? ReceiptResolution.Accepted
+                : ReceiptResolution.PayloadMismatch;
+        }
+        catch { return ReceiptResolution.Unknown; }
+    }
+
+    private async Task<bool> SendTailPayloadAsync(byte[] payload, MatchLoopRecordId? id,
+        CancellationToken deadlineToken)
+    {
+        var generation = await EnsureWriterGenerationAsync(deadlineToken).ConfigureAwait(false);
+        if (generation is null) return false;
+
+        if (id is { } recordId)
+        {
+            var existingState = GetEntryState(recordId);
+            if (existingState == "accepted") return true;
+            if (existingState is "rejected" or "unknown") return false;
+        }
+
         while (!deadlineToken.IsCancellationRequested)
         {
-            var statusCode = await SendPayloadAsync(payload, deadlineToken).ConfigureAwait(false);
+            var statusCode = id is { } matchLoopId
+                ? await SendRecordAsync(payload, matchLoopId, deadlineToken).ConfigureAwait(false)
+                : await SendPayloadAsync(payload, generation, deadlineToken).ConfigureAwait(false);
             if (IsSuccessStatusCode(statusCode)) return true;
             if (statusCode != HttpStatusCode.ServiceUnavailable) return false;
 
@@ -238,6 +457,27 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         RefereeLoopDecisionRecord? Record);
 
     private sealed record TailRecord(MatchLoopRecordId Id, byte[] Payload);
+
+    private enum DeliveryRegistration { New, Duplicate, Conflict }
+    private enum ReceiptResolution { Accepted, NotFound, GenerationMismatch, PayloadMismatch, Unknown }
+
+    private sealed record PendingPayload(byte[] Payload, MatchLoopRecordId? Id);
+
+    private sealed class DeliveryEntry(MatchLoopRecordId id, string? payloadSha256)
+    {
+        public MatchLoopRecordId Id { get; } = id;
+        public string? PayloadSha256 { get; } = payloadSha256;
+        public string State { get; set; } = "unsent";
+        public int Attempts { get; set; }
+        public int? LastHttpStatus { get; set; }
+        public string? Resolution { get; set; }
+    }
+
+    internal sealed record MatchLoopDeliveryRecord(string RunId, string LoopName, long Iteration,
+        string? PayloadSha256, string State, int Attempts, int? LastHttpStatus, string? Resolution);
+
+    internal sealed record MatchLoopDeliverySnapshot(string? WriterGeneration, long Enqueued, long Rejected,
+        long DeliveryFailures, IReadOnlyList<MatchLoopDeliveryRecord> Records);
 
     private bool Reject()
     {

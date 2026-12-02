@@ -1,4 +1,5 @@
 ﻿using System.Text.Json;
+using System.Security.Cryptography;
 using Fizzy.McapSharp;
 using Microsoft.Extensions.Logging;
 
@@ -20,6 +21,7 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
     private ushort channelId;
     private ushort? matchLoopChannelId;
     private readonly TimeProvider timeProvider;
+    private readonly string writerGeneration = Guid.NewGuid().ToString("N");
     private readonly bool isFileOutput;
     private ulong sequence;
     private uint matchLoopSequence;
@@ -47,6 +49,8 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
         isFileOutput = true;
         InitializeFileWriter(resolvedDirectory);
     }
+
+    public string WriterGeneration => writerGeneration;
 
     /// <summary>所有権境界の試験で明示パスへ排他的に出力する writer 境界。</summary>
     internal McapDiagnosticsLoggerProvider(string partialPath, string completedPath)
@@ -187,6 +191,21 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
         }
     }
 
+    public bool TryGetMatchLoopRecordReceipt(MatchLoopRecordId recordId, out string payloadSha256)
+    {
+        lock (gate)
+        {
+            if (matchLoopReceipts.TryGetValue(recordId, out var receipt) && receipt.IsAccepted)
+            {
+                payloadSha256 = receipt.PayloadSha256;
+                return true;
+            }
+        }
+
+        payloadSha256 = string.Empty;
+        return false;
+    }
+
     private bool WriteMatchLoopDiagnosticLocked(ReadOnlySpan<byte> payload, DateTimeOffset observedAtUtc)
     {
         if (payload.IsEmpty || completionAttempted || writeFailure is not null || matchLoopChannelFailure is not null ||
@@ -215,6 +234,7 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
     private sealed class MatchLoopReceipt(byte[] payload)
     {
         public byte[] Payload { get; } = payload;
+        public string PayloadSha256 { get; } = Convert.ToHexStringLower(SHA256.HashData(payload));
         public bool IsAccepted { get; set; }
     }
 

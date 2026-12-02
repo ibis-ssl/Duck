@@ -235,7 +235,7 @@ internal sealed class WindowsDevelopmentMatch(
                 await loopDiagnosticSender.CompleteAsync(TimeSpan.FromSeconds(15), loopMatchOutcome);
                 await loopDiagnosticSender.DisposeAsync();
             }
-            var loopDiagnosticDelivery = loopDiagnosticSender?.Snapshot();
+            var loopDiagnosticDelivery = loopDiagnosticSender?.DeliverySnapshot();
             outcome = await PersistResultAndStopAsync(
                 Path.Combine(resultDirectory, "windows-match-result.json"),
                 outcome,

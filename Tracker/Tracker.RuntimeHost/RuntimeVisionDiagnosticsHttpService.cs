@@ -28,8 +28,11 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
     IMatchLoopDiagnosticWriter matchLoopDiagnosticWriter) : BackgroundService
 {
     private const string MatchLoopPath = "/diagnostics/match-loop";
+    private const string MatchLoopSessionPath = "/diagnostics/match-loop/session";
+    private const string MatchLoopReceiptPath = "/diagnostics/match-loop/receipt";
     internal const int MaximumMatchLoopPayloadBytes = 8 * 1024;
     private int matchLoopRequestActive;
+    private int matchLoopReadRequestActive;
 
     /// <summary>コンテナー、比較モード、または汎用診断 HTTP 設定により診断サービスを有効にするか返す。</summary>
     /// <param name="configuration">テスト実行モードを含む構成。</param>
@@ -97,6 +100,20 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
                 var context = await listener.GetContextAsync().WaitAsync(stoppingToken);
                 try
                 {
+                    if (context.Request.HttpMethod == "GET" &&
+                        context.Request.Url?.AbsolutePath is MatchLoopSessionPath or MatchLoopReceiptPath)
+                    {
+                        if (Interlocked.CompareExchange(ref matchLoopReadRequestActive, 1, 0) != 0)
+                        {
+                            context.Response.StatusCode = (int)HttpStatusCode.ServiceUnavailable;
+                            context.Response.Close();
+                            continue;
+                        }
+
+                        _ = Task.Run(() => ProcessMatchLoopReadAsync(context), CancellationToken.None);
+                        continue;
+                    }
+
                     if (context.Request.HttpMethod == "POST" && context.Request.Url?.AbsolutePath == MatchLoopPath)
                     {
                         if (Interlocked.CompareExchange(ref matchLoopRequestActive, 1, 0) != 0)
@@ -143,22 +160,101 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
         finally { Volatile.Write(ref matchLoopRequestActive, 0); }
     }
 
-    private async Task HandleMatchLoopPostAsync(HttpListenerContext context, CancellationToken stoppingToken)
+    private async Task ProcessMatchLoopReadAsync(HttpListenerContext context)
     {
-        var configuredToken = configuration["Testing:Diagnostics:MatchLoop:Token"];
-        var configuredRunId = configuration["Testing:Diagnostics:MatchLoop:RunId"];
-        var expectedAuthorization = string.IsNullOrEmpty(configuredToken) ? string.Empty : $"Bearer {configuredToken}";
-        var suppliedAuthorization = context.Request.Headers["Authorization"] ?? string.Empty;
-        var authorizationMatches = expectedAuthorization.Length > 0 &&
-            CryptographicOperations.FixedTimeEquals(
-                Encoding.UTF8.GetBytes(expectedAuthorization), Encoding.UTF8.GetBytes(suppliedAuthorization));
-        var remoteAddress = context.Request.RemoteEndPoint?.Address;
-        if (!IsMatchLoopEndpointEnabled(configuration, OperatingSystem.IsWindows()) ||
-            remoteAddress is null || !IPAddress.IsLoopback(remoteAddress) ||
-            !authorizationMatches ||
-            !string.Equals(context.Request.Headers["X-Duck-RunId"], configuredRunId, StringComparison.Ordinal))
+        try { await HandleMatchLoopReadAsync(context).ConfigureAwait(false); }
+        catch (Exception exception)
+        {
+            try { context.Response.Abort(); } catch (ObjectDisposedException) { }
+            logger.LogDebug(exception, "Match loop receipt query failed.");
+        }
+        finally { Volatile.Write(ref matchLoopReadRequestActive, 0); }
+    }
+
+    private async Task HandleMatchLoopReadAsync(HttpListenerContext context)
+    {
+        if (!IsAuthorizedMatchLoopRequest(context))
         {
             context.Response.StatusCode = (int)HttpStatusCode.NotFound;
+            context.Response.Close();
+            return;
+        }
+
+        var suppliedGeneration = context.Request.Headers["X-Duck-Writer-Generation"];
+        if (context.Request.Url?.AbsolutePath == MatchLoopSessionPath)
+        {
+            context.Response.ContentType = "application/json";
+            await JsonSerializer.SerializeAsync(context.Response.OutputStream, new
+            {
+                runId = configuration["Testing:Diagnostics:MatchLoop:RunId"],
+                writerGeneration = matchLoopDiagnosticWriter.WriterGeneration,
+            }).ConfigureAwait(false);
+            context.Response.Close();
+            return;
+        }
+
+        if (!string.Equals(suppliedGeneration, matchLoopDiagnosticWriter.WriterGeneration, StringComparison.Ordinal))
+        {
+            context.Response.StatusCode = (int)HttpStatusCode.PreconditionFailed;
+            context.Response.Close();
+            return;
+        }
+
+        var query = context.Request.QueryString;
+        if (!long.TryParse(query["iteration"], out var iteration) || iteration < 1 ||
+            string.IsNullOrWhiteSpace(query["loopName"]) ||
+            !IsSha256Hex(query["payloadSha256"]))
+        {
+            context.Response.StatusCode = (int)HttpStatusCode.BadRequest;
+            context.Response.Close();
+            return;
+        }
+
+        var id = new MatchLoopRecordId(configuration["Testing:Diagnostics:MatchLoop:RunId"]!,
+            query["loopName"]!, iteration);
+        // Serialize receipt inspection with POST admission. A 404 must mean that no
+        // earlier accepted write is still in flight, and no later write can race it.
+        if (Interlocked.CompareExchange(ref matchLoopRequestActive, 1, 0) != 0)
+        {
+            context.Response.StatusCode = (int)HttpStatusCode.ServiceUnavailable;
+            context.Response.Close();
+            return;
+        }
+
+        try
+        {
+            if (!matchLoopDiagnosticWriter.TryGetMatchLoopRecordReceipt(id, out var payloadSha256))
+            {
+                context.Response.StatusCode = (int)HttpStatusCode.NotFound;
+                context.Response.Close();
+                return;
+            }
+
+            context.Response.ContentType = "application/json";
+            await JsonSerializer.SerializeAsync(context.Response.OutputStream, new
+            {
+                writerGeneration = matchLoopDiagnosticWriter.WriterGeneration,
+                payloadSha256,
+            }).ConfigureAwait(false);
+            context.Response.Close();
+        }
+        finally { Volatile.Write(ref matchLoopRequestActive, 0); }
+    }
+
+    private async Task HandleMatchLoopPostAsync(HttpListenerContext context, CancellationToken stoppingToken)
+    {
+        var configuredRunId = configuration["Testing:Diagnostics:MatchLoop:RunId"];
+        if (!IsAuthorizedMatchLoopRequest(context))
+        {
+            context.Response.StatusCode = (int)HttpStatusCode.NotFound;
+            context.Response.Close();
+            return;
+        }
+
+        if (!string.Equals(context.Request.Headers["X-Duck-Writer-Generation"],
+                matchLoopDiagnosticWriter.WriterGeneration, StringComparison.Ordinal))
+        {
+            context.Response.StatusCode = (int)HttpStatusCode.PreconditionFailed;
             context.Response.Close();
             return;
         }
@@ -231,6 +327,23 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
         MatchLoopWriteResult.CapacityExceeded => HttpStatusCode.InsufficientStorage,
         _ => HttpStatusCode.ServiceUnavailable,
     };
+
+    private bool IsAuthorizedMatchLoopRequest(HttpListenerContext context)
+    {
+        var configuredToken = configuration["Testing:Diagnostics:MatchLoop:Token"];
+        var configuredRunId = configuration["Testing:Diagnostics:MatchLoop:RunId"];
+        var expectedAuthorization = string.IsNullOrEmpty(configuredToken) ? string.Empty : $"Bearer {configuredToken}";
+        var suppliedAuthorization = context.Request.Headers["Authorization"] ?? string.Empty;
+        var authorizationMatches = expectedAuthorization.Length > 0 &&
+            CryptographicOperations.FixedTimeEquals(
+                Encoding.UTF8.GetBytes(expectedAuthorization), Encoding.UTF8.GetBytes(suppliedAuthorization));
+        var remoteAddress = context.Request.RemoteEndPoint?.Address;
+        return IsMatchLoopEndpointEnabled(configuration, OperatingSystem.IsWindows()) &&
+            remoteAddress is not null && IPAddress.IsLoopback(remoteAddress) && authorizationMatches &&
+            string.Equals(context.Request.Headers["X-Duck-RunId"], configuredRunId, StringComparison.Ordinal);
+    }
+
+    private static bool IsSha256Hex(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
 
     internal static async Task<MatchLoopWriteResult> ReadAndWriteMatchLoopEventAsync(Stream input, int maximumBytes,
         CancellationToken cancellationToken, string? expectedRunId, IMatchLoopDiagnosticWriter writer)
