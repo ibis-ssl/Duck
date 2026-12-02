@@ -255,6 +255,60 @@ public sealed class GameControllerStateTransportTests
     }
 
     [Fact]
+    public async Task InitialReadDeadlineAndCallerCancellationPreserveDiagnosticOnPropagatedException()
+    {
+        var clock = new ManualReadClock();
+        var release = NewSignal();
+        using var cancellation = new CancellationTokenSource();
+        using var socket = new ScriptedSocket(new Frame(Encoding.UTF8.GetBytes(HaltJson), Release: release.Task));
+        var timeout = TimeSpan.FromSeconds(2);
+        var events = new List<GameControllerStateReadDiagnostic>();
+        var read = CreateClient(socket, new GameControllerStateReadOptions { Timeout = timeout }, clock, events.Add)
+            .ReadMatchStateWithTimingAsync(cancellation.Token);
+        try
+        {
+            await socket.ReceiveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            clock.Advance(timeout);
+            await cancellation.CancelAsync();
+
+            var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);
+            var diagnostic = Assert.Single(events);
+            Assert.Equal(GameControllerStateReadDiagnosticKind.ExternalCancellation, diagnostic.Kind);
+            Assert.True(GameControllerStateClient.TryGetReadDiagnostic(exception, out var attached));
+            Assert.Equal(diagnostic, attached);
+            Assert.NotEqual(default, diagnostic.ObservedAtUtc);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await cancellation.CancelAsync();
+            _ = await Record.ExceptionAsync(async () => await read.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.True(read.IsCompleted);
+        }
+    }
+
+    [Fact]
+    public async Task InitialReadCallerCancellationAtWebSocketFailurePreservesDiagnostic()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var events = new List<GameControllerStateReadDiagnostic>();
+        var client = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"),
+            (_, _) =>
+            {
+                cancellation.Cancel();
+                return Task.FromException<WebSocket>(new WebSocketException("cancelled during connect failure"));
+            }, onReadDiagnostic: events.Add);
+
+        var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await client.ReadMatchStateWithTimingAsync(cancellation.Token));
+
+        var diagnostic = Assert.Single(events);
+        Assert.Equal(GameControllerStateReadDiagnosticKind.ExternalCancellation, diagnostic.Kind);
+        Assert.True(GameControllerStateClient.TryGetReadDiagnostic(exception, out var attached));
+        Assert.Equal(diagnostic, attached);
+    }
+
+    [Fact]
     public async Task ContinuationReadDiagnosticDistinguishesInternalDeadline()
     {
         var clock = new ManualReadClock();

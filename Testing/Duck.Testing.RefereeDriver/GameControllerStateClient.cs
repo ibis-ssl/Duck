@@ -104,14 +104,20 @@ internal sealed class GameControllerStateClient
                 return new(normalized, normalized is null ? null : clock.GetUtcNow());
             }
         }
-        catch (OperationCanceledException exception) when (deadline.IsCancellationRequested)
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
         {
             var diagnostic = ReportReadDiagnostic(cancellationToken.IsCancellationRequested
                 ? GameControllerStateReadDiagnosticKind.ExternalCancellation
                 : GameControllerStateReadDiagnosticKind.InternalDeadlineExceeded);
             if (cancellationToken.IsCancellationRequested)
-                exception.Data[ReadDiagnosticExceptionDataKey] = diagnostic;
-            cancellationToken.ThrowIfCancellationRequested();
+            {
+                try { cancellationToken.ThrowIfCancellationRequested(); }
+                catch (OperationCanceledException callerCancellation)
+                {
+                    callerCancellation.Data[ReadDiagnosticExceptionDataKey] = diagnostic;
+                    throw;
+                }
+            }
             return new(null, null, diagnostic.Kind, diagnostic.ObservedAtUtc);
         }
         catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
@@ -134,9 +140,23 @@ internal sealed class GameControllerStateClient
             }
             return MatchFailure(GameControllerStateReadDiagnosticKind.MalformedJson);
         }
+        catch (WebSocketException) when (cancellationToken.IsCancellationRequested)
+        {
+            var diagnostic = ReportReadDiagnostic(GameControllerStateReadDiagnosticKind.ExternalCancellation);
+            try { cancellationToken.ThrowIfCancellationRequested(); }
+            catch (OperationCanceledException callerCancellation)
+            {
+                callerCancellation.Data[ReadDiagnosticExceptionDataKey] = diagnostic;
+                throw;
+            }
+            return new(null, null);
+        }
+        catch (WebSocketException) when (deadline.IsCancellationRequested)
+        {
+            return InternalDeadlineReadResult();
+        }
         catch (WebSocketException)
         {
-            cancellationToken.ThrowIfCancellationRequested();
             return new(null, null);
         }
         finally

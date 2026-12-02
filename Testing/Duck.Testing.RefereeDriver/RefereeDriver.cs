@@ -418,6 +418,7 @@ public sealed class RefereeDriverFixture
                 stop = await commandSource.WaitForChangeAsync(
                     initial.CommandCounter,
                     cancellationToken);
+                stopCapture.SetOperation(null);
                 stopCapture.Observed(stop);
                 EnsureNewerSnapshot(initial, stop, "RESUME_FROM_HALT");
                 if (stop.Command != Referee.Types.Command.Stop)
@@ -538,6 +539,7 @@ public sealed class RefereeDriverFixture
                     GameControllerContinueAction.NormalStart,
                     cancellationToken);
                 normalStartSend.Decision = "send_completed_locally";
+                normalStartSend.SetOperation(null);
             }
             catch (Exception exception)
             {

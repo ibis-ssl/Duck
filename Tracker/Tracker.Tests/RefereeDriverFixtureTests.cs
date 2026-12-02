@@ -337,6 +337,12 @@ public sealed class RefereeDriverFixtureTests
             record => record.LoopName == "start_initial" && record.Iteration == 2).Operations!).Outcome);
         Assert.Equal("completed", Assert.Single(Assert.Single(loopRecords,
             record => record.LoopName == "next_command_send").Operations!).Outcome);
+        Assert.Equal("completed", Assert.Single(Assert.Single(loopRecords,
+            record => record.LoopName == "start_initial" && record.Iteration == 3).Operations!).Outcome);
+        Assert.Equal("completed", Assert.Single(Assert.Single(loopRecords,
+            record => record.LoopName == "normal_start_send").Operations!).Outcome);
+        Assert.All(loopRecords.SelectMany(record => record.Operations ?? []),
+            operation => Assert.Equal("completed", operation.Outcome));
     }
 
     [Fact]
