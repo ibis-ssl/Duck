@@ -21,23 +21,15 @@
 
 ## 受け入れ条件
 
-| 受け入れ条件 | 事象 ID | 対象処理 | 前提・入力 | 期待する結果 |
+| 受け入れ条件・事象 | 対象処理 | 前提・入力例 | 確認方法 | 合格基準 |
 | --- | --- | --- | --- | --- |
-| AC-01 | S-01 | `TrackerEngine.Update` | 観測が確定境界に達する、または未達 | 観測時刻順に確定し、統合時間幅を守り、0 件以上の確定済みの追跡フレームすべてを返す。 |
-| AC-02 | S-02 | `TrackerPacketGenerator.Generate` | 確定済みの追跡フレームの内部単位・観測時刻を受ける | 時刻・位置・速度を公式形式の単位に変換する。 |
-| AC-03 | S-03 | `TrackerPacketGenerator.Generate` | 複数のボール・ロボット、継続中または停止したキックを受ける | 主対象を先頭に置き、安定した順序で出力し、移動中のキックだけを出力する。 |
-| AC-04 | S-04 | `TrackerEngine.Update` | 設定プロファイルやフィールド形状が変わる | 追跡状態を初期化する条件とイベント順序を維持し、追跡フレームの番号を戻さない。 |
-| AC-05 | S-05 | `DispatchResult` | 確定 0 件、初期化通知のみ、または複数件の確定 | 確定分ごとに保存・変換・配信・通知し、確定 0 件では変換しない。初期化通知は確定件数にかかわらず処理する。 |
+| AC-01 / S-01 | `TrackerEngine.Update` | 統合幅 20 ms、並べ替え幅 50 ms で `1.000 / 1.015 / 1.060 s` の検出を順に渡し、続けて `2.000 s` を渡す。到着順や遅延到着も変えて確認する。 | T-01 [この時刻例のテスト](https://github.com/ibis-ssl/Duck/blob/ea89683c60e22b7252617d6be10b637e100b9b43/Tracker/Tracker.Tests/Contracts/TrackerEngineBufferingContractTests.cs#L315-L364)・[バッファの契約テスト](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Tests/Contracts/TrackerEngineBufferingContractTests.cs#L9) | **保留:** 最初の 3 入力は各 0 件。<br>**確定:** `2.000 s` で `1.000 / 1.015 s` の組、`1.060 s` の組の順に 2 件を返し、`2.000 s` は保留する。<br>**分離:** 統合幅外の観測は別の組にし、遅延判定で除外した観測は確定結果に含めない。 |
+| AC-02 / S-02 | `TrackerPacketGenerator.Generate` | 観測時刻 `12,500,000,000 ns`、ボールの X 座標 `1,200 mm`、X 方向速度 `2,500 mm/s` の確定フレームを渡す。 | T-02 [単位変換の契約テスト](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Tests/Contracts/TrackerPacketGeneratorContractTests.cs#L86)と[変換例](tracker-architecture-io.md#時刻位置速度の変換例) | `timestamp` は観測時刻の `12.5 s`、`Pos.X` は `1.2 m`、`Vel.X` は `2.5 m/s`。 |
+| AC-03 / S-03 | `TrackerPacketGenerator.Generate` | 主対象を指定した複数のボールとロボットを渡す。キックは移動中と停止後をそれぞれ確認する。キックも浮遊球もないフレームでも機能フラグを確認する。 | T-03 [パケット生成の契約テスト](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Tests/Contracts/TrackerPacketGeneratorContractTests.cs#L9) | 主対象を `Balls[0]` に置き、補助球は可視性・最終観測時刻・内部追跡 ID で安定して並べる。ロボットは黄 → 青、各チーム内は ID 昇順。機能フラグは常に `DetectKickedBalls` → `DetectFlyingBalls` → `DetectMultipleBalls` の順。`kicked_ball` は移動中だけ出力する。 |
+| AC-04 / S-04 | `TrackerEngine.Update` | 設定プロファイルの切替、通常の形状更新、初期化条件を満たす形状の大幅変更を区別する。 | T-04 [形状とプロファイルの契約テスト](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Tests/Contracts/TrackerEngineGeometryProfileContractTests.cs#L9)。通常の形状更新は既存テストの直接の確認対象に含まれないため、[実装の形状更新分岐](https://github.com/ibis-ssl/Duck/blob/ea89683c60e22b7252617d6be10b637e100b9b43/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L69-L84)を参照する。 | **通常更新:** 形状のスナップショットを更新し、追跡状態を維持する。<br>**初期化:** 切替や大幅変更で旧未確定観測を破棄する。同じ更新に確定があれば、該当する `ProfileSwitched` または `GeometryReset` を `WorldFrameCommitted` より先に返す。<br>**採番:** 初期化後も確定フレーム番号を継続する。 |
+| AC-05 / S-05 | `DispatchResult` | 確定 0 件、初期化通知のみ、確定フレームありを区別する。複数件の例には 2 件の確定フレームと対応するイベントを与える。 | T-05 既存確認は[フレーム反映テスト](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Tests/TrackerCoordinatorFrameFlowTests.cs#L12)・[初期化と切替のテスト](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Tests/TrackerCoordinatorResetAndProfileTests.cs#L12)。変換を呼ばない条件と複数件の出力順の根拠は [`DispatchResult` と `PublishFrame`](https://github.com/ibis-ssl/Duck/blob/ea89683c60e22b7252617d6be10b637e100b9b43/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11-L72)。この 2 点を呼び出し回数・順序で直接確認するテストは追加対象。 | `EmittedEvents` の順に処理する。各確定フレームで保存 → 変換・配信処理 → 通知を行い、中間フレームを落とさない。確定 0 件では変換・配信処理を呼ばない。初期化イベントがあれば、確定件数にかかわらず最新状態を消去してから通知する。 |
 
 ## テスト内容
-
-| テスト ID | 受け入れ条件 | 事象 ID | 方法 | 期待結果 |
-| --- | --- | --- | --- | --- |
-| T-01 | AC-01 | S-01 | [`TrackerEngineBufferingContractTests`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Tests/Contracts/TrackerEngineBufferingContractTests.cs#L9) | 時刻順・統合幅・遅延到着と確定件数が契約どおり |
-| T-02 | AC-02 | S-02 | [`Generate_ConvertsInternalUnitsAndUsesFrameDataTimestamp`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Tests/Contracts/TrackerPacketGeneratorContractTests.cs#L86) | [時刻・位置・速度の変換例](tracker-architecture-io.md#時刻位置速度の変換例)と一致 |
-| T-03 | AC-03 | S-03 | [`TrackerPacketGeneratorContractTests`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Tests/Contracts/TrackerPacketGeneratorContractTests.cs#L9) | 主対象、安定順、対応機能、キックの出力条件が一致 |
-| T-04 | AC-04 | S-04 | [`TrackerEngineGeometryProfileContractTests`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Tests/Contracts/TrackerEngineGeometryProfileContractTests.cs#L9) | 初期化と通知順、番号の継続が契約どおり |
-| T-05 | AC-05 | S-05 | [`TrackerCoordinatorFrameFlowTests`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Tests/TrackerCoordinatorFrameFlowTests.cs#L12)、[`TrackerCoordinatorResetAndProfileTests`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Tests/TrackerCoordinatorResetAndProfileTests.cs#L12) と、確定複数件を与える追加テストを計画 | 通知順、保存、配信、確定なしの場合の処理が契約どおり |
 
 詳細な追跡処理の事象・受け入れ条件・テストは [追跡エンジンの詳細設計](tracker-core-engine-detail-design.md) に記す。
 
