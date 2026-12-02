@@ -282,18 +282,22 @@ internal sealed class GameControllerStateClient
         }
         catch (OperationCanceledException exception) when (deadline.IsCancellationRequested)
         {
-            if (cancellationToken.IsCancellationRequested)
+            var observedAtUtc = clock.GetUtcNow();
+            var callerCancellationWon = cancellationToken.IsCancellationRequested;
+            var kind = callerCancellationWon
+                ? GameControllerStateReadDiagnosticKind.ExternalCancellation
+                : GameControllerStateReadDiagnosticKind.InternalDeadlineExceeded;
+            var diagnostic = ReportReadDiagnostic(kind, observedAtUtc);
+            if (callerCancellationWon)
             {
-                exception.Data[ReadDiagnosticExceptionDataKey] = ReportReadDiagnostic(
-                    GameControllerStateReadDiagnosticKind.ExternalCancellation);
                 try { cancellationToken.ThrowIfCancellationRequested(); }
                 catch (OperationCanceledException callerCancellation)
                 {
-                    callerCancellation.Data[ReadDiagnosticExceptionDataKey] = exception.Data[ReadDiagnosticExceptionDataKey];
+                    callerCancellation.Data[ReadDiagnosticExceptionDataKey] = diagnostic;
                     throw;
                 }
             }
-            return ContinuationFailure(GameControllerStateReadDiagnosticKind.InternalDeadlineExceeded);
+            return new(null, null, diagnostic.Kind, diagnostic.ObservedAtUtc);
         }
         catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
         {

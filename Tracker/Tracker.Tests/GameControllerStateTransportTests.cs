@@ -254,8 +254,10 @@ public sealed class GameControllerStateTransportTests
         }
     }
 
-    [Fact]
-    public async Task InitialReadDeadlineAndCallerCancellationPreserveDiagnosticOnPropagatedException()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TimedReadDeadlineAndCallerCancellationPreserveDiagnosticOnPropagatedException(bool continuation)
     {
         var clock = new ManualReadClock();
         var release = NewSignal();
@@ -263,8 +265,9 @@ public sealed class GameControllerStateTransportTests
         using var socket = new ScriptedSocket(new Frame(Encoding.UTF8.GetBytes(HaltJson), Release: release.Task));
         var timeout = TimeSpan.FromSeconds(2);
         var events = new List<GameControllerStateReadDiagnostic>();
-        var read = CreateClient(socket, new GameControllerStateReadOptions { Timeout = timeout }, clock, events.Add)
-            .ReadMatchStateWithTimingAsync(cancellation.Token);
+        var read = StartTimedRead(CreateClient(socket,
+            new GameControllerStateReadOptions { Timeout = timeout }, clock, events.Add), continuation,
+            cancellation.Token);
         try
         {
             await socket.ReceiveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -287,8 +290,10 @@ public sealed class GameControllerStateTransportTests
         }
     }
 
-    [Fact]
-    public async Task InitialReadCallerCancellationBeforeDeadlineRemainsExternal()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TimedReadCallerCancellationBeforeDeadlineRemainsExternal(bool continuation)
     {
         var clock = new ManualReadClock();
         var release = NewSignal();
@@ -297,8 +302,9 @@ public sealed class GameControllerStateTransportTests
             IgnoreCancellationUntilRelease: true));
         var timeout = TimeSpan.FromSeconds(2);
         var events = new List<GameControllerStateReadDiagnostic>();
-        var read = CreateClient(socket, new GameControllerStateReadOptions { Timeout = timeout }, clock, events.Add)
-            .ReadMatchStateWithTimingAsync(cancellation.Token);
+        var read = StartTimedRead(CreateClient(socket,
+            new GameControllerStateReadOptions { Timeout = timeout }, clock, events.Add), continuation,
+            cancellation.Token);
         try
         {
             await socket.ReceiveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -323,8 +329,10 @@ public sealed class GameControllerStateTransportTests
         }
     }
 
-    [Fact]
-    public async Task InitialReadCallerCancellationDuringBoundaryTimestampUsesExternalDecisionOnce()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TimedReadCallerCancellationDuringBoundaryTimestampUsesExternalDecisionOnce(bool continuation)
     {
         using var cancellation = new CancellationTokenSource();
         var clock = new ManualReadClock(() => cancellation.Cancel());
@@ -332,8 +340,9 @@ public sealed class GameControllerStateTransportTests
         using var socket = new ScriptedSocket(new Frame(Encoding.UTF8.GetBytes(HaltJson), Release: release.Task));
         var timeout = TimeSpan.FromSeconds(2);
         var events = new List<GameControllerStateReadDiagnostic>();
-        var read = CreateClient(socket, new GameControllerStateReadOptions { Timeout = timeout }, clock, events.Add)
-            .ReadMatchStateWithTimingAsync(cancellation.Token);
+        var read = StartTimedRead(CreateClient(socket,
+            new GameControllerStateReadOptions { Timeout = timeout }, clock, events.Add), continuation,
+            cancellation.Token);
         try
         {
             await socket.ReceiveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -545,6 +554,12 @@ public sealed class GameControllerStateTransportTests
                 token.ThrowIfCancellationRequested();
                 return Task.FromResult<WebSocket>(socket);
             }, options, clock, onReadDiagnostic);
+
+    private static Task StartTimedRead(
+        GameControllerStateClient client, bool continuation, CancellationToken cancellationToken) =>
+        continuation
+            ? client.ReadContinuationStateWithTimingAsync(cancellationToken)
+            : client.ReadMatchStateWithTimingAsync(cancellationToken);
 
     private static Frame Text(string json) => new Frame(Encoding.UTF8.GetBytes(json));
 
