@@ -23,6 +23,24 @@ public sealed class GameControllerStateClientTests
         socket.Dispose();
     }
 
+    [Fact]
+    public async Task ContinuationTimestampIsCapturedAfterMatchAndActionsBeforeCloseCompletes()
+    {
+        var socket = new RecordingWebSocket(TimeSpan.FromMilliseconds(100),
+            """{"matchState":{"command":{"type":"HALT","forTeam":"UNKNOWN"},"gameState":{"type":"HALT"}}}""",
+            """{"gcState":{"continueActions":[]}}""");
+        var client = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"),
+            (_, _) => Task.FromResult<WebSocket>(socket));
+
+        var result = await client.ReadContinuationStateWithTimingAsync(CancellationToken.None);
+
+        Assert.NotNull(result.State);
+        Assert.NotNull(result.AcquiredAtUtc);
+        Assert.NotNull(socket.CloseCompletedAtUtc);
+        Assert.True(result.AcquiredAtUtc < socket.CloseCompletedAtUtc);
+        socket.Dispose();
+    }
+
     /// <summary>初期の別Outputを成功にせず、内部URIでHALTのmatchStateまで読み、書込みは行わない。</summary>
     [Fact]
     public async Task ReadsMatchStateAfterInitialNonMatchOutputsWithoutWriting()

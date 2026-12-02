@@ -811,7 +811,10 @@ public sealed class RefereeDriverFixtureTests
         var control = new LifecycleControlClient(
             new GameControllerContinuationState("Stop", "Stop", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(17),
                 [new("FORCE_START", "UNKNOWN", "READY_MANUAL", HasContinuationIssues: false)],
-                "FORCE_START", "UNKNOWN"));
+                "FORCE_START", "UNKNOWN"))
+        {
+            ReadAcquiredAtUtc = DateTimeOffset.Parse("2026-12-01T00:00:00Z"),
+        };
         var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control, observations);
         var diagnostics = new List<RefereeContinuationDiagnostic>();
         var loopRecords = new List<RefereeLoopDecisionRecord>();
@@ -831,6 +834,7 @@ public sealed class RefereeDriverFixtureTests
             item.Reason == "fresh_referee_force_start_received" && item.Udp.Command == Referee.Types.Command.ForceStart);
         Assert.Contains(loopRecords[1].ActionEvidence!, evidence => evidence.EventName == "pending_effect" && evidence.Outcome == "not_observed");
         Assert.Contains(loopRecords[2].ActionEvidence!, evidence => evidence.EventName == "pending_effect" && evidence.Outcome == "observed");
+        Assert.Equal(DateTimeOffset.Parse("2026-12-01T00:00:00Z"), loopRecords[0].ContinuationReadAtUtc);
     }
 
     [Fact]
@@ -1483,7 +1487,7 @@ public sealed class RefereeDriverFixtureTests
     }
 
     private sealed class LifecycleControlClient(params GameControllerContinuationState[] states)
-        : IGameControllerControlClient
+        : IGameControllerControlClient, ITimedGameControllerControlClient
     {
         private readonly Queue<GameControllerContinuationState> remaining = new(states);
         public List<GameControllerContinueAction> Actions { get; } = [];
@@ -1491,6 +1495,7 @@ public sealed class RefereeDriverFixtureTests
         public Exception? SendException { get; init; }
         public Exception? ReadException { get; init; }
         public GameControllerContinueAction? FailAction { get; init; }
+        public DateTimeOffset? ReadAcquiredAtUtc { get; init; }
 
         public Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken cancellationToken)
         {
@@ -1500,6 +1505,13 @@ public sealed class RefereeDriverFixtureTests
                 return Task.FromException<GameControllerContinuationState?>(exception);
             return Task.FromResult<GameControllerContinuationState?>(
                 remaining.TryDequeue(out var state) ? state : null);
+        }
+
+        public async Task<GameControllerContinuationStateReadResult> ReadContinuationStateWithTimingAsync(
+            CancellationToken cancellationToken)
+        {
+            var state = await ReadContinuationStateAsync(cancellationToken);
+            return new(state, ReadAcquiredAtUtc ?? DateTimeOffset.UtcNow);
         }
 
         public Task SendContinueActionAsync(GameControllerContinueAction action, CancellationToken cancellationToken)

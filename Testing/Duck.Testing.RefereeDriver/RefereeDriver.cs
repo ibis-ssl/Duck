@@ -15,7 +15,8 @@ public sealed record RefereeCommandSnapshot(
     float? DesignatedPositionY = null,
     bool? BlueTeamOnPositiveHalf = null,
     long? StageTimeLeftMicroseconds = null,
-    [property: JsonIgnore] DateTimeOffset? ReceivedAtUtc = null);
+    [property: JsonIgnore] DateTimeOffset? ReceivedAtUtc = null,
+    [property: JsonIgnore] string? ReceivedAtUtcDiagnostic = null);
 
 /// <summary>Send-time state needed to correlate one ball-only simulator placement with the SSL recording.</summary>
 public sealed record SimulatorPlacementDispatchEvidence(
@@ -69,7 +70,8 @@ public sealed record RefereeLifecycleObservation(
     GameControllerMatchSnapshot? ApiSnapshot = null,
     [property: JsonIgnore] DateTimeOffset? ApiAcquiredAtUtc = null);
 
-public sealed record RefereeLoopTimeEvidence(DateTimeOffset? UdpReceivedAtUtc, DateTimeOffset? ApiAcquiredAtUtc);
+public sealed record RefereeLoopTimeEvidence(DateTimeOffset? UdpReceivedAtUtc, DateTimeOffset? ApiAcquiredAtUtc,
+    string? UdpTimestampStatus = null);
 public sealed record RefereeLoopOperationEvidence(string Name, DateTimeOffset StartedAtUtc,
     DateTimeOffset? CompletedAtUtc, string? Outcome);
 public sealed record RefereeLoopActionEvidence(string EventName, string? Action, DateTimeOffset AtUtc, string? Outcome);
@@ -104,7 +106,8 @@ public sealed record RefereeLoopDecisionRecord(
     RefereeLoopTimeEvidence? RunningSampleTimestamps = null,
     IReadOnlyList<RefereeLoopOperationEvidence>? Operations = null,
     IReadOnlyList<RefereeLoopActionEvidence>? ActionEvidence = null,
-    string? FirstRejectionReason = null);
+    string? FirstRejectionReason = null,
+    RefereeLoopTimeEvidence? PendingActionBeforeTimestamps = null);
 
 public sealed class RefereeLoopDecisionCapture(
     string loopName, long iteration, long? previousRequestSequence,
@@ -135,10 +138,10 @@ public sealed class RefereeLoopDecisionCapture(
     public void Observed(RefereeLifecycleObservation observation) => lifecycleObservation = observation;
     public void Observed(RefereeCommandSnapshot snapshot) => observedSnapshot = snapshot;
     public void ComparedRunningSample(RefereeRunningSample? sample) => comparisonRunningSample = sample;
-    public void ContinuationRead(GameControllerContinuationState? state)
+    public void ContinuationRead(GameControllerContinuationState? state, DateTimeOffset? acquiredAtUtc = null)
     {
         continuationState = state;
-        continuationReadAtUtc = DateTimeOffset.UtcNow;
+        continuationReadAtUtc = acquiredAtUtc ?? DateTimeOffset.UtcNow;
     }
     public void SetOperation(string? operationName)
     {
@@ -187,8 +190,8 @@ public sealed class RefereeLoopDecisionCapture(
         try
         {
             static RefereeLoopTimeEvidence? Times(RefereeCommandSnapshot? udp, DateTimeOffset? api = null) =>
-                udp?.ReceivedAtUtc is { } received || api is not null
-                    ? new(udp?.ReceivedAtUtc, api)
+                udp?.ReceivedAtUtc is { } received || api is not null || udp?.ReceivedAtUtcDiagnostic is not null
+                    ? new(udp?.ReceivedAtUtc, api, udp?.ReceivedAtUtcDiagnostic)
                     : null;
             observer(new(loopName, iteration, startedAtUtc, DateTimeOffset.UtcNow, priorRequestSequence, comparisonSnapshot,
                 observedSnapshot, comparisonRunningSample,
@@ -199,7 +202,8 @@ public sealed class RefereeLoopDecisionCapture(
                 Times(comparisonSnapshot), Times(observedSnapshot),
                 lifecycleObservation is null ? null : Times(lifecycleObservation.Udp, lifecycleObservation.ApiAcquiredAtUtc),
                 comparisonRunningSample is null ? null : new(comparisonRunningSample.UdpReceivedAtUtc,
-                    comparisonRunningSample.ApiAcquiredAtUtc), operations.ToArray(), actionEvidence.ToArray(), FirstRejectionReason));
+                    comparisonRunningSample.ApiAcquiredAtUtc), operations.ToArray(), actionEvidence.ToArray(), FirstRejectionReason,
+                Times(pendingActionBeforeSnapshot)));
         }
         catch { }
     }
@@ -296,6 +300,15 @@ public interface IGameControllerControlClient
 
     Task SendContinueActionAsync(
         GameControllerContinueAction action,
+        CancellationToken cancellationToken);
+}
+
+public sealed record GameControllerContinuationStateReadResult(
+    GameControllerContinuationState? State, DateTimeOffset? AcquiredAtUtc);
+
+public interface ITimedGameControllerControlClient
+{
+    Task<GameControllerContinuationStateReadResult> ReadContinuationStateWithTimingAsync(
         CancellationToken cancellationToken);
 }
 
@@ -585,8 +598,8 @@ public sealed class RefereeDriverFixture
             if (!GameControllerStateMapping.MatchesUdpCommand(observation.ApiSnapshot, observation.Udp))
                 continue;
 
-            var continuation = await controlClient.ReadContinuationStateAsync(cancellationToken)
-                .ConfigureAwait(false);
+            var continuationRead = await ReadContinuationStateWithTimingAsync(cancellationToken).ConfigureAwait(false);
+            var continuation = continuationRead.State;
             if (!IsCurrentContinuationContext(continuation, observation) ||
                 continuation!.Stage != observation.ApiStage ||
                 continuation.BlueScore != observation.Udp.BlueScore ||
@@ -640,9 +653,10 @@ public sealed class RefereeDriverFixture
             }
 
             capture.SetOperation("read_continuation_state");
-            var current = await controlClient.ReadContinuationStateAsync(cancellationToken).ConfigureAwait(false);
+            var continuationRead = await ReadContinuationStateWithTimingAsync(cancellationToken).ConfigureAwait(false);
+            var current = continuationRead.State;
             capture.SetOperation(null);
-            capture.ContinuationRead(current);
+            capture.ContinuationRead(current, continuationRead.AcquiredAtUtc);
             if (!IsCurrentKickoffContinuationContext(preparation, observation, current))
             {
                 capture.Decision = "continue_continuation_context_mismatch";
@@ -687,6 +701,15 @@ public sealed class RefereeDriverFixture
                 active.PacketTimestamp is { } currentTimestamp && currentTimestamp > previousTimestamp) &&
             api is not null && api.Stage == observation.ApiStage &&
             GameControllerStateMapping.MatchesUdpCommand(api, active);
+    }
+
+    private async Task<GameControllerContinuationStateReadResult> ReadContinuationStateWithTimingAsync(
+        CancellationToken cancellationToken)
+    {
+        if (controlClient is ITimedGameControllerControlClient timed)
+            return await timed.ReadContinuationStateWithTimingAsync(cancellationToken).ConfigureAwait(false);
+        var state = await controlClient.ReadContinuationStateAsync(cancellationToken).ConfigureAwait(false);
+        return new(state, DateTimeOffset.UtcNow);
     }
 
     private static void EnsurePreparationContext(
@@ -1019,9 +1042,10 @@ public sealed class RefereeDriverFixture
             try
             {
                 loopCapture.SetOperation("read_continuation_state");
-                actionContext = await controlClient.ReadContinuationStateAsync(
+                var continuationRead = await ReadContinuationStateWithTimingAsync(
                     maximumDurationCancellation.Token).ConfigureAwait(false);
-                loopCapture.ContinuationRead(actionContext);
+                actionContext = continuationRead.State;
+                loopCapture.ContinuationRead(actionContext, continuationRead.AcquiredAtUtc);
                 loopCapture.SetOperation(null);
             }
             catch (Exception exception)

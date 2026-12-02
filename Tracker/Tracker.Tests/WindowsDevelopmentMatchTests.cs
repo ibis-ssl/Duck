@@ -155,6 +155,24 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Fact]
+    public async Task KickoffLoopKeepsAdapterAcquisitionTimeInsteadOfRecordingAfterClose()
+    {
+        var acquiredAt = DateTimeOffset.Parse("2026-12-01T00:00:00Z");
+        var state = new GameControllerContinuationState("Stop", "Stop", "NORMAL_FIRST_HALF_PRE",
+            TimeSpan.FromSeconds(45), [new("NEXT_COMMAND", "BLUE", "READY_AUTO", false)], "KICKOFF", "BLUE");
+        var initial = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 4,
+            NextCommand: Referee.Types.Command.PrepareKickoffBlue);
+        var records = new List<RefereeLoopDecisionRecord>();
+
+        await WindowsDevelopmentMatch.WaitForFirstKickoffOfferAsync(
+            new FirstOfferControlClient(state, acquiredAtUtc: acquiredAt), initial, CancellationToken.None, records.Add);
+
+        var record = Assert.Single(records);
+        Assert.Equal(acquiredAt, record.ContinuationReadAtUtc);
+        Assert.Equal("offer_ready", record.Decision);
+    }
+
+    [Fact]
     public void MeasuredTimestampsStayOutOfExistingResultObjects()
     {
         var received = DateTimeOffset.UtcNow;
@@ -170,6 +188,28 @@ public sealed class WindowsDevelopmentMatchTests
         }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
         Assert.DoesNotContain("receivedAtUtc", serialized, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("apiAcquiredAtUtc", serialized, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void PendingActionComparisonTimeSurvivesSerializationSeparatelyFromPriorLoopUdpTime()
+    {
+        var priorLoopTime = DateTimeOffset.Parse("2026-12-01T00:00:01Z");
+        var sendBeforeTime = DateTimeOffset.Parse("2026-12-01T00:00:02Z");
+        var priorLoop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 21, ReceivedAtUtc: priorLoopTime);
+        var sendBefore = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 21, ReceivedAtUtc: sendBeforeTime);
+        var capture = new RefereeLoopDecisionCapture("continuation", 2, 5, priorLoop,
+            "ForceStart", sendBefore, "NORMAL_SECOND_HALF");
+        var record = Assert.Single(Capture(capture));
+
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(record,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        var priorTime = json.RootElement.GetProperty("comparisonTimestamps").GetProperty("udpReceivedAtUtc").GetDateTimeOffset();
+        var sendBeforeEvidence = json.RootElement.GetProperty("pendingActionBeforeTimestamps");
+        var sendTime = sendBeforeEvidence.GetProperty("udpReceivedAtUtc").GetDateTimeOffset();
+
+        Assert.Equal(priorLoopTime, priorTime);
+        Assert.Equal(sendBeforeTime, sendTime);
+        Assert.NotEqual(priorTime, sendTime);
     }
 
     [Fact]
@@ -621,6 +661,32 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(0L, await ObserveStageTimeAsync(explicitZero));
     }
 
+    [Theory]
+    [InlineData(null, "timestamp_missing")]
+    [InlineData("not-a-tick-count", "timestamp_invalid")]
+    public async Task RefereeObserverKeepsValidPacketWhenReceiveTimestampIsUnknown(
+        string? timestampText, string expectedDiagnostic)
+    {
+        var packet = new Referee
+        {
+            Command = Referee.Types.Command.Stop,
+            CommandCounter = 12,
+            PacketTimestamp = 345,
+            Stage = Referee.Types.Stage.NormalFirstHalf,
+        };
+        var encoded = Convert.ToBase64String(packet.ToByteArray());
+        var response = timestampText is null ? encoded : $"{timestampText}:{encoded}";
+        var udp = new ComposeMatchUdp((_, _) => Task.FromResult(response));
+        using var source = new UdpRefereeCommandSource(udp);
+
+        var observed = await source.WaitForChangeAsync(null, CancellationToken.None);
+
+        Assert.Equal(12u, observed.CommandCounter);
+        Assert.Equal(Referee.Types.Stage.NormalFirstHalf, observed.Stage);
+        Assert.Null(observed.ReceivedAtUtc);
+        Assert.Equal(expectedDiagnostic, observed.ReceivedAtUtcDiagnostic);
+    }
+
     [Fact]
     public async Task StartDiagnosticsSeparatesLocalContinueSendFromControllerAndRefereeEvidence()
     {
@@ -813,13 +879,17 @@ public sealed class WindowsDevelopmentMatchTests
             Task.CompletedTask;
     }
 
-    private sealed class FirstOfferControlClient(GameControllerContinuationState? state, Exception? readException = null)
-        : IGameControllerControlClient
+    private sealed class FirstOfferControlClient(GameControllerContinuationState? state, Exception? readException = null,
+        DateTimeOffset? acquiredAtUtc = null) : IGameControllerControlClient, ITimedGameControllerControlClient
     {
         public Task<bool?> ReadAutoContinueAsync(CancellationToken cancellationToken) => Task.FromResult<bool?>(false);
         public Task<bool> SetAutoContinueAsync(bool enabled, CancellationToken cancellationToken) => Task.FromResult(true);
         public Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken cancellationToken) =>
             readException is null ? Task.FromResult(state) : Task.FromException<GameControllerContinuationState?>(readException);
+        public Task<GameControllerContinuationStateReadResult> ReadContinuationStateWithTimingAsync(CancellationToken cancellationToken) =>
+            readException is null
+                ? Task.FromResult(new GameControllerContinuationStateReadResult(state, acquiredAtUtc ?? DateTimeOffset.UtcNow))
+                : Task.FromException<GameControllerContinuationStateReadResult>(readException);
         public Task SendContinueActionAsync(GameControllerContinueAction action, CancellationToken cancellationToken) =>
             Task.CompletedTask;
     }

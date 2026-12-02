@@ -365,8 +365,12 @@ internal sealed class WindowsDevelopmentMatch(
             try
             {
                 capture.SetOperation("read_continuation_state");
-                var state = await control.ReadContinuationStateAsync(token);
-                capture.ContinuationRead(state);
+                var read = control is ITimedGameControllerControlClient timed
+                    ? await timed.ReadContinuationStateWithTimingAsync(token).ConfigureAwait(false)
+                    : new GameControllerContinuationStateReadResult(
+                        await control.ReadContinuationStateAsync(token).ConfigureAwait(false), DateTimeOffset.UtcNow);
+                var state = read.State;
+                capture.ContinuationRead(state, read.AcquiredAtUtc);
                 capture.SetOperation(null);
                 var evaluation = EvaluateFirstKickoffOffer(state, initialReferee.NextCommand);
                 capture.FirstRejectionReason = evaluation.FirstRejectionReason;
@@ -901,7 +905,8 @@ internal sealed class WindowsMatchStartDiagnostics(
 }
 
 internal sealed class RecordingGameControllerControlClient(
-    IGameControllerControlClient inner, WindowsMatchStartDiagnostics diagnostics) : IGameControllerControlClient
+    IGameControllerControlClient inner, WindowsMatchStartDiagnostics diagnostics)
+    : IGameControllerControlClient, ITimedGameControllerControlClient
 {
     public Task<bool?> ReadAutoContinueAsync(CancellationToken cancellationToken) =>
         inner.ReadAutoContinueAsync(cancellationToken);
@@ -914,6 +919,17 @@ internal sealed class RecordingGameControllerControlClient(
         var state = await inner.ReadContinuationStateAsync(cancellationToken);
         diagnostics.RecordControllerState(state);
         return state;
+    }
+
+    public async Task<GameControllerContinuationStateReadResult> ReadContinuationStateWithTimingAsync(
+        CancellationToken cancellationToken)
+    {
+        var read = inner is ITimedGameControllerControlClient timed
+            ? await timed.ReadContinuationStateWithTimingAsync(cancellationToken).ConfigureAwait(false)
+            : new GameControllerContinuationStateReadResult(
+                await inner.ReadContinuationStateAsync(cancellationToken).ConfigureAwait(false), DateTimeOffset.UtcNow);
+        diagnostics.RecordControllerState(read.State);
+        return read;
     }
 
     public async Task SendContinueActionAsync(GameControllerContinueAction action, CancellationToken cancellationToken)
@@ -968,17 +984,24 @@ internal sealed class ComposeMatchUdp(Func<CancellationToken, string[], Task<str
         var response = await compose(cancellationToken, [.. TransferExecutable, "--observe", "referee"])
             .ConfigureAwait(false);
         var separator = response.IndexOf(':');
-        if (separator <= 0 || !long.TryParse(response.AsSpan(0, separator), NumberStyles.None,
-                CultureInfo.InvariantCulture, out var utcTicks) || utcTicks < DateTime.MinValue.Ticks ||
-            utcTicks > DateTime.MaxValue.Ticks)
-            throw new InvalidDataException("The Linux referee observer returned an invalid receive timestamp.");
+        var payloadText = separator < 0 ? response.Trim() : response[(separator + 1)..].Trim();
+        DateTimeOffset? receivedAtUtc = null;
+        string? timestampDiagnostic = null;
+        if (separator < 0)
+            timestampDiagnostic = "timestamp_missing";
+        else if (long.TryParse(response.AsSpan(0, separator), NumberStyles.None,
+                     CultureInfo.InvariantCulture, out var utcTicks) &&
+                 utcTicks >= DateTime.MinValue.Ticks && utcTicks <= DateTime.MaxValue.Ticks)
+            receivedAtUtc = new DateTimeOffset(utcTicks, TimeSpan.Zero);
+        else
+            timestampDiagnostic = "timestamp_invalid";
         byte[] payload;
-        try { payload = Convert.FromBase64String(response[(separator + 1)..].Trim()); }
+        try { payload = Convert.FromBase64String(payloadText); }
         catch (FormatException exception)
         {
             throw new InvalidDataException("The Linux referee observer returned an invalid datagram.", exception);
         }
-        return new(payload, new DateTimeOffset(utcTicks, TimeSpan.Zero));
+        return new(payload, receivedAtUtc, timestampDiagnostic);
     }
 
     internal async Task<byte[]> ObserveAsync(string stream, CancellationToken token) =>
