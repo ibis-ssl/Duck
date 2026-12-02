@@ -6,10 +6,10 @@ namespace Duck.Testing.AppHost;
 /// <summary>Prepares the run-scoped fixture and records the local images used by the Windows development match.</summary>
 internal static class WindowsDevelopmentMatchInputs
 {
-    internal const string SimulatorTag = "a52b6bd";
-    internal const string Cm4Tag = "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a";
-    internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d";
-    internal const string DockerContext = "desktop-linux";
+    internal const string SimulatorTag = FixedMatchDocker.SimulatorTag;
+    internal const string Cm4Tag = FixedMatchDocker.Cm4Tag;
+    internal const string CraneTag = FixedMatchDocker.CraneTag;
+    internal const string DockerContext = FixedMatchDocker.DockerContext;
 
     internal static IReadOnlyList<ComposeBindMount> PrepareFixture(string directory, string fixtures, string yellowTeam, int halfSeconds = 45)
     {
@@ -52,8 +52,11 @@ internal static class WindowsDevelopmentMatchInputs
         ];
     }
 
+    internal static void VerifyPublishedTransferDockerfile(string buildContext) =>
+        FixedMatchDocker.VerifyTransferDockerfile(buildContext);
+
     internal static async Task<WindowsMatchPreflight> ReadImagesAsync(ComposeSimulationStack stack,
-        string engineId, IComposeCommandRunner runner, CancellationToken cancellationToken)
+        string engineId, IComposeCommandRunner runner, CancellationToken cancellationToken, bool prepareMissing = false)
     {
         if (stack.DockerContextName != DockerContext)
             throw new InvalidOperationException($"The development match requires the active '{DockerContext}' context.");
@@ -67,6 +70,7 @@ internal static class WindowsDevelopmentMatchInputs
             throw new InvalidOperationException("The selected Docker engine must be unchanged and support Linux amd64.");
 
         var transfer = stack.Services.Single(service => service.ServiceName == "development-udp-transfer");
+        if (prepareMissing) VerifyPublishedTransferDockerfile(transfer.BuildContext!);
         var dockerfile = File.ReadLines(Path.Combine(transfer.BuildContext!, "Dockerfile"))
             .First(line => line.StartsWith("FROM ", StringComparison.Ordinal));
         var baseReference = dockerfile.Split(' ', StringSplitOptions.RemoveEmptyEntries)[1];
@@ -79,34 +83,31 @@ internal static class WindowsDevelopmentMatchInputs
         if (references.Length != 5)
             throw new InvalidOperationException("The development match requires the four perimeter images and the transfer base.");
 
-        var images = new List<WindowsMatchImage>();
-        foreach (var (service, reference) in references)
+        async Task<(int, string, string)> Run(string[] args)
         {
-            // ContainerInspect.Image reports the default image ID. Keep it separate from the
-            // platform-selected inspection ID, which can identify a different image object.
-            var defaultJson = await RunDockerAsync(stack, runner,
-                ["image", "inspect", "--format", "{{json .}}", reference],
-                cancellationToken).ConfigureAwait(false);
-            using var defaultInspection = JsonDocument.Parse(defaultJson);
-            var json = await RunDockerAsync(stack, runner,
-                ["image", "inspect", "--platform", "linux/amd64", "--format", "{{json .}}", reference],
-                cancellationToken).ConfigureAwait(false);
-            using var inspection = JsonDocument.Parse(json);
-            var root = inspection.RootElement;
-            var digests = root.GetProperty("RepoDigests").EnumerateArray().Select(element => element.GetString()!).ToArray();
-            var platform = $"{root.GetProperty("Os").GetString()}/{root.GetProperty("Architecture").GetString()}";
-            if (platform != "linux/amd64" || digests.Length == 0)
-                throw new InvalidDataException($"Missing local digest or expected platform for {reference}.");
-            var defaultImageId = defaultInspection.RootElement.GetProperty("Id").GetString();
-            var platformImageId = root.GetProperty("Id").GetString();
-            if (string.IsNullOrWhiteSpace(defaultImageId) || string.IsNullOrWhiteSpace(platformImageId))
-                throw new InvalidDataException($"Missing image ID for {reference}.");
-            var platformDigest = root.TryGetProperty("Descriptor", out var descriptor) &&
-                descriptor.ValueKind == JsonValueKind.Object && descriptor.TryGetProperty("digest", out var digest)
-                ? digest.GetString()
-                : null;
-            images.Add(new(service, reference, defaultImageId, platform, digests, platformDigest, platformImageId));
+            var result = await runner.RunAsync(stack.DockerExecutable, ["--context", DockerContext, .. args], cancellationToken);
+            return (result.ExitCode, result.StandardOutput, result.StandardError);
         }
+
+        var evidence = new List<FixedMatchDocker.ImageEvidence>();
+        if (prepareMissing)
+        {
+            if (references.Any(pair => !FixedMatchDocker.FixedImages.Any(image => image.Service == pair.Service && image.Reference == pair.Reference)))
+                throw new InvalidDataException("Unexpected fixed Windows image reference. Restore the standard match configuration and retry.");
+            var inspection = await FixedMatchDocker.InspectAsync(Run, engineId);
+            if (inspection.Engine != engine || inspection.Missing.Length > 0)
+                throw new InvalidOperationException("Docker inputs changed after preparation. Rerun the launcher interactively to review the missing inputs.");
+            evidence.AddRange(inspection.Present);
+            foreach (var image in evidence.Where(image => image.Service != "transfer-base"))
+                stack.Services.Single(item => item.ServiceName == image.Service).UsePreparedImage(image.Reference);
+            transfer.UsePreparedPlatform();
+        }
+        else
+            foreach (var (service, reference) in references)
+                evidence.Add(await FixedMatchDocker.InspectImageAsync(Run, service, reference, strict: false));
+
+        var images = evidence.Select(image => new WindowsMatchImage(image.Service, image.Reference, image.DefaultImageId,
+            image.Platform, image.RepoDigests, image.PlatformDigest, image.PlatformImageId)).ToArray();
         return new(DockerContext, engineId, info[3], info[4], images);
     }
 
