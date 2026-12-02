@@ -76,7 +76,12 @@ static class Launcher
                     approved => PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment, prepareMissing: true,
                         fetchMissing: FetchProtoStoreAsync, approvedTargets: approved.Proto,
                         approvedLocalWorkingCopies: approved.LocalWorkingCopies),
-                    plan => FixedMatchDocker.AcquireAsync(RunDocker, plan),
+                    plan => FixedMatchDocker.AcquireAsync(RunDocker, plan, async () =>
+                    {
+                        var currentProto = await InspectProtoPreparationReadOnlyPlanAsync(root, gitEnvironment);
+                        if (currentProto.MissingStores.Count != 0 || currentProto.LocalWorkingCopies.Count != 0)
+                            throw new InvalidOperationException("Proto inputs changed before the next Docker image pull. No further Docker images were acquired.");
+                    }),
                     () => Console.IsInputRedirected, Console.ReadLine, Console.WriteLine);
                 appHostArguments = settings!.CreateAppHostArguments();
             }
@@ -388,7 +393,15 @@ static class Launcher
         if (plan.Proto.Length > 0 || plan.LocalWorkingCopies.Length > 0)
             await prepareProto(plan);
         if (plan.Docker.Missing.Length > 0)
+        {
+            // Proto preparation and Docker acquisition are separate side effects. Re-read both plans
+            // at this boundary so a change observed after Proto preparation cannot start an image pull.
+            var beforeDockerAcquisition = await inspect();
+            if (beforeDockerAcquisition.Proto.Length != 0 || beforeDockerAcquisition.LocalWorkingCopies.Length != 0 ||
+                !SameDockerPreparationPlan(plan.Docker, beforeDockerAcquisition.Docker))
+                throw new InvalidOperationException("Proto or Docker inputs changed before Docker acquisition. No Docker images were acquired. Rerun interactively to review the current plan.");
             await acquireDocker(plan.Docker);
+        }
         if (plan.Proto.Length > 0 || plan.LocalWorkingCopies.Length > 0 || plan.Docker.Missing.Length > 0)
         {
             var final = await inspect();
@@ -437,9 +450,11 @@ static class Launcher
     private static bool SameMatchPreparationPlan(MatchPreparationPlan approved, MatchPreparationPlan current) =>
         approved.Proto.SequenceEqual(current.Proto) &&
         SameLocalWorkingCopies(approved.LocalWorkingCopies, current.LocalWorkingCopies) &&
-        approved.Docker.Missing.SequenceEqual(current.Docker.Missing) &&
-        approved.Docker.Engine == current.Docker.Engine && approved.Docker.Registry == current.Docker.Registry &&
-        approved.Docker.References.SequenceEqual(current.Docker.References);
+        SameDockerPreparationPlan(approved.Docker, current.Docker);
+
+    private static bool SameDockerPreparationPlan(FixedMatchDocker.Inspection approved, FixedMatchDocker.Inspection current) =>
+        approved.Missing.SequenceEqual(current.Missing) && approved.Engine == current.Engine &&
+        approved.Registry == current.Registry && approved.References.SequenceEqual(current.References);
 
     /// <summary>すべての Git 子孫で transport と lazy fetch を拒否し、hook を存在しない場所へ隔離します。</summary>
     internal static IReadOnlyDictionary<string, string?> CreateRestrictedGitEnvironment()
@@ -2250,7 +2265,7 @@ internal static class FixedMatchDocker
         return current.References.Where(item => !acquired.Contains(item.Reference)).SequenceEqual(approved.References);
     }
 
-    internal static async Task AcquireAsync(RunCommand run, Inspection approved)
+    internal static async Task AcquireAsync(RunCommand run, Inspection approved, Func<Task>? verifyInputsBeforePull = null)
     {
         for (var index = 0; index < approved.Missing.Length; index++)
         {
@@ -2260,6 +2275,8 @@ internal static class FixedMatchDocker
                 !MatchesApprovedReferences(approved, current, index))
                 throw new InvalidOperationException("Docker preparation plan or local references changed. Rerun interactively to review the new plan.");
 
+            if (verifyInputsBeforePull is not null)
+                await verifyInputsBeforePull();
             var image = approved.Missing[index];
             await ReadAsync(run, ["pull", "--platform", "linux/amd64", image.PinnedReference]);
             VerifyFixedImage(image, await InspectImageAsync(run, image.Service, image.PinnedReference, strict: true));

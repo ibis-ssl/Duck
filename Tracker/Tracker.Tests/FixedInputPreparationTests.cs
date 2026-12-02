@@ -138,7 +138,7 @@ public sealed class FixedInputPreparationTests
             () => { prompts++; return "OK"; },
             shown.Add);
 
-        Assert.Equal(3, inspections);
+        Assert.Equal(4, inspections);
         Assert.Equal(1, prompts);
         Assert.Equal(1, protoPreparations);
         Assert.Equal(1, dockerAcquisitions);
@@ -146,6 +146,47 @@ public sealed class FixedInputPreparationTests
         Assert.Contains(shown, line => line.Contains(FixedMatchDocker.FixedImages[0].PinnedReference));
         Assert.Contains(shown, line => line.Contains(FixedMatchDocker.FixedImages[1].PinnedReference));
         Assert.Equal(dockerPlan.Missing.Select(image => image.PinnedReference), runner.Pulls);
+    }
+
+    [Fact]
+    public async Task ProtoPlanDriftAfterPreparationStopsBeforeDockerAcquisition()
+    {
+        var runner = new FixedImageRunner(false, false, false, missingCm4: true);
+        var dockerPlan = await FixedMatchDocker.InspectAsync(runner.Run);
+        var approved = new Launcher.MatchPreparationPlan([MissingProto], dockerPlan)
+        {
+            LocalWorkingCopies = ["worktree/gc"],
+        };
+        var drifted = new Launcher.MatchPreparationPlan([], dockerPlan)
+        {
+            LocalWorkingCopies = ["worktree/gc"],
+        };
+        var inspections = 0;
+        var protoPreparations = 0;
+        var dockerAcquisitions = 0;
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Launcher.PrepareMatchInputsAsync(
+            () => Task.FromResult(inspections++ < 2 ? approved : drifted),
+            plan =>
+            {
+                Assert.Equal(approved.Proto, plan.Proto);
+                protoPreparations++;
+                return Task.CompletedTask;
+            },
+            async plan =>
+            {
+                dockerAcquisitions++;
+                await FixedMatchDocker.AcquireAsync(runner.Run, plan);
+            },
+            () => false,
+            () => "OK",
+            _ => { }));
+
+        Assert.Equal(3, inspections);
+        Assert.Equal(1, protoPreparations);
+        Assert.Equal(0, dockerAcquisitions);
+        Assert.Empty(runner.Pulls);
+        Assert.Contains("inputs changed before Docker acquisition", error.Message);
     }
 
     [Fact]
@@ -176,8 +217,10 @@ public sealed class FixedInputPreparationTests
             () =>
             {
                 calls.Add("inspect");
-                if (!calls.Contains("pull"))
+                if (!calls.Contains("proto"))
                     return Task.FromResult(new Launcher.MatchPreparationPlan([MissingProto], docker));
+                if (!calls.Contains("pull"))
+                    return Task.FromResult(new Launcher.MatchPreparationPlan([], docker));
                 if (failure == "inspection-failed")
                     throw new InvalidOperationException("synthetic read failure");
                 return Task.FromResult(new Launcher.MatchPreparationPlan(
@@ -192,7 +235,29 @@ public sealed class FixedInputPreparationTests
             _ => { calls.Add("pull"); return Task.CompletedTask; },
             () => false, () => "OK", _ => { }));
         Assert.Contains(failure == "inspection-failed" ? "synthetic read failure" : "after preparation", error.Message);
-        Assert.Equal(new[] { "inspect", "inspect", "proto", "pull", "inspect" }, calls);
+        Assert.Equal(new[] { "inspect", "inspect", "proto", "inspect", "pull", "inspect" }, calls);
+    }
+
+    [Fact]
+    public async Task ProtoDriftBetweenImagePullsStopsTheNextPull()
+    {
+        var runner = new FixedImageRunner(false, false, false, missingCm4: true);
+        var approved = await FixedMatchDocker.InspectAsync(runner.Run);
+        var prePullChecks = 0;
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => FixedMatchDocker.AcquireAsync(
+            runner.Run,
+            approved,
+            () =>
+            {
+                if (++prePullChecks == 2)
+                    throw new InvalidOperationException("Proto inputs changed before the next Docker image pull.");
+                return Task.CompletedTask;
+            }));
+
+        Assert.Contains("Proto inputs changed", error.Message);
+        Assert.Equal(2, prePullChecks);
+        Assert.Equal(approved.Missing[0].PinnedReference, Assert.Single(runner.Pulls));
     }
 
     [Theory]
