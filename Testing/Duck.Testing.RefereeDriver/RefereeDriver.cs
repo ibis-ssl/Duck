@@ -100,6 +100,7 @@ public sealed class RefereeLoopDecisionCapture(
     string? pendingActionStage = null)
 {
     private readonly DateTimeOffset startedAtUtc = DateTimeOffset.UtcNow;
+    private long? priorRequestSequence = previousRequestSequence;
     private RefereeLifecycleObservation? lifecycleObservation;
     private RefereeCommandSnapshot? observedSnapshot;
     private RefereeRunningSample? comparisonRunningSample;
@@ -122,6 +123,7 @@ public sealed class RefereeLoopDecisionCapture(
         continuationReadAtUtc = DateTimeOffset.UtcNow;
     }
     public void SetOperation(string? operationName) => OperationName = operationName;
+    public void SetPreviousRequestSequence(long? requestSequence) => priorRequestSequence = requestSequence;
     public void SetCandidateAction(GameControllerContinueAction? action) => CandidateAction = action?.ToString();
     public void SetFixturePreparation(string name, bool? performed, string? sendOutcome)
     {
@@ -131,7 +133,7 @@ public sealed class RefereeLoopDecisionCapture(
     }
     public void Failure(Exception exception)
     {
-        if (Decision != "send_outcome_unknown")
+        if (Decision is not ("send_outcome_unknown" or "kickoff_command_counter_changed"))
             Decision = "failed";
         failureType = exception.GetType().Name;
     }
@@ -140,7 +142,7 @@ public sealed class RefereeLoopDecisionCapture(
         if (observer is null) return;
         try
         {
-            observer(new(loopName, iteration, startedAtUtc, DateTimeOffset.UtcNow, previousRequestSequence, comparisonSnapshot,
+            observer(new(loopName, iteration, startedAtUtc, DateTimeOffset.UtcNow, priorRequestSequence, comparisonSnapshot,
                 observedSnapshot, comparisonRunningSample,
                 lifecycleObservation, continuationState, continuationReadAtUtc, pendingAction,
                 pendingActionBeforeSnapshot, pendingActionStage, Decision ?? "incomplete", failureType,
@@ -301,11 +303,29 @@ public sealed class RefereeDriverFixture
         var stop = initial;
         if (initial.Command == Referee.Types.Command.Halt)
         {
-            await controlClient.SendContinueActionAsync(
-                GameControllerContinueAction.ResumeFromHalt,
-                cancellationToken);
-
             var stopCapture = new RefereeLoopDecisionCapture("start_initial", 2, null, initial);
+            stopCapture.SetCandidateAction(GameControllerContinueAction.ResumeFromHalt);
+            stopCapture.SetOperation("send_continue_action");
+            try
+            {
+                await controlClient.SendContinueActionAsync(
+                    GameControllerContinueAction.ResumeFromHalt,
+                    cancellationToken);
+                stopCapture.Decision = "send_completed_locally";
+            }
+            catch (Exception exception)
+            {
+                stopCapture.Failure(exception);
+                stopCapture.Decision = "send_outcome_unknown";
+                throw;
+            }
+            finally
+            {
+                stopCapture.Emit(onLoopDecision);
+            }
+
+            stopCapture = new RefereeLoopDecisionCapture("start_initial", 3, null, initial);
+            stopCapture.SetOperation("wait_for_referee_command");
             try
             {
                 stop = await commandSource.WaitForChangeAsync(
@@ -332,9 +352,26 @@ public sealed class RefereeDriverFixture
         if (beforeNextCommand is not null)
             await beforeNextCommand(stop, cancellationToken).ConfigureAwait(false);
 
-        await controlClient.SendContinueActionAsync(
-            GameControllerContinueAction.NextCommand,
-            cancellationToken);
+        var nextCommandSend = new RefereeLoopDecisionCapture("next_command_send", 1, null, stop);
+        nextCommandSend.SetCandidateAction(GameControllerContinueAction.NextCommand);
+        nextCommandSend.SetOperation("send_continue_action");
+        try
+        {
+            await controlClient.SendContinueActionAsync(
+                GameControllerContinueAction.NextCommand,
+                cancellationToken);
+            nextCommandSend.Decision = "send_completed_locally";
+        }
+        catch (Exception exception)
+        {
+            nextCommandSend.Failure(exception);
+            nextCommandSend.Decision = "send_outcome_unknown";
+            throw;
+        }
+        finally
+        {
+            nextCommandSend.Emit(onLoopDecision);
+        }
 
         var previous = stop;
         var lifecycleRequestSequence = 0L;
@@ -344,7 +381,7 @@ public sealed class RefereeDriverFixture
         {
             preparationIteration++;
             var preparationCapture = new RefereeLoopDecisionCapture("start_preparation",
-                preparationIteration, lifecycleRequestSequence, previous);
+                preparationIteration, null, previous);
             try
             {
                 preparationCapture.SetOperation("wait_for_referee_command");
@@ -365,6 +402,7 @@ public sealed class RefereeDriverFixture
                         $"Game Controller did not reach a PREPARE_KICKOFF command after NEXT_COMMAND; observed {next.Command}.");
 
                 preparationCapture.SetOperation("wait_for_lifecycle_observation");
+                preparationCapture.SetPreviousRequestSequence(lifecycleRequestSequence);
                 var observation = await lifecycleObservations.WaitForNextAsync(
                     lifecycleRequestSequence, cancellationToken).ConfigureAwait(false);
                 preparationCapture.SetOperation(null);
@@ -426,8 +464,8 @@ public sealed class RefereeDriverFixture
         }
 
         var activeCapture = new RefereeLoopDecisionCapture("start_initial",
-            initial.Command == Referee.Types.Command.Halt ? 3 : 2,
-            lifecycleRequestSequence, preparation);
+            initial.Command == Referee.Types.Command.Halt ? 4 : 2,
+            null, preparation);
         try
         {
             var active = await commandSource.WaitForChangeAsync(

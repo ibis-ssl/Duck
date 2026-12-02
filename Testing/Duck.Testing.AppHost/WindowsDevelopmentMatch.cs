@@ -140,11 +140,7 @@ internal sealed class WindowsDevelopmentMatch(
                             var sample = await observation.WaitForNextAsync(cursor, start.Token);
                             capture.Observed(sample);
                             cursor = sample.RequestSequence;
-                            if (sample.Udp.CommandCounter != kickoff.CommandCounter)
-                            {
-                                capture.Decision = "kickoff_command_counter_changed";
-                                throw new InvalidOperationException("The initial kickoff ended before in-play clock progress was verified.");
-                            }
+                            EnsureKickoffCounterUnchanged(kickoff, sample, capture);
                             capture.ComparedRunningSample(progress.FirstSample);
                             var progressRejection = progress.Observe(sample);
                             capture.Decision = progress.Evidence is null
@@ -246,7 +242,6 @@ internal sealed class WindowsDevelopmentMatch(
                 new
                 {
                     actions = startDiagnostics.Snapshot(),
-                    loopDecisions = startDiagnostics.LoopSnapshot().Select(ProjectLoopDecision).ToArray(),
                     simulatorSetup, postSetupVision,
                 },
                 continuationDiagnostics,
@@ -295,72 +290,6 @@ internal sealed class WindowsDevelopmentMatch(
         return outcome;
     }
 
-    internal static object ProjectLoopDecision(RefereeLoopDecisionRecord record) => new
-    {
-        record.LoopName,
-        record.Iteration,
-        record.StartedAtUtc,
-        record.CompletedAtUtc,
-        record.PreviousRequestSequence,
-        record.PreviousCommandCounter,
-        comparisonSnapshot = ProjectRefereeSnapshot(record.ComparisonSnapshot),
-        observedSnapshot = ProjectRefereeSnapshot(record.ObservedSnapshot),
-        record.ComparisonRunningSample,
-        lifecycleObservation = record.LifecycleObservation is { } observation ? new
-        {
-            observation.RequestSequence,
-            udp = ProjectRefereeSnapshot(observation.Udp),
-            observation.ApiCommand,
-            observation.ApiPhase,
-            observation.ApiStage,
-            observation.ApiStageTimeLeft,
-            observation.ApiAcquiredAtUtc,
-            apiSnapshot = observation.ApiSnapshot is { } api ? new
-            {
-                Command = api.Command.ToString(),
-                Phase = api.Phase.ToString(),
-                api.Stage,
-                api.StageTimeLeft,
-                api.NextCommand,
-                api.NextCommandForTeam,
-                api.BlueScore,
-                api.YellowScore,
-                api.CommandForTeam,
-                api.PhaseForTeam,
-            } : null,
-        } : null,
-        continuationState = record.ContinuationState is { } continuation ? new
-        {
-            continuation.Command,
-            continuation.Phase,
-            continuation.Stage,
-            continuation.StageTimeLeft,
-            continuation.NextCommand,
-            continuation.NextCommandForTeam,
-            continuation.BlueScore,
-            continuation.YellowScore,
-            continueActions = continuation.ContinueActions.Select(action => new
-            {
-                action.Type,
-                action.ForTeam,
-                action.State,
-                action.HasContinuationIssues,
-                action.ContinuationIssues,
-            }).ToArray(),
-        } : null,
-        record.ContinuationReadAtUtc,
-        record.PendingAction,
-        pendingActionBeforeSnapshot = ProjectRefereeSnapshot(record.PendingActionBeforeSnapshot),
-        record.PendingActionStage,
-        record.CandidateAction,
-        record.OperationName,
-        record.FixturePreparation,
-        record.FixturePreparationPerformed,
-        record.FixturePreparationSendOutcome,
-        record.Decision,
-        record.FailureType,
-    };
-
     internal static async Task<bool> PrepareSecondHalfFixtureAsync(
         RefereeLifecycleObservation observation,
         RefereeLoopDecisionCapture capture,
@@ -389,20 +318,17 @@ internal sealed class WindowsDevelopmentMatch(
         }
     }
 
-    private static object? ProjectRefereeSnapshot(RefereeCommandSnapshot? snapshot) => snapshot is { } value ? new
+    internal static void EnsureKickoffCounterUnchanged(
+        RefereeCommandSnapshot kickoff,
+        RefereeLifecycleObservation observation,
+        RefereeLoopDecisionCapture capture)
     {
-        Command = value.Command.ToString(),
-        value.CommandCounter,
-        value.YellowTeamName,
-        Stage = value.Stage?.ToString(),
-        value.PacketTimestamp,
-        value.BlueScore,
-        value.YellowScore,
-        NextCommand = value.NextCommand?.ToString(),
-        value.BlueTeamOnPositiveHalf,
-        value.StageTimeLeftMicroseconds,
-        value.ReceivedAtUtc,
-    } : null;
+        if (observation.Udp.CommandCounter == kickoff.CommandCounter)
+            return;
+
+        capture.Decision = "kickoff_command_counter_changed";
+        throw new InvalidOperationException("The initial kickoff ended before in-play clock progress was verified.");
+    }
 
     private static void TryLog(Action writeLog)
     {
@@ -885,11 +811,11 @@ internal sealed record WindowsMatchControlActionEvidence(
     WindowsMatchTimedControlState? LatestControllerStateAfterSend = null,
     WindowsMatchTimedRefereeSnapshot? LatestRefereeAfterSend = null);
 
-internal sealed class WindowsMatchStartDiagnostics
+internal sealed class WindowsMatchStartDiagnostics(
+    Func<RefereeLoopDecisionRecord, bool>? loopDecisionSink = null)
 {
     private readonly object gate = new();
     private readonly List<WindowsMatchControlActionEvidence> actions = [];
-    private readonly List<RefereeLoopDecisionRecord> loopDecisions = [];
     private WindowsMatchTimedControlState? latestController;
     private WindowsMatchTimedRefereeSnapshot? latestReferee;
     private bool isFrozen;
@@ -918,15 +844,8 @@ internal sealed class WindowsMatchStartDiagnostics
 
     internal void RecordLoopDecision(RefereeLoopDecisionRecord decision)
     {
-        lock (gate)
-        {
-            loopDecisions.Add(decision);
-        }
-    }
-
-    internal IReadOnlyList<RefereeLoopDecisionRecord> LoopSnapshot()
-    {
-        lock (gate) return loopDecisions.ToArray();
+        try { loopDecisionSink?.Invoke(decision); }
+        catch { /* A diagnostic sink cannot change match progression. */ }
     }
 
     internal WindowsMatchControlActionEvidence? BeginAction(GameControllerContinueAction action)

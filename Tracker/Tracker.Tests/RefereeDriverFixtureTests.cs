@@ -191,16 +191,23 @@ public sealed class RefereeDriverFixtureTests
             new LifecycleControlClient(KickoffContinuation(preparation, "READY_AUTO")),
             new SequenceLifecycleObservationSource(placementObservation, KickoffObservation(2, preparation)));
         var observed = new List<RefereeCommandSnapshot>();
+        var loopRecords = new List<RefereeLoopDecisionRecord>();
 
         var result = await fixture.DriveToActiveAsync(CancellationToken.None,
             observeLifecycle: (observation, _) =>
             {
                 observed.Add(observation.Udp);
                 return Task.CompletedTask;
-            });
+            }, onLoopDecision: loopRecords.Add);
 
         Assert.Equal(Referee.Types.Command.NormalStart, result.Command);
         Assert.Equal([placement], observed);
+        var lifecycleWait = Assert.Single(loopRecords, record => record.LoopName == "start_preparation" && record.Iteration == 1);
+        Assert.Equal(0, lifecycleWait.PreviousRequestSequence);
+        Assert.Equal(1u, lifecycleWait.PreviousCommandCounter);
+        var udpWait = Assert.Single(loopRecords, record => record.LoopName == "start_preparation" && record.Iteration == 2);
+        Assert.Null(udpWait.PreviousRequestSequence);
+        Assert.Equal(2u, udpWait.PreviousCommandCounter);
     }
 
     [Fact]
@@ -424,6 +431,90 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal(nameof(IOException), send.FailureType);
         Assert.Equal("send_continue_action", send.OperationName);
         Assert.Equal(nameof(GameControllerContinueAction.NormalStart), send.CandidateAction);
+    }
+
+    [Fact]
+    public async Task DriveToActiveAsyncRecordsUdpWaitAtCounter41WithoutLifecycleSequence()
+    {
+        var initial = new RefereeCommandSnapshot(Referee.Types.Command.Halt, 41,
+            Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 100);
+        var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 42,
+            YellowTeamName: "ibis", Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 200);
+        var preparation = new RefereeCommandSnapshot(Referee.Types.Command.PrepareKickoffBlue, 43,
+            YellowTeamName: "ibis", Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 300,
+            NextCommand: Referee.Types.Command.PrepareKickoffBlue);
+        var active = new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 44,
+            YellowTeamName: "ibis", Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 400);
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(initial, stop, preparation, active),
+            new LifecycleControlClient(KickoffContinuation(preparation, "READY_AUTO")),
+            new SequenceLifecycleObservationSource(KickoffObservation(1, preparation)));
+        var records = new List<RefereeLoopDecisionRecord>();
+
+        await fixture.DriveToActiveAsync(CancellationToken.None, onLoopDecision: records.Add);
+
+        var udpWait = Assert.Single(records, record => record.LoopName == "start_initial" && record.Iteration == 3);
+        Assert.Null(udpWait.PreviousRequestSequence);
+        Assert.Equal(41u, udpWait.PreviousCommandCounter);
+    }
+
+    [Fact]
+    public async Task DriveToActiveAsyncRecordsUdpWaitAtCounter71WithoutLifecycleSequence()
+    {
+        var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 71,
+            Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 710);
+        var preparation = new RefereeCommandSnapshot(Referee.Types.Command.PrepareKickoffBlue, 72,
+            YellowTeamName: "ibis", Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 720,
+            NextCommand: Referee.Types.Command.PrepareKickoffBlue);
+        var active = new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 73,
+            YellowTeamName: "ibis", Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 730);
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(stop, preparation, active),
+            new LifecycleControlClient(KickoffContinuation(preparation, "READY_AUTO")),
+            new SequenceLifecycleObservationSource(KickoffObservation(1, preparation)));
+        var records = new List<RefereeLoopDecisionRecord>();
+
+        await fixture.DriveToActiveAsync(CancellationToken.None, onLoopDecision: records.Add);
+
+        var udpWait = Assert.Single(records, record => record.LoopName == "start_preparation");
+        Assert.Null(udpWait.PreviousRequestSequence);
+        Assert.Equal(71u, udpWait.PreviousCommandCounter);
+    }
+
+    [Fact]
+    public async Task DriveToActiveAsyncRecordsNextCommandSendFailureAsUnknownOutcome()
+    {
+        var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 71,
+            Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 710);
+        var control = new LifecycleControlClient { SendException = new IOException("NEXT_COMMAND send failed") };
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(stop), control);
+        var records = new List<RefereeLoopDecisionRecord>();
+
+        await Assert.ThrowsAsync<IOException>(() => fixture.DriveToActiveAsync(
+            CancellationToken.None, onLoopDecision: records.Add));
+
+        var send = Assert.Single(records, record => record.LoopName == "next_command_send");
+        Assert.Equal("send_continue_action", send.OperationName);
+        Assert.Equal(nameof(GameControllerContinueAction.NextCommand), send.CandidateAction);
+        Assert.Equal("send_outcome_unknown", send.Decision);
+        Assert.Equal([GameControllerContinueAction.NextCommand], control.Actions);
+    }
+
+    [Fact]
+    public async Task DriveToActiveAsyncRecordsResumeFromHaltSendFailureAsUnknownOutcome()
+    {
+        var halt = new RefereeCommandSnapshot(Referee.Types.Command.Halt, 41,
+            Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 410);
+        var control = new LifecycleControlClient { SendException = new IOException("RESUME_FROM_HALT send failed") };
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(halt), control);
+        var records = new List<RefereeLoopDecisionRecord>();
+
+        await Assert.ThrowsAsync<IOException>(() => fixture.DriveToActiveAsync(
+            CancellationToken.None, onLoopDecision: records.Add));
+
+        var send = Assert.Single(records, record => record.LoopName == "start_initial" && record.Iteration == 2);
+        Assert.Equal("send_continue_action", send.OperationName);
+        Assert.Equal(nameof(GameControllerContinueAction.ResumeFromHalt), send.CandidateAction);
+        Assert.Equal("send_outcome_unknown", send.Decision);
+        Assert.Equal([GameControllerContinueAction.ResumeFromHalt], control.Actions);
     }
 
     [Fact]

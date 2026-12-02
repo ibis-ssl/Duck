@@ -297,7 +297,7 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Fact]
-    public async Task LoopDiagnosticsStaySeparateFromResultAndOmitPlacementCoordinates()
+    public async Task LoopDecisionWriterCanRejectRecordsWithoutAddingBodiesToLauncherLogs()
     {
         var temporary = Directory.CreateTempSubdirectory("duck-windows-match-result-");
         try
@@ -314,22 +314,24 @@ public sealed class WindowsDevelopmentMatchTests
             capture.Observed(observation);
             capture.Decision = "continue_no_action_selected";
             var record = Assert.Single(Capture(capture));
-            var diagnosticJson = JsonSerializer.Serialize(WindowsDevelopmentMatch.ProjectLoopDecision(record));
-            Assert.DoesNotContain("DesignatedPositionX", diagnosticJson, StringComparison.Ordinal);
-            Assert.DoesNotContain("PlacementX", diagnosticJson, StringComparison.Ordinal);
-
+            var writerAttempts = 0;
+            var diagnostics = new WindowsMatchStartDiagnostics(_ => { writerAttempts++; return false; });
+            diagnostics.RecordLoopDecision(record);
             var logger = new RecordingLogger<WindowsDevelopmentMatch>();
             var outcome = await WindowsDevelopmentMatch.PersistResultAndStopAsync(resultPath, "passed",
                 () => JsonSerializer.Serialize(new { status = "passed", stage = "match", exitCode = 0 }),
-                new { loopDecisions = new[] { WindowsDevelopmentMatch.ProjectLoopDecision(record) } },
+                new { actions = diagnostics.Snapshot() },
                 Array.Empty<object>(), logger, () => Assert.Fail("Successful result must not mark failure."), () => { });
 
             Assert.Equal("passed", outcome);
             using var result = JsonDocument.Parse(await File.ReadAllTextAsync(resultPath));
             Assert.Equal("passed", result.RootElement.GetProperty("status").GetString());
             Assert.Equal(0, result.RootElement.GetProperty("exitCode").GetInt32());
+            Assert.Equal(1, writerAttempts);
             Assert.False(result.RootElement.TryGetProperty("loopDecisions", out _));
-            Assert.Contains(logger.Entries, entry => entry.Contains("loopDecisions", StringComparison.Ordinal));
+            Assert.Equal(2, logger.Entries.Count);
+            Assert.All(logger.Entries, entry => Assert.DoesNotContain("loopDecisions", entry, StringComparison.Ordinal));
+            Assert.All(logger.Entries, entry => Assert.DoesNotContain("NaN", entry, StringComparison.Ordinal));
             Assert.DoesNotContain(logger.Entries, entry => entry.Contains("NaN", StringComparison.Ordinal));
         }
         finally { temporary.Delete(recursive: true); }
@@ -355,10 +357,11 @@ public sealed class WindowsDevelopmentMatchTests
                 new(2, postGame, "Stop", "Stop", "POST_GAME", null));
             var driver = new RefereeDriverFixture(new SingleRefereeCommandSource(placement),
                 new NoopGameControllerClient(), observations);
-            var records = new List<RefereeLoopDecisionRecord>();
+            var writerAttempts = 0;
+            var diagnostics = new WindowsMatchStartDiagnostics(_ => { writerAttempts++; return false; });
             var termination = await driver.ContinueMatchUntilPostGameAsync(
                 new(Referee.Types.Command.NormalStart, 30, Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 300),
-                TimeSpan.FromSeconds(2), CancellationToken.None, onLoopDecision: records.Add);
+                TimeSpan.FromSeconds(2), CancellationToken.None, onLoopDecision: diagnostics.RecordLoopDecision);
 
             Assert.Equal(RefereeMatchTerminationKind.PostGame, termination.Kind);
             Assert.Equal(Referee.Types.Stage.PostGame, termination.LastSnapshot.Stage);
@@ -366,16 +369,17 @@ public sealed class WindowsDevelopmentMatchTests
             var outcome = await WindowsDevelopmentMatch.PersistResultAndStopAsync(resultPath,
                 termination.Kind == RefereeMatchTerminationKind.PostGame ? "passed" : "failed",
                 () => JsonSerializer.Serialize(new { status = "passed", exitCode = 0 }),
-                new { loopDecisions = records.Select(WindowsDevelopmentMatch.ProjectLoopDecision).ToArray() },
+                new { actions = diagnostics.Snapshot() },
                 Array.Empty<object>(), logger, () => { }, () => { });
 
             Assert.Equal("passed", outcome);
             using var result = JsonDocument.Parse(await File.ReadAllTextAsync(resultPath));
             Assert.Equal("passed", result.RootElement.GetProperty("status").GetString());
             Assert.Equal(0, result.RootElement.GetProperty("exitCode").GetInt32());
+            Assert.Equal(2, writerAttempts);
             Assert.False(result.RootElement.TryGetProperty("loopDecisions", out _));
-            Assert.Contains(logger.Entries, entry => entry.Contains("loopDecisions", StringComparison.Ordinal));
-            Assert.DoesNotContain(logger.Entries, entry => entry.Contains("NaN", StringComparison.Ordinal));
+            Assert.All(logger.Entries, entry => Assert.DoesNotContain("loopDecisions", entry, StringComparison.Ordinal));
+            Assert.All(logger.Entries, entry => Assert.DoesNotContain("NaN", entry, StringComparison.Ordinal));
         }
         finally { temporary.Delete(recursive: true); }
     }
@@ -436,6 +440,33 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(1, sends);
         Assert.Equal(["send_completed_locally", "already_completed"], records.Select(r => r.FixturePreparationSendOutcome));
         Assert.Equal([true, true], records.Select(r => r.FixturePreparationPerformed));
+    }
+
+    [Fact]
+    public void InitialKickoffCounterMismatchKeepsItsSpecificDecisionReason()
+    {
+        var kickoff = new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 41,
+            Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 410);
+        var later = new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 42,
+            Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 420);
+        var observation = new RefereeLifecycleObservation(3, later, "NormalStart", "Running",
+            "NORMAL_FIRST_HALF", TimeSpan.FromSeconds(10));
+        var capture = new RefereeLoopDecisionCapture("initial_clock_progress", 1, 2, kickoff);
+        var records = new List<RefereeLoopDecisionRecord>();
+
+        var error = Assert.Throws<InvalidOperationException>(() =>
+        {
+            try { WindowsDevelopmentMatch.EnsureKickoffCounterUnchanged(kickoff, observation, capture); }
+            catch (Exception exception)
+            {
+                capture.Failure(exception);
+                throw;
+            }
+        });
+        capture.Emit(records.Add);
+
+        Assert.Contains("initial kickoff ended", error.Message, StringComparison.Ordinal);
+        Assert.Equal("kickoff_command_counter_changed", Assert.Single(records).Decision);
     }
 
     [Fact]
