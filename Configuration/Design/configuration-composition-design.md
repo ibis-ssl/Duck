@@ -23,6 +23,8 @@
 
 共通設定 `parts/base.yaml` を取り込み、入口 `entry.yaml` で通信に使う番号だけを変更する例です。これは設計上の案で、まだ実行できません。
 
+この節の `worker`、`service`、`port`、`enabled` は仕組みを説明するための汎用の架空キーです。Duck の実設定として使う値ではありません。Duck の実際の設定項目を使った提案例は[Duck 側の利用設計案](duck-configuration-composition-usage.md#本番で-duck-単体を使う最短例)に示します。
+
 ```yaml
 # parts/base.yaml
 version: 1
@@ -124,50 +126,100 @@ CompositionResult result =
 
 ### 構造と設定値の例
 
-表に出てくる `includes`、`instances`、`instances[].settings` の対応を示すため、既存の利用例で使う二つの設定ファイルを全文で再掲します。
+次の二つのファイルを一組の完全な入力例として示します。`worker`、`service`、`port`、`enabled`、`gain` は合成規則を説明するための架空の汎用値であり、Duck の実設定ではありません。Duck の実際の `Tracker.RuntimeHost` 設定を使う例は[Duck 側の利用設計案](duck-configuration-composition-usage.md#本番で-duck-単体を使う最短例)を参照してください。
 
 `parts/base.yaml`（共通設定）
 
 ```yaml
 version: 1
+parameters:
+  instanceName: { type: string, default: base-worker }
+  enabled: { type: bool, default: false }
+  port: { type: int, default: 7000 }
+  gain: { type: double, default: 0.75 }
 instances:
-  - name: worker
+  - name: { parameter: instanceName }
     kind: service
     settings:
-      port: 8000
-      enabled: true
+      port: { parameter: port }
+      enabled: { parameter: enabled }
+      gain: { parameter: gain }
 ```
 
 `entry.yaml`（入口）
 
 ```yaml
 version: 1
+parameters:
+  instanceName: { type: string, default: worker }
+  enabled: { type: bool, default: true }
+  port: { type: int, default: 8001 }
+  gain: { type: double, default: 1.5 }
 includes:
   - file: parts/base.yaml
+    when: 'enabled && port >= 8000'
+    args:
+      instanceName: { parameter: instanceName }
+      port: { parameter: port }
+instances:
+  - name: { parameter: instanceName }
+    kind: service
+    settings:
+      port: 9000
+      gain: { parameter: gain }
+```
+
+表の値はすべて上のどちらかの入力ファイルにあります。`entry.yaml` の引数は呼出し側から別の値を渡していないため既定値を使います。条件は `enabled == true` かつ `port >= 8000` と評価されるので、`parts/base.yaml` を読み込みます。`args` は `instanceName` と `port` だけを子へ明示的に渡し、それぞれ `base-worker` と `7000` の子側既定値を `worker` と `8001` で置き換えます。`enabled` は親から渡さないため、子の既定値 `false` が使われます。`gain` は子で既定値 `0.75` から始まり、最後に入口自身の `settings.gain` が入口の既定値 `1.5` で上書きします。
+
+| ファイル | キー | 記述値 | 意味 |
+| --- | --- | --- | --- |
+| `parts/base.yaml`、`entry.yaml` | `version` | `1` | 文書の版 |
+| `parts/base.yaml` | `parameters.instanceName.type` | `string` | `instanceName` は文字列型 |
+| `parts/base.yaml` | `parameters.instanceName.default` | `base-worker` | 子の `instanceName` の既定値。親の明示引数 `worker` で上書き |
+| `parts/base.yaml` | `parameters.enabled.type` | `bool` | `enabled` は真偽型 |
+| `parts/base.yaml` | `parameters.enabled.default` | `false` | 子の `enabled` の既定値。親から渡さないため採用 |
+| `parts/base.yaml` | `parameters.port.type` | `int` | `port` は整数型 |
+| `parts/base.yaml` | `parameters.port.default` | `7000` | 子の `port` の既定値。親の明示引数 `8001` で上書き |
+| `parts/base.yaml` | `parameters.gain.type` | `double` | `gain` は有限の浮動小数点型 |
+| `parts/base.yaml` | `parameters.gain.default` | `0.75` | 子の `gain` の既定値。入口自身の設定値で後から上書き |
+| `entry.yaml` | `parameters.instanceName.type` | `string` | `instanceName` は文字列型 |
+| `entry.yaml` | `parameters.instanceName.default` | `worker` | 入口の既定値。子への引数と自身の名前で使用 |
+| `entry.yaml` | `parameters.enabled.type` | `bool` | `enabled` は真偽型 |
+| `entry.yaml` | `parameters.enabled.default` | `true` | 入口の既定値。`when` の評価に使用 |
+| `entry.yaml` | `parameters.port.type` | `int` | `port` は整数型 |
+| `entry.yaml` | `parameters.port.default` | `8001` | 入口の既定値。`when` の評価と子への引数に使用 |
+| `entry.yaml` | `parameters.gain.type` | `double` | `gain` は有限の浮動小数点型 |
+| `entry.yaml` | `parameters.gain.default` | `1.5` | 入口の既定値。自身の `settings.gain` で使用 |
+| `entry.yaml` | `includes` | 1 件 | 取り込みの列 |
+| `entry.yaml` | `includes[0].file` | `parts/base.yaml` | 入口ファイルからの相対位置 |
+| `entry.yaml` | `includes[0].when` | `'enabled && port >= 8000'` | 入口で解決した引数を使う条件 |
+| `entry.yaml` | `includes[0].args.instanceName` | `{ parameter: instanceName }` | 親の `instanceName` を子へ明示的に渡す |
+| `entry.yaml` | `includes[0].args.port` | `{ parameter: port }` | 親の `port` を子へ明示的に渡す |
+| `parts/base.yaml` | `instances` | 1 件 | 子の設定の列 |
+| `parts/base.yaml` | `instances[0].name` | `{ parameter: instanceName }` | 子で解決した設定名 |
+| `parts/base.yaml` | `instances[0].kind` | `service` | 呼出側が定める種別 |
+| `parts/base.yaml` | `instances[0].settings.port` | `{ parameter: port }` | 子の `port` 引数を設定値として参照 |
+| `parts/base.yaml` | `instances[0].settings.enabled` | `{ parameter: enabled }` | 子の `enabled` 引数を設定値として参照 |
+| `parts/base.yaml` | `instances[0].settings.gain` | `{ parameter: gain }` | 子の `gain` 引数を設定値として参照 |
+| `entry.yaml` | `instances` | 1 件 | 入口自身の設定の列 |
+| `entry.yaml` | `instances[0].name` | `{ parameter: instanceName }` | 入口で解決した設定名 |
+| `entry.yaml` | `instances[0].kind` | `service` | 呼出側が定める種別 |
+| `entry.yaml` | `instances[0].settings.port` | `9000` | 子の採用値 `8001` を入口自身の設定で上書き |
+| `entry.yaml` | `instances[0].settings.gain` | `{ parameter: gain }` | 入口で解決した `gain` を設定値として参照 |
+
+選択した取り込みを深さ優先で展開し、子の `instances` を適用してから入口自身の `instances` を適用します。同じ名前・種別なので設定項目ごとに合成され、`port` は子引数の `8001` から入口の `9000` へ変わり、`enabled: false` は入口が指定していないため残り、`gain` は子の `0.75` から入口の `1.5` へ変わります。説明用の合成結果は次のとおりです。これはライブラリの結果オブジェクトの出力形式を定めません。
+
+```yaml
 instances:
   - name: worker
     kind: service
     settings:
-      port: 8001
+      port: 9000
+      enabled: false
+      gain: 1.5
 ```
 
-この二つを入力ファイルとして、表では各キーの構造上の意味を説明します。型付き引数や条件、引数参照の記述例は、実際の入力ファイルを追加するものではなく、各規則を説明する例です。
-
-| キー | 記述例 | 意味 |
-| --- | --- | --- |
-| `version` | `1` | 文書の版 |
-| `parameters` | `{port: {type: int, default: 8000}}` | 引数の宣言 |
-| `parameters.<name>.type` | `bool`、`int`、`double`、`string` | 単一値の型 |
-| `parameters.<name>.default` | `true`、`8000`、`1.5`、`worker` | 対応する型の既定値 |
-| `includes` | `[{file: parts/base.yaml}]` | 取り込みの列 |
-| `includes[].file` | `parts/base.yaml` | 記述元からの相対位置 |
-| `includes[].when` | `'port >= 8000'` | 親の引数を使う条件 |
-| `includes[].args` | `{port: {parameter: port}}` | 子への明示引数 |
-| `instances` | `[{name: worker, kind: service, settings: {port: 8000}}]` | 設定の列 |
-| `instances[].name` | `worker` | 設定の名前 |
-| `instances[].kind` | `service` | 呼出側が定める種別 |
-| `instances[].settings` | `{port: 8000, enabled: true}` | 呼出側が定める設定 |
-| 値の参照 | `{parameter: port}` | 宣言済み引数の値 |
+条件が偽になる対照は、この同じ `entry.yaml` の `parameters.enabled.default` を `false` に変えるだけです。その場合は子を開かず、入口自身の設定だけが残るため、結果には `port: 9000` と `gain: 1.5` が含まれ、`enabled` はありません。条件式のエラーは偽として扱わず、合成エラーにします。
 
 ### 合成規則
 
@@ -192,7 +244,7 @@ instances:
 
 ## 読込と循環、評価上限
 
-### パスと許可範囲
+### ファイル位置と許可範囲
 
 - 入口は利用者が指定した絶対位置へ正規化する。
 - 相対取り込みは記述元のファイルを基準に解決し、呼出元の作業ディレクトリには依存させない。

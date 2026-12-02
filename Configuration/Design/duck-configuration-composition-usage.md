@@ -1,6 +1,6 @@
 # Duck で設定合成を利用する設計案
 
-状態: ライブラリと Duck 側の接続は未実装の提案です。設定合成の共通契約は[設定合成ライブラリの設計案](configuration-composition-design.md)を参照してください。この文書は Duck 固有の構成、起動経路、運用上の表示例をまとめます。
+状態: ライブラリと Duck 側の接続は未実装の提案です。設定合成の共通契約と、架空キーを使った完全な合成例は[設定合成ライブラリの設計案](configuration-composition-design.md#構造と設定値の例)を参照してください。この文書は実際の Duck 設定項目と、Duck 固有の構成・起動経路・運用上の表示例をまとめます。
 
 ## 既存構成との接続
 
@@ -29,7 +29,7 @@ Duck 側の変換・検証と起動計画の型は、既に AppHost から参照
 
 ## Duck／Aspire の設定例
 
-以下は採用を提案する `YAML` の記述例であり、現在実行できる設定やコマンドではない。`parts` と `profiles` の共通ファイルは配布側が用意し、利用者は入口のファイルだけを編集できるようにする。読み取り器自体は未採用であり、先に C# の責務と動作を決める。
+以下は採用を提案する `YAML` の記述例であり、現在実行できる設定やコマンドではない。`version`、`parameters`、`includes`、`instances` と `kind` は提案中の合成形式で、現在の Duck 設定形式ではない。`duck.runtime` の `settings` 配下にある Duck 項目は、現行の [RuntimeHost 設定](../../Tracker/Tracker.RuntimeHost/appsettings.json)に基づく。`parts` と `profiles` の共通ファイルは配布側が用意し、利用者は入口のファイルだけを編集できるようにする。読み取り器自体は未採用であり、先に C# の責務と動作を決める。
 
 ### 本番で Duck 単体を使う最短例
 
@@ -43,7 +43,7 @@ includes:
 
 提案する起動方法は `Tracker.RuntimeHost --config config/field.yaml --instance duck`。この経路は外部サービスを起動しない。同じ入口に複数の設定がある場合は `--instance` で選ぶが、単体用の検証では外部サービスの宣言を許さない。
 
-上記で配布する `config/parts/duck-runtime.yaml` の具体例を示す。名前、出力先、識別値だけを変更して同じ部品を再利用できる。
+上記で配布する `config/parts/duck-runtime.yaml` の具体例を示す。`settings` 内の `VisionReceiver`、`RuntimeHost`、`Tracker`、`Tracker.Profiles.sim` の項目名と値は、現行の RuntimeHost 設定にあるものを使う。合成形式の `parameters` はこの値の一部を差し替える提案であり、現行の `appsettings.json` に存在する宣言ではない。
 
 ```yaml
 version: 1
@@ -97,7 +97,7 @@ includes:
   - file: ../parts/development-services.yaml
 ```
 
-`config/parts/development-services.yaml` は開発資源の選択だけを表す。
+`config/parts/development-services.yaml` は開発資源の選択だけを表す。ここで使う `duck.development.base`、`RuntimeInstance`、`RuntimePlacement`、`Lifetime` はこの設計で追加を提案する Duck 側の種別と設定名であり、現行の Duck 設定項目ではない。汎用合成ライブラリの実設定として扱わず、Duck 側の型・検証・AppHost 登録への対応付けを実装時に定義する。
 
 ```yaml
 version: 1
@@ -132,7 +132,7 @@ includes:
       cameraCount: { parameter: cameraCount }
 ```
 
-`config/sites/field-a.yaml` は既存の名前に部分設定を足す例である。選択した取り込みは記述順に深さ優先で適用するため、後続の比較用構成でも `duck` に同じ項目があれば、後の有効値が採用される。
+`config/sites/field-a.yaml` は現行 RuntimeHost 設定にある `VisionReceiver.InterfaceAddress` を部分設定で指定する提案例である。値 `192.0.2.10` は文書用の予約アドレスで、実際の利用時は受信側でマルチキャストに参加するインターフェースに割り当てられた IPv4 アドレスを使う。選択した取り込みは記述順に深さ優先で適用するため、後続の比較用構成でも `duck` に同じ項目があれば、後の有効値が採用される。
 
 ```yaml
 version: 1
@@ -144,7 +144,7 @@ instances:
         InterfaceAddress: 192.0.2.10
 ```
 
-このアドレスは記述用の例であり、利用時は Duck の受信側でマルチキャストに参加するインターフェースに割り当てられた IPv4 アドレスを指定する。次の `comparison-services.yaml` でも `duck` の同じ設定項目を指定し、後から適用された `192.0.2.11` が採用される例にする。実運用の値を推奨するものではない。`comparison-services.yaml` は引数を自分で宣言する。
+次の `comparison-services.yaml` でも `duck` の同じ実設定項目 `VisionReceiver.InterfaceAddress` を指定し、後から適用された `192.0.2.11` が採用される例にする。これも予約アドレスで、実運用の値を推奨するものではない。`duck.development.comparison`、`RuntimeInstance`、`CameraCount` はこの設計で追加を提案する開発計画の種別・設定名であり、現在の Duck 設定項目ではない。`comparison-services.yaml` は引数を自分で宣言する。
 
 ```yaml
 version: 1
