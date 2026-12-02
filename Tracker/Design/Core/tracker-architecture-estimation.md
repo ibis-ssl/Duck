@@ -14,14 +14,18 @@
 
 ![検出情報から追跡結果まで](tracker-architecture-estimation-flow.dio.svg)
 
+青は処理、黄は判定、灰は確定結果なしで戻る状態を示します。
+
 | 図の処理・状態 | 担当クラスと関数 | 結果 |
 | --- | --- | --- |
 | 検出情報を受け取る | [`TrackerEngine.Update`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40) | 遅延判定を通過した検出情報を保持する。 |
 | 観測を時刻順にまとめる | [`TrackerEngine.FlushCommittedFrames`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L11) | 観測時刻で並べ、統合の時間幅で組にする。 |
 | 確定できる観測の組がある？ | [`TrackerEngine.FlushCommittedFrames`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L11) | 確定境界までに閉じた組を選ぶ。形状の大幅変更による強制確定では残っている組を選ぶ。 |
 | 確定結果なし | [`TrackerEngine.FlushCommittedFrames`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L11) | 未確定の組は保留する。初期化イベントまで抑止するわけではない。 |
-| カメラごとの状態を更新 | [`TrackerEngine.UpdateCameraBallTrackStates`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L11)、[`TrackerEngine.UpdateCameraRobotTrackStates`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTracking.cs#L11) | 観測との対応付けに応じて、カメラ別のボール・ロボットの状態を更新する。 |
-| 複数カメラの状態を統合 | [`TrackerEngine.CollectMergedBallStates`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L193)、[`TrackerEngine.CollectMergedRobotStates`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTracking.cs#L414) | カメラ別の状態から出力候補を集める。 |
+| カメラ別のボール状態を更新 | [`TrackerEngine.UpdateCameraBallTrackStates`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L11) | 確定する観測の組からカメラごとのボール状態を更新する。 |
+| ボールを統合し、候補を選別 | [`TrackerEngine.CollectMergedBallStates`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L193)、[`TrackerEngine.AssignMergedBallIdentity`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L309)、[`TrackerEngine.CommitGroup`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L114-L140) | ボールの状態を統合して識別子を割り当て、可視性・主対象の継続・補助候補の観測条件を使って出力対象を選ぶ。 |
+| カメラ別のロボット状態を更新 | [`TrackerEngine.UpdateCameraRobotTrackStates`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTracking.cs#L11) | ボールの候補選別を終えてから、カメラごとのロボット状態を更新する。 |
+| ロボットを統合し、出力対象を選ぶ | [`TrackerEngine.CollectMergedRobotStates`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTracking.cs#L414)、[`TrackerEngine.CreateTrackedRobot`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTracking.cs#L449)、[`TrackerEngine.CommitGroup`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L143-L155) | カメラ別のロボット状態を統合し、可視性を満たす対象を出力順に並べる。 |
 | 確定状態とイベントを返す | [`TrackerEngine.CommitGroup`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L101)、[`TrackerEngine.Update`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40) | 観測の組ごとの確定状態とイベントを `TrackerUpdateResult` で返す。 |
 
 ## アルゴリズム設計

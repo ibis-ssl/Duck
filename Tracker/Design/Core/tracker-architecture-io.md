@@ -154,6 +154,8 @@
 
 ![入力の受信、制御要求、確定結果の公開](tracker-architecture-io.dio.svg)
 
+青は処理、黄は判定、緑は入力またはこの経路の終了を示します。
+
 | 図の処理・状態 | 担当クラスと関数 | 意味 |
 | --- | --- | --- |
 | `外部入力｜SSL-Vision UDP` | 状態・入力・出力 | SSL-Vision の受信元。 |
@@ -167,17 +169,17 @@
 | `この入力を終了（追跡無効）` | [`VisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/a02d31eda59250e6bc53ec79ca017a72b168703b/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L128-L131) | 表示用の入力を保持した状態で次の受信へ移る。 |
 | `受信入力を追跡へ渡す` | [`TrackerCoordinator.ProcessPacket`](https://github.com/ibis-ssl/Duck/blob/a02d31eda59250e6bc53ec79ca017a72b168703b/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L51) | デコード済みの入力を追跡処理へ渡す。 |
 | `制御入力｜設定切替要求（観測なし）` | 状態・入力・出力 | 観測パケットを伴わない設定変更要求。 |
-| `設定切替を要求` | [`TrackerCoordinator.RequestProfileSwitch`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L65) | 設定変更要求を渡し、必要なら制御専用の更新を行う。 |
+| `設定切替を要求` | [`TrackerCoordinator.RequestProfileSwitch`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L65) | 設定変更要求を渡し、必要なら制御専用の更新を行う。解決済み設定と上書き値の両方が現在の要求値と同じで、適用待ちの要求も処理中の要求もなければ、要求を追加せず戻る。更新中に受け付けた要求は適用待ちに置く。図は要求が更新に渡される場合を示す。 |
 | `追跡処理｜観測入力 または 制御専用 Update` | [`TrackerCoordinator.ExecuteUpdates`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L100)、[`TrackerEngine.Update`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40) | 観測入力または制御専用で更新を行う。 |
 | `返されたイベントを順に処理` | [`TrackerCoordinator.DispatchResult`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11) | 確定件数と独立にイベント列を順に処理する。 |
 | `このイベントは対応フレームのある WorldFrameCommitted？` | [`TrackerCoordinator.DispatchResult`](https://github.com/ibis-ssl/Duck/blob/a02d31eda59250e6bc53ec79ca017a72b168703b/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L26-L34)、[`TrackerCoordinator.TryGetFrame`](https://github.com/ibis-ssl/Duck/blob/a02d31eda59250e6bc53ec79ca017a72b168703b/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L82-L94) | イベント種別と、番号に対応する確定済みの追跡フレームがそろえば公開処理へ進む。 |
-| `このイベントから公式形式は生成しない` | [`TrackerCoordinator.DispatchResult`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L15-L56) | 種別に応じて処理し、次のイベントへ進む。確定 0 件でも初期化イベントは処理する。 |
+| `このイベントから公式形式は生成しない` | [`TrackerCoordinator.DispatchResult`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L15-L56) | 種別に応じて処理し、次のイベントへ進む。確定 0 件でも初期化イベントは処理する。 |
 | `最新結果をメモリーに保持（診断・表示）` | [`TrackedSnapshotStore.UpdateLatestFrame`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackedSnapshotStore.cs#L44) | 確定分ごとに最新結果をメモリに保持する。 |
-| `公式形式を生成して送信処理へ渡す` | [`TrackerCoordinator.PublishFrame`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L60-L72)、[`TrackerPacketGenerator.Generate`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.Core/Proto/TrackerPacketGenerator.cs#L39) | 確定結果を公式形式へ変換し、送信処理を呼び出す。 |
-| `UDP 送信が有効？` | [`UdpTrackerPacketPublisher.Publish`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.Core/Runtime/UdpTrackerPacketPublisher.cs#L70-L77) | 有効なら UDP 送信へ進む。無効なら送信処理から戻り、確定イベントの通知へ進む。 |
-| `UDP マルチキャストへ送信` | [`UdpTrackerPacketPublisher.Publish`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.Core/Runtime/UdpTrackerPacketPublisher.cs#L79-L81) | `TrackerWrapperPacket` を外部の受信先へ送る。送信処理の後は確定イベントの通知へ進む。 |
-| `確定イベントを登録先へ通知` | [`TrackerCoordinator.NotifyObservers`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L74-L80)、[`ITrackerObserver`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/ITrackerObserver.cs#L18-L21) | 最新結果の保持と公式形式の生成・送信処理の後に `OnWorldFrameCommitted` を通知する。 |
-| `次のイベントへ（列末尾なら結果処理を終了）` | [`TrackerCoordinator.DispatchResult`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d4ac7fdc587af70d4c/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L15-L17) | イベントごとの処理を繰り返し、列を読み終えたら戻る。 |
+| `公式形式を生成して送信処理へ渡す` | [`TrackerCoordinator.PublishFrame`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L60-L72)、[`TrackerPacketGenerator.Generate`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Proto/TrackerPacketGenerator.cs#L39) | 確定結果を公式形式へ変換し、送信処理を呼び出す。 |
+| `UDP 送信が有効？` | [`UdpTrackerPacketPublisher.Publish`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Runtime/UdpTrackerPacketPublisher.cs#L70-L77) | 有効なら UDP 送信へ進む。無効なら送信処理から戻り、確定イベントの通知へ進む。 |
+| `UDP マルチキャストへ送信` | [`UdpTrackerPacketPublisher.Publish`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Runtime/UdpTrackerPacketPublisher.cs#L79-L81) | `TrackerWrapperPacket` を外部の受信先へ送る。送信処理の後は確定イベントの通知へ進む。 |
+| `確定イベントを登録先へ通知` | [`TrackerCoordinator.NotifyObservers`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L74-L80)、[`ITrackerObserver`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/ITrackerObserver.cs#L18-L21) | 最新結果の保持と公式形式の生成・送信処理の後に `OnWorldFrameCommitted` を通知する。 |
+| `次のイベントへ（列末尾なら結果処理を終了）` | [`TrackerCoordinator.DispatchResult`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L15-L17) | イベントごとの処理を繰り返し、列を読み終えたら戻る。 |
 
 初期化や派生イベントの条件と通知順は [イベントの処理順](tracker-architecture-events.md#イベントの処理順) を参照する。収録ファイルと最新結果の保持先は [キャプチャーと再生の責務境界](#キャプチャーと再生の責務境界) に示す。
 
