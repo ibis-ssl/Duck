@@ -51,48 +51,11 @@
 - `CAPABILITY_DETECT_FLYING_BALLS`
 - `CAPABILITY_DETECT_MULTIPLE_BALLS`
 
-### tracker packet snapshot 比較ログ
+### キャプチャーと再生の責務境界
 
-CaptureOn 中に同じ公式トラッカーのマルチキャスト用の通信アドレスと通信ポートで受信した `TrackerWrapperPacket` は、後から自前トラッカーの内部出力、自前トラッカー自身の公式形式のパケット、外部トラッカーのパケットを再生・比較できるように、別系統で保存する。
+`Tracker.Core` は `SSL_WrapperPacket` を入力として追跡し、内部状態から公式形式の `TrackerWrapperPacket` を生成して、注入された publisher に渡す。入力の UDP 受信やファイル記録、比較ログの保存・再生はホスト側の責務である。
 
-DebugHost / CLI / UI 側の詳細な機能仕様は `../DebugHost/debug-host-cli-ui-detail-design.md` を正とする。巨大ファイルの分割や追跡処理の軽量化などの保守・運用作業は、この機能仕様に含めない。
-
-責務境界は次の通り。
-
-- `TrackerConnectionLib` を official tracker packet のキャプチャー処理の接続先の第一候補とする。`UdpTrackerReceiver`、`MultiTrackerManager`、`TrackerPacketAdapter` の既存責務を使い、公式形式の `TrackerWrapperPacket` を `uuid` / `sourceName` / 送信元の通信アドレス / 通信ポートごとに識別する。
-- `Tracker.DebugHost` は CaptureOn の記録単位と snapshot log を紐付ける統合層とする。同じ CaptureOn の記録単位のキャプチャー、capture metadata、トラッカーの診断ログ、`diagnostics-samples.jsonl`、render snapshot、tracker packet snapshot sidecar JSONL、tracker snapshot alignment sidecar JSONL を一つの session folder 配下にまとめる。新規キャプチャーでは diagnostics sample sidecar を `Vision Input` と自前トラッカーの診断再生の主な入力として扱い、CaptureOn を開始した時点が異なるログは別フォルダに分ける。
-- `Tracker.Core` には official tracker packet のキャプチャー、スナップショット保存、比較処理を入れない。`Tracker.Core` は自前トラッカーの内部状態生成と公式形式のパケット生成だけを担当する。
-
-snapshot log は、既存の `.tracker-diagnostics.log` を破壊的に拡張しない。主記録は session folder 配下の tracker packet snapshot sidecar JSONL とする。診断側の追加は、既存の読み取り処理との `key=value` 形式の互換性を保ったまま、capture metadata から解決できる snapshot sidecar への相対パス、表示元の数、source role 別の件数、近傍比較の概要などの参照・集計に限定する。
-
-session folder 名には既存の `<prefix>-<timestamp>-<guid>` という共通名を使う。フォルダ内のファイル名にも同じ共通名を含めるか、用途名を使う。capture metadata には session folder と各ファイルへの相対パスを記録し、新規キャプチャーでは `DiagnosticsSampleSidecarPath` / `DiagnosticsSampleLog`、`TrackerSnapshotSidecarPath` / `TrackerSnapshotLog`、`TrackerSnapshotAlignmentPath` / `TrackerSnapshotAlignmentLog` を別々に保持する。diagnostics sample sidecar、tracker packet snapshot、alignment sidecar の未作成、記録 0 件、読み取り失敗を互いに混同せず、共通名を揃える考え方は session folder 名またはフォルダ内のファイル名で維持する。
-
-補助 JSONL ファイルの各記録は、少なくとも次を保持する。スナップショットは表示用データとして扱ってよいが、それだけでは比較元データとして不十分である。通常経路では、受信パケットの元のバイト列か、そのバイト列を復元できる参照を必ず保持する。round-trip（書き込み後の読み戻し）で、保存済み記録から元のバイト列を復元または再デコードできるようにする。
-
-- `receivedAt`
-- 送信元の通信アドレスと通信ポート
-- `uuid`
-- `sourceName`
-- source role、source label、source metadata
-- tracked frame number
-- tracked frame timestamp
-- 受信パケットの元のバイト列、または session folder 内で元のバイト列を復元できる参照情報
-- 元データから作れるボール・ロボット数、チーム・ロボット ID、代表位置、追跡情報の生成元の概要など、後から比較・一覧表示するための概要情報
-- デコードや保存形式のエラーがある場合に、処理を省略したことやエラーの内容を示す情報
-
-自前トラッカーの `Uuid` / `SourceName` は自前のパケットを保存対象から外す条件ではなく、後続表示・比較用の source role、source label、source metadata を付与するために使う。自前トラッカー自身の公式形式のパケットも snapshot sidecar へ保存してよく、詳細ログや render snapshot との重複保持を仕様として許容する。どちらかが空、重複、または他のトラッカーと衝突する場合も記録は落とさず、送信元の通信アドレスと通信ポートに加え、送信ソケットの自己受信の扱いも診断に記録し、source role を `unknown` や `ambiguous` として扱う。表示元ごとに利用中のトラッカーを取得する API の扱いと、同じ `uuid` が衝突する場合の扱いは、表示元の概要と source role の判定に関する確認事項である。元のパケットと source identity を落とさない限り、保存処理を止める理由にはしない。
-
-自前トラッカーの確定済み追跡フレームと tracker packet snapshot は、送信頻度が一致しない前提で扱う。さらに、外部トラッカーの `TrackedFrame.timestamp` は自前トラッカーと同じ時刻系とは限らない。新規キャプチャーの再生、診断、Field source の表示では、`diagnostics-samples.jsonl` の diagnostics sample tick を選択時点とし、`Vision Input` はその記録の未加工入力の概要、自前トラッカーは同じ記録の追跡結果の概要から復元する。外部トラッカーは、同じ選択時点に保存済みの alignment sidecar の対応記録があればその tracker snapshot を使い、対応記録がなければ選択時点以前の同じ表示元の latest-before snapshot を使う。diagnostics sample sidecar がない旧形式だけは、既存の近傍時刻の選択を推定表示として使ってよい。採用した対応規則、許容する時間幅、`uuid` / `sourceName` / 送信元の通信アドレスと通信ポート / source role、および対応付けの状態は、後から確認できるように保存または表示する。
-
-新規キャプチャーの replay timeline は `diagnostics-samples.jsonl` の `sampleReceivedAt` を時刻軸とし、diagnostics sample tick を選択単位にする。外部トラッカーの高頻度な受信記録は tracker packet snapshot と alignment sidecar に保持するが、それ自体を新規記録の再生位置として追加せず、選択中の diagnostics sample tick に対する保存済みの対応付け、または latest-before snapshot として比較・描画する。`TrackedFrame.timestamp` は表示元間で時刻系が違う場合があるため、再生順序には使わない。
-
-等倍速 `Play` は、replay timeline のすべての時点を逐次描画する契約ではない。再生開始時の wall-clock と、selected replay timeline tick の `ReceivedAt` を基準に目標の収録時刻を計算し、毎秒30回相当の表示更新ごとに `ReceivedAt <= target` を満たす最新時点へ追従する。高頻度トラッカーの更新時点は対応付け・比較データとして保持し、表示だけが中間時点を省略できる。再生位置のドラッグ、Field source 選択、比較、CLI 比較は、任意の replay timeline tick を選べる経路として維持する。通常再生での表示省略によって、保存済みの第2版の対応付けや比較精度を落とさない。診断画面の再生操作部は、`Play` / `Fast Forward` / `Stop` の従来のボタン配置を維持し、速度選択側の小さなタブに `等倍速`、`4x`、`16x`、`64x` を並べる。`等倍速` は通常再生、各倍率は調査用の早送りとし、通常再生専用の実時間追従から分離する。数値の等倍ラベルは使わない。
-
-alignment sidecar は `tracker-packet-snapshots.jsonl` へ埋め込まず、別ファイルとする。snapshot sidecar は受信パケットの主記録、alignment sidecar は診断記録の再生用索引として分けることで、対応付けの欠落や破損を既存スナップショット保存の破損と区別できる。source key は `sourceRole + sourceLabel + sourceUuid + remoteEndpoint` を基本とする。同じ source label / UUID が複数の送信元の通信アドレスと通信ポートに分かれる場合、UI で集約する代表の tracker snapshot は、記録開始からの相対的な `receivedAt` に最も近いものを選ぶ。同条件の候補から選ぶ規則も固定し、選択結果が一意に決まるようにする。
-
-`tracker-snapshot-alignment.jsonl` は外部トラッカーを含む tracker source snapshot と診断側の選択時点を対応付ける補助索引として扱う。新規キャプチャーで diagnostics sample sidecar がある場合、replay timeline の選択軸は diagnostics sample tick とし、alignment sidecar の対応記録は選択中の diagnostics sample tick に対応する tracker snapshot、または選択時点以前の候補を引くために使う。外部トラッカーの高頻度な tracker snapshot を保存しても、`Vision Input` と自前トラッカーの復元元を render snapshot へ戻さない。読み取り処理は補助 JSONL をログ選択時に索引化し、再生位置や Field source の変更ごとに全件を再読込しない。
-
-Capture Off 中は `tracker-packet-snapshots.jsonl`、alignment sidecar、diagnostics sample sidecar へ追記しない。Capture Off から再度記録を開始する際は、新しい session folder と新しい補助ファイルへ切り替え、前のフォルダへ追記しない。他のトラッカーが存在しない場合でも diagnostics sample sidecar は `Vision Input` と自前トラッカーの診断再生に使え、既存のキャプチャーと診断ログの内容上の挙動を壊さない。capture metadata には各補助ファイルが未作成または 0 件である状態を個別に表現できるようにする。
+`Tracker.DebugHost` の受信パケット収録と CaptureOn 比較ログは [DebugHost / CLI / UI 詳細設計](../DebugHost/debug-host-cli-ui-detail-design.md) を参照する。`Tracker.RuntimeHost` の試合録画は、1 試合を 1 本の MCAP に記録する契約であり、保存・通常再生・再計算の詳細は [試合録画と通常再生の設計](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Tracker/Design/DebugHost/match-recording-design.md) を参照する。AppHost から起動する比較試験の設計は [トラッカー比較デバッグ設計](../Testing/tracker-comparison-debug-design.md) を参照する。ホストごとの記録形式や再生規則は本書で重複定義しない。
 
 ### 内部出力
 
@@ -248,7 +211,7 @@ Timestamp = ToSeconds(frame.DataTimestampNs),
 ### 受信から配信まで
 
 1. `VisionReceiverService` が UDP パケットを受信する
-2. キャプチャーが有効な場合は、デコード前の UDP パケットの元データのバイト列と受信時刻を `jsonl.gz` に保存する
+2. キャプチャーが有効な場合は、デコード前の UDP パケットの元データのバイト列と受信時刻を 記録側へ渡す
 3. `SSL_WrapperPacket` へのデコードに成功した場合だけ、入力を `VisionPacketStore` に反映する。失敗時は次の受信へ移る
 4. 追跡が有効な場合だけ、`TrackerCoordinator` が同じ入力を `TrackerEngine` に渡す
 5. `TrackerEngine` が観測の組を 0 件以上の `TrackerFrame` として確定し、イベントとともに返す
@@ -256,4 +219,4 @@ Timestamp = ToSeconds(frame.DataTimestampNs),
 7. `UdpTrackerPacketPublisher` が UDP 送信有効時だけ、生成されたパケットをマルチキャストへ送信する
 8. UI は未加工入力のスナップショットまたは追跡スナップショットをボタンで切り替えて描画する
 
-CaptureOn の比較ログを有効にする場合は、上記の自前トラッカーの一連の処理とは別に、`Tracker.DebugHost` が `TrackerConnectionLib` 経由で official tracker packet をキャプチャーする。キャプチャーした `TrackerWrapperPacket` は自前トラッカーのものも除外せず、受信できた追跡パケットをすべて、CaptureOn の session folder にある tracker packet snapshot sidecar JSONL へ保存する。自前トラッカーか外部トラッカーかの判別結果は、保存後の source role、source label、source metadata として扱い、判別できない場合も保存する。`Tracker.Core` の入力や状態更新には流さない。
+比較用に受け取った外部トラッカーのパケットは、この追跡入力の経路には流さない。
