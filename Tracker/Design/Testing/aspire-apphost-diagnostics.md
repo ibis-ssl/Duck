@@ -2,20 +2,20 @@
 
 [試験環境の全体設計](aspire-simulation-test-environment.md)
 
-### Docker context と Engine ID の解決
+### Docker 接続先と実行環境IDの確認
 
-- 通常の `base`、`comparison`、`match` AppHost 起動では、DCP の資源所有権・readiness 確認を登録する前に Docker 接続先を解決する。
-- `Testing:IdentityControl:DockerExecutable` の明示値を優先し、未指定の Windows では既存 Docker Desktop CLI の標準配置を使い、そこにない場合は `PATH` 上の `docker` を使う。
-- `Testing:IdentityControl:DockerContext` が明示されていればその context を使い、未指定なら `docker context show` で現在の context を取得する。
-- 取得した context を指定して `docker info --format {{.ID}}` を実行し、実 Engine ID を読み取る。
-- CLI がフルパスで解決された場合は、その親ディレクトリを AppHost プロセスだけの `PATH` の先頭へ加えてから Aspire DCP を起動し、子プロセスに継承する。
-- OS 全体の PATH や Docker 設定は変更しない。
+AppHost は Docker CLI による所有確認が意図しない接続先を対象にしないよう、資源を登録する前に CLI、接続先、実行環境IDを解決します。この確認は CLI 側の接続先を定めるもので、DCP 内部の Docker 接続先と同一だとは保証しません。
 
-- `Testing:IdentityControl:ExpectedEngineId` の明示値は保持し、実際に選択した Engine ID と一致することを確認する。
-- 未指定の場合は読み取った Engine ID を所有権確認へ渡す。
-- CLI の取得は出力上限付き・15秒の期限で行い、context／Engine ID の取得失敗、空応答、または不一致では資源作成前に理由を示して停止する。
-- 取得処理は Docker の context や daemon 設定を変更せず、Engine ID の値をログに出さない。
-- `GameControllerVisionOnly` の所有再構成でも、同じ解決済み値を使う。
+| 段階・担当 | 確認 | 結果 |
+| --- | --- | --- |
+| 解決時期・担当：`Program` ([標準モード](https://github.com/ibis-ssl/Duck/blob/9c84e3ab14159085f4ffdb153610d37072ed4577/Testing/Duck.Testing.AppHost/Program.cs#L699-L712)／[`RuntimeHostOnly`・`VisionSimulationOnly`](https://github.com/ibis-ssl/Duck/blob/9c84e3ab14159085f4ffdb153610d37072ed4577/Testing/Duck.Testing.AppHost/Program.cs#L443-L477)／[`GameControllerVisionOnly`](https://github.com/ibis-ssl/Duck/blob/9c84e3ab14159085f4ffdb153610d37072ed4577/Testing/Duck.Testing.AppHost/Program.cs#L540-L556)) | 標準 `base`・`comparison`・`match` は毎回、資源登録前に解決する。`RuntimeHostOnly`・`VisionSimulationOnly` は診断ブリッジ有効時、`GameControllerVisionOnly` は診断ブリッジまたは所有再構成有効時に解決する。 | 標準モードは解決後に資源を登録する。特殊モードは該当機能を選んだ場合に限る。 |
+| 標準モードの診断ブリッジ選択・担当：`Program` ([設定判定](https://github.com/ibis-ssl/Duck/blob/9c84e3ab14159085f4ffdb153610d37072ed4577/Testing/Duck.Testing.AppHost/Program.cs#L203-L208)・[選択条件](https://github.com/ibis-ssl/Duck/blob/9c84e3ab14159085f4ffdb153610d37072ed4577/Testing/Duck.Testing.AppHost/Program.cs#L820-L825)) | `DesktopBridgeEnabled=true` で有効。未設定時は `DockerContext` または `ExpectedEngineId` が明示されている場合も有効。明示的な `false` はこの既定選択を無効にする。 | `DockerExecutable` だけでは診断ブリッジを暗黙に有効化しない。 |
+| CLI：[`DockerIdentitySettingsResolver.ResolveExecutable`](https://github.com/ibis-ssl/Duck/blob/9c84e3ab14159085f4ffdb153610d37072ed4577/Testing/Duck.Testing.AppHost/DockerIdentitySettingsResolver.cs#L12-L30) | `Testing:IdentityControl:DockerExecutable` の明示値を優先する。未指定時は Windows の既定 Docker Desktop CLI が存在すればそれを使い、なければ `PATH` 上の `docker` を選ぶ。 | 実行ファイルにディレクトリ指定があれば、そのディレクトリを AppHost プロセスの `PATH` 先頭へ加え、Aspire DCP に継承する。OS 全体の `PATH` は変更しない。 |
+| 接続先：[`DockerIdentitySettingsResolver.ResolveAsync`](https://github.com/ibis-ssl/Duck/blob/9c84e3ab14159085f4ffdb153610d37072ed4577/Testing/Duck.Testing.AppHost/DockerIdentitySettingsResolver.cs#L82-L106) | `Testing:IdentityControl:DockerContext` の明示値を使う。未指定時は選択した CLI で `docker context show` を実行し、空でない単一行の結果を得る。 | 選んだ接続先を後続の Docker CLI 呼び出しに明示する。 |
+| 実行環境ID：[`DockerIdentitySettingsResolver.ResolveAsync`](https://github.com/ibis-ssl/Duck/blob/9c84e3ab14159085f4ffdb153610d37072ed4577/Testing/Duck.Testing.AppHost/DockerIdentitySettingsResolver.cs#L101-L115) | `docker --context <context> info --format '{{.ID}}'` で空でない単一行の実行環境IDを取得する。`Testing:IdentityControl:ExpectedEngineId` が設定されていれば完全一致を確認する。 | 一致すれば設定値を保持する。未設定なら取得値を後続の所有確認用IDとする。 |
+| 失敗時：[解決処理](https://github.com/ibis-ssl/Duck/blob/9c84e3ab14159085f4ffdb153610d37072ed4577/Testing/Duck.Testing.AppHost/DockerIdentitySettingsResolver.cs#L7-L10)／[出力制限](https://github.com/ibis-ssl/Duck/blob/9c84e3ab14159085f4ffdb153610d37072ed4577/Testing/Duck.Testing.AppHost/Program.cs#L211-L221) | 各取得呼び出しは出力1024文字まで、期限15秒。CLI失敗、期限超過、空・複数行の応答、期待IDとの不一致を検出する。 | 資源作成前に理由を示して停止する。Docker の設定は変更せず、実行環境IDはログへ出さない。 |
+
+例として `docker context show` が `desktop-linux` を返す場合、次に `docker --context desktop-linux info --format '{{.ID}}'` でその実行環境IDを取得します。期待IDが設定されていれば一致を確かめ、未設定なら取得したIDを後続の所有確認に渡します。
 
 ### 明示的な Game Controller 視覚検証モード（I81-05B3）
 
@@ -215,15 +215,12 @@ APIの `HALT`、`STOP`、`RUNNING` とUDPの指令を明示対応させる。API
 
 - AppHost は `ResourceNotificationService.WatchAsync` で資源通知を受け、登録した `IResource` の参照、イベントの不透明な `ResourceId`、役割を表す `Resource.Name`、完全な `container.id` を照合する。
 - `TryGetCurrentState(ResourceId, out ...)` で取得した現在状態にも同じ資源キーと完全IDがあることを確認し、既知の古い通知から実行先を選ばない。
-- この照合は公開された現在状態との一致を確認するもので、通知の全順序やDCPのDocker接続先との同一性を証明するものではない。
+- この照合は公開された現在状態との一致を確認するもので、通知の全順序を保証するものではない。
 
-- 診断ブリッジは `Testing:IdentityControl:DesktopBridgeEnabled=true` の明示選択時だけ有効にする。
-- その場合は `Testing:IdentityControl:DockerContext` と `Testing:IdentityControl:ExpectedEngineId` を明示し、同じDocker接続先で `docker --context <context> info --format {{.ID}}` が期待IDと一致することを確認する。
-- さらに `docker --context <context> inspect --format {{json .}} <完全ID>` で完全ID、実行中状態、当該AppHostの起動を示す `run-id` ラベルと役割ラベルを照合し、すべて一致した完全IDだけに `docker --context <context> exec -i <完全ID> dotnet Tracker.RuntimeHost.dll --identity-control` を行う。
+- 診断ブリッジの有効条件は前節の表を参照する。
+- `docker --context <context> inspect --format {{json .}} <完全ID>` で完全ID、実行中状態、当該AppHostの起動を示す `run-id` ラベルと役割ラベルを照合し、すべて一致した完全IDだけに `docker --context <context> exec -i <完全ID> dotnet Tracker.RuntimeHost.dll --identity-control` を行う。
 - 確認に失敗した場合は `exec` しない。
-- これは明示したDocker Desktopの接続先内で通知対象と当該実行の所有コンテナを照合する境界であり、DCPが選択したDocker Engineの接続先との直接比較を行ったという主張ではない。
 - HTTPの宛先、名前解決、ポート番号は対象選択に使わず、AppHostは利用者のDocker設定や接続設定を変更しない。
-- 既定構成はブリッジを有効化せず、`RuntimeHostOnly` 選択もブリッジの有効化とは別である。
 
 DCP/AppHostは資源の作成・起動・停止・削除を引き続き単独で管理する。`exec` は既に起動した対象コンテナ内でRuntimeHostの同梱アセンブリを起動し、診断識別子だけを渡す。別の起動管理者は作らず、Dockerイメージや外部資源、コンテナの起動・停止・削除は操作しない。
 
