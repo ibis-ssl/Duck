@@ -69,6 +69,19 @@
 5. 公式の通信形式への変換
 6. 競技規則の判定で使うイベント通知
 
+### キック検出の入力と結果
+
+観測の組を確定する際、統合後の主対象ボールと直近の接触状態から、新規キックを判定する。[`UpdateKickState` から呼ぶ `TryCreateKickEventState`](https://github.com/ibis-ssl/Duck/blob/d73c8c0e92df48a76aa61be635a6e1744f6dfd3f/Tracker/Tracker.Core/Engine/TrackerEngine/Kick.cs) は、推定した平面速度が閾値に達し、直前の速度が閾値未満で、直近の接触者がいるときに新規キックを返す。
+
+同じ観測例では、カメラ1で `1.000 s` にボールを `x = 0 mm`、接触した黄ロボット4を `x = 80 mm` に観測し、`1.100 s` にボールを `x = 110 mm` に観測する（ロボットの観測なし）。両ウィンドウは `0` とする。
+
+| キック速度閾値 | `1.100 s` の確定結果 |
+| --- | --- |
+| 既定値 `800 mm/s` | 黄4の平らなキックを検出する。`WorldFrameCommitted` → `KickDetected` → `ContactChanged` の順に返す。 |
+| `1,200 mm/s` | `KickedBall` は `null`。`WorldFrameCommitted` → `ContactChanged` の順に返す。 |
+
+比較元は[キック・接触の契約テスト](https://github.com/ibis-ssl/Duck/blob/d73c8c0e92df48a76aa61be635a6e1744f6dfd3f/Tracker/Tracker.Tests/Contracts/TrackerEngineKickContactContractTests.cs)。検出後の継続・停止は[イベントの詳細](tracker-architecture-events.md)を参照。
+
 ### ロボット追跡
 
 ロボットは `team + robot id` が既知なので、対応付け問題はボールより小さい。
