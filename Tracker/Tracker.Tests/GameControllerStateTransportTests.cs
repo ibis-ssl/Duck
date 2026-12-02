@@ -371,26 +371,30 @@ public sealed class GameControllerStateTransportTests
         Assert.Equal(WebSocketState.Closed, socket.State);
     }
 
-    private sealed record Frame(
+    internal sealed record Frame(
         ReadOnlyMemory<byte> Payload,
         WebSocketMessageType Type = WebSocketMessageType.Text,
         bool End = true,
         Task? Release = null,
         Exception? Failure = null);
 
-    private sealed class ScriptedSocket(params Frame[] frames) : WebSocket
+    internal sealed class ScriptedSocket(params Frame[] frames) : WebSocket
     {
+        private readonly TimeSpan closeDelay = TimeSpan.Zero;
         private readonly Queue<Frame> frames = new(frames);
         private WebSocketState state = WebSocketState.Open;
         private bool disposed;
         public int ReceiveCalls { get; private set; }
         public int SendCalls { get; private set; }
         public int DisposeCalls { get; private set; }
+        public DateTimeOffset? CloseCompletedAtUtc { get; private set; }
         public TaskCompletionSource ReceiveEntered { get; } = NewSignal();
         public override WebSocketCloseStatus? CloseStatus => null;
         public override string? CloseStatusDescription => null;
         public override WebSocketState State => state;
         public override string? SubProtocol => null;
+
+        public ScriptedSocket(TimeSpan closeDelay, params Frame[] frames) : this(frames) => this.closeDelay = closeDelay;
 
         public override async Task<WebSocketReceiveResult> ReceiveAsync(
             ArraySegment<byte> buffer, CancellationToken cancellationToken)
@@ -428,8 +432,14 @@ public sealed class GameControllerStateTransportTests
             state = WebSocketState.Closed;
             return Task.CompletedTask;
         }
-        public override Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription,
-            CancellationToken cancellationToken) => CloseAsync(closeStatus, statusDescription, cancellationToken);
+        public override async Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription,
+            CancellationToken cancellationToken)
+        {
+            if (closeDelay > TimeSpan.Zero)
+                await Task.Delay(closeDelay, cancellationToken);
+            await CloseAsync(closeStatus, statusDescription, cancellationToken);
+            CloseCompletedAtUtc = DateTimeOffset.UtcNow;
+        }
         public override void Dispose()
         {
             if (disposed) return;

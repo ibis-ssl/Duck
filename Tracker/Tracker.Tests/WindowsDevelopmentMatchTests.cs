@@ -1,3 +1,5 @@
+using System.Net.WebSockets;
+using System.Text;
 using System.Text.Json;
 using System.Security.Cryptography;
 using Aspire.Hosting;
@@ -170,6 +172,98 @@ public sealed class WindowsDevelopmentMatchTests
         var record = Assert.Single(records);
         Assert.Equal(acquiredAt, record.ContinuationReadAtUtc);
         Assert.Equal("offer_ready", record.Decision);
+    }
+
+    [Theory]
+    [InlineData("internal_deadline", GameControllerStateReadDiagnosticKind.InternalDeadlineExceeded)]
+    [InlineData("malformed_json", GameControllerStateReadDiagnosticKind.MalformedJson)]
+    public async Task FirstKickoffOfferLoopCarriesWebSocketFailureKindAndBoundaryTime(
+        string failureMode, GameControllerStateReadDiagnosticKind expectedKind)
+    {
+        const string matchState =
+            """{"matchState":{"command":{"type":"STOP","forTeam":"UNKNOWN"},"gameState":{"type":"STOP"},"stage":"NORMAL_FIRST_HALF_PRE","nextCommand":{"type":"KICKOFF","forTeam":"BLUE"}}}""";
+        const string actions =
+            """{"gcState":{"continueActions":[{"type":"NEXT_COMMAND","forTeam":"BLUE","state":"READY_AUTO","continuationIssues":[]}]}}""";
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var failedSocket = failureMode == "internal_deadline"
+            ? new GameControllerStateTransportTests.ScriptedSocket(TimeSpan.FromMilliseconds(100),
+                new GameControllerStateTransportTests.Frame(Encoding.UTF8.GetBytes(matchState), Release: release.Task))
+            : new GameControllerStateTransportTests.ScriptedSocket(TimeSpan.FromMilliseconds(100),
+                new GameControllerStateTransportTests.Frame(Encoding.UTF8.GetBytes("{")));
+        var readySocket = new GameControllerStateTransportTests.ScriptedSocket(TimeSpan.FromMilliseconds(100),
+            new GameControllerStateTransportTests.Frame(Encoding.UTF8.GetBytes(matchState)),
+            new GameControllerStateTransportTests.Frame(Encoding.UTF8.GetBytes(actions)));
+        var control = new WebSocketFirstOfferControlClient(failedSocket, readySocket,
+            new GameControllerStateReadOptions { Timeout = TimeSpan.FromMilliseconds(30) });
+        var initial = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 4,
+            NextCommand: Referee.Types.Command.PrepareKickoffBlue);
+        var records = new List<RefereeLoopDecisionRecord>();
+
+        try
+        {
+            await WindowsDevelopmentMatch.WaitForFirstKickoffOfferAsync(control, initial,
+                CancellationToken.None, records.Add).WaitAsync(TimeSpan.FromSeconds(3));
+
+            Assert.Equal(2, control.ReadCount);
+            Assert.Equal(["controller_state_unavailable", null], records.Select(item => item.FirstRejectionReason));
+            var failed = Assert.Single(records, item => item.Iteration == 1);
+            Assert.Null(failed.ContinuationState);
+            Assert.Null(failed.ContinuationReadAtUtc);
+            Assert.Equal(expectedKind, failed.ContinuationReadDiagnosticKind);
+            Assert.NotNull(failed.ContinuationReadFailureAtUtc);
+            Assert.NotNull(failedSocket.CloseCompletedAtUtc);
+            Assert.True(failed.ContinuationReadFailureAtUtc < failedSocket.CloseCompletedAtUtc);
+            var ready = Assert.Single(records, item => item.Iteration == 2);
+            Assert.Equal("offer_ready", ready.Decision);
+            Assert.Null(ready.ContinuationReadFailureAtUtc);
+            Assert.Null(ready.ContinuationReadDiagnosticKind);
+            Assert.NotNull(ready.ContinuationReadAtUtc);
+            Assert.NotNull(readySocket.CloseCompletedAtUtc);
+            Assert.True(ready.ContinuationReadAtUtc < readySocket.CloseCompletedAtUtc);
+        }
+        finally { release.TrySetResult(); }
+    }
+
+    [Fact]
+    public async Task FirstKickoffOfferLoopPreservesExternalCancellationDiagnosticBeforeDelayedClose()
+    {
+        const string matchState =
+            """{"matchState":{"command":{"type":"STOP","forTeam":"UNKNOWN"},"gameState":{"type":"STOP"},"stage":"NORMAL_FIRST_HALF_PRE","nextCommand":{"type":"KICKOFF","forTeam":"BLUE"}}}""";
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var canceledSocket = new GameControllerStateTransportTests.ScriptedSocket(TimeSpan.FromMilliseconds(100),
+            new GameControllerStateTransportTests.Frame(Encoding.UTF8.GetBytes(matchState), Release: release.Task));
+        var unusedSocket = new GameControllerStateTransportTests.ScriptedSocket(
+            new GameControllerStateTransportTests.Frame(Encoding.UTF8.GetBytes(matchState)));
+        var control = new WebSocketFirstOfferControlClient(canceledSocket, unusedSocket,
+            new GameControllerStateReadOptions { Timeout = TimeSpan.FromSeconds(5) });
+        using var cancellation = new CancellationTokenSource();
+        var initial = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 4,
+            NextCommand: Referee.Types.Command.PrepareKickoffBlue);
+        var records = new List<RefereeLoopDecisionRecord>();
+        var wait = WindowsDevelopmentMatch.WaitForFirstKickoffOfferAsync(control, initial,
+            cancellation.Token, records.Add);
+
+        try
+        {
+            await canceledSocket.ReceiveEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            await cancellation.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait);
+
+            var failed = Assert.Single(records);
+            Assert.Equal(GameControllerStateReadDiagnosticKind.ExternalCancellation,
+                failed.ContinuationReadDiagnosticKind);
+            Assert.NotNull(failed.ContinuationReadFailureAtUtc);
+            Assert.Null(failed.ContinuationReadAtUtc);
+            Assert.NotNull(canceledSocket.CloseCompletedAtUtc);
+            Assert.True(failed.ContinuationReadFailureAtUtc < canceledSocket.CloseCompletedAtUtc);
+            Assert.Equal("cancelled", Assert.Single(failed.Operations!).Outcome);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await cancellation.CancelAsync();
+            _ = await Record.ExceptionAsync(async () => await wait.WaitAsync(TimeSpan.FromSeconds(2)));
+        }
     }
 
     [Fact]
@@ -890,6 +984,40 @@ public sealed class WindowsDevelopmentMatchTests
             readException is null
                 ? Task.FromResult(new GameControllerContinuationStateReadResult(state, acquiredAtUtc ?? DateTimeOffset.UtcNow))
                 : Task.FromException<GameControllerContinuationStateReadResult>(readException);
+        public Task SendContinueActionAsync(GameControllerContinueAction action, CancellationToken cancellationToken) =>
+            Task.CompletedTask;
+    }
+
+    private sealed class WebSocketFirstOfferControlClient(
+        GameControllerStateTransportTests.ScriptedSocket first,
+        GameControllerStateTransportTests.ScriptedSocket second,
+        GameControllerStateReadOptions options) : IGameControllerControlClient, ITimedGameControllerControlClient
+    {
+        private static readonly Uri Endpoint = new("ws://game-controller:8082/api/control");
+        private readonly Queue<GameControllerStateTransportTests.ScriptedSocket> sockets = new([first, second]);
+        public int ReadCount { get; private set; }
+
+        public Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken cancellationToken) =>
+            ReadStateAsync(cancellationToken);
+
+        private async Task<GameControllerContinuationState?> ReadStateAsync(CancellationToken cancellationToken) =>
+            (await ReadContinuationStateWithTimingAsync(cancellationToken)).State;
+
+        public async Task<GameControllerContinuationStateReadResult> ReadContinuationStateWithTimingAsync(
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!sockets.TryDequeue(out var socket))
+                throw new InvalidOperationException("No kickoff-offer fake WebSocket remains.");
+            ReadCount++;
+            var client = new GameControllerStateClient(Endpoint, (_, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                return Task.FromResult<WebSocket>(socket);
+            }, options);
+            return await client.ReadContinuationStateWithTimingAsync(cancellationToken);
+        }
+
         public Task SendContinueActionAsync(GameControllerContinueAction action, CancellationToken cancellationToken) =>
             Task.CompletedTask;
     }

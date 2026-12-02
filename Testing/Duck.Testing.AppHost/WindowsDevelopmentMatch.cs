@@ -370,7 +370,7 @@ internal sealed class WindowsDevelopmentMatch(
                     : new GameControllerContinuationStateReadResult(
                         await control.ReadContinuationStateAsync(token).ConfigureAwait(false), DateTimeOffset.UtcNow);
                 var state = read.State;
-                capture.ContinuationRead(state, read.AcquiredAtUtc);
+                capture.ContinuationRead(read);
                 capture.SetOperation(null);
                 var evaluation = EvaluateFirstKickoffOffer(state, initialReferee.NextCommand);
                 capture.FirstRejectionReason = evaluation.FirstRejectionReason;
