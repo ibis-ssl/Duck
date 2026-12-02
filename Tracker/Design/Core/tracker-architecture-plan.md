@@ -727,11 +727,12 @@ SSL-Vision の未加工観測は、全域を録画に残したうえで追跡候
 
 | 処理名 | 実装クラス／関数 | 役割 |
 | --- | --- | --- |
-| UDP入力の受信（現行） | [`VisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/9a988fb625db1c85b9b3460170999ca126cc99c6/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L65) | 受信時刻を付けた入力を録画入口とデコード処理へ渡す。 |
-| 未加工入力の録画入口（現行） | [`VisionPacketCaptureWriter.Capture`](https://github.com/ibis-ssl/Duck/blob/9a988fb625db1c85b9b3460170999ca126cc99c6/Tracker/Tracker.DebugHost/Vision/VisionPacketCaptureWriter.cs#L33) | デコードや追跡より前に受信したパケットを録画する。 |
-| 入力と判断領域の同一MCAP記録（設計案） | 概念処理（実装関数なし） | 全域の未加工入力と、有効／無効および有効時の矩形を同一の自立MCAPに記録する。別ファイルを追加しない。 |
-| 保存結果の通常再生（設計案） | 概念処理（実装関数なし） | 保存済み追跡結果を再生し、記録時の判断領域を表示して確認する。追跡結果に領域を再適用しない。 |
-| 再計算時の追跡前領域判定（設計案） | [`TrackerEngine.CommitGroup`](https://github.com/ibis-ssl/Duck/blob/9a988fb625db1c85b9b3460170999ca126cc99c6/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L101)、[`UpdateCameraBallTrackStates`](https://github.com/ibis-ssl/Duck/blob/9a988fb625db1c85b9b3460170999ca126cc99c6/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L11)、[`UpdateCameraRobotTrackStates`](https://github.com/ibis-ssl/Duck/blob/9a988fb625db1c85b9b3460170999ca126cc99c6/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTracking.cs#L11) | 既存の `CommitGroup` 内で、追跡状態更新関数へ渡す前に、同一MCAPから読んだ記録時の領域を未加工入力へ適用する設計位置。現行実装にこの領域適用はない。 |
+| 受信（現行） | [`VisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L65) | 受信時刻を付けた入力を録画入口とデコード処理へ渡す。 |
+| 録画入口（現行） | [`VisionPacketCaptureWriter.Capture`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.DebugHost/Vision/VisionPacketCaptureWriter.cs#L33) | デコードや追跡より前に受信したパケットを録画する。 |
+| 自立MCAP（設計案） | 概念処理（実装関数なし） | 全域の未加工入力と、有効／無効および有効時の矩形を同一の自立MCAPに記録する。別ファイルを追加しない。 |
+| 保存結果の通常再生 | [`Diagnostics.razor`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor#L1)、[`Diagnostics.razor.cs::SelectReplayTimelineTick`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs#L248) | 現行のDebugHost診断画面で保存済み結果を通常再生する経路。記録時領域の表示は設計案であり、結果には再適用しない。 |
+| 同じMCAPの未加工入力から再計算 | [`Tracker.CaptureReplay` CLI](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.CaptureReplay/Program.cs#L3)、[`CaptureReplayRunner.Run`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.CaptureReplay/CaptureReplayRunner.cs#L14) | 現行CLIの再計算入口。記録領域の読込と同一MCAPからの入力取得は設計案であり、現行入口が対応済みとはしない。 |
+| 記録時領域を追跡候補前に適用（設計案） | [`TrackerEngine.CommitGroup`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L101)、[`UpdateCameraBallTrackStates`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L11)、[`UpdateCameraRobotTrackStates`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTracking.cs#L11) | 再計算入口とは別の処理位置。既存の `CommitGroup` 内で、追跡状態更新関数へ渡す前に同一MCAPから読んだ記録時領域を未加工入力へ適用する設計位置。現行実装にこの領域適用はない。 |
 
 ### 詳細
 
@@ -785,7 +786,8 @@ SSL-Vision の未加工観測は、全域を録画に残したうえで追跡候
 | `Tracker.Core/Engine/TrackerEngine/FrameCommit.cs` | 追跡専用の観測一覧を生成 |
 | `Tracker.Core/Runtime` | 解決済み設定の複製と比較 |
 | `Tracker.RuntimeHost`、`Tracker.DebugHost` | 起動設定と設定解決、設定の複製と比較 |
-| `Tracker.CaptureReplay` | 同一MCAPから判断領域を読み、通常再生では表示し、録画時入力からの再計算では追跡前に適用する（設計案） |
+| `Tracker.DebugHost/Components/Pages/Diagnostics.razor` | 保存結果の通常再生では記録時領域を表示して確認する。追跡結果に領域は再適用しない（設計案） |
+| `Tracker.CaptureReplay` CLI | 同一MCAPの未加工入力から再計算し、記録時領域を追跡前に適用する（設計案） |
 
 既存の追跡アルゴリズム、受信処理、公式形式の出力、画面の描画は変更しない。
 
