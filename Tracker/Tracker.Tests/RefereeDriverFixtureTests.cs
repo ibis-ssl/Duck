@@ -399,6 +399,34 @@ public sealed class RefereeDriverFixtureTests
     }
 
     [Fact]
+    public async Task DriveToActiveAsyncRecordsNormalStartSendFailureAsUnknownOutcome()
+    {
+        var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 1,
+            Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 100);
+        var preparation = new RefereeCommandSnapshot(Referee.Types.Command.PrepareKickoffBlue, 2,
+            YellowTeamName: "ibis", Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 200,
+            BlueScore: 0, YellowScore: 0, NextCommand: Referee.Types.Command.PrepareKickoffBlue);
+        var source = new FakeRefereeCommandSource(stop, preparation);
+        var client = new LifecycleControlClient(KickoffContinuation(preparation, "READY_AUTO"))
+        {
+            SendException = new IOException("synthetic NORMAL_START send failure"),
+            FailAction = GameControllerContinueAction.NormalStart,
+        };
+        var fixture = new RefereeDriverFixture(source, client,
+            new SequenceLifecycleObservationSource(KickoffObservation(1, preparation)));
+        var records = new List<RefereeLoopDecisionRecord>();
+
+        await Assert.ThrowsAsync<IOException>(() => fixture.DriveToActiveAsync(
+            CancellationToken.None, onLoopDecision: records.Add));
+
+        var send = Assert.Single(records, record => record.LoopName == "normal_start_send");
+        Assert.Equal("send_outcome_unknown", send.Decision);
+        Assert.Equal(nameof(IOException), send.FailureType);
+        Assert.Equal("send_continue_action", send.OperationName);
+        Assert.Equal(nameof(GameControllerContinueAction.NormalStart), send.CandidateAction);
+    }
+
+    [Fact]
     public async Task DriveToActiveAsyncRejectsForceStartWithoutObservedPreparation()
     {
         var source = new FakeRefereeCommandSource(
@@ -740,10 +768,49 @@ public sealed class RefereeDriverFixtureTests
             item.Reason == "local_send_outcome_unknown" && item.ErrorType == nameof(IOException));
         Assert.DoesNotContain(diagnostics, item => item.EventName == "force_start_observed");
         var failedLoop = Assert.Single(loopRecords);
-        Assert.Equal("failed", failedLoop.Decision);
+        Assert.Equal("send_outcome_unknown", failedLoop.Decision);
         Assert.Equal(nameof(IOException), failedLoop.FailureType);
         Assert.Equal(observation, failedLoop.LifecycleObservation);
         Assert.Equal("FORCE_START", failedLoop.ContinuationState!.ContinueActions.Single().Type);
+        Assert.Equal("send_continue_action", failedLoop.OperationName);
+        Assert.Equal(nameof(GameControllerContinueAction.ForceStart), failedLoop.CandidateAction);
+        Assert.Equal("send_outcome_unknown", failedLoop.Decision);
+    }
+
+    [Fact]
+    public async Task ContinueMatchDistinguishesCallbackAndApiRereadIoExceptionsOnTheSameObservation()
+    {
+        var initial = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 50,
+            Stage: Referee.Types.Stage.NormalSecondHalf, PacketTimestamp: 500);
+        var observation = Observation(1, Referee.Types.Command.Stop, 51, Referee.Types.Stage.NormalSecondHalf, 501,
+            "Stop", "Stop", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(17),
+            Referee.Types.Command.ForceStart, ForceStartApiSnapshot());
+
+        var callbackRecords = new List<RefereeLoopDecisionRecord>();
+        var callbackFixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), new LifecycleControlClient(),
+            new SequenceLifecycleObservationSource(observation));
+        await Assert.ThrowsAsync<IOException>(() => callbackFixture.ContinueMatchUntilPostGameAsync(
+            initial, TimeSpan.FromSeconds(1), CancellationToken.None,
+            onLoopObservation: (_, _, _) => Task.FromException(new IOException("callback failed")),
+            onLoopDecision: callbackRecords.Add));
+
+        var callbackFailure = Assert.Single(callbackRecords);
+        Assert.Equal(nameof(IOException), callbackFailure.FailureType);
+        Assert.Equal("invoke_loop_observation_callback", callbackFailure.OperationName);
+        Assert.Null(callbackFailure.CandidateAction);
+
+        var apiRecords = new List<RefereeLoopDecisionRecord>();
+        var apiClient = new LifecycleControlClient { ReadException = new IOException("API reread failed") };
+        var apiFixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), apiClient,
+            new SequenceLifecycleObservationSource(observation));
+        await Assert.ThrowsAsync<IOException>(() => apiFixture.ContinueMatchUntilPostGameAsync(
+            initial, TimeSpan.FromSeconds(1), CancellationToken.None, onLoopDecision: apiRecords.Add));
+
+        var apiFailure = Assert.Single(apiRecords);
+        Assert.Equal(nameof(IOException), apiFailure.FailureType);
+        Assert.Equal("read_continuation_state", apiFailure.OperationName);
+        Assert.Equal(nameof(GameControllerContinueAction.ForceStart), apiFailure.CandidateAction);
+        Assert.Equal(observation, apiFailure.LifecycleObservation);
     }
 
     [Fact]
@@ -1321,11 +1388,15 @@ public sealed class RefereeDriverFixtureTests
         public List<GameControllerContinueAction> Actions { get; } = [];
         public int ReadCount { get; private set; }
         public Exception? SendException { get; init; }
+        public Exception? ReadException { get; init; }
+        public GameControllerContinueAction? FailAction { get; init; }
 
         public Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             ReadCount++;
+            if (ReadException is { } exception)
+                return Task.FromException<GameControllerContinuationState?>(exception);
             return Task.FromResult<GameControllerContinuationState?>(
                 remaining.TryDequeue(out var state) ? state : null);
         }
@@ -1334,7 +1405,7 @@ public sealed class RefereeDriverFixtureTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             Actions.Add(action);
-            if (SendException is { } exception)
+            if (SendException is { } exception && (FailAction is null || FailAction == action))
                 return Task.FromException(exception);
             return Task.CompletedTask;
         }

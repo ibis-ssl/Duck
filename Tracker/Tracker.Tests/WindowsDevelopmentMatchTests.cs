@@ -297,6 +297,148 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Fact]
+    public async Task LoopDiagnosticsStaySeparateFromResultAndOmitPlacementCoordinates()
+    {
+        var temporary = Directory.CreateTempSubdirectory("duck-windows-match-result-");
+        try
+        {
+            var resultPath = Path.Combine(temporary.FullName, "windows-match-result.json");
+            var invalid = float.NaN;
+            var udp = new RefereeCommandSnapshot(Referee.Types.Command.BallPlacementBlue, 700,
+                Stage: Referee.Types.Stage.NormalFirstHalf, DesignatedPositionX: invalid, DesignatedPositionY: invalid);
+            var api = new GameControllerMatchSnapshot(GameControllerCommandKind.BallPlacement,
+                GameControllerMatchPhase.BallPlacement, "NORMAL_FIRST_HALF", PlacementX: invalid, PlacementY: invalid);
+            var observation = new RefereeLifecycleObservation(12, udp, "BallPlacement", "BallPlacement",
+                "NORMAL_FIRST_HALF", null, api);
+            var capture = new RefereeLoopDecisionCapture("continuation", 2, 11, udp);
+            capture.Observed(observation);
+            capture.Decision = "continue_no_action_selected";
+            var record = Assert.Single(Capture(capture));
+            var diagnosticJson = JsonSerializer.Serialize(WindowsDevelopmentMatch.ProjectLoopDecision(record));
+            Assert.DoesNotContain("DesignatedPositionX", diagnosticJson, StringComparison.Ordinal);
+            Assert.DoesNotContain("PlacementX", diagnosticJson, StringComparison.Ordinal);
+
+            var logger = new RecordingLogger<WindowsDevelopmentMatch>();
+            var outcome = await WindowsDevelopmentMatch.PersistResultAndStopAsync(resultPath, "passed",
+                () => JsonSerializer.Serialize(new { status = "passed", stage = "match", exitCode = 0 }),
+                new { loopDecisions = new[] { WindowsDevelopmentMatch.ProjectLoopDecision(record) } },
+                Array.Empty<object>(), logger, () => Assert.Fail("Successful result must not mark failure."), () => { });
+
+            Assert.Equal("passed", outcome);
+            using var result = JsonDocument.Parse(await File.ReadAllTextAsync(resultPath));
+            Assert.Equal("passed", result.RootElement.GetProperty("status").GetString());
+            Assert.Equal(0, result.RootElement.GetProperty("exitCode").GetInt32());
+            Assert.False(result.RootElement.TryGetProperty("loopDecisions", out _));
+            Assert.Contains(logger.Entries, entry => entry.Contains("loopDecisions", StringComparison.Ordinal));
+            Assert.DoesNotContain(logger.Entries, entry => entry.Contains("NaN", StringComparison.Ordinal));
+        }
+        finally { temporary.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task NaNPlacementObservationStillReachesPostGameAndSavesPassedResult()
+    {
+        var temporary = Directory.CreateTempSubdirectory("duck-windows-match-result-");
+        try
+        {
+            var resultPath = Path.Combine(temporary.FullName, "windows-match-result.json");
+            var invalid = float.NaN;
+            var placement = new RefereeCommandSnapshot(Referee.Types.Command.BallPlacementBlue, 31,
+                Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 310,
+                DesignatedPositionX: invalid, DesignatedPositionY: invalid);
+            var postGame = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 32,
+                Stage: Referee.Types.Stage.PostGame, PacketTimestamp: 320);
+            var observations = new LocalLifecycleObservationSource(
+                new(1, placement, "BallPlacement", "BallPlacement", "NORMAL_FIRST_HALF", TimeSpan.FromSeconds(4),
+                    new(GameControllerCommandKind.BallPlacement, GameControllerMatchPhase.BallPlacement,
+                        "NORMAL_FIRST_HALF", PlacementX: invalid, PlacementY: invalid)),
+                new(2, postGame, "Stop", "Stop", "POST_GAME", null));
+            var driver = new RefereeDriverFixture(new SingleRefereeCommandSource(placement),
+                new NoopGameControllerClient(), observations);
+            var records = new List<RefereeLoopDecisionRecord>();
+            var termination = await driver.ContinueMatchUntilPostGameAsync(
+                new(Referee.Types.Command.NormalStart, 30, Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 300),
+                TimeSpan.FromSeconds(2), CancellationToken.None, onLoopDecision: records.Add);
+
+            Assert.Equal(RefereeMatchTerminationKind.PostGame, termination.Kind);
+            Assert.Equal(Referee.Types.Stage.PostGame, termination.LastSnapshot.Stage);
+            var logger = new RecordingLogger<WindowsDevelopmentMatch>();
+            var outcome = await WindowsDevelopmentMatch.PersistResultAndStopAsync(resultPath,
+                termination.Kind == RefereeMatchTerminationKind.PostGame ? "passed" : "failed",
+                () => JsonSerializer.Serialize(new { status = "passed", exitCode = 0 }),
+                new { loopDecisions = records.Select(WindowsDevelopmentMatch.ProjectLoopDecision).ToArray() },
+                Array.Empty<object>(), logger, () => { }, () => { });
+
+            Assert.Equal("passed", outcome);
+            using var result = JsonDocument.Parse(await File.ReadAllTextAsync(resultPath));
+            Assert.Equal("passed", result.RootElement.GetProperty("status").GetString());
+            Assert.Equal(0, result.RootElement.GetProperty("exitCode").GetInt32());
+            Assert.False(result.RootElement.TryGetProperty("loopDecisions", out _));
+            Assert.Contains(logger.Entries, entry => entry.Contains("loopDecisions", StringComparison.Ordinal));
+            Assert.DoesNotContain(logger.Entries, entry => entry.Contains("NaN", StringComparison.Ordinal));
+        }
+        finally { temporary.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task LifecycleObservationSeparatesUdpReceiveAndDelayedApiAcquisitionTimes()
+    {
+        var receivedAt = DateTimeOffset.UtcNow.AddSeconds(-2);
+        var udp = new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 700,
+            YellowTeamName: "ibis", Stage: Referee.Types.Stage.NormalFirstHalf,
+            PacketTimestamp: 5, ReceivedAtUtc: receivedAt);
+        var source = new SingleRefereeCommandSource(udp);
+        var apiRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var apiCallStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var api = new GameControllerMatchSnapshot(GameControllerCommandKind.NormalStart,
+            GameControllerMatchPhase.Running, "NORMAL_FIRST_HALF", BlueScore: 0, YellowScore: 0);
+        var lifecycle = new ComposeRefereeObservation(source, async token =>
+        {
+            apiCallStarted.TrySetResult();
+            await apiRelease.Task.WaitAsync(token);
+            return api;
+        }, "ibis");
+
+        var pending = lifecycle.WaitForNextAsync(40, CancellationToken.None);
+        await apiCallStarted.Task.WaitAsync(TimeSpan.FromSeconds(1));
+        apiRelease.SetResult();
+        var observation = await pending;
+
+        Assert.Equal(receivedAt, observation.Udp.ReceivedAtUtc);
+        Assert.NotNull(observation.ApiAcquiredAtUtc);
+        Assert.True(observation.ApiAcquiredAtUtc > receivedAt);
+        Assert.Equal(41, observation.RequestSequence);
+        Assert.Equal(700u, observation.Udp.CommandCounter);
+        Assert.NotEqual((long)observation.Udp.CommandCounter, observation.RequestSequence);
+    }
+
+    [Fact]
+    public async Task RepeatedSecondHalfPreparationObservationRecordsOneSendAndPerLoopResult()
+    {
+        var udp = new RefereeCommandSnapshot(Referee.Types.Command.PrepareKickoffBlue, 90,
+            Stage: Referee.Types.Stage.NormalSecondHalfPre, BlueTeamOnPositiveHalf: true);
+        var observation = new RefereeLifecycleObservation(6, udp, "PrepareKickoff", "PrepareKickoff",
+            "NORMAL_SECOND_HALF_PRE", null);
+        var records = new List<RefereeLoopDecisionRecord>();
+        var sends = 0;
+        Task Send(bool positive, CancellationToken _) { Assert.True(positive); sends++; return Task.CompletedTask; }
+
+        var first = new RefereeLoopDecisionCapture("continuation", 1, 5, udp);
+        var prepared = await WindowsDevelopmentMatch.PrepareSecondHalfFixtureAsync(observation, first,
+            false, Send, CancellationToken.None);
+        first.Emit(records.Add);
+        var second = new RefereeLoopDecisionCapture("continuation", 2, 6, udp);
+        prepared = await WindowsDevelopmentMatch.PrepareSecondHalfFixtureAsync(observation, second,
+            prepared, Send, CancellationToken.None);
+        second.Emit(records.Add);
+
+        Assert.True(prepared);
+        Assert.Equal(1, sends);
+        Assert.Equal(["send_completed_locally", "already_completed"], records.Select(r => r.FixturePreparationSendOutcome));
+        Assert.Equal([true, true], records.Select(r => r.FixturePreparationPerformed));
+    }
+
+    [Fact]
     public void OwnershipMismatchTakesPrecedenceAndDoesNotReadOrStoreForeignImageFields()
     {
         var expected = new WindowsMatchImage("simulator", "registry/simulator:fixed", "sha256:preflight",
@@ -549,6 +691,39 @@ public sealed class WindowsDevelopmentMatchTests
         new((long)packet,
             new(Referee.Types.Command.NormalStart, 5, Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: packet),
             "NormalStart", phase, stage, TimeSpan.FromSeconds(seconds));
+
+    private static IReadOnlyList<RefereeLoopDecisionRecord> Capture(RefereeLoopDecisionCapture capture)
+    {
+        var records = new List<RefereeLoopDecisionRecord>();
+        capture.Emit(records.Add);
+        return records;
+    }
+
+    private sealed class SingleRefereeCommandSource(RefereeCommandSnapshot snapshot) : IRefereeCommandSource
+    {
+        public ValueTask<RefereeCommandSnapshot> WaitForChangeAsync(uint? previousCommandCounter,
+            CancellationToken cancellationToken) => ValueTask.FromResult(snapshot);
+    }
+
+    private sealed class LocalLifecycleObservationSource(params RefereeLifecycleObservation[] observations)
+        : IRefereeLifecycleObservationSource
+    {
+        private readonly Queue<RefereeLifecycleObservation> remaining = new(observations);
+        public Task<RefereeLifecycleObservation> WaitForNextAsync(long previousRequestSequence,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(remaining.Dequeue());
+        }
+    }
+
+    private sealed class NoopGameControllerClient : IGameControllerControlClient
+    {
+        public Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken cancellationToken) =>
+            Task.FromResult<GameControllerContinuationState?>(null);
+        public Task SendContinueActionAsync(GameControllerContinueAction action, CancellationToken cancellationToken) =>
+            Task.CompletedTask;
+    }
 
     private static RuntimeVisionHealthResponse Health(long decoded, long sent, int ageSeconds = 1) =>
         new(decoded, false,

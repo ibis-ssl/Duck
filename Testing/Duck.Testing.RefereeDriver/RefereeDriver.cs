@@ -12,7 +12,8 @@ public sealed record RefereeCommandSnapshot(
     float? DesignatedPositionX = null,
     float? DesignatedPositionY = null,
     bool? BlueTeamOnPositiveHalf = null,
-    long? StageTimeLeftMicroseconds = null);
+    long? StageTimeLeftMicroseconds = null,
+    DateTimeOffset? ReceivedAtUtc = null);
 
 /// <summary>Send-time state needed to correlate one ball-only simulator placement with the SSL recording.</summary>
 public sealed record SimulatorPlacementDispatchEvidence(
@@ -63,7 +64,8 @@ public sealed record RefereeLifecycleObservation(
     string ApiPhase,
     string? ApiStage,
     TimeSpan? ApiStageTimeLeft,
-    GameControllerMatchSnapshot? ApiSnapshot = null);
+    GameControllerMatchSnapshot? ApiSnapshot = null,
+    DateTimeOffset? ApiAcquiredAtUtc = null);
 
 /// <summary>Inputs and outcome captured for one existing decision-loop iteration.</summary>
 public sealed record RefereeLoopDecisionRecord(
@@ -82,7 +84,13 @@ public sealed record RefereeLoopDecisionRecord(
     RefereeCommandSnapshot? PendingActionBeforeSnapshot,
     string? PendingActionStage,
     string Decision,
-    string? FailureType);
+    string? FailureType,
+    uint? PreviousCommandCounter,
+    string? OperationName,
+    string? CandidateAction,
+    string? FixturePreparation,
+    bool? FixturePreparationPerformed,
+    string? FixturePreparationSendOutcome);
 
 public sealed class RefereeLoopDecisionCapture(
     string loopName, long iteration, long? previousRequestSequence,
@@ -99,6 +107,11 @@ public sealed class RefereeLoopDecisionCapture(
     private DateTimeOffset? continuationReadAtUtc;
     private string? failureType;
     public string? Decision { get; set; }
+    public string? OperationName { get; private set; }
+    public string? CandidateAction { get; private set; }
+    public string? FixturePreparation { get; private set; }
+    public bool? FixturePreparationPerformed { get; private set; }
+    public string? FixturePreparationSendOutcome { get; private set; }
 
     public void Observed(RefereeLifecycleObservation observation) => lifecycleObservation = observation;
     public void Observed(RefereeCommandSnapshot snapshot) => observedSnapshot = snapshot;
@@ -108,9 +121,18 @@ public sealed class RefereeLoopDecisionCapture(
         continuationState = state;
         continuationReadAtUtc = DateTimeOffset.UtcNow;
     }
+    public void SetOperation(string? operationName) => OperationName = operationName;
+    public void SetCandidateAction(GameControllerContinueAction? action) => CandidateAction = action?.ToString();
+    public void SetFixturePreparation(string name, bool? performed, string? sendOutcome)
+    {
+        FixturePreparation = name;
+        FixturePreparationPerformed = performed;
+        FixturePreparationSendOutcome = sendOutcome;
+    }
     public void Failure(Exception exception)
     {
-        Decision = "failed";
+        if (Decision != "send_outcome_unknown")
+            Decision = "failed";
         failureType = exception.GetType().Name;
     }
     public void Emit(Action<RefereeLoopDecisionRecord>? observer)
@@ -121,7 +143,9 @@ public sealed class RefereeLoopDecisionCapture(
             observer(new(loopName, iteration, startedAtUtc, DateTimeOffset.UtcNow, previousRequestSequence, comparisonSnapshot,
                 observedSnapshot, comparisonRunningSample,
                 lifecycleObservation, continuationState, continuationReadAtUtc, pendingAction,
-                pendingActionBeforeSnapshot, pendingActionStage, Decision ?? "incomplete", failureType));
+                pendingActionBeforeSnapshot, pendingActionStage, Decision ?? "incomplete", failureType,
+                comparisonSnapshot?.CommandCounter, OperationName, CandidateAction, FixturePreparation,
+                FixturePreparationPerformed, FixturePreparationSendOutcome));
         }
         catch { }
     }
@@ -281,8 +305,7 @@ public sealed class RefereeDriverFixture
                 GameControllerContinueAction.ResumeFromHalt,
                 cancellationToken);
 
-            var stopCapture = new RefereeLoopDecisionCapture("start_initial", 2,
-                initial.CommandCounter, initial);
+            var stopCapture = new RefereeLoopDecisionCapture("start_initial", 2, null, initial);
             try
             {
                 stop = await commandSource.WaitForChangeAsync(
@@ -321,11 +344,13 @@ public sealed class RefereeDriverFixture
         {
             preparationIteration++;
             var preparationCapture = new RefereeLoopDecisionCapture("start_preparation",
-                preparationIteration, previous.CommandCounter, previous);
+                preparationIteration, lifecycleRequestSequence, previous);
             try
             {
+                preparationCapture.SetOperation("wait_for_referee_command");
                 var next = await commandSource.WaitForChangeAsync(previous.CommandCounter, cancellationToken)
                     .ConfigureAwait(false);
+                preparationCapture.SetOperation(null);
                 preparationCapture.Observed(next);
                 EnsureNewerSnapshot(previous, next, "NEXT_COMMAND");
                 if (IsPreparation(next.Command))
@@ -339,8 +364,10 @@ public sealed class RefereeDriverFixture
                     throw new InvalidOperationException(
                         $"Game Controller did not reach a PREPARE_KICKOFF command after NEXT_COMMAND; observed {next.Command}.");
 
+                preparationCapture.SetOperation("wait_for_lifecycle_observation");
                 var observation = await lifecycleObservations.WaitForNextAsync(
                     lifecycleRequestSequence, cancellationToken).ConfigureAwait(false);
+                preparationCapture.SetOperation(null);
                 preparationCapture.Observed(observation);
                 if (observation.RequestSequence <= lifecycleRequestSequence)
                     throw new InvalidOperationException(
@@ -353,7 +380,9 @@ public sealed class RefereeDriverFixture
                     throw new InvalidOperationException(
                         $"Could not match official {next.Command} counter {next.CommandCounter} to the current Game Controller lifecycle before continuing kickoff setup.");
 
+                preparationCapture.SetOperation("observe_lifecycle_callback");
                 await observeLifecycle(observation, cancellationToken).ConfigureAwait(false);
+                preparationCapture.SetOperation(null);
                 previous = next;
                 preparationCapture.Decision = "continue_matched_ball_placement";
             }
@@ -373,14 +402,32 @@ public sealed class RefereeDriverFixture
 
         if (!alreadyStarted)
         {
-            await controlClient.SendContinueActionAsync(
-                GameControllerContinueAction.NormalStart,
-                cancellationToken);
+            var normalStartSend = new RefereeLoopDecisionCapture("normal_start_send", 1,
+                lifecycleRequestSequence, preparation);
+            normalStartSend.SetCandidateAction(GameControllerContinueAction.NormalStart);
+            normalStartSend.SetOperation("send_continue_action");
+            try
+            {
+                await controlClient.SendContinueActionAsync(
+                    GameControllerContinueAction.NormalStart,
+                    cancellationToken);
+                normalStartSend.Decision = "send_completed_locally";
+            }
+            catch (Exception exception)
+            {
+                normalStartSend.Failure(exception);
+                normalStartSend.Decision = "send_outcome_unknown";
+                throw;
+            }
+            finally
+            {
+                normalStartSend.Emit(onLoopDecision);
+            }
         }
 
         var activeCapture = new RefereeLoopDecisionCapture("start_initial",
             initial.Command == Referee.Types.Command.Halt ? 3 : 2,
-            preparation.CommandCounter, preparation);
+            lifecycleRequestSequence, preparation);
         try
         {
             var active = await commandSource.WaitForChangeAsync(
@@ -476,9 +523,12 @@ public sealed class RefereeDriverFixture
         {
             iteration++;
             var capture = new RefereeLoopDecisionCapture("normal_start_readiness", iteration, requestSequence, preparation);
+            capture.SetCandidateAction(GameControllerContinueAction.NormalStart);
             try
             {
+            capture.SetOperation("wait_for_lifecycle_observation");
             var observation = await lifecycleObservations.WaitForNextAsync(requestSequence, cancellationToken).ConfigureAwait(false);
+            capture.SetOperation(null);
             capture.Observed(observation);
             if (observation.RequestSequence <= requestSequence)
                 throw new InvalidOperationException(
@@ -499,7 +549,9 @@ public sealed class RefereeDriverFixture
                 continue;
             }
 
+            capture.SetOperation("read_continuation_state");
             var current = await controlClient.ReadContinuationStateAsync(cancellationToken).ConfigureAwait(false);
+            capture.SetOperation(null);
             capture.ContinuationRead(current);
             if (!IsCurrentKickoffContinuationContext(preparation, observation, current))
             {
@@ -704,7 +756,8 @@ public sealed class RefereeDriverFixture
         CancellationToken cancellationToken,
         Func<RefereeLifecycleObservation, CancellationToken, Task>? onObservation = null,
         Action<RefereeContinuationDiagnostic>? onDiagnostic = null,
-        Action<RefereeLoopDecisionRecord>? onLoopDecision = null)
+        Action<RefereeLoopDecisionRecord>? onLoopDecision = null,
+        Func<RefereeLifecycleObservation, RefereeLoopDecisionCapture, CancellationToken, Task>? onLoopObservation = null)
     {
         ArgumentNullException.ThrowIfNull(latestSnapshot);
         if (lifecycleObservations is null)
@@ -797,8 +850,18 @@ public sealed class RefereeDriverFixture
             if (isForceStartBoundary)
                 lastForceStartObservation = observation;
 
-            if (onObservation is not null)
+            if (onLoopObservation is not null)
+            {
+                loopCapture.SetOperation("invoke_loop_observation_callback");
+                await onLoopObservation(observation, loopCapture, maximumDurationCancellation.Token).ConfigureAwait(false);
+                loopCapture.SetOperation(null);
+            }
+            else if (onObservation is not null)
+            {
+                loopCapture.SetOperation("invoke_observation_callback");
                 await onObservation(observation, maximumDurationCancellation.Token).ConfigureAwait(false);
+                loopCapture.SetOperation(null);
+            }
             if (pendingAction is { } pending)
             {
                 if (IsExpectedContinueActionEffect(pending.Action, pending.Before, observation.Udp))
@@ -853,15 +916,18 @@ public sealed class RefereeDriverFixture
             }
 
             var initiallySelectedAction = candidate.Value;
+            loopCapture.SetCandidateAction(initiallySelectedAction);
             var initiallySelectedForceStart = isForceStartBoundary &&
                 initiallySelectedAction == GameControllerContinueAction.ForceStart;
 
             GameControllerContinuationState? actionContext;
             try
             {
+                loopCapture.SetOperation("read_continuation_state");
                 actionContext = await controlClient.ReadContinuationStateAsync(
                     maximumDurationCancellation.Token).ConfigureAwait(false);
                 loopCapture.ContinuationRead(actionContext);
+                loopCapture.SetOperation(null);
             }
             catch (Exception exception)
             {
@@ -901,6 +967,7 @@ public sealed class RefereeDriverFixture
                         actionContext, deduplicateState: true);
                 continue;
             }
+            loopCapture.SetCandidateAction(candidate);
 
             var isForceStartAction = isForceStartBoundary &&
                 candidate == GameControllerContinueAction.ForceStart;
@@ -948,9 +1015,11 @@ public sealed class RefereeDriverFixture
                     candidate, observation.Udp.CommandCounter);
             try
             {
+                loopCapture.SetOperation("send_continue_action");
                 await controlClient.SendContinueActionAsync(candidate.Value,
                     maximumDurationCancellation.Token).ConfigureAwait(false);
                 loopCapture.Decision = "continue_action_sent";
+                loopCapture.SetOperation(null);
                 if (isForceStartAction)
                     Report("force_start_send_returned", "local_send_completed_no_gc_ack", observation,
                         actionContext, candidate, observation.Udp.CommandCounter);
@@ -958,6 +1027,7 @@ public sealed class RefereeDriverFixture
             catch (Exception exception)
             {
                 loopCapture.Failure(exception);
+                loopCapture.Decision = "send_outcome_unknown";
                 if (isForceStartAction)
                     Report("force_start_send_exception", "local_send_outcome_unknown", observation,
                         actionContext, candidate, observation.Udp.CommandCounter, exception.GetType().Name);

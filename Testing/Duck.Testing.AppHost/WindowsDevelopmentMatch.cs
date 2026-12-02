@@ -85,7 +85,9 @@ internal sealed class WindowsDevelopmentMatch(
             var udp = new ComposeMatchUdp(ComposeAsync);
             using var referee = new UdpRefereeCommandSource(udp);
             var recordedReferee = new RecordingRefereeCommandSource(referee, startDiagnostics);
-            var observation = new ComposeRefereeObservation(recordedReferee, new GameControllerStateClient(endpoint, ConnectAsync), yellowTeam);
+            var stateClient = new GameControllerStateClient(endpoint, ConnectAsync);
+            var observation = new ComposeRefereeObservation(recordedReferee,
+                token => stateClient.ReadMatchStateAsync(token), yellowTeam);
             var driver = new RefereeDriverFixture(recordedReferee, control, observation);
             before = await WaitForVisionAsync(null, startup.Token);
             firstVision = await ReadLinuxVisionAsync(udp, startup.Token);
@@ -131,7 +133,8 @@ internal sealed class WindowsDevelopmentMatch(
                     while (progress.Evidence is null)
                     {
                         progressIteration++;
-                        var capture = new RefereeLoopDecisionCapture("initial_clock_progress", progressIteration, cursor);
+                        var capture = new RefereeLoopDecisionCapture("initial_clock_progress", progressIteration,
+                            cursor, kickoff);
                         try
                         {
                             var sample = await observation.WaitForNextAsync(cursor, start.Token);
@@ -182,19 +185,14 @@ internal sealed class WindowsDevelopmentMatch(
             if (!await driver.SetAutoContinueAsync(true, match.Token))
                 throw new InvalidOperationException("The Game Controller did not confirm autoContinue after kickoff.");
             termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, MaximumDuration, stoppingToken,
-                async (sample, token) =>
+                onDiagnostic: diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = stack.RunId }),
+                onLoopDecision: startDiagnostics.RecordLoopDecision,
+                onLoopObservation: async (sample, capture, token) =>
                 {
-                    // The shared continuation gate drives the normal stages. Centre the
-                    // existing fixture again if the second-half preparation is blocked.
-                    if (sample.Udp.Stage == Referee.Types.Stage.NormalSecondHalfPre &&
-                        sample.Udp.Command is Referee.Types.Command.Stop or Referee.Types.Command.PrepareKickoffBlue or Referee.Types.Command.PrepareKickoffYellow &&
-                        !secondHalfSetup && sample.Udp.BlueTeamOnPositiveHalf is { } secondHalfBluePositive)
-                    {
-                        await udp.SendSimulatorControlAsync(SimulatorKickoffFixture.CreateOwnHalfSetupCommand(secondHalfBluePositive), token);
-                        secondHalfSetup = true;
-                    }
-                }, diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = stack.RunId }),
-                startDiagnostics.RecordLoopDecision);
+                    secondHalfSetup = await PrepareSecondHalfFixtureAsync(sample, capture, secondHalfSetup,
+                        (blueTeamOnPositiveHalf, ct) => udp.SendSimulatorControlAsync(
+                            SimulatorKickoffFixture.CreateOwnHalfSetupCommand(blueTeamOnPositiveHalf), ct), token);
+                });
             if (!termination.IsSuccess)
                 throw new TimeoutException("The match duration elapsed before POST_GAME.");
 
@@ -243,10 +241,14 @@ internal sealed class WindowsDevelopmentMatch(
                     runningImages = imageEvidence, trackerTransport,
                     visionBefore = before, visionAfter = after, firstVision, firstTracker, finalTracker, firstWorldModel, finalWorldModel,
                     kickoff, inPlayProgress = progress.Evidence, termination, continuationAtFailure,
-                    loopDecisions = startDiagnostics.LoopSnapshot(),
                     startDiagnostics = startDiagnostics.Snapshot(), continuationDiagnostics, simulatorSetup, postSetupVision,
                 }, JsonOptions),
-                new { actions = startDiagnostics.Snapshot(), simulatorSetup, postSetupVision },
+                new
+                {
+                    actions = startDiagnostics.Snapshot(),
+                    loopDecisions = startDiagnostics.LoopSnapshot().Select(ProjectLoopDecision).ToArray(),
+                    simulatorSetup, postSetupVision,
+                },
                 continuationDiagnostics,
                 logger,
                 AppHostTerminationState.MarkFailed,
@@ -292,6 +294,115 @@ internal sealed class WindowsDevelopmentMatch(
 
         return outcome;
     }
+
+    internal static object ProjectLoopDecision(RefereeLoopDecisionRecord record) => new
+    {
+        record.LoopName,
+        record.Iteration,
+        record.StartedAtUtc,
+        record.CompletedAtUtc,
+        record.PreviousRequestSequence,
+        record.PreviousCommandCounter,
+        comparisonSnapshot = ProjectRefereeSnapshot(record.ComparisonSnapshot),
+        observedSnapshot = ProjectRefereeSnapshot(record.ObservedSnapshot),
+        record.ComparisonRunningSample,
+        lifecycleObservation = record.LifecycleObservation is { } observation ? new
+        {
+            observation.RequestSequence,
+            udp = ProjectRefereeSnapshot(observation.Udp),
+            observation.ApiCommand,
+            observation.ApiPhase,
+            observation.ApiStage,
+            observation.ApiStageTimeLeft,
+            observation.ApiAcquiredAtUtc,
+            apiSnapshot = observation.ApiSnapshot is { } api ? new
+            {
+                Command = api.Command.ToString(),
+                Phase = api.Phase.ToString(),
+                api.Stage,
+                api.StageTimeLeft,
+                api.NextCommand,
+                api.NextCommandForTeam,
+                api.BlueScore,
+                api.YellowScore,
+                api.CommandForTeam,
+                api.PhaseForTeam,
+            } : null,
+        } : null,
+        continuationState = record.ContinuationState is { } continuation ? new
+        {
+            continuation.Command,
+            continuation.Phase,
+            continuation.Stage,
+            continuation.StageTimeLeft,
+            continuation.NextCommand,
+            continuation.NextCommandForTeam,
+            continuation.BlueScore,
+            continuation.YellowScore,
+            continueActions = continuation.ContinueActions.Select(action => new
+            {
+                action.Type,
+                action.ForTeam,
+                action.State,
+                action.HasContinuationIssues,
+                action.ContinuationIssues,
+            }).ToArray(),
+        } : null,
+        record.ContinuationReadAtUtc,
+        record.PendingAction,
+        pendingActionBeforeSnapshot = ProjectRefereeSnapshot(record.PendingActionBeforeSnapshot),
+        record.PendingActionStage,
+        record.CandidateAction,
+        record.OperationName,
+        record.FixturePreparation,
+        record.FixturePreparationPerformed,
+        record.FixturePreparationSendOutcome,
+        record.Decision,
+        record.FailureType,
+    };
+
+    internal static async Task<bool> PrepareSecondHalfFixtureAsync(
+        RefereeLifecycleObservation observation,
+        RefereeLoopDecisionCapture capture,
+        bool alreadyPrepared,
+        Func<bool, CancellationToken, Task> sendSetup,
+        CancellationToken cancellationToken)
+    {
+        capture.SetFixturePreparation("second_half_setup", alreadyPrepared,
+            alreadyPrepared ? "already_completed" : "not_required");
+        if (observation.Udp.Stage != Referee.Types.Stage.NormalSecondHalfPre ||
+            observation.Udp.Command is not (Referee.Types.Command.Stop or Referee.Types.Command.PrepareKickoffBlue or Referee.Types.Command.PrepareKickoffYellow) ||
+            alreadyPrepared || observation.Udp.BlueTeamOnPositiveHalf is not { } blueTeamOnPositiveHalf)
+            return alreadyPrepared;
+
+        capture.SetFixturePreparation("second_half_setup", false, "send_in_progress");
+        try
+        {
+            await sendSetup(blueTeamOnPositiveHalf, cancellationToken).ConfigureAwait(false);
+            capture.SetFixturePreparation("second_half_setup", true, "send_completed_locally");
+            return true;
+        }
+        catch
+        {
+            capture.SetFixturePreparation("second_half_setup", false, "send_outcome_unknown");
+            throw;
+        }
+    }
+
+    private static object? ProjectRefereeSnapshot(RefereeCommandSnapshot? snapshot) => snapshot is { } value ? new
+    {
+        Command = value.Command.ToString(),
+        value.CommandCounter,
+        value.YellowTeamName,
+        Stage = value.Stage?.ToString(),
+        value.PacketTimestamp,
+        value.BlueScore,
+        value.YellowScore,
+        NextCommand = value.NextCommand?.ToString(),
+        value.BlueTeamOnPositiveHalf,
+        value.StageTimeLeftMicroseconds,
+        value.ReceivedAtUtc,
+    } : null;
 
     private static void TryLog(Action writeLog)
     {
@@ -799,7 +910,7 @@ internal sealed class WindowsMatchStartDiagnostics
         lock (gate)
         {
             if (isFrozen) return;
-            latestReferee = new(snapshot, DateTimeOffset.UtcNow);
+            latestReferee = new(snapshot, snapshot.ReceivedAtUtc ?? DateTimeOffset.UtcNow);
             if (actions.Count > 0)
                 actions[^1] = actions[^1] with { LatestRefereeAfterSend = latestReferee };
         }
@@ -926,7 +1037,7 @@ internal sealed class ComposeMatchUdp(Func<CancellationToken, string[], Task<str
 /// <summary>Matches the owned controller API against fresh, actual referee packets from its shared Linux namespace.</summary>
 internal sealed class ComposeRefereeObservation(
     IRefereeCommandSource referee,
-    GameControllerStateClient api,
+    Func<CancellationToken, Task<GameControllerMatchSnapshot?>> readApiMatchState,
     string yellowTeam) : IRefereeLifecycleObservationSource
 {
     private long sequence;
@@ -938,7 +1049,8 @@ internal sealed class ComposeRefereeObservation(
         while (true)
         {
             var udp = await referee.WaitForChangeAsync(null, cancellationToken);
-            var state = await api.ReadMatchStateAsync(cancellationToken);
+            var state = await readApiMatchState(cancellationToken);
+            var apiAcquiredAtUtc = DateTimeOffset.UtcNow;
             if (udp.YellowTeamName == yellowTeam && udp.PacketTimestamp is { } timestamp &&
                 (previousPacketTimestamp is not { } previous || timestamp > previous) &&
                 state is not null && GameControllerStateMapping.TryParseStage(state.Stage, out var stage) &&
@@ -948,7 +1060,7 @@ internal sealed class ComposeRefereeObservation(
                 previousPacketTimestamp = timestamp;
                 sequence = checked(Math.Max(sequence, previousRequestSequence) + 1);
                 return new(sequence, udp, state.Command.ToString(), state.Phase.ToString(), state.Stage,
-                    state.StageTimeLeft, state);
+                    state.StageTimeLeft, state, apiAcquiredAtUtc);
             }
 
             await Task.Delay(100, cancellationToken);

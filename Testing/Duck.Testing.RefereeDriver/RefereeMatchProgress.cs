@@ -2,7 +2,8 @@ namespace Duck.Testing.RefereeDriver;
 
 public sealed record RefereeRunningSample(uint CommandCounter, ulong PacketTimestamp, string Stage,
     string RefereeCommand, string GameControllerPhase, TimeSpan StageTimeLeft,
-    string ApiCommand, long RequestSequence);
+    string ApiCommand, long RequestSequence, DateTimeOffset? UdpReceivedAtUtc = null,
+    DateTimeOffset? ApiAcquiredAtUtc = null);
 
 internal sealed record RefereeMatchProgressEvidence(RefereeRunningSample First, RefereeRunningSample Later);
 
@@ -73,7 +74,8 @@ internal sealed class RefereeMatchProgress
         }
 
         var sample = new RefereeRunningSample(observation.Udp.CommandCounter, packetTimestamp,
-            observation.ApiStage, command.ToString(), observation.ApiPhase, timeLeft, apiCommand, observation.RequestSequence);
+            observation.ApiStage, command.ToString(), observation.ApiPhase, timeLeft, apiCommand,
+            observation.RequestSequence, observation.Udp.ReceivedAtUtc, observation.ApiAcquiredAtUtc);
         if (first is null)
         {
             first = sample;

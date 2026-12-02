@@ -40,6 +40,7 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
         while (true)
         {
             var packet = await receiver.ReceiveAsync(cancellationToken);
+            var receivedAtUtc = DateTimeOffset.UtcNow;
             var referee = Referee.Parser.ParseFrom(packet.ToArray());
             if (previousCommandCounter is null ||
                 referee.CommandCounter > previousCommandCounter ||
@@ -57,7 +58,8 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
                     referee.DesignatedPosition is not null ? referee.DesignatedPosition.X : null,
                     referee.DesignatedPosition is not null ? referee.DesignatedPosition.Y : null,
                     referee.HasBlueTeamOnPositiveHalf ? referee.BlueTeamOnPositiveHalf : null,
-                    referee.HasStageTimeLeft ? referee.StageTimeLeft : null);
+                    referee.HasStageTimeLeft ? referee.StageTimeLeft : null,
+                    receivedAtUtc);
             }
         }
     }
