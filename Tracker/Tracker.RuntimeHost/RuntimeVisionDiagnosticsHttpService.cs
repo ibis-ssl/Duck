@@ -191,9 +191,13 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
                 return;
             }
 
-            context.Response.StatusCode = writeResult == MatchLoopWriteResult.Written
-                ? (int)HttpStatusCode.Accepted
-                : (int)HttpStatusCode.ServiceUnavailable;
+            context.Response.StatusCode = writeResult switch
+            {
+                MatchLoopWriteResult.Written or MatchLoopWriteResult.Duplicate => (int)HttpStatusCode.Accepted,
+                MatchLoopWriteResult.Conflict => (int)HttpStatusCode.Conflict,
+                MatchLoopWriteResult.Invalid => (int)HttpStatusCode.BadRequest,
+                _ => (int)HttpStatusCode.ServiceUnavailable,
+            };
             context.Response.Close();
         }
         catch (JsonException)
@@ -223,7 +227,7 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
         !string.IsNullOrWhiteSpace(settings["Testing:Diagnostics:MatchLoop:RunId"]) &&
         settings.GetValue<int?>("Testing:Diagnostics:Http:Port") is > 0 and <= 65535;
 
-    internal enum MatchLoopWriteResult { Invalid, WriterUnavailable, Written }
+    internal enum MatchLoopWriteResult { Invalid, WriterUnavailable, CapacityExceeded, Written, Duplicate, Conflict }
 
     internal static async Task<MatchLoopWriteResult> ReadAndWriteMatchLoopEventAsync(Stream input, int maximumBytes,
         CancellationToken cancellationToken, string? expectedRunId, IMatchLoopDiagnosticWriter writer)
@@ -241,9 +245,21 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
     {
         if (!IsValidMatchLoopEvent(root, expectedRunId, out observedAtUtc))
             return MatchLoopWriteResult.Invalid;
-        return writer.TryWriteMatchLoopDiagnostic(payload, observedAtUtc)
-            ? MatchLoopWriteResult.Written
-            : MatchLoopWriteResult.WriterUnavailable;
+        if (root.GetProperty("kind").GetString() == "match_outcome")
+            return writer.TryWriteMatchLoopDiagnostic(payload, observedAtUtc)
+                ? MatchLoopWriteResult.Written
+                : MatchLoopWriteResult.WriterUnavailable;
+
+        var id = new MatchLoopRecordId(expectedRunId!, root.GetProperty("loopName").GetString()!,
+            root.GetProperty("iteration").GetInt64());
+        return writer.TryWriteMatchLoopRecord(id, payload, observedAtUtc) switch
+        {
+            MatchLoopRecordWriteResult.Written => MatchLoopWriteResult.Written,
+            MatchLoopRecordWriteResult.Duplicate => MatchLoopWriteResult.Duplicate,
+            MatchLoopRecordWriteResult.Conflict => MatchLoopWriteResult.Conflict,
+            MatchLoopRecordWriteResult.CapacityExceeded => MatchLoopWriteResult.CapacityExceeded,
+            _ => MatchLoopWriteResult.WriterUnavailable,
+        };
     }
 
     internal static bool IsValidMatchLoopEvent(JsonElement root, string? expectedRunId,

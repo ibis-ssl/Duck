@@ -140,6 +140,13 @@ public sealed class RuntimeMatchLoopRequestPolicyTests
             WriteCount++;
             return true;
         }
+
+        public MatchLoopRecordWriteResult TryWriteMatchLoopRecord(MatchLoopRecordId recordId,
+            ReadOnlyMemory<byte> payload, DateTimeOffset observedAtUtc)
+        {
+            WriteCount++;
+            return MatchLoopRecordWriteResult.Written;
+        }
     }
 
     private sealed class NonCooperativeReadStream : Stream

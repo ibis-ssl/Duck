@@ -70,6 +70,26 @@ public sealed class RuntimeMatchLoopDiagnosticTests
                 RuntimeVisionDiagnosticsHttpService.WriteMatchLoopEvent(
                     loopJson.RootElement, runId, loopBytes, provider, out var capturedAt));
             Assert.Equal(observedAtUtc, capturedAt);
+            Assert.Equal(RuntimeVisionDiagnosticsHttpService.MatchLoopWriteResult.Duplicate,
+                RuntimeVisionDiagnosticsHttpService.WriteMatchLoopEvent(
+                    loopJson.RootElement, runId, loopBytes, provider, out _));
+
+            var conflictingLoopEvent = new
+            {
+                schemaVersion = 1,
+                kind = "loop",
+                runId,
+                loopName = record.LoopName,
+                iteration = record.Iteration,
+                matchOutcome = "in_progress",
+                observedAtUtc,
+                record = record with { Decision = "conflicting_payload" },
+            };
+            var conflictingLoopBytes = JsonSerializer.SerializeToUtf8Bytes(conflictingLoopEvent, options);
+            using var conflictingLoopJson = JsonDocument.Parse(conflictingLoopBytes);
+            Assert.Equal(RuntimeVisionDiagnosticsHttpService.MatchLoopWriteResult.Conflict,
+                RuntimeVisionDiagnosticsHttpService.WriteMatchLoopEvent(
+                    conflictingLoopJson.RootElement, runId, conflictingLoopBytes, provider, out _));
 
             var outcomeEvent = new
             {
@@ -121,6 +141,34 @@ public sealed class RuntimeMatchLoopDiagnosticTests
             using var outcomeDocument = JsonDocument.Parse(Encoding.UTF8.GetString(outcomeMessage.Data));
             Assert.Equal(runId, outcomeDocument.RootElement.GetProperty("runId").GetString());
             Assert.Equal(matchOutcome, outcomeDocument.RootElement.GetProperty("matchOutcome").GetString());
+        }
+        finally
+        {
+            provider.Dispose();
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void LedgerCapacityRefusesTheTypedRecordButKeepsOrdinaryDiagnosticsWritable()
+    {
+        var directory = Directory.CreateTempSubdirectory("duck-loop-ledger-capacity-");
+        var provider = new McapDiagnosticsLoggerProvider(directory.FullName);
+        try
+        {
+            var oversizedPayload = new byte[8 * 1024 * 1024 + 1];
+            var result = provider.TryWriteMatchLoopRecord(
+                new MatchLoopRecordId("capacity-test-run", "continuation", 1),
+                oversizedPayload, DateTimeOffset.UtcNow);
+            Assert.Equal(MatchLoopRecordWriteResult.CapacityExceeded, result);
+
+            provider.CreateLogger("RuntimeHost.Tests").LogInformation("ordinary diagnostic after typed ledger limit");
+            provider.Complete(hostSucceeded: true);
+
+            var path = Assert.Single(Directory.GetFiles(directory.FullName, "*.mcap"));
+            var reader = new McapReaderFactory(path);
+            Assert.NotEmpty(reader.ReadMessages(new McapMessageFilter { Topic = "/diagnostics" }));
+            Assert.Empty(reader.ReadMessages(new McapMessageFilter { Topic = "/duck/match/loop_diagnostic" }));
         }
         finally
         {

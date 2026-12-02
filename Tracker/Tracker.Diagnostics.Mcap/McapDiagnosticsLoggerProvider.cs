@@ -10,7 +10,10 @@ namespace Tracker.Diagnostics.Mcap;
 public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopDiagnosticWriter
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private const int MaximumMatchLoopRecordCount = 8192;
+    private const long MaximumMatchLoopPayloadBytes = 8L * 1024 * 1024;
     private readonly object gate = new();
+    private readonly Dictionary<MatchLoopRecordId, MatchLoopReceipt> matchLoopReceipts = new();
     private McapWriter? writer;
     private readonly string partialPath;
     private readonly string completedPath;
@@ -20,6 +23,7 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
     private readonly bool isFileOutput;
     private ulong sequence;
     private uint matchLoopSequence;
+    private long matchLoopPayloadBytes;
     private Exception? writeFailure;
     private Exception? matchLoopChannelFailure;
     private bool completionAttempted;
@@ -136,29 +140,82 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
 
         lock (gate)
         {
-            if (completionAttempted || writeFailure is not null || matchLoopChannelFailure is not null ||
-                matchLoopChannelId is not { } loopChannelId) return false;
-
-            if (!TryToUnixNanoseconds(observedAtUtc, out var logTime) ||
-                !TryToUnixNanoseconds(timeProvider.GetUtcNow(), out var publishTime))
-                return false;
-
-            try
-            {
-                var currentSequence = matchLoopSequence;
-                matchLoopSequence = checked(matchLoopSequence + 1);
-                var header = new McapMessageHeader(loopChannelId, currentSequence, logTime, publishTime);
-                (writer ?? throw new ObjectDisposedException(nameof(McapDiagnosticsLoggerProvider)))
-                    .WriteToKnownChannel(in header, payload.Span);
-                return true;
-            }
-            catch (Exception exceptionDuringWrite)
-            {
-                writeFailure = exceptionDuringWrite;
-                Console.Error.WriteLine($"Duck 試合ループ MCAP への書き込みに失敗しました。未完了ファイル: {partialPath}; error: {exceptionDuringWrite}");
-                return false;
-            }
+            return WriteMatchLoopDiagnosticLocked(payload.Span, observedAtUtc);
         }
+    }
+
+    /// <summary>同一 writer 起動世代で、ID と完全な UTF-8 payload を照合して一度だけ書く。</summary>
+    public MatchLoopRecordWriteResult TryWriteMatchLoopRecord(MatchLoopRecordId recordId,
+        ReadOnlyMemory<byte> payload, DateTimeOffset observedAtUtc)
+    {
+        if (string.IsNullOrWhiteSpace(recordId.RunId) || string.IsNullOrWhiteSpace(recordId.LoopName) ||
+            recordId.Iteration < 1 || payload.IsEmpty)
+            return MatchLoopRecordWriteResult.Failed;
+
+        lock (gate)
+        {
+            if (completionAttempted || writeFailure is not null || matchLoopChannelFailure is not null ||
+                matchLoopChannelId is null || writer is null)
+                return MatchLoopRecordWriteResult.Failed;
+
+            if (matchLoopReceipts.TryGetValue(recordId, out var existing))
+            {
+                if (!existing.IsAccepted) return MatchLoopRecordWriteResult.Failed;
+                return payload.Span.SequenceEqual(existing.Payload)
+                    ? MatchLoopRecordWriteResult.Duplicate
+                    : MatchLoopRecordWriteResult.Conflict;
+            }
+
+            if (matchLoopReceipts.Count >= MaximumMatchLoopRecordCount ||
+                payload.Length > MaximumMatchLoopPayloadBytes - matchLoopPayloadBytes)
+                return MatchLoopRecordWriteResult.CapacityExceeded;
+
+            // Copy and reserve before touching MCAP. The gate keeps this provisional entry private.
+            var receipt = new MatchLoopReceipt(payload.ToArray());
+            matchLoopReceipts.Add(recordId, receipt);
+            matchLoopPayloadBytes += receipt.Payload.Length;
+            if (!WriteMatchLoopDiagnosticLocked(receipt.Payload, observedAtUtc))
+            {
+                matchLoopReceipts.Remove(recordId);
+                matchLoopPayloadBytes -= receipt.Payload.Length;
+                return MatchLoopRecordWriteResult.Failed;
+            }
+
+            // No allocation is needed after the synchronous MCAP write succeeds.
+            receipt.IsAccepted = true;
+            return MatchLoopRecordWriteResult.Written;
+        }
+    }
+
+    private bool WriteMatchLoopDiagnosticLocked(ReadOnlySpan<byte> payload, DateTimeOffset observedAtUtc)
+    {
+        if (payload.IsEmpty || completionAttempted || writeFailure is not null || matchLoopChannelFailure is not null ||
+            matchLoopChannelId is not { } loopChannelId) return false;
+        if (!TryToUnixNanoseconds(observedAtUtc, out var logTime) ||
+            !TryToUnixNanoseconds(timeProvider.GetUtcNow(), out var publishTime))
+            return false;
+
+        try
+        {
+            var currentSequence = matchLoopSequence;
+            matchLoopSequence = checked(matchLoopSequence + 1);
+            var header = new McapMessageHeader(loopChannelId, currentSequence, logTime, publishTime);
+            (writer ?? throw new ObjectDisposedException(nameof(McapDiagnosticsLoggerProvider)))
+                .WriteToKnownChannel(in header, payload);
+            return true;
+        }
+        catch (Exception exceptionDuringWrite)
+        {
+            writeFailure = exceptionDuringWrite;
+            Console.Error.WriteLine($"Duck 試合ループ MCAP への書き込みに失敗しました。未完了ファイル: {partialPath}; error: {exceptionDuringWrite}");
+            return false;
+        }
+    }
+
+    private sealed class MatchLoopReceipt(byte[] payload)
+    {
+        public byte[] Payload { get; } = payload;
+        public bool IsAccepted { get; set; }
     }
 
     /// <summary>
