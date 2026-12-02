@@ -255,7 +255,7 @@ public sealed class GameControllerStateTransportTests
     }
 
     [Fact]
-    public async Task ContinuationReadDiagnosticDistinguishesInternalDeadlineMalformedJsonAndExternalCancellation()
+    public async Task ContinuationReadDiagnosticDistinguishesInternalDeadline()
     {
         var clock = new ManualReadClock();
         var release = NewSignal();
@@ -272,16 +272,27 @@ public sealed class GameControllerStateTransportTests
         Assert.Equal(GameControllerStateReadDiagnosticKind.InternalDeadlineExceeded,
             Assert.Single(deadlineEvents).Kind);
         AssertClosedWithoutWrites(deadlineSocket);
+    }
 
+    [Fact]
+    public async Task ContinuationReadDiagnosticDistinguishesMalformedJson()
+    {
         var malformedEvents = new List<GameControllerStateReadDiagnostic>();
         using var malformedSocket = new ScriptedSocket(new Frame(Encoding.UTF8.GetBytes("{")));
         var malformed = await CreateClient(malformedSocket, onReadDiagnostic: malformedEvents.Add)
             .ReadContinuationStateWithTimingAsync(CancellationToken.None);
         Assert.Null(malformed.State);
+        Assert.Null(malformed.AcquiredAtUtc);
+        Assert.Equal(GameControllerStateReadDiagnosticKind.MalformedJson, malformed.DiagnosticKind);
+        Assert.NotNull(malformed.FailureObservedAtUtc);
         Assert.Equal(GameControllerStateReadDiagnosticKind.MalformedJson,
             Assert.Single(malformedEvents).Kind);
         AssertClosedWithoutWrites(malformedSocket);
+    }
 
+    [Fact]
+    public async Task ContinuationReadDiagnosticDistinguishesExternalCancellation()
+    {
         var cancellationRelease = NewSignal();
         using var cancellation = new CancellationTokenSource();
         using var cancellationSocket = new ScriptedSocket(
@@ -294,8 +305,8 @@ public sealed class GameControllerStateTransportTests
             await cancellationSocket.ReceiveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await cancellation.CancelAsync();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancellationRead);
-            Assert.Equal(GameControllerStateReadDiagnosticKind.ExternalCancellation,
-                Assert.Single(cancellationEvents).Kind);
+            var cancellationDiagnostic = Assert.Single(cancellationEvents);
+            Assert.Equal(GameControllerStateReadDiagnosticKind.ExternalCancellation, cancellationDiagnostic.Kind);
             AssertClosedWithoutWrites(cancellationSocket);
         }
         finally
