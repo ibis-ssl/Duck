@@ -14,12 +14,12 @@ public static class RecordingMcapReader
     /// <summary>録画用の完成済み MCAP を読み込む。partial や診断 MCAP は受け付けない。</summary>
     public static RecordingMcapSnapshot Read(string path)
     {
-        return ReadCore(path, allowPartialPath: false, verifyRecalculation: true);
+        return ReadCore(path, allowPartialPath: false);
     }
 
-    /// <summary>Read saved results without executing the tracking engine.</summary>
+    /// <summary>Read saved results after verifying the recording against its recorded inputs.</summary>
     public static RecordingMcapSnapshot ReadForPlayback(string path) =>
-        ReadCore(path, allowPartialPath: false, verifyRecalculation: false);
+        ReadCore(path, allowPartialPath: false);
 
     /// <summary>Validate match recordings selected through diagnostics.</summary>
     public static void ValidateIfRecording(string path, McapReaderFactory reader)
@@ -35,10 +35,10 @@ public static class RecordingMcapReader
 
     internal static RecordingMcapSnapshot ValidateCompletedPartial(string path)
     {
-        return ReadCore(path, allowPartialPath: true, verifyRecalculation: true);
+        return ReadCore(path, allowPartialPath: true);
     }
 
-    private static RecordingMcapSnapshot ReadCore(string path, bool allowPartialPath, bool verifyRecalculation)
+    private static RecordingMcapSnapshot ReadCore(string path, bool allowPartialPath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (!allowPartialPath && path.EndsWith(".mcap.partial", StringComparison.OrdinalIgnoreCase))
@@ -354,14 +354,7 @@ public static class RecordingMcapReader
                 Results = results,
             };
             ValidateResults(snapshot);
-            if (verifyRecalculation)
-            {
-                RecordingMcapReplayContractValidator.Validate(snapshot);
-            }
-            else
-            {
-                RecordingMcapReplayContractValidator.ValidateInputContract(snapshot);
-            }
+            RecordingMcapReplayContractValidator.Validate(snapshot);
             return snapshot;
         }
         catch (InvalidDataException)

@@ -12,7 +12,7 @@ public static class RecordingMcapReplayContractValidator
         ValidateGeometryResetEvents(recording, settingsByGeneration);
     }
 
-    internal static IReadOnlyDictionary<string, TrackerEngineSettings> ValidateInputContract(RecordingMcapSnapshot recording)
+    private static IReadOnlyDictionary<string, TrackerEngineSettings> ValidateInputContract(RecordingMcapSnapshot recording)
     {
         ArgumentNullException.ThrowIfNull(recording);
         if (recording.PacketContexts.Any(context =>

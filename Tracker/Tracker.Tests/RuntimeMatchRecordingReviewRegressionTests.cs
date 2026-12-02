@@ -101,6 +101,7 @@ public sealed class RuntimeMatchRecordingReviewRegressionTests
     [InlineData("settings")]
     [InlineData("geometry-updated")]
     [InlineData("geometry-reset")]
+    [InlineData("geometry-reset-both")]
     public async Task MissingRecordingInformation_IsRejectedForTheSameReasonByAllThreePaths(string missing)
     {
         using var fixture = new RuntimeFixture();
@@ -115,10 +116,26 @@ public sealed class RuntimeMatchRecordingReviewRegressionTests
         }
         else
         {
-            controls = controls.Where(item => item.EngineUpdateOrder != 3 || item.EventKind != missing).ToArray();
+            var omittedEvent = missing == "geometry-reset-both" ? "geometry-reset" : missing;
+            controls = controls.Where(item => item.EngineUpdateOrder != 3 || item.EventKind != omittedEvent).ToArray();
         }
 
-        var invalid = original with { EffectiveConfigurations = [configuration], ControlEvents = controls };
+        var results = original.Results;
+        if (missing == "geometry-reset-both")
+        {
+            var update = Assert.Single(results, result => result.EngineUpdateOrder == 3);
+            Assert.Contains(update.Events, item => item.Kind == TrackerEventKind.GeometryReset);
+            results = results.Select(result => result.EngineUpdateOrder == 3
+                ? result with { Events = result.Events.Where(item => item.Kind != TrackerEventKind.GeometryReset).ToArray() }
+                : result).ToArray();
+        }
+
+        var invalid = original with
+        {
+            EffectiveConfigurations = [configuration],
+            ControlEvents = controls,
+            Results = results,
+        };
         var diagnostics = new TrackerDiagnosticsLogReader(Options.Create(new VisionReceiverOptions()),
             new TrackerDiagnosticsOptions { DirectoryPath = fixture.DirectoryPath });
         var intact = Path.Combine(fixture.DirectoryPath, "control.mcap");
@@ -151,10 +168,12 @@ public sealed class RuntimeMatchRecordingReviewRegressionTests
 
         var completionError = Assert.Throws<InvalidDataException>(() => completion.Complete(original.Manifest.StoppedAtUtc));
         Assert.False(File.Exists(attempted));
-        var playbackError = Assert.Throws<InvalidDataException>(() =>
+        var playbackError = Record.Exception(() =>
             CaptureReplayCommand.Run(["--capture", bad], TextWriter.Null, TextWriter.Null));
-        Assert.Equal(completionError.Message, playbackError.Message);
-        Assert.Equal(completionError.Message, diagnostics.ReadFile(bad).Error);
+        var diagnosticError = diagnostics.ReadFile(bad).Error;
+        Assert.True(playbackError is InvalidDataException && playbackError.Message == completionError.Message
+            && diagnosticError == completionError.Message,
+            $"Completion: {completionError.Message}; playback: {playbackError?.Message ?? "accepted"}; diagnostics: {diagnosticError ?? "accepted"}");
     }
 
     // NR-177-03: a datagram arrives while the start boundary is draining shape A.
