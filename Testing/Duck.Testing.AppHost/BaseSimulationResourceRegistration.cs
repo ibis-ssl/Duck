@@ -253,7 +253,7 @@ internal static class BaseSimulationResourceRegistration
                 builder,
                 "game-controller",
                 "game-controller",
-                options.MatchMode ? "robocupssl/ssl-game-controller:latest" : "robocupssl/ssl-game-controller:3.20.3",
+                options.MatchMode ? "robocupssl/ssl-game-controller:latest" : FixedMatchDocker.GameControllerReference,
                 command:
                 [
                     "-visionAddress", "224.5.23.2:10020",
@@ -277,7 +277,7 @@ internal static class BaseSimulationResourceRegistration
                 builder,
                 new DockerContainerSpec(
                     "game-controller",
-                    options.MatchMode ? "robocupssl/ssl-game-controller:latest" : "robocupssl/ssl-game-controller:3.20.3",
+                    options.MatchMode ? "robocupssl/ssl-game-controller:latest" : FixedMatchDocker.GameControllerReference,
                     [
                         "-visionAddress", "224.5.23.2:10020",
                         "-trackerAddress", "224.5.23.2:11010",
@@ -308,7 +308,7 @@ internal static class BaseSimulationResourceRegistration
             gameController = AsResourceBuilder(builder, builder.AddDockerWrapper(
                 new DockerContainerSpec(
                     "game-controller",
-                    options.MatchMode ? "robocupssl/ssl-game-controller:latest" : "robocupssl/ssl-game-controller:3.20.3",
+                    options.MatchMode ? "robocupssl/ssl-game-controller:latest" : FixedMatchDocker.GameControllerReference,
                     [
                         "-visionAddress", "224.5.23.2:10020",
                         "-trackerAddress", "224.5.23.2:11010",

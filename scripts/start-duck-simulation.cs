@@ -51,12 +51,17 @@ static class Launcher
 
             var gitEnvironment = CreateRestrictedGitEnvironment();
             string? preparedEngineId = null;
+            string[] appHostArguments = [];
             if (options.PrepareMissing)
             {
+                FixedMatchDocker.ImageSettings? settings = null;
                 async Task<(int, string, string)> RunDocker(string[] arguments) =>
                     await CaptureAsync(docker, ["--context", FixedMatchDocker.DockerContext, .. arguments], root, null);
                 async Task<MatchPreparationPlan> InspectPlan()
                 {
+                    settings = FixedMatchDocker.ResolveLauncherImageSettings(root,
+                        Environment.GetEnvironmentVariables().Cast<System.Collections.DictionaryEntry>()
+                            .Select(entry => new KeyValuePair<string, string?>((string)entry.Key, (string?)entry.Value)));
                     var targets = await InspectProtoPreparationTargetsAsync(root, gitEnvironment);
                     FixedMatchDocker.VerifyTransferDockerfile(Path.Combine(root, TransferProjectDirectory));
                     var activeContext = await CaptureAsync(docker, ["context", "show"], root, null);
@@ -71,6 +76,7 @@ static class Launcher
                         fetchMissing: FetchProtoStoreAsync, approvedTargets: targets),
                     plan => FixedMatchDocker.AcquireAsync(RunDocker, plan),
                     () => Console.IsInputRedirected, Console.ReadLine, Console.WriteLine);
+                appHostArguments = settings!.CreateAppHostArguments();
             }
             else
                 await PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment);
@@ -171,7 +177,7 @@ static class Launcher
                 : "Docker context and Engine ID are resolved by AppHost; match settings and browser actions remain manual.");
             var logPath = Path.Combine(artifactDirectory, $"apphost-{launchId}.stdout-stderr.log");
             environment["DUCK_LAUNCHER_REDIRECTED_OUTPUT"] = "1";
-            var exit = await RunLoggedAsync(appHostExe, [], root, environment, logPath,
+            var exit = await RunLoggedAsync(appHostExe, appHostArguments, root, environment, logPath,
                 CreateFailureCleanup(options.Persistent, () => StopPersistentAsync(docker, stackId)));
             if (exit != 0)
             {
@@ -349,6 +355,13 @@ static class Launcher
             await prepareProto(plan.Proto);
         if (plan.Docker.Missing.Length > 0)
             await acquireDocker(plan.Docker);
+        if (plan.Proto.Length > 0 || plan.Docker.Missing.Length > 0)
+        {
+            var final = await inspect();
+            if (final.Proto.Length != 0 || final.Docker.Missing.Length != 0 || final.Docker.Engine != plan.Docker.Engine ||
+                !FixedMatchDocker.MatchesApprovedReferences(plan.Docker, final.Docker, plan.Docker.Missing.Length))
+                throw new InvalidOperationException("Fixed Proto or Docker inputs changed or are missing after preparation. Check the remaining inputs and rerun interactively.");
+        }
         return plan.Docker.EngineId;
     }
 
@@ -375,11 +388,12 @@ static class Launcher
 
             var current = await inspect();
             if (plan.Proto.SequenceEqual(current.Proto) && plan.Docker.Missing.SequenceEqual(current.Docker.Missing) &&
-                plan.Docker.Engine == current.Docker.Engine && plan.Docker.Registry == current.Docker.Registry)
+                plan.Docker.Engine == current.Docker.Engine && plan.Docker.Registry == current.Docker.Registry &&
+                plan.Docker.References.SequenceEqual(current.Docker.References))
                 return current;
-            writeLine(current.Proto.Length == 0 && current.Docker.Missing.Length == 0
-                ? "The preparation plan changed. All fixed inputs are now available."
-                : "The preparation plan changed. No inputs have been acquired. Review the updated plan.");
+            if (current.Proto.Length == 0 && current.Docker.Missing.Length == 0)
+                throw new InvalidOperationException($"The preparation plan changed. All fixed inputs are now available. Run again to start the match. {retry}");
+            writeLine("The preparation plan changed. No inputs have been acquired. Review the updated plan.");
             plan = current;
         }
         return plan;
@@ -1530,7 +1544,7 @@ static class Launcher
     }
 
     /// <summary>パスとすべての祖先を検査し、検査できた不在と不正・読取不能な状態を区別します。</summary>
-    private static FileAttributes? GetInspectedPathAttributes(string path, string description,
+    internal static FileAttributes? GetInspectedPathAttributes(string path, string description,
         Func<string, FileAttributes>? inspectAttributes = null)
     {
         var fullPath = Path.GetFullPath(path);
@@ -1945,6 +1959,82 @@ internal static class FixedMatchDocker
     internal const string Cm4Tag = "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a";
     internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d";
     internal const string DockerContext = "desktop-linux";
+    internal const string GameControllerReference = "robocupssl/ssl-game-controller:3.20.3";
+
+    private const string SimulatorTagKey = "Testing:Simulator:ImageTag";
+    private const string Cm4TagKey = "Testing:Cm4Sim:ImageTag";
+    private const string CraneTagKey = "Testing:Crane:ImageTag";
+
+    internal sealed record ImageSettings(string Simulator, string Cm4, string Crane)
+    {
+        internal string[] CreateAppHostArguments() =>
+            [$"--{SimulatorTagKey}={Simulator}", $"--{Cm4TagKey}={Cm4}", $"--{CraneTagKey}={Crane}",
+                "--Testing:Mode=base", "--Testing:Crane:Planner=visibility_graph"];
+    }
+
+    internal static ImageSettings ResolveStandardImageSettings(Func<string, string?> read)
+    {
+        static string RequireFixedTag(string key, string expected, string? configured)
+        {
+            if (configured is not null && configured != expected)
+                throw new InvalidDataException($"Configuration '{key}' differs from the fixed tag '{expected}'. Remove the override and rerun preparation.");
+            return expected;
+        }
+
+        return new(RequireFixedTag(SimulatorTagKey, SimulatorTag, read(SimulatorTagKey)),
+            RequireFixedTag(Cm4TagKey, Cm4Tag, read(Cm4TagKey)),
+            RequireFixedTag(CraneTagKey, CraneTag, read(CraneTagKey)));
+    }
+
+#if !DUCK_APPHOST
+    internal static ImageSettings ResolveLauncherImageSettings(string root, IEnumerable<KeyValuePair<string, string?>> environment,
+        Func<string, string, EnumerationOptions, IEnumerable<string>>? enumerate = null)
+    {
+        enumerate ??= Directory.EnumerateFileSystemEntries;
+        var settings = environment.ToLookup(entry => entry.Key.Replace("__", ":", StringComparison.Ordinal),
+            entry => entry.Value, StringComparer.OrdinalIgnoreCase);
+        string? Read(string key)
+        {
+            var values = settings[key].Distinct(StringComparer.Ordinal).ToArray();
+            if (values.Length > 1)
+                throw new InvalidDataException($"Configuration '{key}' has conflicting environment entries. Remove the ambiguity and rerun preparation.");
+            return values.SingleOrDefault();
+        }
+
+        // The standalone launcher cannot evaluate arbitrary AppHost configuration providers before the build.
+        // Reject alternate roots and local JSON sources before resolving the standard defaults and environment.
+        foreach (var key in new[] { "DOTNET_CONTENTROOT", "ASPNETCORE_CONTENTROOT", "CONTENTROOT" })
+            if (Read(key) is not null)
+                throw new InvalidDataException($"Configuration '{key}' overrides the AppHost content root. Remove it and rerun preparation.");
+        foreach (var directory in new[] { root, Path.Combine(root, "Testing", "Duck.Testing.AppHost"),
+            Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0") })
+        {
+            string? file;
+            try
+            {
+                var attributes = Launcher.GetInspectedPathAttributes(directory, "AppHost settings directory");
+                if (attributes is null && directory != root)
+                    continue;
+                if (attributes is null || (attributes.Value & FileAttributes.Directory) == 0)
+                    throw new InvalidOperationException("The expected directory is missing or is not a directory.");
+
+                file = enumerate(directory, "appsettings*.json",
+                    new EnumerationOptions { MatchCasing = MatchCasing.CaseInsensitive, AttributesToSkip = 0, IgnoreInaccessible = false })
+                    .FirstOrDefault();
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or ArgumentException or InvalidOperationException or NotSupportedException)
+            {
+                throw new InvalidDataException($"Cannot inspect AppHost settings in '{directory}': {ex.Message} Check that the directory can be listed and rerun preparation.", ex);
+            }
+            if (file is not null)
+                throw new InvalidDataException($"Cannot resolve AppHost image settings with '{file}'. Remove the local settings source and rerun preparation.");
+        }
+        // Host-prefixed values may also flow into application configuration.
+        ResolveStandardImageSettings(key => Read($"DOTNET_{key}"));
+        ResolveStandardImageSettings(key => Read($"ASPNETCORE_{key}"));
+        return ResolveStandardImageSettings(Read);
+    }
+#endif
 
     internal sealed record FixedImage(string Service, string Reference, string PinnedReference, string PlatformDigest);
 
@@ -1956,7 +2046,7 @@ internal static class FixedMatchDocker
         new("cm4-sim", $"ghcr.io/ibis-ssl/orion-cm4-sim:{Cm4Tag}",
             "ghcr.io/ibis-ssl/orion-cm4-sim@sha256:aef193194cce7c1c3729ac344065945b3d92c0a7ccdca0d5036cc472a8bfa61a",
             "sha256:e67b773e8b1391d755ec93d4dce30af074481fe02c1cdca21754aa1273c6223b"),
-        new("game-controller", "robocupssl/ssl-game-controller:3.20.3",
+        new("game-controller", GameControllerReference,
             "robocupssl/ssl-game-controller@sha256:d62d772de063c2951f600a0b7898803f97822f4f46a412a731e42f7d82a99dc7",
             "sha256:bd0d621373098bbf6f27243a2c1b9a219d6402a96dd30b9825ded5258c106721"),
         new("crane", $"ghcr.io/ibis-ssl/crane:{CraneTag}",
@@ -2006,8 +2096,10 @@ internal static class FixedMatchDocker
     internal delegate Task<(int ExitCode, string Stdout, string Stderr)> RunCommand(string[] arguments);
     internal sealed record ImageEvidence(string Service, string Reference, string DefaultImageId, string Platform,
         string[] RepoDigests, string? PlatformDigest, string PlatformImageId);
+    internal sealed record ReferenceState(string Reference, string DefaultId, string PlatformId, string Digests);
     internal sealed record Inspection(string Engine, string Registry, FixedImage[] Missing, ImageEvidence[] Present)
     {
+        internal ReferenceState[] References { get; init; } = [];
         internal string EngineId => Engine.Split('|')[0];
     }
 
@@ -2034,6 +2126,7 @@ internal static class FixedMatchDocker
 
         var missing = new List<FixedImage>();
         var present = new List<ImageEvidence>();
+        var references = new List<ReferenceState>();
         async Task<ImageEvidence?> InspectIfPresent(FixedImage image, string reference)
         {
             var result = await run(["image", "inspect", "--format", "{{json .}}", reference]);
@@ -2049,6 +2142,8 @@ internal static class FixedMatchDocker
             {
                 var evidence = await InspectImageAsync(run, image.Service, reference, strict: true);
                 VerifyFixedImage(image, evidence);
+                references.Add(new(reference, evidence.DefaultImageId, evidence.PlatformImageId,
+                    string.Join("|", evidence.RepoDigests.Order(StringComparer.Ordinal))));
                 return evidence;
             }
             catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or InvalidDataException)
@@ -2073,7 +2168,7 @@ internal static class FixedMatchDocker
             VerifyOfficialRegistryConfiguration(registry);
         if (await ReadAsync(run, EngineInfo) != engine)
             throw new InvalidOperationException("Docker engine changed during inspection. Select the original engine and retry.");
-        return new(engine, registry, missing.ToArray(), present.ToArray());
+        return new(engine, registry, missing.ToArray(), present.ToArray()) { References = references.ToArray() };
     }
 
     internal static async Task<ImageEvidence> InspectImageAsync(RunCommand run, string service, string reference, bool strict)
@@ -2106,25 +2201,27 @@ internal static class FixedMatchDocker
     }
 
 #if !DUCK_APPHOST
+    internal static bool MatchesApprovedReferences(Inspection approved, Inspection current, int acquiredCount)
+    {
+        // Only pinned references fetched by this invocation may have been added.
+        var acquired = approved.Missing.Take(acquiredCount).Select(image => image.PinnedReference).ToHashSet(StringComparer.Ordinal);
+        return current.References.Where(item => !acquired.Contains(item.Reference)).SequenceEqual(approved.References);
+    }
+
     internal static async Task AcquireAsync(RunCommand run, Inspection approved)
     {
-        var current = await InspectAsync(run, approved.EngineId);
-        if (current.Engine != approved.Engine || current.Registry != approved.Registry ||
-            !current.Missing.SequenceEqual(approved.Missing))
-            throw new InvalidOperationException("Docker preparation plan changed. Rerun interactively to review the new plan.");
-        if (approved.Missing.Length == 0)
-            return;
-
-        foreach (var image in approved.Missing)
+        for (var index = 0; index < approved.Missing.Length; index++)
         {
-            if (await ReadAsync(run, EngineInfo) != approved.Engine || await ReadAsync(run, RegistryInfo) != approved.Registry)
-                throw new InvalidOperationException("Docker destination or registry changed. Rerun interactively to review a new plan.");
+            var current = await InspectAsync(run, approved.EngineId);
+            if (current.Engine != approved.Engine || current.Registry != approved.Registry ||
+                !current.Missing.SequenceEqual(approved.Missing.Skip(index)) ||
+                !MatchesApprovedReferences(approved, current, index))
+                throw new InvalidOperationException("Docker preparation plan or local references changed. Rerun interactively to review the new plan.");
+
+            var image = approved.Missing[index];
             await ReadAsync(run, ["pull", "--platform", "linux/amd64", image.PinnedReference]);
             VerifyFixedImage(image, await InspectImageAsync(run, image.Service, image.PinnedReference, strict: true));
         }
-        var final = await InspectAsync(run, approved.EngineId);
-        if (final.Engine != approved.Engine || final.Missing.Length != 0)
-            throw new InvalidOperationException("Docker inputs changed during preparation. Rerun interactively to review a new plan.");
     }
 #endif
 }
