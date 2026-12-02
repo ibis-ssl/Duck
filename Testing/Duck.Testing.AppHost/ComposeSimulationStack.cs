@@ -76,7 +76,8 @@ internal sealed class ComposeServiceDefinition(
     IReadOnlyList<string> dependsOn,
     string? entrypoint,
     bool usesBridgeNetwork,
-    string? buildContext)
+    string? buildContext,
+    string? sharePidNamespaceWith = null)
 {
     /// <summary>Aspire に登録した Compose サービスのリソースです。</summary>
     public ComposeServiceResource Resource { get; } = resource;
@@ -100,6 +101,7 @@ internal sealed class ComposeServiceDefinition(
     public string? Entrypoint { get; } = entrypoint;
     /// <summary>サービスが専用のブリッジネットワークを使用するかどうかを示します。</summary>
     public bool UsesBridgeNetwork { get; } = usesBridgeNetwork;
+    public string? SharePidNamespaceWith { get; } = sharePidNamespaceWith;
 }
 
 /// <summary>Compose プロジェクト、サービス、ポート公開の設定とマニフェスト生成を管理します。</summary>
@@ -207,10 +209,17 @@ internal sealed class ComposeSimulationStack(
         string? entrypoint = null,
         IEnumerable<string>? dependsOn = null,
         bool usesBridgeNetwork = false,
-        string? buildContext = null)
+        string? buildContext = null,
+        string? sharePidNamespaceWith = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ValidateServiceName(serviceName);
+        if (sharePidNamespaceWith is not null)
+        {
+            ValidateServiceName(sharePidNamespaceWith);
+            if (sharePidNamespaceWith == serviceName || !services.Any(service => service.ServiceName == sharePidNamespaceWith))
+                throw new ArgumentException("PID namespace owner must be a previously registered distinct service.");
+        }
         if ((image is null) == (buildContext is null))
             throw new ArgumentException("A Compose service requires either a fixed image or a local build context.");
         var resource = new ComposeServiceResource(resourceName);
@@ -248,10 +257,11 @@ internal sealed class ComposeSimulationStack(
                 ?? new Dictionary<string, string>(StringComparer.Ordinal),
             mounts?.ToArray() ?? [],
             !isOwner && !usesBridgeNetwork,
-            dependsOn?.ToArray() ?? (isOwner ? [] : [OwnerServiceName]),
+            (dependsOn?.ToArray() ?? (isOwner ? [] : [OwnerServiceName])).Concat(sharePidNamespaceWith is null ? [] : new[] { sharePidNamespaceWith }).Distinct().ToArray(),
             entrypoint,
             usesBridgeNetwork,
-            buildContext));
+            buildContext,
+            sharePidNamespaceWith));
         return resource;
     }
 
@@ -357,6 +367,8 @@ internal sealed class ComposeSimulationStack(
             {
                 yaml.AppendLine("    network_mode: \"host\"");
             }
+            if (service.SharePidNamespaceWith is { } pidOwner)
+                yaml.Append("    pid: ").Append(Quote($"service:{pidOwner}")).Append('\n');
             if (service.DependsOn.Count > 0)
             {
                 yaml.AppendLine("    depends_on:");

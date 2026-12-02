@@ -7,8 +7,11 @@ using Duck.Testing.DevelopmentUdpTransfer;
 if (!OperatingSystem.IsLinux())
     throw new PlatformNotSupportedException("The container entry point requires Linux.");
 
-if (args is ["--send-simulator-control", var encoded])
+if (args.Length is 2 or 4 or 6 && args[0] == "--send-simulator-control" &&
+    (args.Length == 2 || args[2] == "--expected-netns") &&
+    (args.Length != 6 || args[4] == "--expected-pidns"))
 {
+    var encoded = args[1];
     byte[] datagram;
     try { datagram = Convert.FromBase64String(encoded); }
     catch (FormatException)
@@ -22,6 +25,20 @@ if (args is ["--send-simulator-control", var encoded])
         return 2;
     }
 
+    // The guarded match path pins the transfer container and verifies the network namespace
+    // inside the actual dispatch process before opening the socket.
+    if (args.Length >= 4 && !UdpTransfer.MatchesNetworkNamespace(args[3], new FileInfo("/proc/self/ns/net").LinkTarget))
+    {
+        Console.Error.WriteLine("Simulator control namespace did not match the verified test namespace.");
+        return 3;
+    }
+    // Linux terminates all members of the target PID namespace when its init dies.
+    // A replacement Simulator cannot inherit the old transfer process's PID namespace.
+    if (args.Length == 6 && !UdpTransfer.MatchesProcessNamespace(args[5], new FileInfo("/proc/self/ns/pid").LinkTarget))
+    {
+        Console.Error.WriteLine("Simulator control process namespace did not match the verified Simulator.");
+        return 3;
+    }
     using var sender = new UdpClient(AddressFamily.InterNetwork);
     await sender.SendAsync(datagram, new IPEndPoint(IPAddress.Loopback, 10300));
     return 0;
@@ -36,7 +53,7 @@ IPEndPoint? probeEndpoint = args is ["--observe", var kind] ? kind switch
 } : null;
 if (args.Length > 0 && probeEndpoint is null)
 {
-    Console.Error.WriteLine("Expected --observe vision|tracker|referee or --send-simulator-control <base64>.");
+    Console.Error.WriteLine("Expected --observe vision|tracker|referee or --send-simulator-control <base64> [--expected-netns net:[inode] [--expected-pidns pid:[inode]]].");
     return 2;
 }
 
