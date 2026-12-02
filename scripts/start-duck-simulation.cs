@@ -19,8 +19,9 @@ static class Launcher
     private const string StackLockName = "duck-aspire-stack.lock";
     internal const int MaximumMatchHalfSeconds = 300;
     internal const int DefaultMatchHalfTimeSeconds = 2;
+    internal const int ShortMatchMaximumDurationSeconds = 300;
     // 10分の試合時計に、時計停止中の進行余裕を加えた有限の3倍枠。
-    internal const string MatchMaximumDuration = "00:30:00";
+    internal const int NormalMatchMaximumDurationSeconds = 1800;
     private const string TransferProjectDirectory = "Testing/Duck.Testing.DevelopmentUdpTransfer";
     private static readonly ProtoSubmodule[] RequiredProtoSubmodules =
     [
@@ -83,7 +84,8 @@ static class Launcher
             if (options.PlayMatch)
                 await File.AppendAllLinesAsync(Path.Combine(artifactDirectory, $"startup-mode-{launchId}.txt"),
                     [$"source_commit={sourceCommit}", $"match_half_seconds={options.HalfSeconds}",
-                        $"match_half_time_seconds={options.HalfTimeSeconds}", "match_maximum_duration_seconds=1800",
+                        $"match_half_time_seconds={options.HalfTimeSeconds}",
+                        $"match_maximum_duration_seconds={options.MatchMaximumDurationSeconds}",
                         .. RequiredProtoSubmodules.Select(submodule => $"proto_{submodule.Name}={submodule.Commit}")]);
 
             var appHostProject = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "Duck.Testing.AppHost.csproj");
@@ -1515,6 +1517,10 @@ static class Launcher
     internal sealed record Options(bool Persistent, bool StopPersistent, bool HostRuntime, string StackId, bool PlayMatch = false, int HalfSeconds = 45)
     {
         public int HalfTimeSeconds { get; init; } = DefaultMatchHalfTimeSeconds;
+        public int MatchMaximumDurationSeconds => HalfSeconds <= 148 && (2 * HalfSeconds) + HalfTimeSeconds <= ShortMatchMaximumDurationSeconds
+            ? ShortMatchMaximumDurationSeconds
+            : NormalMatchMaximumDurationSeconds;
+        public string MatchMaximumDuration => TimeSpan.FromSeconds(MatchMaximumDurationSeconds).ToString("c", System.Globalization.CultureInfo.InvariantCulture);
         /// <summary>コマンドライン引数を検証し、起動オプションに変換します。</summary>
         /// <param name="args">起動モードやスタック ID を指定する引数です。</param>
         /// <returns>検証済みの起動オプションです。</returns>
@@ -1591,6 +1597,6 @@ static class Launcher
 
         environment["Testing__WindowsMatch__HalfSeconds"] = options.HalfSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
         environment["Testing__WindowsMatch__HalfTimeSeconds"] = options.HalfTimeSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        environment["MatchController__MaximumDuration"] = MatchMaximumDuration;
+        environment["Testing__WindowsMatch__MaximumDuration"] = options.MatchMaximumDuration;
     }
 }

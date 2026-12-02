@@ -1078,8 +1078,8 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
             new DockerComposeCommandRunner(), deadline.Token);
         var gameControllerEndpoint = ((IResourceWithEndpoints)gameController.Resource).GetEndpoint("game-controller-control");
         var healthEndpoint = ((IResourceWithEndpoints)duck.Resource).GetEndpoint("vision-health");
-        builder.Services.AddHostedService(services => new WindowsDevelopmentMatch(
-            stack, gameControllerEndpoint, duck.Resource.Name, healthEndpoint,
+        builder.Services.AddHostedService(services => WindowsDevelopmentMatch.CreateFromConfiguration(
+            builder.Configuration, stack, gameControllerEndpoint, duck.Resource.Name, healthEndpoint,
             windowsMatchDirectory, windowsMatchSourceCommit!, craneTeamName, preflight,
             services.GetRequiredService<ResourceNotificationService>(),
             services.GetRequiredService<IHostApplicationLifetime>(),

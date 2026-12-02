@@ -5,13 +5,38 @@ using Duck.Testing.AppHost;
 using Duck.Testing.Diagnostics;
 using Duck.Testing.RefereeDriver;
 using Google.Protobuf;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Tracker.RuntimeHost;
 
 namespace Tracker.Tests;
 
 public sealed class WindowsDevelopmentMatchTests
 {
+    [Fact]
+    public void LauncherMaximumDurationReachesTheWindowsMatchServiceAndPreservesShortDefault()
+    {
+        static WindowsDevelopmentMatch CreateService(Launcher.Options options)
+        {
+            var environment = new Dictionary<string, string?>();
+            Launcher.ApplyMatchSettings(environment, options);
+            var configuration = new ConfigurationBuilder()
+                .AddInMemoryCollection(environment.ToDictionary(pair => pair.Key.Replace("__", ":"), pair => pair.Value))
+                .Build();
+            return WindowsDevelopmentMatch.CreateFromConfiguration(
+                configuration, null!, null!, "duck", null!, "results", new string('a', 40), "Yellow",
+                null!, null!, null!, NullLogger<WindowsDevelopmentMatch>.Instance);
+        }
+
+        using var normalDurationService = CreateService(Launcher.Options.Parse(
+            ["--play-match", "--half-seconds", "300", "--half-time-seconds", "0"]));
+        Assert.Equal(TimeSpan.FromMinutes(30), normalDurationService.ConfiguredMaximumDuration);
+
+        using var shortDurationService = CreateService(Launcher.Options.Parse(["--play-match"]));
+        Assert.Equal(TimeSpan.FromMinutes(5), shortDurationService.ConfiguredMaximumDuration);
+    }
+
     [Fact]
     public void CustomNormalHalfDurationKeepsOvertimeAndOriginalFixture()
     {

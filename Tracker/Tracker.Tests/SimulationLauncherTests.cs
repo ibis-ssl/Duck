@@ -48,6 +48,19 @@ public sealed class SimulationLauncherTests
     public void MatchHalfTimeSecondsRejectsValuesOutsideConfiguredRange(string value) =>
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--half-time-seconds", value]));
 
+    [Theory]
+    [InlineData("148", "2", 300)]
+    [InlineData("149", "2", 1800)]
+    [InlineData("148", "60", 1800)]
+    public void MatchMaximumDurationKeepsTheLegacyShortLimitAndExpandsForLongRuns(
+        string halfSeconds, string halfTimeSeconds, int expectedDurationSeconds)
+    {
+        var options = Launcher.Options.Parse(
+            ["--play-match", "--half-seconds", halfSeconds, "--half-time-seconds", halfTimeSeconds]);
+
+        Assert.Equal(expectedDurationSeconds, options.MatchMaximumDurationSeconds);
+    }
+
     [Fact]
     public void NormalDurationMatchSettingsReachFixtureAndControllerWhileBaseSettingsStayUntouched()
     {
@@ -55,15 +68,18 @@ public sealed class SimulationLauncherTests
         var normalEnvironment = new Dictionary<string, string?>();
         Launcher.ApplyMatchSettings(normalEnvironment, normal);
 
+        Assert.Equal(1800, normal.MatchMaximumDurationSeconds);
         Assert.Equal("300", normalEnvironment["Testing__WindowsMatch__HalfSeconds"]);
         Assert.Equal("0", normalEnvironment["Testing__WindowsMatch__HalfTimeSeconds"]);
-        Assert.Equal("00:30:00", normalEnvironment["MatchController__MaximumDuration"]);
+        Assert.Equal("00:30:00", normalEnvironment["Testing__WindowsMatch__MaximumDuration"]);
 
         var shortEnvironment = new Dictionary<string, string?>();
-        Launcher.ApplyMatchSettings(shortEnvironment, Launcher.Options.Parse(["--play-match"]));
+        var shortOptions = Launcher.Options.Parse(["--play-match"]);
+        Launcher.ApplyMatchSettings(shortEnvironment, shortOptions);
+        Assert.Equal(300, shortOptions.MatchMaximumDurationSeconds);
         Assert.Equal("45", shortEnvironment["Testing__WindowsMatch__HalfSeconds"]);
         Assert.Equal("2", shortEnvironment["Testing__WindowsMatch__HalfTimeSeconds"]);
-        Assert.Equal("00:30:00", shortEnvironment["MatchController__MaximumDuration"]);
+        Assert.Equal("00:05:00", shortEnvironment["Testing__WindowsMatch__MaximumDuration"]);
 
         var baseEnvironment = new Dictionary<string, string?> { ["Testing__Mode"] = "base" };
         Launcher.ApplyMatchSettings(baseEnvironment, Launcher.Options.Parse([]));
