@@ -22,6 +22,17 @@ dotnet run --project Tracker/Tracker.CaptureReplay/Tracker.CaptureReplay.csproj 
   --profile sim
 ```
 
+## 試合録画の通常再生と再計算
+
+試合録画の MCAP ファイルを指定すると、通常再生で保存時の追跡状態と判定イベントを処理順に出力する。記録時に適用した設定で再計算するには `--recalculate` を追加する。
+
+```bash
+dotnet run --project Tracker/Tracker.CaptureReplay -- --capture match.mcap
+dotnet run --project Tracker/Tracker.CaptureReplay -- --capture match.mcap --recalculate
+```
+
+試合録画の取り扱いは[試合録画と通常再生の設計](../Design/DebugHost/match-recording-design.md)を参照する。
+
 ## 遅延分析
 
 raw vision に対して自前トラッカーが遅れて見える場合は、キャプチャーファイルを直接読む代わりに `--analyze-latency` を使います。未加工の検出情報の受信周期と、再生後に追跡フレームが確定するまでの `ReceivedAt` 基準の遅延を同じ出力で確認できます。
