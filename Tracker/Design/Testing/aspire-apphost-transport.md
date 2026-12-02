@@ -1,37 +1,62 @@
 # CM4 の転送・所有照合・再作成
 
-[試験環境の全体設計](aspire-simulation-test-environment.md)
+[試験環境の全体設計](aspire-simulation-test-environment.md)の[配置案](aspire-simulation-test-environment.md#配置案)にある DCP 経路の、Crane 起動時宛先と CM4 の UDP 転送制御を説明する。標準 DCP の登録・準備判定、停止・回収は[準備判定と停止・回収](aspire-apphost-readiness.md)を参照。
 
-## CraneのDuck所有による起動時宛先の一時検索先
+## Crane 起動時の宛先設定
 
-[配置図](aspire-simulation-test-environment.md#配置案)に示す DCP 経路で、Crane の起動時宛先を明示指定した場合だけ、その起動に使う `crane.launch.xml` の検索先を一時的に差し替える。稼働中 CM4 の転送先更新は次節の別経路である。
+標準 DCP では AppHost が選択資源を宛先として Crane に渡す。起動時の補助処理がその資源名を解決し、元イメージを変更せず一時コピーの `crane.launch.xml` に反映する。明示設定を使う場合も、選択資源名だけを指定できる。
 
-| いつ・担当 | 更新するもの | 条件・結果 |
-| --- | --- | --- |
-| Crane の起動・再作成時：AppHost [`CraneTargetAddressSettings.FromConfiguration`](https://github.com/ibis-ssl/Duck/blob/901eba8b2121f1d4a97e18a834963e761262ac70/Testing/Duck.Testing.AppHost/CraneTargetAddressSettings.cs#L19-L25) | `crane-launch-overlay` を用いた一時的なパッケージ検索先 | `Testing:Crane:TargetAddress` が未指定なら既存コマンド・イメージ・資源選択・依存関係を維持する。明示時は固定イメージ内の `crane_bringup/crane.launch.xml` にある `sim=true` の `ibis_target_address` を一つだけ検査し、元ファイルを変更せず試験所有領域に反映する。 |
-| ROS 2 起動前：Crane の補助処理 | 子プロセスの `AMENT_PREFIX_PATH` と宛先 | 許可値は `planner` の選択に合う資源名（CM4選択時 `cm4-sim`、それ以外は `simulator`）または `127.0.0.1`。資源名は毎回一意な `127.0.0.0/8` 外の IPv4 に解決し保存しない。不在・複数・不正・`planner` 不一致なら既存起動へ切り替えず失敗する。 |
+![Crane 起動時の宛先設定とアダプター経路](aspire-apphost-crane-target.dio.svg)
 
-一時検索先は起動ごとに作り直し、既存と同じ `ros2`・`crane_bringup`・`crane.launch.xml` のパッケージ指定形式で起動する。元イメージ、起動ファイル、他の環境変数と外部プログラムは変更せず、終了時は自分の一時領域だけを片付ける。
+| 図 | 処理と実装 |
+| --- | --- |
+| 1 | [`CraneTargetAddressSettings.FromConfiguration`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.AppHost/CraneTargetAddressSettings.cs#L19-L75) は標準 DCP の既定宛先を選択資源名にする。明示値も選択資源名（`simulator` または `cm4-sim`）だけで、選択された計画方法と一致しなければ拒否する。`useComposeProfile` を使う登録経路ではこの設定を使わない。 |
+| 2 | [`BaseSimulationResourceRegistration.Add`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs#L490-L513) は設定と選択資源を環境変数に渡し、補助実行物を読み取り専用で接続する。 |
+| 3–4 | [`CraneLaunchOverlayProgram.Main`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.CraneLaunchOverlay/Program.cs#L17-L75) が起動設定を照合し、[`PatchSimulatorTarget`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.CraneLaunchOverlay/Program.cs#L120-L153) と [`CreateOverlay`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.CraneLaunchOverlay/Program.cs#L158-L220) が `sim=true` の XML 項目を検査し一時コピーへ反映する。 |
+| 5–6 | [`ResolveTargetAddressAsync`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.CraneLaunchOverlay/Program.cs#L80-L117) が選択資源名を起動ごとに解決し、一意な安全 IPv4 だけ受け入れる。 |
+| 7 | [`StartRosLaunch`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.CraneLaunchOverlay/Program.cs#L231-L244) が一時の検索領域を `AMENT_PREFIX_PATH` の先頭にして ROS 2 を起動する。 |
+| 8–9 | 試合構成で CM4 が選択されると [`BaseSimulationResourceRegistration.Add`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs#L511-L513) がアダプターを有効化する。ROS 2 は [`CraneIbisPacketAdapter`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.CraneLaunchOverlay/CraneIbisPacketAdapter.cs#L29-L91) の UDP `12345` / `12350` 入力へ送り、[`ForwardCommandsAsync`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.CraneLaunchOverlay/CraneIbisPacketAdapter.cs#L116-L135) と [`ForwardConfigurationAsync`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.CraneLaunchOverlay/CraneIbisPacketAdapter.cs#L137-L153) が選択 CM4 の UDP `12345` / `12350` へ転送する。 |
 
-## 稼働中の CM4 転送先を更新する
+標準 DCP の `Testing:Crane:TargetAddress` に任意 IP や `127.0.0.1` は指定できない。補助処理が解決する資源名は一意な安全 IPv4 でなければ起動を失敗させる。`useComposeProfile` が有効な登録経路は標準 DCP の一時検索先を使わない。
 
-CM4 が再作成された場合などに、AppHost が所有確認済みの CM4 と Simulator の組へ更新要求を送り、CM4 内の前景サーバーが転送先を切り替える。これは Crane 起動時の一時検索先とは別の、稼働中の転送先更新である。
+## 稼働中 CM4 の転送先を初期適用・再設定する
 
-| いつ・担当 | 処理 | 境界 |
-| --- | --- | --- |
-| 遠隔無効化：[`OwnedCm4TransportTargetController.InvalidateCurrentTargetAsync`](https://github.com/ibis-ssl/Duck/blob/901eba8b2121f1d4a97e18a834963e761262ac70/Testing/Duck.Testing.AppHost/OwnedCm4TransportTargetController.cs#L128-L160) | 旧転送先を先に無効化し、現行所有世代を照合して要求を CM4 完全IDへ送る。 | 遠隔の無効化応答と応答後の所有再照合が揃うまで無効化済みと記録しない。 |
-| 新宛先の適用：[`OwnedCm4TransportTargetController.ApplyCurrentTargetAsync`](https://github.com/ibis-ssl/Duck/blob/901eba8b2121f1d4a97e18a834963e761262ac70/Testing/Duck.Testing.AppHost/OwnedCm4TransportTargetController.cs#L163-L180) | Docker実行環境、CM4／Simulator の資源ID・完全コンテナID・世代、所有ラベル、実行状態と同一ネットワークを照合し、版付きJSONを CM4 完全IDへの `docker exec -i` で送る。 | 要求前後で識別・所有世代が一致する場合だけ結果を採用する。要求には実行・資源・コンテナ識別子、補助起動ID、設定世代、更新先IPv4を含める。 |
-| 要求単位：制御CLI [`cm4_transport_run_control_cli`](https://github.com/ibis-ssl/Duck/blob/901eba8b2121f1d4a97e18a834963e761262ac70/native/cm4-transport/transport_server_posix.c#L750) | `/opt/duck/cm4-transport-control --protocol jsonl-v1` で1行JSONを読み、CM4内の `/tmp/duck-cm4-transport/control.sock` へ渡して1行応答を返す。 | シェルや `PATH` 探索を使わず、転送サーバーの寿命から独立した短命プロセス。 |
-| 明示起動・所有中：CM4内の前景サーバー [`cm4_transport_run_server`](https://github.com/ibis-ssl/Duck/blob/901eba8b2121f1d4a97e18a834963e761262ac70/native/cm4-transport/transport_server_posix.c#L512) | Unixソケットの要求を受け、[`forward_datagram`](https://github.com/ibis-ssl/Duck/blob/901eba8b2121f1d4a97e18a834963e761262ac70/native/cm4-transport/transport_server_posix.c#L457) が共有する現在の転送先を使って二方向のUDPを中継する。 | 自動 `fork`・デーモン化・別の常駐サービスを作らない。サーバーの起動・停止確認と所有子プロセスの回収を確認するまで解放しない。 |
+AppHost は所有確認済みの CM4 と Simulator に限って転送先を制御する。初回は前景サーバーの起動後に直接適用し、再作成時は旧転送先の無効化応答を確認してから資源を交換する。制御要求ごとの3秒期限と、再作成操作全体の45秒期限は別である。
 
-| UDP の方向 | 前景サーバーの処理 | 対象・条件 |
-| --- | --- | --- |
-| Simulator → CM4 | CM4 側IPv4の UDP 50100–50110 で受信し、同じポートを CM4 内 `127.0.0.1` へ渡す。 | ロボットID 0–10 の対応ポートだけ。 |
-| CM4 → Simulator | CM4 内 `127.0.0.1:12346` から受け、現在確認済みの Simulator IPv4 の12346へ渡す。 | 宛先アドレス・受信ポートは固定契約。CM4 の送信元ポートはOSの自動割当を許容する。 |
+### 制御要求と応答
 
-更新は「遠隔無効化を確認 → 新宛先を適用 → `applied` 応答を照合」の順で行う。CM4側は新宛先を公開する前に古いUDP待ち行列を上限付きで排出する。形式不正、上限超過、未知の版や必須項目の欠落、識別・世代不一致、取消、期限超過、応答不明では成功扱いせず、旧宛先へ戻さず状態を未確認のまま保つ。
+![CM4 転送制御の要求・応答](aspire-apphost-cm4-control.dio.svg)
 
-`applied` は前景サーバーが転送先設定を受け付けたことだけを示す。CM4 プログラムの受信・復号、Crane の受信、通信準備完了を示さない。要求・停止・所有プロセス回収は一つの3秒期限を共有し、期限超過・取消・異常終了・応答不明で期限を再開したり成功扱いしたりしない。制御要求・応答は各1行、要求の上限は4096バイトとする。Linux 配布用の静的リンクは `readelf` で `INTERP` と `DT_NEEDED` がないことを確認する。
+| 図 | 処理と実装 |
+| --- | --- |
+| 1–3 | [`OwnedCm4TransportTargetController.ApplyCurrentTargetAsync`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.AppHost/OwnedCm4TransportTargetController.cs#L163-L180) または [`InvalidateCurrentTargetAsync`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.AppHost/OwnedCm4TransportTargetController.cs#L128-L160) が現在の所有情報を確認し、Docker CLI の標準入力付きコンテナ実行で CM4 完全 ID を対象に要求を送る。 |
+| 4 | [`cm4_transport_run_control_cli`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/native/cm4-transport/transport_server_posix.c#L750-L753) は JSONL を受け、`/tmp/duck-cm4-transport/control.sock` を通じて要求・応答を中継する。 |
+| 5–7 | [`cm4_transport_run_server`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/native/cm4-transport/transport_server_posix.c#L512-L550) が前景サーバーを実行し、[`handle_control_connection`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/native/cm4-transport/transport_server_posix.c#L401-L455) が `applyTarget` / `invalidateTarget` を処理する。条件を満たす要求だけ `applied` / `invalidated` を返す。 |
+| 8–10 | 応答は同じ CLI・Docker 経路で AppHost に戻る。制御器は応答と現行所有世代を照合する。各制御呼出しの期限は [`OperationLimit`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.AppHost/OwnedCm4TransportTargetController.cs#L95-L116) の3秒。 |
+
+### 初回適用と CM4 再作成
+
+![CM4 初回適用と再作成の順序](aspire-apphost-cm4-recreate.dio.svg)
+
+| 図 | 処理と実装 |
+| --- | --- |
+| 1 | [`DcpBaseResourceReadinessRegistry.ReconcileAsync`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L850-L980) は現在所有を確認した CM4 に `DockerCliCommandRunner.StartForegroundSession` で `--server` を起動する。 |
+| 2–4 | 前景サーバー開始後、Simulator も現行所有なら同じ `ReconcileAsync` が [`ApplyCurrentTargetAsync`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L994-L1002) を呼ぶ。初回は直接 `applyTarget` し、`applied` 応答を照合する。 |
+| 5–8 | [`OwnedCm4SimulatorReconfigurationCoordinator.ExecuteCm4RestartAsync`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.AppHost/OwnedCm4SimulatorReconfiguration.cs#L177-L238) は旧転送先の `invalidated` 応答を確認してから DCP の CM4 再作成を呼び、新 CM4 の完全 ID・世代・所有を待つ。 |
+| 9–12 | 同じ処理が DCP で Simulator を再作成し、新 Simulator の完全 ID・世代・所有を待ってから `ApplyCurrentTargetAsync` を呼び、現行 CM4/Simulator 対の `applied` 応答を確認する。 |
+| 13 | `restartCraneCommand` が指定された場合だけ、現所有 Crane を再確認して再起動する（[`ExecuteCm4RestartAsync`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.AppHost/OwnedCm4SimulatorReconfiguration.cs#L271-L294)）。 |
+
+再作成全体の45秒期限は [`DefaultOperationLimit`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.AppHost/OwnedCm4SimulatorReconfiguration.cs#L29-L35) で設定する。無効化応答や新世代の所有確認に失敗した場合は後続の再作成・適用へ進まず、旧転送先を復元しない。`applied` は前景サーバーが転送先を受理した確認であり、アプリケーションの準備完了を示さない。
+
+### UDP データ経路
+
+![CM4 前景サーバーの UDP 転送条件](aspire-apphost-cm4-udp.dio.svg)
+
+| 図 | 処理と実装 |
+| --- | --- |
+| 1–2 | Simulator の UDP 応答は CM4 側の `50100–50110` で受信し、[`cm4_transport_route_simulator_feedback`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/native/cm4-transport/transport_core.c#L569-L580) が `target_valid` と送信元 IPv4 = 適用済み IPv4、ロボット ID `0–10` を確認して `127.0.0.1:50100+id` へ渡す。 |
+| 3–4 | CM4 内の `127.0.0.1:12346` から来た UDP だけを [`cm4_transport_route_cm4_outbound`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/native/cm4-transport/transport_core.c#L583-L595) が適用済み Simulator IPv4 の `12346` へ送る。送信元ポートは問わない。 |
+| 5 | `target_valid` が無効、送信元不一致、またはロボット ID が範囲外なら、[`forward_datagram`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/native/cm4-transport/transport_server_posix.c#L457-L481) はどちら向きの UDP も転送しない。 |
 
 ## DCP 経路の標準資源登録と準備確認
 
