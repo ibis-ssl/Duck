@@ -113,11 +113,43 @@ public sealed class WindowsDevelopmentMatchTests
 
         var status = WindowsDevelopmentMatch.ClassifyFailureOutcome("start",
             new TimeoutException("Initial clock progress did not arrive."));
-        var typedOutcome = WindowsDevelopmentMatch.ClassifyLoopMatchOutcome(status,
-            stoppingRequested: false, kickoffObtained: true);
+        var typedOutcome = WindowsDevelopmentMatch.ClassifyLoopMatchOutcome(status, kickoffObtained: true);
 
         Assert.Equal("start_timeout", status);
         Assert.Equal("match_start_failed", typedOutcome);
+    }
+
+    [Theory]
+    [InlineData("start_timeout", "match_start_failed")]
+    [InlineData("cancelled", "match_canceled")]
+    public async Task TypedTerminalClassificationUsesPersistedResultAcrossLateShutdown(
+        string resolvedResult, string expectedTypedOutcome)
+    {
+        var directory = Directory.CreateTempSubdirectory("duck-match-terminal-result-");
+        var resultPath = Path.Combine(directory.FullName, "windows-match-result.json");
+        var shutdownRequested = false;
+        try
+        {
+            var returnedResult = await WindowsDevelopmentMatch.PersistResultAndStopAsync(
+                resultPath,
+                resolvedResult,
+                () => JsonSerializer.Serialize(new { status = resolvedResult }),
+                new { },
+                new { },
+                new RecordingLogger<WindowsDevelopmentMatch>(),
+                markFailed: () => { },
+                stopApplication: () => shutdownRequested = true);
+
+            Assert.Equal(resolvedResult, returnedResult);
+            Assert.True(shutdownRequested);
+            using var document = JsonDocument.Parse(await File.ReadAllTextAsync(resultPath));
+            var persistedResult = document.RootElement.GetProperty("status").GetString();
+            Assert.Equal(resolvedResult, persistedResult);
+
+            Assert.Equal(expectedTypedOutcome,
+                WindowsDevelopmentMatch.ClassifyLoopMatchOutcome(persistedResult!, kickoffObtained: true));
+        }
+        finally { directory.Delete(recursive: true); }
     }
 
     [Fact]

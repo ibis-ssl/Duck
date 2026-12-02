@@ -229,8 +229,9 @@ internal sealed class WindowsDevelopmentMatch(
                 postSetupVision = await postSetupVisionTask;
             if (loopDiagnosticSender is not null)
             {
-                var loopMatchOutcome = ClassifyLoopMatchOutcome(outcome,
-                    stoppingToken.IsCancellationRequested, kickoff is not null);
+                // `outcome` is the match result that will be persisted below. A later shutdown signal
+                // must not rewrite a confirmed start failure as a cancellation in the MCAP terminal record.
+                var loopMatchOutcome = ClassifyLoopMatchOutcome(outcome, kickoff is not null);
                 await loopDiagnosticSender.CompleteAsync(TimeSpan.FromSeconds(15), loopMatchOutcome);
                 await loopDiagnosticSender.DisposeAsync();
             }
@@ -269,11 +270,11 @@ internal sealed class WindowsDevelopmentMatch(
         _ => "transport_failed",
     };
 
-    internal static string ClassifyLoopMatchOutcome(string outcome, bool stoppingRequested, bool kickoffObtained)
+    internal static string ClassifyLoopMatchOutcome(string resolvedMatchOutcome, bool kickoffObtained)
     {
-        if (outcome == "passed") return "match_completed";
-        if (stoppingRequested) return "match_canceled";
-        if (outcome is "start_timeout" or "start_failed" || !kickoffObtained)
+        if (resolvedMatchOutcome == "passed") return "match_completed";
+        if (resolvedMatchOutcome == "cancelled") return "match_canceled";
+        if (resolvedMatchOutcome is "start_timeout" or "start_failed" || !kickoffObtained)
             return "match_start_failed";
         return "match_failed";
     }
