@@ -5,7 +5,9 @@ using Duck.Testing.AppHost;
 using Duck.Testing.Diagnostics;
 using Duck.Testing.RefereeDriver;
 using Google.Protobuf;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Tracker.RuntimeHost;
 
 namespace Tracker.Tests;
@@ -13,21 +15,70 @@ namespace Tracker.Tests;
 public sealed class WindowsDevelopmentMatchTests
 {
     [Fact]
+    public void LauncherMaximumDurationReachesTheWindowsMatchServiceAndPreservesShortDefault()
+    {
+        static WindowsDevelopmentMatch CreateService(Launcher.Options options)
+        {
+            var environment = new Dictionary<string, string?>();
+            Launcher.ApplyMatchSettings(environment, options);
+            var configuration = new ConfigurationBuilder()
+                .AddInMemoryCollection(environment.ToDictionary(pair => pair.Key.Replace("__", ":"), pair => pair.Value))
+                .Build();
+            return WindowsDevelopmentMatch.CreateFromConfiguration(
+                configuration, null!, null!, "duck", null!, "results", new string('a', 40), "Yellow",
+                null!, null!, null!, NullLogger<WindowsDevelopmentMatch>.Instance);
+        }
+
+        using var normalDurationService = CreateService(Launcher.Options.Parse(
+            ["--play-match", "--half-seconds", "300", "--half-time-seconds", "0"]));
+        Assert.Equal(TimeSpan.FromMinutes(30), normalDurationService.ConfiguredMaximumDuration);
+
+        using var shortDurationService = CreateService(Launcher.Options.Parse(["--play-match"]));
+        Assert.Equal(TimeSpan.FromMinutes(5), shortDurationService.ConfiguredMaximumDuration);
+    }
+
+    [Fact]
     public void CustomNormalHalfDurationKeepsOvertimeAndOriginalFixture()
     {
         var output = Directory.CreateTempSubdirectory("duck-windows-match-");
         var root = Path.Combine(AppContext.BaseDirectory, "Fixtures", "match");
         var originalPath = Path.Combine(root, "ssl-game-controller-match.yaml");
         var original = File.ReadAllBytes(originalPath);
+        string Output(string name)
+        {
+            var directory = Path.Combine(output.FullName, name);
+            Directory.CreateDirectory(directory);
+            return directory;
+        }
         try
         {
-            WindowsDevelopmentMatchInputs.PrepareFixture(output.FullName, root, "crane", 60);
-            var actual = File.ReadAllText(Path.Combine(output.FullName, "ssl-game-controller.yaml"));
+            var customOutput = Output("custom");
+            WindowsDevelopmentMatchInputs.PrepareFixture(customOutput, root, "crane", 60);
+            var actual = File.ReadAllText(Path.Combine(customOutput, "ssl-game-controller.yaml"));
             Assert.Contains("half-duration: 60s", actual);
             Assert.Contains("half-duration: 30s", actual);
+            Assert.Contains("half-time-duration: 2s", actual);
             Assert.DoesNotContain("half-duration: 45s", actual);
             Assert.Equal(original, File.ReadAllBytes(originalPath));
-            Assert.Throws<ArgumentOutOfRangeException>(() => WindowsDevelopmentMatchInputs.PrepareFixture(output.FullName, root, "crane", 149));
+            Assert.Throws<ArgumentOutOfRangeException>(() => WindowsDevelopmentMatchInputs.PrepareFixture(customOutput, root, "crane", 0));
+            Assert.Throws<ArgumentOutOfRangeException>(() => WindowsDevelopmentMatchInputs.PrepareFixture(customOutput, root, "crane", 301));
+            Assert.Throws<ArgumentOutOfRangeException>(() => WindowsDevelopmentMatchInputs.PrepareFixture(customOutput, root, "crane", 300, -1));
+            Assert.Throws<ArgumentOutOfRangeException>(() => WindowsDevelopmentMatchInputs.PrepareFixture(customOutput, root, "crane", 300, 61));
+
+            var normalOutput = Output("normal");
+            WindowsDevelopmentMatchInputs.PrepareFixture(normalOutput, root, "crane", 300, 0);
+            var normalDuration = File.ReadAllText(Path.Combine(normalOutput, "ssl-game-controller.yaml"));
+            Assert.Contains("half-duration: 300s", normalDuration);
+            Assert.Contains("half-time-duration: 0s", normalDuration);
+            Assert.Contains("half-duration: 30s", normalDuration);
+            Assert.Contains("half-time-duration: 2s", normalDuration);
+            Assert.Equal(original, File.ReadAllBytes(originalPath));
+
+            var defaultOutput = Output("default");
+            WindowsDevelopmentMatchInputs.PrepareFixture(defaultOutput, root, "crane");
+            var defaultFixture = File.ReadAllText(Path.Combine(defaultOutput, "ssl-game-controller.yaml"));
+            Assert.Contains("half-duration: 45s", defaultFixture);
+            Assert.Contains("half-time-duration: 2s", defaultFixture);
         }
         finally { output.Delete(recursive: true); }
     }

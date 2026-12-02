@@ -121,8 +121,10 @@ public sealed class MatchControllerWorkerTests
         Assert.False(MatchControllerReadinessProbe.IsVisionResponseReady(notReady.RootElement));
     }
 
-    [Fact]
-    public async Task RunMatchPersistsCompletePostGameResultAfterInitialStop()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(1800)]
+    public async Task RunMatchPersistsCompletePostGameResultAfterInitialStop(int maximumSeconds)
     {
         using var artifacts = new TemporaryDirectory();
         var resultPath = Path.Combine(artifacts.Path, "match-result.json");
@@ -135,7 +137,8 @@ public sealed class MatchControllerWorkerTests
         var readiness = new RecordingReadinessProbe(CompleteReadiness(), CompleteReadiness());
         var simulator = new RecordingSimulatorBallControlClient();
         var logger = new RecordingLogger<MatchControllerWorker>();
-        var worker = CreateWorker(source, control, readiness, resultPath, TimeSpan.FromSeconds(1), simulator, logger);
+        var maximumDuration = TimeSpan.FromSeconds(maximumSeconds);
+        var worker = CreateWorker(source, control, readiness, resultPath, maximumDuration, simulator, logger);
 
         var result = await worker.RunMatchAsync(CancellationToken.None);
 
@@ -145,7 +148,7 @@ public sealed class MatchControllerWorkerTests
         Assert.True(result.Match005EndpointReached);
         Assert.Equal("post_game", result.Match005EndpointKind);
         Assert.True(result.FullMatchPassed);
-        Assert.Equal(TimeSpan.FromSeconds(1), result.ConfiguredMaximumDuration);
+        Assert.Equal(maximumDuration, result.ConfiguredMaximumDuration);
         Assert.True(result.FinalReadiness?.IsComplete);
         Assert.Equal(Referee.Types.Command.Stop, result.InitialStopSnapshot?.Command);
         Assert.Equal("STOP", result.InitialStopCommand);
@@ -168,7 +171,7 @@ public sealed class MatchControllerWorkerTests
         Assert.True(json.RootElement.GetProperty("match005EndpointReached").GetBoolean());
         Assert.Equal("post_game", json.RootElement.GetProperty("match005EndpointKind").GetString());
         Assert.True(json.RootElement.GetProperty("fullMatchPassed").GetBoolean());
-        Assert.Equal(TimeSpan.FromSeconds(1), TimeSpan.Parse(json.RootElement.GetProperty("configuredMaximumDuration").GetString()!));
+        Assert.Equal(maximumDuration, TimeSpan.Parse(json.RootElement.GetProperty("configuredMaximumDuration").GetString()!));
         Assert.Equal("response_received", json.RootElement.GetProperty("initialSetupSimulatorResponse").GetProperty("status").GetString());
         var setupResponse = json.RootElement.GetProperty("initialSetupSimulatorResponse");
         Assert.Equal("127.0.0.1", setupResponse.GetProperty("destinationIp").GetString());

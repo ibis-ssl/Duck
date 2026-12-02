@@ -9,6 +9,7 @@ using System.Text.RegularExpressions;
 using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
 using Duck.Testing.RefereeDriver;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Tracker.RuntimeHost;
@@ -25,6 +26,7 @@ internal sealed class WindowsDevelopmentMatch(
     string sourceCommit,
     string yellowTeam,
     WindowsMatchPreflight preflight,
+    TimeSpan maximumDuration,
     ResourceNotificationService notifications,
     IHostApplicationLifetime lifetime,
     ILogger<WindowsDevelopmentMatch> logger) : BackgroundService
@@ -32,9 +34,38 @@ internal sealed class WindowsDevelopmentMatch(
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(10);
-    private static readonly TimeSpan MaximumDuration = TimeSpan.FromMinutes(5);
+    internal TimeSpan ConfiguredMaximumDuration { get; } = maximumDuration;
     private readonly IComposeCommandRunner runner = new DockerComposeCommandRunner();
     private readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(2) };
+
+    internal static WindowsDevelopmentMatch CreateFromConfiguration(
+        IConfiguration configuration,
+        ComposeSimulationStack stack,
+        EndpointReference gameController,
+        string runtimeResourceName,
+        EndpointReference visionHealth,
+        string resultDirectory,
+        string sourceCommit,
+        string yellowTeam,
+        WindowsMatchPreflight preflight,
+        ResourceNotificationService notifications,
+        IHostApplicationLifetime lifetime,
+        ILogger<WindowsDevelopmentMatch> logger)
+    {
+        var maximumDuration = ReadMaximumDuration(configuration["Testing:WindowsMatch:MaximumDuration"]);
+
+        return new(stack, gameController, runtimeResourceName, visionHealth, resultDirectory, sourceCommit,
+            yellowTeam, preflight, maximumDuration, notifications, lifetime, logger);
+    }
+
+    private static TimeSpan ReadMaximumDuration(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return TimeSpan.FromMinutes(5);
+        if (!TimeSpan.TryParse(value, CultureInfo.InvariantCulture, out var maximumDuration) || maximumDuration <= TimeSpan.Zero)
+            throw new InvalidOperationException("Testing:WindowsMatch:MaximumDuration must be a positive finite duration.");
+        return maximumDuration;
+    }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -153,10 +184,10 @@ internal sealed class WindowsDevelopmentMatch(
             stage = "match";
             logger.LogInformation("Windows match is in play and the stage clock is advancing.");
             using var match = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            match.CancelAfter(MaximumDuration);
+            match.CancelAfter(ConfiguredMaximumDuration);
             if (!await driver.SetAutoContinueAsync(true, match.Token))
                 throw new InvalidOperationException("The Game Controller did not confirm autoContinue after kickoff.");
-            termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, MaximumDuration, stoppingToken,
+            termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, ConfiguredMaximumDuration, stoppingToken,
                 async (sample, token) =>
                 {
                     // The shared continuation gate drives the normal stages. Centre the

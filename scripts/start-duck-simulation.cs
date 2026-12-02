@@ -17,6 +17,11 @@ return await Launcher.RunAsync(args);
 static class Launcher
 {
     private const string StackLockName = "duck-aspire-stack.lock";
+    internal const int MaximumMatchHalfSeconds = 300;
+    internal const int DefaultMatchHalfTimeSeconds = 2;
+    internal const int ShortMatchMaximumDurationSeconds = 300;
+    // 10分の試合時計に、時計停止中の進行余裕を加えた有限の3倍枠。
+    internal const int NormalMatchMaximumDurationSeconds = 1800;
     private const string TransferProjectDirectory = "Testing/Duck.Testing.DevelopmentUdpTransfer";
     private static readonly ProtoSubmodule[] RequiredProtoSubmodules =
     [
@@ -78,7 +83,9 @@ static class Launcher
             await File.WriteAllLinesAsync(Path.Combine(artifactDirectory, $"startup-mode-{launchId}.txt"), startupLines, new UTF8Encoding(false));
             if (options.PlayMatch)
                 await File.AppendAllLinesAsync(Path.Combine(artifactDirectory, $"startup-mode-{launchId}.txt"),
-                    [$"source_commit={sourceCommit}", $"match_half_seconds={options.HalfSeconds}", "match_maximum_duration_seconds=300",
+                    [$"source_commit={sourceCommit}", $"match_half_seconds={options.HalfSeconds}",
+                        $"match_half_time_seconds={options.HalfTimeSeconds}",
+                        $"match_maximum_duration_seconds={options.MatchMaximumDurationSeconds}",
                         .. RequiredProtoSubmodules.Select(submodule => $"proto_{submodule.Name}={submodule.Commit}")]);
 
             var appHostProject = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "Duck.Testing.AppHost.csproj");
@@ -91,7 +98,6 @@ static class Launcher
                 ["Testing__Compose__PullMissingImages"] = options.PlayMatch ? "false" : "true",
                 ["Testing__WindowsMatch__ResultDirectory"] = options.PlayMatch ? artifactDirectory : null,
                 ["Testing__WindowsMatch__SourceCommit"] = sourceCommit,
-                ["Testing__WindowsMatch__HalfSeconds"] = options.PlayMatch ? options.HalfSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
                 ["Testing__Compose__StandardBaseEnabled"] = options.HostRuntime ? null : "true",
                 ["Testing__Crane__Planner"] = "visibility_graph",
                 ["Testing__ContainerMode"] = "true",
@@ -110,6 +116,7 @@ static class Launcher
                 ["Testing__IdentityControl__ExpectedEngineId"] = null,
                 ["Testing__IdentityControl__DockerExecutable"] = docker
             };
+            ApplyMatchSettings(environment, options);
             foreach (var setting in gitEnvironment) environment[setting.Key] = setting.Value;
 
             Directory.SetCurrentDirectory(root);
@@ -1509,6 +1516,11 @@ static class Launcher
     /// <param name="StackId">スタックを識別する ID です。</param>
     internal sealed record Options(bool Persistent, bool StopPersistent, bool HostRuntime, string StackId, bool PlayMatch = false, int HalfSeconds = 45)
     {
+        public int HalfTimeSeconds { get; init; } = DefaultMatchHalfTimeSeconds;
+        public int MatchMaximumDurationSeconds => HalfSeconds <= 148 && (2 * HalfSeconds) + HalfTimeSeconds <= ShortMatchMaximumDurationSeconds
+            ? ShortMatchMaximumDurationSeconds
+            : NormalMatchMaximumDurationSeconds;
+        public string MatchMaximumDuration => TimeSpan.FromSeconds(MatchMaximumDurationSeconds).ToString("c", System.Globalization.CultureInfo.InvariantCulture);
         /// <summary>コマンドライン引数を検証し、起動オプションに変換します。</summary>
         /// <param name="args">起動モードやスタック ID を指定する引数です。</param>
         /// <returns>検証済みの起動オプションです。</returns>
@@ -1521,6 +1533,7 @@ static class Launcher
             var helperFreeCompose = false;
             var playMatch = false;
             int? halfSeconds = null;
+            int? halfTimeSeconds = null;
             string? id = null;
             for (var i = 0; i < args.Length; i++)
             {
@@ -1533,9 +1546,15 @@ static class Launcher
                     case "--play-match": playMatch = true; break;
                     case "--half-seconds":
                         if (halfSeconds is not null || ++i >= args.Length ||
-                            !int.TryParse(args[i], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seconds) || seconds is < 1 or > 148)
-                            throw new ArgumentException("--half-seconds requires one integer from 1 to 148.");
+                            !int.TryParse(args[i], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seconds) || seconds is < 1 or > MaximumMatchHalfSeconds)
+                            throw new ArgumentException($"--half-seconds requires one integer from 1 to {MaximumMatchHalfSeconds}.");
                         halfSeconds = seconds;
+                        break;
+                    case "--half-time-seconds":
+                        if (halfTimeSeconds is not null || ++i >= args.Length ||
+                            !int.TryParse(args[i], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var halfTime) || halfTime is < 0 or > 60)
+                            throw new ArgumentException("--half-time-seconds requires one integer from 0 to 60.");
+                        halfTimeSeconds = halfTime;
                         break;
                     case "--stack-id": if (++i >= args.Length) throw new ArgumentException("--stack-id requires a value."); id = args[i]; break;
                     case "--help":
@@ -1545,7 +1564,8 @@ static class Launcher
                               No options, --host-runtime     Windows native RuntimeHost with development UDP transfer
                               --helper-free-compose          Run RuntimeHost inside Docker for this session
                               --play-match                   Play and verify one Windows RuntimeHost match
-                              --half-seconds N               Normal half seconds (1-148, default 45; --play-match only)
+                              --half-seconds N               Normal half seconds (1-300, default 45; --play-match only)
+                              --half-time-seconds N           Half-time seconds (0-60, default 2; --play-match only)
                               --persistent [--stack-id ID]   Keep the Docker RuntimeHost stack after exit
                               --stop-persistent --stack-id ID
                             """);
@@ -1561,9 +1581,22 @@ static class Launcher
             if (id is not null) ValidateStackId(id);
             var hostRuntime = !helperFreeCompose && !persistent && !stop;
             if (halfSeconds is not null && !playMatch) throw new ArgumentException("--half-seconds requires --play-match.");
+            if (halfTimeSeconds is not null && !playMatch) throw new ArgumentException("--half-time-seconds requires --play-match.");
             if (playMatch && !hostRuntime)
                 throw new ArgumentException("--play-match requires the Windows native RuntimeHost session.");
-            return new Options(persistent, stop, hostRuntime, id ?? "duck-local-development", playMatch, halfSeconds ?? 45);
+            return new Options(persistent, stop, hostRuntime, id ?? "duck-local-development", playMatch, halfSeconds ?? 45)
+            {
+                HalfTimeSeconds = halfTimeSeconds ?? DefaultMatchHalfTimeSeconds,
+            };
         }
+    }
+
+    internal static void ApplyMatchSettings(IDictionary<string, string?> environment, Options options)
+    {
+        if (!options.PlayMatch) return;
+
+        environment["Testing__WindowsMatch__HalfSeconds"] = options.HalfSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        environment["Testing__WindowsMatch__HalfTimeSeconds"] = options.HalfTimeSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        environment["Testing__WindowsMatch__MaximumDuration"] = options.MatchMaximumDuration;
     }
 }
