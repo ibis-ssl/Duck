@@ -152,9 +152,7 @@ live comparison の role selector は `Duck` / `TIGERs` / `ER-Force` を固定�
 
 ### CaptureOn / replay
 
-DebugHost の CaptureOn は、raw vision capture と診断・追跡 packet snapshot・送信元および時刻対応の記録を同じセッションに保存する。既存実装の snapshot と alignment の保存処理は[packet snapshot writer](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Tracker/Tracker.DebugHost/Tracking/TrackerPacketSnapshotLogWriter.cs#L7-L10)、[alignment writer](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Tracker/Tracker.DebugHost/Tracking/TrackerSnapshotAlignmentLogWriter.cs#L7-L10)、[diagnostics sample writer](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Tracker/Tracker.DebugHost/Tracking/DiagnosticsSampleLog.cs#L198-L201)にある。これらは比較・診断セッションの現行保存実装の説明であり、別形式の補助ファイルを追加・必須化する要件ではない。
-
-比較の replay では diagnostics sample tick を共通の選択時点にする。各 source はその時点以前の記録済み snapshot だけを対応付けに使い、後の snapshot は選ばない。比較 CaptureOn は試合録画とは別の保存経路であり、比較用の単一 MCAP が実装済みとはしない。試合録画は[録画設計](../DebugHost/match-recording-design.md#試合録画のデータ契約)に従い、1 回につき 1 本の MCAP に保存する。
+DebugHost 固有の比較記録・読み戻しの設計は[DebugHost / CLI / UI 詳細設計](../DebugHost/debug-host-cli-ui-detail-design.md)を参照する。本書では AppHost の資源接続と保存先の境界を扱う。比較 CaptureOn と試合録画は別契約であり、試合録画は[録画設計のデータ契約](../DebugHost/match-recording-design.md#試合録画のデータ契約)に従って 1 回につき 1 本の MCAP に保存する。
 
 三つの source を比較する場合でも timeline cursor は一つとし、source ごとに別の時点へ移動させない。
 
