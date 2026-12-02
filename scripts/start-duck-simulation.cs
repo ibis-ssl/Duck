@@ -62,18 +62,20 @@ static class Launcher
                     settings = FixedMatchDocker.ResolveLauncherImageSettings(root,
                         Environment.GetEnvironmentVariables().Cast<System.Collections.DictionaryEntry>()
                             .Select(entry => new KeyValuePair<string, string?>((string)entry.Key, (string?)entry.Value)));
-                    var targets = await InspectProtoPreparationTargetsAsync(root, gitEnvironment);
+                    var protoPlan = await InspectProtoPreparationReadOnlyPlanAsync(root, gitEnvironment);
                     FixedMatchDocker.VerifyTransferDockerfile(Path.Combine(root, TransferProjectDirectory));
                     var activeContext = await CaptureAsync(docker, ["context", "show"], root, null);
                     if (activeContext.ExitCode != 0 || activeContext.Stdout.Trim() != FixedMatchDocker.DockerContext)
                         throw new InvalidOperationException($"Select Docker Desktop '{FixedMatchDocker.DockerContext}' and retry. {activeContext.Stderr.Trim()}");
-                    return new(targets,
-                        await FixedMatchDocker.InspectAsync(RunDocker));
+                    return new(protoPlan.MissingStores.ToArray(),
+                        await FixedMatchDocker.InspectAsync(RunDocker))
+                    { LocalWorkingCopies = protoPlan.LocalWorkingCopies.ToArray() };
                 }
 
                 preparedEngineId = await PrepareMatchInputsAsync(InspectPlan,
-                    targets => PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment, prepareMissing: true,
-                        fetchMissing: FetchProtoStoreAsync, approvedTargets: targets),
+                    approved => PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment, prepareMissing: true,
+                        fetchMissing: FetchProtoStoreAsync, approvedTargets: approved.Proto,
+                        approvedLocalWorkingCopies: approved.LocalWorkingCopies),
                     plan => FixedMatchDocker.AcquireAsync(RunDocker, plan),
                     () => Console.IsInputRedirected, Console.ReadLine, Console.WriteLine);
                 appHostArguments = settings!.CreateAppHostArguments();
@@ -201,9 +203,13 @@ static class Launcher
         Func<string, FileAttributes>? inspectAttributes = null, Func<string, byte[]>? readProtoFile = null,
         Func<string, Task<(int ExitCode, string Stdout, string Stderr)>>? captureUpdateConfig = null,
         Action<string, string>? placeStagedStore = null, Action<string>? cleanupStagingArea = null,
-        IReadOnlyList<ProtoPreparationTarget>? approvedTargets = null)
+        IReadOnlyList<ProtoPreparationTarget>? approvedTargets = null,
+        IReadOnlyList<string>? approvedLocalWorkingCopies = null)
     {
         gitEnvironment ??= CreateRestrictedGitEnvironment();
+        if (approvedLocalWorkingCopies is not null && !SameLocalWorkingCopies(approvedLocalWorkingCopies,
+                ReadMissingLocalProtoWorkingCopies(root, inspectAttributes)))
+            throw new InvalidOperationException("Proto working copies changed after confirmation; no fetch, checkout, or match startup was attempted.");
         List<ProtoPreparationTarget>? targets = approvedTargets is null ? null : [];
         var stores = await InspectMissingProtoStoresAsync(root, gitEnvironment, prepareMissing,
             inspectAttributes, readProtoFile, captureUpdateConfig, targets);
@@ -257,8 +263,10 @@ static class Launcher
                 missing.Add(submodule);
         }
 
-        if (approvedTargets is not null && !approvedTargets.Select(target => target.Name)
-                .SequenceEqual(missing.Select(module => module.Name)))
+        if ((approvedLocalWorkingCopies is not null && !SameLocalWorkingCopies(approvedLocalWorkingCopies,
+                 missing.Select(module => Path.GetFullPath(Path.Combine(root, module.Path.Replace('/', Path.DirectorySeparatorChar)))).ToArray())) ||
+            (approvedLocalWorkingCopies is null && approvedTargets is not null && !approvedTargets.Select(target => target.Name)
+                .SequenceEqual(missing.Select(module => module.Name))))
             throw new InvalidOperationException("Proto working copies changed during preparation. Rerun interactively to review a new plan.");
         if (missing.Count == 0) return;
 
@@ -340,25 +348,51 @@ static class Launcher
     }
 
     internal sealed record ProtoPreparationTarget(string Name, string Commit, string Url, string ObjectStorePath, string WorkingCopyPath, bool Fetch = true);
-    internal sealed record MatchPreparationPlan(ProtoPreparationTarget[] Proto, FixedMatchDocker.Inspection Docker);
+    internal sealed record ProtoPreparationReadOnlyPlan(IReadOnlyList<ProtoPreparationTarget> MissingStores, IReadOnlyList<string> LocalWorkingCopies);
+    internal sealed record MatchPreparationPlan(ProtoPreparationTarget[] Proto, FixedMatchDocker.Inspection Docker)
+    {
+        internal string[] LocalWorkingCopies { get; init; } = [];
+    }
+
+    internal static async Task<ProtoPreparationReadOnlyPlan> InspectProtoPreparationReadOnlyPlanAsync(
+        string root, IReadOnlyDictionary<string, string?> gitEnvironment)
+    {
+        var missingStores = await InspectProtoPreparationTargetsAsync(root, gitEnvironment);
+        var missingWorkingCopies = ReadMissingLocalProtoWorkingCopies(root);
+        return new(missingStores, missingWorkingCopies);
+    }
+
+    private static string[] ReadMissingLocalProtoWorkingCopies(string root, Func<string, FileAttributes>? inspectAttributes = null) =>
+        RequiredProtoSubmodules
+            .Where(module =>
+            {
+                var worktree = Path.Combine(root, module.Path.Replace('/', Path.DirectorySeparatorChar));
+                return GetInspectedPathAttributes(worktree, $"Proto working copy '{module.Path}'", inspectAttributes) is null ||
+                    GetInspectedPathAttributes(Path.Combine(worktree, ".git"), $"Proto working copy metadata '{module.Path}/.git'", inspectAttributes) is null;
+            })
+            .Select(module => Path.GetFullPath(Path.Combine(root, module.Path.Replace('/', Path.DirectorySeparatorChar))))
+            .ToArray();
+
+    private static bool SameLocalWorkingCopies(IReadOnlyList<string> approved, IReadOnlyList<string> current) =>
+        approved.SequenceEqual(current, OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
     private static ProtoPreparationTarget CreatePreparationTarget(string root, ProtoSubmodule module, string gitDir, bool fetch) =>
         new(module.Name, module.Commit, OfficialProtoUrl(module.Name), gitDir,
             Path.GetFullPath(Path.Combine(root, module.Path.Replace('/', Path.DirectorySeparatorChar))), fetch);
 
     internal static async Task<string> PrepareMatchInputsAsync(Func<Task<MatchPreparationPlan>> inspect,
-        Func<ProtoPreparationTarget[], Task> prepareProto, Func<FixedMatchDocker.Inspection, Task> acquireDocker,
+        Func<MatchPreparationPlan, Task> prepareProto, Func<FixedMatchDocker.Inspection, Task> acquireDocker,
         Func<bool> isInputRedirected, Func<string?> readLine, Action<string> writeLine)
     {
         var plan = await ConfirmMatchPreparationAsync(inspect, isInputRedirected, readLine, writeLine);
-        if (plan.Proto.Length > 0)
-            await prepareProto(plan.Proto);
+        if (plan.Proto.Length > 0 || plan.LocalWorkingCopies.Length > 0)
+            await prepareProto(plan);
         if (plan.Docker.Missing.Length > 0)
             await acquireDocker(plan.Docker);
-        if (plan.Proto.Length > 0 || plan.Docker.Missing.Length > 0)
+        if (plan.Proto.Length > 0 || plan.LocalWorkingCopies.Length > 0 || plan.Docker.Missing.Length > 0)
         {
             var final = await inspect();
-            if (final.Proto.Length != 0 || final.Docker.Missing.Length != 0 || final.Docker.Engine != plan.Docker.Engine ||
+            if (final.Proto.Length != 0 || final.LocalWorkingCopies.Length != 0 || final.Docker.Missing.Length != 0 || final.Docker.Engine != plan.Docker.Engine ||
                 !FixedMatchDocker.MatchesApprovedReferences(plan.Docker, final.Docker, plan.Docker.Missing.Length))
                 throw new InvalidOperationException("Fixed Proto or Docker inputs changed or are missing after preparation. Check the remaining inputs and rerun interactively.");
         }
@@ -370,34 +404,42 @@ static class Launcher
     {
         const string retry = "Rerun in an interactive terminal: dotnet run --file scripts/start-duck-simulation.cs -- --play-match --prepare-missing";
         var plan = await inspect();
-        while (plan.Proto.Length > 0 || plan.Docker.Missing.Length > 0)
+        if (plan.Proto.Length == 0 && plan.LocalWorkingCopies.Length == 0 && plan.Docker.Missing.Length == 0)
         {
-            writeLine("Missing fixed match inputs:");
-            foreach (var target in plan.Proto)
-                writeLine(target.Fetch
-                    ? $"  Proto {target.Name}: {target.Url} at {target.Commit} -> {target.ObjectStorePath}; checkout: {target.WorkingCopyPath}"
-                    : $"  Proto {target.Name}: local store {target.ObjectStorePath} at {target.Commit} -> checkout: {target.WorkingCopyPath}");
-            foreach (var image in plan.Docker.Missing)
-                writeLine($"  Image {image.Service}: {image.PinnedReference} ({image.PlatformDigest}, linux/amd64) -> Docker {FixedMatchDocker.DockerContext} ({plan.Docker.EngineId})");
-            if (isInputRedirected())
-                throw new InvalidOperationException($"Confirmation requires an interactive terminal. {retry}");
-            writeLine("Enter OK to approve this exact plan:");
-            var answer = readLine();
-            if (answer != "OK")
-                throw new InvalidOperationException($"{(answer is null ? "Confirmation input ended." : "Preparation was declined.")} {retry}");
-
             var current = await inspect();
-            if (plan.Proto.SequenceEqual(current.Proto) && plan.Docker.Missing.SequenceEqual(current.Docker.Missing) &&
-                plan.Docker.Engine == current.Docker.Engine && plan.Docker.Registry == current.Docker.Registry &&
-                plan.Docker.References.SequenceEqual(current.Docker.References))
-                return current;
-            if (current.Proto.Length == 0 && current.Docker.Missing.Length == 0)
-                throw new InvalidOperationException($"The preparation plan changed. All fixed inputs are now available. Run again to start the match. {retry}");
-            writeLine("The preparation plan changed. No inputs have been acquired. Review the updated plan.");
-            plan = current;
+            if (!SameMatchPreparationPlan(plan, current))
+                throw new InvalidOperationException($"The complete preparation plan changed during read-only inspection. No inputs have been acquired. {retry}");
+            return current;
         }
-        return plan;
+
+        writeLine("Missing fixed match inputs:");
+        foreach (var target in plan.Proto)
+            writeLine(target.Fetch
+                ? $"  Proto {target.Name}: {target.Url} at {target.Commit} -> {target.ObjectStorePath}; checkout: {target.WorkingCopyPath}"
+                : $"  Proto {target.Name}: local store {target.ObjectStorePath} at {target.Commit} -> checkout: {target.WorkingCopyPath}");
+        foreach (var path in plan.LocalWorkingCopies)
+            writeLine($"  Proto local checkout: {path}");
+        foreach (var image in plan.Docker.Missing)
+            writeLine($"  Image {image.Service}: {image.PinnedReference} ({image.PlatformDigest}, linux/amd64) -> Docker {FixedMatchDocker.DockerContext} ({plan.Docker.EngineId})");
+        if (isInputRedirected())
+            throw new InvalidOperationException($"Confirmation requires an interactive terminal. {retry}");
+        writeLine("Enter OK to approve this exact plan:");
+        var answer = readLine();
+        if (answer != "OK")
+            throw new InvalidOperationException($"{(answer is null ? "Confirmation input ended." : "Preparation was declined.")} {retry}");
+
+        var approvedPlan = await inspect();
+        if (SameMatchPreparationPlan(plan, approvedPlan))
+            return approvedPlan;
+        throw new InvalidOperationException($"The preparation plan changed after confirmation. No inputs have been acquired. Rerun to review the complete plan. {retry}");
     }
+
+    private static bool SameMatchPreparationPlan(MatchPreparationPlan approved, MatchPreparationPlan current) =>
+        approved.Proto.SequenceEqual(current.Proto) &&
+        SameLocalWorkingCopies(approved.LocalWorkingCopies, current.LocalWorkingCopies) &&
+        approved.Docker.Missing.SequenceEqual(current.Docker.Missing) &&
+        approved.Docker.Engine == current.Docker.Engine && approved.Docker.Registry == current.Docker.Registry &&
+        approved.Docker.References.SequenceEqual(current.Docker.References);
 
     /// <summary>すべての Git 子孫で transport と lazy fetch を拒否し、hook を存在しない場所へ隔離します。</summary>
     internal static IReadOnlyDictionary<string, string?> CreateRestrictedGitEnvironment()

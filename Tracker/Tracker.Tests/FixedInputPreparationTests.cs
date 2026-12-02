@@ -49,46 +49,103 @@ public sealed class FixedInputPreparationTests
     }
 
     [Theory]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public async Task ChangedPlansRequireFreshApprovalBeforeWriting(bool protoChanged, bool dockerChanged)
+    [InlineData("proto-store")]
+    [InlineData("local-checkout")]
+    [InlineData("docker-reference")]
+    [InlineData("docker-engine")]
+    [InlineData("all-complete")]
+    public async Task ChangedPlanStopsAfterOneApprovalBeforeAnyPreparation(string changedPart)
     {
         var runner = new FixedImageRunner(false, false, false);
-        var initial = new Launcher.MatchPreparationPlan([MissingProto], await FixedMatchDocker.InspectAsync(runner.Run));
-        var nextProto = protoChanged ? MissingProto with { ObjectStorePath = "store/changed" } : MissingProto;
-        var nextImage = FixedMatchDocker.FixedImages[dockerChanged ? 1 : 0];
+        var initial = new Launcher.MatchPreparationPlan([MissingProto], await FixedMatchDocker.InspectAsync(runner.Run))
+        {
+            LocalWorkingCopies = changedPart == "local-checkout" ? ["worktree/gc"] : [],
+        };
+        var nextProto = changedPart == "proto-store" ? MissingProto with { ObjectStorePath = "store/changed" } : MissingProto;
+        var nextImage = FixedMatchDocker.FixedImages[1];
         var revised = new Launcher.MatchPreparationPlan([nextProto], initial.Docker with
         {
-            Missing = [nextImage],
-            References = initial.Docker.References.Where(item =>
-                item.Reference != nextImage.Reference && item.Reference != nextImage.PinnedReference).ToArray()
-        });
+            Missing = changedPart == "docker-reference" ? [nextImage] : [],
+            Engine = changedPart == "docker-engine" ? "other-engine|linux|amd64|version|Docker Desktop" : initial.Docker.Engine,
+            References = changedPart == "docker-reference"
+                ? initial.Docker.References.Where(item => item.Reference != nextImage.Reference && item.Reference != nextImage.PinnedReference).ToArray()
+                : initial.Docker.References
+        })
+        {
+            LocalWorkingCopies = changedPart == "local-checkout" ? ["worktree/changed"] : [],
+        };
+        if (changedPart == "all-complete")
+            revised = new([], revised.Docker with { Missing = [] });
         var inspections = 0;
         var prompts = 0;
         var writes = new List<string>();
-        var output = new List<string>();
 
-        await Launcher.PrepareMatchInputsAsync(() => Task.FromResult(inspections++ switch
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Launcher.PrepareMatchInputsAsync(() => Task.FromResult(inspections++ switch
         {
             0 => initial,
-            1 or 2 => revised,
-            _ => new Launcher.MatchPreparationPlan([], revised.Docker with { Missing = [] })
+            _ => revised
         }),
-            targets => { writes.Add(Assert.Single(targets).ObjectStorePath); return Task.CompletedTask; },
+            approved => { writes.Add(Assert.Single(approved.Proto).ObjectStorePath); return Task.CompletedTask; },
             docker => { writes.Add(Assert.Single(docker.Missing).Service); return Task.CompletedTask; },
             () => false, () =>
             {
                 Assert.Empty(writes);
                 prompts++;
                 return "OK";
-            }, output.Add);
+            }, _ => { }));
 
-        Assert.Equal(2, prompts);
-        Assert.Equal(4, inspections);
-        Assert.Contains(output, line => line.Contains(nextProto.ObjectStorePath));
-        Assert.Contains(output, line => line.Contains(nextImage.PinnedReference));
-        Assert.Equal(new[] { nextProto.ObjectStorePath, nextImage.Service }, writes);
+        Assert.Contains("plan changed after confirmation", error.Message);
+        Assert.Equal(1, prompts);
+        Assert.Equal(2, inspections);
+        Assert.Empty(writes);
+        Assert.Empty(runner.Pulls);
+    }
+
+    [Fact]
+    public async Task OneApprovedCombinedPlanUsesOneProtoAndOneDockerPreparationOwner()
+    {
+        var runner = new FixedImageRunner(false, false, false, missingCm4: true);
+        var dockerPlan = await FixedMatchDocker.InspectAsync(runner.Run);
+        var initial = new Launcher.MatchPreparationPlan([MissingProto], dockerPlan)
+        {
+            LocalWorkingCopies = ["worktree/gc"],
+        };
+        var inspections = 0;
+        var prompts = 0;
+        var protoPreparations = 0;
+        var dockerAcquisitions = 0;
+        var shown = new List<string>();
+
+        await Launcher.PrepareMatchInputsAsync(async () => inspections++ switch
+        {
+            0 or 1 => initial,
+            _ => new([], await FixedMatchDocker.InspectAsync(runner.Run))
+        },
+            approved =>
+            {
+                Assert.Equal(MissingProto, Assert.Single(approved.Proto));
+                Assert.Equal(new[] { "worktree/gc" }, approved.LocalWorkingCopies);
+                protoPreparations++;
+                return Task.CompletedTask;
+            },
+            approved =>
+            {
+                Assert.Equal(dockerPlan.Missing, approved.Missing);
+                dockerAcquisitions++;
+                return FixedMatchDocker.AcquireAsync(runner.Run, approved);
+            },
+            () => false,
+            () => { prompts++; return "OK"; },
+            shown.Add);
+
+        Assert.Equal(3, inspections);
+        Assert.Equal(1, prompts);
+        Assert.Equal(1, protoPreparations);
+        Assert.Equal(1, dockerAcquisitions);
+        Assert.Contains(shown, line => line.Contains("worktree/gc"));
+        Assert.Contains(shown, line => line.Contains(FixedMatchDocker.FixedImages[0].PinnedReference));
+        Assert.Contains(shown, line => line.Contains(FixedMatchDocker.FixedImages[1].PinnedReference));
+        Assert.Equal(dockerPlan.Missing.Select(image => image.PinnedReference), runner.Pulls);
     }
 
     [Fact]
@@ -100,8 +157,8 @@ public sealed class FixedInputPreparationTests
             () => Task.FromResult(new Launcher.MatchPreparationPlan(calls++ == 0 ? [MissingProto] : [], engine)),
             _ => throw new Exception("unexpected placement"), _ => throw new Exception("unexpected pull"),
             () => false, () => "OK", _ => { }));
-        Assert.Contains("All fixed inputs are now available", error.Message);
-        Assert.Contains("Run again", error.Message);
+        Assert.Contains("plan changed after confirmation", error.Message);
+        Assert.Contains("Rerun", error.Message);
         Assert.Equal(2, calls);
     }
 
@@ -283,6 +340,30 @@ public sealed class FixedInputPreparationTests
             _ => throw new Exception("Docker acquisition must not run"),
             () => throw new Exception("Terminal check must not run"),
             () => throw new Exception("Prompt must not run"), _ => throw new Exception("No plan to show"));
+        Assert.Empty(runner.Pulls);
+    }
+
+    [Fact]
+    public async Task CompletePlanDriftStopsBeforeStartupWithoutPromptOrAcquisition()
+    {
+        var runner = new FixedImageRunner(false, false, false, allPresent: true);
+        var inspections = 0;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Launcher.PrepareMatchInputsAsync(
+            async () =>
+            {
+                var docker = await FixedMatchDocker.InspectAsync(runner.Run);
+                return inspections++ == 0
+                    ? new([], docker)
+                    : new([], docker with { Engine = "other-engine|linux|amd64|29.9.1|Docker Desktop" });
+            },
+            _ => throw new Exception("No Proto input is missing"),
+            _ => throw new Exception("No Docker image is missing"),
+            () => throw new Exception("A complete plan does not require approval"),
+            () => throw new Exception("A complete plan does not require input"),
+            _ => throw new Exception("A complete plan is not displayed")));
+
+        Assert.Contains("changed during read-only inspection", error.Message);
+        Assert.Equal(2, inspections);
         Assert.Empty(runner.Pulls);
     }
 

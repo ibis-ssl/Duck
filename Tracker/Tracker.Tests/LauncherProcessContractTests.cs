@@ -481,9 +481,14 @@ public sealed class LauncherProcessContractTests
         var calls = 0;
         var environment = Launcher.CreateRestrictedGitEnvironment();
         await Launcher.PrepareMatchInputsAsync(
-            async () => new(await Launcher.InspectProtoPreparationTargetsAsync(fixture.Root, environment),
-                new("engine-id|linux|amd64|version|Docker Desktop", string.Empty, [], [])),
-            targets => Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, environment, prepareMissing: true,
+            async () =>
+            {
+                var plan = await Launcher.InspectProtoPreparationReadOnlyPlanAsync(fixture.Root, environment);
+                return new Launcher.MatchPreparationPlan(plan.MissingStores.ToArray(),
+                    new("engine-id|linux|amd64|version|Docker Desktop", string.Empty, [], []))
+                { LocalWorkingCopies = plan.LocalWorkingCopies.ToArray() };
+            },
+            approved => Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, environment, prepareMissing: true,
                 fetchMissing: (path, url, commit) =>
                 {
                     calls++;
@@ -491,7 +496,7 @@ public sealed class LauncherProcessContractTests
                     Assert.Equal("9b0765fe7a07a55124f6ee957d4559348462d227", commit);
                     Directory.Move(saved, path);
                     return Task.CompletedTask;
-                }, approvedTargets: targets),
+                }, approvedTargets: approved.Proto, approvedLocalWorkingCopies: approved.LocalWorkingCopies),
             _ => throw new Exception("No missing Docker image"),
             () => false, () =>
             {
