@@ -27,6 +27,19 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Fact]
+    public void ExpiredMatchDeadlineDoesNotOverrideFinalTransportTimeout()
+    {
+        var clock = new ManualTimeProvider();
+        var deadline = new WindowsMatchDeadline(clock, TimeSpan.FromSeconds(10));
+
+        clock.Advance(TimeSpan.FromSeconds(10));
+
+        Assert.True(deadline.IsExpired);
+        Assert.True(WindowsMatchDeadline.IsExpiredDuringMatch("match", deadline.IsExpired));
+        Assert.False(WindowsMatchDeadline.IsExpiredDuringMatch("final_transport", deadline.IsExpired));
+    }
+
+    [Fact]
     public void LauncherMaximumDurationReachesTheWindowsMatchServiceAndPreservesShortDefault()
     {
         static WindowsDevelopmentMatch CreateService(Launcher.Options options)

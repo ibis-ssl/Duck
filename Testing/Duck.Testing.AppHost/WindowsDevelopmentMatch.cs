@@ -238,6 +238,7 @@ internal sealed class WindowsDevelopmentMatch(
             if (!termination.IsSuccess)
                 throw new TimeoutException("The match duration elapsed before POST_GAME.");
 
+            matchDuration.CancelAfter(Timeout.InfiniteTimeSpan);
             stage = "final_transport";
             using var final = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
             final.CancelAfter(TimeSpan.FromSeconds(15));
@@ -253,7 +254,8 @@ internal sealed class WindowsDevelopmentMatch(
         {
             outcome = "cancelled";
         }
-        catch (OperationCanceledException exception) when (matchDuration.IsCancellationRequested)
+        catch (OperationCanceledException exception) when (
+            WindowsMatchDeadline.IsExpiredDuringMatch(stage, matchDuration.IsCancellationRequested))
         {
             failure = exception.Message;
             outcome = "maximum_duration";
@@ -779,6 +781,8 @@ internal sealed class WindowsMatchDeadline(TimeProvider timeProvider, TimeSpan m
 
     internal TimeSpan GetRemainingDuration() => maximumDuration - timeProvider.GetElapsedTime(startedAtTimestamp);
     internal bool IsExpired => GetRemainingDuration() <= TimeSpan.Zero;
+    internal static bool IsExpiredDuringMatch(string stage, bool deadlineExpired) =>
+        deadlineExpired && (stage is "start" or "match");
 }
 
 internal sealed record WindowsMatchRunningImageEvidence(
