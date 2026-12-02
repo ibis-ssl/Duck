@@ -4,9 +4,9 @@
 
 ## 目的
 
-`TRACKER-033` で `Tracker.Core` の巨大ファイルを責務別に分割し、主要なクラス、プロパティ、メソッドに日本語コメントを追加できるように、追跡エンジンの分割境界、実行順序、挙動維持の確認観点を固定する。
+本書は `Tracker.Core` 追跡エンジンの現行構成と実行順序、挙動を維持するための制約、受け入れ条件と対応テストを定める。
 
-この設計は保守性改善の詳細設計であり、`TRACKER-033` ではトラッカーの追跡挙動、公開契約、通信形式での出力、設定値の意味を変更しない。
+追跡挙動、公開契約、通信形式の出力、設定値の意味は変更しない。
 
 ## 対象範囲
 
@@ -14,7 +14,7 @@
 - `Tracker/Tracker.Core/Model/` — 状態表現
 - `Tracker/Tracker.Core/Proto/TrackerPacketGenerator.cs` — 公式形式への変換
 
-上記は現行構成である。分割前の3ファイルは [分割前の巨大ファイルと責務](#分割前の巨大ファイルと責務) に当時の構成として残す。
+上記は現行構成である。分割前の構成と `TRACKER-033` の作業記録は[トラッカー履歴](tracker-history-000-038.md#作業履歴)を参照する。
 
 対象外:
 
@@ -154,97 +154,9 @@ var flushCutoffTimestampNs = maxSeenDetectionTimestampNs.Value - settings.Reorde
 - [ボール統合のテスト](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/Contracts/TrackerEngineBallTrackingContractTests.cs#L20-L53)：カメラ 1 の 1.000 s / (100, 200) mm、カメラ 2 の 1.010 s / (140, 240) mm（いずれも信頼度 1.0）を受け、2.000 s / (400, 500) mm の入力で確定する。設定は `ReorderWindowNs` = 50,000,000、`MergeWindowNs` = 20,000,000。統合結果は (120, 220) mm、観測元はカメラ 1 と 2。
 - [ロボットの外れ値のテスト](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/Contracts/TrackerEngineRobotTrackingContractTests.cs#L380-L428)：`TrackerTeam.Yellow` の ID 1 の初期観測はカメラ 0 の 1.000 s / (5160, -2000) mm とカメラ 1 の 1.005 s / (5162, -1998) mm（向きはともに 2.9 rad）。次にカメラ 0 の 1.100 s / (-5275, -2255) mm / 3.2 rad、カメラ 1 の 1.105 s / (5161, -1997) mm / 2.9 rad を受け、1.200 s のボールだけの入力で確定する。設定は `ReorderWindowNs` = 0、`MergeWindowNs` = 20,000,000。確定結果の X は 5100〜5200 mm、Y は -2050〜-1950 mm。
 
-### 分割前の巨大ファイルと責務
+## ファイル構成と保守方針
 
-### `TrackerExecutionContracts.cs`
-
-分割前は約 2200 行を超え、次の責務が 1 ファイルに混在している。
-
-- 追跡エンジンの公開契約
-  - `ITrackerEngine`
-  - `TrackerUpdateResult`
-  - `TrackerEngineDiagnostics`
-  - `TrackerEvent`
-  - `TrackerEventKind`
-  - `ITrackerObserver`
-- `TrackerEngine` 本体
-  - `Update` による設定プロファイルの切り替え、フィールド形状の更新、バッファへの検出情報追加、追跡結果の確定の実行
-  - 未確定の検出情報の保持、event time 順の並べ替え、観測を統合する時間幅の管理
-  - フィールド形状の大幅変更に伴う追跡状態の初期化と最新状態の消去
-  - world frame（フィールド全体の追跡フレーム）の確定とイベント発行
-- ボール追跡
-  - camera-local ball track の観測更新、予測、可視性の減衰
-  - 複数カメラの観測を同じボールとしてまとめる処理と統合後のボールの識別情報の維持
-  - primary ball の安定化と secondary ball の出力順序
-- ロボット追跡
-  - カメラごとのロボット観測の収集
-  - 同一ロボット ID の遠方の外れ値の除去
-  - ロボット追跡状態の観測更新、予測、複数カメラの追跡結果の統合
-  - 向きの角度の連続化と正規化
-  - 向きを推定する Kalman filter で使う、rad 単位に対応する共分散と角速度の範囲制限
-- AutoRef 向けの派生イベント
-  - ボール接触
-  - キック検出と kicked ball の状態の継続
-  - ball left field（ボールのフィールド外判定）と、境界を横切る位置の推定
-- フィールド形状の変換
-  - `SSL_GeometryData` から `TrackerGeometrySnapshot` への変換
-  - 線分と円弧の情報をスナップショットとして保持
-- Kalman filter と数値計算の補助処理
-  - 軸ごとの状態の初期化、予測、更新
-  - measurement noise、process noise、可視性の閾値に関する設定の解決
-  - 距離の計算、時刻の変換、速度の計算
-- 非公開の状態保持用の `record` と比較処理
-  - `BufferedDetection`
-  - `BallObservation`
-  - `KalmanAxisState`
-  - `BallTrackState`
-  - `MergedBallState`
-  - `MergedBallIdentityState`
-  - `RobotKey`
-  - `CameraRobotKey`
-  - `RobotObservation`
-  - `RobotTrackState`
-  - `BufferedDetectionGroup`
-  - `TrackedBallComparer`
-  - `TrackedRobotComparer`
-- 追跡エンジンの設定と実行時の上書き設定の契約
-  - `TrackerEngineSettings`
-  - `TrackerRuntimeOverrides`
-  - `TrackerPublishOverrides`
-  - `TrackerRobotTrackerOverrides`
-  - `TrackerBallTrackerOverrides`
-  - `TrackerKickDetectorOverrides`
-  - `TrackerProfileSwitchRequest`
-
-### `TrackerModelContracts.cs`
-
-分割前は約 230 行で、内部で使うフィールド全体の状態表現、フィールド形状のスナップショット、追跡状態、接触・キック・フィールド外判定などの派生状態、source detection、チームの列挙型が 1 ファイルにまとまっている。行数は `TrackerExecutionContracts.cs` より小さいが、公開 DTO が多く、`TRACKER-033` の日本語コメント追加時に責務単位で分けた方が読みやすい。
-
-主な責務:
-
-- 追跡フレームとその付随情報: `TrackerFrame`, `TrackerFrameMetadata`
-- フィールド形状: `TrackerGeometrySnapshot`, `TrackerGeometryLineSegment`, `TrackerGeometryCircularArc`
-- 追跡対象: `TrackedBallState`, `TrackedRobotState`, `TrackerTeam`
-- AutoRef 向けの派生状態: `KickEventState`, `BallContactState`, `BallLeftFieldState`
-- 診断・再生の元情報: `TrackerSourceDetectionFrame`
-
-### `TrackerPacketGenerator.cs`
-
-分割前は約 190 行で、`TrackerFrame` から公式形式の `TrackerWrapperPacket` への変換を担っている。巨大ではないが、`Tracker.Core` の公開境界として日本語コメント追加対象に含める。
-
-主な責務:
-
-- パケット全体に付随する情報の設定
-- `TrackedFrame` の tracked frame number と tracked frame timestamp の設定
-- primary ball を先頭に置く処理と、secondary ball の安定した並び順
-- ボール、ロボット、kicked ball の情報を通信形式へ変換
-- `TrackerTeam` から公式形式の `Team` への変換
-- `mm` / `mm/s` / `ns` から公式の単位への変換
-- 対応機能を固定した順序で出力
-
-## 分割後の推奨ファイル構成
-
-`TRACKER-033` では名前空間を `Tracker.Core` のまま維持し、同一アセンブリ内のソースファイルの分割だけを行う。公開する型名、型のメンバーの名前、公開範囲、`null` を許可する箇所は変更しない。
+保守時も名前空間を `Tracker.Core` のまま維持し、同一アセンブリ内のソースファイルの分割だけを行う。公開する型名、型のメンバーの名前、公開範囲、`null` を許可する箇所は変更しない。
 
 ### ファイル命名と `partial` 配置
 
@@ -400,7 +312,7 @@ var flushCutoffTimestampNs = maxSeenDetectionTimestampNs.Value - settings.Reorde
 
 ## 日本語コメント追加基準
 
-`TRACKER-033` では日本語の XML documentation comment を追加する。固有名詞、型名、設定キー、通信形式の名前、単位記号は英字のままでよい。
+主要な公開型とメンバーには日本語の XML documentation comment を付ける。固有名詞、型名、設定キー、通信形式の名前、単位記号は英字のままでよい。
 
 クラス、プロパティ、メソッドの説明は、原則として XML documentation comment に記述する。通常コメント `//` はメソッド内の複雑な処理、不変条件、順序制約の直前に限定し、型や型のメンバーの契約説明には使わない。
 
@@ -462,24 +374,6 @@ var flushCutoffTimestampNs = maxSeenDetectionTimestampNs.Value - settings.Reorde
 - Kalman filter の更新で予測状態と前回の位置を併用する箇所
 - ロボットの遠方外れ値を同一ロボット ID の近傍観測で落とす箇所
 
-## `TRACKER-033` 実行順序
-
-1. 作業前に `Tracker/Design/Core/tracker-core-engine-detail-design.md` と `Tracker/Design/Core/tracker-architecture-plan.md` を読み、設計上の挙動固定点を確認する。
-2. `TrackerExecutionContracts.cs` から公開契約を先に分離する。`ITrackerEngine`、結果とイベント、通知先、設定プロファイルの切り替え要求の型名と名前空間を変えない。
-3. `TrackerEngine` を `partial sealed class` にして、最上位の `Update` と状態を保持する変数を `Engine/TrackerEngine/TrackerEngine.cs` に残す。
-4. 検出情報を保持するバッファと追跡結果の確定処理を分離する。ここで `CommittedFrames` と `EmittedEvents` の順序が変わらないことを、対象を絞ったテストで確認する。
-5. フィールド形状の変換と、形状変更に伴う追跡状態の初期化判定を分離する。未確定の検出情報の消去、追跡フレームの番号の維持、遅延到着の判定境界の扱いを変えない。
-6. ボール追跡を分離する。camera-local track の ID、統合後の内部追跡 ID、primary ball の継続、secondary ball の追跡が確立する条件を変えない。
-7. Kalman filter の補助処理を分離する。`UpdateKalmanAxis` の引数と、予測状態・前回の位置を使う計算の基準を変えない。
-8. ロボット追跡を分離する。同一ロボット ID の複数カメラの追跡結果を統合する処理、遠方の外れ値の除去、向きの角度を連続化する処理の順序を変えない。
-9. 接触、キック、ball left field を分離する。イベントの発火条件、直近の接触とみなす時間範囲、境界名を変えない。
-10. 設定と実行時の上書き設定の契約を `Configuration` 配下へ分離し、`Tracker.RuntimeHost`、`Tracker.DebugHost`、`Tracker.CaptureReplay`、テストの参照がソースファイルのファイルパスに依存していないことを確認する。
-11. 状態表現の契約を `Model` 配下へ分離し、公開プロパティの構造を変えずに日本語の XML documentation comment を追加する。
-12. `TrackerPacketGenerator` を `Proto` 配下へ移動し、primary ball を先頭に置く処理、ロボットの並べ替え、対応機能の順序、単位変換のコメントを追加する。
-13. 全分割後に `TrackerExecutionContracts.cs` と `TrackerModelContracts.cs` が残る場合は、空の互換用ファイルを残さず削除する。
-14. 対象を絞ったテストを実行し、`Tracker.Core` の契約、時系列の契約、`TrackerPacketGenerator`、`TrackerCoordinator` での設定プロファイルの切り替えの正常系が通ることを確認する。
-15. 全テストを実行する。失敗した場合は、分割による参照漏れか、挙動差分かを切り分けてから修正する。
-
 ## 挙動を変えないための注意点
 
 - 名前空間は `Tracker.Core` のまま維持する。
@@ -536,7 +430,7 @@ var flushCutoffTimestampNs = maxSeenDetectionTimestampNs.Value - settings.Reorde
 
 ### 検証観点
 
-`TRACKER-033` で対象を絞って検証する際は、少なくとも次を含める。
+保守で対象を絞って検証する際は、少なくとも次を含める。
 
 - `Tracker.Core` の公開契約
   - 公開する型とプロパティが引き続き参照できること
@@ -592,5 +486,5 @@ dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj -m:1 /nr:false
 ## 残るリスク
 
 - 非公開の補助処理の分割だけでも、`partial` 化の際に非公開の入れ子の `record` の参照順やファイル配置を誤るとコンパイルエラーになりやすい。
-- コメント追加量が多いため、実装移動とコメント追加を同時に広く行うとレビューが難しくなる。`TRACKER-033` では責務単位で分割し、各単位ごとに対象を絞ったテストを挟む。
-- `TrackerPacketGenerator` は行数が小さいため、過剰分割すると可読性が下がる。`TRACKER-033` では移動とコメント追加を優先し、partial class の分割は必要になった場合だけ行う。
+- コメント追加量が多いため、実装移動とコメント追加を同時に広く行うとレビューが難しくなる。責務単位で分割し、各単位ごとに対象を絞ったテストを挟む。
+- `TrackerPacketGenerator` は行数が小さいため、過剰分割すると可読性が下がる。既存ファイルの配置と説明を優先し、partial class の分割は必要になった場合だけ行う。
