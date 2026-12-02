@@ -246,6 +246,19 @@ public sealed class RuntimeMatchLoopDiagnosticTests
     }
 
     [Fact]
+    public void NullLatestAttemptWithFalsePresenceIsRejectedWhenLoopRecordExists()
+    {
+        using var fixture = CreateMatchRecordingFixture("start_failed", writeLoopRecord: true,
+            includeLatestAttemptTail: false, hasLatestAttempt: false);
+
+        var result = MatchLoopRecordingVerifier.Verify(fixture.DirectoryPath, fixture.Result.RootElement,
+            fixture.RunId, fixture.McapFileName);
+
+        Assert.False(result.Passed);
+        Assert.Contains(result.Errors, error => error.Contains("latestAttempt tail is null", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void MalformedLedgerRowsReturnDiagnosticFailureInsteadOfThrowing()
     {
         using var fixture = CreateMatchRecordingFixture("passed", writeLoopRecord: true, malformedLedgerRow: true);
@@ -283,11 +296,13 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         Assert.Contains(result.Errors, error => error.Contains("local ID/payload conflict", StringComparison.Ordinal));
     }
 
-    [Fact]
-    public void MissingUnknownIntermediateWithMatchingTailsIsReportedAsPartial()
+    [Theory]
+    [InlineData("unknown")]
+    [InlineData("unsent")]
+    public void MissingUnknownOrUnsentIntermediateWithMatchingTailsIsReportedAsPartial(string state)
     {
         using var fixture = CreateMatchRecordingFixture("passed", writeLoopRecord: true,
-            includeMissingUnknownIntermediate: true);
+            missingIntermediateState: state);
 
         var result = MatchLoopRecordingVerifier.Verify(fixture.DirectoryPath, fixture.Result.RootElement,
             fixture.RunId, fixture.McapFileName);
@@ -342,7 +357,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         string? mcapRunId = null, bool writeOutcomeRecord = true, string? deliveryWriterGeneration = null,
         bool includeLatestAttemptTail = true, bool hasLatestAttempt = true,
         bool includeLatestValidObservationTail = true, bool hasLatestValidObservation = true,
-        bool includeMissingUnknownIntermediate = false, bool localIdPayloadConflict = false,
+        string? missingIntermediateState = null, bool localIdPayloadConflict = false,
         bool malformedLedgerRow = false, bool malformedLedgerFieldType = false,
         bool noLoopAttempts = false)
     {
@@ -389,7 +404,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
             ledgerRecords.Add(new { runId, loopName = "continuation", iteration = 7L,
                 payloadSha256 = recordHash, state = "accepted", attempts = 1,
                 lastHttpStatus = 200, resolution = (string?)null });
-        if (includeMissingUnknownIntermediate)
+        if (missingIntermediateState is { } intermediateState)
         {
             var intermediate = JsonSerializer.SerializeToUtf8Bytes(new
             {
@@ -402,9 +417,15 @@ public sealed class RuntimeMatchLoopDiagnosticTests
                 observedAtUtc = observedAt.AddMilliseconds(-20),
                 record = new { decision = "unconfirmed_intermediate" },
             }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
-            ledgerRecords.Add(new { runId, loopName = "continuation", iteration = 6L,
-                payloadSha256 = Convert.ToHexStringLower(SHA256.HashData(intermediate)), state = "unknown",
-                attempts = 1, lastHttpStatus = 503, resolution = "response_unknown" });
+            var intermediateHash = Convert.ToHexStringLower(SHA256.HashData(intermediate));
+            if (intermediateState == "unsent")
+                ledgerRecords.Add(new { runId, loopName = "continuation", iteration = 6L,
+                    payloadSha256 = intermediateHash, state = intermediateState,
+                    attempts = 0, lastHttpStatus = (int?)null, resolution = (string?)null });
+            else
+                ledgerRecords.Add(new { runId, loopName = "continuation", iteration = 6L,
+                    payloadSha256 = intermediateHash, state = intermediateState,
+                    attempts = 1, lastHttpStatus = (int?)503, resolution = (string?)"response_unknown" });
         }
         if (malformedLedgerRow) ledgerRecords.Add("malformed-ledger-row");
         if (malformedLedgerFieldType) ledgerRecords.Add(new { runId, loopName = "malformed",

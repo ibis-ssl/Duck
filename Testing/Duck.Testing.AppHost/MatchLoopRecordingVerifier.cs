@@ -74,7 +74,8 @@ internal static class MatchLoopRecordingVerifier
         string? mcapPath = null;
         var verifiedLoops = 0;
         var verifiedOutcomes = 0;
-        var missingUnknownRecords = new List<string>();
+        var missingIntermediateRecords = new List<string>();
+        var loopMessageCount = 0;
         try
         {
             if (!Directory.Exists(mcapDirectory))
@@ -172,6 +173,7 @@ internal static class MatchLoopRecordingVerifier
                         errors.Add("The MCAP contains an unexpected loop-diagnostic record kind.");
                         continue;
                     }
+                    loopMessageCount++;
 
                     var loopName = ReadString(root, "loopName");
                     if (string.IsNullOrWhiteSpace(loopName) || !root.TryGetProperty("iteration", out var iterationValue) ||
@@ -211,8 +213,8 @@ internal static class MatchLoopRecordingVerifier
             {
                 if (!messagesById.TryGetValue(pair.Key, out var actual))
                 {
-                    if (pair.Value.State == "unknown")
-                        missingUnknownRecords.Add($"{pair.Key.LoopName}/{pair.Key.Iteration}");
+                    if (pair.Value.State is "unknown" or "unsent")
+                        missingIntermediateRecords.Add($"{pair.Key.LoopName}/{pair.Key.Iteration}");
                     else
                         errors.Add($"The MCAP is missing accepted ledger record '{pair.Key.LoopName}/{pair.Key.Iteration}'.");
                 }
@@ -227,6 +229,12 @@ internal static class MatchLoopRecordingVerifier
                 "hasLatestValidObservation", "latestValidObservationUnsendable", expectedRunId,
                 expectedRecords, messagesById, errors);
 
+            if (TryReadBoolean(delivery, "hasLatestAttempt", out var hasLatestAttempt) && !hasLatestAttempt &&
+                delivery.TryGetProperty("latestAttempt", out var latestAttempt) && latestAttempt.ValueKind == JsonValueKind.Null &&
+                (loopMessageCount > 0 || delivery.TryGetProperty("records", out var ledgerRows) &&
+                    ledgerRows.ValueKind == JsonValueKind.Array && ledgerRows.GetArrayLength() > 0))
+                errors.Add("The latestAttempt tail is null even though a loop record exists in the ledger or MCAP.");
+
             VerifyConflicts(delivery, errors);
 
             var status = ReadString(result, "status") ?? "";
@@ -235,10 +243,10 @@ internal static class MatchLoopRecordingVerifier
             if (outcomes.Count != 1 || !string.Equals(outcomes[0].MatchOutcome, expectedOutcome, StringComparison.Ordinal))
                 errors.Add($"Expected exactly one MCAP terminal outcome '{expectedOutcome}', found {outcomes.Count}.");
 
-            if (missingUnknownRecords.Count > 0 && latestAttemptVerified && latestValidObservationVerified && errors.Count == 0)
+            if (missingIntermediateRecords.Count > 0 && latestAttemptVerified && latestValidObservationVerified && errors.Count == 0)
                 return Partial(Path.GetFileName(mcapPath), verifiedLoops, verifiedOutcomes,
-                    $"Terminal tails are present, but unresolved intermediate records are missing: {string.Join(", ", missingUnknownRecords)}.");
-            foreach (var id in missingUnknownRecords)
+                    $"Terminal tails are present, but intermediate records are missing: {string.Join(", ", missingIntermediateRecords)}.");
+            foreach (var id in missingIntermediateRecords)
                 errors.Add($"The MCAP is missing unresolved ledger record '{id}'.");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or ArgumentException or InvalidOperationException)
@@ -251,10 +259,10 @@ internal static class MatchLoopRecordingVerifier
             verifiedLoops, verifiedOutcomes, errors);
     }
 
-    private static Dictionary<(string LoopName, long Iteration), (string PayloadSha256, string State)> ReadExpectedRecords(
+    private static Dictionary<(string LoopName, long Iteration), (string? PayloadSha256, string State)> ReadExpectedRecords(
         JsonElement delivery, string runId, List<string> errors)
     {
-        var expected = new Dictionary<(string, long), (string PayloadSha256, string State)>();
+        var expected = new Dictionary<(string, long), (string? PayloadSha256, string State)>();
         if (!delivery.TryGetProperty("records", out var records) || records.ValueKind != JsonValueKind.Array)
         {
             errors.Add("The saved delivery ledger has no records array.");
@@ -287,8 +295,8 @@ internal static class MatchLoopRecordingVerifier
                 errors.Add("A delivery-ledger entry has an invalid ID, runId, state, or payload hash.");
                 continue;
             }
-            if ((state is "accepted" or "unknown") &&
-                !expected.TryAdd((loopName!, iteration), (hash!, state)))
+            if ((state is "accepted" or "unknown" or "unsent") &&
+                !expected.TryAdd((loopName!, iteration), (hash, state)))
                 errors.Add($"The delivery ledger repeats loop ID '{loopName}/{iteration}'.");
         }
         return expected;
@@ -296,7 +304,7 @@ internal static class MatchLoopRecordingVerifier
 
     private static bool VerifyTail(JsonElement delivery, string tailName, string hasTailName, string unsendableName,
         string expectedRunId,
-        IReadOnlyDictionary<(string LoopName, long Iteration), (string PayloadSha256, string State)> expected,
+        IReadOnlyDictionary<(string LoopName, long Iteration), (string? PayloadSha256, string State)> expected,
         IReadOnlyDictionary<(string LoopName, long Iteration), (string Sha256, ulong LogTime)> actual,
         List<string> errors)
     {
