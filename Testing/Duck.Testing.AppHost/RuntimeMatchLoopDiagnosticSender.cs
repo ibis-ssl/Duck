@@ -10,6 +10,8 @@ namespace Duck.Testing.AppHost;
 internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan TailDeliveryReserve = TimeSpan.FromSeconds(7);
     private readonly Uri endpoint;
     private readonly string runId;
     private readonly HttpClient httpClient;
@@ -40,8 +42,8 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         this.endpoint = new UriBuilder(endpoint) { Path = "/diagnostics/match-loop" }.Uri;
         this.runId = runId;
         ownsHttpClient = httpClient is null;
-        this.httpClient = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
-        this.httpClient.Timeout = TimeSpan.FromSeconds(2);
+        this.httpClient = httpClient ?? new HttpClient { Timeout = RequestTimeout };
+        this.httpClient.Timeout = RequestTimeout;
         this.httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
         this.httpClient.DefaultRequestHeaders.Add("X-Duck-RunId", runId);
         pump = PumpAsync();
@@ -77,23 +79,27 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
 
     internal async Task CompleteAsync(TimeSpan drainTimeout, string matchOutcome)
     {
+        using var completionDeadline = new CancellationTokenSource(drainTimeout);
         lock (tailGate)
         {
             if (Interlocked.Exchange(ref completed, 1) == 0) queue.Writer.TryComplete();
         }
-        try { await pump.WaitAsync(drainTimeout).ConfigureAwait(false); }
-        catch (TimeoutException)
+
+        // Keep enough of the caller's single deadline for the three terminal writes.
+        // Ordinary queued diagnostics can use only the earlier portion of the budget.
+        var queueDrainBudget = drainTimeout > TailDeliveryReserve
+            ? drainTimeout - TailDeliveryReserve
+            : TimeSpan.Zero;
+        if (!pump.IsCompleted && queueDrainBudget > TimeSpan.Zero)
         {
-            Interlocked.Increment(ref deliveryFailures);
-            deliveryCancellation.Cancel();
-            try { await pump.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
-            catch (TimeoutException) { Interlocked.Increment(ref deliveryFailures); }
+            try { await pump.WaitAsync(queueDrainBudget).ConfigureAwait(false); }
+            catch (TimeoutException) { }
         }
 
         if (!pump.IsCompleted)
         {
             Interlocked.Increment(ref deliveryFailures);
-            return;
+            deliveryCancellation.Cancel();
         }
 
         TailRecord? finalAttempt;
@@ -110,12 +116,12 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
 
         if (finalValidObservationMissing) Interlocked.Increment(ref deliveryFailures);
         else if (finalValidObservation is not null &&
-            !await SendTailPayloadAsync(finalValidObservation.Payload).ConfigureAwait(false))
+            !await SendTailPayloadAsync(finalValidObservation.Payload, completionDeadline.Token).ConfigureAwait(false))
             Interlocked.Increment(ref deliveryFailures);
 
         if (finalAttemptMissing) Interlocked.Increment(ref deliveryFailures);
         else if (finalAttempt is not null && !SameTail(finalAttempt, finalValidObservation) &&
-            !await SendTailPayloadAsync(finalAttempt.Payload).ConfigureAwait(false))
+            !await SendTailPayloadAsync(finalAttempt.Payload, completionDeadline.Token).ConfigureAwait(false))
             Interlocked.Increment(ref deliveryFailures);
 
         if (matchOutcome is "match_completed" or "match_start_failed" or "match_failed" or "match_canceled")
@@ -123,7 +129,8 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
             var outcome = new RuntimeMatchLoopDiagnosticEvent(1, "match_outcome", runId, null, null,
                 matchOutcome, DateTimeOffset.UtcNow, null);
             var bytes = JsonSerializer.SerializeToUtf8Bytes(outcome, JsonOptions);
-            if (!await SendTailPayloadAsync(bytes).ConfigureAwait(false)) Interlocked.Increment(ref deliveryFailures);
+            if (!await SendTailPayloadAsync(bytes, completionDeadline.Token).ConfigureAwait(false))
+                Interlocked.Increment(ref deliveryFailures);
         }
     }
 
@@ -168,7 +175,8 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         catch { return false; }
     }
 
-    private Task<bool> SendTailPayloadAsync(byte[] payload) => SendPayloadAsync(payload, CancellationToken.None);
+    private Task<bool> SendTailPayloadAsync(byte[] payload, CancellationToken deadlineToken) =>
+        SendPayloadAsync(payload, deadlineToken);
 
     private void SetTail(RefereeLoopDecisionRecord record, byte[]? payload, bool currentObservation, bool unsendable)
     {
