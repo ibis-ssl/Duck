@@ -104,12 +104,15 @@ internal sealed class GameControllerStateClient
                 return new(normalized, normalized is null ? null : clock.GetUtcNow());
             }
         }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        catch (OperationCanceledException exception) when (deadline.IsCancellationRequested)
         {
-            var diagnostic = ReportReadDiagnostic(cancellationToken.IsCancellationRequested
+            var observedAtUtc = clock.GetUtcNow();
+            var callerCancellationWon = cancellationToken.IsCancellationRequested;
+            var kind = callerCancellationWon
                 ? GameControllerStateReadDiagnosticKind.ExternalCancellation
-                : GameControllerStateReadDiagnosticKind.InternalDeadlineExceeded);
-            if (cancellationToken.IsCancellationRequested)
+                : GameControllerStateReadDiagnosticKind.InternalDeadlineExceeded;
+            var diagnostic = ReportReadDiagnostic(kind, observedAtUtc);
+            if (callerCancellationWon)
             {
                 try { cancellationToken.ThrowIfCancellationRequested(); }
                 catch (OperationCanceledException callerCancellation)
@@ -170,8 +173,12 @@ internal sealed class GameControllerStateClient
     }
 
     private GameControllerStateReadDiagnostic ReportReadDiagnostic(GameControllerStateReadDiagnosticKind kind)
+        => ReportReadDiagnostic(kind, clock.GetUtcNow());
+
+    private GameControllerStateReadDiagnostic ReportReadDiagnostic(
+        GameControllerStateReadDiagnosticKind kind, DateTimeOffset observedAtUtc)
     {
-        var diagnostic = new GameControllerStateReadDiagnostic(kind, clock.GetUtcNow());
+        var diagnostic = new GameControllerStateReadDiagnostic(kind, observedAtUtc);
         try { onReadDiagnostic?.Invoke(diagnostic); }
         catch { /* Diagnostic observation must not change the API read result. */ }
         return diagnostic;
