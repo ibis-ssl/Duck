@@ -96,26 +96,22 @@
 
 ## 契約詳細
 
-### 入力から確定・初期化までの例
+### 入力・確定・切替後の反映例
 
-全体設計の「追跡を更新」から「イベント順に結果を反映」へ移る箇所を示す。
+図は複数の呼出し主体と通知先の順序を示すシーケンス図とする。図中の色は役割を示し、各要素にも同じ役割のラベルを付ける。
 
 ![観測の保留・確定と初期化](tracker-architecture-contracts.dio.svg)
 
-| 図の処理・状態 | 担当クラスと関数 | 意味 |
+| 図の入力 | `TrackerUpdateResult` の返却値（順序） | 後続処理（順序） |
 | --- | --- | --- |
-| `SSL_WrapperPacket.Detection` | 状態・入力・出力 | 受け取る検出情報の例。 |
-| `観測を保留 〔TrackerEngine.Update〕` | [`TrackerEngine.Update`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40) | 観測を時刻順の確定処理まで保持する。 |
-| `通常の観測入力  2.000 s` | 状態・入力・出力 | 確定境界を前に進める後続観測。 |
-| `設定切替要求 または 形状の大幅変更` | 状態・入力・出力 | 旧状態を破棄する入力の条件。 |
-| `確定可能な組を処理` | [`TrackerEngine.FlushCommittedFrames`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L11)、[`CommitGroup`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L101) | 確定対象の各組を順に処理する。 |
-| `旧観測と追跡状態を消去` | [`ClearPendingStateAndAdvanceLateCutoff`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L64) | 旧状態を消去し、破棄した観測の終端を遅延境界に反映する。 |
-| `A・B の組と 1.060 s の組を CommittedFrames へ` | 状態・入力・出力 | 確定結果と対応するイベントを返す。 |
-| `ProfileSwitched または GeometryReset` | [`TrackerCoordinator.DispatchResult`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11)、[`TrackedSnapshotStore.SwitchActiveProfile`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackedSnapshotStore.cs#L69)、[`TrackedSnapshotStore.ClearLatestFrame`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Runtime/TrackedSnapshotStore.cs#L57) | 切替または形状更新で最新追跡結果を空にする。 |
+| `TrackerEngine.Update` に検出のみの入力 `1.000 s`、`1.015 s`、`1.060 s` を順に渡す。派生イベントは発生しない。`MergeWindowNs = 20,000,000`、`ReorderWindowNs = 50,000,000`。 | 最後の入力後も `CommittedFrames = []`、`EmittedEvents = []`。確定境界は `1.010 s` で、`1.000 s` と `1.015 s` の組の終端 `1.020 s` は境界より後。3 件とも保留する。 | 確定フレームがないため、保存・パケット配信・`WorldFrameCommitted` 通知はない。 |
+| 同じ条件で検出のみの `2.000 s` を渡す。派生イベントは発生しない。 | `CommittedFrames = [1.000/1.015 s の組, 1.060 s の組]`。完全な例の `EmittedEvents` は `WorldFrameCommitted(1.000/1.015 s の組)`、`WorldFrameCommitted(1.060 s の組)` の順。`2.000 s` は保留する。 | `TrackerCoordinator` はイベント列を一度だけ順に処理する。各フレームについて、その場で最新結果を保存 → パケット生成・配信 → `OnWorldFrameCommitted` 通知を行う。 |
+| Coordinator が処理中でないとき、現在の設定と異なる fast の解決済み `targetOptions` と `receivedAt` を指定して `RequestProfileSwitch(targetOptions, receivedAt)` を呼ぶ。 | 公開メソッドは `void`。この例では要求を処理中に昇格して制御専用 `Update(null, request)` を実行し、`CommittedFrames = []`、`EmittedEvents = [ProfileSwitched("fast")]` を得る。 | `inFlightRequest` があるため publisher 設定を適用し、active profile と最新結果を更新・消去した後、`OnProfileSwitched("fast")` を通知する。フレーム配信はない。 |
+| 新規 Coordinator / Engine で、遅延判定境界が `1.000 s` より前の状態から `ProcessPacket(packet@1.000 s, profileSwitchRequest: request)` を呼ぶ。検出のみで派生イベントなし。request の fast 設定は両 Window が `0`。 | `CommittedFrames = [frame#1@1.000 s]`、`EmittedEvents = [ProfileSwitched("fast"), WorldFrameCommitted(1)]`。`inFlightRequest` は空。 | 明示 request は `PromotePendingRequest` を経由しない。`ProfileSwitched` では active profile を切り替えて最新結果を消去し通知するが、publisher 設定は変更しない。続く `WorldFrameCommitted` は保存 → **現在の publisher 設定で**配信 → `OnWorldFrameCommitted` 通知となる。 |
 
-観測の例では、`MergeWindowNs` を 20,000,000、`ReorderWindowNs` を 50,000,000 とする。1.000 s と 1.015 s の観測が `pendingDetections` に入り、1.060 s の入力後の確定境界は 1.010 s となる。先頭の組の終端 1.020 s が境界より後のため `CommittedFrames` は 0 件である。2.000 s の入力で境界が 1.950 s に進むと、1.000 s と 1.015 s の組、次に 1.060 s の組が確定し、`WorldFrameCommitted` が確定ごとに入る。2.000 s の観測は保留する。[時系列の具体例](tracker-core-engine-detail-design.md#時系列の処理)で各組を確認できる。
+設定切替または形状の大幅変更では旧未確定観測を破棄し、破棄した観測の終端を遅延判定境界へ反映する。[消去と境界更新](https://github.com/ibis-ssl/Duck/blob/c585913d0bd832fb51ca1c15815aa10a55ea89c9/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L61-L93)。
 
-確定前に設定切替や形状の大幅変更が成立した場合、旧 `pendingDetections` を消去し、旧観測からの確定を防ぐ。公開側では `ProfileSwitched` による `SwitchActiveProfile`、または `GeometryReset` による `ClearLatestFrame` が最新結果を解除する。
+実装とテスト: [`TrackerEngine.Update`](https://github.com/ibis-ssl/Duck/blob/c585913d0bd832fb51ca1c15815aa10a55ea89c9/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs)、[`FrameCommit`](https://github.com/ibis-ssl/Duck/blob/c585913d0bd832fb51ca1c15815aa10a55ea89c9/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs)、[`DispatchResult`](https://github.com/ibis-ssl/Duck/blob/c585913d0bd832fb51ca1c15815aa10a55ea89c9/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs)、[`ApplyProfileSwitch`](https://github.com/ibis-ssl/Duck/blob/c585913d0bd832fb51ca1c15815aa10a55ea89c9/Tracker/Tracker.Core/Runtime/TrackerCoordinator.ProfileSwitch.cs)、[`Update_OrdersProfileSwitchBeforeWorldFrameCommitted_WhenSwitchAndFrameShareAResult`](https://github.com/ibis-ssl/Duck/blob/c585913d0bd832fb51ca1c15815aa10a55ea89c9/Tracker/Tracker.Tests/Contracts/TrackerEngineGeometryProfileContractTests.cs)。
 
 
 ### `ITrackerEngine`
@@ -222,18 +218,18 @@
 - UI 用 `TrackedSnapshotStore` には最後の `CommittedFrame` を残す
 - official tracker packet は各 `CommittedFrame` ごとに生成する
 - 通知先への通知は `EmittedEvents` の順序に従う
-- `TrackerCoordinator` は同一の `TrackerUpdateResult` を反映する際、まず `ProfileSwitched` / `GeometryReset` に対応する自身の状態遷移を `EmittedEvents` 順に適用する。その完了後に、`WorldFrameCommitted` と対応する `CommittedFrame`・公式形式のパケットを処理する
+- `TrackerCoordinator` は同一の `TrackerUpdateResult` の `EmittedEvents` を先頭から一度だけ順に処理する。`ProfileSwitched` / `GeometryReset` の状態遷移・通知をその位置で行い、各 `WorldFrameCommitted` では対応する `CommittedFrame` の保存、公式形式のパケット生成・配信、observer 通知を続けて行う
 - 設定プロファイルの切り替え要求を受けたら、`TrackerCoordinator` は要求内容を保持したまま次の `Update` に 1 回だけ渡す
 - 未加工の入力パケットが来ていなくても適用待ちの要求がある場合は、`TrackerCoordinator` は観測入力を伴わない制御専用の `Update` を即時呼び出し、その要求を処理しなければならない
 - 設定プロファイルの切り替え要求に伴う追跡エンジンの状態の消去や `ProfileSwitched` の発火順制御は `TrackerCoordinator` 側で再実装しない
 - `TrackerCoordinator` は設定プロファイルの切り替え要求の受付、`Update` の呼び出し、`TrackerUpdateResult` の処理を同じ直列化区間で扱い、1 回の `Update` の処理中に、その処理中の要求を上書きしない
 - `TrackerCoordinator` は設定プロファイルの切り替え要求を受け取った時点では、送信先や UI に表示する設定名を即時に反映しない
-- `ProfileSwitched` を受け取った時点で、その処理中の要求に対応する適用済み設定のスナップショット、送信先、適用中の設定名の表示、`TrackedSnapshotStore` の現在の設定名を先に更新する。その後、`TrackedSnapshotStore` の最新の追跡フレームと受信時刻を消去する
+- `ProfileSwitched` を受け取った時点で、対応する `inFlightRequest` があれば、その要求の適用済み設定・publisher 設定・適用中の設定名を更新し、`TrackedSnapshotStore.SwitchActiveProfile` で active profile と最新結果を切り替え・消去する。`inFlightRequest` がなければ `SwitchActiveProfile` による active profile の切替・最新結果の消去だけを行い、publisher 設定は変更しない
 - 通知先への `ProfileSwitched` の通知は、上記の状態更新と処理中の要求の解放が完了した後に行う
 - `GeometryReset` を受け取った時点でも `TrackedSnapshotStore` の最新の追跡フレームと受信時刻を消去し、その消去完了後に `OnGeometryReset` を通知する
 - 任意の `Update` 呼び出しの結果の処理が完了した直後に、適用待ちの要求がまだ残っていれば、`TrackerCoordinator` はその場で次の制御専用の `Update` を直ちに実行する。ユーザーが最終的に求める設定に到達するまで、この処理を繰り返す
 - `TrackerCoordinator` は、ユーザーが最終的に求める設定のスナップショット、適用待ちの要求、処理中の要求、適用済み設定のスナップショットを別々に保持する。切り替え完了前の古い状態の出力と、新しい状態の表示を混在させない
-- これにより、設定プロファイルの切り替え後の最初の公式形式のパケットと `WorldFrameCommitted` は、必ず新しい送信先と適用中の設定プロファイルの下で処理される
+- 対応する `inFlightRequest` がある切替では、新しい publisher 設定を適用した後に後続イベントを処理する。明示 `profileSwitchRequest` を渡し `inFlightRequest` がない経路では送信先は切り替わらないため、最初のパケットが必ず新しい送信先で送られるとは限らない
 
 ### `TrackedSnapshotStore`
 
