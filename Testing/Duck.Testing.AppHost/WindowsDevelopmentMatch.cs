@@ -114,7 +114,8 @@ internal sealed class WindowsDevelopmentMatch(
                     exception.GetType().Name);
                 throw;
             }
-            await WaitForFirstKickoffOfferAsync(control, initial.Udp.NextCommand, startup.Token);
+            await WaitForFirstKickoffOfferAsync(control, initial.Udp, startup.Token,
+                startDiagnostics.RecordLoopDecision);
             logger.LogInformation("Windows match transport passed; starting the initial kickoff.");
 
             stage = "start";
@@ -123,15 +124,39 @@ internal sealed class WindowsDevelopmentMatch(
                 start.CancelAfter(StartTimeout);
                 try
                 {
-                    kickoff = await driver.DriveToActiveAsync(start.Token);
+                    kickoff = await driver.DriveToActiveAsync(start.Token,
+                        onLoopDecision: startDiagnostics.RecordLoopDecision);
                     var cursor = 0L;
+                    long progressIteration = 0;
                     while (progress.Evidence is null)
                     {
-                        var sample = await observation.WaitForNextAsync(cursor, start.Token);
-                        cursor = sample.RequestSequence;
-                        if (sample.Udp.CommandCounter != kickoff.CommandCounter)
-                            throw new InvalidOperationException("The initial kickoff ended before in-play clock progress was verified.");
-                        progress.Observe(sample);
+                        progressIteration++;
+                        var capture = new RefereeLoopDecisionCapture("initial_clock_progress", progressIteration, cursor);
+                        try
+                        {
+                            var sample = await observation.WaitForNextAsync(cursor, start.Token);
+                            capture.Observed(sample);
+                            cursor = sample.RequestSequence;
+                            if (sample.Udp.CommandCounter != kickoff.CommandCounter)
+                            {
+                                capture.Decision = "kickoff_command_counter_changed";
+                                throw new InvalidOperationException("The initial kickoff ended before in-play clock progress was verified.");
+                            }
+                            capture.ComparedRunningSample(progress.FirstSample);
+                            var progressRejection = progress.Observe(sample);
+                            capture.Decision = progress.Evidence is null
+                                ? $"continue_{progressRejection ?? "clock_progress_not_confirmed"}"
+                                : "clock_decreased_progress_confirmed";
+                        }
+                        catch (Exception exception)
+                        {
+                            capture.Failure(exception);
+                            throw;
+                        }
+                        finally
+                        {
+                            capture.Emit(startDiagnostics.RecordLoopDecision);
+                        }
                     }
                     startDiagnostics.Freeze();
                 }
@@ -168,7 +193,8 @@ internal sealed class WindowsDevelopmentMatch(
                         await udp.SendSimulatorControlAsync(SimulatorKickoffFixture.CreateOwnHalfSetupCommand(secondHalfBluePositive), token);
                         secondHalfSetup = true;
                     }
-                }, diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = stack.RunId }));
+                }, diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = stack.RunId }),
+                startDiagnostics.RecordLoopDecision);
             if (!termination.IsSuccess)
                 throw new TimeoutException("The match duration elapsed before POST_GAME.");
 
@@ -217,6 +243,7 @@ internal sealed class WindowsDevelopmentMatch(
                     runningImages = imageEvidence, trackerTransport,
                     visionBefore = before, visionAfter = after, firstVision, firstTracker, finalTracker, firstWorldModel, finalWorldModel,
                     kickoff, inPlayProgress = progress.Evidence, termination, continuationAtFailure,
+                    loopDecisions = startDiagnostics.LoopSnapshot(),
                     startDiagnostics = startDiagnostics.Snapshot(), continuationDiagnostics, simulatorSetup, postSetupVision,
                 }, JsonOptions),
                 new { actions = startDiagnostics.Snapshot(), simulatorSetup, postSetupVision },
@@ -290,14 +317,35 @@ internal sealed class WindowsDevelopmentMatch(
     }
 
     private static async Task WaitForFirstKickoffOfferAsync(IGameControllerControlClient control,
-        Referee.Types.Command? nextRefereeCommand, CancellationToken token)
+        RefereeCommandSnapshot initialReferee, CancellationToken token,
+        Action<RefereeLoopDecisionRecord>? onLoopDecision = null)
     {
+        long iteration = 0;
         while (true)
         {
-            var state = await control.ReadContinuationStateAsync(token);
-            if (HasFirstKickoffOffer(state, nextRefereeCommand))
-                return;
-            await Task.Delay(250, token);
+            iteration++;
+            var capture = new RefereeLoopDecisionCapture("first_kickoff_offer", iteration, null, initialReferee);
+            try
+            {
+                var state = await control.ReadContinuationStateAsync(token);
+                capture.ContinuationRead(state);
+                if (HasFirstKickoffOffer(state, initialReferee.NextCommand))
+                {
+                    capture.Decision = "offer_ready";
+                    return;
+                }
+                capture.Decision = "continue_offer_not_ready";
+                await Task.Delay(250, token);
+            }
+            catch (Exception exception)
+            {
+                capture.Failure(exception);
+                throw;
+            }
+            finally
+            {
+                capture.Emit(onLoopDecision);
+            }
         }
     }
 
@@ -730,6 +778,7 @@ internal sealed class WindowsMatchStartDiagnostics
 {
     private readonly object gate = new();
     private readonly List<WindowsMatchControlActionEvidence> actions = [];
+    private readonly List<RefereeLoopDecisionRecord> loopDecisions = [];
     private WindowsMatchTimedControlState? latestController;
     private WindowsMatchTimedRefereeSnapshot? latestReferee;
     private bool isFrozen;
@@ -754,6 +803,19 @@ internal sealed class WindowsMatchStartDiagnostics
             if (actions.Count > 0)
                 actions[^1] = actions[^1] with { LatestRefereeAfterSend = latestReferee };
         }
+    }
+
+    internal void RecordLoopDecision(RefereeLoopDecisionRecord decision)
+    {
+        lock (gate)
+        {
+            loopDecisions.Add(decision);
+        }
+    }
+
+    internal IReadOnlyList<RefereeLoopDecisionRecord> LoopSnapshot()
+    {
+        lock (gate) return loopDecisions.ToArray();
     }
 
     internal WindowsMatchControlActionEvidence? BeginAction(GameControllerContinueAction action)

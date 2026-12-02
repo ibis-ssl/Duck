@@ -1,6 +1,6 @@
 namespace Duck.Testing.RefereeDriver;
 
-internal sealed record RefereeRunningSample(uint CommandCounter, ulong PacketTimestamp, string Stage,
+public sealed record RefereeRunningSample(uint CommandCounter, ulong PacketTimestamp, string Stage,
     string RefereeCommand, string GameControllerPhase, TimeSpan StageTimeLeft,
     string ApiCommand, long RequestSequence);
 
@@ -16,6 +16,7 @@ internal sealed class RefereeMatchProgress
 
     internal RefereeInitialKickoff? InitialKickoff { get; private set; }
     internal RefereeMatchProgressEvidence? Evidence { get; private set; }
+    internal RefereeRunningSample? FirstSample => first;
 
     internal void RecordInitialKickoff(RefereeCommandSnapshot verifiedNormalStart)
     {
@@ -33,7 +34,7 @@ internal sealed class RefereeMatchProgress
     }
 
     // Windows calls this during its initial kickoff window before enabling auto-continue.
-    internal void Observe(RefereeLifecycleObservation observation) => Observe(observation, kickoff: null);
+    internal string? Observe(RefereeLifecycleObservation observation) => Observe(observation, kickoff: null);
 
     internal string? ObserveAfterKickoff(RefereeLifecycleObservation observation) =>
         InitialKickoff is { } kickoff ? Observe(observation, kickoff) : "initial_kickoff_missing";
