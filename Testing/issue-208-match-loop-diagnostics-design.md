@@ -27,8 +27,9 @@ MCAP の書き手は RuntimeHost の既存 McapDiagnosticsLoggerProvider に限�
 | 1 ランチャー | Windows。今回の runId・出力先を割り当て、終了後に完成 MCAP を読み戻す。 |
 | 2 AppHost sender | Windows。判断ごとの確定記録を待たずに受け取り、末尾を保持して送る。既存結果 JSON に送信集計を残す。 |
 | 3 既存 RuntimeHost listener | Windows。loopback POST を別処理枠へ渡し、writer の個別受理結果を HTTP で返す。GET は独立して応答する。 |
-| 4 既存 writer | Windows。同期書き込みと ID 台帳更新を同じ排他区間で行う。AppHost のホスト停止で RuntimeHost を停止し、RuntimeHost の runner が書き込み終了後に確定を指示する。 |
-| 5 確定 MCAP | Windows。単一ファイル。ランチャーが runId・世代・欠落・末尾・重複・payload を照合する。 |
+| 4 RuntimeHost ホスト／runner | Windows。AppHost から資源のホスト停止を受け、RuntimeHost の停止後に runner が writer の Complete を呼ぶ。 |
+| 5 既存 writer | Windows。同期書き込みと ID 台帳更新を同じ排他区間で行う。Complete で単一 MCAP を確定する。 |
+| 6 確定 MCAP | Windows。単一ファイル。ランチャーが runId・世代・欠落・末尾・重複・payload を照合する。 |
 | Docker の対戦・審判 | Simulator、CM4、Game Controller、Crane。既存の試合通信を維持する。診断の入力先は Windows loopback。 |
 
 ### 記録形式と適用範囲
