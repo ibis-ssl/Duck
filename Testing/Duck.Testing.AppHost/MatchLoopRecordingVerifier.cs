@@ -218,8 +218,13 @@ internal static class MatchLoopRecordingVerifier
                     else
                         errors.Add($"The MCAP is missing accepted ledger record '{pair.Key.LoopName}/{pair.Key.Iteration}'.");
                 }
-                else if (!string.Equals(actual.Sha256, pair.Value.PayloadSha256, StringComparison.OrdinalIgnoreCase))
-                    errors.Add($"The ledger payload hash differs for '{pair.Key.LoopName}/{pair.Key.Iteration}'.");
+                else
+                {
+                    if (pair.Value.State == "unsent")
+                        errors.Add($"The MCAP contains ledger record '{pair.Key.LoopName}/{pair.Key.Iteration}' marked unsent.");
+                    if (!string.Equals(actual.Sha256, pair.Value.PayloadSha256, StringComparison.OrdinalIgnoreCase))
+                        errors.Add($"The ledger payload hash differs for '{pair.Key.LoopName}/{pair.Key.Iteration}'.");
+                }
             }
 
             var latestAttemptVerified = VerifyTail(delivery, "latestAttempt", "hasLatestAttempt",

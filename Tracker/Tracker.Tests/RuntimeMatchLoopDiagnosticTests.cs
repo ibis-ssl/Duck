@@ -297,19 +297,33 @@ public sealed class RuntimeMatchLoopDiagnosticTests
     }
 
     [Theory]
-    [InlineData("unknown")]
-    [InlineData("unsent")]
-    public void MissingUnknownOrUnsentIntermediateWithMatchingTailsIsReportedAsPartial(string state)
+    [InlineData("passed", "accepted", true, "complete", true)]
+    [InlineData("passed", "accepted", false, "failed", false)]
+    [InlineData("passed", "unknown", true, "complete", true)]
+    [InlineData("passed", "unknown", false, "partial", false)]
+    [InlineData("passed", "unsent", true, "failed", false)]
+    [InlineData("passed", "unsent", false, "partial", false)]
+    [InlineData("start_failed", "accepted", true, "complete", true)]
+    [InlineData("start_failed", "accepted", false, "failed", false)]
+    [InlineData("start_failed", "unknown", true, "complete", true)]
+    [InlineData("start_failed", "unknown", false, "partial", false)]
+    [InlineData("start_failed", "unsent", true, "failed", false)]
+    [InlineData("start_failed", "unsent", false, "partial", false)]
+    public void DeliveryStateAndMcapPresenceHaveConsistentReadbackVerdict(
+        string matchStatus, string deliveryState, bool mcapContainsRecord, string expectedStatus, bool expectedPassed)
     {
-        using var fixture = CreateMatchRecordingFixture("passed", writeLoopRecord: true,
-            missingIntermediateState: state);
+        using var fixture = CreateMatchRecordingFixture(matchStatus, writeLoopRecord: true,
+            intermediateDeliveryState: deliveryState, writeIntermediateRecord: mcapContainsRecord);
 
         var result = MatchLoopRecordingVerifier.Verify(fixture.DirectoryPath, fixture.Result.RootElement,
             fixture.RunId, fixture.McapFileName);
 
-        Assert.False(result.Passed);
-        Assert.Equal("partial", result.Status);
-        Assert.Contains(result.Errors, error => error.Contains("intermediate records are missing", StringComparison.Ordinal));
+        Assert.Equal(expectedPassed, result.Passed);
+        Assert.Equal(expectedStatus, result.Status);
+        if (deliveryState == "unsent" && mcapContainsRecord)
+            Assert.Contains(result.Errors, error => error.Contains("marked unsent", StringComparison.Ordinal));
+        if ((deliveryState is "unknown" or "unsent") && !mcapContainsRecord)
+            Assert.Contains(result.Errors, error => error.Contains("intermediate records are missing", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -357,7 +371,8 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         string? mcapRunId = null, bool writeOutcomeRecord = true, string? deliveryWriterGeneration = null,
         bool includeLatestAttemptTail = true, bool hasLatestAttempt = true,
         bool includeLatestValidObservationTail = true, bool hasLatestValidObservation = true,
-        string? missingIntermediateState = null, bool localIdPayloadConflict = false,
+        string? intermediateDeliveryState = null, bool localIdPayloadConflict = false,
+        bool writeIntermediateRecord = false,
         bool malformedLedgerRow = false, bool malformedLedgerFieldType = false,
         bool noLoopAttempts = false)
     {
@@ -381,6 +396,24 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
         if (writeLoopRecord)
             Assert.True(provider.TryWriteMatchLoopDiagnostic(payload, observedAt));
+        byte[]? intermediatePayload = null;
+        var intermediateObservedAt = observedAt.AddMilliseconds(-20);
+        if (intermediateDeliveryState is not null)
+        {
+            intermediatePayload = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                schemaVersion = 1,
+                kind = "loop",
+                runId = writerRunId,
+                loopName = "continuation",
+                iteration = 6,
+                matchOutcome = "in_progress",
+                observedAtUtc = intermediateObservedAt,
+                record = new { decision = "unconfirmed_intermediate" },
+            }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            if (writeIntermediateRecord)
+                Assert.True(provider.TryWriteMatchLoopDiagnostic(intermediatePayload, intermediateObservedAt));
+        }
         var expectedOutcome = status == "passed" ? "match_completed" : "match_start_failed";
         var outcomeObservedAt = DateTimeOffset.UtcNow;
         var outcomeBytes = JsonSerializer.SerializeToUtf8Bytes(new
@@ -404,20 +437,9 @@ public sealed class RuntimeMatchLoopDiagnosticTests
             ledgerRecords.Add(new { runId, loopName = "continuation", iteration = 7L,
                 payloadSha256 = recordHash, state = "accepted", attempts = 1,
                 lastHttpStatus = 200, resolution = (string?)null });
-        if (missingIntermediateState is { } intermediateState)
+        if (intermediateDeliveryState is { } intermediateState)
         {
-            var intermediate = JsonSerializer.SerializeToUtf8Bytes(new
-            {
-                schemaVersion = 1,
-                kind = "loop",
-                runId,
-                loopName = "continuation",
-                iteration = 6,
-                matchOutcome = "in_progress",
-                observedAtUtc = observedAt.AddMilliseconds(-20),
-                record = new { decision = "unconfirmed_intermediate" },
-            }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
-            var intermediateHash = Convert.ToHexStringLower(SHA256.HashData(intermediate));
+            var intermediateHash = Convert.ToHexStringLower(SHA256.HashData(intermediatePayload!));
             if (intermediateState == "unsent")
                 ledgerRecords.Add(new { runId, loopName = "continuation", iteration = 6L,
                     payloadSha256 = intermediateHash, state = intermediateState,
@@ -425,7 +447,8 @@ public sealed class RuntimeMatchLoopDiagnosticTests
             else
                 ledgerRecords.Add(new { runId, loopName = "continuation", iteration = 6L,
                     payloadSha256 = intermediateHash, state = intermediateState,
-                    attempts = 1, lastHttpStatus = (int?)503, resolution = (string?)"response_unknown" });
+                    attempts = 1, lastHttpStatus = (int?)(intermediateState == "accepted" ? 200 : 503),
+                    resolution = (string?)(intermediateState == "accepted" ? null : "response_unknown") });
         }
         if (malformedLedgerRow) ledgerRecords.Add("malformed-ledger-row");
         if (malformedLedgerFieldType) ledgerRecords.Add(new { runId, loopName = "malformed",
