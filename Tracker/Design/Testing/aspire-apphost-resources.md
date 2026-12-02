@@ -59,7 +59,7 @@
 
 ![DCP 対戦の開始・進行・終了](aspire-apphost-match-lifecycle.dio.svg)
 
-[図を原寸で開く](aspire-apphost-match-lifecycle.dio.svg?raw=true)
+[図のファイルを開く](aspire-apphost-match-lifecycle.dio.svg)
 
 | 図 | 処理 | 判定と結果 |
 | --- | --- | --- |
@@ -78,7 +78,7 @@
 
 ![DCP 対戦の球配置](aspire-apphost-match-placement.dio.svg)
 
-[図を原寸で開く](aspire-apphost-match-placement.dio.svg?raw=true)
+[図のファイルを開く](aspire-apphost-match-placement.dio.svg)。原寸はファイル画面で `Raw` を開く。
 
 | 図 | 処理 | 条件と結果 |
 | --- | --- | --- |
