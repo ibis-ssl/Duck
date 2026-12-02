@@ -21,6 +21,7 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
     private ushort channelId;
     private ushort? matchLoopChannelId;
     private readonly TimeProvider timeProvider;
+    private readonly string? matchLoopRunId;
     private readonly string writerGeneration = Guid.NewGuid().ToString("N");
     private readonly bool isFileOutput;
     private ulong sequence;
@@ -34,9 +35,11 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
     /// <summary>
     /// 起動ごとの一時 MCAP を作成し、正常な Complete 後だけ最終拡張子へ確定する。
     /// </summary>
-    public McapDiagnosticsLoggerProvider(string? directoryPath = null, TimeProvider? timeProvider = null)
+    public McapDiagnosticsLoggerProvider(string? directoryPath = null, TimeProvider? timeProvider = null,
+        string? matchLoopRunId = null)
     {
         this.timeProvider = timeProvider ?? TimeProvider.System;
+        this.matchLoopRunId = string.IsNullOrWhiteSpace(matchLoopRunId) ? null : matchLoopRunId;
         var resolvedDirectory = string.IsNullOrWhiteSpace(directoryPath)
             ? Path.Combine(AppContext.BaseDirectory, "diagnostic-logs")
             : Path.IsPathRooted(directoryPath)
@@ -84,6 +87,7 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
 
             channelId = RegisterDiagnosticsChannel(createdWriter);
             TryRegisterMatchLoopDiagnosticChannel(createdWriter);
+            TryRegisterMatchLoopRecordingMetadata(createdWriter);
         }
         catch (Exception exception)
         {
@@ -120,6 +124,7 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
             writer = createdWriter;
             channelId = RegisterDiagnosticsChannel(createdWriter);
             TryRegisterMatchLoopDiagnosticChannel(createdWriter);
+            TryRegisterMatchLoopRecordingMetadata(createdWriter);
         }
         catch (Exception exception)
         {
@@ -472,6 +477,25 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
         {
             matchLoopChannelFailure = exception;
             Console.Error.WriteLine($"Duck 試合ループ MCAP channel の登録に失敗しました。通常診断の記録は継続します: {exception}");
+        }
+    }
+
+    private void TryRegisterMatchLoopRecordingMetadata(McapWriter writer)
+    {
+        if (matchLoopRunId is null) return;
+        try
+        {
+            writer.WriteMetadata(new McapMetadata("duck.match.loop_recording",
+                new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["runId"] = matchLoopRunId,
+                    ["writerGeneration"] = writerGeneration,
+                }));
+        }
+        catch (Exception exception)
+        {
+            matchLoopChannelFailure ??= exception;
+            Console.Error.WriteLine($"Duck 試合ループ MCAP の帰属メタデータを記録できません。通常診断の記録は継続します: {exception}");
         }
     }
 

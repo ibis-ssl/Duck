@@ -175,7 +175,9 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
                     .Select(entry => new MatchLoopDeliveryRecord(entry.Id.RunId, entry.Id.LoopName,
                         entry.Id.Iteration, entry.PayloadSha256, entry.State, entry.Attempts,
                         entry.LastHttpStatus, entry.Resolution))
-                    .ToArray(), deliveryConflicts.Values.ToArray());
+                    .ToArray(), deliveryConflicts.Values.ToArray(),
+                ToSnapshotTail(latestAttempt), ToSnapshotTail(latestValidObservation),
+                latestAttemptUnsendable, latestValidObservationUnsendable);
         }
     }
 
@@ -526,6 +528,11 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
     private static bool SameTail(TailRecord left, TailRecord? right) => right is not null &&
         left.Id == right.Id && left.Payload.AsSpan().SequenceEqual(right.Payload);
 
+    private static MatchLoopDeliveryTail? ToSnapshotTail(TailRecord? tail) => tail is null
+        ? null
+        : new MatchLoopDeliveryTail(tail.Id.RunId, tail.Id.LoopName, tail.Id.Iteration,
+            Convert.ToHexStringLower(SHA256.HashData(tail.Payload)));
+
     internal static DateTimeOffset GetObservedAtUtc(RefereeLoopDecisionRecord record) =>
         record.ObservedTimestamps?.UdpReceivedAtUtc ??
         record.ObservedTimestamps?.ApiAcquiredAtUtc ??
@@ -570,7 +577,11 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
 
     internal sealed record MatchLoopDeliverySnapshot(string? WriterGeneration, long Enqueued, long Rejected,
         long DeliveryFailures, IReadOnlyList<MatchLoopDeliveryRecord> Records,
-        IReadOnlyCollection<MatchLoopDeliveryConflict> Conflicts);
+        IReadOnlyCollection<MatchLoopDeliveryConflict> Conflicts,
+        MatchLoopDeliveryTail? LatestAttempt, MatchLoopDeliveryTail? LatestValidObservation,
+        bool LatestAttemptUnsendable, bool LatestValidObservationUnsendable);
+
+    internal sealed record MatchLoopDeliveryTail(string RunId, string LoopName, long Iteration, string PayloadSha256);
 
     internal sealed record MatchLoopDeliveryConflict(string RunId, string LoopName, long Iteration,
         string? PayloadSha256, string State, string Resolution);

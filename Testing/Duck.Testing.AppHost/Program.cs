@@ -14,6 +14,19 @@ if (args.Length > 0 && args[0] == "--docker-wrapper")
     return await DockerContainerWrapper.RunEntryPointAsync(args[1..]);
 }
 
+if (args.Length > 0 && args[0] == "--verify-match-loop-recording")
+{
+    if (args.Length != 4)
+    {
+        Console.Error.WriteLine("Usage: Duck.Testing.AppHost --verify-match-loop-recording <mcap-directory> <match-result.json> <run-id>");
+        return 2;
+    }
+
+    var report = await MatchLoopRecordingVerifier.VerifyAndPersistAsync(args[1], args[2], args[3]);
+    Console.WriteLine(JsonSerializer.Serialize(report, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+    return report.Passed ? 0 : 1;
+}
+
 if (args.Length > 0 && args[0] == "--preserve-ssl-archives")
 {
     if (args.Length != 3)
@@ -933,6 +946,11 @@ var baseResources = BaseSimulationResourceRegistration.Add(
                 .WithEnvironment("VisionReceiver__MulticastAddress", "224.5.23.2")
                 .WithEnvironment("VisionReceiver__ListenAddress", "0.0.0.0")
                 .WithHttpEndpoint(port: hostHealthPort, targetPort: hostHealthPort, name: "vision-health", isProxied: false);
+            if (windowsMatchDirectory is not null)
+            {
+                hostRuntime.WithEnvironment("Tracker__Diagnostics__DirectoryPath",
+                    Path.Combine(windowsMatchDirectory, "loop-diagnostics"));
+            }
             hostRuntime.WithEndpoint(
                 port: 10020,
                 targetPort: 10020,

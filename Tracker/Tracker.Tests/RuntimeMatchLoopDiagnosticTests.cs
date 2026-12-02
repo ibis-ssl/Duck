@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Security.Cryptography;
 using Duck.Testing.RefereeDriver;
+using Duck.Testing.AppHost;
 using Fizzy.McapSharp;
 using Microsoft.Extensions.Logging;
 using Tracker.Diagnostics.Mcap;
@@ -152,6 +153,170 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         finally
         {
             provider.Dispose();
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("passed", "match_completed")]
+    [InlineData("start_failed", "match_start_failed")]
+    public void CompletedMatchMcapReadbackVerifiesOutcomeAndLedger(string status, string expectedOutcome)
+    {
+        using var fixture = CreateMatchRecordingFixture(status, writeLoopRecord: true);
+        var result = MatchLoopRecordingVerifier.Verify(fixture.DirectoryPath, fixture.Result.RootElement,
+            fixture.RunId);
+
+        Assert.True(result.Passed, string.Join("; ", result.Errors));
+        Assert.Equal(1, result.VerifiedLoopRecords);
+        Assert.Equal(1, result.VerifiedOutcomeRecords);
+        Assert.Equal(expectedOutcome, fixture.ExpectedOutcome);
+    }
+
+    [Fact]
+    public void CompletedMcapFromDifferentRunIsNotAcceptedAsEvidence()
+    {
+        using var fixture = CreateMatchRecordingFixture("passed", writeLoopRecord: true,
+            mcapRunId: "different-run");
+
+        var result = MatchLoopRecordingVerifier.Verify(fixture.DirectoryPath, fixture.Result.RootElement,
+            fixture.RunId);
+
+        Assert.False(result.Passed);
+        Assert.Contains(result.Errors, error => error.Contains("runId", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void CompletedMcapFromDifferentWriterGenerationIsNotAcceptedAsEvidence()
+    {
+        using var fixture = CreateMatchRecordingFixture("passed", writeLoopRecord: true,
+            deliveryWriterGeneration: "different-writer-generation");
+
+        var result = MatchLoopRecordingVerifier.Verify(fixture.DirectoryPath, fixture.Result.RootElement,
+            fixture.RunId);
+
+        Assert.False(result.Passed);
+        Assert.Contains(result.Errors, error => error.Contains("writer generation", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void CompletedMcapMissingRequiredTailIsNotAcceptedAsEvidence()
+    {
+        using var fixture = CreateMatchRecordingFixture("passed", writeLoopRecord: false);
+
+        var result = MatchLoopRecordingVerifier.Verify(fixture.DirectoryPath, fixture.Result.RootElement,
+            fixture.RunId);
+
+        Assert.False(result.Passed);
+        Assert.Contains(result.Errors, error => error.Contains("missing ledger record", StringComparison.Ordinal));
+        Assert.Contains(result.Errors, error => error.Contains("latestAttempt", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void CompletedMcapMissingTerminalOutcomeIsNotAcceptedAsEvidence()
+    {
+        using var fixture = CreateMatchRecordingFixture("start_failed", writeLoopRecord: true,
+            writeOutcomeRecord: false);
+
+        var result = MatchLoopRecordingVerifier.Verify(fixture.DirectoryPath, fixture.Result.RootElement,
+            fixture.RunId);
+
+        Assert.False(result.Passed);
+        Assert.Contains(result.Errors, error => error.Contains("terminal outcome", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LauncherReadbackAddsSeparateVerdictAndPreservesMatchStatus()
+    {
+        using var fixture = CreateMatchRecordingFixture("passed", writeLoopRecord: true);
+        var resultPath = Path.Combine(fixture.DirectoryPath, "windows-match-result.json");
+        await File.WriteAllBytesAsync(resultPath, JsonSerializer.SerializeToUtf8Bytes(fixture.Result.RootElement));
+
+        var report = await MatchLoopRecordingVerifier.VerifyAndPersistAsync(
+            fixture.DirectoryPath, resultPath, fixture.RunId);
+
+        using var saved = JsonDocument.Parse(await File.ReadAllTextAsync(resultPath));
+        Assert.True(report.Passed, string.Join("; ", report.Errors));
+        Assert.Equal("passed", saved.RootElement.GetProperty("status").GetString());
+        Assert.True(saved.RootElement.GetProperty("loopDiagnosticRecording").GetProperty("passed").GetBoolean());
+    }
+
+    private static MatchRecordingFixture CreateMatchRecordingFixture(string status, bool writeLoopRecord,
+        string? mcapRunId = null, bool writeOutcomeRecord = true, string? deliveryWriterGeneration = null)
+    {
+        var directory = Directory.CreateTempSubdirectory("duck-loop-verification-");
+        var runId = "expected-loop-verification-run";
+        var writerRunId = mcapRunId ?? runId;
+        var provider = new McapDiagnosticsLoggerProvider(directory.FullName, matchLoopRunId: writerRunId);
+        var observedAt = DateTimeOffset.UtcNow.AddSeconds(-2);
+        var payload = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schemaVersion = 1,
+            kind = "loop",
+            runId = writerRunId,
+            loopName = "continuation",
+            iteration = 7,
+            matchOutcome = "in_progress",
+            observedAtUtc = observedAt,
+            record = new { decision = "continue_no_action_selected" },
+        }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        if (writeLoopRecord)
+            Assert.True(provider.TryWriteMatchLoopDiagnostic(payload, observedAt));
+        var expectedOutcome = status == "passed" ? "match_completed" : "match_start_failed";
+        var outcomeObservedAt = DateTimeOffset.UtcNow;
+        var outcomeBytes = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schemaVersion = 1,
+            kind = "match_outcome",
+            runId = writerRunId,
+            loopName = (string?)null,
+            iteration = (long?)null,
+            matchOutcome = expectedOutcome,
+            observedAtUtc = outcomeObservedAt,
+            record = (object?)null,
+        }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        if (writeOutcomeRecord)
+            Assert.True(provider.TryWriteMatchLoopDiagnostic(outcomeBytes, outcomeObservedAt));
+        provider.Complete(hostSucceeded: true);
+
+        var recordHash = Convert.ToHexStringLower(SHA256.HashData(payload));
+        var resultJson = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            status,
+            runId,
+            kickoff = status == "passed" ? new { atUtc = observedAt } : null,
+            loopDiagnosticDelivery = new
+            {
+                writerGeneration = deliveryWriterGeneration ?? provider.WriterGeneration,
+                enqueued = 1,
+                rejected = 0,
+                deliveryFailures = 0,
+                records = new[]
+                {
+                    new { runId, loopName = "continuation", iteration = 7L,
+                        payloadSha256 = recordHash, state = "accepted", attempts = 1,
+                        lastHttpStatus = 200, resolution = (string?)null },
+                },
+                conflicts = Array.Empty<object>(),
+                latestAttempt = new { runId, loopName = "continuation", iteration = 7L, payloadSha256 = recordHash },
+                latestValidObservation = new { runId, loopName = "continuation", iteration = 7L, payloadSha256 = recordHash },
+                latestAttemptUnsendable = false,
+                latestValidObservationUnsendable = false,
+            },
+        }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        return new MatchRecordingFixture(directory, JsonDocument.Parse(resultJson), runId, expectedOutcome);
+    }
+
+    private sealed class MatchRecordingFixture(DirectoryInfo directory, JsonDocument result, string runId,
+        string expectedOutcome) : IDisposable
+    {
+        public string DirectoryPath { get; } = directory.FullName;
+        public JsonDocument Result { get; } = result;
+        public string RunId { get; } = runId;
+        public string ExpectedOutcome { get; } = expectedOutcome;
+
+        public void Dispose()
+        {
+            Result.Dispose();
             directory.Delete(recursive: true);
         }
     }

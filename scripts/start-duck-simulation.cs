@@ -148,6 +148,17 @@ static class Launcher
             environment["DUCK_LAUNCHER_REDIRECTED_OUTPUT"] = "1";
             var exit = await RunLoggedAsync(appHostExe, [], root, environment, logPath,
                 CreateFailureCleanup(options.Persistent, () => StopPersistentAsync(docker, stackId)));
+            if (options.PlayMatch)
+            {
+                var resultPath = Path.Combine(artifactDirectory, "windows-match-result.json");
+                var mcapDirectory = Path.Combine(artifactDirectory, "loop-diagnostics");
+                var verification = await CaptureAsync(appHostExe,
+                    ["--verify-match-loop-recording", mcapDirectory, resultPath, runId], root, environment);
+                Console.Write(verification.Stdout);
+                Console.Error.Write(verification.Stderr);
+                if (verification.ExitCode != 0)
+                    Console.Error.WriteLine("Loop-recording verification failed; the saved match outcome and AppHost exit code are unchanged.");
+            }
             if (exit != 0)
             {
                 Console.Error.WriteLine($"AppHost exited with code {exit}. See '{artifactDirectory}'.");
