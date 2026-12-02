@@ -28,15 +28,22 @@ Docker イメージはコンテナを起動する元である。例えば `duck-
 
 配置と設定は [AppHost のコンテナ登録](https://github.com/ibis-ssl/Duck/blob/a6ecaf0d0b1b8bba8c3908f84c2f7486148ce5cf/Testing/Duck.Testing.AppHost/Program.cs#L920-L1010) と [比較構成の観測サービス](https://github.com/ibis-ssl/Duck/blob/a6ecaf0d0b1b8bba8c3908f84c2f7486148ce5cf/Testing/Duck.Testing.AppHost/Program.cs#L1146-L1248) を参照する。
 
-### 図2 全体受入試験の実行順
+### 図2 全体受入試験の主体間シーケンス
 
-![図2 全体受入試験の実行順](tracker-tests-fullstack-run-order.dio.svg)
+![図2 全体受入試験の主体間シーケンス](tracker-tests-fullstack-sequence.dio.svg)
 
 `RunAspireFullStackAcceptance=true` を指定すると、この全体受入試験をビルドに含める。
 CI では AppHost の起動と準備完了確認の後、別の手順で受入試験プロセスを起動する。開発時も起動担当が AppHost を先に起動する。
 試験メソッド `FullStack_ReachesActiveRefereeAndMovesCraneRobot` は AppHost を起動しない。`DUCK_ASPIRE_STACK_ID` と実行ごとの設定ファイルで対象を特定し、接続先を解決する。 [CI の起動手順](https://github.com/ibis-ssl/Duck/blob/a6ecaf0d0b1b8bba8c3908f84c2f7486148ce5cf/.github/workflows/dotnet-test.yml#L749-L811) · [受入試験の接続処理](https://github.com/ibis-ssl/Duck/blob/a6ecaf0d0b1b8bba8c3908f84c2f7486148ce5cf/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L423-L469)
 
-比較受入は [図2の手順4](tracker-tests-fullstack-run-order.dio.svg) の一部である。移動を確認した後、[図3の比較成立判定](tracker-tests-fullstack-motion-detail.dio.svg) で Duck、ER-Force、TIGERs の3役割と3組すべての `Compared` を待つ。続けて最終審判状態を確認する。
+比較受入は [図2の手順4](tracker-tests-fullstack-sequence.dio.svg) の一部である。移動を確認した後、[図3の比較成立判定](tracker-tests-fullstack-motion-detail.dio.svg) で Duck、ER-Force、TIGERs の3役割と3組すべての `Compared` を待つ。続けて最終審判状態を確認する。
+
+#### 手順1・2の起動と初期確認
+
+| 手順 | 担当と処理 | 確認結果 |
+| --- | --- | --- |
+| 1. 構成の起動 | CI または開発時の起動担当が AppHost を起動し、AppHost が比較構成の各コンテナを登録・起動する。 | AppHost の準備完了と必要サービスの稼働を確認する。 |
+| 2. 接続と初期配置 | 受入試験プロセスが起動済み構成へ接続し、Game Controller の `HALT` と黄色チーム名を確認する。`simulator-control-relay` 経由で初期配置を要求する。 | DebugHost の観測で初期配置後の `Vision` を確認する。 |
 
 #### 手順3の進行状態への移行
 
@@ -49,16 +56,6 @@ CI では AppHost の起動と準備完了確認の後、別の手順で受入�
 | 通常開始の送信 | 再読した API で段階・指令・状態・得点・次指令が一致する。`NORMAL_START` の操作対象は `UNKNOWN`、状態は `READY_AUTO`。継続を妨げる条件がない。 | `NORMAL_START` を送信する。 |
 | 開始済み | 準備の直後の指令番号で `NormalStart` を受ける。段階は前半または後半。チーム名・得点は同じ。先行する時刻があれば、より新しい時刻が必要。API の段階が対応し、`GameControllerStateMapping.MatchesUdpCommand(api, active)` が真となる。 | 再送せずに進行状態を確認する。API の指令 `NormalStart` と状態 `Kickoff` または `Running` は、対応する組の例である。 |
 
-#### 図1〜図3の対象外となる試合継続
-
-`ContinueMatchUntilPostGameAsync` は試合進行を終了まで扱う。ここで説明する全体受入試験とは別に、`MatchControllerWorker` が呼び出す。 [試合継続の呼び出し](https://github.com/ibis-ssl/Duck/blob/a6ecaf0d0b1b8bba8c3908f84c2f7486148ce5cf/Testing/Duck.Testing.RefereeDriver.Host/MatchControllerWorker.cs#L370-L387)
-
-| 場合 | 継続条件と操作 |
-| --- | --- |
-| 休憩段階 `NormalHalfTime` | 残時間にかかわらず優先して扱う。審判が `STOP` または `HALT` で残時間が 0 以下の場合だけ `NEXT_STAGE` を選ぶ。それ以外は待機する。 |
-| 休憩段階以外の `HALT` | API の `Halt` と対応すれば `RESUME_FROM_HALT` を選ぶ。API の `Stop` とは対応しない。 |
-| `FORCE_START` | 前半・後半の残時間による段階移行が優先されない場合に判定する。審判の `STOP` と API の `Stop` が対応し、両方の次指令が `FORCE_START` で一致することを確認する。送信前に現在の API を再読する。段階・指令・状態の一致、次指令と操作の対象 `UNKNOWN`、操作の `READY_MANUAL`、継続を妨げる条件なしを確認して送信する。 |
-
 #### 試験の操作と観測
 
 | 処理 | 試験側の操作と観測 |
@@ -67,13 +64,13 @@ CI では AppHost の起動と準備完了確認の後、別の手順で受入�
 | 初期配置と `Vision` 確認 | 試験 → `Simulator control relay` は `HTTP`、中継 → Simulator は内部 `UDP` の配置要求。DebugHost の観測結果を読む。 |
 | `ACTIVE` へ移行 | 試験プロセスが操作を要求する。Game Controller が `HALT` から `STOP`、準備、`NORMAL_START` へ遷移させ、RefereeDriver が審判配信を観測する。試験プロセスが進行状態を確認する。 |
 | 比較用入力と観測 | Simulator → Duck RuntimeHost・TIGERs・ER-Force・DebugHost は内部 `UDP` の `Vision`。Duck、TIGERs、ER-Force → DebugHost は追跡結果の内部 `UDP`。DebugHost は追跡処理・送信をせず、受信と比較の観測結果を `HTTP` で返す。 |
-| 移動・比較・最終審判の判定 | 試験は DebugHost の新しい黄色ロボット検出から移動を判定し、比較結果の 3 役割・3 組を確認する。RefereeDriver の状態を再読し、移動・比較・最終審判の条件を判定する。[図2の手順4](tracker-tests-fullstack-run-order.dio.svg) を [図3](tracker-tests-fullstack-motion-detail.dio.svg) に示す。 |
+| 移動・比較・最終審判の判定 | 試験は DebugHost の新しい黄色ロボット検出から移動を判定し、比較結果の 3 役割・3 組を確認する。RefereeDriver の状態を再読し、移動・比較・最終審判の条件を判定する。[図2の手順4](tracker-tests-fullstack-sequence.dio.svg) を [図3](tracker-tests-fullstack-motion-detail.dio.svg) に示す。 |
 | 結果と後始末 | 試験は受入結果と診断を保存する。起動担当は同一実行の資源の後始末を行う。 |
 | 同一ロックの競合試験（図とは別） | `SecondAppHostWithSameLockIsRejectedWithoutDisruptingFirstStack` は CI の先行 AppHost を引き継ぎ、開発環境では先行側も起動する。両方で同じロックの 2 台目を起動し、競合による異常終了、2 台目の所有コンテナなし、先行プロセスとコンテナ ID の維持を確認する。別ロックの 2 試合の並列実行を確認する試験ではない。 |
 
 ### 図3 手順4の移動・比較・最終審判
 
-[図2の手順4](tracker-tests-fullstack-run-order.dio.svg) を試験プロセス内の処理順で示す。RefereeDriver と DebugHost の観測を使う。主経路は上から下へ進む。
+[図2](tracker-tests-fullstack-sequence.dio.svg) は主体間の時系列を示す。図3は試験プロセス内の判定順を示す。
 
 - 青い長方形：実行する処理。
 - 黄色のひし形：条件の判定。
@@ -128,6 +125,18 @@ CI では AppHost の起動と準備完了確認の後、別の手順で受入�
 | 最終審判情報が未準備・欠落 | `REFEREE_FINAL_STATE_NOT_READY`。 |
 | 最終審判指令または直後の指令番号への変化 | `REFEREE_FINAL_STATE_CHANGED`。 |
 | 最終審判指令番号の不連続 | 最終状態の再読結果が進行時の指令番号とその直後の番号のどちらでもない場合、`REFEREE_COUNTER_GAP`。並行監視の例外とは別の最終判定であり、再開しない。 |
+
+#### 図の対象外となる試合継続
+
+`ContinueMatchUntilPostGameAsync` は試合進行を終了まで扱う。ここで説明する全体受入試験とは別に、`MatchControllerWorker` が呼び出す。 [試合継続の呼び出し](https://github.com/ibis-ssl/Duck/blob/a6ecaf0d0b1b8bba8c3908f84c2f7486148ce5cf/Testing/Duck.Testing.RefereeDriver.Host/MatchControllerWorker.cs#L370-L387)
+
+| 場合 | 継続条件と操作 |
+| --- | --- |
+| 休憩段階 `NormalHalfTime` | 残時間にかかわらず優先して扱う。審判が `STOP` または `HALT` で残時間が 0 以下の場合だけ `NEXT_STAGE` を選ぶ。それ以外は待機する。 |
+| 休憩段階以外の `HALT` | API の `Halt` と対応すれば `RESUME_FROM_HALT` を選ぶ。API の `Stop` とは対応しない。 |
+| `FORCE_START` | 前半・後半の残時間による段階移行が優先されない場合に判定する。審判の `STOP` と API の `Stop` が対応し、両方の次指令が `FORCE_START` で一致することを確認する。送信前に現在の API を再読する。段階・指令・状態の一致、次指令と操作の対象 `UNKNOWN`、操作の `READY_MANUAL`、継続を妨げる条件なしを確認して送信する。 |
+
+
 
 ### 受入条件とテストの対応
 
