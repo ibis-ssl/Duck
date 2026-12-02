@@ -123,4 +123,4 @@
   - `OnContactChanged(TrackerFrame frame)`
   - `OnBallLeftField(BallLeftFieldState state, TrackerFrame frame)`
 
-初期版では、通知先を同期的に呼び出す方式でよい。将来、非同期配信や通知を中継する仕組みへ差し替えられるよう、`TrackerEngine` 本体から通知の配信処理を分離できる余地を残す。
+通知先は同期的に呼び出す。`TrackerEngine` はイベント列を返し、`TrackerCoordinator.DispatchResult` がその順に observer へ通知する。
