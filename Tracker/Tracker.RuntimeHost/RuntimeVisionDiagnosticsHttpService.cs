@@ -181,12 +181,9 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
         {
             using var requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
             requestTimeout.CancelAfter(TimeSpan.FromSeconds(2));
-            var payload = await ReadRequestBodyAsync(context.Request.InputStream,
-                MaximumMatchLoopPayloadBytes, requestTimeout.Token).ConfigureAwait(false);
-            using var document = JsonDocument.Parse(payload);
-            var root = document.RootElement;
-            var writeResult = WriteMatchLoopEvent(root, configuredRunId, payload,
-                matchLoopDiagnosticWriter, out _);
+            var writeResult = await ReadAndWriteMatchLoopEventAsync(context.Request.InputStream,
+                MaximumMatchLoopPayloadBytes, requestTimeout.Token, configuredRunId,
+                matchLoopDiagnosticWriter).ConfigureAwait(false);
             if (writeResult == MatchLoopWriteResult.Invalid)
             {
                 context.Response.StatusCode = (int)HttpStatusCode.BadRequest;
@@ -227,6 +224,17 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
         settings.GetValue<int?>("Testing:Diagnostics:Http:Port") is > 0 and <= 65535;
 
     internal enum MatchLoopWriteResult { Invalid, WriterUnavailable, Written }
+
+    internal static async Task<MatchLoopWriteResult> ReadAndWriteMatchLoopEventAsync(Stream input, int maximumBytes,
+        CancellationToken cancellationToken, string? expectedRunId, IMatchLoopDiagnosticWriter writer)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var payload = await ReadRequestBodyAsync(input, maximumBytes, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        using var document = JsonDocument.Parse(payload);
+        cancellationToken.ThrowIfCancellationRequested();
+        return WriteMatchLoopEvent(document.RootElement, expectedRunId, payload, writer, out _);
+    }
 
     internal static MatchLoopWriteResult WriteMatchLoopEvent(JsonElement root, string? expectedRunId,
         ReadOnlyMemory<byte> payload, IMatchLoopDiagnosticWriter writer, out DateTimeOffset observedAtUtc)
@@ -288,6 +296,7 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
             () => cancellationSignal.TrySetResult());
         while (true)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var readTask = input.ReadAsync(chunk.AsMemory(), CancellationToken.None).AsTask();
             if (await Task.WhenAny(readTask, cancellationSignal.Task).ConfigureAwait(false) != readTask)
             {
@@ -301,7 +310,12 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
             }
 
             var read = await readTask.ConfigureAwait(false);
-            if (read == 0) return buffer.ToArray();
+            cancellationToken.ThrowIfCancellationRequested();
+            if (read == 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return buffer.ToArray();
+            }
             if (read > maximumBytes - buffer.Length)
                 throw new InvalidDataException("Match loop diagnostic body exceeded its size limit.");
             await buffer.WriteAsync(chunk.AsMemory(0, read), CancellationToken.None).ConfigureAwait(false);

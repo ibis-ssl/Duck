@@ -116,18 +116,16 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         catch { return false; }
     }
 
-    private static DateTimeOffset GetObservedAtUtc(RefereeLoopDecisionRecord record) =>
+    internal static DateTimeOffset GetObservedAtUtc(RefereeLoopDecisionRecord record) =>
         record.ObservedTimestamps?.UdpReceivedAtUtc ??
         record.ObservedTimestamps?.ApiAcquiredAtUtc ??
         record.LifecycleTimestamps?.UdpReceivedAtUtc ??
         record.LifecycleTimestamps?.ApiAcquiredAtUtc ??
-        record.ComparisonTimestamps?.UdpReceivedAtUtc ??
-        record.ComparisonTimestamps?.ApiAcquiredAtUtc ??
-        record.RunningSampleTimestamps?.UdpReceivedAtUtc ??
-        record.RunningSampleTimestamps?.ApiAcquiredAtUtc ??
-        record.PendingActionBeforeTimestamps?.UdpReceivedAtUtc ??
-        record.PendingActionBeforeTimestamps?.ApiAcquiredAtUtc ??
-        record.StartedAtUtc;
+        record.ContinuationReadAtUtc ??
+        record.ContinuationReadFailureAtUtc ??
+        record.Operations?.LastOrDefault()?.CompletedAtUtc ??
+        record.ActionEvidence?.LastOrDefault()?.AtUtc ??
+        record.CompletedAtUtc;
 
     private sealed record RuntimeMatchLoopDiagnosticEvent(
         int SchemaVersion,

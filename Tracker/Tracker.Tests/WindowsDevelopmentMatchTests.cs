@@ -105,6 +105,52 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(104ul, progress.Evidence.Later.PacketTimestamp);
     }
 
+    [Fact]
+    public void InitialClockProgressStartTimeoutIsClassifiedAsAStartFailureOnTheMatchLoopPath()
+    {
+        var progress = new RefereeMatchProgress();
+        Assert.Null(progress.Evidence);
+
+        var status = WindowsDevelopmentMatch.ClassifyFailureOutcome("start",
+            new TimeoutException("Initial clock progress did not arrive."));
+        var typedOutcome = WindowsDevelopmentMatch.ClassifyLoopMatchOutcome(status,
+            stoppingRequested: false, kickoffObtained: true);
+
+        Assert.Equal("start_timeout", status);
+        Assert.Equal("match_start_failed", typedOutcome);
+    }
+
+    [Fact]
+    public void LoopDiagnosticTimeUsesCurrentObservationOrFailureTimeInsteadOfComparisonBaseline()
+    {
+        var baselineAt = DateTimeOffset.Parse("2026-12-01T00:00:00Z");
+        var observedAt = baselineAt.AddSeconds(5);
+        var comparison = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 1, ReceivedAtUtc: baselineAt);
+        var state = new GameControllerContinuationState("Stop", "Stop", "NORMAL_FIRST_HALF_PRE",
+            TimeSpan.FromSeconds(45), [], "KICKOFF", "BLUE");
+
+        var observedCapture = new RefereeLoopDecisionCapture("initial_clock_progress", 1, 0, comparison);
+        observedCapture.Observed(new RefereeCommandSnapshot(Referee.Types.Command.Stop, 2,
+            ReceivedAtUtc: observedAt));
+        var observedRecords = new List<RefereeLoopDecisionRecord>();
+        observedCapture.Emit(observedRecords.Add);
+        Assert.Equal(observedAt, RuntimeMatchLoopDiagnosticSender.GetObservedAtUtc(Assert.Single(observedRecords)));
+
+        var acquiredCapture = new RefereeLoopDecisionCapture("normal_start_readiness", 2, 1, comparison);
+        acquiredCapture.ContinuationRead(state, observedAt);
+        var acquiredRecords = new List<RefereeLoopDecisionRecord>();
+        acquiredCapture.Emit(acquiredRecords.Add);
+        Assert.Equal(observedAt, RuntimeMatchLoopDiagnosticSender.GetObservedAtUtc(Assert.Single(acquiredRecords)));
+
+        var failedCapture = new RefereeLoopDecisionCapture("normal_start_readiness", 3, 1, comparison);
+        var failureAt = observedAt.AddSeconds(1);
+        failedCapture.ContinuationRead(new GameControllerContinuationStateReadResult(null, null,
+            GameControllerStateReadDiagnosticKind.InternalDeadlineExceeded, failureAt));
+        var failedRecords = new List<RefereeLoopDecisionRecord>();
+        failedCapture.Emit(failedRecords.Add);
+        Assert.Equal(failureAt, RuntimeMatchLoopDiagnosticSender.GetObservedAtUtc(Assert.Single(failedRecords)));
+    }
+
     [Theory]
     [InlineData("YELLOW", "YELLOW", "READY_AUTO", false, Referee.Types.Command.PrepareKickoffBlue)]
     [InlineData("YELLOW", "BLUE", "READY_AUTO", false, Referee.Types.Command.PrepareKickoffYellow)]

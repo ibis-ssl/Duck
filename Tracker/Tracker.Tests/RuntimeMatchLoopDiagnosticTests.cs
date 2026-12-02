@@ -10,6 +10,32 @@ namespace Tracker.Tests;
 
 public sealed class RuntimeMatchLoopDiagnosticTests
 {
+    [Fact]
+    public void UnrepresentableTypedTimesAreRejectedWithoutBlockingOrdinaryMcapCompletion()
+    {
+        var directory = Directory.CreateTempSubdirectory("duck-loop-time-range-");
+        var provider = new McapDiagnosticsLoggerProvider(directory.FullName);
+        try
+        {
+            var payload = Encoding.UTF8.GetBytes("{}");
+            Assert.False(provider.TryWriteMatchLoopDiagnostic(payload, DateTimeOffset.MinValue));
+            Assert.False(provider.TryWriteMatchLoopDiagnostic(payload, DateTimeOffset.MaxValue));
+
+            provider.CreateLogger("RuntimeHost.Tests").LogInformation("ordinary diagnostic after rejected typed times");
+            provider.Complete(hostSucceeded: true);
+
+            var path = Assert.Single(Directory.GetFiles(directory.FullName, "*.mcap"));
+            var reader = new McapReaderFactory(path);
+            Assert.NotEmpty(reader.ReadMessages(new McapMessageFilter { Topic = "/diagnostics" }));
+            Assert.Empty(reader.ReadMessages(new McapMessageFilter { Topic = "/duck/match/loop_diagnostic" }));
+        }
+        finally
+        {
+            provider.Dispose();
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("match_completed")]
     [InlineData("match_start_failed")]

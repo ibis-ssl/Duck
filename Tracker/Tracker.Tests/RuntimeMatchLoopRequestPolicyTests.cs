@@ -10,6 +10,39 @@ namespace Tracker.Tests;
 public sealed class RuntimeMatchLoopRequestPolicyTests
 {
     [Fact]
+    public async Task CancellationBeforeTheFirstBodyReadDoesNotCallTheTypedWriter()
+    {
+        var stream = new CountingReadStream(ValidLoopPayload());
+        using var cancellation = new CancellationTokenSource();
+        await cancellation.CancelAsync();
+        var writer = new CountingWriter();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            RuntimeVisionDiagnosticsHttpService.ReadAndWriteMatchLoopEventAsync(stream,
+                RuntimeVisionDiagnosticsHttpService.MaximumMatchLoopPayloadBytes,
+                cancellation.Token, "test-run", writer));
+
+        Assert.Equal(0, stream.ReadCount);
+        Assert.Equal(0, writer.WriteCount);
+    }
+
+    [Fact]
+    public async Task CancellationImmediatelyAfterBodyEofDoesNotCallTheTypedWriter()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var stream = new CancelOnEofStream(ValidLoopPayload(), cancellation);
+        var writer = new CountingWriter();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            RuntimeVisionDiagnosticsHttpService.ReadAndWriteMatchLoopEventAsync(stream,
+                RuntimeVisionDiagnosticsHttpService.MaximumMatchLoopPayloadBytes,
+                cancellation.Token, "test-run", writer));
+
+        Assert.Equal(1, stream.EofCount);
+        Assert.Equal(0, writer.WriteCount);
+    }
+
+    [Fact]
     public async Task BodyDeadlineDisposesAStreamThatIgnoresCancellationWithoutWaitingForItsRead()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
@@ -78,6 +111,18 @@ public sealed class RuntimeMatchLoopRequestPolicyTests
             ["Testing:ContainerMode"] = "false",
         }).Build();
 
+    private static byte[] ValidLoopPayload() => JsonSerializer.SerializeToUtf8Bytes(new
+    {
+        schemaVersion = 1,
+        kind = "loop",
+        runId = "test-run",
+        loopName = "continuation",
+        iteration = 1,
+        matchOutcome = "in_progress",
+        observedAtUtc = DateTimeOffset.UtcNow,
+        record = new { loopName = "continuation", iteration = 1 },
+    });
+
     private static IConfiguration With(IConfiguration settings, string key, string value)
     {
         var values = settings.AsEnumerable().Where(pair => pair.Value is not null)
@@ -120,6 +165,33 @@ public sealed class RuntimeMatchLoopRequestPolicyTests
         {
             IsDisposed = true;
             base.Dispose(disposing);
+        }
+    }
+
+    private sealed class CountingReadStream(byte[] bytes) : MemoryStream(bytes)
+    {
+        public int ReadCount { get; private set; }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            ReadCount++;
+            return base.ReadAsync(buffer, cancellationToken);
+        }
+    }
+
+    private sealed class CancelOnEofStream(byte[] bytes, CancellationTokenSource cancellation) : MemoryStream(bytes)
+    {
+        public int EofCount { get; private set; }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var read = await base.ReadAsync(buffer, cancellationToken);
+            if (read == 0)
+            {
+                EofCount++;
+                await cancellation.CancelAsync();
+            }
+            return read;
         }
     }
 }

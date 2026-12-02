@@ -139,10 +139,12 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
             if (completionAttempted || writeFailure is not null || matchLoopChannelFailure is not null ||
                 matchLoopChannelId is not { } loopChannelId) return false;
 
+            if (!TryToUnixNanoseconds(observedAtUtc, out var logTime) ||
+                !TryToUnixNanoseconds(timeProvider.GetUtcNow(), out var publishTime))
+                return false;
+
             try
             {
-                var logTime = ToUnixNanoseconds(observedAtUtc);
-                var publishTime = ToUnixNanoseconds(timeProvider.GetUtcNow());
                 var currentSequence = matchLoopSequence;
                 matchLoopSequence = checked(matchLoopSequence + 1);
                 var header = new McapMessageHeader(loopChannelId, currentSequence, logTime, publishTime);
@@ -405,6 +407,19 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
         }
 
         return checked((ulong)ticks * 100);
+    }
+
+    private static bool TryToUnixNanoseconds(DateTimeOffset timestamp, out ulong nanoseconds)
+    {
+        var ticks = timestamp.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks;
+        if (ticks < 0 || (ulong)ticks > ulong.MaxValue / 100)
+        {
+            nanoseconds = default;
+            return false;
+        }
+
+        nanoseconds = (ulong)ticks * 100;
+        return true;
     }
 
     private static int ToFoxgloveLevel(LogLevel logLevel) => logLevel switch

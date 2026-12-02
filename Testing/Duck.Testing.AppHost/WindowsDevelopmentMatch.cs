@@ -217,15 +217,7 @@ internal sealed class WindowsDevelopmentMatch(
         catch (Exception exception)
         {
             failure = exception.Message;
-            outcome = stage switch
-            {
-                "start" when exception is TimeoutException => "start_timeout",
-                "start" => "start_failed",
-                "prepare_kickoff" => "kickoff_preparation_failed",
-                "match" when exception is TimeoutException or OperationCanceledException => "maximum_duration",
-                "match" => "match_failed",
-                _ => "transport_failed",
-            };
+            outcome = ClassifyFailureOutcome(stage, exception);
             logger.LogError(exception, "Windows development match failed during {Stage}.", stage);
         }
         finally
@@ -237,10 +229,8 @@ internal sealed class WindowsDevelopmentMatch(
                 postSetupVision = await postSetupVisionTask;
             if (loopDiagnosticSender is not null)
             {
-                var loopMatchOutcome = outcome == "passed" ? "match_completed"
-                    : stoppingToken.IsCancellationRequested ? "match_canceled"
-                    : kickoff is null ? "match_start_failed"
-                    : "match_failed";
+                var loopMatchOutcome = ClassifyLoopMatchOutcome(outcome,
+                    stoppingToken.IsCancellationRequested, kickoff is not null);
                 await loopDiagnosticSender.CompleteAsync(TimeSpan.FromSeconds(15), loopMatchOutcome);
                 await loopDiagnosticSender.DisposeAsync();
             }
@@ -267,6 +257,25 @@ internal sealed class WindowsDevelopmentMatch(
                 AppHostTerminationState.MarkFailed,
                 lifetime.StopApplication);
         }
+    }
+
+    internal static string ClassifyFailureOutcome(string stage, Exception exception) => stage switch
+    {
+        "start" when exception is TimeoutException => "start_timeout",
+        "start" => "start_failed",
+        "prepare_kickoff" => "kickoff_preparation_failed",
+        "match" when exception is TimeoutException or OperationCanceledException => "maximum_duration",
+        "match" => "match_failed",
+        _ => "transport_failed",
+    };
+
+    internal static string ClassifyLoopMatchOutcome(string outcome, bool stoppingRequested, bool kickoffObtained)
+    {
+        if (outcome == "passed") return "match_completed";
+        if (stoppingRequested) return "match_canceled";
+        if (outcome is "start_timeout" or "start_failed" || !kickoffObtained)
+            return "match_start_failed";
+        return "match_failed";
     }
 
     internal static async Task<string> PersistResultAndStopAsync(
