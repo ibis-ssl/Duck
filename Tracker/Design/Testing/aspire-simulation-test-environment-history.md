@@ -2,11 +2,36 @@
 
 > 2026-10-21 に、再編前の `Tracker/Design/Testing/aspire-simulation-test-environment.md` を元文書の `HEAD` `c4f62153271718f0363a2a3d4c449bf0cc442b30` 時点の内容として保存した記録です。現在の設計は[現行設計](aspire-simulation-test-environment.md)を参照してください。以下の当時の状況と設計判断は、この記録の時点に限って適用されます。
 
+## 準備済み Windows DCP 対戦の試行記録
+
+課題 #128 の試行記録（確認元 `e4b1ab13e615b5b35738c12f52a04e79fe454597`）を、現行の実行手順・受入条件から分けて保持する。元の記載に実行日、完全な版 ID、イメージ参照の完全値はないため、ここでは補わない。
+
+- 試験専用版 `6f1e1ea0` と `6d7f5953` の直接 AppHost 実行で、黄2対青0の録画を得た。後者は `POST_GAME` と指令番号46に達した。
+- 後者では中継側受信ログが0件で、パケット受信の有無は未確認。停止時に重複破棄の例外があった。
+- 2回の録画は両チームの位置変化の確認に合格したが、青 AI の指令送信は証明しない。
+- 統合版の実機結果と停止、CM4 再生成後の通信、最終版のフル試合 CI は未確認。
+
+現行の最終 Linux 対戦受入条件は[資源・対戦設計](aspire-apphost-resources.md#統合版の対戦受入)に記載する。この試行記録を完走または受入合格の証拠に読み替えない。
+
+## 配置と実装の改訂記録
+
+前景サーバーの起動配線、比較資源の旧起動管理、DebugHost の保存先割当てを未実装としていた段階は[改訂前の設計](https://github.com/ibis-ssl/Duck/blob/d1c398b230f88ff3d20f31ed9cb3afd359137dc3/Tracker/Design/Testing/aspire-simulation-test-environment.md)に記録する。
+
+- [OS 別の受入記録と移行前の構成](https://github.com/ibis-ssl/Duck/blob/d1c398b230f88ff3d20f31ed9cb3afd359137dc3/Tracker/Design/Testing/aspire-simulation-test-environment.md#L3-L17)
+- [対戦構成の改訂](https://github.com/ibis-ssl/Duck/blob/d1c398b230f88ff3d20f31ed9cb3afd359137dc3/Tracker/Design/Testing/aspire-simulation-test-environment.md#L63-L71)
+- [Windows での試合実測](https://github.com/ibis-ssl/Duck/blob/d1c398b230f88ff3d20f31ed9cb3afd359137dc3/Tracker/Design/Testing/aspire-simulation-test-environment.md#L128-L130)
+- [名前空間共有の診断・実機組成の限定条件](https://github.com/ibis-ssl/Duck/blob/d1c398b230f88ff3d20f31ed9cb3afd359137dc3/Tracker/Design/Testing/aspire-simulation-test-environment.md#L184-L204)
+- [診断の受入証拠](https://github.com/ibis-ssl/Duck/blob/d1c398b230f88ff3d20f31ed9cb3afd359137dc3/Tracker/Design/Testing/aspire-simulation-test-environment.md#L274-L278)
+- [標準ブリッジの限定検証](https://github.com/ibis-ssl/Duck/blob/d1c398b230f88ff3d20f31ed9cb3afd359137dc3/Tracker/Design/Testing/aspire-simulation-test-environment.md#L426-L440)
+- [相互宛先更新と未採用の名前空間共有案](https://github.com/ibis-ssl/Duck/blob/d1c398b230f88ff3d20f31ed9cb3afd359137dc3/Tracker/Design/Testing/aspire-simulation-test-environment.md#L453-L486)
+- [転送・再構成の段階別の実装範囲と検証記録](https://github.com/ibis-ssl/Duck/blob/d1c398b230f88ff3d20f31ed9cb3afd359137dc3/Tracker/Design/Testing/aspire-simulation-test-environment.md#L488-L680)
+- [Windows ホストへの視覚入力の候補と未確認の境界](https://github.com/ibis-ssl/Duck/blob/d1c398b230f88ff3d20f31ed9cb3afd359137dc3/Tracker/Design/Testing/aspire-simulation-test-environment.md#L695-L699)
+
 ## 2026-11-12 追記: MATCH-001 の CM4 経由への改訂
 
 この追記は保存本文の後に承認された改訂を示す。2026-09-29 時点の設計判断と、以下の保存本文は書き換えない。[固定済み #28 の設計](https://github.com/ibis-ssl/Duck/blob/dd9101deff40299907e5d9e25664af0fdce4d4e2/Tracker/Design/Testing/aspire-simulation-test-environment.md)の MATCH-001 は `cm4-sim` を起動対象から除外していた。保存本文の旧構成・起動順・受入表に残る同じ除外記述は当時の基準である。
 
-2026-11-12 の本人回答「cm4経由に揃えて下さい」により、MATCH-001 に限り `match` の起動対象へ `cm4-sim` を含め、Crane のコマンドを CM4 simulator 経由で Simulator へ届ける構成に改訂した。現行の明示条件は[現行設計の MATCH-001](aspire-simulation-test-environment.md#対戦モードの-match-0012026-11-12-改訂)を参照する。旧条件の他の必須資源、起動管理処理、準備完了条件、構成試験の依存関係、および比較専用資源の除外は保持する。MATCH-002〜005、NET-001〜009、試合開始・終了・記録、非破壊性、および他の受入条件は削除・緩和・拡張しない。
+2026-11-12 の本人回答「cm4経由に揃えて下さい」により、MATCH-001 に限り `match` の起動対象へ `cm4-sim` を含め、Crane のコマンドを CM4 simulator 経由で Simulator へ届ける構成に改訂した。現行の明示条件は[現行設計の MATCH-001](aspire-simulation-test-environment.md#対戦の受入条件)を参照する。旧条件の他の必須資源、起動管理処理、準備完了条件、構成試験の依存関係、および比較専用資源の除外は保持する。MATCH-002〜005、NET-001〜009、試合開始・終了・記録、非破壊性、および他の受入条件は削除・緩和・拡張しない。
 
 既存の Linux 対戦 [run 43133171207](https://github.com/ibis-ssl/Duck/actions/runs/43133171207)（対象 `HEAD` は `464b5c0a2d58e1ee92d667d68c80352976615217`）では、同一実行での CM4 起動、715バイト mode 4 入力から715バイト mode 3 出力への CM4 経由の通信、両チームの稼働中の移動を確認できた。一方、`fullMatchPassed=false` であり、試合完了や他の全受入条件の合格を意味しない。この文書改訂では新しい実行を追加していない。
 
