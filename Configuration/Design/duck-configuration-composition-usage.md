@@ -198,6 +198,10 @@ Duck 側は `ResolvedConfiguration` を `DuckConfigurationValidator` に渡す�
 
 ## Duck 単体と AppHost の起動順
 
+![Duck の設定合成と単体・開発の起動経路](duck-configuration-composition-startup.dio.svg)
+
+図は未実装の設計案です。矢印は設定と計画の受け渡し順を示します。単体では RuntimeHost が、開発では起動手順が確認コマンドを通じて、合成と検証を呼び出します。合成や検証に失敗した場合は起動計画を渡しません。
+
 ### 本番の単体
 
 1. `--config`、`--instance`、入口引数だけを先に解析する。
