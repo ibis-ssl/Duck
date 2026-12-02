@@ -391,6 +391,72 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
     }
 
     [Theory]
+    [InlineData("match_completed")]
+    [InlineData("match_start_failed")]
+    public async Task Receipt503DuringReconciliationRetriesAfterRecoveryWithinSharedDeadline(string outcome)
+    {
+        var handler = new ReceiptResponseHandler(HttpStatusCode.ServiceUnavailable);
+        using var client = new HttpClient(handler);
+        await using var sender = new RuntimeMatchLoopDiagnosticSender(
+            new Uri("http://127.0.0.1:5000"), "tail-run", "test-token", client);
+
+        Assert.True(sender.TryEnqueue(CreateRecord("tail", 122, observed: true)));
+        await handler.FirstLoopPostCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await WaitForDeliveryRecordAsync(sender, 122,
+            record => record.State == "unknown" &&
+                record.LastHttpStatus == (int)HttpStatusCode.ServiceUnavailable);
+
+        using var reconciliationDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        await sender.ReconcileUnknownEntriesAsync(reconciliationDeadline.Token);
+
+        var delivery = Assert.Single(sender.DeliverySnapshot().Records, record => record.Iteration == 122);
+        Assert.Equal("accepted", delivery.State);
+        Assert.Equal(2, delivery.Attempts);
+        Assert.Collection(handler.LoopRequests,
+            request => Assert.Equal(122, request.Iteration),
+            request => Assert.Equal(122, request.Iteration));
+        Assert.Equal(handler.LoopRequests[0].Payload, handler.LoopRequests[1].Payload);
+        Assert.All(handler.LoopRequests, request => Assert.Equal("test-generation", request.WriterGeneration));
+
+        await sender.CompleteAsync(TimeSpan.FromSeconds(3), outcome);
+        Assert.Equal(outcome, handler.MatchOutcome);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.PreconditionFailed)]
+    [InlineData(HttpStatusCode.BadRequest)]
+    public async Task GenerationMismatchOrPermanentReceiptRefusalDoesNotTriggerReconciliationRetry(
+        HttpStatusCode receiptStatus)
+    {
+        var handler = new ReceiptResponseHandler(receiptStatus);
+        using var client = new HttpClient(handler);
+        var sender = new RuntimeMatchLoopDiagnosticSender(
+            new Uri("http://127.0.0.1:5000"), "tail-run", "test-token", client);
+        try
+        {
+            Assert.True(sender.TryEnqueue(CreateRecord("tail", 123, observed: true)));
+            await handler.FirstLoopPostCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await WaitForDeliveryRecordAsync(sender, 123,
+                record => record.State == "unknown" &&
+                    record.LastHttpStatus == (int)HttpStatusCode.ServiceUnavailable);
+
+            using var reconciliationDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            await sender.ReconcileUnknownEntriesAsync(reconciliationDeadline.Token);
+
+            Assert.Single(handler.LoopRequests);
+            var delivery = Assert.Single(sender.DeliverySnapshot().Records, record => record.Iteration == 123);
+            Assert.Equal("unknown", delivery.State);
+            Assert.Equal(1, delivery.Attempts);
+            Assert.Single(handler.LoopRequests);
+        }
+        finally
+        {
+            sender.CancelPendingDiagnostics();
+            await sender.DisposeAsync();
+        }
+    }
+
+    [Theory]
     [InlineData("passed")]
     [InlineData("start_timeout")]
     public async Task DeliverySnapshotExceptionDoesNotBlockResultPersistenceOrStop(string outcome)
@@ -827,6 +893,54 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
                 FirstLoopPostEntered.TrySetResult();
                 await ReleaseFirstLoopResponse.Task;
                 return new HttpResponseMessage(firstLoopPostStatus);
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.Accepted);
+        }
+    }
+
+    private sealed class ReceiptResponseHandler(HttpStatusCode receiptStatus) : HttpMessageHandler
+    {
+        private readonly object gate = new();
+        private readonly List<(long Iteration, byte[] Payload, string? WriterGeneration)> loopRequests = [];
+        private int loopPostAttempts;
+        public TaskCompletionSource FirstLoopPostCompleted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public IReadOnlyList<(long Iteration, byte[] Payload, string? WriterGeneration)> LoopRequests
+        {
+            get { lock (gate) return loopRequests.ToArray(); }
+        }
+        public string? MatchOutcome { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method == HttpMethod.Get)
+            {
+                if (request.RequestUri?.AbsolutePath.EndsWith("/session", StringComparison.Ordinal) == true)
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("{\"writerGeneration\":\"test-generation\"}"),
+                    };
+                return new HttpResponseMessage(receiptStatus);
+            }
+
+            var body = await request.Content!.ReadAsByteArrayAsync(cancellationToken);
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+            if (root.GetProperty("kind").GetString() == "match_outcome")
+            {
+                MatchOutcome = root.GetProperty("matchOutcome").GetString();
+                return new HttpResponseMessage(HttpStatusCode.Accepted);
+            }
+
+            var iteration = root.GetProperty("iteration").GetInt64();
+            lock (gate)
+                loopRequests.Add((iteration, body,
+                    request.Headers.GetValues("X-Duck-Writer-Generation").Single()));
+            if (Interlocked.Increment(ref loopPostAttempts) == 1)
+            {
+                FirstLoopPostCompleted.TrySetResult();
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
             }
 
             return new HttpResponseMessage(HttpStatusCode.Accepted);

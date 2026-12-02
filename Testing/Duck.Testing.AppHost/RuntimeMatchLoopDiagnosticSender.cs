@@ -403,6 +403,14 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
                     await SendTailPayloadAsync(tailPayload, entry.Id, cancellationToken).ConfigureAwait(false);
                 }
             }
+            else if (result == ReceiptResolution.TemporaryUnavailable)
+            {
+                UpdateUnknownAtVersion(entry.Id, entry.Version, current =>
+                    current.Resolution = "receipt_temporary_unavailable");
+                var tailPayload = FindTailPayload(entry.Id);
+                if (tailPayload is not null && CanRetryUnknownTail(entry.Id, tailPayload))
+                    await SendTailPayloadAsync(tailPayload, entry.Id, cancellationToken).ConfigureAwait(false);
+            }
             else
                 UpdateUnknownAtVersion(entry.Id, entry.Version, current =>
                 {
@@ -441,6 +449,8 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
             using var response = await httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.NotFound) return ReceiptResolution.NotFound;
             if (response.StatusCode == HttpStatusCode.PreconditionFailed) return ReceiptResolution.GenerationMismatch;
+            if (response.StatusCode == HttpStatusCode.ServiceUnavailable)
+                return ReceiptResolution.TemporaryUnavailable;
             if (response.StatusCode != HttpStatusCode.OK) return ReceiptResolution.Unknown;
             using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
             using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken)
@@ -540,7 +550,7 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
     private sealed record TailRecord(MatchLoopRecordId Id, byte[] Payload);
 
     private enum DeliveryRegistration { New, Duplicate, Conflict }
-    private enum ReceiptResolution { Accepted, NotFound, GenerationMismatch, PayloadMismatch, Unknown }
+    private enum ReceiptResolution { Accepted, NotFound, GenerationMismatch, PayloadMismatch, TemporaryUnavailable, Unknown }
 
     private sealed record PendingPayload(byte[] Payload, MatchLoopRecordId? Id);
 
