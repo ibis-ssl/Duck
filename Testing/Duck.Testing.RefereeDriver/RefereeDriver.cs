@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Duck.Testing.RefereeDriver;
 
 public sealed record RefereeCommandSnapshot(
@@ -13,7 +15,7 @@ public sealed record RefereeCommandSnapshot(
     float? DesignatedPositionY = null,
     bool? BlueTeamOnPositiveHalf = null,
     long? StageTimeLeftMicroseconds = null,
-    DateTimeOffset? ReceivedAtUtc = null);
+    [property: JsonIgnore] DateTimeOffset? ReceivedAtUtc = null);
 
 /// <summary>Send-time state needed to correlate one ball-only simulator placement with the SSL recording.</summary>
 public sealed record SimulatorPlacementDispatchEvidence(
@@ -65,7 +67,12 @@ public sealed record RefereeLifecycleObservation(
     string? ApiStage,
     TimeSpan? ApiStageTimeLeft,
     GameControllerMatchSnapshot? ApiSnapshot = null,
-    DateTimeOffset? ApiAcquiredAtUtc = null);
+    [property: JsonIgnore] DateTimeOffset? ApiAcquiredAtUtc = null);
+
+public sealed record RefereeLoopTimeEvidence(DateTimeOffset? UdpReceivedAtUtc, DateTimeOffset? ApiAcquiredAtUtc);
+public sealed record RefereeLoopOperationEvidence(string Name, DateTimeOffset StartedAtUtc,
+    DateTimeOffset? CompletedAtUtc, string? Outcome);
+public sealed record RefereeLoopActionEvidence(string EventName, string? Action, DateTimeOffset AtUtc, string? Outcome);
 
 /// <summary>Inputs and outcome captured for one existing decision-loop iteration.</summary>
 public sealed record RefereeLoopDecisionRecord(
@@ -90,7 +97,14 @@ public sealed record RefereeLoopDecisionRecord(
     string? CandidateAction,
     string? FixturePreparation,
     bool? FixturePreparationPerformed,
-    string? FixturePreparationSendOutcome);
+    string? FixturePreparationSendOutcome,
+    RefereeLoopTimeEvidence? ComparisonTimestamps = null,
+    RefereeLoopTimeEvidence? ObservedTimestamps = null,
+    RefereeLoopTimeEvidence? LifecycleTimestamps = null,
+    RefereeLoopTimeEvidence? RunningSampleTimestamps = null,
+    IReadOnlyList<RefereeLoopOperationEvidence>? Operations = null,
+    IReadOnlyList<RefereeLoopActionEvidence>? ActionEvidence = null,
+    string? FirstRejectionReason = null);
 
 public sealed class RefereeLoopDecisionCapture(
     string loopName, long iteration, long? previousRequestSequence,
@@ -107,12 +121,16 @@ public sealed class RefereeLoopDecisionCapture(
     private GameControllerContinuationState? continuationState;
     private DateTimeOffset? continuationReadAtUtc;
     private string? failureType;
+    private readonly List<RefereeLoopOperationEvidence> operations = [];
+    private readonly List<RefereeLoopActionEvidence> actionEvidence = [];
+    private int? activeOperationIndex;
     public string? Decision { get; set; }
     public string? OperationName { get; private set; }
     public string? CandidateAction { get; private set; }
     public string? FixturePreparation { get; private set; }
     public bool? FixturePreparationPerformed { get; private set; }
     public string? FixturePreparationSendOutcome { get; private set; }
+    public string? FirstRejectionReason { get; set; }
 
     public void Observed(RefereeLifecycleObservation observation) => lifecycleObservation = observation;
     public void Observed(RefereeCommandSnapshot snapshot) => observedSnapshot = snapshot;
@@ -122,32 +140,66 @@ public sealed class RefereeLoopDecisionCapture(
         continuationState = state;
         continuationReadAtUtc = DateTimeOffset.UtcNow;
     }
-    public void SetOperation(string? operationName) => OperationName = operationName;
+    public void SetOperation(string? operationName)
+    {
+        if (operationName is null)
+        {
+            CompleteOperation("completed");
+            return;
+        }
+        CompleteOperation("completed");
+        OperationName = operationName;
+        operations.Add(new(operationName, DateTimeOffset.UtcNow, null, null));
+        activeOperationIndex = operations.Count - 1;
+    }
     public void SetPreviousRequestSequence(long? requestSequence) => priorRequestSequence = requestSequence;
-    public void SetCandidateAction(GameControllerContinueAction? action) => CandidateAction = action?.ToString();
+    public void SetCandidateAction(GameControllerContinueAction? action, string eventName = "candidate_selected")
+    {
+        CandidateAction = action?.ToString();
+        actionEvidence.Add(new(eventName, CandidateAction, DateTimeOffset.UtcNow, null));
+    }
+    public void RecordActionEvent(string eventName, GameControllerContinueAction? action, string? outcome = null) =>
+        actionEvidence.Add(new(eventName, action?.ToString(), DateTimeOffset.UtcNow, outcome));
     public void SetFixturePreparation(string name, bool? performed, string? sendOutcome)
     {
         FixturePreparation = name;
         FixturePreparationPerformed = performed;
         FixturePreparationSendOutcome = sendOutcome;
+        actionEvidence.Add(new("fixture_preparation", name, DateTimeOffset.UtcNow, sendOutcome));
     }
     public void Failure(Exception exception)
     {
         if (Decision is not ("send_outcome_unknown" or "kickoff_command_counter_changed"))
             Decision = "failed";
         failureType = exception.GetType().Name;
+        CompleteOperation(exception is OperationCanceledException ? "cancelled" : "failed");
+    }
+    private void CompleteOperation(string outcome)
+    {
+        if (activeOperationIndex is not { } index) return;
+        operations[index] = operations[index] with { CompletedAtUtc = DateTimeOffset.UtcNow, Outcome = outcome };
+        activeOperationIndex = null;
     }
     public void Emit(Action<RefereeLoopDecisionRecord>? observer)
     {
         if (observer is null) return;
+        CompleteOperation("incomplete");
         try
         {
+            static RefereeLoopTimeEvidence? Times(RefereeCommandSnapshot? udp, DateTimeOffset? api = null) =>
+                udp?.ReceivedAtUtc is { } received || api is not null
+                    ? new(udp?.ReceivedAtUtc, api)
+                    : null;
             observer(new(loopName, iteration, startedAtUtc, DateTimeOffset.UtcNow, priorRequestSequence, comparisonSnapshot,
                 observedSnapshot, comparisonRunningSample,
                 lifecycleObservation, continuationState, continuationReadAtUtc, pendingAction,
                 pendingActionBeforeSnapshot, pendingActionStage, Decision ?? "incomplete", failureType,
                 comparisonSnapshot?.CommandCounter, OperationName, CandidateAction, FixturePreparation,
-                FixturePreparationPerformed, FixturePreparationSendOutcome));
+                FixturePreparationPerformed, FixturePreparationSendOutcome,
+                Times(comparisonSnapshot), Times(observedSnapshot),
+                lifecycleObservation is null ? null : Times(lifecycleObservation.Udp, lifecycleObservation.ApiAcquiredAtUtc),
+                comparisonRunningSample is null ? null : new(comparisonRunningSample.UdpReceivedAtUtc,
+                    comparisonRunningSample.ApiAcquiredAtUtc), operations.ToArray(), actionEvidence.ToArray(), FirstRejectionReason));
         }
         catch { }
     }
@@ -874,8 +926,10 @@ public sealed class RefereeDriverFixture
                     lastSnapshot, pendingAtLoopStart?.Action.ToString(), pendingAtLoopStart?.Before, pendingAtLoopStart?.Stage);
                 try
                 {
+                loopCapture.SetOperation("wait_for_lifecycle_observation");
                 var observation = await lifecycleObservations.WaitForNextAsync(
                     requestSequence, maximumDurationCancellation.Token).ConfigureAwait(false);
+                loopCapture.SetOperation(null);
                 loopCapture.Observed(observation);
 
             if (observation.RequestSequence <= requestSequence)
@@ -904,6 +958,7 @@ public sealed class RefereeDriverFixture
             {
                 if (IsExpectedContinueActionEffect(pending.Action, pending.Before, observation.Udp))
                 {
+                    loopCapture.RecordActionEvent("pending_effect", pending.Action, "observed");
                     loopCapture.Decision = "pending_action_effect_observed";
                     if (pending.Action == GameControllerContinueAction.ForceStart)
                         Report("force_start_observed", "fresh_referee_force_start_received", observation,
@@ -912,6 +967,7 @@ public sealed class RefereeDriverFixture
                 }
                 else if (HasNewerRefereeState(pending.Before, observation.Udp))
                 {
+                    loopCapture.RecordActionEvent("pending_effect", pending.Action, "mismatch");
                     if (pending.Action == GameControllerContinueAction.ForceStart)
                         Report("force_start_observation_mismatch", "newer_referee_state_was_not_force_start",
                             observation, action: pending.Action, relatedCommandCounter: pending.Before.CommandCounter);
@@ -921,6 +977,7 @@ public sealed class RefereeDriverFixture
                 }
                 else
                 {
+                    loopCapture.RecordActionEvent("pending_effect", pending.Action, "not_observed");
                     lastSnapshot = observation.Udp;
                     loopCapture.Decision = "continue_pending_action_effect_not_observed";
                     continue;
@@ -945,6 +1002,7 @@ public sealed class RefereeDriverFixture
             }
 
             var candidate = SelectNormalMatchContinueAction(observation);
+            loopCapture.SetCandidateAction(candidate, "initial_candidate_selected");
             if (candidate is null)
             {
                 loopCapture.Decision = "continue_no_action_selected";
@@ -954,7 +1012,6 @@ public sealed class RefereeDriverFixture
             }
 
             var initiallySelectedAction = candidate.Value;
-            loopCapture.SetCandidateAction(initiallySelectedAction);
             var initiallySelectedForceStart = isForceStartBoundary &&
                 initiallySelectedAction == GameControllerContinueAction.ForceStart;
 
@@ -988,6 +1045,7 @@ public sealed class RefereeDriverFixture
             if (candidate == GameControllerContinueAction.ForceStart &&
                 !IsCurrentForceStartContext(actionContext!, observation))
             {
+                loopCapture.RecordActionEvent("force_start_recheck", candidate, "context_mismatch_before_api_reselection");
                 loopCapture.Decision = "continue_force_start_context_mismatch";
                 if (isForceStartBoundary)
                     Report("force_start_blocked", "api_force_start_context_mismatch", observation, actionContext,
@@ -997,6 +1055,7 @@ public sealed class RefereeDriverFixture
 
             candidate = SelectNormalMatchContinueAction(
                 observation with { ApiStageTimeLeft = actionContext!.StageTimeLeft });
+            loopCapture.SetCandidateAction(candidate, "api_reselected_candidate");
             if (candidate is null)
             {
                 loopCapture.Decision = "continue_action_not_selected_after_reread";
@@ -1005,8 +1064,6 @@ public sealed class RefereeDriverFixture
                         actionContext, deduplicateState: true);
                 continue;
             }
-            loopCapture.SetCandidateAction(candidate);
-
             var isForceStartAction = isForceStartBoundary &&
                 candidate == GameControllerContinueAction.ForceStart;
             if (isForceStartBoundary && candidate.Value != initiallySelectedAction)
@@ -1015,10 +1072,13 @@ public sealed class RefereeDriverFixture
 
             if (isForceStartAction && !IsCurrentForceStartContext(actionContext!, observation))
             {
+                loopCapture.RecordActionEvent("force_start_recheck", candidate, "context_mismatch_after_api_reselection");
                 loopCapture.Decision = "continue_force_start_context_mismatch_after_recheck";
                 Report("force_start_context_mismatch_observed", "api_force_start_context_mismatch_after_recheck", observation,
                     actionContext, candidate, deduplicateState: true);
             }
+            else if (isForceStartAction)
+                loopCapture.RecordActionEvent("force_start_recheck", candidate, "context_confirmed_after_api_reselection");
 
             var actionName = ToGameControllerActionName(candidate.Value);
             if (!actionContext!.ContinueActions.Any(action =>
@@ -1057,6 +1117,7 @@ public sealed class RefereeDriverFixture
                 await controlClient.SendContinueActionAsync(candidate.Value,
                     maximumDurationCancellation.Token).ConfigureAwait(false);
                 loopCapture.Decision = "continue_action_sent";
+                loopCapture.RecordActionEvent("send_result", candidate, "completed_locally");
                 loopCapture.SetOperation(null);
                 if (isForceStartAction)
                     Report("force_start_send_returned", "local_send_completed_no_gc_ack", observation,
@@ -1065,6 +1126,7 @@ public sealed class RefereeDriverFixture
             catch (Exception exception)
             {
                 loopCapture.Failure(exception);
+                loopCapture.RecordActionEvent("send_result", candidate, "outcome_unknown");
                 loopCapture.Decision = "send_outcome_unknown";
                 if (isForceStartAction)
                     Report("force_start_send_exception", "local_send_outcome_unknown", observation,

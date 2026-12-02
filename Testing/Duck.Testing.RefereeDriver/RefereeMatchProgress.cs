@@ -1,9 +1,12 @@
+using System.Text.Json.Serialization;
+
 namespace Duck.Testing.RefereeDriver;
 
 public sealed record RefereeRunningSample(uint CommandCounter, ulong PacketTimestamp, string Stage,
     string RefereeCommand, string GameControllerPhase, TimeSpan StageTimeLeft,
-    string ApiCommand, long RequestSequence, DateTimeOffset? UdpReceivedAtUtc = null,
-    DateTimeOffset? ApiAcquiredAtUtc = null);
+    string ApiCommand, long RequestSequence,
+    [property: JsonIgnore] DateTimeOffset? UdpReceivedAtUtc = null,
+    [property: JsonIgnore] DateTimeOffset? ApiAcquiredAtUtc = null);
 
 internal sealed record RefereeMatchProgressEvidence(RefereeRunningSample First, RefereeRunningSample Later);
 

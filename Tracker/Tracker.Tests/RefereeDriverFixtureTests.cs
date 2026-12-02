@@ -814,10 +814,11 @@ public sealed class RefereeDriverFixtureTests
                 "FORCE_START", "UNKNOWN"));
         var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control, observations);
         var diagnostics = new List<RefereeContinuationDiagnostic>();
+        var loopRecords = new List<RefereeLoopDecisionRecord>();
 
         var result = await fixture.ContinueMatchUntilPostGameAsync(
             initial, TimeSpan.FromMilliseconds(75), CancellationToken.None,
-            onDiagnostic: diagnostics.Add);
+            onDiagnostic: diagnostics.Add, onLoopDecision: loopRecords.Add);
 
         Assert.Equal(RefereeMatchTerminationKind.MaximumTimeReached, result.Kind);
         Assert.Equal([GameControllerContinueAction.ForceStart], control.Actions);
@@ -828,6 +829,8 @@ public sealed class RefereeDriverFixtureTests
             item.Reason == "local_send_completed_no_gc_ack");
         Assert.Contains(diagnostics, item => item.EventName == "force_start_observed" &&
             item.Reason == "fresh_referee_force_start_received" && item.Udp.Command == Referee.Types.Command.ForceStart);
+        Assert.Contains(loopRecords[1].ActionEvidence!, evidence => evidence.EventName == "pending_effect" && evidence.Outcome == "not_observed");
+        Assert.Contains(loopRecords[2].ActionEvidence!, evidence => evidence.EventName == "pending_effect" && evidence.Outcome == "observed");
     }
 
     [Fact]
@@ -866,6 +869,13 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal("send_continue_action", failedLoop.OperationName);
         Assert.Equal(nameof(GameControllerContinueAction.ForceStart), failedLoop.CandidateAction);
         Assert.Equal("send_outcome_unknown", failedLoop.Decision);
+        Assert.Contains(failedLoop.ActionEvidence!, evidence => evidence.EventName == "initial_candidate_selected" &&
+            evidence.Action == nameof(GameControllerContinueAction.ForceStart));
+        Assert.Contains(failedLoop.ActionEvidence!, evidence => evidence.EventName == "api_reselected_candidate" &&
+            evidence.Action == nameof(GameControllerContinueAction.ForceStart));
+        Assert.Contains(failedLoop.ActionEvidence!, evidence => evidence.EventName == "force_start_recheck" &&
+            evidence.Outcome == "context_confirmed_after_api_reselection");
+        Assert.Contains(failedLoop.ActionEvidence!, evidence => evidence.EventName == "send_result" && evidence.Outcome == "outcome_unknown");
     }
 
     [Fact]

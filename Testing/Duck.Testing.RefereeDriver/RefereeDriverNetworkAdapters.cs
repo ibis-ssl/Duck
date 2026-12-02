@@ -10,6 +10,13 @@ public interface IRefereePacketReceiver
     ValueTask<ReadOnlyMemory<byte>> ReceiveAsync(CancellationToken cancellationToken);
 }
 
+internal interface IRefereeTimestampedPacketReceiver
+{
+    ValueTask<RefereePacketReceiveResult> ReceiveWithTimestampAsync(CancellationToken cancellationToken);
+}
+
+internal sealed record RefereePacketReceiveResult(ReadOnlyMemory<byte> Payload, DateTimeOffset ReceivedAtUtc);
+
 public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
 {
     public const string DefaultMulticastAddress = "224.5.23.1";
@@ -39,9 +46,11 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
     {
         while (true)
         {
-            var packet = await receiver.ReceiveAsync(cancellationToken);
-            var receivedAtUtc = DateTimeOffset.UtcNow;
-            var referee = Referee.Parser.ParseFrom(packet.ToArray());
+            var received = receiver is IRefereeTimestampedPacketReceiver timestamped
+                ? await timestamped.ReceiveWithTimestampAsync(cancellationToken).ConfigureAwait(false)
+                : new RefereePacketReceiveResult(await receiver.ReceiveAsync(cancellationToken).ConfigureAwait(false),
+                    DateTimeOffset.UtcNow);
+            var referee = Referee.Parser.ParseFrom(received.Payload.ToArray());
             if (previousCommandCounter is null ||
                 referee.CommandCounter > previousCommandCounter ||
                 referee.Stage == Referee.Types.Stage.PostGame)
@@ -59,7 +68,7 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
                     referee.DesignatedPosition is not null ? referee.DesignatedPosition.Y : null,
                     referee.HasBlueTeamOnPositiveHalf ? referee.BlueTeamOnPositiveHalf : null,
                     referee.HasStageTimeLeft ? referee.StageTimeLeft : null,
-                    receivedAtUtc);
+                    received.ReceivedAtUtc);
             }
         }
     }
