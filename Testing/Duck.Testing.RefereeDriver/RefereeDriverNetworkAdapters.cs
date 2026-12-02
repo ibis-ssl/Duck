@@ -170,7 +170,7 @@ public static class GameControllerWebSocketTransportOperations
     {
         var result = await new GameControllerStateClient(endpoint, connect)
             .ReadContinuationStateWithTimingAsync(cancellationToken).ConfigureAwait(false);
-        return new(result.State, result.AcquiredAtUtc);
+        return new(result.State, result.AcquiredAtUtc, result.DiagnosticKind, result.FailureObservedAtUtc);
     }
 
     public static async Task SendJsonAsync(
@@ -377,7 +377,7 @@ public sealed class GameControllerWebSocketControlClient : IGameControllerContro
         if (transport is IGameControllerTimedWebSocketTransport timed)
             return await timed.ReadContinuationStateWithTimingAsync(endpoint, cancellationToken).ConfigureAwait(false);
         var state = await transport.ReadContinuationStateAsync(endpoint, cancellationToken).ConfigureAwait(false);
-        return new(state, DateTimeOffset.UtcNow);
+        return new(state, state is null ? null : DateTimeOffset.UtcNow);
     }
 
     public Task SendYellowTeamNameAsync(string teamName, CancellationToken cancellationToken)

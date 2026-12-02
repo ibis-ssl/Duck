@@ -41,6 +41,25 @@ public sealed class GameControllerStateClientTests
         socket.Dispose();
     }
 
+    [Fact]
+    public async Task ContinuationFailureDiagnosticIsCapturedBeforeDelayedClose()
+    {
+        var socket = new RecordingWebSocket(TimeSpan.FromMilliseconds(100), "{");
+        var diagnostics = new List<GameControllerStateReadDiagnostic>();
+        var client = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"),
+            (_, _) => Task.FromResult<WebSocket>(socket), onReadDiagnostic: diagnostics.Add);
+
+        var result = await client.ReadContinuationStateWithTimingAsync(CancellationToken.None);
+
+        Assert.Null(result.State);
+        Assert.Null(result.AcquiredAtUtc);
+        var failure = Assert.Single(diagnostics);
+        Assert.Equal(GameControllerStateReadDiagnosticKind.MalformedJson, failure.Kind);
+        Assert.NotNull(socket.CloseCompletedAtUtc);
+        Assert.True(failure.ObservedAtUtc < socket.CloseCompletedAtUtc);
+        socket.Dispose();
+    }
+
     /// <summary>初期の別Outputを成功にせず、内部URIでHALTのmatchStateまで読み、書込みは行わない。</summary>
     [Fact]
     public async Task ReadsMatchStateAfterInitialNonMatchOutputsWithoutWriting()
@@ -80,7 +99,7 @@ public sealed class GameControllerStateClientTests
         }
     }
 
-    private sealed class RecordingWebSocket : WebSocket
+    internal sealed class RecordingWebSocket : WebSocket
     {
         private readonly Queue<byte[]> messages;
         private readonly TimeSpan closeDelay;

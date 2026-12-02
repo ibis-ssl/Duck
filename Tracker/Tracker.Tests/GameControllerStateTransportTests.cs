@@ -254,6 +254,59 @@ public sealed class GameControllerStateTransportTests
         }
     }
 
+    [Fact]
+    public async Task ContinuationReadDiagnosticDistinguishesInternalDeadlineMalformedJsonAndExternalCancellation()
+    {
+        var clock = new ManualReadClock();
+        var release = NewSignal();
+        using var deadlineSocket = new ScriptedSocket(new Frame(Encoding.UTF8.GetBytes(HaltJson), Release: release.Task));
+        var timeoutOptions = new GameControllerStateReadOptions { Timeout = TimeSpan.FromSeconds(2) };
+        var deadlineEvents = new List<GameControllerStateReadDiagnostic>();
+        var deadlineRead = CreateClient(deadlineSocket, timeoutOptions, clock, deadlineEvents.Add)
+            .ReadContinuationStateWithTimingAsync(CancellationToken.None);
+        await deadlineSocket.ReceiveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        clock.Advance(timeoutOptions.Timeout);
+        release.TrySetResult();
+        var timedOut = await deadlineRead.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Null(timedOut.State);
+        Assert.Equal(GameControllerStateReadDiagnosticKind.InternalDeadlineExceeded,
+            Assert.Single(deadlineEvents).Kind);
+        AssertClosedWithoutWrites(deadlineSocket);
+
+        var malformedEvents = new List<GameControllerStateReadDiagnostic>();
+        using var malformedSocket = new ScriptedSocket(new Frame(Encoding.UTF8.GetBytes("{")));
+        var malformed = await CreateClient(malformedSocket, onReadDiagnostic: malformedEvents.Add)
+            .ReadContinuationStateWithTimingAsync(CancellationToken.None);
+        Assert.Null(malformed.State);
+        Assert.Equal(GameControllerStateReadDiagnosticKind.MalformedJson,
+            Assert.Single(malformedEvents).Kind);
+        AssertClosedWithoutWrites(malformedSocket);
+
+        var cancellationRelease = NewSignal();
+        using var cancellation = new CancellationTokenSource();
+        using var cancellationSocket = new ScriptedSocket(
+            new Frame(Encoding.UTF8.GetBytes(HaltJson), Release: cancellationRelease.Task));
+        var cancellationEvents = new List<GameControllerStateReadDiagnostic>();
+        var cancellationRead = CreateClient(cancellationSocket, onReadDiagnostic: cancellationEvents.Add)
+            .ReadContinuationStateWithTimingAsync(cancellation.Token);
+        try
+        {
+            await cancellationSocket.ReceiveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await cancellation.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancellationRead);
+            Assert.Equal(GameControllerStateReadDiagnosticKind.ExternalCancellation,
+                Assert.Single(cancellationEvents).Kind);
+            AssertClosedWithoutWrites(cancellationSocket);
+        }
+        finally
+        {
+            cancellationRelease.TrySetResult();
+            await cancellation.CancelAsync();
+            _ = await Record.ExceptionAsync(async () => await cancellationRead.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.True(cancellationRead.IsCompleted);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

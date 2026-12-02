@@ -1,4 +1,5 @@
-﻿using Duck.Testing.RefereeDriver;
+﻿using System.Net.WebSockets;
+using Duck.Testing.RefereeDriver;
 
 namespace Tracker.Tests;
 
@@ -403,6 +404,93 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([1L, 2L, 3L], readinessRecords.Select(record => record.LifecycleObservation!.RequestSequence));
         Assert.Equal(["READY_MANUAL", "READY_MANUAL", "READY_AUTO"], readinessRecords.Select(record =>
             record.ContinuationState!.ContinueActions.Single().State));
+    }
+
+    [Fact]
+    public async Task DriveToActiveAsyncDoesNotRecordAcquisitionTimeForFailedKickoffContinuationRead()
+    {
+        var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 1,
+            Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 100);
+        var preparation = new RefereeCommandSnapshot(Referee.Types.Command.PrepareKickoffBlue, 2,
+            YellowTeamName: "ibis", Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 200,
+            BlueScore: 0, YellowScore: 0, NextCommand: Referee.Types.Command.PrepareKickoffBlue);
+        var active = preparation with
+        {
+            Command = Referee.Types.Command.NormalStart,
+            CommandCounter = 3,
+            PacketTimestamp = 300,
+        };
+        var readAt = DateTimeOffset.Parse("2026-12-02T12:00:00Z");
+        var control = new LifecycleControlClient(null, KickoffContinuation(preparation, "READY_AUTO"))
+        {
+            ReadAcquiredAtUtc = readAt,
+            ReadFailureAtUtc = readAt.AddMilliseconds(-5),
+            ReadDiagnosticKind = GameControllerStateReadDiagnosticKind.MalformedJson,
+        };
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(stop, preparation, active), control,
+            new SequenceLifecycleObservationSource(
+                KickoffObservation(1, preparation with { PacketTimestamp = 201 }),
+                KickoffObservation(2, preparation with { PacketTimestamp = 202 })));
+        var records = new List<RefereeLoopDecisionRecord>();
+
+        var result = await fixture.DriveToActiveAsync(CancellationToken.None, onLoopDecision: records.Add);
+
+        Assert.Equal(Referee.Types.Command.NormalStart, result.Command);
+        var failedRead = Assert.Single(records, record => record.LoopName == "normal_start_readiness" &&
+            record.Iteration == 1);
+        Assert.Null(failedRead.ContinuationState);
+        Assert.Null(failedRead.ContinuationReadAtUtc);
+        Assert.Equal(readAt.AddMilliseconds(-5), failedRead.ContinuationReadFailureAtUtc);
+        Assert.Equal(GameControllerStateReadDiagnosticKind.MalformedJson,
+            failedRead.ContinuationReadDiagnosticKind);
+        var successfulRead = Assert.Single(records, record => record.LoopName == "normal_start_readiness" &&
+            record.Iteration == 2);
+        Assert.Equal(readAt, successfulRead.ContinuationReadAtUtc);
+    }
+
+    [Fact]
+    public async Task DriveToActiveAsyncCarriesContinuationApiFailureBoundaryIntoKickoffLoopRecord()
+    {
+        var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 1,
+            Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 100);
+        var preparation = new RefereeCommandSnapshot(Referee.Types.Command.PrepareKickoffBlue, 2,
+            YellowTeamName: "ibis", Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 200,
+            BlueScore: 0, YellowScore: 0, NextCommand: Referee.Types.Command.PrepareKickoffBlue);
+        var active = preparation with
+        {
+            Command = Referee.Types.Command.NormalStart,
+            CommandCounter = 3,
+            PacketTimestamp = 300,
+        };
+        const string readyKickoff =
+            """{"matchState":{"command":{"type":"KICKOFF","forTeam":"YELLOW"},"gameState":{"type":"KICKOFF"},"stage":"NORMAL_FIRST_HALF_PRE","teamState":{"BLUE":{"goals":0},"YELLOW":{"goals":0}},"nextCommand":{"type":"KICKOFF","forTeam":"BLUE"}},"gcState":{"continueActions":[{"type":"NORMAL_START","forTeam":"UNKNOWN","state":"READY_AUTO","continuationIssues":[]}]}}""";
+        var failedSocket = new GameControllerStateClientTests.RecordingWebSocket(
+            TimeSpan.FromMilliseconds(100), "{");
+        var readySocket = new GameControllerStateClientTests.RecordingWebSocket(
+            TimeSpan.FromMilliseconds(100), readyKickoff);
+        var control = new WebSocketSequenceControlClient(failedSocket, readySocket);
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(stop, preparation, active), control,
+            new SequenceLifecycleObservationSource(
+                KickoffObservation(1, preparation with { PacketTimestamp = 201 }),
+                KickoffObservation(2, preparation with { PacketTimestamp = 202 })));
+        var records = new List<RefereeLoopDecisionRecord>();
+
+        var result = await fixture.DriveToActiveAsync(CancellationToken.None, onLoopDecision: records.Add);
+
+        Assert.Equal(Referee.Types.Command.NormalStart, result.Command);
+        var failedRead = Assert.Single(records, record => record.LoopName == "normal_start_readiness" &&
+            record.Iteration == 1);
+        Assert.Equal(GameControllerStateReadDiagnosticKind.MalformedJson,
+            failedRead.ContinuationReadDiagnosticKind);
+        Assert.Null(failedRead.ContinuationReadAtUtc);
+        Assert.NotNull(failedRead.ContinuationReadFailureAtUtc);
+        Assert.NotNull(failedSocket.CloseCompletedAtUtc);
+        Assert.True(failedRead.ContinuationReadFailureAtUtc < failedSocket.CloseCompletedAtUtc);
+        var successfulRead = Assert.Single(records, record => record.LoopName == "normal_start_readiness" &&
+            record.Iteration == 2);
+        Assert.NotNull(successfulRead.ContinuationReadAtUtc);
+        Assert.NotNull(readySocket.CloseCompletedAtUtc);
+        Assert.True(successfulRead.ContinuationReadAtUtc < readySocket.CloseCompletedAtUtc);
     }
 
     [Fact]
@@ -1486,16 +1574,18 @@ public sealed class RefereeDriverFixtureTests
         }
     }
 
-    private sealed class LifecycleControlClient(params GameControllerContinuationState[] states)
+    private sealed class LifecycleControlClient(params GameControllerContinuationState?[] states)
         : IGameControllerControlClient, ITimedGameControllerControlClient
     {
-        private readonly Queue<GameControllerContinuationState> remaining = new(states);
+        private readonly Queue<GameControllerContinuationState?> remaining = new(states);
         public List<GameControllerContinueAction> Actions { get; } = [];
         public int ReadCount { get; private set; }
         public Exception? SendException { get; init; }
         public Exception? ReadException { get; init; }
         public GameControllerContinueAction? FailAction { get; init; }
         public DateTimeOffset? ReadAcquiredAtUtc { get; init; }
+        public DateTimeOffset? ReadFailureAtUtc { get; init; }
+        public GameControllerStateReadDiagnosticKind? ReadDiagnosticKind { get; init; }
 
         public Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken cancellationToken)
         {
@@ -1511,7 +1601,9 @@ public sealed class RefereeDriverFixtureTests
             CancellationToken cancellationToken)
         {
             var state = await ReadContinuationStateAsync(cancellationToken);
-            return new(state, ReadAcquiredAtUtc ?? DateTimeOffset.UtcNow);
+            return state is null
+                ? new(null, null, ReadDiagnosticKind, ReadFailureAtUtc)
+                : new(state, ReadAcquiredAtUtc ?? DateTimeOffset.UtcNow);
         }
 
         public Task SendContinueActionAsync(GameControllerContinueAction action, CancellationToken cancellationToken)
@@ -1520,6 +1612,38 @@ public sealed class RefereeDriverFixtureTests
             Actions.Add(action);
             if (SendException is { } exception && (FailAction is null || FailAction == action))
                 return Task.FromException(exception);
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class WebSocketSequenceControlClient(params WebSocket[] sockets)
+        : IGameControllerControlClient, ITimedGameControllerControlClient
+    {
+        private readonly Queue<WebSocket> remaining = new(sockets);
+        private static readonly Uri Endpoint = new("ws://game-controller:8082/api/control");
+        public List<GameControllerContinueAction> Actions { get; } = [];
+
+        public async Task<GameControllerContinuationState?> ReadContinuationStateAsync(
+            CancellationToken cancellationToken) =>
+            (await ReadContinuationStateWithTimingAsync(cancellationToken)).State;
+
+        public Task<GameControllerContinuationStateReadResult> ReadContinuationStateWithTimingAsync(
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!remaining.TryDequeue(out var socket))
+                throw new InvalidOperationException("No fake continuation WebSocket remains.");
+            return new GameControllerStateClient(Endpoint, (_, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                return Task.FromResult(socket);
+            }).ReadContinuationStateWithTimingAsync(cancellationToken);
+        }
+
+        public Task SendContinueActionAsync(GameControllerContinueAction action, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Actions.Add(action);
             return Task.CompletedTask;
         }
     }
