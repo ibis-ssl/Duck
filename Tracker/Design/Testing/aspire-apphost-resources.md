@@ -53,7 +53,7 @@
 | 段階 | 確認・処理 | 不成立時 |
 | --- | --- | --- |
 | 入力を準備 | [既存の検証手順](../../../.github/workflows/dotnet-test.yml)に従い CM4 制御実行物、`autoref-game-log-agent.jar`、`crane-launch-overlay` を生成する。RuntimeHost と試合制御用実行物は同じ版から `Release` 発行し、AppHost が読む各 `bin/Release/net10.0/publish` に置く。固定イメージの参照は [一覧](../../../Testing/Duck.Testing.AppHost/linux-image-lock.json)に従う。空ファイルで代用しない。 | 起動前に生成・発行を完了する。準備物の欠落は実行時に補わない。 |
-| Docker 接続を照合 | 専用端末で `DOCKER_HOST` と `DOCKER_CONTEXT` の上書きがないこと、`desktop-linux` の接続先が `npipe:////./pipe/dockerDesktopLinuxEngine`、実行対象が Linux/amd64 であることを確認する。明示した接続先の実行環境 ID と、端末既定の接続先／実行環境 ID も照合する。 | 起動しない。接続設定を変更せず、正しい接続先の新しい端末で確認し直す。 |
+| Docker 接続を照合・引き渡す | 専用端末で `DOCKER_HOST` と `DOCKER_CONTEXT` の上書きがないこと、`desktop-linux` の接続先が `npipe:////./pipe/dockerDesktopLinuxEngine`、実行対象が Linux/amd64 であることを確認する。明示した接続先の ID と端末既定の接続先／ID も照合する。確認した値を同じ AppHost 起動プロセスへ `Testing:IdentityControl:DockerContext=desktop-linux` と `Testing:IdentityControl:ExpectedEngineId=<照合済み接続先 ID>` として渡す。AppHost はこの値を使って接続先と ID を再確認し、明示設定を識別ブリッジの選択にも使う（[解決処理と選択条件](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Testing/Duck.Testing.AppHost/Program.cs#L205-L227)、[ブリッジ選択](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Testing/Duck.Testing.AppHost/Program.cs#L860-L865)）。 | 起動しない。接続設定を変更せず、正しい接続先の新しい端末で確認し直す。 |
 | 対戦モードを選択 | `Testing:Mode=match`、`Testing:MatchReadinessOnly=false`、`Testing:Match:NeverPullExternalImages=true`、`Testing:Match:RequirePreparedInputs=true` をこの AppHost 起動プロセスだけに明示する。 | いずれかの入力・条件が満たせなければ起動前に失敗させる。 |
 
 `NeverPullExternalImages` が取得を抑止する対象は固定一覧の外部7イメージだけで、AppHost 発行物は別に準備する。`RequirePreparedInputs` は必要ファイルの存在と空でないことをコンテナ登録前に確認する。どちらも明示設定時だけ働き、通常起動と CI の既定値を変えない。準備後はリポジトリ最上位から `dotnet run --no-build --no-restore --project Testing/Duck.Testing.AppHost/Duck.Testing.AppHost.csproj` を実行し、同じ実行の識別子、試合状態、結果、録画、ログ、所有資源の回収結果を記録する。
@@ -69,14 +69,14 @@
 | `MatchController:ReadinessTimeout`（既定2分） | 参加資源、Duck の視覚入力、API と審判情報の一致を順に待つ。各待機に個別の期限を設ける。開始処理にも同じ長さの別の期限を設ける。 |
 | `MatchController:MaximumDuration`（既定5分） | `autoContinue=true` の確認後、`ContinueMatchUntilPostGameAsync` が監視を始める時点から適用する。 |
 
-開始前の `NEXT_COMMAND` と API の照合は、Game Controller 版ごとの UDP 表現を許容する一方、API 側の同一 `KICKOFF` 状態を要求する（[現行判定](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L407-L444)）。
+開始前の UDP `command` は両版とも対象チーム別の `PREPARE_KICKOFF_BLUE` または `PREPARE_KICKOFF_YELLOW` である。異なるのは `next_command` の版別表現で、API 側は同じ新しい `KICKOFF` 状態を要求する（[準備照合](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L407-L444)）。
 
-| Game Controller | 新しい審判情報の `next_command` | 同じ新しい API 観測に必要な `KICKOFF` 条件 |
-| --- | --- | --- |
-| Windows 3.20.3 | `PREPARE_KICKOFF_BLUE` または `PREPARE_KICKOFF_YELLOW` | `command` / `phase` が `KICKOFF`、`nextCommand=KICKOFF` とチーム、`commandForTeam`、`phaseForTeam` が対象チームと一致し、段階と両チームの得点が UDP 観測と一致する。 |
-| Linux 用固定版 `e267c58` | `NORMAL_START` | 同上。API の次指令は同色 `KICKOFF`。 |
+| Game Controller | UDP `command` | 新しい審判情報の `next_command` | 同じ新しい API 観測に必要な `KICKOFF` 条件 |
+| --- | --- | --- | --- |
+| Windows 3.20.3 | 対象チーム別 `PREPARE_KICKOFF_*` | `PREPARE_KICKOFF_*`（UDP `command` と同色） | `command` / `phase` が `KICKOFF`、`nextCommand=KICKOFF` とチーム、`commandForTeam`、`phaseForTeam` が対象チームと一致し、段階と両チームの得点が UDP 観測と一致する。 |
+| Linux 用固定版 `e267c58` | 対象チーム別 `PREPARE_KICKOFF_*` | `NORMAL_START` | 同上。API の次指令は対象チームの `KICKOFF`。 |
 
-組合せが不一致、古い、または対象チーム・得点が違う場合は開始しない。どちらの版でも API の `NORMAL_START` が `READY_AUTO` で阻害理由なしの場合だけ一度送信し、新しい `NORMAL_START` の受信を開始確認とする。
+組合せが不一致、古い、または対象チーム・得点が違う場合は開始しない。どちらの版でも API の `ContinueActions` に `Type=NORMAL_START`、`ForTeam=UNKNOWN`、`State=READY_AUTO` があり、阻害理由がない場合だけ `NORMAL_START` を一度送信する。新しい `NORMAL_START` の受信を開始確認とする（[送信条件](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L336-L372)）。
 
 ![DCP 対戦の開始・進行・終了](aspire-apphost-match-lifecycle.dio.svg)
 
@@ -88,7 +88,7 @@
 | 2 | `WaitForInitialReadinessAsync`（[初期確認](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Testing/Duck.Testing.RefereeDriver.Host/MatchControllerWorker.cs#L91-L107)） | 参加資源の新しい状態、Duck の `/health/vision`、Game Controller API と審判情報の一致を待ち、開始直前に再照合する。証拠がそろわなければ 8 へ進む。 |
 | 3 | `RunMatchAsync` / `DriveToActiveAsync`（[開始処理](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Testing/Duck.Testing.RefereeDriver.Host/MatchControllerWorker.cs#L332-L374)） | `autoContinue=false` を確認する。初期 `STOP` を使うか、`HALT` なら `RESUME_FROM_HALT` で新しい `STOP` を確認する。最初の `NEXT_COMMAND` の前に `SendInitialOwnHalfSetupAsync` で一度だけ初期配置する。 |
 | 4 | `WaitForNormalStartReadinessAsync` / `SetAutoContinueAsync`（[開始条件](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L336-L430)、[自動続行の確認](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Testing/Duck.Testing.RefereeDriver.Host/MatchControllerWorker.cs#L376-L380)） | 版別の UDP 表現と API の状態・段階・対象チーム・得点を照合する。未開始なら `READY_AUTO` と阻害理由なしを確認して `NORMAL_START` を送り、新しい審判情報で確認する。すでに開始済みなら重ねて送らない。その後 `autoContinue=true` を設定し、確認する。送信・確認の例外は 8 で `failed` の保存を試みる。 |
-| 5 | `ContinueMatchUntilPostGameAsync`（[続行処理と段階選択](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L544-L710)） | [球配置の詳細](#球配置の詳細)を処理しながら監視する。現在の API・審判情報が一致し、操作に問題がなく `READY_MANUAL` なら、前半または後半の残り時間が負で `Running` の場合は先に `STOP_GAME` を送る。段階の時間が切れた停止状態では、前半終了と前後半の休憩終了で `NEXT_STAGE`、後半終了で `END_GAME` を送る。操作後の新しい審判状態で遷移を確認する。 |
+| 5 | `ContinueMatchUntilPostGameAsync`（[続行処理](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L544-L710)、[`READY_MANUAL` 照合](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L742-L755)、[段階選択](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L836-L887)） | [球配置の詳細](#球配置の詳細)を処理しながら監視する。現在の API・審判情報が一致し、選択した操作の `ForTeam=UNKNOWN` / `READY_MANUAL` と阻害理由なしを確認できた場合だけ操作する。前半または後半の残り時間が負で `Running` の場合は先に `STOP_GAME` を送る。段階の時間が切れた停止状態では、前半終了と前後半の休憩終了で `NEXT_STAGE`、後半終了で `END_GAME` を送る。操作後の新しい審判状態で遷移を確認する。 |
 | 6 | `ReadFinalReadinessAsync`（[最終証拠](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Testing/Duck.Testing.RefereeDriver.Host/MatchControllerWorker.cs#L110-L134)、[終了判定](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Testing/Duck.Testing.RefereeDriver.Host/MatchControllerWorker.cs#L413-L422)） | `POST_GAME` 到達時も上限到達時も、最終審判情報に対応する API・参加資源・視覚入力の証拠を読み取る。試合全体の監視上限では監視を終了し、停止指令は送らない。 |
 | 7 | `RunMatchAsync` / `PersistAsync`（[結果保存](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Testing/Duck.Testing.RefereeDriver.Host/MatchControllerWorker.cs#L424-L433)） | 上限前の `POST_GAME`、完全な最終証拠、試合中の未確認配置なしをすべて満たせば `passed` を保存する。保存中に例外が出れば 8 で `failed` の保存を試みる。 |
 | 8 | `PersistAsync`（[例外時の保存](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Testing/Duck.Testing.RefereeDriver.Host/MatchControllerWorker.cs#L435-L447)） | 準備不足、開始条件の不一致や期限切れ、実行中の例外、試合時間上限または最終判定の不成立では、取得済みの証拠と理由を付けて `failed` の保存を試みる。7・8 とも保存先は `/match-results/match-result.json`。 |
@@ -103,7 +103,7 @@
 
 | 図 | 処理 | 条件と結果 |
 | --- | --- | --- |
-| A | `SendInitialOwnHalfSetupAsync`（[配置要求](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Testing/Duck.Testing.RefereeDriver.Host/SimulatorBallPlacementFixture.cs#L246-L264)、[送信前後の照合](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Testing/Duck.Testing.RefereeDriver.Host/SimulatorBallPlacementFixture.cs#L77-L138)） | 3 の `STOP` にある `blueTeamOnPositiveHalf` から自陣を決め、球を中央、青・黄各11台を自陣側に置き、速度を0にする。送信前後で Simulator の所有識別を照合する。送信結果と `SimulatorResponse` は診断記録であり、配置の適用は実観測で確認する。正常に戻った後は主図 3 で `NEXT_COMMAND` を送って 4 へ進む。 |
+| A | `SendInitialOwnHalfSetupAsync`（[Simulator 所有照合と初期配置](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Testing/Duck.Testing.RefereeDriver.Host/SimulatorBallPlacementFixture.cs#L246-L264)） | 3 の `STOP` にある `blueTeamOnPositiveHalf` から自陣を決め、球を中央、青・黄各11台を自陣側に置き、速度を0にする。送信前後で Simulator の所有識別を照合する。送信結果と `SimulatorResponse` は診断記録であり、配置の適用は実観測で確認する。正常に戻った後は主図 3 で `NEXT_COMMAND` を送って 4 へ進む。 |
 | B | `ObserveAsync`（[選択と送信](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Testing/Duck.Testing.RefereeDriver.Host/SimulatorBallPlacementFixture.cs#L266-L365)） | 5 の新しい UDP・API・続行状態を照合する。下表の条件と Simulator の所有識別がそろえば球だけを送り、`sent_unconfirmed` を記録する。不一致なら送らない。 |
 | C | `ConfirmPlacementAsync`（[新しい観測による確認](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Testing/Duck.Testing.RefereeDriver.Host/SimulatorBallPlacementFixture.cs#L675-L840)） | 同じ Simulator に対する新しい一致観測で確認する。未確認なら監視を続ける。監視が終了した時点で未確認の配置が残っていれば、主図 6 で最終証拠を読んで 8 へ進む。 |
 | D | `IsNewOfficialPlacementEpisode`（[後発配置の条件](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Testing/Duck.Testing.RefereeDriver.Host/SimulatorBallPlacementFixture.cs#L661-L674)） | 未確認の公式球配置と同じ段階・得点で、観測番号・指令カウンター・時刻が進んだ別の公式球配置だけを再判定する。B の照合と送信、送信後の所有照合を通過した時点で旧記録を `superseded` とし、新しい配置の確認を待つ。 |
@@ -125,9 +125,9 @@
 
 #### 統合版の対戦受入
 
-最終 Linux フル試合の判定は[既存の検証設定](../../../.github/workflows/dotnet-test.yml)を使い、`mode=match` と `require_full_match=true` を明示する。`NORMAL_START` 後に進む審判時計と `POST_GAME` を確認し、合格結果、完成した試合 MCAP、全9資源のログ、SSL ログ記録の確定保存、Crane の試合記録の確定保存、所有資源の回収と全検査の成功を保持する。`POST_GAME`、進行証拠、合格結果がそろった場合だけ `fullMatchPassed=true` とする。時間上限による終了は `fullMatchPassed=false` の実行終了として記録し、完走とみなさない。
+Linux フル試合 CI は[既存の検証設定](../../../.github/workflows/dotnet-test.yml)で `mode=match` と `require_full_match=true` を明示する。`NORMAL_START` 後の審判時計の進行、`POST_GAME`、合格結果を確認し、全9資源のログ、SSL ログ記録と Crane の試合記録の確定保存、所有資源の回収と全検査の成功を保持する。`POST_GAME`、進行証拠、合格結果がそろった場合だけ `fullMatchPassed=true` とし、時間上限による終了は未完走として記録する（[フル試合判定](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/.github/workflows/dotnet-test.yml#L1899-L1932)）。この CI 判定は試合 MCAP の生成・検証を含まない。
 
-試合録画の単一 MCAP、通常再生、記録条件での再計算は [課題 #177 の録画設計](../DebugHost/match-recording-design.md)を正本とする。これは比較時の `CaptureOn` 保存物や RefereeDriver の診断応答・ログとは別の契約であり、ここでは詳細を重複させない。
+試合 MCAP は別の受入条件である。生成には `Testing:MatchRecording:Enabled=true` を `Testing:Mode=match` とともに明示し（[録画設定の検査と登録](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Testing/Duck.Testing.AppHost/Program.cs#L717-L727)、[録画先の設定](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Testing/Duck.Testing.AppHost/Program.cs#L1124-L1132)）、生成後の検査・単一 MCAP・通常再生・記録条件での再計算は[課題 #177 の録画設計](../DebugHost/match-recording-design.md)を正本とする。`require_full_match=true` 単独では録画を有効化せず、比較時の `CaptureOn` 保存物や RefereeDriver の診断応答・ログとも別の契約である。
 
 ### 視覚入力だけの準備確認
 
