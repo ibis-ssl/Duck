@@ -15,6 +15,18 @@ namespace Tracker.Tests;
 public sealed class WindowsDevelopmentMatchTests
 {
     [Fact]
+    public void MatchDeadlineSubtractsKickoffProgressConfirmationTime()
+    {
+        var clock = new ManualTimeProvider();
+        var deadline = new WindowsMatchDeadline(clock, TimeSpan.FromSeconds(20));
+
+        clock.Advance(TimeSpan.FromSeconds(7));
+
+        Assert.Equal(TimeSpan.FromSeconds(13), deadline.GetRemainingDuration());
+        Assert.False(deadline.IsExpired);
+    }
+
+    [Fact]
     public void LauncherMaximumDurationReachesTheWindowsMatchServiceAndPreservesShortDefault()
     {
         static WindowsDevelopmentMatch CreateService(Launcher.Options options)
@@ -788,6 +800,14 @@ public sealed class WindowsDevelopmentMatchTests
         public bool IsEnabled(LogLevel logLevel) => true;
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
             Func<TState, Exception?, string> formatter) => Entries.Add(formatter(state, exception));
+    }
+
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        private long timestamp;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => timestamp;
+        internal void Advance(TimeSpan elapsed) => timestamp += elapsed.Ticks;
     }
 
     private sealed class ThrowingLogger<T> : ILogger<T>

@@ -245,7 +245,7 @@ Windows と Docker Desktop の固定構成では、先行版の標準起動で�
 起動時に現在の Git コミットと実行 ID を記録する。Proto は既存の起動前検査を通し、Docker Desktop の `desktop-linux`、Linux amd64 の固定５参照をローカルで確認する。対象は Simulator `a52b6bd`、CM4 `d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a`、Game Controller `3.20.3`、Crane `scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d`、転送の Dockerfile が指定する .NET runtime digest。イメージの ID、digest とプラットフォームを実行記録に残す。
 
 既存の短時間試合設定と初期配置を使い、黄色を Crane とする。Duck の Detection 復号数と Tracker 送信数の増加、Crane の新しい world model、同じ Compose プロジェクトでの審判 UDP と Game Controller API を照合する。ホストの診断は HTTP 200 と `IsReady=false / Unattributed` が併存する。試合開始は審判の `NORMAL_START`、GC の `RUNNING`、同じ前半ステージでの試合時計の減少で判定する。初回の開始操作から 10 秒で成立しなければ開始未達と記録する。成立後は前後半を進めて `POST_GAME` を待つ。上限到達、通信経路の未成立、中断はそれぞれ記録する。結果は実行 ID 配下に残し、停止処理はこの Compose プロジェクトの所有資源に適用する。
-各半は1〜300秒で指定でき、既定は各45秒、休憩の既定は2秒とする。各半148秒以下かつ休憩込みの試合時計が5分以内なら実時間上限5分、それ以外は30分とする。通常尺の比較条件は `--half-seconds 300 --half-time-seconds 0` とし、前後半各300秒、休憩0秒、実時間上限30分とする。短尺・通常尺とも設定は実行ごとの複製に限り、延長戦と元の設定を変更しない。
+各半は1〜300秒で指定でき、既定は各45秒、休憩の既定は2秒とする。各半148秒以下かつ休憩込みの試合時計が5分以内なら実時間上限5分、それ以外は30分とする。実時間上限は初回キックオフ成立直後から計測する。通常尺の比較条件は `--half-seconds 300 --half-time-seconds 0` とし、前後半各300秒、休憩0秒、実時間上限30分とする。短尺・通常尺とも設定は実行ごとの複製に限り、延長戦と元の設定を変更しない。
 
 開始診断はこの判定を変更しない。初期 Simulator 配置は実行 ID、送信前の Referee command/stage/counter/packet timestamp/残り時間、UDP payload の長さと SHA-256、ローカル送信開始・完了時刻を記録する。配置後の Vision は既存 RuntimeHost health endpoint の新しい復号数と実受信時刻を、開始条件の結果が確定してから別タスクで最大3秒観測する。送信完了 UTC と実受信 UTC の両方があり、後者が新しい場合だけ「配置送信後」と分類し、片方でも欠ければ時刻未確認と記録する。開始処理はこの観測を待たず、未観測や観測エラーでも試合判定を変えない。Game Controller 操作ごとに送信前後の状態と時刻、Referee UDP の command/stage/counter/packet timestamp/残り時間と受信時刻を関連付ける。Referee StageTimeLeft は未設定と明示0を区別する。WS 操作メソッドの完了は送信完了としてだけ扱い、Game Controller の応答とは表示しない。
 

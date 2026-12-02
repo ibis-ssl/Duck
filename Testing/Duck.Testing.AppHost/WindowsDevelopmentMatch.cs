@@ -102,6 +102,8 @@ internal sealed class WindowsDevelopmentMatch(
         BallPlacementFixtureCore? placementFixture = null;
         WindowsGoalPlacementObservation? goalObservation = null;
         WindowsMatchPlacementTarget? placementTarget = null;
+        using var matchDuration = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        WindowsMatchDeadline? matchDeadline = null;
         try
         {
             using var startup = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -169,10 +171,13 @@ internal sealed class WindowsDevelopmentMatch(
                 try
                 {
                     kickoff = await driver.DriveToActiveAsync(start.Token);
+                    matchDeadline = new WindowsMatchDeadline(TimeProvider.System, ConfiguredMaximumDuration);
+                    matchDuration.CancelAfter(ConfiguredMaximumDuration);
+                    using var kickoffProgress = CancellationTokenSource.CreateLinkedTokenSource(start.Token, matchDuration.Token);
                     var cursor = 0L;
                     while (progress.Evidence is null)
                     {
-                        var sample = await observation.WaitForNextAsync(cursor, start.Token);
+                        var sample = await observation.WaitForNextAsync(cursor, kickoffProgress.Token);
                         cursor = sample.RequestSequence;
                         if (sample.Udp.CommandCounter != kickoff.CommandCounter)
                             throw new InvalidOperationException("The initial kickoff ended before in-play clock progress was verified.");
@@ -180,7 +185,7 @@ internal sealed class WindowsDevelopmentMatch(
                     }
                     startDiagnostics.Freeze();
                 }
-                catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
+                catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested && !matchDuration.IsCancellationRequested)
                 {
                     using var diagnostics = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                     diagnostics.CancelAfter(TimeSpan.FromSeconds(3));
@@ -205,11 +210,12 @@ internal sealed class WindowsDevelopmentMatch(
             goalObservation = new WindowsGoalPlacementObservation(initial.Udp);
             stage = "match";
             logger.LogInformation("Windows match is in play and the stage clock is advancing.");
-            using var match = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            match.CancelAfter(ConfiguredMaximumDuration);
-            if (!await driver.SetAutoContinueAsync(true, match.Token))
+            if (!await driver.SetAutoContinueAsync(true, matchDuration.Token))
                 throw new InvalidOperationException("The Game Controller did not confirm autoContinue after kickoff.");
-            termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, ConfiguredMaximumDuration, stoppingToken,
+            var remainingMatchDuration = matchDeadline!.GetRemainingDuration();
+            if (remainingMatchDuration <= TimeSpan.Zero)
+                throw new TimeoutException("The match duration elapsed before POST_GAME.");
+            termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, remainingMatchDuration, matchDuration.Token,
                 async (sample, token) =>
                 {
                     var newGoal = goalObservation.Observe(sample);
@@ -247,12 +253,19 @@ internal sealed class WindowsDevelopmentMatch(
         {
             outcome = "cancelled";
         }
+        catch (OperationCanceledException exception) when (matchDuration.IsCancellationRequested)
+        {
+            failure = exception.Message;
+            outcome = "maximum_duration";
+            logger.LogError(exception, "Windows development match exceeded its maximum duration during {Stage}.", stage);
+        }
         catch (Exception exception)
         {
             failure = exception.Message;
             outcome = stage switch
             {
-                "start" when exception is TimeoutException => "start_timeout",
+                "start" when exception is TimeoutException && matchDeadline?.IsExpired != true => "start_timeout",
+                "start" when matchDeadline?.IsExpired == true => "maximum_duration",
                 "start" => "start_failed",
                 "prepare_kickoff" => "kickoff_preparation_failed",
                 "match" when exception is TimeoutException or OperationCanceledException => "maximum_duration",
@@ -278,7 +291,7 @@ internal sealed class WindowsDevelopmentMatch(
                     visionBefore = before, visionAfter = after, firstVision, firstTracker, finalTracker, firstWorldModel, finalWorldModel,
                     kickoff, inPlayProgress = progress.Evidence, termination, continuationAtFailure,
                     startDiagnostics = startDiagnostics.Snapshot(), continuationDiagnostics, simulatorSetup, postSetupVision,
-                    ConfiguredPlacementModes, placementTarget, ballPlacementEvents = placementFixture?.Events,
+                    placementModes = ConfiguredPlacementModes, placementTarget, ballPlacementEvents = placementFixture?.Events,
                     goalPlacementObservations = goalObservation?.Events,
                 }),
                 new { actions = startDiagnostics.Snapshot(), simulatorSetup, postSetupVision },
@@ -758,6 +771,14 @@ internal sealed class WindowsDevelopmentMatch(
         http.Dispose();
         base.Dispose();
     }
+}
+
+internal sealed class WindowsMatchDeadline(TimeProvider timeProvider, TimeSpan maximumDuration)
+{
+    private readonly long startedAtTimestamp = timeProvider.GetTimestamp();
+
+    internal TimeSpan GetRemainingDuration() => maximumDuration - timeProvider.GetElapsedTime(startedAtTimestamp);
+    internal bool IsExpired => GetRemainingDuration() <= TimeSpan.Zero;
 }
 
 internal sealed record WindowsMatchRunningImageEvidence(

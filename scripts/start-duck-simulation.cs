@@ -1579,8 +1579,6 @@ static class Launcher
                               --no-goal-center-placement     Disable automatic post-goal center placement
                               --official-ball-placement       Enable official designated ball placement
                               --no-official-ball-placement    Disable official placement (default)
-                              --half-seconds N               Normal half seconds (1-300, default 45; --play-match only)
-                              --half-time-seconds N           Half-time seconds (0-60, default 2; --play-match only)
                               --persistent [--stack-id ID]   Keep the Docker RuntimeHost stack after exit
                               --stop-persistent --stack-id ID
                             """);
