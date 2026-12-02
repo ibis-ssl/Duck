@@ -51,7 +51,7 @@
 
 - マルチキャスト用の通信アドレス / 通信ポート / 表示元名 / UUID は設定から指定できるようにする
 - 追跡パラメーターは設定から指定できるようにする
-- 未加工入力・追跡結果診断ログの明示出力先は `Tracker:Diagnostics:FilePath` で設定できるようにする
+- `Tracker:Diagnostics:FilePath` は、既存の診断ログを読み込む任意のパス。新しい起動単位の診断 MCAP の保存先には `Tracker:Diagnostics:DirectoryPath` を使う。
 - キャプチャーは `VisionReceiver:PacketCapture:Enabled` を起動時の初期値として持ち、起動後は UI から有効・無効を切り替えられるようにする
 - 初期版標準である Kalman filter の process noise / measurement noise / 対応付けを許可する閾値も、設定として外部から指定可能にする
 - 近傍判定、可視性の減衰、キック速度の閾値、浮き球キック判定閾値も設定から指定できるようにする
