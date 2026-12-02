@@ -26,6 +26,18 @@ public static class RecordingMcapReplayContractValidator
         ValidateSettingsGenerationOrder(recording, settingsByGeneration);
         RecordingMcapReader.ValidateAssociatedGeometryUpdates(
             recording.RawPackets, recording.EffectiveConfigurations, recording.PacketContexts, recording.ControlEvents);
+        var resetCounts = recording.ControlEvents.Where(item => item.EventKind == "geometry-reset")
+            .ToLookup(item => item.EngineUpdateOrder);
+        foreach (var result in recording.Results)
+        {
+            var actualResetCount = result.Events.Count(item => item.Kind == TrackerEventKind.GeometryReset);
+            var recordedResetCount = resetCounts[result.EngineUpdateOrder].Count();
+            if (actualResetCount > recordedResetCount)
+            {
+                throw GeometryResetCountMismatch(result.EngineUpdateOrder, actualResetCount, recordedResetCount);
+            }
+        }
+
         return settingsByGeneration;
     }
 
@@ -151,10 +163,13 @@ public static class RecordingMcapReplayContractValidator
                     throw new InvalidDataException($"Recording MCAP is missing geometry update for raw sequence {context.PacketSequence}.");
                 }
 
-                throw new InvalidDataException($"Recording MCAP geometry reset count differs at update order {order}: engine emitted {actualResetCount}, recording has {expectedResetCount}.");
+                throw GeometryResetCountMismatch(order, actualResetCount, expectedResetCount);
             }
         }
     }
+
+    private static InvalidDataException GeometryResetCountMismatch(long order, int emittedCount, int recordedCount) =>
+        new($"Recording MCAP geometry reset count differs at update order {order}: engine emitted {emittedCount}, recording has {recordedCount}.");
 
     private static TrackerEngineSettings GetSettings(
         IReadOnlyDictionary<string, TrackerEngineSettings> settingsByGeneration,

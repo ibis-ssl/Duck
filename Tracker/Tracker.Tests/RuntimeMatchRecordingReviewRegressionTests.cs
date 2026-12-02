@@ -10,6 +10,8 @@ using Microsoft.Extensions.Options;
 using Tracker.CaptureReplay;
 using Tracker.Core;
 using Tracker.Diagnostics.Mcap;
+using Tracker.DebugHost.Tracking;
+using Tracker.DebugHost.Vision;
 using Tracker.RuntimeHost;
 using Tracker.Tests.Contracts;
 
@@ -93,6 +95,66 @@ public sealed class RuntimeMatchRecordingReviewRegressionTests
         // but must not report a successful recomputation of the incomplete recording.
         Assert.True(failure is InvalidDataException || (failure is null && exitCode != 0),
             $"Incomplete MCAP accepted: exit={exitCode}, output={output}, error={error}, failure={failure}");
+    }
+
+    [Theory]
+    [InlineData("settings")]
+    [InlineData("geometry-updated")]
+    [InlineData("geometry-reset")]
+    public async Task MissingRecordingInformation_IsRejectedForTheSameReasonByAllThreePaths(string missing)
+    {
+        using var fixture = new RuntimeFixture();
+        var original = await CaptureActualLateGeometry(fixture);
+        var configuration = Assert.Single(original.EffectiveConfigurations);
+        var controls = original.ControlEvents;
+        if (missing == "settings")
+        {
+            var settings = JsonNode.Parse(configuration.Configuration.GetRawText())!.AsObject();
+            Assert.True(settings.Remove("ReorderWindowNs"));
+            configuration = configuration with { Configuration = JsonSerializer.SerializeToElement(settings) };
+        }
+        else
+        {
+            controls = controls.Where(item => item.EngineUpdateOrder != 3 || item.EventKind != missing).ToArray();
+        }
+
+        var invalid = original with { EffectiveConfigurations = [configuration], ControlEvents = controls };
+        var diagnostics = new TrackerDiagnosticsLogReader(Options.Create(new VisionReceiverOptions()),
+            new TrackerDiagnosticsOptions { DirectoryPath = fixture.DirectoryPath });
+        var intact = Path.Combine(fixture.DirectoryPath, "control.mcap");
+        WriteUncheckedMcap(intact, original, omitLateGeometryEvents: false);
+        Assert.Null(diagnostics.ReadFile(intact).Error);
+        Assert.Equal(3, RecordingMcapReader.ReadForPlayback(intact).RawPackets.Count);
+
+        var bad = Path.Combine(fixture.DirectoryPath, "missing.mcap");
+        WriteUncheckedMcap(bad, invalid, omitLateGeometryEvents: false);
+        var attempted = Path.Combine(fixture.DirectoryPath, "completion.mcap");
+        using var completion = new RecordingMcapWriter(attempted, "completion",
+            original.Manifest.StartedAtUtc, configuration.Configuration, configuration.GenerationId,
+            recordResults: true);
+        foreach (var raw in invalid.RawPackets)
+        {
+            completion.WriteRawPacket(raw.Payload, raw.ReceivedAtUtc, raw.Source, raw.Sequence);
+        }
+        foreach (var context in invalid.PacketContexts)
+        {
+            completion.WritePacketContext(context, invalid.RawPackets[(int)context.PacketSequence].ReceivedAtUtc);
+        }
+        foreach (var control in controls)
+        {
+            completion.WriteControlEvent(control, original.Manifest.StartedAtUtc);
+        }
+        foreach (var result in invalid.Results)
+        {
+            completion.WriteResult(result);
+        }
+
+        var completionError = Assert.Throws<InvalidDataException>(() => completion.Complete(original.Manifest.StoppedAtUtc));
+        Assert.False(File.Exists(attempted));
+        var playbackError = Assert.Throws<InvalidDataException>(() =>
+            CaptureReplayCommand.Run(["--capture", bad], TextWriter.Null, TextWriter.Null));
+        Assert.Equal(completionError.Message, playbackError.Message);
+        Assert.Equal(completionError.Message, diagnostics.ReadFile(bad).Error);
     }
 
     // NR-177-03: a datagram arrives while the start boundary is draining shape A.

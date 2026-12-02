@@ -21,6 +21,18 @@ public static class RecordingMcapReader
     public static RecordingMcapSnapshot ReadForPlayback(string path) =>
         ReadCore(path, allowPartialPath: false, verifyRecalculation: false);
 
+    /// <summary>Validate match recordings selected through diagnostics.</summary>
+    public static void ValidateIfRecording(string path, McapReaderFactory reader)
+    {
+        if (reader.ReadChannels().Any(channel => channel.Topic == RecordingMcapWriter.ManifestTopic
+            || channel.Topic == RecordingMcapWriter.EffectiveConfigurationTopic
+            || channel.Topic == RecordingMcapWriter.PacketContextTopic
+            || channel.Topic == RecordingMcapWriter.ResultTopic))
+        {
+            _ = ReadForPlayback(path);
+        }
+    }
+
     internal static RecordingMcapSnapshot ValidateCompletedPartial(string path)
     {
         return ReadCore(path, allowPartialPath: true, verifyRecalculation: true);
