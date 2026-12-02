@@ -18,7 +18,9 @@
 | `Duck Tracker` | A・C | 要求を照合し、追跡処理の適用境界で実効値を有効にする。 |
 | 運用履歴 | B・D | 変更記録と反映の根拠を保存する。 |
 
-[関係図を原寸で開く](live-tracker-settings-history-overview.dio.svg?raw=1)
+[図のファイルを開く](live-tracker-settings-history-overview.dio.svg)
+
+各図を原寸で見るには、図のファイル画面で `Raw` を選ぶ。
 
 ### 変更記録の確定と反映確認の主図
 
@@ -37,7 +39,7 @@
 | R1 操作IDで再問い合わせ | —（未実装） | 次の詳細図の R1 へ進む。 |
 | R2 完了 | —（終了状態） | 完了応答を受け取るか、詳細図で保存済み結果を受け取ると完了する。 |
 
-[主図を原寸で開く](live-tracker-settings-history-flow.dio.svg?raw=1)
+[図のファイルを開く](live-tracker-settings-history-flow.dio.svg)
 
 ### 完了応答を失った場合の再照合の詳細図
 
@@ -51,7 +53,7 @@
 | 保存済み結果を返す | —（未実装） | 元の結果を返して主図の R2 完了へ戻る。適用も記録の追加も繰り返さない。 |
 | 照合不能・変更保留 | —（終了状態） | 成否を確定せず、後続変更と復元を保留する。 |
 
-[再照合の詳細図を原寸で開く](live-tracker-settings-history-reconcile.dio.svg?raw=1)
+[図のファイルを開く](live-tracker-settings-history-reconcile.dio.svg)
 
 ## 実装詳細
 
