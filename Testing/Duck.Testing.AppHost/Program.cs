@@ -6,6 +6,7 @@ using Duck.Testing.AppHost;
 using Duck.Testing.DevelopmentUdpTransfer;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 if (args.Length > 0 && args[0] == "--docker-wrapper")
@@ -859,6 +860,10 @@ var composeStack = hostRuntimeDockerPeripherals || useHelperFreeStandardCompose 
         retainOnAppHostStop: usePersistentContainerLifetime,
         pullMissingImages: IsEnabled(builder.Configuration["Testing:Compose:PullMissingImages"]))
     : null;
+// Keep the per-run credential inside this AppHost process and its RuntimeHost child only.
+var loopDiagnosticToken = windowsMatchDirectory is null
+    ? string.Empty
+    : Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
 var baseResources = BaseSimulationResourceRegistration.Add(
     builder,
     new BaseSimulationRegistrationOptions(
@@ -917,6 +922,9 @@ var baseResources = BaseSimulationResourceRegistration.Add(
                 .WithEnvironment("Testing__Mode", "base")
                 .WithEnvironment("Testing__ContainerMode", "false")
                 .WithEnvironment("Testing__Diagnostics__Http__Enabled", "true")
+                .WithEnvironment("Testing__Diagnostics__MatchLoop__Enabled", (loopDiagnosticToken.Length > 0).ToString())
+                .WithEnvironment("Testing__Diagnostics__MatchLoop__Token", loopDiagnosticToken)
+                .WithEnvironment("Testing__Diagnostics__MatchLoop__RunId", duckRunId)
                 .WithEnvironment("Tracker__ActiveProfileName", "sim")
                 .WithEnvironment("Tracker__Profiles__sim__Publish__MulticastAddress",
                     "224.5.23.2")
@@ -1080,7 +1088,8 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
             windowsMatchDirectory, windowsMatchSourceCommit!, craneTeamName, preflight,
             services.GetRequiredService<ResourceNotificationService>(),
             services.GetRequiredService<IHostApplicationLifetime>(),
-            services.GetRequiredService<ILogger<WindowsDevelopmentMatch>>()));
+            services.GetRequiredService<ILogger<WindowsDevelopmentMatch>>(),
+            loopDiagnosticToken));
     }
 }
 var simulatorDependency = builder.CreateResourceBuilder<IResource>(simulator.Resource);

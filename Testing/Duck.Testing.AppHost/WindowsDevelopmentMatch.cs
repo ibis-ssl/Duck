@@ -27,7 +27,8 @@ internal sealed class WindowsDevelopmentMatch(
     WindowsMatchPreflight preflight,
     ResourceNotificationService notifications,
     IHostApplicationLifetime lifetime,
-    ILogger<WindowsDevelopmentMatch> logger) : BackgroundService
+    ILogger<WindowsDevelopmentMatch> logger,
+    string loopDiagnosticToken) : BackgroundService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromMinutes(2);
@@ -55,6 +56,7 @@ internal sealed class WindowsDevelopmentMatch(
         GameControllerContinuationState? continuationAtFailure = null;
         var startDiagnostics = new WindowsMatchStartDiagnostics();
         var continuationDiagnostics = new List<RefereeContinuationDiagnostic>();
+        RuntimeMatchLoopDiagnosticSender? loopDiagnosticSender = null;
         WindowsMatchSimulatorSetupEvidence? simulatorSetup = null;
         Task<WindowsMatchVisionObservationEvidence>? postSetupVisionTask = null;
         WindowsMatchVisionObservationEvidence? postSetupVision = null;
@@ -64,6 +66,11 @@ internal sealed class WindowsDevelopmentMatch(
             using var startup = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
             startup.CancelAfter(StartupTimeout);
             await notifications.WaitForResourceAsync(runtimeResourceName, KnownResourceStates.Running, startup.Token);
+            var diagnosticsEndpoint = await visionHealth.GetValueAsync(startup.Token)
+                ?? throw new InvalidOperationException("The RuntimeHost diagnostic endpoint has not been allocated.");
+            var diagnosticsUri = new Uri(diagnosticsEndpoint);
+            loopDiagnosticSender = new RuntimeMatchLoopDiagnosticSender(diagnosticsUri, stack.RunId, loopDiagnosticToken);
+            startDiagnostics.SetLoopDecisionSink(loopDiagnosticSender.TryEnqueue);
             await VerifyRunningImagesAsync(imageEvidence, startup.Token);
             trackerTransport = await ComposeAsync(startup.Token, "port", "--protocol", "udp",
                 ComposeSimulationStack.OwnerServiceName,
@@ -228,6 +235,12 @@ internal sealed class WindowsDevelopmentMatch(
                     simulatorSetup?.SendCompletedAtUtc);
             if (postSetupVisionTask is not null)
                 postSetupVision = await postSetupVisionTask;
+            if (loopDiagnosticSender is not null)
+            {
+                await loopDiagnosticSender.CompleteAsync(TimeSpan.FromSeconds(15));
+                await loopDiagnosticSender.DisposeAsync();
+            }
+            var loopDiagnosticDelivery = loopDiagnosticSender?.Snapshot();
             outcome = await PersistResultAndStopAsync(
                 Path.Combine(resultDirectory, "windows-match-result.json"),
                 outcome,
@@ -238,6 +251,7 @@ internal sealed class WindowsDevelopmentMatch(
                     visionBefore = before, visionAfter = after, firstVision, firstTracker, finalTracker, firstWorldModel, finalWorldModel,
                     kickoff, inPlayProgress = progress.Evidence, termination, continuationAtFailure,
                     startDiagnostics = startDiagnostics.Snapshot(), continuationDiagnostics, simulatorSetup, postSetupVision,
+                    loopDiagnosticDelivery,
                 }, JsonOptions),
                 new
                 {
@@ -835,6 +849,7 @@ internal sealed record WindowsMatchControlActionEvidence(
 internal sealed class WindowsMatchStartDiagnostics(
     Func<RefereeLoopDecisionRecord, bool>? loopDecisionSink = null)
 {
+    private Func<RefereeLoopDecisionRecord, bool>? diagnosticSink = loopDecisionSink;
     private readonly object gate = new();
     private readonly List<WindowsMatchControlActionEvidence> actions = [];
     private WindowsMatchTimedControlState? latestController;
@@ -865,9 +880,11 @@ internal sealed class WindowsMatchStartDiagnostics(
 
     internal void RecordLoopDecision(RefereeLoopDecisionRecord decision)
     {
-        try { loopDecisionSink?.Invoke(decision); }
+        try { diagnosticSink?.Invoke(decision); }
         catch { /* A diagnostic sink cannot change match progression. */ }
     }
+
+    internal void SetLoopDecisionSink(Func<RefereeLoopDecisionRecord, bool> sink) => diagnosticSink = sink;
 
     internal WindowsMatchControlActionEvidence? BeginAction(GameControllerContinueAction action)
     {
