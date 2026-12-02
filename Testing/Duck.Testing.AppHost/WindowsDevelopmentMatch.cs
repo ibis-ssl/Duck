@@ -232,8 +232,8 @@ internal sealed class WindowsDevelopmentMatch(
                 // `outcome` is the match result that will be persisted below. A later shutdown signal
                 // must not rewrite a confirmed start failure as a cancellation in the MCAP terminal record.
                 var loopMatchOutcome = ClassifyLoopMatchOutcome(outcome, kickoff is not null);
-                await loopDiagnosticSender.CompleteAsync(TimeSpan.FromSeconds(15), loopMatchOutcome);
-                await loopDiagnosticSender.DisposeAsync();
+                await CompleteLoopDiagnosticsBestEffortAsync(loopDiagnosticSender,
+                    TimeSpan.FromSeconds(15), loopMatchOutcome, logger);
             }
             var loopDiagnosticDelivery = loopDiagnosticSender?.DeliverySnapshot();
             outcome = await PersistResultAndStopAsync(
@@ -277,6 +277,25 @@ internal sealed class WindowsDevelopmentMatch(
         if (resolvedMatchOutcome is "start_timeout" or "start_failed" || !kickoffObtained)
             return "match_start_failed";
         return "match_failed";
+    }
+
+    internal static async Task CompleteLoopDiagnosticsBestEffortAsync(
+        RuntimeMatchLoopDiagnosticSender sender,
+        TimeSpan timeout,
+        string matchOutcome,
+        ILogger logger)
+    {
+        try { await sender.CompleteAsync(timeout, matchOutcome).ConfigureAwait(false); }
+        catch (Exception exception)
+        {
+            logger.LogDebug(exception, "Match loop diagnostics did not complete before result persistence.");
+        }
+
+        try { await sender.DisposeAsync().ConfigureAwait(false); }
+        catch (Exception exception)
+        {
+            logger.LogDebug(exception, "Match loop diagnostic sender disposal failed.");
+        }
     }
 
     internal static async Task<string> PersistResultAndStopAsync(

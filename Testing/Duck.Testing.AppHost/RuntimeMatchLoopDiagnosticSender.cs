@@ -23,6 +23,7 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
     private readonly object tailGate = new();
     private readonly SemaphoreSlim writerGenerationGate = new(1, 1);
     private readonly Dictionary<MatchLoopRecordId, DeliveryEntry> deliveryLedger = new();
+    private readonly Dictionary<DeliveryConflictKey, MatchLoopDeliveryConflict> deliveryConflicts = new();
     private readonly Channel<PendingPayload> queue = Channel.CreateBounded<PendingPayload>(new BoundedChannelOptions(64)
     {
         FullMode = BoundedChannelFullMode.Wait,
@@ -71,15 +72,16 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
             }
             catch
             {
-                SetTail(record, null, currentObservation, unsendable: true);
-                _ = RegisterDelivery(record, null);
+                var failedPayloadRegistration = RegisterDelivery(record, null);
+                if (failedPayloadRegistration != DeliveryRegistration.Conflict)
+                    SetTail(record, null, currentObservation, unsendable: true);
                 return Reject();
             }
 
             var fitsPayloadLimit = bytes.Length <= 8 * 1024;
-            SetTail(record, fitsPayloadLimit ? bytes : null, currentObservation, unsendable: !fitsPayloadLimit);
             var registration = RegisterDelivery(record, bytes);
             if (registration == DeliveryRegistration.Conflict) return Reject();
+            SetTail(record, fitsPayloadLimit ? bytes : null, currentObservation, unsendable: !fitsPayloadLimit);
             if (registration == DeliveryRegistration.Duplicate) return true;
             if (!fitsPayloadLimit || !queue.Writer.TryWrite(new PendingPayload(bytes,
                     new MatchLoopRecordId(runId, record.LoopName, record.Iteration)))) return Reject();
@@ -162,7 +164,7 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
                     .Select(entry => new MatchLoopDeliveryRecord(entry.Id.RunId, entry.Id.LoopName,
                         entry.Id.Iteration, entry.PayloadSha256, entry.State, entry.Attempts,
                         entry.LastHttpStatus, entry.Resolution))
-                    .ToArray());
+                    .ToArray(), deliveryConflicts.Values.ToArray());
         }
     }
 
@@ -271,7 +273,9 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
             if (!string.IsNullOrWhiteSpace(writerGeneration)) return writerGeneration;
         }
 
-        await writerGenerationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try { await writerGenerationGate.WaitAsync(cancellationToken).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return null; }
+        catch (ObjectDisposedException) { return null; }
         try
         {
             lock (tailGate)
@@ -318,8 +322,9 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         {
             if (string.Equals(existing.PayloadSha256, hash, StringComparison.Ordinal))
                 return DeliveryRegistration.Duplicate;
-            existing.State = "rejected";
-            existing.Resolution = "local_id_payload_conflict";
+            var conflictKey = new DeliveryConflictKey(id, hash);
+            deliveryConflicts.TryAdd(conflictKey, new MatchLoopDeliveryConflict(id.RunId, id.LoopName,
+                id.Iteration, hash, "rejected", "local_id_payload_conflict"));
             Interlocked.Increment(ref deliveryFailures);
             return DeliveryRegistration.Conflict;
         }
@@ -349,7 +354,11 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
             if (result == ReceiptResolution.Accepted)
                 UpdateEntry(id, current => { current.State = "accepted"; current.Resolution = "same_generation_receipt"; });
             else if (result == ReceiptResolution.NotFound)
-                UpdateEntry(id, current => { current.State = "rejected"; current.Resolution = "same_generation_not_found"; });
+                UpdateEntry(id, current =>
+                {
+                    current.State = "unknown";
+                    current.Resolution = "same_generation_not_found_pending_final_readback";
+                });
             else
                 UpdateEntry(id, current => { current.State = "unknown"; current.Resolution = result.ToString().ToLowerInvariant(); });
         }
@@ -394,7 +403,8 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         {
             var existingState = GetEntryState(recordId);
             if (existingState == "accepted") return true;
-            if (existingState is "rejected" or "unknown") return false;
+            if (existingState == "rejected") return false;
+            if (existingState == "unknown" && !CanRetryUnknownTail(recordId, payload)) return false;
         }
 
         while (!deadlineToken.IsCancellationRequested)
@@ -410,6 +420,17 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         }
 
         return false;
+    }
+
+    private bool CanRetryUnknownTail(MatchLoopRecordId id, byte[] payload)
+    {
+        var payloadSha256 = Convert.ToHexStringLower(SHA256.HashData(payload));
+        lock (tailGate)
+        {
+            return deliveryLedger.TryGetValue(id, out var entry) && entry.State == "unknown" &&
+                entry.LastHttpStatus == (int)HttpStatusCode.ServiceUnavailable &&
+                string.Equals(entry.PayloadSha256, payloadSha256, StringComparison.Ordinal);
+        }
     }
 
     private static bool IsSuccessStatusCode(HttpStatusCode? statusCode) =>
@@ -477,7 +498,13 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         string? PayloadSha256, string State, int Attempts, int? LastHttpStatus, string? Resolution);
 
     internal sealed record MatchLoopDeliverySnapshot(string? WriterGeneration, long Enqueued, long Rejected,
-        long DeliveryFailures, IReadOnlyList<MatchLoopDeliveryRecord> Records);
+        long DeliveryFailures, IReadOnlyList<MatchLoopDeliveryRecord> Records,
+        IReadOnlyCollection<MatchLoopDeliveryConflict> Conflicts);
+
+    internal sealed record MatchLoopDeliveryConflict(string RunId, string LoopName, long Iteration,
+        string? PayloadSha256, string State, string Resolution);
+
+    private readonly record struct DeliveryConflictKey(MatchLoopRecordId Id, string? PayloadSha256);
 
     private bool Reject()
     {
