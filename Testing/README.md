@@ -128,7 +128,14 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 
 起動ツールは Proto の既存検査を通し、AppHost は固定イメージのローカル ID・digest・Linux amd64 を照合してから起動します。不足した場合は準備失敗として終了します。固定コンテナのイメージはローカルのものを使い、転送イメージは固定ベースからこの Compose プロジェクトで生成します。
 
-前後半は既定で各45秒です。 `--play-match --half-seconds 60` のように指定すると、前後半を同じ秒数へ変更します。指定範囲は1から148秒までの整数です。試合の打ち切り上限5分は別の条件であり、変更しません。通信の確認後、初回キックオフ操作から 10 秒の間に審判の `NORMAL_START`、Game Controller の `RUNNING`、前半時計の減少を確認します。その後も試合を進め、`POST_GAME` と終了後の再受信を確認してから成功とします。最大試合時間は５分です。終了結果と検証に使ったサンプルは `artifacts/duck-simulation/<run-id>/windows-match-result.json` に残ります。同じ場所に起動条件と AppHost ログが残ります。中断には同じ端末の `Ctrl+C` を使います。
+各半は1〜300秒で指定できます。既定は前後半各45秒、休憩2秒です。各半148秒以下かつ休憩込みの試合時計が5分以内なら実時間上限5分、それ以外は30分です。通常尺の比較では前後半各300秒、休憩0秒、実時間上限30分を指定します。公式配置補助は既定で無効、得点後の中央復帰は独立して既定で有効です。次の例は同じ通常尺・中央復帰有効で、公式配置補助だけを切り替えます。
+
+```powershell
+dotnet run --file scripts/start-duck-simulation.cs -- --play-match --half-seconds 300 --half-time-seconds 0 --official-ball-placement
+dotnet run --file scripts/start-duck-simulation.cs -- --play-match --half-seconds 300 --half-time-seconds 0 --no-official-ball-placement
+```
+
+配置支援によるボール移動はチーム単独の配置成功とは数えず、審判の再開判定を維持します。通信の確認後、初回キックオフ操作から 10 秒の間に審判の `NORMAL_START`、Game Controller の `RUNNING`、前半時計の減少を確認します。その後も試合を進め、`POST_GAME` と終了後の再受信を確認してから成功とします。結果と検証に使ったサンプルは `artifacts/duck-simulation/<run-id>/windows-match-result.json` に残ります。同じ場所に起動条件と AppHost ログが残ります。中断には同じ端末の `Ctrl+C` を使います。
 
 Windows 自動試合の得点後センター戻しとアウト後の公式配置補助は独立して切り替えます。既定値、操作、検証条件は [ボール配置補助の設計](duck-development-udp-design.md#windows-自動試合のボール配置補助) を参照してください。
 

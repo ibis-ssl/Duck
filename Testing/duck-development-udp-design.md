@@ -245,7 +245,7 @@ Windows と Docker Desktop の固定構成では、先行版の標準起動で�
 起動時に現在の Git コミットと実行 ID を記録する。Proto は既存の起動前検査を通し、Docker Desktop の `desktop-linux`、Linux amd64 の固定５参照をローカルで確認する。対象は Simulator `a52b6bd`、CM4 `d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a`、Game Controller `3.20.3`、Crane `scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d`、転送の Dockerfile が指定する .NET runtime digest。イメージの ID、digest とプラットフォームを実行記録に残す。
 
 既存の短時間試合設定と初期配置を使い、黄色を Crane とする。Duck の Detection 復号数と Tracker 送信数の増加、Crane の新しい world model、同じ Compose プロジェクトでの審判 UDP と Game Controller API を照合する。ホストの診断は HTTP 200 と `IsReady=false / Unattributed` が併存する。試合開始は審判の `NORMAL_START`、GC の `RUNNING`、同じ前半ステージでの試合時計の減少で判定する。初回の開始操作から 10 秒で成立しなければ開始未達と記録する。成立後は前後半を進めて `POST_GAME` を待つ。上限到達、通信経路の未成立、中断はそれぞれ記録する。結果は実行 ID 配下に残し、停止処理はこの Compose プロジェクトの所有資源に適用する。
-前後半は既定で各45秒とし、標準起動の `--play-match --half-seconds N` で各半を1から148秒の整数に変更できる。2秒の休憩を含む通常試合の時計が5分を超えない範囲に限る。停止中の時間もあるため、最大実行時間5分以内の完走は保証しない。変更は実行ごとの試合設定の複製に限り、延長戦と元の設定は変更しない。
+各半は1〜300秒で指定でき、既定は各45秒、休憩の既定は2秒とする。各半148秒以下かつ休憩込みの試合時計が5分以内なら実時間上限5分、それ以外は30分とする。通常尺の比較条件は `--half-seconds 300 --half-time-seconds 0` とし、前後半各300秒、休憩0秒、実時間上限30分とする。短尺・通常尺とも設定は実行ごとの複製に限り、延長戦と元の設定を変更しない。
 
 開始診断はこの判定を変更しない。初期 Simulator 配置は実行 ID、送信前の Referee command/stage/counter/packet timestamp/残り時間、UDP payload の長さと SHA-256、ローカル送信開始・完了時刻を記録する。配置後の Vision は既存 RuntimeHost health endpoint の新しい復号数と実受信時刻を、開始条件の結果が確定してから別タスクで最大3秒観測する。送信完了 UTC と実受信 UTC の両方があり、後者が新しい場合だけ「配置送信後」と分類し、片方でも欠ければ時刻未確認と記録する。開始処理はこの観測を待たず、未観測や観測エラーでも試合判定を変えない。Game Controller 操作ごとに送信前後の状態と時刻、Referee UDP の command/stage/counter/packet timestamp/残り時間と受信時刻を関連付ける。Referee StageTimeLeft は未設定と明示0を区別する。WS 操作メソッドの完了は送信完了としてだけ扱い、Game Controller の応答とは表示しない。
 
@@ -257,6 +257,15 @@ Windows と Docker Desktop の固定構成では、先行版の標準起動で�
 | --- | --- | --- | --- | --- |
 | 得点後のセンター戻し | 有効 | 指定不要 | `--no-goal-center-placement` | 確定した得点後のセンター |
 | アウト後の公式配置 | 無効 | `--official-ball-placement` | `--no-official-ball-placement` | 審判指定の位置 |
+
+通常尺で比較する二つの例を示す。どちらも得点後の中央復帰は既定の有効で固定し、公式配置補助だけを切り替える。
+
+```powershell
+dotnet run --file scripts/start-duck-simulation.cs -- --play-match --half-seconds 300 --half-time-seconds 0 --official-ball-placement
+dotnet run --file scripts/start-duck-simulation.cs -- --play-match --half-seconds 300 --half-time-seconds 0 --no-official-ball-placement
+```
+
+配置支援がボールを動かした場合、その移動をチーム単独の配置成功とは数えない。審判の再開判定は維持する。
 
 得点後は、得点、ステージ、審判指令番号、次のキックオフチームと UDP・GC API の一致を確認する。GC がボールと指定位置の距離を理由に再開を阻んでいる場合のみ、ボールをセンターへ配置する。得点承認時の HALT は候補の観測に限り、配置は送信しない。同じ得点・半・次のキックオフを保つ新しい隣接指令番号の STOP を続けて観測した場合だけ候補を引き継ぎ、UDP・API・制御状態を再評価する。別の状態、指令番号の飛び、古い観測で候補を引き継がない。アウト後は、同一試合の審判指定チーム、位置、再開方式が一致する公式配置を対象とする。得点後は GC が自然にキックオフを再開できる場合はセンター戻しを行わない。公式配置は有効な配置指令と指定位置の一致を条件とし、得点後専用の距離による再開阻止条件を要求しない。公式配置から DIRECT や FORCE_START へ進展した場合は送信しない。得点と公式配置は別のエピソードとして管理し、同一要求を繰り返し送信しない。古い未確認配置は新しい有効な得点または公式配置を妨げない。確認を取り逃した配置を成功にはしない。
 
