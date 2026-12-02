@@ -227,15 +227,15 @@ internal sealed class WindowsDevelopmentMatch(
                     simulatorSetup?.SendCompletedAtUtc);
             if (postSetupVisionTask is not null)
                 postSetupVision = await postSetupVisionTask;
+            JsonElement? loopDiagnosticDelivery = null;
             if (loopDiagnosticSender is not null)
             {
                 // `outcome` is the match result that will be persisted below. A later shutdown signal
                 // must not rewrite a confirmed start failure as a cancellation in the MCAP terminal record.
                 var loopMatchOutcome = ClassifyLoopMatchOutcome(outcome, kickoff is not null);
-                await CompleteLoopDiagnosticsBestEffortAsync(loopDiagnosticSender,
-                    TimeSpan.FromSeconds(15), loopMatchOutcome, logger);
+                loopDiagnosticDelivery = await CompleteLoopDiagnosticsBestEffortAsync(loopDiagnosticSender,
+                    TimeSpan.FromSeconds(15), loopMatchOutcome, logger, loopDiagnosticSender.DeliverySnapshot);
             }
-            var loopDiagnosticDelivery = loopDiagnosticSender?.DeliverySnapshot();
             outcome = await PersistResultAndStopAsync(
                 Path.Combine(resultDirectory, "windows-match-result.json"),
                 outcome,
@@ -279,23 +279,44 @@ internal sealed class WindowsDevelopmentMatch(
         return "match_failed";
     }
 
-    internal static async Task CompleteLoopDiagnosticsBestEffortAsync(
+    internal static async Task<JsonElement?> CompleteLoopDiagnosticsBestEffortAsync(
         RuntimeMatchLoopDiagnosticSender sender,
         TimeSpan timeout,
         string matchOutcome,
-        ILogger logger)
+        ILogger logger,
+        Func<RuntimeMatchLoopDiagnosticSender.MatchLoopDeliverySnapshot?> captureDeliverySnapshot)
     {
         try { await sender.CompleteAsync(timeout, matchOutcome).ConfigureAwait(false); }
         catch (Exception exception)
         {
-            logger.LogDebug(exception, "Match loop diagnostics did not complete before result persistence.");
+            try { sender.CancelPendingDiagnostics(); }
+            catch { }
+            TryLogDiagnosticFailure(logger, exception,
+                "Match loop diagnostics did not complete before result persistence.");
         }
 
         try { await sender.DisposeAsync().ConfigureAwait(false); }
         catch (Exception exception)
         {
-            logger.LogDebug(exception, "Match loop diagnostic sender disposal failed.");
+            TryLogDiagnosticFailure(logger, exception, "Match loop diagnostic sender disposal failed.");
         }
+
+        try
+        {
+            var snapshot = captureDeliverySnapshot();
+            return snapshot is null ? null : JsonSerializer.SerializeToElement(snapshot, JsonOptions);
+        }
+        catch (Exception exception)
+        {
+            TryLogDiagnosticFailure(logger, exception, "Match loop delivery snapshot could not be captured.");
+            return null;
+        }
+    }
+
+    private static void TryLogDiagnosticFailure(ILogger logger, Exception exception, string message)
+    {
+        try { logger.LogDebug(exception, message); }
+        catch { }
     }
 
     internal static async Task<string> PersistResultAndStopAsync(

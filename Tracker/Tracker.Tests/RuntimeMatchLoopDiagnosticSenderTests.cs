@@ -215,8 +215,11 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
         Assert.Equal(outcome, handler.MatchOutcome);
     }
 
-    [Fact]
-    public async Task ExpiredWriterGenerationWaitDoesNotBlockMatchResultPersistenceOrStop()
+    [Theory]
+    [InlineData("start_timeout", "match_start_failed")]
+    [InlineData("passed", "match_completed")]
+    public async Task ExpiredWriterGenerationWaitDoesNotBlockMatchResultPersistenceOrStop(
+        string matchResult, string loopOutcome)
     {
         var handler = new WriterGenerationWaitHandler();
         using var client = new HttpClient(handler);
@@ -230,16 +233,17 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
             await handler.FirstSessionRequestEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
             await WindowsDevelopmentMatch.CompleteLoopDiagnosticsBestEffortAsync(sender,
-                TimeSpan.FromMilliseconds(150), "match_start_failed", NullLogger<WindowsDevelopmentMatch>.Instance);
+                TimeSpan.FromMilliseconds(150), loopOutcome, NullLogger<WindowsDevelopmentMatch>.Instance,
+                sender.DeliverySnapshot);
             var outcome = await WindowsDevelopmentMatch.PersistResultAndStopAsync(resultPath,
-                "start_timeout", () => JsonSerializer.Serialize(new { status = "start_timeout" }),
+                matchResult, () => JsonSerializer.Serialize(new { status = matchResult }),
                 new { }, new { }, NullLogger<WindowsDevelopmentMatch>.Instance,
                 markFailed: () => { }, stopApplication: () => stopRequested = true);
 
-            Assert.Equal("start_timeout", outcome);
+            Assert.Equal(matchResult, outcome);
             Assert.True(stopRequested);
             using var result = JsonDocument.Parse(await File.ReadAllTextAsync(resultPath));
-            Assert.Equal("start_timeout", result.RootElement.GetProperty("status").GetString());
+            Assert.Equal(matchResult, result.RootElement.GetProperty("status").GetString());
         }
         finally
         {
@@ -322,6 +326,117 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
         Assert.Equal("accepted", delivery.State);
         Assert.Equal(2, delivery.Attempts);
         Assert.Equal("match_completed", handler.MatchOutcome);
+    }
+
+    [Theory]
+    [InlineData("match_completed")]
+    [InlineData("match_start_failed")]
+    public async Task DelayedReceiptNotFoundCannotRegressACompletedAcceptance(string outcome)
+    {
+        var handler = new ReconciliationRaceHandler(HttpStatusCode.Accepted);
+        using var client = new HttpClient(handler);
+        await using var sender = new RuntimeMatchLoopDiagnosticSender(
+            new Uri("http://127.0.0.1:5000"), "tail-run", "test-token", client);
+
+        Assert.True(sender.TryEnqueue(CreateRecord("tail", 120, observed: true)));
+        await handler.FirstLoopPostEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        using var reconciliationDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var reconciliation = sender.ReconcileUnknownEntriesAsync(reconciliationDeadline.Token);
+        await handler.ReceiptQueryEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        handler.ReleaseFirstLoopResponse.TrySetResult();
+        await WaitForDeliveryRecordAsync(sender, 120,
+            record => record.State == "accepted" && record.LastHttpStatus == (int)HttpStatusCode.Accepted);
+        handler.ReleaseReceiptQuery.TrySetResult();
+        await reconciliation;
+        await sender.CompleteAsync(TimeSpan.FromSeconds(3), outcome);
+
+        var delivery = Assert.Single(sender.DeliverySnapshot().Records, record => record.Iteration == 120);
+        Assert.Equal("accepted", delivery.State);
+        Assert.Equal((int)HttpStatusCode.Accepted, delivery.LastHttpStatus);
+        Assert.Equal(outcome, handler.MatchOutcome);
+    }
+
+    [Theory]
+    [InlineData("match_completed")]
+    [InlineData("match_start_failed")]
+    public async Task ReconciliationRetriesAnObserved503WithinDeadlineWithSamePayload(string outcome)
+    {
+        var handler = new ReconciliationRaceHandler(HttpStatusCode.ServiceUnavailable);
+        using var client = new HttpClient(handler);
+        await using var sender = new RuntimeMatchLoopDiagnosticSender(
+            new Uri("http://127.0.0.1:5000"), "tail-run", "test-token", client);
+
+        Assert.True(sender.TryEnqueue(CreateRecord("tail", 121, observed: true)));
+        await handler.FirstLoopPostEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        using var reconciliationDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var reconciliation = sender.ReconcileUnknownEntriesAsync(reconciliationDeadline.Token);
+        await handler.ReceiptQueryEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        handler.ReleaseFirstLoopResponse.TrySetResult();
+        await WaitForDeliveryRecordAsync(sender, 121,
+            record => record.State == "unknown" &&
+                record.LastHttpStatus == (int)HttpStatusCode.ServiceUnavailable);
+        handler.ReleaseReceiptQuery.TrySetResult();
+        await reconciliation;
+        await sender.CompleteAsync(TimeSpan.FromSeconds(3), outcome);
+
+        var retries = handler.LoopRequests.Where(request => request.Iteration == 121).ToArray();
+        Assert.Equal(2, retries.Length);
+        Assert.Equal(retries[0].Payload, retries[1].Payload);
+        Assert.All(retries, request => Assert.Equal("test-generation", request.WriterGeneration));
+        var delivery = Assert.Single(sender.DeliverySnapshot().Records, record => record.Iteration == 121);
+        Assert.Equal("accepted", delivery.State);
+        Assert.Equal(2, delivery.Attempts);
+        Assert.Equal(outcome, handler.MatchOutcome);
+    }
+
+    [Theory]
+    [InlineData("passed")]
+    [InlineData("start_timeout")]
+    public async Task DeliverySnapshotExceptionDoesNotBlockResultPersistenceOrStop(string outcome)
+    {
+        var handler = new ConflictDeliveryHandler();
+        using var client = new HttpClient(handler);
+        await using var sender = new RuntimeMatchLoopDiagnosticSender(
+            new Uri("http://127.0.0.1:5000"), "tail-run", "test-token", client);
+        var directory = Directory.CreateTempSubdirectory("duck-loop-snapshot-exception-");
+        var resultPath = Path.Combine(directory.FullName, "windows-match-result.json");
+        var stopRequested = false;
+        try
+        {
+            var snapshot = await WindowsDevelopmentMatch.CompleteLoopDiagnosticsBestEffortAsync(sender,
+                TimeSpan.FromSeconds(3),
+                WindowsDevelopmentMatch.ClassifyLoopMatchOutcome(outcome, kickoffObtained: true),
+                NullLogger<WindowsDevelopmentMatch>.Instance,
+                () => throw new InvalidOperationException("simulated diagnostic snapshot failure"));
+
+            var persisted = await WindowsDevelopmentMatch.PersistResultAndStopAsync(resultPath, outcome,
+                () => JsonSerializer.Serialize(new { status = outcome, loopDiagnosticDelivery = snapshot }),
+                new { }, new { }, NullLogger<WindowsDevelopmentMatch>.Instance,
+                markFailed: () => { }, stopApplication: () => stopRequested = true);
+
+            Assert.Null(snapshot);
+            Assert.Equal(outcome, persisted);
+            Assert.True(stopRequested);
+            using var result = JsonDocument.Parse(await File.ReadAllTextAsync(resultPath));
+            Assert.Equal(outcome, result.RootElement.GetProperty("status").GetString());
+            Assert.Equal(JsonValueKind.Null, result.RootElement.GetProperty("loopDiagnosticDelivery").ValueKind);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    private static async Task WaitForDeliveryRecordAsync(RuntimeMatchLoopDiagnosticSender sender,
+        long iteration, Func<RuntimeMatchLoopDiagnosticSender.MatchLoopDeliveryRecord, bool> predicate)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!timeout.IsCancellationRequested)
+        {
+            var record = sender.DeliverySnapshot().Records.Single(entry => entry.Iteration == iteration);
+            if (predicate(record)) return;
+            await Task.Delay(TimeSpan.FromMilliseconds(10), timeout.Token);
+        }
+
+        Assert.Fail("The delivery record did not reach the expected state.");
     }
 
     private static async Task WaitForDeliveryStatesAsync(RuntimeMatchLoopDiagnosticSender sender,
@@ -660,6 +775,60 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
             if (iteration == 100 && Interlocked.Increment(ref iteration100Attempts) == 1)
                 return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
             if (iteration == 101) FinalQueuedRecordEntered.TrySetResult();
+            return new HttpResponseMessage(HttpStatusCode.Accepted);
+        }
+    }
+
+    private sealed class ReconciliationRaceHandler(HttpStatusCode firstLoopPostStatus) : HttpMessageHandler
+    {
+        private readonly object gate = new();
+        private readonly List<(long Iteration, byte[] Payload, string? WriterGeneration)> loopRequests = [];
+        private int loopPostAttempts;
+        public TaskCompletionSource FirstLoopPostEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseFirstLoopResponse { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReceiptQueryEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseReceiptQuery { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public IReadOnlyList<(long Iteration, byte[] Payload, string? WriterGeneration)> LoopRequests
+        {
+            get { lock (gate) return loopRequests.ToArray(); }
+        }
+        public string? MatchOutcome { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method == HttpMethod.Get)
+            {
+                if (request.RequestUri?.AbsolutePath.EndsWith("/session", StringComparison.Ordinal) == true)
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("{\"writerGeneration\":\"test-generation\"}"),
+                    };
+                ReceiptQueryEntered.TrySetResult();
+                await ReleaseReceiptQuery.Task.WaitAsync(cancellationToken);
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }
+
+            var body = await request.Content!.ReadAsByteArrayAsync(cancellationToken);
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+            if (root.GetProperty("kind").GetString() == "match_outcome")
+            {
+                MatchOutcome = root.GetProperty("matchOutcome").GetString();
+                return new HttpResponseMessage(HttpStatusCode.Accepted);
+            }
+
+            var iteration = root.GetProperty("iteration").GetInt64();
+            lock (gate)
+                loopRequests.Add((iteration, body,
+                    request.Headers.GetValues("X-Duck-Writer-Generation").Single()));
+            if (Interlocked.Increment(ref loopPostAttempts) == 1)
+            {
+                FirstLoopPostEntered.TrySetResult();
+                await ReleaseFirstLoopResponse.Task;
+                return new HttpResponseMessage(firstLoopPostStatus);
+            }
+
             return new HttpResponseMessage(HttpStatusCode.Accepted);
         }
     }

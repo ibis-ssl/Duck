@@ -153,6 +153,17 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
     internal (long Enqueued, long Rejected, long DeliveryFailures) Snapshot() =>
         (Interlocked.Read(ref enqueued), Interlocked.Read(ref rejected), Interlocked.Read(ref deliveryFailures));
 
+    internal void CancelPendingDiagnostics()
+    {
+        lock (tailGate)
+        {
+            if (Interlocked.Exchange(ref completed, 1) == 0) queue.Writer.TryComplete();
+        }
+
+        try { deliveryCancellation.Cancel(); }
+        catch { }
+    }
+
     internal MatchLoopDeliverySnapshot DeliverySnapshot()
     {
         lock (tailGate)
@@ -310,7 +321,31 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
     {
         lock (tailGate)
         {
-            if (deliveryLedger.TryGetValue(id, out var entry)) update(entry);
+            if (deliveryLedger.TryGetValue(id, out var entry))
+            {
+                update(entry);
+                entry.Version++;
+            }
+        }
+    }
+
+    private bool IsUnknownAtVersion(MatchLoopRecordId id, long version)
+    {
+        lock (tailGate)
+            return deliveryLedger.TryGetValue(id, out var entry) && entry.State == "unknown" &&
+                entry.Version == version;
+    }
+
+    private bool UpdateUnknownAtVersion(MatchLoopRecordId id, long version, Action<DeliveryEntry> update)
+    {
+        lock (tailGate)
+        {
+            if (!deliveryLedger.TryGetValue(id, out var entry) || entry.State != "unknown" ||
+                entry.Version != version)
+                return false;
+            update(entry);
+            entry.Version++;
+            return true;
         }
     }
 
@@ -333,36 +368,61 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         return DeliveryRegistration.New;
     }
 
-    private async Task ReconcileUnknownEntriesAsync(CancellationToken cancellationToken)
+    internal async Task ReconcileUnknownEntriesAsync(CancellationToken cancellationToken)
     {
-        MatchLoopDeliveryRecord[] unknown;
+        UnknownDeliveryCandidate[] unknown;
         lock (tailGate)
         {
             unknown = deliveryLedger.Values.Where(entry => entry.State == "unknown" &&
                     !string.IsNullOrWhiteSpace(entry.PayloadSha256))
-                .Select(entry => new MatchLoopDeliveryRecord(entry.Id.RunId, entry.Id.LoopName,
-                    entry.Id.Iteration, entry.PayloadSha256, entry.State, entry.Attempts,
-                    entry.LastHttpStatus, entry.Resolution))
+                .Select(entry => new UnknownDeliveryCandidate(entry.Id, entry.PayloadSha256!, entry.Version))
                 .ToArray();
         }
 
         foreach (var entry in unknown)
         {
             if (cancellationToken.IsCancellationRequested) break;
-            var id = new MatchLoopRecordId(entry.RunId, entry.LoopName, entry.Iteration);
-            var result = await QueryReceiptAsync(id, entry.PayloadSha256!, cancellationToken).ConfigureAwait(false);
+            if (!IsUnknownAtVersion(entry.Id, entry.Version)) continue;
+            var result = await QueryReceiptAsync(entry.Id, entry.PayloadSha256, cancellationToken).ConfigureAwait(false);
             if (result == ReceiptResolution.Accepted)
-                UpdateEntry(id, current => { current.State = "accepted"; current.Resolution = "same_generation_receipt"; });
+                UpdateUnknownAtVersion(entry.Id, entry.Version, current =>
+                {
+                    current.State = "accepted";
+                    current.Resolution = "same_generation_receipt";
+                });
             else if (result == ReceiptResolution.NotFound)
-                UpdateEntry(id, current =>
+            {
+                UpdateUnknownAtVersion(entry.Id, entry.Version, current =>
                 {
                     current.State = "unknown";
                     current.Resolution = "same_generation_not_found_pending_final_readback";
                 });
+                var tailPayload = FindTailPayload(entry.Id);
+                if (tailPayload is not null && CanRetryUnknownTail(entry.Id, tailPayload))
+                {
+                    await SendTailPayloadAsync(tailPayload, entry.Id, cancellationToken).ConfigureAwait(false);
+                }
+            }
             else
-                UpdateEntry(id, current => { current.State = "unknown"; current.Resolution = result.ToString().ToLowerInvariant(); });
+                UpdateUnknownAtVersion(entry.Id, entry.Version, current =>
+                {
+                    current.State = "unknown";
+                    current.Resolution = result.ToString().ToLowerInvariant();
+                });
         }
     }
+
+    private byte[]? FindTailPayload(MatchLoopRecordId id)
+    {
+        lock (tailGate)
+        {
+            if (latestValidObservation?.Id == id) return latestValidObservation.Payload;
+            if (latestAttempt?.Id == id) return latestAttempt.Payload;
+            return null;
+        }
+    }
+
+    private sealed record UnknownDeliveryCandidate(MatchLoopRecordId Id, string PayloadSha256, long Version);
 
     private async Task<ReceiptResolution> QueryReceiptAsync(MatchLoopRecordId id, string payloadSha256,
         CancellationToken cancellationToken)
@@ -488,6 +548,7 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
     {
         public MatchLoopRecordId Id { get; } = id;
         public string? PayloadSha256 { get; } = payloadSha256;
+        public long Version { get; set; }
         public string State { get; set; } = "unsent";
         public int Attempts { get; set; }
         public int? LastHttpStatus { get; set; }
