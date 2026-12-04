@@ -971,7 +971,9 @@ public sealed class RefereeDriverFixtureTests
             HasBlueTeamInfo: true, HasYellowTeamInfo: true, HasBlueScore: true, HasYellowScore: true);
         var first = Observation(1, Referee.Types.Command.Stop, 51, Referee.Types.Stage.NormalSecondHalf, 501,
             "Stop", "Stop", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(17),
-            Referee.Types.Command.ForceStart, ForceStartApiSnapshot(), blueScore: 10, yellowScore: 8) with
+            Referee.Types.Command.ForceStart,
+            ForceStartApiSnapshot() with { BlueScore = 10, YellowScore = 8 },
+            blueScore: 10, yellowScore: 8) with
         {
             ApiContinuation = new("Stop", "Stop", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(17),
                 [new("FORCE_START", "UNKNOWN", "READY_MANUAL", HasContinuationIssues: false)],
