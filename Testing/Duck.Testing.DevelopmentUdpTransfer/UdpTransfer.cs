@@ -1,4 +1,5 @@
-﻿using System.Net;
+﻿using System.IO;
+using System.Net;
 using System.Net.Sockets;
 
 namespace Duck.Testing.DevelopmentUdpTransfer;
@@ -81,11 +82,29 @@ public static class UdpTransfer
         UdpClient trackerOutput,
         Func<IPEndPoint> trackerDestination,
         Action<string> firstPacketSent,
-        CancellationToken stoppingToken)
+        CancellationToken stoppingToken) =>
+        await RunAsync(visionInput, visionOutput, visionDestination, trackerInput, trackerOutput,
+            trackerDestination, firstPacketSent, stoppingToken,
+            SendDatagramAsync);
+
+    internal static async Task RunAsync(
+        UdpClient visionInput,
+        UdpClient visionOutput,
+        Func<IPEndPoint> visionDestination,
+        UdpClient trackerInput,
+        UdpClient trackerOutput,
+        Func<IPEndPoint> trackerDestination,
+        Action<string> firstPacketSent,
+        CancellationToken stoppingToken,
+        Func<UdpClient, ReadOnlyMemory<byte>, IPEndPoint, CancellationToken, ValueTask<int>> sendDatagram,
+        string visionDirection = "Vision",
+        string trackerDirection = "Tracker")
     {
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-        var vision = ForwardAsync(visionInput, visionOutput, visionDestination, () => firstPacketSent("Vision"), cancellation.Token);
-        var tracker = ForwardAsync(trackerInput, trackerOutput, trackerDestination, () => firstPacketSent("Tracker"), cancellation.Token);
+        var vision = ForwardAsync(visionInput, visionOutput, visionDestination, () => firstPacketSent("Vision"),
+            visionDirection, sendDatagram, cancellation.Token);
+        var tracker = ForwardAsync(trackerInput, trackerOutput, trackerDestination, () => firstPacketSent("Tracker"),
+            trackerDirection, sendDatagram, cancellation.Token);
         await Task.WhenAny(vision, tracker);
         await cancellation.CancelAsync();
         try
@@ -102,13 +121,27 @@ public static class UdpTransfer
         UdpClient output,
         Func<IPEndPoint> destination,
         Action firstPacketSent,
+        string direction,
+        Func<UdpClient, ReadOnlyMemory<byte>, IPEndPoint, CancellationToken, ValueTask<int>> sendDatagram,
         CancellationToken cancellationToken)
     {
         var sentFirstPacket = false;
         while (!cancellationToken.IsCancellationRequested)
         {
             var datagram = await input.ReceiveAsync(cancellationToken);
-            await output.SendAsync(datagram.Buffer, destination(), cancellationToken);
+            var target = destination();
+            try
+            {
+                await sendDatagram(output, datagram.Buffer, target, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                throw new UdpTransferSendException(direction, target, exception);
+            }
             if (!sentFirstPacket)
             {
                 firstPacketSent();
@@ -116,4 +149,31 @@ public static class UdpTransfer
             }
         }
     }
+
+    internal static ValueTask<int> SendDatagramAsync(
+        UdpClient output,
+        ReadOnlyMemory<byte> buffer,
+        IPEndPoint destination,
+        CancellationToken cancellationToken) =>
+        output.SendAsync(buffer, destination, cancellationToken);
+}
+
+/// <summary>UDP 中継の送信失敗に、ストリーム方向と実際の送信先を付加します。</summary>
+public sealed class UdpTransferSendException(string direction, IPEndPoint destination, Exception innerException)
+    : IOException(CreateMessage(direction, destination, innerException), innerException)
+{
+    /// <summary>送信に失敗したストリームの方向です。</summary>
+    public string Direction { get; } = direction;
+
+    /// <summary>送信時に使用した実際の宛先です。</summary>
+    public IPEndPoint Destination { get; } = new(destination.Address, destination.Port);
+
+    /// <summary>ソケット例外がある場合のネイティブ OS エラーコードです。</summary>
+    public int? NativeErrorCode => (InnerException as SocketException)?.NativeErrorCode;
+
+    private static string CreateMessage(string direction, IPEndPoint destination, Exception innerException) =>
+        innerException is SocketException socketException
+            ? $"UDP transfer {direction} send to {destination} failed with {socketException.SocketErrorCode} " +
+              $"(native {socketException.NativeErrorCode}): {socketException.Message}"
+            : $"UDP transfer {direction} send to {destination} failed: {innerException.Message}";
 }

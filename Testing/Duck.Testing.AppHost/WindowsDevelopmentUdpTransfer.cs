@@ -17,7 +17,8 @@ internal sealed class WindowsDevelopmentUdpTransfer(
     IPAddress trackerInterface,
     EndpointAnnotation linuxTrackerEndpoint,
     ILogger<WindowsDevelopmentUdpTransfer> logger,
-    int windowsVisionTransportPort = UdpTransfer.WindowsVisionTransportPort) : BackgroundService
+    int windowsVisionTransportPort = UdpTransfer.WindowsVisionTransportPort,
+    Func<UdpClient, ReadOnlyMemory<byte>, IPEndPoint, CancellationToken, ValueTask<int>>? sendDatagram = null) : BackgroundService
 {
     /// <summary>Docker Desktop の Linux ネットワークへ接続する WSL 仮想インターフェイスを選択します。</summary>
     /// <returns>選択したインターフェイス名と非ループバック IPv4 アドレスです。</returns>
@@ -65,12 +66,15 @@ internal sealed class WindowsDevelopmentUdpTransfer(
             using var trackerOutput = new UdpClient(AddressFamily.InterNetwork);
             logger.LogInformation("Listening for forwarded Vision on loopback UDP {Port} and Tracker on {TrackerInterface}.",
                 windowsVisionTransportPort, trackerInterface);
-            await UdpTransfer.RunAsync(
+            var forwarding = UdpTransfer.RunAsync(
                 visionInput, visionOutput, () => UdpTransfer.Vision,
                 trackerInput, trackerOutput, () => new IPEndPoint(IPAddress.Loopback,
                     linuxTrackerEndpoint.AllocatedEndpoint?.Port ??
                         throw new InvalidOperationException("Compose did not publish its development Tracker transport port.")),
-                stream => logger.LogInformation("Sent first {Stream} datagram.", stream), stoppingToken);
+                stream => logger.LogInformation("Sent first {Stream} datagram.", stream), stoppingToken,
+                sendDatagram ?? UdpTransfer.SendDatagramAsync,
+                "Vision (Linux to Windows host)", "Tracker (Windows host to Docker Linux)");
+            await forwarding;
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
