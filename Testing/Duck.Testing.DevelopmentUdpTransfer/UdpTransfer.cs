@@ -85,7 +85,7 @@ public static class UdpTransfer
         CancellationToken stoppingToken) =>
         await RunAsync(visionInput, visionOutput, visionDestination, trackerInput, trackerOutput,
             trackerDestination, firstPacketSent, stoppingToken,
-            SendDatagramAsync);
+            SendDatagramAsync, includeSendDiagnostics: false);
 
     internal static async Task RunAsync(
         UdpClient visionInput,
@@ -97,14 +97,15 @@ public static class UdpTransfer
         Action<string> firstPacketSent,
         CancellationToken stoppingToken,
         Func<UdpClient, ReadOnlyMemory<byte>, IPEndPoint, CancellationToken, ValueTask<int>> sendDatagram,
+        bool includeSendDiagnostics,
         string visionDirection = "Vision",
         string trackerDirection = "Tracker")
     {
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         var vision = ForwardAsync(visionInput, visionOutput, visionDestination, () => firstPacketSent("Vision"),
-            visionDirection, sendDatagram, cancellation.Token);
+            visionDirection, sendDatagram, includeSendDiagnostics, cancellation.Token);
         var tracker = ForwardAsync(trackerInput, trackerOutput, trackerDestination, () => firstPacketSent("Tracker"),
-            trackerDirection, sendDatagram, cancellation.Token);
+            trackerDirection, sendDatagram, includeSendDiagnostics, cancellation.Token);
         await Task.WhenAny(vision, tracker);
         await cancellation.CancelAsync();
         try
@@ -123,6 +124,7 @@ public static class UdpTransfer
         Action firstPacketSent,
         string direction,
         Func<UdpClient, ReadOnlyMemory<byte>, IPEndPoint, CancellationToken, ValueTask<int>> sendDatagram,
+        bool includeSendDiagnostics,
         CancellationToken cancellationToken)
     {
         var sentFirstPacket = false;
@@ -140,7 +142,9 @@ public static class UdpTransfer
             }
             catch (Exception exception)
             {
-                throw new UdpTransferSendException(direction, target, exception);
+                if (includeSendDiagnostics)
+                    throw new UdpTransferSendException(direction, target, exception);
+                throw;
             }
             if (!sentFirstPacket)
             {
@@ -159,7 +163,7 @@ public static class UdpTransfer
 }
 
 /// <summary>UDP 中継の送信失敗に、ストリーム方向と実際の送信先を付加します。</summary>
-public sealed class UdpTransferSendException(string direction, IPEndPoint destination, Exception innerException)
+internal sealed class UdpTransferSendException(string direction, IPEndPoint destination, Exception innerException)
     : IOException(CreateMessage(direction, destination, innerException), innerException)
 {
     /// <summary>送信に失敗したストリームの方向です。</summary>

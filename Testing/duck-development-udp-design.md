@@ -144,13 +144,9 @@ Linux 内で受信を確認済みの構成は `--helper-free-compose` で選ぶ�
 | Windows の転送例外 | [`WindowsDevelopmentUdpTransfer.ExecuteTransferAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/WindowsDevelopmentUdpTransfer.cs#L58-L84)、[`AppHostTerminationState.MarkFailed`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/AppHostTerminationState.cs#L15) | 例外を受けて終了値 1 を記録し、重大ログを出力して再送出する。 |
 | Linux の転送例外 | [`UdpTransfer.RunAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L73-L95) | 例外は [`Program.cs` の起動処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/Program.cs#L16-L31) に伝達される。Windows の終了値は設定しない。 |
 
-送信呼び出しが失敗した場合、転送処理は Vision または Tracker の方向、実際に渡した宛先 IP・ポート、元の例外を保持する。ソケット例外では `SocketErrorCode` と OS の native error code も例外本文に含める。Windows AppHost は既存の失敗経路で重大ログを一度記録し、終了値 1 を保って例外を再送出する。停止要求に伴う取消はこの記録の対象外で、最初のパケット通知は送信成功後だけ行う。
+Windows AppHost の診断経路は、送信失敗時に Vision または Tracker の方向、実際に渡した宛先 IP・ポート、元の例外を保持する。ソケット例外では `SocketErrorCode` と OS の native error code も例外本文に含める。AppHost は既存の失敗経路で重大ログを一度記録し、終了値 1 を保って再送出する。停止要求に伴う取消は通常終了として扱い、最初のパケット通知は送信成功後だけ行う。共通の Linux `UdpTransfer.RunAsync` は送信ソケット例外を元の型のまま伝える。
 
 このログの発生元は Windows AppHost である。RuntimeHost が所有する診断 MCAP provider は別ホストの logger factory に登録されており、現在の構成では AppHost の転送ログをその MCAP に記録する接続はない。追加の診断ファイルや常時出力は設けない。
-
-#### 2026-12-04 の未解決送信失敗
-
-15:52 JST の Windows ホスト試行では、審判 STOP 138 件を受信した後、Vision または Tracker の初回送信成功通知より前に Windows 転送の `SendAsync` が WSAENETUNREACH (10051) を返し、AppHost は終了値 1 で停止した。当時のログには失敗したストリーム方向と `SendAsync` の実宛先がなく、送信先ごとの原因は特定できていない。前日の同一候補では同じ受信 WSL インターフェイスを使い両方向の初回送信に成功した試行が4回あったが、試合完走の根拠ではない。16:10 JST の別ポート・別マルチキャストグループの Windows 内ループバック確認は成功した。実運用ポートと Docker 公開 UDP ポートは試しておらず、直前の Docker Desktop 起動との因果も確認していない。
 
 図の編集元は [draw.io](duck-development-udp-tracker-flow.drawio)。
 

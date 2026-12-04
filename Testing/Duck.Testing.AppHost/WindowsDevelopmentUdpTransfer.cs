@@ -48,6 +48,7 @@ internal sealed class WindowsDevelopmentUdpTransfer(
     /// <param name="stoppingToken">ホスト停止を通知するトークンです。</param>
     /// <returns>転送ループの完了を表す非同期処理です。</returns>
     /// <exception cref="SocketException">必要な UDP ソケットを開始できません。</exception>
+    /// <exception cref="UdpTransferSendException">Windows と Linux の間で UDP を送信できません。</exception>
     /// <exception cref="InvalidOperationException">転送先の Compose ポートが公開されていません。</exception>
     protected override Task ExecuteAsync(CancellationToken stoppingToken) => ExecuteTransferAsync(stoppingToken);
 
@@ -55,6 +56,7 @@ internal sealed class WindowsDevelopmentUdpTransfer(
     /// <param name="stoppingToken">ホスト停止を通知するトークンです。</param>
     /// <returns>転送ループの完了を表す非同期処理です。</returns>
     /// <exception cref="SocketException">必要な UDP ソケットを開始できません。</exception>
+    /// <exception cref="UdpTransferSendException">Windows と Linux の間で UDP を送信できません。</exception>
     /// <exception cref="InvalidOperationException">転送先の Compose ポートが公開されていません。</exception>
     internal async Task ExecuteTransferAsync(CancellationToken stoppingToken)
     {
@@ -73,7 +75,9 @@ internal sealed class WindowsDevelopmentUdpTransfer(
                         throw new InvalidOperationException("Compose did not publish its development Tracker transport port.")),
                 stream => logger.LogInformation("Sent first {Stream} datagram.", stream), stoppingToken,
                 sendDatagram ?? UdpTransfer.SendDatagramAsync,
-                "Vision (Linux to Windows host)", "Tracker (Windows host to Docker Linux)");
+                includeSendDiagnostics: true,
+                visionDirection: "Vision (Linux to Windows host)",
+                trackerDirection: "Tracker (Windows host to Docker Linux)");
             await forwarding;
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
