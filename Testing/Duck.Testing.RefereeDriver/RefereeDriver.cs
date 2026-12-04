@@ -12,7 +12,11 @@ public sealed record RefereeCommandSnapshot(
     float? DesignatedPositionX = null,
     float? DesignatedPositionY = null,
     bool? BlueTeamOnPositiveHalf = null,
-    long? StageTimeLeftMicroseconds = null);
+    long? StageTimeLeftMicroseconds = null,
+    bool HasBlueTeamInfo = false,
+    bool HasYellowTeamInfo = false,
+    bool HasBlueScore = false,
+    bool HasYellowScore = false);
 
 /// <summary>Send-time state needed to correlate one ball-only simulator placement with the SSL recording.</summary>
 public sealed record SimulatorPlacementDispatchEvidence(
@@ -937,7 +941,7 @@ public sealed class RefereeDriverFixture
             observation.ApiStageTimeLeft is not { } remaining || remaining <= TimeSpan.Zero ||
             api is null || api.Stage != observation.ApiStage ||
             api.Command != GameControllerCommandKind.Stop || api.Phase != GameControllerMatchPhase.Stop ||
-            api.NextCommand != "END_GAME" || api.NextCommandForTeam != "UNKNOWN" ||
+            !udp.HasBlueTeamInfo || !udp.HasYellowTeamInfo || !udp.HasBlueScore || !udp.HasYellowScore ||
             api.BlueScore != udp.BlueScore || api.YellowScore != udp.YellowScore)
             return false;
 
@@ -952,11 +956,7 @@ public sealed class RefereeDriverFixture
         GameControllerContinuationState continuation,
         RefereeLifecycleObservation observation) =>
         continuation.BlueScore == observation.Udp.BlueScore &&
-        continuation.YellowScore == observation.Udp.YellowScore &&
-        continuation.NextCommand == observation.ApiSnapshot?.NextCommand &&
-        continuation.NextCommandForTeam == observation.ApiSnapshot?.NextCommandForTeam &&
-        continuation.NextCommand == "END_GAME" &&
-        continuation.NextCommandForTeam == "UNKNOWN";
+        continuation.YellowScore == observation.Udp.YellowScore;
 
     private static bool IsNewerSnapshot(
         RefereeCommandSnapshot previous,

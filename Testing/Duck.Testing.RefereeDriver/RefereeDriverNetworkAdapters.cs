@@ -57,7 +57,11 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
                     referee.DesignatedPosition is not null ? referee.DesignatedPosition.X : null,
                     referee.DesignatedPosition is not null ? referee.DesignatedPosition.Y : null,
                     referee.HasBlueTeamOnPositiveHalf ? referee.BlueTeamOnPositiveHalf : null,
-                    referee.HasStageTimeLeft ? referee.StageTimeLeft : null);
+                    referee.HasStageTimeLeft ? referee.StageTimeLeft : null,
+                    HasBlueTeamInfo: referee.Blue is not null,
+                    HasYellowTeamInfo: referee.Yellow is not null,
+                    HasBlueScore: referee.Blue?.HasScore == true,
+                    HasYellowScore: referee.Yellow?.HasScore == true);
             }
         }
     }

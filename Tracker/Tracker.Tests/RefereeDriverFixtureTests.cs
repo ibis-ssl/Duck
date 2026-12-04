@@ -567,6 +567,34 @@ public sealed class RefereeDriverFixtureTests
     }
 
     [Theory]
+    [InlineData(10u, 0u, false, true, true, true)]
+    [InlineData(10u, 0u, true, false, true, true)]
+    [InlineData(10u, 0u, true, true, true, false)]
+    [InlineData(10u, 0u, true, true, false, true)]
+    public async Task ContinueMatchDoesNotTreatMissingUdpTeamOrScoreAsZero(
+        uint blueScore,
+        uint yellowScore,
+        bool hasBlueTeamInfo,
+        bool hasYellowTeamInfo,
+        bool hasBlueScore,
+        bool hasYellowScore)
+    {
+        var control = new LifecycleControlClient(
+            ContinueState("Stop", "Stop", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(20), "END_GAME", 10, 0));
+        var observation = ScoreDifferenceObservation(blueScore, yellowScore, 101,
+            hasBlueTeamInfo: hasBlueTeamInfo, hasYellowTeamInfo: hasYellowTeamInfo,
+            hasBlueScore: hasBlueScore, hasYellowScore: hasYellowScore);
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control,
+            new SequenceLifecycleObservationSource(observation));
+
+        var result = await fixture.ContinueMatchUntilPostGameAsync(ScoreMatchInitial(),
+            TimeSpan.FromMilliseconds(75), CancellationToken.None);
+
+        Assert.Equal(RefereeMatchTerminationCause.MaximumDuration, result.Cause);
+        Assert.Empty(control.Actions);
+    }
+
+    [Theory]
     [InlineData(null, 8u)]
     [InlineData(9u, 8u)]
     public async Task ContinueMatchRechecksBothScoresImmediatelyBeforeScoreEndGame(uint? apiBlueScore, uint? apiYellowScore)
@@ -585,13 +613,15 @@ public sealed class RefereeDriverFixtureTests
     }
 
     [Theory]
-    [InlineData("BLOCKED", false)]
-    [InlineData("READY_AUTO", false)]
-    [InlineData("READY_MANUAL", true)]
-    public async Task ContinueMatchRequiresUnblockedReadyManualEndGame(string actionState, bool hasIssues)
+    [InlineData("END_GAME", "BLOCKED", false)]
+    [InlineData("END_GAME", "READY_AUTO", false)]
+    [InlineData("END_GAME", "READY_MANUAL", true)]
+    [InlineData("NEXT_STAGE", "READY_MANUAL", false)]
+    public async Task ContinueMatchRequiresUnblockedReadyManualEndGame(
+        string actionType, string actionState, bool hasIssues)
     {
         var state = new GameControllerContinuationState("Stop", "Stop", "NORMAL_SECOND_HALF",
-            TimeSpan.FromSeconds(20), [new("END_GAME", "UNKNOWN", actionState, hasIssues)],
+            TimeSpan.FromSeconds(20), [new(actionType, "UNKNOWN", actionState, hasIssues)],
             BlueScore: 10, YellowScore: 8);
         var control = new LifecycleControlClient(state);
         var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control,
@@ -604,30 +634,22 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
-    [Theory]
-    [InlineData(null, "UNKNOWN")]
-    [InlineData("END_GAME", "BLUE")]
-    public async Task ContinueMatchRequiresExactEndGameUnknownCandidate(string? nextCommand, string? nextCommandForTeam)
+    [Fact]
+    public async Task ContinueMatchUsesReadyManualEndGameActionWhenMatchStateStillShowsKickoff()
     {
         var observation = ScoreDifferenceObservation(10, 8, 101);
-        observation = observation with
-        {
-            ApiSnapshot = observation.ApiSnapshot! with
-            {
-                NextCommand = nextCommand,
-                NextCommandForTeam = nextCommandForTeam,
-            },
-        };
         var control = new LifecycleControlClient(
             ContinueState("Stop", "Stop", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(20), "END_GAME", 10, 8));
         var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control,
-            new SequenceLifecycleObservationSource(observation));
+            new SequenceLifecycleObservationSource(observation,
+                Observation(2, Referee.Types.Command.Stop, 12, Referee.Types.Stage.PostGame, 102,
+                    "Stop", "Stop", "POST_GAME", null)));
 
         var result = await fixture.ContinueMatchUntilPostGameAsync(ScoreMatchInitial(),
             TimeSpan.FromMilliseconds(75), CancellationToken.None);
 
-        Assert.Equal(RefereeMatchTerminationCause.MaximumDuration, result.Cause);
-        Assert.Empty(control.Actions);
+        Assert.Equal(RefereeMatchTerminationCause.ScoreDifference, result.Cause);
+        Assert.Equal([GameControllerContinueAction.EndGame], control.Actions);
     }
 
     [Fact]
@@ -669,7 +691,8 @@ public sealed class RefereeDriverFixtureTests
 
     private static RefereeCommandSnapshot ScoreMatchInitial() =>
         new(Referee.Types.Command.NormalStart, 10, Stage: Referee.Types.Stage.NormalSecondHalf,
-            PacketTimestamp: 100, BlueScore: 9, YellowScore: 8);
+            PacketTimestamp: 100, BlueScore: 9, YellowScore: 8,
+            HasBlueTeamInfo: true, HasYellowTeamInfo: true, HasBlueScore: true, HasYellowScore: true);
 
     private static RefereeLifecycleObservation ScoreDifferenceObservation(
         uint blueScore,
@@ -677,13 +700,24 @@ public sealed class RefereeDriverFixtureTests
         ulong packetTimestamp,
         uint? apiBlueScore = null,
         uint? apiYellowScore = null,
-        bool apiScoresMissing = false)
+        bool apiScoresMissing = false,
+        bool hasBlueTeamInfo = true,
+        bool hasYellowTeamInfo = true,
+        bool hasBlueScore = true,
+        bool hasYellowScore = true)
     {
         const string stage = "NORMAL_SECOND_HALF";
         return Observation(1, Referee.Types.Command.Stop, 11, Referee.Types.Stage.NormalSecondHalf,
             packetTimestamp, "Stop", "Stop", stage, TimeSpan.FromSeconds(20),
             apiSnapshot: MatchApiSnapshot(stage, apiBlueScore ?? blueScore, apiYellowScore ?? yellowScore,
-                apiScoresMissing), blueScore: blueScore, yellowScore: yellowScore);
+                apiScoresMissing), blueScore: blueScore, yellowScore: yellowScore) with
+        {
+            Udp = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 11,
+                Stage: Referee.Types.Stage.NormalSecondHalf, PacketTimestamp: packetTimestamp,
+                BlueScore: blueScore, YellowScore: yellowScore,
+                HasBlueTeamInfo: hasBlueTeamInfo, HasYellowTeamInfo: hasYellowTeamInfo,
+                HasBlueScore: hasBlueScore, HasYellowScore: hasYellowScore),
+        };
     }
 
     private static GameControllerMatchSnapshot MatchApiSnapshot(
@@ -692,7 +726,7 @@ public sealed class RefereeDriverFixtureTests
         uint yellowScore,
         bool scoresMissing = false) =>
         new(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop, stage,
-            TimeSpan.FromSeconds(20), NextCommand: "END_GAME", NextCommandForTeam: "UNKNOWN",
+            TimeSpan.FromSeconds(20), NextCommand: "KICKOFF", NextCommandForTeam: "BLUE",
             BlueScore: scoresMissing ? null : blueScore, YellowScore: scoresMissing ? null : yellowScore);
 
     [Fact]
@@ -1390,7 +1424,8 @@ public sealed class RefereeDriverFixtureTests
         uint blueScore = 0,
         uint yellowScore = 0) =>
         new(sequence, new(command, counter, Stage: stage, PacketTimestamp: packetTimestamp,
-                NextCommand: nextCommand, BlueScore: blueScore, YellowScore: yellowScore),
+                NextCommand: nextCommand, BlueScore: blueScore, YellowScore: yellowScore,
+                HasBlueTeamInfo: true, HasYellowTeamInfo: true, HasBlueScore: true, HasYellowScore: true),
             apiCommand, apiPhase, apiStage, stageTimeLeft, apiSnapshot);
 
     private static GameControllerMatchSnapshot ForceStartApiSnapshot(
@@ -1442,8 +1477,8 @@ public sealed class RefereeDriverFixtureTests
         uint? yellowScore = null) =>
         new(command, phase, stage, stageTimeLeft,
             [new(action, "UNKNOWN", "READY_MANUAL", HasContinuationIssues: false)],
-            NextCommand: action == "END_GAME" ? "END_GAME" : null,
-            NextCommandForTeam: action == "END_GAME" ? "UNKNOWN" : null,
+            NextCommand: action == "END_GAME" ? "KICKOFF" : null,
+            NextCommandForTeam: action == "END_GAME" ? "BLUE" : null,
             BlueScore: blueScore, YellowScore: yellowScore);
 
     private sealed class SequenceLifecycleObservationSource(params RefereeLifecycleObservation[] observations)

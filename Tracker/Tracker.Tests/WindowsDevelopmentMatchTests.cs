@@ -353,7 +353,8 @@ public sealed class WindowsDevelopmentMatchTests
             PacketTimestamp = 123,
             StageTimeLeft = 456789,
             Stage = Referee.Types.Stage.NormalFirstHalf,
-            Yellow = new() { Name = "crane" },
+            Yellow = new() { Name = "crane", Score = 0 },
+            Blue = new() { Name = "ibis", Score = 10 },
         };
         var receiver = new ComposeMatchUdp((_, arguments) =>
         {
@@ -370,6 +371,12 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(123ul, sample.PacketTimestamp);
         Assert.Equal(456789, sample.StageTimeLeftMicroseconds);
         Assert.Equal("crane", sample.YellowTeamName);
+        Assert.True(sample.HasBlueTeamInfo);
+        Assert.True(sample.HasYellowTeamInfo);
+        Assert.True(sample.HasBlueScore);
+        Assert.True(sample.HasYellowScore);
+        Assert.Equal(10u, sample.BlueScore);
+        Assert.Equal(0u, sample.YellowScore);
     }
 
     [Fact]
