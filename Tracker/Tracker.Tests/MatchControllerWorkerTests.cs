@@ -142,6 +142,7 @@ public sealed class MatchControllerWorkerTests
         Assert.Equal("passed", result.Status);
         Assert.Equal("post_game", result.StageReached);
         Assert.Equal("PostGame", result.TerminationKind);
+        Assert.Equal("Unknown", result.TerminationCause);
         Assert.True(result.Match005EndpointReached);
         Assert.Equal("post_game", result.Match005EndpointKind);
         Assert.True(result.FullMatchPassed);
@@ -161,10 +162,12 @@ public sealed class MatchControllerWorkerTests
         Assert.Contains(logger.Messages, message => message.Contains("normal_start_observed", StringComparison.Ordinal));
         Assert.Contains(logger.Messages, message => message.Contains("match_terminated", StringComparison.Ordinal) &&
             message.Contains("\"status\":\"passed\"", StringComparison.Ordinal) &&
-            message.Contains("\"terminationKind\":\"PostGame\"", StringComparison.Ordinal));
+            message.Contains("\"terminationKind\":\"PostGame\"", StringComparison.Ordinal) &&
+            message.Contains("\"terminationCause\":\"Unknown\"", StringComparison.Ordinal));
         using var json = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(resultPath));
         Assert.Equal("passed", json.RootElement.GetProperty("status").GetString());
         Assert.Equal("post_game", json.RootElement.GetProperty("stageReached").GetString());
+        Assert.Equal("Unknown", json.RootElement.GetProperty("terminationCause").GetString());
         Assert.True(json.RootElement.GetProperty("match005EndpointReached").GetBoolean());
         Assert.Equal("post_game", json.RootElement.GetProperty("match005EndpointKind").GetString());
         Assert.True(json.RootElement.GetProperty("fullMatchPassed").GetBoolean());

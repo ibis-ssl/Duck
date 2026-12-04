@@ -131,9 +131,18 @@ public enum RefereeMatchTerminationKind
     MaximumTimeReached,
 }
 
+public enum RefereeMatchTerminationCause
+{
+    Unknown,
+    ScoreDifference,
+    ClockExpiry,
+    MaximumDuration,
+}
+
 public sealed record RefereeMatchTerminationResult(
     RefereeMatchTerminationKind Kind,
-    RefereeCommandSnapshot LastSnapshot)
+    RefereeCommandSnapshot LastSnapshot,
+    RefereeMatchTerminationCause? Cause = null)
 {
     public bool IsSuccess => Kind == RefereeMatchTerminationKind.PostGame;
 }
@@ -556,7 +565,8 @@ public sealed class RefereeDriverFixture
 
         var lastSnapshot = latestSnapshot;
         if (lastSnapshot.Stage == Referee.Types.Stage.PostGame)
-            return new(RefereeMatchTerminationKind.PostGame, lastSnapshot);
+            return new(RefereeMatchTerminationKind.PostGame, lastSnapshot,
+                RefereeMatchTerminationCause.Unknown);
 
         // MatchController calls this only after observing NORMAL_START. From that point,
         // ordinary stoppages and restarts remain part of the match's maximum-duration budget.
@@ -567,6 +577,7 @@ public sealed class RefereeDriverFixture
         var emittedForceStartStates = new HashSet<string>(StringComparer.Ordinal);
         long requestSequence = 0;
         RefereeLifecycleObservation? lastForceStartObservation = null;
+        RefereeMatchTerminationCause? pendingEndGameCause = null;
         (GameControllerContinueAction Action, RefereeCommandSnapshot Before, string? Stage)? pendingAction = null;
 
         void Report(
@@ -661,9 +672,11 @@ public sealed class RefereeDriverFixture
             if (observation.Udp.Stage == Referee.Types.Stage.PostGame)
             {
                 EnsureNewerSnapshot(lastSnapshot, observation.Udp, "POST_GAME");
-                return new(RefereeMatchTerminationKind.PostGame, observation.Udp);
+                return new(RefereeMatchTerminationKind.PostGame, observation.Udp,
+                    pendingEndGameCause ?? RefereeMatchTerminationCause.Unknown);
             }
 
+            var previousSnapshot = lastSnapshot;
             lastSnapshot = observation.Udp;
 
             if (!IsAlignedLifecycleObservation(observation))
@@ -678,6 +691,15 @@ public sealed class RefereeDriverFixture
             {
                 if (isForceStartBoundary)
                     Report("force_start_blocked", "no_continue_action_selected", observation, deduplicateState: true);
+                continue;
+            }
+
+            var scoreDifferenceCandidate = candidate == GameControllerContinueAction.EndGame &&
+                IsScoreDifferenceEndGameCandidate(observation);
+            if (scoreDifferenceCandidate && !IsNewerSnapshot(previousSnapshot, observation.Udp))
+            {
+                Report("score_end_game_blocked", "referee_snapshot_not_newer", observation,
+                    action: candidate, deduplicateState: true);
                 continue;
             }
 
@@ -727,6 +749,15 @@ public sealed class RefereeDriverFixture
                 continue;
             }
 
+            scoreDifferenceCandidate = candidate == GameControllerContinueAction.EndGame &&
+                IsScoreDifferenceEndGameCandidate(observation with { ApiStageTimeLeft = actionContext.StageTimeLeft });
+            if (scoreDifferenceCandidate && !ContinuationScoreContextMatches(actionContext, observation))
+            {
+                Report("score_end_game_blocked", "pre_send_scores_missing_or_mismatched", observation,
+                    actionContext, candidate, deduplicateState: true);
+                continue;
+            }
+
             var isForceStartAction = isForceStartBoundary &&
                 candidate == GameControllerContinueAction.ForceStart;
             if (isForceStartBoundary && candidate.Value != initiallySelectedAction)
@@ -772,6 +803,10 @@ public sealed class RefereeDriverFixture
             {
                 await controlClient.SendContinueActionAsync(candidate.Value,
                     maximumDurationCancellation.Token).ConfigureAwait(false);
+                if (candidate == GameControllerContinueAction.EndGame)
+                    pendingEndGameCause = scoreDifferenceCandidate
+                        ? RefereeMatchTerminationCause.ScoreDifference
+                        : RefereeMatchTerminationCause.ClockExpiry;
                 if (isForceStartAction)
                     Report("force_start_send_returned", "local_send_completed_no_gc_ack", observation,
                         actionContext, candidate, observation.Udp.CommandCounter);
@@ -792,7 +827,8 @@ public sealed class RefereeDriverFixture
                 lastForceStartObservation is { } observed)
                 Report("force_start_not_observed_at_timeout", "no_fresh_force_start_before_match_timeout",
                     observed, action: pending.Action, relatedCommandCounter: pending.Before.CommandCounter);
-            return new(RefereeMatchTerminationKind.MaximumTimeReached, lastSnapshot);
+            return new(RefereeMatchTerminationKind.MaximumTimeReached, lastSnapshot,
+                RefereeMatchTerminationCause.MaximumDuration);
         }
     }
 
@@ -862,6 +898,11 @@ public sealed class RefereeDriverFixture
                 : GameControllerContinueAction.EndGame;
         }
 
+        if (udp.Command == Referee.Types.Command.Stop &&
+            observation.ApiStageTimeLeft is { } scoreTimeLeft && scoreTimeLeft > TimeSpan.Zero &&
+            IsScoreDifferenceEndGameCandidate(observation))
+            return GameControllerContinueAction.EndGame;
+
         if (stopped && udp.NextCommand == Referee.Types.Command.ForceStart &&
             observation.ApiPhase == nameof(GameControllerMatchPhase.Stop))
             return GameControllerContinueAction.ForceStart;
@@ -885,6 +926,47 @@ public sealed class RefereeDriverFixture
             Referee.Types.Stage.NormalSecondHalf => GameControllerContinueAction.EndGame,
             _ => null,
         };
+    }
+
+    private static bool IsScoreDifferenceEndGameCandidate(RefereeLifecycleObservation observation)
+    {
+        var udp = observation.Udp;
+        var api = observation.ApiSnapshot;
+        if (udp.Command != Referee.Types.Command.Stop ||
+            udp.Stage is not (Referee.Types.Stage.NormalFirstHalf or Referee.Types.Stage.NormalSecondHalf) ||
+            observation.ApiStageTimeLeft is not { } remaining || remaining <= TimeSpan.Zero ||
+            api is null || api.Stage != observation.ApiStage ||
+            api.Command != GameControllerCommandKind.Stop || api.Phase != GameControllerMatchPhase.Stop ||
+            api.NextCommand != "END_GAME" || api.NextCommandForTeam != "UNKNOWN" ||
+            api.BlueScore != udp.BlueScore || api.YellowScore != udp.YellowScore)
+            return false;
+
+        return IsScoreDifference(udp.BlueScore, udp.YellowScore);
+    }
+
+    private static bool IsScoreDifference(uint blueScore, uint yellowScore) =>
+        (blueScore >= 10 && blueScore >= yellowScore && blueScore - yellowScore >= 2) ||
+        (yellowScore >= 10 && yellowScore >= blueScore && yellowScore - blueScore >= 2);
+
+    private static bool ContinuationScoreContextMatches(
+        GameControllerContinuationState continuation,
+        RefereeLifecycleObservation observation) =>
+        continuation.BlueScore == observation.Udp.BlueScore &&
+        continuation.YellowScore == observation.Udp.YellowScore &&
+        continuation.NextCommand == observation.ApiSnapshot?.NextCommand &&
+        continuation.NextCommandForTeam == observation.ApiSnapshot?.NextCommandForTeam &&
+        continuation.NextCommand == "END_GAME" &&
+        continuation.NextCommandForTeam == "UNKNOWN";
+
+    private static bool IsNewerSnapshot(
+        RefereeCommandSnapshot previous,
+        RefereeCommandSnapshot current)
+    {
+        var newer = previous.PacketTimestamp is { } previousTimestamp &&
+            current.PacketTimestamp is { } currentTimestamp
+                ? currentTimestamp > previousTimestamp
+                : current.CommandCounter > previous.CommandCounter;
+        return newer;
     }
 
     private static string ToGameControllerActionName(GameControllerContinueAction action) => action switch
@@ -1000,11 +1082,7 @@ public sealed class RefereeDriverFixture
         RefereeCommandSnapshot current,
         string transition)
     {
-        var newer = previous.PacketTimestamp is { } previousTimestamp &&
-            current.PacketTimestamp is { } currentTimestamp
-                ? currentTimestamp > previousTimestamp
-                : current.CommandCounter > previous.CommandCounter;
-        if (!newer)
+        if (!IsNewerSnapshot(previous, current))
         {
             throw new InvalidOperationException(
                 $"Referee evidence for {transition} was not newer; observed timestamp " +
