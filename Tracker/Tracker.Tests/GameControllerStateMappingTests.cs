@@ -103,6 +103,34 @@ public sealed class GameControllerStateMappingTests
     }
 
     [Fact]
+    public async Task ReadsEndGameOfferAlongsideKICKOFFMatchStateFromOneControllerSession()
+    {
+        using var socket = new OneOutputSocket(
+            """{"matchState":{"command":{"type":"STOP","forTeam":"UNKNOWN"},"gameState":{"type":"STOP","forTeam":"UNKNOWN"},"stage":"NORMAL_FIRST_HALF","stageTimeLeft":"30s","teamState":{"BLUE":{"goals":10},"YELLOW":{"goals":8}},"nextCommand":{"type":"KICKOFF","forTeam":"BLUE"}}}""",
+            """{"gcState":{"continueActions":[{"type":"END_GAME","forTeam":"UNKNOWN","state":"READY_MANUAL","continuationIssues":[]}]}}""");
+
+        var observed = await CreateClient(socket).ReadLifecycleStateAsync(CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.NotNull(observed);
+        Assert.Equal("KICKOFF", observed.MatchState.NextCommand);
+        Assert.Equal("BLUE", observed.MatchState.NextCommandForTeam);
+        Assert.Equal((uint?)10, observed.MatchState.BlueScore);
+        Assert.Equal((uint?)8, observed.MatchState.YellowScore);
+        Assert.Equal("KICKOFF", observed.Continuation!.NextCommand);
+        Assert.Collection(observed.Continuation.ContinueActions,
+            action =>
+            {
+                Assert.Equal("END_GAME", action.Type);
+                Assert.Equal("UNKNOWN", action.ForTeam);
+                Assert.Equal("READY_MANUAL", action.State);
+                Assert.False(action.HasContinuationIssues);
+            });
+        Assert.Equal(1, socket.DisposeCalls);
+        Assert.Equal(0, socket.SendCalls);
+    }
+
+    [Fact]
     public async Task PinnedControllerFixtureAcceptsItsYellowKickoffOffer()
     {
         var fixturePath = Path.Combine(AppContext.BaseDirectory, "Fixtures", "match", "state-store-initial.json.stream");

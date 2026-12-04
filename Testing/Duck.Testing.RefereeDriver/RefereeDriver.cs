@@ -67,7 +67,8 @@ public sealed record RefereeLifecycleObservation(
     string ApiPhase,
     string? ApiStage,
     TimeSpan? ApiStageTimeLeft,
-    GameControllerMatchSnapshot? ApiSnapshot = null);
+    GameControllerMatchSnapshot? ApiSnapshot = null,
+    GameControllerContinuationState? ApiContinuation = null);
 
 /// <summary>Bounded diagnostics for one STOP/NEXT FORCE_START decision and its observed result.</summary>
 public sealed record RefereeContinuationDiagnostic(
@@ -941,6 +942,7 @@ public sealed class RefereeDriverFixture
             observation.ApiStageTimeLeft is not { } remaining || remaining <= TimeSpan.Zero ||
             api is null || api.Stage != observation.ApiStage ||
             api.Command != GameControllerCommandKind.Stop || api.Phase != GameControllerMatchPhase.Stop ||
+            !HasReadyManualEndGame(observation.ApiContinuation) ||
             !udp.HasBlueTeamInfo || !udp.HasYellowTeamInfo || !udp.HasBlueScore || !udp.HasYellowScore ||
             api.BlueScore != udp.BlueScore || api.YellowScore != udp.YellowScore)
             return false;
@@ -955,8 +957,19 @@ public sealed class RefereeDriverFixture
     private static bool ContinuationScoreContextMatches(
         GameControllerContinuationState continuation,
         RefereeLifecycleObservation observation) =>
+        continuation.Command == observation.ApiCommand &&
+        continuation.Phase == observation.ApiPhase &&
+        continuation.Stage == observation.ApiStage &&
         continuation.BlueScore == observation.Udp.BlueScore &&
-        continuation.YellowScore == observation.Udp.YellowScore;
+        continuation.YellowScore == observation.Udp.YellowScore &&
+        HasReadyManualEndGame(continuation);
+
+    private static bool HasReadyManualEndGame(GameControllerContinuationState? continuation) =>
+        continuation?.ContinueActions.Any(action =>
+            action.Type == "END_GAME" &&
+            action.ForTeam == "UNKNOWN" &&
+            action.State == "READY_MANUAL" &&
+            !action.HasContinuationIssues) == true;
 
     private static bool IsNewerSnapshot(
         RefereeCommandSnapshot previous,

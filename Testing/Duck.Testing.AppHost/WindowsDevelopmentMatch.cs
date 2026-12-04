@@ -876,7 +876,8 @@ internal sealed class ComposeRefereeObservation(
         while (true)
         {
             var udp = await referee.WaitForChangeAsync(null, cancellationToken);
-            var state = await api.ReadMatchStateAsync(cancellationToken);
+            var lifecycle = await api.ReadLifecycleStateAsync(cancellationToken);
+            var state = lifecycle?.MatchState;
             if (udp.YellowTeamName == yellowTeam && udp.PacketTimestamp is { } timestamp &&
                 (previousPacketTimestamp is not { } previous || timestamp > previous) &&
                 state is not null && GameControllerStateMapping.TryParseStage(state.Stage, out var stage) &&
@@ -886,7 +887,7 @@ internal sealed class ComposeRefereeObservation(
                 previousPacketTimestamp = timestamp;
                 sequence = checked(Math.Max(sequence, previousRequestSequence) + 1);
                 return new(sequence, udp, state.Command.ToString(), state.Phase.ToString(), state.Stage,
-                    state.StageTimeLeft, state);
+                    state.StageTimeLeft, state, lifecycle?.Continuation);
             }
 
             await Task.Delay(100, cancellationToken);

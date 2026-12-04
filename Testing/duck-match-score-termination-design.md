@@ -10,12 +10,12 @@
 
 | 入力例 | 試験側の動作 |
 | --- | --- |
-| 通常ハーフの得点後、10–8、8–10、10–0 | 両チームの得点と試合状態が一致し、審判が有効な終了候補を提示した場合にだけ一度選択する。 |
+| 通常の前半または後半の得点後、10–8、8–10、10–0 | 両チームの得点と試合状態が一致し、審判が有効な終了候補を提示した場合にだけ一度選択する。 |
 | 残り時間あり、9–0または10–9 | 得点差による終了を選択しない。 |
 | 得点またはチーム情報の欠落、受信情報が古い、得点が食い違う、候補が無効 | 早期終了を選択しない。 |
 | 後半の時計満了 | 既存の時計満了による終了を選択する。得点条件も成立する場合は時計満了を優先する。 |
 
-送信直前にも審判UDPとGC APIの段階・指令・フェーズ・両チーム得点を再照合し、`gcState.continueActions` に `END_GAME` / `UNKNOWN` / `READY_MANUAL` が阻害項目なしで含まれることを確認する。`matchState.nextCommand` は終了候補の判定に使わない。得点差による終了候補は、通常ハーフの得点後に届いた新しい `STOP` と、時計が残っている状態に限る。
+送信直前にも審判UDPと審判管理APIの段階・指令・状態・両チーム得点を再照合し、`gcState.continueActions` に `END_GAME` / `UNKNOWN` / `READY_MANUAL` が阻害項目なしで含まれることを確認する。`matchState.nextCommand` は終了候補の判定に使わない。得点差による終了候補は、通常の前半または後半の得点後に届いた新しい `STOP` と、時計が残っている状態に限る。
 
 送信できただけでは成功にしない。送信後の新しい `POST_GAME` を受信し、終了後の通信確認に通ったときに成功とする。結果には `ScoreDifference`、`ClockExpiry`、`MaximumDuration`、または根拠のない `Unknown` を終了理由として記録し、得点差による終了を時計満了とは別に集計する。
 
@@ -23,4 +23,4 @@
 
 試合時間、ボール配置、審判の継続条件と設定は変更しない。
 
-関連: [Duck #216](https://github.com/ibis-ssl/Duck/issues/216) · [SSL公式ルール §4.4.3](https://robocup-ssl.github.io/ssl-rules/sslrules.html)
+関連: [Duck #216](https://github.com/ibis-ssl/Duck/issues/216) · [SSL公式競技規則 §4.4.3](https://robocup-ssl.github.io/ssl-rules/sslrules.html)

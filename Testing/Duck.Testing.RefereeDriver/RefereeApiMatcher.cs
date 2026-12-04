@@ -97,7 +97,8 @@ internal sealed class RefereeApiMatcher : IRefereeLifecycleObservationSource
                 api.RequestSequence > previousRequestSequence)
             {
                 return new(api.RequestSequence, udp.Command, api.State.Command.ToString(),
-                    api.State.Phase.ToString(), api.State.Stage, api.State.StageTimeLeft, api.State);
+                    api.State.Phase.ToString(), api.State.Stage, api.State.StageTimeLeft, api.State,
+                    api.Continuation);
             }
 
             await completed.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -214,7 +215,8 @@ internal sealed class RefereeApiMatcher : IRefereeLifecycleObservationSource
         expected.RequestSequence == actual.RequestSequence &&
         expected.ReadStartedTimestamp == actual.ReadStartedTimestamp &&
         expected.ReadCompletedTimestamp == actual.ReadCompletedTimestamp &&
-        expected.State == actual.State;
+        expected.State == actual.State &&
+        expected.Continuation == actual.Continuation;
 }
 
 /// <summary>照合とそのローカル証跡。資源のDCP所有証明や外部サービスの受信診断ではない。</summary>

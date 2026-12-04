@@ -99,6 +99,25 @@ public sealed class RefereeApiMatcherTests
     }
 
     [Fact]
+    public async Task MatchedLifecycleObservationCarriesContinueActionsFromTheSameApiRead()
+    {
+        await using var fixture = await MatchFixture.CreateAsync(global::Referee.Types.Command.Stop);
+        fixture.Api.Queue(new ApiSocket("STOP", "STOP", continueActions:
+        [
+            new("END_GAME", "UNKNOWN", "READY_MANUAL", HasContinuationIssues: false),
+        ]));
+
+        var result = await fixture.ReadAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        var observation = await fixture.Matcher.WaitForNextAsync(0, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(result.IsReady);
+        Assert.Equal(1, fixture.Api.ConnectCalls);
+        Assert.Equal(result.Api!.Continuation, observation.ApiContinuation);
+        Assert.Equal("END_GAME", Assert.Single(observation.ApiContinuation!.ContinueActions).Type);
+    }
+
+    [Fact]
     public async Task InitialReadinessRechecksRefereeEvidenceAfterVisionProbe()
     {
         await using var fixture = await MatchFixture.CreateAsync(global::Referee.Types.Command.Stop);
@@ -444,7 +463,7 @@ public sealed class RefereeApiMatcherTests
             Diagnostics = new(withOwner ? Identity : null, Clock);
             Service = new(Receiver, Diagnostics) { BoundaryObserver = boundary => PublicationHook?.Invoke(boundary) };
             Observer = new(Endpoint, (uri, token) =>
-                new GameControllerStateClient(uri, Api.ConnectAsync, timeProvider: Clock).ReadMatchStateAsync(token),
+                new GameControllerStateClient(uri, Api.ConnectAsync, timeProvider: Clock).ReadLifecycleStateAsync(token),
                 ApiWindow, Clock);
             Matcher = new(Service, Observer);
             run = Service.RunAsync(runCancellation.Token);
@@ -551,12 +570,24 @@ public sealed class RefereeApiMatcherTests
         public int SendCalls { get; private set; }
         public int DisposeCalls { get; private set; }
         public ApiSocket(string command, string phase, bool pending = false, bool close = false,
-            MatchClock? clock = null, TimeSpan advance = default)
+            MatchClock? clock = null, TimeSpan advance = default,
+            IReadOnlyList<GameControllerContinueActionStatus>? continueActions = null)
         {
             payload = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
             {
                 matchState = new { command = new { type = command, forTeam = "UNKNOWN" }, gameState = new { type = phase } },
-            });
+                gcState = new
+                {
+                    continueActions = (continueActions ?? Array.Empty<GameControllerContinueActionStatus>())
+                        .Select(action => new
+                        {
+                            type = action.Type,
+                            forTeam = action.ForTeam,
+                            state = action.State,
+                            continuationIssues = action.ContinuationIssues ?? Array.Empty<string>(),
+                        }).ToArray(),
+                },
+            }, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
             this.close = close;
             this.clock = clock;
             this.advance = advance;

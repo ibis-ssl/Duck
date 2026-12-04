@@ -58,7 +58,7 @@ internal static class RefereeDriverApplication
         builder.Services.AddSingleton(provider => new GameControllerStateObserver(endpoint,
             (uri, token) => new GameControllerStateClient(uri,
                 provider.GetRequiredService<RefereeDriverTransportFactories>().ConnectWebSocket,
-                timeProvider: provider.GetRequiredService<TimeProvider>()).ReadMatchStateAsync(token),
+                timeProvider: provider.GetRequiredService<TimeProvider>()).ReadLifecycleStateAsync(token),
             TimeSpan.FromSeconds(3), provider.GetRequiredService<TimeProvider>()));
         builder.Services.AddSingleton(provider => new RefereeApiMatcher(
             provider.GetRequiredService<RefereeReceiveService>(),
