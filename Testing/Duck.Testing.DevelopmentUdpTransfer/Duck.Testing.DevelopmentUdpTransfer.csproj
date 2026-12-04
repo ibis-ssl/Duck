@@ -6,6 +6,8 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Tracker.Tests" />
+    <InternalsVisibleTo Include="Duck.Testing.AppHost" />
     <None Update="Dockerfile" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
