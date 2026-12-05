@@ -201,11 +201,13 @@ def _without_csharp_comments(source: str) -> str:
 
 def _selected_match_digest(argument: str) -> str | None:
     """WithImageSHA256 引数が採用する match 側 digest を返す。"""
-    argument = re.sub(r"\s+", "", argument)
-    direct = re.fullmatch(r'"([0-9a-f]{64})"', argument)
+    direct = re.fullmatch(r'\s*"([^"]*)"\s*', argument)
     if direct is not None:
         return direct.group(1)
-    conditional = re.fullmatch(r'options\.MatchMode\?"([0-9a-f]{64})":"[0-9a-f]{64}"', argument)
+    conditional = re.fullmatch(
+        r'\s*options\s*\.\s*MatchMode\s*\?\s*"([^"]*)"\s*:\s*"([^"]*)"\s*',
+        argument,
+    )
     if conditional is not None:
         return conditional.group(1)
     return None
@@ -317,10 +319,10 @@ def _check_apphost_definitions(repo_root: pathlib.Path, errors: list[str]) -> No
         consumer = MATCH_IMAGE_PIN_CONSUMERS[lock_key]
         if lock_key in {"crane", "orion-cm4-sim"}:
             calls = re.findall(
-                rf'if\s*\(\s*options\.MatchMode\s*\)\s*{consumer}\.WithImageSHA256\((.*?)\)',
+                rf'if\s*\(\s*options\s*\.\s*MatchMode\s*\)\s*{consumer}\s*\.\s*WithImageSHA256\s*\((.*?)\)',
                 code_registration, re.DOTALL)
         else:
-            calls = re.findall(rf"\b{consumer}\.WithImageSHA256\((.*?)\)", code_registration, re.DOTALL)
+            calls = re.findall(rf"\b{consumer}\s*\.\s*WithImageSHA256\s*\((.*?)\)", code_registration, re.DOTALL)
         actual_match_digest = _selected_match_digest(calls[0]) if len(calls) == 1 else None
         if actual_match_digest != digest:
             errors.append(f"{lock_key} match-mode image digest pin is not bound to {consumer}.WithImageSHA256 in BaseSimulationResourceRegistration.cs: {digest}")

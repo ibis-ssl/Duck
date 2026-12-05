@@ -251,6 +251,22 @@ class PublishContractTests(unittest.TestCase):
   p.write_text(source,encoding="utf-8")
   errors=[]; m._check_apphost_definitions(self.root,errors)
   self.assertTrue(any("orion-cm4-sim match-mode image digest pin" in error for error in errors), errors)
+ def test_rejects_trailing_space_in_selected_match_crane_digest(self):
+  p=self.root/"Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs"; source=p.read_text(encoding="utf-8")
+  digest=m.MATCH_IMAGE_PINS["crane"]
+  source=source.replace(f'craneContainer.WithImageSHA256("{digest}")',
+                        f'craneContainer.WithImageSHA256(options.MatchMode ? "{digest} " : "{digest}")',1)
+  p.write_text(source,encoding="utf-8")
+  errors=[]; m._check_apphost_definitions(self.root,errors)
+  self.assertTrue(any("crane match-mode image digest pin" in error for error in errors), errors)
+ def test_rejects_trailing_space_in_selected_match_cm4_digest(self):
+  p=self.root/"Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs"; source=p.read_text(encoding="utf-8")
+  digest=m.MATCH_IMAGE_PINS["orion-cm4-sim"]
+  source=source.replace(f'standardCm4.WithImageSHA256("{digest}")',
+                        f'standardCm4.WithImageSHA256(options.MatchMode ? "{digest} " : "{digest}")',1)
+  p.write_text(source,encoding="utf-8")
+  errors=[]; m._check_apphost_definitions(self.root,errors)
+  self.assertTrue(any("orion-cm4-sim match-mode image digest pin" in error for error in errors), errors)
  def test_match_digest_selection_ignores_unselected_crane_and_cm4_values(self):
   p=self.root/"Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs"; source=p.read_text(encoding="utf-8")
   crane=m.MATCH_IMAGE_PINS["crane"]
@@ -260,6 +276,18 @@ class PublishContractTests(unittest.TestCase):
                         f'craneContainer.WithImageSHA256(options.MatchMode ? "{crane}" : "{bad_digest}")',1)
   source=source.replace(f'standardCm4.WithImageSHA256("{cm4}")',
                         f'standardCm4.WithImageSHA256(options.MatchMode ? "{cm4}" : "{bad_digest}")',1)
+  p.write_text(source,encoding="utf-8")
+  errors=[]; m._check_apphost_definitions(self.root,errors)
+  self.assertEqual([],errors)
+ def test_match_digest_selection_allows_syntax_whitespace(self):
+  p=self.root/"Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs"; source=p.read_text(encoding="utf-8")
+  crane=m.MATCH_IMAGE_PINS["crane"]
+  cm4=m.MATCH_IMAGE_PINS["orion-cm4-sim"]
+  bad_digest="0"*64
+  source=source.replace(f'if(options.MatchMode)craneContainer.WithImageSHA256("{crane}")',
+                        f'if ( options . MatchMode ) craneContainer . WithImageSHA256 ( options . MatchMode ? "{crane}" : "{bad_digest}" )',1)
+  source=source.replace(f'if(options.MatchMode)standardCm4.WithImageSHA256("{cm4}")',
+                        f'if ( options . MatchMode ) standardCm4 . WithImageSHA256 ( options . MatchMode ? "{cm4}" : "{bad_digest}" )',1)
   p.write_text(source,encoding="utf-8")
   errors=[]; m._check_apphost_definitions(self.root,errors)
   self.assertEqual([],errors)
