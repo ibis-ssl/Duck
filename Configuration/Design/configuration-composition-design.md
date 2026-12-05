@@ -310,9 +310,9 @@ instances:
 
 以下は責務を示す公開境界の案であり、未採用のライブラリ API に依存する実装例ではない。
 
-呼出し側と合成ライブラリの型の関係を図に示す。矢印は型の利用、引数・戻り値、包含を表す。
+図は製品に依存しない公開 API の構造案であり、Duck 固有のクラスや起動経路は含めない。`CompositionRequest` から `IConfigurationComposer.ComposeAsync` を呼び、`CompositionResult` の成功時の確定設定または失敗時の診断までを示す。
 
-![呼出し側と設定合成ライブラリの型の関係](configuration-composition-classes.dio.svg)
+![設定合成ライブラリの公開 API と結果](configuration-composition-classes.dio.svg)
 
 ```csharp
 namespace Configuration.Composition;

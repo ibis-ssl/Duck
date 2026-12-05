@@ -2,6 +2,18 @@
 
 状態: ライブラリと Duck 側の接続は未実装の提案です。設定合成の共通契約と、架空キーを使った完全な合成例は[設定合成ライブラリの設計案](configuration-composition-design.md#構造と設定値の例)を参照してください。この文書は実際の Duck 設定項目と、Duck 固有の構成・起動経路・運用上の表示例をまとめます。
 
+![Duck の本番単体・開発用 AppHost 経路と設定合成・検証の位置](duck-configuration-composition-startup.dio.svg)
+
+図は未実装の設計案です。設定合成から Duck 固有の変換・検証へ進む中央の処理を、本番単体と開発用 AppHost の両経路で共有します。失敗時は検証済みの計画を渡さず、ホストや資源の起動へ進みません。既存の入口・呼出点と、未決定の追加処理を次のとおり分けます。
+
+| 経路・処理 | 現在の実装で確認できる位置 | この文書の設計案 |
+| --- | --- | --- |
+| 本番の単体入口 | [`Tracker.RuntimeHost/Program.cs` の起動処理](https://github.com/ibis-ssl/Duck/blob/c332c2d9d40d9dcd03e47b6d5ea42ef75f2eaa8c/Tracker/Tracker.RuntimeHost/Program.cs#L26-L35)で `Host.CreateApplicationBuilder(args)` を呼び、`host.RunAsync()` で起動する。 | `Host.CreateApplicationBuilder(args)` より前に設定合成と Duck 固有の変換・検証を置く。追加する関数名は未決定。 |
+| 開発用起動入口 | [`Launcher.RunAsync(args)`](https://github.com/ibis-ssl/Duck/blob/c332c2d9d40d9dcd03e47b6d5ea42ef75f2eaa8c/scripts/start-duck-simulation.cs#L10-L24) が既存の起動手順。現状は[配布物の作成・AppHost のビルド](https://github.com/ibis-ssl/Duck/blob/c332c2d9d40d9dcd03e47b6d5ea42ef75f2eaa8c/scripts/start-duck-simulation.cs#L90-L122)後に AppHost を起動する。 | 配布物作成・ビルド前に、副作用のない設定確認コマンドを通す案。呼出し形式と関数名は未決定。 |
+| 共通の設定合成 | 汎用ライブラリは未実装。公開 API 案は [`IConfigurationComposer.ComposeAsync`](configuration-composition-design.md#c-の構造案)。 | 本番単体と開発用の確認コマンドの双方が、同じ設定合成を使う。 |
+| Duck 固有の変換・検証 | 未実装。 | 提案型は `DuckConfigurationValidator`。本番では RuntimeHost の構築前、開発では計画と AppHost 資源登録の前に行う。関数名と AppHost への設定受渡し方式は未決定。 |
+| AppHost の資源登録・起動 | [`Testing/Duck.Testing.AppHost/Program.cs` の資源登録部分](https://github.com/ibis-ssl/Duck/blob/c332c2d9d40d9dcd03e47b6d5ea42ef75f2eaa8c/Testing/Duck.Testing.AppHost/Program.cs#L229-L240)に資源登録用の `AddPublishedContainer(...)` があり、[既存の起動点](https://github.com/ibis-ssl/Duck/blob/c332c2d9d40d9dcd03e47b6d5ea42ef75f2eaa8c/Testing/Duck.Testing.AppHost/Program.cs#L1295)は `builder.Build().Run()`。 | 検証済み設定を使って資源を登録する案。設定の受渡し処理と呼出関数は未実装・未決定。 |
+
 ## 既存構成との接続
 
 既存実装では [RuntimeHost の起動](../../Tracker/Tracker.RuntimeHost/Program.cs)が設定を読み、[サービス登録](../../Tracker/Tracker.RuntimeHost/RuntimeHostServiceCollectionExtensions.cs)で型へ結び付け、`ValidateOnStart` を設定している。[起動手順](../../scripts/start-duck-simulation.cs)は RuntimeHost または開発用転送の配布物と AppHost を用意してから AppHost を起動する。そのため、構成の選択と検証を AppHost 内に閉じ込めない。
@@ -190,17 +202,15 @@ includes:
 
 上の例では出力先とパケット内の識別値も分けた。別名だけでは通信競合は解消しない。複数の送信者が同じ受信先を共有できる既存の通信契約と、排他的な待受先は区別し、Duck 側で判定する。複数受信の成立を本設計書だけで実証したとは扱わない。
 
-## Duck 側の変換と検証
+## Duck 固有の変換・検証
 
-Duck 側は `ResolvedConfiguration` を `DuckConfigurationValidator` に渡す。既存の `IOptions<T>` の既定値、型への変換、`RuntimeTrackerConfigurationResolver` と共通の有効値検証を通し、Aspire 型を含まない `ValidatedDuckPlan` を作る。初版の種別表は `duck.runtime`、`duck.development.base`、`duck.development.comparison` の明示登録とし、未登録の種別は拒否する。外部サービスの網羅的な定義方式は追加しない。
+Duck 固有の変換・検証では `ResolvedConfiguration` を提案型 `DuckConfigurationValidator` に渡す。既存の `IOptions<T>` の既定値、型への変換、`RuntimeTrackerConfigurationResolver` と共通の有効値検証を通し、Aspire 型を含まない `ValidatedDuckPlan` を作る。初版の種別表は `duck.runtime`、`duck.development.base`、`duck.development.comparison` の明示登録とし、未登録の種別は拒否する。外部サービスの網羅的な定義方式は追加しない。検証関数の名前は未決定であり、既存関数として扱わない。
 
 既存の `ValidateOnStart` をライブラリへ移さず、Duck 側で同じ検証関数を事前検証にも使う。`IOptions<T>.Value` を起動前に全件評価し、既存の遅延解決で初めて見つかる不正も計画の段階で検出する。検証のために UDP ソケットやサービスを作らない。
 
 ## Duck 単体と AppHost の起動順
 
-![Duck の設定合成と単体・開発の起動経路](duck-configuration-composition-startup.dio.svg)
-
-図は未実装の設計案です。矢印は設定と計画の受け渡し順を示します。単体では RuntimeHost が、開発では起動手順が確認コマンドを通じて、合成と検証を呼び出します。合成や検証に失敗した場合は起動計画を渡しません。
+冒頭の図はこの節の起動順を全体像として示します。以下では、本番単体と開発用 AppHost の順序を詳しく説明します。
 
 ### 本番の単体
 
