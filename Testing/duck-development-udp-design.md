@@ -247,19 +247,22 @@ Windows と Docker Desktop の固定構成では、先行版の標準起動で�
 | 処理 | 関数 | 説明 |
 | --- | --- | --- |
 | 固定入力を読み取り検査 | [`InspectPlan`](https://github.com/ibis-ssl/Duck/blob/9a8fdf2dc28568cab28608d1477234205956feab/scripts/start-duck-simulation.cs#L61) | Proto と Docker を読み取り検査する。 |
+| 初期計画を再照合 | [`ConfirmMatchPreparationAsync`](https://github.com/ibis-ssl/Duck/blob/9a8fdf2dc28568cab28608d1477234205956feab/scripts/start-duck-simulation.cs#L453) | 不足がない場合も読み取り検査を繰り返し、初期計画と異なれば停止する。 |
 | 取得・配置計画を提示 | [`ConfirmMatchPreparationAsync`](https://github.com/ibis-ssl/Duck/blob/9a8fdf2dc28568cab28608d1477234205956feab/scripts/start-duck-simulation.cs#L453) | 不足時に取得元・固定値・配置先を示す。 |
 | 計画を再照合 | [`ConfirmMatchPreparationAsync`](https://github.com/ibis-ssl/Duck/blob/9a8fdf2dc28568cab28608d1477234205956feab/scripts/start-duck-simulation.cs#L453) | 利用者の `OK` の後で計画が変わっていないかを確認する。 |
 | 不足分を取得・配置 | [`PrepareMatchInputsAsync`](https://github.com/ibis-ssl/Duck/blob/9a8fdf2dc28568cab28608d1477234205956feab/scripts/start-duck-simulation.cs#L426) | 承認した不足分だけを取得・配置する。 |
-| Proto・Docker 全件を読み取り再照合 | [`InspectPlan`](https://github.com/ibis-ssl/Duck/blob/9a8fdf2dc28568cab28608d1477234205956feab/scripts/start-duck-simulation.cs#L61) | 不足・差異・照合不能があれば停止する。 |
-| ビルド前の補助ファイル確認 | [`FixedAutoRefGameLogAgent.EnsureAsync`](https://github.com/ibis-ssl/Duck/blob/9a8fdf2dc28568cab28608d1477234205956feab/scripts/start-duck-simulation.cs#L2061) | 標準試合用の AutoRef 補助ファイルを確認する。 |
-| ビルド前の補助ファイル確認 | [`FixedCm4TransportHelper.EnsureAsync`](https://github.com/ibis-ssl/Duck/blob/9a8fdf2dc28568cab28608d1477234205956feab/scripts/start-duck-simulation.cs#L2327) | 標準試合用の CM4 補助実行物を確認する。 |
+| 準備後に Proto・Docker 全件を再照合 | [`InspectPlan`](https://github.com/ibis-ssl/Duck/blob/9a8fdf2dc28568cab28608d1477234205956feab/scripts/start-duck-simulation.cs#L61) | 承認済み参照の追加だけを許し、不足・差異・照合不能があれば停止する。 |
+| ビルド前の補助ファイル確認 | [`FixedAutoRefGameLogAgent.EnsureAsync`](https://github.com/ibis-ssl/Duck/blob/9a8fdf2dc28568cab28608d1477234205956feab/scripts/start-duck-simulation.cs#L2061) | 照合済みの AutoRef 補助ファイルを再利用し、欠落・不一致なら生成と検証を行う。失敗時は停止する。 |
+| ビルド前の補助ファイル確認 | [`FixedCm4TransportHelper.EnsureAsync`](https://github.com/ibis-ssl/Duck/blob/9a8fdf2dc28568cab28608d1477234205956feab/scripts/start-duck-simulation.cs#L2327) | 照合済みの CM4 補助実行物を再利用し、欠落・不一致なら生成と検証を行う。失敗時は停止する。 |
+| AppHost をビルド | [`FixedAutoRefGameLogAgent.BuildAppHostAsync`](https://github.com/ibis-ssl/Duck/blob/9a8fdf2dc28568cab28608d1477234205956feab/scripts/start-duck-simulation.cs#L2249) | 補助ファイルの確認に成功した後にビルドする。 |
 | ビルド後の出力確認 | [`FixedAutoRefGameLogAgent.EnsureAppHostOutputAsync`](https://github.com/ibis-ssl/Duck/blob/9a8fdf2dc28568cab28608d1477234205956feab/scripts/start-duck-simulation.cs#L2164) | AppHost が使う出力を照合し、必要なら修復する。 |
+| AppHost を起動 | [`Launcher.RunLoggedAsync`](https://github.com/ibis-ssl/Duck/blob/9a8fdf2dc28568cab28608d1477234205956feab/scripts/start-duck-simulation.cs#L1822) | 起動前の確認を通過した後、AppHost を起動して出力を記録する。 |
 
 図は標準の `--play-match` が対象。Windows 診断は `--prepare-missing` を指定した場合に診断用の固定参照で承認付き準備を行う。診断単独の起動は図の承認付き準備を通らない。
 
 起動時に Git の版と実行 ID を記録する。取得前に AppHost の実効タグと Docker の接続先を照合する。設定を確定できなければ停止し、確定したタグを起動引数に渡す。不足があるときは、取得元・固定値・配置先・接続先を一括表示し、対話端末での `OK` の後に計画を再照合する。拒否、入力終了、非対話、計画の変更があれば取得前に停止する。
 
-固定コミットは公式 HTTPS URL から隔離領域に取得し、まとめて照合してから配置する。画像は取得直前にも不足一覧と参照を照合し、承認画面と同じ参照で不足分だけを取得する。取得後は Linux/amd64 の個別ダイジェストを確認する。起動前に Proto と Docker の全件を読み取り専用で再照合する。不足・差異・照合不能があれば停止する。Docker 参照の変化は、今回取得した固定参照の追加だけを許す。取得・配置・清掃に失敗した場合や照合できない場合は停止する。
+固定コミットは公式 HTTPS URL から隔離領域に取得し、まとめて照合してから配置する。画像は取得直前にも不足一覧と参照を照合し、承認画面と同じ参照で不足分だけを取得する。取得後は Linux/amd64 の個別ダイジェストを確認する。取得・配置を行った場合は、起動前に Proto と Docker の全件を読み取り専用で再照合する。不足・差異・照合不能があれば停止する。Docker 参照の変化は、今回取得した固定参照の追加だけを許す。取得・配置・清掃に失敗した場合や照合できない場合は停止する。
 
 | 起動経路 | 対象 | 取得に使う参照 |
 | --- | --- | --- |
