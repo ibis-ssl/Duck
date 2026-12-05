@@ -123,4 +123,4 @@ dotnet run --file scripts/start-duck-simulation.cs -- --persistent --stack-id du
 dotnet run --file scripts/start-duck-simulation.cs -- --stop-persistent --stack-id duck-local-dev
 ```
 
-この手順はbase simulationとTrackerのローカル確認用です。Game Controllerのmatch設定とUI操作は手動です。Auto-refereeテストは今後の用途で、まだ実装・検証していません。
+この手順は base 構成のシミュレーションで Tracker を手元で確認するためのものです。Game Controller の試合設定と UI 操作は手動です。Auto-referee テストは今後の用途で、まだ実装・検証していません。
