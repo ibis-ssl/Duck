@@ -22,9 +22,14 @@ class PublishContractTests(unittest.TestCase):
   apphost=self.root/"Testing/Duck.Testing.AppHost"; apphost.mkdir(parents=True)
   apphost.joinpath("Program.cs").write_text("\n".join(m.APPHOST_PROGRAM_FRAGMENTS+[m.APPHOST_REGISTRATION_CALL, 'builder.Configuration["Testing:Crane:ImageTag"] ?? (testingMode == "match" ? "scenario-develop" : FixedMatchDocker.CraneTag)', 'builder.Configuration["Testing:Cm4Sim:ImageTag"] ?? FixedMatchDocker.Cm4Tag;']),encoding="utf-8")
   shared=self.root/"scripts"; shared.mkdir()
-  shared.joinpath("start-duck-simulation.cs").write_text('internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d"; internal const string Cm4Tag = "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a"; internal const string GameControllerReference = "robocupssl/ssl-game-controller:3.20.3";',encoding="utf-8")
+  shared.joinpath("start-duck-simulation.cs").write_text('internal static class FixedMatchDocker { internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d"; internal const string Cm4Tag = "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a"; internal const string GameControllerReference = "robocupssl/ssl-game-controller:3.20.3"; }',encoding="utf-8")
   match_pin_fragments=[f'.WithImageSHA256("{digest}")' for digest in m.MATCH_IMAGE_PINS.values()]
-  apphost.joinpath("BaseSimulationResourceRegistration.cs").write_text("\n".join(["internal sealed record BaseSimulationRegistrationOptions(",m.APPHOST_REGISTRATION_OPTION_ORDER,*m.APPHOST_REGISTRATION_FRAGMENTS,'options.MatchMode ? "robocupssl/ssl-game-controller:latest" : FixedMatchDocker.GameControllerReference',*match_pin_fragments]),encoding="utf-8")
+  apphost.joinpath("BaseSimulationResourceRegistration.cs").write_text("\n".join(["internal sealed record BaseSimulationRegistrationOptions(",m.APPHOST_REGISTRATION_OPTION_ORDER,*m.APPHOST_REGISTRATION_FRAGMENTS,'options.MatchMode ? "robocupssl/ssl-game-controller:latest" : FixedMatchDocker.GameControllerReference',
+   'ghcr.io/ibis-ssl/crane:{options.CraneImageTag}',
+   'ghcr.io/ibis-ssl/orion-cm4-sim:{options.Cm4SimulatorImageTag}',
+   'options.MatchMode ? "robocupssl/ssl-game-controller:latest" : FixedMatchDocker.GameControllerReference',
+   'options.MatchMode ? "robocupssl/ssl-game-controller:latest" : FixedMatchDocker.GameControllerReference',
+   *match_pin_fragments]),encoding="utf-8")
   images={}
   commits={"framework-simulator":"a52b6bdecd97a277544dd6f275afbf4483781e12","orion-cm4-sim":"d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a"}
   for key,(ref,digest,media,plats,others) in m.LOCK.items():
@@ -86,6 +91,27 @@ class PublishContractTests(unittest.TestCase):
   actual.write_text(source.replace('Cm4Tag = "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a"','Cm4Tag = "latest"'),encoding="utf-8")
   errors=[]; m._check_apphost_definitions(self.root,errors)
   self.assertTrue(any("FixedMatchDocker.Cm4Tag" in error for error in errors))
+ def test_rejects_fixed_tag_with_trailing_space(self):
+  actual=self.root/"scripts/start-duck-simulation.cs"
+  source=actual.read_text(encoding="utf-8")
+  actual.write_text(source.replace('Cm4Tag = "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a"','Cm4Tag = "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a "'),encoding="utf-8")
+  errors=[]; m._check_apphost_definitions(self.root,errors)
+  self.assertTrue(any("FixedMatchDocker.Cm4Tag" in error for error in errors))
+ def test_rejects_decoy_fixed_constants_outside_linked_class(self):
+  actual=self.root/"scripts/start-duck-simulation.cs"
+  source=actual.read_text(encoding="utf-8")
+  source=source.replace('internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d";', 'internal const string CraneTag = "wrong";')
+  source += '\nclass Decoy { internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d"; }'
+  actual.write_text(source,encoding="utf-8")
+  errors=[]; m._check_apphost_definitions(self.root,errors)
+  self.assertTrue(any("FixedMatchDocker.CraneTag" in error for error in errors))
+ def test_rejects_one_wrong_game_controller_registration(self):
+  actual=self.root/"Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs"
+  source=actual.read_text(encoding="utf-8")
+  source=source.replace('options.MatchMode ? "robocupssl/ssl-game-controller:latest" : FixedMatchDocker.GameControllerReference', '"robocupssl/ssl-game-controller:latest"', 1)
+  actual.write_text(source,encoding="utf-8")
+  errors=[]; m._check_apphost_definitions(self.root,errors)
+  self.assertTrue(any("image参照式の数が不一致" in error for error in errors))
  def test_rejects_shared_game_controller_reference_mutation(self):
   actual=self.root/"scripts/start-duck-simulation.cs"
   source=actual.read_text(encoding="utf-8")

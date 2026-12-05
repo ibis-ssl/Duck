@@ -154,7 +154,6 @@ def _check_apphost_definitions(repo_root: pathlib.Path, errors: list[str]) -> No
 
     compact_program = re.sub(r"\s+", "", program)
     compact_registration = re.sub(r"\s+", "", registration)
-    compact_shared = re.sub(r"\s+", "", shared_images)
     for fragment in APPHOST_PROGRAM_FRAGMENTS:
         if fragment not in program:
             errors.append(f"Program.csの固定AppHost参照がありません: {fragment}")
@@ -163,10 +162,24 @@ def _check_apphost_definitions(repo_root: pathlib.Path, errors: list[str]) -> No
         "Cm4Tag": "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a",
         "GameControllerReference": "robocupssl/ssl-game-controller:3.20.3",
     }
-    for name, value in fixed_defaults.items():
-        declaration = f'internalconststring{name}="{value}";'
-        if declaration not in compact_shared:
-            errors.append(f"FixedMatchDocker.{name}の固定値がありません: {value}")
+    class_match = re.search(r"\bclass\s+FixedMatchDocker\b[^\{]*\{", shared_images)
+    if class_match is None:
+        errors.append("リンクされたFixedMatchDockerクラスがありません")
+        fixed_body = ""
+    else:
+        depth = 1
+        end = class_match.end()
+        while end < len(shared_images) and depth:
+            depth += (shared_images[end] == "{") - (shared_images[end] == "}")
+            end += 1
+        fixed_body = shared_images[class_match.end():end - 1]
+    for name, expected in fixed_defaults.items():
+        declarations = re.findall(rf"\b(?:internal|private|public|protected)?\s*const\s+string\s+{name}\s*=\s*\"([^\"]*)\"\s*;", fixed_body)
+        if declarations != [expected]:
+            errors.append(f"FixedMatchDocker.{name} must have exactly one fixed value {expected!r}")
+
+    compact_program = re.sub(r"\s+", "", program)
+    compact_registration = re.sub(r"\s+", "", registration)
     expected_program = [
         'builder.Configuration["Testing:Crane:ImageTag"]??(testingMode=="match"?"scenario-develop":FixedMatchDocker.CraneTag)',
         'builder.Configuration["Testing:Cm4Sim:ImageTag"]??FixedMatchDocker.Cm4Tag;',
@@ -174,8 +187,15 @@ def _check_apphost_definitions(repo_root: pathlib.Path, errors: list[str]) -> No
     for expression in expected_program:
         if expression not in compact_program:
             errors.append(f"Program.csの固定image参照式がありません: {expression}")
-    if 'options.MatchMode?"robocupssl/ssl-game-controller:latest":FixedMatchDocker.GameControllerReference' not in compact_registration:
-        errors.append("共通登録処理のGame Controller mode別固定参照式がありません")
+    required_registration_expressions = {
+        'ghcr.io/ibis-ssl/crane:{options.CraneImageTag}': 1,
+        'ghcr.io/ibis-ssl/orion-cm4-sim:{options.Cm4SimulatorImageTag}': 1,
+        'options.MatchMode ? "robocupssl/ssl-game-controller:latest" : FixedMatchDocker.GameControllerReference': 3,
+    }
+    for expression, count in required_registration_expressions.items():
+        actual_count = registration.count(expression)
+        if actual_count != count:
+            errors.append(f"共通登録処理のimage参照式の数が不一致です: {expression} expected={count} actual={actual_count}")
     if APPHOST_REGISTRATION_CALL not in compact_program:
         errors.append("Program.csから共通登録処理へのimage tag引数接続が一致しません")
     if APPHOST_REGISTRATION_OPTION_ORDER not in compact_registration:
