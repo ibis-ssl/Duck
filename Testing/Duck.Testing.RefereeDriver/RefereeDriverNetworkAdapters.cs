@@ -125,6 +125,12 @@ public interface IGameControllerWebSocketTransport
 {
     Task SendJsonAsync(Uri endpoint, string json, CancellationToken cancellationToken);
 
+    Task<bool> SendJsonAsync(
+        Uri endpoint,
+        string json,
+        Func<CancellationToken, Task<bool>> validateAfterInitialOutput,
+        CancellationToken cancellationToken) => Task.FromResult(false);
+
     Task<GameControllerContinuationState?> ReadContinuationStateAsync(
         Uri endpoint, CancellationToken cancellationToken);
 
@@ -159,6 +165,28 @@ public static class GameControllerWebSocketTransportOperations
         {
             _ = await ReceiveTextMessageAsync(socket, cancellationToken).ConfigureAwait(false);
             await SendTextMessageAsync(socket, json, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            await CloseOutputGracefullyAsync(socket).ConfigureAwait(false);
+        }
+    }
+
+    public static async Task<bool> SendJsonAsync(
+        Func<Uri, CancellationToken, Task<WebSocket>> connect,
+        Uri endpoint,
+        string json,
+        Func<CancellationToken, Task<bool>> validateAfterInitialOutput,
+        CancellationToken cancellationToken)
+    {
+        using var socket = await connect(endpoint, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            _ = await ReceiveTextMessageAsync(socket, cancellationToken).ConfigureAwait(false);
+            if (!await validateAfterInitialOutput(cancellationToken).ConfigureAwait(false))
+                return false;
+            await SendTextMessageAsync(socket, json, cancellationToken).ConfigureAwait(false);
+            return true;
         }
         finally
         {
@@ -333,6 +361,13 @@ public sealed class GameControllerWebSocketControlClient : IGameControllerContro
             cancellationToken);
     }
 
+    public Task<bool> SendContinueActionAsync(
+        GameControllerContinueAction action,
+        Func<CancellationToken, Task<bool>> validateAfterInitialOutput,
+        CancellationToken cancellationToken) =>
+        transport.SendJsonAsync(endpoint, CreateContinueActionMessage(action),
+            validateAfterInitialOutput, cancellationToken);
+
     public Task<bool?> ReadAutoContinueAsync(CancellationToken cancellationToken) =>
         transport.ReadAutoContinueAsync(endpoint, cancellationToken);
 
@@ -401,6 +436,14 @@ public sealed class GameControllerWebSocketControlClient : IGameControllerContro
             string json,
             CancellationToken cancellationToken) =>
             GameControllerWebSocketTransportOperations.SendJsonAsync(ConnectAsync, endpoint, json, cancellationToken);
+
+        public Task<bool> SendJsonAsync(
+            Uri endpoint,
+            string json,
+            Func<CancellationToken, Task<bool>> validateAfterInitialOutput,
+            CancellationToken cancellationToken) =>
+            GameControllerWebSocketTransportOperations.SendJsonAsync(
+                ConnectAsync, endpoint, json, validateAfterInitialOutput, cancellationToken);
 
         public Task<bool?> ReadAutoContinueAsync(Uri endpoint, CancellationToken cancellationToken) =>
             GameControllerWebSocketTransportOperations.ReadAutoContinueAsync(ConnectAsync, endpoint, cancellationToken);

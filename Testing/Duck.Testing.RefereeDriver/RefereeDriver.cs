@@ -171,6 +171,15 @@ public interface IGameControllerControlClient
     Task SendContinueActionAsync(
         GameControllerContinueAction action,
         CancellationToken cancellationToken);
+
+    async Task<bool> SendContinueActionAsync(
+        GameControllerContinueAction action,
+        Func<CancellationToken, Task<bool>> validateAfterInitialOutput,
+        CancellationToken cancellationToken)
+    {
+        await SendContinueActionAsync(action, cancellationToken).ConfigureAwait(false);
+        return true;
+    }
 }
 
 public sealed class RefereeDriverFixture
@@ -756,7 +765,8 @@ public sealed class RefereeDriverFixture
 
             scoreDifferenceCandidate = candidate == GameControllerContinueAction.EndGame &&
                 IsScoreDifferenceEndGameCandidate(observation with { ApiStageTimeLeft = actionContext.StageTimeLeft });
-            if (scoreDifferenceCandidate && !ContinuationScoreContextMatches(actionContext, observation))
+            if (scoreDifferenceCandidate &&
+                !ContinuationScoreContextMatches(actionContext, observation))
             {
                 Report("score_end_game_blocked", "pre_send_scores_missing_or_mismatched", observation,
                     actionContext, candidate, deduplicateState: true);
@@ -780,7 +790,9 @@ public sealed class RefereeDriverFixture
                 {
                     EnsureNewerSnapshot(lastSnapshot, latest.Udp, "POST_GAME");
                     return new(RefereeMatchTerminationKind.PostGame, latest.Udp,
-                        pendingEndGameCause ?? RefereeMatchTerminationCause.Unknown);
+                        pendingEndGameCause ?? (scoreDifferenceCandidate
+                            ? RefereeMatchTerminationCause.ScoreDifference
+                            : RefereeMatchTerminationCause.ClockExpiry));
                 }
 
                 var latestContinuation = latest.ApiContinuation;
@@ -810,9 +822,14 @@ public sealed class RefereeDriverFixture
                     continue;
                 }
 
+                var latestScoreDifferenceCandidate = candidate == GameControllerContinueAction.EndGame &&
+                    IsScoreDifferenceEndGameCandidate(latestDecisionObservation);
                 if (candidate == GameControllerContinueAction.EndGame &&
-                    (!ContinuationScoreContextMatches(actionContext, latestDecisionObservation) ||
-                     !ContinuationScoreContextMatches(latestContinuation, latestDecisionObservation)))
+                    (latestScoreDifferenceCandidate &&
+                        (!ContinuationScoreContextMatches(actionContext, latestDecisionObservation) ||
+                         !ContinuationScoreContextMatches(latestContinuation, latestDecisionObservation)) ||
+                     !ContinuationActionContextMatches(actionContext, latestDecisionObservation) ||
+                     !ContinuationActionContextMatches(latestContinuation, latestDecisionObservation)))
                 {
                     Report("score_end_game_blocked", "pre_send_scores_missing_or_mismatched",
                         latestDecisionObservation, latestContinuation, candidate, deduplicateState: true);
@@ -841,6 +858,7 @@ public sealed class RefereeDriverFixture
             {
                 Report("force_start_context_mismatch_observed", "api_force_start_context_mismatch_after_recheck", observation,
                     actionContext, candidate, deduplicateState: true);
+                continue;
             }
 
             var actionName = ToGameControllerActionName(candidate.Value);
@@ -859,14 +877,103 @@ public sealed class RefereeDriverFixture
                 continue;
             }
 
-            var attemptKey = $"{candidate}:{observation.Udp.CommandCounter}:{observation.ApiStage}";
-            if (!attemptedActions.Add(attemptKey))
+            var socketBoundaryTerminal = (RefereeMatchTerminationResult?)null;
+            async Task<bool> ValidateAtSocketBoundaryAsync(CancellationToken token)
             {
-                if (isForceStartBoundary)
-                    Report(isForceStartAction ? "force_start_blocked" : "continuation_action_blocked",
-                        "action_already_attempted_for_counter", observation,
-                        actionContext, candidate, deduplicateState: true);
-                continue;
+                if (candidate != GameControllerContinueAction.EndGame && !isForceStartAction)
+                {
+                    return true;
+                }
+
+                var latest = await lifecycleObservations.WaitForNextAsync(observation.RequestSequence, token)
+                    .ConfigureAwait(false);
+                if (latest.RequestSequence <= observation.RequestSequence)
+                    throw new InvalidOperationException("Game Controller socket-boundary observation sequence did not advance.");
+                requestSequence = latest.RequestSequence;
+                EnsureNonRegressingSnapshot(observation.Udp, latest.Udp);
+                if (latest.Udp.Stage == Referee.Types.Stage.PostGame)
+                {
+                    EnsureNewerSnapshot(observation.Udp, latest.Udp, "POST_GAME");
+                    socketBoundaryTerminal = new(RefereeMatchTerminationKind.PostGame, latest.Udp,
+                        pendingEndGameCause ?? (candidate == GameControllerContinueAction.EndGame
+                            ? scoreDifferenceCandidate
+                                ? RefereeMatchTerminationCause.ScoreDifference
+                                : RefereeMatchTerminationCause.ClockExpiry
+                            : RefereeMatchTerminationCause.Unknown));
+                    lastSnapshot = latest.Udp;
+                    return false;
+                }
+
+                var latestContinuation = latest.ApiContinuation;
+                if (!IsNewerSnapshot(observation.Udp, latest.Udp) ||
+                    !IsAlignedLifecycleObservation(latest) || latestContinuation is null ||
+                    !IsCurrentContinuationContext(latestContinuation, latest))
+                {
+                    lastSnapshot = latest.Udp;
+                    return false;
+                }
+
+                var latestDecision = latest with { ApiStageTimeLeft = latestContinuation.StageTimeLeft };
+                var latestAction = SelectNormalMatchContinueAction(latestDecision);
+                if (candidate == GameControllerContinueAction.EndGame)
+                {
+                    if (latestAction != GameControllerContinueAction.EndGame)
+                    {
+                        lastSnapshot = latest.Udp;
+                        return false;
+                    }
+                    var latestIsScoreEnd = IsScoreDifferenceEndGameCandidate(latestDecision);
+                    if (latestIsScoreEnd &&
+                        !ContinuationScoreContextMatches(latestContinuation, latestDecision))
+                    {
+                        lastSnapshot = latest.Udp;
+                        return false;
+                    }
+                    if (!ContinuationActionContextMatches(latestContinuation, latestDecision))
+                    {
+                        lastSnapshot = latest.Udp;
+                        return false;
+                    }
+                    scoreDifferenceCandidate = latestIsScoreEnd;
+                    pendingEndGameCause = latestIsScoreEnd
+                        ? RefereeMatchTerminationCause.ScoreDifference
+                        : RefereeMatchTerminationCause.ClockExpiry;
+                }
+                else if (latestAction != GameControllerContinueAction.ForceStart ||
+                         !IsCurrentForceStartContext(latestContinuation, latestDecision))
+                {
+                    lastSnapshot = latest.Udp;
+                    return false;
+                }
+
+                var latestActionName = ToGameControllerActionName(candidate.Value);
+                if (!latestContinuation.ContinueActions.Any(action =>
+                        action.Type == latestActionName && action.ForTeam == "UNKNOWN" &&
+                        action.State == "READY_MANUAL" && !action.HasContinuationIssues))
+                {
+                    lastSnapshot = latest.Udp;
+                    return false;
+                }
+
+                observation = latestDecision;
+                actionContext = latestContinuation;
+                lastSnapshot = latest.Udp;
+                var attemptKey = $"{candidate}:{observation.Udp.CommandCounter}:{observation.ApiStage}";
+                if (!attemptedActions.Add(attemptKey))
+                    return false;
+                return true;
+            }
+
+            if (candidate is not GameControllerContinueAction.EndGame && !isForceStartAction)
+            {
+                var attemptKey = $"{candidate}:{observation.Udp.CommandCounter}:{observation.ApiStage}";
+                if (!attemptedActions.Add(attemptKey))
+                {
+                    if (isForceStartBoundary)
+                        Report("continuation_action_blocked", "action_already_attempted_for_counter", observation,
+                            actionContext, candidate, deduplicateState: true);
+                    continue;
+                }
             }
 
             if (isForceStartAction)
@@ -874,8 +981,12 @@ public sealed class RefereeDriverFixture
                     candidate, observation.Udp.CommandCounter);
             try
             {
-                await controlClient.SendContinueActionAsync(candidate.Value,
-                    maximumDurationCancellation.Token).ConfigureAwait(false);
+                var wasSent = await controlClient.SendContinueActionAsync(candidate.Value,
+                    ValidateAtSocketBoundaryAsync, maximumDurationCancellation.Token).ConfigureAwait(false);
+                if (socketBoundaryTerminal is { } terminal)
+                    return terminal;
+                if (!wasSent)
+                    continue;
                 if (candidate == GameControllerContinueAction.EndGame)
                     pendingEndGameCause = scoreDifferenceCandidate
                         ? RefereeMatchTerminationCause.ScoreDifference
@@ -1032,21 +1143,31 @@ public sealed class RefereeDriverFixture
         return continuation.Command == observation.ApiCommand &&
             continuation.Phase == observation.ApiPhase &&
             continuation.Stage == observation.ApiStage &&
-            continuation.BlueScore == udp.BlueScore &&
-            continuation.YellowScore == udp.YellowScore &&
-            udp.HasBlueTeamInfo && udp.HasYellowTeamInfo && udp.HasBlueScore && udp.HasYellowScore &&
             api is not null && api.Command == GameControllerCommandKind.Stop &&
             api.Phase == GameControllerMatchPhase.Stop && api.Stage == observation.ApiStage &&
-            api.BlueScore == udp.BlueScore && api.YellowScore == udp.YellowScore &&
-            HasReadyManualEndGame(continuation);
+            HasReadyManualEndGame(continuation) &&
+            continuation.BlueScore == udp.BlueScore && continuation.YellowScore == udp.YellowScore &&
+            udp.HasBlueTeamInfo && udp.HasYellowTeamInfo && udp.HasBlueScore && udp.HasYellowScore &&
+            api.BlueScore == udp.BlueScore && api.YellowScore == udp.YellowScore;
     }
+
+    private static bool ContinuationActionContextMatches(
+        GameControllerContinuationState continuation,
+        RefereeLifecycleObservation observation) =>
+        continuation.Command == observation.ApiCommand && continuation.Phase == observation.ApiPhase &&
+        continuation.Stage == observation.ApiStage && observation.ApiSnapshot is { } api &&
+        api.Command == GameControllerCommandKind.Stop && api.Phase == GameControllerMatchPhase.Stop &&
+        api.Stage == observation.ApiStage && HasReadyManualEndGame(continuation);
 
     // The GC API rounds stageTimeLeft to whole seconds. The referee packet retains microseconds;
     // when present, its sign is the authoritative distinction between a live clock and expiry.
     private static TimeSpan? GetTerminationStageTimeLeft(RefereeLifecycleObservation observation) =>
         observation.Udp.StageTimeLeftMicroseconds is { } microseconds
             ? TimeSpan.FromTicks(Math.Sign(microseconds))
-            : observation.ApiStageTimeLeft;
+            : observation.Udp.Stage == Referee.Types.Stage.NormalSecondHalf &&
+              observation.ApiStageTimeLeft == TimeSpan.Zero
+                ? null
+                : observation.ApiStageTimeLeft;
 
     private static bool HasReadyManualEndGame(GameControllerContinuationState? continuation) =>
         continuation?.ContinueActions.Any(action =>

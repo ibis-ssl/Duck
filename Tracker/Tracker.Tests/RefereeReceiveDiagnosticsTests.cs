@@ -36,6 +36,41 @@ public sealed class RefereeReceiveDiagnosticsTests
             Assert.True(snapshot.HasBlueTeamInfo);
             Assert.Equal(0u, snapshot.BlueScore);
             Assert.Equal(0u, snapshot.YellowScore);
+            Assert.Null(snapshot.StageTimeLeftMicroseconds);
+        }
+        finally
+        {
+            await cancellation.CancelAsync();
+            try { await run.WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        }
+    }
+
+    [Fact]
+    public async Task RefereeReceiveServicePreservesMeasuredStageTimeLeftMicroseconds()
+    {
+        var clock = new ReceiveTestClock();
+        var diagnostics = new ServiceReceiveDiagnostics(
+            new ResourceDiagnosticIdentity("run-03c", "referee-driver", new string('c', 64), 1), clock);
+        var endpoint = new IPEndPoint(IPAddress.Parse("192.0.2.12"), 11003);
+        var receiver = new ScriptedReceiver(clock, endpoint, CreatePacket(9).ToByteArray());
+        await using var service = new RefereeReceiveService(receiver, diagnostics, _ => new global::Referee
+        {
+            Command = global::Referee.Types.Command.Stop,
+            CommandCounter = 9,
+            Stage = global::Referee.Types.Stage.NormalSecondHalf,
+            StageTimeLeft = 400_000,
+            Blue = new() { Name = "blue", Score = 10 },
+            Yellow = new() { Name = "yellow", Score = 8 },
+        });
+        using var cancellation = new CancellationTokenSource();
+        var run = service.RunAsync(cancellation.Token);
+        try
+        {
+            var snapshot = await service.WaitForChangeAsync(null, cancellation.Token)
+                .AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.Equal(400_000, snapshot.StageTimeLeftMicroseconds);
         }
         finally
         {

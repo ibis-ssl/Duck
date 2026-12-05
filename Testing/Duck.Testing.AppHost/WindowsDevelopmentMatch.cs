@@ -831,6 +831,32 @@ internal sealed class RecordingGameControllerControlClient(
             throw;
         }
     }
+
+    public async Task<bool> SendContinueActionAsync(
+        GameControllerContinueAction action,
+        Func<CancellationToken, Task<bool>> validateAfterInitialOutput,
+        CancellationToken cancellationToken)
+    {
+        var evidence = diagnostics.BeginAction(action);
+        if (evidence is null)
+            return await inner.SendContinueActionAsync(action, validateAfterInitialOutput, cancellationToken);
+        try
+        {
+            var sent = await inner.SendContinueActionAsync(action, validateAfterInitialOutput, cancellationToken);
+            diagnostics.CompleteAction(evidence, sent ? "send_completed_locally" : "send_skipped_after_socket_recheck");
+            return sent;
+        }
+        catch (OperationCanceledException exception)
+        {
+            diagnostics.CompleteAction(evidence, "send_canceled_outcome_unknown", exception.GetType().Name);
+            throw;
+        }
+        catch (Exception exception)
+        {
+            diagnostics.CompleteAction(evidence, "send_failed_outcome_unknown", exception.GetType().Name);
+            throw;
+        }
+    }
 }
 
 internal sealed class RecordingRefereeCommandSource(
