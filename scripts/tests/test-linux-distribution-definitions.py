@@ -23,7 +23,27 @@ class PublishContractTests(unittest.TestCase):
   apphost.joinpath("Program.cs").write_text("\n".join(m.APPHOST_PROGRAM_FRAGMENTS+[m.APPHOST_REGISTRATION_CALL, 'builder.Configuration["Testing:Crane:ImageTag"] ?? (testingMode == "match" ? "scenario-develop" : FixedMatchDocker.CraneTag)', 'builder.Configuration["Testing:Cm4Sim:ImageTag"] ?? FixedMatchDocker.Cm4Tag;']),encoding="utf-8")
   shared=self.root/"scripts"; shared.mkdir()
   shared.joinpath("start-duck-simulation.cs").write_text('internal static class FixedMatchDocker { internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d"; internal const string Cm4Tag = "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a"; internal const string GameControllerReference = "robocupssl/ssl-game-controller:3.20.3"; }',encoding="utf-8")
-  match_pin_fragments=[f'.WithImageSHA256("{digest}")' for digest in m.MATCH_IMAGE_PINS.values()]
+  launcher_images=[
+   ("simulator",'"ghcr.io/ibis-ssl/framework-simulatorcli:latest"',"framework-simulator"),
+   ("cm4-sim",'$"ghcr.io/ibis-ssl/orion-cm4-sim:{Cm4Tag}"',"orion-cm4-sim"),
+   ("game-controller",'"robocupssl/ssl-game-controller:latest"',"game-controller"),
+   ("crane",'"ghcr.io/ibis-ssl/crane:scenario-develop"',"crane"),
+   ("tigers-blue",'"tigersmannheim/sumatra:latest"',"sumatra"),
+   ("autoref-tigers",'"tigersmannheim/auto-referee:latest"',"tigers-auto-referee"),
+   ("ssl-log-recorder",'"robocupssl/ssl-log-recorder:latest"',"ssl-log-recorder"),
+  ]
+  image_fragments=[]
+  for service,reference,key in launcher_images:
+   root_ref,digest,_,platforms,_=m.LOCK[key]
+   amd64=next(row[2] for row in platforms if row[:2]==("linux","amd64"))
+   image_fragments.append(f'new("{service}",{reference},"{root_ref.split(":")[0]}@{digest}","{amd64}")')
+  shared.joinpath("start-duck-simulation.cs").write_text(
+   'internal static class FixedMatchDocker { internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d"; internal const string Cm4Tag = "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a"; internal const string GameControllerReference = "robocupssl/ssl-game-controller:3.20.3"; internal static object[] StandardMatchImages { get; } = [ '+', '.join(image_fragments)+' ]; }',encoding="utf-8")
+  match_pin_fragments=[]
+  for key,digest in m.MATCH_IMAGE_PINS.items():
+   consumer=m.MATCH_IMAGE_PIN_CONSUMERS[key]
+   argument=f'options.MatchMode ? "{digest}" : "34d74deee2140e9fc2b8549f156422ccc2213969e33463ed23444543c6b120d7"' if key=="tigers-auto-referee" else f'"{digest}"'
+   match_pin_fragments.append(f'{consumer}.WithImageSHA256({argument})')
   apphost.joinpath("BaseSimulationResourceRegistration.cs").write_text("\n".join(["internal sealed record BaseSimulationRegistrationOptions(",m.APPHOST_REGISTRATION_OPTION_ORDER,*m.APPHOST_REGISTRATION_FRAGMENTS,'options.MatchMode ? "robocupssl/ssl-game-controller:latest" : FixedMatchDocker.GameControllerReference',
    'ghcr.io/ibis-ssl/crane:{options.CraneImageTag}',
    'ghcr.io/ibis-ssl/orion-cm4-sim:{options.Cm4SimulatorImageTag}',
@@ -175,7 +195,34 @@ class PublishContractTests(unittest.TestCase):
   p=self.root/"Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs"; source=p.read_text(encoding="utf-8")
   p.write_text(source.replace(m.MATCH_IMAGE_PINS["crane"],"0"*64),encoding="utf-8")
   errors=[]; m._check_apphost_definitions(self.root,errors)
-  self.assertTrue(any("Match-mode image digest pin is not defined" in error for error in errors))
+  self.assertTrue(any("crane match-mode image digest pin" in error for error in errors))
+ def test_rejects_wrong_crane_registration_digest_with_correct_comment_decoy(self):
+  p=self.root/"Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs"; source=p.read_text(encoding="utf-8")
+  digest=m.MATCH_IMAGE_PINS["crane"]
+  source=source.replace(f'.WithImageSHA256("{digest}")',f'.WithImageSHA256("wrong") /* .WithImageSHA256("{digest}") */',1)
+  p.write_text(source,encoding="utf-8")
+  errors=[]; m._check_apphost_definitions(self.root,errors)
+  self.assertTrue(any("crane" in error and "digest pin" in error for error in errors))
+ def test_rejects_wrong_cm4_dcp_digest_with_correct_comment_decoy(self):
+  p=self.root/"Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs"; source=p.read_text(encoding="utf-8")
+  digest="e67b773e8b1391d755ec93d4dce30af074481fe02c1cdca21754aa1273c6223b"
+  source=source.replace(f'.WithImageSHA256("{digest}")',f'.WithImageSHA256("wrong") /* .WithImageSHA256("{digest}") */',1)
+  p.write_text(source,encoding="utf-8")
+  errors=[]; m._check_apphost_definitions(self.root,errors)
+  self.assertTrue(any("orion-cm4-sim" in error and "digest pin" in error for error in errors))
+ def test_rejects_wrong_launcher_crane_platform_digest_with_comment_decoy(self):
+  p=self.root/"scripts/start-duck-simulation.cs"; source=p.read_text(encoding="utf-8")
+  digest=m.LOCK["crane"][3][0][2]
+  bad_digest="sha256:"+"0"*64
+  source=source.replace(f'"{digest}")',f'"{bad_digest}") /* "{digest}" */',1)
+  p.write_text(source,encoding="utf-8")
+  errors=[]; m._check_apphost_definitions(self.root,errors)
+  self.assertTrue(any("crane" in error and "linux/amd64 digest" in error for error in errors))
+ def test_rejects_launcher_crane_reference_that_no_longer_matches_the_lock(self):
+  p=self.root/"scripts/start-duck-simulation.cs"; source=p.read_text(encoding="utf-8")
+  p.write_text(source.replace('new("crane","ghcr.io/ibis-ssl/crane:scenario-develop"', 'new("crane","ghcr.io/ibis-ssl/crane:latest"',1),encoding="utf-8")
+  errors=[]; m._check_apphost_definitions(self.root,errors)
+  self.assertTrue(any("crane" in error and "linux-image-lock.json" in error for error in errors))
  def test_entrypoint_must_match_published_assembly(self):
   p=self.root/m.APPS["DebugHost"]["dockerfile"]; p.write_text(p.read_text().replace("Tracker.DebugHost.dll","Wrong.dll"),encoding="utf-8")
   with self.assertRaisesRegex(m.ContractError,"ENTRYPOINT"): m.verify_contract(self.root,self.pub)

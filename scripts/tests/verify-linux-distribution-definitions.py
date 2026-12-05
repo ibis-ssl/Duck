@@ -29,10 +29,29 @@ LOCK = {
 MATCH_IMAGE_PINS = {
  "framework-simulator": "9573c7cc1551868010218394147a719a9aefb70469df1a807e85dce0f9aa5554",
  "game-controller": "2c0a03394c37541b6d4df8ec5f97207c70b6ddbe553e04bc4c049ffc58b02ef4",
+ "orion-cm4-sim": "e67b773e8b1391d755ec93d4dce30af074481fe02c1cdca21754aa1273c6223b",
  "crane": "40435ed83e7a6c4f79a029fe576f1e3c771b38f5606377b4450668ef5dd4392b",
  "sumatra": "0c05451f26aeb21bffde4c3d6858b6f441bd6bfaf8286f0ecd799241cb1fbc6c",
  "tigers-auto-referee": "96dd8417c1fcf4025ee0a20c8210954068440991989587b68ecdea7d27db6b3d",
  "ssl-log-recorder": "d7ee410736512340602baa88f03762bfc3c5b590a3f91097e5b7e0bb45b7207b",
+}
+MATCH_IMAGE_PIN_CONSUMERS = {
+ "framework-simulator": "simulatorContainer",
+ "game-controller": "gameControllerContainer",
+ "orion-cm4-sim": "standardCm4",
+ "crane": "craneContainer",
+ "sumatra": "tigers",
+ "tigers-auto-referee": "autoRef",
+ "ssl-log-recorder": "recorder",
+}
+LAUNCHER_MATCH_IMAGES = {
+ "simulator": ("framework-simulator", '"ghcr.io/ibis-ssl/framework-simulatorcli:latest"'),
+ "cm4-sim": ("orion-cm4-sim", '$"ghcr.io/ibis-ssl/orion-cm4-sim:{Cm4Tag}"'),
+ "game-controller": ("game-controller", '"robocupssl/ssl-game-controller:latest"'),
+ "crane": ("crane", '"ghcr.io/ibis-ssl/crane:scenario-develop"'),
+ "tigers-blue": ("sumatra", '"tigersmannheim/sumatra:latest"'),
+ "autoref-tigers": ("tigers-auto-referee", '"tigersmannheim/auto-referee:latest"'),
+ "ssl-log-recorder": ("ssl-log-recorder", '"robocupssl/ssl-log-recorder:latest"'),
 }
 APPHOST_PROGRAM_FRAGMENTS = [
     # 比較専用の参照と既定値はProgram.csに残る。
@@ -255,9 +274,36 @@ def _check_apphost_definitions(repo_root: pathlib.Path, errors: list[str]) -> No
             errors.append(f"共通登録処理の固定image参照がありません: {fragment}")
 
 
-    for digest in MATCH_IMAGE_PINS.values():
-        if not re.search(rf"\.WithImageSHA256\((?:(?!\)).)*?\"{re.escape(digest)}\"", registration, re.DOTALL):
-            errors.append(f"Match-mode image digest pin is not defined in BaseSimulationResourceRegistration.cs: {digest}")
+    for service, (lock_key, reference_expression) in LAUNCHER_MATCH_IMAGES.items():
+        lock_reference, lock_digest, _, platforms, _ = LOCK[lock_key]
+        reference_root = lock_reference.rsplit(":", 1)[0]
+        expected_pinned_reference = f"{reference_root}@{lock_digest}"
+        amd64 = [row[2] for row in platforms if row[:2] == ("linux", "amd64")]
+        body_match = re.search(r"\bStandardMatchImages\s*\{\s*get;\s*\}\s*=\s*\[(.*?)\];", code_shared_images, re.DOTALL)
+        if body_match is None:
+            errors.append("固定ランチャー画像カタログのStandardMatchImages宣言がありません")
+            break
+        entries = re.findall(
+            rf'new\(\s*"{re.escape(service)}"\s*,\s*([^,\n]+?)\s*,\s*"([^"]+)"\s*,\s*"(sha256:[0-9a-f]{{64}})"\s*\)',
+            body_match.group(1), re.DOTALL)
+        if len(entries) != 1:
+            errors.append(f"ランチャー固定画像 {service} の登録数が不一致です: expected=1 actual={len(entries)}")
+            continue
+        actual_reference, actual_pinned_reference, actual_platform_digest = (part.strip() for part in entries[0])
+        if actual_reference != reference_expression or actual_pinned_reference != expected_pinned_reference:
+            errors.append(f"ランチャー固定画像 {service} の参照がlinux-image-lock.jsonと対応しません")
+        if len(amd64) != 1 or actual_platform_digest != amd64[0]:
+            errors.append(f"ランチャー固定画像 {service} のlinux/amd64 digestがlinux-image-lock.jsonと一致しません")
+
+    for lock_key, digest in MATCH_IMAGE_PINS.items():
+        consumer = MATCH_IMAGE_PIN_CONSUMERS[lock_key]
+        calls = re.findall(rf"\b{consumer}\.WithImageSHA256\((.*?)\)", code_registration, re.DOTALL)
+        expected_argument = (
+            rf'options\.MatchMode\s*\?\s*"{re.escape(digest)}"\s*:'
+            if lock_key == "tigers-auto-referee" else rf'"{re.escape(digest)}"'
+        )
+        if len(calls) != 1 or not re.search(expected_argument, calls[0], re.DOTALL):
+            errors.append(f"{lock_key} match-mode image digest pin is not bound to {consumer}.WithImageSHA256 in BaseSimulationResourceRegistration.cs: {digest}")
 
 def verify_contract(repo_root: pathlib.Path, publish_root: pathlib.Path) -> None:
     """固定供給表、AppHostの既定参照、3つの実発行物を検証する。"""

@@ -89,7 +89,8 @@ static class Launcher
                             throw new InvalidOperationException("Proto inputs changed before the next Docker image pull. No further Docker images were acquired.");
                         }, images: options.StandardMatch ? FixedCm4TransportHelper.GetPreparationImages(root) : FixedMatchDocker.FixedImages,
                         requirePlatformReferences: options.StandardMatch),
-                    () => Console.IsInputRedirected, Console.ReadLine, Console.WriteLine, options.StandardMatch);
+                    () => Console.IsInputRedirected || Console.IsOutputRedirected,
+                    Console.ReadLine, Console.WriteLine, options.StandardMatch);
                 appHostArguments = settings!.CreateAppHostArguments(options.StandardMatch);
                 if (options.StandardMatch)
                 {
@@ -190,6 +191,8 @@ static class Launcher
                 appHostBuildArguments.Add("-p:DuckHostRuntimeProfile=true");
             }
             await RunCheckedAsync(dotnet, appHostBuildArguments.ToArray(), root, environment, "Build AppHost");
+            if (options.StandardMatch && await FixedAutoRefGameLogAgent.EnsureAppHostOutputAsync(root))
+                Console.WriteLine("Repaired the AutoRef Java agent in the AppHost bin output from the verified intermediate JAR.");
             var required = new List<string> { "Testing/Duck.Testing.AppHost/bin/Debug/net10.0/Duck.Testing.AppHost.exe" };
             if (options.HostRuntime)
             {
@@ -454,16 +457,6 @@ static class Launcher
             var current = await inspect();
             if (!SameMatchPreparationPlan(plan, current))
                 throw new InvalidOperationException($"The complete preparation plan changed during read-only inspection. No inputs have been acquired. {retry}");
-            return current;
-        }
-
-        // Standard match inputs are acquired automatically by --play-match. The two
-        // inspections above still ensure that the exact read-only plan did not drift.
-        if (standardMatch)
-        {
-            var current = await inspect();
-            if (!SameMatchPreparationPlan(plan, current))
-                throw new InvalidOperationException($"The fixed match preparation plan changed during inspection. No inputs have been acquired. {retry}");
             return current;
         }
 
@@ -2069,8 +2062,7 @@ internal static class FixedAutoRefGameLogAgent
         Directory.CreateDirectory(outputDirectory);
         var target = Path.Combine(outputDirectory, "autoref-game-log-agent.jar");
         var stamp = target + ".inputs.sha256";
-        var inputHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(source))) + "\n" + Image + "\n" + PlatformDigest))).ToLowerInvariant();
+        var inputHash = await ComputeInputHashAsync(source);
         if (File.Exists(target) && File.Exists(stamp))
         {
             var cached = (await File.ReadAllLinesAsync(stamp)).Select(line => line.Trim()).ToArray();
@@ -2096,23 +2088,23 @@ internal static class FixedAutoRefGameLogAgent
                 if (result.ExitCode != 0)
                     throw new InvalidOperationException($"AutoRef helper {step} failed ({result.ExitCode}): {result.Stderr.Trim()} {result.Stdout.Trim()}".Trim());
             }
-            await Check("compile", "run", "--rm", "--platform=linux/amd64", "--network=none", "--read-only",
+            await Check("compile", "run", "--pull=never", "--rm", "--platform=linux/amd64", "--network=none", "--read-only",
                 "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m", "--mount", sourceMount, "--mount", outputMount,
                 "--entrypoint", "javac", Image, "--release", "17", "-d", "/out/classes", "/src/AutoRefGameLogAgent.java");
-            await Check("package", "run", "--rm", "--platform=linux/amd64", "--network=none", "--read-only",
+            await Check("package", "run", "--pull=never", "--rm", "--platform=linux/amd64", "--network=none", "--read-only",
                 "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m", "--mount", outputMount,
                 "--entrypoint", "jar", Image, "--create", "--file", "/out/autoref-game-log-agent.jar",
                 "--manifest", "/out/manifest.mf", "-C", "/out/classes", ".");
             if (!File.Exists(completedJar) || new FileInfo(completedJar).Length == 0)
                 throw new InvalidDataException("AutoRef helper container produced no JAR.");
-            await Check("verification", "run", "--rm", "--platform=linux/amd64", "--network=none", "--read-only",
+            await Check("verification", "run", "--pull=never", "--rm", "--platform=linux/amd64", "--network=none", "--read-only",
                 "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m", "--mount", outputMount,
                 "--entrypoint", "jar", Image, "--list", "--file", "/out/autoref-game-log-agent.jar");
             // Docker Desktop maps these permissions to the host; on a local Linux
             // engine this also lets the host remove the root-owned staging files.
-            await Check("staging cleanup preparation", "run", "--rm", "--platform=linux/amd64", "--network=none", "--read-only",
+            await Check("staging cleanup preparation", "run", "--pull=never", "--rm", "--platform=linux/amd64", "--network=none", "--read-only",
                 "--mount", outputMount, "--entrypoint", "chmod", Image, "-R", "a+rwX", "/out");
-            await Check("JAR permission normalization", "run", "--rm", "--platform=linux/amd64", "--network=none", "--read-only",
+            await Check("JAR permission normalization", "run", "--pull=never", "--rm", "--platform=linux/amd64", "--network=none", "--read-only",
                 "--mount", outputMount, "--entrypoint", "chmod", Image, "644", "/out/autoref-game-log-agent.jar");
 
             var stagedStamp = Path.Combine(staging, "inputs.sha256");
@@ -2158,6 +2150,108 @@ internal static class FixedAutoRefGameLogAgent
         finally
         {
             if (!preserveStagingForRecovery && Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+        }
+    }
+
+    /// <summary>AppHost が実際にマウントする bin 出力を、検証済みの中間 JAR とハッシュ照合します。</summary>
+    internal static async Task<bool> EnsureAppHostOutputAsync(string root,
+        Action<string, string, bool>? moveFile = null)
+    {
+        moveFile ??= File.Move;
+        var source = Path.Combine(root, AgentRelativePath.Replace('/', Path.DirectorySeparatorChar));
+        var intermediateDirectory = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "obj", "Debug", "net10.0");
+        var intermediateJar = Path.Combine(intermediateDirectory, "autoref-game-log-agent.jar");
+        var intermediateStamp = intermediateJar + ".inputs.sha256";
+        var expectedInputHash = await ComputeInputHashAsync(source);
+        if (!File.Exists(intermediateJar) || !File.Exists(intermediateStamp))
+            throw new InvalidDataException($"Verified AutoRef helper is missing from AppHost intermediate output '{intermediateDirectory}'.");
+
+        var intermediateBytes = await File.ReadAllBytesAsync(intermediateJar);
+        var intermediateHash = Convert.ToHexString(SHA256.HashData(intermediateBytes)).ToLowerInvariant();
+        var stampLines = (await File.ReadAllLinesAsync(intermediateStamp)).Select(line => line.Trim()).ToArray();
+        if (intermediateBytes.Length == 0 || stampLines.Length != 2 || stampLines[0] != expectedInputHash || stampLines[1] != intermediateHash)
+            throw new InvalidDataException($"AppHost intermediate AutoRef helper '{intermediateJar}' does not match the fixed source and image inputs.");
+
+        var outputDirectory = Path.GetFullPath(Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0"));
+        EnsureAppHostOutputDirectoryIsSafe(root, outputDirectory);
+        Directory.CreateDirectory(outputDirectory);
+        var target = Path.Combine(outputDirectory, "autoref-game-log-agent.jar");
+        if (Directory.Exists(target))
+            throw new InvalidDataException($"AppHost AutoRef helper output path is a directory: '{target}'.");
+        if (File.Exists(target) && (File.GetAttributes(target) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException($"AppHost AutoRef helper output must not be a link: '{target}'.");
+        if (File.Exists(target))
+        {
+            var currentHash = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(target))).ToLowerInvariant();
+            if (currentHash == intermediateHash)
+                return false;
+        }
+
+        var staging = Path.Combine(outputDirectory, $".autoref-agent-output-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(staging);
+        var stagedJar = Path.Combine(staging, "verified.jar");
+        var previousJar = Path.Combine(staging, "previous.jar");
+        var preserveStagingForRecovery = false;
+        try
+        {
+            await File.WriteAllBytesAsync(stagedJar, intermediateBytes);
+            var stagedHash = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(stagedJar))).ToLowerInvariant();
+            if (stagedHash != intermediateHash)
+                throw new InvalidDataException("Staged AutoRef helper differs from the verified intermediate JAR.");
+
+            var hadPrevious = File.Exists(target);
+            if (hadPrevious)
+                File.Copy(target, previousJar, overwrite: false);
+            try
+            {
+                moveFile(stagedJar, target, true);
+                var outputHash = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(target))).ToLowerInvariant();
+                if (outputHash != intermediateHash)
+                    throw new InvalidDataException($"AppHost AutoRef helper repair did not produce the verified JAR at '{target}'.");
+            }
+            catch (Exception commitFailure)
+            {
+                try
+                {
+                    if (hadPrevious)
+                        File.Copy(previousJar, target, overwrite: true);
+                    else if (File.Exists(target))
+                        File.Delete(target);
+                }
+                catch (Exception rollbackFailure)
+                {
+                    preserveStagingForRecovery = true;
+                    throw new AggregateException(
+                        $"AppHost AutoRef helper repair failed and rollback was incomplete. Recovery files were retained in '{staging}' (previous.jar -> '{target}'). Repair failure: {commitFailure.Message} Rollback failure: {rollbackFailure.Message}",
+                        commitFailure, rollbackFailure);
+                }
+                throw;
+            }
+            return true;
+        }
+        finally
+        {
+            if (!preserveStagingForRecovery && Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+        }
+    }
+
+    private static async Task<string> ComputeInputHashAsync(string source) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(source))) + "\n" + Image + "\n" + PlatformDigest))).ToLowerInvariant();
+
+    private static void EnsureAppHostOutputDirectoryIsSafe(string root, string outputDirectory)
+    {
+        var rootPath = Path.GetFullPath(root);
+        var relative = Path.GetRelativePath(rootPath, outputDirectory);
+        if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            throw new InvalidDataException($"AppHost AutoRef helper output escapes the repository test output: '{outputDirectory}'.");
+
+        var current = rootPath;
+        foreach (var segment in new[] { "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0" })
+        {
+            current = Path.Combine(current, segment);
+            if (Directory.Exists(current) && (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException($"AppHost AutoRef helper output directory must not be a link: '{current}'.");
         }
     }
 }

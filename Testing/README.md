@@ -126,7 +126,7 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 
 この標準 match は `Testing:Mode=match` で、青 TIGERs、TIGERs AutoRef、SSL log recorder、match controller を含みます。Windows RuntimeHost の通信診断モードとは別です。必須の TIGERs または AutoRef service が設定から欠けている場合は、試合の resource を開始する前に停止します。
 
-`--play-match` だけで起動できます。起動ツールは固定 Proto と Docker イメージを読み取り点検し、不足分だけを固定 URL・コミット・digest から取得します。AutoRef の Java agent は固定 AutoRef linux/amd64 イメージ内の JDK で生成します。ソースは読み取り専用、生成先は AppHost の `obj/Debug/net10.0` です。既存の一致する生成物は再利用します。生成に失敗しても一時出力だけを破棄し、既存の生成物を残して再実行できます。準備済みの入力は再取得しません。`--prepare-missing` などの追加指定、手動の生成・コピー、ホストの Java は不要です。固定入力の不一致または取得失敗は理由を表示して試合開始前に停止します。
+`--play-match` だけで起動できます。入力がそろっていれば確認なしで進みます。不足があれば、固定 Proto の URL・コミットと、取得する Docker イメージの固定参照・linux/amd64 digest・Docker Desktop engine を一度に表示します。対話端末でその計画に `OK` を入力した場合だけ準備を開始し、準備前に同じ計画か再照合します。拒否、EOF、非対話端末、または計画の変更では取得・AppHost 起動を行いません。AutoRef の Java agent は事前照合済みの固定 AutoRef linux/amd64 イメージ内の JDK で生成します。生成時のコンテナ起動は pull を禁止し、イメージが消えていたら停止します。ソースは読み取り専用、生成先は AppHost の `obj/Debug/net10.0` です。ビルド後は AppHost が実際に使う `bin/Debug/net10.0` の JAR もハッシュ照合し、不一致なら検証済みの `obj` 出力からその試験用出力内だけを修復します。修復できない場合は AppHost 起動前に停止します。`--prepare-missing` と `--half-seconds` は Windows 診断用だけで、`--play-match` とは組み合わせません。手動の生成・コピーやホストの Java は不要です。固定入力の不一致または取得失敗は理由を表示して試合開始前に停止します。
 
 画像計画は AppHost の実際の `match` resource 登録と固定 image lock に対応します。そこには Simulator、CM4 simulator、Game Controller、Crane、TIGERs、AutoRef、SSL log recorder の7サービスがあり、RuntimeHost と RefereeDriver の Dockerfile 基底イメージ2件も含みます。診断構成向けの転送 image を標準 match に加えて取得することはありません。タグを別版へ置き換えず、Linux/amd64 digest を照合します。
 
@@ -153,9 +153,9 @@ CM4 補助プログラムの要否は、起動経路とモードで決まりま�
 | 補助ファイル | 用途と必要なモード | このリポジトリでの準備 |
 | --- | --- | --- |
 | `cm4-transport-control` | 旧 DCP の `base`／`comparison` で CM4 simulator を使う場合と、旧 DCP の `match` で必要な Linux x64 補助プログラムです。 | 旧 DCP の `base`／`comparison` で `rvo2` を使う場合は不要です。GitHub Actions は Ubuntu 上で必要な場合に生成します。共有ネットワーク名前空間構成では使いません。 |
-| `autoref-game-log-agent.jar` | `match` の AutoRef コンテナに付ける Java エージェントです。AutoRef のモジュールが有効になった後、既存の `GameLogRecorder` を開始します。 | `--play-match` は固定 AutoRef linux/amd64 イメージ内の JDK 25 で生成してから AppHost をビルドします。GitHub Actions は `scripts/build_autoref_game_log_agent.sh` と Ubuntu の `javac --release 17` を使います。AppHost のビルド・発行は既存ファイルのコピーだけです。 |
+| `autoref-game-log-agent.jar` | `match` の AutoRef コンテナに付ける Java エージェントです。AutoRef のモジュールが有効になった後、既存の `GameLogRecorder` を開始します。 | `--play-match` は事前に照合した AutoRef linux/amd64 イメージ内の JDK 25 で生成します。生成時に pull は行わず、イメージが失われた場合は停止します。GitHub Actions は `scripts/build_autoref_game_log_agent.sh` と Ubuntu の `javac --release 17` を使います。AppHost のビルド・発行後に、実際の `bin` 出力を検証済み `obj` JAR と照合し、古い内容なら安全に修復します。 |
 
-コピー元は AppHost プロジェクトの `$(IntermediateOutputPath)` です。`--play-match` と CI は `Testing/Duck.Testing.AppHost/obj/Debug/net10.0` に準備し、ビルド時に `bin/Debug/net10.0` へコピーされます。`Release` など別の構成では中間出力先も変わります。AppHost のビルド自体はファイルが存在する場合だけコピーし、欠落していても生成しません。直接起動する場合は事前に準備してください。
+コピー元は AppHost プロジェクトの `$(IntermediateOutputPath)` です。`--play-match` と CI は `Testing/Duck.Testing.AppHost/obj/Debug/net10.0` に準備し、ビルド時に `bin/Debug/net10.0` へコピーされます。`Release` など別の構成では中間出力先も変わります。AppHost のビルド自体はファイルが存在する場合だけコピーし、欠落していても生成しません。起動ツールはビルド後、実際に使う `bin` JAR の SHA-256 を検証済み `obj` JAR と比較し、古い内容を検出した場合は `bin/Debug/net10.0` 内でのみ修復してから起動します。直接起動する場合は事前に準備してください。
 
 一方、Crane の起動を補助する `crane-launch-overlay` は AppHost のビルドで Linux x64 向けに自動発行されます。この処理は CM4 補助プログラムや Java エージェントの生成を含みません。
 
