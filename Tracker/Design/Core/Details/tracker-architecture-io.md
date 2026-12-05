@@ -1,12 +1,12 @@
 # 入力・出力と通信経路
 
-[全体設計と目次](tracker-architecture-plan.md#実装方針)の詳細です。全体図の「検出情報を受け取る」と「結果を配信する」に対応します。
+[全体設計と目次](../tracker-architecture-plan.md#実装方針)の詳細です。全体図の「検出情報を受け取る」と「結果を配信する」に対応します。
 
 ## 概要と全体図上の担当範囲
 
 ホストの入力から追跡結果の保持・公式形式の配信・通知までを扱う。受信源と後続処理の境界、記録と配信の担当を分ける。
 
-![全体図上の担当範囲（入力・出力と通信経路）](tracker-architecture-io-scope.dio.svg)
+![全体図上の担当範囲（入力・出力と通信経路）](../Figures/tracker-architecture-io-scope.dio.svg)
 
 両ホストから追跡へ入力を渡します。確定結果の保持、公式形式の配信、通知はそれぞれ別の宛先に届きます。
 
@@ -63,7 +63,7 @@
 
 `Tracker.Core` は `SSL_WrapperPacket` を入力として追跡し、内部状態から公式形式の `TrackerWrapperPacket` を生成して、注入された publisher に渡す。入力の UDP 受信やファイル記録、比較ログの保存・再生はホスト側の責務である。
 
-`Tracker.DebugHost` の受信パケット収録と CaptureOn 比較ログは [DebugHost / CLI / UI 詳細設計](../DebugHost/debug-host-cli-ui-detail-design.md) を参照する。`Tracker.RuntimeHost` の試合録画は、1 試合を 1 本の MCAP に記録する契約であり、保存・通常再生・再計算の詳細は [試合録画と通常再生の設計](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Tracker/Design/DebugHost/match-recording-design.md) を参照する。AppHost から起動する比較試験の設計は [トラッカー比較デバッグ設計](../Testing/tracker-comparison-debug-design.md) を参照する。ホストごとの記録形式や再生規則は本書で重複定義しない。
+`Tracker.DebugHost` の受信パケット収録と CaptureOn 比較ログは [DebugHost / CLI / UI 詳細設計](../../DebugHost/debug-host-cli-ui-detail-design.md) を参照する。`Tracker.RuntimeHost` の試合録画は、1 試合を 1 本の MCAP に記録する契約であり、保存・通常再生・再計算の詳細は [試合録画と通常再生の設計](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Tracker/Design/DebugHost/match-recording-design.md) を参照する。AppHost から起動する比較試験の設計は [トラッカー比較デバッグ設計](../../Testing/tracker-comparison-debug-design.md) を参照する。ホストごとの記録形式や再生規則は本書で重複定義しない。
 
 ### 内部出力
 
@@ -152,7 +152,7 @@
 
 全体設計の受信から公開までのうち、DebugHost を例に、受信・記録と確定結果の公開の境界を示す。
 
-![入力の受信、制御要求、確定結果の公開](tracker-architecture-io.dio.svg)
+![入力の受信、制御要求、確定結果の公開](../Figures/tracker-architecture-io.dio.svg)
 
 青は処理、黄は判定、緑は入力またはこの経路の終了を示します。
 
@@ -185,7 +185,7 @@
 
 ### 公式形式への変換
 
-![公式形式への単位変換例](tracker-packet-conversion.dio.svg)
+![公式形式への単位変換例](../Figures/tracker-packet-conversion.dio.svg)
 
 | 処理 | 実装関数 | 責務 |
 | --- | --- | --- |

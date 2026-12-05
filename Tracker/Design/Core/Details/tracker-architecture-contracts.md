@@ -1,12 +1,12 @@
 # 内部状態と公開契約
 
-[全体設計と目次](tracker-architecture-plan.md#実装方針)の詳細です。追跡処理が返す状態・通知と、結果を公開するクラス境界です。
+[全体設計と目次](../tracker-architecture-plan.md#実装方針)の詳細です。追跡処理が返す状態・通知と、結果を公開するクラス境界です。
 
 ## 概要と全体図上の担当範囲
 
 追跡エンジンが返す `TrackerFrame` は競技場の確定状態、`TrackerUpdateResult` は確定状態と通知を表す。たとえば `TrackedBallState` は確定状態に含まれる個々のボールの位置・速度などを表す。`TrackerCoordinator` は確定状態を `TrackedSnapshotStore` に保持し、`TrackerPacketGenerator` に公式形式への変換を渡し、通知を `ITrackerObserver` に届ける。
 
-![全体図上の担当範囲（内部状態と公開契約）](tracker-architecture-contracts-scope.dio.svg)
+![全体図上の担当範囲（内部状態と公開契約）](../Figures/tracker-architecture-contracts-scope.dio.svg)
 
 確定した状態と通知は、追跡更新から結果の反映に渡ります。初期化は最新結果を消去し、確定分は保持・配信・通知へ進みます。
 
@@ -108,7 +108,7 @@
 
 図は下表の第4行にある、検出と明示の設定切替要求を同時に受ける例です。呼出元、追跡、保持・配信、通知先の間で結果を渡す順序を示します。
 
-![同一更新のイベント順と外部反映](tracker-architecture-contracts.dio.svg)
+![同一更新のイベント順と外部反映](../Figures/tracker-architecture-contracts.dio.svg)
 
 | 図の入力 | `TrackerUpdateResult` の返却値（順序） | 後続処理（順序） |
 | --- | --- | --- |

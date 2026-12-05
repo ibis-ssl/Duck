@@ -1,18 +1,18 @@
 # ロボット・ボールの追跡とカメラ統合
 
-[全体設計と目次](tracker-architecture-plan.md#実装方針)の詳細です。全体図の追跡エンジンが観測を統合し、位置や速度を推定する処理です。
+[全体設計と目次](../tracker-architecture-plan.md#実装方針)の詳細です。全体図の追跡エンジンが観測を統合し、位置や速度を推定する処理です。
 
 ## 概要と全体図上の担当範囲
 
 観測されたロボットとボールをカメラごとに追跡し、時系列と状態推定を統合して確定可能なフィールド状態を作る。入口は検出情報、出口は `TrackerEngine.Update` が返す確定状態と派生イベントである。
 
-![全体図上の担当範囲（ロボット・ボールの追跡とカメラ統合）](tracker-architecture-estimation-scope.dio.svg)
+![全体図上の担当範囲（ロボット・ボールの追跡とカメラ統合）](../Figures/tracker-architecture-estimation-scope.dio.svg)
 
 受信済みの検出情報を `TrackerEngine.Update` が受け取り、観測を時刻でまとめます。確定する組ごとにカメラ別の状態を更新・統合し、確定した状態と派生イベントを結果の反映へ渡します。
 
 ### 検出情報から追跡結果まで
 
-![検出情報から追跡結果まで](tracker-architecture-estimation-flow.dio.svg)
+![検出情報から追跡結果まで](../Figures/tracker-architecture-estimation-flow.dio.svg)
 
 青は処理、黄は判定、灰は確定結果なしで戻る状態を示します。
 
@@ -173,7 +173,7 @@ TIGERs 由来で重視する点:
 
 全体設計の「追跡を更新」の内部で、確定する観測の組ごとに行うカメラ単位のボール追跡を示す。
 
-![ボールの観測、予測だけの更新、復帰と削除](tracker-architecture-estimation.dio.svg)
+![ボールの観測、予測だけの更新、復帰と削除](../Figures/tracker-architecture-estimation.dio.svg)
 
 | 図の処理・状態 | 担当クラスと関数 | 意味 |
 | --- | --- | --- |

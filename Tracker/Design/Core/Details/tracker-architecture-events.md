@@ -1,12 +1,12 @@
 # イベントの検出と配信
 
-[全体設計と目次](tracker-architecture-plan.md#実装方針)の詳細です。全体図の「イベント順に結果を反映」と、手前でイベントを検出する処理です。
+[全体設計と目次](../tracker-architecture-plan.md#実装方針)の詳細です。全体図の「イベント順に結果を反映」と、手前でイベントを検出する処理です。
 
 ## 概要と全体図上の担当範囲
 
 `TrackerEngine.Update` が返したイベント列を順番に反映し、確定状態と条件成立時の派生通知を担当先へ渡す。イベントの生成条件と反映順を扱う。
 
-![全体図上の担当範囲（イベントの検出と配信）](tracker-architecture-events-scope.dio.svg)
+![全体図上の担当範囲（イベントの検出と配信）](../Figures/tracker-architecture-events-scope.dio.svg)
 
 追跡更新で生成したイベントは、結果の反映から初期化、確定結果の公開、派生通知へ進みます。
 
@@ -14,7 +14,7 @@
 
 全体図の「イベント順に結果を反映」の詳細。黄色は判定、青は処理、緑は終了を示す。条件の詳細は図の後の表を参照する。
 
-![イベントを処理する流れ](tracker-core-event-dispatch.dio.svg)
+![イベントを処理する流れ](../Figures/tracker-core-event-dispatch.dio.svg)
 
 | 図の処理・状態 | 担当クラスと関数 | 意味 |
 | --- | --- | --- |

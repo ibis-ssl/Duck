@@ -31,9 +31,9 @@
 
 ## 実装方針
 
-![全体での追跡エンジンの位置](tracker-core-overview.dio.svg)
+![全体での追跡エンジンの位置](Figures/tracker-core-overview.dio.svg)
 
-青い箱は `Tracker.Core` が行う処理、灰色の箱は入出力である。全体図ではイベントごとの分岐を省き、[イベントの検出と配信](tracker-architecture-events.md#イベントの処理順)で扱う。図中の `RuntimeHost` の入口は [`RuntimeHostOperationLoop`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.RuntimeHost/RuntimeHostOperationLoop.cs#L42-L45)、`DebugHost` の入口は [`VisionReceiverService`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L128-L131) である。両者はそれぞれの `TrackerCoordinator.ProcessPacket` に入力する。
+青い箱は `Tracker.Core` が行う処理、灰色の箱は入出力である。全体図ではイベントごとの分岐を省き、[イベントの検出と配信](Details/tracker-architecture-events.md#イベントの処理順)で扱う。図中の `RuntimeHost` の入口は [`RuntimeHostOperationLoop`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.RuntimeHost/RuntimeHostOperationLoop.cs#L42-L45)、`DebugHost` の入口は [`VisionReceiverService`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L128-L131) である。両者はそれぞれの `TrackerCoordinator.ProcessPacket` に入力する。
 
 `TrackerCoordinator` は `TrackerEngine.Update` の結果を受け、`DispatchResult` で通知順に処理する（[該当箇所](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11-L57)）。
 
@@ -41,16 +41,17 @@
 
 | 読みたいこと | 詳細 |
 | --- | --- |
-| 処理が返す状態・通知と、結果を公開するクラス境界です。 | [内部状態と公開契約](tracker-architecture-contracts.md) |
-| 全体図の「検出情報を受け取る」と「結果を配信する」に対応します。 | [入力・出力と通信経路](tracker-architecture-io.md) |
-| 全体図の入力から追跡に渡す設定と、実行中の切り替え条件を示します。 | [設定とその切り替え](tracker-architecture-settings.md) |
-| 全体図の追跡エンジンが観測を統合し、位置や速度を推定する処理です。 | [ロボット・ボールの追跡とカメラ統合](tracker-architecture-estimation.md) |
-| 全体図の「イベント順に結果を反映」と、手前でイベントを検出する処理です。 | [イベントの検出と配信](tracker-architecture-events.md) |
-| 配信後の表示と、全体を検証するときの条件をまとめます。 | [表示・受け入れ条件・テスト](tracker-architecture-verification.md) |
+| 処理が返す状態・通知と、結果を公開するクラス境界です。 | [内部状態と公開契約](Details/tracker-architecture-contracts.md) |
+| 全体図の「検出情報を受け取る」と「結果を配信する」に対応します。 | [入力・出力と通信経路](Details/tracker-architecture-io.md) |
+| 全体図の入力から追跡に渡す設定と、実行中の切り替え条件を示します。 | [設定とその切り替え](Details/tracker-architecture-settings.md) |
+| 全体図の追跡エンジンが観測を統合し、位置や速度を推定する処理です。 | [ロボット・ボールの追跡とカメラ統合](Details/tracker-architecture-estimation.md) |
+| 全体図の「イベント順に結果を反映」と、手前でイベントを検出する処理です。 | [イベントの検出と配信](Details/tracker-architecture-events.md) |
+| 配信後の表示と、全体を検証するときの条件をまとめます。 | [表示・受け入れ条件・テスト](Details/tracker-architecture-verification.md) |
+| 更新、確定、時系列境界の詳しい処理を示します。 | [追跡エンジン詳細](Details/tracker-core-engine-detail-design.md) |
 
 ### イベントの処理順
 
-全体図の「イベント順に結果を反映」は[イベントの処理順](tracker-architecture-events.md#イベントの処理順)を参照する。
+全体図の「イベント順に結果を反映」は[イベントの処理順](Details/tracker-architecture-events.md#イベントの処理順)を参照する。
 
 ### 実行形態
 
@@ -138,19 +139,19 @@ TIGERs および公式の通信形式の調査結果は次を参照する。
 
 ## データの流れ
 
-[入力・出力のデータの流れ](tracker-architecture-io.md#データの流れ)を参照する。
+[入力・出力のデータの流れ](Details/tracker-architecture-io.md#データの流れ)を参照する。
 
 ### 公式形式への変換
 
-[公式形式への変換と単位の例](tracker-architecture-io.md#公式形式への変換)を参照する。
+[公式形式への変換と単位の例](Details/tracker-architecture-io.md#公式形式への変換)を参照する。
 
 ## 設定プロファイルの切り替え
 
-[設定プロファイルの切り替えの詳細](tracker-architecture-settings.md#設定プロファイルの切り替え)を参照する。
+[設定プロファイルの切り替えの詳細](Details/tracker-architecture-settings.md#設定プロファイルの切り替え)を参照する。
 
 ## アルゴリズム設計
 
-[追跡アルゴリズム設計](tracker-architecture-estimation.md#アルゴリズム設計)を参照する。
+[追跡アルゴリズム設計](Details/tracker-architecture-estimation.md#アルゴリズム設計)を参照する。
 
 ## 前提
 

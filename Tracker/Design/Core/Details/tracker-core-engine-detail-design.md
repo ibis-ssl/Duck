@@ -6,7 +6,7 @@
 
 本書は追跡更新の内部を扱います。受信済みの入力を受け、設定・形状を反映し、観測を保留または確定します。確定結果とイベントは結果の反映へ渡ります。
 
-![全体図上の担当範囲（追跡エンジンの詳細設計）](tracker-core-engine-detail-scope.dio.svg)
+![全体図上の担当範囲（追跡エンジンの詳細設計）](../Figures/tracker-core-engine-detail-scope.dio.svg)
 
 ## 目的
 
@@ -20,7 +20,7 @@
 - `Tracker/Tracker.Core/Model/` — 状態表現
 - `Tracker/Tracker.Core/Proto/TrackerPacketGenerator.cs` — 公式形式への変換
 
-上記は現行構成である。分割前の構成と `TRACKER-033` の作業記録は[トラッカー履歴](tracker-history-000-038.md#作業履歴)を参照する。
+上記は現行構成である。分割前の構成と `TRACKER-033` の作業記録は[トラッカー履歴](../tracker-history-000-038.md#作業履歴)を参照する。
 
 対象外:
 
@@ -30,9 +30,9 @@
 
 ## 実装方針
 
-全体の入出力は [トラッカー全体設計のデータの流れ](tracker-architecture-plan.md#データの流れ) を参照する。本書はそのうち `TrackerEngine.Update`、`TrackerFrame`、`TrackerPacketGenerator` の内部責務を分け、公開境界と挙動を維持する設計である。
+全体の入出力は [トラッカー全体設計のデータの流れ](../tracker-architecture-plan.md#データの流れ) を参照する。本書はそのうち `TrackerEngine.Update`、`TrackerFrame`、`TrackerPacketGenerator` の内部責務を分け、公開境界と挙動を維持する設計である。
 
-![検出情報を含む追跡更新の全体](tracker-engine-update.dio.svg)
+![検出情報を含む追跡更新の全体](../Figures/tracker-engine-update.dio.svg)
 
 | 処理 | 実装関数 | 責務 |
 | --- | --- | --- |
@@ -52,7 +52,7 @@
 
 上の図の「未確定分を判定」から進む。確定結果を返した後は、上の図の「全確定結果・イベント・診断」で結果をまとめる。
 
-![未確定分の判定と通知を追加する流れ](tracker-engine-update-commit.dio.svg)
+![未確定分の判定と通知を追加する流れ](../Figures/tracker-engine-update-commit.dio.svg)
 
 | 処理 | 実装関数 | 責務 |
 | --- | --- | --- |
@@ -109,7 +109,7 @@ var flushCutoffTimestampNs = maxSeenDetectionTimestampNs.Value - settings.Reorde
 
 既存の [形状変更テスト](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/Contracts/TrackerEngineGeometryProfileContractTests.cs#L88-L127) では、`ReorderWindowNs` = 100,000,000、`MergeWindowNs` = 20,000,000。9000 × 6000 mm の形状で 1.000 s / X = 100 mm を保留した後、9400 × 6400 mm の形状と 2.000 s / X = 200 mm の観測を同時に入力する。旧観測の組は破棄され、初期化直後の遅延境界は少なくとも 1.020 s へ進む。通常の確定境界は 1.900 s だが強制確定により 2.000 s の追跡フレーム 1 件を確定し、`GeometryReset`、`WorldFrameCommitted` の順で通知することを期待する。遅延境界そのものはソースコードから導いた値であり、この既存テストでは直接検証していない。
 
-![時系列境界での入力と期待結果](tracker-engine-buffer-example.dio.svg)
+![時系列境界での入力と期待結果](../Figures/tracker-engine-buffer-example.dio.svg)
 
 既存テスト（[該当箇所](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Tests/Contracts/TrackerEngineBufferingContractTests.cs#L315-L364)）の例。`ReorderWindowNs` = 50,000,000、`MergeWindowNs` = 20,000,000。値はテスト入力と期待値であり、実測結果ではない。時刻は説明上秒で表す。図の列は左から時刻順であり、間隔は時間差に比例しない。確定境界と各観測の組の終端を比較し、確定対象を A、B の順で処理する。
 
@@ -142,11 +142,11 @@ var flushCutoffTimestampNs = maxSeenDetectionTimestampNs.Value - settings.Reorde
 
 `TrackerCoordinator.DispatchResult` はイベントの順序を保持して通知する。ただし `KickDetected` と `BallLeftField` は対応する追跡フレームがあることに加え、各 `KickedBall` と `BallLeftField` が `null` でないことを要する（[通知条件](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L26-L55)）。
 
-公式形式への変換と単位の具体例は [全体設計の公式形式への変換](tracker-architecture-plan.md#公式形式への変換) を参照する。
+公式形式への変換と単位の具体例は [全体設計の公式形式への変換](../tracker-architecture-plan.md#公式形式への変換) を参照する。
 
 ### 追跡の更新と派生状態
 
-`CommitGroup` の処理条件は次のとおり。詳細な推定方法は [全体設計のアルゴリズム設計](tracker-architecture-plan.md#アルゴリズム設計) を参照する。
+`CommitGroup` の処理条件は次のとおり。詳細な推定方法は [全体設計のアルゴリズム設計](../tracker-architecture-plan.md#アルゴリズム設計) を参照する。
 
 | 処理 | 条件 | 期待する結果 |
 | --- | --- | --- |

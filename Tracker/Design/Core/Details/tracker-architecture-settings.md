@@ -1,12 +1,12 @@
 # 設定とその切り替え
 
-[全体設計と目次](tracker-architecture-plan.md#実装方針)の詳細です。全体図の入力から追跡に渡す設定と、実行中の切り替え条件を示します。
+[全体設計と目次](../tracker-architecture-plan.md#実装方針)の詳細です。全体図の入力から追跡に渡す設定と、実行中の切り替え条件を示します。
 
 ## 概要と全体図上の担当範囲
 
 ホストが設定値を読み込み、設定名と上書き値を解決して追跡・配信へ渡す経路と、実行中の切り替えを扱う。設定表は同梱例と実装既定値を区別する。
 
-![全体図上の担当範囲（設定とその切り替え）](tracker-architecture-settings-scope.dio.svg)
+![全体図上の担当範囲（設定とその切り替え）](../Figures/tracker-architecture-settings-scope.dio.svg)
 
 ホストで解決した設定は追跡更新で使われます。実行中の設定切替では初期化が発生し、配信設定は切替の経路に応じて適用されます。
 
@@ -47,7 +47,7 @@
 
 `Tracker.Core` は選択中のプロファイルと解決済みの実行時設定を追跡処理・配信に使う。設定値や記録ファイルの永続化は Core の責務ではない。
 
-表の `VisionReceiver:PacketCapture:*` は DebugHost の受信パケット収録設定を示す。受信パケット収録と CaptureOn 比較ログの記録・読み戻しは [DebugHost / CLI / UI 詳細設計](../DebugHost/debug-host-cli-ui-detail-design.md) を参照する。RuntimeHost の試合録画では、適用中の設定と変更を MCAP に記録する。詳細は [試合録画と通常再生の設計](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Tracker/Design/DebugHost/match-recording-design.md) を参照する。AppHost の比較試験については [トラッカー比較デバッグ設計](../Testing/tracker-comparison-debug-design.md) を参照する。
+表の `VisionReceiver:PacketCapture:*` は DebugHost の受信パケット収録設定を示す。受信パケット収録と CaptureOn 比較ログの記録・読み戻しは [DebugHost / CLI / UI 詳細設計](../../DebugHost/debug-host-cli-ui-detail-design.md) を参照する。RuntimeHost の試合録画では、適用中の設定と変更を MCAP に記録する。詳細は [試合録画と通常再生の設計](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Tracker/Design/DebugHost/match-recording-design.md) を参照する。AppHost の比較試験については [トラッカー比較デバッグ設計](../../Testing/tracker-comparison-debug-design.md) を参照する。
 
 録画時の設定は、プロファイル名だけでなく、実行時の上書きを反映した適用値で追えるようにする。追跡結果と未加工入力を比較するときは、確定フレームを生成した検出情報の組を使う。
 
@@ -75,7 +75,7 @@
 
 DebugHost の起動時に選ぶ設定と、実行中の切り替えで追跡・配信・受信へ反映する順序を示す。
 
-![設定の読み込み・選択・適用](tracker-architecture-settings.dio.svg)
+![設定の読み込み・選択・適用](../Figures/tracker-architecture-settings.dio.svg)
 
 青は処理、黄は判定、緑は現在の受信を継続する結果を示します。
 
