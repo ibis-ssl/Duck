@@ -16,35 +16,55 @@
 
 RefereeDriver は内部 API に接続し、API の状態と11003の審判情報を照合する。
 
-- `GameControllerVisionOnly` 構成で `Testing:IdentityControl:DesktopBridgeEnabled=true` を選択した場合、Game Controller は Duck の実行開始だけを待ち（`WaitForStart`）、健康状態の成立までは待たない。
-- Duck の診断識別子が未確定な間は `/health/vision` が準備未完了となり、健康状態待ちにすると Game Controller と RefereeDriver の起動前に依存が止まるためである。
-- RefereeDriver は Game Controller の実行開始を待って起動し、その後の Game Controller API状態と審判情報の照合によって準備判定を行う。
-- ブリッジを有効にしない従来経路では、Game Controller の Duck 健康状態待ちは変更しない。
+`GameControllerVisionOnly` 構成で `Testing:IdentityControl:DesktopBridgeEnabled=true` を選択した場合、Game Controller は Duck の実行開始だけを待ち（`WaitForStart`）、健康状態の成立までは待たない。
 
-- 各資源の準備確認はブリッジ内で採取した診断を HTTP で DCP／AppHostへ伝える。
-- ホストの旧起動管理で動く `VisionServiceReadiness`、`TrackerPacketReadinessMonitor`、`GameControllerReadinessMonitor` の マルチキャスト受信を残さない。
-- 診断の期限切れ、復号失敗、対象IDの変更では準備未完了へ戻す。
-- `WaitFor` は開始順を定め、障害後の自動再起動を保証しない。
+Duck の診断識別子が未確定な間は `/health/vision` が準備未完了となり、健康状態待ちにすると Game Controller と RefereeDriver の起動前に依存が止まるためである。
 
-- 標準 DCP 資源の登録と準備判定を示す。
-- 設計上の処理であり、実機受入済みを示さない。
-- 通知監視と準備確認は独立して呼び出され、所有情報を共有する。
-- 資源ごとの準備判定は一つの呼び出しでいずれか一つを選択する。
-- 図の資源登録は配置図の AppHost と DCP に対応する。
-- Simulator の復号診断を用いる確認処理は、役割が `simulator` かつ `hostRuntimeProfile` が偽の場合に登録する。
-- Crane と Game Controller の確認処理はそれぞれの役割に対して登録する。
+RefereeDriver は Game Controller の実行開始を待って起動し、その後の Game Controller API状態と審判情報の照合によって準備判定を行う。
 
-![準備判定の処理順と登録条件](aspire-apphost-readiness.dio.svg)
+ブリッジを有効にしない従来経路では、Game Controller の Duck 健康状態待ちは変更しない。
 
-| 図中番号 | 処理名 | 関数名 | 短い説明 |
+各資源の準備確認はブリッジ内で採取した診断を HTTP で DCP／AppHostへ伝える。
+
+ホストの旧起動管理で動く `VisionServiceReadiness`、`TrackerPacketReadinessMonitor`、`GameControllerReadinessMonitor` の マルチキャスト受信を残さない。
+
+診断の期限切れ、復号失敗、対象IDの変更では準備未完了へ戻す。
+
+`WaitFor` は開始順を定め、障害後の自動再起動を保証しない。
+
+標準 DCP 資源の登録と準備判定を示す。
+
+設計上の処理であり、実機受入済みを示さない。
+
+通知監視と準備確認は独立して呼び出され、所有情報を共有する。
+
+資源ごとの準備判定は一つの呼び出しでいずれか一つを選択する。
+
+図の資源登録は配置図の AppHost と DCP に対応する。
+
+Simulator の復号診断を用いる確認処理は、役割が `simulator` かつ `hostRuntimeProfile` が偽の場合に登録する。
+
+Crane と Game Controller の確認処理はそれぞれの役割に対して登録する。
+
+### 通知監視と所有再検証
+
+登録後、通知監視、CM4 セッションの完了通知、所有再検証は並行して動きます。通知監視と完了通知の要求は容量 1 のシグナルに合流します。検証中にも次の要求を1件保持できます。
+
+![資源通知から所有再検証まで](aspire-apphost-readiness.dio.svg)
+
+### 独立した準備確認
+
+`HealthCheck` は再検証ループの後続呼び出しではありません。DCP が別に呼び出し、共有する現行状態を使って資源ごとの準備を判定します。08–13 の選択順と結果は表を参照してください。
+
+| 番号 | 処理名 | 関数名 | 短い説明 |
 | --- | --- | --- | --- |
 | 01 | 共通資源と起動依存を登録 | [`BaseSimulationResourceRegistration.Add`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs#L132) | 標準資源の場合は Duck が Simulator の開始を待つように構成する。 |
 | 02 | 準備確認を登録 | [`DcpBaseResourceReadinessRegistration.Add`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1271) | 通知監視、所有照合、資源別の準備確認を登録する。 |
-| 03 | 資源通知を監視 | [`DcpBaseResourceReadinessObserver.ExecuteAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1189) | 通知対象の役割と現行状態を取得できた場合だけ 04 を呼ぶ。04 から戻った後、この処理が 05 を呼ぶ。いずれかを取得できなければ次の通知へ進む。 |
+| 03 | 資源通知を監視 | [`DcpBaseResourceReadinessObserver.ExecuteAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1189) | 通知対象の役割と現行状態を取得できた場合だけ 04 を呼ぶ。04 から戻った後、CM4 セッション管理があれば `ObserveResourceEvent` を呼び、その後に 05 を呼ぶ。いずれかを取得できなければ次の通知へ進む。 |
 | 04 | 資源通知を反映 | [`DcpBaseResourceReadinessEventConsumer.Observe`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L632) | 03 から呼ばれ、役割と現行状態に基づいて登録状態を更新し、呼出し元へ戻る。 |
 | 05 | 再検証要求 | [`RequestVerification`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1194) | `ExecuteAsync` 内のローカル関数。04 から戻った後に03が呼ぶ。CM4 セッション完了時の `SessionCompleted` も独立して同じ関数を呼び、同時要求は容量1へまとめる。 |
 | 06 | 再検証要求を待つ | [`DcpBaseResourceReadinessObserver.VerifyRequestedOwnershipAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1246) | 要求を受けたら、現行状態を取得する関数を渡して所有情報を再検証する。 |
-| 07 | 所有情報を照合 | [`DcpBaseResourceOwnershipEventConsumer.VerifyCurrentAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceOwnershipEventConsumer.cs#L38) | 再検証処理から呼ばれ、現在の所有情報を照合する。 |
+| 07 | 所有情報を照合 | [`DcpBaseResourceOwnershipEventConsumer.VerifyCurrentAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceOwnershipEventConsumer.cs#L38) | 再検証処理から呼ばれ、現在の所有情報を照合する。完了後、CM4 セッション管理があれば `ReconcileAsync` を呼び、次の要求待ちに戻る。 |
 | 08 | 準備確認の呼び出しを振り分け | [`DcpBaseResourceReadinessHealthCheck.CheckHealthAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1675) | `simulatorVisionProbe`、`craneReadinessProbe`、`gameControllerReadinessProbe` の順に登録の有無を確認し、最初に登録されている確認処理の結果をそのまま返す。失敗結果、取消、例外では次の方法へ移らない。3種類すべて未登録の場合だけ、取消を確認してから登録状態を取得する。 |
 | 09 | Simulator の準備を判定 | [`DcpBaseSimulatorVisionReadinessProbe.CheckAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1892) | 現在の Simulator と Duck の所有情報を照合し、Duck の新しい復号診断を検査する。 |
 | 10 | 復号進行を記録 | [`DcpBaseResourceReadinessRegistry.ObserveSimulatorVision`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L552) | 同じ資源世代の復号数が増えたことを確認する。初回の観測だけでは準備完了にしない。 |
@@ -77,11 +97,17 @@ RefereeDriver は内部 API に接続し、API の状態と11003の審判情報�
 
 固定定義による条件の根拠: [選択と登録状態](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1675-L1700)、[Simulator](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1892-L1993)、[復号数](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L552-L601)、[Crane](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1447-L1587)、[Game Controller](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1713-L1827)。
 
-- 次の図は標準 DCP 資源の停止境界と、AppHost が管理する CM4 前景実行の終了処理を示す。
-- DCP 内部の停止・削除は外部機構であり、Duck が実装した関数としては扱わない。
-- 停止結果と証跡を返し、別所有者と Windows 保存記録を保護することは設計上の契約である。
-- 停止通知の監視とホストの停止時処理は独立して呼び出されるため、通知の到着順や回収成功は保証しない。
-- 図中の DCP / Docker Engine は配置図の同名の資源管理機構、`DcpBaseResourceReadinessObserver.ExecuteAsync` は準備判定図の通知監視に対応する。
+## 停止と回収
+
+次の図は標準 DCP 資源の停止境界と、AppHost が管理する CM4 前景実行の終了処理を示す。
+
+DCP 内部の停止・削除は外部機構であり、Duck が実装した関数としては扱わない。
+
+停止結果と証跡を返し、別所有者と Windows 保存記録を保護することは設計上の契約である。
+
+停止通知の監視とホストの停止時処理は独立して呼び出されるため、通知の到着順や回収成功は保証しない。
+
+図中の DCP / Docker Engine は配置図の同名の資源管理機構、`DcpBaseResourceReadinessObserver.ExecuteAsync` は準備判定図の通知監視に対応する。
 
 ![標準 DCP 資源の停止と回収](aspire-apphost-shutdown.dio.svg)
 
@@ -92,8 +118,12 @@ RefereeDriver は内部 API に接続し、API の状態と11003の審判情報�
 | 停止確認済み前景実行を回収 | [`OwnedCm4TransportServerSessionManager.ReapConfirmedStoppedSessionAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1040) | 前景実行の存在（`session is not null`）、同じ資源の停止確認（`sessionResourceStopped`）、終了処理の正常完了（`session.Completion.IsCompletedSuccessfully`）の3条件がすべて成立した場合だけ対象前景実行を回収する。いずれかが不成立なら回収せず戻る。終了値が0であることは条件に含まれない。 |
 | 終了済み実行を解放 | [`DockerCliForegroundSession.DisposeAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/ContainerIdentityExecHandoff.cs#L545) | ホスト側の実行の終了を確認し、出力の処理完了後にプロセスの保持情報を解放する。 |
 
-- 回収の排他待ち中に取消が成立した場合、`reconcileGate.WaitAsync` が中断され、回収処理を開始せず取消を伝える。
-- この場合は排他を取得していないため解除しない。
-- `DisposeAsync` が例外で終了した場合、管理情報を解除する処理へ進まず、例外を呼び出し元へ伝える。
-- 正常終了後も `ReferenceEquals(session, completedSession)` が成立する場合だけ管理情報を解除する。
-- 取得済みの排他は、条件不成立、例外、正常終了のいずれの場合も `finally` で解除する。
+回収の排他待ち中に取消が成立した場合、`reconcileGate.WaitAsync` が中断され、回収処理を開始せず取消を伝える。
+
+この場合は排他を取得していないため解除しない。
+
+`DisposeAsync` が例外で終了した場合、管理情報を解除する処理へ進まず、例外を呼び出し元へ伝える。
+
+正常終了後も `ReferenceEquals(session, completedSession)` が成立する場合だけ管理情報を解除する。
+
+取得済みの排他は、条件不成立、例外、正常終了のいずれの場合も `finally` で解除する。

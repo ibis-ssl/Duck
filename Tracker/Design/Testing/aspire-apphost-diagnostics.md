@@ -69,12 +69,17 @@ AppHost は、所有確認が意図しない接続先を対象にするのを防
 
 ### 明示的な Game Controller 視覚検証モード（I81-05B3）
 
-- `Testing:GameControllerVisionOnly=true` は、通常の全構成や二資源の `VisionSimulationOnly` を切り替えず、simulator、Duck、Game Controller、RefereeDriver の四資源だけを同じ Aspire/DCP 管理ブリッジへ登録する明示選択である。
-- 既存の固定イメージ参照と起動引数を使い、Game Controller を `224.5.23.1:11003/UDP` の唯一の送信元とする。
-- UDP はホストへ公開せず、Game Controller の HTTP 8082 は Windows の `127.0.0.1` に動的な TCP ポートで対応付ける。
-- RefereeDriver は観測用の既存設定で起動し、自動運転は有効にしない。
-- AppHost の構成試験は資源種別、固定参照、引数、依存順と公開端点を検証する。
-- Windows 画面操作、RefereeDriver の実観測、DCP 実行と所有停止は別の実行時確認であり、この構成試験では証明しない。
+`Testing:GameControllerVisionOnly=true` は、通常の全構成や二資源の `VisionSimulationOnly` を切り替えず、simulator、Duck、Game Controller、RefereeDriver の四資源だけを同じ Aspire/DCP 管理ブリッジへ登録する明示選択である。
+
+既存の固定イメージ参照と起動引数を使い、Game Controller を `224.5.23.1:11003/UDP` の唯一の送信元とする。
+
+UDP はホストへ公開せず、Game Controller の HTTP 8082 は Windows の `127.0.0.1` に動的な TCP ポートで対応付ける。
+
+RefereeDriver は観測用の既存設定で起動し、自動運転は有効にしない。
+
+AppHost の構成試験は資源種別、固定参照、引数、依存順と公開端点を検証する。
+
+Windows 画面操作、RefereeDriver の実観測、DCP 実行と所有停止は別の実行時確認であり、この構成試験では証明しない。
 
 ### Game Controller と RefereeDriver の所有再構成（I81-07B）
 
@@ -90,18 +95,29 @@ AppHost は、所有確認が意図しない接続先を対象にするのを防
 - 通常起動時のRefereeDriver接続先は資源名による既定値を維持する。
 - 再構成状態が有効な場合に限り、環境設定値を得る処理からその世代の検証済み接続先を渡す。
 
-- Game Controllerの資源に追加する `reconfigure-game-controller-endpoint` 所有再構成命令は、公開されたAspire資源命令APIを使い、既知のGame Controller／RefereeDriver `IResource`だけを操作する。
-- 単一の直列化制御下で、最初のDCP停止・再起動命令より前に、同じ `Testing:IdentityControl:DockerContext` で指定された接続先のDocker実行環境の識別子と、両資源のDCP登録状態・完全コンテナID・実行ID／役割ラベルを照合する。
-- RefereeDriverがすでに停止済みの場合は、完全IDと所有ラベルを確認し、不要な `Stop` を省略して再試行できる。
-- 初期確認時にRefereeDriverが停止済みで、DCP登録から完全IDを得られない場合は、名前で補わず、いずれの命令も実行しない。
-- 再試行はDCP登録からその資源の完全IDと所有ラベルを確認できてから行う。
-- 別所有者の資源、Docker実行環境の識別子不一致、短縮ID、所有ラベル不一致では `Stop`／`Restart` を一つも実行しない。
-- その後RefereeDriverを先にDCP停止命令で停止し、Game ControllerをDCP再起動命令で再作成する。
-- `ResourceNotificationService`から新しい `Running` 状態と同じ登録資源の新しい完全コンテナIDを得る。
-- Dockerコマンドは同じ `Testing:IdentityControl:DockerContext` で指定された接続先の `info` と、通知から得た完全IDだけを対象にする読み取り専用 `inspect` に限る。
-- Docker実行環境の識別子、DCP登録資源の現在ID、実行ID／役割ラベル、実行状態を照合し、`HostConfig.NetworkMode` と `NetworkSettings.Networks` が同じDCP管理ネットワークを示し、対象ネットワークのIPv4アドレスが一つだけであることを確認する。
-- ネットワーク欠落・複数・不一致、自ホストアドレス、空・不正IP、所有者またはDocker実行環境の識別子不一致は拒否する。
-- コンテナ名や画面表示名から任意の対象を選ばない。
+Game Controllerの資源に追加する `reconfigure-game-controller-endpoint` 所有再構成命令は、公開されたAspire資源命令APIを使い、既知のGame Controller／RefereeDriver `IResource`だけを操作する。
+
+単一の直列化制御下で、最初のDCP停止・再起動命令より前に、同じ `Testing:IdentityControl:DockerContext` で指定された接続先のDocker実行環境の識別子と、両資源のDCP登録状態・完全コンテナID・実行ID／役割ラベルを照合する。
+
+RefereeDriverがすでに停止済みの場合は、完全IDと所有ラベルを確認し、不要な `Stop` を省略して再試行できる。
+
+初期確認時にRefereeDriverが停止済みで、DCP登録から完全IDを得られない場合は、名前で補わず、いずれの命令も実行しない。
+
+再試行はDCP登録からその資源の完全IDと所有ラベルを確認できてから行う。
+
+別所有者の資源、Docker実行環境の識別子不一致、短縮ID、所有ラベル不一致では `Stop`／`Restart` を一つも実行しない。
+
+その後RefereeDriverを先にDCP停止命令で停止し、Game ControllerをDCP再起動命令で再作成する。
+
+`ResourceNotificationService`から新しい `Running` 状態と同じ登録資源の新しい完全コンテナIDを得る。
+
+Dockerコマンドは同じ `Testing:IdentityControl:DockerContext` で指定された接続先の `info` と、通知から得た完全IDだけを対象にする読み取り専用 `inspect` に限る。
+
+Docker実行環境の識別子、DCP登録資源の現在ID、実行ID／役割ラベル、実行状態を照合し、`HostConfig.NetworkMode` と `NetworkSettings.Networks` が同じDCP管理ネットワークを示し、対象ネットワークのIPv4アドレスが一つだけであることを確認する。
+
+ネットワーク欠落・複数・不一致、自ホストアドレス、空・不正IP、所有者またはDocker実行環境の識別子不一致は拒否する。
+
+コンテナ名や画面表示名から任意の対象を選ばない。
 
 - 状態は初期（`Initial`）、再構成中（`Reconfiguring`）、有効（`Active`）、停止（`Suspended`）を区別する。
 - 初期状態だけは既存の資源名による接続先を利用できる。
@@ -113,12 +129,17 @@ AppHost は、所有確認が意図しない接続先を対象にするのを防
 - 開始時に環境設定値を得る処理が `Active` 状態の接続先を使用する。
 - 資源開始は通信準備完了を意味せず、この命令成功もGame Controller API応答または実通信の受入証拠にしない。
 
-- 別所有者・古い通知、世代交代、部分命令失敗、時間超過、取消では新しい接続先を公開せず、停止済みRefereeDriverを古い接続先で再開しない。
-- Game Controllerの予期しない停止または新世代通知でも接続先を直ちに無効化し、DCP通知処理自体を直列化制御の解放待ちにせず、所有確認済みRefereeDriverへDCP停止を要求する。
-- 取消・時間超過・失敗で開始命令が保留中または完了結果不明の場合は、後着する `Running` 通知を監視し、停止状態へ戻ったことを確認するまで次の再構成命令を受け付けない。
-- 遅れて開始が完了した場合も、同じ実行ID／役割／完全IDの所有確認後にDCP停止し、古い接続先で復帰させない。
-- 新世代と接続先を順序付き再構成命令で確認するまで再開しない。
-- Dockerによる直接停止・削除や、他の資源／所有者への操作は行わない。
+別所有者・古い通知、世代交代、部分命令失敗、時間超過、取消では新しい接続先を公開せず、停止済みRefereeDriverを古い接続先で再開しない。
+
+Game Controllerの予期しない停止または新世代通知でも接続先を直ちに無効化し、DCP通知処理自体を直列化制御の解放待ちにせず、所有確認済みRefereeDriverへDCP停止を要求する。
+
+取消・時間超過・失敗で開始命令が保留中または完了結果不明の場合は、後着する `Running` 通知を監視し、停止状態へ戻ったことを確認するまで次の再構成命令を受け付けない。
+
+遅れて開始が完了した場合も、同じ実行ID／役割／完全IDの所有確認後にDCP停止し、古い接続先で復帰させない。
+
+新世代と接続先を順序付き再構成命令で確認するまで再開しない。
+
+Dockerによる直接停止・削除や、他の資源／所有者への操作は行わない。
 
 ### 外部接続先と再作成
 
@@ -190,22 +211,33 @@ AppHost は、所有確認が意図しない接続先を対象にするのを防
 - RuntimeHost 側と同じ `prepare` / `challenge` / `commit` の契約を使い、RefereeDriver 側ではコンテナ内の固定位置 `/tmp/duck-referee-identity.sock` で待ち受ける Unixソケットを使う。
 - ソケットはコンテナ外へ公開せず、既存のUDP通信・Game Controller API接続先・Docker Desktop構成を変更しない。
 
-- 受信開始時点ではコンテナIDと資源キーが未確定でもよいが、帰属は未成立とする。
-- 受信中に正しい識別情報が `commit` された時だけ、既存の単一受信処理の世代を切り替え、旧試行と保持中の指令を無効化する。
-- 切替後の新しい正常復号件数が増加するまで準備完了にしない。
-- 同じ識別情報の再送は冪等とし、`RunId`・資源キー不一致、世代後退、`BootId` の不一致は拒否する。
-- RefereeDriver未選択時またはブリッジ無効時は新しい監視・制御口を起動しない。
-- この受渡しは所有コンテナを照合した実装経路であり、実機での準備完了・Game Controller API対応成立は別途検証する。
+受信開始時点ではコンテナIDと資源キーが未確定でもよいが、帰属は未成立とする。
+
+受信中に正しい識別情報が `commit` された時だけ、既存の単一受信処理の世代を切り替え、旧試行と保持中の指令を無効化する。
+
+切替後の新しい正常復号件数が増加するまで準備完了にしない。
+
+同じ識別情報の再送は冪等とし、`RunId`・資源キー不一致、世代後退、`BootId` の不一致は拒否する。
+
+RefereeDriver未選択時またはブリッジ無効時は新しい監視・制御口を起動しない。
+
+この受渡しは所有コンテナを照合した実装経路であり、実機での準備完了・Game Controller API対応成立は別途検証する。
 
 ### DebugHost の診断識別子受渡し（比較 DCP）
 
-- 比較モードで `Testing:IdentityControl:DesktopBridgeEnabled=true` を明示した場合、AppHost は登録された DebugHost の現在の資源キーと完全なコンテナIDを、当該実行の `run-id`、`debug-host` 役割ラベル、Docker実行環境の識別子、および `Tracker.DebugHost.dll` の起動対象と照合してから、所有コンテナ内の既存 `--identity-control` `exec` 経路を使う。
-- DebugHost は RuntimeHost／RefereeDriver と同じ `prepare` / `challenge` / `commit` 契約を固定位置 `/tmp/duck-debughost-identity.sock` の Unixソケットで受ける。
-- 受理は検証済みの実行・資源・役割・完全コンテナID・世代に結び付け、HTTP 接続先や UDP 送信元から識別情報を推定しない。
-- `commit` 時には追跡診断の世代を更新すると同時に視覚入力受信側へ新世代を反映し、旧世代の試行を拒否する。
-- 比較の準備判定は新世代に帰属する追跡入力の復号証跡を要求する。
-- 視覚入力の世代更新も同時に行い、新しい視覚検出は #102 全体受入で別に確認する。
-- ソケットはホストへ公開せず、AppHost/DCP の所有・停止、UDP 構成、Docker Desktop 設定は変更しない。
+比較モードで `Testing:IdentityControl:DesktopBridgeEnabled=true` を明示した場合、AppHost は登録された DebugHost の現在の資源キーと完全なコンテナIDを、当該実行の `run-id`、`debug-host` 役割ラベル、Docker実行環境の識別子、および `Tracker.DebugHost.dll` の起動対象と照合してから、所有コンテナ内の既存 `--identity-control` `exec` 経路を使う。
+
+DebugHost は RuntimeHost／RefereeDriver と同じ `prepare` / `challenge` / `commit` 契約を固定位置 `/tmp/duck-debughost-identity.sock` の Unixソケットで受ける。
+
+受理は検証済みの実行・資源・役割・完全コンテナID・世代に結び付け、HTTP 接続先や UDP 送信元から識別情報を推定しない。
+
+`commit` 時には追跡診断の世代を更新すると同時に視覚入力受信側へ新世代を反映し、旧世代の試行を拒否する。
+
+比較の準備判定は新世代に帰属する追跡入力の復号証跡を要求する。
+
+視覚入力の世代更新も同時に行い、新しい視覚検出は #102 全体受入で別に確認する。
+
+ソケットはホストへ公開せず、AppHost/DCP の所有・停止、UDP 構成、Docker Desktop 設定は変更しない。
 
 ### 診断ログの共有書込み
 
@@ -217,13 +249,19 @@ DuckとRefereeDriverの監視が同じファイルへ追記する場合、AppHos
 
 `GET /health/referee` は自身の受信証跡とAPI状態の現在の照合を返す。一致して準備完了の場合だけ200とし、帰属不明、入力なし、復号失敗、未知の経過時間、期限切れ、状態不一致では503とする。
 
-- 保持中の一致が有効なら直ちに返す。
-- 有効な一致がなければ、常駐する一つの観測処理の照合完了を最大2秒待つ。
-- 複数のHTTP要求は同じ完了通知を共有し、要求ごとのAPI取得は起動しない。
-- 通知後は同一の受理件数、帰属、受信世代、送信元、API要求と接続先世代、双方の鮮度を返却直前に再検査する。
-- 不一致なら残り時間内で次の通知を待ち、期限に達した場合は `ObservationWaitTimedOut` で503を返す。
-- 要求の取消はその待機だけを終了し、共通の観測と他の要求を取り消さない。
-- 待機やHTTP取得によって入力の受信時刻とAPI取得開始時刻を更新しない。
+保持中の一致が有効なら直ちに返す。
+
+有効な一致がなければ、常駐する一つの観測処理の照合完了を最大2秒待つ。
+
+複数のHTTP要求は同じ完了通知を共有し、要求ごとのAPI取得は起動しない。
+
+通知後は同一の受理件数、帰属、受信世代、送信元、API要求と接続先世代、双方の鮮度を返却直前に再検査する。
+
+不一致なら残り時間内で次の通知を待ち、期限に達した場合は `ObservationWaitTimedOut` で503を返す。
+
+要求の取消はその待機だけを終了し、共通の観測と他の要求を取り消さない。
+
+待機やHTTP取得によって入力の受信時刻とAPI取得開始時刻を更新しない。
 
 | 応答項目 | 内容 |
 | --- | --- |
@@ -250,12 +288,17 @@ APIの `HALT`、`STOP`、`RUNNING` とUDPの指令を明示対応させる。API
 
 実機受入は `scripts/verify_desktop_referee_acceptance.py` を使い、実行前に対象版の識別値、実行識別子、判定条件、Dockerの接続先と実行環境の識別子を証拠へ保存する。起動から45秒以内に最初の有効な一致を得た後、30秒の評価期間を設ける。採取間隔は最大5秒、採取数は10回以上とし、評価期間中の503や通信失敗は許容しない。一度失敗した評価期間を後の成功で開始し直さない。
 
-- 各応答では `Matched`、入力の準備完了、実行とコンテナの一致、復号失敗0件を確認する。
-- 評価期間を通じて受信世代、送信元、資源と世代、APIの接続先と世代が変わらないことも確認する。
-- 復号件数、APIの要求番号と単調時計による取得開始時刻は前回より進んでいなければならない。
-- 受信日時は形式確認と記録に使い、日時の補正を入力の停滞と判定しない。
-- UDPの鮮度は5秒以内、APIの鮮度は3秒以内とし、応答の取得時間も加えて判定する。
-- 1回だけの準備完了は受入成功にしない。
+各応答では `Matched`、入力の準備完了、実行とコンテナの一致、復号失敗0件を確認する。
+
+評価期間を通じて受信世代、送信元、資源と世代、APIの接続先と世代が変わらないことも確認する。
+
+復号件数、APIの要求番号と単調時計による取得開始時刻は前回より進んでいなければならない。
+
+受信日時は形式確認と記録に使い、日時の補正を入力の停滞と判定しない。
+
+UDPの鮮度は5秒以内、APIの鮮度は3秒以内とし、応答の取得時間も加えて判定する。
+
+1回だけの準備完了は受入成功にしない。
 
 明示的にブリッジを有効にした四資源構成では、標準の `simulator` と `game-controller`にも同じ実行識別子と各役割のラベルを付ける。このラベルは終了確認用であり、二つの標準資源へ識別情報の受渡し処理を追加しない。実行中にラベルを照合した四資源の完全なコンテナIDを保存し、通常停止の要求から15秒以内にAppHostの正常終了と記録した全IDの消失を確認する。終了値と削除待機の結果は別に記録する。
 
@@ -275,16 +318,29 @@ APIの `HALT`、`STOP`、`RUNNING` とUDPの指令を明示対応させる。API
 
 DCP/AppHostは資源の作成・起動・停止・削除を引き続き単独で管理する。`exec` は既に起動した対象コンテナ内でRuntimeHostの同梱アセンブリを起動し、診断識別子だけを渡す。別の起動管理者は作らず、Dockerイメージや外部資源、コンテナの起動・停止・削除は操作しない。
 
-- 常駐RuntimeHostはコンテナ内の固定位置 `/tmp/duck-runtime-identity.sock` で待ち受ける Unixソケットを使い、診断制御を受け付ける。
-- `--identity-control` の短命プロセスは同じコンテナ内のこのソケットへ接続し、改行区切りJSONの `prepare` / `challenge` / `commit` を同じ接続で中継する。
-- `prepare` と `commit` には `RunId`、`ResourceId`、役割名、完全な `ContainerId`、`Generation` を含め、両者の識別情報を一致させる。
-- 常駐プロセスは起動ごとに新しい `BootId` を持ち、`challenge` で返す。
-- AppHost側は前回受理した `BootId` と比較し、同じ `ContainerId` でもRuntimeHostプロセスが再起動していれば `Generation` を増やしてから、同じ接続へ `expectedBootId` と同じ識別情報一式を `commit` する。
-- 常駐側は `BootId` と識別情報一式の一致を再確認してから受理する。
-- 起動時に `ResourceId` が未確定の経路では `ExpectedRole` だけを事前固定し、`ResourceId` 未設定の間は診断を未帰属として503にする。
-- 役割名が一致する `prepare` は候補確認に限り、`ResourceId` を関連付けない。
-- 同じ接続の `commit` が成功した時だけ `ResourceId` を確定する。
-- `ResourceId` を起動時に明示する既存経路は従来どおり厳格一致させる。
+### ソケットで識別情報を受け渡す
+
+常駐RuntimeHostはコンテナ内の固定位置 `/tmp/duck-runtime-identity.sock` で待ち受ける Unixソケットを使い、診断制御を受け付ける。
+
+`--identity-control` の短命プロセスは同じコンテナ内のこのソケットへ接続し、改行区切りJSONの `prepare` / `challenge` / `commit` を同じ接続で中継する。
+
+`prepare` と `commit` には `RunId`、`ResourceId`、役割名、完全な `ContainerId`、`Generation` を含め、両者の識別情報を一致させる。
+
+常駐プロセスは起動ごとに新しい `BootId` を持ち、`challenge` で返す。
+
+AppHost側は前回受理した `BootId` と比較し、同じ `ContainerId` でもRuntimeHostプロセスが再起動していれば `Generation` を増やしてから、同じ接続へ `expectedBootId` と同じ識別情報一式を `commit` する。
+
+常駐側は `BootId` と識別情報一式の一致を再確認してから受理する。
+
+### 資源キーを確定する
+
+起動時に `ResourceId` が未確定の経路では `ExpectedRole` だけを事前固定し、`ResourceId` 未設定の間は診断を未帰属として503にする。
+
+役割名が一致する `prepare` は候補確認に限り、`ResourceId` を関連付けない。
+
+同じ接続の `commit` が成功した時だけ `ResourceId` を確定する。
+
+`ResourceId` を起動時に明示する既存経路は従来どおり厳格一致させる。
 
 - AppHostが新たに起動した場合は新しい `RunId` で世代状態を開始し、別の所有者が管理する資源へ `exec` しない。
 - RuntimeHost起動時点ではコンテナIDと資源キーがまだ確定していない場合があるため、その経路では役割名だけを期待値として保持し、受渡し完了まで診断識別情報を未帰属とする。
@@ -292,12 +348,17 @@ DCP/AppHostは資源の作成・起動・停止・削除を引き続き単独で
 - 完全IDの欠落・不正、資源ID・役割名・実行IDの不一致、世代後退、同じ世代で異なるコンテナID、`challenge` 後の `BootId` 変化は拒否する。
 - 同じ識別情報の再送は冪等とし、既存の新鮮な証跡を不必要に消さない。
 
-- このソケットはコンテナ内の制御面であり、ホストへ公開しない。
-- 認証情報や識別子をURL、Dashboard、通常ログへ出さない。
-- 単体試験ではDocker `exec`、DCPの実行環境、イメージ取得・起動を使わず、制御プロセスと同じコンテナソケットの契約まで確認する。
-- 実Docker Desktopでの `exec`、資源通知、コンテナ起動、UDP通信、ホストポート公開の確認結果は実機の報告に分けて記録する。
-- 単体試験の成功をこれらの実証へ置き換えない。
-- RuntimeHostへの識別情報受渡しはUDPパケットの送信元コンテナを暗号学的に証明するものではない。
+このソケットはコンテナ内の制御面であり、ホストへ公開しない。
+
+認証情報や識別子をURL、Dashboard、通常ログへ出さない。
+
+単体試験ではDocker `exec`、DCPの実行環境、イメージ取得・起動を使わず、制御プロセスと同じコンテナソケットの契約まで確認する。
+
+実Docker Desktopでの `exec`、資源通知、コンテナ起動、UDP通信、ホストポート公開の確認結果は実機の報告に分けて記録する。
+
+単体試験の成功をこれらの実証へ置き換えない。
+
+RuntimeHostへの識別情報受渡しはUDPパケットの送信元コンテナを暗号学的に証明するものではない。
 
 ## DebugHost のデバッグと記録
 
@@ -316,12 +377,21 @@ Windows の開発環境から、DCP が起動した `debug-host` に接続する
 
 同じ起動中は `/diagnostics` で再生する。後日の再生専用起動では、記録の保存先を `/data/replay` へ読み取り専用で割り当て、`VisionReceiver__PacketCapture__DirectoryPath=/data/replay`、記録無効の設定で開く。記録と再生が相互に書き換えないこと、終了後の再読と 送信元識別子 の保持を後続実装・受入で確認する。
 
-- AppHost は通常の比較起動で生成した実行IDが安全な単一値であることを検証し、指定した基準から保存先までの既存要素に `FileAttributes.ReparsePoint` 属性がないことを確認する。
-- `%LOCALAPPDATA%\Duck\Aspire\<run-id>\captures` がまだ存在しないことを確かめてから、その実行だけの保存先として作成する。
-- 既に存在する保存先は他の所有者の可能性があるため変更せず、起動前に失敗させる。
-- 起動中のDCPによるコンテナ再作成では同じAppHostが保持する割当てを再利用する。
-- `DebugHost` の `/data/captures` へ読み書き可能で割り当て、`VisionReceiver__PacketCapture__DirectoryPath=/data/captures` を渡す。
-- 通常停止、再作成、`CaptureOff` はホスト保存先を削除しない。
+### 記録先の割り当て
+
+AppHost は通常の比較起動で生成した実行IDが安全な単一値であることを検証し、指定した基準から保存先までの既存要素に `FileAttributes.ReparsePoint` 属性がないことを確認する。
+
+`%LOCALAPPDATA%\Duck\Aspire\<run-id>\captures` がまだ存在しないことを確かめてから、その実行だけの保存先として作成する。
+
+既に存在する保存先は他の所有者の可能性があるため変更せず、起動前に失敗させる。
+
+起動中のDCPによるコンテナ再作成では同じAppHostが保持する割当てを再利用する。
+
+`DebugHost` の `/data/captures` へ読み書き可能で割り当て、`VisionReceiver__PacketCapture__DirectoryPath=/data/captures` を渡す。
+
+通常停止、再作成、`CaptureOff` はホスト保存先を削除しない。
+
+### 再生専用モードの制約
 
 - `VisionReceiver__PacketCapture__DirectoryPath=/data/replay` と記録無効を設定し、視覚入力のUDP受信、追跡データのUDP受信・送信、自動記録を開始しない。
 - `CaptureOn` のUI操作と実行制御による有効化要求は明示的な不可結果を返し、状態を変更しない。
