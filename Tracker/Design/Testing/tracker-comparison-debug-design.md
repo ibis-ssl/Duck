@@ -45,52 +45,21 @@ Game Controller は `224.5.23.1:11003` の唯一の送信者とする。TIGERs �
 
 比較モードでも、診断識別情報の宛先選択にホスト側HTTPを使わず、AppHostが照合した完全なコンテナ識別子を使う。AppHostは `ResourceNotificationService.WatchAsync` の実通知と `TryGetCurrentState` の現在状態について、登録資源参照、不透明なResourceId、役割名、完全なcontainer.idを照合する。明示opt-in時は設定されたDocker contextと期待EngineIDを確認し、完全ID・Running状態・当該RunId/roleラベルをinspectした後だけ同じ完全IDへ `exec` する。検証失敗は `exec` を行わない。これはDocker Desktop context内の当該Run資源照合であり、DCP endpointの直接比較や通知全順序の保証ではない。通常構成とRuntimeHostOnly選択はDesktop bridgeを暗黙に有効化しない。AppHostは同じコンテナ内で `dotnet Tracker.RuntimeHost.dll --identity-control` を実行し、固定Unixソケットで常駐RuntimeHostと `prepare` / `challenge` / `commit` を行う。コンテナの起動・停止・削除はDCPだけが管理し、HTTPは利用者向け診断表示に限る。RunId/ResourceId/役割名/完全ContainerId/Generationと実行プロセスのBootIdの対応を検査し、受理後に受信状態を初期化する。起動時にResourceIdが未確定の経路ではRunIdと期待役割を先に固定し、ResourceIdは未帰属のまま保持する。役割名の一致だけではResourceIdをbindせず、AppHostが対象コンテナを照合した同一UDS接続の初回commit成功で初めて確定する。ResourceIdを起動時に明示する既存経路は厳格一致を維持する。これは識別情報の受渡し契約であり、外部トラッカーが正常に復号したこと、送信UDPパケットのコンテナ起源、実Docker Desktop上での `exec` 成功を証明しない.
 
-```mermaid
-flowchart LR
- subgraph win[Windows]
-  browser[ブラウザー]
-  host[127.0.0.1 / 動的 TCP]
-  app[AppHost / DCP]
- end
- subgraph bridge[Docker Desktop / 同じ DCP 管理ブリッジ]
-  sim[simulator]
-  gc[GC / 唯一の 11003 送信者]
-  duck[Duck / ibis]
-  tigers[TIGERs tracker / AI 無効]
-  erforce[ER-Force tracker]
-  debug[DebugHost / 追跡・UDP送信無効]
-  ref[RefereeDriver / 単一受信・自身診断]
-  checks[各資源内の準備確認]
-  sim -. 10020 .-> duck
-  sim -. 10020 .-> tigers
-  sim -. 10020 .-> erforce
-  sim -. 10020 .-> debug
-  sim -. 10020 .-> gc
-  gc -. 11003 .-> tigers
-  gc -. 11003 .-> erforce
-  gc -. 11003 .-> ref
-  duck -. 11010 .-> debug
-  tigers -. 11010 .-> debug
-  erforce -. 11010 .-> debug
-  duck -. 11010 .-> gc
-  tigers -. 11010 .-> gc
-  erforce -. 11010 .-> gc
-  debug -. 三者の受信・新しさ .-> checks
-  ref -. WebSocket /api/control / 観測・明示制御 .-> gc
-  ref -. 自身の診断 / 内部39110 .-> checks
- end
- app -. 選択コンテナの管理 .-> bridge
- browser -. HTTP / WebSocket .-> host
- host -. TCP 8082 / GC UI・API .-> gc
- host -. TCP 8080 / 比較画面 .-> debug
- host -. TCP 39110 / RefereeDriver 診断 .-> ref
-```
+比較の共通配置と通信経路は[全体設計の通信図](aspire-simulation-test-environment.md#動作通信制限)（[Draw.io SVG](aspire-apphost-communication.dio.svg)）を使う。同図にある三者の入力・出力と比較画面に、次の比較固有の対応を重ねて読む。
 
-破線は未実装・未受入の経路を表す。Crane と cm4-sim の制御は主設計の通信契約に従う。コンテナの名前解決、数値 IP、127.0.0.1、再作成後の接続先更新と、Aspire 13.5.4 の 127.0.0.1 待受は主設計の確認契約を満たすまで阻害として残す。
+![既存の AppHost 通信図](aspire-apphost-communication.dio.svg)
+
+| 比較送信元 | 入力 | 出力・比較先 |
+| --- | --- | --- |
+| Duck `Tracker.RuntimeHost` | simulator の SSL-Vision `224.5.23.2:10020` | 公式 `TrackerWrapperPacket` を `224.5.23.2:11010` へ送り、DebugHost と必要な受信側が受け取る。 |
+| TIGERs Sumatra tracker | 同じ SSL-Vision `224.5.23.2:10020` と Game Controller の審判情報 `224.5.23.1:11003` | 公式追跡情報を `224.5.23.2:11010` へ送り、AI は起動しない。 |
+| ER-Force AutoRef tracker | 同じ SSL-Vision `224.5.23.2:10020` と Game Controller の審判情報 `224.5.23.1:11003` | 追跡情報を `224.5.23.2:11010` へ送る。自身は Game Controller を同梱起動せず、11003を送信しない。 |
+
+DebugHost は三者の11010を比較入力として受信し、ブラウザーには割当済み127.0.0.1 TCP接続で比較画面を返す。各資源の準備証跡は資源内で確認する。AppHost から Duck RuntimeHost への所有識別情報の制御は、このUDP経路とは別の[RuntimeHost診断識別情報の制御経路](#runtimehost診断識別情報の制御経路)で扱う。通信図は経路を示し、実装・実測の証拠とはしない。
 
 ## RefereeDriver の共通契約
 
-比較時も[主設計の実行・内部診断](aspire-simulation-test-environment.md#refereedriver-の実行と内部診断)を使う。`Testing/Duck.Testing.RefereeDriver.Host` にHTTP依存を分離し、既存の受信・制御ライブラリと利用側の実行条件を維持する。`Program` は標準の依存登録と起動へ委譲し、単一の受信処理を観測と明示制御で共有する。比較追跡器やGame Controllerの代わりに11003を送信しない。
+比較時も[主設計の実行・内部診断](aspire-apphost-diagnostics.md#refereedriver-の実行と内部診断)を使う。`Testing/Duck.Testing.RefereeDriver.Host` にHTTP依存を分離し、既存の受信・制御ライブラリと利用側の実行条件を維持する。`Program` は標準の依存登録と起動へ委譲し、単一の受信処理を観測と明示制御で共有する。比較追跡器やGame Controllerの代わりに11003を送信しない。
 
 構成は起動時に読み取る。`RefereeDriver:Enabled=true` と `Testing:ContainerMode=true` で内部HTTP39110を待ち受け、`RefereeDriver:GameControllerUri=ws://game-controller:8082/api/control` を観測と明示制御へ渡す。`RefereeDriver:InterfaceAddress` は任意のコンテナ内IPv4で、`Testing:Diagnostics:RunId`、`Testing:Diagnostics:ResourceId`、`Testing:Diagnostics:ContainerId`、`Testing:Diagnostics:Generation` を明示する。完全IDの構造検査をDCP所有証明とはみなさない。
 
@@ -183,9 +152,7 @@ live comparison の role selector は `Duck` / `TIGERs` / `ER-Force` を固定�
 
 ### CaptureOn / replay
 
-CaptureOn では既存の tracker packet snapshot sidecar に Duck / TIGERs / ER-Force の raw `TrackerWrapperPacket` と source metadata をすべて保存する。
-
-replay では diagnostics sample tick を共通基準にする。各 source は保存済み alignment を優先し、対応が無い場合は同じ source の選択時点以前にある latest-before snapshot を使う。
+DebugHost 固有の比較記録・読み戻しの設計は[DebugHost / CLI / UI 詳細設計](../DebugHost/debug-host-cli-ui-detail-design.md)を参照する。本書では AppHost の資源接続と保存先の境界を扱う。比較 CaptureOn と試合録画は別契約であり、試合録画は[録画設計のデータ契約](../DebugHost/match-recording-design.md#試合録画のデータ契約)に従って 1 回につき 1 本の MCAP に保存する。
 
 三つの source を比較する場合でも timeline cursor は一つとし、source ごとに別の時点へ移動させない。
 
@@ -245,7 +212,7 @@ assignment の結果は、まず候補 edge 内で対応する pair 数を最大
 
 ## デバッグ操作
 
-比較モードでは次の手順で確認する。デバッグ接続、記録先、取り出しと再生の共通契約は[主設計](aspire-simulation-test-environment.md#debughost-のデバッグと記録)に従う。
+比較モードでは次の手順で確認する。デバッグ接続、記録先、取り出しと再生の共通契約は[主設計](aspire-apphost-diagnostics.md#debughost-のデバッグと記録)に従う。
 
 1. Windows AppHost から、同じ Docker Desktop ブリッジの simulator、Game Controller、Crane、必要な cm4-sim、Duck、TIGERs、ER-Force、DebugHost、RefereeDriver、準備確認機能を選択して起動する。
 2. Dashboard の `debug-host` の 127.0.0.1 URL を Windows ブラウザーで開く。三つの 比較対象の役割 の別 識別子 と受信時刻を確認する。Game Controller は別の 127.0.0.1 URL から操作する。
@@ -257,7 +224,7 @@ assignment の結果は、まず候補 edge 内で対応する pair 数を最大
 Windowsでの接続方法、デバッグ用配布物、保存先の読み書きの権限、再生時の読み取り専用動作は未実装・未検証である。操作手順を記述したことは成功の証拠ではない。
 
 再生専用の起動は主設計の `Testing:DebugHost:ReplayOnly=true` と `Testing:DebugHost:ReplayDirectoryPath` を明示し、`DebugHost` だけを起動する。`/data/replay` はホスト上の既存保存先を読み取り専用で割り当て、`CaptureOn` と実行制御による記録開始、UDP送受信・追跡データ送信を無効にする。保存元は変更・削除しない。
-通常用 `DebugHost` の基底、固定参照、発行出力の入力元は[Linux配布設計](aspire-simulation-test-environment.md#linux-向け通常コンテナの配布定義-i81-04b2)のI81-04B2に従う。`/vsdbg/vsdbg` などの追加デバッグ資材とWindowsからの接続はI81-04B3および実機受入で別に確認し、通常用コンテナイメージの定義を成功根拠にしない。
+通常用 `DebugHost` の基底、固定参照、発行出力の入力元は[Linux配布設計](aspire-apphost-resources.md#配布定義)のI81-04B2に従う。`/vsdbg/vsdbg` などの追加デバッグ資材とWindowsからの接続はI81-04B3および実機受入で別に確認し、通常用コンテナイメージの定義を成功根拠にしない。
 
 ## 起動失敗と部分起動
 
