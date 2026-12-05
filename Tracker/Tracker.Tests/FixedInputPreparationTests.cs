@@ -1,0 +1,1320 @@
+using System.Security.Cryptography;
+using Duck.Testing.AppHost;
+
+namespace Tracker.Tests;
+
+public sealed class FixedInputPreparationTests
+{
+    private const string FixedTransferDockerfile =
+        "FROM mcr.microsoft.com/dotnet/runtime@sha256:0cf09aaccf6a9f68900aed4c73fb28fe25bb59ec85de4dea08ba02240a8635f3\n" +
+        "WORKDIR /app\n" +
+        "COPY Duck.Testing.DevelopmentUdpTransfer.dll Duck.Testing.DevelopmentUdpTransfer.deps.json Duck.Testing.DevelopmentUdpTransfer.runtimeconfig.json ./\n" +
+        "ENTRYPOINT [\"dotnet\", \"Duck.Testing.DevelopmentUdpTransfer.dll\"]\n";
+
+    [Fact]
+    public void StandardPlayMatchNeedsNoPreparationFlagAndDiagnosticsStaySeparate()
+    {
+        var standardMatch = Launcher.Options.Parse(["--play-match"]);
+        Assert.True(standardMatch.StandardMatch);
+        Assert.True(standardMatch.PlayMatch);
+        Assert.False(standardMatch.HostRuntime);
+        Assert.False(standardMatch.PrepareMissing);
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--prepare-missing"]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--half-seconds", "60"]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--windows-match-diagnostic"]));
+        Assert.True(Launcher.Options.Parse(["--windows-match-diagnostic", "--prepare-missing"]).PrepareMissing);
+        Assert.Equal(45, Launcher.Options.Parse(["--windows-match-diagnostic", "--prepare-missing"]).HalfSeconds);
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--prepare-missing"]));
+    }
+
+    [Fact]
+    public void StandardMatchPreparationUsesTheCompletePinnedServiceImagePlan()
+    {
+        Assert.Equal(
+            ["simulator", "cm4-sim", "game-controller", "crane", "tigers-blue", "autoref-tigers", "ssl-log-recorder", "match-build-aspnet", "match-build-runtime", "match-build-cm4-helper"],
+            FixedMatchDocker.StandardMatchImages.Select(image => image.Service));
+        var helperBuilder = FixedMatchDocker.StandardMatchImages.Single(image => image.Service == "match-build-cm4-helper");
+        Assert.Equal(FixedCm4TransportHelper.Image, helperBuilder.Reference);
+        Assert.Equal("sha256:ce12b180bc689c792178b9c0990038f5f3acab9fd461f914356167cd170d47ac", helperBuilder.PlatformDigest);
+        Assert.Equal("tigersmannheim/sumatra:latest",
+            FixedMatchDocker.StandardMatchImages.Single(image => image.Service == "tigers-blue").Reference);
+        Assert.Equal("tigersmannheim/auto-referee:latest",
+            FixedMatchDocker.StandardMatchImages.Single(image => image.Service == "autoref-tigers").Reference);
+        Assert.Equal(FixedAutoRefGameLogAgent.Image,
+            FixedMatchDocker.StandardMatchImages.Single(image => image.Service == "autoref-tigers").PlatformReference);
+        Assert.Equal("robocupssl/ssl-log-recorder:latest",
+            FixedMatchDocker.StandardMatchImages.Single(image => image.Service == "ssl-log-recorder").Reference);
+        Assert.DoesNotContain(FixedMatchDocker.StandardMatchImages, image => image.Service == "transfer-base");
+    }
+
+    private static readonly Launcher.ProtoPreparationTarget MissingProto = new("gc", "fixed-commit",
+        "https://github.com/RoboCup-SSL/ssl-game-controller", "store/gc", "worktree/gc");
+
+    private static readonly string[] Cm4SourceNames =
+    [
+        "control_main_posix.c", "transport_control_frontend.c", "transport_control_frontend.h",
+        "transport_core.c", "transport_core.h", "transport_path_policy.c", "transport_path_policy.h",
+        "transport_server_posix.c", "transport_server_posix.h",
+    ];
+
+    private static async Task CreateCm4SourceTreeAsync(string root)
+    {
+        var sourceDirectory = Path.Combine(root, "native", "cm4-transport");
+        Directory.CreateDirectory(sourceDirectory);
+        foreach (var name in Cm4SourceNames)
+            await File.WriteAllTextAsync(Path.Combine(sourceDirectory, name), $"source:{name}\n");
+        var script = Path.Combine(root, "scripts", "prepare-cm4-transport.sh");
+        Directory.CreateDirectory(Path.GetDirectoryName(script)!);
+        await File.WriteAllTextAsync(script, "#!/usr/bin/env bash\n");
+    }
+
+    private static byte[] CreateStaticX64Elf(byte marker)
+    {
+        var bytes = new byte[128];
+        bytes[0] = 0x7f; bytes[1] = (byte)'E'; bytes[2] = (byte)'L'; bytes[3] = (byte)'F';
+        bytes[4] = 2; bytes[5] = 1; bytes[6] = 1;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(16), 2);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(18), 62);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(32), 64);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(54), 56);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(56), 1);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(64), 1);
+        bytes[127] = marker;
+        return bytes;
+    }
+
+    private static async Task WriteBuiltCm4HelperAsync(string[] args, string root, byte marker)
+    {
+        Assert.Contains("--pull=never", args);
+        Assert.Contains("--platform=linux/amd64", args);
+        Assert.Contains("--network=none", args);
+        Assert.Contains("--read-only", args);
+        Assert.Contains(FixedCm4TransportHelper.Image, args);
+        var mounts = args.Where(argument => argument.StartsWith("type=bind,source=", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(3, mounts.Length);
+        Assert.Contains(mounts, mount => mount.Contains("/src/scripts/prepare-cm4-transport.sh,readonly", StringComparison.Ordinal));
+        Assert.Contains(mounts, mount => mount.Contains("/src/native/cm4-transport,readonly", StringComparison.Ordinal));
+        var outputMount = mounts.Single(mount => mount.EndsWith(",target=/out", StringComparison.Ordinal));
+        var outputDirectory = outputMount["type=bind,source=".Length..^",target=/out".Length];
+        var helper = CreateStaticX64Elf(marker);
+        await File.WriteAllBytesAsync(Path.Combine(outputDirectory, "cm4-transport-control"), helper);
+        var sourceDirectory = Path.Combine(root, "native", "cm4-transport");
+        var lines = new List<string>();
+        foreach (var name in Cm4SourceNames)
+        {
+            var hash = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(Path.Combine(sourceDirectory, name))));
+            lines.Add(hash + "  " + name);
+        }
+        lines.Add(Convert.ToHexString(SHA256.HashData(helper)) + "  cm4-transport-control");
+        await File.WriteAllLinesAsync(Path.Combine(outputDirectory, "cm4-transport-control.sha256"), lines);
+    }
+
+    [Theory]
+    [InlineData(false, "NO", "declined", 1, false)]
+    [InlineData(false, null, "ended", 1, false)]
+    [InlineData(true, "OK", "interactive terminal", 0, false)]
+    [InlineData(false, "NO", "declined", 1, true)]
+    [InlineData(false, null, "ended", 1, true)]
+    [InlineData(true, "OK", "interactive terminal", 0, true)]
+    public async Task RefusalEofAndRedirectedInputStopBeforeWriting(bool redirected, string? answer, string reason,
+        int expectedReads, bool standardMatch)
+    {
+        var runner = new FixedImageRunner(false, false, false, standardMatchImages: standardMatch);
+        var output = new List<string>();
+        var reads = 0;
+
+        var appHostStarts = 0;
+        async Task StartAfterPreparationAsync()
+        {
+            await Launcher.PrepareMatchInputsAsync(
+            async () => new([MissingProto], await FixedMatchDocker.InspectAsync(runner.Run,
+                images: standardMatch ? FixedMatchDocker.StandardMatchImages : FixedMatchDocker.FixedImages,
+                requirePlatformReferences: standardMatch)),
+            _ => throw new Exception("Proto placement must not run"),
+            _ => throw new Exception("Docker acquisition must not run"),
+            () => redirected, () => { reads++; return answer; }, output.Add, standardMatch);
+            appHostStarts++;
+        }
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(StartAfterPreparationAsync);
+
+        Assert.Contains(reason, failure.Message);
+        Assert.Contains(standardMatch
+            ? "dotnet run --file scripts/start-duck-simulation.cs -- --play-match"
+            : "--windows-match-diagnostic --prepare-missing", failure.Message);
+        if (standardMatch) Assert.Contains("--play-match", failure.Message);
+        Assert.Equal(expectedReads, reads);
+        Assert.Equal(0, appHostStarts);
+        Assert.Contains(output, line => line.Contains(MissingProto.Url) && line.Contains(MissingProto.Commit) &&
+            line.Contains(MissingProto.ObjectStorePath) && line.Contains(MissingProto.WorkingCopyPath));
+        var firstImage = (standardMatch ? FixedMatchDocker.StandardMatchImages : FixedMatchDocker.FixedImages)[0];
+        var firstReference = FixedMatchDocker.SelectReference(firstImage, standardMatch);
+        Assert.Contains(output, line => line.Contains(firstReference) &&
+            line.Contains("linux/amd64") && line.Contains("desktop-linux (engine-id)"));
+        Assert.Empty(runner.Pulls);
+    }
+
+    [Theory]
+    [InlineData("proto-store", false)]
+    [InlineData("local-checkout", false)]
+    [InlineData("docker-reference", false)]
+    [InlineData("docker-engine", false)]
+    [InlineData("all-complete", false)]
+    [InlineData("proto-store", true)]
+    [InlineData("local-checkout", true)]
+    [InlineData("docker-reference", true)]
+    [InlineData("docker-engine", true)]
+    [InlineData("all-complete", true)]
+    public async Task ChangedPlanStopsAfterOneApprovalBeforeAnyPreparation(string changedPart, bool standardMatch)
+    {
+        var runner = new FixedImageRunner(false, false, false, standardMatchImages: standardMatch);
+        var images = standardMatch ? FixedMatchDocker.StandardMatchImages : FixedMatchDocker.FixedImages;
+        var initial = new Launcher.MatchPreparationPlan([MissingProto], await FixedMatchDocker.InspectAsync(runner.Run,
+            images: images, requirePlatformReferences: standardMatch))
+        {
+            LocalWorkingCopies = changedPart == "local-checkout" ? ["worktree/gc"] : [],
+        };
+        var nextProto = changedPart == "proto-store" ? MissingProto with { ObjectStorePath = "store/changed" } : MissingProto;
+        var nextImage = images[1];
+        var revised = new Launcher.MatchPreparationPlan([nextProto], initial.Docker with
+        {
+            Missing = changedPart == "docker-reference" ? [nextImage] : [],
+            Engine = changedPart == "docker-engine" ? "other-engine|linux|amd64|version|Docker Desktop" : initial.Docker.Engine,
+            References = changedPart == "docker-reference"
+                ? initial.Docker.References.Where(item => item.Reference != nextImage.Reference && item.Reference != nextImage.PinnedReference).ToArray()
+                : initial.Docker.References
+        })
+        {
+            LocalWorkingCopies = changedPart == "local-checkout" ? ["worktree/changed"] : [],
+        };
+        if (changedPart == "all-complete")
+            revised = new([], revised.Docker with { Missing = [] });
+        var inspections = 0;
+        var prompts = 0;
+        var writes = new List<string>();
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Launcher.PrepareMatchInputsAsync(() => Task.FromResult(inspections++ switch
+        {
+            0 => initial,
+            _ => revised
+        }),
+            approved => { writes.Add(Assert.Single(approved.Proto).ObjectStorePath); return Task.CompletedTask; },
+            docker => { writes.Add(Assert.Single(docker.Missing).Service); return Task.CompletedTask; },
+            () => false, () =>
+            {
+                Assert.Empty(writes);
+                prompts++;
+                return "OK";
+            }, _ => { }, standardMatch: standardMatch));
+
+        Assert.Contains("plan changed after confirmation", error.Message);
+        Assert.Equal(1, prompts);
+        Assert.Equal(2, inspections);
+        Assert.Empty(writes);
+        Assert.Empty(runner.Pulls);
+    }
+
+    [Fact]
+    public async Task OneApprovedCombinedPlanUsesOneProtoAndOneDockerPreparationOwner()
+    {
+        var runner = new FixedImageRunner(false, false, false, missingCm4: true);
+        var dockerPlan = await FixedMatchDocker.InspectAsync(runner.Run);
+        var initial = new Launcher.MatchPreparationPlan([MissingProto], dockerPlan)
+        {
+            LocalWorkingCopies = ["worktree/gc"],
+        };
+        var inspections = 0;
+        var prompts = 0;
+        var protoPreparations = 0;
+        var dockerAcquisitions = 0;
+        var shown = new List<string>();
+
+        await Launcher.PrepareMatchInputsAsync(async () => inspections++ switch
+        {
+            0 or 1 => initial,
+            _ => new([], await FixedMatchDocker.InspectAsync(runner.Run))
+        },
+            approved =>
+            {
+                Assert.Equal(MissingProto, Assert.Single(approved.Proto));
+                Assert.Equal(new[] { "worktree/gc" }, approved.LocalWorkingCopies);
+                protoPreparations++;
+                return Task.CompletedTask;
+            },
+            approved =>
+            {
+                Assert.Equal(dockerPlan.Missing, approved.Missing);
+                dockerAcquisitions++;
+                return FixedMatchDocker.AcquireAsync(runner.Run, approved);
+            },
+            () => false,
+            () => { prompts++; return "OK"; },
+            shown.Add);
+
+        Assert.Equal(4, inspections);
+        Assert.Equal(1, prompts);
+        Assert.Equal(1, protoPreparations);
+        Assert.Equal(1, dockerAcquisitions);
+        Assert.Contains(shown, line => line.Contains("worktree/gc"));
+        Assert.Contains(shown, line => line.Contains(FixedMatchDocker.FixedImages[0].PinnedReference));
+        Assert.Contains(shown, line => line.Contains(FixedMatchDocker.FixedImages[1].PinnedReference));
+        Assert.Equal(dockerPlan.Missing.Select(image => image.PinnedReference), runner.Pulls);
+    }
+
+    [Fact]
+    public async Task StandardMatchShowsOneCombinedPlanAndRechecksItAfterApproval()
+    {
+        var image = FixedMatchDocker.StandardMatchImages.Single(item => item.Service == "autoref-tigers");
+        var engine = new FixedMatchDocker.Inspection("engine|linux|amd64|version|Docker Desktop", "registry", [image], [])
+        { RequiresPlatformReferences = true };
+        var acquiredEngine = engine with
+        {
+            Missing = [],
+            References = [new(image.PlatformReference, "default-id", "platform-id", image.PlatformDigest)]
+        };
+        var inspections = 0;
+        var prompts = 0;
+        var protoPreparations = 0;
+        var dockerAcquisitions = 0;
+        var prepared = false;
+        var shown = new List<string>();
+        var result = await Launcher.PrepareMatchInputsAsync(
+            () =>
+            {
+                inspections++;
+                var docker = dockerAcquisitions == 0 ? engine : acquiredEngine;
+                return Task.FromResult(new Launcher.MatchPreparationPlan(prepared ? [] : [MissingProto], docker)
+                { LocalWorkingCopies = prepared ? [] : ["worktree/gc"] });
+            },
+            plan => { protoPreparations++; Assert.Equal("fixed-commit", Assert.Single(plan.Proto).Commit); prepared = true; return Task.CompletedTask; },
+            plan => { dockerAcquisitions++; Assert.Equal(image, Assert.Single(plan.Missing)); return Task.CompletedTask; },
+            () => false,
+            () => { prompts++; return "OK"; },
+            shown.Add,
+            standardMatch: true);
+
+        Assert.Equal("engine", result);
+        Assert.Equal(4, inspections);
+        Assert.Equal(1, prompts);
+        Assert.Equal(1, protoPreparations);
+        Assert.Equal(1, dockerAcquisitions);
+        Assert.Contains(shown, line => line.Contains(MissingProto.Url) && line.Contains(MissingProto.Commit));
+        Assert.Contains(shown, line => line.Contains("local checkout") && line.Contains("worktree/gc"));
+        Assert.Contains(shown, line => line.Contains(FixedMatchDocker.SelectReference(image, requirePlatformReferences: true)) &&
+            line.Contains(image.PlatformDigest) && line.Contains("linux/amd64"));
+    }
+
+    [Fact]
+    public async Task ProtoPlanDriftAfterPreparationStopsBeforeDockerAcquisition()
+    {
+        var runner = new FixedImageRunner(false, false, false, missingCm4: true);
+        var dockerPlan = await FixedMatchDocker.InspectAsync(runner.Run);
+        var approved = new Launcher.MatchPreparationPlan([MissingProto], dockerPlan)
+        {
+            LocalWorkingCopies = ["worktree/gc"],
+        };
+        var drifted = new Launcher.MatchPreparationPlan([], dockerPlan)
+        {
+            LocalWorkingCopies = ["worktree/gc"],
+        };
+        var inspections = 0;
+        var protoPreparations = 0;
+        var dockerAcquisitions = 0;
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Launcher.PrepareMatchInputsAsync(
+            () => Task.FromResult(inspections++ < 2 ? approved : drifted),
+            plan =>
+            {
+                Assert.Equal(approved.Proto, plan.Proto);
+                protoPreparations++;
+                return Task.CompletedTask;
+            },
+            async plan =>
+            {
+                dockerAcquisitions++;
+                await FixedMatchDocker.AcquireAsync(runner.Run, plan);
+            },
+            () => false,
+            () => "OK",
+            _ => { }));
+
+        Assert.Equal(3, inspections);
+        Assert.Equal(1, protoPreparations);
+        Assert.Equal(0, dockerAcquisitions);
+        Assert.Empty(runner.Pulls);
+        Assert.Contains("inputs changed before Docker acquisition", error.Message);
+    }
+
+    [Fact]
+    public async Task PlanBecomingCompleteDuringApprovalRequiresRerun()
+    {
+        var engine = new FixedMatchDocker.Inspection("engine|linux|amd64|version|Docker Desktop", "", [], []);
+        var calls = 0;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Launcher.PrepareMatchInputsAsync(
+            () => Task.FromResult(new Launcher.MatchPreparationPlan(calls++ == 0 ? [MissingProto] : [], engine)),
+            _ => throw new Exception("unexpected placement"), _ => throw new Exception("unexpected pull"),
+            () => false, () => "OK", _ => { }));
+        Assert.Contains("plan changed after confirmation", error.Message);
+        Assert.Contains("Rerun", error.Message);
+        Assert.Equal(2, calls);
+    }
+
+    [Theory]
+    [InlineData("proto-missing")]
+    [InlineData("docker-missing")]
+    [InlineData("engine-changed")]
+    [InlineData("inspection-failed")]
+    public async Task CombinedReadOnlyRecheckStopsAfterBothPreparations(string failure)
+    {
+        var runner = new FixedImageRunner(false, false, false);
+        var docker = await FixedMatchDocker.InspectAsync(runner.Run);
+        var calls = new List<string>();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Launcher.PrepareMatchInputsAsync(
+            () =>
+            {
+                calls.Add("inspect");
+                if (!calls.Contains("proto"))
+                    return Task.FromResult(new Launcher.MatchPreparationPlan([MissingProto], docker));
+                if (!calls.Contains("pull"))
+                    return Task.FromResult(new Launcher.MatchPreparationPlan([], docker));
+                if (failure == "inspection-failed")
+                    throw new InvalidOperationException("synthetic read failure");
+                return Task.FromResult(new Launcher.MatchPreparationPlan(
+                    failure == "proto-missing" ? [MissingProto] : [],
+                    docker with
+                    {
+                        Missing = failure == "docker-missing" ? docker.Missing : [],
+                        Engine = failure == "engine-changed" ? "other-engine" : docker.Engine
+                    }));
+            },
+            _ => { calls.Add("proto"); return Task.CompletedTask; },
+            _ => { calls.Add("pull"); return Task.CompletedTask; },
+            () => false, () => "OK", _ => { }));
+        Assert.Contains(failure == "inspection-failed" ? "synthetic read failure" : "after preparation", error.Message);
+        Assert.Equal(new[] { "inspect", "inspect", "proto", "inspect", "pull", "inspect" }, calls);
+    }
+
+    [Fact]
+    public async Task ProtoDriftBetweenImagePullsStopsTheNextPull()
+    {
+        var runner = new FixedImageRunner(false, false, false, missingCm4: true);
+        var approved = await FixedMatchDocker.InspectAsync(runner.Run);
+        var prePullChecks = 0;
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => FixedMatchDocker.AcquireAsync(
+            runner.Run,
+            approved,
+            () =>
+            {
+                if (++prePullChecks == 2)
+                    throw new InvalidOperationException("Proto inputs changed before the next Docker image pull.");
+                return Task.CompletedTask;
+            }));
+
+        Assert.Contains("Proto inputs changed", error.Message);
+        Assert.Equal(2, prePullChecks);
+        Assert.Equal(approved.Missing[0].PinnedReference, Assert.Single(runner.Pulls));
+    }
+
+    [Theory]
+    [InlineData("stable", 2)]
+    [InlineData("tag-appeared", 1)]
+    [InlineData("reference-appeared", 1)]
+    [InlineData("cached-disappeared", 1)]
+    [InlineData("inspection-failed", 1)]
+    public async Task EveryPullRequiresTheRemainingApprovedDockerPlanAndReferences(string change, int pulls)
+    {
+        var runner = new FixedImageRunner(false, false, false, missingCm4: true, changeAfterFirstPull: change);
+        var approved = await FixedMatchDocker.InspectAsync(runner.Run);
+        Assert.Equal(2, approved.Missing.Length);
+        if (change == "stable")
+            await FixedMatchDocker.AcquireAsync(runner.Run, approved);
+        else
+            await Assert.ThrowsAsync<InvalidOperationException>(() => FixedMatchDocker.AcquireAsync(runner.Run, approved));
+        Assert.Equal(approved.Missing.Take(pulls).Select(image => image.PinnedReference), runner.Pulls);
+    }
+
+    [Fact]
+    public async Task FinalInspectionRejectsCm4TagDisappearingDuringTheOnlyPull()
+    {
+        var runner = new FixedImageRunner(false, false, false, changeAfterFirstPull: "cm4-tag-disappeared");
+        var before = await FixedMatchDocker.InspectAsync(runner.Run);
+        Assert.Equal("simulator", Assert.Single(before.Missing).Service);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Launcher.PrepareMatchInputsAsync(
+            async () => new([], await FixedMatchDocker.InspectAsync(runner.Run)),
+            _ => throw new Exception("unexpected Proto placement"),
+            plan => FixedMatchDocker.AcquireAsync(runner.Run, plan),
+            () => false, () => "OK", _ => { }));
+
+        Assert.Contains("after preparation", error.Message);
+        Assert.Equal(before.Missing[0].PinnedReference, Assert.Single(runner.Pulls));
+        Assert.Empty((await FixedMatchDocker.InspectAsync(runner.Run)).Missing);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("missing-parent")]
+    [InlineData("output-file")]
+    [InlineData("parent-file")]
+    [InlineData("apphost-file")]
+    [InlineData("denied")]
+    [InlineData("io-error")]
+    [InlineData("listing-disappeared")]
+    [InlineData("invalid-path")]
+    public async Task SettingsInspectionStopsBeforeApprovalForUnusablePaths(string failure)
+    {
+        var temporary = Directory.CreateTempSubdirectory("duck-image-path-");
+        try
+        {
+            var root = failure == "invalid-path" ? string.Empty : temporary.FullName;
+            var appHost = Path.Combine(root, "Testing", "Duck.Testing.AppHost");
+            var debug = Path.Combine(appHost, "bin", "Debug");
+            var output = Path.Combine(debug, "net10.0");
+            var blockedPath = failure switch
+            {
+                "output-file" => output,
+                "parent-file" => debug,
+                "apphost-file" => appHost,
+                "invalid-path" => root,
+                _ => output
+            };
+            if (failure.EndsWith("-file", StringComparison.Ordinal))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(blockedPath)!);
+                File.WriteAllText(blockedPath, "fixture obstruction");
+            }
+            else if (failure == "missing")
+                Directory.CreateDirectory(debug);
+            else if (failure is not ("missing-parent" or "invalid-path"))
+                Directory.CreateDirectory(output);
+
+            IEnumerable<string> Enumerate(string directory, string pattern, EnumerationOptions options)
+            {
+                Assert.Equal("appsettings*.json", pattern);
+                Assert.False(options.IgnoreInaccessible);
+                if (directory != output)
+                    return [];
+                return failure switch
+                {
+                    "denied" => throw new UnauthorizedAccessException("synthetic denied listing"),
+                    "io-error" => throw new IOException("synthetic listing failure"),
+                    "listing-disappeared" => throw new DirectoryNotFoundException("synthetic disappearance after path inspection"),
+                    _ => throw new Exception("A missing or obstructed directory must not be enumerated.")
+                };
+            }
+
+            if (failure is "missing" or "missing-parent")
+            {
+                Assert.Equal(FixedMatchDocker.SimulatorTag, FixedMatchDocker.ResolveLauncherImageSettings(root, [], Enumerate).Simulator);
+                return;
+            }
+
+            var error = await Assert.ThrowsAsync<InvalidDataException>(() => Launcher.PrepareMatchInputsAsync(
+                () =>
+                {
+                    FixedMatchDocker.ResolveLauncherImageSettings(root, [], Enumerate);
+                    throw new Exception("Must stop before inspecting Docker inputs.");
+                },
+                _ => throw new Exception("Must stop before Proto placement."),
+                _ => throw new Exception("Must stop before Docker acquisition."),
+                () => throw new Exception("Must stop before approval."), () => throw new Exception("Must stop before approval."),
+                _ => throw new Exception("Must stop before presenting a plan.")));
+            Assert.Contains("Cannot inspect AppHost settings", error.Message);
+            Assert.Contains($"'{blockedPath}'", error.Message);
+        }
+        finally { temporary.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void LauncherValidatesEffectiveTagsAndPassesTheSameSettingsToAppHost()
+    {
+        var directory = Directory.CreateTempSubdirectory("duck-image-settings-");
+        try
+        {
+            var settings = FixedMatchDocker.ResolveLauncherImageSettings(directory.FullName,
+                [new("testing__crane__imagetag", FixedMatchDocker.CraneTag)]);
+            var arguments = settings.CreateAppHostArguments().Select(argument => argument[2..].Split('=', 2))
+                .ToDictionary(pair => pair[0], pair => pair[1], StringComparer.OrdinalIgnoreCase);
+            Assert.Equal(settings, FixedMatchDocker.ResolveStandardImageSettings(arguments.GetValueOrDefault));
+            Assert.Throws<InvalidDataException>(() => FixedMatchDocker.ResolveLauncherImageSettings(directory.FullName,
+                [new("Testing__Simulator__ImageTag", "other")]));
+            Assert.Throws<InvalidDataException>(() => FixedMatchDocker.ResolveLauncherImageSettings(directory.FullName,
+                [new("Testing__Cm4Sim__ImageTag", FixedMatchDocker.Cm4Tag), new("Testing:Cm4Sim:ImageTag", "other")]));
+            Assert.Throws<InvalidDataException>(() => FixedMatchDocker.ResolveLauncherImageSettings(directory.FullName,
+                [new("DOTNET_Testing__Crane__ImageTag", "other")]));
+            Assert.Throws<InvalidDataException>(() => FixedMatchDocker.ResolveLauncherImageSettings(directory.FullName,
+                [new("DOTNET_CONTENTROOT", "elsewhere")]));
+            File.WriteAllText(Path.Combine(directory.FullName, "appsettings.Development.json"), "{}");
+            Assert.Throws<InvalidDataException>(() => FixedMatchDocker.ResolveLauncherImageSettings(directory.FullName, []));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void PlayMatchLocksMatchTagsAndAppHostModeWithoutAnExtraFlag()
+    {
+        var directory = Directory.CreateTempSubdirectory("duck-standard-match-image-settings-");
+        try
+        {
+            var options = Launcher.Options.Parse(["--play-match"]);
+            var settings = FixedMatchDocker.ResolveLauncherImageSettings(directory.FullName, [], standardMatch: options.StandardMatch);
+            var arguments = settings.CreateAppHostArguments(options.StandardMatch);
+
+            Assert.True(options.StandardMatch);
+            Assert.False(options.PrepareMissing);
+            Assert.Contains("tigers-blue", FixedMatchDocker.StandardMatchImages.Select(image => image.Service));
+            Assert.Contains("autoref-tigers", FixedMatchDocker.StandardMatchImages.Select(image => image.Service));
+            Assert.Equal("latest", settings.Simulator);
+            Assert.Equal(FixedMatchDocker.Cm4Tag, settings.Cm4);
+            Assert.Equal("scenario-develop", settings.Crane);
+            Assert.Contains("--Testing:Mode=match", arguments);
+            Assert.Contains("--Testing:Crane:Planner=rvo2", arguments);
+            Assert.Equal(settings, FixedMatchDocker.ResolveStandardImageSettings(
+                key => key switch
+                {
+                    "Testing:Simulator:ImageTag" => "latest",
+                    "Testing:Cm4Sim:ImageTag" => FixedMatchDocker.Cm4Tag,
+                    "Testing:Crane:ImageTag" => "scenario-develop",
+                    _ => null
+                }, standardMatch: true));
+            Assert.Throws<InvalidDataException>(() => FixedMatchDocker.ResolveLauncherImageSettings(
+                directory.FullName, [new("Testing__Simulator__ImageTag", FixedMatchDocker.SimulatorTag)], standardMatch: true));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task CompleteInputsSkipConfirmationAndAcquisition()
+    {
+        var runner = new FixedImageRunner(false, false, false, allPresent: true, standardMatchImages: true);
+        await Launcher.PrepareMatchInputsAsync(
+            async () => new([], await FixedMatchDocker.InspectAsync(runner.Run, images: FixedMatchDocker.StandardMatchImages,
+                requirePlatformReferences: true)),
+            _ => throw new Exception("Proto placement must not run"),
+            _ => throw new Exception("Docker acquisition must not run"),
+            () => throw new Exception("Terminal check must not run"),
+            () => throw new Exception("Prompt must not run"), _ => throw new Exception("No plan to show"), standardMatch: true);
+        Assert.Empty(runner.Pulls);
+    }
+
+    [Fact]
+    public async Task EmptyMatchStoreAcquiresAndStartsCm4ByTheSamePlatformDigestReference()
+    {
+        var runner = new FixedImageRunner(false, false, false, missingCm4: true,
+            standardMatchImages: true, missingSimulator: false);
+        var cm4 = FixedMatchDocker.StandardMatchImages.Single(image => image.Service == "cm4-sim");
+        var before = await FixedMatchDocker.InspectAsync(runner.Run, images: FixedMatchDocker.StandardMatchImages,
+            requirePlatformReferences: true);
+        Assert.Equal(cm4, Assert.Single(before.Missing));
+
+        await FixedMatchDocker.AcquireAsync(runner.Run, before, images: FixedMatchDocker.StandardMatchImages,
+            requirePlatformReferences: true);
+
+        Assert.Equal(cm4.PlatformReference, Assert.Single(runner.Pulls));
+        var after = await FixedMatchDocker.InspectAsync(runner.Run, images: FixedMatchDocker.StandardMatchImages,
+            requirePlatformReferences: true);
+        Assert.Empty(after.Missing);
+        Assert.Equal(cm4.PlatformReference, Assert.Single(after.Present, image => image.Service == "cm4-sim").Reference);
+    }
+
+    [Fact]
+    public async Task StandardMatchApprovalDisplaysTheExactPlatformReferenceThatWillBePulled()
+    {
+        var runner = new FixedImageRunner(false, false, false, missingCm4: true,
+            standardMatchImages: true, missingSimulator: false);
+        var cm4 = FixedMatchDocker.StandardMatchImages.Single(image => image.Service == "cm4-sim");
+        var output = new List<string>();
+
+        await Launcher.PrepareMatchInputsAsync(
+            async () => new([], await FixedMatchDocker.InspectAsync(runner.Run,
+                images: FixedMatchDocker.StandardMatchImages, requirePlatformReferences: true)),
+            _ => Task.CompletedTask,
+            plan => FixedMatchDocker.AcquireAsync(runner.Run, plan,
+                images: FixedMatchDocker.StandardMatchImages, requirePlatformReferences: true),
+            () => false, () => "OK", output.Add, standardMatch: true);
+
+        var displayed = Assert.Single(output, line => line.StartsWith($"  Image {cm4.Service}: ", StringComparison.Ordinal));
+        var acquired = Assert.Single(runner.Pulls);
+        Assert.Equal(cm4.PlatformReference, acquired);
+        Assert.Contains($"  Image {cm4.Service}: {acquired} (", displayed, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Cm4HelperUsesTheReadOnlyNetworkIsolatedPinnedCraneBuilderAndReusesVerifiedOutput()
+    {
+        var root = Directory.CreateTempSubdirectory("duck-cm4-helper-");
+        try
+        {
+            await CreateCm4SourceTreeAsync(root.FullName);
+            Assert.False(FixedCm4TransportHelper.IsPrepared(root.FullName));
+            Assert.Contains(FixedCm4TransportHelper.GetPreparationImages(root.FullName), image => image.Service == "match-build-cm4-helper");
+            var builds = 0;
+            async Task<(int ExitCode, string Stdout, string Stderr)> Build(string[] args)
+            {
+                builds++;
+                await WriteBuiltCm4HelperAsync(args, root.FullName, (byte)builds);
+                return (0, "", "");
+            }
+
+            await FixedCm4TransportHelper.EnsureAsync(root.FullName, Build);
+            Assert.True(FixedCm4TransportHelper.IsPrepared(root.FullName));
+            Assert.DoesNotContain(FixedCm4TransportHelper.GetPreparationImages(root.FullName), image => image.Service == "match-build-cm4-helper");
+            var outputDirectory = Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "obj", "Debug", "net10.0");
+            var helperPath = Path.Combine(outputDirectory, "cm4-transport-control");
+            var manifestPath = helperPath + ".sha256";
+            var firstHelper = await File.ReadAllBytesAsync(helperPath);
+            var firstManifest = await File.ReadAllBytesAsync(manifestPath);
+
+            await FixedCm4TransportHelper.EnsureAsync(root.FullName, Build);
+            Assert.Equal(1, builds);
+            await File.AppendAllTextAsync(Path.Combine(root.FullName, "native", "cm4-transport", Cm4SourceNames[0]), "// changed\n");
+            Assert.False(FixedCm4TransportHelper.IsPrepared(root.FullName));
+            await FixedCm4TransportHelper.EnsureAsync(root.FullName, Build);
+
+            Assert.Equal(2, builds);
+            Assert.True(FixedCm4TransportHelper.IsPrepared(root.FullName));
+            var rebuiltHelper = await File.ReadAllBytesAsync(helperPath);
+            var rebuiltManifest = await File.ReadAllBytesAsync(manifestPath);
+            Assert.False(firstHelper.SequenceEqual(rebuiltHelper));
+            Assert.False(firstManifest.SequenceEqual(rebuiltManifest));
+
+            await File.WriteAllTextAsync(manifestPath, "corrupt manifest\n");
+            Assert.False(FixedCm4TransportHelper.IsPrepared(root.FullName));
+            Assert.Contains(FixedCm4TransportHelper.GetPreparationImages(root.FullName), image => image.Service == "match-build-cm4-helper");
+            await FixedCm4TransportHelper.EnsureAsync(root.FullName, Build);
+            Assert.Equal(3, builds);
+            Assert.True(FixedCm4TransportHelper.IsPrepared(root.FullName));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task Cm4HelperBuildAndPlacementFailuresPreservePriorPairAndAllowRetry()
+    {
+        var root = Directory.CreateTempSubdirectory("duck-cm4-helper-retry-");
+        try
+        {
+            await CreateCm4SourceTreeAsync(root.FullName);
+            var builds = 0;
+            async Task<(int ExitCode, string Stdout, string Stderr)> Build(string[] args)
+            {
+                builds++;
+                await WriteBuiltCm4HelperAsync(args, root.FullName, (byte)builds);
+                return (0, "", "");
+            }
+
+            await FixedCm4TransportHelper.EnsureAsync(root.FullName, Build);
+            var outputDirectory = Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "obj", "Debug", "net10.0");
+            var helperPath = Path.Combine(outputDirectory, "cm4-transport-control");
+            var manifestPath = helperPath + ".sha256";
+            var previousHelper = await File.ReadAllBytesAsync(helperPath);
+            var previousManifest = await File.ReadAllBytesAsync(manifestPath);
+            await File.AppendAllTextAsync(Path.Combine(root.FullName, "native", "cm4-transport", Cm4SourceNames[0]), "// changed\n");
+
+            var buildError = await Assert.ThrowsAsync<InvalidOperationException>(() => FixedCm4TransportHelper.EnsureAsync(
+                root.FullName, _ => Task.FromResult((9, "", "synthetic builder failure"))));
+            Assert.Contains("synthetic builder failure", buildError.Message);
+            Assert.Equal(previousHelper, await File.ReadAllBytesAsync(helperPath));
+            Assert.Equal(previousManifest, await File.ReadAllBytesAsync(manifestPath));
+
+            var placementError = await Assert.ThrowsAsync<IOException>(() => FixedCm4TransportHelper.EnsureAsync(
+                root.FullName, Build, (sourcePath, destination, overwrite) =>
+                {
+                    if (sourcePath.EndsWith("cm4-transport-control.sha256", StringComparison.Ordinal) && destination == manifestPath)
+                        throw new IOException("injected manifest placement failure");
+                    File.Move(sourcePath, destination, overwrite);
+                }));
+            Assert.Contains("injected manifest placement failure", placementError.Message);
+            Assert.Equal(previousHelper, await File.ReadAllBytesAsync(helperPath));
+            Assert.Equal(previousManifest, await File.ReadAllBytesAsync(manifestPath));
+
+            await FixedCm4TransportHelper.EnsureAsync(root.FullName, Build);
+            Assert.True(FixedCm4TransportHelper.IsPrepared(root.FullName));
+            Assert.Equal(3, builds);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task AutoRefAgentReusesOutputsAndFailedRebuildKeepsPriorOutputForRetry()
+    {
+        var root = Directory.CreateTempSubdirectory("duck-autoref-agent-");
+        try
+        {
+            var source = Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "AutoRefGameLogAgent", "AutoRefGameLogAgent.java");
+            Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+            await File.WriteAllTextAsync(source, "class Agent { }\n");
+            var generated = 0;
+            var containerRuns = 0;
+            async Task<(int ExitCode, string Stdout, string Stderr)> Succeed(string[] args)
+            {
+                containerRuns++;
+                Assert.Contains("--pull=never", args);
+                Assert.Contains("--platform=linux/amd64", args);
+                Assert.Contains("--network=none", args);
+                Assert.Contains(FixedAutoRefGameLogAgent.Image, args);
+                if (args.Contains("javac"))
+                {
+                    var sourceMount = args.Single(arg => arg.StartsWith("type=bind,source=", StringComparison.Ordinal) && arg.Contains("/src/"));
+                    Assert.EndsWith(",readonly", sourceMount);
+                }
+                var mount = args.SingleOrDefault(arg => arg.StartsWith("type=bind,source=", StringComparison.Ordinal) && arg.EndsWith("target=/out", StringComparison.Ordinal));
+                if (mount is not null && args.Contains("jar") && args.Contains("--create"))
+                {
+                    var directory = mount["type=bind,source=".Length..^",target=/out".Length];
+                    await File.WriteAllTextAsync(Path.Combine(directory, "autoref-game-log-agent.jar"), $"jar-{++generated}");
+                }
+                return (0, "", "");
+            }
+            await FixedAutoRefGameLogAgent.EnsureAsync(root.FullName, Succeed);
+            Assert.Equal(5, containerRuns);
+            var target = Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "obj", "Debug", "net10.0", "autoref-game-log-agent.jar");
+            var original = await File.ReadAllTextAsync(target);
+            Assert.Equal("jar-1", original);
+
+            await FixedAutoRefGameLogAgent.EnsureAsync(root.FullName, Succeed);
+            Assert.Equal(1, generated);
+            Assert.Equal(5, containerRuns);
+            await File.AppendAllTextAsync(source, "// changed input\n");
+
+            var failed = false;
+            async Task<(int ExitCode, string Stdout, string Stderr)> FailOnceAfterPartialOutput(string[] args)
+            {
+                if (!failed && args.Contains("--create"))
+                {
+                    failed = true;
+                    var mount = args.Single(arg => arg.StartsWith("type=bind,source=", StringComparison.Ordinal) && arg.EndsWith("target=/out", StringComparison.Ordinal));
+                    var directory = mount["type=bind,source=".Length..^",target=/out".Length];
+                    await File.WriteAllTextAsync(Path.Combine(directory, "autoref-game-log-agent.jar"), "partial");
+                    return (7, "", "simulated package failure");
+                }
+                return await Succeed(args);
+            }
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                FixedAutoRefGameLogAgent.EnsureAsync(root.FullName, FailOnceAfterPartialOutput));
+            Assert.Contains("simulated package failure", error.Message);
+            Assert.Equal(original, await File.ReadAllTextAsync(target));
+
+            await FixedAutoRefGameLogAgent.EnsureAsync(root.FullName, Succeed);
+            Assert.Equal("jar-2", await File.ReadAllTextAsync(target));
+            await FixedAutoRefGameLogAgent.EnsureAsync(root.FullName, Succeed);
+            Assert.Equal(2, generated);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task AutoRefAgentStopsIfPinnedBuilderDisappearsAfterPreflight()
+    {
+        var root = Directory.CreateTempSubdirectory("duck-autoref-agent-missing-image-");
+        try
+        {
+            var source = Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "AutoRefGameLogAgent", "AutoRefGameLogAgent.java");
+            Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+            await File.WriteAllTextAsync(source, "class Agent { }\n");
+            var calls = 0;
+            Task<(int ExitCode, string Stdout, string Stderr)> MissingImage(string[] args)
+            {
+                calls++;
+                Assert.Contains("--pull=never", args);
+                Assert.Contains(FixedAutoRefGameLogAgent.Image, args);
+                return Task.FromResult((125, "", "No such image: pinned AutoRef builder"));
+            }
+
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                FixedAutoRefGameLogAgent.EnsureAsync(root.FullName, MissingImage));
+
+            Assert.Contains("No such image", error.Message);
+            Assert.Equal(1, calls);
+            Assert.False(File.Exists(Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "obj", "Debug", "net10.0", "autoref-game-log-agent.jar")));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task AutoRefAgentRepairsNewerStaleAppHostJarFromVerifiedIntermediateOutput()
+    {
+        var root = Directory.CreateTempSubdirectory("duck-autoref-agent-bin-repair-");
+        try
+        {
+            var source = Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "AutoRefGameLogAgent", "AutoRefGameLogAgent.java");
+            Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+            await File.WriteAllTextAsync(source, "class Agent { }\n");
+            async Task<(int ExitCode, string Stdout, string Stderr)> Build(string[] args)
+            {
+                Assert.Contains("--pull=never", args);
+                var output = args.SingleOrDefault(arg => arg.StartsWith("type=bind,source=", StringComparison.Ordinal) &&
+                    arg.EndsWith("target=/out", StringComparison.Ordinal));
+                if (output is not null && args.Contains("--create"))
+                {
+                    var directory = output["type=bind,source=".Length..^",target=/out".Length];
+                    await File.WriteAllTextAsync(Path.Combine(directory, "autoref-game-log-agent.jar"), "verified-jar");
+                }
+                return (0, "", "");
+            }
+
+            await FixedAutoRefGameLogAgent.EnsureAsync(root.FullName, Build);
+            var objJar = Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "obj", "Debug", "net10.0", "autoref-game-log-agent.jar");
+            var binDirectory = Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0");
+            Directory.CreateDirectory(binDirectory);
+            var binJar = Path.Combine(binDirectory, "autoref-game-log-agent.jar");
+            await File.WriteAllTextAsync(binJar, "older-content-with-newer-time");
+            File.SetLastWriteTimeUtc(binJar, DateTime.UtcNow.AddDays(1));
+
+            await FixedAutoRefGameLogAgent.EnsureAppHostOutputAsync(root.FullName);
+
+            Assert.Equal(await File.ReadAllBytesAsync(objJar), await File.ReadAllBytesAsync(binJar));
+            Assert.Equal("verified-jar", await File.ReadAllTextAsync(binJar));
+            Assert.DoesNotContain(Directory.EnumerateFiles(binDirectory), path => Path.GetFileName(path).StartsWith(".autoref-agent-output-", StringComparison.Ordinal));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task AutoRefAgentStopsAndPreservesBinOutputWhenRepairCannotCommit()
+    {
+        var root = Directory.CreateTempSubdirectory("duck-autoref-agent-bin-failure-");
+        try
+        {
+            var source = Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "AutoRefGameLogAgent", "AutoRefGameLogAgent.java");
+            Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+            await File.WriteAllTextAsync(source, "class Agent { }\n");
+            async Task<(int ExitCode, string Stdout, string Stderr)> Build(string[] args)
+            {
+                var output = args.SingleOrDefault(arg => arg.StartsWith("type=bind,source=", StringComparison.Ordinal) &&
+                    arg.EndsWith("target=/out", StringComparison.Ordinal));
+                if (output is not null && args.Contains("--create"))
+                {
+                    var directory = output["type=bind,source=".Length..^",target=/out".Length];
+                    await File.WriteAllTextAsync(Path.Combine(directory, "autoref-game-log-agent.jar"), "verified-jar");
+                }
+                return (0, "", "");
+            }
+
+            await FixedAutoRefGameLogAgent.EnsureAsync(root.FullName, Build);
+            var binDirectory = Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0");
+            Directory.CreateDirectory(binDirectory);
+            var binJar = Path.Combine(binDirectory, "autoref-game-log-agent.jar");
+            await File.WriteAllTextAsync(binJar, "preserved-stale-jar");
+
+            var error = await Assert.ThrowsAsync<IOException>(() => FixedAutoRefGameLogAgent.EnsureAppHostOutputAsync(
+                root.FullName, (sourcePath, destination, overwrite) => throw new IOException("injected AppHost output repair failure")));
+
+            Assert.Contains("injected AppHost output repair failure", error.Message);
+            Assert.Equal("preserved-stale-jar", await File.ReadAllTextAsync(binJar));
+            Assert.DoesNotContain(Directory.EnumerateFiles(binDirectory), path => Path.GetFileName(path).StartsWith(".autoref-agent-output-", StringComparison.Ordinal));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task AutoRefAppHostBuildValidatesOutputPathsBeforeWriting()
+    {
+        var root = Directory.CreateTempSubdirectory("duck-autoref-agent-build-preflight-");
+        try
+        {
+            var buildStarted = false;
+            var output = Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0",
+                "autoref-game-log-agent.jar");
+
+            await FixedAutoRefGameLogAgent.BuildAppHostAsync(root.FullName, () =>
+            {
+                buildStarted = true;
+                Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+                return File.WriteAllTextAsync(output, "apphost-build-output");
+            });
+
+            Assert.True(buildStarted);
+            Assert.Equal("apphost-build-output", await File.ReadAllTextAsync(output));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("bin-parent")]
+    [InlineData("obj-target")]
+    public async Task AutoRefAppHostBuildRejectsLinkedOutputBeforeWriting(string unsafePath)
+    {
+        var root = Directory.CreateTempSubdirectory("duck-autoref-agent-build-link-");
+        try
+        {
+            var linked = unsafePath == "bin-parent"
+                ? Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "bin", "Debug")
+                : Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "obj", "Debug", "net10.0",
+                    "autoref-game-log-agent.jar");
+            var buildStarted = false;
+            FileAttributes? Inspect(string path)
+            {
+                if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(linked), StringComparison.Ordinal))
+                    return unsafePath == "bin-parent"
+                        ? FileAttributes.Directory | FileAttributes.ReparsePoint
+                        : FileAttributes.ReparsePoint;
+                try { return File.GetAttributes(path); }
+                catch (FileNotFoundException) { return null; }
+                catch (DirectoryNotFoundException) { return null; }
+            }
+
+            var error = await Assert.ThrowsAsync<InvalidDataException>(() => FixedAutoRefGameLogAgent.BuildAppHostAsync(
+                root.FullName, () => { buildStarted = true; return Task.CompletedTask; }, Inspect));
+
+            Assert.Contains("link", error.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.False(buildStarted);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task AutoRefAgentManifestPlacementFailureRestoresThePreviousPairAndAllowsRetry()
+    {
+        var root = Directory.CreateTempSubdirectory("duck-autoref-agent-commit-");
+        try
+        {
+            var source = Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "AutoRefGameLogAgent", "AutoRefGameLogAgent.java");
+            Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+            await File.WriteAllTextAsync(source, "class Agent { }\n");
+            var generated = 0;
+            async Task<(int ExitCode, string Stdout, string Stderr)> Build(string[] args)
+            {
+                var output = args.SingleOrDefault(arg => arg.StartsWith("type=bind,source=", StringComparison.Ordinal) &&
+                    arg.EndsWith("target=/out", StringComparison.Ordinal));
+                if (output is not null && args.Contains("--create"))
+                {
+                    var directory = output["type=bind,source=".Length..^",target=/out".Length];
+                    await File.WriteAllTextAsync(Path.Combine(directory, "autoref-game-log-agent.jar"), $"jar-{++generated}");
+                }
+                return (0, "", "");
+            }
+
+            await FixedAutoRefGameLogAgent.EnsureAsync(root.FullName, Build);
+            var outputDirectory = Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "obj", "Debug", "net10.0");
+            var target = Path.Combine(outputDirectory, "autoref-game-log-agent.jar");
+            var stamp = target + ".inputs.sha256";
+            var previousJar = await File.ReadAllBytesAsync(target);
+            var previousStamp = await File.ReadAllBytesAsync(stamp);
+            await File.AppendAllTextAsync(source, "// changed input\n");
+
+            var error = await Assert.ThrowsAsync<IOException>(() => FixedAutoRefGameLogAgent.EnsureAsync(
+                root.FullName, Build, (sourcePath, destination, overwrite) =>
+                {
+                    if (sourcePath.EndsWith("inputs.sha256", StringComparison.Ordinal) && destination == stamp)
+                        throw new IOException("injected manifest move failure");
+                    File.Move(sourcePath, destination, overwrite);
+                }));
+
+            Assert.Contains("injected manifest move failure", error.Message);
+            Assert.Equal(previousJar, await File.ReadAllBytesAsync(target));
+            Assert.Equal(previousStamp, await File.ReadAllBytesAsync(stamp));
+
+            await FixedAutoRefGameLogAgent.EnsureAsync(root.FullName, Build);
+            Assert.Equal("jar-3", await File.ReadAllTextAsync(target));
+            await FixedAutoRefGameLogAgent.EnsureAsync(root.FullName, Build);
+            Assert.Equal(3, generated);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task AutoRefAgentRetainsThePreviousPairAndReportsRecoveryPathWhenRollbackFails()
+    {
+        var root = Directory.CreateTempSubdirectory("duck-autoref-agent-recovery-");
+        try
+        {
+            var source = Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "AutoRefGameLogAgent", "AutoRefGameLogAgent.java");
+            Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+            await File.WriteAllTextAsync(source, "class Agent { }\n");
+            var generated = 0;
+            async Task<(int ExitCode, string Stdout, string Stderr)> Build(string[] args)
+            {
+                var output = args.SingleOrDefault(arg => arg.StartsWith("type=bind,source=", StringComparison.Ordinal) &&
+                    arg.EndsWith("target=/out", StringComparison.Ordinal));
+                if (output is not null && args.Contains("--create"))
+                {
+                    var directory = output["type=bind,source=".Length..^",target=/out".Length];
+                    await File.WriteAllTextAsync(Path.Combine(directory, "autoref-game-log-agent.jar"), $"jar-{++generated}");
+                }
+                return (0, "", "");
+            }
+
+            await FixedAutoRefGameLogAgent.EnsureAsync(root.FullName, Build);
+            var outputDirectory = Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "obj", "Debug", "net10.0");
+            var target = Path.Combine(outputDirectory, "autoref-game-log-agent.jar");
+            var stamp = target + ".inputs.sha256";
+            var previousJar = await File.ReadAllBytesAsync(target);
+            var previousStamp = await File.ReadAllBytesAsync(stamp);
+            await File.AppendAllTextAsync(source, "// changed input\n");
+
+            var error = await Assert.ThrowsAsync<AggregateException>(() => FixedAutoRefGameLogAgent.EnsureAsync(
+                root.FullName, Build, (sourcePath, destination, overwrite) =>
+                {
+                    if (sourcePath.EndsWith("inputs.sha256", StringComparison.Ordinal) && destination == stamp)
+                    {
+                        File.Delete(target);
+                        Directory.CreateDirectory(target);
+                        throw new IOException("injected manifest move failure after blocking JAR recovery");
+                    }
+                    File.Move(sourcePath, destination, overwrite);
+                }));
+
+            var recoveryDirectory = Directory.GetDirectories(outputDirectory, ".autoref-agent-*").Single();
+            Assert.Contains(recoveryDirectory, error.Message);
+            Assert.Contains("injected manifest move failure after blocking JAR recovery", error.Message);
+            Assert.Contains("previous.jar", error.Message);
+            Assert.Contains("previous.inputs.sha256", error.Message);
+            Assert.Equal(previousJar, await File.ReadAllBytesAsync(Path.Combine(recoveryDirectory, "previous.jar")));
+            Assert.Equal(previousStamp, await File.ReadAllBytesAsync(Path.Combine(recoveryDirectory, "previous.inputs.sha256")));
+            Assert.Equal(previousStamp, await File.ReadAllBytesAsync(stamp));
+            Assert.True(Directory.Exists(target));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task StandardMatchPullFailureStopsBeforeAppHostStartupAfterOneApproval()
+    {
+        var runner = new FixedImageRunner(false, true, false, standardMatchImages: true);
+        var prompted = false;
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Launcher.PrepareMatchInputsAsync(
+            async () => new([], await FixedMatchDocker.InspectAsync(runner.Run, images: FixedMatchDocker.StandardMatchImages,
+                requirePlatformReferences: true)),
+            _ => Task.CompletedTask,
+            plan => FixedMatchDocker.AcquireAsync(runner.Run, plan, images: FixedMatchDocker.StandardMatchImages,
+                requirePlatformReferences: true),
+            () => false,
+            () => { prompted = true; return "OK"; }, _ => { }, standardMatch: true));
+
+        Assert.True(prompted);
+        Assert.Single(runner.Pulls);
+        Assert.Contains("failed", error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task CompletePlanDriftStopsBeforeStartupWithoutPromptOrAcquisition()
+    {
+        var runner = new FixedImageRunner(false, false, false, allPresent: true);
+        var inspections = 0;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Launcher.PrepareMatchInputsAsync(
+            async () =>
+            {
+                var docker = await FixedMatchDocker.InspectAsync(runner.Run);
+                return inspections++ == 0
+                ? new([], docker)
+                    : new([], docker with { Engine = "other-engine|linux|amd64|29.9.1|Docker Desktop" });
+            },
+            _ => throw new Exception("No Proto input is missing"),
+            _ => throw new Exception("No Docker image is missing"),
+            () => throw new Exception("A complete plan does not require approval"),
+            () => throw new Exception("A complete plan does not require input"),
+            _ => throw new Exception("A complete plan is not displayed")));
+
+        Assert.Contains("changed during read-only inspection", error.Message);
+        Assert.Equal(2, inspections);
+        Assert.Empty(runner.Pulls);
+    }
+
+    [Fact]
+    public void FixedEvidenceRequiresRepositoryPlatformAndSelectedManifest()
+    {
+        var image = FixedMatchDocker.FixedImages[0];
+        var actual = new FixedMatchDocker.ImageEvidence(image.Service, image.Reference, "default-id", "linux/amd64",
+            [image.PinnedReference], image.PlatformDigest, "platform-id");
+        FixedMatchDocker.VerifyFixedImage(image, actual);
+        Assert.Throws<InvalidDataException>(() => FixedMatchDocker.VerifyFixedImage(image, actual with { Platform = "linux/arm64" }));
+        Assert.Throws<InvalidDataException>(() => FixedMatchDocker.VerifyFixedImage(image, actual with { PlatformDigest = null }));
+        Assert.Throws<InvalidDataException>(() => FixedMatchDocker.VerifyFixedImage(image, actual with { PlatformDigest = "sha256:other" }));
+        Assert.Throws<InvalidDataException>(() => FixedMatchDocker.VerifyFixedImage(image, actual with { RepoDigests = ["other/repo@" + image.PinnedReference.Split('@')[1]] }));
+    }
+
+    [Fact]
+    public void RegistryPreparationRejectsInsecureOrMirroredSources()
+    {
+        FixedMatchDocker.VerifyOfficialRegistryConfiguration("""{"Mirrors":null,"IndexConfigs":{},"InsecureRegistryCIDRs":null}""");
+        FixedMatchDocker.VerifyOfficialRegistryConfiguration("""
+            {"Mirrors":[],"IndexConfigs":{"docker.io":{"Secure":true}},"InsecureRegistryCIDRs":["127.0.0.0/8","::1/128"]}
+            """);
+        Assert.Throws<InvalidOperationException>(() => FixedMatchDocker.VerifyOfficialRegistryConfiguration("""
+            {"Mirrors":["https://example.invalid"],"IndexConfigs":{},"InsecureRegistryCIDRs":[]}
+            """));
+        Assert.Throws<InvalidOperationException>(() => FixedMatchDocker.VerifyOfficialRegistryConfiguration("""
+            {"Mirrors":[],"IndexConfigs":{"ghcr.io":{"Secure":false}},"InsecureRegistryCIDRs":[]}
+            """));
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    public async Task PreflightUsesOnlyPinnedMissingReferenceAndStopsOnMismatchOrFailure(bool mismatch, bool pullFailure, bool wrongDefaultPlatform = false)
+    {
+        var temporary = Directory.CreateTempSubdirectory("duck-fixed-preflight-");
+        try
+        {
+            var stack = new ComposeSimulationStack("fixed-preflight", Path.Combine(temporary.FullName, "compose.yml"),
+                "docker", WindowsDevelopmentMatchInputs.DockerContext);
+            var builder = Aspire.Hosting.DistributedApplication.CreateBuilder([]);
+            foreach (var fixedImage in FixedMatchDocker.FixedImages.Where(image => image.Service != "transfer-base"))
+                stack.AddService(builder, fixedImage.Service, fixedImage.Service, fixedImage.Reference,
+                    isOwner: fixedImage.Service == "cm4-sim");
+            await File.WriteAllTextAsync(Path.Combine(temporary.FullName, "Dockerfile"), FixedTransferDockerfile);
+            stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", null, buildContext: temporary.FullName);
+
+            var runner = new FixedImageRunner(mismatch, pullFailure, wrongDefaultPlatform);
+            async Task Prepare() => await Launcher.PrepareMatchInputsAsync(
+                async () => new([], await FixedMatchDocker.InspectAsync(runner.Run)),
+                _ => Task.CompletedTask, plan => FixedMatchDocker.AcquireAsync(runner.Run, plan),
+                () => false, () => { Assert.Empty(runner.Pulls); return "OK"; }, _ => { });
+            if (mismatch || pullFailure || wrongDefaultPlatform)
+            {
+                await Assert.ThrowsAnyAsync<Exception>(Prepare);
+                Assert.Equal(pullFailure ? 1 : 0, runner.Pulls.Count);
+                return;
+            }
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => WindowsDevelopmentMatchInputs.ReadImagesAsync(stack,
+                "engine-id", runner, CancellationToken.None, prepareMissing: true));
+            Assert.Empty(runner.Pulls);
+            await Prepare();
+            var result = await WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, "engine-id", runner,
+                CancellationToken.None, prepareMissing: true);
+            var absent = FixedMatchDocker.FixedImages.Single(image => image.Service == "simulator");
+            Assert.Equal(absent.PinnedReference, Assert.Single(runner.Pulls));
+            Assert.Equal(absent.PinnedReference, stack.Services.Single(service => service.ServiceName == "simulator").Image);
+            Assert.Equal(5, result.Images.Count);
+            Assert.All(stack.Services, service => Assert.Equal("linux/amd64", service.Platform));
+            Assert.All(result.Images, image => Assert.Contains("@sha256:", image.Reference));
+            Assert.Contains("platform:", stack.RenderYaml());
+            Assert.False(stack.PullMissingImages);
+            await File.AppendAllTextAsync(Path.Combine(temporary.FullName, "Dockerfile"), "# changed after inspection\n");
+            Assert.Throws<InvalidDataException>(() => stack.RenderYaml());
+        }
+        finally { temporary.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("RUN echo changed\n")]
+    [InlineData("FROM mcr.microsoft.com/dotnet/runtime:latest\n")]
+    [InlineData("# modified byte\n")]
+    public async Task PreparedModeRejectsChangedPublishedDockerfileBeforePull(string appended)
+    {
+        var temporary = Directory.CreateTempSubdirectory("duck-fixed-recipe-");
+        try
+        {
+            var stack = new ComposeSimulationStack("fixed-recipe", Path.Combine(temporary.FullName, "compose.yml"),
+                "docker", WindowsDevelopmentMatchInputs.DockerContext);
+            var builder = Aspire.Hosting.DistributedApplication.CreateBuilder([]);
+            foreach (var fixedImage in FixedMatchDocker.FixedImages.Where(image => image.Service != "transfer-base"))
+                stack.AddService(builder, fixedImage.Service, fixedImage.Service, fixedImage.Reference,
+                    isOwner: fixedImage.Service == "cm4-sim");
+            var path = Path.Combine(temporary.FullName, "Dockerfile");
+            await File.WriteAllTextAsync(path, FixedTransferDockerfile + appended);
+            stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", null, buildContext: temporary.FullName);
+            var runner = new FixedImageRunner(false, false, false, allPresent: true);
+            var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+                WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, "engine-id", runner, CancellationToken.None, prepareMissing: true));
+            Assert.Contains("Dockerfile differs", error.Message);
+            Assert.Empty(runner.Pulls);
+            // The no-opt-in path retains its existing first-FROM preflight.
+            var ordinary = await WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, "engine-id", runner, CancellationToken.None);
+            Assert.Equal(5, ordinary.Images.Count);
+            Assert.All(stack.Services, service => Assert.Null(service.Platform));
+            Assert.Empty(runner.Pulls);
+            Assert.DoesNotContain("platform:", stack.RenderYaml());
+        }
+        finally { temporary.Delete(recursive: true); }
+    }
+
+    private sealed class FixedImageRunner(bool mismatch, bool pullFailure, bool wrongDefaultPlatform, bool allPresent = false, bool missingCm4 = false,
+        string changeAfterFirstPull = "stable", bool standardMatchImages = false, bool missingSimulator = true) : IComposeCommandRunner
+    {
+        private IReadOnlyList<FixedMatchDocker.FixedImage> Images => standardMatchImages
+            ? FixedMatchDocker.StandardMatchImages
+            : FixedMatchDocker.FixedImages;
+        public List<string> Pulls { get; } = [];
+        public async Task<(int, string, string)> Run(string[] args)
+        {
+            var result = await RunAsync("mock", ["--context", FixedMatchDocker.DockerContext, .. args], CancellationToken.None);
+            return (result.ExitCode, result.StandardOutput, result.StandardError);
+        }
+
+        public Task<ComposeCommandResult> RunAsync(string executable, IReadOnlyList<string> arguments, CancellationToken token)
+        {
+            ComposeCommandResult Result(int exit, string output = "", string error = "") => new(exit, output, error);
+            var reference = arguments[^1];
+            if (arguments.Contains("info"))
+                return Task.FromResult(reference.Contains("RegistryConfig")
+                    ? Result(0, """{"Mirrors":[],"IndexConfigs":{},"InsecureRegistryCIDRs":["127.0.0.0/8"]}""")
+                    : Result(0, "engine-id|linux|amd64|29.9.1|Docker Desktop"));
+            if (arguments.Contains("pull"))
+            {
+                Pulls.Add(reference);
+                return Task.FromResult(pullFailure ? Result(1, error: "synthetic failure") : Result(0));
+            }
+            var image = Images.Single(item => item.Reference == reference || item.PinnedReference == reference || item.PlatformReference == reference);
+            var afterFirstPull = Pulls.Count == 1;
+            if (afterFirstPull && changeAfterFirstPull == "inspection-failed" && image.Service == "crane")
+                return Task.FromResult(Result(1, error: "synthetic inspection failure"));
+            var appeared = afterFirstPull && (
+                changeAfterFirstPull == "tag-appeared" && image.Service == "simulator" && reference == image.Reference ||
+                changeAfterFirstPull == "reference-appeared" && image.Service == "cm4-sim" && reference == image.PinnedReference);
+            if ((!allPresent && (missingSimulator && image.Service == "simulator" || missingCm4 && image.Service == "cm4-sim") &&
+                !Pulls.Contains(reference) && !appeared) ||
+                (afterFirstPull && changeAfterFirstPull == "cached-disappeared" && image.Service == "crane") ||
+                (afterFirstPull && changeAfterFirstPull == "cm4-tag-disappeared" && image.Service == "cm4-sim" && reference == image.Reference))
+                return Task.FromResult(Result(1, error: $"Error response from daemon: No such image: {reference}"));
+            var digest = mismatch && image.Service == "crane" ? "sha256:other" : image.PlatformDigest;
+            return Task.FromResult(Result(0, System.Text.Json.JsonSerializer.Serialize(new
+            {
+                Id = "image-id",
+                RepoDigests = new[] { image.PinnedReference, image.PlatformReference },
+                Os = "linux",
+                Architecture = wrongDefaultPlatform && image.Service == "crane" && !arguments.Contains("--platform") ? "arm64" : "amd64",
+                Descriptor = new { digest }
+            })));
+        }
+        public IAsyncDisposable StartLogs(string executable, IReadOnlyList<string> arguments, Action<string> writeLine) =>
+            throw new NotSupportedException();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProtoPreflightRejectsModifiedSourceOrExistingFileBeforeFetch(bool wrongSource)
+    {
+        var temporary = Directory.CreateTempSubdirectory("duck-fixed-proto-guard-");
+        try
+        {
+            var root = temporary.FullName;
+            async Task Git(params string[] arguments)
+            {
+                var info = new System.Diagnostics.ProcessStartInfo("git") { WorkingDirectory = root, UseShellExecute = false };
+                foreach (var argument in arguments) info.ArgumentList.Add(argument);
+                using var process = System.Diagnostics.Process.Start(info)!;
+                await process.WaitForExitAsync();
+                Assert.Equal(0, process.ExitCode);
+            }
+            await Git("init", "--quiet");
+            const string gc = "SslProto/src/external/ssl-game-controller";
+            const string sim = "SslProto/src/external/ssl-simulation-protocol";
+            var source = wrongSource ? "https://example.invalid/wrong" : "https://github.com/RoboCup-SSL/ssl-game-controller";
+            await File.WriteAllTextAsync(Path.Combine(root, ".gitmodules"),
+                $"[submodule \"{gc}\"]\n\tpath = {gc}\n\turl = {source}\n[submodule \"{sim}\"]\n\tpath = {sim}\n\turl = https://github.com/RoboCup-SSL/ssl-simulation-protocol\n");
+            await Git("add", ".gitmodules");
+            await Git("update-index", "--add", "--cacheinfo", $"160000,9b0765fe7a07a55124f6ee957d4559348462d227,{gc}");
+            await Git("update-index", "--add", "--cacheinfo", $"160000,1e719a8d410cc84847ec69104da44fed13738291,{sim}");
+            await Git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "fixture");
+            var existing = Path.Combine(root, gc, "user-file");
+            Directory.CreateDirectory(Path.GetDirectoryName(existing)!);
+            await File.WriteAllTextAsync(existing, "preserve");
+            var fetches = 0;
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                Launcher.PrepareAndValidateProtoSubmodulesAsync(root, prepareMissing: true,
+                    fetchMissing: (_, _, _) => { fetches++; throw new IOException("unexpected fetch"); }));
+            Assert.Contains(wrongSource ? "Unexpected official Proto URL" : "Existing Proto data", error.Message);
+            Assert.Equal(0, fetches);
+            Assert.Equal("preserve", await File.ReadAllTextAsync(existing));
+        }
+        finally { temporary.Delete(recursive: true); }
+    }
+
+}

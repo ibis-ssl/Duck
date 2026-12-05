@@ -333,14 +333,29 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Fact]
-    public void MatchOptionUsesTheExistingOwnedWindowsSession()
+    public void WindowsMatchDiagnosticUsesTheExistingOwnedWindowsSession()
     {
-        var match = Launcher.Options.Parse(["--play-match"]);
+        var match = Launcher.Options.Parse(["--windows-match-diagnostic"]);
         Assert.True(match.HostRuntime);
-        Assert.True(match.PlayMatch);
+        Assert.True(match.WindowsMatchDiagnostic);
+        Assert.False(match.StandardMatch);
         Assert.False(Launcher.Options.Parse([]).PlayMatch);
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--helper-free-compose"]));
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--persistent"]));
+    }
+
+    [Fact]
+    public void PlayMatchSelectsStandardTigersAndAutoRefMode()
+    {
+        var match = Launcher.Options.Parse(["--play-match"]);
+        Assert.True(match.PlayMatch);
+        Assert.True(match.StandardMatch);
+        Assert.False(match.HostRuntime);
+        Assert.False(match.WindowsMatchDiagnostic);
+        Assert.Contains("--Testing:Mode=match", FixedMatchDocker.ResolveStandardImageSettings(
+            _ => null, standardMatch: match.StandardMatch).CreateAppHostArguments(match.StandardMatch));
+        Assert.Contains(FixedMatchDocker.StandardMatchImages, image => image.Service == "tigers-blue");
+        Assert.Contains(FixedMatchDocker.StandardMatchImages, image => image.Service == "autoref-tigers");
     }
 
     [Fact]

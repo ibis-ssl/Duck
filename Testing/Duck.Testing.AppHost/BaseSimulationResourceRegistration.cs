@@ -253,7 +253,7 @@ internal static class BaseSimulationResourceRegistration
                 builder,
                 "game-controller",
                 "game-controller",
-                options.MatchMode ? "robocupssl/ssl-game-controller:latest" : "robocupssl/ssl-game-controller:3.20.3",
+                options.MatchMode ? "robocupssl/ssl-game-controller:latest" : FixedMatchDocker.GameControllerReference,
                 command:
                 [
                     "-visionAddress", "224.5.23.2:10020",
@@ -277,7 +277,7 @@ internal static class BaseSimulationResourceRegistration
                 builder,
                 new DockerContainerSpec(
                     "game-controller",
-                    options.MatchMode ? "robocupssl/ssl-game-controller:latest" : "robocupssl/ssl-game-controller:3.20.3",
+                    options.MatchMode ? "robocupssl/ssl-game-controller:latest" : FixedMatchDocker.GameControllerReference,
                     [
                         "-visionAddress", "224.5.23.2:10020",
                         "-trackerAddress", "224.5.23.2:11010",
@@ -308,7 +308,7 @@ internal static class BaseSimulationResourceRegistration
             gameController = AsResourceBuilder(builder, builder.AddDockerWrapper(
                 new DockerContainerSpec(
                     "game-controller",
-                    options.MatchMode ? "robocupssl/ssl-game-controller:latest" : "robocupssl/ssl-game-controller:3.20.3",
+                    options.MatchMode ? "robocupssl/ssl-game-controller:latest" : FixedMatchDocker.GameControllerReference,
                     [
                         "-visionAddress", "224.5.23.2:10020",
                         "-trackerAddress", "224.5.23.2:11010",
@@ -445,8 +445,10 @@ internal static class BaseSimulationResourceRegistration
             }
             else if (options.UseStandardDcpResources)
             {
-                cm4Simulator = AsResourceBuilder(builder, AddStandardContainer(
-                    builder, cm4Spec, options.DuckRunId, "cm4-sim"));
+                var standardCm4 = AddStandardContainer(builder, cm4Spec, options.DuckRunId, "cm4-sim");
+                if (options.MatchMode)
+                    standardCm4.WithImageSHA256("e67b773e8b1391d755ec93d4dce30af074481fe02c1cdca21754aa1273c6223b");
+                cm4Simulator = AsResourceBuilder(builder, standardCm4);
                 var cm4Resource = cm4Simulator.Resource;
                 var standardSimulator = builder.CreateResourceBuilder<ContainerResource>(
                     (ContainerResource)simulator.Resource);
