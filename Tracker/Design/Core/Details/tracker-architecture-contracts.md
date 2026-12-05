@@ -6,6 +6,8 @@
 
 追跡エンジンが返す `TrackerFrame` は競技場の確定状態、`TrackerUpdateResult` は確定状態と通知を表す。たとえば `TrackedBallState` は確定状態に含まれる個々のボールの位置・速度などを表す。`TrackerCoordinator` は確定状態を `TrackedSnapshotStore` に保持し、`TrackerPacketGenerator` に公式形式への変換を渡し、通知を `ITrackerObserver` に届ける。
 
+本書のフィールド定義は、SSL-Vision が送る競技場とゴールの寸法、線分、円弧などの情報を指します。
+
 ![全体図上の担当範囲（内部状態と公開契約）](../Figures/tracker-architecture-contracts-scope.dio.svg)
 
 確定した状態と通知は、追跡更新から結果の反映に渡ります。初期化は最新結果を消去し、確定分は保持・配信・通知へ進みます。
@@ -36,7 +38,7 @@
 - 単調増加する `frame_number`
 - 観測データの時刻
 - 診断用の処理完了時刻
-- フィールド形状のスナップショット
+- フィールド定義のスナップショット
 - 追跡中のボールの状態一覧
 - 主対象のボールの位置または参照
 - 追跡中のロボットの状態一覧
@@ -106,9 +108,23 @@
 
 ### 入力・確定・切替後の反映例
 
-図は下表の第4行にある、検出と明示の設定切替要求を同時に受ける例です。呼出元、追跡、保持・配信、通知先の間で結果を渡す順序を示します。
+図1は「図の入力」表の第4行にある、検出と明示の設定切替要求を同時に受ける例です。図中の処理番号は直下の表の処理名と対応します。枠内の処理は、枠に示した条件を満たすときだけ行います。
+
+**図1. 同一更新のイベント順と外部反映**
 
 ![同一更新のイベント順と外部反映](../Figures/tracker-architecture-contracts.dio.svg)
+
+| 処理名 | 実装 | 説明 |
+| --- | --- | --- |
+| 01 入力受付 | `TrackerCoordinator.ProcessPacket` | 検出と明示の設定切替要求を受け取る。 |
+| 02 追跡更新 | `TrackerEngine.Update` | 要求を先に適用してから検出を処理する。 |
+| 03 結果返却 | `TrackerEngine.Update` | この例では確定結果1件と、`ProfileSwitched`、`WorldFrameCommitted` の順のイベント列を返す。フィールド定義の入力はなく、`GeometryReset` は発生しない。 |
+| 04 順次反映 | `TrackerCoordinator.DispatchResult` | イベント列を先頭から一度だけ処理する。 |
+| 05 設定切替と消去 | `ApplyProfileSwitch` → `TrackedSnapshotStore.SwitchActiveProfile` | `ProfileSwitched` があるとき、設定名を切り替え、最新の追跡結果と受信時刻を消去する。この例では `inFlightRequest` がなく、配信設定は維持する。 |
+| 06 設定切替通知 | `NotifyObservers` → `ITrackerObserver.OnProfileSwitched` | 05 の消去を終えてから通知する。 |
+| 07 確定結果の保存 | `TrackedSnapshotStore.UpdateLatestFrame` | `WorldFrameCommitted` に対応する確定結果があるとき、最新の追跡結果として保存する。 |
+| 08 パケット配信 | `PublishFrame` → `TrackerPacketGenerator.Generate` → `publisher.Publish` | 07 で保存した結果を公式形式に変換して配信する。この例では既存の配信設定を使う。 |
+| 09 確定通知 | `NotifyObservers` → `ITrackerObserver.OnWorldFrameCommitted` | 08 の配信処理の後に同じ確定結果を通知する。 |
 
 | 図の入力 | `TrackerUpdateResult` の返却値（順序） | 後続処理（順序） |
 | --- | --- | --- |
@@ -117,7 +133,7 @@
 | Coordinator が処理中でないとき、現在の設定と異なる fast の解決済み `targetOptions` と `receivedAt` を指定して `RequestProfileSwitch(targetOptions, receivedAt)` を呼ぶ。 | 公開メソッドは `void`。この例では要求を処理中に昇格して制御専用 `Update(null, request)` を実行し、`CommittedFrames = []`、`EmittedEvents = [ProfileSwitched("fast")]` を得る。 | `inFlightRequest` があるため publisher 設定を適用し、active profile と最新結果を更新・消去した後、`OnProfileSwitched("fast")` を通知する。フレーム配信はない。 |
 | 新規 Coordinator / Engine で、遅延判定境界が `1.000 s` より前の状態から `ProcessPacket(packet@1.000 s, profileSwitchRequest: request)` を呼ぶ。検出のみで派生イベントなし。request の fast 設定は両 Window が `0`。 | `CommittedFrames = [frame#1@1.000 s]`、`EmittedEvents = [ProfileSwitched("fast"), WorldFrameCommitted(1)]`。`inFlightRequest` は空。 | 明示 request は `PromotePendingRequest` を経由しない。`ProfileSwitched` では active profile を切り替えて最新結果を消去し通知するが、publisher 設定は変更しない。続く `WorldFrameCommitted` は保存 → **現在の publisher 設定で**配信 → `OnWorldFrameCommitted` 通知となる。 |
 
-設定切替または形状の大幅変更では旧未確定観測を破棄し、破棄した観測の終端を遅延判定境界へ反映する。[消去と境界更新](https://github.com/ibis-ssl/Duck/blob/c585913d0bd832fb51ca1c15815aa10a55ea89c9/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L61-L93)。
+設定切替またはフィールド定義の変更による初期化では旧未確定観測を破棄し、破棄した観測の終端を遅延判定境界へ反映する。フィールド定義をすでに保持している場合、フィールドの長さまたは幅の差がそれぞれの設定しきい値以上か、ゴールの幅または奥行きが異なるときに初期化し、`GeometryReset` を返す。[判定条件](https://github.com/ibis-ssl/Duck/blob/6c85b004f98b728dde959ba5676fe60ac91beac9/Tracker/Tracker.Core/Engine/TrackerEngine/Geometry.cs#L10-L25)。[消去と境界更新](https://github.com/ibis-ssl/Duck/blob/c585913d0bd832fb51ca1c15815aa10a55ea89c9/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L61-L93)。
 
 実装とテスト: [`TrackerEngine.Update`](https://github.com/ibis-ssl/Duck/blob/c585913d0bd832fb51ca1c15815aa10a55ea89c9/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs)、[`FrameCommit`](https://github.com/ibis-ssl/Duck/blob/c585913d0bd832fb51ca1c15815aa10a55ea89c9/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs)、[`DispatchResult`](https://github.com/ibis-ssl/Duck/blob/c585913d0bd832fb51ca1c15815aa10a55ea89c9/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs)、[`ApplyProfileSwitch`](https://github.com/ibis-ssl/Duck/blob/c585913d0bd832fb51ca1c15815aa10a55ea89c9/Tracker/Tracker.Core/Runtime/TrackerCoordinator.ProfileSwitch.cs)、[`Update_OrdersProfileSwitchBeforeWorldFrameCommitted_WhenSwitchAndFrameShareAResult`](https://github.com/ibis-ssl/Duck/blob/c585913d0bd832fb51ca1c15815aa10a55ea89c9/Tracker/Tracker.Tests/Contracts/TrackerEngineGeometryProfileContractTests.cs)。
 
@@ -128,12 +144,12 @@
 
 - raw vision を 1 件受け取り、観測時刻で並べ替えたうえで内部の追跡状態を進める
 - 確定したフィールド全体の追跡フレームとトラッカーの通知を、出力順で返す
-- フィールド形状更新だけのパケットでも内部状態を壊さない
+- フィールド定義更新だけのパケットでも内部状態を壊さない
 
 最低限の入力:
 
 - `SSL_WrapperPacket?`
-  - 検出情報 / フィールド形状を含む通常入力では必須
+  - 検出情報 / フィールド定義を含む通常入力では必須
   - 観測入力を伴わない設定変更 `Update` では省略可
 - 現在有効な設定プロファイル
 - 必要に応じて設定プロファイルの切り替え要求
@@ -162,7 +178,7 @@
 - カメラごとのロボット追跡状態群
 - カメラごとのボール追跡状態群
 - 直近に確定したフィールド全体の状態のスナップショット
-- 最新のフィールド形状
+- 最新のフィールド定義
 - 追跡フレームの採番用カウンター
 - 現在の設定プロファイル
 - 現在有効なキック・接触・場外退出に関する情報
@@ -179,7 +195,7 @@
 - 観測入力を伴わない制御専用の入力でも設定変更要求を処理できる。その場合、`CommittedFrames` は 0 件でも、`ProfileSwitched` などの通知だけを返してよい
 - 設定プロファイルの切り替え要求を受けたときの設定プロファイルの適用、消去、設定差し替え、`ProfileSwitched` 通知は `ITrackerEngine` の責務とする
 - `TrackerCoordinator` は追跡エンジンの状態を直接消去せず、切替要求を次の `Update` 呼び出しへ渡すだけにする
-- `ITrackerEngine` は `Update` の先頭で切替要求を消費し、以後のフィールド形状 / 検出情報処理を新しい設定プロファイルで実行する
+- `ITrackerEngine` は `Update` の先頭で切替要求を消費し、以後のフィールド定義 / 検出情報処理を新しい設定プロファイルで実行する
 - `ProfileSwitched` は新しい設定プロファイルの反映と状態の消去が完了した直後に通知し、同じ `TrackerUpdateResult` に `WorldFrameCommitted` がある場合はそれより前に並べる
 - `ProfileSwitched` と `GeometryReset` が同じ `TrackerUpdateResult` に共存する場合も、`EmittedEvents` の順序を正とし、`TrackerCoordinator` はその順に自身が管理する状態遷移を適用する
 - `TrackerCoordinator` は `Update` 呼び出しごとに適用待ちの要求を最大 1 件だけ処理中の要求に移し、その内容を結果の処理が終わるまで変更不能として扱う
