@@ -242,13 +242,37 @@ Windows と Docker Desktop の固定構成では、先行版の標準起動で�
 
 `dotnet run --file scripts/start-duck-simulation.cs -- --play-match` は Windows の一時セッションを使う。通信の基準は Windows 実機で使ったコミット `68ff65fbfedd5e933b553d6ce4f5d3ea535f33fa`。この実測では UTC 21:25:18.523 に Duck が Vision に参加し、21:25:18.643 に Linux が Tracker を転送し、21:25:22 に Crane の world model が Tracker 検出と利用可能を報告した。21:25:22.612 時点で Duck は Vision 255 件を復号し、Tracker 123 件を送信した。両方の失敗数は 0。この実測は試合完走の確認ではない。
 
-起動時に現在の Git コミットと実行 ID を記録する。Proto は既存の起動前検査を通し、Docker Desktop の `desktop-linux`、Linux amd64 の固定５参照をローカルで確認する。これは Windows 診断用の Simulator `a52b6bd`、CM4 `d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a`、Game Controller `3.20.3`、Crane `scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d` と、転送の Dockerfile が指定する .NET runtime digest であり、標準試合の登録イメージ一覧とは別の固定カタログである。標準試合は AppHost の match mode が実登録するサービスとビルド基底イメージの一覧を使い、Windows 診断用の5参照（特に transfer-base）を試合サービスの参照として扱わない。イメージの ID、digest とプラットフォームを実行記録に残す。
+![標準試合の承認付き準備](duck-development-udp-fixed-input-flow.dio.svg)
 
-`--play-match` の固定入力が不足している場合、Proto と Docker の読み取り検査で不足を確定し、実際に取得する固定 URL・コミット・参照・ハッシュ値、配置先と Docker 接続先を一つの計画として提示する。対話端末で明示的に `OK` を入力した場合だけ、その計画を再検査して取得・配置へ進む。拒否、入力終了、非対話端末、承認後の計画変更は取得や AppHost 起動の前に停止し、新しい計画は次回の明示的な起動で確認する。最初から入力が揃っていれば確認を省く。`--prepare-missing` は `--windows-match-diagnostic` 用、`--half-seconds` も同診断用であり、いずれも `--play-match` と組み合わせない。
+| 処理 | 関数 | 説明 |
+| --- | --- | --- |
+| 固定入力を読み取り検査 | [`InspectPlan`](https://github.com/ibis-ssl/Duck/blob/9a8fdf2dc28568cab28608d1477234205956feab/scripts/start-duck-simulation.cs#L61) | Proto と Docker を読み取り検査する。 |
+| 初期計画を再照合 | [`ConfirmMatchPreparationAsync`](https://github.com/ibis-ssl/Duck/blob/9a8fdf2dc28568cab28608d1477234205956feab/scripts/start-duck-simulation.cs#L453) | 不足がない場合も読み取り検査を繰り返し、初期計画と異なれば停止する。 |
+| 取得・配置計画を提示 | [`ConfirmMatchPreparationAsync`](https://github.com/ibis-ssl/Duck/blob/9a8fdf2dc28568cab28608d1477234205956feab/scripts/start-duck-simulation.cs#L453) | 不足時に取得元・固定値・配置先を示す。 |
+| 計画を再照合 | [`ConfirmMatchPreparationAsync`](https://github.com/ibis-ssl/Duck/blob/9a8fdf2dc28568cab28608d1477234205956feab/scripts/start-duck-simulation.cs#L453) | 利用者の `OK` の後で計画が変わっていないかを確認する。 |
+| 不足分を取得・配置 | [`PrepareMatchInputsAsync`](https://github.com/ibis-ssl/Duck/blob/9a8fdf2dc28568cab28608d1477234205956feab/scripts/start-duck-simulation.cs#L426) | 承認した不足分だけを取得・配置する。 |
+| 準備後に Proto・Docker 全件を再照合 | [`InspectPlan`](https://github.com/ibis-ssl/Duck/blob/9a8fdf2dc28568cab28608d1477234205956feab/scripts/start-duck-simulation.cs#L61) | 承認済み参照の追加だけを許し、不足・差異・照合不能があれば停止する。 |
+| ビルド前の補助ファイル確認 | [`FixedAutoRefGameLogAgent.EnsureAsync`](https://github.com/ibis-ssl/Duck/blob/9a8fdf2dc28568cab28608d1477234205956feab/scripts/start-duck-simulation.cs#L2061) | 照合済みの AutoRef 補助ファイルを再利用し、欠落・不一致なら生成と検証を行う。失敗時は停止する。 |
+| ビルド前の補助ファイル確認 | [`FixedCm4TransportHelper.EnsureAsync`](https://github.com/ibis-ssl/Duck/blob/9a8fdf2dc28568cab28608d1477234205956feab/scripts/start-duck-simulation.cs#L2327) | 照合済みの CM4 補助実行物を再利用し、欠落・不一致なら生成と検証を行う。失敗時は停止する。 |
+| AppHost をビルド | [`FixedAutoRefGameLogAgent.BuildAppHostAsync`](https://github.com/ibis-ssl/Duck/blob/9a8fdf2dc28568cab28608d1477234205956feab/scripts/start-duck-simulation.cs#L2249) | 補助ファイルの確認に成功した後にビルドする。 |
+| ビルド後の出力確認 | [`FixedAutoRefGameLogAgent.EnsureAppHostOutputAsync`](https://github.com/ibis-ssl/Duck/blob/9a8fdf2dc28568cab28608d1477234205956feab/scripts/start-duck-simulation.cs#L2164) | AppHost が使う出力を照合し、必要なら修復する。 |
+| AppHost を起動 | [`Launcher.RunLoggedAsync`](https://github.com/ibis-ssl/Duck/blob/9a8fdf2dc28568cab28608d1477234205956feab/scripts/start-duck-simulation.cs#L1822) | 起動前の確認を通過した後、AppHost を起動して出力を記録する。 |
 
-AppHost の実効タグを取得前に固定値と照合し、同じ実効値を起動引数で渡す。ローカルの appsettings やコンテンツルート上書きによって解決不能なら停止する。各イメージ取得の直前に取得済み参照を除いた不足一覧とタグ・固定参照を再照合し、変化があればその取得を行わない。すべての配置・取得後は起動準備の前に両方を読み取り専用で再検査し、Docker 参照の変化は今回取得した固定参照の追加だけを許す。設定ディレクトリのアクセス拒否や列挙失敗は対象パスを示して準備前に停止する。拒否、入力終了、非対話時、承認前後の計画不一致は対話端末での再実行方法を表示し、取得・配置・試合開始の前に停止する。Proto の保管領域がない場合は、既存の作業コピーと静的構成を先に検査し、公式 HTTPS URL から固定コミットを隔離領域に取得する。複数の不足があれば全件を取得後にまとめて検査し、既存の入力も含め再照合してから配置する。配置後も既存の起動前検査を行う。不一致や検査不能、取得・配置・清掃の失敗があれば起動を停止する。Docker は同じ接続先で手元の参照を先に照合する。標準試合では実行サービス7件を個別の `PlatformReference` で取得し、`match-build-*` のビルド用参照3件は固定 `PinnedReference`（上位参照）を使う。Windows 診断では別の固定5参照（`simulator`、`cm4-sim`、`game-controller`、`crane`、`transfer-base`）を `PinnedReference` で取得し、各 `linux/amd64` `digest` を照合する。タグは書き換えず、固定参照で起動する。Compose と AutoRef 補助ファイルのコンテナ起動は取得を行わない。標準5件の配布情報は実機での試合完走とは別の証拠として扱う。
+図は標準の `--play-match` が対象。Windows 診断は `--prepare-missing` を指定した場合に診断用の固定参照で承認付き準備を行う。診断単独の起動は図の承認付き準備を通らない。
 
-AutoRef の補助ファイルは `obj/Debug/net10.0` の入力記録と内容を確認し、AppHost のビルド後に `bin/Debug/net10.0` の実体もハッシュ照合する。ビルドが古い内容を残した場合は、検証済みの `obj` 出力から同じ `bin` 試験用ディレクトリ内だけを修復し、修復できなければ AppHost を起動しない。
+起動時に Git の版と実行 ID を記録する。取得前に AppHost の実効タグと Docker の接続先を照合する。設定を確定できなければ停止し、確定したタグを起動引数に渡す。不足があるときは、取得元・固定値・配置先・接続先を一括表示し、対話端末での `OK` の後に計画を再照合する。拒否、入力終了、非対話、計画の変更があれば取得前に停止する。
+
+固定コミットは公式 HTTPS URL から隔離領域に取得し、まとめて照合してから配置する。画像は取得直前にも不足一覧と参照を照合し、承認画面と同じ参照で不足分だけを取得する。取得後は Linux/amd64 の個別ダイジェストを確認する。取得・配置を行った場合は、起動前に Proto と Docker の全件を読み取り専用で再照合する。不足・差異・照合不能があれば停止する。Docker 参照の変化は、今回取得した固定参照の追加だけを許す。取得・配置・清掃に失敗した場合や照合できない場合は停止する。
+
+| 起動経路 | 対象 | 取得に使う参照 |
+| --- | --- | --- |
+| 標準試合 | 実行サービス7件 | Linux/amd64 の個別ダイジェスト（`PlatformReference`） |
+| 標準試合 | ビルド用3件（CM4 補助実行物の生成用を含む。生成済みで現行入力との照合に合格した場合はその1件を除く） | 上位参照（`PinnedReference`） |
+| Windows 診断 | 固定5件（`simulator`、`cm4-sim`、`game-controller`、`crane`、`transfer-base`） | 診断用の上位参照（`PinnedReference`） |
+
+`--prepare-missing` と `--half-seconds` は `--windows-match-diagnostic` 用で、`--play-match` とは併用できない。起動ではタグを書き換えず、固定参照を使う。Compose と AutoRef 補助ファイル用の起動時に画像を取得しない。
+
+標準試合では AutoRef と CM4 の補助ファイルを確認する。AutoRef の補助ファイルは `obj/Debug/net10.0` の入力記録と内容を確認し、ビルド後は `bin/Debug/net10.0` の実体も照合する。古い内容が残った場合は、検証済みの出力から同じ試験用ディレクトリ内で修復する。修復できなければ AppHost を起動しない。
 
 既存の短時間試合設定と初期配置を使い、黄色を Crane とする。Duck の Detection 復号数と Tracker 送信数の増加、Crane の新しい world model、同じ Compose プロジェクトでの審判 UDP と Game Controller API を照合する。ホストの診断は HTTP 200 と `IsReady=false / Unattributed` が併存する。試合開始は審判の `NORMAL_START`、GC の `RUNNING`、同じ前半ステージでの試合時計の減少で判定する。初回の開始操作から 10 秒で成立しなければ開始未達と記録する。成立後は前後半を進めて `POST_GAME` を待つ。上限到達、通信経路の未成立、中断はそれぞれ記録する。結果は実行 ID 配下に残し、停止処理はこの Compose プロジェクトの所有資源に適用する。
 Windows 診断の前後半は既定で各45秒とし、`--windows-match-diagnostic --half-seconds N` で各半を1から148秒の整数に変更できる。`--play-match` では `--half-seconds` を受け付けない。2秒の休憩を含む通常試合の時計が5分を超えない範囲に限る。停止中の時間もあるため、最大実行時間5分以内の完走は保証しない。変更は実行ごとの試合設定の複製に限り、延長戦と元の設定は変更しない。
