@@ -6,41 +6,7 @@ Duck #128 のWindows開発環境では、Duck RuntimeHostをWindowsで起動し�
 
 図と編集可能な Draw.io モデルは [概要図](duck-development-udp.dio.svg) に含まれます。図は開発用`base`設定におけるWindowsの既定構成を示します。適用範囲は[制限事項](#制限事項)を参照してください。Windows 転送は `WindowsDevelopmentUdpTransfer`、両側の共通転送処理は `UdpTransfer` が担う。図は構成・責務・接続関係を示し、関数単位の処理は後述の詳細図で示します。公開ポートは `ComposeSimulationStackOwner` が管理し、`ComposeEndpointProjection` が `EndpointAnnotation.AllocatedEndpoint` に反映する。同じ割り当て情報を Windows 転送が送信時に参照します。
 
-## 過去の実測記録の移動先
-
-日付・PR 別の実測記録は[検証記録](../reports/issue-189-windows-docker-udp-verification-history-20261205.md)へ移しました。以下の旧見出しはこの案内から移動先へつながります。
-
-## Windows と Docker Desktop の通信記録と未確認事項
-
-[検証記録の通信記録](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#windows-と-docker-desktop-の通信記録と未確認事項)
-
-### 実機の通信記録
-
-[検証記録の実機通信記録](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#実機の通信記録)
-
-### 未確認のこと
-
-[検証記録の未確認事項](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#未確認のこと)
-
-### 今回の設計で境界だけをユニキャストにする理由
-
-[現在の設計上の理由](#境界の転送方式)
-
-## 実機記録と受入状況
-
-[検証記録の試合実機記録](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#試合の実機記録と当時の受入状況)
-
-### 2026-11-18の先行版実測（PR #146 現行候補の受入とは別）
-
-[検証記録の先行版実測](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#2026-11-18の先行版実測pr-146-の候補の受入とは別)
-
-### PR #146 現行候補の受入状況
-
-[検証記録の PR #146 候補の状況](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#pr-146-の候補の受入状況)
-
-### 2026-11-19に中断した別候補の実機確認
-
-[検証記録の中断した候補の実機確認](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#2026-11-19に中断した別候補の実機確認)
+[過去の実測記録・旧見出しの移動案内](#過去の実測記録の移動先)
 
 ## 本番と共通の部分と開発環境の違い
 
@@ -275,3 +241,39 @@ Linux の試合コントローラーは、既存の初回キックオフ手順�
 CI は `match-result.json` のキックオフ、時計の二点、`POST_GAME` と、録画・資源ログを確認したゲート結果を照合する。試合時間の上限到達は不合格。既存の `MATCH_TRANSITION` ログに実行 ID と採用した二点を出し、証跡が欠けた場合は重複を除いた棄却理由を出す。
 
 実機試験と CI 実行の結果は[転送と試合の検証記録](../reports/issue-189-windows-docker-udp-verification-history-20261205.md)を参照する。
+
+## 過去の実測記録の移動先
+
+日付・PR 別の実測記録は[検証記録](../reports/issue-189-windows-docker-udp-verification-history-20261205.md)へ移しました。以下の旧見出しはこの案内から移動先へつながります。
+
+## Windows と Docker Desktop の通信記録と未確認事項
+
+[検証記録の通信記録](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#windows-と-docker-desktop-の通信記録と未確認事項)
+
+### 実機の通信記録
+
+[検証記録の実機通信記録](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#実機の通信記録)
+
+### 未確認のこと
+
+[検証記録の未確認事項](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#未確認のこと)
+
+### 今回の設計で境界だけをユニキャストにする理由
+
+[現在の設計上の理由](#境界の転送方式)
+
+## 実機記録と受入状況
+
+[検証記録の試合実機記録](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#試合の実機記録と当時の受入状況)
+
+### 2026-11-18の先行版実測（PR #146 現行候補の受入とは別）
+
+[検証記録の先行版実測](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#2026-11-18の先行版実測pr-146-の候補の受入とは別)
+
+### PR #146 現行候補の受入状況
+
+[検証記録の PR #146 候補の状況](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#pr-146-の候補の受入状況)
+
+### 2026-11-19に中断した別候補の実機確認
+
+[検証記録の中断した候補の実機確認](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#2026-11-19に中断した別候補の実機確認)
