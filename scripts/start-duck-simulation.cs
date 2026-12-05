@@ -2077,6 +2077,7 @@ internal static class FixedAutoRefGameLogAgent
         var staging = Path.Combine(outputDirectory, $".autoref-agent-{Guid.NewGuid():N}");
         Directory.CreateDirectory(staging);
         var completedJar = Path.Combine(staging, "autoref-game-log-agent.jar");
+        var preserveStagingForRecovery = false;
         try
         {
             Directory.CreateDirectory(Path.Combine(staging, "classes"));
@@ -2131,8 +2132,13 @@ internal static class FixedAutoRefGameLogAgent
                 try { Restore(stamp, previousStamp, hadStamp); }
                 catch (Exception exception) { rollbackFailures.Add(exception); }
                 if (rollbackFailures.Count > 0)
-                    throw new AggregateException("AutoRef helper output commit failed and rollback was incomplete.",
+                {
+                    preserveStagingForRecovery = true;
+                    var rollbackDetails = string.Join("; ", rollbackFailures.Select(exception => exception.Message));
+                    throw new AggregateException(
+                        $"AutoRef helper output commit failed and rollback was incomplete. Recovery files were retained in '{staging}' (previous.jar -> '{target}', previous.inputs.sha256 -> '{stamp}'). Commit failure: {commitFailure.Message} Rollback failure(s): {rollbackDetails}",
                         [commitFailure, .. rollbackFailures]);
+                }
                 throw;
             }
 
@@ -2146,7 +2152,7 @@ internal static class FixedAutoRefGameLogAgent
         }
         finally
         {
-            if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+            if (!preserveStagingForRecovery && Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
         }
     }
 }
