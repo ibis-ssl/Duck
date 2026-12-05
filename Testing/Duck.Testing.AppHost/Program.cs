@@ -1094,6 +1094,9 @@ var gameControllerDependency = builder.CreateResourceBuilder<IResource>(gameCont
 
 if (testingMode == "match")
 {
+    MatchResourceRequirements.RequireMatchRoles(
+        new[] { baseResources.TigersBlue?.Resource.Name, baseResources.AutoRefTigers?.Resource.Name }
+            .OfType<string>());
     var tigersBlue = baseResources.TigersBlue ?? throw new InvalidOperationException("Match mode requires tigers-blue.");
     var autoRefTigers = baseResources.AutoRefTigers ?? throw new InvalidOperationException("Match mode requires autoref-tigers.");
     var sslLogRecorder = baseResources.SslLogRecorder ?? throw new InvalidOperationException("Match mode requires ssl-log-recorder.");
