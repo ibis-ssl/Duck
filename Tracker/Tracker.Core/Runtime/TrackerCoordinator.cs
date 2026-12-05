@@ -67,6 +67,15 @@ public sealed partial class TrackerCoordinator
         DateTimeOffset receivedAt,
         TrackerRuntimeOverrides? runtimeOverrides = null)
     {
+        _ = RequestProfileSwitchWithResult(targetOptions, receivedAt, runtimeOverrides);
+    }
+
+    /// <summary>Apply a control-only switch when idle and return its actual engine result.</summary>
+    public TrackerUpdateResult? RequestProfileSwitchWithResult(
+        TrackerRuntimeResolvedOptions targetOptions,
+        DateTimeOffset receivedAt,
+        TrackerRuntimeOverrides? runtimeOverrides = null)
+    {
         lock (gate)
         {
             var normalizedTarget = TrackerRuntimeOptionsCloner.CloneResolvedOptions(targetOptions);
@@ -78,7 +87,7 @@ public sealed partial class TrackerCoordinator
                 pendingRequest is null &&
                 inFlightRequest is null)
             {
-                return;
+                return null;
             }
 
             desiredOptions = normalizedTarget;
@@ -90,10 +99,10 @@ public sealed partial class TrackerCoordinator
 
             if (isProcessingUpdate)
             {
-                return;
+                return null;
             }
 
-            _ = ExecuteUpdates(packet: null, receivedAt, explicitProfileSwitchRequest: null);
+            return ExecuteUpdates(packet: null, receivedAt, explicitProfileSwitchRequest: null);
         }
     }
 

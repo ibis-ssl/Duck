@@ -8,6 +8,8 @@
 
 この文書は CaptureOn 比較ログの DebugHost / CLI / UI 側の機能設計を定める。旧 `TRACKER-034` の巨大ファイル分割やコメント追加などの保守性改善は機能仕様に含めない。保守性改善の履歴と運用設計は `debug-host-maintainability-design.md` と `../Core/tracker-history-000-038.md` を参照する。
 
+試合録画と通常再生の保存・読み戻しの契約は、[試合録画と通常再生の設計](match-recording-design.md)で定める。
+
 ## 対象範囲
 
 Tracked 画面の追跡設定調整は[別課題の詳細設計](live-tracker-settings-detail-design.md)を参照する。

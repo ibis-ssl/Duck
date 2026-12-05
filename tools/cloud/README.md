@@ -4,15 +4,15 @@
 
 ## SDK と検査設定
 
-`toolchain.json` は Duck が管理する共通導入処理用の設定です。SDK の版と SHA-512 は Duck の設定値を使い、取得先 URL は共有側の規則から導きます。受理される項目は `schema_version`、`platform`、`dotnet_sdk.version`、`dotnet_sdk.sha512` です。
+`toolchain.json` は Duck が管理する共通導入処理用の設定です。SDK の版と SHA-512 は Duck の設定値を使い、取得先 URL は共有側の規則から導きます。`yomiyasu` は固定版の任意導入を制御する真偽値です。
 
-共有導入処理は `ssaattww/CodexSkill` の固定版 ID `124c52054c65058e1f240f4ae28ef6a45514e77f` を使います。`scripts/install-cloud-tools.sh` の内容 ID は `5c1b491567e8a45ea8f119682e5eb94198c74e18` です。PR #94 は独立確認と固定版 CI を経て既定の開発枝に取り込まれています。
+共有導入処理は、利用環境で選んだ `ssaattww/CodexSkill` の `main` を使います。新しい作業環境で実行した共有処理のコミットを確認し、検証結果に記録します。
 
 ## 初回準備の設定案
 
 初回準備の前に、Duck の `package-lock.json` を扱える `npm` と `Node.js` を用意してください。ロックファイル内の `cspell` 9.8.0 は `Node.js` 20.18 以上を要求します。共通導入処理には `python3` が必要です。文書検査環境の準備では Python 3 の `venv` と `pip` も使います。これらが既存環境にない場合は必要な準備が未完了として報告し、ここでは自動導入しません。
 
-`Codex Cloud` の初回準備では、上記の固定版を `/workspace/CodexSkill` に配置し、共通導入処理を先に呼びます。その後、Duck の準備処理を呼びます。準備処理には関連先の取得、`.NET` の復元と構築、文書検査環境の準備を置きます。
+初回準備では、上記の `main` を `/workspace/CodexSkill` に配置して共有導入処理を呼び、その後 Duck の準備処理を実行します。ここで関連先を取得し、`.NET` を復元・構築して文書検査環境を整えます。
 
 ```bash
 #!/usr/bin/env bash
@@ -28,7 +28,7 @@ bash /workspace/CodexSkill/scripts/install-cloud-tools.sh \
 bash tools/cloud/prepare.sh
 ```
 
-`tools/cloud/prepare.sh` は `Tracker.Tests` を個別に復元してから構築します。文書検査環境は Duck の `package-lock.json`、`tools/lint/requirements.txt`、`npm run lint:md:setup` を使います。`Node.js` 本体と `yomiyasu` は追加しません。全体テストは初回準備に含めません。
+`tools/cloud/prepare.sh` では `Tracker.Tests` を個別に復元・構築します。文書検査環境には Duck の `package-lock.json`、`tools/lint/requirements.txt`、`npm run lint:md:setup` を使います。固定版も `toolchain.json` の設定に従い、共有導入処理が外部キャッシュへ導入する仕様です。`Node.js` 本体は対象外です。全体テストは初回準備に含めません。
 
 ## 開始時の案内
 
@@ -51,6 +51,15 @@ dotnet --version
 通常シェルで見つかる実行ファイルは `/workspace/.duck-env/dotnet/dotnet`、版は `toolchain.json` の `dotnet_sdk.version` と一致する必要があります。一致しない場合は SDK 選択確認を失敗として報告し、通常開始時に共有導入処理を呼び直しません。開始時の設定は各シェルで行い、初回準備の値が後続のシェルに残るとは仮定しません。
 
 文書検査は SDK 確認と分けます。検査には既存の `node`、`npm`、Duck 直下の `.venv` と指定済み Python 依存が必要です。どれかが欠ける、または検査が実行できない場合は文書検査を未確認と報告し、成功扱いにしません。通常開始時に依存導入を自動実行しません。
+
+固定版は共有側の `cloud-yomiyasu.sh` から実行します。通常の開始では再導入や再取得をせず、対象 Markdown を引数に渡してください。続けて既存の `npm run lint:md` で Duck の用語・文章・綴りを検査します。
+
+```bash
+bash /workspace/CodexSkill/scripts/cloud-yomiyasu.sh run \
+  --cache-root "$CODEX_CLOUD_TOOLS_HOME" \
+  tools/cloud/README.md
+npm run lint:md
+```
 
 ## 必要時の DebugHost 起動
 

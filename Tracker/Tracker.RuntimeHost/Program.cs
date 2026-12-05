@@ -39,5 +39,5 @@ else
         host.Services.GetRequiredService<ILoggerFactory>(),
         diagnosticsLogProvider,
         host.Services.GetRequiredService<McapHostExecutionFailure>(),
-        () => host.RunAsync());
+        () => RuntimeMatchRecordingHostRunner.RunAsync(host));
 }
