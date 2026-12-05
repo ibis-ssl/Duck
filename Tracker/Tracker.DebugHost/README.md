@@ -83,8 +83,11 @@ ASPNETCORE_URLS=http://0.0.0.0:5289 dotnet run --project Tracker/Tracker.DebugHo
 
 #### MCAP の閲覧
 
-- `/diagnostics` では `Tracker:Diagnostics:DirectoryPath` 配下の完成した MCAP を読み取ります。`Tracker:Diagnostics:FilePath` は実在するファイルを直接読む指定です。
-- 記録時刻、重要度、発生元、本文と、表示件数、読み飛ばした件数、表示上限で省略した件数を表示します。表示上限は10,000件で、省略した記録は元の MCAP ファイルに残ります。再生位置の変更や追跡結果の比較はできません。
+`/diagnostics` で `Tracker:Diagnostics:DirectoryPath` 配下の完成した `.mcap` を開けます。実在するファイルを直接読む場合は `Tracker:Diagnostics:FilePath` で指定します。末尾が `.partial` のファイルは、直接指定しても表示されません。
+
+画面には各記録の時刻、重要度、発生元、本文が並びます。確認できる件数は、表示した分、読み飛ばした分、上限で省略した分の3種類です。表示上限は10,000件で、省略した記録は元の MCAP に残ります。
+
+再生位置の変更や追跡結果の比較は、[CaptureOn の再生・比較](#captureon-の再生比較)の操作です。
 
 #### CaptureOn の再生・比較
 
