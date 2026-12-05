@@ -65,7 +65,7 @@ public sealed class WindowsDevelopmentMatchTests
             new NoCommandSource(), control, observations);
 
         var result = await fixture.ContinueMatchUntilPostGameAsync(
-            new(Referee.Types.Command.NormalStart, 9, Stage: Referee.Types.Stage.NormalSecondHalf,
+            new(Referee.Types.Command.NormalStart, 9, YellowTeamName: "ibis-yellow", Stage: Referee.Types.Stage.NormalSecondHalf,
                 PacketTimestamp: 99), TimeSpan.FromSeconds(2), CancellationToken.None);
 
         Assert.True(result.IsSuccess);
@@ -75,20 +75,29 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(4, calls.Count(call => call == "api"));
     }
 
-    [Fact]
-    public async Task ComposeObservationConfirmsSentClockExpiryWithFreshPostGameWhenScoresStayNull()
+    [Theory]
+    [InlineData(null, null, "POST_GAME", 107, "ibis-yellow", true)]
+    [InlineData(10u, 10u, "POST_GAME", 107, "ibis-yellow", true)]
+    [InlineData(null, null, "POST_GAME", 105, "ibis-yellow", false)]
+    [InlineData(null, null, "NORMAL_SECOND_HALF", 107, "ibis-yellow", false)]
+    [InlineData(10u, 9u, "POST_GAME", 107, "ibis-yellow", false)]
+    [InlineData(null, null, "POST_GAME", 107, "other-team", false)]
+    public async Task ComposeObservationConfirmsSentClockExpiryOnlyWithFreshMatchingPostGame(
+        uint? udpBlue, uint? apiBlue, string apiStage, ulong timestamp, string team, bool success)
     {
         var calls = new List<string>();
+        var postGame = udpBlue is { } score ? PostGamePacket(timestamp, score, 8) : PostGameWithoutScores(timestamp);
+        postGame = postGame with { YellowTeamName = team };
         var referee = new QueueRefereeCommandSource(calls,
             NormalSecondHalfStop(100, null, null, 0), NormalSecondHalfStop(101, null, null, 0),
             NormalSecondHalfStop(102, null, null, 0), NormalSecondHalfStop(103, null, null, 0),
             NormalSecondHalfStop(104, null, null, 0), NormalSecondHalfStop(105, null, null, 0),
-            PostGameWithoutScores(106), PostGameWithoutScores(107));
+            postGame, postGame);
         var apiResponses = new Queue<string>([
             LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
             LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
             LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
-            LifecycleApiJson("POST_GAME", "0s", null, null),
+            LifecycleApiJson(apiStage, "0s", apiBlue, apiBlue.HasValue ? 8u : null),
         ]);
         var client = CreateLifecycleClient(calls, apiResponses);
         var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow");
@@ -96,27 +105,33 @@ public sealed class WindowsDevelopmentMatchTests
         var fixture = new RefereeDriverFixture(new NoCommandSource(), control, observations);
 
         var result = await fixture.ContinueMatchUntilPostGameAsync(
-            new(Referee.Types.Command.NormalStart, 9, Stage: Referee.Types.Stage.NormalSecondHalf,
-                PacketTimestamp: 99), TimeSpan.FromSeconds(2), CancellationToken.None);
+            new(Referee.Types.Command.NormalStart, 9, YellowTeamName: "ibis-yellow",
+                Stage: Referee.Types.Stage.NormalSecondHalf, PacketTimestamp: 99),
+            TimeSpan.FromMilliseconds(500), CancellationToken.None);
 
-        Assert.True(result.IsSuccess);
-        Assert.Equal(RefereeMatchTerminationCause.ClockExpiry, result.Cause);
+        Assert.Equal(success, result.IsSuccess);
+        Assert.Equal(success ? RefereeMatchTerminationCause.ClockExpiry : RefereeMatchTerminationCause.MaximumDuration,
+            result.Cause);
         Assert.Equal([GameControllerContinueAction.EndGame], control.Actions);
         Assert.True(control.ValidatedAfterInitialOutput);
         Assert.Equal(4, calls.Count(call => call == "api"));
-        Assert.Equal((ulong)107, result.LastSnapshot.PacketTimestamp);
+        if (success)
+            Assert.Equal(timestamp, result.LastSnapshot.PacketTimestamp);
     }
 
-    [Fact]
-    public async Task ComposeObservationDoesNotAcceptScorelessPostGameBeforeSendingEndGame()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ComposeObservationRequiresScoresForPostGameBeforeSendingEndGame(bool hasScores)
     {
         var calls = new List<string>();
         var referee = new QueueRefereeCommandSource(calls,
             NormalSecondHalfStop(100, null, null, 400_000), NormalSecondHalfStop(101, null, null, 400_000),
-            PostGameWithoutScores(102), PostGameWithoutScores(103));
+            hasScores ? PostGamePacket(102, 10, 8) : PostGameWithoutScores(102),
+            hasScores ? PostGamePacket(103, 10, 8) : PostGameWithoutScores(103));
         var apiResponses = new Queue<string>([
             LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
-            LifecycleApiJson("POST_GAME", "0s", null, null),
+            LifecycleApiJson("POST_GAME", "0s", hasScores ? 10u : null, hasScores ? 8u : null),
         ]);
         var client = CreateLifecycleClient(calls, apiResponses);
         var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow");
@@ -124,10 +139,12 @@ public sealed class WindowsDevelopmentMatchTests
         var fixture = new RefereeDriverFixture(new NoCommandSource(), control, observations);
 
         var result = await fixture.ContinueMatchUntilPostGameAsync(
-            new(Referee.Types.Command.NormalStart, 9, Stage: Referee.Types.Stage.NormalSecondHalf,
+            new(Referee.Types.Command.NormalStart, 9, YellowTeamName: "ibis-yellow", Stage: Referee.Types.Stage.NormalSecondHalf,
                 PacketTimestamp: 99), TimeSpan.FromMilliseconds(300), CancellationToken.None);
 
-        Assert.Equal(RefereeMatchTerminationCause.MaximumDuration, result.Cause);
+        Assert.Equal(hasScores, result.IsSuccess);
+        Assert.Equal(hasScores ? RefereeMatchTerminationCause.Unknown : RefereeMatchTerminationCause.MaximumDuration,
+            result.Cause);
         Assert.Empty(control.Actions);
         Assert.False(control.ValidatedAfterInitialOutput);
     }
@@ -153,7 +170,7 @@ public sealed class WindowsDevelopmentMatchTests
         var fixture = new RefereeDriverFixture(new NoCommandSource(), control, observations);
 
         var result = await fixture.ContinueMatchUntilPostGameAsync(
-            new(Referee.Types.Command.NormalStart, 9, Stage: Referee.Types.Stage.NormalSecondHalf,
+            new(Referee.Types.Command.NormalStart, 9, YellowTeamName: "ibis-yellow", Stage: Referee.Types.Stage.NormalSecondHalf,
                 PacketTimestamp: 99), TimeSpan.FromMilliseconds(300), CancellationToken.None);
 
         Assert.Equal(RefereeMatchTerminationCause.MaximumDuration, result.Cause);
@@ -183,7 +200,7 @@ public sealed class WindowsDevelopmentMatchTests
             new NoCommandSource(), control, observations);
 
         var result = await fixture.ContinueMatchUntilPostGameAsync(
-            new(Referee.Types.Command.NormalStart, 9, Stage: Referee.Types.Stage.NormalSecondHalf,
+            new(Referee.Types.Command.NormalStart, 9, YellowTeamName: "ibis-yellow", Stage: Referee.Types.Stage.NormalSecondHalf,
                 PacketTimestamp: 99), TimeSpan.FromSeconds(2), CancellationToken.None);
 
         Assert.True(result.IsSuccess);
@@ -206,7 +223,7 @@ public sealed class WindowsDevelopmentMatchTests
             new NoCommandSource(), control, observations);
 
         var result = await fixture.ContinueMatchUntilPostGameAsync(
-            new(Referee.Types.Command.NormalStart, 9, Stage: Referee.Types.Stage.NormalSecondHalf,
+            new(Referee.Types.Command.NormalStart, 9, YellowTeamName: "ibis-yellow", Stage: Referee.Types.Stage.NormalSecondHalf,
                 PacketTimestamp: 99), TimeSpan.FromMilliseconds(250), CancellationToken.None);
 
         Assert.Equal(RefereeMatchTerminationCause.MaximumDuration, result.Cause);

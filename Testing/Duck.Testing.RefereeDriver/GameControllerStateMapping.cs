@@ -127,6 +127,21 @@ internal static class GameControllerStateMapping
             : api.PhaseForTeam == expectedTeam;
     }
 
+    internal static bool MatchesPostGame(
+        GameControllerMatchSnapshot? api, RefereeCommandSnapshot udp, bool allowMissingScores)
+    {
+        if (udp.Stage != Referee.Types.Stage.PostGame || api?.Stage != "POST_GAME" ||
+            !MatchesUdpCommand(api, udp))
+            return false;
+
+        var blue = udp.HasBlueTeamInfo && udp.HasBlueScore ? udp.BlueScore : (uint?)null;
+        var yellow = udp.HasYellowTeamInfo && udp.HasYellowScore ? udp.YellowScore : (uint?)null;
+        return MatchesScore(blue, api.BlueScore) && MatchesScore(yellow, api.YellowScore);
+
+        bool MatchesScore(uint? udpScore, uint? apiScore) =>
+            udpScore is null || apiScore is null ? allowMissingScores : udpScore == apiScore;
+    }
+
     /// <summary>対象の状態オブジェクトに文字列のtypeが明示された場合だけ名前を読む。</summary>
     private static string? ReadTypeName(JsonElement matchState, string propertyName) =>
         matchState.TryGetProperty(propertyName, out var state) &&

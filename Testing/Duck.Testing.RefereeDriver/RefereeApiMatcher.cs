@@ -181,6 +181,9 @@ internal sealed class RefereeApiMatcher : IRefereeLifecycleObservationSource
             return new(false, "ApiContextChanged", latestUdp, latestApi);
         if (!GameControllerStateMapping.MatchesUdpCommand(latestApi.State, latestUdp!.Command))
             return new(false, "CommandMismatch", latestUdp, latestApi);
+        if ((latestUdp.Command.Stage == Referee.Types.Stage.PostGame || latestApi.State.Stage == "POST_GAME") &&
+            !GameControllerStateMapping.MatchesPostGame(latestApi.State, latestUdp.Command, allowMissingScores: true))
+            return new(false, "PostGameMismatch", latestUdp, latestApi);
         return new(true, "Matched", latestUdp, latestApi);
     }
 

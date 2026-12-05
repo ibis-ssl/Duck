@@ -578,10 +578,6 @@ public sealed class RefereeDriverFixture
             throw new ArgumentOutOfRangeException(nameof(maximumDuration));
 
         var lastSnapshot = latestSnapshot;
-        if (lastSnapshot.Stage == Referee.Types.Stage.PostGame)
-            return new(RefereeMatchTerminationKind.PostGame, lastSnapshot,
-                RefereeMatchTerminationCause.Unknown);
-
         // MatchController calls this only after observing NORMAL_START. From that point,
         // ordinary stoppages and restarts remain part of the match's maximum-duration budget.
         using var maximumDurationCancellation =
@@ -592,7 +588,6 @@ public sealed class RefereeDriverFixture
         long requestSequence = 0;
         RefereeLifecycleObservation? lastForceStartObservation = null;
         RefereeMatchTerminationCause? pendingEndGameCause = null;
-        var endGameWasSent = false;
         (GameControllerContinueAction Action, RefereeCommandSnapshot Before, string? Stage)? pendingAction = null;
 
         void Report(
@@ -659,6 +654,13 @@ public sealed class RefereeDriverFixture
 
             if (onObservation is not null)
                 await onObservation(observation, maximumDurationCancellation.Token).ConfigureAwait(false);
+            if (observation.Udp.Stage == Referee.Types.Stage.PostGame &&
+                !IsConfirmedPostGame(lastSnapshot, observation,
+                    allowMissingScores: pendingEndGameCause == RefereeMatchTerminationCause.ClockExpiry &&
+                        pendingAction is { Action: GameControllerContinueAction.EndGame,
+                            Before.StageTimeLeftMicroseconds: <= 0 }))
+                continue;
+
             if (pendingAction is { } pending)
             {
                 if (IsExpectedContinueActionEffect(pending.Action, pending.Before, observation.Udp))
@@ -686,14 +688,6 @@ public sealed class RefereeDriverFixture
 
             if (observation.Udp.Stage == Referee.Types.Stage.PostGame)
             {
-                EnsureNewerSnapshot(lastSnapshot, observation.Udp, "POST_GAME");
-                if (HasScorelessPostGameObservation(observation) &&
-                    (!endGameWasSent || pendingEndGameCause != RefereeMatchTerminationCause.ClockExpiry ||
-                     !IsAlignedLifecycleObservation(observation) || HasScoreConflict(observation)))
-                {
-                    lastSnapshot = observation.Udp;
-                    continue;
-                }
                 return new(RefereeMatchTerminationKind.PostGame, observation.Udp,
                     pendingEndGameCause ?? RefereeMatchTerminationCause.Unknown);
             }
@@ -796,12 +790,8 @@ public sealed class RefereeDriverFixture
 
                 if (latest.Udp.Stage == Referee.Types.Stage.PostGame)
                 {
-                    EnsureNewerSnapshot(lastSnapshot, latest.Udp, "POST_GAME");
-                    if (HasScorelessPostGameObservation(latest))
-                    {
-                        lastSnapshot = latest.Udp;
+                    if (!IsConfirmedPostGame(lastSnapshot, latest, allowMissingScores: false))
                         continue;
-                    }
                     return new(RefereeMatchTerminationKind.PostGame, latest.Udp,
                         pendingEndGameCause ?? RefereeMatchTerminationCause.Unknown);
                 }
@@ -904,12 +894,8 @@ public sealed class RefereeDriverFixture
                 EnsureNonRegressingSnapshot(observation.Udp, latest.Udp);
                 if (latest.Udp.Stage == Referee.Types.Stage.PostGame)
                 {
-                    EnsureNewerSnapshot(observation.Udp, latest.Udp, "POST_GAME");
-                    if (HasScorelessPostGameObservation(latest))
-                    {
-                        lastSnapshot = latest.Udp;
+                    if (!IsConfirmedPostGame(observation.Udp, latest, allowMissingScores: false))
                         return false;
-                    }
                     socketBoundaryTerminal = new(RefereeMatchTerminationKind.PostGame, latest.Udp,
                         pendingEndGameCause ?? RefereeMatchTerminationCause.Unknown);
                     lastSnapshot = latest.Udp;
@@ -949,9 +935,6 @@ public sealed class RefereeDriverFixture
                         return false;
                     }
                     scoreDifferenceCandidate = latestIsScoreEnd;
-                    pendingEndGameCause = latestIsScoreEnd
-                        ? RefereeMatchTerminationCause.ScoreDifference
-                        : RefereeMatchTerminationCause.ClockExpiry;
                 }
                 else if (latestAction != GameControllerContinueAction.ForceStart ||
                          !IsCurrentForceStartContext(latestContinuation, latestDecision))
@@ -1006,7 +989,6 @@ public sealed class RefereeDriverFixture
                     pendingEndGameCause = scoreDifferenceCandidate
                         ? RefereeMatchTerminationCause.ScoreDifference
                         : RefereeMatchTerminationCause.ClockExpiry;
-                    endGameWasSent = true;
                 }
                 if (isForceStartAction)
                     Report("force_start_send_returned", "local_send_completed_no_gc_ack", observation,
@@ -1045,21 +1027,15 @@ public sealed class RefereeDriverFixture
             new(apiCommand, apiPhase), observation.Udp.Command);
     }
 
-    private static bool HasScorelessPostGameObservation(RefereeLifecycleObservation observation) =>
-        observation.Udp.Stage == Referee.Types.Stage.PostGame &&
-        observation.ApiSnapshot?.Stage == "POST_GAME" &&
-        (!observation.Udp.HasBlueTeamInfo || !observation.Udp.HasYellowTeamInfo ||
-         !observation.Udp.HasBlueScore || !observation.Udp.HasYellowScore ||
-         observation.ApiSnapshot.BlueScore is null || observation.ApiSnapshot.YellowScore is null);
-
-    private static bool HasScoreConflict(RefereeLifecycleObservation observation)
-    {
-        var api = observation.ApiSnapshot;
-        var udp = observation.Udp;
-        return api is not null &&
-            ((udp.HasBlueTeamInfo && udp.HasBlueScore && api.BlueScore is { } blue && blue != udp.BlueScore) ||
-             (udp.HasYellowTeamInfo && udp.HasYellowScore && api.YellowScore is { } yellow && yellow != udp.YellowScore));
-    }
+    private static bool IsConfirmedPostGame(
+        RefereeCommandSnapshot previous,
+        RefereeLifecycleObservation observation,
+        bool allowMissingScores) =>
+        previous.YellowTeamName == observation.Udp.YellowTeamName &&
+        previous.PacketTimestamp is { } before && observation.Udp.PacketTimestamp is { } after &&
+        after > before &&
+        IsAlignedLifecycleObservation(observation) &&
+        GameControllerStateMapping.MatchesPostGame(observation.ApiSnapshot, observation.Udp, allowMissingScores);
 
     private static bool IsCurrentContinuationContext(
         GameControllerContinuationState? context,
