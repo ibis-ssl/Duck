@@ -576,6 +576,56 @@ public sealed class FixedInputPreparationTests
     }
 
     [Fact]
+    public async Task AutoRefAgentManifestPlacementFailureRestoresThePreviousPairAndAllowsRetry()
+    {
+        var root = Directory.CreateTempSubdirectory("duck-autoref-agent-commit-");
+        try
+        {
+            var source = Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "AutoRefGameLogAgent", "AutoRefGameLogAgent.java");
+            Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+            await File.WriteAllTextAsync(source, "class Agent { }\n");
+            var generated = 0;
+            async Task<(int ExitCode, string Stdout, string Stderr)> Build(string[] args)
+            {
+                var output = args.SingleOrDefault(arg => arg.StartsWith("type=bind,source=", StringComparison.Ordinal) &&
+                    arg.EndsWith("target=/out", StringComparison.Ordinal));
+                if (output is not null && args.Contains("--create"))
+                {
+                    var directory = output["type=bind,source=".Length..^",target=/out".Length];
+                    await File.WriteAllTextAsync(Path.Combine(directory, "autoref-game-log-agent.jar"), $"jar-{++generated}");
+                }
+                return (0, "", "");
+            }
+
+            await FixedAutoRefGameLogAgent.EnsureAsync(root.FullName, Build);
+            var outputDirectory = Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "obj", "Debug", "net10.0");
+            var target = Path.Combine(outputDirectory, "autoref-game-log-agent.jar");
+            var stamp = target + ".inputs.sha256";
+            var previousJar = await File.ReadAllBytesAsync(target);
+            var previousStamp = await File.ReadAllBytesAsync(stamp);
+            await File.AppendAllTextAsync(source, "// changed input\n");
+
+            var error = await Assert.ThrowsAsync<IOException>(() => FixedAutoRefGameLogAgent.EnsureAsync(
+                root.FullName, Build, (sourcePath, destination, overwrite) =>
+                {
+                    if (sourcePath.EndsWith("inputs.sha256", StringComparison.Ordinal) && destination == stamp)
+                        throw new IOException("injected manifest move failure");
+                    File.Move(sourcePath, destination, overwrite);
+                }));
+
+            Assert.Contains("injected manifest move failure", error.Message);
+            Assert.Equal(previousJar, await File.ReadAllBytesAsync(target));
+            Assert.Equal(previousStamp, await File.ReadAllBytesAsync(stamp));
+
+            await FixedAutoRefGameLogAgent.EnsureAsync(root.FullName, Build);
+            Assert.Equal("jar-3", await File.ReadAllTextAsync(target));
+            await FixedAutoRefGameLogAgent.EnsureAsync(root.FullName, Build);
+            Assert.Equal(3, generated);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task StandardMatchPullFailureStopsBeforeAppHostStartup()
     {
         var runner = new FixedImageRunner(false, true, false, standardMatchImages: true);

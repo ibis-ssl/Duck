@@ -2053,8 +2053,10 @@ internal static class FixedAutoRefGameLogAgent
     private const string AgentRelativePath = "Testing/Duck.Testing.AppHost/AutoRefGameLogAgent/AutoRefGameLogAgent.java";
 
     internal static async Task EnsureAsync(string root,
-        Func<string[], Task<(int ExitCode, string Stdout, string Stderr)>> run)
+        Func<string[], Task<(int ExitCode, string Stdout, string Stderr)>> run,
+        Action<string, string, bool>? moveFile = null)
     {
+        moveFile ??= File.Move;
         var source = Path.Combine(root, AgentRelativePath.Replace('/', Path.DirectorySeparatorChar));
         var outputDirectory = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "obj", "Debug", "net10.0");
         Directory.CreateDirectory(outputDirectory);
@@ -2108,8 +2110,37 @@ internal static class FixedAutoRefGameLogAgent
             var stagedStamp = Path.Combine(staging, "inputs.sha256");
             var outputHash = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(completedJar))).ToLowerInvariant();
             await File.WriteAllTextAsync(stagedStamp, inputHash + "\n" + outputHash + "\n", new UTF8Encoding(false));
-            File.Move(completedJar, target, overwrite: true);
-            File.Move(stagedStamp, stamp, overwrite: true);
+            var previousJar = Path.Combine(staging, "previous.jar");
+            var previousStamp = Path.Combine(staging, "previous.inputs.sha256");
+            var hadJar = File.Exists(target);
+            var hadStamp = File.Exists(stamp);
+            if (hadJar) File.Copy(target, previousJar, overwrite: false);
+            if (hadStamp) File.Copy(stamp, previousStamp, overwrite: false);
+            try
+            {
+                moveFile(completedJar, target, true);
+                moveFile(stagedStamp, stamp, true);
+            }
+            catch (Exception commitFailure)
+            {
+                var rollbackFailures = new List<Exception>();
+                try { Restore(target, previousJar, hadJar); }
+                catch (Exception exception) { rollbackFailures.Add(exception); }
+                try { Restore(stamp, previousStamp, hadStamp); }
+                catch (Exception exception) { rollbackFailures.Add(exception); }
+                if (rollbackFailures.Count > 0)
+                    throw new AggregateException("AutoRef helper output commit failed and rollback was incomplete.",
+                        [commitFailure, .. rollbackFailures]);
+                throw;
+            }
+
+            static void Restore(string destination, string backup, bool existed)
+            {
+                if (existed)
+                    File.Copy(backup, destination, overwrite: true);
+                else if (File.Exists(destination))
+                    File.Delete(destination);
+            }
         }
         finally
         {
