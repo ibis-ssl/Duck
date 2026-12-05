@@ -753,22 +753,34 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
-    [Fact]
-    public async Task ContinueMatchRechecksScoresAfterWebSocketInitialOutputBeforeEndGameSend()
+    [Theory]
+    [InlineData(11u, 8u, 10u, 8u, false)]
+    [InlineData(10u, 8u, 11u, 8u, false)]
+    [InlineData(11u, 8u, 11u, 8u, true)]
+    public async Task ContinueMatchRechecksScoreIdentityAfterWebSocketInitialOutputBeforeEndGameSend(
+        uint selectedBlueScore,
+        uint selectedYellowScore,
+        uint latestBlueScore,
+        uint latestYellowScore,
+        bool expectSend)
     {
         var observations = new SequenceLifecycleObservationSource(
-            ScoreDifferenceObservation(10, 8, 101, requestSequence: 1),
-            ScoreDifferenceObservation(10, 8, 102, requestSequence: 2),
-            ScoreDifferenceObservation(9, 8, 103, requestSequence: 3));
-        var control = new SocketBoundaryControlClient();
+            ScoreDifferenceObservation(selectedBlueScore, selectedYellowScore, 101, requestSequence: 1),
+            ScoreDifferenceObservation(selectedBlueScore, selectedYellowScore, 102, requestSequence: 2),
+            ScoreDifferenceObservation(latestBlueScore, latestYellowScore, 103, requestSequence: 3),
+            Observation(4, Referee.Types.Command.Stop, 14, Referee.Types.Stage.PostGame, 104,
+                "Stop", "PostGame", "POST_GAME", null));
+        var control = new SocketBoundaryControlClient(selectedBlueScore, selectedYellowScore);
         var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control, observations);
 
         var result = await fixture.ContinueMatchUntilPostGameAsync(ScoreMatchInitial(),
             TimeSpan.FromMilliseconds(100), CancellationToken.None);
 
-        Assert.Equal(RefereeMatchTerminationCause.MaximumDuration, result.Cause);
+        Assert.Equal(expectSend
+            ? RefereeMatchTerminationCause.ScoreDifference
+            : RefereeMatchTerminationCause.Unknown, result.Cause);
         Assert.True(control.InitialOutputWasReceived);
-        Assert.Empty(control.Actions);
+        Assert.Equal(expectSend ? [GameControllerContinueAction.EndGame] : [], control.Actions);
     }
 
     [Fact]
@@ -787,8 +799,26 @@ public sealed class RefereeDriverFixtureTests
 
         Assert.True(result.IsSuccess);
         Assert.Equal(Referee.Types.Stage.PostGame, result.LastSnapshot.Stage);
-        Assert.Equal(RefereeMatchTerminationCause.ScoreDifference, result.Cause);
+        Assert.Equal(RefereeMatchTerminationCause.Unknown, result.Cause);
         Assert.True(control.InitialOutputWasReceived);
+        Assert.Empty(control.Actions);
+    }
+
+    [Fact]
+    public async Task ContinueMatchDoesNotInferEndGameCauseFromPostGameBeforeSocketConnect()
+    {
+        var postGame = Observation(2, Referee.Types.Command.Stop, 12, Referee.Types.Stage.PostGame, 102,
+            "Stop", "PostGame", "POST_GAME", null);
+        var control = new LifecycleControlClient(
+            ContinueState("Stop", "Stop", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(20), "END_GAME", 10, 8));
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control,
+            new SequenceLifecycleObservationSource(ScoreDifferenceObservation(10, 8, 101), postGame));
+
+        var result = await fixture.ContinueMatchUntilPostGameAsync(ScoreMatchInitial(),
+            TimeSpan.FromSeconds(1), CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(RefereeMatchTerminationCause.Unknown, result.Cause);
         Assert.Empty(control.Actions);
     }
 
@@ -1900,14 +1930,16 @@ public sealed class RefereeDriverFixtureTests
         }
     }
 
-    private sealed class SocketBoundaryControlClient : IGameControllerControlClient
+    private sealed class SocketBoundaryControlClient(uint blueScore = 10, uint yellowScore = 8)
+        : IGameControllerControlClient
     {
         public List<GameControllerContinueAction> Actions { get; } = [];
         public bool InitialOutputWasReceived { get; private set; }
 
         public Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken cancellationToken) =>
             Task.FromResult<GameControllerContinuationState?>(
-                ContinueState("Stop", "Stop", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(20), "END_GAME", 10, 8));
+                ContinueState("Stop", "Stop", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(20),
+                    "END_GAME", blueScore, yellowScore));
 
         public Task SendContinueActionAsync(GameControllerContinueAction action, CancellationToken cancellationToken)
         {

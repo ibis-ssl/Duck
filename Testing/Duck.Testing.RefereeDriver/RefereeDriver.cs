@@ -790,9 +790,7 @@ public sealed class RefereeDriverFixture
                 {
                     EnsureNewerSnapshot(lastSnapshot, latest.Udp, "POST_GAME");
                     return new(RefereeMatchTerminationKind.PostGame, latest.Udp,
-                        pendingEndGameCause ?? (scoreDifferenceCandidate
-                            ? RefereeMatchTerminationCause.ScoreDifference
-                            : RefereeMatchTerminationCause.ClockExpiry));
+                        pendingEndGameCause ?? RefereeMatchTerminationCause.Unknown);
                 }
 
                 var latestContinuation = latest.ApiContinuation;
@@ -895,11 +893,7 @@ public sealed class RefereeDriverFixture
                 {
                     EnsureNewerSnapshot(observation.Udp, latest.Udp, "POST_GAME");
                     socketBoundaryTerminal = new(RefereeMatchTerminationKind.PostGame, latest.Udp,
-                        pendingEndGameCause ?? (candidate == GameControllerContinueAction.EndGame
-                            ? scoreDifferenceCandidate
-                                ? RefereeMatchTerminationCause.ScoreDifference
-                                : RefereeMatchTerminationCause.ClockExpiry
-                            : RefereeMatchTerminationCause.Unknown));
+                        pendingEndGameCause ?? RefereeMatchTerminationCause.Unknown);
                     lastSnapshot = latest.Udp;
                     return false;
                 }
@@ -924,7 +918,9 @@ public sealed class RefereeDriverFixture
                     }
                     var latestIsScoreEnd = IsScoreDifferenceEndGameCandidate(latestDecision);
                     if (latestIsScoreEnd &&
-                        !ContinuationScoreContextMatches(latestContinuation, latestDecision))
+                        (!ContinuationScoreContextMatches(latestContinuation, latestDecision) ||
+                         scoreDifferenceCandidate && !SelectedScoreContextMatches(
+                             observation, actionContext!, latestDecision, latestContinuation)))
                     {
                         lastSnapshot = latest.Udp;
                         return false;
@@ -1158,6 +1154,30 @@ public sealed class RefereeDriverFixture
         continuation.Stage == observation.ApiStage && observation.ApiSnapshot is { } api &&
         api.Command == GameControllerCommandKind.Stop && api.Phase == GameControllerMatchPhase.Stop &&
         api.Stage == observation.ApiStage && HasReadyManualEndGame(continuation);
+
+    private static bool SelectedScoreContextMatches(
+        RefereeLifecycleObservation selected,
+        GameControllerContinuationState selectedContinuation,
+        RefereeLifecycleObservation latest,
+        GameControllerContinuationState latestContinuation)
+    {
+        var selectedUdp = selected.Udp;
+        var latestUdp = latest.Udp;
+        var selectedApi = selected.ApiSnapshot;
+        var latestApi = latest.ApiSnapshot;
+        return selectedUdp.HasBlueTeamInfo && selectedUdp.HasYellowTeamInfo &&
+            selectedUdp.HasBlueScore && selectedUdp.HasYellowScore &&
+            latestUdp.HasBlueTeamInfo && latestUdp.HasYellowTeamInfo &&
+            latestUdp.HasBlueScore && latestUdp.HasYellowScore &&
+            selectedUdp.BlueScore == latestUdp.BlueScore && selectedUdp.YellowScore == latestUdp.YellowScore &&
+            selectedApi is not null && latestApi is not null &&
+            selectedApi.BlueScore == selectedUdp.BlueScore && selectedApi.YellowScore == selectedUdp.YellowScore &&
+            latestApi.BlueScore == selectedUdp.BlueScore && latestApi.YellowScore == selectedUdp.YellowScore &&
+            selectedContinuation.BlueScore == selectedUdp.BlueScore &&
+            selectedContinuation.YellowScore == selectedUdp.YellowScore &&
+            latestContinuation.BlueScore == selectedUdp.BlueScore &&
+            latestContinuation.YellowScore == selectedUdp.YellowScore;
+    }
 
     // The GC API rounds stageTimeLeft to whole seconds. The referee packet retains microseconds;
     // when present, its sign is the authoritative distinction between a live clock and expiry.
