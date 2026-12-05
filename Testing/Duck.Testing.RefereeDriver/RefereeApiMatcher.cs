@@ -97,7 +97,8 @@ internal sealed class RefereeApiMatcher : IRefereeLifecycleObservationSource
                 api.RequestSequence > previousRequestSequence)
             {
                 return new(api.RequestSequence, udp.Command, api.State.Command.ToString(),
-                    api.State.Phase.ToString(), api.State.Stage, api.State.StageTimeLeft, api.State);
+                    api.State.Phase.ToString(), api.State.Stage, api.State.StageTimeLeft, api.State,
+                    api.Continuation);
             }
 
             await completed.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -180,6 +181,9 @@ internal sealed class RefereeApiMatcher : IRefereeLifecycleObservationSource
             return new(false, "ApiContextChanged", latestUdp, latestApi);
         if (!GameControllerStateMapping.MatchesUdpCommand(latestApi.State, latestUdp!.Command))
             return new(false, "CommandMismatch", latestUdp, latestApi);
+        if ((latestUdp.Command.Stage == Referee.Types.Stage.PostGame || latestApi.State.Stage == "POST_GAME") &&
+            !GameControllerStateMapping.MatchesPostGame(latestApi.State, latestUdp.Command, allowMissingScores: true))
+            return new(false, "PostGameMismatch", latestUdp, latestApi);
         return new(true, "Matched", latestUdp, latestApi);
     }
 
@@ -214,7 +218,8 @@ internal sealed class RefereeApiMatcher : IRefereeLifecycleObservationSource
         expected.RequestSequence == actual.RequestSequence &&
         expected.ReadStartedTimestamp == actual.ReadStartedTimestamp &&
         expected.ReadCompletedTimestamp == actual.ReadCompletedTimestamp &&
-        expected.State == actual.State;
+        expected.State == actual.State &&
+        expected.Continuation == actual.Continuation;
 }
 
 /// <summary>照合とそのローカル証跡。資源のDCP所有証明や外部サービスの受信診断ではない。</summary>

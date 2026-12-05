@@ -831,6 +831,32 @@ internal sealed class RecordingGameControllerControlClient(
             throw;
         }
     }
+
+    public async Task<bool> SendContinueActionAsync(
+        GameControllerContinueAction action,
+        Func<CancellationToken, Task<bool>> validateAfterInitialOutput,
+        CancellationToken cancellationToken)
+    {
+        var evidence = diagnostics.BeginAction(action);
+        if (evidence is null)
+            return await inner.SendContinueActionAsync(action, validateAfterInitialOutput, cancellationToken);
+        try
+        {
+            var sent = await inner.SendContinueActionAsync(action, validateAfterInitialOutput, cancellationToken);
+            diagnostics.CompleteAction(evidence, sent ? "send_completed_locally" : "send_skipped_after_socket_recheck");
+            return sent;
+        }
+        catch (OperationCanceledException exception)
+        {
+            diagnostics.CompleteAction(evidence, "send_canceled_outcome_unknown", exception.GetType().Name);
+            throw;
+        }
+        catch (Exception exception)
+        {
+            diagnostics.CompleteAction(evidence, "send_failed_outcome_unknown", exception.GetType().Name);
+            throw;
+        }
+    }
 }
 
 internal sealed class RecordingRefereeCommandSource(
@@ -875,21 +901,50 @@ internal sealed class ComposeRefereeObservation(
     {
         while (true)
         {
+            // Start from a fresh referee packet, reread the controller API, then acquire
+            // another packet so the UDP evidence is current with respect to that API read.
+            await referee.WaitForChangeAsync(null, cancellationToken);
+            var lifecycle = await api.ReadLifecycleStateAsync(cancellationToken);
             var udp = await referee.WaitForChangeAsync(null, cancellationToken);
-            var state = await api.ReadMatchStateAsync(cancellationToken);
+            var state = lifecycle?.MatchState;
+            var scorePresenceComplete = udp.HasBlueTeamInfo && udp.HasYellowTeamInfo &&
+                udp.HasBlueScore && udp.HasYellowScore && state?.BlueScore is not null && state.YellowScore is not null;
+            var scoresMatch = scorePresenceComplete &&
+                state!.BlueScore == udp.BlueScore && state.YellowScore == udp.YellowScore;
+            var scoreConflict = state is not null &&
+                ((udp.HasBlueTeamInfo && udp.HasBlueScore &&
+                  state.BlueScore is { } blueScore && blueScore != udp.BlueScore) ||
+                 (udp.HasYellowTeamInfo && udp.HasYellowScore &&
+                  state.YellowScore is { } yellowScore && yellowScore != udp.YellowScore));
+            var clockExpiryWithoutCompleteScores = !scorePresenceComplete && !scoreConflict &&
+                IsReadyManualEndGame(lifecycle?.Continuation) &&
+                udp.Command == Referee.Types.Command.Stop &&
+                udp.Stage == Referee.Types.Stage.NormalSecondHalf &&
+                udp.StageTimeLeftMicroseconds is <= 0 &&
+                state?.Command == GameControllerCommandKind.Stop &&
+                state.Phase == GameControllerMatchPhase.Stop &&
+                state.Stage == "NORMAL_SECOND_HALF";
+            var scoresAllowObservation = udp.Stage == Referee.Types.Stage.PostGame
+                ? GameControllerStateMapping.MatchesPostGame(state, udp, allowMissingScores: true)
+                : scoresMatch || clockExpiryWithoutCompleteScores;
             if (udp.YellowTeamName == yellowTeam && udp.PacketTimestamp is { } timestamp &&
                 (previousPacketTimestamp is not { } previous || timestamp > previous) &&
                 state is not null && GameControllerStateMapping.TryParseStage(state.Stage, out var stage) &&
                 stage == udp.Stage && GameControllerStateMapping.MatchesUdpCommand(state, udp) &&
-                state.BlueScore == udp.BlueScore && state.YellowScore == udp.YellowScore)
+                scoresAllowObservation)
             {
                 previousPacketTimestamp = timestamp;
                 sequence = checked(Math.Max(sequence, previousRequestSequence) + 1);
                 return new(sequence, udp, state.Command.ToString(), state.Phase.ToString(), state.Stage,
-                    state.StageTimeLeft, state);
+                    state.StageTimeLeft, state, lifecycle?.Continuation);
             }
 
             await Task.Delay(100, cancellationToken);
         }
     }
+
+    private static bool IsReadyManualEndGame(GameControllerContinuationState? continuation) =>
+        continuation?.ContinueActions.Any(action =>
+            action.Type == "END_GAME" && action.ForTeam == "UNKNOWN" &&
+            action.State == "READY_MANUAL" && !action.HasContinuationIssues) == true;
 }

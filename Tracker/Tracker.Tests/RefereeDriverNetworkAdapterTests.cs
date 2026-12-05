@@ -85,6 +85,29 @@ public sealed class RefereeDriverNetworkAdapterTests
     }
 
     [Fact]
+    public async Task SendJsonRechecksAfterInitialOutputAndSkipsSendWhenObservationChanged()
+    {
+        var socket = new RecordingWebSocket("initial output");
+        var validatedAfterInitialOutput = false;
+
+        var sent = await GameControllerWebSocketTransportOperations.SendJsonAsync(
+            (_, _) => Task.FromResult<WebSocket>(socket),
+            new Uri("ws://localhost/api/control"),
+            "{\"continue_action\":{\"type\":\"END_GAME\",\"for_team\":\"UNKNOWN\"}}",
+            _ =>
+            {
+                validatedAfterInitialOutput = socket.ReceiveCount == 1;
+                return Task.FromResult(false);
+            },
+            CancellationToken.None);
+
+        Assert.False(sent);
+        Assert.True(validatedAfterInitialOutput);
+        Assert.Empty(socket.SentBytes);
+        Assert.Equal(1, socket.CloseOutputCount);
+    }
+
+    [Fact]
     public async Task ControlClientSetsYellowTeamNameUsingGameControllerUpdateTeamState()
     {
         var transport = new RecordingWebSocketTransport();
@@ -232,6 +255,7 @@ public sealed class RefereeDriverNetworkAdapterTests
         private WebSocketState state = WebSocketState.Open;
 
         public int CloseOutputCount { get; private set; }
+        public int ReceiveCount => receiveCount;
         public byte[] SentBytes { get; private set; } = [];
         public override WebSocketCloseStatus? CloseStatus => null;
         public override string? CloseStatusDescription => null;
