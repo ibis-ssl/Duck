@@ -99,12 +99,34 @@ class PublishContractTests(unittest.TestCase):
   errors=[]
   m._check_apphost_definitions(self.root,errors)
   self.assertTrue(any('framework-simulatorcli:{options.SimulatorImageTag}' in error for error in errors))
- def test_rejects_shared_crane_tag_mutation(self):
+ def test_ignores_unselected_base_crane_tag_for_match_distribution(self):
   actual=self.root/"scripts/start-duck-simulation.cs"
   source=actual.read_text(encoding="utf-8")
   actual.write_text(source.replace('CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d"','CraneTag = "latest"'),encoding="utf-8")
   errors=[]; m._check_apphost_definitions(self.root,errors)
-  self.assertTrue(any("FixedMatchDocker.CraneTag" in error for error in errors))
+  self.assertFalse(any("FixedMatchDocker.CraneTag" in error for error in errors), errors)
+ def test_rejects_wrong_selected_match_crane_tag_despite_valid_base_default(self):
+  actual=self.root/"Testing/Duck.Testing.AppHost/Program.cs"
+  source=actual.read_text(encoding="utf-8")
+  actual.write_text(source.replace('testingMode == "match" ? "scenario-develop" : FixedMatchDocker.CraneTag',
+                                   'testingMode == "match" ? FixedMatchDocker.CraneTag : FixedMatchDocker.CraneTag'),encoding="utf-8")
+  errors=[]; m._check_apphost_definitions(self.root,errors)
+  self.assertTrue(any("match Crane image reference" in error for error in errors), errors)
+ def test_rejects_selected_match_crane_reference_equal_to_unselected_base_tag(self):
+  actual=self.root/"scripts/start-duck-simulation.cs"
+  source=actual.read_text(encoding="utf-8")
+  source=source.replace('new("crane","ghcr.io/ibis-ssl/crane:scenario-develop"',
+                        'new("crane","ghcr.io/ibis-ssl/crane:scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d"',1)
+  actual.write_text(source,encoding="utf-8")
+  errors=[]; m._check_apphost_definitions(self.root,errors)
+  self.assertTrue(any("ランチャー固定画像 crane" in error for error in errors), errors)
+ def test_rejects_wrong_selected_match_cm4_reference_with_valid_fixed_tag(self):
+  actual=self.root/"scripts/start-duck-simulation.cs"
+  source=actual.read_text(encoding="utf-8")
+  actual.write_text(source.replace('new("cm4-sim",$"ghcr.io/ibis-ssl/orion-cm4-sim:{Cm4Tag}"',
+                                   'new("cm4-sim","ghcr.io/ibis-ssl/orion-cm4-sim:latest"',1),encoding="utf-8")
+  errors=[]; m._check_apphost_definitions(self.root,errors)
+  self.assertTrue(any("ランチャー固定画像 cm4-sim" in error for error in errors), errors)
  def test_rejects_shared_cm4_tag_mutation(self):
   actual=self.root/"scripts/start-duck-simulation.cs"
   source=actual.read_text(encoding="utf-8")
@@ -120,10 +142,10 @@ class PublishContractTests(unittest.TestCase):
  def test_ignores_valid_constants_in_comments_before_linked_class(self):
   actual=self.root/"scripts/start-duck-simulation.cs"
   source=actual.read_text(encoding="utf-8")
-  source='class Fake { internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d"; }\n' + source.replace('internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d";', 'internal const string CraneTag = "wrong";')
+  source='// internal const string Cm4Tag = "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a";\n' + source.replace('internal const string Cm4Tag = "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a";', 'internal const string Cm4Tag = "wrong";')
   actual.write_text(source,encoding="utf-8")
   errors=[]; m._check_apphost_definitions(self.root,errors)
-  self.assertTrue(any("FixedMatchDocker.CraneTag" in error for error in errors))
+  self.assertTrue(any("FixedMatchDocker.Cm4Tag" in error for error in errors))
  def test_ignores_game_controller_registration_expressions_in_comments(self):
   actual=self.root/"Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs"
   source=actual.read_text(encoding="utf-8")
@@ -136,11 +158,11 @@ class PublishContractTests(unittest.TestCase):
  def test_rejects_decoy_fixed_constants_outside_linked_class(self):
   actual=self.root/"scripts/start-duck-simulation.cs"
   source=actual.read_text(encoding="utf-8")
-  source=source.replace('internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d";', 'internal const string CraneTag = "wrong";')
-  source += '\nclass Decoy { internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d"; }'
+  source=source.replace('internal const string Cm4Tag = "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a";', 'internal const string Cm4Tag = "wrong";')
+  source += '\nclass Decoy { internal const string Cm4Tag = "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a"; }'
   actual.write_text(source,encoding="utf-8")
   errors=[]; m._check_apphost_definitions(self.root,errors)
-  self.assertTrue(any("FixedMatchDocker.CraneTag" in error for error in errors))
+  self.assertTrue(any("FixedMatchDocker.Cm4Tag" in error for error in errors))
  def test_rejects_one_wrong_game_controller_registration(self):
   actual=self.root/"Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs"
   source=actual.read_text(encoding="utf-8")

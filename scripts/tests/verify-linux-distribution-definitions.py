@@ -229,7 +229,8 @@ def _check_apphost_definitions(repo_root: pathlib.Path, errors: list[str]) -> No
         if fragment not in code_program:
             errors.append(f"Program.csの固定AppHost参照がありません: {fragment}")
     fixed_defaults = {
-        "CraneTag": "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d",
+        # Standard match selects scenario-develop directly; the shared CraneTag
+        # is only the non-match fallback and is not part of this verdict.
         "Cm4Tag": "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a",
         "GameControllerReference": "robocupssl/ssl-game-controller:3.20.3",
     }
@@ -250,12 +251,17 @@ def _check_apphost_definitions(repo_root: pathlib.Path, errors: list[str]) -> No
             errors.append(f"FixedMatchDocker.{name} must have exactly one fixed value {expected!r}")
 
     expected_program = [
-        'builder.Configuration["Testing:Crane:ImageTag"]??(testingMode=="match"?"scenario-develop":FixedMatchDocker.CraneTag)',
         'builder.Configuration["Testing:Cm4Sim:ImageTag"]??FixedMatchDocker.Cm4Tag;',
     ]
     for expression in expected_program:
         if expression not in compact_program:
             errors.append(f"Program.csの固定image参照式がありません: {expression}")
+    expected_match_crane_tag = LOCK["crane"][0].rsplit(":", 1)[1]
+    match_crane = re.search(
+        r'builder\.Configuration\["Testing:Crane:ImageTag"\]\?\?\(testingMode=="match"\?"([^"]+)":[^)]*\)',
+        compact_program)
+    if match_crane is None or match_crane.group(1) != expected_match_crane_tag:
+        errors.append(f"Program.csのmatch Crane image reference must match linux-image-lock.json: {expected_match_crane_tag}")
     required_registration_expressions = {
         'ghcr.io/ibis-ssl/crane:{options.CraneImageTag}': 1,
         'ghcr.io/ibis-ssl/orion-cm4-sim:{options.Cm4SimulatorImageTag}': 1,

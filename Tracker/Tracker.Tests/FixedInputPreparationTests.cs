@@ -884,6 +884,62 @@ public sealed class FixedInputPreparationTests
     }
 
     [Fact]
+    public async Task AutoRefAppHostBuildValidatesOutputPathsBeforeWriting()
+    {
+        var root = Directory.CreateTempSubdirectory("duck-autoref-agent-build-preflight-");
+        try
+        {
+            var buildStarted = false;
+            var output = Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0",
+                "autoref-game-log-agent.jar");
+
+            await FixedAutoRefGameLogAgent.BuildAppHostAsync(root.FullName, () =>
+            {
+                buildStarted = true;
+                Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+                return File.WriteAllTextAsync(output, "apphost-build-output");
+            });
+
+            Assert.True(buildStarted);
+            Assert.Equal("apphost-build-output", await File.ReadAllTextAsync(output));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("bin-parent")]
+    [InlineData("obj-target")]
+    public async Task AutoRefAppHostBuildRejectsLinkedOutputBeforeWriting(string unsafePath)
+    {
+        var root = Directory.CreateTempSubdirectory("duck-autoref-agent-build-link-");
+        try
+        {
+            var linked = unsafePath == "bin-parent"
+                ? Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "bin", "Debug")
+                : Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "obj", "Debug", "net10.0",
+                    "autoref-game-log-agent.jar");
+            var buildStarted = false;
+            FileAttributes? Inspect(string path)
+            {
+                if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(linked), StringComparison.Ordinal))
+                    return unsafePath == "bin-parent"
+                        ? FileAttributes.Directory | FileAttributes.ReparsePoint
+                        : FileAttributes.ReparsePoint;
+                try { return File.GetAttributes(path); }
+                catch (FileNotFoundException) { return null; }
+                catch (DirectoryNotFoundException) { return null; }
+            }
+
+            var error = await Assert.ThrowsAsync<InvalidDataException>(() => FixedAutoRefGameLogAgent.BuildAppHostAsync(
+                root.FullName, () => { buildStarted = true; return Task.CompletedTask; }, Inspect));
+
+            Assert.Contains("link", error.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.False(buildStarted);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task AutoRefAgentManifestPlacementFailureRestoresThePreviousPairAndAllowsRetry()
     {
         var root = Directory.CreateTempSubdirectory("duck-autoref-agent-commit-");

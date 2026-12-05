@@ -190,7 +190,13 @@ static class Launcher
             {
                 appHostBuildArguments.Add("-p:DuckHostRuntimeProfile=true");
             }
-            await RunCheckedAsync(dotnet, appHostBuildArguments.ToArray(), root, environment, "Build AppHost");
+            if (options.StandardMatch)
+            {
+                await FixedAutoRefGameLogAgent.BuildAppHostAsync(root,
+                    () => RunCheckedAsync(dotnet, appHostBuildArguments.ToArray(), root, environment, "Build AppHost"));
+            }
+            else
+                await RunCheckedAsync(dotnet, appHostBuildArguments.ToArray(), root, environment, "Build AppHost");
             if (options.StandardMatch && await FixedAutoRefGameLogAgent.EnsureAppHostOutputAsync(root))
                 Console.WriteLine("Repaired the AutoRef Java agent in the AppHost bin output from the verified intermediate JAR.");
             var required = new List<string> { "Testing/Duck.Testing.AppHost/bin/Debug/net10.0/Duck.Testing.AppHost.exe" };
@@ -2059,6 +2065,7 @@ internal static class FixedAutoRefGameLogAgent
         moveFile ??= File.Move;
         var source = Path.Combine(root, AgentRelativePath.Replace('/', Path.DirectorySeparatorChar));
         var outputDirectory = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "obj", "Debug", "net10.0");
+        ValidateAppHostOutputPaths(root);
         Directory.CreateDirectory(outputDirectory);
         var target = Path.Combine(outputDirectory, "autoref-game-log-agent.jar");
         var stamp = target + ".inputs.sha256";
@@ -2173,7 +2180,7 @@ internal static class FixedAutoRefGameLogAgent
             throw new InvalidDataException($"AppHost intermediate AutoRef helper '{intermediateJar}' does not match the fixed source and image inputs.");
 
         var outputDirectory = Path.GetFullPath(Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0"));
-        EnsureAppHostOutputDirectoryIsSafe(root, outputDirectory);
+        ValidateAppHostOutputPaths(root);
         Directory.CreateDirectory(outputDirectory);
         var target = Path.Combine(outputDirectory, "autoref-game-log-agent.jar");
         if (Directory.Exists(target))
@@ -2239,20 +2246,68 @@ internal static class FixedAutoRefGameLogAgent
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
             Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(source))) + "\n" + Image + "\n" + PlatformDigest))).ToLowerInvariant();
 
-    private static void EnsureAppHostOutputDirectoryIsSafe(string root, string outputDirectory)
+    internal static async Task BuildAppHostAsync(string root, Func<Task> build,
+        Func<string, FileAttributes?>? inspectAttributes = null)
+    {
+        ValidateAppHostOutputPaths(root, inspectAttributes);
+        await build();
+    }
+
+    internal static void ValidateAppHostOutputPaths(string root,
+        Func<string, FileAttributes?>? inspectAttributes = null)
+    {
+        var appHost = Path.Combine(root, "Testing", "Duck.Testing.AppHost");
+        EnsureOutputFilePathIsSafe(root, Path.Combine(appHost, "obj", "Debug", "net10.0"),
+            "autoref-game-log-agent.jar", inspectAttributes);
+        EnsureOutputFilePathIsSafe(root, Path.Combine(appHost, "obj", "Debug", "net10.0"),
+            "autoref-game-log-agent.jar.inputs.sha256", inspectAttributes);
+        EnsureOutputFilePathIsSafe(root, Path.Combine(appHost, "bin", "Debug", "net10.0"),
+            "autoref-game-log-agent.jar", inspectAttributes);
+    }
+
+    private static void EnsureOutputFilePathIsSafe(string root, string outputDirectory, string fileName,
+        Func<string, FileAttributes?>? inspectAttributes)
     {
         var rootPath = Path.GetFullPath(root);
-        var relative = Path.GetRelativePath(rootPath, outputDirectory);
+        var fullDirectory = Path.GetFullPath(outputDirectory);
+        var relative = Path.GetRelativePath(rootPath, fullDirectory);
         if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-            throw new InvalidDataException($"AppHost AutoRef helper output escapes the repository test output: '{outputDirectory}'.");
+            throw new InvalidDataException($"AppHost AutoRef helper output escapes the repository test output: '{fullDirectory}'.");
+
+        var rootAttributes = ReadAttributes(rootPath, inspectAttributes);
+        if (rootAttributes is not null && (rootAttributes.Value & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException($"AppHost AutoRef helper output root must not be a link: '{rootPath}'.");
 
         var current = rootPath;
-        foreach (var segment in new[] { "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0" })
+        foreach (var segment in relative.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
         {
             current = Path.Combine(current, segment);
-            if (Directory.Exists(current) && (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+            var attributes = ReadAttributes(current, inspectAttributes);
+            if (attributes is null)
+                continue;
+            if ((attributes.Value & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidDataException($"AppHost AutoRef helper output directory must not be a link: '{current}'.");
+            if ((attributes.Value & FileAttributes.Directory) == 0)
+                throw new InvalidDataException($"AppHost AutoRef helper output parent is not a directory: '{current}'.");
         }
+
+        var target = Path.Combine(fullDirectory, fileName);
+        var targetAttributes = ReadAttributes(target, inspectAttributes);
+        if (targetAttributes is null)
+            return;
+        if ((targetAttributes.Value & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException($"AppHost AutoRef helper output file must not be a link: '{target}'.");
+        if ((targetAttributes.Value & FileAttributes.Directory) != 0)
+            throw new InvalidDataException($"AppHost AutoRef helper output path is a directory: '{target}'.");
+    }
+
+    private static FileAttributes? ReadAttributes(string path, Func<string, FileAttributes?>? inspectAttributes)
+    {
+        if (inspectAttributes is not null)
+            return inspectAttributes(path);
+        try { return File.GetAttributes(path); }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
     }
 }
 
