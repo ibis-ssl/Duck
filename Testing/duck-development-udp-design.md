@@ -6,6 +6,42 @@ Duck #128 のWindows開発環境では、Duck RuntimeHostをWindowsで起動し�
 
 図と編集可能な Draw.io モデルは [概要図](duck-development-udp.dio.svg) に含まれます。図は開発用`base`設定におけるWindowsの既定構成を示します。適用範囲は[制限事項](#制限事項)を参照してください。Windows 転送は `WindowsDevelopmentUdpTransfer`、両側の共通転送処理は `UdpTransfer` が担う。図は構成・責務・接続関係を示し、関数単位の処理は後述の詳細図で示します。公開ポートは `ComposeSimulationStackOwner` が管理し、`ComposeEndpointProjection` が `EndpointAnnotation.AllocatedEndpoint` に反映する。同じ割り当て情報を Windows 転送が送信時に参照します。
 
+## 過去の実測記録の移動先
+
+日付・PR 別の実測記録は[検証記録](../reports/issue-189-windows-docker-udp-verification-history-20261205.md)へ移しました。以下の旧見出しはこの案内から移動先へつながります。
+
+## Windows と Docker Desktop の通信記録と未確認事項
+
+[検証記録の通信記録](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#windows-と-docker-desktop-の通信記録と未確認事項)
+
+### 実機の通信記録
+
+[検証記録の実機通信記録](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#実機の通信記録)
+
+### 未確認のこと
+
+[検証記録の未確認事項](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#未確認のこと)
+
+### 今回の設計で境界だけをユニキャストにする理由
+
+[現在の設計上の理由](#境界の転送方式)
+
+## 実機記録と受入状況
+
+[検証記録の試合実機記録](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#試合の実機記録と当時の受入状況)
+
+### 2026-11-18の先行版実測（PR #146 現行候補の受入とは別）
+
+[検証記録の先行版実測](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#2026-11-18の先行版実測pr-146-の候補の受入とは別)
+
+### PR #146 現行候補の受入状況
+
+[検証記録の PR #146 候補の状況](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#pr-146-の候補の受入状況)
+
+### 2026-11-19に中断した別候補の実機確認
+
+[検証記録の中断した候補の実機確認](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#2026-11-19に中断した別候補の実機確認)
+
 ## 本番と共通の部分と開発環境の違い
 
 本番と共通にするのは製品プログラム、UDPマルチキャストを使う通信方式、ビジョンとトラッカーのデータ形式です。開発環境ではDockerの内外とも製品がマルチキャストで送受信し、WindowsとDockerの境界だけをUDPユニキャストで接続します。WindowsのループバックとWSL仮想ネットワークアダプター、Dockerの共有ネットワーク名前空間、境界の転送は開発環境用の配置です。
@@ -173,8 +209,8 @@ AppHost は Linux 転送の `tracker-transport` を登録し、同じ割り当�
 
 | 事象 | Windows のトラッカー入力 | 送信ごとに参照する公開先 | Linux の受信口 | Linux のトラッカー出力 |
 | --- | --- | --- | --- | --- |
-| 更新前 | `224.5.23.2:11010` | `127.0.0.1:50001` | `39111/UDP` | `224.5.23.2:11010` |
-| 更新後 | 同じ | `127.0.0.1:50002` | 同じ | 同じ |
+| 旧割り当て | `224.5.23.2:11010` | `127.0.0.1:動的ポート` | `39111/UDP` | `224.5.23.2:11010` |
+| 新しい割り当て | 同じ | `127.0.0.1:動的ポート` | 同じ | 同じ |
 | 割り当てなし | 同じ | なし（送信しない） | 到達しない | 再送なし |
 
 ### 想定事象と受け入れ条件
