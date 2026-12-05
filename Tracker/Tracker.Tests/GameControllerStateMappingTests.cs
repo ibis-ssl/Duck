@@ -212,8 +212,12 @@ public sealed class GameControllerStateMappingTests
     [Theory]
     [InlineData("2147483647", 2147483647u, true)]
     [InlineData("2147483648", 0u, false)]
+    [InlineData("-1", 0u, false)]
+    [InlineData("0", 0u, true)]
     [InlineData("null", 0u, true)]
     [InlineData("", 0u, true)]
+    [InlineData("1.5", 0u, false)]
+    [InlineData("\"1\"", 0u, false)]
     public async Task RefereeScoreUsesSignedInt32RangeAndPermitsOnlyMissingValues(
         string rawScore, uint expected, bool accepted)
     {
