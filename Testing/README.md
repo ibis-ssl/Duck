@@ -128,6 +128,8 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 
 `--play-match` だけで起動できます。起動ツールは固定 Proto と Docker イメージを読み取り点検し、不足分だけを固定 URL・コミット・digest から取得します。AutoRef の Java agent は固定 AutoRef linux/amd64 イメージ内の JDK で生成します。ソースは読み取り専用、生成先は AppHost の `obj/Debug/net10.0` です。既存の一致する生成物は再利用します。生成に失敗しても一時出力だけを破棄し、既存の生成物を残して再実行できます。準備済みの入力は再取得しません。`--prepare-missing` などの追加指定、手動の生成・コピー、ホストの Java は不要です。固定入力の不一致または取得失敗は理由を表示して試合開始前に停止します。
 
+標準試合は前後半各300秒、ハーフタイム0秒、試合の実時間上限30分で開始します。`--play-match --half-seconds 300 --half-time-seconds 0` のように指定でき、半の範囲は1–300秒、休憩は0–60秒です。合計試合時計が5分未満なら実時間上限は5分です。AppHost は実行 ID ごとの Game Controller 設定を作り、元の fixture と延長設定は変更しません。
+
 画像計画は AppHost の実際の `match` resource 登録と固定 image lock に対応します。そこには Simulator、CM4 simulator、Game Controller、Crane、TIGERs、AutoRef、SSL log recorder の7サービスがあり、RuntimeHost と RefereeDriver の Dockerfile 基底イメージ2件も含みます。診断構成向けの転送 image を標準 match に加えて取得することはありません。タグを別版へ置き換えず、Linux/amd64 digest を照合します。
 
 Dockerfile とサービス構成から読む設定を含む詳細は [AppHost の match plan](Duck.Testing.AppHost/Program.cs) と [固定 image lock](Duck.Testing.AppHost/linux-image-lock.json) を参照してください。

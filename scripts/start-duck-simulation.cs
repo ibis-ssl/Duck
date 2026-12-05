@@ -132,6 +132,10 @@ static class Launcher
                 var matchStartupLines = new List<string> { $"source_commit={sourceCommit}" };
                 if (options.WindowsMatchDiagnostic)
                     matchStartupLines.AddRange([$"match_half_seconds={options.HalfSeconds}", "match_maximum_duration_seconds=300"]);
+                if (options.StandardMatch)
+                    matchStartupLines.AddRange([$"match_half_seconds={options.HalfSeconds}",
+                        $"match_half_time_seconds={options.HalfTimeSeconds}",
+                        $"match_maximum_duration={options.MatchMaximumDuration}"]);
                 matchStartupLines.AddRange(RequiredProtoSubmodules.Select(submodule => $"proto_{submodule.Name}={submodule.Commit}"));
                 await File.AppendAllLinesAsync(Path.Combine(artifactDirectory, $"startup-mode-{launchId}.txt"), matchStartupLines);
             }
@@ -169,6 +173,7 @@ static class Launcher
                 ["Testing__IdentityControl__ExpectedEngineId"] = preparedEngineId,
                 ["Testing__IdentityControl__DockerExecutable"] = docker
             };
+            ApplyMatchSettings(environment, options);
             foreach (var setting in gitEnvironment) environment[setting.Key] = setting.Value;
 
             Directory.SetCurrentDirectory(root);
@@ -1980,8 +1985,12 @@ static class Launcher
     /// <param name="StopPersistent">保持中の Docker スタックを停止する場合は <see langword="true"/> です。</param>
     /// <param name="HostRuntime">RuntimeHost を Windows ホスト上で実行する場合は <see langword="true"/> です。</param>
     /// <param name="StackId">スタックを識別する ID です。</param>
-    internal sealed record Options(bool Persistent, bool StopPersistent, bool HostRuntime, string StackId, bool PlayMatch = false, int HalfSeconds = 45, bool PrepareMissing = false, bool StandardMatch = false, bool WindowsMatchDiagnostic = false)
+    internal sealed record Options(bool Persistent, bool StopPersistent, bool HostRuntime, string StackId, bool PlayMatch = false, int HalfSeconds = 45, bool PrepareMissing = false, bool StandardMatch = false, bool WindowsMatchDiagnostic = false, int HalfTimeSeconds = 2)
     {
+        internal string MatchMaximumDuration => TimeSpan.FromSeconds((2L * HalfSeconds) + HalfTimeSeconds < 300
+            ? 300
+            : 1800).ToString("c", System.Globalization.CultureInfo.InvariantCulture);
+
         /// <summary>コマンドライン引数を検証し、起動オプションに変換します。</summary>
         /// <param name="args">起動モードやスタック ID を指定する引数です。</param>
         /// <returns>検証済みの起動オプションです。</returns>
@@ -1996,6 +2005,7 @@ static class Launcher
             var windowsMatchDiagnostic = false;
             var prepareMissing = false;
             int? halfSeconds = null;
+            int? halfTimeSeconds = null;
             string? id = null;
             for (var i = 0; i < args.Length; i++)
             {
@@ -2010,9 +2020,15 @@ static class Launcher
                     case "--prepare-missing": prepareMissing = true; break;
                     case "--half-seconds":
                         if (halfSeconds is not null || ++i >= args.Length ||
-                            !int.TryParse(args[i], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seconds) || seconds is < 1 or > 148)
-                            throw new ArgumentException("--half-seconds requires one integer from 1 to 148.");
+                            !int.TryParse(args[i], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seconds) || seconds is < 1 or > 300)
+                            throw new ArgumentException("--half-seconds requires one integer from 1 to 300.");
                         halfSeconds = seconds;
+                        break;
+                    case "--half-time-seconds":
+                        if (halfTimeSeconds is not null || ++i >= args.Length ||
+                            !int.TryParse(args[i], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var halfTime) || halfTime is < 0 or > 60)
+                            throw new ArgumentException("--half-time-seconds requires one integer from 0 to 60.");
+                        halfTimeSeconds = halfTime;
                         break;
                     case "--stack-id": if (++i >= args.Length) throw new ArgumentException("--stack-id requires a value."); id = args[i]; break;
                     case "--help":
@@ -2025,7 +2041,8 @@ static class Launcher
                               --play-match                   Standard match; prepare missing fixed inputs as needed
                               --windows-match-diagnostic     Diagnose one Windows RuntimeHost match
                               --prepare-missing              Prepare missing pinned inputs (--windows-match-diagnostic only)
-                              --half-seconds N               Diagnostic half seconds (1-148, default 45)
+                              --half-seconds N               Match half seconds (1-300; standard default 300, diagnostic maximum 148)
+                              --half-time-seconds N           Standard match half-time seconds (0-60, default 0)
                               --persistent [--stack-id ID]   Keep the Docker RuntimeHost stack after exit
                               --stop-persistent --stack-id ID
                             """);
@@ -2046,9 +2063,23 @@ static class Launcher
             var standardMatch = playMatch;
             var hostRuntime = !standardMatch && !helperFreeCompose && !persistent && !stop;
             if (prepareMissing && !windowsMatchDiagnostic) throw new ArgumentException("--prepare-missing requires --windows-match-diagnostic.");
-            if (halfSeconds is not null && !windowsMatchDiagnostic) throw new ArgumentException("--half-seconds requires --windows-match-diagnostic.");
-            return new Options(persistent, stop, hostRuntime, id ?? "duck-local-development", playMatch, halfSeconds ?? 45, prepareMissing, standardMatch, windowsMatchDiagnostic);
+            if (halfSeconds is not null && !playMatch && !windowsMatchDiagnostic) throw new ArgumentException("--half-seconds requires --play-match or --windows-match-diagnostic.");
+            if (windowsMatchDiagnostic && halfSeconds is > 148) throw new ArgumentException("--half-seconds requires one integer from 1 to 148 for --windows-match-diagnostic.");
+            if (halfTimeSeconds is not null && !playMatch) throw new ArgumentException("--half-time-seconds requires --play-match.");
+            return new Options(persistent, stop, hostRuntime, id ?? "duck-local-development", playMatch,
+                halfSeconds ?? (standardMatch ? 300 : 45), prepareMissing, standardMatch, windowsMatchDiagnostic,
+                halfTimeSeconds ?? (standardMatch ? 0 : 2));
         }
+    }
+
+    internal static void ApplyMatchSettings(IDictionary<string, string?> environment, Options options)
+    {
+        if (!options.StandardMatch)
+            return;
+
+        environment["Testing__Match__HalfSeconds"] = options.HalfSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        environment["Testing__Match__HalfTimeSeconds"] = options.HalfTimeSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        environment["MatchController__MaximumDuration"] = options.MatchMaximumDuration;
     }
 }
 

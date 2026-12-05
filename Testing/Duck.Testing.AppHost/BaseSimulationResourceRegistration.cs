@@ -52,7 +52,8 @@ internal sealed record BaseSimulationRegistrationOptions(
     bool MatchMode = false,
     bool HostRuntimeProfile = false,
     ComposeSimulationStack? ComposeStack = null,
-    IReadOnlyList<ComposeBindMount>? WindowsMatchGameControllerMounts = null);
+    IReadOnlyList<ComposeBindMount>? WindowsMatchGameControllerMounts = null,
+    string? MatchGameControllerConfigurationPath = null);
 
 /// <summary>登録済みの通常シミュレーション資源をまとめた結果です。</summary>
 /// <param name="Duck">Duck リソースです。</param>
@@ -230,7 +231,7 @@ internal static class BaseSimulationResourceRegistration
             gameControllerMounts =
             [
                 new DockerContainerMount(
-                    Path.Combine(matchFixtureRoot, "ssl-game-controller-match.yaml"),
+                    options.MatchGameControllerConfigurationPath ?? Path.Combine(matchFixtureRoot, "ssl-game-controller-match.yaml"),
                     "/config/ssl-game-controller.yaml",
                     ReadOnly: true),
                 new DockerContainerMount(

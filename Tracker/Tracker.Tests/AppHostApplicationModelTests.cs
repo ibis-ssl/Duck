@@ -1464,7 +1464,10 @@ public sealed class AppHostApplicationModelTests
     [Fact]
     public async Task MatchModePinsSimulatorGameControllerAndFixtureConfiguration()
     {
-        using var appHost = await CreateAppHostAsync("--Testing:Mode=match", "--Testing:Diagnostics:RunId=issue46-model-test");
+        using var appHost = await CreateAppHostAsync(
+            "--Testing:Mode=match", "--Testing:Diagnostics:RunId=issue46-model-test",
+            "--Testing:Match:HalfSeconds=300", "--Testing:Match:HalfTimeSeconds=0",
+            "--MatchController:MaximumDuration=00:30:00");
 
         var simulator = Assert.IsType<ContainerResource>(Find(appHost, "simulator"));
         var simulatorImage = Assert.Single(simulator.Annotations.OfType<ContainerImageAnnotation>());
@@ -1499,9 +1502,15 @@ public sealed class AppHostApplicationModelTests
         Assert.Equal(3, mounts.Length);
         var matchConfig = Assert.Single(mounts, mount => mount.Target == "/config/ssl-game-controller.yaml");
         Assert.NotNull(matchConfig.Source);
-        Assert.Equal(
+        Assert.NotEqual(
             Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "Fixtures", "match", "ssl-game-controller-match.yaml")),
             Path.GetFullPath(matchConfig.Source!));
+        var runScopedMatchConfig = File.ReadAllText(matchConfig.Source!);
+        Assert.Contains("half-duration: 300s", runScopedMatchConfig, StringComparison.Ordinal);
+        Assert.Contains("half-time-duration: 0s", runScopedMatchConfig, StringComparison.Ordinal);
+        Assert.Contains("half-duration: 30s", runScopedMatchConfig, StringComparison.Ordinal);
+        Assert.Contains("half-time-duration: 2s", runScopedMatchConfig, StringComparison.Ordinal);
+        Assert.Contains("prepare-timeout: 10s", runScopedMatchConfig, StringComparison.Ordinal);
         Assert.True(matchConfig.IsReadOnly);
         var initialState = Assert.Single(mounts, mount => mount.Target == "/tmp/state-store.json.stream");
         Assert.NotNull(initialState.Source);
@@ -1670,13 +1679,16 @@ public sealed class AppHostApplicationModelTests
         using var appHost = await CreateAppHostAsync(
             "--Testing:Mode=match",
             "--Testing:RefereeDriver:InterfaceAddress=192.0.2.10",
-            "--Testing:Diagnostics:RunId=issue49-model-test");
+            "--Testing:Diagnostics:RunId=issue49-model-test",
+            "--Testing:Match:HalfSeconds=300", "--Testing:Match:HalfTimeSeconds=0",
+            "--MatchController:MaximumDuration=00:30:00");
 
         var controller = Assert.IsType<ContainerResource>(Find(appHost, "match-controller"));
         var environment = await GetResourceEnvironmentAsync(controller);
         Assert.Equal("true", environment["RefereeDriver__Enabled"].ToString());
         Assert.Equal("192.0.2.10", environment["RefereeDriver__InterfaceAddress"].ToString());
         Assert.Equal("true", environment["MatchController__Enabled"].ToString());
+        Assert.Equal("00:30:00", environment["MatchController__MaximumDuration"].ToString());
         Assert.Equal("true", environment["MatchController__SimulationControlRelayEnabled"].ToString());
         Assert.Equal("simulator", environment["MatchController__SimulatorHost"].ToString());
         Assert.Equal("http://duck:39108/health/vision", environment["MatchController__VisionHealthUri"].ToString());

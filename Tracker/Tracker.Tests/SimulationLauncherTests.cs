@@ -29,6 +29,79 @@ public sealed class SimulationLauncherTests
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--windows-match-diagnostic", "--helper-free-compose", "--half-seconds", "60"]));
     }
 
+    [Theory]
+    [InlineData("1")]
+    [InlineData("300")]
+    public void StandardMatchHalfSecondsAcceptsItsInclusiveBoundaries(string value)
+    {
+        var options = Launcher.Options.Parse(["--play-match", "--half-seconds", value]);
+        Assert.Equal(int.Parse(value), options.HalfSeconds);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("301")]
+    [InlineData("abc")]
+    public void StandardMatchHalfSecondsRejectsInvalidValues(string value) =>
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--half-seconds", value]));
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("60")]
+    public void StandardMatchHalfTimeAcceptsItsInclusiveBoundaries(string value)
+    {
+        var options = Launcher.Options.Parse(["--play-match", "--half-time-seconds", value]);
+        Assert.Equal(int.Parse(value), options.HalfTimeSeconds);
+    }
+
+    [Theory]
+    [InlineData("-1")]
+    [InlineData("61")]
+    [InlineData("abc")]
+    public void StandardMatchHalfTimeRejectsInvalidValues(string value) =>
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--half-time-seconds", value]));
+
+    [Fact]
+    public void StandardMatchUsesNormalDurationDefaultsAndShortDefaultWhenSelected()
+    {
+        var normal = Launcher.Options.Parse(["--play-match"]);
+        Assert.Equal(300, normal.HalfSeconds);
+        Assert.Equal(0, normal.HalfTimeSeconds);
+        Assert.Equal("00:30:00", normal.MatchMaximumDuration);
+
+        var shortMatch = Launcher.Options.Parse(["--play-match", "--half-seconds", "45", "--half-time-seconds", "2"]);
+        Assert.Equal("00:05:00", shortMatch.MatchMaximumDuration);
+
+        var settings = new Dictionary<string, string?>();
+        Launcher.ApplyMatchSettings(settings, normal);
+        Assert.Equal("300", settings["Testing__Match__HalfSeconds"]);
+        Assert.Equal("0", settings["Testing__Match__HalfTimeSeconds"]);
+        Assert.Equal("00:30:00", settings["MatchController__MaximumDuration"]);
+
+        var shortSettings = new Dictionary<string, string?>();
+        Launcher.ApplyMatchSettings(shortSettings, shortMatch);
+        Assert.Equal("45", shortSettings["Testing__Match__HalfSeconds"]);
+        Assert.Equal("2", shortSettings["Testing__Match__HalfTimeSeconds"]);
+        Assert.Equal("00:05:00", shortSettings["MatchController__MaximumDuration"]);
+    }
+
+    [Fact]
+    public void DiagnosticMatchKeepsItsLegacyDurationDefaultsAndBounds()
+    {
+        var diagnostic = Launcher.Options.Parse(["--windows-match-diagnostic"]);
+        Assert.Equal(45, diagnostic.HalfSeconds);
+        Assert.Equal("00:05:00", diagnostic.MatchMaximumDuration);
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--windows-match-diagnostic", "--half-seconds", "149"]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--windows-match-diagnostic", "--half-time-seconds", "0"]));
+    }
+
+    [Fact]
+    public void HalfSecondsAndHalfTimeRequireAnExplicitMatchMode()
+    {
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--half-seconds", "60"]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--half-time-seconds", "0"]));
+    }
+
     [Fact]
     public void HalfSecondsRequiresMatch() =>
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--half-seconds", "60"]));

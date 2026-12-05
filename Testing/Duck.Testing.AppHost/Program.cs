@@ -709,6 +709,10 @@ if (matchReadinessOnly && testingMode != "match")
 {
     throw new InvalidOperationException("Testing:MatchReadinessOnly can only be used with Testing:Mode=match.");
 }
+StandardMatchDurationSettings? matchDurationSettings = null;
+string? matchGameControllerConfigurationPath = null;
+if (testingMode == "match" && !matchReadinessOnly)
+    matchDurationSettings = StandardMatchDurationSettings.FromConfiguration(key => builder.Configuration[key]);
 if (testingMode == "match" && !matchReadinessOnly &&
     IsEnabled(builder.Configuration["Testing:Match:RequirePreparedInputs"]))
 {
@@ -826,6 +830,16 @@ if (windowsMatchDirectory is not null && IsEnabled(builder.Configuration["Testin
     (simulatorImageTag, cm4SimulatorImageTag, craneImageTag) = (settings.Simulator, settings.Cm4, settings.Crane);
 }
 var stackId = builder.Configuration["Testing:StackOwnership:StackId"] ?? Guid.NewGuid().ToString("N");
+if (matchDurationSettings is not null)
+{
+    var matchSettingsKey = Convert.ToHexString(
+        System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(stackId)))
+        .ToLowerInvariant();
+    matchGameControllerConfigurationPath = StandardMatchInputs.PrepareGameControllerConfiguration(
+        Path.Combine(Path.GetTempPath(), "duck-aspire-match-state", matchSettingsKey),
+        Path.Combine(AppContext.BaseDirectory, "Fixtures", "match", "ssl-game-controller-match.yaml"),
+        matchDurationSettings);
+}
 var fixtureManifestPath =
     builder.Configuration["Testing:Crane:FixtureManifestPath"] ??
     CraneFixtureManifest.GetDefaultPath(stackId);
@@ -890,7 +904,8 @@ var baseResources = BaseSimulationResourceRegistration.Add(
         MatchMode: testingMode == "match",
         HostRuntimeProfile: hostRuntimeDockerPeripherals,
         ComposeStack: composeStack,
-        WindowsMatchGameControllerMounts: windowsMatchMounts),
+        WindowsMatchGameControllerMounts: windowsMatchMounts,
+        MatchGameControllerConfigurationPath: matchGameControllerConfigurationPath),
     simulatorResource =>
     {
         if (hostRuntimeDockerPeripherals && testingMode != "base")
@@ -1168,7 +1183,8 @@ if (testingMode == "match")
         .WithEnvironment("MatchController__ParticipantResources", "simulator,game-controller,crane,duck,tigers-blue,autoref-tigers,ssl-log-recorder")
         .WithEnvironment("MatchController__ParticipantStatusPath", "/match-results/participant-status.json")
         .WithEnvironment("MatchController__ResultPath", "/match-results/match-result.json")
-        .WithEnvironment("MatchController__MaximumDuration", builder.Configuration["MatchController:MaximumDuration"] ?? "00:05:00")
+        .WithEnvironment("MatchController__MaximumDuration",
+            (matchDurationSettings?.MaximumDuration ?? TimeSpan.FromMinutes(5)).ToString("c", System.Globalization.CultureInfo.InvariantCulture))
         .WithEnvironment("MatchController__ReadinessTimeout", builder.Configuration["MatchController:ReadinessTimeout"] ?? "00:02:00")
         .WithEnvironment("MatchController__RequireInPlayProgress",
             builder.Configuration["MatchController:RequireInPlayProgress"] ?? "false")
