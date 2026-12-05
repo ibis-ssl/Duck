@@ -459,12 +459,33 @@ public sealed class FixedInputPreparationTests
     {
         var runner = new FixedImageRunner(false, false, false, allPresent: true, standardMatchImages: true);
         await Launcher.PrepareMatchInputsAsync(
-            async () => new([], await FixedMatchDocker.InspectAsync(runner.Run, images: FixedMatchDocker.StandardMatchImages)),
+            async () => new([], await FixedMatchDocker.InspectAsync(runner.Run, images: FixedMatchDocker.StandardMatchImages,
+                requirePlatformReferences: true)),
             _ => throw new Exception("Proto placement must not run"),
             _ => throw new Exception("Docker acquisition must not run"),
             () => throw new Exception("Terminal check must not run"),
             () => throw new Exception("Prompt must not run"), _ => throw new Exception("No plan to show"), standardMatch: true);
         Assert.Empty(runner.Pulls);
+    }
+
+    [Fact]
+    public async Task EmptyMatchStoreAcquiresAndStartsCm4ByTheSamePlatformDigestReference()
+    {
+        var runner = new FixedImageRunner(false, false, false, missingCm4: true,
+            standardMatchImages: true, missingSimulator: false);
+        var cm4 = FixedMatchDocker.StandardMatchImages.Single(image => image.Service == "cm4-sim");
+        var before = await FixedMatchDocker.InspectAsync(runner.Run, images: FixedMatchDocker.StandardMatchImages,
+            requirePlatformReferences: true);
+        Assert.Equal(cm4, Assert.Single(before.Missing));
+
+        await FixedMatchDocker.AcquireAsync(runner.Run, before, images: FixedMatchDocker.StandardMatchImages,
+            requirePlatformReferences: true);
+
+        Assert.Equal(cm4.PlatformReference, Assert.Single(runner.Pulls));
+        var after = await FixedMatchDocker.InspectAsync(runner.Run, images: FixedMatchDocker.StandardMatchImages,
+            requirePlatformReferences: true);
+        Assert.Empty(after.Missing);
+        Assert.Equal(cm4.PlatformReference, Assert.Single(after.Present, image => image.Service == "cm4-sim").Reference);
     }
 
     [Fact]
@@ -561,9 +582,11 @@ public sealed class FixedInputPreparationTests
         var prompted = false;
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Launcher.PrepareMatchInputsAsync(
-            async () => new([], await FixedMatchDocker.InspectAsync(runner.Run, images: FixedMatchDocker.StandardMatchImages)),
+            async () => new([], await FixedMatchDocker.InspectAsync(runner.Run, images: FixedMatchDocker.StandardMatchImages,
+                requirePlatformReferences: true)),
             _ => Task.CompletedTask,
-            plan => FixedMatchDocker.AcquireAsync(runner.Run, plan, images: FixedMatchDocker.StandardMatchImages),
+            plan => FixedMatchDocker.AcquireAsync(runner.Run, plan, images: FixedMatchDocker.StandardMatchImages,
+                requirePlatformReferences: true),
             () => false,
             () => { prompted = true; return "OK"; }, _ => { }, standardMatch: true));
 
@@ -709,7 +732,7 @@ public sealed class FixedInputPreparationTests
     }
 
     private sealed class FixedImageRunner(bool mismatch, bool pullFailure, bool wrongDefaultPlatform, bool allPresent = false, bool missingCm4 = false,
-        string changeAfterFirstPull = "stable", bool standardMatchImages = false) : IComposeCommandRunner
+        string changeAfterFirstPull = "stable", bool standardMatchImages = false, bool missingSimulator = true) : IComposeCommandRunner
     {
         private IReadOnlyList<FixedMatchDocker.FixedImage> Images => standardMatchImages
             ? FixedMatchDocker.StandardMatchImages
@@ -734,14 +757,14 @@ public sealed class FixedInputPreparationTests
                 Pulls.Add(reference);
                 return Task.FromResult(pullFailure ? Result(1, error: "synthetic failure") : Result(0));
             }
-            var image = Images.Single(item => item.Reference == reference || item.PinnedReference == reference);
+            var image = Images.Single(item => item.Reference == reference || item.PinnedReference == reference || item.PlatformReference == reference);
             var afterFirstPull = Pulls.Count == 1;
             if (afterFirstPull && changeAfterFirstPull == "inspection-failed" && image.Service == "crane")
                 return Task.FromResult(Result(1, error: "synthetic inspection failure"));
             var appeared = afterFirstPull && (
                 changeAfterFirstPull == "tag-appeared" && image.Service == "simulator" && reference == image.Reference ||
                 changeAfterFirstPull == "reference-appeared" && image.Service == "cm4-sim" && reference == image.PinnedReference);
-            if ((!allPresent && (image.Service == "simulator" || missingCm4 && image.Service == "cm4-sim") &&
+            if ((!allPresent && (missingSimulator && image.Service == "simulator" || missingCm4 && image.Service == "cm4-sim") &&
                 !Pulls.Contains(reference) && !appeared) ||
                 (afterFirstPull && changeAfterFirstPull == "cached-disappeared" && image.Service == "crane") ||
                 (afterFirstPull && changeAfterFirstPull == "cm4-tag-disappeared" && image.Service == "cm4-sim" && reference == image.Reference))
@@ -750,7 +773,7 @@ public sealed class FixedInputPreparationTests
             return Task.FromResult(Result(0, System.Text.Json.JsonSerializer.Serialize(new
             {
                 Id = "image-id",
-                RepoDigests = new[] { image.PinnedReference },
+                RepoDigests = new[] { image.PinnedReference, image.PlatformReference },
                 Os = "linux",
                 Architecture = wrongDefaultPlatform && image.Service == "crane" && !arguments.Contains("--platform") ? "arm64" : "amd64",
                 Descriptor = new { digest }

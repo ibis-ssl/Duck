@@ -72,7 +72,8 @@ static class Launcher
                     return new(protoPlan.MissingStores.ToArray(),
                         await FixedMatchDocker.InspectAsync(RunDocker, images: options.StandardMatch
                             ? FixedMatchDocker.StandardMatchImages
-                            : FixedMatchDocker.FixedImages))
+                            : FixedMatchDocker.FixedImages,
+                            requirePlatformReferences: options.StandardMatch))
                     { LocalWorkingCopies = protoPlan.LocalWorkingCopies.ToArray() };
                 }
 
@@ -85,7 +86,8 @@ static class Launcher
                         var currentProto = await InspectProtoPreparationReadOnlyPlanAsync(root, gitEnvironment);
                         if (currentProto.MissingStores.Count != 0 || currentProto.LocalWorkingCopies.Count != 0)
                             throw new InvalidOperationException("Proto inputs changed before the next Docker image pull. No further Docker images were acquired.");
-                    }, images: options.StandardMatch ? FixedMatchDocker.StandardMatchImages : FixedMatchDocker.FixedImages),
+                        }, images: options.StandardMatch ? FixedMatchDocker.StandardMatchImages : FixedMatchDocker.FixedImages,
+                        requirePlatformReferences: options.StandardMatch),
                     () => Console.IsInputRedirected, Console.ReadLine, Console.WriteLine, options.StandardMatch);
                 appHostArguments = settings!.CreateAppHostArguments(options.StandardMatch);
                 if (options.StandardMatch)
@@ -2210,7 +2212,10 @@ internal static class FixedMatchDocker
     }
 #endif
 
-    internal sealed record FixedImage(string Service, string Reference, string PinnedReference, string PlatformDigest);
+    internal sealed record FixedImage(string Service, string Reference, string PinnedReference, string PlatformDigest)
+    {
+        internal string PlatformReference => PinnedReference[..PinnedReference.IndexOf('@')] + "@" + PlatformDigest;
+    }
 
     internal static IReadOnlyList<FixedImage> FixedImages { get; } =
     [
@@ -2306,6 +2311,7 @@ internal static class FixedMatchDocker
     internal sealed record Inspection(string Engine, string Registry, FixedImage[] Missing, ImageEvidence[] Present)
     {
         internal ReferenceState[] References { get; init; } = [];
+        internal bool RequiresPlatformReferences { get; init; }
         internal string EngineId => Engine.Split('|')[0];
     }
 
@@ -2322,7 +2328,7 @@ internal static class FixedMatchDocker
     }
 
     internal static async Task<Inspection> InspectAsync(RunCommand run, string? expectedEngineId = null,
-        IReadOnlyList<FixedImage>? images = null)
+        IReadOnlyList<FixedImage>? images = null, bool requirePlatformReferences = false)
     {
         var engine = await ReadAsync(run, EngineInfo);
         var info = engine.Split('|');
@@ -2361,6 +2367,15 @@ internal static class FixedMatchDocker
 
         foreach (var image in images ?? FixedImages)
         {
+            if (requirePlatformReferences && !image.Service.StartsWith("match-build-", StringComparison.Ordinal))
+            {
+                var platform = await InspectIfPresent(image, image.PlatformReference);
+                if (platform is not null)
+                    present.Add(platform);
+                else
+                    missing.Add(image);
+                continue;
+            }
             var tag = image.Reference == image.PinnedReference ? null : await InspectIfPresent(image, image.Reference);
             var pinned = await InspectIfPresent(image, image.PinnedReference);
             if (pinned is not null)
@@ -2375,7 +2390,11 @@ internal static class FixedMatchDocker
             VerifyOfficialRegistryConfiguration(registry);
         if (await ReadAsync(run, EngineInfo) != engine)
             throw new InvalidOperationException("Docker engine changed during inspection. Select the original engine and retry.");
-        return new(engine, registry, missing.ToArray(), present.ToArray()) { References = references.ToArray() };
+        return new(engine, registry, missing.ToArray(), present.ToArray())
+        {
+            References = references.ToArray(),
+            RequiresPlatformReferences = requirePlatformReferences
+        };
     }
 
     internal static async Task<ImageEvidence> InspectImageAsync(RunCommand run, string service, string reference, bool strict)
@@ -2411,16 +2430,21 @@ internal static class FixedMatchDocker
     internal static bool MatchesApprovedReferences(Inspection approved, Inspection current, int acquiredCount)
     {
         // Only pinned references fetched by this invocation may have been added.
-        var acquired = approved.Missing.Take(acquiredCount).Select(image => image.PinnedReference).ToHashSet(StringComparer.Ordinal);
+        var acquired = approved.Missing.Take(acquiredCount)
+            .Select(image => approved.RequiresPlatformReferences && !image.Service.StartsWith("match-build-", StringComparison.Ordinal)
+                ? image.PlatformReference : image.PinnedReference)
+            .ToHashSet(StringComparer.Ordinal);
         return current.References.Where(item => !acquired.Contains(item.Reference)).SequenceEqual(approved.References);
     }
 
     internal static async Task AcquireAsync(RunCommand run, Inspection approved, Func<Task>? verifyInputsBeforePull = null,
-        IReadOnlyList<FixedImage>? images = null)
+        IReadOnlyList<FixedImage>? images = null, bool requirePlatformReferences = false)
     {
+        if (approved.RequiresPlatformReferences != requirePlatformReferences)
+            throw new InvalidOperationException("Docker preparation reference policy changed. Rerun the launcher to review the fixed references.");
         for (var index = 0; index < approved.Missing.Length; index++)
         {
-            var current = await InspectAsync(run, approved.EngineId, images);
+            var current = await InspectAsync(run, approved.EngineId, images, requirePlatformReferences);
             if (current.Engine != approved.Engine || current.Registry != approved.Registry ||
                 !current.Missing.SequenceEqual(approved.Missing.Skip(index)) ||
                 !MatchesApprovedReferences(approved, current, index))
@@ -2429,8 +2453,10 @@ internal static class FixedMatchDocker
             if (verifyInputsBeforePull is not null)
                 await verifyInputsBeforePull();
             var image = approved.Missing[index];
-            await ReadAsync(run, ["pull", "--platform", "linux/amd64", image.PinnedReference]);
-            VerifyFixedImage(image, await InspectImageAsync(run, image.Service, image.PinnedReference, strict: true));
+            var reference = requirePlatformReferences && !image.Service.StartsWith("match-build-", StringComparison.Ordinal)
+                ? image.PlatformReference : image.PinnedReference;
+            await ReadAsync(run, ["pull", "--platform", "linux/amd64", reference]);
+            VerifyFixedImage(image, await InspectImageAsync(run, image.Service, reference, strict: true));
         }
     }
 #endif
