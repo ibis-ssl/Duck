@@ -56,6 +56,8 @@ Crane と Game Controller の確認処理はそれぞれの役割に対して登
 
 `HealthCheck` は再検証ループの後続呼び出しではありません。DCP が別に呼び出し、共有する現行状態を使って資源ごとの準備を判定します。08–13 の選択順と結果は表を参照してください。
 
+![DCP が独立に呼ぶ準備確認と共有状態](aspire-apphost-health-check.dio.svg)
+
 | 番号 | 処理名 | 関数名 | 短い説明 |
 | --- | --- | --- | --- |
 | 01 | 共通資源と起動依存を登録 | [`BaseSimulationResourceRegistration.Add`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs#L132) | 標準資源の場合は Duck が Simulator の開始を待つように構成する。 |

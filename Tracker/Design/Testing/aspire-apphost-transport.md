@@ -24,11 +24,12 @@
 
 ![AppHost の全体通信](aspire-apphost-communication.dio.svg)
 
-| 配置図の経路 | 詳細 |
-| --- | --- |
-| Crane と制御 UDP | [Crane の起動先を確定](#crane-起動時の宛先設定) |
-| CM4 と Simulator の制御・応答 UDP | [転送先の初期適用と再設定](#cm4-転送先設定)、[CM4 再作成後の初期適用](#cm4-再作成)、[マルチキャスト送信インターフェース](#cm4-udp-送信口) |
-| ビジョン・審判・追跡情報の受信 | [準備判定と停止・回収](aspire-apphost-readiness.md) |
+| 配置図の経路 | 構成・条件 | 詳細 |
+| --- | --- | --- |
+| Crane と制御 UDP | CM4 選択時は Crane から CM4 経由で Simulator へ送る。 | [Crane の起動先を確定](#crane-起動時の宛先設定) |
+| CM4 と Simulator の制御・応答 UDP | CM4 を選択した構成で使用する。 | [転送先の初期適用と再設定](#cm4-転送先設定)、[CM4 再作成後の初期適用](#cm4-再作成)、[マルチキャスト送信インターフェース](#cm4-udp-送信口) |
+| ビジョンと追跡情報 | 比較構成では Duck・TIGERs・ER-Force が追跡し、DebugHost が入力と追跡結果を受信する。 | [準備判定と停止・回収](aspire-apphost-readiness.md) |
+| 審判情報と操作 API | 明示設定で起動する RefereeDriver が審判 UDP を受信し、Game Controller の WebSocket API に接続する。 | [RefereeDriver の実行と内部診断](aspire-apphost-diagnostics.md#refereedriver-の実行と内部診断) |
 
 [試験環境の配置案](aspire-simulation-test-environment.md#配置案)にある DCP 経路の、Crane 起動時宛先と CM4 の UDP 転送制御を説明する。標準 DCP の登録・準備判定、停止・回収は[準備判定と停止・回収](aspire-apphost-readiness.md)を参照。
 
@@ -95,7 +96,7 @@ AppHost は所有確認済みの CM4 と Simulator に限って転送先を制�
 
 ホスト側は、要求に一致する応答と応答後のDocker実行環境・両資源の完全な実体ID・世代の再確認が揃った場合に限り、状態を`Invalidated`として記録する。
 
-送信後の取消し、期限切れ、不正または遅れて届いた応答、最終確認での世代変更は結果を`Unknown`として扱い、旧宛先と適用済み状態を復元しない。`Invalidated`は将来の停止処理が利用するホスト側の確認状態であり、この段階ではSimulatorの停止や通常構成の再作成へ接続しない。既存`applyTarget`の遅い応答も、新しい無効化操作の状態を再公開できない。
+送信後の取消し、期限切れ、不正または遅れて届いた応答、最終確認での世代変更は結果を`Unknown`として扱い、旧宛先と適用済み状態を復元しない。`Invalidated` は旧宛先の無効化を確認した状態である。再設定操作ではこの確認を受けて、Simulator 単独の再作成、または CM4 を先に再作成してから Simulator を交換する経路へ進む。既存`applyTarget`の遅い応答も、新しい無効化操作の状態を再公開できない。
 
 ### 初回適用と CM4 再作成
 
@@ -108,9 +109,12 @@ AppHost は所有確認済みの CM4 と Simulator に限って転送先を制�
 | 図 | 処理と実装 |
 | --- | --- |
 | 1 | [`OwnedCm4TransportServerSessionManager.ReconcileAsync`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L850-L980) が現所有 CM4 を確認し、`DockerCliCommandRunner.StartForegroundSession` で前景 `--server` を開始する。 |
-| 2–4 | 同じ `ReconcileAsync` はセッション開始後、Simulator も現所有の場合に [`OwnedCm4TransportTargetController.ApplyCurrentTargetAsync`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L948-L997) を直接呼ぶ。初回は `invalidateTarget` を挟まず `applyTarget` する。前景サーバーの `applied` 応答を制御器が受け、結果をセッション管理の `ReconcileAsync` へ返す。 |
+| 2–3 | 同じ `ReconcileAsync` はセッション開始後、Simulator も現所有の場合に [`OwnedCm4TransportTargetController.ApplyCurrentTargetAsync`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L948-L997) を直接呼ぶ。初回は `invalidateTarget` を挟まず `applyTarget` する。|
+| 4a | 前景サーバーが `applied` 応答を制御器へ返す。 |
+| 4b | 制御器が適用結果をセッション管理の `ReconcileAsync` へ返す。 |
 | 5–7 | [`OwnedCm4SimulatorReconfigurationCoordinator.ExecuteCm4RestartAsync`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.AppHost/OwnedCm4SimulatorReconfiguration.cs#L177-L238) が旧宛先の無効化応答を確認し、DCP の CM4 再作成を呼ぶ。 |
-| 8 | [`DcpOwnedCm4SimulatorReconfigurationAdapter.WaitForCm4ReplacementAsync`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.AppHost/OwnedCm4SimulatorReconfiguration.cs#L692-L712) は新 CM4 の前景サーバー開始を [`OwnedCm4TransportServerSessionManager.WaitForSessionStartedAsync`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L756-L787) で待ち、所有を再照合してから 再設定処理に返す。 |
+| 8a | 置換後の資源通知を受け、所有再検証後にセッション管理の [`ReconcileAsync`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L850-L980) が新 CM4 の前景サーバーを開始する。 |
+| 8b | [`DcpOwnedCm4SimulatorReconfigurationAdapter.WaitForCm4ReplacementAsync`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.AppHost/OwnedCm4SimulatorReconfiguration.cs#L692-L712) は新 CM4 の前景サーバー開始を [`OwnedCm4TransportServerSessionManager.WaitForSessionStartedAsync`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L756-L787) で待ち、所有を再照合してから 再設定処理に返す。 |
 | 9–10 | 再設定処理は新 CM4 のセッション開始・所有確認後に DCP で Simulator を再作成し、新 Simulator の完全 ID・世代・所有を確認する（[`ExecuteCm4RestartAsync`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.AppHost/OwnedCm4SimulatorReconfiguration.cs#L239-L261)）。 |
 | 11–12 | 再設定処理が [`ApplyCurrentTargetAsync`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.AppHost/OwnedCm4SimulatorReconfiguration.cs#L264-L269) を呼び、新しい CM4/Simulator 対の `applied` 応答と所有世代を照合する。 |
 | 13 | `restartCraneCommand` が指定された場合だけ、現所有 Crane を再確認して再起動する（[`ExecuteCm4RestartAsync`](https://github.com/ibis-ssl/Duck/blob/c6c3c886bdc16b98b5405c645c5ea7134101b6eb/Testing/Duck.Testing.AppHost/OwnedCm4SimulatorReconfiguration.cs#L271-L294)）。 |
@@ -185,7 +189,7 @@ UDPをホストへ公開せず、既存のGame Controller操作用 TCP 通信は
 
 ## 通常構成の所有照合と準備状態の分離
 
-通常構成の4資源では、登録した `ContainerResource` の通知から現在の完全コンテナID候補を得る。
+通常構成では Simulator、Game Controller、Crane、Duck の4資源を照合する。CM4 を選択した場合は CM4 を加えた5資源を照合する。登録した `ContainerResource` の通知から現在の完全コンテナID候補を得る。
 
 既存の `Testing:IdentityControl:DockerContext` と `Testing:IdentityControl:ExpectedEngineId` を使い、同じ接続先の `docker info` と、通知に対応する完全IDだけを指定したDockerの読み取り専用検査を行う。
 

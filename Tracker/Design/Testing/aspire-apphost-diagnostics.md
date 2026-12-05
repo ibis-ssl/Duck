@@ -83,17 +83,23 @@ Windows 画面操作、RefereeDriver の実観測、DCP 実行と所有停止は
 
 ### Game Controller と RefereeDriver の所有再構成（I81-07B）
 
+#### 有効化の条件を確認する
+
 - `Testing:OwnedReconfiguration:Enabled=true` は `Testing:GameControllerVisionOnly=true` の場合だけ有効とする。
 - 既定値は `false` とし、他のAppHostモードの資源・引数・起動依存・命令を変更しない。
 - 有効化には `Testing:IdentityControl:DesktopBridgeEnabled=true`（[所有再構成の前提](https://github.com/ibis-ssl/Duck/blob/75e6ec2b1d1508021e422c4cc1148d5be89f2f1b/Testing/Duck.Testing.AppHost/Program.cs#L303-L312)）と、この構成で起動する `RefereeDriver` が必要である（[四資源モードの解決](https://github.com/ibis-ssl/Duck/blob/75e6ec2b1d1508021e422c4cc1148d5be89f2f1b/Testing/Duck.Testing.AppHost/Program.cs#L540-L556)）。AppHost は両機能の設定を確認した後に接続先と実行環境IDを解決するため、`DockerContext` と `ExpectedEngineId` の明示値は必須ではない。未指定値は検出結果で補い、解決値をブリッジと再構成処理へ渡す。
 - 前提不足または別モードとの併用は、別構成へ切り替えずAppHost起動前に明示的に失敗させる。
 - 初回起動では既存の `ws://game-controller:8082/api/control` を使い、新しい接続先の取得待ちを資源起動依存へ追加しない。
 
+#### 初回の資源と接続先を確認する
+
 - 有効時だけGame Controllerに所有実行IDと `game-controller` 役割を示すDockerラベルを付ける。
 - この所有ラベル追加は既存のデスクトップ識別ブリッジ補助処理から分離し、Game Controllerに `RuntimeHost`のUnixソケット経由の識別情報受渡しを設定しない。
 - RefereeDriverには同じ実行IDと `referee-driver` 役割を付ける。
 - 通常起動時のRefereeDriver接続先は資源名による既定値を維持する。
 - 再構成状態が有効な場合に限り、環境設定値を得る処理からその世代の検証済み接続先を渡す。
+
+#### 再構成する資源の所有を確認する
 
 Game Controllerの資源に追加する `reconfigure-game-controller-endpoint` 所有再構成命令は、公開されたAspire資源命令APIを使い、既知のGame Controller／RefereeDriver `IResource`だけを操作する。
 
@@ -106,6 +112,8 @@ RefereeDriverがすでに停止済みの場合は、完全IDと所有ラベル�
 再試行はDCP登録からその資源の完全IDと所有ラベルを確認できてから行う。
 
 別所有者の資源、Docker実行環境の識別子不一致、短縮ID、所有ラベル不一致では `Stop`／`Restart` を一つも実行しない。
+
+#### 再作成後の接続先を確認する
 
 その後RefereeDriverを先にDCP停止命令で停止し、Game ControllerをDCP再起動命令で再作成する。
 
@@ -123,6 +131,8 @@ Docker実行環境の識別子、DCP登録資源の現在ID、実行ID／役割�
 - 初期状態だけは既存の資源名による接続先を利用できる。
 - 再構成命令開始時に古い接続先を無効化して `Reconfiguring` へ移り、失敗、取消、時間超過、予期しないGame Controller世代変更では `Suspended` にする。
 - `Reconfiguring` または `Suspended` 時は資源名による接続先や以前の検証済み接続先へ切り替えない。
+
+#### 新しい接続先で RefereeDriver を開始する
 
 - `inspect` 後に資源通知の現在状態を再取得し、資源参照・資源ID・完全コンテナID・`Running` 状態が `inspect` 前の同じ世代であることを再確認する。
 - 確認成功後だけ `ws://<検証済みIPv4>:8082/api/control` を `Active` 状態の接続先として公開し、DCPの開始命令でRefereeDriverを再作成する。
@@ -161,17 +171,23 @@ Dockerによる直接停止・削除や、他の資源／所有者への操作�
 
 ### Windows の TCP 待受
 
+例として、Windows ブラウザーで Game Controller を開くときは、Dashboard の `game-controller` の URL を確認します。ホスト側の動的ポートが `127.0.0.1` で待ち受け、その接続先がコンテナ内の8082であることを照合します。
+
 - AppHost は Game Controller の8082、DebugHost の8080、必要な HTTP 準備確認口に名前付きの接続先を定義し、動的なホストポートを Dashboard に示す。
 - Windows ブラウザーは Dashboard の `game-controller` と `debug-host` の URL を開く。
 - コンテナ内では対象のネットワークインターフェースで HTTP を待ち受け、ホスト側は127.0.0.1だけとする。
 - コンテナ内の待受と Windows の待受範囲を混同しない。
+
+#### コンテナ内部の診断口
 
 - 準備確認口は simulator=39101、Game Controller=39102、cm4-sim=39103、Crane=39104、TIGERs=39105、ER-Force=39106、Duck=39108、RefereeDriver=39110 の内部 TCP ポートを設計値とする。
 - DebugHost は8080の `/health/vision` と `/health/comparison` を使う。
 - 各外部サービスに既存の検証口があるとは仮定せず、必要な受信・復号診断を当該コンテナ内へ実装する。
 - 検証口はデータ中継をせず、実行 ID、資源 ID、対象の完全なコンテナ ID と結び付けた件数・受信時刻・状態を返す。
 
-- Aspire 13.5.4／Windows DCP の 127.0.0.1 待受は**設計段階の確認事項**である。
+#### 公開範囲を検証する
+
+Aspire 13.5.4／Windows DCP の `127.0.0.1` 待受は設計段階の確認事項です。上の例では再作成後に Dashboard の URL を取り直し、動的ポートが変わっても Windows の待受がループバックに限られることを確認します。
 - 実装前に当該版の 接続先 定義から Docker の ホスト側の待受アドレス までを追跡し、127.0.0.1の指定方法、動的 ポート、HTTP／双方向API、Dashboard表示、再起動時の再割当てを確定する。
 - 標準 `AddContainer` で限定できることを確認できなければ、接続先を有効にせず設計を阻害とする。
 - 全インターフェース公開、Docker Desktop設定変更、別の起動管理へ切り替えない。
