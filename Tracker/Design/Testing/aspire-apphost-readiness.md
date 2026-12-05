@@ -20,7 +20,6 @@ RefereeDriver は内部 API に接続し、API の状態と11003の審判情報�
 - Duck の診断識別子が未確定な間は `/health/vision` が準備未完了となり、健康状態待ちにすると Game Controller と RefereeDriver の起動前に依存が止まるためである。
 - RefereeDriver は Game Controller の実行開始を待って起動し、その後の Game Controller API状態と審判情報の照合によって準備判定を行う。
 - ブリッジを有効にしない従来経路では、Game Controller の Duck 健康状態待ちは変更しない。
-- Docker Desktop での実機受入が未成立の間、起動依存の修正を通信や準備完了の実証として扱わない。
 
 - 各資源の準備確認はブリッジ内で採取した診断を HTTP で DCP／AppHostへ伝える。
 - ホストの旧起動管理で動く `VisionServiceReadiness`、`TrackerPacketReadinessMonitor`、`GameControllerReadinessMonitor` の マルチキャスト受信を残さない。

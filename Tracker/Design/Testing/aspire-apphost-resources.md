@@ -76,7 +76,7 @@ DCP 経路の資源登録、モード別構成、試合進行と受け入れ条�
 
 ### 試合の開始・配置・終了
 
-[全体設計の[試合開始の確認](aspire-simulation-test-environment.md#試合開始の確認)](aspire-simulation-test-environment.md#起動と利用の流れ)に対応する。AppHost は対戦資源を登録し、参加資源の準備状態を出力する。コンテナ内の `MatchControllerWorker` がその証拠を使って準備を照合し、Game Controller を操作して結果を保存する。
+[全体設計の試合開始確認](aspire-simulation-test-environment.md#試合開始の確認)に対応する。AppHost は対戦資源を登録し、参加資源の準備状態を出力する。コンテナ内の `MatchControllerWorker` がその証拠を使って準備を照合し、Game Controller を操作して結果を保存する。
 
 | 設定 | 対戦への影響 |
 | --- | --- |

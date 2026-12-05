@@ -7,7 +7,7 @@
 リポジトリのルートでテスト一式を実行します。
 
 ```bash
-dotnet test Duck.sln
+dotnet test Duck.slnx
 ```
 
 Windows の Docker Desktop でシミュレーションを起動する場合は、[開発用シミュレーションの起動方法](duck-development-udp-design.md#windows-標準起動での試合確認)を参照してください。Docker の準備、固定イメージ、構成ごとの前提を記載しています。
@@ -24,3 +24,7 @@ Windows の Docker Desktop でシミュレーションを起動する場合は�
 - [保存データの再生 CLI](../Tracker/Tracker.CaptureReplay/README.md)
 
 構成条件、受け入れ基準、実装との対応は各設計書に記載します。
+
+## 検証範囲と未確認事項
+
+この案内はテストの実行入口と目的別の設計資料を示します。実行結果は個別の実行 ID に対応する成果物で確認し、資源の再利用を伴う過去の記録と今回の実行を区別してください。

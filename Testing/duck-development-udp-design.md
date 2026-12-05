@@ -4,7 +4,7 @@ Duck #128 のWindows開発環境では、Duck RuntimeHostをWindowsで起動し�
 
 ![開発環境の Windows と Docker の UDP 転送設計](duck-development-udp.dio.svg)
 
-図と編集可能な Draw.io モデルは [転送フロー図](duck-development-udp-flow.dio.svg) に含まれます。図は開発用`base`設定におけるWindowsの既定構成を示します。適用範囲は[制限事項](#制限事項)を参照してください。Windows 転送は `WindowsDevelopmentUdpTransfer`、両側の共通転送処理は `UdpTransfer` が担う。図は構成・責務・接続関係を示し、関数単位の処理は後述の詳細図で示します。公開ポートは `ComposeSimulationStackOwner` が管理し、`ComposeEndpointProjection` が `EndpointAnnotation.AllocatedEndpoint` に反映する。同じ割り当て情報を Windows 転送が送信時に参照します。
+図と編集可能な Draw.io モデルは [概要図](duck-development-udp.dio.svg) に含まれます。図は開発用`base`設定におけるWindowsの既定構成を示します。適用範囲は[制限事項](#制限事項)を参照してください。Windows 転送は `WindowsDevelopmentUdpTransfer`、両側の共通転送処理は `UdpTransfer` が担う。図は構成・責務・接続関係を示し、関数単位の処理は後述の詳細図で示します。公開ポートは `ComposeSimulationStackOwner` が管理し、`ComposeEndpointProjection` が `EndpointAnnotation.AllocatedEndpoint` に反映する。同じ割り当て情報を Windows 転送が送信時に参照します。
 
 ## 本番と共通の部分と開発環境の違い
 
@@ -144,7 +144,7 @@ Linux 内で受信を確認済みの構成は `--helper-free-compose` で選ぶ�
 | Windows の転送例外 | [`WindowsDevelopmentUdpTransfer.ExecuteTransferAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/WindowsDevelopmentUdpTransfer.cs#L58-L84)、[`AppHostTerminationState.MarkFailed`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/AppHostTerminationState.cs#L15) | 例外を受けて終了値 1 を記録し、重大ログを出力して再送出する。 |
 | Linux の転送例外 | [`UdpTransfer.RunAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L73-L95) | 例外は [`Program.cs` の起動処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/Program.cs#L16-L31) に伝達される。Windows の終了値は設定しない。 |
 
-図の編集元は [draw.io](duck-development-udp-tracker-flow.drawio)。
+図と編集可能な Draw.io モデルは [トラッカー転送図](duck-development-udp-tracker-flow.dio.svg) に含まれます。
 
 #### 公開ポートの更新
 
