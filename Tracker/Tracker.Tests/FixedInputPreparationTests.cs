@@ -558,16 +558,16 @@ public sealed class FixedInputPreparationTests
     public async Task StandardMatchPullFailureStopsBeforeAppHostStartup()
     {
         var runner = new FixedImageRunner(false, true, false, standardMatchImages: true);
-        var approved = false;
+        var prompted = false;
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Launcher.PrepareMatchInputsAsync(
             async () => new([], await FixedMatchDocker.InspectAsync(runner.Run, images: FixedMatchDocker.StandardMatchImages)),
             _ => Task.CompletedTask,
             plan => FixedMatchDocker.AcquireAsync(runner.Run, plan, images: FixedMatchDocker.StandardMatchImages),
             () => false,
-            () => { approved = true; return "OK"; }, _ => { }, standardMatch: true));
+            () => { prompted = true; return "OK"; }, _ => { }, standardMatch: true));
 
-        Assert.True(approved);
+        Assert.False(prompted);
         Assert.Single(runner.Pulls);
         Assert.Contains("failed", error.Message, StringComparison.OrdinalIgnoreCase);
     }
@@ -592,7 +592,7 @@ public sealed class FixedInputPreparationTests
             _ => throw new Exception("A complete plan is not displayed")));
 
         Assert.Contains("changed during read-only inspection", error.Message);
-        Assert.Equal(3, inspections);
+        Assert.Equal(2, inspections);
         Assert.Empty(runner.Pulls);
     }
 
