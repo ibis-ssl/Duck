@@ -1,112 +1,70 @@
 # Duck #206｜Windows ホスト通常試合設計
 
-## 目的
+Windows 上の Duck RuntimeHost と既存の UDP 転送を使い、Docker 上の Crane（黄）と TIGERs（青）の通常試合を一度のコマンドで起動する。前後半は各300秒、休憩は0秒、試合継続の実時間上限は30分とする。固定起点は PR #212 の `2d67e55`。 [固定コミット](https://github.com/ibis-ssl/Duck/commit/2d67e55c24bdd5dea620dc5ea2ec21edc92fa651)
 
-Duck #206 の固定起点 [PR #212 の草稿、コミット `4e8e47c4459dafaba7e71916ffc3e8e504c53753`](https://github.com/ibis-ssl/Duck/tree/4e8e47c4459dafaba7e71916ffc3e8e504c53753) に対し、Duck RuntimeHost を Windows で動かしながら Docker 上の標準試合役割を起動する新経路を定める。既存の `--play-match` は Duck をコンテナで実行する経路、`--windows-match-diagnostic` は短縮診断として維持する。両方の既定値、検査、成果物の意味を変更しない。
+![Windows ホストと Docker の試合資源](issue-206-windows-host-standard-match.dio.svg)
 
-課題 #128 では Windows と Docker の境界に UDP ユニキャストを使い、各環境の製品間は既存のマルチキャストで接続する。既存の[Windows／Docker UDP 転送設計](duck-development-udp-design.md)と[構成図](duck-development-udp.dio.svg)を通信の基礎として参照する。11月19日の Crane 未受信は区間ごとの受信記録が不足し、原因は未特定であるため、後日の成功記録で原因を説明しない。
-
-この文書は設計契約であり、実装済み機能や実機受入を示さない。実測と受入状況は[課題 #128 の公開実測整理](../reports/issue-128-windows-match-evidence.md)に分ける。
-
-## 既存 PR との境界
-
-| PR | 現行の役割 | この設計での扱い |
+| 図の識別子 | 配置・役割 | 責務 |
 | --- | --- | --- |
-| [PR #211](https://github.com/ibis-ssl/Duck/pull/211) | Windows 短縮診断の引数、実行別入力、上限、記録と回帰を追加する。 | Windows 側の試合制御、初期化、証拠形式は責務の参考にする。診断の既定値や差分全体は移植しない。 |
-| [PR #212](https://github.com/ibis-ssl/Duck/pull/212) | 固定入力の取得と Windows ホスト UDP 境界の現行土台。 | 指定コミットを固定起点にし、Windows ホスト制約と共有ネットワークを維持する。 |
-| 提案する新経路 | Windows ホスト Duck と Docker 上の通常試合役割を同じ実行に組み合わせる。 | 専用引数・設定・役割構成・同一実行証拠だけを追加する。既存2経路の動作を変更しない。 |
+| W1 | Windows の AppHost | 試合資源と所有範囲を管理し、Game Controller の既存のループバック制御口で試合を進める。 |
+| W2 | Windows の Duck RuntimeHost | ループバックでビジョンを受信し、選択した WSL 仮想 NIC にトラッカーを送信する。 |
+| B1 | Windows／Docker の UDP 転送 | 各環境内のマルチキャストと境界のユニキャストを接続する。Docker 側の転送は CM4 の名前空間を共有する。 |
+| D1 | Simulator、CM4 simulator、Crane、Game Controller | 現行 Windows 構成を維持する。CM4 が名前空間を持ち、Simulator と Crane は既存のロボット通信を使う。Game Controller が審判情報を配信する。 |
+| D2 | `tigers-blue` | 同じ名前空間でビジョンと審判情報を受け、既存の青側設定で Simulator へ操作を送る。 |
+| D3 | `autoref-tigers` | 同じ名前空間でビジョン、トラッカー、審判情報を受け、Game Controller の AutoRef 用 TCP 接続へ試合事象を送る。 |
+| D4 | `ssl-log-recorder` | 同じ名前空間でビジョン、トラッカー、審判情報を購読し、実行専用の領域に記録を残す。 |
 
-## 起動経路と設定
+図は配置と責務を示す。既存の送受信の方向とポートは [Windows／Docker UDP 転送設計](duck-development-udp-design.md)を参照する。
 
-専用コマンド `--play-windows-match` を追加し、リポジトリ取得後は最上位から一度の起動コマンドで固定入力の確認・必要な準備・発行・AppHost 起動まで進める。固定イメージ取得が必要な場合は、同じ起動の中で既存の確認済み計画と取得承認手順を使う。別端末の手動サービス起動や手作業での設定ファイル編集を必要としない。
+## 起動と時間設定
+
+Windows、.NET 10 SDK、Docker Desktop の `desktop-linux`（`linux/amd64`）、既存の WSL 仮想 NIC 選択条件を前提とする。リポジトリ取得後、最上位で次を実行する。
 
 ```powershell
 dotnet run --file scripts/start-duck-simulation.cs -- --play-windows-match
 ```
 
-通常尺の値は起動処理から AppHost の明示引数として渡し、同じ正規キーに変換される継承環境値より優先させる。AppHost 直接起動で通常尺の設定と異なる最大時間が指定された場合は、曖昧なまま実行せず、矛盾した設定として拒否する。
+専用コマンドが固定入力の検査、不足分の準備、発行、AppHost と全役割の起動を行う。不足時は同じ呼び出しの中で既存の計画表示・取得承認を使う。以前の `--play-match`、`--windows-match-diagnostic`、保持構成や停止操作との併用は拒否する。既存コマンドの構成、既定値と検査はそのまま使う。
 
-| 設定 | `--play-windows-match` の既定値 | 適用先 |
+起動処理は確定した通常尺を AppHost の明示引数として渡す。同じ正規キーに変換される継承環境値より優先する。AppHost を直接起動した場合は、通常尺と矛盾する継続上限を拒否する。30分は Windows の試合継続と取り消しの限度に共通で使う。
+
+Game Controller の共通雛形から `game.normal.half-duration` と `game.normal.half-time-duration` だけを変更した設定を作る。延長、準備時間、共通雛形は維持する。設定と試合証拠は `artifacts/duck-simulation/<StackId>/<RunId>/` に置く。設定は排他的に新規作成し、同じ保存先が存在すれば起動を止める。Game Controller の `/config/ssl-game-controller.yaml` に読み取り専用で接続する。初期状態と実行設定も同じ実行に結び付ける。
+
+Windows 実行と UDP 転送はいまは `base` に限定され、青側・AutoRef・記録役は `MatchMode` の DCP 資源として登録される。専用モードに限り既存 Windows 構成に3役を Docker のサービスとして追加する。試合開始の制御と証拠採取は PR #211 の Windows 診断を参照し、新モードの時間設定を使う。#204 の配置・得点後処理と #217 の終了判定は対象外とする。 [Windows 起動の制約](Duck.Testing.AppHost/Program.cs)・[既存の試合資源](Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs)・[PR #211](https://github.com/ibis-ssl/Duck/pull/211)
+
+## AutoRef の通信
+
+| 送信元 → 受信先 | 経路 | 内容 |
 | --- | --- | --- |
-| 前半・後半 | 各 300 秒 | Game Controller 設定の `normal` |
-| 休憩時間 | 0 秒 | Game Controller 設定の `normal` |
-| 試合継続の実時間上限 | 30 分 | Windows 側の試合監視と継続処理 |
+| Game Controller → 青側、AutoRef、記録役など | `224.5.23.1:11003/UDP` | Game Controller が `-publishAddress` に配信する審判情報。AutoRef の `--refereeAddress` はこの情報の入力。 |
+| AutoRef → Game Controller | 共有名前空間内の `10007/TCP` | `AutoRefRegistration` に続き、`AutoRefToController.game_event` で検出した事象を報告する。 |
+| Game Controller → AutoRef | 同じ TCP 接続 | `ControllerToAutoRef.controller_reply` で応答する。 |
 
-Game Controller の設定ファイルは共通の雛形から実行専用コピーを作る。保存場所には `StackId` と `RunId` の両方を含め、既存ファイルを上書きせず、衝突時は起動を失敗させる。変更するのは通常時間の2項目だけとし、延長、準備時間、初期状態、得点設定は保持する。Game Controller 内の既存参照先 `/config/ssl-game-controller.yaml` に読み取り専用で接続する。試合結果、受信記録、記録役の出力も `artifacts/duck-simulation/<StackId>/<RunId>/` にまとめ、既存の実行結果を置き換えない。
+`autoreferee.xml` は審判情報の取得元に `NETWORK` を選び、AutoRef 側の `gameControllerPort` を `10007` に設定する。Game Controller の雛形も `server.auto-ref.address: :10007` を指定する。固定の通信定義が示す方向と、実イメージの接続・登録・応答の観測を分けて扱う。 [AutoRef 設定](Duck.Testing.AppHost/Fixtures/match/autoreferee.xml)・[Game Controller 設定](Duck.Testing.AppHost/Fixtures/match/ssl-game-controller-match.yaml)・[固定通信定義](https://github.com/RoboCup-SSL/ssl-game-controller/blob/9b0765fe7a07a55124f6ee957d4559348462d227/proto/rcon/ssl_gc_rcon_autoref.proto)・[TCP 待受](https://github.com/RoboCup-SSL/ssl-game-controller/blob/9b0765fe7a07a55124f6ee957d4559348462d227/internal/app/rcon/server.go#L125)
 
-## 資源と責務
+青側の既存雛形は `VisionTrackerSender` を `224.5.23.2:11010/UDP` に設定している。専用モードではこの出力を無効にし、Duck からのトラッカー出力と同じ宛先への混入を防ぐ。青側の操作と審判情報の受信は維持する。 [青側設定](Duck.Testing.AppHost/Fixtures/match/simulation_protocol_tigers.xml)
 
-既存図は現在の `base` 転送構成を示し、以下の試合役割や終了処理を示していない。新経路はこの図の通信境界と共有ネットワークを維持し、試合役割だけを追加する。
+## 固定入力の計画
 
-| 実行場所 | 資源 | 責務と接続 |
-| --- | --- | --- |
-| Windows ホスト | Duck RuntimeHost | ビジョンを `224.5.23.2:10020/UDP` で受け、トラッカーを選択 NIC の `224.5.23.2:11010/UDP` へ送る。既存の Windows 起動制約を保持する。 |
-| Windows ホスト | AppHost と Windows UDP 転送 | 固定入力を確認し、1組の構成・実行識別子に属する Docker サービス、通常尺設定、試合証拠を管理する。ビジョンとトラッカーを既存転送経路へ接続する。 |
-| Docker の CM4 共有ネットワーク名前空間 | Simulator、CM4 simulator、Game Controller、Crane | Simulator のビジョンと Game Controller／Crane の受信、CM4 simulator と Crane の既存ロボット通信を維持する。トラッカーを受ける Game Controller と Crane は `224.5.23.2:11010/UDP` を使う。 |
-| Docker の CM4 共有ネットワーク名前空間 | `tigers-blue` | 青側の試合役割として起動し、ビジョンと審判コマンドを受けて試合を行う。 |
-| Docker の CM4 共有ネットワーク名前空間 | `autoref-tigers` | ビジョン、トラッカー、審判情報を受け、Game Controller が使う審判コマンドを既存試合の `224.5.23.1:11003/UDP` に送る。 |
-| Docker の CM4 共有ネットワーク名前空間 | `ssl-log-recorder` | 同じ試合のビジョン、トラッカー、審判情報を記録し、実行識別子専用の結果領域へ成果物を残す。 |
-| Windows／Docker 境界 | Linux と Windows の UDP 転送 | ビジョンを Docker から Windows の Duck へ、トラッカーを Duck から Docker の共有名前空間へ運ぶ。境界は既存の UDP ユニキャスト、各環境内は既存の製品用マルチキャストを使う。 |
-
-現行実装では Windows RuntimeHost の合成は `Testing:Mode=base` に限られ、試合資源の登録は `Testing:Mode=match` に限られる。専用経路では `match` へ一律に切り替えず、新しい Windows 通常試合の選択を独立させる。既存の共通資源登録を再利用し、試合役割を同じ Docker ネットワークと同じ実行識別子に登録する。`--play-match` を Windows ホストへ移し替えたり、診断設定を通常尺へ拡張したりしない。
-
-## 固定入力と安全条件
-
-固定イメージの正本は起動処理にある `FixedMatchDocker.StandardMatchImages` と、同処理が呼ぶ `FixedCm4TransportHelper.GetPreparationImages` から導く。新経路用の独自参照一覧や共有キャッシュは設けない。サービス用の固定入力は Simulator、CM4 simulator、Game Controller、Crane、`tigers-blue`、AutoRef TIGERs、`ssl-log-recorder`。構築専用イメージと転送用イメージは起動サービス一覧と区別し、既存の準備計画で必要な場合だけ検査する。
-
-役割を AppHost の資源一覧に登録できたことは、対象イメージの取得、各資源の実起動、通信受信、試合完走の証拠にはならない。準備計画で固定参照と `linux/amd64` の実体を照合し、同じ Docker Desktop 上で照合後に変化していないことを確かめてから起動する。既存の Windows 限定、`desktop-linux`、実行環境識別子、固定イメージ、クリーンな固定コミット、資源所有・実行識別子検査を保持する。
-
-外部への公開待受、認証方式、Docker 取得元の検査、共有キャッシュ、権限、取得履歴は変更しない。入力不足や検査差異は準備または起動を止め、既存の検査を迂回しない。
-
-## 同一実行の処理順
-
-1. `--play-windows-match` が引数を検査し、通常尺を含む優先設定を AppHost に渡す。短縮診断や `--play-match` との併用は拒否する。
-2. 起動処理が作業コピーと通信定義の外部入力を確認し、固定イメージの計画を既存手順で検査する。欠落があれば同じ一回の起動内で既存の取得承認手順を使い、準備完了後の Docker 実行環境と固定イメージを再照合する。
-3. AppHost が他と重ならない `StackId` と `RunId` を作り、実行別設定、結果、ログ領域を確保する。Game Controller の既存参照先へ通常尺設定を読み取り専用で接続し、既存の初期状態・実行設定も同じ実行識別子に結び付ける。
-4. Docker サービス構成が Simulator、CM4 simulator、Game Controller、Crane、`tigers-blue`、AutoRef、記録役、Linux 転送を起動する。Duck RuntimeHost と Windows 転送は Windows 上で同じ AppHost により起動する。
-5. 同じ実行識別子の通信証拠として、Simulator のビジョンが Game Controller／Crane と Linux 転送に届き、境界転送を経て Duck が新しいビジョンを受け取ることを記録する。
-6. Duck のトラッカーが選択 NIC から Windows 転送へ届き、動的に割り当てられた公開ポート、Linux 転送を経て Game Controller と Crane の受信先へ届くことを記録する。`tigers-blue` と AutoRef の起動・入力、AutoRef の審判情報出力、Game Controller の試合時計、記録役の出力を同じ実行識別子に結び付ける。
-7. AppHost 試合制御が通常試合を進行し、時計と審判段階を記録する。前後半各300秒、休憩0秒の進行を確認し、実時間上限30分以内に `POST_GAME` へ達した結果を実行識別子専用の結果ファイルへ保存する。
-
-各区間の送信成功だけで相手の受信を推定しない。送信側と受信側の観測を実行識別子、時刻、固定イメージ識別子で相関する。終了判定はこの設計で定める観測から独立に組み立て、#217 の処理や条件をコピーしない。
-
-## 段階別の検証と受入
-
-| 段階 | 確かめること | この段階で証明しないこと |
-| --- | --- | --- |
-| 引数・設定 | 専用引数、既定値、上書き優先順位、競合設定拒否、旧モードとの排他 | AppHost 資源の起動 |
-| 資源登録・設定接続 | Windows Duck、Docker 試合役割、共有ネットワーク、実行専用設定と接続先 | イメージの取得や実行中の受信 |
-| 固定入力検査 | 固定参照、実イメージ識別子、`linux/amd64`、同一 Docker 実行環境 | サービス起動やデータ経路の成立 |
-| 起動確認 | 起動済み Docker サービスと Windows Duck の実状態、実行識別子、使用イメージ | 全経路の通信や試合完走 |
-| 1試行の実機受入 | 同一実行識別子でビジョンから Duck、トラッカーから Crane／Game Controller、青側／AutoRef、時計、記録、`POST_GAME` までを照合 | 3回連続条件の成立 |
-| 連続受入 | 同一実装版と同一固定入力で、異なる実行識別子の3試行を連続して全条件合格させる | 条件を満たさない試行を過去の成功で補うこと |
-
-3連続条件では、各試行に他と重ならない `StackId` と `RunId` を割り当て、各試行単独で開始前検査から `POST_GAME`、記録成果物の存在、同じ実行識別子の通信証拠まで満たす。失敗、中断、欠測、別実行の証拠混在が1回でもあれば連続数を0に戻す。3試行は同じ実装コミット、同じ固定イメージ識別子、同じ通常尺設定で実行する。
-
-役割登録、固定入力検査、サービス起動は段階ごとに記録する。登録成功やイメージがホスト内にあることだけで、Docker での受信、10分の試合進行、完走を受入済みとしない。受入に必要な Windows ホストと Docker Desktop が利用できない環境では実機受入を行わず、未検証として扱う。
-
-## 今後追加する図の範囲
-
-別担当が追加する差分図は、既存の[Windows／Docker UDP 構成図](duck-development-udp.dio.svg)を複製せず、通常試合モードが増やす資源と責務だけを示す。Windows ホスト境界、Duck、既存 UDP 転送、CM4 共有ネットワーク名前空間、Game Controller、Crane、青側の試合役、AutoRef、記録役、実行専用証拠の関係を対象とする。上記の通常試合設定、固定入力検査、ビジョン／トラッカーの同一実行経路、`POST_GAME` までを矢印で示す。既存図にある UDP ポート・境界契約を再定義せず、未実装の処理に関数名を割り当てない。
-
-## 対象外
-
-- 既存 `--play-match` と `--windows-match-diagnostic` の動作・設定・出力。
-- PR #211 の既存差分、PR #212 の固定内容、コンテナ側標準試合の設定実装。
-- #217 の試合終了判定、#204 の配置・得点後処理。
-- 外部公開、認証、Docker 取得元検査、共有キャッシュ、権限、通信定義の履歴、CM4 準備条件の変更。
-- 本番ネットワーク構成への適用。
-
-## 固定起点の実装参照
-
-以下は設計の根拠として確認した固定起点の箇所であり、新経路の実装済み処理を意味しない。
-
-| 現行の根拠 | 固定コミットの参照 |
+| 使い道 | 専用モードで参照する固定入力 |
 | --- | --- |
-| 既存起動処理の標準試合・Windows診断の引数と排他条件 | [`Options.Parse`](https://github.com/ibis-ssl/Duck/blob/4e8e47c4459dafaba7e71916ffc3e8e504c53753/scripts/start-duck-simulation.cs#L1983-L2050) |
-| 準備計画で使用する固定入力 | [`FixedMatchDocker.StandardMatchImages`](https://github.com/ibis-ssl/Duck/blob/4e8e47c4459dafaba7e71916ffc3e8e504c53753/scripts/start-duck-simulation.cs#L2435-L2466)、[`FixedCm4TransportHelper.GetPreparationImages`](https://github.com/ibis-ssl/Duck/blob/4e8e47c4459dafaba7e71916ffc3e8e504c53753/scripts/start-duck-simulation.cs#L2262-L2265) |
-| Windows UDP 転送に必要なホスト・CM4・Docker Desktop 制約 | [`Program.cs` の制約検査](https://github.com/ibis-ssl/Duck/blob/4e8e47c4459dafaba7e71916ffc3e8e504c53753/Testing/Duck.Testing.AppHost/Program.cs#L723-L753)、[ホスト RuntimeHost 登録](https://github.com/ibis-ssl/Duck/blob/4e8e47c4459dafaba7e71916ffc3e8e504c53753/Testing/Duck.Testing.AppHost/Program.cs#L896-L942) |
-| `tigers-blue`、AutoRef、記録役の登録条件と試合引数 | [`BaseSimulationResourceRegistration`](https://github.com/ibis-ssl/Duck/blob/4e8e47c4459dafaba7e71916ffc3e8e504c53753/Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs#L330-L414) |
-| 現行 Windows 診断の実行識別子設定、固定イメージ照合、進行上限 | [`WindowsDevelopmentMatchInputs`](https://github.com/ibis-ssl/Duck/blob/4e8e47c4459dafaba7e71916ffc3e8e504c53753/Testing/Duck.Testing.AppHost/WindowsDevelopmentMatchInputs.cs#L14-L112)、[`WindowsDevelopmentMatch.ExecuteAsync`](https://github.com/ibis-ssl/Duck/blob/4e8e47c4459dafaba7e71916ffc3e8e504c53753/Testing/Duck.Testing.AppHost/WindowsDevelopmentMatch.cs#L64-L173) |
+| D1 の4役 | Windows 診断の `FixedImages` から `simulator`、`cm4-sim`、`game-controller`、`crane` を採る。Game Controller と Crane は標準 DCP の対応役と固定参照が異なる。 |
+| D2〜D4 | `StandardMatchImages` から `tigers-blue`、`autoref-tigers`、`ssl-log-recorder` を役割名で採る。 |
+| B1 の Linux 転送の構築 | 検査済み `Dockerfile` の `FROM` と `FixedImages` の `transfer-base` を照合する。生成した転送イメージの識別子も記録する。 |
+| 試合用の追加構築 | 実際に必要な入力を用途別に列挙する。AutoRef の記録補助を作る場合は同じ固定 AutoRef イメージを使う。Windows ホスト Duck や現行の Docker 構成 に不要な DCP 専用の基底や CM4 補助の構築入力は計画に含めない。 |
 
-提案した Windows 通常試合構成のサービス合成、専有設定の生成、同一実行の証拠、3連続受入は未実装である。これらの設計条件を実機確認済みとして扱わない。
+役割、用途、固定取得元、対象環境のダイジェスト、利用する参照を単一の計画から求める。同じ計画を起動処理の事前検査・取得と AppHost の資源登録・再照合、受入試行の取得と証拠に使う。AppHost は実際に登録したサービスと構築用の基底を計画と突き合わせ、起動後は所有するコンテナの使用イメージを確認する。不一致、未準備、Docker 実行環境の変更があれば停止する。 [固定入力と準備の実装](../scripts/start-duck-simulation.cs)・[Windows 診断の照合](Duck.Testing.AppHost/WindowsDevelopmentMatchInputs.cs)
+
+通常起動は、検査に合格した手元のイメージを再利用し、不足分だけを既存の承認手順で取得する。受入試行は毎回、上の計画で必要な全イメージを既存の固定取得・検査処理で実際に取得する。既に存在する場合も、承認済みの固定取得元への取得処理とその結果を記録する。Docker が既存の層を再利用した場合はその事実を記録する。手元での存在確認だけの試行は数えない。
+
+公式取得元の検査、固定ダイジェストと `linux/amd64` の照合、Docker の実行環境識別子、権限・認証、作業コピーと通信定義の検査を維持する。共有キャッシュの消去、暗黙の取得、外部公開を追加しない。
+
+## 受入試行の順序
+
+1. 試行ごとに空の別ディレクトリへ新たに `git clone` し、予定した固定コミットと通信定義を確認する。その作業コピーから成果物を構築する。構築自体が必要とする基底は先に固定取得・照合を行う。
+2. 試行用の取得手順で、必要な全イメージの取得結果、固定ダイジェスト、対象環境、取得後のイメージ識別子を記録する。同じ計画で設定と資源を作り、実行識別子を割り当てる。
+3. 同じ実行で Simulator の新しいビジョンが転送を経て Duck で復号され、Duck のトラッカーが選択 NIC、Windows の動的ループバック公開先、Linux 転送を経て Crane と Game Controller に受信されることを確認する。区間ごとに時刻と受信側の計数または復号結果を残す。Crane は製品側での受信を確認する。
+4. 青側の入力と参加、AutoRef の入力・登録・接続先、記録役の出力を同じ実行に結び付ける。試合事象が発生した場合は報告と応答を記録する。前後半の時計進行、休憩0秒の設定、30分以内の `POST_GAME` を Game Controller の状態と審判情報から確認する。
+5. 試合結果と記録を保存し、当該実行が所有する Windows プロセスと Docker 資源を既存の停止処理で片付け、残存がないことを確認する。中断や失敗でも所有範囲内の停止を行い、失敗段階を記録する。
+
+資源登録の検査では配置・既定値・設定先・名前空間・旧モードの回帰を確認する。取得記録、稼働中の識別子、受信、完走、後片付けはそれぞれ別の証拠で確認する。失敗、中断、欠測、別実行の証拠混在があれば連続数は0に戻る。同一実装コミット、同じ固定入力と通常尺で、異なる `StackId` と `RunId` を持つ3試行が手順1〜5を連続で満たせば合格とする。 [過去の実測記録](../reports/issue-128-windows-match-evidence.md)
