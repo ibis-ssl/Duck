@@ -43,6 +43,92 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Fact]
+    public async Task ComposeObservationSendsClockExpiryWhenScoresAreMissingButEndGameIsReady()
+    {
+        var calls = new List<string>();
+        var referee = new QueueRefereeCommandSource(calls,
+            NormalSecondHalfStop(100, null, null, 0), NormalSecondHalfStop(101, null, null, 0),
+            NormalSecondHalfStop(102, null, null, 0), NormalSecondHalfStop(103, null, null, 0),
+            NormalSecondHalfStop(104, null, null, 0), NormalSecondHalfStop(105, null, null, 0),
+            PostGamePacket(106, 10, 8), PostGamePacket(107, 10, 8));
+        var apiResponses = new Queue<string>([
+            LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
+            LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
+            LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
+            LifecycleApiJson("POST_GAME", "0s", 10, 8),
+        ]);
+        var client = CreateLifecycleClient(calls, apiResponses);
+        var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow");
+        var continuation = EndGameContinuation(blueScore: null, yellowScore: null);
+        var control = new ComposeBoundaryControlClient(continuation);
+        var fixture = new RefereeDriverFixture(
+            new NoCommandSource(), control, observations);
+
+        var result = await fixture.ContinueMatchUntilPostGameAsync(
+            new(Referee.Types.Command.NormalStart, 9, Stage: Referee.Types.Stage.NormalSecondHalf,
+                PacketTimestamp: 99), TimeSpan.FromSeconds(2), CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(RefereeMatchTerminationCause.ClockExpiry, result.Cause);
+        Assert.Equal([GameControllerContinueAction.EndGame], control.Actions);
+        Assert.True(control.ValidatedAfterInitialOutput);
+        Assert.Equal(4, calls.Count(call => call == "api"));
+    }
+
+    [Fact]
+    public async Task ComposeObservationDoesNotTreatRoundedZeroAsClockExpiryWhenUdpHasTimeLeft()
+    {
+        var calls = new List<string>();
+        var referee = new QueueRefereeCommandSource(calls,
+            NormalSecondHalfStop(100, 10, 8, 400_000), NormalSecondHalfStop(101, 10, 8, 400_000),
+            NormalSecondHalfStop(102, 10, 8, 400_000), NormalSecondHalfStop(103, 10, 8, 400_000),
+            NormalSecondHalfStop(104, 10, 8, 400_000), NormalSecondHalfStop(105, 10, 8, 400_000),
+            PostGamePacket(106, 10, 8), PostGamePacket(107, 10, 8));
+        var apiResponses = new Queue<string>([
+            LifecycleApiJson("NORMAL_SECOND_HALF", "0s", 10, 8),
+            LifecycleApiJson("NORMAL_SECOND_HALF", "0s", 10, 8),
+            LifecycleApiJson("NORMAL_SECOND_HALF", "0s", 10, 8),
+            LifecycleApiJson("POST_GAME", "0s", 10, 8),
+        ]);
+        var client = CreateLifecycleClient(calls, apiResponses);
+        var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow");
+        var control = new ComposeBoundaryControlClient(EndGameContinuation(10, 8));
+        var fixture = new RefereeDriverFixture(
+            new NoCommandSource(), control, observations);
+
+        var result = await fixture.ContinueMatchUntilPostGameAsync(
+            new(Referee.Types.Command.NormalStart, 9, Stage: Referee.Types.Stage.NormalSecondHalf,
+                PacketTimestamp: 99), TimeSpan.FromSeconds(2), CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(RefereeMatchTerminationCause.ScoreDifference, result.Cause);
+        Assert.Equal([GameControllerContinueAction.EndGame], control.Actions);
+        Assert.True(control.ValidatedAfterInitialOutput);
+    }
+
+    [Fact]
+    public async Task ComposeObservationDoesNotUseClockExceptionToBypassPresentScoreMismatch()
+    {
+        var calls = new List<string>();
+        var referee = new QueueRefereeCommandSource(calls,
+            NormalSecondHalfStop(100, 9, 8, 0), NormalSecondHalfStop(101, 9, 8, 0));
+        var client = CreateLifecycleClient(calls,
+            new Queue<string>([LifecycleApiJson("NORMAL_SECOND_HALF", "0s", 10, 8)]));
+        var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow");
+        var control = new ComposeBoundaryControlClient(EndGameContinuation(10, 8));
+        var fixture = new RefereeDriverFixture(
+            new NoCommandSource(), control, observations);
+
+        var result = await fixture.ContinueMatchUntilPostGameAsync(
+            new(Referee.Types.Command.NormalStart, 9, Stage: Referee.Types.Stage.NormalSecondHalf,
+                PacketTimestamp: 99), TimeSpan.FromMilliseconds(250), CancellationToken.None);
+
+        Assert.Equal(RefereeMatchTerminationCause.MaximumDuration, result.Cause);
+        Assert.Empty(control.Actions);
+        Assert.False(control.ValidatedAfterInitialOutput);
+    }
+
+    [Fact]
     public void CustomNormalHalfDurationKeepsOvertimeAndOriginalFixture()
     {
         var output = Directory.CreateTempSubdirectory("duck-windows-match-");
@@ -71,14 +157,113 @@ public sealed class WindowsDevelopmentMatchTests
     {
         private readonly Queue<RefereeCommandSnapshot> remaining = new(snapshots);
 
-        public ValueTask<RefereeCommandSnapshot> WaitForChangeAsync(
+        public async ValueTask<RefereeCommandSnapshot> WaitForChangeAsync(
             uint? previousCommandCounter, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (remaining.Count == 0)
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             var snapshot = remaining.Dequeue();
             calls.Add($"udp:{snapshot.PacketTimestamp}");
-            return ValueTask.FromResult(snapshot);
+            return snapshot;
         }
+    }
+
+    private static GameControllerStateClient CreateLifecycleClient(List<string> calls, Queue<string> apiResponses) =>
+        new(new Uri("ws://game-controller:8082/api/control"), (_, token) =>
+        {
+            token.ThrowIfCancellationRequested();
+            calls.Add("api");
+            return Task.FromResult<WebSocket>(new LifecycleWebSocket(apiResponses.Dequeue()));
+        });
+
+    private static RefereeCommandSnapshot NormalSecondHalfStop(
+        ulong timestamp, uint? blueScore, uint? yellowScore, long stageTimeLeftMicroseconds) =>
+        new(Referee.Types.Command.Stop, checked((uint)timestamp), "ibis-yellow",
+            Referee.Types.Stage.NormalSecondHalf, timestamp,
+            blueScore ?? 0, yellowScore ?? 0, StageTimeLeftMicroseconds: stageTimeLeftMicroseconds,
+            HasBlueTeamInfo: blueScore.HasValue, HasYellowTeamInfo: yellowScore.HasValue,
+            HasBlueScore: blueScore.HasValue, HasYellowScore: yellowScore.HasValue);
+
+    private static RefereeCommandSnapshot PostGamePacket(ulong timestamp, uint blueScore, uint yellowScore) =>
+        new(Referee.Types.Command.Stop, checked((uint)timestamp), "ibis-yellow",
+            Referee.Types.Stage.PostGame, timestamp, blueScore, yellowScore,
+            HasBlueTeamInfo: true, HasYellowTeamInfo: true, HasBlueScore: true, HasYellowScore: true);
+
+    private static string LifecycleApiJson(string stage, string stageTimeLeft, uint? blueScore, uint? yellowScore)
+    {
+        var matchState = new Dictionary<string, object?>
+        {
+            ["command"] = new { type = "STOP", forTeam = "UNKNOWN" },
+            ["gameState"] = new { type = "STOP" },
+            ["stage"] = stage,
+            ["stageTimeLeft"] = stageTimeLeft,
+        };
+        if (blueScore.HasValue || yellowScore.HasValue)
+        {
+            var teamState = new Dictionary<string, object>();
+            if (blueScore is { } blue)
+                teamState["BLUE"] = new { goals = blue };
+            if (yellowScore is { } yellow)
+                teamState["YELLOW"] = new { goals = yellow };
+            matchState["teamState"] = teamState;
+        }
+
+        return JsonSerializer.Serialize(new
+        {
+            matchState,
+            gcState = new
+            {
+                continueActions = new[]
+                {
+                    new { type = "END_GAME", forTeam = "UNKNOWN", state = "READY_MANUAL", continuationIssues = Array.Empty<string>() },
+                },
+            },
+        });
+    }
+
+    private static GameControllerContinuationState EndGameContinuation(uint? blueScore, uint? yellowScore) =>
+        new("Stop", "Stop", "NORMAL_SECOND_HALF", TimeSpan.Zero,
+            [new("END_GAME", "UNKNOWN", "READY_MANUAL", HasContinuationIssues: false)],
+            BlueScore: blueScore, YellowScore: yellowScore);
+
+    private sealed class ComposeBoundaryControlClient(GameControllerContinuationState continuation)
+        : IGameControllerControlClient
+    {
+        public List<GameControllerContinueAction> Actions { get; } = [];
+        public bool ValidatedAfterInitialOutput { get; private set; }
+
+        public Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult<GameControllerContinuationState?>(continuation);
+        }
+
+        public Task SendContinueActionAsync(GameControllerContinueAction action, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Actions.Add(action);
+            return Task.CompletedTask;
+        }
+
+        public async Task<bool> SendContinueActionAsync(
+            GameControllerContinueAction action,
+            Func<CancellationToken, Task<bool>> validateAfterInitialOutput,
+            CancellationToken cancellationToken)
+        {
+            ValidatedAfterInitialOutput = true;
+            if (!await validateAfterInitialOutput(cancellationToken))
+                return false;
+            Actions.Add(action);
+            return true;
+        }
+    }
+
+    private sealed class NoCommandSource : IRefereeCommandSource
+    {
+        public ValueTask<RefereeCommandSnapshot> WaitForChangeAsync(
+            uint? previousCommandCounter, CancellationToken cancellationToken) =>
+            ValueTask.FromException<RefereeCommandSnapshot>(new InvalidOperationException("Unused by lifecycle fixture."));
     }
 
     private sealed class LifecycleWebSocket(string json) : WebSocket
