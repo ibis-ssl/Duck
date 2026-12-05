@@ -14,7 +14,7 @@
 | ロボット・ボールの追跡とカメラ統合 | [推定処理](Details/tracker-architecture-estimation.md) |
 | イベントの検出と配信順 | [イベントの検出と配信](Details/tracker-architecture-events.md) |
 | 表示、受け入れ条件、テスト | [検証](Details/tracker-architecture-verification.md) |
-| 更新、確定、境界条件の設計 | [追跡エンジン詳細](Details/tracker-core-engine-detail-design.md) |
+| 更新、確定、境界条件の設計 | [追跡処理の詳細](Details/tracker-core-engine-detail-design.md) |
 
 詳細設計で使う編集可能な図は [`Figures/`](Figures/) にあります。図は各文書からも参照できます。
 
