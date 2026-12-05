@@ -115,32 +115,32 @@ dotnet run --file scripts/start-duck-simulation.cs -- --persistent --stack-id du
 dotnet run --file scripts/start-duck-simulation.cs -- --stop-persistent --stack-id duck-local-dev
 ```
 
-`--host-runtime` は引数なしと同じ Windows 標準構成を選びます。経路と製品の配置は [開発用 UDP 転送設計図](duck-development-udp-design.md) を参照してください。`Testing:Compose:StandardBaseEnabled=false` を明示した従来の DCP 経路と `comparison` / `match` には CM4 関連処理が残ります。
+引数なしと `--host-runtime` は従来どおり Windows の `base` 構成を選びます。青 TIGERs と AutoRef を含む標準 match は `--play-match` で起動します。Windows RuntimeHost の通信診断は `--windows-match-diagnostic` で明示します。経路と製品の配置は [開発用 UDP 転送設計図](duck-development-udp-design.md) を参照してください。
 
-### Windows の試合を自動確認
-[Windows の前提条件](#windows-の前提条件)を満たした端末で、次の1コマンドを実行します。Git、.NET 10 SDK、Docker Desktop、WSL は事前に用意してください。固定通信定義の検査と安全な手元からの準備、依存関係の復元、発行とビルド、所有資源の起動・停止は起動ツールが行います。不足する固定通信定義のデータや固定イメージの外部取得、開発環境の導入や設定の変更は自動では行いません。
-
-変更のない checkout、起動済みの Docker Desktop の `desktop-linux`、および [固定５参照](duck-development-udp-design.md#windows-標準起動での試合確認) が揃った環境で、リポジトリの最上位から実行します。
+### Windows の標準 match を起動
+[Windows の前提条件](#windows-の前提条件)を満たした端末で、Git、.NET 10 SDK、起動済みの Docker Desktop / WSL を用意し、リポジトリの最上位から次の1コマンドを実行します。
 
 ```powershell
 dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 ```
 
-起動ツールは Proto の既存検査を通し、AppHost は固定イメージのローカル ID・digest・Linux amd64 を照合してから起動します。不足した場合は準備失敗として終了します。固定コンテナのイメージはローカルのものを使い、転送イメージは固定ベースからこの Compose プロジェクトで生成します。
+この標準 match は `Testing:Mode=match` で、青 TIGERs、TIGERs AutoRef、SSL log recorder、match controller を含みます。Windows RuntimeHost の通信診断モードとは別です。必須の TIGERs または AutoRef service が設定から欠けている場合は、試合の resource を開始する前に停止します。
 
-初回に固定入力が不足している場合は、以下の指定で、公式配布元から不足する固定通信定義2件と標準イメージ5件を準備して試合へ進めます。
+`--play-match` だけで起動できます。起動ツールは固定 Proto と Docker イメージを読み取り点検し、不足分だけを固定 URL・コミット・digest から取得します。AutoRef の Java agent は固定 AutoRef linux/amd64 イメージ内の JDK で生成します。ソースは読み取り専用、生成先は AppHost の `obj/Debug/net10.0` です。既存の一致する生成物は再利用します。生成に失敗しても一時出力だけを破棄し、既存の生成物を残して再実行できます。準備済みの入力は再取得しません。`--prepare-missing` などの追加指定、手動の生成・コピー、ホストの Java は不要です。固定入力の不一致または取得失敗は理由を表示して試合開始前に停止します。
+
+画像計画は AppHost の実際の `match` resource 登録と固定 image lock に対応します。そこには Simulator、CM4 simulator、Game Controller、Crane、TIGERs、AutoRef、SSL log recorder の7サービスがあり、RuntimeHost と RefereeDriver の Dockerfile 基底イメージ2件も含みます。診断構成向けの転送 image を標準 match に加えて取得することはありません。タグを別版へ置き換えず、Linux/amd64 digest を照合します。
+
+Dockerfile とサービス構成から読む設定を含む詳細は [AppHost の match plan](Duck.Testing.AppHost/Program.cs) と [固定 image lock](Duck.Testing.AppHost/linux-image-lock.json) を参照してください。
+
+### Windows RuntimeHost の診断
+
+標準 match と混同しない診断用の Windows RuntimeHost セッションは、明示して以下を実行します。
 
 ```powershell
-dotnet run --file scripts/start-duck-simulation.cs -- --play-match --prepare-missing
+dotnet run --file scripts/start-duck-simulation.cs -- --windows-match-diagnostic
 ```
 
-この指定で準備モードを選びます。書き込み前に Proto とイメージを読み取り検査し、不足分の取得元、固定版、配置先を表示します。対話端末で `OK` を入力すると計画を再検査して準備を始めます。承認直後の再検査で計画変更を検出した場合は、その計画で準備を続けず停止し、対話端末から再実行するよう案内します。承認後に不足がゼロになった場合は今回の起動を止め、再実行を案内します。最初から入力が揃っていれば確認を省きます。
-
-Proto 準備後（Proto 準備がない場合も Docker 取得前）、固定イメージの取得を始める直前と各 pull の直前に Proto の状態と Docker 計画を読み直します。その時点で変更を検出した場合は、新たなイメージ取得を始めず停止します。この照合は他プロセスによる書き換えを排他するものではなく、照合直後に起きる外部変更との競合や、すでに完了した準備の取り消しは保証しません。
-
-取得前に AppHost の実効イメージタグを固定値と照合し、同じ値を AppHost に渡します。ローカルの appsettings やコンテンツルート上書きで実効値を確定できない場合は停止します。各 pull の直前に残りの不足・タグ・固定参照を再照合し、準備完了後は Proto と Docker を読み取り専用で再検査し、Docker 参照は今回取得した固定参照の追加だけを許します。設定ディレクトリを列挙できなければ、対象パスを表示して準備前に停止します。拒否、入力終了、非対話時は案内を表示して停止します。固定通信定義は公式 HTTPS URL と固定コミット、イメージは固定ダイジェストと Linux/amd64 で照合します。正しい手元の入力を再利用し、既存の作業コピーやタグを保護します。不一致、検査不能、取得失敗があれば起動前に停止します。標準5件の配布情報の照合と、この構成での実機試合の完走は別の受入項目です。
-
-前後半は既定で各45秒です。 `--play-match --half-seconds 60` のように指定すると、前後半を同じ秒数へ変更します。指定範囲は1から148秒までの整数です。試合の打ち切り上限5分は別の条件であり、変更しません。通信の確認後、初回キックオフ操作から 10 秒の間に審判の `NORMAL_START`、Game Controller の `RUNNING`、前半時計の減少を確認します。その後も試合を進め、`POST_GAME` と終了後の再受信を確認してから成功とします。最大試合時間は５分です。終了結果と検証に使ったサンプルは `artifacts/duck-simulation/<run-id>/windows-match-result.json` に残ります。同じ場所に起動条件と AppHost ログが残ります。中断には同じ端末の `Ctrl+C` を使います。
+診断試合の前後半は既定で各45秒です。 `--windows-match-diagnostic --half-seconds 60` のように指定すると、前後半を同じ秒数へ変更します。指定範囲は1から148秒までの整数です。試合の打ち切り上限5分は別の条件であり、変更しません。通信の確認後、初回キックオフ操作から 10 秒の間に審判の `NORMAL_START`、Game Controller の `RUNNING`、前半時計の減少を確認します。その後も試合を進め、`POST_GAME` と終了後の再受信を確認してから成功とします。最大試合時間は５分です。終了結果と検証に使ったサンプルは `artifacts/duck-simulation/<run-id>/windows-match-result.json` に残ります。同じ場所に起動条件と AppHost ログが残ります。中断には同じ端末の `Ctrl+C` を使います。
 
 フル試合 CI は候補コミットのブランチを指定し、`.NET tests` の手動実行で `mode=match` と `require_full_match=true` を選びます。`ASPIRE full-stack Linux acceptance` の完了と、試合 artifact の `status=passed`、`fullMatchPassed=true`、`initialKickoff`、`inPlayProgress` を確認します。Linux では正常キックオフ後に前半時計が進んだ二点を確認し、`MATCH_TRANSITION` の `in_play_progress` に時計の値を記録します。時間切れと、試合ジョブの省略は完走の条件を満たしません。この CI の試合構成は Linux 上のフルスタックです。Windows と Docker Desktop 間の実通信は Windows 実機の実行記録で確認します。
 
@@ -153,9 +153,9 @@ CM4 補助プログラムの要否は、起動経路とモードで決まりま�
 | 補助ファイル | 用途と必要なモード | このリポジトリでの準備 |
 | --- | --- | --- |
 | `cm4-transport-control` | 旧 DCP の `base`／`comparison` で CM4 simulator を使う場合と、旧 DCP の `match` で必要な Linux x64 補助プログラムです。 | 旧 DCP の `base`／`comparison` で `rvo2` を使う場合は不要です。GitHub Actions は Ubuntu 上で必要な場合に生成します。共有ネットワーク名前空間構成では使いません。 |
-| `autoref-game-log-agent.jar` | `match` の AutoRef コンテナに付ける Java エージェントです。AutoRef のモジュールが有効になった後、既存の `GameLogRecorder` を開始します。 | `scripts/build_autoref_game_log_agent.sh` が `javac --release 17` と `jar` で作ります。GitHub Actions は Ubuntu 上でこのスクリプトを実行してから AppHost をビルドします。AppHost のビルド・発行は既存ファイルのコピーだけです。 |
+| `autoref-game-log-agent.jar` | `match` の AutoRef コンテナに付ける Java エージェントです。AutoRef のモジュールが有効になった後、既存の `GameLogRecorder` を開始します。 | `--play-match` は固定 AutoRef linux/amd64 イメージ内の JDK 25 で生成してから AppHost をビルドします。GitHub Actions は `scripts/build_autoref_game_log_agent.sh` と Ubuntu の `javac --release 17` を使います。AppHost のビルド・発行は既存ファイルのコピーだけです。 |
 
-コピー元は AppHost プロジェクトの `$(IntermediateOutputPath)` です。上記の `Debug` 手順と CI では `Testing/Duck.Testing.AppHost/obj/Debug/net10.0` に準備し、ビルド時に `bin/Debug/net10.0` へコピーされます。`Release` など別の構成では中間出力先も変わります。いずれもファイルが存在する場合だけコピーする設定で、欠落していてもビルド時には生成しません。起動時に必要なモードを選ぶと、ファイルがないためリソースの起動に失敗します。
+コピー元は AppHost プロジェクトの `$(IntermediateOutputPath)` です。`--play-match` と CI は `Testing/Duck.Testing.AppHost/obj/Debug/net10.0` に準備し、ビルド時に `bin/Debug/net10.0` へコピーされます。`Release` など別の構成では中間出力先も変わります。AppHost のビルド自体はファイルが存在する場合だけコピーし、欠落していても生成しません。直接起動する場合は事前に準備してください。
 
 一方、Crane の起動を補助する `crane-launch-overlay` は AppHost のビルドで Linux x64 向けに自動発行されます。この処理は CM4 補助プログラムや Java エージェントの生成を含みません。
 
@@ -180,7 +180,7 @@ AppHost が異常終了したときは、端末に表示された起動ツール
 
 PR #135 で検討した旧 DCP での実現方式は採用していません。現行の Docker Compose では、CM4 を共有ネットワーク名前空間の起点とする方式を採用しています。失敗の実測記録と Docker 構成に関する仮説は分けて保持し、Docker 資源作成失敗の実測はありません。レビュー時に案として挙がった模擬器の応答先 `127.0.0.1`、機体制御側の指令 `12345/UDP`・設定 `12350/UDP`・応答用一斉送信、DCP 成立条件の再評価、I81-07H 重複見出しの整理は当時の記録であり、現在の構成や新しい実測の根拠にはしません（[PR #135 通常レビューの4件](https://github.com/ibis-ssl/Duck/pull/135#issuecomment-6997075946)）。
 
-Windows で `match` の準備操作を減らすには、Linux 補助プログラムを Docker Desktop の Linux コンテナで生成し、Java 17 でエージェントを作って AppHost のビルド前に配置・検証する PowerShell 準備スクリプトを追加する案があります。現在その自動化はありません。
+Windows の標準 match は `--play-match` が不足する固定入力と Java エージェントを準備してから AppHost をビルドします。追加の PowerShell 準備スクリプトや利用者による生成物のコピーは不要です。
 
 関連する実装・検証記録は [Aspire シミュレーションテスト環境](../Tracker/Design/Testing/aspire-simulation-test-environment.md) と [課題 49 のフォローアップ記録](../Tracker/Design/Testing/issue49-kickoff-api-phase-followup.md)を参照してください。
 

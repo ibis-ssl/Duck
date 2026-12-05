@@ -52,7 +52,7 @@ static class Launcher
             var gitEnvironment = CreateRestrictedGitEnvironment();
             string? preparedEngineId = null;
             string[] appHostArguments = [];
-            if (options.PrepareMissing)
+            if (options.PrepareMissing || options.StandardMatch)
             {
                 FixedMatchDocker.ImageSettings? settings = null;
                 async Task<(int, string, string)> RunDocker(string[] arguments) =>
@@ -61,14 +61,18 @@ static class Launcher
                 {
                     settings = FixedMatchDocker.ResolveLauncherImageSettings(root,
                         Environment.GetEnvironmentVariables().Cast<System.Collections.DictionaryEntry>()
-                            .Select(entry => new KeyValuePair<string, string?>((string)entry.Key, (string?)entry.Value)));
+                            .Select(entry => new KeyValuePair<string, string?>((string)entry.Key, (string?)entry.Value)),
+                        standardMatch: options.StandardMatch);
                     var protoPlan = await InspectProtoPreparationReadOnlyPlanAsync(root, gitEnvironment);
-                    FixedMatchDocker.VerifyTransferDockerfile(Path.Combine(root, TransferProjectDirectory));
+                    if (!options.StandardMatch)
+                        FixedMatchDocker.VerifyTransferDockerfile(Path.Combine(root, TransferProjectDirectory));
                     var activeContext = await CaptureAsync(docker, ["context", "show"], root, null);
                     if (activeContext.ExitCode != 0 || activeContext.Stdout.Trim() != FixedMatchDocker.DockerContext)
                         throw new InvalidOperationException($"Select Docker Desktop '{FixedMatchDocker.DockerContext}' and retry. {activeContext.Stderr.Trim()}");
                     return new(protoPlan.MissingStores.ToArray(),
-                        await FixedMatchDocker.InspectAsync(RunDocker))
+                        await FixedMatchDocker.InspectAsync(RunDocker, images: options.StandardMatch
+                            ? FixedMatchDocker.StandardMatchImages
+                            : FixedMatchDocker.FixedImages))
                     { LocalWorkingCopies = protoPlan.LocalWorkingCopies.ToArray() };
                 }
 
@@ -81,16 +85,19 @@ static class Launcher
                         var currentProto = await InspectProtoPreparationReadOnlyPlanAsync(root, gitEnvironment);
                         if (currentProto.MissingStores.Count != 0 || currentProto.LocalWorkingCopies.Count != 0)
                             throw new InvalidOperationException("Proto inputs changed before the next Docker image pull. No further Docker images were acquired.");
-                    }),
-                    () => Console.IsInputRedirected, Console.ReadLine, Console.WriteLine);
-                appHostArguments = settings!.CreateAppHostArguments();
+                    }, images: options.StandardMatch ? FixedMatchDocker.StandardMatchImages : FixedMatchDocker.FixedImages),
+                    () => Console.IsInputRedirected, Console.ReadLine, Console.WriteLine, options.StandardMatch);
+                appHostArguments = settings!.CreateAppHostArguments(options.StandardMatch);
+                if (options.StandardMatch)
+                    await FixedAutoRefGameLogAgent.EnsureAsync(root, arguments =>
+                        CaptureAsync(docker, ["--context", FixedMatchDocker.DockerContext, .. arguments], root, null));
             }
             else
                 await PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment);
-            var sourceCommit = options.PlayMatch
+            var sourceCommit = options.PlayMatch || options.WindowsMatchDiagnostic
                 ? (await RunGitAsync(root, gitEnvironment, "rev-parse", "HEAD")).Trim()
                 : null;
-            if (options.PlayMatch &&
+            if ((options.PlayMatch || options.WindowsMatchDiagnostic) &&
                 !string.IsNullOrWhiteSpace(await RunGitAsync(root, gitEnvironment, "status", "--porcelain", "--untracked-files=normal")))
                 throw new InvalidOperationException("--play-match requires a clean checkout so the recorded commit identifies the source.");
 
@@ -98,7 +105,7 @@ static class Launcher
             ValidateStackId(stackId);
             var runId = stackId;
             var lifetime = options.Persistent ? "persistent" : "session";
-            var mode = options.HostRuntime ? "base-host-runtime" : "base-helper-free-compose";
+            var mode = options.StandardMatch ? "match" : options.HostRuntime ? "base-host-runtime" : "base-helper-free-compose";
             var artifactDirectory = Path.Combine(root, "artifacts", "duck-simulation", stackId);
             Directory.CreateDirectory(artifactDirectory);
             var launchId = $"{DateTime.UtcNow:yyyyMMddTHHmmssfffZ}-{Guid.NewGuid():N}";
@@ -110,28 +117,35 @@ static class Launcher
             [
                 $"mode={lifetime}", $"stack_id={stackId}", $"run_id={runId}",
                 $"started_at_utc={DateTime.UtcNow:O}", $"testing_mode={mode}",
-                $"game_controller_ui={(options.PlayMatch ? "automated" : "manual")}",
+                $"game_controller_ui={(options.PlayMatch || options.WindowsMatchDiagnostic ? "automated" : "manual")}",
             ];
             await File.WriteAllLinesAsync(Path.Combine(artifactDirectory, $"startup-mode-{launchId}.txt"), startupLines, new UTF8Encoding(false));
-            if (options.PlayMatch)
-                await File.AppendAllLinesAsync(Path.Combine(artifactDirectory, $"startup-mode-{launchId}.txt"),
-                    [$"source_commit={sourceCommit}", $"match_half_seconds={options.HalfSeconds}", "match_maximum_duration_seconds=300",
-                        .. RequiredProtoSubmodules.Select(submodule => $"proto_{submodule.Name}={submodule.Commit}")]);
+            if (options.PlayMatch || options.WindowsMatchDiagnostic)
+            {
+                var matchStartupLines = new List<string> { $"source_commit={sourceCommit}" };
+                if (options.WindowsMatchDiagnostic)
+                    matchStartupLines.AddRange([$"match_half_seconds={options.HalfSeconds}", "match_maximum_duration_seconds=300"]);
+                matchStartupLines.AddRange(RequiredProtoSubmodules.Select(submodule => $"proto_{submodule.Name}={submodule.Commit}"));
+                await File.AppendAllLinesAsync(Path.Combine(artifactDirectory, $"startup-mode-{launchId}.txt"), matchStartupLines);
+            }
 
             var appHostProject = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "Duck.Testing.AppHost.csproj");
             var appHostExe = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0", "Duck.Testing.AppHost.exe");
             var environment = new Dictionary<string, string?>
             {
-                ["Testing__Mode"] = "base", ["Testing__MatchReadinessOnly"] = "false",
+                ["Testing__Mode"] = options.StandardMatch ? "match" : "base", ["Testing__MatchReadinessOnly"] = "false",
                 ["Testing__RuntimeHostOnWindows"] = options.HostRuntime ? "true" : null,
                 ["Testing__Compose__DevelopmentUdpTransfer"] = options.HostRuntime ? "true" : null,
-                ["Testing__Compose__PullMissingImages"] = options.PlayMatch ? "false" : "true",
-                ["Testing__WindowsMatch__ResultDirectory"] = options.PlayMatch ? artifactDirectory : null,
+                ["Testing__Compose__PullMissingImages"] = options.WindowsMatchDiagnostic || options.StandardMatch ? "false" : "true",
+                ["Testing__Match__RequirePreparedInputs"] = options.StandardMatch ? "true" : null,
+                ["Testing__Match__NeverPullExternalImages"] = options.StandardMatch ? "true" : null,
+                ["MatchController__RequireInPlayProgress"] = options.StandardMatch ? "true" : null,
+                ["Testing__WindowsMatch__ResultDirectory"] = options.WindowsMatchDiagnostic ? artifactDirectory : null,
                 ["Testing__WindowsMatch__PrepareMissing"] = options.PrepareMissing ? "true" : "false",
-                ["Testing__WindowsMatch__SourceCommit"] = sourceCommit,
-                ["Testing__WindowsMatch__HalfSeconds"] = options.PlayMatch ? options.HalfSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
-                ["Testing__Compose__StandardBaseEnabled"] = options.HostRuntime ? null : "true",
-                ["Testing__Crane__Planner"] = "visibility_graph",
+                ["Testing__WindowsMatch__SourceCommit"] = options.WindowsMatchDiagnostic ? sourceCommit : null,
+                ["Testing__WindowsMatch__HalfSeconds"] = options.WindowsMatchDiagnostic ? options.HalfSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
+                ["Testing__Compose__StandardBaseEnabled"] = options.StandardMatch || options.HostRuntime ? null : "true",
+                ["Testing__Crane__Planner"] = options.StandardMatch ? "rvo2" : "visibility_graph",
                 ["Testing__ContainerMode"] = "true",
                 ["RefereeDriver__Enabled"] = "false",
                 ["Testing__IdentityControl__DesktopBridgeEnabled"] = "true",
@@ -156,6 +170,12 @@ static class Launcher
                 : "Tracker/Tracker.RuntimeHost/Tracker.RuntimeHost.csproj";
             await RunCheckedAsync(dotnet, ["publish", publishProject, "--configuration", "Release", "-m:1", "/nr:false"],
                 root, environment, $"Publish {publishProject}");
+            if (options.StandardMatch)
+            {
+                const string refereePublishProject = "Testing/Duck.Testing.RefereeDriver.Host/Duck.Testing.RefereeDriver.Host.csproj";
+                await RunCheckedAsync(dotnet, ["publish", refereePublishProject, "--configuration", "Release", "-m:1", "/nr:false"],
+                    root, environment, $"Publish {refereePublishProject}");
+            }
 
             var appHostBuildArguments = new List<string> { "build", appHostProject, "--configuration", "Debug", "-m:1", "/nr:false" };
             if (options.HostRuntime)
@@ -179,9 +199,11 @@ static class Launcher
                 if (!File.Exists(Path.Combine(root, path))) throw new InvalidOperationException($"Startup preparation did not produce required asset '{path}'.");
 
             Console.WriteLine($"Starting Duck {mode} simulation stack '{stackId}' ({lifetime} lifetime).");
-            Console.WriteLine(options.PlayMatch
-                ? "AppHost will check the local fixed images and run the match through POST_GAME."
-                : "Docker context and Engine ID are resolved by AppHost; match settings and browser actions remain manual.");
+            Console.WriteLine(options.StandardMatch
+                ? "AppHost will start the standard match with blue TIGERs, AutoRef, the log recorder, and match controller."
+                : options.WindowsMatchDiagnostic
+                    ? "AppHost will check the local fixed images and run the diagnostic match through POST_GAME."
+                    : "Docker context and Engine ID are resolved by AppHost; match settings and browser actions remain manual.");
             var logPath = Path.Combine(artifactDirectory, $"apphost-{launchId}.stdout-stderr.log");
             environment["DUCK_LAUNCHER_REDIRECTED_OUTPUT"] = "1";
             var exit = await RunLoggedAsync(appHostExe, appHostArguments, root, environment, logPath,
@@ -387,9 +409,9 @@ static class Launcher
 
     internal static async Task<string> PrepareMatchInputsAsync(Func<Task<MatchPreparationPlan>> inspect,
         Func<MatchPreparationPlan, Task> prepareProto, Func<FixedMatchDocker.Inspection, Task> acquireDocker,
-        Func<bool> isInputRedirected, Func<string?> readLine, Action<string> writeLine)
+        Func<bool> isInputRedirected, Func<string?> readLine, Action<string> writeLine, bool standardMatch = false)
     {
-        var plan = await ConfirmMatchPreparationAsync(inspect, isInputRedirected, readLine, writeLine);
+        var plan = await ConfirmMatchPreparationAsync(inspect, isInputRedirected, readLine, writeLine, standardMatch);
         if (plan.Proto.Length > 0 || plan.LocalWorkingCopies.Length > 0)
             await prepareProto(plan);
         if (plan.Docker.Missing.Length > 0)
@@ -413,15 +435,28 @@ static class Launcher
     }
 
     private static async Task<MatchPreparationPlan> ConfirmMatchPreparationAsync(
-        Func<Task<MatchPreparationPlan>> inspect, Func<bool> isInputRedirected, Func<string?> readLine, Action<string> writeLine)
+        Func<Task<MatchPreparationPlan>> inspect, Func<bool> isInputRedirected, Func<string?> readLine, Action<string> writeLine,
+        bool standardMatch)
     {
-        const string retry = "Rerun in an interactive terminal: dotnet run --file scripts/start-duck-simulation.cs -- --play-match --prepare-missing";
+        var retry = standardMatch
+            ? "Rerun in an interactive terminal: dotnet run --file scripts/start-duck-simulation.cs -- --play-match"
+            : "Rerun in an interactive terminal: dotnet run --file scripts/start-duck-simulation.cs -- --windows-match-diagnostic --prepare-missing";
         var plan = await inspect();
         if (plan.Proto.Length == 0 && plan.LocalWorkingCopies.Length == 0 && plan.Docker.Missing.Length == 0)
         {
             var current = await inspect();
             if (!SameMatchPreparationPlan(plan, current))
                 throw new InvalidOperationException($"The complete preparation plan changed during read-only inspection. No inputs have been acquired. {retry}");
+            return current;
+        }
+
+        // Standard match inputs are acquired automatically by --play-match. The two
+        // inspections above still ensure that the exact read-only plan did not drift.
+        if (standardMatch)
+        {
+            var current = await inspect();
+            if (!SameMatchPreparationPlan(plan, current))
+                throw new InvalidOperationException($"The fixed match preparation plan changed during inspection. No inputs have been acquired. {retry}");
             return current;
         }
 
@@ -1938,7 +1973,7 @@ static class Launcher
     /// <param name="StopPersistent">保持中の Docker スタックを停止する場合は <see langword="true"/> です。</param>
     /// <param name="HostRuntime">RuntimeHost を Windows ホスト上で実行する場合は <see langword="true"/> です。</param>
     /// <param name="StackId">スタックを識別する ID です。</param>
-    internal sealed record Options(bool Persistent, bool StopPersistent, bool HostRuntime, string StackId, bool PlayMatch = false, int HalfSeconds = 45, bool PrepareMissing = false)
+    internal sealed record Options(bool Persistent, bool StopPersistent, bool HostRuntime, string StackId, bool PlayMatch = false, int HalfSeconds = 45, bool PrepareMissing = false, bool StandardMatch = false, bool WindowsMatchDiagnostic = false)
     {
         /// <summary>コマンドライン引数を検証し、起動オプションに変換します。</summary>
         /// <param name="args">起動モードやスタック ID を指定する引数です。</param>
@@ -1951,6 +1986,7 @@ static class Launcher
             var explicitHostRuntime = false;
             var helperFreeCompose = false;
             var playMatch = false;
+            var windowsMatchDiagnostic = false;
             var prepareMissing = false;
             int? halfSeconds = null;
             string? id = null;
@@ -1963,6 +1999,7 @@ static class Launcher
                     case "--host-runtime": explicitHostRuntime = true; break;
                     case "--helper-free-compose": helperFreeCompose = true; break;
                     case "--play-match": playMatch = true; break;
+                    case "--windows-match-diagnostic": windowsMatchDiagnostic = true; break;
                     case "--prepare-missing": prepareMissing = true; break;
                     case "--half-seconds":
                         if (halfSeconds is not null || ++i >= args.Length ||
@@ -1975,11 +2012,13 @@ static class Launcher
                     case "-h":
                         Console.WriteLine("""
                             Usage: dotnet run --file scripts/start-duck-simulation.cs [-- OPTIONS]
-                              No options, --host-runtime     Windows native RuntimeHost with development UDP transfer
+                              No options                       Windows native RuntimeHost base simulation
+                              --host-runtime                   Windows native RuntimeHost base simulation
                               --helper-free-compose          Run RuntimeHost inside Docker for this session
-                              --play-match                   Play and verify one Windows RuntimeHost match
-                              --prepare-missing              Prepare missing pinned match inputs (--play-match only)
-                              --half-seconds N               Normal half seconds (1-148, default 45; --play-match only)
+                              --play-match                   Standard match; prepare missing fixed inputs as needed
+                              --windows-match-diagnostic     Diagnose one Windows RuntimeHost match
+                              --prepare-missing              Prepare missing pinned inputs (--windows-match-diagnostic only)
+                              --half-seconds N               Diagnostic half seconds (1-148, default 45)
                               --persistent [--stack-id ID]   Keep the Docker RuntimeHost stack after exit
                               --stop-persistent --stack-id ID
                             """);
@@ -1993,12 +2032,86 @@ static class Launcher
                 throw new ArgumentException("--host-runtime cannot be combined with --helper-free-compose, --persistent, or --stop-persistent.");
             if (stop && id is null) throw new ArgumentException("--stop-persistent requires an explicit --stack-id.");
             if (id is not null) ValidateStackId(id);
-            var hostRuntime = !helperFreeCompose && !persistent && !stop;
-            if (prepareMissing && !playMatch) throw new ArgumentException("--prepare-missing requires --play-match.");
-            if (halfSeconds is not null && !playMatch) throw new ArgumentException("--half-seconds requires --play-match.");
-            if (playMatch && !hostRuntime)
-                throw new ArgumentException("--play-match requires the Windows native RuntimeHost session.");
-            return new Options(persistent, stop, hostRuntime, id ?? "duck-local-development", playMatch, halfSeconds ?? 45, prepareMissing);
+            if ((playMatch || windowsMatchDiagnostic) && (explicitHostRuntime || helperFreeCompose || persistent || stop))
+                throw new ArgumentException("Match modes cannot be combined with base RuntimeHost, helper-free Compose, persistent, or stop options.");
+            var standardMatch = playMatch;
+            var hostRuntime = !standardMatch && !helperFreeCompose && !persistent && !stop;
+            if (prepareMissing && !windowsMatchDiagnostic) throw new ArgumentException("--prepare-missing requires --windows-match-diagnostic.");
+            if (halfSeconds is not null && !windowsMatchDiagnostic) throw new ArgumentException("--half-seconds requires --windows-match-diagnostic.");
+            return new Options(persistent, stop, hostRuntime, id ?? "duck-local-development", playMatch, halfSeconds ?? 45, prepareMissing, standardMatch, windowsMatchDiagnostic);
+        }
+    }
+}
+
+/// <summary>Builds the AutoRef Java helper with the already-pinned AutoRef image's JDK.</summary>
+internal static class FixedAutoRefGameLogAgent
+{
+    internal const string Image = "tigersmannheim/auto-referee@sha256:96dd8417c1fcf4025ee0a20c8210954068440991989587b68ecdea7d27db6b3d";
+    private const string PlatformDigest = "sha256:96dd8417c1fcf4025ee0a20c8210954068440991989587b68ecdea7d27db6b3d";
+    private const string AgentRelativePath = "Testing/Duck.Testing.AppHost/AutoRefGameLogAgent/AutoRefGameLogAgent.java";
+
+    internal static async Task EnsureAsync(string root,
+        Func<string[], Task<(int ExitCode, string Stdout, string Stderr)>> run)
+    {
+        var source = Path.Combine(root, AgentRelativePath.Replace('/', Path.DirectorySeparatorChar));
+        var outputDirectory = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "obj", "Debug", "net10.0");
+        Directory.CreateDirectory(outputDirectory);
+        var target = Path.Combine(outputDirectory, "autoref-game-log-agent.jar");
+        var stamp = target + ".inputs.sha256";
+        var inputHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(source))) + "\n" + Image + "\n" + PlatformDigest))).ToLowerInvariant();
+        if (File.Exists(target) && File.Exists(stamp))
+        {
+            var cached = (await File.ReadAllLinesAsync(stamp)).Select(line => line.Trim()).ToArray();
+            var jarHash = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(target))).ToLowerInvariant();
+            if (new FileInfo(target).Length > 0 && cached.Length == 2 && cached[0] == inputHash && cached[1] == jarHash)
+                return;
+        }
+
+        var staging = Path.Combine(outputDirectory, $".autoref-agent-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(staging);
+        var completedJar = Path.Combine(staging, "autoref-game-log-agent.jar");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(staging, "classes"));
+            await File.WriteAllTextAsync(Path.Combine(staging, "manifest.mf"),
+                "Premain-Class: edu.ibis.duck.autoref.AutoRefGameLogAgent\nCan-Redefine-Classes: false\n\n", new UTF8Encoding(false));
+            var sourceMount = $"type=bind,source={source},target=/src/AutoRefGameLogAgent.java,readonly";
+            var outputMount = $"type=bind,source={staging},target=/out";
+            async Task Check(string step, params string[] args)
+            {
+                var result = await run(args);
+                if (result.ExitCode != 0)
+                    throw new InvalidOperationException($"AutoRef helper {step} failed ({result.ExitCode}): {result.Stderr.Trim()} {result.Stdout.Trim()}".Trim());
+            }
+            await Check("compile", "run", "--rm", "--platform=linux/amd64", "--network=none", "--read-only",
+                "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m", "--mount", sourceMount, "--mount", outputMount,
+                "--entrypoint", "javac", Image, "--release", "17", "-d", "/out/classes", "/src/AutoRefGameLogAgent.java");
+            await Check("package", "run", "--rm", "--platform=linux/amd64", "--network=none", "--read-only",
+                "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m", "--mount", outputMount,
+                "--entrypoint", "jar", Image, "--create", "--file", "/out/autoref-game-log-agent.jar",
+                "--manifest", "/out/manifest.mf", "-C", "/out/classes", ".");
+            if (!File.Exists(completedJar) || new FileInfo(completedJar).Length == 0)
+                throw new InvalidDataException("AutoRef helper container produced no JAR.");
+            await Check("verification", "run", "--rm", "--platform=linux/amd64", "--network=none", "--read-only",
+                "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m", "--mount", outputMount,
+                "--entrypoint", "jar", Image, "--list", "--file", "/out/autoref-game-log-agent.jar");
+            // Docker Desktop maps these permissions to the host; on a local Linux
+            // engine this also lets the host remove the root-owned staging files.
+            await Check("staging cleanup preparation", "run", "--rm", "--platform=linux/amd64", "--network=none", "--read-only",
+                "--mount", outputMount, "--entrypoint", "chmod", Image, "-R", "a+rwX", "/out");
+            await Check("JAR permission normalization", "run", "--rm", "--platform=linux/amd64", "--network=none", "--read-only",
+                "--mount", outputMount, "--entrypoint", "chmod", Image, "644", "/out/autoref-game-log-agent.jar");
+
+            var stagedStamp = Path.Combine(staging, "inputs.sha256");
+            var outputHash = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(completedJar))).ToLowerInvariant();
+            await File.WriteAllTextAsync(stagedStamp, inputHash + "\n" + outputHash + "\n", new UTF8Encoding(false));
+            File.Move(completedJar, target, overwrite: true);
+            File.Move(stagedStamp, stamp, overwrite: true);
+        }
+        finally
+        {
+            if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
         }
     }
 }
@@ -2022,15 +2135,19 @@ internal static class FixedMatchDocker
     private const string Cm4TagKey = "Testing:Cm4Sim:ImageTag";
     private const string CraneTagKey = "Testing:Crane:ImageTag";
 
-    internal sealed record ImageSettings(string Simulator, string Cm4, string Crane)
+    internal sealed record ImageSettings(string Simulator, string Cm4, string Crane, bool StandardMatch = false)
     {
-        internal string[] CreateAppHostArguments() =>
+        internal string[] CreateAppHostArguments(bool standardMatch = false) =>
             [$"--{SimulatorTagKey}={Simulator}", $"--{Cm4TagKey}={Cm4}", $"--{CraneTagKey}={Crane}",
-                "--Testing:Mode=base", "--Testing:Crane:Planner=visibility_graph"];
+                $"--Testing:Mode={(standardMatch ? "match" : "base")}",
+                $"--Testing:Crane:Planner={(standardMatch ? "rvo2" : "visibility_graph")}"];
     }
 
-    internal static ImageSettings ResolveStandardImageSettings(Func<string, string?> read)
+    internal static ImageSettings ResolveStandardImageSettings(Func<string, string?> read, bool standardMatch = false)
     {
+        var expected = standardMatch
+            ? new ImageSettings("latest", Cm4Tag, "scenario-develop", StandardMatch: true)
+            : new ImageSettings(SimulatorTag, Cm4Tag, CraneTag);
         static string RequireFixedTag(string key, string expected, string? configured)
         {
             if (configured is not null && configured != expected)
@@ -2038,14 +2155,14 @@ internal static class FixedMatchDocker
             return expected;
         }
 
-        return new(RequireFixedTag(SimulatorTagKey, SimulatorTag, read(SimulatorTagKey)),
-            RequireFixedTag(Cm4TagKey, Cm4Tag, read(Cm4TagKey)),
-            RequireFixedTag(CraneTagKey, CraneTag, read(CraneTagKey)));
+        return new(RequireFixedTag(SimulatorTagKey, expected.Simulator, read(SimulatorTagKey)),
+            RequireFixedTag(Cm4TagKey, expected.Cm4, read(Cm4TagKey)),
+            RequireFixedTag(CraneTagKey, expected.Crane, read(CraneTagKey)), standardMatch);
     }
 
 #if !DUCK_APPHOST
     internal static ImageSettings ResolveLauncherImageSettings(string root, IEnumerable<KeyValuePair<string, string?>> environment,
-        Func<string, string, EnumerationOptions, IEnumerable<string>>? enumerate = null)
+        Func<string, string, EnumerationOptions, IEnumerable<string>>? enumerate = null, bool standardMatch = false)
     {
         enumerate ??= Directory.EnumerateFileSystemEntries;
         var settings = environment.ToLookup(entry => entry.Key.Replace("__", ":", StringComparison.Ordinal),
@@ -2087,9 +2204,9 @@ internal static class FixedMatchDocker
                 throw new InvalidDataException($"Cannot resolve AppHost image settings with '{file}'. Remove the local settings source and rerun preparation.");
         }
         // Host-prefixed values may also flow into application configuration.
-        ResolveStandardImageSettings(key => Read($"DOTNET_{key}"));
-        ResolveStandardImageSettings(key => Read($"ASPNETCORE_{key}"));
-        return ResolveStandardImageSettings(Read);
+        ResolveStandardImageSettings(key => Read($"DOTNET_{key}"), standardMatch);
+        ResolveStandardImageSettings(key => Read($"ASPNETCORE_{key}"), standardMatch);
+        return ResolveStandardImageSettings(Read, standardMatch);
     }
 #endif
 
@@ -2110,6 +2227,38 @@ internal static class FixedMatchDocker
             "ghcr.io/ibis-ssl/crane@sha256:db6ab99009f98003c2f078e5d0820004a8e726c7a293965e7022ecfdb1bb2a49",
             "sha256:ce12b180bc689c792178b9c0990038f5f3acab9fd461f914356167cd170d47ac"),
         new("transfer-base", "mcr.microsoft.com/dotnet/runtime@sha256:0cf09aaccf6a9f68900aed4c73fb28fe25bb59ec85de4dea08ba02240a8635f3",
+            "mcr.microsoft.com/dotnet/runtime@sha256:0cf09aaccf6a9f68900aed4c73fb28fe25bb59ec85de4dea08ba02240a8635f3",
+            "sha256:1bac183f0f5e1b7dd58cf1083fa79e6310d47afe3ca5c9130c910ebba7720929"),
+    ];
+
+    /// <summary>固定標準 match mode が実際に登録する外部イメージと、ローカル Dockerfile の ASP.NET 基底イメージです。</summary>
+    internal static IReadOnlyList<FixedImage> StandardMatchImages { get; } =
+    [
+        new("simulator", "ghcr.io/ibis-ssl/framework-simulatorcli:latest",
+            "ghcr.io/ibis-ssl/framework-simulatorcli@sha256:f505fcb144ca5fcadcbfa828c814df0262e3112f6038fdbccf4da10bae580f79",
+            "sha256:9573c7cc1551868010218394147a719a9aefb70469df1a807e85dce0f9aa5554"),
+        new("cm4-sim", $"ghcr.io/ibis-ssl/orion-cm4-sim:{Cm4Tag}",
+            "ghcr.io/ibis-ssl/orion-cm4-sim@sha256:aef193194cce7c1c3729ac344065945b3d92c0a7ccdca0d5036cc472a8bfa61a",
+            "sha256:e67b773e8b1391d755ec93d4dce30af074481fe02c1cdca21754aa1273c6223b"),
+        new("game-controller", "robocupssl/ssl-game-controller:latest",
+            "robocupssl/ssl-game-controller@sha256:f407603f592d46c5d1e17b1505e3869e1e05de645933a69eba93833da132c98b",
+            "sha256:2c0a03394c37541b6d4df8ec5f97207c70b6ddbe553e04bc4c049ffc58b02ef4"),
+        new("crane", "ghcr.io/ibis-ssl/crane:scenario-develop",
+            "ghcr.io/ibis-ssl/crane@sha256:ac3f6d0e59968add4392771bba91bd265910a4d853944452eb2a805e78a363e4",
+            "sha256:40435ed83e7a6c4f79a029fe576f1e3c771b38f5606377b4450668ef5dd4392b"),
+        new("tigers-blue", "tigersmannheim/sumatra:latest",
+            "tigersmannheim/sumatra@sha256:9ad3f65410f1c33b5b00400390dd3fb85c35ba6d76500fa68b4d51b4c3cd90c1",
+            "sha256:0c05451f26aeb21bffde4c3d6858b6f441bd6bfaf8286f0ecd799241cb1fbc6c"),
+        new("autoref-tigers", "tigersmannheim/auto-referee:latest",
+            "tigersmannheim/auto-referee@sha256:e3571a2c10218522483d25261426681dd75a734f66c0c85877fec61481a158a3",
+            "sha256:96dd8417c1fcf4025ee0a20c8210954068440991989587b68ecdea7d27db6b3d"),
+        new("ssl-log-recorder", "robocupssl/ssl-log-recorder:latest",
+            "robocupssl/ssl-log-recorder@sha256:907f2cd8d81cc09a5bf53a9801c2ed3af4d8eca5c9ee401d0badc35c30c75046",
+            "sha256:d7ee410736512340602baa88f03762bfc3c5b590a3f91097e5b7e0bb45b7207b"),
+        new("match-build-aspnet", "mcr.microsoft.com/dotnet/aspnet@sha256:8af87eba5e7cdafb1514d7388be287365da97c132509e84dfe252ffd552398ca",
+            "mcr.microsoft.com/dotnet/aspnet@sha256:8af87eba5e7cdafb1514d7388be287365da97c132509e84dfe252ffd552398ca",
+            "sha256:f879b8a9cb3f6694b8b0c9fa530eb0c39d8920db09c05a7edbd6c4c6c104ae1b"),
+        new("match-build-runtime", "mcr.microsoft.com/dotnet/runtime@sha256:0cf09aaccf6a9f68900aed4c73fb28fe25bb59ec85de4dea08ba02240a8635f3",
             "mcr.microsoft.com/dotnet/runtime@sha256:0cf09aaccf6a9f68900aed4c73fb28fe25bb59ec85de4dea08ba02240a8635f3",
             "sha256:1bac183f0f5e1b7dd58cf1083fa79e6310d47afe3ca5c9130c910ebba7720929"),
     ];
@@ -2172,7 +2321,8 @@ internal static class FixedMatchDocker
         return result.Stdout.Trim();
     }
 
-    internal static async Task<Inspection> InspectAsync(RunCommand run, string? expectedEngineId = null)
+    internal static async Task<Inspection> InspectAsync(RunCommand run, string? expectedEngineId = null,
+        IReadOnlyList<FixedImage>? images = null)
     {
         var engine = await ReadAsync(run, EngineInfo);
         var info = engine.Split('|');
@@ -2209,7 +2359,7 @@ internal static class FixedMatchDocker
             }
         }
 
-        foreach (var image in FixedImages)
+        foreach (var image in images ?? FixedImages)
         {
             var tag = image.Reference == image.PinnedReference ? null : await InspectIfPresent(image, image.Reference);
             var pinned = await InspectIfPresent(image, image.PinnedReference);
@@ -2265,11 +2415,12 @@ internal static class FixedMatchDocker
         return current.References.Where(item => !acquired.Contains(item.Reference)).SequenceEqual(approved.References);
     }
 
-    internal static async Task AcquireAsync(RunCommand run, Inspection approved, Func<Task>? verifyInputsBeforePull = null)
+    internal static async Task AcquireAsync(RunCommand run, Inspection approved, Func<Task>? verifyInputsBeforePull = null,
+        IReadOnlyList<FixedImage>? images = null)
     {
         for (var index = 0; index < approved.Missing.Length; index++)
         {
-            var current = await InspectAsync(run, approved.EngineId);
+            var current = await InspectAsync(run, approved.EngineId, images);
             if (current.Engine != approved.Engine || current.Registry != approved.Registry ||
                 !current.Missing.SequenceEqual(approved.Missing.Skip(index)) ||
                 !MatchesApprovedReferences(approved, current, index))

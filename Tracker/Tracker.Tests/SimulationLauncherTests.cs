@@ -9,7 +9,7 @@ public sealed class SimulationLauncherTests
     [InlineData("148")]
     public void MatchHalfSecondsAcceptsValidValues(string value)
     {
-        var options = Launcher.Options.Parse(["--play-match", "--half-seconds", value]);
+        var options = Launcher.Options.Parse(["--windows-match-diagnostic", "--half-seconds", value]);
         Assert.Equal(int.Parse(value), options.HalfSeconds);
     }
 
@@ -18,31 +18,56 @@ public sealed class SimulationLauncherTests
     [InlineData("149")]
     [InlineData("abc")]
     public void MatchHalfSecondsRejectsInvalidValues(string value) =>
-        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--half-seconds", value]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--windows-match-diagnostic", "--half-seconds", value]));
 
     [Fact]
     public void MatchHalfSecondsDefaultsAndRejectsDuplicateOrMissingValue()
     {
-        Assert.Equal(45, Launcher.Options.Parse(["--play-match"]).HalfSeconds);
-        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--half-seconds"]));
-        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--half-seconds", "45", "--half-seconds", "60"]));
-        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--helper-free-compose", "--half-seconds", "60"]));
+        Assert.Equal(45, Launcher.Options.Parse(["--windows-match-diagnostic"]).HalfSeconds);
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--windows-match-diagnostic", "--half-seconds"]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--windows-match-diagnostic", "--half-seconds", "45", "--half-seconds", "60"]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--windows-match-diagnostic", "--helper-free-compose", "--half-seconds", "60"]));
     }
 
     [Fact]
     public void HalfSecondsRequiresMatch() =>
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--half-seconds", "60"]));
 
-    /// <summary>引数なしでは Windows native session が選ばれ、明示指定と同じ設定になることを確認します。</summary>
+    /// <summary>引数なしの既存起動契約は Windows RuntimeHost の base であることを確認します。</summary>
     [Fact]
-    public void NoArgumentsSelectTheWindowsNativeSession()
+    public void NoArgumentsKeepTheExistingBaseMode()
     {
         var options = Launcher.Options.Parse([]);
 
+        Assert.False(options.StandardMatch);
         Assert.True(options.HostRuntime);
+        Assert.False(options.PlayMatch);
         Assert.False(options.Persistent);
         Assert.False(options.StopPersistent);
-        Assert.Equal(options, Launcher.Options.Parse(["--host-runtime"]));
+    }
+
+    /// <summary>既存の --play-match が補助指定なしで標準 match を選び、診断と分離することを確認します。</summary>
+    [Fact]
+    public void PlayMatchSelectsTheStandardMatchWithoutExtraFlags()
+    {
+        var options = Launcher.Options.Parse(["--play-match"]);
+
+        Assert.True(options.PlayMatch);
+        Assert.True(options.StandardMatch);
+        Assert.False(options.HostRuntime);
+        Assert.False(options.PrepareMissing);
+    }
+
+    /// <summary>Windows RuntimeHost の通信診断は別の明示モードとして維持することを確認します。</summary>
+    [Fact]
+    public void WindowsRuntimeDiagnosticRemainsSeparateFromStandardMatch()
+    {
+        var options = Launcher.Options.Parse(["--windows-match-diagnostic"]);
+
+        Assert.True(options.WindowsMatchDiagnostic);
+        Assert.False(options.PlayMatch);
+        Assert.False(options.StandardMatch);
+        Assert.True(options.HostRuntime);
     }
 
     /// <summary>helper-free Compose 指定が Docker session を選び、native／persistent mode を有効にしないことを確認します。</summary>
