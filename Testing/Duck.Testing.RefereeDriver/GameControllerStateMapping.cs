@@ -185,9 +185,9 @@ internal static class GameControllerStateMapping
             return false;
         if (!team.TryGetProperty("goals", out var value) || value.ValueKind == JsonValueKind.Null)
             return true;
-        if (value.ValueKind != JsonValueKind.Number || !value.TryGetUInt32(out var parsed))
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var parsed))
             return false;
-        score = parsed;
+        score = checked((uint)parsed);
         return true;
     }
 

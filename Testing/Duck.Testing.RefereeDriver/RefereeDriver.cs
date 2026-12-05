@@ -920,6 +920,11 @@ public sealed class RefereeDriverFixture
                         lastSnapshot = latest.Udp;
                         return false;
                     }
+                    if (HasReportedScoreConflict(latest.Udp, latest.ApiSnapshot))
+                    {
+                        lastSnapshot = latest.Udp;
+                        return false;
+                    }
                     var latestIsScoreEnd = IsScoreDifferenceEndGameCandidate(latestDecision);
                     if (latestIsScoreEnd &&
                         (!ContinuationScoreContextMatches(latestContinuation, latestDecision) ||
@@ -1036,6 +1041,13 @@ public sealed class RefereeDriverFixture
         after > before &&
         IsAlignedLifecycleObservation(observation) &&
         GameControllerStateMapping.MatchesPostGame(observation.ApiSnapshot, observation.Udp, allowMissingScores);
+
+    private static bool HasReportedScoreConflict(
+        RefereeCommandSnapshot udp,
+        GameControllerMatchSnapshot? api) =>
+        api is not null &&
+        ((udp.HasBlueTeamInfo && udp.HasBlueScore && api.BlueScore is { } blue && blue != udp.BlueScore) ||
+         (udp.HasYellowTeamInfo && udp.HasYellowScore && api.YellowScore is { } yellow && yellow != udp.YellowScore));
 
     private static bool IsCurrentContinuationContext(
         GameControllerContinuationState? context,

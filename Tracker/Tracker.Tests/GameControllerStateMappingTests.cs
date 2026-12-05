@@ -209,6 +209,27 @@ public sealed class GameControllerStateMappingTests
         Assert.Null(observed.YellowScore);
     }
 
+    [Theory]
+    [InlineData("2147483647", 2147483647u, true)]
+    [InlineData("2147483648", 0u, false)]
+    [InlineData("null", 0u, true)]
+    [InlineData("", 0u, true)]
+    public async Task RefereeScoreUsesSignedInt32RangeAndPermitsOnlyMissingValues(
+        string rawScore, uint expected, bool accepted)
+    {
+        var goals = rawScore.Length == 0 ? "" : $"\"goals\":{rawScore}";
+        var blue = goals.Length == 0 ? "{}" : $"{{{goals}}}";
+        using var socket = new OneOutputSocket(
+            $"{{\"matchState\":{{\"command\":{{\"type\":\"STOP\"}},\"gameState\":{{\"type\":\"STOP\"}},\"teamState\":{{\"BLUE\":{blue},\"YELLOW\":{{\"goals\":0}}}}}}}}");
+
+        var observed = await CreateClient(socket).ReadMatchStateAsync(CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(accepted, observed is not null);
+        if (rawScore.Contains("2147483647", StringComparison.Ordinal))
+            Assert.Equal(expected, observed?.BlueScore);
+    }
+
     /// <summary>指令と試合状態の両方を明示対応し、別指令・矛盾した状態・未知値を一致としない。</summary>
     [Theory]
     [InlineData("Halt", "Halt", Referee.Types.Command.Halt, true)]
