@@ -17,14 +17,17 @@
 
 ![終了指令の送信と終了確認](duck-match-score-termination-sequence.dio.svg)
 
-図は接続前に審判UDPと管理APIを取り直して再判定した後から示す。
+図は接続前に審判UDPと管理APIを取り直して再判定した後から示す。送信直前と送信後の終了確認では、`RefereeDriver` は観測担当の `WaitForNextAsync` から、審判UDPと管理APIを照合した観測を受け取る。
+
+新しい `POST_GAME` を確認し、終了後の通信確認にも通ったときに試験を成功とする。
 
 | 処理名 | 関数名 | 短い説明 |
 | --- | --- | --- |
-| 送信直前の照合 | [`ValidateAtSocketBoundaryAsync`](https://github.com/ibis-ssl/Duck/blob/292a6da012f58c158bf515de8694725bf74661ec/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L882) | 送信用WebSocketの初期応答後に状態・得点・候補を照合する。 |
-| 終了確認 | [`IsConfirmedPostGame`](https://github.com/ibis-ssl/Duck/blob/292a6da012f58c158bf515de8694725bf74661ec/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L1035) | 新しい `POST_GAME` が審判UDPと管理APIで一致することを確認する。 |
-| 結果記録（Linux） | [`PersistAsync`](https://github.com/ibis-ssl/Duck/blob/292a6da012f58c158bf515de8694725bf74661ec/Testing/Duck.Testing.RefereeDriver.Host/MatchControllerWorker.cs#L576) | 終了後の通信確認を含む試験結果を保存する。 |
-| 結果記録（Windows） | [`PersistResultAndStopAsync`](https://github.com/ibis-ssl/Duck/blob/292a6da012f58c158bf515de8694725bf74661ec/Testing/Duck.Testing.AppHost/WindowsDevelopmentMatch.cs#L230) | 終了後の通信確認を経た試験結果を保存する。 |
+| 観測の取得と照合 | Linux の [`RefereeApiMatcher.WaitForNextAsync`](https://github.com/ibis-ssl/Duck/blob/292a6da012f58c158bf515de8694725bf74661ec/Testing/Duck.Testing.RefereeDriver/RefereeApiMatcher.cs#L84)、Windows の [`ComposeRefereeObservation.WaitForNextAsync`](https://github.com/ibis-ssl/Duck/blob/292a6da012f58c158bf515de8694725bf74661ec/Testing/Duck.Testing.AppHost/WindowsDevelopmentMatch.cs#L899) | 審判UDPと管理APIを照合し、観測を返す。 |
+| 送信直前の照合 | [`ValidateAtSocketBoundaryAsync`](https://github.com/ibis-ssl/Duck/blob/292a6da012f58c158bf515de8694725bf74661ec/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L882) | 送信用WebSocketの初期応答後に照合済みの観測を受け取り、状態・得点・候補を再確認する。 |
+| 終了確認 | [`IsConfirmedPostGame`](https://github.com/ibis-ssl/Duck/blob/292a6da012f58c158bf515de8694725bf74661ec/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L1035) | 照合済みの観測から、新しく一致した `POST_GAME` を確認する。 |
+| 結果記録（Linux） | [`PersistAsync`](https://github.com/ibis-ssl/Duck/blob/292a6da012f58c158bf515de8694725bf74661ec/Testing/Duck.Testing.RefereeDriver.Host/MatchControllerWorker.cs#L576) | 成功・失敗の試験結果を保存する。 |
+| 結果記録（Windows） | [`PersistResultAndStopAsync`](https://github.com/ibis-ssl/Duck/blob/292a6da012f58c158bf515de8694725bf74661ec/Testing/Duck.Testing.AppHost/WindowsDevelopmentMatch.cs#L230) | 成功・失敗の試験結果を保存する。 |
 
 ### 送信条件
 
