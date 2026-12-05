@@ -47,7 +47,7 @@
 | 全体図の追跡エンジンが観測を統合し、位置や速度を推定する処理です。 | [ロボット・ボールの追跡とカメラ統合](Details/tracker-architecture-estimation.md) |
 | 全体図の「イベント順に結果を反映」と、手前でイベントを検出する処理です。 | [イベントの検出と配信](Details/tracker-architecture-events.md) |
 | 配信後の表示と、全体を検証するときの条件をまとめます。 | [表示・受け入れ条件・テスト](Details/tracker-architecture-verification.md) |
-| 更新、確定、時系列境界の詳しい処理を示します。 | [追跡エンジン詳細](Details/tracker-core-engine-detail-design.md) |
+| 更新、確定、時系列境界の詳しい処理を示します。 | [追跡処理の詳細](Details/tracker-core-engine-detail-design.md) |
 
 ### イベントの処理順
 
