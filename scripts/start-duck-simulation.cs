@@ -2034,6 +2034,8 @@ static class Launcher
                 throw new ArgumentException("--host-runtime cannot be combined with --helper-free-compose, --persistent, or --stop-persistent.");
             if (stop && id is null) throw new ArgumentException("--stop-persistent requires an explicit --stack-id.");
             if (id is not null) ValidateStackId(id);
+            if (playMatch && windowsMatchDiagnostic)
+                throw new ArgumentException("--play-match and --windows-match-diagnostic cannot be combined.");
             if ((playMatch || windowsMatchDiagnostic) && (explicitHostRuntime || helperFreeCompose || persistent || stop))
                 throw new ArgumentException("Match modes cannot be combined with base RuntimeHost, helper-free Compose, persistent, or stop options.");
             var standardMatch = playMatch;

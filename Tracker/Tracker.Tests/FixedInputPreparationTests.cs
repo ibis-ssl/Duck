@@ -19,6 +19,7 @@ public sealed class FixedInputPreparationTests
         Assert.False(standardMatch.HostRuntime);
         Assert.False(standardMatch.PrepareMissing);
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--prepare-missing"]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--windows-match-diagnostic"]));
         Assert.True(Launcher.Options.Parse(["--windows-match-diagnostic", "--prepare-missing"]).PrepareMissing);
         Assert.Equal(45, Launcher.Options.Parse(["--windows-match-diagnostic", "--prepare-missing"]).HalfSeconds);
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--prepare-missing"]));
