@@ -875,8 +875,11 @@ internal sealed class ComposeRefereeObservation(
     {
         while (true)
         {
-            var udp = await referee.WaitForChangeAsync(null, cancellationToken);
+            // Start from a fresh referee packet, reread the controller API, then acquire
+            // another packet so the UDP evidence is current with respect to that API read.
+            await referee.WaitForChangeAsync(null, cancellationToken);
             var lifecycle = await api.ReadLifecycleStateAsync(cancellationToken);
+            var udp = await referee.WaitForChangeAsync(null, cancellationToken);
             var state = lifecycle?.MatchState;
             if (udp.YellowTeamName == yellowTeam && udp.PacketTimestamp is { } timestamp &&
                 (previousPacketTimestamp is not { } previous || timestamp > previous) &&
