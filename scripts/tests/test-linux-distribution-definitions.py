@@ -20,9 +20,11 @@ class PublishContractTests(unittest.TestCase):
  def setUp(self):
   self.tmp=tempfile.TemporaryDirectory(); self.root=pathlib.Path(self.tmp.name); self.pub=self.root/"publish"; self.pub.mkdir()
   apphost=self.root/"Testing/Duck.Testing.AppHost"; apphost.mkdir(parents=True)
-  apphost.joinpath("Program.cs").write_text("\n".join(m.APPHOST_PROGRAM_FRAGMENTS+[m.APPHOST_REGISTRATION_CALL]),encoding="utf-8")
+  apphost.joinpath("Program.cs").write_text("\n".join(m.APPHOST_PROGRAM_FRAGMENTS+[m.APPHOST_REGISTRATION_CALL, 'builder.Configuration["Testing:Crane:ImageTag"] ?? (testingMode == "match" ? "scenario-develop" : FixedMatchDocker.CraneTag)', 'builder.Configuration["Testing:Cm4Sim:ImageTag"] ?? FixedMatchDocker.Cm4Tag;']),encoding="utf-8")
+  shared=self.root/"scripts"; shared.mkdir()
+  shared.joinpath("start-duck-simulation.cs").write_text('internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d"; internal const string Cm4Tag = "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a"; internal const string GameControllerReference = "robocupssl/ssl-game-controller:3.20.3";',encoding="utf-8")
   match_pin_fragments=[f'.WithImageSHA256("{digest}")' for digest in m.MATCH_IMAGE_PINS.values()]
-  apphost.joinpath("BaseSimulationResourceRegistration.cs").write_text("\n".join(["internal sealed record BaseSimulationRegistrationOptions(",m.APPHOST_REGISTRATION_OPTION_ORDER,*m.APPHOST_REGISTRATION_FRAGMENTS,*match_pin_fragments]),encoding="utf-8")
+  apphost.joinpath("BaseSimulationResourceRegistration.cs").write_text("\n".join(["internal sealed record BaseSimulationRegistrationOptions(",m.APPHOST_REGISTRATION_OPTION_ORDER,*m.APPHOST_REGISTRATION_FRAGMENTS,'options.MatchMode ? "robocupssl/ssl-game-controller:latest" : FixedMatchDocker.GameControllerReference',*match_pin_fragments]),encoding="utf-8")
   images={}
   commits={"framework-simulator":"a52b6bdecd97a277544dd6f275afbf4483781e12","orion-cm4-sim":"d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a"}
   for key,(ref,digest,media,plats,others) in m.LOCK.items():
@@ -68,10 +70,28 @@ class PublishContractTests(unittest.TestCase):
  def test_rejects_registration_image_mutation(self):
   actual=self.root/"Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs"
   source=actual.read_text(encoding="utf-8")
-  actual.write_text(source.replace('ghcr.io/ibis-ssl/crane:{options.CraneImageTag}','ghcr.io/ibis-ssl/crane:latest'),encoding="utf-8")
+  actual.write_text(source.replace('ghcr.io/ibis-ssl/framework-simulatorcli:{options.SimulatorImageTag}','ghcr.io/ibis-ssl/framework-simulatorcli:latest'),encoding="utf-8")
   errors=[]
   m._check_apphost_definitions(self.root,errors)
-  self.assertTrue(any("crane:{options.CraneImageTag}" in error for error in errors))
+  self.assertTrue(any('framework-simulatorcli:{options.SimulatorImageTag}' in error for error in errors))
+ def test_rejects_shared_crane_tag_mutation(self):
+  actual=self.root/"scripts/start-duck-simulation.cs"
+  source=actual.read_text(encoding="utf-8")
+  actual.write_text(source.replace('CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d"','CraneTag = "latest"'),encoding="utf-8")
+  errors=[]; m._check_apphost_definitions(self.root,errors)
+  self.assertTrue(any("FixedMatchDocker.CraneTag" in error for error in errors))
+ def test_rejects_shared_cm4_tag_mutation(self):
+  actual=self.root/"scripts/start-duck-simulation.cs"
+  source=actual.read_text(encoding="utf-8")
+  actual.write_text(source.replace('Cm4Tag = "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a"','Cm4Tag = "latest"'),encoding="utf-8")
+  errors=[]; m._check_apphost_definitions(self.root,errors)
+  self.assertTrue(any("FixedMatchDocker.Cm4Tag" in error for error in errors))
+ def test_rejects_shared_game_controller_reference_mutation(self):
+  actual=self.root/"scripts/start-duck-simulation.cs"
+  source=actual.read_text(encoding="utf-8")
+  actual.write_text(source.replace('GameControllerReference = "robocupssl/ssl-game-controller:3.20.3"','GameControllerReference = "robocupssl/ssl-game-controller:latest"'),encoding="utf-8")
+  errors=[]; m._check_apphost_definitions(self.root,errors)
+  self.assertTrue(any("FixedMatchDocker.GameControllerReference" in error for error in errors))
  def test_rejects_misbound_registration_tag(self):
   actual=self.root/"Testing/Duck.Testing.AppHost/Program.cs"
   source=actual.read_text(encoding="utf-8")

@@ -42,8 +42,6 @@ APPHOST_PROGRAM_FRAGMENTS = [
     'builder.Configuration["Testing:Comparison:ErForceImageTag"] ?? "2025.1.0"',
     # 通常構成の既定値は実際の登録処理へ渡される。
     'builder.Configuration["Testing:Simulator:ImageTag"] ?? "a52b6bd"',
-    'builder.Configuration["Testing:Crane:ImageTag"] ??\n    (testingMode == "match" ? "scenario-develop" : "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d")',
-    'builder.Configuration["Testing:Cm4Sim:ImageTag"] ?? "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a"',
 ]
 APPHOST_REGISTRATION_CALL = (
     "BaseSimulationResourceRegistration.Add(builder,newBaseSimulationRegistrationOptions("
@@ -60,9 +58,6 @@ APPHOST_REGISTRATION_FRAGMENTS = [
     "string CraneImageTag,",
     "string Cm4SimulatorImageTag,",
     'ghcr.io/ibis-ssl/framework-simulatorcli:{options.SimulatorImageTag}',
-    "robocupssl/ssl-game-controller:3.20.3",
-    'ghcr.io/ibis-ssl/crane:{options.CraneImageTag}',
-    'ghcr.io/ibis-ssl/orion-cm4-sim:{options.Cm4SimulatorImageTag}',
 ]
 
 def parse_dockerfile(text: str) -> dict[str, list[list[str]]]:
@@ -139,6 +134,7 @@ def _check_apphost_definitions(repo_root: pathlib.Path, errors: list[str]) -> No
     """Program.csから実登録処理まで固定image既定値の接続を検査する。"""
     program_path = repo_root / "Testing/Duck.Testing.AppHost/Program.cs"
     registration_path = repo_root / "Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs"
+    shared_images_path = repo_root / "scripts/start-duck-simulation.cs"
     try:
         program = program_path.read_text(encoding="utf-8")
     except OSError as e:
@@ -150,11 +146,36 @@ def _check_apphost_definitions(repo_root: pathlib.Path, errors: list[str]) -> No
         errors.append(f"共通登録処理を読めません: {e}")
         return
 
+    try:
+        shared_images = shared_images_path.read_text(encoding="utf-8-sig")
+    except OSError as e:
+        errors.append(f"共通固定image定義を読めません: {e}")
+        return
+
     compact_program = re.sub(r"\s+", "", program)
     compact_registration = re.sub(r"\s+", "", registration)
+    compact_shared = re.sub(r"\s+", "", shared_images)
     for fragment in APPHOST_PROGRAM_FRAGMENTS:
         if fragment not in program:
             errors.append(f"Program.csの固定AppHost参照がありません: {fragment}")
+    fixed_defaults = {
+        "CraneTag": "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d",
+        "Cm4Tag": "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a",
+        "GameControllerReference": "robocupssl/ssl-game-controller:3.20.3",
+    }
+    for name, value in fixed_defaults.items():
+        declaration = f'internalconststring{name}="{value}";'
+        if declaration not in compact_shared:
+            errors.append(f"FixedMatchDocker.{name}の固定値がありません: {value}")
+    expected_program = [
+        'builder.Configuration["Testing:Crane:ImageTag"]??(testingMode=="match"?"scenario-develop":FixedMatchDocker.CraneTag)',
+        'builder.Configuration["Testing:Cm4Sim:ImageTag"]??FixedMatchDocker.Cm4Tag;',
+    ]
+    for expression in expected_program:
+        if expression not in compact_program:
+            errors.append(f"Program.csの固定image参照式がありません: {expression}")
+    if 'options.MatchMode?"robocupssl/ssl-game-controller:latest":FixedMatchDocker.GameControllerReference' not in compact_registration:
+        errors.append("共通登録処理のGame Controller mode別固定参照式がありません")
     if APPHOST_REGISTRATION_CALL not in compact_program:
         errors.append("Program.csから共通登録処理へのimage tag引数接続が一致しません")
     if APPHOST_REGISTRATION_OPTION_ORDER not in compact_registration:
