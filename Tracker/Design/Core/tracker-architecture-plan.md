@@ -711,7 +711,7 @@ CaptureOn の比較ログがある場合、`Tracker.CaptureReplay` は session f
 
 関連課題: [課題27](https://github.com/ibis-ssl/Duck/issues/27)
 
-観測領域は、全体図の `Tracker.Core` にある追跡更新で、追跡候補を選ぶ前に適用する。記録・通常再生・再計算の詳細は[練習用の観測領域の詳細設計](Details/tracker-architecture-observation-region.md)を参照する。
+観測領域は、全体図の `Tracker.Core` にある `TrackerEngine.CommitGroup` 内で、追跡用観測だけを候補選定前に領域で絞る。記録・通常再生・再計算の詳細は[練習用の観測領域の詳細設計](Details/tracker-architecture-observation-region.md)を参照する。
 
 ## アルゴリズム設計
 

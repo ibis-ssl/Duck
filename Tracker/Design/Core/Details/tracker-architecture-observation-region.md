@@ -8,13 +8,13 @@
 
 ## 追跡全体のどこか
 
-観測領域は `Tracker.Core` の追跡処理内に置く。検出情報群を観測時刻で統合した後、ボール・ロボットの追跡候補を選ぶ前に適用する。全体図では、青枠が `Tracker.Core` の処理、灰色枠が入出力を表す。観測領域は青枠の `TrackerEngine.Update` 内にある追跡処理に位置する。
+観測領域は `Tracker.Core` の追跡処理内に置く。検出情報群を観測時刻で統合した後、ボール・ロボットの追跡候補を選ぶ前に、追跡用観測だけを領域で絞る。全体図では、青枠が `Tracker.Core` の処理、灰色枠が入出力を表す。観測領域は青枠の `TrackerEngine.Update` から呼び出される `TrackerEngine.CommitGroup` の処理位置に置く。
 
 ![全体図上のトラッカーと入出力](https://github.com/ibis-ssl/Duck/blob/6c85b004f98b728dde959ba5676fe60ac91beac9/Tracker/Design/Core/Figures/tracker-core-overview.dio.svg)
 
-| 全体図の処理 | クラス／関数 | 観測領域との関係 |
+| 全体図の処理 | 関連する実装箇所 | 仕様上の責務 |
 | --- | --- | --- |
-| 追跡を更新 | [`TrackerEngine.Update`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40)、[`TrackerEngine.CommitGroup`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L101)、[`UpdateCameraBallTrackStates`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L11)、[`UpdateCameraRobotTrackStates`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTracking.cs#L11) | `Update` の時系列処理で確定した検出情報群に対し、`CommitGroup` で領域を適用して候補登録や状態更新関数に渡す観測を作る。ロボットは `CollectCameraRobotObservations` の候補登録、番号間の近接判定、カメラ間の外れ値除外より前に選別する。ボールは信頼度順の対応付けと追跡状態の生成より前に選別する。 |
+| 追跡を更新 | [`TrackerEngine.Update`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40)、[`TrackerEngine.CommitGroup`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L101)、[`UpdateCameraBallTrackStates`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L11)、[`UpdateCameraRobotTrackStates`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTracking.cs#L11) | `CommitGroup` の処理位置で、時系列処理により確定した検出情報群から追跡用観測を作る際に領域を適用する。ロボットは `CollectCameraRobotObservations` の候補登録、番号間の近接判定、カメラ間の外れ値除外より前に絞る。ボールは信頼度順の対応付けと追跡状態の生成より前に絞る。 |
 
 両ホストの設定解決は `Tracker.ObservationRegion.MinXMm`、`MaxXMm`、`MinYMm`、`MaxYMm` を `TrackerEngineSettings` へ渡す。設定の複製・比較や設定プロファイルの切り替えでも領域を保持する。`Tracker.CaptureReplay` の再計算も同じ追跡処理内の領域適用を通る。
 
@@ -31,15 +31,16 @@
 ![未加工入力の記録、保存結果の再生、録画時入力からの再計算](../observation-region-flow.dio.svg)
 
 図の青枠は受信・録画入口・再計算入口、橙枠は全域入力と判断領域を含む自立MCAP、緑枠は保存結果の通常再生と追跡前の領域適用位置を表す。
+図中の処理名と表の処理名を揃え、関連する実装箇所と仕様上の責務を分けて示す。
 
-| 処理名 | クラス／関数 | 役割 |
+| 処理名 | 関連する実装箇所 | 仕様上の責務 |
 | --- | --- | --- |
 | 受信 | [`VisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L65) | 受信時刻を付けた入力を録画入口とデコード処理へ渡す。 |
 | 録画入口 | [`VisionPacketCaptureWriter.Capture`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.DebugHost/Vision/VisionPacketCaptureWriter.cs#L33) | デコードや追跡より前に受信した全域のパケットを録画する。 |
-| 自立MCAP | 概念処理 | 全域の未加工入力と判断領域の状態を同じMCAPに記録する。 |
+| 自立MCAP | MCAP記録形式 | 全域の未加工入力と判断領域の状態を同じMCAPに記録する。 |
 | 保存結果の通常再生 | [`Diagnostics.razor`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor#L1)、[`SelectReplayTimelineTick`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs#L248) | 保存済み結果を再生し、記録時領域を表示して確認する。追跡結果に領域を適用し直さない。 |
-| 同じMCAPの未加工入力から再計算 | [`Tracker.CaptureReplay` CLI](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.CaptureReplay/Program.cs#L3)、[`CaptureReplayRunner.Run`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.CaptureReplay/CaptureReplayRunner.cs#L14) | 同じMCAPの未加工入力と記録時領域を読む再計算経路を示す。 |
-| 記録時領域を候補選定前に適用 | [`TrackerEngine.CommitGroup`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L101)、[`UpdateCameraBallTrackStates`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L11)、[`UpdateCameraRobotTrackStates`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTracking.cs#L11) | 追跡状態更新関数に渡す候補観測を作る前に記録時領域を適用する。 |
+| 同じMCAPの未加工入力から再計算 | [`Tracker.CaptureReplay` CLI](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.CaptureReplay/Program.cs#L3)、[`CaptureReplayRunner.Run`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.CaptureReplay/CaptureReplayRunner.cs#L14) | 同じMCAPから未加工入力と判断領域を取得し、記録時の領域で再計算する。 |
+| 候補選定前に記録時領域を適用 | [`TrackerEngine.CommitGroup`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L101)、[`UpdateCameraBallTrackStates`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L11)、[`UpdateCameraRobotTrackStates`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTracking.cs#L11) | `CommitGroup` の処理位置で、追跡状態更新関数に渡す候補観測を作る前に記録時領域を適用する。 |
 
 ## 具体例
 
@@ -59,7 +60,8 @@
 - 領域は起動時に指定する軸に平行な長方形で、座標は SSL-Vision の `X`、`Y` と同じフィールド座標（mm）を使う。設定項目は `Tracker.ObservationRegion.MinXMm`、`MaxXMm`、`MinYMm`、`MaxYMm` とする。項目を省略するか `null` にすると全域を対象にする。有効時は4つの有限値が必要で、各軸の最小値が最大値を下回らなければならない。不正値は起動時に拒否する。領域変更にはプロセスの再起動が必要である。
 - 判定対象はボールとロボットの観測中心である。高さ、向き、半径、信頼度、描画座標変換、公式出力時の単位変換は判定に使わない。フィールド形状の受信前でも判定できる。
 - 判断領域の状態と有効時の矩形は、全域の未加工パケットと同じ自立MCAPに記録する。領域用の別ファイルは追加しない。記録で「機能無効」が明示されていれば再計算は全域を使う。一方、必要な判断領域の状態や有効時の矩形が欠けていれば再計算を拒否し、全域扱いに置き換えない。保存結果の再生では領域の記録がなければ領域を確認できないことを示す。
-- 領域外の観測は欠測として扱う。既存の状態減衰、削除、出力可視性の規則を維持し、別の時計による失効は加えない。全観測が領域外でも時系列の並べ替え、統合、確定処理は進める。
+- 領域適用は追跡用観測だけに限る。元の検出情報群を保持し、カメラID、入力番号（`FrameNumber`）、観測時刻も維持する。全観測が領域外でも時系列の並べ替え、統合、確定処理は進める。
+- 領域外の観測は欠測として扱う。既存の状態減衰、削除、出力可視性の規則を維持し、別の時計による失効は加えない。対象の推定位置が一時的に領域外へ出力される場合がある。
 - 練習領域の境界は競技フィールドの境界ではない。`BallLeftField` は主対象ボールとフィールド形状で判定し、練習領域を退出判定に使わない。領域外の観測を除外すると実際のフィールド退出を検出する情報が欠ける場合があるため、その正確性が必要な運用では領域を無効にする。
 
 ## 受け入れ条件とテスト計画
