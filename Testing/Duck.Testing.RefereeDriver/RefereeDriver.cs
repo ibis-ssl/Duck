@@ -592,6 +592,7 @@ public sealed class RefereeDriverFixture
         long requestSequence = 0;
         RefereeLifecycleObservation? lastForceStartObservation = null;
         RefereeMatchTerminationCause? pendingEndGameCause = null;
+        var endGameWasSent = false;
         (GameControllerContinueAction Action, RefereeCommandSnapshot Before, string? Stage)? pendingAction = null;
 
         void Report(
@@ -686,6 +687,13 @@ public sealed class RefereeDriverFixture
             if (observation.Udp.Stage == Referee.Types.Stage.PostGame)
             {
                 EnsureNewerSnapshot(lastSnapshot, observation.Udp, "POST_GAME");
+                if (HasScorelessPostGameObservation(observation) &&
+                    (!endGameWasSent || pendingEndGameCause != RefereeMatchTerminationCause.ClockExpiry ||
+                     !IsAlignedLifecycleObservation(observation) || HasScoreConflict(observation)))
+                {
+                    lastSnapshot = observation.Udp;
+                    continue;
+                }
                 return new(RefereeMatchTerminationKind.PostGame, observation.Udp,
                     pendingEndGameCause ?? RefereeMatchTerminationCause.Unknown);
             }
@@ -789,6 +797,11 @@ public sealed class RefereeDriverFixture
                 if (latest.Udp.Stage == Referee.Types.Stage.PostGame)
                 {
                     EnsureNewerSnapshot(lastSnapshot, latest.Udp, "POST_GAME");
+                    if (HasScorelessPostGameObservation(latest))
+                    {
+                        lastSnapshot = latest.Udp;
+                        continue;
+                    }
                     return new(RefereeMatchTerminationKind.PostGame, latest.Udp,
                         pendingEndGameCause ?? RefereeMatchTerminationCause.Unknown);
                 }
@@ -892,6 +905,11 @@ public sealed class RefereeDriverFixture
                 if (latest.Udp.Stage == Referee.Types.Stage.PostGame)
                 {
                     EnsureNewerSnapshot(observation.Udp, latest.Udp, "POST_GAME");
+                    if (HasScorelessPostGameObservation(latest))
+                    {
+                        lastSnapshot = latest.Udp;
+                        return false;
+                    }
                     socketBoundaryTerminal = new(RefereeMatchTerminationKind.PostGame, latest.Udp,
                         pendingEndGameCause ?? RefereeMatchTerminationCause.Unknown);
                     lastSnapshot = latest.Udp;
@@ -984,9 +1002,12 @@ public sealed class RefereeDriverFixture
                 if (!wasSent)
                     continue;
                 if (candidate == GameControllerContinueAction.EndGame)
+                {
                     pendingEndGameCause = scoreDifferenceCandidate
                         ? RefereeMatchTerminationCause.ScoreDifference
                         : RefereeMatchTerminationCause.ClockExpiry;
+                    endGameWasSent = true;
+                }
                 if (isForceStartAction)
                     Report("force_start_send_returned", "local_send_completed_no_gc_ack", observation,
                         actionContext, candidate, observation.Udp.CommandCounter);
@@ -1022,6 +1043,22 @@ public sealed class RefereeDriverFixture
 
         return GameControllerStateMapping.MatchesUdpCommand(
             new(apiCommand, apiPhase), observation.Udp.Command);
+    }
+
+    private static bool HasScorelessPostGameObservation(RefereeLifecycleObservation observation) =>
+        observation.Udp.Stage == Referee.Types.Stage.PostGame &&
+        observation.ApiSnapshot?.Stage == "POST_GAME" &&
+        (!observation.Udp.HasBlueTeamInfo || !observation.Udp.HasYellowTeamInfo ||
+         !observation.Udp.HasBlueScore || !observation.Udp.HasYellowScore ||
+         observation.ApiSnapshot.BlueScore is null || observation.ApiSnapshot.YellowScore is null);
+
+    private static bool HasScoreConflict(RefereeLifecycleObservation observation)
+    {
+        var api = observation.ApiSnapshot;
+        var udp = observation.Udp;
+        return api is not null &&
+            ((udp.HasBlueTeamInfo && udp.HasBlueScore && api.BlueScore is { } blue && blue != udp.BlueScore) ||
+             (udp.HasYellowTeamInfo && udp.HasYellowScore && api.YellowScore is { } yellow && yellow != udp.YellowScore));
     }
 
     private static bool IsCurrentContinuationContext(

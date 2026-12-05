@@ -180,6 +180,10 @@ public sealed class GameControllerStateMappingTests
     [InlineData("""{"matchState":{"command":{"type":"HALT"},"gameState":{"type":"UNKNOWN"}}}""")]
     [InlineData("""{"matchState":{"command":{"type":999},"gameState":{"type":"HALT"}}}""")]
     [InlineData("""{"matchState":{"command":{"type":"HALT"},"gameState":{"type":true}}}""")]
+    [InlineData("""{"matchState":{"command":{"type":"HALT"},"gameState":{"type":"HALT"},"teamState":{"BLUE":{"goals":"1"}}}}""")]
+    [InlineData("""{"matchState":{"command":{"type":"HALT"},"gameState":{"type":"HALT"},"teamState":{"BLUE":{"goals":-1}}}}""")]
+    [InlineData("""{"matchState":{"command":{"type":"HALT"},"gameState":{"type":"HALT"},"teamState":{"BLUE":{"goals":1.5}}}}""")]
+    [InlineData("""{"matchState":{"command":{"type":"HALT"},"gameState":{"type":"HALT"},"teamState":{"BLUE":{"goals":4294967296}}}}""")]
     public async Task UnusableApiStateReturnsNoObservation(string json)
     {
         using var socket = new OneOutputSocket(json);
@@ -189,6 +193,20 @@ public sealed class GameControllerStateMappingTests
         Assert.Null(observed);
         Assert.Equal(0, socket.SendCalls);
         Assert.Equal(1, socket.DisposeCalls);
+    }
+
+    [Fact]
+    public async Task NullGoalsArePreservedAsMissingScores()
+    {
+        using var socket = new OneOutputSocket(
+            """{"matchState":{"command":{"type":"STOP"},"gameState":{"type":"STOP"},"stage":"NORMAL_SECOND_HALF","teamState":{"BLUE":{"goals":null},"YELLOW":{"goals":null}}}}""");
+
+        var observed = await CreateClient(socket).ReadMatchStateAsync(CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.NotNull(observed);
+        Assert.Null(observed.BlueScore);
+        Assert.Null(observed.YellowScore);
     }
 
     /// <summary>指令と試合状態の両方を明示対応し、別指令・矛盾した状態・未知値を一致としない。</summary>

@@ -30,6 +30,9 @@ internal static class GameControllerStateMapping
     {
         if (matchState.ValueKind != JsonValueKind.Object)
             return null;
+        if (!TryReadTeamScore(matchState, "BLUE", out var blueScore) ||
+            !TryReadTeamScore(matchState, "YELLOW", out var yellowScore))
+            return null;
         var command = ReadTypeName(matchState, "command") switch
         {
             "HALT" => GameControllerCommandKind.Halt,
@@ -57,7 +60,7 @@ internal static class GameControllerStateMapping
             ? null
             : new(command, phase, ReadStageName(matchState), ReadDuration(matchState),
                 ReadTypeName(matchState, "nextCommand"), ReadTeamName(matchState, "nextCommand"),
-                ReadTeamScore(matchState, "BLUE"), ReadTeamScore(matchState, "YELLOW"),
+                blueScore, yellowScore,
                 ReadPlacementCoordinate(matchState, "x"), ReadPlacementCoordinate(matchState, "y"),
                 ReadTeamName(matchState, "command"), ReadTeamName(matchState, "gameState"),
                 ReadTeamBoolean(matchState, "BLUE", "onPositiveHalf"));
@@ -154,13 +157,23 @@ internal static class GameControllerStateMapping
             : null;
     }
 
-    private static uint? ReadTeamScore(JsonElement matchState, string teamName)
+    private static bool TryReadTeamScore(JsonElement matchState, string teamName, out uint? score)
     {
-        if (!matchState.TryGetProperty("teamState", out var teams) || teams.ValueKind != JsonValueKind.Object ||
-            !teams.TryGetProperty(teamName, out var team) || team.ValueKind != JsonValueKind.Object ||
-            !team.TryGetProperty("goals", out var score) || !score.TryGetUInt32(out var value))
-            return null;
-        return value;
+        score = null;
+        if (!matchState.TryGetProperty("teamState", out var teams))
+            return true;
+        if (teams.ValueKind != JsonValueKind.Object)
+            return false;
+        if (!teams.TryGetProperty(teamName, out var team))
+            return true;
+        if (team.ValueKind != JsonValueKind.Object)
+            return false;
+        if (!team.TryGetProperty("goals", out var value) || value.ValueKind == JsonValueKind.Null)
+            return true;
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetUInt32(out var parsed))
+            return false;
+        score = parsed;
+        return true;
     }
 
     private static bool? ReadTeamBoolean(JsonElement matchState, string teamName, string propertyName)

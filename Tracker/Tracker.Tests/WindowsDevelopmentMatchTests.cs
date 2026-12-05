@@ -76,6 +76,92 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Fact]
+    public async Task ComposeObservationConfirmsSentClockExpiryWithFreshPostGameWhenScoresStayNull()
+    {
+        var calls = new List<string>();
+        var referee = new QueueRefereeCommandSource(calls,
+            NormalSecondHalfStop(100, null, null, 0), NormalSecondHalfStop(101, null, null, 0),
+            NormalSecondHalfStop(102, null, null, 0), NormalSecondHalfStop(103, null, null, 0),
+            NormalSecondHalfStop(104, null, null, 0), NormalSecondHalfStop(105, null, null, 0),
+            PostGameWithoutScores(106), PostGameWithoutScores(107));
+        var apiResponses = new Queue<string>([
+            LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
+            LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
+            LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
+            LifecycleApiJson("POST_GAME", "0s", null, null),
+        ]);
+        var client = CreateLifecycleClient(calls, apiResponses);
+        var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow");
+        var control = new ComposeBoundaryControlClient(EndGameContinuation(null, null));
+        var fixture = new RefereeDriverFixture(new NoCommandSource(), control, observations);
+
+        var result = await fixture.ContinueMatchUntilPostGameAsync(
+            new(Referee.Types.Command.NormalStart, 9, Stage: Referee.Types.Stage.NormalSecondHalf,
+                PacketTimestamp: 99), TimeSpan.FromSeconds(2), CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(RefereeMatchTerminationCause.ClockExpiry, result.Cause);
+        Assert.Equal([GameControllerContinueAction.EndGame], control.Actions);
+        Assert.True(control.ValidatedAfterInitialOutput);
+        Assert.Equal(4, calls.Count(call => call == "api"));
+        Assert.Equal((ulong)107, result.LastSnapshot.PacketTimestamp);
+    }
+
+    [Fact]
+    public async Task ComposeObservationDoesNotAcceptScorelessPostGameBeforeSendingEndGame()
+    {
+        var calls = new List<string>();
+        var referee = new QueueRefereeCommandSource(calls,
+            NormalSecondHalfStop(100, null, null, 400_000), NormalSecondHalfStop(101, null, null, 400_000),
+            PostGameWithoutScores(102), PostGameWithoutScores(103));
+        var apiResponses = new Queue<string>([
+            LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
+            LifecycleApiJson("POST_GAME", "0s", null, null),
+        ]);
+        var client = CreateLifecycleClient(calls, apiResponses);
+        var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow");
+        var control = new ComposeBoundaryControlClient(EndGameContinuation(null, null));
+        var fixture = new RefereeDriverFixture(new NoCommandSource(), control, observations);
+
+        var result = await fixture.ContinueMatchUntilPostGameAsync(
+            new(Referee.Types.Command.NormalStart, 9, Stage: Referee.Types.Stage.NormalSecondHalf,
+                PacketTimestamp: 99), TimeSpan.FromMilliseconds(300), CancellationToken.None);
+
+        Assert.Equal(RefereeMatchTerminationCause.MaximumDuration, result.Cause);
+        Assert.Empty(control.Actions);
+        Assert.False(control.ValidatedAfterInitialOutput);
+    }
+
+    [Fact]
+    public async Task ComposeObservationDoesNotAcceptScorelessPostGameAtPreSendBoundary()
+    {
+        var calls = new List<string>();
+        var referee = new QueueRefereeCommandSource(calls,
+            NormalSecondHalfStop(100, null, null, 0), NormalSecondHalfStop(101, null, null, 0),
+            NormalSecondHalfStop(102, null, null, 0), NormalSecondHalfStop(103, null, null, 0),
+            PostGameWithoutScores(104), PostGameWithoutScores(105),
+            PostGameWithoutScores(106), PostGameWithoutScores(107));
+        var apiResponses = new Queue<string>([
+            LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
+            LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
+            LifecycleApiJson("POST_GAME", "0s", null, null),
+            LifecycleApiJson("POST_GAME", "0s", null, null),
+        ]);
+        var client = CreateLifecycleClient(calls, apiResponses);
+        var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow");
+        var control = new ComposeBoundaryControlClient(EndGameContinuation(null, null));
+        var fixture = new RefereeDriverFixture(new NoCommandSource(), control, observations);
+
+        var result = await fixture.ContinueMatchUntilPostGameAsync(
+            new(Referee.Types.Command.NormalStart, 9, Stage: Referee.Types.Stage.NormalSecondHalf,
+                PacketTimestamp: 99), TimeSpan.FromMilliseconds(300), CancellationToken.None);
+
+        Assert.Equal(RefereeMatchTerminationCause.MaximumDuration, result.Cause);
+        Assert.Empty(control.Actions);
+        Assert.True(control.ValidatedAfterInitialOutput);
+    }
+
+    [Fact]
     public async Task ComposeObservationDoesNotTreatRoundedZeroAsClockExpiryWhenUdpHasTimeLeft()
     {
         var calls = new List<string>();
@@ -190,6 +276,10 @@ public sealed class WindowsDevelopmentMatchTests
             Referee.Types.Stage.PostGame, timestamp, blueScore, yellowScore,
             HasBlueTeamInfo: true, HasYellowTeamInfo: true, HasBlueScore: true, HasYellowScore: true);
 
+    private static RefereeCommandSnapshot PostGameWithoutScores(ulong timestamp) =>
+        new(Referee.Types.Command.Stop, checked((uint)timestamp), "ibis-yellow",
+            Referee.Types.Stage.PostGame, timestamp);
+
     private static string LifecycleApiJson(string stage, string stageTimeLeft, uint? blueScore, uint? yellowScore)
     {
         var matchState = new Dictionary<string, object?>
@@ -207,6 +297,14 @@ public sealed class WindowsDevelopmentMatchTests
             if (yellowScore is { } yellow)
                 teamState["YELLOW"] = new { goals = yellow };
             matchState["teamState"] = teamState;
+        }
+        else
+        {
+            matchState["teamState"] = new
+            {
+                BLUE = new { goals = (uint?)null },
+                YELLOW = new { goals = (uint?)null },
+            };
         }
 
         return JsonSerializer.Serialize(new

@@ -924,11 +924,13 @@ internal sealed class ComposeRefereeObservation(
                 state?.Command == GameControllerCommandKind.Stop &&
                 state.Phase == GameControllerMatchPhase.Stop &&
                 state.Stage == "NORMAL_SECOND_HALF";
+            var scorelessPostGame = !scorePresenceComplete && !scoreConflict &&
+                udp.Stage == Referee.Types.Stage.PostGame && state?.Stage == "POST_GAME";
             if (udp.YellowTeamName == yellowTeam && udp.PacketTimestamp is { } timestamp &&
                 (previousPacketTimestamp is not { } previous || timestamp > previous) &&
                 state is not null && GameControllerStateMapping.TryParseStage(state.Stage, out var stage) &&
                 stage == udp.Stage && GameControllerStateMapping.MatchesUdpCommand(state, udp) &&
-                (scoresMatch || clockExpiryWithoutCompleteScores))
+                (scoresMatch || clockExpiryWithoutCompleteScores || scorelessPostGame))
             {
                 previousPacketTimestamp = timestamp;
                 sequence = checked(Math.Max(sequence, previousRequestSequence) + 1);
