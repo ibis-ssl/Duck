@@ -6,6 +6,19 @@ namespace Duck.Testing.DevelopmentUdpTransfer;
 /// <summary>開発用 UDP Vision および Tracker データグラムの送受信と中継を行います。</summary>
 public static class UdpTransfer
 {
+    /// <summary>Require a canonical Linux network namespace link and exact equality.</summary>
+    public static bool MatchesNetworkNamespace(string? expected, string? current) =>
+        MatchesNamespace("net:[", expected, current);
+
+    public static bool MatchesProcessNamespace(string? expected, string? current) =>
+        MatchesNamespace("pid:[", expected, current);
+
+    private static bool MatchesNamespace(string prefix, string? expected, string? current) =>
+        expected is not null && expected.StartsWith(prefix, StringComparison.Ordinal) &&
+        expected.EndsWith(']') && expected.Length > prefix.Length + 1 &&
+        expected.AsSpan(prefix.Length, expected.Length - prefix.Length - 1).ToString().All(char.IsAsciiDigit) &&
+        string.Equals(expected, current, StringComparison.Ordinal);
+
     /// <summary>Windows ホストへ Vision パケットを転送するために使用する UDP ポートです。</summary>
     public const int WindowsVisionTransportPort = 39109;
     /// <summary>Linux コンテナーから Tracker パケットを受け取る UDP ポートです。</summary>

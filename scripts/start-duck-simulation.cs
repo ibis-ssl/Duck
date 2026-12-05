@@ -79,6 +79,7 @@ static class Launcher
             if (options.PlayMatch)
                 await File.AppendAllLinesAsync(Path.Combine(artifactDirectory, $"startup-mode-{launchId}.txt"),
                     [$"source_commit={sourceCommit}", $"match_half_seconds={options.HalfSeconds}", "match_maximum_duration_seconds=300",
+                        $"goal_center_placement={options.GoalCenterPlacement}", $"official_ball_placement={options.OfficialBallPlacement}",
                         .. RequiredProtoSubmodules.Select(submodule => $"proto_{submodule.Name}={submodule.Commit}")]);
 
             var appHostProject = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "Duck.Testing.AppHost.csproj");
@@ -91,6 +92,8 @@ static class Launcher
                 ["Testing__Compose__PullMissingImages"] = options.PlayMatch ? "false" : "true",
                 ["Testing__WindowsMatch__ResultDirectory"] = options.PlayMatch ? artifactDirectory : null,
                 ["Testing__WindowsMatch__SourceCommit"] = sourceCommit,
+                ["Testing__WindowsMatch__GoalCenterPlacement"] = options.PlayMatch ? options.GoalCenterPlacement.ToString() : null,
+                ["Testing__WindowsMatch__OfficialBallPlacement"] = options.PlayMatch ? options.OfficialBallPlacement.ToString() : null,
                 ["Testing__WindowsMatch__HalfSeconds"] = options.PlayMatch ? options.HalfSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
                 ["Testing__Compose__StandardBaseEnabled"] = options.HostRuntime ? null : "true",
                 ["Testing__Crane__Planner"] = "visibility_graph",
@@ -1507,7 +1510,7 @@ static class Launcher
     /// <param name="StopPersistent">保持中の Docker スタックを停止する場合は <see langword="true"/> です。</param>
     /// <param name="HostRuntime">RuntimeHost を Windows ホスト上で実行する場合は <see langword="true"/> です。</param>
     /// <param name="StackId">スタックを識別する ID です。</param>
-    internal sealed record Options(bool Persistent, bool StopPersistent, bool HostRuntime, string StackId, bool PlayMatch = false, int HalfSeconds = 45)
+    internal sealed record Options(bool Persistent, bool StopPersistent, bool HostRuntime, string StackId, bool PlayMatch = false, int HalfSeconds = 45, bool GoalCenterPlacement = true, bool OfficialBallPlacement = false)
     {
         /// <summary>コマンドライン引数を検証し、起動オプションに変換します。</summary>
         /// <param name="args">起動モードやスタック ID を指定する引数です。</param>
@@ -1521,6 +1524,8 @@ static class Launcher
             var helperFreeCompose = false;
             var playMatch = false;
             int? halfSeconds = null;
+            var goalCenterPlacement = true;
+            bool? officialBallPlacement = null;
             string? id = null;
             for (var i = 0; i < args.Length; i++)
             {
@@ -1531,6 +1536,13 @@ static class Launcher
                     case "--host-runtime": explicitHostRuntime = true; break;
                     case "--helper-free-compose": helperFreeCompose = true; break;
                     case "--play-match": playMatch = true; break;
+                    case "--no-goal-center-placement": goalCenterPlacement = false; break;
+                    case "--official-ball-placement":
+                    case "--no-official-ball-placement":
+                        if (officialBallPlacement is not null)
+                            throw new ArgumentException("Specify the official placement mode only once.");
+                        officialBallPlacement = args[i] == "--official-ball-placement";
+                        break;
                     case "--half-seconds":
                         if (halfSeconds is not null || ++i >= args.Length ||
                             !int.TryParse(args[i], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seconds) || seconds is < 1 or > 148)
@@ -1545,6 +1557,9 @@ static class Launcher
                               No options, --host-runtime     Windows native RuntimeHost with development UDP transfer
                               --helper-free-compose          Run RuntimeHost inside Docker for this session
                               --play-match                   Play and verify one Windows RuntimeHost match
+                              --no-goal-center-placement     Disable automatic post-goal center placement
+                              --official-ball-placement       Enable official designated ball placement
+                              --no-official-ball-placement    Disable official placement (default)
                               --half-seconds N               Normal half seconds (1-148, default 45; --play-match only)
                               --persistent [--stack-id ID]   Keep the Docker RuntimeHost stack after exit
                               --stop-persistent --stack-id ID
@@ -1560,10 +1575,11 @@ static class Launcher
             if (stop && id is null) throw new ArgumentException("--stop-persistent requires an explicit --stack-id.");
             if (id is not null) ValidateStackId(id);
             var hostRuntime = !helperFreeCompose && !persistent && !stop;
+            if ((!goalCenterPlacement || officialBallPlacement is not null) && !playMatch) throw new ArgumentException("Placement options require --play-match.");
             if (halfSeconds is not null && !playMatch) throw new ArgumentException("--half-seconds requires --play-match.");
             if (playMatch && !hostRuntime)
                 throw new ArgumentException("--play-match requires the Windows native RuntimeHost session.");
-            return new Options(persistent, stop, hostRuntime, id ?? "duck-local-development", playMatch, halfSeconds ?? 45);
+            return new Options(persistent, stop, hostRuntime, id ?? "duck-local-development", playMatch, halfSeconds ?? 45, goalCenterPlacement, officialBallPlacement ?? false);
         }
     }
 }

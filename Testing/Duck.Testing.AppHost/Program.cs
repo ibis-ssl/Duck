@@ -3,6 +3,8 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Aspire.Hosting.ApplicationModel;
 using Duck.Testing.AppHost;
+using Duck.Testing.RefereeDriver;
+using Microsoft.Extensions.Configuration;
 using Duck.Testing.DevelopmentUdpTransfer;
 using System.Net;
 using System.Net.Sockets;
@@ -1073,7 +1075,8 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
     var linuxTransfer = stack.AddService(builder, "development-udp-transfer", "development-udp-transfer",
         image: null,
         endpoints: [new ComposeServiceEndpoint(endpointName, UdpTransfer.LinuxTrackerTransportPort, ProtocolType.Udp)],
-        buildContext: publishDirectory);
+        buildContext: publishDirectory,
+        sharePidNamespaceWith: windowsMatchDirectory is not null ? "simulator" : null);
     stack.AddPublishedEndpoint(linuxTransfer, endpointName, UdpTransfer.LinuxTrackerTransportPort, ProtocolType.Udp);
     var endpoint = linuxTransfer.Annotations.OfType<EndpointAnnotation>().Single(a => a.Name == endpointName);
     builder.Services.AddHostedService(services => new WindowsDevelopmentUdpTransfer(
@@ -1089,6 +1092,9 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         builder.Services.AddHostedService(services => new WindowsDevelopmentMatch(
             stack, gameControllerEndpoint, duck.Resource.Name, healthEndpoint,
             windowsMatchDirectory, windowsMatchSourceCommit!, craneTeamName, preflight,
+            new BallPlacementModes(
+                builder.Configuration.GetValue("Testing:WindowsMatch:GoalCenterPlacement", BallPlacementModes.WindowsDefault.GoalCenter),
+                builder.Configuration.GetValue("Testing:WindowsMatch:OfficialBallPlacement", BallPlacementModes.WindowsDefault.OfficialPlacement)),
             services.GetRequiredService<ResourceNotificationService>(),
             services.GetRequiredService<IHostApplicationLifetime>(),
             services.GetRequiredService<ILogger<WindowsDevelopmentMatch>>()));
