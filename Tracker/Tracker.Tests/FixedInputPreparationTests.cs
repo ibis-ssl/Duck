@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Duck.Testing.AppHost;
 
 namespace Tracker.Tests;
@@ -29,8 +30,11 @@ public sealed class FixedInputPreparationTests
     public void StandardMatchPreparationUsesTheCompletePinnedServiceImagePlan()
     {
         Assert.Equal(
-            ["simulator", "cm4-sim", "game-controller", "crane", "tigers-blue", "autoref-tigers", "ssl-log-recorder", "match-build-aspnet", "match-build-runtime"],
+            ["simulator", "cm4-sim", "game-controller", "crane", "tigers-blue", "autoref-tigers", "ssl-log-recorder", "match-build-aspnet", "match-build-runtime", "match-build-cm4-helper"],
             FixedMatchDocker.StandardMatchImages.Select(image => image.Service));
+        var helperBuilder = FixedMatchDocker.StandardMatchImages.Single(image => image.Service == "match-build-cm4-helper");
+        Assert.Equal(FixedCm4TransportHelper.Image, helperBuilder.Reference);
+        Assert.Equal("sha256:ce12b180bc689c792178b9c0990038f5f3acab9fd461f914356167cd170d47ac", helperBuilder.PlatformDigest);
         Assert.Equal("tigersmannheim/sumatra:latest",
             FixedMatchDocker.StandardMatchImages.Single(image => image.Service == "tigers-blue").Reference);
         Assert.Equal("tigersmannheim/auto-referee:latest",
@@ -42,6 +46,65 @@ public sealed class FixedInputPreparationTests
 
     private static readonly Launcher.ProtoPreparationTarget MissingProto = new("gc", "fixed-commit",
         "https://github.com/RoboCup-SSL/ssl-game-controller", "store/gc", "worktree/gc");
+
+    private static readonly string[] Cm4SourceNames =
+    [
+        "control_main_posix.c", "transport_control_frontend.c", "transport_control_frontend.h",
+        "transport_core.c", "transport_core.h", "transport_path_policy.c", "transport_path_policy.h",
+        "transport_server_posix.c", "transport_server_posix.h",
+    ];
+
+    private static async Task CreateCm4SourceTreeAsync(string root)
+    {
+        var sourceDirectory = Path.Combine(root, "native", "cm4-transport");
+        Directory.CreateDirectory(sourceDirectory);
+        foreach (var name in Cm4SourceNames)
+            await File.WriteAllTextAsync(Path.Combine(sourceDirectory, name), $"source:{name}\n");
+        var script = Path.Combine(root, "scripts", "prepare-cm4-transport.sh");
+        Directory.CreateDirectory(Path.GetDirectoryName(script)!);
+        await File.WriteAllTextAsync(script, "#!/usr/bin/env bash\n");
+    }
+
+    private static byte[] CreateStaticX64Elf(byte marker)
+    {
+        var bytes = new byte[128];
+        bytes[0] = 0x7f; bytes[1] = (byte)'E'; bytes[2] = (byte)'L'; bytes[3] = (byte)'F';
+        bytes[4] = 2; bytes[5] = 1; bytes[6] = 1;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(16), 2);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(18), 62);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(32), 64);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(54), 56);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(56), 1);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(64), 1);
+        bytes[127] = marker;
+        return bytes;
+    }
+
+    private static async Task WriteBuiltCm4HelperAsync(string[] args, string root, byte marker)
+    {
+        Assert.Contains("--pull=never", args);
+        Assert.Contains("--platform=linux/amd64", args);
+        Assert.Contains("--network=none", args);
+        Assert.Contains("--read-only", args);
+        Assert.Contains(FixedCm4TransportHelper.Image, args);
+        var mounts = args.Where(argument => argument.StartsWith("type=bind,source=", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(3, mounts.Length);
+        Assert.Contains(mounts, mount => mount.Contains("/src/scripts/prepare-cm4-transport.sh,readonly", StringComparison.Ordinal));
+        Assert.Contains(mounts, mount => mount.Contains("/src/native/cm4-transport,readonly", StringComparison.Ordinal));
+        var outputMount = mounts.Single(mount => mount.EndsWith(",target=/out", StringComparison.Ordinal));
+        var outputDirectory = outputMount["type=bind,source=".Length..^",target=/out".Length];
+        var helper = CreateStaticX64Elf(marker);
+        await File.WriteAllBytesAsync(Path.Combine(outputDirectory, "cm4-transport-control"), helper);
+        var sourceDirectory = Path.Combine(root, "native", "cm4-transport");
+        var lines = new List<string>();
+        foreach (var name in Cm4SourceNames)
+        {
+            var hash = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(Path.Combine(sourceDirectory, name))));
+            lines.Add(hash + "  " + name);
+        }
+        lines.Add(Convert.ToHexString(SHA256.HashData(helper)) + "  cm4-transport-control");
+        await File.WriteAllLinesAsync(Path.Combine(outputDirectory, "cm4-transport-control.sha256"), lines);
+    }
 
     [Theory]
     [InlineData(false, "NO", "declined", 1, false)]
@@ -512,6 +575,102 @@ public sealed class FixedInputPreparationTests
         Assert.Equal(3, inspections);
         Assert.Equal(1, proto);
         Assert.Equal(0, docker);
+    }
+
+    [Fact]
+    public async Task Cm4HelperUsesTheReadOnlyNetworkIsolatedPinnedCraneBuilderAndReusesVerifiedOutput()
+    {
+        var root = Directory.CreateTempSubdirectory("duck-cm4-helper-");
+        try
+        {
+            await CreateCm4SourceTreeAsync(root.FullName);
+            Assert.False(FixedCm4TransportHelper.IsPrepared(root.FullName));
+            Assert.Contains(FixedCm4TransportHelper.GetPreparationImages(root.FullName), image => image.Service == "match-build-cm4-helper");
+            var builds = 0;
+            async Task<(int ExitCode, string Stdout, string Stderr)> Build(string[] args)
+            {
+                builds++;
+                await WriteBuiltCm4HelperAsync(args, root.FullName, (byte)builds);
+                return (0, "", "");
+            }
+
+            await FixedCm4TransportHelper.EnsureAsync(root.FullName, Build);
+            Assert.True(FixedCm4TransportHelper.IsPrepared(root.FullName));
+            Assert.DoesNotContain(FixedCm4TransportHelper.GetPreparationImages(root.FullName), image => image.Service == "match-build-cm4-helper");
+            var outputDirectory = Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "obj", "Debug", "net10.0");
+            var helperPath = Path.Combine(outputDirectory, "cm4-transport-control");
+            var manifestPath = helperPath + ".sha256";
+            var firstHelper = await File.ReadAllBytesAsync(helperPath);
+            var firstManifest = await File.ReadAllBytesAsync(manifestPath);
+
+            await FixedCm4TransportHelper.EnsureAsync(root.FullName, Build);
+            Assert.Equal(1, builds);
+            await File.AppendAllTextAsync(Path.Combine(root.FullName, "native", "cm4-transport", Cm4SourceNames[0]), "// changed\n");
+            Assert.False(FixedCm4TransportHelper.IsPrepared(root.FullName));
+            await FixedCm4TransportHelper.EnsureAsync(root.FullName, Build);
+
+            Assert.Equal(2, builds);
+            Assert.True(FixedCm4TransportHelper.IsPrepared(root.FullName));
+            var rebuiltHelper = await File.ReadAllBytesAsync(helperPath);
+            var rebuiltManifest = await File.ReadAllBytesAsync(manifestPath);
+            Assert.False(firstHelper.SequenceEqual(rebuiltHelper));
+            Assert.False(firstManifest.SequenceEqual(rebuiltManifest));
+
+            await File.WriteAllTextAsync(manifestPath, "corrupt manifest\n");
+            Assert.False(FixedCm4TransportHelper.IsPrepared(root.FullName));
+            Assert.Contains(FixedCm4TransportHelper.GetPreparationImages(root.FullName), image => image.Service == "match-build-cm4-helper");
+            await FixedCm4TransportHelper.EnsureAsync(root.FullName, Build);
+            Assert.Equal(3, builds);
+            Assert.True(FixedCm4TransportHelper.IsPrepared(root.FullName));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task Cm4HelperBuildAndPlacementFailuresPreservePriorPairAndAllowRetry()
+    {
+        var root = Directory.CreateTempSubdirectory("duck-cm4-helper-retry-");
+        try
+        {
+            await CreateCm4SourceTreeAsync(root.FullName);
+            var builds = 0;
+            async Task<(int ExitCode, string Stdout, string Stderr)> Build(string[] args)
+            {
+                builds++;
+                await WriteBuiltCm4HelperAsync(args, root.FullName, (byte)builds);
+                return (0, "", "");
+            }
+
+            await FixedCm4TransportHelper.EnsureAsync(root.FullName, Build);
+            var outputDirectory = Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "obj", "Debug", "net10.0");
+            var helperPath = Path.Combine(outputDirectory, "cm4-transport-control");
+            var manifestPath = helperPath + ".sha256";
+            var previousHelper = await File.ReadAllBytesAsync(helperPath);
+            var previousManifest = await File.ReadAllBytesAsync(manifestPath);
+            await File.AppendAllTextAsync(Path.Combine(root.FullName, "native", "cm4-transport", Cm4SourceNames[0]), "// changed\n");
+
+            var buildError = await Assert.ThrowsAsync<InvalidOperationException>(() => FixedCm4TransportHelper.EnsureAsync(
+                root.FullName, _ => Task.FromResult((9, "", "synthetic builder failure"))));
+            Assert.Contains("synthetic builder failure", buildError.Message);
+            Assert.Equal(previousHelper, await File.ReadAllBytesAsync(helperPath));
+            Assert.Equal(previousManifest, await File.ReadAllBytesAsync(manifestPath));
+
+            var placementError = await Assert.ThrowsAsync<IOException>(() => FixedCm4TransportHelper.EnsureAsync(
+                root.FullName, Build, (sourcePath, destination, overwrite) =>
+                {
+                    if (sourcePath.EndsWith("cm4-transport-control.sha256", StringComparison.Ordinal) && destination == manifestPath)
+                        throw new IOException("injected manifest placement failure");
+                    File.Move(sourcePath, destination, overwrite);
+                }));
+            Assert.Contains("injected manifest placement failure", placementError.Message);
+            Assert.Equal(previousHelper, await File.ReadAllBytesAsync(helperPath));
+            Assert.Equal(previousManifest, await File.ReadAllBytesAsync(manifestPath));
+
+            await FixedCm4TransportHelper.EnsureAsync(root.FullName, Build);
+            Assert.True(FixedCm4TransportHelper.IsPrepared(root.FullName));
+            Assert.Equal(3, builds);
+        }
+        finally { root.Delete(recursive: true); }
     }
 
     [Fact]

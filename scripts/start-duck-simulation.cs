@@ -1,6 +1,7 @@
 ﻿// Run from the repository root with: dotnet run --file scripts/start-duck-simulation.cs [-- --persistent|--stop-persistent ...]
 // This .NET 10 file-based app prepares and starts Duck's base AppHost without a PowerShell dependency.
 using System.Diagnostics;
+using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -71,7 +72,7 @@ static class Launcher
                         throw new InvalidOperationException($"Select Docker Desktop '{FixedMatchDocker.DockerContext}' and retry. {activeContext.Stderr.Trim()}");
                     return new(protoPlan.MissingStores.ToArray(),
                         await FixedMatchDocker.InspectAsync(RunDocker, images: options.StandardMatch
-                            ? FixedMatchDocker.StandardMatchImages
+                            ? FixedCm4TransportHelper.GetPreparationImages(root)
                             : FixedMatchDocker.FixedImages,
                             requirePlatformReferences: options.StandardMatch))
                     { LocalWorkingCopies = protoPlan.LocalWorkingCopies.ToArray() };
@@ -86,13 +87,17 @@ static class Launcher
                         var currentProto = await InspectProtoPreparationReadOnlyPlanAsync(root, gitEnvironment);
                         if (currentProto.MissingStores.Count != 0 || currentProto.LocalWorkingCopies.Count != 0)
                             throw new InvalidOperationException("Proto inputs changed before the next Docker image pull. No further Docker images were acquired.");
-                        }, images: options.StandardMatch ? FixedMatchDocker.StandardMatchImages : FixedMatchDocker.FixedImages,
+                        }, images: options.StandardMatch ? FixedCm4TransportHelper.GetPreparationImages(root) : FixedMatchDocker.FixedImages,
                         requirePlatformReferences: options.StandardMatch),
                     () => Console.IsInputRedirected, Console.ReadLine, Console.WriteLine, options.StandardMatch);
                 appHostArguments = settings!.CreateAppHostArguments(options.StandardMatch);
                 if (options.StandardMatch)
+                {
                     await FixedAutoRefGameLogAgent.EnsureAsync(root, arguments =>
                         CaptureAsync(docker, ["--context", FixedMatchDocker.DockerContext, .. arguments], root, null));
+                    await FixedCm4TransportHelper.EnsureAsync(root, arguments =>
+                        CaptureAsync(docker, ["--context", FixedMatchDocker.DockerContext, .. arguments], root, null));
+                }
             }
             else
                 await PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment);
@@ -2156,6 +2161,155 @@ internal static class FixedAutoRefGameLogAgent
         }
     }
 }
+
+/// <summary>Builds the fixed Linux x64 CM4 transport helper with the approved fixed Crane image.</summary>
+internal static class FixedCm4TransportHelper
+{
+    internal const string Image = FixedMatchDocker.Cm4HelperBuilderReference;
+    private const string HelperName = "cm4-transport-control";
+    private const string ManifestName = "cm4-transport-control.sha256";
+    private static readonly string[] SourceNames =
+    [
+        "control_main_posix.c", "transport_control_frontend.c", "transport_control_frontend.h",
+        "transport_core.c", "transport_core.h", "transport_path_policy.c", "transport_path_policy.h",
+        "transport_server_posix.c", "transport_server_posix.h",
+    ];
+
+    internal static async Task EnsureAsync(string root,
+        Func<string[], Task<(int ExitCode, string Stdout, string Stderr)>> run,
+        Action<string, string, bool>? moveFile = null)
+    {
+        moveFile ??= File.Move;
+        var sourceDirectory = Path.Combine(root, "native", "cm4-transport");
+        var script = Path.Combine(root, "scripts", "prepare-cm4-transport.sh");
+        var outputDirectory = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "obj", "Debug", "net10.0");
+        Directory.CreateDirectory(outputDirectory);
+        var target = Path.Combine(outputDirectory, HelperName);
+        var stamp = Path.Combine(outputDirectory, ManifestName);
+        if (IsCurrent(sourceDirectory, target, stamp)) return;
+
+        var staging = Path.Combine(outputDirectory, $".cm4-helper-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(staging);
+        var completedHelper = Path.Combine(staging, HelperName);
+        var completedStamp = Path.Combine(staging, ManifestName);
+        var preserveStagingForRecovery = false;
+        try
+        {
+            var scriptMount = $"type=bind,source={script},target=/src/scripts/prepare-cm4-transport.sh,readonly";
+            var sourceMount = $"type=bind,source={sourceDirectory},target=/src/native/cm4-transport,readonly";
+            var outputMount = $"type=bind,source={staging},target=/out";
+            var result = await run([
+                "run", "--rm", "--pull=never", "--platform=linux/amd64", "--network=none", "--read-only",
+                "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m", "--mount", scriptMount, "--mount", sourceMount,
+                "--mount", outputMount, "--entrypoint", "bash", Image,
+                "/src/scripts/prepare-cm4-transport.sh", "/out",
+            ]);
+            if (result.ExitCode != 0)
+                throw new InvalidOperationException($"CM4 helper build failed ({result.ExitCode}): {result.Stderr.Trim()} {result.Stdout.Trim()}".Trim());
+            if (!IsCurrent(sourceDirectory, completedHelper, completedStamp))
+                throw new InvalidDataException("CM4 helper builder output did not match the fixed source manifest or a static Linux x64 ELF.");
+
+            var previousHelper = Path.Combine(staging, "previous.cm4-transport-control");
+            var previousStamp = Path.Combine(staging, "previous.cm4-transport-control.sha256");
+            var hadHelper = File.Exists(target);
+            var hadStamp = File.Exists(stamp);
+            if (hadHelper) File.Copy(target, previousHelper, overwrite: false);
+            if (hadStamp) File.Copy(stamp, previousStamp, overwrite: false);
+            try
+            {
+                moveFile(completedHelper, target, true);
+                moveFile(completedStamp, stamp, true);
+            }
+            catch (Exception commitFailure)
+            {
+                var rollbackFailures = new List<Exception>();
+                try { Restore(target, previousHelper, hadHelper); }
+                catch (Exception exception) { rollbackFailures.Add(exception); }
+                try { Restore(stamp, previousStamp, hadStamp); }
+                catch (Exception exception) { rollbackFailures.Add(exception); }
+                if (rollbackFailures.Count > 0)
+                {
+                    preserveStagingForRecovery = true;
+                    var details = string.Join("; ", rollbackFailures.Select(exception => exception.Message));
+                    throw new AggregateException(
+                        $"CM4 helper output commit failed and rollback was incomplete. Recovery files were retained in '{staging}' (previous.cm4-transport-control -> '{target}', previous.cm4-transport-control.sha256 -> '{stamp}'). Commit failure: {commitFailure.Message} Rollback failure(s): {details}",
+                        [commitFailure, .. rollbackFailures]);
+                }
+                throw;
+            }
+
+            static void Restore(string destination, string backup, bool existed)
+            {
+                if (existed)
+                    File.Copy(backup, destination, overwrite: true);
+                else if (File.Exists(destination))
+                    File.Delete(destination);
+            }
+        }
+        finally
+        {
+            if (!preserveStagingForRecovery && Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+        }
+    }
+
+    internal static bool IsPrepared(string root)
+    {
+        var sourceDirectory = Path.Combine(root, "native", "cm4-transport");
+        var outputDirectory = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "obj", "Debug", "net10.0");
+        return IsCurrent(sourceDirectory, Path.Combine(outputDirectory, HelperName), Path.Combine(outputDirectory, ManifestName));
+    }
+
+    internal static IReadOnlyList<FixedMatchDocker.FixedImage> GetPreparationImages(string root) =>
+        IsPrepared(root)
+            ? FixedMatchDocker.StandardMatchImages.Where(image => image.Service != "match-build-cm4-helper").ToArray()
+            : FixedMatchDocker.StandardMatchImages;
+
+    private static bool IsCurrent(string sourceDirectory, string helperPath, string manifestPath)
+    {
+        if (!File.Exists(helperPath) || !File.Exists(manifestPath)) return false;
+        var entries = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var line in File.ReadLines(manifestPath))
+        {
+            if (line.Length <= 66 || line[64..66] != "  " || !line[..64].All(Uri.IsHexDigit) ||
+                !entries.TryAdd(line[66..], line[..64])) return false;
+        }
+        if (entries.Count != SourceNames.Length + 1) return false;
+        foreach (var name in SourceNames)
+        {
+            var path = Path.Combine(sourceDirectory, name);
+            if (!File.Exists(path) || !entries.TryGetValue(name, out var expected) ||
+                !string.Equals(expected, HashFile(path), StringComparison.OrdinalIgnoreCase)) return false;
+        }
+        var info = new FileInfo(helperPath);
+        if (info.Length == 0 || info.Length > 16 * 1024 * 1024 || !IsStaticLinuxX64(File.ReadAllBytes(helperPath)) ||
+            !entries.TryGetValue(HelperName, out var binaryHash) ||
+            !string.Equals(binaryHash, HashFile(helperPath), StringComparison.OrdinalIgnoreCase)) return false;
+        return true;
+    }
+
+    private static string HashFile(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
+
+    internal static bool IsStaticLinuxX64(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length < 64 || !bytes[..4].SequenceEqual(new byte[] { 0x7f, 0x45, 0x4c, 0x46 }) ||
+            bytes[4] != 2 || bytes[5] != 1 || bytes[6] != 1 ||
+            BinaryPrimitives.ReadUInt16LittleEndian(bytes[16..]) != 2 ||
+            BinaryPrimitives.ReadUInt16LittleEndian(bytes[18..]) != 62) return false;
+        var offset = BinaryPrimitives.ReadUInt64LittleEndian(bytes[32..]);
+        var size = BinaryPrimitives.ReadUInt16LittleEndian(bytes[54..]);
+        var count = BinaryPrimitives.ReadUInt16LittleEndian(bytes[56..]);
+        if (size != 56 || count == 0 || offset > (ulong)bytes.Length ||
+            (ulong)(size * (long)count) > (ulong)bytes.Length - offset) return false;
+        var loads = false;
+        for (var i = 0; i < count; i++)
+        {
+            var type = BinaryPrimitives.ReadUInt32LittleEndian(bytes[(int)(offset + (ulong)(i * size))..]);
+            if (type is 2 or 3) return false;
+            loads |= type == 1;
+        }
+        return loads;
+    }
+}
 #endif
 
 #if DUCK_APPHOST
@@ -2171,6 +2325,8 @@ internal static class FixedMatchDocker
     internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d";
     internal const string DockerContext = "desktop-linux";
     internal const string GameControllerReference = "robocupssl/ssl-game-controller:3.20.3";
+    internal const string Cm4HelperBuilderReference = "ghcr.io/ibis-ssl/crane@sha256:db6ab99009f98003c2f078e5d0820004a8e726c7a293965e7022ecfdb1bb2a49";
+    internal const string Cm4HelperBuilderPlatformDigest = "sha256:ce12b180bc689c792178b9c0990038f5f3acab9fd461f914356167cd170d47ac";
 
     private const string SimulatorTagKey = "Testing:Simulator:ImageTag";
     private const string Cm4TagKey = "Testing:Cm4Sim:ImageTag";
@@ -2305,6 +2461,8 @@ internal static class FixedMatchDocker
         new("match-build-runtime", "mcr.microsoft.com/dotnet/runtime@sha256:0cf09aaccf6a9f68900aed4c73fb28fe25bb59ec85de4dea08ba02240a8635f3",
             "mcr.microsoft.com/dotnet/runtime@sha256:0cf09aaccf6a9f68900aed4c73fb28fe25bb59ec85de4dea08ba02240a8635f3",
             "sha256:1bac183f0f5e1b7dd58cf1083fa79e6310d47afe3ca5c9130c910ebba7720929"),
+        new("match-build-cm4-helper", Cm4HelperBuilderReference,
+            Cm4HelperBuilderReference, Cm4HelperBuilderPlatformDigest),
     ];
 
     internal static void VerifyFixedImage(FixedImage expected, ImageEvidence actual)
