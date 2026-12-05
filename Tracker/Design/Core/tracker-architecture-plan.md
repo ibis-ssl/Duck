@@ -709,6 +709,12 @@ CaptureOn の比較ログがある場合、`Tracker.CaptureReplay` は session f
 
 初期実装では、設定プロファイルの切り替えは `appsettings` と実行時設定保存領域で扱う。
 
+## 練習用の観測領域（課題27）
+
+関連課題: [課題27](https://github.com/ibis-ssl/Duck/issues/27)
+
+観測領域は、全体図の `Tracker.Core` にある `TrackerEngine.CommitGroup` 内で、追跡用観測だけを候補選定前に領域で絞る。記録・通常再生・再計算の詳細は[練習用の観測領域の詳細設計](Details/tracker-architecture-observation-region.md)を参照する。
+
 ## アルゴリズム設計
 
 初期版は決定的な古典的追跡を採用する。設計時点ではパーティクルフィルターや、学習に基づく推定方式は使わない。
