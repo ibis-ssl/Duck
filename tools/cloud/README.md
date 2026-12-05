@@ -6,13 +6,13 @@
 
 `toolchain.json` は Duck が管理する共通導入処理用の設定です。SDK の版と SHA-512 は Duck の設定値を使い、取得先 URL は共有側の規則から導きます。受理される項目は `schema_version`、`platform`、`dotnet_sdk.version`、`dotnet_sdk.sha512` です。
 
-共有導入処理は `ssaattww/CodexSkill` の固定版 ID `124c52054c65058e1f240f4ae28ef6a45514e77f` を使います。`scripts/install-cloud-tools.sh` の内容 ID は `5c1b491567e8a45ea8f119682e5eb94198c74e18` です。PR #94 は独立確認と固定版 CI を経て既定の開発枝に取り込まれています。
+共有導入処理は、Codex Cloud の設定で選んだ `ssaattww/CodexSkill` の `main` を使います。新しい作業環境で実行した共有処理のコミットを確認し、検証結果に記録します。
 
 ## 初回準備の設定案
 
 初回準備の前に、Duck の `package-lock.json` を扱える `npm` と `Node.js` を用意してください。ロックファイル内の `cspell` 9.8.0 は `Node.js` 20.18 以上を要求します。共通導入処理には `python3` が必要です。文書検査環境の準備では Python 3 の `venv` と `pip` も使います。これらが既存環境にない場合は必要な準備が未完了として報告し、ここでは自動導入しません。
 
-`Codex Cloud` の初回準備では、上記の固定版を `/workspace/CodexSkill` に配置し、共通導入処理を先に呼びます。その後、Duck の準備処理を呼びます。準備処理には関連先の取得、`.NET` の復元と構築、文書検査環境の準備を置きます。
+`Codex Cloud` の初回準備では、上記の `main` を `/workspace/CodexSkill` に配置し、共通導入処理を先に呼びます。その後、Duck の準備処理を呼びます。準備処理には関連先の取得、`.NET` の復元と構築、文書検査環境の準備を置きます。
 
 ```bash
 #!/usr/bin/env bash
