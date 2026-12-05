@@ -40,17 +40,17 @@
              CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
+  <!-- The repair target owns build output placement for both CM4 files. -->
   <ItemGroup Condition="Exists('$(IntermediateOutputPath)cm4-transport-control') and '$(DuckHostRuntimeProfile)' != 'true'">
     <Content Include="$(IntermediateOutputPath)cm4-transport-control"
              Link="cm4-transport-control"
-             CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="../../native/cm4-transport/*.c;../../native/cm4-transport/*.h" LogicalName="Cm4HelperSource.%(Filename)%(Extension)" />
     <Content Include="$(IntermediateOutputPath)cm4-transport-control.sha256"
              Condition="Exists('$(IntermediateOutputPath)cm4-transport-control.sha256') and '$(DuckHostRuntimeProfile)' != 'true'"
-             Link="cm4-transport-control.sha256" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+             Link="cm4-transport-control.sha256" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <Target Name="PublishCraneLaunchOverlay" BeforeTargets="CopyFilesToOutputDirectory" Condition="'$(DuckHostRuntimeProfile)' != 'true'">
     <PropertyGroup>
@@ -64,43 +64,24 @@
     <Exec Condition="$([MSBuild]::IsOSPlatform('Unix'))"
           Command="chmod 0755 &quot;$(OutputPath)crane-launch-overlay&quot;" />
   </Target>
+  <UsingTask TaskName="InstallCm4OutputPair" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <Task>
+      <Code Type="Class" Language="cs" Source="$(MSBuildProjectDirectory)/Build/InstallCm4OutputPair.cs" />
+    </Task>
+  </UsingTask>
+  <ItemGroup>
+    <Compile Remove="Build/InstallCm4OutputPair.cs" />
+  </ItemGroup>
   <Target Name="RepairPreparedCm4TransportHelperOutput"
           AfterTargets="CopyFilesToOutputDirectory"
           Condition="'$(DuckHostRuntimeProfile)' != 'true' and Exists('$(IntermediateOutputPath)cm4-transport-control') and Exists('$(IntermediateOutputPath)cm4-transport-control.sha256')">
     <ItemGroup>
-      <_DuckCm4HelperSource Include="$(IntermediateOutputPath)cm4-transport-control" />
-      <_DuckCm4ManifestSource Include="$(IntermediateOutputPath)cm4-transport-control.sha256" />
+      <_Cm4NativeSource Include="../../native/cm4-transport/*.c;../../native/cm4-transport/*.h" />
     </ItemGroup>
-    <GetFileHash Files="@(_DuckCm4HelperSource)" Algorithm="SHA256">
-      <Output TaskParameter="Items" ItemName="_DuckCm4HelperSourceHash" />
-    </GetFileHash>
-    <GetFileHash Files="@(_DuckCm4ManifestSource)" Algorithm="SHA256">
-      <Output TaskParameter="Items" ItemName="_DuckCm4ManifestSourceHash" />
-    </GetFileHash>
-    <PropertyGroup>
-      <_DuckCm4OutputPairExists Condition="Exists('$(OutputPath)cm4-transport-control') and Exists('$(OutputPath)cm4-transport-control.sha256')">true</_DuckCm4OutputPairExists>
-      <_DuckCm4RepairNeeded Condition="'$(_DuckCm4OutputPairExists)' != 'true'">true</_DuckCm4RepairNeeded>
-    </PropertyGroup>
+    <InstallCm4OutputPair NativeSources="@(_Cm4NativeSource)" IntermediateDirectory="$(IntermediateOutputPath)"
+                          OutputDirectory="$(OutputPath)" />
     <ItemGroup>
-      <_DuckCm4HelperOutput Include="$(OutputPath)cm4-transport-control" />
-      <_DuckCm4ManifestOutput Include="$(OutputPath)cm4-transport-control.sha256" />
+      <FileWrites Include="$(OutputPath)cm4-transport-control;$(OutputPath)cm4-transport-control.sha256" />
     </ItemGroup>
-    <GetFileHash Files="@(_DuckCm4HelperOutput)" Algorithm="SHA256" Condition="'$(_DuckCm4OutputPairExists)' == 'true'">
-      <Output TaskParameter="Items" ItemName="_DuckCm4HelperOutputHash" />
-    </GetFileHash>
-    <GetFileHash Files="@(_DuckCm4ManifestOutput)" Algorithm="SHA256" Condition="'$(_DuckCm4OutputPairExists)' == 'true'">
-      <Output TaskParameter="Items" ItemName="_DuckCm4ManifestOutputHash" />
-    </GetFileHash>
-    <PropertyGroup>
-      <_DuckCm4HelperSourceHashValue>@(_DuckCm4HelperSourceHash->'%(FileHash)')</_DuckCm4HelperSourceHashValue>
-      <_DuckCm4ManifestSourceHashValue>@(_DuckCm4ManifestSourceHash->'%(FileHash)')</_DuckCm4ManifestSourceHashValue>
-      <_DuckCm4HelperOutputHashValue>@(_DuckCm4HelperOutputHash->'%(FileHash)')</_DuckCm4HelperOutputHashValue>
-      <_DuckCm4ManifestOutputHashValue>@(_DuckCm4ManifestOutputHash->'%(FileHash)')</_DuckCm4ManifestOutputHashValue>
-      <_DuckCm4RepairNeeded Condition="'$(_DuckCm4HelperSourceHashValue)' != '$(_DuckCm4HelperOutputHashValue)'">true</_DuckCm4RepairNeeded>
-      <_DuckCm4RepairNeeded Condition="'$(_DuckCm4ManifestSourceHashValue)' != '$(_DuckCm4ManifestOutputHashValue)'">true</_DuckCm4RepairNeeded>
-    </PropertyGroup>
-    <Copy SourceFiles="@(_DuckCm4HelperSource);@(_DuckCm4ManifestSource)"
-          DestinationFiles="@(_DuckCm4HelperOutput);@(_DuckCm4ManifestOutput)"
-          Condition="'$(_DuckCm4RepairNeeded)' == 'true'" />
   </Target>
 </Project>

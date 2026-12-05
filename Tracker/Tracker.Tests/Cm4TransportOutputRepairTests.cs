@@ -11,6 +11,8 @@ public sealed class Cm4TransportOutputRepairTests
     [InlineData("newer-mismatch")]
     [InlineData("missing-manifest")]
     [InlineData("matching-pair")]
+    [InlineData("manifest-write-fails")]
+    [InlineData("invalid-source-pair")]
     public async Task BuildRepairsOnlyAnOutputPairThatDoesNotMatchTheVerifiedIntermediatePair(string outputState)
     {
         var temporary = Directory.CreateTempSubdirectory("duck-cm4-output-repair-");
@@ -32,6 +34,11 @@ public sealed class Cm4TransportOutputRepairTests
                 File.Copy(sourceHelper, outputHelper);
                 File.Copy(sourceManifest, outputManifest);
             }
+            else if (outputState is "manifest-write-fails" or "invalid-source-pair")
+            {
+                WriteVerifiedHelperPair(outputHelper, version: 1);
+                Cm4HelperPreflight.Validate(outputHelper);
+            }
             else
             {
                 File.WriteAllBytes(outputHelper, [0x21, 0x22, 0x23]);
@@ -48,6 +55,38 @@ public sealed class Cm4TransportOutputRepairTests
                 ? (File.GetLastWriteTimeUtc(outputHelper), File.GetLastWriteTimeUtc(outputManifest))
                 : default;
 
+            if (outputState is "manifest-write-fails" or "invalid-source-pair")
+            {
+                var oldHelper = File.ReadAllBytes(outputHelper);
+                var oldManifest = File.ReadAllBytes(outputManifest);
+                if (outputState == "invalid-source-pair")
+                    File.AppendAllText(sourceHelper, "changed after preparation");
+
+                // Keep the manifest readable for validation and backup, but block its replacement.
+                using var manifestLock = outputState == "manifest-write-fails" && OperatingSystem.IsWindows()
+                    ? new FileStream(outputManifest, FileMode.Open, FileAccess.Read, FileShare.Read)
+                    : null;
+                if (outputState == "manifest-write-fails" && !OperatingSystem.IsWindows())
+                {
+                    File.SetUnixFileMode(outputManifest, UnixFileMode.UserRead);
+                    try
+                    {
+                        using var probe = File.OpenHandle(outputManifest, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
+                        throw Xunit.Sdk.SkipException.ForSkip("The verifier can write to a read-only file.");
+                    }
+                    catch (UnauthorizedAccessException) { }
+                }
+
+                var failure = await RunRepairTargetAsync(intermediate, output, expectFailure: true);
+                Assert.Contains(outputState == "manifest-write-fails" ? outputManifest : "manifest does not match", failure);
+                Assert.DoesNotContain("Recovery files", failure);
+                Assert.Equal(oldHelper, File.ReadAllBytes(outputHelper));
+                Assert.Equal(oldManifest, File.ReadAllBytes(outputManifest));
+                Cm4HelperPreflight.Validate(outputHelper);
+                Assert.Empty(Directory.EnumerateDirectories(output, ".cm4-output-*"));
+                return;
+            }
+
             await RunRepairTargetAsync(intermediate, output);
 
             Assert.Equal(await File.ReadAllBytesAsync(sourceHelper), await File.ReadAllBytesAsync(outputHelper));
@@ -62,7 +101,7 @@ public sealed class Cm4TransportOutputRepairTests
         finally { temporary.Delete(recursive: true); }
     }
 
-    private static async Task RunRepairTargetAsync(string intermediate, string output)
+    private static async Task<string> RunRepairTargetAsync(string intermediate, string output, bool expectFailure = false)
     {
         var repositoryRoot = FindRepositoryRoot();
         var project = Path.Combine(repositoryRoot, "Testing", "Duck.Testing.AppHost", "Duck.Testing.AppHost.csproj");
@@ -88,7 +127,8 @@ public sealed class Cm4TransportOutputRepairTests
         await process.WaitForExitAsync();
         var outputText = await stdout;
         var errorText = await stderr;
-        Assert.True(process.ExitCode == 0, $"CM4 output repair target failed ({process.ExitCode}).{Environment.NewLine}{outputText}{Environment.NewLine}{errorText}");
+        Assert.True((process.ExitCode != 0) == expectFailure, $"CM4 output repair target failed ({process.ExitCode}).{Environment.NewLine}{outputText}{Environment.NewLine}{errorText}");
+        return outputText + errorText;
     }
 
     private static string ResolveDotnetHost()
@@ -110,7 +150,7 @@ public sealed class Cm4TransportOutputRepairTests
         throw new DirectoryNotFoundException("Could not find Duck.slnx from the test output directory.");
     }
 
-    private static void WriteVerifiedHelperPair(string helperPath)
+    private static void WriteVerifiedHelperPair(string helperPath, byte version = 0)
     {
         var elf = new byte[120];
         new byte[] { 0x7f, 0x45, 0x4c, 0x46, 2, 1, 1 }.CopyTo(elf, 0);
@@ -120,6 +160,7 @@ public sealed class Cm4TransportOutputRepairTests
         BinaryPrimitives.WriteUInt16LittleEndian(elf.AsSpan(54), 56);
         BinaryPrimitives.WriteUInt16LittleEndian(elf.AsSpan(56), 1);
         BinaryPrimitives.WriteUInt32LittleEndian(elf.AsSpan(64), 1);
+        elf[^1] = version;
         File.WriteAllBytes(helperPath, elf);
 
         const string prefix = "Cm4HelperSource.";
