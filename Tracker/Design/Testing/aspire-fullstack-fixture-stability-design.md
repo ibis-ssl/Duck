@@ -28,27 +28,28 @@ Docker イメージはコンテナを起動する元である。例えば `duck-
 
 配置と設定は [AppHost のコンテナ登録](https://github.com/ibis-ssl/Duck/blob/a6ecaf0d0b1b8bba8c3908f84c2f7486148ce5cf/Testing/Duck.Testing.AppHost/Program.cs#L920-L1010) と [比較構成の観測サービス](https://github.com/ibis-ssl/Duck/blob/a6ecaf0d0b1b8bba8c3908f84c2f7486148ce5cf/Testing/Duck.Testing.AppHost/Program.cs#L1146-L1248) を参照する。
 
-### 図2 全体受入試験の主体間シーケンス
+### 図2 全体受入試験の主体間の実行順
 
-![図2 全体受入試験の主体間シーケンス](tracker-tests-fullstack-sequence.dio.svg)
+![図2 全体受入試験の主体間の実行順](tracker-tests-fullstack-sequence.dio.svg)
 
 `RunAspireFullStackAcceptance=true` を指定すると、この全体受入試験をビルドに含める。
 CI では AppHost の起動と準備完了確認の後、別の手順で受入試験プロセスを起動する。開発時も起動担当が AppHost を先に起動する。
 試験メソッド `FullStack_ReachesActiveRefereeAndMovesCraneRobot` は AppHost を起動しない。`DUCK_ASPIRE_STACK_ID` と実行ごとの設定ファイルで対象を特定し、接続先を解決する。 [CI の起動手順](https://github.com/ibis-ssl/Duck/blob/a6ecaf0d0b1b8bba8c3908f84c2f7486148ce5cf/.github/workflows/dotnet-test.yml#L749-L811) · [受入試験の接続処理](https://github.com/ibis-ssl/Duck/blob/a6ecaf0d0b1b8bba8c3908f84c2f7486148ce5cf/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L423-L469)
 
-比較受入は [図2の手順4](tracker-tests-fullstack-sequence.dio.svg) の一部である。移動を確認した後、[図3の比較成立判定](tracker-tests-fullstack-motion-detail.dio.svg) で Duck、ER-Force、TIGERs の3役割と3組すべての `Compared` を待つ。続けて最終審判状態を確認する。
-
-#### 手順1・2の起動と初期確認
+### 全体受入試験の手順
 
 | 手順 | 担当と処理 | 確認結果 |
 | --- | --- | --- |
-| 1. 構成の起動 | CI または開発時の起動担当が AppHost を起動し、AppHost が比較構成の各コンテナを登録・起動する。 | AppHost の準備完了と必要サービスの稼働を確認する。 |
-| 2. 接続と初期配置 | 受入試験プロセスが起動済み構成へ接続し、Game Controller の `HALT` と黄色チーム名を確認する。`simulator-control-relay` 経由で初期配置を要求する。 | DebugHost の観測で初期配置後の `Vision` を確認する。 |
+| 手順1 構成の起動 | CI または開発時の起動担当が AppHost を起動する。AppHost が比較構成のコンテナを登録・起動する。 | AppHost の準備完了と必要サービスの稼働を確認する。 |
+| 手順2 接続と初期配置 | 受入試験が起動済みの構成へ接続し、黄色チーム名を設定する。審判状態を読み、`simulator-control-relay` に初期配置を要求する。 | `HALT` と黄色チーム名、および初期配置後の `Vision` を確認する。 |
+| [手順3 進行状態への移行](#手順3-進行状態への移行) | 受入試験が Game Controller に操作を要求し、RefereeDriver の観測結果を読む。 | `NORMAL_START` への到達を確認する。 |
+| [手順4 移動・比較・最終審判の確認](#手順4-移動比較最終審判の確認) | 受入試験が移動を確認し、比較成立を待ってから最終審判を確認する。進行指令の喪失も並行して監視する。 | 黄色ロボットの移動、3 役割・3 組の比較成立、最終審判の条件を確認する。 |
 
-#### 手順3の進行状態への移行
+試験終了時に受入試験が結果と診断を保存し、起動担当が同じ実行の所有資源を片付ける。
 
-試験プロセス内の `RefereeDriverFixture` が `DriveToActiveAsync` で Game Controller に操作を要求する。Game Controller が状態を遷移させて指令を配信し、RefereeDriver が配信を観測する。試験プロセスはその観測を読み、`NORMAL_START` への到達を確認する。
-この確認の後に、手順4の移動待ちと並行監視へ進む。開始に必要な準備の判定は次のとおり。 [開始準備の実装](https://github.com/ibis-ssl/Duck/blob/a6ecaf0d0b1b8bba8c3908f84c2f7486148ce5cf/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L290-L397)
+### 手順3 進行状態への移行
+
+`RefereeDriverFixture.DriveToActiveAsync` が Game Controller へ操作を要求する。Game Controller は `HALT` から `STOP`、準備、`NORMAL_START` へ遷移し、RefereeDriver が審判配信を観測する。[開始準備の実装](https://github.com/ibis-ssl/Duck/blob/a6ecaf0d0b1b8bba8c3908f84c2f7486148ce5cf/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L290-L397)
 
 | 場合 | 確認する条件 | 試験プロセスの操作 |
 | --- | --- | --- |
@@ -56,27 +57,28 @@ CI では AppHost の起動と準備完了確認の後、別の手順で受入�
 | 通常開始の送信 | 再読した API で段階・指令・状態・得点・次指令が一致する。`NORMAL_START` の操作対象は `UNKNOWN`、状態は `READY_AUTO`。継続を妨げる条件がない。 | `NORMAL_START` を送信する。 |
 | 開始済み | 準備の直後の指令番号で `NormalStart` を受ける。段階は前半または後半。チーム名・得点は同じ。先行する時刻があれば、より新しい時刻が必要。API の段階が対応し、`GameControllerStateMapping.MatchesUdpCommand(api, active)` が真となる。 | 再送せずに進行状態を確認する。API の指令 `NormalStart` と状態 `Kickoff` または `Running` は、対応する組の例である。 |
 
-#### 試験の操作と観測
+### 手順4 移動・比較・最終審判の確認
 
-| 処理 | 試験側の操作と観測 |
+比較受入は図2の手順4に含まれる。図3は手順4の正常経路を示す。状態喪失後の戻り先と失敗条件は、[図4の詳細](#図4-手順4の判定詳細)に示す。
+
+#### 図3 手順4の正常経路と並行監視
+
+![図3 手順4の正常経路と並行監視](tracker-tests-fullstack-motion-summary.dio.svg)
+
+| 処理名 | 実装と確認内容 |
 | --- | --- |
-| `HALT` とチーム名確認 | 試験 → Game Controller は `WebSocket` 操作。Game Controller → RefereeDriver は内部 `UDP` の審判情報、RefereeDriver → 試験は `HTTP` の観測結果。 |
-| 初期配置と `Vision` 確認 | 試験 → `Simulator control relay` は `HTTP`、中継 → Simulator は内部 `UDP` の配置要求。DebugHost の観測結果を読む。 |
-| `ACTIVE` へ移行 | 試験プロセスが操作を要求する。Game Controller が `HALT` から `STOP`、準備、`NORMAL_START` へ遷移させ、RefereeDriver が審判配信を観測する。試験プロセスが進行状態を確認する。 |
-| 比較用入力と観測 | Simulator → Duck RuntimeHost・TIGERs・ER-Force・DebugHost は内部 `UDP` の `Vision`。Duck、TIGERs、ER-Force → DebugHost は追跡結果の内部 `UDP`。DebugHost は追跡処理・送信をせず、受信と比較の観測結果を `HTTP` で返す。 |
-| 移動・比較・最終審判の判定 | 試験は DebugHost の新しい黄色ロボット検出から移動を判定し、比較結果の 3 役割・3 組を確認する。RefereeDriver の状態を再読し、移動・比較・最終審判の条件を判定する。[図2の手順4](tracker-tests-fullstack-sequence.dio.svg) を [図3](tracker-tests-fullstack-motion-detail.dio.svg) に示す。 |
-| 結果と後始末 | 試験は受入結果と診断を保存する。起動担当は同一実行の資源の後始末を行う。 |
-| 同一ロックの競合試験（図とは別） | `SecondAppHostWithSameLockIsRejectedWithoutDisruptingFirstStack` は CI の先行 AppHost を引き継ぎ、開発環境では先行側も起動する。両方で同じロックの 2 台目を起動し、競合による異常終了、2 台目の所有コンテナなし、先行プロセスとコンテナ ID の維持を確認する。別ロックの 2 試合の並列実行を確認する試験ではない。 |
+| 移動確認 | [`FindMovementFromFreshVision`](https://github.com/ibis-ssl/Duck/blob/d8cdd3c6b7a8725f8bd39e59e8c1ed77b0a6daa9/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1368) が新しい検出で同じ黄色ロボット ID の移動を判定する。 |
+| 比較成立 | [`WaitForLiveComparisonAsync`](https://github.com/ibis-ssl/Duck/blob/d8cdd3c6b7a8725f8bd39e59e8c1ed77b0a6daa9/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1675) が Duck、ER-Force、TIGERs の3役割と3組すべての `Compared` を待つ。 |
+| 最終審判確認 | [`ReadCurrentAsync`](https://github.com/ibis-ssl/Duck/blob/d8cdd3c6b7a8725f8bd39e59e8c1ed77b0a6daa9/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L2031) で応答を取得し、[`ValidateFinalActiveSnapshot`](https://github.com/ibis-ssl/Duck/blob/d8cdd3c6b7a8725f8bd39e59e8c1ed77b0a6daa9/Tracker/Tracker.Tests/AspireFullStackAcceptanceTests.cs#L1376) で試験側が判定する。 |
+| 進行指令を並行監視 | [`WaitForMotionWhileActiveAsync`](https://github.com/ibis-ssl/Duck/blob/d8cdd3c6b7a8725f8bd39e59e8c1ed77b0a6daa9/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L400) が試験側の3処理と [`WaitForStateLossAsync`](https://github.com/ibis-ssl/Duck/blob/d8cdd3c6b7a8725f8bd39e59e8c1ed77b0a6daa9/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L760) を並行して待つ。正常経路では最終判定後に残る監視を中断し、両方の終了を待つ。 |
 
-### 図3 手順4の移動・比較・最終審判
-
-[図2](tracker-tests-fullstack-sequence.dio.svg) は主体間の時系列を示す。図3は試験プロセス内の判定順を示す。
+#### 図4 手順4の判定詳細
 
 - 青い長方形：実行する処理。
 - 黄色のひし形：条件の判定。
 - 角を丸めた箱：灰色は開始状態、緑は成功、赤は失敗。
 
-![図3 手順4の移動・比較・最終審判](tracker-tests-fullstack-motion-detail.dio.svg)
+![図4 手順4の判定詳細](tracker-tests-fullstack-motion-detail.dio.svg)
 
 横方向の「並行」は審判監視の開始を示し、破線は待機の中断を示す。3 つの中断経路は接続点で共通の破線に合流し、移動・比較・最終確認の終了へ進む。灰色の箱は状態や処理結果の合流も示す。
 
@@ -125,6 +127,10 @@ CI では AppHost の起動と準備完了確認の後、別の手順で受入�
 | 最終審判情報が未準備・欠落 | `REFEREE_FINAL_STATE_NOT_READY`。 |
 | 最終審判指令または直後の指令番号への変化 | `REFEREE_FINAL_STATE_CHANGED`。 |
 | 最終審判指令番号の不連続 | 最終状態の再読結果が進行時の指令番号とその直後の番号のどちらでもない場合、`REFEREE_COUNTER_GAP`。並行監視の例外とは別の最終判定であり、再開しない。 |
+
+#### 同一ロックの競合試験
+
+`SecondAppHostWithSameLockIsRejectedWithoutDisruptingFirstStack` は CI の先行 AppHost を引き継ぎ、開発環境では先行側も起動する。両方で同じロックの 2 台目を起動し、競合による異常終了、2 台目の所有コンテナなし、先行プロセスとコンテナ ID の維持を確認する。別ロックの 2 試合の並列実行を確認する試験ではない。
 
 #### 図の対象外となる試合継続
 
