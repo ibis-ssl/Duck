@@ -97,6 +97,22 @@ class PublishContractTests(unittest.TestCase):
   actual.write_text(source.replace('Cm4Tag = "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a"','Cm4Tag = "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a "'),encoding="utf-8")
   errors=[]; m._check_apphost_definitions(self.root,errors)
   self.assertTrue(any("FixedMatchDocker.Cm4Tag" in error for error in errors))
+ def test_ignores_valid_constants_in_comments_before_linked_class(self):
+  actual=self.root/"scripts/start-duck-simulation.cs"
+  source=actual.read_text(encoding="utf-8")
+  source='class Fake { internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d"; }\n' + source.replace('internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d";', 'internal const string CraneTag = "wrong";')
+  actual.write_text(source,encoding="utf-8")
+  errors=[]; m._check_apphost_definitions(self.root,errors)
+  self.assertTrue(any("FixedMatchDocker.CraneTag" in error for error in errors))
+ def test_ignores_game_controller_registration_expressions_in_comments(self):
+  actual=self.root/"Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs"
+  source=actual.read_text(encoding="utf-8")
+  correct='options.MatchMode ? "robocupssl/ssl-game-controller:latest" : FixedMatchDocker.GameControllerReference'
+  # Keep the intended expression as a comment beside one bad registration.
+  source=source.replace(correct, '"robocupssl/ssl-game-controller:latest" // ' + correct, 1)
+  actual.write_text(source,encoding="utf-8")
+  errors=[]; m._check_apphost_definitions(self.root,errors)
+  self.assertTrue(any("image参照式の数が不一致" in error for error in errors))
  def test_rejects_decoy_fixed_constants_outside_linked_class(self):
   actual=self.root/"scripts/start-duck-simulation.cs"
   source=actual.read_text(encoding="utf-8")

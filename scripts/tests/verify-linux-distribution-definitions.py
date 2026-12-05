@@ -130,6 +130,55 @@ def _check_app(root: pathlib.Path, publish: pathlib.Path, name: str, app: dict, 
             if "includedFrameworks" in options: errors.append(f"{name}はframework-dependent publishでなければなりません")
         except (OSError,json.JSONDecodeError) as e: errors.append(f"{name}のruntimeconfigを解析できません: {e}")
 
+
+def _without_csharp_comments(source: str) -> str:
+    """C#の文字列リテラルを保ったままline/block commentを除く。"""
+    output = []
+    index = 0
+    in_string = False
+    verbatim = False
+    while index < len(source):
+        char = source[index]
+        if in_string:
+            output.append(char)
+            if verbatim and char == '"' and index + 1 < len(source) and source[index + 1] == '"':
+                output.append('"')
+                index += 2
+                continue
+            if char == '"' and (verbatim or index == 0 or source[index - 1] != "\\"):
+                in_string = False
+            index += 1
+            continue
+        if char == '@' and index + 1 < len(source) and source[index + 1] == '"':
+            output.extend((char, '"'))
+            in_string = True
+            verbatim = True
+            index += 2
+            continue
+        if char == '"':
+            output.append(char)
+            in_string = True
+            verbatim = False
+            index += 1
+            continue
+        if source.startswith("//", index):
+            newline = source.find("\n", index)
+            if newline < 0:
+                break
+            output.append("\n")
+            index = newline + 1
+            continue
+        if source.startswith("/*", index):
+            end = source.find("*/", index + 2)
+            if end < 0:
+                break
+            output.extend("\n" for char in source[index:end + 2] if char == "\n")
+            index = end + 2
+            continue
+        output.append(char)
+        index += 1
+    return "".join(output)
+
 def _check_apphost_definitions(repo_root: pathlib.Path, errors: list[str]) -> None:
     """Program.csから実登録処理まで固定image既定値の接続を検査する。"""
     program_path = repo_root / "Testing/Duck.Testing.AppHost/Program.cs"
@@ -152,34 +201,35 @@ def _check_apphost_definitions(repo_root: pathlib.Path, errors: list[str]) -> No
         errors.append(f"共通固定image定義を読めません: {e}")
         return
 
-    compact_program = re.sub(r"\s+", "", program)
-    compact_registration = re.sub(r"\s+", "", registration)
+    code_program = _without_csharp_comments(program)
+    code_registration = _without_csharp_comments(registration)
+    code_shared_images = _without_csharp_comments(shared_images)
+    compact_program = re.sub(r"\s+", "", code_program)
+    compact_registration = re.sub(r"\s+", "", code_registration)
     for fragment in APPHOST_PROGRAM_FRAGMENTS:
-        if fragment not in program:
+        if fragment not in code_program:
             errors.append(f"Program.csの固定AppHost参照がありません: {fragment}")
     fixed_defaults = {
         "CraneTag": "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d",
         "Cm4Tag": "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a",
         "GameControllerReference": "robocupssl/ssl-game-controller:3.20.3",
     }
-    class_match = re.search(r"\bclass\s+FixedMatchDocker\b[^\{]*\{", shared_images)
+    class_match = re.search(r"\bclass\s+FixedMatchDocker\b[^\{]*\{", code_shared_images)
     if class_match is None:
         errors.append("リンクされたFixedMatchDockerクラスがありません")
         fixed_body = ""
     else:
         depth = 1
         end = class_match.end()
-        while end < len(shared_images) and depth:
-            depth += (shared_images[end] == "{") - (shared_images[end] == "}")
+        while end < len(code_shared_images) and depth:
+            depth += (code_shared_images[end] == "{") - (code_shared_images[end] == "}")
             end += 1
-        fixed_body = shared_images[class_match.end():end - 1]
+        fixed_body = code_shared_images[class_match.end():end - 1]
     for name, expected in fixed_defaults.items():
         declarations = re.findall(rf"\b(?:internal|private|public|protected)?\s*const\s+string\s+{name}\s*=\s*\"([^\"]*)\"\s*;", fixed_body)
         if declarations != [expected]:
             errors.append(f"FixedMatchDocker.{name} must have exactly one fixed value {expected!r}")
 
-    compact_program = re.sub(r"\s+", "", program)
-    compact_registration = re.sub(r"\s+", "", registration)
     expected_program = [
         'builder.Configuration["Testing:Crane:ImageTag"]??(testingMode=="match"?"scenario-develop":FixedMatchDocker.CraneTag)',
         'builder.Configuration["Testing:Cm4Sim:ImageTag"]??FixedMatchDocker.Cm4Tag;',
@@ -193,7 +243,7 @@ def _check_apphost_definitions(repo_root: pathlib.Path, errors: list[str]) -> No
         'options.MatchMode ? "robocupssl/ssl-game-controller:latest" : FixedMatchDocker.GameControllerReference': 3,
     }
     for expression, count in required_registration_expressions.items():
-        actual_count = registration.count(expression)
+        actual_count = code_registration.count(expression)
         if actual_count != count:
             errors.append(f"共通登録処理のimage参照式の数が不一致です: {expression} expected={count} actual={actual_count}")
     if APPHOST_REGISTRATION_CALL not in compact_program:
@@ -201,7 +251,7 @@ def _check_apphost_definitions(repo_root: pathlib.Path, errors: list[str]) -> No
     if APPHOST_REGISTRATION_OPTION_ORDER not in compact_registration:
         errors.append("共通登録処理のimage tag option順がProgram.csと一致しません")
     for fragment in APPHOST_REGISTRATION_FRAGMENTS:
-        if fragment not in registration:
+        if fragment not in code_registration:
             errors.append(f"共通登録処理の固定image参照がありません: {fragment}")
 
 
