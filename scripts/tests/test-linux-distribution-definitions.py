@@ -44,7 +44,7 @@ class PublishContractTests(unittest.TestCase):
    consumer=m.MATCH_IMAGE_PIN_CONSUMERS[key]
    argument=f'options.MatchMode ? "{digest}" : "34d74deee2140e9fc2b8549f156422ccc2213969e33463ed23444543c6b120d7"' if key=="tigers-auto-referee" else f'"{digest}"'
    call=f'{consumer}.WithImageSHA256({argument})'
-   match_pin_fragments.append(f'if(options.MatchMode){call}' if key in {"crane","orion-cm4-sim"} else call)
+   match_pin_fragments.append(f'if(options.MatchMode){call}' if key in {"framework-simulator","game-controller","crane","orion-cm4-sim"} else call)
   apphost.joinpath("BaseSimulationResourceRegistration.cs").write_text("\n".join(["internal sealed record BaseSimulationRegistrationOptions(",m.APPHOST_REGISTRATION_OPTION_ORDER,*m.APPHOST_REGISTRATION_FRAGMENTS,'options.MatchMode ? "robocupssl/ssl-game-controller:latest" : FixedMatchDocker.GameControllerReference',
    'ghcr.io/ibis-ssl/crane:{options.CraneImageTag}',
    'ghcr.io/ibis-ssl/orion-cm4-sim:{options.Cm4SimulatorImageTag}',
@@ -100,12 +100,12 @@ class PublishContractTests(unittest.TestCase):
   errors=[]
   m._check_apphost_definitions(self.root,errors)
   self.assertTrue(any('framework-simulatorcli:{options.SimulatorImageTag}' in error for error in errors))
- def test_ignores_unselected_base_crane_tag_for_match_distribution(self):
+ def test_rejects_crane_tag_mutation_used_by_base_and_windows_diagnostic(self):
   actual=self.root/"scripts/start-duck-simulation.cs"
   source=actual.read_text(encoding="utf-8")
   actual.write_text(source.replace('CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d"','CraneTag = "latest"'),encoding="utf-8")
   errors=[]; m._check_apphost_definitions(self.root,errors)
-  self.assertFalse(any("FixedMatchDocker.CraneTag" in error for error in errors), errors)
+  self.assertTrue(any("FixedMatchDocker.CraneTag" in error for error in errors), errors)
  def test_rejects_wrong_selected_match_crane_tag_despite_valid_base_default(self):
   actual=self.root/"Testing/Duck.Testing.AppHost/Program.cs"
   source=actual.read_text(encoding="utf-8")
@@ -219,6 +219,22 @@ class PublishContractTests(unittest.TestCase):
   p.write_text(source.replace(m.MATCH_IMAGE_PINS["crane"],"0"*64),encoding="utf-8")
   errors=[]; m._check_apphost_definitions(self.root,errors)
   self.assertTrue(any("crane match-mode image digest pin" in error for error in errors))
+ def test_rejects_reversed_standard_match_simulator_digest_branch(self):
+  p=self.root/"Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs"; source=p.read_text(encoding="utf-8")
+  digest=m.MATCH_IMAGE_PINS["framework-simulator"]
+  source=source.replace(f'if(options.MatchMode)simulatorContainer.WithImageSHA256("{digest}")',
+                        f'if(!options.MatchMode)simulatorContainer.WithImageSHA256("{digest}")',1)
+  p.write_text(source,encoding="utf-8")
+  errors=[]; m._check_apphost_definitions(self.root,errors)
+  self.assertTrue(any("framework-simulator match-mode image digest pin" in error for error in errors), errors)
+ def test_rejects_reversed_standard_match_game_controller_digest_branch(self):
+  p=self.root/"Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs"; source=p.read_text(encoding="utf-8")
+  digest=m.MATCH_IMAGE_PINS["game-controller"]
+  source=source.replace(f'if(options.MatchMode)gameControllerContainer.WithImageSHA256("{digest}")',
+                        f'if(!options.MatchMode)gameControllerContainer.WithImageSHA256("{digest}")',1)
+  p.write_text(source,encoding="utf-8")
+  errors=[]; m._check_apphost_definitions(self.root,errors)
+  self.assertTrue(any("game-controller match-mode image digest pin" in error for error in errors), errors)
  def test_rejects_wrong_crane_registration_digest_with_correct_comment_decoy(self):
   p=self.root/"Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs"; source=p.read_text(encoding="utf-8")
   digest=m.MATCH_IMAGE_PINS["crane"]

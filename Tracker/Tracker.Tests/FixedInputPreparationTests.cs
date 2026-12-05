@@ -147,7 +147,8 @@ public sealed class FixedInputPreparationTests
         Assert.Contains(output, line => line.Contains(MissingProto.Url) && line.Contains(MissingProto.Commit) &&
             line.Contains(MissingProto.ObjectStorePath) && line.Contains(MissingProto.WorkingCopyPath));
         var firstImage = (standardMatch ? FixedMatchDocker.StandardMatchImages : FixedMatchDocker.FixedImages)[0];
-        Assert.Contains(output, line => line.Contains(firstImage.PinnedReference) &&
+        var firstReference = FixedMatchDocker.SelectReference(firstImage, standardMatch);
+        Assert.Contains(output, line => line.Contains(firstReference) &&
             line.Contains("linux/amd64") && line.Contains("desktop-linux (engine-id)"));
         Assert.Empty(runner.Pulls);
     }
@@ -298,7 +299,8 @@ public sealed class FixedInputPreparationTests
         Assert.Equal(1, dockerAcquisitions);
         Assert.Contains(shown, line => line.Contains(MissingProto.Url) && line.Contains(MissingProto.Commit));
         Assert.Contains(shown, line => line.Contains("local checkout") && line.Contains("worktree/gc"));
-        Assert.Contains(shown, line => line.Contains(image.PinnedReference) && line.Contains(image.PlatformDigest) && line.Contains("linux/amd64"));
+        Assert.Contains(shown, line => line.Contains(FixedMatchDocker.SelectReference(image, requirePlatformReferences: true)) &&
+            line.Contains(image.PlatformDigest) && line.Contains("linux/amd64"));
     }
 
     [Fact]
@@ -613,6 +615,28 @@ public sealed class FixedInputPreparationTests
             requirePlatformReferences: true);
         Assert.Empty(after.Missing);
         Assert.Equal(cm4.PlatformReference, Assert.Single(after.Present, image => image.Service == "cm4-sim").Reference);
+    }
+
+    [Fact]
+    public async Task StandardMatchApprovalDisplaysTheExactPlatformReferenceThatWillBePulled()
+    {
+        var runner = new FixedImageRunner(false, false, false, missingCm4: true,
+            standardMatchImages: true, missingSimulator: false);
+        var cm4 = FixedMatchDocker.StandardMatchImages.Single(image => image.Service == "cm4-sim");
+        var output = new List<string>();
+
+        await Launcher.PrepareMatchInputsAsync(
+            async () => new([], await FixedMatchDocker.InspectAsync(runner.Run,
+                images: FixedMatchDocker.StandardMatchImages, requirePlatformReferences: true)),
+            _ => Task.CompletedTask,
+            plan => FixedMatchDocker.AcquireAsync(runner.Run, plan,
+                images: FixedMatchDocker.StandardMatchImages, requirePlatformReferences: true),
+            () => false, () => "OK", output.Add, standardMatch: true);
+
+        var displayed = Assert.Single(output, line => line.StartsWith($"  Image {cm4.Service}: ", StringComparison.Ordinal));
+        var acquired = Assert.Single(runner.Pulls);
+        Assert.Equal(cm4.PlatformReference, acquired);
+        Assert.Contains($"  Image {cm4.Service}: {acquired} (", displayed, StringComparison.Ordinal);
     }
 
     [Fact]

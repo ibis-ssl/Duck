@@ -474,7 +474,7 @@ static class Launcher
         foreach (var path in plan.LocalWorkingCopies)
             writeLine($"  Proto local checkout: {path}");
         foreach (var image in plan.Docker.Missing)
-            writeLine($"  Image {image.Service}: {image.PinnedReference} ({image.PlatformDigest}, linux/amd64) -> Docker {FixedMatchDocker.DockerContext} ({plan.Docker.EngineId})");
+            writeLine($"  Image {image.Service}: {FixedMatchDocker.SelectReference(image, plan.Docker.RequiresPlatformReferences)} ({image.PlatformDigest}, linux/amd64) -> Docker {FixedMatchDocker.DockerContext} ({plan.Docker.EngineId})");
         if (isInputRedirected())
             throw new InvalidOperationException($"Confirmation requires an interactive terminal. {retry}");
         writeLine("Enter OK to approve this exact plan:");
@@ -2561,6 +2561,10 @@ internal static class FixedMatchDocker
         internal string PlatformReference => PinnedReference[..PinnedReference.IndexOf('@')] + "@" + PlatformDigest;
     }
 
+    internal static string SelectReference(FixedImage image, bool requirePlatformReferences) =>
+        requirePlatformReferences && !image.Service.StartsWith("match-build-", StringComparison.Ordinal)
+            ? image.PlatformReference : image.PinnedReference;
+
     internal static IReadOnlyList<FixedImage> FixedImages { get; } =
     [
         new("simulator", $"ghcr.io/ibis-ssl/framework-simulatorcli:{SimulatorTag}",
@@ -2715,7 +2719,7 @@ internal static class FixedMatchDocker
         {
             if (requirePlatformReferences && !image.Service.StartsWith("match-build-", StringComparison.Ordinal))
             {
-                var platform = await InspectIfPresent(image, image.PlatformReference);
+                var platform = await InspectIfPresent(image, SelectReference(image, requirePlatformReferences));
                 if (platform is not null)
                     present.Add(platform);
                 else
@@ -2777,8 +2781,7 @@ internal static class FixedMatchDocker
     {
         // Only pinned references fetched by this invocation may have been added.
         var acquired = approved.Missing.Take(acquiredCount)
-            .Select(image => approved.RequiresPlatformReferences && !image.Service.StartsWith("match-build-", StringComparison.Ordinal)
-                ? image.PlatformReference : image.PinnedReference)
+            .Select(image => SelectReference(image, approved.RequiresPlatformReferences))
             .ToHashSet(StringComparer.Ordinal);
         return current.References.Where(item => !acquired.Contains(item.Reference)).SequenceEqual(approved.References);
     }
@@ -2799,8 +2802,7 @@ internal static class FixedMatchDocker
             if (verifyInputsBeforePull is not null)
                 await verifyInputsBeforePull();
             var image = approved.Missing[index];
-            var reference = requirePlatformReferences && !image.Service.StartsWith("match-build-", StringComparison.Ordinal)
-                ? image.PlatformReference : image.PinnedReference;
+            var reference = SelectReference(image, requirePlatformReferences);
             await ReadAsync(run, ["pull", "--platform", "linux/amd64", reference]);
             VerifyFixedImage(image, await InspectImageAsync(run, image.Service, reference, strict: true));
         }

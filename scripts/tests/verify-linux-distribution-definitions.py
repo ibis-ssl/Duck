@@ -243,8 +243,9 @@ def _check_apphost_definitions(repo_root: pathlib.Path, errors: list[str]) -> No
         if fragment not in code_program:
             errors.append(f"Program.csの固定AppHost参照がありません: {fragment}")
     fixed_defaults = {
-        # Standard match selects scenario-develop directly; the shared CraneTag
-        # is only the non-match fallback and is not part of this verdict.
+        # Standard match selects scenario-develop directly; base and Windows
+        # diagnosis use the shared fixed CraneTag.
+        "CraneTag": "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d",
         "Cm4Tag": "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a",
         "GameControllerReference": "robocupssl/ssl-game-controller:3.20.3",
     }
@@ -265,6 +266,7 @@ def _check_apphost_definitions(repo_root: pathlib.Path, errors: list[str]) -> No
             errors.append(f"FixedMatchDocker.{name} must have exactly one fixed value {expected!r}")
 
     expected_program = [
+        'builder.Configuration["Testing:Crane:ImageTag"]??(testingMode=="match"?"scenario-develop":FixedMatchDocker.CraneTag)',
         'builder.Configuration["Testing:Cm4Sim:ImageTag"]??FixedMatchDocker.Cm4Tag;',
     ]
     for expression in expected_program:
@@ -317,9 +319,13 @@ def _check_apphost_definitions(repo_root: pathlib.Path, errors: list[str]) -> No
 
     for lock_key, digest in MATCH_IMAGE_PINS.items():
         consumer = MATCH_IMAGE_PIN_CONSUMERS[lock_key]
-        if lock_key in {"crane", "orion-cm4-sim"}:
+        if lock_key in {"framework-simulator", "game-controller"}:
             calls = re.findall(
-                rf'if\s*\(\s*options\s*\.\s*MatchMode\s*\)\s*{consumer}\s*\.\s*WithImageSHA256\s*\((.*?)\)',
+                rf'if\s*\(\s*options\s*\.\s*MatchMode\s*\)\s*\{{?\s*{consumer}\s*\.\s*WithImageSHA256\s*\((.*?)\)',
+                code_registration, re.DOTALL)
+        elif lock_key in {"crane", "orion-cm4-sim"}:
+            calls = re.findall(
+                rf'if\s*\(\s*options\s*\.\s*MatchMode\s*\)\s*\{{?\s*{consumer}\s*\.\s*WithImageSHA256\s*\((.*?)\)',
                 code_registration, re.DOTALL)
         else:
             calls = re.findall(rf"\b{consumer}\s*\.\s*WithImageSHA256\s*\((.*?)\)", code_registration, re.DOTALL)
