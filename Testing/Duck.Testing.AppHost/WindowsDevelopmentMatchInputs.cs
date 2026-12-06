@@ -92,11 +92,11 @@ internal static class WindowsDevelopmentMatchInputs
         var evidence = new List<FixedMatchDocker.ImageEvidence>();
         if (prepareMissing)
         {
-            if (references.Any(pair => !FixedMatchDocker.FixedImages.Any(image => image.Service == pair.Service && image.Reference == pair.Reference)))
-                throw new InvalidDataException("Unexpected fixed Windows image reference. Restore the standard match configuration and retry.");
-            var inspection = await FixedMatchDocker.InspectAsync(Run, engineId);
+            var configuredImages = FixedMatchDocker.CreateConfiguredTagImages(references);
+            var inspection = await FixedMatchDocker.InspectAsync(Run, engineId,
+                images: configuredImages, useConfiguredTags: true);
             if (inspection.Engine != engine || inspection.Missing.Length > 0)
-                throw new InvalidOperationException("Docker inputs changed after preparation. Rerun the launcher interactively to review the missing inputs.");
+                throw new InvalidOperationException("Docker inputs changed after tag preparation. Rerun the launcher to inspect the configured tags again.");
             evidence.AddRange(inspection.Present);
             foreach (var image in evidence.Where(image => image.Service != "transfer-base"))
                 stack.Services.Single(item => item.ServiceName == image.Service).UsePreparedImage(image.Reference);

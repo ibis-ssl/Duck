@@ -820,9 +820,11 @@ var craneTeamName = craneFixtureSettings.TeamName;
 var craneTeamColor = craneFixtureSettings.TeamColor;
 var cm4SimulatorImageTag =
     builder.Configuration["Testing:Cm4Sim:ImageTag"] ?? FixedMatchDocker.Cm4Tag;
-if (windowsMatchDirectory is not null && IsEnabled(builder.Configuration["Testing:WindowsMatch:PrepareMissing"]))
+var prepareWindowsMatchInputs = windowsMatchDirectory is not null &&
+    IsEnabled(builder.Configuration["Testing:WindowsMatch:PrepareMissing"]);
+if (prepareWindowsMatchInputs)
 {
-    var settings = FixedMatchDocker.ResolveStandardImageSettings(key => builder.Configuration[key]);
+    var settings = FixedMatchDocker.ResolveStandardImageSettings(key => builder.Configuration[key], allowTagOverrides: true);
     (simulatorImageTag, cm4SimulatorImageTag, craneImageTag) = (settings.Simulator, settings.Cm4, settings.Crane);
 }
 var stackId = builder.Configuration["Testing:StackOwnership:StackId"] ?? Guid.NewGuid().ToString("N");
@@ -836,12 +838,12 @@ if (windowsMatchDirectory is not null)
 {
     if (!OperatingSystem.IsWindows() || !useDevelopmentUdpTransfer ||
         IsEnabled(builder.Configuration["Testing:Compose:PullMissingImages"]) ||
-        simulatorImageTag != WindowsDevelopmentMatchInputs.SimulatorTag ||
+        (!prepareWindowsMatchInputs && (simulatorImageTag != WindowsDevelopmentMatchInputs.SimulatorTag ||
         cm4SimulatorImageTag != WindowsDevelopmentMatchInputs.Cm4Tag ||
-        craneImageTag != WindowsDevelopmentMatchInputs.CraneTag ||
+        craneImageTag != WindowsDevelopmentMatchInputs.CraneTag)) ||
         identityDockerContext != WindowsDevelopmentMatchInputs.DockerContext ||
         windowsMatchSourceCommit is not { Length: 40 } || !windowsMatchSourceCommit.All(Uri.IsHexDigit))
-        throw new InvalidOperationException("The Windows development match requires the standard Windows session, desktop-linux and the fixed local images.");
+        throw new InvalidOperationException("The Windows development match requires the standard Windows session, desktop-linux and Linux/amd64 images from its configured sources.");
     if (Path.GetFullPath(windowsMatchDirectory) != Path.Combine(repositoryRoot, "artifacts", "duck-simulation", stackId) ||
         stackId != duckRunId || !Directory.Exists(windowsMatchDirectory))
         throw new InvalidOperationException("The Windows development match requires the current launcher result directory.");
@@ -1075,10 +1077,9 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         services.GetRequiredService<ILogger<WindowsDevelopmentUdpTransfer>>()));
     if (windowsMatchDirectory is not null)
     {
-        var prepareMissing = IsEnabled(builder.Configuration["Testing:WindowsMatch:PrepareMissing"]);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var preflight = await WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, identityExpectedEngineId!,
-            new DockerComposeCommandRunner(), deadline.Token, prepareMissing);
+            new DockerComposeCommandRunner(), deadline.Token, prepareWindowsMatchInputs);
         var gameControllerEndpoint = ((IResourceWithEndpoints)gameController.Resource).GetEndpoint("game-controller-control");
         var healthEndpoint = ((IResourceWithEndpoints)duck.Resource).GetEndpoint("vision-health");
         builder.Services.AddHostedService(services => new WindowsDevelopmentMatch(

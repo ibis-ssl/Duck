@@ -696,6 +696,16 @@ public sealed class FixedInputPreparationTests
                 [new("Testing__Cm4Sim__ImageTag", FixedMatchDocker.Cm4Tag), new("Testing:Cm4Sim:ImageTag", "other")]));
             Assert.Throws<InvalidDataException>(() => FixedMatchDocker.ResolveLauncherImageSettings(directory.FullName,
                 [new("DOTNET_Testing__Crane__ImageTag", "other")]));
+            var configuredTags = FixedMatchDocker.ResolveLauncherImageSettings(directory.FullName,
+                [new("Testing__Simulator__ImageTag", "current"), new("Testing__Cm4Sim__ImageTag", "cm4-current"),
+                    new("Testing__Crane__ImageTag", "scenario-current")], allowTagOverrides: true);
+            Assert.Equal("current", configuredTags.Simulator);
+            Assert.Equal("cm4-current", configuredTags.Cm4);
+            Assert.Equal("scenario-current", configuredTags.Crane);
+            Assert.Throws<InvalidDataException>(() => FixedMatchDocker.ResolveLauncherImageSettings(directory.FullName,
+                [new("Testing__Simulator__ImageTag", "ghcr.io/other/image:current")], allowTagOverrides: true));
+            Assert.Throws<InvalidDataException>(() => FixedMatchDocker.ResolveLauncherImageSettings(directory.FullName,
+                [new("Testing__Simulator__ImageTag", "repo@sha256:abc")], allowTagOverrides: true));
             Assert.Throws<InvalidDataException>(() => FixedMatchDocker.ResolveLauncherImageSettings(directory.FullName,
                 [new("DOTNET_CONTENTROOT", "elsewhere")]));
             File.WriteAllText(Path.Combine(directory.FullName, "appsettings.Development.json"), "{}");
@@ -1076,6 +1086,99 @@ public sealed class FixedInputPreparationTests
         var acquired = Assert.Single(runner.Pulls);
         Assert.Equal(cm4.PlatformReference, acquired);
         Assert.Contains($"  Image {cm4.Service}: {acquired} (", displayed, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task WindowsMatchPreparationPullsConfiguredTagsAndRecordsTheResolvedImage()
+    {
+        var settings = FixedMatchDocker.ResolveStandardImageSettings(key => key switch
+        {
+            "Testing:Simulator:ImageTag" => "current",
+            "Testing:Cm4Sim:ImageTag" => "cm4-current",
+            "Testing:Crane:ImageTag" => "scenario-current",
+            _ => null
+        }, allowTagOverrides: true);
+        var images = FixedMatchDocker.CreateConfiguredTagImages(settings);
+        var simulator = images.Single(image => image.Service == "simulator");
+        var runner = new FixedImageRunner(false, false, false, customImages: images,
+            registryInfo: "{\"Mirrors\":[\"http://internal-mirror.invalid\"],\"IndexConfigs\":{},\"InsecureRegistryCIDRs\":[]}");
+        var diagnostics = new List<FixedMatchDocker.AcquisitionDiagnostic>();
+        var output = new List<string>();
+        var appHostStarts = 0;
+
+        var engine = await Launcher.PrepareMatchInputsWithDiagnosticsAsync(
+            async stage => new([], await FixedMatchDocker.InspectAsync(runner.Run, images: images,
+                failureStage: stage, useConfiguredTags: true)),
+            _ => Task.CompletedTask,
+            (approved, attemptId, record) => FixedMatchDocker.AcquireAsync(runner.Run, approved,
+                images: images, attemptId: attemptId, recordDiagnostic: record, useConfiguredTags: true),
+            () => false, () => "OK", output.Add, diagnostics.Add);
+        appHostStarts++;
+
+        Assert.Equal("engine-id", engine);
+        Assert.Equal(1, appHostStarts);
+        Assert.Equal(simulator.Reference, Assert.Single(runner.Pulls));
+        Assert.DoesNotContain("@sha256:", simulator.Reference, StringComparison.Ordinal);
+        Assert.Contains(output, line => line.Contains(simulator.Reference, StringComparison.Ordinal) &&
+            line.Contains("configured tag", StringComparison.Ordinal));
+        Assert.DoesNotContain(runner.Calls, arguments => arguments.Contains("RegistryConfig", StringComparer.Ordinal));
+        Assert.Contains(diagnostics, item => item.Service == simulator.Service && item.Reference == simulator.Reference &&
+            item.Stage == FixedMatchDocker.AcquisitionStage.Acquisition && item.Outcome == FixedMatchDocker.AcquisitionOutcome.AcquisitionStarted);
+
+        var temporary = Directory.CreateTempSubdirectory("duck-configured-tag-preflight-");
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(temporary.FullName, "Dockerfile"), FixedTransferDockerfile);
+            var stack = new ComposeSimulationStack("configured-tags", Path.Combine(temporary.FullName, "compose.yml"),
+                "docker", WindowsDevelopmentMatchInputs.DockerContext);
+            var builder = Aspire.Hosting.DistributedApplication.CreateBuilder([]);
+            foreach (var image in images.Where(image => image.Service != "transfer-base"))
+                stack.AddService(builder, image.Service, image.Service, image.Reference,
+                    isOwner: image.Service == "cm4-sim");
+            stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", null,
+                buildContext: temporary.FullName);
+
+            var preflight = await WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, "engine-id", runner,
+                CancellationToken.None, prepareMissing: true);
+            var usedSimulator = Assert.Single(preflight.Images, image => image.Service == "simulator");
+            Assert.Equal(simulator.Reference, usedSimulator.Reference);
+            Assert.Equal("image-id", usedSimulator.DefaultImageId);
+            Assert.Equal("linux/amd64", usedSimulator.Platform);
+            Assert.Equal("sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", usedSimulator.PlatformDigest);
+            Assert.Equal(simulator.Reference, stack.Services.Single(service => service.ServiceName == "simulator").Image);
+            Assert.Equal("linux/amd64", stack.Services.Single(service => service.ServiceName == "simulator").Platform);
+        }
+        finally { temporary.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task WindowsMatchConfiguredTagPullFailureStopsBeforeAppHostStartup()
+    {
+        var settings = new FixedMatchDocker.ImageSettings("current", "cm4-current", "scenario-current");
+        var images = FixedMatchDocker.CreateConfiguredTagImages(settings);
+        var simulator = images.Single(image => image.Service == "simulator");
+        var runner = new FixedImageRunner(false, true, false, customImages: images,
+            registryInfo: "{\"Mirrors\":[\"http://internal-mirror.invalid\"],\"IndexConfigs\":{},\"InsecureRegistryCIDRs\":[]}");
+        var appHostStarts = 0;
+
+        async Task PrepareAndStartAppHostAsync()
+        {
+            await Launcher.PrepareMatchInputsWithDiagnosticsAsync(
+                async stage => new([], await FixedMatchDocker.InspectAsync(runner.Run, images: images,
+                    failureStage: stage, useConfiguredTags: true)),
+                _ => Task.CompletedTask,
+                (approved, attemptId, record) => FixedMatchDocker.AcquireAsync(runner.Run, approved,
+                    images: images, attemptId: attemptId, recordDiagnostic: record, useConfiguredTags: true),
+                () => false, () => "OK", _ => { });
+            appHostStarts++;
+        }
+        var failure = await Assert.ThrowsAsync<FixedMatchDocker.AcquisitionFailureException>(PrepareAndStartAppHostAsync);
+
+        Assert.Contains("failed", failure.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(simulator.Reference, Assert.Single(runner.Pulls));
+        Assert.DoesNotContain("@sha256:", simulator.Reference, StringComparison.Ordinal);
+        Assert.Equal(0, appHostStarts);
+        Assert.DoesNotContain(runner.Calls, arguments => arguments.Contains("RegistryConfig", StringComparer.Ordinal));
     }
 
     [Fact]
@@ -1584,7 +1687,7 @@ public sealed class FixedInputPreparationTests
     [InlineData(true, false, false)]
     [InlineData(false, true, false)]
     [InlineData(false, false, true)]
-    public async Task PreflightUsesOnlyPinnedMissingReferenceAndStopsOnMismatchOrFailure(bool mismatch, bool pullFailure, bool wrongDefaultPlatform = false)
+    public async Task WindowsTagPreflightUsesConfiguredReferenceAndStopsOnPullFailureOrWrongPlatform(bool mismatch, bool pullFailure, bool wrongDefaultPlatform = false)
     {
         var temporary = Directory.CreateTempSubdirectory("duck-fixed-preflight-");
         try
@@ -1598,12 +1701,17 @@ public sealed class FixedInputPreparationTests
             await File.WriteAllTextAsync(Path.Combine(temporary.FullName, "Dockerfile"), FixedTransferDockerfile);
             stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", null, buildContext: temporary.FullName);
 
-            var runner = new FixedImageRunner(mismatch, pullFailure, wrongDefaultPlatform);
+            var settings = new FixedMatchDocker.ImageSettings(FixedMatchDocker.SimulatorTag,
+                FixedMatchDocker.Cm4Tag, FixedMatchDocker.CraneTag);
+            var configuredImages = FixedMatchDocker.CreateConfiguredTagImages(settings);
+            var runner = new FixedImageRunner(mismatch, pullFailure, wrongDefaultPlatform, customImages: configuredImages,
+                registryInfo: "{\"Mirrors\":[\"http://internal-mirror.invalid\"],\"IndexConfigs\":{},\"InsecureRegistryCIDRs\":[]}");
             async Task Prepare() => await Launcher.PrepareMatchInputsAsync(
-                async () => new([], await FixedMatchDocker.InspectAsync(runner.Run)),
-                _ => Task.CompletedTask, plan => FixedMatchDocker.AcquireAsync(runner.Run, plan),
+                async () => new([], await FixedMatchDocker.InspectAsync(runner.Run, images: configuredImages, useConfiguredTags: true)),
+                _ => Task.CompletedTask, plan => FixedMatchDocker.AcquireAsync(runner.Run, plan,
+                    images: configuredImages, useConfiguredTags: true),
                 () => false, () => { Assert.Empty(runner.Pulls); return "OK"; }, _ => { });
-            if (mismatch || pullFailure || wrongDefaultPlatform)
+            if (pullFailure || wrongDefaultPlatform)
             {
                 await Assert.ThrowsAnyAsync<Exception>(Prepare);
                 Assert.Equal(pullFailure ? 1 : 0, runner.Pulls.Count);
@@ -1616,12 +1724,15 @@ public sealed class FixedInputPreparationTests
             await Prepare();
             var result = await WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, "engine-id", runner,
                 CancellationToken.None, prepareMissing: true);
-            var absent = FixedMatchDocker.FixedImages.Single(image => image.Service == "simulator");
-            Assert.Equal(absent.PinnedReference, Assert.Single(runner.Pulls));
-            Assert.Equal(absent.PinnedReference, stack.Services.Single(service => service.ServiceName == "simulator").Image);
+            var absent = configuredImages.Single(image => image.Service == "simulator");
+            Assert.Equal(absent.Reference, Assert.Single(runner.Pulls));
+            Assert.Equal(absent.Reference, stack.Services.Single(service => service.ServiceName == "simulator").Image);
             Assert.Equal(5, result.Images.Count);
             Assert.All(stack.Services, service => Assert.Equal("linux/amd64", service.Platform));
-            Assert.All(result.Images, image => Assert.Contains("@sha256:", image.Reference));
+            Assert.All(result.Images.Where(image => image.Service != "transfer-base"), image => Assert.DoesNotContain("@sha256:", image.Reference));
+            Assert.Equal(mismatch ? "sha256:other" : "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                result.Images.Single(image => image.Service == "crane").PlatformDigest);
+            Assert.DoesNotContain(runner.Calls, arguments => arguments.Contains("RegistryConfig", StringComparer.Ordinal));
             Assert.Contains("platform:", stack.RenderYaml());
             Assert.False(stack.PullMissingImages);
             await File.AppendAllTextAsync(Path.Combine(temporary.FullName, "Dockerfile"), "# changed after inspection\n");
@@ -1665,12 +1776,15 @@ public sealed class FixedInputPreparationTests
 
     private sealed class FixedImageRunner(bool mismatch, bool pullFailure, bool wrongDefaultPlatform, bool allPresent = false, bool missingCm4 = false,
         string changeAfterFirstPull = "stable", bool standardMatchImages = false, bool missingSimulator = true,
-        string pullOutput = "", string pullError = "", bool failPostPullInspection = false) : IComposeCommandRunner
+        string pullOutput = "", string pullError = "", bool failPostPullInspection = false,
+        IReadOnlyList<FixedMatchDocker.FixedImage>? customImages = null,
+        string registryInfo = "{\"Mirrors\":[],\"IndexConfigs\":{},\"InsecureRegistryCIDRs\":[\"127.0.0.0/8\"]}") : IComposeCommandRunner
     {
-        private IReadOnlyList<FixedMatchDocker.FixedImage> Images => standardMatchImages
+        private IReadOnlyList<FixedMatchDocker.FixedImage> Images => customImages ?? (standardMatchImages
             ? FixedMatchDocker.StandardMatchImages
-            : FixedMatchDocker.FixedImages;
+            : FixedMatchDocker.FixedImages);
         public List<string> Pulls { get; } = [];
+        public List<string[]> Calls { get; } = [];
         public async Task<(int, string, string)> Run(string[] args)
         {
             var result = await RunAsync("mock", ["--context", FixedMatchDocker.DockerContext, .. args], CancellationToken.None);
@@ -1681,9 +1795,10 @@ public sealed class FixedInputPreparationTests
         {
             ComposeCommandResult Result(int exit, string output = "", string error = "") => new(exit, output, error);
             var reference = arguments[^1];
+            Calls.Add(arguments.ToArray());
             if (arguments.Contains("info"))
                 return Task.FromResult(reference.Contains("RegistryConfig")
-                    ? Result(0, """{"Mirrors":[],"IndexConfigs":{},"InsecureRegistryCIDRs":["127.0.0.0/8"]}""")
+                    ? Result(0, registryInfo)
                     : Result(0, "engine-id|linux|amd64|29.9.1|Docker Desktop"));
             if (arguments.Contains("pull"))
             {
@@ -1692,7 +1807,8 @@ public sealed class FixedInputPreparationTests
             }
             if (failPostPullInspection && Pulls.Count > 0 && arguments.Contains("image") && reference == Pulls[0])
                 return Task.FromResult(Result(1, error: "Authorization: Bearer do-not-log-this"));
-            var image = Images.Single(item => item.Reference == reference || item.PinnedReference == reference || item.PlatformReference == reference);
+            var image = Images.Single(item => item.Reference == reference || item.PinnedReference == reference ||
+                item.PinnedReference.Contains('@') && item.PlatformReference == reference);
             var afterFirstPull = Pulls.Count == 1;
             if (afterFirstPull && changeAfterFirstPull == "inspection-failed" && image.Service == "crane")
                 return Task.FromResult(Result(1, error: "synthetic inspection failure"));
@@ -1704,9 +1820,14 @@ public sealed class FixedInputPreparationTests
                 (afterFirstPull && changeAfterFirstPull == "cached-disappeared" && image.Service == "crane") ||
                 (afterFirstPull && changeAfterFirstPull == "cm4-tag-disappeared" && image.Service == "cm4-sim" && reference == image.Reference))
                 return Task.FromResult(Result(1, error: $"Error response from daemon: No such image: {reference}"));
-            var digest = mismatch && image.Service == "crane" ? "sha256:other" : image.PlatformDigest;
+            const string configuredDigest = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+            var digest = mismatch && image.Service == "crane" ? "sha256:other"
+                : string.IsNullOrWhiteSpace(image.PlatformDigest) ? configuredDigest : image.PlatformDigest;
             var architecture = wrongDefaultPlatform && image.Service == "crane" && !arguments.Contains("--platform") ? "arm64" : "amd64";
-            var imageJson = $"{{\"Id\":\"image-id\",\"RepoDigests\":[\"{image.PinnedReference}\",\"{image.PlatformReference}\"],\"Os\":\"linux\",\"Architecture\":\"{architecture}\",\"Descriptor\":{{\"digest\":\"{digest}\"}}}}";
+            var repoDigests = image.PinnedReference.Contains('@')
+                ? $"[\"{image.PinnedReference}\",\"{image.PlatformReference}\"]"
+                : $"[\"{image.Reference[..image.Reference.LastIndexOf(':')]}@{configuredDigest}\"]";
+            var imageJson = $"{{\"Id\":\"image-id\",\"RepoDigests\":{repoDigests},\"Os\":\"linux\",\"Architecture\":\"{architecture}\",\"Descriptor\":{{\"digest\":\"{digest}\"}}}}";
             return Task.FromResult(Result(0, imageJson));
         }
         public IAsyncDisposable StartLogs(string executable, IReadOnlyList<string> arguments, Action<string> writeLine) =>

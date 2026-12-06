@@ -96,7 +96,11 @@ static class Launcher
                     settings = FixedMatchDocker.ResolveLauncherImageSettings(root,
                         Environment.GetEnvironmentVariables().Cast<System.Collections.DictionaryEntry>()
                             .Select(entry => new KeyValuePair<string, string?>((string)entry.Key, (string?)entry.Value)),
-                        standardMatch: options.DockerMatch);
+                        standardMatch: options.DockerMatch,
+                        allowTagOverrides: options.WindowsMatchDiagnostic);
+                    var images = options.WindowsMatchDiagnostic
+                        ? FixedMatchDocker.CreateConfiguredTagImages(settings)
+                        : options.DockerMatch ? FixedCm4TransportHelper.GetPreparationImages(root) : FixedMatchDocker.FixedImages;
                     var protoPlan = await InspectProtoPreparationReadOnlyPlanAsync(root, gitEnvironment);
                     if (!options.DockerMatch)
                         FixedMatchDocker.VerifyTransferDockerfile(Path.Combine(root, TransferProjectDirectory));
@@ -106,10 +110,9 @@ static class Launcher
                             FixedMatchDocker.AcquisitionReasonCode.DockerCommandFailed,
                             $"Select Docker Desktop '{FixedMatchDocker.DockerContext}' and retry. ReasonCode=DockerCommandFailed.");
                     return new(protoPlan.MissingStores.ToArray(),
-                        await FixedMatchDocker.InspectAsync(RunDocker, images: options.DockerMatch
-                            ? FixedCm4TransportHelper.GetPreparationImages(root)
-                            : FixedMatchDocker.FixedImages,
-                            requirePlatformReferences: options.DockerMatch, failureStage: inspectionStage))
+                        await FixedMatchDocker.InspectAsync(RunDocker, images: images,
+                            requirePlatformReferences: options.DockerMatch, failureStage: inspectionStage,
+                            useConfiguredTags: options.WindowsMatchDiagnostic))
                     { LocalWorkingCopies = protoPlan.LocalWorkingCopies.ToArray() };
                 }
 
@@ -122,8 +125,11 @@ static class Launcher
                         var currentProto = await InspectProtoPreparationReadOnlyPlanAsync(root, gitEnvironment);
                         if (currentProto.MissingStores.Count != 0 || currentProto.LocalWorkingCopies.Count != 0)
                             throw new InvalidOperationException("Proto inputs changed before the next Docker image pull. No further Docker images were acquired.");
-                        }, images: options.DockerMatch ? FixedCm4TransportHelper.GetPreparationImages(root) : FixedMatchDocker.FixedImages,
-                        requirePlatformReferences: options.DockerMatch, attemptId: attemptId, recordDiagnostic: recordDiagnostic),
+                        }, images: options.WindowsMatchDiagnostic
+                            ? FixedMatchDocker.CreateConfiguredTagImages(settings!)
+                            : options.DockerMatch ? FixedCm4TransportHelper.GetPreparationImages(root) : FixedMatchDocker.FixedImages,
+                        requirePlatformReferences: options.DockerMatch, attemptId: attemptId, recordDiagnostic: recordDiagnostic,
+                        useConfiguredTags: options.WindowsMatchDiagnostic),
                     () => Console.IsInputRedirected || Console.IsOutputRedirected,
                     Console.ReadLine, Console.WriteLine,
                     preparationJournal!.Record, options.DockerMatch, preparationJournal!.AttemptId);
@@ -640,7 +646,7 @@ static class Launcher
         {
             setStage(FixedMatchDocker.AcquisitionStage.Approval);
             RecordCacheReused(plan.Docker, attemptId, diagnostic);
-            writeLine("Missing fixed match inputs:");
+            writeLine(plan.Docker.UsesConfiguredTags ? "Missing configured-tag match inputs:" : "Missing fixed match inputs:");
             foreach (var target in plan.Proto)
                 writeLine(target.Fetch
                     ? $"  Proto {target.Name}: {target.Url} at {target.Commit} -> {target.ObjectStorePath}; checkout: {target.WorkingCopyPath}"
@@ -648,7 +654,9 @@ static class Launcher
             foreach (var path in plan.LocalWorkingCopies)
                 writeLine($"  Proto local checkout: {path}");
             foreach (var image in plan.Docker.Missing)
-                writeLine($"  Image {image.Service}: {FixedMatchDocker.SelectReference(image, plan.Docker.RequiresPlatformReferences)} ({image.PlatformDigest}, linux/amd64) -> Docker {FixedMatchDocker.DockerContext} ({plan.Docker.EngineId})");
+                writeLine(plan.Docker.UsesConfiguredTags
+                    ? $"  Image {image.Service}: {FixedMatchDocker.SelectReference(image, plan.Docker.RequiresPlatformReferences, plan.Docker.UsesConfiguredTags)} (configured tag, linux/amd64) -> Docker {FixedMatchDocker.DockerContext} ({plan.Docker.EngineId})"
+                    : $"  Image {image.Service}: {FixedMatchDocker.SelectReference(image, plan.Docker.RequiresPlatformReferences)} ({image.PlatformDigest}, linux/amd64) -> Docker {FixedMatchDocker.DockerContext} ({plan.Docker.EngineId})");
             if (isInputRedirected())
                 throw new FixedMatchDocker.AcquisitionFailureException(FixedMatchDocker.AcquisitionStage.Approval,
                     FixedMatchDocker.AcquisitionReasonCode.ApprovalUnavailable,
@@ -709,7 +717,7 @@ static class Launcher
         foreach (var image in plan.Missing)
             diagnostic?.Invoke(FixedMatchDocker.CreateDiagnostic(attemptId, stage,
                 FixedMatchDocker.AcquisitionOutcome.RejectedBeforeAcquisition, reasonCode, image.Service,
-                FixedMatchDocker.SelectReference(image, plan.RequiresPlatformReferences)));
+                FixedMatchDocker.SelectReference(image, plan.RequiresPlatformReferences, plan.UsesConfiguredTags)));
     }
 
     private static void RecordCacheReused(FixedMatchDocker.Inspection plan, Guid attemptId,
@@ -728,7 +736,8 @@ static class Launcher
 
     private static bool SameDockerPreparationPlan(FixedMatchDocker.Inspection approved, FixedMatchDocker.Inspection current) =>
         approved.Missing.SequenceEqual(current.Missing) && approved.Engine == current.Engine &&
-        approved.Registry == current.Registry && approved.References.SequenceEqual(current.References);
+        approved.Registry == current.Registry && approved.References.SequenceEqual(current.References) &&
+        approved.UsesConfiguredTags == current.UsesConfiguredTags;
 
     /// <summary>すべての Git 子孫で transport と lazy fetch を拒否し、hook を存在しない場所へ隔離します。</summary>
     internal static IReadOnlyDictionary<string, string?> CreateRestrictedGitEnvironment()
@@ -2286,7 +2295,7 @@ static class Launcher
                               --play-match                   Windows RuntimeHost match using local fixed images
                               --play-docker-match            Docker RuntimeHost standard match; prepare missing fixed inputs as needed
                               --windows-match-diagnostic     Diagnose one Windows RuntimeHost match
-                              --prepare-missing              Prepare missing pinned inputs (--windows-match-diagnostic only)
+                              --prepare-missing              Acquire missing configured image tags with the Windows match diagnostic
                               --half-seconds N               Windows match half seconds (1-148, default 45)
                               --persistent [--stack-id ID]   Keep the Docker RuntimeHost stack after exit
                               --stop-persistent --stack-id ID
@@ -2751,26 +2760,32 @@ internal static class FixedMatchDocker
                 $"--Testing:Crane:Planner={(standardMatch ? "rvo2" : "visibility_graph")}"];
     }
 
-    internal static ImageSettings ResolveStandardImageSettings(Func<string, string?> read, bool standardMatch = false)
+    internal static ImageSettings ResolveStandardImageSettings(Func<string, string?> read, bool standardMatch = false,
+        bool allowTagOverrides = false)
     {
         var expected = standardMatch
             ? new ImageSettings("latest", Cm4Tag, "scenario-develop", StandardMatch: true)
             : new ImageSettings(SimulatorTag, Cm4Tag, CraneTag);
-        static string RequireFixedTag(string key, string expected, string? configured)
+        static string RequireFixedTag(string key, string expected, string? configured, bool allowOverride)
         {
-            if (configured is not null && configured != expected)
+            if (configured is not null && configured != expected && !allowOverride)
                 throw new InvalidDataException($"Configuration '{key}' differs from the fixed tag '{expected}'. Remove the override and rerun preparation.");
-            return expected;
+            var value = allowOverride ? configured ?? expected : expected;
+            if (string.IsNullOrWhiteSpace(value) || value.Contains('@') ||
+                !Regex.IsMatch(value, "\\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\\z", RegexOptions.CultureInvariant))
+                throw new InvalidDataException($"Configuration '{key}' must be an image tag, not a digest or image source override.");
+            return value;
         }
 
-        return new(RequireFixedTag(SimulatorTagKey, expected.Simulator, read(SimulatorTagKey)),
-            RequireFixedTag(Cm4TagKey, expected.Cm4, read(Cm4TagKey)),
-            RequireFixedTag(CraneTagKey, expected.Crane, read(CraneTagKey)), standardMatch);
+        return new(RequireFixedTag(SimulatorTagKey, expected.Simulator, read(SimulatorTagKey), allowTagOverrides),
+            RequireFixedTag(Cm4TagKey, expected.Cm4, read(Cm4TagKey), allowTagOverrides),
+            RequireFixedTag(CraneTagKey, expected.Crane, read(CraneTagKey), allowTagOverrides), standardMatch);
     }
 
 #if !DUCK_APPHOST
     internal static ImageSettings ResolveLauncherImageSettings(string root, IEnumerable<KeyValuePair<string, string?>> environment,
-        Func<string, string, EnumerationOptions, IEnumerable<string>>? enumerate = null, bool standardMatch = false)
+        Func<string, string, EnumerationOptions, IEnumerable<string>>? enumerate = null, bool standardMatch = false,
+        bool allowTagOverrides = false)
     {
         enumerate ??= Directory.EnumerateFileSystemEntries;
         var settings = environment.ToLookup(entry => entry.Key.Replace("__", ":", StringComparison.Ordinal),
@@ -2812,9 +2827,9 @@ internal static class FixedMatchDocker
                 throw new InvalidDataException($"Cannot resolve AppHost image settings with '{file}'. Remove the local settings source and rerun preparation.");
         }
         // Host-prefixed values may also flow into application configuration.
-        ResolveStandardImageSettings(key => Read($"DOTNET_{key}"), standardMatch);
-        ResolveStandardImageSettings(key => Read($"ASPNETCORE_{key}"), standardMatch);
-        return ResolveStandardImageSettings(Read, standardMatch);
+        ResolveStandardImageSettings(key => Read($"DOTNET_{key}"), standardMatch, allowTagOverrides);
+        ResolveStandardImageSettings(key => Read($"ASPNETCORE_{key}"), standardMatch, allowTagOverrides);
+        return ResolveStandardImageSettings(Read, standardMatch, allowTagOverrides);
     }
 #endif
 
@@ -2823,8 +2838,8 @@ internal static class FixedMatchDocker
         internal string PlatformReference => PinnedReference[..PinnedReference.IndexOf('@')] + "@" + PlatformDigest;
     }
 
-    internal static string SelectReference(FixedImage image, bool requirePlatformReferences) =>
-        requirePlatformReferences && !image.Service.StartsWith("match-build-", StringComparison.Ordinal)
+    internal static string SelectReference(FixedImage image, bool requirePlatformReferences, bool useConfiguredTags = false) =>
+        useConfiguredTags ? image.Reference : requirePlatformReferences && !image.Service.StartsWith("match-build-", StringComparison.Ordinal)
             ? image.PlatformReference : image.PinnedReference;
 
     internal static IReadOnlyList<FixedImage> FixedImages { get; } =
@@ -2845,6 +2860,51 @@ internal static class FixedMatchDocker
             "mcr.microsoft.com/dotnet/runtime@sha256:0cf09aaccf6a9f68900aed4c73fb28fe25bb59ec85de4dea08ba02240a8635f3",
             "sha256:1bac183f0f5e1b7dd58cf1083fa79e6310d47afe3ca5c9130c910ebba7720929"),
     ];
+
+    internal static IReadOnlyList<FixedImage> CreateConfiguredTagImages(ImageSettings settings) =>
+        CreateConfiguredTagImages([
+            ("simulator", $"ghcr.io/ibis-ssl/framework-simulatorcli:{settings.Simulator}"),
+            ("cm4-sim", $"ghcr.io/ibis-ssl/orion-cm4-sim:{settings.Cm4}"),
+            ("game-controller", "robocupssl/ssl-game-controller:3.20.3"),
+            ("crane", $"ghcr.io/ibis-ssl/crane:{settings.Crane}"),
+            ("transfer-base", FixedImages.Single(image => image.Service == "transfer-base").Reference),
+        ]);
+
+    internal static IReadOnlyList<FixedImage> CreateConfiguredTagImages(
+        IReadOnlyList<(string Service, string Reference)> references)
+    {
+        var repositories = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["simulator"] = "ghcr.io/ibis-ssl/framework-simulatorcli",
+            ["cm4-sim"] = "ghcr.io/ibis-ssl/orion-cm4-sim",
+            ["game-controller"] = "robocupssl/ssl-game-controller",
+            ["crane"] = "ghcr.io/ibis-ssl/crane",
+        };
+        var images = new List<FixedImage>(5);
+        foreach (var (service, reference) in references)
+        {
+            if (service == "transfer-base")
+            {
+                var transferBase = FixedImages.Single(image => image.Service == service);
+                if (reference != transferBase.Reference)
+                    throw new InvalidDataException("The Windows development transfer base differs from its published Dockerfile.");
+                images.Add(transferBase);
+                continue;
+            }
+            if (!repositories.TryGetValue(service, out var repository) ||
+                !reference.StartsWith(repository + ":", StringComparison.Ordinal))
+                throw new InvalidDataException($"Unexpected Windows match image source for {service}.");
+            var tag = reference[(repository.Length + 1)..];
+            if (string.IsNullOrWhiteSpace(tag) || tag.Contains('@') ||
+                !Regex.IsMatch(tag, "\\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\\z", RegexOptions.CultureInvariant))
+                throw new InvalidDataException($"Windows match image for {service} must use its configured tag.");
+            images.Add(new(service, reference, reference, string.Empty));
+        }
+        if (images.Count != 5 || repositories.Keys.Any(service => images.Count(image => image.Service == service) != 1) ||
+            images.Count(image => image.Service == "transfer-base") != 1)
+            throw new InvalidDataException("The Windows match requires its four configured tags and transfer base.");
+        return images;
+    }
 
     /// <summary>固定標準 match mode が実際に登録する外部イメージと、ローカル Dockerfile の ASP.NET 基底イメージです。</summary>
     internal static IReadOnlyList<FixedImage> StandardMatchImages { get; } =
@@ -3043,6 +3103,7 @@ internal static class FixedMatchDocker
     {
         internal ReferenceState[] References { get; init; } = [];
         internal bool RequiresPlatformReferences { get; init; }
+        internal bool UsesConfiguredTags { get; init; }
         internal string EngineId => Engine.Split('|')[0];
     }
 
@@ -3071,7 +3132,7 @@ internal static class FixedMatchDocker
 
     internal static async Task<Inspection> InspectAsync(RunCommand run, string? expectedEngineId = null,
         IReadOnlyList<FixedImage>? images = null, bool requirePlatformReferences = false,
-        AcquisitionStage failureStage = AcquisitionStage.InitialInspection)
+        AcquisitionStage failureStage = AcquisitionStage.InitialInspection, bool useConfiguredTags = false)
     {
         var engine = await ReadAsync(run, EngineInfo, failureStage);
         var info = engine.Split('|');
@@ -3107,7 +3168,8 @@ internal static class FixedMatchDocker
             try
             {
                 var evidence = await InspectImageAsync(run, image.Service, reference, strict: true, failureStage);
-                VerifyFixedImage(image, evidence);
+                if (!useConfiguredTags)
+                    VerifyFixedImage(image, evidence);
                 references.Add(new(reference, evidence.DefaultImageId, evidence.PlatformImageId,
                     string.Join("|", evidence.RepoDigests.Order(StringComparer.Ordinal))));
                 return evidence;
@@ -3125,6 +3187,15 @@ internal static class FixedMatchDocker
 
         foreach (var image in images ?? FixedImages)
         {
+            if (useConfiguredTags)
+            {
+                var configured = await InspectIfPresent(image, SelectReference(image, requirePlatformReferences, useConfiguredTags));
+                if (configured is not null)
+                    present.Add(configured);
+                else
+                    missing.Add(image);
+                continue;
+            }
             if (requirePlatformReferences && !image.Service.StartsWith("match-build-", StringComparison.Ordinal))
             {
                 var platform = await InspectIfPresent(image, SelectReference(image, requirePlatformReferences));
@@ -3143,15 +3214,16 @@ internal static class FixedMatchDocker
             else
                 missing.Add(image);
         }
-        var registry = missing.Count == 0 ? string.Empty : await ReadAsync(run, RegistryInfo, failureStage);
-        if (missing.Count > 0)
+        var registry = missing.Count == 0 || useConfiguredTags ? string.Empty : await ReadAsync(run, RegistryInfo, failureStage);
+        if (missing.Count > 0 && !useConfiguredTags)
             VerifyOfficialRegistryConfiguration(registry);
         if (await ReadAsync(run, EngineInfo, failureStage) != engine)
             throw new InvalidOperationException("Docker engine changed during inspection. Select the original engine and retry.");
         return new(engine, registry, missing.ToArray(), present.ToArray())
         {
             References = references.ToArray(),
-            RequiresPlatformReferences = requirePlatformReferences
+            RequiresPlatformReferences = requirePlatformReferences,
+            UsesConfiguredTags = useConfiguredTags
         };
     }
 
@@ -3190,17 +3262,18 @@ internal static class FixedMatchDocker
     {
         // Only pinned references fetched by this invocation may have been added.
         var acquired = approved.Missing.Take(acquiredCount)
-            .Select(image => SelectReference(image, approved.RequiresPlatformReferences))
+            .Select(image => SelectReference(image, approved.RequiresPlatformReferences, approved.UsesConfiguredTags))
             .ToHashSet(StringComparer.Ordinal);
         return current.References.Where(item => !acquired.Contains(item.Reference)).SequenceEqual(approved.References);
     }
 
     internal static async Task AcquireAsync(RunCommand run, Inspection approved, Func<Task>? verifyInputsBeforePull = null,
         IReadOnlyList<FixedImage>? images = null, bool requirePlatformReferences = false,
-        Guid? attemptId = null, Action<AcquisitionDiagnostic>? recordDiagnostic = null)
+        Guid? attemptId = null, Action<AcquisitionDiagnostic>? recordDiagnostic = null,
+        bool useConfiguredTags = false)
     {
         var acquisitionAttemptId = attemptId ?? Guid.NewGuid();
-        if (approved.RequiresPlatformReferences != requirePlatformReferences)
+        if (approved.RequiresPlatformReferences != requirePlatformReferences || approved.UsesConfiguredTags != useConfiguredTags)
         {
             RecordRejected(approved, 0, acquisitionAttemptId, AcquisitionStage.PreAcquisitionCheck,
                 AcquisitionReasonCode.PlanChangedBeforeAcquisition, recordDiagnostic);
@@ -3211,11 +3284,11 @@ internal static class FixedMatchDocker
         for (var index = 0; index < approved.Missing.Length; index++)
         {
             var image = approved.Missing[index];
-            var reference = SelectReference(image, requirePlatformReferences);
+            var reference = SelectReference(image, requirePlatformReferences, approved.UsesConfiguredTags);
             try
             {
                 var current = await InspectAsync(run, approved.EngineId, images, requirePlatformReferences,
-                    AcquisitionStage.PreAcquisitionCheck);
+                    AcquisitionStage.PreAcquisitionCheck, approved.UsesConfiguredTags);
                 if (current.Engine != approved.Engine || current.Registry != approved.Registry ||
                     !current.Missing.SequenceEqual(approved.Missing.Skip(index)) ||
                     !MatchesApprovedReferences(approved, current, index))
@@ -3263,8 +3336,10 @@ internal static class FixedMatchDocker
 
             try
             {
-                VerifyFixedImage(image, await InspectImageAsync(run, image.Service, reference, strict: true,
-                    AcquisitionStage.PostPullVerification));
+                var acquiredImage = await InspectImageAsync(run, image.Service, reference, strict: true,
+                    AcquisitionStage.PostPullVerification);
+                if (!approved.UsesConfiguredTags)
+                    VerifyFixedImage(image, acquiredImage);
             }
             catch
             {
