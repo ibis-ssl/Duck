@@ -136,7 +136,7 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-docker-match
 
 この経路は青 TIGERs、TIGERs AutoRef、SSL log recorder、match controller を含みます。入力がそろっていれば確認なしで進みます。不足があれば、固定 Proto の URL・コミットと、取得する Docker イメージの固定参照・linux/amd64 の照合値・Docker Desktop の実行環境を一度に表示します。対話端末でその計画に `OK` を入力した場合だけ準備を開始し、準備前に同じ計画か再照合します。拒否、入力終了、非対話端末、または計画の変更では取得・AppHost 起動を行いません。AutoRef の Java agent は事前照合済みの固定 AutoRef linux/amd64 イメージ内の JDK 25 で生成します。生成時はコンテナがイメージを自動取得しないようにし、イメージが消えていたら停止します。ソースは読み取り専用、生成先は AppHost の `obj/Debug/net10.0` です。ビルド後は AppHost が実際に使う `bin/Debug/net10.0` の補助ファイルもハッシュ照合し、不一致なら検証済みの `obj` 出力からその試験用出力内だけを修復します。修復できない場合は AppHost 起動前に停止します。`--prepare-missing` と `--half-seconds` はこの経路では受け付けません。手動の生成・コピーやホストの Java は不要です。固定入力の不一致または取得失敗は理由を表示して試合開始前に停止します。
 
-画像計画は AppHost の実際の `match` resource 登録と固定 image lock に対応します。そこには Simulator、CM4 simulator、Game Controller、Crane、TIGERs、AutoRef、SSL log recorder の7サービスがあり、RuntimeHost と RefereeDriver の Dockerfile 基底イメージ2件も含みます。診断構成向けの転送 image を標準 match に加えて取得することはありません。タグを別版へ置き換えず、Linux/amd64 digest を照合します。
+画像計画は AppHost の実際の `match` resource 登録と固定 image lock に対応します。そこには Simulator、CM4 simulator、Game Controller、Crane、TIGERs、AutoRef、SSL log recorder の7サービスと、RuntimeHost と RefereeDriver の Dockerfile 基底イメージ2件が含まれます。CM4 transport helper のビルダーイメージ `match-build-cm4-helper` は、検証済みの生成物がまだない場合に限って計画へ加え、生成物が最新なら取得対象から外します。診断構成向けの転送 image を標準 match に加えて取得することはありません。タグを別版へ置き換えず、Linux/amd64 digest を照合します。
 
 Dockerfile とサービス構成から読む設定を含む詳細は [AppHost の match plan](Duck.Testing.AppHost/Program.cs) と [固定 image lock](Duck.Testing.AppHost/linux-image-lock.json) を参照してください。
 
@@ -148,7 +148,13 @@ Dockerfile とサービス構成から読む設定を含む詳細は [AppHost �
 dotnet run --file scripts/start-duck-simulation.cs -- --windows-match-diagnostic
 ```
 
-診断試合の前後半は既定で各45秒です。 `--windows-match-diagnostic --half-seconds 60` のように指定すると、前後半を同じ秒数へ変更します。指定範囲は1から148秒までの整数です。試合の打ち切り上限5分は別の条件であり、変更しません。通信の確認後、初回キックオフ操作から 10 秒の間に審判の `NORMAL_START`、Game Controller の `RUNNING`、前半時計の減少を確認します。その後も試合を進め、`POST_GAME` と終了後の再受信を確認してから成功とします。最大試合時間は５分です。終了結果と検証に使ったサンプルは `artifacts/duck-simulation/<run-id>/windows-match-result.json` に残ります。同じ場所に起動条件と AppHost ログが残ります。中断には同じ端末の `Ctrl+C` を使います。
+不足している固定 Proto や Docker イメージをこの診断起動で明示的に準備する場合は、`--prepare-missing` を加えます。
+
+```powershell
+dotnet run --file scripts/start-duck-simulation.cs -- --windows-match-diagnostic --prepare-missing
+```
+
+診断試合の前後半は既定で各45秒です。 `--windows-match-diagnostic --half-seconds 60` のように指定すると、前後半を同じ秒数へ変更します。指定範囲は1から148秒までの整数です。試合の打ち切り上限5分は別の条件であり、変更しません。通信の確認後、初回キックオフ操作から 10 秒の間に審判の `NORMAL_START`、Game Controller の `RUNNING`、前半時計の減少を確認します。その後も試合を進め、`POST_GAME` と終了後の再受信を確認してから診断の成功とします。これは正式受入とは扱いません。最大試合時間は５分です。終了結果と検証に使ったサンプルは `artifacts/duck-simulation/<run-id>/windows-match-result.json` に残ります。同じ場所に起動条件と AppHost ログが残ります。中断には同じ端末の `Ctrl+C` を使います。
 
 フル試合 CI は候補コミットのブランチを指定し、`.NET tests` の手動実行で `mode=match` と `require_full_match=true` を選びます。`ASPIRE full-stack Linux acceptance` の完了と、試合 artifact の `status=passed`、`fullMatchPassed=true`、`initialKickoff`、`inPlayProgress` を確認します。Linux では正常キックオフ後に前半時計が進んだ二点を確認し、`MATCH_TRANSITION` の `in_play_progress` に時計の値を記録します。時間切れと、試合ジョブの省略は完走の条件を満たしません。この CI の試合構成は Linux 上のフルスタックです。Windows と Docker Desktop 間の実通信は Windows 実機の実行記録で確認します。
 

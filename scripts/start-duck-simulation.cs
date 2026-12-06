@@ -102,18 +102,18 @@ static class Launcher
             }
             else
                 await PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment);
-            var sourceCommit = options.PlayMatch || options.WindowsMatchDiagnostic
+            var sourceCommit = options.RequiresCleanCheckout
                 ? (await RunGitAsync(root, gitEnvironment, "rev-parse", "HEAD")).Trim()
                 : null;
-            if ((options.PlayMatch || options.WindowsMatchDiagnostic) &&
+            if (options.RequiresCleanCheckout &&
                 !string.IsNullOrWhiteSpace(await RunGitAsync(root, gitEnvironment, "status", "--porcelain", "--untracked-files=normal")))
-                throw new InvalidOperationException("--play-match requires a clean checkout so the recorded commit identifies the source.");
+                throw new InvalidOperationException("Match modes require a clean checkout so the recorded commit identifies the source.");
 
             var stackId = options.Persistent ? options.StackId : $"local-{DateTime.UtcNow:yyyyMMddTHHmmssZ}-{Guid.NewGuid():N}";
             ValidateStackId(stackId);
             var runId = stackId;
             var lifetime = options.Persistent ? "persistent" : "session";
-            var mode = options.DockerMatch ? "match" : options.HostRuntime ? "base-host-runtime" : "base-helper-free-compose";
+            var mode = options.StartupTestingMode;
             var artifactDirectory = Path.Combine(root, "artifacts", "duck-simulation", stackId);
             Directory.CreateDirectory(artifactDirectory);
             var launchId = $"{DateTime.UtcNow:yyyyMMddTHHmmssfffZ}-{Guid.NewGuid():N}";
@@ -121,21 +121,8 @@ static class Launcher
             var diagnosticsPath = Path.Combine(artifactDirectory, $"crane-probe-{launchId}.jsonl");
             var safeTracePath = Path.Combine(artifactDirectory, $"identity-handoff-{launchId}.jsonl");
             var stackLock = Path.Combine(Path.GetTempPath(), StackLockName);
-            string[] startupLines =
-            [
-                $"mode={lifetime}", $"stack_id={stackId}", $"run_id={runId}",
-                $"started_at_utc={DateTime.UtcNow:O}", $"testing_mode={mode}",
-                $"game_controller_ui={(options.PlayMatch || options.WindowsMatchDiagnostic ? "automated" : "manual")}",
-            ];
+            var startupLines = BuildStartupModeLines(options, lifetime, stackId, runId, DateTime.UtcNow, sourceCommit);
             await File.WriteAllLinesAsync(Path.Combine(artifactDirectory, $"startup-mode-{launchId}.txt"), startupLines, new UTF8Encoding(false));
-            if (options.PlayMatch || options.WindowsMatchDiagnostic)
-            {
-                var matchStartupLines = new List<string> { $"source_commit={sourceCommit}" };
-                if (options.PlayMatch || options.WindowsMatchDiagnostic)
-                    matchStartupLines.AddRange([$"match_half_seconds={options.HalfSeconds}", "match_maximum_duration_seconds=300"]);
-                matchStartupLines.AddRange(RequiredProtoSubmodules.Select(submodule => $"proto_{submodule.Name}={submodule.Commit}"));
-                await File.AppendAllLinesAsync(Path.Combine(artifactDirectory, $"startup-mode-{launchId}.txt"), matchStartupLines);
-            }
 
             var appHostProject = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "Duck.Testing.AppHost.csproj");
             var appHostExe = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0", "Duck.Testing.AppHost.exe");
@@ -1976,6 +1963,25 @@ static class Launcher
     private static void EnsureWindows() { if (!OperatingSystem.IsWindows()) throw new InvalidOperationException("This launcher currently targets Windows PowerShell replacement workflow only."); }
     private static void ValidateStackId(string value) { if (!System.Text.RegularExpressions.Regex.IsMatch(value, "\\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant)) throw new InvalidOperationException("PersistentStackId must be a 1-64 character ASCII name containing letters, digits, hyphen, or underscore."); }
 
+    internal static string[] BuildStartupModeLines(Options options, string lifetime, string stackId, string runId,
+        DateTime startedAtUtc, string? sourceCommit)
+    {
+        var lines = new List<string>
+        {
+            $"mode={lifetime}", $"stack_id={stackId}", $"run_id={runId}",
+            $"started_at_utc={startedAtUtc:O}", $"testing_mode={options.StartupTestingMode}",
+            $"game_controller_ui={(options.UsesAutomatedGameController ? "automated" : "manual")}",
+        };
+        if (options.RequiresCleanCheckout)
+        {
+            lines.Add($"source_commit={sourceCommit}");
+            if (options.PlayMatch || options.WindowsMatchDiagnostic)
+                lines.AddRange([$"match_half_seconds={options.HalfSeconds}", "match_maximum_duration_seconds=300"]);
+            lines.AddRange(RequiredProtoSubmodules.Select(submodule => $"proto_{submodule.Name}={submodule.Commit}"));
+        }
+        return [.. lines];
+    }
+
     /// <summary>シミュレーションの起動モードとスタック識別情報です。</summary>
     /// <param name="Persistent">停止後も Docker スタックを保持する場合は <see langword="true"/> です。</param>
     /// <param name="StopPersistent">保持中の Docker スタックを停止する場合は <see langword="true"/> です。</param>
@@ -1983,6 +1989,14 @@ static class Launcher
     /// <param name="StackId">スタックを識別する ID です。</param>
     internal sealed record Options(bool Persistent, bool StopPersistent, bool HostRuntime, string StackId, bool PlayMatch = false, int HalfSeconds = 45, bool PrepareMissing = false, bool DockerMatch = false, bool WindowsMatchDiagnostic = false)
     {
+        internal bool RequiresCleanCheckout => PlayMatch || DockerMatch || WindowsMatchDiagnostic;
+        internal bool UsesAutomatedGameController => PlayMatch || DockerMatch || WindowsMatchDiagnostic;
+        internal string StartupTestingMode => PlayMatch ? "windows-host-match"
+            : WindowsMatchDiagnostic ? "windows-match-diagnostic"
+            : DockerMatch ? "match"
+            : HostRuntime ? "base-host-runtime"
+            : "base-helper-free-compose";
+
         /// <summary>コマンドライン引数を検証し、起動オプションに変換します。</summary>
         /// <param name="args">起動モードやスタック ID を指定する引数です。</param>
         /// <returns>検証済みの起動オプションです。</returns>

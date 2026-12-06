@@ -72,6 +72,50 @@ public sealed class SimulationLauncherTests
         Assert.False(options.PlayMatch);
         Assert.False(options.HostRuntime);
         Assert.False(options.WindowsMatchDiagnostic);
+        Assert.True(options.RequiresCleanCheckout);
+    }
+
+    [Fact]
+    public void DockerMatchStartupRecordIncludesSourceAndFixedProtoCommitsAndAutomaticControl()
+    {
+        var options = Launcher.Options.Parse(["--play-docker-match"]);
+        var lines = Launcher.BuildStartupModeLines(options, "session", "stack", "run",
+            DateTime.Parse("2026-12-06T12:00:00Z"), "source-sha");
+
+        Assert.Contains("testing_mode=match", lines);
+        Assert.Contains("game_controller_ui=automated", lines);
+        Assert.Contains("source_commit=source-sha", lines);
+        Assert.Contains("proto_ssl-game-controller=9b0765fe7a07a55124f6ee957d4559348462d227", lines);
+        Assert.Contains("proto_ssl-simulation-protocol=1e719a8d410cc84847ec69104da44fed13738291", lines);
+        Assert.DoesNotContain(lines, line => line.StartsWith("match_half_seconds=", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void WindowsMatchStartupRecordsDistinguishNormalMatchFromDiagnostic()
+    {
+        var normal = Launcher.BuildStartupModeLines(Launcher.Options.Parse(["--play-match"]),
+            "session", "stack", "run", DateTime.Parse("2026-12-06T12:00:00Z"), "source-sha");
+        var diagnostic = Launcher.BuildStartupModeLines(Launcher.Options.Parse(["--windows-match-diagnostic"]),
+            "session", "stack", "run", DateTime.Parse("2026-12-06T12:00:00Z"), "source-sha");
+
+        Assert.Contains("testing_mode=windows-host-match", normal);
+        Assert.Contains("testing_mode=windows-match-diagnostic", diagnostic);
+        Assert.Contains("game_controller_ui=automated", normal);
+        Assert.Contains("game_controller_ui=automated", diagnostic);
+        Assert.Contains("match_half_seconds=45", normal);
+        Assert.Contains("match_half_seconds=45", diagnostic);
+    }
+
+    [Fact]
+    public void NoArgumentsStartupRecordKeepsBaseModeAndManualControlWithoutSourceIdentity()
+    {
+        var lines = Launcher.BuildStartupModeLines(Launcher.Options.Parse([]), "session", "stack", "run",
+            DateTime.Parse("2026-12-06T12:00:00Z"), null);
+
+        Assert.Contains("testing_mode=base-host-runtime", lines);
+        Assert.Contains("game_controller_ui=manual", lines);
+        Assert.DoesNotContain(lines, line => line.StartsWith("source_commit=", StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, line => line.StartsWith("proto_", StringComparison.Ordinal));
     }
 
     /// <summary>Windows RuntimeHost の通信診断は別の明示モードとして維持することを確認します。</summary>
