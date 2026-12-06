@@ -30,6 +30,8 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-windows-match
 
 受入側は各試行の計画行で「短縮」または「通常尺」を選ぶ。起動側はその選択を同じ `RunId` の実行設定として解決し、Game Controller 設定と `MatchController__MaximumDuration` の実効値を保存する。選択用 CLI 引数名は設計しておらず、追加の引数が実装済みとは扱わない。
 
+起動時は選択した尺の明示設定を AppHost に渡し、同じ正規キーに対応する継承環境値より優先する。AppHost を直接起動した場合、通常尺と矛盾する試合継続上限は試合資源の起動前に拒否する。
+
 | 計画で選ぶ尺 | 実行ごとの Game Controller 設定 | 試合継続上限 | その設定での合格条件 |
 | --- | --- | --- | --- |
 | 短縮 | `game.normal.half-duration: 45s`。`game.normal.half-time-duration` は選択した固定入力の実効値を読み戻して記録し、値を仮定しない。 | `MatchController__MaximumDuration` の実効値を記録する。 | 両半が45秒から自然に0へ満了し、記録値どおりの休憩と正規の段階遷移を経て `POST_GAME` になる。手動停止、段階飛ばし、時計の書換え、上限による途中終了は不合格。 |
