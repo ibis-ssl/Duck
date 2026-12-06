@@ -690,13 +690,14 @@ static class Launcher
         }
         catch (Exception ex)
         {
-            var reasonCode = ex is FixedMatchDocker.AcquisitionFailureException failure
-                ? failure.ReasonCode : FixedMatchDocker.AcquisitionReasonCode.ApprovalUnavailable;
-            var failureStage = ex is FixedMatchDocker.AcquisitionFailureException stagedFailure
-                ? stagedFailure.Stage : FixedMatchDocker.AcquisitionStage.Approval;
+            var classifiedFailure = ex as FixedMatchDocker.AcquisitionFailureException ??
+                new FixedMatchDocker.AcquisitionFailureException(
+                    FixedMatchDocker.AcquisitionStage.Approval,
+                    FixedMatchDocker.AcquisitionReasonCode.ApprovalUnavailable,
+                    $"Approval input/output failed. No inputs have been acquired. {retry}");
             RecordRejectedBeforeAcquisition(plan.Docker, attemptId, diagnostic,
-                reasonCode, failureStage);
-            throw;
+                classifiedFailure.ReasonCode, classifiedFailure.Stage);
+            throw classifiedFailure;
         }
     }
 

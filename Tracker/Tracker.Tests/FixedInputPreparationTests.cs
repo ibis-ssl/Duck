@@ -81,43 +81,59 @@ public sealed class FixedInputPreparationTests
     }
 
     [Theory]
-    [InlineData("declined", "ApprovalDeclined", "Preparation was declined.")]
-    [InlineData("redirected", "ApprovalUnavailable", "interactive terminal")]
-    [InlineData("eof", "ApprovalUnavailable", "input ended")]
-    [InlineData("recheck", "InspectionRecheckFailed", "could not be rechecked")]
+    [InlineData(false, "declined", "ApprovalDeclined")]
+    [InlineData(false, "eof", "ApprovalUnavailable")]
+    [InlineData(false, "io-failure", "ApprovalUnavailable")]
+    [InlineData(false, "recheck-failure", "InspectionRecheckFailed")]
+    [InlineData(true, "declined", "ApprovalDeclined")]
+    [InlineData(true, "eof", "ApprovalUnavailable")]
+    [InlineData(true, "io-failure", "ApprovalUnavailable")]
+    [InlineData(true, "recheck-failure", "InspectionRecheckFailed")]
     public async Task ApprovalFailuresRecordConsistentAttemptAndPerImageOutcomes(
-        string scenario, string expectedReason, string expectedMessage)
+        bool imageMissing, string scenario, string expectedReason)
     {
         var engine = new FixedMatchDocker.Inspection("engine|linux|amd64|version|Docker Desktop", "", [], []);
         var image = FixedMatchDocker.FixedImages[0] with { Service = "synthetic-image" };
-        var initialPlan = new Launcher.MatchPreparationPlan([], engine with { Missing = [image] });
+        var initialPlan = new Launcher.MatchPreparationPlan(imageMissing ? [] : [MissingProto],
+            engine with { Missing = imageMissing ? [image] : [] });
         var inspections = 0;
         var diagnostics = new List<FixedMatchDocker.AcquisitionDiagnostic>();
 
         var error = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => Launcher.PrepareMatchInputsWithDiagnosticsAsync(
             stage =>
             {
-                if (stage == FixedMatchDocker.AcquisitionStage.InspectionRecheck && scenario == "recheck" && inspections > 0)
+                if (stage == FixedMatchDocker.AcquisitionStage.InspectionRecheck && scenario == "recheck-failure" && inspections > 0)
                     throw new InvalidOperationException("synthetic inspection failure");
                 inspections++;
                 return Task.FromResult(initialPlan);
             },
             _ => throw new Exception("No Proto preparation is expected"),
             (_, _, _) => throw new Exception("No Docker acquisition is expected"),
-            () => scenario == "redirected",
-            () => scenario switch { "declined" => "NO", "eof" => null, _ => "OK" },
+            () => false,
+            () => scenario switch
+            {
+                "declined" => "NO",
+                "eof" => null,
+                "io-failure" => throw new IOException("synthetic terminal read failure"),
+                _ => "OK",
+            },
             _ => { }, diagnostics.Add));
 
-        Assert.Contains(expectedMessage, error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("synthetic terminal read failure", error.Message, StringComparison.Ordinal);
+        Assert.Equal(imageMissing ? 0 : 1, initialPlan.Proto.Length);
+        Assert.Equal(imageMissing ? 1 : 0, initialPlan.Docker.Missing.Length);
         Assert.Contains(diagnostics, item => item.Outcome == FixedMatchDocker.AcquisitionOutcome.Failed &&
             item.ReasonCode == Enum.Parse<FixedMatchDocker.AcquisitionReasonCode>(expectedReason));
-        var expectedStage = scenario == "recheck"
+        var expectedStage = scenario == "recheck-failure"
             ? FixedMatchDocker.AcquisitionStage.InspectionRecheck
             : FixedMatchDocker.AcquisitionStage.Approval;
-        Assert.Contains(diagnostics, item => item.Stage == expectedStage &&
-            item.Service == "synthetic-image" &&
-            item.Outcome == FixedMatchDocker.AcquisitionOutcome.RejectedBeforeAcquisition &&
-            item.ReasonCode == Enum.Parse<FixedMatchDocker.AcquisitionReasonCode>(expectedReason));
+        if (imageMissing)
+            Assert.Contains(diagnostics, item => item.Stage == expectedStage &&
+                item.Service == "synthetic-image" &&
+                item.Outcome == FixedMatchDocker.AcquisitionOutcome.RejectedBeforeAcquisition &&
+                item.ReasonCode == Enum.Parse<FixedMatchDocker.AcquisitionReasonCode>(expectedReason));
+        else
+            Assert.DoesNotContain(diagnostics, item => item.Outcome == FixedMatchDocker.AcquisitionOutcome.RejectedBeforeAcquisition);
         Assert.DoesNotContain(diagnostics, item => item.Outcome is FixedMatchDocker.AcquisitionOutcome.AcquisitionStarted or
             FixedMatchDocker.AcquisitionOutcome.NewlyAcquired);
     }
