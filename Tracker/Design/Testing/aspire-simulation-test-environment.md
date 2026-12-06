@@ -92,41 +92,9 @@ TIGERs AI 対 Crane の開始経路は別課題 #43 / #49 で実装する。`mat
 
 図の破線は未実装の管理・起動経路を表す。各資源内の UDP 準備確認機能もブリッジ内で動く。別所有者のコンテナはネットワークに加えない。
 
-```mermaid
-flowchart LR
- subgraph win[Windows]
-  browser[利用者のブラウザー]
-  app[AppHost]
-  dcp[DCP]
-  ports[127.0.0.1 / 動的 TCP 接続先]
-  app -. 資源モデル .-> dcp
-  browser -. HTTP / WebSocket .-> ports
- end
- subgraph desktop[Docker Desktop]
-  engine[Docker Engine]
-  subgraph bridge[当該実行の DCP 管理ブリッジ]
-   sim[simulator]
-   gc[Game Controller]
-   duck[Duck / RuntimeHost]
-   ref[RefereeDriver / 11003 受信を含む]
-   crane[Crane]
-   cm4[cm4-sim / 選択時]
-   checks[各資源内の UDP 準備確認機能]
-   subgraph optional[比較モード]
-    tigers[TIGERs tracker]
-    erforce[ER-Force tracker]
-    debug[DebugHost サーバー]
-   end
-  end
-  foreign[別所有者のコンテナ / 保護対象]
- end
- dcp -. 全選択コンテナの作成・監視・停止 .-> engine
- engine -. 選択資源を同じブリッジで実行 .-> bridge
- ports -. GC 内部 TCP 8082 .-> gc
- ports -. DebugHost 内部 TCP 8080 .-> debug
- ports -. RefereeDriver 内部 HTTP 39110 .-> ref
- ports -. 用途を限定した HTTP 準備確認 .-> checks
-```
+![Windows と Docker Desktop の配置案](aspire-apphost-placement.dio.svg)
+
+動的に割り当てる公開 TCP の接続先は、コンテナ内部の Game Controller 8082、DebugHost 8080、RefereeDriver の HTTP 39110 です。用途を限定した HTTP 準備確認は、各資源の準備確認先へ接続します。
 
 ### Docker context と Engine ID の解決
 
@@ -175,53 +143,7 @@ Game Controllerの資源に追加する `reconfigure-game-controller-endpoint` �
 
 別所有者・古い通知、世代交代、部分命令失敗、時間超過、取消では新しい接続先を公開せず、停止済みRefereeDriverを古い接続先で再開しない。Game Controllerの予期しない停止または新世代通知でも接続先を直ちに無効化し、DCP通知処理自体を直列化制御の解放待ちにせず、所有確認済みRefereeDriverへDCP停止を要求する。取消・時間超過・失敗で開始命令が保留中または完了結果不明の場合は、後着する `Running` 通知を監視し、停止状態へ戻ったことを確認するまで次の再構成命令を受け付けない。遅れて開始が完了した場合も、同じ実行ID／役割／完全IDの所有確認後にDCP停止し、古い接続先で復帰させない。新世代と接続先を順序付き再構成命令で確認するまで再開しない。Dockerによる直接停止・削除や、他の資源／所有者への操作は行わない。
 
-```mermaid
-flowchart LR
- subgraph win[Windows]
-  browser[ブラウザー]
-  gcPort[127.0.0.1 / GC 割当 TCP]
-  debugPort[127.0.0.1 / DebugHost 割当 TCP]
- end
- subgraph bridge[Docker Desktop / 同じ DCP 管理ブリッジ]
-  sim[simulator]
-  gc[Game Controller / 唯一の 11003 送信者]
-  duck[Duck]
-  debug[DebugHost / 追跡無効]
-  tigers[TIGERs tracker / AI 無効]
-  erforce[ER-Force tracker]
-  ref[RefereeDriver / 単一受信・自身診断]
-  crane[Crane]
-  cm4[cm4-sim]
-  checks[各資源内の準備確認]
-  sim -. 10020 / SSL-Vision .-> duck
-  sim -. 10020 .-> debug
-  sim -. 10020 .-> tigers
-  sim -. 10020 .-> erforce
-  sim -. 10020 .-> gc
-  duck -. 11010 .-> debug
-  tigers -. 11010 .-> debug
-  erforce -. 11010 .-> debug
-  duck -. 11010 .-> gc
-  tigers -. 11010 .-> gc
-  erforce -. 11010 .-> gc
-  gc -. 11003 .-> tigers
-  gc -. 11003 .-> erforce
-  gc -. 11003 .-> ref
-  gc -. 11003 .-> crane
-  sim -. 10020 の受信証跡 .-> checks
-  gc -. 11003 の受信証跡 .-> checks
-  duck -. 11010 の受信証跡 .-> checks
-  crane -. 制御 UDP / 契約確認対象 .-> cm4
-  cm4 -. 制御 UDP / 契約確認対象 .-> sim
-  sim -. 応答 UDP / 契約確認対象 .-> cm4
-  cm4 -. 応答 UDP / 契約確認対象 .-> crane
-  ref -. WebSocket /api/control / 観測・明示制御 .-> gc
- end
- browser -. HTTP / WebSocket .-> gcPort
- gcPort -. TCP 8082 .-> gc
- browser -. HTTP / 比較画面 .-> debugPort
- debugPort -. TCP 8080 .-> debug
-```
+![比較構成の通信と準備確認](aspire-comparison-communication.dio.svg)
 
 破線は設計上の通信で、実測済みを示さない。準備確認は対応する資源内で行い、独立観測器の受信だけでサービス自身の受信を代用しない。10300、10301、10302等の未確定の制御契約を、図の既知経路へ推測で割り当てない。
 
@@ -399,57 +321,7 @@ AppHost は資源を定義・登録し、DCP はその登録に基づいて資�
 
 次図は比較構成の起動と準備判定だけを示します。試合構成の `match-controller` と `GameControllerVisionOnly` の依存は図に混ぜず、上記のモード別説明を参照してください。
 
-```mermaid
-sequenceDiagram
- title 比較構成：追跡器と比較画面が使えるまで
- participant App as Windows AppHost
- participant Aspire as Aspire SDK
- participant DCP as Windows DCP
- participant Engine as Docker Desktop Engine
- participant Sim as simulator / ブリッジ
- participant Duck as Duck / ブリッジ
- participant GC as Game Controller / ブリッジ
- participant Trackers as 比較追跡器 / ブリッジ
- participant Debug as DebugHost / ブリッジ
- App->>App: [C1] 共通資源と依存の登録
- Note over App: BaseSimulationResourceRegistration.Add
- App-->>DCP: [C2] AppHost 構成の DCP 引き渡し
- DCP->>Engine: [C3] DCP / Docker Engine による資源作成と監視
- par [V] Simulator / Vision
-  Engine-->>Sim: [V1] Simulator の起動
-  Engine-->>Duck: [V2] Simulator 開始後の Duck 起動
-  Note over Aspire,Duck: WaitForStart(simulatorDependency)
-  par [V3] UDP パケットの受信・復号
-   Sim-->>Duck: Vision UDP パケット
-   Duck->>Duck: [V3] UDP パケットの受信・復号
-   Note over Duck: RuntimeVisionReceiverService.RunAsync / ProcessDatagram
-  and [V5] Simulator の準備確認
-   App->>Duck: GET /health/vision
-   Duck->>Duck: [V4] /health/vision 診断応答を作成
-   Note over Duck: RuntimeVisionDiagnosticsHttpService.RunAsync / GetHealth
-   Duck-->>App: 復号診断を含む HTTP 応答
-   App->>App: [V5] Simulator の準備を記録
-   Note over App,Duck: DcpBaseSimulatorVisionReadinessProbe.CheckAsync / ObserveSimulatorVision
-  end
- and [G] Game Controller
-  Engine-->>GC: [G1] Game Controller の開始
-  App->>GC: [G2] 制御 API の準備確認
-  Note over App,GC: DcpBaseGameControllerReadinessProbe.CheckAsync / ConnectControlApiAsync
-  GC-->>App: WebSocket 接続可否
- and [T] 比較追跡器
-  Aspire->>Trackers: [T1] 比較追跡器の準備待ちと起動
-  Note over Aspire,Trackers: WaitFor(Simulator ready, Game Controller ready)
- and [D] DebugHost
-  Aspire->>Debug: [D1] DebugHost の開始待ち
-  Note over Aspire,Debug: WaitForStart(Simulator, Duck, TIGERs, ER-Force)
-  Engine-->>Debug: DebugHost を開始
-  Aspire->>Debug: GET /health/comparison
-  Note over Aspire,Debug: [D2] 比較画面の HealthCheck 要求 / WithHttpHealthCheck
-  Debug->>Debug: [D3] DebugHost 比較準備結果の応答
-  Note over Debug: DebugHostHealthEndpoints.GetComparisonHealthResult
-  Debug-->>Aspire: 比較準備状態を含む HTTP 応答
- end
-```
+![比較構成：追跡器と比較画面が使えるまで](aspire-comparison-startup-sequence.dio.svg)
 
 | ID | 処理名 | 担当・関数または外部機構 | 説明 |
 | --- | --- | --- | --- |
