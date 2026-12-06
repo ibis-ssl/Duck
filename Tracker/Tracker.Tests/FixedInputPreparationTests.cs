@@ -60,6 +60,7 @@ public sealed class FixedInputPreparationTests
         await File.WriteAllTextAsync(outsideSentinel, "shared cache must remain untouched");
         string? ownedRoot = null;
         var reports = new List<string>();
+        var events = new List<string>();
         var calls = 0;
 
         try
@@ -69,6 +70,7 @@ public sealed class FixedInputPreparationTests
                 "dotnet",
                 async (executable, arguments, workingDirectory, environment, step) =>
                 {
+                    events.Add("build");
                     calls++;
                     Assert.Equal("dotnet", executable);
                     Assert.Equal(root.FullName, workingDirectory);
@@ -82,6 +84,8 @@ public sealed class FixedInputPreparationTests
                     Assert.NotNull(environment);
                     var cliHome = environment["DOTNET_CLI_HOME"]!;
                     ownedRoot = Path.GetDirectoryName(cliHome);
+                    Assert.Contains(reports, line => line.Contains("area allocated", StringComparison.Ordinal) &&
+                        line.Contains(ownedRoot!, StringComparison.Ordinal) && line.Contains(".duck-cache-owner", StringComparison.Ordinal));
                     Assert.Equal("0", environment["DOTNET_GENERATE_ASPNET_CERTIFICATE"]);
                     foreach (var name in new[] { "DOTNET_CLI_HOME", "NUGET_PACKAGES", "NUGET_HTTP_CACHE_PATH", "NUGET_PLUGINS_CACHE_PATH", "NUGET_SCRATCH", "TMP", "TEMP", "TMPDIR" })
                         Assert.StartsWith(ownedRoot!, environment[name]!, StringComparison.Ordinal);
@@ -90,7 +94,11 @@ public sealed class FixedInputPreparationTests
                     Assert.Empty(Directory.EnumerateFileSystemEntries(environment["NUGET_PLUGINS_CACHE_PATH"]!));
                     Assert.Empty(Directory.EnumerateFileSystemEntries(environment["NUGET_SCRATCH"]!));
                     await File.WriteAllTextAsync(Path.Combine(environment["NUGET_PACKAGES"]!, "synthetic-restore.marker"), "owned");
-                }, report: reports.Add));
+                }, report: line =>
+                {
+                    reports.Add(line);
+                    if (line.Contains("area allocated", StringComparison.Ordinal)) events.Add("workspace-allocated");
+                }));
 
             Assert.Contains("Docker Engine and builder isolation is unverified", error.Message);
             Assert.Contains("stopped before Docker inspection", error.Message);
@@ -101,6 +109,7 @@ public sealed class FixedInputPreparationTests
             Assert.True(File.Exists(ownerMarker));
             Assert.Contains(reports, line => line.Contains(ownedRoot!, StringComparison.Ordinal) &&
                 line.Contains(ownerMarker, StringComparison.Ordinal) && line.Contains(File.ReadAllText(ownerMarker), StringComparison.Ordinal));
+            Assert.Equal(new[] { "workspace-allocated", "build" }, events);
             Assert.Equal("shared cache must remain untouched", await File.ReadAllTextAsync(outsideSentinel));
         }
         finally
@@ -117,6 +126,7 @@ public sealed class FixedInputPreparationTests
         var root = Directory.CreateTempSubdirectory("duck-clean-cache-acquire-");
         var images = ConfiguredFreshCacheImages();
         var events = new List<string>();
+        var reports = new List<string>();
         var snapshots = new Queue<Launcher.FreshCacheDockerCleanup.Snapshot>([
             EmptyFreshCacheSnapshot(images), EmptyFreshCacheSnapshot(images)]);
         string? ownedRoot = null;
@@ -126,6 +136,9 @@ public sealed class FixedInputPreparationTests
                 "engine-approved", "npipe:////./pipe/dockerDesktopLinuxEngine", images,
                 async (executable, arguments, workingDirectory, environment, step) =>
                 {
+                    Assert.Contains(reports, line => line.Contains("area allocated", StringComparison.Ordinal) &&
+                        line.Contains(Path.GetDirectoryName(environment!["DOTNET_CLI_HOME"]!)!, StringComparison.Ordinal) &&
+                        line.Contains(".duck-cache-owner", StringComparison.Ordinal));
                     events.Add("build");
                     Assert.Equal("dotnet", executable);
                     Assert.Contains("--disable-build-servers", arguments);
@@ -147,13 +160,17 @@ public sealed class FixedInputPreparationTests
                     return Task.FromResult(new Launcher.FreshCacheDockerSetup(config, endpoint,
                         _ => Task.FromResult((0, string.Empty, string.Empty))));
                 },
-                _ => { events.Add("snapshot"); return Task.FromResult(snapshots.Dequeue()); });
+                _ => { events.Add("snapshot"); return Task.FromResult(snapshots.Dequeue()); },
+                line =>
+                {
+                    reports.Add(line);
+                    if (line.Contains("area allocated", StringComparison.Ordinal)) events.Add("workspace-allocated");
+                });
 
             Assert.Equal("engine-approved", session.EngineId);
             Assert.Equal("npipe:////./pipe/dockerDesktopLinuxEngine", session.Endpoint);
-            Assert.Equal(new[] { "pin-engine", "snapshot", "proto", "build", "snapshot" }, events);
+            Assert.Equal(new[] { "workspace-allocated", "pin-engine", "snapshot", "proto", "build", "snapshot" }, events);
             Assert.NotNull(ownedRoot);
-            var reports = new List<string>();
             session.Workspace.ReportForParentCleanup(reports.Add, "test completed");
             Assert.True(Directory.Exists(ownedRoot));
             Assert.Equal(session.Workspace.OwnerToken, File.ReadAllText(session.Workspace.OwnerMarkerPath));

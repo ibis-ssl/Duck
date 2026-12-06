@@ -2519,6 +2519,7 @@ static class Launcher
         var workspace = FreshDotnetCacheWorkspace.Create();
         try
         {
+            workspace.ReportAllocatedArea(report ?? Console.Error.WriteLine);
             var project = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "Duck.Testing.AppHost.csproj");
             // CommonOptions expands --disable-build-servers to UseSharedCompilation=false and /nodeReuse:false,
             // so a separate /nr:false would duplicate only the node-reuse part of that setting.
@@ -2561,6 +2562,7 @@ static class Launcher
         var workspace = FreshDotnetCacheWorkspace.Create();
         try
         {
+            workspace.ReportAllocatedArea(report ?? Console.Error.WriteLine);
             workspace.VerifyOwnership();
             var initialClone = await readCloneState();
             if (!initialClone.Clean || string.IsNullOrWhiteSpace(initialClone.Head))
@@ -2809,6 +2811,12 @@ static class Launcher
         {
             ArgumentNullException.ThrowIfNull(report);
             report($"Attempt-owned .NET cache area retained for parent cleanup review ({outcome}): root='{Root}'; owner_marker='{OwnerMarkerPath}'; owner_token='{ownerToken}'.");
+        }
+
+        internal void ReportAllocatedArea(Action<string> report)
+        {
+            ArgumentNullException.ThrowIfNull(report);
+            report($"Attempt-owned .NET cache area allocated for parent cleanup review: root='{Root}'; owner_marker='{OwnerMarkerPath}'; owner_token='{ownerToken}'.");
         }
 
         private static bool HasNoReparsePoints(string fullRoot)
