@@ -132,7 +132,8 @@ static class Launcher
                         useConfiguredTags: options.WindowsMatchDiagnostic),
                     () => Console.IsInputRedirected || Console.IsOutputRedirected,
                     Console.ReadLine, Console.WriteLine,
-                    preparationJournal!.Record, options.DockerMatch, preparationJournal!.AttemptId);
+                    preparationJournal!.Record, options.DockerMatch, preparationJournal!.AttemptId,
+                    autoApprove: options.AutoPrepareMissing);
                 preparationCompleted = true;
                 appHostArguments = settings!.CreateAppHostArguments(options.DockerMatch);
                 if (options.DockerMatch)
@@ -508,8 +509,8 @@ static class Launcher
         Func<FixedMatchDocker.Inspection, Guid, Action<FixedMatchDocker.AcquisitionDiagnostic>?, Task> acquireDocker,
         Func<bool> isInputRedirected, Func<string?> readLine, Action<string> writeLine,
         Action<FixedMatchDocker.AcquisitionDiagnostic>? diagnostic = null, bool standardMatch = false,
-        Guid? attemptId = null) => PrepareMatchInputsWithDiagnosticsAsync(_ => inspect(), prepareProto, acquireDocker,
-            isInputRedirected, readLine, writeLine, diagnostic, standardMatch, attemptId);
+        Guid? attemptId = null, bool autoApprove = false) => PrepareMatchInputsWithDiagnosticsAsync(_ => inspect(), prepareProto, acquireDocker,
+            isInputRedirected, readLine, writeLine, diagnostic, standardMatch, attemptId, autoApprove);
 
     internal static async Task<string> PrepareMatchInputsWithDiagnosticsAsync(
         Func<FixedMatchDocker.AcquisitionStage, Task<MatchPreparationPlan>> inspect,
@@ -517,7 +518,7 @@ static class Launcher
         Func<FixedMatchDocker.Inspection, Guid, Action<FixedMatchDocker.AcquisitionDiagnostic>?, Task> acquireDocker,
         Func<bool> isInputRedirected, Func<string?> readLine, Action<string> writeLine,
         Action<FixedMatchDocker.AcquisitionDiagnostic>? diagnostic = null, bool standardMatch = false,
-        Guid? attemptId = null)
+        Guid? attemptId = null, bool autoApprove = false)
     {
         var currentAttemptId = attemptId ?? Guid.NewGuid();
         FixedMatchDocker.AcquisitionDiagnostic? lastFailedDiagnostic = null;
@@ -558,7 +559,7 @@ static class Launcher
         try
         {
             plan = await ConfirmMatchPreparationAsync(InspectAt, isInputRedirected, readLine, writeLine, standardMatch,
-                currentAttemptId, RecordDiagnostic, nextStage => stage = nextStage);
+                currentAttemptId, RecordDiagnostic, nextStage => stage = nextStage, autoApprove);
             stage = FixedMatchDocker.AcquisitionStage.ProtoPreparation;
             if (plan.Proto.Length > 0 || plan.LocalWorkingCopies.Length > 0)
                 await prepareProto(plan);
@@ -616,7 +617,7 @@ static class Launcher
         Func<FixedMatchDocker.AcquisitionStage, Task<MatchPreparationPlan>> inspect,
         Func<bool> isInputRedirected, Func<string?> readLine, Action<string> writeLine,
         bool standardMatch, Guid attemptId, Action<FixedMatchDocker.AcquisitionDiagnostic>? diagnostic,
-        Action<FixedMatchDocker.AcquisitionStage> setStage)
+        Action<FixedMatchDocker.AcquisitionStage> setStage, bool autoApprove)
     {
         var retry = standardMatch
             ? "Rerun in an interactive terminal: dotnet run --file scripts/start-duck-simulation.cs -- --play-docker-match"
@@ -657,20 +658,25 @@ static class Launcher
                 writeLine(plan.Docker.UsesConfiguredTags
                     ? $"  Image {image.Service}: {FixedMatchDocker.SelectReference(image, plan.Docker.RequiresPlatformReferences, plan.Docker.UsesConfiguredTags)} (configured tag, linux/amd64) -> Docker {FixedMatchDocker.DockerContext} ({plan.Docker.EngineId})"
                     : $"  Image {image.Service}: {FixedMatchDocker.SelectReference(image, plan.Docker.RequiresPlatformReferences)} ({image.PlatformDigest}, linux/amd64) -> Docker {FixedMatchDocker.DockerContext} ({plan.Docker.EngineId})");
-            if (isInputRedirected())
-                throw new FixedMatchDocker.AcquisitionFailureException(FixedMatchDocker.AcquisitionStage.Approval,
-                    FixedMatchDocker.AcquisitionReasonCode.ApprovalUnavailable,
-                    $"Confirmation requires an interactive terminal. {retry}");
-            writeLine("Enter OK to approve this exact plan:");
-            var answer = readLine();
-            if (answer != "OK")
+            if (autoApprove)
+                writeLine("Preparation automatically approved by the explicit --auto-prepare-missing option.");
+            else
             {
-                var reasonCode = answer is null
-                    ? FixedMatchDocker.AcquisitionReasonCode.ApprovalUnavailable
-                    : FixedMatchDocker.AcquisitionReasonCode.ApprovalDeclined;
-                var message = answer is null ? "Confirmation input ended." : "Preparation was declined.";
-                throw new FixedMatchDocker.AcquisitionFailureException(FixedMatchDocker.AcquisitionStage.Approval,
-                    reasonCode, $"{message} {retry}");
+                if (isInputRedirected())
+                    throw new FixedMatchDocker.AcquisitionFailureException(FixedMatchDocker.AcquisitionStage.Approval,
+                        FixedMatchDocker.AcquisitionReasonCode.ApprovalUnavailable,
+                        $"Confirmation requires an interactive terminal. {retry}");
+                writeLine("Enter OK to approve this exact plan:");
+                var answer = readLine();
+                if (answer != "OK")
+                {
+                    var reasonCode = answer is null
+                        ? FixedMatchDocker.AcquisitionReasonCode.ApprovalUnavailable
+                        : FixedMatchDocker.AcquisitionReasonCode.ApprovalDeclined;
+                    var message = answer is null ? "Confirmation input ended." : "Preparation was declined.";
+                    throw new FixedMatchDocker.AcquisitionFailureException(FixedMatchDocker.AcquisitionStage.Approval,
+                        reasonCode, $"{message} {retry}");
+                }
             }
 
             setStage(FixedMatchDocker.AcquisitionStage.InspectionRecheck);
@@ -2240,7 +2246,7 @@ static class Launcher
     /// <param name="StopPersistent">保持中の Docker スタックを停止する場合は <see langword="true"/> です。</param>
     /// <param name="HostRuntime">RuntimeHost を Windows ホスト上で実行する場合は <see langword="true"/> です。</param>
     /// <param name="StackId">スタックを識別する ID です。</param>
-    internal sealed record Options(bool Persistent, bool StopPersistent, bool HostRuntime, string StackId, bool PlayMatch = false, int HalfSeconds = 45, bool PrepareMissing = false, bool DockerMatch = false, bool WindowsMatchDiagnostic = false)
+    internal sealed record Options(bool Persistent, bool StopPersistent, bool HostRuntime, string StackId, bool PlayMatch = false, int HalfSeconds = 45, bool PrepareMissing = false, bool DockerMatch = false, bool WindowsMatchDiagnostic = false, bool AutoPrepareMissing = false)
     {
         internal bool RequiresCleanCheckout => PlayMatch || DockerMatch || WindowsMatchDiagnostic;
         internal bool UsesAutomatedGameController => PlayMatch || DockerMatch || WindowsMatchDiagnostic;
@@ -2264,6 +2270,7 @@ static class Launcher
             var dockerMatch = false;
             var windowsMatchDiagnostic = false;
             var prepareMissing = false;
+            var autoPrepareMissing = false;
             int? halfSeconds = null;
             string? id = null;
             for (var i = 0; i < args.Length; i++)
@@ -2278,6 +2285,7 @@ static class Launcher
                     case "--play-docker-match": dockerMatch = true; break;
                     case "--windows-match-diagnostic": windowsMatchDiagnostic = true; break;
                     case "--prepare-missing": prepareMissing = true; break;
+                    case "--auto-prepare-missing": autoPrepareMissing = true; break;
                     case "--half-seconds":
                         if (halfSeconds is not null || ++i >= args.Length ||
                             !int.TryParse(args[i], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seconds) || seconds is < 1 or > 148)
@@ -2296,6 +2304,7 @@ static class Launcher
                               --play-docker-match            Docker RuntimeHost standard match; prepare missing fixed inputs as needed
                               --windows-match-diagnostic     Diagnose one Windows RuntimeHost match
                               --prepare-missing              Acquire missing configured image tags with the Windows match diagnostic
+                              --auto-prepare-missing         Opt in to acquire and start with missing configured tags without a prompt (Windows match diagnostic only)
                               --half-seconds N               Windows match half seconds (1-148, default 45)
                               --persistent [--stack-id ID]   Keep the Docker RuntimeHost stack after exit
                               --stop-persistent --stack-id ID
@@ -2316,8 +2325,10 @@ static class Launcher
                 throw new ArgumentException("Match modes cannot be combined with base RuntimeHost, helper-free Compose, persistent, or stop options.");
             var hostRuntime = !dockerMatch && !helperFreeCompose && !persistent && !stop;
             if (prepareMissing && !windowsMatchDiagnostic) throw new ArgumentException("--prepare-missing requires --windows-match-diagnostic.");
+            if (autoPrepareMissing && !windowsMatchDiagnostic) throw new ArgumentException("--auto-prepare-missing requires --windows-match-diagnostic.");
+            if (autoPrepareMissing) prepareMissing = true;
             if (halfSeconds is not null && !playMatch && !windowsMatchDiagnostic) throw new ArgumentException("--half-seconds requires --play-match or --windows-match-diagnostic.");
-            return new Options(persistent, stop, hostRuntime, id ?? "duck-local-development", playMatch, halfSeconds ?? 45, prepareMissing, dockerMatch, windowsMatchDiagnostic);
+            return new Options(persistent, stop, hostRuntime, id ?? "duck-local-development", playMatch, halfSeconds ?? 45, prepareMissing, dockerMatch, windowsMatchDiagnostic, autoPrepareMissing);
         }
     }
 }
@@ -2743,6 +2754,7 @@ internal static class FixedMatchDocker
     internal const string SimulatorTag = "a52b6bd";
     internal const string Cm4Tag = "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a";
     internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d";
+    internal const string GameControllerTag = "3.20.3";
     internal const string DockerContext = "desktop-linux";
     internal const string GameControllerReference = "robocupssl/ssl-game-controller:3.20.3";
     internal const string Cm4HelperBuilderReference = "ghcr.io/ibis-ssl/crane@sha256:db6ab99009f98003c2f078e5d0820004a8e726c7a293965e7022ecfdb1bb2a49";
@@ -2751,11 +2763,13 @@ internal static class FixedMatchDocker
     private const string SimulatorTagKey = "Testing:Simulator:ImageTag";
     private const string Cm4TagKey = "Testing:Cm4Sim:ImageTag";
     private const string CraneTagKey = "Testing:Crane:ImageTag";
+    private const string GameControllerTagKey = "Testing:GameController:ImageTag";
 
-    internal sealed record ImageSettings(string Simulator, string Cm4, string Crane, bool StandardMatch = false)
+    internal sealed record ImageSettings(string Simulator, string Cm4, string Crane, string GameController = "latest", bool StandardMatch = false)
     {
         internal string[] CreateAppHostArguments(bool standardMatch = false) =>
             [$"--{SimulatorTagKey}={Simulator}", $"--{Cm4TagKey}={Cm4}", $"--{CraneTagKey}={Crane}",
+                $"--{GameControllerTagKey}={GameController}",
                 $"--Testing:Mode={(standardMatch ? "match" : "base")}",
                 $"--Testing:Crane:Planner={(standardMatch ? "rvo2" : "visibility_graph")}"];
     }
@@ -2764,8 +2778,10 @@ internal static class FixedMatchDocker
         bool allowTagOverrides = false)
     {
         var expected = standardMatch
-            ? new ImageSettings("latest", Cm4Tag, "scenario-develop", StandardMatch: true)
-            : new ImageSettings(SimulatorTag, Cm4Tag, CraneTag);
+            ? new ImageSettings("latest", Cm4Tag, "scenario-develop", "latest", StandardMatch: true)
+            : allowTagOverrides
+                ? new ImageSettings("latest", "latest", "scenario-develop", "latest")
+                : new ImageSettings(SimulatorTag, Cm4Tag, CraneTag, GameControllerTag);
         static string RequireFixedTag(string key, string expected, string? configured, bool allowOverride)
         {
             if (configured is not null && configured != expected && !allowOverride)
@@ -2779,7 +2795,8 @@ internal static class FixedMatchDocker
 
         return new(RequireFixedTag(SimulatorTagKey, expected.Simulator, read(SimulatorTagKey), allowTagOverrides),
             RequireFixedTag(Cm4TagKey, expected.Cm4, read(Cm4TagKey), allowTagOverrides),
-            RequireFixedTag(CraneTagKey, expected.Crane, read(CraneTagKey), allowTagOverrides), standardMatch);
+            RequireFixedTag(CraneTagKey, expected.Crane, read(CraneTagKey), allowTagOverrides),
+            RequireFixedTag(GameControllerTagKey, expected.GameController, read(GameControllerTagKey), allowTagOverrides), standardMatch);
     }
 
 #if !DUCK_APPHOST
@@ -2865,7 +2882,7 @@ internal static class FixedMatchDocker
         CreateConfiguredTagImages([
             ("simulator", $"ghcr.io/ibis-ssl/framework-simulatorcli:{settings.Simulator}"),
             ("cm4-sim", $"ghcr.io/ibis-ssl/orion-cm4-sim:{settings.Cm4}"),
-            ("game-controller", "robocupssl/ssl-game-controller:3.20.3"),
+            ("game-controller", $"robocupssl/ssl-game-controller:{settings.GameController}"),
             ("crane", $"ghcr.io/ibis-ssl/crane:{settings.Crane}"),
             ("transfer-base", FixedImages.Single(image => image.Service == "transfer-base").Reference),
         ]);
@@ -3168,7 +3185,7 @@ internal static class FixedMatchDocker
             try
             {
                 var evidence = await InspectImageAsync(run, image.Service, reference, strict: true, failureStage);
-                if (!useConfiguredTags)
+                if (!useConfiguredTags || image.Service == "transfer-base")
                     VerifyFixedImage(image, evidence);
                 references.Add(new(reference, evidence.DefaultImageId, evidence.PlatformImageId,
                     string.Join("|", evidence.RepoDigests.Order(StringComparer.Ordinal))));
@@ -3338,7 +3355,7 @@ internal static class FixedMatchDocker
             {
                 var acquiredImage = await InspectImageAsync(run, image.Service, reference, strict: true,
                     AcquisitionStage.PostPullVerification);
-                if (!approved.UsesConfiguredTags)
+                if (!approved.UsesConfiguredTags || image.Service == "transfer-base")
                     VerifyFixedImage(image, acquiredImage);
             }
             catch

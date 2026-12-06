@@ -820,12 +820,14 @@ var craneTeamName = craneFixtureSettings.TeamName;
 var craneTeamColor = craneFixtureSettings.TeamColor;
 var cm4SimulatorImageTag =
     builder.Configuration["Testing:Cm4Sim:ImageTag"] ?? FixedMatchDocker.Cm4Tag;
+var gameControllerImageTag = testingMode == "match" ? "latest" : FixedMatchDocker.GameControllerTag;
 var prepareWindowsMatchInputs = windowsMatchDirectory is not null &&
     IsEnabled(builder.Configuration["Testing:WindowsMatch:PrepareMissing"]);
 if (prepareWindowsMatchInputs)
 {
     var settings = FixedMatchDocker.ResolveStandardImageSettings(key => builder.Configuration[key], allowTagOverrides: true);
-    (simulatorImageTag, cm4SimulatorImageTag, craneImageTag) = (settings.Simulator, settings.Cm4, settings.Crane);
+    (simulatorImageTag, cm4SimulatorImageTag, craneImageTag, gameControllerImageTag) =
+        (settings.Simulator, settings.Cm4, settings.Crane, settings.GameController);
 }
 var stackId = builder.Configuration["Testing:StackOwnership:StackId"] ?? Guid.NewGuid().ToString("N");
 var fixtureManifestPath =
@@ -892,7 +894,8 @@ var baseResources = BaseSimulationResourceRegistration.Add(
         MatchMode: testingMode == "match",
         HostRuntimeProfile: hostRuntimeDockerPeripherals,
         ComposeStack: composeStack,
-        WindowsMatchGameControllerMounts: windowsMatchMounts),
+        WindowsMatchGameControllerMounts: windowsMatchMounts,
+        GameControllerImageTag: prepareWindowsMatchInputs ? gameControllerImageTag : null),
     simulatorResource =>
     {
         if (hostRuntimeDockerPeripherals && testingMode != "base")

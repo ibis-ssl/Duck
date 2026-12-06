@@ -52,7 +52,8 @@ internal sealed record BaseSimulationRegistrationOptions(
     bool MatchMode = false,
     bool HostRuntimeProfile = false,
     ComposeSimulationStack? ComposeStack = null,
-    IReadOnlyList<ComposeBindMount>? WindowsMatchGameControllerMounts = null);
+    IReadOnlyList<ComposeBindMount>? WindowsMatchGameControllerMounts = null,
+    string? GameControllerImageTag = null);
 
 /// <summary>登録済みの通常シミュレーション資源をまとめた結果です。</summary>
 /// <param name="Duck">Duck リソースです。</param>
@@ -253,7 +254,7 @@ internal static class BaseSimulationResourceRegistration
                 builder,
                 "game-controller",
                 "game-controller",
-                options.MatchMode ? "robocupssl/ssl-game-controller:latest" : FixedMatchDocker.GameControllerReference,
+                $"robocupssl/ssl-game-controller:{options.GameControllerImageTag ?? (options.MatchMode ? "latest" : FixedMatchDocker.GameControllerTag)}",
                 command:
                 [
                     "-visionAddress", "224.5.23.2:10020",
@@ -277,7 +278,7 @@ internal static class BaseSimulationResourceRegistration
                 builder,
                 new DockerContainerSpec(
                     "game-controller",
-                    options.MatchMode ? "robocupssl/ssl-game-controller:latest" : FixedMatchDocker.GameControllerReference,
+                    $"robocupssl/ssl-game-controller:{options.GameControllerImageTag ?? (options.MatchMode ? "latest" : FixedMatchDocker.GameControllerTag)}",
                     [
                         "-visionAddress", "224.5.23.2:10020",
                         "-trackerAddress", "224.5.23.2:11010",
@@ -308,7 +309,7 @@ internal static class BaseSimulationResourceRegistration
             gameController = AsResourceBuilder(builder, builder.AddDockerWrapper(
                 new DockerContainerSpec(
                     "game-controller",
-                    options.MatchMode ? "robocupssl/ssl-game-controller:latest" : FixedMatchDocker.GameControllerReference,
+                    $"robocupssl/ssl-game-controller:{options.GameControllerImageTag ?? (options.MatchMode ? "latest" : FixedMatchDocker.GameControllerTag)}",
                     [
                         "-visionAddress", "224.5.23.2:10020",
                         "-trackerAddress", "224.5.23.2:11010",
