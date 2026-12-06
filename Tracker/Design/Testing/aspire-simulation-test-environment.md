@@ -421,8 +421,10 @@ sequenceDiagram
  Trackers-->>GC: 11010 / 追跡情報
  Duck-->>App: Duck 自身の準備診断
  Trackers-->>App: 追跡器自身の準備診断
- Debug-->>App: /health/comparison
- Ref-->>App: 自身の GET /health/referee / 内部39110
+ App->>Debug: GET /health/comparison
+ Debug-->>App: HTTP応答（準備結果）
+ App->>Ref: GET /health/referee / 内部39110
+ Ref-->>App: HTTP応答（準備結果）
  App-->>User: Dashboard に GC と DebugHost の localhost URL
  User-->>GC: 127.0.0.1 動的 TCP 経由の UI / API 操作
  Ref-->>GC: 内部 WebSocket /api/control / 観測・明示制御
