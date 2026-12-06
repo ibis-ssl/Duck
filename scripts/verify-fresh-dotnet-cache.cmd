@@ -45,7 +45,11 @@ mkdir "%NUGET_SCRATCH%" >nul 2>&1 || goto cleanup
 mkdir "%TEMP%" >nul 2>&1 || goto cleanup
 
 pushd "%repoRoot%" || goto cleanup
-dotnet run --file scripts/start-duck-simulation.cs --no-cache --disable-build-servers -- --windows-match-diagnostic --auto-prepare-missing --fresh-cache-verification --clear-docker-cache
+if defined DUCK_ACQUIRE_FROM_CLEAN_CACHE (
+  dotnet run --file scripts/start-duck-simulation.cs --no-cache --disable-build-servers -- --windows-match-diagnostic --auto-prepare-missing --fresh-cache-verification --acquire-from-clean-cache
+) else (
+  dotnet run --file scripts/start-duck-simulation.cs --no-cache --disable-build-servers -- --windows-match-diagnostic --auto-prepare-missing --fresh-cache-verification --clear-docker-cache
+)
 set "result=%errorlevel%"
 popd
 goto cleanupWithResult
@@ -64,11 +68,19 @@ for %%I in ("%cleanupFull%\.duck-cache-owner") do set "markerAttrs=%%~aI"
 echo(%markerAttrs%| findstr /i "l" >nul && goto ownershipLost
 set /p "observedOwner="<"%cacheRoot%\.duck-cache-owner"
 if not "%observedOwner%"=="%ownerToken%" goto ownershipLost
-for /f "delims=" %%R in ('dir /a:l /s /b "%cleanupFull%" 2^>nul') do goto ownershipLost
+set "reparseScanOutput=%cleanupFull%\.duck-reparse-scan.txt"
+set "reparseScanError=%cleanupFull%\.duck-reparse-scan-error.txt"
+dir /a:l /s /b "%cleanupFull%" >"%reparseScanOutput%" 2>"%reparseScanError%"
+if errorlevel 1 goto scanFailed
+for %%I in ("%reparseScanError%") do if %%~zI GTR 0 goto scanFailed
+for %%I in ("%reparseScanOutput%") do if %%~zI GTR 0 goto ownershipLost
 rmdir /s /q "%cleanupFull%"
 goto end
 :ownershipLost
 echo Left temporary cache directory because path boundary or ownership marker could not be verified: "%cacheRoot%" 1>&2
+goto end
+:scanFailed
+echo Left temporary cache directory because the reparse-point scan did not complete cleanly: "%cacheRoot%" 1>&2
 goto end
 :verifyPathNoReparse
 set "verifyPath=%~1"

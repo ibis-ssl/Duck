@@ -36,6 +36,13 @@ public sealed class FixedInputPreparationTests
         Assert.True(Launcher.Options.Parse(["--windows-match-diagnostic", "--auto-prepare-missing", "--fresh-cache-verification"]).FreshCacheVerification);
         var cacheClear = Launcher.Options.Parse(["--windows-match-diagnostic", "--auto-prepare-missing", "--fresh-cache-verification", "--clear-docker-cache"]);
         Assert.True(cacheClear.ClearDockerCache);
+        var cleanAcquisition = Launcher.Options.Parse(["--windows-match-diagnostic", "--auto-prepare-missing", "--fresh-cache-verification",
+            "--acquire-from-clean-cache", "--verified-engine-id", "engine-approved", "--verified-docker-endpoint", "npipe:////./pipe/dockerDesktopLinuxEngine"]);
+        Assert.True(cleanAcquisition.AcquireFromCleanCache);
+        Assert.Equal("engine-approved", cleanAcquisition.VerifiedEngineId);
+        Assert.Equal("npipe:////./pipe/dockerDesktopLinuxEngine", cleanAcquisition.VerifiedDockerEndpoint);
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--windows-match-diagnostic", "--auto-prepare-missing", "--fresh-cache-verification",
+            "--acquire-from-clean-cache", "--verified-engine-id", "engine-approved", "--verified-docker-endpoint", "tcp://remote.example:2376"]));
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--windows-match-diagnostic", "--auto-prepare-missing", "--clear-docker-cache"]));
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--windows-match-diagnostic", "--fresh-cache-verification"]));
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--auto-prepare-missing", "--fresh-cache-verification"]));
@@ -100,6 +107,94 @@ public sealed class FixedInputPreparationTests
     }
 
     [Fact]
+    public async Task CleanCacheAcquisitionPreparesProtoBeforeBuildAndRequiresEmptyPinnedEngine()
+    {
+        var root = Directory.CreateTempSubdirectory("duck-clean-cache-acquire-");
+        var images = ConfiguredFreshCacheImages();
+        var events = new List<string>();
+        var snapshots = new Queue<Launcher.FreshCacheDockerCleanup.Snapshot>([
+            EmptyFreshCacheSnapshot(images), EmptyFreshCacheSnapshot(images)]);
+        string? ownedRoot = null;
+        try
+        {
+            var session = await Launcher.PrepareFreshCacheAcquisitionAsync(root.FullName, "dotnet",
+                "engine-approved", "npipe:////./pipe/dockerDesktopLinuxEngine", images,
+                async (executable, arguments, workingDirectory, environment, step) =>
+                {
+                    events.Add("build");
+                    Assert.Equal("dotnet", executable);
+                    Assert.Contains("--disable-build-servers", arguments);
+                    Assert.Contains("--artifacts-path", arguments);
+                    Assert.Contains("Restore and build", step);
+                    Assert.Equal(root.FullName, workingDirectory);
+                    Assert.NotNull(environment);
+                    ownedRoot = Path.GetDirectoryName(environment["DOTNET_CLI_HOME"]!);
+                    Assert.StartsWith(ownedRoot!, environment["DOCKER_CONFIG"]!, StringComparison.OrdinalIgnoreCase);
+                    Assert.Equal("0", environment["DOTNET_GENERATE_ASPNET_CERTIFICATE"]);
+                },
+                () => Task.FromResult(("source-head", true)),
+                () => { events.Add("proto"); return Task.CompletedTask; },
+                (workspace, endpoint) =>
+                {
+                    events.Add("pin-engine");
+                    Assert.Equal("npipe:////./pipe/dockerDesktopLinuxEngine", endpoint);
+                    var config = workspace.CreateSubdirectory("docker-config");
+                    return Task.FromResult(new Launcher.FreshCacheDockerSetup(config, endpoint,
+                        _ => Task.FromResult((0, string.Empty, string.Empty))));
+                },
+                _ => { events.Add("snapshot"); return Task.FromResult(snapshots.Dequeue()); });
+
+            Assert.Equal("engine-approved", session.EngineId);
+            Assert.Equal("npipe:////./pipe/dockerDesktopLinuxEngine", session.Endpoint);
+            Assert.Equal(new[] { "pin-engine", "snapshot", "proto", "build", "snapshot" }, events);
+            Assert.NotNull(ownedRoot);
+            session.Workspace.Dispose();
+            Assert.False(Directory.Exists(ownedRoot));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+            if (ownedRoot is not null && Directory.Exists(ownedRoot)) Directory.Delete(ownedRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void CleanCacheLauncherUsesAutomaticProtoPreparationBeforeItsAppHostBuild()
+    {
+        var repositoryRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../.."));
+        var source = File.ReadAllText(Path.Combine(repositoryRoot, "scripts", "start-duck-simulation.cs"));
+        Assert.Contains("InspectProtoPreparationReadOnlyPlanAsync(root, gitEnvironmentForFreshCache)", source, StringComparison.Ordinal);
+        Assert.Contains("PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironmentForFreshCache", source, StringComparison.Ordinal);
+        var protoDelegate = source.IndexOf("PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironmentForFreshCache", StringComparison.Ordinal);
+        var preparationCall = source.IndexOf("await prepareProto();", StringComparison.Ordinal);
+        var freshBuild = source.IndexOf("await runChecked(dotnet, buildArguments", StringComparison.Ordinal);
+        Assert.True(protoDelegate >= 0 && preparationCall > protoDelegate && freshBuild > preparationCall,
+            "A new clone must use the existing automatic fixed-Proto preparation before the fresh AppHost build.");
+        Assert.Contains("var appHostExe = Path.Combine(root, \"Testing\", \"Duck.Testing.AppHost\", \"bin\", \"Debug\", \"net10.0\", \"Duck.Testing.AppHost.exe\")", source, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("engine")]
+    [InlineData("image")]
+    [InlineData("builder-cache")]
+    public void CleanCacheAcquisitionRejectsUnprovenPreconditions(string failure)
+    {
+        var images = ConfiguredFreshCacheImages();
+        var snapshot = EmptyFreshCacheSnapshot(images);
+        snapshot = failure switch
+        {
+            "engine" => snapshot with { EngineId = "other-engine" },
+            "image" => snapshot with { Images = [snapshot.Images[0] with { ImageId = "sha256:present" }, .. snapshot.Images.Skip(1)] },
+            "builder-cache" => snapshot with { CacheRecords = [new("cache-leftover", true, 1)] },
+            _ => throw new ArgumentOutOfRangeException(nameof(failure))
+        };
+
+        var error = Assert.Throws<InvalidOperationException>(() => Launcher.FreshCacheDockerCleanup.ValidateCleanCacheSnapshot(
+            snapshot, "engine-approved", "npipe:////./pipe/dockerDesktopLinuxEngine", images));
+        Assert.Contains("precondition was not proven", error.Message);
+    }
+
+    [Fact]
     public async Task FreshCacheCmdSetsPerRunEnvironmentBeforeDotnetAndDeletesOnlyOwnedTempRoot()
     {
         var entrypoint = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "verify-fresh-dotnet-cache.cmd"));
@@ -123,13 +218,27 @@ public sealed class FixedInputPreparationTests
 
         Assert.Contains("--fresh-cache-verification", entrypoint, StringComparison.Ordinal);
         Assert.Contains("--clear-docker-cache", entrypoint, StringComparison.Ordinal);
+        Assert.Contains("if defined DUCK_ACQUIRE_FROM_CLEAN_CACHE", entrypoint, StringComparison.OrdinalIgnoreCase);
+        var cleanAcquireBranch = entrypoint.IndexOf("if defined DUCK_ACQUIRE_FROM_CLEAN_CACHE", StringComparison.OrdinalIgnoreCase);
+        var acquisitionLaunch = entrypoint.IndexOf("--acquire-from-clean-cache", cleanAcquireBranch, StringComparison.OrdinalIgnoreCase);
+        var defaultPlanLaunch = entrypoint.IndexOf("--clear-docker-cache", acquisitionLaunch, StringComparison.OrdinalIgnoreCase);
+        Assert.True(acquisitionLaunch > cleanAcquireBranch && defaultPlanLaunch > acquisitionLaunch,
+            "The explicit acquisition opt-in must use the isolated launcher while the default invocation remains plan-only.");
         Assert.Contains("set \"DOTNET_GENERATE_ASPNET_CERTIFICATE=0\"", entrypoint, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(".duck-cache-owner", entrypoint, StringComparison.Ordinal);
         Assert.DoesNotContain("dev-certs", entrypoint, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("if /i not \"%cleanupFull%\"==\"%tempFull%\\%ownerToken%\" goto ownershipLost", entrypoint, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("if not \"%observedOwner%\"==\"%ownerToken%\" goto ownershipLost", entrypoint, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("call :verifyPathNoReparse \"%cleanupFull%\"", entrypoint, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("dir /a:l /s /b", entrypoint, StringComparison.OrdinalIgnoreCase);
+        var scan = entrypoint.IndexOf("dir /a:l /s /b", StringComparison.OrdinalIgnoreCase);
+        var scanExitCheck = entrypoint.IndexOf("if errorlevel 1 goto scanFailed", scan, StringComparison.OrdinalIgnoreCase);
+        var scanErrorCheck = entrypoint.IndexOf("reparseScanError", scanExitCheck, StringComparison.OrdinalIgnoreCase);
+        var scanOutputCheck = entrypoint.IndexOf("reparseScanOutput", scanErrorCheck, StringComparison.OrdinalIgnoreCase);
+        var recursiveRemoval = entrypoint.IndexOf("rmdir /s /q \"%cleanupFull%\"", scanOutputCheck, StringComparison.OrdinalIgnoreCase);
+        Assert.True(scan >= 0 && scanExitCheck > scan && scanErrorCheck > scanExitCheck &&
+            scanOutputCheck > scanErrorCheck && recursiveRemoval > scanOutputCheck,
+            "Recursive deletion must wait for a clean, empty reparse-point scan.");
+        Assert.Contains("goto scanFailed", entrypoint, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("NUGET_PLUGINS_CACHE_PATH", entrypoint, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("NUGET_SCRATCH", entrypoint, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("rmdir /s /q \"%repoRoot%\"", entrypoint, StringComparison.OrdinalIgnoreCase);
@@ -268,6 +377,10 @@ public sealed class FixedInputPreparationTests
             FixedMatchDocker.DockerContext, [], 0,
             Enumerable.Range(1, 11).Select(index => new Launcher.FreshCacheDockerCleanup.BuildCacheRecord($"cache-{index}", true, 1)).ToArray(),
             images.Select((image, index) => new Launcher.FreshCacheDockerCleanup.TargetImage(image.Reference, $"sha256:synthetic-{index + 1}")).ToArray());
+
+    private static Launcher.FreshCacheDockerCleanup.Snapshot EmptyFreshCacheSnapshot(IReadOnlyList<FixedMatchDocker.FixedImage> images) =>
+        new(FixedMatchDocker.DockerContext, "engine-approved", "Docker Desktop", "linux", "amd64", "default", "docker",
+            FixedMatchDocker.DockerContext, [], 0, [], images.Select(image => new Launcher.FreshCacheDockerCleanup.TargetImage(image.Reference, null)).ToArray());
 
     [Fact]
     public void MatchCleanCheckoutAllowsOnlyVerifiedUninitializedFixedProtoGitlinks()
