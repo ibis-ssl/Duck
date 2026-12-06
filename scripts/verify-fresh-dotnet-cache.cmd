@@ -70,10 +70,28 @@ set /p "observedOwner="<"%cacheRoot%\.duck-cache-owner"
 if not "%observedOwner%"=="%ownerToken%" goto ownershipLost
 set "reparseScanOutput=%cleanupFull%\.duck-reparse-scan.txt"
 set "reparseScanError=%cleanupFull%\.duck-reparse-scan-error.txt"
+set "reparseScanExpected=%cleanupFull%\.duck-reparse-scan-empty.txt"
 dir /a:l /s /b "%cleanupFull%" >"%reparseScanOutput%" 2>"%reparseScanError%"
+set "reparseScanExit=%errorlevel%"
+if not exist "%reparseScanError%" goto scanFailed
+for %%I in ("%reparseScanError%") do set "reparseScanErrorBytes=%%~zI"
+if not defined reparseScanErrorBytes goto scanFailed
+if not "%reparseScanErrorBytes%"=="0" goto scanFailed
+if "%reparseScanExit%"=="0" goto scanCompleted
+if "%reparseScanExit%"=="1" goto scanNoMatches
+goto scanFailed
+:scanCompleted
+if not exist "%reparseScanOutput%" goto scanFailed
+for %%I in ("%reparseScanOutput%") do set "reparseScanOutputBytes=%%~zI"
+if not defined reparseScanOutputBytes goto ownershipLost
+if not "%reparseScanOutputBytes%"=="0" goto ownershipLost
+goto removeOwnedRoot
+:scanNoMatches
+>"%reparseScanExpected%" echo File Not Found
 if errorlevel 1 goto scanFailed
-for %%I in ("%reparseScanError%") do if %%~zI GTR 0 goto scanFailed
-for %%I in ("%reparseScanOutput%") do if %%~zI GTR 0 goto ownershipLost
+fc /b "%reparseScanOutput%" "%reparseScanExpected%" >nul
+if errorlevel 1 goto scanFailed
+:removeOwnedRoot
 rmdir /s /q "%cleanupFull%"
 goto end
 :ownershipLost
@@ -86,7 +104,9 @@ goto end
 set "verifyPath=%~1"
 :verifyPathPart
 for %%I in ("%verifyPath%") do set "verifyFull=%%~fI"
+if not exist "%verifyFull%" exit /b 1
 for %%I in ("%verifyFull%") do set "verifyAttrs=%%~aI"
+if not defined verifyAttrs exit /b 1
 echo(%verifyAttrs%| findstr /i "l" >nul && exit /b 1
 for %%I in ("%verifyFull%") do set "verifyParent=%%~dpI"
 for %%I in ("%verifyParent%.") do set "verifyParentFull=%%~fI"

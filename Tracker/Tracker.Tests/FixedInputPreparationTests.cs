@@ -197,7 +197,12 @@ public sealed class FixedInputPreparationTests
     [Fact]
     public async Task FreshCacheCmdSetsPerRunEnvironmentBeforeDotnetAndDeletesOnlyOwnedTempRoot()
     {
-        var entrypoint = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "verify-fresh-dotnet-cache.cmd"));
+        var entrypointPath = Path.Combine(AppContext.BaseDirectory, "verify-fresh-dotnet-cache.cmd");
+        var entrypointBytes = await File.ReadAllBytesAsync(entrypointPath);
+        Assert.True(Enumerable.Range(0, entrypointBytes.Length - 1).Any(i => entrypointBytes[i] == (byte)'\r' && entrypointBytes[i + 1] == (byte)'\n'));
+        for (var i = 0; i < entrypointBytes.Length; i++)
+            if (entrypointBytes[i] == (byte)'\n') Assert.True(i > 0 && entrypointBytes[i - 1] == (byte)'\r', "The batch entrypoint must use CRLF so cmd.exe resolves its labels consistently.");
+        var entrypoint = await File.ReadAllTextAsync(entrypointPath);
         var launch = entrypoint.IndexOf("dotnet run --file scripts/start-duck-simulation.cs", StringComparison.OrdinalIgnoreCase);
         Assert.True(launch >= 0);
         var runCommand = entrypoint[launch..].Split(["\r\n", "\n"], StringSplitOptions.None)[0];
@@ -231,13 +236,26 @@ public sealed class FixedInputPreparationTests
         Assert.Contains("if not \"%observedOwner%\"==\"%ownerToken%\" goto ownershipLost", entrypoint, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("call :verifyPathNoReparse \"%cleanupFull%\"", entrypoint, StringComparison.OrdinalIgnoreCase);
         var scan = entrypoint.IndexOf("dir /a:l /s /b", StringComparison.OrdinalIgnoreCase);
-        var scanExitCheck = entrypoint.IndexOf("if errorlevel 1 goto scanFailed", scan, StringComparison.OrdinalIgnoreCase);
-        var scanErrorCheck = entrypoint.IndexOf("reparseScanError", scanExitCheck, StringComparison.OrdinalIgnoreCase);
-        var scanOutputCheck = entrypoint.IndexOf("reparseScanOutput", scanErrorCheck, StringComparison.OrdinalIgnoreCase);
-        var recursiveRemoval = entrypoint.IndexOf("rmdir /s /q \"%cleanupFull%\"", scanOutputCheck, StringComparison.OrdinalIgnoreCase);
-        Assert.True(scan >= 0 && scanExitCheck > scan && scanErrorCheck > scanExitCheck &&
-            scanOutputCheck > scanErrorCheck && recursiveRemoval > scanOutputCheck,
-            "Recursive deletion must wait for a clean, empty reparse-point scan.");
+        var scanExitCapture = entrypoint.IndexOf("set \"reparseScanExit=%errorlevel%\"", scan, StringComparison.OrdinalIgnoreCase);
+        var stderrCheck = entrypoint.IndexOf("if not \"%reparseScanErrorBytes%\"==\"0\" goto scanFailed", scanExitCapture, StringComparison.OrdinalIgnoreCase);
+        var zeroExit = entrypoint.IndexOf("if \"%reparseScanExit%\"==\"0\" goto scanCompleted", stderrCheck, StringComparison.OrdinalIgnoreCase);
+        var oneExit = entrypoint.IndexOf("if \"%reparseScanExit%\"==\"1\" goto scanNoMatches", zeroExit, StringComparison.OrdinalIgnoreCase);
+        var unknownExit = entrypoint.IndexOf("goto scanFailed", oneExit, StringComparison.OrdinalIgnoreCase);
+        var emptyOutputCheck = entrypoint.IndexOf("if not \"%reparseScanOutputBytes%\"==\"0\" goto ownershipLost", zeroExit, StringComparison.OrdinalIgnoreCase);
+        var expectedNoMatch = entrypoint.IndexOf("echo File Not Found", oneExit, StringComparison.OrdinalIgnoreCase);
+        var exactNoMatchCheck = entrypoint.IndexOf("fc /b \"%reparseScanOutput%\" \"%reparseScanExpected%\"", expectedNoMatch, StringComparison.OrdinalIgnoreCase);
+        var exactNoMatchFailure = entrypoint.IndexOf("if errorlevel 1 goto scanFailed", exactNoMatchCheck, StringComparison.OrdinalIgnoreCase);
+        var recursiveRemoval = entrypoint.IndexOf("rmdir /s /q \"%cleanupFull%\"", exactNoMatchFailure, StringComparison.OrdinalIgnoreCase);
+        Assert.True(scan >= 0 && scanExitCapture > scan && stderrCheck > scanExitCapture && zeroExit > stderrCheck &&
+            oneExit > zeroExit && unknownExit > oneExit && emptyOutputCheck > zeroExit && expectedNoMatch > oneExit &&
+            exactNoMatchCheck > expectedNoMatch && exactNoMatchFailure > exactNoMatchCheck && recursiveRemoval > exactNoMatchFailure,
+            "Deletion must accept only an empty successful scan or the exact Windows no-match result; other outputs must retain the directory.");
+        Assert.Contains("if not exist \"%reparseScanError%\" goto scanFailed", entrypoint, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("if not defined reparseScanErrorBytes goto scanFailed", entrypoint, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("if not exist \"%reparseScanOutput%\" goto scanFailed", entrypoint, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("if not defined reparseScanOutputBytes goto ownershipLost", entrypoint, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("if not exist \"%verifyFull%\" exit /b 1", entrypoint, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("if not defined verifyAttrs exit /b 1", entrypoint, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("goto scanFailed", entrypoint, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("NUGET_PLUGINS_CACHE_PATH", entrypoint, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("NUGET_SCRATCH", entrypoint, StringComparison.OrdinalIgnoreCase);
@@ -245,6 +263,26 @@ public sealed class FixedInputPreparationTests
         var removals = entrypoint.Split('\n').Where(line => line.TrimStart().StartsWith("rmdir ", StringComparison.OrdinalIgnoreCase)).ToArray();
         Assert.Single(removals);
         Assert.Contains("\"%cleanupFull%\"", removals[0], StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task FreshCacheCmdReparseScanRetainsTempRootForUnexpectedOrUnverifiedResults()
+    {
+        var entrypoint = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "verify-fresh-dotnet-cache.cmd"));
+        var scan = entrypoint.IndexOf("dir /a:l /s /b", StringComparison.OrdinalIgnoreCase);
+        var remove = entrypoint.IndexOf("rmdir /s /q \"%cleanupFull%\"", scan, StringComparison.OrdinalIgnoreCase);
+        var ownershipLost = entrypoint.IndexOf(":ownershipLost", remove, StringComparison.OrdinalIgnoreCase);
+        var scanFailed = entrypoint.IndexOf(":scanFailed", ownershipLost, StringComparison.OrdinalIgnoreCase);
+
+        Assert.True(scan >= 0 && remove > scan && ownershipLost > remove && scanFailed > ownershipLost);
+        Assert.Contains("goto scanFailed", entrypoint[scan..remove], StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("if not \"%reparseScanOutputBytes%\"==\"0\" goto ownershipLost", entrypoint[scan..remove], StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("if not \"%reparseScanErrorBytes%\"==\"0\" goto scanFailed", entrypoint[scan..remove], StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("fc /b \"%reparseScanOutput%\" \"%reparseScanExpected%\"", entrypoint[scan..remove], StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("echo Left temporary cache directory because the reparse-point scan did not complete cleanly", entrypoint[scanFailed..], StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("echo Left temporary cache directory because path boundary or ownership marker could not be verified", entrypoint[ownershipLost..scanFailed], StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("goto end", entrypoint[ownershipLost..scanFailed], StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("goto end", entrypoint[scanFailed..], StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
