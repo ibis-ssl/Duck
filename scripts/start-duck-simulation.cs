@@ -37,6 +37,8 @@ static class Launcher
         FreshDotnetCacheWorkspace? freshCacheWorkspace = null;
         string? pinnedDockerConfig = null;
         string? cleanCacheApprovedEngineId = null;
+        string? cleanCacheApprovedSourceCommit = null;
+        Func<Task<(string Head, bool Clean)>>? readCleanCacheCloneState = null;
         var cleanCacheAcquisitionStarted = false;
         var preparationCompleted = false;
         var startupStarted = false;
@@ -77,14 +79,14 @@ static class Launcher
                         .Select(entry => new KeyValuePair<string, string?>((string)entry.Key, (string?)entry.Value)),
                     standardMatch: false, allowTagOverrides: true);
                 var freshCacheImages = FixedMatchDocker.CreateConfiguredTagImages(freshCacheSettings);
+                readCleanCacheCloneState = async () =>
+                {
+                    var head = (await RunGitAsync(root, gitEnvironmentForFreshCache, "rev-parse", "HEAD")).Trim();
+                    var status = await RunGitAsync(root, gitEnvironmentForFreshCache, MatchGitStatusArguments);
+                    return (head, string.IsNullOrWhiteSpace(status));
+                };
                 var session = await PrepareFreshCacheAcquisitionAsync(root, dotnet, options.VerifiedEngineId!,
-                    options.VerifiedDockerEndpoint!, freshCacheImages, RunCheckedAsync,
-                    async () =>
-                    {
-                        var head = (await RunGitAsync(root, gitEnvironmentForFreshCache, "rev-parse", "HEAD")).Trim();
-                        var status = await RunGitAsync(root, gitEnvironmentForFreshCache, MatchGitStatusArguments);
-                        return (head, string.IsNullOrWhiteSpace(status));
-                    },
+                    options.VerifiedDockerEndpoint!, freshCacheImages, RunCheckedAsync, readCleanCacheCloneState!,
                     async () =>
                     {
                         var protoPlan = await InspectProtoPreparationReadOnlyPlanAsync(root, gitEnvironmentForFreshCache);
@@ -100,6 +102,7 @@ static class Launcher
                 freshCacheWorkspace = session.Workspace;
                 pinnedDockerConfig = session.DockerConfigPath;
                 cleanCacheApprovedEngineId = session.EngineId;
+                cleanCacheApprovedSourceCommit = session.SourceCommit;
             }
 
             var stackId = options.Persistent ? options.StackId : $"local-{DateTime.UtcNow:yyyyMMddTHHmmssZ}-{Guid.NewGuid():N}";
@@ -123,6 +126,9 @@ static class Launcher
                 !IsMatchCheckoutCleanOrOnlyMissingFixedProtoWorktrees(root, initialStatus,
                     protoPreflight?.LocalWorkingCopies ?? []))
                 throw new InvalidOperationException("Match modes require a clean checkout so the recorded commit identifies the source.");
+            if (cleanCacheApprovedSourceCommit is not null)
+                FreshCacheDockerCleanup.EnsureApprovedCleanHead(cleanCacheApprovedSourceCommit,
+                    (sourceCommit!, string.IsNullOrWhiteSpace(initialStatus)), "after verification setup");
 
             if (options.PrepareMissing || options.DockerMatch)
             {
@@ -155,8 +161,7 @@ static class Launcher
                         FixedMatchDocker.VerifyTransferDockerfile(Path.Combine(root, TransferProjectDirectory));
                     var activeContext = pinnedDockerConfig is null
                         ? await CaptureAsync(docker, ["context", "show"], root, null)
-                        : await CaptureAsync(docker, ["--config", pinnedDockerConfig, "context", "inspect",
-                            FixedMatchDocker.DockerContext, "--format", "{{(index . 0).Endpoints.docker.Host}}"], root, null);
+                        : (ExitCode: 0, Stdout: await ReadDockerEndpointAsync(docker, root, pinnedDockerConfig), Stderr: string.Empty);
                     var expectedContextValue = pinnedDockerConfig is null ? FixedMatchDocker.DockerContext : options.VerifiedDockerEndpoint;
                     if (activeContext.ExitCode != 0 || activeContext.Stdout.Trim() != expectedContextValue)
                         throw new FixedMatchDocker.AcquisitionFailureException(inspectionStage,
@@ -181,6 +186,9 @@ static class Launcher
                     {
                         if (options.AcquireFromCleanCache && freshCacheWorkspace is not null)
                         {
+                            var cloneState = await readCleanCacheCloneState!();
+                            FreshCacheDockerCleanup.EnsureApprovedCleanHead(cleanCacheApprovedSourceCommit!, cloneState,
+                                "before image acquisition");
                             freshCacheWorkspace.VerifyOwnership();
                             var currentContext = await ReadDockerEndpointAsync(docker, root, pinnedDockerConfig!);
                             if (currentContext != options.VerifiedDockerEndpoint)
@@ -347,6 +355,12 @@ static class Launcher
                         : "Docker context and Engine ID are resolved by AppHost; match settings and browser actions remain manual.");
             var logPath = Path.Combine(artifactDirectory, $"apphost-{launchId}.stdout-stderr.log");
             environment["DUCK_LAUNCHER_REDIRECTED_OUTPUT"] = "1";
+            if (cleanCacheApprovedSourceCommit is not null)
+            {
+                var cloneState = await readCleanCacheCloneState!();
+                FreshCacheDockerCleanup.EnsureApprovedCleanHead(cleanCacheApprovedSourceCommit, cloneState,
+                    "immediately before AppHost startup");
+            }
             preparationJournal?.Record(FixedMatchDocker.CreateDiagnostic(preparationJournal.AttemptId,
                 FixedMatchDocker.AcquisitionStage.LauncherStartup, FixedMatchDocker.AcquisitionOutcome.StartupRequested,
                 FixedMatchDocker.AcquisitionReasonCode.AppHostStartupRequested));
@@ -2514,7 +2528,7 @@ static class Launcher
 
     internal sealed record FreshCacheDockerSetup(string ConfigPath, string Endpoint, FixedMatchDocker.RunCommand Run);
     internal sealed record FreshCacheAcquisitionSession(FreshDotnetCacheWorkspace Workspace, string EngineId,
-        string Endpoint, string DockerConfigPath, IReadOnlyList<FixedMatchDocker.FixedImage> Images);
+        string Endpoint, string DockerConfigPath, string SourceCommit, IReadOnlyList<FixedMatchDocker.FixedImage> Images);
 
     internal static async Task<FreshCacheAcquisitionSession> PrepareFreshCacheAcquisitionAsync(
         string root, string dotnet, string approvedEngineId, string approvedEndpoint,
@@ -2574,7 +2588,7 @@ static class Launcher
                 throw new InvalidOperationException("Clean-cache acquisition stopped because the approved engine, builder, absent image references, or empty cache changed during the build.");
 
             report?.Invoke($"Verified clean cache on engine {approvedEngineId}, endpoint {approvedEndpoint}, builder {afterBuild.BuilderName}, and owned .NET area '{workspace.Root}'.");
-            return new(workspace, approvedEngineId, approvedEndpoint, dockerSetup.ConfigPath, images);
+            return new(workspace, approvedEngineId, approvedEndpoint, dockerSetup.ConfigPath, initialClone.Head, images);
         }
         catch
         {
@@ -2658,18 +2672,33 @@ static class Launcher
         Func<string[], Task<(int ExitCode, string Stdout, string Stderr)>>? runCurrentContext = null)
     {
         string[] args = configPath is null
-            ? ["--context", FixedMatchDocker.DockerContext, "context", "inspect", FixedMatchDocker.DockerContext,
-                "--format", "{{(index . 0).Endpoints.docker.Host}}"]
-            : ["--config", configPath, "context", "inspect", FixedMatchDocker.DockerContext,
-                "--format", "{{(index . 0).Endpoints.docker.Host}}"];
+            ? ["--context", FixedMatchDocker.DockerContext, .. DockerContextEndpointInspectArguments(FixedMatchDocker.DockerContext)]
+            : DockerContextEndpointInspectArguments(FixedMatchDocker.DockerContext, configPath);
         var result = runCurrentContext is null
             ? await CaptureAsync(docker, args, root, null)
-            : await runCurrentContext(["context", "inspect", FixedMatchDocker.DockerContext,
-                "--format", "{{(index . 0).Endpoints.docker.Host}}"]);
-        if (result.ExitCode != 0 || string.IsNullOrWhiteSpace(result.Stdout) ||
-            result.Stdout.Contains('\n') || result.Stdout.Contains('\r'))
+            : await runCurrentContext(DockerContextEndpointInspectArguments(FixedMatchDocker.DockerContext));
+        if (result.ExitCode != 0)
             throw new InvalidOperationException("Docker context endpoint inspection was indeterminate.");
-        return result.Stdout.Trim();
+        return NormalizeDockerEndpointOutput(result.Stdout);
+    }
+
+    internal const string DockerContextEndpointFormat = "{{.Endpoints.docker.Host}}";
+
+    internal static string[] DockerContextEndpointInspectArguments(string contextName, string? configPath = null) =>
+        configPath is null
+            ? ["context", "inspect", "--format", DockerContextEndpointFormat, contextName]
+            : ["--config", configPath, "context", "inspect", "--format", DockerContextEndpointFormat, contextName];
+
+    internal static string NormalizeDockerEndpointOutput(string output)
+    {
+        var endpoint = output;
+        if (endpoint.EndsWith("\r\n", StringComparison.Ordinal)) endpoint = endpoint[..^2];
+        else if (endpoint.EndsWith('\n')) endpoint = endpoint[..^1];
+        if (endpoint.Length == 0 || endpoint.Contains('\r') || endpoint.Contains('\n'))
+            throw new InvalidOperationException("Docker context endpoint inspection returned more than one line or malformed output.");
+        if (!FreshCacheDockerCleanup.IsSupportedLocalDockerDesktopEndpoint(endpoint))
+            throw new InvalidOperationException("Docker context endpoint inspection returned an unsupported local endpoint.");
+        return endpoint;
     }
 
     private static string[] DockerInvocationPrefix(string? dockerConfig, string context, string[] command) =>
@@ -2882,6 +2911,12 @@ static class Launcher
                 snapshot.BuilderDriver != "docker" || snapshot.BuilderEndpoint != FixedMatchDocker.DockerContext ||
                 snapshot.Images.Any(image => string.IsNullOrWhiteSpace(image.ImageId)))
                 throw new InvalidOperationException("Startup refused: the approved engine, endpoint, builder, or acquired image set could not be verified.");
+        }
+
+        internal static void EnsureApprovedCleanHead(string approvedHead, (string Head, bool Clean) observed, string phase)
+        {
+            if (string.IsNullOrWhiteSpace(approvedHead) || !observed.Clean || observed.Head != approvedHead)
+                throw new InvalidOperationException($"Clean-cache acquisition stopped because the checkout is dirty or HEAD changed {phase}.");
         }
 
         internal static bool SnapshotsRemainClean(Snapshot before, Snapshot after) =>

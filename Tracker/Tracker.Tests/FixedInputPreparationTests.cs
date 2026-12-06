@@ -324,6 +324,50 @@ public sealed class FixedInputPreparationTests
         Assert.Throws<InvalidDataException>(() => Launcher.FreshCacheDockerCleanup.ParseBuildCacheJsonLines(output));
     }
 
+    [Fact]
+    public void DockerContextEndpointInspectUsesSingleNamedContextObjectFormat()
+    {
+        Assert.Equal("{{.Endpoints.docker.Host}}", Launcher.DockerContextEndpointFormat);
+        Assert.Equal(["context", "inspect", "--format", "{{.Endpoints.docker.Host}}", "desktop-linux"],
+            Launcher.DockerContextEndpointInspectArguments("desktop-linux"));
+        Assert.Equal(["--config", "trial-config", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}", "desktop-linux"],
+            Launcher.DockerContextEndpointInspectArguments("desktop-linux", "trial-config"));
+    }
+
+    [Theory]
+    [InlineData("npipe:////./pipe/dockerDesktopLinuxEngine", "npipe:////./pipe/dockerDesktopLinuxEngine")]
+    [InlineData("npipe:////./pipe/dockerDesktopLinuxEngine\n", "npipe:////./pipe/dockerDesktopLinuxEngine")]
+    [InlineData("npipe:////./pipe/dockerDesktopLinuxEngine\r\n", "npipe:////./pipe/dockerDesktopLinuxEngine")]
+    public void DockerContextEndpointOutputAllowsOnlyOneTerminalLineEnding(string output, string expected)
+    {
+        Assert.Equal(expected, Launcher.NormalizeDockerEndpointOutput(output));
+    }
+
+    [Theory]
+    [InlineData("npipe:////./pipe/dockerDesktopLinuxEngine\n\n")]
+    [InlineData("npipe:////./pipe/dockerDesktopLinuxEngine\r")]
+    [InlineData("npipe:////./pipe/dockerDesktopLinuxEngine\nother-context")]
+    [InlineData(" npipe:////./pipe/dockerDesktopLinuxEngine")]
+    public void DockerContextEndpointOutputRejectsMultipleLinesAndMalformedValues(string output)
+    {
+        Assert.Throws<InvalidOperationException>(() => Launcher.NormalizeDockerEndpointOutput(output));
+    }
+
+    [Fact]
+    public void CleanCacheRechecksTheOriginalHeadAndCleanStateBeforeAcquisitionAndStartup()
+    {
+        Launcher.FreshCacheDockerCleanup.EnsureApprovedCleanHead("source-head", ("source-head", true), "test");
+        Assert.Throws<InvalidOperationException>(() => Launcher.FreshCacheDockerCleanup.EnsureApprovedCleanHead(
+            "source-head", ("changed-head", true), "test"));
+        Assert.Throws<InvalidOperationException>(() => Launcher.FreshCacheDockerCleanup.EnsureApprovedCleanHead(
+            "source-head", ("source-head", false), "test"));
+
+        var repositoryRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../.."));
+        var source = File.ReadAllText(Path.Combine(repositoryRoot, "scripts", "start-duck-simulation.cs"));
+        Assert.Contains("EnsureApprovedCleanHead(cleanCacheApprovedSourceCommit!, cloneState,\n                                \"before image acquisition\")", source, StringComparison.Ordinal);
+        Assert.Contains("EnsureApprovedCleanHead(cleanCacheApprovedSourceCommit, cloneState,\n                    \"immediately before AppHost startup\")", source, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("wrong-engine")]
     [InlineData("wrong-builder")]
