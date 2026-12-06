@@ -40,6 +40,14 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-windows-match
 
 設定先のキーは Game Controller の `game.normal.half-duration` と `game.normal.half-time-duration`、および `MatchController__MaximumDuration`。起動時は選択尺の明示設定を AppHost に渡し、同じ正規キーに対応する継承環境値より優先する。
 
+### Windows 側の試合継続上限
+
+レビュー対象の現行コードでは、Windows 診断用 `WindowsDevelopmentMatch` の上限は固定5分である。同じ値を `CancelAfter` と `ContinueMatchUntilPostGameAsync` の終了待ちへ渡している。AppHost は `Testing:WindowsMatch:ResultDirectory` がある場合にこのサービスを登録し、起動スクリプトは診断モードでだけこの設定を渡す。別にある `MatchController__MaximumDuration` は Docker の match-controller コンテナへ渡す値であり、Windows 側の待ち時間には接続されていない。従って現行コードは Windows 側で通常尺30分を扱わず、`--play-windows-match` も未実装である。 [診断サービスの固定上限](Duck.Testing.AppHost/WindowsDevelopmentMatch.cs#L35)・[進行と終了待ち](Duck.Testing.AppHost/WindowsDevelopmentMatch.cs#L156-L159)・[登録条件](Duck.Testing.AppHost/Program.cs#L1076-L1088)・[診断設定の注入](../scripts/start-duck-simulation.cs#L148-L153)・[Docker 側の上限設定](Duck.Testing.AppHost/Program.cs#L1171)
+
+設計上の `--play-windows-match` では、起動側が選択した通常尺を `MatchController__MaximumDuration=00:30:00` として AppHost に明示的に渡す。Windows 側の試合進行サービスはこの解決済み値を同一の `TimeSpan` として受け取り、進行キャンセルの期限と `ContinueMatchUntilPostGameAsync` の終了待ちの両方に使う。Docker 内の match-controller だけに設定して Windows 側の待ち時間は既定値のまま、という構成にしない。この接続は設計目標で、コードにはまだない。
+
+AppHost を直接起動するときは、通常尺の選択を確定した後、資源を登録・起動する前に `MatchController:MaximumDuration` の実効設定を照合する。通常尺の要求値は30分であり、継承環境値など明示設定が別の値を与える場合は起動を拒否する。値が未指定なら通常尺の選択から30分を解決する。ランチャー経由では選択尺の明示設定を継承環境値より優先し、同じ30分を Windows 側へ渡す。
+
 受入計画の尺選択は試行単位で行い、3回の短縮試行の後に通常尺を1回選ぶ。実装では Game Controller の共通雛形を RunId 専用に複製し、延長・準備時間・元の雛形は変更しない。設定と試合証拠は `artifacts/duck-simulation/<StackId>/<RunId>/` に置き、排他的に新規作成する。同じ保存先があれば起動を止める。Game Controller の `/config/ssl-game-controller.yaml` は読み取り専用で接続し、初期状態・実行設定・継続上限を同一実行に結び付ける。
 
 Windows 実行と UDP 転送はいまは `base` に限定され、青側・AutoRef・記録役は `MatchMode` の DCP 資源として登録される。専用モードに限り既存 Windows 構成に3役を Docker のサービスとして追加する。試合開始の制御と証拠採取は PR #211 の Windows 診断を参照し、新モードの時間設定を使う。#204 の配置・得点後処理と #217 の終了判定は対象外とする。 [Windows 起動の制約](Duck.Testing.AppHost/Program.cs)・[既存の試合資源](Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs)・[PR #211](https://github.com/ibis-ssl/Duck/pull/211)
@@ -95,13 +103,13 @@ FA780 で既知の取得拒否が出た場合、検証側は拒否された段�
 
 | 番号 | 確認箇所 | 担当間の引き渡し |
 | --- | --- | --- |
-| 1 | 準備 | 検証側が確認済みの固定入力と試行識別子を Windows 起動側へ渡す。 |
+| 1 | 準備 | 検証側が各試行で固定 SHA を新規 clone・build し、必須 image を固定参照から取得・照合して、必要な派生 image を同じ `RunId` で構築・記録した後、確認済み入力と識別子を Windows 起動側へ渡す。 |
 | 2 | 起動・通信 | Windows 起動側が資源を起動し、Docker 側との間でビジョンと Duck 出力を転送する。検証側は各区間の送受と受信数または復号結果を確認する。 |
 | 3 | 受信照合 | 検証側が Docker 側の Crane で採用した電文と新しい状態を照合する。 |
 | 4 | 試合判定 | Windows 起動側が選択した尺の設定と実効値を照合し、各尺の満了・遷移・`POST_GAME` の基準で完走または途中終了を判定する。 |
 | 5 | 終了・片付け | Windows 起動側が終了結果と証拠を保存し、Windows の所有プロセスと Docker の所有資源を停止する。検証側が結果と残存を確認し、合否を付ける。 |
 
-1. **検証側**は4試行を同じ FA780 個体で行い、実行開始前に1つの候補コミット SHA と同じ固定入力計画を確定する。各試行では空の別ディレクトリへその SHA を新たに `git clone` し、固定通信定義を確認する。取得前に一意の `StackId` と `RunId` を割り当て、その試行内で成果物を構築する。同じ固定計画の全必須イメージを試行ごとに取得してダイジェスト照合し、転送イメージなど必要な派生イメージも各クローンから構築して結果を同じ `RunId` に記録する。前回試行の取得・生成・証拠を次の試行へ流用しない。
+1. **検証側**は同じ FA780 個体、候補コミット SHA、固定入力計画と起動構成で、短縮3回連続の後に通常尺を1回行う。試行ごとに尺の設定だけを選択し、各試行の開始前に空の別ディレクトリへ新しく `git clone` し、同じ候補 SHA を checkout してその固定版をビルドする。固定通信定義を確認し、取得前に一意の `StackId` と `RunId` を割り当てる。同じ固定計画の全必須イメージを試行ごとに固定参照から実際に取得してダイジェスト照合し、転送イメージなど必要な派生イメージをそのクローンから構築する。clone、SHA checkout、ビルド、取得、照合、派生イメージの識別子と結果は同じ `RunId` に記録する。前回試行の取得・生成・証拠を次の試行へ流用しない。
 2. **起動側**は同じ計画で設定と資源を作り、試合の開始・進行を管理する。**検証側**は、同じ実行で Simulator の新しいビジョンが転送を経て Duck で復号され、Duck のトラッカーが選択 NIC、Windows の動的ループバック公開先、Linux 転送を経て Crane と Game Controller に受信されたことを確認する。各区間で時刻と受信側の計数または復号結果を残す。
 3. **検証側**は #128 の証拠として、所有する Crane の受信・採用と、新しい `/world_model` の `tracker_detected`、`available_tracker` がともに `true` であることを「Duck 出力の照合」に従って確認する。受信数または復号結果、採用と更新の対応、各観測時刻を同じ実行識別子で保存する。 [既存の状態採取](Duck.Testing.AppHost/WindowsDevelopmentMatch.cs)
 4. **起動側**は計画行で選んだ尺と実効値を照合し、その設定に応じて合否を判定する。短縮なら両半45秒と記録した休憩値、通常尺なら両半300秒・休憩0秒・30分上限を適用する。どちらも時計満了、正規の段階遷移、新しい `POST_GAME` を同一 `RunId` の Game Controller 設定・履歴と審判情報で確認する。上限・手動停止・段階飛ばしで終了した場合は不合格とする。青側の入力・参加、AutoRef のビジョンと審判情報の受信・登録・接続先、専用宛先への出力、記録役の出力、試合事象の報告と応答も同じ実行識別子に結び付けて記録する。
