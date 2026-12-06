@@ -69,7 +69,7 @@ static class Launcher
                 ? (await RunGitAsync(root, gitEnvironment, "rev-parse", "HEAD")).Trim()
                 : null;
             var initialStatus = options.RequiresCleanCheckout
-                ? await RunGitAsync(root, gitEnvironment, "status", "--porcelain=v1", "--untracked-files=normal", "-z")
+                ? await RunGitAsync(root, gitEnvironment, MatchGitStatusArguments)
                 : string.Empty;
             if (options.RequiresCleanCheckout &&
                 !IsMatchCheckoutCleanOrOnlyMissingFixedProtoWorktrees(root, initialStatus,
@@ -142,7 +142,7 @@ static class Launcher
             if (options.RequiresCleanCheckout &&
                 ((await RunGitAsync(root, gitEnvironment, "rev-parse", "HEAD")).Trim() != sourceCommit ||
                 !IsMatchCheckoutCleanOrOnlyMissingFixedProtoWorktrees(root,
-                    await RunGitAsync(root, gitEnvironment, "status", "--porcelain=v1", "--untracked-files=normal", "-z"), [])))
+                    await RunGitAsync(root, gitEnvironment, MatchGitStatusArguments), [])))
                 throw new InvalidOperationException("Match modes require a clean checkout so the recorded commit identifies the source.");
 
             Directory.CreateDirectory(artifactDirectory);
@@ -432,6 +432,9 @@ static class Launcher
         internal string[] LocalWorkingCopies { get; init; } = [];
     }
 
+    internal static readonly string[] MatchGitStatusArguments =
+        ["status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none", "-z"];
+
     internal static async Task<ProtoPreparationReadOnlyPlan> InspectProtoPreparationReadOnlyPlanAsync(
         string root, IReadOnlyDictionary<string, string?> gitEnvironment)
     {
@@ -647,14 +650,38 @@ static class Launcher
             foreach (var image in plan.Docker.Missing)
                 writeLine($"  Image {image.Service}: {FixedMatchDocker.SelectReference(image, plan.Docker.RequiresPlatformReferences)} ({image.PlatformDigest}, linux/amd64) -> Docker {FixedMatchDocker.DockerContext} ({plan.Docker.EngineId})");
             if (isInputRedirected())
-                throw new InvalidOperationException($"Confirmation requires an interactive terminal. {retry}");
+                throw new FixedMatchDocker.AcquisitionFailureException(FixedMatchDocker.AcquisitionStage.Approval,
+                    FixedMatchDocker.AcquisitionReasonCode.ApprovalUnavailable,
+                    $"Confirmation requires an interactive terminal. {retry}");
             writeLine("Enter OK to approve this exact plan:");
             var answer = readLine();
             if (answer != "OK")
-                throw new InvalidOperationException($"{(answer is null ? "Confirmation input ended." : "Preparation was declined.")} {retry}");
+            {
+                var reasonCode = answer is null
+                    ? FixedMatchDocker.AcquisitionReasonCode.ApprovalUnavailable
+                    : FixedMatchDocker.AcquisitionReasonCode.ApprovalDeclined;
+                var message = answer is null ? "Confirmation input ended." : "Preparation was declined.";
+                throw new FixedMatchDocker.AcquisitionFailureException(FixedMatchDocker.AcquisitionStage.Approval,
+                    reasonCode, $"{message} {retry}");
+            }
 
             setStage(FixedMatchDocker.AcquisitionStage.InspectionRecheck);
-            var approvedPlan = await inspect(FixedMatchDocker.AcquisitionStage.InspectionRecheck);
+            MatchPreparationPlan approvedPlan;
+            try
+            {
+                approvedPlan = await inspect(FixedMatchDocker.AcquisitionStage.InspectionRecheck);
+            }
+            catch (FixedMatchDocker.AcquisitionFailureException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                throw new FixedMatchDocker.AcquisitionFailureException(
+                    FixedMatchDocker.AcquisitionStage.InspectionRecheck,
+                    FixedMatchDocker.AcquisitionReasonCode.InspectionRecheckFailed,
+                    $"The approved plan could not be rechecked. No inputs have been acquired. {retry} Error: {ex.Message}");
+            }
             if (SameMatchPreparationPlan(plan, approvedPlan))
                 return approvedPlan;
             throw new FixedMatchDocker.AcquisitionFailureException(FixedMatchDocker.AcquisitionStage.Approval,
@@ -664,9 +691,11 @@ static class Launcher
         catch (Exception ex)
         {
             var reasonCode = ex is FixedMatchDocker.AcquisitionFailureException failure
-                ? failure.ReasonCode : FixedMatchDocker.AcquisitionReasonCode.ApprovalDeclined;
+                ? failure.ReasonCode : FixedMatchDocker.AcquisitionReasonCode.ApprovalUnavailable;
+            var failureStage = ex is FixedMatchDocker.AcquisitionFailureException stagedFailure
+                ? stagedFailure.Stage : FixedMatchDocker.AcquisitionStage.Approval;
             RecordRejectedBeforeAcquisition(plan.Docker, attemptId, diagnostic,
-                reasonCode, FixedMatchDocker.AcquisitionStage.Approval);
+                reasonCode, failureStage);
             throw;
         }
     }
