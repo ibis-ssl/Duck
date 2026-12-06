@@ -887,8 +887,8 @@ public sealed class FixedInputPreparationTests
         try
         {
             var attemptId = Guid.NewGuid();
-            var launchId = "launch-fixed-journal";
-            var stackId = "stack-fixed-journal";
+            var launchId = "launch-検証";
+            var stackId = "stack-試験";
             var journal = new FixedMatchDocker.AcquisitionDiagnosticJournal(
                 Path.Combine(temporary.FullName, "fixed-input-acquisition.jsonl"), attemptId, launchId, stackId);
             var runner = new FixedImageRunner(false, false, false,
@@ -906,12 +906,18 @@ public sealed class FixedInputPreparationTests
                 FixedMatchDocker.AcquisitionOutcome.StartupCompleted));
 
             var persisted = await File.ReadAllTextAsync(journal.FilePath);
+            if (Environment.GetEnvironmentVariable("DUCK_TEST_REQUIRE_JSON_REFLECTION_DISABLED") == "1")
+            {
+                const string reflectionSwitch = "System.Text.Json.JsonSerializer.IsReflectionEnabledByDefault";
+                Assert.True(AppContext.TryGetSwitch(reflectionSwitch, out var reflectionEnabled));
+                Assert.False(reflectionEnabled);
+                Assert.False(System.Text.Json.JsonSerializer.IsReflectionEnabledByDefault);
+            }
+            Assert.False(persisted.StartsWith('\uFEFF'));
             Assert.DoesNotContain("do-not-persist-this-output", persisted, StringComparison.Ordinal);
             Assert.DoesNotContain("Downloading", persisted, StringComparison.Ordinal);
             Assert.DoesNotContain("Pull complete", persisted, StringComparison.Ordinal);
             Assert.Contains($"\"AttemptId\":\"{attemptId}\"", persisted, StringComparison.Ordinal);
-            Assert.Contains($"\"LaunchId\":\"{launchId}\"", persisted, StringComparison.Ordinal);
-            Assert.Contains($"\"StackId\":\"{stackId}\"", persisted, StringComparison.Ordinal);
             Assert.All(persisted.Split(Environment.NewLine).Where(line => !string.IsNullOrWhiteSpace(line)), line =>
                 Assert.Contains($"\"AttemptId\":\"{attemptId}\"", line, StringComparison.Ordinal));
             Assert.Contains("\"Outcome\":\"Started\"", persisted, StringComparison.Ordinal);
@@ -920,6 +926,16 @@ public sealed class FixedInputPreparationTests
             Assert.Contains("\"Outcome\":\"Completed\"", persisted, StringComparison.Ordinal);
             Assert.Contains("\"Outcome\":\"StartupRequested\"", persisted, StringComparison.Ordinal);
             Assert.Contains("\"Outcome\":\"StartupCompleted\"", persisted, StringComparison.Ordinal);
+            using var firstRecord = System.Text.Json.JsonDocument.Parse(persisted.Split(Environment.NewLine)[0]);
+            var first = firstRecord.RootElement;
+            Assert.Equal(attemptId, first.GetProperty("AttemptId").GetGuid());
+            Assert.Equal("Attempt", first.GetProperty("Stage").GetString());
+            Assert.Equal(System.Text.Json.JsonValueKind.Null, first.GetProperty("Service").ValueKind);
+            Assert.Equal(System.Text.Json.JsonValueKind.Null, first.GetProperty("Reference").ValueKind);
+            Assert.Equal("Started", first.GetProperty("Outcome").GetString());
+            Assert.Equal("None", first.GetProperty("ReasonCode").GetString());
+            Assert.Equal(launchId, first.GetProperty("LaunchId").GetString());
+            Assert.Equal(stackId, first.GetProperty("StackId").GetString());
         }
         finally { temporary.Delete(recursive: true); }
     }
@@ -1689,14 +1705,9 @@ public sealed class FixedInputPreparationTests
                 (afterFirstPull && changeAfterFirstPull == "cm4-tag-disappeared" && image.Service == "cm4-sim" && reference == image.Reference))
                 return Task.FromResult(Result(1, error: $"Error response from daemon: No such image: {reference}"));
             var digest = mismatch && image.Service == "crane" ? "sha256:other" : image.PlatformDigest;
-            return Task.FromResult(Result(0, System.Text.Json.JsonSerializer.Serialize(new
-            {
-                Id = "image-id",
-                RepoDigests = new[] { image.PinnedReference, image.PlatformReference },
-                Os = "linux",
-                Architecture = wrongDefaultPlatform && image.Service == "crane" && !arguments.Contains("--platform") ? "arm64" : "amd64",
-                Descriptor = new { digest }
-            })));
+            var architecture = wrongDefaultPlatform && image.Service == "crane" && !arguments.Contains("--platform") ? "arm64" : "amd64";
+            var imageJson = $"{{\"Id\":\"image-id\",\"RepoDigests\":[\"{image.PinnedReference}\",\"{image.PlatformReference}\"],\"Os\":\"linux\",\"Architecture\":\"{architecture}\",\"Descriptor\":{{\"digest\":\"{digest}\"}}}}";
+            return Task.FromResult(Result(0, imageJson));
         }
         public IAsyncDisposable StartLogs(string executable, IReadOnlyList<string> arguments, Action<string> writeLine) =>
             throw new NotSupportedException();

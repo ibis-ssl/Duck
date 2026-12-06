@@ -2994,10 +2994,6 @@ internal static class FixedMatchDocker
 
     internal sealed class AcquisitionDiagnosticJournal
     {
-        private static readonly JsonSerializerOptions JsonOptions = new()
-        {
-            Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() }
-        };
         private readonly string path;
         private readonly string launchId;
         private readonly string stackId;
@@ -3021,9 +3017,21 @@ internal static class FixedMatchDocker
                 throw new InvalidOperationException("Acquisition diagnostic attempt ID mismatch.");
             var enriched = diagnostic with { LaunchId = launchId, StackId = stackId };
             using var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read, 4096, FileOptions.WriteThrough);
-            using var writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true);
-            writer.WriteLine(JsonSerializer.Serialize(enriched, JsonOptions));
-            writer.Flush();
+            using (var writer = new Utf8JsonWriter(stream))
+            {
+                writer.WriteStartObject();
+                writer.WriteString(nameof(AcquisitionDiagnostic.AttemptId), enriched.AttemptId.ToString("D"));
+                writer.WriteString(nameof(AcquisitionDiagnostic.Stage), enriched.Stage.ToString());
+                writer.WriteString(nameof(AcquisitionDiagnostic.Service), enriched.Service);
+                writer.WriteString(nameof(AcquisitionDiagnostic.Reference), enriched.Reference);
+                writer.WriteString(nameof(AcquisitionDiagnostic.Outcome), enriched.Outcome.ToString());
+                writer.WriteString(nameof(AcquisitionDiagnostic.ReasonCode), enriched.ReasonCode.ToString());
+                writer.WriteString(nameof(AcquisitionDiagnostic.LaunchId), enriched.LaunchId);
+                writer.WriteString(nameof(AcquisitionDiagnostic.StackId), enriched.StackId);
+                writer.WriteEndObject();
+                writer.Flush();
+            }
+            stream.Write(Encoding.UTF8.GetBytes(Environment.NewLine));
             stream.Flush(flushToDisk: true);
         }
     }
