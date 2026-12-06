@@ -587,14 +587,84 @@ public sealed class FixedInputPreparationTests
     public async Task CompleteInputsSkipConfirmationAndAcquisition()
     {
         var runner = new FixedImageRunner(false, false, false, allPresent: true, standardMatchImages: true);
-        await Launcher.PrepareMatchInputsAsync(
+        var diagnostics = new List<FixedMatchDocker.AcquisitionDiagnostic>();
+        await Launcher.PrepareMatchInputsWithDiagnosticsAsync(
             async () => new([], await FixedMatchDocker.InspectAsync(runner.Run, images: FixedMatchDocker.StandardMatchImages,
                 requirePlatformReferences: true)),
             _ => throw new Exception("Proto placement must not run"),
-            _ => throw new Exception("Docker acquisition must not run"),
+            (_, _, _) => throw new Exception("Docker acquisition must not run"),
             () => throw new Exception("Terminal check must not run"),
-            () => throw new Exception("Prompt must not run"), _ => throw new Exception("No plan to show"), standardMatch: true);
+            () => throw new Exception("Prompt must not run"), _ => throw new Exception("No plan to show"),
+            diagnostics.Add, standardMatch: true);
         Assert.Empty(runner.Pulls);
+        Assert.Equal(FixedMatchDocker.StandardMatchImages.Count, diagnostics.Count);
+        Assert.All(diagnostics, item =>
+        {
+            Assert.NotEqual(Guid.Empty, item.AttemptId);
+            Assert.Equal(FixedMatchDocker.AcquisitionOutcome.CacheReused, item.Outcome);
+        });
+        Assert.Equal(FixedMatchDocker.StandardMatchImages.Select(image => image.Service).Order(),
+            diagnostics.Select(item => item.Service).Order());
+    }
+
+    [Theory]
+    [InlineData("acquired", "NewlyAcquired", 1)]
+    [InlineData("declined", "RejectedBeforeAcquisition", 0)]
+    [InlineData("pull-failed", "AcquisitionFailed", 1)]
+    public async Task FixedReferencePreparationRecordsOutcomeWithOneSanitizedAttempt(string scenario,
+        string expectedOutcome, int expectedPulls)
+    {
+        var runner = new FixedImageRunner(false, scenario == "pull-failed", false,
+            pullOutput: scenario == "acquired" ? "layer-id: Pull complete\nStatus: Downloaded newer image" : "");
+        var diagnostics = new List<FixedMatchDocker.AcquisitionDiagnostic>();
+
+        var operation = Launcher.PrepareMatchInputsWithDiagnosticsAsync(
+            async () => new([], await FixedMatchDocker.InspectAsync(runner.Run)),
+            _ => Task.CompletedTask,
+            (plan, attemptId, record) => FixedMatchDocker.AcquireAsync(runner.Run, plan,
+                attemptId: attemptId, recordDiagnostic: record),
+            () => false,
+            () => scenario == "declined" ? "NO" : "OK",
+            _ => { }, diagnostics.Add);
+
+        if (scenario == "acquired")
+            await operation;
+        else
+            await Assert.ThrowsAsync<InvalidOperationException>(() => operation);
+
+        var diagnostic = Assert.Single(diagnostics, item => item.Outcome.ToString() == expectedOutcome);
+        var image = FixedMatchDocker.FixedImages.Single(item => item.Service == diagnostic.Service);
+        Assert.NotEqual(Guid.Empty, diagnostic.AttemptId);
+        Assert.All(diagnostics, item => Assert.Equal(diagnostic.AttemptId, item.AttemptId));
+        Assert.Equal(FixedMatchDocker.SelectReference(image, requirePlatformReferences: false), diagnostic.Reference);
+        Assert.Equal(expectedOutcome, diagnostic.Outcome.ToString());
+        Assert.Equal(expectedPulls, runner.Pulls.Count);
+        var serializedDiagnostics = System.Text.Json.JsonSerializer.Serialize(diagnostics);
+        Assert.DoesNotContain("synthetic failure", serializedDiagnostics, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("authorization", serializedDiagnostics, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("Status: Image is up to date for fixed/image:tag", "", "CacheReused")]
+    [InlineData("layer-a: Already exists\nlayer-b: Already exists\nStatus: Downloaded newer image", "", "CacheReused")]
+    [InlineData("layer-a: Pull complete\nStatus: Downloaded newer image", "", "NewlyAcquired")]
+    [InlineData("", "", "Unknown")]
+    public async Task SuccessfulPullCountsAsNewOnlyWhenOutputShowsLayerAcquisition(string stdout, string stderr,
+        string expectedOutcome)
+    {
+        var runner = new FixedImageRunner(false, false, false, pullOutput: stdout, pullError: stderr);
+        var approved = await FixedMatchDocker.InspectAsync(runner.Run);
+        var diagnostics = new List<FixedMatchDocker.AcquisitionDiagnostic>();
+
+        await FixedMatchDocker.AcquireAsync(runner.Run, approved, recordDiagnostic: diagnostics.Add);
+
+        Assert.Single(runner.Pulls);
+        Assert.Equal(expectedOutcome, Assert.Single(diagnostics).Outcome.ToString());
+        var serializedDiagnostics = System.Text.Json.JsonSerializer.Serialize(diagnostics);
+        if (!string.IsNullOrEmpty(stdout))
+            Assert.DoesNotContain(stdout, serializedDiagnostics, StringComparison.Ordinal);
+        if (!string.IsNullOrEmpty(stderr))
+            Assert.DoesNotContain(stderr, serializedDiagnostics, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1225,7 +1295,8 @@ public sealed class FixedInputPreparationTests
     }
 
     private sealed class FixedImageRunner(bool mismatch, bool pullFailure, bool wrongDefaultPlatform, bool allPresent = false, bool missingCm4 = false,
-        string changeAfterFirstPull = "stable", bool standardMatchImages = false, bool missingSimulator = true) : IComposeCommandRunner
+        string changeAfterFirstPull = "stable", bool standardMatchImages = false, bool missingSimulator = true,
+        string pullOutput = "", string pullError = "") : IComposeCommandRunner
     {
         private IReadOnlyList<FixedMatchDocker.FixedImage> Images => standardMatchImages
             ? FixedMatchDocker.StandardMatchImages
@@ -1248,7 +1319,7 @@ public sealed class FixedInputPreparationTests
             if (arguments.Contains("pull"))
             {
                 Pulls.Add(reference);
-                return Task.FromResult(pullFailure ? Result(1, error: "synthetic failure") : Result(0));
+                return Task.FromResult(pullFailure ? Result(1, error: "synthetic failure") : Result(0, output: pullOutput, error: pullError));
             }
             var image = Images.Single(item => item.Reference == reference || item.PinnedReference == reference || item.PlatformReference == reference);
             var afterFirstPull = Pulls.Count == 1;
