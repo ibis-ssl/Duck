@@ -1,4 +1,4 @@
-﻿using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Aspire.Hosting.ApplicationModel;
@@ -1080,6 +1080,7 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         services.GetRequiredService<ILogger<WindowsDevelopmentUdpTransfer>>()));
     if (windowsMatchDirectory is not null)
     {
+        WindowsDevelopmentMatchInputs.AddVisionViewer(stack, builder);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var preflight = await WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, identityExpectedEngineId!,
             new DockerComposeCommandRunner(), deadline.Token, prepareWindowsMatchInputs);

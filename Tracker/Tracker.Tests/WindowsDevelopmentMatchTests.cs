@@ -13,6 +13,26 @@ namespace Tracker.Tests;
 public sealed class WindowsDevelopmentMatchTests
 {
     [Fact]
+    public void VisionViewerUsesTheMatchNamespaceAndASeparateLoopbackEndpoint()
+    {
+        var builder = DistributedApplication.CreateBuilder([]);
+        var stack = new ComposeSimulationStack("vision-viewer", Path.Combine(Path.GetTempPath(), "viewer-compose.yml"),
+            "docker", WindowsDevelopmentMatchInputs.DockerContext);
+        stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:test", isOwner: true);
+
+        WindowsDevelopmentMatchInputs.AddVisionViewer(stack, builder);
+
+        var service = Assert.Single(stack.Services, item => item.ServiceName == "vision-viewer");
+        Assert.Equal("robocupssl/ssl-vision-client:latest", service.Image);
+        Assert.True(service.SharesOwnerNamespace);
+        var manifest = stack.RenderYaml();
+        Assert.Contains("127.0.0.1::18082/tcp", manifest, StringComparison.Ordinal);
+        Assert.Contains("224.5.23.2:10020", manifest, StringComparison.Ordinal);
+        Assert.Contains("224.5.23.2:11010", manifest, StringComparison.Ordinal);
+        Assert.Contains("224.5.23.1:11003", manifest, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void CustomNormalHalfDurationKeepsOvertimeAndOriginalFixture()
     {
         var output = Directory.CreateTempSubdirectory("duck-windows-match-");

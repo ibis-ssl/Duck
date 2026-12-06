@@ -1,5 +1,7 @@
+using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Aspire.Hosting;
 
 namespace Duck.Testing.AppHost;
 
@@ -52,6 +54,22 @@ internal static class WindowsDevelopmentMatchInputs
         ];
     }
 
+    internal const string VisionViewerService = "vision-viewer";
+    internal const string VisionViewerEndpoint = "vision-viewer-http";
+    internal const int VisionViewerPort = 18082;
+
+    internal static void AddVisionViewer(ComposeSimulationStack stack, IDistributedApplicationBuilder builder)
+    {
+        var view = stack.AddService(builder, VisionViewerService, VisionViewerService,
+            FixedMatchDocker.VisionViewerReference,
+            command: ["-address", $":{VisionViewerPort}",
+                "-visionAddress", "224.5.23.2:10020",
+                "-refereeAddress", "224.5.23.1:11003",
+                "-trackedAddress", "224.5.23.2:11010"],
+            endpoints: [new ComposeServiceEndpoint(VisionViewerEndpoint, VisionViewerPort, ProtocolType.Tcp)]);
+        stack.AddPublishedEndpoint(view, VisionViewerEndpoint, VisionViewerPort, ProtocolType.Tcp);
+    }
+
     internal static void VerifyPublishedTransferDockerfile(string buildContext) =>
         FixedMatchDocker.VerifyTransferDockerfile(buildContext);
 
@@ -80,7 +98,8 @@ internal static class WindowsDevelopmentMatchInputs
         var references = stack.Services.Where(service => service.Image is not null)
             .Select(service => (Service: service.ServiceName, Reference: service.Image!))
             .Append((Service: "transfer-base", Reference: baseReference)).ToArray();
-        if (references.Length != 5)
+        var coreReferences = references.Where(reference => reference.Service != VisionViewerService).ToArray();
+        if (coreReferences.Length != 5)
             throw new InvalidOperationException("The development match requires the four perimeter images and the transfer base.");
 
         async Task<(int, string, string)> Run(string[] args)

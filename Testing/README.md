@@ -126,6 +126,11 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 
 この既存コマンドは Windows ホスト上の RuntimeHost とローカルの固定イメージを使います。前後半の長さは既定45秒で、`--play-match --half-seconds 60` のように1から148秒の範囲で指定できます。これは既存の試合経路を保つ変更であり、Windows 正式受入の実装や試行結果を示すものではありません。
 
+Windows の試合コマンドでは、公式の SSL Vision ビューアも自動で起動します。
+Aspire の `vision-viewer` にある `vision-viewer-http` を開くと、フィールド上のボールとロボットの位置を見られます。Game Controller の操作画面とは別です。
+
+ビューアのポートは既定では Windows ホストのループバックにだけ割り当てられます。同じ LAN からの観戦は、利用環境で設定した転送先を開いてください。
+
 ### Docker 内 RuntimeHost の標準 match
 
 固定入力の確認・不足分の準備を含む Docker 内 RuntimeHost の標準 match は、次の別名で起動します。
