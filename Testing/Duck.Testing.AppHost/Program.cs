@@ -895,7 +895,7 @@ var baseResources = BaseSimulationResourceRegistration.Add(
         HostRuntimeProfile: hostRuntimeDockerPeripherals,
         ComposeStack: composeStack,
         WindowsMatchGameControllerMounts: windowsMatchMounts,
-        GameControllerImageTag: prepareWindowsMatchInputs ? gameControllerImageTag : null),
+        WindowsMatchGameControllerTag: prepareWindowsMatchInputs ? gameControllerImageTag : null),
     simulatorResource =>
     {
         if (hostRuntimeDockerPeripherals && testingMode != "base")
