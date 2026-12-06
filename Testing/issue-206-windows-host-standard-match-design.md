@@ -34,19 +34,19 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-windows-match
 | --- | --- | --- |
 | 前後半 | 各45秒。両半が自然に満了する。 | 各300秒。両半が自然に満了する。 |
 | ハーフタイム | 選択した固定入力の実効値を読み戻して記録する。値は仮定しない。 | 0秒。 |
-| 試合継続上限 | 実効値を記録する。 | 30分。 |
+| 試合継続上限 | 00:05:00（試合開始後5分）。 | 00:30:00（試合開始後30分）。 |
 | 正規終了 | 記録した休憩と正規の段階遷移を経て `POST_GAME` になる。手動停止、段階飛ばし、時計の書換え、上限による途中終了は不合格。 | 時計満了、休憩0秒、正規遷移、`POST_GAME` の証拠をすべて満たし、30分以内に完走する。 |
-| AppHost 直接起動の矛盾 | 通常尺と矛盾する継続上限は試合資源の起動前に拒否する。 | 通常尺と矛盾する継続上限は試合資源の起動前に拒否する。 |
+| AppHost 直接起動の矛盾 | 短縮の要求値00:05:00と異なる明示値は、資源登録前に拒否する。未指定なら短縮尺から解決する。 | 通常尺の要求値00:30:00と異なる明示値は、資源登録前に拒否する。未指定なら通常尺から解決する。 |
 
-設定先のキーは Game Controller の `game.normal.half-duration` と `game.normal.half-time-duration`、および `MatchController__MaximumDuration`。起動時は選択尺の明示設定を AppHost に渡し、同じ正規キーに対応する継承環境値より優先する。
+設定先のキーは Game Controller の `game.normal.half-duration` と `game.normal.half-time-duration`、および `MatchController__MaximumDuration`。起動時は選択尺に対応する継続上限（短縮00:05:00、通常尺00:30:00）を AppHost に明示的に渡し、同じ正規キーに対応する継承環境値より優先する。短縮尺の休憩時間は固定入力の実効値を読み戻して記録し、通常尺は0秒とする。
 
 ### Windows 側の試合継続上限
 
 レビュー対象の現行コードでは、Windows 診断用 `WindowsDevelopmentMatch` の上限は固定5分である。同じ値を `CancelAfter` と `ContinueMatchUntilPostGameAsync` の終了待ちへ渡している。AppHost は `Testing:WindowsMatch:ResultDirectory` がある場合にこのサービスを登録し、起動スクリプトは診断モードでだけこの設定を渡す。別にある `MatchController__MaximumDuration` は Docker の match-controller コンテナへ渡す値であり、Windows 側の待ち時間には接続されていない。従って現行コードは Windows 側で通常尺30分を扱わず、`--play-windows-match` も未実装である。 [診断サービスの固定上限](Duck.Testing.AppHost/WindowsDevelopmentMatch.cs#L35)・[進行と終了待ち](Duck.Testing.AppHost/WindowsDevelopmentMatch.cs#L156-L159)・[登録条件](Duck.Testing.AppHost/Program.cs#L1076-L1088)・[診断設定の注入](../scripts/start-duck-simulation.cs#L148-L153)・[Docker 側の上限設定](Duck.Testing.AppHost/Program.cs#L1171)
 
-設計上の `--play-windows-match` では、起動側が選択した通常尺を `MatchController__MaximumDuration=00:30:00` として AppHost に明示的に渡す。Windows 側の試合進行サービスはこの解決済み値を同一の `TimeSpan` として受け取り、進行キャンセルの期限と `ContinueMatchUntilPostGameAsync` の終了待ちの両方に使う。Docker 内の match-controller だけに設定して Windows 側の待ち時間は既定値のまま、という構成にしない。この接続は設計目標で、コードにはまだない。
+設計上の `--play-windows-match` では、起動側が選択した尺に応じて短縮なら `MatchController__MaximumDuration=00:05:00`、通常尺なら `00:30:00` を AppHost に明示的に渡す。Windows 側の試合進行サービスは選択尺から解決した同じ値を `TimeSpan` として受け取り、進行キャンセルの期限と `ContinueMatchUntilPostGameAsync` の終了待ちの両方に使う。Docker 内の match-controller だけに設定して Windows 側の待ち時間は既定値のまま、という構成にしない。この接続は設計目標で、コードにはまだない。
 
-AppHost を直接起動するときは、通常尺の選択を確定した後、資源を登録・起動する前に `MatchController:MaximumDuration` の実効設定を照合する。通常尺の要求値は30分であり、継承環境値など明示設定が別の値を与える場合は起動を拒否する。値が未指定なら通常尺の選択から30分を解決する。ランチャー経由では選択尺の明示設定を継承環境値より優先し、同じ30分を Windows 側へ渡す。
+AppHost を直接起動するときは、短縮または通常尺の選択を確定した後、資源を登録する前に `MatchController:MaximumDuration` の実効設定を照合する。短縮の要求値は5分、通常尺は30分であり、明示設定が選択尺の要求値と異なる場合は試合資源を登録・起動せず拒否する。値が未指定なら選択尺から5分または30分を解決する。ランチャー経由では選択尺の明示設定を継承環境値より優先し、同じ解決値を Windows 側の進行キャンセルと終了待ちへ渡す。
 
 受入計画の尺選択は試行単位で行い、3回の短縮試行の後に通常尺を1回選ぶ。実装では Game Controller の共通雛形を RunId 専用に複製し、延長・準備時間・元の雛形は変更しない。設定と試合証拠は `artifacts/duck-simulation/<StackId>/<RunId>/` に置き、排他的に新規作成する。同じ保存先があれば起動を止める。Game Controller の `/config/ssl-game-controller.yaml` は読み取り専用で接続し、初期状態・実行設定・継続上限を同一実行に結び付ける。
 
