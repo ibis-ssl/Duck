@@ -29,6 +29,95 @@ public sealed class FixedInputPreparationTests
     }
 
     [Fact]
+    public void MatchCleanCheckoutAllowsOnlyVerifiedUninitializedFixedProtoGitlinks()
+    {
+        const string modulePath = "SslProto/src/external/ssl-game-controller";
+        var root = Path.Combine(Path.GetTempPath(), "duck-uninitialized-proto-checkout");
+        var missingCheckout = Path.GetFullPath(Path.Combine(root, modulePath.Replace('/', Path.DirectorySeparatorChar)));
+        var uninitialized = $" D {modulePath}\0";
+
+        Assert.True(Launcher.IsMatchCheckoutCleanOrOnlyMissingFixedProtoWorktrees(root, uninitialized, [missingCheckout]));
+        Assert.False(Launcher.IsMatchCheckoutCleanOrOnlyMissingFixedProtoWorktrees(root, uninitialized, []));
+        Assert.False(Launcher.IsMatchCheckoutCleanOrOnlyMissingFixedProtoWorktrees(root, $" D README.md\0", [missingCheckout]));
+        Assert.False(Launcher.IsMatchCheckoutCleanOrOnlyMissingFixedProtoWorktrees(root, $" M {modulePath}\0", [missingCheckout]));
+        Assert.False(Launcher.IsMatchCheckoutCleanOrOnlyMissingFixedProtoWorktrees(root, $"D  {modulePath}\0", [missingCheckout]));
+        Assert.False(Launcher.IsMatchCheckoutCleanOrOnlyMissingFixedProtoWorktrees(root, uninitialized + " M src/app.cs\0", [missingCheckout]));
+    }
+
+    [Fact]
+    public async Task DeclinedUninitializedProtoPlanLeavesTheMissingCheckoutUnprepared()
+    {
+        const string modulePath = "SslProto/src/external/ssl-game-controller";
+        var root = Path.Combine(Path.GetTempPath(), "duck-uninitialized-proto-checkout");
+        var missingCheckout = Path.GetFullPath(Path.Combine(root, modulePath.Replace('/', Path.DirectorySeparatorChar)));
+        var status = $" D {modulePath}\0";
+        Assert.True(Launcher.IsMatchCheckoutCleanOrOnlyMissingFixedProtoWorktrees(root, status, [missingCheckout]));
+
+        var engine = new FixedMatchDocker.Inspection("engine|linux|amd64|version|Docker Desktop", "", [], []);
+        var plan = new Launcher.MatchPreparationPlan([MissingProto with { WorkingCopyPath = missingCheckout }], engine)
+        {
+            LocalWorkingCopies = [missingCheckout],
+        };
+        var diagnostics = new List<FixedMatchDocker.AcquisitionDiagnostic>();
+        var protoPreparations = 0;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Launcher.PrepareMatchInputsWithDiagnosticsAsync(
+            _ => Task.FromResult(plan),
+            _ => { protoPreparations++; return Task.CompletedTask; },
+            (_, _, _) => throw new Exception("Docker acquisition must not run"),
+            () => false, () => "NO", _ => { }, diagnostics.Add));
+
+        Assert.Contains("declined", error.Message);
+        Assert.Equal(0, protoPreparations);
+        Assert.Contains(diagnostics, item => item.Stage == FixedMatchDocker.AcquisitionStage.Approval &&
+            item.Outcome == FixedMatchDocker.AcquisitionOutcome.Failed &&
+            item.ReasonCode == FixedMatchDocker.AcquisitionReasonCode.ApprovalDeclined);
+        Assert.False(Launcher.IsMatchCheckoutCleanOrOnlyMissingFixedProtoWorktrees(root, status, []));
+    }
+
+    [Fact]
+    public async Task ApprovedUninitializedProtoPlanCanPrepareAndRestoreCleanCheckout()
+    {
+        const string modulePath = "SslProto/src/external/ssl-game-controller";
+        var root = Path.Combine(Path.GetTempPath(), "duck-uninitialized-proto-checkout");
+        var missingCheckout = Path.GetFullPath(Path.Combine(root, modulePath.Replace('/', Path.DirectorySeparatorChar)));
+        var status = $" D {modulePath}\0";
+        Assert.True(Launcher.IsMatchCheckoutCleanOrOnlyMissingFixedProtoWorktrees(root, status, [missingCheckout]));
+
+        var engine = new FixedMatchDocker.Inspection("engine|linux|amd64|version|Docker Desktop", "", [], []);
+        var missingPlan = new Launcher.MatchPreparationPlan([MissingProto with { WorkingCopyPath = missingCheckout }], engine)
+        {
+            LocalWorkingCopies = [missingCheckout],
+        };
+        var completePlan = new Launcher.MatchPreparationPlan([], engine);
+        var prepared = false;
+        var protoPreparations = 0;
+        var inspections = 0;
+        var diagnostics = new List<FixedMatchDocker.AcquisitionDiagnostic>();
+        var result = await Launcher.PrepareMatchInputsWithDiagnosticsAsync(
+            _ => Task.FromResult(prepared ? completePlan : inspections++ switch
+            {
+                0 or 1 => missingPlan,
+                _ => completePlan,
+            }),
+            _ =>
+            {
+                Assert.Equal(1, ++protoPreparations);
+                prepared = true;
+                status = string.Empty;
+                return Task.CompletedTask;
+            },
+            (_, _, _) => throw new Exception("No Docker acquisition is required"),
+            () => false, () => "OK", _ => { }, diagnostics.Add);
+
+        Assert.Equal("engine", result);
+        Assert.Equal(1, protoPreparations);
+        Assert.Equal(2, inspections);
+        Assert.True(Launcher.IsMatchCheckoutCleanOrOnlyMissingFixedProtoWorktrees(root, status, []));
+        Assert.Contains(diagnostics, item => item.Stage == FixedMatchDocker.AcquisitionStage.FinalInspection &&
+            item.Outcome == FixedMatchDocker.AcquisitionOutcome.Completed);
+    }
+
+    [Fact]
     public void StandardMatchPreparationUsesTheCompletePinnedServiceImagePlan()
     {
         Assert.Equal(

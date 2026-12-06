@@ -62,11 +62,18 @@ static class Launcher
             var artifactDirectory = Path.Combine(root, "artifacts", "duck-simulation", stackId);
             var launchId = $"{DateTime.UtcNow:yyyyMMddTHHmmssfffZ}-{Guid.NewGuid():N}";
             var gitEnvironment = CreateRestrictedGitEnvironment();
+            var protoPreflight = options.PrepareMissing || options.DockerMatch
+                ? await InspectProtoPreparationReadOnlyPlanAsync(root, gitEnvironment)
+                : null;
             var sourceCommit = options.RequiresCleanCheckout
                 ? (await RunGitAsync(root, gitEnvironment, "rev-parse", "HEAD")).Trim()
                 : null;
+            var initialStatus = options.RequiresCleanCheckout
+                ? await RunGitAsync(root, gitEnvironment, "status", "--porcelain=v1", "--untracked-files=normal", "-z")
+                : string.Empty;
             if (options.RequiresCleanCheckout &&
-                !string.IsNullOrWhiteSpace(await RunGitAsync(root, gitEnvironment, "status", "--porcelain", "--untracked-files=normal")))
+                !IsMatchCheckoutCleanOrOnlyMissingFixedProtoWorktrees(root, initialStatus,
+                    protoPreflight?.LocalWorkingCopies ?? []))
                 throw new InvalidOperationException("Match modes require a clean checkout so the recorded commit identifies the source.");
 
             if (options.PrepareMissing || options.DockerMatch)
@@ -134,7 +141,8 @@ static class Launcher
                 await PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment);
             if (options.RequiresCleanCheckout &&
                 ((await RunGitAsync(root, gitEnvironment, "rev-parse", "HEAD")).Trim() != sourceCommit ||
-                !string.IsNullOrWhiteSpace(await RunGitAsync(root, gitEnvironment, "status", "--porcelain", "--untracked-files=normal"))))
+                !IsMatchCheckoutCleanOrOnlyMissingFixedProtoWorktrees(root,
+                    await RunGitAsync(root, gitEnvironment, "status", "--porcelain=v1", "--untracked-files=normal", "-z"), [])))
                 throw new InvalidOperationException("Match modes require a clean checkout so the recorded commit identifies the source.");
 
             Directory.CreateDirectory(artifactDirectory);
@@ -430,6 +438,27 @@ static class Launcher
         var missingStores = await InspectProtoPreparationTargetsAsync(root, gitEnvironment);
         var missingWorkingCopies = ReadMissingLocalProtoWorkingCopies(root);
         return new(missingStores, missingWorkingCopies);
+    }
+
+    /// <summary>承認前の固定 Proto 検査で未初期化と確認された gitlink の削除表示だけを clean 判定から除外します。</summary>
+    internal static bool IsMatchCheckoutCleanOrOnlyMissingFixedProtoWorktrees(
+        string root, string statusOutput, IReadOnlyList<string> verifiedMissingLocalWorkingCopies)
+    {
+        var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var missingPaths = new HashSet<string>(verifiedMissingLocalWorkingCopies.Select(Path.GetFullPath), pathComparer);
+        var permittedGitlinks = RequiredProtoSubmodules
+            .Where(module => missingPaths.Contains(Path.GetFullPath(Path.Combine(root, module.Path.Replace('/', Path.DirectorySeparatorChar)))))
+            .Select(module => module.Path)
+            .ToHashSet(StringComparer.Ordinal);
+
+        foreach (var entry in statusOutput.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (entry.Length >= 4 && entry[0] == ' ' && entry[1] == 'D' && entry[2] == ' ' &&
+                permittedGitlinks.Remove(entry[3..]))
+                continue;
+            return false;
+        }
+        return true;
     }
 
     private static string[] ReadMissingLocalProtoWorkingCopies(string root, Func<string, FileAttributes>? inspectAttributes = null) =>
