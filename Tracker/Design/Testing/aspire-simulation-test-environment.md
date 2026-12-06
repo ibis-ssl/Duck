@@ -385,7 +385,7 @@ AppHost は資源を定義・登録し、DCP はその登録に基づいて資�
 
 起動依存は処理開始の順を定めます。`WaitForStart` は相手資源の開始を待ち、`WaitFor` は相手の HealthCheck が準備完了を返すまで待ちます。障害後の自動再起動は保証しません。資源の停止・回収は DCP が管理し、AppHost の HealthCheck は準備状態を判定します。
 
-標準構成では Duck は Simulator の開始を `WaitForStart` で待ちます。Duck 自身の準備判定は独立しています。比較構成では追跡器が Simulator と Game Controller の準備完了を `WaitFor` で待ちます。DebugHost は `Simulator`、`Duck`、TIGERs (`tracker-tigers`)、ER-Force (`tracker-erforce`) の開始を `WaitForStart` で待ってから起動し、その後 AppHost が DebugHost の `/health/comparison` を準備判定に使います。追跡結果の受信を DebugHost の起動条件にすると、受信開始を待つ循環依存になるためです。`GameControllerVisionOnly` でデスクトップブリッジを有効にすると、Game Controller は Duck の開始だけを `WaitForStart` で待ちます。Duck の識別引き渡しが未確定な間 `/health/vision` は未準備のため、HealthCheck 完了を依存にすると Game Controller と RefereeDriver の起動が止まります。RefereeDriver は Game Controller の開始後に起動し、API 状態と審判情報を照合して準備を判定します。その他のモード別依存、選択条件、判定結果は[準備判定と停止・回収の詳細](aspire-apphost-readiness.md)を参照してください。
+標準構成では Duck は Simulator の開始を `WaitForStart` で待ちます。Duck 自身の準備判定は独立しています。比較構成では追跡器が Simulator と Game Controller の準備完了を `WaitFor` で待ちます。DebugHost は `Simulator`、`Duck`、TIGERs (`tracker-tigers`)、ER-Force (`tracker-erforce`) の開始を `WaitForStart` で待ってから起動し、その後 AppHost が DebugHost の `/health/comparison` を準備判定に使います。追跡結果の受信を DebugHost の起動条件にすると、受信開始を待つ循環依存になるためです。`GameControllerVisionOnly` でデスクトップブリッジを有効にすると、Game Controller は Duck の開始だけを `WaitForStart` で待ちます。Duck の識別引き渡しが未確定な間 `/health/vision` は未準備のため、HealthCheck 完了を依存にすると Game Controller と RefereeDriver の起動が止まります。RefereeDriver は Game Controller の準備完了後に起動し、API 状態と審判情報を照合して準備を判定します。その他のモード別依存、選択条件、判定結果は[準備判定と停止・回収の詳細](aspire-apphost-readiness.md)を参照してください。
 
 実装では[標準資源の Duck 起動依存](https://github.com/ibis-ssl/Duck/blob/f71a597f7aa7ed95dc97415bb76a6a5f182b8174/Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs#L221-L223)、[比較追跡器の準備依存](https://github.com/ibis-ssl/Duck/blob/f71a597f7aa7ed95dc97415bb76a6a5f182b8174/Testing/Duck.Testing.AppHost/Program.cs#L1244-L1263)、[DebugHost の開始依存と比較 HealthCheck](https://github.com/ibis-ssl/Duck/blob/f71a597f7aa7ed95dc97415bb76a6a5f182b8174/Testing/Duck.Testing.AppHost/Program.cs#L1322-L1327)を設定します。
 
@@ -402,7 +402,7 @@ sequenceDiagram
  participant Trackers as 比較追跡器 / ブリッジ
  participant Debug as DebugHost / ブリッジ
  participant GC as Game Controller / ブリッジ
- participant Ref as RefereeDriver / ブリッジ
+ participant Ref as RefereeDriver（比較）/ match-controller（試合）
  Note over User,Ref: 移行後の管理・通信経路。実機未受入。
  User-->>App: 選択資源を起動
  App-->>DCP: 全コンテナと接続先のモデル
@@ -412,19 +412,18 @@ sequenceDiagram
  Engine-->>Duck: Simulator の開始後に Duck 起動
  Engine-->>Trackers: Simulator と Game Controller の準備完了後に追跡器起動
  Engine-->>Debug: 4資源の開始後に DebugHost 起動
- Engine-->>Ref: 起動
+ Engine-->>Ref: RefereeDriver（比較設定）または match-controller（試合構成）を起動
  Note over Sim,Duck: Duck は WaitForStart(Simulator)。相手の開始だけを待ち、Duck 自身の HealthCheck は別に判定
  Note over Sim,Trackers: 比較追跡器は WaitFor(Simulator, Game Controller)。両方の HealthCheck が準備完了になるまで開始を待つ
  Note over Sim,Debug: DebugHost は WaitForStart(Simulator, Duck, tracker-tigers, tracker-erforce)。4資源が開始した後に起動し、AppHost が DebugHost の /health/comparison を準備判定に使う
+ Note over App,Ref: 比較構成は RefereeDriver の診断口を公開するだけ。/health/referee の自動GETは試合構成の match-controller に登録
  Sim-->>Duck: 10020 / 視覚データ
  Sim-->>Trackers: 10020 / 同じ視覚検出
  Trackers-->>GC: 11010 / 追跡情報
- Duck-->>App: Duck 自身の準備診断
- Trackers-->>App: 追跡器自身の準備診断
+ App->>Duck: GET /health/vision
+ Duck-->>App: HTTP応答（準備結果・診断）
  App->>Debug: GET /health/comparison
  Debug-->>App: HTTP応答（準備結果）
- App->>Ref: GET /health/referee / 内部39110
- Ref-->>App: HTTP応答（準備結果）
  App-->>User: Dashboard に GC と DebugHost の localhost URL
  User-->>GC: 127.0.0.1 動的 TCP 経由の UI / API 操作
  Ref-->>GC: 内部 WebSocket /api/control / 観測・明示制御
