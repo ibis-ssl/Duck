@@ -2966,12 +2966,44 @@ static class Launcher
                     throw new InvalidDataException("Buildx cache inventory did not include a valid ID and reclaimable status.");
                 var reclaimable = reclaimableElement.GetBoolean();
                 var sizeElement = root.GetProperty("Size");
-                var sizeText = sizeElement.ValueKind == JsonValueKind.String ? sizeElement.GetString() : sizeElement.GetRawText();
-                if (!long.TryParse(sizeText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var bytes) || bytes < 0)
-                    throw new InvalidDataException("Buildx cache inventory did not include a valid byte count.");
+                var bytes = ParseBuildCacheSize(sizeElement);
                 records.Add(new(id, reclaimable, bytes));
             }
             return [.. records];
+        }
+
+        private static long ParseBuildCacheSize(JsonElement sizeElement)
+        {
+            var sizeText = sizeElement.ValueKind switch
+            {
+                JsonValueKind.String => sizeElement.GetString(),
+                JsonValueKind.Number => sizeElement.GetRawText(),
+                _ => null
+            };
+            if (string.IsNullOrWhiteSpace(sizeText))
+                throw new InvalidDataException("Buildx cache inventory did not include a valid byte count.");
+
+            var multiplier = 1m;
+            foreach (var (suffix, scale) in new[]
+                     {
+                         ("kB", 1_000m), ("MB", 1_000_000m), ("GB", 1_000_000_000m),
+                         ("TB", 1_000_000_000_000m), ("PB", 1_000_000_000_000_000m), ("EB", 1_000_000_000_000_000_000m),
+                         ("B", 1m)
+                     })
+            {
+                if (!sizeText.EndsWith(suffix, StringComparison.Ordinal)) continue;
+                sizeText = sizeText[..^suffix.Length];
+                multiplier = scale;
+                break;
+            }
+
+            if (!decimal.TryParse(sizeText, System.Globalization.NumberStyles.AllowDecimalPoint,
+                    System.Globalization.CultureInfo.InvariantCulture, out var displayedSize) || displayedSize < 0)
+                throw new InvalidDataException("Buildx cache inventory did not include a valid byte count.");
+            var byteCount = displayedSize * multiplier;
+            if (byteCount > long.MaxValue || byteCount != decimal.Truncate(byteCount))
+                throw new InvalidDataException("Buildx cache inventory did not include a valid byte count.");
+            return decimal.ToInt64(byteCount);
         }
 
         private static int CountDockerClientProcesses()

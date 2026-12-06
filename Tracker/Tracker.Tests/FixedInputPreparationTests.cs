@@ -274,6 +274,56 @@ public sealed class FixedInputPreparationTests
         Assert.DoesNotContain(report, line => line.Contains("--force", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Fact]
+    public async Task FreshCachePlanAcceptsBuildxDuHumanSizesAndCountsValidJsonLines()
+    {
+        var images = ConfiguredFreshCacheImages();
+        var duOutput = ""
+            + "{\"ID\":\"cache-one\",\"Reclaimable\":true,\"Size\":\"4.096kB\"}\n"
+            + "{\"ID\":\"cache-two\",\"Reclaimable\":false,\"Size\":\"8.285kB\"}\n";
+        var runner = new FixedMatchDocker.RunCommand(args =>
+        {
+            if (args.SequenceEqual(["context", "show"]))
+                return Task.FromResult((0, FixedMatchDocker.DockerContext, string.Empty));
+            if (args[0] == "info")
+                return Task.FromResult((0, args[2] == "{{.ID}}|{{.OperatingSystem}}|{{.OSType}}|{{.Architecture}}"
+                    ? "engine-1234|Docker Desktop|linux|amd64"
+                    : "engine-1234|linux|amd64|27.0|Docker Desktop", string.Empty));
+            if (args.SequenceEqual(["buildx", "inspect"]))
+                return Task.FromResult((0, "Name: default\nDriver: docker\nEndpoint: desktop-linux\n", string.Empty));
+            if (args[0] == "ps") return Task.FromResult((0, string.Empty, string.Empty));
+            if (args.SequenceEqual(["buildx", "du", "--builder", "default", "--format=json"]))
+                return Task.FromResult((0, duOutput, string.Empty));
+            if (args[0] == "image" && args[1] == "inspect")
+                return Task.FromResult((1, string.Empty, $"Error response from daemon: No such image: {args[^1]}"));
+            throw new Xunit.Sdk.XunitException($"Unexpected fake Docker command: {string.Join(' ', args)}");
+        });
+
+        var snapshot = await Launcher.FreshCacheDockerCleanup.ReadSnapshotAsync(images, runner);
+        Assert.Equal(2, snapshot.CacheRecords.Length);
+        Assert.Equal(new long[] { 4096, 8285 }, snapshot.CacheRecords.Select(record => record.Bytes));
+
+        var report = new List<string>();
+        var plan = await Launcher.FreshCacheDockerCleanup.ShowPlanAsync(images, () => Task.FromResult(snapshot),
+            _ => throw new Xunit.Sdk.XunitException("Plan display must not run Docker mutations."), null, report.Add);
+        Assert.Equal(2, plan.CacheRecordCount);
+        Assert.Equal(12_381, plan.CacheBytes);
+        Assert.Contains(report, line => line.Contains("build-cache-records=2; build-cache-bytes=12381", StringComparison.Ordinal));
+
+        Assert.Empty(Launcher.FreshCacheDockerCleanup.ParseBuildCacheJsonLines(string.Empty));
+    }
+
+    [Theory]
+    [InlineData("NaN")]
+    [InlineData("-1kB")]
+    [InlineData("4.1XB")]
+    [InlineData("4.0001kB")]
+    public void FreshCacheParserRejectsMalformedBuildxDuSizes(string size)
+    {
+        var output = $$"""{"ID":"cache-invalid","Reclaimable":true,"Size":"{{size}}"}""";
+        Assert.Throws<InvalidDataException>(() => Launcher.FreshCacheDockerCleanup.ParseBuildCacheJsonLines(output));
+    }
+
     [Theory]
     [InlineData("wrong-engine")]
     [InlineData("wrong-builder")]
