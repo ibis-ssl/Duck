@@ -56,16 +56,21 @@ public sealed class WindowsDevelopmentMatchTests
     private const string SimulatorDefaultImageId = "sha256:f505fcb144ca5fcadcbfa828c814df0262e3112f6038fdbccf4da10bae580f79";
     private const string SimulatorPlatformImageId = "sha256:9573c7cc1551868010218394147a719a9aefb70469df1a807e85dce0f9aa5554";
 
-    [Fact]
-    public async Task ImagePreflightKeepsDefaultImageIdSeparateFromSelectedPlatformImageId()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ImagePreflightKeepsDefaultImageIdSeparateFromSelectedPlatformImageId(bool prepareMissing)
     {
         var temporary = Directory.CreateTempSubdirectory("duck-image-preflight-");
         try
         {
             var dockerfileDirectory = Path.Combine(temporary.FullName, "transfer");
             Directory.CreateDirectory(dockerfileDirectory);
+            var transferBase = FixedMatchDocker.FixedImages.Single(image => image.Service == "transfer-base");
             await File.WriteAllTextAsync(Path.Combine(dockerfileDirectory, "Dockerfile"),
-                "FROM mcr.microsoft.com/dotnet/runtime@sha256:" + new string('a', 64) + "\n");
+                $"FROM {transferBase.Reference}\nWORKDIR /app\n" +
+                "COPY Duck.Testing.DevelopmentUdpTransfer.dll Duck.Testing.DevelopmentUdpTransfer.deps.json Duck.Testing.DevelopmentUdpTransfer.runtimeconfig.json ./\n" +
+                "ENTRYPOINT [\"dotnet\", \"Duck.Testing.DevelopmentUdpTransfer.dll\"]\n");
             var builder = DistributedApplication.CreateBuilder([]);
             var stack = new ComposeSimulationStack("image-preflight", Path.Combine(temporary.FullName, "compose.yml"),
                 "docker", WindowsDevelopmentMatchInputs.DockerContext);
@@ -76,17 +81,23 @@ public sealed class WindowsDevelopmentMatchTests
             stack.AddService(builder, "crane", "crane", "ghcr.io/ibis-ssl/crane:fixed");
             stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", image: null,
                 buildContext: dockerfileDirectory);
+            WindowsDevelopmentMatchInputs.AddVisionViewer(stack, builder);
             var runner = new ImageInspectionRunner(SimulatorReference, SimulatorDefaultImageId, SimulatorPlatformImageId);
 
             var preflight = await WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, "engine-id", runner,
-                CancellationToken.None);
+                CancellationToken.None, prepareMissing);
+
+            Assert.Equal(6, preflight.Images.Count);
+            var viewer = Assert.Single(preflight.Images, image => image.Service == "vision-viewer");
+            Assert.Equal("robocupssl/ssl-vision-client:latest", viewer.Reference);
+            Assert.Equal(2, runner.Calls.Count(call => call[^1] == viewer.Reference));
 
             var simulator = Assert.Single(preflight.Images, image => image.Service == "simulator");
             Assert.Equal(SimulatorDefaultImageId, simulator.DefaultImageId);
             Assert.Equal(SimulatorPlatformImageId, simulator.PlatformImageId);
             Assert.Equal("linux/amd64", simulator.Platform);
             var simulatorCalls = runner.Calls.Where(call => call[^1] == SimulatorReference).ToArray();
-            Assert.Equal(2, simulatorCalls.Length);
+            Assert.Equal(prepareMissing ? 3 : 2, simulatorCalls.Length);
             Assert.Contains(simulatorCalls, call => !call.Contains("--platform", StringComparer.Ordinal));
             Assert.Contains(simulatorCalls, call => call.Contains("--platform", StringComparer.Ordinal));
 
@@ -650,13 +661,16 @@ public sealed class WindowsDevelopmentMatchTests
             var slash = repository.LastIndexOf('/');
             if (colon > slash)
                 repository = repository[..colon];
+            var transferBase = FixedMatchDocker.FixedImages.Single(image => image.Service == "transfer-base");
             var response = JsonSerializer.Serialize(new
             {
                 Id = imageId,
-                RepoDigests = new[] { $"{repository}@sha256:{new string('e', 64)}" },
+                RepoDigests = new[] { reference == transferBase.Reference
+                    ? transferBase.PinnedReference : $"{repository}@sha256:{new string('e', 64)}" },
                 Os = "linux",
                 Architecture = "amd64",
-                Descriptor = new { digest = $"sha256:{new string('f', 64)}" },
+                Descriptor = new { digest = reference == transferBase.Reference
+                    ? transferBase.PlatformDigest : $"sha256:{new string('f', 64)}" },
             });
             return Task.FromResult(new ComposeCommandResult(0, response, ""));
         }

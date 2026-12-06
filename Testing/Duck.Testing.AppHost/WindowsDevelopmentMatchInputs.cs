@@ -111,12 +111,15 @@ internal static class WindowsDevelopmentMatchInputs
         var evidence = new List<FixedMatchDocker.ImageEvidence>();
         if (prepareMissing)
         {
-            var configuredImages = FixedMatchDocker.CreateConfiguredTagImages(references);
+            // The launcher pulls the viewer separately from the match inputs managed by cache preparation.
+            var configuredImages = FixedMatchDocker.CreateConfiguredTagImages(coreReferences);
             var inspection = await FixedMatchDocker.InspectAsync(Run, engineId,
                 images: configuredImages, useConfiguredTags: true);
             if (inspection.Engine != engine || inspection.Missing.Length > 0)
                 throw new InvalidOperationException("Docker inputs changed after tag preparation. Rerun the launcher to inspect the configured tags again.");
             evidence.AddRange(inspection.Present);
+            foreach (var (service, reference) in references.Where(item => item.Service == VisionViewerService))
+                evidence.Add(await FixedMatchDocker.InspectImageAsync(Run, service, reference, strict: true));
             foreach (var image in evidence.Where(image => image.Service != "transfer-base"))
                 stack.Services.Single(item => item.ServiceName == image.Service).UsePreparedImage(image.Reference);
             transfer.UsePreparedPlatform();
