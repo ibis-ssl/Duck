@@ -92,7 +92,7 @@ TIGERs AI 対 Crane の開始経路は別課題 #43 / #49 で実装する。`mat
 
 図の破線は未実装の管理・起動経路を表す。各資源内の UDP 準備確認機能もブリッジ内で動く。別所有者のコンテナはネットワークに加えない。
 
-![Windows と Docker Desktop の配置案](aspire-apphost-placement.dio.svg)
+![Windows と Docker Desktop の配置案](aspire-simulation-placement.dio.svg)
 
 動的に割り当てる公開 TCP の接続先は、コンテナ内部の Game Controller 8082、DebugHost 8080、RefereeDriver の HTTP 39110 です。用途を限定した HTTP 準備確認は、各資源の準備確認先へ接続します。
 
