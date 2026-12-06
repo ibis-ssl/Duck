@@ -14,6 +14,10 @@ public sealed class FixedInputPreparationTests
     [Fact]
     public void DockerStandardMatchUsesDedicatedAliasAndDiagnosticsStaySeparate()
     {
+        var defaults = Launcher.Options.Parse([]);
+        Assert.False(defaults.WindowsMatchDiagnostic);
+        Assert.False(defaults.FreshCacheVerification);
+        Assert.False(defaults.ClearDockerCache);
         var standardMatch = Launcher.Options.Parse(["--play-docker-match"]);
         Assert.True(standardMatch.DockerMatch);
         Assert.False(standardMatch.PlayMatch);
@@ -28,10 +32,217 @@ public sealed class FixedInputPreparationTests
         var automaticPreparation = Launcher.Options.Parse(["--windows-match-diagnostic", "--auto-prepare-missing"]);
         Assert.True(automaticPreparation.PrepareMissing);
         Assert.True(automaticPreparation.AutoPrepareMissing);
+        Assert.False(automaticPreparation.FreshCacheVerification);
+        Assert.True(Launcher.Options.Parse(["--windows-match-diagnostic", "--auto-prepare-missing", "--fresh-cache-verification"]).FreshCacheVerification);
+        var cacheClear = Launcher.Options.Parse(["--windows-match-diagnostic", "--auto-prepare-missing", "--fresh-cache-verification", "--clear-docker-cache"]);
+        Assert.True(cacheClear.ClearDockerCache);
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--windows-match-diagnostic", "--auto-prepare-missing", "--clear-docker-cache"]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--windows-match-diagnostic", "--fresh-cache-verification"]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--auto-prepare-missing", "--fresh-cache-verification"]));
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-docker-match", "--auto-prepare-missing"]));
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--auto-prepare-missing"]));
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--prepare-missing"]));
     }
+
+    [Fact]
+    public async Task FreshCacheVerificationBuildsInOwnedDotnetAreaThenStopsBeforeDocker()
+    {
+        var root = Directory.CreateTempSubdirectory("duck-fresh-cache-build-root-");
+        var outside = Directory.CreateTempSubdirectory("duck-fresh-cache-outside-");
+        var outsideSentinel = Path.Combine(outside.FullName, "keep.txt");
+        await File.WriteAllTextAsync(outsideSentinel, "shared cache must remain untouched");
+        string? ownedRoot = null;
+        var calls = 0;
+
+        try
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Launcher.RunFreshCacheVerificationAsync(
+                root.FullName,
+                "dotnet",
+                async (executable, arguments, workingDirectory, environment, step) =>
+                {
+                    calls++;
+                    Assert.Equal("dotnet", executable);
+                    Assert.Equal(root.FullName, workingDirectory);
+                    Assert.Contains("Restore and build", step);
+                    Assert.Equal("build", arguments[0]);
+                    Assert.Contains("--disable-build-servers", arguments);
+                    Assert.DoesNotContain("/nr:false", arguments);
+                    Assert.Contains("--artifacts-path", arguments);
+                    Assert.Contains("-p:DuckHostRuntimeProfile=true", arguments);
+                    Assert.Contains(Path.Combine(root.FullName, "Testing", "Duck.Testing.AppHost", "Duck.Testing.AppHost.csproj"), arguments);
+                    Assert.NotNull(environment);
+                    var cliHome = environment["DOTNET_CLI_HOME"]!;
+                    ownedRoot = Path.GetDirectoryName(cliHome);
+                    Assert.Equal("0", environment["DOTNET_GENERATE_ASPNET_CERTIFICATE"]);
+                    foreach (var name in new[] { "DOTNET_CLI_HOME", "NUGET_PACKAGES", "NUGET_HTTP_CACHE_PATH", "TMP", "TEMP", "TMPDIR" })
+                        Assert.StartsWith(ownedRoot!, environment[name]!, StringComparison.Ordinal);
+                    Assert.Empty(Directory.EnumerateFileSystemEntries(environment["NUGET_PACKAGES"]!));
+                    Assert.Empty(Directory.EnumerateFileSystemEntries(environment["NUGET_HTTP_CACHE_PATH"]!));
+                    await File.WriteAllTextAsync(Path.Combine(environment["NUGET_PACKAGES"]!, "synthetic-restore.marker"), "owned");
+                }));
+
+            Assert.Contains("Docker Engine and builder isolation is unverified", error.Message);
+            Assert.Contains("stopped before Docker inspection", error.Message);
+            Assert.Equal(1, calls);
+            Assert.NotNull(ownedRoot);
+            Assert.False(Directory.Exists(ownedRoot));
+            Assert.Equal("shared cache must remain untouched", await File.ReadAllTextAsync(outsideSentinel));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+            outside.Delete(recursive: true);
+            if (ownedRoot is not null && Directory.Exists(ownedRoot)) Directory.Delete(ownedRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task FreshCacheCmdSetsPerRunEnvironmentBeforeDotnetAndDeletesOnlyOwnedTempRoot()
+    {
+        var entrypoint = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "verify-fresh-dotnet-cache.cmd"));
+        var launch = entrypoint.IndexOf("dotnet run --file scripts/start-duck-simulation.cs", StringComparison.OrdinalIgnoreCase);
+        Assert.True(launch >= 0);
+        var runCommand = entrypoint[launch..].Split(["\r\n", "\n"], StringSplitOptions.None)[0];
+        var noCache = runCommand.IndexOf("--no-cache", StringComparison.Ordinal);
+        var disableBuildServers = runCommand.IndexOf("--disable-build-servers", StringComparison.Ordinal);
+        var appArguments = runCommand.IndexOf(" -- --windows-match-diagnostic", StringComparison.Ordinal);
+        Assert.True(noCache >= 0 && disableBuildServers > noCache && appArguments > disableBuildServers,
+            "File-based dotnet run options must come before the application argument separator.");
+        foreach (var variable in new[] { "DOTNET_CLI_HOME", "NUGET_PACKAGES", "NUGET_HTTP_CACHE_PATH", "TEMP", "TMP", "TMPDIR", "DOTNET_GENERATE_ASPNET_CERTIFICATE" })
+        {
+            var assignment = entrypoint.IndexOf($"set \"{variable}=", StringComparison.OrdinalIgnoreCase);
+            Assert.True(assignment >= 0 && assignment < launch, $"{variable} must be set before the first dotnet process.");
+            if (variable == "DOTNET_GENERATE_ASPNET_CERTIFICATE")
+                Assert.Contains("=0\"", entrypoint[assignment..launch], StringComparison.OrdinalIgnoreCase);
+            else
+                Assert.Contains("%cacheRoot%", entrypoint[assignment..launch], StringComparison.OrdinalIgnoreCase);
+        }
+
+        Assert.Contains("--fresh-cache-verification", entrypoint, StringComparison.Ordinal);
+        Assert.Contains("--clear-docker-cache", entrypoint, StringComparison.Ordinal);
+        Assert.Contains("set \"DOTNET_GENERATE_ASPNET_CERTIFICATE=0\"", entrypoint, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(".duck-cache-owner", entrypoint, StringComparison.Ordinal);
+        Assert.DoesNotContain("dev-certs", entrypoint, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("rmdir /s /q \"%cacheRoot%\"", entrypoint, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("rmdir /s /q \"%repoRoot%\"", entrypoint, StringComparison.OrdinalIgnoreCase);
+        var removals = entrypoint.Split('\n').Where(line => line.TrimStart().StartsWith("rmdir ", StringComparison.OrdinalIgnoreCase)).ToArray();
+        Assert.Equal(2, removals.Length);
+        Assert.All(removals, line => Assert.Contains("\"%cacheRoot%\"", line, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task FreshCacheDockerCleanupRequiresPlanConsentAndUsesOnlyBoundedCommands()
+    {
+        var images = ConfiguredFreshCacheImages();
+        var initial = SafeFreshCacheSnapshot(images);
+        var currentImages = initial.Images;
+        var commands = new List<string[]>();
+        var prompts = new List<string>();
+        var confirmations = new Queue<string?>(["NO ACTIVE BUILDS", "CLEAR engine-1"]);
+
+        async Task<Launcher.FreshCacheDockerCleanup.Snapshot> ReadSnapshot() =>
+            await Task.FromResult(initial with { Images = currentImages });
+        async Task<(int ExitCode, string Stdout, string Stderr)> RunDocker(string[] args)
+        {
+            commands.Add(args);
+            if (args.Length == 3 && args[0] == "image" && args[1] == "rm")
+                currentImages = currentImages.Select(image => image.Reference == args[2] ? image with { ImageId = null } : image).ToArray();
+            return (0, string.Empty, string.Empty);
+        }
+        Task<string?> Confirm(string prompt, string expected)
+        {
+            prompts.Add(prompt + " :: " + expected);
+            return Task.FromResult(confirmations.Dequeue());
+        }
+
+        var plan = await Launcher.FreshCacheDockerCleanup.ClearAsync(images, ReadSnapshot, RunDocker, Confirm, _ => { });
+
+        Assert.Equal("engine-1234", plan.EngineId);
+        Assert.Equal("default", plan.BuilderName);
+        Assert.Equal(11, plan.CacheRecordCount);
+        Assert.Equal(11, plan.CacheBytes);
+        Assert.Equal(2, prompts.Count);
+        Assert.Equal(6, commands.Count);
+        Assert.Equal(5, commands.Take(5).Count(command => command.Length == 3 && command[0] == "image" && command[1] == "rm"));
+        Assert.All(commands.Take(5), command => Assert.DoesNotContain("--force", command, StringComparer.OrdinalIgnoreCase));
+        Assert.Equal(["buildx", "prune", "--all", "--builder", "default", "--force"], commands[^1]);
+        Assert.DoesNotContain(commands, command => command.Any(value => value.Contains("volume", StringComparison.OrdinalIgnoreCase) ||
+            value.Contains("container", StringComparison.OrdinalIgnoreCase) || value.Contains("system", StringComparison.OrdinalIgnoreCase)));
+        Assert.All(currentImages, image => Assert.Null(image.ImageId));
+    }
+
+    [Theory]
+    [InlineData("containers")]
+    [InlineData("active-local-build")]
+    [InlineData("active-cache-record")]
+    [InlineData("wrong-engine")]
+    [InlineData("wrong-builder")]
+    public async Task FreshCacheDockerCleanupStopsBeforeMutationWhenPreflightIsUnsafe(string failure)
+    {
+        var images = ConfiguredFreshCacheImages();
+        var snapshot = failure switch
+        {
+            "containers" => SafeFreshCacheSnapshot(images) with { Containers = ["other-stack"] },
+            "active-local-build" => SafeFreshCacheSnapshot(images) with { LocalDockerProcesses = 1 },
+            "active-cache-record" => SafeFreshCacheSnapshot(images) with
+            {
+                CacheRecords = [new("in-use-cache", Reclaimable: false, Bytes: 100)]
+            },
+            "wrong-engine" => SafeFreshCacheSnapshot(images) with { Context = "default" },
+            "wrong-builder" => SafeFreshCacheSnapshot(images) with { BuilderEndpoint = "other-engine" },
+            _ => throw new ArgumentOutOfRangeException(nameof(failure))
+        };
+        var mutations = new List<string[]>();
+        var confirmations = 0;
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Launcher.FreshCacheDockerCleanup.ClearAsync(
+            images, () => Task.FromResult(snapshot), args =>
+            {
+                mutations.Add(args);
+                return Task.FromResult((0, string.Empty, string.Empty));
+            },
+            (_, _) => { confirmations++; return Task.FromResult<string?>("CLEAR"); }, _ => { }));
+
+        Assert.Contains("Cache cleanup refused", error.Message);
+        Assert.Empty(mutations);
+        Assert.Equal(0, confirmations);
+    }
+
+    [Fact]
+    public async Task FreshCacheDockerCleanupDeclineAndChangedSnapshotLeaveAllTargetsUntouched()
+    {
+        var images = ConfiguredFreshCacheImages();
+        var initial = SafeFreshCacheSnapshot(images);
+        var mutations = new List<string[]>();
+        var declined = await Assert.ThrowsAsync<InvalidOperationException>(() => Launcher.FreshCacheDockerCleanup.ClearAsync(
+            images, () => Task.FromResult(initial), args =>
+            {
+                mutations.Add(args);
+                return Task.FromResult((0, string.Empty, string.Empty));
+            }, (_, _) => Task.FromResult<string?>(null), _ => { }));
+        Assert.Contains("cancelled before deletion", declined.Message);
+        Assert.Empty(mutations);
+
+        var reads = 0;
+        var changed = await Assert.ThrowsAsync<InvalidOperationException>(() => Launcher.FreshCacheDockerCleanup.ClearAsync(
+            images, () => Task.FromResult(++reads == 1 ? initial : initial with { EngineId = "engine-changed" }), args =>
+            {
+                mutations.Add(args);
+                return Task.FromResult((0, string.Empty, string.Empty));
+            }, (_, expected) => Task.FromResult<string?>(expected), _ => { }));
+        Assert.Contains("changed after approval", changed.Message);
+        Assert.Empty(mutations);
+    }
+
+    private static IReadOnlyList<FixedMatchDocker.FixedImage> ConfiguredFreshCacheImages() =>
+        FixedMatchDocker.CreateConfiguredTagImages(new FixedMatchDocker.ImageSettings("latest", "latest", "scenario-develop", "latest"));
+
+    private static Launcher.FreshCacheDockerCleanup.Snapshot SafeFreshCacheSnapshot(IReadOnlyList<FixedMatchDocker.FixedImage> images) =>
+        new(FixedMatchDocker.DockerContext, "engine-1234", "Docker Desktop", "linux", "amd64", "default", "docker",
+            FixedMatchDocker.DockerContext, [], 0,
+            Enumerable.Range(1, 11).Select(index => new Launcher.FreshCacheDockerCleanup.BuildCacheRecord($"cache-{index}", true, 1)).ToArray(),
+            images.Select((image, index) => new Launcher.FreshCacheDockerCleanup.TargetImage(image.Reference, $"sha256:synthetic-{index + 1}")).ToArray());
 
     [Fact]
     public void MatchCleanCheckoutAllowsOnlyVerifiedUninitializedFixedProtoGitlinks()
