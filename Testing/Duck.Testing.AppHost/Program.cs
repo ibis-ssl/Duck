@@ -1080,7 +1080,7 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         services.GetRequiredService<ILogger<WindowsDevelopmentUdpTransfer>>()));
     if (windowsMatchDirectory is not null)
     {
-        WindowsDevelopmentMatchInputs.AddVisionViewer(stack, builder);
+        WindowsDevelopmentMatchInputs.AddVisionViewer(stack, builder, windowsMatchDirectory);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var preflight = await WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, identityExpectedEngineId!,
             new DockerComposeCommandRunner(), deadline.Token, prepareWindowsMatchInputs);

@@ -3564,7 +3564,7 @@ internal static class FixedMatchDocker
     internal const string Cm4Tag = "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a";
     internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d";
     internal const string GameControllerTag = "3.20.3";
-    internal const string VisionViewerReference = "robocupssl/ssl-vision-client:latest";
+    internal const string VisionViewerReference = "ghcr.io/ibis-ssl/ssl-vision-client:develop";
     internal const string DockerContext = "desktop-linux";
     internal const string GameControllerReference = "robocupssl/ssl-game-controller:3.20.3";
     internal const string Cm4HelperBuilderReference = "ghcr.io/ibis-ssl/crane@sha256:db6ab99009f98003c2f078e5d0820004a8e726c7a293965e7022ecfdb1bb2a49";

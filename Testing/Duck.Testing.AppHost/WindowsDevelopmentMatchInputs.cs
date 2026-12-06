@@ -58,14 +58,25 @@ internal static class WindowsDevelopmentMatchInputs
     internal const string VisionViewerEndpoint = "vision-viewer-http";
     internal const int VisionViewerPort = 18082;
 
-    internal static void AddVisionViewer(ComposeSimulationStack stack, IDistributedApplicationBuilder builder)
+    internal static void AddVisionViewer(ComposeSimulationStack stack, IDistributedApplicationBuilder builder,
+        string fixtureDirectory)
     {
+        var configPath = Path.Combine(fixtureDirectory, "ibis-vision-viewer.json");
+        // Match traffic uses different ports from the viewer's defaults.
+        // Keep optional automatic simulator controls disabled.
+        File.WriteAllText(configPath, JsonSerializer.Serialize(new
+        {
+            visionPort = 10020,
+            trackedPort = 11010,
+            refereePort = 11003,
+            simAddress = "127.0.0.1",
+            autoBallPlacementEnabled = false,
+            autoCenterAfterGoalEnabled = false,
+        }));
         var view = stack.AddService(builder, VisionViewerService, VisionViewerService,
             FixedMatchDocker.VisionViewerReference,
-            command: ["-address", $":{VisionViewerPort}",
-                "-visionAddress", "224.5.23.2:10020",
-                "-refereeAddress", "224.5.23.1:11003",
-                "-trackedAddress", "224.5.23.2:11010"],
+            command: ["-address", $":{VisionViewerPort}"],
+            mounts: [new ComposeBindMount(configPath, "/config.json", ReadOnly: true)],
             endpoints: [new ComposeServiceEndpoint(VisionViewerEndpoint, VisionViewerPort, ProtocolType.Tcp)]);
         stack.AddPublishedEndpoint(view, VisionViewerEndpoint, VisionViewerPort, ProtocolType.Tcp);
     }

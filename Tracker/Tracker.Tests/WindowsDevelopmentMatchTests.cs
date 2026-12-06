@@ -20,16 +20,32 @@ public sealed class WindowsDevelopmentMatchTests
             "docker", WindowsDevelopmentMatchInputs.DockerContext);
         stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:test", isOwner: true);
 
-        WindowsDevelopmentMatchInputs.AddVisionViewer(stack, builder);
+        var output = Directory.CreateTempSubdirectory("duck-ibis-viewer-");
+        try
+        {
+            VerifyVisionViewer(stack, builder, output.FullName);
+        }
+        finally { output.Delete(recursive: true); }
+    }
+
+    private static void VerifyVisionViewer(ComposeSimulationStack stack, IDistributedApplicationBuilder builder,
+        string fixtureDirectory)
+    {
+        WindowsDevelopmentMatchInputs.AddVisionViewer(stack, builder, fixtureDirectory);
 
         var service = Assert.Single(stack.Services, item => item.ServiceName == "vision-viewer");
-        Assert.Equal("robocupssl/ssl-vision-client:latest", service.Image);
+        Assert.Equal("ghcr.io/ibis-ssl/ssl-vision-client:develop", service.Image);
         Assert.True(service.SharesOwnerNamespace);
         var manifest = stack.RenderYaml();
         Assert.Contains("127.0.0.1::18082/tcp", manifest, StringComparison.Ordinal);
-        Assert.Contains("224.5.23.2:10020", manifest, StringComparison.Ordinal);
-        Assert.Contains("224.5.23.2:11010", manifest, StringComparison.Ordinal);
-        Assert.Contains("224.5.23.1:11003", manifest, StringComparison.Ordinal);
+        Assert.Contains("target: \"/config.json\"\n        read_only: true", manifest, StringComparison.Ordinal);
+        Assert.DoesNotContain("-visionAddress", manifest, StringComparison.Ordinal);
+        using var config = JsonDocument.Parse(File.ReadAllText(Path.Combine(fixtureDirectory, "ibis-vision-viewer.json")));
+        Assert.Equal(10020, config.RootElement.GetProperty("visionPort").GetInt32());
+        Assert.Equal(11010, config.RootElement.GetProperty("trackedPort").GetInt32());
+        Assert.Equal(11003, config.RootElement.GetProperty("refereePort").GetInt32());
+        Assert.False(config.RootElement.GetProperty("autoBallPlacementEnabled").GetBoolean());
+        Assert.False(config.RootElement.GetProperty("autoCenterAfterGoalEnabled").GetBoolean());
     }
 
     [Fact]
@@ -81,7 +97,7 @@ public sealed class WindowsDevelopmentMatchTests
             stack.AddService(builder, "crane", "crane", "ghcr.io/ibis-ssl/crane:fixed");
             stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", image: null,
                 buildContext: dockerfileDirectory);
-            WindowsDevelopmentMatchInputs.AddVisionViewer(stack, builder);
+            WindowsDevelopmentMatchInputs.AddVisionViewer(stack, builder, temporary.FullName);
             var runner = new ImageInspectionRunner(SimulatorReference, SimulatorDefaultImageId, SimulatorPlatformImageId);
 
             var preflight = await WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, "engine-id", runner,
@@ -89,7 +105,7 @@ public sealed class WindowsDevelopmentMatchTests
 
             Assert.Equal(6, preflight.Images.Count);
             var viewer = Assert.Single(preflight.Images, image => image.Service == "vision-viewer");
-            Assert.Equal("robocupssl/ssl-vision-client:latest", viewer.Reference);
+            Assert.Equal("ghcr.io/ibis-ssl/ssl-vision-client:develop", viewer.Reference);
             Assert.Equal(2, runner.Calls.Count(call => call[^1] == viewer.Reference));
 
             var simulator = Assert.Single(preflight.Images, image => image.Service == "simulator");
