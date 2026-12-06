@@ -132,7 +132,9 @@ export DUCK_ASPIRE_STACK_ID="$stack_id"
 export DUCK_ASPIRE_FIXTURE_MANIFEST="$manifest_path"
 ```
 
-起動から全資源の準備完了、所有者と識別子の確認、受入試験、所有資源の後始末まで、CIと同じ順序で行います。準備が完了してから、[CI の全体受入試験の手順](.github/workflows/dotnet-test.yml#L584)に沿って実行します。比較用の `comparison` は `RunAspireFullStackAcceptance=true` を使います。試合用の `match` は同じ手順ではなく、[試合の確認手順](Testing/README.md#windows-の試合を自動確認)に記した別の確認経路を使います。
+起動から全資源の準備完了、所有者と識別子の確認、受入試験、所有資源の後始末まで、CIと同じ順序で行います。準備が完了してから、[CI の全体受入試験の手順](.github/workflows/dotnet-test.yml#L584)に沿って実行します。比較用の `comparison` は `RunAspireFullStackAcceptance=true` を使います。
+
+試合を Linux の CI で最後まで進める場合は、[フル試合 CI の手順](Testing/README.md#L133)に従い、`mode=match` と `require_full_match=true` を指定します。[Windows の試合を自動確認する手順](Testing/README.md#windows-の試合を自動確認)は別の確認です。
 
 ## リポジトリの構成
 
