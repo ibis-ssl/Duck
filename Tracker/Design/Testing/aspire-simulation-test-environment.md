@@ -381,13 +381,15 @@ AppHost は通常の比較起動で生成した実行IDが安全な単一値で�
 
 ## 準備完了、依存、停止
 
-コンテナの開始は通信準備完了ではない。simulatorを先に起動可能にし、その受信者を同時に動かす。Duck／DebugHostの受信を simulator の起動条件にしない。比較追跡器は simulator と Game Controller の準備を待つ。DebugHost の起動を三つの追跡結果受信の後にせず、起動後の比較準備確認で三者の別 識別子 と同じ有限窓内の新しい パケット を要求する。
+AppHost は資源を登録し、DCP は資源状態を AppHost へ通知します。AppHost 内の Aspire `ResourceHealthCheckService` が登録済み HealthCheck を呼び、準備条件を判定します。資源の開始状態とサービスの通信準備完了は別の条件です。
 
-RefereeDriver は内部 API に接続し、API の状態と11003の審判情報を照合する。
+起動依存は処理開始の順を定めます。`WaitForStart` は相手資源の開始を待ち、`WaitFor` は相手の HealthCheck が準備完了を返すまで待ちます。障害後の自動再起動は保証しません。資源登録、停止、回収は DCP が管理し、AppHost の HealthCheck は準備状態を判定します。
 
-`GameControllerVisionOnly` 構成で `Testing:IdentityControl:DesktopBridgeEnabled=true` を選択した場合、Game Controller は Duck の実行開始だけを待ち（`WaitForStart`）、健康状態の成立までは待たない。Duck の診断識別子が未確定な間は `/health/vision` が準備未完了となり、健康状態待ちにすると Game Controller と RefereeDriver の起動前に依存が止まるためである。RefereeDriver は Game Controller の実行開始を待って起動し、その後の Game Controller API状態と審判情報の照合によって準備判定を行う。ブリッジを有効にしない従来経路では、Game Controller の Duck 健康状態待ちは変更しない。Docker Desktop での実機受入が未成立の間、起動依存の修正を通信や準備完了の実証として扱わない。
+標準構成では Duck は Simulator の開始を `WaitForStart` で待ちます。Duck 自身の準備判定は独立しています。比較構成では追跡器が Simulator と Game Controller の準備完了を `WaitFor` で待ち、DebugHost は追跡器の起動後に自身の `/health/comparison` で比較準備を判定します。DebugHost を追跡結果受信後まで起動待ちにすると、受信開始を待つ循環依存になるためです。`GameControllerVisionOnly` でデスクトップブリッジを有効にすると、Game Controller は Duck の開始だけを `WaitForStart` で待ちます。Duck の識別引き渡しが未確定な間 `/health/vision` は未準備のため、HealthCheck 完了を依存にすると Game Controller と RefereeDriver の起動が止まります。RefereeDriver は Game Controller の開始後に起動し、API 状態と審判情報を照合して準備を判定します。その他のモード別依存、選択条件、判定結果は[準備判定と停止・回収の詳細](aspire-apphost-readiness.md)を参照してください。
 
-各資源の準備確認はブリッジ内で採取した診断を HTTP で DCP／AppHostへ伝える。ホストの旧起動管理で動く `VisionServiceReadiness`、`TrackerPacketReadinessMonitor`、`GameControllerReadinessMonitor` の マルチキャスト受信を残さない。診断の期限切れ、復号失敗、対象IDの変更では準備未完了へ戻す。`WaitFor` は開始順を定め、障害後の自動再起動を保証しない。
+実装では[標準資源の Duck 起動依存](https://github.com/ibis-ssl/Duck/blob/f71a597f7aa7ed95dc97415bb76a6a5f182b8174/Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs#L221-L223)、[比較追跡器の準備依存](https://github.com/ibis-ssl/Duck/blob/f71a597f7aa7ed95dc97415bb76a6a5f182b8174/Testing/Duck.Testing.AppHost/Program.cs#L1244-L1263)、[DebugHost の開始依存と比較 HealthCheck](https://github.com/ibis-ssl/Duck/blob/f71a597f7aa7ed95dc97415bb76a6a5f182b8174/Testing/Duck.Testing.AppHost/Program.cs#L1322-L1327)を設定します。
+
+各資源の準備確認は役割別の方法を使います。旧ホスト起動管理のマルチキャスト監視は引き継ぎません。期限切れ、復号失敗、対象 ID の変更では準備未完了とします。Docker Desktop の実機受入が未成立の間、依存関係の設定を通信や準備完了の実証として扱いません。
 
 ```mermaid
 sequenceDiagram
@@ -396,28 +398,37 @@ sequenceDiagram
  participant DCP as Windows DCP
  participant Engine as Docker Desktop Engine
  participant Sim as simulator / ブリッジ
- participant Receivers as Duck・比較追跡器・DebugHost / ブリッジ
+ participant Duck as Duck / ブリッジ
+ participant Trackers as 比較追跡器 / ブリッジ
+ participant Debug as DebugHost / ブリッジ
  participant GC as Game Controller / ブリッジ
  participant Ref as RefereeDriver / ブリッジ
  Note over User,Ref: 移行後の管理・通信経路。実機未受入。
  User-->>App: 選択資源を起動
  App-->>DCP: 全コンテナと接続先のモデル
  DCP-->>Engine: 同じ実行ネットワークで作成・監視
- Engine-->>Sim: 起動
- Engine-->>Receivers: 起動して受信を開始
- Engine-->>GC: 起動
+ Engine-->>Sim: Simulator 起動
+ Engine-->>GC: Game Controller 起動
+ Engine-->>Duck: Simulator の開始後に Duck 起動
+ Engine-->>Trackers: Simulator と Game Controller の準備完了後に追跡器起動
+ Engine-->>Debug: 追跡器の開始後に DebugHost 起動
  Engine-->>Ref: 起動
- Note over Sim,Receivers: 開始と通信準備を分け、受信待ちの循環依存を作らない
- Sim-->>Receivers: 10020 / 同じ視覚検出
- Receivers-->>GC: 11010 / 追跡情報
- Receivers-->>App: 各資源自身の限定 HTTP 受信・復号診断
+ Note over Sim,Duck: Duck は WaitForStart(Simulator)。相手の開始だけを待ち、Duck 自身の HealthCheck は別に判定
+ Note over Sim,Trackers: 比較追跡器は WaitFor(Simulator, Game Controller)。両方の HealthCheck が準備完了になるまで開始を待つ
+ Note over Trackers,Debug: DebugHost は WaitForStart(追跡器)。起動後、自身の /health/comparison で比較準備を判定
+ Sim-->>Duck: 10020 / 視覚データ
+ Sim-->>Trackers: 10020 / 同じ視覚検出
+ Trackers-->>GC: 11010 / 追跡情報
+ Duck-->>App: Duck 自身の準備診断
+ Trackers-->>App: 追跡器自身の準備診断
+ Debug-->>App: /health/comparison
  Ref-->>App: 自身の GET /health/referee / 内部39110
  App-->>User: Dashboard に GC と DebugHost の localhost URL
  User-->>GC: 127.0.0.1 動的 TCP 経由の UI / API 操作
  Ref-->>GC: 内部 WebSocket /api/control / 観測・明示制御
  GC-->>Ref: API 状態と内部 11003 審判情報
  Ref-->>App: 同じ状態遷移を確認した証跡
- User-->>Receivers: localhost TCP 経由の比較画面・CaptureOn / Off
+ User-->>Debug: localhost TCP 経由の比較画面・CaptureOn / Off
  User-->>App: 停止・取消
  App-->>DCP: 所有資源だけ停止
  DCP-->>Engine: 所有 ID を照合して停止・削除
