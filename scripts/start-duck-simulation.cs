@@ -2320,8 +2320,8 @@ static class Launcher
                               --windows-match-diagnostic     Diagnose one Windows RuntimeHost match
                               --prepare-missing              Acquire missing configured image tags with the Windows match diagnostic
                               --auto-prepare-missing         Opt in to acquire and start with missing configured tags without a prompt (Windows match diagnostic only)
-                              --fresh-cache-verification     Restore/build in a disposable .NET/NuGet area, then stop before Docker (requires Windows diagnostic + auto-prepare)
-                              --clear-docker-cache           After a fresh-cache plan and two explicit confirmations, clear only configured match tags and selected Buildx cache; then pull and verify tags
+                              --fresh-cache-verification     Restore/build in disposable .NET/NuGet areas, then stop before Docker mutation or startup (requires Windows diagnostic + auto-prepare)
+                              --clear-docker-cache           Show a bounded fresh-cache cleanup plan; stop because shared Buildx exclusivity cannot be verified safely
                               --half-seconds N               Windows match half seconds (1-148, default 45)
                               --persistent [--stack-id ID]   Keep the Docker RuntimeHost stack after exit
                               --stop-persistent --stack-id ID
@@ -2372,9 +2372,8 @@ static class Launcher
         if (clearDockerCache)
         {
             var dockerCommandRunner = runDocker;
-            var cleanupConfirmation = confirmCleanup;
-            if (dockerCommandRunner is null || cleanupConfirmation is null)
-                throw new InvalidOperationException("Docker cache cleanup requires an interactive confirmation path and a fakeable Docker command runner.");
+            if (dockerCommandRunner is null)
+                throw new InvalidOperationException("Docker cache plan requires a fakeable Docker command runner.");
             Action<string> reportLine = report ?? Console.WriteLine;
             FixedMatchDocker.RunCommand dockerRun = command => dockerCommandRunner(command);
             var settings = FixedMatchDocker.ResolveLauncherImageSettings(root,
@@ -2382,26 +2381,11 @@ static class Launcher
                     .Select(entry => new KeyValuePair<string, string?>((string)entry.Key, (string?)entry.Value)),
                 standardMatch: false, allowTagOverrides: true);
             var images = FixedMatchDocker.CreateConfiguredTagImages(settings);
-            var cleanupPlan = await FreshCacheDockerCleanup.ClearAsync(images,
-                () => FreshCacheDockerCleanup.ReadSnapshotAsync(images, dockerRun), dockerCommandRunner, cleanupConfirmation,
+            await FreshCacheDockerCleanup.ShowPlanAsync(images,
+                () => FreshCacheDockerCleanup.ReadSnapshotAsync(images, dockerRun), dockerCommandRunner, confirmCleanup,
                 reportLine);
-            var attemptId = Guid.NewGuid();
-            var launchId = $"cache-verification-{DateTime.UtcNow:yyyyMMddTHHmmssfffZ}-{attemptId:N}";
-            var artifactDirectory = Path.Combine(root, "artifacts", "duck-simulation", launchId);
-            Directory.CreateDirectory(artifactDirectory);
-            var journal = new FixedMatchDocker.AcquisitionDiagnosticJournal(
-                Path.Combine(artifactDirectory, $"fixed-input-acquisition-{launchId}.jsonl"), attemptId, launchId, launchId);
-            var afterCleanup = await FixedMatchDocker.InspectAsync(dockerRun, images: images, useConfiguredTags: true);
-            if (afterCleanup.Present.Length != 0 || afterCleanup.Missing.Length != images.Count)
-                throw new InvalidOperationException("Configured match tags were not all absent after the approved cleanup; automatic acquisition was not attempted.");
-            await FixedMatchDocker.AcquireAsync(dockerRun, afterCleanup, images: images, attemptId: attemptId,
-                recordDiagnostic: journal.Record, useConfiguredTags: true);
-            var afterPull = await FixedMatchDocker.InspectAsync(dockerRun, afterCleanup.EngineId, images,
-                useConfiguredTags: true);
-            if (afterPull.Missing.Length != 0 || afterPull.Present.Length != images.Count)
-                throw new InvalidOperationException($"Automatic acquisition ended without verified tags. See '{journal.FilePath}'.");
-            reportLine($"Approved cache cleanup and automatic acquisition verified {images.Count} configured tags on engine {cleanupPlan.EngineId}; evidence: {journal.FilePath}. AppHost startup remains skipped by this verification mode.");
-            return 0;
+            throw new InvalidOperationException(
+                "Fresh .NET/NuGet restore and build completed and the bounded Docker cleanup plan was displayed. Shared-builder exclusivity cannot be verified, so this check stopped before image removal, Buildx prune, reinspection, acquisition, or AppHost startup.");
         }
         throw new InvalidOperationException(
             "Fresh .NET/NuGet restore and build completed. Docker Engine and builder isolation is unverified, so this check stopped before Docker inspection, image acquisition/deletion, or AppHost startup.");
@@ -2414,23 +2398,27 @@ static class Launcher
         private readonly string ownerToken;
         private bool disposed;
 
-        private FreshDotnetCacheWorkspace(DirectoryInfo directory)
+        private FreshDotnetCacheWorkspace(DirectoryInfo directory, string token)
         {
             Root = Path.GetFullPath(directory.FullName);
-            ownerToken = Guid.NewGuid().ToString("N");
+            ownerToken = token;
             File.WriteAllText(Path.Combine(Root, OwnerFileName), ownerToken, new UTF8Encoding(false));
             CliHomePath = Path.Combine(Root, "cli-home");
             NugetPackagesPath = Path.Combine(Root, "nuget-packages");
             NugetHttpCachePath = Path.Combine(Root, "nuget-http-cache");
+            NugetPluginsCachePath = Path.Combine(Root, "nuget-plugins-cache");
+            NugetScratchPath = Path.Combine(Root, "nuget-scratch");
             TempPath = Path.Combine(Root, "tmp");
             ArtifactsPath = Path.Combine(Root, "artifacts");
-            foreach (var path in new[] { CliHomePath, NugetPackagesPath, NugetHttpCachePath, TempPath, ArtifactsPath })
+            foreach (var path in new[] { CliHomePath, NugetPackagesPath, NugetHttpCachePath, NugetPluginsCachePath, NugetScratchPath, TempPath, ArtifactsPath })
                 Directory.CreateDirectory(path);
             ProcessEnvironment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
             {
                 ["DOTNET_CLI_HOME"] = CliHomePath,
                 ["NUGET_PACKAGES"] = NugetPackagesPath,
                 ["NUGET_HTTP_CACHE_PATH"] = NugetHttpCachePath,
+                ["NUGET_PLUGINS_CACHE_PATH"] = NugetPluginsCachePath,
+                ["NUGET_SCRATCH"] = NugetScratchPath,
                 ["TEMP"] = TempPath,
                 ["TMP"] = TempPath,
                 ["TMPDIR"] = TempPath,
@@ -2443,6 +2431,8 @@ static class Launcher
         internal string CliHomePath { get; }
         internal string NugetPackagesPath { get; }
         internal string NugetHttpCachePath { get; }
+        internal string NugetPluginsCachePath { get; }
+        internal string NugetScratchPath { get; }
         internal string TempPath { get; }
         internal string ArtifactsPath { get; }
         internal IReadOnlyDictionary<string, string?> ProcessEnvironment { get; }
@@ -2450,10 +2440,11 @@ static class Launcher
         internal static FreshDotnetCacheWorkspace Create()
         {
             var directory = Directory.CreateTempSubdirectory("duck-dotnet-cache-verification-");
-            try { return new(directory); }
+            var token = Guid.NewGuid().ToString("N");
+            try { return new(directory, token); }
             catch
             {
-                if (Directory.Exists(directory.FullName)) directory.Delete(recursive: true);
+                TryDeleteOwnedRoot(directory.FullName, token, message => Console.Error.WriteLine(message));
                 throw;
             }
         }
@@ -2462,17 +2453,61 @@ static class Launcher
         {
             if (disposed) return;
             disposed = true;
-            var directory = new DirectoryInfo(Root);
-            if (!directory.Exists) return;
-            if ((directory.Attributes & FileAttributes.ReparsePoint) != 0 ||
-                !File.Exists(Path.Combine(Root, OwnerFileName)) ||
-                !string.Equals(File.ReadAllText(Path.Combine(Root, OwnerFileName)), ownerToken, StringComparison.Ordinal))
-                throw new IOException("Refused to remove the .NET cache path because its ownership marker or directory identity changed.");
-            directory.Delete(recursive: true);
+            TryDeleteOwnedRoot(Root, ownerToken, message => Console.Error.WriteLine(message));
+        }
+
+        internal static bool TryDeleteOwnedRoot(string root, string ownerToken, Action<string> report)
+        {
+            try
+            {
+                var fullRoot = Path.GetFullPath(root);
+                var tempRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
+                var parent = Path.GetDirectoryName(fullRoot);
+                var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                if (parent is null || !string.Equals(Path.TrimEndingDirectorySeparator(parent), tempRoot, comparison))
+                    return Refuse("Refused temporary-cache cleanup: path is not a direct child of the system temp directory.");
+                if (!HasNoReparsePoints(fullRoot))
+                    return Refuse("Refused temporary-cache cleanup: a path component is missing, inaccessible, or a reparse point.");
+                var marker = Path.Combine(fullRoot, OwnerFileName);
+                if (!File.Exists(marker) || (File.GetAttributes(marker) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
+                    string.IsNullOrEmpty(ownerToken) || !string.Equals(File.ReadAllText(marker), ownerToken, StringComparison.Ordinal))
+                    return Refuse($"Left temporary-cache directory '{fullRoot}' because its ownership marker could not be proven.");
+                Directory.Delete(fullRoot, recursive: true);
+                return true;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                return Refuse($"Left temporary-cache directory '{root}' because safe ownership/boundary verification or cleanup failed ({exception.GetType().Name}).");
+            }
+
+            bool Refuse(string reason) { report(reason); return false; }
+        }
+
+        private static bool HasNoReparsePoints(string fullRoot)
+        {
+            var current = Path.GetPathRoot(fullRoot);
+            if (current is null) return false;
+            foreach (var component in fullRoot[current.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+            {
+                current = Path.Combine(current, component);
+                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return false;
+            }
+            var pending = new Stack<string>();
+            pending.Push(fullRoot);
+            while (pending.Count > 0)
+            {
+                foreach (var entry in Directory.EnumerateFileSystemEntries(pending.Pop()))
+                {
+                    var attributes = File.GetAttributes(entry);
+                    if ((attributes & FileAttributes.ReparsePoint) != 0) return false;
+                    if ((attributes & FileAttributes.Directory) != 0) pending.Push(entry);
+                }
+            }
+            return true;
         }
     }
 
-    /// <summary>Preflights and clears only the five configured match references and the selected Buildx cache.</summary>
+    /// <summary>Displays a bounded cleanup plan; shared Buildx exclusivity cannot be proven automatically, so mutations stay disabled.</summary>
     internal static class FreshCacheDockerCleanup
     {
         internal sealed record BuildCacheRecord(string Id, bool Reclaimable, long Bytes);
@@ -2481,7 +2516,7 @@ static class Launcher
             string Architecture, string BuilderName, string BuilderDriver, string BuilderEndpoint,
             string[] Containers, int LocalDockerProcesses, BuildCacheRecord[] CacheRecords, TargetImage[] Images);
         internal sealed record Plan(string EngineId, string BuilderName, string[] ReferencesToRemove,
-            TargetImage[] Images, int CacheRecordCount, long CacheBytes, string ConfirmationToken);
+            TargetImage[] Images, int CacheRecordCount, long CacheBytes);
 
         internal static Plan CreatePlan(Snapshot snapshot, IReadOnlyList<FixedMatchDocker.FixedImage> expectedImages)
         {
@@ -2493,10 +2528,6 @@ static class Launcher
             if (string.IsNullOrWhiteSpace(snapshot.BuilderName) || snapshot.BuilderDriver != "docker" ||
                 snapshot.BuilderEndpoint != snapshot.Context)
                 throw new InvalidOperationException("Cache cleanup refused: selected Buildx builder is not bound to the inspected Docker engine.");
-            if (snapshot.Containers.Length != 0)
-                throw new InvalidOperationException("Cache cleanup refused: containers exist on the selected engine; another stack may be using its images.");
-            if (snapshot.LocalDockerProcesses != 0 || snapshot.CacheRecords.Any(record => !record.Reclaimable))
-                throw new InvalidOperationException("Cache cleanup refused: a Docker command or an in-use Buildx cache record is present.");
             if (snapshot.CacheRecords.Any(record => string.IsNullOrWhiteSpace(record.Id) || record.Bytes < 0) ||
                 snapshot.CacheRecords.Select(record => record.Id).Distinct(StringComparer.Ordinal).Count() != snapshot.CacheRecords.Length)
                 throw new InvalidOperationException("Cache cleanup refused: Buildx cache inventory is incomplete or ambiguous.");
@@ -2509,63 +2540,41 @@ static class Launcher
                 snapshot.Images.Any(image => image.ImageId is { Length: 0 }))
                 throw new InvalidOperationException("Cache cleanup refused: image inventory is not exactly the four configured match tags plus the published transfer base.");
 
-            var engineToken = snapshot.EngineId[..Math.Min(8, snapshot.EngineId.Length)];
             return new(snapshot.EngineId, snapshot.BuilderName,
                 snapshot.Images.Where(image => image.ImageId is not null).Select(image => image.Reference).ToArray(),
-                snapshot.Images, snapshot.CacheRecords.Length, snapshot.CacheRecords.Sum(record => record.Bytes), $"CLEAR {engineToken}");
+                snapshot.Images, snapshot.CacheRecords.Length, snapshot.CacheRecords.Sum(record => record.Bytes));
         }
 
-        internal static async Task<Plan> ClearAsync(IReadOnlyList<FixedMatchDocker.FixedImage> expectedImages,
+        internal static async Task<Plan> ShowPlanAsync(IReadOnlyList<FixedMatchDocker.FixedImage> expectedImages,
             Func<Task<Snapshot>> readSnapshot,
             Func<string[], Task<(int ExitCode, string Stdout, string Stderr)>> runDocker,
-            Func<string, string, Task<string?>> confirm,
+            Func<string, string, Task<string?>>? confirm,
             Action<string> report)
         {
             ArgumentNullException.ThrowIfNull(readSnapshot);
             ArgumentNullException.ThrowIfNull(runDocker);
-            ArgumentNullException.ThrowIfNull(confirm);
             ArgumentNullException.ThrowIfNull(report);
 
             var initial = await readSnapshot();
             var plan = CreatePlan(initial, expectedImages);
-            report($"Docker cleanup plan: context={initial.Context}; engine={plan.EngineId}; builder={plan.BuilderName} ({initial.BuilderDriver}); containers=0; build-cache-records={plan.CacheRecordCount}; reclaimable-bytes={plan.CacheBytes}.");
+            report($"Docker cleanup plan: context={initial.Context}; engine={plan.EngineId}; builder={plan.BuilderName} ({initial.BuilderDriver}); containers={initial.Containers.Length}; local-docker-processes={initial.LocalDockerProcesses}; build-cache-records={plan.CacheRecordCount}; build-cache-bytes={plan.CacheBytes}.");
             foreach (var target in plan.Images)
                 report($"  image {target.Reference}: {(target.ImageId is null ? "already absent" : target.ImageId)}");
-            report("No force image removal, container/volume deletion, system prune, or builder removal is in this plan.");
-
-            if (!string.Equals(await confirm("Confirm no local or remote Docker builds are active.", "NO ACTIVE BUILDS"),
-                    "NO ACTIVE BUILDS", StringComparison.Ordinal))
-                throw new InvalidOperationException("Cache cleanup cancelled before deletion because active-build status was not confirmed.");
-            if (!string.Equals(await confirm("Confirm this exact per-run cleanup plan.", plan.ConfirmationToken),
-                    plan.ConfirmationToken, StringComparison.Ordinal))
-                throw new InvalidOperationException("Cache cleanup cancelled before deletion; no Docker images or cache records were changed.");
-
-            var approved = await readSnapshot();
-            if (!SameSnapshot(initial, approved))
-                throw new InvalidOperationException("Cache cleanup stopped before deletion because engine, builder, image, container, activity, or cache state changed after approval.");
-
-            var removedReferences = new HashSet<string>(StringComparer.Ordinal);
+            report("Would remove only listed tags with: docker image rm --no-prune <reference>; no force flag.");
             foreach (var target in plan.Images.Where(image => image.ImageId is not null))
-            {
-                var current = await readSnapshot();
-                if (!MatchesExpectedAfterTagRemovals(initial, current, removedReferences))
-                    throw new InvalidOperationException("Cache cleanup stopped before the next image because the inspected state changed.");
-                var result = await runDocker(["image", "rm", target.Reference]);
-                if (result.ExitCode != 0)
-                    throw new InvalidOperationException($"Non-force removal of configured image reference '{target.Reference}' failed; cleanup stopped without attempting later targets.");
-                removedReferences.Add(target.Reference);
-            }
-
-            var beforeCachePrune = await readSnapshot();
-            if (!MatchesExpectedAfterTagRemovals(initial, beforeCachePrune, removedReferences) ||
-                beforeCachePrune.Images.Any(image => image.ImageId is not null))
-                throw new InvalidOperationException("Cache cleanup stopped before Buildx prune because target tags remain or the safety snapshot changed.");
-
-            var prune = await runDocker(["buildx", "prune", "--all", "--builder", plan.BuilderName, "--force"]);
-            if (prune.ExitCode != 0)
-                throw new InvalidOperationException("Selected Buildx cache prune failed after the approved exact-tag removals.");
+                report($"  planned command: docker image rm --no-prune {target.Reference}");
+            report("Automatic image removal and shared-builder prune are disabled: Buildx activity/exclusive ownership cannot be verified safely. Use a dedicated isolated engine/builder or an externally managed, verifiable exclusive lease.");
+            // Retained only as fakeable seams so regression tests can assert neither is ever invoked.
+            _ = runDocker;
+            _ = confirm;
             return plan;
         }
+
+        internal static string[] CreateNoPruneRemovalArguments(string reference) => ["image", "rm", "--no-prune", reference];
+
+        internal static async Task<FixedMatchDocker.Inspection> InspectOnApprovedEngineAsync(
+            FixedMatchDocker.RunCommand run, string approvedEngineId, IReadOnlyList<FixedMatchDocker.FixedImage> images) =>
+            await FixedMatchDocker.InspectAsync(run, approvedEngineId, images, useConfiguredTags: true);
 
         internal static async Task<Snapshot> ReadSnapshotAsync(IReadOnlyList<FixedMatchDocker.FixedImage> images,
             FixedMatchDocker.RunCommand run)

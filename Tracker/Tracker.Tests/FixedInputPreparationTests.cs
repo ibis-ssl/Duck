@@ -75,10 +75,12 @@ public sealed class FixedInputPreparationTests
                     var cliHome = environment["DOTNET_CLI_HOME"]!;
                     ownedRoot = Path.GetDirectoryName(cliHome);
                     Assert.Equal("0", environment["DOTNET_GENERATE_ASPNET_CERTIFICATE"]);
-                    foreach (var name in new[] { "DOTNET_CLI_HOME", "NUGET_PACKAGES", "NUGET_HTTP_CACHE_PATH", "TMP", "TEMP", "TMPDIR" })
+                    foreach (var name in new[] { "DOTNET_CLI_HOME", "NUGET_PACKAGES", "NUGET_HTTP_CACHE_PATH", "NUGET_PLUGINS_CACHE_PATH", "NUGET_SCRATCH", "TMP", "TEMP", "TMPDIR" })
                         Assert.StartsWith(ownedRoot!, environment[name]!, StringComparison.Ordinal);
                     Assert.Empty(Directory.EnumerateFileSystemEntries(environment["NUGET_PACKAGES"]!));
                     Assert.Empty(Directory.EnumerateFileSystemEntries(environment["NUGET_HTTP_CACHE_PATH"]!));
+                    Assert.Empty(Directory.EnumerateFileSystemEntries(environment["NUGET_PLUGINS_CACHE_PATH"]!));
+                    Assert.Empty(Directory.EnumerateFileSystemEntries(environment["NUGET_SCRATCH"]!));
                     await File.WriteAllTextAsync(Path.Combine(environment["NUGET_PACKAGES"]!, "synthetic-restore.marker"), "owned");
                 }));
 
@@ -109,7 +111,7 @@ public sealed class FixedInputPreparationTests
         var appArguments = runCommand.IndexOf(" -- --windows-match-diagnostic", StringComparison.Ordinal);
         Assert.True(noCache >= 0 && disableBuildServers > noCache && appArguments > disableBuildServers,
             "File-based dotnet run options must come before the application argument separator.");
-        foreach (var variable in new[] { "DOTNET_CLI_HOME", "NUGET_PACKAGES", "NUGET_HTTP_CACHE_PATH", "TEMP", "TMP", "TMPDIR", "DOTNET_GENERATE_ASPNET_CERTIFICATE" })
+        foreach (var variable in new[] { "DOTNET_CLI_HOME", "NUGET_PACKAGES", "NUGET_HTTP_CACHE_PATH", "NUGET_PLUGINS_CACHE_PATH", "NUGET_SCRATCH", "TEMP", "TMP", "TMPDIR", "DOTNET_GENERATE_ASPNET_CERTIFICATE" })
         {
             var assignment = entrypoint.IndexOf($"set \"{variable}=", StringComparison.OrdinalIgnoreCase);
             Assert.True(assignment >= 0 && assignment < launch, $"{variable} must be set before the first dotnet process.");
@@ -124,71 +126,53 @@ public sealed class FixedInputPreparationTests
         Assert.Contains("set \"DOTNET_GENERATE_ASPNET_CERTIFICATE=0\"", entrypoint, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(".duck-cache-owner", entrypoint, StringComparison.Ordinal);
         Assert.DoesNotContain("dev-certs", entrypoint, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("rmdir /s /q \"%cacheRoot%\"", entrypoint, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("if /i not \"%cleanupFull%\"==\"%tempFull%\\%ownerToken%\" goto ownershipLost", entrypoint, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("if not \"%observedOwner%\"==\"%ownerToken%\" goto ownershipLost", entrypoint, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("call :verifyPathNoReparse \"%cleanupFull%\"", entrypoint, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("dir /a:l /s /b", entrypoint, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("NUGET_PLUGINS_CACHE_PATH", entrypoint, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("NUGET_SCRATCH", entrypoint, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("rmdir /s /q \"%repoRoot%\"", entrypoint, StringComparison.OrdinalIgnoreCase);
         var removals = entrypoint.Split('\n').Where(line => line.TrimStart().StartsWith("rmdir ", StringComparison.OrdinalIgnoreCase)).ToArray();
-        Assert.Equal(2, removals.Length);
-        Assert.All(removals, line => Assert.Contains("\"%cacheRoot%\"", line, StringComparison.OrdinalIgnoreCase));
+        Assert.Single(removals);
+        Assert.Contains("\"%cleanupFull%\"", removals[0], StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
-    public async Task FreshCacheDockerCleanupRequiresPlanConsentAndUsesOnlyBoundedCommands()
+    public async Task FreshCacheDockerCleanupDisplaysPlanAndNeverMutatesSharedEngineOrBuilder()
     {
         var images = ConfiguredFreshCacheImages();
         var initial = SafeFreshCacheSnapshot(images);
-        var currentImages = initial.Images;
         var commands = new List<string[]>();
         var prompts = new List<string>();
-        var confirmations = new Queue<string?>(["NO ACTIVE BUILDS", "CLEAR engine-1"]);
+        var report = new List<string>();
 
-        async Task<Launcher.FreshCacheDockerCleanup.Snapshot> ReadSnapshot() =>
-            await Task.FromResult(initial with { Images = currentImages });
-        async Task<(int ExitCode, string Stdout, string Stderr)> RunDocker(string[] args)
-        {
-            commands.Add(args);
-            if (args.Length == 3 && args[0] == "image" && args[1] == "rm")
-                currentImages = currentImages.Select(image => image.Reference == args[2] ? image with { ImageId = null } : image).ToArray();
-            return (0, string.Empty, string.Empty);
-        }
-        Task<string?> Confirm(string prompt, string expected)
-        {
-            prompts.Add(prompt + " :: " + expected);
-            return Task.FromResult(confirmations.Dequeue());
-        }
+        Task<string?> Confirm(string prompt, string expected) { prompts.Add(prompt + " :: " + expected); return Task.FromResult<string?>(expected); }
 
-        var plan = await Launcher.FreshCacheDockerCleanup.ClearAsync(images, ReadSnapshot, RunDocker, Confirm, _ => { });
+        var plan = await Launcher.FreshCacheDockerCleanup.ShowPlanAsync(images, () => Task.FromResult(initial),
+            args => { commands.Add(args); return Task.FromResult((0, string.Empty, string.Empty)); }, Confirm, report.Add);
 
         Assert.Equal("engine-1234", plan.EngineId);
         Assert.Equal("default", plan.BuilderName);
         Assert.Equal(11, plan.CacheRecordCount);
         Assert.Equal(11, plan.CacheBytes);
-        Assert.Equal(2, prompts.Count);
-        Assert.Equal(6, commands.Count);
-        Assert.Equal(5, commands.Take(5).Count(command => command.Length == 3 && command[0] == "image" && command[1] == "rm"));
-        Assert.All(commands.Take(5), command => Assert.DoesNotContain("--force", command, StringComparer.OrdinalIgnoreCase));
-        Assert.Equal(["buildx", "prune", "--all", "--builder", "default", "--force"], commands[^1]);
-        Assert.DoesNotContain(commands, command => command.Any(value => value.Contains("volume", StringComparison.OrdinalIgnoreCase) ||
-            value.Contains("container", StringComparison.OrdinalIgnoreCase) || value.Contains("system", StringComparison.OrdinalIgnoreCase)));
-        Assert.All(currentImages, image => Assert.Null(image.ImageId));
+        Assert.Empty(prompts);
+        Assert.Empty(commands);
+        Assert.Contains(report, line => line.Contains("shared-builder prune are disabled", StringComparison.Ordinal));
+        foreach (var target in plan.Images.Where(image => image.ImageId is not null))
+            Assert.Equal(["image", "rm", "--no-prune", target.Reference],
+                Launcher.FreshCacheDockerCleanup.CreateNoPruneRemovalArguments(target.Reference));
+        Assert.DoesNotContain(report, line => line.Contains("--force", StringComparison.OrdinalIgnoreCase));
     }
 
     [Theory]
-    [InlineData("containers")]
-    [InlineData("active-local-build")]
-    [InlineData("active-cache-record")]
     [InlineData("wrong-engine")]
     [InlineData("wrong-builder")]
-    public async Task FreshCacheDockerCleanupStopsBeforeMutationWhenPreflightIsUnsafe(string failure)
+    public async Task FreshCacheDockerCleanupStillRejectsUnverifiedEngineOrBuilder(string failure)
     {
         var images = ConfiguredFreshCacheImages();
         var snapshot = failure switch
         {
-            "containers" => SafeFreshCacheSnapshot(images) with { Containers = ["other-stack"] },
-            "active-local-build" => SafeFreshCacheSnapshot(images) with { LocalDockerProcesses = 1 },
-            "active-cache-record" => SafeFreshCacheSnapshot(images) with
-            {
-                CacheRecords = [new("in-use-cache", Reclaimable: false, Bytes: 100)]
-            },
             "wrong-engine" => SafeFreshCacheSnapshot(images) with { Context = "default" },
             "wrong-builder" => SafeFreshCacheSnapshot(images) with { BuilderEndpoint = "other-engine" },
             _ => throw new ArgumentOutOfRangeException(nameof(failure))
@@ -196,7 +180,7 @@ public sealed class FixedInputPreparationTests
         var mutations = new List<string[]>();
         var confirmations = 0;
 
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Launcher.FreshCacheDockerCleanup.ClearAsync(
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Launcher.FreshCacheDockerCleanup.ShowPlanAsync(
             images, () => Task.FromResult(snapshot), args =>
             {
                 mutations.Add(args);
@@ -210,29 +194,70 @@ public sealed class FixedInputPreparationTests
     }
 
     [Fact]
-    public async Task FreshCacheDockerCleanupDeclineAndChangedSnapshotLeaveAllTargetsUntouched()
+    public async Task FreshCacheDockerCleanupDoesNotTreatProcessOrCacheSnapshotsAsExclusiveLease()
     {
         var images = ConfiguredFreshCacheImages();
         var initial = SafeFreshCacheSnapshot(images);
         var mutations = new List<string[]>();
-        var declined = await Assert.ThrowsAsync<InvalidOperationException>(() => Launcher.FreshCacheDockerCleanup.ClearAsync(
-            images, () => Task.FromResult(initial), args =>
-            {
-                mutations.Add(args);
-                return Task.FromResult((0, string.Empty, string.Empty));
-            }, (_, _) => Task.FromResult<string?>(null), _ => { }));
-        Assert.Contains("cancelled before deletion", declined.Message);
+        var report = new List<string>();
+        var snapshot = initial with { LocalDockerProcesses = 0, Containers = [], CacheRecords = initial.CacheRecords.Select(record => record with { Reclaimable = true }).ToArray() };
+        await Launcher.FreshCacheDockerCleanup.ShowPlanAsync(images, () => Task.FromResult(snapshot), args =>
+        {
+            mutations.Add(args);
+            return Task.FromResult((0, string.Empty, string.Empty));
+        }, (_, _) => Task.FromResult<string?>("confirm"), report.Add);
+        Assert.Contains(report, line => line.Contains("exclusive ownership cannot be verified safely", StringComparison.Ordinal));
         Assert.Empty(mutations);
+    }
 
-        var reads = 0;
-        var changed = await Assert.ThrowsAsync<InvalidOperationException>(() => Launcher.FreshCacheDockerCleanup.ClearAsync(
-            images, () => Task.FromResult(++reads == 1 ? initial : initial with { EngineId = "engine-changed" }), args =>
+    [Fact]
+    public async Task CacheVerificationPinsInspectionToApprovedEngineAndRejectsSwitchBeforeImageInspectOrPull()
+    {
+        var images = ConfiguredFreshCacheImages();
+        var approvedPlan = Launcher.FreshCacheDockerCleanup.CreatePlan(SafeFreshCacheSnapshot(images), images);
+        // Model Engine A cleanup completing, then Docker context switching to B before reinspection.
+        var calls = new List<string[]>();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Launcher.FreshCacheDockerCleanup.InspectOnApprovedEngineAsync(args =>
             {
-                mutations.Add(args);
-                return Task.FromResult((0, string.Empty, string.Empty));
-            }, (_, expected) => Task.FromResult<string?>(expected), _ => { }));
-        Assert.Contains("changed after approval", changed.Message);
-        Assert.Empty(mutations);
+                calls.Add(args);
+                return Task.FromResult((0, "engine-B|linux|amd64|27.0|Docker Desktop", string.Empty));
+            }, approvedPlan.EngineId, images));
+        Assert.Contains("original Docker Desktop", error.Message);
+        Assert.Single(calls);
+        Assert.Equal(["info", "--format", "{{.ID}}|{{.OSType}}|{{.Architecture}}|{{.ServerVersion}}|{{.OperatingSystem}}"], calls[0]);
+        Assert.DoesNotContain(calls, command => command.Contains("pull", StringComparer.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void FreshDotnetCacheDeletionRequiresBoundaryAndMatchingOwnerMarker()
+    {
+        var reports = new List<string>();
+        var outside = Directory.CreateTempSubdirectory("duck-cache-owner-check-");
+        var marker = Path.Combine(outside.FullName, ".duck-cache-owner");
+        File.WriteAllText(marker, "owner-a");
+        var unmarked = Directory.CreateTempSubdirectory("duck-cache-unmarked-check-");
+        var parent = Directory.CreateTempSubdirectory("duck-cache-boundary-check-");
+        var nestedPath = Path.Combine(parent.FullName, "nested");
+        Directory.CreateDirectory(nestedPath);
+        File.WriteAllText(Path.Combine(nestedPath, ".duck-cache-owner"), "owner-d");
+        try
+        {
+            Assert.False(Launcher.FreshDotnetCacheWorkspace.TryDeleteOwnedRoot(outside.FullName, "owner-b", reports.Add));
+            Assert.False(Launcher.FreshDotnetCacheWorkspace.TryDeleteOwnedRoot(unmarked.FullName, "owner-c", reports.Add));
+            Assert.False(Launcher.FreshDotnetCacheWorkspace.TryDeleteOwnedRoot(nestedPath, "owner-d", reports.Add));
+            Assert.True(Directory.Exists(outside.FullName));
+            Assert.True(Directory.Exists(unmarked.FullName));
+            Assert.True(Directory.Exists(nestedPath));
+            Assert.Contains(reports, report => report.Contains("ownership marker could not be proven", StringComparison.Ordinal));
+            Assert.Contains(reports, report => report.Contains("not a direct child", StringComparison.Ordinal));
+        }
+        finally
+        {
+            outside.Delete(recursive: true);
+            unmarked.Delete(recursive: true);
+            parent.Delete(recursive: true);
+        }
     }
 
     private static IReadOnlyList<FixedMatchDocker.FixedImage> ConfiguredFreshCacheImages() =>
