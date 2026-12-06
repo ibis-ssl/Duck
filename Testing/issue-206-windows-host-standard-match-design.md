@@ -30,12 +30,15 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-windows-match
 
 受入側は各試行の計画行で「短縮」または「通常尺」を選ぶ。起動側はその選択を同じ `RunId` の実行設定として解決し、Game Controller 設定と `MatchController__MaximumDuration` の実効値を保存する。選択用 CLI 引数名は設計しておらず、追加の引数が実装済みとは扱わない。
 
-起動時は選択した尺の明示設定を AppHost に渡し、同じ正規キーに対応する継承環境値より優先する。AppHost を直接起動した場合、通常尺と矛盾する試合継続上限は試合資源の起動前に拒否する。
+| 確認項目 | 短縮 | 通常尺 |
+| --- | --- | --- |
+| 前後半 | 各45秒。両半が自然に満了する。 | 各300秒。両半が自然に満了する。 |
+| ハーフタイム | 選択した固定入力の実効値を読み戻して記録する。値は仮定しない。 | 0秒。 |
+| 試合継続上限 | 実効値を記録する。 | 30分。 |
+| 正規終了 | 記録した休憩と正規の段階遷移を経て `POST_GAME` になる。手動停止、段階飛ばし、時計の書換え、上限による途中終了は不合格。 | 時計満了、休憩0秒、正規遷移、`POST_GAME` の証拠をすべて満たし、30分以内に完走する。 |
+| AppHost 直接起動の矛盾 | 通常尺と矛盾する継続上限は試合資源の起動前に拒否する。 | 通常尺と矛盾する継続上限は試合資源の起動前に拒否する。 |
 
-| 計画で選ぶ尺 | 実行ごとの Game Controller 設定 | 試合継続上限 | その設定での合格条件 |
-| --- | --- | --- | --- |
-| 短縮 | `game.normal.half-duration: 45s`。`game.normal.half-time-duration` は選択した固定入力の実効値を読み戻して記録し、値を仮定しない。 | `MatchController__MaximumDuration` の実効値を記録する。 | 両半が45秒から自然に0へ満了し、記録値どおりの休憩と正規の段階遷移を経て `POST_GAME` になる。手動停止、段階飛ばし、時計の書換え、上限による途中終了は不合格。 |
-| 通常尺 | `game.normal.half-duration: 300s`、`game.normal.half-time-duration: 0s`。 | `MatchController__MaximumDuration: 00:30:00`。 | 「通常尺の終了判定」の時計満了・休憩0秒・正規遷移と `POST_GAME` の証拠をすべて満たし、30分以内に完走する。 |
+設定先のキーは Game Controller の `game.normal.half-duration` と `game.normal.half-time-duration`、および `MatchController__MaximumDuration`。起動時は選択尺の明示設定を AppHost に渡し、同じ正規キーに対応する継承環境値より優先する。
 
 受入計画の尺選択は試行単位で行い、3回の短縮試行の後に通常尺を1回選ぶ。実装では Game Controller の共通雛形を RunId 専用に複製し、延長・準備時間・元の雛形は変更しない。設定と試合証拠は `artifacts/duck-simulation/<StackId>/<RunId>/` に置き、排他的に新規作成する。同じ保存先があれば起動を止める。Game Controller の `/config/ssl-game-controller.yaml` は読み取り専用で接続し、初期状態・実行設定・継続上限を同一実行に結び付ける。
 
