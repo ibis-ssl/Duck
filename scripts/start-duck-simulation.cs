@@ -77,7 +77,7 @@ static class Launcher
                 FixedMatchDocker.ImageSettings? settings = null;
                 async Task<(int, string, string)> RunDocker(string[] arguments) =>
                     await CaptureAsync(docker, ["--context", FixedMatchDocker.DockerContext, .. arguments], root, null);
-                async Task<MatchPreparationPlan> InspectPlan()
+                async Task<MatchPreparationPlan> InspectPlan(FixedMatchDocker.AcquisitionStage inspectionStage)
                 {
                     settings = FixedMatchDocker.ResolveLauncherImageSettings(root,
                         Environment.GetEnvironmentVariables().Cast<System.Collections.DictionaryEntry>()
@@ -88,14 +88,14 @@ static class Launcher
                         FixedMatchDocker.VerifyTransferDockerfile(Path.Combine(root, TransferProjectDirectory));
                     var activeContext = await CaptureAsync(docker, ["context", "show"], root, null);
                     if (activeContext.ExitCode != 0 || activeContext.Stdout.Trim() != FixedMatchDocker.DockerContext)
-                        throw new FixedMatchDocker.AcquisitionFailureException(FixedMatchDocker.AcquisitionStage.InitialInspection,
+                        throw new FixedMatchDocker.AcquisitionFailureException(inspectionStage,
                             FixedMatchDocker.AcquisitionReasonCode.DockerCommandFailed,
                             $"Select Docker Desktop '{FixedMatchDocker.DockerContext}' and retry. ReasonCode=DockerCommandFailed.");
                     return new(protoPlan.MissingStores.ToArray(),
                         await FixedMatchDocker.InspectAsync(RunDocker, images: options.StandardMatch
                             ? FixedCm4TransportHelper.GetPreparationImages(root)
                             : FixedMatchDocker.FixedImages,
-                            requirePlatformReferences: options.StandardMatch))
+                            requirePlatformReferences: options.StandardMatch, failureStage: inspectionStage))
                     { LocalWorkingCopies = protoPlan.LocalWorkingCopies.ToArray() };
                 }
 
@@ -471,7 +471,16 @@ static class Launcher
         }
     }
 
-    internal static async Task<string> PrepareMatchInputsWithDiagnosticsAsync(Func<Task<MatchPreparationPlan>> inspect,
+    internal static Task<string> PrepareMatchInputsWithDiagnosticsAsync(Func<Task<MatchPreparationPlan>> inspect,
+        Func<MatchPreparationPlan, Task> prepareProto,
+        Func<FixedMatchDocker.Inspection, Guid, Action<FixedMatchDocker.AcquisitionDiagnostic>?, Task> acquireDocker,
+        Func<bool> isInputRedirected, Func<string?> readLine, Action<string> writeLine,
+        Action<FixedMatchDocker.AcquisitionDiagnostic>? diagnostic = null, bool standardMatch = false,
+        Guid? attemptId = null) => PrepareMatchInputsWithDiagnosticsAsync(_ => inspect(), prepareProto, acquireDocker,
+            isInputRedirected, readLine, writeLine, diagnostic, standardMatch, attemptId);
+
+    internal static async Task<string> PrepareMatchInputsWithDiagnosticsAsync(
+        Func<FixedMatchDocker.AcquisitionStage, Task<MatchPreparationPlan>> inspect,
         Func<MatchPreparationPlan, Task> prepareProto,
         Func<FixedMatchDocker.Inspection, Guid, Action<FixedMatchDocker.AcquisitionDiagnostic>?, Task> acquireDocker,
         Func<bool> isInputRedirected, Func<string?> readLine, Action<string> writeLine,
@@ -482,10 +491,31 @@ static class Launcher
         FixedMatchDocker.AcquisitionDiagnostic? lastFailedDiagnostic = null;
         void RecordDiagnostic(FixedMatchDocker.AcquisitionDiagnostic item)
         {
-            if (item.Outcome == FixedMatchDocker.AcquisitionOutcome.AcquisitionFailed ||
+            if (item.Outcome is FixedMatchDocker.AcquisitionOutcome.AcquisitionFailed or FixedMatchDocker.AcquisitionOutcome.InspectionFailed ||
                 (lastFailedDiagnostic is null && item.Outcome == FixedMatchDocker.AcquisitionOutcome.RejectedBeforeAcquisition))
                 lastFailedDiagnostic = item;
             diagnostic?.Invoke(item);
+        }
+
+        async Task<MatchPreparationPlan> InspectAt(FixedMatchDocker.AcquisitionStage inspectionStage)
+        {
+            RecordDiagnostic(FixedMatchDocker.CreateDiagnostic(currentAttemptId, inspectionStage,
+                FixedMatchDocker.AcquisitionOutcome.InspectionStarted));
+            try
+            {
+                var inspected = await inspect(inspectionStage);
+                RecordDiagnostic(FixedMatchDocker.CreateDiagnostic(currentAttemptId, inspectionStage,
+                    FixedMatchDocker.AcquisitionOutcome.InspectionCompleted));
+                return inspected;
+            }
+            catch (Exception ex)
+            {
+                var reasonCode = ex is FixedMatchDocker.AcquisitionFailureException failure
+                    ? failure.ReasonCode : ReasonCodeFor(inspectionStage);
+                RecordDiagnostic(FixedMatchDocker.CreateDiagnostic(currentAttemptId, inspectionStage,
+                    FixedMatchDocker.AcquisitionOutcome.InspectionFailed, reasonCode));
+                throw;
+            }
         }
 
         RecordDiagnostic(FixedMatchDocker.CreateDiagnostic(currentAttemptId, FixedMatchDocker.AcquisitionStage.Attempt,
@@ -495,7 +525,7 @@ static class Launcher
         var acquisitionStarted = false;
         try
         {
-            plan = await ConfirmMatchPreparationAsync(inspect, isInputRedirected, readLine, writeLine, standardMatch,
+            plan = await ConfirmMatchPreparationAsync(InspectAt, isInputRedirected, readLine, writeLine, standardMatch,
                 currentAttemptId, RecordDiagnostic, nextStage => stage = nextStage);
             stage = FixedMatchDocker.AcquisitionStage.ProtoPreparation;
             if (plan.Proto.Length > 0 || plan.LocalWorkingCopies.Length > 0)
@@ -505,7 +535,7 @@ static class Launcher
                 // Proto preparation and Docker acquisition are separate side effects. Re-read both plans
                 // at this boundary so a change observed after Proto preparation cannot start an image pull.
                 stage = FixedMatchDocker.AcquisitionStage.PreAcquisitionCheck;
-                var beforeDockerAcquisition = await inspect();
+                var beforeDockerAcquisition = await InspectAt(FixedMatchDocker.AcquisitionStage.PreAcquisitionCheck);
                 if (beforeDockerAcquisition.Proto.Length != 0 || beforeDockerAcquisition.LocalWorkingCopies.Length != 0 ||
                     !SameDockerPreparationPlan(plan.Docker, beforeDockerAcquisition.Docker))
                     throw new InvalidOperationException("Proto or Docker inputs changed before Docker acquisition. No Docker images were acquired. Rerun interactively to review the current plan.");
@@ -516,7 +546,7 @@ static class Launcher
             if (plan.Proto.Length > 0 || plan.LocalWorkingCopies.Length > 0 || plan.Docker.Missing.Length > 0)
             {
                 stage = FixedMatchDocker.AcquisitionStage.FinalInspection;
-                var final = await inspect();
+                var final = await InspectAt(FixedMatchDocker.AcquisitionStage.FinalInspection);
                 if (final.Proto.Length != 0 || final.LocalWorkingCopies.Length != 0 || final.Docker.Missing.Length != 0 || final.Docker.Engine != plan.Docker.Engine ||
                     !FixedMatchDocker.MatchesApprovedReferences(plan.Docker, final.Docker, plan.Docker.Missing.Length))
                     throw new InvalidOperationException("Fixed Proto or Docker inputs changed or are missing after preparation. Check the remaining inputs and rerun interactively.");
@@ -551,7 +581,8 @@ static class Launcher
     };
 
     private static async Task<MatchPreparationPlan> ConfirmMatchPreparationAsync(
-        Func<Task<MatchPreparationPlan>> inspect, Func<bool> isInputRedirected, Func<string?> readLine, Action<string> writeLine,
+        Func<FixedMatchDocker.AcquisitionStage, Task<MatchPreparationPlan>> inspect,
+        Func<bool> isInputRedirected, Func<string?> readLine, Action<string> writeLine,
         bool standardMatch, Guid attemptId, Action<FixedMatchDocker.AcquisitionDiagnostic>? diagnostic,
         Action<FixedMatchDocker.AcquisitionStage> setStage)
     {
@@ -562,7 +593,7 @@ static class Launcher
         MatchPreparationPlan plan;
         try
         {
-            plan = await inspect();
+            plan = await inspect(FixedMatchDocker.AcquisitionStage.InitialInspection);
         }
         catch (FixedMatchDocker.AcquisitionFailureException)
         {
@@ -572,7 +603,7 @@ static class Launcher
         {
             setStage(FixedMatchDocker.AcquisitionStage.InspectionRecheck);
             MatchPreparationPlan current;
-            current = await inspect();
+            current = await inspect(FixedMatchDocker.AcquisitionStage.InspectionRecheck);
             if (!SameMatchPreparationPlan(plan, current))
                 throw new InvalidOperationException($"The complete preparation plan changed during read-only inspection. No inputs have been acquired. {retry}");
             RecordCacheReused(current.Docker, attemptId, diagnostic);
@@ -600,7 +631,7 @@ static class Launcher
                 throw new InvalidOperationException($"{(answer is null ? "Confirmation input ended." : "Preparation was declined.")} {retry}");
 
             setStage(FixedMatchDocker.AcquisitionStage.InspectionRecheck);
-            var approvedPlan = await inspect();
+            var approvedPlan = await inspect(FixedMatchDocker.AcquisitionStage.InspectionRecheck);
             if (SameMatchPreparationPlan(plan, approvedPlan))
                 return approvedPlan;
             throw new FixedMatchDocker.AcquisitionFailureException(FixedMatchDocker.AcquisitionStage.Approval,
@@ -2780,7 +2811,9 @@ internal static class FixedMatchDocker
 
     internal static AcquisitionOutcome ClassifyPullOutput(string stdout, string stderr)
     {
-        var lines = (stdout + "\n" + stderr).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+        // Docker progress on stderr is not a stable transfer record. Only accept the known stdout format.
+        _ = stderr;
+        var lines = stdout.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
             .Select(line => line.Trim()).ToArray();
         var upToDate = lines.Any(line => line.Contains("Image is up to date", StringComparison.OrdinalIgnoreCase));
         var layers = new Dictionary<string, (bool AlreadyExists, bool PullComplete, bool TransferredBytes)>(StringComparer.OrdinalIgnoreCase);
@@ -2796,7 +2829,7 @@ internal static class FixedMatchDocker
                 case "Already exists": state.AlreadyExists = true; break;
                 case "Pull complete": state.PullComplete = true; break;
                 case "Downloading":
-                    if (decimal.TryParse(match.Groups["downloaded"].Value, System.Globalization.NumberStyles.AllowDecimalPoint,
+                    if (match.Groups["unit"].Success && decimal.TryParse(match.Groups["downloaded"].Value, System.Globalization.NumberStyles.AllowDecimalPoint,
                             System.Globalization.CultureInfo.InvariantCulture, out var transferred) && transferred > 0)
                         state.TransferredBytes = true;
                     break;
@@ -2816,7 +2849,7 @@ internal static class FixedMatchDocker
     }
 
     private static readonly Regex PullLayerStatusPattern = new(
-        @"^(?<id>[0-9a-f]{12,64}):\s*(?<state>Already exists|Pull complete|Downloading)\s*(?<downloaded>[0-9]+(?:\.[0-9]+)?)?\s*(?:B|kB|MB|GB|KiB|MiB|GiB)?(?:\s*/.*)?$",
+        @"^(?<id>[0-9a-f]{12,64}):\s*(?<state>Already exists|Pull complete|Downloading)(?:\s+(?<downloaded>[0-9]+(?:\.[0-9]+)?)\s*(?<unit>B|kB|MB|GB|KiB|MiB|GiB))?(?:\s*/.*)?$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     // Keep the complete published recipe identical to the repository-pinned transfer recipe.
@@ -2852,7 +2885,7 @@ internal static class FixedMatchDocker
     }
     internal enum AcquisitionOutcome
     {
-        Started, AcquisitionStarted, NewlyAcquired, CacheReused, RejectedBeforeAcquisition,
+        Started, InspectionStarted, InspectionCompleted, InspectionFailed, AcquisitionStarted, NewlyAcquired, CacheReused, RejectedBeforeAcquisition,
         AcquisitionFailed, Unknown, Completed, Failed, StartupRequested, StartupCompleted, StartupFailed
     }
     internal enum AcquisitionReasonCode

@@ -652,6 +652,9 @@ public sealed class FixedInputPreparationTests
     [InlineData("0123456789ab: Already exists\nabcdef012345: Already exists\nStatus: Downloaded newer image", "", "CacheReused")]
     [InlineData("0123456789ab: Pull complete", "", "Unknown")]
     [InlineData("Warning: 0123456789ab: Pull complete", "", "Unknown")]
+    [InlineData("", "0123456789ab: Downloading 1.0MB/1.0MB\n0123456789ab: Pull complete", "Unknown")]
+    [InlineData("0123456789ab: Downloading 123/123\n0123456789ab: Pull complete", "", "Unknown")]
+    [InlineData("", "Status: Image is up to date for fixed/image:tag", "Unknown")]
     [InlineData("0123456789ab: Already exists\n0123456789ab: Pull complete", "", "CacheReused")]
     [InlineData("0123456789ab: Downloading 1.0MB/1.0MB\n0123456789ab: Pull complete", "", "NewlyAcquired")]
     [InlineData("0123456789ab: Downloading 0B/1.0MB\n0123456789ab: Pull complete", "", "Unknown")]
@@ -763,6 +766,67 @@ public sealed class FixedInputPreparationTests
             Assert.Contains("\"Outcome\":\"Completed\"", persisted, StringComparison.Ordinal);
             Assert.Contains("\"Outcome\":\"StartupRequested\"", persisted, StringComparison.Ordinal);
             Assert.Contains("\"Outcome\":\"StartupCompleted\"", persisted, StringComparison.Ordinal);
+        }
+        finally { temporary.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("InitialInspection", 0)]
+    [InlineData("PreAcquisitionCheck", 0)]
+    [InlineData("FinalInspection", 1)]
+    public async Task ProductionPreparationWiringPersistsEachInspectionStageAndRedactsDockerInfoFailure(
+        string failedStageName, int expectedPulls)
+    {
+        var failedStage = Enum.Parse<FixedMatchDocker.AcquisitionStage>(failedStageName);
+        var temporary = Directory.CreateTempSubdirectory("duck-fixed-stage-journal-");
+        try
+        {
+            var attemptId = Guid.NewGuid();
+            var journal = new FixedMatchDocker.AcquisitionDiagnosticJournal(
+                Path.Combine(temporary.FullName, "fixed-input-acquisition.jsonl"), attemptId,
+                "launch-stage-failure", "stack-stage-failure");
+            var runner = new FixedImageRunner(false, false, false,
+                pullOutput: "0123456789ab: Downloading 1.0MB/1.0MB\n0123456789ab: Pull complete");
+            const string secretStderr = "Authorization: Bearer stage-secret";
+
+            async Task<Launcher.MatchPreparationPlan> Inspect(FixedMatchDocker.AcquisitionStage stage)
+            {
+                async Task<(int ExitCode, string Stdout, string Stderr)> Run(string[] arguments)
+                {
+                    if (stage == failedStage && arguments.Contains("info") && !arguments.Contains("RegistryConfig"))
+                        return (1, "", secretStderr);
+                    return await runner.Run(arguments);
+                }
+
+                return new([], await FixedMatchDocker.InspectAsync(Run, failureStage: stage));
+            }
+
+            var failure = await Assert.ThrowsAsync<FixedMatchDocker.AcquisitionFailureException>(() =>
+                Launcher.PrepareMatchInputsWithDiagnosticsAsync(Inspect, _ => Task.CompletedTask,
+                    (plan, id, record) => FixedMatchDocker.AcquireAsync(runner.Run, plan,
+                        attemptId: id, recordDiagnostic: record),
+                    () => false, () => "OK", _ => { }, journal.Record, attemptId: attemptId));
+
+            Assert.DoesNotContain(secretStderr, failure.Message, StringComparison.Ordinal);
+            Assert.Equal(expectedPulls, runner.Pulls.Count);
+            var persisted = await File.ReadAllTextAsync(journal.FilePath);
+            Assert.DoesNotContain(secretStderr, persisted, StringComparison.Ordinal);
+            Assert.All(persisted.Split(Environment.NewLine).Where(line => !string.IsNullOrWhiteSpace(line)), line =>
+                Assert.Contains($"\"AttemptId\":\"{attemptId}\"", line, StringComparison.Ordinal));
+            Assert.Contains(persisted.Split(Environment.NewLine), line =>
+                line.Contains($"\"Stage\":\"{failedStage}\"", StringComparison.Ordinal) &&
+                line.Contains("\"Outcome\":\"InspectionFailed\"", StringComparison.Ordinal) &&
+                line.Contains("\"ReasonCode\":\"DockerCommandFailed\"", StringComparison.Ordinal));
+            Assert.Contains(persisted.Split(Environment.NewLine), line =>
+                line.Contains($"\"Stage\":\"{failedStage}\"", StringComparison.Ordinal) &&
+                line.Contains("\"Outcome\":\"Failed\"", StringComparison.Ordinal) &&
+                line.Contains("\"ReasonCode\":\"DockerCommandFailed\"", StringComparison.Ordinal));
+            if (failedStage == FixedMatchDocker.AcquisitionStage.FinalInspection)
+            {
+                Assert.Contains("\"Stage\":\"InitialInspection\",\"Service\":null,\"Reference\":null,\"Outcome\":\"InspectionCompleted\"", persisted, StringComparison.Ordinal);
+                Assert.Contains("\"Stage\":\"PreAcquisitionCheck\",\"Service\":null,\"Reference\":null,\"Outcome\":\"InspectionCompleted\"", persisted, StringComparison.Ordinal);
+                Assert.Contains("\"Outcome\":\"NewlyAcquired\"", persisted, StringComparison.Ordinal);
+            }
         }
         finally { temporary.Delete(recursive: true); }
     }
