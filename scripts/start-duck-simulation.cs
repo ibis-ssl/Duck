@@ -394,7 +394,8 @@ static class Launcher
         }
         finally
         {
-            freshCacheWorkspace?.Dispose();
+            freshCacheWorkspace?.ReportForParentCleanup(Console.Error.WriteLine,
+                "clean-cache launch ended");
         }
     }
 
@@ -2488,7 +2489,7 @@ static class Launcher
         }
     }
 
-    /// <summary>Restores/builds AppHost with disposable .NET/NuGet caches, then refuses to touch an unisolated Docker engine.</summary>
+    /// <summary>Restores/builds AppHost with an attempt-owned .NET/NuGet area, then refuses to touch an unisolated Docker engine.</summary>
     internal static async Task<int> RunFreshCacheVerificationAsync(string root, string dotnet,
         Func<string, string[], string, IReadOnlyDictionary<string, string?>?, string, Task> runChecked,
         bool clearDockerCache = false,
@@ -2515,15 +2516,23 @@ static class Launcher
             throw new InvalidOperationException(
                 "The read-only Docker cleanup plan was displayed. This path stopped without a .NET build, image removal, Buildx prune, acquisition, or AppHost startup.");
         }
-        using var workspace = FreshDotnetCacheWorkspace.Create();
-        var project = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "Duck.Testing.AppHost.csproj");
-        // CommonOptions expands --disable-build-servers to UseSharedCompilation=false and /nodeReuse:false,
-        // so a separate /nr:false would duplicate only the node-reuse part of that setting.
-        var args = new[] { "build", "--disable-build-servers", project, "--configuration", "Debug", "--artifacts-path", workspace.ArtifactsPath,
-            "-p:DuckHostRuntimeProfile=true", "-m:1" };
-        await runChecked(dotnet, args, root, workspace.ProcessEnvironment, "Restore and build AppHost with fresh .NET/NuGet caches");
-        throw new InvalidOperationException(
-            "Fresh .NET/NuGet restore and build completed. Docker Engine and builder isolation is unverified, so this check stopped before Docker inspection, image acquisition/deletion, or AppHost startup.");
+        var workspace = FreshDotnetCacheWorkspace.Create();
+        try
+        {
+            var project = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "Duck.Testing.AppHost.csproj");
+            // CommonOptions expands --disable-build-servers to UseSharedCompilation=false and /nodeReuse:false,
+            // so a separate /nr:false would duplicate only the node-reuse part of that setting.
+            var args = new[] { "build", "--disable-build-servers", project, "--configuration", "Debug", "--artifacts-path", workspace.ArtifactsPath,
+                "-p:DuckHostRuntimeProfile=true", "-m:1" };
+            await runChecked(dotnet, args, root, workspace.ProcessEnvironment, "Restore and build AppHost with fresh .NET/NuGet caches");
+            throw new InvalidOperationException(
+                "Fresh .NET/NuGet restore and build completed. Docker Engine and builder isolation is unverified, so this check stopped before Docker inspection, image acquisition/deletion, or AppHost startup.");
+        }
+        finally
+        {
+            workspace.ReportForParentCleanup(report ?? Console.Error.WriteLine,
+                "fresh-cache verification ended");
+        }
     }
 
     internal sealed record FreshCacheDockerSetup(string ConfigPath, string Endpoint, FixedMatchDocker.RunCommand Run);
@@ -2592,7 +2601,8 @@ static class Launcher
         }
         catch
         {
-            workspace.Dispose();
+            workspace.ReportForParentCleanup(report ?? Console.Error.WriteLine,
+                "clean-cache acquisition preparation failed");
             throw;
         }
     }
@@ -2706,12 +2716,11 @@ static class Launcher
             ? ["--context", context, .. command]
             : ["--config", dockerConfig, "--context", context, .. command];
 
-    /// <summary>Owns one unique temporary cache tree and removes only that tree.</summary>
-    internal sealed class FreshDotnetCacheWorkspace : IDisposable
+    /// <summary>Creates one unique temporary cache tree and reports it for parent-checked cleanup.</summary>
+    internal sealed class FreshDotnetCacheWorkspace
     {
         private const string OwnerFileName = ".duck-cache-owner";
         private readonly string ownerToken;
-        private bool disposed;
 
         private FreshDotnetCacheWorkspace(DirectoryInfo directory, string token)
         {
@@ -2743,6 +2752,8 @@ static class Launcher
         }
 
         internal string Root { get; }
+        internal string OwnerToken => ownerToken;
+        internal string OwnerMarkerPath => Path.Combine(Root, OwnerFileName);
         internal string CliHomePath { get; }
         internal string NugetPackagesPath { get; }
         internal string NugetHttpCachePath { get; }
@@ -2788,61 +2799,16 @@ static class Launcher
             try { return new(directory, token); }
             catch
             {
-                TryDeleteOwnedRoot(directory.FullName, token, message => Console.Error.WriteLine(message));
+                Console.Error.WriteLine(
+                    $"Attempt-owned .NET cache area retained after initialization failure; parent cleanup review required (owner marker may be incomplete): root='{Path.GetFullPath(directory.FullName)}'; owner_marker='{Path.Combine(directory.FullName, OwnerFileName)}'; owner_token='{token}'.");
                 throw;
             }
         }
 
-        public void Dispose()
-        {
-            if (disposed) return;
-            disposed = true;
-            TryDeleteOwnedRoot(Root, ownerToken, message => Console.Error.WriteLine(message));
-        }
-
-        internal static bool TryDeleteOwnedRoot(string root, string ownerToken, Action<string> report)
-            => TryDeleteOwnedRoot(root, ownerToken, report, Directory.EnumerateFileSystemEntries, File.GetAttributes);
-
-        internal static bool TryDeleteOwnedRoot(string root, string ownerToken, Action<string> report,
-            Func<string, IEnumerable<string>> enumerateEntries, Func<string, FileAttributes> inspectAttributes)
+        internal void ReportForParentCleanup(Action<string> report, string outcome)
         {
             ArgumentNullException.ThrowIfNull(report);
-            ArgumentNullException.ThrowIfNull(enumerateEntries);
-            ArgumentNullException.ThrowIfNull(inspectAttributes);
-            string? fullRoot = null;
-            try
-            {
-                fullRoot = NormalizeDirectoryPath(root);
-                var tempRoot = NormalizeDirectoryPath(Path.GetTempPath());
-                var parent = Path.GetDirectoryName(fullRoot);
-                var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-                if (parent is null || !string.Equals(NormalizeDirectoryPath(parent), tempRoot, comparison))
-                    return Refuse($"path is not a direct child of the system temp directory: '{fullRoot}'.");
-                EnsureDirectoryPathHasNoReparsePoints(fullRoot, inspectAttributes);
-                var marker = Path.Combine(fullRoot, OwnerFileName);
-                VerifyOwnerMarker(marker, ownerToken, inspectAttributes);
-
-                // Finish and validate the complete one-level-at-a-time walk before removing anything.
-                var tree = InspectOwnedTree(fullRoot, enumerateEntries, inspectAttributes);
-
-                // Recheck the direct-child boundary, parent attributes, and marker immediately before deletion.
-                var recheckedParent = Path.GetDirectoryName(NormalizeDirectoryPath(fullRoot));
-                if (recheckedParent is null || !string.Equals(NormalizeDirectoryPath(recheckedParent), tempRoot, comparison))
-                    return Refuse($"path boundary changed before cleanup: '{fullRoot}'.");
-                EnsureDirectoryPathHasNoReparsePoints(fullRoot, inspectAttributes);
-                var confirmedTree = InspectOwnedTree(fullRoot, enumerateEntries, inspectAttributes);
-                if (!OwnedTreesMatch(tree, confirmedTree))
-                    return Refuse($"directory contents changed during verification; kept '{fullRoot}'.");
-                VerifyOwnerMarker(marker, ownerToken, inspectAttributes);
-                DeleteOwnedTree(fullRoot, confirmedTree);
-                return true;
-            }
-            catch (Exception exception) when (IsSafeCleanupFailure(exception))
-            {
-                return Refuse($"'{fullRoot ?? root}' could not be safely verified or cleaned: {exception.Message}");
-            }
-
-            bool Refuse(string reason) { report($"Left temporary-cache directory: {reason}"); return false; }
+            report($"Attempt-owned .NET cache area retained for parent cleanup review ({outcome}): root='{Root}'; owner_marker='{OwnerMarkerPath}'; owner_token='{ownerToken}'.");
         }
 
         private static bool HasNoReparsePoints(string fullRoot)
@@ -2897,53 +2863,6 @@ static class Launcher
             return childrenByDirectory;
         }
 
-        private static bool OwnedTreesMatch(IReadOnlyDictionary<string, OwnedTreeEntry[]> left,
-            IReadOnlyDictionary<string, OwnedTreeEntry[]> right)
-        {
-            if (left.Count != right.Count) return false;
-            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            foreach (var (directory, leftEntries) in left)
-            {
-                if (!right.TryGetValue(directory, out var rightEntries) || leftEntries.Length != rightEntries.Length)
-                    return false;
-                for (var index = 0; index < leftEntries.Length; index++)
-                    if (leftEntries[index].Attributes != rightEntries[index].Attributes ||
-                        !string.Equals(leftEntries[index].Path, rightEntries[index].Path, comparison))
-                        return false;
-            }
-            return true;
-        }
-
-        private static void DeleteOwnedTree(string fullRoot, IReadOnlyDictionary<string, OwnedTreeEntry[]> childrenByDirectory)
-        {
-            DeleteDirectory(fullRoot);
-
-            void DeleteDirectory(string directory)
-            {
-                if (!childrenByDirectory.TryGetValue(directory, out var children))
-                    throw new InvalidDataException($"verified child listing is missing for '{directory}'.");
-                foreach (var child in children)
-                {
-                    try
-                    {
-                        if ((child.Attributes & FileAttributes.Directory) != 0)
-                            DeleteDirectory(child.Path);
-                        else
-                            File.Delete(child.Path);
-                    }
-                    catch (Exception exception) when (IsSafeCleanupFailure(exception))
-                    {
-                        throw new IOException($"could not remove '{child.Path}' ({exception.GetType().Name}).");
-                    }
-                }
-                try { Directory.Delete(directory, recursive: false); }
-                catch (Exception exception) when (IsSafeCleanupFailure(exception))
-                {
-                    throw new IOException($"could not remove directory '{directory}' ({exception.GetType().Name}).");
-                }
-            }
-        }
-
         private static void EnsureDirectoryPathHasNoReparsePoints(string fullPath,
             Func<string, FileAttributes> inspectAttributes)
         {
@@ -2966,24 +2885,6 @@ static class Launcher
                 throw new InvalidDataException($"reparse point found at '{path}'.");
             if ((attributes & FileAttributes.Directory) == 0)
                 throw new InvalidDataException($"expected a directory at '{path}'.");
-        }
-
-        private static void VerifyOwnerMarker(string marker, string ownerToken,
-            Func<string, FileAttributes> inspectAttributes)
-        {
-            var attributes = ReadAttributes(marker, inspectAttributes);
-            if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
-                throw new InvalidDataException($"owner marker is not a regular file: '{marker}'.");
-            string observedOwner;
-            try { observedOwner = File.ReadAllText(marker); }
-            catch (Exception exception) when (IsSafeCleanupFailure(exception))
-            {
-                throw new IOException($"could not read owner marker '{marker}' ({exception.GetType().Name}).");
-            }
-            if (observedOwner.EndsWith("\r\n", StringComparison.Ordinal)) observedOwner = observedOwner[..^2];
-            else if (observedOwner.EndsWith('\n')) observedOwner = observedOwner[..^1];
-            if (string.IsNullOrEmpty(ownerToken) || !string.Equals(observedOwner, ownerToken, StringComparison.Ordinal))
-                throw new InvalidDataException($"owner marker did not match at '{marker}'.");
         }
 
         private static FileAttributes ReadAttributes(string path, Func<string, FileAttributes> inspectAttributes)

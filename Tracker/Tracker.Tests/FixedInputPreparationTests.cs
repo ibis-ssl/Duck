@@ -59,6 +59,7 @@ public sealed class FixedInputPreparationTests
         var outsideSentinel = Path.Combine(outside.FullName, "keep.txt");
         await File.WriteAllTextAsync(outsideSentinel, "shared cache must remain untouched");
         string? ownedRoot = null;
+        var reports = new List<string>();
         var calls = 0;
 
         try
@@ -89,13 +90,17 @@ public sealed class FixedInputPreparationTests
                     Assert.Empty(Directory.EnumerateFileSystemEntries(environment["NUGET_PLUGINS_CACHE_PATH"]!));
                     Assert.Empty(Directory.EnumerateFileSystemEntries(environment["NUGET_SCRATCH"]!));
                     await File.WriteAllTextAsync(Path.Combine(environment["NUGET_PACKAGES"]!, "synthetic-restore.marker"), "owned");
-                }));
+                }, report: reports.Add));
 
             Assert.Contains("Docker Engine and builder isolation is unverified", error.Message);
             Assert.Contains("stopped before Docker inspection", error.Message);
             Assert.Equal(1, calls);
             Assert.NotNull(ownedRoot);
-            Assert.False(Directory.Exists(ownedRoot));
+            Assert.True(Directory.Exists(ownedRoot));
+            var ownerMarker = Path.Combine(ownedRoot!, ".duck-cache-owner");
+            Assert.True(File.Exists(ownerMarker));
+            Assert.Contains(reports, line => line.Contains(ownedRoot!, StringComparison.Ordinal) &&
+                line.Contains(ownerMarker, StringComparison.Ordinal) && line.Contains(File.ReadAllText(ownerMarker), StringComparison.Ordinal));
             Assert.Equal("shared cache must remain untouched", await File.ReadAllTextAsync(outsideSentinel));
         }
         finally
@@ -148,8 +153,13 @@ public sealed class FixedInputPreparationTests
             Assert.Equal("npipe:////./pipe/dockerDesktopLinuxEngine", session.Endpoint);
             Assert.Equal(new[] { "pin-engine", "snapshot", "proto", "build", "snapshot" }, events);
             Assert.NotNull(ownedRoot);
-            session.Workspace.Dispose();
-            Assert.False(Directory.Exists(ownedRoot));
+            var reports = new List<string>();
+            session.Workspace.ReportForParentCleanup(reports.Add, "test completed");
+            Assert.True(Directory.Exists(ownedRoot));
+            Assert.Equal(session.Workspace.OwnerToken, File.ReadAllText(session.Workspace.OwnerMarkerPath));
+            Assert.Contains(reports, line => line.Contains(session.Workspace.Root, StringComparison.Ordinal) &&
+                line.Contains(session.Workspace.OwnerMarkerPath, StringComparison.Ordinal) &&
+                line.Contains(session.Workspace.OwnerToken, StringComparison.Ordinal));
         }
         finally
         {
@@ -445,158 +455,54 @@ public sealed class FixedInputPreparationTests
     }
 
     [Fact]
-    public void FreshDotnetCacheDeletionRequiresBoundaryAndMatchingOwnerMarker()
+    public void FreshDotnetCacheWorkspaceReportsOwnedPathWithoutDeletingIt()
     {
         var reports = new List<string>();
-        var outside = Directory.CreateTempSubdirectory("duck-cache-owner-check-");
-        var marker = Path.Combine(outside.FullName, ".duck-cache-owner");
-        File.WriteAllText(marker, "owner-a");
-        var unmarked = Directory.CreateTempSubdirectory("duck-cache-unmarked-check-");
-        var parent = Directory.CreateTempSubdirectory("duck-cache-boundary-check-");
-        var nestedPath = Path.Combine(parent.FullName, "nested");
-        Directory.CreateDirectory(nestedPath);
-        File.WriteAllText(Path.Combine(nestedPath, ".duck-cache-owner"), "owner-d");
+        var workspace = Launcher.FreshDotnetCacheWorkspace.Create();
         try
         {
-            Assert.False(Launcher.FreshDotnetCacheWorkspace.TryDeleteOwnedRoot(outside.FullName, "owner-b", reports.Add));
-            Assert.False(Launcher.FreshDotnetCacheWorkspace.TryDeleteOwnedRoot(unmarked.FullName, "owner-c", reports.Add));
-            Assert.False(Launcher.FreshDotnetCacheWorkspace.TryDeleteOwnedRoot(nestedPath, "owner-d", reports.Add));
-            Assert.True(Directory.Exists(outside.FullName));
-            Assert.True(Directory.Exists(unmarked.FullName));
-            Assert.True(Directory.Exists(nestedPath));
-            Assert.Contains(reports, report => report.Contains(".duck-cache-owner", StringComparison.Ordinal));
-            Assert.Contains(reports, report => report.Contains("not a direct child", StringComparison.Ordinal));
+            workspace.ReportForParentCleanup(reports.Add, "simulated failure");
+            Assert.True(Directory.Exists(workspace.Root));
+            Assert.Equal(workspace.OwnerToken, File.ReadAllText(workspace.OwnerMarkerPath));
+            Assert.Contains(reports, line => line.Contains("simulated failure", StringComparison.Ordinal) &&
+                line.Contains(workspace.Root, StringComparison.Ordinal) &&
+                line.Contains(workspace.OwnerMarkerPath, StringComparison.Ordinal) &&
+                line.Contains(workspace.OwnerToken, StringComparison.Ordinal));
         }
         finally
         {
-            outside.Delete(recursive: true);
-            unmarked.Delete(recursive: true);
-            parent.Delete(recursive: true);
+            if (Directory.Exists(workspace.Root)) Directory.Delete(workspace.Root, recursive: true);
         }
     }
 
     [Fact]
-    public void FreshDotnetCacheDeletionHandlesEmptyAndOrdinaryTrees()
+    public async Task FreshCacheVerificationReportsWorkspaceWhenSdkBuildFails()
     {
-        var empty = CreateMarkedFreshCacheRoot("duck-cache-empty-cleanup-");
-        var populated = CreateMarkedFreshCacheRoot("duck-cache-populated-cleanup-");
-        try
-        {
-            Assert.True(Launcher.FreshDotnetCacheWorkspace.TryDeleteOwnedRoot(empty.Directory.FullName, empty.Owner, _ => { }));
-            Assert.False(Directory.Exists(empty.Directory.FullName));
-
-            var nested = Directory.CreateDirectory(Path.Combine(populated.Directory.FullName, "nested", "deeper"));
-            File.WriteAllText(Path.Combine(nested.FullName, "ordinary.txt"), "owned child");
-            var reports = new List<string>();
-            Assert.True(Launcher.FreshDotnetCacheWorkspace.TryDeleteOwnedRoot(populated.Directory.FullName, populated.Owner, reports.Add));
-            Assert.False(Directory.Exists(populated.Directory.FullName));
-            Assert.Empty(reports);
-        }
-        finally
-        {
-            if (Directory.Exists(empty.Directory.FullName)) empty.Directory.Delete(recursive: true);
-            if (Directory.Exists(populated.Directory.FullName)) populated.Directory.Delete(recursive: true);
-        }
-    }
-
-    [Fact]
-    public void FreshDotnetCacheDeletionRetainsTreeWhenAReparsePointIsFound()
-    {
-        var owned = CreateMarkedFreshCacheRoot("duck-cache-reparse-cleanup-");
-        var child = Path.Combine(owned.Directory.FullName, "simulated-link");
-        File.WriteAllText(child, "do not follow");
+        string? ownedRoot = null;
         var reports = new List<string>();
+        var root = Directory.CreateTempSubdirectory("duck-fresh-cache-sdk-failure-");
         try
         {
-            FileAttributes Inspect(string path)
-            {
-                var attributes = File.GetAttributes(path);
-                return string.Equals(Path.GetFullPath(path), Path.GetFullPath(child), StringComparison.Ordinal)
-                    ? attributes | FileAttributes.ReparsePoint
-                    : attributes;
-            }
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Launcher.RunFreshCacheVerificationAsync(
+                root.FullName, "dotnet",
+                (executable, arguments, workingDirectory, environment, step) =>
+                {
+                    ownedRoot = Path.GetDirectoryName(environment!["DOTNET_CLI_HOME"]!);
+                    throw new InvalidOperationException("simulated SDK startup failure");
+                }, report: reports.Add));
 
-            Assert.False(Launcher.FreshDotnetCacheWorkspace.TryDeleteOwnedRoot(owned.Directory.FullName, owned.Owner,
-                reports.Add, Directory.EnumerateFileSystemEntries, Inspect));
-            Assert.True(Directory.Exists(owned.Directory.FullName));
-            Assert.Equal("do not follow", File.ReadAllText(child));
-            Assert.Contains(reports, line => line.Contains(Path.GetFullPath(child), StringComparison.Ordinal) &&
-                line.Contains("reparse point", StringComparison.OrdinalIgnoreCase));
+            Assert.Equal("simulated SDK startup failure", error.Message);
+            Assert.NotNull(ownedRoot);
+            Assert.True(Directory.Exists(ownedRoot));
+            var ownerMarker = Path.Combine(ownedRoot!, ".duck-cache-owner");
+            Assert.Contains(reports, line => line.Contains(ownedRoot!, StringComparison.Ordinal) &&
+                line.Contains(ownerMarker, StringComparison.Ordinal));
         }
         finally
         {
-            if (Directory.Exists(owned.Directory.FullName)) owned.Directory.Delete(recursive: true);
+            root.Delete(recursive: true);
+            if (ownedRoot is not null && Directory.Exists(ownedRoot)) Directory.Delete(ownedRoot, recursive: true);
         }
-    }
-
-    [Fact]
-    public void FreshDotnetCacheDeletionRetainsWholeTreeWhenChildEnumerationFails()
-    {
-        var owned = CreateMarkedFreshCacheRoot("duck-cache-enumeration-cleanup-");
-        var nested = Directory.CreateDirectory(Path.Combine(owned.Directory.FullName, "nested"));
-        var sentinel = Path.Combine(nested.FullName, "keep.txt");
-        File.WriteAllText(sentinel, "keep until the full scan succeeds");
-        var reports = new List<string>();
-        try
-        {
-            IEnumerable<string> Enumerate(string directory)
-            {
-                if (string.Equals(Path.GetFullPath(directory), Path.GetFullPath(nested.FullName),
-                        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
-                    throw new IOException("simulated enumeration failure");
-                return Directory.EnumerateFileSystemEntries(directory);
-            }
-
-            Assert.False(Launcher.FreshDotnetCacheWorkspace.TryDeleteOwnedRoot(owned.Directory.FullName, owned.Owner,
-                reports.Add, Enumerate, File.GetAttributes));
-            Assert.True(Directory.Exists(owned.Directory.FullName));
-            Assert.Equal("keep until the full scan succeeds", File.ReadAllText(sentinel));
-            Assert.Contains(reports, line => line.Contains(Path.GetFullPath(nested.FullName), StringComparison.Ordinal) &&
-                line.Contains("could not completely enumerate", StringComparison.OrdinalIgnoreCase));
-        }
-        finally
-        {
-            if (Directory.Exists(owned.Directory.FullName)) owned.Directory.Delete(recursive: true);
-        }
-    }
-
-    [Fact]
-    public void FreshDotnetCacheDeletionRetainsWholeTreeWhenChildAttributesCannotBeRead()
-    {
-        var owned = CreateMarkedFreshCacheRoot("duck-cache-attributes-cleanup-");
-        var nested = Directory.CreateDirectory(Path.Combine(owned.Directory.FullName, "nested"));
-        var sentinel = Path.Combine(nested.FullName, "keep.txt");
-        File.WriteAllText(sentinel, "keep when metadata is unavailable");
-        var reports = new List<string>();
-        try
-        {
-            FileAttributes Inspect(string path)
-            {
-                if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(sentinel),
-                        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
-                    throw new UnauthorizedAccessException("simulated metadata denial");
-                return File.GetAttributes(path);
-            }
-
-            Assert.False(Launcher.FreshDotnetCacheWorkspace.TryDeleteOwnedRoot(owned.Directory.FullName, owned.Owner,
-                reports.Add, Directory.EnumerateFileSystemEntries, Inspect));
-            Assert.True(Directory.Exists(owned.Directory.FullName));
-            Assert.Equal("keep when metadata is unavailable", File.ReadAllText(sentinel));
-            Assert.Contains(reports, line => line.Contains(Path.GetFullPath(sentinel), StringComparison.Ordinal) &&
-                line.Contains("could not inspect attributes", StringComparison.OrdinalIgnoreCase));
-        }
-        finally
-        {
-            if (Directory.Exists(owned.Directory.FullName)) owned.Directory.Delete(recursive: true);
-        }
-    }
-
-    private static (DirectoryInfo Directory, string Owner) CreateMarkedFreshCacheRoot(string prefix)
-    {
-        var directory = Directory.CreateTempSubdirectory(prefix);
-        var owner = Guid.NewGuid().ToString("N");
-        File.WriteAllText(Path.Combine(directory.FullName, ".duck-cache-owner"), owner);
-        return (directory, owner);
     }
 
     private static IReadOnlyList<FixedMatchDocker.FixedImage> ConfiguredFreshCacheImages() =>
