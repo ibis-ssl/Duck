@@ -49,6 +49,29 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Fact]
+    public void PassiveMatchTrackersUseSeparateOutputsWithoutTakingOverRefereeing()
+    {
+        var builder = DistributedApplication.CreateBuilder([]);
+        var stack = new ComposeSimulationStack("match-trackers", Path.Combine(Path.GetTempPath(), "tracker-compose.yml"),
+            "docker", WindowsDevelopmentMatchInputs.DockerContext);
+        stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:test", isOwner: true);
+        WindowsDevelopmentMatchInputs.AddPassiveTrackers(stack, builder, AppContext.BaseDirectory);
+
+        var tigers = Assert.Single(stack.Services, item => item.ServiceName == "tracker-tigers");
+        var erForce = Assert.Single(stack.Services, item => item.ServiceName == "tracker-erforce");
+        Assert.Equal("tigersmannheim/sumatra:latest", tigers.Image);
+        Assert.Equal("roboticserlangen/autoref:2025.1.0", erForce.Image);
+        Assert.True(tigers.SharesOwnerNamespace);
+        Assert.True(erForce.SharesOwnerNamespace);
+        var manifest = stack.RenderYaml();
+        Assert.Contains("224.5.23.2:11011", manifest, StringComparison.Ordinal);
+        Assert.Contains("11012", manifest, StringComparison.Ordinal);
+        Assert.Contains("11033", manifest, StringComparison.Ordinal);
+        Assert.DoesNotContain("--aiBlue", manifest, StringComparison.Ordinal);
+        Assert.DoesNotContain("--aiYellow", manifest, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void CustomNormalHalfDurationKeepsOvertimeAndOriginalFixture()
     {
         var output = Directory.CreateTempSubdirectory("duck-windows-match-");
@@ -98,12 +121,15 @@ public sealed class WindowsDevelopmentMatchTests
             stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", image: null,
                 buildContext: dockerfileDirectory);
             WindowsDevelopmentMatchInputs.AddVisionViewer(stack, builder, temporary.FullName);
+            WindowsDevelopmentMatchInputs.AddPassiveTrackers(stack, builder, AppContext.BaseDirectory);
             var runner = new ImageInspectionRunner(SimulatorReference, SimulatorDefaultImageId, SimulatorPlatformImageId);
 
             var preflight = await WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, "engine-id", runner,
                 CancellationToken.None, prepareMissing);
 
-            Assert.Equal(6, preflight.Images.Count);
+            Assert.Equal(8, preflight.Images.Count);
+            Assert.Contains(preflight.Images, image => image.Service == "tracker-tigers");
+            Assert.Contains(preflight.Images, image => image.Service == "tracker-erforce");
             var viewer = Assert.Single(preflight.Images, image => image.Service == "vision-viewer");
             Assert.Equal("ghcr.io/ibis-ssl/ssl-vision-client:develop", viewer.Reference);
             Assert.Equal(2, runner.Calls.Count(call => call[^1] == viewer.Reference));
