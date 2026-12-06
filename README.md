@@ -37,19 +37,14 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profil
 ### 起動してブラウザーで確認する
 
 ```bash
-dotnet run --project Tracker/Tracker.DebugHost --launch-profile https
+dotnet run --project Tracker/Tracker.DebugHost --launch-profile http -- --Tracker:Enabled=true --Tracker:PublishUdp=false
 ```
 
-起動後は `https://localhost:7042` を開きます。既定の起動設定には `http://localhost:5289` も含まれます。ここでの `https` は ブラウザー用の起動設定名で、トラッカーの設定名 `sim` とは別です。
+起動後は `http://localhost:5289` を開きます。この例は追跡を有効にし、UDP 出力を無効にします。追跡結果を表示するには SSL-Vision 互換の送信元が必要です。
 
 ### シミュレーション用の通信先
 
-同梱の `appsettings.json` では起動時に `sim` が選ばれます。
-
-| データ | 通信先 |
-| --- | --- |
-| SSL-Vision の検出情報を受け取る | `224.5.23.2:10020` |
-| `TrackerWrapperPacket` で追跡結果を送る | `224.5.23.2:11010` |
+同梱の `appsettings.json` では起動時に `sim` が選ばれます。SSL-Vision の検出情報は `224.5.23.2:10020` で受信します。`TrackerWrapperPacket` の UDP 出力先 `224.5.23.2:11010` は、追跡 (`Tracker:Enabled`) と UDP 出力 (`Tracker:PublishUdp`) の両方を有効にした場合に使われます。
 
 画面の操作、設定の切り替え、API の詳細は [DebugHost の利用手順](Tracker/Tracker.DebugHost/README.md) を参照してください。
 
@@ -134,7 +129,7 @@ export DUCK_ASPIRE_FIXTURE_MANIFEST="$manifest_path"
 
 起動から全資源の準備完了、所有者と識別子の確認、受入試験、所有資源の後始末まで、CIと同じ順序で行います。準備が完了してから、[CI の全体受入試験の手順](.github/workflows/dotnet-test.yml#L584)に沿って実行します。比較用の `comparison` は `RunAspireFullStackAcceptance=true` を使います。
 
-試合を Linux の CI で最後まで進める場合は、[フル試合 CI の手順](Testing/README.md#L133)に従い、`mode=match` と `require_full_match=true` を指定します。[Windows の試合を自動確認する手順](Testing/README.md#windows-の試合を自動確認)は別の確認です。
+試合を Linux の CI で最後まで進める場合は、[フル試合 CI の手順](Testing/README.md?plain=1#L133)に従い、`mode=match` と `require_full_match=true` を指定します。[Windows の試合を自動確認する手順](Testing/README.md#windows-の試合を自動確認)は別の確認です。
 
 ## リポジトリの構成
 
