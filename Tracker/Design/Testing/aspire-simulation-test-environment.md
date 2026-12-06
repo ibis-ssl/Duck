@@ -419,8 +419,7 @@ sequenceDiagram
   App->>Duck: GET /health/vision
   Duck-->>App: HTTP 応答（新しい復号診断）
   Note over App,Duck: AppHost は現在の所有情報と Duck の識別を再照合し、新しい復号進行を確認して Simulator の準備完了を記録
- and
-  Game Controller の準備経路
+ and Game Controller の準備経路
   Engine-->>GC: Game Controller を開始
   App->>GC: WebSocket 制御 API の接続確認
   GC-->>App: 接続可否
