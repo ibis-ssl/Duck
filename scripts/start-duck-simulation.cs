@@ -33,6 +33,10 @@ static class Launcher
     /// <exception cref="InvalidOperationException">必要な実行環境やリポジトリを確認できません。</exception>
     public static async Task<int> RunAsync(string[] args, [CallerFilePath] string sourceFile = "")
     {
+        FixedMatchDocker.AcquisitionDiagnosticJournal? preparationJournal = null;
+        var preparationCompleted = false;
+        var startupStarted = false;
+        var startupFinished = false;
         try
         {
             var options = Options.Parse(args);
@@ -50,7 +54,29 @@ static class Launcher
             if (sdkList.ExitCode != 0 || !sdkList.Stdout.Split('\n').Any(line => line.TrimStart().StartsWith("10.0.", StringComparison.Ordinal)))
                 throw new InvalidOperationException(".NET SDK 10.0 is required. This launcher does not install software.");
 
+            var stackId = options.Persistent ? options.StackId : $"local-{DateTime.UtcNow:yyyyMMddTHHmmssZ}-{Guid.NewGuid():N}";
+            ValidateStackId(stackId);
+            var runId = stackId;
+            var lifetime = options.Persistent ? "persistent" : "session";
+            var mode = options.StartupTestingMode;
+            var artifactDirectory = Path.Combine(root, "artifacts", "duck-simulation", stackId);
+            var launchId = $"{DateTime.UtcNow:yyyyMMddTHHmmssfffZ}-{Guid.NewGuid():N}";
             var gitEnvironment = CreateRestrictedGitEnvironment();
+            var sourceCommit = options.RequiresCleanCheckout
+                ? (await RunGitAsync(root, gitEnvironment, "rev-parse", "HEAD")).Trim()
+                : null;
+            if (options.RequiresCleanCheckout &&
+                !string.IsNullOrWhiteSpace(await RunGitAsync(root, gitEnvironment, "status", "--porcelain", "--untracked-files=normal")))
+                throw new InvalidOperationException("Match modes require a clean checkout so the recorded commit identifies the source.");
+
+            if (options.PrepareMissing || options.DockerMatch)
+            {
+                Directory.CreateDirectory(artifactDirectory);
+                var attemptId = Guid.NewGuid();
+                preparationJournal = new FixedMatchDocker.AcquisitionDiagnosticJournal(
+                    Path.Combine(artifactDirectory, $"fixed-input-acquisition-{launchId}.jsonl"), attemptId, launchId, stackId);
+            }
+
             string? preparedEngineId = null;
             string[] appHostArguments = [];
             if (options.PrepareMissing || options.DockerMatch)
@@ -58,7 +84,7 @@ static class Launcher
                 FixedMatchDocker.ImageSettings? settings = null;
                 async Task<(int, string, string)> RunDocker(string[] arguments) =>
                     await CaptureAsync(docker, ["--context", FixedMatchDocker.DockerContext, .. arguments], root, null);
-                async Task<MatchPreparationPlan> InspectPlan()
+                async Task<MatchPreparationPlan> InspectPlan(FixedMatchDocker.AcquisitionStage inspectionStage)
                 {
                     settings = FixedMatchDocker.ResolveLauncherImageSettings(root,
                         Environment.GetEnvironmentVariables().Cast<System.Collections.DictionaryEntry>()
@@ -69,28 +95,32 @@ static class Launcher
                         FixedMatchDocker.VerifyTransferDockerfile(Path.Combine(root, TransferProjectDirectory));
                     var activeContext = await CaptureAsync(docker, ["context", "show"], root, null);
                     if (activeContext.ExitCode != 0 || activeContext.Stdout.Trim() != FixedMatchDocker.DockerContext)
-                        throw new InvalidOperationException($"Select Docker Desktop '{FixedMatchDocker.DockerContext}' and retry. {activeContext.Stderr.Trim()}");
+                        throw new FixedMatchDocker.AcquisitionFailureException(inspectionStage,
+                            FixedMatchDocker.AcquisitionReasonCode.DockerCommandFailed,
+                            $"Select Docker Desktop '{FixedMatchDocker.DockerContext}' and retry. ReasonCode=DockerCommandFailed.");
                     return new(protoPlan.MissingStores.ToArray(),
                         await FixedMatchDocker.InspectAsync(RunDocker, images: options.DockerMatch
                             ? FixedCm4TransportHelper.GetPreparationImages(root)
                             : FixedMatchDocker.FixedImages,
-                            requirePlatformReferences: options.DockerMatch))
+                            requirePlatformReferences: options.DockerMatch, failureStage: inspectionStage))
                     { LocalWorkingCopies = protoPlan.LocalWorkingCopies.ToArray() };
                 }
 
-                preparedEngineId = await PrepareMatchInputsAsync(InspectPlan,
+                preparedEngineId = await PrepareMatchInputsWithDiagnosticsAsync(InspectPlan,
                     approved => PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment, prepareMissing: true,
                         fetchMissing: FetchProtoStoreAsync, approvedTargets: approved.Proto,
                         approvedLocalWorkingCopies: approved.LocalWorkingCopies),
-                    plan => FixedMatchDocker.AcquireAsync(RunDocker, plan, async () =>
+                    (plan, attemptId, recordDiagnostic) => FixedMatchDocker.AcquireAsync(RunDocker, plan, async () =>
                     {
                         var currentProto = await InspectProtoPreparationReadOnlyPlanAsync(root, gitEnvironment);
                         if (currentProto.MissingStores.Count != 0 || currentProto.LocalWorkingCopies.Count != 0)
                             throw new InvalidOperationException("Proto inputs changed before the next Docker image pull. No further Docker images were acquired.");
                         }, images: options.DockerMatch ? FixedCm4TransportHelper.GetPreparationImages(root) : FixedMatchDocker.FixedImages,
-                        requirePlatformReferences: options.DockerMatch),
+                        requirePlatformReferences: options.DockerMatch, attemptId: attemptId, recordDiagnostic: recordDiagnostic),
                     () => Console.IsInputRedirected || Console.IsOutputRedirected,
-                    Console.ReadLine, Console.WriteLine, options.DockerMatch);
+                    Console.ReadLine, Console.WriteLine,
+                    preparationJournal!.Record, options.DockerMatch, preparationJournal!.AttemptId);
+                preparationCompleted = true;
                 appHostArguments = settings!.CreateAppHostArguments(options.DockerMatch);
                 if (options.DockerMatch)
                 {
@@ -102,26 +132,20 @@ static class Launcher
             }
             else
                 await PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment);
-            var sourceCommit = options.RequiresCleanCheckout
-                ? (await RunGitAsync(root, gitEnvironment, "rev-parse", "HEAD")).Trim()
-                : null;
             if (options.RequiresCleanCheckout &&
-                !string.IsNullOrWhiteSpace(await RunGitAsync(root, gitEnvironment, "status", "--porcelain", "--untracked-files=normal")))
+                ((await RunGitAsync(root, gitEnvironment, "rev-parse", "HEAD")).Trim() != sourceCommit ||
+                !string.IsNullOrWhiteSpace(await RunGitAsync(root, gitEnvironment, "status", "--porcelain", "--untracked-files=normal"))))
                 throw new InvalidOperationException("Match modes require a clean checkout so the recorded commit identifies the source.");
 
-            var stackId = options.Persistent ? options.StackId : $"local-{DateTime.UtcNow:yyyyMMddTHHmmssZ}-{Guid.NewGuid():N}";
-            ValidateStackId(stackId);
-            var runId = stackId;
-            var lifetime = options.Persistent ? "persistent" : "session";
-            var mode = options.StartupTestingMode;
-            var artifactDirectory = Path.Combine(root, "artifacts", "duck-simulation", stackId);
             Directory.CreateDirectory(artifactDirectory);
-            var launchId = $"{DateTime.UtcNow:yyyyMMddTHHmmssfffZ}-{Guid.NewGuid():N}";
             var fixtureManifest = Path.Combine(artifactDirectory, $"crane-fixture-{launchId}.json");
             var diagnosticsPath = Path.Combine(artifactDirectory, $"crane-probe-{launchId}.jsonl");
             var safeTracePath = Path.Combine(artifactDirectory, $"identity-handoff-{launchId}.jsonl");
             var stackLock = Path.Combine(Path.GetTempPath(), StackLockName);
-            var startupLines = BuildStartupModeLines(options, lifetime, stackId, runId, DateTime.UtcNow, sourceCommit);
+            var startupLines = new List<string>(BuildStartupModeLines(options, lifetime, stackId, runId, DateTime.UtcNow, sourceCommit));
+            if (preparationJournal is not null)
+                startupLines.AddRange([$"preparation_attempt_id={preparationJournal.AttemptId}",
+                    $"preparation_diagnostics={Path.GetFileName(preparationJournal.FilePath)}"]);
             await File.WriteAllLinesAsync(Path.Combine(artifactDirectory, $"startup-mode-{launchId}.txt"), startupLines, new UTF8Encoding(false));
 
             var appHostProject = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "Duck.Testing.AppHost.csproj");
@@ -211,8 +235,17 @@ static class Launcher
                         : "Docker context and Engine ID are resolved by AppHost; match settings and browser actions remain manual.");
             var logPath = Path.Combine(artifactDirectory, $"apphost-{launchId}.stdout-stderr.log");
             environment["DUCK_LAUNCHER_REDIRECTED_OUTPUT"] = "1";
+            preparationJournal?.Record(FixedMatchDocker.CreateDiagnostic(preparationJournal.AttemptId,
+                FixedMatchDocker.AcquisitionStage.LauncherStartup, FixedMatchDocker.AcquisitionOutcome.StartupRequested,
+                FixedMatchDocker.AcquisitionReasonCode.AppHostStartupRequested));
+            startupStarted = preparationJournal is not null;
             var exit = await RunLoggedAsync(appHostExe, appHostArguments, root, environment, logPath,
                 CreateFailureCleanup(options.Persistent, () => StopPersistentAsync(docker, stackId)));
+            preparationJournal?.Record(FixedMatchDocker.CreateDiagnostic(preparationJournal.AttemptId,
+                FixedMatchDocker.AcquisitionStage.LauncherStartup,
+                exit == 0 ? FixedMatchDocker.AcquisitionOutcome.StartupCompleted : FixedMatchDocker.AcquisitionOutcome.StartupFailed,
+                exit == 0 ? FixedMatchDocker.AcquisitionReasonCode.None : FixedMatchDocker.AcquisitionReasonCode.AppHostExitedNonZero));
+            startupFinished = true;
             if (exit != 0)
             {
                 Console.Error.WriteLine($"AppHost exited with code {exit}. See '{artifactDirectory}'.");
@@ -225,6 +258,11 @@ static class Launcher
         }
         catch (Exception ex)
         {
+            if (preparationJournal is not null && preparationCompleted && !startupFinished)
+                preparationJournal.Record(FixedMatchDocker.CreateDiagnostic(preparationJournal.AttemptId,
+                    startupStarted ? FixedMatchDocker.AcquisitionStage.LauncherStartup : FixedMatchDocker.AcquisitionStage.LauncherSetup,
+                    startupStarted ? FixedMatchDocker.AcquisitionOutcome.StartupFailed : FixedMatchDocker.AcquisitionOutcome.Failed,
+                    startupStarted ? FixedMatchDocker.AcquisitionReasonCode.AppHostStartupFailed : FixedMatchDocker.AcquisitionReasonCode.LauncherSetupFailed));
             Console.Error.WriteLine(ex.Message);
             return 1;
         }
@@ -416,65 +454,212 @@ static class Launcher
         Func<MatchPreparationPlan, Task> prepareProto, Func<FixedMatchDocker.Inspection, Task> acquireDocker,
         Func<bool> isInputRedirected, Func<string?> readLine, Action<string> writeLine, bool standardMatch = false)
     {
-        var plan = await ConfirmMatchPreparationAsync(inspect, isInputRedirected, readLine, writeLine, standardMatch);
-        if (plan.Proto.Length > 0 || plan.LocalWorkingCopies.Length > 0)
-            await prepareProto(plan);
-        if (plan.Docker.Missing.Length > 0)
+        try
         {
-            // Proto preparation and Docker acquisition are separate side effects. Re-read both plans
-            // at this boundary so a change observed after Proto preparation cannot start an image pull.
-            var beforeDockerAcquisition = await inspect();
-            if (beforeDockerAcquisition.Proto.Length != 0 || beforeDockerAcquisition.LocalWorkingCopies.Length != 0 ||
-                !SameDockerPreparationPlan(plan.Docker, beforeDockerAcquisition.Docker))
-                throw new InvalidOperationException("Proto or Docker inputs changed before Docker acquisition. No Docker images were acquired. Rerun interactively to review the current plan.");
-            await acquireDocker(plan.Docker);
+            return await PrepareMatchInputsWithDiagnosticsAsync(inspect, prepareProto,
+                (plan, _, _) => acquireDocker(plan), isInputRedirected, readLine, writeLine, null, standardMatch);
         }
-        if (plan.Proto.Length > 0 || plan.LocalWorkingCopies.Length > 0 || plan.Docker.Missing.Length > 0)
+        catch (FixedMatchDocker.AcquisitionFailureException ex)
         {
-            var final = await inspect();
-            if (final.Proto.Length != 0 || final.LocalWorkingCopies.Length != 0 || final.Docker.Missing.Length != 0 || final.Docker.Engine != plan.Docker.Engine ||
-                !FixedMatchDocker.MatchesApprovedReferences(plan.Docker, final.Docker, plan.Docker.Missing.Length))
-                throw new InvalidOperationException("Fixed Proto or Docker inputs changed or are missing after preparation. Check the remaining inputs and rerun interactively.");
+            throw new InvalidOperationException(ex.Message);
         }
-        return plan.Docker.EngineId;
     }
 
+    internal static Task<string> PrepareMatchInputsWithDiagnosticsAsync(Func<Task<MatchPreparationPlan>> inspect,
+        Func<MatchPreparationPlan, Task> prepareProto,
+        Func<FixedMatchDocker.Inspection, Guid, Action<FixedMatchDocker.AcquisitionDiagnostic>?, Task> acquireDocker,
+        Func<bool> isInputRedirected, Func<string?> readLine, Action<string> writeLine,
+        Action<FixedMatchDocker.AcquisitionDiagnostic>? diagnostic = null, bool standardMatch = false,
+        Guid? attemptId = null) => PrepareMatchInputsWithDiagnosticsAsync(_ => inspect(), prepareProto, acquireDocker,
+            isInputRedirected, readLine, writeLine, diagnostic, standardMatch, attemptId);
+
+    internal static async Task<string> PrepareMatchInputsWithDiagnosticsAsync(
+        Func<FixedMatchDocker.AcquisitionStage, Task<MatchPreparationPlan>> inspect,
+        Func<MatchPreparationPlan, Task> prepareProto,
+        Func<FixedMatchDocker.Inspection, Guid, Action<FixedMatchDocker.AcquisitionDiagnostic>?, Task> acquireDocker,
+        Func<bool> isInputRedirected, Func<string?> readLine, Action<string> writeLine,
+        Action<FixedMatchDocker.AcquisitionDiagnostic>? diagnostic = null, bool standardMatch = false,
+        Guid? attemptId = null)
+    {
+        var currentAttemptId = attemptId ?? Guid.NewGuid();
+        FixedMatchDocker.AcquisitionDiagnostic? lastFailedDiagnostic = null;
+        void RecordDiagnostic(FixedMatchDocker.AcquisitionDiagnostic item)
+        {
+            if (item.Outcome is FixedMatchDocker.AcquisitionOutcome.AcquisitionFailed or FixedMatchDocker.AcquisitionOutcome.InspectionFailed ||
+                (lastFailedDiagnostic is null && item.Outcome == FixedMatchDocker.AcquisitionOutcome.RejectedBeforeAcquisition))
+                lastFailedDiagnostic = item;
+            diagnostic?.Invoke(item);
+        }
+
+        async Task<MatchPreparationPlan> InspectAt(FixedMatchDocker.AcquisitionStage inspectionStage)
+        {
+            RecordDiagnostic(FixedMatchDocker.CreateDiagnostic(currentAttemptId, inspectionStage,
+                FixedMatchDocker.AcquisitionOutcome.InspectionStarted));
+            try
+            {
+                var inspected = await inspect(inspectionStage);
+                RecordDiagnostic(FixedMatchDocker.CreateDiagnostic(currentAttemptId, inspectionStage,
+                    FixedMatchDocker.AcquisitionOutcome.InspectionCompleted));
+                return inspected;
+            }
+            catch (Exception ex)
+            {
+                var reasonCode = ex is FixedMatchDocker.AcquisitionFailureException failure
+                    ? failure.ReasonCode : ReasonCodeFor(inspectionStage);
+                RecordDiagnostic(FixedMatchDocker.CreateDiagnostic(currentAttemptId, inspectionStage,
+                    FixedMatchDocker.AcquisitionOutcome.InspectionFailed, reasonCode));
+                throw;
+            }
+        }
+
+        RecordDiagnostic(FixedMatchDocker.CreateDiagnostic(currentAttemptId, FixedMatchDocker.AcquisitionStage.Attempt,
+            FixedMatchDocker.AcquisitionOutcome.Started));
+        var stage = FixedMatchDocker.AcquisitionStage.InitialInspection;
+        MatchPreparationPlan? plan = null;
+        var acquisitionStarted = false;
+        try
+        {
+            plan = await ConfirmMatchPreparationAsync(InspectAt, isInputRedirected, readLine, writeLine, standardMatch,
+                currentAttemptId, RecordDiagnostic, nextStage => stage = nextStage);
+            stage = FixedMatchDocker.AcquisitionStage.ProtoPreparation;
+            if (plan.Proto.Length > 0 || plan.LocalWorkingCopies.Length > 0)
+                await prepareProto(plan);
+            if (plan.Docker.Missing.Length > 0)
+            {
+                // Proto preparation and Docker acquisition are separate side effects. Re-read both plans
+                // at this boundary so a change observed after Proto preparation cannot start an image pull.
+                stage = FixedMatchDocker.AcquisitionStage.PreAcquisitionCheck;
+                var beforeDockerAcquisition = await InspectAt(FixedMatchDocker.AcquisitionStage.PreAcquisitionCheck);
+                if (beforeDockerAcquisition.Proto.Length != 0 || beforeDockerAcquisition.LocalWorkingCopies.Length != 0 ||
+                    !SameDockerPreparationPlan(plan.Docker, beforeDockerAcquisition.Docker))
+                    throw new InvalidOperationException("Proto or Docker inputs changed before Docker acquisition. No Docker images were acquired. Rerun interactively to review the current plan.");
+                acquisitionStarted = true;
+                stage = FixedMatchDocker.AcquisitionStage.Acquisition;
+                await acquireDocker(plan.Docker, currentAttemptId, RecordDiagnostic);
+            }
+            if (plan.Proto.Length > 0 || plan.LocalWorkingCopies.Length > 0 || plan.Docker.Missing.Length > 0)
+            {
+                stage = FixedMatchDocker.AcquisitionStage.FinalInspection;
+                var final = await InspectAt(FixedMatchDocker.AcquisitionStage.FinalInspection);
+                if (final.Proto.Length != 0 || final.LocalWorkingCopies.Length != 0 || final.Docker.Missing.Length != 0 || final.Docker.Engine != plan.Docker.Engine ||
+                    !FixedMatchDocker.MatchesApprovedReferences(plan.Docker, final.Docker, plan.Docker.Missing.Length))
+                    throw new InvalidOperationException("Fixed Proto or Docker inputs changed or are missing after preparation. Check the remaining inputs and rerun interactively.");
+            }
+            RecordDiagnostic(FixedMatchDocker.CreateDiagnostic(currentAttemptId, FixedMatchDocker.AcquisitionStage.FinalInspection,
+                FixedMatchDocker.AcquisitionOutcome.Completed, FixedMatchDocker.AcquisitionReasonCode.PreparationCompleted));
+            return plan.Docker.EngineId;
+        }
+        catch (Exception ex)
+        {
+            var knownFailure = ex as FixedMatchDocker.AcquisitionFailureException;
+            var failureStage = lastFailedDiagnostic?.Stage ?? knownFailure?.Stage ?? stage;
+            var reasonCode = lastFailedDiagnostic?.ReasonCode ?? knownFailure?.ReasonCode ?? ReasonCodeFor(stage);
+            if (!acquisitionStarted && plan is not null)
+                RecordRejectedBeforeAcquisition(plan.Docker, currentAttemptId, RecordDiagnostic, reasonCode, failureStage);
+            RecordDiagnostic(FixedMatchDocker.CreateDiagnostic(currentAttemptId, failureStage,
+                FixedMatchDocker.AcquisitionOutcome.Failed, reasonCode));
+            throw;
+        }
+    }
+
+    private static FixedMatchDocker.AcquisitionReasonCode ReasonCodeFor(FixedMatchDocker.AcquisitionStage stage) => stage switch
+    {
+        FixedMatchDocker.AcquisitionStage.InitialInspection => FixedMatchDocker.AcquisitionReasonCode.InitialInspectionFailed,
+        FixedMatchDocker.AcquisitionStage.InspectionRecheck => FixedMatchDocker.AcquisitionReasonCode.InspectionRecheckFailed,
+        FixedMatchDocker.AcquisitionStage.Approval => FixedMatchDocker.AcquisitionReasonCode.ApprovalDeclined,
+        FixedMatchDocker.AcquisitionStage.PreAcquisitionCheck => FixedMatchDocker.AcquisitionReasonCode.PreAcquisitionCheckFailed,
+        FixedMatchDocker.AcquisitionStage.PostPullVerification => FixedMatchDocker.AcquisitionReasonCode.PostPullImageVerificationFailed,
+        FixedMatchDocker.AcquisitionStage.FinalInspection => FixedMatchDocker.AcquisitionReasonCode.FinalInspectionFailed,
+        FixedMatchDocker.AcquisitionStage.LauncherSetup => FixedMatchDocker.AcquisitionReasonCode.LauncherSetupFailed,
+        _ => FixedMatchDocker.AcquisitionReasonCode.PreparationFailed
+    };
+
     private static async Task<MatchPreparationPlan> ConfirmMatchPreparationAsync(
-        Func<Task<MatchPreparationPlan>> inspect, Func<bool> isInputRedirected, Func<string?> readLine, Action<string> writeLine,
-        bool standardMatch)
+        Func<FixedMatchDocker.AcquisitionStage, Task<MatchPreparationPlan>> inspect,
+        Func<bool> isInputRedirected, Func<string?> readLine, Action<string> writeLine,
+        bool standardMatch, Guid attemptId, Action<FixedMatchDocker.AcquisitionDiagnostic>? diagnostic,
+        Action<FixedMatchDocker.AcquisitionStage> setStage)
     {
         var retry = standardMatch
             ? "Rerun in an interactive terminal: dotnet run --file scripts/start-duck-simulation.cs -- --play-docker-match"
             : "Rerun in an interactive terminal: dotnet run --file scripts/start-duck-simulation.cs -- --windows-match-diagnostic --prepare-missing";
-        var plan = await inspect();
+        setStage(FixedMatchDocker.AcquisitionStage.InitialInspection);
+        MatchPreparationPlan plan;
+        try
+        {
+            plan = await inspect(FixedMatchDocker.AcquisitionStage.InitialInspection);
+        }
+        catch (FixedMatchDocker.AcquisitionFailureException)
+        {
+            throw;
+        }
         if (plan.Proto.Length == 0 && plan.LocalWorkingCopies.Length == 0 && plan.Docker.Missing.Length == 0)
         {
-            var current = await inspect();
+            setStage(FixedMatchDocker.AcquisitionStage.InspectionRecheck);
+            MatchPreparationPlan current;
+            current = await inspect(FixedMatchDocker.AcquisitionStage.InspectionRecheck);
             if (!SameMatchPreparationPlan(plan, current))
                 throw new InvalidOperationException($"The complete preparation plan changed during read-only inspection. No inputs have been acquired. {retry}");
+            RecordCacheReused(current.Docker, attemptId, diagnostic);
             return current;
         }
 
-        writeLine("Missing fixed match inputs:");
-        foreach (var target in plan.Proto)
-            writeLine(target.Fetch
-                ? $"  Proto {target.Name}: {target.Url} at {target.Commit} -> {target.ObjectStorePath}; checkout: {target.WorkingCopyPath}"
-                : $"  Proto {target.Name}: local store {target.ObjectStorePath} at {target.Commit} -> checkout: {target.WorkingCopyPath}");
-        foreach (var path in plan.LocalWorkingCopies)
-            writeLine($"  Proto local checkout: {path}");
-        foreach (var image in plan.Docker.Missing)
-            writeLine($"  Image {image.Service}: {FixedMatchDocker.SelectReference(image, plan.Docker.RequiresPlatformReferences)} ({image.PlatformDigest}, linux/amd64) -> Docker {FixedMatchDocker.DockerContext} ({plan.Docker.EngineId})");
-        if (isInputRedirected())
-            throw new InvalidOperationException($"Confirmation requires an interactive terminal. {retry}");
-        writeLine("Enter OK to approve this exact plan:");
-        var answer = readLine();
-        if (answer != "OK")
-            throw new InvalidOperationException($"{(answer is null ? "Confirmation input ended." : "Preparation was declined.")} {retry}");
+        try
+        {
+            setStage(FixedMatchDocker.AcquisitionStage.Approval);
+            RecordCacheReused(plan.Docker, attemptId, diagnostic);
+            writeLine("Missing fixed match inputs:");
+            foreach (var target in plan.Proto)
+                writeLine(target.Fetch
+                    ? $"  Proto {target.Name}: {target.Url} at {target.Commit} -> {target.ObjectStorePath}; checkout: {target.WorkingCopyPath}"
+                    : $"  Proto {target.Name}: local store {target.ObjectStorePath} at {target.Commit} -> checkout: {target.WorkingCopyPath}");
+            foreach (var path in plan.LocalWorkingCopies)
+                writeLine($"  Proto local checkout: {path}");
+            foreach (var image in plan.Docker.Missing)
+                writeLine($"  Image {image.Service}: {FixedMatchDocker.SelectReference(image, plan.Docker.RequiresPlatformReferences)} ({image.PlatformDigest}, linux/amd64) -> Docker {FixedMatchDocker.DockerContext} ({plan.Docker.EngineId})");
+            if (isInputRedirected())
+                throw new InvalidOperationException($"Confirmation requires an interactive terminal. {retry}");
+            writeLine("Enter OK to approve this exact plan:");
+            var answer = readLine();
+            if (answer != "OK")
+                throw new InvalidOperationException($"{(answer is null ? "Confirmation input ended." : "Preparation was declined.")} {retry}");
 
-        var approvedPlan = await inspect();
-        if (SameMatchPreparationPlan(plan, approvedPlan))
-            return approvedPlan;
-        throw new InvalidOperationException($"The preparation plan changed after confirmation. No inputs have been acquired. Rerun to review the complete plan. {retry}");
+            setStage(FixedMatchDocker.AcquisitionStage.InspectionRecheck);
+            var approvedPlan = await inspect(FixedMatchDocker.AcquisitionStage.InspectionRecheck);
+            if (SameMatchPreparationPlan(plan, approvedPlan))
+                return approvedPlan;
+            throw new FixedMatchDocker.AcquisitionFailureException(FixedMatchDocker.AcquisitionStage.Approval,
+                FixedMatchDocker.AcquisitionReasonCode.PlanChangedBeforeAcquisition,
+                $"The preparation plan changed after confirmation. No inputs have been acquired. Rerun to review the complete plan. {retry}");
+        }
+        catch (Exception ex)
+        {
+            var reasonCode = ex is FixedMatchDocker.AcquisitionFailureException failure
+                ? failure.ReasonCode : FixedMatchDocker.AcquisitionReasonCode.ApprovalDeclined;
+            RecordRejectedBeforeAcquisition(plan.Docker, attemptId, diagnostic,
+                reasonCode, FixedMatchDocker.AcquisitionStage.Approval);
+            throw;
+        }
+    }
+
+    private static void RecordRejectedBeforeAcquisition(FixedMatchDocker.Inspection plan, Guid attemptId,
+        Action<FixedMatchDocker.AcquisitionDiagnostic>? diagnostic,
+        FixedMatchDocker.AcquisitionReasonCode reasonCode = FixedMatchDocker.AcquisitionReasonCode.PreAcquisitionCheckFailed,
+        FixedMatchDocker.AcquisitionStage stage = FixedMatchDocker.AcquisitionStage.PreAcquisitionCheck)
+    {
+        foreach (var image in plan.Missing)
+            diagnostic?.Invoke(FixedMatchDocker.CreateDiagnostic(attemptId, stage,
+                FixedMatchDocker.AcquisitionOutcome.RejectedBeforeAcquisition, reasonCode, image.Service,
+                FixedMatchDocker.SelectReference(image, plan.RequiresPlatformReferences)));
+    }
+
+    private static void RecordCacheReused(FixedMatchDocker.Inspection plan, Guid attemptId,
+        Action<FixedMatchDocker.AcquisitionDiagnostic>? diagnostic)
+    {
+        foreach (var image in plan.Present)
+            diagnostic?.Invoke(FixedMatchDocker.CreateDiagnostic(attemptId, FixedMatchDocker.AcquisitionStage.InitialInspection,
+                FixedMatchDocker.AcquisitionOutcome.CacheReused, FixedMatchDocker.AcquisitionReasonCode.None,
+                image.Service, image.Reference));
     }
 
     private static bool SameMatchPreparationPlan(MatchPreparationPlan approved, MatchPreparationPlan current) =>
@@ -2647,6 +2832,49 @@ internal static class FixedMatchDocker
             throw new InvalidDataException($"Fixed image mismatch for {expected.Reference}: expected {expected.PlatformDigest} on linux/amd64.");
     }
 
+    internal static AcquisitionOutcome ClassifyPullOutput(string stdout, string stderr)
+    {
+        // Docker progress on stderr is not a stable transfer record. Only accept the known stdout format.
+        _ = stderr;
+        var lines = stdout.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.Trim()).ToArray();
+        var upToDate = lines.Any(line => line.Contains("Image is up to date", StringComparison.OrdinalIgnoreCase));
+        var layers = new Dictionary<string, (bool AlreadyExists, bool PullComplete, bool TransferredBytes)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var line in lines)
+        {
+            var match = PullLayerStatusPattern.Match(line);
+            if (!match.Success)
+                continue;
+            var id = match.Groups["id"].Value;
+            layers.TryGetValue(id, out var state);
+            switch (match.Groups["state"].Value)
+            {
+                case "Already exists": state.AlreadyExists = true; break;
+                case "Pull complete": state.PullComplete = true; break;
+                case "Downloading":
+                    if (match.Groups["unit"].Success && decimal.TryParse(match.Groups["downloaded"].Value, System.Globalization.NumberStyles.AllowDecimalPoint,
+                            System.Globalization.CultureInfo.InvariantCulture, out var transferred) && transferred > 0)
+                        state.TransferredBytes = true;
+                    break;
+            }
+            layers[id] = state;
+        }
+
+        var contradictsUpToDate = layers.Values.Any(state => state.TransferredBytes && state.PullComplete);
+        var hasNewTransfer = layers.Values.Any(state => state.TransferredBytes && state.PullComplete && !state.AlreadyExists);
+        if ((upToDate && contradictsUpToDate) || layers.Values.Any(state => state.TransferredBytes && state.AlreadyExists))
+            return AcquisitionOutcome.Unknown;
+        if (hasNewTransfer)
+            return AcquisitionOutcome.NewlyAcquired;
+        if (upToDate || (layers.Count > 0 && layers.Values.All(state => state.AlreadyExists)))
+            return AcquisitionOutcome.CacheReused;
+        return AcquisitionOutcome.Unknown;
+    }
+
+    private static readonly Regex PullLayerStatusPattern = new(
+        @"^(?<id>[0-9a-f]{12,64}):\s*(?<state>Already exists|Pull complete|Downloading)(?:\s+(?<downloaded>[0-9]+(?:\.[0-9]+)?)\s*(?<unit>B|kB|MB|GB|KiB|MiB|GiB))?(?:\s*/.*)?$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
     // Keep the complete published recipe identical to the repository-pinned transfer recipe.
     internal static void VerifyTransferDockerfile(string buildContext)
     {
@@ -2673,6 +2901,74 @@ internal static class FixedMatchDocker
 
 
     internal delegate Task<(int ExitCode, string Stdout, string Stderr)> RunCommand(string[] arguments);
+    internal enum AcquisitionStage
+    {
+        Attempt, InitialInspection, InspectionRecheck, Approval, ProtoPreparation, PreAcquisitionCheck,
+        Acquisition, PostPullVerification, FinalInspection, LauncherSetup, LauncherStartup
+    }
+    internal enum AcquisitionOutcome
+    {
+        Started, InspectionStarted, InspectionCompleted, InspectionFailed, AcquisitionStarted, NewlyAcquired, CacheReused, RejectedBeforeAcquisition,
+        AcquisitionFailed, Unknown, Completed, Failed, StartupRequested, StartupCompleted, StartupFailed
+    }
+    internal enum AcquisitionReasonCode
+    {
+        None, InitialInspectionFailed, InspectionRecheckFailed, DockerCommandFailed, DockerImageInspectionFailed,
+        DockerManifestInvalid, ApprovalDeclined, ApprovalUnavailable, PlanChangedBeforeAcquisition,
+        PreAcquisitionCheckFailed, PullCommandFailed, PostPullImageVerificationFailed, PullOutputInsufficient,
+        FinalInspectionFailed, PreparationCompleted, PreparationFailed, LauncherSetupFailed, AppHostStartupRequested,
+        AppHostExitedNonZero, AppHostStartupFailed
+    }
+    internal sealed record AcquisitionDiagnostic(Guid AttemptId, AcquisitionStage Stage, string? Service,
+        string? Reference, AcquisitionOutcome Outcome, AcquisitionReasonCode ReasonCode,
+        string? LaunchId = null, string? StackId = null);
+    internal static AcquisitionDiagnostic CreateDiagnostic(Guid attemptId, AcquisitionStage stage,
+        AcquisitionOutcome outcome, AcquisitionReasonCode reasonCode = AcquisitionReasonCode.None,
+        string? service = null, string? reference = null) => new(attemptId, stage, service, reference, outcome, reasonCode);
+
+    internal sealed class AcquisitionFailureException(AcquisitionStage stage, AcquisitionReasonCode reasonCode, string message)
+        : InvalidOperationException(message)
+    {
+        internal AcquisitionStage Stage { get; } = stage;
+        internal AcquisitionReasonCode ReasonCode { get; } = reasonCode;
+    }
+
+    internal sealed class AcquisitionDiagnosticJournal
+    {
+        private static readonly JsonSerializerOptions JsonOptions = new()
+        {
+            Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() }
+        };
+        private readonly string path;
+        private readonly string launchId;
+        private readonly string stackId;
+        internal Guid AttemptId { get; }
+        internal string FilePath => path;
+
+        internal AcquisitionDiagnosticJournal(string path, Guid attemptId, string launchId, string stackId)
+        {
+            this.path = path;
+            this.launchId = launchId;
+            this.stackId = stackId;
+            AttemptId = attemptId;
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+            stream.Flush(flushToDisk: true);
+        }
+
+        internal void Record(AcquisitionDiagnostic diagnostic)
+        {
+            if (diagnostic.AttemptId != AttemptId)
+                throw new InvalidOperationException("Acquisition diagnostic attempt ID mismatch.");
+            var enriched = diagnostic with { LaunchId = launchId, StackId = stackId };
+            using var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read, 4096, FileOptions.WriteThrough);
+            using var writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true);
+            writer.WriteLine(JsonSerializer.Serialize(enriched, JsonOptions));
+            writer.Flush();
+            stream.Flush(flushToDisk: true);
+        }
+    }
+
     internal sealed record ImageEvidence(string Service, string Reference, string DefaultImageId, string Platform,
         string[] RepoDigests, string? PlatformDigest, string PlatformImageId);
     internal sealed record ReferenceState(string Reference, string DefaultId, string PlatformId, string Digests);
@@ -2687,18 +2983,30 @@ internal static class FixedMatchDocker
         ["info", "--format", "{{.ID}}|{{.OSType}}|{{.Architecture}}|{{.ServerVersion}}|{{.OperatingSystem}}"];
     private static readonly string[] RegistryInfo = ["info", "--format", "{{json .RegistryConfig}}"];
 
-    internal static async Task<string> ReadAsync(RunCommand run, string[] args)
+    internal static async Task<string> ReadAsync(RunCommand run, string[] args,
+        AcquisitionStage failureStage = AcquisitionStage.InitialInspection)
     {
-        var result = await run(args);
+        (int ExitCode, string Stdout, string Stderr) result;
+        try
+        {
+            result = await run(args);
+        }
+        catch
+        {
+            throw new AcquisitionFailureException(failureStage, AcquisitionReasonCode.DockerCommandFailed,
+                "Fixed Docker command failed. ReasonCode=DockerCommandFailed.");
+        }
         if (result.ExitCode != 0)
-            throw new InvalidOperationException($"Docker {string.Join(" ", args)} failed ({result.ExitCode}): {result.Stderr.Trim()}. Check Docker Desktop and retry.");
+            throw new AcquisitionFailureException(failureStage, AcquisitionReasonCode.DockerCommandFailed,
+                "Fixed Docker command failed. ReasonCode=DockerCommandFailed.");
         return result.Stdout.Trim();
     }
 
     internal static async Task<Inspection> InspectAsync(RunCommand run, string? expectedEngineId = null,
-        IReadOnlyList<FixedImage>? images = null, bool requirePlatformReferences = false)
+        IReadOnlyList<FixedImage>? images = null, bool requirePlatformReferences = false,
+        AcquisitionStage failureStage = AcquisitionStage.InitialInspection)
     {
-        var engine = await ReadAsync(run, EngineInfo);
+        var engine = await ReadAsync(run, EngineInfo, failureStage);
         var info = engine.Split('|');
         if (info.Length != 5 || string.IsNullOrWhiteSpace(info[0]) ||
             (expectedEngineId is not null && info[0] != expectedEngineId) || info[1] != "linux" ||
@@ -2710,26 +3018,41 @@ internal static class FixedMatchDocker
         var references = new List<ReferenceState>();
         async Task<ImageEvidence?> InspectIfPresent(FixedImage image, string reference)
         {
-            var result = await run(["image", "inspect", "--format", "{{json .}}", reference]);
+            (int ExitCode, string Stdout, string Stderr) result;
+            try
+            {
+                result = await run(["image", "inspect", "--format", "{{json .}}", reference]);
+            }
+            catch
+            {
+                throw new AcquisitionFailureException(failureStage, AcquisitionReasonCode.DockerImageInspectionFailed,
+                    "Fixed Docker image inspection failed. ReasonCode=DockerImageInspectionFailed.");
+            }
             if (result.ExitCode != 0)
             {
                 if (string.IsNullOrWhiteSpace(result.Stdout) &&
                     result.Stderr.Trim() == $"Error response from daemon: No such image: {reference}")
                     return null;
-                throw new InvalidOperationException($"Cannot inspect Docker image '{reference}': {result.Stderr.Trim()}. Check Docker Desktop and retry.");
+                throw new AcquisitionFailureException(failureStage, AcquisitionReasonCode.DockerImageInspectionFailed,
+                    "Fixed Docker image inspection failed. ReasonCode=DockerImageInspectionFailed.");
             }
 
             try
             {
-                var evidence = await InspectImageAsync(run, image.Service, reference, strict: true);
+                var evidence = await InspectImageAsync(run, image.Service, reference, strict: true, failureStage);
                 VerifyFixedImage(image, evidence);
                 references.Add(new(reference, evidence.DefaultImageId, evidence.PlatformImageId,
                     string.Join("|", evidence.RepoDigests.Order(StringComparer.Ordinal))));
                 return evidence;
             }
+            catch (AcquisitionFailureException)
+            {
+                throw;
+            }
             catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or InvalidDataException)
             {
-                throw new InvalidDataException($"Cannot validate Docker image '{reference}'. Check its Linux/amd64 manifest and recheck the fixed reference. {ex.Message}", ex);
+                throw new AcquisitionFailureException(failureStage, AcquisitionReasonCode.DockerManifestInvalid,
+                    "Fixed Docker manifest validation failed. ReasonCode=DockerManifestInvalid.");
             }
         }
 
@@ -2753,10 +3076,10 @@ internal static class FixedMatchDocker
             else
                 missing.Add(image);
         }
-        var registry = missing.Count == 0 ? string.Empty : await ReadAsync(run, RegistryInfo);
+        var registry = missing.Count == 0 ? string.Empty : await ReadAsync(run, RegistryInfo, failureStage);
         if (missing.Count > 0)
             VerifyOfficialRegistryConfiguration(registry);
-        if (await ReadAsync(run, EngineInfo) != engine)
+        if (await ReadAsync(run, EngineInfo, failureStage) != engine)
             throw new InvalidOperationException("Docker engine changed during inspection. Select the original engine and retry.");
         return new(engine, registry, missing.ToArray(), present.ToArray())
         {
@@ -2765,18 +3088,19 @@ internal static class FixedMatchDocker
         };
     }
 
-    internal static async Task<ImageEvidence> InspectImageAsync(RunCommand run, string service, string reference, bool strict)
+    internal static async Task<ImageEvidence> InspectImageAsync(RunCommand run, string service, string reference, bool strict,
+        AcquisitionStage failureStage = AcquisitionStage.InitialInspection)
     {
         // ContainerInspect.Image reports the default image ID. Keep it separate from the
         // platform-selected inspection ID, which can identify a different image object.
         var defaultJson = await ReadAsync(run,
-            ["image", "inspect", "--format", "{{json .}}", reference]).ConfigureAwait(false);
+            ["image", "inspect", "--format", "{{json .}}", reference], failureStage).ConfigureAwait(false);
         using var defaultInspection = JsonDocument.Parse(defaultJson);
         if (strict && (defaultInspection.RootElement.GetProperty("Os").GetString() != "linux" ||
             defaultInspection.RootElement.GetProperty("Architecture").GetString() != "amd64"))
             throw new InvalidDataException($"Default local image platform differs from linux/amd64 for {reference}.");
         var json = await ReadAsync(run,
-            ["image", "inspect", "--platform", "linux/amd64", "--format", "{{json .}}", reference]).ConfigureAwait(false);
+            ["image", "inspect", "--platform", "linux/amd64", "--format", "{{json .}}", reference], failureStage).ConfigureAwait(false);
         using var inspection = JsonDocument.Parse(json);
         var root = inspection.RootElement;
         var digests = root.GetProperty("RepoDigests").EnumerateArray().Select(element => element.GetString()!).ToArray();
@@ -2805,24 +3129,107 @@ internal static class FixedMatchDocker
     }
 
     internal static async Task AcquireAsync(RunCommand run, Inspection approved, Func<Task>? verifyInputsBeforePull = null,
-        IReadOnlyList<FixedImage>? images = null, bool requirePlatformReferences = false)
+        IReadOnlyList<FixedImage>? images = null, bool requirePlatformReferences = false,
+        Guid? attemptId = null, Action<AcquisitionDiagnostic>? recordDiagnostic = null)
     {
+        var acquisitionAttemptId = attemptId ?? Guid.NewGuid();
         if (approved.RequiresPlatformReferences != requirePlatformReferences)
-            throw new InvalidOperationException("Docker preparation reference policy changed. Rerun the launcher to review the fixed references.");
+        {
+            RecordRejected(approved, 0, acquisitionAttemptId, AcquisitionStage.PreAcquisitionCheck,
+                AcquisitionReasonCode.PlanChangedBeforeAcquisition, recordDiagnostic);
+            throw new AcquisitionFailureException(AcquisitionStage.PreAcquisitionCheck,
+                AcquisitionReasonCode.PlanChangedBeforeAcquisition,
+                "Fixed Docker reference policy changed. ReasonCode=PlanChangedBeforeAcquisition.");
+        }
         for (var index = 0; index < approved.Missing.Length; index++)
         {
-            var current = await InspectAsync(run, approved.EngineId, images, requirePlatformReferences);
-            if (current.Engine != approved.Engine || current.Registry != approved.Registry ||
-                !current.Missing.SequenceEqual(approved.Missing.Skip(index)) ||
-                !MatchesApprovedReferences(approved, current, index))
-                throw new InvalidOperationException("Docker preparation plan or local references changed. Rerun interactively to review the new plan.");
-
-            if (verifyInputsBeforePull is not null)
-                await verifyInputsBeforePull();
             var image = approved.Missing[index];
             var reference = SelectReference(image, requirePlatformReferences);
-            await ReadAsync(run, ["pull", "--platform", "linux/amd64", reference]);
-            VerifyFixedImage(image, await InspectImageAsync(run, image.Service, reference, strict: true));
+            try
+            {
+                var current = await InspectAsync(run, approved.EngineId, images, requirePlatformReferences,
+                    AcquisitionStage.PreAcquisitionCheck);
+                if (current.Engine != approved.Engine || current.Registry != approved.Registry ||
+                    !current.Missing.SequenceEqual(approved.Missing.Skip(index)) ||
+                    !MatchesApprovedReferences(approved, current, index))
+                    throw new AcquisitionFailureException(AcquisitionStage.PreAcquisitionCheck,
+                        AcquisitionReasonCode.PlanChangedBeforeAcquisition,
+                        "Fixed Docker plan changed before acquisition. ReasonCode=PlanChangedBeforeAcquisition.");
+
+                if (verifyInputsBeforePull is not null)
+                    await verifyInputsBeforePull();
+            }
+            catch (Exception ex)
+            {
+                var reason = ex is AcquisitionFailureException failure ? failure.ReasonCode : AcquisitionReasonCode.PreAcquisitionCheckFailed;
+                RecordRejected(approved, index, acquisitionAttemptId, AcquisitionStage.PreAcquisitionCheck, reason, recordDiagnostic);
+                throw new AcquisitionFailureException(AcquisitionStage.PreAcquisitionCheck, reason,
+                    $"Fixed Docker pre-acquisition check failed. ReasonCode={reason}.");
+            }
+
+            recordDiagnostic?.Invoke(CreateDiagnostic(acquisitionAttemptId, AcquisitionStage.Acquisition,
+                AcquisitionOutcome.AcquisitionStarted, AcquisitionReasonCode.None, image.Service, reference));
+
+            (int ExitCode, string Stdout, string Stderr) pull;
+            try
+            {
+                pull = await run(["pull", "--platform", "linux/amd64", reference]);
+            }
+            catch
+            {
+                RecordAcquisitionFailure(acquisitionAttemptId, image, reference, AcquisitionStage.Acquisition,
+                    AcquisitionReasonCode.PullCommandFailed, recordDiagnostic);
+                RecordRejected(approved, index + 1, acquisitionAttemptId, AcquisitionStage.PreAcquisitionCheck,
+                    AcquisitionReasonCode.PullCommandFailed, recordDiagnostic);
+                throw new AcquisitionFailureException(AcquisitionStage.Acquisition, AcquisitionReasonCode.PullCommandFailed,
+                    "Fixed Docker acquisition command failed. ReasonCode=PullCommandFailed.");
+            }
+            if (pull.ExitCode != 0)
+            {
+                RecordAcquisitionFailure(acquisitionAttemptId, image, reference, AcquisitionStage.Acquisition,
+                    AcquisitionReasonCode.PullCommandFailed, recordDiagnostic);
+                RecordRejected(approved, index + 1, acquisitionAttemptId, AcquisitionStage.PreAcquisitionCheck,
+                    AcquisitionReasonCode.PullCommandFailed, recordDiagnostic);
+                throw new AcquisitionFailureException(AcquisitionStage.Acquisition, AcquisitionReasonCode.PullCommandFailed,
+                    "Fixed Docker acquisition command failed. ReasonCode=PullCommandFailed.");
+            }
+
+            try
+            {
+                VerifyFixedImage(image, await InspectImageAsync(run, image.Service, reference, strict: true,
+                    AcquisitionStage.PostPullVerification));
+            }
+            catch
+            {
+                RecordAcquisitionFailure(acquisitionAttemptId, image, reference, AcquisitionStage.PostPullVerification,
+                    AcquisitionReasonCode.PostPullImageVerificationFailed, recordDiagnostic);
+                RecordRejected(approved, index + 1, acquisitionAttemptId, AcquisitionStage.PreAcquisitionCheck,
+                    AcquisitionReasonCode.PostPullImageVerificationFailed, recordDiagnostic);
+                throw new AcquisitionFailureException(AcquisitionStage.PostPullVerification,
+                    AcquisitionReasonCode.PostPullImageVerificationFailed,
+                    "Fixed image verification after acquisition failed. ReasonCode=PostPullImageVerificationFailed.");
+            }
+
+            var outcome = ClassifyPullOutput(pull.Stdout, pull.Stderr);
+            recordDiagnostic?.Invoke(CreateDiagnostic(acquisitionAttemptId, AcquisitionStage.Acquisition, outcome,
+                outcome == AcquisitionOutcome.Unknown ? AcquisitionReasonCode.PullOutputInsufficient : AcquisitionReasonCode.None,
+                image.Service, reference));
+        }
+    }
+
+    private static void RecordAcquisitionFailure(Guid attemptId, FixedImage image, string reference,
+        AcquisitionStage stage, AcquisitionReasonCode reasonCode, Action<AcquisitionDiagnostic>? recordDiagnostic) =>
+        recordDiagnostic?.Invoke(CreateDiagnostic(attemptId, stage, AcquisitionOutcome.AcquisitionFailed,
+            reasonCode, image.Service, reference));
+
+    private static void RecordRejected(Inspection approved, int startIndex, Guid attemptId,
+        AcquisitionStage stage, AcquisitionReasonCode reasonCode, Action<AcquisitionDiagnostic>? recordDiagnostic)
+    {
+        for (var index = startIndex; index < approved.Missing.Length; index++)
+        {
+            var image = approved.Missing[index];
+            recordDiagnostic?.Invoke(CreateDiagnostic(attemptId, stage, AcquisitionOutcome.RejectedBeforeAcquisition,
+                reasonCode, image.Service, SelectReference(image, approved.RequiresPlatformReferences)));
         }
     }
 #endif

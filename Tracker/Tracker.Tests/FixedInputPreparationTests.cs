@@ -401,7 +401,7 @@ public sealed class FixedInputPreparationTests
         var approved = await FixedMatchDocker.InspectAsync(runner.Run);
         var prePullChecks = 0;
 
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => FixedMatchDocker.AcquireAsync(
+        var error = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => FixedMatchDocker.AcquireAsync(
             runner.Run,
             approved,
             () =>
@@ -411,7 +411,7 @@ public sealed class FixedInputPreparationTests
                 return Task.CompletedTask;
             }));
 
-        Assert.Contains("Proto inputs changed", error.Message);
+        Assert.Contains("ReasonCode=PreAcquisitionCheckFailed", error.Message);
         Assert.Equal(2, prePullChecks);
         Assert.Equal(approved.Missing[0].PinnedReference, Assert.Single(runner.Pulls));
     }
@@ -430,7 +430,7 @@ public sealed class FixedInputPreparationTests
         if (change == "stable")
             await FixedMatchDocker.AcquireAsync(runner.Run, approved);
         else
-            await Assert.ThrowsAsync<InvalidOperationException>(() => FixedMatchDocker.AcquireAsync(runner.Run, approved));
+            await Assert.ThrowsAnyAsync<InvalidOperationException>(() => FixedMatchDocker.AcquireAsync(runner.Run, approved));
         Assert.Equal(approved.Missing.Take(pulls).Select(image => image.PinnedReference), runner.Pulls);
     }
 
@@ -588,14 +588,283 @@ public sealed class FixedInputPreparationTests
     public async Task CompleteInputsSkipConfirmationAndAcquisition()
     {
         var runner = new FixedImageRunner(false, false, false, allPresent: true, standardMatchImages: true);
-        await Launcher.PrepareMatchInputsAsync(
+        var diagnostics = new List<FixedMatchDocker.AcquisitionDiagnostic>();
+        await Launcher.PrepareMatchInputsWithDiagnosticsAsync(
             async () => new([], await FixedMatchDocker.InspectAsync(runner.Run, images: FixedMatchDocker.StandardMatchImages,
                 requirePlatformReferences: true)),
             _ => throw new Exception("Proto placement must not run"),
-            _ => throw new Exception("Docker acquisition must not run"),
+            (_, _, _) => throw new Exception("Docker acquisition must not run"),
             () => throw new Exception("Terminal check must not run"),
-            () => throw new Exception("Prompt must not run"), _ => throw new Exception("No plan to show"), standardMatch: true);
+            () => throw new Exception("Prompt must not run"), _ => throw new Exception("No plan to show"),
+            diagnostics.Add, standardMatch: true);
         Assert.Empty(runner.Pulls);
+        var reused = diagnostics.Where(item => item.Outcome == FixedMatchDocker.AcquisitionOutcome.CacheReused).ToArray();
+        Assert.Equal(FixedMatchDocker.StandardMatchImages.Count, reused.Length);
+        Assert.Contains(diagnostics, item => item.Outcome == FixedMatchDocker.AcquisitionOutcome.Started);
+        Assert.Contains(diagnostics, item => item.Outcome == FixedMatchDocker.AcquisitionOutcome.Completed);
+        Assert.All(diagnostics, item =>
+        {
+            Assert.NotEqual(Guid.Empty, item.AttemptId);
+        });
+        Assert.Equal(FixedMatchDocker.StandardMatchImages.Select(image => image.Service).Order(),
+            reused.Select(item => item.Service).Order());
+    }
+
+    [Theory]
+    [InlineData("acquired", "NewlyAcquired", 1)]
+    [InlineData("declined", "RejectedBeforeAcquisition", 0)]
+    [InlineData("pull-failed", "AcquisitionFailed", 1)]
+    public async Task FixedReferencePreparationRecordsOutcomeWithOneSanitizedAttempt(string scenario,
+        string expectedOutcome, int expectedPulls)
+    {
+        var runner = new FixedImageRunner(false, scenario == "pull-failed", false,
+            pullOutput: scenario == "acquired"
+                ? "0123456789ab: Downloading 1.0MB/1.0MB\n0123456789ab: Pull complete\nStatus: Downloaded newer image" : "");
+        var diagnostics = new List<FixedMatchDocker.AcquisitionDiagnostic>();
+
+        var operation = Launcher.PrepareMatchInputsWithDiagnosticsAsync(
+            async () => new([], await FixedMatchDocker.InspectAsync(runner.Run)),
+            _ => Task.CompletedTask,
+            (plan, attemptId, record) => FixedMatchDocker.AcquireAsync(runner.Run, plan,
+                attemptId: attemptId, recordDiagnostic: record),
+            () => false,
+            () => scenario == "declined" ? "NO" : "OK",
+            _ => { }, diagnostics.Add);
+
+        if (scenario == "acquired")
+            await operation;
+        else
+            await Assert.ThrowsAnyAsync<InvalidOperationException>(() => operation);
+
+        var diagnostic = Assert.Single(diagnostics, item => item.Outcome.ToString() == expectedOutcome);
+        var image = FixedMatchDocker.FixedImages.Single(item => item.Service == diagnostic.Service);
+        Assert.NotEqual(Guid.Empty, diagnostic.AttemptId);
+        Assert.All(diagnostics, item => Assert.Equal(diagnostic.AttemptId, item.AttemptId));
+        Assert.Equal(FixedMatchDocker.SelectReference(image, requirePlatformReferences: false), diagnostic.Reference);
+        Assert.Equal(expectedOutcome, diagnostic.Outcome.ToString());
+        Assert.Equal(expectedPulls, runner.Pulls.Count);
+        var serializedDiagnostics = System.Text.Json.JsonSerializer.Serialize(diagnostics);
+        Assert.DoesNotContain("synthetic failure", serializedDiagnostics, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("authorization", serializedDiagnostics, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("Status: Image is up to date for fixed/image:tag", "", "CacheReused")]
+    [InlineData("0123456789ab: Already exists\nabcdef012345: Already exists\nStatus: Downloaded newer image", "", "CacheReused")]
+    [InlineData("0123456789ab: Pull complete", "", "Unknown")]
+    [InlineData("Warning: 0123456789ab: Pull complete", "", "Unknown")]
+    [InlineData("", "0123456789ab: Downloading 1.0MB/1.0MB\n0123456789ab: Pull complete", "Unknown")]
+    [InlineData("0123456789ab: Downloading 123/123\n0123456789ab: Pull complete", "", "Unknown")]
+    [InlineData("", "Status: Image is up to date for fixed/image:tag", "Unknown")]
+    [InlineData("0123456789ab: Already exists\n0123456789ab: Pull complete", "", "CacheReused")]
+    [InlineData("0123456789ab: Downloading 1.0MB/1.0MB\n0123456789ab: Pull complete", "", "NewlyAcquired")]
+    [InlineData("0123456789ab: Downloading 0B/1.0MB\n0123456789ab: Pull complete", "", "Unknown")]
+    [InlineData("", "", "Unknown")]
+    public async Task SuccessfulPullCountsAsNewOnlyWhenOutputShowsLayerAcquisition(string stdout, string stderr,
+        string expectedOutcome)
+    {
+        var runner = new FixedImageRunner(false, false, false, pullOutput: stdout, pullError: stderr);
+        var approved = await FixedMatchDocker.InspectAsync(runner.Run);
+        var diagnostics = new List<FixedMatchDocker.AcquisitionDiagnostic>();
+
+        await FixedMatchDocker.AcquireAsync(runner.Run, approved, recordDiagnostic: diagnostics.Add);
+
+        Assert.Single(runner.Pulls);
+        Assert.Equal(expectedOutcome, Assert.Single(diagnostics,
+            item => item.Outcome.ToString() == expectedOutcome).Outcome.ToString());
+        var serializedDiagnostics = System.Text.Json.JsonSerializer.Serialize(diagnostics);
+        if (!string.IsNullOrEmpty(stdout))
+            Assert.DoesNotContain(stdout, serializedDiagnostics, StringComparison.Ordinal);
+        if (!string.IsNullOrEmpty(stderr))
+            Assert.DoesNotContain(stderr, serializedDiagnostics, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("info", "DockerCommandFailed")]
+    [InlineData("inspect", "DockerImageInspectionFailed")]
+    public async Task InitialDockerInspectionFailureIsRedactedAndPersistedWithAttemptContext(string failAt, string reasonCode)
+    {
+        var temporary = Directory.CreateTempSubdirectory("duck-fixed-inspection-failure-");
+        try
+        {
+            var attemptId = Guid.NewGuid();
+            var launchId = "launch-fixed-inspection";
+            var stackId = "stack-fixed-inspection";
+            var journal = new FixedMatchDocker.AcquisitionDiagnosticJournal(
+                Path.Combine(temporary.FullName, "fixed-input-acquisition.jsonl"), attemptId, launchId, stackId);
+            const string secretStderr = "Authorization: Bearer do-not-log-this";
+
+            async Task<Launcher.MatchPreparationPlan> Inspect()
+            {
+                Task<(int ExitCode, string Stdout, string Stderr)> Run(string[] arguments)
+                {
+                    if (failAt == "info" && arguments.Contains("info"))
+                        return Task.FromResult((1, "", secretStderr));
+                    if (failAt == "inspect" && arguments.Contains("image"))
+                        return Task.FromResult((1, "", secretStderr));
+                    if (arguments.Contains("info"))
+                        return Task.FromResult((0, "engine-id|linux|amd64|29.9.1|Docker Desktop", ""));
+                    return Task.FromResult((1, "", secretStderr));
+                }
+
+                return new([], await FixedMatchDocker.InspectAsync(Run));
+            }
+
+            var failure = await Assert.ThrowsAsync<FixedMatchDocker.AcquisitionFailureException>(() =>
+                Launcher.PrepareMatchInputsWithDiagnosticsAsync(Inspect, _ => Task.CompletedTask,
+                    (_, _, _) => throw new Exception("Docker acquisition must not run"),
+                    () => false, () => "OK", _ => { }, journal.Record, attemptId: attemptId));
+
+            Assert.DoesNotContain(secretStderr, failure.Message, StringComparison.Ordinal);
+            var persisted = await File.ReadAllTextAsync(journal.FilePath);
+            Assert.DoesNotContain(secretStderr, persisted, StringComparison.Ordinal);
+            Assert.Contains($"\"AttemptId\":\"{attemptId}\"", persisted, StringComparison.Ordinal);
+            Assert.Contains(persisted.Split(Environment.NewLine), line =>
+                line.Contains("\"Stage\":\"InitialInspection\"", StringComparison.Ordinal) &&
+                line.Contains($"\"ReasonCode\":\"{reasonCode}\"", StringComparison.Ordinal) &&
+                line.Contains("\"Outcome\":\"Failed\"", StringComparison.Ordinal));
+        }
+        finally { temporary.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task PreparationJournalCorrelatesStartAcquisitionFinishAndStartupWithoutRawPullOutput()
+    {
+        var temporary = Directory.CreateTempSubdirectory("duck-fixed-attempt-journal-");
+        try
+        {
+            var attemptId = Guid.NewGuid();
+            var launchId = "launch-fixed-journal";
+            var stackId = "stack-fixed-journal";
+            var journal = new FixedMatchDocker.AcquisitionDiagnosticJournal(
+                Path.Combine(temporary.FullName, "fixed-input-acquisition.jsonl"), attemptId, launchId, stackId);
+            var runner = new FixedImageRunner(false, false, false,
+                pullOutput: "0123456789ab: Downloading 1.0MB/1.0MB\n0123456789ab: Pull complete",
+                pullError: "Authorization: Bearer do-not-persist-this-output");
+
+            await Launcher.PrepareMatchInputsWithDiagnosticsAsync(
+                async () => new([], await FixedMatchDocker.InspectAsync(runner.Run)),
+                _ => Task.CompletedTask,
+                (plan, id, record) => FixedMatchDocker.AcquireAsync(runner.Run, plan, attemptId: id, recordDiagnostic: record),
+                () => false, () => "OK", _ => { }, journal.Record, attemptId: attemptId);
+            journal.Record(FixedMatchDocker.CreateDiagnostic(attemptId, FixedMatchDocker.AcquisitionStage.LauncherStartup,
+                FixedMatchDocker.AcquisitionOutcome.StartupRequested, FixedMatchDocker.AcquisitionReasonCode.AppHostStartupRequested));
+            journal.Record(FixedMatchDocker.CreateDiagnostic(attemptId, FixedMatchDocker.AcquisitionStage.LauncherStartup,
+                FixedMatchDocker.AcquisitionOutcome.StartupCompleted));
+
+            var persisted = await File.ReadAllTextAsync(journal.FilePath);
+            Assert.DoesNotContain("do-not-persist-this-output", persisted, StringComparison.Ordinal);
+            Assert.DoesNotContain("Downloading", persisted, StringComparison.Ordinal);
+            Assert.DoesNotContain("Pull complete", persisted, StringComparison.Ordinal);
+            Assert.Contains($"\"AttemptId\":\"{attemptId}\"", persisted, StringComparison.Ordinal);
+            Assert.Contains($"\"LaunchId\":\"{launchId}\"", persisted, StringComparison.Ordinal);
+            Assert.Contains($"\"StackId\":\"{stackId}\"", persisted, StringComparison.Ordinal);
+            Assert.All(persisted.Split(Environment.NewLine).Where(line => !string.IsNullOrWhiteSpace(line)), line =>
+                Assert.Contains($"\"AttemptId\":\"{attemptId}\"", line, StringComparison.Ordinal));
+            Assert.Contains("\"Outcome\":\"Started\"", persisted, StringComparison.Ordinal);
+            Assert.Contains("\"Outcome\":\"AcquisitionStarted\"", persisted, StringComparison.Ordinal);
+            Assert.Contains("\"Outcome\":\"NewlyAcquired\"", persisted, StringComparison.Ordinal);
+            Assert.Contains("\"Outcome\":\"Completed\"", persisted, StringComparison.Ordinal);
+            Assert.Contains("\"Outcome\":\"StartupRequested\"", persisted, StringComparison.Ordinal);
+            Assert.Contains("\"Outcome\":\"StartupCompleted\"", persisted, StringComparison.Ordinal);
+        }
+        finally { temporary.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("InitialInspection", 0)]
+    [InlineData("PreAcquisitionCheck", 0)]
+    [InlineData("FinalInspection", 1)]
+    public async Task ProductionPreparationWiringPersistsEachInspectionStageAndRedactsDockerInfoFailure(
+        string failedStageName, int expectedPulls)
+    {
+        var failedStage = Enum.Parse<FixedMatchDocker.AcquisitionStage>(failedStageName);
+        var temporary = Directory.CreateTempSubdirectory("duck-fixed-stage-journal-");
+        try
+        {
+            var attemptId = Guid.NewGuid();
+            var journal = new FixedMatchDocker.AcquisitionDiagnosticJournal(
+                Path.Combine(temporary.FullName, "fixed-input-acquisition.jsonl"), attemptId,
+                "launch-stage-failure", "stack-stage-failure");
+            var runner = new FixedImageRunner(false, false, false,
+                pullOutput: "0123456789ab: Downloading 1.0MB/1.0MB\n0123456789ab: Pull complete");
+            const string secretStderr = "Authorization: Bearer stage-secret";
+
+            async Task<Launcher.MatchPreparationPlan> Inspect(FixedMatchDocker.AcquisitionStage stage)
+            {
+                async Task<(int ExitCode, string Stdout, string Stderr)> Run(string[] arguments)
+                {
+                    if (stage == failedStage && arguments.Contains("info") && !arguments.Contains("RegistryConfig"))
+                        return (1, "", secretStderr);
+                    return await runner.Run(arguments);
+                }
+
+                return new([], await FixedMatchDocker.InspectAsync(Run, failureStage: stage));
+            }
+
+            var failure = await Assert.ThrowsAsync<FixedMatchDocker.AcquisitionFailureException>(() =>
+                Launcher.PrepareMatchInputsWithDiagnosticsAsync(Inspect, _ => Task.CompletedTask,
+                    (plan, id, record) => FixedMatchDocker.AcquireAsync(runner.Run, plan,
+                        attemptId: id, recordDiagnostic: record),
+                    () => false, () => "OK", _ => { }, journal.Record, attemptId: attemptId));
+
+            Assert.DoesNotContain(secretStderr, failure.Message, StringComparison.Ordinal);
+            Assert.Equal(expectedPulls, runner.Pulls.Count);
+            var persisted = await File.ReadAllTextAsync(journal.FilePath);
+            Assert.DoesNotContain(secretStderr, persisted, StringComparison.Ordinal);
+            Assert.All(persisted.Split(Environment.NewLine).Where(line => !string.IsNullOrWhiteSpace(line)), line =>
+                Assert.Contains($"\"AttemptId\":\"{attemptId}\"", line, StringComparison.Ordinal));
+            Assert.Contains(persisted.Split(Environment.NewLine), line =>
+                line.Contains($"\"Stage\":\"{failedStage}\"", StringComparison.Ordinal) &&
+                line.Contains("\"Outcome\":\"InspectionFailed\"", StringComparison.Ordinal) &&
+                line.Contains("\"ReasonCode\":\"DockerCommandFailed\"", StringComparison.Ordinal));
+            Assert.Contains(persisted.Split(Environment.NewLine), line =>
+                line.Contains($"\"Stage\":\"{failedStage}\"", StringComparison.Ordinal) &&
+                line.Contains("\"Outcome\":\"Failed\"", StringComparison.Ordinal) &&
+                line.Contains("\"ReasonCode\":\"DockerCommandFailed\"", StringComparison.Ordinal));
+            if (failedStage == FixedMatchDocker.AcquisitionStage.FinalInspection)
+            {
+                Assert.Contains("\"Stage\":\"InitialInspection\",\"Service\":null,\"Reference\":null,\"Outcome\":\"InspectionCompleted\"", persisted, StringComparison.Ordinal);
+                Assert.Contains("\"Stage\":\"PreAcquisitionCheck\",\"Service\":null,\"Reference\":null,\"Outcome\":\"InspectionCompleted\"", persisted, StringComparison.Ordinal);
+                Assert.Contains("\"Outcome\":\"NewlyAcquired\"", persisted, StringComparison.Ordinal);
+            }
+        }
+        finally { temporary.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task PostPullInspectionFailureWritesTerminalEventWithTheOriginalAttemptId()
+    {
+        var temporary = Directory.CreateTempSubdirectory("duck-fixed-post-pull-failure-");
+        try
+        {
+            var attemptId = Guid.NewGuid();
+            var journal = new FixedMatchDocker.AcquisitionDiagnosticJournal(
+                Path.Combine(temporary.FullName, "fixed-input-acquisition.jsonl"), attemptId, "launch-post-pull", "stack-post-pull");
+            var runner = new FixedImageRunner(false, false, false,
+                pullOutput: "0123456789ab: Downloading 1.0MB/1.0MB\n0123456789ab: Pull complete",
+                failPostPullInspection: true);
+
+            var failure = await Assert.ThrowsAsync<FixedMatchDocker.AcquisitionFailureException>(() =>
+                Launcher.PrepareMatchInputsWithDiagnosticsAsync(
+                    async () => new([], await FixedMatchDocker.InspectAsync(runner.Run)),
+                    _ => Task.CompletedTask,
+                    (plan, id, record) => FixedMatchDocker.AcquireAsync(runner.Run, plan, attemptId: id, recordDiagnostic: record),
+                    () => false, () => "OK", _ => { }, journal.Record, attemptId: attemptId));
+
+            Assert.DoesNotContain("do-not-log-this", failure.Message, StringComparison.Ordinal);
+            var persisted = await File.ReadAllTextAsync(journal.FilePath);
+            Assert.Contains($"\"AttemptId\":\"{attemptId}\"", persisted, StringComparison.Ordinal);
+            Assert.Contains("\"Stage\":\"PostPullVerification\"", persisted, StringComparison.Ordinal);
+            Assert.Contains("\"ReasonCode\":\"PostPullImageVerificationFailed\"", persisted, StringComparison.Ordinal);
+            Assert.Contains("\"Outcome\":\"AcquisitionFailed\"", persisted, StringComparison.Ordinal);
+            Assert.Contains(persisted.Split(Environment.NewLine), line =>
+                line.Contains("\"Stage\":\"PostPullVerification\"", StringComparison.Ordinal) &&
+                line.Contains("\"Outcome\":\"Failed\"", StringComparison.Ordinal) &&
+                line.Contains("\"ReasonCode\":\"PostPullImageVerificationFailed\"", StringComparison.Ordinal));
+            Assert.DoesNotContain("do-not-log-this", persisted, StringComparison.Ordinal);
+        }
+        finally { temporary.Delete(recursive: true); }
     }
 
     [Fact]
@@ -1226,7 +1495,8 @@ public sealed class FixedInputPreparationTests
     }
 
     private sealed class FixedImageRunner(bool mismatch, bool pullFailure, bool wrongDefaultPlatform, bool allPresent = false, bool missingCm4 = false,
-        string changeAfterFirstPull = "stable", bool standardMatchImages = false, bool missingSimulator = true) : IComposeCommandRunner
+        string changeAfterFirstPull = "stable", bool standardMatchImages = false, bool missingSimulator = true,
+        string pullOutput = "", string pullError = "", bool failPostPullInspection = false) : IComposeCommandRunner
     {
         private IReadOnlyList<FixedMatchDocker.FixedImage> Images => standardMatchImages
             ? FixedMatchDocker.StandardMatchImages
@@ -1249,8 +1519,10 @@ public sealed class FixedInputPreparationTests
             if (arguments.Contains("pull"))
             {
                 Pulls.Add(reference);
-                return Task.FromResult(pullFailure ? Result(1, error: "synthetic failure") : Result(0));
+                return Task.FromResult(pullFailure ? Result(1, error: "synthetic failure") : Result(0, output: pullOutput, error: pullError));
             }
+            if (failPostPullInspection && Pulls.Count > 0 && arguments.Contains("image") && reference == Pulls[0])
+                return Task.FromResult(Result(1, error: "Authorization: Bearer do-not-log-this"));
             var image = Images.Single(item => item.Reference == reference || item.PinnedReference == reference || item.PlatformReference == reference);
             var afterFirstPull = Pulls.Count == 1;
             if (afterFirstPull && changeAfterFirstPull == "inspection-failed" && image.Service == "crane")
