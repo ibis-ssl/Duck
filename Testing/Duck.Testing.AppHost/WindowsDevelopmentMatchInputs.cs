@@ -1,15 +1,17 @@
+using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Aspire.Hosting;
 
 namespace Duck.Testing.AppHost;
 
 /// <summary>Prepares the run-scoped fixture and records the local images used by the Windows development match.</summary>
 internal static class WindowsDevelopmentMatchInputs
 {
-    internal const string SimulatorTag = "a52b6bd";
-    internal const string Cm4Tag = "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a";
-    internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d";
-    internal const string DockerContext = "desktop-linux";
+    internal const string SimulatorTag = FixedMatchDocker.SimulatorTag;
+    internal const string Cm4Tag = FixedMatchDocker.Cm4Tag;
+    internal const string CraneTag = FixedMatchDocker.CraneTag;
+    internal const string DockerContext = FixedMatchDocker.DockerContext;
 
     internal static IReadOnlyList<ComposeBindMount> PrepareFixture(string directory, string fixtures, string yellowTeam, int halfSeconds = 45)
     {
@@ -52,8 +54,65 @@ internal static class WindowsDevelopmentMatchInputs
         ];
     }
 
+    internal const string VisionViewerService = "vision-viewer";
+    internal const string VisionViewerEndpoint = "vision-viewer-http";
+    internal const int VisionViewerPort = 18082;
+
+    internal static void AddVisionViewer(ComposeSimulationStack stack, IDistributedApplicationBuilder builder,
+        string fixtureDirectory)
+    {
+        var configPath = Path.Combine(fixtureDirectory, "ibis-vision-viewer.json");
+        // Match traffic uses different ports from the viewer's defaults.
+        // Keep optional automatic simulator controls disabled.
+        File.WriteAllText(configPath, JsonSerializer.Serialize(new
+        {
+            visionPort = 10020,
+            trackedPort = 11010,
+            refereePort = 11003,
+            simAddress = "127.0.0.1",
+            autoBallPlacementEnabled = false,
+            autoCenterAfterGoalEnabled = false,
+        }));
+        var view = stack.AddService(builder, VisionViewerService, VisionViewerService,
+            FixedMatchDocker.VisionViewerReference,
+            command: ["-address", $":{VisionViewerPort}"],
+            mounts: [new ComposeBindMount(configPath, "/config.json", ReadOnly: true)],
+            endpoints: [new ComposeServiceEndpoint(VisionViewerEndpoint, VisionViewerPort, ProtocolType.Tcp)]);
+        stack.AddPublishedEndpoint(view, VisionViewerEndpoint, VisionViewerPort, ProtocolType.Tcp);
+    }
+
+    internal const string TigersTrackerService = "tracker-tigers";
+    internal const string ErForceTrackerService = "tracker-erforce";
+    internal const int TigersTrackerPort = 11011;
+    internal const int ErForceTrackerPort = 11012;
+
+    internal static void AddPassiveTrackers(ComposeSimulationStack stack, IDistributedApplicationBuilder builder,
+        string appHostDirectory)
+    {
+        var fixture = Path.Combine(appHostDirectory, "Fixtures", "simulation_protocol_comparison.xml");
+        if (!File.Exists(fixture))
+            throw new FileNotFoundException("TIGERs tracker fixture is missing.", fixture);
+
+        stack.AddService(builder, TigersTrackerService, TigersTrackerService, FixedMatchDocker.TigersTrackerReference,
+            command: ["--headless", "--moduli", "simulation_protocol_comparison",
+                "--visionAddress", "224.5.23.2:10020", "--refereeAddress", "224.5.23.1:11003",
+                "--trackerAddress", $"224.5.23.2:{TigersTrackerPort}"],
+            mounts: [new ComposeBindMount(fixture, "/Sumatra/config/moduli/simulation_protocol_comparison.xml",
+                ReadOnly: true)]);
+        // A separate referee input keeps this tracking-only service out of match officiating.
+        stack.AddService(builder, ErForceTrackerService, ErForceTrackerService, FixedMatchDocker.ErForceTrackerReference,
+            command: ["--vision-port", "10020", "--tracker-port",
+                ErForceTrackerPort.ToString(System.Globalization.CultureInfo.InvariantCulture), "--gc-port", "11033"]);
+    }
+
+    private static bool IsObserverImage(string service) =>
+        service is VisionViewerService or TigersTrackerService or ErForceTrackerService;
+
+    internal static void VerifyPublishedTransferDockerfile(string buildContext) =>
+        FixedMatchDocker.VerifyTransferDockerfile(buildContext);
+
     internal static async Task<WindowsMatchPreflight> ReadImagesAsync(ComposeSimulationStack stack,
-        string engineId, IComposeCommandRunner runner, CancellationToken cancellationToken)
+        string engineId, IComposeCommandRunner runner, CancellationToken cancellationToken, bool prepareMissing = false)
     {
         if (stack.DockerContextName != DockerContext)
             throw new InvalidOperationException($"The development match requires the active '{DockerContext}' context.");
@@ -67,6 +126,7 @@ internal static class WindowsDevelopmentMatchInputs
             throw new InvalidOperationException("The selected Docker engine must be unchanged and support Linux amd64.");
 
         var transfer = stack.Services.Single(service => service.ServiceName == "development-udp-transfer");
+        if (prepareMissing) VerifyPublishedTransferDockerfile(transfer.BuildContext!);
         var dockerfile = File.ReadLines(Path.Combine(transfer.BuildContext!, "Dockerfile"))
             .First(line => line.StartsWith("FROM ", StringComparison.Ordinal));
         var baseReference = dockerfile.Split(' ', StringSplitOptions.RemoveEmptyEntries)[1];
@@ -76,37 +136,38 @@ internal static class WindowsDevelopmentMatchInputs
         var references = stack.Services.Where(service => service.Image is not null)
             .Select(service => (Service: service.ServiceName, Reference: service.Image!))
             .Append((Service: "transfer-base", Reference: baseReference)).ToArray();
-        if (references.Length != 5)
+        var coreReferences = references.Where(reference => !IsObserverImage(reference.Service)).ToArray();
+        if (coreReferences.Length != 5)
             throw new InvalidOperationException("The development match requires the four perimeter images and the transfer base.");
 
-        var images = new List<WindowsMatchImage>();
-        foreach (var (service, reference) in references)
+        async Task<(int, string, string)> Run(string[] args)
         {
-            // ContainerInspect.Image reports the default image ID. Keep it separate from the
-            // platform-selected inspection ID, which can identify a different image object.
-            var defaultJson = await RunDockerAsync(stack, runner,
-                ["image", "inspect", "--format", "{{json .}}", reference],
-                cancellationToken).ConfigureAwait(false);
-            using var defaultInspection = JsonDocument.Parse(defaultJson);
-            var json = await RunDockerAsync(stack, runner,
-                ["image", "inspect", "--platform", "linux/amd64", "--format", "{{json .}}", reference],
-                cancellationToken).ConfigureAwait(false);
-            using var inspection = JsonDocument.Parse(json);
-            var root = inspection.RootElement;
-            var digests = root.GetProperty("RepoDigests").EnumerateArray().Select(element => element.GetString()!).ToArray();
-            var platform = $"{root.GetProperty("Os").GetString()}/{root.GetProperty("Architecture").GetString()}";
-            if (platform != "linux/amd64" || digests.Length == 0)
-                throw new InvalidDataException($"Missing local digest or expected platform for {reference}.");
-            var defaultImageId = defaultInspection.RootElement.GetProperty("Id").GetString();
-            var platformImageId = root.GetProperty("Id").GetString();
-            if (string.IsNullOrWhiteSpace(defaultImageId) || string.IsNullOrWhiteSpace(platformImageId))
-                throw new InvalidDataException($"Missing image ID for {reference}.");
-            var platformDigest = root.TryGetProperty("Descriptor", out var descriptor) &&
-                descriptor.ValueKind == JsonValueKind.Object && descriptor.TryGetProperty("digest", out var digest)
-                ? digest.GetString()
-                : null;
-            images.Add(new(service, reference, defaultImageId, platform, digests, platformDigest, platformImageId));
+            var result = await runner.RunAsync(stack.DockerExecutable, ["--context", DockerContext, .. args], cancellationToken);
+            return (result.ExitCode, result.StandardOutput, result.StandardError);
         }
+
+        var evidence = new List<FixedMatchDocker.ImageEvidence>();
+        if (prepareMissing)
+        {
+            // The launcher pulls observation tools separately from the core match images.
+            var configuredImages = FixedMatchDocker.CreateConfiguredTagImages(coreReferences);
+            var inspection = await FixedMatchDocker.InspectAsync(Run, engineId,
+                images: configuredImages, useConfiguredTags: true);
+            if (inspection.Engine != engine || inspection.Missing.Length > 0)
+                throw new InvalidOperationException("Docker inputs changed after tag preparation. Rerun the launcher to inspect the configured tags again.");
+            evidence.AddRange(inspection.Present);
+            foreach (var (service, reference) in references.Where(item => IsObserverImage(item.Service)))
+                evidence.Add(await FixedMatchDocker.InspectImageAsync(Run, service, reference, strict: true));
+            foreach (var image in evidence.Where(image => image.Service != "transfer-base"))
+                stack.Services.Single(item => item.ServiceName == image.Service).UsePreparedImage(image.Reference);
+            transfer.UsePreparedPlatform();
+        }
+        else
+            foreach (var (service, reference) in references)
+                evidence.Add(await FixedMatchDocker.InspectImageAsync(Run, service, reference, strict: false));
+
+        var images = evidence.Select(image => new WindowsMatchImage(image.Service, image.Reference, image.DefaultImageId,
+            image.Platform, image.RepoDigests, image.PlatformDigest, image.PlatformImageId)).ToArray();
         return new(DockerContext, engineId, info[3], info[4], images);
     }
 

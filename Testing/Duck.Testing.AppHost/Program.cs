@@ -1,4 +1,4 @@
-﻿using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Aspire.Hosting.ApplicationModel;
@@ -801,7 +801,7 @@ var ownershipLockPath =
     Path.Combine(Path.GetTempPath(), "duck-aspire-stack.lock");
 using var stackOwnershipLease = StackOwnershipLease.Acquire(ownershipLockPath);
 var simulatorImageTag =
-    builder.Configuration["Testing:Simulator:ImageTag"] ?? (testingMode == "match" ? "latest" : "a52b6bd");
+    builder.Configuration["Testing:Simulator:ImageTag"] ?? (testingMode == "match" ? "latest" : FixedMatchDocker.SimulatorTag);
 var simulatorGeometry =
     builder.Configuration["Testing:Simulator:Geometry"] ?? "2020B";
 var simulatorRealism =
@@ -810,7 +810,7 @@ var simulatorIbisTeamColor =
     builder.Configuration["Testing:Simulator:IbisTeamColor"] ?? "yellow";
 var craneImageTag =
     builder.Configuration["Testing:Crane:ImageTag"] ??
-    (testingMode == "match" ? "scenario-develop" : "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d");
+    (testingMode == "match" ? "scenario-develop" : FixedMatchDocker.CraneTag);
 var tigersImageTag = builder.Configuration["Testing:Comparison:TigersImageTag"] ?? (testingMode == "match" ? "latest" : "2025");
 var erForceImageTag = builder.Configuration["Testing:Comparison:ErForceImageTag"] ?? "2025.1.0";
 var craneFixtureSettings = CraneFixtureSettings.FromConfiguration(
@@ -819,7 +819,16 @@ var craneFixtureSettings = CraneFixtureSettings.FromConfiguration(
 var craneTeamName = craneFixtureSettings.TeamName;
 var craneTeamColor = craneFixtureSettings.TeamColor;
 var cm4SimulatorImageTag =
-    builder.Configuration["Testing:Cm4Sim:ImageTag"] ?? "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a";
+    builder.Configuration["Testing:Cm4Sim:ImageTag"] ?? FixedMatchDocker.Cm4Tag;
+var gameControllerImageTag = testingMode == "match" ? "latest" : FixedMatchDocker.GameControllerTag;
+var prepareWindowsMatchInputs = windowsMatchDirectory is not null &&
+    IsEnabled(builder.Configuration["Testing:WindowsMatch:PrepareMissing"]);
+if (prepareWindowsMatchInputs)
+{
+    var settings = FixedMatchDocker.ResolveStandardImageSettings(key => builder.Configuration[key], allowTagOverrides: true);
+    (simulatorImageTag, cm4SimulatorImageTag, craneImageTag, gameControllerImageTag) =
+        (settings.Simulator, settings.Cm4, settings.Crane, settings.GameController);
+}
 var stackId = builder.Configuration["Testing:StackOwnership:StackId"] ?? Guid.NewGuid().ToString("N");
 var fixtureManifestPath =
     builder.Configuration["Testing:Crane:FixtureManifestPath"] ??
@@ -831,12 +840,12 @@ if (windowsMatchDirectory is not null)
 {
     if (!OperatingSystem.IsWindows() || !useDevelopmentUdpTransfer ||
         IsEnabled(builder.Configuration["Testing:Compose:PullMissingImages"]) ||
-        simulatorImageTag != WindowsDevelopmentMatchInputs.SimulatorTag ||
+        (!prepareWindowsMatchInputs && (simulatorImageTag != WindowsDevelopmentMatchInputs.SimulatorTag ||
         cm4SimulatorImageTag != WindowsDevelopmentMatchInputs.Cm4Tag ||
-        craneImageTag != WindowsDevelopmentMatchInputs.CraneTag ||
+        craneImageTag != WindowsDevelopmentMatchInputs.CraneTag)) ||
         identityDockerContext != WindowsDevelopmentMatchInputs.DockerContext ||
         windowsMatchSourceCommit is not { Length: 40 } || !windowsMatchSourceCommit.All(Uri.IsHexDigit))
-        throw new InvalidOperationException("The Windows development match requires the standard Windows session, desktop-linux and the fixed local images.");
+        throw new InvalidOperationException("The Windows development match requires the standard Windows session, desktop-linux and Linux/amd64 images from its configured sources.");
     if (Path.GetFullPath(windowsMatchDirectory) != Path.Combine(repositoryRoot, "artifacts", "duck-simulation", stackId) ||
         stackId != duckRunId || !Directory.Exists(windowsMatchDirectory))
         throw new InvalidOperationException("The Windows development match requires the current launcher result directory.");
@@ -885,7 +894,8 @@ var baseResources = BaseSimulationResourceRegistration.Add(
         MatchMode: testingMode == "match",
         HostRuntimeProfile: hostRuntimeDockerPeripherals,
         ComposeStack: composeStack,
-        WindowsMatchGameControllerMounts: windowsMatchMounts),
+        WindowsMatchGameControllerMounts: windowsMatchMounts,
+        WindowsMatchGameControllerTag: prepareWindowsMatchInputs ? gameControllerImageTag : null),
     simulatorResource =>
     {
         if (hostRuntimeDockerPeripherals && testingMode != "base")
@@ -1070,9 +1080,11 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         services.GetRequiredService<ILogger<WindowsDevelopmentUdpTransfer>>()));
     if (windowsMatchDirectory is not null)
     {
+        WindowsDevelopmentMatchInputs.AddVisionViewer(stack, builder, windowsMatchDirectory);
+        WindowsDevelopmentMatchInputs.AddPassiveTrackers(stack, builder, AppContext.BaseDirectory);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var preflight = await WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, identityExpectedEngineId!,
-            new DockerComposeCommandRunner(), deadline.Token);
+            new DockerComposeCommandRunner(), deadline.Token, prepareWindowsMatchInputs);
         var gameControllerEndpoint = ((IResourceWithEndpoints)gameController.Resource).GetEndpoint("game-controller-control");
         var healthEndpoint = ((IResourceWithEndpoints)duck.Resource).GetEndpoint("vision-health");
         builder.Services.AddHostedService(services => new WindowsDevelopmentMatch(
@@ -1088,6 +1100,9 @@ var gameControllerDependency = builder.CreateResourceBuilder<IResource>(gameCont
 
 if (testingMode == "match")
 {
+    MatchResourceRequirements.RequireMatchRoles(
+        new[] { baseResources.TigersBlue?.Resource.Name, baseResources.AutoRefTigers?.Resource.Name }
+            .OfType<string>());
     var tigersBlue = baseResources.TigersBlue ?? throw new InvalidOperationException("Match mode requires tigers-blue.");
     var autoRefTigers = baseResources.AutoRefTigers ?? throw new InvalidOperationException("Match mode requires autoref-tigers.");
     var sslLogRecorder = baseResources.SslLogRecorder ?? throw new InvalidOperationException("Match mode requires ssl-log-recorder.");

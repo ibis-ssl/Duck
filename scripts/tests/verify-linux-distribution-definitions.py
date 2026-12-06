@@ -29,10 +29,29 @@ LOCK = {
 MATCH_IMAGE_PINS = {
  "framework-simulator": "9573c7cc1551868010218394147a719a9aefb70469df1a807e85dce0f9aa5554",
  "game-controller": "2c0a03394c37541b6d4df8ec5f97207c70b6ddbe553e04bc4c049ffc58b02ef4",
+ "orion-cm4-sim": "e67b773e8b1391d755ec93d4dce30af074481fe02c1cdca21754aa1273c6223b",
  "crane": "40435ed83e7a6c4f79a029fe576f1e3c771b38f5606377b4450668ef5dd4392b",
  "sumatra": "0c05451f26aeb21bffde4c3d6858b6f441bd6bfaf8286f0ecd799241cb1fbc6c",
  "tigers-auto-referee": "96dd8417c1fcf4025ee0a20c8210954068440991989587b68ecdea7d27db6b3d",
  "ssl-log-recorder": "d7ee410736512340602baa88f03762bfc3c5b590a3f91097e5b7e0bb45b7207b",
+}
+MATCH_IMAGE_PIN_CONSUMERS = {
+ "framework-simulator": "simulatorContainer",
+ "game-controller": "gameControllerContainer",
+ "orion-cm4-sim": "standardCm4",
+ "crane": "craneContainer",
+ "sumatra": "tigers",
+ "tigers-auto-referee": "autoRef",
+ "ssl-log-recorder": "recorder",
+}
+LAUNCHER_MATCH_IMAGES = {
+ "simulator": ("framework-simulator", '"ghcr.io/ibis-ssl/framework-simulatorcli:latest"'),
+ "cm4-sim": ("orion-cm4-sim", '$"ghcr.io/ibis-ssl/orion-cm4-sim:{Cm4Tag}"'),
+ "game-controller": ("game-controller", '"robocupssl/ssl-game-controller:latest"'),
+ "crane": ("crane", '"ghcr.io/ibis-ssl/crane:scenario-develop"'),
+ "tigers-blue": ("sumatra", '"tigersmannheim/sumatra:latest"'),
+ "autoref-tigers": ("tigers-auto-referee", '"tigersmannheim/auto-referee:latest"'),
+ "ssl-log-recorder": ("ssl-log-recorder", '"robocupssl/ssl-log-recorder:latest"'),
 }
 APPHOST_PROGRAM_FRAGMENTS = [
     # 比較専用の参照と既定値はProgram.csに残る。
@@ -42,8 +61,6 @@ APPHOST_PROGRAM_FRAGMENTS = [
     'builder.Configuration["Testing:Comparison:ErForceImageTag"] ?? "2025.1.0"',
     # 通常構成の既定値は実際の登録処理へ渡される。
     'builder.Configuration["Testing:Simulator:ImageTag"] ?? "a52b6bd"',
-    'builder.Configuration["Testing:Crane:ImageTag"] ??\n    (testingMode == "match" ? "scenario-develop" : "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d")',
-    'builder.Configuration["Testing:Cm4Sim:ImageTag"] ?? "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a"',
 ]
 APPHOST_REGISTRATION_CALL = (
     "BaseSimulationResourceRegistration.Add(builder,newBaseSimulationRegistrationOptions("
@@ -60,9 +77,6 @@ APPHOST_REGISTRATION_FRAGMENTS = [
     "string CraneImageTag,",
     "string Cm4SimulatorImageTag,",
     'ghcr.io/ibis-ssl/framework-simulatorcli:{options.SimulatorImageTag}',
-    "robocupssl/ssl-game-controller:3.20.3",
-    'ghcr.io/ibis-ssl/crane:{options.CraneImageTag}',
-    'ghcr.io/ibis-ssl/orion-cm4-sim:{options.Cm4SimulatorImageTag}',
 ]
 
 def parse_dockerfile(text: str) -> dict[str, list[list[str]]]:
@@ -135,10 +149,74 @@ def _check_app(root: pathlib.Path, publish: pathlib.Path, name: str, app: dict, 
             if "includedFrameworks" in options: errors.append(f"{name}はframework-dependent publishでなければなりません")
         except (OSError,json.JSONDecodeError) as e: errors.append(f"{name}のruntimeconfigを解析できません: {e}")
 
+
+def _without_csharp_comments(source: str) -> str:
+    """C#の文字列リテラルを保ったままline/block commentを除く。"""
+    output = []
+    index = 0
+    in_string = False
+    verbatim = False
+    while index < len(source):
+        char = source[index]
+        if in_string:
+            output.append(char)
+            if verbatim and char == '"' and index + 1 < len(source) and source[index + 1] == '"':
+                output.append('"')
+                index += 2
+                continue
+            if char == '"' and (verbatim or index == 0 or source[index - 1] != "\\"):
+                in_string = False
+            index += 1
+            continue
+        if char == '@' and index + 1 < len(source) and source[index + 1] == '"':
+            output.extend((char, '"'))
+            in_string = True
+            verbatim = True
+            index += 2
+            continue
+        if char == '"':
+            output.append(char)
+            in_string = True
+            verbatim = False
+            index += 1
+            continue
+        if source.startswith("//", index):
+            newline = source.find("\n", index)
+            if newline < 0:
+                break
+            output.append("\n")
+            index = newline + 1
+            continue
+        if source.startswith("/*", index):
+            end = source.find("*/", index + 2)
+            if end < 0:
+                break
+            output.extend("\n" for char in source[index:end + 2] if char == "\n")
+            index = end + 2
+            continue
+        output.append(char)
+        index += 1
+    return "".join(output)
+
+
+def _selected_match_digest(argument: str) -> str | None:
+    """WithImageSHA256 引数が採用する match 側 digest を返す。"""
+    direct = re.fullmatch(r'\s*"([^"]*)"\s*', argument)
+    if direct is not None:
+        return direct.group(1)
+    conditional = re.fullmatch(
+        r'\s*options\s*\.\s*MatchMode\s*\?\s*"([^"]*)"\s*:\s*"([^"]*)"\s*',
+        argument,
+    )
+    if conditional is not None:
+        return conditional.group(1)
+    return None
+
 def _check_apphost_definitions(repo_root: pathlib.Path, errors: list[str]) -> None:
     """Program.csから実登録処理まで固定image既定値の接続を検査する。"""
     program_path = repo_root / "Testing/Duck.Testing.AppHost/Program.cs"
     registration_path = repo_root / "Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs"
+    shared_images_path = repo_root / "scripts/start-duck-simulation.cs"
     try:
         program = program_path.read_text(encoding="utf-8")
     except OSError as e:
@@ -150,23 +228,110 @@ def _check_apphost_definitions(repo_root: pathlib.Path, errors: list[str]) -> No
         errors.append(f"共通登録処理を読めません: {e}")
         return
 
-    compact_program = re.sub(r"\s+", "", program)
-    compact_registration = re.sub(r"\s+", "", registration)
+    try:
+        shared_images = shared_images_path.read_text(encoding="utf-8-sig")
+    except OSError as e:
+        errors.append(f"共通固定image定義を読めません: {e}")
+        return
+
+    code_program = _without_csharp_comments(program)
+    code_registration = _without_csharp_comments(registration)
+    code_shared_images = _without_csharp_comments(shared_images)
+    compact_program = re.sub(r"\s+", "", code_program)
+    compact_registration = re.sub(r"\s+", "", code_registration)
     for fragment in APPHOST_PROGRAM_FRAGMENTS:
-        if fragment not in program:
+        if fragment not in code_program:
             errors.append(f"Program.csの固定AppHost参照がありません: {fragment}")
+    fixed_defaults = {
+        # Standard match selects scenario-develop directly; base and Windows
+        # diagnosis use the shared fixed CraneTag.
+        "CraneTag": "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d",
+        "Cm4Tag": "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a",
+        "GameControllerReference": "robocupssl/ssl-game-controller:3.20.3",
+    }
+    class_match = re.search(r"\bclass\s+FixedMatchDocker\b[^\{]*\{", code_shared_images)
+    if class_match is None:
+        errors.append("リンクされたFixedMatchDockerクラスがありません")
+        fixed_body = ""
+    else:
+        depth = 1
+        end = class_match.end()
+        while end < len(code_shared_images) and depth:
+            depth += (code_shared_images[end] == "{") - (code_shared_images[end] == "}")
+            end += 1
+        fixed_body = code_shared_images[class_match.end():end - 1]
+    for name, expected in fixed_defaults.items():
+        declarations = re.findall(rf"\b(?:internal|private|public|protected)?\s*const\s+string\s+{name}\s*=\s*\"([^\"]*)\"\s*;", fixed_body)
+        if declarations != [expected]:
+            errors.append(f"FixedMatchDocker.{name} must have exactly one fixed value {expected!r}")
+
+    expected_program = [
+        'builder.Configuration["Testing:Crane:ImageTag"]??(testingMode=="match"?"scenario-develop":FixedMatchDocker.CraneTag)',
+        'builder.Configuration["Testing:Cm4Sim:ImageTag"]??FixedMatchDocker.Cm4Tag;',
+    ]
+    for expression in expected_program:
+        if expression not in compact_program:
+            errors.append(f"Program.csの固定image参照式がありません: {expression}")
+    expected_match_crane_tag = LOCK["crane"][0].rsplit(":", 1)[1]
+    match_crane = re.search(
+        r'builder\.Configuration\["Testing:Crane:ImageTag"\]\?\?\(testingMode=="match"\?"([^"]+)":[^)]*\)',
+        compact_program)
+    if match_crane is None or match_crane.group(1) != expected_match_crane_tag:
+        errors.append(f"Program.csのmatch Crane image reference must match linux-image-lock.json: {expected_match_crane_tag}")
+    required_registration_expressions = {
+        'ghcr.io/ibis-ssl/crane:{options.CraneImageTag}': 1,
+        'ghcr.io/ibis-ssl/orion-cm4-sim:{options.Cm4SimulatorImageTag}': 1,
+        'options.MatchMode ? "robocupssl/ssl-game-controller:latest" : FixedMatchDocker.GameControllerReference': 3,
+    }
+    for expression, count in required_registration_expressions.items():
+        actual_count = code_registration.count(expression)
+        if actual_count != count:
+            errors.append(f"共通登録処理のimage参照式の数が不一致です: {expression} expected={count} actual={actual_count}")
     if APPHOST_REGISTRATION_CALL not in compact_program:
         errors.append("Program.csから共通登録処理へのimage tag引数接続が一致しません")
     if APPHOST_REGISTRATION_OPTION_ORDER not in compact_registration:
         errors.append("共通登録処理のimage tag option順がProgram.csと一致しません")
     for fragment in APPHOST_REGISTRATION_FRAGMENTS:
-        if fragment not in registration:
+        if fragment not in code_registration:
             errors.append(f"共通登録処理の固定image参照がありません: {fragment}")
 
 
-    for digest in MATCH_IMAGE_PINS.values():
-        if not re.search(rf"\.WithImageSHA256\((?:(?!\)).)*?\"{re.escape(digest)}\"", registration, re.DOTALL):
-            errors.append(f"Match-mode image digest pin is not defined in BaseSimulationResourceRegistration.cs: {digest}")
+    for service, (lock_key, reference_expression) in LAUNCHER_MATCH_IMAGES.items():
+        lock_reference, lock_digest, _, platforms, _ = LOCK[lock_key]
+        reference_root = lock_reference.rsplit(":", 1)[0]
+        expected_pinned_reference = f"{reference_root}@{lock_digest}"
+        amd64 = [row[2] for row in platforms if row[:2] == ("linux", "amd64")]
+        body_match = re.search(r"\bStandardMatchImages\s*\{\s*get;\s*\}\s*=\s*\[(.*?)\];", code_shared_images, re.DOTALL)
+        if body_match is None:
+            errors.append("固定ランチャー画像カタログのStandardMatchImages宣言がありません")
+            break
+        entries = re.findall(
+            rf'new\(\s*"{re.escape(service)}"\s*,\s*([^,\n]+?)\s*,\s*"([^"]+)"\s*,\s*"(sha256:[0-9a-f]{{64}})"\s*\)',
+            body_match.group(1), re.DOTALL)
+        if len(entries) != 1:
+            errors.append(f"ランチャー固定画像 {service} の登録数が不一致です: expected=1 actual={len(entries)}")
+            continue
+        actual_reference, actual_pinned_reference, actual_platform_digest = (part.strip() for part in entries[0])
+        if actual_reference != reference_expression or actual_pinned_reference != expected_pinned_reference:
+            errors.append(f"ランチャー固定画像 {service} の参照がlinux-image-lock.jsonと対応しません")
+        if len(amd64) != 1 or actual_platform_digest != amd64[0]:
+            errors.append(f"ランチャー固定画像 {service} のlinux/amd64 digestがlinux-image-lock.jsonと一致しません")
+
+    for lock_key, digest in MATCH_IMAGE_PINS.items():
+        consumer = MATCH_IMAGE_PIN_CONSUMERS[lock_key]
+        if lock_key in {"framework-simulator", "game-controller"}:
+            calls = re.findall(
+                rf'if\s*\(\s*options\s*\.\s*MatchMode\s*\)\s*\{{?\s*{consumer}\s*\.\s*WithImageSHA256\s*\((.*?)\)',
+                code_registration, re.DOTALL)
+        elif lock_key in {"crane", "orion-cm4-sim"}:
+            calls = re.findall(
+                rf'if\s*\(\s*options\s*\.\s*MatchMode\s*\)\s*\{{?\s*{consumer}\s*\.\s*WithImageSHA256\s*\((.*?)\)',
+                code_registration, re.DOTALL)
+        else:
+            calls = re.findall(rf"\b{consumer}\s*\.\s*WithImageSHA256\s*\((.*?)\)", code_registration, re.DOTALL)
+        actual_match_digest = _selected_match_digest(calls[0]) if len(calls) == 1 else None
+        if actual_match_digest != digest:
+            errors.append(f"{lock_key} match-mode image digest pin is not bound to {consumer}.WithImageSHA256 in BaseSimulationResourceRegistration.cs: {digest}")
 
 def verify_contract(repo_root: pathlib.Path, publish_root: pathlib.Path) -> None:
     """固定供給表、AppHostの既定参照、3つの実発行物を検証する。"""
