@@ -395,6 +395,7 @@ static class Launcher
         finally
         {
             freshCacheWorkspace?.Dispose();
+            FreshDotnetCacheWorkspace.CleanupWrapperOwnedRootFromEnvironment(Console.Error.WriteLine);
         }
     }
 
@@ -2781,6 +2782,20 @@ static class Launcher
                 throw new InvalidOperationException("Temporary .NET area ownership marker could not be proven.");
         }
 
+        internal static void CleanupWrapperOwnedRootFromEnvironment(Action<string> report)
+        {
+            ArgumentNullException.ThrowIfNull(report);
+            var root = Environment.GetEnvironmentVariable("DUCK_FRESH_CACHE_WRAPPER_ROOT");
+            var owner = Environment.GetEnvironmentVariable("DUCK_FRESH_CACHE_WRAPPER_OWNER");
+            if (string.IsNullOrWhiteSpace(root) && string.IsNullOrWhiteSpace(owner)) return;
+            if (string.IsNullOrWhiteSpace(root) || string.IsNullOrWhiteSpace(owner))
+            {
+                report($"Left temporary-cache directory '{root ?? "(unknown path)"}' because its root or owner token was missing.");
+                return;
+            }
+            TryDeleteOwnedRoot(root, owner, report);
+        }
+
         internal static FreshDotnetCacheWorkspace Create()
         {
             var directory = Directory.CreateTempSubdirectory("duck-dotnet-cache-verification-");
@@ -2801,54 +2816,205 @@ static class Launcher
         }
 
         internal static bool TryDeleteOwnedRoot(string root, string ownerToken, Action<string> report)
+            => TryDeleteOwnedRoot(root, ownerToken, report, Directory.EnumerateFileSystemEntries, File.GetAttributes);
+
+        internal static bool TryDeleteOwnedRoot(string root, string ownerToken, Action<string> report,
+            Func<string, IEnumerable<string>> enumerateEntries, Func<string, FileAttributes> inspectAttributes)
         {
+            ArgumentNullException.ThrowIfNull(report);
+            ArgumentNullException.ThrowIfNull(enumerateEntries);
+            ArgumentNullException.ThrowIfNull(inspectAttributes);
+            string? fullRoot = null;
             try
             {
-                var fullRoot = Path.GetFullPath(root);
-                var tempRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
+                fullRoot = NormalizeDirectoryPath(root);
+                var tempRoot = NormalizeDirectoryPath(Path.GetTempPath());
                 var parent = Path.GetDirectoryName(fullRoot);
                 var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-                if (parent is null || !string.Equals(Path.TrimEndingDirectorySeparator(parent), tempRoot, comparison))
-                    return Refuse("Refused temporary-cache cleanup: path is not a direct child of the system temp directory.");
-                if (!HasNoReparsePoints(fullRoot))
-                    return Refuse("Refused temporary-cache cleanup: a path component is missing, inaccessible, or a reparse point.");
+                if (parent is null || !string.Equals(NormalizeDirectoryPath(parent), tempRoot, comparison))
+                    return Refuse($"path is not a direct child of the system temp directory: '{fullRoot}'.");
+                EnsureDirectoryPathHasNoReparsePoints(fullRoot, inspectAttributes);
                 var marker = Path.Combine(fullRoot, OwnerFileName);
-                if (!File.Exists(marker) || (File.GetAttributes(marker) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
-                    string.IsNullOrEmpty(ownerToken) || !string.Equals(File.ReadAllText(marker), ownerToken, StringComparison.Ordinal))
-                    return Refuse($"Left temporary-cache directory '{fullRoot}' because its ownership marker could not be proven.");
-                Directory.Delete(fullRoot, recursive: true);
+                VerifyOwnerMarker(marker, ownerToken, inspectAttributes);
+
+                // Finish and validate the complete one-level-at-a-time walk before removing anything.
+                var tree = InspectOwnedTree(fullRoot, enumerateEntries, inspectAttributes);
+
+                // Recheck the direct-child boundary, parent attributes, and marker immediately before deletion.
+                var recheckedParent = Path.GetDirectoryName(NormalizeDirectoryPath(fullRoot));
+                if (recheckedParent is null || !string.Equals(NormalizeDirectoryPath(recheckedParent), tempRoot, comparison))
+                    return Refuse($"path boundary changed before cleanup: '{fullRoot}'.");
+                EnsureDirectoryPathHasNoReparsePoints(fullRoot, inspectAttributes);
+                var confirmedTree = InspectOwnedTree(fullRoot, enumerateEntries, inspectAttributes);
+                if (!OwnedTreesMatch(tree, confirmedTree))
+                    return Refuse($"directory contents changed during verification; kept '{fullRoot}'.");
+                VerifyOwnerMarker(marker, ownerToken, inspectAttributes);
+                DeleteOwnedTree(fullRoot, confirmedTree);
                 return true;
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            catch (Exception exception) when (IsSafeCleanupFailure(exception))
             {
-                return Refuse($"Left temporary-cache directory '{root}' because safe ownership/boundary verification or cleanup failed ({exception.GetType().Name}).");
+                return Refuse($"'{fullRoot ?? root}' could not be safely verified or cleaned: {exception.Message}");
             }
 
-            bool Refuse(string reason) { report(reason); return false; }
+            bool Refuse(string reason) { report($"Left temporary-cache directory: {reason}"); return false; }
         }
 
         private static bool HasNoReparsePoints(string fullRoot)
         {
-            var current = Path.GetPathRoot(fullRoot);
-            if (current is null) return false;
-            foreach (var component in fullRoot[current.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+            try
             {
-                current = Path.Combine(current, component);
-                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return false;
+                EnsureDirectoryPathHasNoReparsePoints(fullRoot, File.GetAttributes);
+                InspectOwnedTree(fullRoot, Directory.EnumerateFileSystemEntries, File.GetAttributes);
+                return true;
             }
+            catch (Exception exception) when (IsSafeCleanupFailure(exception)) { return false; }
+        }
+
+        private sealed record OwnedTreeEntry(string Path, FileAttributes Attributes);
+
+        private static Dictionary<string, OwnedTreeEntry[]> InspectOwnedTree(string fullRoot,
+            Func<string, IEnumerable<string>> enumerateEntries, Func<string, FileAttributes> inspectAttributes)
+        {
+            var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+            var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var childrenByDirectory = new Dictionary<string, OwnedTreeEntry[]>(comparer);
             var pending = new Stack<string>();
             pending.Push(fullRoot);
             while (pending.Count > 0)
             {
-                foreach (var entry in Directory.EnumerateFileSystemEntries(pending.Pop()))
+                var directory = pending.Pop();
+                var attributes = ReadAttributes(directory, inspectAttributes);
+                VerifyDirectoryAttributes(directory, attributes);
+                string[] entries;
+                try { entries = enumerateEntries(directory).Select(NormalizeDirectoryPath).ToArray(); }
+                catch (Exception exception) when (IsSafeCleanupFailure(exception))
                 {
-                    var attributes = File.GetAttributes(entry);
-                    if ((attributes & FileAttributes.ReparsePoint) != 0) return false;
-                    if ((attributes & FileAttributes.Directory) != 0) pending.Push(entry);
+                    throw new IOException($"could not completely enumerate '{directory}' ({exception.GetType().Name}).");
                 }
+                Array.Sort(entries, comparer);
+
+                var inspectedEntries = new OwnedTreeEntry[entries.Length];
+                for (var index = 0; index < entries.Length; index++)
+                {
+                    var entry = entries[index];
+                    var entryParent = Path.GetDirectoryName(entry);
+                    if (entryParent is null || !string.Equals(NormalizeDirectoryPath(entryParent), directory, pathComparison))
+                        throw new InvalidDataException($"enumeration returned a path outside its parent '{directory}': '{entry}'.");
+                    var entryAttributes = ReadAttributes(entry, inspectAttributes);
+                    if ((entryAttributes & FileAttributes.ReparsePoint) != 0)
+                        throw new InvalidDataException($"reparse point found at '{entry}'.");
+                    if ((entryAttributes & FileAttributes.Directory) != 0) pending.Push(entry);
+                    inspectedEntries[index] = new(entry, entryAttributes);
+                }
+                childrenByDirectory.Add(directory, inspectedEntries);
+            }
+            return childrenByDirectory;
+        }
+
+        private static bool OwnedTreesMatch(IReadOnlyDictionary<string, OwnedTreeEntry[]> left,
+            IReadOnlyDictionary<string, OwnedTreeEntry[]> right)
+        {
+            if (left.Count != right.Count) return false;
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            foreach (var (directory, leftEntries) in left)
+            {
+                if (!right.TryGetValue(directory, out var rightEntries) || leftEntries.Length != rightEntries.Length)
+                    return false;
+                for (var index = 0; index < leftEntries.Length; index++)
+                    if (leftEntries[index].Attributes != rightEntries[index].Attributes ||
+                        !string.Equals(leftEntries[index].Path, rightEntries[index].Path, comparison))
+                        return false;
             }
             return true;
         }
+
+        private static void DeleteOwnedTree(string fullRoot, IReadOnlyDictionary<string, OwnedTreeEntry[]> childrenByDirectory)
+        {
+            DeleteDirectory(fullRoot);
+
+            void DeleteDirectory(string directory)
+            {
+                if (!childrenByDirectory.TryGetValue(directory, out var children))
+                    throw new InvalidDataException($"verified child listing is missing for '{directory}'.");
+                foreach (var child in children)
+                {
+                    try
+                    {
+                        if ((child.Attributes & FileAttributes.Directory) != 0)
+                            DeleteDirectory(child.Path);
+                        else
+                            File.Delete(child.Path);
+                    }
+                    catch (Exception exception) when (IsSafeCleanupFailure(exception))
+                    {
+                        throw new IOException($"could not remove '{child.Path}' ({exception.GetType().Name}).");
+                    }
+                }
+                try { Directory.Delete(directory, recursive: false); }
+                catch (Exception exception) when (IsSafeCleanupFailure(exception))
+                {
+                    throw new IOException($"could not remove directory '{directory}' ({exception.GetType().Name}).");
+                }
+            }
+        }
+
+        private static void EnsureDirectoryPathHasNoReparsePoints(string fullPath,
+            Func<string, FileAttributes> inspectAttributes)
+        {
+            var volumeRoot = Path.GetPathRoot(fullPath);
+            if (string.IsNullOrEmpty(volumeRoot))
+                throw new InvalidDataException($"could not normalize filesystem root for '{fullPath}'.");
+            var current = NormalizeDirectoryPath(volumeRoot);
+            VerifyDirectoryAttributes(current, ReadAttributes(current, inspectAttributes));
+            var relative = Path.GetRelativePath(current, fullPath);
+            foreach (var component in relative.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+            {
+                current = NormalizeDirectoryPath(Path.Combine(current, component));
+                VerifyDirectoryAttributes(current, ReadAttributes(current, inspectAttributes));
+            }
+        }
+
+        private static void VerifyDirectoryAttributes(string path, FileAttributes attributes)
+        {
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException($"reparse point found at '{path}'.");
+            if ((attributes & FileAttributes.Directory) == 0)
+                throw new InvalidDataException($"expected a directory at '{path}'.");
+        }
+
+        private static void VerifyOwnerMarker(string marker, string ownerToken,
+            Func<string, FileAttributes> inspectAttributes)
+        {
+            var attributes = ReadAttributes(marker, inspectAttributes);
+            if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                throw new InvalidDataException($"owner marker is not a regular file: '{marker}'.");
+            string observedOwner;
+            try { observedOwner = File.ReadAllText(marker); }
+            catch (Exception exception) when (IsSafeCleanupFailure(exception))
+            {
+                throw new IOException($"could not read owner marker '{marker}' ({exception.GetType().Name}).");
+            }
+            if (observedOwner.EndsWith("\r\n", StringComparison.Ordinal)) observedOwner = observedOwner[..^2];
+            else if (observedOwner.EndsWith('\n')) observedOwner = observedOwner[..^1];
+            if (string.IsNullOrEmpty(ownerToken) || !string.Equals(observedOwner, ownerToken, StringComparison.Ordinal))
+                throw new InvalidDataException($"owner marker did not match at '{marker}'.");
+        }
+
+        private static FileAttributes ReadAttributes(string path, Func<string, FileAttributes> inspectAttributes)
+        {
+            try { return inspectAttributes(path); }
+            catch (Exception exception) when (IsSafeCleanupFailure(exception))
+            {
+                throw new IOException($"could not inspect attributes for '{path}' ({exception.GetType().Name}).");
+            }
+        }
+
+        private static string NormalizeDirectoryPath(string path) =>
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+
+        private static bool IsSafeCleanupFailure(Exception exception) =>
+            exception is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException or InvalidOperationException or OperationCanceledException;
     }
 
     /// <summary>Displays a bounded cleanup plan; shared Buildx exclusivity cannot be proven automatically, so mutations stay disabled.</summary>
