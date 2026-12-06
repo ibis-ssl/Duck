@@ -21,3 +21,11 @@
 - IR-212 の作業ツリー検査は準備前後で同じ `git status --ignore-submodules=none` を使う。実 Git で無視指定に隠れるサブモジュールの変更を両段階で拒否した。照合済みの未初期化 Proto は承認後に固定2件を補完でき、同じ HEAD のクリーンな状態に戻ることを確認した。固定入力の承認計画との照合と取得直前の再検査も維持している。 [事前検査](https://github.com/ibis-ssl/Duck/blob/6653a7f02aa6a311c3f62db5611e549b7c55f613/scripts/start-duck-simulation.cs#L64-L77) [準備と事後検査](https://github.com/ibis-ssl/Duck/blob/6653a7f02aa6a311c3f62db5611e549b7c55f613/scripts/start-duck-simulation.cs#L116-L146)
 - IR-212-02 は明示拒否、非対話・入力終了、承認後の再検査失敗を区別する。試行全体とイメージ別で段階・理由・試行 ID が一致し、いずれも準備・取得前に停止することを確認した。 [診断処理](https://github.com/ibis-ssl/Duck/blob/6653a7f02aa6a311c3f62db5611e549b7c55f613/scripts/start-duck-simulation.cs#L650-L699) [回帰テスト](https://github.com/ibis-ssl/Duck/blob/6653a7f02aa6a311c3f62db5611e549b7c55f613/Tracker/Tracker.Tests/FixedInputPreparationTests.cs#L83-L123)
 - 局所テストは123件成功、失敗・スキップ0件。固定入力99件とランチャー24件で、引数なしの Windows `base` と `--play-match` の Windows ホスト試合も確認した。同一 SHA の GitHub Actions `47602987417` は完了・成功。実 Docker・FA780 での起動、通信、完走と正式受入は未確認。 [同一 SHA の CI](https://github.com/ibis-ssl/Duck/actions/runs/47602987417)
+
+## 追加の通常修正確認（端末入力障害）
+
+通常修正確認は**合格、必須指摘0件**。対象は Draft PR #212 の `0e55ee10d7612fe5d680cd5bb1258dd98ed7150e`、親は `2122db934f5157b4f00ef88e6b3425ad253edb8a`。 [修正差分](https://github.com/ibis-ssl/Duck/compare/2122db934f5157b4f00ef88e6b3425ad253edb8a...0e55ee10d7612fe5d680cd5bb1258dd98ed7150e)
+
+- IR-212-02 の端末入力障害は、不足イメージの有無にかかわらず `ApprovalUnavailable` になる。明示拒否は `ApprovalDeclined`、入力終了は `ApprovalUnavailable`、承認後の再検査エラーは `InspectionRecheckFailed` として記録する。4ケースをイメージ不足あり・なしで確認し、いずれも Proto の準備とイメージ取得を開始しなかった。 [診断処理](https://github.com/ibis-ssl/Duck/blob/0e55ee10d7612fe5d680cd5bb1258dd98ed7150e/scripts/start-duck-simulation.cs#L652-L700) [回帰テスト](https://github.com/ibis-ssl/Duck/blob/0e55ee10d7612fe5d680cd5bb1258dd98ed7150e/Tracker/Tracker.Tests/FixedInputPreparationTests.cs#L83-L139)
+- 引数なしの Windows `base` と `--play-match` の Windows ホスト試合は維持。IR-212-01 の準備前後の作業ツリー検査と、固定入力の承認・再照合・取得前の検査も維持している。 [作業ツリーと固定入力の検査](https://github.com/ibis-ssl/Duck/blob/0e55ee10d7612fe5d680cd5bb1258dd98ed7150e/scripts/start-duck-simulation.cs#L64-L146)
+- 局所テストは127件成功、失敗・スキップ0件（固定入力103件、ランチャー24件）。同一 SHA の自動 CI `47604317691` は2026年12月6日03:41 UTCの確認時点で実行中。実 Docker・FA780 での起動、通信、完走と正式受入は未確認。 [同一 SHA の CI](https://github.com/ibis-ssl/Duck/actions/runs/47604317691)
