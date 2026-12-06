@@ -403,6 +403,7 @@ AppHost は資源を定義・登録し、DCP はその登録に基づいて資�
 sequenceDiagram
  title 比較構成：追跡器と比較画面が使えるまで
  participant App as Windows AppHost
+ participant Aspire as Aspire SDK
  participant DCP as Windows DCP
  participant Engine as Docker Desktop Engine
  participant Sim as simulator / ブリッジ
@@ -410,49 +411,63 @@ sequenceDiagram
  participant GC as Game Controller / ブリッジ
  participant Trackers as 比較追跡器 / ブリッジ
  participant Debug as DebugHost / ブリッジ
- App->>DCP: [C] 共通資源の登録
- DCP->>Engine: [外部] 登録資源の作成・監視
+ App->>App: [C1] 共通資源と依存の登録
+ Note over App: BaseSimulationResourceRegistration.Add
+ App-->>DCP: [C2] AppHost 構成の DCP 引き渡し
+ DCP->>Engine: [C3] DCP / Docker Engine による資源作成と監視
  par [V] Simulator / Vision
-  Engine-->>Sim: [外部] Simulator の起動
-  Engine-->>Duck: [外部] Duck の起動（Simulator への依存）
-  par [V] UDP パケットの受信・復号
+  Engine-->>Sim: [V1] Simulator の起動
+  Engine-->>Duck: [V2] Simulator 開始後の Duck 起動
+  Note over Aspire,Duck: WaitForStart(simulatorDependency)
+  par [V3] UDP パケットの受信・復号
    Sim-->>Duck: Vision UDP パケット
-   Duck->>Duck: [V] UDP パケットの受信・復号
-  and [V] Simulator の準備確認
+   Duck->>Duck: [V3] UDP パケットの受信・復号
+   Note over Duck: RuntimeVisionReceiverService.RunAsync / ProcessDatagram
+  and [V5] Simulator の準備確認
    App->>Duck: GET /health/vision
+   Duck->>Duck: [V4] /health/vision 診断応答を作成
+   Note over Duck: RuntimeVisionDiagnosticsHttpService.RunAsync / GetHealth
    Duck-->>App: 復号診断を含む HTTP 応答
-   Note over Duck: [V] /health/vision の診断応答
-   Note over App,Duck: [V] Simulator の準備確認
+   App->>App: [V5] Simulator の準備を記録
+   Note over App,Duck: DcpBaseSimulatorVisionReadinessProbe.CheckAsync / ObserveSimulatorVision
   end
  and [G] Game Controller
-  Engine-->>GC: [外部] Game Controller の起動
-  App->>GC: [G] 制御 WebSocket API の接続確認
-  GC-->>App: 接続可否
+  Engine-->>GC: [G1] Game Controller の開始
+  App->>GC: [G2] 制御 API の準備確認
+  Note over App,GC: DcpBaseGameControllerReadinessProbe.CheckAsync / ConnectControlApiAsync
+  GC-->>App: WebSocket 接続可否
  and [T] 比較追跡器
-  Engine-->>Trackers: [T] 比較追跡器の依存付き起動
+  Aspire->>Trackers: [T1] 比較追跡器の準備待ちと起動
+  Note over Aspire,Trackers: WaitFor(Simulator ready, Game Controller ready)
  and [D] DebugHost
-  Engine-->>Debug: [D] DebugHost の開始待ち
-  App->>Debug: GET /health/comparison
-  Debug-->>App: 比較準備結果を含む HTTP 応答
-  Note over App,Debug: [D] 比較画面の準備応答
+  Aspire->>Debug: [D1] DebugHost の開始待ち
+  Note over Aspire,Debug: WaitForStart(Simulator, Duck, TIGERs, ER-Force)
+  Engine-->>Debug: DebugHost を開始
+  Aspire->>Debug: GET /health/comparison
+  Note over Aspire,Debug: [D2] 比較画面の HealthCheck 要求 / WithHttpHealthCheck
+  Debug->>Debug: [D3] DebugHost 比較準備結果の応答
+  Note over Debug: DebugHostHealthEndpoints.GetComparisonHealthResult
+  Debug-->>Aspire: 比較準備状態を含む HTTP 応答
  end
 ```
 
-| 系列 | 処理名 | 担当・関数または外部機構 | 説明 |
+| ID | 処理名 | 担当・関数または外部機構 | 説明 |
 | --- | --- | --- | --- |
-| C | 共通資源の登録 | AppHost: [`BaseSimulationResourceRegistration.Add`](https://github.com/ibis-ssl/Duck/blob/b1d3ca3a85849ed615611ac3589c6baea9b18e58/Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs#L133) | Simulator、Duck、Game Controller などの共通資源と依存を登録する。 |
-| 外部 | 登録資源の作成・監視 | DCP / Docker Engine（外部機構） | 登録内容に従って資源を作成し、状態を監視する。Duck の関数ではない。 |
-| 外部 | Simulator の起動 | DCP / Docker Engine と Simulator（外部実行機構・実行物） | 登録された Simulator 資源を開始する。Duck の関数ではない。 |
-| 外部 | Duck の起動 | DCP / Docker Engine と Duck（外部実行機構・実行物） | Simulator に対する開始依存を満たした後、Duck 資源を開始する。Duck の関数ではない。 |
-| V | UDP パケットの受信・復号 | Duck: [`RuntimeVisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/b1d3ca3a85849ed615611ac3589c6baea9b18e58/Tracker/Tracker.RuntimeHost/RuntimeVisionReceiverService.cs#L58)、[`ProcessDatagram`](https://github.com/ibis-ssl/Duck/blob/b1d3ca3a85849ed615611ac3589c6baea9b18e58/Tracker/Tracker.RuntimeHost/RuntimeVisionReceiverService.cs#L159) | UDP パケットを受信し、受信データを復号して状態へ反映する。 |
-| V | `/health/vision` の診断応答 | Duck: [`RuntimeVisionDiagnosticsHttpService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/b1d3ca3a85849ed615611ac3589c6baea9b18e58/Tracker/Tracker.RuntimeHost/RuntimeVisionDiagnosticsHttpService.cs#L80)、[`GetHealth`](https://github.com/ibis-ssl/Duck/blob/b1d3ca3a85849ed615611ac3589c6baea9b18e58/Tracker/Tracker.RuntimeHost/RuntimeVisionDiagnosticsHttpService.cs#L48) | UDP 受信診断を HTTP 応答にして AppHost へ返す。 |
-| V | Simulator の準備確認 | AppHost: [`DcpBaseSimulatorVisionReadinessProbe.CheckAsync`](https://github.com/ibis-ssl/Duck/blob/b1d3ca3a85849ed615611ac3589c6baea9b18e58/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1892)、[`ObserveSimulatorVision`](https://github.com/ibis-ssl/Duck/blob/b1d3ca3a85849ed615611ac3589c6baea9b18e58/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L552) | `/health/vision` の新しい復号診断と現在の資源識別を確認し、Simulator の準備を記録する。 |
-| 外部 | Game Controller の起動 | DCP / Docker Engine と Game Controller（外部実行機構・実行物） | 登録された Game Controller 資源を開始する。Duck の関数ではない。 |
-| G | 制御 WebSocket API の接続確認 | AppHost: [`DcpBaseGameControllerReadinessProbe.CheckAsync`](https://github.com/ibis-ssl/Duck/blob/b1d3ca3a85849ed615611ac3589c6baea9b18e58/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1713)、[`ConnectControlApiAsync`](https://github.com/ibis-ssl/Duck/blob/b1d3ca3a85849ed615611ac3589c6baea9b18e58/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1848) | 所有中の Game Controller の制御 API が WebSocket 接続を受け付けるか判定する。 |
-| T | 比較追跡器の依存付き起動 | AppHost: [`Program.cs` の追跡器登録](https://github.com/ibis-ssl/Duck/blob/b1d3ca3a85849ed615611ac3589c6baea9b18e58/Testing/Duck.Testing.AppHost/Program.cs#L1244) と DCP の `WaitFor` 機構（外部） | TIGERs と ER-Force は Simulator と Game Controller の開始依存が成立してから起動する。Duck の起動関数ではない。 |
-| D | DebugHost の開始待ち | AppHost: [`Program.cs` の DebugHost 登録](https://github.com/ibis-ssl/Duck/blob/b1d3ca3a85849ed615611ac3589c6baea9b18e58/Testing/Duck.Testing.AppHost/Program.cs#L1322) と DCP の `WaitForStart` 機構（外部） | Simulator、Duck、両追跡器の開始を待ってから DebugHost を開始する。Duck の起動関数ではない。 |
-| D | 比較画面の準備応答 | DebugHost: [`DebugHostHealthEndpoints.GetComparisonHealthResult`](https://github.com/ibis-ssl/Duck/blob/b1d3ca3a85849ed615611ac3589c6baea9b18e58/Tracker/Tracker.DebugHost/Tracking/DebugHostHealthEndpoints.cs#L33) | `/health/comparison` に比較準備状態、追跡器の組、`LatestVision` の最新値を返す。 |
-| 注記 | 順序保証 | DCP の依存機構と独立した準備確認 | Simulator の準備確認を含む V 系列と Game Controller 系列の間に順序保証はない。最初の `/health/vision` 問い合わせと UDP 到着の前後も保証しない。T は Simulator と Game Controller の開始依存、D は Simulator、Duck、両追跡器の開始依存を示し、準備確認の完了待ちを意味しない。 |
+| C1 | 共通資源と依存の登録 | AppHost: [`Program.cs` の呼び出し](https://github.com/ibis-ssl/Duck/blob/d122031fd49caa891e3d59f74d6e14428d51c2dc/Testing/Duck.Testing.AppHost/Program.cs#L873)、[`BaseSimulationResourceRegistration.Add`](https://github.com/ibis-ssl/Duck/blob/d122031fd49caa891e3d59f74d6e14428d51c2dc/Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs#L133) | `Add` は資源と依存を AppHost の `builder` に登録する。ここでは DCP への引き渡しや資源作成を行わない。 |
+| C2 | AppHost 構成の DCP 引き渡し | AppHost / Aspire SDK → DCP（外部機構） | Aspire SDK が AppHost の構成を DCP へ渡す。Duck の関数ではない。 |
+| C3 | DCP / Docker Engine による資源作成と監視 | DCP / Docker Engine（外部機構） | DCP が資源を作成・管理し、Docker Engine が実行主体となる。Duck の関数ではない。 |
+| V1 | Simulator の起動 | DCP / Docker Engine（外部機構） | Simulator の資源を開始する。Duck の処理関数ではない。 |
+| V2 | Simulator 開始後の Duck 起動 | AppHost: [`BaseSimulationResourceRegistration.Add` 内の `WaitForStart`](https://github.com/ibis-ssl/Duck/blob/d122031fd49caa891e3d59f74d6e14428d51c2dc/Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs#L221)（Aspire SDK）、DCP / Docker Engine | Simulator の開始状態を待って Duck を開始する。準備完了の確認ではない。 |
+| V3 | UDP パケットの受信・復号 | Duck: [`RuntimeVisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/d122031fd49caa891e3d59f74d6e14428d51c2dc/Tracker/Tracker.RuntimeHost/RuntimeVisionReceiverService.cs#L58)、[`ProcessDatagram`](https://github.com/ibis-ssl/Duck/blob/d122031fd49caa891e3d59f74d6e14428d51c2dc/Tracker/Tracker.RuntimeHost/RuntimeVisionReceiverService.cs#L159) | UDP パケットを受信・復号して受信状態へ反映する。 |
+| V4 | `/health/vision` 診断応答 | Duck: [`RuntimeVisionDiagnosticsHttpService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/d122031fd49caa891e3d59f74d6e14428d51c2dc/Tracker/Tracker.RuntimeHost/RuntimeVisionDiagnosticsHttpService.cs#L80)、[`GetHealth`](https://github.com/ibis-ssl/Duck/blob/d122031fd49caa891e3d59f74d6e14428d51c2dc/Tracker/Tracker.RuntimeHost/RuntimeVisionDiagnosticsHttpService.cs#L48) | UDP 受信診断を HTTP 応答にして AppHost へ返す。 |
+| V5 | Simulator の準備確認 | AppHost: [`DcpBaseSimulatorVisionReadinessProbe.CheckAsync`](https://github.com/ibis-ssl/Duck/blob/d122031fd49caa891e3d59f74d6e14428d51c2dc/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1892)、[`ObserveSimulatorVision`](https://github.com/ibis-ssl/Duck/blob/d122031fd49caa891e3d59f74d6e14428d51c2dc/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L552) | 新しい復号診断と現在の資源識別を確認して、Simulator の準備を記録する。最初の HTTP 問い合わせと UDP 到着の順序は保証しない。 |
+| G1 | Game Controller の開始 | DCP / Docker Engine（外部機構） | Game Controller を開始する。Duck の処理関数ではない。 |
+| G2 | 制御 API の準備確認 | AppHost: [`DcpBaseGameControllerReadinessProbe.CheckAsync`](https://github.com/ibis-ssl/Duck/blob/d122031fd49caa891e3d59f74d6e14428d51c2dc/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1713)、[`ConnectControlApiAsync`](https://github.com/ibis-ssl/Duck/blob/d122031fd49caa891e3d59f74d6e14428d51c2dc/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1848) | 所有中の Game Controller の制御 WebSocket API が接続を受け付けるか判定する。 |
+| T1 | 比較追跡器の準備待ちと起動 | AppHost: [`WaitFor` の TIGERs 登録](https://github.com/ibis-ssl/Duck/blob/d122031fd49caa891e3d59f74d6e14428d51c2dc/Testing/Duck.Testing.AppHost/Program.cs#L1246)、[`WaitFor` の ER-Force 登録](https://github.com/ibis-ssl/Duck/blob/d122031fd49caa891e3d59f74d6e14428d51c2dc/Testing/Duck.Testing.AppHost/Program.cs#L1262)（Aspire SDK） | `WaitFor` は Simulator と Game Controller の両方が準備完了になるまで待ち、その後に両追跡器を開始する。 |
+| D1 | DebugHost の開始待ち | AppHost: [`WaitForStart` による開始依存](https://github.com/ibis-ssl/Duck/blob/d122031fd49caa891e3d59f74d6e14428d51c2dc/Testing/Duck.Testing.AppHost/Program.cs#L1323)（Aspire SDK） | Simulator、Duck、TIGERs、ER-Force の開始を待ってから DebugHost を開始する。これは準備完了待ちではない。 |
+| D2 | 比較画面の `HealthCheck` 要求 | AppHost: [`Program.cs` の `WithHttpHealthCheck`](https://github.com/ibis-ssl/Duck/blob/d122031fd49caa891e3d59f74d6e14428d51c2dc/Testing/Duck.Testing.AppHost/Program.cs#L1327)（Aspire SDK が管理する `HealthCheck`） | Aspire SDK が DebugHost の `/health/comparison` に HTTP 要求を送る。 |
+| D3 | DebugHost 比較準備結果の応答 | DebugHost: [`Program.cs` の `/health/comparison` 登録](https://github.com/ibis-ssl/Duck/blob/d122031fd49caa891e3d59f74d6e14428d51c2dc/Tracker/Tracker.DebugHost/Program.cs#L158)、[`DebugHostHealthEndpoints.GetComparisonHealthResult`](https://github.com/ibis-ssl/Duck/blob/d122031fd49caa891e3d59f74d6e14428d51c2dc/Tracker/Tracker.DebugHost/Tracking/DebugHostHealthEndpoints.cs#L33) | DebugHost が追跡器と比較結果を評価し、`HealthCheck` の HTTP 応答を返す。 |
+| 注記 | 系列間の順序 | ID は処理の識別子 | V と G は並行する。T1 と D1 は記載した依存だけを待つ。ID の番号は系列をまたぐ全体順序を示さず、その他の処理に直列順序を保証しない。 |
 
 Windows ブラウザーからコンテナへの TCP は、前述の Windows 127.0.0.1 動的接続先を経由します。製品の UDP が Windows へ出る経路はありません。正常停止は15秒以内とし、取消、部分失敗、個別再作成、一括停止で当該実行の資源だけを後始末します。固定する SDK は13.5.4であり、過去に観測した DCP 0.25.13を現在の Windows 実行版とみなしません。
 
