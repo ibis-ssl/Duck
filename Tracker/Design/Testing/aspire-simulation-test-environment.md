@@ -385,59 +385,54 @@ AppHost は資源を定義・登録し、DCP はその登録に基づいて資�
 
 起動依存は処理開始の順を定めます。`WaitForStart` は相手資源の開始を待ち、`WaitFor` は相手の HealthCheck が準備完了を返すまで待ちます。障害後の自動再起動は保証しません。資源の停止・回収は DCP が管理し、AppHost の HealthCheck は準備状態を判定します。
 
-標準構成では Duck は Simulator の開始を `WaitForStart` で待ちます。Duck 自身の準備判定は独立しています。比較構成では追跡器が Simulator と Game Controller の準備完了を `WaitFor` で待ちます。DebugHost は `Simulator`、`Duck`、TIGERs (`tracker-tigers`)、ER-Force (`tracker-erforce`) の開始を `WaitForStart` で待ってから起動し、その後 AppHost が DebugHost の `/health/comparison` を準備判定に使います。追跡結果の受信を DebugHost の起動条件にすると、受信開始を待つ循環依存になるためです。`GameControllerVisionOnly` でデスクトップブリッジを有効にすると、Game Controller は Duck の開始だけを `WaitForStart` で待ちます。Duck の識別引き渡しが未確定な間 `/health/vision` は未準備のため、HealthCheck 完了を依存にすると Game Controller と RefereeDriver の起動が止まります。RefereeDriver は Game Controller の準備完了後に起動し、API 状態と審判情報を照合して準備を判定します。その他のモード別依存、選択条件、判定結果は[準備判定と停止・回収の詳細](aspire-apphost-readiness.md)を参照してください。
+標準構成では Duck は Simulator の開始を `WaitForStart` で待ち、Duck 自身の準備判定は独立しています。試合構成の `match-controller` と開始条件は[試合開始の確認](#試合開始の確認)に、停止とモード別の準備判定は[準備判定と停止・回収の詳細](aspire-apphost-readiness.md)に記載します。
 
-実装では[標準資源の Duck 起動依存](https://github.com/ibis-ssl/Duck/blob/f71a597f7aa7ed95dc97415bb76a6a5f182b8174/Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs#L221-L223)、[比較追跡器の準備依存](https://github.com/ibis-ssl/Duck/blob/f71a597f7aa7ed95dc97415bb76a6a5f182b8174/Testing/Duck.Testing.AppHost/Program.cs#L1244-L1263)、[DebugHost の開始依存と比較 HealthCheck](https://github.com/ibis-ssl/Duck/blob/f71a597f7aa7ed95dc97415bb76a6a5f182b8174/Testing/Duck.Testing.AppHost/Program.cs#L1322-L1327)を設定します。
+`GameControllerVisionOnly` では RefereeDriver は Game Controller の開始を `WaitForStart(gcVisionGameController)` で待ちます。デスクトップブリッジで変わるのは Game Controller から Duck への依存です。ブリッジ有効時は Duck の開始だけを `WaitForStart` で待ち、無効時は Duck の HealthCheck 完了を `WaitFor` で待ちます。Duck の識別引き渡しが未確定な間 `/health/vision` は未準備となるため、ブリッジ有効時も Duck 自身の準備判定は独立です。選択条件と判定結果は[準備判定と停止・回収の詳細](aspire-apphost-readiness.md)を参照してください。
+
+比較構成では追跡器が Simulator と Game Controller の準備完了を `WaitFor` で待ちます。DebugHost は `Simulator`、`Duck`、TIGERs (`tracker-tigers`)、ER-Force (`tracker-erforce`) の開始を `WaitForStart` で待ち、その後 AppHost が DebugHost の `/health/comparison` を準備判定に使います。追跡結果の受信を DebugHost の開始条件にすると循環依存になるためです。比較用 RefereeDriver は `RefereeDriver:Enabled` と `Testing:ContainerMode` が有効な場合だけ登録し、Game Controller の準備完了を `WaitFor` で待ちます。選択時はコンテナ内39110の診断口を公開しますが、AppHost の自動 HTTP HealthCheck は登録しません。
+
+実装では[標準資源の Duck 起動依存](https://github.com/ibis-ssl/Duck/blob/f71a597f7aa7ed95dc97415bb76a6a5f182b8174/Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs#L221-L223)、[VisionOnly の Game Controller と RefereeDriver の依存](https://github.com/ibis-ssl/Duck/blob/f71a597f7aa7ed95dc97415bb76a6a5f182b8174/Testing/Duck.Testing.AppHost/Program.cs#L611-L638)、[比較用 RefereeDriver の選択と依存](https://github.com/ibis-ssl/Duck/blob/f71a597f7aa7ed95dc97415bb76a6a5f182b8174/Testing/Duck.Testing.AppHost/Program.cs#L1014-L1051)、[比較追跡器の準備依存](https://github.com/ibis-ssl/Duck/blob/f71a597f7aa7ed95dc97415bb76a6a5f182b8174/Testing/Duck.Testing.AppHost/Program.cs#L1244-L1263)、[DebugHost の開始依存と比較 HealthCheck](https://github.com/ibis-ssl/Duck/blob/f71a597f7aa7ed95dc97415bb76a6a5f182b8174/Testing/Duck.Testing.AppHost/Program.cs#L1322-L1327)、[Simulator の準備を検査する GET](https://github.com/ibis-ssl/Duck/blob/f71a597f7aa7ed95dc97415bb76a6a5f182b8174/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1892-L1979)、[Game Controller の制御 API 判定](https://github.com/ibis-ssl/Duck/blob/f71a597f7aa7ed95dc97415bb76a6a5f182b8174/Testing/Duck.Testing.AppHost/DcpBaseResourceReadiness.cs#L1705-L1760)を設定します。
 
 各資源の準備確認は役割別の方法を使います。旧ホスト起動管理のマルチキャスト監視は引き継ぎません。期限切れ、復号失敗、対象 ID の変更では準備未完了とします。Docker Desktop の実機受入が未成立の間、依存関係の設定を通信や準備完了の実証として扱いません。
 
+### 比較構成で追跡器と比較画面が使えるまで
+
+次図は比較構成の起動と準備判定だけを示します。試合構成の `match-controller` と `GameControllerVisionOnly` の依存は図に混ぜず、上記のモード別説明を参照してください。
+
 ```mermaid
 sequenceDiagram
- participant User as 利用者 / Windows ブラウザー
+ title 比較構成：追跡器と比較画面が使えるまで
  participant App as Windows AppHost
  participant DCP as Windows DCP
  participant Engine as Docker Desktop Engine
  participant Sim as simulator / ブリッジ
  participant Duck as Duck / ブリッジ
+ participant GC as Game Controller / ブリッジ
  participant Trackers as 比較追跡器 / ブリッジ
  participant Debug as DebugHost / ブリッジ
- participant GC as Game Controller / ブリッジ
- participant Ref as RefereeDriver（比較）/ match-controller（試合）
- Note over User,Ref: 移行後の管理・通信経路。実機未受入。
- User-->>App: 選択資源を起動
- App-->>DCP: 全コンテナと接続先のモデル
- DCP-->>Engine: 同じ実行ネットワークで作成・監視
- Engine-->>Sim: Simulator 起動
- Engine-->>GC: Game Controller 起動
- Engine-->>Duck: Simulator の開始後に Duck 起動
- Engine-->>Trackers: Simulator と Game Controller の準備完了後に追跡器起動
- Engine-->>Debug: 4資源の開始後に DebugHost 起動
- Engine-->>Ref: RefereeDriver（比較設定）または match-controller（試合構成）を起動
- Note over Sim,Duck: Duck は WaitForStart(Simulator)。相手の開始だけを待ち、Duck 自身の HealthCheck は別に判定
- Note over Sim,Trackers: 比較追跡器は WaitFor(Simulator, Game Controller)。両方の HealthCheck が準備完了になるまで開始を待つ
- Note over Sim,Debug: DebugHost は WaitForStart(Simulator, Duck, tracker-tigers, tracker-erforce)。4資源が開始した後に起動し、AppHost が DebugHost の /health/comparison を準備判定に使う
- Note over App,Ref: 比較構成は RefereeDriver の診断口を公開するだけ。/health/referee の自動GETは試合構成の match-controller に登録
- Sim-->>Duck: 10020 / 視覚データ
- Sim-->>Trackers: 10020 / 同じ視覚検出
- Trackers-->>GC: 11010 / 追跡情報
- App->>Duck: GET /health/vision
- Duck-->>App: HTTP応答（準備結果・診断）
+ App->>DCP: 比較構成の資源と依存を登録
+ DCP->>Engine: 登録された所有資源を作成・監視
+ par Simulator と Duck の準備経路
+  Engine-->>Sim: simulator を開始
+  Engine-->>Duck: WaitForStart(Simulator) 後に Duck を開始
+  Sim-->>Duck: UDP 10020 / 視覚データ
+  App->>Duck: GET /health/vision
+  Duck-->>App: HTTP 応答（新しい復号診断）
+  Note over App,Duck: AppHost は現在の所有情報と Duck の識別を再照合し、新しい復号進行を確認して Simulator の準備完了を記録
+ and
+  Game Controller の準備経路
+  Engine-->>GC: Game Controller を開始
+  App->>GC: WebSocket 制御 API の接続確認
+  GC-->>App: 接続可否
+  Note over App,GC: Game Controller は制御 WebSocket API の接続受付で準備判定
+ end
+ Engine-->>Trackers: WaitFor(Simulator, Game Controller) 成立後に両追跡器を開始
+ Engine-->>Debug: WaitForStart(Simulator, Duck, tracker-tigers, tracker-erforce) 成立後に開始
  App->>Debug: GET /health/comparison
- Debug-->>App: HTTP応答（準備結果）
- App-->>User: Dashboard に GC と DebugHost の localhost URL
- User-->>GC: 127.0.0.1 動的 TCP 経由の UI / API 操作
- Ref-->>GC: 内部 WebSocket /api/control / 観測・明示制御
- GC-->>Ref: API 状態と内部 11003 審判情報
- Ref-->>App: 同じ状態遷移を確認した証跡
- User-->>Debug: localhost TCP 経由の比較画面・CaptureOn / Off
- User-->>App: 停止・取消
- App-->>DCP: 所有資源だけ停止
- DCP-->>Engine: 所有 ID を照合して停止・削除
- Note over DCP,Engine: 別所有者と Windows 保存記録は保護する
- DCP-->>App: 停止結果と証跡
+ Debug-->>App: HTTP 応答（比較準備結果）
 ```
 
-図の利用者からコンテナへの TCP 線は、前述の Windows 127.0.0.1 動的接続先を経由する。製品の UDP が Windows へ出る経路を表さない。正常停止は15秒以内とし、取消、部分失敗、個別再作成、一括停止で当該実行の資源だけを後始末する。固定する SDK は13.5.4であり、過去に観測した DCP 0.25.13を現在の Windows 実行版とみなさない。
+Windows ブラウザーからコンテナへの TCP は、前述の Windows 127.0.0.1 動的接続先を経由します。製品の UDP が Windows へ出る経路はありません。正常停止は15秒以内とし、取消、部分失敗、個別再作成、一括停止で当該実行の資源だけを後始末します。固定する SDK は13.5.4であり、過去に観測した DCP 0.25.13を現在の Windows 実行版とみなしません。
 
 ## 優先受入条件
 
