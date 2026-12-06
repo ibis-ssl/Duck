@@ -395,7 +395,6 @@ static class Launcher
         finally
         {
             freshCacheWorkspace?.Dispose();
-            FreshDotnetCacheWorkspace.CleanupWrapperOwnedRootFromEnvironment(Console.Error.WriteLine);
         }
     }
 
@@ -2780,20 +2779,6 @@ static class Launcher
             if (!File.Exists(marker) || (File.GetAttributes(marker) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
                 !string.Equals(File.ReadAllText(marker), ownerToken, StringComparison.Ordinal))
                 throw new InvalidOperationException("Temporary .NET area ownership marker could not be proven.");
-        }
-
-        internal static void CleanupWrapperOwnedRootFromEnvironment(Action<string> report)
-        {
-            ArgumentNullException.ThrowIfNull(report);
-            var root = Environment.GetEnvironmentVariable("DUCK_FRESH_CACHE_WRAPPER_ROOT");
-            var owner = Environment.GetEnvironmentVariable("DUCK_FRESH_CACHE_WRAPPER_OWNER");
-            if (string.IsNullOrWhiteSpace(root) && string.IsNullOrWhiteSpace(owner)) return;
-            if (string.IsNullOrWhiteSpace(root) || string.IsNullOrWhiteSpace(owner))
-            {
-                report($"Left temporary-cache directory '{root ?? "(unknown path)"}' because its root or owner token was missing.");
-                return;
-            }
-            TryDeleteOwnedRoot(root, owner, report);
         }
 
         internal static FreshDotnetCacheWorkspace Create()

@@ -195,7 +195,7 @@ public sealed class FixedInputPreparationTests
     }
 
     [Fact]
-    public async Task FreshCacheCmdSetsPerRunEnvironmentBeforeDotnetAndDeletesOnlyOwnedTempRoot()
+    public async Task FreshCacheCmdSetsPerRunEnvironmentBeforeDotnetWithoutDeletingTheTrialRoot()
     {
         var entrypointPath = Path.Combine(AppContext.BaseDirectory, "verify-fresh-dotnet-cache.cmd");
         var entrypointBytes = await File.ReadAllBytesAsync(entrypointPath);
@@ -211,6 +211,13 @@ public sealed class FixedInputPreparationTests
         var appArguments = runCommand.IndexOf(" -- --windows-match-diagnostic", StringComparison.Ordinal);
         Assert.True(noCache >= 0 && disableBuildServers > noCache && appArguments > disableBuildServers,
             "File-based dotnet run options must come before the application argument separator.");
+        var originalTempNormalize = entrypoint.IndexOf("for %%I in (\"%TEMP%\\.\") do set \"systemTempFull=%%~fI\"", StringComparison.OrdinalIgnoreCase);
+        var trialRootAssignment = entrypoint.IndexOf("set \"cacheRoot=%systemTempFull%\\%ownerToken%\"", StringComparison.OrdinalIgnoreCase);
+        var childTempAssignment = entrypoint.IndexOf("set \"TEMP=%cacheRoot%\\temp\"", StringComparison.OrdinalIgnoreCase);
+        Assert.True(originalTempNormalize >= 0 && originalTempNormalize < trialRootAssignment && trialRootAssignment < childTempAssignment,
+            "Normalize the inherited TEMP before creating or assigning the trial-only child TEMP.");
+        Assert.DoesNotContain("set \"cacheRoot=%TEMP%", entrypoint, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("if /i not \"%cacheFull%\"==\"%systemTempFull%\\%ownerToken%\" goto cleanup", entrypoint, StringComparison.OrdinalIgnoreCase);
         foreach (var variable in new[] { "DOTNET_CLI_HOME", "NUGET_PACKAGES", "NUGET_HTTP_CACHE_PATH", "NUGET_PLUGINS_CACHE_PATH", "NUGET_SCRATCH", "TEMP", "TMP", "TMPDIR", "DOTNET_GENERATE_ASPNET_CERTIFICATE" })
         {
             var assignment = entrypoint.IndexOf($"set \"{variable}=", StringComparison.OrdinalIgnoreCase);
@@ -229,8 +236,6 @@ public sealed class FixedInputPreparationTests
         var defaultPlanLaunch = entrypoint.IndexOf("--clear-docker-cache", acquisitionLaunch, StringComparison.OrdinalIgnoreCase);
         Assert.True(acquisitionLaunch > cleanAcquireBranch && defaultPlanLaunch > acquisitionLaunch,
             "The explicit acquisition opt-in must use the isolated launcher while the default invocation remains plan-only.");
-        Assert.Contains("set \"DUCK_FRESH_CACHE_WRAPPER_ROOT=%cacheRoot%\"", entrypoint, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("set \"DUCK_FRESH_CACHE_WRAPPER_OWNER=%ownerToken%\"", entrypoint, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("set \"DOTNET_GENERATE_ASPNET_CERTIFICATE=0\"", entrypoint, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("NUGET_PLUGINS_CACHE_PATH", entrypoint, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("NUGET_SCRATCH", entrypoint, StringComparison.OrdinalIgnoreCase);
@@ -240,12 +245,17 @@ public sealed class FixedInputPreparationTests
     }
 
     [Fact]
-    public async Task FreshCacheCmdDelegatesOwnedRootCleanupToTheLauncher()
+    public async Task FreshCacheCmdReportsTrialRootForParentCleanupAfterSuccessOrFailure()
     {
         var entrypoint = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "verify-fresh-dotnet-cache.cmd"));
-        Assert.Contains("DUCK_FRESH_CACHE_WRAPPER_ROOT", entrypoint, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("DUCK_FRESH_CACHE_WRAPPER_OWNER", entrypoint, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains(".NET did not confirm cleanup", entrypoint, StringComparison.OrdinalIgnoreCase);
+        var run = entrypoint.IndexOf("dotnet run --file scripts/start-duck-simulation.cs", StringComparison.OrdinalIgnoreCase);
+        var normalExit = entrypoint.IndexOf("goto cleanupWithResult", run, StringComparison.OrdinalIgnoreCase);
+        var failureExit = entrypoint.IndexOf(":cleanup\r\nset \"result=1\"", normalExit, StringComparison.OrdinalIgnoreCase);
+        var report = entrypoint.IndexOf("Retained trial cache directory for parent cleanup", failureExit, StringComparison.OrdinalIgnoreCase);
+        var end = entrypoint.IndexOf(":end", report, StringComparison.OrdinalIgnoreCase);
+        Assert.True(run >= 0 && normalExit > run && failureExit > normalExit && report > failureExit && end > report);
+        Assert.Contains("%cacheRoot%", entrypoint[report..end], StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(".duck-cache-owner", entrypoint[report..end], StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("rmdir", entrypoint, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -486,30 +496,6 @@ public sealed class FixedInputPreparationTests
         {
             if (Directory.Exists(empty.Directory.FullName)) empty.Directory.Delete(recursive: true);
             if (Directory.Exists(populated.Directory.FullName)) populated.Directory.Delete(recursive: true);
-        }
-    }
-
-    [Fact]
-    public void FreshDotnetCacheCleanupUsesTheOwnerPassedByTheCmdEntrypoint()
-    {
-        var owned = CreateMarkedFreshCacheRoot("duck-cache-wrapper-cleanup-");
-        var previousRoot = Environment.GetEnvironmentVariable("DUCK_FRESH_CACHE_WRAPPER_ROOT");
-        var previousOwner = Environment.GetEnvironmentVariable("DUCK_FRESH_CACHE_WRAPPER_OWNER");
-        var reports = new List<string>();
-        try
-        {
-            File.WriteAllText(Path.Combine(owned.Directory.FullName, ".duck-cache-owner"), owned.Owner + "\r\n");
-            Environment.SetEnvironmentVariable("DUCK_FRESH_CACHE_WRAPPER_ROOT", owned.Directory.FullName);
-            Environment.SetEnvironmentVariable("DUCK_FRESH_CACHE_WRAPPER_OWNER", owned.Owner);
-            Launcher.FreshDotnetCacheWorkspace.CleanupWrapperOwnedRootFromEnvironment(reports.Add);
-            Assert.False(Directory.Exists(owned.Directory.FullName));
-            Assert.Empty(reports);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable("DUCK_FRESH_CACHE_WRAPPER_ROOT", previousRoot);
-            Environment.SetEnvironmentVariable("DUCK_FRESH_CACHE_WRAPPER_OWNER", previousOwner);
-            if (Directory.Exists(owned.Directory.FullName)) owned.Directory.Delete(recursive: true);
         }
     }
 

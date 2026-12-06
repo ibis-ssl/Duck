@@ -3,18 +3,20 @@ setlocal EnableExtensions DisableDelayedExpansion
 
 set "repoRoot=%~dp0.."
 if not defined TEMP exit /b 2
-if not exist "%TEMP%\" exit /b 2
+for %%I in ("%TEMP%\.") do set "systemTempFull=%%~fI"
+if not defined systemTempFull exit /b 2
+if not exist "%systemTempFull%\" exit /b 2
 
 set /a allocationAttempt=0
 :allocateCacheRoot
 set /a allocationAttempt+=1
 set "ownerToken=duck-cache-%RANDOM%-%RANDOM%-%RANDOM%"
-set "cacheRoot=%TEMP%\%ownerToken%"
+set "cacheRoot=%systemTempFull%\%ownerToken%"
 if exist "%cacheRoot%" goto retryCacheRoot
 mkdir "%cacheRoot%" >nul 2>&1
 if errorlevel 1 goto retryCacheRoot
 for %%I in ("%cacheRoot%") do set "cacheFull=%%~fI"
-if /i not "%cacheFull%"=="%tempFull%\%ownerToken%" goto cleanup
+if /i not "%cacheFull%"=="%systemTempFull%\%ownerToken%" goto cleanup
 goto cacheRootAllocated
 
 :retryCacheRoot
@@ -24,8 +26,6 @@ goto allocateCacheRoot
 :cacheRootAllocated
 >"%cacheRoot%\.duck-cache-owner" echo %ownerToken%
 if errorlevel 1 goto cleanup
-set "DUCK_FRESH_CACHE_WRAPPER_ROOT=%cacheRoot%"
-set "DUCK_FRESH_CACHE_WRAPPER_OWNER=%ownerToken%"
 set "DOTNET_CLI_HOME=%cacheRoot%\dotnet-cli"
 set "NUGET_PACKAGES=%cacheRoot%\nuget-packages"
 set "NUGET_HTTP_CACHE_PATH=%cacheRoot%\nuget-http-cache"
@@ -58,6 +58,6 @@ goto cleanupWithResult
 :cleanup
 set "result=1"
 :cleanupWithResult
-if defined cacheRoot if exist "%cacheRoot%\.duck-cache-owner" echo .NET did not confirm cleanup; temporary cache directory left at "%cacheRoot%" 1>&2
+if defined cacheRoot if exist "%cacheRoot%\" echo Retained trial cache directory for parent cleanup: "%cacheRoot%" (exit code %result%). 1>&2
 :end
 exit /b %result%
