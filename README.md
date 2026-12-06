@@ -14,6 +14,7 @@ Duck は SSL ロボット用のトラッカーです。SSL-Vision が送るボ�
 ## 起動に必要なもの
 
 - .NET SDK 10.0
+- 以下の起動手順を使う前に、[固定の通信定義を揃える手順](Testing/README.md#windows-の前提条件)に従って、必要な2つのサブモジュールを準備します。
 - RuntimeHost または DebugHost で現在の検出情報を受け取るには、SSL-Vision 互換の送信元が必要です。
 - 以下のコマンドはリポジトリの最上位で実行します。
 
@@ -60,7 +61,7 @@ dotnet run --project Tracker/Tracker.DebugHost --launch-profile https
 dotnet run --project Tracker/Tracker.CaptureReplay -- --capture match.mcap
 ```
 
-入力形式や分析方法は [CaptureReplay の利用手順](Tracker/Tracker.CaptureReplay/README.md) を参照してください。画面で録画を見たい場合は [DebugHost の利用手順](Tracker/Tracker.DebugHost/README.md) を参照してください.
+試合の MCAP は CaptureReplay で再生します。CaptureOn で保存した入力と追跡結果を画面で見比べる場合は、[DebugHost の利用手順](Tracker/Tracker.DebugHost/README.md) を参照してください。入力形式や分析方法は [CaptureReplay の利用手順](Tracker/Tracker.CaptureReplay/README.md) にあります。
 
 ## 開発用シミュレーションの起動
 
@@ -72,9 +73,9 @@ dotnet run --file scripts/start-duck-simulation.cs
 
 [追跡処理のテスト](#テスト)を実行する場合は、起動した環境を先に停止します。
 
-### 起動した資源を保持する
+### Docker 内で動かし、起動した資源を保持する
 
-資源を保持する場合は、起動と削除に同じ識別子を指定します。保持した資源は再起動時に再利用される場合があるため、変更を反映するには通常起動を使うか、既存の資源を明示的に削除してから起動します。資源を再利用した過去の測定と今回の検証範囲は、[起動手順の検証範囲](Testing/README.md#検証範囲と未確認事項)を参照してください。
+引数なしの既定起動では RuntimeHost は Windows 上で動きます。`--persistent` を指定すると Docker 内で動き、停止後も資源を保持します。保持した資源を止めるには、通常テストの前でも起動時と同じ `--stack-id` を `--stop-persistent` に渡します。変更を反映したい場合は、資源を削除してから再起動するか、通常起動を選びます。[起動手順の検証範囲](Testing/README.md#検証範囲と未確認事項)も参照してください。
 
 ```powershell
 dotnet run --file scripts/start-duck-simulation.cs -- --persistent --stack-id duck-local-dev
@@ -84,15 +85,16 @@ dotnet run --file scripts/start-duck-simulation.cs -- --persistent --stack-id du
 dotnet run --file scripts/start-duck-simulation.cs -- --stop-persistent --stack-id duck-local-dev
 ```
 
-ここで紹介する `base` 構成では、Game Controller の試合設定や画面操作は手動です。自動審判の受入試験とは別の手順です。
+ここで紹介する `base` 構成では、Game Controller の試合設定や画面操作は手動です。この起動例では自動審判を検証しません。[Windows の試合を自動確認する手順](Testing/README.md#windows-の試合を自動確認)と、自動審判を含む [`match` 構成](Testing/README.md#apphost-の役割)は別の手順です。
 
 ## 開発者向けの確認
 
 ### ビルド
 
-サブモジュールの準備は[開発環境の利用手順](Testing/README.md)を参照してください。依存関係を復元したら、追跡処理のテスト用プロジェクトをビルドします。
+初回は通信定義の準備後、テスト用プロジェクトの依存関係を復元してからビルドします。
 
 ```bash
+dotnet restore Tracker/Tracker.Tests/Tracker.Tests.csproj
 dotnet build Tracker/Tracker.Tests/Tracker.Tests.csproj --no-restore
 ```
 
@@ -108,7 +110,7 @@ dotnet build Tracker/Tracker.Tests/Tracker.Tests.csproj --no-cache --force
 
 ### テスト
 
-ソースコードを変更した後に自動テストを実行します。開発用シミュレーションを起動している場合は先に停止します。
+ソースコードを変更した後は、依存関係を復元済みの状態で通常テストを実行します。開発用シミュレーションを起動している場合は先に停止します。次のコマンドには Aspire の全体受入試験は含まれません。
 
 ```bash
 dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --no-restore
@@ -130,7 +132,7 @@ export DUCK_ASPIRE_STACK_ID="$stack_id"
 export DUCK_ASPIRE_FIXTURE_MANIFEST="$manifest_path"
 ```
 
-起動から全資源の準備完了、所有者と識別子の確認、受入試験、所有資源の後始末まで、CIと同じ順序で行います。手順と後始末の対象は[CIの設定](.github/workflows/dotnet-test.yml)を参照してください。準備完了前に全体受入試験を開始しません。
+起動から全資源の準備完了、所有者と識別子の確認、受入試験、所有資源の後始末まで、CIと同じ順序で行います。準備が完了してから、[CI の全体受入試験の手順](.github/workflows/dotnet-test.yml#L584)に沿って実行します。比較用の `comparison` は `RunAspireFullStackAcceptance=true` を使います。試合用の `match` は同じ手順ではなく、[試合の確認手順](Testing/README.md#windows-の試合を自動確認)に記した別の確認経路を使います。
 
 ## リポジトリの構成
 
