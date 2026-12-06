@@ -12,16 +12,17 @@ public sealed class FixedInputPreparationTests
         "ENTRYPOINT [\"dotnet\", \"Duck.Testing.DevelopmentUdpTransfer.dll\"]\n";
 
     [Fact]
-    public void StandardPlayMatchNeedsNoPreparationFlagAndDiagnosticsStaySeparate()
+    public void DockerStandardMatchUsesDedicatedAliasAndDiagnosticsStaySeparate()
     {
-        var standardMatch = Launcher.Options.Parse(["--play-match"]);
-        Assert.True(standardMatch.StandardMatch);
-        Assert.True(standardMatch.PlayMatch);
+        var standardMatch = Launcher.Options.Parse(["--play-docker-match"]);
+        Assert.True(standardMatch.DockerMatch);
+        Assert.False(standardMatch.PlayMatch);
         Assert.False(standardMatch.HostRuntime);
         Assert.False(standardMatch.PrepareMissing);
-        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--prepare-missing"]));
-        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--half-seconds", "60"]));
-        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--windows-match-diagnostic"]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-docker-match", "--prepare-missing"]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-docker-match", "--half-seconds", "60"]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-docker-match", "--windows-match-diagnostic"]));
+        Assert.True(Launcher.Options.Parse(["--play-match", "--half-seconds", "60"]).PlayMatch);
         Assert.True(Launcher.Options.Parse(["--windows-match-diagnostic", "--prepare-missing"]).PrepareMissing);
         Assert.Equal(45, Launcher.Options.Parse(["--windows-match-diagnostic", "--prepare-missing"]).HalfSeconds);
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--prepare-missing"]));
@@ -139,9 +140,9 @@ public sealed class FixedInputPreparationTests
 
         Assert.Contains(reason, failure.Message);
         Assert.Contains(standardMatch
-            ? "dotnet run --file scripts/start-duck-simulation.cs -- --play-match"
+            ? "dotnet run --file scripts/start-duck-simulation.cs -- --play-docker-match"
             : "--windows-match-diagnostic --prepare-missing", failure.Message);
-        if (standardMatch) Assert.Contains("--play-match", failure.Message);
+        if (standardMatch) Assert.Contains("--play-docker-match", failure.Message);
         Assert.Equal(expectedReads, reads);
         Assert.Equal(0, appHostStarts);
         Assert.Contains(output, line => line.Contains(MissingProto.Url) && line.Contains(MissingProto.Commit) &&
@@ -556,11 +557,11 @@ public sealed class FixedInputPreparationTests
         var directory = Directory.CreateTempSubdirectory("duck-standard-match-image-settings-");
         try
         {
-            var options = Launcher.Options.Parse(["--play-match"]);
-            var settings = FixedMatchDocker.ResolveLauncherImageSettings(directory.FullName, [], standardMatch: options.StandardMatch);
-            var arguments = settings.CreateAppHostArguments(options.StandardMatch);
+            var options = Launcher.Options.Parse(["--play-docker-match"]);
+            var settings = FixedMatchDocker.ResolveLauncherImageSettings(directory.FullName, [], standardMatch: options.DockerMatch);
+            var arguments = settings.CreateAppHostArguments(options.DockerMatch);
 
-            Assert.True(options.StandardMatch);
+            Assert.True(options.DockerMatch);
             Assert.False(options.PrepareMissing);
             Assert.Contains("tigers-blue", FixedMatchDocker.StandardMatchImages.Select(image => image.Service));
             Assert.Contains("autoref-tigers", FixedMatchDocker.StandardMatchImages.Select(image => image.Service));

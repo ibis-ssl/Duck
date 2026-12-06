@@ -53,7 +53,7 @@ static class Launcher
             var gitEnvironment = CreateRestrictedGitEnvironment();
             string? preparedEngineId = null;
             string[] appHostArguments = [];
-            if (options.PrepareMissing || options.StandardMatch)
+            if (options.PrepareMissing || options.DockerMatch)
             {
                 FixedMatchDocker.ImageSettings? settings = null;
                 async Task<(int, string, string)> RunDocker(string[] arguments) =>
@@ -63,18 +63,18 @@ static class Launcher
                     settings = FixedMatchDocker.ResolveLauncherImageSettings(root,
                         Environment.GetEnvironmentVariables().Cast<System.Collections.DictionaryEntry>()
                             .Select(entry => new KeyValuePair<string, string?>((string)entry.Key, (string?)entry.Value)),
-                        standardMatch: options.StandardMatch);
+                        standardMatch: options.DockerMatch);
                     var protoPlan = await InspectProtoPreparationReadOnlyPlanAsync(root, gitEnvironment);
-                    if (!options.StandardMatch)
+                    if (!options.DockerMatch)
                         FixedMatchDocker.VerifyTransferDockerfile(Path.Combine(root, TransferProjectDirectory));
                     var activeContext = await CaptureAsync(docker, ["context", "show"], root, null);
                     if (activeContext.ExitCode != 0 || activeContext.Stdout.Trim() != FixedMatchDocker.DockerContext)
                         throw new InvalidOperationException($"Select Docker Desktop '{FixedMatchDocker.DockerContext}' and retry. {activeContext.Stderr.Trim()}");
                     return new(protoPlan.MissingStores.ToArray(),
-                        await FixedMatchDocker.InspectAsync(RunDocker, images: options.StandardMatch
+                        await FixedMatchDocker.InspectAsync(RunDocker, images: options.DockerMatch
                             ? FixedCm4TransportHelper.GetPreparationImages(root)
                             : FixedMatchDocker.FixedImages,
-                            requirePlatformReferences: options.StandardMatch))
+                            requirePlatformReferences: options.DockerMatch))
                     { LocalWorkingCopies = protoPlan.LocalWorkingCopies.ToArray() };
                 }
 
@@ -87,12 +87,12 @@ static class Launcher
                         var currentProto = await InspectProtoPreparationReadOnlyPlanAsync(root, gitEnvironment);
                         if (currentProto.MissingStores.Count != 0 || currentProto.LocalWorkingCopies.Count != 0)
                             throw new InvalidOperationException("Proto inputs changed before the next Docker image pull. No further Docker images were acquired.");
-                        }, images: options.StandardMatch ? FixedCm4TransportHelper.GetPreparationImages(root) : FixedMatchDocker.FixedImages,
-                        requirePlatformReferences: options.StandardMatch),
+                        }, images: options.DockerMatch ? FixedCm4TransportHelper.GetPreparationImages(root) : FixedMatchDocker.FixedImages,
+                        requirePlatformReferences: options.DockerMatch),
                     () => Console.IsInputRedirected || Console.IsOutputRedirected,
-                    Console.ReadLine, Console.WriteLine, options.StandardMatch);
-                appHostArguments = settings!.CreateAppHostArguments(options.StandardMatch);
-                if (options.StandardMatch)
+                    Console.ReadLine, Console.WriteLine, options.DockerMatch);
+                appHostArguments = settings!.CreateAppHostArguments(options.DockerMatch);
+                if (options.DockerMatch)
                 {
                     await FixedAutoRefGameLogAgent.EnsureAsync(root, arguments =>
                         CaptureAsync(docker, ["--context", FixedMatchDocker.DockerContext, .. arguments], root, null));
@@ -113,7 +113,7 @@ static class Launcher
             ValidateStackId(stackId);
             var runId = stackId;
             var lifetime = options.Persistent ? "persistent" : "session";
-            var mode = options.StandardMatch ? "match" : options.HostRuntime ? "base-host-runtime" : "base-helper-free-compose";
+            var mode = options.DockerMatch ? "match" : options.HostRuntime ? "base-host-runtime" : "base-helper-free-compose";
             var artifactDirectory = Path.Combine(root, "artifacts", "duck-simulation", stackId);
             Directory.CreateDirectory(artifactDirectory);
             var launchId = $"{DateTime.UtcNow:yyyyMMddTHHmmssfffZ}-{Guid.NewGuid():N}";
@@ -131,7 +131,7 @@ static class Launcher
             if (options.PlayMatch || options.WindowsMatchDiagnostic)
             {
                 var matchStartupLines = new List<string> { $"source_commit={sourceCommit}" };
-                if (options.WindowsMatchDiagnostic)
+                if (options.PlayMatch || options.WindowsMatchDiagnostic)
                     matchStartupLines.AddRange([$"match_half_seconds={options.HalfSeconds}", "match_maximum_duration_seconds=300"]);
                 matchStartupLines.AddRange(RequiredProtoSubmodules.Select(submodule => $"proto_{submodule.Name}={submodule.Commit}"));
                 await File.AppendAllLinesAsync(Path.Combine(artifactDirectory, $"startup-mode-{launchId}.txt"), matchStartupLines);
@@ -141,19 +141,19 @@ static class Launcher
             var appHostExe = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0", "Duck.Testing.AppHost.exe");
             var environment = new Dictionary<string, string?>
             {
-                ["Testing__Mode"] = options.StandardMatch ? "match" : "base", ["Testing__MatchReadinessOnly"] = "false",
+                ["Testing__Mode"] = options.DockerMatch ? "match" : "base", ["Testing__MatchReadinessOnly"] = "false",
                 ["Testing__RuntimeHostOnWindows"] = options.HostRuntime ? "true" : null,
                 ["Testing__Compose__DevelopmentUdpTransfer"] = options.HostRuntime ? "true" : null,
-                ["Testing__Compose__PullMissingImages"] = options.WindowsMatchDiagnostic || options.StandardMatch ? "false" : "true",
-                ["Testing__Match__RequirePreparedInputs"] = options.StandardMatch ? "true" : null,
-                ["Testing__Match__NeverPullExternalImages"] = options.StandardMatch ? "true" : null,
-                ["MatchController__RequireInPlayProgress"] = options.StandardMatch ? "true" : null,
-                ["Testing__WindowsMatch__ResultDirectory"] = options.WindowsMatchDiagnostic ? artifactDirectory : null,
+                ["Testing__Compose__PullMissingImages"] = options.PlayMatch || options.WindowsMatchDiagnostic || options.DockerMatch ? "false" : "true",
+                ["Testing__Match__RequirePreparedInputs"] = options.DockerMatch ? "true" : null,
+                ["Testing__Match__NeverPullExternalImages"] = options.DockerMatch ? "true" : null,
+                ["MatchController__RequireInPlayProgress"] = options.DockerMatch ? "true" : null,
+                ["Testing__WindowsMatch__ResultDirectory"] = options.PlayMatch || options.WindowsMatchDiagnostic ? artifactDirectory : null,
                 ["Testing__WindowsMatch__PrepareMissing"] = options.PrepareMissing ? "true" : "false",
-                ["Testing__WindowsMatch__SourceCommit"] = options.WindowsMatchDiagnostic ? sourceCommit : null,
-                ["Testing__WindowsMatch__HalfSeconds"] = options.WindowsMatchDiagnostic ? options.HalfSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
-                ["Testing__Compose__StandardBaseEnabled"] = options.StandardMatch || options.HostRuntime ? null : "true",
-                ["Testing__Crane__Planner"] = options.StandardMatch ? "rvo2" : "visibility_graph",
+                ["Testing__WindowsMatch__SourceCommit"] = options.PlayMatch || options.WindowsMatchDiagnostic ? sourceCommit : null,
+                ["Testing__WindowsMatch__HalfSeconds"] = options.PlayMatch || options.WindowsMatchDiagnostic ? options.HalfSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
+                ["Testing__Compose__StandardBaseEnabled"] = options.DockerMatch || options.HostRuntime ? null : "true",
+                ["Testing__Crane__Planner"] = options.DockerMatch ? "rvo2" : "visibility_graph",
                 ["Testing__ContainerMode"] = "true",
                 ["RefereeDriver__Enabled"] = "false",
                 ["Testing__IdentityControl__DesktopBridgeEnabled"] = "true",
@@ -178,7 +178,7 @@ static class Launcher
                 : "Tracker/Tracker.RuntimeHost/Tracker.RuntimeHost.csproj";
             await RunCheckedAsync(dotnet, ["publish", publishProject, "--configuration", "Release", "-m:1", "/nr:false"],
                 root, environment, $"Publish {publishProject}");
-            if (options.StandardMatch)
+            if (options.DockerMatch)
             {
                 const string refereePublishProject = "Testing/Duck.Testing.RefereeDriver.Host/Duck.Testing.RefereeDriver.Host.csproj";
                 await RunCheckedAsync(dotnet, ["publish", refereePublishProject, "--configuration", "Release", "-m:1", "/nr:false"],
@@ -190,14 +190,14 @@ static class Launcher
             {
                 appHostBuildArguments.Add("-p:DuckHostRuntimeProfile=true");
             }
-            if (options.StandardMatch)
+            if (options.DockerMatch)
             {
                 await FixedAutoRefGameLogAgent.BuildAppHostAsync(root,
                     () => RunCheckedAsync(dotnet, appHostBuildArguments.ToArray(), root, environment, "Build AppHost"));
             }
             else
                 await RunCheckedAsync(dotnet, appHostBuildArguments.ToArray(), root, environment, "Build AppHost");
-            if (options.StandardMatch && await FixedAutoRefGameLogAgent.EnsureAppHostOutputAsync(root))
+            if (options.DockerMatch && await FixedAutoRefGameLogAgent.EnsureAppHostOutputAsync(root))
                 Console.WriteLine("Repaired the AutoRef Java agent in the AppHost bin output from the verified intermediate JAR.");
             var required = new List<string> { "Testing/Duck.Testing.AppHost/bin/Debug/net10.0/Duck.Testing.AppHost.exe" };
             if (options.HostRuntime)
@@ -215,11 +215,13 @@ static class Launcher
                 if (!File.Exists(Path.Combine(root, path))) throw new InvalidOperationException($"Startup preparation did not produce required asset '{path}'.");
 
             Console.WriteLine($"Starting Duck {mode} simulation stack '{stackId}' ({lifetime} lifetime).");
-            Console.WriteLine(options.StandardMatch
-                ? "AppHost will start the standard match with blue TIGERs, AutoRef, the log recorder, and match controller."
+            Console.WriteLine(options.DockerMatch
+                ? "AppHost will start the Docker RuntimeHost standard match with blue TIGERs, AutoRef, the log recorder, and match controller."
                 : options.WindowsMatchDiagnostic
-                    ? "AppHost will check the local fixed images and run the diagnostic match through POST_GAME."
-                    : "Docker context and Engine ID are resolved by AppHost; match settings and browser actions remain manual.");
+                    ? "AppHost will run the Windows RuntimeHost match diagnostic using local fixed images."
+                    : options.PlayMatch
+                        ? "AppHost will start the Windows RuntimeHost match using local fixed images."
+                        : "Docker context and Engine ID are resolved by AppHost; match settings and browser actions remain manual.");
             var logPath = Path.Combine(artifactDirectory, $"apphost-{launchId}.stdout-stderr.log");
             environment["DUCK_LAUNCHER_REDIRECTED_OUTPUT"] = "1";
             var exit = await RunLoggedAsync(appHostExe, appHostArguments, root, environment, logPath,
@@ -455,7 +457,7 @@ static class Launcher
         bool standardMatch)
     {
         var retry = standardMatch
-            ? "Rerun in an interactive terminal: dotnet run --file scripts/start-duck-simulation.cs -- --play-match"
+            ? "Rerun in an interactive terminal: dotnet run --file scripts/start-duck-simulation.cs -- --play-docker-match"
             : "Rerun in an interactive terminal: dotnet run --file scripts/start-duck-simulation.cs -- --windows-match-diagnostic --prepare-missing";
         var plan = await inspect();
         if (plan.Proto.Length == 0 && plan.LocalWorkingCopies.Length == 0 && plan.Docker.Missing.Length == 0)
@@ -1979,7 +1981,7 @@ static class Launcher
     /// <param name="StopPersistent">保持中の Docker スタックを停止する場合は <see langword="true"/> です。</param>
     /// <param name="HostRuntime">RuntimeHost を Windows ホスト上で実行する場合は <see langword="true"/> です。</param>
     /// <param name="StackId">スタックを識別する ID です。</param>
-    internal sealed record Options(bool Persistent, bool StopPersistent, bool HostRuntime, string StackId, bool PlayMatch = false, int HalfSeconds = 45, bool PrepareMissing = false, bool StandardMatch = false, bool WindowsMatchDiagnostic = false)
+    internal sealed record Options(bool Persistent, bool StopPersistent, bool HostRuntime, string StackId, bool PlayMatch = false, int HalfSeconds = 45, bool PrepareMissing = false, bool DockerMatch = false, bool WindowsMatchDiagnostic = false)
     {
         /// <summary>コマンドライン引数を検証し、起動オプションに変換します。</summary>
         /// <param name="args">起動モードやスタック ID を指定する引数です。</param>
@@ -1992,6 +1994,7 @@ static class Launcher
             var explicitHostRuntime = false;
             var helperFreeCompose = false;
             var playMatch = false;
+            var dockerMatch = false;
             var windowsMatchDiagnostic = false;
             var prepareMissing = false;
             int? halfSeconds = null;
@@ -2005,6 +2008,7 @@ static class Launcher
                     case "--host-runtime": explicitHostRuntime = true; break;
                     case "--helper-free-compose": helperFreeCompose = true; break;
                     case "--play-match": playMatch = true; break;
+                    case "--play-docker-match": dockerMatch = true; break;
                     case "--windows-match-diagnostic": windowsMatchDiagnostic = true; break;
                     case "--prepare-missing": prepareMissing = true; break;
                     case "--half-seconds":
@@ -2021,10 +2025,11 @@ static class Launcher
                               No options                       Windows native RuntimeHost base simulation
                               --host-runtime                   Windows native RuntimeHost base simulation
                               --helper-free-compose          Run RuntimeHost inside Docker for this session
-                              --play-match                   Standard match; prepare missing fixed inputs as needed
+                              --play-match                   Windows RuntimeHost match using local fixed images
+                              --play-docker-match            Docker RuntimeHost standard match; prepare missing fixed inputs as needed
                               --windows-match-diagnostic     Diagnose one Windows RuntimeHost match
                               --prepare-missing              Prepare missing pinned inputs (--windows-match-diagnostic only)
-                              --half-seconds N               Diagnostic half seconds (1-148, default 45)
+                              --half-seconds N               Windows match half seconds (1-148, default 45)
                               --persistent [--stack-id ID]   Keep the Docker RuntimeHost stack after exit
                               --stop-persistent --stack-id ID
                             """);
@@ -2038,15 +2043,14 @@ static class Launcher
                 throw new ArgumentException("--host-runtime cannot be combined with --helper-free-compose, --persistent, or --stop-persistent.");
             if (stop && id is null) throw new ArgumentException("--stop-persistent requires an explicit --stack-id.");
             if (id is not null) ValidateStackId(id);
-            if (playMatch && windowsMatchDiagnostic)
-                throw new ArgumentException("--play-match and --windows-match-diagnostic cannot be combined.");
-            if ((playMatch || windowsMatchDiagnostic) && (explicitHostRuntime || helperFreeCompose || persistent || stop))
+            if ((playMatch && windowsMatchDiagnostic) || (dockerMatch && (playMatch || windowsMatchDiagnostic)))
+                throw new ArgumentException("--play-match, --play-docker-match, and --windows-match-diagnostic are mutually exclusive.");
+            if ((playMatch || dockerMatch || windowsMatchDiagnostic) && (explicitHostRuntime || helperFreeCompose || persistent || stop))
                 throw new ArgumentException("Match modes cannot be combined with base RuntimeHost, helper-free Compose, persistent, or stop options.");
-            var standardMatch = playMatch;
-            var hostRuntime = !standardMatch && !helperFreeCompose && !persistent && !stop;
+            var hostRuntime = !dockerMatch && !helperFreeCompose && !persistent && !stop;
             if (prepareMissing && !windowsMatchDiagnostic) throw new ArgumentException("--prepare-missing requires --windows-match-diagnostic.");
-            if (halfSeconds is not null && !windowsMatchDiagnostic) throw new ArgumentException("--half-seconds requires --windows-match-diagnostic.");
-            return new Options(persistent, stop, hostRuntime, id ?? "duck-local-development", playMatch, halfSeconds ?? 45, prepareMissing, standardMatch, windowsMatchDiagnostic);
+            if (halfSeconds is not null && !playMatch && !windowsMatchDiagnostic) throw new ArgumentException("--half-seconds requires --play-match or --windows-match-diagnostic.");
+            return new Options(persistent, stop, hostRuntime, id ?? "duck-local-development", playMatch, halfSeconds ?? 45, prepareMissing, dockerMatch, windowsMatchDiagnostic);
         }
     }
 }

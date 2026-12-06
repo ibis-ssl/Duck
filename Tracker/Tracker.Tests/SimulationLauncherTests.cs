@@ -9,8 +9,10 @@ public sealed class SimulationLauncherTests
     [InlineData("148")]
     public void MatchHalfSecondsAcceptsValidValues(string value)
     {
-        var options = Launcher.Options.Parse(["--windows-match-diagnostic", "--half-seconds", value]);
+        var options = Launcher.Options.Parse(["--play-match", "--half-seconds", value]);
         Assert.Equal(int.Parse(value), options.HalfSeconds);
+        Assert.True(options.PlayMatch);
+        Assert.True(options.HostRuntime);
     }
 
     [Theory]
@@ -18,15 +20,16 @@ public sealed class SimulationLauncherTests
     [InlineData("149")]
     [InlineData("abc")]
     public void MatchHalfSecondsRejectsInvalidValues(string value) =>
-        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--windows-match-diagnostic", "--half-seconds", value]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--half-seconds", value]));
 
     [Fact]
     public void MatchHalfSecondsDefaultsAndRejectsDuplicateOrMissingValue()
     {
-        Assert.Equal(45, Launcher.Options.Parse(["--windows-match-diagnostic"]).HalfSeconds);
-        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--windows-match-diagnostic", "--half-seconds"]));
-        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--windows-match-diagnostic", "--half-seconds", "45", "--half-seconds", "60"]));
+        Assert.Equal(45, Launcher.Options.Parse(["--play-match"]).HalfSeconds);
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--half-seconds"]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--half-seconds", "45", "--half-seconds", "60"]));
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--windows-match-diagnostic", "--helper-free-compose", "--half-seconds", "60"]));
+        Assert.Equal(60, Launcher.Options.Parse(["--windows-match-diagnostic", "--half-seconds", "60"]).HalfSeconds);
     }
 
     [Fact]
@@ -39,23 +42,36 @@ public sealed class SimulationLauncherTests
     {
         var options = Launcher.Options.Parse([]);
 
-        Assert.False(options.StandardMatch);
+        Assert.False(options.DockerMatch);
         Assert.True(options.HostRuntime);
         Assert.False(options.PlayMatch);
         Assert.False(options.Persistent);
         Assert.False(options.StopPersistent);
     }
 
-    /// <summary>既存の --play-match が補助指定なしで標準 match を選び、診断と分離することを確認します。</summary>
+    /// <summary>既存の --play-match が Windows RuntimeHost の試合を選び、Docker match と診断から分離することを確認します。</summary>
     [Fact]
-    public void PlayMatchSelectsTheStandardMatchWithoutExtraFlags()
+    public void PlayMatchSelectsTheWindowsHostMatchWithoutExtraFlags()
     {
         var options = Launcher.Options.Parse(["--play-match"]);
 
         Assert.True(options.PlayMatch);
-        Assert.True(options.StandardMatch);
-        Assert.False(options.HostRuntime);
+        Assert.False(options.DockerMatch);
+        Assert.True(options.HostRuntime);
         Assert.False(options.PrepareMissing);
+        Assert.False(options.WindowsMatchDiagnostic);
+    }
+
+    /// <summary>Docker 内 RuntimeHost の標準 match は明示名でのみ選べることを確認します。</summary>
+    [Fact]
+    public void PlayDockerMatchSelectsTheDockerRuntimeHost()
+    {
+        var options = Launcher.Options.Parse(["--play-docker-match"]);
+
+        Assert.True(options.DockerMatch);
+        Assert.False(options.PlayMatch);
+        Assert.False(options.HostRuntime);
+        Assert.False(options.WindowsMatchDiagnostic);
     }
 
     /// <summary>Windows RuntimeHost の通信診断は別の明示モードとして維持することを確認します。</summary>
@@ -66,7 +82,7 @@ public sealed class SimulationLauncherTests
 
         Assert.True(options.WindowsMatchDiagnostic);
         Assert.False(options.PlayMatch);
-        Assert.False(options.StandardMatch);
+        Assert.False(options.DockerMatch);
         Assert.True(options.HostRuntime);
     }
 
@@ -104,6 +120,16 @@ public sealed class SimulationLauncherTests
     public void ExplicitWindowsNativeModeRejectsConflictingOptions(string option)
     {
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--host-runtime", option]));
+    }
+
+    [Theory]
+    [InlineData("--play-match", "--play-docker-match")]
+    [InlineData("--play-match", "--windows-match-diagnostic")]
+    [InlineData("--play-docker-match", "--windows-match-diagnostic")]
+    public void MatchModesRejectMutualCombination(string first, string second)
+    {
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse([first, second]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse([second, first]));
     }
 
     /// <summary>persistent stack の停止には stack ID が必須であることを確認します。</summary>
