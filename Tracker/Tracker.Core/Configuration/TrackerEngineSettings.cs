@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Tracker.Core;
 
 /// <summary>
@@ -59,6 +61,7 @@ public sealed class TrackerEngineSettings
     /// <summary>
     /// 追跡候補として使う観測中心の練習領域。null の場合は全域を対象にする。
     /// </summary>
+    [JsonIgnore]
     public TrackerObservationRegion? ObservationRegion { get; init; }
 
     /// <summary>
