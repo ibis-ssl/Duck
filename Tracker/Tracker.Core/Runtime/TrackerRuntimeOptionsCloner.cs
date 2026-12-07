@@ -30,6 +30,7 @@ internal static class TrackerRuntimeOptionsCloner
         return new TrackerEngineSettings
         {
             ProfileName = settings.ProfileName,
+            ObservationRegion = settings.ObservationRegion,
             ReorderWindowNs = settings.ReorderWindowNs,
             MergeWindowNs = settings.MergeWindowNs,
             GeometryResetFieldLengthThresholdMm = settings.GeometryResetFieldLengthThresholdMm,

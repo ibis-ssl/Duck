@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Tracker.Core;
 
 /// <summary>
@@ -55,6 +57,12 @@ public sealed class TrackerEngineSettings
     /// この settings snapshot の profile 名。
     /// </summary>
     public string ProfileName { get; init; } = "default";
+
+    /// <summary>
+    /// 追跡候補として使う観測中心の練習領域。null の場合は全域を対象にする。
+    /// </summary>
+    [JsonIgnore]
+    public TrackerObservationRegion? ObservationRegion { get; init; }
 
     /// <summary>
     /// event-time reorder buffer の待機幅。単位は ns。
