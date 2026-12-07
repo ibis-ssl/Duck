@@ -1,6 +1,4 @@
-# トラッカー比較デバッグ 設計
-
-> 現行の移行設計。以下のコンテナ配置とWindows操作は未実装・未受入である。主設計と一緒に実装・受入を行う。
+# トラッカー比較デバッグ設計
 
 ## 目的
 
@@ -11,20 +9,20 @@ Aspire のシミュレーション試験環境で、同じ SSL-Vision 入力を 
 初期対象は次の三つのトラッカーとする。
 
 - Duck `Tracker.RuntimeHost`。
-- TIGERs Sumatra の world predictor / tracker。
-- ER-Force AutoRef に含まれる tracker source。
+- TIGERs Sumatra のフィールド全体の状態予測と追跡機能。
+- ER-Force AutoRef に含まれる追跡情報の送信元。
 
-raw vision は共通の比較入力として扱うが、シミュレータの真値とは扱わない。
+未加工の検出情報は共通の比較入力として扱うが、シミュレータの真値とは扱わない。
 
 ## 既存機能の再利用
 
-`Tracker.DebugHost` には、official `TrackerWrapperPacket` の外部受信、UUID を優先した表示元の識別、Split / Overlay 表示、CaptureOn 中の tracker packet snapshot 保存、診断再生時の対応付けが既にある。
+`Tracker.DebugHost` には、公式形式の `TrackerWrapperPacket` の外部受信、UUID を優先した表示元の識別、分割表示／重ね合わせ表示、CaptureOn 中の追跡パケットの状態記録の保存、診断再生時の対応付けが既にある。
 
-したがって Aspire 側で別の比較 UI を新設せず、`Tracker.DebugHost` を比較デバッグの表示・記録面として再利用する。
+したがって Aspire 側で別の比較画面を新設せず、`Tracker.DebugHost` を比較デバッグの表示・記録面として再利用する。
 
-ライブ表示では同一 UI render tick で各表示元の最新スナップショットを固定する。異なる UDP stream のパケット時刻が厳密に一致することは要求しない。
+ライブ表示では同じ画面更新時点で各表示元の最新スナップショットを固定する。異なる UDP の受信経路のパケット時刻が厳密に一致することは要求しない。
 
-保存後の比較では diagnostics sample tick を共通の選択時点とし、各トラッカーを同じ選択時点へ独立に対応付ける。選択時点より後の tracker snapshot を比較対象へ使わない。
+保存後の比較では診断採取時点を共通の選択時点とし、各トラッカーを同じ選択時点へ独立に対応付ける。選択時点より後の追跡状態を比較対象へ使わない。
 
 ## Aspire 資源
 
@@ -43,50 +41,60 @@ Game Controller は `224.5.23.1:11003` の唯一の送信者とする。TIGERs �
 
 ### RuntimeHost診断識別情報の制御経路
 
-比較モードでも、診断識別情報の宛先選択にホスト側HTTPを使わず、AppHostが照合した完全なコンテナ識別子を使う。AppHostは `ResourceNotificationService.WatchAsync` の実通知と `TryGetCurrentState` の現在状態について、登録資源参照、不透明なResourceId、役割名、完全なcontainer.idを照合する。明示opt-in時は設定されたDocker contextと期待EngineIDを確認し、完全ID・Running状態・当該RunId/roleラベルをinspectした後だけ同じ完全IDへ `exec` する。検証失敗は `exec` を行わない。これはDocker Desktop context内の当該Run資源照合であり、DCP endpointの直接比較や通知全順序の保証ではない。通常構成とRuntimeHostOnly選択はDesktop bridgeを暗黙に有効化しない。AppHostは同じコンテナ内で `dotnet Tracker.RuntimeHost.dll --identity-control` を実行し、固定Unixソケットで常駐RuntimeHostと `prepare` / `challenge` / `commit` を行う。コンテナの起動・停止・削除はDCPだけが管理し、HTTPは利用者向け診断表示に限る。RunId/ResourceId/役割名/完全ContainerId/Generationと実行プロセスのBootIdの対応を検査し、受理後に受信状態を初期化する。起動時にResourceIdが未確定の経路ではRunIdと期待役割を先に固定し、ResourceIdは未帰属のまま保持する。役割名の一致だけではResourceIdをbindせず、AppHostが対象コンテナを照合した同一UDS接続の初回commit成功で初めて確定する。ResourceIdを起動時に明示する既存経路は厳格一致を維持する。これは識別情報の受渡し契約であり、外部トラッカーが正常に復号したこと、送信UDPパケットのコンテナ起源、実Docker Desktop上での `exec` 成功を証明しない.
+比較モードで診断識別情報を渡すのは AppHost です。全体図の [**① 受信：比較構成の接続**](../DebugHost/debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) にある RuntimeHost の起動側で行う識別情報の受渡しです。DebugHost の受信・表示とは別の処理です。コンテナはホスト側の HTTP ではなく、照合した完全な識別子で選びます。
 
-```mermaid
-flowchart LR
- subgraph win[Windows]
-  browser[ブラウザー]
-  host[127.0.0.1 / 動的 TCP]
-  app[AppHost / DCP]
- end
- subgraph bridge[Docker Desktop / 同じ DCP 管理ブリッジ]
-  sim[simulator]
-  gc[GC / 唯一の 11003 送信者]
-  duck[Duck / ibis]
-  tigers[TIGERs tracker / AI 無効]
-  erforce[ER-Force tracker]
-  debug[DebugHost / 追跡・UDP送信無効]
-  ref[RefereeDriver / 単一受信・自身診断]
-  checks[各資源内の準備確認]
-  sim -. 10020 .-> duck
-  sim -. 10020 .-> tigers
-  sim -. 10020 .-> erforce
-  sim -. 10020 .-> debug
-  sim -. 10020 .-> gc
-  gc -. 11003 .-> tigers
-  gc -. 11003 .-> erforce
-  gc -. 11003 .-> ref
-  duck -. 11010 .-> debug
-  tigers -. 11010 .-> debug
-  erforce -. 11010 .-> debug
-  duck -. 11010 .-> gc
-  tigers -. 11010 .-> gc
-  erforce -. 11010 .-> gc
-  debug -. 三者の受信・新しさ .-> checks
-  ref -. WebSocket /api/control / 観測・明示制御 .-> gc
-  ref -. 自身の診断 / 内部39110 .-> checks
- end
- app -. 選択コンテナの管理 .-> bridge
- browser -. HTTP / WebSocket .-> host
- host -. TCP 8082 / GC UI・API .-> gc
- host -. TCP 8080 / 比較画面 .-> debug
- host -. TCP 39110 / RefereeDriver 診断 .-> ref
-```
+| 段階 | 確認と処理 |
+| --- | --- |
+| 対象を選ぶ | `ResourceNotificationService.WatchAsync` の実通知と `TryGetCurrentState` の現在状態から、登録資源参照、不透明な `ResourceId`、役割名、完全な `container.id` を照合する。 |
+| 実行先を確かめる | 明示的に有効にした場合だけ、Docker Desktop の接続設定と期待する `EngineID` を確認する。完全な識別子、`Running` 状態、当該 `RunId` / 役割のラベルを `inspect` で照合してから、同じ完全な識別子へ `exec` を行う。照合に失敗したら実行しない。 |
+| 識別情報を渡す | 同じコンテナで `dotnet Tracker.RuntimeHost.dll --identity-control` を実行し、固定した Unix ソケットで常駐 RuntimeHost と `prepare`、`challenge`、`commit` を行う。`RunId`、`ResourceId`、役割名、完全な `ContainerId`、`Generation` と実行プロセスの `BootId` の対応を検査し、受理後に受信状態を初期化する。 |
+| 起動時に資源識別子が決まらない場合 | `RunId` と期待する役割を先に固定する。`ResourceId` は未帰属のまま保持し、役割名の一致だけでは確定しない。AppHost が照合した対象への同じ Unix ソケット接続で初回の `commit` が成功したときに確定する。起動時に明示された場合は厳格に一致を確認する。 |
 
-破線は未実装・未受入の経路を表す。Crane と cm4-sim の制御は主設計の通信契約に従う。コンテナの名前解決、数値 IP、127.0.0.1、再作成後の接続先更新と、Aspire 13.5.4 の 127.0.0.1 待受は主設計の確認契約を満たすまで阻害として残す。
+コンテナの起動・停止・削除は DCP だけが管理し、HTTP は利用者への診断表示に限る。通常構成と `RuntimeHostOnly` では Docker Desktop のブリッジを暗黙に有効化しない。照合範囲は Docker Desktop の接続設定内の当該実行資源に限り、DCP の接続先の直接比較や通知の全順序を保証しない。これは識別情報の受渡し契約であり、外部追跡器が正常に復号したこと、送信 UDP パケットのコンテナ起源、実 Docker Desktop 上での `exec` 成功を証明するものではない。
+
+コンテナ配置と RuntimeHost の識別制御は[主設計](aspire-simulation-test-environment.md)に従う。DebugHost 固有の入力・表示経路を次に示す。
+
+[Duck 全体から DebugHost への案内](../DebugHost/debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ)を参照する。
+
+### 受信の全体構成
+
+全体図の [**① 受信：比較構成の接続**](../DebugHost/debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、①-1 受信の全体構成です。視覚・外部追跡の受信と、有効な場合の自前追跡状態の保持を示します。
+
+入口：Simulator の視覚送信と三追跡器の追跡送信 → DebugHost が別々に受信 → 最新の視覚状態・外部追跡状態と、有効な場合の自前追跡状態。
+
+![①-1 受信の全体構成](../DebugHost/debughost-overview.dio.svg)
+
+視覚・外部追跡は別の UDP 経路で受ける。自前追跡が有効な場合のみ確定結果を `TrackedSnapshotStore` に保持する。比較構成では自前追跡を無効とし、RuntimeHost の Duck の結果は `ExternalTrackerSnapshotStore` に保持する。処理名と関数の対応は[①-1 受信の全体構成](../DebugHost/debug-host-cli-ui-detail-design.md#受信の全体構成)を参照する。これら三つの保存先からの取得は[ライブ表示と比較](#ライブ表示と比較)に示す。
+
+### CaptureOn の記録
+
+全体図の [**③ CaptureOn 3系統・起動単位 MCAP**](../DebugHost/debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) の詳細です。視覚の生パケット、追跡更新、独立した診断標本の記録を示します。
+
+入口：視覚受信・追跡更新・独立した診断採取 → それぞれ有効時だけ保存 → 本体・記録情報・追跡記録・診断標本。
+
+記録の3経路の図と関数対応は[③-1 視覚パケットの記録](../DebugHost/debug-host-cli-ui-detail-design.md#視覚パケットの記録)、[③-2 追跡器更新の記録](../DebugHost/debug-host-cli-ui-detail-design.md#追跡器更新の記録)、[③-3 独立した診断標本の記録](../DebugHost/debug-host-cli-ui-detail-design.md#独立した診断標本の記録)を参照する。
+
+### 起動単位の MCAP 記録
+
+全体図の [**③ CaptureOn 3系統・起動単位 MCAP**](../DebugHost/debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、③-4 起動単位の MCAP 記録の詳細です。各ホストの診断ログを CaptureOn とは独立して記録します。
+
+入口：各ホストの `ILogger` → 起動単位で診断情報を記録 → 正常停止かつ記録確定成功で完成 MCAP、障害時は完成名で公開しない。
+
+![③-4 起動単位の MCAP 記録](../DebugHost/debughost-mcap-overview.dio.svg)
+
+起動単位の MCAP の記録だけを示す。CaptureOn の開始・停止とは独立する。処理名と関数の対応は[③-4 起動単位の MCAP 記録](../DebugHost/debug-host-cli-ui-detail-design.md#起動単位の-mcap-記録)を参照する。
+
+### ライブ表示と比較
+
+全体図の [**② DebugHost：表示と準備判定**](../DebugHost/debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、②-1 ライブ表示と比較の詳細です。①の保存状態を画面更新のたびに読み、描画と比較可能な場合の数値差へ渡します。
+
+入口：`Home` の画面更新周期 → 保存状態を取得して選択表示元を比較 → 描画と比較可能な場合の数値差。
+
+![②-1 ライブ表示と比較](debughost-comparison-overview.dio.svg)
+
+処理名と関数の対応は[②-1 ライブ表示と比較](../DebugHost/debug-host-cli-ui-detail-design.md#ライブ表示と比較)を参照する。
+
+三つの保存先から同じ画面更新でそれぞれ取得する。[画面更新の詳細](../DebugHost/raw-vision-viewer-plan.md#画面更新の詳細)を参照する。二つの表示元は描画できるが、数値差は追跡結果同士で両方に追跡情報がある場合だけ算出する。HTTP の準備判定は別の情報取得時点を持つ。
 
 ## RefereeDriver の共通契約
 
@@ -102,11 +110,11 @@ flowchart LR
 
 標準のUDP生成処理と要求ごとの `ClientWebSocket` 生成を本番経路へ登録する。CIの組成試験は通信口と時計を置換して実復号・依存登録・常駐処理・HTTP・停止・制御順を確認し、実ソケット設定は別の動的ポート試験で確認する。薄い入口の単独起動、すべての標準通信口を使う実行、実Game Controllerと名前の再解決、Docker Desktop／Windows／DCP所有の受入は未検証である。資源配線や配布物、名前空間共有候補の採用・適用を完了扱いにしない。
 
-## TIGERs tracker
+## TIGERs の追跡機能
 
-TIGERs は `tigersmannheim/sumatra` image を使用する。Sumatra の `simulation_protocol` 構成は raw SSL-Vision `224.5.23.2:10020` を受信し、vision tracking data を `224.5.23.2:11010` へ送信する。
+TIGERs は `tigersmannheim/sumatra` イメージを使用する。Sumatra の `simulation_protocol` 構成は 未加工の SSL-Vision `224.5.23.2:10020` を受信し、追跡情報 を `224.5.23.2:11010` へ送信する。
 
-比較専用起動では AI を有効化しない。Crane の既存対戦構成にある `--aiBlue` は付けず、world predictor / tracker の出力だけを比較対象にする。
+比較専用起動では AI を有効化しない。Crane の既存対戦構成にある `--aiBlue` は付けず、フィールド全体の状態予測と追跡機能 の出力だけを比較対象にする。
 
 代表起動引数は次の形とする。
 
@@ -117,11 +125,11 @@ TIGERs は `tigersmannheim/sumatra` image を使用する。Sumatra の `simulat
 --moduli simulation_protocol_comparison
 ```
 
-Sumatra image は移動タグをそのまま再現試験の識別子にしない。利用できる固定 version tag がある場合はそれを使い、固定 tag が無い場合は Docker image digest を AppHost 設定と試験証跡へ保存する。
+Sumatra のイメージは参照先が変わる版名をそのまま再現試験の識別子にしない。利用できる固定の版名がある場合はそれを使い、ない場合は Docker イメージのハッシュ値を AppHost の設定と試験証跡へ保存する。
 
-## ER-Force tracker
+## ER-Force の追跡機能
 
-ER-Force は Crane の開発用 compose で利用実績がある `roboticserlangen/autoref:2025.1.0` を初期 image とする。
+ER-Force は Crane の開発用 Docker Compose で利用実績がある `roboticserlangen/autoref:2025.1.0` を初期イメージとする。
 
 代表起動引数は次とする。
 
@@ -131,13 +139,13 @@ ER-Force は Crane の開発用 compose で利用実績がある `roboticserlang
 --gc-port 11003
 ```
 
-新しい ER-Force AutoRef image へ更新する場合は version tag または `commit-<hash>` を固定し、比較結果と image version を同じ証跡に残す。
+新しい ER-Force AutoRef のイメージへ更新する場合は固定の版名または `commit-<hash>` を固定し、比較結果と イメージの版 を同じ証跡に残す。
 
 ## DebugHost の起動設定
 
-`debug-host` はブリッジ内の `Tracker.DebugHost` コンテナとして起動する。比較専用の監視役とし、自身の追跡と UDP 送信は動かさない。受信開始後に同じ有限窓の Duck / TIGERs / ER-Force の追跡情報を調べ、三つの 比較対象の役割 が互いに別の 送信元識別子 へ一意に対応した場合だけ `Ready` とする。コンテナ開始だけでは準備完了としない。`Testing:IdentityControl:DesktopBridgeEnabled=true` を明示した構成では、DebugHost は共通の `prepare` / `challenge` / `commit` による識別情報受渡し契約を通じて、当該実行・資源・役割・完全コンテナIDに帰属する診断入力を受け取る。`Ready` は三つの異なる追跡役割の診断入力が現在の識別世代で新たに復号された証跡を要求する。視覚検出の鮮度はこの比較準備判定とは別に、#102 の全体受入で確認する。
+`debug-host` はブリッジ内の `Tracker.DebugHost` コンテナとして起動する。比較専用の監視役とし、自身の追跡と UDP 送信は動かさない。受信開始後に同じ有限窓の Duck / TIGERs / ER-Force の追跡情報を調べ、三つの比較対象の役割が互いに別の送信元識別子へ一意に対応した場合だけ `Ready` とする。コンテナ開始だけでは準備完了としない。`Testing:IdentityControl:DesktopBridgeEnabled=true` を明示した構成では、DebugHost は共通の `prepare` / `challenge` / `commit` による識別情報受渡し契約を通じて、当該実行・資源・役割・完全コンテナIDに帰属する診断入力を受け取る。`Ready` は三つの異なる追跡役割の診断入力が現在の識別世代で新たに復号された証跡を要求する。視覚検出の鮮度はこの比較準備判定とは別に、#102 の全体受入で確認する。
 
-simulator の起動を Duck／DebugHost の受信待ちに依存させない。比較追跡器は simulator と Game Controller の準備を待つ。DebugHost の起動前に三者の受信完了を要求せず、起動後の 比較の準備確認 で判定する。各受信証跡と外部サービスの準備確認はブリッジ内で採取し、主設計に定めた限定 HTTP 接続先で DCP／AppHostへ伝える。旧ホスト側の `TrackerPacketReadinessMonitor` 等をそのまま残さない。
+simulator の起動を Duck／DebugHost の受信待ちに依存させない。比較追跡器は simulator と Game Controller の準備を待つ。DebugHost の起動前に三者の受信完了を要求せず、起動後の比較の準備確認で判定する。各受信証跡と外部サービスの準備確認はブリッジ内で採取し、主設計に定めた限定 HTTP 接続先で DCP／AppHostへ伝える。旧ホスト側の `TrackerPacketReadinessMonitor` 等をそのまま残さない。
 
 AppHost から最低限、次を上書きする。
 
@@ -151,49 +159,102 @@ AppHost から最低限、次を上書きする。
 - `Tracker:Uuid=debug-host-observer`。
 - `Tracker:SourceName=debug-host-observer`。
 
-`debug-host-observer` を DebugHost 自身の identity とすることで、Duck の `uuid=ibis` を DebugHost 自身と誤って同一視しない。TIGERs / ER-Force は packet の UUID を優先し、UUID が無い場合だけ source name と remote endpoint を補助識別に使う。
+`debug-host-observer` を DebugHost 自身の識別子とすることで、Duck の `uuid=ibis` を DebugHost 自身と誤って同一視しない。TIGERs / ER-Force はパケットの UUID を優先し、UUID が無い場合だけ送信元名と送信元の通信先を補助識別に使う。
 
-`Tracker.DebugHost` の既存契約を維持し、外部 tracker の source identity は UUID を優先する。同じ UUID が複数の remote endpoint から届いても一つの source として集約し、候補のうち `ReceivedAt` が最新の snapshot を代表にする。endpoint ごとの物体を寄せ集めて一つの snapshot を合成しない。UUID が空または不明な場合だけ source name と remote endpoint を代用して source を分ける。
+`Tracker.DebugHost` の既存契約を維持し、外部トラッカーの送信元識別子は UUID を優先する。同じ UUID が複数の送信元の通信先から届いても一つの送信元として集約し、候補のうち `ReceivedAt` が最新の状態を代表にする。通信先ごとの物体を寄せ集めて一つの状態を合成しない。UUID が空または不明な場合だけ送信元名と送信元の通信先を代用して送信元を分ける。
 
-comparison mode では、既存の `SourceRole` (`own` / `external` / `unknown`) と、比較対象を表す logical role (`Duck` / `TIGERs` / `ER-Force`) を別概念として扱う。既存の `SourceRole` は変更せず、logical role の解決には packet の source name を使う。
+比較モードでは、既存の `SourceRole` (`own` / `external` / `unknown`) と、比較対象を表す比較対象の役割 (`Duck` / `TIGERs` / `ER-Force`) を別概念として扱う。既存の `SourceRole` は変更せず、比較対象の役割の解決にはパケットの送信元名を使う。
 
-| logical role | Aspire resource | 必須 source name |
+| 比較対象の役割 | Aspire 資源 | 必須送信元名 |
 | --- | --- | --- |
 | `Duck` | `duck` | `ibis` |
 | `TIGERs` | `tracker-tigers` | `TIGERs` |
 | `ER-Force` | `tracker-erforce` | `ER-FORCE` |
 
-source name は `StringComparison.Ordinal` で完全一致させる。UUID は source identity の判定には使うが、logical role の判定には使わない。固定した image または Duck の `sim` profile を更新して source name が変わる場合は、この対応表と focused test を同じ変更で更新し、未定義の名称を推測して role へ割り当てない。
+送信元名は `StringComparison.Ordinal` で完全一致させる。UUID は送信元識別子の判定には使うが、比較対象の役割の判定には使わない。固定したイメージまたは Duck の `sim` 設定プロファイルを更新して送信元名が変わる場合は、この対応表と対象を絞った試験を同じ変更で更新し、未定義の名称を推測して役割へ割り当てない。
 
-logical role resolver は、代表 snapshot へ集約する前の受信 source metadata を入力にする。各 packet を上表の logical role 候補へ割り当てた後、既存の UUID 優先規則で comparison source identity を求める。UUID がある場合は UUID が identity を決め、UUID が無い場合だけ source name と remote endpoint を代用する。
+比較対象の役割の解決処理は、代表状態へ集約する前の受信時の送信元情報を入力にする。各パケットを上表の比較対象の役割候補へ割り当てた後、既存の UUID 優先規則で比較用の送信元識別子を求める。UUID がある場合は UUID が識別子を決め、UUID が無い場合だけ送信元名と送信元の通信先を代用する。
 
-comparison mode の `Ready` は endpoint 数ではなく、Duck / TIGERs / ER-Force の三つの logical role が互いに別の comparison source identity へ一意に解決できたかで判定する。各 role はちょうど一つの identity に対応し、一つの identity を複数 role へ割り当てず、一つの role に複数 identity が同時に対応しないことを必須とする。同じ UUID に複数 role の source name が現れた場合は endpoint ごとに分裂させず、role 解決不足として `Ready` にしない。同じ role と UUID が複数 endpoint から届く場合だけは一つの identity として扱い、`ReceivedAt` が最新の snapshot を代表にする。
+比較モードの `Ready` は通信先数ではなく、Duck / TIGERs / ER-Force の三つの比較対象の役割が互いに別の比較用の送信元識別子へ一意に解決できたかで判定する。各役割はちょうど一つの識別子に対応し、一つの識別子を複数の役割へ割り当てず、一つの役割に複数の識別子が同時に対応しないことを必須とする。同じ UUID に複数の役割の送信元名が現れた場合は通信先ごとに分裂させず、役割解決不足として `Ready` にしない。同じ役割と UUID が複数の通信先から届く場合だけは一つの識別子として扱い、`ReceivedAt` が最新の状態を代表にする。
 
-live comparison の role selector は `Duck` / `TIGERs` / `ER-Force` を固定の選択肢とし、各 role から一意な comparison source identity を参照する。CaptureOn の保存では既存の endpoint-sensitive source key を維持し、通常の diagnostics replay にある `External` / `Unknown` / source label の aggregate source option も変更しない。comparison mode の replay だけが、保存済みの source name / UUID / remote endpoint に同じ logical role resolver と UUID 優先 identity 規則を再適用して三 role を解決する。したがって live と replay の role 判定は同じ契約を使いながら、既存 DebugHost の汎用 source-label replay 契約は維持する。
+ライブ表示の比較対象の選択欄は `Duck` / `TIGERs` / `ER-Force` を固定の選択肢とし、各役割から一意な比較用の送信元識別子を参照する。CaptureOn の保存では既存の送信元の通信先を含む識別キーを維持し、通常の診断再生にある `External` / `Unknown` / 表示元名で集約した選択肢も変更しない。比較モードの再生だけが、保存済みの送信元名 / UUID / 送信元の通信先に同じ比較対象の役割の解決処理と UUID 優先識別子規則を再適用して三つの役割を解決する。したがってライブ表示と再生の役割判定は同じ契約を使いながら、既存 DebugHost の汎用表示元名による再生契約は維持する。
+
+<a id="debughost-の準備判定"></a>
+## 比較の準備判定
+
+全体図の [**② DebugHost：表示と準備判定**](../DebugHost/debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、②-2 比較の準備判定の詳細です。①で保持した外部追跡状態を比較要求の入口で読み、準備判定の候補と差分を求めます。
+
+入口：HTTP の比較準備要求 → 外部追跡状態の役割と鮮度を評価 → 準備判定の候補と差分。
+
+![②-2 比較の準備判定](debughost-comparison-readiness.dio.svg)
+
+| 処理名 | 関数名 | 短い説明 |
+| --- | --- | --- |
+| `GET /health/comparison` | [`GetComparisonHealthResult`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/DebugHostHealthEndpoints.cs#L33) | 比較モードを判定し、無効なら早期応答する。 |
+| 比較無効 | —（状態・概念） | 200 と無効状態を返す。 |
+| 比較有効 | —（状態・概念） | 外部追跡状態を取得する条件。 |
+| 比較用の状態を評価 | [`ExternalTrackerSnapshotStore.GetSnapshot`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/ExternalTrackerSnapshotStore.cs#L31)、[`TrackerDifferenceSnapshotEvaluator.Evaluate`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/TrackerDifferenceSnapshotEvaluator.cs#L12) | 外部追跡状態を取得して比較処理へ渡す。 |
+| 現在以前・5 秒以内 | [`TrackerComparisonReadiness.Evaluate`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/TrackerComparisonReadiness.cs#L9)、[`TrackerComparisonSourceResolver.Resolve`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/TrackerComparisonSourceResolver.cs#L6) | 現在以前の5秒以内の受信を抽出し、役割と識別子の一意性を判定する。 |
+| 欠落または競合 | —（状態・概念） | 503、組は空。 |
+| 3役割が一意 | —（状態・概念） | 全3組を計算する条件。 |
+| 全3組の差分と欠落判定 | [`CalculatePair`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/TrackerDifferenceSnapshotEvaluator.cs#L49) | 各組の追跡結果の有無と物体差を判定する。役割の準備判定は行わない。 |
+| ②-3 コンテナの受信診断 | —（状態・概念） | 3役割が一意の場合は[②-3 コンテナの受信診断](#コンテナの受信診断)へ進む。 |
+
+### コンテナの受信診断
+
+全体図の [**② DebugHost：表示と準備判定**](../DebugHost/debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、②-3 コンテナの受信診断の詳細です。[②-2 比較の準備判定](#比較の準備判定)で外部追跡の3役割が一意に決まった後の確認です。
+
+入口：比較準備要求で3役割が一意 → 受信診断を照合 → HTTP の準備判定と差分。
+
+![②-3 コンテナの受信診断](debughost-comparison-health.dio.svg)
+
+| 処理名 | 関数名 | 短い説明 |
+| --- | --- | --- |
+| ②-2 比較の準備判定から：3役割が一意・`Pairs` を計算済み | —（状態・概念） | 組の計算が終わった入力状態。 |
+| 各受信診断を照合 | [`GetComparisonHealthResult`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/DebugHostHealthEndpoints.cs#L33)、[`GetSnapshots`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Testing/Duck.Testing.Diagnostics/ServiceReceiveDiagnostics.cs#L170) | コンテナ時は送信元ごとの受信診断も照合する。 |
+| 非コンテナまたは | —（状態・概念） | 受信診断が準備済みなら HTTP 200。 |
+| コンテナで診断不足 | —（状態・概念） | HTTP 503、不足・競合の一覧は空。 |
+| いずれも `Pairs` を返す | —（状態・概念） | 計算した組を応答に含める。 |
+
+[比較準備判定処理](../../Tracker.DebugHost/Tracking/TrackerComparisonReadiness.cs) は現在時刻以前かつ 5 秒以内の受信を抽出する。[比較状態の HTTP 応答処理](../../Tracker.DebugHost/Tracking/DebugHostHealthEndpoints.cs) は `Testing:Mode=comparison` の場合に比較を判定する。コンテナでは各送信元の受信診断の準備状態も要求する。
+
+| 入力例 | 判定 | HTTP 応答 |
+| --- | --- | --- |
+| 比較モード以外 | 外部追跡状態の取得前に応答 | 200 / `mode=disabled, ready=true` |
+| `ibis=A`、`TIGERs=B`、`ER-FORCE=C`、受信が現在からちょうど5秒前 | 三者が一意。コンテナでは診断も準備済みと仮定 | 200、`IsReady=true`、`Pairs` 3組 |
+| `ibis=A` が二つの通信先。他の2役割も5秒以内で一意 | 一つの識別子、最新受信を比較に使用 | 非コンテナまたは受信診断が準備済みなら200。コンテナで受信診断が不足なら503。いずれも `Pairs` 3組 |
+| `ibis=A`、`TIGERs=A` | 識別子の競合 | 503、`ConflictingRoles` に両役割、`Pairs=[]` |
+| `ibis=A` と `ibis=B` が同時に新しい | 一つの役割に複数の識別子 | 503、`ConflictingRoles` に Duck、`Pairs=[]` |
+| `ER-FORCE` の受信が5秒を超過、または現在より未来 | 役割不足 | 503、`MissingRoles` に当該役割、`Pairs=[]` |
+| 三者が一意、コンテナで受信診断が不足 | 役割判定は成功、診断は不足 | 503、`IsReady=false, MissingRoles=[], ConflictingRoles=[]`、`Pairs` 3組 |
+
+[差分の算出処理](../../Tracker.DebugHost/Tracking/TrackerDifferenceSnapshotEvaluator.cs) は役割判定が成立したときだけ全3組を計算し、追跡フレームが欠けた組は欠落状態で返す。受信診断による HTTP の準備可否と各組の比較可否は別である。
+
+ボールの距離上限は `TrackerComparison:BallDistanceGateMeters`（既定 0.5 m）とする。比較の物体対応と画面の時刻基準は本書を正本とする。
 
 ## 比較の時刻基準
 
-### ライブ比較
+### ライブ表示での比較
 
-ライブ比較は同一 UI render tick で Duck / TIGERs / ER-Force の latest snapshot を固定する。
+ライブ表示での比較は同じ画面更新時点で Duck / TIGERs / ER-Force の最新状態を固定する。
 
-各 source について tracker frame timestamp、UDP 受信時刻、render tick の採取時刻を表示し、source 間の timestamp delta と snapshot age を併記する。
+各送信元について追跡フレームの時刻、UDP 受信時刻、表示更新時点の採取時刻を表示し、送信元間の時刻差と状態の経過時間を併記する。
 
-時刻差が大きい場合は物体差を隠さず表示するが、「同時刻に近い比較ではない」ことを状態として明示する。閾値は設定値とし、初期実装では値を製品コードへ固定しない。
+時刻差が大きい場合は物体差を隠さず表示するが、「同時刻に近い比較ではない」ことを状態として明示する。閾値は設定値とし、初期実装では値を製品の実装へ固定しない。
 
-### CaptureOn / replay
+### CaptureOn / 再生
 
-CaptureOn では既存の tracker packet snapshot sidecar に Duck / TIGERs / ER-Force の raw `TrackerWrapperPacket` と source metadata をすべて保存する。
+CaptureOn では既存の追跡パケットの状態記録の補助ファイルに Duck / TIGERs / ER-Force の未加工の `TrackerWrapperPacket` と送信元情報をすべて保存する。
 
-replay では diagnostics sample tick を共通基準にする。各 source は保存済み alignment を優先し、対応が無い場合は同じ source の選択時点以前にある latest-before snapshot を使う。
+再生では診断採取時点を共通基準にする。各送信元は保存済み対応付けを優先し、対応が無い場合は同じ送信元の選択時点以前の最新状態を使う。
 
-三つの source を比較する場合でも timeline cursor は一つとし、source ごとに別の時点へ移動させない。
+三つの送信元を比較する場合でも時系列の選択位置は一つとし、送信元ごとに別の時点へ移動させない。
 
 ## 数値差分
 
-既存の Split / Overlay に加え、比較用の数値差分を表示する。
+既存の分割表示／重ね合わせ表示に加え、比較用の数値差分を表示する。
 
-比較は一つの基準 source と一つ以上の比較 source で行う。既定の基準 source は Duck とし、次を標準の組合せとする。
+比較は一つの基準送信元と一つ以上の比較送信元で行う。既定の基準送信元は Duck とし、次を標準の組合せとする。
 
 - Duck ↔ TIGERs。
 - Duck ↔ ER-Force。
@@ -203,67 +264,84 @@ replay では diagnostics sample tick を共通基準にする。各 source は�
 
 ロボットは `(team color, robot id)` を同一物体のキーとして対応付ける。
 
-両 source に存在するロボットについて、official tracker packet に値が存在する項目だけを比較する。
+両送信元に存在するロボットについて、公式形式の追跡パケットに値が存在する項目だけを比較する。
 
 - 位置 X/Y と二次元位置差。
 - 速度 X/Y と二次元速度差。
-- orientation と最短角度差。
-- angular velocity の差。
+- 向きと最短角度差。
+- 角速度の差。
 
 片方だけに存在するロボットは数値 0 として比較せず、`Missing in <source>` として別の差分種別にする。
 
+`TrackerDifferenceCalculatorTests.Calculate_RobotsMatchesByTeamAndIdAndReportsMissingWithoutZeroDelta` の実際の試験入力と期待値を示す。
+
+| 色と識別番号 | 基準側 X/Y | 比較側 X/Y | 状態と位置差 |
+| --- | --- | --- | --- |
+| 青 3 | 1 / 2 | 4 / 6 | `Matched`、(3, 4) |
+| 黄 3 | 10 / 20 | なし | `MissingInComparison`、位置差・速度差は `null` |
+| 黄 4 | なし | 100 / 200 | `MissingInReference`、位置差は `null` |
+
 ### ボール
 
-tracker ごとの ball track id は同一性を保証しないため、異なる tracker 間の対応付けキーには使わない。
+トラッカーごとのボール追跡識別子は同一性を保証しないため、異なるトラッカー間の対応付けキーには使わない。
 
-両 source が単一ボールだけを出している場合はその二つを比較する。
+単一ボール同士も含め、X/Y 平面の位置距離に基づく一対一対応を行う。各送信元の `TrackedFrame.balls` に現れる順序を送信元内の順序番号として保持し、追跡識別子は対応付けに使わない。有限な X/Y 座標を持つ二つのボールについて、ユーザー設定の距離上限以下の組だけを候補とする。距離が上限と等しい組は候補に含め、上限を越える組は候補に含めない。
 
-複数ボールが存在する場合は XY 平面の位置距離に基づく一対一対応を行う。各 source の `TrackedFrame.balls` に現れる順序を source-local index として保持し、track id は対応付けに使わない。有限な XY 座標を持つ二つのボールについて、ユーザー設定の距離上限以下の組だけを候補 edge とする。距離が上限と等しい組は候補に含め、上限を越える組は候補に含めない。
-
-assignment の結果は、まず候補 edge 内で対応する pair 数を最大化し、次に全 pair の XY 距離合計を最小化する。同じ pair 数かつ同じ距離合計になる解が複数ある場合は、`(reference source-local index, comparison source-local index)` の pair を reference index、comparison index の順に並べた列を辞書順比較し、最小の列を採用する。特定の assignment algorithm は要求しないが、この優先順位と tie-break から得られる結果は実装によらず同一でなければならない。候補へ使えない位置のボールと、採用した pair に含まれないボールは unmatched とする。
+対応付けの結果は、まず候補の組の中で対応する組数を最大化し、次に全組の X/Y 距離合計を最小化する。同じ組数かつ同じ距離合計になる解が複数ある場合は、`(reference source-local index, comparison source-local index)` の組を基準側の順序番号、比較側の順序番号の順に並べた列を辞書順比較し、最小の列を採用する。特定の対応付けの方式は要求しないが、この優先順位と同順位の決定規則から得られる結果は実装によらず同一でなければならない。候補へ使えない位置のボールと、採用した組に含まれないボールは対応なしとする。
 
 対応したボールについて、存在する項目だけを比較する。
 
 - X/Y/Z 位置と位置差。
 - X/Y/Z 速度と速度差。
 
+[差分計算](../../Tracker.DebugHost/Tracking/TrackerDifferenceCalculator.cs) の入力例を示す。下表は Y=0、位置と上限の単位は m、順序番号は0始まりとする。
+
+| 基準側の X | 比較側の X | 上限 | 結果 |
+| --- | --- | --- | --- |
+| 0 | 0.5 | 0.5 | (0,0) が対応 |
+| 0 | 1 | 0.5 | 両側とも対応なし |
+| `NaN` | 0 | 0.5 | 有限座標ではないため対応なし |
+| 0, 5 | 0, -5 | 5 | 組数を優先し (0,1)、(1,0) |
+| 0, 2 | 1, 1 | 2 | 同順位から (0,0)、(1,1) |
+| 0, 4 | 3 | 10 | (1,0) が対応、基準側の順序番号0は対応なし |
+
 ## 差分 UI
 
-`Tracker.DebugHost` の live Compare と `/diagnostics` に共通の `Tracker Difference` 表示モデルを追加する。
+`Home.razor` の `Tracker Difference` は選択した二つの追跡状態の数値差分を表示する。未加工入力を選んだ場合や追跡状態が欠落した場合は数値差分を得られないことを示す。診断画面の `Tracker Comparison` は選択した採取時点と保存済みの対応を使う比較再生であり、ライブ表示と同じ数値差分表を提供する契約ではない。詳細は[診断閲覧設計](../DebugHost/debug-host-cli-ui-detail-design.md)を参照する。
 
 最低限、次を確認できるようにする。
 
-- 基準 source と比較 source。
-- 各 source の UUID / source label / frame number。
-- 各 source の tracker timestamp / received time / age。
-- source 間の timestamp delta。
-- ball の matched / unmatched 状態と位置・速度差。
-- robot ごとの matched / missing 状態と位置・速度・角度差。
-- source ごとの ball / robot count。
+- 基準送信元と比較送信元。
+- 各送信元の UUID / 表示元名 / 追跡フレームの番号。
+- 各送信元の追跡時刻 / 受信時刻 / 経過時間。
+- 送信元間の時刻差。
+- ボールの対応あり / 対応なし状態と位置・速度差。
+- ロボットごとの対応あり / 欠落状態と位置・速度・角度差。
+- 送信元ごとのボールとロボットの件数。
 
-フィールド上の Overlay と数値表は同じ固定済み snapshot pair から生成し、描画と数値で別の時点を参照しない。
+フィールド上の重ね合わせ表示と数値表は同じ固定済み状態の組から生成し、描画と数値で別の時点を参照しない。
 
 ## デバッグ操作
 
 比較モードでは次の手順で確認する。デバッグ接続、記録先、取り出しと再生の共通契約は[主設計](aspire-simulation-test-environment.md#debughost-のデバッグと記録)に従う。
 
 1. Windows AppHost から、同じ Docker Desktop ブリッジの simulator、Game Controller、Crane、必要な cm4-sim、Duck、TIGERs、ER-Force、DebugHost、RefereeDriver、準備確認機能を選択して起動する。
-2. Dashboard の `debug-host` の 127.0.0.1 URL を Windows ブラウザーで開く。三つの 比較対象の役割 の別 識別子 と受信時刻を確認する。Game Controller は別の 127.0.0.1 URL から操作する。
-3. Split／Overlay と `Tracker Difference` で、固定した同じ二つの追跡状態の物体差と時刻差を見る。
+2. Dashboard の `debug-host` の 127.0.0.1 URL を Windows ブラウザーで開く。三つの比較対象の役割の別識別子と受信時刻を確認する。Game Controller は別の 127.0.0.1 URL から操作する。
+3. 分割表示／重ね合わせ表示と `Tracker Difference` で、固定した同じ二つの追跡状態の物体差と時刻差を見る。
 4. 実行を一時停止する場合は、DCP の当該所有コンテナ完全 ID とプロセスIDを確認し、Windows のデバッグ環境から `docker.exe --context desktop-linux exec -i <完全ID> /vsdbg/vsdbg --interpreter=vscode` の標準入出力で接続する。同じ版のソースコードとデバッグ情報ファイルを対応付け、デバッグ TCP ポートは公開しない。停止中の古いパケットを受入計測へ含めない。
-5. CaptureOn／CaptureOff で記録を確定し、`%LOCALAPPDATA%\\Duck\\Aspire\\<run-id>\\captures` に raw vision、診断、三者の追跡情報と時刻・送信元の関連ファイルが残ったことを確認する。コンテナの `/data/captures` とこの保存先を割り当てる。
-6. `/diagnostics` では同じ diagnostics sample tick に三者を合わせる。取り出す場合は Windows の記録保存先全体を複製する。後日の再生専用起動は保存先を `/data/replay` へ読み取り専用で割り当てる。通常停止や再作成で元記録を削除しない。
+5. CaptureOn／CaptureOff で記録を確定し、`%LOCALAPPDATA%\\Duck\\Aspire\\<run-id>\\captures` に未加工の検出情報、診断、三者の追跡情報と時刻・送信元の関連ファイルが残ったことを確認する。コンテナの `/data/captures` とこの保存先を割り当てる。
+6. `/diagnostics` では同じ診断採取時点に三者を合わせる。取り出す場合は Windows の記録保存先全体を複製する。後日の再生専用起動は保存先を `/data/replay` へ読み取り専用で割り当てる。通常停止や再作成で元記録を削除しない。
 
-Windowsでの接続方法、デバッグ用配布物、保存先の読み書きの権限、再生時の読み取り専用動作は未実装・未検証である。操作手順を記述したことは成功の証拠ではない。
+Windows の接続、配布物、保存先の権限、再生時の読み取り専用動作はそれぞれ独立した受け入れ条件とする。
 
 再生専用の起動は主設計の `Testing:DebugHost:ReplayOnly=true` と `Testing:DebugHost:ReplayDirectoryPath` を明示し、`DebugHost` だけを起動する。`/data/replay` はホスト上の既存保存先を読み取り専用で割り当て、`CaptureOn` と実行制御による記録開始、UDP送受信・追跡データ送信を無効にする。保存元は変更・削除しない。
 通常用 `DebugHost` の基底、固定参照、発行出力の入力元は[Linux配布設計](aspire-simulation-test-environment.md#linux-向け通常コンテナの配布定義-i81-04b2)のI81-04B2に従う。`/vsdbg/vsdbg` などの追加デバッグ資材とWindowsからの接続はI81-04B3および実機受入で別に確認し、通常用コンテナイメージの定義を成功根拠にしない。
 
 ## 起動失敗と部分起動
 
-TIGERs または ER-Force tracker の一方が起動できなくても Duck と Simulator の通常試験まで巻き込んで停止させない。
+TIGERs または ER-Force トラッカーの一方が起動できなくても Duck と Simulator の通常試験まで巻き込んで停止させない。
 
-ただし比較モードの状態は、要求した tracker source が受信できていない場合、または Duck / TIGERs / ER-Force の三つの logical role を別 comparison source identity へ解決できない場合に `Ready` としない。同一 UUID の複数 endpoint は一つの source として扱い、endpoint 数だけで `Ready` を落とさない。Aspire の resource 状態と DebugHost の source 一覧の両方で欠落または role 解決不足を確認できるようにする。source が一時的に消失したときは DebugHost comparison health も not-ready とし、resource status と表示 state を一致させる。
+ただし比較モードの状態は、要求した追跡情報の送信元が受信できていない場合、または Duck / TIGERs / ER-Force の三つの比較対象の役割を別々の比較用送信元識別子へ解決できない場合に `Ready` としない。同一 UUID の複数の通信先は一つの送信元として扱い、通信先数だけで `Ready` を落とさない。Aspire の資源状態と DebugHost の送信元一覧の両方で欠落または役割解決不足を確認できるようにする。送信元が一時的に消失したときは DebugHost 比較の準備判定も準備不足とし、資源の状態と表示状態を一致させる。
 
 ## OS 別ネットワーク動作確認
 
@@ -283,70 +361,96 @@ TIGERs または ER-Force tracker の一方が起動できなくても Duck と 
 
 実装は TDD で行う。
 
-AppHost の application model test で次を先に固定する。
+AppHost の構成試験で次を先に固定する。
 
 - `tracker-tigers`、`tracker-erforce`、`debug-host` が比較モードに存在する。
 - Duck、両外部追跡器、DebugHost、RefereeDriver、準備確認機能が DCP の同じコンテナネットワークに所属する。所有ID照合とサービス自身の準備確認を分ける。
-- 両 tracker が基底構成の ready な `simulator` / `game-controller` に health-based `WaitFor` し、11003 の producer を追加しない。
+- 両トラッカーが基底構成の準備完了な `simulator` / `game-controller` に準備完了を `WaitFor` で待ち、11003 の送信者を追加しない。
 - `tracker-tigers` が `gameController=false`、`publishRefereeMessages=false` の外部 Game Controller 用設定を使う。
 - 全UDP参加者が同じブリッジを使い、ホストネットワーク、UDPホスト公開、旧Docker起動管理プログラムを使わない。
-- TIGERs が raw vision 10020 を入力し tracker 11010 を出力する設定である。
+- TIGERs が未加工の検出情報を 10020 で受信し、追跡情報を 11010 へ送信する設定である。
 - ER-Force が `--vision-port 10020 --tracker-port 11010` で起動する。
-- DebugHost の tracker receiver が 11010 で有効になる。
-- DebugHost 自身の tracker が無効である。
+- DebugHost のトラッカー受信処理が 11010 で有効になる。
+- DebugHost 自身のトラッカーが無効である。
 - `debug-host` はコンテナ資源で、受信開始後に三者の準備を判定する。simulatorと受信側の起動に循環依存を作らない。
 - Game ControllerとDebugHostのUI、HTTP準備確認は、主設計の内部ポートから127.0.0.1の動的TCPへ対応付け、再作成後に更新する。
 - RefereeDriverの明示設定、既定観測の書込み0、内部接続先の自己宛先拒否、同じ受信処理を使う明示制御、停止と所有資源回収、診断本文と200／503／無効404を標準組成試験で固定する。
 - RefereeDriverのUDP観測と旧準備確認の受信をWindowsに残さない。記録のWindows保存先、デバッグ接続の対象IDを実行IDと結び付ける。
 - 通常の比較起動では実行ID別の新規Windows保存先だけを作成して `/data/captures` を読み書き可能で割り当てる。再生専用の明示選択では `DebugHost` だけを起動し、既存保存先を `/data/replay` に読み取り専用で割り当て、`CaptureOn` をUIと実行制御から拒否し、視覚入力と追跡データのUDP受信・送信を登録しない。保存先の指定に問題がある場合は割当て前に失敗し、既存保存元は作成・変更・削除しない。
-- DebugHost comparison health が三 source identity の個別解決と同じ確認窓の新しい packet を要求する。tracker resource ready と DebugHost source readiness を別々に model / focused test で固定する。
+- DebugHost 比較の準備判定が三送信元識別子の個別解決と同じ確認窓の新しいパケットを要求する。追跡資源の準備完了と DebugHost 送信元の準備判定を別々に構成試験と対象を絞った試験で固定する。
 
-DebugHost の focused test では次を固定する。
+DebugHost の対象を絞った試験では次を固定する。
 
-- source name `ibis` / `TIGERs` / `ER-FORCE` がそれぞれ logical role `Duck` / `TIGERs` / `ER-Force` にだけ解決され、既存 `SourceRole` は三者とも `external` のままでも comparison role を識別できる。
-- UUID が異なる Duck / TIGERs / ER-Force を別 comparison source identity として保持する。
-- 同一 logical role と UUID が複数 endpoint から届く場合は既存契約どおり一つの identity に集約し、`ReceivedAt` が最新の snapshot だけを代表にする。
-- 同一 UUID に複数 logical role の source name が対応する場合は endpoint ごとに別 source とせず、role 解決不足として comparison mode を `Ready` にしない。
-- 同一 logical role に異なる UUID が同時に対応する場合も role 解決不足として `Ready` にしない。
-- UUID が空または不明な場合は source name と remote endpoint の代用 identity で分離し、異なる endpoint の packet を一つの snapshot へ混ぜない。
-- 同じ保存済み source metadata を live と replay の resolver へ与えると同じ logical role と comparison source identity に解決され、通常の diagnostics replay の source label aggregate は変更されない。
-- robot は team + id で対応付ける。
-- ball track id を tracker 間対応付けに使わない。
-- 2 対 1 と 1 対 2 の ball fixture で、pair 数最大化後に距離合計最小化で対応相手を決め、残りを unmatched にする。
-- 2 対 2 で局所的な最近傍選択では pair 数が減る fixture を使い、pair 数最大化を距離最小化より優先する。
-- 2 対 2 で pair 数と距離合計が同じになる fixture を使い、source-local index の辞書順 tie-break で結果が固定される。
-- ball 距離が gate と等しい fixture は matched、gate を越える fixture は unmatched とする。
-- missing / unmatched object をゼロ差分として扱わない。
-- live の Overlay と数値差分が同じ snapshot pair を使う。
-- replay の三 source が同じ selected diagnostics sample tick を基準にし、future snapshot を使わない。
+- 送信元名 `ibis` / `TIGERs` / `ER-FORCE` がそれぞれ比較対象の役割 `Duck` / `TIGERs` / `ER-Force` にだけ解決され、既存 `SourceRole` は三者とも `external` のままでも比較対象の役割を識別できる。
+- UUID が異なる Duck / TIGERs / ER-Force を別々の比較用送信元識別子として保持する。
+- 同一比較対象の役割と UUID が複数の通信先から届く場合は既存契約どおり一つの識別子に集約し、`ReceivedAt` が最新の状態だけを代表にする。
+- 同一 UUID に複数比較対象の役割の送信元名が対応する場合は通信先ごとに別送信元とせず、役割解決不足として比較モードを `Ready` にしない。
+- 同一比較対象の役割に異なる UUID が同時に対応する場合も役割解決不足として `Ready` にしない。
+- UUID が空または不明な場合は送信元名と送信元の通信先の代用識別子で分離し、異なる通信先のパケットを一つの状態へ混ぜない。
+- 同じ保存済み送信元情報をライブ表示と再生の解決処理へ与えると同じ比較対象の役割と比較用の送信元識別子に解決され、通常の診断再生の表示元名による集約は変更されない。
+- ロボットはチームの色と識別番号で対応付ける。
+- ボール追跡識別子をトラッカー間対応付けに使わない。
+- 2 対 1 と 1 対 2 のボール試験入力で、組数最大化後に距離合計最小化で対応相手を決め、残りを対応なしにする。
+- 2 対 2 で局所的な最近傍選択では組数が減る試験入力を使い、組数最大化を距離最小化より優先する。
+- 2 対 2 で組数と距離合計が同じになる試験入力を使い、送信元内の順序番号の辞書順同順位の決定規則で結果が固定される。
+- ボール距離が距離上限と等しい試験入力は対応あり、距離上限を越える試験入力は対応なしとする。
+- 欠落 / 対応なし物体を差分 0として扱わない。
+- ライブ表示の重ね合わせ表示と数値差分が同じ状態の組を使う。
+- 再生の三送信元が同じ選択中の診断採取時点を基準にし、選択時点より後の状態を使わない。
+
+準備判定・差分の受け入れ条件と試験を次に対応付ける。実行結果ではなく、試験内容と計画を示す。
+
+| 条件 | 既存試験・計画 | 期待結果 |
+| --- | --- | --- |
+| CB-01：役割と識別子 | `TrackerComparisonReadinessTests` | 欠落・古い時刻・競合は準備不足 |
+| CB-02：診断と比較可否を分離 | `HostDiagnosticsCompositionTests`、`TrackerDifferenceSnapshotEvaluatorTests` | コンテナで診断不足は503。役割不足では組を計算しない |
+| CB-03：複数球の対応 | `TrackerDifferenceCalculatorTests` | 上限・有限座標、組数、距離合計、同順位、欠落を判定 |
+| CB-03：単一球の境界 | 試験計画：上表の単一球3例を与える | 上限と有限座標で対応可否を判定 |
+| CB-04：固定済みの2表示元 | `VisionLiveComparisonViewStateTests` | 描画と数値差分を同じ状態から算出 |
+| CB-05：保存時点との対応 | `RuntimeHostDiagnosticsSampleBoundaryContractTests`、`TrackerDiagnosticsComparisonViewStateTests` | 採取時点の復元、旧形式の制限 |
+| CB-01、CB-02 | 試験計画：比較無効、5秒ちょうどと超過、未来の受信時刻、全役割一意で診断不足 | 上表の HTTP 応答と各一覧・組の内容を確認 |
 
 ## 実装単位
 
 - `ASPIRE-006A`: 比較資源の役割と準備確認を維持する。#81でDuck／DebugHostを含む標準コンテナ資源へ移し、DCP所有・同じブリッジ・限定TCP接続先を構成試験で固定する。旧起動管理の実装の検証は移行後の証拠にしない。
-- `ASPIRE-006B`: source identity、三 tracker の同時 packet readiness、DebugHost comparison health の回帰 test を追加する。
-- `ASPIRE-006C`: `Tracker Difference` の物体対応付けと数値差分モデルを TDD で追加する。
-- `ASPIRE-006D`: live Split / Overlay と数値差分を同じ snapshot pair へ接続する。
-- `ASPIRE-006E`: CaptureOn / replay で三 tracker を同じ diagnostics sample tick に揃える比較を確認する。
+- `ASPIRE-006B`: 送信元識別子、三トラッカーの同時パケット受信の準備判定、DebugHost 比較の準備判定の回帰試験を追加する。
+- `ASPIRE-006C`: `Tracker Difference` の物体対応付けと数値差分の状態表現を TDD で追加する。
+- `ASPIRE-006D`: ライブ表示の分割表示／重ね合わせ表示と数値差分を同じ状態の組へ接続する。
+- `ASPIRE-006E`: CaptureOn / 再生で三トラッカーを同じ診断採取時点に揃える比較を確認する。
 
 ## 対象外
 
-- TIGERs / ER-Force の tracker algorithm の改変。
-- 外部 tracker の出力を Duck tracker の入力へ戻す処理。
-- 外部 tracker の track id を Duck の track id へ変換する処理。
-- raw vision や Simulator 出力を真値として自動採点する機能。
-- 初期段階での統計的な優劣判定や tracker ranking。
-- 比較結果の CSV / JSON export。
+- TIGERs / ER-Force の追跡方式の改変。
+- 外部トラッカーの出力を Duck トラッカーの入力へ戻す処理。
+- 外部トラッカーの追跡識別子を Duck の追跡識別子へ変換する処理。
+- 未加工の検出情報や Simulator 出力を真値として自動採点する機能。
+- 初期段階での統計的な優劣判定や追跡器の順位付け。
+- 比較結果の `CSV` / `JSON` 形式への出力。
 
-## 完了条件
+## 受け入れ条件
 
-- 一回の Windows Aspire 起動で、Duck／TIGERs／ER-Force／DebugHostと全UDP参加者を同じDCP管理のDocker Desktopブリッジへ起動できる。DCPが唯一のコンテナ管理者である。
-- 両比較追跡器は準備完了した simulator／Game Controllerを待つ。DebugHostは起動後に三つの比較対象の役割に対応する別々の識別子と新しいパケットを確認する。受信を待つ起動循環を作らない。
-- 三 tracker が同じ raw vision stream を入力として使用する。
-- DebugHost が三 source の official tracker packet を別 source として識別できる。
-- live で Split / Overlay と数値差分を確認できる。
-- CaptureOn 後に同じ選択時点へ三 source を対応付けて再現できる。
-- robot の位置・速度・角度・存在差と、ball の対応・位置・速度・存在差を追跡できる。
-- 時刻差が物体差と分離して表示され、古い snapshot を同時刻の結果と誤認しない。
-- 比較機能が利用できない場合でも通常の Duck + Crane シミュレーション試験は維持される。
-- Windowsの実機でブリッジ内のマルチキャストと同じマルチキャストの宛先／ポートの複数受信を示す。他OSは個別確認し、未確認OSを対応済みと扱わない。
-- WindowsからのGame Controller／比較画面操作、限定TCP待受、所有IDを確認したデバッグ接続、記録の取り出しと停止後の再生を主設計の条件で示す。
+- CA-01：一回の Windows Aspire 起動で、Duck／TIGERs／ER-Force／DebugHostと全UDP参加者を同じDCP管理のDocker Desktopブリッジへ起動できる。DCPが唯一のコンテナ管理者である。
+- CA-02：両比較追跡器は準備完了した simulator／Game Controllerを待つ。DebugHostは起動後に三つの比較対象の役割に対応する別々の識別子と新しいパケットを確認する。受信を待つ起動循環を作らない。
+- CA-03：三トラッカーが同じ未加工の検出情報の受信経路を入力として使用する。
+- CA-04：DebugHost が三送信元の公式形式の追跡パケットを別送信元として識別できる。
+- CA-05：ライブ表示で分割表示／重ね合わせ表示と数値差分を確認できる。
+- CA-06：CaptureOn 後に同じ選択時点へ三送信元を対応付けて再現できる。
+- CA-07：ロボットの位置・速度・角度・存在差と、ボールの対応・位置・速度・存在差を追跡できる。
+- CA-08：時刻差が物体差と分離して表示され、古い状態を同時刻の結果と誤認しない。
+- CA-09：比較機能が利用できない場合でも通常の Duck + Crane シミュレーション試験は維持される。
+- CA-10：Windowsの実機でブリッジ内のマルチキャストと同じマルチキャストの宛先／ポートの複数受信を示す。他OSは個別確認し、未確認OSを対応済みと扱わない。
+- CA-11：WindowsからのGame Controller／比較画面操作、限定TCP待受、所有IDを確認したデバッグ接続、記録の取り出しと停止後の再生を主設計の条件で示す。
+
+| 条件 | 既存試験・計画 | 期待結果 |
+| --- | --- | --- |
+| CA-01 | `AppHostApplicationModelTests`、試験計画：Windows の同一 DCP 管理環境で起動 | 全資源が同じ構成で起動し、所有者は DCP のみ |
+| CA-02 | `AppHostApplicationModelTests`、CB-01、CB-02 | 起動の待機と受信後の準備確認を分離 |
+| CA-03 | 試験計画：三追跡器で同じ視覚検出の受信を観測 | 同一の入力を使用 |
+| CA-04 | `TrackerComparisonReadinessTests`、`HostDiagnosticsCompositionTests` | 三送信元を区別 |
+| CA-05 | CB-04、試験計画：画面で分割・重ね合わせと数値差を確認 | 同じ状態を表示と比較に使用 |
+| CA-06 | CB-05、試験計画：三送信元を記録して同じ採取時点を選ぶ | 未来の状態を使わず再現 |
+| CA-07 | `TrackerDifferenceCalculatorTests`、CB-03 | 位置・速度・角度・存在差を判定 |
+| CA-08 | `VisionLiveComparisonViewStateTests`、試験計画：時刻差のある状態を表示 | 数値差と時刻差を区別 |
+| CA-09 | 試験計画：外部追跡器が利用できない構成で通常試験を実行 | Duck と Crane の通常試験を維持 |
+| CA-10 | 試験計画：Windows と他の対象 OS で通信を個別確認 | 参加者自身の受信と複数受信を確認 |
+| CA-11 | 試験計画：主設計の操作、待受、所有確認、記録と再生を実施 | 主設計の条件を満たす |
