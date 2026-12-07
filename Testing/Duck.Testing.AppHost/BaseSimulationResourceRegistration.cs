@@ -489,6 +489,21 @@ internal static class BaseSimulationResourceRegistration
             }
         }
 
+        var craneFeedbackFormat = builder.Configuration["Testing:WindowsMatch:CraneFeedbackFormat"];
+        var craneFeedbackFormatArgument = string.Empty;
+        if (craneFeedbackFormat is not null)
+        {
+            var diagnosticPrepareMissing =
+                bool.TryParse(builder.Configuration["Testing:WindowsMatch:PrepareMissing"], out var prepareMissing) && prepareMissing;
+            if (craneFeedbackFormat != "legacy" ||
+                string.IsNullOrWhiteSpace(builder.Configuration["Testing:WindowsMatch:ResultDirectory"]) ||
+                !diagnosticPrepareMissing)
+                throw new InvalidOperationException(
+                    "Testing:WindowsMatch:CraneFeedbackFormat is only supported as 'legacy' for a prepared Windows match diagnostic.");
+
+            craneFeedbackFormatArgument = " feedback_format:=legacy";
+        }
+
         var cranePlannerArgument = options.MatchMode && options.CranePlanner == "rvo2"
             ? string.Empty
             : " planner:=${PLANNER}";
@@ -501,7 +516,7 @@ internal static class BaseSimulationResourceRegistration
             craneEnvironment["PLANNER"] = options.CranePlanner;
         }
         var craneCommand =
-            $"source /root/ibis_ws/install/setup.bash && ros2 launch crane_bringup crane.launch.xml sim:=true speak:=false team:={options.CraneTeamName} team_color:={options.CraneTeamColor}{cranePlannerArgument}";
+            $"source /root/ibis_ws/install/setup.bash && ros2 launch crane_bringup crane.launch.xml sim:=true speak:=false team:={options.CraneTeamName} team_color:={options.CraneTeamColor}{cranePlannerArgument}{craneFeedbackFormatArgument}";
         IEnumerable<DockerContainerMount>? craneMounts = null;
         if (options.ComposeStack is null && options.CraneTargetAddressSettings is not null)
         {
@@ -510,7 +525,7 @@ internal static class BaseSimulationResourceRegistration
             craneEnvironment[CraneTargetAddressSettings.ExpectedResourceEnvironmentKey] =
                 options.CraneTargetAddressSettings.ExpectedResourceName;
             craneCommand =
-                $"source /root/ibis_ws/install/setup.bash && exec {CraneTargetAddressSettings.ScriptMountTarget} sim:=true speak:=false team:={options.CraneTeamName} team_color:={options.CraneTeamColor}{cranePlannerArgument}";
+                $"source /root/ibis_ws/install/setup.bash && exec {CraneTargetAddressSettings.ScriptMountTarget} sim:=true speak:=false team:={options.CraneTeamName} team_color:={options.CraneTeamColor}{cranePlannerArgument}{craneFeedbackFormatArgument}";
             craneMounts =
             [
                 new DockerContainerMount(
@@ -531,7 +546,7 @@ internal static class BaseSimulationResourceRegistration
             craneEnvironment[CraneTargetAddressSettings.TargetAddressEnvironmentKey] = "127.0.0.1";
             craneEnvironment[CraneTargetAddressSettings.ExpectedResourceEnvironmentKey] = "cm4-sim";
             craneCommand =
-                $"source /root/ibis_ws/install/setup.bash && exec {CraneTargetAddressSettings.ScriptMountTarget} sim:=true speak:=false team:={options.CraneTeamName} team_color:={options.CraneTeamColor}{cranePlannerArgument}";
+                $"source /root/ibis_ws/install/setup.bash && exec {CraneTargetAddressSettings.ScriptMountTarget} sim:=true speak:=false team:={options.CraneTeamName} team_color:={options.CraneTeamColor}{cranePlannerArgument}{craneFeedbackFormatArgument}";
             craneMounts =
             [
                 new DockerContainerMount(overlayPath, CraneTargetAddressSettings.ScriptMountTarget, ReadOnly: true),
