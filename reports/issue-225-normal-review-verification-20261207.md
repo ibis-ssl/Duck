@@ -35,11 +35,18 @@
 - 既知の環境差との比較: 以前の `866cf2db` の全体実行でもこの3件が失敗し、基準 `1288c3d3` の同3件の個別実行でも同じ失敗が再現したと記録されています。今回の結果も一致します。この一致は #225 の変更が原因であることを示しませんが、失敗原因自体は特定していません。指示に従い、テストの除外・コード変更・再試行はしていません。
 - 実行ログの警告には依存パッケージの脆弱性アドバイザリと既存の compiler/analyzer 警告が含まれます。今回の作業では依存更新を行っていません。
 
+### 代替SDKコンテナ経路の結果
+
+- 報告だけの HEAD `b53a29bc448e7085ea9517c1668caf0e3e4ceae7` で、`.NET SDK 10.0.401` の一時コンテナを `docker run --init --rm` で起動し、README と同じ全体テストを `--no-restore` で実行しました。NuGet キャッシュは読み取り専用でした。
+- 結果は **1,714成功、61失敗、4スキップ、合計1,779**、終了コード1です。Docker CLI/contextがコンテナ内にないこと、root実行でLinux bindアクセス条件に合わないこと、UID差によるGit submoduleのdubious ownership拒否など、実行環境の差による失敗を確認しました。出力を保存した完全なTRXはありません。従って旧3件それぞれの成否はこの実行から確定しません。
+- 一時コンテナは `--rm` で終了し、`mcr.microsoft.com/dotnet/sdk:10.0.401` imageとタグも削除しました。この結果は全体試験合格ではありません。
+
 ### 回収環境とCIとの差
 
 - Duck の通常手順は README の `dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --no-restore` です。CI workflow も `dotnet test` を runner の Bash step から直接起動し、テスト runner 自体を `tini` で包んでいません。workflow にある `--entrypoint tini` は別の Simulator Docker コンテナの entrypoint です。
-- この Cloud 環境の PID 1 は `tail -f /dev/null` で、ホストの `tini` はありません。Cloud の rootless Docker daemon（29.9.2）と `/usr/local/bin/docker-init`（tini 0.19.0）は利用可能で、`.NET SDK 10.0.401` image の registry manifest も読み取り確認できました。したがって `docker run --init` と一時 SDK container を使えば、テストプロセスの孤児子孫を Docker の init が回収する形で全体確認できます。これは Cloud の既存 Docker 機能を使う一時実行経路で、Duck が既定のテスト方法として定めた手順ではありません。
-- 以前の全体試験は通常 Cloud shell で実行し、上記の init を備えた container は使っていません。今回の確認は同じ35ea HEAD・同じ手段の再実行ではありません。後続の候補では報告ファイルだけを加えた新 HEADを対象に、`--init` 付きの一時 container で1回確認します。
+- Cloud 環境の PID 1 は `tail -f /dev/null` です。PATH上に `tini` という名前のコマンドはありませんが、ホストの `/usr/local/bin/docker-init` は Tini 0.19.0 で、`-s` による Linux child-subreaper 登録をサポートします。今回、利用者 `agent` / UID 1000、Docker endpoint `unix:///var/run/docker.sock`（rootless daemon 29.9.2）、`/workspace/.duck-env/dotnet/dotnet` / SDK 10.0.401 を読み取り確認し、`docker-init -s -- <dotnet --version>` の起動も確認しました。
+- 親から受領した別の定期調査では、同じCloud構成で `/usr/local/bin/docker-init -s -- <README所定のdotnet test>` を通常ユーザー・同じDocker endpoint・SDK 10.0.401で実行し、旧3件が **3/3成功**、孤児プロセス4個が回収されたとの実測があります。本報告作成中にその3件だけを再実行したわけではありません。
+- 前回の1,772/3/4実行は通常Cloud shellで、PID 1のsubreaperを介していません。代替SDKコンテナ経路ではTiniをPID 1に置きましたが、Docker CLIや通常ユーザー等の環境条件を満たさず61件失敗しました。実測のあったホスト側 `docker-init -s` 経路ならSDK・利用者・Docker接続を保ったまま孤児を回収できるため、次の候補ではこの経路を使います。
 
 ### CI
 
@@ -49,6 +56,6 @@
 
 - この全体テストは子プロセス回収関連3件が失敗したため、ローカルの全体試験合格とは扱いません。
 - CI成功は親から受領した証拠として記録し、ローカル3失敗と区別します。FA780、手動CI起動、マージは実施していません。
-- この全体試験を FA780 / Windows、GitHub-hosted runner、または #217 で使われたという専用回収役の環境では実行していません。CI成功は親から受領した別の自動実行結果です。
+- FA780 / Windows、GitHub-hosted runner、#217 で使われたという専用回収役の環境では実行していません。CI成功とホスト側3/3・孤児4回収は親から受領した別の証拠として区別します。
 - Todo/タスク追跡は親担当のため変更していません。
 - 独立最終レビュー前の通常報告として追加しました。独立最終レビューの予約・凍結は行っていません。
