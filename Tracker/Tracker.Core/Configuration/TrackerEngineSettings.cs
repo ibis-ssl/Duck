@@ -57,6 +57,11 @@ public sealed class TrackerEngineSettings
     public string ProfileName { get; init; } = "default";
 
     /// <summary>
+    /// 追跡候補として使う観測中心の練習領域。null の場合は全域を対象にする。
+    /// </summary>
+    public TrackerObservationRegion? ObservationRegion { get; init; }
+
+    /// <summary>
     /// event-time reorder buffer の待機幅。単位は ns。
     /// </summary>
     public long ReorderWindowNs { get; init; }
