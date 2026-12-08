@@ -743,6 +743,8 @@ public sealed class BaseSimulationResourceRegistrationTests
                 Assert.Contains("/config/moduli/autoreferee.xml", yaml);
                 Assert.Contains("224.5.23.2:11010", yaml);
                 Assert.Contains("feedback_format:=legacy", yaml);
+                Assert.Contains("--feedback-relay-port-base", yaml);
+                Assert.Contains("50800", yaml);
                 Assert.Contains("<staticHostname>127.0.0.1</staticHostname>", File.ReadAllText(Path.Combine(fixtureRoot, "sumatra-user.xml")));
                 foreach (var role in new[] { "tigers-blue", "autoref-tigers" })
                 {
@@ -805,8 +807,8 @@ public sealed class BaseSimulationResourceRegistrationTests
 
             Assert.Equal("ghcr.io/ibis-ssl/framework-simulatorcli", resourcesByRole["simulator"].Annotations.OfType<ContainerImageAnnotation>().Single().Image);
             var simulatorImage = Assert.Single(resourcesByRole["simulator"].Annotations.OfType<ContainerImageAnnotation>());
-            Assert.Equal("a52b6bd", simulatorImage.Tag);
-            Assert.Null(simulatorImage.SHA256);
+            Assert.Null(simulatorImage.Tag);
+            Assert.NotNull(simulatorImage.SHA256);
             Assert.Equal(
                 ["tini", "--", "./bin/simulator-cli", "-g", "2020B", "--realism", "None", "--ibis-port", "12346", "--ibis-team-color", "yellow"],
                 await GetArgumentsAsync(resourcesByRole["simulator"], callbackLimit: 1));
@@ -816,19 +818,19 @@ public sealed class BaseSimulationResourceRegistrationTests
             var cm4Arguments = await GetArgumentsAsync(resourcesByRole["cm4-sim"]);
             Assert.Contains("--robot-ids", cm4Arguments);
             Assert.Equal("50100", cm4Arguments[Array.IndexOf(cm4Arguments, "--feedback-port-base") + 1]);
-            Assert.Equal("50800", cm4Arguments[Array.IndexOf(cm4Arguments, "--feedback-relay-port-base") + 1]);
-            Assert.Equal("127.0.0.1", cm4Arguments[Array.IndexOf(cm4Arguments, "--multicast-if") + 1]);
+            Assert.DoesNotContain("--feedback-relay-port-base", cm4Arguments);
+            Assert.Equal("0.0.0.0", cm4Arguments[Array.IndexOf(cm4Arguments, "--multicast-if") + 1]);
             var multicastInterfaceIndex = Array.IndexOf(cm4Arguments, "--multicast-if");
             Assert.True(multicastInterfaceIndex >= 0 && multicastInterfaceIndex + 1 < cm4Arguments.Length);
-            Assert.Equal("127.0.0.1", cm4Arguments[multicastInterfaceIndex + 1]);
+            Assert.Equal("0.0.0.0", cm4Arguments[multicastInterfaceIndex + 1]);
             var craneArguments = await GetArgumentsAsync(resourcesByRole["crane"]);
             Assert.Contains("bash", craneArguments);
-            Assert.Contains("feedback_format:=legacy", craneArguments[^1], StringComparison.Ordinal);
+            Assert.DoesNotContain("feedback_format:=legacy", craneArguments[^1], StringComparison.Ordinal);
             Assert.Contains("/duck/crane-launch-overlay", craneArguments[^1], StringComparison.Ordinal);
             var craneImage = Assert.Single(resourcesByRole["crane"].Annotations.OfType<ContainerImageAnnotation>());
             Assert.Equal("ghcr.io/ibis-ssl/crane", craneImage.Image);
-            Assert.Equal("scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d", craneImage.Tag);
-            Assert.Null(craneImage.SHA256);
+            Assert.Null(craneImage.Tag);
+            Assert.NotNull(craneImage.SHA256);
             var craneMount = Assert.Single(resources.Crane.Resource.Annotations.OfType<ContainerMountAnnotation>());
             Assert.Equal(craneTargetSettings!.ScriptSource, craneMount.Source);
             Assert.Equal(CraneTargetAddressSettings.ScriptMountTarget, craneMount.Target);
