@@ -407,13 +407,17 @@ internal sealed class WindowsDevelopmentMatch(
                 action.ForTeam == nextTeam);
     }
 
-    private static async Task<WindowsMatchTrackerSample> ReadLinuxTrackerAsync(ComposeMatchUdp udp, CancellationToken token)
+    internal static async Task<WindowsMatchTrackerSample> ReadLinuxTrackerAsync(ComposeMatchUdp udp, CancellationToken token)
     {
-        var datagram = await udp.ObserveAsync("tracker", token);
-        var tracker = TrackerWrapperPacket.Parser.ParseFrom(datagram);
-        if (tracker.SourceName != "ibis" || tracker.Uuid != "ibis" || tracker.TrackedFrame is null)
-            throw new InvalidDataException("The owned Linux namespace did not receive the standard Duck Tracker frame.");
-        return new(tracker.SourceName, tracker.Uuid, tracker.TrackedFrame.FrameNumber, tracker.TrackedFrame.Timestamp);
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            var datagram = await udp.ObserveAsync("tracker", token);
+            token.ThrowIfCancellationRequested();
+            var tracker = TrackerWrapperPacket.Parser.ParseFrom(datagram);
+            if (tracker.SourceName == "ibis" && tracker.Uuid == "ibis" && tracker.TrackedFrame is { } frame)
+                return new(tracker.SourceName, tracker.Uuid, frame.FrameNumber, frame.Timestamp);
+        }
     }
 
     private static async Task<WindowsMatchVisionSample> ReadLinuxVisionAsync(ComposeMatchUdp udp, CancellationToken token)

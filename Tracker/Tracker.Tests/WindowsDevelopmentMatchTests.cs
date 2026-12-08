@@ -13,6 +13,72 @@ namespace Tracker.Tests;
 public sealed class WindowsDevelopmentMatchTests
 {
     [Fact]
+    public async Task TrackerObservationWaitsForDuckAfterOtherSources()
+    {
+        var datagrams = new Queue<string>([
+            TrackerDatagram("TIGERs", "tigers"),
+            TrackerDatagram("TIGERs", "ibis"),
+            TrackerDatagram("ibis", "other"),
+            TrackerDatagram("ibis", "ibis", hasFrame: false),
+            TrackerDatagram("ibis", "ibis"),
+        ]);
+        var udp = new ComposeMatchUdp((_, args) =>
+        {
+            Assert.Equal("tracker", args[^1]);
+            return Task.FromResult(datagrams.Dequeue());
+        });
+
+        var sample = await WindowsDevelopmentMatch.ReadLinuxTrackerAsync(udp, CancellationToken.None);
+        Assert.Equal("ibis", sample.SourceName);
+        Assert.Equal(42u, sample.FrameNumber);
+        Assert.Empty(datagrams);
+    }
+
+    [Fact]
+    public async Task TrackerObservationHonorsDeadlineAfterForeignFrame()
+    {
+        using var deadline = new CancellationTokenSource();
+        var reads = 0;
+        var udp = new ComposeMatchUdp(async (token, _) =>
+        {
+            Assert.Equal(deadline.Token, token);
+            if (++reads == 1)
+                return TrackerDatagram("TIGERs", "tigers");
+
+            // Expire the caller's deadline while the next receive is pending.
+            deadline.CancelAfter(TimeSpan.FromMilliseconds(20));
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            throw new InvalidOperationException();
+        });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => WindowsDevelopmentMatch.ReadLinuxTrackerAsync(udp, deadline.Token));
+        Assert.Equal(2, reads);
+    }
+
+    [Fact]
+    public async Task TrackerObservationRejectsFrameReturnedDuringCancellation()
+    {
+        using var stopping = new CancellationTokenSource();
+        var udp = new ComposeMatchUdp((_, _) =>
+        {
+            stopping.Cancel();
+            return Task.FromResult(TrackerDatagram("ibis", "ibis"));
+        });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => WindowsDevelopmentMatch.ReadLinuxTrackerAsync(udp, stopping.Token));
+    }
+
+    private static string TrackerDatagram(string source, string uuid, bool hasFrame = true) =>
+        Convert.ToBase64String(new TrackerWrapperPacket
+        {
+            SourceName = source,
+            Uuid = uuid,
+            TrackedFrame = hasFrame ? new TrackedFrame { FrameNumber = 42 } : null,
+        }.ToByteArray());
+
+    [Fact]
     public void VisionViewerUsesTheMatchNamespaceAndASeparateLoopbackEndpoint()
     {
         var builder = DistributedApplication.CreateBuilder([]);
