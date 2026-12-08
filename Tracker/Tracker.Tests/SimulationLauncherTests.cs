@@ -12,8 +12,9 @@ public sealed class SimulationLauncherTests
             FixedMatchDocker.ResolveStandardImageSettings(_ => null));
         Assert.Equal(expected.Select(image => image.Reference), commands.Take(expected.Count).Select(command => command[^1]));
         Assert.All(commands, command => Assert.Equal(new[] { "pull", "--platform", "linux/amd64" }, command[..^1]));
-        Assert.Equal(3, commands.Length - expected.Count);
-        Assert.Equal(commands.Skip(expected.Count).Select(command => command[^1]),
+        Assert.Equal(FixedMatchDocker.ActiveAutoRefReference, commands[expected.Count][^1]);
+        Assert.Equal(4, commands.Length - expected.Count);
+        Assert.Equal(commands.Skip(expected.Count + 1).Select(command => command[^1]),
             Launcher.BuildWindowsMatchPullCommands(Launcher.Options.Parse(["--windows-match-diagnostic"])).Select(command => command[^1]));
     }
 

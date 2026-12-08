@@ -136,7 +136,7 @@ internal static class WindowsDevelopmentMatchInputs
         var references = stack.Services.Where(service => service.Image is not null)
             .Select(service => (Service: service.ServiceName, Reference: service.Image!))
             .Append((Service: "transfer-base", Reference: baseReference)).ToArray();
-        var coreReferences = references.Where(reference => !IsObserverImage(reference.Service)).ToArray();
+        var coreReferences = references.Where(reference => !IsObserverImage(reference.Service) && reference.Service is not ("tigers-blue" or "autoref-tigers")).ToArray();
         if (coreReferences.Length != 5)
             throw new InvalidOperationException("The development match requires the four perimeter images and the transfer base.");
 

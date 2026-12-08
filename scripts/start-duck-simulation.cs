@@ -2380,6 +2380,9 @@ static class Launcher
                 yield return ["pull", "--platform", "linux/amd64", image.Reference];
         }
 
+        if (options.PlayMatch)
+            yield return ["pull", "--platform", "linux/amd64", FixedMatchDocker.ActiveAutoRefReference];
+
         foreach (var observer in new[] { FixedMatchDocker.VisionViewerReference,
             FixedMatchDocker.TigersTrackerReference, FixedMatchDocker.ErForceTrackerReference })
             yield return ["pull", "--platform", "linux/amd64", observer];
@@ -3582,6 +3585,7 @@ internal static class FixedMatchDocker
     internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d";
     internal const string GameControllerTag = "3.20.3";
     internal const string VisionViewerReference = "ghcr.io/ibis-ssl/ssl-vision-client:develop";
+    internal const string ActiveAutoRefReference = "tigersmannheim/auto-referee:latest";
     internal const string TigersTrackerReference = "tigersmannheim/sumatra:latest";
     internal const string ErForceTrackerReference = "roboticserlangen/autoref:2025.1.0";
     internal const string DockerContext = "desktop-linux";

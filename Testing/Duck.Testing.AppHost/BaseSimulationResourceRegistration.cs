@@ -1,4 +1,4 @@
-﻿using Aspire.Hosting;
+using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -88,7 +88,7 @@ internal static class BaseSimulationResourceRegistration
         IDistributedApplicationBuilder builder,
         ComposeSimulationStack composeStack,
         DockerContainerSpec spec,
-        bool isOwner = false)
+        bool isOwner = false, IEnumerable<string>? dependsOn = null)
     {
         var resource = composeStack.AddService(
             builder,
@@ -98,7 +98,7 @@ internal static class BaseSimulationResourceRegistration
             spec.ContainerArguments,
             spec.Environment,
             mounts: spec.Mounts.Select(mount => new ComposeBindMount(mount.Source, mount.Target, mount.ReadOnly)),
-            isOwner: isOwner);
+            isOwner: isOwner, dependsOn: dependsOn);
         return builder.CreateResourceBuilder<IResourceWithWaitSupport>(resource);
     }
 
@@ -337,17 +337,26 @@ internal static class BaseSimulationResourceRegistration
         IResourceBuilder<IResourceWithWaitSupport>? tigersBlue = null;
         IResourceBuilder<IResourceWithWaitSupport>? autoRefTigers = null;
         IResourceBuilder<IResourceWithWaitSupport>? sslLogRecorder = null;
-        if (options.MatchMode)
+        var windowsParticipants = options.WindowsMatchLegacyFeedback && options.WindowsMatchGameControllerMounts is not null
+            ? options.ComposeStack : null;
+        if (options.MatchMode || windowsParticipants is not null)
         {
             var assetRoot = Path.GetFullPath(appHostAssetRoot ?? AppContext.BaseDirectory);
             var sumatraProtocolPath = Path.Combine(assetRoot, "Fixtures", "match", "simulation_protocol_tigers.xml");
             var sumatraUserConfigPath = Path.Combine(assetRoot, "Fixtures", "match", "sumatra-user.xml");
+            if (windowsParticipants is not null)
+            {
+                var userConfig = System.Xml.Linq.XDocument.Load(sumatraUserConfigPath);
+                userConfig.Root!.Element("staticHostname")!.Value = "127.0.0.1";
+                var matchDirectory = Path.GetDirectoryName(options.WindowsMatchGameControllerMounts!
+                    .Single(mount => mount.Target == "/config/ssl-game-controller.yaml").Source)!;
+                sumatraUserConfigPath = Path.Combine(matchDirectory, "sumatra-user.xml");
+                userConfig.Save(sumatraUserConfigPath);
+            }
             var autoRefModuliConfigPath = Path.Combine(assetRoot, "Fixtures", "match", "autoreferee.xml");
-            var tigers = AddStandardContainer(
-                builder,
-                new DockerContainerSpec(
+            var tigersSpec = new DockerContainerSpec(
                     "tigers-blue",
-                    $"tigersmannheim/sumatra:{(options.MatchMode ? "latest" : "2025")}",
+                    FixedMatchDocker.TigersTrackerReference,
                     [
                         "--headless", "--aiBlue",
                         "--visionAddress", "224.5.23.2:10020",
@@ -367,18 +376,11 @@ internal static class BaseSimulationResourceRegistration
                             sumatraUserConfigPath,
                             "/Sumatra/config/user.xml",
                             ReadOnly: true),
-                    ]),
-                options.DuckRunId,
-                "tigers-blue");
-            if (!options.WindowsMatchLegacyFeedback)
-                tigers.WithImageSHA256("0c05451f26aeb21bffde4c3d6858b6f441bd6bfaf8286f0ecd799241cb1fbc6c");
-            tigersBlue = AsResourceBuilder(builder, tigers);
+                    ]);
 
-            var autoRef = AddStandardContainer(
-                builder,
-                new DockerContainerSpec(
+            var autoRefSpec = new DockerContainerSpec(
                     "autoref-tigers",
-                    options.MatchMode ? "tigersmannheim/auto-referee:latest" : "tigersmannheim/auto-referee:1.2.0",
+                    FixedMatchDocker.ActiveAutoRefReference,
                     [
                         "--active", "--headless",
                         "--visionAddress", "224.5.23.2:10020",
@@ -394,15 +396,29 @@ internal static class BaseSimulationResourceRegistration
                             autoRefModuliConfigPath,
                             "/config/moduli/autoreferee.xml",
                             ReadOnly: true),
-                    ]),
-                options.DuckRunId,
-                "autoref-tigers");
-            if (!options.WindowsMatchLegacyFeedback)
-                autoRef.WithImageSHA256(options.MatchMode
-                    ? "96dd8417c1fcf4025ee0a20c8210954068440991989587b68ecdea7d27db6b3d"
-                    : "34d74deee2140e9fc2b8549f156422ccc2213969e33463ed23444543c6b120d7");
-            autoRefTigers = AsResourceBuilder(builder, autoRef);
+                    ]);
+            if (windowsParticipants is not null)
+            {
+                tigersBlue = AddComposeContainer(builder, windowsParticipants, tigersSpec,
+                    dependsOn: ["simulator", "game-controller"]);
+                autoRefTigers = AddComposeContainer(builder, windowsParticipants, autoRefSpec,
+                    dependsOn: ["simulator", "game-controller"]);
+            }
+            else
+            {
+                var tigers = AddStandardContainer(builder, tigersSpec, options.DuckRunId, "tigers-blue");
+                if (!options.WindowsMatchLegacyFeedback)
+                    tigers.WithImageSHA256("0c05451f26aeb21bffde4c3d6858b6f441bd6bfaf8286f0ecd799241cb1fbc6c");
+                tigersBlue = AsResourceBuilder(builder, tigers);
+                var autoRef = AddStandardContainer(builder, autoRefSpec, options.DuckRunId, "autoref-tigers");
+                if (!options.WindowsMatchLegacyFeedback)
+                    autoRef.WithImageSHA256("96dd8417c1fcf4025ee0a20c8210954068440991989587b68ecdea7d27db6b3d");
+                autoRefTigers = AsResourceBuilder(builder, autoRef);
+            }
+        }
 
+        if (options.MatchMode)
+        {
             var recorder = AddStandardContainer(
                 builder,
                 new DockerContainerSpec(

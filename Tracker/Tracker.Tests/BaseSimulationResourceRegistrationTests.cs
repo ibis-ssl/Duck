@@ -1,4 +1,4 @@
-﻿using Aspire.Hosting;
+using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
 using Aspire.Hosting.Eventing;
 using System.Text.Json;
@@ -678,8 +678,10 @@ public sealed class BaseSimulationResourceRegistrationTests
 
     /// <summary>選択したシミュレーションサービスが DCP 所有のコンテナリソースとして登録されることを確認します。</summary>
     /// <returns>非同期試験の完了を表します。</returns>
-    [Fact]
-    public async Task BaseRegistrationUsesDcpOwnedContainerResourcesForTheSelectedSimulationServices()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BaseRegistrationUsesDcpOwnedContainerResourcesForTheSelectedSimulationServices(bool windowsCompose)
     {
         var builder = DistributedApplication.CreateBuilder([]);
         var fixtureRoot = Path.Combine(Path.GetTempPath(), "duck-base-model-" + Guid.NewGuid().ToString("N"));
@@ -695,6 +697,8 @@ public sealed class BaseSimulationResourceRegistrationTests
 
         try
         {
+            var compose = windowsCompose ? new ComposeSimulationStack("duck-base-test", Path.Combine(fixtureRoot, "compose.yaml"), "docker") : null;
+            var mounts = windowsCompose ? WindowsDevelopmentMatchInputs.PrepareFixture(fixtureRoot, matchFixtureRoot, "crane") : null;
             var resources = BaseSimulationResourceRegistration.Add(
                 builder,
                 new BaseSimulationRegistrationOptions(
@@ -717,11 +721,37 @@ public sealed class BaseSimulationResourceRegistrationTests
                     DockerContextName: null,
                     ExpectedEngineId: null,
                     DockerExecutable: "docker.exe",
-                    MatchMode: true,
+                    MatchMode: !windowsCompose,
+                    ComposeStack: compose,
+                    WindowsMatchGameControllerMounts: mounts,
                     WindowsMatchLegacyFeedback: true),
                 _ => AddDuck(builder),
                 _ => { },
                 appHostAssetRoot: fixtureRoot);
+
+            if (compose is not null)
+            {
+                var services = compose.Services.ToDictionary(service => service.ServiceName);
+                foreach (var role in new[] { "simulator", "cm4-sim", "crane", "game-controller", "tigers-blue", "autoref-tigers" })
+                    Assert.Contains(role, services.Keys);
+                Assert.Equal("tigersmannheim/sumatra:latest", services["tigers-blue"].Image);
+                Assert.Equal("tigersmannheim/auto-referee:latest", services["autoref-tigers"].Image);
+                var yaml = compose.RenderYaml();
+                Assert.Contains("--aiBlue", yaml);
+                Assert.Contains("--active", yaml);
+                Assert.Contains("/Sumatra/config/moduli/simulation_protocol.xml", yaml);
+                Assert.Contains("/config/moduli/autoreferee.xml", yaml);
+                Assert.Contains("224.5.23.2:11010", yaml);
+                Assert.Contains("feedback_format:=legacy", yaml);
+                Assert.Contains("<staticHostname>127.0.0.1</staticHostname>", File.ReadAllText(Path.Combine(fixtureRoot, "sumatra-user.xml")));
+                foreach (var role in new[] { "tigers-blue", "autoref-tigers" })
+                {
+                    Assert.True(services[role].SharesOwnerNamespace);
+                    Assert.Contains("simulator", services[role].DependsOn);
+                    Assert.Contains("game-controller", services[role].DependsOn);
+                }
+                return;
+            }
 
             Assert.IsType<ContainerResource>(resources.Simulator.Resource);
             Assert.IsType<ContainerResource>(resources.GameController.Resource);
