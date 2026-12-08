@@ -684,6 +684,10 @@ public sealed class BaseSimulationResourceRegistrationTests
         var builder = DistributedApplication.CreateBuilder([]);
         var fixtureRoot = Path.Combine(Path.GetTempPath(), "duck-base-model-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(fixtureRoot);
+        var matchFixtureRoot = Path.Combine(fixtureRoot, "Fixtures", "match");
+        Directory.CreateDirectory(matchFixtureRoot);
+        foreach (var source in Directory.EnumerateFiles(Path.Combine(AppContext.BaseDirectory, "Fixtures", "match")))
+            File.Copy(source, Path.Combine(matchFixtureRoot, Path.GetFileName(source)));
         File.WriteAllText(Path.Combine(fixtureRoot, BaseSimulationResourceRegistration.Cm4TransportHelperAssetName), "fixture-only");
         File.WriteAllText(Path.Combine(fixtureRoot, "crane-launch-overlay"), "fixture-only");
         var craneTargetSettings = CraneTargetAddressSettings.FromConfiguration(
@@ -712,7 +716,9 @@ public sealed class BaseSimulationResourceRegistrationTests
                     CraneDiagnosticsPath: null,
                     DockerContextName: null,
                     ExpectedEngineId: null,
-                    DockerExecutable: "docker.exe"),
+                    DockerExecutable: "docker.exe",
+                    MatchMode: true,
+                    WindowsMatchLegacyFeedback: true),
                 _ => AddDuck(builder),
                 _ => { },
                 appHostAssetRoot: fixtureRoot);
@@ -768,7 +774,9 @@ public sealed class BaseSimulationResourceRegistrationTests
             }
 
             Assert.Equal("ghcr.io/ibis-ssl/framework-simulatorcli", resourcesByRole["simulator"].Annotations.OfType<ContainerImageAnnotation>().Single().Image);
-            Assert.Equal("a52b6bd", resourcesByRole["simulator"].Annotations.OfType<ContainerImageAnnotation>().Single().Tag);
+            var simulatorImage = Assert.Single(resourcesByRole["simulator"].Annotations.OfType<ContainerImageAnnotation>());
+            Assert.Equal("a52b6bd", simulatorImage.Tag);
+            Assert.Null(simulatorImage.SHA256);
             Assert.Equal(
                 ["tini", "--", "./bin/simulator-cli", "-g", "2020B", "--realism", "None", "--ibis-port", "12346", "--ibis-team-color", "yellow"],
                 await GetArgumentsAsync(resourcesByRole["simulator"], callbackLimit: 1));
@@ -777,12 +785,20 @@ public sealed class BaseSimulationResourceRegistrationTests
                 await GetArgumentsAsync(resourcesByRole["game-controller"]));
             var cm4Arguments = await GetArgumentsAsync(resourcesByRole["cm4-sim"]);
             Assert.Contains("--robot-ids", cm4Arguments);
+            Assert.Equal("50100", cm4Arguments[Array.IndexOf(cm4Arguments, "--feedback-port-base") + 1]);
+            Assert.Equal("50800", cm4Arguments[Array.IndexOf(cm4Arguments, "--feedback-relay-port-base") + 1]);
+            Assert.Equal("127.0.0.1", cm4Arguments[Array.IndexOf(cm4Arguments, "--multicast-if") + 1]);
             var multicastInterfaceIndex = Array.IndexOf(cm4Arguments, "--multicast-if");
             Assert.True(multicastInterfaceIndex >= 0 && multicastInterfaceIndex + 1 < cm4Arguments.Length);
-            Assert.Equal("0.0.0.0", cm4Arguments[multicastInterfaceIndex + 1]);
+            Assert.Equal("127.0.0.1", cm4Arguments[multicastInterfaceIndex + 1]);
             var craneArguments = await GetArgumentsAsync(resourcesByRole["crane"]);
             Assert.Contains("bash", craneArguments);
+            Assert.Contains("feedback_format:=legacy", craneArguments[^1], StringComparison.Ordinal);
             Assert.Contains("/duck/crane-launch-overlay", craneArguments[^1], StringComparison.Ordinal);
+            var craneImage = Assert.Single(resourcesByRole["crane"].Annotations.OfType<ContainerImageAnnotation>());
+            Assert.Equal("ghcr.io/ibis-ssl/crane", craneImage.Image);
+            Assert.Equal("scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d", craneImage.Tag);
+            Assert.Null(craneImage.SHA256);
             var craneMount = Assert.Single(resources.Crane.Resource.Annotations.OfType<ContainerMountAnnotation>());
             Assert.Equal(craneTargetSettings!.ScriptSource, craneMount.Source);
             Assert.Equal(CraneTargetAddressSettings.ScriptMountTarget, craneMount.Target);

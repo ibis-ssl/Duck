@@ -270,6 +270,7 @@ static class Launcher
                 ["Testing__WindowsMatch__PrepareMissing"] = options.PrepareMissing ? "true" : "false",
                 ["Testing__WindowsMatch__SourceCommit"] = options.PlayMatch || options.WindowsMatchDiagnostic ? sourceCommit : null,
                 ["Testing__WindowsMatch__HalfSeconds"] = options.PlayMatch || options.WindowsMatchDiagnostic ? options.HalfSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
+                ["Testing__WindowsMatch__LegacyFeedbackEnabled"] = options.PlayMatch ? "true" : null,
                 ["Testing__Compose__StandardBaseEnabled"] = options.DockerMatch || options.HostRuntime ? null : "true",
                 ["Testing__Crane__Planner"] = options.DockerMatch ? "rvo2" : "visibility_graph",
                 ["Testing__ContainerMode"] = "true",
