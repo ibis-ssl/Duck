@@ -231,11 +231,9 @@ static class Launcher
 
             if (options.PlayMatch || options.WindowsMatchDiagnostic)
             {
-                foreach (var observer in new[] { FixedMatchDocker.VisionViewerReference,
-                    FixedMatchDocker.TigersTrackerReference, FixedMatchDocker.ErForceTrackerReference })
+                foreach (var command in BuildWindowsMatchPullCommands(options))
                     await RunCheckedAsync(docker, DockerInvocationPrefix(pinnedDockerConfig, FixedMatchDocker.DockerContext,
-                        ["pull", "--platform", "linux/amd64", observer]),
-                        root, freshCacheWorkspace?.ProcessEnvironment, $"Prepare match observer: {observer}");
+                        command), root, freshCacheWorkspace?.ProcessEnvironment, $"Prepare match image: {command[^1]}");
             }
 
             if (options.RequiresCleanCheckout &&
@@ -2373,6 +2371,20 @@ static class Launcher
     /// <param name="StopPersistent">保持中の Docker スタックを停止する場合は <see langword="true"/> です。</param>
     /// <param name="HostRuntime">RuntimeHost を Windows ホスト上で実行する場合は <see langword="true"/> です。</param>
     /// <param name="StackId">スタックを識別する ID です。</param>
+    internal static IEnumerable<string[]> BuildWindowsMatchPullCommands(Options options)
+    {
+        if (options.PlayMatch)
+        {
+            var settings = FixedMatchDocker.ResolveStandardImageSettings(_ => null);
+            foreach (var image in FixedMatchDocker.CreateConfiguredTagImages(settings))
+                yield return ["pull", "--platform", "linux/amd64", image.Reference];
+        }
+
+        foreach (var observer in new[] { FixedMatchDocker.VisionViewerReference,
+            FixedMatchDocker.TigersTrackerReference, FixedMatchDocker.ErForceTrackerReference })
+            yield return ["pull", "--platform", "linux/amd64", observer];
+    }
+
     internal sealed record Options(bool Persistent, bool StopPersistent, bool HostRuntime, string StackId, bool PlayMatch = false, int HalfSeconds = 45, bool PrepareMissing = false, bool DockerMatch = false, bool WindowsMatchDiagnostic = false, bool AutoPrepareMissing = false, bool FreshCacheVerification = false, bool ClearDockerCache = false, bool AcquireFromCleanCache = false, string? VerifiedEngineId = null, string? VerifiedDockerEndpoint = null)
     {
         internal bool RequiresCleanCheckout => PlayMatch || DockerMatch || WindowsMatchDiagnostic;

@@ -1,8 +1,22 @@
-﻿namespace Tracker.Tests;
+namespace Tracker.Tests;
 
 /// <summary>起動ランチャーの既定値、引数の組み合わせと永続スタックの停止条件を検証します。</summary>
 public sealed class SimulationLauncherTests
 {
+    [Fact]
+    public void PlayMatchPullsFixedInputsBeforeTheObservers()
+    {
+        var options = Launcher.Options.Parse(["--play-match"]);
+        var commands = Launcher.BuildWindowsMatchPullCommands(options).ToArray();
+        var expected = FixedMatchDocker.CreateConfiguredTagImages(
+            FixedMatchDocker.ResolveStandardImageSettings(_ => null));
+        Assert.Equal(expected.Select(image => image.Reference), commands.Take(expected.Count).Select(command => command[^1]));
+        Assert.All(commands, command => Assert.Equal(new[] { "pull", "--platform", "linux/amd64" }, command[..^1]));
+        Assert.Equal(3, commands.Length - expected.Count);
+        Assert.Equal(commands.Skip(expected.Count).Select(command => command[^1]),
+            Launcher.BuildWindowsMatchPullCommands(Launcher.Options.Parse(["--windows-match-diagnostic"])).Select(command => command[^1]));
+    }
+
     [Theory]
     [InlineData("1")]
     [InlineData("60")]
