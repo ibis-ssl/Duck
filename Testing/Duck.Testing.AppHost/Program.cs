@@ -811,6 +811,10 @@ var simulatorIbisTeamColor =
 var craneImageTag =
     builder.Configuration["Testing:Crane:ImageTag"] ??
     (testingMode == "match" ? "scenario-develop" : FixedMatchDocker.CraneTag);
+var standardWindowsMatch = windowsMatchDirectory is not null &&
+    IsEnabled(builder.Configuration["Testing:WindowsMatch:LegacyFeedbackEnabled"]);
+if (standardWindowsMatch)
+    craneImageTag = FixedMatchDocker.ResolveWindowsMatchCraneTag(builder.Configuration["Testing:Crane:ImageTag"]);
 var tigersImageTag = builder.Configuration["Testing:Comparison:TigersImageTag"] ?? (testingMode == "match" ? "latest" : "2025");
 var erForceImageTag = builder.Configuration["Testing:Comparison:ErForceImageTag"] ?? "2025.1.0";
 var craneFixtureSettings = CraneFixtureSettings.FromConfiguration(
@@ -842,7 +846,7 @@ if (windowsMatchDirectory is not null)
         IsEnabled(builder.Configuration["Testing:Compose:PullMissingImages"]) ||
         (!prepareWindowsMatchInputs && (simulatorImageTag != WindowsDevelopmentMatchInputs.SimulatorTag ||
         cm4SimulatorImageTag != WindowsDevelopmentMatchInputs.Cm4Tag ||
-        craneImageTag != WindowsDevelopmentMatchInputs.CraneTag)) ||
+        (!standardWindowsMatch && craneImageTag != WindowsDevelopmentMatchInputs.CraneTag))) ||
         identityDockerContext != WindowsDevelopmentMatchInputs.DockerContext ||
         windowsMatchSourceCommit is not { Length: 40 } || !windowsMatchSourceCommit.All(Uri.IsHexDigit))
         throw new InvalidOperationException("The Windows development match requires the standard Windows session, desktop-linux and Linux/amd64 images from its configured sources.");

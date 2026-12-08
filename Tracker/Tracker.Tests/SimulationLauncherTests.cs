@@ -4,12 +4,12 @@ namespace Tracker.Tests;
 public sealed class SimulationLauncherTests
 {
     [Fact]
-    public void PlayMatchPullsFixedInputsBeforeTheObservers()
+    public void PlayMatchPullsConfiguredInputsBeforeTheObservers()
     {
         var options = Launcher.Options.Parse(["--play-match"]);
         var commands = Launcher.BuildWindowsMatchPullCommands(options).ToArray();
         var expected = FixedMatchDocker.CreateConfiguredTagImages(
-            FixedMatchDocker.ResolveStandardImageSettings(_ => null));
+            FixedMatchDocker.ResolveStandardImageSettings(_ => null) with { Crane = "scenario-develop" });
         Assert.Equal(expected.Select(image => image.Reference), commands.Take(expected.Count).Select(command => command[^1]));
         Assert.All(commands, command => Assert.Equal(new[] { "pull", "--platform", "linux/amd64" }, command[..^1]));
         Assert.Equal(FixedMatchDocker.ActiveAutoRefReference, commands[expected.Count][^1]);

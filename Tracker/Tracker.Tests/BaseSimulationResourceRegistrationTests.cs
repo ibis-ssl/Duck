@@ -707,7 +707,7 @@ public sealed class BaseSimulationResourceRegistrationTests
                     "2020B",
                     "None",
                     "yellow",
-                    "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d",
+                    windowsCompose ? FixedMatchDocker.ResolveWindowsMatchCraneTag(null) : FixedMatchDocker.CraneTag,
                     "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a",
                     "visibility_graph",
                     "base-test-" + Guid.NewGuid().ToString("N"),
@@ -737,6 +737,11 @@ public sealed class BaseSimulationResourceRegistrationTests
                 Assert.Equal("tigersmannheim/sumatra:latest", services["tigers-blue"].Image);
                 Assert.Equal("tigersmannheim/auto-referee:latest", services["autoref-tigers"].Image);
                 var yaml = compose.RenderYaml();
+                var craneReference = "ghcr.io/ibis-ssl/crane:scenario-develop";
+                Assert.Equal(craneReference, services["crane"].Image);
+                Assert.Contains(craneReference, yaml);
+                Assert.Contains(Launcher.BuildWindowsMatchPullCommands(Launcher.Options.Parse(["--play-match"])),
+                    command => command.SequenceEqual(new[] { "pull", "--platform", "linux/amd64", craneReference }));
                 Assert.Contains("--aiBlue", yaml);
                 Assert.Contains("--active", yaml);
                 Assert.Contains("/Sumatra/config/moduli/simulation_protocol.xml", yaml);

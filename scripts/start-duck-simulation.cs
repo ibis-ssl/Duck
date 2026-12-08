@@ -229,9 +229,12 @@ static class Launcher
             else
                 await PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment);
 
+            var windowsMatchCraneTag = options.PlayMatch ? FixedMatchDocker.ResolveWindowsMatchCraneTag(
+                Environment.GetEnvironmentVariable("Testing__Crane__ImageTag") ??
+                Environment.GetEnvironmentVariable("Testing:Crane:ImageTag")) : null;
             if (options.PlayMatch || options.WindowsMatchDiagnostic)
             {
-                foreach (var command in BuildWindowsMatchPullCommands(options))
+                foreach (var command in BuildWindowsMatchPullCommands(options, windowsMatchCraneTag))
                     await RunCheckedAsync(docker, DockerInvocationPrefix(pinnedDockerConfig, FixedMatchDocker.DockerContext,
                         command), root, freshCacheWorkspace?.ProcessEnvironment, $"Prepare match image: {command[^1]}");
             }
@@ -254,6 +257,8 @@ static class Launcher
             await File.WriteAllLinesAsync(Path.Combine(artifactDirectory, $"startup-mode-{launchId}.txt"), startupLines, new UTF8Encoding(false));
 
             var appHostProject = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "Duck.Testing.AppHost.csproj");
+            if (windowsMatchCraneTag is not null)
+                appHostArguments = [.. appHostArguments, $"--Testing:Crane:ImageTag={windowsMatchCraneTag}"];
             var appHostExe = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0", "Duck.Testing.AppHost.exe");
             var environment = new Dictionary<string, string?>
             {
@@ -2371,11 +2376,11 @@ static class Launcher
     /// <param name="StopPersistent">保持中の Docker スタックを停止する場合は <see langword="true"/> です。</param>
     /// <param name="HostRuntime">RuntimeHost を Windows ホスト上で実行する場合は <see langword="true"/> です。</param>
     /// <param name="StackId">スタックを識別する ID です。</param>
-    internal static IEnumerable<string[]> BuildWindowsMatchPullCommands(Options options)
+    internal static IEnumerable<string[]> BuildWindowsMatchPullCommands(Options options, string? craneTag = null)
     {
         if (options.PlayMatch)
         {
-            var settings = FixedMatchDocker.ResolveStandardImageSettings(_ => null);
+            var settings = FixedMatchDocker.ResolveStandardImageSettings(_ => null) with { Crane = FixedMatchDocker.ResolveWindowsMatchCraneTag(craneTag) };
             foreach (var image in FixedMatchDocker.CreateConfiguredTagImages(settings))
                 yield return ["pull", "--platform", "linux/amd64", image.Reference];
         }
@@ -3582,6 +3587,14 @@ internal static class FixedMatchDocker
 {
     internal const string SimulatorTag = "a52b6bd";
     internal const string Cm4Tag = "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a";
+    internal static string ResolveWindowsMatchCraneTag(string? configured)
+    {
+        var tag = configured ?? "scenario-develop";
+        if (!Regex.IsMatch(tag, @"\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\z", RegexOptions.CultureInvariant))
+            throw new InvalidDataException("Testing:Crane:ImageTag must be an image tag.");
+        return tag;
+    }
+
     internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d";
     internal const string GameControllerTag = "3.20.3";
     internal const string VisionViewerReference = "ghcr.io/ibis-ssl/ssl-vision-client:develop";
