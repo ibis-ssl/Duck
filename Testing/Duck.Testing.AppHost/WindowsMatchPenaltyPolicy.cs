@@ -1,6 +1,6 @@
 using Duck.Testing.RefereeDriver;
-using Command = Referee.Types.Command;
-using Stage = Referee.Types.Stage;
+using UdpRefereeCommand = global::Referee.Types.Command;
+using UdpRefereeStage = global::Referee.Types.Stage;
 
 namespace Duck.Testing.AppHost;
 
@@ -20,7 +20,7 @@ internal static class WindowsMatchPenaltyPolicy
         if (!stopAtPenalty || sample.RequestSequence <= 0 ||
             kickoff.PacketTimestamp is not { } kickoffTimestamp || udp.PacketTimestamp is not { } timestamp ||
             timestamp <= kickoffTimestamp || udp.CommandCounter <= kickoff.CommandCounter ||
-            udp.Stage is not (Stage.NormalFirstHalf or Stage.NormalSecondHalf) ||
+            udp.Stage is not (UdpRefereeStage.NormalFirstHalf or UdpRefereeStage.NormalSecondHalf) ||
             sample.ApiSnapshot is not { } api ||
             !GameControllerStateMapping.TryParseStage(api.Stage, out var apiStage) || apiStage != udp.Stage ||
             api.BlueScore != udp.BlueScore || api.YellowScore != udp.YellowScore ||
@@ -31,7 +31,7 @@ internal static class WindowsMatchPenaltyPolicy
         if (currentTeam is not null)
             return new(currentTeam, "prepare_penalty", sample.RequestSequence, udp, api);
 
-        if (udp.Command is not (Command.Stop or Command.BallPlacementBlue or Command.BallPlacementYellow) ||
+        if (udp.Command is not (UdpRefereeCommand.Stop or UdpRefereeCommand.BallPlacementBlue or UdpRefereeCommand.BallPlacementYellow) ||
             PenaltyTeam(udp.NextCommand) is not { } nextTeam ||
             api.NextCommand != "PENALTY" || api.NextCommandForTeam != nextTeam)
             return null;
@@ -39,10 +39,10 @@ internal static class WindowsMatchPenaltyPolicy
         return new(nextTeam, "next_command", sample.RequestSequence, udp, api);
     }
 
-    private static string? PenaltyTeam(Command? command) => command switch
+    private static string? PenaltyTeam(UdpRefereeCommand? command) => command switch
     {
-        Command.PreparePenaltyBlue => "BLUE",
-        Command.PreparePenaltyYellow => "YELLOW",
+        UdpRefereeCommand.PreparePenaltyBlue => "BLUE",
+        UdpRefereeCommand.PreparePenaltyYellow => "YELLOW",
         _ => null,
     };
 }
