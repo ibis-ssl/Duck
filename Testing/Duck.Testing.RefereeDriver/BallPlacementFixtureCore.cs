@@ -42,7 +42,7 @@ internal class BallPlacementFixtureCore(
     double? penaltyPlacementRequiredDistanceMeters = null,
     uint? initialTrackerFrameNumber = null,
     double? initialTrackerTimestampSeconds = null,
-    Func<long, CancellationToken, Task<RefereeLifecycleObservation>>? freshPenaltyBeforeDispatch = null)
+    Func<long, CancellationToken, Task<RefereeLifecycleObservation?>>? freshPenaltyBeforeDispatch = null)
 {
     private static readonly Regex ContinuationIssueMeasurement = new(
         @"(?<![\p{L}\p{N}])[-+]?\d+(?:[.,]\d+)?(?=\s*(?:mm|cm|m)\b)",
@@ -436,7 +436,9 @@ internal class BallPlacementFixtureCore(
             {
                 Events.Add(new("stale_before_send", udp.BlueScore, udp.YellowScore, udp.CommandCounter,
                     afterBall?.RequestSequence ?? observation.RequestSequence, containerId, runId,
-                    "No dispatch: the selected Tracker frame or same-read STOP/PENALTY context changed while waiting for ball evidence.",
+                    afterBall is null || afterBallAction is null || afterBall.ApiSnapshot is null
+                        ? "No dispatch: the one-shot final UDP/controller read expired or did not include continuation state."
+                        : "No dispatch: the selected Tracker frame or same-read STOP/PENALTY context changed while waiting for ball evidence.",
                     PlacementKind: placementKind, PlacementActor: "none", ContinuationAtDecision: afterBallAction));
                 return;
             }

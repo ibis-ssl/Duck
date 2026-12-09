@@ -1189,34 +1189,57 @@ internal sealed class ComposeRefereeObservation(
     GameControllerStateClient api,
     string yellowTeam) : IRefereeLifecycleObservationSource
 {
+    private static readonly TimeSpan PenaltyFinalObservationTimeout = TimeSpan.FromSeconds(1);
     private long sequence;
     private ulong? previousPacketTimestamp;
 
     public Task<RefereeLifecycleObservation> WaitForNextAsync(
         long previousRequestSequence, CancellationToken cancellationToken) =>
-        WaitForNextAsync(previousRequestSequence, includeContinuationState: false, cancellationToken);
+        WaitForNextOrdinaryAsync(previousRequestSequence, cancellationToken);
 
-    public Task<RefereeLifecycleObservation> WaitForNextWithContinuationAsync(
-        long previousRequestSequence, CancellationToken cancellationToken) =>
-        WaitForNextAsync(previousRequestSequence, includeContinuationState: true, cancellationToken);
+    public async Task<RefereeLifecycleObservation?> WaitForNextWithContinuationAsync(
+        long previousRequestSequence, CancellationToken cancellationToken)
+    {
+        using var deadline = new CancellationTokenSource(PenaltyFinalObservationTimeout);
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        try
+        {
+            // One owned UDP sample brackets the single settled WebSocket read. The
+            // post-read sample is authoritative for the request key if GC advanced while
+            // emitting gcState/config/matchState.
+            var before = await referee.WaitForChangeAsync(null, operation.Token);
+            if (!IsCurrentOwnedRefereeSample(before, previousPacketTimestamp))
+                return null;
 
-    private async Task<RefereeLifecycleObservation> WaitForNextAsync(
-        long previousRequestSequence, bool includeContinuationState, CancellationToken cancellationToken)
+            var continuation = await api.ReadSettledContinuationStateAsync(operation.Token);
+            if (continuation is null)
+                return null;
+
+            var latest = await referee.WaitForChangeAsync(null, operation.Token);
+            if (!IsCurrentOwnedRefereeSample(latest, before.PacketTimestamp))
+                return null;
+
+            var latestTimestamp = latest.PacketTimestamp!.Value;
+            previousPacketTimestamp = latestTimestamp;
+            sequence = checked(Math.Max(sequence, previousRequestSequence) + 1);
+            var state = ToMatchSnapshot(continuation);
+            return new(sequence, latest, state.Command.ToString(), state.Phase.ToString(), state.Stage,
+                state.StageTimeLeft, state, continuation);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return null;
+        }
+    }
+
+    private async Task<RefereeLifecycleObservation> WaitForNextOrdinaryAsync(
+        long previousRequestSequence, CancellationToken cancellationToken)
     {
         while (true)
         {
             var udp = await referee.WaitForChangeAsync(null, cancellationToken);
-            GameControllerContinuationState? continuation = null;
-            GameControllerMatchSnapshot? state;
-            if (includeContinuationState)
-            {
-                continuation = await api.ReadSettledContinuationStateAsync(cancellationToken);
-                state = continuation is null ? null : ToMatchSnapshot(continuation);
-            }
-            else
-            {
-                state = await api.ReadMatchStateAsync(cancellationToken);
-            }
+            var state = await api.ReadMatchStateAsync(cancellationToken);
             if (udp.YellowTeamName == yellowTeam && udp.PacketTimestamp is { } timestamp &&
                 (previousPacketTimestamp is not { } previous || timestamp > previous) &&
                 state is not null && GameControllerStateMapping.TryParseStage(state.Stage, out var stage) &&
@@ -1226,12 +1249,17 @@ internal sealed class ComposeRefereeObservation(
                 previousPacketTimestamp = timestamp;
                 sequence = checked(Math.Max(sequence, previousRequestSequence) + 1);
                 return new(sequence, udp, state.Command.ToString(), state.Phase.ToString(), state.Stage,
-                    state.StageTimeLeft, state, continuation);
+                    state.StageTimeLeft, state);
             }
 
             await Task.Delay(100, cancellationToken);
         }
     }
+
+    private bool IsCurrentOwnedRefereeSample(RefereeCommandSnapshot udp, ulong? minimumPacketTimestamp) =>
+        udp.YellowTeamName == yellowTeam && udp.PacketTimestamp is { } timestamp &&
+        (previousPacketTimestamp is not { } previous || timestamp > previous) &&
+        (minimumPacketTimestamp is not { } minimum || timestamp >= minimum);
 
     private static GameControllerMatchSnapshot ToMatchSnapshot(GameControllerContinuationState state) =>
         new(Enum.TryParse<GameControllerCommandKind>(state.Command, true, out var command)

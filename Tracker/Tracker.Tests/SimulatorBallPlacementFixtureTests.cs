@@ -501,6 +501,29 @@ public sealed class SimulatorBallPlacementFixtureTests
     }
 
     [Fact]
+    public async Task WindowsPenaltyDoesNotSendWhenBoundedFinalObservationFails()
+    {
+        var sender = new RecordingSimulatorControlClient();
+        var (udp, api, blocked) = PenaltyRequest(12, 120, "BLUE", -3.5f, 0);
+        var finalCalls = 0;
+        var fixture = WindowsPenaltyFixture(sender, new SequenceControlClient(blocked, blocked),
+            (sequence, _) => Task.FromResult(new RefereeLifecycleObservation(sequence + 1,
+                udp with { PacketTimestamp = 130 }, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api)),
+            finalPenaltyObservation: (_, _) =>
+            {
+                finalCalls++;
+                return Task.FromResult<RefereeLifecycleObservation?>(null);
+            });
+
+        await fixture.ObserveAsync(new(1, udp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api), default);
+
+        Assert.Equal(1, finalCalls);
+        Assert.Empty(sender.Placements);
+        Assert.Equal("stale_before_send", Assert.Single(fixture.Events).Status);
+        Assert.Contains("one-shot final", Assert.Single(fixture.Events).Reason);
+    }
+
+    [Fact]
     public async Task WindowsPenaltyReplacementRequiresFreshNewEpisodeAndDoesNotResendNotifications()
     {
         var sender = new RecordingSimulatorControlClient();
@@ -739,8 +762,17 @@ public sealed class SimulatorBallPlacementFixtureTests
     private static BallPlacementFixtureCore WindowsPenaltyFixture(RecordingSimulatorControlClient sender,
         IGameControllerControlClient control,
         Func<long, CancellationToken, Task<RefereeLifecycleObservation>> refresh,
-        Func<CancellationToken, Task<PenaltyPlacementTrackerBallSample?>>? trackerSample = null) =>
-        new(new RefereeDriverFixture(new EmptyRefereeSource(), control), _ => Task.FromResult(true),
+        Func<CancellationToken, Task<PenaltyPlacementTrackerBallSample?>>? trackerSample = null,
+        Func<long, CancellationToken, Task<RefereeLifecycleObservation?>>? finalPenaltyObservation = null)
+    {
+        finalPenaltyObservation ??= async (sequence, token) =>
+        {
+            var observation = await refresh(sequence, token);
+            var continuation = await control.ReadSettledContinuationStateAsync(token);
+            return observation with { ContinuationState = continuation };
+        };
+
+        return new(new RefereeDriverFixture(new EmptyRefereeSource(), control), _ => Task.FromResult(true),
             _ => Task.FromResult(true), sender.SendBallToPositionAsync, (_, _) => Task.CompletedTask,
             new string('a', 64), "run-a", new(Referee.Types.Command.NormalStart, 9,
                 Stage: Referee.Types.Stage.NormalFirstHalf), BallPlacementModes.WindowsDefault, false, refresh,
@@ -748,12 +780,8 @@ public sealed class SimulatorBallPlacementFixtureTests
             penaltyPlacementRequiredDistanceMeters: 1,
             initialTrackerFrameNumber: 100,
             initialTrackerTimestampSeconds: InitialTrackerTimestampSeconds,
-            freshPenaltyBeforeDispatch: async (sequence, token) =>
-            {
-                var observation = await refresh(sequence, token);
-                var continuation = await control.ReadSettledContinuationStateAsync(token);
-                return observation with { ContinuationState = continuation };
-            });
+            freshPenaltyBeforeDispatch: finalPenaltyObservation);
+    }
 
     private static double InitialTrackerTimestampSeconds => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000d - 720d;
 
