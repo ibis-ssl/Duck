@@ -267,9 +267,9 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.Equal("sent_unconfirmed", Assert.Single(fixture.Events).Status);
         Assert.Equal("penalty", Assert.Single(fixture.Events).PlacementKind);
 
-        await fixture.ObserveAsync(new(4, udp with { PacketTimestamp = 140 }, "Stop", "Stop",
+        await fixture.ObserveAsync(new(5, udp with { PacketTimestamp = 140 }, "Stop", "Stop",
             "NORMAL_FIRST_HALF", null, api), default);
-        Assert.Equal(2, freshCalls);
+        Assert.Equal(3, freshCalls);
         Assert.Single(sender.Placements);
         Assert.Equal("confirmed", Assert.Single(fixture.Events).Status);
     }
@@ -424,6 +424,7 @@ public sealed class SimulatorBallPlacementFixtureTests
     [InlineData("team")]
     [InlineData("position")]
     [InlineData("distance")]
+    [InlineData("additional_blocker")]
     public async Task WindowsPenaltyRechecksStopRequestAndDistanceAfterTrackerWait(string change)
     {
         var sender = new RecordingSimulatorControlClient();
@@ -460,6 +461,41 @@ public sealed class SimulatorBallPlacementFixtureTests
     }
 
     [Fact]
+    public async Task WindowsPenaltyDoesNotSendWhenNextRefereeCommandArrivesDuringSettledRead()
+    {
+        var sender = new RecordingSimulatorControlClient();
+        var (udp, api, blocked) = PenaltyRequest(12, 120, "BLUE", -3.5f, 0);
+        var nextUdp = udp with
+        {
+            Command = Referee.Types.Command.PreparePenaltyBlue,
+            CommandCounter = 13,
+            PacketTimestamp = 150,
+            NextCommand = Referee.Types.Command.NormalStart,
+        };
+        var nextApi = new GameControllerMatchSnapshot(
+            GameControllerCommandKind.Penalty, GameControllerMatchPhase.Penalty, "NORMAL_FIRST_HALF",
+            NextCommand: "NORMAL_START", NextCommandForTeam: "BLUE", BlueScore: 0, YellowScore: 0,
+            PlacementX: -3.5f, PlacementY: 0, CommandForTeam: "BLUE", PhaseForTeam: "BLUE");
+        var calls = 0;
+        var fixture = WindowsPenaltyFixture(sender, new SequenceControlClient(blocked, blocked, blocked),
+            (sequence, _) =>
+            {
+                calls++;
+                var isNextCommand = calls > 2;
+                return Task.FromResult(new RefereeLifecycleObservation(sequence + 1,
+                    isNextCommand ? nextUdp : udp with { PacketTimestamp = (ulong)(120 + calls * 10) },
+                    isNextCommand ? "Penalty" : "Stop", isNextCommand ? "Penalty" : "Stop",
+                    "NORMAL_FIRST_HALF", null, isNextCommand ? nextApi : api));
+            });
+
+        await fixture.ObserveAsync(new(1, udp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api), default);
+
+        Assert.Equal(3, calls);
+        Assert.Empty(sender.Placements);
+        Assert.Equal("stale_before_send", Assert.Single(fixture.Events).Status);
+    }
+
+    [Fact]
     public async Task WindowsPenaltyReplacementRequiresFreshNewEpisodeAndDoesNotResendNotifications()
     {
         var sender = new RecordingSimulatorControlClient();
@@ -486,10 +522,10 @@ public sealed class SimulatorBallPlacementFixtureTests
             (sequence, _) =>
             {
                 refreshCalls++;
-                var refreshed = refreshCalls <= 2
+                var refreshed = refreshCalls <= 3
                     ? oldUdp with { PacketTimestamp = 125 }
                     : newUdp with { PacketTimestamp = 160 };
-                var api = refreshCalls <= 2 ? oldApi : newApi;
+                var api = refreshCalls <= 3 ? oldApi : newApi;
                 return Task.FromResult(new RefereeLifecycleObservation(sequence + 1, refreshed,
                     "Stop", "Stop", "NORMAL_FIRST_HALF", null, api));
             });
@@ -518,7 +554,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         await fixture.ObserveAsync(new(8, newUdp with { PacketTimestamp = 170 }, "Stop", "Stop",
             "NORMAL_FIRST_HALF", null, newApi), default);
         Assert.Equal(2, sender.SendCalls);
-        Assert.Equal(4, refreshCalls);
+        Assert.Equal(6, refreshCalls);
         Assert.Equal("unconfirmed_closed", fixture.Events[0].Status);
         Assert.Equal("sent_unconfirmed", fixture.Events[1].Status);
     }
@@ -605,7 +641,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.Equal("unconfirmed_closed", fixture.Events[0].Status);
         Assert.Equal("penalty", fixture.Events[1].PlacementKind);
         Assert.Equal("sent_unconfirmed", fixture.Events[1].Status);
-        Assert.Equal(3, refreshCalls);
+        Assert.Equal(4, refreshCalls);
     }
 
     [Fact]
@@ -623,25 +659,33 @@ public sealed class SimulatorBallPlacementFixtureTests
             DesignatedPositionY = 0,
         };
         var canceledApi = api with { NextCommand = "KICKOFF", PlacementX = 0, PlacementY = 0 };
-        var newUdp = oldUdp with { CommandCounter = 14, PacketTimestamp = 140 };
+        var newUdp = oldUdp with { CommandCounter = 14, PacketTimestamp = 150 };
+        var refreshCalls = 0;
         var fixture = WindowsPenaltyFixture(sender, new SequenceControlClient(blocked, blocked, blocked, ready),
-            (sequence, _) => Task.FromResult(new RefereeLifecycleObservation(sequence + 1,
-                oldUdp with { PacketTimestamp = 125 }, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api)));
+            (sequence, _) =>
+            {
+                refreshCalls++;
+                var refreshed = sequence >= 4
+                    ? newUdp with { PacketTimestamp = 140 + (ulong)refreshCalls * 10 }
+                    : oldUdp with { PacketTimestamp = 125 + (ulong)refreshCalls * 5 };
+                return Task.FromResult(new RefereeLifecycleObservation(sequence + 1, refreshed,
+                    "Stop", "Stop", "NORMAL_FIRST_HALF", null, api));
+            });
 
         await fixture.ObserveAsync(new(1, oldUdp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api), default);
         Assert.Single(sender.Placements);
 
-        await fixture.ObserveAsync(new(3, canceledUdp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, canceledApi), default);
+        await fixture.ObserveAsync(new(5, canceledUdp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, canceledApi), default);
         Assert.Equal("sent_unconfirmed", fixture.Events[0].Status);
 
-        await fixture.ObserveAsync(new(4, newUdp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api), default);
+        await fixture.ObserveAsync(new(6, newUdp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api), default);
 
         Assert.Single(sender.Placements);
         Assert.Equal("unconfirmed_closed", fixture.Events[0].Status);
         Assert.NotEqual("confirmed", fixture.Events[0].Status);
         Assert.Equal("not_sent", fixture.Events[1].Status);
 
-        await fixture.ObserveAsync(new(5, newUdp with { PacketTimestamp = 150 }, "Stop", "Stop",
+        await fixture.ObserveAsync(new(7, newUdp with { PacketTimestamp = 170 }, "Stop", "Stop",
             "NORMAL_FIRST_HALF", null, api), default);
         Assert.Single(sender.Placements);
         Assert.Equal("unconfirmed_closed", fixture.Events[0].Status);

@@ -404,9 +404,20 @@ internal class BallPlacementFixtureCore(
                 ? null
                 : await freshBeforeDispatch(observation.RequestSequence, cancellationToken).ConfigureAwait(false);
             var afterBallAction = await driver.ReadSettledContinuationStateAsync(cancellationToken).ConfigureAwait(false);
+            var settledRequestSequence = afterBall?.RequestSequence;
+            if (afterBall is not null && freshBeforeDispatch is not null)
+            {
+                // A new referee/API observation may arrive while the bounded WebSocket
+                // settling read is in progress. Sample the matched pair once more after
+                // that read so a command that advanced during the quiet window cannot
+                // authorize the old STOP request.
+                afterBall = await freshBeforeDispatch(settledRequestSequence!.Value, cancellationToken)
+                    .ConfigureAwait(false);
+            }
             var afterBallUdp = afterBall?.Udp;
             var afterBallIsFresh = afterBall is not null &&
-                afterBall.RequestSequence > observation.RequestSequence &&
+                settledRequestSequence is { } previousSettledSequence &&
+                afterBall.RequestSequence > previousSettledSequence &&
                 udp.PacketTimestamp is { } previousPacketTimestamp &&
                 afterBallUdp!.PacketTimestamp is { } afterBallPacketTimestamp &&
                 afterBallPacketTimestamp >= previousPacketTimestamp;
