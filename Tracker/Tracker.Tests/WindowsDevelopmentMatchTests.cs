@@ -441,7 +441,8 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.False(Launcher.Options.Parse(["--play-match", "--no-official-ball-placement"]).OfficialBallPlacement);
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--no-official-ball-placement"]));
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--official-ball-placement", "--no-official-ball-placement"]));
-        Assert.Equal(new BallPlacementModes(true, true), BallPlacementModes.ExistingHost);
+        Assert.Equal(new BallPlacementModes(true, true, true), BallPlacementModes.ExistingHost);
+        Assert.Equal(new BallPlacementModes(true, false, true), BallPlacementModes.WindowsDefault);
     }
 
     [Theory]

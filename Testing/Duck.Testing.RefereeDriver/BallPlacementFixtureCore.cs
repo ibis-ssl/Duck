@@ -19,10 +19,10 @@ internal sealed record BallPlacementFixtureEvent(
     string? PlacementActor = null,
     GameControllerContinuationState? ContinuationAtDecision = null);
 
-internal sealed record BallPlacementModes(bool GoalCenter, bool OfficialPlacement)
+internal sealed record BallPlacementModes(bool GoalCenter, bool OfficialPlacement, bool PenaltySetup = false)
 {
-    internal static BallPlacementModes ExistingHost { get; } = new(true, true);
-    internal static BallPlacementModes WindowsDefault { get; } = new(true, false);
+    internal static BallPlacementModes ExistingHost { get; } = new(true, true, true);
+    internal static BallPlacementModes WindowsDefault { get; } = new(true, false, true);
 }
 
 internal class BallPlacementFixtureCore(
@@ -216,7 +216,7 @@ internal class BallPlacementFixtureCore(
             : windowsGoal is not null;
         var isOfficialPlacement = TryGetPlacementTeam(udp.Command, out var placementTeam);
         string? penaltyTeam = null;
-        var isPenaltySetup = includeOtherFixtures && TryGetPenaltyTeam(udp.NextCommand, out penaltyTeam) &&
+        var isPenaltySetup = (includeOtherFixtures || modes.PenaltySetup) && TryGetPenaltyTeam(udp.NextCommand, out penaltyTeam) &&
             udp.Command == Referee.Types.Command.Stop &&
             udp.Stage is Referee.Types.Stage.NormalFirstHalf or Referee.Types.Stage.NormalSecondHalf;
         if (!hasScoreIncrease && !isPendingSecondHalfKickoff && !isOfficialPlacement && !isPenaltySetup)
@@ -229,6 +229,7 @@ internal class BallPlacementFixtureCore(
         var placementKind = isOfficialPlacement ? "official" : isPenaltySetup ? "penalty" :
             isPendingSecondHalfKickoff ? "second_half" : "goal_center";
         if ((isOfficialPlacement && !modes.OfficialPlacement) ||
+            (isPenaltySetup && !modes.PenaltySetup) ||
             (placementKind == "goal_center" && !modes.GoalCenter))
         {
             if (isOfficialPlacement)
@@ -269,7 +270,7 @@ internal class BallPlacementFixtureCore(
         }
         if (!eligible)
         {
-            if (!includeOtherFixtures && windowsGoal is { } scored && !isOfficialPlacement &&
+            if (!includeOtherFixtures && placementKind == "goal_center" && windowsGoal is { } scored &&
                 IsNaturallyReady(observation, action, scored.Team))
                 windowsGoal = null;
             TraceFixture("not_sent", observation, reason);
@@ -322,19 +323,24 @@ internal class BallPlacementFixtureCore(
                 freshUdp.DesignatedPositionY == udp.DesignatedPositionY;
             float freshX = 0, freshY = 0;
             string? freshRestart = null;
+            string? freshPenaltyTeam = null;
             var stillEligible = sameContext && (isOfficialPlacement
                 ? IsEligibleOfficialPlacement(freshUdp, freshApi, freshAction, placementTeam!, out freshX, out freshY,
                     out freshRestart, out _)
-                : IsEligiblePlacement(freshUdp, freshApi, freshAction, windowsGoal?.PreviousBlueScore ?? handledBlueScore,
-                    windowsGoal?.PreviousYellowScore ?? handledYellowScore, false, out freshX, out freshY, out _));
+                : isPenaltySetup
+                    ? IsEligiblePenaltySetup(freshUdp, freshApi, freshAction, out freshX, out freshY,
+                        out freshPenaltyTeam, out _)
+                    : IsEligiblePlacement(freshUdp, freshApi, freshAction, windowsGoal?.PreviousBlueScore ?? handledBlueScore,
+                        windowsGoal?.PreviousYellowScore ?? handledYellowScore, false, out freshX, out freshY, out _));
             if (!stillEligible || freshX != placementX || freshY != placementY ||
-                (isOfficialPlacement && freshRestart != restartTeam))
+                (isOfficialPlacement && freshRestart != restartTeam) ||
+                (isPenaltySetup && freshPenaltyTeam != penaltyTeam))
             {
                 Events.Add(new("stale_before_send", udp.BlueScore, udp.YellowScore, udp.CommandCounter,
                     refreshed.RequestSequence, containerId, runId,
                     "No dispatch: referee context or placement eligibility changed during preflight.",
                     PlacementKind: placementKind, PlacementActor: "none", ContinuationAtDecision: freshAction));
-                if (!sameContext || (!isOfficialPlacement && windowsGoal is { } scored &&
+                if (!sameContext || (placementKind == "goal_center" && windowsGoal is { } scored &&
                     IsNaturallyReady(refreshed, freshAction, scored.Team)))
                     windowsGoal = null;
                 // An updated designated position in the same official episode is not a

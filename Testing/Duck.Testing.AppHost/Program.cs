@@ -1083,7 +1083,8 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
             windowsMatchDirectory, windowsMatchSourceCommit!, craneTeamName, preflight,
             new BallPlacementModes(
                 builder.Configuration.GetValue("Testing:WindowsMatch:GoalCenterPlacement", BallPlacementModes.WindowsDefault.GoalCenter),
-                builder.Configuration.GetValue("Testing:WindowsMatch:OfficialBallPlacement", BallPlacementModes.WindowsDefault.OfficialPlacement)),
+                builder.Configuration.GetValue("Testing:WindowsMatch:OfficialBallPlacement", BallPlacementModes.WindowsDefault.OfficialPlacement),
+                builder.Configuration.GetValue("Testing:WindowsMatch:PenaltySetup", BallPlacementModes.WindowsDefault.PenaltySetup)),
             services.GetRequiredService<ResourceNotificationService>(),
             services.GetRequiredService<IHostApplicationLifetime>(),
             services.GetRequiredService<ILogger<WindowsDevelopmentMatch>>()));

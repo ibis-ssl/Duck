@@ -242,6 +242,88 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.Equal((2.5f, -1.25f), Assert.Single(sender.Placements));
     }
 
+    [Fact]
+    public async Task WindowsPenaltyPlacementUsesTwoFreshObservationsAndSendsOnlyOnce()
+    {
+        var sender = new RecordingSimulatorControlClient();
+        var (udp, api, blocked) = PenaltyRequest(12, 120, "BLUE", -3.5f, 0);
+        var ready = blocked with
+        {
+            ContinueActions = [new("NEXT_COMMAND", "BLUE", "READY_AUTO", false, [])],
+        };
+        var freshCalls = 0;
+        var fixture = WindowsPenaltyFixture(sender,
+            new SequenceControlClient(blocked, blocked, ready),
+            (sequence, _) =>
+            {
+                freshCalls++;
+                return Task.FromResult(new RefereeLifecycleObservation(sequence + 1,
+                    udp with { PacketTimestamp = 130 }, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api));
+            });
+
+        await fixture.ObserveAsync(new(1, udp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api), default);
+        Assert.Equal(1, sender.SendCalls);
+        Assert.Equal((-3.5f, 0f), Assert.Single(sender.Placements));
+        Assert.Equal("sent_unconfirmed", Assert.Single(fixture.Events).Status);
+        Assert.Equal("penalty", Assert.Single(fixture.Events).PlacementKind);
+
+        await fixture.ObserveAsync(new(3, udp with { PacketTimestamp = 140 }, "Stop", "Stop",
+            "NORMAL_FIRST_HALF", null, api), default);
+        Assert.Equal(1, freshCalls);
+        Assert.Single(sender.Placements);
+        Assert.Equal("confirmed", Assert.Single(fixture.Events).Status);
+    }
+
+    [Theory]
+    [InlineData("team")]
+    [InlineData("position")]
+    [InlineData("distance")]
+    public async Task WindowsPenaltyPlacementDoesNotSendWhenFreshPreflightChanges(string change)
+    {
+        var sender = new RecordingSimulatorControlClient();
+        var (udp, api, blocked) = PenaltyRequest(12, 120, "BLUE", -3.5f, 0);
+        var (freshUdp, freshApi, freshState) = change switch
+        {
+            "team" => PenaltyRequest(12, 130, "YELLOW", -3.5f, 0),
+            "position" => PenaltyRequest(12, 130, "BLUE", -2.0f, 0),
+            "distance" => (udp with { PacketTimestamp = 130 }, api,
+                blocked with { ContinueActions = [new("NEXT_COMMAND", "BLUE", "READY_AUTO", false, [])] }),
+            _ => throw new ArgumentOutOfRangeException(nameof(change)),
+        };
+        var fixture = WindowsPenaltyFixture(sender, new SequenceControlClient(blocked, freshState),
+            (sequence, _) => Task.FromResult(new RefereeLifecycleObservation(sequence + 1, freshUdp,
+                "Stop", "Stop", "NORMAL_FIRST_HALF", null, freshApi)));
+
+        await fixture.ObserveAsync(new(1, udp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api), default);
+
+        Assert.Empty(sender.Placements);
+        Assert.Equal("stale_before_send", Assert.Single(fixture.Events).Status);
+    }
+
+    private static (RefereeCommandSnapshot Udp, GameControllerMatchSnapshot Api, GameControllerContinuationState State)
+        PenaltyRequest(uint counter, ulong timestamp, string team, float x, float y) =>
+        (new(Referee.Types.Command.Stop, counter, Stage: Referee.Types.Stage.NormalFirstHalf,
+            PacketTimestamp: timestamp, NextCommand: team == "BLUE"
+                ? Referee.Types.Command.PreparePenaltyBlue : Referee.Types.Command.PreparePenaltyYellow,
+            DesignatedPositionX: x * 1000, DesignatedPositionY: y * 1000),
+        new(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop, "NORMAL_FIRST_HALF",
+            NextCommand: "PENALTY", NextCommandForTeam: team, BlueScore: 0, YellowScore: 0,
+            PlacementX: x, PlacementY: y),
+        new GameControllerContinuationState("Stop", "Stop", "NORMAL_FIRST_HALF", null, [],
+            "PENALTY", team, 0, 0, x, y) with
+        {
+            ContinueActions = [new("NEXT_COMMAND", team, "BLOCKED", true,
+                ["Ball is away from placement pos"])],
+        });
+
+    private static BallPlacementFixtureCore WindowsPenaltyFixture(RecordingSimulatorControlClient sender,
+        IGameControllerControlClient control,
+        Func<long, CancellationToken, Task<RefereeLifecycleObservation>> refresh) =>
+        new(new RefereeDriverFixture(new EmptyRefereeSource(), control), _ => Task.FromResult(true),
+            _ => Task.FromResult(true), sender.SendBallToPositionAsync, (_, _) => Task.CompletedTask,
+            new string('a', 64), "run-a", new(Referee.Types.Command.NormalStart, 9,
+                Stage: Referee.Types.Stage.NormalFirstHalf), BallPlacementModes.WindowsDefault, false, refresh);
+
     private static (RefereeCommandSnapshot Udp, GameControllerMatchSnapshot Api, GameControllerContinuationState State)
         OfficialRequest(uint counter, ulong timestamp, float x, float y) =>
         (new(Referee.Types.Command.BallPlacementYellow, counter, Stage: Referee.Types.Stage.NormalFirstHalf,
