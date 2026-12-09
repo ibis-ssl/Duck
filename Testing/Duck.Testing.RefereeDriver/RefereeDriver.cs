@@ -168,6 +168,9 @@ public interface IGameControllerControlClient
 
     Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken cancellationToken);
 
+    Task<GameControllerContinuationState?> ReadSettledContinuationStateAsync(CancellationToken cancellationToken) =>
+        ReadContinuationStateAsync(cancellationToken);
+
     Task SendContinueActionAsync(
         GameControllerContinueAction action,
         CancellationToken cancellationToken);
@@ -197,6 +200,9 @@ public sealed class RefereeDriverFixture
 
     public Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken cancellationToken) =>
         controlClient.ReadContinuationStateAsync(cancellationToken);
+
+    internal Task<GameControllerContinuationState?> ReadSettledContinuationStateAsync(CancellationToken cancellationToken) =>
+        controlClient.ReadSettledContinuationStateAsync(cancellationToken);
 
     public async Task<RefereeCommandSnapshot> DriveToActiveAsync(
         CancellationToken cancellationToken,

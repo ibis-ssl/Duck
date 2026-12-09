@@ -35,7 +35,8 @@ internal sealed class GameControllerStateClient
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (options.MaximumMessageBytes <= 0 || options.Timeout <= TimeSpan.Zero ||
-            options.Timeout > TimeSpan.FromMilliseconds(uint.MaxValue - 1))
+            options.Timeout > TimeSpan.FromMilliseconds(uint.MaxValue - 1) ||
+            options.ContinuationQuietWindow < TimeSpan.Zero || options.ContinuationQuietWindow > options.Timeout)
             return null;
         var started = clock.GetTimestamp();
         using var deadline = new CancellationTokenSource(options.Timeout, clock);
@@ -131,9 +132,36 @@ internal sealed class GameControllerStateClient
                 if (ReadWindowExpired(started))
                     return null;
                 using var message = new MemoryStream();
-                while (true)
+                ValueWebSocketReceiveResult received;
+                if (match is not null && actions is not null && options.ContinuationQuietWindow > TimeSpan.Zero)
                 {
-                    var received = await socket.ReceiveAsync(buffer.AsMemory(), operation.Token).ConfigureAwait(false);
+                    using var settleDeadline = new CancellationTokenSource(options.ContinuationQuietWindow, clock);
+                    using var receiveOperation = CancellationTokenSource.CreateLinkedTokenSource(operation.Token, settleDeadline.Token);
+                    try
+                    {
+                        received = await socket.ReceiveAsync(buffer.AsMemory(), receiveOperation.Token)
+                            .ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (settleDeadline.IsCancellationRequested)
+                    {
+                        operation.Token.ThrowIfCancellationRequested();
+                        if (!ReadWindowExpired(started) && match is not null && actions is not null)
+                            return CreateContinuationState(match, actions, selectedTrackerUuid, trackerSources);
+                        return null;
+                    }
+                }
+                else
+                {
+                    received = await socket.ReceiveAsync(buffer.AsMemory(), operation.Token).ConfigureAwait(false);
+                }
+                operation.Token.ThrowIfCancellationRequested();
+                if (ReadWindowExpired(started) || received.MessageType != WebSocketMessageType.Text ||
+                    message.Length + received.Count > options.MaximumMessageBytes)
+                    return null;
+                message.Write(buffer, 0, received.Count);
+                while (!received.EndOfMessage)
+                {
+                    received = await socket.ReceiveAsync(buffer.AsMemory(), operation.Token).ConfigureAwait(false);
                     operation.Token.ThrowIfCancellationRequested();
                     if (ReadWindowExpired(started) || received.MessageType != WebSocketMessageType.Text ||
                         message.Length + received.Count > options.MaximumMessageBytes)
@@ -164,12 +192,8 @@ internal sealed class GameControllerStateClient
                     operation.Token.ThrowIfCancellationRequested();
                     if (ReadWindowExpired(started))
                         return null;
-                    return new(match.Command.ToString(), match.Phase.ToString(), match.Stage,
-                        match.StageTimeLeft, actions, match.NextCommand, match.NextCommandForTeam,
-                        match.BlueScore, match.YellowScore, match.PlacementX, match.PlacementY,
-                        selectedTrackerUuid,
-                        selectedTrackerUuid is not null && trackerSources is not null &&
-                            trackerSources.TryGetValue(selectedTrackerUuid, out var sourceName) ? sourceName : null);
+                    if (options.ContinuationQuietWindow == TimeSpan.Zero)
+                        return CreateContinuationState(match, actions, selectedTrackerUuid, trackerSources);
                 }
             }
         }
@@ -223,6 +247,18 @@ internal sealed class GameControllerStateClient
         }
         return result;
     }
+
+    private static GameControllerContinuationState CreateContinuationState(
+        GameControllerMatchSnapshot match,
+        IReadOnlyList<GameControllerContinueActionStatus> actions,
+        string? selectedTrackerUuid,
+        IReadOnlyDictionary<string, string>? trackerSources) =>
+        new(match.Command.ToString(), match.Phase.ToString(), match.Stage,
+            match.StageTimeLeft, actions, match.NextCommand, match.NextCommandForTeam,
+            match.BlueScore, match.YellowScore, match.PlacementX, match.PlacementY,
+            selectedTrackerUuid,
+            selectedTrackerUuid is not null && trackerSources is not null &&
+                trackerSources.TryGetValue(selectedTrackerUuid, out var sourceName) ? sourceName : null);
 
     private static IReadOnlyDictionary<string, string>? ReadTrackerSources(JsonElement gcState)
     {
@@ -299,4 +335,5 @@ internal sealed record GameControllerStateReadOptions
     // GC outputs include cumulative event history; bound the whole logical message, not each fragment.
     internal int MaximumMessageBytes { get; init; } = 1024 * 1024;
     internal TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(3);
+    internal TimeSpan ContinuationQuietWindow { get; init; }
 }

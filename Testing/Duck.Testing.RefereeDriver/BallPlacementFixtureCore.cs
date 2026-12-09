@@ -403,7 +403,7 @@ internal class BallPlacementFixtureCore(
             var afterBall = freshBeforeDispatch is null
                 ? null
                 : await freshBeforeDispatch(observation.RequestSequence, cancellationToken).ConfigureAwait(false);
-            var afterBallAction = await driver.ReadContinuationStateAsync(cancellationToken).ConfigureAwait(false);
+            var afterBallAction = await driver.ReadSettledContinuationStateAsync(cancellationToken).ConfigureAwait(false);
             var afterBallUdp = afterBall?.Udp;
             var afterBallIsFresh = afterBall is not null &&
                 afterBall.RequestSequence > observation.RequestSequence &&

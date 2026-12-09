@@ -229,6 +229,54 @@ public sealed class GameControllerStateTransportTests
         AssertClosedWithoutWrites(socket);
     }
 
+    [Fact]
+    public async Task SettledContinuationReadUsesTheLatestGcStateAfterAnInterleavedMatchState()
+    {
+        const string stop = """{"matchState":{"command":{"type":"STOP","forTeam":"UNKNOWN"},"gameState":{"type":"STOP"},"stage":"NORMAL_FIRST_HALF","teamState":{"BLUE":{"goals":0},"YELLOW":{"goals":0}},"placementPos":{"x":0,"y":0},"nextCommand":{"type":"PENALTY","forTeam":"YELLOW"}}}""";
+        const string distanceOnly = """{"gcState":{"continueActions":[{"type":"NEXT_COMMAND","forTeam":"YELLOW","state":"BLOCKED","continuationIssues":["Ball is 7.10 m (>1.00 m) away from placement pos"]}]}}""";
+        const string additionalBlocker = """{"gcState":{"continueActions":[{"type":"NEXT_COMMAND","forTeam":"YELLOW","state":"BLOCKED","continuationIssues":["Ball is 7.10 m (>1.00 m) away from placement pos","Robots too close to ball: 3 YELLOW"]}]}}""";
+        using var socket = new ScriptedSocket(
+            Text(distanceOnly), Text(stop), Text(additionalBlocker),
+            new Frame(ReadOnlyMemory<byte>.Empty, Release: Task.Delay(Timeout.Infinite)));
+        var options = new GameControllerStateReadOptions
+        {
+            ContinuationQuietWindow = TimeSpan.FromMilliseconds(50),
+        };
+
+        var observed = await CreateClient(socket, options).ReadContinuationStateAsync(CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.NotNull(observed);
+        var issues = Assert.Single(observed.ContinueActions!).ContinuationIssues!;
+        Assert.Equal(2, issues.Count);
+        Assert.Contains("Robots too close to ball: 3 YELLOW", issues);
+        AssertClosedWithoutWrites(socket);
+    }
+
+    [Fact]
+    public async Task SettledContinuationReadReturnsStableFarBallStateAfterOneQuietWindow()
+    {
+        const string stop = """{"matchState":{"command":{"type":"STOP","forTeam":"UNKNOWN"},"gameState":{"type":"STOP"},"stage":"NORMAL_FIRST_HALF","teamState":{"BLUE":{"goals":0},"YELLOW":{"goals":0}},"placementPos":{"x":0,"y":0},"nextCommand":{"type":"PENALTY","forTeam":"YELLOW"}}}""";
+        const string distanceOnly = """{"gcState":{"continueActions":[{"type":"NEXT_COMMAND","forTeam":"YELLOW","state":"BLOCKED","continuationIssues":["Ball is 7.10 m (>1.00 m) away from placement pos"]}]}}""";
+        using var socket = new ScriptedSocket(
+            Text(distanceOnly), Text(stop),
+            new Frame(ReadOnlyMemory<byte>.Empty, Release: Task.Delay(Timeout.Infinite)));
+        var options = new GameControllerStateReadOptions
+        {
+            ContinuationQuietWindow = TimeSpan.FromMilliseconds(30),
+        };
+        var started = DateTimeOffset.UtcNow;
+
+        var observed = await CreateClient(socket, options).ReadContinuationStateAsync(CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.NotNull(observed);
+        Assert.Equal("Ball is 7.10 m (>1.00 m) away from placement pos",
+            Assert.Single(Assert.Single(observed.ContinueActions!).ContinuationIssues!));
+        Assert.InRange(DateTimeOffset.UtcNow - started, TimeSpan.FromMilliseconds(30), TimeSpan.FromMilliseconds(500));
+        AssertClosedWithoutWrites(socket);
+    }
+
     private static GameControllerStateClient CreateClient(
         ScriptedSocket socket,
         GameControllerStateReadOptions? options = null,

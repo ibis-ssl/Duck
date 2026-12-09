@@ -1088,6 +1088,13 @@ internal sealed class RecordingGameControllerControlClient(
         return state;
     }
 
+    public async Task<GameControllerContinuationState?> ReadSettledContinuationStateAsync(CancellationToken cancellationToken)
+    {
+        var state = await inner.ReadSettledContinuationStateAsync(cancellationToken);
+        diagnostics.RecordControllerState(state);
+        return state;
+    }
+
     public async Task SendContinueActionAsync(GameControllerContinueAction action, CancellationToken cancellationToken)
     {
         var evidence = diagnostics.BeginAction(action);
