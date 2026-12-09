@@ -278,6 +278,7 @@ public sealed class SimulatorBallPlacementFixtureTests
     [InlineData("team")]
     [InlineData("position")]
     [InlineData("distance")]
+    [InlineData("additional_blocker")]
     public async Task WindowsPenaltyPlacementDoesNotSendWhenFreshPreflightChanges(string change)
     {
         var sender = new RecordingSimulatorControlClient();
@@ -428,7 +429,12 @@ public sealed class SimulatorBallPlacementFixtureTests
         var calls = 0;
         var changedAction = change == "distance"
             ? blocked with { ContinueActions = [new("NEXT_COMMAND", "BLUE", "READY_AUTO", false, [])] }
-            : blocked;
+            : change == "additional_blocker"
+                ? WithPenaltyIssues(blocked, [
+                    "Ball is 7.10 m (>1.00 m) away from placement pos",
+                    "Robots too close to ball: 3 BLUE",
+                ])
+                : blocked;
         var fixture = WindowsPenaltyFixture(sender,
             new SequenceControlClient(blocked, blocked, changedAction),
             (sequence, _) =>
