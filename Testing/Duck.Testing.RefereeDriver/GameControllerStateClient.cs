@@ -122,6 +122,8 @@ internal sealed class GameControllerStateClient
             socket = await connect(endpoint, operation.Token).ConfigureAwait(false);
             GameControllerMatchSnapshot? match = null;
             IReadOnlyList<GameControllerContinueActionStatus>? actions = null;
+            string? selectedTrackerUuid = null;
+            IReadOnlyDictionary<string, string>? trackerSources = null;
             var buffer = new byte[4096];
             while (true)
             {
@@ -149,7 +151,13 @@ internal sealed class GameControllerStateClient
                     match = GameControllerStateMapping.Normalize(matchState);
                 if (output.RootElement.TryGetProperty("gcState", out var gcState) &&
                     gcState.ValueKind == JsonValueKind.Object)
+                {
                     actions = ReadContinueActions(gcState);
+                    trackerSources = ReadTrackerSources(gcState);
+                }
+                if (output.RootElement.TryGetProperty("config", out var config) &&
+                    config.ValueKind == JsonValueKind.Object)
+                    selectedTrackerUuid = ReadString(config, "activeTrackerSource");
 
                 if (match is not null && actions is not null)
                 {
@@ -158,7 +166,10 @@ internal sealed class GameControllerStateClient
                         return null;
                     return new(match.Command.ToString(), match.Phase.ToString(), match.Stage,
                         match.StageTimeLeft, actions, match.NextCommand, match.NextCommandForTeam,
-                        match.BlueScore, match.YellowScore, match.PlacementX, match.PlacementY);
+                        match.BlueScore, match.YellowScore, match.PlacementX, match.PlacementY,
+                        selectedTrackerUuid,
+                        selectedTrackerUuid is not null && trackerSources is not null &&
+                            trackerSources.TryGetValue(selectedTrackerUuid, out var sourceName) ? sourceName : null);
                 }
             }
         }
@@ -209,6 +220,20 @@ internal sealed class GameControllerStateClient
             foreach (var issue in issues.EnumerateArray())
                 issueTexts.Add(issue.ValueKind == JsonValueKind.String ? issue.GetString() ?? string.Empty : issue.GetRawText());
             result.Add(new(type, forTeam, state, issueTexts.Count != 0, issueTexts));
+        }
+        return result;
+    }
+
+    private static IReadOnlyDictionary<string, string>? ReadTrackerSources(JsonElement gcState)
+    {
+        if (!gcState.TryGetProperty("trackers", out var trackers) || trackers.ValueKind != JsonValueKind.Object)
+            return null;
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var tracker in trackers.EnumerateObject())
+        {
+            if (tracker.Value.ValueKind != JsonValueKind.String)
+                return null;
+            result.Add(tracker.Name, tracker.Value.GetString() ?? string.Empty);
         }
         return result;
     }

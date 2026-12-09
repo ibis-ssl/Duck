@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using Duck.Testing.DevelopmentUdpTransfer;
 
 if (!OperatingSystem.IsLinux())
@@ -42,6 +43,38 @@ if (args.Length is 2 or 4 or 6 && args[0] == "--send-simulator-control" &&
     using var sender = new UdpClient(AddressFamily.InterNetwork);
     await sender.SendAsync(datagram, new IPEndPoint(IPAddress.Loopback, 10300));
     return 0;
+}
+
+if (args is ["--observe-tracker-evidence"])
+{
+    var trackerInterface = NetworkInterface.GetAllNetworkInterfaces().Single(nic => nic.Name == "eth0");
+    var trackerInterfaceAddress = trackerInterface.GetIPProperties().UnicastAddresses
+        .Select(address => address.Address)
+        .First(address => address.AddressFamily == AddressFamily.InterNetwork);
+    using var observer = UdpTransfer.ListenMulticast(UdpTransfer.Tracker, trackerInterfaceAddress, UdpTransfer.Tracker.Address);
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+    try
+    {
+        var datagram = await observer.ReceiveAsync(timeout.Token);
+        var receivedAtUtc = DateTimeOffset.UtcNow;
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            datagramBase64 = Convert.ToBase64String(datagram.Buffer),
+            receivedAtUtc,
+            receiver = UdpTransfer.Tracker.ToString(),
+        }));
+        return 0;
+    }
+    catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+    {
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            datagramBase64 = (string?)null,
+            receivedAtUtc = (DateTimeOffset?)null,
+            receiver = UdpTransfer.Tracker.ToString(),
+        }));
+        return 0;
+    }
 }
 
 IPEndPoint? probeEndpoint = args is ["--observe", var kind] ? kind switch

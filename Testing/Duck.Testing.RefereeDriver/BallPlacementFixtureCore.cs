@@ -37,7 +37,11 @@ internal class BallPlacementFixtureCore(
     RefereeCommandSnapshot baselineSnapshot,
     BallPlacementModes modes,
     bool includeOtherFixtures,
-    Func<long, CancellationToken, Task<RefereeLifecycleObservation>>? freshBeforeDispatch = null)
+    Func<long, CancellationToken, Task<RefereeLifecycleObservation>>? freshBeforeDispatch = null,
+    Func<CancellationToken, Task<PenaltyPlacementTrackerBallSample?>>? freshPenaltyTrackerBall = null,
+    double? penaltyPlacementRequiredDistanceMeters = null,
+    uint? initialTrackerFrameNumber = null,
+    double? initialTrackerTimestampSeconds = null)
 {
     private static readonly Regex ContinuationIssueMeasurement = new(
         @"(?<![\p{L}\p{N}])[-+]?\d+(?:[.,]\d+)?(?=\s*(?:mm|cm|m)\b)",
@@ -372,6 +376,26 @@ internal class BallPlacementFixtureCore(
             api = freshApi;
             action = freshAction;
         }
+
+        // Independently sample the selected Tracker after the matched UDP/API preflight. This
+        // catches a stale distance blocker when the ball has already reached the target; it
+        // does not claim that Game Controller WebSocket outputs share an atomic revision.
+        if (!includeOtherFixtures && isPenaltySetup)
+        {
+            var trackerBall = freshPenaltyTrackerBall is null
+                ? null
+                : await freshPenaltyTrackerBall(cancellationToken).ConfigureAwait(false);
+            if (!IsFreshPenaltyTrackerBall(trackerBall, action, placementX, placementY,
+                penaltyPlacementRequiredDistanceMeters, initialTrackerFrameNumber,
+                initialTrackerTimestampSeconds, DateTimeOffset.UtcNow))
+            {
+                Events.Add(new("stale_before_send", udp.BlueScore, udp.YellowScore, udp.CommandCounter,
+                    observation.RequestSequence, containerId, runId,
+                    "No dispatch: a fresh frame from the Game Controller-selected Tracker did not confirm that the ball remains beyond its configured penalty placement distance.",
+                    PlacementKind: placementKind, PlacementActor: "none", ContinuationAtDecision: action));
+                return;
+            }
+        }
         cancellationToken.ThrowIfCancellationRequested();
 
         handledBlueScore = udp.BlueScore;
@@ -463,6 +487,37 @@ internal class BallPlacementFixtureCore(
         pending = new(sent, observation.ApiSnapshot, observation.RequestSequence, placementX, placementY,
             isOfficialPlacement ? placementTeam : null,
             isPenaltySetup ? penaltyTeam : restartTeam, udp.PacketTimestamp, isPenaltySetup);
+    }
+
+    private static bool IsFreshPenaltyTrackerBall(
+        PenaltyPlacementTrackerBallSample? sample,
+        GameControllerContinuationState? continuation,
+        float placementX,
+        float placementY,
+        double? requiredDistanceMeters,
+        uint? initialFrameNumber,
+        double? initialTimestampSeconds,
+        DateTimeOffset now)
+    {
+        if (sample is null || continuation?.SelectedTrackerUuid is not { Length: > 0 } selectedUuid ||
+            continuation.SelectedTrackerSourceName is not { Length: > 0 } selectedSource ||
+            sample.Uuid != selectedUuid || sample.SourceName != selectedSource ||
+            sample.FrameNumber is not { } frameNumber || initialFrameNumber is not { } baselineFrame ||
+            frameNumber <= baselineFrame || sample.TimestampSeconds is not { } timestamp ||
+            !double.IsFinite(timestamp) || initialTimestampSeconds is not { } baselineTimestamp ||
+            timestamp <= baselineTimestamp || sample.X is not { } ballX || sample.Y is not { } ballY ||
+            !float.IsFinite(ballX) || !float.IsFinite(ballY) ||
+            requiredDistanceMeters is not { } requiredDistance || !double.IsFinite(requiredDistance) ||
+            requiredDistance <= 0 || !float.IsFinite(placementX) || !float.IsFinite(placementY))
+            return false;
+
+        var age = now - sample.ReceivedAtUtc;
+        if (age < TimeSpan.Zero || age > TimeSpan.FromSeconds(2))
+            return false;
+
+        var distance = Math.Sqrt(Math.Pow((double)ballX - placementX, 2) +
+            Math.Pow((double)ballY - placementY, 2));
+        return double.IsFinite(distance) && distance > requiredDistance;
     }
 
     private sealed record WindowsGoalEpisode(uint PreviousBlueScore, uint PreviousYellowScore,

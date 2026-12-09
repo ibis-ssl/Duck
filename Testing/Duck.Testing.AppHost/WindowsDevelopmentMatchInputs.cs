@@ -11,6 +11,20 @@ internal static class WindowsDevelopmentMatchInputs
     internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d";
     internal const string DockerContext = "desktop-linux";
 
+    internal static double ReadBallPlacementRequiredDistanceMeters(string directory)
+    {
+        var values = File.ReadLines(Path.Combine(directory, "ssl-game-controller.yaml"))
+            .Where(line => line.StartsWith("  ball-placement-required-distance:", StringComparison.Ordinal))
+            .Select(line => line["  ball-placement-required-distance:".Length..].Trim())
+            .ToArray();
+        if (values.Length != 1 ||
+            !double.TryParse(values[0], System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var distance) ||
+            !double.IsFinite(distance) || distance <= 0)
+            throw new InvalidDataException("The mounted Game Controller fixture must contain one positive ball-placement-required-distance in meters.");
+        return distance;
+    }
+
     internal static IReadOnlyList<ComposeBindMount> PrepareFixture(string directory, string fixtures, string yellowTeam, int halfSeconds = 45)
     {
         if (halfSeconds is < 1 or > 148)

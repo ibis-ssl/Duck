@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Duck.Testing.RefereeDriver;
 
 public sealed record RefereeCommandSnapshot(
@@ -112,7 +114,18 @@ public sealed record GameControllerContinuationState(
     uint? BlueScore = null,
     uint? YellowScore = null,
     float? PlacementX = null,
-    float? PlacementY = null);
+    float? PlacementY = null,
+    [property: JsonIgnore] string? SelectedTrackerUuid = null,
+    [property: JsonIgnore] string? SelectedTrackerSourceName = null);
+
+internal sealed record PenaltyPlacementTrackerBallSample(
+    string? SourceName,
+    string? Uuid,
+    uint? FrameNumber,
+    double? TimestampSeconds,
+    float? X,
+    float? Y,
+    DateTimeOffset ReceivedAtUtc);
 
 public sealed record RefereeStateLossEvent(RefereeCommandSnapshot Snapshot)
 {

@@ -23,6 +23,7 @@ public sealed class WindowsDevelopmentMatchTests
         {
             WindowsDevelopmentMatchInputs.PrepareFixture(output.FullName, root, "crane", 60);
             var actual = File.ReadAllText(Path.Combine(output.FullName, "ssl-game-controller.yaml"));
+            Assert.Equal(1d, WindowsDevelopmentMatchInputs.ReadBallPlacementRequiredDistanceMeters(output.FullName));
             Assert.Contains("half-duration: 60s", actual);
             Assert.Contains("half-duration: 30s", actual);
             Assert.DoesNotContain("half-duration: 45s", actual);
@@ -30,6 +31,45 @@ public sealed class WindowsDevelopmentMatchTests
             Assert.Throws<ArgumentOutOfRangeException>(() => WindowsDevelopmentMatchInputs.PrepareFixture(output.FullName, root, "crane", 149));
         }
         finally { output.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task TrackerEvidenceReaderPreservesReceiverAndDatagramReceiveTime()
+    {
+        var receivedAt = DateTimeOffset.UtcNow;
+        var datagram = new byte[] { 1, 2, 3, 4 };
+        string[]? observedArguments = null;
+        var udp = new ComposeMatchUdp((_, arguments) =>
+        {
+            observedArguments = arguments;
+            return Task.FromResult(JsonSerializer.Serialize(new
+            {
+                datagramBase64 = Convert.ToBase64String(datagram),
+                receivedAtUtc = receivedAt,
+                receiver = "224.5.23.2:11010",
+            }));
+        });
+
+        var sample = await udp.ObserveTrackerEvidenceAsync(CancellationToken.None);
+
+        Assert.NotNull(observedArguments);
+        Assert.Equal("--observe-tracker-evidence", observedArguments![^1]);
+        Assert.Equal(datagram, sample.Datagram);
+        Assert.Equal(receivedAt, sample.ReceivedAtUtc);
+        Assert.Equal("224.5.23.2:11010", sample.Receiver);
+    }
+
+    [Fact]
+    public async Task TrackerEvidenceReaderRejectsAnUnownedReceiver()
+    {
+        var udp = new ComposeMatchUdp((_, _) => Task.FromResult(JsonSerializer.Serialize(new
+        {
+            datagramBase64 = Convert.ToBase64String(new byte[] { 1 }),
+            receivedAtUtc = DateTimeOffset.UtcNow,
+            receiver = "224.5.23.9:11010",
+        })));
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => udp.ObserveTrackerEvidenceAsync(CancellationToken.None));
     }
 
     private const string SimulatorReference = "ghcr.io/ibis-ssl/framework-simulatorcli:a52b6bd";

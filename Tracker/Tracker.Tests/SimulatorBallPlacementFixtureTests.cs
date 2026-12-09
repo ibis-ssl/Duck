@@ -350,6 +350,61 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.Equal("stale_before_send", Assert.Single(fixture.Events).Status);
     }
 
+    [Theory]
+    [InlineData("near", false)]
+    [InlineData("far", true)]
+    [InlineData("different_uuid", false)]
+    [InlineData("old_frame", false)]
+    [InlineData("stale", false)]
+    [InlineData("missing", false)]
+    [InlineData("missing_ball", false)]
+    public async Task WindowsPenaltyRequiresFreshSelectedTrackerBallBeyondConfiguredDistance(string sampleKind, bool send)
+    {
+        var sender = new RecordingSimulatorControlClient();
+        var (udp, api, blocked) = PenaltyRequest(12, 120, "BLUE", -3.5f, 0);
+        PenaltyPlacementTrackerBallSample? sample = sampleKind switch
+        {
+            "near" => TestPenaltyTrackerBall() with { X = -3.4f },
+            "far" => TestPenaltyTrackerBall(),
+            "different_uuid" => TestPenaltyTrackerBall() with { Uuid = "other" },
+            "old_frame" => TestPenaltyTrackerBall() with { FrameNumber = 100, TimestampSeconds = 200 },
+            "stale" => TestPenaltyTrackerBall() with { ReceivedAtUtc = DateTimeOffset.UtcNow - TimeSpan.FromSeconds(3) },
+            "missing" => null,
+            "missing_ball" => TestPenaltyTrackerBall() with { X = null },
+            _ => throw new ArgumentOutOfRangeException(nameof(sampleKind)),
+        };
+        var fixture = WindowsPenaltyFixture(sender, new SequenceControlClient(blocked, blocked),
+            (sequence, _) => Task.FromResult(new RefereeLifecycleObservation(sequence + 1,
+                udp with { PacketTimestamp = 130 }, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api)),
+            _ => Task.FromResult(sample));
+
+        await fixture.ObserveAsync(new(1, udp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api), default);
+
+        Assert.Equal(send ? 1 : 0, sender.SendCalls);
+        Assert.Equal(send ? "sent_unconfirmed" : "stale_before_send", Assert.Single(fixture.Events).Status);
+    }
+
+    [Fact]
+    public async Task WindowsPenaltyDoesNotSendWhenTrackerSelectionChangesDuringSameStop()
+    {
+        var sender = new RecordingSimulatorControlClient();
+        var (udp, api, blocked) = PenaltyRequest(12, 120, "BLUE", -3.5f, 0);
+        var changedSelection = blocked with
+        {
+            SelectedTrackerUuid = "tracker-b",
+            SelectedTrackerSourceName = "source-b",
+        };
+        var fixture = WindowsPenaltyFixture(sender,
+            new SequenceControlClient(blocked, changedSelection),
+            (sequence, _) => Task.FromResult(new RefereeLifecycleObservation(sequence + 1,
+                udp with { PacketTimestamp = 130 }, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api)));
+
+        await fixture.ObserveAsync(new(1, udp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api), default);
+
+        Assert.Empty(sender.Placements);
+        Assert.Equal("stale_before_send", Assert.Single(fixture.Events).Status);
+    }
+
     [Fact]
     public async Task WindowsPenaltyReplacementRequiresFreshNewEpisodeAndDoesNotResendNotifications()
     {
@@ -478,7 +533,11 @@ public sealed class SimulatorBallPlacementFixtureTests
                     : new RefereeLifecycleObservation(sequence + 1, udp with { PacketTimestamp = 140 },
                         "Stop", "Stop", "NORMAL_FIRST_HALF", null, api);
                 return Task.FromResult(refreshed);
-            });
+            },
+            freshPenaltyTrackerBall: _ => Task.FromResult<PenaltyPlacementTrackerBallSample?>(TestPenaltyTrackerBall()),
+            penaltyPlacementRequiredDistanceMeters: 1,
+            initialTrackerFrameNumber: 100,
+            initialTrackerTimestampSeconds: 200);
 
         await fixture.ObserveAsync(new(1, goalUdp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, goalApi), default);
         Assert.True(sender.Placements.Count == 1,
@@ -557,17 +616,27 @@ public sealed class SimulatorBallPlacementFixtureTests
         new GameControllerContinuationState("Stop", "Stop", "NORMAL_FIRST_HALF", null, [],
             "PENALTY", team, 0, 0, x, y) with
         {
+            SelectedTrackerUuid = "ibis",
+            SelectedTrackerSourceName = "ibis",
             ContinueActions = [new("NEXT_COMMAND", team, "BLOCKED", true,
                 ["Ball is away from placement pos"])],
         });
 
     private static BallPlacementFixtureCore WindowsPenaltyFixture(RecordingSimulatorControlClient sender,
         IGameControllerControlClient control,
-        Func<long, CancellationToken, Task<RefereeLifecycleObservation>> refresh) =>
+        Func<long, CancellationToken, Task<RefereeLifecycleObservation>> refresh,
+        Func<CancellationToken, Task<PenaltyPlacementTrackerBallSample?>>? trackerSample = null) =>
         new(new RefereeDriverFixture(new EmptyRefereeSource(), control), _ => Task.FromResult(true),
             _ => Task.FromResult(true), sender.SendBallToPositionAsync, (_, _) => Task.CompletedTask,
             new string('a', 64), "run-a", new(Referee.Types.Command.NormalStart, 9,
-                Stage: Referee.Types.Stage.NormalFirstHalf), BallPlacementModes.WindowsDefault, false, refresh);
+                Stage: Referee.Types.Stage.NormalFirstHalf), BallPlacementModes.WindowsDefault, false, refresh,
+            trackerSample ?? (_ => Task.FromResult<PenaltyPlacementTrackerBallSample?>(TestPenaltyTrackerBall())),
+            penaltyPlacementRequiredDistanceMeters: 1,
+            initialTrackerFrameNumber: 100,
+            initialTrackerTimestampSeconds: 200);
+
+    private static PenaltyPlacementTrackerBallSample TestPenaltyTrackerBall() =>
+        new("ibis", "ibis", 101, 201, 0, 0, DateTimeOffset.UtcNow);
 
     [Fact]
     public async Task ExistingHostPenaltySequenceMatchesLegacyLinuxCommandCounterBehavior()
