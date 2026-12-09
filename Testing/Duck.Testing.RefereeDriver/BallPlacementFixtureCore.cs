@@ -907,7 +907,10 @@ internal class BallPlacementFixtureCore(
                 : Referee.Types.Command.PreparePenaltyYellow);
 
         var progressedPenaltyPlacement = outstanding.IsPenaltySetup &&
-            outstanding.Event.CommandCounter < observation.Udp.CommandCounter &&
+            (includeOtherFixtures
+                ? outstanding.Event.CommandCounter < observation.Udp.CommandCounter
+                : outstanding.Event.CommandCounter != uint.MaxValue &&
+                    observation.Udp.CommandCounter == outstanding.Event.CommandCounter + 1) &&
             outstanding.PacketTimestamp is { } priorPenaltyTimestamp &&
             observation.Udp.PacketTimestamp is { } newPenaltyTimestamp &&
             newPenaltyTimestamp > priorPenaltyTimestamp &&

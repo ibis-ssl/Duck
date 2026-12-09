@@ -414,6 +414,43 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.Equal("sent_unconfirmed", fixture.Events[1].Status);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WindowsPenaltyProgressionWithSkippedCommandCountersDoesNotConfirm(bool normalStart)
+    {
+        var sender = new RecordingSimulatorControlClient();
+        var (udp, api, blocked) = PenaltyRequest(12, 120, "BLUE", -3.5f, 0);
+        var progressed = new GameControllerContinuationState(
+            normalStart ? "NormalStart" : "Penalty", "Penalty", "NORMAL_FIRST_HALF", null, [],
+            "NORMAL_START", "BLUE", 0, 0, -3.5f, 0);
+        var fixture = WindowsPenaltyFixture(sender,
+            new SequenceControlClient(blocked, blocked, progressed),
+            (sequence, _) => Task.FromResult(new RefereeLifecycleObservation(sequence + 1,
+                udp with { PacketTimestamp = 130 }, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api)));
+
+        await fixture.ObserveAsync(new(1, udp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api), default);
+
+        var progressedUdp = normalStart
+            ? new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 15,
+                Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 150)
+            : new RefereeCommandSnapshot(Referee.Types.Command.PreparePenaltyBlue, 15,
+                Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 150,
+                NextCommand: Referee.Types.Command.NormalStart);
+        var progressedApi = new GameControllerMatchSnapshot(
+            normalStart ? GameControllerCommandKind.NormalStart : GameControllerCommandKind.Penalty,
+            GameControllerMatchPhase.Penalty, "NORMAL_FIRST_HALF", NextCommand: "NORMAL_START",
+            NextCommandForTeam: "BLUE", BlueScore: 0, YellowScore: 0,
+            PlacementX: -3.5f, PlacementY: 0,
+            CommandForTeam: normalStart ? "UNKNOWN" : "BLUE", PhaseForTeam: "BLUE");
+
+        await fixture.ObserveAsync(new(2, progressedUdp, normalStart ? "NormalStart" : "Penalty",
+            "Penalty", "NORMAL_FIRST_HALF", null, progressedApi), default);
+
+        Assert.Equal(1, sender.SendCalls);
+        Assert.Equal("sent_unconfirmed", Assert.Single(fixture.Events).Status);
+    }
+
     [Fact]
     public async Task WindowsPenaltyReplacesPendingGoalCenterWithFreshYellowPenalty()
     {
