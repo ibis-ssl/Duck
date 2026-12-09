@@ -635,7 +635,7 @@ public sealed class RefereeDriverFixture
                 await onObservation(observation, maximumDurationCancellation.Token).ConfigureAwait(false);
             if (pendingAction is { } pending)
             {
-                if (IsExpectedContinueActionEffect(pending.Action, pending.Before, observation.Udp))
+                if (IsExpectedContinueActionEffect(pending.Action, pending.Before, observation))
                 {
                     if (pending.Action == GameControllerContinueAction.ForceStart)
                         Report("force_start_observed", "fresh_referee_force_start_received", observation,
@@ -916,8 +916,9 @@ public sealed class RefereeDriverFixture
     private static bool IsExpectedContinueActionEffect(
         GameControllerContinueAction action,
         RefereeCommandSnapshot previous,
-        RefereeCommandSnapshot current)
+        RefereeLifecycleObservation observation)
     {
+        var current = observation.Udp;
         try { EnsureNewerSnapshot(previous, current, action.ToString()); }
         catch (InvalidOperationException) { return false; }
         return action switch
@@ -925,7 +926,10 @@ public sealed class RefereeDriverFixture
             GameControllerContinueAction.ResumeFromHalt =>
                 previous.Command == Referee.Types.Command.Halt &&
                 current.CommandCounter > previous.CommandCounter &&
-                (current.Command is Referee.Types.Command.Stop or Referee.Types.Command.BallPlacementBlue) &&
+                (current.Command is Referee.Types.Command.Stop or Referee.Types.Command.BallPlacementBlue ||
+                    current.Command == Referee.Types.Command.BallPlacementYellow &&
+                    IsAlignedLifecycleObservation(observation) &&
+                    GameControllerStateMapping.MatchesUdpCommand(observation.ApiSnapshot, current)) &&
                 current.Stage == previous.Stage,
             GameControllerContinueAction.ForceStart =>
                 current.Command == Referee.Types.Command.ForceStart && current.Stage == previous.Stage,

@@ -1,4 +1,4 @@
-﻿using Duck.Testing.RefereeDriver;
+using Duck.Testing.RefereeDriver;
 
 namespace Tracker.Tests;
 
@@ -605,8 +605,8 @@ public sealed class RefereeDriverFixtureTests
         var observations = new SequenceLifecycleObservationSource(
             Observation(1, Referee.Types.Command.Halt, 31, stage, 301,
                 "Halt", "Halt", "NORMAL_FIRST_HALF", TimeSpan.FromSeconds(25)),
-            Observation(2, Referee.Types.Command.BallPlacementYellow, 32, stage, 302,
-                "BallPlacement", "BallPlacement", "NORMAL_FIRST_HALF", TimeSpan.FromSeconds(25)));
+            Observation(2, Referee.Types.Command.DirectFreeYellow, 32, stage, 302,
+                "Direct", "FreeKick", "NORMAL_FIRST_HALF", TimeSpan.FromSeconds(25)));
         var control = new LifecycleControlClient(
             ContinueState("Halt", "Halt", "NORMAL_FIRST_HALF", TimeSpan.FromSeconds(25), "RESUME_FROM_HALT"));
         var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control, observations);
@@ -615,6 +615,47 @@ public sealed class RefereeDriverFixtureTests
             fixture.ContinueMatchUntilPostGameAsync(initial, TimeSpan.FromSeconds(1), CancellationToken.None));
 
         Assert.Contains("did not produce its required fresh state", failure.Message, StringComparison.Ordinal);
+        Assert.Equal([GameControllerContinueAction.ResumeFromHalt], control.Actions);
+    }
+
+    [Theory]
+    [InlineData(40, 400, "YELLOW", true)]
+    [InlineData(38, 400, "YELLOW", false)]
+    [InlineData(40, 380, "YELLOW", false)]
+    [InlineData(40, 400, "BLUE", false)]
+    public async Task ContinueMatchChecksFreshYellowPlacementAfterSecondHalfHalt(
+        uint counter, ulong timestamp, string apiTeam, bool expected)
+    {
+        var stage = Referee.Types.Stage.NormalSecondHalf;
+        var remaining = TimeSpan.FromSeconds(36);
+        var initial = new RefereeCommandSnapshot(
+            Referee.Types.Command.NormalStart, 37, Stage: stage, PacketTimestamp: 370);
+        var observations = new SequenceLifecycleObservationSource(
+            Observation(1, Referee.Types.Command.Halt, 38, stage, 380,
+                "Halt", "Halt", "NORMAL_SECOND_HALF", remaining, Referee.Types.Command.DirectFreeYellow),
+            // GC passed through STOP (39) between observations.
+            Observation(2, Referee.Types.Command.BallPlacementYellow, counter, stage, timestamp,
+                "BallPlacement", "BallPlacement", "NORMAL_SECOND_HALF", remaining,
+                Referee.Types.Command.DirectFreeYellow,
+                new(GameControllerCommandKind.BallPlacement, GameControllerMatchPhase.BallPlacement,
+                    "NORMAL_SECOND_HALF", remaining, "DIRECT", "YELLOW",
+                    CommandForTeam: apiTeam, PhaseForTeam: apiTeam)));
+        var control = new LifecycleControlClient(
+            ContinueState("Halt", "Halt", "NORMAL_SECOND_HALF", remaining, "RESUME_FROM_HALT"));
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control, observations);
+
+        if (expected)
+        {
+            var result = await fixture.ContinueMatchUntilPostGameAsync(
+                initial, TimeSpan.FromMilliseconds(75), CancellationToken.None);
+            Assert.Equal(Referee.Types.Command.BallPlacementYellow, result.LastSnapshot.Command);
+            Assert.Equal(40u, result.LastSnapshot.CommandCounter);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                fixture.ContinueMatchUntilPostGameAsync(initial, TimeSpan.FromSeconds(1), CancellationToken.None));
+        }
         Assert.Equal([GameControllerContinueAction.ResumeFromHalt], control.Actions);
     }
 
