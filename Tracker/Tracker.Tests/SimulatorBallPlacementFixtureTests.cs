@@ -300,6 +300,112 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.Equal("stale_before_send", Assert.Single(fixture.Events).Status);
     }
 
+    [Theory]
+    [InlineData("distance_changed", true)]
+    [InlineData("added_blocker", false)]
+    [InlineData("replaced_blocker", false)]
+    public async Task WindowsPenaltyPlacementComparesFreshContinuationIssueKinds(string change, bool send)
+    {
+        var sender = new RecordingSimulatorControlClient();
+        var (udp, api, blocked) = PenaltyRequest(12, 120, "BLUE", -3.5f, 0);
+        var distance = "Ball is 7.10 m (>1.00 m) away from placement pos";
+        var initialIssues = change == "replaced_blocker"
+            ? new[] { distance, "Ball is outside of field: x: -1.28 m, y: -3.28 m" }
+            : [distance];
+        var freshIssues = change switch
+        {
+            "distance_changed" => new[] { "Ball is 6.84 m (>1.00 m) away from placement pos" },
+            "added_blocker" => new[] { "Ball is 6.84 m (>1.00 m) away from placement pos", "Ball is outside of field: x: -1.20 m, y: -3.10 m" },
+            "replaced_blocker" => new[] { "Ball is 6.84 m (>1.00 m) away from placement pos", "Ball is inside the defense area" },
+            _ => throw new ArgumentOutOfRangeException(nameof(change)),
+        };
+        var initialState = WithPenaltyIssues(blocked, initialIssues);
+        var freshState = WithPenaltyIssues(blocked, freshIssues);
+        var fixture = WindowsPenaltyFixture(sender, new SequenceControlClient(initialState, freshState),
+            (sequence, _) => Task.FromResult(new RefereeLifecycleObservation(sequence + 1,
+                udp with { PacketTimestamp = 130 }, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api)));
+
+        await fixture.ObserveAsync(new(1, udp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api), default);
+
+        Assert.Equal(send ? 1 : 0, sender.SendCalls);
+        Assert.Equal(send ? "sent_unconfirmed" : "stale_before_send", Assert.Single(fixture.Events).Status);
+    }
+
+    [Fact]
+    public async Task WindowsPenaltyReplacementRequiresFreshNewEpisodeAndDoesNotResendNotifications()
+    {
+        var sender = new RecordingSimulatorControlClient();
+        var (oldUdp, oldApi, oldState) = PenaltyRequest(12, 120, "BLUE", -3.5f, 0);
+        var canceledUdp = oldUdp with
+        {
+            CommandCounter = 13,
+            PacketTimestamp = 140,
+            NextCommand = Referee.Types.Command.PrepareKickoffBlue,
+            DesignatedPositionX = 0,
+            DesignatedPositionY = 0,
+        };
+        var canceledApi = oldApi with
+        {
+            NextCommand = "KICKOFF",
+            NextCommandForTeam = "BLUE",
+            PlacementX = 0,
+            PlacementY = 0,
+        };
+        var (newUdp, newApi, newState) = PenaltyRequest(14, 150, "YELLOW", -2.5f, 0);
+        var refreshCalls = 0;
+        var fixture = WindowsPenaltyFixture(sender,
+            new SequenceControlClient(oldState, oldState, oldState, newState, newState, newState),
+            (sequence, _) =>
+            {
+                refreshCalls++;
+                var refreshed = refreshCalls == 1
+                    ? oldUdp with { PacketTimestamp = 125 }
+                    : newUdp with { PacketTimestamp = 160 };
+                var api = refreshCalls == 1 ? oldApi : newApi;
+                return Task.FromResult(new RefereeLifecycleObservation(sequence + 1, refreshed,
+                    "Stop", "Stop", "NORMAL_FIRST_HALF", null, api));
+            });
+
+        await fixture.ObserveAsync(new(1, oldUdp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, oldApi), default);
+        Assert.Single(sender.Placements);
+
+        // A replay, then a newer datagram with the same command number, are still the old episode.
+        await fixture.ObserveAsync(new(3, oldUdp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, oldApi), default);
+        await fixture.ObserveAsync(new(4, oldUdp with { PacketTimestamp = 130 }, "Stop", "Stop",
+            "NORMAL_FIRST_HALF", null, oldApi), default);
+        Assert.Single(sender.Placements);
+        Assert.Equal("sent_unconfirmed", Assert.Single(fixture.Events).Status);
+
+        await fixture.ObserveAsync(new(5, canceledUdp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, canceledApi), default);
+        Assert.Single(sender.Placements);
+        Assert.Equal("sent_unconfirmed", Assert.Single(fixture.Events).Status);
+
+        await fixture.ObserveAsync(new(6, newUdp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, newApi), default);
+        Assert.Equal(2, sender.SendCalls);
+        Assert.Equal("unconfirmed_closed", fixture.Events[0].Status);
+        Assert.Equal("sent_unconfirmed", fixture.Events[1].Status);
+        Assert.Equal("penalty", fixture.Events[1].PlacementKind);
+
+        // Re-notifying the new request cannot send it a second time.
+        await fixture.ObserveAsync(new(8, newUdp with { PacketTimestamp = 170 }, "Stop", "Stop",
+            "NORMAL_FIRST_HALF", null, newApi), default);
+        Assert.Equal(2, sender.SendCalls);
+        Assert.Equal(2, refreshCalls);
+        Assert.Equal("unconfirmed_closed", fixture.Events[0].Status);
+        Assert.Equal("sent_unconfirmed", fixture.Events[1].Status);
+    }
+
+    private static GameControllerContinuationState WithPenaltyIssues(
+        GameControllerContinuationState state, IReadOnlyList<string> issues) => state with
+    {
+        ContinueActions = [state.ContinueActions.Single() with
+        {
+            State = "BLOCKED",
+            HasContinuationIssues = true,
+            ContinuationIssues = issues,
+        }],
+    };
+
     private static (RefereeCommandSnapshot Udp, GameControllerMatchSnapshot Api, GameControllerContinuationState State)
         PenaltyRequest(uint counter, ulong timestamp, string team, float x, float y) =>
         (new(Referee.Types.Command.Stop, counter, Stage: Referee.Types.Stage.NormalFirstHalf,

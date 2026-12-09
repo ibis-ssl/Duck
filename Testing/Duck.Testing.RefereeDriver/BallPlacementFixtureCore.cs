@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Google.Protobuf;
 
 namespace Duck.Testing.RefereeDriver;
@@ -38,6 +39,8 @@ internal class BallPlacementFixtureCore(
     bool includeOtherFixtures,
     Func<long, CancellationToken, Task<RefereeLifecycleObservation>>? freshBeforeDispatch = null)
 {
+    private static readonly Regex ContinuationIssueNumber = new(@"\b\d+(?:[.,]\d+)?\b", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
     internal static byte[] CreateBallPlacementCommand(float x, float y)
     {
         if (!float.IsFinite(x) || !float.IsFinite(y))
@@ -192,7 +195,9 @@ internal class BallPlacementFixtureCore(
             if (!includeOtherFixtures && pending is not null && IsNewWindowsPlacementContext(observation, outstanding))
             {
                 ReplacePendingEvent(outstanding, observation, "unconfirmed_closed",
-                    "A later fresh placement/score/stage context closed the previous placement; success was not observed.");
+                    outstanding.IsPenaltySetup
+                        ? "A fresh matching STOP/PENALTY request with a new command counter closed the previous placement; success was not observed."
+                        : "A later fresh placement/score/stage context closed the previous placement; success was not observed.");
                 pending = null;
             }
             else if (pending is null || !IsNewOfficialPlacementEpisode(observation, outstanding))
@@ -252,13 +257,14 @@ internal class BallPlacementFixtureCore(
         float placementX;
         float placementY;
         string reason;
+        string[] penaltyIssueKinds = [];
         string? restartTeam = null;
         var eligible = isOfficialPlacement
             ? IsEligibleOfficialPlacement(udp, api, action, placementTeam!, out placementX, out placementY,
                 out restartTeam, out reason)
             : isPenaltySetup
                 ? IsEligiblePenaltySetup(udp, api, action, out placementX, out placementY,
-                    out penaltyTeam, out reason)
+                    out penaltyTeam, out penaltyIssueKinds, out reason)
                 : IsEligiblePlacement(udp, api, action, windowsGoal?.PreviousBlueScore ?? handledBlueScore,
                     windowsGoal?.PreviousYellowScore ?? handledYellowScore, isPendingSecondHalfKickoff, out placementX, out placementY, out reason);
         // On Windows the scored HALT is evidence of an episode, not authority to place.
@@ -324,17 +330,19 @@ internal class BallPlacementFixtureCore(
             float freshX = 0, freshY = 0;
             string? freshRestart = null;
             string? freshPenaltyTeam = null;
+            string[] freshPenaltyIssueKinds = [];
             var stillEligible = sameContext && (isOfficialPlacement
                 ? IsEligibleOfficialPlacement(freshUdp, freshApi, freshAction, placementTeam!, out freshX, out freshY,
                     out freshRestart, out _)
                 : isPenaltySetup
                     ? IsEligiblePenaltySetup(freshUdp, freshApi, freshAction, out freshX, out freshY,
-                        out freshPenaltyTeam, out _)
+                        out freshPenaltyTeam, out freshPenaltyIssueKinds, out _)
                     : IsEligiblePlacement(freshUdp, freshApi, freshAction, windowsGoal?.PreviousBlueScore ?? handledBlueScore,
                         windowsGoal?.PreviousYellowScore ?? handledYellowScore, false, out freshX, out freshY, out _));
             if (!stillEligible || freshX != placementX || freshY != placementY ||
                 (isOfficialPlacement && freshRestart != restartTeam) ||
-                (isPenaltySetup && freshPenaltyTeam != penaltyTeam))
+                (isPenaltySetup && (freshPenaltyTeam != penaltyTeam ||
+                    !freshPenaltyIssueKinds.SequenceEqual(penaltyIssueKinds, StringComparer.Ordinal))))
             {
                 Events.Add(new("stale_before_send", udp.BlueScore, udp.YellowScore, udp.CommandCounter,
                     refreshed.RequestSequence, containerId, runId,
@@ -495,9 +503,39 @@ internal class BallPlacementFixtureCore(
             api is not null && GameControllerStateMapping.MatchesUdpCommand(api, udp) &&
             GameControllerStateMapping.TryParseStage(api.Stage, out var stage) && stage == udp.Stage &&
             api.BlueScore == udp.BlueScore && api.YellowScore == udp.YellowScore &&
-            (udp.BlueScore != outstanding.Event.BlueScore || udp.YellowScore != outstanding.Event.YellowScore ||
+            (outstanding.IsPenaltySetup && IsNewPenaltyPlacementEpisode(observation, outstanding) ||
+                udp.BlueScore != outstanding.Event.BlueScore || udp.YellowScore != outstanding.Event.YellowScore ||
                 api.Stage != outstanding.ApiSnapshot?.Stage ||
                 (outstanding.PlacementTeam is null && TryGetPlacementTeam(udp.Command, out _)));
+    }
+
+    private static bool IsNewPenaltyPlacementEpisode(
+        RefereeLifecycleObservation observation, PendingPlacement outstanding)
+    {
+        var udp = observation.Udp;
+        var api = observation.ApiSnapshot;
+        if (!outstanding.IsPenaltySetup || observation.RequestSequence <= outstanding.RequestSequence ||
+            udp.CommandCounter <= outstanding.Event.CommandCounter ||
+            outstanding.PacketTimestamp is not { } before || udp.PacketTimestamp is not { } after || after <= before ||
+            udp.Command != Referee.Types.Command.Stop ||
+            outstanding.ApiSnapshot is not { } previousApi ||
+            !GameControllerStateMapping.TryParseStage(previousApi.Stage, out var previousStage) ||
+            udp.Stage != previousStage ||
+            udp.BlueScore != outstanding.Event.BlueScore || udp.YellowScore != outstanding.Event.YellowScore ||
+            !TryGetPenaltyTeam(udp.NextCommand, out var penaltyTeam) ||
+            api is null || api.Command != GameControllerCommandKind.Stop || api.Phase != GameControllerMatchPhase.Stop ||
+            !GameControllerStateMapping.MatchesUdpCommand(api, udp) ||
+            !GameControllerStateMapping.TryParseStage(api.Stage, out var apiStage) || apiStage != udp.Stage ||
+            api.CommandForTeam is not (null or "UNKNOWN") || api.PhaseForTeam is not (null or "UNKNOWN") ||
+            api.NextCommand != "PENALTY" || api.NextCommandForTeam != penaltyTeam ||
+            api.BlueScore != udp.BlueScore || api.YellowScore != udp.YellowScore ||
+            udp.DesignatedPositionX is not { } udpX || udp.DesignatedPositionY is not { } udpY ||
+            api.PlacementX is not { } apiX || api.PlacementY is not { } apiY ||
+            !float.IsFinite(udpX) || !float.IsFinite(udpY) || !float.IsFinite(apiX) || !float.IsFinite(apiY) ||
+            Math.Abs(apiX - udpX / 1000f) > 0.001f || Math.Abs(apiY - udpY / 1000f) > 0.001f)
+            return false;
+
+        return true;
     }
 
     private void ReplacePendingEvent(PendingPlacement outstanding, RefereeLifecycleObservation observation,
@@ -671,11 +709,13 @@ internal class BallPlacementFixtureCore(
         out float placementX,
         out float placementY,
         out string? penaltyTeam,
+        out string[] continuationIssueKinds,
         out string reason)
     {
         placementX = 0;
         placementY = 0;
         penaltyTeam = null;
+        continuationIssueKinds = [];
         if (udp.Command != Referee.Types.Command.Stop ||
             udp.Stage is not (Referee.Types.Stage.NormalFirstHalf or Referee.Types.Stage.NormalSecondHalf) ||
             !TryGetPenaltyTeam(udp.NextCommand, out penaltyTeam) ||
@@ -705,12 +745,7 @@ internal class BallPlacementFixtureCore(
             return false;
         }
 
-        var expectedPenaltyTeam = penaltyTeam;
-        var next = continuation.ContinueActions.SingleOrDefault(action =>
-            action.Type == "NEXT_COMMAND" && action.ForTeam == expectedPenaltyTeam);
-        if (next is not { State: "BLOCKED", HasContinuationIssues: true } ||
-            next.ContinuationIssues is not { } issues ||
-            !issues.Any(issue => issue.Contains("away from placement pos", StringComparison.OrdinalIgnoreCase)))
+        if (!TryGetPenaltyContinuationIssueKinds(continuation, penaltyTeam!, out continuationIssueKinds))
         {
             reason = "GC NEXT_COMMAND is not blocked because the ball is away from the official penalty target.";
             return false;
@@ -720,6 +755,31 @@ internal class BallPlacementFixtureCore(
         placementY = apiY;
         reason = $"Fresh STOP/NEXT_PENALTY/{penaltyTeam} target matches UDP millimeters and GC API meters; NEXT_COMMAND is distance-blocked.";
         return true;
+    }
+
+    private static bool TryGetPenaltyContinuationIssueKinds(
+        GameControllerContinuationState continuation, string expectedTeam, out string[] issueKinds)
+    {
+        issueKinds = [];
+        var next = continuation.ContinueActions.SingleOrDefault(action =>
+            action.Type == "NEXT_COMMAND" && action.ForTeam == expectedTeam);
+        if (next is not { State: "BLOCKED", HasContinuationIssues: true } ||
+            next.ContinuationIssues is not { Count: > 0 } issues || issues.Any(string.IsNullOrWhiteSpace))
+            return false;
+
+        issueKinds = issues.Select(GetPenaltyContinuationIssueKind)
+            .OrderBy(kind => kind, StringComparer.Ordinal).ToArray();
+        return issueKinds.Contains("ball-away-from-placement-pos", StringComparer.Ordinal);
+    }
+
+    private static string GetPenaltyContinuationIssueKind(string issue)
+    {
+        var normalized = ContinuationIssueNumber.Replace(issue, "#").Trim().ToLowerInvariant();
+        normalized = Regex.Replace(normalized, @"\s+", " ", RegexOptions.CultureInvariant);
+        return normalized.StartsWith("ball is ", StringComparison.Ordinal) &&
+            normalized.EndsWith("away from placement pos", StringComparison.Ordinal)
+            ? "ball-away-from-placement-pos"
+            : normalized;
     }
 
     private static bool TryGetPenaltyTeam(Referee.Types.Command? command, out string? team)
