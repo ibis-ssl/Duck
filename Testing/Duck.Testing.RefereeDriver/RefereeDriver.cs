@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Duck.Testing.RefereeDriver;
 
 public sealed record RefereeCommandSnapshot(
@@ -63,7 +65,8 @@ public sealed record RefereeLifecycleObservation(
     string ApiPhase,
     string? ApiStage,
     TimeSpan? ApiStageTimeLeft,
-    GameControllerMatchSnapshot? ApiSnapshot = null);
+    GameControllerMatchSnapshot? ApiSnapshot = null,
+    GameControllerContinuationState? ContinuationState = null);
 
 /// <summary>Bounded diagnostics for one STOP/NEXT FORCE_START decision and its observed result.</summary>
 public sealed record RefereeContinuationDiagnostic(
@@ -112,7 +115,22 @@ public sealed record GameControllerContinuationState(
     uint? BlueScore = null,
     uint? YellowScore = null,
     float? PlacementX = null,
-    float? PlacementY = null);
+    float? PlacementY = null,
+    [property: JsonIgnore] string? SelectedTrackerUuid = null,
+    [property: JsonIgnore] string? SelectedTrackerSourceName = null,
+    [property: JsonIgnore] string? CommandForTeam = null,
+    [property: JsonIgnore] string? PhaseForTeam = null,
+    [property: JsonIgnore] bool? BlueTeamOnPositiveHalf = null);
+
+internal sealed record PenaltyPlacementTrackerBallSample(
+    string? SourceName,
+    string? Uuid,
+    uint? FrameNumber,
+    double? TimestampSeconds,
+    float? X,
+    float? Y,
+    DateTimeOffset ReceivedAtUtc,
+    float? Visibility);
 
 public sealed record RefereeStateLossEvent(RefereeCommandSnapshot Snapshot)
 {
@@ -154,6 +172,9 @@ public interface IGameControllerControlClient
 
     Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken cancellationToken);
 
+    Task<GameControllerContinuationState?> ReadSettledContinuationStateAsync(CancellationToken cancellationToken) =>
+        ReadContinuationStateAsync(cancellationToken);
+
     Task SendContinueActionAsync(
         GameControllerContinueAction action,
         CancellationToken cancellationToken);
@@ -183,6 +204,9 @@ public sealed class RefereeDriverFixture
 
     public Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken cancellationToken) =>
         controlClient.ReadContinuationStateAsync(cancellationToken);
+
+    internal Task<GameControllerContinuationState?> ReadSettledContinuationStateAsync(CancellationToken cancellationToken) =>
+        controlClient.ReadSettledContinuationStateAsync(cancellationToken);
 
     public async Task<RefereeCommandSnapshot> DriveToActiveAsync(
         CancellationToken cancellationToken,

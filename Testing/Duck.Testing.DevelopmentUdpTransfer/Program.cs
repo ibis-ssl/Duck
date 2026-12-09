@@ -2,7 +2,10 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using Duck.Testing.DevelopmentUdpTransfer;
+
+const string trackerSenderEvidencePath = "/tmp/duck-tracker-relay-sender.txt";
 
 if (!OperatingSystem.IsLinux())
     throw new PlatformNotSupportedException("The container entry point requires Linux.");
@@ -42,6 +45,48 @@ if (args.Length is 2 or 4 or 6 && args[0] == "--send-simulator-control" &&
     using var sender = new UdpClient(AddressFamily.InterNetwork);
     await sender.SendAsync(datagram, new IPEndPoint(IPAddress.Loopback, 10300));
     return 0;
+}
+
+if (args is ["--observe-tracker-evidence"])
+{
+    var trackerInterface = NetworkInterface.GetAllNetworkInterfaces().Single(nic => nic.Name == "eth0");
+    var trackerInterfaceAddress = trackerInterface.GetIPProperties().UnicastAddresses
+        .Select(address => address.Address)
+        .First(address => address.AddressFamily == AddressFamily.InterNetwork);
+    using var observer = UdpTransfer.ListenMulticast(UdpTransfer.Tracker, trackerInterfaceAddress, UdpTransfer.Tracker.Address);
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+    try
+    {
+        var datagram = await observer.ReceiveAsync(timeout.Token);
+        var receivedAtUtc = DateTimeOffset.UtcNow;
+        var sender = datagram.RemoteEndPoint.ToString();
+        var expectedSender = File.Exists(trackerSenderEvidencePath)
+            ? File.ReadAllText(trackerSenderEvidencePath)
+            : null;
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            datagramBase64 = Convert.ToBase64String(datagram.Buffer),
+            receivedAtUtc,
+            receiver = UdpTransfer.Tracker.ToString(),
+            sender,
+            expectedSender,
+        }));
+        return 0;
+    }
+    catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+    {
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            datagramBase64 = (string?)null,
+            receivedAtUtc = (DateTimeOffset?)null,
+            receiver = UdpTransfer.Tracker.ToString(),
+            sender = (string?)null,
+            expectedSender = File.Exists(trackerSenderEvidencePath)
+                ? File.ReadAllText(trackerSenderEvidencePath)
+                : null,
+        }));
+        return 0;
+    }
 }
 
 IPEndPoint? probeEndpoint = args is ["--observe", var kind] ? kind switch
@@ -90,10 +135,18 @@ using var visionInput = UdpTransfer.ListenMulticast(UdpTransfer.Vision, eth0Addr
 using var visionOutput = new UdpClient(AddressFamily.InterNetwork);
 using var trackerInput = new UdpClient(new IPEndPoint(IPAddress.Any, UdpTransfer.LinuxTrackerTransportPort));
 using var trackerOutput = UdpTransfer.SendMulticast(eth0Address);
+File.Delete(trackerSenderEvidencePath);
 var visionDestination = new IPEndPoint(windowsAddress, UdpTransfer.WindowsVisionTransportPort);
 Console.WriteLine($"Listening for Vision on eth0 ({eth0Address}) and Tracker on UDP {UdpTransfer.LinuxTrackerTransportPort}.");
 await UdpTransfer.RunAsync(
     visionInput, visionOutput, () => visionDestination,
     trackerInput, trackerOutput, () => UdpTransfer.Tracker,
-    stream => Console.WriteLine($"Sent first {stream} datagram."), stopping.Token);
+    stream => Console.WriteLine($"Sent first {stream} datagram."), stopping.Token,
+    localEndPoint =>
+    {
+        var sender = UdpTransfer.GetTrackerSenderEndpoint(eth0Address, localEndPoint);
+        var temporaryPath = trackerSenderEvidencePath + ".tmp";
+        File.WriteAllText(temporaryPath, sender.ToString());
+        File.Move(temporaryPath, trackerSenderEvidencePath, overwrite: true);
+    });
 return 0;

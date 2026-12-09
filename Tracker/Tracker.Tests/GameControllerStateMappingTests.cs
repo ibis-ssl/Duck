@@ -103,6 +103,22 @@ public sealed class GameControllerStateMappingTests
     }
 
     [Fact]
+    public async Task ReadsConfiguredTrackerUuidAndItsReportedSourceName()
+    {
+        using var socket = new OneOutputSocket(
+            """{"gcState":{"continueActions":[],"trackers":{"tracker-a":"source-a","tracker-b":"source-b"}}}""",
+            """{"config":{"activeTrackerSource":"tracker-b"}}""",
+            """{"matchState":{"command":{"type":"STOP","forTeam":"UNKNOWN"},"gameState":{"type":"STOP"},"stage":"NORMAL_FIRST_HALF"}}""");
+
+        var observed = await CreateClient(socket).ReadContinuationStateAsync(CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.NotNull(observed);
+        Assert.Equal("tracker-b", observed.SelectedTrackerUuid);
+        Assert.Equal("source-b", observed.SelectedTrackerSourceName);
+    }
+
+    [Fact]
     public async Task PinnedControllerFixtureAcceptsItsYellowKickoffOffer()
     {
         var fixturePath = Path.Combine(AppContext.BaseDirectory, "Fixtures", "match", "state-store-initial.json.stream");

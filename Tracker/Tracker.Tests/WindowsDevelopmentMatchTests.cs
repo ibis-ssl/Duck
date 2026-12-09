@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Security.Cryptography;
 using Aspire.Hosting;
 using Duck.Testing.AppHost;
+using Duck.Testing.DevelopmentUdpTransfer;
 using Duck.Testing.Diagnostics;
 using Duck.Testing.RefereeDriver;
 using Google.Protobuf;
@@ -23,6 +24,7 @@ public sealed class WindowsDevelopmentMatchTests
         {
             WindowsDevelopmentMatchInputs.PrepareFixture(output.FullName, root, "crane", 60);
             var actual = File.ReadAllText(Path.Combine(output.FullName, "ssl-game-controller.yaml"));
+            Assert.Equal(1d, WindowsDevelopmentMatchInputs.ReadBallPlacementRequiredDistanceMeters(output.FullName));
             Assert.Contains("half-duration: 60s", actual);
             Assert.Contains("half-duration: 30s", actual);
             Assert.DoesNotContain("half-duration: 45s", actual);
@@ -30,6 +32,123 @@ public sealed class WindowsDevelopmentMatchTests
             Assert.Throws<ArgumentOutOfRangeException>(() => WindowsDevelopmentMatchInputs.PrepareFixture(output.FullName, root, "crane", 149));
         }
         finally { output.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task TrackerEvidenceReaderPreservesReceiverAndDatagramReceiveTime()
+    {
+        var receivedAt = DateTimeOffset.UtcNow;
+        var datagram = new byte[] { 1, 2, 3, 4 };
+        string[]? observedArguments = null;
+        var udp = new ComposeMatchUdp((_, arguments) =>
+        {
+            observedArguments = arguments;
+            return Task.FromResult(JsonSerializer.Serialize(new
+            {
+                datagramBase64 = Convert.ToBase64String(datagram),
+                receivedAtUtc = receivedAt,
+                receiver = "224.5.23.2:11010",
+                sender = "172.18.0.3:40881",
+                expectedSender = "172.18.0.3:40881",
+            }));
+        });
+
+        var sample = await udp.ObserveTrackerEvidenceAsync(CancellationToken.None);
+
+        Assert.NotNull(observedArguments);
+        Assert.Equal("--observe-tracker-evidence", observedArguments![^1]);
+        Assert.Equal(datagram, sample.Datagram);
+        Assert.Equal(receivedAt, sample.ReceivedAtUtc);
+        Assert.Equal("224.5.23.2:11010", sample.Receiver);
+        Assert.Equal("172.18.0.3:40881", sample.Sender);
+    }
+
+    [Fact]
+    public async Task TrackerEvidenceReaderRejectsAnUnownedReceiver()
+    {
+        var udp = new ComposeMatchUdp((_, _) => Task.FromResult(JsonSerializer.Serialize(new
+        {
+            datagramBase64 = Convert.ToBase64String(new byte[] { 1 }),
+            receivedAtUtc = DateTimeOffset.UtcNow,
+            receiver = "224.5.23.9:11010",
+            sender = "172.18.0.3:40881",
+        })));
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => udp.ObserveTrackerEvidenceAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task TrackerEvidenceReaderRejectsUnownedSenderEvenWhenReceiverIsOwned()
+    {
+        var udp = new ComposeMatchUdp((_, _) => Task.FromResult(JsonSerializer.Serialize(new
+        {
+            datagramBase64 = Convert.ToBase64String(new byte[] { 1 }),
+            receivedAtUtc = DateTimeOffset.UtcNow,
+            receiver = "224.5.23.2:11010",
+            sender = "172.18.0.9:40881",
+            expectedSender = "172.18.0.3:40881",
+        })));
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => udp.ObserveTrackerEvidenceAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task TrackerEvidenceReaderRejectsEvidenceWithoutSender()
+    {
+        var udp = new ComposeMatchUdp((_, _) => Task.FromResult(JsonSerializer.Serialize(new
+        {
+            datagramBase64 = Convert.ToBase64String(new byte[] { 1 }),
+            receivedAtUtc = DateTimeOffset.UtcNow,
+            receiver = "224.5.23.2:11010",
+        })));
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => udp.ObserveTrackerEvidenceAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public void TrackerRelaySenderEndpointUsesTheLiveSocketPortAndSelectedInterface()
+    {
+        var endpoint = UdpTransfer.GetTrackerSenderEndpoint(
+            System.Net.IPAddress.Parse("172.18.0.3"),
+            new System.Net.IPEndPoint(System.Net.IPAddress.Any, 40881));
+
+        Assert.Equal("172.18.0.3:40881", endpoint.ToString());
+        Assert.Throws<InvalidOperationException>(() => UdpTransfer.GetTrackerSenderEndpoint(
+            System.Net.IPAddress.Any, new System.Net.IPEndPoint(System.Net.IPAddress.Any, 40881)));
+        Assert.Throws<InvalidOperationException>(() => UdpTransfer.GetTrackerSenderEndpoint(
+            System.Net.IPAddress.Parse("172.18.0.3"), new System.Net.IPEndPoint(System.Net.IPAddress.Any, 0)));
+    }
+
+    [Theory]
+    [InlineData("valid", true)]
+    [InlineData("missing_x", false)]
+    [InlineData("missing_y", false)]
+    [InlineData("nonfinite_x", false)]
+    [InlineData("nonfinite_y", false)]
+    [InlineData("missing_visibility", false)]
+    [InlineData("zero_visibility", false)]
+    [InlineData("nonfinite_visibility", false)]
+    public void WindowsPenaltyTrackerParserRequiresPresentFiniteCoordinatesAndVisibleBall(string kind, bool accepted)
+    {
+        var position = new Vector3 { X = 2, Y = 3, Z = 0 };
+        var ball = new TrackedBall { Pos = position };
+        if (kind is "valid" or "missing_x" or "missing_y") ball.Visibility = 1;
+        if (kind == "missing_x") position.ClearX();
+        if (kind == "missing_y") position.ClearY();
+        if (kind == "nonfinite_x") position.X = float.NaN;
+        if (kind == "nonfinite_y") position.Y = float.PositiveInfinity;
+        if (kind == "zero_visibility") ball.Visibility = 0;
+        if (kind == "nonfinite_visibility") ball.Visibility = float.NaN;
+        var tracker = new TrackerWrapperPacket
+        {
+            SourceName = "ibis",
+            Uuid = "ibis",
+            TrackedFrame = new TrackedFrame { FrameNumber = 4, Timestamp = 1000, Balls = { ball } },
+        };
+
+        var sample = WindowsDevelopmentMatch.ParseLinuxPenaltyTrackerBall(tracker, DateTimeOffset.FromUnixTimeSeconds(1000));
+
+        Assert.Equal(accepted, sample is not null);
     }
 
     private const string SimulatorReference = "ghcr.io/ibis-ssl/framework-simulatorcli:a52b6bd";
@@ -441,7 +560,8 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.False(Launcher.Options.Parse(["--play-match", "--no-official-ball-placement"]).OfficialBallPlacement);
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--no-official-ball-placement"]));
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--official-ball-placement", "--no-official-ball-placement"]));
-        Assert.Equal(new BallPlacementModes(true, true), BallPlacementModes.ExistingHost);
+        Assert.Equal(new BallPlacementModes(true, true, true), BallPlacementModes.ExistingHost);
+        Assert.Equal(new BallPlacementModes(true, false, true), BallPlacementModes.WindowsDefault);
     }
 
     [Theory]

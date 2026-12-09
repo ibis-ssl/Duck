@@ -1080,10 +1080,12 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         var healthEndpoint = ((IResourceWithEndpoints)duck.Resource).GetEndpoint("vision-health");
         builder.Services.AddHostedService(services => new WindowsDevelopmentMatch(
             stack, gameControllerEndpoint, duck.Resource.Name, healthEndpoint,
-            windowsMatchDirectory, windowsMatchSourceCommit!, craneTeamName, preflight,
+            windowsMatchDirectory, windowsMatchSourceCommit!, craneTeamName,
+            WindowsDevelopmentMatchInputs.ReadBallPlacementRequiredDistanceMeters(windowsMatchDirectory), preflight,
             new BallPlacementModes(
                 builder.Configuration.GetValue("Testing:WindowsMatch:GoalCenterPlacement", BallPlacementModes.WindowsDefault.GoalCenter),
-                builder.Configuration.GetValue("Testing:WindowsMatch:OfficialBallPlacement", BallPlacementModes.WindowsDefault.OfficialPlacement)),
+                builder.Configuration.GetValue("Testing:WindowsMatch:OfficialBallPlacement", BallPlacementModes.WindowsDefault.OfficialPlacement),
+                builder.Configuration.GetValue("Testing:WindowsMatch:PenaltySetup", BallPlacementModes.WindowsDefault.PenaltySetup)),
             services.GetRequiredService<ResourceNotificationService>(),
             services.GetRequiredService<IHostApplicationLifetime>(),
             services.GetRequiredService<ILogger<WindowsDevelopmentMatch>>()));

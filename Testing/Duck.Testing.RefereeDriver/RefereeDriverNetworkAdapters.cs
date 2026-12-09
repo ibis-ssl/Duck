@@ -124,6 +124,9 @@ public interface IGameControllerWebSocketTransport
     Task<GameControllerContinuationState?> ReadContinuationStateAsync(
         Uri endpoint, CancellationToken cancellationToken);
 
+    Task<GameControllerContinuationState?> ReadSettledContinuationStateAsync(
+        Uri endpoint, CancellationToken cancellationToken) => ReadContinuationStateAsync(endpoint, cancellationToken);
+
     Task<bool?> ReadAutoContinueAsync(Uri endpoint, CancellationToken cancellationToken) =>
         Task.FromResult<bool?>(null);
 
@@ -142,7 +145,17 @@ public static class GameControllerWebSocketTransportOperations
         Func<Uri, CancellationToken, Task<WebSocket>> connect,
         Uri endpoint,
         CancellationToken cancellationToken) =>
-        new GameControllerStateClient(endpoint, connect).ReadContinuationStateAsync(cancellationToken);
+        ReadContinuationStateAsync(connect, endpoint, cancellationToken, TimeSpan.Zero);
+
+    internal static Task<GameControllerContinuationState?> ReadContinuationStateAsync(
+        Func<Uri, CancellationToken, Task<WebSocket>> connect,
+        Uri endpoint,
+        CancellationToken cancellationToken,
+        TimeSpan continuationQuietWindow) =>
+        new GameControllerStateClient(endpoint, connect, new GameControllerStateReadOptions
+        {
+            ContinuationQuietWindow = continuationQuietWindow,
+        }).ReadContinuationStateAsync(cancellationToken);
 
     public static async Task SendJsonAsync(
         Func<Uri, CancellationToken, Task<WebSocket>> connect,
@@ -342,6 +355,9 @@ public sealed class GameControllerWebSocketControlClient : IGameControllerContro
     public Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken cancellationToken) =>
         transport.ReadContinuationStateAsync(endpoint, cancellationToken);
 
+    public Task<GameControllerContinuationState?> ReadSettledContinuationStateAsync(CancellationToken cancellationToken) =>
+        transport.ReadSettledContinuationStateAsync(endpoint, cancellationToken);
+
     public Task SendYellowTeamNameAsync(string teamName, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(teamName);
@@ -392,6 +408,11 @@ public sealed class GameControllerWebSocketControlClient : IGameControllerContro
 
     private sealed class ClientWebSocketJsonTransport : IGameControllerWebSocketTransport
     {
+        // GC's engine tick is 25 ms; two ticks provide a bounded chance to receive a
+        // queued gcState update after the paired matchState. This is a settling heuristic,
+        // not a shared revision or an atomic snapshot guarantee.
+        private static readonly TimeSpan ContinuationQuietWindow = GameControllerStateClient.SettledContinuationQuietWindow;
+
         public Task SendJsonAsync(
             Uri endpoint,
             string json,
@@ -405,6 +426,11 @@ public sealed class GameControllerWebSocketControlClient : IGameControllerContro
             Uri endpoint, CancellationToken cancellationToken) =>
             GameControllerWebSocketTransportOperations.ReadContinuationStateAsync(
                 ConnectAsync, endpoint, cancellationToken);
+
+        public Task<GameControllerContinuationState?> ReadSettledContinuationStateAsync(
+            Uri endpoint, CancellationToken cancellationToken) =>
+            GameControllerWebSocketTransportOperations.ReadContinuationStateAsync(
+                ConnectAsync, endpoint, cancellationToken, ContinuationQuietWindow);
 
         public Task<bool> SendConfigDeltaAndWaitForAutoContinueAsync(
             Uri endpoint, string json, bool expectedAutoContinue, CancellationToken cancellationToken) =>

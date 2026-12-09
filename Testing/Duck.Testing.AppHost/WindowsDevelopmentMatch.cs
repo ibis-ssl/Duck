@@ -9,6 +9,7 @@ using System.Text.RegularExpressions;
 using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
 using Duck.Testing.RefereeDriver;
+using Google.Protobuf;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Tracker.RuntimeHost;
@@ -24,6 +25,7 @@ internal sealed class WindowsDevelopmentMatch(
     string resultDirectory,
     string sourceCommit,
     string yellowTeam,
+    double penaltyPlacementRequiredDistanceMeters,
     WindowsMatchPreflight preflight,
     BallPlacementModes placementModes,
     ResourceNotificationService notifications,
@@ -168,7 +170,14 @@ internal sealed class WindowsDevelopmentMatch(
                 token => IsCurrentPlacementTargetAsync(placementTarget, imageEvidence, token),
                 (x, y, token) => SendPinnedSimulatorControlAsync(placementTarget, BallPlacementFixtureCore.CreateBallPlacementCommand(x, y), token),
                 (_, _) => throw new InvalidOperationException("Initial setup belongs to the Windows startup path."),
-                placementTarget.Simulator.ContainerId, stack.RunId, initial.Udp, placementModes, includeOtherFixtures: false, freshBeforeDispatch: observation.WaitForNextAsync);
+                placementTarget.Simulator.ContainerId, stack.RunId, initial.Udp, placementModes,
+                includeOtherFixtures: false, freshBeforeDispatch: observation.WaitForNextAsync,
+                freshPenaltyTrackerBall: token => ReadLinuxPenaltyTrackerBallAsync(udp, token),
+                penaltyPlacementRequiredDistanceMeters: penaltyPlacementRequiredDistanceMeters,
+                initialTrackerFrameNumber: firstTracker!.FrameNumber,
+                initialTrackerTimestampSeconds: firstTracker.Timestamp,
+                freshPenaltyBeforeDispatch: observation.WaitForNextWithContinuationAsync);
+
             goalObservation = new WindowsGoalPlacementObservation(initial.Udp);
             stage = "match";
             logger.LogInformation("Windows match is in play and the stage clock is advancing.");
@@ -443,6 +452,36 @@ internal sealed class WindowsDevelopmentMatch(
         if (tracker.SourceName != "ibis" || tracker.Uuid != "ibis" || tracker.TrackedFrame is null)
             throw new InvalidDataException("The owned Linux namespace did not receive the standard Duck Tracker frame.");
         return new(tracker.SourceName, tracker.Uuid, tracker.TrackedFrame.FrameNumber, tracker.TrackedFrame.Timestamp);
+    }
+
+    private static async Task<PenaltyPlacementTrackerBallSample?> ReadLinuxPenaltyTrackerBallAsync(
+        ComposeMatchUdp udp, CancellationToken token)
+    {
+        WindowsMatchTrackerDatagram received;
+        TrackerWrapperPacket tracker;
+        try
+        {
+            received = await udp.ObserveTrackerEvidenceAsync(token);
+            tracker = TrackerWrapperPacket.Parser.ParseFrom(received.Datagram);
+        }
+        catch (Exception exception) when (exception is InvalidDataException or FormatException or JsonException or InvalidProtocolBufferException)
+        {
+            return null;
+        }
+        return ParseLinuxPenaltyTrackerBall(tracker, received.ReceivedAtUtc);
+    }
+
+    internal static PenaltyPlacementTrackerBallSample? ParseLinuxPenaltyTrackerBall(
+        TrackerWrapperPacket tracker, DateTimeOffset receivedAtUtc)
+    {
+        var frame = tracker.TrackedFrame;
+        var primaryBall = frame?.Balls.FirstOrDefault();
+        if (frame is null || primaryBall?.Pos is not { HasX: true, HasY: true } position ||
+            !float.IsFinite(position.X) || !float.IsFinite(position.Y) ||
+            !primaryBall.HasVisibility || !float.IsFinite(primaryBall.Visibility) || primaryBall.Visibility <= 0)
+            return null;
+        return new(tracker.SourceName, tracker.Uuid, frame.FrameNumber, frame.Timestamp,
+            position.X, position.Y, receivedAtUtc, primaryBall.Visibility);
     }
 
     private static async Task<WindowsMatchVisionSample> ReadLinuxVisionAsync(ComposeMatchUdp udp, CancellationToken token)
@@ -1050,6 +1089,13 @@ internal sealed class RecordingGameControllerControlClient(
         return state;
     }
 
+    public async Task<GameControllerContinuationState?> ReadSettledContinuationStateAsync(CancellationToken cancellationToken)
+    {
+        var state = await inner.ReadSettledContinuationStateAsync(cancellationToken);
+        diagnostics.RecordControllerState(state);
+        return state;
+    }
+
     public async Task SendContinueActionAsync(GameControllerContinueAction action, CancellationToken cancellationToken)
     {
         var evidence = diagnostics.BeginAction(action);
@@ -1100,9 +1146,42 @@ internal sealed class ComposeMatchUdp(Func<CancellationToken, string[], Task<str
     internal async Task<byte[]> ObserveAsync(string stream, CancellationToken token) =>
         Convert.FromBase64String(await compose(token, [.. TransferExecutable, "--observe", stream]));
 
+    internal async Task<WindowsMatchTrackerDatagram> ObserveTrackerEvidenceAsync(CancellationToken token)
+    {
+        using var json = JsonDocument.Parse(await compose(token, [.. TransferExecutable, "--observe-tracker-evidence"]));
+        var root = json.RootElement;
+        var receiver = root.TryGetProperty("receiver", out var receiverValue) &&
+            receiverValue.ValueKind == JsonValueKind.String ? receiverValue.GetString() : null;
+        var sender = root.TryGetProperty("sender", out var senderValue) &&
+            senderValue.ValueKind == JsonValueKind.String ? senderValue.GetString() : null;
+        var expectedSender = root.TryGetProperty("expectedSender", out var expectedSenderValue) &&
+            expectedSenderValue.ValueKind == JsonValueKind.String ? expectedSenderValue.GetString() : null;
+        IPEndPoint? senderEndpoint = null;
+        IPEndPoint? expectedSenderEndpoint = null;
+        var senderMatchesRelay = IPEndPoint.TryParse(sender ?? string.Empty, out senderEndpoint) &&
+            IPEndPoint.TryParse(expectedSender ?? string.Empty, out expectedSenderEndpoint) &&
+            senderEndpoint!.Equals(expectedSenderEndpoint);
+        if (receiver != UdpTransfer.Tracker.ToString() ||
+            !senderMatchesRelay ||
+            !root.TryGetProperty("datagramBase64", out var payloadValue) ||
+            payloadValue.ValueKind != JsonValueKind.String ||
+            !root.TryGetProperty("receivedAtUtc", out var receivedAtValue) ||
+            !receivedAtValue.TryGetDateTimeOffset(out var receivedAtUtc))
+            throw new InvalidDataException("The owned Tracker relay returned incomplete source or receive-time evidence.");
+        return new(Convert.FromBase64String(payloadValue.GetString()!), receivedAtUtc, receiver,
+            senderEndpoint!.ToString(), expectedSenderEndpoint!.ToString());
+    }
+
     internal Task SendSimulatorControlAsync(byte[] datagram, CancellationToken token) =>
         compose(token, [.. TransferExecutable, "--send-simulator-control", Convert.ToBase64String(datagram)]);
 }
+
+internal sealed record WindowsMatchTrackerDatagram(
+    byte[] Datagram,
+    DateTimeOffset ReceivedAtUtc,
+    string Receiver,
+    string Sender,
+    string ExpectedSender);
 
 /// <summary>Matches the owned controller API against fresh, actual referee packets from its shared Linux namespace.</summary>
 internal sealed class ComposeRefereeObservation(
@@ -1110,10 +1189,53 @@ internal sealed class ComposeRefereeObservation(
     GameControllerStateClient api,
     string yellowTeam) : IRefereeLifecycleObservationSource
 {
+    private static readonly TimeSpan PenaltyFinalObservationTimeout = TimeSpan.FromSeconds(1);
     private long sequence;
     private ulong? previousPacketTimestamp;
 
-    public async Task<RefereeLifecycleObservation> WaitForNextAsync(
+    public Task<RefereeLifecycleObservation> WaitForNextAsync(
+        long previousRequestSequence, CancellationToken cancellationToken) =>
+        WaitForNextOrdinaryAsync(previousRequestSequence, cancellationToken);
+
+    public async Task<RefereeLifecycleObservation?> WaitForNextWithContinuationAsync(
+        long previousRequestSequence, CancellationToken cancellationToken)
+    {
+        using var deadline = new CancellationTokenSource(PenaltyFinalObservationTimeout);
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        try
+        {
+            // One owned UDP sample brackets the single settled WebSocket read. The
+            // post-read sample is authoritative for the request key if GC advanced while
+            // emitting gcState/config/matchState.
+            var before = await referee.WaitForChangeAsync(null, operation.Token);
+            if (!IsCurrentOwnedRefereeSample(before, previousPacketTimestamp))
+                return null;
+
+            var continuation = await api.ReadSettledPenaltyContinuationStateAsync(operation.Token);
+            if (continuation is null)
+                return null;
+
+            var latest = await referee.WaitForChangeAsync(null, operation.Token);
+            if (!IsCurrentOwnedRefereeSample(latest, before.PacketTimestamp))
+                return null;
+            if (!SamePenaltyRequestSample(before, latest))
+                return null;
+
+            var latestTimestamp = latest.PacketTimestamp!.Value;
+            previousPacketTimestamp = latestTimestamp;
+            sequence = checked(Math.Max(sequence, previousRequestSequence) + 1);
+            var state = ToMatchSnapshot(continuation);
+            return new(sequence, latest, state.Command.ToString(), state.Phase.ToString(), state.Stage,
+                state.StageTimeLeft, state, continuation);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return null;
+        }
+    }
+
+    private async Task<RefereeLifecycleObservation> WaitForNextOrdinaryAsync(
         long previousRequestSequence, CancellationToken cancellationToken)
     {
         while (true)
@@ -1135,4 +1257,26 @@ internal sealed class ComposeRefereeObservation(
             await Task.Delay(100, cancellationToken);
         }
     }
+
+    private bool IsCurrentOwnedRefereeSample(RefereeCommandSnapshot udp, ulong? minimumPacketTimestamp) =>
+        udp.YellowTeamName == yellowTeam && udp.PacketTimestamp is { } timestamp &&
+        (previousPacketTimestamp is not { } previous || timestamp > previous) &&
+        (minimumPacketTimestamp is not { } minimum || timestamp >= minimum);
+
+    private static bool SamePenaltyRequestSample(RefereeCommandSnapshot before, RefereeCommandSnapshot after) =>
+        before.Command == after.Command && before.CommandCounter == after.CommandCounter &&
+        before.YellowTeamName == after.YellowTeamName && before.Stage == after.Stage &&
+        before.BlueScore == after.BlueScore && before.YellowScore == after.YellowScore &&
+        before.NextCommand == after.NextCommand &&
+        before.DesignatedPositionX == after.DesignatedPositionX &&
+        before.DesignatedPositionY == after.DesignatedPositionY;
+
+    private static GameControllerMatchSnapshot ToMatchSnapshot(GameControllerContinuationState state) =>
+        new(Enum.TryParse<GameControllerCommandKind>(state.Command, true, out var command)
+                ? command : GameControllerCommandKind.Unknown,
+            Enum.TryParse<GameControllerMatchPhase>(state.Phase, true, out var phase)
+                ? phase : GameControllerMatchPhase.Unknown,
+            state.Stage, state.StageTimeLeft, state.NextCommand, state.NextCommandForTeam,
+            state.BlueScore, state.YellowScore, state.PlacementX, state.PlacementY,
+            state.CommandForTeam, state.PhaseForTeam, state.BlueTeamOnPositiveHalf);
 }
