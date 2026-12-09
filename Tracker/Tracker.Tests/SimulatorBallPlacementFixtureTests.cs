@@ -289,6 +289,8 @@ public sealed class SimulatorBallPlacementFixtureTests
             "position" => PenaltyRequest(12, 130, "BLUE", -2.0f, 0),
             "distance" => (udp with { PacketTimestamp = 130 }, api,
                 blocked with { ContinueActions = [new("NEXT_COMMAND", "BLUE", "READY_AUTO", false, [])] }),
+            "additional_blocker" => (udp with { PacketTimestamp = 130 }, api,
+                WithPenaltyIssues(blocked, ["Ball is 6.84 m (>1.00 m) away from placement pos", "Robots too close to ball: 3 YELLOW"])),
             _ => throw new ArgumentOutOfRangeException(nameof(change)),
         };
         var fixture = WindowsPenaltyFixture(sender, new SequenceControlClient(blocked, freshState),
