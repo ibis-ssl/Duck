@@ -113,7 +113,7 @@ static class Launcher
             var artifactDirectory = Path.Combine(root, "artifacts", "duck-simulation", stackId);
             var launchId = $"{DateTime.UtcNow:yyyyMMddTHHmmssfffZ}-{Guid.NewGuid():N}";
             var gitEnvironment = CreateRestrictedGitEnvironment();
-            var protoPreflight = options.PrepareMissing || options.DockerMatch
+            var protoPreflight = options.PlayMatch || options.PrepareMissing || options.DockerMatch
                 ? await InspectProtoPreparationReadOnlyPlanAsync(root, gitEnvironment)
                 : null;
             var sourceCommit = options.RequiresCleanCheckout
@@ -225,6 +225,12 @@ static class Launcher
                         CaptureAsync(docker, DockerInvocationPrefix(pinnedDockerConfig, FixedMatchDocker.DockerContext, arguments), root,
                             freshCacheWorkspace?.ProcessEnvironment));
                 }
+            }
+            else if (options.PlayMatch)
+            {
+                await PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment, prepareMissing: true,
+                    fetchMissing: FetchProtoStoreAsync, approvedTargets: protoPreflight!.MissingStores,
+                    approvedLocalWorkingCopies: protoPreflight.LocalWorkingCopies);
             }
             else
                 await PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment);
