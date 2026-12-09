@@ -893,12 +893,12 @@ internal class BallPlacementFixtureCore(
             !issues.Any(issue => issue.Contains("away from placement pos", StringComparison.OrdinalIgnoreCase)))
             return false;
 
-        issueKinds = issues.Select(GetPenaltyContinuationIssueKind)
+        issueKinds = issues.Select(NormalizePenaltyContinuationIssue)
             .OrderBy(kind => kind, StringComparer.Ordinal).ToArray();
         return issueKinds.Contains("ball-away-from-placement-pos", StringComparer.Ordinal);
     }
 
-    private static string GetPenaltyContinuationIssueKind(string issue)
+    internal static string NormalizePenaltyContinuationIssue(string issue)
     {
         var normalized = ContinuationIssueMeasurement.Replace(issue, "#").Trim().ToLowerInvariant();
         normalized = Regex.Replace(normalized, @"\s+", " ", RegexOptions.CultureInvariant);

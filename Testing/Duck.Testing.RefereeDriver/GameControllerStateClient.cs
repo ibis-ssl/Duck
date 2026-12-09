@@ -108,7 +108,9 @@ internal sealed class GameControllerStateClient
 
     /// <summary>読取開始からの単調経過で期限到達と時計逆行を拒否し、遅い正常応答も成功にしない。</summary>
     /// <summary>Reads current match state and the controller's explicitly offered continue actions.</summary>
-    internal async Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken cancellationToken)
+    internal async Task<GameControllerContinuationState?> ReadContinuationStateAsync(
+        CancellationToken cancellationToken,
+        Action<GameControllerContinuationState?>? observeIntermediateState = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (options.MaximumMessageBytes <= 0 || options.Timeout <= TimeSpan.Zero ||
@@ -188,6 +190,9 @@ internal sealed class GameControllerStateClient
                     config.ValueKind == JsonValueKind.Object)
                     selectedTrackerUuid = ReadString(config, "activeTrackerSource");
 
+                if (observeIntermediateState is not null && match is not null && actions is not null)
+                    observeIntermediateState(CreateContinuationState(match, actions, selectedTrackerUuid, trackerSources));
+
                 if (match is not null && actions is not null)
                 {
                     operation.Token.ThrowIfCancellationRequested();
@@ -228,6 +233,92 @@ internal sealed class GameControllerStateClient
         new GameControllerStateClient(endpoint, connect,
             options with { ContinuationQuietWindow = SettledContinuationQuietWindow }, clock)
             .ReadContinuationStateAsync(cancellationToken);
+
+    /// <summary>Reads the same finite settled window and vetoes any observed PK safety-state drift within it.</summary>
+    internal async Task<GameControllerContinuationState?> ReadSettledPenaltyContinuationStateAsync(
+        CancellationToken cancellationToken)
+    {
+        var history = new PenaltySafetyStateHistory();
+        var state = await new GameControllerStateClient(endpoint, connect,
+                options with { ContinuationQuietWindow = SettledContinuationQuietWindow }, clock)
+            .ReadContinuationStateAsync(cancellationToken, history.Observe).ConfigureAwait(false);
+        return history.IsStable ? state : null;
+    }
+
+    private sealed class PenaltySafetyStateHistory
+    {
+        private string? initialSignature;
+        private bool sawInitialSignature;
+        private bool changedOrUnknown;
+
+        internal bool IsStable => sawInitialSignature && !changedOrUnknown;
+
+        internal void Observe(GameControllerContinuationState? state)
+        {
+            var signature = state is null ? null : CreatePenaltySafetySignature(state);
+            if (signature is null)
+            {
+                changedOrUnknown = true;
+                return;
+            }
+
+            if (!sawInitialSignature)
+            {
+                initialSignature = signature;
+                sawInitialSignature = true;
+                return;
+            }
+
+            if (!StringComparer.Ordinal.Equals(initialSignature, signature))
+                changedOrUnknown = true;
+        }
+
+        private static string? CreatePenaltySafetySignature(GameControllerContinuationState state)
+        {
+            if (state.Command != nameof(GameControllerCommandKind.Stop) ||
+                state.Phase != nameof(GameControllerMatchPhase.Stop) ||
+                state.Stage is not ("NORMAL_FIRST_HALF" or "NORMAL_SECOND_HALF") ||
+                state.NextCommand != "PENALTY" || state.NextCommandForTeam is not ("BLUE" or "YELLOW") ||
+                state.BlueScore is not { } blueScore || state.YellowScore is not { } yellowScore ||
+                state.PlacementX is not { } x || state.PlacementY is not { } y ||
+                !float.IsFinite(x) || !float.IsFinite(y) ||
+                state.CommandForTeam is not (null or "UNKNOWN") ||
+                state.PhaseForTeam is not (null or "UNKNOWN") ||
+                string.IsNullOrWhiteSpace(state.SelectedTrackerUuid) ||
+                string.IsNullOrWhiteSpace(state.SelectedTrackerSourceName))
+                return null;
+
+            var matchingActions = state.ContinueActions.Where(action =>
+                action.Type == "NEXT_COMMAND" && action.ForTeam == state.NextCommandForTeam).ToArray();
+            if (matchingActions.Length != 1 || matchingActions[0] is not
+                { State: "BLOCKED", HasContinuationIssues: true, ContinuationIssues: { } issues } ||
+                !issues.Any(issue => issue.Contains("away from placement pos", StringComparison.OrdinalIgnoreCase)))
+                return null;
+
+            var issueKinds = issues.Select(BallPlacementFixtureCore.NormalizePenaltyContinuationIssue)
+                .OrderBy(issue => issue, StringComparer.Ordinal).ToArray();
+            var fields = new List<string>
+            {
+                state.Command,
+                state.Phase,
+                state.Stage,
+                state.NextCommand,
+                state.NextCommandForTeam,
+                state.CommandForTeam ?? "UNKNOWN",
+                state.PhaseForTeam ?? "UNKNOWN",
+                blueScore.ToString(CultureInfo.InvariantCulture),
+                yellowScore.ToString(CultureInfo.InvariantCulture),
+                x.ToString("R", CultureInfo.InvariantCulture),
+                y.ToString("R", CultureInfo.InvariantCulture),
+                state.SelectedTrackerUuid,
+                state.SelectedTrackerSourceName,
+                matchingActions[0].State,
+                matchingActions[0].HasContinuationIssues ? "1" : "0",
+            };
+            fields.AddRange(issueKinds);
+            return string.Join('\u001f', fields);
+        }
+    }
 
     private static IReadOnlyList<GameControllerContinueActionStatus>? ReadContinueActions(JsonElement gcState)
     {

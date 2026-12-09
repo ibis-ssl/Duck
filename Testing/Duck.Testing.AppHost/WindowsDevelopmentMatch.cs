@@ -1211,7 +1211,7 @@ internal sealed class ComposeRefereeObservation(
             if (!IsCurrentOwnedRefereeSample(before, previousPacketTimestamp))
                 return null;
 
-            var continuation = await api.ReadSettledContinuationStateAsync(operation.Token);
+            var continuation = await api.ReadSettledPenaltyContinuationStateAsync(operation.Token);
             if (continuation is null)
                 return null;
 
