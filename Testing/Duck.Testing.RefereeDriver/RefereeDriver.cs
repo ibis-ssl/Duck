@@ -125,7 +125,8 @@ internal sealed record PenaltyPlacementTrackerBallSample(
     double? TimestampSeconds,
     float? X,
     float? Y,
-    DateTimeOffset ReceivedAtUtc);
+    DateTimeOffset ReceivedAtUtc,
+    float? Visibility);
 
 public sealed record RefereeStateLossEvent(RefereeCommandSnapshot Snapshot)
 {

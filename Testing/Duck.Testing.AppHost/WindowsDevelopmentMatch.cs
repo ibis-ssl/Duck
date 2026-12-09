@@ -467,12 +467,20 @@ internal sealed class WindowsDevelopmentMatch(
         {
             return null;
         }
+        return ParseLinuxPenaltyTrackerBall(tracker, received.ReceivedAtUtc);
+    }
+
+    internal static PenaltyPlacementTrackerBallSample? ParseLinuxPenaltyTrackerBall(
+        TrackerWrapperPacket tracker, DateTimeOffset receivedAtUtc)
+    {
         var frame = tracker.TrackedFrame;
         var primaryBall = frame?.Balls.FirstOrDefault();
-        if (frame is null || primaryBall?.Pos is null)
+        if (frame is null || primaryBall?.Pos is not { HasX: true, HasY: true } position ||
+            !float.IsFinite(position.X) || !float.IsFinite(position.Y) ||
+            !primaryBall.HasVisibility || !float.IsFinite(primaryBall.Visibility) || primaryBall.Visibility <= 0)
             return null;
         return new(tracker.SourceName, tracker.Uuid, frame.FrameNumber, frame.Timestamp,
-            primaryBall.Pos.X, primaryBall.Pos.Y, received.ReceivedAtUtc);
+            position.X, position.Y, receivedAtUtc, primaryBall.Visibility);
     }
 
     private static async Task<WindowsMatchVisionSample> ReadLinuxVisionAsync(ComposeMatchUdp udp, CancellationToken token)
@@ -1136,20 +1144,36 @@ internal sealed class ComposeMatchUdp(Func<CancellationToken, string[], Task<str
         var root = json.RootElement;
         var receiver = root.TryGetProperty("receiver", out var receiverValue) &&
             receiverValue.ValueKind == JsonValueKind.String ? receiverValue.GetString() : null;
+        var sender = root.TryGetProperty("sender", out var senderValue) &&
+            senderValue.ValueKind == JsonValueKind.String ? senderValue.GetString() : null;
+        var expectedSender = root.TryGetProperty("expectedSender", out var expectedSenderValue) &&
+            expectedSenderValue.ValueKind == JsonValueKind.String ? expectedSenderValue.GetString() : null;
+        IPEndPoint? senderEndpoint = null;
+        IPEndPoint? expectedSenderEndpoint = null;
+        var senderMatchesRelay = IPEndPoint.TryParse(sender ?? string.Empty, out senderEndpoint) &&
+            IPEndPoint.TryParse(expectedSender ?? string.Empty, out expectedSenderEndpoint) &&
+            senderEndpoint!.Equals(expectedSenderEndpoint);
         if (receiver != UdpTransfer.Tracker.ToString() ||
+            !senderMatchesRelay ||
             !root.TryGetProperty("datagramBase64", out var payloadValue) ||
             payloadValue.ValueKind != JsonValueKind.String ||
             !root.TryGetProperty("receivedAtUtc", out var receivedAtValue) ||
             !receivedAtValue.TryGetDateTimeOffset(out var receivedAtUtc))
             throw new InvalidDataException("The owned Tracker relay returned incomplete source or receive-time evidence.");
-        return new(Convert.FromBase64String(payloadValue.GetString()!), receivedAtUtc, receiver);
+        return new(Convert.FromBase64String(payloadValue.GetString()!), receivedAtUtc, receiver,
+            senderEndpoint!.ToString(), expectedSenderEndpoint!.ToString());
     }
 
     internal Task SendSimulatorControlAsync(byte[] datagram, CancellationToken token) =>
         compose(token, [.. TransferExecutable, "--send-simulator-control", Convert.ToBase64String(datagram)]);
 }
 
-internal sealed record WindowsMatchTrackerDatagram(byte[] Datagram, DateTimeOffset ReceivedAtUtc, string Receiver);
+internal sealed record WindowsMatchTrackerDatagram(
+    byte[] Datagram,
+    DateTimeOffset ReceivedAtUtc,
+    string Receiver,
+    string Sender,
+    string ExpectedSender);
 
 /// <summary>Matches the owned controller API against fresh, actual referee packets from its shared Linux namespace.</summary>
 internal sealed class ComposeRefereeObservation(

@@ -28,6 +28,16 @@ public static class UdpTransfer
     /// <summary>標準の Tracker マルチキャスト送信先です。</summary>
     public static readonly IPEndPoint Tracker = new(Vision.Address, 11010);
 
+    /// <summary>Resolve the packet source from the relay's live socket binding and selected multicast interface.</summary>
+    public static IPEndPoint GetTrackerSenderEndpoint(IPAddress interfaceAddress, EndPoint? boundEndpoint)
+    {
+        if (interfaceAddress.AddressFamily != AddressFamily.InterNetwork || interfaceAddress.Equals(IPAddress.Any) ||
+            boundEndpoint is not IPEndPoint { AddressFamily: AddressFamily.InterNetwork } bound || bound.Port is <= 0 or > 65535 ||
+            (!bound.Address.Equals(IPAddress.Any) && !bound.Address.Equals(interfaceAddress)))
+            throw new InvalidOperationException("The live Tracker relay socket did not provide a verifiable IPv4 sender endpoint.");
+        return new(interfaceAddress, bound.Port);
+    }
+
     /// <summary>指定した IPv4 マルチキャストグループを指定インターフェイスで受信するソケットを作成します。</summary>
     /// <param name="group">参加するマルチキャストグループとポートです。</param>
     /// <param name="interfaceAddress">グループに参加するローカル IPv4 アドレスです。</param>
@@ -94,11 +104,16 @@ public static class UdpTransfer
         UdpClient trackerOutput,
         Func<IPEndPoint> trackerDestination,
         Action<string> firstPacketSent,
-        CancellationToken stoppingToken)
+        CancellationToken stoppingToken,
+        Action<EndPoint?>? trackerFirstPacketSent = null)
     {
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         var vision = ForwardAsync(visionInput, visionOutput, visionDestination, () => firstPacketSent("Vision"), cancellation.Token);
-        var tracker = ForwardAsync(trackerInput, trackerOutput, trackerDestination, () => firstPacketSent("Tracker"), cancellation.Token);
+        var tracker = ForwardAsync(trackerInput, trackerOutput, trackerDestination, () =>
+        {
+            firstPacketSent("Tracker");
+            trackerFirstPacketSent?.Invoke(trackerOutput.Client.LocalEndPoint);
+        }, cancellation.Token);
         await Task.WhenAny(vision, tracker);
         await cancellation.CancelAsync();
         try

@@ -395,6 +395,54 @@ internal class BallPlacementFixtureCore(
                     PlacementKind: placementKind, PlacementActor: "none", ContinuationAtDecision: action));
                 return;
             }
+
+            // Reading Tracker can block while a relay frame arrives. Re-observe the
+            // referee/API context and the GC-selected source after that wait, then make
+            // sure the frame still belongs to the same STOP/PENALTY request and selected
+            // source. The WebSocket's split state outputs still are not an atomic snapshot.
+            var afterBall = freshBeforeDispatch is null
+                ? null
+                : await freshBeforeDispatch(observation.RequestSequence, cancellationToken).ConfigureAwait(false);
+            var afterBallAction = await driver.ReadContinuationStateAsync(cancellationToken).ConfigureAwait(false);
+            var afterBallUdp = afterBall?.Udp;
+            var afterBallIsFresh = afterBall is not null &&
+                afterBall.RequestSequence > observation.RequestSequence &&
+                udp.PacketTimestamp is { } previousPacketTimestamp &&
+                afterBallUdp!.PacketTimestamp is { } afterBallPacketTimestamp &&
+                afterBallPacketTimestamp >= previousPacketTimestamp;
+            var afterBallSameRequest = afterBallIsFresh &&
+                afterBallUdp!.CommandCounter == udp.CommandCounter &&
+                afterBallUdp.Command == Referee.Types.Command.Stop &&
+                afterBallUdp.Stage == udp.Stage &&
+                afterBallUdp.BlueScore == udp.BlueScore &&
+                afterBallUdp.YellowScore == udp.YellowScore &&
+                afterBallUdp.NextCommand == udp.NextCommand &&
+                afterBallUdp.DesignatedPositionX == udp.DesignatedPositionX &&
+                afterBallUdp.DesignatedPositionY == udp.DesignatedPositionY;
+            var afterBallEligible = afterBallSameRequest && afterBallAction is { } currentAction &&
+                afterBall!.ApiSnapshot is { } afterBallApi &&
+                IsEligiblePenaltySetup(afterBallUdp!, afterBallApi, currentAction,
+                    out var afterBallX, out var afterBallY, out var afterBallTeam, out var afterBallIssues, out _) &&
+                afterBallX == placementX && afterBallY == placementY && afterBallTeam == penaltyTeam &&
+                afterBallIssues.SequenceEqual(penaltyIssueKinds, StringComparer.Ordinal) &&
+                trackerBall is { } currentTrackerBall &&
+                currentTrackerBall.Uuid == currentAction.SelectedTrackerUuid &&
+                currentTrackerBall.SourceName == currentAction.SelectedTrackerSourceName &&
+                IsFreshPenaltyTrackerBall(currentTrackerBall, currentAction, placementX, placementY,
+                    penaltyPlacementRequiredDistanceMeters, initialTrackerFrameNumber,
+                    initialTrackerTimestampSeconds, DateTimeOffset.UtcNow);
+            if (!afterBallEligible)
+            {
+                Events.Add(new("stale_before_send", udp.BlueScore, udp.YellowScore, udp.CommandCounter,
+                    afterBall?.RequestSequence ?? observation.RequestSequence, containerId, runId,
+                    "No dispatch: the selected Tracker frame or STOP/PENALTY context changed while waiting for ball evidence.",
+                    PlacementKind: placementKind, PlacementActor: "none", ContinuationAtDecision: afterBallAction));
+                return;
+            }
+            observation = afterBall!;
+            udp = afterBallUdp!;
+            api = observation.ApiSnapshot;
+            action = afterBallAction;
         }
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -513,6 +561,17 @@ internal class BallPlacementFixtureCore(
 
         var age = now - sample.ReceivedAtUtc;
         if (age < TimeSpan.Zero || age > TimeSpan.FromSeconds(2))
+            return false;
+
+        // The UDP receive timestamp alone does not make Tracker data fresh: producers can
+        // retransmit a newly received frame whose own Unix timestamp is stale. The GC drops
+        // an active Tracker source after one second, so require the Tracker timestamp to be
+        // comparable to both this datagram's UTC receive time and the current UTC send
+        // decision within that same source lifetime.
+        var receivedAtUnixSeconds = sample.ReceivedAtUtc.ToUnixTimeMilliseconds() / 1000d;
+        var nowUnixSeconds = now.ToUnixTimeMilliseconds() / 1000d;
+        if (Math.Abs(receivedAtUnixSeconds - timestamp) > 1d || Math.Abs(nowUnixSeconds - timestamp) > 1d ||
+            sample.Visibility is not { } visibility || !float.IsFinite(visibility) || visibility <= 0)
             return false;
 
         var distance = Math.Sqrt(Math.Pow((double)ballX - placementX, 2) +
