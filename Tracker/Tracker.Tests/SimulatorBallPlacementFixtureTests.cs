@@ -332,6 +332,25 @@ public sealed class SimulatorBallPlacementFixtureTests
     }
 
     [Fact]
+    public async Task WindowsPenaltyPlacementPreservesRobotIdsWhenComparingFreshIssues()
+    {
+        var sender = new RecordingSimulatorControlClient();
+        var (udp, api, blocked) = PenaltyRequest(12, 120, "BLUE", -3.5f, 0);
+        var initialState = WithPenaltyIssues(blocked,
+            ["Ball is 7.10 m (>1.00 m) away from placement pos", "Robots too close to ball: 2 BLUE"]);
+        var freshState = WithPenaltyIssues(blocked,
+            ["Ball is 6.84 m (>1.00 m) away from placement pos", "Robots too close to ball: 3 BLUE"]);
+        var fixture = WindowsPenaltyFixture(sender, new SequenceControlClient(initialState, freshState),
+            (sequence, _) => Task.FromResult(new RefereeLifecycleObservation(sequence + 1,
+                udp with { PacketTimestamp = 130 }, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api)));
+
+        await fixture.ObserveAsync(new(1, udp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api), default);
+
+        Assert.Empty(sender.Placements);
+        Assert.Equal("stale_before_send", Assert.Single(fixture.Events).Status);
+    }
+
+    [Fact]
     public async Task WindowsPenaltyReplacementRequiresFreshNewEpisodeAndDoesNotResendNotifications()
     {
         var sender = new RecordingSimulatorControlClient();
@@ -393,6 +412,89 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.Equal(2, refreshCalls);
         Assert.Equal("unconfirmed_closed", fixture.Events[0].Status);
         Assert.Equal("sent_unconfirmed", fixture.Events[1].Status);
+    }
+
+    [Fact]
+    public async Task WindowsPenaltyReplacesPendingGoalCenterWithFreshYellowPenalty()
+    {
+        var sender = new RecordingSimulatorControlClient();
+        var (udp, api, penaltyState) = PenaltyRequest(12, 120, "YELLOW", -3.5f, 0);
+        udp = udp with { BlueScore = 1 };
+        api = api with { BlueScore = 1 };
+        penaltyState = penaltyState with { BlueScore = 1 };
+        var goalUdp = ScoreSnapshot();
+        var goalApi = CurrentApiSnapshot();
+        var refreshCalls = 0;
+        var fixture = new BallPlacementFixtureCore(
+            new RefereeDriverFixture(new EmptyRefereeSource(),
+                new SequenceControlClient(BlockedKickoff(), BlockedKickoff(), penaltyState, penaltyState)),
+            _ => Task.FromResult(true), _ => Task.FromResult(true), sender.SendBallToPositionAsync,
+            (_, _) => Task.CompletedTask, new string('a', 64), "run-a",
+            new(Referee.Types.Command.NormalStart, 9, Stage: Referee.Types.Stage.NormalFirstHalf),
+            BallPlacementModes.WindowsDefault, false,
+            (sequence, _) =>
+            {
+                refreshCalls++;
+                var refreshed = refreshCalls == 1
+                    ? new RefereeLifecycleObservation(sequence + 1, goalUdp with { PacketTimestamp = 120 },
+                        "Stop", "Stop", "NORMAL_FIRST_HALF", null, goalApi)
+                    : new RefereeLifecycleObservation(sequence + 1, udp with { PacketTimestamp = 140 },
+                        "Stop", "Stop", "NORMAL_FIRST_HALF", null, api);
+                return Task.FromResult(refreshed);
+            });
+
+        await fixture.ObserveAsync(new(1, goalUdp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, goalApi), default);
+        Assert.True(sender.Placements.Count == 1,
+            string.Join("; ", fixture.Events.Select(item => $"{item.Status}: {item.Reason}")));
+        Assert.Equal("sent_unconfirmed", Assert.Single(fixture.Events).Status);
+
+        udp = udp with { PacketTimestamp = 130 };
+        await fixture.ObserveAsync(new(3, udp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api), default);
+
+        Assert.Equal(2, sender.SendCalls);
+        Assert.Equal("unconfirmed_closed", fixture.Events[0].Status);
+        Assert.Equal("penalty", fixture.Events[1].PlacementKind);
+        Assert.Equal("sent_unconfirmed", fixture.Events[1].Status);
+        Assert.Equal(2, refreshCalls);
+    }
+
+    [Fact]
+    public async Task WindowsPenaltyCommandCounterChangeCannotConfirmCancelledSameTeamTarget()
+    {
+        var sender = new RecordingSimulatorControlClient();
+        var (oldUdp, api, blocked) = PenaltyRequest(12, 120, "BLUE", -3.5f, 0);
+        var ready = blocked with { ContinueActions = [new("NEXT_COMMAND", "BLUE", "READY_AUTO", false, [])] };
+        var canceledUdp = oldUdp with
+        {
+            CommandCounter = 13,
+            PacketTimestamp = 130,
+            NextCommand = Referee.Types.Command.PrepareKickoffBlue,
+            DesignatedPositionX = 0,
+            DesignatedPositionY = 0,
+        };
+        var canceledApi = api with { NextCommand = "KICKOFF", PlacementX = 0, PlacementY = 0 };
+        var newUdp = oldUdp with { CommandCounter = 14, PacketTimestamp = 140 };
+        var fixture = WindowsPenaltyFixture(sender, new SequenceControlClient(blocked, blocked, ready),
+            (sequence, _) => Task.FromResult(new RefereeLifecycleObservation(sequence + 1,
+                oldUdp with { PacketTimestamp = 125 }, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api)));
+
+        await fixture.ObserveAsync(new(1, oldUdp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api), default);
+        Assert.Single(sender.Placements);
+
+        await fixture.ObserveAsync(new(3, canceledUdp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, canceledApi), default);
+        Assert.Equal("sent_unconfirmed", fixture.Events[0].Status);
+
+        await fixture.ObserveAsync(new(4, newUdp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api), default);
+
+        Assert.Single(sender.Placements);
+        Assert.Equal("unconfirmed_closed", fixture.Events[0].Status);
+        Assert.NotEqual("confirmed", fixture.Events[0].Status);
+        Assert.Equal("not_sent", fixture.Events[1].Status);
+
+        await fixture.ObserveAsync(new(5, newUdp with { PacketTimestamp = 150 }, "Stop", "Stop",
+            "NORMAL_FIRST_HALF", null, api), default);
+        Assert.Single(sender.Placements);
+        Assert.Equal("unconfirmed_closed", fixture.Events[0].Status);
     }
 
     private static GameControllerContinuationState WithPenaltyIssues(

@@ -39,7 +39,9 @@ internal class BallPlacementFixtureCore(
     bool includeOtherFixtures,
     Func<long, CancellationToken, Task<RefereeLifecycleObservation>>? freshBeforeDispatch = null)
 {
-    private static readonly Regex ContinuationIssueNumber = new(@"\b\d+(?:[.,]\d+)?\b", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex ContinuationIssueMeasurement = new(
+        @"(?<![\p{L}\p{N}])[-+]?\d+(?:[.,]\d+)?(?=\s*(?:mm|cm|m)\b)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     internal static byte[] CreateBallPlacementCommand(float x, float y)
     {
@@ -189,24 +191,31 @@ internal class BallPlacementFixtureCore(
         PendingPlacement? superseded = null;
         if (pending is { } outstanding)
         {
-            TraceFixture("pending_confirmation_enter", observation);
-            await ConfirmPlacementAsync(observation, outstanding, cancellationToken).ConfigureAwait(false);
-            TraceFixture("pending_confirmation_return", observation);
-            if (!includeOtherFixtures && pending is not null && IsNewWindowsPlacementContext(observation, outstanding))
+            if (!includeOtherFixtures && IsNewWindowsPenaltyRequest(observation, outstanding))
             {
                 ReplacePendingEvent(outstanding, observation, "unconfirmed_closed",
-                    outstanding.IsPenaltySetup
-                        ? "A fresh matching STOP/PENALTY request with a new command counter closed the previous placement; success was not observed."
-                        : "A later fresh placement/score/stage context closed the previous placement; success was not observed.");
+                    "A fresh matching STOP/PENALTY request with a new command counter closed the previous placement; success was not observed.");
                 pending = null;
             }
-            else if (pending is null || !IsNewOfficialPlacementEpisode(observation, outstanding))
-                return;
+            else
+            {
+                TraceFixture("pending_confirmation_enter", observation);
+                await ConfirmPlacementAsync(observation, outstanding, cancellationToken).ConfigureAwait(false);
+                TraceFixture("pending_confirmation_return", observation);
+                if (!includeOtherFixtures && pending is not null && IsNewWindowsPlacementContext(observation, outstanding))
+                {
+                    ReplacePendingEvent(outstanding, observation, "unconfirmed_closed",
+                        "A later fresh placement/score/stage context closed the previous placement; success was not observed.");
+                    pending = null;
+                }
+                else if (pending is null || !IsNewOfficialPlacementEpisode(observation, outstanding))
+                    return;
 
-            // GC may fail/cancel a placement and select a different restart. A later official
-            // request must still pass the full UDP/API/control and simulator-identity checks below.
-            // Do not pretend that the earlier placement succeeded.
-            if (pending is not null) superseded = outstanding;
+                // GC may fail/cancel a placement and select a different restart. A later official
+                // request must still pass the full UDP/API/control and simulator-identity checks below.
+                // Do not pretend that the earlier placement succeeded.
+                if (pending is not null) superseded = outstanding;
+            }
         }
 
         if (udp.BlueScore < handledBlueScore || udp.YellowScore < handledYellowScore)
@@ -503,18 +512,18 @@ internal class BallPlacementFixtureCore(
             api is not null && GameControllerStateMapping.MatchesUdpCommand(api, udp) &&
             GameControllerStateMapping.TryParseStage(api.Stage, out var stage) && stage == udp.Stage &&
             api.BlueScore == udp.BlueScore && api.YellowScore == udp.YellowScore &&
-            (outstanding.IsPenaltySetup && IsNewPenaltyPlacementEpisode(observation, outstanding) ||
+            (IsNewWindowsPenaltyRequest(observation, outstanding) ||
                 udp.BlueScore != outstanding.Event.BlueScore || udp.YellowScore != outstanding.Event.YellowScore ||
                 api.Stage != outstanding.ApiSnapshot?.Stage ||
                 (outstanding.PlacementTeam is null && TryGetPlacementTeam(udp.Command, out _)));
     }
 
-    private static bool IsNewPenaltyPlacementEpisode(
+    private static bool IsNewWindowsPenaltyRequest(
         RefereeLifecycleObservation observation, PendingPlacement outstanding)
     {
         var udp = observation.Udp;
         var api = observation.ApiSnapshot;
-        if (!outstanding.IsPenaltySetup || observation.RequestSequence <= outstanding.RequestSequence ||
+        if (observation.RequestSequence <= outstanding.RequestSequence ||
             udp.CommandCounter <= outstanding.Event.CommandCounter ||
             outstanding.PacketTimestamp is not { } before || udp.PacketTimestamp is not { } after || after <= before ||
             udp.Command != Referee.Types.Command.Stop ||
@@ -774,7 +783,7 @@ internal class BallPlacementFixtureCore(
 
     private static string GetPenaltyContinuationIssueKind(string issue)
     {
-        var normalized = ContinuationIssueNumber.Replace(issue, "#").Trim().ToLowerInvariant();
+        var normalized = ContinuationIssueMeasurement.Replace(issue, "#").Trim().ToLowerInvariant();
         normalized = Regex.Replace(normalized, @"\s+", " ", RegexOptions.CultureInvariant);
         return normalized.StartsWith("ball is ", StringComparison.Ordinal) &&
             normalized.EndsWith("away from placement pos", StringComparison.Ordinal)
@@ -878,6 +887,7 @@ internal class BallPlacementFixtureCore(
                 : Referee.Types.Command.PrepareKickoffBlue);
 
         var stoppedPenaltyPlacement = outstanding.IsPenaltySetup &&
+            observation.Udp.CommandCounter == outstanding.Event.CommandCounter &&
             outstanding.PacketTimestamp is { } penaltyPriorTimestamp &&
             observation.Udp.PacketTimestamp is { } penaltyNewTimestamp &&
             penaltyNewTimestamp > penaltyPriorTimestamp &&
