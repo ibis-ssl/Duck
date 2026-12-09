@@ -41,7 +41,8 @@ internal class BallPlacementFixtureCore(
     Func<CancellationToken, Task<PenaltyPlacementTrackerBallSample?>>? freshPenaltyTrackerBall = null,
     double? penaltyPlacementRequiredDistanceMeters = null,
     uint? initialTrackerFrameNumber = null,
-    double? initialTrackerTimestampSeconds = null)
+    double? initialTrackerTimestampSeconds = null,
+    Func<long, CancellationToken, Task<RefereeLifecycleObservation>>? freshPenaltyBeforeDispatch = null)
 {
     private static readonly Regex ContinuationIssueMeasurement = new(
         @"(?<![\p{L}\p{N}])[-+]?\d+(?:[.,]\d+)?(?=\s*(?:mm|cm|m)\b)",
@@ -396,28 +397,17 @@ internal class BallPlacementFixtureCore(
                 return;
             }
 
-            // Reading Tracker can block while a relay frame arrives. Re-observe the
-            // referee/API context and the GC-selected source after that wait, then make
-            // sure the frame still belongs to the same STOP/PENALTY request and selected
-            // source. The WebSocket's split state outputs still are not an atomic snapshot.
-            var afterBall = freshBeforeDispatch is null
+            // Reading Tracker can block while a relay frame arrives. For Windows PK, get
+            // the final UDP match and settled GC continuation/config from one WebSocket
+            // read, so a blocker or Tracker selection already received on that connection
+            // cannot be discarded by a matchState-only read.
+            var afterBall = freshPenaltyBeforeDispatch is null
                 ? null
-                : await freshBeforeDispatch(observation.RequestSequence, cancellationToken).ConfigureAwait(false);
-            var afterBallAction = await driver.ReadSettledContinuationStateAsync(cancellationToken).ConfigureAwait(false);
-            var settledRequestSequence = afterBall?.RequestSequence;
-            if (afterBall is not null && freshBeforeDispatch is not null)
-            {
-                // A new referee/API observation may arrive while the bounded WebSocket
-                // settling read is in progress. Sample the matched pair once more after
-                // that read so a command that advanced during the quiet window cannot
-                // authorize the old STOP request.
-                afterBall = await freshBeforeDispatch(settledRequestSequence!.Value, cancellationToken)
-                    .ConfigureAwait(false);
-            }
+                : await freshPenaltyBeforeDispatch(observation.RequestSequence, cancellationToken).ConfigureAwait(false);
+            var afterBallAction = afterBall?.ContinuationState;
             var afterBallUdp = afterBall?.Udp;
             var afterBallIsFresh = afterBall is not null &&
-                settledRequestSequence is { } previousSettledSequence &&
-                afterBall.RequestSequence > previousSettledSequence &&
+                afterBall.RequestSequence > observation.RequestSequence &&
                 udp.PacketTimestamp is { } previousPacketTimestamp &&
                 afterBallUdp!.PacketTimestamp is { } afterBallPacketTimestamp &&
                 afterBallPacketTimestamp >= previousPacketTimestamp;
@@ -446,7 +436,7 @@ internal class BallPlacementFixtureCore(
             {
                 Events.Add(new("stale_before_send", udp.BlueScore, udp.YellowScore, udp.CommandCounter,
                     afterBall?.RequestSequence ?? observation.RequestSequence, containerId, runId,
-                    "No dispatch: the selected Tracker frame or STOP/PENALTY context changed while waiting for ball evidence.",
+                    "No dispatch: the selected Tracker frame or same-read STOP/PENALTY context changed while waiting for ball evidence.",
                     PlacementKind: placementKind, PlacementActor: "none", ContinuationAtDecision: afterBallAction));
                 return;
             }

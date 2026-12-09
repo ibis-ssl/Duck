@@ -65,7 +65,8 @@ public sealed record RefereeLifecycleObservation(
     string ApiPhase,
     string? ApiStage,
     TimeSpan? ApiStageTimeLeft,
-    GameControllerMatchSnapshot? ApiSnapshot = null);
+    GameControllerMatchSnapshot? ApiSnapshot = null,
+    GameControllerContinuationState? ContinuationState = null);
 
 /// <summary>Bounded diagnostics for one STOP/NEXT FORCE_START decision and its observed result.</summary>
 public sealed record RefereeContinuationDiagnostic(
@@ -116,7 +117,10 @@ public sealed record GameControllerContinuationState(
     float? PlacementX = null,
     float? PlacementY = null,
     [property: JsonIgnore] string? SelectedTrackerUuid = null,
-    [property: JsonIgnore] string? SelectedTrackerSourceName = null);
+    [property: JsonIgnore] string? SelectedTrackerSourceName = null,
+    [property: JsonIgnore] string? CommandForTeam = null,
+    [property: JsonIgnore] string? PhaseForTeam = null,
+    [property: JsonIgnore] bool? BlueTeamOnPositiveHalf = null);
 
 internal sealed record PenaltyPlacementTrackerBallSample(
     string? SourceName,

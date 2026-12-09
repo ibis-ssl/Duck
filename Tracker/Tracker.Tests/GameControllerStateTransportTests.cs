@@ -232,24 +232,25 @@ public sealed class GameControllerStateTransportTests
     [Fact]
     public async Task SettledContinuationReadUsesTheLatestGcStateAfterAnInterleavedMatchState()
     {
-        const string stop = """{"matchState":{"command":{"type":"STOP","forTeam":"UNKNOWN"},"gameState":{"type":"STOP"},"stage":"NORMAL_FIRST_HALF","teamState":{"BLUE":{"goals":0},"YELLOW":{"goals":0}},"placementPos":{"x":0,"y":0},"nextCommand":{"type":"PENALTY","forTeam":"YELLOW"}}}""";
-        const string distanceOnly = """{"gcState":{"continueActions":[{"type":"NEXT_COMMAND","forTeam":"YELLOW","state":"BLOCKED","continuationIssues":["Ball is 7.10 m (>1.00 m) away from placement pos"]}]}}""";
-        const string additionalBlocker = """{"gcState":{"continueActions":[{"type":"NEXT_COMMAND","forTeam":"YELLOW","state":"BLOCKED","continuationIssues":["Ball is 7.10 m (>1.00 m) away from placement pos","Robots too close to ball: 3 YELLOW"]}]}}""";
+        const string stop = """{"matchState":{"command":{"type":"STOP","forTeam":"UNKNOWN"},"gameState":{"type":"STOP","forTeam":"UNKNOWN"},"stage":"NORMAL_FIRST_HALF","teamState":{"BLUE":{"goals":0},"YELLOW":{"goals":0}},"placementPos":{"x":0,"y":0},"nextCommand":{"type":"PENALTY","forTeam":"YELLOW"}}}""";
+        const string distanceOnly = """{"gcState":{"trackers":{"tracker-a":"source-a","tracker-b":"source-b"},"continueActions":[{"type":"NEXT_COMMAND","forTeam":"YELLOW","state":"BLOCKED","continuationIssues":["Ball is 7.10 m (>1.00 m) away from placement pos"]}]}}""";
+        const string additionalBlocker = """{"gcState":{"trackers":{"tracker-a":"source-a","tracker-b":"source-b"},"continueActions":[{"type":"NEXT_COMMAND","forTeam":"YELLOW","state":"BLOCKED","continuationIssues":["Ball is 7.10 m (>1.00 m) away from placement pos","Robots too close to ball: 3 YELLOW"]}]}}""";
         using var socket = new ScriptedSocket(
-            Text(distanceOnly), Text(stop), Text(additionalBlocker),
+            Text(distanceOnly), Text("""{"config":{"activeTrackerSource":"tracker-a"}}"""), Text(stop),
+            Text(additionalBlocker), Text("""{"config":{"activeTrackerSource":"tracker-b"}}"""),
             new Frame(ReadOnlyMemory<byte>.Empty, Release: Task.Delay(Timeout.Infinite)));
-        var options = new GameControllerStateReadOptions
-        {
-            ContinuationQuietWindow = TimeSpan.FromMilliseconds(50),
-        };
 
-        var observed = await CreateClient(socket, options).ReadContinuationStateAsync(CancellationToken.None)
+        var observed = await CreateClient(socket).ReadSettledContinuationStateAsync(CancellationToken.None)
             .WaitAsync(TimeSpan.FromSeconds(2));
 
         Assert.NotNull(observed);
         var issues = Assert.Single(observed.ContinueActions!).ContinuationIssues!;
         Assert.Equal(2, issues.Count);
         Assert.Contains("Robots too close to ball: 3 YELLOW", issues);
+        Assert.Equal("tracker-b", observed.SelectedTrackerUuid);
+        Assert.Equal("source-b", observed.SelectedTrackerSourceName);
+        Assert.Equal("UNKNOWN", observed.CommandForTeam);
+        Assert.Equal("UNKNOWN", observed.PhaseForTeam);
         AssertClosedWithoutWrites(socket);
     }
 

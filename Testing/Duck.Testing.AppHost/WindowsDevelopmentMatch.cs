@@ -175,7 +175,8 @@ internal sealed class WindowsDevelopmentMatch(
                 freshPenaltyTrackerBall: token => ReadLinuxPenaltyTrackerBallAsync(udp, token),
                 penaltyPlacementRequiredDistanceMeters: penaltyPlacementRequiredDistanceMeters,
                 initialTrackerFrameNumber: firstTracker!.FrameNumber,
-                initialTrackerTimestampSeconds: firstTracker.Timestamp);
+                initialTrackerTimestampSeconds: firstTracker.Timestamp,
+                freshPenaltyBeforeDispatch: observation.WaitForNextWithContinuationAsync);
 
             goalObservation = new WindowsGoalPlacementObservation(initial.Udp);
             stage = "match";
@@ -1191,13 +1192,31 @@ internal sealed class ComposeRefereeObservation(
     private long sequence;
     private ulong? previousPacketTimestamp;
 
-    public async Task<RefereeLifecycleObservation> WaitForNextAsync(
-        long previousRequestSequence, CancellationToken cancellationToken)
+    public Task<RefereeLifecycleObservation> WaitForNextAsync(
+        long previousRequestSequence, CancellationToken cancellationToken) =>
+        WaitForNextAsync(previousRequestSequence, includeContinuationState: false, cancellationToken);
+
+    public Task<RefereeLifecycleObservation> WaitForNextWithContinuationAsync(
+        long previousRequestSequence, CancellationToken cancellationToken) =>
+        WaitForNextAsync(previousRequestSequence, includeContinuationState: true, cancellationToken);
+
+    private async Task<RefereeLifecycleObservation> WaitForNextAsync(
+        long previousRequestSequence, bool includeContinuationState, CancellationToken cancellationToken)
     {
         while (true)
         {
             var udp = await referee.WaitForChangeAsync(null, cancellationToken);
-            var state = await api.ReadMatchStateAsync(cancellationToken);
+            GameControllerContinuationState? continuation = null;
+            GameControllerMatchSnapshot? state;
+            if (includeContinuationState)
+            {
+                continuation = await api.ReadSettledContinuationStateAsync(cancellationToken);
+                state = continuation is null ? null : ToMatchSnapshot(continuation);
+            }
+            else
+            {
+                state = await api.ReadMatchStateAsync(cancellationToken);
+            }
             if (udp.YellowTeamName == yellowTeam && udp.PacketTimestamp is { } timestamp &&
                 (previousPacketTimestamp is not { } previous || timestamp > previous) &&
                 state is not null && GameControllerStateMapping.TryParseStage(state.Stage, out var stage) &&
@@ -1207,10 +1226,19 @@ internal sealed class ComposeRefereeObservation(
                 previousPacketTimestamp = timestamp;
                 sequence = checked(Math.Max(sequence, previousRequestSequence) + 1);
                 return new(sequence, udp, state.Command.ToString(), state.Phase.ToString(), state.Stage,
-                    state.StageTimeLeft, state);
+                    state.StageTimeLeft, state, continuation);
             }
 
             await Task.Delay(100, cancellationToken);
         }
     }
+
+    private static GameControllerMatchSnapshot ToMatchSnapshot(GameControllerContinuationState state) =>
+        new(Enum.TryParse<GameControllerCommandKind>(state.Command, true, out var command)
+                ? command : GameControllerCommandKind.Unknown,
+            Enum.TryParse<GameControllerMatchPhase>(state.Phase, true, out var phase)
+                ? phase : GameControllerMatchPhase.Unknown,
+            state.Stage, state.StageTimeLeft, state.NextCommand, state.NextCommandForTeam,
+            state.BlueScore, state.YellowScore, state.PlacementX, state.PlacementY,
+            state.CommandForTeam, state.PhaseForTeam, state.BlueTeamOnPositiveHalf);
 }

@@ -411,7 +411,7 @@ public sealed class GameControllerWebSocketControlClient : IGameControllerContro
         // GC's engine tick is 25 ms; two ticks provide a bounded chance to receive a
         // queued gcState update after the paired matchState. This is a settling heuristic,
         // not a shared revision or an atomic snapshot guarantee.
-        private static readonly TimeSpan ContinuationQuietWindow = TimeSpan.FromMilliseconds(50);
+        private static readonly TimeSpan ContinuationQuietWindow = GameControllerStateClient.SettledContinuationQuietWindow;
 
         public Task SendJsonAsync(
             Uri endpoint,

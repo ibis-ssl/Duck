@@ -269,7 +269,7 @@ public sealed class SimulatorBallPlacementFixtureTests
 
         await fixture.ObserveAsync(new(5, udp with { PacketTimestamp = 140 }, "Stop", "Stop",
             "NORMAL_FIRST_HALF", null, api), default);
-        Assert.Equal(3, freshCalls);
+        Assert.Equal(2, freshCalls);
         Assert.Single(sender.Placements);
         Assert.Equal("confirmed", Assert.Single(fixture.Events).Status);
     }
@@ -425,19 +425,24 @@ public sealed class SimulatorBallPlacementFixtureTests
     [InlineData("position")]
     [InlineData("distance")]
     [InlineData("additional_blocker")]
+    [InlineData("tracker_selection")]
+    [InlineData("missing_continuation")]
     public async Task WindowsPenaltyRechecksStopRequestAndDistanceAfterTrackerWait(string change)
     {
         var sender = new RecordingSimulatorControlClient();
         var (udp, api, blocked) = PenaltyRequest(12, 120, "BLUE", -3.5f, 0);
         var calls = 0;
-        var changedAction = change == "distance"
-            ? blocked with { ContinueActions = [new("NEXT_COMMAND", "BLUE", "READY_AUTO", false, [])] }
-            : change == "additional_blocker"
-                ? WithPenaltyIssues(blocked, [
+        GameControllerContinuationState? changedAction = change switch
+        {
+            "distance" => blocked with { ContinueActions = [new("NEXT_COMMAND", "BLUE", "READY_AUTO", false, [])] },
+            "additional_blocker" => WithPenaltyIssues(blocked, [
                     "Ball is 7.10 m (>1.00 m) away from placement pos",
                     "Robots too close to ball: 3 BLUE",
-                ])
-                : blocked;
+                ]),
+            "tracker_selection" => blocked with { SelectedTrackerUuid = "tracker-b", SelectedTrackerSourceName = "source-b" },
+            "missing_continuation" => null,
+            _ => blocked,
+        };
         var fixture = WindowsPenaltyFixture(sender,
             new SequenceControlClient(blocked, blocked, changedAction),
             (sequence, _) =>
@@ -481,7 +486,7 @@ public sealed class SimulatorBallPlacementFixtureTests
             (sequence, _) =>
             {
                 calls++;
-                var isNextCommand = calls > 2;
+                var isNextCommand = calls > 1;
                 return Task.FromResult(new RefereeLifecycleObservation(sequence + 1,
                     isNextCommand ? nextUdp : udp with { PacketTimestamp = (ulong)(120 + calls * 10) },
                     isNextCommand ? "Penalty" : "Stop", isNextCommand ? "Penalty" : "Stop",
@@ -490,7 +495,7 @@ public sealed class SimulatorBallPlacementFixtureTests
 
         await fixture.ObserveAsync(new(1, udp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api), default);
 
-        Assert.Equal(3, calls);
+        Assert.Equal(2, calls);
         Assert.Empty(sender.Placements);
         Assert.Equal("stale_before_send", Assert.Single(fixture.Events).Status);
     }
@@ -522,10 +527,10 @@ public sealed class SimulatorBallPlacementFixtureTests
             (sequence, _) =>
             {
                 refreshCalls++;
-                var refreshed = refreshCalls <= 3
+                var refreshed = refreshCalls <= 2
                     ? oldUdp with { PacketTimestamp = 125 }
                     : newUdp with { PacketTimestamp = 160 };
-                var api = refreshCalls <= 3 ? oldApi : newApi;
+                var api = refreshCalls <= 2 ? oldApi : newApi;
                 return Task.FromResult(new RefereeLifecycleObservation(sequence + 1, refreshed,
                     "Stop", "Stop", "NORMAL_FIRST_HALF", null, api));
             });
@@ -554,7 +559,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         await fixture.ObserveAsync(new(8, newUdp with { PacketTimestamp = 170 }, "Stop", "Stop",
             "NORMAL_FIRST_HALF", null, newApi), default);
         Assert.Equal(2, sender.SendCalls);
-        Assert.Equal(6, refreshCalls);
+        Assert.Equal(4, refreshCalls);
         Assert.Equal("unconfirmed_closed", fixture.Events[0].Status);
         Assert.Equal("sent_unconfirmed", fixture.Events[1].Status);
     }
@@ -607,27 +612,38 @@ public sealed class SimulatorBallPlacementFixtureTests
         var goalUdp = ScoreSnapshot();
         var goalApi = CurrentApiSnapshot();
         var refreshCalls = 0;
+        IGameControllerControlClient control = new SequenceControlClient(
+            BlockedKickoff(), BlockedKickoff(), penaltyState, penaltyState);
+        Task<RefereeLifecycleObservation> Refresh(long sequence)
+        {
+            refreshCalls++;
+            var refreshed = refreshCalls == 1
+                ? new RefereeLifecycleObservation(sequence + 1, goalUdp with { PacketTimestamp = 120 },
+                    "Stop", "Stop", "NORMAL_FIRST_HALF", null, goalApi)
+                : new RefereeLifecycleObservation(sequence + 1, udp with { PacketTimestamp = 140 },
+                    "Stop", "Stop", "NORMAL_FIRST_HALF", null, api);
+            return Task.FromResult(refreshed);
+        }
         var fixture = new BallPlacementFixtureCore(
-            new RefereeDriverFixture(new EmptyRefereeSource(),
-                new SequenceControlClient(BlockedKickoff(), BlockedKickoff(), penaltyState, penaltyState)),
+            new RefereeDriverFixture(new EmptyRefereeSource(), control),
             _ => Task.FromResult(true), _ => Task.FromResult(true), sender.SendBallToPositionAsync,
             (_, _) => Task.CompletedTask, new string('a', 64), "run-a",
             new(Referee.Types.Command.NormalStart, 9, Stage: Referee.Types.Stage.NormalFirstHalf),
             BallPlacementModes.WindowsDefault, false,
             (sequence, _) =>
             {
-                refreshCalls++;
-                var refreshed = refreshCalls == 1
-                    ? new RefereeLifecycleObservation(sequence + 1, goalUdp with { PacketTimestamp = 120 },
-                        "Stop", "Stop", "NORMAL_FIRST_HALF", null, goalApi)
-                    : new RefereeLifecycleObservation(sequence + 1, udp with { PacketTimestamp = 140 },
-                        "Stop", "Stop", "NORMAL_FIRST_HALF", null, api);
-                return Task.FromResult(refreshed);
+                return Refresh(sequence);
             },
             freshPenaltyTrackerBall: _ => Task.FromResult<PenaltyPlacementTrackerBallSample?>(TestPenaltyTrackerBall()),
             penaltyPlacementRequiredDistanceMeters: 1,
             initialTrackerFrameNumber: 100,
-            initialTrackerTimestampSeconds: 200);
+            initialTrackerTimestampSeconds: 200,
+            freshPenaltyBeforeDispatch: async (sequence, token) =>
+            {
+                var observation = await Refresh(sequence);
+                var continuation = await control.ReadSettledContinuationStateAsync(token);
+                return observation with { ContinuationState = continuation };
+            });
 
         await fixture.ObserveAsync(new(1, goalUdp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, goalApi), default);
         Assert.True(sender.Placements.Count == 1,
@@ -641,7 +657,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.Equal("unconfirmed_closed", fixture.Events[0].Status);
         Assert.Equal("penalty", fixture.Events[1].PlacementKind);
         Assert.Equal("sent_unconfirmed", fixture.Events[1].Status);
-        Assert.Equal(4, refreshCalls);
+        Assert.Equal(3, refreshCalls);
     }
 
     [Fact]
@@ -731,7 +747,13 @@ public sealed class SimulatorBallPlacementFixtureTests
             trackerSample ?? (_ => Task.FromResult<PenaltyPlacementTrackerBallSample?>(TestPenaltyTrackerBall())),
             penaltyPlacementRequiredDistanceMeters: 1,
             initialTrackerFrameNumber: 100,
-            initialTrackerTimestampSeconds: InitialTrackerTimestampSeconds);
+            initialTrackerTimestampSeconds: InitialTrackerTimestampSeconds,
+            freshPenaltyBeforeDispatch: async (sequence, token) =>
+            {
+                var observation = await refresh(sequence, token);
+                var continuation = await control.ReadSettledContinuationStateAsync(token);
+                return observation with { ContinuationState = continuation };
+            });
 
     private static double InitialTrackerTimestampSeconds => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000d - 720d;
 

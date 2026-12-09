@@ -8,6 +8,7 @@ namespace Duck.Testing.RefereeDriver;
 /// <summary>注入された内部接続先から試合状態だけを読む観測専用clientの境界。</summary>
 internal sealed class GameControllerStateClient
 {
+    internal static readonly TimeSpan SettledContinuationQuietWindow = TimeSpan.FromMilliseconds(50);
     private static readonly Regex GoDurationPart = new(
         @"(?<value>\d+(?:\.\d+)?)(?<unit>ns|us|µs|ms|s|m|h)",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
@@ -222,6 +223,12 @@ internal sealed class GameControllerStateClient
         }
     }
 
+    /// <summary>Reads the API match state, blockers, and selected Tracker together on one bounded WebSocket read.</summary>
+    internal Task<GameControllerContinuationState?> ReadSettledContinuationStateAsync(CancellationToken cancellationToken) =>
+        new GameControllerStateClient(endpoint, connect,
+            options with { ContinuationQuietWindow = SettledContinuationQuietWindow }, clock)
+            .ReadContinuationStateAsync(cancellationToken);
+
     private static IReadOnlyList<GameControllerContinueActionStatus>? ReadContinueActions(JsonElement gcState)
     {
         if (!gcState.TryGetProperty("continueActions", out var actions) ||
@@ -258,7 +265,8 @@ internal sealed class GameControllerStateClient
             match.BlueScore, match.YellowScore, match.PlacementX, match.PlacementY,
             selectedTrackerUuid,
             selectedTrackerUuid is not null && trackerSources is not null &&
-                trackerSources.TryGetValue(selectedTrackerUuid, out var sourceName) ? sourceName : null);
+                trackerSources.TryGetValue(selectedTrackerUuid, out var sourceName) ? sourceName : null,
+            match.CommandForTeam, match.PhaseForTeam, match.BlueTeamOnPositiveHalf);
 
     private static IReadOnlyDictionary<string, string>? ReadTrackerSources(JsonElement gcState)
     {
