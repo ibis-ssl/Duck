@@ -181,7 +181,8 @@ internal sealed class GameControllerStateClient
                 if (output.RootElement.TryGetProperty("matchState", out var matchState) &&
                     matchState.ValueKind == JsonValueKind.Object)
                     match = GameControllerStateMapping.Normalize(matchState);
-                if (output.RootElement.TryGetProperty("gcState", out var gcState))
+                if (output.RootElement.TryGetProperty("gcState", out var gcState) &&
+                    gcState.ValueKind != JsonValueKind.Null)
                 {
                     if (gcState.ValueKind == JsonValueKind.Object)
                     {
