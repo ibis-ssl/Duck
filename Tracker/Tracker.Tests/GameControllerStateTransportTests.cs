@@ -288,13 +288,7 @@ public sealed class GameControllerStateTransportTests
         var oldUdp = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 12, "yellow",
             Referee.Types.Stage.NormalFirstHalf, 120, NextCommand: Referee.Types.Command.PreparePenaltyBlue,
             DesignatedPositionX: -3500, DesignatedPositionY: 0);
-        var nextUdp = oldUdp with
-        {
-            Command = Referee.Types.Command.PreparePenaltyBlue,
-            CommandCounter = 13,
-            PacketTimestamp = 130,
-            NextCommand = Referee.Types.Command.NormalStart,
-        };
+        var nextUdp = oldUdp with { PacketTimestamp = 130 };
         var referee = new MutableRefereeCommandSource(oldUdp);
         using var socket = new ScriptedSocket(
             Text(gcState), Text("""{"config":{"activeTrackerSource":"tracker-a"}}"""), Text(match),
@@ -316,13 +310,106 @@ public sealed class GameControllerStateTransportTests
         var observation = await read.WaitAsync(TimeSpan.FromSeconds(2));
 
         Assert.NotNull(observation);
-        Assert.Equal(Referee.Types.Command.PreparePenaltyBlue, observation.Udp.Command);
-        Assert.Equal(13u, observation.Udp.CommandCounter);
+        Assert.Equal(Referee.Types.Command.Stop, observation.Udp.Command);
+        Assert.Equal(12u, observation.Udp.CommandCounter);
         Assert.Equal(2, referee.Calls);
         Assert.Equal(1, connectCalls);
         Assert.Contains("Robots too close to ball: 3 BLUE",
             Assert.Single(observation.ContinuationState!.ContinueActions).ContinuationIssues!);
         Assert.Equal("tracker-b", observation.ContinuationState.SelectedTrackerUuid);
+        AssertClosedWithoutWrites(socket);
+    }
+
+    [Theory]
+    [InlineData("advanced-command")]
+    [InlineData("yellow-penalty")]
+    [InlineData("changed-position")]
+    public async Task PenaltyOneShotReadRejectsRequestThatDriftedBetweenUdpSamples(string drift)
+    {
+        const string gcState = """{"gcState":{"trackers":{"tracker-a":"source-a"},"continueActions":[{"type":"NEXT_COMMAND","forTeam":"BLUE","state":"BLOCKED","continuationIssues":["Ball is 7.10 m (>1.00 m) away from placement pos"]}]}}""";
+        const string config = """{"config":{"activeTrackerSource":"tracker-a"}}""";
+        const string match = """{"matchState":{"command":{"type":"STOP","forTeam":"UNKNOWN"},"gameState":{"type":"STOP","forTeam":"UNKNOWN"},"stage":"NORMAL_FIRST_HALF","teamState":{"BLUE":{"goals":0},"YELLOW":{"goals":0}},"placementPos":{"x":-3500,"y":0},"nextCommand":{"type":"PENALTY","forTeam":"BLUE"}}}""";
+        var original = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 12, "yellow",
+            Referee.Types.Stage.NormalFirstHalf, 120, NextCommand: Referee.Types.Command.PreparePenaltyBlue,
+            DesignatedPositionX: -3500, DesignatedPositionY: 0);
+        var intermediate = drift switch
+        {
+            "advanced-command" => original with
+            {
+                PacketTimestamp = 125,
+                Command = Referee.Types.Command.PreparePenaltyBlue,
+                CommandCounter = 13,
+                NextCommand = Referee.Types.Command.NormalStart,
+            },
+            "yellow-penalty" => original with
+            {
+                PacketTimestamp = 125,
+                NextCommand = Referee.Types.Command.PreparePenaltyYellow,
+            },
+            "changed-position" => original with
+            {
+                PacketTimestamp = 125,
+                DesignatedPositionX = -2500,
+            },
+            _ => throw new ArgumentOutOfRangeException(nameof(drift)),
+        };
+        var referee = new MutableRefereeCommandSource(intermediate);
+        using var socket = new ScriptedSocket(Text(gcState), Text(config), Text(match),
+            new Frame(ReadOnlyMemory<byte>.Empty, Release: Task.Delay(Timeout.Infinite)));
+        var connectCalls = 0;
+        var api = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"),
+            (_, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                connectCalls++;
+                return Task.FromResult<WebSocket>(socket);
+            });
+        var observationSource = new ComposeRefereeObservation(referee, api, "yellow");
+
+        var read = observationSource.WaitForNextWithContinuationAsync(10, CancellationToken.None);
+        await Task.Delay(TimeSpan.FromMilliseconds(25));
+        referee.Publish(original with { PacketTimestamp = 130 });
+        var observation = await read.WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.Null(observation);
+        Assert.Equal(2, referee.Calls);
+        Assert.Equal(1, connectCalls);
+        AssertClosedWithoutWrites(socket);
+    }
+
+    [Fact]
+    public async Task PenaltyOneShotReadAcceptsStableRequestAcrossUdpSamples()
+    {
+        const string gcState = """{"gcState":{"trackers":{"tracker-a":"source-a"},"continueActions":[{"type":"NEXT_COMMAND","forTeam":"BLUE","state":"BLOCKED","continuationIssues":["Ball is 7.10 m (>1.00 m) away from placement pos"]}]}}""";
+        const string config = """{"config":{"activeTrackerSource":"tracker-a"}}""";
+        const string match = """{"matchState":{"command":{"type":"STOP","forTeam":"UNKNOWN"},"gameState":{"type":"STOP","forTeam":"UNKNOWN"},"stage":"NORMAL_FIRST_HALF","teamState":{"BLUE":{"goals":0},"YELLOW":{"goals":0}},"placementPos":{"x":-3500,"y":0},"nextCommand":{"type":"PENALTY","forTeam":"BLUE"}}}""";
+        var original = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 12, "yellow",
+            Referee.Types.Stage.NormalFirstHalf, 120, NextCommand: Referee.Types.Command.PreparePenaltyBlue,
+            DesignatedPositionX: -3500, DesignatedPositionY: 0);
+        var referee = new MutableRefereeCommandSource(original);
+        using var socket = new ScriptedSocket(Text(gcState), Text(config), Text(match),
+            new Frame(ReadOnlyMemory<byte>.Empty, Release: Task.Delay(Timeout.Infinite)));
+        var connectCalls = 0;
+        var api = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"),
+            (_, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                connectCalls++;
+                return Task.FromResult<WebSocket>(socket);
+            });
+        var observationSource = new ComposeRefereeObservation(referee, api, "yellow");
+
+        var read = observationSource.WaitForNextWithContinuationAsync(10, CancellationToken.None);
+        await Task.Delay(TimeSpan.FromMilliseconds(25));
+        referee.Publish(original with { PacketTimestamp = 130, StageTimeLeftMicroseconds = 1_000_000 });
+        var observation = await read.WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.NotNull(observation);
+        Assert.Equal(Referee.Types.Command.Stop, observation.Udp.Command);
+        Assert.Equal(12u, observation.Udp.CommandCounter);
+        Assert.Equal(130UL, observation.Udp.PacketTimestamp);
+        Assert.Equal(2, referee.Calls);
+        Assert.Equal(1, connectCalls);
         AssertClosedWithoutWrites(socket);
     }
 

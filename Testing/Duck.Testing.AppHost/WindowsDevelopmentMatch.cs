@@ -1218,6 +1218,8 @@ internal sealed class ComposeRefereeObservation(
             var latest = await referee.WaitForChangeAsync(null, operation.Token);
             if (!IsCurrentOwnedRefereeSample(latest, before.PacketTimestamp))
                 return null;
+            if (!SamePenaltyRequestSample(before, latest))
+                return null;
 
             var latestTimestamp = latest.PacketTimestamp!.Value;
             previousPacketTimestamp = latestTimestamp;
@@ -1260,6 +1262,14 @@ internal sealed class ComposeRefereeObservation(
         udp.YellowTeamName == yellowTeam && udp.PacketTimestamp is { } timestamp &&
         (previousPacketTimestamp is not { } previous || timestamp > previous) &&
         (minimumPacketTimestamp is not { } minimum || timestamp >= minimum);
+
+    private static bool SamePenaltyRequestSample(RefereeCommandSnapshot before, RefereeCommandSnapshot after) =>
+        before.Command == after.Command && before.CommandCounter == after.CommandCounter &&
+        before.YellowTeamName == after.YellowTeamName && before.Stage == after.Stage &&
+        before.BlueScore == after.BlueScore && before.YellowScore == after.YellowScore &&
+        before.NextCommand == after.NextCommand &&
+        before.DesignatedPositionX == after.DesignatedPositionX &&
+        before.DesignatedPositionY == after.DesignatedPositionY;
 
     private static GameControllerMatchSnapshot ToMatchSnapshot(GameControllerContinuationState state) =>
         new(Enum.TryParse<GameControllerCommandKind>(state.Command, true, out var command)
