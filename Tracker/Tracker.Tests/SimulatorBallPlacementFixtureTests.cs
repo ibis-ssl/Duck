@@ -532,6 +532,34 @@ public sealed class SimulatorBallPlacementFixtureTests
             new string('a', 64), "run-a", new(Referee.Types.Command.NormalStart, 9,
                 Stage: Referee.Types.Stage.NormalFirstHalf), BallPlacementModes.WindowsDefault, false, refresh);
 
+    [Fact]
+    public async Task ExistingHostPenaltySequenceMatchesLegacyLinuxCommandCounterBehavior()
+    {
+        var sender = new RecordingSimulatorControlClient();
+        var blue = PenaltyRequest(12, 120, "BLUE", -3.5f, 0);
+        var readyBlue = blue.State with
+        {
+            ContinueActions = [new("NEXT_COMMAND", "BLUE", "READY_AUTO", false, [])],
+        };
+        var yellow = PenaltyRequest(15, 150, "YELLOW", -3.5f, 0);
+        var fixture = new BallPlacementFixtureCore(
+            new RefereeDriverFixture(new EmptyRefereeSource(),
+                new SequenceControlClient(blue.State, readyBlue, yellow.State)),
+            _ => Task.FromResult(true), _ => Task.FromResult(true), sender.SendBallToPositionAsync,
+            (_, _) => Task.CompletedTask, new string('a', 64), "run-a",
+            new(Referee.Types.Command.NormalStart, 11, Stage: Referee.Types.Stage.NormalFirstHalf),
+            BallPlacementModes.ExistingHost, includeOtherFixtures: true);
+
+        await fixture.ObserveAsync(new(20, blue.Udp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, blue.Api), default);
+        await fixture.ObserveAsync(new(21, blue.Udp with { CommandCounter = 13, PacketTimestamp = 130 },
+            "Stop", "Stop", "NORMAL_FIRST_HALF", null, blue.Api), default);
+        await fixture.ObserveAsync(new(22, yellow.Udp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, yellow.Api), default);
+
+        Assert.Equal([(-3.5f, 0f), (-3.5f, 0f)], sender.Placements);
+        Assert.Equal(["confirmed", "sent_unconfirmed"], fixture.Events.Select(item => item.Status));
+        Assert.Equal([12u, 15u], fixture.Events.Select(item => item.CommandCounter));
+    }
+
     private static (RefereeCommandSnapshot Udp, GameControllerMatchSnapshot Api, GameControllerContinuationState State)
         OfficialRequest(uint counter, ulong timestamp, float x, float y) =>
         (new(Referee.Types.Command.BallPlacementYellow, counter, Stage: Referee.Types.Stage.NormalFirstHalf,

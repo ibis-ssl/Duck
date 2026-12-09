@@ -243,7 +243,6 @@ internal class BallPlacementFixtureCore(
         var placementKind = isOfficialPlacement ? "official" : isPenaltySetup ? "penalty" :
             isPendingSecondHalfKickoff ? "second_half" : "goal_center";
         if ((isOfficialPlacement && !modes.OfficialPlacement) ||
-            (isPenaltySetup && !modes.PenaltySetup) ||
             (placementKind == "goal_center" && !modes.GoalCenter))
         {
             if (isOfficialPlacement)
@@ -773,7 +772,8 @@ internal class BallPlacementFixtureCore(
         var next = continuation.ContinueActions.SingleOrDefault(action =>
             action.Type == "NEXT_COMMAND" && action.ForTeam == expectedTeam);
         if (next is not { State: "BLOCKED", HasContinuationIssues: true } ||
-            next.ContinuationIssues is not { Count: > 0 } issues || issues.Any(string.IsNullOrWhiteSpace))
+            next.ContinuationIssues is not { } issues ||
+            !issues.Any(issue => issue.Contains("away from placement pos", StringComparison.OrdinalIgnoreCase)))
             return false;
 
         issueKinds = issues.Select(GetPenaltyContinuationIssueKind)
@@ -887,7 +887,7 @@ internal class BallPlacementFixtureCore(
                 : Referee.Types.Command.PrepareKickoffBlue);
 
         var stoppedPenaltyPlacement = outstanding.IsPenaltySetup &&
-            observation.Udp.CommandCounter == outstanding.Event.CommandCounter &&
+            (includeOtherFixtures || observation.Udp.CommandCounter == outstanding.Event.CommandCounter) &&
             outstanding.PacketTimestamp is { } penaltyPriorTimestamp &&
             observation.Udp.PacketTimestamp is { } penaltyNewTimestamp &&
             penaltyNewTimestamp > penaltyPriorTimestamp &&
