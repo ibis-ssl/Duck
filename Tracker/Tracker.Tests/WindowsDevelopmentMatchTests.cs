@@ -400,8 +400,66 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Contains(logger.Entries, entry => entry.Contains("registry/simulator:fixed", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(false, false, 1)]
+    [InlineData(true, false, 0)]
+    [InlineData(false, true, 1)]
+    [InlineData(true, true, 1)]
+    public void PenaltyShutdownSucceedsOnlyAfterEvidenceSave(bool saved, bool otherFailure, int expected)
+    {
+        var status = new AppHostExitStatus();
+        Assert.Equal(0, status.ExitCode);
+
+        status.MarkPenaltyEvidencePending(TimeSpan.FromSeconds(30));
+        Assert.Equal(1, status.ExitCode); // Shutdown can reach its deadline here.
+        if (otherFailure)
+            status.MarkFailed();
+        if (saved)
+            status.MarkPenaltyEvidenceSaved();
+
+        Assert.Equal(expected, status.ExitCode);
+    }
+
     [Fact]
-    public async Task DiagnosticLoggerFailureDoesNotPreventResultSaveOrApplicationStop()
+    public void PenaltyEvidenceSavedDuringCleanupCannotClearExpiredShutdown()
+    {
+        var status = new AppHostExitStatus();
+        using var shutdown = new CancellationTokenSource();
+        status.MarkPenaltyEvidencePending(TimeSpan.FromSeconds(30));
+        status.ObserveShutdownDeadline(shutdown.Token);
+        shutdown.Cancel();
+        Assert.Equal(1, status.ExitCode);
+
+        status.MarkPenaltyEvidenceSaved();
+
+        Assert.Equal(1, status.ExitCode);
+    }
+
+    [Fact]
+    public void PenaltySaveCannotSucceedAfterBudgetBeforeTheWorkerGetsItsStopToken()
+    {
+        var clock = new PenaltyStopTestClock();
+        var status = new AppHostExitStatus(clock);
+        status.MarkPenaltyEvidencePending(TimeSpan.FromSeconds(30));
+
+        clock.Advance(TimeSpan.FromSeconds(30));
+        status.MarkPenaltyEvidenceSaved();
+
+        Assert.Equal(1, status.ExitCode);
+    }
+
+    private sealed class PenaltyStopTestClock : TimeProvider
+    {
+        private long timestamp;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => timestamp;
+        public void Advance(TimeSpan duration) => timestamp += duration.Ticks;
+    }
+
+    [Theory]
+    [InlineData("passed")]
+    [InlineData(WindowsMatchPenaltyPolicy.Status)]
+    public async Task DiagnosticLoggerFailureDoesNotPreventResultSaveOrApplicationStop(string status)
     {
         var temporary = Directory.CreateTempSubdirectory("duck-windows-match-result-");
         try
@@ -409,25 +467,25 @@ public sealed class WindowsDevelopmentMatchTests
             var resultPath = Path.Combine(temporary.FullName, "windows-match-result.json");
             var logger = new ThrowingLogger<WindowsDevelopmentMatch>();
             var markedFailed = false;
-            var stopped = false;
+            var stopCalls = 0;
 
             var outcome = await WindowsDevelopmentMatch.PersistResultAndStopAsync(
                 resultPath,
-                "passed",
-                () => JsonSerializer.Serialize(new { status = "passed", runId = "run-128" }),
+                status,
+                () => JsonSerializer.Serialize(new { status, runId = "run-128" }),
                 new { actions = Array.Empty<object>() },
                 Array.Empty<object>(),
                 logger,
                 () => markedFailed = true,
-                () => stopped = true);
+                () => stopCalls++);
 
-            Assert.Equal("passed", outcome);
+            Assert.Equal(status, outcome);
             Assert.True(File.Exists(resultPath));
             using var result = JsonDocument.Parse(await File.ReadAllTextAsync(resultPath));
-            Assert.Equal("passed", result.RootElement.GetProperty("status").GetString());
+            Assert.Equal(status, result.RootElement.GetProperty("status").GetString());
             Assert.Equal("run-128", result.RootElement.GetProperty("runId").GetString());
             Assert.False(markedFailed);
-            Assert.True(stopped);
+            Assert.Equal(1, stopCalls);
         }
         finally
         {

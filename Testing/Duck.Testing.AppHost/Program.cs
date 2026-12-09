@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Aspire.Hosting.ApplicationModel;
 using Duck.Testing.AppHost;
 using Duck.Testing.DevelopmentUdpTransfer;
@@ -840,6 +841,7 @@ var fixtureManifestPath =
 
 var duckRunId = builder.Configuration["Testing:Diagnostics:RunId"] ?? Guid.NewGuid().ToString("N");
 IReadOnlyList<ComposeBindMount>? windowsMatchMounts = null;
+var stopWindowsMatchAtPenalty = false;
 if (windowsMatchDirectory is not null)
 {
     if (!OperatingSystem.IsWindows() || !useDevelopmentUdpTransfer ||
@@ -853,6 +855,10 @@ if (windowsMatchDirectory is not null)
     if (Path.GetFullPath(windowsMatchDirectory) != Path.Combine(repositoryRoot, "artifacts", "duck-simulation", stackId) ||
         stackId != duckRunId || !Directory.Exists(windowsMatchDirectory))
         throw new InvalidOperationException("The Windows development match requires the current launcher result directory.");
+    var onPenalty = builder.Configuration["Testing:WindowsMatch:OnPenalty"] ?? (standardWindowsMatch ? "stop" : "continue");
+    if (onPenalty is not ("stop" or "continue") || (!standardWindowsMatch && onPenalty == "stop"))
+        throw new InvalidOperationException("Testing:WindowsMatch:OnPenalty must be stop or continue; stop requires the standard Windows match.");
+    stopWindowsMatchAtPenalty = onPenalty == "stop";
     var halfSecondsText = builder.Configuration["Testing:WindowsMatch:HalfSeconds"] ?? "45";
     if (!int.TryParse(halfSecondsText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var halfSeconds) || halfSeconds is < 1 or > 148)
         throw new InvalidOperationException("Testing:WindowsMatch:HalfSeconds must be an integer from 1 to 148.");
@@ -1094,7 +1100,8 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         var healthEndpoint = ((IResourceWithEndpoints)duck.Resource).GetEndpoint("vision-health");
         builder.Services.AddHostedService(services => new WindowsDevelopmentMatch(
             stack, gameControllerEndpoint, duck.Resource.Name, healthEndpoint,
-            windowsMatchDirectory, windowsMatchSourceCommit!, craneTeamName, preflight,
+            windowsMatchDirectory, windowsMatchSourceCommit!, craneTeamName, preflight, stopWindowsMatchAtPenalty,
+            services.GetRequiredService<IOptions<HostOptions>>().Value.ShutdownTimeout,
             services.GetRequiredService<ResourceNotificationService>(),
             services.GetRequiredService<IHostApplicationLifetime>(),
             services.GetRequiredService<ILogger<WindowsDevelopmentMatch>>()));

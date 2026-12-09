@@ -4,6 +4,24 @@ namespace Tracker.Tests;
 public sealed class SimulationLauncherTests
 {
     [Fact]
+    public void WindowsMatchPenaltyModeDefaultsToStopAndAcceptsAnExplicitChoice()
+    {
+        Assert.Equal("stop", Launcher.Options.Parse(["--play-match"]).OnPenalty);
+        Assert.Equal("stop", Launcher.Options.Parse(["--play-match", "--on-penalty", "stop"]).OnPenalty);
+        Assert.Equal("continue", Launcher.Options.Parse(["--play-match", "--on-penalty", "continue"]).OnPenalty);
+    }
+
+    [Fact]
+    public void WindowsMatchPenaltyModeRejectsMissingInvalidDuplicateAndOtherModes()
+    {
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--on-penalty"]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--on-penalty", "invalid"]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--on-penalty", "stop", "--on-penalty", "continue"]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-docker-match", "--on-penalty", "continue"]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--windows-match-diagnostic", "--on-penalty", "stop"]));
+    }
+
+    [Fact]
     public void PlayMatchPullsConfiguredInputsBeforeTheObservers()
     {
         var options = Launcher.Options.Parse(["--play-match"]);

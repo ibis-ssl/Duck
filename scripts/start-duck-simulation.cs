@@ -278,6 +278,7 @@ static class Launcher
                 ["Testing__WindowsMatch__ResultDirectory"] = options.PlayMatch || options.WindowsMatchDiagnostic ? artifactDirectory : null,
                 ["Testing__WindowsMatch__PrepareMissing"] = options.PrepareMissing ? "true" : "false",
                 ["Testing__WindowsMatch__SourceCommit"] = options.PlayMatch || options.WindowsMatchDiagnostic ? sourceCommit : null,
+                ["Testing__WindowsMatch__OnPenalty"] = options.PlayMatch ? options.OnPenalty : null,
                 ["Testing__WindowsMatch__HalfSeconds"] = options.PlayMatch || options.WindowsMatchDiagnostic ? options.HalfSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
                 ["Testing__WindowsMatch__LegacyFeedbackEnabled"] = options.PlayMatch ? "true" : null,
                 ["Testing__Compose__StandardBaseEnabled"] = options.DockerMatch || options.HostRuntime ? null : "true",
@@ -2372,6 +2373,8 @@ static class Launcher
             lines.Add($"source_commit={sourceCommit}");
             if (options.PlayMatch || options.WindowsMatchDiagnostic)
                 lines.AddRange([$"match_half_seconds={options.HalfSeconds}", "match_maximum_duration_seconds=300"]);
+            if (options.PlayMatch)
+                lines.Add($"match_on_penalty={options.OnPenalty}");
             lines.AddRange(RequiredProtoSubmodules.Select(submodule => $"proto_{submodule.Name}={submodule.Commit}"));
         }
         return [.. lines];
@@ -2399,7 +2402,7 @@ static class Launcher
             yield return ["pull", "--platform", "linux/amd64", observer];
     }
 
-    internal sealed record Options(bool Persistent, bool StopPersistent, bool HostRuntime, string StackId, bool PlayMatch = false, int HalfSeconds = 45, bool PrepareMissing = false, bool DockerMatch = false, bool WindowsMatchDiagnostic = false, bool AutoPrepareMissing = false, bool FreshCacheVerification = false, bool ClearDockerCache = false, bool AcquireFromCleanCache = false, string? VerifiedEngineId = null, string? VerifiedDockerEndpoint = null)
+    internal sealed record Options(bool Persistent, bool StopPersistent, bool HostRuntime, string StackId, bool PlayMatch = false, int HalfSeconds = 45, bool PrepareMissing = false, bool DockerMatch = false, bool WindowsMatchDiagnostic = false, bool AutoPrepareMissing = false, bool FreshCacheVerification = false, bool ClearDockerCache = false, bool AcquireFromCleanCache = false, string? VerifiedEngineId = null, string? VerifiedDockerEndpoint = null, string OnPenalty = "stop")
     {
         internal bool RequiresCleanCheckout => PlayMatch || DockerMatch || WindowsMatchDiagnostic;
         internal bool UsesAutomatedGameController => PlayMatch || DockerMatch || WindowsMatchDiagnostic;
@@ -2430,6 +2433,7 @@ static class Launcher
             string? verifiedEngineId = null;
             string? verifiedDockerEndpoint = null;
             int? halfSeconds = null;
+            string? onPenalty = null;
             string? id = null;
             for (var i = 0; i < args.Length; i++)
             {
@@ -2457,6 +2461,11 @@ static class Launcher
                             throw new ArgumentException("--verified-docker-endpoint requires one concrete local Docker endpoint.");
                         verifiedDockerEndpoint = args[i].Trim();
                         break;
+                    case "--on-penalty":
+                        if (onPenalty is not null || ++i >= args.Length || args[i] is not ("stop" or "continue"))
+                            throw new ArgumentException("--on-penalty requires one value: stop or continue.");
+                        onPenalty = args[i];
+                        break;
                     case "--half-seconds":
                         if (halfSeconds is not null || ++i >= args.Length ||
                             !int.TryParse(args[i], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seconds) || seconds is < 1 or > 148)
@@ -2482,6 +2491,7 @@ static class Launcher
                               --verified-engine-id ID        Engine ID approved by the completed cleanup step (required by clean-cache acquisition)
                               --verified-docker-endpoint URI Concrete local Docker Desktop endpoint (required by clean-cache acquisition)
                               --half-seconds N               Windows match half seconds (1-148, default 45)
+                              --on-penalty stop|continue    Windows --play-match only (default: stop)
                               --persistent [--stack-id ID]   Keep the Docker RuntimeHost stack after exit
                               --stop-persistent --stack-id ID
                             """);
@@ -2522,7 +2532,8 @@ static class Launcher
             if (acquireFromCleanCache && !FreshCacheDockerCleanup.IsSupportedLocalDockerDesktopEndpoint(verifiedDockerEndpoint!))
                 throw new ArgumentException("--verified-docker-endpoint must be the local Docker Desktop Linux named pipe.");
             if (halfSeconds is not null && !playMatch && !windowsMatchDiagnostic) throw new ArgumentException("--half-seconds requires --play-match or --windows-match-diagnostic.");
-            return new Options(persistent, stop, hostRuntime, id ?? "duck-local-development", playMatch, halfSeconds ?? 45, prepareMissing, dockerMatch, windowsMatchDiagnostic, autoPrepareMissing, freshCacheVerification, clearDockerCache, acquireFromCleanCache, verifiedEngineId, verifiedDockerEndpoint);
+            if (onPenalty is not null && !playMatch) throw new ArgumentException("--on-penalty requires --play-match.");
+            return new Options(persistent, stop, hostRuntime, id ?? "duck-local-development", playMatch, halfSeconds ?? 45, prepareMissing, dockerMatch, windowsMatchDiagnostic, autoPrepareMissing, freshCacheVerification, clearDockerCache, acquireFromCleanCache, verifiedEngineId, verifiedDockerEndpoint, onPenalty ?? "stop");
         }
     }
 
