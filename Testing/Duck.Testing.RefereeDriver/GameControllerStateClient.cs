@@ -177,21 +177,34 @@ internal sealed class GameControllerStateClient
                 using var output = JsonDocument.Parse(message.GetBuffer().AsMemory(0, checked((int)message.Length)));
                 if (output.RootElement.ValueKind != JsonValueKind.Object)
                     return null;
+                var invalidGcState = false;
                 if (output.RootElement.TryGetProperty("matchState", out var matchState) &&
                     matchState.ValueKind == JsonValueKind.Object)
                     match = GameControllerStateMapping.Normalize(matchState);
-                if (output.RootElement.TryGetProperty("gcState", out var gcState) &&
-                    gcState.ValueKind == JsonValueKind.Object)
+                if (output.RootElement.TryGetProperty("gcState", out var gcState))
                 {
-                    actions = ReadContinueActions(gcState);
-                    trackerSources = ReadTrackerSources(gcState);
+                    if (gcState.ValueKind == JsonValueKind.Object)
+                    {
+                        actions = ReadContinueActions(gcState);
+                        trackerSources = ReadTrackerSources(gcState);
+                        invalidGcState = actions is null || trackerSources is null;
+                    }
+                    else
+                    {
+                        invalidGcState = true;
+                    }
                 }
                 if (output.RootElement.TryGetProperty("config", out var config) &&
                     config.ValueKind == JsonValueKind.Object)
                     selectedTrackerUuid = ReadString(config, "activeTrackerSource");
 
-                if (observeIntermediateState is not null && match is not null && actions is not null)
-                    observeIntermediateState(CreateContinuationState(match, actions, selectedTrackerUuid, trackerSources));
+                if (observeIntermediateState is not null)
+                {
+                    if (invalidGcState)
+                        observeIntermediateState(null);
+                    else if (match is not null && actions is not null)
+                        observeIntermediateState(CreateContinuationState(match, actions, selectedTrackerUuid, trackerSources));
+                }
 
                 if (match is not null && actions is not null)
                 {
