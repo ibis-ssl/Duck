@@ -353,6 +353,13 @@ internal static class BaseSimulationResourceRegistration
                     .Single(mount => mount.Target == "/config/ssl-game-controller.yaml").Source)!;
                 sumatraUserConfigPath = Path.Combine(matchDirectory, "sumatra-user.xml");
                 userConfig.Save(sumatraUserConfigPath);
+
+                var protocol = System.Xml.Linq.XDocument.Load(sumatraProtocolPath);
+                var trackerExporter = protocol.Root!.Elements("module").Single(module =>
+                    (string?)module.Attribute("id") == "edu.tigers.sumatra.wp.exporter.VisionTrackerSender");
+                trackerExporter.Element("properties")!.Element("port")!.Value = "10011";
+                sumatraProtocolPath = Path.Combine(matchDirectory, "simulation_protocol_tigers.xml");
+                protocol.Save(sumatraProtocolPath);
             }
             var autoRefModuliConfigPath = Path.Combine(assetRoot, "Fixtures", "match", "autoreferee.xml");
             var tigersSpec = new DockerContainerSpec(
@@ -386,7 +393,7 @@ internal static class BaseSimulationResourceRegistration
                         "--active", "--headless",
                         "--visionAddress", "224.5.23.2:10020",
                         "--refereeAddress", "224.5.23.1:11003",
-                        "--trackerAddress", "224.5.23.2:11010",
+                        "--trackerAddress", windowsParticipants is not null ? "224.5.23.2:10010" : "224.5.23.2:11010",
                     ],
                     new Dictionary<string, string>(StringComparer.Ordinal),
                     options.StackId,

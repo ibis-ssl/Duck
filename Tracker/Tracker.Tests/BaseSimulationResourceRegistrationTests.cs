@@ -744,6 +744,25 @@ public sealed class BaseSimulationResourceRegistrationTests
                     command => command.SequenceEqual(new[] { "pull", "--platform", "linux/amd64", craneReference }));
                 Assert.Contains("--aiBlue", yaml);
                 Assert.Contains("--active", yaml);
+                var blueTrackerMount = Assert.Single(services["tigers-blue"].Mounts,
+                    mount => mount.Target == "/Sumatra/config/moduli/simulation_protocol.xml");
+                Assert.True(blueTrackerMount.ReadOnly);
+                Assert.Equal(Path.Combine(fixtureRoot, "simulation_protocol_tigers.xml"), blueTrackerMount.Source);
+                var trackerModuleId = "edu.tigers.sumatra.wp.exporter.VisionTrackerSender";
+                var blueExporter = System.Xml.Linq.XDocument.Load(blueTrackerMount.Source).Root!.Elements("module")
+                    .Single(module => (string?)module.Attribute("id") == trackerModuleId).Element("properties")!;
+                Assert.Equal("224.5.23.2", blueExporter.Element("address")!.Value);
+                Assert.Equal("10011", blueExporter.Element("port")!.Value);
+                var originalExporter = System.Xml.Linq.XDocument.Load(
+                    Path.Combine(matchFixtureRoot, "simulation_protocol_tigers.xml")).Root!.Elements("module")
+                    .Single(module => (string?)module.Attribute("id") == trackerModuleId).Element("properties")!;
+                Assert.Equal("11010", originalExporter.Element("port")!.Value);
+                var autoRefCommand = services["autoref-tigers"].Command;
+                Assert.Contains(autoRefCommand.Zip(autoRefCommand.Skip(1)),
+                    pair => pair == ("--trackerAddress", "224.5.23.2:10010"));
+                var gcCommand = services["game-controller"].Command;
+                Assert.Contains(gcCommand.Zip(gcCommand.Skip(1)),
+                    pair => pair == ("-trackerAddress", "224.5.23.2:11010"));
                 Assert.Contains("/Sumatra/config/moduli/simulation_protocol.xml", yaml);
                 Assert.Contains("/config/moduli/autoreferee.xml", yaml);
                 Assert.Contains("224.5.23.2:11010", yaml);
