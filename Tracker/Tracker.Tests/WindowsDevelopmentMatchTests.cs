@@ -280,6 +280,77 @@ public sealed class WindowsDevelopmentMatchTests
             return Task.FromResult<WebSocket>(new LifecycleWebSocket(apiResponses.Dequeue()));
         });
 
+    [Theory]
+    [InlineData("different_run", 0)]
+    [InlineData("stale", 0)]
+    [InlineData("mismatched_score", 0)]
+    [InlineData("missing_offer", 0)]
+    [InlineData("valid", 1)]
+    public async Task ScoreVerificationHandoffUsesExistingEndGame(string scenario, int expectedSends)
+    {
+        var now = DateTimeOffset.FromUnixTimeMilliseconds(10000);
+        const ulong stamp = 9999990;
+        var udp = NormalSecondHalfStop(stamp, 10, 8, 400_000);
+        var remaining = TimeSpan.FromMilliseconds(400);
+        var continuation = EndGameContinuation(10, 8) with { StageTimeLeft = remaining };
+        var prepared = new WindowsScoreVerificationHandoff("run", "commit", stamp - 1, stamp, udp.CommandCounter);
+        var api = new GameControllerMatchSnapshot(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop,
+            "NORMAL_SECOND_HALF", remaining, BlueScore: 10, YellowScore: 8);
+        var observation = new RefereeLifecycleObservation(1, udp, "Stop", "Stop", "NORMAL_SECOND_HALF",
+            remaining, api, continuation);
+        var control = new ComposeBoundaryControlClient(continuation);
+        var evidence = new WindowsMatchStartDiagnostics();
+
+        if (scenario == "different_run")
+            prepared = prepared with { RunId = "other" };
+        if (scenario == "stale")
+            now = now.AddSeconds(2);
+        if (scenario == "mismatched_score")
+            observation = observation with { ApiSnapshot = api with { BlueScore = 9 } };
+        if (scenario == "missing_offer")
+            observation = observation with { ApiContinuation = continuation with { ContinueActions = [] } };
+
+        if (WindowsScoreVerification.CanContinue("run", "commit", stamp - 1, prepared, observation, now))
+        {
+            var referee = new QueueRefereeCommandSource(new List<string>(),
+                NormalSecondHalfStop(stamp + 1, 10, 8, 400_000),
+                NormalSecondHalfStop(stamp + 2, 10, 8, 400_000),
+                NormalSecondHalfStop(stamp + 3, 10, 8, 400_000),
+                NormalSecondHalfStop(stamp + 4, 10, 8, 400_000),
+                NormalSecondHalfStop(stamp + 5, 10, 8, 400_000),
+                NormalSecondHalfStop(stamp + 6, 10, 8, 400_000),
+                PostGamePacket(stamp + 7, 10, 8), PostGamePacket(stamp + 8, 10, 8));
+            var responses = new Queue<string>([
+                LifecycleApiJson("NORMAL_SECOND_HALF", "0.4s", 10, 8),
+                LifecycleApiJson("NORMAL_SECOND_HALF", "0.4s", 10, 8),
+                LifecycleApiJson("NORMAL_SECOND_HALF", "0.4s", 10, 8),
+                LifecycleApiJson("POST_GAME", "0s", 10, 8)
+            ]);
+            var lifecycle = new ComposeRefereeObservation(referee,
+                CreateLifecycleClient(new List<string>(), responses), "ibis-yellow");
+            var driver = new RefereeDriverFixture(new NoCommandSource(), new WindowsScoreVerificationControl(
+                new RecordingGameControllerControlClient(control, evidence)), lifecycle);
+            var result = await driver.ContinueMatchUntilPostGameAsync(udp, TimeSpan.FromSeconds(1),
+                CancellationToken.None);
+            WindowsScoreVerification.RequireTermination(udp, result, evidence.Snapshot(), now);
+        }
+
+        Assert.Equal(expectedSends, control.Actions.Count);
+        Assert.All(control.Actions, action => Assert.Equal(GameControllerContinueAction.EndGame, action));
+    }
+
+    [Fact]
+    public void ScoreVerificationRejectsMissingOrStaleFinalTracker()
+    {
+        var baseline = new WindowsMatchTrackerSample("ibis", "tracker", 12, 1.0);
+        Assert.Throws<InvalidDataException>(() =>
+            WindowsDevelopmentMatch.RequireAdvancedFinalTracker(baseline, null));
+        Assert.Throws<InvalidDataException>(() =>
+            WindowsDevelopmentMatch.RequireAdvancedFinalTracker(baseline, baseline with { FrameNumber = 13 }));
+        WindowsDevelopmentMatch.RequireAdvancedFinalTracker(baseline,
+            baseline with { FrameNumber = 13, Timestamp = 1.1 });
+    }
+
     private static RefereeCommandSnapshot NormalSecondHalfStop(
         ulong timestamp, uint? blueScore, uint? yellowScore, long stageTimeLeftMicroseconds) =>
         new(Referee.Types.Command.Stop, checked((uint)timestamp), "ibis-yellow",

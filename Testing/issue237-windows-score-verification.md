@@ -17,3 +17,15 @@
 4. 証拠に対象コミット、Run ID、固定イメージ ID、各操作と観測の UTC 時刻、終了結果、当該 Run が作成した資源の片付け結果を残す。#128 の正式受入は別に扱う。
 
 診断 `9819708393bddd826830775643984d92c0e930d2` の Run150953Z は上記経路の先例。得点差終了、新しい POST_GAME、後続通信が確認された一方、実 END_GAME の送信回数は未観測だった。公開基点の標準試行 Run185815Z では設定 ACK が出たが POST_GAME に到達していない。#237 の実測は新しい試験入口で採る。
+
+## AppHost の引き渡し契約
+
+検証専用分岐は Windows の標準入口に環境変数 `DUCK237_SCORE_VERIFICATION=1` を明示した場合に有効。結果は `windows-score-verification-result.json` に保存する。AppHost は所有とループバック公開の照合後に、当該 Run ディレクトリへ `final-transport-ready.json` を原子的に発行する。
+
+準備クライアント側の残作業は、許可された4操作が完了し、最後の UDP/API と候補を照合し、書き込み用 WebSocket を破棄した後で、同じディレクトリへ次の項目を持つ `score-preparation-complete.json` を一時ファイルからの移動で発行すること。
+
+- `runId` と `sourceCommit` は READY の値。
+- `readyPacketTimestamp` は READY の `packetTimestamp`。
+- `preparedPacketTimestamp` と `commandCounter` は、最後の得点更新後に一致を確認した UDP の値。
+
+AppHost はこのファイルの値を引き渡しの照合に使い、所有と実効設定を再確認してから新しい観測を読む。準備側のファイル発行は未実装。現在のオフライン試験では引き渡しの読み取り後に相当する入力を模擬し、製品の終了判定、送信境界、後続 Tracker 欠測の拒否を検証する。

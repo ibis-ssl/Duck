@@ -38,6 +38,7 @@ internal sealed class WindowsDevelopmentMatch(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        var verifyScore = Environment.GetEnvironmentVariable("DUCK237_SCORE_VERIFICATION") == "1";
         var progress = new RefereeMatchProgress();
         var stage = "transport";
         var outcome = "transport_failed";
@@ -92,6 +93,55 @@ internal sealed class WindowsDevelopmentMatch(
             firstTracker = await ReadLinuxTrackerAsync(udp, startup.Token);
             firstWorldModel = await WaitForCraneTrackerAsync(startup.Token);
             after = await WaitForVisionAsync(before, startup.Token);
+            if (verifyScore)
+            {
+                stage = "verification_handoff";
+                var controlBinding = await ComposeAsync(startup.Token, "port", "--protocol", "tcp",
+                    ComposeSimulationStack.OwnerServiceName, "8082");
+                if (controlBinding != $"127.0.0.1:{endpoint.Port}")
+                    throw new InvalidDataException("The referee API does not match the owned loopback binding.");
+
+                var initialVerification = await observation.WaitForNextAsync(0, startup.Token);
+                if (initialVerification.Udp is not { Stage: Referee.Types.Stage.NormalFirstHalfPre,
+                    Command: Referee.Types.Command.Stop, HasBlueScore: true, HasYellowScore: true,
+                    BlueScore: 0, YellowScore: 0, PacketTimestamp: { } baseline } ||
+                    !WindowsScoreVerification.IsFresh(baseline, DateTimeOffset.UtcNow) ||
+                    await driver.ReadAutoContinueAsync(startup.Token) != false)
+                    throw new InvalidDataException("Expected a fresh owned PRE/STOP with manual continuation.");
+
+                var ready = Path.Combine(resultDirectory, "final-transport-ready.json");
+                await File.WriteAllTextAsync(ready + ".tmp", JsonSerializer.Serialize(new
+                {
+                    stack.RunId, sourceCommit, packetTimestamp = baseline, vision = after, tracker = firstTracker
+                }, JsonOptions), startup.Token);
+                File.Move(ready + ".tmp", ready);
+                var handoffPath = Path.Combine(resultDirectory, "score-preparation-complete.json");
+                while (!File.Exists(handoffPath))
+                    await Task.Delay(50, startup.Token);
+                var handoff = JsonSerializer.Deserialize<WindowsScoreVerificationHandoff>(
+                    await File.ReadAllTextAsync(handoffPath, startup.Token), JsonOptions)
+                    ?? throw new InvalidDataException("Missing score preparation handoff.");
+                await VerifyRunningImagesAsync(imageEvidence, startup.Token);
+                if (await driver.ReadAutoContinueAsync(startup.Token) != false)
+                    throw new InvalidDataException("The owned Game Controller is not in manual mode.");
+                var scoredStop = await observation.WaitForNextAsync(initialVerification.RequestSequence, startup.Token);
+                if (!WindowsScoreVerification.CanContinue(stack.RunId, sourceCommit, baseline, handoff, scoredStop,
+                    DateTimeOffset.UtcNow))
+                    throw new InvalidDataException("The score preparation handoff or live referee state does not match.");
+
+                stage = "verification_score_termination";
+                var verificationDriver = new RefereeDriverFixture(recordedReferee,
+                    new WindowsScoreVerificationControl(control), observation);
+                termination = await verificationDriver.ContinueMatchUntilPostGameAsync(scoredStop.Udp, MaximumDuration, startup.Token,
+                    onDiagnostic: diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = stack.RunId }));
+                WindowsScoreVerification.RequireTermination(scoredStop.Udp, termination, startDiagnostics.Snapshot(),
+                    DateTimeOffset.UtcNow);
+                stage = "final_transport";
+                await ReadFinalTransportAsync(udp);
+                outcome = "passed";
+                return;
+            }
+
             stage = "prepare_kickoff";
             var initial = await observation.WaitForNextAsync(0, startup.Token);
             if (await driver.ReadAutoContinueAsync(startup.Token) != false ||
@@ -174,14 +224,7 @@ internal sealed class WindowsDevelopmentMatch(
                 throw new TimeoutException("The match duration elapsed before POST_GAME.");
 
             stage = "final_transport";
-            using var final = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            final.CancelAfter(TimeSpan.FromSeconds(15));
-            var finalBaseline = await WaitForVisionAsync(after, final.Token);
-            finalTracker = await ReadLinuxTrackerAsync(udp, final.Token);
-            if (finalTracker.FrameNumber <= firstTracker.FrameNumber || finalTracker.Timestamp <= firstTracker.Timestamp)
-                throw new InvalidDataException("The Linux Tracker sample did not advance across the match.");
-            finalWorldModel = await WaitForCraneTrackerAsync(final.Token);
-            after = await WaitForVisionAsync(finalBaseline, final.Token);
+            await ReadFinalTransportAsync(udp);
             outcome = "passed";
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -210,7 +253,8 @@ internal sealed class WindowsDevelopmentMatch(
             if (postSetupVisionTask is not null)
                 postSetupVision = await postSetupVisionTask;
             outcome = await PersistResultAndStopAsync(
-                Path.Combine(resultDirectory, "windows-match-result.json"),
+                Path.Combine(resultDirectory, verifyScore
+                    ? "windows-score-verification-result.json" : "windows-match-result.json"),
                 outcome,
                 () => JsonSerializer.Serialize(new
                 {
@@ -226,6 +270,23 @@ internal sealed class WindowsDevelopmentMatch(
                 AppHostTerminationState.MarkFailed,
                 lifetime.StopApplication);
         }
+
+        async Task ReadFinalTransportAsync(ComposeMatchUdp udp)
+        {
+            using var final = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            final.CancelAfter(TimeSpan.FromSeconds(15));
+            var finalBaseline = await WaitForVisionAsync(after, final.Token);
+            finalTracker = await ReadLinuxTrackerAsync(udp, final.Token);
+            RequireAdvancedFinalTracker(firstTracker!, finalTracker);
+            finalWorldModel = await WaitForCraneTrackerAsync(final.Token);
+            after = await WaitForVisionAsync(finalBaseline, final.Token);
+        }
+    }
+
+    internal static void RequireAdvancedFinalTracker(WindowsMatchTrackerSample baseline, WindowsMatchTrackerSample? final)
+    {
+        if (final is null || final.FrameNumber <= baseline.FrameNumber || final.Timestamp <= baseline.Timestamp)
+            throw new InvalidDataException("The Linux Tracker sample did not advance across the match.");
     }
 
     internal static async Task<string> PersistResultAndStopAsync(
