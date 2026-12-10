@@ -1,0 +1,19 @@
+# Issue #237 Windows 得点差終了の隔離検証
+
+基点は PR #217 の `017f3826d20c035b02b3493b1db231e658df9467`。作業ブランチは `task/issue237-windows-score-verification`。Draft PR の取り込み先は `task/issue216-score-based-match-end` とし、本文に `Closes #237` を記載する。
+
+## 試験の境界
+
+- Windows の試験専用入口を明示的に選ぶ。標準の `--play-match` は従来どおり。標準入口の [WindowsDevelopmentMatch](Duck.Testing.AppHost/WindowsDevelopmentMatch.cs) は `SetAutoContinueAsync(true)` の成功を記録してから継続処理に入る。この ACK は標準試行の設定確認に使える。診断では標準試行と並行して同じ GC を操作せず、準備担当だけが管理操作を行う。
+- 試行所有の GC・relay・CM4 を単一の Run ID に結び付け、owner・stack・Run・Compose ラベル、固定イメージ ID、ループバック公開先を照合する。既存の `HasOwnedContainerLabels` と同じ所有条件を出発点にする。欠落、複数の一致、別 Run、期限切れでは管理操作を行わない。固定 GC 3.20.3 の実効 `autoContinue=false` を読み取る。
+- 同一 Run の準備フェーズで Vision と ibis Tracker の基準値を採取する。GC の公式 API で中立の前半開始前 STOP・0–0 から後半へ移し、新しい後半 HALT を確認して中立 STOP を要求する。新しい後半 STOP と正の残り時間を確認してから黄8、青10の順に設定する。各操作直前に所有と実効設定を確認し、鮮度1秒以内の審判 UDP と新しく読んだ API の段階・指令・カウンター・得点・時計の整合を再確認する。次段階を確定できない場合は停止する。
+- 準備側の書き込みを終了してから、同じ Run の新しい後半 STOP・10–8・正の時計と有効な中立 END_GAME 候補を製品側で再確認し、既存の [ContinueMatchUntilPostGameAsync](Duck.Testing.RefereeDriver/RefereeDriver.cs) に引き渡す。引き渡しの通知は Run を識別するために使い、GC の実状態は API と UDP で確かめる。準備側で許可する書き込みは後半移行、中立 STOP、2件の得点更新に限定する。製品側では既存の時計満了優先、送信直前の再確認、重複防止を使う。
+
+## 受入条件
+
+1. オフライン回帰で、別 Run・異なる所有・古い UDP・API 不一致では管理操作や終了要求が発生しないことを確認する。10–9 または候補なしでは終了要求0回、有効な10–8では製品の送信境界で成功した END_GAME 1回と新しい POST_GAME を確認する。時計満了時は既存の時計終了が優先される。
+2. 隔離実測では、同一 Run の製品終了理由 `ScoreDifference`、製品が正常に書き込んだ実 END_GAME 1回、GC が発行した新しい POST_GAME を別々に記録する。送信の成否や回数を観測できない場合は未確認とする。模擬での回数は実測とは別に残す。
+3. 同じ Run の POST_GAME 後に既存 `final_transport` の順序で、Vision カウンターの増加、基準より新しい ibis Tracker のフレーム番号と時刻、Crane WorldModel の受信、Vision の再増加を確認する。異なる Run の基準値、古い Tracker、後続通信の欠測は合格にしない。
+4. 証拠に対象コミット、Run ID、固定イメージ ID、各操作と観測の UTC 時刻、終了結果、当該 Run が作成した資源の片付け結果を残す。#128 の正式受入は別に扱う。
+
+診断 `9819708393bddd826830775643984d92c0e930d2` の Run150953Z は上記経路の先例。得点差終了、新しい POST_GAME、後続通信が確認された一方、実 END_GAME の送信回数は未観測だった。公開基点の標準試行 Run185815Z では設定 ACK が出たが POST_GAME に到達していない。#237 の実測は新しい試験入口で採る。
