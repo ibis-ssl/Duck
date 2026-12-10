@@ -13,11 +13,13 @@ namespace Duck.Testing.AppHost;
 /// <param name="linuxTrackerEndpoint">Linux 側 Tracker 受信ポートを割り当てる Aspire エンドポイントです。</param>
 /// <param name="logger">中継の開始と最初のパケットを記録するロガーです。</param>
 /// <param name="windowsVisionTransportPort">Windows 側 Vision 転送の受信ポートです。</param>
+/// <param name="visionDestination">標準試合で RuntimeHost が Vision を受けるループバック終点です。</param>
 internal sealed class WindowsDevelopmentUdpTransfer(
     IPAddress trackerInterface,
     EndpointAnnotation linuxTrackerEndpoint,
     ILogger<WindowsDevelopmentUdpTransfer> logger,
-    int windowsVisionTransportPort = UdpTransfer.WindowsVisionTransportPort) : BackgroundService
+    int windowsVisionTransportPort = UdpTransfer.WindowsVisionTransportPort,
+    IPEndPoint? visionDestination = null) : BackgroundService
 {
     /// <summary>Docker Desktop の Linux ネットワークへ接続する WSL 仮想インターフェイスを選択します。</summary>
     /// <returns>選択したインターフェイス名と非ループバック IPv4 アドレスです。</returns>
@@ -60,13 +62,15 @@ internal sealed class WindowsDevelopmentUdpTransfer(
         try
         {
             using var visionInput = new UdpClient(new IPEndPoint(IPAddress.Loopback, windowsVisionTransportPort));
-            using var visionOutput = UdpTransfer.SendMulticast(IPAddress.Loopback);
+            using var visionOutput = visionDestination is null
+                ? UdpTransfer.SendMulticast(IPAddress.Loopback)
+                : new UdpClient(AddressFamily.InterNetwork);
             using var trackerInput = UdpTransfer.ListenMulticast(UdpTransfer.Tracker, trackerInterface);
             using var trackerOutput = new UdpClient(AddressFamily.InterNetwork);
             logger.LogInformation("Listening for forwarded Vision on loopback UDP {Port} and Tracker on {TrackerInterface}.",
                 windowsVisionTransportPort, trackerInterface);
             await UdpTransfer.RunAsync(
-                visionInput, visionOutput, () => UdpTransfer.Vision,
+                visionInput, visionOutput, () => visionDestination ?? UdpTransfer.Vision,
                 trackerInput, trackerOutput, () => new IPEndPoint(IPAddress.Loopback,
                     linuxTrackerEndpoint.AllocatedEndpoint?.Port ??
                         throw new InvalidOperationException("Compose did not publish its development Tracker transport port.")),
