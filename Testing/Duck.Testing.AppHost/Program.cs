@@ -814,9 +814,6 @@ var craneImageTag =
     (testingMode == "match" ? "scenario-develop" : FixedMatchDocker.CraneTag);
 var standardWindowsMatch = windowsMatchDirectory is not null &&
     IsEnabled(builder.Configuration["Testing:WindowsMatch:LegacyFeedbackEnabled"]);
-const int hostVisionUnicastPort = 39113;
-var hostVisionDestination = standardWindowsMatch && useDevelopmentUdpTransfer
-    ? new IPEndPoint(IPAddress.Loopback, hostVisionUnicastPort) : null;
 if (standardWindowsMatch)
     craneImageTag = FixedMatchDocker.ResolveWindowsMatchCraneTag(builder.Configuration["Testing:Crane:ImageTag"]);
 var tigersImageTag = builder.Configuration["Testing:Comparison:TigersImageTag"] ?? (testingMode == "match" ? "latest" : "2025");
@@ -936,8 +933,6 @@ var baseResources = BaseSimulationResourceRegistration.Add(
             var hostRuntimeDirectory = Path.Combine(
                 repositoryRoot, "Tracker", "Tracker.RuntimeHost", "bin", appHostBuildConfiguration, "net10.0");
             const int hostHealthPort = 39108;
-            var hostVisionAddress = hostVisionDestination?.Address.ToString();
-            var hostVisionPort = hostVisionDestination?.Port ?? 10020;
             var hostRuntime = builder.AddExecutable("duck-host-runtime", "dotnet", hostRuntimeDirectory)
                 .WithArgs("Tracker.RuntimeHost.dll")
                 .WithEnvironment("Testing__Mode", "base")
@@ -948,24 +943,10 @@ var baseResources = BaseSimulationResourceRegistration.Add(
                     "224.5.23.2")
                 .WithEnvironment("Tracker__Profiles__sim__Publish__Port",
                     "11010")
-                .WithEnvironment("VisionReceiver__MulticastAddress", hostVisionAddress ?? "224.5.23.2")
-                .WithEnvironment("VisionReceiver__ListenAddress", hostVisionAddress ?? "0.0.0.0")
                 .WithHttpEndpoint(port: hostHealthPort, targetPort: hostHealthPort, name: "vision-health", isProxied: false);
-            hostRuntime.WithEndpoint(
-                port: hostVisionPort,
-                targetPort: hostVisionPort,
-                name: "vision-udp", isProxied: false, protocol: System.Net.Sockets.ProtocolType.Udp);
-            if (trackerTransferInterface is { } transferInterface)
-            {
-                if (hostVisionDestination is null)
-                    hostRuntime.WithEnvironment("VisionReceiver__InterfaceAddress", IPAddress.Loopback.ToString());
-                hostRuntime.WithEnvironment("Tracker__Profiles__sim__Publish__InterfaceName", transferInterface.Name);
-            }
-            var hostVision = hostRuntime.Resource.GetEndpoint("vision-udp");
             var hostHealthEndpoint = hostRuntime.Resource.GetEndpoint("vision-health");
             hostRuntime.WithEnvironment(context =>
             {
-                context.EnvironmentVariables["VisionReceiver__Port"] = hostVision.Property(EndpointProperty.TargetPort);
                 context.EnvironmentVariables["Testing__Diagnostics__Http__Port"] =
                     hostHealthEndpoint.Property(EndpointProperty.TargetPort);
             })
@@ -1092,10 +1073,9 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         buildContext: publishDirectory);
     stack.AddPublishedEndpoint(linuxTransfer, endpointName, UdpTransfer.LinuxTrackerTransportPort, ProtocolType.Udp);
     var endpoint = linuxTransfer.Annotations.OfType<EndpointAnnotation>().Single(a => a.Name == endpointName);
-    builder.Services.AddHostedService(services => new WindowsDevelopmentUdpTransfer(
-        developmentTrackerInterface.Address, endpoint,
-        services.GetRequiredService<ILogger<WindowsDevelopmentUdpTransfer>>(),
-        visionDestination: hostVisionDestination));
+    WindowsDevelopmentVisionRegistration.Configure(
+        builder.CreateResourceBuilder((ExecutableResource)duck.Resource), builder.Services, standardWindowsMatch,
+        (developmentTrackerInterface.Name, developmentTrackerInterface.Address, endpoint));
     if (windowsMatchDirectory is not null)
     {
         WindowsDevelopmentMatchInputs.AddVisionViewer(stack, builder, windowsMatchDirectory);
@@ -1113,6 +1093,10 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
             services.GetRequiredService<IHostApplicationLifetime>(),
             services.GetRequiredService<ILogger<WindowsDevelopmentMatch>>()));
     }
+}
+else if (duck.Resource is ExecutableResource hostRuntime)
+{
+    WindowsDevelopmentVisionRegistration.Configure(builder.CreateResourceBuilder(hostRuntime), builder.Services, standardWindowsMatch);
 }
 var simulatorDependency = builder.CreateResourceBuilder<IResource>(simulator.Resource);
 var gameControllerDependency = builder.CreateResourceBuilder<IResource>(gameController.Resource);

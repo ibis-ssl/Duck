@@ -13,6 +13,38 @@ namespace Tracker.Tests;
 /// <summary>AppHost のアプリケーションモデルに関する構成と動作を検証するテストを提供します。</summary>
 public sealed class AppHostApplicationModelTests
 {
+    [Theory]
+    [InlineData(true, "127.0.0.1", "127.0.0.1", 39113)]
+    [InlineData(false, "224.5.23.2", "0.0.0.0", 10020)]
+    public async Task WindowsDevelopmentVisionRegistersMatchingReceiverAndSender(
+        bool standardMatch, string address, string listenAddress, int port)
+    {
+        var builder = DistributedApplication.CreateBuilder([]);
+        var runtime = builder.AddExecutable("duck-host-runtime", "dotnet", ".");
+        var trackerEndpoint = new EndpointAnnotation(System.Net.Sockets.ProtocolType.Udp, "tracker-transport", targetPort: 39111);
+        var hostedServices = new ServiceCollection().AddLogging();
+        WindowsDevelopmentVisionRegistration.Configure(runtime, hostedServices, standardMatch,
+            ("test-tracker-interface", System.Net.IPAddress.Loopback, trackerEndpoint));
+
+        var vision = Assert.Single(runtime.Resource.Annotations.OfType<EndpointAnnotation>(),
+            endpoint => endpoint.Name == "vision-udp");
+        Assert.Equal(System.Net.Sockets.ProtocolType.Udp, vision.Protocol);
+        Assert.Equal(port, vision.Port);
+        Assert.Equal(port, vision.TargetPort);
+        Assert.False(vision.IsProxied);
+        var environment = await GetResourceEnvironmentAsync(runtime.Resource);
+        Assert.Equal(address, environment["VisionReceiver__MulticastAddress"]);
+        Assert.Equal(listenAddress, environment["VisionReceiver__ListenAddress"]);
+        var portReference = Assert.IsType<EndpointReferenceExpression>(environment["VisionReceiver__Port"]);
+        Assert.Equal(port.ToString(System.Globalization.CultureInfo.InvariantCulture), await portReference.GetValueAsync());
+        Assert.Equal(!standardMatch, environment.ContainsKey("VisionReceiver__InterfaceAddress"));
+        Assert.Equal("test-tracker-interface", environment["Tracker__Profiles__sim__Publish__InterfaceName"]);
+
+        using var services = hostedServices.BuildServiceProvider();
+        var transfer = Assert.Single(services.GetServices<IHostedService>().OfType<WindowsDevelopmentUdpTransfer>());
+        Assert.Equal(new System.Net.IPEndPoint(System.Net.IPAddress.Parse(address), port), transfer.VisionDestination);
+    }
+
     /// <summary>Windows で RuntimeHost を起動する構成で、Vision・Tracker に必要な UDP 経路を用意し、Duck のコンテナーを登録しないことを確認します。</summary>
     /// <param name="hostNetworking">Compose の host networking を無指定にするか、明示的に無効化する設定値です。</param>
     /// <returns>非同期の検証処理を表すタスクです。</returns>
