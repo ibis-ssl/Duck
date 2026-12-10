@@ -1,5 +1,7 @@
+using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Aspire.Hosting;
 
 namespace Duck.Testing.AppHost;
 
@@ -52,6 +54,60 @@ internal static class WindowsDevelopmentMatchInputs
         ];
     }
 
+    internal const string VisionViewerService = "vision-viewer";
+    internal const string VisionViewerEndpoint = "vision-viewer-http";
+    internal const int VisionViewerPort = 18082;
+
+    internal static void AddVisionViewer(ComposeSimulationStack stack, IDistributedApplicationBuilder builder,
+        string fixtureDirectory)
+    {
+        var configPath = Path.Combine(fixtureDirectory, "ibis-vision-viewer.json");
+        // Match traffic uses different ports from the viewer's defaults.
+        // Keep optional automatic simulator controls disabled.
+        File.WriteAllText(configPath, JsonSerializer.Serialize(new
+        {
+            visionPort = 10020,
+            trackedPort = 11010,
+            refereePort = 11003,
+            simAddress = "127.0.0.1",
+            autoBallPlacementEnabled = false,
+            autoCenterAfterGoalEnabled = false,
+        }));
+        var view = stack.AddService(builder, VisionViewerService, VisionViewerService,
+            FixedMatchDocker.VisionViewerReference,
+            command: ["-address", $":{VisionViewerPort}"],
+            mounts: [new ComposeBindMount(configPath, "/config.json", ReadOnly: true)],
+            endpoints: [new ComposeServiceEndpoint(VisionViewerEndpoint, VisionViewerPort, ProtocolType.Tcp)]);
+        stack.AddPublishedEndpoint(view, VisionViewerEndpoint, VisionViewerPort, ProtocolType.Tcp);
+    }
+
+    internal const string TigersTrackerService = "tracker-tigers";
+    internal const string ErForceTrackerService = "tracker-erforce";
+    internal const int TigersTrackerPort = 11011;
+    internal const int ErForceTrackerPort = 11012;
+
+    internal static void AddPassiveTrackers(ComposeSimulationStack stack, IDistributedApplicationBuilder builder,
+        string appHostDirectory)
+    {
+        var fixture = Path.Combine(appHostDirectory, "Fixtures", "simulation_protocol_comparison.xml");
+        if (!File.Exists(fixture))
+            throw new FileNotFoundException("TIGERs tracker fixture is missing.", fixture);
+
+        stack.AddService(builder, TigersTrackerService, TigersTrackerService, FixedMatchDocker.TigersTrackerReference,
+            command: ["--headless", "--moduli", "simulation_protocol_comparison",
+                "--visionAddress", "224.5.23.2:10020", "--refereeAddress", "224.5.23.1:11003",
+                "--trackerAddress", $"224.5.23.2:{TigersTrackerPort}"],
+            mounts: [new ComposeBindMount(fixture, "/Sumatra/config/moduli/simulation_protocol_comparison.xml",
+                ReadOnly: true)]);
+        // A separate referee input keeps this tracking-only service out of match officiating.
+        stack.AddService(builder, ErForceTrackerService, ErForceTrackerService, FixedMatchDocker.ErForceTrackerReference,
+            command: ["--vision-port", "10020", "--tracker-port",
+                ErForceTrackerPort.ToString(System.Globalization.CultureInfo.InvariantCulture), "--gc-port", "11033"]);
+    }
+
+    private static bool IsObserverImage(string service) =>
+        service is VisionViewerService or TigersTrackerService or ErForceTrackerService;
+
     internal static void VerifyPublishedTransferDockerfile(string buildContext) =>
         FixedMatchDocker.VerifyTransferDockerfile(buildContext);
 
@@ -80,7 +136,8 @@ internal static class WindowsDevelopmentMatchInputs
         var references = stack.Services.Where(service => service.Image is not null)
             .Select(service => (Service: service.ServiceName, Reference: service.Image!))
             .Append((Service: "transfer-base", Reference: baseReference)).ToArray();
-        if (references.Length != 5)
+        var coreReferences = references.Where(reference => !IsObserverImage(reference.Service)).ToArray();
+        if (coreReferences.Length != 5)
             throw new InvalidOperationException("The development match requires the four perimeter images and the transfer base.");
 
         async Task<(int, string, string)> Run(string[] args)
@@ -92,12 +149,15 @@ internal static class WindowsDevelopmentMatchInputs
         var evidence = new List<FixedMatchDocker.ImageEvidence>();
         if (prepareMissing)
         {
-            if (references.Any(pair => !FixedMatchDocker.FixedImages.Any(image => image.Service == pair.Service && image.Reference == pair.Reference)))
-                throw new InvalidDataException("Unexpected fixed Windows image reference. Restore the standard match configuration and retry.");
-            var inspection = await FixedMatchDocker.InspectAsync(Run, engineId);
+            // The launcher pulls observation tools separately from the core match images.
+            var configuredImages = FixedMatchDocker.CreateConfiguredTagImages(coreReferences);
+            var inspection = await FixedMatchDocker.InspectAsync(Run, engineId,
+                images: configuredImages, useConfiguredTags: true);
             if (inspection.Engine != engine || inspection.Missing.Length > 0)
-                throw new InvalidOperationException("Docker inputs changed after preparation. Rerun the launcher interactively to review the missing inputs.");
+                throw new InvalidOperationException("Docker inputs changed after tag preparation. Rerun the launcher to inspect the configured tags again.");
             evidence.AddRange(inspection.Present);
+            foreach (var (service, reference) in references.Where(item => IsObserverImage(item.Service)))
+                evidence.Add(await FixedMatchDocker.InspectImageAsync(Run, service, reference, strict: true));
             foreach (var image in evidence.Where(image => image.Service != "transfer-base"))
                 stack.Services.Single(item => item.ServiceName == image.Service).UsePreparedImage(image.Reference);
             transfer.UsePreparedPlatform();
