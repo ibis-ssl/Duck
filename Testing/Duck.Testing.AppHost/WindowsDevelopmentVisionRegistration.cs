@@ -7,8 +7,10 @@ using Microsoft.Extensions.Logging;
 
 namespace Duck.Testing.AppHost;
 
+/// <summary>Windows 開発構成の Vision 受信と UDP 中継を登録します。</summary>
 internal static class WindowsDevelopmentVisionRegistration
 {
+    /// <summary>RuntimeHost の Vision 待受と中継の送信先を構成します。</summary>
     internal static void Configure(
         IResourceBuilder<ExecutableResource> runtime,
         IServiceCollection services,

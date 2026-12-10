@@ -13,6 +13,7 @@ namespace Tracker.Tests;
 /// <summary>AppHost のアプリケーションモデルに関する構成と動作を検証するテストを提供します。</summary>
 public sealed class AppHostApplicationModelTests
 {
+    /// <summary>標準試合とその他の構成で Vision の待受と送信先が対応することを確認します。</summary>
     [Theory]
     [InlineData(true, "127.0.0.1", "127.0.0.1", 39113)]
     [InlineData(false, "224.5.23.2", "0.0.0.0", 10020)]

@@ -6,8 +6,10 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Duck.Tests;
 
+/// <summary>開発用 UDP 中継の Vision 転送を検証します。</summary>
 public sealed class DevelopmentUdpTransferTests
 {
+    /// <summary>Windows 標準試合の Vision が専用ループバックポートで受信できることを確認します。</summary>
     [Fact]
     public async Task WindowsStandardVisionReachesRuntimeHostOnSeparateLoopbackPort()
     {

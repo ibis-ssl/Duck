@@ -21,6 +21,7 @@ internal sealed class WindowsDevelopmentUdpTransfer(
     int windowsVisionTransportPort = UdpTransfer.WindowsVisionTransportPort,
     IPEndPoint? visionDestination = null) : BackgroundService
 {
+    /// <summary>Vision データグラムの転送先です。</summary>
     internal IPEndPoint VisionDestination => visionDestination ?? UdpTransfer.Vision;
 
     /// <summary>Docker Desktop の Linux ネットワークへ接続する WSL 仮想インターフェイスを選択します。</summary>
