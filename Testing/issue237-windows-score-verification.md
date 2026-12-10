@@ -22,10 +22,39 @@
 
 検証専用分岐は Windows の標準入口に環境変数 `DUCK237_SCORE_VERIFICATION=1` を明示した場合に有効。結果は `windows-score-verification-result.json` に保存する。AppHost は所有とループバック公開の照合後に、当該 Run ディレクトリへ `final-transport-ready.json` を原子的に発行する。
 
-準備クライアント側の残作業は、許可された4操作が完了し、最後の UDP/API と候補を照合し、書き込み用 WebSocket を破棄した後で、同じディレクトリへ次の項目を持つ `score-preparation-complete.json` を一時ファイルからの移動で発行すること。
+準備クライアントは、許可された4操作が完了し、最後の UDP/API と候補を照合し、書き込み用 WebSocket の正常クローズを受信して破棄した後で、同じディレクトリへ次の項目を持つ `score-preparation-complete.json` を一時ファイルからの上書きなしの移動で発行する。
 
 - `runId` と `sourceCommit` は READY の値。
 - `readyPacketTimestamp` は READY の `packetTimestamp`。
 - `preparedPacketTimestamp` と `commandCounter` は、最後の得点更新後に一致を確認した UDP の値。
 
-AppHost はこのファイルの値を引き渡しの照合に使い、所有と実効設定を再確認してから新しい観測を読む。準備側のファイル発行は未実装。現在のオフライン試験では引き渡しの読み取り後に相当する入力を模擬し、製品の終了判定、送信境界、後続 Tracker 欠測の拒否を検証する。
+AppHost はこのファイルの値を引き渡しの照合に使い、所有と実効設定を再確認してから新しい観測を読む。クライアントは排他的な Run 内ロックを取り、既存マーカーや先行クライアントがあれば管理操作前に停止する。クローズに失敗した場合や最終観測が発行時に古い場合も発行しない。
+
+## オフライン確認と隔離実測の入口
+
+リポジトリルートから、固定 Proto と既存 NuGet キャッシュでビルドする。
+
+```powershell
+$client = 'Testing/Duck.Testing.WindowsScorePreparation/Duck.Testing.WindowsScorePreparation.csproj'
+dotnet restore $client --source "$env:USERPROFILE\.nuget\packages" -p:NuGetAudit=false
+dotnet build $client --no-restore
+$dll = 'Testing/Duck.Testing.WindowsScorePreparation/bin/Debug/net10.0/Duck.Testing.WindowsScorePreparation.dll'
+dotnet $dll --mock
+```
+
+隔離実測は別途承認された試行に限る。先に clean な同一コミット、固定 Proto、既存5イメージの ID とプラットフォーム、他の試合・Viewer・待受との競合なしを確認する。共通の UTC 開始時刻と正確な HEAD を控え、最初の端末で以下の検証入口を起動する。
+
+```powershell
+$commit = git rev-parse HEAD
+$startedUtc = [DateTime]::UtcNow.ToString('o')
+$env:DUCK237_SCORE_VERIFICATION = '1'
+dotnet run --file scripts/start-duck-simulation.cs -- --play-match --half-seconds 45
+```
+
+2つ目の端末で、同じ checkout、`$commit`、`$startedUtc` を使って直ちに起動する。
+
+```powershell
+dotnet $dll --discover 'artifacts/duck-simulation' $startedUtc $commit
+```
+
+クライアントは所有コンテナの発見から READY までを期限付きで待つ。期限、所有違い、未確認の状態、閉鎖失敗や競合で停止した場合は、その Run の状態を書き換え直さず証拠を保存する。成功を評価する際は同じ Run の READY、完了マーカー、AppHost の結果 JSON、GC と通信の観測を照合する。試行が作成した資源のみ片付ける。
