@@ -1161,6 +1161,10 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
         try
         {
             await RunCleanupCommandAsync(stack, runner, imageArguments, cleanupBudget.Token).ConfigureAwait(false);
+            if (stack.VerificationCleanupEngineId is { } engineId)
+                resourceLogger.GetLogger(stack.Services[0].Resource).LogInformation(
+                    "Verification Compose cleanup completed for Run {RunId}, project {ProjectName}, Engine ID {EngineId}.",
+                    stack.RunId, stack.ProjectName, engineId);
         }
         catch (Exception error) when (stack.VerificationCleanupEngineId is not null)
         {

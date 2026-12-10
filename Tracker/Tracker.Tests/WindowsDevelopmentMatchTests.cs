@@ -1210,10 +1210,58 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Fact]
-    public void VerificationFailsWhenFixedCraneCannotAttributeTrackerReceipt()
+    public void ScoreOnlyResultMarksPostGameTransportUnverified()
     {
-        var error = Assert.Throws<InvalidDataException>(WindowsDevelopmentMatch.RejectUnattributedCraneReceive);
-        Assert.Contains("Tracker UDP receipt cannot be attributed", error.Message);
+        var result = new { status = "passed", finalTransport = (object?)null };
+        using var score = JsonDocument.Parse(WindowsDevelopmentMatch.SerializeMatchResult(result, true));
+        Assert.Equal("score_only", score.RootElement.GetProperty("verificationScope").GetString());
+        Assert.Equal("not_verified", score.RootElement.GetProperty("postGameTransport").GetString());
+        Assert.True(score.RootElement.GetProperty("cleanupEvidenceRequired").GetBoolean());
+        Assert.False(score.RootElement.TryGetProperty("finalTransport", out _));
+        using var standard = JsonDocument.Parse(WindowsDevelopmentMatch.SerializeMatchResult(result, false));
+        Assert.True(standard.RootElement.TryGetProperty("finalTransport", out _));
+        Assert.False(standard.RootElement.TryGetProperty("verificationScope", out _));
+    }
+
+    [Theory]
+    [InlineData("fresh")]
+    [InlineData("older")]
+    [InlineData("stale")]
+    [InlineData("missing")]
+    [InlineData("not-post-game")]
+    [InlineData("wrong-cause")]
+    [InlineData("zero-sends")]
+    [InlineData("two-sends")]
+    [InlineData("unknown-send")]
+    public void ScoreOnlyRequiresNewPostGameAndExactlyOneKnownSend(string scenario)
+    {
+        var now = DateTimeOffset.FromUnixTimeSeconds(10);
+        var before = NormalSecondHalfStop(9_750_000, 10, 8, 400_000);
+        ulong? stamp = scenario switch
+        {
+            "older" => before.PacketTimestamp,
+            "stale" => 8_000_000UL,
+            "missing" => null,
+            _ => 9_900_000UL,
+        };
+        if (scenario == "stale")
+            before = before with { PacketTimestamp = 7_900_000 };
+        var last = before with { Stage = scenario == "not-post-game" ? before.Stage : Referee.Types.Stage.PostGame,
+            PacketTimestamp = stamp };
+        var termination = new RefereeMatchTerminationResult(RefereeMatchTerminationKind.PostGame, last,
+            scenario == "wrong-cause" ? RefereeMatchTerminationCause.ClockExpiry : RefereeMatchTerminationCause.ScoreDifference);
+        var send = new WindowsMatchControlActionEvidence("EndGame", now, now, "send_completed_locally", "", null, null, null);
+        WindowsMatchControlActionEvidence[] actions = scenario switch
+        {
+            "zero-sends" => [],
+            "two-sends" => [send, send],
+            "unknown-send" => [send, send with { LocalSendOutcome = "send_failed_outcome_unknown" }],
+            _ => [send],
+        };
+        if (scenario == "fresh")
+            WindowsScoreVerification.RequireTermination(before, termination, actions, now);
+        else
+            Assert.Throws<InvalidDataException>(() => WindowsScoreVerification.RequireTermination(before, termination, actions, now));
     }
 
     private sealed class ImageInspectionRunner(

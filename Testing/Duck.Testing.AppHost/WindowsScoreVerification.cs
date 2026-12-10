@@ -58,7 +58,7 @@ internal static class WindowsScoreVerification
     {
         if (!result.IsSuccess || result.Cause != RefereeMatchTerminationCause.ScoreDifference ||
             result.LastSnapshot is not { Stage: Referee.Types.Stage.PostGame, PacketTimestamp: { } stamp } ||
-            stamp <= scoredStop.PacketTimestamp || !IsFresh(stamp, now) ||
+            scoredStop.PacketTimestamp is not { } before || stamp <= before || !IsFresh(stamp, now) ||
             actions.Count(action => action is { Action: nameof(GameControllerContinueAction.EndGame),
                 LocalSendOutcome: "send_completed_locally" }) != 1 ||
             actions.Any(action => action.LocalSendOutcome.EndsWith("_outcome_unknown", StringComparison.Ordinal)))

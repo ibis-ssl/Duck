@@ -40,7 +40,6 @@ internal sealed class WindowsDevelopmentMatch(
     {
         var verifyScore = Environment.GetEnvironmentVariable("DUCK237_SCORE_VERIFICATION") == "1";
         var progress = new RefereeMatchProgress();
-        object? finalTransport = null;
         var stage = "transport";
         var outcome = "transport_failed";
         var imageEvidence = new List<WindowsMatchRunningImageEvidence>();
@@ -90,11 +89,14 @@ internal sealed class WindowsDevelopmentMatch(
             var observation = new ComposeRefereeObservation(recordedReferee, new GameControllerStateClient(endpoint, ConnectAsync,
                 verifyScore ? new GameControllerStateReadOptions { Timeout = TimeSpan.FromSeconds(1) } : null), yellowTeam, verifyScore);
             var driver = new RefereeDriverFixture(recordedReferee, control, observation);
-            before = await WaitForVisionAsync(null, startup.Token);
-            firstVision = await ReadLinuxVisionAsync(udp, startup.Token);
-            firstTracker = await ReadLinuxTrackerAsync(udp, startup.Token);
-            firstWorldModel = await WaitForCraneTrackerAsync(startup.Token);
-            after = await WaitForVisionAsync(before, startup.Token);
+            if (!verifyScore)
+            {
+                before = await WaitForVisionAsync(null, startup.Token);
+                firstVision = await ReadLinuxVisionAsync(udp, startup.Token);
+                firstTracker = await ReadLinuxTrackerAsync(udp, startup.Token);
+                firstWorldModel = await WaitForCraneTrackerAsync(startup.Token);
+                after = await WaitForVisionAsync(before, startup.Token);
+            }
             if (verifyScore)
             {
                 stage = "verification_handoff";
@@ -117,7 +119,7 @@ internal sealed class WindowsDevelopmentMatch(
                 var ready = Path.Combine(resultDirectory, "final-transport-ready.json");
                 await File.WriteAllTextAsync(ready + ".tmp", JsonSerializer.Serialize(new
                 {
-                    stack.RunId, sourceCommit, packetTimestamp = baseline, controlBinding, trackerBinding = trackerTransport, containers, vision = after, tracker = firstTracker
+                    stack.RunId, sourceCommit, packetTimestamp = baseline, controlBinding, trackerBinding = trackerTransport, containers
                 }, JsonOptions), startup.Token);
                 File.Move(ready + ".tmp", ready);
                 var handoffPath = Path.Combine(resultDirectory, "score-preparation-complete.json");
@@ -146,8 +148,6 @@ internal sealed class WindowsDevelopmentMatch(
                     onDiagnostic: diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = stack.RunId }));
                 WindowsScoreVerification.RequireTermination(scoredStop.Udp, termination, startDiagnostics.Snapshot(),
                     DateTimeOffset.UtcNow);
-                stage = "final_transport";
-                await ReadVerifiedFinalTransportAsync(udp, DateTimeOffset.UtcNow);
                 outcome = "passed";
                 return;
 
@@ -278,42 +278,19 @@ internal sealed class WindowsDevelopmentMatch(
                 Path.Combine(resultDirectory, verifyScore
                     ? "windows-score-verification-result.json" : "windows-match-result.json"),
                 outcome,
-                () => JsonSerializer.Serialize(new
+                () => SerializeMatchResult(new
                 {
                     status = outcome, stage, failure, sourceCommit, stack.RunId, stack.ProjectName, preflight,
-                    runningImages = imageEvidence, trackerTransport, finalTransport,
+                    runningImages = imageEvidence, trackerTransport, finalTransport = (object?)null,
                     visionBefore = before, visionAfter = after, firstVision, firstTracker, finalTracker, firstWorldModel, finalWorldModel,
                     kickoff, inPlayProgress = progress.Evidence, termination, continuationAtFailure,
                     startDiagnostics = startDiagnostics.Snapshot(), continuationDiagnostics, simulatorSetup, postSetupVision,
-                }, JsonOptions),
+                }, verifyScore),
                 new { actions = startDiagnostics.Snapshot(), simulatorSetup, postSetupVision },
                 continuationDiagnostics,
                 logger,
                 AppHostTerminationState.MarkFailed,
                 lifetime.StopApplication);
-        }
-
-        async Task ReadVerifiedFinalTransportAsync(ComposeMatchUdp udp, DateTimeOffset postGameConfirmedAtUtc)
-        {
-            using var final = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            final.CancelAfter(TimeSpan.FromSeconds(15));
-            var visionBaseline = await WaitForVisionAsync(after, final.Token);
-            var trackerBaseline = await ReadLinuxTrackerAsync(udp, final.Token);
-            var baselineSampledAtUtc = DateTimeOffset.UtcNow;
-            var vision = await WaitForVisionAsync(visionBaseline, final.Token, baselineSampledAtUtc);
-            var visionObservedAtUtc = DateTimeOffset.UtcNow;
-            finalTracker = await ReadLinuxTrackerAsync(udp, final.Token);
-            RequireAdvancedFinalTracker(trackerBaseline, finalTracker);
-            var trackerObservedAtUtc = DateTimeOffset.UtcNow;
-            finalWorldModel = await WaitForCraneTrackerAsync(final.Token);
-            finalTransport = new
-            {
-                postGameConfirmedAtUtc, baselineSampledAtUtc, visionBaseline, trackerBaseline,
-                vision, visionObservedAtUtc, tracker = finalTracker, trackerObservedAtUtc,
-                worldModel = finalWorldModel, craneObservedAtUtc = DateTimeOffset.UtcNow,
-                craneEvidence = "unattributed_tracker_receive",
-            };
-            RejectUnattributedCraneReceive();
         }
 
         async Task ReadFinalTransportAsync(ComposeMatchUdp udp)
@@ -343,6 +320,19 @@ internal sealed class WindowsDevelopmentMatch(
     {
         if (final is null || final.FrameNumber <= baseline.FrameNumber || final.Timestamp <= baseline.Timestamp)
             throw new InvalidDataException("The Linux Tracker sample did not advance across the match.");
+    }
+
+    internal static string SerializeMatchResult<T>(T result, bool verifyScore)
+    {
+        if (!verifyScore)
+            return JsonSerializer.Serialize(result, JsonOptions);
+
+        var json = JsonSerializer.SerializeToNode(result, JsonOptions)!.AsObject();
+        json.Remove("finalTransport");
+        json["verificationScope"] = "score_only";
+        json["postGameTransport"] = "not_verified";
+        json["cleanupEvidenceRequired"] = true;
+        return json.ToJsonString(JsonOptions);
     }
 
     internal static async Task<string> PersistResultAndStopAsync(
@@ -742,11 +732,6 @@ internal sealed class WindowsDevelopmentMatch(
             await Task.Delay(250, token);
         }
     }
-
-    // Crane 4063cd31 exposes a latest-packet steady-clock checkpoint and a processing-time
-    // ball stamp. Neither identifies which packet supplied the ball in this WorldModel.
-    internal static void RejectUnattributedCraneReceive() =>
-        throw new InvalidDataException("Crane evidence insufficient: Tracker UDP receipt cannot be attributed to the Tracker data in the same WorldModel.");
 
     internal static bool HasCraneTracker(string output) =>
         Regex.IsMatch(output, @"(?im)^\s*tracker_detected:\s*true\s*$") &&

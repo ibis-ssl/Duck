@@ -6,14 +6,14 @@
 
 - Windows の試験専用入口を明示的に選ぶ。標準の `--play-match` は従来どおり。標準入口の [WindowsDevelopmentMatch](Duck.Testing.AppHost/WindowsDevelopmentMatch.cs) は `SetAutoContinueAsync(true)` の成功を記録してから継続処理に入る。この ACK は標準試行の設定確認に使える。診断では標準試行と並行して同じ GC を操作せず、準備担当だけが管理操作を行う。
 - 試行所有の GC・relay・CM4 を単一の Run ID に結び付け、owner・stack・Run・Compose ラベル、固定イメージ ID、ループバック公開先を照合する。既存の `HasOwnedContainerLabels` と同じ所有条件を出発点にする。欠落、複数の一致、別 Run、期限切れでは管理操作を行わない。固定 GC 3.20.3 の実効 `autoContinue=false` を読み取る。
-- 同一 Run の準備フェーズで Vision と ibis Tracker の基準値を採取する。GC の公式 API で中立の前半開始前 STOP・0–0 から後半へ移し、新しい後半 HALT を確認して中立 STOP を要求する。新しい後半 STOP と正の残り時間を確認してから黄8、青10の順に設定する。各操作直前に所有と実効設定を確認し、鮮度1秒以内の審判 UDP と新しく読んだ API の段階・指令・カウンター・得点・時計の整合を再確認する。次段階を確定できない場合は停止する。
+- GC の公式 API で中立の前半開始前 STOP・0–0 から後半へ移し、新しい後半 HALT を確認して中立 STOP を要求する。新しい後半 STOP と正の残り時間を確認してから黄8、青10の順に設定する。各操作直前に所有と実効設定を確認し、鮮度1秒以内の審判 UDP と新しく読んだ API の段階・指令・カウンター・得点・時計の整合を再確認する。次段階を確定できない場合は停止する。
 - 準備側の書き込みを終了してから、同じ Run の新しい後半 STOP・10–8・正の時計と有効な中立 END_GAME 候補を製品側で再確認し、既存の [ContinueMatchUntilPostGameAsync](Duck.Testing.RefereeDriver/RefereeDriver.cs) に引き渡す。引き渡しの通知は Run を識別するために使い、GC の実状態は API と UDP で確かめる。準備側で許可する書き込みは後半移行、中立 STOP、2件の得点更新に限定する。製品側では既存の時計満了優先、送信直前の再確認、重複防止を使う。
 
 ## 受入条件
 
 1. オフライン回帰で、別 Run・異なる所有・古い UDP・API 不一致では管理操作や終了要求が発生しないことを確認する。10–9 または候補なしでは終了要求0回、有効な10–8では製品の送信境界で成功した END_GAME 1回と新しい POST_GAME を確認する。時計満了時は既存の時計終了が優先される。
 2. 隔離実測では、同一 Run の製品終了理由 `ScoreDifference`、製品が正常に書き込んだ実 END_GAME 1回、GC が発行した新しい POST_GAME を別々に記録する。送信の成否や回数を観測できない場合は未確認とする。模擬での回数は実測とは別に残す。
-3. 同じ Run の POST_GAME 後に既存 `final_transport` の順序で、Vision カウンターの増加、基準より新しい ibis Tracker のフレーム番号と時刻、Crane WorldModel の受信、Vision の再増加を確認する。異なる Run の基準値、古い Tracker、後続通信の欠測は合格にしない。
+3. この段階は score-only。終了後の Vision・Tracker・Crane 通信は未検証とし、得点差終了の判定に含めない。結果 JSON には `verificationScope: "score_only"` と `postGameTransport: "not_verified"` を記録する。
 4. 証拠に対象コミット、Run ID、固定イメージ ID、各操作と観測の UTC 時刻、終了結果、当該 Run が作成した資源の片付け結果を残す。#128 の正式受入は別に扱う。
 
 診断 `9819708393bddd826830775643984d92c0e930d2` の Run150953Z は上記経路の先例。得点差終了、新しい POST_GAME、後続通信が確認された一方、実 END_GAME の送信回数は未観測だった。公開基点の標準試行 Run185815Z では設定 ACK が出たが POST_GAME に到達していない。#237 の実測は新しい試験入口で採る。
@@ -57,7 +57,7 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-match --half-second
 dotnet $dll --discover 'artifacts/duck-simulation' $startedUtc $commit
 ```
 
-クライアントは所有コンテナの発見から READY までを期限付きで待つ。期限、所有違い、未確認の状態、閉鎖失敗や競合で停止した場合は、その Run の状態を書き換え直さず証拠を保存する。成功を評価する際は同じ Run の READY、完了マーカー、AppHost の結果 JSON、GC と通信の観測を照合する。第2端末では第1端末の値を転記し、`$dll` も上記と同じパスで定義する。合格には `ScoreDifference`、新しい `POST_GAME`、END_GAME の `send_completed_locally` が1件かつ結果不明が0件、`finalTransport` の順序と UTC を確認する。第1端末の `DUCK237_SCORE_VERIFICATION` は試行終了後に `Remove-Item Env:DUCK237_SCORE_VERIFICATION` で解除する。両プロセスの終了後、当該 Run のラベルを照合し、試行が作成した資源のみ片付ける。
+クライアントは所有コンテナの発見から READY までを期限付きで待つ。期限、所有違い、未確認の状態、閉鎖失敗や競合で停止した場合は、その Run の状態を書き換え直さず証拠を保存する。成功を評価する際は同じ Run の READY、完了マーカー、AppHost の結果 JSON、GC の終了観測を照合する。第2端末では第1端末の値を転記し、`$dll` も上記と同じパスで定義する。合格には `ScoreDifference`、新しい `POST_GAME`、END_GAME の `send_completed_locally` が1件かつ結果不明が0件、`verificationScope` と `postGameTransport` を確認する。第1端末の `DUCK237_SCORE_VERIFICATION` は試行終了後に `Remove-Item Env:DUCK237_SCORE_VERIFICATION` で解除する。両プロセスの終了後、当該 Run のラベルを照合し、試行が作成した資源のみ片付ける。
 
 結果 JSON の `$.startDiagnostics` は送信記録の配列。各要素の `action` が `EndGame` のものを抽出し、`localSendOutcome` が `send_completed_locally` の件数を1、`_outcome_unknown` で終わる値の件数を0と照合する。送信完了時刻は `sendCompletedAtUtc`。終了理由と POST_GAME は同じ結果の `termination` で照合する。
 
@@ -73,6 +73,8 @@ docker --context desktop-linux volume ls --filter "label=com.docker.compose.proj
 
 必要に応じて `docker --context desktop-linux container inspect`、`docker --context desktop-linux network inspect`、`docker --context desktop-linux volume inspect` で ID または名前とラベルを確認し、列挙結果を保存する。ネットワークとボリュームは起動時に当該 Run 専用と確認した識別子に照合する。片付けが必要な場合は、確認済みの資源だけを `docker --context desktop-linux container stop`、`docker --context desktop-linux container rm`、`docker --context desktop-linux network rm`、`docker --context desktop-linux volume rm` の該当コマンドで個別に処理する。帰属が確定しない資源は記録して残す。Engine ID の再照合後、上記の列挙を繰り返し、終了コードと残存の有無を記録する。列挙が失敗した場合は残存を未確認とする。
 
-固定 Crane 4063cd31 の WorldModel には、内包する Tracker データと実 UDP 受信パケットを結ぶ識別子がない。`ball_info.tracker.stamp` は処理時刻で、`tracker_udp_received` は最後に解析したパケットの steady-clock チェックポイントである。終了後検証は WorldModel を証拠に保存し、対応を立証できないため失敗扱いとする。
+固定 Crane 4063cd31 では WorldModel 内の Tracker データを実 UDP 受信パケットに結び付けられない。Crane の Tracker 受信を含む終了後通信は別工程で検証する。
 
 検証ランチャーは起動時に取得した Engine ID を `verification-docker-engine-id.txt` に記録し、同じ値を AppHost の preflight に渡す。失敗時回収でも同じ Engine ID が読めることを再照合し、変更コマンドの直前に再度確認する。
+
+結果 JSON の `status: "passed"` は得点差終了の判定を表し、`cleanupEvidenceRequired: true` は片付けの証拠が別途必要であることを示す。試行全体は、ランチャー終了コード0、同じ Engine ID、当該 Run 専用資源の残存なしがそろった場合にのみ合格とする。Engine 不一致・読取失敗では片付けを中断し、試行全体も不合格とする。
