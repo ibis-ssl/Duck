@@ -1160,7 +1160,8 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
             : Array.Empty<string>();
         try
         {
-            await RunCleanupCommandAsync(stack, runner, imageArguments, cleanupBudget.Token).ConfigureAwait(false);
+            await RunCleanupCommandAsync(stack, runner, imageArguments, cleanupBudget.Token,
+                AppHostTerminationState.MarkVerificationEngineRefused).ConfigureAwait(false);
             if (stack.VerificationCleanupEngineId is { } engineId)
                 resourceLogger.GetLogger(stack.Services[0].Resource).LogInformation(
                     "Verification Compose cleanup completed for Run {RunId}, project {ProjectName}, Engine ID {EngineId}.",
@@ -1177,7 +1178,7 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
     }
 
     internal static async Task RunCleanupCommandAsync(ComposeSimulationStack stack, IComposeCommandRunner runner,
-        string[] imageArguments, CancellationToken token)
+        string[] imageArguments, CancellationToken token, Action? markEngineRefused = null)
     {
         if (stack.VerificationCleanupEngineId is { } expected)
         {
@@ -1187,10 +1188,18 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
                 string.IsNullOrWhiteSpace(expected))
                 throw new InvalidOperationException("Verification cleanup scope or expected Engine ID is missing.");
 
-            var info = await runner.RunAsync(stack.DockerExecutable,
-                ["--context", stack.DockerContextName, "info", "--format", "{{.ID}}"], token).ConfigureAwait(false);
-            if (info.ExitCode != 0 || !string.Equals(expected, info.StandardOutput.Trim(), StringComparison.Ordinal))
-                throw new InvalidOperationException($"Verification cleanup blocked for {stack.RunId}. Expected Engine ID {expected}, observed {info.StandardOutput.Trim()}, info exit {info.ExitCode}.");
+            try
+            {
+                var info = await runner.RunAsync(stack.DockerExecutable,
+                    ["--context", stack.DockerContextName, "info", "--format", "{{.ID}}"], token).ConfigureAwait(false);
+                if (info.ExitCode != 0 || !string.Equals(expected, info.StandardOutput.Trim(), StringComparison.Ordinal))
+                    throw new InvalidOperationException($"Verification cleanup blocked for {stack.RunId}. Expected Engine ID {expected}, observed {info.StandardOutput.Trim()}, info exit {info.ExitCode}.");
+            }
+            catch
+            {
+                markEngineRefused?.Invoke();
+                throw;
+            }
         }
 
         var args = stack.CreateComposeArguments(["down", "--remove-orphans", "--timeout", "15", .. imageArguments]);

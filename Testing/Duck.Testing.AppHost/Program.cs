@@ -1375,5 +1375,12 @@ if (testingMode == "base" && IsEnabled(builder.Configuration["Testing:DebugHost:
         .WaitForStart(builder.CreateResourceBuilder<IResource>(duck.Resource))
         .WithHttpHealthCheck("/health/vision", endpointName: "http");
 }
-builder.Build().Run();
+try
+{
+    builder.Build().Run();
+}
+catch (Exception error) when (AppHostTerminationState.ExitCode == AppHostTerminationState.VerificationEngineRefusedExitCode)
+{
+    Console.Error.WriteLine(error);
+}
 return AppHostTerminationState.ExitCode;

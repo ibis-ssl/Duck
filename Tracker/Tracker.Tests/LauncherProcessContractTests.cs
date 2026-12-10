@@ -12,7 +12,9 @@ public sealed class LauncherProcessContractTests
     [InlineData("engine", "replacement", false)]
     [InlineData("engine", "", false)]
     [InlineData("engine", "engine", true)]
-    public async Task VerificationFailureCleanupChecksEngineAtComposeCommand(string firstId, string finalId, bool expectedDown)
+    [InlineData("engine", "engine", false, 42)]
+    public async Task VerificationFailureCleanupChecksEngineAtComposeCommand(
+        string firstId, string finalId, bool expectedDown, int appHostExit = 17)
     {
         using var directory = new TemporaryDirectory();
         var run = $"local-verification-{Guid.NewGuid():N}";
@@ -64,10 +66,12 @@ public sealed class LauncherProcessContractTests
 
             var cleanup = Launcher.CreateFailureCleanup(false,
                 () => Launcher.StopVerificationAsync(run, Path.Combine(directory.Path, "stack.lock"), "engine", Docker));
-            var (exe, args) = Child("exit 17", "exit 17");
+            var (exe, args) = Child($"exit {appHostExit}", $"exit {appHostExit}");
             using var log = new StringWriter();
-            Assert.Equal(17, await Launcher.RunAppHostAsync(exe, args, directory.Path,
-                new Dictionary<string, string?>(), log, cleanup));
+            Assert.Equal(appHostExit, await Launcher.RunAppHostAsync(exe, args, directory.Path,
+                new Dictionary<string, string?>(), log, cleanup, deferVerificationEngineRefusal: true));
+            if (appHostExit == Launcher.VerificationEngineRefusedExitCode)
+                Assert.Equal(0, engineReads);
             Assert.Equal(expectedDown ? 1 : 0, down);
             Assert.Equal(!expectedDown, owned);
             Assert.Equal(!expectedDown, File.Exists(manifest));

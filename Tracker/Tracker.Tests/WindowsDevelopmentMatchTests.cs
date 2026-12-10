@@ -1163,13 +1163,16 @@ public sealed class WindowsDevelopmentMatchTests
             "fixture.compose.yaml", "docker", "desktop-linux", stackId: run, runId: run)
             { VerificationCleanupEngineId = "engine-id" };
         var runner = new CleanupBoundaryRunner(new(code, id, ""));
+        var refusals = 0;
         if (shouldDown)
-            await ComposeSimulationStackOwner.RunCleanupCommandAsync(stack, runner, [], CancellationToken.None);
+            await ComposeSimulationStackOwner.RunCleanupCommandAsync(stack, runner, [], CancellationToken.None, () => refusals++);
         else
             await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                ComposeSimulationStackOwner.RunCleanupCommandAsync(stack, runner, [], CancellationToken.None));
+                ComposeSimulationStackOwner.RunCleanupCommandAsync(stack, runner, [], CancellationToken.None, () => refusals++));
         Assert.Equal(new[] { "--context", "desktop-linux", "info", "--format", "{{.ID}}" }, runner.Calls[0]);
         Assert.Equal(shouldDown ? 1 : 0, runner.Calls.Count(args => args.Contains("down")));
+        Assert.Equal(shouldDown ? 0 : 1, refusals);
+        Assert.Equal(Launcher.VerificationEngineRefusedExitCode, AppHostTerminationState.VerificationEngineRefusedExitCode);
     }
 
     private sealed class CleanupBoundaryRunner(ComposeCommandResult info) : IComposeCommandRunner
@@ -1213,10 +1216,11 @@ public sealed class WindowsDevelopmentMatchTests
     public void ScoreOnlyResultMarksPostGameTransportUnverified()
     {
         var result = new { status = "passed", finalTransport = (object?)null };
-        using var score = JsonDocument.Parse(WindowsDevelopmentMatch.SerializeMatchResult(result, true));
+        using var score = JsonDocument.Parse(WindowsDevelopmentMatch.SerializeMatchResult(result, true, 9750000));
         Assert.Equal("score_only", score.RootElement.GetProperty("verificationScope").GetString());
         Assert.Equal("not_verified", score.RootElement.GetProperty("postGameTransport").GetString());
         Assert.True(score.RootElement.GetProperty("cleanupEvidenceRequired").GetBoolean());
+        Assert.Equal(9750000UL, score.RootElement.GetProperty("scoreVerificationBaselinePacketTimestamp").GetUInt64());
         Assert.False(score.RootElement.TryGetProperty("finalTransport", out _));
         using var standard = JsonDocument.Parse(WindowsDevelopmentMatch.SerializeMatchResult(result, false));
         Assert.True(standard.RootElement.TryGetProperty("finalTransport", out _));

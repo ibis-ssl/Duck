@@ -78,3 +78,7 @@ docker --context desktop-linux volume ls --filter "label=com.docker.compose.proj
 検証ランチャーは起動時に取得した Engine ID を `verification-docker-engine-id.txt` に記録し、同じ値を AppHost の preflight に渡す。失敗時回収でも同じ Engine ID が読めることを再照合し、変更コマンドの直前に再度確認する。
 
 結果 JSON の `status: "passed"` は得点差終了の判定を表し、`cleanupEvidenceRequired: true` は片付けの証拠が別途必要であることを示す。試行全体は、ランチャー終了コード0、同じ Engine ID、当該 Run 専用資源の残存なしがそろった場合にのみ合格とする。Engine 不一致・読取失敗では片付けを中断し、試行全体も不合格とする。
+
+得点差終了の実 JSON は `termination.cause == 1`（ScoreDifference）、`termination.lastSnapshot.stage == 13`（固定 GC Proto の POST_GAME）を確認する。`termination.lastSnapshot.packetTimestamp` は、同じ結果に保存した `scoreVerificationBaselinePacketTimestamp`（製品の継続処理に渡した後半の得点確定 STOP の UDP タイムスタンプ）より厳密に大きくなければならない。両値の単位はマイクロ秒。欠測や同値は不合格。
+
+Engine ID の不一致または取得不能で AppHost が down を拒否した場合、終了コード42を同じ Run のランチャーへ返す。ランチャーはこのコードを受けた Run の自動回収を中止する。元の Engine が復旧していても自動で片付けず、試行を不合格として証拠を保存する。

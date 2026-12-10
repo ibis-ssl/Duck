@@ -38,6 +38,7 @@ internal sealed class WindowsDevelopmentMatch(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        ulong? scoreVerificationBaselinePacketTimestamp = null;
         var verifyScore = Environment.GetEnvironmentVariable("DUCK237_SCORE_VERIFICATION") == "1";
         var progress = new RefereeMatchProgress();
         var stage = "transport";
@@ -132,6 +133,7 @@ internal sealed class WindowsDevelopmentMatch(
                 if (await driver.ReadAutoContinueAsync(startup.Token) != false)
                     throw new InvalidDataException("The owned Game Controller is not in manual mode.");
                 var scoredStop = await observation.WaitForNextAsync(initialVerification.RequestSequence, startup.Token);
+                scoreVerificationBaselinePacketTimestamp = scoredStop.Udp.PacketTimestamp;
                 if (!WindowsScoreVerification.CanContinue(stack.RunId, sourceCommit, baseline, handoff, scoredStop,
                     DateTimeOffset.UtcNow))
                     throw new InvalidDataException("The score preparation handoff or live referee state does not match.");
@@ -285,7 +287,7 @@ internal sealed class WindowsDevelopmentMatch(
                     visionBefore = before, visionAfter = after, firstVision, firstTracker, finalTracker, firstWorldModel, finalWorldModel,
                     kickoff, inPlayProgress = progress.Evidence, termination, continuationAtFailure,
                     startDiagnostics = startDiagnostics.Snapshot(), continuationDiagnostics, simulatorSetup, postSetupVision,
-                }, verifyScore),
+                }, verifyScore, scoreVerificationBaselinePacketTimestamp),
                 new { actions = startDiagnostics.Snapshot(), simulatorSetup, postSetupVision },
                 continuationDiagnostics,
                 logger,
@@ -322,7 +324,7 @@ internal sealed class WindowsDevelopmentMatch(
             throw new InvalidDataException("The Linux Tracker sample did not advance across the match.");
     }
 
-    internal static string SerializeMatchResult<T>(T result, bool verifyScore)
+    internal static string SerializeMatchResult<T>(T result, bool verifyScore, ulong? baselinePacketTimestamp = null)
     {
         if (!verifyScore)
             return JsonSerializer.Serialize(result, JsonOptions);
@@ -332,6 +334,7 @@ internal sealed class WindowsDevelopmentMatch(
         json["verificationScope"] = "score_only";
         json["postGameTransport"] = "not_verified";
         json["cleanupEvidenceRequired"] = true;
+        json["scoreVerificationBaselinePacketTimestamp"] = baselinePacketTimestamp;
         return json.ToJsonString(JsonOptions);
     }
 

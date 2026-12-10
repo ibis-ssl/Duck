@@ -16,6 +16,8 @@ return await Launcher.RunAsync(args);
 /// <summary>Windows の開発用 Duck シミュレーションを起動・停止するスクリプト処理です。</summary>
 static class Launcher
 {
+    // Protocol with AppHostTerminationState.VerificationEngineRefusedExitCode.
+    internal const int VerificationEngineRefusedExitCode = 42;
     private const string VerificationDockerContext = "desktop-linux";
     private const string VerificationEngineFile = "verification-docker-engine-id.txt";
     private const string StackLockName = "duck-aspire-stack.lock";
@@ -165,7 +167,7 @@ static class Launcher
             var exit = await RunLoggedAsync(appHostExe, [], root, environment, logPath,
                 CreateFailureCleanup(options.Persistent, () => verifyScore
                     ? StopVerificationAsync(stackId, stackLock, verificationEngineId, arguments => CaptureAsync(docker, arguments))
-                    : StopPersistentAsync(docker, stackId)));
+                    : StopPersistentAsync(docker, stackId)), deferVerificationEngineRefusal: verifyScore);
             if (exit != 0)
             {
                 Console.Error.WriteLine($"AppHost exited with code {exit}. See '{artifactDirectory}'.");
@@ -1398,11 +1400,11 @@ static class Launcher
     /// <summary>ログを先に確保し、AppHost の終了と両出力の記録完了を待ちます。</summary>
     /// <remarks>CreateNew で既存記録の上書きを避け、ログを開けない場合は AppHost を起動しません。</remarks>
     internal static async Task<int> RunLoggedAsync(string exe, string[] args, string cwd,
-        IReadOnlyDictionary<string, string?> env, string logPath, Func<Task>? cleanupOwnedResources = null)
+        IReadOnlyDictionary<string, string?> env, string logPath, Func<Task>? cleanupOwnedResources = null, bool deferVerificationEngineRefusal = false)
     {
         await using var file = new FileStream(logPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
         await using var log = new StreamWriter(file, new UTF8Encoding(false));
-        return await RunAppHostAsync(exe, args, cwd, env, log, cleanupOwnedResources);
+        return await RunAppHostAsync(exe, args, cwd, env, log, cleanupOwnedResources, deferVerificationEngineRefusal);
     }
 
     /// <summary>失敗時の回収を、この起動で新規作成した一時スタックに限定します。</summary>
@@ -1418,7 +1420,7 @@ static class Launcher
     /// <summary>共有コンソールの停止要求を受けても、子プロセスと出力を回収するまで待ちます。</summary>
     /// <remarks>出力処理に失敗した場合は AppHost とその子孫を終了し、session 資源を回収してから失敗を返します。</remarks>
     internal static async Task<int> RunAppHostAsync(string exe, string[] args, string cwd,
-        IReadOnlyDictionary<string, string?> env, TextWriter log, Func<Task>? cleanupOwnedResources = null)
+        IReadOnlyDictionary<string, string?> env, TextWriter log, Func<Task>? cleanupOwnedResources = null, bool deferVerificationEngineRefusal = false)
     {
         ConsoleCancelEventHandler keepLauncherAlive = (_, signal) => signal.Cancel = true;
         Console.CancelKeyPress += keepLauncherAlive;
@@ -1442,7 +1444,9 @@ static class Launcher
                 await log.WriteLineAsync(summary);
                 await log.FlushAsync();
                 Console.WriteLine(summary);
-                if (process.ExitCode != 0 && cleanupOwnedResources is not null)
+                if (deferVerificationEngineRefusal && process.ExitCode == VerificationEngineRefusedExitCode)
+                    Console.Error.WriteLine("Verification cleanup refused by AppHost; automatic launcher cleanup skipped.");
+                else if (process.ExitCode != 0 && cleanupOwnedResources is not null)
                 {
                     try { await cleanupOwnedResources(); }
                     catch (Exception cleanupException)
@@ -1462,7 +1466,8 @@ static class Launcher
                 }
                 try { await Task.WhenAll(exited, stdout, stderr); }
                 catch { /* Keep the first output or process failure. */ }
-                if (cleanupOwnedResources is not null)
+                if (cleanupOwnedResources is not null &&
+                    !(deferVerificationEngineRefusal && process.HasExited && process.ExitCode == VerificationEngineRefusedExitCode))
                 {
                     try { await cleanupOwnedResources(); }
                     catch (Exception cleanupException)
