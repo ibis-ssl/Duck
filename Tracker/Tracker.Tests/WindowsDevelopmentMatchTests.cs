@@ -1175,14 +1175,73 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(Launcher.VerificationEngineRefusedExitCode, AppHostTerminationState.VerificationEngineRefusedExitCode);
     }
 
-    private sealed class CleanupBoundaryRunner(ComposeCommandResult info) : IComposeCommandRunner
+    [Theory]
+    [InlineData("owned", true)]
+    [InlineData("other-run", false)]
+    [InlineData("missing-labels", false)]
+    [InlineData("inspect-error", false)]
+    [InlineData("network-foreign", false)]
+    public async Task VerificationCleanupRefusesUnownedComposeResources(string scenario, bool shouldDown)
+    {
+        const string run = "verification-run";
+        var stack = new ComposeSimulationStack(ComposeSimulationStackRegistration.RunProjectName(run, run),
+            "fixture.compose.yaml", "docker", "desktop-linux", stackId: run, runId: run)
+            { VerificationCleanupEngineId = "engine-id" };
+        var builder = Aspire.Hosting.DistributedApplication.CreateBuilder();
+        _ = stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:locked", isOwner: true);
+        var runner = new CleanupBoundaryRunner(new(0, "engine-id", ""), args =>
+        {
+            if (args[2] == "ps")
+            {
+                Assert.Contains("--all", args);
+                return new(0, "running-id\nstopped-id", "");
+            }
+            if (args[2] == "container")
+            {
+                var stopped = args[^1] == "stopped-id";
+                if (stopped && scenario == "inspect-error") return new(1, "", "missing");
+                return new(0, stopped && scenario == "missing-labels" ? "null" :
+                    JsonSerializer.Serialize(Labels(stopped && scenario == "other-run" ? "other" : run)), "");
+            }
+            if (args[2] == "network" && args[3] == "ls") return new(0, "network-id", "");
+            if (args[2] == "network") return new(0, JsonSerializer.Serialize(new
+            {
+                Name = stack.NetworkName,
+                Labels = Labels(run),
+                Containers = new Dictionary<string, object> { [scenario == "network-foreign" ? "foreign" : "running-id"] = new { } },
+            }), "");
+            return new(0, "", "");
+        });
+        if (shouldDown)
+            await ComposeSimulationStackOwner.RunCleanupCommandAsync(stack, runner, ["--rmi", "local"], CancellationToken.None);
+        else
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                ComposeSimulationStackOwner.RunCleanupCommandAsync(stack, runner, [], CancellationToken.None));
+        var changes = runner.Calls.Where(args => args.Contains("down")).ToArray();
+        Assert.Equal(shouldDown ? 1 : 0, changes.Length);
+        if (shouldDown)
+        {
+            Assert.DoesNotContain("--rmi", changes[0]);
+            Assert.DoesNotContain("--volumes", changes[0]);
+            Assert.DoesNotContain("--remove-orphans", changes[0]);
+        }
+
+        Dictionary<string, string> Labels(string ownerRun) => new()
+        {
+            ["duck.aspire.run"] = ownerRun, ["duck.aspire.stack"] = run, ["duck.aspire.owner"] = "duck-apphost",
+            ["com.docker.compose.project"] = stack.ProjectName, ["com.docker.compose.service"] = ComposeSimulationStack.OwnerServiceName,
+            ["duck.aspire.resource"] = "compose-cm4-sim", ["com.docker.compose.network"] = "duck-simulation",
+        };
+    }
+
+    private sealed class CleanupBoundaryRunner(ComposeCommandResult info, Func<string[], ComposeCommandResult>? read = null) : IComposeCommandRunner
     {
         public List<string[]> Calls { get; } = [];
 
         public Task<ComposeCommandResult> RunAsync(string executable, IReadOnlyList<string> arguments, CancellationToken token)
         {
             Calls.Add(arguments.ToArray());
-            return Task.FromResult(arguments.Contains("info") ? info : new ComposeCommandResult(0, "", ""));
+            return Task.FromResult(arguments.Contains("info") ? info : read?.Invoke(arguments.ToArray()) ?? new ComposeCommandResult(0, "", ""));
         }
 
         public IAsyncDisposable StartLogs(string executable, IReadOnlyList<string> arguments, Action<string> writeLine) =>

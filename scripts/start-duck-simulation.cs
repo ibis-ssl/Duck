@@ -165,9 +165,8 @@ static class Launcher
             var logPath = Path.Combine(artifactDirectory, $"apphost-{launchId}.stdout-stderr.log");
             environment["DUCK_LAUNCHER_REDIRECTED_OUTPUT"] = "1";
             var exit = await RunLoggedAsync(appHostExe, [], root, environment, logPath,
-                CreateFailureCleanup(options.Persistent, () => verifyScore
-                    ? StopVerificationAsync(stackId, stackLock, verificationEngineId, arguments => CaptureAsync(docker, arguments))
-                    : StopPersistentAsync(docker, stackId)), deferVerificationEngineRefusal: verifyScore);
+                verifyScore ? null : CreateFailureCleanup(options.Persistent, () => StopPersistentAsync(docker, stackId)),
+                deferVerificationEngineRefusal: verifyScore);
             if (exit != 0)
             {
                 Console.Error.WriteLine($"AppHost exited with code {exit}. See '{artifactDirectory}'.");
@@ -1446,8 +1445,8 @@ static class Launcher
                 await log.WriteLineAsync(summary);
                 await log.FlushAsync();
                 Console.WriteLine(summary);
-                if (deferVerificationEngineRefusal && process.ExitCode == VerificationEngineRefusedExitCode)
-                    Console.Error.WriteLine("Verification cleanup refused by AppHost; automatic launcher cleanup skipped.");
+                if (deferVerificationEngineRefusal && process.ExitCode != 0)
+                    await ReportManualVerificationCleanupAsync($"AppHost exit {process.ExitCode}");
                 else if (process.ExitCode != 0 && cleanupOwnedResources is not null)
                 {
                     try { await cleanupOwnedResources(); }
@@ -1482,18 +1481,23 @@ static class Launcher
         }
         catch (Exception error) when (deferVerificationEngineRefusal)
         {
-            var run = env.GetValueOrDefault("Testing__Diagnostics__RunId") ?? "(unknown)";
-            var stack = env.GetValueOrDefault("Testing__StackOwnership__StackId");
-            var project = stack is null ? "(unknown)" : GetComposeProjectName(stack);
-            var reason = $"Run {run}, Compose project {project}: automatic cleanup skipped after launcher failure ({error.GetType().Name}): {error.Message}";
-            Console.Error.WriteLine(reason);
-            try { await log.WriteLineAsync(reason); await log.FlushAsync(); }
-            catch { /* The original failure may be the log writer itself. */ }
+            await ReportManualVerificationCleanupAsync($"{error.GetType().Name}: {error.Message}");
             throw;
         }
         finally
         {
             Console.CancelKeyPress -= keepLauncherAlive;
+        }
+
+        async Task ReportManualVerificationCleanupAsync(string failure)
+        {
+            var run = env.GetValueOrDefault("Testing__Diagnostics__RunId") ?? "(unknown)";
+            var stack = env.GetValueOrDefault("Testing__StackOwnership__StackId");
+            var project = stack is null ? "(unknown)" : GetComposeProjectName(stack);
+            var reason = $"Run {run}, Compose project {project}: automatic cleanup skipped ({failure}). Follow the runbook after verifying Engine ID and ownership.";
+            Console.Error.WriteLine(reason);
+            try { await log.WriteLineAsync(reason); await log.FlushAsync(); }
+            catch { /* The original failure may be the log writer itself. */ }
         }
     }
 

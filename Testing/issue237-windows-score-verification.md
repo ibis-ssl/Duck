@@ -82,3 +82,5 @@ docker --context desktop-linux volume ls --filter "label=com.docker.compose.proj
 得点差終了の実 JSON は `termination.cause == 1`（ScoreDifference）、`termination.lastSnapshot.stage == 13`（固定 GC Proto の POST_GAME）を確認する。`termination.lastSnapshot.packetTimestamp` は、同じ結果に保存した `scoreVerificationBaselinePacketTimestamp`（製品の継続処理に渡した後半の得点確定 STOP の UDP タイムスタンプ）より厳密に大きくなければならない。両値の単位はマイクロ秒。欠測や同値は不合格。
 
 Engine ID の不一致または取得不能で AppHost が down を拒否した場合、終了コード42を同じ Run のランチャーへ返す。ランチャーはこのコードを受けた Run の自動回収を中止する。元の Engine が復旧していても自動で片付けず、試行を不合格として証拠を保存する。
+
+検証ランチャーは AppHost の非ゼロ終了やランチャー例外の後に自動回収しない。記録された Run・Compose プロジェクトについて、上記の同一 Engine と所有を確認する手順を使う。AppHost が自動で片付ける場合は、停止済みも含む Compose コンテナと対象ネットワークの所有を事前に照合する。不一致、欠測、照会失敗では変更を行わない。自動 down にイメージ・ボリューム・孤立コンテナを削除するオプションは付けない。終了後通信は引き続き未検証。

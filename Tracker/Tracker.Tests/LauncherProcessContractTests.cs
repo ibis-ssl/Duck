@@ -11,10 +11,11 @@ public sealed class LauncherProcessContractTests
     [InlineData("replacement", "engine", false)]
     [InlineData("engine", "replacement", false)]
     [InlineData("engine", "", false)]
-    [InlineData("engine", "engine", true)]
+    [InlineData("engine", "engine", false)]
+    [InlineData("engine", "engine", true, 17, false)]
     [InlineData("engine", "engine", false, 42)]
     public async Task VerificationFailureCleanupChecksEngineAtComposeCommand(
-        string firstId, string finalId, bool expectedDown, int appHostExit = 17)
+        string firstId, string finalId, bool expectedDown, int appHostExit = 17, bool verification = true)
     {
         using var directory = new TemporaryDirectory();
         var run = $"local-verification-{Guid.NewGuid():N}";
@@ -69,8 +70,8 @@ public sealed class LauncherProcessContractTests
             var (exe, args) = Child($"exit {appHostExit}", $"exit {appHostExit}");
             using var log = new StringWriter();
             Assert.Equal(appHostExit, await Launcher.RunAppHostAsync(exe, args, directory.Path,
-                new Dictionary<string, string?>(), log, cleanup, deferVerificationEngineRefusal: true));
-            if (appHostExit == Launcher.VerificationEngineRefusedExitCode)
+                new Dictionary<string, string?>(), log, cleanup, deferVerificationEngineRefusal: verification));
+            if (verification)
                 Assert.Equal(0, engineReads);
             Assert.Equal(expectedDown ? 1 : 0, down);
             Assert.Equal(!expectedDown, owned);
@@ -1308,6 +1309,38 @@ public sealed class LauncherProcessContractTests
     }
 
     /// <summary>ログ書き込み失敗時に AppHost と子孫を停止し、全プロセスを回収することを確認します。</summary>
+    [Fact]
+    public async Task VerificationExternalKillWithCleanOutputDoesNotRecover()
+    {
+        using var directory = new TemporaryDirectory();
+        var (exe, args) = Child("Write-Output $PID; Start-Sleep -Seconds 18", "echo $$; sleep 18");
+        using var log = new ExternalKillWriter();
+        var calls = 0;
+        var exit = await Launcher.RunAppHostAsync(exe, args, directory.Path, new Dictionary<string, string?>(),
+            log, () => { calls++; return Task.CompletedTask; }, deferVerificationEngineRefusal: true)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(log.Killed);
+        Assert.NotEqual(0, exit);
+        Assert.Equal(0, calls);
+        Assert.Contains("automatic cleanup skipped", log.ToString());
+    }
+
+    private sealed class ExternalKillWriter : StringWriter
+    {
+        internal bool Killed { get; private set; }
+
+        public override void WriteLine(string? value)
+        {
+            base.WriteLine(value);
+            if (!Killed && int.TryParse(value, out var pid))
+            {
+                using var process = Process.GetProcessById(pid);
+                process.Kill(entireProcessTree: true);
+                Killed = true;
+            }
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
