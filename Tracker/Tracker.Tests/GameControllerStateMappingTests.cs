@@ -103,6 +103,34 @@ public sealed class GameControllerStateMappingTests
     }
 
     [Fact]
+    public async Task ReadsEndGameOfferAlongsideKICKOFFMatchStateFromOneControllerSession()
+    {
+        using var socket = new OneOutputSocket(
+            """{"matchState":{"command":{"type":"STOP","forTeam":"UNKNOWN"},"gameState":{"type":"STOP","forTeam":"UNKNOWN"},"stage":"NORMAL_FIRST_HALF","stageTimeLeft":"30s","teamState":{"BLUE":{"goals":10},"YELLOW":{"goals":8}},"nextCommand":{"type":"KICKOFF","forTeam":"BLUE"}}}""",
+            """{"gcState":{"continueActions":[{"type":"END_GAME","forTeam":"UNKNOWN","state":"READY_MANUAL","continuationIssues":[]}]}}""");
+
+        var observed = await CreateClient(socket).ReadLifecycleStateAsync(CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.NotNull(observed);
+        Assert.Equal("KICKOFF", observed.MatchState.NextCommand);
+        Assert.Equal("BLUE", observed.MatchState.NextCommandForTeam);
+        Assert.Equal((uint?)10, observed.MatchState.BlueScore);
+        Assert.Equal((uint?)8, observed.MatchState.YellowScore);
+        Assert.Equal("KICKOFF", observed.Continuation!.NextCommand);
+        Assert.Collection(observed.Continuation.ContinueActions,
+            action =>
+            {
+                Assert.Equal("END_GAME", action.Type);
+                Assert.Equal("UNKNOWN", action.ForTeam);
+                Assert.Equal("READY_MANUAL", action.State);
+                Assert.False(action.HasContinuationIssues);
+            });
+        Assert.Equal(1, socket.DisposeCalls);
+        Assert.Equal(0, socket.SendCalls);
+    }
+
+    [Fact]
     public async Task PinnedControllerFixtureAcceptsItsYellowKickoffOffer()
     {
         var fixturePath = Path.Combine(AppContext.BaseDirectory, "Fixtures", "match", "state-store-initial.json.stream");
@@ -152,6 +180,10 @@ public sealed class GameControllerStateMappingTests
     [InlineData("""{"matchState":{"command":{"type":"HALT"},"gameState":{"type":"UNKNOWN"}}}""")]
     [InlineData("""{"matchState":{"command":{"type":999},"gameState":{"type":"HALT"}}}""")]
     [InlineData("""{"matchState":{"command":{"type":"HALT"},"gameState":{"type":true}}}""")]
+    [InlineData("""{"matchState":{"command":{"type":"HALT"},"gameState":{"type":"HALT"},"teamState":{"BLUE":{"goals":"1"}}}}""")]
+    [InlineData("""{"matchState":{"command":{"type":"HALT"},"gameState":{"type":"HALT"},"teamState":{"BLUE":{"goals":-1}}}}""")]
+    [InlineData("""{"matchState":{"command":{"type":"HALT"},"gameState":{"type":"HALT"},"teamState":{"BLUE":{"goals":1.5}}}}""")]
+    [InlineData("""{"matchState":{"command":{"type":"HALT"},"gameState":{"type":"HALT"},"teamState":{"BLUE":{"goals":4294967296}}}}""")]
     public async Task UnusableApiStateReturnsNoObservation(string json)
     {
         using var socket = new OneOutputSocket(json);
@@ -161,6 +193,45 @@ public sealed class GameControllerStateMappingTests
         Assert.Null(observed);
         Assert.Equal(0, socket.SendCalls);
         Assert.Equal(1, socket.DisposeCalls);
+    }
+
+    [Fact]
+    public async Task NullGoalsArePreservedAsMissingScores()
+    {
+        using var socket = new OneOutputSocket(
+            """{"matchState":{"command":{"type":"STOP"},"gameState":{"type":"STOP"},"stage":"NORMAL_SECOND_HALF","teamState":{"BLUE":{"goals":null},"YELLOW":{"goals":null}}}}""");
+
+        var observed = await CreateClient(socket).ReadMatchStateAsync(CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.NotNull(observed);
+        Assert.Null(observed.BlueScore);
+        Assert.Null(observed.YellowScore);
+    }
+
+    [Theory]
+    [InlineData("2147483647", 2147483647u, true)]
+    [InlineData("2147483648", 0u, false)]
+    [InlineData("-1", 0u, false)]
+    [InlineData("0", 0u, true)]
+    [InlineData("null", 0u, true)]
+    [InlineData("", 0u, true)]
+    [InlineData("1.5", 0u, false)]
+    [InlineData("\"1\"", 0u, false)]
+    public async Task RefereeScoreUsesSignedInt32RangeAndPermitsOnlyMissingValues(
+        string rawScore, uint expected, bool accepted)
+    {
+        var goals = rawScore.Length == 0 ? "" : $"\"goals\":{rawScore}";
+        var blue = goals.Length == 0 ? "{}" : $"{{{goals}}}";
+        using var socket = new OneOutputSocket(
+            $"{{\"matchState\":{{\"command\":{{\"type\":\"STOP\"}},\"gameState\":{{\"type\":\"STOP\"}},\"teamState\":{{\"BLUE\":{blue},\"YELLOW\":{{\"goals\":0}}}}}}}}");
+
+        var observed = await CreateClient(socket).ReadMatchStateAsync(CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(accepted, observed is not null);
+        if (rawScore.Contains("2147483647", StringComparison.Ordinal))
+            Assert.Equal(expected, observed?.BlueScore);
     }
 
     /// <summary>指令と試合状態の両方を明示対応し、別指令・矛盾した状態・未知値を一致としない。</summary>

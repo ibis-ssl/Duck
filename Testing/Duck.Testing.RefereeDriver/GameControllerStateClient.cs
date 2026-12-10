@@ -105,8 +105,8 @@ internal sealed class GameControllerStateClient
     }
 
     /// <summary>読取開始からの単調経過で期限到達と時計逆行を拒否し、遅い正常応答も成功にしない。</summary>
-    /// <summary>Reads current match state and the controller's explicitly offered continue actions.</summary>
-    internal async Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken cancellationToken)
+    /// <summary>Reads the match state and explicitly offered actions from the same controller output.</summary>
+    internal async Task<GameControllerLifecycleApiState?> ReadLifecycleStateAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (options.MaximumMessageBytes <= 0 || options.Timeout <= TimeSpan.Zero ||
@@ -156,9 +156,11 @@ internal sealed class GameControllerStateClient
                     operation.Token.ThrowIfCancellationRequested();
                     if (ReadWindowExpired(started))
                         return null;
-                    return new(match.Command.ToString(), match.Phase.ToString(), match.Stage,
+                    var continuation = new GameControllerContinuationState(
+                        match.Command.ToString(), match.Phase.ToString(), match.Stage,
                         match.StageTimeLeft, actions, match.NextCommand, match.NextCommandForTeam,
                         match.BlueScore, match.YellowScore, match.PlacementX, match.PlacementY);
+                    return new(match, continuation);
                 }
             }
         }
@@ -186,6 +188,10 @@ internal sealed class GameControllerStateClient
             }
         }
     }
+
+    /// <summary>Reads current match state and the controller's explicitly offered continue actions.</summary>
+    internal async Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken cancellationToken) =>
+        (await ReadLifecycleStateAsync(cancellationToken).ConfigureAwait(false))?.Continuation;
 
     private static IReadOnlyList<GameControllerContinueActionStatus>? ReadContinueActions(JsonElement gcState)
     {
@@ -267,6 +273,10 @@ public sealed record GameControllerMatchSnapshot(
     string? CommandForTeam = null,
     string? PhaseForTeam = null,
     bool? BlueTeamOnPositiveHalf = null);
+
+internal sealed record GameControllerLifecycleApiState(
+    GameControllerMatchSnapshot MatchState,
+    GameControllerContinuationState? Continuation);
 
 /// <summary>一回の状態読取に明示注入する有限窓と、完成message全体のbyte上限。</summary>
 internal sealed record GameControllerStateReadOptions

@@ -14,6 +14,119 @@ namespace Tracker.Tests;
 
 public sealed class RefereeApiMatcherTests
 {
+    [Theory]
+    [InlineData("POST_GAME", null, null, true)]
+    [InlineData("POST_GAME", 0u, 0u, true)]
+    [InlineData("NORMAL_SECOND_HALF", null, null, false)]
+    [InlineData("POST_GAME", 10u, 9u, false)]
+    public async Task LinuxMatcherRequiresAlignedPostGameAndRejectsKnownScoreConflicts(
+        string apiStage, uint? udpBlue, uint? apiBlue, bool matched)
+    {
+        await using var fixture = await MatchFixture.CreateAsync(Referee.Types.Command.Stop);
+        var packet = CreatePacket(8, Referee.Types.Command.Stop);
+        packet.Stage = Referee.Types.Stage.PostGame;
+        packet.PacketTimestamp = 2;
+        if (udpBlue is { } score)
+            packet.Blue.Score = score;
+        else
+            packet.Blue.ClearScore();
+        await fixture.SupplyBytesAsync(packet.ToByteArray());
+        fixture.Api.Queue(new ApiSocket("STOP", "STOP", stage: apiStage, blueScore: apiBlue));
+
+        var result = await fixture.ReadAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(matched, result.IsReady);
+        Assert.Equal(matched ? "Matched" : "PostGameMismatch", result.Reason);
+    }
+
+    [Theory]
+    [InlineData(false, false, "POST_GAME", 4u, true)]
+    [InlineData(false, true, "POST_GAME", 4u, false)]
+    [InlineData(false, true, "NORMAL_SECOND_HALF", 4u, false)]
+    [InlineData(true, false, "POST_GAME", 4u, true)]
+    [InlineData(true, true, "POST_GAME", 4u, true)]
+    [InlineData(true, true, "POST_GAME", 3u, false)]
+    [InlineData(true, true, "NORMAL_SECOND_HALF", 4u, false)]
+    [InlineData(true, false, "POST_GAME", 3u, false)]
+    [InlineData(true, false, "POST_GAME", 4u, false, 1u)]
+    public async Task LinuxDriverConfirmsOnlyFreshMatchingPostGame(
+        bool clockEnd, bool missing, string apiStage, uint timestamp, bool success, uint apiBlue = 0)
+    {
+        await using var fixture = await MatchFixture.CreateAsync(Referee.Types.Command.Stop);
+        var control = new ClockEndControl();
+        var source = new DrivenLifecycleSource(async (index, token) =>
+        {
+            var stop = clockEnd && index <= 3;
+            if (!stop && index != (clockEnd ? 4 : 1))
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+
+            var packet = CreatePacket((uint)(7 + index), Referee.Types.Command.Stop);
+            packet.Stage = stop ? Referee.Types.Stage.NormalSecondHalf : Referee.Types.Stage.PostGame;
+            packet.PacketTimestamp = stop ? (ulong)index : timestamp;
+            packet.StageTimeLeft = 0;
+            if (!stop && missing)
+                packet.Blue.ClearScore();
+            await fixture.SupplyBytesAsync(packet.ToByteArray());
+            fixture.Api.Queue(new ApiSocket("STOP", "STOP",
+                continueActions: stop ? ClockEndControl.Continuation.ContinueActions : [],
+                stage: stop ? "NORMAL_SECOND_HALF" : apiStage,
+                blueScore: !stop && missing ? null : stop ? 0u : apiBlue));
+            await fixture.ReadAsync();
+        }, fixture.Matcher);
+        var driver = new RefereeDriverFixture(fixture.Service, control, source);
+
+        var result = await driver.ContinueMatchUntilPostGameAsync(
+            new(Referee.Types.Command.NormalStart, 7, YellowTeamName: "yellow",
+                Stage: Referee.Types.Stage.NormalSecondHalf, PacketTimestamp: 0),
+            TimeSpan.FromSeconds(1), CancellationToken.None);
+
+        Assert.Equal(clockEnd ? 1 : 0, control.SendCount);
+        Assert.Equal(success, result.IsSuccess);
+        Assert.Equal(success
+            ? clockEnd ? RefereeMatchTerminationCause.ClockExpiry : RefereeMatchTerminationCause.Unknown
+            : RefereeMatchTerminationCause.MaximumDuration, result.Cause);
+    }
+
+    private sealed class DrivenLifecycleSource(
+        Func<int, CancellationToken, Task> supply, RefereeApiMatcher matcher) : IRefereeLifecycleObservationSource
+    {
+        private int index;
+
+        public async Task<RefereeLifecycleObservation> WaitForNextAsync(long sequence, CancellationToken token)
+        {
+            await supply(++index, token);
+            return await matcher.WaitForNextAsync(sequence, token);
+        }
+    }
+
+    private sealed class ClockEndControl : IGameControllerControlClient
+    {
+        internal static readonly GameControllerContinuationState Continuation =
+            new("Stop", "Stop", "NORMAL_SECOND_HALF", TimeSpan.Zero,
+                [new("END_GAME", "UNKNOWN", "READY_MANUAL", HasContinuationIssues: false)]);
+
+        public int SendCount { get; private set; }
+
+        public Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken token) =>
+            Task.FromResult<GameControllerContinuationState?>(Continuation);
+
+        public Task SendContinueActionAsync(GameControllerContinueAction action, CancellationToken token)
+        {
+            Assert.Equal(GameControllerContinueAction.EndGame, action);
+            SendCount++;
+            return Task.CompletedTask;
+        }
+
+        public async Task<bool> SendContinueActionAsync(GameControllerContinueAction action,
+            Func<CancellationToken, Task<bool>> validateAfterInitialOutput, CancellationToken token)
+        {
+            if (!await validateAfterInitialOutput(token))
+                return false;
+            await SendContinueActionAsync(action, token);
+            return true;
+        }
+    }
+
     [Fact]
     public void ParticipantReadinessRequiresPositiveIdentityAndServiceEvidence()
     {
@@ -96,6 +209,25 @@ public sealed class RefereeApiMatcherTests
         Assert.True(final.IsReady);
         Assert.Equal(1, fixture.Api.ConnectCalls);
         Assert.Equal(0, fixture.Api.SendCalls);
+    }
+
+    [Fact]
+    public async Task MatchedLifecycleObservationCarriesContinueActionsFromTheSameApiRead()
+    {
+        await using var fixture = await MatchFixture.CreateAsync(global::Referee.Types.Command.Stop);
+        fixture.Api.Queue(new ApiSocket("STOP", "STOP", continueActions:
+        [
+            new("END_GAME", "UNKNOWN", "READY_MANUAL", HasContinuationIssues: false),
+        ]));
+
+        var result = await fixture.ReadAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        var observation = await fixture.Matcher.WaitForNextAsync(0, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(result.IsReady);
+        Assert.Equal(1, fixture.Api.ConnectCalls);
+        Assert.Equal(result.Api!.Continuation, observation.ApiContinuation);
+        Assert.Equal("END_GAME", Assert.Single(observation.ApiContinuation!.ContinueActions).Type);
     }
 
     [Fact]
@@ -444,7 +576,7 @@ public sealed class RefereeApiMatcherTests
             Diagnostics = new(withOwner ? Identity : null, Clock);
             Service = new(Receiver, Diagnostics) { BoundaryObserver = boundary => PublicationHook?.Invoke(boundary) };
             Observer = new(Endpoint, (uri, token) =>
-                new GameControllerStateClient(uri, Api.ConnectAsync, timeProvider: Clock).ReadMatchStateAsync(token),
+                new GameControllerStateClient(uri, Api.ConnectAsync, timeProvider: Clock).ReadLifecycleStateAsync(token),
                 ApiWindow, Clock);
             Matcher = new(Service, Observer);
             run = Service.RunAsync(runCancellation.Token);
@@ -551,12 +683,35 @@ public sealed class RefereeApiMatcherTests
         public int SendCalls { get; private set; }
         public int DisposeCalls { get; private set; }
         public ApiSocket(string command, string phase, bool pending = false, bool close = false,
-            MatchClock? clock = null, TimeSpan advance = default)
+            MatchClock? clock = null, TimeSpan advance = default,
+            IReadOnlyList<GameControllerContinueActionStatus>? continueActions = null,
+            string? stage = null, uint? blueScore = null)
         {
             payload = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
             {
-                matchState = new { command = new { type = command, forTeam = "UNKNOWN" }, gameState = new { type = phase } },
-            });
+                matchState = new
+                {
+                    command = new { type = command, forTeam = "UNKNOWN" },
+                    gameState = new { type = phase },
+                    stage,
+                    teamState = new Dictionary<string, object>
+                    {
+                        ["BLUE"] = new { goals = blueScore },
+                        ["YELLOW"] = new { goals = 0u },
+                    },
+                },
+                gcState = new
+                {
+                    continueActions = (continueActions ?? Array.Empty<GameControllerContinueActionStatus>())
+                        .Select(action => new
+                        {
+                            type = action.Type,
+                            forTeam = action.ForTeam,
+                            state = action.State,
+                            continuationIssues = action.ContinuationIssues ?? Array.Empty<string>(),
+                        }).ToArray(),
+                },
+            }, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
             this.close = close;
             this.clock = clock;
             this.advance = advance;

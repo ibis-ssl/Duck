@@ -751,6 +751,7 @@ var cranePlanner = builder.Configuration["Testing:Crane:Planner"] ??
 const string developmentUdpTransferKey = "Testing:Compose:DevelopmentUdpTransfer";
 var useDevelopmentUdpTransfer = IsEnabled(builder.Configuration[developmentUdpTransferKey]);
 var windowsMatchDirectory = builder.Configuration["Testing:WindowsMatch:ResultDirectory"];
+IPEndPoint? windowsMatchVision = windowsMatchDirectory is null ? null : new(IPAddress.Loopback, 39113);
 var windowsMatchSourceCommit = builder.Configuration["Testing:WindowsMatch:SourceCommit"];
 if (useDevelopmentUdpTransfer &&
     (!hostRuntimeDockerPeripherals || testingMode != "base" ||
@@ -933,12 +934,12 @@ var baseResources = BaseSimulationResourceRegistration.Add(
                     "224.5.23.2")
                 .WithEnvironment("Tracker__Profiles__sim__Publish__Port",
                     "11010")
-                .WithEnvironment("VisionReceiver__MulticastAddress", "224.5.23.2")
-                .WithEnvironment("VisionReceiver__ListenAddress", "0.0.0.0")
+                .WithEnvironment("VisionReceiver__MulticastAddress", windowsMatchVision?.Address.ToString() ?? "224.5.23.2")
+                .WithEnvironment("VisionReceiver__ListenAddress", windowsMatchVision?.Address.ToString() ?? "0.0.0.0")
                 .WithHttpEndpoint(port: hostHealthPort, targetPort: hostHealthPort, name: "vision-health", isProxied: false);
             hostRuntime.WithEndpoint(
-                port: 10020,
-                targetPort: 10020,
+                port: windowsMatchVision?.Port ?? 10020,
+                targetPort: windowsMatchVision?.Port ?? 10020,
                 name: "vision-udp", isProxied: false, protocol: System.Net.Sockets.ProtocolType.Udp);
             if (trackerTransferInterface is { } transferInterface)
             {
@@ -1078,7 +1079,7 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
     var endpoint = linuxTransfer.Annotations.OfType<EndpointAnnotation>().Single(a => a.Name == endpointName);
     builder.Services.AddHostedService(services => new WindowsDevelopmentUdpTransfer(
         developmentTrackerInterface.Address, endpoint,
-        services.GetRequiredService<ILogger<WindowsDevelopmentUdpTransfer>>()));
+        services.GetRequiredService<ILogger<WindowsDevelopmentUdpTransfer>>(), visionDestination: windowsMatchVision));
     if (windowsMatchDirectory is not null)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
