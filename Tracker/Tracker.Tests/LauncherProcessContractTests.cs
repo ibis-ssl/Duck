@@ -1308,8 +1308,10 @@ public sealed class LauncherProcessContractTests
     }
 
     /// <summary>ログ書き込み失敗時に AppHost と子孫を停止し、全プロセスを回収することを確認します。</summary>
-    [Fact]
-    public async Task LogWriteFailureTerminatesTheChildAndDescendant()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LogWriteFailureTerminatesTheChildAndDescendant(bool verification)
     {
         using var directory = new TemporaryDirectory();
         var writer = new FailingWriter();
@@ -1320,13 +1322,17 @@ public sealed class LauncherProcessContractTests
         try
         {
             var action = Launcher.RunAppHostAsync(exe, args, directory.Path,
-                new Dictionary<string, string?>(), writer, () =>
+                new Dictionary<string, string?>
+                {
+                    ["Testing__Diagnostics__RunId"] = "log-failure-run",
+                    ["Testing__StackOwnership__StackId"] = "log-failure-run",
+                }, writer, () =>
                 {
                     cleanupCalled = true;
                     return Task.CompletedTask;
-                });
+                }, deferVerificationEngineRefusal: verification);
             await Assert.ThrowsAsync<IOException>(() => action.WaitAsync(TimeSpan.FromSeconds(10)));
-            Assert.True(cleanupCalled);
+            Assert.Equal(!verification, cleanupCalled);
             Assert.Equal(2, writer.ProcessIds.Count);
             foreach (var processId in writer.ProcessIds)
                 await AssertProcessExitedAsync(processId);

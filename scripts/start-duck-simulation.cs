@@ -1278,9 +1278,7 @@ static class Launcher
         Func<string[], Task<(int ExitCode, string Stdout, string Stderr)>> runDocker)
     {
         ValidateStackId(stackId);
-        var projectHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{stackId}\0{stackId}")))
-            .ToLowerInvariant()[..20];
-        var composeProject = $"duck-{projectHash}";
+        var composeProject = GetComposeProjectName(stackId);
         var composeFile = Path.Combine(Path.GetTempPath(), $"{composeProject}.compose.yaml");
         FileStream lease;
         try { lease = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
@@ -1338,6 +1336,10 @@ static class Launcher
             Console.WriteLine($"Removed only verified containers and local Compose images for stack/run ID '{stackId}'.");
         }
     }
+
+    private static string GetComposeProjectName(string stackId) =>
+        "duck-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{stackId}\0{stackId}")))
+            .ToLowerInvariant()[..20];
 
     private static async Task VerifyPersistentComposeOwnershipAsync(
         string projectName,
@@ -1466,8 +1468,8 @@ static class Launcher
                 }
                 try { await Task.WhenAll(exited, stdout, stderr); }
                 catch { /* Keep the first output or process failure. */ }
-                if (cleanupOwnedResources is not null &&
-                    !(deferVerificationEngineRefusal && process.HasExited && process.ExitCode == VerificationEngineRefusedExitCode))
+                // Verification cleanup is permitted only on the normal process-completion path.
+                if (cleanupOwnedResources is not null && !deferVerificationEngineRefusal)
                 {
                     try { await cleanupOwnedResources(); }
                     catch (Exception cleanupException)
@@ -1477,6 +1479,17 @@ static class Launcher
                 }
                 throw;
             }
+        }
+        catch (Exception error) when (deferVerificationEngineRefusal)
+        {
+            var run = env.GetValueOrDefault("Testing__Diagnostics__RunId") ?? "(unknown)";
+            var stack = env.GetValueOrDefault("Testing__StackOwnership__StackId");
+            var project = stack is null ? "(unknown)" : GetComposeProjectName(stack);
+            var reason = $"Run {run}, Compose project {project}: automatic cleanup skipped after launcher failure ({error.GetType().Name}): {error.Message}";
+            Console.Error.WriteLine(reason);
+            try { await log.WriteLineAsync(reason); await log.FlushAsync(); }
+            catch { /* The original failure may be the log writer itself. */ }
+            throw;
         }
         finally
         {
