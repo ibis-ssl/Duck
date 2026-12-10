@@ -1210,50 +1210,11 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Fact]
-    public async Task VerificationCraneWaitDiscardsOldReceiptBeforeTakingFreshOne()
+    public void VerificationFailsWhenFixedCraneCannotAttributeTrackerReceipt()
     {
-        var boundary = DateTimeOffset.UtcNow.AddSeconds(-2);
-        var seconds = boundary.ToUnixTimeSeconds();
-        var boundaryUtc = DateTimeOffset.FromUnixTimeSeconds(seconds).AddMilliseconds(200);
-        var old = CraneWorldModel(seconds, 100_000_000, 100_000_100, 400_000_000);
-        var fresh = CraneWorldModel(seconds, 350_000_000, 350_000_100, 400_000_000);
-        var samples = new Queue<string>([old, fresh]);
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-        Assert.Equal(fresh, await WindowsDevelopmentMatch.WaitForCraneSampleAsync(
-            _ => Task.FromResult(new ComposeCommandResult(0, samples.Dequeue(), "")), boundaryUtc, deadline.Token));
-        Assert.Empty(samples);
+        var error = Assert.Throws<InvalidDataException>(WindowsDevelopmentMatch.RejectUnattributedCraneReceive);
+        Assert.Contains("Tracker UDP receipt cannot be attributed", error.Message);
     }
-
-    [Theory]
-    [InlineData(100, 150, false)]
-    [InlineData(250, 199, false)]
-    [InlineData(250, 251, true)]
-    public void VerificationRejectsWorldModelWithOldTracker(int receipt, int detected, bool accepted)
-    {
-        var output = CraneWorldModel(1, receipt, detected, 300);
-        var epoch = DateTimeOffset.FromUnixTimeSeconds(1);
-        Assert.Equal(accepted, WindowsDevelopmentMatch.HasFreshCraneTracker(output, epoch.AddTicks(1), epoch.AddSeconds(1)));
-    }
-
-    private static string CraneWorldModel(long seconds, int receipt, int detected, int header) =>
-        $"""
-            header:
-              stamp:
-                sec: {seconds}
-                nanosec: {header}
-            ball_info:
-              tracker:
-                stamp:
-                  sec: {seconds}
-                  nanosec: {receipt}
-              tracker_detected: true
-            robot_info_ours:
-            - id: 0
-              available_tracker: true
-              last_tracker_detection_stamp:
-                sec: {seconds}
-                nanosec: {detected}
-            """ + "\n";
 
     private sealed class ImageInspectionRunner(
         string simulatorReference, string simulatorDefaultId, string simulatorPlatformId) : IComposeCommandRunner

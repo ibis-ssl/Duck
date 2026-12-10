@@ -72,3 +72,7 @@ docker --context desktop-linux volume ls --filter "label=com.docker.compose.proj
 ```
 
 必要に応じて `docker --context desktop-linux container inspect`、`docker --context desktop-linux network inspect`、`docker --context desktop-linux volume inspect` で ID または名前とラベルを確認し、列挙結果を保存する。ネットワークとボリュームは起動時に当該 Run 専用と確認した識別子に照合する。片付けが必要な場合は、確認済みの資源だけを `docker --context desktop-linux container stop`、`docker --context desktop-linux container rm`、`docker --context desktop-linux network rm`、`docker --context desktop-linux volume rm` の該当コマンドで個別に処理する。帰属が確定しない資源は記録して残す。Engine ID の再照合後、上記の列挙を繰り返し、終了コードと残存の有無を記録する。列挙が失敗した場合は残存を未確認とする。
+
+固定 Crane 4063cd31 の WorldModel には、内包する Tracker データと実 UDP 受信パケットを結ぶ識別子がない。`ball_info.tracker.stamp` は処理時刻で、`tracker_udp_received` は最後に解析したパケットの steady-clock チェックポイントである。終了後検証は WorldModel を証拠に保存し、対応を立証できないため失敗扱いとする。
+
+検証ランチャーは起動時に取得した Engine ID を `verification-docker-engine-id.txt` に記録し、同じ値を AppHost の preflight に渡す。失敗時回収でも同じ Engine ID が読めることを再照合し、変更コマンドの直前に再度確認する。

@@ -1,4 +1,4 @@
-﻿// Run from the repository root with: dotnet run --file scripts/start-duck-simulation.cs [-- --persistent|--stop-persistent ...]
+// Run from the repository root with: dotnet run --file scripts/start-duck-simulation.cs [-- --persistent|--stop-persistent ...]
 // This .NET 10 file-based app prepares and starts Duck's base AppHost without a PowerShell dependency.
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
@@ -16,6 +16,8 @@ return await Launcher.RunAsync(args);
 /// <summary>Windows の開発用 Duck シミュレーションを起動・停止するスクリプト処理です。</summary>
 static class Launcher
 {
+    private const string VerificationDockerContext = "desktop-linux";
+    private const string VerificationEngineFile = "verification-docker-engine-id.txt";
     private const string StackLockName = "duck-aspire-stack.lock";
     private const string TransferProjectDirectory = "Testing/Duck.Testing.DevelopmentUdpTransfer";
     private static readonly ProtoSubmodule[] RequiredProtoSubmodules =
@@ -38,7 +40,14 @@ static class Launcher
             var docker = FindDocker();
             if (options.StopPersistent)
             {
-                await StopPersistentAsync(docker, options.StackId);
+                ValidateStackId(options.StackId);
+                var enginePath = Path.Combine(root, "artifacts", "duck-simulation", options.StackId, VerificationEngineFile);
+                var expected = File.Exists(enginePath) ? (await File.ReadAllTextAsync(enginePath)).Trim() : null;
+                if (expected is not null || Environment.GetEnvironmentVariable("DUCK237_SCORE_VERIFICATION") == "1")
+                    await StopVerificationAsync(options.StackId, Path.Combine(Path.GetTempPath(), StackLockName),
+                        expected, arguments => CaptureAsync(docker, arguments));
+                else
+                    await StopPersistentAsync(docker, options.StackId);
                 return 0;
             }
 
@@ -64,6 +73,13 @@ static class Launcher
             var mode = options.HostRuntime ? "base-host-runtime" : "base-helper-free-compose";
             var artifactDirectory = Path.Combine(root, "artifacts", "duck-simulation", stackId);
             Directory.CreateDirectory(artifactDirectory);
+            var verifyScore = options.PlayMatch && Environment.GetEnvironmentVariable("DUCK237_SCORE_VERIFICATION") == "1";
+            string? verificationEngineId = null;
+            if (verifyScore)
+            {
+                verificationEngineId = await ReadVerificationEngineAsync(arguments => CaptureAsync(docker, arguments));
+                await File.WriteAllTextAsync(Path.Combine(artifactDirectory, VerificationEngineFile), verificationEngineId);
+            }
             var launchId = $"{DateTime.UtcNow:yyyyMMddTHHmmssfffZ}-{Guid.NewGuid():N}";
             var fixtureManifest = Path.Combine(artifactDirectory, $"crane-fixture-{launchId}.json");
             var diagnosticsPath = Path.Combine(artifactDirectory, $"crane-probe-{launchId}.jsonl");
@@ -106,8 +122,8 @@ static class Launcher
                 ["Testing__Crane__DiagnosticsPath"] = diagnosticsPath,
                 ["Testing__IdentityControl__SafeTracePath"] = safeTracePath,
                 ["DUCK_ASPIRE_STACK_ID"] = stackId, ["DUCK_ASPIRE_FIXTURE_MANIFEST"] = fixtureManifest,
-                ["Testing__IdentityControl__DockerContext"] = null,
-                ["Testing__IdentityControl__ExpectedEngineId"] = null,
+                ["Testing__IdentityControl__DockerContext"] = verifyScore ? VerificationDockerContext : null,
+                ["Testing__IdentityControl__ExpectedEngineId"] = verificationEngineId,
                 ["Testing__IdentityControl__DockerExecutable"] = docker
             };
             foreach (var setting in gitEnvironment) environment[setting.Key] = setting.Value;
@@ -147,7 +163,9 @@ static class Launcher
             var logPath = Path.Combine(artifactDirectory, $"apphost-{launchId}.stdout-stderr.log");
             environment["DUCK_LAUNCHER_REDIRECTED_OUTPUT"] = "1";
             var exit = await RunLoggedAsync(appHostExe, [], root, environment, logPath,
-                CreateFailureCleanup(options.Persistent, () => StopPersistentAsync(docker, stackId)));
+                CreateFailureCleanup(options.Persistent, () => verifyScore
+                    ? StopVerificationAsync(stackId, stackLock, verificationEngineId, arguments => CaptureAsync(docker, arguments))
+                    : StopPersistentAsync(docker, stackId)));
             if (exit != 0)
             {
                 Console.Error.WriteLine($"AppHost exited with code {exit}. See '{artifactDirectory}'.");
@@ -1208,6 +1226,38 @@ static class Launcher
         Path.TrimEndingDirectorySeparator(Path.GetFullPath(left)),
         Path.TrimEndingDirectorySeparator(Path.GetFullPath(right)),
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    private static async Task<string> ReadVerificationEngineAsync(
+        Func<string[], Task<(int ExitCode, string Stdout, string Stderr)>> docker)
+    {
+        var info = await docker(["--context", VerificationDockerContext, "info", "--format", "{{.ID}}"]);
+        var id = info.Stdout.Trim();
+        if (info.ExitCode != 0 || string.IsNullOrWhiteSpace(id) || id.Any(char.IsWhiteSpace))
+            throw new InvalidOperationException($"Verification cleanup blocked: Docker Engine ID unavailable (exit {info.ExitCode}).");
+        return id;
+    }
+
+    internal static async Task StopVerificationAsync(string stackId, string lockPath, string? expectedEngineId,
+        Func<string[], Task<(int ExitCode, string Stdout, string Stderr)>> docker)
+    {
+        async Task CheckEngineAsync()
+        {
+            if (string.IsNullOrWhiteSpace(expectedEngineId))
+                throw new InvalidOperationException("Verification cleanup blocked: expected Docker Engine ID missing.");
+            var actual = await ReadVerificationEngineAsync(docker);
+            if (!string.Equals(expectedEngineId, actual, StringComparison.Ordinal))
+                throw new InvalidOperationException(
+                    $"Verification cleanup blocked for {stackId}: expected Engine ID {expectedEngineId}, actual {actual}.");
+        }
+
+        await CheckEngineAsync();
+        await StopPersistentAsync(stackId, lockPath, async args =>
+        {
+            if (args[0] is "rm" or "compose")
+                await CheckEngineAsync();
+            return await docker(["--context", VerificationDockerContext, .. args]);
+        });
+    }
 
     private sealed record ProtoSubmodule(string Name, string Path, string Commit);
 

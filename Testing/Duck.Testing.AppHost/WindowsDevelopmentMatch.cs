@@ -305,16 +305,15 @@ internal sealed class WindowsDevelopmentMatch(
             finalTracker = await ReadLinuxTrackerAsync(udp, final.Token);
             RequireAdvancedFinalTracker(trackerBaseline, finalTracker);
             var trackerObservedAtUtc = DateTimeOffset.UtcNow;
-            finalWorldModel = await WaitForCraneTrackerAsync(final.Token, trackerObservedAtUtc);
-            var craneObservedAtUtc = DateTimeOffset.UtcNow;
-            after = await WaitForVisionAsync(vision, final.Token, craneObservedAtUtc);
+            finalWorldModel = await WaitForCraneTrackerAsync(final.Token);
             finalTransport = new
             {
                 postGameConfirmedAtUtc, baselineSampledAtUtc, visionBaseline, trackerBaseline,
                 vision, visionObservedAtUtc, tracker = finalTracker, trackerObservedAtUtc,
-                worldModel = finalWorldModel, craneObservedAtUtc, finalVision = after,
-                finalVisionObservedAtUtc = DateTimeOffset.UtcNow,
+                worldModel = finalWorldModel, craneObservedAtUtc = DateTimeOffset.UtcNow,
+                craneEvidence = "unattributed_tracker_receive",
             };
+            RejectUnattributedCraneReceive();
         }
 
         async Task ReadFinalTransportAsync(ComposeMatchUdp udp)
@@ -725,49 +724,29 @@ internal sealed class WindowsDevelopmentMatch(
         tracker.PublishSuccessCount > (previous?.TrackerOutput?.PublishSuccessCount ?? 0) &&
         tracker.PublishFailureCount == (previous?.TrackerOutput?.PublishFailureCount ?? 0);
 
-    private Task<string> WaitForCraneTrackerAsync(CancellationToken token, DateTimeOffset? trackerObservedAfter = null) =>
+    private Task<string> WaitForCraneTrackerAsync(CancellationToken token) =>
         WaitForCraneSampleAsync(ct => runner.RunAsync(stack.DockerExecutable,
             stack.CreateComposeArguments("exec", "-T", "crane", "timeout", "8s", "bash", "-lc",
                 "source /root/ibis_ws/install/setup.bash && exec ros2 topic echo --qos-durability volatile --once /world_model"), ct),
-            trackerObservedAfter, token);
+            token);
 
     internal static async Task<string> WaitForCraneSampleAsync(Func<CancellationToken, Task<ComposeCommandResult>> read,
-        DateTimeOffset? trackerObservedAfter, CancellationToken token)
+        CancellationToken token)
     {
         while (true)
         {
             token.ThrowIfCancellationRequested();
             var result = await read(token);
-            if (result.ExitCode == 0 && HasCraneTracker(result.StandardOutput) &&
-                (trackerObservedAfter is null || HasFreshCraneTracker(result.StandardOutput, trackerObservedAfter.Value, DateTimeOffset.UtcNow)))
+            if (result.ExitCode == 0 && HasCraneTracker(result.StandardOutput))
                 return result.StandardOutput;
             await Task.Delay(250, token);
         }
     }
 
-    internal static bool HasFreshCraneTracker(string output, DateTimeOffset boundary, DateTimeOffset now)
-    {
-        // Pinned Crane publishes ROS receive and detection stamps, separately from the WorldModel header.
-        var yaml = output.Replace("\r\n", "\n");
-        var header = ReadStamp(Regex.Match(yaml, @"\Aheader:\n  stamp:\n    sec: (\d+)\n    nanosec: (\d+)"));
-        var ball = Regex.Match(yaml, @"(?m)^ball_info:\n(?<body>(?: [^\n]*\n)+)");
-        var receipt = ReadStamp(Regex.Match(ball.Groups["body"].Value,
-            @"(?m)^  tracker:\n    stamp:\n      sec: (\d+)\n      nanosec: (\d+)"));
-        if (!Regex.IsMatch(ball.Groups["body"].Value, @"(?m)^  tracker_detected: true$") ||
-            header is null || receipt is null || receipt <= boundary || header < receipt || header > now ||
-            header - receipt > TimeSpan.FromMilliseconds(250))
-            return false;
-
-        return Regex.Matches(yaml, @"(?m)^  available_tracker: true\n  last_tracker_detection_stamp:\n    sec: (\d+)\n    nanosec: (\d+)")
-            .Select(ReadStamp).Any(detected => detected is not null && detected >= receipt &&
-                detected <= header && detected - receipt <= TimeSpan.FromMilliseconds(100));
-
-        static DateTimeOffset? ReadStamp(Match match) =>
-            long.TryParse(match.Groups[1].Value, out var seconds) && seconds is > 0 and <= 253402300799 &&
-            int.TryParse(match.Groups[2].Value, out var nanos) && nanos is >= 0 and < 1_000_000_000
-                ? DateTimeOffset.FromUnixTimeSeconds(seconds).AddTicks(nanos / 100)
-                : null;
-    }
+    // Crane 4063cd31 exposes a latest-packet steady-clock checkpoint and a processing-time
+    // ball stamp. Neither identifies which packet supplied the ball in this WorldModel.
+    internal static void RejectUnattributedCraneReceive() =>
+        throw new InvalidDataException("Crane evidence insufficient: Tracker UDP receipt cannot be attributed to the Tracker data in the same WorldModel.");
 
     internal static bool HasCraneTracker(string output) =>
         Regex.IsMatch(output, @"(?im)^\s*tracker_detected:\s*true\s*$") &&
