@@ -14,13 +14,14 @@
 
 ## 送信直前の確認から試合終了まで
 
-図は、接続前にUDPと管理APIを取り直し、終了候補を選べると再判定したところから始まります。送信の直前と終了の確認時には、観測担当の `WaitForNextAsync` から、両方の情報を照合した新しい観測を受け取ります。
+図は、接続前にUDPと管理APIを取り直し、終了候補を選べると再判定したところから始まります。送信の直前と終了の確認時には、`WaitForNextAsync` から照合済みの新しい観測を受け取ります。Linuxでは常駐の `RefereeObservationWorker.ObserveAsync` が審判UDPと管理APIを取得・照合するので、呼び出し側はその結果を待ちます。Windowsでは `WaitForNextAsync` の呼び出し内で取得・照合します。
 
 ![終了指令の送信と終了確認](duck-match-score-termination-sequence.dio.svg)
 
 | 処理名 | 関数名 | 短い説明 |
 | --- | --- | --- |
-| 観測の取得と照合（Linux） | [`RefereeApiMatcher.WaitForNextAsync`](https://github.com/ibis-ssl/Duck/blob/292a6da012f58c158bf515de8694725bf74661ec/Testing/Duck.Testing.RefereeDriver/RefereeApiMatcher.cs#L84) | 審判UDPと管理APIを照合し、観測を返す。 |
+| 常駐観測の取得と照合（Linux） | [`RefereeObservationWorker.ObserveAsync`](https://github.com/ibis-ssl/Duck/blob/292a6da012f58c158bf515de8694725bf74661ec/Testing/Duck.Testing.RefereeDriver.Host/RefereeDriverApplication.cs#L213-L221) | 審判UDPと管理APIを継続して取得・照合する。 |
+| 照合済み観測の待機（Linux） | [`RefereeApiMatcher.WaitForNextAsync`](https://github.com/ibis-ssl/Duck/blob/292a6da012f58c158bf515de8694725bf74661ec/Testing/Duck.Testing.RefereeDriver/RefereeApiMatcher.cs#L84) | 常駐観測から、前回より新しい照合済み観測が届くのを待って返す。 |
 | 観測の取得と照合（Windows） | [`ComposeRefereeObservation.WaitForNextAsync`](https://github.com/ibis-ssl/Duck/blob/292a6da012f58c158bf515de8694725bf74661ec/Testing/Duck.Testing.AppHost/WindowsDevelopmentMatch.cs#L899) | 審判UDPと管理APIを照合し、観測を返す。 |
 | 送信直前の照合 | [`ValidateAtSocketBoundaryAsync`](https://github.com/ibis-ssl/Duck/blob/292a6da012f58c158bf515de8694725bf74661ec/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L882) | 送信用WebSocketの初期応答後に照合済みの観測を受け取り、状態・得点・候補を再確認する。 |
 | 終了確認 | [`IsConfirmedPostGame`](https://github.com/ibis-ssl/Duck/blob/292a6da012f58c158bf515de8694725bf74661ec/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L1035) | 照合済みの観測から、新しく一致した `POST_GAME` を確認する。 |
