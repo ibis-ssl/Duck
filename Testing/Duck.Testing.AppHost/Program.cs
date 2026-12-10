@@ -943,23 +943,10 @@ var baseResources = BaseSimulationResourceRegistration.Add(
                     "224.5.23.2")
                 .WithEnvironment("Tracker__Profiles__sim__Publish__Port",
                     "11010")
-                .WithEnvironment("VisionReceiver__MulticastAddress", "224.5.23.2")
-                .WithEnvironment("VisionReceiver__ListenAddress", "0.0.0.0")
                 .WithHttpEndpoint(port: hostHealthPort, targetPort: hostHealthPort, name: "vision-health", isProxied: false);
-            hostRuntime.WithEndpoint(
-                port: 10020,
-                targetPort: 10020,
-                name: "vision-udp", isProxied: false, protocol: System.Net.Sockets.ProtocolType.Udp);
-            if (trackerTransferInterface is { } transferInterface)
-            {
-                hostRuntime.WithEnvironment("VisionReceiver__InterfaceAddress", IPAddress.Loopback.ToString())
-                    .WithEnvironment("Tracker__Profiles__sim__Publish__InterfaceName", transferInterface.Name);
-            }
-            var hostVision = hostRuntime.Resource.GetEndpoint("vision-udp");
             var hostHealthEndpoint = hostRuntime.Resource.GetEndpoint("vision-health");
             hostRuntime.WithEnvironment(context =>
             {
-                context.EnvironmentVariables["VisionReceiver__Port"] = hostVision.Property(EndpointProperty.TargetPort);
                 context.EnvironmentVariables["Testing__Diagnostics__Http__Port"] =
                     hostHealthEndpoint.Property(EndpointProperty.TargetPort);
             })
@@ -1086,9 +1073,9 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         buildContext: publishDirectory);
     stack.AddPublishedEndpoint(linuxTransfer, endpointName, UdpTransfer.LinuxTrackerTransportPort, ProtocolType.Udp);
     var endpoint = linuxTransfer.Annotations.OfType<EndpointAnnotation>().Single(a => a.Name == endpointName);
-    builder.Services.AddHostedService(services => new WindowsDevelopmentUdpTransfer(
-        developmentTrackerInterface.Address, endpoint,
-        services.GetRequiredService<ILogger<WindowsDevelopmentUdpTransfer>>()));
+    WindowsDevelopmentVisionRegistration.Configure(
+        builder.CreateResourceBuilder((ExecutableResource)duck.Resource), builder.Services, standardWindowsMatch,
+        (developmentTrackerInterface.Name, developmentTrackerInterface.Address, endpoint));
     if (windowsMatchDirectory is not null)
     {
         WindowsDevelopmentMatchInputs.AddVisionViewer(stack, builder, windowsMatchDirectory);
@@ -1106,6 +1093,10 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
             services.GetRequiredService<IHostApplicationLifetime>(),
             services.GetRequiredService<ILogger<WindowsDevelopmentMatch>>()));
     }
+}
+else if (duck.Resource is ExecutableResource hostRuntime)
+{
+    WindowsDevelopmentVisionRegistration.Configure(builder.CreateResourceBuilder(hostRuntime), builder.Services, standardWindowsMatch);
 }
 var simulatorDependency = builder.CreateResourceBuilder<IResource>(simulator.Resource);
 var gameControllerDependency = builder.CreateResourceBuilder<IResource>(gameController.Resource);
