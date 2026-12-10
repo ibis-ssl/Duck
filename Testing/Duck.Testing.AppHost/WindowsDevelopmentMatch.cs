@@ -139,13 +139,8 @@ internal sealed class WindowsDevelopmentMatch(
                     new WindowsScoreVerificationControl(control, async token =>
                     {
                         await VerifyVerificationOwnershipAsync(token);
-                        var configReadStartedAt = System.Diagnostics.Stopwatch.GetTimestamp();
-                        if (await driver.ReadAutoContinueAsync(token) != false)
-                            return false;
-                        var current = await observation.WaitForNextAsync(0, token);
-                        return System.Diagnostics.Stopwatch.GetElapsedTime(configReadStartedAt) <= TimeSpan.FromMilliseconds(500) &&
-                            WindowsScoreVerification.CanContinue(stack.RunId, sourceCommit, baseline, handoff,
-                            current, DateTimeOffset.UtcNow);
+                        return await WindowsScoreVerification.RecheckAsync(stack.RunId, sourceCommit, baseline,
+                            handoff, driver.ReadAutoContinueAsync, ct => observation.WaitForNextAsync(0, ct), token);
                     }), observation);
                 termination = await verificationDriver.ContinueMatchUntilPostGameAsync(scoredStop.Udp, MaximumDuration, startup.Token,
                     onDiagnostic: diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = stack.RunId }));
@@ -305,16 +300,14 @@ internal sealed class WindowsDevelopmentMatch(
             var visionBaseline = await WaitForVisionAsync(after, final.Token);
             var trackerBaseline = await ReadLinuxTrackerAsync(udp, final.Token);
             var baselineSampledAtUtc = DateTimeOffset.UtcNow;
-            var vision = await WaitForVisionAsync(visionBaseline, final.Token);
-            RequireVisionReceivedAfter(vision, baselineSampledAtUtc);
+            var vision = await WaitForVisionAsync(visionBaseline, final.Token, baselineSampledAtUtc);
             var visionObservedAtUtc = DateTimeOffset.UtcNow;
             finalTracker = await ReadLinuxTrackerAsync(udp, final.Token);
             RequireAdvancedFinalTracker(trackerBaseline, finalTracker);
             var trackerObservedAtUtc = DateTimeOffset.UtcNow;
             finalWorldModel = await WaitForCraneTrackerAsync(final.Token);
             var craneObservedAtUtc = DateTimeOffset.UtcNow;
-            after = await WaitForVisionAsync(vision, final.Token);
-            RequireVisionReceivedAfter(after, craneObservedAtUtc);
+            after = await WaitForVisionAsync(vision, final.Token, craneObservedAtUtc);
             finalTransport = new
             {
                 postGameConfirmedAtUtc, baselineSampledAtUtc, visionBaseline, trackerBaseline,
@@ -679,7 +672,7 @@ internal sealed class WindowsDevelopmentMatch(
     }
 
     private async Task<RuntimeVisionHealthResponse> WaitForVisionAsync(RuntimeVisionHealthResponse? previous,
-        CancellationToken token)
+        CancellationToken token, DateTimeOffset? receivedAfter = null)
     {
         var uri = new UriBuilder(await visionHealth.GetValueAsync(token)
             ?? throw new InvalidOperationException("The RuntimeHost diagnostic endpoint has not been allocated."))
@@ -688,21 +681,35 @@ internal sealed class WindowsDevelopmentMatch(
         }.Uri;
         if (!uri.IsLoopback)
             throw new InvalidOperationException("The RuntimeHost diagnostics must be on loopback.");
-        while (true)
+        return await WaitForVisionSampleAsync(ReadAsync, previous, receivedAfter, token);
+
+        async Task<RuntimeVisionHealthResponse?> ReadAsync(CancellationToken readToken)
         {
             try
             {
-                using var response = await http.GetAsync(uri, token);
+                using var response = await http.GetAsync(uri, readToken);
                 if (response.IsSuccessStatusCode)
                 {
-                    await using var body = await response.Content.ReadAsStreamAsync(token);
-                    var current = await JsonSerializer.DeserializeAsync<RuntimeVisionHealthResponse>(body, JsonOptions, token);
-                    if (current is not null && IsFreshTransport(current, previous))
-                        return current;
+                    await using var body = await response.Content.ReadAsStreamAsync(readToken);
+                    return await JsonSerializer.DeserializeAsync<RuntimeVisionHealthResponse>(body, JsonOptions, readToken);
                 }
             }
             catch (HttpRequestException) { }
-            catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+            catch (OperationCanceledException) when (!readToken.IsCancellationRequested) { }
+            return null;
+        }
+    }
+
+    internal static async Task<RuntimeVisionHealthResponse> WaitForVisionSampleAsync(
+        Func<CancellationToken, Task<RuntimeVisionHealthResponse?>> read,
+        RuntimeVisionHealthResponse? previous, DateTimeOffset? receivedAfter, CancellationToken token)
+    {
+        while (true)
+        {
+            var current = await read(token);
+            if (current is not null && IsFreshTransport(current, previous) &&
+                (receivedAfter is null || current.Diagnostics.LastReceivedAt > receivedAfter))
+                return current;
             await Task.Delay(250, token);
         }
     }

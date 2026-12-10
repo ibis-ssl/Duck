@@ -97,11 +97,7 @@ static async Task Run(string[] args, string commit, CancellationToken discoveryT
                     identity.GetProperty("runtimeImage").GetString() == rows[i].GetProperty("Image").GetString(),
                     "READY container identity changed");
             }
-            Require(rows[2].GetProperty("NetworkSettings").GetProperty("Ports").EnumerateObject()
-                .Where(port => port.Name == "39111/udp" && port.Value.ValueKind == JsonValueKind.Array)
-                .SelectMany(port => port.Value.EnumerateArray())
-                .Any(port => port.GetProperty("HostIp").GetString() == "127.0.0.1" &&
-                    trackerBinding == "127.0.0.1:" + port.GetProperty("HostPort").GetString()), "READY tracker binding changed");
+            RequireLoopbackBinding(rows[2], "39111/udp", trackerBinding);
         }
         var binding = rows[2].GetProperty("NetworkSettings").GetProperty("Ports").GetProperty("8082/tcp").EnumerateArray().Single();
         Require(binding.GetProperty("HostIp").GetString() == "127.0.0.1" && binding.GetProperty("HostPort").GetString() == portText, "binding mismatch");
@@ -310,12 +306,22 @@ static async Task<JsonElement> Receive(WebSocket socket, CancellationToken token
     }
 }
 
-static async Task<JsonElement[]> InspectRunning(string[] ids, CancellationToken token)
+static void RequireLoopbackBinding(JsonElement row, string port, string? expected)
+{
+    var binding = row.GetProperty("NetworkSettings").GetProperty("Ports").GetProperty(port);
+    Require(binding.ValueKind == JsonValueKind.Array && binding.GetArrayLength() == 1 &&
+        binding[0].GetProperty("HostIp").GetString() == "127.0.0.1" &&
+        expected == "127.0.0.1:" + binding[0].GetProperty("HostPort").GetString(),
+        $"READY binding changed for {port}");
+}
+
+static async Task<JsonElement[]> InspectRunning(string[] ids, CancellationToken token,
+    Func<CancellationToken, string[], Task<string>>? inspect = null)
 {
     Require(ids.Length > 0 && ids.Distinct(StringComparer.Ordinal).Count() == ids.Length &&
         ids.All(id => System.Text.RegularExpressions.Regex.IsMatch(id, @"\A[a-f0-9]{64}\z")), "invalid Docker ID list");
-    const string format = """{"Id":{{json .Id}},"Image":{{json .Image}},"Config":{"Labels":{{json .Config.Labels}}},"State":{"Running":{{json .State.Running}}},"HostConfig":{"NetworkMode":{{json .HostConfig.NetworkMode}}},"NetworkSettings":{"Ports":{"8082/tcp":{{json (index .NetworkSettings.Ports "8082/tcp")}}}}}""";
-    var output = await Docker(token, ["inspect", "--type", "container", "--format", format, .. ids]);
+    const string format = """{"Id":{{json .Id}},"Image":{{json .Image}},"Config":{"Labels":{{json .Config.Labels}}},"State":{"Running":{{json .State.Running}}},"HostConfig":{"NetworkMode":{{json .HostConfig.NetworkMode}}},"NetworkSettings":{"Ports":{"8082/tcp":{{json (index .NetworkSettings.Ports "8082/tcp")}},"39111/udp":{{json (index .NetworkSettings.Ports "39111/udp")}}}}}""";
+    var output = await (inspect ?? Docker)(token, ["inspect", "--type", "container", "--format", format, .. ids]);
     var rows = output.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
         .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
     Require(rows.Select(row => row.GetProperty("Id").GetString()!).Order().SequenceEqual(ids.Order()),
@@ -352,6 +358,23 @@ static async Task<string> Docker(CancellationToken token, params string[] args)
 
 static async Task Mock()
 {
+    var mockId = new string('a', 64);
+    var inspected = await InspectRunning([mockId], CancellationToken.None, (_, arguments) =>
+    {
+        Require(arguments[4].Contains("index .NetworkSettings.Ports \"8082/tcp\"") &&
+            arguments[4].Contains("index .NetworkSettings.Ports \"39111/udp\""), "inspect projection omitted a port");
+        return Task.FromResult(JsonSerializer.Serialize(new
+        {
+            Id = mockId,
+            NetworkSettings = new { Ports = new Dictionary<string, object>
+            {
+                ["8082/tcp"] = new[] { new { HostIp = "127.0.0.1", HostPort = "18082" } },
+                ["39111/udp"] = new[] { new { HostIp = "127.0.0.1", HostPort = "49111" } },
+            } },
+        }));
+    });
+    RequireLoopbackBinding(inspected.Single(), "39111/udp", "127.0.0.1:49111");
+    Console.WriteLine("PASS inspect projection and loopback binding");
     foreach (var scenario in new[] { "other-run", "stale-udp", "auto-continue", "nonzero", "team-mismatch", "ordinary-stop", "initial-halt", "changed-counter", "no-offer", "wrong-commit",
         "close-failure", "close-timeout", "stale-after-close", "ownership-changed", "existing-marker", "competing-marker", "competing-client", "normal" })
     {

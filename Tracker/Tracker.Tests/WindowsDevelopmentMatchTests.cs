@@ -350,17 +350,39 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Fact]
+    public async Task ScoreVerificationStaleUdpAtSocketBoundarySendsNothing()
+    {
+        var stamp = (ulong)(DateTimeOffset.UtcNow.AddSeconds(-2).ToUnixTimeMilliseconds() * 1000);
+        var udp = NormalSecondHalfStop(101, 10, 8, 400_000) with { PacketTimestamp = stamp };
+        var remaining = TimeSpan.FromMilliseconds(400);
+        var continuation = EndGameContinuation(10, 8) with { StageTimeLeft = remaining };
+        var api = new GameControllerMatchSnapshot(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop,
+            "NORMAL_SECOND_HALF", remaining, BlueScore: 10, YellowScore: 8);
+        var observation = new RefereeLifecycleObservation(1, udp, "Stop", "Stop", "NORMAL_SECOND_HALF",
+            remaining, api, continuation);
+        var inner = new ComposeBoundaryControlClient(continuation);
+        var control = new WindowsScoreVerificationControl(inner, token => WindowsScoreVerification.RecheckAsync(
+            "run", "commit", stamp - 1, new("run", "commit", stamp - 1, stamp, udp.CommandCounter),
+            _ => Task.FromResult<bool?>(false), _ => Task.FromResult(observation), token));
+        Assert.False(await control.SendContinueActionAsync(GameControllerContinueAction.EndGame,
+            _ => throw new InvalidOperationException("Stale UDP must prevent the product gate."), CancellationToken.None));
+        Assert.Empty(inner.Actions);
+    }
+
+    [Fact]
     public async Task ScoreVerificationRefusalAtSocketBoundarySendsNothing()
     {
         var inner = new ComposeBoundaryControlClient(EndGameContinuation(10, 8));
-        var control = new WindowsScoreVerificationControl(inner, _ => Task.FromResult(false));
+        var control = new WindowsScoreVerificationControl(inner, token => WindowsScoreVerification.RecheckAsync(
+            "run", "commit", 100, new("run", "commit", 100, 101, 1), _ => Task.FromResult<bool?>(true),
+            _ => throw new InvalidOperationException("No observation is allowed after autoContinue changed."), token));
         Assert.False(await control.SendContinueActionAsync(GameControllerContinueAction.EndGame,
             _ => throw new InvalidOperationException("The product gate must not run after refusal."), CancellationToken.None));
         Assert.Empty(inner.Actions);
     }
 
     [Fact]
-    public void ScoreVerificationRejectsVisionReceivedBeforeBoundaryOrWithoutUtc()
+    public async Task ScoreVerificationRejectsVisionReceivedBeforeBoundaryOrWithoutUtc()
     {
         var boundary = DateTimeOffset.UnixEpoch;
         var vision = Health(4, 3);
@@ -368,8 +390,16 @@ public sealed class WindowsDevelopmentMatchTests
             vision with { Diagnostics = vision.Diagnostics with { LastReceivedAt = boundary } }, boundary));
         Assert.Throws<InvalidDataException>(() => WindowsDevelopmentMatch.RequireVisionReceivedAfter(
             vision with { Diagnostics = vision.Diagnostics with { LastReceivedAt = null } }, boundary));
-        WindowsDevelopmentMatch.RequireVisionReceivedAfter(
-            vision with { Diagnostics = vision.Diagnostics with { LastReceivedAt = boundary.AddTicks(1) } }, boundary);
+        var fresh = vision with { Diagnostics = vision.Diagnostics with { LastReceivedAt = boundary.AddTicks(1) } };
+        var samples = new Queue<RuntimeVisionHealthResponse>([
+            vision with { Diagnostics = vision.Diagnostics with { LastReceivedAt = boundary } },
+            vision with { Diagnostics = vision.Diagnostics with { LastReceivedAt = null } },
+            fresh,
+        ]);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        Assert.Same(fresh, await WindowsDevelopmentMatch.WaitForVisionSampleAsync(
+            _ => Task.FromResult<RuntimeVisionHealthResponse?>(samples.Dequeue()), null, boundary, deadline.Token));
+        Assert.Empty(samples);
     }
 
     [Fact]

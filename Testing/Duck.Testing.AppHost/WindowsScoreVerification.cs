@@ -28,6 +28,18 @@ internal static class WindowsScoreVerification
         continuation.ContinueActions.Any(action => action is
             { Type: "END_GAME", ForTeam: "UNKNOWN", State: "READY_MANUAL", HasContinuationIssues: false });
 
+    internal static async Task<bool> RecheckAsync(string runId, string sourceCommit, ulong baseline,
+        WindowsScoreVerificationHandoff handoff, Func<CancellationToken, Task<bool?>> readAutoContinue,
+        Func<CancellationToken, Task<RefereeLifecycleObservation>> readObservation, CancellationToken token)
+    {
+        var startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (await readAutoContinue(token) != false)
+            return false;
+        var current = await readObservation(token);
+        return System.Diagnostics.Stopwatch.GetElapsedTime(startedAt) <= TimeSpan.FromMilliseconds(500) &&
+            CanContinue(runId, sourceCommit, baseline, handoff, current, DateTimeOffset.UtcNow);
+    }
+
     internal static bool IsFresh(ulong timestamp, DateTimeOffset now) =>
         now.ToUnixTimeMilliseconds() * 1000m - timestamp is >= -100_000 and <= 1_000_000;
 
