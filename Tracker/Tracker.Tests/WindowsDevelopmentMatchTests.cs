@@ -1223,6 +1223,7 @@ public sealed class WindowsDevelopmentMatchTests
         {
             Assert.DoesNotContain("--rmi", changes[0]);
             Assert.DoesNotContain("--volumes", changes[0]);
+            Assert.Contains("--remove-orphans=false", changes[0]);
             Assert.DoesNotContain("--remove-orphans", changes[0]);
         }
 
@@ -1232,6 +1233,17 @@ public sealed class WindowsDevelopmentMatchTests
             ["com.docker.compose.project"] = stack.ProjectName, ["com.docker.compose.service"] = ComposeSimulationStack.OwnerServiceName,
             ["duck.aspire.resource"] = "compose-cm4-sim", ["com.docker.compose.network"] = "duck-simulation",
         };
+    }
+
+    [Fact]
+    public async Task StandardCleanupRetainsOrphanRemoval()
+    {
+        var stack = new ComposeSimulationStack("standard", "fixture.compose.yaml", "docker");
+        var runner = new CleanupBoundaryRunner(new(0, "", ""));
+        await ComposeSimulationStackOwner.RunCleanupCommandAsync(stack, runner, [], CancellationToken.None);
+        var args = Assert.Single(runner.Calls);
+        Assert.Contains("--remove-orphans", args);
+        Assert.DoesNotContain("--remove-orphans=false", args);
     }
 
     private sealed class CleanupBoundaryRunner(ComposeCommandResult info, Func<string[], ComposeCommandResult>? read = null) : IComposeCommandRunner

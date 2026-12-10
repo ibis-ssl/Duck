@@ -1218,7 +1218,7 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
 
         var args = stack.CreateComposeArguments(stack.VerificationCleanupEngineId is null
             ? ["down", "--remove-orphans", "--timeout", "15", .. imageArguments]
-            : ["down", "--timeout", "15"]);
+            : ["down", "--remove-orphans=false", "--timeout", "15"]);
         var result = await runner.RunAsync(stack.DockerExecutable, args, token).ConfigureAwait(false);
         if (result.ExitCode != 0)
             throw new InvalidOperationException($"docker {string.Join(' ', args)} failed (exit {result.ExitCode}): {result.StandardError.Trim()}");
