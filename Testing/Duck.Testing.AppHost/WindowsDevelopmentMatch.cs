@@ -156,6 +156,7 @@ internal sealed class WindowsDevelopmentMatch(
             match.CancelAfter(MaximumDuration);
             if (!await driver.SetAutoContinueAsync(true, match.Token))
                 throw new InvalidOperationException("The Game Controller did not confirm autoContinue after kickoff.");
+            logger.LogInformation("Windows match autoContinue confirmed for run {RunId}.", stack.RunId);
             termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, MaximumDuration, stoppingToken,
                 async (sample, token) =>
                 {
