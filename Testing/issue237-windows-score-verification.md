@@ -57,4 +57,4 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-match --half-second
 dotnet $dll --discover 'artifacts/duck-simulation' $startedUtc $commit
 ```
 
-クライアントは所有コンテナの発見から READY までを期限付きで待つ。期限、所有違い、未確認の状態、閉鎖失敗や競合で停止した場合は、その Run の状態を書き換え直さず証拠を保存する。成功を評価する際は同じ Run の READY、完了マーカー、AppHost の結果 JSON、GC と通信の観測を照合する。試行が作成した資源のみ片付ける。
+クライアントは所有コンテナの発見から READY までを期限付きで待つ。期限、所有違い、未確認の状態、閉鎖失敗や競合で停止した場合は、その Run の状態を書き換え直さず証拠を保存する。成功を評価する際は同じ Run の READY、完了マーカー、AppHost の結果 JSON、GC と通信の観測を照合する。第2端末では第1端末の値を転記し、`$dll` も上記と同じパスで定義する。合格には `ScoreDifference`、新しい `POST_GAME`、END_GAME の `send_completed_locally` が1件かつ結果不明が0件、`finalTransport` の順序と UTC を確認する。第1端末の `DUCK237_SCORE_VERIFICATION` は試行終了後に `Remove-Item Env:DUCK237_SCORE_VERIFICATION` で解除する。両プロセスの終了後、当該 Run のラベルを照合し、試行が作成した資源のみ片付ける。

@@ -40,6 +40,7 @@ internal sealed class WindowsDevelopmentMatch(
     {
         var verifyScore = Environment.GetEnvironmentVariable("DUCK237_SCORE_VERIFICATION") == "1";
         var progress = new RefereeMatchProgress();
+        object? finalTransport = null;
         var stage = "transport";
         var outcome = "transport_failed";
         var imageEvidence = new List<WindowsMatchRunningImageEvidence>();
@@ -86,7 +87,8 @@ internal sealed class WindowsDevelopmentMatch(
             var udp = new ComposeMatchUdp(ComposeAsync);
             using var referee = new UdpRefereeCommandSource(udp);
             var recordedReferee = new RecordingRefereeCommandSource(referee, startDiagnostics);
-            var observation = new ComposeRefereeObservation(recordedReferee, new GameControllerStateClient(endpoint, ConnectAsync), yellowTeam);
+            var observation = new ComposeRefereeObservation(recordedReferee, new GameControllerStateClient(endpoint, ConnectAsync,
+                verifyScore ? new GameControllerStateReadOptions { Timeout = TimeSpan.FromSeconds(1) } : null), yellowTeam, verifyScore);
             var driver = new RefereeDriverFixture(recordedReferee, control, observation);
             before = await WaitForVisionAsync(null, startup.Token);
             firstVision = await ReadLinuxVisionAsync(udp, startup.Token);
@@ -109,10 +111,13 @@ internal sealed class WindowsDevelopmentMatch(
                     await driver.ReadAutoContinueAsync(startup.Token) != false)
                     throw new InvalidDataException("Expected a fresh owned PRE/STOP with manual continuation.");
 
+                var containers = VerificationContainers(imageEvidence);
+                if (containers.Length != 3 || containers.Any(item => item.ContainerId is null || item.RuntimeImage is null))
+                    throw new InvalidDataException("The verification requires three pinned containers.");
                 var ready = Path.Combine(resultDirectory, "final-transport-ready.json");
                 await File.WriteAllTextAsync(ready + ".tmp", JsonSerializer.Serialize(new
                 {
-                    stack.RunId, sourceCommit, packetTimestamp = baseline, vision = after, tracker = firstTracker
+                    stack.RunId, sourceCommit, packetTimestamp = baseline, controlBinding, trackerBinding = trackerTransport, containers, vision = after, tracker = firstTracker
                 }, JsonOptions), startup.Token);
                 File.Move(ready + ".tmp", ready);
                 var handoffPath = Path.Combine(resultDirectory, "score-preparation-complete.json");
@@ -121,7 +126,7 @@ internal sealed class WindowsDevelopmentMatch(
                 var handoff = JsonSerializer.Deserialize<WindowsScoreVerificationHandoff>(
                     await File.ReadAllTextAsync(handoffPath, startup.Token), JsonOptions)
                     ?? throw new InvalidDataException("Missing score preparation handoff.");
-                await VerifyRunningImagesAsync(imageEvidence, startup.Token);
+                await VerifyVerificationOwnershipAsync(startup.Token);
                 if (await driver.ReadAutoContinueAsync(startup.Token) != false)
                     throw new InvalidDataException("The owned Game Controller is not in manual mode.");
                 var scoredStop = await observation.WaitForNextAsync(initialVerification.RequestSequence, startup.Token);
@@ -131,15 +136,37 @@ internal sealed class WindowsDevelopmentMatch(
 
                 stage = "verification_score_termination";
                 var verificationDriver = new RefereeDriverFixture(recordedReferee,
-                    new WindowsScoreVerificationControl(control), observation);
+                    new WindowsScoreVerificationControl(control, async token =>
+                    {
+                        await VerifyVerificationOwnershipAsync(token);
+                        var configReadStartedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                        if (await driver.ReadAutoContinueAsync(token) != false)
+                            return false;
+                        var current = await observation.WaitForNextAsync(0, token);
+                        return System.Diagnostics.Stopwatch.GetElapsedTime(configReadStartedAt) <= TimeSpan.FromMilliseconds(500) &&
+                            WindowsScoreVerification.CanContinue(stack.RunId, sourceCommit, baseline, handoff,
+                            current, DateTimeOffset.UtcNow);
+                    }), observation);
                 termination = await verificationDriver.ContinueMatchUntilPostGameAsync(scoredStop.Udp, MaximumDuration, startup.Token,
                     onDiagnostic: diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = stack.RunId }));
                 WindowsScoreVerification.RequireTermination(scoredStop.Udp, termination, startDiagnostics.Snapshot(),
                     DateTimeOffset.UtcNow);
                 stage = "final_transport";
-                await ReadFinalTransportAsync(udp);
+                await ReadVerifiedFinalTransportAsync(udp, DateTimeOffset.UtcNow);
                 outcome = "passed";
                 return;
+
+                async Task VerifyVerificationOwnershipAsync(CancellationToken token)
+                {
+                    var current = new List<WindowsMatchRunningImageEvidence>();
+                    await VerifyRunningImagesAsync(current, token);
+                    if (!containers.SequenceEqual(VerificationContainers(current)) ||
+                        controlBinding != await ComposeAsync(token, "port", "--protocol", "tcp",
+                            ComposeSimulationStack.OwnerServiceName, "8082") ||
+                        trackerTransport != await ComposeAsync(token, "port", "--protocol", "udp",
+                            ComposeSimulationStack.OwnerServiceName, UdpTransfer.LinuxTrackerTransportPort.ToString(CultureInfo.InvariantCulture)))
+                        throw new InvalidDataException("The verification containers or loopback bindings changed.");
+                }
             }
 
             stage = "prepare_kickoff";
@@ -259,7 +286,7 @@ internal sealed class WindowsDevelopmentMatch(
                 () => JsonSerializer.Serialize(new
                 {
                     status = outcome, stage, failure, sourceCommit, stack.RunId, stack.ProjectName, preflight,
-                    runningImages = imageEvidence, trackerTransport,
+                    runningImages = imageEvidence, trackerTransport, finalTransport,
                     visionBefore = before, visionAfter = after, firstVision, firstTracker, finalTracker, firstWorldModel, finalWorldModel,
                     kickoff, inPlayProgress = progress.Evidence, termination, continuationAtFailure,
                     startDiagnostics = startDiagnostics.Snapshot(), continuationDiagnostics, simulatorSetup, postSetupVision,
@@ -269,6 +296,32 @@ internal sealed class WindowsDevelopmentMatch(
                 logger,
                 AppHostTerminationState.MarkFailed,
                 lifetime.StopApplication);
+        }
+
+        async Task ReadVerifiedFinalTransportAsync(ComposeMatchUdp udp, DateTimeOffset postGameConfirmedAtUtc)
+        {
+            using var final = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            final.CancelAfter(TimeSpan.FromSeconds(15));
+            var visionBaseline = await WaitForVisionAsync(after, final.Token);
+            var trackerBaseline = await ReadLinuxTrackerAsync(udp, final.Token);
+            var baselineSampledAtUtc = DateTimeOffset.UtcNow;
+            var vision = await WaitForVisionAsync(visionBaseline, final.Token);
+            RequireVisionReceivedAfter(vision, baselineSampledAtUtc);
+            var visionObservedAtUtc = DateTimeOffset.UtcNow;
+            finalTracker = await ReadLinuxTrackerAsync(udp, final.Token);
+            RequireAdvancedFinalTracker(trackerBaseline, finalTracker);
+            var trackerObservedAtUtc = DateTimeOffset.UtcNow;
+            finalWorldModel = await WaitForCraneTrackerAsync(final.Token);
+            var craneObservedAtUtc = DateTimeOffset.UtcNow;
+            after = await WaitForVisionAsync(vision, final.Token);
+            RequireVisionReceivedAfter(after, craneObservedAtUtc);
+            finalTransport = new
+            {
+                postGameConfirmedAtUtc, baselineSampledAtUtc, visionBaseline, trackerBaseline,
+                vision, visionObservedAtUtc, tracker = finalTracker, trackerObservedAtUtc,
+                worldModel = finalWorldModel, craneObservedAtUtc, finalVision = after,
+                finalVisionObservedAtUtc = DateTimeOffset.UtcNow,
+            };
         }
 
         async Task ReadFinalTransportAsync(ComposeMatchUdp udp)
@@ -281,6 +334,17 @@ internal sealed class WindowsDevelopmentMatch(
             finalWorldModel = await WaitForCraneTrackerAsync(final.Token);
             after = await WaitForVisionAsync(finalBaseline, final.Token);
         }
+    }
+
+    private static WindowsVerificationContainer[] VerificationContainers(IEnumerable<WindowsMatchRunningImageEvidence> images) =>
+        images.Where(item => item.Service is "game-controller" or "development-udp-transfer" or "cm4-sim")
+            .Select(item => new WindowsVerificationContainer(item.Service, item.ContainerId, item.RuntimeImage))
+            .OrderBy(item => item.Service, StringComparer.Ordinal).ToArray();
+
+    internal static void RequireVisionReceivedAfter(RuntimeVisionHealthResponse vision, DateTimeOffset baseline)
+    {
+        if (vision.Diagnostics.LastReceivedAt is not { } received || received <= baseline)
+            throw new InvalidDataException("The Vision sample predates the post-game observation boundary.");
     }
 
     internal static void RequireAdvancedFinalTracker(WindowsMatchTrackerSample baseline, WindowsMatchTrackerSample? final)
@@ -953,7 +1017,7 @@ internal sealed class ComposeMatchUdp(Func<CancellationToken, string[], Task<str
 internal sealed class ComposeRefereeObservation(
     IRefereeCommandSource referee,
     GameControllerStateClient api,
-    string yellowTeam) : IRefereeLifecycleObservationSource
+    string yellowTeam, bool requireFresh = false) : IRefereeLifecycleObservationSource
 {
     private long sequence;
     private ulong? previousPacketTimestamp;
@@ -966,6 +1030,7 @@ internal sealed class ComposeRefereeObservation(
             // Start from a fresh referee packet, reread the controller API, then acquire
             // another packet so the UDP evidence is current with respect to that API read.
             await referee.WaitForChangeAsync(null, cancellationToken);
+            var apiStartedAt = System.Diagnostics.Stopwatch.GetTimestamp();
             var lifecycle = await api.ReadLifecycleStateAsync(cancellationToken);
             var udp = await referee.WaitForChangeAsync(null, cancellationToken);
             var state = lifecycle?.MatchState;
@@ -993,7 +1058,12 @@ internal sealed class ComposeRefereeObservation(
                 (previousPacketTimestamp is not { } previous || timestamp > previous) &&
                 state is not null && GameControllerStateMapping.TryParseStage(state.Stage, out var stage) &&
                 stage == udp.Stage && GameControllerStateMapping.MatchesUdpCommand(state, udp) &&
-                scoresAllowObservation)
+                scoresAllowObservation && (!requireFresh ||
+                    (WindowsScoreVerification.IsFresh(timestamp, DateTimeOffset.UtcNow) &&
+                    lifecycle is not null &&
+                    IsFreshApiRead(lifecycle.MatchReceivedAt, DateTimeOffset.UtcNow) &&
+                    IsFreshApiRead(lifecycle.ActionsReceivedAt, DateTimeOffset.UtcNow) &&
+                    System.Diagnostics.Stopwatch.GetElapsedTime(apiStartedAt) <= TimeSpan.FromSeconds(1))))
             {
                 previousPacketTimestamp = timestamp;
                 sequence = checked(Math.Max(sequence, previousRequestSequence) + 1);
@@ -1004,6 +1074,9 @@ internal sealed class ComposeRefereeObservation(
             await Task.Delay(100, cancellationToken);
         }
     }
+
+    internal static bool IsFreshApiRead(DateTimeOffset readAt, DateTimeOffset now) =>
+        now - readAt >= TimeSpan.Zero && now - readAt <= TimeSpan.FromSeconds(1);
 
     private static bool IsReadyManualEndGame(GameControllerContinuationState? continuation) =>
         continuation?.ContinueActions.Any(action =>

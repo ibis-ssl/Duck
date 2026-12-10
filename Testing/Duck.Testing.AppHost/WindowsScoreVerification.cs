@@ -5,6 +5,8 @@ namespace Duck.Testing.AppHost;
 internal sealed record WindowsScoreVerificationHandoff(string RunId, string SourceCommit,
     ulong ReadyPacketTimestamp, ulong PreparedPacketTimestamp, uint CommandCounter);
 
+internal sealed record WindowsVerificationContainer(string Service, string? ContainerId, string? RuntimeImage);
+
 internal static class WindowsScoreVerification
 {
     internal static bool CanContinue(string runId, string sourceCommit, ulong baseline,
@@ -42,7 +44,8 @@ internal static class WindowsScoreVerification
     }
 }
 
-internal sealed class WindowsScoreVerificationControl(IGameControllerControlClient inner)
+internal sealed class WindowsScoreVerificationControl(IGameControllerControlClient inner,
+    Func<CancellationToken, Task<bool>>? verify = null)
     : IGameControllerControlClient
 {
     private bool attempted;
@@ -59,6 +62,22 @@ internal sealed class WindowsScoreVerificationControl(IGameControllerControlClie
         if (action != GameControllerContinueAction.EndGame || attempted)
             throw new InvalidOperationException("Score verification permits only one guarded END_GAME attempt.");
         attempted = true;
-        return inner.SendContinueActionAsync(action, validateAfterInitialOutput, cancellationToken);
+        return inner.SendContinueActionAsync(action, async token =>
+        {
+            if (verify is null)
+                return await validateAfterInitialOutput(token);
+            using var freshness = CancellationTokenSource.CreateLinkedTokenSource(token);
+            if (!await verify(token))
+                return false;
+            freshness.CancelAfter(TimeSpan.FromMilliseconds(500));
+            try
+            {
+                return await validateAfterInitialOutput(freshness.Token) && !freshness.IsCancellationRequested;
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            {
+                return false;
+            }
+        }, cancellationToken);
     }
 }

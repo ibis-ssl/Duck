@@ -339,6 +339,39 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.All(control.Actions, action => Assert.Equal(GameControllerContinueAction.EndGame, action));
     }
 
+    [Theory]
+    [InlineData(-1001, false)]
+    [InlineData(-1000, true)]
+    [InlineData(1, false)]
+    public void ScoreVerificationRejectsExpiredApiElements(int offsetMs, bool expected)
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        Assert.Equal(expected, ComposeRefereeObservation.IsFreshApiRead(now.AddMilliseconds(offsetMs), now));
+    }
+
+    [Fact]
+    public async Task ScoreVerificationRefusalAtSocketBoundarySendsNothing()
+    {
+        var inner = new ComposeBoundaryControlClient(EndGameContinuation(10, 8));
+        var control = new WindowsScoreVerificationControl(inner, _ => Task.FromResult(false));
+        Assert.False(await control.SendContinueActionAsync(GameControllerContinueAction.EndGame,
+            _ => throw new InvalidOperationException("The product gate must not run after refusal."), CancellationToken.None));
+        Assert.Empty(inner.Actions);
+    }
+
+    [Fact]
+    public void ScoreVerificationRejectsVisionReceivedBeforeBoundaryOrWithoutUtc()
+    {
+        var boundary = DateTimeOffset.UnixEpoch;
+        var vision = Health(4, 3);
+        Assert.Throws<InvalidDataException>(() => WindowsDevelopmentMatch.RequireVisionReceivedAfter(
+            vision with { Diagnostics = vision.Diagnostics with { LastReceivedAt = boundary } }, boundary));
+        Assert.Throws<InvalidDataException>(() => WindowsDevelopmentMatch.RequireVisionReceivedAfter(
+            vision with { Diagnostics = vision.Diagnostics with { LastReceivedAt = null } }, boundary));
+        WindowsDevelopmentMatch.RequireVisionReceivedAfter(
+            vision with { Diagnostics = vision.Diagnostics with { LastReceivedAt = boundary.AddTicks(1) } }, boundary);
+    }
+
     [Fact]
     public void ScoreVerificationRejectsMissingOrStaleFinalTracker()
     {

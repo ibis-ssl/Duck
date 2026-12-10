@@ -60,6 +60,8 @@ static async Task Run(string[] args, string commit, CancellationToken discoveryT
     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(discoveryToken);
     timeout.CancelAfter(TimeSpan.FromSeconds(25));
     var token = timeout.Token;
+    JsonElement? pinned = null;
+    string? trackerBinding = null;
     async Task Own()
     {
         using var ownership = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -85,6 +87,22 @@ static async Task Run(string[] args, string commit, CancellationToken discoveryT
                 Require(rows[i].GetProperty("HostConfig").GetProperty("NetworkMode").GetString() == "container:" + owner, "namespace mismatch");
         }
         Require(rows[0].GetProperty("Image").GetString() == "sha256:d62d772de063c2951f600a0b7898803f97822f4f46a412a731e42f7d82a99dc7", "GC image mismatch");
+        if (pinned is { } expected)
+        {
+            Require(expected.GetArrayLength() == rows.Length, "READY container count mismatch");
+            for (var i = 0; i < rows.Length; i++)
+            {
+                var identity = expected.EnumerateArray().Single(item => item.GetProperty("service").GetString() == services[i]);
+                Require(identity.GetProperty("containerId").GetString() == ids[i] &&
+                    identity.GetProperty("runtimeImage").GetString() == rows[i].GetProperty("Image").GetString(),
+                    "READY container identity changed");
+            }
+            Require(rows[2].GetProperty("NetworkSettings").GetProperty("Ports").EnumerateObject()
+                .Where(port => port.Name == "39111/udp" && port.Value.ValueKind == JsonValueKind.Array)
+                .SelectMany(port => port.Value.EnumerateArray())
+                .Any(port => port.GetProperty("HostIp").GetString() == "127.0.0.1" &&
+                    trackerBinding == "127.0.0.1:" + port.GetProperty("HostPort").GetString()), "READY tracker binding changed");
+        }
         var binding = rows[2].GetProperty("NetworkSettings").GetProperty("Ports").GetProperty("8082/tcp").EnumerateArray().Single();
         Require(binding.GetProperty("HostIp").GetString() == "127.0.0.1" && binding.GetProperty("HostPort").GetString() == portText, "binding mismatch");
     }
@@ -105,7 +123,14 @@ static async Task Run(string[] args, string commit, CancellationToken discoveryT
     {
         while (!File.Exists(path))
             await Task.Delay(50, token);
-        return ValidateReady(await File.ReadAllTextAsync(path, token), run, commit);
+        var json = await File.ReadAllTextAsync(path, token);
+        var ready = ValidateReady(json, run, commit);
+        using var metadata = JsonDocument.Parse(json);
+        Require(metadata.RootElement.GetProperty("controlBinding").GetString() == "127.0.0.1:" + portText,
+            "READY control binding mismatch");
+        trackerBinding = metadata.RootElement.GetProperty("trackerBinding").GetString();
+        pinned = metadata.RootElement.GetProperty("containers").Clone();
+        return ready;
     }, Path.Combine(directory, "score-preparation-complete.json"), token);
 }
 
@@ -118,6 +143,7 @@ static async Task PrepareFinalTransport(Uri uri, Func<Task> own, Func<Task<Sampl
     using var reservation = new FileStream(marker + ".lock", FileMode.CreateNew, FileAccess.Write,
         FileShare.None, bufferSize: 1, FileOptions.DeleteOnClose);
     Require(!File.Exists(marker), "completion marker already exists");
+    await own();
     using var writer = new ClientWebSocket();
     writer.Options.Proxy = null;
     await writer.ConnectAsync(uri, token);
@@ -148,8 +174,7 @@ static async Task PrepareFinalTransport(Uri uri, Func<Task> own, Func<Task<Sampl
             using var reader = new ClientWebSocket();
             reader.Options.Proxy = null;
             await reader.ConnectAsync(uri, token);
-            var (state, controller) = await ReadMatchSnapshot(reader, token, requireManual: true);
-            var apiAt = Stopwatch.GetTimestamp();
+            var (state, controller, apiAt) = await ReadMatchSnapshot(reader, token, requireManual: true);
             var packet = await udp();
             var age = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000m - packet.Timestamp;
             Require(age is >= -100_000 and <= 1_000_000 && Stopwatch.GetElapsedTime(apiAt) <= TimeSpan.FromSeconds(1),
@@ -238,28 +263,37 @@ static decimal ReadClock(JsonElement state) =>
     state.GetProperty("stageTimeLeft").GetString() is { } clock && clock.EndsWith('s') &&
     decimal.TryParse(clock[..^1], System.Globalization.CultureInfo.InvariantCulture, out var value) ? value : 0;
 
-static async Task<(JsonElement Match, JsonElement Controller)> ReadMatchSnapshot(WebSocket socket, CancellationToken token, bool requireManual = false)
+static async Task<(JsonElement Match, JsonElement Controller, long OldestReceivedAt)> ReadMatchSnapshot(WebSocket socket, CancellationToken token, bool requireManual = false)
 {
     JsonElement? match = null;
     JsonElement? controllerState = null;
     var manual = false;
+    long matchAt = long.MaxValue, controllerAt = long.MaxValue, configAt = long.MaxValue;
     while (match is null || controllerState is null || (requireManual && !manual))
     {
         token.ThrowIfCancellationRequested();
         var frame = await Receive(socket, token);
+        var receivedAt = Stopwatch.GetTimestamp();
         if (requireManual && frame.TryGetProperty("config", out var config) && config.ValueKind == JsonValueKind.Object)
         {
             Require(config.TryGetProperty("autoContinue", out var enabled) &&
                 enabled.ValueKind == JsonValueKind.False, "autoContinue must be false");
             manual = true;
+            configAt = receivedAt;
         }
         if (frame.TryGetProperty("gcState", out var controller) && controller.ValueKind == JsonValueKind.Object)
+        {
             controllerState = controller;
+            controllerAt = receivedAt;
+        }
         if (frame.TryGetProperty("matchState", out var state) && state.ValueKind == JsonValueKind.Object)
+        {
             match = state;
+            matchAt = receivedAt;
+        }
     }
     token.ThrowIfCancellationRequested();
-    return (match.Value, controllerState.Value);
+    return (match.Value, controllerState.Value, Math.Min(configAt, Math.Min(matchAt, controllerAt)));
 }
 
 static async Task<JsonElement> Receive(WebSocket socket, CancellationToken token)
@@ -319,7 +353,7 @@ static async Task<string> Docker(CancellationToken token, params string[] args)
 static async Task Mock()
 {
     foreach (var scenario in new[] { "other-run", "stale-udp", "auto-continue", "nonzero", "team-mismatch", "ordinary-stop", "initial-halt", "changed-counter", "no-offer", "wrong-commit",
-        "close-failure", "close-timeout", "stale-after-close", "existing-marker", "competing-marker", "competing-client", "normal" })
+        "close-failure", "close-timeout", "stale-after-close", "ownership-changed", "existing-marker", "competing-marker", "competing-client", "normal" })
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         var token = timeout.Token;
@@ -391,9 +425,14 @@ static async Task Mock()
                 WebSocketCloseStatus.NormalClosure, string.Empty, token);
         }, token);
         bool passed = false;
+        var ownershipChecks = 0;
         try
         {
-            await PrepareFinalTransport(new($"ws://127.0.0.1:{port}/api/control"), () => Task.CompletedTask, () =>
+            await PrepareFinalTransport(new($"ws://127.0.0.1:{port}/api/control"), () =>
+            {
+                Require(++ownershipChecks != 2 || scenario != "ownership-changed", "READY container identity changed");
+                return Task.CompletedTask;
+            }, () =>
             {
                 int step = Volatile.Read(ref sent);
                 return Task.FromResult(new Sample(step == 0 ? (scenario == "ordinary-stop" ? "NormalFirstHalf" : "NormalFirstHalfPre") : "NormalSecondHalf",
@@ -410,6 +449,7 @@ static async Task Mock()
         {
             "other-run" or "wrong-commit" => "READY identity mismatch",
             "close-failure" => "writer did not close normally",
+            "ownership-changed" => "READY container identity changed",
             "stale-after-close" => "prepared UDP became stale before publication",
             "existing-marker" => "completion marker already exists",
             "stale-udp" => "stale API or UDP",
