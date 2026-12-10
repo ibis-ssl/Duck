@@ -349,6 +349,45 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(expected, ComposeRefereeObservation.IsFreshApiRead(now.AddMilliseconds(offsetMs), now));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ScoreVerificationChecksIndividualApiAgeAtSocketBoundary(bool stale)
+    {
+        var stamp = (ulong)(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000);
+        var udp = NormalSecondHalfStop(101, 10, 8, 400_000) with { PacketTimestamp = stamp };
+        var clock = new SplitApiClock(stale);
+        var api = new GameControllerStateClient(new Uri("ws://127.0.0.1/api/control"),
+            (_, _) => Task.FromResult<WebSocket>(new LifecycleWebSocket(
+                LifecycleApiJson("NORMAL_SECOND_HALF", "0.4s", 10, 8))), timeProvider: clock);
+        var observation = new ComposeRefereeObservation(new RepeatingVerificationReferee(udp), api, "ibis-yellow", true);
+        var inner = new ComposeBoundaryControlClient(EndGameContinuation(10, 8));
+        var control = new WindowsScoreVerificationControl(inner, token => WindowsScoreVerification.RecheckAsync(
+            "run", "commit", stamp - 1, new("run", "commit", stamp - 1, stamp, udp.CommandCounter),
+            _ => Task.FromResult<bool?>(false), ct => observation.WaitForNextAsync(0, ct), token));
+        Assert.Equal(!stale, await control.SendContinueActionAsync(GameControllerContinueAction.EndGame,
+            _ => Task.FromResult(true), CancellationToken.None));
+        Assert.Equal(stale ? 0 : 1, inner.Actions.Count);
+        Assert.True(clock.Reads >= 2);
+    }
+
+    private sealed class SplitApiClock(bool stale) : TimeProvider
+    {
+        public int Reads { get; private set; }
+
+        public override DateTimeOffset GetUtcNow() =>
+            DateTimeOffset.UtcNow.AddSeconds(++Reads % 2 == 1 && stale ? -2 : 0);
+    }
+
+    private sealed class RepeatingVerificationReferee(RefereeCommandSnapshot sample) : IRefereeCommandSource
+    {
+        public ValueTask<RefereeCommandSnapshot> WaitForChangeAsync(uint? previousCommandCounter, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            return ValueTask.FromResult(sample);
+        }
+    }
+
     [Fact]
     public async Task ScoreVerificationStaleUdpAtSocketBoundarySendsNothing()
     {

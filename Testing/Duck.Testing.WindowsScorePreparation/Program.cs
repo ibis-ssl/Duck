@@ -50,7 +50,8 @@ static async Task DiscoverAndRun(string root, string since, string commit)
 }
 
 
-static async Task Run(string[] args, string commit, CancellationToken discoveryToken)
+static async Task Run(string[] args, string commit, CancellationToken discoveryToken,
+    Func<CancellationToken, string[], Task<string>>? docker = null, Func<ClientWebSocket, Uri, CancellationToken, Task>? connectWriter = null)
 {
     if (args is not [var run, var gc, var transfer, var owner, var portText, var resultDirectory] ||
         !int.TryParse(portText, out int port) || port is < 1024 or > 65535 ||
@@ -66,11 +67,13 @@ static async Task Run(string[] args, string commit, CancellationToken discoveryT
     {
         using var ownership = CancellationTokenSource.CreateLinkedTokenSource(token);
         ownership.CancelAfter(TimeSpan.FromSeconds(3));
-        var running = await Docker(ownership.Token, "ps", "-q", "--no-trunc");
+        var running = await (docker ?? Docker)(ownership.Token, ["ps", "-q", "--no-trunc"]);
         var active = await InspectRunning(running.Split('\n', StringSplitOptions.TrimEntries |
-            StringSplitOptions.RemoveEmptyEntries), ownership.Token);
+            StringSplitOptions.RemoveEmptyEntries), ownership.Token, docker);
         Require(active.All(row => row.GetProperty("Config").GetProperty("Labels")
             .GetProperty("duck.aspire.run").GetString() == run), "another container is active");
+        Require(new[] { gc, transfer, owner }.All(id => active.Any(row => row.GetProperty("Id").GetString() == id)),
+            "READY container ID missing");
         var rows = new[] { gc, transfer, owner }.Select(id =>
             active.Single(row => row.GetProperty("Id").GetString() == id)).ToArray();
         var project = rows[0].GetProperty("Config").GetProperty("Labels").GetProperty("com.docker.compose.project").GetString();
@@ -127,11 +130,12 @@ static async Task Run(string[] args, string commit, CancellationToken discoveryT
         trackerBinding = metadata.RootElement.GetProperty("trackerBinding").GetString();
         pinned = metadata.RootElement.GetProperty("containers").Clone();
         return ready;
-    }, Path.Combine(directory, "score-preparation-complete.json"), token);
+    }, Path.Combine(directory, "score-preparation-complete.json"), token, connectWriter);
 }
 
 static async Task PrepareFinalTransport(Uri uri, Func<Task> own, Func<Task<Sample>> udp,
-    Func<Task<Ready>> ready, string marker, CancellationToken token)
+    Func<Task<Ready>> ready, string marker, CancellationToken token,
+    Func<ClientWebSocket, Uri, CancellationToken, Task>? connectWriter = null)
 {
     await own();
     var identity = await ready();
@@ -142,7 +146,10 @@ static async Task PrepareFinalTransport(Uri uri, Func<Task> own, Func<Task<Sampl
     await own();
     using var writer = new ClientWebSocket();
     writer.Options.Proxy = null;
-    await writer.ConnectAsync(uri, token);
+    if (connectWriter is null)
+        await writer.ConnectAsync(uri, token);
+    else
+        await connectWriter(writer, uri, token);
 
     var initial = await Observe("NORMAL_FIRST_HALF_PRE", "NormalFirstHalfPre", "STOP", "Stop", baseline);
     await Send(new { changeStageChange = new { newStage = "NORMAL_SECOND_HALF" } });
@@ -356,8 +363,88 @@ static async Task<string> Docker(CancellationToken token, params string[] args)
         : output.Trim();
 }
 
+static async Task MockReadyOwnership()
+{
+    const string run = "local-20261210T134406Z-1c8e184b6ff04a9daecb6b09c8135744";
+    const string commit = "0123456789abcdef0123456789abcdef01234567";
+    const string gcImage = "sha256:d62d772de063c2951f600a0b7898803f97822f4f46a412a731e42f7d82a99dc7";
+    string[] ids = [new('a', 64), new('b', 64), new('c', 64)];
+    string[] services = ["game-controller", "development-udp-transfer", "cm4-sim"];
+    string[] images = [gcImage, "sha256:" + ids[1], "sha256:" + ids[2]];
+    foreach (var scenario in new[] { "normal", "id", "image", "udp" })
+    {
+        var directory = Directory.CreateTempSubdirectory("duck237-owned-");
+        var runDir = directory.CreateSubdirectory(run);
+        var readyPath = Path.Combine(runDir.FullName, "final-transport-ready.json");
+        var stamp = (ulong)(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000);
+        await File.WriteAllTextAsync(readyPath, JsonSerializer.Serialize(new
+        {
+            runId = run, sourceCommit = commit, packetTimestamp = stamp,
+            controlBinding = "127.0.0.1:18082", trackerBinding = "127.0.0.1:49111",
+            containers = services.Select((service, i) => new { service, containerId = ids[i], runtimeImage = images[i] }),
+        }));
+        var inspectCalls = 0;
+        var controlConnections = 0;
+        var rejected = false;
+        try
+        {
+            await Run([run, .. ids, "18082", runDir.FullName], commit, CancellationToken.None,
+                (_, args) =>
+                {
+                    var replaced = inspectCalls > 0 && scenario == "id";
+                    string[] currentIds = [ids[0], ids[1], replaced ? new string('d', 64) : ids[2]];
+                    if (args[0] == "ps")
+                        return Task.FromResult(string.Join('\n', currentIds));
+                    Require(args[0] == "inspect", "unexpected Docker operation");
+                    var changed = ++inspectCalls == 2;
+                    return Task.FromResult(string.Join('\n', services.Select((service, i) => JsonSerializer.Serialize(new
+                    {
+                        Id = currentIds[i],
+                        Image = changed && scenario == "image" && i == 2 ? "sha256:" + new string('e', 64) : images[i],
+                        Config = new { Labels = new Dictionary<string, string>
+                        {
+                            ["duck.aspire.owner"] = "duck-apphost", ["duck.aspire.stack"] = run, ["duck.aspire.run"] = run,
+                            ["com.docker.compose.project"] = run, ["com.docker.compose.service"] = service,
+                        } },
+                        State = new { Running = true },
+                        HostConfig = new { NetworkMode = i < 2 ? "container:" + ids[2] : "bridge" },
+                        NetworkSettings = new { Ports = new Dictionary<string, object>
+                        {
+                            ["8082/tcp"] = new[] { new { HostIp = "127.0.0.1", HostPort = "18082" } },
+                            ["39111/udp"] = new[] { new { HostIp = "127.0.0.1", HostPort = changed && scenario == "udp" ? "49112" : "49111" } },
+                        } },
+                    }))));
+                },
+                (_, _, _) =>
+                {
+                    controlConnections++;
+                    throw new InvalidOperationException("writer boundary reached");
+                });
+        }
+        catch (InvalidOperationException error) when ((scenario, error.Message) is
+            ("normal", "writer boundary reached") or ("image", "READY container identity changed") or
+            ("udp", "READY binding changed for 39111/udp"))
+        {
+            rejected = scenario != "normal";
+        }
+        catch (InvalidOperationException error) when (scenario == "id" && error.Message == "READY container ID missing")
+        {
+            rejected = true;
+        }
+
+        Require(inspectCalls == 2 && rejected == (scenario != "normal") &&
+            controlConnections == (scenario == "normal" ? 1 : 0) &&
+            !File.Exists(Path.Combine(runDir.FullName, "score-preparation-complete.json")), "ownership regression " + scenario);
+        File.Delete(readyPath);
+        runDir.Delete();
+        directory.Delete();
+        Console.WriteLine($"PASS READY inspect {scenario}: writer_connections={controlConnections}; operations=0");
+    }
+}
+
 static async Task Mock()
 {
+    await MockReadyOwnership();
     var mockId = new string('a', 64);
     var inspected = await InspectRunning([mockId], CancellationToken.None, (_, arguments) =>
     {

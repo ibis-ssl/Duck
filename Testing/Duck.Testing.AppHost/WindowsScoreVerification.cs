@@ -33,11 +33,21 @@ internal static class WindowsScoreVerification
         Func<CancellationToken, Task<RefereeLifecycleObservation>> readObservation, CancellationToken token)
     {
         var startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
-        if (await readAutoContinue(token) != false)
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromMilliseconds(500));
+        try
+        {
+            if (await readAutoContinue(deadline.Token) != false)
+                return false;
+            var current = await readObservation(deadline.Token);
+            return !deadline.IsCancellationRequested &&
+                System.Diagnostics.Stopwatch.GetElapsedTime(startedAt) <= TimeSpan.FromMilliseconds(500) &&
+                CanContinue(runId, sourceCommit, baseline, handoff, current, DateTimeOffset.UtcNow);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !token.IsCancellationRequested)
+        {
             return false;
-        var current = await readObservation(token);
-        return System.Diagnostics.Stopwatch.GetElapsedTime(startedAt) <= TimeSpan.FromMilliseconds(500) &&
-            CanContinue(runId, sourceCommit, baseline, handoff, current, DateTimeOffset.UtcNow);
+        }
     }
 
     internal static bool IsFresh(ulong timestamp, DateTimeOffset now) =>
