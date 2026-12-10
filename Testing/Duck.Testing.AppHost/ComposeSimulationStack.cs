@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
@@ -143,6 +143,7 @@ internal sealed class ComposeSimulationStack(
     public string DockerExecutable { get; } = dockerExecutable;
     /// <summary>Docker CLI に渡すコンテキスト名です。</summary>
     public string? DockerContextName { get; } = dockerContextName;
+    internal string? VerificationCleanupEngineId { get; set; }
 
     internal string[] CreateComposeArguments(params string[] arguments) =>
         DockerContextName is null
@@ -419,6 +420,9 @@ internal sealed class ComposeSimulationStack(
 /// <summary>Compose スタックを Aspire のサービスとホストライフサイクルへ登録します。</summary>
 internal static class ComposeSimulationStackRegistration
 {
+    internal static string RunProjectName(string stackId, string runId) =>
+        "duck-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{stackId}\0{runId}")))
+            .ToLowerInvariant()[..20];
     /// <summary>Compose スタックを作成し、Aspire のサービスとホストライフサイクルへ登録します。</summary>
     /// <param name="builder">スタックを登録する分散アプリケーションビルダーです。</param>
     /// <param name="dockerExecutable">Docker CLI の実行ファイルです。</param>
@@ -443,9 +447,7 @@ internal static class ComposeSimulationStackRegistration
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentException.ThrowIfNullOrWhiteSpace(dockerExecutable);
-        var projectHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{stackId}\0{runId}")))
-            .ToLowerInvariant()[..20];
-        var projectName = $"duck-{projectHash}";
+        var projectName = RunProjectName(stackId, runId);
         var composeFilePath = Path.Combine(Path.GetTempPath(), $"{projectName}.compose.yaml");
         var stack = new ComposeSimulationStack(
             projectName, composeFilePath, dockerExecutable, dockerContextName, useHostNetworking,
@@ -1156,9 +1158,41 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
         var imageArguments = stack.Services.Any(service => service.BuildContext is not null)
             ? new[] { "--rmi", "local" }
             : Array.Empty<string>();
-        await RunRequiredAsync(
-            ComposeArguments(["down", "--remove-orphans", "--timeout", "15", .. imageArguments]),
-            cleanupBudget.Token).ConfigureAwait(false);
+        try
+        {
+            await RunCleanupCommandAsync(stack, runner, imageArguments, cleanupBudget.Token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (stack.VerificationCleanupEngineId is not null)
+        {
+            AppHostTerminationState.MarkFailed();
+            resourceLogger.GetLogger(stack.Services[0].Resource).LogError(error,
+                "Verification cleanup failed for Run {RunId} and Compose project {ProjectName}.",
+                stack.RunId, stack.ProjectName);
+            throw;
+        }
+    }
+
+    internal static async Task RunCleanupCommandAsync(ComposeSimulationStack stack, IComposeCommandRunner runner,
+        string[] imageArguments, CancellationToken token)
+    {
+        if (stack.VerificationCleanupEngineId is { } expected)
+        {
+            if (stack.DockerContextName != WindowsDevelopmentMatchInputs.DockerContext ||
+                stack.ProjectName != ComposeSimulationStackRegistration.RunProjectName(stack.StackId, stack.RunId) ||
+                stack.StackId != stack.RunId || stack.RetainOnAppHostStop ||
+                string.IsNullOrWhiteSpace(expected))
+                throw new InvalidOperationException("Verification cleanup scope or expected Engine ID is missing.");
+
+            var info = await runner.RunAsync(stack.DockerExecutable,
+                ["--context", stack.DockerContextName, "info", "--format", "{{.ID}}"], token).ConfigureAwait(false);
+            if (info.ExitCode != 0 || !string.Equals(expected, info.StandardOutput.Trim(), StringComparison.Ordinal))
+                throw new InvalidOperationException($"Verification cleanup blocked for {stack.RunId}. Expected Engine ID {expected}, observed {info.StandardOutput.Trim()}, info exit {info.ExitCode}.");
+        }
+
+        var args = stack.CreateComposeArguments(["down", "--remove-orphans", "--timeout", "15", .. imageArguments]);
+        var result = await runner.RunAsync(stack.DockerExecutable, args, token).ConfigureAwait(false);
+        if (result.ExitCode != 0)
+            throw new InvalidOperationException($"docker {string.Join(' ', args)} failed (exit {result.ExitCode}): {result.StandardError.Trim()}");
     }
 
     private void TryDeleteComposeFile() => TryDeleteComposeFile(stack.ComposeFilePath);

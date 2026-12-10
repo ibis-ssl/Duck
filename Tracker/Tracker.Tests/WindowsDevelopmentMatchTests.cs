@@ -1151,6 +1151,110 @@ public sealed class WindowsDevelopmentMatchTests
             CancellationToken cancellationToken) => ValueTask.FromResult(snapshots[Math.Min(index++, snapshots.Length - 1)]);
     }
 
+    [Theory]
+    [InlineData(0, "engine-id", true)]
+    [InlineData(0, "substitute", false)]
+    [InlineData(0, "", false)]
+    [InlineData(1, "engine-id", false)]
+    public async Task VerificationCleanupChecksActualEngineBeforeDown(int code, string id, bool shouldDown)
+    {
+        const string run = "verification-run";
+        var stack = new ComposeSimulationStack(ComposeSimulationStackRegistration.RunProjectName(run, run),
+            "fixture.compose.yaml", "docker", "desktop-linux", stackId: run, runId: run)
+            { VerificationCleanupEngineId = "engine-id" };
+        var runner = new CleanupBoundaryRunner(new(code, id, ""));
+        if (shouldDown)
+            await ComposeSimulationStackOwner.RunCleanupCommandAsync(stack, runner, [], CancellationToken.None);
+        else
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                ComposeSimulationStackOwner.RunCleanupCommandAsync(stack, runner, [], CancellationToken.None));
+        Assert.Equal(new[] { "--context", "desktop-linux", "info", "--format", "{{.ID}}" }, runner.Calls[0]);
+        Assert.Equal(shouldDown ? 1 : 0, runner.Calls.Count(args => args.Contains("down")));
+    }
+
+    private sealed class CleanupBoundaryRunner(ComposeCommandResult info) : IComposeCommandRunner
+    {
+        public List<string[]> Calls { get; } = [];
+
+        public Task<ComposeCommandResult> RunAsync(string executable, IReadOnlyList<string> arguments, CancellationToken token)
+        {
+            Calls.Add(arguments.ToArray());
+            return Task.FromResult(arguments.Contains("info") ? info : new ComposeCommandResult(0, "", ""));
+        }
+
+        public IAsyncDisposable StartLogs(string executable, IReadOnlyList<string> arguments, Action<string> writeLine) =>
+            throw new NotSupportedException();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task VerificationReadsManualModeAgainAfterProductValidation(bool changesToAutomatic)
+    {
+        var inner = new ComposeBoundaryControlClient(EndGameContinuation(10, 8));
+        var automatic = false;
+        var reads = 0;
+        var control = new WindowsScoreVerificationControl(inner, _ => Task.FromResult(!automatic), _ =>
+        {
+            reads++;
+            return Task.FromResult<bool?>(automatic);
+        });
+        var sent = await control.SendContinueActionAsync(GameControllerContinueAction.EndGame, _ =>
+        {
+            automatic = changesToAutomatic;
+            return Task.FromResult(true);
+        }, CancellationToken.None);
+        Assert.Equal(1, reads);
+        Assert.Equal(!changesToAutomatic, sent);
+        Assert.Equal(changesToAutomatic ? 0 : 1, inner.Actions.Count);
+    }
+
+    [Fact]
+    public async Task VerificationCraneWaitDiscardsOldReceiptBeforeTakingFreshOne()
+    {
+        var boundary = DateTimeOffset.UtcNow.AddSeconds(-2);
+        var seconds = boundary.ToUnixTimeSeconds();
+        var boundaryUtc = DateTimeOffset.FromUnixTimeSeconds(seconds).AddMilliseconds(200);
+        var old = CraneWorldModel(seconds, 100_000_000, 100_000_100, 400_000_000);
+        var fresh = CraneWorldModel(seconds, 350_000_000, 350_000_100, 400_000_000);
+        var samples = new Queue<string>([old, fresh]);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        Assert.Equal(fresh, await WindowsDevelopmentMatch.WaitForCraneSampleAsync(
+            _ => Task.FromResult(new ComposeCommandResult(0, samples.Dequeue(), "")), boundaryUtc, deadline.Token));
+        Assert.Empty(samples);
+    }
+
+    [Theory]
+    [InlineData(100, 150, false)]
+    [InlineData(250, 199, false)]
+    [InlineData(250, 251, true)]
+    public void VerificationRejectsWorldModelWithOldTracker(int receipt, int detected, bool accepted)
+    {
+        var output = CraneWorldModel(1, receipt, detected, 300);
+        var epoch = DateTimeOffset.FromUnixTimeSeconds(1);
+        Assert.Equal(accepted, WindowsDevelopmentMatch.HasFreshCraneTracker(output, epoch.AddTicks(1), epoch.AddSeconds(1)));
+    }
+
+    private static string CraneWorldModel(long seconds, int receipt, int detected, int header) =>
+        $"""
+            header:
+              stamp:
+                sec: {seconds}
+                nanosec: {header}
+            ball_info:
+              tracker:
+                stamp:
+                  sec: {seconds}
+                  nanosec: {receipt}
+              tracker_detected: true
+            robot_info_ours:
+            - id: 0
+              available_tracker: true
+              last_tracker_detection_stamp:
+                sec: {seconds}
+                nanosec: {detected}
+            """ + "\n";
+
     private sealed class ImageInspectionRunner(
         string simulatorReference, string simulatorDefaultId, string simulatorPlatformId) : IComposeCommandRunner
     {

@@ -67,7 +67,8 @@ internal static class WindowsScoreVerification
 }
 
 internal sealed class WindowsScoreVerificationControl(IGameControllerControlClient inner,
-    Func<CancellationToken, Task<bool>>? verify = null)
+    Func<CancellationToken, Task<bool>>? verify = null,
+    Func<CancellationToken, Task<bool?>>? readFinalAutoContinue = null)
     : IGameControllerControlClient
 {
     private bool attempted;
@@ -94,7 +95,9 @@ internal sealed class WindowsScoreVerificationControl(IGameControllerControlClie
             freshness.CancelAfter(TimeSpan.FromMilliseconds(500));
             try
             {
-                return await validateAfterInitialOutput(freshness.Token) && !freshness.IsCancellationRequested;
+                return await validateAfterInitialOutput(freshness.Token) &&
+                    (readFinalAutoContinue is null || await readFinalAutoContinue(freshness.Token) == false) &&
+                    !freshness.IsCancellationRequested;
             }
             catch (OperationCanceledException) when (!token.IsCancellationRequested)
             {
