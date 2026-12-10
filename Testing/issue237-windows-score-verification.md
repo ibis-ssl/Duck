@@ -61,4 +61,14 @@ dotnet $dll --discover 'artifacts/duck-simulation' $startedUtc $commit
 
 結果 JSON の `$.startDiagnostics` は送信記録の配列。各要素の `action` が `EndGame` のものを抽出し、`localSendOutcome` が `send_completed_locally` の件数を1、`_outcome_unknown` で終わる値の件数を0と照合する。送信完了時刻は `sendCompletedAtUtc`。終了理由と POST_GAME は同じ結果の `termination` で照合する。
 
-起動時に確定した Run ID と Compose プロジェクトを用い、終了後に `docker ps -a` を `duck.aspire.run=<Run ID>` と `com.docker.compose.project=<project>` の両ラベルで絞る。停止済みも含めて ID とラベルを記録する。ネットワークとボリュームは各 `ls --filter label=com.docker.compose.project=<project>` で列挙し、起動時に当該 Run 専用と確認した ID と照合する。残存物は一致を確認した ID のみを対象に片付け、同じ照合を繰り返して残存の有無を記録する。帰属が確定しない資源は記録して残す。
+終了後の照合と片付けは FA780 の `desktop-linux` コンテキストで行う。同じ Run の結果 JSON にある `preflight.engineId` を、`docker --context desktop-linux info --format '{{.ID}}'` の Engine ID と完全一致で照合する。照合時刻、コンテキスト、両方の ID、コマンドの終了コードを試行の証拠に記録する。結果 JSON や ID が読めない、値が空、コマンドが失敗、または ID が不一致の場合は中断し、片付けや「残存なし」の判定を行わない。片付け直前と残存の再確認前にも同じ照合を行う。
+
+起動時に確定した Run ID と Compose プロジェクトで、停止済みコンテナを含む残存資源を列挙する。
+
+```powershell
+docker --context desktop-linux ps -a --no-trunc --filter "label=duck.aspire.run=$runId" --filter "label=com.docker.compose.project=$project"
+docker --context desktop-linux network ls --no-trunc --filter "label=com.docker.compose.project=$project"
+docker --context desktop-linux volume ls --filter "label=com.docker.compose.project=$project"
+```
+
+必要に応じて `docker --context desktop-linux container inspect`、`docker --context desktop-linux network inspect`、`docker --context desktop-linux volume inspect` で ID または名前とラベルを確認し、列挙結果を保存する。ネットワークとボリュームは起動時に当該 Run 専用と確認した識別子に照合する。片付けが必要な場合は、確認済みの資源だけを `docker --context desktop-linux container stop`、`docker --context desktop-linux container rm`、`docker --context desktop-linux network rm`、`docker --context desktop-linux volume rm` の該当コマンドで個別に処理する。帰属が確定しない資源は記録して残す。Engine ID の再照合後、上記の列挙を繰り返し、終了コードと残存の有無を記録する。列挙が失敗した場合は残存を未確認とする。
