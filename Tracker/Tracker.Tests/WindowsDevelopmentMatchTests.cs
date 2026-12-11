@@ -512,6 +512,99 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Null(progress.Evidence);
     }
 
+    [Theory]
+    [InlineData("opening_out")]
+    [InlineData("normal")]
+    [InlineData("unseen_running")]
+    [InlineData("stale_running")]
+    [InlineData("wrong_gc")]
+    [InlineData("no_clock_decrease")]
+    public async Task InitialWindowsClockHandlesOnlyVerifiedOpeningPlacement(string scenario)
+    {
+        var time = new KickoffTestClock();
+        var diagnostics = new WindowsMatchStartDiagnostics(timeProvider: time);
+        var progress = new RefereeMatchProgress();
+        var kickoff = Sample(200, 45).Udp with { BlueTeamName = "Blue", YellowTeamName = "Yellow", SourceIdentifier = "gc" };
+        RefereeLifecycleObservation Frame(ulong packet, uint counter, Referee.Types.Command command,
+            GameControllerCommandKind kind, GameControllerMatchPhase phase, int seconds, string? team = null)
+        {
+            var udp = kickoff with { Command = command, CommandCounter = counter, PacketTimestamp = packet };
+            if (phase is GameControllerMatchPhase.Stop or GameControllerMatchPhase.BallPlacement)
+            {
+                udp = udp with
+                {
+                    TouchLineRestartEventId = "opening-out",
+                    OfficialPlacementEventId = phase == GameControllerMatchPhase.BallPlacement ? "opening-out" : null,
+                    NextCommand = Referee.Types.Command.DirectFreeBlue,
+                    DesignatedPositionX = 1000, DesignatedPositionY = 2000,
+                };
+            }
+            var api = new GameControllerMatchSnapshot(kind, phase, "NORMAL_FIRST_HALF", TimeSpan.FromSeconds(seconds),
+                "DIRECT", "BLUE", 0, 0, 1, 2, team, team, BlueTeamName: "Blue", YellowTeamName: "Yellow");
+            return new((long)packet, udp, kind.ToString(), phase.ToString(), api.Stage, api.StageTimeLeft, api);
+        }
+        var frames = new Queue<RefereeLifecycleObservation>();
+        if (scenario != "unseen_running")
+            frames.Enqueue(Frame(scenario == "stale_running" ? 199ul : 210ul, 5, kickoff.Command,
+                GameControllerCommandKind.NormalStart, GameControllerMatchPhase.Running, 45));
+
+        if (scenario == "normal")
+            frames.Enqueue(Frame(220, 5, kickoff.Command, GameControllerCommandKind.NormalStart, GameControllerMatchPhase.Running, 44));
+        else
+        {
+            var stop = Frame(220, 6, Referee.Types.Command.Stop, GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop, 45);
+            var placement = Frame(230, 7, Referee.Types.Command.BallPlacementBlue, GameControllerCommandKind.BallPlacement,
+                GameControllerMatchPhase.BallPlacement, 45, "BLUE");
+            if (scenario == "wrong_gc")
+            {
+                stop = stop with { ApiSnapshot = stop.ApiSnapshot! with { NextCommandForTeam = "YELLOW" } };
+                placement = placement with { ApiSnapshot = placement.ApiSnapshot! with { PlacementY = 3 } };
+            }
+            frames.Enqueue(stop);
+            frames.Enqueue(placement);
+            frames.Enqueue(Frame(240, 9, Referee.Types.Command.DirectFreeBlue, GameControllerCommandKind.Direct,
+                GameControllerMatchPhase.Running, 44, "BLUE"));
+            frames.Enqueue(Frame(250, 9, Referee.Types.Command.DirectFreeBlue, GameControllerCommandKind.Direct,
+                GameControllerMatchPhase.Running, scenario == "no_clock_decrease" ? 44 : 43, "BLUE"));
+        }
+
+        var assisted = new List<Referee.Types.Command>();
+        Task<RefereeLifecycleObservation> Read(long _, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (frames.TryDequeue(out var sample))
+                return Task.FromResult(sample);
+            time.Microseconds = 10_000_000;
+            return Task.FromResult(Frame(260, 5, kickoff.Command, GameControllerCommandKind.NormalStart,
+                GameControllerMatchPhase.Running, 42));
+        }
+        Task Verify() => WindowsDevelopmentMatch.WaitForInitialClockAsync(kickoff, progress, Read, diagnostics,
+            CancellationToken.None, true, time, (sample, _) =>
+            {
+                assisted.Add(sample.Udp.Command);
+                return Task.CompletedTask;
+            });
+
+        if (scenario is "normal" or "opening_out")
+        {
+            await Verify();
+            Assert.Equal(scenario == "normal" ? 5u : 9u, progress.Evidence?.First.CommandCounter);
+        }
+        else
+        {
+            if (scenario is "unseen_running" or "stale_running")
+                await Assert.ThrowsAsync<InvalidOperationException>(Verify);
+            else
+                await Assert.ThrowsAsync<WindowsDevelopmentMatch.InitialKickoffDeadlineException>(Verify);
+            Assert.Null(progress.Evidence);
+        }
+
+        if (scenario is "opening_out" or "no_clock_decrease")
+            Assert.Equal(new[] { Referee.Types.Command.Stop, Referee.Types.Command.BallPlacementBlue }, assisted);
+        else
+            Assert.Empty(assisted);
+    }
+
     [Fact]
     public void ProgressRequiresRunningAndALaterFreshRefereePacketWithALowerClock()
     {

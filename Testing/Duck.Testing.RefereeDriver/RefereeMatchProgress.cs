@@ -33,12 +33,13 @@ internal sealed class RefereeMatchProgress
     }
 
     // Windows calls this during its initial kickoff window before enabling auto-continue.
-    internal void Observe(RefereeLifecycleObservation observation) => Observe(observation, kickoff: null);
+    internal void Observe(RefereeLifecycleObservation observation, bool allowDirectRestart = false) =>
+        Observe(observation, kickoff: null, allowDirectRestart);
 
     internal string? ObserveAfterKickoff(RefereeLifecycleObservation observation) =>
         InitialKickoff is { } kickoff ? Observe(observation, kickoff) : "initial_kickoff_missing";
 
-    private string? Observe(RefereeLifecycleObservation observation, RefereeInitialKickoff? kickoff)
+    private string? Observe(RefereeLifecycleObservation observation, RefereeInitialKickoff? kickoff, bool allowDirectRestart = false)
     {
         if (Evidence is not null)
             return null;
@@ -51,6 +52,8 @@ internal sealed class RefereeMatchProgress
         var command = observation.Udp.Command;
         var apiCommand = observation.ApiCommand;
         var matchingCommand = (command, apiCommand) is (Referee.Types.Command.NormalStart, nameof(GameControllerCommandKind.NormalStart)) ||
+            allowDirectRestart && (command, apiCommand) is
+                (Referee.Types.Command.DirectFreeBlue or Referee.Types.Command.DirectFreeYellow, nameof(GameControllerCommandKind.Direct)) ||
             kickoff is not null &&
             (command, apiCommand) is (Referee.Types.Command.ForceStart, nameof(GameControllerCommandKind.ForceStart));
         if (!matchingCommand)
