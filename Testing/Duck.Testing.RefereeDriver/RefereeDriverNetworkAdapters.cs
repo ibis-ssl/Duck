@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
+using System.Text.Json;
 
 namespace Duck.Testing.RefereeDriver;
 
@@ -223,14 +224,36 @@ public static class GameControllerWebSocketTransportOperations
         Uri endpoint,
         string json,
         CancellationToken cancellationToken,
-        Action<GameControllerSendMilestone, Exception?>? observe)
+        Action<GameControllerSendMilestone, Exception?>? observe,
+        Action<GameControllerMatchSnapshot>? validateBeforeSend = null)
     {
         using var socket = await connect(endpoint, cancellationToken).ConfigureAwait(false);
         Exception? sendError = null;
         try
         {
-            _ = await ReceiveTextMessageAsync(socket, cancellationToken).ConfigureAwait(false);
+            var initialOutput = await ReceiveTextMessageAsync(socket, cancellationToken).ConfigureAwait(false);
             observe?.Invoke(GameControllerSendMilestone.InitialOutputReceived, null);
+            if (validateBeforeSend is not null)
+            {
+                // Pinned GC publishes gcState, config, and then matchState as separate initial Outputs.
+                GameControllerMatchSnapshot? match = null;
+                while (match is null)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    using var output = JsonDocument.Parse(initialOutput);
+                    if (output.RootElement.TryGetProperty("matchState", out var state) &&
+                        state.ValueKind != JsonValueKind.Null)
+                    {
+                        match = GameControllerStateMapping.Normalize(state)
+                            ?? throw new InvalidDataException("The Game Controller's initial matchState was invalid.");
+                    }
+                    else
+                    {
+                        initialOutput = await ReceiveTextMessageAsync(socket, cancellationToken).ConfigureAwait(false);
+                    }
+                }
+                validateBeforeSend(match);
+            }
             var payload = Encoding.UTF8.GetBytes(json);
             cancellationToken.ThrowIfCancellationRequested();
             observe?.Invoke(GameControllerSendMilestone.SendStarted, null);
@@ -429,6 +452,28 @@ public sealed class GameControllerWebSocketControlClient : IGameControllerContro
             cancellationToken);
     }
 
+    internal Task SendInitialNormalStartAsync(RefereeCommandSnapshot preparation, CancellationToken cancellationToken)
+    {
+        if (transport is not ClientWebSocketJsonTransport websocket)
+            throw new InvalidOperationException("Initial kickoff requires a guarded Game Controller WebSocket.");
+
+        return websocket.SendJsonAsync(endpoint, CreateContinueActionMessage(GameControllerContinueAction.NormalStart),
+            cancellationToken, match =>
+            {
+                if (match.Command == GameControllerCommandKind.NormalStart)
+                    throw new InvalidOperationException("The Game Controller already issued NORMAL_START before the local send.");
+
+                var team = preparation.Command == Referee.Types.Command.PrepareKickoffBlue ? "BLUE" : "YELLOW";
+                if (match is not { Command: GameControllerCommandKind.Kickoff, Phase: GameControllerMatchPhase.Kickoff } ||
+                    match.CommandForTeam != team || match.PhaseForTeam != team ||
+                    !GameControllerStateMapping.TryParseStage(match.Stage, out var stage) || stage != preparation.Stage ||
+                    !GameControllerStateMapping.MatchesUdpCommand(match, preparation) ||
+                    match.BlueTeamName != preparation.BlueTeamName || match.YellowTeamName != preparation.YellowTeamName ||
+                    match.BlueScore != preparation.BlueScore || match.YellowScore != preparation.YellowScore)
+                    throw new InvalidOperationException("The Game Controller's initial state no longer matches the prepared kickoff.");
+            });
+    }
+
     public Task<bool?> ReadAutoContinueAsync(CancellationToken cancellationToken) =>
         transport.ReadAutoContinueAsync(endpoint, cancellationToken);
 
@@ -499,6 +544,10 @@ public sealed class GameControllerWebSocketControlClient : IGameControllerContro
             string json,
             CancellationToken cancellationToken) =>
             GameControllerWebSocketTransportOperations.SendJsonAsync(connect, endpoint, json, cancellationToken, observe);
+
+        internal Task SendJsonAsync(Uri endpoint, string json, CancellationToken cancellationToken,
+            Action<GameControllerMatchSnapshot> validateBeforeSend) =>
+            GameControllerWebSocketTransportOperations.SendJsonAsync(connect, endpoint, json, cancellationToken, observe, validateBeforeSend);
 
         public Task<bool?> ReadAutoContinueAsync(Uri endpoint, CancellationToken cancellationToken) =>
             GameControllerWebSocketTransportOperations.ReadAutoContinueAsync(connect, endpoint, cancellationToken);

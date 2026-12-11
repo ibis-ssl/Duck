@@ -69,7 +69,10 @@ public sealed record RefereeLifecycleObservation(
     string ApiPhase,
     string? ApiStage,
     TimeSpan? ApiStageTimeLeft,
-    GameControllerMatchSnapshot? ApiSnapshot = null);
+    GameControllerMatchSnapshot? ApiSnapshot = null)
+{
+    internal long? MatchedAtTimestamp { get; init; }
+}
 
 /// <summary>Bounded diagnostics for one STOP/NEXT FORCE_START decision and its observed result.</summary>
 public sealed record RefereeContinuationDiagnostic(
@@ -214,16 +217,18 @@ public sealed class RefereeDriverFixture
         return active;
     }
 
-    internal async Task<RefereeCommandSnapshot?> SendInitialKickoffAsync(CancellationToken cancellationToken)
+    internal async Task<RefereeCommandSnapshot?> SendInitialKickoffAsync(
+        Func<RefereeCommandSnapshot, CancellationToken, Task> sendNormalStart, CancellationToken cancellationToken)
     {
-        var (_, sentAfter) = await PrepareAndSendNormalStartAsync(cancellationToken, null, null);
+        var (_, sentAfter) = await PrepareAndSendNormalStartAsync(cancellationToken, null, null, sendNormalStart);
         return sentAfter;
     }
 
     private async Task<(RefereeCommandSnapshot Preparation, RefereeCommandSnapshot? SentAfter)> PrepareAndSendNormalStartAsync(
         CancellationToken cancellationToken,
         Func<RefereeCommandSnapshot, CancellationToken, Task>? beforeNextCommand,
-        Func<RefereeLifecycleObservation, CancellationToken, Task>? observeLifecycle)
+        Func<RefereeLifecycleObservation, CancellationToken, Task>? observeLifecycle,
+        Func<RefereeCommandSnapshot, CancellationToken, Task>? sendNormalStart = null)
     {
         var initial = await commandSource.WaitForChangeAsync(null, cancellationToken);
         var stop = initial;
@@ -297,9 +302,10 @@ public sealed class RefereeDriverFixture
         if (ready is not null)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await controlClient.SendContinueActionAsync(
-                GameControllerContinueAction.NormalStart,
-                cancellationToken);
+            if (sendNormalStart is null)
+                await controlClient.SendContinueActionAsync(GameControllerContinueAction.NormalStart, cancellationToken);
+            else
+                await sendNormalStart(ready, cancellationToken);
         }
 
         return (preparation, ready);

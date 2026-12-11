@@ -439,6 +439,9 @@ public sealed class WindowsDevelopmentMatchTests
 
     [Theory]
     [InlineData("crosses_original_deadline")]
+    [InlineData("send_budget_consumed_by_log")]
+    [InlineData("matched_before_deadline_returned_after")]
+    [InlineData("matched_after_deadline")]
     [InlineData("late_confirmation")]
     [InlineData("late_cleanup")]
     [InlineData("not_sent")]
@@ -449,7 +452,11 @@ public sealed class WindowsDevelopmentMatchTests
     public async Task NormalStartConfirmationHasASeparateDeadlineOnlyAfterLocalSend(string scenario)
     {
         var time = new KickoffDeadlineTestClock();
-        var logger = new RecordingLogger<WindowsDevelopmentMatch>();
+        var logger = new RecordingLogger<WindowsDevelopmentMatch>(entry =>
+        {
+            if (scenario == "send_budget_consumed_by_log" && entry.Contains("basis=first_kickoff_offer", StringComparison.Ordinal))
+                time.Microseconds = 10_000_000;
+        });
         var diagnostics = new WindowsMatchStartDiagnostics("run-test", logger, timeProvider: time);
         var confirmed = WindowsRunningSample(202, 2, 45, Referee.Types.Command.NormalStart);
         confirmed = confirmed with { Udp = confirmed.Udp with { CommandTimestamp = 201 } };
@@ -458,8 +465,10 @@ public sealed class WindowsDevelopmentMatchTests
             Command = Referee.Types.Command.PrepareKickoffBlue, CommandCounter = 1, PacketTimestamp = 200,
         };
         var reads = 0;
+        var sendAttempts = 0;
         Task<RefereeCommandSnapshot?> Send(CancellationToken token)
         {
+            sendAttempts++;
             token.ThrowIfCancellationRequested();
             diagnostics.RecordReferee(preparation);
             if (scenario == "not_sent")
@@ -477,7 +486,13 @@ public sealed class WindowsDevelopmentMatchTests
         {
             reads++;
             Assert.False(token.IsCancellationRequested);
-            time.Microseconds = scenario == "late_confirmation" ? 12_800_000 : 10_765_000;
+            time.Microseconds = scenario switch
+            {
+                "late_confirmation" => 12_800_000,
+                "matched_after_deadline" => 12_800_001,
+                "matched_before_deadline_returned_after" => 12_799_999,
+                _ => 10_765_000,
+            };
             if (scenario == "no_response" || scenario == "stale_or_other_match" && reads == 3)
             {
                 // A raw NORMAL_START packet alone does not constitute a matched lifecycle observation.
@@ -494,16 +509,24 @@ public sealed class WindowsDevelopmentMatchTests
                         : confirmed.Udp with { SourceIdentifier = "other-gc" },
                 }
                 : confirmed;
-            diagnostics.RecordMatchConsistentReferee(sample.Udp, sample.ApiSnapshot!);
-            return Task.FromResult(sample);
+            var matchedAt = time.GetTimestamp();
+            diagnostics.RecordMatchConsistentReferee(sample.Udp, sample.ApiSnapshot!, matchedAt, time.GetUtcNow());
+            if (scenario == "matched_before_deadline_returned_after")
+            {
+                time.Microseconds = 12_800_001;
+                time.FireLatestDeadline();
+            }
+            return Task.FromResult(sample with { MatchedAtTimestamp = matchedAt });
         }
 
         Task<RefereeLifecycleObservation> Verify() => WindowsDevelopmentMatch.SendAndConfirmInitialKickoffAsync(
             preparation, Send, Read, diagnostics, CancellationToken.None, time);
 
-        if (scenario == "crosses_original_deadline")
+        if (scenario is "crosses_original_deadline" or "matched_before_deadline_returned_after")
         {
-            Assert.Same(confirmed, await Verify());
+            var result = await Verify();
+            Assert.Equal(confirmed.Udp, result.Udp);
+            Assert.Equal(scenario == "crosses_original_deadline" ? 10_765_000L : 12_799_999L, result.MatchedAtTimestamp);
             Assert.Equal(1, reads);
             Assert.Single(logger.Entries, entry => entry.Contains("WINDOWS_MATCH_KICKOFF_SEND", StringComparison.Ordinal));
             Assert.Single(logger.Entries, entry => entry.Contains("WINDOWS_MATCH_KICKOFF_UDP", StringComparison.Ordinal));
@@ -516,8 +539,54 @@ public sealed class WindowsDevelopmentMatchTests
         else
         {
             await Assert.ThrowsAsync<WindowsDevelopmentMatch.InitialKickoffDeadlineException>(Verify);
-            Assert.Equal(scenario == "late_confirmation" ? 1 : 0, reads);
+            Assert.Equal(scenario is "late_confirmation" or "matched_after_deadline" ? 1 : 0, reads);
         }
+        Assert.Equal(scenario == "send_budget_consumed_by_log" ? 0 : 1, sendAttempts);
+    }
+
+    [Theory]
+    [InlineData("ready", true)]
+    [InlineData("already_started", false)]
+    [InlineData("foreign_match", false)]
+    public async Task NormalStartRechecksMatchStateOnTheSendingConnection(string scenario, bool expected)
+    {
+        var time = new KickoffTestClock();
+        var diagnostics = new WindowsMatchStartDiagnostics(timeProvider: time);
+        diagnostics.StartWindow(TimeSpan.FromSeconds(10), enforceSendDeadline: true);
+        var output = JsonSerializer.Serialize(new
+        {
+            matchState = new
+            {
+                stage = scenario == "already_started" ? "NORMAL_FIRST_HALF" : "NORMAL_FIRST_HALF_PRE",
+                command = new { type = scenario == "already_started" ? "NORMAL_START" : "KICKOFF", forTeam = "BLUE" },
+                gameState = new { type = scenario == "already_started" ? "RUNNING" : "KICKOFF", forTeam = "BLUE" },
+                teamState = new
+                {
+                    BLUE = new { name = scenario == "foreign_match" ? "foreign" : "Blue", goals = 0 },
+                    YELLOW = new { name = "Yellow", goals = 0 },
+                },
+            },
+        });
+        using var socket = new RefereeDriverNetworkAdapterTests.RecordingWebSocket(
+            """{"gcState":{"continueActions":[]}}""", subsequentMessages: ["""{"config":{"autoContinue":false}}""", output]);
+        var wire = new GameControllerWebSocketControlClient(GameControllerWebSocketControlClient.DefaultEndpoint,
+            (_, _) => Task.FromResult<WebSocket>(socket), diagnostics.RecordSendMilestone);
+        var control = new RecordingGameControllerControlClient(wire, diagnostics);
+        var preparation = WindowsRunningSample(200, 1, 45, Referee.Types.Command.PrepareKickoffBlue).Udp with
+        {
+            Stage = Referee.Types.Stage.NormalFirstHalfPre,
+        };
+        Task Send() => control.RecordActionAsync(GameControllerContinueAction.NormalStart,
+            () => wire.SendInitialNormalStartAsync(preparation, CancellationToken.None));
+
+        if (expected)
+            await Send();
+        else
+            await Assert.ThrowsAsync<InvalidOperationException>(Send);
+
+        Assert.Equal(expected ? 1 : 0, socket.SendCalls);
+        Assert.Equal(expected, diagnostics.StartNormalStartConfirmation(TimeSpan.FromSeconds(5)) is not null);
+        Assert.Equal(expected ? "send_completed_locally" : "not_sent", Assert.Single(diagnostics.Snapshot()).LocalSendOutcome);
     }
 
     [Fact]
@@ -1261,7 +1330,7 @@ public sealed class WindowsDevelopmentMatchTests
         });
         var api = new GameControllerStateClient(GameControllerWebSocketControlClient.DefaultEndpoint,
             (_, _) => Task.FromResult<WebSocket>(new RefereeDriverNetworkAdapterTests.RecordingWebSocket(output)));
-        var observation = new ComposeRefereeObservation(source, api, "crane", diagnostics.RecordMatchConsistentReferee);
+        var observation = new ComposeRefereeObservation(source, api, "crane", diagnostics.RecordMatchConsistentReferee, clock);
 
         var preparation = await source.WaitForChangeAsync(null, CancellationToken.None);
         Assert.Equal(baseline.Blue.Name, preparation.BlueTeamName);
@@ -1270,7 +1339,8 @@ public sealed class WindowsDevelopmentMatchTests
         clock.Microseconds = kind == "wall_step" ? 100 : 30;
         await control.SendContinueActionAsync(GameControllerContinueAction.NormalStart, CancellationToken.None);
         clock.Microseconds = kind == "wall_step" ? 300 : 180;
-        await observation.WaitForNextAsync(0, CancellationToken.None);
+        var matched = await observation.WaitForNextAsync(0, CancellationToken.None);
+        Assert.Equal(clock.GetTimestamp(), matched.MatchedAtTimestamp);
         diagnostics.Finish("start_timeout");
 
         var matchConsistent = kind is "correlated" or "wall_step";
@@ -1601,14 +1671,19 @@ public sealed class WindowsDevelopmentMatchTests
                 DateTimeOffset.UtcNow, TimeSpan.FromSeconds(ageSeconds), DiagnosticDecodeStatus.Succeeded, false, "Unattributed"),
             []) { TrackerOutput = new("sim", sent, 0, (uint)sent, 1, 1, DateTimeOffset.UtcNow) };
 
-    private sealed class RecordingLogger<T> : ILogger<T>
+    private sealed class RecordingLogger<T>(Action<string>? onLog = null) : ILogger<T>
     {
         internal List<string> Entries { get; } = [];
 
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel logLevel) => true;
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
-            Func<TState, Exception?, string> formatter) => Entries.Add(formatter(state, exception));
+            Func<TState, Exception?, string> formatter)
+        {
+            var entry = formatter(state, exception);
+            Entries.Add(entry);
+            onLog?.Invoke(entry);
+        }
     }
 
     private sealed class ThrowingLogger<T> : ILogger<T>

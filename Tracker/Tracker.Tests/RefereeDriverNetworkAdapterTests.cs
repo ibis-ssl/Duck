@@ -304,9 +304,9 @@ public sealed class RefereeDriverNetworkAdapterTests
     }
 
     internal sealed class RecordingWebSocket(string initialMessage, bool failSend = false, Action? afterReceive = null, Action? beforeSend = null,
-        Func<Task>? closeOutput = null) : WebSocket
+        Func<Task>? closeOutput = null, string[]? subsequentMessages = null) : WebSocket
     {
-        private readonly byte[] initialBytes = Encoding.UTF8.GetBytes(initialMessage);
+        private readonly byte[][] output = new[] { initialMessage }.Concat(subsequentMessages ?? []).Select(Encoding.UTF8.GetBytes).ToArray();
         private int receiveCount;
         private WebSocketState state = WebSocketState.Open;
 
@@ -338,11 +338,12 @@ public sealed class RefereeDriverNetworkAdapterTests
         public override Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (receiveCount++ != 0)
+            if (receiveCount >= output.Length)
                 throw new InvalidOperationException("The fake socket has no more input messages.");
-            initialBytes.AsSpan().CopyTo(buffer.AsSpan());
+            var bytes = output[receiveCount++];
+            bytes.AsSpan().CopyTo(buffer.AsSpan());
             afterReceive?.Invoke();
-            return Task.FromResult(new WebSocketReceiveResult(initialBytes.Length, WebSocketMessageType.Text, endOfMessage: true));
+            return Task.FromResult(new WebSocketReceiveResult(bytes.Length, WebSocketMessageType.Text, endOfMessage: true));
         }
 
         public override Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken)
