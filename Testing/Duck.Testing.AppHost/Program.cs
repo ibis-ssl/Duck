@@ -1076,24 +1076,29 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
 
     const string endpointName = "tracker-transport";
     var captureDirectory = windowsMatchDirectory is null ? null : Path.Combine(windowsMatchDirectory, "recording");
+    ComposeOptionalMountFeature? recordingFeature = null;
     if (captureDirectory is not null)
     {
-        try { Directory.CreateDirectory(captureDirectory); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        try
+        {
+            Directory.CreateDirectory(captureDirectory);
+            recordingFeature = new ComposeOptionalMountFeature("windows-match-recording",
+                new ComposeBindMount(captureDirectory, "/recording", ReadOnly: false),
+                new Dictionary<string, string>
+                {
+                    [UdpTransfer.WindowsMatchRecordingDirectoryVariable] = "/recording",
+                });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             Console.Error.WriteLine($"Windows match recording is unavailable; the match will continue: {ex.Message}");
-            captureDirectory = null;
         }
     }
     var linuxTransfer = stack.AddService(builder, "development-udp-transfer", "development-udp-transfer",
         image: null,
-        environment: captureDirectory is null ? null : new Dictionary<string, string>
-        {
-            [UdpTransfer.WindowsMatchRecordingDirectoryVariable] = "/recording",
-        },
-        mounts: captureDirectory is null ? null : [new ComposeBindMount(captureDirectory, "/recording", ReadOnly: false)],
         endpoints: [new ComposeServiceEndpoint(endpointName, UdpTransfer.LinuxTrackerTransportPort, ProtocolType.Udp)],
-        buildContext: publishDirectory);
+        buildContext: publishDirectory,
+        optionalMountFeatures: recordingFeature is null ? null : [recordingFeature]);
     stack.AddPublishedEndpoint(linuxTransfer, endpointName, UdpTransfer.LinuxTrackerTransportPort, ProtocolType.Udp);
     var endpoint = linuxTransfer.Annotations.OfType<EndpointAnnotation>().Single(a => a.Name == endpointName);
     WindowsDevelopmentVisionRegistration.Configure(

@@ -210,6 +210,8 @@ internal sealed class WindowsDevelopmentMatch(
                     token => gcState.ReadContinuationStateAsync(token), observation.WaitForNextAsync,
                     SendOfficialPlacementAsync, stack.RunId, logger, mcapArchiveEvidence)
                 : null;
+            if (officialOutPlacement is not null)
+                mcapArchiveEvidence.MarkOfficialPlacementMonitoringStarted();
             termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, MaximumDuration, stoppingToken,
                 async (sample, token) =>
                 {

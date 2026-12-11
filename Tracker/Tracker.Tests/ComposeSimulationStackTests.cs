@@ -9,6 +9,75 @@ namespace Tracker.Tests;
 /// <summary>Compose プロジェクトの起動、ポートの割り当て、リソースの再作成と後片付けを検証します。</summary>
 public sealed class ComposeSimulationStackTests
 {
+    [Fact]
+    public async Task RecordingMountFailureRetriesWithoutOnlyTheOptionalRecordingFeature()
+    {
+        var builder = CreateBuilder();
+        var composeFile = Path.Combine(Path.GetTempPath(), $"duck-optional-recording-{Guid.NewGuid():N}.yaml");
+        var recordingPath = Path.Combine(Path.GetTempPath(), $"duck-recording-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(recordingPath);
+        var stack = new ComposeSimulationStack("duck-optional-recording-stack", composeFile, "docker");
+        _ = stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:locked", isOwner: true);
+        var transfer = stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", "transfer:locked",
+            endpoints: [new ComposeServiceEndpoint("tracker-transport", 39112, System.Net.Sockets.ProtocolType.Udp)],
+            optionalMountFeatures: [new ComposeOptionalMountFeature("recording",
+                new ComposeBindMount(recordingPath, "/recording", ReadOnly: false),
+                new Dictionary<string, string> { ["DUCK_MATCH_RECORDING_DIRECTORY"] = "/recording" })]);
+        stack.AddPublishedEndpoint(transfer, "tracker-transport", 39112, System.Net.Sockets.ProtocolType.Udp);
+        using var app = builder.Build();
+        var runner = new FakeComposeCommandRunner
+        {
+            FailFirstUpWith = $"failed to mount bind source '{recordingPath}' to target '/recording': permission denied",
+        };
+        var owner = new ComposeSimulationStackOwner(stack, runner,
+            app.Services.GetRequiredService<ResourceNotificationService>(),
+            app.Services.GetRequiredService<ResourceLoggerService>(),
+            app.Services.GetRequiredService<IHostApplicationLifetime>());
+
+        await owner.StartAsync(CancellationToken.None);
+        try
+        {
+            var ups = runner.Calls.Where(call => call.Contains("up", StringComparer.Ordinal)).ToArray();
+            Assert.Equal(2, ups.Length);
+            Assert.Contains(recordingPath, runner.ManifestsUsedByUp[0], StringComparison.Ordinal);
+            Assert.Contains("DUCK_MATCH_RECORDING_DIRECTORY", runner.ManifestsUsedByUp[0], StringComparison.Ordinal);
+            Assert.DoesNotContain(recordingPath, runner.ManifestsUsedByUp[1], StringComparison.Ordinal);
+            Assert.DoesNotContain("DUCK_MATCH_RECORDING_DIRECTORY", runner.ManifestsUsedByUp[1], StringComparison.Ordinal);
+            Assert.Equal(49173, Assert.Single(transfer.Annotations.OfType<EndpointAnnotation>()).AllocatedEndpoint?.Port);
+        }
+        finally
+        {
+            await owner.StopAsync(CancellationToken.None);
+            await owner.StoppedAsync(CancellationToken.None);
+            Directory.Delete(recordingPath, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task UnrelatedComposeFailureDoesNotRetryWithoutRecordingMount()
+    {
+        var builder = CreateBuilder();
+        var composeFile = Path.Combine(Path.GetTempPath(), $"duck-optional-recording-failure-{Guid.NewGuid():N}.yaml");
+        var stack = new ComposeSimulationStack("duck-optional-recording-failure-stack", composeFile, "docker");
+        _ = stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:locked", isOwner: true);
+        _ = stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", "transfer:locked",
+            optionalMountFeatures: [new ComposeOptionalMountFeature("recording",
+                new ComposeBindMount(Path.GetTempPath(), "/recording", ReadOnly: false),
+                new Dictionary<string, string> { ["DUCK_MATCH_RECORDING_DIRECTORY"] = "/recording" })]);
+        using var app = builder.Build();
+        var runner = new FakeComposeCommandRunner { FailFirstUpWith = "unrelated service configuration failure" };
+        var owner = new ComposeSimulationStackOwner(stack, runner,
+            app.Services.GetRequiredService<ResourceNotificationService>(),
+            app.Services.GetRequiredService<ResourceLoggerService>(),
+            app.Services.GetRequiredService<IHostApplicationLifetime>());
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => owner.StartingAsync(CancellationToken.None));
+
+        Assert.Contains("unrelated service configuration failure", error.Message, StringComparison.Ordinal);
+        Assert.Single(runner.Calls, call => call.Contains("up", StringComparer.Ordinal));
+        Assert.False(File.Exists(composeFile));
+    }
+
     [Theory]
     [InlineData("startup", "desktop-linux", "A", 0, 0)]
     [InlineData("shutdown", "desktop-linux", "A", 1, 0)]
@@ -652,6 +721,8 @@ public sealed class ComposeSimulationStackTests
         /// <summary>Compose CLI に渡された引数列を記録します。</summary>
         public List<string[]> Calls { get; } = [];
         public string EngineId { get; set; } = "A";
+        public string? FailFirstUpWith { get; set; }
+        public List<string> ManifestsUsedByUp { get; } = [];
         /// <summary>Compose up が実際に使用したマニフェストの内容です。</summary>
         public string? ManifestUsedByUp { get; private set; }
         /// <summary>所有コンテナを模擬するための ID を保持します。</summary>
@@ -679,9 +750,15 @@ public sealed class ComposeSimulationStackTests
                 return Task.FromResult(new ComposeCommandResult(0, "npipe:////./pipe/dockerDesktopLinuxEngine", ""));
             if (arguments.Count == 5 && arguments[2] == "info")
                 return Task.FromResult(new ComposeCommandResult(0, $"{EngineId}|linux|amd64|29.1.0|Docker Desktop", ""));
-            if (failUp && arguments.Contains("up", StringComparer.Ordinal))
+            if (arguments.Contains("up", StringComparer.Ordinal))
             {
-                return Task.FromResult(new ComposeCommandResult(17, "", "fixture startup failure"));
+                var manifestIndex = arguments.ToList().IndexOf("--file");
+                ManifestsUsedByUp.Add(File.ReadAllText(arguments[manifestIndex + 1]));
+            }
+            if ((failUp || FailFirstUpWith is not null && Calls.Count(call => call.Contains("up", StringComparer.Ordinal)) == 1) &&
+                arguments.Contains("up", StringComparer.Ordinal))
+            {
+                return Task.FromResult(new ComposeCommandResult(17, "", FailFirstUpWith ?? "fixture startup failure"));
             }
             if (mutateOnUp && arguments.Contains("up", StringComparer.Ordinal))
             {

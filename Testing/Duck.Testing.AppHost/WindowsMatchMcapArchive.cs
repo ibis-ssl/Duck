@@ -7,10 +7,11 @@ namespace Duck.Testing.AppHost;
 /// <summary>Windowsの同時観測と実際に使用した試合設定を一つのMCAPへ確定する。</summary>
 internal static class WindowsMatchMcapArchive
 {
+    internal const string ManifestTopic = "/match/manifest";
     private static readonly byte[] Magic = [0x89, 0x4d, 0x43, 0x41, 0x50, 0x30, 13, 10];
     private static readonly (string Kind, string Source, string Topic)[] Channels =
     [
-        ("manifest", "", "/recording/manifest"),
+        ("manifest", "", ManifestTopic),
         ("vision", "ssl-vision", "/match/vision"),
         ("tracker", "ibis", "/match/tracker/ibis"),
         ("tracker", "tigers", "/match/tracker/tigers"),
@@ -97,7 +98,7 @@ internal static class WindowsMatchMcapArchive
             else encoder.Message((ushort)(channelIndex + 1), at, Encoding.UTF8.GetBytes(rows.Current));
         }
         if (!finalizedCapture) throw new InvalidDataException("録画停止記録がありません。未確定のMCAPは完成扱いしません。");
-        var settings = ReadSettings(matchDirectory, encoder, last, evidence.OfficialPlacementSends);
+        var settings = ReadSettings(matchDirectory, encoder, last, evidence);
         if (settings.Count > 0)
             encoder.Attachment("match-settings.json", "application/json", last, JsonSerializer.SerializeToUtf8Bytes(settings));
         foreach (var (name, mime) in new[]
@@ -121,9 +122,10 @@ internal static class WindowsMatchMcapArchive
         string dir,
         Encoder encoder,
         DateTimeOffset recordedThrough,
-        IReadOnlyList<WindowsMatchPlacementSendRecord> placementSends)
+        WindowsMatchMcapArchiveEvidence evidence)
     {
         var values = new Dictionary<string, object>(StringComparer.Ordinal);
+        var (monitoringStarted, placementSends) = evidence.Snapshot();
         var gc = Path.Combine(dir, "ssl-game-controller.yaml");
         if (File.Exists(gc))
         {
@@ -144,7 +146,7 @@ internal static class WindowsMatchMcapArchive
                 if (json.RootElement.TryGetProperty(k, out var flag) && flag.ValueKind is JsonValueKind.True or JsonValueKind.False)
                     values[output] = flag.GetBoolean();
         }
-        if (placementSends.Count > 0)
+        if (monitoringStarted || placementSends.Count > 0)
         {
             var sent = false;
             var timed = false;
@@ -180,7 +182,8 @@ internal static class WindowsMatchMcapArchive
                     }));
                 }
             }
-            values["duck_placement"] = timed ? "send_observed" : sent ? "send_reported_time_unknown" : "send_not_confirmed";
+            values["duck_placement"] = timed ? "send_observed" : sent ? "send_reported_time_unknown" :
+                placementSends.Count == 0 ? "not_observed" : "send_not_confirmed";
         }
         if (values.Count > 0) values["source"] = "同一試走の実効設定とAppHost構造化配置記録";
         return values;
@@ -237,14 +240,24 @@ internal sealed class WindowsMatchMcapArchiveEvidence
 {
     private readonly object sync = new();
     private readonly List<WindowsMatchPlacementSendRecord> placementSends = [];
+    private bool officialPlacementMonitoringStarted;
+
+    internal void MarkOfficialPlacementMonitoringStarted()
+    {
+        lock (sync) officialPlacementMonitoringStarted = true;
+    }
 
     internal void RecordPlacementSend(WindowsMatchPlacementSendRecord record)
     {
-        lock (sync) placementSends.Add(record);
+        lock (sync)
+        {
+            officialPlacementMonitoringStarted = true;
+            placementSends.Add(record);
+        }
     }
 
-    internal IReadOnlyList<WindowsMatchPlacementSendRecord> OfficialPlacementSends
+    internal (bool MonitoringStarted, IReadOnlyList<WindowsMatchPlacementSendRecord> PlacementSends) Snapshot()
     {
-        get { lock (sync) return placementSends.ToArray(); }
+        lock (sync) return (officialPlacementMonitoringStarted, placementSends.ToArray());
     }
 }

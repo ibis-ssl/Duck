@@ -40,6 +40,9 @@ public sealed class WindowsMatchMcapArchiveTests
             var bytes = File.ReadAllBytes(mcap);
             Assert.Equal(new byte[] { 0x89, 77, 67, 65, 80, 48, 13, 10 }, bytes[..8]);
             Assert.Equal(bytes[..8], bytes[^8..]);
+            var topics = ReadTopics(bytes);
+            Assert.Contains(WindowsMatchMcapArchive.ManifestTopic, topics);
+            Assert.DoesNotContain("/recording/manifest", topics);
             using var stream = new MemoryStream(bytes);
             using var reader = new BinaryReader(stream);
             stream.Position = 8;
@@ -101,7 +104,80 @@ public sealed class WindowsMatchMcapArchiveTests
         }
         finally { directory.Delete(recursive: true); }
     }
+
+    [Fact]
+    public void EmptyPlacementMonitorIsRecordedAsNotObservedButInactiveMonitorIsOmitted()
+    {
+        foreach (var monitoringStarted in new[] { false, true })
+        {
+            var directory = Directory.CreateTempSubdirectory("duck-windows-mcap-empty-placement");
+            try
+            {
+                var d = directory.FullName;
+                var capture = Path.Combine(d, "capture.jsonl");
+                var output = Path.Combine(d, "capture.mcap");
+                File.WriteAllLines(capture,
+                [
+                    """{"kind":"observer_started","utc":"2026-12-12T00:00:00.000Z"}""",
+                    """{"kind":"observer_stopped","utc":"2026-12-12T00:00:01.000Z","allReceived":true}""",
+                ]);
+                var evidence = new WindowsMatchMcapArchiveEvidence();
+                if (monitoringStarted) evidence.MarkOfficialPlacementMonitoringStarted();
+                WindowsMatchMcapArchive.Write(d, capture, output, evidence);
+
+                using var settings = JsonDocument.Parse(ReadAttachment(File.ReadAllBytes(output), "match-settings.json"));
+                var placement = settings.RootElement.TryGetProperty("duck_placement", out var status);
+                Assert.Equal(monitoringStarted, placement);
+                if (monitoringStarted) Assert.Equal("not_observed", status.GetString());
+            }
+            finally { directory.Delete(recursive: true); }
+        }
+    }
+
     private static string ReadText(BinaryReader reader) => Encoding.UTF8.GetString(reader.ReadBytes((int)reader.ReadUInt32()));
+    private static HashSet<string> ReadTopics(byte[] bytes)
+    {
+        using var stream = new MemoryStream(bytes);
+        using var reader = new BinaryReader(stream);
+        stream.Position = 8;
+        var topics = new HashSet<string>(StringComparer.Ordinal);
+        while (stream.Position < bytes.Length - 8)
+        {
+            var opcode = reader.ReadByte();
+            var length = checked((long)reader.ReadUInt64());
+            var next = stream.Position + length;
+            if (opcode == 4)
+            {
+                _ = reader.ReadUInt16();
+                _ = reader.ReadUInt16();
+                topics.Add(ReadText(reader));
+            }
+            stream.Position = next;
+        }
+        return topics;
+    }
+    private static byte[] ReadAttachment(byte[] bytes, string expectedName)
+    {
+        using var stream = new MemoryStream(bytes);
+        using var reader = new BinaryReader(stream);
+        stream.Position = 8;
+        while (stream.Position < bytes.Length - 8)
+        {
+            var opcode = reader.ReadByte();
+            var length = checked((long)reader.ReadUInt64());
+            var next = stream.Position + length;
+            if (opcode == 9)
+            {
+                _ = reader.ReadUInt64(); _ = reader.ReadUInt64();
+                var name = ReadText(reader);
+                _ = ReadText(reader);
+                var payload = reader.ReadBytes((int)reader.ReadUInt64());
+                if (name == expectedName) return payload;
+            }
+            stream.Position = next;
+        }
+        throw new InvalidDataException($"Missing MCAP attachment {expectedName}.");
+    }
     private static ulong McapTimestamp(DateTimeOffset utc) =>
         checked((ulong)(utc.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks) * 100);
     private static bool HasKind(byte[] payload, string expected)
