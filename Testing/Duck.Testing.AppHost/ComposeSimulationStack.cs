@@ -120,6 +120,7 @@ internal sealed class ComposeServiceDefinition(
 /// <param name="runId">Docker 資源の実行を識別する ID です。</param>
 /// <param name="retainOnAppHostStop">AppHost 停止後も Compose 資源を保持するかどうかです。</param>
 /// <param name="pullMissingImages">不足イメージを Compose 起動前に取得するかどうかです。</param>
+/// <param name="windowsMatchEngineId">標準 Windows 試合の起動時に確認した Docker Engine ID です。</param>
 internal sealed class ComposeSimulationStack(
     string projectName,
     string composeFilePath,
@@ -129,7 +130,8 @@ internal sealed class ComposeSimulationStack(
     string? stackId = null,
     string? runId = null,
     bool retainOnAppHostStop = false,
-    bool pullMissingImages = false)
+    bool pullMissingImages = false,
+    string? windowsMatchEngineId = null)
 {
     /// <summary>ネットワーク名前空間を所有する CM4 シミュレーターの Compose サービス名です。</summary>
     public const string OwnerServiceName = "cm4-sim";
@@ -151,6 +153,8 @@ internal sealed class ComposeSimulationStack(
     public string DockerExecutable { get; } = dockerExecutable;
     /// <summary>Docker CLI に渡すコンテキスト名です。</summary>
     public string? DockerContextName { get; } = dockerContextName;
+
+    internal string? WindowsMatchEngineId { get; } = windowsMatchEngineId;
 
     internal string[] CreateComposeArguments(params string[] arguments) =>
         DockerContextName is null
@@ -440,6 +444,7 @@ internal static class ComposeSimulationStackRegistration
     /// <param name="useHostNetworking">ホストネットワークを使う場合は <see langword="true"/> です。</param>
     /// <param name="retainOnAppHostStop">AppHost 停止時にプロジェクトを保持する場合は <see langword="true"/> です。</param>
     /// <param name="pullMissingImages">不足イメージを取得する場合は <see langword="true"/> です。</param>
+    /// <param name="windowsMatchEngineId">標準 Windows 試合の起動時に確認した Docker Engine ID です。</param>
     /// <returns>登録した Compose スタックです。</returns>
     /// <exception cref="ArgumentNullException"><paramref name="builder"/> が <see langword="null"/> です。</exception>
     /// <exception cref="ArgumentException"><paramref name="dockerExecutable"/> が空白です。</exception>
@@ -451,7 +456,8 @@ internal static class ComposeSimulationStackRegistration
         string runId,
         bool useHostNetworking = false,
         bool retainOnAppHostStop = false,
-        bool pullMissingImages = false)
+        bool pullMissingImages = false,
+        string? windowsMatchEngineId = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentException.ThrowIfNullOrWhiteSpace(dockerExecutable);
@@ -461,7 +467,7 @@ internal static class ComposeSimulationStackRegistration
         var composeFilePath = Path.Combine(Path.GetTempPath(), $"{projectName}.compose.yaml");
         var stack = new ComposeSimulationStack(
             projectName, composeFilePath, dockerExecutable, dockerContextName, useHostNetworking,
-            stackId, runId, retainOnAppHostStop, pullMissingImages);
+            stackId, runId, retainOnAppHostStop, pullMissingImages, windowsMatchEngineId);
         builder.Services.AddSingleton(stack);
         builder.Services.AddSingleton<ComposeSimulationStackOwner>();
         builder.Services.AddSingleton<IHostedService>(services => services.GetRequiredService<ComposeSimulationStackOwner>());
@@ -714,9 +720,9 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
                 ? new[] { "--build" }
                 : Array.Empty<string>();
             composeUpStarted = true;
-            await RunRequiredAsync(ComposeArguments([
-                    "up", "--pull", stack.PullMissingImages ? "missing" : "never",
-                    "--detach", "--wait", "--wait-timeout", "120", .. buildArguments]), cancellationToken)
+            await RunComposeMutationAsync(
+                ["up", "--pull", stack.PullMissingImages ? "missing" : "never",
+                    "--detach", "--wait", "--wait-timeout", "120", .. buildArguments], cancellationToken)
                 .ConfigureAwait(false);
             ownerContainerId = await ReadOwnerContainerIdAsync(cancellationToken).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("Compose did not report a running cm4-sim owner after startup.");
@@ -910,6 +916,7 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
         while (DateTimeOffset.UtcNow < deadline)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            await VerifyWindowsMatchEngineAsync(cancellationToken).ConfigureAwait(false);
             var result = await runner.RunAsync(
                 stack.DockerExecutable,
                 ComposeArguments(["exec", "-T", readiness.ServiceName, .. probe]),
@@ -1033,10 +1040,9 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
             .ToArray();
         if (followers.Length > 0)
         {
-            await RunRequiredAsync(
-                ComposeArguments([
-                    "up", "--pull", "never", "--detach", "--wait", "--wait-timeout", "120",
-                    "--force-recreate", "--no-deps", .. followers]),
+            await RunComposeMutationAsync(
+                ["up", "--pull", "never", "--detach", "--wait", "--wait-timeout", "120",
+                    "--force-recreate", "--no-deps", .. followers],
                 cancellationToken).ConfigureAwait(false);
         }
 
@@ -1071,6 +1077,39 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
                 "Detected replacement cm4-sim container {ContainerId}; recreated network namespace followers: {Followers}.",
                 replacementOwnerId,
                 string.Join(", ", followers));
+    }
+
+    private async Task RunComposeMutationAsync(string[] arguments, CancellationToken cancellationToken)
+    {
+        await VerifyWindowsMatchEngineAsync(cancellationToken).ConfigureAwait(false);
+        await RunRequiredAsync(ComposeArguments(arguments), cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task VerifyWindowsMatchEngineAsync(CancellationToken cancellationToken)
+    {
+        if (stack.WindowsMatchEngineId is not { } expectedEngineId)
+            return;
+
+        async Task<(int, string, string)> RunDocker(string[] arguments)
+        {
+            var result = await runner.RunAsync(stack.DockerExecutable,
+                ["--context", stack.DockerContextName!, .. arguments], cancellationToken).ConfigureAwait(false);
+            return (result.ExitCode, result.StandardOutput, result.StandardError);
+        }
+
+        try
+        {
+            var endpoint = await FixedMatchDocker.ReadAsync(RunDocker,
+                ["context", "inspect", "--format", FixedMatchDocker.DockerContextEndpointFormat, stack.DockerContextName!])
+                .ConfigureAwait(false);
+            if (!string.Equals(endpoint, FixedMatchDocker.LocalDockerDesktopEndpoint, StringComparison.OrdinalIgnoreCase) ||
+                await FixedMatchDocker.ReadWindowsMatchEngineIdAsync(RunDocker).ConfigureAwait(false) != expectedEngineId)
+                throw new InvalidOperationException("The verified Docker Desktop endpoint or Engine changed before a Windows match Compose operation.");
+        }
+        finally
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+        }
     }
 
     private async Task<string> RunRequiredAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken)
@@ -1168,8 +1207,8 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
         var imageArguments = stack.Services.Any(service => service.BuildContext is not null)
             ? new[] { "--rmi", "local" }
             : Array.Empty<string>();
-        await RunRequiredAsync(
-            ComposeArguments(["down", "--remove-orphans", "--timeout", "15", .. imageArguments]),
+        await RunComposeMutationAsync(
+            ["down", "--remove-orphans", "--timeout", "15", .. imageArguments],
             cleanupBudget.Token).ConfigureAwait(false);
     }
 

@@ -6,6 +6,7 @@ using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
@@ -243,7 +244,8 @@ static class Launcher
             if (options.PlayMatch)
             {
                 windowsMatchDockerConfig = Directory.CreateTempSubdirectory("duck-windows-match-docker-");
-                CopyDockerCliConfig(ResolveDockerConfigDirectory(), windowsMatchDockerConfig.FullName);
+                PrepareWindowsMatchDockerCliConfig(Path.GetFullPath(ResolveDockerConfigDirectory(), root),
+                    windowsMatchDockerConfig.FullName);
                 windowsMatchDocker = await WindowsMatchDockerSession.PrepareAsync(windowsMatchDockerConfig.FullName,
                     (command, env) => CaptureAsync(docker, command, root, env));
                 foreach (var command in BuildWindowsMatchPullCommands(options, windowsMatchCraneTag))
@@ -2794,6 +2796,40 @@ static class Launcher
         }
     }
 
+    internal static void PrepareWindowsMatchDockerCliConfig(string sourceDirectory, string destinationDirectory)
+    {
+        try
+        {
+            var pluginDirectory = Path.GetFullPath(Path.Combine(sourceDirectory, "cli-plugins"));
+            if (!Directory.Exists(pluginDirectory))
+            {
+                CopyDockerCliConfig(sourceDirectory, destinationDirectory);
+                return;
+            }
+
+            var sourceFile = Path.Combine(sourceDirectory, "config.json");
+            var config = File.Exists(sourceFile)
+                ? JsonNode.Parse(File.ReadAllText(sourceFile)) as JsonObject ?? throw new JsonException()
+                : new JsonObject();
+            // Docker CLI searches cliPluginsExtraDirs first, then its config-local
+            // cli-plugins directory, then system directories. Keep that order.
+            const string extraDirsProperty = "cliPluginsExtraDirs";
+            var property = config.LastOrDefault(entry =>
+                string.Equals(entry.Key, extraDirsProperty, StringComparison.OrdinalIgnoreCase)).Key ?? extraDirsProperty;
+            var extraDirectories = config[property]?.AsArray() ?? new JsonArray();
+            if (config[property] is null)
+                config[property] = extraDirectories;
+            extraDirectories.Add((JsonNode?)JsonValue.Create(pluginDirectory));
+            File.WriteAllText(Path.Combine(destinationDirectory, "config.json"), config.ToJsonString());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or
+            InvalidOperationException or ArgumentException)
+        {
+            // The original configuration can contain authentication data and private paths.
+            throw new InvalidOperationException("Could not prepare Docker CLI configuration for the Windows match.");
+        }
+    }
+
     private static void CopyDockerCliConfig(string sourceDirectory, string destinationDirectory)
     {
         var sourceFile = Path.Combine(sourceDirectory, "config.json");
@@ -2848,7 +2884,7 @@ static class Launcher
         return NormalizeDockerEndpointOutput(result.Stdout);
     }
 
-    internal const string DockerContextEndpointFormat = "{{.Endpoints.docker.Host}}";
+    internal const string DockerContextEndpointFormat = FixedMatchDocker.DockerContextEndpointFormat;
 
     internal static string[] DockerContextEndpointInspectArguments(string contextName, string? configPath = null) =>
         configPath is null
@@ -3104,7 +3140,7 @@ static class Launcher
         }
 
         internal static bool IsSupportedLocalDockerDesktopEndpoint(string endpoint) =>
-            string.Equals(endpoint, "npipe:////./pipe/dockerDesktopLinuxEngine", StringComparison.OrdinalIgnoreCase);
+            string.Equals(endpoint, FixedMatchDocker.LocalDockerDesktopEndpoint, StringComparison.OrdinalIgnoreCase);
 
         internal static void ValidateCleanCacheSnapshot(Snapshot snapshot, string approvedEngineId, string approvedEndpoint,
             IReadOnlyList<FixedMatchDocker.FixedImage> expectedImages)
@@ -3725,6 +3761,8 @@ internal static class FixedMatchDocker
     internal const string TigersTrackerReference = "tigersmannheim/sumatra:latest";
     internal const string ErForceTrackerReference = "roboticserlangen/autoref:2025.1.0";
     internal const string DockerContext = "desktop-linux";
+    internal const string LocalDockerDesktopEndpoint = "npipe:////./pipe/dockerDesktopLinuxEngine";
+    internal const string DockerContextEndpointFormat = "{{.Endpoints.docker.Host}}";
     internal const string GameControllerReference = "robocupssl/ssl-game-controller:3.20.3";
     internal const string Cm4HelperBuilderReference = "ghcr.io/ibis-ssl/crane@sha256:db6ab99009f98003c2f078e5d0820004a8e726c7a293965e7022ecfdb1bb2a49";
     internal const string Cm4HelperBuilderPlatformDigest = "sha256:ce12b180bc689c792178b9c0990038f5f3acab9fd461f914356167cd170d47ac";

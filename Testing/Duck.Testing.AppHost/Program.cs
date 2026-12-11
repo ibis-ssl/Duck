@@ -876,7 +876,8 @@ var composeStack = hostRuntimeDockerPeripherals || useHelperFreeStandardCompose 
         builder, identityDockerExecutable, identityDockerContext, stackId, duckRunId,
         hostRuntimeDockerPeripherals && useComposeHostNetworking,
         retainOnAppHostStop: usePersistentContainerLifetime,
-        pullMissingImages: IsEnabled(builder.Configuration["Testing:Compose:PullMissingImages"]))
+        pullMissingImages: IsEnabled(builder.Configuration["Testing:Compose:PullMissingImages"]),
+        windowsMatchEngineId: standardWindowsMatch ? identityExpectedEngineId : null)
     : null;
 var baseResources = BaseSimulationResourceRegistration.Add(
     builder,
