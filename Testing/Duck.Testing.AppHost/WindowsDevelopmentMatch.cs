@@ -315,7 +315,8 @@ internal sealed class WindowsDevelopmentMatch(
                 diagnostics.RecordClockSample(sample, verified: false, withinDeadline, checkedAtUtc);
                 throw new InitialKickoffDeadlineException();
             }
-            token.ThrowIfCancellationRequested();
+            // The wait timer cannot invalidate a sample already judged against the deadline.
+            cancellationToken.ThrowIfCancellationRequested();
             cursor = sample.RequestSequence;
             if (sample.Udp.CommandCounter != kickoff.CommandCounter)
                 throw new InvalidOperationException("The initial kickoff ended before in-play clock progress was verified.");

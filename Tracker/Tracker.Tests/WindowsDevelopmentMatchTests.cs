@@ -326,6 +326,32 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Fact]
+    public async Task InitialClockRecordsInTimeSampleWhenWaitTimerFiresBeforeRecording()
+    {
+        var time = new KickoffTimerRaceClock();
+        var diagnostics = new WindowsMatchStartDiagnostics(timeProvider: time);
+        var progress = new RefereeMatchProgress();
+        CancellationToken waitToken = default;
+        Task<RefereeLifecycleObservation> Read(long cursor, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            waitToken = token;
+            time.Microseconds = cursor == 0 ? 1 : 9_999_999;
+            return Task.FromResult(cursor == 0 ? Sample(201, 45) : Sample(210, 44));
+        }
+
+        await WindowsDevelopmentMatch.WaitForInitialClockAsync(
+            Sample(200, 45).Udp, progress, Read, diagnostics, CancellationToken.None, true, time);
+
+        Assert.True(waitToken.IsCancellationRequested);
+        Assert.Equal(210ul, progress.Evidence?.Later.PacketTimestamp);
+        diagnostics.Finish("clock_verified");
+        Assert.True(diagnostics.Summary!.ClockVerified);
+        Assert.Equal("within_deadline", diagnostics.Summary.ClockCheckWindow);
+        Assert.Equal(DateTimeOffset.UnixEpoch.AddTicks(99_999_990), diagnostics.Summary.LastClockCheckAtUtc);
+    }
+
+    [Fact]
     public async Task OldAndEqualCounterPacketsCannotSeedClockProgressBeforeConfirmedNormalStart()
     {
         var time = new KickoffTestClock();
@@ -1239,12 +1265,34 @@ public sealed class WindowsDevelopmentMatchTests
             Func<TState, Exception?, string> formatter) => throw new InvalidOperationException("synthetic logger failure");
     }
 
-    private sealed class KickoffTestClock : TimeProvider
+    private class KickoffTestClock : TimeProvider
     {
         public long Microseconds { get; set; }
         public override long TimestampFrequency => 1_000_000;
         public override long GetTimestamp() => Microseconds;
         public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks(Microseconds * 10);
+    }
+
+    private sealed class KickoffTimerRaceClock : KickoffTestClock
+    {
+        private Action? expireWait;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            expireWait = () => callback(state);
+            return base.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            var observedAt = base.GetUtcNow();
+            if (Microseconds == 9_999_999)
+            {
+                Microseconds = 10_000_000;
+                expireWait!();
+            }
+            return observedAt;
+        }
     }
 
     private sealed class DiagnosticControlClient(GameControllerContinuationState? state, IGameControllerControlClient inner)
