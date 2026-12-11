@@ -172,7 +172,8 @@ internal sealed class SimulatorBallPlacementFixture(
     IMatchControllerReadinessProbe readinessProbe,
     ISimulatorBallControlClient simulator,
     MatchParticipantResourceEvidence expectedSimulator,
-    RefereeCommandSnapshot baselineSnapshot)
+    RefereeCommandSnapshot baselineSnapshot,
+    bool autoCenterAfterGoalEnabled = false)
 {
     private uint handledBlueScore = baselineSnapshot.BlueScore;
     private uint handledYellowScore = baselineSnapshot.YellowScore;
@@ -287,7 +288,8 @@ internal sealed class SimulatorBallPlacementFixture(
             return;
         }
 
-        var hasScoreIncrease = udp.BlueScore > handledBlueScore || udp.YellowScore > handledYellowScore;
+        var hasScoreIncrease = autoCenterAfterGoalEnabled &&
+            (udp.BlueScore > handledBlueScore || udp.YellowScore > handledYellowScore);
         var isOfficialPlacement = TryGetPlacementTeam(udp.Command, out var placementTeam);
         var isPenaltySetup = TryGetPenaltyTeam(udp.NextCommand, out var penaltyTeam) &&
             udp.Command == Referee.Types.Command.Stop &&

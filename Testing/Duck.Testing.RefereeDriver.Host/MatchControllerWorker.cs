@@ -302,6 +302,7 @@ internal sealed class MatchControllerWorker(
     private readonly TimeSpan maximumMatchDuration = ReadDuration(configuration["MatchController:MaximumDuration"]);
     private readonly string resultPath = ReadResultPath(configuration["MatchController:ResultPath"]);
     private readonly bool requireInPlayProgress = configuration.GetValue<bool>("MatchController:RequireInPlayProgress");
+    private readonly bool autoCenterAfterGoalEnabled = configuration.GetValue<bool>("MatchController:AutoCenterAfterGoalEnabled");
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -357,7 +358,8 @@ internal sealed class MatchControllerWorker(
                         initialStopSnapshot = stopSnapshot;
                         WriteTransition("initial_stop_observed", stopSnapshot);
                         ballPlacementFixture = new(
-                            driver, readinessProbe, simulatorBallControl, initialSimulator, stopSnapshot);
+                            driver, readinessProbe, simulatorBallControl, initialSimulator, stopSnapshot,
+                            autoCenterAfterGoalEnabled);
                         ballPlacementEvents = ballPlacementFixture.Events;
                         await ballPlacementFixture.SendInitialOwnHalfSetupAsync(token).ConfigureAwait(false);
                     }).ConfigureAwait(false);

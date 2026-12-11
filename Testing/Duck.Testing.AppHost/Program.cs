@@ -1196,6 +1196,7 @@ if (testingMode == "match")
         .WithEnvironment("MatchController__ReadinessTimeout", builder.Configuration["MatchController:ReadinessTimeout"] ?? "00:02:00")
         .WithEnvironment("MatchController__RequireInPlayProgress",
             builder.Configuration["MatchController:RequireInPlayProgress"] ?? "false")
+        .WithEnvironment("MatchController__AutoCenterAfterGoalEnabled", standardWindowsMatch ? "true" : "false")
         .WithBindMount(resultDirectory, "/match-results", isReadOnly: false)
         .WithContainerRuntimeArgs(
             "--label", $"{DockerContainerSpec.OwnerLabel}={DockerContainerSpec.OwnerValue}",
