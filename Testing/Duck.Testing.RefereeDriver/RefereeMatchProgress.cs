@@ -39,16 +39,18 @@ internal sealed class RefereeMatchProgress
 
         RecordInitialKickoff(verifiedRunning.Udp);
         if (InitialKickoff is not null)
-            Observe(verifiedRunning);
+            Observe(verifiedRunning, kickoff: null, useUdpClock: true);
     }
 
     // Windows calls this during its initial kickoff window before enabling auto-continue.
     internal void Observe(RefereeLifecycleObservation observation) => Observe(observation, kickoff: null);
 
-    internal string? ObserveAfterKickoff(RefereeLifecycleObservation observation, bool allowNormalMatchRestarts = false) =>
-        InitialKickoff is { } kickoff ? Observe(observation, kickoff, allowNormalMatchRestarts) : "initial_kickoff_missing";
+    internal string? ObserveAfterKickoff(RefereeLifecycleObservation observation, bool allowNormalMatchRestarts = false,
+        bool useUdpClock = false) =>
+        InitialKickoff is { } kickoff ? Observe(observation, kickoff, allowNormalMatchRestarts, useUdpClock) : "initial_kickoff_missing";
 
-    private string? Observe(RefereeLifecycleObservation observation, RefereeInitialKickoff? kickoff, bool allowNormalMatchRestarts = false)
+    private string? Observe(RefereeLifecycleObservation observation, RefereeInitialKickoff? kickoff,
+        bool allowNormalMatchRestarts = false, bool useUdpClock = false)
     {
         if (Evidence is not null)
             return null;
@@ -69,7 +71,14 @@ internal sealed class RefereeMatchProgress
         if (!matchingCommand)
             return "command_not_eligible_or_mismatched";
 
-        if (observation.ApiStageTimeLeft is not { } timeLeft || timeLeft <= TimeSpan.Zero)
+        var remaining = observation.ApiStageTimeLeft;
+        if (useUdpClock)
+        {
+            // The GC API clock is rounded to seconds. The matched referee packet retains microseconds.
+            remaining = observation.Udp.StageTimeLeftMicroseconds is > 0 and <= long.MaxValue / 10 and var microseconds
+                ? TimeSpan.FromTicks(microseconds * 10) : null;
+        }
+        if (remaining is not { } timeLeft || timeLeft <= TimeSpan.Zero)
             return "clock_missing_or_nonpositive";
 
         if (observation.Udp.PacketTimestamp is not { } packetTimestamp ||

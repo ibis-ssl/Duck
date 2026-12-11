@@ -85,7 +85,8 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
         var gameEvent = referee.GameEvents[index];
         var byTeam = gameEvent switch
         {
-            { BallLeftFieldTouchLine: { } touchLine } => touchLine.ByTeam,
+            { BallLeftFieldTouchLine: { } touchLine }
+                when !gameEvent.HasType || gameEvent.Type == GameEvent.Types.Type.BallLeftFieldTouchLine => touchLine.ByTeam,
             { HasType: true, Type: GameEvent.Types.Type.AttackerDoubleTouchedBall,
                 AttackerDoubleTouchedBall: { Location: { HasX: true, HasY: true } location } doubleTouch }
                 when float.IsFinite(location.X) && float.IsFinite(location.Y) => doubleTouch.ByTeam,

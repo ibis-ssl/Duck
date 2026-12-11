@@ -15,6 +15,8 @@ public sealed class WindowsDevelopmentMatchTests
 {
     [Theory]
     [InlineData("official", true)]
+    [InlineData("same_episode_new_udp", true)]
+    [InlineData("mismatched_touch_line_type", false)]
     [InlineData("double_touch", true)]
     [InlineData("double_touch_send_failure", true)]
     [InlineData("double_touch_wrong_position", false)]
@@ -50,13 +52,13 @@ public sealed class WindowsDevelopmentMatchTests
         var current = new GameControllerContinuationState("BallPlacement", "BallPlacement", half, null, [],
             "DIRECT", "YELLOW", 0, 0, 1, 2);
         if (scenario is "interference_appended" or "earlier_episode_with_interference" or
-            "too_fast_in_stop_appended" or "earlier_episode_with_too_fast_in_stop")
+            "too_fast_in_stop_appended" or "earlier_episode_with_too_fast_in_stop" or "mismatched_touch_line_type")
         {
             var referee = new Referee { Command = udp.Command, NextCommand = udp.NextCommand!.Value };
-            referee.GameEvents.Add(new GameEvent
-            {
-                Id = "out-1", BallLeftFieldTouchLine = new() { ByTeam = Team.Blue },
-            });
+            var touchLine = new GameEvent { Id = "out-1", BallLeftFieldTouchLine = new() { ByTeam = Team.Blue } };
+            if (scenario == "mismatched_touch_line_type")
+                touchLine.Type = GameEvent.Types.Type.PlacementFailed;
+            referee.GameEvents.Add(touchLine);
             if (scenario == "earlier_episode_with_interference")
                 referee.GameEvents.Add(new GameEvent { PlacementSucceeded = new() { ByTeam = Team.Yellow } });
             if (scenario == "earlier_episode_with_too_fast_in_stop")
@@ -127,10 +129,22 @@ public sealed class WindowsDevelopmentMatchTests
             await Assert.ThrowsAsync<InvalidOperationException>(() => placement.ObserveAsync(sample, CancellationToken.None));
         else
             await placement.ObserveAsync(sample, CancellationToken.None);
-        await placement.ObserveAsync(sample with
+        if (scenario == "same_episode_new_udp")
         {
-            RequestSequence = 2, Udp = udp with { PacketTimestamp = 220, CommandCounter = 4 },
-        }, CancellationToken.None);
+            // The second observation could send again if episode deduplication were absent.
+            latest = sample with { RequestSequence = 4, Udp = udp with { PacketTimestamp = 225 } };
+            await placement.ObserveAsync(sample with
+            {
+                RequestSequence = 3, Udp = udp with { PacketTimestamp = 220 },
+            }, CancellationToken.None);
+        }
+        else
+        {
+            await placement.ObserveAsync(sample with
+            {
+                RequestSequence = 2, Udp = udp with { PacketTimestamp = 220, CommandCounter = 4 },
+            }, CancellationToken.None);
+        }
 
         if (!expected)
         {
@@ -464,6 +478,7 @@ public sealed class WindowsDevelopmentMatchTests
     [Theory]
     [InlineData("fresh_decrease", true)]
     [InlineData("no_initial_clock", false)]
+    [InlineData("no_later_clock", false)]
     [InlineData("older_packet", false)]
     [InlineData("same_packet", false)]
     [InlineData("same_clock", false)]
@@ -475,7 +490,7 @@ public sealed class WindowsDevelopmentMatchTests
         var progress = new RefereeMatchProgress();
         var running = WindowsRunningSample(200, 2, 45, Referee.Types.Command.NormalStart);
         if (scenario == "no_initial_clock")
-            running = running with { ApiStageTimeLeft = null, ApiSnapshot = running.ApiSnapshot! with { StageTimeLeft = null } };
+            running = running with { Udp = running.Udp with { StageTimeLeftMicroseconds = null } };
 
         progress.RecordInitialRunning(running);
         Assert.Null(progress.Evidence);
@@ -484,6 +499,8 @@ public sealed class WindowsDevelopmentMatchTests
         var later = scenario == "new_command"
             ? WindowsRunningSample(packet, 3, 44, Referee.Types.Command.DirectFreeBlue)
             : WindowsRunningSample(packet, 2, scenario == "same_clock" ? 45 : 44, Referee.Types.Command.NormalStart);
+        if (scenario == "no_later_clock")
+            later = later with { Udp = later.Udp with { StageTimeLeftMicroseconds = null } };
         if (scenario == "new_half")
             later = later with
             {
@@ -508,6 +525,21 @@ public sealed class WindowsDevelopmentMatchTests
         }
     }
 
+    [Fact]
+    public void OneSecondHalfUsesRefereeClockWhenTheMatchedApiClockDoesNotChange()
+    {
+        var diagnostics = new WindowsMatchStartDiagnostics();
+        var progress = new RefereeMatchProgress();
+        var kickoff = WindowsRunningSample(200, 2, 1, Referee.Types.Command.NormalStart);
+        var later = WindowsRunningSample(210, 2, 1, Referee.Types.Command.NormalStart);
+        later = later with { Udp = later.Udp with { StageTimeLeftMicroseconds = 835_125 } };
+
+        progress.RecordInitialRunning(kickoff);
+        Assert.True(WindowsDevelopmentMatch.ObserveContinuedClock(kickoff.Udp, progress, later, diagnostics));
+        Assert.Equal(TimeSpan.FromSeconds(1), progress.Evidence!.First.StageTimeLeft);
+        Assert.Equal(TimeSpan.FromMicroseconds(835_125), progress.Evidence.Later.StageTimeLeft);
+    }
+
     internal static RefereeLifecycleObservation WindowsRunningSample(ulong packet, uint counter, int seconds,
         Referee.Types.Command command)
     {
@@ -525,7 +557,7 @@ public sealed class WindowsDevelopmentMatchTests
         return sample with
         {
             Udp = sample.Udp with { Command = command, CommandCounter = counter, SourceIdentifier = "gc",
-                BlueTeamName = "Blue", YellowTeamName = "Yellow" },
+                BlueTeamName = "Blue", YellowTeamName = "Yellow", StageTimeLeftMicroseconds = seconds * 1_000_000L },
             ApiCommand = kind.ToString(),
             ApiSnapshot = api,
         };

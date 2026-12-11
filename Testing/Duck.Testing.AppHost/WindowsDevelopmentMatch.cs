@@ -379,7 +379,7 @@ internal sealed class WindowsDevelopmentMatch(
             !GameControllerStateMapping.MatchesUdpCommand(api, udp))
             return false;
 
-        progress.ObserveAfterKickoff(sample, allowNormalMatchRestarts: true);
+        progress.ObserveAfterKickoff(sample, allowNormalMatchRestarts: true, useUdpClock: true);
         diagnostics.RecordClockSample(sample, progress.Evidence is not null, withinDeadline: true);
         return progress.Evidence is not null;
     }
