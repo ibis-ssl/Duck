@@ -24,12 +24,18 @@ public sealed class WindowsMatchMcapArchiveTests
             ]);
             File.WriteAllText(Path.Combine(d, "ssl-game-controller.yaml"), "game:\n  normal:\n    half-duration: 45s\n    half-time-duration: 2s\n");
             File.WriteAllText(Path.Combine(d, "ibis-vision-viewer.json"), """{"autoBallPlacementEnabled":false,"autoCenterAfterGoalEnabled":false}""");
+            var sendCompletedAt = DateTimeOffset.Parse("2026-12-12T00:00:01.999Z");
+            var archiveEvidence = new WindowsMatchMcapArchiveEvidence();
+            archiveEvidence.RecordPlacementSend(new WindowsMatchPlacementSendRecord(
+                "out-4", 4, "BLUE", 1.25e-7, -2.5e-8, "local_send_completed", sendCompletedAt, 12, 0));
+            archiveEvidence.RecordPlacementSend(new WindowsMatchPlacementSendRecord(
+                "out-5", 5, "YELLOW", 4e-7, -8e-7, "local_send_completed", null, null, 0));
             var appHostLog = Path.Combine(d, "apphost-test.stdout-stderr.log");
             using (var log = new StreamWriter(new FileStream(appHostLog, FileMode.CreateNew, FileAccess.Write, FileShare.Read)))
             {
-                log.WriteLine("WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND counter=4 team=BLUE x_m=1 y_m=-2 send_returned_at_utc=2026-12-12T00:00:01Z result=local_send_completed");
-                log.Flush();
-                WindowsMatchMcapArchive.Write(d, file, mcap);
+                // The final send line is still buffered by the launcher at AppHost shutdown.
+                log.Write("WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND counter=4 team=BLUE x_m=1.25E-07");
+                WindowsMatchMcapArchive.Write(d, file, mcap, archiveEvidence);
             }
             var bytes = File.ReadAllBytes(mcap);
             Assert.Equal(new byte[] { 0x89, 77, 67, 65, 80, 48, 13, 10 }, bytes[..8]);
@@ -38,7 +44,7 @@ public sealed class WindowsMatchMcapArchiveTests
             using var reader = new BinaryReader(stream);
             stream.Position = 8;
             var attachments = new Dictionary<string, byte[]>();
-            List<ushort> messages = [];
+            List<(ushort Channel, ulong LogTime, byte[] Payload)> messages = [];
             while (stream.Position < bytes.Length - 8)
             {
                 var opcode = reader.ReadByte();
@@ -51,7 +57,15 @@ public sealed class WindowsMatchMcapArchiveTests
                     _ = ReadText(reader);
                     attachments[name] = reader.ReadBytes((int)reader.ReadUInt64());
                 }
-                if (opcode == 5) messages.Add(reader.ReadUInt16());
+                if (opcode == 5)
+                {
+                    var channel = reader.ReadUInt16();
+                    _ = reader.ReadUInt32();
+                    var logTime = reader.ReadUInt64();
+                    _ = reader.ReadUInt64();
+                    var payload = reader.ReadBytes(checked((int)length - 22));
+                    messages.Add((channel, logTime, payload));
+                }
                 stream.Position = next;
             }
             using var settings = JsonDocument.Parse(attachments["match-settings.json"]);
@@ -59,12 +73,41 @@ public sealed class WindowsMatchMcapArchiveTests
             Assert.Equal(2, settings.RootElement.GetProperty("halftime_seconds").GetInt32());
             Assert.False(settings.RootElement.GetProperty("viewer_auto_placement").GetBoolean());
             Assert.Contains("half-duration: 45s", Encoding.UTF8.GetString(attachments["ssl-game-controller.yaml"]));
-            Assert.Contains((ushort)4, messages); // TIGERs.
-            Assert.Contains((ushort)6, messages); // Referee.
-            Assert.Contains((ushort)8, messages); // Placement send while launcher holds the file.
-            Assert.Equal("send_observed",settings.RootElement.GetProperty("duck_placement").GetString());
+            Assert.Contains(messages, message => message.Channel == 4); // TIGERs.
+            Assert.Contains(messages, message => message.Channel == 6); // Referee.
+            var placement = Assert.Single(messages.Where(message => message.Channel == 8));
+            Assert.Equal(McapTimestamp(sendCompletedAt), placement.LogTime);
+            using var placementPayload = JsonDocument.Parse(placement.Payload);
+            var placementJson = placementPayload.RootElement;
+            Assert.Equal("PLACEMENT_SEND", placementJson.GetProperty("event").GetString());
+            Assert.Equal(4u, placementJson.GetProperty("counter").GetUInt32());
+            Assert.Equal("BLUE", placementJson.GetProperty("team").GetString());
+            Assert.Equal("local_send_completed", placementJson.GetProperty("result").GetString());
+            Assert.Equal(sendCompletedAt, placementJson.GetProperty("send_completed_at_utc").GetDateTimeOffset());
+            Assert.Equal("unconfirmed", placementJson.GetProperty("effect").GetString());
+            Assert.Equal(1.25e-7, placementJson.GetProperty("designated_xy_m")[0].GetDouble());
+            Assert.Equal(-2.5e-8, placementJson.GetProperty("designated_xy_m")[1].GetDouble());
+
+            var missingTime = Assert.Single(messages.Where(message =>
+                HasKind(message.Payload, "placement_send_time_unknown")));
+            Assert.Equal(McapTimestamp(DateTimeOffset.Parse("2026-12-12T00:00:02.000Z")), missingTime.LogTime);
+            using var missingTimePayload = JsonDocument.Parse(missingTime.Payload);
+            var missingTimeJson = missingTimePayload.RootElement;
+            Assert.Equal("local_send_completed", missingTimeJson.GetProperty("result").GetString());
+            Assert.Equal(JsonValueKind.Null, missingTimeJson.GetProperty("send_completed_at_utc").ValueKind);
+            Assert.Equal("recording_end_fallback", missingTimeJson.GetProperty("timestamp_basis").GetString());
+            Assert.Equal("unconfirmed", missingTimeJson.GetProperty("effect").GetString());
+            Assert.Equal("send_observed", settings.RootElement.GetProperty("duck_placement").GetString());
         }
         finally { directory.Delete(recursive: true); }
     }
     private static string ReadText(BinaryReader reader) => Encoding.UTF8.GetString(reader.ReadBytes((int)reader.ReadUInt32()));
+    private static ulong McapTimestamp(DateTimeOffset utc) =>
+        checked((ulong)(utc.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks) * 100);
+    private static bool HasKind(byte[] payload, string expected)
+    {
+        if (payload.Length == 0) return false;
+        using var json = JsonDocument.Parse(payload);
+        return json.RootElement.TryGetProperty("kind", out var kind) && kind.GetString() == expected;
+    }
 }

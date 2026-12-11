@@ -752,6 +752,7 @@ const string developmentUdpTransferKey = "Testing:Compose:DevelopmentUdpTransfer
 var useDevelopmentUdpTransfer = IsEnabled(builder.Configuration[developmentUdpTransferKey]);
 var windowsMatchDirectory = builder.Configuration["Testing:WindowsMatch:ResultDirectory"];
 var windowsMatchSourceCommit = builder.Configuration["Testing:WindowsMatch:SourceCommit"];
+var windowsMatchMcapArchiveEvidence = new WindowsMatchMcapArchiveEvidence();
 if (useDevelopmentUdpTransfer &&
     (!hostRuntimeDockerPeripherals || testingMode != "base" ||
      !BaseSimulationResourceRegistration.UsesCm4Simulator(cranePlanner)))
@@ -1110,6 +1111,7 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         builder.Services.AddHostedService(services => new WindowsDevelopmentMatch(
             stack, gameControllerEndpoint, duck.Resource.Name, healthEndpoint,
             windowsMatchDirectory, windowsMatchSourceCommit!, craneTeamName, preflight,
+            windowsMatchMcapArchiveEvidence,
             services.GetRequiredService<ResourceNotificationService>(),
             services.GetRequiredService<IHostApplicationLifetime>(),
             services.GetRequiredService<ILogger<WindowsDevelopmentMatch>>()));
@@ -1413,7 +1415,8 @@ if (windowsMatchDirectory is not null)
         var mcap = Path.Combine(directory, allFeeds ? "match-capture.mcap" : "match-capture.incomplete.mcap");
         try
         {
-            WindowsMatchMcapArchive.Write(windowsMatchDirectory, source, mcap + ".partial");
+            WindowsMatchMcapArchive.Write(windowsMatchDirectory, source, mcap + ".partial",
+                windowsMatchMcapArchiveEvidence);
             File.Move(mcap + ".partial", mcap);
             Console.WriteLine($"Windows match MCAP saved: {Path.GetFileName(mcap)}");
         }

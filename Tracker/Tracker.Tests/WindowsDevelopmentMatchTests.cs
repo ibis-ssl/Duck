@@ -156,6 +156,7 @@ public sealed class WindowsDevelopmentMatchTests
         var dockerExecFails = scenario == "double_touch_docker_exec_failure";
         var sendStartedAtUtc = DateTimeOffset.Parse("2026-12-11T12:00:00.1234567+00:00");
         var sendReturnedAtUtc = DateTimeOffset.Parse("2026-12-11T12:00:00.2234567+00:00");
+        var archiveEvidence = new WindowsMatchMcapArchiveEvidence();
         var sample = new RefereeLifecycleObservation(1, udp, "BallPlacement", "BallPlacement", half, null, api);
         var latest = sample with { RequestSequence = 2, Udp = udp with { PacketTimestamp = 215 } };
         var verified = false;
@@ -198,7 +199,7 @@ public sealed class WindowsDevelopmentMatchTests
                     });
                 return Task.FromResult(new SimulatorControlSendEvidence(
                     "local_send_completed", sendStartedAtUtc, sendReturnedAtUtc, payload.Length, null));
-            }, "run-test", logger);
+            }, "run-test", logger, archiveEvidence);
         if (sendFails)
             await Assert.ThrowsAsync<SocketException>(() => placement.ObserveAsync(sample, CancellationToken.None));
         else if (dockerExecFails)
@@ -226,6 +227,7 @@ public sealed class WindowsDevelopmentMatchTests
         {
             Assert.Empty(sent);
             Assert.Empty(logger.Entries);
+            Assert.Empty(archiveEvidence.OfficialPlacementSends);
             return;
         }
 
@@ -247,6 +249,14 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(expectedPosition, (command.Control.TeleportBall.X, command.Control.TeleportBall.Y));
         Assert.Equal(0, command.Control.TeleportBall.Vx);
         Assert.Equal(0, command.Control.TeleportBall.Vy);
+        var recorded = Assert.Single(archiveEvidence.OfficialPlacementSends);
+        Assert.Equal(udp.OfficialPlacementEventId, recorded.Episode);
+        Assert.Equal(3u, recorded.Counter);
+        Assert.Equal(api.PhaseForTeam, recorded.Team);
+        Assert.Equal(expectedPosition.Item1, recorded.XMetres);
+        Assert.Equal(expectedPosition.Item2, recorded.YMetres);
+        Assert.Equal(sendFails || dockerExecFails ? "local_send_not_confirmed" : "local_send_completed", recorded.Result);
+        Assert.Equal(sendFails || dockerExecFails ? null : sendReturnedAtUtc, recorded.SendCompletedAtUtc);
     }
 
     [Fact]

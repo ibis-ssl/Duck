@@ -20,7 +20,8 @@ internal static class WindowsMatchMcapArchive
         ("placement", "", "/match/placement-send"),
     ];
 
-    internal static void Write(string matchDirectory, string capturePath, string outputPath)
+    internal static void Write(
+        string matchDirectory, string capturePath, string outputPath, WindowsMatchMcapArchiveEvidence evidence)
     {
         using var rows = File.ReadLines(capturePath).GetEnumerator();
         if (!rows.MoveNext()) throw new InvalidDataException("試合録画が空です。");
@@ -96,7 +97,7 @@ internal static class WindowsMatchMcapArchive
             else encoder.Message((ushort)(channelIndex + 1), at, Encoding.UTF8.GetBytes(rows.Current));
         }
         if (!finalizedCapture) throw new InvalidDataException("録画停止記録がありません。未確定のMCAPは完成扱いしません。");
-        var settings = ReadSettings(matchDirectory, encoder, last);
+        var settings = ReadSettings(matchDirectory, encoder, last, evidence.OfficialPlacementSends);
         if (settings.Count > 0)
             encoder.Attachment("match-settings.json", "application/json", last, JsonSerializer.SerializeToUtf8Bytes(settings));
         foreach (var (name, mime) in new[]
@@ -116,7 +117,11 @@ internal static class WindowsMatchMcapArchive
         dst.BaseStream.Flush();
     }
 
-    private static Dictionary<string, object> ReadSettings(string dir, Encoder encoder, DateTimeOffset recordedThrough)
+    private static Dictionary<string, object> ReadSettings(
+        string dir,
+        Encoder encoder,
+        DateTimeOffset recordedThrough,
+        IReadOnlyList<WindowsMatchPlacementSendRecord> placementSends)
     {
         var values = new Dictionary<string, object>(StringComparer.Ordinal);
         var gc = Path.Combine(dir, "ssl-game-controller.yaml");
@@ -139,54 +144,48 @@ internal static class WindowsMatchMcapArchive
                 if (json.RootElement.TryGetProperty(k, out var flag) && flag.ValueKind is JsonValueKind.True or JsonValueKind.False)
                     values[output] = flag.GetBoolean();
         }
-        var logs = Directory.EnumerateFiles(dir, "apphost-*.stdout-stderr.log").ToArray();
-        if (logs.Length > 0)
+        if (placementSends.Count > 0)
         {
             var sent = false;
             var timed = false;
-            foreach (var line in logs.SelectMany(ReadLiveLog))
+            foreach (var send in placementSends)
             {
-                if (!line.Contains("WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND", StringComparison.Ordinal) ||
-                    !line.Contains("result=local_send_completed", StringComparison.Ordinal)) continue;
-                sent = true;
-                var m = Regex.Match(line, @"counter=(\d+) team=(BLUE|YELLOW) x_m=([-\d.]+) y_m=([-\d.]+).*send_returned_at_utc=(\S+)");
-                if (m.Success && DateTimeOffset.TryParse(m.Groups[5].Value, out var time) &&
-                    double.TryParse(m.Groups[3].Value, System.Globalization.CultureInfo.InvariantCulture, out var x) &&
-                    double.TryParse(m.Groups[4].Value, System.Globalization.CultureInfo.InvariantCulture, out var y))
+                if (send.Result == "local_send_completed") sent = true;
+                if (send.Result == "local_send_completed" && send.SendCompletedAtUtc is { } time)
                 {
                     timed = true;
                     encoder.Message(8, time, JsonSerializer.SerializeToUtf8Bytes(new
                     {
-                        kind = "gc_event", @event = "PLACEMENT_SEND", team = m.Groups[2].Value,
-                        designated_xy_m = new[] { x, y }, label = $"Duckの配置送信 #{m.Groups[1].Value}。適用結果ではありません。"
+                        kind = "gc_event", @event = "PLACEMENT_SEND", episode = send.Episode,
+                        counter = send.Counter, team = send.Team,
+                        designated_xy_m = new[] { send.XMetres, send.YMetres },
+                        result = send.Result, send_completed_at_utc = time,
+                        sent_bytes = send.SentBytes, docker_exit_code = send.DockerExitCode,
+                        effect = "unconfirmed", label = $"Duckの配置送信 #{send.Counter}。適用結果ではありません。"
                     }));
                 }
                 else
                 {
-                    var counter = Regex.Match(line, @"counter=(\d+) team=(BLUE|YELLOW)");
                     encoder.Message(7, recordedThrough, JsonSerializer.SerializeToUtf8Bytes(new
                     {
-                        kind = "placement_send_time_unknown",
-                        counter = counter.Success ? counter.Groups[1].Value : null,
-                        team = counter.Success ? counter.Groups[2].Value : null,
-                        label = "配置送信の完了報告あり。送信時刻は記録されていません。このレコードの時刻は録画末尾の時刻です。"
+                        kind = send.Result == "local_send_completed" ? "placement_send_time_unknown" : "placement_send_unconfirmed",
+                        episode = send.Episode, counter = send.Counter, team = send.Team,
+                        designated_xy_m = new[] { send.XMetres, send.YMetres },
+                        result = send.Result, send_completed_at_utc = (DateTimeOffset?)null,
+                        sent_bytes = send.SentBytes, docker_exit_code = send.DockerExitCode,
+                        timestamp_basis = "recording_end_fallback", effect = "unconfirmed",
+                        label = send.Result == "local_send_completed"
+                            ? "送信完了は報告されていますが、送信時刻は記録されていません。このレコードのMCAP時刻は録画末尾であり、審判への適用結果ではありません。"
+                            : "配置送信の結果は確認できません。このレコードのMCAP時刻は録画末尾であり、審判への適用結果ではありません。"
                     }));
                 }
             }
-            values["duck_placement"] = timed ? "send_observed" : sent ? "send_reported_time_unknown" : "not_observed";
+            values["duck_placement"] = timed ? "send_observed" : sent ? "send_reported_time_unknown" : "send_not_confirmed";
         }
-        if (values.Count > 0) values["source"] = "同一試走の実効設定と配置指令ログ";
+        if (values.Count > 0) values["source"] = "同一試走の実効設定とAppHost構造化配置記録";
         return values;
     }
 
-    private static IEnumerable<string> ReadLiveLog(string path)
-    {
-        // The launcher is still writing to this file until AppHost exits.
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-        using var reader = new StreamReader(stream);
-        while (reader.ReadLine() is { } line)
-            yield return line;
-    }
     private static void Text(BinaryWriter b, string text)
     {
         var bytes = Encoding.UTF8.GetBytes(text);
@@ -220,5 +219,32 @@ internal static class WindowsMatchMcapArchive
                 Text(b, name); Text(b, type);
                 b.Write((ulong)payload.Length); b.Write(payload); b.Write(0u);
             });
+    }
+}
+
+internal sealed record WindowsMatchPlacementSendRecord(
+    string Episode,
+    uint Counter,
+    string Team,
+    double XMetres,
+    double YMetres,
+    string Result,
+    DateTimeOffset? SendCompletedAtUtc,
+    int? SentBytes,
+    int? DockerExitCode);
+
+internal sealed class WindowsMatchMcapArchiveEvidence
+{
+    private readonly object sync = new();
+    private readonly List<WindowsMatchPlacementSendRecord> placementSends = [];
+
+    internal void RecordPlacementSend(WindowsMatchPlacementSendRecord record)
+    {
+        lock (sync) placementSends.Add(record);
+    }
+
+    internal IReadOnlyList<WindowsMatchPlacementSendRecord> OfficialPlacementSends
+    {
+        get { lock (sync) return placementSends.ToArray(); }
     }
 }
