@@ -265,3 +265,9 @@ bash scripts/prepare-cm4-transport.sh Testing/Duck.Testing.AppHost/obj/Debug/net
 ```
 
 生成された `cm4-transport-control` と `cm4-transport-control.sha256` を一組として扱います。CI の同じソースに対する成果物にもこの2ファイルが含まれます。Windows では正規 CI の成果物とマニフェストを照合してから、この2ファイルだけを対応する中間出力先へ配置し、AppHost を再構築します。Release の場合は中間出力先も Release とします。異なるソースやハッシュの不一致、欠落、Linux x64 の静的実行形式でない場合は起動前に停止します。自動ダウンロードはしません。コンパイラーも正規成果物もない場合は準備できないため、起動を続けません。既存の #158 の Proto 準備とは別です。通常の補助プログラムなしの構成には適用しません。
+
+## Windows 開発用試合の自動録画
+
+標準の `--play-match` は、Visionの受信データ、Duck・TIGERs・ER-ForceのTracker出力、審判指令を、試走の `recording/match-capture.jsonl` に同じUTC時刻で記録します。フィルターは録画に影響しません。あらかじめWindows側で記録を有効にする必要はありません。
+
+5系統のいずれかが未受信、録画が異常終了、またはファイルの書き込みが失敗した場合は完成ファイルにせず、残った `match-capture.jsonl.partial` と転送サービスのログから確認します。録画の成否と試合の完走は別です。Windows開発用試合の検証ログであり、RuntimeHostの既存MCAPは置き換えません。

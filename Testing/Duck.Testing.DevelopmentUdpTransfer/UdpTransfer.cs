@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using System.Net.Sockets;
 
 namespace Duck.Testing.DevelopmentUdpTransfer;
@@ -8,6 +8,9 @@ public static class UdpTransfer
 {
     /// <summary>Windows ホストへ Vision パケットを転送するために使用する UDP ポートです。</summary>
     public const int WindowsVisionTransportPort = 39109;
+
+    /// <summary>Windows開発試合の録画ディレクトリ変数名。</summary>
+    public const string WindowsMatchRecordingDirectoryVariable = "DUCK_WINDOWS_MATCH_RECORDING_DIRECTORY";
     /// <summary>Linux コンテナーから Tracker パケットを受け取る UDP ポートです。</summary>
     public const int LinuxTrackerTransportPort = 39111;
     /// <summary>標準の Vision マルチキャスト送信先です。</summary>

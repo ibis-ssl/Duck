@@ -535,7 +535,7 @@ public sealed class WindowsDevelopmentMatchTests
             var transferBase = FixedMatchDocker.FixedImages.Single(image => image.Service == "transfer-base");
             await File.WriteAllTextAsync(Path.Combine(dockerfileDirectory, "Dockerfile"),
                 $"FROM {transferBase.Reference}\nWORKDIR /app\n" +
-                "COPY Duck.Testing.DevelopmentUdpTransfer.dll Duck.Testing.DevelopmentUdpTransfer.deps.json Duck.Testing.DevelopmentUdpTransfer.runtimeconfig.json ./\n" +
+                "COPY Duck.Testing.DevelopmentUdpTransfer.dll Duck.Testing.DevelopmentUdpTransfer.deps.json Duck.Testing.DevelopmentUdpTransfer.runtimeconfig.json SslProto.dll Google.Protobuf.dll ./\n" +
                 "ENTRYPOINT [\"dotnet\", \"Duck.Testing.DevelopmentUdpTransfer.dll\"]\n");
             var builder = DistributedApplication.CreateBuilder([]);
             var stack = new ComposeSimulationStack("image-preflight", Path.Combine(temporary.FullName, "compose.yml"),

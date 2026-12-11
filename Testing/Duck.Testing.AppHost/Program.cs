@@ -1074,8 +1074,16 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
     }
 
     const string endpointName = "tracker-transport";
+    var captureDirectory = windowsMatchDirectory is null ? null : Path.Combine(windowsMatchDirectory, "recording");
+    if (captureDirectory is not null)
+        Directory.CreateDirectory(captureDirectory);
     var linuxTransfer = stack.AddService(builder, "development-udp-transfer", "development-udp-transfer",
         image: null,
+        environment: captureDirectory is null ? null : new Dictionary<string, string>
+        {
+            [UdpTransfer.WindowsMatchRecordingDirectoryVariable] = "/recording",
+        },
+        mounts: captureDirectory is null ? null : [new ComposeBindMount(captureDirectory, "/recording", ReadOnly: false)],
         endpoints: [new ComposeServiceEndpoint(endpointName, UdpTransfer.LinuxTrackerTransportPort, ProtocolType.Udp)],
         buildContext: publishDirectory);
     stack.AddPublishedEndpoint(linuxTransfer, endpointName, UdpTransfer.LinuxTrackerTransportPort, ProtocolType.Udp);

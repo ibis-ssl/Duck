@@ -96,8 +96,20 @@ using var trackerInput = new UdpClient(new IPEndPoint(IPAddress.Any, UdpTransfer
 using var trackerOutput = UdpTransfer.SendMulticast(eth0Address);
 var visionDestination = new IPEndPoint(windowsAddress, UdpTransfer.WindowsVisionTransportPort);
 Console.WriteLine($"Listening for Vision on eth0 ({eth0Address}) and Tracker on UDP {UdpTransfer.LinuxTrackerTransportPort}.");
-await UdpTransfer.RunAsync(
-    visionInput, visionOutput, () => visionDestination,
-    trackerInput, trackerOutput, () => UdpTransfer.Tracker,
-    stream => Console.WriteLine($"Sent first {stream} datagram."), stopping.Token);
+var captureDirectory = Environment.GetEnvironmentVariable(WindowsMatchRecording.DirectoryVariable);
+var capture = string.IsNullOrWhiteSpace(captureDirectory)
+    ? Task.CompletedTask
+    : WindowsMatchRecording.CaptureAsync(captureDirectory, eth0Address, stopping.Token);
+try
+{
+    await UdpTransfer.RunAsync(
+        visionInput, visionOutput, () => visionDestination,
+        trackerInput, trackerOutput, () => UdpTransfer.Tracker,
+        stream => Console.WriteLine($"Sent first {stream} datagram."), stopping.Token);
+}
+finally
+{
+    await stopping.CancelAsync();
+    await capture;
+}
 return 0;
