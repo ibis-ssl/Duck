@@ -42,7 +42,7 @@ Windows の Docker Desktop でシミュレーションを起動する場合は�
 ### 関連する下書き
 
 - [PR #220](https://github.com/ibis-ssl/Duck/pull/220) は Windows ホストの Duck から Docker 側の Crane までの通常試合の受け入れ設計です。専用入口 `--play-windows-match` の設計案を扱う統合作業枝向けの下書きです。
-- [PR #224](https://github.com/ibis-ssl/Duck/pull/224) は固定入力の確認から AppHost 起動までの図です。ビルド前の確認とビルド後の照合を示す、統合作業枝向けの下書きです。
+- [PR #224](https://github.com/ibis-ssl/Duck/pull/224) は、Docker 内で RuntimeHost を動かす `--play-docker-match` の承認付き固定入力準備を示す図です。確認から AppHost 起動までを扱う統合作業枝向けの下書きで、Windows 標準試合の `--play-match` は対象外です。
 - [PR #240](https://github.com/ibis-ssl/Duck/pull/240) は `main` 未取り込みの送信診断の参照です。送信結果は `WINDOWS_MATCH_KICKOFF_SEND`、期限後に判明した送信結果は `WINDOWS_MATCH_KICKOFF_LATE_SEND` で読みます。Game Controller の初期応答は制御接続の開始時の応答で、指令ごとの確認応答はありません。審判 UDP は観測結果として読みます。
 - [PR #241](https://github.com/ibis-ssl/Duck/pull/241) は Windows 標準試合の `--play-match` 経路の実装です。実機の受け入れは、同 PR の作業枝と実行に対応する報告で確認します。
 
