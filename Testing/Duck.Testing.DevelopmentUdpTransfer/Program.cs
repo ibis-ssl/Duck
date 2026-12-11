@@ -7,6 +7,27 @@ using Duck.Testing.DevelopmentUdpTransfer;
 if (!OperatingSystem.IsLinux())
     throw new PlatformNotSupportedException("The container entry point requires Linux.");
 
+if (args is [SimulatorControlDatagramSender.EvidenceSendOption, var encodedWithEvidence])
+{
+    byte[] datagram;
+    try { datagram = Convert.FromBase64String(encodedWithEvidence); }
+    catch (FormatException)
+    {
+        Console.Error.WriteLine("Simulator control payload must be base64.");
+        return 2;
+    }
+    if (datagram.Length is 0 or > 65507)
+    {
+        Console.Error.WriteLine("Simulator control payload must be one IPv4 UDP datagram.");
+        return 2;
+    }
+
+    var evidence = await SimulatorControlDatagramSender.SendAsync(
+        datagram, new IPEndPoint(IPAddress.Loopback, 10300));
+    SimulatorControlDatagramSender.WriteEvidenceBestEffort(Console.Out, evidence);
+    return 0;
+}
+
 if (args is ["--send-simulator-control", var encoded])
 {
     byte[] datagram;

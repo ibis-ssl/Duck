@@ -1,9 +1,13 @@
-using System.Text.Json;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
+using System.Text.Json;
 using Aspire.Hosting;
 using Duck.Testing.AppHost;
 using Duck.Testing.Diagnostics;
+using Duck.Testing.DevelopmentUdpTransfer;
 using Duck.Testing.RefereeDriver;
 using Google.Protobuf;
 using Microsoft.Extensions.Logging;
@@ -31,6 +35,7 @@ public sealed class WindowsDevelopmentMatchTests
     [InlineData("mismatched_touch_line_type", false)]
     [InlineData("double_touch", true)]
     [InlineData("double_touch_send_failure", true)]
+    [InlineData("double_touch_docker_exec_failure", true)]
     [InlineData("double_touch_wrong_position", false)]
     [InlineData("interference_appended", true)]
     [InlineData("too_fast_in_stop_appended", true)]
@@ -148,6 +153,9 @@ public sealed class WindowsDevelopmentMatchTests
         var sent = new List<byte[]>();
         var logger = new RecordingLogger<WindowsOfficialOutPlacement>();
         var sendFails = scenario == "double_touch_send_failure";
+        var dockerExecFails = scenario == "double_touch_docker_exec_failure";
+        var sendStartedAtUtc = DateTimeOffset.Parse("2026-12-11T12:00:00.1234567+00:00");
+        var sendReturnedAtUtc = DateTimeOffset.Parse("2026-12-11T12:00:00.2234567+00:00");
         var sample = new RefereeLifecycleObservation(1, udp, "BallPlacement", "BallPlacement", half, null, api);
         var latest = sample with { RequestSequence = 2, Udp = udp with { PacketTimestamp = 215 } };
         var verified = false;
@@ -178,9 +186,22 @@ public sealed class WindowsDevelopmentMatchTests
             {
                 Assert.Equal("owned-transfer", target);
                 sent.Add(payload);
-                return sendFails ? Task.FromException(new InvalidOperationException("transfer failed")) : Task.CompletedTask;
+                if (sendFails)
+                    return Task.FromException<SimulatorControlSendEvidence>(
+                        new SocketException((int)SocketError.MessageSize));
+                if (dockerExecFails)
+                    return Task.FromResult(new SimulatorControlSendEvidence(
+                        "local_send_not_confirmed", null, null, null, null)
+                    {
+                        DockerExitCode = 23,
+                        DockerStandardError = "docker exec failed token=private-value",
+                    });
+                return Task.FromResult(new SimulatorControlSendEvidence(
+                    "local_send_completed", sendStartedAtUtc, sendReturnedAtUtc, payload.Length, null));
             }, "run-test", logger);
         if (sendFails)
+            await Assert.ThrowsAsync<SocketException>(() => placement.ObserveAsync(sample, CancellationToken.None));
+        else if (dockerExecFails)
             await Assert.ThrowsAsync<InvalidOperationException>(() => placement.ObserveAsync(sample, CancellationToken.None));
         else
             await placement.ObserveAsync(sample, CancellationToken.None);
@@ -208,9 +229,6 @@ public sealed class WindowsDevelopmentMatchTests
             return;
         }
 
-        Assert.Equal(
-            $"WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run=run-test episode={udp.OfficialPlacementEventId} counter=3 team={api.PhaseForTeam} result={(sendFails ? "local_send_not_confirmed" : "local_send_completed")}",
-            Assert.Single(logger.Entries));
         var command = SimulatorCommand.Parser.ParseFrom(Assert.Single(sent));
         Assert.Empty(command.Control.TeleportRobot);
         var expectedPosition = scenario switch
@@ -219,9 +237,140 @@ public sealed class WindowsDevelopmentMatchTests
             "goal_line_goal_kick" => (-5f, 4.3f),
             _ => (1f, 2f),
         };
+        Assert.Equal(
+            sendFails || dockerExecFails
+                ? $"WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run=run-test episode={udp.OfficialPlacementEventId} counter=3 team={api.PhaseForTeam} x_m={expectedPosition.Item1} y_m={expectedPosition.Item2} send_started_at_utc=(null) send_returned_at_utc=(null) sent_bytes=(null) docker_exit={(dockerExecFails ? "23" : "(null)")} stderr_present={dockerExecFails} result=local_send_not_confirmed evidence=none effect=unconfirmed"
+                : $"WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run=run-test episode={udp.OfficialPlacementEventId} counter=3 team={api.PhaseForTeam} x_m={expectedPosition.Item1} y_m={expectedPosition.Item2} send_started_at_utc={sendStartedAtUtc:O} send_returned_at_utc={sendReturnedAtUtc:O} sent_bytes={sent[0].Length} docker_exit=(null) stderr_present=False result=local_send_completed evidence=udp_socket_send effect=unconfirmed",
+            Assert.Single(logger.Entries));
+        if (dockerExecFails)
+            Assert.DoesNotContain("private-value", Assert.Single(logger.Entries));
         Assert.Equal(expectedPosition, (command.Control.TeleportBall.X, command.Control.TeleportBall.Y));
         Assert.Equal(0, command.Control.TeleportBall.Vx);
         Assert.Equal(0, command.Control.TeleportBall.Vy);
+    }
+
+    [Fact]
+    public async Task SimulatorControlSendEvidenceBracketsTheDatagramDeliveredToTheSocket()
+    {
+        using var receiver = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var endpoint = (IPEndPoint)receiver.Client.LocalEndPoint!;
+        byte[] payload = [1, 2, 3, 4];
+
+        var sendTask = SimulatorControlDatagramSender.SendAsync(payload, endpoint, timeout.Token);
+        var received = await receiver.ReceiveAsync(timeout.Token);
+        var evidence = await sendTask;
+
+        Assert.Equal("local_send_completed", evidence.Result);
+        Assert.Equal(payload, received.Buffer);
+        Assert.Equal(payload.Length, evidence.SentBytes);
+        Assert.True(evidence.SendStartedAtUtc <= evidence.SendReturnedAtUtc);
+        Assert.Equal(TimeSpan.Zero, evidence.SendStartedAtUtc!.Value.Offset);
+        Assert.Equal(TimeSpan.Zero, evidence.SendReturnedAtUtc!.Value.Offset);
+        Assert.Null(evidence.ErrorType);
+    }
+
+    [Fact]
+    public async Task SimulatorControlDatagramSenderRethrowsSocketSendFailure()
+    {
+        var oversizedDatagram = new byte[65_508];
+
+        await Assert.ThrowsAsync<SocketException>(() => SimulatorControlDatagramSender.SendAsync(
+            oversizedDatagram, new IPEndPoint(IPAddress.Loopback, 10300)));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("{")]
+    public void SuccessfulDockerExitContinuesWithoutUsableOptionalEvidence(string stdout)
+    {
+        var evidence = WindowsDevelopmentMatch.ResolveSimulatorControlSendResult(
+            new ComposeCommandResult(0, stdout, "non-authoritative diagnostic"), 4);
+
+        Assert.Equal("local_send_completed", evidence.Result);
+        Assert.Null(evidence.SendStartedAtUtc);
+        Assert.Null(evidence.SendReturnedAtUtc);
+        Assert.Null(evidence.SentBytes);
+        Assert.Equal(0, evidence.DockerExitCode);
+        Assert.Equal("non-authoritative diagnostic", evidence.DockerStandardError);
+    }
+
+    [Fact]
+    public void SuccessfulDockerExitIgnoresContradictoryOrInvalidEvidence()
+    {
+        var utcStart = DateTimeOffset.Parse("2026-12-11T12:00:00.1234567+00:00");
+        var utcReturn = DateTimeOffset.Parse("2026-12-11T12:00:00.2234567+00:00");
+        var invalid = new[]
+        {
+            new SimulatorControlSendEvidence("local_send_failed", utcStart, utcReturn, null, "SocketException"),
+            new SimulatorControlSendEvidence("local_send_completed", utcStart, utcReturn, 3, null),
+            new SimulatorControlSendEvidence("local_send_completed", utcReturn, utcStart, 4, null),
+            new SimulatorControlSendEvidence("local_send_completed", utcStart.ToOffset(TimeSpan.FromHours(1)), utcReturn.ToOffset(TimeSpan.FromHours(1)), 4, null),
+            new SimulatorControlSendEvidence("local_send_completed", null, utcReturn, 4, null),
+        };
+
+        foreach (var item in invalid)
+        {
+            var stdout = JsonSerializer.Serialize(item, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            var evidence = WindowsDevelopmentMatch.ResolveSimulatorControlSendResult(
+                new ComposeCommandResult(0, stdout, ""), 4);
+
+            Assert.Equal("local_send_completed", evidence.Result);
+            Assert.Null(evidence.SendStartedAtUtc);
+            Assert.Null(evidence.SendReturnedAtUtc);
+            Assert.Null(evidence.SentBytes);
+        }
+    }
+
+    [Fact]
+    public void SuccessfulDockerExitAcceptsEvidenceOnlyForUtcWindowAndExactPayloadSize()
+    {
+        var expected = new SimulatorControlSendEvidence("local_send_completed",
+            DateTimeOffset.Parse("2026-12-11T12:00:00.1234567+00:00"),
+            DateTimeOffset.Parse("2026-12-11T12:00:00.2234567+00:00"), 4, null)
+        {
+            DockerExitCode = 0,
+            DockerStandardError = "",
+        };
+        var stdout = JsonSerializer.Serialize(expected, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
+        var actual = WindowsDevelopmentMatch.ResolveSimulatorControlSendResult(
+            new ComposeCommandResult(0, stdout, ""), 4);
+
+        Assert.Equal(expected, actual);
+    }
+
+    [Theory]
+    [InlineData(23, "")]
+    [InlineData(23, "{")]
+    [InlineData(125, "{\"result\":\"local_send_completed\",\"sendStartedAtUtc\":\"2026-12-11T12:00:00+00:00\",\"sendReturnedAtUtc\":\"2026-12-11T12:00:01+00:00\",\"sentBytes\":4}")]
+    public void FailedDockerExecPreservesActualExitAndStderrWithoutUdpEvidence(int exitCode, string stdout)
+    {
+        var evidence = WindowsDevelopmentMatch.ResolveSimulatorControlSendResult(
+            new ComposeCommandResult(exitCode, stdout, "container disappeared\n"), 4);
+
+        Assert.Equal("local_send_not_confirmed", evidence.Result);
+        Assert.Null(evidence.SendStartedAtUtc);
+        Assert.Null(evidence.SendReturnedAtUtc);
+        Assert.Null(evidence.SentBytes);
+        Assert.Equal(exitCode, evidence.DockerExitCode);
+        Assert.Equal("container disappeared\n", evidence.DockerStandardError);
+        var exception = WindowsDevelopmentMatchInputs.CreateDockerFailureException(
+            "exec", evidence.DockerExitCode!.Value, evidence.DockerStandardError);
+        Assert.Equal($"Docker exec failed ({exitCode}): container disappeared", exception.Message);
+    }
+
+    [Fact]
+    public void EvidenceOutputFailureDoesNotChangeTheCompletedSendResult()
+    {
+        var evidence = new SimulatorControlSendEvidence("local_send_completed",
+            DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, 4, null);
+
+        var exception = Record.Exception(() => SimulatorControlDatagramSender.WriteEvidenceBestEffort(
+            new FailingTextWriter(), evidence));
+
+        Assert.Null(exception);
+        Assert.Equal("local_send_completed", evidence.Result);
     }
 
     [Fact]
@@ -1740,6 +1889,60 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Fact]
+    public void OfficialPlacementUsesItsSeparateEvidenceArgument()
+    {
+        byte[] packet = [9, 8, 7];
+
+        var arguments = WindowsDevelopmentMatch.CreateOfficialPlacementCommand("owned-transfer", packet);
+
+        Assert.Equal(new[]
+        {
+            "exec", "owned-transfer", "dotnet", "/app/Duck.Testing.DevelopmentUdpTransfer.dll",
+            SimulatorControlDatagramSender.EvidenceSendOption, Convert.ToBase64String(packet),
+        }, arguments);
+        Assert.NotEqual("--send-simulator-control", SimulatorControlDatagramSender.EvidenceSendOption);
+    }
+
+    [Fact]
+    public async Task LegacyControlOptionStaysSilentWhileEvidenceOptionWritesPlacementReceipt()
+    {
+        var payload = Convert.ToBase64String(new byte[] { 9, 8, 7 });
+        var assembly = typeof(SimulatorControlDatagramSender).Assembly.Location;
+
+        var legacy = await RunTransferCommandAsync(assembly, "--send-simulator-control", payload);
+        var placement = await RunTransferCommandAsync(assembly,
+            SimulatorControlDatagramSender.EvidenceSendOption, payload);
+
+        Assert.Equal(0, legacy.ExitCode);
+        Assert.Equal("", legacy.StandardOutput);
+        Assert.Equal(0, placement.ExitCode);
+        using var receipt = JsonDocument.Parse(placement.StandardOutput);
+        Assert.Equal("local_send_completed", receipt.RootElement.GetProperty("result").GetString());
+        Assert.Equal(3, receipt.RootElement.GetProperty("sentBytes").GetInt32());
+    }
+
+    private static async Task<(int ExitCode, string StandardOutput, string StandardError)> RunTransferCommandAsync(
+        string assembly, params string[] arguments)
+    {
+        var startInfo = new ProcessStartInfo("dotnet")
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        startInfo.ArgumentList.Add(assembly);
+        foreach (var argument in arguments)
+            startInfo.ArgumentList.Add(argument);
+
+        using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start transfer CLI.");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var standardOutput = process.StandardOutput.ReadToEndAsync(timeout.Token);
+        var standardError = process.StandardError.ReadToEndAsync(timeout.Token);
+        await process.WaitForExitAsync(timeout.Token);
+        return (process.ExitCode, await standardOutput, await standardError);
+    }
+
+    [Fact]
     public void WindowsFixtureReusesShortMatchButSetsTheCurrentTeamAndKickoffTimeout()
     {
         var output = Directory.CreateTempSubdirectory("duck-windows-match-");
@@ -1838,6 +2041,11 @@ public sealed class WindowsDevelopmentMatchTests
 
         public ValueTask<RefereeCommandSnapshot> WaitForChangeAsync(uint? previousCommandCounter,
             CancellationToken cancellationToken) => ValueTask.FromResult(snapshots[Math.Min(index++, snapshots.Length - 1)]);
+    }
+
+    private sealed class FailingTextWriter : StringWriter
+    {
+        public override void WriteLine(string? value) => throw new IOException("stdout is unavailable");
     }
 
     private sealed class ImageInspectionRunner(

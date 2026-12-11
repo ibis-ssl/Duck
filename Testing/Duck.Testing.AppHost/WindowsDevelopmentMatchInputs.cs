@@ -205,9 +205,13 @@ internal static class WindowsDevelopmentMatchInputs
         var result = await runner.RunAsync(stack.DockerExecutable,
             ["--context", stack.DockerContextName!, .. arguments], cancellationToken).ConfigureAwait(false);
         if (result.ExitCode != 0)
-            throw new InvalidOperationException($"Docker {arguments[0]} failed ({result.ExitCode}): {result.StandardError.Trim()}");
+            throw CreateDockerFailureException(arguments[0], result.ExitCode, result.StandardError);
         return result.StandardOutput.Trim();
     }
+
+    internal static InvalidOperationException CreateDockerFailureException(
+        string commandName, int exitCode, string standardError) =>
+        new($"Docker {commandName} failed ({exitCode}): {standardError.Trim()}");
 }
 
 internal sealed record WindowsMatchPreflight(string DockerContext, string EngineId, string EngineVersion, string EngineOperatingSystem,

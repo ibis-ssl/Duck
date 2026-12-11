@@ -670,10 +670,61 @@ internal sealed class WindowsDevelopmentMatch(
         return transferId!;
     }
 
-    private Task SendOfficialPlacementAsync(string transferId, byte[] datagram, CancellationToken token) =>
-        WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
-            ["exec", transferId, "dotnet", "/app/Duck.Testing.DevelopmentUdpTransfer.dll",
-                "--send-simulator-control", Convert.ToBase64String(datagram)], token);
+    private async Task<SimulatorControlSendEvidence> SendOfficialPlacementAsync(
+        string transferId, byte[] datagram, CancellationToken token)
+    {
+        var command = CreateOfficialPlacementCommand(transferId, datagram);
+        var result = await runner.RunAsync(stack.DockerExecutable,
+            ["--context", stack.DockerContextName!, .. command], token).ConfigureAwait(false);
+        return ResolveSimulatorControlSendResult(result, datagram.Length);
+    }
+
+    internal static string[] CreateOfficialPlacementCommand(string transferId, byte[] datagram) =>
+        ["exec", transferId, "dotnet", "/app/Duck.Testing.DevelopmentUdpTransfer.dll",
+            SimulatorControlDatagramSender.EvidenceSendOption, Convert.ToBase64String(datagram)];
+
+    internal static SimulatorControlSendEvidence ResolveSimulatorControlSendResult(
+        ComposeCommandResult result, int expectedPayloadBytes)
+    {
+        SimulatorControlSendEvidence? evidence = null;
+        if (result.ExitCode == 0 && !string.IsNullOrWhiteSpace(result.StandardOutput))
+        {
+            try
+            {
+                evidence = JsonSerializer.Deserialize<SimulatorControlSendEvidence>(result.StandardOutput,
+                    JsonOptions);
+            }
+            catch (JsonException)
+            {
+                // The process exit status remains authoritative for match behavior.
+            }
+        }
+
+        var hasUdpEvidence = result.ExitCode == 0 &&
+            IsValidSimulatorControlSendEvidence(evidence, expectedPayloadBytes);
+        return new SimulatorControlSendEvidence(
+            result.ExitCode == 0 ? "local_send_completed" : "local_send_not_confirmed",
+            hasUdpEvidence ? evidence!.SendStartedAtUtc : null,
+            hasUdpEvidence ? evidence!.SendReturnedAtUtc : null,
+            hasUdpEvidence ? evidence!.SentBytes : null,
+            hasUdpEvidence ? evidence!.ErrorType : null)
+        {
+            DockerExitCode = result.ExitCode,
+            DockerStandardError = result.StandardError,
+        };
+    }
+
+    private static bool IsValidSimulatorControlSendEvidence(
+        SimulatorControlSendEvidence? evidence, int expectedPayloadBytes)
+    {
+        if (evidence is null || evidence.Result != "local_send_completed" ||
+            evidence.SendStartedAtUtc is not { Offset: var startOffset } startedAt || startOffset != TimeSpan.Zero ||
+            evidence.SendReturnedAtUtc is not { Offset: var returnedOffset } returnedAt || returnedOffset != TimeSpan.Zero ||
+            startedAt == default || returnedAt == default || startedAt > returnedAt)
+            return false;
+
+        return evidence.SentBytes == expectedPayloadBytes && evidence.ErrorType is null;
+    }
 
     private async Task VerifyRunningImagesAsync(List<WindowsMatchRunningImageEvidence> evidence, CancellationToken token)
     {
@@ -1397,7 +1448,7 @@ internal sealed class WindowsOfficialOutPlacement(
     Func<CancellationToken, Task<string>> verifyTarget,
     Func<CancellationToken, Task<GameControllerContinuationState?>> readCurrentState,
     Func<long, CancellationToken, Task<RefereeLifecycleObservation>> readLatestObservation,
-    Func<string, byte[], CancellationToken, Task> send,
+    Func<string, byte[], CancellationToken, Task<SimulatorControlSendEvidence>> send,
     string runId,
     ILogger logger)
 {
@@ -1458,17 +1509,28 @@ internal sealed class WindowsOfficialOutPlacement(
         if (refresh.IsCancellationRequested || !dispatched.Add(eventId))
             return;
 
+        SimulatorControlSendEvidence? sendEvidence = null;
         var result = "local_send_not_confirmed";
+        var evidenceSource = "none";
         try
         {
-            await send(transferId, OfficialBallPlacement.CreateBallPlacementCommand(x, y), token);
-            result = "local_send_completed";
+            sendEvidence = await send(transferId, OfficialBallPlacement.CreateBallPlacementCommand(x, y), token);
+            result = sendEvidence.Result;
+            if (sendEvidence.SendStartedAtUtc is not null && sendEvidence.SendReturnedAtUtc is not null &&
+                sendEvidence.SentBytes is not null)
+                evidenceSource = "udp_socket_send";
+            if (result != "local_send_completed")
+                throw WindowsDevelopmentMatchInputs.CreateDockerFailureException("exec",
+                    sendEvidence.DockerExitCode ?? 1, sendEvidence.DockerStandardError ?? "");
         }
         finally
         {
             WindowsDevelopmentMatch.TryLog(() => logger.LogInformation(
-                "WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run={RunId} episode={Episode} counter={Counter} team={Team} result={Result}",
-                runId, eventId, freshUdp.CommandCounter, placementTeam, result));
+                "WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run={RunId} episode={Episode} counter={Counter} team={Team} x_m={X} y_m={Y} send_started_at_utc={SendStartedAtUtc:O} send_returned_at_utc={SendReturnedAtUtc:O} sent_bytes={SentBytes} docker_exit={DockerExitCode} stderr_present={StderrPresent} result={Result} evidence={EvidenceSource} effect=unconfirmed",
+                runId, eventId, freshUdp.CommandCounter, placementTeam, x, y,
+                sendEvidence?.SendStartedAtUtc, sendEvidence?.SendReturnedAtUtc,
+                sendEvidence?.SentBytes, sendEvidence?.DockerExitCode,
+                !string.IsNullOrWhiteSpace(sendEvidence?.DockerStandardError), result, evidenceSource));
         }
     }
 }
