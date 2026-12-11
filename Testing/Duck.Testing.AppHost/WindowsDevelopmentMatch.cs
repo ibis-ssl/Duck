@@ -62,7 +62,8 @@ internal sealed class WindowsDevelopmentMatch(
         RefereeMatchTerminationResult? termination = null;
         WindowsMatchPenaltyStop? penaltyStop = null;
         GameControllerContinuationState? continuationAtFailure = null;
-        var startDiagnostics = new WindowsMatchStartDiagnostics();
+        var startDiagnostics = new WindowsMatchStartDiagnostics(stack.RunId, logger);
+        string? postDeadlineControllerRead = null;
         var continuationDiagnostics = new List<RefereeContinuationDiagnostic>();
         WindowsMatchSimulatorSetupEvidence? simulatorSetup = null;
         Task<WindowsMatchVisionObservationEvidence>? postSetupVisionTask = null;
@@ -100,11 +101,12 @@ internal sealed class WindowsDevelopmentMatch(
                 throw new InvalidOperationException("The development match only drives the locally published Game Controller.");
 
             var control = new RecordingGameControllerControlClient(
-                new GameControllerWebSocketControlClient(endpoint), startDiagnostics);
+                new GameControllerWebSocketControlClient(endpoint, ConnectAsync, startDiagnostics.RecordSendMilestone), startDiagnostics);
             var udp = CreateMatchUdp(stack, runner);
             using var referee = new UdpRefereeCommandSource(udp);
             var recordedReferee = new RecordingRefereeCommandSource(referee, startDiagnostics);
-            var observation = new ComposeRefereeObservation(recordedReferee, new GameControllerStateClient(endpoint, ConnectAsync), yellowTeam);
+            var gcState = new GameControllerStateClient(endpoint, ConnectAsync);
+            var observation = new ComposeRefereeObservation(recordedReferee, gcState, yellowTeam);
             var driver = new RefereeDriverFixture(recordedReferee, control, observation);
             before = await WaitForVisionAsync(null, startup.Token);
             firstVision = await ReadLinuxVisionAsync(udp, startup.Token);
@@ -140,6 +142,7 @@ internal sealed class WindowsDevelopmentMatch(
             using (var start = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken))
             {
                 start.CancelAfter(StartTimeout);
+                startDiagnostics.StartWindow(StartTimeout);
                 try
                 {
                     kickoff = await driver.DriveToActiveAsync(start.Token);
@@ -157,16 +160,31 @@ internal sealed class WindowsDevelopmentMatch(
                                 continue;
                             throw new InvalidOperationException("The initial kickoff ended before in-play clock progress was verified.");
                         }
+                        startDiagnostics.RecordClockSample(sample);
                         progress.Observe(sample);
                     }
-                    startDiagnostics.Freeze();
+                    startDiagnostics.Finish("clock_verified", progress.Evidence is not null);
                 }
                 catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
                 {
+                    startDiagnostics.Finish("start_timeout", false);
                     using var diagnostics = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                     diagnostics.CancelAfter(TimeSpan.FromSeconds(3));
-                    try { continuationAtFailure = await driver.ReadContinuationStateAsync(diagnostics.Token); }
-                    catch (OperationCanceledException) when (diagnostics.IsCancellationRequested) { }
+                    try
+                    {
+                        continuationAtFailure = await gcState.ReadContinuationStateAsync(diagnostics.Token,
+                            status => postDeadlineControllerRead = status);
+                    }
+                    catch (OperationCanceledException) when (diagnostics.IsCancellationRequested)
+                    {
+                        postDeadlineControllerRead = stoppingToken.IsCancellationRequested ? "cancelled" : "timeout";
+                    }
+                    finally
+                    {
+                        TryLog(() => logger.LogInformation(
+                            "WINDOWS_MATCH_KICKOFF_POST_DEADLINE run={RunId} gc={Response} command={Command} phase={Phase}",
+                            stack.RunId, postDeadlineControllerRead, continuationAtFailure?.Command, continuationAtFailure?.Phase));
+                    }
                     throw new TimeoutException("Initial kickoff did not reach RUNNING with a decreasing stage clock within ten seconds.");
                 }
                 finally
@@ -231,6 +249,7 @@ internal sealed class WindowsDevelopmentMatch(
         }
         finally
         {
+            startDiagnostics.Finish(outcome, progress.Evidence is not null);
             if (penaltyStop is null && simulatorSetup is not null && postSetupVisionTask is null && postSetupVision is null)
                 (postSetupVisionTask, postSetupVision) = SchedulePostSetupVisionObservation(after,
                     simulatorSetup?.SendCompletedAtUtc);
@@ -244,12 +263,12 @@ internal sealed class WindowsDevelopmentMatch(
                     status = outcome, stage, failure, sourceCommit, stack.RunId, stack.ProjectName, preflight,
                     runningImages = imageEvidence, trackerTransport,
                     visionBefore = before, visionAfter = after, firstVision, firstTracker, finalTracker, firstWorldModel, finalWorldModel,
-                    kickoff, inPlayProgress = progress.Evidence, termination, continuationAtFailure,
+                    kickoff, inPlayProgress = progress.Evidence, termination, continuationAtFailure, postDeadlineControllerRead, kickoffSummary = startDiagnostics.Summary,
                     onPenalty = stopAtPenalty ? "stop" : "continue", penaltyStop,
                     penaltyExecution = penaltyStop is null ? null : "not_verified",
                     startDiagnostics = startDiagnostics.Snapshot(), continuationDiagnostics, simulatorSetup, postSetupVision,
                 }, JsonOptions),
-                new { actions = startDiagnostics.Snapshot(), simulatorSetup, postSetupVision },
+                new { actions = startDiagnostics.Snapshot(), kickoffSummary = startDiagnostics.Summary, postDeadlineControllerRead, simulatorSetup, postSetupVision },
                 continuationDiagnostics,
                 logger,
                 AppHostTerminationState.MarkFailed,
@@ -298,7 +317,7 @@ internal sealed class WindowsDevelopmentMatch(
         return outcome;
     }
 
-    private static void TryLog(Action writeLog)
+    internal static void TryLog(Action writeLog)
     {
         try { writeLog(); }
         catch { /* Logging failure must not prevent result persistence or shutdown. */ }
@@ -766,21 +785,51 @@ internal sealed record WindowsMatchControlActionEvidence(
     string Acknowledgement, WindowsMatchTimedControlState? LatestControllerStateBeforeSend,
     WindowsMatchTimedRefereeSnapshot? LatestRefereeBeforeSend, string? ErrorType,
     WindowsMatchTimedControlState? LatestControllerStateAfterSend = null,
-    WindowsMatchTimedRefereeSnapshot? LatestRefereeAfterSend = null);
+    WindowsMatchTimedRefereeSnapshot? LatestRefereeAfterSend = null,
+    int Attempt = 0, string? CommandName = null, string? ForTeam = null,
+    DateTimeOffset? InitialGcOutputAtUtc = null, DateTimeOffset? WireSendStartedAtUtc = null,
+    string GcResponse = "awaiting_initial_output", WindowsMatchTimedRefereeSnapshot? AppliedReferee = null);
 
-internal sealed class WindowsMatchStartDiagnostics
+internal sealed record WindowsMatchKickoffSummary(
+    string Outcome, string NormalStartSend, string GcResponse, string Udp, int? Attempt,
+    string? LastAction, string? LastActionSend, bool ClockVerified, string? LastPhase, long? LastClockMicroseconds);
+
+internal sealed class WindowsMatchStartDiagnostics(string runId = "", ILogger? logger = null)
 {
+    private TimeSpan? window;
+    private long windowStarted;
+    private WindowsMatchControlActionEvidence? inFlight;
+    private RefereeLifecycleObservation? lastClockSample;
+    internal WindowsMatchKickoffSummary? Summary { get; private set; }
+
+    internal void StartWindow(TimeSpan budget)
+    {
+        windowStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+        window = budget;
+    }
+
+    private bool WithinWindow =>
+        window is null || System.Diagnostics.Stopwatch.GetElapsedTime(windowStarted) < window;
     private readonly object gate = new();
     private readonly List<WindowsMatchControlActionEvidence> actions = [];
     private WindowsMatchTimedControlState? latestController;
     private WindowsMatchTimedRefereeSnapshot? latestReferee;
     private bool isFrozen;
 
+    internal void RecordClockSample(RefereeLifecycleObservation sample)
+    {
+        lock (gate)
+        {
+            if (!isFrozen && WithinWindow)
+                lastClockSample = sample;
+        }
+    }
+
     internal void RecordControllerState(GameControllerContinuationState? state)
     {
         lock (gate)
         {
-            if (isFrozen) return;
+            if (isFrozen || !WithinWindow) return;
             latestController = new(state, DateTimeOffset.UtcNow);
             if (actions.Count > 0)
                 actions[^1] = actions[^1] with { LatestControllerStateAfterSend = latestController };
@@ -791,41 +840,126 @@ internal sealed class WindowsMatchStartDiagnostics
     {
         lock (gate)
         {
-            if (isFrozen) return;
+            if (isFrozen || !WithinWindow) return;
             latestReferee = new(snapshot, DateTimeOffset.UtcNow);
-            if (actions.Count > 0)
-                actions[^1] = actions[^1] with { LatestRefereeAfterSend = latestReferee };
-        }
-    }
-
-    internal WindowsMatchControlActionEvidence? BeginAction(GameControllerContinueAction action)
-    {
-        lock (gate)
-        {
-            if (isFrozen) return null;
-            return new(action.ToString(), DateTimeOffset.UtcNow, null, "send_in_progress",
-                "acknowledgement_not_provided_by_control_send", latestController, latestReferee, null, null, null);
-        }
-    }
-
-    internal void Freeze()
-    {
-        lock (gate) isFrozen = true;
-    }
-
-    internal void CompleteAction(WindowsMatchControlActionEvidence evidence, string outcome, string? errorType = null)
-    {
-        lock (gate)
-        {
-            if (isFrozen) return;
-            actions.Add(evidence with
+            if (actions.Count == 0) return;
+            var action = actions[^1] with { LatestRefereeAfterSend = latestReferee };
+            if (action.AppliedReferee is null && action.SendCompletedAtUtc is not null &&
+                action.LatestRefereeBeforeSend?.Snapshot is { } before && MatchesAction(action.Action, before, snapshot))
             {
-                SendCompletedAtUtc = outcome == "send_completed_locally" ? DateTimeOffset.UtcNow : null,
-                LocalSendOutcome = outcome,
-                ErrorType = errorType,
-            });
+                action = action with { AppliedReferee = latestReferee };
+                Emit("WINDOWS_MATCH_KICKOFF_UDP", action, latestReferee.ObservedAtUtc, "applied");
+            }
+            actions[^1] = action;
         }
     }
+
+    internal bool BeginAction(GameControllerContinueAction action)
+    {
+        lock (gate)
+        {
+            if (isFrozen) return false;
+            inFlight = new(action.ToString(), DateTimeOffset.UtcNow, null, "send_in_progress",
+                "acknowledgement_not_provided_by_control_send", latestController, latestReferee, null,
+                Attempt: actions.Count + 1, CommandName: GameControllerWebSocketControlClient.GetContinueActionName(action),
+                ForTeam: "UNKNOWN");
+            return true;
+        }
+    }
+
+    internal void RecordSendMilestone(GameControllerSendMilestone milestone)
+    {
+        lock (gate)
+        {
+            if (isFrozen || inFlight is null) return;
+            var now = DateTimeOffset.UtcNow;
+            inFlight = milestone switch
+            {
+                GameControllerSendMilestone.InitialOutputReceived =>
+                    inFlight with { InitialGcOutputAtUtc = now, GcResponse = "initial_output_received" },
+                GameControllerSendMilestone.SendStarted => inFlight with { WireSendStartedAtUtc = now },
+                GameControllerSendMilestone.SendCompleted => inFlight with { SendCompletedAtUtc = now },
+                _ => inFlight,
+            };
+        }
+    }
+
+    internal void CompleteAction(string outcome, string? errorType = null)
+    {
+        lock (gate)
+        {
+            if (inFlight is not { } action) return;
+            var now = DateTimeOffset.UtcNow;
+            var completed = action.SendCompletedAtUtc;
+            var response = action.GcResponse;
+            if (action.InitialGcOutputAtUtc is null && errorType is not null)
+                response = outcome == "send_canceled_outcome_unknown"
+                    ? (WithinWindow ? "initial_output_cancelled" : "initial_output_timeout")
+                    : "initial_output_failed";
+            if (completed is not null)
+                outcome = "send_completed_locally";
+            else if (action.WireSendStartedAtUtc is null)
+                outcome = "not_sent";
+            action = action with
+            {
+                SendCompletedAtUtc = completed,
+                LocalSendOutcome = outcome,
+                GcResponse = response,
+                ErrorType = errorType,
+            };
+            actions.Add(action);
+            inFlight = null;
+            Emit("WINDOWS_MATCH_KICKOFF_SEND", action, completed ?? now, outcome);
+        }
+    }
+
+    internal void Finish(string outcome, bool clockVerified)
+    {
+        lock (gate)
+        {
+            if (Summary is not null) return;
+            isFrozen = true;
+            var normalStart = actions.FindLast(a => a.CommandName == "NORMAL_START");
+            var lastAction = actions.LastOrDefault();
+            Summary = new(outcome, normalStart?.LocalSendOutcome ?? "not_sent",
+                normalStart?.GcResponse ?? "not_requested",
+                normalStart?.AppliedReferee is null ? "not_observed" : "applied",
+                normalStart?.Attempt, lastAction?.CommandName, lastAction?.LocalSendOutcome, clockVerified,
+                lastClockSample?.ApiPhase, lastClockSample?.Udp.StageTimeLeftMicroseconds);
+            if (logger is not null)
+                WindowsDevelopmentMatch.TryLog(() => logger.LogInformation(
+                    "WINDOWS_MATCH_KICKOFF_SUMMARY run={RunId} outcome={Outcome} command=NORMAL_START attempt={Attempt} send={Send} gc={GcResponse} udp={Udp} last={LastAction}/{LastSend} clock_verified={ClockVerified} phase={Phase} clock_us={ClockUs}",
+                    runId, Summary.Outcome, Summary.Attempt, Summary.NormalStartSend, Summary.GcResponse,
+                    Summary.Udp, Summary.LastAction, Summary.LastActionSend, Summary.ClockVerified,
+                    Summary.LastPhase, Summary.LastClockMicroseconds));
+        }
+    }
+
+    private void Emit(string name, WindowsMatchControlActionEvidence action, DateTimeOffset at, string status)
+    {
+        if (logger is null) return;
+        var before = action.LatestRefereeBeforeSend?.Snapshot;
+        var applied = action.AppliedReferee?.Snapshot;
+        WindowsDevelopmentMatch.TryLog(() => logger.LogInformation(
+            "{Event} run={RunId} attempt={Attempt} command={Command} utc={At:O} status={Status} gc={GcResponse} ack={Ack} for_team={Team} next_team={NextTeam} yellow={Yellow} before_counter={BeforeCounter} applied_counter={AppliedCounter} error={Error}",
+            name, runId, action.Attempt, action.CommandName, at, status, action.GcResponse,
+            action.Acknowledgement, action.ForTeam, action.LatestControllerStateBeforeSend?.State?.NextCommandForTeam,
+            before?.YellowTeamName, before?.CommandCounter,
+            applied?.CommandCounter, action.ErrorType));
+    }
+
+    private static bool MatchesAction(string action, RefereeCommandSnapshot before, RefereeCommandSnapshot after) =>
+        after.YellowTeamName == before.YellowTeamName &&
+        before.PacketTimestamp is { } baseline && after.PacketTimestamp is { } timestamp && timestamp > baseline &&
+        after.CommandCounter == unchecked(before.CommandCounter + 1) &&
+        action switch
+        {
+            nameof(GameControllerContinueAction.ResumeFromHalt) => after.Command == Referee.Types.Command.Stop,
+            nameof(GameControllerContinueAction.NextCommand) => before.NextCommand is { } next && after.Command == next,
+            nameof(GameControllerContinueAction.NormalStart) =>
+                after.Command == Referee.Types.Command.NormalStart && after.Stage == Referee.Types.Stage.NormalFirstHalf,
+            _ => false,
+        };
 
     internal IReadOnlyList<WindowsMatchControlActionEvidence> Snapshot()
     {
@@ -851,8 +985,7 @@ internal sealed class RecordingGameControllerControlClient(
 
     public async Task SendContinueActionAsync(GameControllerContinueAction action, CancellationToken cancellationToken)
     {
-        var evidence = diagnostics.BeginAction(action);
-        if (evidence is null)
+        if (!diagnostics.BeginAction(action))
         {
             await inner.SendContinueActionAsync(action, cancellationToken);
             return;
@@ -860,16 +993,16 @@ internal sealed class RecordingGameControllerControlClient(
         try
         {
             await inner.SendContinueActionAsync(action, cancellationToken);
-            diagnostics.CompleteAction(evidence, "send_completed_locally");
+            diagnostics.CompleteAction("send_completed_locally");
         }
         catch (OperationCanceledException exception)
         {
-            diagnostics.CompleteAction(evidence, "send_canceled_outcome_unknown", exception.GetType().Name);
+            diagnostics.CompleteAction("send_canceled_outcome_unknown", exception.GetType().Name);
             throw;
         }
         catch (Exception exception)
         {
-            diagnostics.CompleteAction(evidence, "send_failed_outcome_unknown", exception.GetType().Name);
+            diagnostics.CompleteAction("send_failed_outcome_unknown", exception.GetType().Name);
             throw;
         }
     }

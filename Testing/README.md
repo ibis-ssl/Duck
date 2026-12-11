@@ -128,6 +128,8 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 
 前後半の長さは既定45秒で、`--play-match --half-seconds 60` のように1から148秒の範囲で指定できます。終了状態は `artifacts/duck-simulation/<run-id>/windows-match-result.json` の `status` で確認します。既定の `--on-penalty stop` で`PK`により停止した場合は `penalty_stopped` となり、コマンドの終了値が 0 でも `POST_GAME` には達しておらず、試合は完走していません。
 
+初回キックオフは、同じ実行ディレクトリの AppHost ログで `WINDOWS_MATCH_KICKOFF_SUMMARY` を検索すると、`NORMAL_START` の送信、GC 応答、10 秒以内の審判 UDP の反映、時計判定を一行で確認できます。`WINDOWS_MATCH_KICKOFF_SEND` と `WINDOWS_MATCH_KICKOFF_UDP` は実行 ID・試行番号・コマンドカウンターで突合できます。`initial_output_received` は制御 WebSocket の送信前の初期応答です。指令単位の ACK はありません。`WINDOWS_MATCH_KICKOFF_POST_DEADLINE` はタイムアウト後に読み直した GC 状態です。構造化記録は同じ結果 JSON の `startDiagnostics`、`kickoffSummary`、`postDeadlineControllerRead` に残ります。
+
 Windows の試合コマンドでは、公式の SSL Vision ビューアも自動で起動します。
 Aspire の `vision-viewer` にある `vision-viewer-http` を開くと、フィールド上のボールとロボットの位置を見られます。Game Controller の操作画面とは別です。
 

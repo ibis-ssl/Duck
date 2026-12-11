@@ -134,6 +134,13 @@ public interface IGameControllerWebSocketTransport
         CancellationToken cancellationToken) => Task.FromResult(false);
 }
 
+internal enum GameControllerSendMilestone
+{
+    InitialOutputReceived,
+    SendStarted,
+    SendCompleted,
+}
+
 public static class GameControllerWebSocketTransportOperations
 {
     private static readonly TimeSpan ConfigConfirmationTimeout = TimeSpan.FromSeconds(3);
@@ -144,17 +151,28 @@ public static class GameControllerWebSocketTransportOperations
         CancellationToken cancellationToken) =>
         new GameControllerStateClient(endpoint, connect).ReadContinuationStateAsync(cancellationToken);
 
-    public static async Task SendJsonAsync(
+    public static Task SendJsonAsync(
         Func<Uri, CancellationToken, Task<WebSocket>> connect,
         Uri endpoint,
         string json,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        SendJsonAsync(connect, endpoint, json, cancellationToken, null);
+
+    internal static async Task SendJsonAsync(
+        Func<Uri, CancellationToken, Task<WebSocket>> connect,
+        Uri endpoint,
+        string json,
+        CancellationToken cancellationToken,
+        Action<GameControllerSendMilestone>? observe)
     {
         using var socket = await connect(endpoint, cancellationToken).ConfigureAwait(false);
         try
         {
             _ = await ReceiveTextMessageAsync(socket, cancellationToken).ConfigureAwait(false);
+            observe?.Invoke(GameControllerSendMilestone.InitialOutputReceived);
+            observe?.Invoke(GameControllerSendMilestone.SendStarted);
             await SendTextMessageAsync(socket, json, cancellationToken).ConfigureAwait(false);
+            observe?.Invoke(GameControllerSendMilestone.SendCompleted);
         }
         finally
         {
@@ -307,7 +325,14 @@ public sealed class GameControllerWebSocketControlClient : IGameControllerContro
     private readonly Uri endpoint;
 
     public GameControllerWebSocketControlClient(Uri? endpoint = null)
-        : this(new ClientWebSocketJsonTransport(), endpoint)
+        : this(new ClientWebSocketJsonTransport(ClientWebSocketJsonTransport.ConnectAsync), endpoint)
+    {
+    }
+
+    internal GameControllerWebSocketControlClient(
+        Uri endpoint, Func<Uri, CancellationToken, Task<WebSocket>> connect,
+        Action<GameControllerSendMilestone> observeSend)
+        : this(new ClientWebSocketJsonTransport(connect, observeSend), endpoint)
     {
     }
 
@@ -369,20 +394,20 @@ public sealed class GameControllerWebSocketControlClient : IGameControllerContro
 
     public static string CreateContinueActionMessage(GameControllerContinueAction action)
     {
-        var actionName = action switch
-        {
-            GameControllerContinueAction.ResumeFromHalt => "RESUME_FROM_HALT",
-            GameControllerContinueAction.NextCommand => "NEXT_COMMAND",
-            GameControllerContinueAction.ForceStart => "FORCE_START",
-            GameControllerContinueAction.NormalStart => "NORMAL_START",
-            GameControllerContinueAction.StopGame => "STOP_GAME",
-            GameControllerContinueAction.NextStage => "NEXT_STAGE",
-            GameControllerContinueAction.EndGame => "END_GAME",
-            _ => throw new ArgumentOutOfRangeException(nameof(action), action, null),
-        };
-
-        return $"{{\"continue_action\":{{\"type\":\"{actionName}\",\"for_team\":\"UNKNOWN\"}}}}";
+        return $"{{\"continue_action\":{{\"type\":\"{GetContinueActionName(action)}\",\"for_team\":\"UNKNOWN\"}}}}";
     }
+
+    internal static string GetContinueActionName(GameControllerContinueAction action) => action switch
+    {
+        GameControllerContinueAction.ResumeFromHalt => "RESUME_FROM_HALT",
+        GameControllerContinueAction.NextCommand => "NEXT_COMMAND",
+        GameControllerContinueAction.ForceStart => "FORCE_START",
+        GameControllerContinueAction.NormalStart => "NORMAL_START",
+        GameControllerContinueAction.StopGame => "STOP_GAME",
+        GameControllerContinueAction.NextStage => "NEXT_STAGE",
+        GameControllerContinueAction.EndGame => "END_GAME",
+        _ => throw new ArgumentOutOfRangeException(nameof(action), action, null),
+    };
 
     public static string CreateAutoContinueConfigMessage(bool enabled) =>
         System.Text.Json.JsonSerializer.Serialize(new
@@ -390,28 +415,30 @@ public sealed class GameControllerWebSocketControlClient : IGameControllerContro
             config_delta = new { auto_continue = enabled },
         });
 
-    private sealed class ClientWebSocketJsonTransport : IGameControllerWebSocketTransport
+    private sealed class ClientWebSocketJsonTransport(
+        Func<Uri, CancellationToken, Task<WebSocket>> connect, Action<GameControllerSendMilestone>? observe = null)
+        : IGameControllerWebSocketTransport
     {
         public Task SendJsonAsync(
             Uri endpoint,
             string json,
             CancellationToken cancellationToken) =>
-            GameControllerWebSocketTransportOperations.SendJsonAsync(ConnectAsync, endpoint, json, cancellationToken);
+            GameControllerWebSocketTransportOperations.SendJsonAsync(connect, endpoint, json, cancellationToken, observe);
 
         public Task<bool?> ReadAutoContinueAsync(Uri endpoint, CancellationToken cancellationToken) =>
-            GameControllerWebSocketTransportOperations.ReadAutoContinueAsync(ConnectAsync, endpoint, cancellationToken);
+            GameControllerWebSocketTransportOperations.ReadAutoContinueAsync(connect, endpoint, cancellationToken);
 
         public Task<GameControllerContinuationState?> ReadContinuationStateAsync(
             Uri endpoint, CancellationToken cancellationToken) =>
             GameControllerWebSocketTransportOperations.ReadContinuationStateAsync(
-                ConnectAsync, endpoint, cancellationToken);
+                connect, endpoint, cancellationToken);
 
         public Task<bool> SendConfigDeltaAndWaitForAutoContinueAsync(
             Uri endpoint, string json, bool expectedAutoContinue, CancellationToken cancellationToken) =>
             GameControllerWebSocketTransportOperations.SendConfigDeltaAndWaitForAutoContinueAsync(
-                ConnectAsync, endpoint, json, expectedAutoContinue, cancellationToken);
+                connect, endpoint, json, expectedAutoContinue, cancellationToken);
 
-        private static async Task<WebSocket> ConnectAsync(Uri endpoint, CancellationToken cancellationToken)
+        internal static async Task<WebSocket> ConnectAsync(Uri endpoint, CancellationToken cancellationToken)
         {
             var socket = new ClientWebSocket();
             try

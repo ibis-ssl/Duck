@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Net.WebSockets;
 using System.Security.Cryptography;
 using Aspire.Hosting;
 using Duck.Testing.AppHost;
@@ -606,11 +607,15 @@ public sealed class WindowsDevelopmentMatchTests
     [Fact]
     public async Task StartDiagnosticsSeparatesLocalContinueSendFromControllerAndRefereeEvidence()
     {
-        var diagnostics = new WindowsMatchStartDiagnostics();
+        var logger = new RecordingLogger<WindowsDevelopmentMatch>();
+        var diagnostics = new WindowsMatchStartDiagnostics("run-239", logger);
         var controllerState = new GameControllerContinuationState("Stop", "Stop", "NORMAL_FIRST_HALF_PRE",
             TimeSpan.FromMinutes(5), [new("NORMAL_START", "YELLOW", "READY_AUTO", false)],
             "KICKOFF", "YELLOW");
-        var control = new RecordingGameControllerControlClient(new DiagnosticControlClient(controllerState), diagnostics);
+        var socket = new RefereeDriverNetworkAdapterTests.RecordingWebSocket("{}");
+        var control = new RecordingGameControllerControlClient(new DiagnosticControlClient(controllerState,
+            new GameControllerWebSocketControlClient(GameControllerWebSocketControlClient.DefaultEndpoint,
+                (_, _) => Task.FromResult<WebSocket>(socket), diagnostics.RecordSendMilestone)), diagnostics);
         var refereeSnapshot = new RefereeCommandSnapshot(Referee.Types.Command.PrepareKickoffYellow, 12, "crane",
             Referee.Types.Stage.NormalFirstHalfPre, 3456, 0, 0, Referee.Types.Command.NormalStart,
             StageTimeLeftMicroseconds: 300_000_000);
@@ -634,6 +639,10 @@ public sealed class WindowsDevelopmentMatchTests
         var action = Assert.Single(diagnostics.Snapshot());
         Assert.Equal("NormalStart", action.Action);
         Assert.Equal("send_completed_locally", action.LocalSendOutcome);
+        Assert.Equal("NORMAL_START", action.CommandName);
+        Assert.Equal("initial_output_received", action.GcResponse);
+        Assert.Equal(activeSnapshot, action.AppliedReferee!.Snapshot);
+        Assert.Contains("NORMAL_START", System.Text.Encoding.UTF8.GetString(socket.SentBytes));
         Assert.Equal("acknowledgement_not_provided_by_control_send", action.Acknowledgement);
         Assert.Equal("READY_AUTO", action.LatestControllerStateBeforeSend!.State!.ContinueActions[0].State);
         Assert.Equal(12u, action.LatestRefereeBeforeSend!.Snapshot.CommandCounter);
@@ -644,25 +653,71 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal("NORMAL_FIRST_HALF_PRE", action.LatestControllerStateAfterSend!.State!.Stage);
         Assert.NotNull(action.SendCompletedAtUtc);
         Assert.True(action.SendCompletedAtUtc >= action.SendStartedAtUtc);
-        diagnostics.Freeze();
-        await control.SendContinueActionAsync(GameControllerContinueAction.NextCommand, CancellationToken.None);
-        Assert.Single(diagnostics.Snapshot());
+        diagnostics.Finish("start_timeout", false);
+        Assert.Equal("applied", diagnostics.Summary!.Udp);
+        Assert.Collection(logger.Entries,
+            line => Assert.Contains("WINDOWS_MATCH_KICKOFF_SEND run=run-239 attempt=1 command=NORMAL_START", line),
+            line => Assert.Contains("applied_counter=13", line),
+            line => Assert.Contains("send=send_completed_locally gc=initial_output_received udp=applied", line));
+    }
+
+    [Theory]
+    [InlineData("not_sent", "initial_output_cancelled")]
+    [InlineData("send_failed_outcome_unknown", "initial_output_received")]
+    [InlineData("send_completed_locally", "initial_output_received")]
+    public async Task StartDiagnosticsDistinguishesUnsentFailedAndUnobserved(string expectedSend, string expectedGc)
+    {
+        var logger = new RecordingLogger<WindowsDevelopmentMatch>();
+        var diagnostics = new WindowsMatchStartDiagnostics("run-239", logger);
+        var socket = new RefereeDriverNetworkAdapterTests.RecordingWebSocket("{}",
+            failSend: expectedSend == "send_failed_outcome_unknown");
+        var inner = new GameControllerWebSocketControlClient(GameControllerWebSocketControlClient.DefaultEndpoint,
+            (_, _) => expectedSend == "not_sent"
+                ? Task.FromException<WebSocket>(new OperationCanceledException())
+                : Task.FromResult<WebSocket>(socket), diagnostics.RecordSendMilestone);
+        var control = new RecordingGameControllerControlClient(inner, diagnostics);
+        var before = new RefereeCommandSnapshot(Referee.Types.Command.PrepareKickoffYellow, 12, "crane",
+            Referee.Types.Stage.NormalFirstHalfPre, 3456);
+        diagnostics.RecordReferee(before);
+        var error = await Record.ExceptionAsync(() =>
+            control.SendContinueActionAsync(GameControllerContinueAction.NormalStart, CancellationToken.None));
+        var active = before with { Command = Referee.Types.Command.NormalStart, CommandCounter = 13,
+            Stage = Referee.Types.Stage.NormalFirstHalf, PacketTimestamp = 4567 };
+        diagnostics.RecordReferee(active with { YellowTeamName = "different" });
+        diagnostics.RecordReferee(active with { PacketTimestamp = 3456 });
+        diagnostics.Finish("start_timeout", false);
+        diagnostics.RecordReferee(active);
+
+        var action = Assert.Single(diagnostics.Snapshot());
+        Assert.Equal(expectedSend, action.LocalSendOutcome);
+        Assert.Equal(expectedGc, action.GcResponse);
+        Assert.Equal("not_observed", diagnostics.Summary!.Udp);
+        Assert.Null(action.AppliedReferee);
+        Assert.Collection(logger.Entries,
+            line => Assert.Contains($"status={expectedSend} gc={expectedGc}", line),
+            line => Assert.Contains($"send={expectedSend} gc={expectedGc} udp=not_observed", line));
+        if (expectedSend == "send_completed_locally")
+        {
+            Assert.Null(error);
+            Assert.NotNull(action.SendCompletedAtUtc);
+        }
+        else
+        {
+            Assert.NotNull(error);
+            Assert.Null(action.SendCompletedAtUtc);
+            Assert.Empty(socket.SentBytes);
+        }
     }
 
     [Fact]
-    public async Task StartDiagnosticsMarksCanceledContinueSendOutcomeUnknown()
+    public void StartDiagnosticsSummarizesTimeoutBeforeAnyCommand()
     {
         var diagnostics = new WindowsMatchStartDiagnostics();
-        var control = new RecordingGameControllerControlClient(new DiagnosticControlClient(null, cancelSend: true), diagnostics);
-
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            control.SendContinueActionAsync(GameControllerContinueAction.NextCommand, CancellationToken.None));
-
-        var action = Assert.Single(diagnostics.Snapshot());
-        Assert.Equal("send_canceled_outcome_unknown", action.LocalSendOutcome);
-        Assert.Null(action.SendCompletedAtUtc);
-        Assert.Equal("OperationCanceledException", action.ErrorType);
-        Assert.Equal("acknowledgement_not_provided_by_control_send", action.Acknowledgement);
+        diagnostics.Finish("start_timeout", false);
+        Assert.Equal("not_sent", diagnostics.Summary!.NormalStartSend);
+        Assert.Equal("not_requested", diagnostics.Summary.GcResponse);
+        Assert.Equal("not_observed", diagnostics.Summary.Udp);
+        Assert.Empty(diagnostics.Snapshot());
     }
 
     [Fact]
@@ -863,14 +918,14 @@ public sealed class WindowsDevelopmentMatchTests
             Func<TState, Exception?, string> formatter) => throw new InvalidOperationException("synthetic logger failure");
     }
 
-    private sealed class DiagnosticControlClient(GameControllerContinuationState? state, bool cancelSend = false)
+    private sealed class DiagnosticControlClient(GameControllerContinuationState? state, IGameControllerControlClient inner)
         : IGameControllerControlClient
     {
         public Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken cancellationToken) =>
             Task.FromResult(state);
 
         public Task SendContinueActionAsync(GameControllerContinueAction action, CancellationToken cancellationToken) =>
-            cancelSend ? Task.FromException(new OperationCanceledException()) : Task.CompletedTask;
+            inner.SendContinueActionAsync(action, cancellationToken);
     }
 
     private sealed class DiagnosticRefereeSource(params RefereeCommandSnapshot[] snapshots) : IRefereeCommandSource

@@ -225,7 +225,7 @@ public sealed class RefereeDriverNetworkAdapterTests
         }
     }
 
-    private sealed class RecordingWebSocket(string initialMessage) : WebSocket
+    internal sealed class RecordingWebSocket(string initialMessage, bool failSend = false) : WebSocket
     {
         private readonly byte[] initialBytes = Encoding.UTF8.GetBytes(initialMessage);
         private int receiveCount;
@@ -267,6 +267,7 @@ public sealed class RefereeDriverNetworkAdapterTests
         public override Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (failSend) throw new WebSocketException("synthetic send failure");
             SentBytes = buffer.ToArray();
             return Task.CompletedTask;
         }
