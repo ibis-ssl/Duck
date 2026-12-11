@@ -106,6 +106,31 @@ public sealed class SimulatorBallPlacementFixtureTests
     }
 
     [Fact]
+    public async Task DisabledPostGoalCenterPlacementDoesNotSendOrRepeatTheSameGoal()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var simulatorIdentity = new MatchParticipantResourceEvidence(
+            "simulator", "Running", "Healthy", "simulator", new string('a', 64), "run-a");
+        var readiness = new CurrentSimulatorReadinessProbe(new(now, [simulatorIdentity]));
+        var sender = new RecordingSimulatorControlClient();
+        var fixture = new SimulatorBallPlacementFixture(
+            new RefereeDriverFixture(new EmptyRefereeSource(), new SequenceControlClient()),
+            readiness, sender, simulatorIdentity,
+            new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 9,
+                Stage: Referee.Types.Stage.NormalFirstHalf, BlueScore: 0, YellowScore: 0),
+            autoCenterAfterGoalEnabled: false);
+
+        var scoredKickoff = ScoreSnapshot();
+        var observation = new RefereeLifecycleObservation(
+            10, scoredKickoff, "Stop", "Stop", "NORMAL_FIRST_HALF", null, CurrentApiSnapshot());
+        await fixture.ObserveAsync(observation, CancellationToken.None);
+        await fixture.ObserveAsync(observation with { RequestSequence = 11 }, CancellationToken.None);
+
+        Assert.Equal(0, sender.SendCalls);
+        Assert.Empty(fixture.Events);
+    }
+
+    [Fact]
     public async Task SendsBallOnlyForObservedScoreInvariantHalfTimeToSecondHalfKickoff()
     {
         var now = DateTimeOffset.UtcNow;

@@ -173,7 +173,7 @@ internal sealed class SimulatorBallPlacementFixture(
     ISimulatorBallControlClient simulator,
     MatchParticipantResourceEvidence expectedSimulator,
     RefereeCommandSnapshot baselineSnapshot,
-    bool autoCenterAfterGoalEnabled = false)
+    bool autoCenterAfterGoalEnabled = true)
 {
     private uint handledBlueScore = baselineSnapshot.BlueScore;
     private uint handledYellowScore = baselineSnapshot.YellowScore;
