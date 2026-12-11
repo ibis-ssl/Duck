@@ -270,4 +270,4 @@ bash scripts/prepare-cm4-transport.sh Testing/Duck.Testing.AppHost/obj/Debug/net
 
 標準の `--play-match` は、Visionの受信データ、Duck・TIGERs・ER-ForceのTracker出力、審判指令を、試走の `recording/match-capture.jsonl` に同じUTC時刻で記録します。フィルターは録画に影響しません。あらかじめWindows側で記録を有効にする必要はありません。
 
-5系統のいずれかが未受信、録画が異常終了、またはファイルの書き込みが失敗した場合は完成ファイルにせず、残った `match-capture.jsonl.partial` と転送サービスのログから確認します。録画の成否と試合の完走は別です。Windows開発用試合の検証ログであり、RuntimeHostの既存MCAPは置き換えません。
+5系統のいずれかが未受信、録画が異常終了、またはファイルの書き込みが失敗した場合は完成ファイルにせず、残った `match-capture.jsonl.partial` と転送サービスのログから確認します。録画の成否と試合の完走は別です。終了時は同じ時系列・試合設定・終了結果を recording/match-capture.mcap にまとめます。入力不足のまま録画処理を終了した場合は match-capture.incomplete.mcap として区別します。変換できないときも元の録画は保持します。Windows開発用試合の検証ログであり、RuntimeHostの既存MCAPは置き換えません。

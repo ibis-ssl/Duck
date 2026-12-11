@@ -1394,4 +1394,26 @@ if (testingMode == "base" && IsEnabled(builder.Configuration["Testing:DebugHost:
         .WithHttpHealthCheck("/health/vision", endpointName: "http");
 }
 builder.Build().Run();
+if (windowsMatchDirectory is not null)
+{
+    var directory = Path.Combine(windowsMatchDirectory, "recording");
+    var completedCapture = Path.Combine(directory, "match-capture.jsonl");
+    var partialCapture = completedCapture + ".partial";
+    var allFeeds = File.Exists(completedCapture);
+    var source = allFeeds ? completedCapture : partialCapture;
+    if (File.Exists(source))
+    {
+        var mcap = Path.Combine(directory, allFeeds ? "match-capture.mcap" : "match-capture.incomplete.mcap");
+        try
+        {
+            WindowsMatchMcapArchive.Write(windowsMatchDirectory, source, mcap + ".partial");
+            File.Move(mcap + ".partial", mcap);
+            Console.WriteLine($"Windows match MCAP saved: {Path.GetFileName(mcap)}");
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException or OverflowException)
+        {
+            Console.Error.WriteLine($"Windows match MCAP was not finalized; the original recording was preserved: {ex.Message}");
+        }
+    }
+}
 return AppHostTerminationState.ExitCode;
