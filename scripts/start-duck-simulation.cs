@@ -372,7 +372,7 @@ static class Launcher
                 : options.WindowsMatchDiagnostic
                     ? "AppHost will run the Windows RuntimeHost match diagnostic using local fixed images."
                     : options.PlayMatch
-                        ? "AppHost will start the Windows RuntimeHost match using local fixed images."
+                        ? "AppHost will start the Windows RuntimeHost match with validated Proto and images pulled on desktop-linux."
                         : "Docker context and Engine ID are resolved by AppHost; match settings and browser actions remain manual.");
             var logPath = Path.Combine(artifactDirectory, $"apphost-{launchId}.stdout-stderr.log");
             environment["DUCK_LAUNCHER_REDIRECTED_OUTPUT"] = "1";
@@ -2480,7 +2480,7 @@ static class Launcher
                               No options                       Windows native RuntimeHost base simulation
                               --host-runtime                   Windows native RuntimeHost base simulation
                               --helper-free-compose          Run RuntimeHost inside Docker for this session
-                              --play-match                   Windows RuntimeHost match using local fixed images
+                              --play-match                   Windows RuntimeHost match; prepare missing fixed Proto and pull images on desktop-linux
                               --play-docker-match            Docker RuntimeHost standard match; prepare missing fixed inputs as needed
                               --windows-match-diagnostic     Diagnose one Windows RuntimeHost match
                               --prepare-missing              Acquire missing configured image tags with the Windows match diagnostic
@@ -2491,7 +2491,7 @@ static class Launcher
                               --verified-engine-id ID        Engine ID approved by the completed cleanup step (required by clean-cache acquisition)
                               --verified-docker-endpoint URI Concrete local Docker Desktop endpoint (required by clean-cache acquisition)
                               --half-seconds N               Windows match half seconds (1-148, default 45)
-                              --on-penalty stop|continue    Windows --play-match only (default: stop)
+                              --on-penalty stop|continue    Windows --play-match only (default: stop; penalty_stopped can exit 0 before POST_GAME)
                               --persistent [--stack-id ID]   Keep the Docker RuntimeHost stack after exit
                               --stop-persistent --stack-id ID
                             """);
