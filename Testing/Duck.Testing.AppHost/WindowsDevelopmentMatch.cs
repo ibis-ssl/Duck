@@ -147,6 +147,7 @@ internal sealed class WindowsDevelopmentMatch(
                 }
             }
 
+            var remainingMatchDuration = MaximumDuration;
             stage = separateClockDeadline ? "confirm_kickoff" : "start";
             using (var start = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken))
             {
@@ -165,7 +166,7 @@ internal sealed class WindowsDevelopmentMatch(
                     if (separateClockDeadline && TimeProvider.System.GetElapsedTime(confirmationBegan) >= StartTimeout)
                         throw new InitialKickoffDeadlineException();
                     stage = "start";
-                    await WaitForInitialClockAsync(kickoff, progress, observation.WaitForNextAsync, startDiagnostics,
+                    remainingMatchDuration = await WaitForInitialClockAsync(kickoff, progress, observation.WaitForNextAsync, startDiagnostics,
                         separateClockDeadline ? stoppingToken : start.Token, separateClockDeadline,
                         onOpeningPlacement: officialOutPlacement is null ? null : ObserveInitialPlacementAsync);
                     startDiagnostics.Finish("clock_verified");
@@ -177,8 +178,8 @@ internal sealed class WindowsDevelopmentMatch(
                     startDiagnostics.Finish(confirmationTimeout ? "kickoff_confirmation_timeout" : "start_timeout");
                     if (separateClockDeadline)
                         TryLog(() => logger.LogWarning("WINDOWS_MATCH_KICKOFF_TIMEOUT run={RunId} stage={Stage} basis={Basis} budget_seconds={Budget}",
-                            stack.RunId, stage, confirmationTimeout ? "first_kickoff_offer" : "referee_normal_start",
-                            StartTimeout.TotalSeconds));
+                            stack.RunId, stage, confirmationTimeout ? "first_kickoff_offer" : startDiagnostics.ClockDeadlineBasis,
+                            (confirmationTimeout ? StartTimeout : startDiagnostics.ClockDeadlineBudget).TotalSeconds));
                     using var diagnostics = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                     diagnostics.CancelAfter(TimeSpan.FromSeconds(3));
                     try
@@ -199,7 +200,7 @@ internal sealed class WindowsDevelopmentMatch(
                     throw new TimeoutException(confirmationTimeout
                         ? "Initial kickoff did not reach a verified referee NORMAL_START within ten seconds of the kickoff offer."
                         : separateClockDeadline
-                            ? "The match did not reach RUNNING with a decreasing stage clock within ten seconds of observing referee NORMAL_START."
+                            ? "The match did not verify an advancing stage clock within the applicable kickoff or restart deadline."
                             : "Initial kickoff did not reach RUNNING with a decreasing stage clock within ten seconds.", exception);
                 }
                 finally
@@ -212,9 +213,9 @@ internal sealed class WindowsDevelopmentMatch(
             stage = "match";
             logger.LogInformation("Windows match is in play and the stage clock is advancing.");
             using var match = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            match.CancelAfter(MaximumDuration);
+            match.CancelAfter(remainingMatchDuration);
             await EnableAutoContinueAsync(match.Token);
-            termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, MaximumDuration, stoppingToken,
+            termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, remainingMatchDuration, stoppingToken,
                 async (sample, token) =>
                 {
                     if (officialOutPlacement is not null)
@@ -313,7 +314,7 @@ internal sealed class WindowsDevelopmentMatch(
         }
     }
 
-    internal static async Task WaitForInitialClockAsync(
+    internal static async Task<TimeSpan> WaitForInitialClockAsync(
         RefereeCommandSnapshot kickoff, RefereeMatchProgress progress,
         Func<long, CancellationToken, Task<RefereeLifecycleObservation>> waitForNext,
         WindowsMatchStartDiagnostics diagnostics, CancellationToken cancellationToken,
@@ -338,94 +339,138 @@ internal sealed class WindowsDevelopmentMatch(
         string? openingEpisode = null;
         Referee.Types.Command? restart = null;
         uint? placementCounter = null;
-        while (progress.Evidence is null)
+        long? openingPlacementBegan = null;
+        long? restartClockBegan = null;
+        CancellationTokenSource? openingPlacementDeadline = null;
+        CancellationTokenSource? openingPlacementWait = null;
+        CancellationTokenSource? restartDeadline = null;
+        CancellationTokenSource? restartWait = null;
+        var checkedAt = began;
+        try
         {
-            token.ThrowIfCancellationRequested();
-            var sample = await waitForNext(cursor, token);
-            cancellationToken.ThrowIfCancellationRequested();
-            bool? withinDeadline = deadline is null ? null : time.GetElapsedTime(began, time.GetTimestamp()) < StartTimeout;
-            DateTimeOffset? checkedAtUtc = separateClockDeadline ? time.GetUtcNow() : null;
-            if (withinDeadline == false)
+            while (progress.Evidence is null)
             {
-                diagnostics.RecordClockSample(sample, verified: false, withinDeadline, checkedAtUtc);
-                throw new InitialKickoffDeadlineException();
-            }
-            // The wait timer cannot invalidate a sample already judged against the deadline.
-            cancellationToken.ThrowIfCancellationRequested();
-            cursor = sample.RequestSequence;
-            var udp = sample.Udp;
-            if (onOpeningPlacement is null && udp.CommandCounter != kickoff.CommandCounter)
-                throw new InvalidOperationException("The initial kickoff ended before in-play clock progress was verified.");
-            if (separateClockDeadline &&
-                (udp.PacketTimestamp is not { } packetTimestamp || packetTimestamp <= kickoff.PacketTimestamp ||
-                    udp.SourceIdentifier != kickoff.SourceIdentifier ||
-                    udp.BlueTeamName != kickoff.BlueTeamName || udp.YellowTeamName != kickoff.YellowTeamName))
-                continue;
-
-            if (onOpeningPlacement is not null)
-            {
-                if (udp.PacketTimestamp <= latestOpeningPacket || udp.CommandCounter < kickoff.CommandCounter)
-                    continue;
-                latestOpeningPacket = udp.PacketTimestamp;
-                var api = sample.ApiSnapshot;
-                var matchesMatch = udp.Stage == Referee.Types.Stage.NormalFirstHalf &&
-                    udp.BlueScore == kickoff.BlueScore && udp.YellowScore == kickoff.YellowScore &&
-                    api is not null && api.Stage == "NORMAL_FIRST_HALF" &&
-                    api.BlueTeamName == udp.BlueTeamName && api.YellowTeamName == udp.YellowTeamName &&
-                    api.BlueScore == udp.BlueScore && api.YellowScore == udp.YellowScore &&
-                    GameControllerStateMapping.MatchesUdpCommand(api, udp);
-
-                if (udp.CommandCounter == kickoff.CommandCounter && openingEpisode is null)
+                token.ThrowIfCancellationRequested();
+                var sample = await waitForNext(cursor, token);
+                cancellationToken.ThrowIfCancellationRequested();
+                checkedAt = time.GetTimestamp();
+                bool? withinDeadline = deadline is null ? null :
+                    (openingPlacementBegan is not { } placementBegan ||
+                        time.GetElapsedTime(placementBegan, checkedAt) < MaximumDuration) &&
+                    (restartClockBegan is { } restartBegan
+                        ? time.GetElapsedTime(restartBegan, checkedAt) < StartTimeout
+                        : openingPlacementBegan is not null || time.GetElapsedTime(began, checkedAt) < StartTimeout);
+                DateTimeOffset? checkedAtUtc = separateClockDeadline ? time.GetUtcNow() : null;
+                if (withinDeadline == false)
                 {
-                    if (!matchesMatch || udp.Command != Referee.Types.Command.NormalStart)
-                        continue;
-                    sawRunning |= api!.Phase == GameControllerMatchPhase.Running;
+                    diagnostics.RecordClockSample(sample, verified: false, withinDeadline, checkedAtUtc);
+                    throw new InitialKickoffDeadlineException();
                 }
-                else
-                {
-                    if (!sawRunning)
-                        throw new InvalidOperationException("The initial kickoff ended before RUNNING was verified.");
-                    if (!matchesMatch)
-                        continue;
+                // The wait timer cannot invalidate a sample already judged against the deadline.
+                cancellationToken.ThrowIfCancellationRequested();
+                cursor = sample.RequestSequence;
+                var udp = sample.Udp;
+                if (onOpeningPlacement is null && udp.CommandCounter != kickoff.CommandCounter)
+                    throw new InvalidOperationException("The initial kickoff ended before in-play clock progress was verified.");
+                if (separateClockDeadline &&
+                    (udp.PacketTimestamp is not { } packetTimestamp || packetTimestamp <= kickoff.PacketTimestamp ||
+                        udp.SourceIdentifier != kickoff.SourceIdentifier ||
+                        udp.BlueTeamName != kickoff.BlueTeamName || udp.YellowTeamName != kickoff.YellowTeamName))
+                    continue;
 
-                    var isStop = udp.Command == Referee.Types.Command.Stop;
-                    var isPlacement = OfficialBallPlacement.TryGetPlacementTeam(udp.Command, out var placementTeam);
-                    // GC 3.20.3 issues STOP on placement success before its scheduled DIRECT restart.
-                    if (placementCounter is { } placedAt && udp.CommandCounter == placedAt + 2 &&
-                        udp.Command == restart && api!.Phase == GameControllerMatchPhase.Running)
+                if (onOpeningPlacement is not null)
+                {
+                    if (udp.PacketTimestamp <= latestOpeningPacket || udp.CommandCounter < kickoff.CommandCounter)
+                        continue;
+                    latestOpeningPacket = udp.PacketTimestamp;
+                    var api = sample.ApiSnapshot;
+                    var matchesMatch = udp.Stage == Referee.Types.Stage.NormalFirstHalf &&
+                        udp.BlueScore == kickoff.BlueScore && udp.YellowScore == kickoff.YellowScore &&
+                        api is not null && api.Stage == "NORMAL_FIRST_HALF" &&
+                        api.BlueTeamName == udp.BlueTeamName && api.YellowTeamName == udp.YellowTeamName &&
+                        api.BlueScore == udp.BlueScore && api.YellowScore == udp.YellowScore &&
+                        GameControllerStateMapping.MatchesUdpCommand(api, udp);
+
+                    if (udp.CommandCounter == kickoff.CommandCounter && openingEpisode is null)
                     {
-                        progress.Observe(sample, allowDirectRestart: true);
-                        diagnostics.RecordClockSample(sample, progress.Evidence is not null, withinDeadline, checkedAtUtc);
+                        if (!matchesMatch || udp.Command != Referee.Types.Command.NormalStart)
+                            continue;
+                        sawRunning |= api!.Phase == GameControllerMatchPhase.Running;
+                    }
+                    else
+                    {
+                        if (!sawRunning)
+                            throw new InvalidOperationException("The initial kickoff ended before RUNNING was verified.");
+                        if (!matchesMatch)
+                            continue;
+
+                        var isStop = udp.Command == Referee.Types.Command.Stop;
+                        var isPlacement = OfficialBallPlacement.TryGetPlacementTeam(udp.Command, out var placementTeam);
+                        // GC 3.20.3 issues STOP on placement success before its scheduled DIRECT restart.
+                        if (placementCounter is { } placedAt && udp.CommandCounter == placedAt + 2 &&
+                            udp.Command == restart && api!.Phase == GameControllerMatchPhase.Running)
+                        {
+                            if (restartClockBegan is null)
+                            {
+                                restartClockBegan = checkedAt;
+                                restartDeadline = new CancellationTokenSource(StartTimeout, time);
+                                restartWait = CancellationTokenSource.CreateLinkedTokenSource(openingPlacementWait!.Token, restartDeadline.Token);
+                                token = restartWait.Token;
+                                diagnostics.StartClockWindow(StartTimeout, udp, "verified_direct_restart");
+                            }
+                            progress.Observe(sample, allowDirectRestart: true);
+                            diagnostics.RecordClockSample(sample, progress.Evidence is not null, withinDeadline, checkedAtUtc);
+                            continue;
+                        }
+
+                        if (restartClockBegan is not null && udp.CommandCounter > placementCounter!.Value + 2)
+                            throw new InvalidOperationException("The opening restart ended before in-play clock progress was verified.");
+
+                        if (restartClockBegan is not null || (!isStop && !isPlacement) || udp.TouchLineRestartEventId is not { } episode ||
+                            (openingEpisode is not null && episode != openingEpisode) ||
+                            udp.CommandCounter != kickoff.CommandCounter + (isStop ? 1u : 2u) ||
+                            (placementCounter is not null && isStop) ||
+                            api!.NextCommand != "DIRECT" ||
+                            (api.NextCommandForTeam, udp.NextCommand) is not
+                                (("BLUE", Referee.Types.Command.DirectFreeBlue) or ("YELLOW", Referee.Types.Command.DirectFreeYellow)) ||
+                            (restart is not null && restart != udp.NextCommand))
+                            continue;
+
+                        if (isPlacement && (udp.OfficialPlacementEventId != episode || api.PhaseForTeam != placementTeam ||
+                            udp.DesignatedPositionX is not { } udpX || udp.DesignatedPositionY is not { } udpY ||
+                            api.PlacementX is not { } gcX || api.PlacementY is not { } gcY ||
+                            !float.IsFinite(udpX) || !float.IsFinite(udpY) || !float.IsFinite(gcX) || !float.IsFinite(gcY) ||
+                            Math.Abs(udpX / 1000f - gcX) > 0.001f || Math.Abs(udpY / 1000f - gcY) > 0.001f))
+                            continue;
+
+                        openingEpisode = episode;
+                        restart = udp.NextCommand;
+                        if (isPlacement && openingPlacementBegan is null)
+                        {
+                            placementCounter = udp.CommandCounter;
+                            openingPlacementBegan = checkedAt;
+                            openingPlacementDeadline = new CancellationTokenSource(MaximumDuration, time);
+                            openingPlacementWait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, openingPlacementDeadline.Token);
+                            token = openingPlacementWait.Token;
+                            diagnostics.StartClockWindow(MaximumDuration, udp, "verified_opening_placement");
+                        }
+                        await onOpeningPlacement(sample, token);
                         continue;
                     }
-
-                    if ((!isStop && !isPlacement) || udp.TouchLineRestartEventId is not { } episode ||
-                        (openingEpisode is not null && episode != openingEpisode) ||
-                        udp.CommandCounter != kickoff.CommandCounter + (isStop ? 1u : 2u) ||
-                        (placementCounter is not null && isStop) ||
-                        api!.NextCommand != "DIRECT" ||
-                        (api.NextCommandForTeam, udp.NextCommand) is not
-                            (("BLUE", Referee.Types.Command.DirectFreeBlue) or ("YELLOW", Referee.Types.Command.DirectFreeYellow)) ||
-                        (restart is not null && restart != udp.NextCommand))
-                        continue;
-
-                    if (isPlacement && (udp.OfficialPlacementEventId != episode || api.PhaseForTeam != placementTeam ||
-                        udp.DesignatedPositionX is not { } udpX || udp.DesignatedPositionY is not { } udpY ||
-                        api.PlacementX is not { } gcX || api.PlacementY is not { } gcY ||
-                        !float.IsFinite(udpX) || !float.IsFinite(udpY) || !float.IsFinite(gcX) || !float.IsFinite(gcY) ||
-                        Math.Abs(udpX / 1000f - gcX) > 0.001f || Math.Abs(udpY / 1000f - gcY) > 0.001f))
-                        continue;
-
-                    openingEpisode = episode;
-                    restart = udp.NextCommand;
-                    if (isPlacement)
-                        placementCounter = udp.CommandCounter;
-                    await onOpeningPlacement(sample, token);
-                    continue;
                 }
+                progress.Observe(sample);
+                diagnostics.RecordClockSample(sample, progress.Evidence is not null, withinDeadline, checkedAtUtc);
             }
-            progress.Observe(sample);
-            diagnostics.RecordClockSample(sample, progress.Evidence is not null, withinDeadline, checkedAtUtc);
+            return openingPlacementBegan is { } matchBegan
+                ? MaximumDuration - time.GetElapsedTime(matchBegan, checkedAt)
+                : MaximumDuration;
+        }
+        finally
+        {
+            restartWait?.Dispose();
+            restartDeadline?.Dispose();
+            openingPlacementWait?.Dispose();
+            openingPlacementDeadline?.Dispose();
         }
     }
 
@@ -1057,12 +1102,17 @@ internal sealed class WindowsMatchStartDiagnostics(
         window = budget;
     }
 
-    internal void StartClockWindow(TimeSpan budget, RefereeCommandSnapshot kickoff)
+    internal string ClockDeadlineBasis { get; private set; } = "referee_normal_start";
+    internal TimeSpan ClockDeadlineBudget { get; private set; } = TimeSpan.FromSeconds(10);
+
+    internal void StartClockWindow(TimeSpan budget, RefereeCommandSnapshot kickoff, string basis = "referee_normal_start")
     {
+        ClockDeadlineBasis = basis;
+        ClockDeadlineBudget = budget;
         if (logger is not null)
             WindowsDevelopmentMatch.TryLog(() => logger.LogInformation(
-                "WINDOWS_MATCH_KICKOFF_DEADLINE run={RunId} stage=start basis=referee_normal_start counter={Counter} packet_us={Packet} budget_seconds={Budget}",
-                runId, kickoff.CommandCounter, kickoff.PacketTimestamp, budget.TotalSeconds));
+                "WINDOWS_MATCH_KICKOFF_DEADLINE run={RunId} stage=start basis={Basis} counter={Counter} packet_us={Packet} budget_seconds={Budget}",
+                runId, basis, kickoff.CommandCounter, kickoff.PacketTimestamp, budget.TotalSeconds));
     }
 
     private bool WithinWindow => IsWithinWindow(time.GetTimestamp());
