@@ -44,7 +44,8 @@ class PublishContractTests(unittest.TestCase):
    consumer=m.MATCH_IMAGE_PIN_CONSUMERS[key]
    argument=f'options.MatchMode ? "{digest}" : "34d74deee2140e9fc2b8549f156422ccc2213969e33463ed23444543c6b120d7"' if key=="tigers-auto-referee" else f'"{digest}"'
    call=f'{consumer}.WithImageSHA256({argument})'
-   match_pin_fragments.append(f'if(options.MatchMode){call}' if key in {"framework-simulator","game-controller","crane","orion-cm4-sim"} else call)
+   gate="PreparedDockerMatch" if key=="orion-cm4-sim" else "MatchMode"
+   match_pin_fragments.append(f'if(options.{gate}){call}' if key in {"framework-simulator","game-controller","crane","orion-cm4-sim"} else call)
   apphost.joinpath("BaseSimulationResourceRegistration.cs").write_text("\n".join(["internal sealed record BaseSimulationRegistrationOptions(",m.APPHOST_REGISTRATION_OPTION_ORDER,*m.APPHOST_REGISTRATION_FRAGMENTS,'options.MatchMode ? "robocupssl/ssl-game-controller:latest" : FixedMatchDocker.GameControllerReference',
    'ghcr.io/ibis-ssl/crane:{options.CraneImageTag}',
    'ghcr.io/ibis-ssl/orion-cm4-sim:{options.Cm4SimulatorImageTag}',
@@ -244,10 +245,11 @@ class PublishContractTests(unittest.TestCase):
   self.assertTrue(any("crane" in error and "digest pin" in error for error in errors))
  def test_rejects_wrong_cm4_dcp_digest_with_correct_comment_decoy(self):
   p=self.root/"Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs"; source=p.read_text(encoding="utf-8")
-  digest="e67b773e8b1391d755ec93d4dce30af074481fe02c1cdca21754aa1273c6223b"
-  source=source.replace(f'.WithImageSHA256("{digest}")',f'.WithImageSHA256("wrong") /* .WithImageSHA256("{digest}") */',1)
+  digest=m.MATCH_IMAGE_PINS["orion-cm4-sim"]
+  source=source.replace(f'if(options.PreparedDockerMatch)standardCm4.WithImageSHA256("{digest}")',f'if(options.PreparedDockerMatch)standardCm4.WithImageSHA256("wrong") /* if(options.PreparedDockerMatch)standardCm4.WithImageSHA256("{digest}") */',1)
   p.write_text(source,encoding="utf-8")
   errors=[]; m._check_apphost_definitions(self.root,errors)
+  self.assertEqual(1,len(errors),errors)
   self.assertTrue(any("orion-cm4-sim" in error and "digest pin" in error for error in errors))
  def test_rejects_wrong_match_crane_digest_even_when_unselected_digest_is_correct(self):
   p=self.root/"Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs"; source=p.read_text(encoding="utf-8")
@@ -262,10 +264,11 @@ class PublishContractTests(unittest.TestCase):
   p=self.root/"Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs"; source=p.read_text(encoding="utf-8")
   digest=m.MATCH_IMAGE_PINS["orion-cm4-sim"]
   bad_digest="0"*64
-  source=source.replace(f'standardCm4.WithImageSHA256("{digest}")',
-                        f'standardCm4.WithImageSHA256(options.MatchMode ? "{bad_digest}" : "{digest}")',1)
+  source=source.replace(f'if(options.PreparedDockerMatch)standardCm4.WithImageSHA256("{digest}")',
+                        f'if(options.PreparedDockerMatch)standardCm4.WithImageSHA256(options.MatchMode ? "{bad_digest}" : "{digest}")',1)
   p.write_text(source,encoding="utf-8")
   errors=[]; m._check_apphost_definitions(self.root,errors)
+  self.assertEqual(1,len(errors),errors)
   self.assertTrue(any("orion-cm4-sim match-mode image digest pin" in error for error in errors), errors)
  def test_rejects_trailing_space_in_selected_match_crane_digest(self):
   p=self.root/"Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs"; source=p.read_text(encoding="utf-8")
@@ -278,10 +281,11 @@ class PublishContractTests(unittest.TestCase):
  def test_rejects_trailing_space_in_selected_match_cm4_digest(self):
   p=self.root/"Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs"; source=p.read_text(encoding="utf-8")
   digest=m.MATCH_IMAGE_PINS["orion-cm4-sim"]
-  source=source.replace(f'standardCm4.WithImageSHA256("{digest}")',
-                        f'standardCm4.WithImageSHA256(options.MatchMode ? "{digest} " : "{digest}")',1)
+  source=source.replace(f'if(options.PreparedDockerMatch)standardCm4.WithImageSHA256("{digest}")',
+                        f'if(options.PreparedDockerMatch)standardCm4.WithImageSHA256(options.MatchMode ? "{digest} " : "{digest}")',1)
   p.write_text(source,encoding="utf-8")
   errors=[]; m._check_apphost_definitions(self.root,errors)
+  self.assertEqual(1,len(errors),errors)
   self.assertTrue(any("orion-cm4-sim match-mode image digest pin" in error for error in errors), errors)
  def test_match_digest_selection_ignores_unselected_crane_and_cm4_values(self):
   p=self.root/"Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs"; source=p.read_text(encoding="utf-8")

@@ -125,11 +125,11 @@ dotnet run --file scripts/start-duck-simulation.cs -- --stop-persistent --stack-
 dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 ```
 
-変更のない作業コピーで実行します。初回は Git の取得先、NuGet、イメージ配布元へ接続できる必要があります。起動ツールは不足している固定の `Proto` を自動で準備し、現在の `desktop-linux` がローカルの Docker Desktop Linux/amd64 `Engine` を指すことを最初のイメージ取得前に確認します。起動ごとの一時 Docker `Context` と検証済みの `Engine ID` を、イメージ取得、AppHost 起動、起動ツールの異常時回収で共有します。AppHost も `Compose` の起動・再作成・停止前に同じ接続先と `Engine ID` を確認し、変更を検出した場合はその操作を中止します。確認と Docker CLI の操作は別コマンドです。一時 `Context` でも既存の Docker CLI 拡張機能の検索順を引き継ぎます。取得するのは９参照です。Simulator、CM4、Game Controller、Crane、AutoRef、`vision-viewer`、TIGERs と ER-Force の `Tracker` の８サービス用と、転送用の .NET 基底イメージ１件です。基底イメージは固定 `digest` で取得し、発行済みの `Dockerfile` が同じ参照を使うことを `Compose` の起動前に確認します。取得、サービス起動、転送イメージの構築は `linux/amd64` を使います。
+変更のない作業コピーで実行します。初回は Git の取得先、NuGet、イメージ配布元へ接続できる必要があります。起動ツールは不足している固定の `Proto` を自動で準備し、現在の `desktop-linux` がローカルの Docker Desktop Linux/amd64 `Engine` を指すことを最初のイメージ取得前に確認します。起動ごとの一時 Docker `Context` と検証済みの `Engine ID` を、イメージ取得、AppHost 起動、起動ツールの異常時回収で共有します。AppHost も `Compose` の起動・再作成・停止前に同じ接続先と `Engine ID` を確認し、変更を検出した場合はその操作を中止します。確認と Docker CLI の操作は別コマンドです。一時 `Context` でも既存の Docker CLI 拡張機能の検索順を引き継ぎます。取得するのは９参照です。９サービスで共有する８件のイメージ参照と、転送イメージの構築に使う .NET 基底イメージ１件です。青 TIGERs と TIGERs の `Tracker` が同じイメージを使います。基底イメージは固定 `digest` で取得し、発行済みの `Dockerfile` が同じ参照を使うことを `Compose` の起動前に確認します。取得、サービス起動、転送イメージの構築は `linux/amd64` を使います。
 
 `artifacts/duck-simulation/<run-id>/windows-match-result.json` で、取得した参照と基底イメージを `preflight.images`、起動したサービスのイメージ ID と照合結果を `runningImages` で確認します。Duck のビジョンの復号は `visionBefore` と `visionAfter`、Duck から届いた追跡データは `firstTracker`、Crane 側の受信は `firstWorldModel` を確認します。終了後は同じ場所の `apphost-*.stdout-stderr.log` で回収時のエラーを確認し、結果の `projectName` と同じ `com.docker.compose.project` ラベルのコンテナとネットワークが残っていないことを `docker ps -a` と `docker network ls` のラベル絞り込みで確認します。
 
-環境が成立した後も、開始操作から時計が進む証拠を期限内に得られなければ `status=start_timeout` で終了します。時計進行は `inPlayProgress`、完走は `termination` で確認します。前後半の長さは既定45秒で、`--play-match --half-seconds 60` のように1から148秒の範囲で指定できます。`PK` 発生時の停止・続行の切り替えは別工程です。
+環境が成立した後も、開始操作から時計が進む証拠を期限内に得られなければ `status=start_timeout` で終了します。時計進行は `inPlayProgress`、完走は `termination` で確認します。前後半の長さは既定45秒で、`--play-match --half-seconds 60` のように1から148秒の範囲で指定できます。#231 の `--on-penalty` は #241 では未提供です。`PK` 発生時の停止・続行の切り替えは別工程です。
 
 [#231 の実測](https://github.com/ibis-ssl/Duck/pull/231) はコミット `3c0b8b8019a1f7fffdd814dc82cb1c3c071e4f0b` の試行です。９参照がない状態から取得、構築、通信、回収を確認しました。結果は `start_timeout`、終了値は 1 でした。
 
