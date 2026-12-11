@@ -12,7 +12,10 @@ public sealed record RefereeCommandSnapshot(
     float? DesignatedPositionX = null,
     float? DesignatedPositionY = null,
     bool? BlueTeamOnPositiveHalf = null,
-    long? StageTimeLeftMicroseconds = null);
+    long? StageTimeLeftMicroseconds = null,
+    ulong? CommandTimestamp = null,
+    string? BlueTeamName = null,
+    string? SourceIdentifier = null);
 
 /// <summary>Send-time state needed to correlate one ball-only simulator placement with the SSL recording.</summary>
 public sealed record SimulatorPlacementDispatchEvidence(

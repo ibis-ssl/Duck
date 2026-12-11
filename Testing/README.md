@@ -139,6 +139,10 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 
 [#231 の実測](https://github.com/ibis-ssl/Duck/pull/231) はコミット `3c0b8b8019a1f7fffdd814dc82cb1c3c071e4f0b`、実行 ID `local-20261211T094903Z-d687c8e966be4cdd971c3b7d40574128` の試行です。９参照がない状態から取得、構築、通信、回収を確認しました。結果は `start_timeout`、終了値は 1 でした。
 
+初回キックオフは、同じ実行ディレクトリの AppHost ログで `WINDOWS_MATCH_KICKOFF_SUMMARY` を検索すると、`NORMAL_START` の送信、GC 応答、10 秒以内の審判 UDP の観測、時計判定を一行で確認できます。`WINDOWS_MATCH_KICKOFF_SEND` と `WINDOWS_MATCH_KICKOFF_UDP` は実行 ID・試行番号・コマンドカウンターで突合できます。`initial_output_received` は制御 WebSocket の送信前の初期応答です。指令単位の ACK はありません。送信結果は WebSocket の終了処理を待たずに記録します。10 秒時点の要約には、その時点までに判明した応答と送信結果を使います。時計判定には GC API の時計値 `api_clock_us` を使い、観測した UDP 時計値 `udp_clock_us` とは分けて表示します。`clock_window` は時計を判定した時点が期限内か期限後かを示します。期限後に判明した送信結果は `WINDOWS_MATCH_KICKOFF_LATE_SEND`、タイムアウト後に読み直した GC 状態は `WINDOWS_MATCH_KICKOFF_POST_DEADLINE` に出ます。結果 JSON では `startDiagnostics`、`kickoffSummary`、`lateKickoffActions`、`postDeadlineControllerRead` を参照してください。
+
+審判 UDP の `match_consistent_packet_observed` は、送信後に取得した配信が対象 GC API の青黄両チーム名・得点・指令・ステージと一致し、送信前の UDP と同じ送信元 ID でカウンターが一つ進んだことを示します。指令発行時刻とパケット時刻は GC 内の順序確認にのみ使います。Windows の送信時刻との比較は行いません。`unverified_packet_observed` は、UDP は取得したものの対象試合との照合が成立しなかった場合です。どちらもこの試行の指令による反映は `effect=unconfirmed` として記録します。
+
 Windows の試合コマンドでは、SSL Vision 表示画面も自動で起動します。
 Aspire の `vision-viewer` にある `vision-viewer-http` を開くと、フィールド上のボールとロボットの位置を見られます。Game Controller の操作画面とは別です。
 

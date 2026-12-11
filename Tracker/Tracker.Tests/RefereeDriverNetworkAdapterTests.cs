@@ -225,13 +225,15 @@ public sealed class RefereeDriverNetworkAdapterTests
         }
     }
 
-    private sealed class RecordingWebSocket(string initialMessage) : WebSocket
+    internal sealed class RecordingWebSocket(string initialMessage, bool failSend = false, Action? afterReceive = null, Action? beforeSend = null,
+        Func<Task>? closeOutput = null) : WebSocket
     {
         private readonly byte[] initialBytes = Encoding.UTF8.GetBytes(initialMessage);
         private int receiveCount;
         private WebSocketState state = WebSocketState.Open;
 
         public int CloseOutputCount { get; private set; }
+        public int SendCalls { get; private set; }
         public byte[] SentBytes { get; private set; } = [];
         public override WebSocketCloseStatus? CloseStatus => null;
         public override string? CloseStatusDescription => null;
@@ -252,7 +254,7 @@ public sealed class RefereeDriverNetworkAdapterTests
             cancellationToken.ThrowIfCancellationRequested();
             CloseOutputCount++;
             state = WebSocketState.CloseSent;
-            return Task.CompletedTask;
+            return closeOutput?.Invoke() ?? Task.CompletedTask;
         }
 
         public override Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken)
@@ -261,12 +263,16 @@ public sealed class RefereeDriverNetworkAdapterTests
             if (receiveCount++ != 0)
                 throw new InvalidOperationException("The fake socket has no more input messages.");
             initialBytes.AsSpan().CopyTo(buffer.AsSpan());
+            afterReceive?.Invoke();
             return Task.FromResult(new WebSocketReceiveResult(initialBytes.Length, WebSocketMessageType.Text, endOfMessage: true));
         }
 
         public override Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken)
         {
+            SendCalls++;
             cancellationToken.ThrowIfCancellationRequested();
+            beforeSend?.Invoke();
+            if (failSend) throw new WebSocketException("synthetic send failure");
             SentBytes = buffer.ToArray();
             return Task.CompletedTask;
         }
