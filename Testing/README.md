@@ -95,7 +95,7 @@ dotnet run --file scripts/start-duck-simulation.cs
 
 `--helper-free-compose` と `--persistent` は `Tracker.RuntimeHost` プロジェクトを `Release` で発行し、RuntimeHost を Docker 内で動かします。AppHost はこの発行物を使って RuntimeHost イメージを構築します。
 
-Windows RuntimeHost 構成では、Windows と Docker の製品間通信にマルチキャストを使い、環境の境界は UDP ユニキャストでつなぎます。不足する固定イメージは起動時に取得します。試合設定には管理画面を使ってください。
+Windows の `base` では、環境の境界を UDP ユニキャストでつなぎ、RuntimeHost へのビジョン再送は `224.5.23.2:10020/UDP` のマルチキャストを使います。不足する固定イメージは起動時に取得します。試合設定には管理画面を使ってください。
 
 既定の起動は停止時に実行資源を片付ける方式です。同じ端末で `Ctrl+C` を押した後、プロセスの終了と記録の完了を確認してください。正常停止時の終了値は `0` です。AppHost が異常終了した場合は、その終了値を返します。資源を保持するときは同じ識別子で再起動し、削除時もその識別子を指定します。識別子を省略した場合の既定値は `duck-local-development` です。
 
@@ -127,11 +127,15 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 
 変更のない作業コピーで実行します。初回は Git の取得先、NuGet、イメージ配布元へ接続できる必要があります。起動ツールは不足している固定の `Proto` を自動で準備し、現在の `desktop-linux` がローカルの Docker Desktop Linux/amd64 `Engine` を指すことを最初のイメージ取得前に確認します。起動ごとの一時 Docker `Context` と検証済みの `Engine ID` を、イメージ取得、AppHost 起動、起動ツールの異常時回収で共有します。AppHost も `Compose` の起動・再作成・停止前に同じ接続先と `Engine ID` を確認し、変更を検出した場合はその操作を中止します。確認と Docker CLI の操作は別コマンドです。一時 `Context` でも既存の Docker CLI 拡張機能の検索順を引き継ぎます。取得するのは９参照です。９サービスで共有する８件のイメージ参照と、転送イメージの構築に使う .NET 基底イメージ１件です。青 TIGERs と TIGERs の `Tracker` が同じイメージを使います。基底イメージは固定 `digest` で取得し、発行済みの `Dockerfile` が同じ参照を使うことを `Compose` の起動前に確認します。取得、サービス起動、転送イメージの構築は `linux/amd64` を使います。
 
-`artifacts/duck-simulation/<run-id>/windows-match-result.json` で、取得した参照と基底イメージを `preflight.images`、起動したサービスのイメージ ID と照合結果を `runningImages` で確認します。Duck のビジョンの復号は `visionBefore` と `visionAfter`、Duck から届いた追跡データは `firstTracker`、Crane 側の受信は `firstWorldModel` を確認します。終了後は同じ場所の `apphost-*.stdout-stderr.log` で回収時のエラーを確認し、結果の `projectName` と同じ `com.docker.compose.project` ラベルのコンテナとネットワークが残っていないことを `docker ps -a` と `docker network ls` のラベル絞り込みで確認します。
+`--play-match` の RuntimeHost は `127.0.0.1:39113/UDP` でビジョンをユニキャスト受信します。環境が成立したかは次の記録で確認します。
+
+- **取得と起動** — 起動した端末の `Prepare match image:` で取得対象を確認します。取得後の参照とイメージ ID は `artifacts/duck-simulation/<run-id>/windows-match-result.json` の `preflight.images`、実行中のイメージとの照合は同じファイルの `runningImages` で確認します。
+- **通信** — `visionBefore` と `visionAfter` で `diagnostics.successfullyDecodedCount` と `trackerOutput.publishSuccessCount` の増加を確認します。`firstTracker` は Duck の追跡データの受信、`firstWorldModel` の `tracker_detected: true` と `available_tracker: true` は Crane 側での検出と利用可能を示します。
+- **回収** — 終了後に `docker ps -a` で `duck.aspire.owner=duck-apphost` と結果の `runId` に対応する `duck.aspire.stack`、`duck.aspire.run` のラベルを照合し、所有コンテナが残っていないことを確認します。`docker network ls` では結果の `projectName` に対応する `com.docker.compose.project` ラベルを照合します。AppHost 側の停止エラーは `apphost-*.stdout-stderr.log`、異常終了後に起動ツールが行う回収のエラーは起動端末の `Session stack cleanup also failed:` を確認します。
 
 環境が成立した後も、開始操作から時計が進む証拠を期限内に得られなければ `status=start_timeout` で終了します。時計進行は `inPlayProgress`、完走は `termination` で確認します。前後半の長さは既定45秒で、`--play-match --half-seconds 60` のように1から148秒の範囲で指定できます。#231 の `--on-penalty` は #241 では未提供です。`PK` 発生時の停止・続行の切り替えは別工程です。
 
-[#231 の実測](https://github.com/ibis-ssl/Duck/pull/231) はコミット `3c0b8b8019a1f7fffdd814dc82cb1c3c071e4f0b` の試行です。９参照がない状態から取得、構築、通信、回収を確認しました。結果は `start_timeout`、終了値は 1 でした。
+[#231 の実測](https://github.com/ibis-ssl/Duck/pull/231) はコミット `3c0b8b8019a1f7fffdd814dc82cb1c3c071e4f0b`、実行 ID `local-20261211T094903Z-d687c8e966be4cdd971c3b7d40574128` の試行です。９参照がない状態から取得、構築、通信、回収を確認しました。結果は `start_timeout`、終了値は 1 でした。
 
 Windows の試合コマンドでは、SSL Vision 表示画面も自動で起動します。
 Aspire の `vision-viewer` にある `vision-viewer-http` を開くと、フィールド上のボールとロボットの位置を見られます。Game Controller の操作画面とは別です。

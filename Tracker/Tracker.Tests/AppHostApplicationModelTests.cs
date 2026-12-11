@@ -2496,21 +2496,33 @@ public sealed class AppHostApplicationModelTests
             Assert.IsType<ContainerResource>(Find(appHost, "simulator"));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task DirectMatchHonorsCm4TagUnlessPreparedInputsAreExplicit(bool prepared)
+    [Fact]
+    public async Task DirectMatchPreservesCm4TagWhenCheckingPreparedInputsWithPullsDisabled()
     {
         using var appHost = await CreateAppHostAsync(
             "--Testing:Mode=match",
             "--Testing:MatchReadinessOnly=true",
             "--Testing:Cm4Sim:ImageTag=custom-cm4",
-            $"--Testing:Match:RequirePreparedInputs={prepared}");
+            "--Testing:Match:RequirePreparedInputs=true",
+            "--Testing:Match:NeverPullExternalImages=true");
         var cm4 = Assert.IsType<ContainerResource>(Find(appHost, "cm4-sim"));
         Assert.True(cm4.TryGetContainerImageName(out var reference));
-        Assert.Equal(prepared
-            ? FixedMatchDocker.StandardMatchImages.Single(image => image.Service == "cm4-sim").PlatformReference
-            : "ghcr.io/ibis-ssl/orion-cm4-sim:custom-cm4", reference);
+        Assert.Equal("ghcr.io/ibis-ssl/orion-cm4-sim:custom-cm4", reference);
+        Assert.Equal(ImagePullPolicy.Never,
+            Assert.Single(cm4.Annotations.OfType<ContainerImagePullPolicyAnnotation>()).ImagePullPolicy);
+    }
+
+    [Fact]
+    public async Task DockerMatchLauncherArgumentsRegisterTheAcquiredCm4PlatformReference()
+    {
+        var options = Launcher.Options.Parse(["--play-docker-match"]);
+        var settings = FixedMatchDocker.ResolveStandardImageSettings(_ => null, standardMatch: options.DockerMatch);
+        using var appHost = await CreateAppHostAsync(
+            [.. settings.CreateAppHostArguments(options.DockerMatch), "--Testing:MatchReadinessOnly=true"]);
+        var cm4 = Assert.IsType<ContainerResource>(Find(appHost, "cm4-sim"));
+        Assert.True(cm4.TryGetContainerImageName(out var reference));
+        var image = FixedMatchDocker.StandardMatchImages.Single(image => image.Service == "cm4-sim");
+        Assert.Equal(FixedMatchDocker.SelectReference(image, requirePlatformReferences: true), reference);
     }
 
     [Fact]

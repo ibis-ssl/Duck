@@ -3026,7 +3026,8 @@ internal static class FixedMatchDocker
             [$"--{SimulatorTagKey}={Simulator}", $"--{Cm4TagKey}={Cm4}", $"--{CraneTagKey}={Crane}",
                 $"--{GameControllerTagKey}={GameController}",
                 $"--Testing:Mode={(standardMatch ? "match" : "base")}",
-                $"--Testing:Crane:Planner={(standardMatch ? "rvo2" : "visibility_graph")}"];
+                $"--Testing:Crane:Planner={(standardMatch ? "rvo2" : "visibility_graph")}",
+                .. standardMatch ? new[] { "--Testing:Match:UsePinnedCm4Image=true" } : Array.Empty<string>()];
     }
 
     internal static ImageSettings ResolveStandardImageSettings(Func<string, string?> read, bool standardMatch = false,

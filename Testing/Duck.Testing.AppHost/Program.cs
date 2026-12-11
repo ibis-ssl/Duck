@@ -709,8 +709,8 @@ if (matchReadinessOnly && testingMode != "match")
 {
     throw new InvalidOperationException("Testing:MatchReadinessOnly can only be used with Testing:Mode=match.");
 }
-var preparedDockerMatch = testingMode == "match" && IsEnabled(builder.Configuration["Testing:Match:RequirePreparedInputs"]);
-if (preparedDockerMatch && !matchReadinessOnly)
+if (testingMode == "match" && !matchReadinessOnly &&
+    IsEnabled(builder.Configuration["Testing:Match:RequirePreparedInputs"]))
 {
     MatchPreparedInputs.RequireAvailable(repositoryRoot, AppContext.BaseDirectory);
 }
@@ -908,7 +908,7 @@ var baseResources = BaseSimulationResourceRegistration.Add(
         identityDockerExecutable,
         IncludeCm4Simulator: true,
         MatchMode: testingMode == "match",
-        PreparedDockerMatch: preparedDockerMatch,
+        PreparedDockerMatch: testingMode == "match" && IsEnabled(builder.Configuration["Testing:Match:UsePinnedCm4Image"]),
         HostRuntimeProfile: hostRuntimeDockerPeripherals,
         ComposeStack: composeStack,
         WindowsMatchGameControllerMounts: windowsMatchMounts,
