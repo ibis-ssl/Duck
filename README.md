@@ -123,4 +123,14 @@ dotnet run --file scripts/start-duck-simulation.cs -- --persistent --stack-id du
 dotnet run --file scripts/start-duck-simulation.cs -- --stop-persistent --stack-id duck-local-dev
 ```
 
-この手順はbase simulationとTrackerのローカル確認用です。Game Controllerのmatch設定とUI操作は手動です。Auto-refereeテストは今後の用途で、まだ実装・検証していません。
+引数なしの `base` では、Game Controller の試合設定と画面操作は手動です。
+
+### Windows の開発用試合を起動
+
+Git、.NET 10 SDK、WSL と、Linux コンテナを実行できる Docker Desktop を用意します。Docker の現在の接続先を `desktop-linux` にして、取得直後などの変更のない作業コピーの最上位で実行します。
+
+```powershell
+dotnet run --file scripts/start-duck-simulation.cs -- --play-match
+```
+
+起動ツールが不足している固定 `Proto` と試合用イメージを取得し、Duck と転送イメージを構築して、Windows 上の Duck と Docker 側の Simulator、Game Controller、Crane、TIGERs、AutoRef を接続します。起動条件、通信の確認方法と結果ファイルの場所は [Windows の試合手順](Testing/README.md#windows-の開発用試合を起動)を参照してください。

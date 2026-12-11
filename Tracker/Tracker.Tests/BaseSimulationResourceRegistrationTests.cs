@@ -1,4 +1,4 @@
-﻿using Aspire.Hosting;
+using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
 using Aspire.Hosting.Eventing;
 using System.Text.Json;
@@ -678,12 +678,18 @@ public sealed class BaseSimulationResourceRegistrationTests
 
     /// <summary>選択したシミュレーションサービスが DCP 所有のコンテナリソースとして登録されることを確認します。</summary>
     /// <returns>非同期試験の完了を表します。</returns>
-    [Fact]
-    public async Task BaseRegistrationUsesDcpOwnedContainerResourcesForTheSelectedSimulationServices()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BaseRegistrationUsesDcpOwnedContainerResourcesForTheSelectedSimulationServices(bool windowsCompose)
     {
         var builder = DistributedApplication.CreateBuilder([]);
         var fixtureRoot = Path.Combine(Path.GetTempPath(), "duck-base-model-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(fixtureRoot);
+        var matchFixtureRoot = Path.Combine(fixtureRoot, "Fixtures", "match");
+        Directory.CreateDirectory(matchFixtureRoot);
+        foreach (var source in Directory.EnumerateFiles(Path.Combine(AppContext.BaseDirectory, "Fixtures", "match")))
+            File.Copy(source, Path.Combine(matchFixtureRoot, Path.GetFileName(source)));
         File.WriteAllText(Path.Combine(fixtureRoot, BaseSimulationResourceRegistration.Cm4TransportHelperAssetName), "fixture-only");
         File.WriteAllText(Path.Combine(fixtureRoot, "crane-launch-overlay"), "fixture-only");
         var craneTargetSettings = CraneTargetAddressSettings.FromConfiguration(
@@ -691,6 +697,8 @@ public sealed class BaseSimulationResourceRegistrationTests
 
         try
         {
+            var compose = windowsCompose ? new ComposeSimulationStack("duck-base-test", Path.Combine(fixtureRoot, "compose.yaml"), "docker") : null;
+            var mounts = windowsCompose ? WindowsDevelopmentMatchInputs.PrepareFixture(fixtureRoot, matchFixtureRoot, "crane") : null;
             var resources = BaseSimulationResourceRegistration.Add(
                 builder,
                 new BaseSimulationRegistrationOptions(
@@ -699,7 +707,7 @@ public sealed class BaseSimulationResourceRegistrationTests
                     "2020B",
                     "None",
                     "yellow",
-                    "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d",
+                    windowsCompose ? FixedMatchDocker.ResolveWindowsMatchCraneTag(null) : FixedMatchDocker.CraneTag,
                     "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a",
                     "visibility_graph",
                     "base-test-" + Guid.NewGuid().ToString("N"),
@@ -712,10 +720,64 @@ public sealed class BaseSimulationResourceRegistrationTests
                     CraneDiagnosticsPath: null,
                     DockerContextName: null,
                     ExpectedEngineId: null,
-                    DockerExecutable: "docker.exe"),
+                    DockerExecutable: "docker.exe",
+                    MatchMode: !windowsCompose,
+                    ComposeStack: compose,
+                    WindowsMatchGameControllerMounts: mounts,
+                    WindowsMatchLegacyFeedback: true),
                 _ => AddDuck(builder),
                 _ => { },
                 appHostAssetRoot: fixtureRoot);
+
+            if (compose is not null)
+            {
+                var services = compose.Services.ToDictionary(service => service.ServiceName);
+                foreach (var role in new[] { "simulator", "cm4-sim", "crane", "game-controller", "tigers-blue", "autoref-tigers" })
+                    Assert.Contains(role, services.Keys);
+                Assert.Equal("tigersmannheim/sumatra:latest", services["tigers-blue"].Image);
+                Assert.Equal("tigersmannheim/auto-referee:latest", services["autoref-tigers"].Image);
+                var yaml = compose.RenderYaml();
+                var craneReference = "ghcr.io/ibis-ssl/crane:scenario-develop";
+                Assert.Equal(craneReference, services["crane"].Image);
+                Assert.Contains(craneReference, yaml);
+                Assert.Contains(Launcher.BuildWindowsMatchPullCommands(Launcher.Options.Parse(["--play-match"])),
+                    command => command.SequenceEqual(new[] { "pull", "--platform", "linux/amd64", craneReference }));
+                Assert.Contains("--aiBlue", yaml);
+                Assert.Contains("--active", yaml);
+                var blueTrackerMount = Assert.Single(services["tigers-blue"].Mounts,
+                    mount => mount.Target == "/Sumatra/config/moduli/simulation_protocol.xml");
+                Assert.True(blueTrackerMount.ReadOnly);
+                Assert.Equal(Path.Combine(fixtureRoot, "simulation_protocol_tigers.xml"), blueTrackerMount.Source);
+                var trackerModuleId = "edu.tigers.sumatra.wp.exporter.VisionTrackerSender";
+                var blueExporter = System.Xml.Linq.XDocument.Load(blueTrackerMount.Source).Root!.Elements("module")
+                    .Single(module => (string?)module.Attribute("id") == trackerModuleId).Element("properties")!;
+                Assert.Equal("224.5.23.2", blueExporter.Element("address")!.Value);
+                Assert.Equal("10011", blueExporter.Element("port")!.Value);
+                var originalExporter = System.Xml.Linq.XDocument.Load(
+                    Path.Combine(matchFixtureRoot, "simulation_protocol_tigers.xml")).Root!.Elements("module")
+                    .Single(module => (string?)module.Attribute("id") == trackerModuleId).Element("properties")!;
+                Assert.Equal("11010", originalExporter.Element("port")!.Value);
+                var autoRefCommand = services["autoref-tigers"].Command;
+                Assert.Contains(autoRefCommand.Zip(autoRefCommand.Skip(1)),
+                    pair => pair == ("--trackerAddress", "224.5.23.2:10010"));
+                var gcCommand = services["game-controller"].Command;
+                Assert.Contains(gcCommand.Zip(gcCommand.Skip(1)),
+                    pair => pair == ("-trackerAddress", "224.5.23.2:11010"));
+                Assert.Contains("/Sumatra/config/moduli/simulation_protocol.xml", yaml);
+                Assert.Contains("/config/moduli/autoreferee.xml", yaml);
+                Assert.Contains("224.5.23.2:11010", yaml);
+                Assert.Contains("feedback_format:=legacy", yaml);
+                Assert.Contains("--feedback-relay-port-base", yaml);
+                Assert.Contains("50800", yaml);
+                Assert.Contains("<staticHostname>127.0.0.1</staticHostname>", File.ReadAllText(Path.Combine(fixtureRoot, "sumatra-user.xml")));
+                foreach (var role in new[] { "tigers-blue", "autoref-tigers" })
+                {
+                    Assert.True(services[role].SharesOwnerNamespace);
+                    Assert.Contains("simulator", services[role].DependsOn);
+                    Assert.Contains("game-controller", services[role].DependsOn);
+                }
+                return;
+            }
 
             Assert.IsType<ContainerResource>(resources.Simulator.Resource);
             Assert.IsType<ContainerResource>(resources.GameController.Resource);
@@ -768,7 +830,9 @@ public sealed class BaseSimulationResourceRegistrationTests
             }
 
             Assert.Equal("ghcr.io/ibis-ssl/framework-simulatorcli", resourcesByRole["simulator"].Annotations.OfType<ContainerImageAnnotation>().Single().Image);
-            Assert.Equal("a52b6bd", resourcesByRole["simulator"].Annotations.OfType<ContainerImageAnnotation>().Single().Tag);
+            var simulatorImage = Assert.Single(resourcesByRole["simulator"].Annotations.OfType<ContainerImageAnnotation>());
+            Assert.Null(simulatorImage.Tag);
+            Assert.NotNull(simulatorImage.SHA256);
             Assert.Equal(
                 ["tini", "--", "./bin/simulator-cli", "-g", "2020B", "--realism", "None", "--ibis-port", "12346", "--ibis-team-color", "yellow"],
                 await GetArgumentsAsync(resourcesByRole["simulator"], callbackLimit: 1));
@@ -777,12 +841,20 @@ public sealed class BaseSimulationResourceRegistrationTests
                 await GetArgumentsAsync(resourcesByRole["game-controller"]));
             var cm4Arguments = await GetArgumentsAsync(resourcesByRole["cm4-sim"]);
             Assert.Contains("--robot-ids", cm4Arguments);
+            Assert.Equal("50100", cm4Arguments[Array.IndexOf(cm4Arguments, "--feedback-port-base") + 1]);
+            Assert.DoesNotContain("--feedback-relay-port-base", cm4Arguments);
+            Assert.Equal("0.0.0.0", cm4Arguments[Array.IndexOf(cm4Arguments, "--multicast-if") + 1]);
             var multicastInterfaceIndex = Array.IndexOf(cm4Arguments, "--multicast-if");
             Assert.True(multicastInterfaceIndex >= 0 && multicastInterfaceIndex + 1 < cm4Arguments.Length);
             Assert.Equal("0.0.0.0", cm4Arguments[multicastInterfaceIndex + 1]);
             var craneArguments = await GetArgumentsAsync(resourcesByRole["crane"]);
             Assert.Contains("bash", craneArguments);
+            Assert.DoesNotContain("feedback_format:=legacy", craneArguments[^1], StringComparison.Ordinal);
             Assert.Contains("/duck/crane-launch-overlay", craneArguments[^1], StringComparison.Ordinal);
+            var craneImage = Assert.Single(resourcesByRole["crane"].Annotations.OfType<ContainerImageAnnotation>());
+            Assert.Equal("ghcr.io/ibis-ssl/crane", craneImage.Image);
+            Assert.Null(craneImage.Tag);
+            Assert.NotNull(craneImage.SHA256);
             var craneMount = Assert.Single(resources.Crane.Resource.Annotations.OfType<ContainerMountAnnotation>());
             Assert.Equal(craneTargetSettings!.ScriptSource, craneMount.Source);
             Assert.Equal(CraneTargetAddressSettings.ScriptMountTarget, craneMount.Target);

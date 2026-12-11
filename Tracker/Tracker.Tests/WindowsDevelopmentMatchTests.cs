@@ -13,6 +13,131 @@ namespace Tracker.Tests;
 public sealed class WindowsDevelopmentMatchTests
 {
     [Fact]
+    public async Task TrackerObservationWaitsForDuckAfterOtherSources()
+    {
+        var datagrams = new Queue<string>([
+            TrackerDatagram("TIGERs", "tigers"),
+            TrackerDatagram("TIGERs", "ibis"),
+            TrackerDatagram("ibis", "other"),
+            TrackerDatagram("ibis", "ibis", hasFrame: false),
+            TrackerDatagram("ibis", "ibis"),
+        ]);
+        var udp = new ComposeMatchUdp((_, args) =>
+        {
+            Assert.Equal("tracker", args[^1]);
+            return Task.FromResult(datagrams.Dequeue());
+        });
+
+        var sample = await WindowsDevelopmentMatch.ReadLinuxTrackerAsync(udp, CancellationToken.None);
+        Assert.Equal("ibis", sample.SourceName);
+        Assert.Equal(42u, sample.FrameNumber);
+        Assert.Empty(datagrams);
+    }
+
+    [Fact]
+    public async Task TrackerObservationHonorsDeadlineAfterForeignFrame()
+    {
+        using var deadline = new CancellationTokenSource();
+        var reads = 0;
+        var udp = new ComposeMatchUdp(async (token, _) =>
+        {
+            Assert.Equal(deadline.Token, token);
+            if (++reads == 1)
+                return TrackerDatagram("TIGERs", "tigers");
+
+            // Expire the caller's deadline while the next receive is pending.
+            deadline.CancelAfter(TimeSpan.FromMilliseconds(20));
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            throw new InvalidOperationException();
+        });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => WindowsDevelopmentMatch.ReadLinuxTrackerAsync(udp, deadline.Token));
+        Assert.Equal(2, reads);
+    }
+
+    [Fact]
+    public async Task TrackerObservationRejectsFrameReturnedDuringCancellation()
+    {
+        using var stopping = new CancellationTokenSource();
+        var udp = new ComposeMatchUdp((_, _) =>
+        {
+            stopping.Cancel();
+            return Task.FromResult(TrackerDatagram("ibis", "ibis"));
+        });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => WindowsDevelopmentMatch.ReadLinuxTrackerAsync(udp, stopping.Token));
+    }
+
+    private static string TrackerDatagram(string source, string uuid, bool hasFrame = true) =>
+        Convert.ToBase64String(new TrackerWrapperPacket
+        {
+            SourceName = source,
+            Uuid = uuid,
+            TrackedFrame = hasFrame ? new TrackedFrame { FrameNumber = 42 } : null,
+        }.ToByteArray());
+
+    [Fact]
+    public void VisionViewerUsesTheMatchNamespaceAndASeparateLoopbackEndpoint()
+    {
+        var builder = DistributedApplication.CreateBuilder([]);
+        var stack = new ComposeSimulationStack("vision-viewer", Path.Combine(Path.GetTempPath(), "viewer-compose.yml"),
+            "docker", WindowsDevelopmentMatchInputs.DockerContext);
+        stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:test", isOwner: true);
+
+        var output = Directory.CreateTempSubdirectory("duck-ibis-viewer-");
+        try
+        {
+            VerifyVisionViewer(stack, builder, output.FullName);
+        }
+        finally { output.Delete(recursive: true); }
+    }
+
+    private static void VerifyVisionViewer(ComposeSimulationStack stack, IDistributedApplicationBuilder builder,
+        string fixtureDirectory)
+    {
+        WindowsDevelopmentMatchInputs.AddVisionViewer(stack, builder, fixtureDirectory);
+
+        var service = Assert.Single(stack.Services, item => item.ServiceName == "vision-viewer");
+        Assert.Equal("ghcr.io/ibis-ssl/ssl-vision-client:develop", service.Image);
+        Assert.True(service.SharesOwnerNamespace);
+        var manifest = stack.RenderYaml();
+        Assert.Contains("127.0.0.1::18082/tcp", manifest, StringComparison.Ordinal);
+        Assert.Contains("target: \"/config.json\"\n        read_only: true", manifest, StringComparison.Ordinal);
+        Assert.DoesNotContain("-visionAddress", manifest, StringComparison.Ordinal);
+        using var config = JsonDocument.Parse(File.ReadAllText(Path.Combine(fixtureDirectory, "ibis-vision-viewer.json")));
+        Assert.Equal(10020, config.RootElement.GetProperty("visionPort").GetInt32());
+        Assert.Equal(11010, config.RootElement.GetProperty("trackedPort").GetInt32());
+        Assert.Equal(11003, config.RootElement.GetProperty("refereePort").GetInt32());
+        Assert.False(config.RootElement.GetProperty("autoBallPlacementEnabled").GetBoolean());
+        Assert.False(config.RootElement.GetProperty("autoCenterAfterGoalEnabled").GetBoolean());
+    }
+
+    [Fact]
+    public void PassiveMatchTrackersUseSeparateOutputsWithoutTakingOverRefereeing()
+    {
+        var builder = DistributedApplication.CreateBuilder([]);
+        var stack = new ComposeSimulationStack("match-trackers", Path.Combine(Path.GetTempPath(), "tracker-compose.yml"),
+            "docker", WindowsDevelopmentMatchInputs.DockerContext);
+        stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:test", isOwner: true);
+        WindowsDevelopmentMatchInputs.AddPassiveTrackers(stack, builder, AppContext.BaseDirectory);
+
+        var tigers = Assert.Single(stack.Services, item => item.ServiceName == "tracker-tigers");
+        var erForce = Assert.Single(stack.Services, item => item.ServiceName == "tracker-erforce");
+        Assert.Equal("tigersmannheim/sumatra:latest", tigers.Image);
+        Assert.Equal("roboticserlangen/autoref:2025.1.0", erForce.Image);
+        Assert.True(tigers.SharesOwnerNamespace);
+        Assert.True(erForce.SharesOwnerNamespace);
+        var manifest = stack.RenderYaml();
+        Assert.Contains("224.5.23.2:11011", manifest, StringComparison.Ordinal);
+        Assert.Contains("11012", manifest, StringComparison.Ordinal);
+        Assert.Contains("11033", manifest, StringComparison.Ordinal);
+        Assert.DoesNotContain("--aiBlue", manifest, StringComparison.Ordinal);
+        Assert.DoesNotContain("--aiYellow", manifest, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void CustomNormalHalfDurationKeepsOvertimeAndOriginalFixture()
     {
         var output = Directory.CreateTempSubdirectory("duck-windows-match-");
@@ -36,16 +161,21 @@ public sealed class WindowsDevelopmentMatchTests
     private const string SimulatorDefaultImageId = "sha256:f505fcb144ca5fcadcbfa828c814df0262e3112f6038fdbccf4da10bae580f79";
     private const string SimulatorPlatformImageId = "sha256:9573c7cc1551868010218394147a719a9aefb70469df1a807e85dce0f9aa5554";
 
-    [Fact]
-    public async Task ImagePreflightKeepsDefaultImageIdSeparateFromSelectedPlatformImageId()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ImagePreflightKeepsDefaultImageIdSeparateFromSelectedPlatformImageId(bool prepareMissing)
     {
         var temporary = Directory.CreateTempSubdirectory("duck-image-preflight-");
         try
         {
             var dockerfileDirectory = Path.Combine(temporary.FullName, "transfer");
             Directory.CreateDirectory(dockerfileDirectory);
+            var transferBase = FixedMatchDocker.FixedImages.Single(image => image.Service == "transfer-base");
             await File.WriteAllTextAsync(Path.Combine(dockerfileDirectory, "Dockerfile"),
-                "FROM mcr.microsoft.com/dotnet/runtime@sha256:" + new string('a', 64) + "\n");
+                $"FROM {transferBase.Reference}\nWORKDIR /app\n" +
+                "COPY Duck.Testing.DevelopmentUdpTransfer.dll Duck.Testing.DevelopmentUdpTransfer.deps.json Duck.Testing.DevelopmentUdpTransfer.runtimeconfig.json ./\n" +
+                "ENTRYPOINT [\"dotnet\", \"Duck.Testing.DevelopmentUdpTransfer.dll\"]\n");
             var builder = DistributedApplication.CreateBuilder([]);
             var stack = new ComposeSimulationStack("image-preflight", Path.Combine(temporary.FullName, "compose.yml"),
                 "docker", WindowsDevelopmentMatchInputs.DockerContext);
@@ -56,17 +186,26 @@ public sealed class WindowsDevelopmentMatchTests
             stack.AddService(builder, "crane", "crane", "ghcr.io/ibis-ssl/crane:fixed");
             stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", image: null,
                 buildContext: dockerfileDirectory);
+            WindowsDevelopmentMatchInputs.AddVisionViewer(stack, builder, temporary.FullName);
+            WindowsDevelopmentMatchInputs.AddPassiveTrackers(stack, builder, AppContext.BaseDirectory);
             var runner = new ImageInspectionRunner(SimulatorReference, SimulatorDefaultImageId, SimulatorPlatformImageId);
 
             var preflight = await WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, "engine-id", runner,
-                CancellationToken.None);
+                CancellationToken.None, prepareMissing);
+
+            Assert.Equal(8, preflight.Images.Count);
+            Assert.Contains(preflight.Images, image => image.Service == "tracker-tigers");
+            Assert.Contains(preflight.Images, image => image.Service == "tracker-erforce");
+            var viewer = Assert.Single(preflight.Images, image => image.Service == "vision-viewer");
+            Assert.Equal("ghcr.io/ibis-ssl/ssl-vision-client:develop", viewer.Reference);
+            Assert.Equal(2, runner.Calls.Count(call => call[^1] == viewer.Reference));
 
             var simulator = Assert.Single(preflight.Images, image => image.Service == "simulator");
             Assert.Equal(SimulatorDefaultImageId, simulator.DefaultImageId);
             Assert.Equal(SimulatorPlatformImageId, simulator.PlatformImageId);
             Assert.Equal("linux/amd64", simulator.Platform);
             var simulatorCalls = runner.Calls.Where(call => call[^1] == SimulatorReference).ToArray();
-            Assert.Equal(2, simulatorCalls.Length);
+            Assert.Equal(prepareMissing ? 3 : 2, simulatorCalls.Length);
             Assert.Contains(simulatorCalls, call => !call.Contains("--platform", StringComparer.Ordinal));
             Assert.Contains(simulatorCalls, call => call.Contains("--platform", StringComparer.Ordinal));
 
@@ -333,14 +472,29 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Fact]
-    public void MatchOptionUsesTheExistingOwnedWindowsSession()
+    public void WindowsMatchDiagnosticUsesTheExistingOwnedWindowsSession()
     {
-        var match = Launcher.Options.Parse(["--play-match"]);
+        var match = Launcher.Options.Parse(["--windows-match-diagnostic"]);
         Assert.True(match.HostRuntime);
-        Assert.True(match.PlayMatch);
+        Assert.True(match.WindowsMatchDiagnostic);
+        Assert.False(match.DockerMatch);
         Assert.False(Launcher.Options.Parse([]).PlayMatch);
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--helper-free-compose"]));
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--persistent"]));
+    }
+
+    [Fact]
+    public void PlayDockerMatchSelectsStandardTigersAndAutoRefMode()
+    {
+        var match = Launcher.Options.Parse(["--play-docker-match"]);
+        Assert.False(match.PlayMatch);
+        Assert.True(match.DockerMatch);
+        Assert.False(match.HostRuntime);
+        Assert.False(match.WindowsMatchDiagnostic);
+        Assert.Contains("--Testing:Mode=match", FixedMatchDocker.ResolveStandardImageSettings(
+            _ => null, standardMatch: match.DockerMatch).CreateAppHostArguments(match.DockerMatch));
+        Assert.Contains(FixedMatchDocker.StandardMatchImages, image => image.Service == "tigers-blue");
+        Assert.Contains(FixedMatchDocker.StandardMatchImages, image => image.Service == "autoref-tigers");
     }
 
     [Fact]
@@ -504,6 +658,83 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal("OperationCanceledException", timeout.ErrorType);
     }
 
+    [Theory]
+    [InlineData("unchanged", "A", 2)]
+    [InlineData("before-first-half", "A", 0)]
+    [InlineData("before-second-half", "A", 1)]
+    [InlineData("before-first-half", null, 2)] // Diagnostic uses its existing unguarded Compose path.
+    public async Task MatchPlacementUsesTheVerifiedEngineInBothHalves(string change, string? expectedEngine, int expectedSends)
+    {
+        var stack = new ComposeSimulationStack("duck-match", "fixture.yml", "fake-docker", "desktop-linux",
+            windowsMatchEngineId: expectedEngine);
+        var runner = new PlacementComposeRunner();
+        var udp = WindowsDevelopmentMatch.CreateMatchUdp(stack, runner);
+        var firstHalfPacket = SimulatorKickoffFixture.CreateOwnHalfSetupCommand(false);
+        var secondHalf = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 12, "crane",
+            Referee.Types.Stage.NormalSecondHalfPre, 3456, 0, 0, Referee.Types.Command.PrepareKickoffBlue)
+        {
+            BlueTeamOnPositiveHalf = true
+        };
+        await stack.RunComposeAsync(runner, CancellationToken.None, "up");
+
+        if (change == "before-first-half")
+            runner.EngineId = "B";
+        if (change == "before-first-half" && expectedEngine is not null)
+            await Assert.ThrowsAsync<InvalidOperationException>(() => udp.SendSimulatorControlAsync(firstHalfPacket, CancellationToken.None));
+        else
+            await udp.SendSimulatorControlAsync(firstHalfPacket, CancellationToken.None);
+
+        if (change == "before-second-half")
+            runner.EngineId = "B";
+        if (change != "unchanged" && expectedEngine is not null)
+            await Assert.ThrowsAsync<InvalidOperationException>(() => udp.PrepareSecondHalfAsync(secondHalf, CancellationToken.None));
+        else
+        {
+            await udp.PrepareSecondHalfAsync(secondHalf, CancellationToken.None);
+            await udp.PrepareSecondHalfAsync(secondHalf, CancellationToken.None);
+        }
+
+        Assert.Equal(expectedSends, runner.Placements.Count);
+        if (expectedEngine is not null)
+            Assert.All(runner.Placements, call => Assert.Equal("A", call.EngineId));
+        if (expectedSends >= 1)
+            Assert.Equal(Convert.ToBase64String(firstHalfPacket), runner.Placements[0].Payload);
+        if (expectedSends == 2)
+            Assert.Equal(Convert.ToBase64String(SimulatorKickoffFixture.CreateOwnHalfSetupCommand(true)), runner.Placements[1].Payload);
+    }
+
+    private sealed class PlacementComposeRunner : IComposeCommandRunner
+    {
+        internal string EngineId { get; set; } = "A";
+        internal List<(string EngineId, string Payload)> Placements { get; } = [];
+
+        public Task<ComposeCommandResult> RunAsync(string executable, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+        {
+            Assert.Equal("fake-docker", executable);
+            Assert.Equal(new[] { "--context", "desktop-linux" }, arguments.Take(2));
+            var output = arguments.Skip(2).ToArray() switch
+            {
+                ["context", "inspect", "--format", _, "desktop-linux"] => "npipe:////./pipe/dockerDesktopLinuxEngine",
+                ["info", "--format", _] => $"{EngineId}|linux|amd64|29.1.0|Docker Desktop",
+                ["compose", "--project-name", "duck-match", "--file", "fixture.yml", "up"] => "",
+                ["compose", "--project-name", "duck-match", "--file", "fixture.yml", "exec", "-T",
+                    "development-udp-transfer", "dotnet", "/app/Duck.Testing.DevelopmentUdpTransfer.dll",
+                    "--send-simulator-control", var datagram] => RecordPlacement(datagram),
+                _ => throw new NotSupportedException("Unexpected Docker CLI command in the placement test.")
+            };
+            return Task.FromResult(new ComposeCommandResult(0, output, ""));
+        }
+
+        private string RecordPlacement(string datagram)
+        {
+            Placements.Add((EngineId, datagram));
+            return "";
+        }
+
+        public IAsyncDisposable StartLogs(string executable, IReadOnlyList<string> arguments, Action<string> writeLine) =>
+            throw new NotSupportedException();
+    }
+
     [Fact]
     public async Task SimulatorControlUsesTheOwnedTransferExecutableAndPreservesTheDatagram()
     {
@@ -615,13 +846,16 @@ public sealed class WindowsDevelopmentMatchTests
             var slash = repository.LastIndexOf('/');
             if (colon > slash)
                 repository = repository[..colon];
+            var transferBase = FixedMatchDocker.FixedImages.Single(image => image.Service == "transfer-base");
             var response = JsonSerializer.Serialize(new
             {
                 Id = imageId,
-                RepoDigests = new[] { $"{repository}@sha256:{new string('e', 64)}" },
+                RepoDigests = new[] { reference == transferBase.Reference
+                    ? transferBase.PinnedReference : $"{repository}@sha256:{new string('e', 64)}" },
                 Os = "linux",
                 Architecture = "amd64",
-                Descriptor = new { digest = $"sha256:{new string('f', 64)}" },
+                Descriptor = new { digest = reference == transferBase.Reference
+                    ? transferBase.PlatformDigest : $"sha256:{new string('f', 64)}" },
             });
             return Task.FromResult(new ComposeCommandResult(0, response, ""));
         }

@@ -82,7 +82,7 @@ internal sealed class WindowsDevelopmentMatch(
 
             var control = new RecordingGameControllerControlClient(
                 new GameControllerWebSocketControlClient(endpoint), startDiagnostics);
-            var udp = new ComposeMatchUdp(ComposeAsync);
+            var udp = CreateMatchUdp(stack, runner);
             using var referee = new UdpRefereeCommandSource(udp);
             var recordedReferee = new RecordingRefereeCommandSource(referee, startDiagnostics);
             var observation = new ComposeRefereeObservation(recordedReferee, new GameControllerStateClient(endpoint, ConnectAsync), yellowTeam);
@@ -159,15 +159,7 @@ internal sealed class WindowsDevelopmentMatch(
             termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, MaximumDuration, stoppingToken,
                 async (sample, token) =>
                 {
-                    // The shared continuation gate drives the normal stages. Centre the
-                    // existing fixture again if the second-half preparation is blocked.
-                    if (sample.Udp.Stage == Referee.Types.Stage.NormalSecondHalfPre &&
-                        sample.Udp.Command is Referee.Types.Command.Stop or Referee.Types.Command.PrepareKickoffBlue or Referee.Types.Command.PrepareKickoffYellow &&
-                        !secondHalfSetup && sample.Udp.BlueTeamOnPositiveHalf is { } secondHalfBluePositive)
-                    {
-                        await udp.SendSimulatorControlAsync(SimulatorKickoffFixture.CreateOwnHalfSetupCommand(secondHalfBluePositive), token);
-                        secondHalfSetup = true;
-                    }
+                    await udp.PrepareSecondHalfAsync(sample.Udp, token);
                 }, diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = stack.RunId }));
             if (!termination.IsSuccess)
                 throw new TimeoutException("The match duration elapsed before POST_GAME.");
@@ -272,7 +264,6 @@ internal sealed class WindowsDevelopmentMatch(
         catch { /* Logging failure must not prevent result persistence or shutdown. */ }
     }
 
-    private bool secondHalfSetup;
 
     private (Task<WindowsMatchVisionObservationEvidence>? Task, WindowsMatchVisionObservationEvidence? Failure)
         SchedulePostSetupVisionObservation(RuntimeVisionHealthResponse? baseline, DateTimeOffset? setupSendCompletedAtUtc)
@@ -407,13 +398,17 @@ internal sealed class WindowsDevelopmentMatch(
                 action.ForTeam == nextTeam);
     }
 
-    private static async Task<WindowsMatchTrackerSample> ReadLinuxTrackerAsync(ComposeMatchUdp udp, CancellationToken token)
+    internal static async Task<WindowsMatchTrackerSample> ReadLinuxTrackerAsync(ComposeMatchUdp udp, CancellationToken token)
     {
-        var datagram = await udp.ObserveAsync("tracker", token);
-        var tracker = TrackerWrapperPacket.Parser.ParseFrom(datagram);
-        if (tracker.SourceName != "ibis" || tracker.Uuid != "ibis" || tracker.TrackedFrame is null)
-            throw new InvalidDataException("The owned Linux namespace did not receive the standard Duck Tracker frame.");
-        return new(tracker.SourceName, tracker.Uuid, tracker.TrackedFrame.FrameNumber, tracker.TrackedFrame.Timestamp);
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            var datagram = await udp.ObserveAsync("tracker", token);
+            token.ThrowIfCancellationRequested();
+            var tracker = TrackerWrapperPacket.Parser.ParseFrom(datagram);
+            if (tracker.SourceName == "ibis" && tracker.Uuid == "ibis" && tracker.TrackedFrame is { } frame)
+                return new(tracker.SourceName, tracker.Uuid, frame.FrameNumber, frame.Timestamp);
+        }
     }
 
     private static async Task<WindowsMatchVisionSample> ReadLinuxVisionAsync(ComposeMatchUdp udp, CancellationToken token)
@@ -596,9 +591,9 @@ internal sealed class WindowsDevelopmentMatch(
     {
         while (true)
         {
-            var result = await runner.RunAsync(stack.DockerExecutable,
-                stack.CreateComposeArguments("exec", "-T", "crane", "timeout", "8s", "bash", "-lc",
-                    "source /root/ibis_ws/install/setup.bash && exec ros2 topic echo --qos-durability volatile --once /world_model"), token);
+            var result = await stack.RunComposeAsync(runner, token,
+                "exec", "-T", "crane", "timeout", "8s", "bash", "-lc",
+                "source /root/ibis_ws/install/setup.bash && exec ros2 topic echo --qos-durability volatile --once /world_model");
             if (result.ExitCode == 0 && HasCraneTracker(result.StandardOutput))
                 return result.StandardOutput;
             await Task.Delay(250, token);
@@ -609,9 +604,16 @@ internal sealed class WindowsDevelopmentMatch(
         Regex.IsMatch(output, @"(?im)^\s*tracker_detected:\s*true\s*$") &&
         Regex.IsMatch(output, @"(?im)^\s*available_tracker:\s*true\s*$");
 
-    private async Task<string> ComposeAsync(CancellationToken token, params string[] arguments)
+    internal static ComposeMatchUdp CreateMatchUdp(ComposeSimulationStack stack, IComposeCommandRunner runner) =>
+        new((token, arguments) => ComposeAsync(stack, runner, token, arguments));
+
+    private Task<string> ComposeAsync(CancellationToken token, params string[] arguments) =>
+        ComposeAsync(stack, runner, token, arguments);
+
+    private static async Task<string> ComposeAsync(
+        ComposeSimulationStack stack, IComposeCommandRunner runner, CancellationToken token, string[] arguments)
     {
-        var result = await runner.RunAsync(stack.DockerExecutable, stack.CreateComposeArguments(arguments), token);
+        var result = await stack.RunComposeAsync(runner, token, arguments);
         if (result.ExitCode != 0)
             throw new InvalidOperationException($"Owned Compose {arguments[0]} failed ({result.ExitCode}): {result.StandardError.Trim()}");
         return result.StandardOutput.Trim();
@@ -850,6 +852,20 @@ internal sealed class ComposeMatchUdp(Func<CancellationToken, string[], Task<str
 {
     private static readonly string[] TransferExecutable =
         ["exec", "-T", "development-udp-transfer", "dotnet", "/app/Duck.Testing.DevelopmentUdpTransfer.dll"];
+
+    private bool secondHalfSetup;
+
+    internal async Task PrepareSecondHalfAsync(RefereeCommandSnapshot sample, CancellationToken token)
+    {
+        // Centre the existing fixture again during second-half preparation.
+        if (sample.Stage == Referee.Types.Stage.NormalSecondHalfPre &&
+            sample.Command is Referee.Types.Command.Stop or Referee.Types.Command.PrepareKickoffBlue or Referee.Types.Command.PrepareKickoffYellow &&
+            !secondHalfSetup && sample.BlueTeamOnPositiveHalf is { } bluePositive)
+        {
+            await SendSimulatorControlAsync(SimulatorKickoffFixture.CreateOwnHalfSetupCommand(bluePositive), token);
+            secondHalfSetup = true;
+        }
+    }
 
     public async ValueTask<ReadOnlyMemory<byte>> ReceiveAsync(CancellationToken cancellationToken) =>
         await ObserveAsync("referee", cancellationToken);
