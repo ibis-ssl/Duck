@@ -17,6 +17,7 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
 
     private readonly IRefereePacketReceiver receiver;
     private readonly IDisposable? ownedReceiver;
+    private readonly bool observeTouchLineOut;
 
     public UdpRefereeCommandSource(
         string multicastAddress = DefaultMulticastAddress,
@@ -28,9 +29,10 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
         ownedReceiver = udpReceiver;
     }
 
-    public UdpRefereeCommandSource(IRefereePacketReceiver receiver)
+    public UdpRefereeCommandSource(IRefereePacketReceiver receiver, bool observeTouchLineOut = false)
     {
         this.receiver = receiver ?? throw new ArgumentNullException(nameof(receiver));
+        this.observeTouchLineOut = observeTouchLineOut;
     }
 
     public async ValueTask<RefereeCommandSnapshot> WaitForChangeAsync(
@@ -60,7 +62,14 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
                     referee.HasStageTimeLeft ? referee.StageTimeLeft : null,
                     referee.HasCommandTimestamp ? referee.CommandTimestamp : null,
                     referee.Blue?.Name,
-                    referee.HasSourceIdentifier ? referee.SourceIdentifier : null);
+                    referee.HasSourceIdentifier ? referee.SourceIdentifier : null)
+                {
+                    TouchLineOutEvent = observeTouchLineOut && referee.GameEvents.LastOrDefault() is { BallLeftFieldTouchLine: not null } touchLine
+                        ? touchLine.HasId && !string.IsNullOrWhiteSpace(touchLine.Id)
+                            ? touchLine.Id
+                            : touchLine.HasCreatedTimestamp ? $"timestamp:{touchLine.CreatedTimestamp}" : null
+                        : null,
+                };
             }
         }
     }

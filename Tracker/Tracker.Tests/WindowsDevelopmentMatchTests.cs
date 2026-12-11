@@ -13,6 +13,65 @@ namespace Tracker.Tests;
 
 public sealed class WindowsDevelopmentMatchTests
 {
+    [Theory]
+    [InlineData("official", true)]
+    [InlineData("no_touch_line_event", false)]
+    [InlineData("wrong_source", false)]
+    [InlineData("wrong_teams", false)]
+    [InlineData("wrong_position", false)]
+    [InlineData("stale_gc", false)]
+    [InlineData("penalty_next", false)]
+    public async Task StandardWindowsOutPlacementSendsOnlyOneBallToTheOfficialPosition(string scenario, bool expected)
+    {
+        const string half = "NORMAL_FIRST_HALF";
+        var initial = new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 2,
+            "Crane", Referee.Types.Stage.NormalFirstHalf, 200, BlueTeamName: "TIGERs", SourceIdentifier: "gc");
+        var udp = initial with
+        {
+            Command = Referee.Types.Command.BallPlacementYellow, CommandCounter = 3, PacketTimestamp = 210,
+            NextCommand = Referee.Types.Command.DirectFreeYellow, DesignatedPositionX = 1000, DesignatedPositionY = 2000,
+            TouchLineOutEvent = "out-1",
+        };
+        var api = new GameControllerMatchSnapshot(GameControllerCommandKind.BallPlacement, GameControllerMatchPhase.BallPlacement,
+            Stage: half, NextCommand: "DIRECT", NextCommandForTeam: "YELLOW", BlueScore: 0, YellowScore: 0,
+            PlacementX: 1, PlacementY: 2, CommandForTeam: "YELLOW", PhaseForTeam: "YELLOW",
+            BlueTeamName: "TIGERs", YellowTeamName: "Crane");
+        var current = new GameControllerContinuationState("BallPlacement", "BallPlacement", half, null, [],
+            "DIRECT", "YELLOW", 0, 0, 1, 2);
+        switch (scenario)
+        {
+            case "no_touch_line_event": udp = udp with { TouchLineOutEvent = null }; break;
+            case "wrong_source": udp = udp with { SourceIdentifier = "other" }; break;
+            case "wrong_teams": api = api with { BlueTeamName = "other" }; break;
+            case "wrong_position": api = api with { PlacementX = 3 }; break;
+            case "stale_gc": current = current with { PlacementY = 3 }; break;
+            case "penalty_next": api = api with { NextCommand = "PENALTY" }; break;
+        }
+
+        var sent = new List<byte[]>();
+        var placement = new WindowsOfficialOutPlacement(initial, _ => Task.FromResult<GameControllerContinuationState?>(current),
+            (payload, _) => { sent.Add(payload); return Task.CompletedTask; });
+        var sample = new RefereeLifecycleObservation(1, udp, "BallPlacement", "BallPlacement", half, null, api);
+        await placement.ObserveAsync(sample, CancellationToken.None);
+        await placement.ObserveAsync(sample with
+        {
+            RequestSequence = 2, Udp = udp with { PacketTimestamp = 220, CommandCounter = 4 },
+        }, CancellationToken.None);
+
+        if (!expected)
+        {
+            Assert.Empty(sent);
+            return;
+        }
+
+        var command = SimulatorCommand.Parser.ParseFrom(Assert.Single(sent));
+        Assert.Empty(command.Control.TeleportRobot);
+        Assert.Equal(1, command.Control.TeleportBall.X);
+        Assert.Equal(2, command.Control.TeleportBall.Y);
+        Assert.Equal(0, command.Control.TeleportBall.Vx);
+        Assert.Equal(0, command.Control.TeleportBall.Vy);
+    }
+
     [Fact]
     public async Task TrackerObservationWaitsForDuckAfterOtherSources()
     {

@@ -84,7 +84,7 @@ internal sealed class WindowsDevelopmentMatch(
             var control = new RecordingGameControllerControlClient(
                 new GameControllerWebSocketControlClient(endpoint, ConnectAsync, startDiagnostics.RecordSendMilestone), startDiagnostics);
             var udp = CreateMatchUdp(stack, runner);
-            using var referee = new UdpRefereeCommandSource(udp);
+            using var referee = new UdpRefereeCommandSource(udp, observeTouchLineOut: stack.WindowsMatchEngineId is not null);
             var recordedReferee = new RecordingRefereeCommandSource(referee, startDiagnostics);
             var gcState = new GameControllerStateClient(endpoint, ConnectAsync);
             var observation = new ComposeRefereeObservation(recordedReferee, gcState, yellowTeam, startDiagnostics.RecordMatchConsistentReferee);
@@ -187,9 +187,15 @@ internal sealed class WindowsDevelopmentMatch(
             match.CancelAfter(MaximumDuration);
             if (!await driver.SetAutoContinueAsync(true, match.Token))
                 throw new InvalidOperationException("The Game Controller did not confirm autoContinue after kickoff.");
+            var officialOutPlacement = stack.WindowsMatchEngineId is not null
+                ? new WindowsOfficialOutPlacement(initial.Udp, token => gcState.ReadContinuationStateAsync(token),
+                    (datagram, token) => SendOwnedOfficialPlacementAsync(imageEvidence, datagram, token))
+                : null;
             termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, MaximumDuration, stoppingToken,
                 async (sample, token) =>
                 {
+                    if (officialOutPlacement is not null)
+                        await officialOutPlacement.ObserveAsync(sample, token);
                     await udp.PrepareSecondHalfAsync(sample.Udp, token);
                 }, diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = stack.RunId }));
             if (!termination.IsSuccess)
@@ -530,6 +536,41 @@ internal sealed class WindowsDevelopmentMatch(
             if (SSL_WrapperPacket.Parser.ParseFrom(datagram).Detection is { } detection)
                 return new(detection.FrameNumber, detection.CameraId, detection.TCapture);
         }
+    }
+
+    private async Task SendOwnedOfficialPlacementAsync(
+        IReadOnlyList<WindowsMatchRunningImageEvidence> images, byte[] datagram, CancellationToken token)
+    {
+        string? sharedNamespace = null;
+        string? transferId = null;
+        foreach (var service in new[] { ComposeSimulationStack.OwnerServiceName, "simulator", "game-controller", "development-udp-transfer" })
+        {
+            var expected = images.Single(item => item.Service == service && item.VerificationStatus == "verified");
+            if (expected.ContainerId is not { } id || await ComposeAsync(token, "ps", "--quiet", service) != id)
+                throw new InvalidOperationException($"The owned {service} container changed before official ball placement.");
+
+            await stack.VerifyWindowsMatchEngineAsync(runner, token);
+            var json = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
+                ["inspect", "--type", "container", "--format", "{{json .}}", id], token);
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (!HasOwnedContainerLabels(root, service) || ReadInspectString(root, "Image") != expected.RuntimeImage)
+                throw new InvalidOperationException($"The owned {service} identity changed before official ball placement.");
+
+            var network = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
+                ["exec", id, "readlink", "/proc/self/ns/net"], token);
+            if (!Regex.IsMatch(network, @"\Anet:\[[0-9]+\]\z", RegexOptions.CultureInvariant) ||
+                sharedNamespace is not null && network != sharedNamespace)
+                throw new InvalidOperationException($"The owned {service} does not share the match network namespace.");
+            sharedNamespace = network;
+            if (service == "development-udp-transfer")
+                transferId = id;
+        }
+
+        await stack.VerifyWindowsMatchEngineAsync(runner, token);
+        await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
+            ["exec", transferId!, "dotnet", "/app/Duck.Testing.DevelopmentUdpTransfer.dll",
+                "--send-simulator-control", Convert.ToBase64String(datagram)], token);
     }
 
     private async Task VerifyRunningImagesAsync(List<WindowsMatchRunningImageEvidence> evidence, CancellationToken token)
@@ -1201,6 +1242,38 @@ internal sealed class RecordingRefereeCommandSource(
         var snapshot = await inner.WaitForChangeAsync(previousCommandCounter, cancellationToken);
         diagnostics.RecordReferee(snapshot);
         return snapshot;
+    }
+}
+
+internal sealed class WindowsOfficialOutPlacement(
+    RefereeCommandSnapshot initial,
+    Func<CancellationToken, Task<GameControllerContinuationState?>> readCurrentState,
+    Func<byte[], CancellationToken, Task> send)
+{
+    private readonly HashSet<string> dispatched = new(StringComparer.Ordinal);
+
+    internal async Task ObserveAsync(RefereeLifecycleObservation observation, CancellationToken token)
+    {
+        var udp = observation.Udp;
+        var api = observation.ApiSnapshot;
+        if (udp.TouchLineOutEvent is not { } eventId || dispatched.Contains(eventId) ||
+            udp.Stage is not (Referee.Types.Stage.NormalFirstHalf or Referee.Types.Stage.NormalSecondHalf) ||
+            !OfficialBallPlacement.TryGetPlacementTeam(udp.Command, out var placementTeam) ||
+            api is null || api.NextCommand != "DIRECT" ||
+            string.IsNullOrWhiteSpace(initial.BlueTeamName) || string.IsNullOrWhiteSpace(initial.YellowTeamName) ||
+            udp.BlueTeamName != initial.BlueTeamName || udp.YellowTeamName != initial.YellowTeamName ||
+            udp.SourceIdentifier != initial.SourceIdentifier ||
+            api.BlueTeamName != udp.BlueTeamName || api.YellowTeamName != udp.YellowTeamName)
+            return;
+
+        var current = await readCurrentState(token);
+        token.ThrowIfCancellationRequested();
+        if (!OfficialBallPlacement.IsEligibleOfficialPlacement(udp, api, current, placementTeam!,
+                out var x, out var y, out _, out _))
+            return;
+
+        dispatched.Add(eventId);
+        await send(OfficialBallPlacement.CreateBallPlacementCommand(x, y), token);
     }
 }
 
