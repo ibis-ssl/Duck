@@ -7,6 +7,49 @@ namespace Tracker.Tests;
 
 public sealed class RefereeDriverNetworkAdapterTests
 {
+    [Theory]
+    [InlineData("unique", "out-1")]
+    [InlineData("drawn", "out-1")]
+    [InlineData("speed,fouls", "out-1")]
+    [InlineData("interference,unique,speed,fouls,cards,drawn", "out-1")]
+    [InlineData("failed,unique", null)]
+    [InlineData("succeeded,fouls", null)]
+    [InlineData("boundary,drawn", null)]
+    [InlineData("unknown,speed", null)]
+    [InlineData("mismatched,unique", null)]
+    public void TouchLineOutLookupStopsAtTheCurrentPlacementBoundary(string suffix, string? expected)
+    {
+        var referee = new Referee
+        {
+            Command = Referee.Types.Command.BallPlacementYellow,
+            NextCommand = Referee.Types.Command.DirectFreeYellow,
+        };
+        referee.GameEvents.Add(new GameEvent
+        {
+            Id = "out-1", BallLeftFieldTouchLine = new() { ByTeam = Team.Blue },
+        });
+        foreach (var eventName in suffix.Split(','))
+        {
+            referee.GameEvents.Add(eventName switch
+            {
+                "unique" => new GameEvent { BotCrashUnique = new() },
+                "drawn" => new GameEvent { BotCrashDrawn = new() },
+                "speed" => new GameEvent { BotTooFastInStop = new() },
+                "interference" => new GameEvent { BotInterferedPlacement = new() },
+                "fouls" => new GameEvent { MultipleFouls = new() },
+                "cards" => new GameEvent { MultipleCards = new() },
+                "failed" => new GameEvent { PlacementFailed = new() },
+                "succeeded" => new GameEvent { PlacementSucceeded = new() },
+                "boundary" => new GameEvent { BoundaryCrossing = new() },
+                "unknown" => new GameEvent(),
+                "mismatched" => new GameEvent { Type = GameEvent.Types.Type.PlacementFailed, BotCrashDrawn = new() },
+                _ => throw new ArgumentOutOfRangeException(nameof(suffix)),
+            });
+        }
+
+        Assert.Equal(expected, UdpRefereeCommandSource.GetOfficialTouchLineOutEvent(referee));
+    }
+
     [Fact]
     public async Task UdpSourceSkipsPacketsWithNonAdvancingCommandCounter()
     {
