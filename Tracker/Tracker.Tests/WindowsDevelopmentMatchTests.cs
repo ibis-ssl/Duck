@@ -16,6 +16,8 @@ public sealed class WindowsDevelopmentMatchTests
     [Theory]
     [InlineData("official", true)]
     [InlineData("interference_appended", true)]
+    [InlineData("too_fast_in_stop_appended", true)]
+    [InlineData("earlier_episode_with_too_fast_in_stop", false)]
     [InlineData("earlier_episode_with_interference", false)]
     [InlineData("no_touch_line_event", false)]
     [InlineData("wrong_source", false)]
@@ -44,7 +46,8 @@ public sealed class WindowsDevelopmentMatchTests
             BlueTeamName: "TIGERs", YellowTeamName: "Crane");
         var current = new GameControllerContinuationState("BallPlacement", "BallPlacement", half, null, [],
             "DIRECT", "YELLOW", 0, 0, 1, 2);
-        if (scenario is "interference_appended" or "earlier_episode_with_interference")
+        if (scenario is "interference_appended" or "earlier_episode_with_interference" or
+            "too_fast_in_stop_appended" or "earlier_episode_with_too_fast_in_stop")
         {
             var referee = new Referee { Command = udp.Command, NextCommand = udp.NextCommand!.Value };
             referee.GameEvents.Add(new GameEvent
@@ -53,7 +56,11 @@ public sealed class WindowsDevelopmentMatchTests
             });
             if (scenario == "earlier_episode_with_interference")
                 referee.GameEvents.Add(new GameEvent { PlacementSucceeded = new() { ByTeam = Team.Yellow } });
+            if (scenario == "earlier_episode_with_too_fast_in_stop")
+                referee.GameEvents.Add(new GameEvent { PlacementFailed = new() { ByTeam = Team.Yellow } });
             referee.GameEvents.Add(new GameEvent { BotInterferedPlacement = new() { ByTeam = Team.Blue } });
+            if (scenario is "too_fast_in_stop_appended" or "earlier_episode_with_too_fast_in_stop")
+                referee.GameEvents.Add(new GameEvent { BotTooFastInStop = new() { ByTeam = Team.Blue } });
             udp = udp with { TouchLineOutEvent = UdpRefereeCommandSource.GetOfficialTouchLineOutEvent(referee) };
         }
         switch (scenario)

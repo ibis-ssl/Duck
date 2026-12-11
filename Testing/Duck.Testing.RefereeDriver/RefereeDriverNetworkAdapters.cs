@@ -75,10 +75,11 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
         if (referee.Command is not (Referee.Types.Command.BallPlacementBlue or Referee.Types.Command.BallPlacementYellow))
             return null;
 
-        // GC retains the events for the current stoppage. Interference extends the
-        // same placement, but any other event can end or replace the restart.
+        // These two fouls keep the placement position and restart command in the
+        // pinned Game Controller. Stop at any event that might replace the restart.
         var index = referee.GameEvents.Count - 1;
-        while (index >= 0 && referee.GameEvents[index].BotInterferedPlacement is not null)
+        while (index >= 0 && referee.GameEvents[index] is
+            ({ BotInterferedPlacement: not null } or { BotTooFastInStop: not null }))
             index--;
 
         if (index < 0 || referee.GameEvents[index] is not { BallLeftFieldTouchLine: { } outEvent } touchLine ||
