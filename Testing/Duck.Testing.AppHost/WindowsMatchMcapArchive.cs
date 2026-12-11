@@ -83,7 +83,7 @@ internal static class WindowsMatchMcapArchive
                         orientationRad = r.TryGetProperty("orientation", out var a) && a.ValueKind == JsonValueKind.Number ? a.GetDouble() : (double?)null,
                     }),
                     balls = row.GetProperty("balls").EnumerateArray().Where(ball =>
-                        ball.GetProperty("visibility").GetDouble() > 0).Select(ball => new
+                        (!ball.TryGetProperty("visibility", out var visibility) || visibility.ValueKind == JsonValueKind.Null || visibility.GetDouble() > 0)).Select(ball => new
                     {
                         xMm = ball.GetProperty("x").GetDouble() * 1000, yMm = ball.GetProperty("y").GetDouble() * 1000
                     }),
@@ -96,7 +96,7 @@ internal static class WindowsMatchMcapArchive
             else encoder.Message((ushort)(channelIndex + 1), at, Encoding.UTF8.GetBytes(rows.Current));
         }
         if (!finalizedCapture) throw new InvalidDataException("録画停止記録がありません。未確定のMCAPは完成扱いしません。");
-        var settings = ReadSettings(matchDirectory, encoder);
+        var settings = ReadSettings(matchDirectory, encoder, last);
         if (settings.Count > 0)
             encoder.Attachment("match-settings.json", "application/json", last, JsonSerializer.SerializeToUtf8Bytes(settings));
         foreach (var (name, mime) in new[]
@@ -116,7 +116,7 @@ internal static class WindowsMatchMcapArchive
         dst.BaseStream.Flush();
     }
 
-    private static Dictionary<string, object> ReadSettings(string dir, Encoder encoder)
+    private static Dictionary<string, object> ReadSettings(string dir, Encoder encoder, DateTimeOffset recordedThrough)
     {
         var values = new Dictionary<string, object>(StringComparer.Ordinal);
         var gc = Path.Combine(dir, "ssl-game-controller.yaml");
@@ -143,7 +143,8 @@ internal static class WindowsMatchMcapArchive
         if (logs.Length > 0)
         {
             var sent = false;
-            foreach (var line in logs.SelectMany(File.ReadLines))
+            var timed = false;
+            foreach (var line in logs.SelectMany(ReadLiveLog))
             {
                 if (!line.Contains("WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND", StringComparison.Ordinal) ||
                     !line.Contains("result=local_send_completed", StringComparison.Ordinal)) continue;
@@ -152,18 +153,40 @@ internal static class WindowsMatchMcapArchive
                 if (m.Success && DateTimeOffset.TryParse(m.Groups[5].Value, out var time) &&
                     double.TryParse(m.Groups[3].Value, System.Globalization.CultureInfo.InvariantCulture, out var x) &&
                     double.TryParse(m.Groups[4].Value, System.Globalization.CultureInfo.InvariantCulture, out var y))
+                {
+                    timed = true;
                     encoder.Message(8, time, JsonSerializer.SerializeToUtf8Bytes(new
                     {
                         kind = "gc_event", @event = "PLACEMENT_SEND", team = m.Groups[2].Value,
                         designated_xy_m = new[] { x, y }, label = $"Duckの配置送信 #{m.Groups[1].Value}。適用結果ではありません。"
                     }));
+                }
+                else
+                {
+                    var counter = Regex.Match(line, @"counter=(\d+) team=(BLUE|YELLOW)");
+                    encoder.Message(7, recordedThrough, JsonSerializer.SerializeToUtf8Bytes(new
+                    {
+                        kind = "placement_send_time_unknown",
+                        counter = counter.Success ? counter.Groups[1].Value : null,
+                        team = counter.Success ? counter.Groups[2].Value : null,
+                        label = "配置送信の完了報告あり。送信時刻は記録されていません。このレコードの時刻は録画末尾の時刻です。"
+                    }));
+                }
             }
-            values["duck_placement"] = sent ? "send_observed" : "not_observed";
+            values["duck_placement"] = timed ? "send_observed" : sent ? "send_reported_time_unknown" : "not_observed";
         }
         if (values.Count > 0) values["source"] = "同一試走の実効設定と配置指令ログ";
         return values;
     }
 
+    private static IEnumerable<string> ReadLiveLog(string path)
+    {
+        // The launcher is still writing to this file until AppHost exits.
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var reader = new StreamReader(stream);
+        while (reader.ReadLine() is { } line)
+            yield return line;
+    }
     private static void Text(BinaryWriter b, string text)
     {
         var bytes = Encoding.UTF8.GetBytes(text);
@@ -193,7 +216,7 @@ internal static class WindowsMatchMcapArchive
             Record(9, b =>
             {
                 var at = Timestamp(utc);
-                b.Write(at); b.Write(at);
+                b.Write(at); b.Write(0UL); // Original creation time is unknown.
                 Text(b, name); Text(b, type);
                 b.Write((ulong)payload.Length); b.Write(payload); b.Write(0u);
             });

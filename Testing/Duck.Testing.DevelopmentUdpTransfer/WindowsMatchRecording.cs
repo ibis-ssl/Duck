@@ -89,7 +89,13 @@ internal static class WindowsMatchRecording
             foreach (var socket in sockets)
                 socket.Dispose();
             if (writer is not null)
-                await writer.DisposeAsync();
+            {
+                try { await writer.DisposeAsync(); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Console.Error.WriteLine($"Could not flush the partial match recording: {ex.Message}");
+                }
+            }
         }
     }
 
@@ -110,7 +116,7 @@ internal static class WindowsMatchRecording
                         return new { kind = "tracker_unparsed", source = feed.Source, receivedUtc = at, payloadBase64 = raw };
                     return new { kind = "tracker", source = feed.Source, receivedUtc = at, frame = track.FrameNumber,
                         balls = track.Balls.Where(b => b.Pos is not null && float.IsFinite(b.Pos.X) && float.IsFinite(b.Pos.Y))
-                            .Select(b => new { x = b.Pos.X, y = b.Pos.Y, visibility = Finite(b.Visibility) ?? 0 }),
+                            .Select(b => new { x = b.Pos.X, y = b.Pos.Y, visibility = b.HasVisibility ? Finite(b.Visibility) : null }),
                         robots = track.Robots.Where(r => r.RobotId is not null && r.Pos is not null &&
                                 float.IsFinite(r.Pos.X) && float.IsFinite(r.Pos.Y))
                             .Select(r => new { id = r.RobotId.Id, team = r.RobotId.Team.ToString(), x = r.Pos.X,

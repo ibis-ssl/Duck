@@ -24,7 +24,13 @@ public sealed class WindowsMatchMcapArchiveTests
             ]);
             File.WriteAllText(Path.Combine(d, "ssl-game-controller.yaml"), "game:\n  normal:\n    half-duration: 45s\n    half-time-duration: 2s\n");
             File.WriteAllText(Path.Combine(d, "ibis-vision-viewer.json"), """{"autoBallPlacementEnabled":false,"autoCenterAfterGoalEnabled":false}""");
-            WindowsMatchMcapArchive.Write(d, file, mcap);
+            var appHostLog = Path.Combine(d, "apphost-test.stdout-stderr.log");
+            using (var log = new StreamWriter(new FileStream(appHostLog, FileMode.CreateNew, FileAccess.Write, FileShare.Read)))
+            {
+                log.WriteLine("WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND counter=4 team=BLUE x_m=1 y_m=-2 send_returned_at_utc=2026-12-12T00:00:01Z result=local_send_completed");
+                log.Flush();
+                WindowsMatchMcapArchive.Write(d, file, mcap);
+            }
             var bytes = File.ReadAllBytes(mcap);
             Assert.Equal(new byte[] { 0x89, 77, 67, 65, 80, 48, 13, 10 }, bytes[..8]);
             Assert.Equal(bytes[..8], bytes[^8..]);
@@ -40,7 +46,7 @@ public sealed class WindowsMatchMcapArchiveTests
                 var next = stream.Position + length;
                 if (opcode == 9)
                 {
-                    _ = reader.ReadUInt64(); _ = reader.ReadUInt64();
+                    _ = reader.ReadUInt64(); Assert.Equal(0UL, reader.ReadUInt64());
                     var name = ReadText(reader);
                     _ = ReadText(reader);
                     attachments[name] = reader.ReadBytes((int)reader.ReadUInt64());
@@ -55,6 +61,8 @@ public sealed class WindowsMatchMcapArchiveTests
             Assert.Contains("half-duration: 45s", Encoding.UTF8.GetString(attachments["ssl-game-controller.yaml"]));
             Assert.Contains((ushort)4, messages); // TIGERs.
             Assert.Contains((ushort)6, messages); // Referee.
+            Assert.Contains((ushort)8, messages); // Placement send while launcher holds the file.
+            Assert.Equal("send_observed",settings.RootElement.GetProperty("duck_placement").GetString());
         }
         finally { directory.Delete(recursive: true); }
     }

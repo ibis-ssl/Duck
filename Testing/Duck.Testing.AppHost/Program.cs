@@ -1076,7 +1076,14 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
     const string endpointName = "tracker-transport";
     var captureDirectory = windowsMatchDirectory is null ? null : Path.Combine(windowsMatchDirectory, "recording");
     if (captureDirectory is not null)
-        Directory.CreateDirectory(captureDirectory);
+    {
+        try { Directory.CreateDirectory(captureDirectory); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"Windows match recording is unavailable; the match will continue: {ex.Message}");
+            captureDirectory = null;
+        }
+    }
     var linuxTransfer = stack.AddService(builder, "development-udp-transfer", "development-udp-transfer",
         image: null,
         environment: captureDirectory is null ? null : new Dictionary<string, string>
