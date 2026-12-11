@@ -49,7 +49,11 @@ public sealed class WindowsMatchDockerSessionTests
         docker.ActiveContext = "remote";
         docker.SharedEndpoint = "tcp://other-engine:2375";
         await session.VerifyAsync();
-        var environment = new Dictionary<string, string?> { ["DOCKER_HOST"] = docker.SharedEndpoint };
+        var environment = new Dictionary<string, string?>
+        {
+            ["DOCKER_HOST"] = docker.SharedEndpoint,
+            ["DOCKER_DEFAULT_PLATFORM"] = "linux/arm64",
+        };
         session.ConfigureAppHost(environment);
         Assert.Equal("private-config", environment["DOCKER_CONFIG"]);
         Assert.Equal("desktop-linux", environment["DOCKER_CONTEXT"]);
@@ -57,6 +61,7 @@ public sealed class WindowsMatchDockerSessionTests
         Assert.Equal("local-id", environment["Testing__IdentityControl__ExpectedEngineId"]);
         Assert.Null(environment["DOCKER_HOST"]);
         Assert.Null(environment["BUILDX_BUILDER"]);
+        Assert.Equal("linux/amd64", environment["DOCKER_DEFAULT_PLATFORM"]);
 
         var lockPath = Path.GetTempFileName();
         try

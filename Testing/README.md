@@ -125,9 +125,13 @@ dotnet run --file scripts/start-duck-simulation.cs -- --stop-persistent --stack-
 dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 ```
 
-変更のない作業コピーで実行します。初回は Git の取得先、NuGet、イメージ配布元へ接続できる必要があります。起動ツールは不足している固定の `Proto` を自動で準備し、現在の `desktop-linux` がローカルの Docker Desktop Linux/amd64 `Engine` を指すことを最初のイメージ取得前に確認します。起動ごとの一時 Docker `Context` と検証済みの `Engine ID` を、イメージ取得、AppHost 起動、起動ツールの異常時回収で共有します。AppHost も `Compose` の起動・再作成・停止前に同じ接続先と `Engine ID` を確認し、変更を検出した場合はその操作を中止します。確認と Docker CLI の操作は別コマンドです。一時 `Context` でも既存の Docker CLI 拡張機能の検索順を引き継ぎます。Simulator、CM4、Game Controller、Crane は通常の `image:tag` 形式、転送用イメージの土台となる .NET 実行環境は固定 `digest` を使います。AutoRef、`vision-viewer`、TIGERs と ER-Force の `Tracker` のイメージも取得します。その後、Windows ホスト上で RuntimeHost を起動します。
+変更のない作業コピーで実行します。初回は Git の取得先、NuGet、イメージ配布元へ接続できる必要があります。起動ツールは不足している固定の `Proto` を自動で準備し、現在の `desktop-linux` がローカルの Docker Desktop Linux/amd64 `Engine` を指すことを最初のイメージ取得前に確認します。起動ごとの一時 Docker `Context` と検証済みの `Engine ID` を、イメージ取得、AppHost 起動、起動ツールの異常時回収で共有します。AppHost も `Compose` の起動・再作成・停止前に同じ接続先と `Engine ID` を確認し、変更を検出した場合はその操作を中止します。確認と Docker CLI の操作は別コマンドです。一時 `Context` でも既存の Docker CLI 拡張機能の検索順を引き継ぎます。取得するのは９参照です。Simulator、CM4、Game Controller、Crane、AutoRef、`vision-viewer`、TIGERs と ER-Force の `Tracker` の８サービス用と、転送用の .NET 基底イメージ１件です。基底イメージは固定 `digest` で取得し、発行済みの `Dockerfile` が同じ参照を使うことを `Compose` の起動前に確認します。取得、サービス起動、転送イメージの構築は `linux/amd64` を使います。
 
-前後半の長さは既定45秒で、`--play-match --half-seconds 60` のように1から148秒の範囲で指定できます。終了状態は `artifacts/duck-simulation/<run-id>/windows-match-result.json` の `status` で確認します。通信の確認には同じ結果ファイルの `visionBefore`、`firstTracker`、`firstWorldModel` を使います。試合開始後の時計進行と完走は `inPlayProgress` と `termination` で確認します。
+`artifacts/duck-simulation/<run-id>/windows-match-result.json` で、取得した参照と基底イメージを `preflight.images`、起動したサービスのイメージ ID と照合結果を `runningImages` で確認します。Duck のビジョンの復号は `visionBefore` と `visionAfter`、Duck から届いた追跡データは `firstTracker`、Crane 側の受信は `firstWorldModel` を確認します。終了後は同じ場所の `apphost-*.stdout-stderr.log` で回収時のエラーを確認し、結果の `projectName` と同じ `com.docker.compose.project` ラベルのコンテナとネットワークが残っていないことを `docker ps -a` と `docker network ls` のラベル絞り込みで確認します。
+
+環境が成立した後も、開始操作から時計が進む証拠を期限内に得られなければ `status=start_timeout` で終了します。時計進行は `inPlayProgress`、完走は `termination` で確認します。前後半の長さは既定45秒で、`--play-match --half-seconds 60` のように1から148秒の範囲で指定できます。`PK` 発生時の停止・続行の切り替えは別工程です。
+
+[#231 の実測](https://github.com/ibis-ssl/Duck/pull/231) はコミット `3c0b8b8019a1f7fffdd814dc82cb1c3c071e4f0b` の試行です。９参照がない状態から取得、構築、通信、回収を確認しました。結果は `start_timeout`、終了値は 1 でした。
 
 Windows の試合コマンドでは、SSL Vision 表示画面も自動で起動します。
 Aspire の `vision-viewer` にある `vision-viewer-http` を開くと、フィールド上のボールとロボットの位置を見られます。Game Controller の操作画面とは別です。
@@ -144,7 +148,7 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-docker-match
 
 この経路は青 TIGERs、TIGERs AutoRef、SSL `log recorder`、`match controller` を含みます。入力がそろっていれば確認なしで進みます。不足があれば、固定 `Proto` の URL・コミットと、取得する Docker イメージの固定参照・linux/amd64 の照合値・Docker Desktop の実行環境を一度に表示します。対話端末でその計画に `OK` を入力した場合だけ準備を開始し、準備前に同じ計画か再照合します。拒否、入力終了、非対話端末、または計画の変更では取得・AppHost 起動を行いません。AutoRef の Java `agent` は事前照合済みの固定 AutoRef linux/amd64 イメージ内の `JDK` 25 で生成します。生成時はコンテナがイメージを自動取得しないようにし、イメージが消えていたら停止します。入力は読み取り専用、生成先は AppHost の `obj/Debug/net10.0` です。ビルド後は AppHost が実際に使う `bin/Debug/net10.0` の補助ファイルもハッシュ照合し、不一致なら検証済みの `obj` 出力からその試験用出力内だけを修復します。修復できない場合は AppHost 起動前に停止します。`--prepare-missing` と `--half-seconds` はこの経路では受け付けません。手動の生成・コピーやホストの Java は不要です。固定入力の不一致または取得失敗は理由を表示して試合開始前に停止します。
 
-イメージの取得計画は AppHost の実際の `match` の資源登録と固定 `image lock` に対応します。そこには Simulator、CM4 simulator、Game Controller、Crane、TIGERs、AutoRef、SSL `log recorder` の7サービスと、RuntimeHost と RefereeDriver の `Dockerfile` 基底イメージ2件が含まれます。CM4 補助プログラムの生成用イメージ `match-build-cm4-helper` は、検証済みの生成物がまだない場合に限って計画へ加え、生成物が最新なら取得対象から外します。診断構成向けの転送イメージ を標準 `match` に加えて取得することはありません。参照名を別版へ置き換えず、Linux/amd64 `digest` を照合します。
+`--play-docker-match` の取得計画は AppHost の `match` の資源登録と固定 `image lock` に対応します。そこには Simulator、CM4 simulator、Game Controller、Crane、TIGERs、AutoRef、SSL `log recorder` の7サービスと、RuntimeHost と RefereeDriver の `Dockerfile` 基底イメージ2件が含まれます。CM4 補助プログラムの生成用イメージ `match-build-cm4-helper` は、検証済みの生成物がまだない場合に限って計画へ加え、生成物が最新なら取得対象から外します。診断構成向けの転送イメージ を標準 `match` に加えて取得することはありません。参照名を別版へ置き換えず、Linux/amd64 `digest` を照合します。
 
 `Dockerfile` とサービス構成から読む設定を含む詳細は [AppHost の試合設定](Duck.Testing.AppHost/Program.cs) と [固定 `image lock`](Duck.Testing.AppHost/linux-image-lock.json) を参照してください。
 

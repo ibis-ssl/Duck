@@ -238,6 +238,8 @@ static class Launcher
                 : "Tracker/Tracker.RuntimeHost/Tracker.RuntimeHost.csproj";
             await RunCheckedAsync(dotnet, ["publish", publishProject, "--configuration", "Release", "-m:1", "/nr:false"],
                 root, environment, $"Publish {publishProject}");
+            if (options.PlayMatch)
+                FixedMatchDocker.VerifyTransferDockerfile(Path.Combine(root, TransferProjectDirectory, "bin", "Release", "net10.0", "publish"));
             if (options.DockerMatch)
             {
                 const string refereePublishProject = "Testing/Duck.Testing.RefereeDriver.Host/Duck.Testing.RefereeDriver.Host.csproj";
@@ -2301,15 +2303,15 @@ static class Launcher
         {
             var settings = FixedMatchDocker.ResolveStandardImageSettings(_ => null) with { Crane = FixedMatchDocker.ResolveWindowsMatchCraneTag(craneTag) };
             foreach (var image in FixedMatchDocker.CreateConfiguredTagImages(settings))
-                yield return ["pull", "--platform", "linux/amd64", image.Reference];
+                yield return ["pull", "--platform", FixedMatchDocker.WindowsMatchPlatform, image.Reference];
         }
 
         if (options.PlayMatch)
-            yield return ["pull", "--platform", "linux/amd64", FixedMatchDocker.ActiveAutoRefReference];
+            yield return ["pull", "--platform", FixedMatchDocker.WindowsMatchPlatform, FixedMatchDocker.ActiveAutoRefReference];
 
         foreach (var observer in new[] { FixedMatchDocker.VisionViewerReference,
             FixedMatchDocker.TigersTrackerReference, FixedMatchDocker.ErForceTrackerReference })
-            yield return ["pull", "--platform", "linux/amd64", observer];
+            yield return ["pull", "--platform", FixedMatchDocker.WindowsMatchPlatform, observer];
     }
 
     internal sealed record Options(bool Persistent, bool StopPersistent, bool HostRuntime, string StackId, bool PlayMatch = false, int HalfSeconds = 45, bool PrepareMissing = false, bool DockerMatch = false, bool WindowsMatchDiagnostic = false, bool AutoPrepareMissing = false)
@@ -2424,6 +2426,7 @@ static class Launcher
                 ["DOCKER_TLS"] = null,
                 ["DOCKER_TLS_VERIFY"] = null,
                 ["DOCKER_CERT_PATH"] = null,
+                ["DOCKER_DEFAULT_PLATFORM"] = FixedMatchDocker.WindowsMatchPlatform,
                 ["BUILDX_CONFIG"] = null,
                 ["BUILDX_BUILDER"] = null
             };
@@ -3004,6 +3007,7 @@ internal static class FixedMatchDocker
     internal const string ActiveAutoRefReference = "tigersmannheim/auto-referee:latest";
     internal const string TigersTrackerReference = "tigersmannheim/sumatra:latest";
     internal const string ErForceTrackerReference = "roboticserlangen/autoref:2025.1.0";
+    internal const string WindowsMatchPlatform = "linux/amd64";
     internal const string DockerContext = "desktop-linux";
     internal const string LocalDockerDesktopEndpoint = "npipe:////./pipe/dockerDesktopLinuxEngine";
     internal const string DockerContextEndpointFormat = "{{.Endpoints.docker.Host}}";
@@ -3265,8 +3269,9 @@ internal static class FixedMatchDocker
     // Keep the complete published recipe identical to the repository-pinned transfer recipe.
     internal static void VerifyTransferDockerfile(string buildContext)
     {
-        ReadOnlySpan<byte> expected =
-            "FROM mcr.microsoft.com/dotnet/runtime@sha256:0cf09aaccf6a9f68900aed4c73fb28fe25bb59ec85de4dea08ba02240a8635f3\nWORKDIR /app\nCOPY Duck.Testing.DevelopmentUdpTransfer.dll Duck.Testing.DevelopmentUdpTransfer.deps.json Duck.Testing.DevelopmentUdpTransfer.runtimeconfig.json ./\nENTRYPOINT [\"dotnet\", \"Duck.Testing.DevelopmentUdpTransfer.dll\"]\n"u8;
+        var expectedBase = FixedImages.Single(image => image.Service == "transfer-base").Reference;
+        var expected = Encoding.UTF8.GetBytes(
+            $"FROM {expectedBase}\nWORKDIR /app\nCOPY Duck.Testing.DevelopmentUdpTransfer.dll Duck.Testing.DevelopmentUdpTransfer.deps.json Duck.Testing.DevelopmentUdpTransfer.runtimeconfig.json ./\nENTRYPOINT [\"dotnet\", \"Duck.Testing.DevelopmentUdpTransfer.dll\"]\n");
         var path = Path.Combine(buildContext, "Dockerfile");
         if (!File.ReadAllBytes(path).AsSpan().SequenceEqual(expected))
             throw new InvalidDataException($"Development UDP transfer Dockerfile differs from the fixed recipe at '{path}'. Restore the fixed recipe and retry.");

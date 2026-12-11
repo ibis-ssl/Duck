@@ -126,7 +126,8 @@ internal static class WindowsDevelopmentMatchInputs
             throw new InvalidOperationException("The selected Docker engine must be unchanged and support Linux amd64.");
 
         var transfer = stack.Services.Single(service => service.ServiceName == "development-udp-transfer");
-        if (prepareMissing) VerifyPublishedTransferDockerfile(transfer.BuildContext!);
+        if (prepareMissing || stack.WindowsMatchEngineId is not null)
+            VerifyPublishedTransferDockerfile(transfer.BuildContext!);
         var dockerfile = File.ReadLines(Path.Combine(transfer.BuildContext!, "Dockerfile"))
             .First(line => line.StartsWith("FROM ", StringComparison.Ordinal));
         var baseReference = dockerfile.Split(' ', StringSplitOptions.RemoveEmptyEntries)[1];

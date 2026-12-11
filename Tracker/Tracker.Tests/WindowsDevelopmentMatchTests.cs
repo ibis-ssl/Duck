@@ -277,6 +277,20 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(expected, WindowsDevelopmentMatch.HasCraneTracker(output));
 
     [Fact]
+    public void StandardMatchComparesRunningImageToTheSelectedPlatformImageId()
+    {
+        var expected = new WindowsMatchImage("simulator", "simulator:latest", "default-arm64",
+            "linux/amd64", ["simulator@sha256:manifest"], "sha256:amd64", "selected-amd64");
+        var evidence = WindowsMatchRunningImageEvidence.Begin("simulator", expected, requiresPreflightImage: true);
+
+        Assert.Equal("captured", evidence.WithRuntimeImage("selected-amd64", expected.Reference, usePlatformImageId: true)
+            .VerificationStatus);
+        Assert.Equal("image_mismatch", evidence.WithRuntimeImage("default-arm64", expected.Reference, usePlatformImageId: true)
+            .VerificationStatus);
+        Assert.Equal("captured", evidence.WithRuntimeImage("default-arm64", expected.Reference).VerificationStatus);
+    }
+
+    [Fact]
     public void RunningImageEvidencePreservesSuccessAndMismatchValuesInJsonAndLogs()
     {
         var expected = new WindowsMatchImage("simulator", "registry/simulator:fixed", "sha256:preflight",

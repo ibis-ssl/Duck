@@ -449,7 +449,8 @@ internal sealed class WindowsDevelopmentMatch(
                 using var document = JsonDocument.Parse(json);
                 var root = document.RootElement;
                 item = CaptureRuntimeImageAfterOwnershipCheck(item, HasOwnedContainerLabels(root, service.ServiceName), () =>
-                    (ReadInspectString(root, "Image"), ReadNestedInspectString(root, "Config", "Image")));
+                    (ReadInspectString(root, "Image"), ReadNestedInspectString(root, "Config", "Image")),
+                    usePlatformImageId: stack.WindowsMatchEngineId is not null);
                 StoreImageEvidence(evidence, evidenceIndex, item, logger);
                 EnsureImageVerificationSucceeded(item, service.ServiceName);
 
@@ -496,13 +497,13 @@ internal sealed class WindowsDevelopmentMatch(
     internal static WindowsMatchRunningImageEvidence CaptureRuntimeImageAfterOwnershipCheck(
         WindowsMatchRunningImageEvidence evidence,
         bool ownershipMatches,
-        Func<(string? Image, string? ConfigImage)> readRuntimeImage)
+        Func<(string? Image, string? ConfigImage)> readRuntimeImage, bool usePlatformImageId = false)
     {
         if (!ownershipMatches)
             return evidence.WithOwnershipFailure("Container ownership does not match the current run.");
 
         var (image, configImage) = readRuntimeImage();
-        return evidence.WithRuntimeImage(image, configImage);
+        return evidence.WithRuntimeImage(image, configImage, usePlatformImageId);
     }
 
     private bool HasOwnedContainerLabels(JsonElement root, string serviceName)
@@ -670,13 +671,14 @@ internal sealed record WindowsMatchRunningImageEvidence(
 
     internal WindowsMatchRunningImageEvidence WithContainerId(string id) => this with { ContainerId = id };
 
-    internal WindowsMatchRunningImageEvidence WithRuntimeImage(string? image, string? configImage)
+    internal WindowsMatchRunningImageEvidence WithRuntimeImage(string? image, string? configImage, bool usePlatformImageId = false)
     {
+        var expectedImageId = usePlatformImageId ? PlatformImageId : PreflightImageId;
         var status = string.IsNullOrWhiteSpace(image)
             ? "runtime_image_missing"
-            : RequiresPreflightImage && string.IsNullOrWhiteSpace(PreflightImageId)
+            : RequiresPreflightImage && string.IsNullOrWhiteSpace(expectedImageId)
                 ? "preflight_image_id_missing"
-                : PreflightImageId is not null && PreflightImageId != image
+                : expectedImageId is not null && expectedImageId != image
                     ? "image_mismatch"
                     : "captured";
         return this with

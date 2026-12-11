@@ -319,13 +319,10 @@ def _check_apphost_definitions(repo_root: pathlib.Path, errors: list[str]) -> No
 
     for lock_key, digest in MATCH_IMAGE_PINS.items():
         consumer = MATCH_IMAGE_PIN_CONSUMERS[lock_key]
-        if lock_key in {"framework-simulator", "game-controller"}:
+        if lock_key in {"framework-simulator", "game-controller", "crane", "orion-cm4-sim"}:
+            gate = "PreparedDockerMatch" if lock_key == "orion-cm4-sim" else "MatchMode"
             calls = re.findall(
-                rf'if\s*\(\s*options\s*\.\s*MatchMode\s*\)\s*\{{?\s*{consumer}\s*\.\s*WithImageSHA256\s*\((.*?)\)',
-                code_registration, re.DOTALL)
-        elif lock_key in {"crane", "orion-cm4-sim"}:
-            calls = re.findall(
-                rf'if\s*\(\s*options\s*\.\s*MatchMode\s*\)\s*\{{?\s*{consumer}\s*\.\s*WithImageSHA256\s*\((.*?)\)',
+                rf'if\s*\(\s*options\s*\.\s*{gate}\s*\)\s*\{{?\s*{consumer}\s*\.\s*WithImageSHA256\s*\((.*?)\)',
                 code_registration, re.DOTALL)
         else:
             calls = re.findall(rf"\b{consumer}\s*\.\s*WithImageSHA256\s*\((.*?)\)", code_registration, re.DOTALL)

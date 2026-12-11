@@ -91,7 +91,7 @@ internal sealed class ComposeServiceDefinition(
         UsePreparedPlatform();
     }
     internal string? Platform { get; private set; }
-    internal void UsePreparedPlatform() => Platform = "linux/amd64";
+    internal void UsePreparedPlatform() => Platform = FixedMatchDocker.WindowsMatchPlatform;
     /// <summary>サービスのローカルビルドコンテキストです。</summary>
     public string? BuildContext { get; } = buildContext;
     /// <summary>サービスへ渡すコマンド引数です。</summary>
@@ -287,7 +287,7 @@ internal sealed class ComposeSimulationStack(
         {
             resourceBuilder.WithEnvironment(key, value);
         }
-        services.Add(new ComposeServiceDefinition(
+        var definition = new ComposeServiceDefinition(
             resource,
             serviceName,
             image,
@@ -299,7 +299,10 @@ internal sealed class ComposeSimulationStack(
             dependsOn?.ToArray() ?? (isOwner ? [] : [OwnerServiceName]),
             entrypoint,
             usesBridgeNetwork,
-            buildContext));
+            buildContext);
+        if (WindowsMatchEngineId is not null)
+            definition.UsePreparedPlatform();
+        services.Add(definition);
         return resource;
     }
 
@@ -367,10 +370,12 @@ internal sealed class ComposeSimulationStack(
             yaml.Append("  ").Append(service.ServiceName).AppendLine(":");
             if (service.BuildContext is { } context)
             {
-                if (service.ServiceName == "development-udp-transfer" && service.Platform == "linux/amd64")
+                if (service.ServiceName == "development-udp-transfer" && service.Platform == FixedMatchDocker.WindowsMatchPlatform)
                     WindowsDevelopmentMatchInputs.VerifyPublishedTransferDockerfile(context);
                 yaml.AppendLine("    build:");
                 yaml.Append("      context: ").Append(Quote(context)).Append('\n');
+                if (WindowsMatchEngineId is not null)
+                    yaml.Append("      platforms: [").Append(Quote(service.Platform!)).AppendLine("]");
             }
             else
             {

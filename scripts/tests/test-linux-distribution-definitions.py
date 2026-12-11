@@ -302,8 +302,8 @@ class PublishContractTests(unittest.TestCase):
   bad_digest="0"*64
   source=source.replace(f'if(options.MatchMode)craneContainer.WithImageSHA256("{crane}")',
                         f'if ( options . MatchMode ) craneContainer . WithImageSHA256 ( options . MatchMode ? "{crane}" : "{bad_digest}" )',1)
-  source=source.replace(f'if(options.MatchMode)standardCm4.WithImageSHA256("{cm4}")',
-                        f'if ( options . MatchMode ) standardCm4 . WithImageSHA256 ( options . MatchMode ? "{cm4}" : "{bad_digest}" )',1)
+  source=source.replace(f'if(options.PreparedDockerMatch)standardCm4.WithImageSHA256("{cm4}")',
+                        f'if ( options . PreparedDockerMatch ) standardCm4 . WithImageSHA256 ( options . MatchMode ? "{cm4}" : "{bad_digest}" )',1)
   p.write_text(source,encoding="utf-8")
   errors=[]; m._check_apphost_definitions(self.root,errors)
   self.assertEqual([],errors)

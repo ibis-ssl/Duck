@@ -54,7 +54,8 @@ internal sealed record BaseSimulationRegistrationOptions(
     ComposeSimulationStack? ComposeStack = null,
     IReadOnlyList<ComposeBindMount>? WindowsMatchGameControllerMounts = null,
     string? WindowsMatchGameControllerTag = null,
-    bool WindowsMatchLegacyFeedback = false);
+    bool WindowsMatchLegacyFeedback = false,
+    bool PreparedDockerMatch = false);
 
 /// <summary>登録済みの通常シミュレーション資源をまとめた結果です。</summary>
 /// <param name="Duck">Duck リソースです。</param>
@@ -488,7 +489,7 @@ internal static class BaseSimulationResourceRegistration
             else if (options.UseStandardDcpResources)
             {
                 var standardCm4 = AddStandardContainer(builder, cm4Spec, options.DuckRunId, "cm4-sim");
-                if (options.MatchMode)
+                if (options.PreparedDockerMatch)
                     standardCm4.WithImageSHA256("e67b773e8b1391d755ec93d4dce30af074481fe02c1cdca21754aa1273c6223b");
                 cm4Simulator = AsResourceBuilder(builder, standardCm4);
                 var cm4Resource = cm4Simulator.Resource;

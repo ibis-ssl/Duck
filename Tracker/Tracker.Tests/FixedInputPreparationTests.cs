@@ -1,4 +1,8 @@
 using System.Security.Cryptography;
+using Aspire.Hosting;
+using Aspire.Hosting.ApplicationModel;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Duck.Testing.AppHost;
 
 namespace Tracker.Tests;
@@ -1846,6 +1850,56 @@ public sealed class FixedInputPreparationTests
             Assert.All(stack.Services, service => Assert.Null(service.Platform));
             Assert.Empty(runner.Pulls);
             Assert.DoesNotContain("platform:", stack.RenderYaml());
+        }
+        finally { temporary.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task StandardWindowsMatchRejectsNewerPublishedRecipeWithADifferentDigestBeforeCompose()
+    {
+        var temporary = Directory.CreateTempSubdirectory("duck-windows-match-recipe-");
+        try
+        {
+            var publishPath = Path.Combine(temporary.FullName, "publish");
+            Directory.CreateDirectory(publishPath);
+            var publishedRecipe = Path.Combine(publishPath, "Dockerfile");
+            var sourceRecipe = Path.Combine(temporary.FullName, "Dockerfile");
+            await File.WriteAllTextAsync(sourceRecipe, FixedTransferDockerfile);
+            await File.WriteAllTextAsync(publishedRecipe, FixedTransferDockerfile.Replace(
+                FixedMatchDocker.FixedImages.Single(image => image.Service == "transfer-base").Reference,
+                "mcr.microsoft.com/dotnet/runtime@sha256:" + new string('1', 64), StringComparison.Ordinal));
+            File.SetLastWriteTimeUtc(sourceRecipe, DateTime.UtcNow.AddMinutes(-5));
+            File.SetLastWriteTimeUtc(publishedRecipe, DateTime.UtcNow);
+            Assert.True(File.GetLastWriteTimeUtc(publishedRecipe) > File.GetLastWriteTimeUtc(sourceRecipe));
+
+            var stack = new ComposeSimulationStack("windows-match", Path.Combine(temporary.FullName, "compose.yml"),
+                "docker", WindowsDevelopmentMatchInputs.DockerContext, windowsMatchEngineId: "engine-id");
+            var builder = Aspire.Hosting.DistributedApplication.CreateBuilder([]);
+            var images = FixedMatchDocker.CreateConfiguredTagImages(FixedMatchDocker.ResolveStandardImageSettings(_ => null));
+            foreach (var image in images.Where(image => image.Service != "transfer-base"))
+                stack.AddService(builder, image.Service, image.Service, image.Reference, isOwner: image.Service == "cm4-sim");
+            stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", null, buildContext: publishPath);
+            var runner = new FixedImageRunner(false, false, false, allPresent: true, customImages: images);
+            var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+                WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, "engine-id", runner, CancellationToken.None));
+            Assert.Contains(publishedRecipe, error.Message);
+
+            using var app = builder.Build();
+            var owner = new ComposeSimulationStackOwner(stack, runner,
+                app.Services.GetRequiredService<ResourceNotificationService>(),
+                app.Services.GetRequiredService<ResourceLoggerService>(),
+                app.Services.GetRequiredService<IHostApplicationLifetime>());
+            var startupError = await Assert.ThrowsAsync<InvalidDataException>(() => owner.StartAsync(CancellationToken.None));
+            Assert.Contains(publishedRecipe, startupError.Message);
+            Assert.DoesNotContain(runner.Calls, args => args.Contains("compose"));
+            Assert.False(File.Exists(stack.ComposeFilePath));
+
+            await File.WriteAllTextAsync(publishedRecipe, FixedTransferDockerfile);
+            await WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, "engine-id", runner, CancellationToken.None);
+            Assert.All(stack.Services, service => Assert.Equal("linux/amd64", service.Platform));
+            var manifest = stack.RenderYaml();
+            Assert.Equal(stack.Services.Count, manifest.Split("platform: \"linux/amd64\"", StringSplitOptions.None).Length - 1);
+            Assert.Contains("platforms: [\"linux/amd64\"]", manifest);
         }
         finally { temporary.Delete(recursive: true); }
     }

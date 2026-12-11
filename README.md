@@ -133,4 +133,4 @@ Git、.NET 10 SDK、WSL と、Linux コンテナを実行できる Docker Deskto
 dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 ```
 
-起動ツールが不足している固定 `Proto` と試合用イメージを取得し、Duck と転送イメージを構築して、Windows 上の Duck と Docker 側の Simulator、Game Controller、Crane、TIGERs、AutoRef を接続します。起動条件、通信の確認方法と結果ファイルの場所は [Windows の試合手順](Testing/README.md#windows-の開発用試合を起動)を参照してください。
+起動ツールが不足している固定 `Proto` と試合用イメージを取得し、Duck と転送イメージを構築して、Windows 上の Duck と Docker 側の Simulator、Game Controller、Crane、TIGERs、AutoRef を接続します。試合環境の成立は、イメージの照合、ビジョン・追跡データと Crane の通信、終了後の資源の回収で確認します。時計進行と完走は別に確認します。起動条件と結果ファイルの場所は [Windows の試合手順](Testing/README.md#windows-の開発用試合を起動)を参照してください。
