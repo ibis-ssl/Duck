@@ -33,18 +33,18 @@ Windows の Docker Desktop でシミュレーションを起動する場合は�
 
 ### AppHost 設計の読み順
 
-1. **全体配置** — [全体設計の配置図](../Tracker/Design/Testing/aspire-simulation-test-environment.md#配置案)で Windows と Docker Desktop の役割を確認します。
+1. **全体配置** — [全体設計の配置図](../Tracker/Design/Testing/aspire-simulation-test-environment.md#配置案)で Windows 上の AppHost と Docker Desktop 内の DCP 管理ブリッジの役割を確認します。
 2. **起動資源と順序** — [起動資源・対戦・配布](../Tracker/Design/Testing/aspire-apphost-resources.md)の全体時系列図と資源配置図で、起動主体と DCP 資源を確認します。Windows 上で Duck を動かす経路は、同じ文書の Windows ホストの節を参照します。
 3. **準備確認** — [準備判定と停止・回収](../Tracker/Design/Testing/aspire-apphost-readiness.md)の通知と準備確認の図で、所有照合と資源ごとの準備判定を確認します。
-4. **通信と診断** — [転送設計](../Tracker/Design/Testing/aspire-apphost-transport.md)の全体通信図と[開発用 UDP 転送](duck-development-udp-design.md)の図で、DCP と Windows ホストの各経路を確認します。[診断設計](../Tracker/Design/Testing/aspire-apphost-diagnostics.md)で起動前から終了までの記録をたどります。
+4. **通信と診断** — DCP の全体通信は[転送設計](../Tracker/Design/Testing/aspire-apphost-transport.md)の図で確認します。[開発用 UDP 転送](duck-development-udp-design.md)の図は、Windows ホストで Duck を動かす開発用の `base` 構成を示します。Windows 標準試合の設計と実装は下記の関連 PR を参照してください。[診断設計](../Tracker/Design/Testing/aspire-apphost-diagnostics.md)で起動前から終了までの記録をたどります。
 5. **比較** — [比較設計](../Tracker/Design/Testing/tracker-comparison-debug-design.md)の図で、同じ入力を受ける三つの追跡器と DebugHost の表示・記録の関係を確認します。
 
 ### 関連する下書き
 
-- [PR #220](https://github.com/ibis-ssl/Duck/pull/220) は Windows ホストの Duck から Docker 側の Crane までの通常試合の受け入れ設計です。専用入口の設計案を扱い、統合作業枝向けの下書きです。
+- [PR #220](https://github.com/ibis-ssl/Duck/pull/220) は Windows ホストの Duck から Docker 側の Crane までの通常試合の受け入れ設計です。専用入口 `--play-windows-match` の設計案を扱う統合作業枝向けの下書きです。
 - [PR #224](https://github.com/ibis-ssl/Duck/pull/224) は固定入力の確認から AppHost 起動までの図です。ビルド前の確認とビルド後の照合を示す、統合作業枝向けの下書きです。
-- [PR #240](https://github.com/ibis-ssl/Duck/pull/240) は `main` 未取り込みの送信診断の参照です。送信結果は `WINDOWS_MATCH_KICKOFF_SEND` で読みます。Game Controller の初期応答は制御接続の開始時の応答で、指令ごとの確認応答はありません。審判 UDP は観測結果として読みます。
-- [PR #241](https://github.com/ibis-ssl/Duck/pull/241) は Windows 標準試合の実装と受け入れを扱う別の下書きです。
+- [PR #240](https://github.com/ibis-ssl/Duck/pull/240) は `main` 未取り込みの送信診断の参照です。送信結果は `WINDOWS_MATCH_KICKOFF_SEND`、期限後に判明した送信結果は `WINDOWS_MATCH_KICKOFF_LATE_SEND` で読みます。Game Controller の初期応答は制御接続の開始時の応答で、指令ごとの確認応答はありません。審判 UDP は観測結果として読みます。
+- [PR #241](https://github.com/ibis-ssl/Duck/pull/241) は Windows 標準試合の `--play-match` 経路の実装です。実機の受け入れは、同 PR の作業枝と実行に対応する報告で確認します。
 
 [旧混在差分の追跡先（PR #198）](https://github.com/ibis-ssl/Duck/pull/198)
 
@@ -52,4 +52,4 @@ Windows の Docker Desktop でシミュレーションを起動する場合は�
 
 この案内はテストの実行入口と目的別の設計資料を示します。実行結果は個別の実行 ID に対応する成果物で確認し、資源の再利用を伴う過去の記録と今回の実行を区別してください。
 
-[PR #231](https://github.com/ibis-ssl/Duck/pull/231) の FA780 実測は、その試行の実装版に対応する記録です。本資料の実機受け入れは別途確認します。
+[PR #231 の FA780 実測記録](https://github.com/ibis-ssl/Duck/pull/231#issuecomment-7611884309)は、コミット `3c0b8b8019a1f7fffdd814dc82cb1c3c071e4f0b`、実行 ID `local-20261211T094903Z-d687c8e966be4cdd971c3b7d40574128` の結果です。起動と通信は成立し、時計判定は `start_timeout` で終了しました。
