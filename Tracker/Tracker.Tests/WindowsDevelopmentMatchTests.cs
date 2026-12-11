@@ -363,53 +363,6 @@ public sealed class WindowsDevelopmentMatchTests
         }
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task InitialClockUsesItsOwnDeadlineAfterObservedNormalStart(bool clockAdvances)
-    {
-        // Offsets from 11:28:09 UTC in FA780's integrated run. NORMAL_START was sent at
-        // 7.223 s, the referee counter reached 2 at 8.911 s and RUNNING came at 10.227 s.
-        var time = new KickoffTestClock { Microseconds = 8_911_000 };
-        var logger = new RecordingLogger<WindowsDevelopmentMatch>();
-        var diagnostics = new WindowsMatchStartDiagnostics("fa780-kickoff", logger, timeProvider: time);
-        var progress = new RefereeMatchProgress();
-        var kickoff = Sample(2, 45).Udp with { CommandCounter = 2 };
-        var frames = new Queue<(long At, RefereeLifecycleObservation Observation)>(
-        [
-            (9_831_000, Sample(3, 45, "Kickoff")),
-            (10_227_000, Sample(4, 45)),
-            (11_000_000, Sample(5, clockAdvances ? 44 : 45)),
-            (18_911_000, Sample(6, 43)), // Even a decreasing clock cannot pass at the deadline.
-        ]);
-        Task<RefereeLifecycleObservation> Read(long cursor, CancellationToken token)
-        {
-            token.ThrowIfCancellationRequested();
-            var (at, observation) = frames.Dequeue();
-            Assert.True(observation.RequestSequence > cursor);
-            time.Microseconds = at;
-            return Task.FromResult(observation with { Udp = observation.Udp with { CommandCounter = 2 } });
-        }
-        Task Verify() => WindowsDevelopmentMatch.WaitForInitialClockAsync(
-            kickoff, progress, Read, diagnostics, CancellationToken.None, separateClockDeadline: true, timeProvider: time);
-
-        if (clockAdvances)
-        {
-            await Verify();
-            Assert.NotNull(progress.Evidence);
-            Assert.Equal(11_000_000, time.Microseconds);
-        }
-        else
-        {
-            await Assert.ThrowsAsync<WindowsDevelopmentMatch.InitialKickoffDeadlineException>(Verify);
-            Assert.Null(progress.Evidence);
-        }
-
-        diagnostics.Finish(clockAdvances ? "clock_verified" : "start_timeout");
-        Assert.Equal(clockAdvances ? "within_deadline" : "after_deadline", diagnostics.Summary!.ClockCheckWindow);
-        Assert.Equal(clockAdvances, diagnostics.Summary.ClockVerified);
-    }
-
     [Fact]
     public async Task KickoffConfirmationRequiresMatchedGameControllerAndRefereeForTheSameTeams()
     {
@@ -432,250 +385,103 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Theory]
+    [InlineData(1_316_000, true)]
     [InlineData(9_999_999, true)]
     [InlineData(10_000_000, false)]
-    public async Task ClockDeadlineUsesSameDecisionForProgressAndDiagnostics(long secondSampleAt, bool accepted)
+    public async Task RunningConfirmationKeepsItsOwnDeadline(long runningAt, bool accepted)
     {
         var time = new KickoffTestClock();
         var diagnostics = new WindowsMatchStartDiagnostics(timeProvider: time);
-        var progress = new RefereeMatchProgress();
-        var frames = new Queue<(long At, RefereeLifecycleObservation Sample)>(
-            [(1, Sample(201, 45)), (secondSampleAt, Sample(210, 44))]);
-        Task<RefereeLifecycleObservation> Read(long _, CancellationToken token)
-        {
-            token.ThrowIfCancellationRequested();
-            var frame = frames.Dequeue();
-            time.Microseconds = frame.At;
-            return Task.FromResult(frame.Sample);
-        }
-
-        Task Verify() => WindowsDevelopmentMatch.WaitForInitialClockAsync(
-            Sample(200, 45).Udp, progress, Read, diagnostics, CancellationToken.None, true, time);
-        if (accepted)
-            await Verify();
-        else
-            await Assert.ThrowsAsync<WindowsDevelopmentMatch.InitialKickoffDeadlineException>(Verify);
-
-        diagnostics.Finish(accepted ? "clock_verified" : "start_timeout");
-        Assert.Equal(accepted, progress.Evidence is not null);
-        Assert.Equal(accepted, diagnostics.Summary!.ClockVerified);
-        Assert.Equal(accepted ? "within_deadline" : "after_deadline", diagnostics.Summary.ClockCheckWindow);
-    }
-
-    [Fact]
-    public async Task InitialClockRecordsInTimeSampleWhenWaitTimerFiresBeforeRecording()
-    {
-        var time = new KickoffTimerRaceClock();
-        var diagnostics = new WindowsMatchStartDiagnostics(timeProvider: time);
-        var progress = new RefereeMatchProgress();
-        CancellationToken waitToken = default;
+        var kickoff = WindowsRunningSample(200, 2, 45, Referee.Types.Command.NormalStart);
+        var confirmed = kickoff with { ApiSnapshot = kickoff.ApiSnapshot! with { Phase = GameControllerMatchPhase.Kickoff } };
         Task<RefereeLifecycleObservation> Read(long cursor, CancellationToken token)
         {
+            Assert.Equal(200, cursor);
             token.ThrowIfCancellationRequested();
-            waitToken = token;
-            time.Microseconds = cursor == 0 ? 1 : 9_999_999;
-            return Task.FromResult(cursor == 0 ? Sample(201, 45) : Sample(210, 44));
+            time.Microseconds = runningAt;
+            return Task.FromResult(WindowsRunningSample(210, 2, 45, Referee.Types.Command.NormalStart));
         }
+        Task<RefereeLifecycleObservation> Verify() => WindowsDevelopmentMatch.WaitForVerifiedRunningAsync(
+            kickoff.Udp, confirmed, Read, diagnostics, CancellationToken.None, time);
 
-        await WindowsDevelopmentMatch.WaitForInitialClockAsync(
-            Sample(200, 45).Udp, progress, Read, diagnostics, CancellationToken.None, true, time);
-
-        Assert.True(waitToken.IsCancellationRequested);
-        Assert.Equal(210ul, progress.Evidence?.Later.PacketTimestamp);
-        diagnostics.Finish("clock_verified");
-        Assert.True(diagnostics.Summary!.ClockVerified);
-        Assert.Equal("within_deadline", diagnostics.Summary.ClockCheckWindow);
-        Assert.Equal(DateTimeOffset.UnixEpoch.AddTicks(99_999_990), diagnostics.Summary.LastClockCheckAtUtc);
+        if (accepted)
+            Assert.Equal(210ul, (await Verify()).Udp.PacketTimestamp);
+        else
+            await Assert.ThrowsAsync<WindowsDevelopmentMatch.InitialKickoffDeadlineException>(Verify);
     }
 
     [Fact]
-    public async Task OldAndEqualCounterPacketsCannotSeedClockProgressBeforeConfirmedNormalStart()
+    public async Task ConfirmedRunningIsReusedAndAnUnverifiedStopDoesNotStartTheMatch()
     {
-        var time = new KickoffTestClock();
-        var diagnostics = new WindowsMatchStartDiagnostics(timeProvider: time);
-        var progress = new RefereeMatchProgress();
-        var frames = new Queue<RefereeLifecycleObservation>(
-            [Sample(150, 46) with { RequestSequence = 1 }, Sample(200, 46) with { RequestSequence = 2 },
-                Sample(210, 45) with { RequestSequence = 3 }]);
-        Task<RefereeLifecycleObservation> Read(long _, CancellationToken token)
-        {
-            token.ThrowIfCancellationRequested();
-            if (frames.TryDequeue(out var sample))
-                return Task.FromResult(sample);
-            time.Microseconds = 10_000_000;
-            return Task.FromResult(Sample(220, 45) with { RequestSequence = 4 });
-        }
+        var kickoff = WindowsRunningSample(200, 2, 45, Referee.Types.Command.NormalStart);
+        var diagnostics = new WindowsMatchStartDiagnostics();
+        Assert.Same(kickoff, await WindowsDevelopmentMatch.WaitForVerifiedRunningAsync(
+            kickoff.Udp, kickoff, (_, _) => throw new InvalidOperationException("Unexpected referee read."),
+            diagnostics, CancellationToken.None));
 
-        await Assert.ThrowsAsync<WindowsDevelopmentMatch.InitialKickoffDeadlineException>(() =>
-            WindowsDevelopmentMatch.WaitForInitialClockAsync(
-                Sample(200, 45).Udp, progress, Read, diagnostics, CancellationToken.None, true, time));
-        Assert.Null(progress.Evidence);
+        var confirmed = kickoff with { ApiSnapshot = kickoff.ApiSnapshot! with { Phase = GameControllerMatchPhase.Kickoff } };
+        var stop = WindowsRunningSample(210, 3, 45, Referee.Types.Command.Stop);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => WindowsDevelopmentMatch.WaitForVerifiedRunningAsync(
+            kickoff.Udp, confirmed, (_, _) => Task.FromResult(stop), diagnostics, CancellationToken.None));
     }
 
     [Theory]
-    [InlineData("ready", true)]
-    [InlineData("no_placement", false)]
-    [InlineData("not_ready", false)]
-    [InlineData("unassigned", false)]
-    [InlineData("position_changed", false)]
-    [InlineData("score_changed", false)]
-    public void OpeningStopRequiresAReadyOfficialPlacement(string scenario, bool expected)
+    [InlineData("normal", true)]
+    [InlineData("opening_out_no_success_stop", true)]
+    [InlineData("no_clock_decrease", false)]
+    [InlineData("mismatched_gc", false)]
+    [InlineData("stale_baseline", false)]
+    [InlineData("mismatched_source", false)]
+    public void ContinuedClockRequiresTwoFreshMatchingRunningObservations(string scenario, bool expected)
     {
-        var api = new GameControllerMatchSnapshot(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop,
-            "NORMAL_FIRST_HALF", NextCommand: "DIRECT", NextCommandForTeam: "BLUE", BlueScore: 0, YellowScore: 0,
-            PlacementX: 1, PlacementY: 2);
-        var offer = new GameControllerContinueActionStatus(
-            scenario == "no_placement" ? "NEXT_COMMAND" : "BALL_PLACEMENT_START",
-            scenario == "unassigned" ? "UNKNOWN" : "BLUE",
-            scenario == "not_ready" ? "WAITING" : "READY_AUTO", false);
-        var current = new GameControllerContinuationState("Stop", "Stop", api.Stage, null, [offer], "DIRECT", "BLUE",
-            scenario == "score_changed" ? 1u : 0u, 0, 1, scenario == "position_changed" ? 3 : 2);
-
-        Assert.Equal(expected, WindowsDevelopmentMatch.CanStartOpeningPlacement(api, current));
-    }
-
-    [Theory]
-    [InlineData("opening_out")]
-    [InlineData("confirmed_running_then_stop")]
-    [InlineData("same_direct_unrelated_foul")]
-    [InlineData("normal")]
-    [InlineData("unseen_running")]
-    [InlineData("stale_running")]
-    [InlineData("wrong_gc")]
-    [InlineData("no_clock_decrease")]
-    [InlineData("placement_not_confirmed")]
-    [InlineData("placement_timeout")]
-    [InlineData("second_episode")]
-    [InlineData("late_second_clock_sample")]
-    public async Task InitialWindowsClockHandlesOnlyVerifiedOpeningPlacement(string scenario)
-    {
-        var time = new KickoffTestClock();
-        var diagnostics = new WindowsMatchStartDiagnostics(timeProvider: time);
+        var diagnostics = new WindowsMatchStartDiagnostics();
         var progress = new RefereeMatchProgress();
-        var kickoff = Sample(200, 45).Udp with { BlueTeamName = "Blue", YellowTeamName = "Yellow", SourceIdentifier = "gc" };
-        RefereeLifecycleObservation Frame(ulong packet, uint counter, Referee.Types.Command command,
-            GameControllerCommandKind kind, GameControllerMatchPhase phase, int seconds, string? team = null)
-        {
-            var udp = kickoff with { Command = command, CommandCounter = counter, PacketTimestamp = packet };
-            if (phase is GameControllerMatchPhase.Stop or GameControllerMatchPhase.BallPlacement)
-            {
-                udp = udp with
-                {
-                    TouchLineRestartEventId = "opening-out",
-                    OfficialPlacementEventId = phase == GameControllerMatchPhase.BallPlacement ? "opening-out" : null,
-                    NextCommand = Referee.Types.Command.DirectFreeBlue,
-                    DesignatedPositionX = 1000, DesignatedPositionY = 2000,
-                };
-            }
-            var api = new GameControllerMatchSnapshot(kind, phase, "NORMAL_FIRST_HALF", TimeSpan.FromSeconds(seconds),
-                "DIRECT", "BLUE", 0, 0, 1, 2, team, team, BlueTeamName: "Blue", YellowTeamName: "Yellow");
-            return new((long)packet, udp, kind.ToString(), phase.ToString(), api.Stage, api.StageTimeLeft, api);
-        }
-        var frames = new Queue<RefereeLifecycleObservation>();
-        if (scenario is not ("unseen_running" or "confirmed_running_then_stop"))
-            frames.Enqueue(Frame(scenario == "stale_running" ? 199ul : 210ul, 5, kickoff.Command,
-                GameControllerCommandKind.NormalStart, GameControllerMatchPhase.Running, 45));
+        var kickoff = WindowsRunningSample(200, 2, 45, Referee.Types.Command.NormalStart).Udp;
+        progress.RecordInitialKickoff(kickoff);
+        bool Observe(RefereeLifecycleObservation sample) =>
+            WindowsDevelopmentMatch.ObserveContinuedClock(kickoff, progress, sample, diagnostics);
 
         if (scenario == "normal")
-            frames.Enqueue(Frame(220, 5, kickoff.Command, GameControllerCommandKind.NormalStart, GameControllerMatchPhase.Running, 44));
-        else
         {
-            var stop = Frame(220, 6, Referee.Types.Command.Stop, GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop, 45);
-            var placement = Frame(230, 7, Referee.Types.Command.BallPlacementBlue, GameControllerCommandKind.BallPlacement,
-                GameControllerMatchPhase.BallPlacement, 45, "BLUE");
-            if (scenario == "wrong_gc")
-            {
-                stop = stop with { ApiSnapshot = stop.ApiSnapshot! with { NextCommandForTeam = "YELLOW" } };
-                placement = placement with { ApiSnapshot = placement.ApiSnapshot! with { PlacementY = 3 } };
-            }
-            frames.Enqueue(stop);
-            if (scenario != "placement_not_confirmed")
-                frames.Enqueue(placement);
-            var placementResult = Frame(235, 8, Referee.Types.Command.Stop, GameControllerCommandKind.Stop,
-                GameControllerMatchPhase.Stop, 45);
-            frames.Enqueue(placementResult with
-            {
-                Udp = placementResult.Udp with
-                {
-                    SuccessfulTouchLinePlacementTeam = scenario == "same_direct_unrelated_foul" ? null : Team.Blue,
-                    TouchLineRestartEventId = scenario == "same_direct_unrelated_foul" ? "unrelated" : "opening-out",
-                },
-            });
-            frames.Enqueue(Frame(236, 9, Referee.Types.Command.DirectFreeBlue, GameControllerCommandKind.Direct,
-                GameControllerMatchPhase.FreeKick, 45, "BLUE"));
-            frames.Enqueue(Frame(240, 9, Referee.Types.Command.DirectFreeBlue, GameControllerCommandKind.Direct,
-                GameControllerMatchPhase.Running, 44, "BLUE"));
-            if (scenario == "second_episode")
-            {
-                frames.Enqueue(stop with
-                {
-                    Udp = stop.Udp with { CommandCounter = 10, PacketTimestamp = 245, TouchLineRestartEventId = "second-out" },
-                });
-            }
-            frames.Enqueue(Frame(250, 9, Referee.Types.Command.DirectFreeBlue, GameControllerCommandKind.Direct,
-                GameControllerMatchPhase.Running, scenario == "no_clock_decrease" ? 44 : 43, "BLUE"));
+            Assert.False(Observe(WindowsRunningSample(210, 2, 45, kickoff.Command)));
+            Assert.True(Observe(WindowsRunningSample(220, 2, 44, kickoff.Command)));
+            return;
         }
 
-        var assisted = new List<Referee.Types.Command>();
-        Task<RefereeLifecycleObservation> Read(long _, CancellationToken token)
-        {
-            token.ThrowIfCancellationRequested();
-            if (frames.TryDequeue(out var sample))
-            {
-                time.Microseconds = sample.Udp.PacketTimestamp switch
-                {
-                    210 => 2_000_000,
-                    220 => 2_500_000,
-                    230 => 3_000_000,
-                    235 => 10_300_000, // GC placement succeeds about 7.8 seconds after the out.
-                    236 => 10_600_000, // DIRECT is issued about 5 seconds before RUNNING.
-                    240 => scenario == "placement_timeout" ? 303_000_000 : 15_600_000,
-                    245 => 16_000_000,
-                    250 => scenario == "late_second_clock_sample" ? 25_600_000 : 17_000_000,
-                    _ => time.Microseconds,
-                };
-                return Task.FromResult(sample);
-            }
-            time.Microseconds = scenario == "same_direct_unrelated_foul" ? 303_000_000 : 25_600_000;
-            return Task.FromResult(Frame(260, 5, kickoff.Command, GameControllerCommandKind.NormalStart,
-                GameControllerMatchPhase.Running, 42));
-        }
-        var confirmed = scenario == "confirmed_running_then_stop"
-            ? Frame(200, 5, kickoff.Command, GameControllerCommandKind.NormalStart, GameControllerMatchPhase.Running, 45)
-            : null;
-        Task<RefereeMatchDeadline?> Verify() => WindowsDevelopmentMatch.WaitForInitialClockAsync(kickoff, progress, Read, diagnostics,
-            CancellationToken.None, true, time, (sample, _) =>
-            {
-                assisted.Add(sample.Udp.Command);
-                return Task.CompletedTask;
-            }, confirmed);
+        Assert.False(Observe(WindowsRunningSample(210, 3, 45, Referee.Types.Command.Stop)));
+        Assert.False(Observe(WindowsRunningSample(220, 4, 45, Referee.Types.Command.BallPlacementBlue)));
+        var direct = Referee.Types.Command.DirectFreeBlue;
+        var first = WindowsRunningSample(scenario == "stale_baseline" ? 199ul : 240ul, 6, 44, direct);
+        if (scenario == "mismatched_gc")
+            first = first with { ApiSnapshot = first.ApiSnapshot! with { CommandForTeam = "YELLOW" } };
+        if (scenario == "mismatched_source")
+            first = first with { Udp = first.Udp with { SourceIdentifier = "other" } };
+        Assert.False(Observe(first));
+        Assert.Equal(expected, Observe(WindowsRunningSample(250, 6, scenario == "no_clock_decrease" ? 44 : 43, direct)));
+        Assert.Equal(expected, progress.Evidence is not null);
+    }
 
-        if (scenario is "normal" or "opening_out" or "confirmed_running_then_stop")
+    internal static RefereeLifecycleObservation WindowsRunningSample(ulong packet, uint counter, int seconds,
+        Referee.Types.Command command)
+    {
+        var (kind, phase, team) = command switch
         {
-            var matchDeadline = await Verify();
-            if (scenario == "normal")
-                Assert.Null(matchDeadline);
-            else
-                Assert.Equal(TimeSpan.FromSeconds(286), matchDeadline!.Remaining);
-            Assert.Equal(scenario == "normal" ? 5u : 9u, progress.Evidence?.First.CommandCounter);
-        }
-        else
+            Referee.Types.Command.Stop => (GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop, (string?)null),
+            Referee.Types.Command.BallPlacementBlue => (GameControllerCommandKind.BallPlacement, GameControllerMatchPhase.BallPlacement, "BLUE"),
+            Referee.Types.Command.DirectFreeBlue => (GameControllerCommandKind.Direct, GameControllerMatchPhase.Running, "BLUE"),
+            _ => (GameControllerCommandKind.NormalStart, GameControllerMatchPhase.Running, null),
+        };
+        var sample = Sample(packet, seconds, phase.ToString());
+        var api = new GameControllerMatchSnapshot(kind, phase, sample.ApiStage, sample.ApiStageTimeLeft,
+            BlueScore: 0, YellowScore: 0, CommandForTeam: team, PhaseForTeam: team,
+            BlueTeamName: "Blue", YellowTeamName: "Yellow");
+        return sample with
         {
-            if (scenario is "unseen_running" or "stale_running" or "second_episode")
-                await Assert.ThrowsAsync<InvalidOperationException>(Verify);
-            else
-                await Assert.ThrowsAsync<WindowsDevelopmentMatch.InitialKickoffDeadlineException>(Verify);
-            Assert.Null(progress.Evidence);
-        }
-
-        if (scenario is "opening_out" or "confirmed_running_then_stop" or "no_clock_decrease" or "placement_timeout" or "second_episode" or "late_second_clock_sample")
-            Assert.Equal(new[] { Referee.Types.Command.Stop, Referee.Types.Command.BallPlacementBlue, Referee.Types.Command.Stop }, assisted);
-        else if (scenario == "same_direct_unrelated_foul")
-            Assert.Equal(new[] { Referee.Types.Command.Stop, Referee.Types.Command.BallPlacementBlue }, assisted);
-        else if (scenario == "placement_not_confirmed")
-            Assert.Equal(Referee.Types.Command.Stop, Assert.Single(assisted));
-        else
-            Assert.Empty(assisted);
+            Udp = sample.Udp with { Command = command, CommandCounter = counter, SourceIdentifier = "gc",
+                BlueTeamName = "Blue", YellowTeamName = "Yellow" },
+            ApiCommand = kind.ToString(),
+            ApiSnapshot = api,
+        };
     }
 
     [Fact]
@@ -1574,28 +1380,6 @@ public sealed class WindowsDevelopmentMatchTests
         public override long TimestampFrequency => 1_000_000;
         public override long GetTimestamp() => Microseconds;
         public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks(Microseconds * 10);
-    }
-
-    private sealed class KickoffTimerRaceClock : KickoffTestClock
-    {
-        private Action? expireWait;
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            expireWait = () => callback(state);
-            return base.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-        }
-
-        public override DateTimeOffset GetUtcNow()
-        {
-            var observedAt = base.GetUtcNow();
-            if (Microseconds == 9_999_999)
-            {
-                Microseconds = 10_000_000;
-                expireWait!();
-            }
-            return observedAt;
-        }
     }
 
     private sealed class DiagnosticControlClient(GameControllerContinuationState? state, IGameControllerControlClient inner)

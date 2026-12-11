@@ -33,26 +33,26 @@ internal sealed class RefereeMatchProgress
     }
 
     // Windows calls this during its initial kickoff window before enabling auto-continue.
-    internal void Observe(RefereeLifecycleObservation observation, bool allowDirectRestart = false) =>
-        Observe(observation, kickoff: null, allowDirectRestart);
+    internal void Observe(RefereeLifecycleObservation observation) => Observe(observation, kickoff: null);
 
-    internal string? ObserveAfterKickoff(RefereeLifecycleObservation observation) =>
-        InitialKickoff is { } kickoff ? Observe(observation, kickoff) : "initial_kickoff_missing";
+    internal string? ObserveAfterKickoff(RefereeLifecycleObservation observation, bool allowNormalMatchRestarts = false) =>
+        InitialKickoff is { } kickoff ? Observe(observation, kickoff, allowNormalMatchRestarts) : "initial_kickoff_missing";
 
-    private string? Observe(RefereeLifecycleObservation observation, RefereeInitialKickoff? kickoff, bool allowDirectRestart = false)
+    private string? Observe(RefereeLifecycleObservation observation, RefereeInitialKickoff? kickoff, bool allowNormalMatchRestarts = false)
     {
         if (Evidence is not null)
             return null;
 
-        if (observation.Udp.Stage != Referee.Types.Stage.NormalFirstHalf ||
-            observation.ApiPhase != nameof(GameControllerMatchPhase.Running) ||
-            observation.ApiStage != "NORMAL_FIRST_HALF")
+        var firstHalf = observation.Udp.Stage == Referee.Types.Stage.NormalFirstHalf && observation.ApiStage == "NORMAL_FIRST_HALF";
+        var secondHalf = observation.Udp.Stage == Referee.Types.Stage.NormalSecondHalf && observation.ApiStage == "NORMAL_SECOND_HALF";
+        if ((!firstHalf && !(allowNormalMatchRestarts && secondHalf)) ||
+            observation.ApiPhase != nameof(GameControllerMatchPhase.Running))
             return "not_first_half_running";
 
         var command = observation.Udp.Command;
         var apiCommand = observation.ApiCommand;
         var matchingCommand = (command, apiCommand) is (Referee.Types.Command.NormalStart, nameof(GameControllerCommandKind.NormalStart)) ||
-            allowDirectRestart && (command, apiCommand) is
+            allowNormalMatchRestarts && (command, apiCommand) is
                 (Referee.Types.Command.DirectFreeBlue or Referee.Types.Command.DirectFreeYellow, nameof(GameControllerCommandKind.Direct)) ||
             kickoff is not null &&
             (command, apiCommand) is (Referee.Types.Command.ForceStart, nameof(GameControllerCommandKind.ForceStart));
@@ -69,7 +69,7 @@ internal sealed class RefereeMatchProgress
         if (kickoff is not null)
         {
             if (observation.Udp.CommandCounter < kickoff.CommandCounter ||
-                command == Referee.Types.Command.ForceStart && observation.Udp.CommandCounter == kickoff.CommandCounter)
+                command != Referee.Types.Command.NormalStart && observation.Udp.CommandCounter == kickoff.CommandCounter)
                 return "command_not_after_kickoff";
             latestPacketTimestamp = packetTimestamp;
         }
@@ -86,7 +86,7 @@ internal sealed class RefereeMatchProgress
             first = sample;
             return "command_changed_between_samples";
         }
-        if (sample.CommandCounter != first.CommandCounter || sample.RefereeCommand != first.RefereeCommand)
+        if (sample.CommandCounter != first.CommandCounter || sample.RefereeCommand != first.RefereeCommand || sample.Stage != first.Stage)
             return "command_changed_between_samples";
         if (sample.PacketTimestamp <= first.PacketTimestamp)
             return "packet_missing_or_stale";

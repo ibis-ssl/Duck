@@ -47,9 +47,6 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
                 referee.CommandCounter > previousCommandCounter ||
                 referee.Stage == Referee.Types.Stage.PostGame)
             {
-                var isPlacement = referee.Command is Referee.Types.Command.BallPlacementBlue or Referee.Types.Command.BallPlacementYellow;
-                var restartEvent = observeOfficialPlacement && (isPlacement || referee.Command == Referee.Types.Command.Stop)
-                    ? GetPlacementRestartEvent(referee) : default;
                 return new RefereeCommandSnapshot(
                     referee.Command,
                     referee.CommandCounter,
@@ -67,43 +64,28 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
                     referee.Blue?.Name,
                     referee.HasSourceIdentifier ? referee.SourceIdentifier : null)
                 {
-                    OfficialPlacementEventId = isPlacement ? restartEvent.Id : null,
-                    TouchLineRestartEventId = restartEvent.IsTouchLine ? restartEvent.Id : null,
-                    SuccessfulTouchLinePlacementTeam = restartEvent.IsTouchLine ? restartEvent.SuccessfulTeam : null,
+                    OfficialPlacementEventId = observeOfficialPlacement ? GetOfficialPlacementEventId(referee) : null,
                 };
             }
         }
     }
 
     internal static string? GetOfficialPlacementEventId(Referee referee)
-        => referee.Command is Referee.Types.Command.BallPlacementBlue or Referee.Types.Command.BallPlacementYellow
-            ? GetPlacementRestartEvent(referee).Id : null;
-
-    private static (string? Id, bool IsTouchLine, Team? SuccessfulTeam) GetPlacementRestartEvent(Referee referee)
     {
+        if (referee.Command is not (Referee.Types.Command.BallPlacementBlue or Referee.Types.Command.BallPlacementYellow))
+            return null;
+
         var index = referee.GameEvents.Count - 1;
         while (index >= 0 && PreservesOfficialPlacement(referee.GameEvents[index]))
             index--;
 
-        Team? successfulTeam = null;
-        if (referee.Command == Referee.Types.Command.Stop && index >= 0 &&
-            referee.GameEvents[index] is { PlacementSucceeded: { ByTeam: Team.Blue or Team.Yellow } success } result &&
-            (!result.HasType || result.Type == GameEvent.Types.Type.PlacementSucceeded))
-        {
-            successfulTeam = success.ByTeam;
-            index--;
-            while (index >= 0 && PreservesOfficialPlacement(referee.GameEvents[index]))
-                index--;
-        }
-
         if (index < 0)
-            return default;
+            return null;
 
         var gameEvent = referee.GameEvents[index];
         var byTeam = gameEvent switch
         {
-            { BallLeftFieldTouchLine: { } touchLine }
-                when !gameEvent.HasType || gameEvent.Type == GameEvent.Types.Type.BallLeftFieldTouchLine => touchLine.ByTeam,
+            { BallLeftFieldTouchLine: { } touchLine } => touchLine.ByTeam,
             { HasType: true, Type: GameEvent.Types.Type.AttackerDoubleTouchedBall,
                 AttackerDoubleTouchedBall: { Location: { HasX: true, HasY: true } location } doubleTouch }
                 when float.IsFinite(location.X) && float.IsFinite(location.Y) => doubleTouch.ByTeam,
@@ -111,11 +93,11 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
         };
         if ((byTeam, referee.NextCommand) is not
             ((Team.Blue, Referee.Types.Command.DirectFreeYellow) or (Team.Yellow, Referee.Types.Command.DirectFreeBlue)))
-            return default;
+            return null;
 
-        var id = gameEvent.HasId && !string.IsNullOrWhiteSpace(gameEvent.Id) ? gameEvent.Id :
-            gameEvent.HasCreatedTimestamp ? $"timestamp:{gameEvent.CreatedTimestamp}" : null;
-        return (id, gameEvent.EventCase == GameEvent.EventOneofCase.BallLeftFieldTouchLine, successfulTeam);
+        if (gameEvent.HasId && !string.IsNullOrWhiteSpace(gameEvent.Id))
+            return gameEvent.Id;
+        return gameEvent.HasCreatedTimestamp ? $"timestamp:{gameEvent.CreatedTimestamp}" : null;
     }
 
     private static bool PreservesOfficialPlacement(GameEvent gameEvent)

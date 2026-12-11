@@ -1,4 +1,5 @@
-﻿using Duck.Testing.RefereeDriver;
+using Duck.Testing.AppHost;
+using Duck.Testing.RefereeDriver;
 
 namespace Tracker.Tests;
 
@@ -447,6 +448,42 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal(
             [GameControllerContinueAction.ResumeFromHalt, GameControllerContinueAction.NextCommand, GameControllerContinueAction.NormalStart],
             client.Actions);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OpeningOutUsesOrdinaryContinuationAndPostGameStillRequiresClockProgress(bool clockAdvances)
+    {
+        var kickoff = WindowsDevelopmentMatchTests.WindowsRunningSample(200, 2, 45, Referee.Types.Command.NormalStart).Udp;
+        var progress = new RefereeMatchProgress();
+        progress.RecordInitialKickoff(kickoff);
+        var diagnostics = new WindowsMatchStartDiagnostics();
+        var time = new MatchDeadlineClock();
+        var deadline = new RefereeMatchDeadline(time, time.GetTimestamp(), TimeSpan.FromMinutes(5));
+        var samples = new SequenceLifecycleObservationSource(
+            WindowsDevelopmentMatchTests.WindowsRunningSample(210, 3, 45, Referee.Types.Command.Stop),
+            WindowsDevelopmentMatchTests.WindowsRunningSample(220, 4, 45, Referee.Types.Command.BallPlacementBlue),
+            WindowsDevelopmentMatchTests.WindowsRunningSample(240, 6, 44, Referee.Types.Command.DirectFreeBlue),
+            WindowsDevelopmentMatchTests.WindowsRunningSample(250, 6, clockAdvances ? 43 : 44, Referee.Types.Command.DirectFreeBlue),
+            Observation(260, Referee.Types.Command.Stop, 7, Referee.Types.Stage.PostGame, 260, "Stop", "Stop", "POST_GAME", null));
+        var control = new LifecycleControlClient();
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control, samples);
+
+        var termination = await fixture.ContinueMatchUntilPostGameAsync(kickoff, TimeSpan.FromMinutes(5),
+            CancellationToken.None, (sample, _) =>
+            {
+                time.Timestamp = sample.RequestSequence switch { 210 => 100, 220 => 500, 240 => 13_200, 250 => 14_600, _ => 90_000 };
+                WindowsDevelopmentMatch.ObserveContinuedClock(kickoff, progress, sample, diagnostics);
+                return Task.CompletedTask;
+            }, null, deadline);
+
+        Assert.Empty(control.Actions);
+        Assert.Equal(RefereeMatchTerminationKind.PostGame, termination.Kind);
+        if (clockAdvances)
+            WindowsDevelopmentMatch.EnsureMatchCompleted(termination, progress);
+        else
+            Assert.Throws<InvalidOperationException>(() => WindowsDevelopmentMatch.EnsureMatchCompleted(termination, progress));
     }
 
     [Theory]

@@ -18,8 +18,6 @@ public sealed record RefereeCommandSnapshot(
     string? SourceIdentifier = null)
 {
     internal string? OfficialPlacementEventId { get; init; }
-    internal string? TouchLineRestartEventId { get; init; }
-    internal Team? SuccessfulTouchLinePlacementTeam { get; init; }
 }
 
 /// <summary>Send-time state needed to correlate one ball-only simulator placement with the SSL recording.</summary>
