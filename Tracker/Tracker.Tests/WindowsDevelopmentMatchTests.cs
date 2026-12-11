@@ -276,18 +276,41 @@ public sealed class WindowsDevelopmentMatchTests
     public void CraneProbeRequiresBothTrackerFlags(string output, bool expected) =>
         Assert.Equal(expected, WindowsDevelopmentMatch.HasCraneTracker(output));
 
-    [Fact]
-    public void StandardMatchComparesRunningImageToTheSelectedPlatformImageId()
+    [Theory]
+    [InlineData("index", "expected", "linux", "amd64", "captured")]
+    [InlineData("manifest", "expected", "linux", "amd64", "captured")]
+    [InlineData("index", "other", "linux", "amd64", "image_mismatch")]
+    [InlineData("manifest", "other", "linux", "amd64", "image_mismatch")]
+    [InlineData("index", "expected", "linux", "arm64", "image_mismatch")]
+    [InlineData("index", "expected", "windows", "amd64", "image_mismatch")]
+    [InlineData("index", null, null, null, "image_mismatch")]
+    [InlineData("index", "expected", null, null, "image_mismatch")]
+    [InlineData("other", "expected", "linux", "amd64", "image_mismatch")]
+    [InlineData(null, "expected", "linux", "amd64", "runtime_image_missing")]
+    [InlineData("index", "expected", "linux", "amd64", "image_mismatch", false)]
+    public void StandardMatchVerifiesContainerImageIdAndSelectedManifest(
+        string? imageKind, string? manifestKind, string? os, string? architecture, string status, bool hasPreflightManifest = true)
     {
-        var expected = new WindowsMatchImage("simulator", "simulator:latest", "default-arm64",
-            "linux/amd64", ["simulator@sha256:manifest"], "sha256:amd64", "selected-amd64");
+        // Observed in the FA780 fresh-clone run for the Simulator image.
+        const string indexId = "sha256:f505fcb144ca5fcadcbfa828c814df0262e3112f6038fdbccf4da10bae580f79";
+        const string platformId = "sha256:9573c7cc1551868010218394147a719a9aefb70469df1a807e85dce0f9aa5554";
+        var otherDigest = "sha256:" + new string('1', 64);
+        var expected = new WindowsMatchImage("simulator", SimulatorReference, indexId, "linux/amd64",
+            [$"simulator@{indexId}"], hasPreflightManifest ? platformId : null, platformId);
         var evidence = WindowsMatchRunningImageEvidence.Begin("simulator", expected, requiresPreflightImage: true);
+        var imageId = imageKind switch { "index" => indexId, "manifest" => platformId, "other" => otherDigest, _ => null };
+        var manifestDigest = manifestKind switch { "expected" => platformId, "other" => otherDigest, _ => null };
+        using var inspection = JsonDocument.Parse(JsonSerializer.Serialize(new
+        {
+            ImageManifestDescriptor = manifestDigest is null ? null : new { digest = manifestDigest, platform = new { os, architecture } },
+        }));
 
-        Assert.Equal("captured", evidence.WithRuntimeImage("selected-amd64", expected.Reference, usePlatformImageId: true)
-            .VerificationStatus);
-        Assert.Equal("image_mismatch", evidence.WithRuntimeImage("default-arm64", expected.Reference, usePlatformImageId: true)
-            .VerificationStatus);
-        Assert.Equal("captured", evidence.WithRuntimeImage("default-arm64", expected.Reference).VerificationStatus);
+        var result = WindowsDevelopmentMatch.CaptureRuntimeImageAfterOwnershipCheck(evidence, true,
+            () => (imageId, expected.Reference), requirePlatformManifest: true, containerInspection: inspection.RootElement);
+
+        Assert.Equal(status, result.VerificationStatus);
+        Assert.Equal(manifestDigest, result.RuntimeManifestDigest);
+        Assert.Equal(os is not null && architecture is not null ? $"{os}/{architecture}" : null, result.RuntimePlatform);
     }
 
     [Fact]

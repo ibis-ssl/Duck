@@ -169,7 +169,7 @@ internal sealed class ComposeSimulationStack(
         return await runner.RunAsync(DockerExecutable, CreateComposeArguments(arguments), cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task VerifyWindowsMatchEngineAsync(IComposeCommandRunner runner, CancellationToken cancellationToken)
+    internal async Task VerifyWindowsMatchEngineAsync(IComposeCommandRunner runner, CancellationToken cancellationToken)
     {
         if (WindowsMatchEngineId is not { } expectedEngineId)
             return;

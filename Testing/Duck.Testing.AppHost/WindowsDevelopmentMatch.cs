@@ -444,13 +444,15 @@ internal sealed class WindowsDevelopmentMatch(
                 if (!Regex.IsMatch(id, "\\A[a-f0-9]{64}\\z", RegexOptions.CultureInvariant))
                     throw new InvalidOperationException($"No single owned container for {service.ServiceName}.");
 
+                await stack.VerifyWindowsMatchEngineAsync(runner, token);
                 var json = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
                     ["inspect", "--type", "container", "--format", "{{json .}}", id], token);
                 using var document = JsonDocument.Parse(json);
                 var root = document.RootElement;
                 item = CaptureRuntimeImageAfterOwnershipCheck(item, HasOwnedContainerLabels(root, service.ServiceName), () =>
                     (ReadInspectString(root, "Image"), ReadNestedInspectString(root, "Config", "Image")),
-                    usePlatformImageId: stack.WindowsMatchEngineId is not null);
+                    requirePlatformManifest: stack.WindowsMatchEngineId is not null && service.Image is not null,
+                    containerInspection: root);
                 StoreImageEvidence(evidence, evidenceIndex, item, logger);
                 EnsureImageVerificationSucceeded(item, service.ServiceName);
 
@@ -497,13 +499,25 @@ internal sealed class WindowsDevelopmentMatch(
     internal static WindowsMatchRunningImageEvidence CaptureRuntimeImageAfterOwnershipCheck(
         WindowsMatchRunningImageEvidence evidence,
         bool ownershipMatches,
-        Func<(string? Image, string? ConfigImage)> readRuntimeImage, bool usePlatformImageId = false)
+        Func<(string? Image, string? ConfigImage)> readRuntimeImage,
+        bool requirePlatformManifest = false, JsonElement containerInspection = default)
     {
         if (!ownershipMatches)
             return evidence.WithOwnershipFailure("Container ownership does not match the current run.");
 
         var (image, configImage) = readRuntimeImage();
-        return evidence.WithRuntimeImage(image, configImage, usePlatformImageId);
+        if (!requirePlatformManifest)
+            return evidence.WithRuntimeImage(image, configImage);
+
+        var manifest = containerInspection.ValueKind == JsonValueKind.Object &&
+            containerInspection.TryGetProperty("ImageManifestDescriptor", out var descriptor) &&
+            descriptor.ValueKind == JsonValueKind.Object ? descriptor : default;
+        var manifestDigest = manifest.ValueKind == JsonValueKind.Object ? ReadInspectString(manifest, "digest") : null;
+        var os = manifest.ValueKind == JsonValueKind.Object ? ReadNestedInspectString(manifest, "platform", "os") : null;
+        var architecture = manifest.ValueKind == JsonValueKind.Object
+            ? ReadNestedInspectString(manifest, "platform", "architecture") : null;
+        return evidence.WithRuntimePlatformImage(image, configImage, manifestDigest,
+            os is not null && architecture is not null ? $"{os}/{architecture}" : null);
     }
 
     private bool HasOwnedContainerLabels(JsonElement root, string serviceName)
@@ -655,6 +669,10 @@ internal sealed record WindowsMatchRunningImageEvidence(
     string VerificationStatus,
     string? Failure)
 {
+    public string? PreflightPlatformDigest { get; init; }
+    public string? RuntimeManifestDigest { get; init; }
+    public string? RuntimePlatform { get; init; }
+
     internal static WindowsMatchRunningImageEvidence Begin(string service, WindowsMatchImage? expected,
         bool requiresPreflightImage = false) => new(
         service,
@@ -667,13 +685,13 @@ internal sealed record WindowsMatchRunningImageEvidence(
         null,
         null,
         "pending",
-        null);
+        null) { PreflightPlatformDigest = expected?.PlatformDigest };
 
     internal WindowsMatchRunningImageEvidence WithContainerId(string id) => this with { ContainerId = id };
 
-    internal WindowsMatchRunningImageEvidence WithRuntimeImage(string? image, string? configImage, bool usePlatformImageId = false)
+    internal WindowsMatchRunningImageEvidence WithRuntimeImage(string? image, string? configImage)
     {
-        var expectedImageId = usePlatformImageId ? PlatformImageId : PreflightImageId;
+        var expectedImageId = PreflightImageId;
         var status = string.IsNullOrWhiteSpace(image)
             ? "runtime_image_missing"
             : RequiresPreflightImage && string.IsNullOrWhiteSpace(expectedImageId)
@@ -694,6 +712,34 @@ internal sealed record WindowsMatchRunningImageEvidence(
                 _ => null,
             },
         };
+    }
+
+    internal WindowsMatchRunningImageEvidence WithRuntimePlatformImage(
+        string? image, string? configImage, string? manifestDigest, string? platform)
+    {
+        var observed = this with
+        {
+            RuntimeImage = image,
+            RuntimeConfigImage = configImage,
+            RuntimeManifestDigest = manifestDigest,
+            RuntimePlatform = platform,
+        };
+        if (string.IsNullOrWhiteSpace(image))
+            return observed.WithFailure("runtime_image_missing", "Runtime Image is missing from container inspect.");
+
+        // The containerd store can report the index ID in ContainerInspect.Image and
+        // the selected manifest ID in platform-specific ImageInspect.Id. Require the
+        // container's own manifest and platform before accepting either ID.
+        if ((image != PreflightImageId && image != PlatformImageId) ||
+            SelectedPlatform != FixedMatchDocker.WindowsMatchPlatform || platform != SelectedPlatform ||
+            PreflightPlatformDigest is null || !Regex.IsMatch(PreflightPlatformDigest, "\\Asha256:[0-9a-f]{64}\\z", RegexOptions.CultureInvariant) ||
+            manifestDigest != PreflightPlatformDigest)
+        {
+            return observed.WithFailure("image_mismatch",
+                "Runtime image ID, manifest digest or platform does not match the platform-specific preflight evidence.");
+        }
+
+        return observed with { VerificationStatus = "captured", Failure = null };
     }
 
     internal WindowsMatchRunningImageEvidence WithOwnershipFailure(string failure) => this with
