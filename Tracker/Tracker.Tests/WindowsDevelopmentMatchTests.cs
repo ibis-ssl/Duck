@@ -716,6 +716,83 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal("OperationCanceledException", timeout.ErrorType);
     }
 
+    [Theory]
+    [InlineData("unchanged", "A", 2)]
+    [InlineData("before-first-half", "A", 0)]
+    [InlineData("before-second-half", "A", 1)]
+    [InlineData("before-first-half", null, 2)] // Diagnostic uses its existing unguarded Compose path.
+    public async Task MatchPlacementUsesTheVerifiedEngineInBothHalves(string change, string? expectedEngine, int expectedSends)
+    {
+        var stack = new ComposeSimulationStack("duck-match", "fixture.yml", "fake-docker", "desktop-linux",
+            windowsMatchEngineId: expectedEngine);
+        var runner = new PlacementComposeRunner();
+        var udp = WindowsDevelopmentMatch.CreateMatchUdp(stack, runner);
+        var firstHalfPacket = SimulatorKickoffFixture.CreateOwnHalfSetupCommand(false);
+        var secondHalf = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 12, "crane",
+            Referee.Types.Stage.NormalSecondHalfPre, 3456, 0, 0, Referee.Types.Command.PrepareKickoffBlue)
+        {
+            BlueTeamOnPositiveHalf = true
+        };
+        await stack.RunComposeAsync(runner, CancellationToken.None, "up");
+
+        if (change == "before-first-half")
+            runner.EngineId = "B";
+        if (change == "before-first-half" && expectedEngine is not null)
+            await Assert.ThrowsAsync<InvalidOperationException>(() => udp.SendSimulatorControlAsync(firstHalfPacket, CancellationToken.None));
+        else
+            await udp.SendSimulatorControlAsync(firstHalfPacket, CancellationToken.None);
+
+        if (change == "before-second-half")
+            runner.EngineId = "B";
+        if (change != "unchanged" && expectedEngine is not null)
+            await Assert.ThrowsAsync<InvalidOperationException>(() => udp.PrepareSecondHalfAsync(secondHalf, CancellationToken.None));
+        else
+        {
+            await udp.PrepareSecondHalfAsync(secondHalf, CancellationToken.None);
+            await udp.PrepareSecondHalfAsync(secondHalf, CancellationToken.None);
+        }
+
+        Assert.Equal(expectedSends, runner.Placements.Count);
+        if (expectedEngine is not null)
+            Assert.All(runner.Placements, call => Assert.Equal("A", call.EngineId));
+        if (expectedSends >= 1)
+            Assert.Equal(Convert.ToBase64String(firstHalfPacket), runner.Placements[0].Payload);
+        if (expectedSends == 2)
+            Assert.Equal(Convert.ToBase64String(SimulatorKickoffFixture.CreateOwnHalfSetupCommand(true)), runner.Placements[1].Payload);
+    }
+
+    private sealed class PlacementComposeRunner : IComposeCommandRunner
+    {
+        internal string EngineId { get; set; } = "A";
+        internal List<(string EngineId, string Payload)> Placements { get; } = [];
+
+        public Task<ComposeCommandResult> RunAsync(string executable, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+        {
+            Assert.Equal("fake-docker", executable);
+            Assert.Equal(new[] { "--context", "desktop-linux" }, arguments.Take(2));
+            var output = arguments.Skip(2).ToArray() switch
+            {
+                ["context", "inspect", "--format", _, "desktop-linux"] => "npipe:////./pipe/dockerDesktopLinuxEngine",
+                ["info", "--format", _] => $"{EngineId}|linux|amd64|29.1.0|Docker Desktop",
+                ["compose", "--project-name", "duck-match", "--file", "fixture.yml", "up"] => "",
+                ["compose", "--project-name", "duck-match", "--file", "fixture.yml", "exec", "-T",
+                    "development-udp-transfer", "dotnet", "/app/Duck.Testing.DevelopmentUdpTransfer.dll",
+                    "--send-simulator-control", var datagram] => RecordPlacement(datagram),
+                _ => throw new NotSupportedException("Unexpected Docker CLI command in the placement test.")
+            };
+            return Task.FromResult(new ComposeCommandResult(0, output, ""));
+        }
+
+        private string RecordPlacement(string datagram)
+        {
+            Placements.Add((EngineId, datagram));
+            return "";
+        }
+
+        public IAsyncDisposable StartLogs(string executable, IReadOnlyList<string> arguments, Action<string> writeLine) =>
+            throw new NotSupportedException();
+    }
+
     [Fact]
     public async Task SimulatorControlUsesTheOwnedTransferExecutableAndPreservesTheDatagram()
     {

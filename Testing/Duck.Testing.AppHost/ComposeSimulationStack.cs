@@ -160,6 +160,42 @@ internal sealed class ComposeSimulationStack(
         DockerContextName is null
             ? ["compose", "--project-name", ProjectName, "--file", ComposeFilePath, .. arguments]
             : ["--context", DockerContextName, "compose", "--project-name", ProjectName, "--file", ComposeFilePath, .. arguments];
+
+    internal async Task<ComposeCommandResult> RunComposeAsync(
+        IComposeCommandRunner runner, CancellationToken cancellationToken, params string[] arguments)
+    {
+        if (arguments[0] is "up" or "down" or "exec")
+            await VerifyWindowsMatchEngineAsync(runner, cancellationToken).ConfigureAwait(false);
+        return await runner.RunAsync(DockerExecutable, CreateComposeArguments(arguments), cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task VerifyWindowsMatchEngineAsync(IComposeCommandRunner runner, CancellationToken cancellationToken)
+    {
+        if (WindowsMatchEngineId is not { } expectedEngineId)
+            return;
+
+        async Task<(int, string, string)> RunDocker(string[] arguments)
+        {
+            var result = await runner.RunAsync(DockerExecutable,
+                ["--context", DockerContextName!, .. arguments], cancellationToken).ConfigureAwait(false);
+            return (result.ExitCode, result.StandardOutput, result.StandardError);
+        }
+
+        try
+        {
+            var endpoint = await FixedMatchDocker.ReadAsync(RunDocker,
+                ["context", "inspect", "--format", FixedMatchDocker.DockerContextEndpointFormat, DockerContextName!])
+                .ConfigureAwait(false);
+            if (!string.Equals(endpoint, FixedMatchDocker.LocalDockerDesktopEndpoint, StringComparison.OrdinalIgnoreCase) ||
+                await FixedMatchDocker.ReadWindowsMatchEngineIdAsync(RunDocker).ConfigureAwait(false) != expectedEngineId)
+                throw new InvalidOperationException("The verified Docker Desktop endpoint or Engine changed before a Windows match Compose operation.");
+        }
+        finally
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+    }
+
     /// <summary>サービスにホストネットワークを使用するかどうかを示します。</summary>
     public bool UseHostNetworking { get; } = useHostNetworking;
     /// <summary>AppHost 停止後も Compose プロジェクトを保持するかどうかを示します。</summary>
@@ -720,13 +756,13 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
                 ? new[] { "--build" }
                 : Array.Empty<string>();
             composeUpStarted = true;
-            await RunComposeMutationAsync(
+            await RunRequiredAsync(
                 ["up", "--pull", stack.PullMissingImages ? "missing" : "never",
                     "--detach", "--wait", "--wait-timeout", "120", .. buildArguments], cancellationToken)
                 .ConfigureAwait(false);
             ownerContainerId = await ReadOwnerContainerIdAsync(cancellationToken).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("Compose did not report a running cm4-sim owner after startup.");
-            logs = runner.StartLogs(stack.DockerExecutable, ComposeArguments("logs", "--follow", "--no-color", "--timestamps"), WriteLog);
+            logs = runner.StartLogs(stack.DockerExecutable, stack.CreateComposeArguments("logs", "--follow", "--no-color", "--timestamps"), WriteLog);
             await ProjectPublishedPortsAsync(cancellationToken).ConfigureAwait(false);
             await WaitForPublishedHttpEndpointsAsync(cancellationToken).ConfigureAwait(false);
             await WaitForCraneReadinessAsync(cancellationToken).ConfigureAwait(false);
@@ -844,12 +880,11 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
                 continue;
             }
             var output = await RunRequiredAsync(
-                ComposeArguments(
-                    "port",
+                ["port",
                     "--protocol",
                     binding.Protocol == System.Net.Sockets.ProtocolType.Udp ? "udp" : "tcp",
                     binding.OwnerServiceName,
-                    binding.TargetPort.ToString(CultureInfo.InvariantCulture)),
+                    binding.TargetPort.ToString(CultureInfo.InvariantCulture)],
                 cancellationToken).ConfigureAwait(false);
             var (address, port) = ParsePublishedEndpoint(output);
             ComposeEndpointProjection.SetAllocatedPort(endpoint, address, port);
@@ -916,11 +951,8 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
         while (DateTimeOffset.UtcNow < deadline)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await VerifyWindowsMatchEngineAsync(cancellationToken).ConfigureAwait(false);
-            var result = await runner.RunAsync(
-                stack.DockerExecutable,
-                ComposeArguments(["exec", "-T", readiness.ServiceName, .. probe]),
-                cancellationToken).ConfigureAwait(false);
+            var result = await stack.RunComposeAsync(runner, cancellationToken,
+                ["exec", "-T", readiness.ServiceName, .. probe]).ConfigureAwait(false);
             var outcome = CraneProbeDiagnostics.Evaluate(
                 result.ExitCode, result.StandardOutput, result.StandardError, TimeSpan.Zero);
             if (outcome.Ready)
@@ -986,7 +1018,7 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
     private async Task<string?> ReadOwnerContainerIdAsync(CancellationToken cancellationToken)
     {
         var output = await RunRequiredAsync(
-            ComposeArguments("ps", "--quiet", ComposeSimulationStack.OwnerServiceName),
+            ["ps", "--quiet", ComposeSimulationStack.OwnerServiceName],
             cancellationToken).ConfigureAwait(false);
         var ids = output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         return ids.Length switch
@@ -1017,10 +1049,8 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
 
     private async Task<HashSet<string>> ReadRunningServicesAsync(CancellationToken cancellationToken)
     {
-        var result = await runner.RunAsync(
-            stack.DockerExecutable,
-            ComposeArguments("ps", "--all", "--services", "--status", "running"),
-            cancellationToken).ConfigureAwait(false);
+        var result = await stack.RunComposeAsync(runner, cancellationToken,
+            "ps", "--all", "--services", "--status", "running").ConfigureAwait(false);
         if (result.ExitCode != 0)
         {
             throw new InvalidOperationException($"docker compose ps failed: {result.StandardError.Trim()}");
@@ -1040,7 +1070,7 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
             .ToArray();
         if (followers.Length > 0)
         {
-            await RunComposeMutationAsync(
+            await RunRequiredAsync(
                 ["up", "--pull", "never", "--detach", "--wait", "--wait-timeout", "120",
                     "--force-recreate", "--no-deps", .. followers],
                 cancellationToken).ConfigureAwait(false);
@@ -1079,52 +1109,16 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
                 string.Join(", ", followers));
     }
 
-    private async Task RunComposeMutationAsync(string[] arguments, CancellationToken cancellationToken)
+    private async Task<string> RunRequiredAsync(string[] arguments, CancellationToken cancellationToken)
     {
-        await VerifyWindowsMatchEngineAsync(cancellationToken).ConfigureAwait(false);
-        await RunRequiredAsync(ComposeArguments(arguments), cancellationToken).ConfigureAwait(false);
-    }
-
-    private async Task VerifyWindowsMatchEngineAsync(CancellationToken cancellationToken)
-    {
-        if (stack.WindowsMatchEngineId is not { } expectedEngineId)
-            return;
-
-        async Task<(int, string, string)> RunDocker(string[] arguments)
-        {
-            var result = await runner.RunAsync(stack.DockerExecutable,
-                ["--context", stack.DockerContextName!, .. arguments], cancellationToken).ConfigureAwait(false);
-            return (result.ExitCode, result.StandardOutput, result.StandardError);
-        }
-
-        try
-        {
-            var endpoint = await FixedMatchDocker.ReadAsync(RunDocker,
-                ["context", "inspect", "--format", FixedMatchDocker.DockerContextEndpointFormat, stack.DockerContextName!])
-                .ConfigureAwait(false);
-            if (!string.Equals(endpoint, FixedMatchDocker.LocalDockerDesktopEndpoint, StringComparison.OrdinalIgnoreCase) ||
-                await FixedMatchDocker.ReadWindowsMatchEngineIdAsync(RunDocker).ConfigureAwait(false) != expectedEngineId)
-                throw new InvalidOperationException("The verified Docker Desktop endpoint or Engine changed before a Windows match Compose operation.");
-        }
-        finally
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-        }
-    }
-
-    private async Task<string> RunRequiredAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken)
-    {
-        var result = await runner.RunAsync(stack.DockerExecutable, arguments, cancellationToken).ConfigureAwait(false);
+        var result = await stack.RunComposeAsync(runner, cancellationToken, arguments).ConfigureAwait(false);
         if (result.ExitCode != 0)
         {
             throw new InvalidOperationException(
-                $"docker {string.Join(' ', arguments)} failed (exit {result.ExitCode}): {result.StandardError.Trim()}");
+                $"docker {string.Join(' ', stack.CreateComposeArguments(arguments))} failed (exit {result.ExitCode}): {result.StandardError.Trim()}");
         }
         return result.StandardOutput.Trim();
     }
-
-    private string[] ComposeArguments(params string[] arguments) =>
-        stack.CreateComposeArguments(arguments);
 
     private async Task PublishStateAsync(
         ComposeServiceResource resource,
@@ -1207,7 +1201,7 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
         var imageArguments = stack.Services.Any(service => service.BuildContext is not null)
             ? new[] { "--rmi", "local" }
             : Array.Empty<string>();
-        await RunComposeMutationAsync(
+        await RunRequiredAsync(
             ["down", "--remove-orphans", "--timeout", "15", .. imageArguments],
             cleanupBudget.Token).ConfigureAwait(false);
     }
