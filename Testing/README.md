@@ -124,7 +124,7 @@ dotnet run --file scripts/start-duck-simulation.cs -- --stop-persistent --stack-
 dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 ```
 
-このコマンドは取得直後などの編集していない作業コピーで実行します。起動ツールは不足している固定の `Proto` を自動で準備し、Docker Desktop の `desktop-linux` で `linux/amd64` のイメージを取得します。Simulator、CM4、Game Controller、Crane は通常の `image:tag` 形式、転送用イメージの土台となる .NET 実行環境は固定 `digest` を使います。AutoRef、`vision-viewer`、TIGERs と ER-Force の `Tracker` のイメージも取得します。その後、Windows ホスト上で RuntimeHost を起動します。
+このコマンドは取得直後などの編集していない作業コピーで実行します。起動ツールは不足している固定の `Proto` を自動で準備し、現在の `desktop-linux` がローカルの Docker Desktop Linux/amd64 Engine を指すことを最初のイメージ取得前に確認します。起動ごとの一時 Docker Context と検証済みの Engine ID を、イメージ取得、AppHost 起動、ランチャーの異常時回収で共有します。Engine の変更を検出した場合は、その時点の処理を中止します。Simulator、CM4、Game Controller、Crane は通常の `image:tag` 形式、転送用イメージの土台となる .NET 実行環境は固定 `digest` を使います。AutoRef、`vision-viewer`、TIGERs と ER-Force の `Tracker` のイメージも取得します。その後、Windows ホスト上で RuntimeHost を起動します。
 
 前後半の長さは既定45秒で、`--play-match --half-seconds 60` のように1から148秒の範囲で指定できます。終了状態は `artifacts/duck-simulation/<run-id>/windows-match-result.json` の `status` で確認します。既定の `--on-penalty stop` で`PK`により停止した場合は `penalty_stopped` となり、コマンドの終了値が 0 でも `POST_GAME` には達しておらず、試合は完走していません。
 

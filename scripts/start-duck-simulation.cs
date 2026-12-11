@@ -36,6 +36,7 @@ static class Launcher
         FixedMatchDocker.AcquisitionDiagnosticJournal? preparationJournal = null;
         FreshDotnetCacheWorkspace? freshCacheWorkspace = null;
         string? pinnedDockerConfig = null;
+        DirectoryInfo? windowsMatchDockerConfig = null;
         string? cleanCacheApprovedEngineId = null;
         string? cleanCacheApprovedSourceCommit = null;
         Func<Task<(string Head, bool Clean)>>? readCleanCacheCloneState = null;
@@ -238,7 +239,17 @@ static class Launcher
             var windowsMatchCraneTag = options.PlayMatch ? FixedMatchDocker.ResolveWindowsMatchCraneTag(
                 Environment.GetEnvironmentVariable("Testing__Crane__ImageTag") ??
                 Environment.GetEnvironmentVariable("Testing:Crane:ImageTag")) : null;
-            if (options.PlayMatch || options.WindowsMatchDiagnostic)
+            WindowsMatchDockerSession? windowsMatchDocker = null;
+            if (options.PlayMatch)
+            {
+                windowsMatchDockerConfig = Directory.CreateTempSubdirectory("duck-windows-match-docker-");
+                CopyDockerCliConfig(ResolveDockerConfigDirectory(), windowsMatchDockerConfig.FullName);
+                windowsMatchDocker = await WindowsMatchDockerSession.PrepareAsync(windowsMatchDockerConfig.FullName,
+                    (command, env) => CaptureAsync(docker, command, root, env));
+                foreach (var command in BuildWindowsMatchPullCommands(options, windowsMatchCraneTag))
+                    await RunDockerCheckedAsync(windowsMatchDocker.RunAsync, command, $"Prepare match image: {command[^1]}");
+            }
+            else if (options.WindowsMatchDiagnostic)
             {
                 foreach (var command in BuildWindowsMatchPullCommands(options, windowsMatchCraneTag))
                     await RunCheckedAsync(docker, DockerInvocationPrefix(pinnedDockerConfig, FixedMatchDocker.DockerContext,
@@ -303,6 +314,8 @@ static class Launcher
                 foreach (var setting in freshCacheWorkspace.ProcessEnvironment) environment[setting.Key] = setting.Value;
             if (pinnedDockerConfig is not null)
                 environment["DOCKER_CONFIG"] = pinnedDockerConfig;
+            if (windowsMatchDocker is not null)
+                windowsMatchDocker.ConfigureAppHost(environment);
             foreach (var setting in gitEnvironment) environment[setting.Key] = setting.Value;
 
             Directory.SetCurrentDirectory(root);
@@ -386,8 +399,12 @@ static class Launcher
                 FixedMatchDocker.AcquisitionStage.LauncherStartup, FixedMatchDocker.AcquisitionOutcome.StartupRequested,
                 FixedMatchDocker.AcquisitionReasonCode.AppHostStartupRequested));
             startupStarted = preparationJournal is not null;
+            if (windowsMatchDocker is not null)
+                await windowsMatchDocker.VerifyAsync();
             var exit = await RunLoggedAsync(appHostExe, appHostArguments, root, environment, logPath,
-                CreateFailureCleanup(options.Persistent, () => StopPersistentAsync(docker, stackId)));
+                CreateFailureCleanup(options.Persistent, () => windowsMatchDocker is null
+                    ? StopPersistentAsync(docker, stackId)
+                    : StopPersistentAsync(stackId, stackLock, windowsMatchDocker.RunAsync)));
             preparationJournal?.Record(FixedMatchDocker.CreateDiagnostic(preparationJournal.AttemptId,
                 FixedMatchDocker.AcquisitionStage.LauncherStartup,
                 exit == 0 ? FixedMatchDocker.AcquisitionOutcome.StartupCompleted : FixedMatchDocker.AcquisitionOutcome.StartupFailed,
@@ -415,6 +432,14 @@ static class Launcher
         }
         finally
         {
+            if (windowsMatchDockerConfig is not null)
+            {
+                try { windowsMatchDockerConfig.Delete(recursive: true); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Console.Error.WriteLine($"Could not remove the launch-private Docker config '{windowsMatchDockerConfig.FullName}': {ex.Message}");
+                }
+            }
             freshCacheWorkspace?.ReportForParentCleanup(Console.Error.WriteLine,
                 "clean-cache launch ended");
         }
@@ -2667,9 +2692,7 @@ static class Launcher
 
         var configRoot = workspace.CreateSubdirectory("docker-config");
         var sourceConfigRoot = ResolveDockerConfigDirectory();
-        var sourceConfigFile = Path.Combine(sourceConfigRoot, "config.json");
-        if (File.Exists(sourceConfigFile))
-            File.Copy(sourceConfigFile, Path.Combine(configRoot, "config.json"));
+        CopyDockerCliConfig(sourceConfigRoot, configRoot);
         var sourceBuildxInstances = Path.Combine(sourceConfigRoot, "buildx", "instances");
         if (Directory.Exists(sourceBuildxInstances))
             CopyDirectoryWithoutReparsePoints(sourceBuildxInstances, Path.Combine(configRoot, "buildx", "instances"));
@@ -2693,6 +2716,89 @@ static class Launcher
         FixedMatchDocker.RunCommand pinnedRunner = async command =>
             await CaptureAsync(docker, ["--config", configRoot, "--context", FixedMatchDocker.DockerContext, .. command], root, null);
         return new(configRoot, privateEndpoint, pinnedRunner);
+    }
+
+    /// <summary>Binds a standard Windows match to one local Docker Desktop endpoint and Engine.</summary>
+    internal sealed class WindowsMatchDockerSession(
+        string engineId, string endpoint,
+        Func<string[], IReadOnlyDictionary<string, string?>?, Task<(int ExitCode, string Stdout, string Stderr)>> capture,
+        IReadOnlyDictionary<string, string?> environment)
+    {
+        internal string EngineId { get; } = engineId;
+
+        internal static async Task<WindowsMatchDockerSession> PrepareAsync(string configPath,
+            Func<string[], IReadOnlyDictionary<string, string?>?, Task<(int ExitCode, string Stdout, string Stderr)>> capture)
+        {
+            var context = await FixedMatchDocker.ReadAsync(args => capture(args, null), ["context", "show"]);
+            if (context != FixedMatchDocker.DockerContext)
+                throw new InvalidOperationException($"Select Docker Desktop's '{FixedMatchDocker.DockerContext}' context before starting the Windows match.");
+
+            var endpoint = await ReadEndpointAsync(args => capture(args, null));
+            // Construct the private context from the validated pipe, without copying mutable
+            // shared context, TLS, or Buildx metadata.
+            var environment = new Dictionary<string, string?>
+            {
+                ["DOCKER_CONFIG"] = configPath,
+                ["DOCKER_CONTEXT"] = null,
+                ["DOCKER_HOST"] = null,
+                ["DOCKER_TLS"] = null,
+                ["DOCKER_TLS_VERIFY"] = null,
+                ["DOCKER_CERT_PATH"] = null,
+                ["BUILDX_CONFIG"] = null,
+                ["BUILDX_BUILDER"] = null
+            };
+            var created = await capture(["context", "create", FixedMatchDocker.DockerContext,
+                "--docker", $"host={endpoint}"], environment);
+            if (created.ExitCode != 0)
+                throw new InvalidOperationException("Could not create the launch-private Docker Desktop context.");
+            environment["DOCKER_CONTEXT"] = FixedMatchDocker.DockerContext;
+
+            Task<(int, string, string)> Run(string[] args) =>
+                capture(["--context", FixedMatchDocker.DockerContext, .. args], environment);
+            if (!string.Equals(await ReadEndpointAsync(Run), endpoint, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The launch-private Docker Desktop endpoint changed.");
+            var engineId = await FixedMatchDocker.ReadWindowsMatchEngineIdAsync(Run);
+            return new(engineId, endpoint, capture, environment);
+        }
+
+        internal void ConfigureAppHost(IDictionary<string, string?> settings)
+        {
+            foreach (var pair in environment)
+                settings[pair.Key] = pair.Value;
+            settings["Testing__IdentityControl__DockerContext"] = FixedMatchDocker.DockerContext;
+            settings["Testing__IdentityControl__ExpectedEngineId"] = EngineId;
+        }
+
+        internal async Task VerifyAsync()
+        {
+            if (!string.Equals(await ReadEndpointAsync(RunPinnedAsync), endpoint, StringComparison.OrdinalIgnoreCase) ||
+                await FixedMatchDocker.ReadWindowsMatchEngineIdAsync(RunPinnedAsync) != EngineId)
+                throw new InvalidOperationException("The verified Docker Desktop endpoint or Engine changed during the Windows match launch.");
+        }
+
+        internal async Task<(int ExitCode, string Stdout, string Stderr)> RunAsync(string[] args)
+        {
+            await VerifyAsync();
+            return await RunPinnedAsync(args);
+        }
+
+        private Task<(int ExitCode, string Stdout, string Stderr)> RunPinnedAsync(string[] args) =>
+            capture(["--context", FixedMatchDocker.DockerContext, .. args], environment);
+
+        private static async Task<string> ReadEndpointAsync(FixedMatchDocker.RunCommand run)
+        {
+            var result = await run(DockerContextEndpointInspectArguments(FixedMatchDocker.DockerContext));
+            if (result.ExitCode != 0)
+                throw new InvalidOperationException("Docker context endpoint inspection was indeterminate.");
+            return NormalizeDockerEndpointOutput(result.Stdout);
+        }
+    }
+
+    private static void CopyDockerCliConfig(string sourceDirectory, string destinationDirectory)
+    {
+        var sourceFile = Path.Combine(sourceDirectory, "config.json");
+        if (File.Exists(sourceFile))
+            File.Copy(sourceFile, Path.Combine(destinationDirectory, "config.json"));
     }
 
     private static string ResolveDockerConfigDirectory()
@@ -4010,16 +4116,30 @@ internal static class FixedMatchDocker
         return result.Stdout.Trim();
     }
 
-    internal static async Task<Inspection> InspectAsync(RunCommand run, string? expectedEngineId = null,
-        IReadOnlyList<FixedImage>? images = null, bool requirePlatformReferences = false,
-        AcquisitionStage failureStage = AcquisitionStage.InitialInspection, bool useConfiguredTags = false)
+    internal static async Task<string> ReadWindowsMatchEngineIdAsync(RunCommand run)
     {
-        var engine = await ReadAsync(run, EngineInfo, failureStage);
+        var engine = await ReadAsync(run, EngineInfo);
+        if (engine.Contains('\r') || engine.Contains('\n'))
+            throw new InvalidOperationException("Docker Desktop Engine identity is indeterminate.");
+        return ValidateDesktopLinuxEngine(engine, expectedEngineId: null)[0];
+    }
+
+    private static string[] ValidateDesktopLinuxEngine(string engine, string? expectedEngineId)
+    {
         var info = engine.Split('|');
         if (info.Length != 5 || string.IsNullOrWhiteSpace(info[0]) ||
             (expectedEngineId is not null && info[0] != expectedEngineId) || info[1] != "linux" ||
             info[2] is not ("x86_64" or "amd64") || !info[4].StartsWith("Docker Desktop", StringComparison.Ordinal))
             throw new InvalidOperationException($"Select the original Docker Desktop '{DockerContext}' engine for Linux/amd64 and retry.");
+        return info;
+    }
+
+    internal static async Task<Inspection> InspectAsync(RunCommand run, string? expectedEngineId = null,
+        IReadOnlyList<FixedImage>? images = null, bool requirePlatformReferences = false,
+        AcquisitionStage failureStage = AcquisitionStage.InitialInspection, bool useConfiguredTags = false)
+    {
+        var engine = await ReadAsync(run, EngineInfo, failureStage);
+        ValidateDesktopLinuxEngine(engine, expectedEngineId);
 
         var missing = new List<FixedImage>();
         var present = new List<ImageEvidence>();
