@@ -45,11 +45,11 @@ Docker Desktopのホストネットワーク機能は、版4.34以降で設定�
 
 標準の `--play-match` は不足する試合用イメージ参照9件を自動取得して環境を構築する。FA780の新規作業コピーでは旧イメージIDがない状態から、手動の取得や設定なしで9件を取得した。取得時には共有されている既存イメージ層の一部を再利用してビルド・起動した。Duckがビジョンを受信して追跡情報を送信し、Craneの受信と試合時計の進行を確認した。環境の成立と試合の完走は別に判定する。
 
-現行版の短縮試行3回のうち2回は完走した。対象イメージを再取得した1回も環境構築・通信・時計進行は成立したが、前半の青の公式配置カウンター12をUDP送信した後、審判は配置待ちのまま5分上限に達して終了値1となった。この配置時の受動座標を採取していないため、Simulatorへの配置反映や球が動かなかった理由は特定しない。別の完走試行では公式配置の送信記録6件のうち座標を観測した5件で、球は公式目標から0〜2.7cmの範囲にあった。[FA780の試行記録](https://github.com/ibis-ssl/Duck/pull/241#issuecomment-7619183322)。
+現行版の短縮試行3回のうち2回は完走した。対象イメージを再取得した1回も環境構築・通信・時計進行は成立したが、前半の青の公式配置カウンター12をUDP送信した後、審判は配置待ちのまま5分上限に達して終了値1となった。この配置時の受動座標がなく、配置の適用とその後の球の動きは未確認である。別の完走試行では公式配置の送信記録6件のうち座標を観測した5件で、球は公式目標から0〜2.7cmの範囲にあった。[FA780の試行記録](https://github.com/ibis-ssl/Duck/pull/241#issuecomment-7619183322)。
 
 AppHostの `WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND` は公式目標とUDP送信の開始・戻りを記録するが、Simulatorへの適用、Game Controllerの配置成功、その後の審判再開を証明しない。これらは同じ実行の受動記録で個別に確認する。手動配置後に試合が進んでも、自動配置成功の証拠とはしない。
 
-`--play-match` の前後半は各1〜148秒（既定45秒）で、`RUNNING` 照合から `POST_GAME` までの上限は5分である。停止中も時間が経過するため、上限内の完走は保証しない。前後半各5分の通常尺は未確認（[#206](https://github.com/ibis-ssl/Duck/issues/206)）。`PK`戦と`PK`時の停止・続行切替は対象外で、[#234](https://github.com/ibis-ssl/Duck/issues/234)で追跡する。
+`--play-match` の前後半は各1〜148秒（既定45秒）で、`RUNNING` 照合から `POST_GAME` までの上限は5分である。停止中も時間が経過するため、上限内の完走は保証しない。前後半各5分の通常尺は未確認（[#206](https://github.com/ibis-ssl/Duck/issues/206)）。`PK`戦および停止・続行の切替は今回の対象外。`[#234](https://github.com/ibis-ssl/Duck/issues/234)`は通常試合中の`PK`用ボール配置のみを追跡する。
 
 ### 転送と復旧で保証しないこと
 
@@ -271,7 +271,7 @@ AppHost の実効参照名を取得前に固定値と照合し、同じ実効値
 
 AutoRef の補助ファイルは `obj/Debug/net10.0` の入力記録と内容を確認し、AppHost のビルド後に `bin/Debug/net10.0` の実体もハッシュ照合する。ビルドが古い内容を残した場合は、検証済みの `obj` 出力から同じ `bin` 試験用ディレクトリ内だけを修復し、修復できなければ AppHost を起動しない。
 
-既存の短時間試合設定と初期配置を使い、黄色を Crane とする。Duck の `Detection` 復号数と `Tracker` 送信数の増加、Crane の新しい `world model`、同じ `Compose` プロジェクトでの審判 UDP と Game Controller API を照合する。ホストの診断は HTTP 200 と `IsReady=false / Unattributed` が併存する。試合開始は審判の `NORMAL_START`、`GC` の `RUNNING`、同じ前半ステージでの試合時計の減少で判定する。標準 Windows 試合では初回キックオフ準備から審判 UDP の `NORMAL_START` を同じ試合の GC API と照合するまで10秒、その確認から時計の減少まで別に10秒を設ける。期限を超えた段階を結果に記録する。成立後は前後半を進めて `POST_GAME` を待つ。上限到達、通信経路の未成立、中断はそれぞれ記録する。結果は `artifacts/duck-simulation/<run-id>/windows-match-result.json` に残し、停止処理はこの `Compose` プロジェクトの所有資源に適用する。
+既存の短時間試合設定と初期配置を使い、黄色を Crane とする。Duck の `Detection` 復号数と `Tracker` 送信数の増加、Crane の新しい `world model`、同じ `Compose` プロジェクトでの審判 UDP と Game Controller API を照合する。ホストの診断は HTTP 200 と `IsReady=false / Unattributed` が併存する。試合開始は審判の `NORMAL_START`、`GC` の `RUNNING`、同じ前半ステージでの試合時計の減少で判定する。標準 Windows 試合ではキックオフ準備開始から `NORMAL_START` のローカル送信完了まで10秒、ローカル送信完了から審判 UDP の `NORMAL_START` を同じ試合の GC API と照合するまで5秒、その照合から `RUNNING` を GC API と照合するまで別に10秒を設ける。試合中は GC API で `RUNNING` を照合したうえで、審判 UDP のマイクロ秒時計の減少を確認する。期限を超えた段階を結果に記録する。成立後は前後半を進めて `POST_GAME` を待つ。上限到達、通信経路の未成立、中断はそれぞれ記録する。結果は `artifacts/duck-simulation/<run-id>/windows-match-result.json` に残し、停止処理はこの `Compose` プロジェクトの所有資源に適用する。
 Windows ホスト試合と Windows 診断の前後半は既定で各45秒とし、`--play-match --half-seconds N` または `--windows-match-diagnostic --half-seconds N` で各半を1から148秒の整数に変更できる。`--play-docker-match` では `--half-seconds` を受け付けない。診断引数は通信診断用であり、正式受入とは扱わない。2秒の休憩を含む通常試合の時計が5分を超えない範囲に限る。停止中の時間もあるため、最大実行時間5分以内の完走は保証しない。変更は実行ごとの試合設定の複製に限り、延長戦と元の設定は変更しない。
 
 開始診断はこの判定を変更しない。初期 Simulator 配置は実行 ID、送信前の Referee command/stage/counter/packet timestamp/残り時間、UDP payload の長さと SHA-256、ローカル送信開始・完了時刻を記録する。配置後の Vision は既存 RuntimeHost health endpoint の新しい復号数と実受信時刻を、開始条件の結果が確定してから別タスクで最大3秒観測する。送信完了 UTC と実受信 UTC の両方があり、後者が新しい場合だけ「配置送信後」と分類し、片方でも欠ければ時刻未確認と記録する。開始処理はこの観測を待たず、未観測や観測エラーでも試合判定を変えない。Game Controller 操作ごとに送信前後の状態と時刻、Referee UDP の command/stage/counter/packet timestamp/残り時間と受信時刻を関連付ける。Referee StageTimeLeft は未設定と明示0を区別する。WS 操作メソッドの完了は送信完了としてだけ扱い、Game Controller の応答とは表示しない。
