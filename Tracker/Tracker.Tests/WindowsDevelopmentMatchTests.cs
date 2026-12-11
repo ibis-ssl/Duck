@@ -227,7 +227,7 @@ public sealed class WindowsDevelopmentMatchTests
         {
             Assert.Empty(sent);
             Assert.Empty(logger.Entries);
-            Assert.Empty(archiveEvidence.OfficialPlacementSends);
+            Assert.Empty(archiveEvidence.Snapshot().PlacementSends);
             return;
         }
 
@@ -249,14 +249,14 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(expectedPosition, (command.Control.TeleportBall.X, command.Control.TeleportBall.Y));
         Assert.Equal(0, command.Control.TeleportBall.Vx);
         Assert.Equal(0, command.Control.TeleportBall.Vy);
-        var recorded = Assert.Single(archiveEvidence.OfficialPlacementSends);
+        var recorded = Assert.Single(archiveEvidence.Snapshot().PlacementSends);
         Assert.Equal(udp.OfficialPlacementEventId, recorded.Episode);
         Assert.Equal(3u, recorded.Counter);
         Assert.Equal(api.PhaseForTeam, recorded.Team);
         Assert.Equal(expectedPosition.Item1, recorded.XMetres);
         Assert.Equal(expectedPosition.Item2, recorded.YMetres);
         Assert.Equal(sendFails || dockerExecFails ? "local_send_not_confirmed" : "local_send_completed", recorded.Result);
-        Assert.Equal(sendFails || dockerExecFails ? null : sendReturnedAtUtc, recorded.SendCompletedAtUtc);
+        Assert.Equal(sendFails || dockerExecFails ? null : (DateTimeOffset?)sendReturnedAtUtc, recorded.SendCompletedAtUtc);
     }
 
     [Fact]

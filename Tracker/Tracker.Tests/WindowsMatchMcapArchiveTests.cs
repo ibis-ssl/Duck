@@ -121,6 +121,7 @@ public sealed class WindowsMatchMcapArchiveTests
                     """{"kind":"observer_started","utc":"2026-12-12T00:00:00.000Z"}""",
                     """{"kind":"observer_stopped","utc":"2026-12-12T00:00:01.000Z","allReceived":true}""",
                 ]);
+                File.WriteAllText(Path.Combine(d, "ibis-vision-viewer.json"), "{\"autoBallPlacementEnabled\":false}\n");
                 var evidence = new WindowsMatchMcapArchiveEvidence();
                 if (monitoringStarted) evidence.MarkOfficialPlacementMonitoringStarted();
                 WindowsMatchMcapArchive.Write(d, capture, output, evidence);

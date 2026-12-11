@@ -4,6 +4,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Net.WebSockets;
 using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
@@ -117,7 +118,7 @@ internal sealed class ComposeServiceDefinition(
         get
         {
             var values = new Dictionary<string, string>(environment, StringComparer.Ordinal);
-            foreach (var feature in optionalMountFeatures.Where(feature => feature.Enabled))
+            foreach (var feature in OptionalMountFeatures.Where(feature => feature.Enabled))
             foreach (var (key, value) in feature.Environment)
             {
                 if (values.TryGetValue(key, out var existing) && existing != value)
@@ -128,7 +129,7 @@ internal sealed class ComposeServiceDefinition(
         }
     }
     /// <summary>サービスに割り当てるバインドマウントです。</summary>
-    public IReadOnlyList<ComposeBindMount> Mounts => [.. mounts, .. optionalMountFeatures
+    public IReadOnlyList<ComposeBindMount> Mounts => [.. mounts, .. OptionalMountFeatures
         .Where(feature => feature.Enabled).Select(feature => feature.Mount)];
     public IReadOnlyList<ComposeOptionalMountFeature> OptionalMountFeatures { get; } = optionalMountFeatures;
     /// <summary>所有者サービスのネットワーク名前空間を共有するかどうかを示します。</summary>
@@ -340,12 +341,17 @@ internal sealed class ComposeSimulationStack(
         return resource;
     }
 
-    internal bool TryDisableOptionalMountFor(ComposeCommandFailedException exception, out string? disabledFeature)
+    internal bool TryDisableOptionalMountFor(InvalidOperationException exception, out string? disabledFeature)
     {
+        if (exception.Data["Duck.ComposeStandardError"] is not string standardError)
+        {
+            disabledFeature = null;
+            return false;
+        }
         foreach (var service in services)
         foreach (var feature in service.OptionalMountFeatures)
         {
-            if (!feature.Enabled || !IsOptionalMountFailure(exception.StandardError, feature.Mount)) continue;
+            if (!feature.Enabled || !IsOptionalMountFailure(standardError, service.ServiceName, feature.Mount)) continue;
             feature.Disable();
             disabledFeature = $"{service.ServiceName}:{feature.Name}";
             return true;
@@ -354,16 +360,18 @@ internal sealed class ComposeSimulationStack(
         return false;
     }
 
-    internal static bool IsOptionalMountFailure(string standardError, ComposeBindMount mount)
+    internal static bool IsOptionalMountFailure(string standardError, string serviceName, ComposeBindMount mount)
     {
-        var error = standardError.ToLowerInvariant();
-        var source = mount.Source.ToLowerInvariant();
-        var target = mount.Target.ToLowerInvariant();
-        var mentionsMount = error.Contains("mount", StringComparison.Ordinal) || error.Contains("bind", StringComparison.Ordinal);
-        var mentionsThisMount = error.Contains(source, StringComparison.Ordinal) || error.Contains(target, StringComparison.Ordinal);
-        var reportsFailure = new[] { "denied", "does not exist", "not found", "no such file", "failed", "invalid", "cannot" }
-            .Any(marker => error.Contains(marker, StringComparison.Ordinal));
-        return mentionsMount && mentionsThisMount && reportsFailure;
+        if (!string.Equals(mount.Target, "/recording", StringComparison.Ordinal)) return false;
+        var service = new Regex($@"(?<![A-Za-z0-9_.-]){Regex.Escape(serviceName)}(?![A-Za-z0-9_.-])",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var recordingTarget = new Regex(@"(?<![A-Za-z0-9_.-])/recording(?![A-Za-z0-9_./-])",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var reportsFailure = new[] { "denied", "does not exist", "not found", "no such file", "failed", "invalid", "cannot" };
+        return standardError.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).Any(line =>
+            service.IsMatch(line) && recordingTarget.IsMatch(line) &&
+            (line.Contains("mount", StringComparison.OrdinalIgnoreCase) || line.Contains("bind", StringComparison.OrdinalIgnoreCase)) &&
+            reportsFailure.Any(marker => line.Contains(marker, StringComparison.OrdinalIgnoreCase)));
     }
 
     /// <summary>Compose サービスのエンドポイントをホスト公開ポートとして登録します。</summary>
@@ -581,13 +589,6 @@ internal static class ComposeSimulationStackRegistration
 /// <param name="StandardOutput">標準出力の内容です。</param>
 /// <param name="StandardError">標準エラーの内容です。</param>
 internal sealed record ComposeCommandResult(int ExitCode, string StandardOutput, string StandardError);
-
-internal sealed class ComposeCommandFailedException(string command, int exitCode, string standardError)
-    : InvalidOperationException($"{command} failed (exit {exitCode}): {standardError.Trim()}")
-{
-    public string StandardError { get; } = standardError;
-    public int ExitCode { get; } = exitCode;
-}
 
 /// <summary>Docker Compose の実行とログ追従を抽象化します。</summary>
 internal interface IComposeCommandRunner
@@ -827,11 +828,13 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
             {
                 await RunRequiredAsync(upArguments, cancellationToken).ConfigureAwait(false);
             }
-            catch (ComposeCommandFailedException exception)
+            catch (InvalidOperationException exception)
             {
-                if (!stack.TryDisableOptionalMountFor(exception, out var disabledFeature)) throw;
+                if (existingPersistentManifest is not null ||
+                    !stack.TryDisableOptionalMountFor(exception, out var disabledFeature)) throw;
+                await CleanupFailedAttemptAndVerifyAsync(cancellationToken).ConfigureAwait(false);
                 resourceLogger.GetLogger(stack.Services[0].Resource)
-                    .LogWarning("Compose rejected optional mount feature {Feature}; retrying this project without the optional recording mount.",
+                    .LogWarning("Compose rejected optional mount feature {Feature}; its owned resources were removed and verified before retry without recording.",
                         disabledFeature);
                 await WriteComposeManifestAsync(pendingManifest, cancellationToken).ConfigureAwait(false);
                 await RunRequiredAsync(upArguments, cancellationToken).ConfigureAwait(false);
@@ -1190,10 +1193,21 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
         var result = await stack.RunComposeAsync(runner, cancellationToken, arguments).ConfigureAwait(false);
         if (result.ExitCode != 0)
         {
-            throw new ComposeCommandFailedException(
-                $"docker {string.Join(' ', stack.CreateComposeArguments(arguments))}", result.ExitCode, result.StandardError);
+            var exception = new InvalidOperationException(
+                $"docker {string.Join(' ', stack.CreateComposeArguments(arguments))} failed (exit {result.ExitCode}): {result.StandardError.Trim()}");
+            exception.Data["Duck.ComposeStandardError"] = result.StandardError;
+            throw exception;
         }
         return result.StandardOutput.Trim();
+    }
+
+    private async Task CleanupFailedAttemptAndVerifyAsync(CancellationToken cancellationToken)
+    {
+        await CleanupProjectAsync().ConfigureAwait(false);
+        var remainingContainers = await RunRequiredAsync(["ps", "--all", "--quiet"], cancellationToken).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(remainingContainers))
+            throw new InvalidOperationException(
+                $"Compose project {stack.ProjectName} still owns containers after startup cleanup; the mount-free retry was not attempted.");
     }
 
     private async Task WriteComposeManifestAsync(string pendingManifest, CancellationToken cancellationToken)

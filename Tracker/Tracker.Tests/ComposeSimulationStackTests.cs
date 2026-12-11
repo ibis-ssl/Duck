@@ -27,7 +27,7 @@ public sealed class ComposeSimulationStackTests
         using var app = builder.Build();
         var runner = new FakeComposeCommandRunner
         {
-            FailFirstUpWith = $"failed to mount bind source '{recordingPath}' to target '/recording': permission denied",
+            FailFirstUpWith = "service development-udp-transfer failed to create bind mount at /recording: permission denied",
         };
         var owner = new ComposeSimulationStackOwner(stack, runner,
             app.Services.GetRequiredService<ResourceNotificationService>(),
@@ -43,6 +43,13 @@ public sealed class ComposeSimulationStackTests
             Assert.Contains("DUCK_MATCH_RECORDING_DIRECTORY", runner.ManifestsUsedByUp[0], StringComparison.Ordinal);
             Assert.DoesNotContain(recordingPath, runner.ManifestsUsedByUp[1], StringComparison.Ordinal);
             Assert.DoesNotContain("DUCK_MATCH_RECORDING_DIRECTORY", runner.ManifestsUsedByUp[1], StringComparison.Ordinal);
+            var cleanup = Assert.Single(runner.Calls, call => call.Contains("down", StringComparer.Ordinal));
+            var verify = Assert.Single(runner.Calls, call => call.Contains("--all", StringComparer.Ordinal));
+            Assert.Contains("--quiet", verify);
+            Assert.Equal(stack.ProjectName, cleanup[Array.IndexOf(cleanup, "--project-name") + 1]);
+            Assert.Equal(stack.ProjectName, verify[Array.IndexOf(verify, "--project-name") + 1]);
+            Assert.True(Array.IndexOf(runner.Calls.ToArray(), cleanup) < Array.IndexOf(runner.Calls.ToArray(), verify));
+            Assert.True(Array.IndexOf(runner.Calls.ToArray(), verify) < Array.IndexOf(runner.Calls.ToArray(), ups[1]));
             Assert.Equal(49173, Assert.Single(transfer.Annotations.OfType<EndpointAnnotation>()).AllocatedEndpoint?.Port);
         }
         finally
@@ -53,8 +60,11 @@ public sealed class ComposeSimulationStackTests
         }
     }
 
-    [Fact]
-    public async Task UnrelatedComposeFailureDoesNotRetryWithoutRecordingMount()
+    [Theory]
+    [InlineData("service development-udp-transfer failed to create a container\npermission denied for /recording mount")]
+    [InlineData("service development-udp-transfer failed to create mount at /recording-extra: permission denied")]
+    [InlineData("service development-udp-transfer failed to create mount at /recording/child: permission denied")]
+    public async Task UnrelatedComposeFailureDoesNotRetryWithoutRecordingMount(string failure)
     {
         var builder = CreateBuilder();
         var composeFile = Path.Combine(Path.GetTempPath(), $"duck-optional-recording-failure-{Guid.NewGuid():N}.yaml");
@@ -65,7 +75,10 @@ public sealed class ComposeSimulationStackTests
                 new ComposeBindMount(Path.GetTempPath(), "/recording", ReadOnly: false),
                 new Dictionary<string, string> { ["DUCK_MATCH_RECORDING_DIRECTORY"] = "/recording" })]);
         using var app = builder.Build();
-        var runner = new FakeComposeCommandRunner { FailFirstUpWith = "unrelated service configuration failure" };
+        var runner = new FakeComposeCommandRunner
+        {
+            FailFirstUpWith = failure,
+        };
         var owner = new ComposeSimulationStackOwner(stack, runner,
             app.Services.GetRequiredService<ResourceNotificationService>(),
             app.Services.GetRequiredService<ResourceLoggerService>(),
@@ -73,9 +86,39 @@ public sealed class ComposeSimulationStackTests
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => owner.StartingAsync(CancellationToken.None));
 
-        Assert.Contains("unrelated service configuration failure", error.Message, StringComparison.Ordinal);
+        Assert.Contains("permission denied", error.Message, StringComparison.Ordinal);
+        Assert.IsType<InvalidOperationException>(error);
         Assert.Single(runner.Calls, call => call.Contains("up", StringComparer.Ordinal));
         Assert.False(File.Exists(composeFile));
+    }
+
+    [Fact]
+    public async Task RecordingMountCleanupFailurePreventsMountFreeRetry()
+    {
+        var builder = CreateBuilder();
+        var composeFile = Path.Combine(Path.GetTempPath(), $"duck-optional-recording-cleanup-failure-{Guid.NewGuid():N}.yaml");
+        var stack = new ComposeSimulationStack("duck-optional-recording-cleanup-failure-stack", composeFile, "docker");
+        _ = stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:locked", isOwner: true);
+        _ = stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", "transfer:locked",
+            optionalMountFeatures: [new ComposeOptionalMountFeature("recording",
+                new ComposeBindMount(Path.GetTempPath(), "/recording", ReadOnly: false),
+                new Dictionary<string, string> { ["DUCK_MATCH_RECORDING_DIRECTORY"] = "/recording" })]);
+        using var app = builder.Build();
+        var runner = new FakeComposeCommandRunner(failDown: true)
+        {
+            FailFirstUpWith = "service development-udp-transfer failed to create bind mount at /recording: permission denied",
+        };
+        var owner = new ComposeSimulationStackOwner(stack, runner,
+            app.Services.GetRequiredService<ResourceNotificationService>(),
+            app.Services.GetRequiredService<ResourceLoggerService>(),
+            app.Services.GetRequiredService<IHostApplicationLifetime>());
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => owner.StartingAsync(CancellationToken.None));
+
+        Assert.IsType<InvalidOperationException>(error);
+        Assert.Equal(1, runner.Calls.Count(call => call.Contains("up", StringComparer.Ordinal)));
+        Assert.Contains(runner.Calls, call => call.Contains("down", StringComparer.Ordinal));
+        Assert.DoesNotContain(runner.Calls, call => call.Contains("--all", StringComparer.Ordinal));
     }
 
     [Theory]
@@ -760,6 +803,8 @@ public sealed class ComposeSimulationStackTests
             {
                 return Task.FromResult(new ComposeCommandResult(17, "", FailFirstUpWith ?? "fixture startup failure"));
             }
+            if (arguments.Contains("up", StringComparer.Ordinal) && OwnerContainerId is null)
+                OwnerContainerId = new('c', 64);
             if (mutateOnUp && arguments.Contains("up", StringComparer.Ordinal))
             {
                 var manifestIndex = arguments.ToList().IndexOf("--file");
@@ -801,6 +846,11 @@ public sealed class ComposeSimulationStackTests
             if (failDown && arguments.Contains("down", StringComparer.Ordinal))
             {
                 return Task.FromResult(new ComposeCommandResult(17, "", "simulated cleanup failure"));
+            }
+            if (arguments.Contains("down", StringComparer.Ordinal))
+            {
+                OwnerContainerId = null;
+                return Task.FromResult(new ComposeCommandResult(0, "", ""));
             }
             return Task.FromResult(new ComposeCommandResult(0, "", ""));
         }
