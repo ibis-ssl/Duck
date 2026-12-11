@@ -1,6 +1,7 @@
 using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Aspire.Hosting;
 
 namespace Duck.Testing.AppHost;
@@ -12,6 +13,11 @@ internal static class WindowsDevelopmentMatchInputs
     internal const string Cm4Tag = FixedMatchDocker.Cm4Tag;
     internal const string CraneTag = FixedMatchDocker.CraneTag;
     internal const string DockerContext = FixedMatchDocker.DockerContext;
+    private const string ManifestInspectionRequirements =
+        "Use Docker Desktop with Engine API 1.49 or later and the containerd image store (Settings > General > Use containerd for pulling and storing images), then rerun --play-match.";
+
+    internal static bool HasManifestDigest(string? digest) =>
+        digest is not null && Regex.IsMatch(digest, @"\Asha256:[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
 
     internal static IReadOnlyList<ComposeBindMount> PrepareFixture(string directory, string fixtures, string yellowTeam, int halfSeconds = 45)
     {
@@ -164,8 +170,29 @@ internal static class WindowsDevelopmentMatchInputs
             transfer.UsePreparedPlatform();
         }
         else
+        {
             foreach (var (service, reference) in references)
-                evidence.Add(await FixedMatchDocker.InspectImageAsync(Run, service, reference, strict: false));
+            {
+                try
+                {
+                    evidence.Add(await FixedMatchDocker.InspectImageAsync(Run, service, reference, strict: false));
+                }
+                catch (FixedMatchDocker.AcquisitionFailureException exception)
+                    when (stack.WindowsMatchEngineId is not null && !cancellationToken.IsCancellationRequested)
+                {
+                    throw new InvalidDataException($"Could not inspect the image ID or linux/amd64 Descriptor.digest for '{reference}' ({service}). {ManifestInspectionRequirements}", exception);
+                }
+            }
+        }
+
+        if (stack.WindowsMatchEngineId is not null)
+        {
+            foreach (var image in evidence.Where(image => image.Service != "transfer-base"))
+            {
+                if (!HasManifestDigest(image.PlatformDigest))
+                    throw new InvalidDataException($"Windows match image '{image.Reference}' ({image.Service}) did not provide a valid linux/amd64 Descriptor.digest from docker image inspect --platform. {ManifestInspectionRequirements}");
+            }
+        }
 
         var images = evidence.Select(image => new WindowsMatchImage(image.Service, image.Reference, image.DefaultImageId,
             image.Platform, image.RepoDigests, image.PlatformDigest, image.PlatformImageId)).ToArray();

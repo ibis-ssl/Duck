@@ -732,7 +732,7 @@ internal sealed record WindowsMatchRunningImageEvidence(
         // container's own manifest and platform before accepting either ID.
         if ((image != PreflightImageId && image != PlatformImageId) ||
             SelectedPlatform != FixedMatchDocker.WindowsMatchPlatform || platform != SelectedPlatform ||
-            PreflightPlatformDigest is null || !Regex.IsMatch(PreflightPlatformDigest, "\\Asha256:[0-9a-f]{64}\\z", RegexOptions.CultureInvariant) ||
+            !WindowsDevelopmentMatchInputs.HasManifestDigest(PreflightPlatformDigest) ||
             manifestDigest != PreflightPlatformDigest)
         {
             return observed.WithFailure("image_mismatch",

@@ -1895,6 +1895,25 @@ public sealed class FixedInputPreparationTests
             Assert.False(File.Exists(stack.ComposeFilePath));
 
             await File.WriteAllTextAsync(publishedRecipe, FixedTransferDockerfile);
+            var classicRunner = new FixedImageRunner(false, false, false, allPresent: true, customImages: images,
+                omitPlatformDescriptor: true);
+            var classicOwner = new ComposeSimulationStackOwner(stack, classicRunner,
+                app.Services.GetRequiredService<ResourceNotificationService>(),
+                app.Services.GetRequiredService<ResourceLoggerService>(),
+                app.Services.GetRequiredService<IHostApplicationLifetime>());
+            var descriptorError = await Assert.ThrowsAsync<InvalidDataException>(async () =>
+            {
+                // AppHost finishes image preflight before it starts the Compose owner.
+                await WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, "engine-id", classicRunner, CancellationToken.None);
+                await classicOwner.StartAsync(CancellationToken.None);
+            });
+            Assert.Contains("Descriptor.digest", descriptorError.Message);
+            Assert.Contains("linux/amd64", descriptorError.Message);
+            Assert.Contains("containerd image store", descriptorError.Message);
+            Assert.Contains(classicRunner.Calls, args => args.Contains("--platform") && args.Contains("linux/amd64"));
+            Assert.DoesNotContain(classicRunner.Calls, args => args.Contains("compose"));
+            Assert.False(File.Exists(stack.ComposeFilePath));
+
             await WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, "engine-id", runner, CancellationToken.None);
             Assert.All(stack.Services, service => Assert.Equal("linux/amd64", service.Platform));
             var manifest = stack.RenderYaml();
@@ -1909,7 +1928,7 @@ public sealed class FixedInputPreparationTests
         string pullOutput = "", string pullError = "", bool failPostPullInspection = false,
         IReadOnlyList<FixedMatchDocker.FixedImage>? customImages = null,
         string registryInfo = "{\"Mirrors\":[],\"IndexConfigs\":{},\"InsecureRegistryCIDRs\":[\"127.0.0.0/8\"]}",
-        bool wrongTransferBaseDigest = false) : IComposeCommandRunner
+        bool wrongTransferBaseDigest = false, bool omitPlatformDescriptor = false) : IComposeCommandRunner
     {
         private IReadOnlyList<FixedMatchDocker.FixedImage> Images => customImages ?? (standardMatchImages
             ? FixedMatchDocker.StandardMatchImages
@@ -1959,7 +1978,9 @@ public sealed class FixedInputPreparationTests
             var repoDigests = image.PinnedReference.Contains('@')
                 ? $"[\"{image.PinnedReference}\",\"{image.PlatformReference}\"]"
                 : $"[\"{image.Reference[..image.Reference.LastIndexOf(':')]}@{configuredDigest}\"]";
-            var imageJson = $"{{\"Id\":\"image-id\",\"RepoDigests\":{repoDigests},\"Os\":\"linux\",\"Architecture\":\"{architecture}\",\"Descriptor\":{{\"digest\":\"{digest}\"}}}}";
+            var descriptor = omitPlatformDescriptor && arguments.Contains("--platform", StringComparer.Ordinal)
+                ? string.Empty : $",\"Descriptor\":{{\"digest\":\"{digest}\"}}";
+            var imageJson = $"{{\"Id\":\"image-id\",\"RepoDigests\":{repoDigests},\"Os\":\"linux\",\"Architecture\":\"{architecture}\"{descriptor}}}";
             return Task.FromResult(Result(0, imageJson));
         }
         public IAsyncDisposable StartLogs(string executable, IReadOnlyList<string> arguments, Action<string> writeLine) =>
