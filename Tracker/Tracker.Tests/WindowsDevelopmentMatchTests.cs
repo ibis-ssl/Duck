@@ -545,11 +545,22 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Theory]
-    [InlineData(12_799_999L, true)]
-    [InlineData(12_800_000L, false)]
-    [InlineData(12_800_001L, false)]
-    public async Task KickoffUsesParsedApiTimeEvenWhenSocketCloseCrossesDeadline(long parsedAt, bool expected)
+    [InlineData(false, -1, false)]
+    [InlineData(false, 0, false)]
+    [InlineData(false, 1, false)]
+    [InlineData(false, -1, true)]
+    [InlineData(true, -1, false)]
+    [InlineData(true, 0, false)]
+    [InlineData(true, 1, false)]
+    [InlineData(true, -1, true)]
+    public async Task KickoffUsesParsedApiTimeEvenWhenSocketCloseCrossesDeadline(
+        bool runningWindow, int deadlineOffset, bool cancelExternally)
     {
+        const long began = 7_800_000;
+        var budget = runningWindow ? 10_000_000L : 5_000_000L;
+        var deadline = began + budget;
+        var parsedAt = deadline + deadlineOffset;
+        using var external = new CancellationTokenSource();
         var time = new KickoffDeadlineTestClock();
         var logger = new RecordingLogger<WindowsDevelopmentMatch>();
         var diagnostics = new WindowsMatchStartDiagnostics("run-close", logger, time);
@@ -571,8 +582,10 @@ public sealed class WindowsDevelopmentMatchTests
             afterReceive: () => time.Microseconds = parsedAt,
             closeOutput: () =>
             {
-                time.Microseconds = 12_900_000;
-                time.FireDeadline(TimeSpan.FromSeconds(5));
+                time.Microseconds = deadline + 100_000;
+                time.FireDeadline(TimeSpan.FromMicroseconds(runningWindow ? budget - 250_000 : budget));
+                if (cancelExternally)
+                    external.Cancel();
                 return Task.CompletedTask;
             });
         var api = new GameControllerStateClient(GameControllerWebSocketControlClient.DefaultEndpoint,
@@ -592,17 +605,39 @@ public sealed class WindowsDevelopmentMatchTests
             return Task.FromResult<RefereeCommandSnapshot?>(preparation);
         }
 
-        Task<RefereeLifecycleObservation> Verify() => WindowsDevelopmentMatch.SendAndConfirmInitialKickoffAsync(
-            preparation, Send, (cursor, token) =>
-            {
-                time.Microseconds = 12_700_000;
-                return observation.WaitForNextAsync(cursor, token);
-            }, diagnostics, CancellationToken.None, time);
+        Task<RefereeLifecycleObservation> Read(long cursor, CancellationToken token)
+        {
+            time.Microseconds = deadline - 100_000;
+            return observation.WaitForNextAsync(cursor, token);
+        }
+        Task<RefereeLifecycleObservation> Verify()
+        {
+            if (!runningWindow)
+                return WindowsDevelopmentMatch.SendAndConfirmInitialKickoffAsync(
+                    preparation, Send, Read, diagnostics, external.Token, time);
 
-        if (expected)
+            // The earlier NORMAL_START match was returned only after its own socket close.
+            time.Microseconds = began + 250_000;
+            var prior = WindowsRunningSample(201, 2, 45, Referee.Types.Command.NormalStart);
+            prior = prior with
+            {
+                MatchedAtTimestamp = began,
+                ApiSnapshot = prior.ApiSnapshot! with { Phase = GameControllerMatchPhase.Kickoff },
+            };
+            return WindowsDevelopmentMatch.WaitForVerifiedRunningAsync(
+                prior.Udp, prior, Read, diagnostics, external.Token, time);
+        }
+
+        if (cancelExternally)
+        {
+            var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(Verify);
+            Assert.Equal(external.Token, error.CancellationToken);
+        }
+        else if (deadlineOffset < 0)
         {
             Assert.Equal(parsedAt, (await Verify()).MatchedAtTimestamp);
-            Assert.Single(logger.Entries, entry => entry.Contains("WINDOWS_MATCH_KICKOFF_UDP", StringComparison.Ordinal));
+            if (!runningWindow)
+                Assert.Single(logger.Entries, entry => entry.Contains("WINDOWS_MATCH_KICKOFF_UDP", StringComparison.Ordinal));
         }
         else
         {
@@ -610,7 +645,7 @@ public sealed class WindowsDevelopmentMatchTests
             Assert.DoesNotContain(logger.Entries, entry => entry.Contains("WINDOWS_MATCH_KICKOFF_UDP", StringComparison.Ordinal));
         }
         Assert.Equal(1, socket.CloseOutputCount);
-        Assert.Equal(12_900_000L, time.Microseconds);
+        Assert.Equal(deadline + 100_000, time.Microseconds);
     }
 
     [Theory]
@@ -688,13 +723,13 @@ public sealed class WindowsDevelopmentMatchTests
         var time = new KickoffTestClock();
         var diagnostics = new WindowsMatchStartDiagnostics(timeProvider: time);
         var kickoff = WindowsRunningSample(200, 2, 45, Referee.Types.Command.NormalStart);
-        var confirmed = kickoff with { ApiSnapshot = kickoff.ApiSnapshot! with { Phase = GameControllerMatchPhase.Kickoff } };
+        var confirmed = kickoff with { MatchedAtTimestamp = 0, ApiSnapshot = kickoff.ApiSnapshot! with { Phase = GameControllerMatchPhase.Kickoff } };
         Task<RefereeLifecycleObservation> Read(long cursor, CancellationToken token)
         {
             Assert.Equal(200, cursor);
             token.ThrowIfCancellationRequested();
             time.Microseconds = runningAt;
-            return Task.FromResult(WindowsRunningSample(210, 2, 45, Referee.Types.Command.NormalStart));
+            return Task.FromResult(WindowsRunningSample(210, 2, 45, Referee.Types.Command.NormalStart) with { MatchedAtTimestamp = runningAt });
         }
         Task<RefereeLifecycleObservation> Verify() => WindowsDevelopmentMatch.WaitForVerifiedRunningAsync(
             kickoff.Udp, confirmed, Read, diagnostics, CancellationToken.None, time);
@@ -708,16 +743,16 @@ public sealed class WindowsDevelopmentMatchTests
     [Fact]
     public async Task ConfirmedRunningIsReusedAndAnUnverifiedStopDoesNotStartTheMatch()
     {
-        var kickoff = WindowsRunningSample(200, 2, 45, Referee.Types.Command.NormalStart);
+        var kickoff = WindowsRunningSample(200, 2, 45, Referee.Types.Command.NormalStart) with { MatchedAtTimestamp = 0 };
         var diagnostics = new WindowsMatchStartDiagnostics();
         Assert.Same(kickoff, await WindowsDevelopmentMatch.WaitForVerifiedRunningAsync(
             kickoff.Udp, kickoff, (_, _) => throw new InvalidOperationException("Unexpected referee read."),
             diagnostics, CancellationToken.None));
 
-        var confirmed = kickoff with { ApiSnapshot = kickoff.ApiSnapshot! with { Phase = GameControllerMatchPhase.Kickoff } };
+        var confirmed = kickoff with { MatchedAtTimestamp = 0, ApiSnapshot = kickoff.ApiSnapshot! with { Phase = GameControllerMatchPhase.Kickoff } };
         var stop = WindowsRunningSample(210, 3, 45, Referee.Types.Command.Stop);
         await Assert.ThrowsAsync<InvalidOperationException>(() => WindowsDevelopmentMatch.WaitForVerifiedRunningAsync(
-            kickoff.Udp, confirmed, (_, _) => Task.FromResult(stop), diagnostics, CancellationToken.None));
+            kickoff.Udp, confirmed, (_, _) => Task.FromResult(stop), diagnostics, CancellationToken.None, new KickoffTestClock()));
     }
 
     [Theory]

@@ -138,7 +138,7 @@ internal sealed class WindowsDevelopmentMatch(
                         var running = await WaitForVerifiedRunningAsync(initial.Udp, confirmed, observation.WaitForNextAsync,
                             startDiagnostics, stoppingToken);
                         kickoff = running.Udp;
-                        matchDeadline = new(TimeProvider.System, TimeProvider.System.GetTimestamp(), MaximumDuration);
+                        matchDeadline = new(TimeProvider.System, running.MatchedAtTimestamp!.Value, MaximumDuration);
                         progress.RecordInitialRunning(running);
                         logger.LogInformation("WINDOWS_MATCH_RUNNING_VERIFIED run={RunId} counter={Counter} packet_us={Packet}",
                             stack.RunId, kickoff.CommandCounter, kickoff.PacketTimestamp);
@@ -308,16 +308,26 @@ internal sealed class WindowsDevelopmentMatch(
 
         var sentAt = diagnostics.StartNormalStartConfirmation(NormalStartConfirmationTimeout)
             ?? throw new InitialKickoffDeadlineException();
-        var remaining = NormalStartConfirmationTimeout - time.GetElapsedTime(sentAt);
+        return await WaitForKickoffObservationAsync(initial, preparation, waitForNext, sentAt,
+            NormalStartConfirmationTimeout, time, cancellationToken);
+    }
+
+    private static async Task<RefereeLifecycleObservation> WaitForKickoffObservationAsync(
+        RefereeCommandSnapshot initial, RefereeCommandSnapshot rawKickoff,
+        Func<long, CancellationToken, Task<RefereeLifecycleObservation>> waitForNext, long began, TimeSpan budget,
+        TimeProvider time, CancellationToken cancellationToken, RefereeLifecycleObservation? confirmedKickoff = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var remaining = budget - time.GetElapsedTime(began);
         if (remaining <= TimeSpan.Zero)
             throw new InitialKickoffDeadlineException();
 
         using var deadline = new CancellationTokenSource(remaining, time);
         using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
-        var confirmed = await ConfirmInitialKickoffAsync(initial, preparation, waitForNext, wait.Token);
+        var confirmed = await ConfirmInitialKickoffAsync(initial, rawKickoff, waitForNext, wait.Token, confirmedKickoff);
         cancellationToken.ThrowIfCancellationRequested();
-        if (confirmed.MatchedAtTimestamp is not { } matchedAt || matchedAt < sentAt ||
-            time.GetElapsedTime(sentAt, matchedAt) >= NormalStartConfirmationTimeout)
+        if (confirmed.MatchedAtTimestamp is not { } matchedAt || matchedAt < began ||
+            time.GetElapsedTime(began, matchedAt) >= budget)
             throw new InitialKickoffDeadlineException();
         return confirmed;
     }
@@ -371,19 +381,14 @@ internal sealed class WindowsDevelopmentMatch(
         WindowsMatchStartDiagnostics diagnostics, CancellationToken cancellationToken, TimeProvider? timeProvider = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (confirmed.MatchedAtTimestamp is not { } confirmedAt)
+            throw new InitialKickoffDeadlineException();
         if (confirmed is { Udp.Stage: Referee.Types.Stage.NormalFirstHalf, ApiSnapshot.Phase: GameControllerMatchPhase.Running })
             return confirmed;
 
-        var time = timeProvider ?? TimeProvider.System;
-        var began = time.GetTimestamp();
-        using var deadline = new CancellationTokenSource(StartTimeout, time);
-        using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         diagnostics.StartClockWindow(StartTimeout, confirmed.Udp);
-        var running = await ConfirmInitialKickoffAsync(initial, confirmed.Udp, waitForNext, wait.Token, confirmed);
-        cancellationToken.ThrowIfCancellationRequested();
-        if (time.GetElapsedTime(began) >= StartTimeout)
-            throw new InitialKickoffDeadlineException();
-        return running;
+        return await WaitForKickoffObservationAsync(initial, confirmed.Udp, waitForNext, confirmedAt,
+            StartTimeout, timeProvider ?? TimeProvider.System, cancellationToken, confirmed);
     }
 
     private static async Task WaitForInitialClockAsync(
