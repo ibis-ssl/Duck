@@ -545,6 +545,75 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Theory]
+    [InlineData(12_799_999L, true)]
+    [InlineData(12_800_000L, false)]
+    [InlineData(12_800_001L, false)]
+    public async Task KickoffUsesParsedApiTimeEvenWhenSocketCloseCrossesDeadline(long parsedAt, bool expected)
+    {
+        var time = new KickoffDeadlineTestClock();
+        var logger = new RecordingLogger<WindowsDevelopmentMatch>();
+        var diagnostics = new WindowsMatchStartDiagnostics("run-close", logger, time);
+        var active = WindowsRunningSample(202, 2, 45, Referee.Types.Command.NormalStart).Udp with
+        {
+            CommandTimestamp = 201,
+        };
+        var preparation = active with
+        {
+            Command = Referee.Types.Command.PrepareKickoffBlue,
+            CommandCounter = 1,
+            PacketTimestamp = 200,
+        };
+        const string output = """
+            {"matchState":{"stage":"NORMAL_FIRST_HALF","command":{"type":"NORMAL_START"},"gameState":{"type":"RUNNING"},
+                "teamState":{"BLUE":{"name":"Blue","goals":0},"YELLOW":{"name":"Yellow","goals":0}}}}
+            """;
+        var socket = new RefereeDriverNetworkAdapterTests.RecordingWebSocket(output,
+            afterReceive: () => time.Microseconds = parsedAt,
+            closeOutput: () =>
+            {
+                time.Microseconds = 12_900_000;
+                time.FireDeadline(TimeSpan.FromSeconds(5));
+                return Task.CompletedTask;
+            });
+        var api = new GameControllerStateClient(GameControllerWebSocketControlClient.DefaultEndpoint,
+            (_, _) => Task.FromResult<WebSocket>(socket), timeProvider: time);
+        var observation = new ComposeRefereeObservation(new DiagnosticRefereeSource(active), api, "Yellow",
+            diagnostics.RecordMatchConsistentReferee);
+
+        Task<RefereeCommandSnapshot?> Send(CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            diagnostics.RecordReferee(preparation);
+            Assert.True(diagnostics.BeginAction(GameControllerContinueAction.NormalStart));
+            time.Microseconds = 7_783_000;
+            diagnostics.RecordSendMilestone(GameControllerSendMilestone.SendStarted, null);
+            time.Microseconds = 7_800_000;
+            diagnostics.RecordSendMilestone(GameControllerSendMilestone.SendFinished, null);
+            return Task.FromResult<RefereeCommandSnapshot?>(preparation);
+        }
+
+        Task<RefereeLifecycleObservation> Verify() => WindowsDevelopmentMatch.SendAndConfirmInitialKickoffAsync(
+            preparation, Send, (cursor, token) =>
+            {
+                time.Microseconds = 12_700_000;
+                return observation.WaitForNextAsync(cursor, token);
+            }, diagnostics, CancellationToken.None, time);
+
+        if (expected)
+        {
+            Assert.Equal(parsedAt, (await Verify()).MatchedAtTimestamp);
+            Assert.Single(logger.Entries, entry => entry.Contains("WINDOWS_MATCH_KICKOFF_UDP", StringComparison.Ordinal));
+        }
+        else
+        {
+            await Assert.ThrowsAsync<WindowsDevelopmentMatch.InitialKickoffDeadlineException>(Verify);
+            Assert.DoesNotContain(logger.Entries, entry => entry.Contains("WINDOWS_MATCH_KICKOFF_UDP", StringComparison.Ordinal));
+        }
+        Assert.Equal(1, socket.CloseOutputCount);
+        Assert.Equal(12_900_000L, time.Microseconds);
+    }
+
+    [Theory]
     [InlineData("ready", true)]
     [InlineData("already_started", false)]
     [InlineData("foreign_match", false)]
@@ -1329,8 +1398,8 @@ public sealed class WindowsDevelopmentMatchTests
             },
         });
         var api = new GameControllerStateClient(GameControllerWebSocketControlClient.DefaultEndpoint,
-            (_, _) => Task.FromResult<WebSocket>(new RefereeDriverNetworkAdapterTests.RecordingWebSocket(output)));
-        var observation = new ComposeRefereeObservation(source, api, "crane", diagnostics.RecordMatchConsistentReferee, clock);
+            (_, _) => Task.FromResult<WebSocket>(new RefereeDriverNetworkAdapterTests.RecordingWebSocket(output)), timeProvider: clock);
+        var observation = new ComposeRefereeObservation(source, api, "crane", diagnostics.RecordMatchConsistentReferee);
 
         var preparation = await source.WaitForChangeAsync(null, CancellationToken.None);
         Assert.Equal(baseline.Blue.Name, preparation.BlueTeamName);
@@ -1705,14 +1774,17 @@ public sealed class WindowsDevelopmentMatchTests
     private sealed class KickoffDeadlineTestClock : KickoffTestClock
     {
         private Action? fire;
+        private readonly Dictionary<TimeSpan, Action> timers = [];
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
             fire = () => callback(state);
+            timers[dueTime] = fire;
             return base.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         }
 
         internal void FireLatestDeadline() => fire!();
+        internal void FireDeadline(TimeSpan budget) => timers[budget]();
     }
 
     private sealed class DiagnosticControlClient(GameControllerContinuationState? state, IGameControllerControlClient inner)

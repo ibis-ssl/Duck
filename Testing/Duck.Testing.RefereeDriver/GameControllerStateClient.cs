@@ -31,7 +31,10 @@ internal sealed class GameControllerStateClient
     }
 
     /// <summary>接続と受信に同じ有限期限を適用し、初期Outputの後に対応済みの公開状態を観測する。呼出取消は伝播する。</summary>
-    internal async Task<GameControllerMatchSnapshot?> ReadMatchStateAsync(CancellationToken cancellationToken)
+    internal async Task<GameControllerMatchSnapshot?> ReadMatchStateAsync(CancellationToken cancellationToken) =>
+        (await ReadTimedMatchStateAsync(cancellationToken).ConfigureAwait(false))?.Snapshot;
+
+    internal async Task<GameControllerMatchStateRead?> ReadTimedMatchStateAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (options.MaximumMessageBytes <= 0 || options.Timeout <= TimeSpan.Zero ||
@@ -75,8 +78,10 @@ internal sealed class GameControllerStateClient
                     return null;
 
                 var normalized = GameControllerStateMapping.Normalize(matchState);
-                operationToken.ThrowIfCancellationRequested();
-                return ReadWindowExpired(started) ? null : normalized;
+                var parsedAt = clock.GetTimestamp();
+                return normalized is null || ReadWindowExpired(started, parsedAt)
+                    ? null
+                    : new(normalized, parsedAt, clock.GetUtcNow());
             }
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested)
@@ -228,9 +233,9 @@ internal sealed class GameControllerStateClient
             ? value.GetString()
             : null;
 
-    private bool ReadWindowExpired(long started)
+    private bool ReadWindowExpired(long started, long? checkedAt = null)
     {
-        var elapsed = clock.GetElapsedTime(started, clock.GetTimestamp());
+        var elapsed = clock.GetElapsedTime(started, checkedAt ?? clock.GetTimestamp());
         return elapsed < TimeSpan.Zero || elapsed >= options.Timeout;
     }
 }
@@ -248,6 +253,9 @@ public enum GameControllerCommandKind
     Direct,
     Penalty,
 }
+
+internal sealed record GameControllerMatchStateRead(
+    GameControllerMatchSnapshot Snapshot, long ParsedAtTimestamp, DateTimeOffset ParsedAtUtc);
 
 /// <summary>公開matchStateから正規化する試合状態。未確認は成功状態にしない。</summary>
 public enum GameControllerMatchPhase

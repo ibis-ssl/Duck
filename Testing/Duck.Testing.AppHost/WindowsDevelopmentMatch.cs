@@ -1503,10 +1503,8 @@ internal sealed class ComposeRefereeObservation(
     IRefereeCommandSource referee,
     GameControllerStateClient api,
     string yellowTeam,
-    Action<RefereeCommandSnapshot, GameControllerMatchSnapshot, long, DateTimeOffset>? observeMatch = null,
-    TimeProvider? timeProvider = null) : IRefereeLifecycleObservationSource
+    Action<RefereeCommandSnapshot, GameControllerMatchSnapshot, long, DateTimeOffset>? observeMatch = null) : IRefereeLifecycleObservationSource
 {
-    private readonly TimeProvider time = timeProvider ?? TimeProvider.System;
     private long sequence;
     private ulong? previousPacketTimestamp;
 
@@ -1516,20 +1514,20 @@ internal sealed class ComposeRefereeObservation(
         while (true)
         {
             var udp = await referee.WaitForChangeAsync(null, cancellationToken);
-            var state = await api.ReadMatchStateAsync(cancellationToken);
+            // The UDP packet is already available when the API read starts, so the parsed API
+            // response is the later of the two evidence timestamps, before socket teardown.
+            var read = await api.ReadTimedMatchStateAsync(cancellationToken);
             if (udp.YellowTeamName == yellowTeam && udp.PacketTimestamp is { } timestamp &&
                 (previousPacketTimestamp is not { } previous || timestamp > previous) &&
-                state is not null && GameControllerStateMapping.TryParseStage(state.Stage, out var stage) &&
+                read is { Snapshot: var state } && GameControllerStateMapping.TryParseStage(state.Stage, out var stage) &&
                 stage == udp.Stage && GameControllerStateMapping.MatchesUdpCommand(state, udp) &&
                 state.BlueScore == udp.BlueScore && state.YellowScore == udp.YellowScore)
             {
-                var matchedAt = time.GetTimestamp();
-                var matchedAtUtc = time.GetUtcNow();
-                observeMatch?.Invoke(udp, state, matchedAt, matchedAtUtc);
+                observeMatch?.Invoke(udp, state, read.ParsedAtTimestamp, read.ParsedAtUtc);
                 previousPacketTimestamp = timestamp;
                 sequence = checked(Math.Max(sequence, previousRequestSequence) + 1);
                 return new(sequence, udp, state.Command.ToString(), state.Phase.ToString(), state.Stage,
-                    state.StageTimeLeft, state) { MatchedAtTimestamp = matchedAt };
+                    state.StageTimeLeft, state) { MatchedAtTimestamp = read.ParsedAtTimestamp };
             }
 
             await Task.Delay(100, cancellationToken);
