@@ -1,8 +1,41 @@
-﻿namespace Tracker.Tests;
+namespace Tracker.Tests;
 
 /// <summary>起動ランチャーの既定値、引数の組み合わせと永続スタックの停止条件を検証します。</summary>
 public sealed class SimulationLauncherTests
 {
+    [Fact]
+    public void WindowsMatchPenaltyModeDefaultsToStopAndAcceptsAnExplicitChoice()
+    {
+        Assert.Equal("stop", Launcher.Options.Parse(["--play-match"]).OnPenalty);
+        Assert.Equal("stop", Launcher.Options.Parse(["--play-match", "--on-penalty", "stop"]).OnPenalty);
+        Assert.Equal("continue", Launcher.Options.Parse(["--play-match", "--on-penalty", "continue"]).OnPenalty);
+    }
+
+    [Fact]
+    public void WindowsMatchPenaltyModeRejectsMissingInvalidDuplicateAndOtherModes()
+    {
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--on-penalty"]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--on-penalty", "invalid"]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--on-penalty", "stop", "--on-penalty", "continue"]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-docker-match", "--on-penalty", "continue"]));
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--windows-match-diagnostic", "--on-penalty", "stop"]));
+    }
+
+    [Fact]
+    public void PlayMatchPullsConfiguredInputsBeforeTheObservers()
+    {
+        var options = Launcher.Options.Parse(["--play-match"]);
+        var commands = Launcher.BuildWindowsMatchPullCommands(options).ToArray();
+        var expected = FixedMatchDocker.CreateConfiguredTagImages(
+            FixedMatchDocker.ResolveStandardImageSettings(_ => null) with { Crane = "scenario-develop" });
+        Assert.Equal(expected.Select(image => image.Reference), commands.Take(expected.Count).Select(command => command[^1]));
+        Assert.All(commands, command => Assert.Equal(new[] { "pull", "--platform", "linux/amd64" }, command[..^1]));
+        Assert.Equal(FixedMatchDocker.ActiveAutoRefReference, commands[expected.Count][^1]);
+        Assert.Equal(4, commands.Length - expected.Count);
+        Assert.Equal(commands.Skip(expected.Count + 1).Select(command => command[^1]),
+            Launcher.BuildWindowsMatchPullCommands(Launcher.Options.Parse(["--windows-match-diagnostic"])).Select(command => command[^1]));
+    }
+
     [Theory]
     [InlineData("1")]
     [InlineData("60")]

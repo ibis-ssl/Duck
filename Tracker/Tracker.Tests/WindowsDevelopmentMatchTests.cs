@@ -13,6 +13,72 @@ namespace Tracker.Tests;
 public sealed class WindowsDevelopmentMatchTests
 {
     [Fact]
+    public async Task TrackerObservationWaitsForDuckAfterOtherSources()
+    {
+        var datagrams = new Queue<string>([
+            TrackerDatagram("TIGERs", "tigers"),
+            TrackerDatagram("TIGERs", "ibis"),
+            TrackerDatagram("ibis", "other"),
+            TrackerDatagram("ibis", "ibis", hasFrame: false),
+            TrackerDatagram("ibis", "ibis"),
+        ]);
+        var udp = new ComposeMatchUdp((_, args) =>
+        {
+            Assert.Equal("tracker", args[^1]);
+            return Task.FromResult(datagrams.Dequeue());
+        });
+
+        var sample = await WindowsDevelopmentMatch.ReadLinuxTrackerAsync(udp, CancellationToken.None);
+        Assert.Equal("ibis", sample.SourceName);
+        Assert.Equal(42u, sample.FrameNumber);
+        Assert.Empty(datagrams);
+    }
+
+    [Fact]
+    public async Task TrackerObservationHonorsDeadlineAfterForeignFrame()
+    {
+        using var deadline = new CancellationTokenSource();
+        var reads = 0;
+        var udp = new ComposeMatchUdp(async (token, _) =>
+        {
+            Assert.Equal(deadline.Token, token);
+            if (++reads == 1)
+                return TrackerDatagram("TIGERs", "tigers");
+
+            // Expire the caller's deadline while the next receive is pending.
+            deadline.CancelAfter(TimeSpan.FromMilliseconds(20));
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            throw new InvalidOperationException();
+        });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => WindowsDevelopmentMatch.ReadLinuxTrackerAsync(udp, deadline.Token));
+        Assert.Equal(2, reads);
+    }
+
+    [Fact]
+    public async Task TrackerObservationRejectsFrameReturnedDuringCancellation()
+    {
+        using var stopping = new CancellationTokenSource();
+        var udp = new ComposeMatchUdp((_, _) =>
+        {
+            stopping.Cancel();
+            return Task.FromResult(TrackerDatagram("ibis", "ibis"));
+        });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => WindowsDevelopmentMatch.ReadLinuxTrackerAsync(udp, stopping.Token));
+    }
+
+    private static string TrackerDatagram(string source, string uuid, bool hasFrame = true) =>
+        Convert.ToBase64String(new TrackerWrapperPacket
+        {
+            SourceName = source,
+            Uuid = uuid,
+            TrackedFrame = hasFrame ? new TrackedFrame { FrameNumber = 42 } : null,
+        }.ToByteArray());
+
+    [Fact]
     public void VisionViewerUsesTheMatchNamespaceAndASeparateLoopbackEndpoint()
     {
         var builder = DistributedApplication.CreateBuilder([]);
@@ -334,8 +400,66 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Contains(logger.Entries, entry => entry.Contains("registry/simulator:fixed", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(false, false, 1)]
+    [InlineData(true, false, 0)]
+    [InlineData(false, true, 1)]
+    [InlineData(true, true, 1)]
+    public void PenaltyShutdownSucceedsOnlyAfterEvidenceSave(bool saved, bool otherFailure, int expected)
+    {
+        var status = new AppHostExitStatus();
+        Assert.Equal(0, status.ExitCode);
+
+        status.MarkPenaltyEvidencePending(TimeSpan.FromSeconds(30));
+        Assert.Equal(1, status.ExitCode); // Shutdown can reach its deadline here.
+        if (otherFailure)
+            status.MarkFailed();
+        if (saved)
+            status.MarkPenaltyEvidenceSaved();
+
+        Assert.Equal(expected, status.ExitCode);
+    }
+
     [Fact]
-    public async Task DiagnosticLoggerFailureDoesNotPreventResultSaveOrApplicationStop()
+    public void PenaltyEvidenceSavedDuringCleanupCannotClearExpiredShutdown()
+    {
+        var status = new AppHostExitStatus();
+        using var shutdown = new CancellationTokenSource();
+        status.MarkPenaltyEvidencePending(TimeSpan.FromSeconds(30));
+        status.ObserveShutdownDeadline(shutdown.Token);
+        shutdown.Cancel();
+        Assert.Equal(1, status.ExitCode);
+
+        status.MarkPenaltyEvidenceSaved();
+
+        Assert.Equal(1, status.ExitCode);
+    }
+
+    [Fact]
+    public void PenaltySaveCannotSucceedAfterBudgetBeforeTheWorkerGetsItsStopToken()
+    {
+        var clock = new PenaltyStopTestClock();
+        var status = new AppHostExitStatus(clock);
+        status.MarkPenaltyEvidencePending(TimeSpan.FromSeconds(30));
+
+        clock.Advance(TimeSpan.FromSeconds(30));
+        status.MarkPenaltyEvidenceSaved();
+
+        Assert.Equal(1, status.ExitCode);
+    }
+
+    private sealed class PenaltyStopTestClock : TimeProvider
+    {
+        private long timestamp;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => timestamp;
+        public void Advance(TimeSpan duration) => timestamp += duration.Ticks;
+    }
+
+    [Theory]
+    [InlineData("passed")]
+    [InlineData(WindowsMatchPenaltyPolicy.Status)]
+    public async Task DiagnosticLoggerFailureDoesNotPreventResultSaveOrApplicationStop(string status)
     {
         var temporary = Directory.CreateTempSubdirectory("duck-windows-match-result-");
         try
@@ -343,25 +467,25 @@ public sealed class WindowsDevelopmentMatchTests
             var resultPath = Path.Combine(temporary.FullName, "windows-match-result.json");
             var logger = new ThrowingLogger<WindowsDevelopmentMatch>();
             var markedFailed = false;
-            var stopped = false;
+            var stopCalls = 0;
 
             var outcome = await WindowsDevelopmentMatch.PersistResultAndStopAsync(
                 resultPath,
-                "passed",
-                () => JsonSerializer.Serialize(new { status = "passed", runId = "run-128" }),
+                status,
+                () => JsonSerializer.Serialize(new { status, runId = "run-128" }),
                 new { actions = Array.Empty<object>() },
                 Array.Empty<object>(),
                 logger,
                 () => markedFailed = true,
-                () => stopped = true);
+                () => stopCalls++);
 
-            Assert.Equal("passed", outcome);
+            Assert.Equal(status, outcome);
             Assert.True(File.Exists(resultPath));
             using var result = JsonDocument.Parse(await File.ReadAllTextAsync(resultPath));
-            Assert.Equal("passed", result.RootElement.GetProperty("status").GetString());
+            Assert.Equal(status, result.RootElement.GetProperty("status").GetString());
             Assert.Equal("run-128", result.RootElement.GetProperty("runId").GetString());
             Assert.False(markedFailed);
-            Assert.True(stopped);
+            Assert.Equal(1, stopCalls);
         }
         finally
         {
@@ -590,6 +714,83 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(3, timeout.BaselineDecodedCount);
         Assert.Null(timeout.ObservedDecodedCount);
         Assert.Equal("OperationCanceledException", timeout.ErrorType);
+    }
+
+    [Theory]
+    [InlineData("unchanged", "A", 2)]
+    [InlineData("before-first-half", "A", 0)]
+    [InlineData("before-second-half", "A", 1)]
+    [InlineData("before-first-half", null, 2)] // Diagnostic uses its existing unguarded Compose path.
+    public async Task MatchPlacementUsesTheVerifiedEngineInBothHalves(string change, string? expectedEngine, int expectedSends)
+    {
+        var stack = new ComposeSimulationStack("duck-match", "fixture.yml", "fake-docker", "desktop-linux",
+            windowsMatchEngineId: expectedEngine);
+        var runner = new PlacementComposeRunner();
+        var udp = WindowsDevelopmentMatch.CreateMatchUdp(stack, runner);
+        var firstHalfPacket = SimulatorKickoffFixture.CreateOwnHalfSetupCommand(false);
+        var secondHalf = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 12, "crane",
+            Referee.Types.Stage.NormalSecondHalfPre, 3456, 0, 0, Referee.Types.Command.PrepareKickoffBlue)
+        {
+            BlueTeamOnPositiveHalf = true
+        };
+        await stack.RunComposeAsync(runner, CancellationToken.None, "up");
+
+        if (change == "before-first-half")
+            runner.EngineId = "B";
+        if (change == "before-first-half" && expectedEngine is not null)
+            await Assert.ThrowsAsync<InvalidOperationException>(() => udp.SendSimulatorControlAsync(firstHalfPacket, CancellationToken.None));
+        else
+            await udp.SendSimulatorControlAsync(firstHalfPacket, CancellationToken.None);
+
+        if (change == "before-second-half")
+            runner.EngineId = "B";
+        if (change != "unchanged" && expectedEngine is not null)
+            await Assert.ThrowsAsync<InvalidOperationException>(() => udp.PrepareSecondHalfAsync(secondHalf, CancellationToken.None));
+        else
+        {
+            await udp.PrepareSecondHalfAsync(secondHalf, CancellationToken.None);
+            await udp.PrepareSecondHalfAsync(secondHalf, CancellationToken.None);
+        }
+
+        Assert.Equal(expectedSends, runner.Placements.Count);
+        if (expectedEngine is not null)
+            Assert.All(runner.Placements, call => Assert.Equal("A", call.EngineId));
+        if (expectedSends >= 1)
+            Assert.Equal(Convert.ToBase64String(firstHalfPacket), runner.Placements[0].Payload);
+        if (expectedSends == 2)
+            Assert.Equal(Convert.ToBase64String(SimulatorKickoffFixture.CreateOwnHalfSetupCommand(true)), runner.Placements[1].Payload);
+    }
+
+    private sealed class PlacementComposeRunner : IComposeCommandRunner
+    {
+        internal string EngineId { get; set; } = "A";
+        internal List<(string EngineId, string Payload)> Placements { get; } = [];
+
+        public Task<ComposeCommandResult> RunAsync(string executable, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+        {
+            Assert.Equal("fake-docker", executable);
+            Assert.Equal(new[] { "--context", "desktop-linux" }, arguments.Take(2));
+            var output = arguments.Skip(2).ToArray() switch
+            {
+                ["context", "inspect", "--format", _, "desktop-linux"] => "npipe:////./pipe/dockerDesktopLinuxEngine",
+                ["info", "--format", _] => $"{EngineId}|linux|amd64|29.1.0|Docker Desktop",
+                ["compose", "--project-name", "duck-match", "--file", "fixture.yml", "up"] => "",
+                ["compose", "--project-name", "duck-match", "--file", "fixture.yml", "exec", "-T",
+                    "development-udp-transfer", "dotnet", "/app/Duck.Testing.DevelopmentUdpTransfer.dll",
+                    "--send-simulator-control", var datagram] => RecordPlacement(datagram),
+                _ => throw new NotSupportedException("Unexpected Docker CLI command in the placement test.")
+            };
+            return Task.FromResult(new ComposeCommandResult(0, output, ""));
+        }
+
+        private string RecordPlacement(string datagram)
+        {
+            Placements.Add((EngineId, datagram));
+            return "";
+        }
+
+        public IAsyncDisposable StartLogs(string executable, IReadOnlyList<string> arguments, Action<string> writeLine) =>
+            throw new NotSupportedException();
     }
 
     [Fact]

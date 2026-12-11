@@ -124,7 +124,9 @@ dotnet run --file scripts/start-duck-simulation.cs -- --stop-persistent --stack-
 dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 ```
 
-この既存コマンドは Windows ホスト上の RuntimeHost とローカルの固定イメージを使います。前後半の長さは既定45秒で、`--play-match --half-seconds 60` のように1から148秒の範囲で指定できます。これは既存の試合経路を保つ変更であり、Windows 正式受入の実装や試行結果を示すものではありません。
+このコマンドは取得直後などの編集していない作業コピーで実行します。起動ツールは不足している固定の `Proto` を自動で準備し、現在の `desktop-linux` がローカルの Docker Desktop Linux/amd64 Engine を指すことを最初のイメージ取得前に確認します。起動ごとの一時 Docker Context と検証済みの Engine ID を、イメージ取得、AppHost 起動、ランチャーの異常時回収で共有します。AppHost も Compose の起動・再作成・停止前に同じ接続先と Engine ID を確認し、変更を検出した場合はその操作を中止します。確認と Docker CLI の操作は別コマンドです。一時 Context でも既存の Docker CLI プラグイン検索順を引き継ぎます。Simulator、CM4、Game Controller、Crane は通常の `image:tag` 形式、転送用イメージの土台となる .NET 実行環境は固定 `digest` を使います。AutoRef、`vision-viewer`、TIGERs と ER-Force の `Tracker` のイメージも取得します。その後、Windows ホスト上で RuntimeHost を起動します。
+
+前後半の長さは既定45秒で、`--play-match --half-seconds 60` のように1から148秒の範囲で指定できます。終了状態は `artifacts/duck-simulation/<run-id>/windows-match-result.json` の `status` で確認します。既定の `--on-penalty stop` で`PK`により停止した場合は `penalty_stopped` となり、コマンドの終了値が 0 でも `POST_GAME` には達しておらず、試合は完走していません。
 
 Windows の試合コマンドでは、公式の SSL Vision ビューアも自動で起動します。
 Aspire の `vision-viewer` にある `vision-viewer-http` を開くと、フィールド上のボールとロボットの位置を見られます。Game Controller の操作画面とは別です。

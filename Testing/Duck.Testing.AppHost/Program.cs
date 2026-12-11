@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Aspire.Hosting.ApplicationModel;
 using Duck.Testing.AppHost;
 using Duck.Testing.DevelopmentUdpTransfer;
@@ -811,6 +812,10 @@ var simulatorIbisTeamColor =
 var craneImageTag =
     builder.Configuration["Testing:Crane:ImageTag"] ??
     (testingMode == "match" ? "scenario-develop" : FixedMatchDocker.CraneTag);
+var standardWindowsMatch = windowsMatchDirectory is not null &&
+    IsEnabled(builder.Configuration["Testing:WindowsMatch:LegacyFeedbackEnabled"]);
+if (standardWindowsMatch)
+    craneImageTag = FixedMatchDocker.ResolveWindowsMatchCraneTag(builder.Configuration["Testing:Crane:ImageTag"]);
 var tigersImageTag = builder.Configuration["Testing:Comparison:TigersImageTag"] ?? (testingMode == "match" ? "latest" : "2025");
 var erForceImageTag = builder.Configuration["Testing:Comparison:ErForceImageTag"] ?? "2025.1.0";
 var craneFixtureSettings = CraneFixtureSettings.FromConfiguration(
@@ -836,19 +841,24 @@ var fixtureManifestPath =
 
 var duckRunId = builder.Configuration["Testing:Diagnostics:RunId"] ?? Guid.NewGuid().ToString("N");
 IReadOnlyList<ComposeBindMount>? windowsMatchMounts = null;
+var stopWindowsMatchAtPenalty = false;
 if (windowsMatchDirectory is not null)
 {
     if (!OperatingSystem.IsWindows() || !useDevelopmentUdpTransfer ||
         IsEnabled(builder.Configuration["Testing:Compose:PullMissingImages"]) ||
         (!prepareWindowsMatchInputs && (simulatorImageTag != WindowsDevelopmentMatchInputs.SimulatorTag ||
         cm4SimulatorImageTag != WindowsDevelopmentMatchInputs.Cm4Tag ||
-        craneImageTag != WindowsDevelopmentMatchInputs.CraneTag)) ||
+        (!standardWindowsMatch && craneImageTag != WindowsDevelopmentMatchInputs.CraneTag))) ||
         identityDockerContext != WindowsDevelopmentMatchInputs.DockerContext ||
         windowsMatchSourceCommit is not { Length: 40 } || !windowsMatchSourceCommit.All(Uri.IsHexDigit))
         throw new InvalidOperationException("The Windows development match requires the standard Windows session, desktop-linux and Linux/amd64 images from its configured sources.");
     if (Path.GetFullPath(windowsMatchDirectory) != Path.Combine(repositoryRoot, "artifacts", "duck-simulation", stackId) ||
         stackId != duckRunId || !Directory.Exists(windowsMatchDirectory))
         throw new InvalidOperationException("The Windows development match requires the current launcher result directory.");
+    var onPenalty = builder.Configuration["Testing:WindowsMatch:OnPenalty"] ?? (standardWindowsMatch ? "stop" : "continue");
+    if (onPenalty is not ("stop" or "continue") || (!standardWindowsMatch && onPenalty == "stop"))
+        throw new InvalidOperationException("Testing:WindowsMatch:OnPenalty must be stop or continue; stop requires the standard Windows match.");
+    stopWindowsMatchAtPenalty = onPenalty == "stop";
     var halfSecondsText = builder.Configuration["Testing:WindowsMatch:HalfSeconds"] ?? "45";
     if (!int.TryParse(halfSecondsText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var halfSeconds) || halfSeconds is < 1 or > 148)
         throw new InvalidOperationException("Testing:WindowsMatch:HalfSeconds must be an integer from 1 to 148.");
@@ -866,7 +876,8 @@ var composeStack = hostRuntimeDockerPeripherals || useHelperFreeStandardCompose 
         builder, identityDockerExecutable, identityDockerContext, stackId, duckRunId,
         hostRuntimeDockerPeripherals && useComposeHostNetworking,
         retainOnAppHostStop: usePersistentContainerLifetime,
-        pullMissingImages: IsEnabled(builder.Configuration["Testing:Compose:PullMissingImages"]))
+        pullMissingImages: IsEnabled(builder.Configuration["Testing:Compose:PullMissingImages"]),
+        windowsMatchEngineId: standardWindowsMatch ? identityExpectedEngineId : null)
     : null;
 var baseResources = BaseSimulationResourceRegistration.Add(
     builder,
@@ -895,7 +906,8 @@ var baseResources = BaseSimulationResourceRegistration.Add(
         HostRuntimeProfile: hostRuntimeDockerPeripherals,
         ComposeStack: composeStack,
         WindowsMatchGameControllerMounts: windowsMatchMounts,
-        WindowsMatchGameControllerTag: prepareWindowsMatchInputs ? gameControllerImageTag : null),
+        WindowsMatchGameControllerTag: prepareWindowsMatchInputs ? gameControllerImageTag : null,
+        WindowsMatchLegacyFeedback: IsEnabled(builder.Configuration["Testing:WindowsMatch:LegacyFeedbackEnabled"])),
     simulatorResource =>
     {
         if (hostRuntimeDockerPeripherals && testingMode != "base")
@@ -932,23 +944,10 @@ var baseResources = BaseSimulationResourceRegistration.Add(
                     "224.5.23.2")
                 .WithEnvironment("Tracker__Profiles__sim__Publish__Port",
                     "11010")
-                .WithEnvironment("VisionReceiver__MulticastAddress", "224.5.23.2")
-                .WithEnvironment("VisionReceiver__ListenAddress", "0.0.0.0")
                 .WithHttpEndpoint(port: hostHealthPort, targetPort: hostHealthPort, name: "vision-health", isProxied: false);
-            hostRuntime.WithEndpoint(
-                port: 10020,
-                targetPort: 10020,
-                name: "vision-udp", isProxied: false, protocol: System.Net.Sockets.ProtocolType.Udp);
-            if (trackerTransferInterface is { } transferInterface)
-            {
-                hostRuntime.WithEnvironment("VisionReceiver__InterfaceAddress", IPAddress.Loopback.ToString())
-                    .WithEnvironment("Tracker__Profiles__sim__Publish__InterfaceName", transferInterface.Name);
-            }
-            var hostVision = hostRuntime.Resource.GetEndpoint("vision-udp");
             var hostHealthEndpoint = hostRuntime.Resource.GetEndpoint("vision-health");
             hostRuntime.WithEnvironment(context =>
             {
-                context.EnvironmentVariables["VisionReceiver__Port"] = hostVision.Property(EndpointProperty.TargetPort);
                 context.EnvironmentVariables["Testing__Diagnostics__Http__Port"] =
                     hostHealthEndpoint.Property(EndpointProperty.TargetPort);
             })
@@ -1075,9 +1074,9 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         buildContext: publishDirectory);
     stack.AddPublishedEndpoint(linuxTransfer, endpointName, UdpTransfer.LinuxTrackerTransportPort, ProtocolType.Udp);
     var endpoint = linuxTransfer.Annotations.OfType<EndpointAnnotation>().Single(a => a.Name == endpointName);
-    builder.Services.AddHostedService(services => new WindowsDevelopmentUdpTransfer(
-        developmentTrackerInterface.Address, endpoint,
-        services.GetRequiredService<ILogger<WindowsDevelopmentUdpTransfer>>()));
+    WindowsDevelopmentVisionRegistration.Configure(
+        builder.CreateResourceBuilder((ExecutableResource)duck.Resource), builder.Services, standardWindowsMatch,
+        (developmentTrackerInterface.Name, developmentTrackerInterface.Address, endpoint));
     if (windowsMatchDirectory is not null)
     {
         WindowsDevelopmentMatchInputs.AddVisionViewer(stack, builder, windowsMatchDirectory);
@@ -1089,11 +1088,16 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         var healthEndpoint = ((IResourceWithEndpoints)duck.Resource).GetEndpoint("vision-health");
         builder.Services.AddHostedService(services => new WindowsDevelopmentMatch(
             stack, gameControllerEndpoint, duck.Resource.Name, healthEndpoint,
-            windowsMatchDirectory, windowsMatchSourceCommit!, craneTeamName, preflight,
+            windowsMatchDirectory, windowsMatchSourceCommit!, craneTeamName, preflight, stopWindowsMatchAtPenalty,
+            services.GetRequiredService<IOptions<HostOptions>>().Value.ShutdownTimeout,
             services.GetRequiredService<ResourceNotificationService>(),
             services.GetRequiredService<IHostApplicationLifetime>(),
             services.GetRequiredService<ILogger<WindowsDevelopmentMatch>>()));
     }
+}
+else if (duck.Resource is ExecutableResource hostRuntime)
+{
+    WindowsDevelopmentVisionRegistration.Configure(builder.CreateResourceBuilder(hostRuntime), builder.Services, standardWindowsMatch);
 }
 var simulatorDependency = builder.CreateResourceBuilder<IResource>(simulator.Resource);
 var gameControllerDependency = builder.CreateResourceBuilder<IResource>(gameController.Resource);

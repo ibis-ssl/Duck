@@ -25,6 +25,8 @@ internal sealed class WindowsDevelopmentMatch(
     string sourceCommit,
     string yellowTeam,
     WindowsMatchPreflight preflight,
+    bool stopAtPenalty,
+    TimeSpan shutdownBudget,
     ResourceNotificationService notifications,
     IHostApplicationLifetime lifetime,
     ILogger<WindowsDevelopmentMatch> logger) : BackgroundService
@@ -35,6 +37,12 @@ internal sealed class WindowsDevelopmentMatch(
     private static readonly TimeSpan MaximumDuration = TimeSpan.FromMinutes(5);
     private readonly IComposeCommandRunner runner = new DockerComposeCommandRunner();
     private readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(2) };
+
+    public override Task StopAsync(CancellationToken cancellationToken)
+    {
+        AppHostTerminationState.ObserveShutdownDeadline(cancellationToken);
+        return base.StopAsync(cancellationToken);
+    }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -52,6 +60,7 @@ internal sealed class WindowsDevelopmentMatch(
         WindowsMatchTrackerSample? finalTracker = null;
         RefereeCommandSnapshot? kickoff = null;
         RefereeMatchTerminationResult? termination = null;
+        WindowsMatchPenaltyStop? penaltyStop = null;
         GameControllerContinuationState? continuationAtFailure = null;
         var startDiagnostics = new WindowsMatchStartDiagnostics();
         var continuationDiagnostics = new List<RefereeContinuationDiagnostic>();
@@ -59,6 +68,16 @@ internal sealed class WindowsDevelopmentMatch(
         Task<WindowsMatchVisionObservationEvidence>? postSetupVisionTask = null;
         WindowsMatchVisionObservationEvidence? postSetupVision = null;
         string? failure = null;
+
+        void StopForConfirmedPenalty(RefereeCommandSnapshot initialKickoff, RefereeLifecycleObservation sample)
+        {
+            if (WindowsMatchPenaltyPolicy.Detect(stopAtPenalty, initialKickoff, sample) is not { } stop)
+                return;
+
+            penaltyStop = stop;
+            throw new WindowsMatchPenaltyStopException(stop);
+        }
+
         try
         {
             using var startup = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -82,7 +101,7 @@ internal sealed class WindowsDevelopmentMatch(
 
             var control = new RecordingGameControllerControlClient(
                 new GameControllerWebSocketControlClient(endpoint), startDiagnostics);
-            var udp = new ComposeMatchUdp(ComposeAsync);
+            var udp = CreateMatchUdp(stack, runner);
             using var referee = new UdpRefereeCommandSource(udp);
             var recordedReferee = new RecordingRefereeCommandSource(referee, startDiagnostics);
             var observation = new ComposeRefereeObservation(recordedReferee, new GameControllerStateClient(endpoint, ConnectAsync), yellowTeam);
@@ -129,8 +148,15 @@ internal sealed class WindowsDevelopmentMatch(
                     {
                         var sample = await observation.WaitForNextAsync(cursor, start.Token);
                         cursor = sample.RequestSequence;
+                        StopForConfirmedPenalty(kickoff, sample);
                         if (sample.Udp.CommandCounter != kickoff.CommandCounter)
+                        {
+                            // Do not turn a changed or unconfirmed PK observation into an immediate
+                            // start failure. Keep the same clock-proof requirement and start deadline.
+                            if (stopAtPenalty && sample.Udp.CommandCounter > kickoff.CommandCounter)
+                                continue;
                             throw new InvalidOperationException("The initial kickoff ended before in-play clock progress was verified.");
+                        }
                         progress.Observe(sample);
                     }
                     startDiagnostics.Freeze();
@@ -145,7 +171,8 @@ internal sealed class WindowsDevelopmentMatch(
                 }
                 finally
                 {
-                    (postSetupVisionTask, postSetupVision) = SchedulePostSetupVisionObservation(after,
+                    if (penaltyStop is null)
+                        (postSetupVisionTask, postSetupVision) = SchedulePostSetupVisionObservation(after,
                         simulatorSetup?.SendCompletedAtUtc);
                 }
             }
@@ -159,15 +186,8 @@ internal sealed class WindowsDevelopmentMatch(
             termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, MaximumDuration, stoppingToken,
                 async (sample, token) =>
                 {
-                    // The shared continuation gate drives the normal stages. Centre the
-                    // existing fixture again if the second-half preparation is blocked.
-                    if (sample.Udp.Stage == Referee.Types.Stage.NormalSecondHalfPre &&
-                        sample.Udp.Command is Referee.Types.Command.Stop or Referee.Types.Command.PrepareKickoffBlue or Referee.Types.Command.PrepareKickoffYellow &&
-                        !secondHalfSetup && sample.Udp.BlueTeamOnPositiveHalf is { } secondHalfBluePositive)
-                    {
-                        await udp.SendSimulatorControlAsync(SimulatorKickoffFixture.CreateOwnHalfSetupCommand(secondHalfBluePositive), token);
-                        secondHalfSetup = true;
-                    }
+                    StopForConfirmedPenalty(kickoff, sample);
+                    await udp.PrepareSecondHalfAsync(sample.Udp, token);
                 }, diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = stack.RunId }));
             if (!termination.IsSuccess)
                 throw new TimeoutException("The match duration elapsed before POST_GAME.");
@@ -182,6 +202,14 @@ internal sealed class WindowsDevelopmentMatch(
             finalWorldModel = await WaitForCraneTrackerAsync(final.Token);
             after = await WaitForVisionAsync(finalBaseline, final.Token);
             outcome = "passed";
+        }
+        catch (WindowsMatchPenaltyStopException stop)
+        {
+            penaltyStop = stop.Evidence;
+            outcome = WindowsMatchPenaltyPolicy.Status;
+            stage = "penalty_stop";
+            AppHostTerminationState.MarkPenaltyEvidencePending(shutdownBudget);
+            lifetime.StopApplication();
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
@@ -203,10 +231,10 @@ internal sealed class WindowsDevelopmentMatch(
         }
         finally
         {
-            if (simulatorSetup is not null && postSetupVisionTask is null && postSetupVision is null)
+            if (penaltyStop is null && simulatorSetup is not null && postSetupVisionTask is null && postSetupVision is null)
                 (postSetupVisionTask, postSetupVision) = SchedulePostSetupVisionObservation(after,
                     simulatorSetup?.SendCompletedAtUtc);
-            if (postSetupVisionTask is not null)
+            if (postSetupVisionTask is not null && (penaltyStop is null || postSetupVisionTask.IsCompletedSuccessfully))
                 postSetupVision = await postSetupVisionTask;
             outcome = await PersistResultAndStopAsync(
                 Path.Combine(resultDirectory, "windows-match-result.json"),
@@ -217,13 +245,17 @@ internal sealed class WindowsDevelopmentMatch(
                     runningImages = imageEvidence, trackerTransport,
                     visionBefore = before, visionAfter = after, firstVision, firstTracker, finalTracker, firstWorldModel, finalWorldModel,
                     kickoff, inPlayProgress = progress.Evidence, termination, continuationAtFailure,
+                    onPenalty = stopAtPenalty ? "stop" : "continue", penaltyStop,
+                    penaltyExecution = penaltyStop is null ? null : "not_verified",
                     startDiagnostics = startDiagnostics.Snapshot(), continuationDiagnostics, simulatorSetup, postSetupVision,
                 }, JsonOptions),
                 new { actions = startDiagnostics.Snapshot(), simulatorSetup, postSetupVision },
                 continuationDiagnostics,
                 logger,
                 AppHostTerminationState.MarkFailed,
-                lifetime.StopApplication);
+                () => { if (penaltyStop is null) lifetime.StopApplication(); });
+            if (penaltyStop is not null && outcome == WindowsMatchPenaltyPolicy.Status)
+                AppHostTerminationState.MarkPenaltyEvidenceSaved();
         }
     }
 
@@ -254,7 +286,7 @@ internal sealed class WindowsDevelopmentMatch(
         {
             try
             {
-                if (outcome != "passed")
+                if (outcome is not ("passed" or WindowsMatchPenaltyPolicy.Status))
                     markFailed();
             }
             finally
@@ -272,7 +304,6 @@ internal sealed class WindowsDevelopmentMatch(
         catch { /* Logging failure must not prevent result persistence or shutdown. */ }
     }
 
-    private bool secondHalfSetup;
 
     private (Task<WindowsMatchVisionObservationEvidence>? Task, WindowsMatchVisionObservationEvidence? Failure)
         SchedulePostSetupVisionObservation(RuntimeVisionHealthResponse? baseline, DateTimeOffset? setupSendCompletedAtUtc)
@@ -407,13 +438,17 @@ internal sealed class WindowsDevelopmentMatch(
                 action.ForTeam == nextTeam);
     }
 
-    private static async Task<WindowsMatchTrackerSample> ReadLinuxTrackerAsync(ComposeMatchUdp udp, CancellationToken token)
+    internal static async Task<WindowsMatchTrackerSample> ReadLinuxTrackerAsync(ComposeMatchUdp udp, CancellationToken token)
     {
-        var datagram = await udp.ObserveAsync("tracker", token);
-        var tracker = TrackerWrapperPacket.Parser.ParseFrom(datagram);
-        if (tracker.SourceName != "ibis" || tracker.Uuid != "ibis" || tracker.TrackedFrame is null)
-            throw new InvalidDataException("The owned Linux namespace did not receive the standard Duck Tracker frame.");
-        return new(tracker.SourceName, tracker.Uuid, tracker.TrackedFrame.FrameNumber, tracker.TrackedFrame.Timestamp);
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            var datagram = await udp.ObserveAsync("tracker", token);
+            token.ThrowIfCancellationRequested();
+            var tracker = TrackerWrapperPacket.Parser.ParseFrom(datagram);
+            if (tracker.SourceName == "ibis" && tracker.Uuid == "ibis" && tracker.TrackedFrame is { } frame)
+                return new(tracker.SourceName, tracker.Uuid, frame.FrameNumber, frame.Timestamp);
+        }
     }
 
     private static async Task<WindowsMatchVisionSample> ReadLinuxVisionAsync(ComposeMatchUdp udp, CancellationToken token)
@@ -596,9 +631,9 @@ internal sealed class WindowsDevelopmentMatch(
     {
         while (true)
         {
-            var result = await runner.RunAsync(stack.DockerExecutable,
-                stack.CreateComposeArguments("exec", "-T", "crane", "timeout", "8s", "bash", "-lc",
-                    "source /root/ibis_ws/install/setup.bash && exec ros2 topic echo --qos-durability volatile --once /world_model"), token);
+            var result = await stack.RunComposeAsync(runner, token,
+                "exec", "-T", "crane", "timeout", "8s", "bash", "-lc",
+                "source /root/ibis_ws/install/setup.bash && exec ros2 topic echo --qos-durability volatile --once /world_model");
             if (result.ExitCode == 0 && HasCraneTracker(result.StandardOutput))
                 return result.StandardOutput;
             await Task.Delay(250, token);
@@ -609,9 +644,16 @@ internal sealed class WindowsDevelopmentMatch(
         Regex.IsMatch(output, @"(?im)^\s*tracker_detected:\s*true\s*$") &&
         Regex.IsMatch(output, @"(?im)^\s*available_tracker:\s*true\s*$");
 
-    private async Task<string> ComposeAsync(CancellationToken token, params string[] arguments)
+    internal static ComposeMatchUdp CreateMatchUdp(ComposeSimulationStack stack, IComposeCommandRunner runner) =>
+        new((token, arguments) => ComposeAsync(stack, runner, token, arguments));
+
+    private Task<string> ComposeAsync(CancellationToken token, params string[] arguments) =>
+        ComposeAsync(stack, runner, token, arguments);
+
+    private static async Task<string> ComposeAsync(
+        ComposeSimulationStack stack, IComposeCommandRunner runner, CancellationToken token, string[] arguments)
     {
-        var result = await runner.RunAsync(stack.DockerExecutable, stack.CreateComposeArguments(arguments), token);
+        var result = await stack.RunComposeAsync(runner, token, arguments);
         if (result.ExitCode != 0)
             throw new InvalidOperationException($"Owned Compose {arguments[0]} failed ({result.ExitCode}): {result.StandardError.Trim()}");
         return result.StandardOutput.Trim();
@@ -850,6 +892,20 @@ internal sealed class ComposeMatchUdp(Func<CancellationToken, string[], Task<str
 {
     private static readonly string[] TransferExecutable =
         ["exec", "-T", "development-udp-transfer", "dotnet", "/app/Duck.Testing.DevelopmentUdpTransfer.dll"];
+
+    private bool secondHalfSetup;
+
+    internal async Task PrepareSecondHalfAsync(RefereeCommandSnapshot sample, CancellationToken token)
+    {
+        // Centre the existing fixture again during second-half preparation.
+        if (sample.Stage == Referee.Types.Stage.NormalSecondHalfPre &&
+            sample.Command is Referee.Types.Command.Stop or Referee.Types.Command.PrepareKickoffBlue or Referee.Types.Command.PrepareKickoffYellow &&
+            !secondHalfSetup && sample.BlueTeamOnPositiveHalf is { } bluePositive)
+        {
+            await SendSimulatorControlAsync(SimulatorKickoffFixture.CreateOwnHalfSetupCommand(bluePositive), token);
+            secondHalfSetup = true;
+        }
+    }
 
     public async ValueTask<ReadOnlyMemory<byte>> ReceiveAsync(CancellationToken cancellationToken) =>
         await ObserveAsync("referee", cancellationToken);
