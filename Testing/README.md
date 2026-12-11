@@ -137,7 +137,7 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 
 `--play-match` では、タッチラインアウトまたは攻撃側の二度触り後に GC と審判 UDP が同じ公式配置を示すと、試行の Simulator でボールだけを一度配置し、GC の再開判定を待ちます。転送処理の結果は AppHost ログの `WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND` で実行 ID と配置エピソードを照合できます。
 
-起動準備後、初回キックオフの準備と、審判 UDP の `NORMAL_START` を同じ試合の GC API と照合するまでに10秒を使い、時間切れは `status=kickoff_confirmation_timeout` です。その確認後、`RUNNING` と時計の減少を別の10秒で確認し、時間切れは `status=start_timeout` です。開始直後に正規のタッチラインアウトが起きた場合は、同じ試合で `RUNNING` を観測済みで、10秒以内に公式配置を確認できた場合に限り、その配置と再開を試合の5分上限内で一度待ちます。再開の確認後は別の10秒で時計の減少を確認し、配置待ちと再開確認に使った時間は試合の上限から差し引きます。時計進行は `inPlayProgress`、完走は `termination` で確認します。前後半の長さは既定45秒で、`--play-match --half-seconds 60` のように1から148秒の範囲で指定できます。#231 の `--on-penalty` は #241 では未提供です。`PK` 発生時の停止・続行の切り替えは別工程です。PK戦には対応しません。
+起動準備後、初回キックオフの準備と、審判 UDP の `NORMAL_START` を同じ試合の GC API と照合するまでに10秒を使い、時間切れは `status=kickoff_confirmation_timeout` です。その確認後、`RUNNING` と時計の減少を別の10秒で確認し、時間切れは `status=start_timeout` です。開始直後に正規のタッチラインアウトが起きた場合は、同じ試合で `RUNNING` を観測済みで、10秒以内に公式配置を確認できた場合に限り、その配置と再開を試合の5分上限内で一度待ちます。GC が元のアウトに対応する配置成功を示した後、再開を確認してから別の10秒で時計の減少を確認します。5分の期限は公式配置の確認から試合終了まで同じです。時計進行は `inPlayProgress`、完走は `termination` で確認します。前後半の長さは既定45秒で、`--play-match --half-seconds 60` のように1から148秒の範囲で指定できます。#231 の `--on-penalty` は #241 では未提供です。`PK` 発生時の停止・続行の切り替えは別工程です。PK戦には対応しません。
 
 [#231 の実測](https://github.com/ibis-ssl/Duck/pull/231) はコミット `3c0b8b8019a1f7fffdd814dc82cb1c3c071e4f0b`、実行 ID `local-20261211T094903Z-d687c8e966be4cdd971c3b7d40574128` の試行です。９参照がない状態から取得、構築、通信、回収を確認しました。結果は `start_timeout`、終了値は 1 でした。
 

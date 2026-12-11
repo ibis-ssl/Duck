@@ -69,6 +69,7 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
                 {
                     OfficialPlacementEventId = isPlacement ? restartEvent.Id : null,
                     TouchLineRestartEventId = restartEvent.IsTouchLine ? restartEvent.Id : null,
+                    SuccessfulTouchLinePlacementTeam = restartEvent.IsTouchLine ? restartEvent.SuccessfulTeam : null,
                 };
             }
         }
@@ -78,11 +79,22 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
         => referee.Command is Referee.Types.Command.BallPlacementBlue or Referee.Types.Command.BallPlacementYellow
             ? GetPlacementRestartEvent(referee).Id : null;
 
-    private static (string? Id, bool IsTouchLine) GetPlacementRestartEvent(Referee referee)
+    private static (string? Id, bool IsTouchLine, Team? SuccessfulTeam) GetPlacementRestartEvent(Referee referee)
     {
         var index = referee.GameEvents.Count - 1;
         while (index >= 0 && PreservesOfficialPlacement(referee.GameEvents[index]))
             index--;
+
+        Team? successfulTeam = null;
+        if (referee.Command == Referee.Types.Command.Stop && index >= 0 &&
+            referee.GameEvents[index] is { PlacementSucceeded: { ByTeam: Team.Blue or Team.Yellow } success } result &&
+            (!result.HasType || result.Type == GameEvent.Types.Type.PlacementSucceeded))
+        {
+            successfulTeam = success.ByTeam;
+            index--;
+            while (index >= 0 && PreservesOfficialPlacement(referee.GameEvents[index]))
+                index--;
+        }
 
         if (index < 0)
             return default;
@@ -103,7 +115,7 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
 
         var id = gameEvent.HasId && !string.IsNullOrWhiteSpace(gameEvent.Id) ? gameEvent.Id :
             gameEvent.HasCreatedTimestamp ? $"timestamp:{gameEvent.CreatedTimestamp}" : null;
-        return (id, gameEvent.EventCase == GameEvent.EventOneofCase.BallLeftFieldTouchLine);
+        return (id, gameEvent.EventCase == GameEvent.EventOneofCase.BallLeftFieldTouchLine, successfulTeam);
     }
 
     private static bool PreservesOfficialPlacement(GameEvent gameEvent)

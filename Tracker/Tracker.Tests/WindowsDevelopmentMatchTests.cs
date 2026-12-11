@@ -427,7 +427,7 @@ public sealed class WindowsDevelopmentMatchTests
         ]);
         var confirmed = await WindowsDevelopmentMatch.ConfirmInitialKickoffAsync(
             raw, raw, (_, _) => Task.FromResult(frames.Dequeue()), CancellationToken.None);
-        Assert.Equal(202ul, confirmed.PacketTimestamp);
+        Assert.Equal(202ul, confirmed.Udp.PacketTimestamp);
         Assert.Empty(frames);
     }
 
@@ -513,7 +513,31 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Theory]
+    [InlineData("ready", true)]
+    [InlineData("no_placement", false)]
+    [InlineData("not_ready", false)]
+    [InlineData("unassigned", false)]
+    [InlineData("position_changed", false)]
+    [InlineData("score_changed", false)]
+    public void OpeningStopRequiresAReadyOfficialPlacement(string scenario, bool expected)
+    {
+        var api = new GameControllerMatchSnapshot(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop,
+            "NORMAL_FIRST_HALF", NextCommand: "DIRECT", NextCommandForTeam: "BLUE", BlueScore: 0, YellowScore: 0,
+            PlacementX: 1, PlacementY: 2);
+        var offer = new GameControllerContinueActionStatus(
+            scenario == "no_placement" ? "NEXT_COMMAND" : "BALL_PLACEMENT_START",
+            scenario == "unassigned" ? "UNKNOWN" : "BLUE",
+            scenario == "not_ready" ? "WAITING" : "READY_AUTO", false);
+        var current = new GameControllerContinuationState("Stop", "Stop", api.Stage, null, [offer], "DIRECT", "BLUE",
+            scenario == "score_changed" ? 1u : 0u, 0, 1, scenario == "position_changed" ? 3 : 2);
+
+        Assert.Equal(expected, WindowsDevelopmentMatch.CanStartOpeningPlacement(api, current));
+    }
+
+    [Theory]
     [InlineData("opening_out")]
+    [InlineData("confirmed_running_then_stop")]
+    [InlineData("same_direct_unrelated_foul")]
     [InlineData("normal")]
     [InlineData("unseen_running")]
     [InlineData("stale_running")]
@@ -548,7 +572,7 @@ public sealed class WindowsDevelopmentMatchTests
             return new((long)packet, udp, kind.ToString(), phase.ToString(), api.Stage, api.StageTimeLeft, api);
         }
         var frames = new Queue<RefereeLifecycleObservation>();
-        if (scenario != "unseen_running")
+        if (scenario is not ("unseen_running" or "confirmed_running_then_stop"))
             frames.Enqueue(Frame(scenario == "stale_running" ? 199ul : 210ul, 5, kickoff.Command,
                 GameControllerCommandKind.NormalStart, GameControllerMatchPhase.Running, 45));
 
@@ -567,16 +591,18 @@ public sealed class WindowsDevelopmentMatchTests
             frames.Enqueue(stop);
             if (scenario != "placement_not_confirmed")
                 frames.Enqueue(placement);
-            if (scenario == "opening_out")
+            var placementResult = Frame(235, 8, Referee.Types.Command.Stop, GameControllerCommandKind.Stop,
+                GameControllerMatchPhase.Stop, 45);
+            frames.Enqueue(placementResult with
             {
-                frames.Enqueue(Frame(235, 8, Referee.Types.Command.Stop, GameControllerCommandKind.Stop,
-                    GameControllerMatchPhase.Stop, 45) with
+                Udp = placementResult.Udp with
                 {
-                    Udp = stop.Udp with { CommandCounter = 8, PacketTimestamp = 235, TouchLineRestartEventId = null },
-                });
-                frames.Enqueue(Frame(236, 9, Referee.Types.Command.DirectFreeBlue, GameControllerCommandKind.Direct,
-                    GameControllerMatchPhase.FreeKick, 45, "BLUE"));
-            }
+                    SuccessfulTouchLinePlacementTeam = scenario == "same_direct_unrelated_foul" ? null : Team.Blue,
+                    TouchLineRestartEventId = scenario == "same_direct_unrelated_foul" ? "unrelated" : "opening-out",
+                },
+            });
+            frames.Enqueue(Frame(236, 9, Referee.Types.Command.DirectFreeBlue, GameControllerCommandKind.Direct,
+                GameControllerMatchPhase.FreeKick, 45, "BLUE"));
             frames.Enqueue(Frame(240, 9, Referee.Types.Command.DirectFreeBlue, GameControllerCommandKind.Direct,
                 GameControllerMatchPhase.Running, 44, "BLUE"));
             if (scenario == "second_episode")
@@ -610,21 +636,27 @@ public sealed class WindowsDevelopmentMatchTests
                 };
                 return Task.FromResult(sample);
             }
-            time.Microseconds = 25_600_000;
+            time.Microseconds = scenario == "same_direct_unrelated_foul" ? 303_000_000 : 25_600_000;
             return Task.FromResult(Frame(260, 5, kickoff.Command, GameControllerCommandKind.NormalStart,
                 GameControllerMatchPhase.Running, 42));
         }
-        Task<TimeSpan> Verify() => WindowsDevelopmentMatch.WaitForInitialClockAsync(kickoff, progress, Read, diagnostics,
+        var confirmed = scenario == "confirmed_running_then_stop"
+            ? Frame(200, 5, kickoff.Command, GameControllerCommandKind.NormalStart, GameControllerMatchPhase.Running, 45)
+            : null;
+        Task<RefereeMatchDeadline?> Verify() => WindowsDevelopmentMatch.WaitForInitialClockAsync(kickoff, progress, Read, diagnostics,
             CancellationToken.None, true, time, (sample, _) =>
             {
                 assisted.Add(sample.Udp.Command);
                 return Task.CompletedTask;
-            });
+            }, confirmed);
 
-        if (scenario is "normal" or "opening_out")
+        if (scenario is "normal" or "opening_out" or "confirmed_running_then_stop")
         {
-            var remainingMatch = await Verify();
-            Assert.Equal(TimeSpan.FromSeconds(scenario == "normal" ? 300 : 286), remainingMatch);
+            var matchDeadline = await Verify();
+            if (scenario == "normal")
+                Assert.Null(matchDeadline);
+            else
+                Assert.Equal(TimeSpan.FromSeconds(286), matchDeadline!.Remaining);
             Assert.Equal(scenario == "normal" ? 5u : 9u, progress.Evidence?.First.CommandCounter);
         }
         else
@@ -636,7 +668,9 @@ public sealed class WindowsDevelopmentMatchTests
             Assert.Null(progress.Evidence);
         }
 
-        if (scenario is "opening_out" or "no_clock_decrease" or "placement_timeout" or "second_episode" or "late_second_clock_sample")
+        if (scenario is "opening_out" or "confirmed_running_then_stop" or "no_clock_decrease" or "placement_timeout" or "second_episode" or "late_second_clock_sample")
+            Assert.Equal(new[] { Referee.Types.Command.Stop, Referee.Types.Command.BallPlacementBlue, Referee.Types.Command.Stop }, assisted);
+        else if (scenario == "same_direct_unrelated_foul")
             Assert.Equal(new[] { Referee.Types.Command.Stop, Referee.Types.Command.BallPlacementBlue }, assisted);
         else if (scenario == "placement_not_confirmed")
             Assert.Equal(Referee.Types.Command.Stop, Assert.Single(assisted));

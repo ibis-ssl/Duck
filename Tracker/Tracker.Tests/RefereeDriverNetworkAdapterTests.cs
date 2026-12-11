@@ -85,6 +85,29 @@ public sealed class RefereeDriverNetworkAdapterTests
         Assert.Equal(expected, UdpRefereeCommandSource.GetOfficialPlacementEventId(referee));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PlacementSuccessIdentifiesOnlyTheCurrentTouchLineEpisode(bool unrelatedFoul)
+    {
+        var referee = new Referee
+        {
+            Command = Referee.Types.Command.Stop, CommandCounter = 8, PacketTimestamp = 235,
+            NextCommand = Referee.Types.Command.DirectFreeBlue,
+        };
+        referee.GameEvents.Add(new GameEvent { Id = "opening-out", BallLeftFieldTouchLine = new() { ByTeam = Team.Yellow } });
+        if (unrelatedFoul)
+            referee.GameEvents.Add(new GameEvent { BoundaryCrossing = new() { ByTeam = Team.Yellow } });
+        referee.GameEvents.Add(new GameEvent { PlacementSucceeded = new() { ByTeam = Team.Blue } });
+        using var source = new UdpRefereeCommandSource(
+            new RecordingPacketReceiver(referee.ToByteArray()), observeOfficialPlacement: true);
+
+        var snapshot = await source.WaitForChangeAsync(null, CancellationToken.None);
+
+        Assert.Equal(unrelatedFoul ? null : "opening-out", snapshot.TouchLineRestartEventId);
+        Assert.Equal(unrelatedFoul ? (Team?)null : Team.Blue, snapshot.SuccessfulTouchLinePlacementTeam);
+    }
+
     [Fact]
     public async Task UdpSourceSkipsPacketsWithNonAdvancingCommandCounter()
     {

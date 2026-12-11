@@ -449,6 +449,45 @@ public sealed class RefereeDriverFixtureTests
             client.Actions);
     }
 
+    [Theory]
+    [InlineData(299_999, true)]
+    [InlineData(300_000, false)]
+    [InlineData(300_001, false)]
+    public async Task PostGameMustArriveBeforeOriginalMatchDeadline(long observedAt, bool expected)
+    {
+        var initial = new RefereeCommandSnapshot(
+            Referee.Types.Command.NormalStart, 10, Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 100);
+        var postGame = Observation(1, Referee.Types.Command.Stop, 11, Referee.Types.Stage.PostGame, 101,
+            "Stop", "Stop", "POST_GAME", null);
+        var time = new MatchDeadlineClock { Timestamp = 299_000 };
+        var deadline = new RefereeMatchDeadline(time, 0, TimeSpan.FromMinutes(5));
+        var observations = new DeadlineObservationSource(postGame, () => time.Timestamp = observedAt);
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), new LifecycleControlClient(), observations);
+
+        var result = await fixture.ContinueMatchUntilPostGameAsync(
+            initial, TimeSpan.FromMinutes(5), CancellationToken.None, null, null, deadline);
+
+        Assert.Equal(expected, result.IsSuccess);
+        Assert.Equal(expected ? Referee.Types.Stage.PostGame : initial.Stage, result.LastSnapshot.Stage);
+    }
+
+    private sealed class MatchDeadlineClock : TimeProvider
+    {
+        internal long Timestamp { get; set; }
+        public override long TimestampFrequency => 1000;
+        public override long GetTimestamp() => Timestamp;
+    }
+
+    private sealed class DeadlineObservationSource(RefereeLifecycleObservation sample, Action onRead)
+        : IRefereeLifecycleObservationSource
+    {
+        public Task<RefereeLifecycleObservation> WaitForNextAsync(long sequence, CancellationToken cancellationToken)
+        {
+            onRead();
+            return Task.FromResult(sample);
+        }
+    }
+
     [Fact]
     public async Task ContinueMatchUntilPostGameUsesFreshManualActionsAcrossBothNormalHalves()
     {

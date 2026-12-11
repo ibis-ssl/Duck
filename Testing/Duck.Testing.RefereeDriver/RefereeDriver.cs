@@ -19,6 +19,7 @@ public sealed record RefereeCommandSnapshot(
 {
     internal string? OfficialPlacementEventId { get; init; }
     internal string? TouchLineRestartEventId { get; init; }
+    internal Team? SuccessfulTouchLinePlacementTeam { get; init; }
 }
 
 /// <summary>Send-time state needed to correlate one ball-only simulator placement with the SSL recording.</summary>
@@ -130,6 +131,11 @@ public sealed record RefereeStateLossEvent(RefereeCommandSnapshot Snapshot)
     public string ToFailureMessage() =>
         $"{FailureReason}: active referee command was lost during Yellow motion; " +
         $"observed {Snapshot.Command} at counter {Snapshot.CommandCounter}.";
+}
+
+internal sealed record RefereeMatchDeadline(TimeProvider Time, long StartedAt, TimeSpan Duration)
+{
+    internal TimeSpan Remaining => Duration - Time.GetElapsedTime(StartedAt);
 }
 
 public enum RefereeMatchTerminationKind
@@ -548,12 +554,21 @@ public sealed class RefereeDriverFixture
     /// Continues only the READY_MANUAL actions required by a normal two-half match, using updates from the
     /// existing referee observation worker and the match's existing maximum-duration budget.
     /// </summary>
-    public async Task<RefereeMatchTerminationResult> ContinueMatchUntilPostGameAsync(
+    public Task<RefereeMatchTerminationResult> ContinueMatchUntilPostGameAsync(
         RefereeCommandSnapshot latestSnapshot,
         TimeSpan maximumDuration,
         CancellationToken cancellationToken,
         Func<RefereeLifecycleObservation, CancellationToken, Task>? onObservation = null,
-        Action<RefereeContinuationDiagnostic>? onDiagnostic = null)
+        Action<RefereeContinuationDiagnostic>? onDiagnostic = null) =>
+        ContinueMatchUntilPostGameAsync(latestSnapshot, maximumDuration, cancellationToken, onObservation, onDiagnostic, null);
+
+    internal async Task<RefereeMatchTerminationResult> ContinueMatchUntilPostGameAsync(
+        RefereeCommandSnapshot latestSnapshot,
+        TimeSpan maximumDuration,
+        CancellationToken cancellationToken,
+        Func<RefereeLifecycleObservation, CancellationToken, Task>? onObservation,
+        Action<RefereeContinuationDiagnostic>? onDiagnostic,
+        RefereeMatchDeadline? absoluteDeadline)
     {
         ArgumentNullException.ThrowIfNull(latestSnapshot);
         if (lifecycleObservations is null)
@@ -562,6 +577,9 @@ public sealed class RefereeDriverFixture
             throw new ArgumentOutOfRangeException(nameof(maximumDuration));
 
         var lastSnapshot = latestSnapshot;
+        var remaining = absoluteDeadline?.Remaining ?? maximumDuration;
+        if (remaining <= TimeSpan.Zero)
+            return new(RefereeMatchTerminationKind.MaximumTimeReached, lastSnapshot);
         if (lastSnapshot.Stage == Referee.Types.Stage.PostGame)
             return new(RefereeMatchTerminationKind.PostGame, lastSnapshot);
 
@@ -569,7 +587,7 @@ public sealed class RefereeDriverFixture
         // ordinary stoppages and restarts remain part of the match's maximum-duration budget.
         using var maximumDurationCancellation =
             CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        maximumDurationCancellation.CancelAfter(maximumDuration);
+        maximumDurationCancellation.CancelAfter(remaining);
         var attemptedActions = new HashSet<string>(StringComparer.Ordinal);
         var emittedForceStartStates = new HashSet<string>(StringComparer.Ordinal);
         long requestSequence = 0;
@@ -628,6 +646,12 @@ public sealed class RefereeDriverFixture
                 var observation = await lifecycleObservations.WaitForNextAsync(
                     requestSequence, maximumDurationCancellation.Token).ConfigureAwait(false);
 
+            if (absoluteDeadline is not null)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (absoluteDeadline.Remaining <= TimeSpan.Zero)
+                    return new(RefereeMatchTerminationKind.MaximumTimeReached, lastSnapshot);
+            }
             if (observation.RequestSequence <= requestSequence)
                 throw new InvalidOperationException("Game Controller lifecycle observation sequence did not advance.");
             requestSequence = observation.RequestSequence;
@@ -667,6 +691,8 @@ public sealed class RefereeDriverFixture
 
             if (observation.Udp.Stage == Referee.Types.Stage.PostGame)
             {
+                if (absoluteDeadline?.Remaining <= TimeSpan.Zero)
+                    return new(RefereeMatchTerminationKind.MaximumTimeReached, lastSnapshot);
                 EnsureNewerSnapshot(lastSnapshot, observation.Udp, "POST_GAME");
                 return new(RefereeMatchTerminationKind.PostGame, observation.Udp);
             }
