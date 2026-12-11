@@ -15,6 +15,18 @@ public sealed class WindowsDevelopmentMatchTests
 {
     [Theory]
     [InlineData("official", true)]
+    [InlineData("goal_line_corner", true)]
+    [InlineData("goal_line_goal_kick", true)]
+    [InlineData("goal_line_other_assigned_team", true)]
+    [InlineData("goal_line_team_mismatch", false)]
+    [InlineData("goal_line_scored_goal", false)]
+    [InlineData("goal_line_type_mismatch", false)]
+    [InlineData("goal_line_old_episode", false)]
+    [InlineData("goal_line_penalty", false)]
+    [InlineData("goal_line_other_match", false)]
+    [InlineData("goal_line_wrong_restart_team", false)]
+    [InlineData("goal_line_missing_location", false)]
+    [InlineData("goal_line_position_mismatch", false)]
     [InlineData("same_episode_new_udp", true)]
     [InlineData("mismatched_touch_line_type", false)]
     [InlineData("double_touch", true)]
@@ -79,6 +91,49 @@ public sealed class WindowsDevelopmentMatchTests
             });
             udp = udp with { OfficialPlacementEventId = UdpRefereeCommandSource.GetOfficialPlacementEventId(referee) };
         }
+        if (scenario.StartsWith("goal_line_", StringComparison.Ordinal))
+        {
+            var isGoalKick = scenario == "goal_line_goal_kick";
+            var referee = new Referee
+            {
+                Command = udp.Command,
+                NextCommand = scenario switch
+                {
+                    "goal_line_penalty" => Referee.Types.Command.PreparePenaltyYellow,
+                    "goal_line_wrong_restart_team" => Referee.Types.Command.DirectFreeBlue,
+                    _ => udp.NextCommand!.Value,
+                },
+            };
+            referee.GameEvents.Add(scenario == "goal_line_scored_goal"
+                ? new GameEvent { Id = "goal-1", Type = GameEvent.Types.Type.Goal, Goal = new() { ByTeam = Team.Blue } }
+                : new GameEvent
+                {
+                    Id = "goal-out-1",
+                    Type = scenario == "goal_line_type_mismatch" ? GameEvent.Types.Type.Goal : GameEvent.Types.Type.BallLeftFieldGoalLine,
+                    BallLeftFieldGoalLine = new()
+                    {
+                        ByTeam = Team.Blue,
+                        Location = scenario == "goal_line_missing_location" ? null : new() { X = isGoalKick ? -6.1f : 6.1f, Y = 2 },
+                    },
+                });
+            if (scenario == "goal_line_old_episode")
+                referee.GameEvents.Add(new GameEvent { PlacementFailed = new() { ByTeam = Team.Yellow } });
+
+            // Different official GC fixtures for a corner and a goal kick, both distinct from the raw exit point.
+            var officialX = isGoalKick ? -5f : 5.8f;
+            udp = udp with
+            {
+                OfficialPlacementEventId = UdpRefereeCommandSource.GetOfficialPlacementEventId(referee),
+                NextCommand = referee.NextCommand,
+                DesignatedPositionX = officialX * 1000,
+                DesignatedPositionY = 4300,
+                SourceIdentifier = scenario == "goal_line_other_match" ? "other-gc" : udp.SourceIdentifier,
+                Command = scenario == "goal_line_other_assigned_team" ? Referee.Types.Command.BallPlacementBlue : udp.Command,
+            };
+            var assignedTeam = scenario is "goal_line_other_assigned_team" or "goal_line_team_mismatch" ? "BLUE" : "YELLOW";
+            api = api with { PlacementX = officialX, PlacementY = 4.3f, CommandForTeam = assignedTeam, PhaseForTeam = assignedTeam };
+            current = current with { PlacementX = officialX, PlacementY = scenario == "goal_line_position_mismatch" ? 3 : 4.3f };
+        }
         switch (scenario)
         {
             case "no_touch_line_event": udp = udp with { OfficialPlacementEventId = null }; break;
@@ -129,7 +184,7 @@ public sealed class WindowsDevelopmentMatchTests
             await Assert.ThrowsAsync<InvalidOperationException>(() => placement.ObserveAsync(sample, CancellationToken.None));
         else
             await placement.ObserveAsync(sample, CancellationToken.None);
-        if (scenario == "same_episode_new_udp")
+        if (scenario is "same_episode_new_udp" or "goal_line_corner" or "goal_line_goal_kick")
         {
             // The second observation could send again if episode deduplication were absent.
             latest = sample with { RequestSequence = 4, Udp = udp with { PacketTimestamp = 225 } };
@@ -154,12 +209,17 @@ public sealed class WindowsDevelopmentMatchTests
         }
 
         Assert.Equal(
-            $"WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run=run-test episode={udp.OfficialPlacementEventId} counter=3 team=YELLOW result={(sendFails ? "local_send_not_confirmed" : "local_send_completed")}",
+            $"WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run=run-test episode={udp.OfficialPlacementEventId} counter=3 team={api.PhaseForTeam} result={(sendFails ? "local_send_not_confirmed" : "local_send_completed")}",
             Assert.Single(logger.Entries));
         var command = SimulatorCommand.Parser.ParseFrom(Assert.Single(sent));
         Assert.Empty(command.Control.TeleportRobot);
-        Assert.Equal(1, command.Control.TeleportBall.X);
-        Assert.Equal(2, command.Control.TeleportBall.Y);
+        var expectedPosition = scenario switch
+        {
+            "goal_line_corner" or "goal_line_other_assigned_team" => (5.8f, 4.3f),
+            "goal_line_goal_kick" => (-5f, 4.3f),
+            _ => (1f, 2f),
+        };
+        Assert.Equal(expectedPosition, (command.Control.TeleportBall.X, command.Control.TeleportBall.Y));
         Assert.Equal(0, command.Control.TeleportBall.Vx);
         Assert.Equal(0, command.Control.TeleportBall.Vy);
     }
@@ -523,6 +583,29 @@ public sealed class WindowsDevelopmentMatchTests
         {
             Assert.Null(evidence);
         }
+    }
+
+    [Theory]
+    [InlineData(0L, 1_000L, true)]
+    [InlineData(-1L, 1_000L, true)]
+    [InlineData(0L, null, false)]
+    [InlineData(-1L, 0L, false)]
+    [InlineData(null, 1_000L, false)]
+    public void ExplicitZeroOrNegativeClockRequiresPositiveBaseline(long? laterClock, long? firstClock, bool expected)
+    {
+        var diagnostics = new WindowsMatchStartDiagnostics();
+        var progress = new RefereeMatchProgress();
+        var first = WindowsRunningSample(200, 2, 1, Referee.Types.Command.NormalStart);
+        var later = WindowsRunningSample(210, 2, 1, Referee.Types.Command.NormalStart);
+        first = first with { Udp = first.Udp with { StageTimeLeftMicroseconds = firstClock } };
+        later = later with { Udp = later.Udp with { StageTimeLeftMicroseconds = laterClock } };
+
+        progress.RecordInitialRunning(first);
+        Assert.Equal(expected, WindowsDevelopmentMatch.ObserveContinuedClock(first.Udp, progress, later, diagnostics));
+        if (expected)
+            Assert.Equal(TimeSpan.FromMicroseconds(laterClock!.Value), progress.Evidence!.Later.StageTimeLeft);
+        else
+            Assert.Null(progress.Evidence);
     }
 
     [Fact]

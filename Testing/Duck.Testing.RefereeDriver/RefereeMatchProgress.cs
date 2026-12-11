@@ -61,7 +61,9 @@ internal sealed class RefereeMatchProgress
             observation.ApiPhase != nameof(GameControllerMatchPhase.Running))
             return "not_first_half_running";
 
+        var stage = firstHalf ? "NORMAL_FIRST_HALF" : "NORMAL_SECOND_HALF";
         var command = observation.Udp.Command;
+        var refereeCommand = command.ToString();
         var apiCommand = observation.ApiCommand;
         var matchingCommand = (command, apiCommand) is (Referee.Types.Command.NormalStart, nameof(GameControllerCommandKind.NormalStart)) ||
             allowNormalMatchRestarts && (command, apiCommand) is
@@ -75,10 +77,12 @@ internal sealed class RefereeMatchProgress
         if (useUdpClock)
         {
             // The GC API clock is rounded to seconds. The matched referee packet retains microseconds.
-            remaining = observation.Udp.StageTimeLeftMicroseconds is > 0 and <= long.MaxValue / 10 and var microseconds
+            remaining = observation.Udp.StageTimeLeftMicroseconds is >= long.MinValue / 10 and <= long.MaxValue / 10 and var microseconds
                 ? TimeSpan.FromTicks(microseconds * 10) : null;
         }
-        if (remaining is not { } timeLeft || timeLeft <= TimeSpan.Zero)
+        if (remaining is not { } timeLeft ||
+            timeLeft <= TimeSpan.Zero && (!useUdpClock || first is null || first.CommandCounter != observation.Udp.CommandCounter ||
+                first.RefereeCommand != refereeCommand || first.Stage != stage))
             return "clock_missing_or_nonpositive";
 
         if (observation.Udp.PacketTimestamp is not { } packetTimestamp ||
@@ -94,7 +98,7 @@ internal sealed class RefereeMatchProgress
         }
 
         var sample = new RefereeRunningSample(observation.Udp.CommandCounter, packetTimestamp,
-            observation.ApiStage, command.ToString(), observation.ApiPhase, timeLeft, apiCommand, observation.RequestSequence);
+            stage, refereeCommand, observation.ApiPhase, timeLeft, apiCommand, observation.RequestSequence);
         if (first is null)
         {
             first = sample;

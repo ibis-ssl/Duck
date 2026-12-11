@@ -87,6 +87,9 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
         {
             { BallLeftFieldTouchLine: { } touchLine }
                 when !gameEvent.HasType || gameEvent.Type == GameEvent.Types.Type.BallLeftFieldTouchLine => touchLine.ByTeam,
+            { HasType: true, Type: GameEvent.Types.Type.BallLeftFieldGoalLine,
+                BallLeftFieldGoalLine: { Location: { HasX: true, HasY: true } exit } goalLine }
+                when float.IsFinite(exit.X) && exit.X != 0 && float.IsFinite(exit.Y) => goalLine.ByTeam,
             { HasType: true, Type: GameEvent.Types.Type.AttackerDoubleTouchedBall,
                 AttackerDoubleTouchedBall: { Location: { HasX: true, HasY: true } location } doubleTouch }
                 when float.IsFinite(location.X) && float.IsFinite(location.Y) => doubleTouch.ByTeam,
