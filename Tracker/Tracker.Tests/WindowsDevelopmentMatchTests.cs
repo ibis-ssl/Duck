@@ -274,6 +274,82 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Fact]
+    public async Task KickoffConfirmationRequiresMatchedGameControllerAndRefereeForTheSameTeams()
+    {
+        var raw = Sample(200, 45).Udp with
+        {
+            BlueTeamName = "TIGERs", YellowTeamName = "Crane", SourceIdentifier = "gc",
+        };
+        var api = new GameControllerMatchSnapshot(GameControllerCommandKind.NormalStart, GameControllerMatchPhase.Running,
+            Stage: "NORMAL_FIRST_HALF", BlueScore: 0, YellowScore: 0, BlueTeamName: "TIGERs", YellowTeamName: "Crane");
+        var frames = new Queue<RefereeLifecycleObservation>(
+        [
+            Sample(200, 45) with { Udp = raw, ApiSnapshot = api with { BlueTeamName = "Other" } },
+            Sample(201, 45) with { Udp = raw with { PacketTimestamp = 201, SourceIdentifier = "other" }, ApiSnapshot = api },
+            Sample(202, 45) with { Udp = raw with { PacketTimestamp = 202 }, ApiSnapshot = api },
+        ]);
+        var confirmed = await WindowsDevelopmentMatch.ConfirmInitialKickoffAsync(
+            raw, raw, (_, _) => Task.FromResult(frames.Dequeue()), CancellationToken.None);
+        Assert.Equal(202ul, confirmed.PacketTimestamp);
+        Assert.Empty(frames);
+    }
+
+    [Theory]
+    [InlineData(9_999_999, true)]
+    [InlineData(10_000_000, false)]
+    public async Task ClockDeadlineUsesSameDecisionForProgressAndDiagnostics(long secondSampleAt, bool accepted)
+    {
+        var time = new KickoffTestClock();
+        var diagnostics = new WindowsMatchStartDiagnostics(timeProvider: time);
+        var progress = new RefereeMatchProgress();
+        var frames = new Queue<(long At, RefereeLifecycleObservation Sample)>(
+            [(1, Sample(201, 45)), (secondSampleAt, Sample(210, 44))]);
+        Task<RefereeLifecycleObservation> Read(long _, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var frame = frames.Dequeue();
+            time.Microseconds = frame.At;
+            return Task.FromResult(frame.Sample);
+        }
+
+        Task Verify() => WindowsDevelopmentMatch.WaitForInitialClockAsync(
+            Sample(200, 45).Udp, progress, Read, diagnostics, CancellationToken.None, true, time);
+        if (accepted)
+            await Verify();
+        else
+            await Assert.ThrowsAsync<WindowsDevelopmentMatch.InitialKickoffDeadlineException>(Verify);
+
+        diagnostics.Finish(accepted ? "clock_verified" : "start_timeout");
+        Assert.Equal(accepted, progress.Evidence is not null);
+        Assert.Equal(accepted, diagnostics.Summary!.ClockVerified);
+        Assert.Equal(accepted ? "within_deadline" : "after_deadline", diagnostics.Summary.ClockCheckWindow);
+    }
+
+    [Fact]
+    public async Task OldAndEqualCounterPacketsCannotSeedClockProgressBeforeConfirmedNormalStart()
+    {
+        var time = new KickoffTestClock();
+        var diagnostics = new WindowsMatchStartDiagnostics(timeProvider: time);
+        var progress = new RefereeMatchProgress();
+        var frames = new Queue<RefereeLifecycleObservation>(
+            [Sample(150, 46) with { RequestSequence = 1 }, Sample(200, 46) with { RequestSequence = 2 },
+                Sample(210, 45) with { RequestSequence = 3 }]);
+        Task<RefereeLifecycleObservation> Read(long _, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (frames.TryDequeue(out var sample))
+                return Task.FromResult(sample);
+            time.Microseconds = 10_000_000;
+            return Task.FromResult(Sample(220, 45) with { RequestSequence = 4 });
+        }
+
+        await Assert.ThrowsAsync<WindowsDevelopmentMatch.InitialKickoffDeadlineException>(() =>
+            WindowsDevelopmentMatch.WaitForInitialClockAsync(
+                Sample(200, 45).Udp, progress, Read, diagnostics, CancellationToken.None, true, time));
+        Assert.Null(progress.Evidence);
+    }
+
+    [Fact]
     public void ProgressRequiresRunningAndALaterFreshRefereePacketWithALowerClock()
     {
         var progress = new RefereeMatchProgress();
