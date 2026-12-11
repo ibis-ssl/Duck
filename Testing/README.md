@@ -128,7 +128,9 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 
 前後半の長さは既定45秒で、`--play-match --half-seconds 60` のように1から148秒の範囲で指定できます。終了状態は `artifacts/duck-simulation/<run-id>/windows-match-result.json` の `status` で確認します。既定の `--on-penalty stop` で`PK`により停止した場合は `penalty_stopped` となり、コマンドの終了値が 0 でも `POST_GAME` には達しておらず、試合は完走していません。
 
-初回キックオフは、同じ実行ディレクトリの AppHost ログで `WINDOWS_MATCH_KICKOFF_SUMMARY` を検索すると、`NORMAL_START` の送信、GC 応答、10 秒以内の審判 UDP の反映、時計判定を一行で確認できます。`WINDOWS_MATCH_KICKOFF_SEND` と `WINDOWS_MATCH_KICKOFF_UDP` は実行 ID・試行番号・コマンドカウンターで突合できます。`initial_output_received` は制御 WebSocket の送信前の初期応答です。指令単位の ACK はありません。`WINDOWS_MATCH_KICKOFF_POST_DEADLINE` はタイムアウト後に読み直した GC 状態です。構造化記録は同じ結果 JSON の `startDiagnostics`、`kickoffSummary`、`postDeadlineControllerRead` に残ります。
+初回キックオフは、同じ実行ディレクトリの AppHost ログで `WINDOWS_MATCH_KICKOFF_SUMMARY` を検索すると、`NORMAL_START` の送信、GC 応答、10 秒以内の審判 UDP の反映、時計判定を一行で確認できます。`WINDOWS_MATCH_KICKOFF_SEND` と `WINDOWS_MATCH_KICKOFF_UDP` は実行 ID・試行番号・コマンドカウンターで突合できます。`initial_output_received` は制御 WebSocket の送信前の初期応答です。指令単位の ACK はありません。10 秒時点の要約には、その時点までに判明した応答と送信結果を使います。期限後に判明した送信結果は `WINDOWS_MATCH_KICKOFF_LATE_SEND`、タイムアウト後に読み直した GC 状態は `WINDOWS_MATCH_KICKOFF_POST_DEADLINE` に出ます。結果 JSON では `startDiagnostics`、`kickoffSummary`、`lateKickoffActions`、`postDeadlineControllerRead` を参照してください。
+
+審判 UDP の `applied` は、送信前と同じ送信元 ID・青黄両チームでカウンターが一つ進み、指令の発行時刻が WebSocket 書き込み開始より後と確認できた場合に記録します。GC の発行時刻と転送コンテナの受信時刻は、同じ Docker Linux VM の Unix 時刻（マイクロ秒）です。Windows 側では前後の UDP 取得を単調時計で計測し、それぞれの取得区間と Linux の受信時刻から書き込み開始時刻の範囲を推定します。Windows の壁時計はこの比較に使いません。短い観測区間で Linux の時計が連続して進むことを前提にし、前後の範囲が重ならない、時刻・識別子が欠ける、または時刻の前後関係を確認できない場合は反映未確定として扱います。
 
 Windows の試合コマンドでは、公式の SSL Vision ビューアも自動で起動します。
 Aspire の `vision-viewer` にある `vision-viewer-http` を開くと、フィールド上のボールとロボットの位置を見られます。Game Controller の操作画面とは別です。

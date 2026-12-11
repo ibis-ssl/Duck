@@ -57,7 +57,10 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
                     referee.DesignatedPosition is not null ? referee.DesignatedPosition.X : null,
                     referee.DesignatedPosition is not null ? referee.DesignatedPosition.Y : null,
                     referee.HasBlueTeamOnPositiveHalf ? referee.BlueTeamOnPositiveHalf : null,
-                    referee.HasStageTimeLeft ? referee.StageTimeLeft : null);
+                    referee.HasStageTimeLeft ? referee.StageTimeLeft : null,
+                    referee.HasCommandTimestamp ? referee.CommandTimestamp : null,
+                    referee.Blue?.Name,
+                    referee.HasSourceIdentifier ? referee.SourceIdentifier : null);
             }
         }
     }
@@ -170,8 +173,11 @@ public static class GameControllerWebSocketTransportOperations
         {
             _ = await ReceiveTextMessageAsync(socket, cancellationToken).ConfigureAwait(false);
             observe?.Invoke(GameControllerSendMilestone.InitialOutputReceived);
+            var payload = Encoding.UTF8.GetBytes(json);
+            cancellationToken.ThrowIfCancellationRequested();
             observe?.Invoke(GameControllerSendMilestone.SendStarted);
-            await SendTextMessageAsync(socket, json, cancellationToken).ConfigureAwait(false);
+            await socket.SendAsync(payload.AsMemory(), WebSocketMessageType.Text,
+                endOfMessage: true, cancellationToken).ConfigureAwait(false);
             observe?.Invoke(GameControllerSendMilestone.SendCompleted);
         }
         finally

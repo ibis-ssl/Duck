@@ -608,7 +608,8 @@ public sealed class WindowsDevelopmentMatchTests
     public async Task StartDiagnosticsSeparatesLocalContinueSendFromControllerAndRefereeEvidence()
     {
         var logger = new RecordingLogger<WindowsDevelopmentMatch>();
-        var diagnostics = new WindowsMatchStartDiagnostics("run-239", logger);
+        var clock = new KickoffTestClock();
+        var diagnostics = new WindowsMatchStartDiagnostics("run-239", logger, clock);
         var controllerState = new GameControllerContinuationState("Stop", "Stop", "NORMAL_FIRST_HALF_PRE",
             TimeSpan.FromMinutes(5), [new("NORMAL_START", "YELLOW", "READY_AUTO", false)],
             "KICKOFF", "YELLOW");
@@ -618,21 +619,24 @@ public sealed class WindowsDevelopmentMatchTests
                 (_, _) => Task.FromResult<WebSocket>(socket), diagnostics.RecordSendMilestone)), diagnostics);
         var refereeSnapshot = new RefereeCommandSnapshot(Referee.Types.Command.PrepareKickoffYellow, 12, "crane",
             Referee.Types.Stage.NormalFirstHalfPre, 3456, 0, 0, Referee.Types.Command.NormalStart,
-            StageTimeLeftMicroseconds: 300_000_000);
+            StageTimeLeftMicroseconds: 300_000_000, CommandTimestamp: 3400, BlueTeamName: "blue", SourceIdentifier: "gc");
         var activeSnapshot = refereeSnapshot with
         {
             Command = Referee.Types.Command.NormalStart,
             CommandCounter = 13,
             Stage = Referee.Types.Stage.NormalFirstHalf,
             PacketTimestamp = 4567,
+            CommandTimestamp = 4500,
             StageTimeLeftMicroseconds = 299_000_000,
         };
         var referee = new Duck.Testing.AppHost.RecordingRefereeCommandSource(
-            new DiagnosticRefereeSource(refereeSnapshot, activeSnapshot), diagnostics);
+            new DiagnosticRefereeSource(refereeSnapshot, activeSnapshot), diagnostics,
+            () => clock.Microseconds == 0 ? new(3500, 0, 0) : new(4600, 1100, 1100));
 
         Assert.Equal(refereeSnapshot, await referee.WaitForChangeAsync(null, CancellationToken.None));
         Assert.Equal(controllerState, await control.ReadContinuationStateAsync(CancellationToken.None));
         await control.SendContinueActionAsync(GameControllerContinueAction.NormalStart, CancellationToken.None);
+        clock.Microseconds = 1100;
         Assert.Equal(activeSnapshot, await referee.WaitForChangeAsync(12, CancellationToken.None));
         await control.ReadContinuationStateAsync(CancellationToken.None);
 
@@ -707,6 +711,122 @@ public sealed class WindowsDevelopmentMatchTests
             Assert.Null(action.SendCompletedAtUtc);
             Assert.Empty(socket.SentBytes);
         }
+    }
+
+    [Theory]
+    [InlineData("correlated")]
+    [InlineData("clock_missing")]
+    [InlineData("clock_inconsistent")]
+    [InlineData("replay")]
+    [InlineData("blue")]
+    [InlineData("source")]
+    [InlineData("source_missing")]
+    [InlineData("issuance_missing")]
+    public async Task KickoffCorrelatesRefereeDatagramsBeforeLoggingApplied(string kind)
+    {
+        var logger = new RecordingLogger<WindowsDevelopmentMatch>();
+        var clock = new KickoffTestClock();
+        var diagnostics = new WindowsMatchStartDiagnostics("run-239", logger, clock);
+        var socket = new RefereeDriverNetworkAdapterTests.RecordingWebSocket("{}");
+        var inner = new GameControllerWebSocketControlClient(GameControllerWebSocketControlClient.DefaultEndpoint,
+            (_, _) => Task.FromResult<WebSocket>(socket), diagnostics.RecordSendMilestone);
+        var control = new RecordingGameControllerControlClient(inner, diagnostics);
+        var baseline = new Referee
+        {
+            Command = Referee.Types.Command.PrepareKickoffYellow, CommandCounter = 12,
+            Stage = Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp = 100,
+            CommandTimestamp = 90, SourceIdentifier = "gc", Blue = new() { Name = "blue" },
+            Yellow = new() { Name = "crane" },
+        };
+        var active = baseline.Clone();
+        active.Command = Referee.Types.Command.NormalStart;
+        active.CommandCounter++;
+        active.Stage = Referee.Types.Stage.NormalFirstHalf;
+        active.PacketTimestamp = 280;
+        active.CommandTimestamp = kind == "replay" ? 115UL : 250UL;
+        if (kind == "blue") active.Blue.Name = "other";
+        if (kind == "source") active.SourceIdentifier = "other";
+        if (kind == "source_missing") active.ClearSourceIdentifier();
+        if (kind == "issuance_missing") active.ClearCommandTimestamp();
+        var packets = new Queue<Referee>([baseline, active]);
+        var receiver = new ComposeMatchUdp((_, _) =>
+        {
+            var packet = packets.Dequeue();
+            clock.Microseconds += 20;
+            var encoded = Convert.ToBase64String(packet.ToByteArray());
+            if (kind == "clock_missing" && packet == active)
+                return Task.FromResult(encoded);
+            var receivedAt = packet == baseline ? 110 : kind == "clock_inconsistent" ? 390 : 290;
+            return Task.FromResult($"{receivedAt}\n{encoded}");
+        }, clock);
+        using var udp = new UdpRefereeCommandSource(receiver);
+        var source = new Duck.Testing.AppHost.RecordingRefereeCommandSource(udp, diagnostics, () => receiver.RefereeClock);
+
+        var preparation = await source.WaitForChangeAsync(null, CancellationToken.None);
+        Assert.Equal("blue", preparation.BlueTeamName);
+        Assert.Equal("gc", preparation.SourceIdentifier);
+        Assert.Equal(90ul, preparation.CommandTimestamp);
+        clock.Microseconds = 30;
+        await control.SendContinueActionAsync(GameControllerContinueAction.NormalStart, CancellationToken.None);
+        clock.Microseconds = 180;
+        await source.WaitForChangeAsync(12, CancellationToken.None);
+        diagnostics.Finish("start_timeout", false);
+
+        var applied = kind == "correlated";
+        Assert.Equal(applied, logger.Entries.Any(line => line.Contains("WINDOWS_MATCH_KICKOFF_UDP", StringComparison.Ordinal)));
+        Assert.Contains(logger.Entries, line => line.Contains(applied ? "udp=applied" : "udp=not_observed", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task KickoffExcludesTransportMilestonesAfterDeadline(bool lateInitialOutput)
+    {
+        var logger = new RecordingLogger<WindowsDevelopmentMatch>();
+        var clock = new KickoffTestClock();
+        var diagnostics = new WindowsMatchStartDiagnostics("run-239", logger, clock);
+        diagnostics.StartWindow(TimeSpan.FromSeconds(10));
+        void Expire() => clock.Microseconds = 10_000_000;
+        var socket = new RefereeDriverNetworkAdapterTests.RecordingWebSocket("{}",
+            afterReceive: lateInitialOutput ? Expire : null, beforeSend: lateInitialOutput ? null : Expire);
+        var inner = new GameControllerWebSocketControlClient(GameControllerWebSocketControlClient.DefaultEndpoint,
+            (_, _) => Task.FromResult<WebSocket>(socket), diagnostics.RecordSendMilestone);
+        var control = new RecordingGameControllerControlClient(inner, diagnostics);
+
+        await control.SendContinueActionAsync(GameControllerContinueAction.NormalStart, CancellationToken.None);
+        diagnostics.Finish("start_timeout", false);
+
+        Assert.Contains(logger.Entries, line => line.Contains("WINDOWS_MATCH_KICKOFF_SUMMARY", StringComparison.Ordinal) &&
+            line.Contains(lateInitialOutput ? "send=not_sent gc=initial_output_timeout" :
+                "send=send_in_progress gc=initial_output_received", StringComparison.Ordinal));
+        var action = Assert.Single(diagnostics.Snapshot());
+        Assert.Null(action.SendCompletedAtUtc);
+        Assert.Equal(lateInitialOutput, action.InitialGcOutputAtUtc is null);
+        var late = Assert.Single(diagnostics.LateSnapshot());
+        Assert.Equal(action.Attempt, late.Attempt);
+        Assert.NotNull(late.InitialGcOutputAtUtc);
+        Assert.NotNull(late.SendCompletedAtUtc);
+        Assert.Contains(logger.Entries, line => line.Contains("WINDOWS_MATCH_KICKOFF_LATE_SEND", StringComparison.Ordinal) &&
+            line.Contains("status=send_completed_locally", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task KickoffCancellationAfterInitialOutputDoesNotCallSocketSend()
+    {
+        using var cancelled = new CancellationTokenSource();
+        var logger = new RecordingLogger<WindowsDevelopmentMatch>();
+        var diagnostics = new WindowsMatchStartDiagnostics("run-239", logger);
+        var socket = new RefereeDriverNetworkAdapterTests.RecordingWebSocket("{}", afterReceive: cancelled.Cancel);
+        var inner = new GameControllerWebSocketControlClient(GameControllerWebSocketControlClient.DefaultEndpoint,
+            (_, _) => Task.FromResult<WebSocket>(socket), diagnostics.RecordSendMilestone);
+        var control = new RecordingGameControllerControlClient(inner, diagnostics);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            control.SendContinueActionAsync(GameControllerContinueAction.NormalStart, cancelled.Token));
+        diagnostics.Finish("cancelled", false);
+
+        Assert.Equal(0, socket.SendCalls);
+        Assert.Contains(logger.Entries, line => line.Contains("send=not_sent gc=initial_output_received", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -916,6 +1036,14 @@ public sealed class WindowsDevelopmentMatchTests
         public bool IsEnabled(LogLevel logLevel) => true;
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
             Func<TState, Exception?, string> formatter) => throw new InvalidOperationException("synthetic logger failure");
+    }
+
+    private sealed class KickoffTestClock : TimeProvider
+    {
+        public long Microseconds { get; set; }
+        public override long TimestampFrequency => 1_000_000;
+        public override long GetTimestamp() => Microseconds;
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks(Microseconds * 10);
     }
 
     private sealed class DiagnosticControlClient(GameControllerContinuationState? state, IGameControllerControlClient inner)
