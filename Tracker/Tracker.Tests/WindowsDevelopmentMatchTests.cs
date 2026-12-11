@@ -800,23 +800,80 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.DoesNotContain(logger.Entries, line => line.Contains("applied", StringComparison.Ordinal));
     }
 
-    [Fact]
-    public void KickoffClockProofSurvivesSummaryAtDeadline()
+    [Theory]
+    [InlineData(9_999_999, 42, 31, true, "within_deadline")]
+    [InlineData(10_000_000, 42, null, true, "after_deadline")]
+    [InlineData(9_999_999, null, 31, false, "within_deadline")]
+    public void KickoffClockSummaryShowsApiReadingAndDecisionWindow(
+        long decidedAt, int? apiSeconds, int? udpSeconds, bool verified, string expectedWindow)
     {
         var logger = new RecordingLogger<WindowsDevelopmentMatch>();
-        var clock = new KickoffTestClock { Microseconds = 0 };
+        var clock = new KickoffTestClock();
         var diagnostics = new WindowsMatchStartDiagnostics("run-239", logger, clock);
         diagnostics.StartWindow(TimeSpan.FromSeconds(10));
-        clock.Microseconds = 9_999_999;
-        diagnostics.RecordClockSample(new(2, new(Referee.Types.Command.NormalStart, 13), "NormalStart",
-            "Running", "NORMAL_FIRST_HALF", TimeSpan.FromSeconds(42)), verified: true);
-        clock.Microseconds = 10_000_000;
+        clock.Microseconds = decidedAt;
+        diagnostics.RecordClockSample(new(2, new(Referee.Types.Command.NormalStart, 13,
+                StageTimeLeftMicroseconds: udpSeconds * 1_000_000L), "NormalStart",
+            "Running", "NORMAL_FIRST_HALF", apiSeconds is { } api ? TimeSpan.FromSeconds(api) : null), verified);
+        clock.Microseconds = 10_100_000;
 
-        diagnostics.Finish("clock_verified");
+        diagnostics.Finish(verified ? "clock_verified" : "start_timeout");
 
-        Assert.True(diagnostics.Summary!.ClockVerified);
-        Assert.Equal(DateTimeOffset.UnixEpoch.AddTicks(99_999_990), diagnostics.Summary.ClockVerifiedAtUtc);
-        Assert.Contains(logger.Entries, line => line.Contains("clock_verified=True", StringComparison.Ordinal));
+        Assert.Equal(verified, diagnostics.Summary!.ClockVerified);
+        Assert.Equal(verified ? DateTimeOffset.UnixEpoch.AddTicks(decidedAt * 10) : null,
+            diagnostics.Summary.ClockVerifiedAtUtc);
+        var summary = Assert.Single(logger.Entries);
+        Assert.Contains($"clock_window={expectedWindow}", summary);
+        Assert.Contains($"api_clock_us={ClockText(apiSeconds)}", summary);
+        Assert.Contains($"udp_clock_us={ClockText(udpSeconds)}", summary);
+
+        static string ClockText(int? seconds) => seconds is { } value ? (value * 1_000_000L).ToString() : "(null)";
+    }
+
+    [Theory]
+    [InlineData("send_completed_locally", false, false)]
+    [InlineData("send_failed_outcome_unknown", true, false)]
+    [InlineData("not_sent", false, true)]
+    public async Task KickoffReportsDefiniteSendOutcomeBeforeBlockedClose(
+        string expectedOutcome, bool failSend, bool cancelBeforeWrite)
+    {
+        using var cancellation = new CancellationTokenSource();
+        var logger = new RecordingLogger<WindowsDevelopmentMatch>();
+        var clock = new KickoffTestClock();
+        var diagnostics = new WindowsMatchStartDiagnostics("run-239", logger, clock);
+        var releaseClose = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var socket = new RefereeDriverNetworkAdapterTests.RecordingWebSocket("{}", failSend,
+            afterReceive: cancelBeforeWrite ? cancellation.Cancel : null, closeOutput: () => releaseClose.Task);
+        var inner = new GameControllerWebSocketControlClient(GameControllerWebSocketControlClient.DefaultEndpoint,
+            (_, _) => Task.FromResult<WebSocket>(socket), diagnostics.RecordSendMilestone);
+        var control = new RecordingGameControllerControlClient(inner, diagnostics);
+        diagnostics.StartWindow(TimeSpan.FromSeconds(10));
+        clock.Microseconds = 9_900_000;
+
+        var send = control.SendContinueActionAsync(GameControllerContinueAction.NormalStart, cancellation.Token);
+        Assert.False(send.IsCompleted);
+        Assert.Equal(1, socket.CloseOutputCount);
+        var beforeClose = logger.Entries.ToArray();
+        clock.Microseconds = 10_100_000;
+        releaseClose.SetResult();
+        var error = await Record.ExceptionAsync(() => send);
+        if (failSend)
+            Assert.IsType<WebSocketException>(error);
+        else if (cancelBeforeWrite)
+            Assert.IsAssignableFrom<OperationCanceledException>(error);
+        else
+            Assert.Null(error);
+
+        diagnostics.Finish("start_timeout");
+        Assert.Equal(expectedOutcome, diagnostics.Summary!.NormalStartSend);
+        Assert.Equal(TimeSpan.FromMilliseconds(9900), Assert.Single(diagnostics.Snapshot()).SendResultElapsed);
+        Assert.Empty(diagnostics.LateSnapshot());
+        Assert.Equal(cancelBeforeWrite ? 0 : 1, socket.SendCalls);
+        var result = Assert.Single(beforeClose);
+        Assert.Contains("WINDOWS_MATCH_KICKOFF_SEND ", result);
+        Assert.Contains($"status={expectedOutcome}", result);
+        Assert.Single(logger.Entries, line => line.Contains("WINDOWS_MATCH_KICKOFF_SEND ", StringComparison.Ordinal));
+        Assert.Equal(WebSocketState.Closed, socket.State);
     }
 
     [Theory]

@@ -225,7 +225,8 @@ public sealed class RefereeDriverNetworkAdapterTests
         }
     }
 
-    internal sealed class RecordingWebSocket(string initialMessage, bool failSend = false, Action? afterReceive = null, Action? beforeSend = null) : WebSocket
+    internal sealed class RecordingWebSocket(string initialMessage, bool failSend = false, Action? afterReceive = null, Action? beforeSend = null,
+        Func<Task>? closeOutput = null) : WebSocket
     {
         private readonly byte[] initialBytes = Encoding.UTF8.GetBytes(initialMessage);
         private int receiveCount;
@@ -253,7 +254,7 @@ public sealed class RefereeDriverNetworkAdapterTests
             cancellationToken.ThrowIfCancellationRequested();
             CloseOutputCount++;
             state = WebSocketState.CloseSent;
-            return Task.CompletedTask;
+            return closeOutput?.Invoke() ?? Task.CompletedTask;
         }
 
         public override Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken)

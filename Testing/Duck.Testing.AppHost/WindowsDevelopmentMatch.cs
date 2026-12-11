@@ -789,11 +789,14 @@ internal sealed record WindowsMatchControlActionEvidence(
     WindowsMatchTimedRefereeSnapshot? LatestRefereeAfterSend = null,
     int Attempt = 0, string? CommandName = null, string? ForTeam = null,
     DateTimeOffset? InitialGcOutputAtUtc = null, DateTimeOffset? WireSendStartedAtUtc = null,
-    string GcResponse = "awaiting_initial_output", WindowsMatchTimedRefereeSnapshot? MatchConsistentReferee = null);
+    string GcResponse = "awaiting_initial_output", WindowsMatchTimedRefereeSnapshot? MatchConsistentReferee = null,
+    DateTimeOffset? SendResultAtUtc = null, TimeSpan? SendResultElapsed = null);
 
 internal sealed record WindowsMatchKickoffSummary(
     string Outcome, string NormalStartSend, string GcResponse, string Udp, int? Attempt,
-    string? LastAction, string? LastActionSend, bool ClockVerified, string? LastPhase, long? LastClockMicroseconds, DateTimeOffset? ClockVerifiedAtUtc);
+    string? LastAction, string? LastActionSend, bool ClockVerified, string? LastPhase,
+    long? LastApiClockMicroseconds, long? LastUdpClockMicroseconds, string? ClockCheckWindow,
+    DateTimeOffset? LastClockCheckAtUtc, DateTimeOffset? ClockVerifiedAtUtc);
 
 internal sealed class WindowsMatchStartDiagnostics(
     string runId = "", ILogger? logger = null, TimeProvider? timeProvider = null)
@@ -807,6 +810,8 @@ internal sealed class WindowsMatchStartDiagnostics(
     private int attempt;
     private DateTimeOffset? clockVerifiedAtUtc;
     private RefereeLifecycleObservation? lastClockSample;
+    private DateTimeOffset? lastClockCheckAtUtc;
+    private string? clockCheckWindow;
     internal WindowsMatchKickoffSummary? Summary { get; private set; }
 
     internal void StartWindow(TimeSpan budget)
@@ -815,8 +820,10 @@ internal sealed class WindowsMatchStartDiagnostics(
         window = budget;
     }
 
-    private bool WithinWindow =>
-        window is null || time.GetElapsedTime(windowStarted) < window;
+    private bool WithinWindow => IsWithinWindow(time.GetTimestamp());
+
+    private bool IsWithinWindow(long instant) =>
+        window is null || time.GetElapsedTime(windowStarted, instant) < window;
     private readonly object gate = new();
     private readonly List<WindowsMatchControlActionEvidence> actions = [];
     private readonly List<WindowsMatchControlActionEvidence> lateActions = [];
@@ -826,15 +833,16 @@ internal sealed class WindowsMatchStartDiagnostics(
 
     internal void RecordClockSample(RefereeLifecycleObservation sample, bool verified)
     {
+        var instant = time.GetTimestamp();
+        var observedAtUtc = time.GetUtcNow();
         lock (gate)
         {
             if (isFrozen) return;
-            // A successful progression check has already been accepted by the match loop.
-            // Capture it here, independently of when the summary is emitted.
+            lastClockSample = sample;
+            lastClockCheckAtUtc = observedAtUtc;
+            clockCheckWindow = IsWithinWindow(instant) ? "within_deadline" : "after_deadline";
             if (verified)
-                clockVerifiedAtUtc ??= time.GetUtcNow();
-            if (verified || WithinWindow)
-                lastClockSample = sample;
+                clockVerifiedAtUtc ??= observedAtUtc;
         }
     }
 
@@ -894,70 +902,72 @@ internal sealed class WindowsMatchStartDiagnostics(
         }
     }
 
-    internal void RecordSendMilestone(GameControllerSendMilestone milestone)
+    internal void RecordSendMilestone(GameControllerSendMilestone milestone, Exception? error)
     {
+        var instant = time.GetTimestamp();
+        var now = time.GetUtcNow();
+        if (milestone == GameControllerSendMilestone.SendFinished)
+        {
+            CompleteAction(error, instant, now);
+            return;
+        }
+
         lock (gate)
         {
             if (isFrozen || inFlight is null) return;
-            var instant = time.GetTimestamp();
-            if (window is { } budget && time.GetElapsedTime(windowStarted, instant) >= budget)
+            if (!IsWithinWindow(instant))
                 actionAtDeadline ??= AtDeadline(inFlight);
-            var now = time.GetUtcNow();
             inFlight = milestone switch
             {
                 GameControllerSendMilestone.InitialOutputReceived =>
                     inFlight with { InitialGcOutputAtUtc = now, GcResponse = "initial_output_received" },
                 GameControllerSendMilestone.SendStarted => inFlight with { WireSendStartedAtUtc = now },
-                GameControllerSendMilestone.SendCompleted => inFlight with { SendCompletedAtUtc = now },
                 _ => inFlight,
             };
         }
     }
 
-    internal void CompleteAction(string outcome, string? errorType = null)
+    // A connection failure never enters the socket exchange. An already recorded result
+    // also takes this path after cleanup, where it must not be recorded a second time.
+    internal void CompleteAction(Exception? error) => CompleteAction(error, time.GetTimestamp(), time.GetUtcNow());
+
+    private void CompleteAction(Exception? error, long instant, DateTimeOffset now)
     {
         lock (gate)
         {
             if (inFlight is not { } action) return;
-            var withinWindow = WithinWindow;
-            var now = time.GetUtcNow();
+            var withinWindow = IsWithinWindow(instant);
             if (!withinWindow)
                 actionAtDeadline ??= AtDeadline(action);
-            var completed = action.SendCompletedAtUtc;
+
+            var outcome = error is null ? "send_completed_locally" :
+                action.WireSendStartedAtUtc is null ? "not_sent" :
+                error is OperationCanceledException ? "send_canceled_outcome_unknown" : "send_failed_outcome_unknown";
             var response = action.GcResponse;
-            if (action.InitialGcOutputAtUtc is null && errorType is not null)
-                response = outcome == "send_canceled_outcome_unknown"
+            if (action.InitialGcOutputAtUtc is null && error is not null)
+                response = error is OperationCanceledException
                     ? (withinWindow ? "initial_output_cancelled" : "initial_output_timeout")
                     : "initial_output_failed";
-            if (completed is not null)
-                outcome = "send_completed_locally";
-            else if (action.WireSendStartedAtUtc is null)
-                outcome = "not_sent";
             action = action with
             {
-                SendCompletedAtUtc = completed,
+                SendCompletedAtUtc = error is null ? now : null,
                 LocalSendOutcome = outcome,
                 GcResponse = response,
-                ErrorType = errorType,
+                ErrorType = error?.GetType().Name,
+                SendResultAtUtc = now,
+                SendResultElapsed = window is null ? null : time.GetElapsedTime(windowStarted, instant),
             };
             if (actionAtDeadline is not { } deadline)
             {
                 actions.Add(action);
-                Emit("WINDOWS_MATCH_KICKOFF_SEND", action, completed ?? now, outcome);
+                Emit("WINDOWS_MATCH_KICKOFF_SEND", action, now, outcome);
             }
             else
             {
                 if (!beganAfterDeadline)
                     actions.Add(deadline);
-
-                // If only WebSocket cleanup crossed the deadline, the completed send was already known.
-                if (deadline.SendCompletedAtUtc is { } sentAt && !beganAfterDeadline)
-                    Emit("WINDOWS_MATCH_KICKOFF_SEND", deadline, sentAt, deadline.LocalSendOutcome);
-                else
-                {
-                    lateActions.Add(action);
-                    Emit("WINDOWS_MATCH_KICKOFF_LATE_SEND", action, completed ?? now, outcome);
-                }
+                lateActions.Add(action);
+                Emit("WINDOWS_MATCH_KICKOFF_LATE_SEND", action, now, outcome);
             }
             inFlight = null;
         }
@@ -965,8 +975,7 @@ internal sealed class WindowsMatchStartDiagnostics(
 
     private static WindowsMatchControlActionEvidence AtDeadline(WindowsMatchControlActionEvidence action) => action with
     {
-        LocalSendOutcome = action.SendCompletedAtUtc is not null ? "send_completed_locally" :
-            action.WireSendStartedAtUtc is not null ? "send_in_progress" : "not_sent",
+        LocalSendOutcome = action.WireSendStartedAtUtc is not null ? "send_in_progress" : "not_sent",
         GcResponse = action.InitialGcOutputAtUtc is null ? "initial_output_timeout" : action.GcResponse,
     };
 
@@ -983,13 +992,15 @@ internal sealed class WindowsMatchStartDiagnostics(
                 normalStart?.MatchConsistentReferee is not null ? "match_consistent_packet_observed" :
                     normalStart?.LatestRefereeAfterSend is not null ? "unverified_packet_observed" : "not_observed",
                 normalStart?.Attempt, lastAction?.CommandName, lastAction?.LocalSendOutcome, clockVerifiedAtUtc is not null,
-                lastClockSample?.ApiPhase, lastClockSample?.Udp.StageTimeLeftMicroseconds, clockVerifiedAtUtc);
+                lastClockSample?.ApiPhase, lastClockSample?.ApiStageTimeLeft?.Ticks / 10,
+                lastClockSample?.Udp.StageTimeLeftMicroseconds, clockCheckWindow, lastClockCheckAtUtc, clockVerifiedAtUtc);
             if (logger is not null)
                 WindowsDevelopmentMatch.TryLog(() => logger.LogInformation(
-                    "WINDOWS_MATCH_KICKOFF_SUMMARY run={RunId} outcome={Outcome} command=NORMAL_START attempt={Attempt} send={Send} gc={GcResponse} udp={Udp} effect=unconfirmed last={LastAction}/{LastSend} clock_verified={ClockVerified} phase={Phase} clock_us={ClockUs}",
+                    "WINDOWS_MATCH_KICKOFF_SUMMARY run={RunId} outcome={Outcome} command=NORMAL_START attempt={Attempt} send={Send} gc={GcResponse} udp={Udp} effect=unconfirmed last={LastAction}/{LastSend} clock_verified={ClockVerified} phase={Phase} clock_window={ClockWindow} clock_checked_at={ClockCheckedAt:O} api_clock_us={ApiClockUs} udp_clock_us={UdpClockUs}",
                     runId, Summary.Outcome, Summary.Attempt, Summary.NormalStartSend, Summary.GcResponse,
                     Summary.Udp, Summary.LastAction, Summary.LastActionSend, Summary.ClockVerified,
-                    Summary.LastPhase, Summary.LastClockMicroseconds));
+                    Summary.LastPhase, Summary.ClockCheckWindow, Summary.LastClockCheckAtUtc,
+                    Summary.LastApiClockMicroseconds, Summary.LastUdpClockMicroseconds));
         }
     }
 
@@ -1062,16 +1073,11 @@ internal sealed class RecordingGameControllerControlClient(
         try
         {
             await inner.SendContinueActionAsync(action, cancellationToken);
-            diagnostics.CompleteAction("send_completed_locally");
-        }
-        catch (OperationCanceledException exception)
-        {
-            diagnostics.CompleteAction("send_canceled_outcome_unknown", exception.GetType().Name);
-            throw;
+            diagnostics.CompleteAction(null);
         }
         catch (Exception exception)
         {
-            diagnostics.CompleteAction("send_failed_outcome_unknown", exception.GetType().Name);
+            diagnostics.CompleteAction(exception);
             throw;
         }
     }

@@ -141,7 +141,7 @@ internal enum GameControllerSendMilestone
 {
     InitialOutputReceived,
     SendStarted,
-    SendCompleted,
+    SendFinished,
 }
 
 public static class GameControllerWebSocketTransportOperations
@@ -166,23 +166,35 @@ public static class GameControllerWebSocketTransportOperations
         Uri endpoint,
         string json,
         CancellationToken cancellationToken,
-        Action<GameControllerSendMilestone>? observe)
+        Action<GameControllerSendMilestone, Exception?>? observe)
     {
         using var socket = await connect(endpoint, cancellationToken).ConfigureAwait(false);
+        Exception? sendError = null;
         try
         {
             _ = await ReceiveTextMessageAsync(socket, cancellationToken).ConfigureAwait(false);
-            observe?.Invoke(GameControllerSendMilestone.InitialOutputReceived);
+            observe?.Invoke(GameControllerSendMilestone.InitialOutputReceived, null);
             var payload = Encoding.UTF8.GetBytes(json);
             cancellationToken.ThrowIfCancellationRequested();
-            observe?.Invoke(GameControllerSendMilestone.SendStarted);
+            observe?.Invoke(GameControllerSendMilestone.SendStarted, null);
             await socket.SendAsync(payload.AsMemory(), WebSocketMessageType.Text,
                 endOfMessage: true, cancellationToken).ConfigureAwait(false);
-            observe?.Invoke(GameControllerSendMilestone.SendCompleted);
+        }
+        catch (Exception exception)
+        {
+            sendError = exception;
+            throw;
         }
         finally
         {
-            await CloseOutputGracefullyAsync(socket).ConfigureAwait(false);
+            try
+            {
+                observe?.Invoke(GameControllerSendMilestone.SendFinished, sendError);
+            }
+            finally
+            {
+                await CloseOutputGracefullyAsync(socket).ConfigureAwait(false);
+            }
         }
     }
 
@@ -337,7 +349,7 @@ public sealed class GameControllerWebSocketControlClient : IGameControllerContro
 
     internal GameControllerWebSocketControlClient(
         Uri endpoint, Func<Uri, CancellationToken, Task<WebSocket>> connect,
-        Action<GameControllerSendMilestone> observeSend)
+        Action<GameControllerSendMilestone, Exception?> observeSend)
         : this(new ClientWebSocketJsonTransport(connect, observeSend), endpoint)
     {
     }
@@ -422,7 +434,7 @@ public sealed class GameControllerWebSocketControlClient : IGameControllerContro
         });
 
     private sealed class ClientWebSocketJsonTransport(
-        Func<Uri, CancellationToken, Task<WebSocket>> connect, Action<GameControllerSendMilestone>? observe = null)
+        Func<Uri, CancellationToken, Task<WebSocket>> connect, Action<GameControllerSendMilestone, Exception?>? observe = null)
         : IGameControllerWebSocketTransport
     {
         public Task SendJsonAsync(
