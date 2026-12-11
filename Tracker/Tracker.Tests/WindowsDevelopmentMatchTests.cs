@@ -15,11 +15,17 @@ public sealed class WindowsDevelopmentMatchTests
 {
     [Theory]
     [InlineData("official", true)]
+    [InlineData("interference_appended", true)]
+    [InlineData("earlier_episode_with_interference", false)]
     [InlineData("no_touch_line_event", false)]
     [InlineData("wrong_source", false)]
     [InlineData("wrong_teams", false)]
     [InlineData("wrong_position", false)]
     [InlineData("stale_gc", false)]
+    [InlineData("resumed_during_ownership_check", false)]
+    [InlineData("resumed_before_final_observation", false)]
+    [InlineData("new_episode_during_ownership_check", false)]
+    [InlineData("no_new_udp_packet", false)]
     [InlineData("penalty_next", false)]
     public async Task StandardWindowsOutPlacementSendsOnlyOneBallToTheOfficialPosition(string scenario, bool expected)
     {
@@ -38,6 +44,18 @@ public sealed class WindowsDevelopmentMatchTests
             BlueTeamName: "TIGERs", YellowTeamName: "Crane");
         var current = new GameControllerContinuationState("BallPlacement", "BallPlacement", half, null, [],
             "DIRECT", "YELLOW", 0, 0, 1, 2);
+        if (scenario is "interference_appended" or "earlier_episode_with_interference")
+        {
+            var referee = new Referee { Command = udp.Command, NextCommand = udp.NextCommand!.Value };
+            referee.GameEvents.Add(new GameEvent
+            {
+                Id = "out-1", BallLeftFieldTouchLine = new() { ByTeam = Team.Blue },
+            });
+            if (scenario == "earlier_episode_with_interference")
+                referee.GameEvents.Add(new GameEvent { PlacementSucceeded = new() { ByTeam = Team.Yellow } });
+            referee.GameEvents.Add(new GameEvent { BotInterferedPlacement = new() { ByTeam = Team.Blue } });
+            udp = udp with { TouchLineOutEvent = UdpRefereeCommandSource.GetOfficialTouchLineOutEvent(referee) };
+        }
         switch (scenario)
         {
             case "no_touch_line_event": udp = udp with { TouchLineOutEvent = null }; break;
@@ -49,9 +67,38 @@ public sealed class WindowsDevelopmentMatchTests
         }
 
         var sent = new List<byte[]>();
-        var placement = new WindowsOfficialOutPlacement(initial, _ => Task.FromResult<GameControllerContinuationState?>(current),
-            (payload, _) => { sent.Add(payload); return Task.CompletedTask; });
         var sample = new RefereeLifecycleObservation(1, udp, "BallPlacement", "BallPlacement", half, null, api);
+        var latest = sample with { RequestSequence = 2, Udp = udp with { PacketTimestamp = 215 } };
+        var verified = false;
+        var placement = new WindowsOfficialOutPlacement(initial,
+            _ =>
+            {
+                verified = true;
+                if (scenario == "resumed_during_ownership_check")
+                {
+                    current = current with { Command = "Direct", Phase = "Running" };
+                    latest = latest with { Udp = latest.Udp with { Command = Referee.Types.Command.DirectFreeYellow } };
+                }
+                if (scenario == "new_episode_during_ownership_check")
+                    latest = latest with { Udp = latest.Udp with { TouchLineOutEvent = "out-2", CommandCounter = 4 } };
+                if (scenario == "no_new_udp_packet")
+                    latest = latest with { Udp = latest.Udp with { PacketTimestamp = udp.PacketTimestamp } };
+                return Task.FromResult("owned-transfer");
+            },
+            _ =>
+            {
+                Assert.True(verified);
+                return Task.FromResult<GameControllerContinuationState?>(current);
+            },
+            (_, _) => Task.FromResult(scenario == "resumed_before_final_observation"
+                ? latest with { Udp = latest.Udp with { Command = Referee.Types.Command.DirectFreeYellow } }
+                : latest),
+            (target, payload, _) =>
+            {
+                Assert.Equal("owned-transfer", target);
+                sent.Add(payload);
+                return Task.CompletedTask;
+            });
         await placement.ObserveAsync(sample, CancellationToken.None);
         await placement.ObserveAsync(sample with
         {

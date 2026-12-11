@@ -64,14 +64,31 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
                     referee.Blue?.Name,
                     referee.HasSourceIdentifier ? referee.SourceIdentifier : null)
                 {
-                    TouchLineOutEvent = observeTouchLineOut && referee.GameEvents.LastOrDefault() is { BallLeftFieldTouchLine: not null } touchLine
-                        ? touchLine.HasId && !string.IsNullOrWhiteSpace(touchLine.Id)
-                            ? touchLine.Id
-                            : touchLine.HasCreatedTimestamp ? $"timestamp:{touchLine.CreatedTimestamp}" : null
-                        : null,
+                    TouchLineOutEvent = observeTouchLineOut ? GetOfficialTouchLineOutEvent(referee) : null,
                 };
             }
         }
+    }
+
+    internal static string? GetOfficialTouchLineOutEvent(Referee referee)
+    {
+        if (referee.Command is not (Referee.Types.Command.BallPlacementBlue or Referee.Types.Command.BallPlacementYellow))
+            return null;
+
+        // GC retains the events for the current stoppage. Interference extends the
+        // same placement, but any other event can end or replace the restart.
+        var index = referee.GameEvents.Count - 1;
+        while (index >= 0 && referee.GameEvents[index].BotInterferedPlacement is not null)
+            index--;
+
+        if (index < 0 || referee.GameEvents[index] is not { BallLeftFieldTouchLine: { } outEvent } touchLine ||
+            (outEvent.ByTeam, referee.NextCommand) is not
+                ((Team.Blue, Referee.Types.Command.DirectFreeYellow) or (Team.Yellow, Referee.Types.Command.DirectFreeBlue)))
+            return null;
+
+        if (touchLine.HasId && !string.IsNullOrWhiteSpace(touchLine.Id))
+            return touchLine.Id;
+        return touchLine.HasCreatedTimestamp ? $"timestamp:{touchLine.CreatedTimestamp}" : null;
     }
 
     public void Dispose()

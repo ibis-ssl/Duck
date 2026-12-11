@@ -188,8 +188,10 @@ internal sealed class WindowsDevelopmentMatch(
             if (!await driver.SetAutoContinueAsync(true, match.Token))
                 throw new InvalidOperationException("The Game Controller did not confirm autoContinue after kickoff.");
             var officialOutPlacement = stack.WindowsMatchEngineId is not null
-                ? new WindowsOfficialOutPlacement(initial.Udp, token => gcState.ReadContinuationStateAsync(token),
-                    (datagram, token) => SendOwnedOfficialPlacementAsync(imageEvidence, datagram, token))
+                ? new WindowsOfficialOutPlacement(initial.Udp,
+                    token => VerifyOfficialPlacementTargetAsync(imageEvidence, token),
+                    token => gcState.ReadContinuationStateAsync(token), observation.WaitForNextAsync,
+                    SendOfficialPlacementAsync)
                 : null;
             termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, MaximumDuration, stoppingToken,
                 async (sample, token) =>
@@ -538,8 +540,8 @@ internal sealed class WindowsDevelopmentMatch(
         }
     }
 
-    private async Task SendOwnedOfficialPlacementAsync(
-        IReadOnlyList<WindowsMatchRunningImageEvidence> images, byte[] datagram, CancellationToken token)
+    private async Task<string> VerifyOfficialPlacementTargetAsync(
+        IReadOnlyList<WindowsMatchRunningImageEvidence> images, CancellationToken token)
     {
         string? sharedNamespace = null;
         string? transferId = null;
@@ -568,10 +570,13 @@ internal sealed class WindowsDevelopmentMatch(
         }
 
         await stack.VerifyWindowsMatchEngineAsync(runner, token);
-        await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
-            ["exec", transferId!, "dotnet", "/app/Duck.Testing.DevelopmentUdpTransfer.dll",
-                "--send-simulator-control", Convert.ToBase64String(datagram)], token);
+        return transferId!;
     }
+
+    private Task SendOfficialPlacementAsync(string transferId, byte[] datagram, CancellationToken token) =>
+        WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
+            ["exec", transferId, "dotnet", "/app/Duck.Testing.DevelopmentUdpTransfer.dll",
+                "--send-simulator-control", Convert.ToBase64String(datagram)], token);
 
     private async Task VerifyRunningImagesAsync(List<WindowsMatchRunningImageEvidence> evidence, CancellationToken token)
     {
@@ -1247,33 +1252,67 @@ internal sealed class RecordingRefereeCommandSource(
 
 internal sealed class WindowsOfficialOutPlacement(
     RefereeCommandSnapshot initial,
+    Func<CancellationToken, Task<string>> verifyTarget,
     Func<CancellationToken, Task<GameControllerContinuationState?>> readCurrentState,
-    Func<byte[], CancellationToken, Task> send)
+    Func<long, CancellationToken, Task<RefereeLifecycleObservation>> readLatestObservation,
+    Func<string, byte[], CancellationToken, Task> send)
 {
     private readonly HashSet<string> dispatched = new(StringComparer.Ordinal);
 
     internal async Task ObserveAsync(RefereeLifecycleObservation observation, CancellationToken token)
     {
         var udp = observation.Udp;
-        var api = observation.ApiSnapshot;
         if (udp.TouchLineOutEvent is not { } eventId || dispatched.Contains(eventId) ||
             udp.Stage is not (Referee.Types.Stage.NormalFirstHalf or Referee.Types.Stage.NormalSecondHalf) ||
             !OfficialBallPlacement.TryGetPlacementTeam(udp.Command, out var placementTeam) ||
-            api is null || api.NextCommand != "DIRECT" ||
+            observation.ApiSnapshot is not { NextCommand: "DIRECT" } api ||
+            api.BlueTeamName != udp.BlueTeamName || api.YellowTeamName != udp.YellowTeamName ||
             string.IsNullOrWhiteSpace(initial.BlueTeamName) || string.IsNullOrWhiteSpace(initial.YellowTeamName) ||
             udp.BlueTeamName != initial.BlueTeamName || udp.YellowTeamName != initial.YellowTeamName ||
-            udp.SourceIdentifier != initial.SourceIdentifier ||
-            api.BlueTeamName != udp.BlueTeamName || api.YellowTeamName != udp.YellowTeamName)
+            udp.SourceIdentifier != initial.SourceIdentifier)
             return;
 
-        var current = await readCurrentState(token);
-        token.ThrowIfCancellationRequested();
-        if (!OfficialBallPlacement.IsEligibleOfficialPlacement(udp, api, current, placementTeam!,
+        var transferId = await verifyTarget(token);
+        using var refresh = CancellationTokenSource.CreateLinkedTokenSource(token);
+        refresh.CancelAfter(TimeSpan.FromSeconds(3));
+        GameControllerContinuationState? current;
+        RefereeLifecycleObservation latest;
+        try
+        {
+            current = await readCurrentState(refresh.Token);
+            if (current is not { Command: "BallPlacement", Phase: "BallPlacement" })
+                return;
+
+            // Read the matched referee/API pair last, after the potentially slow Docker checks.
+            latest = await readLatestObservation(observation.RequestSequence, refresh.Token);
+        }
+        catch (OperationCanceledException) when (refresh.IsCancellationRequested && !token.IsCancellationRequested)
+        {
+            // Ambiguous or unobserved placement: leave the match to the Game Controller.
+            return;
+        }
+
+        var freshUdp = latest.Udp;
+        var freshApi = latest.ApiSnapshot;
+        if (latest.RequestSequence <= observation.RequestSequence ||
+            udp.PacketTimestamp is not { } previousTimestamp || freshUdp.PacketTimestamp is not { } timestamp ||
+            timestamp <= previousTimestamp ||
+            freshUdp.TouchLineOutEvent != eventId ||
+            freshUdp.CommandCounter != udp.CommandCounter || freshUdp.Command != udp.Command ||
+            freshUdp.Stage != udp.Stage || freshUdp.SourceIdentifier != udp.SourceIdentifier ||
+            freshUdp.BlueTeamName != udp.BlueTeamName || freshUdp.YellowTeamName != udp.YellowTeamName ||
+            freshUdp.BlueScore != udp.BlueScore || freshUdp.YellowScore != udp.YellowScore ||
+            freshUdp.DesignatedPositionX != udp.DesignatedPositionX ||
+            freshUdp.DesignatedPositionY != udp.DesignatedPositionY ||
+            freshApi is null || freshApi.BlueTeamName != freshUdp.BlueTeamName || freshApi.YellowTeamName != freshUdp.YellowTeamName ||
+            freshApi.NextCommand != "DIRECT" ||
+            !OfficialBallPlacement.IsEligibleOfficialPlacement(freshUdp, freshApi, current, placementTeam!,
                 out var x, out var y, out _, out _))
             return;
 
-        dispatched.Add(eventId);
-        await send(OfficialBallPlacement.CreateBallPlacementCommand(x, y), token);
+        token.ThrowIfCancellationRequested();
+        if (!refresh.IsCancellationRequested && dispatched.Add(eventId))
+            await send(transferId, OfficialBallPlacement.CreateBallPlacementCommand(x, y), token);
     }
 }
 
