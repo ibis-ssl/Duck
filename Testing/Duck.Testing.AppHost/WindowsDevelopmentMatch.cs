@@ -32,6 +32,7 @@ internal sealed class WindowsDevelopmentMatch(
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan NormalStartConfirmationTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan MaximumDuration = TimeSpan.FromMinutes(5);
     private readonly IComposeCommandRunner runner = new DockerComposeCommandRunner();
     private readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(2) };
@@ -124,20 +125,12 @@ internal sealed class WindowsDevelopmentMatch(
             stage = standardWindowsMatch ? "confirm_kickoff" : "start";
             using (var start = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken))
             {
-                var confirmationBegan = TimeProvider.System.GetTimestamp();
-                startDiagnostics.StartWindow(StartTimeout);
-                start.CancelAfter(StartTimeout);
                 try
                 {
                     if (standardWindowsMatch)
-                        TryLog(() => logger.LogInformation("WINDOWS_MATCH_KICKOFF_DEADLINE run={RunId} stage=confirm_kickoff basis=first_kickoff_offer budget_seconds={Budget}",
-                            stack.RunId, StartTimeout.TotalSeconds));
-                    kickoff = await driver.DriveToActiveAsync(start.Token);
-                    if (standardWindowsMatch)
                     {
-                        var confirmed = await ConfirmInitialKickoffAsync(initial.Udp, kickoff, observation.WaitForNextAsync, start.Token);
-                        if (TimeProvider.System.GetElapsedTime(confirmationBegan) >= StartTimeout)
-                            throw new InitialKickoffDeadlineException();
+                        var confirmed = await SendAndConfirmInitialKickoffAsync(initial.Udp, driver.SendInitialKickoffAsync,
+                            observation.WaitForNextAsync, startDiagnostics, stoppingToken);
                         stage = "start";
                         var running = await WaitForVerifiedRunningAsync(initial.Udp, confirmed, observation.WaitForNextAsync,
                             startDiagnostics, stoppingToken);
@@ -149,6 +142,9 @@ internal sealed class WindowsDevelopmentMatch(
                     }
                     else
                     {
+                        startDiagnostics.StartWindow(StartTimeout);
+                        start.CancelAfter(StartTimeout);
+                        kickoff = await driver.DriveToActiveAsync(start.Token);
                         start.Token.ThrowIfCancellationRequested();
                         await WaitForInitialClockAsync(kickoff, progress, observation.WaitForNextAsync, startDiagnostics, start.Token);
                         startDiagnostics.Finish("clock_verified");
@@ -161,8 +157,9 @@ internal sealed class WindowsDevelopmentMatch(
                     startDiagnostics.Finish(confirmationTimeout ? "kickoff_confirmation_timeout" : "start_timeout");
                     if (standardWindowsMatch)
                         TryLog(() => logger.LogWarning("WINDOWS_MATCH_KICKOFF_TIMEOUT run={RunId} stage={Stage} basis={Basis} budget_seconds={Budget}",
-                            stack.RunId, stage, confirmationTimeout ? "first_kickoff_offer" : "referee_normal_start",
-                            StartTimeout.TotalSeconds));
+                            stack.RunId, stage, confirmationTimeout ? startDiagnostics.KickoffDeadlineBasis : "referee_normal_start",
+                            (confirmationTimeout && startDiagnostics.KickoffDeadlineBasis == "normal_start_local_send"
+                                ? NormalStartConfirmationTimeout : StartTimeout).TotalSeconds));
                     using var diagnostics = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                     diagnostics.CancelAfter(TimeSpan.FromSeconds(3));
                     try
@@ -181,7 +178,9 @@ internal sealed class WindowsDevelopmentMatch(
                             stack.RunId, postDeadlineControllerRead, continuationAtFailure?.Command, continuationAtFailure?.Phase));
                     }
                     throw new TimeoutException(confirmationTimeout
-                        ? "Initial kickoff did not reach a verified referee NORMAL_START within ten seconds of the kickoff offer."
+                        ? startDiagnostics.KickoffDeadlineBasis == "normal_start_local_send"
+                            ? "The referee and Game Controller did not confirm NORMAL_START within five seconds of local send completion."
+                            : "The initial kickoff did not send NORMAL_START within ten seconds of the kickoff offer."
                         : standardWindowsMatch
                             ? "The Game Controller did not confirm RUNNING within ten seconds of observing referee NORMAL_START."
                             : "Initial kickoff did not reach RUNNING with a decreasing stage clock within ten seconds.", exception);
@@ -283,30 +282,66 @@ internal sealed class WindowsDevelopmentMatch(
 
     internal sealed class InitialKickoffDeadlineException : TimeoutException;
 
+    internal static async Task<RefereeLifecycleObservation> SendAndConfirmInitialKickoffAsync(
+        RefereeCommandSnapshot initial, Func<CancellationToken, Task<RefereeCommandSnapshot?>> sendInitialKickoff,
+        Func<long, CancellationToken, Task<RefereeLifecycleObservation>> waitForNext,
+        WindowsMatchStartDiagnostics diagnostics, CancellationToken cancellationToken, TimeProvider? timeProvider = null)
+    {
+        var time = timeProvider ?? TimeProvider.System;
+        diagnostics.StartWindow(StartTimeout, enforceSendDeadline: true);
+        using var sendDeadline = new CancellationTokenSource(StartTimeout, time);
+        using var send = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, sendDeadline.Token);
+        var preparation = await sendInitialKickoff(send.Token);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (preparation is null)
+            throw new InvalidOperationException("The Game Controller advanced before a local NORMAL_START send.");
+
+        var sentAt = diagnostics.StartNormalStartConfirmation(NormalStartConfirmationTimeout)
+            ?? throw new InitialKickoffDeadlineException();
+        var remaining = NormalStartConfirmationTimeout - time.GetElapsedTime(sentAt);
+        if (remaining <= TimeSpan.Zero)
+            throw new InitialKickoffDeadlineException();
+
+        using var deadline = new CancellationTokenSource(remaining, time);
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        var confirmed = await ConfirmInitialKickoffAsync(initial, preparation, waitForNext, wait.Token);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (time.GetElapsedTime(sentAt) >= NormalStartConfirmationTimeout)
+            throw new InitialKickoffDeadlineException();
+        return confirmed;
+    }
+
     internal static async Task<RefereeLifecycleObservation> ConfirmInitialKickoffAsync(
         RefereeCommandSnapshot initial, RefereeCommandSnapshot rawKickoff,
         Func<long, CancellationToken, Task<RefereeLifecycleObservation>> waitForNext, CancellationToken token,
         RefereeLifecycleObservation? confirmedKickoff = null)
     {
         var cursor = confirmedKickoff?.RequestSequence ?? 0L;
+        var afterPreparation = rawKickoff.Command != Referee.Types.Command.NormalStart;
+        var counter = afterPreparation ? unchecked(rawKickoff.CommandCounter + 1) : rawKickoff.CommandCounter;
         while (true)
         {
             token.ThrowIfCancellationRequested();
             var sample = await waitForNext(cursor, token);
+            if (sample.RequestSequence <= cursor)
+                throw new InvalidOperationException("The referee lifecycle observation sequence did not advance.");
             cursor = sample.RequestSequence;
             var udp = sample.Udp;
-            if (udp.CommandCounter > rawKickoff.CommandCounter)
+            if (udp.BlueTeamName != initial.BlueTeamName || udp.YellowTeamName != initial.YellowTeamName ||
+                udp.SourceIdentifier != initial.SourceIdentifier || udp.SourceIdentifier != rawKickoff.SourceIdentifier ||
+                udp.BlueScore != rawKickoff.BlueScore || udp.YellowScore != rawKickoff.YellowScore ||
+                rawKickoff.PacketTimestamp is not { } rawTimestamp || rawTimestamp == 0 ||
+                udp.PacketTimestamp is not { } packetTimestamp || packetTimestamp < rawTimestamp)
+                continue;
+            if (udp.CommandCounter > counter)
                 throw new InvalidOperationException(confirmedKickoff is null
                     ? "The referee command advanced before the Game Controller confirmed NORMAL_START."
                     : "The referee command advanced before the Game Controller confirmed RUNNING.");
-            if (udp.CommandCounter == rawKickoff.CommandCounter &&
+            if (udp.CommandCounter == counter &&
+                (!afterPreparation || udp.CommandTimestamp is { } issued && issued > rawTimestamp && issued <= packetTimestamp) &&
                 udp.Command == Referee.Types.Command.NormalStart &&
                 udp.Stage is Referee.Types.Stage.NormalFirstHalfPre or Referee.Types.Stage.NormalFirstHalf &&
-                rawKickoff.PacketTimestamp is > 0 and var rawTimestamp &&
-                udp.PacketTimestamp >= rawTimestamp &&
                 (confirmedKickoff is null || udp.PacketTimestamp > confirmedKickoff.Udp.PacketTimestamp) &&
-                udp.BlueTeamName == initial.BlueTeamName && udp.YellowTeamName == initial.YellowTeamName &&
-                udp.SourceIdentifier == initial.SourceIdentifier && udp.SourceIdentifier == rawKickoff.SourceIdentifier &&
                 !string.IsNullOrWhiteSpace(udp.BlueTeamName) && !string.IsNullOrWhiteSpace(udp.YellowTeamName) &&
                 sample.ApiSnapshot is { Command: GameControllerCommandKind.NormalStart } api &&
                 api.BlueTeamName == udp.BlueTeamName && api.YellowTeamName == udp.YellowTeamName &&
@@ -1006,10 +1041,40 @@ internal sealed class WindowsMatchStartDiagnostics(
     private string? clockCheckWindow;
     internal WindowsMatchKickoffSummary? Summary { get; private set; }
 
-    internal void StartWindow(TimeSpan budget)
+    private bool enforceSendDeadline;
+    private long? initialNormalStartSentAt;
+    internal string KickoffDeadlineBasis { get; private set; } = "first_kickoff_offer";
+
+    internal void StartWindow(TimeSpan budget, bool enforceSendDeadline = false)
     {
         windowStarted = time.GetTimestamp();
         window = budget;
+        this.enforceSendDeadline = enforceSendDeadline;
+        if (enforceSendDeadline)
+            EmitDeadline(KickoffDeadlineBasis, budget);
+    }
+
+    internal long? StartNormalStartConfirmation(TimeSpan budget)
+    {
+        lock (gate)
+        {
+            if (initialNormalStartSentAt is not { } sentAt)
+                return null;
+            enforceSendDeadline = false;
+            windowStarted = sentAt;
+            window = budget;
+            KickoffDeadlineBasis = "normal_start_local_send";
+            EmitDeadline(KickoffDeadlineBasis, budget);
+            return sentAt;
+        }
+    }
+
+    private void EmitDeadline(string basis, TimeSpan budget)
+    {
+        if (logger is not null)
+            WindowsDevelopmentMatch.TryLog(() => logger.LogInformation(
+                "WINDOWS_MATCH_KICKOFF_DEADLINE run={RunId} stage=confirm_kickoff basis={Basis} budget_seconds={Budget}",
+                runId, basis, budget.TotalSeconds));
     }
 
     internal void StartClockWindow(TimeSpan budget, RefereeCommandSnapshot kickoff)
@@ -1109,6 +1174,12 @@ internal sealed class WindowsMatchStartDiagnostics(
         var now = time.GetUtcNow();
         if (milestone == GameControllerSendMilestone.SendFinished)
         {
+            lock (gate)
+            {
+                if (enforceSendDeadline && error is null && IsWithinWindow(instant) &&
+                    inFlight is { CommandName: "NORMAL_START", WireSendStartedAtUtc: not null })
+                    initialNormalStartSentAt = instant;
+            }
             CompleteAction(error, instant, now);
             return;
         }
@@ -1116,6 +1187,8 @@ internal sealed class WindowsMatchStartDiagnostics(
         lock (gate)
         {
             if (isFrozen || inFlight is null) return;
+            if (enforceSendDeadline && milestone == GameControllerSendMilestone.SendStarted && !IsWithinWindow(instant))
+                throw new WindowsDevelopmentMatch.InitialKickoffDeadlineException();
             if (!IsWithinWindow(instant))
                 actionAtDeadline ??= AtDeadline(inFlight);
             inFlight = milestone switch

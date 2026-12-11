@@ -437,6 +437,89 @@ public sealed class WindowsDevelopmentMatchTests
         }
     }
 
+    [Theory]
+    [InlineData("crosses_original_deadline")]
+    [InlineData("late_confirmation")]
+    [InlineData("late_cleanup")]
+    [InlineData("not_sent")]
+    [InlineData("late_send_start")]
+    [InlineData("late_send_end")]
+    [InlineData("no_response")]
+    [InlineData("stale_or_other_match")]
+    public async Task NormalStartConfirmationHasASeparateDeadlineOnlyAfterLocalSend(string scenario)
+    {
+        var time = new KickoffDeadlineTestClock();
+        var logger = new RecordingLogger<WindowsDevelopmentMatch>();
+        var diagnostics = new WindowsMatchStartDiagnostics("run-test", logger, timeProvider: time);
+        var confirmed = WindowsRunningSample(202, 2, 45, Referee.Types.Command.NormalStart);
+        confirmed = confirmed with { Udp = confirmed.Udp with { CommandTimestamp = 201 } };
+        var preparation = confirmed.Udp with
+        {
+            Command = Referee.Types.Command.PrepareKickoffBlue, CommandCounter = 1, PacketTimestamp = 200,
+        };
+        var reads = 0;
+        Task<RefereeCommandSnapshot?> Send(CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            diagnostics.RecordReferee(preparation);
+            if (scenario == "not_sent")
+                return Task.FromResult<RefereeCommandSnapshot?>(preparation);
+            Assert.True(diagnostics.BeginAction(GameControllerContinueAction.NormalStart));
+            time.Microseconds = scenario == "late_send_start" ? 10_000_000 : 7_783_000;
+            diagnostics.RecordSendMilestone(GameControllerSendMilestone.SendStarted, null);
+            time.Microseconds = scenario == "late_send_end" ? 10_000_000 : 7_800_000;
+            diagnostics.RecordSendMilestone(GameControllerSendMilestone.SendFinished, null);
+            if (scenario == "late_cleanup")
+                time.Microseconds = 12_800_000;
+            return Task.FromResult<RefereeCommandSnapshot?>(preparation);
+        }
+        Task<RefereeLifecycleObservation> Read(long cursor, CancellationToken token)
+        {
+            reads++;
+            Assert.False(token.IsCancellationRequested);
+            time.Microseconds = scenario == "late_confirmation" ? 12_800_000 : 10_765_000;
+            if (scenario == "no_response" || scenario == "stale_or_other_match" && reads == 3)
+            {
+                // A raw NORMAL_START packet alone does not constitute a matched lifecycle observation.
+                diagnostics.RecordReferee(confirmed.Udp);
+                time.FireLatestDeadline();
+                return Task.FromCanceled<RefereeLifecycleObservation>(token);
+            }
+            var sample = scenario == "stale_or_other_match"
+                ? confirmed with
+                {
+                    RequestSequence = cursor + 1,
+                    Udp = reads == 1
+                        ? confirmed.Udp with { PacketTimestamp = preparation.PacketTimestamp }
+                        : confirmed.Udp with { SourceIdentifier = "other-gc" },
+                }
+                : confirmed;
+            diagnostics.RecordMatchConsistentReferee(sample.Udp, sample.ApiSnapshot!);
+            return Task.FromResult(sample);
+        }
+
+        Task<RefereeLifecycleObservation> Verify() => WindowsDevelopmentMatch.SendAndConfirmInitialKickoffAsync(
+            preparation, Send, Read, diagnostics, CancellationToken.None, time);
+
+        if (scenario == "crosses_original_deadline")
+        {
+            Assert.Same(confirmed, await Verify());
+            Assert.Equal(1, reads);
+            Assert.Single(logger.Entries, entry => entry.Contains("WINDOWS_MATCH_KICKOFF_SEND", StringComparison.Ordinal));
+            Assert.Single(logger.Entries, entry => entry.Contains("WINDOWS_MATCH_KICKOFF_UDP", StringComparison.Ordinal));
+        }
+        else if (scenario is "no_response" or "stale_or_other_match")
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(Verify);
+            Assert.Equal(scenario == "stale_or_other_match" ? 3 : 1, reads);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<WindowsDevelopmentMatch.InitialKickoffDeadlineException>(Verify);
+            Assert.Equal(scenario == "late_confirmation" ? 1 : 0, reads);
+        }
+    }
+
     [Fact]
     public async Task KickoffConfirmationRequiresMatchedGameControllerAndRefereeForTheSameTeams()
     {
@@ -1542,6 +1625,19 @@ public sealed class WindowsDevelopmentMatchTests
         public override long TimestampFrequency => 1_000_000;
         public override long GetTimestamp() => Microseconds;
         public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks(Microseconds * 10);
+    }
+
+    private sealed class KickoffDeadlineTestClock : KickoffTestClock
+    {
+        private Action? fire;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            fire = () => callback(state);
+            return base.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+
+        internal void FireLatestDeadline() => fire!();
     }
 
     private sealed class DiagnosticControlClient(GameControllerContinuationState? state, IGameControllerControlClient inner)

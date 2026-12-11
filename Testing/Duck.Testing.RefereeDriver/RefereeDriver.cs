@@ -200,6 +200,31 @@ public sealed class RefereeDriverFixture
         Func<RefereeCommandSnapshot, CancellationToken, Task>? beforeNextCommand = null,
         Func<RefereeLifecycleObservation, CancellationToken, Task>? observeLifecycle = null)
     {
+        var (preparation, _) = await PrepareAndSendNormalStartAsync(cancellationToken, beforeNextCommand, observeLifecycle);
+        var active = await commandSource.WaitForChangeAsync(
+            preparation.CommandCounter,
+            cancellationToken);
+        EnsureNewerSnapshot(preparation, active, "NORMAL_START");
+        if (active.Command != Referee.Types.Command.NormalStart)
+        {
+            throw new InvalidOperationException(
+                $"Game Controller did not reach NORMAL_START after NORMAL_START; observed {active.Command}.");
+        }
+
+        return active;
+    }
+
+    internal async Task<RefereeCommandSnapshot?> SendInitialKickoffAsync(CancellationToken cancellationToken)
+    {
+        var (_, sentAfter) = await PrepareAndSendNormalStartAsync(cancellationToken, null, null);
+        return sentAfter;
+    }
+
+    private async Task<(RefereeCommandSnapshot Preparation, RefereeCommandSnapshot? SentAfter)> PrepareAndSendNormalStartAsync(
+        CancellationToken cancellationToken,
+        Func<RefereeCommandSnapshot, CancellationToken, Task>? beforeNextCommand,
+        Func<RefereeLifecycleObservation, CancellationToken, Task>? observeLifecycle)
+    {
         var initial = await commandSource.WaitForChangeAsync(null, cancellationToken);
         var stop = initial;
         if (initial.Command == Referee.Types.Command.Halt)
@@ -266,27 +291,18 @@ public sealed class RefereeDriverFixture
             previous = next;
         }
 
-        var alreadyStarted = await WaitForNormalStartReadinessAsync(
+        var ready = await WaitForNormalStartReadinessAsync(
             preparation, lifecycleRequestSequence, cancellationToken).ConfigureAwait(false);
 
-        if (!alreadyStarted)
+        if (ready is not null)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             await controlClient.SendContinueActionAsync(
                 GameControllerContinueAction.NormalStart,
                 cancellationToken);
         }
 
-        var active = await commandSource.WaitForChangeAsync(
-            preparation.CommandCounter,
-            cancellationToken);
-        EnsureNewerSnapshot(preparation, active, "NORMAL_START");
-        if (active.Command != Referee.Types.Command.NormalStart)
-        {
-            throw new InvalidOperationException(
-                $"Game Controller did not reach NORMAL_START after NORMAL_START; observed {active.Command}.");
-        }
-
-        return active;
+        return (preparation, ready);
     }
 
     public async Task<RefereeCommandSnapshot> WaitForDirectFreeAfterStopAsync(
@@ -344,7 +360,7 @@ public sealed class RefereeDriverFixture
         }
     }
 
-    private async Task<bool> WaitForNormalStartReadinessAsync(
+    private async Task<RefereeCommandSnapshot?> WaitForNormalStartReadinessAsync(
         RefereeCommandSnapshot preparation,
         long previousRequestSequence,
         CancellationToken cancellationToken)
@@ -364,7 +380,7 @@ public sealed class RefereeDriverFixture
             requestSequence = observation.RequestSequence;
 
             if (IsAlreadyStartedAfterPreparation(preparation, observation))
-                return true;
+                return null;
 
             EnsurePreparationContext(preparation, observation.Udp);
             if (!IsAlignedLifecycleObservation(observation) ||
@@ -380,7 +396,7 @@ public sealed class RefereeDriverFixture
                     string.Equals(action.ForTeam, "UNKNOWN", StringComparison.Ordinal) &&
                     string.Equals(action.State, "READY_AUTO", StringComparison.Ordinal) &&
                     !action.HasContinuationIssues))
-                return false;
+                return observation.Udp;
         }
     }
 
