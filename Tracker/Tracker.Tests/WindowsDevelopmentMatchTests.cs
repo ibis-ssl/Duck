@@ -15,6 +15,9 @@ public sealed class WindowsDevelopmentMatchTests
 {
     [Theory]
     [InlineData("official", true)]
+    [InlineData("double_touch", true)]
+    [InlineData("double_touch_send_failure", true)]
+    [InlineData("double_touch_wrong_position", false)]
     [InlineData("interference_appended", true)]
     [InlineData("too_fast_in_stop_appended", true)]
     [InlineData("earlier_episode_with_too_fast_in_stop", false)]
@@ -38,7 +41,7 @@ public sealed class WindowsDevelopmentMatchTests
         {
             Command = Referee.Types.Command.BallPlacementYellow, CommandCounter = 3, PacketTimestamp = 210,
             NextCommand = Referee.Types.Command.DirectFreeYellow, DesignatedPositionX = 1000, DesignatedPositionY = 2000,
-            TouchLineOutEvent = "out-1",
+            OfficialPlacementEventId = "out-1",
         };
         var api = new GameControllerMatchSnapshot(GameControllerCommandKind.BallPlacement, GameControllerMatchPhase.BallPlacement,
             Stage: half, NextCommand: "DIRECT", NextCommandForTeam: "YELLOW", BlueScore: 0, YellowScore: 0,
@@ -61,19 +64,33 @@ public sealed class WindowsDevelopmentMatchTests
             referee.GameEvents.Add(new GameEvent { BotInterferedPlacement = new() { ByTeam = Team.Blue } });
             if (scenario is "too_fast_in_stop_appended" or "earlier_episode_with_too_fast_in_stop")
                 referee.GameEvents.Add(new GameEvent { BotTooFastInStop = new() { ByTeam = Team.Blue } });
-            udp = udp with { TouchLineOutEvent = UdpRefereeCommandSource.GetOfficialTouchLineOutEvent(referee) };
+            udp = udp with { OfficialPlacementEventId = UdpRefereeCommandSource.GetOfficialPlacementEventId(referee) };
+        }
+        if (scenario.StartsWith("double_touch", StringComparison.Ordinal))
+        {
+            var referee = new Referee { Command = udp.Command, NextCommand = udp.NextCommand!.Value };
+            referee.GameEvents.Add(new GameEvent
+            {
+                Id = "double-1",
+                Type = GameEvent.Types.Type.AttackerDoubleTouchedBall,
+                AttackerDoubleTouchedBall = new() { ByTeam = Team.Blue, Location = new() { X = 3, Y = 4 } },
+            });
+            udp = udp with { OfficialPlacementEventId = UdpRefereeCommandSource.GetOfficialPlacementEventId(referee) };
         }
         switch (scenario)
         {
-            case "no_touch_line_event": udp = udp with { TouchLineOutEvent = null }; break;
+            case "no_touch_line_event": udp = udp with { OfficialPlacementEventId = null }; break;
             case "wrong_source": udp = udp with { SourceIdentifier = "other" }; break;
             case "wrong_teams": api = api with { BlueTeamName = "other" }; break;
+            case "double_touch_wrong_position":
             case "wrong_position": api = api with { PlacementX = 3 }; break;
             case "stale_gc": current = current with { PlacementY = 3 }; break;
             case "penalty_next": api = api with { NextCommand = "PENALTY" }; break;
         }
 
         var sent = new List<byte[]>();
+        var logger = new RecordingLogger<WindowsOfficialOutPlacement>();
+        var sendFails = scenario == "double_touch_send_failure";
         var sample = new RefereeLifecycleObservation(1, udp, "BallPlacement", "BallPlacement", half, null, api);
         var latest = sample with { RequestSequence = 2, Udp = udp with { PacketTimestamp = 215 } };
         var verified = false;
@@ -87,7 +104,7 @@ public sealed class WindowsDevelopmentMatchTests
                     latest = latest with { Udp = latest.Udp with { Command = Referee.Types.Command.DirectFreeYellow } };
                 }
                 if (scenario == "new_episode_during_ownership_check")
-                    latest = latest with { Udp = latest.Udp with { TouchLineOutEvent = "out-2", CommandCounter = 4 } };
+                    latest = latest with { Udp = latest.Udp with { OfficialPlacementEventId = "out-2", CommandCounter = 4 } };
                 if (scenario == "no_new_udp_packet")
                     latest = latest with { Udp = latest.Udp with { PacketTimestamp = udp.PacketTimestamp } };
                 return Task.FromResult("owned-transfer");
@@ -104,9 +121,12 @@ public sealed class WindowsDevelopmentMatchTests
             {
                 Assert.Equal("owned-transfer", target);
                 sent.Add(payload);
-                return Task.CompletedTask;
-            });
-        await placement.ObserveAsync(sample, CancellationToken.None);
+                return sendFails ? Task.FromException(new InvalidOperationException("transfer failed")) : Task.CompletedTask;
+            }, "run-test", logger);
+        if (sendFails)
+            await Assert.ThrowsAsync<InvalidOperationException>(() => placement.ObserveAsync(sample, CancellationToken.None));
+        else
+            await placement.ObserveAsync(sample, CancellationToken.None);
         await placement.ObserveAsync(sample with
         {
             RequestSequence = 2, Udp = udp with { PacketTimestamp = 220, CommandCounter = 4 },
@@ -115,9 +135,13 @@ public sealed class WindowsDevelopmentMatchTests
         if (!expected)
         {
             Assert.Empty(sent);
+            Assert.Empty(logger.Entries);
             return;
         }
 
+        Assert.Equal(
+            $"WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run=run-test episode={udp.OfficialPlacementEventId} counter=3 team=YELLOW result={(sendFails ? "local_send_not_confirmed" : "local_send_completed")}",
+            Assert.Single(logger.Entries));
         var command = SimulatorCommand.Parser.ParseFrom(Assert.Single(sent));
         Assert.Empty(command.Control.TeleportRobot);
         Assert.Equal(1, command.Control.TeleportBall.X);

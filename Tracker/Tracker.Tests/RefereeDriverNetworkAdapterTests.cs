@@ -47,7 +47,42 @@ public sealed class RefereeDriverNetworkAdapterTests
             });
         }
 
-        Assert.Equal(expected, UdpRefereeCommandSource.GetOfficialTouchLineOutEvent(referee));
+        Assert.Equal(expected, UdpRefereeCommandSource.GetOfficialPlacementEventId(referee));
+    }
+
+    [Theory]
+    [InlineData("direct_blue", "double-1")]
+    [InlineData("direct_yellow", null)]
+    [InlineData("penalty", null)]
+    [InlineData("missing_location", null)]
+    [InlineData("mismatched_type", null)]
+    [InlineData("ended_episode", null)]
+    public void DoubleTouchRequiresCurrentOfficialPlacementAndOppositeDirectRestart(string scenario, string? expected)
+    {
+        var referee = new Referee
+        {
+            Command = Referee.Types.Command.BallPlacementBlue,
+            NextCommand = scenario switch
+            {
+                "direct_yellow" => Referee.Types.Command.DirectFreeYellow,
+                "penalty" => Referee.Types.Command.PreparePenaltyBlue,
+                _ => Referee.Types.Command.DirectFreeBlue,
+            },
+        };
+        var foul = new GameEvent
+        {
+            Id = "double-1",
+            Type = scenario == "mismatched_type" ? GameEvent.Types.Type.PlacementFailed : GameEvent.Types.Type.AttackerDoubleTouchedBall,
+            AttackerDoubleTouchedBall = new() { ByTeam = Team.Yellow },
+        };
+        if (scenario != "missing_location")
+            foul.AttackerDoubleTouchedBall.Location = new() { X = 3, Y = 4 };
+        referee.GameEvents.Add(foul);
+        if (scenario == "ended_episode")
+            referee.GameEvents.Add(new GameEvent { PlacementFailed = new() { ByTeam = Team.Blue } });
+        referee.GameEvents.Add(new GameEvent { BotTooFastInStop = new() });
+
+        Assert.Equal(expected, UdpRefereeCommandSource.GetOfficialPlacementEventId(referee));
     }
 
     [Fact]

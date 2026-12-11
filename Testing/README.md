@@ -135,7 +135,7 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 - **通信** — `visionBefore` と `visionAfter` で `diagnostics.successfullyDecodedCount` と `trackerOutput.publishSuccessCount` の増加を確認します。`firstTracker` は Duck の追跡データの受信、`firstWorldModel` の `tracker_detected: true` と `available_tracker: true` は Crane 側での検出と利用可能を示します。
 - **回収** — 終了後に `docker ps -a` で `duck.aspire.owner=duck-apphost` と結果の `runId` に対応する `duck.aspire.stack`、`duck.aspire.run` のラベルを照合し、所有コンテナが残っていないことを確認します。`docker network ls` では結果の `projectName` に対応する `com.docker.compose.project` ラベルを照合します。AppHost 側の停止エラーは `apphost-*.stdout-stderr.log`、異常終了後に起動ツールが行う回収のエラーは起動端末の `Session stack cleanup also failed:` を確認します。
 
-`--play-match` では、タッチラインアウト後に GC と審判 UDP が同じ公式配置位置を示すと、試行の Simulator でボールだけを一度配置し、GC の再開判定を待ちます。
+`--play-match` では、タッチラインアウトまたは攻撃側の二度触り後に GC と審判 UDP が同じ公式配置を示すと、試行の Simulator でボールだけを一度配置し、GC の再開判定を待ちます。転送処理の結果は AppHost ログの `WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND` で実行 ID と配置エピソードを照合できます。
 
 起動準備後、初回キックオフの準備と、審判 UDP の `NORMAL_START` を同じ試合の GC API と照合するまでに10秒を使い、時間切れは `status=kickoff_confirmation_timeout` です。その確認後、`RUNNING` と時計の減少を別の10秒で確認し、時間切れは `status=start_timeout` です。時計進行は `inPlayProgress`、完走は `termination` で確認します。前後半の長さは既定45秒で、`--play-match --half-seconds 60` のように1から148秒の範囲で指定できます。#231 の `--on-penalty` は #241 では未提供です。`PK` 発生時の停止・続行の切り替えは別工程です。PK戦には対応しません。
 

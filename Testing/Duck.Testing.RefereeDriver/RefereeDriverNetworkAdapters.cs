@@ -17,7 +17,7 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
 
     private readonly IRefereePacketReceiver receiver;
     private readonly IDisposable? ownedReceiver;
-    private readonly bool observeTouchLineOut;
+    private readonly bool observeOfficialPlacement;
 
     public UdpRefereeCommandSource(
         string multicastAddress = DefaultMulticastAddress,
@@ -29,10 +29,10 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
         ownedReceiver = udpReceiver;
     }
 
-    public UdpRefereeCommandSource(IRefereePacketReceiver receiver, bool observeTouchLineOut = false)
+    public UdpRefereeCommandSource(IRefereePacketReceiver receiver, bool observeOfficialPlacement = false)
     {
         this.receiver = receiver ?? throw new ArgumentNullException(nameof(receiver));
-        this.observeTouchLineOut = observeTouchLineOut;
+        this.observeOfficialPlacement = observeOfficialPlacement;
     }
 
     public async ValueTask<RefereeCommandSnapshot> WaitForChangeAsync(
@@ -64,13 +64,13 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
                     referee.Blue?.Name,
                     referee.HasSourceIdentifier ? referee.SourceIdentifier : null)
                 {
-                    TouchLineOutEvent = observeTouchLineOut ? GetOfficialTouchLineOutEvent(referee) : null,
+                    OfficialPlacementEventId = observeOfficialPlacement ? GetOfficialPlacementEventId(referee) : null,
                 };
             }
         }
     }
 
-    internal static string? GetOfficialTouchLineOutEvent(Referee referee)
+    internal static string? GetOfficialPlacementEventId(Referee referee)
     {
         if (referee.Command is not (Referee.Types.Command.BallPlacementBlue or Referee.Types.Command.BallPlacementYellow))
             return null;
@@ -79,14 +79,25 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
         while (index >= 0 && PreservesOfficialPlacement(referee.GameEvents[index]))
             index--;
 
-        if (index < 0 || referee.GameEvents[index] is not { BallLeftFieldTouchLine: { } outEvent } touchLine ||
-            (outEvent.ByTeam, referee.NextCommand) is not
-                ((Team.Blue, Referee.Types.Command.DirectFreeYellow) or (Team.Yellow, Referee.Types.Command.DirectFreeBlue)))
+        if (index < 0)
             return null;
 
-        if (touchLine.HasId && !string.IsNullOrWhiteSpace(touchLine.Id))
-            return touchLine.Id;
-        return touchLine.HasCreatedTimestamp ? $"timestamp:{touchLine.CreatedTimestamp}" : null;
+        var gameEvent = referee.GameEvents[index];
+        var byTeam = gameEvent switch
+        {
+            { BallLeftFieldTouchLine: { } touchLine } => touchLine.ByTeam,
+            { HasType: true, Type: GameEvent.Types.Type.AttackerDoubleTouchedBall,
+                AttackerDoubleTouchedBall: { Location: { HasX: true, HasY: true } location } doubleTouch }
+                when float.IsFinite(location.X) && float.IsFinite(location.Y) => doubleTouch.ByTeam,
+            _ => (Team?)null,
+        };
+        if ((byTeam, referee.NextCommand) is not
+            ((Team.Blue, Referee.Types.Command.DirectFreeYellow) or (Team.Yellow, Referee.Types.Command.DirectFreeBlue)))
+            return null;
+
+        if (gameEvent.HasId && !string.IsNullOrWhiteSpace(gameEvent.Id))
+            return gameEvent.Id;
+        return gameEvent.HasCreatedTimestamp ? $"timestamp:{gameEvent.CreatedTimestamp}" : null;
     }
 
     private static bool PreservesOfficialPlacement(GameEvent gameEvent)

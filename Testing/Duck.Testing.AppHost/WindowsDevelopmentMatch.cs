@@ -84,7 +84,7 @@ internal sealed class WindowsDevelopmentMatch(
             var control = new RecordingGameControllerControlClient(
                 new GameControllerWebSocketControlClient(endpoint, ConnectAsync, startDiagnostics.RecordSendMilestone), startDiagnostics);
             var udp = CreateMatchUdp(stack, runner);
-            using var referee = new UdpRefereeCommandSource(udp, observeTouchLineOut: stack.WindowsMatchEngineId is not null);
+            using var referee = new UdpRefereeCommandSource(udp, observeOfficialPlacement: stack.WindowsMatchEngineId is not null);
             var recordedReferee = new RecordingRefereeCommandSource(referee, startDiagnostics);
             var gcState = new GameControllerStateClient(endpoint, ConnectAsync);
             var observation = new ComposeRefereeObservation(recordedReferee, gcState, yellowTeam, startDiagnostics.RecordMatchConsistentReferee);
@@ -191,7 +191,7 @@ internal sealed class WindowsDevelopmentMatch(
                 ? new WindowsOfficialOutPlacement(initial.Udp,
                     token => VerifyOfficialPlacementTargetAsync(imageEvidence, token),
                     token => gcState.ReadContinuationStateAsync(token), observation.WaitForNextAsync,
-                    SendOfficialPlacementAsync)
+                    SendOfficialPlacementAsync, stack.RunId, logger)
                 : null;
             termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, MaximumDuration, stoppingToken,
                 async (sample, token) =>
@@ -1255,14 +1255,16 @@ internal sealed class WindowsOfficialOutPlacement(
     Func<CancellationToken, Task<string>> verifyTarget,
     Func<CancellationToken, Task<GameControllerContinuationState?>> readCurrentState,
     Func<long, CancellationToken, Task<RefereeLifecycleObservation>> readLatestObservation,
-    Func<string, byte[], CancellationToken, Task> send)
+    Func<string, byte[], CancellationToken, Task> send,
+    string runId,
+    ILogger logger)
 {
     private readonly HashSet<string> dispatched = new(StringComparer.Ordinal);
 
     internal async Task ObserveAsync(RefereeLifecycleObservation observation, CancellationToken token)
     {
         var udp = observation.Udp;
-        if (udp.TouchLineOutEvent is not { } eventId || dispatched.Contains(eventId) ||
+        if (udp.OfficialPlacementEventId is not { } eventId || dispatched.Contains(eventId) ||
             udp.Stage is not (Referee.Types.Stage.NormalFirstHalf or Referee.Types.Stage.NormalSecondHalf) ||
             !OfficialBallPlacement.TryGetPlacementTeam(udp.Command, out var placementTeam) ||
             observation.ApiSnapshot is not { NextCommand: "DIRECT" } api ||
@@ -1297,7 +1299,7 @@ internal sealed class WindowsOfficialOutPlacement(
         if (latest.RequestSequence <= observation.RequestSequence ||
             udp.PacketTimestamp is not { } previousTimestamp || freshUdp.PacketTimestamp is not { } timestamp ||
             timestamp <= previousTimestamp ||
-            freshUdp.TouchLineOutEvent != eventId ||
+            freshUdp.OfficialPlacementEventId != eventId ||
             freshUdp.CommandCounter != udp.CommandCounter || freshUdp.Command != udp.Command ||
             freshUdp.Stage != udp.Stage || freshUdp.SourceIdentifier != udp.SourceIdentifier ||
             freshUdp.BlueTeamName != udp.BlueTeamName || freshUdp.YellowTeamName != udp.YellowTeamName ||
@@ -1311,8 +1313,21 @@ internal sealed class WindowsOfficialOutPlacement(
             return;
 
         token.ThrowIfCancellationRequested();
-        if (!refresh.IsCancellationRequested && dispatched.Add(eventId))
+        if (refresh.IsCancellationRequested || !dispatched.Add(eventId))
+            return;
+
+        var result = "local_send_not_confirmed";
+        try
+        {
             await send(transferId, OfficialBallPlacement.CreateBallPlacementCommand(x, y), token);
+            result = "local_send_completed";
+        }
+        finally
+        {
+            WindowsDevelopmentMatch.TryLog(() => logger.LogInformation(
+                "WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run={RunId} episode={Episode} counter={Counter} team={Team} result={Result}",
+                runId, eventId, freshUdp.CommandCounter, placementTeam, result));
+        }
     }
 }
 
