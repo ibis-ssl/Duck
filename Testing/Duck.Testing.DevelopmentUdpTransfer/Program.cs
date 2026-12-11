@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -52,11 +51,6 @@ if (probeEndpoint is not null)
     try
     {
         var datagram = await observer.ReceiveAsync(timeout.Token);
-        if (args is ["--observe", "referee"])
-        {
-            var receivedAt = (DateTimeOffset.UtcNow - DateTimeOffset.UnixEpoch).Ticks / 10;
-            Console.WriteLine(receivedAt.ToString(CultureInfo.InvariantCulture));
-        }
         Console.WriteLine(Convert.ToBase64String(datagram.Buffer));
         return 0;
     }

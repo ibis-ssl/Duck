@@ -104,9 +104,9 @@ internal sealed class WindowsDevelopmentMatch(
                 new GameControllerWebSocketControlClient(endpoint, ConnectAsync, startDiagnostics.RecordSendMilestone), startDiagnostics);
             var udp = CreateMatchUdp(stack, runner);
             using var referee = new UdpRefereeCommandSource(udp);
-            var recordedReferee = new RecordingRefereeCommandSource(referee, startDiagnostics, () => udp.RefereeClock);
+            var recordedReferee = new RecordingRefereeCommandSource(referee, startDiagnostics);
             var gcState = new GameControllerStateClient(endpoint, ConnectAsync);
-            var observation = new ComposeRefereeObservation(recordedReferee, gcState, yellowTeam);
+            var observation = new ComposeRefereeObservation(recordedReferee, gcState, yellowTeam, startDiagnostics.RecordMatchConsistentReferee);
             var driver = new RefereeDriverFixture(recordedReferee, control, observation);
             before = await WaitForVisionAsync(null, startup.Token);
             firstVision = await ReadLinuxVisionAsync(udp, startup.Token);
@@ -160,14 +160,14 @@ internal sealed class WindowsDevelopmentMatch(
                                 continue;
                             throw new InvalidOperationException("The initial kickoff ended before in-play clock progress was verified.");
                         }
-                        startDiagnostics.RecordClockSample(sample);
                         progress.Observe(sample);
+                        startDiagnostics.RecordClockSample(sample, progress.Evidence is not null);
                     }
-                    startDiagnostics.Finish("clock_verified", progress.Evidence is not null);
+                    startDiagnostics.Finish("clock_verified");
                 }
                 catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
                 {
-                    startDiagnostics.Finish("start_timeout", false);
+                    startDiagnostics.Finish("start_timeout");
                     using var diagnostics = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                     diagnostics.CancelAfter(TimeSpan.FromSeconds(3));
                     try
@@ -249,7 +249,7 @@ internal sealed class WindowsDevelopmentMatch(
         }
         finally
         {
-            startDiagnostics.Finish(outcome, progress.Evidence is not null);
+            startDiagnostics.Finish(outcome);
             if (penaltyStop is null && simulatorSetup is not null && postSetupVisionTask is null && postSetupVision is null)
                 (postSetupVisionTask, postSetupVision) = SchedulePostSetupVisionObservation(after,
                     simulatorSetup?.SendCompletedAtUtc);
@@ -779,15 +779,7 @@ internal sealed record WindowsMatchVisionObservationEvidence(
     DateTimeOffset? SimulatorSetupSendCompletedAtUtc, long? BaselineDecodedCount, long? ObservedDecodedCount,
     DateTimeOffset? LastReceivedAtUtc, string? RemoteEndpoint, string? ErrorType);
 internal sealed record WindowsMatchTimedControlState(GameControllerContinuationState? State, DateTimeOffset ObservedAtUtc);
-internal sealed record WindowsMatchTimedRefereeSnapshot(
-    RefereeCommandSnapshot Snapshot, DateTimeOffset ObservedAtUtc, WindowsMatchRefereeClockSample? Clock = null);
-
-internal sealed record WindowsMatchRefereeClockSample(long LinuxReceivedMicroseconds, long RequestStarted, long RequestCompleted)
-{
-    internal (double Lower, double Upper) BoundsAt(long instant, TimeProvider time) =>
-        (LinuxReceivedMicroseconds + time.GetElapsedTime(RequestCompleted, instant).TotalMicroseconds,
-         LinuxReceivedMicroseconds + time.GetElapsedTime(RequestStarted, instant).TotalMicroseconds);
-}
+internal sealed record WindowsMatchTimedRefereeSnapshot(RefereeCommandSnapshot Snapshot, DateTimeOffset ObservedAtUtc);
 
 internal sealed record WindowsMatchControlActionEvidence(
     string Action, DateTimeOffset SendStartedAtUtc, DateTimeOffset? SendCompletedAtUtc, string LocalSendOutcome,
@@ -797,11 +789,11 @@ internal sealed record WindowsMatchControlActionEvidence(
     WindowsMatchTimedRefereeSnapshot? LatestRefereeAfterSend = null,
     int Attempt = 0, string? CommandName = null, string? ForTeam = null,
     DateTimeOffset? InitialGcOutputAtUtc = null, DateTimeOffset? WireSendStartedAtUtc = null,
-    string GcResponse = "awaiting_initial_output", WindowsMatchTimedRefereeSnapshot? AppliedReferee = null);
+    string GcResponse = "awaiting_initial_output", WindowsMatchTimedRefereeSnapshot? MatchConsistentReferee = null);
 
 internal sealed record WindowsMatchKickoffSummary(
     string Outcome, string NormalStartSend, string GcResponse, string Udp, int? Attempt,
-    string? LastAction, string? LastActionSend, bool ClockVerified, string? LastPhase, long? LastClockMicroseconds);
+    string? LastAction, string? LastActionSend, bool ClockVerified, string? LastPhase, long? LastClockMicroseconds, DateTimeOffset? ClockVerifiedAtUtc);
 
 internal sealed class WindowsMatchStartDiagnostics(
     string runId = "", ILogger? logger = null, TimeProvider? timeProvider = null)
@@ -813,7 +805,7 @@ internal sealed class WindowsMatchStartDiagnostics(
     private WindowsMatchControlActionEvidence? actionAtDeadline;
     private bool beganAfterDeadline;
     private int attempt;
-    private long? wireSendStarted;
+    private DateTimeOffset? clockVerifiedAtUtc;
     private RefereeLifecycleObservation? lastClockSample;
     internal WindowsMatchKickoffSummary? Summary { get; private set; }
 
@@ -832,11 +824,16 @@ internal sealed class WindowsMatchStartDiagnostics(
     private WindowsMatchTimedRefereeSnapshot? latestReferee;
     private bool isFrozen;
 
-    internal void RecordClockSample(RefereeLifecycleObservation sample)
+    internal void RecordClockSample(RefereeLifecycleObservation sample, bool verified)
     {
         lock (gate)
         {
-            if (!isFrozen && WithinWindow)
+            if (isFrozen) return;
+            // A successful progression check has already been accepted by the match loop.
+            // Capture it here, independently of when the summary is emitted.
+            if (verified)
+                clockVerifiedAtUtc ??= time.GetUtcNow();
+            if (verified || WithinWindow)
                 lastClockSample = sample;
         }
     }
@@ -852,23 +849,33 @@ internal sealed class WindowsMatchStartDiagnostics(
         }
     }
 
-    internal void RecordReferee(RefereeCommandSnapshot snapshot, WindowsMatchRefereeClockSample? clock = null)
+    internal void RecordReferee(RefereeCommandSnapshot snapshot)
     {
         lock (gate)
         {
             if (isFrozen || !WithinWindow) return;
-            latestReferee = new(snapshot, time.GetUtcNow(), clock);
-            if (actions.Count == 0) return;
-            var action = actions[^1] with { LatestRefereeAfterSend = latestReferee };
-            if (action.AppliedReferee is null && action.SendCompletedAtUtc is not null &&
-                action.LatestRefereeBeforeSend is { } before &&
-                MatchesAction(action.Action, before.Snapshot, snapshot) &&
-                IssuedAfterWrite(before, latestReferee))
-            {
-                action = action with { AppliedReferee = latestReferee };
-                Emit("WINDOWS_MATCH_KICKOFF_UDP", action, latestReferee.ObservedAtUtc, "applied");
-            }
+            latestReferee = new(snapshot, time.GetUtcNow());
+            if (actions.Count > 0)
+                actions[^1] = actions[^1] with { LatestRefereeAfterSend = latestReferee };
+        }
+    }
+
+    internal void RecordMatchConsistentReferee(RefereeCommandSnapshot snapshot, GameControllerMatchSnapshot target)
+    {
+        lock (gate)
+        {
+            if (isFrozen || !WithinWindow || actions.Count == 0) return;
+            var action = actions[^1];
+            if (action.MatchConsistentReferee is not null || action.SendCompletedAtUtc is null ||
+                action.LatestRefereeBeforeSend is not { } before ||
+                snapshot.BlueTeamName != target.BlueTeamName || snapshot.YellowTeamName != target.YellowTeamName ||
+                !MatchesAction(action.Action, before.Snapshot, snapshot))
+                return;
+
+            var observed = new WindowsMatchTimedRefereeSnapshot(snapshot, time.GetUtcNow());
+            action = action with { MatchConsistentReferee = observed };
             actions[^1] = action;
+            Emit("WINDOWS_MATCH_KICKOFF_UDP", action, observed.ObservedAtUtc, "match_consistent_packet_observed");
         }
     }
 
@@ -879,7 +886,6 @@ internal sealed class WindowsMatchStartDiagnostics(
             if (isFrozen) return false;
             beganAfterDeadline = !WithinWindow;
             actionAtDeadline = null;
-            wireSendStarted = null;
             inFlight = new(action.ToString(), time.GetUtcNow(), null, "send_in_progress",
                 "acknowledgement_not_provided_by_control_send", latestController, latestReferee, null,
                 Attempt: ++attempt, CommandName: GameControllerWebSocketControlClient.GetContinueActionName(action),
@@ -897,8 +903,6 @@ internal sealed class WindowsMatchStartDiagnostics(
             if (window is { } budget && time.GetElapsedTime(windowStarted, instant) >= budget)
                 actionAtDeadline ??= AtDeadline(inFlight);
             var now = time.GetUtcNow();
-            if (milestone == GameControllerSendMilestone.SendStarted)
-                wireSendStarted = instant;
             inFlight = milestone switch
             {
                 GameControllerSendMilestone.InitialOutputReceived =>
@@ -966,7 +970,7 @@ internal sealed class WindowsMatchStartDiagnostics(
         GcResponse = action.InitialGcOutputAtUtc is null ? "initial_output_timeout" : action.GcResponse,
     };
 
-    internal void Finish(string outcome, bool clockVerified)
+    internal void Finish(string outcome)
     {
         lock (gate)
         {
@@ -976,12 +980,13 @@ internal sealed class WindowsMatchStartDiagnostics(
             var lastAction = actions.LastOrDefault();
             Summary = new(outcome, normalStart?.LocalSendOutcome ?? "not_sent",
                 normalStart?.GcResponse ?? "not_requested",
-                normalStart?.AppliedReferee is null ? "not_observed" : "applied",
-                normalStart?.Attempt, lastAction?.CommandName, lastAction?.LocalSendOutcome, clockVerified && WithinWindow,
-                lastClockSample?.ApiPhase, lastClockSample?.Udp.StageTimeLeftMicroseconds);
+                normalStart?.MatchConsistentReferee is not null ? "match_consistent_packet_observed" :
+                    normalStart?.LatestRefereeAfterSend is not null ? "unverified_packet_observed" : "not_observed",
+                normalStart?.Attempt, lastAction?.CommandName, lastAction?.LocalSendOutcome, clockVerifiedAtUtc is not null,
+                lastClockSample?.ApiPhase, lastClockSample?.Udp.StageTimeLeftMicroseconds, clockVerifiedAtUtc);
             if (logger is not null)
                 WindowsDevelopmentMatch.TryLog(() => logger.LogInformation(
-                    "WINDOWS_MATCH_KICKOFF_SUMMARY run={RunId} outcome={Outcome} command=NORMAL_START attempt={Attempt} send={Send} gc={GcResponse} udp={Udp} last={LastAction}/{LastSend} clock_verified={ClockVerified} phase={Phase} clock_us={ClockUs}",
+                    "WINDOWS_MATCH_KICKOFF_SUMMARY run={RunId} outcome={Outcome} command=NORMAL_START attempt={Attempt} send={Send} gc={GcResponse} udp={Udp} effect=unconfirmed last={LastAction}/{LastSend} clock_verified={ClockVerified} phase={Phase} clock_us={ClockUs}",
                     runId, Summary.Outcome, Summary.Attempt, Summary.NormalStartSend, Summary.GcResponse,
                     Summary.Udp, Summary.LastAction, Summary.LastActionSend, Summary.ClockVerified,
                     Summary.LastPhase, Summary.LastClockMicroseconds));
@@ -992,30 +997,13 @@ internal sealed class WindowsMatchStartDiagnostics(
     {
         if (logger is null) return;
         var before = action.LatestRefereeBeforeSend?.Snapshot;
-        var applied = action.AppliedReferee?.Snapshot;
+        var observed = action.MatchConsistentReferee?.Snapshot;
         WindowsDevelopmentMatch.TryLog(() => logger.LogInformation(
-            "{Event} run={RunId} attempt={Attempt} command={Command} utc={At:O} status={Status} gc={GcResponse} ack={Ack} for_team={Team} next_team={NextTeam} yellow={Yellow} blue={Blue} source={Source} before_counter={BeforeCounter} applied_counter={AppliedCounter} issued_us={IssuedUs} error={Error}",
+            "{Event} run={RunId} attempt={Attempt} command={Command} utc={At:O} status={Status} gc={GcResponse} ack={Ack} for_team={Team} next_team={NextTeam} yellow={Yellow} blue={Blue} source={Source} before_counter={BeforeCounter} observed_counter={ObservedCounter} issued_us={IssuedUs} error={Error}",
             name, runId, action.Attempt, action.CommandName, at, status, action.GcResponse,
             action.Acknowledgement, action.ForTeam, action.LatestControllerStateBeforeSend?.State?.NextCommandForTeam,
             before?.YellowTeamName, before?.BlueTeamName, before?.SourceIdentifier, before?.CommandCounter,
-            applied?.CommandCounter, applied?.CommandTimestamp, action.ErrorType));
-    }
-
-    private bool IssuedAfterWrite(WindowsMatchTimedRefereeSnapshot before, WindowsMatchTimedRefereeSnapshot after)
-    {
-        if (wireSendStarted is not { } started || before.Clock is not { } earlier || after.Clock is not { } later ||
-            before.Snapshot.PacketTimestamp is not { } previousPacketTime ||
-            previousPacketTime > (ulong)earlier.LinuxReceivedMicroseconds ||
-            after.Snapshot.CommandTimestamp is not { } issued || issued == 0 ||
-            after.Snapshot.PacketTimestamp is not { } packetTime || packetTime > (ulong)later.LinuxReceivedMicroseconds)
-            return false;
-
-        var beforeBounds = earlier.BoundsAt(started, time);
-        var afterBounds = later.BoundsAt(started, time);
-        var lower = Math.Max(beforeBounds.Lower, afterBounds.Lower);
-        var upper = Math.Min(beforeBounds.Upper, afterBounds.Upper);
-        // Conflicting samples may indicate a Linux wall-clock adjustment. Leave these observations unconfirmed.
-        return lower <= upper && issued > Math.Ceiling(upper) && issued <= packetTime;
+            observed?.CommandCounter, observed?.CommandTimestamp, action.ErrorType));
     }
 
     private static bool MatchesAction(string action, RefereeCommandSnapshot before, RefereeCommandSnapshot after) =>
@@ -1023,7 +1011,7 @@ internal sealed class WindowsMatchStartDiagnostics(
         Known(before.BlueTeamName) && after.BlueTeamName == before.BlueTeamName &&
         Known(before.SourceIdentifier) && after.SourceIdentifier == before.SourceIdentifier &&
         before.PacketTimestamp is { } baseline && after.PacketTimestamp is { } timestamp && timestamp > baseline &&
-        after.CommandTimestamp > baseline &&
+        after.CommandTimestamp is { } issued && issued > baseline && issued <= timestamp &&
         after.CommandCounter == unchecked(before.CommandCounter + 1) &&
         action switch
         {
@@ -1090,28 +1078,24 @@ internal sealed class RecordingGameControllerControlClient(
 }
 
 internal sealed class RecordingRefereeCommandSource(
-    IRefereeCommandSource inner, WindowsMatchStartDiagnostics diagnostics,
-    Func<WindowsMatchRefereeClockSample?>? refereeClock = null) : IRefereeCommandSource
+    IRefereeCommandSource inner, WindowsMatchStartDiagnostics diagnostics) : IRefereeCommandSource
 {
     public async ValueTask<RefereeCommandSnapshot> WaitForChangeAsync(uint? previousCommandCounter,
         CancellationToken cancellationToken)
     {
         var snapshot = await inner.WaitForChangeAsync(previousCommandCounter, cancellationToken);
-        diagnostics.RecordReferee(snapshot, refereeClock?.Invoke());
+        diagnostics.RecordReferee(snapshot);
         return snapshot;
     }
 }
 
-internal sealed class ComposeMatchUdp(
-    Func<CancellationToken, string[], Task<string>> compose, TimeProvider? timeProvider = null)
+internal sealed class ComposeMatchUdp(Func<CancellationToken, string[], Task<string>> compose)
     : IRefereePacketReceiver
 {
     private static readonly string[] TransferExecutable =
         ["exec", "-T", "development-udp-transfer", "dotnet", "/app/Duck.Testing.DevelopmentUdpTransfer.dll"];
 
     private bool secondHalfSetup;
-    private readonly TimeProvider time = timeProvider ?? TimeProvider.System;
-    internal WindowsMatchRefereeClockSample? RefereeClock { get; private set; }
 
     internal async Task PrepareSecondHalfAsync(RefereeCommandSnapshot sample, CancellationToken token)
     {
@@ -1125,17 +1109,8 @@ internal sealed class ComposeMatchUdp(
         }
     }
 
-    public async ValueTask<ReadOnlyMemory<byte>> ReceiveAsync(CancellationToken cancellationToken)
-    {
-        var requestedAt = time.GetTimestamp();
-        var output = await compose(cancellationToken, [.. TransferExecutable, "--observe", "referee"]);
-        var completedAt = time.GetTimestamp();
-        var newline = output.IndexOf('\n');
-        RefereeClock = newline >= 0 && long.TryParse(output.AsSpan(0, newline), NumberStyles.Integer,
-            CultureInfo.InvariantCulture, out var linuxReceivedAt) && linuxReceivedAt > 0
-            ? new(linuxReceivedAt, requestedAt, completedAt) : null;
-        return Convert.FromBase64String(newline >= 0 ? output[(newline + 1)..] : output);
-    }
+    public async ValueTask<ReadOnlyMemory<byte>> ReceiveAsync(CancellationToken cancellationToken) =>
+        await ObserveAsync("referee", cancellationToken);
 
     internal async Task<byte[]> ObserveAsync(string stream, CancellationToken token) =>
         Convert.FromBase64String(await compose(token, [.. TransferExecutable, "--observe", stream]));
@@ -1148,7 +1123,8 @@ internal sealed class ComposeMatchUdp(
 internal sealed class ComposeRefereeObservation(
     IRefereeCommandSource referee,
     GameControllerStateClient api,
-    string yellowTeam) : IRefereeLifecycleObservationSource
+    string yellowTeam,
+    Action<RefereeCommandSnapshot, GameControllerMatchSnapshot>? observeMatch = null) : IRefereeLifecycleObservationSource
 {
     private long sequence;
     private ulong? previousPacketTimestamp;
@@ -1166,6 +1142,7 @@ internal sealed class ComposeRefereeObservation(
                 stage == udp.Stage && GameControllerStateMapping.MatchesUdpCommand(state, udp) &&
                 state.BlueScore == udp.BlueScore && state.YellowScore == udp.YellowScore)
             {
+                observeMatch?.Invoke(udp, state);
                 previousPacketTimestamp = timestamp;
                 sequence = checked(Math.Max(sequence, previousRequestSequence) + 1);
                 return new(sequence, udp, state.Command.ToString(), state.Phase.ToString(), state.Stage,

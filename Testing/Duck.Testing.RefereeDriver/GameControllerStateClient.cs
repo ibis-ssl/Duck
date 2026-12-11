@@ -276,7 +276,9 @@ public sealed record GameControllerMatchSnapshot(
     float? PlacementY = null,
     string? CommandForTeam = null,
     string? PhaseForTeam = null,
-    bool? BlueTeamOnPositiveHalf = null);
+    bool? BlueTeamOnPositiveHalf = null,
+    string? BlueTeamName = null,
+    string? YellowTeamName = null);
 
 /// <summary>一回の状態読取に明示注入する有限窓と、完成message全体のbyte上限。</summary>
 internal sealed record GameControllerStateReadOptions
