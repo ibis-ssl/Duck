@@ -461,6 +461,53 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(expected, progress.Evidence is not null);
     }
 
+    [Theory]
+    [InlineData("fresh_decrease", true)]
+    [InlineData("no_initial_clock", false)]
+    [InlineData("older_packet", false)]
+    [InlineData("same_packet", false)]
+    [InlineData("same_clock", false)]
+    [InlineData("new_command", false)]
+    [InlineData("new_half", false)]
+    public void VerifiedInitialRunningSeedsClockProgressBeforeImmediateOut(string scenario, bool expected)
+    {
+        var diagnostics = new WindowsMatchStartDiagnostics();
+        var progress = new RefereeMatchProgress();
+        var running = WindowsRunningSample(200, 2, 45, Referee.Types.Command.NormalStart);
+        if (scenario == "no_initial_clock")
+            running = running with { ApiStageTimeLeft = null, ApiSnapshot = running.ApiSnapshot! with { StageTimeLeft = null } };
+
+        progress.RecordInitialRunning(running);
+        Assert.Null(progress.Evidence);
+
+        var packet = scenario switch { "older_packet" => 199ul, "same_packet" => 200ul, _ => 210ul };
+        var later = scenario == "new_command"
+            ? WindowsRunningSample(packet, 3, 44, Referee.Types.Command.DirectFreeBlue)
+            : WindowsRunningSample(packet, 2, scenario == "same_clock" ? 45 : 44, Referee.Types.Command.NormalStart);
+        if (scenario == "new_half")
+            later = later with
+            {
+                Udp = later.Udp with { Stage = Referee.Types.Stage.NormalSecondHalf },
+                ApiStage = "NORMAL_SECOND_HALF",
+                ApiSnapshot = later.ApiSnapshot! with { Stage = "NORMAL_SECOND_HALF" },
+            };
+
+        Assert.Equal(expected, WindowsDevelopmentMatch.ObserveContinuedClock(running.Udp, progress, later, diagnostics));
+        var evidence = progress.Evidence;
+        var stop = WindowsRunningSample(220, 4, 44, Referee.Types.Command.Stop);
+        Assert.False(WindowsDevelopmentMatch.ObserveContinuedClock(running.Udp, progress, stop, diagnostics));
+        Assert.Same(evidence, progress.Evidence);
+        if (expected)
+        {
+            Assert.Equal(200ul, evidence!.First.PacketTimestamp);
+            Assert.Equal(210ul, evidence.Later.PacketTimestamp);
+        }
+        else
+        {
+            Assert.Null(evidence);
+        }
+    }
+
     internal static RefereeLifecycleObservation WindowsRunningSample(ulong packet, uint counter, int seconds,
         Referee.Types.Command command)
     {

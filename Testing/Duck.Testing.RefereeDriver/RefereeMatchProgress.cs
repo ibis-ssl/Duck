@@ -32,6 +32,16 @@ internal sealed class RefereeMatchProgress
         }
     }
 
+    internal void RecordInitialRunning(RefereeLifecycleObservation verifiedRunning)
+    {
+        if (InitialKickoff is not null)
+            return;
+
+        RecordInitialKickoff(verifiedRunning.Udp);
+        if (InitialKickoff is not null)
+            Observe(verifiedRunning);
+    }
+
     // Windows calls this during its initial kickoff window before enabling auto-continue.
     internal void Observe(RefereeLifecycleObservation observation) => Observe(observation, kickoff: null);
 

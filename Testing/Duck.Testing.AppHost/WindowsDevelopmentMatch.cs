@@ -143,7 +143,7 @@ internal sealed class WindowsDevelopmentMatch(
                             startDiagnostics, stoppingToken);
                         kickoff = running.Udp;
                         matchDeadline = new(TimeProvider.System, TimeProvider.System.GetTimestamp(), MaximumDuration);
-                        progress.RecordInitialKickoff(kickoff);
+                        progress.RecordInitialRunning(running);
                         logger.LogInformation("WINDOWS_MATCH_RUNNING_VERIFIED run={RunId} counter={Counter} packet_us={Packet}",
                             stack.RunId, kickoff.CommandCounter, kickoff.PacketTimestamp);
                     }
