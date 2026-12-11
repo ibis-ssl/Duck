@@ -226,6 +226,53 @@ public sealed class WindowsDevelopmentMatchTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InitialClockUsesItsOwnDeadlineAfterObservedNormalStart(bool clockAdvances)
+    {
+        // Offsets from 11:28:09 UTC in FA780's integrated run. NORMAL_START was sent at
+        // 7.223 s, the referee counter reached 2 at 8.911 s and RUNNING came at 10.227 s.
+        var time = new KickoffTestClock { Microseconds = 8_911_000 };
+        var logger = new RecordingLogger<WindowsDevelopmentMatch>();
+        var diagnostics = new WindowsMatchStartDiagnostics("fa780-kickoff", logger, timeProvider: time);
+        var progress = new RefereeMatchProgress();
+        var kickoff = Sample(2, 45).Udp with { CommandCounter = 2 };
+        var frames = new Queue<(long At, RefereeLifecycleObservation Observation)>(
+        [
+            (9_831_000, Sample(3, 45, "Kickoff")),
+            (10_227_000, Sample(4, 45)),
+            (11_000_000, Sample(5, clockAdvances ? 44 : 45)),
+            (18_911_000, Sample(6, 43)), // Even a decreasing clock cannot pass at the deadline.
+        ]);
+        Task<RefereeLifecycleObservation> Read(long cursor, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var (at, observation) = frames.Dequeue();
+            Assert.True(observation.RequestSequence > cursor);
+            time.Microseconds = at;
+            return Task.FromResult(observation with { Udp = observation.Udp with { CommandCounter = 2 } });
+        }
+        Task Verify() => WindowsDevelopmentMatch.WaitForInitialClockAsync(
+            kickoff, progress, Read, diagnostics, CancellationToken.None, separateClockDeadline: true, timeProvider: time);
+
+        if (clockAdvances)
+        {
+            await Verify();
+            Assert.NotNull(progress.Evidence);
+            Assert.Equal(11_000_000, time.Microseconds);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<WindowsDevelopmentMatch.InitialKickoffDeadlineException>(Verify);
+            Assert.Null(progress.Evidence);
+        }
+
+        diagnostics.Finish(clockAdvances ? "clock_verified" : "start_timeout");
+        Assert.Equal(clockAdvances ? "within_deadline" : "after_deadline", diagnostics.Summary!.ClockCheckWindow);
+        Assert.Equal(clockAdvances, diagnostics.Summary.ClockVerified);
+    }
+
     [Fact]
     public void ProgressRequiresRunningAndALaterFreshRefereePacketWithALowerClock()
     {

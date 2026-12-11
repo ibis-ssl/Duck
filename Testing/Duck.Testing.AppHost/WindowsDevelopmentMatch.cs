@@ -119,29 +119,36 @@ internal sealed class WindowsDevelopmentMatch(
             await WaitForFirstKickoffOfferAsync(control, initial.Udp.NextCommand, startup.Token);
             logger.LogInformation("Windows match transport passed; starting the initial kickoff.");
 
-            stage = "start";
+            var separateClockDeadline = stack.WindowsMatchEngineId is not null;
+            stage = separateClockDeadline ? "confirm_kickoff" : "start";
             using (var start = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken))
             {
+                var confirmationBegan = TimeProvider.System.GetTimestamp();
                 startDiagnostics.StartWindow(StartTimeout);
                 start.CancelAfter(StartTimeout);
                 try
                 {
+                    if (separateClockDeadline)
+                        TryLog(() => logger.LogInformation("WINDOWS_MATCH_KICKOFF_DEADLINE run={RunId} stage=confirm_kickoff basis=first_kickoff_offer budget_seconds={Budget}",
+                            stack.RunId, StartTimeout.TotalSeconds));
                     kickoff = await driver.DriveToActiveAsync(start.Token);
-                    var cursor = 0L;
-                    while (progress.Evidence is null)
-                    {
-                        var sample = await observation.WaitForNextAsync(cursor, start.Token);
-                        cursor = sample.RequestSequence;
-                        if (sample.Udp.CommandCounter != kickoff.CommandCounter)
-                            throw new InvalidOperationException("The initial kickoff ended before in-play clock progress was verified.");
-                        progress.Observe(sample);
-                        startDiagnostics.RecordClockSample(sample, progress.Evidence is not null);
-                    }
+                    start.Token.ThrowIfCancellationRequested();
+                    if (separateClockDeadline && TimeProvider.System.GetElapsedTime(confirmationBegan) >= StartTimeout)
+                        throw new InitialKickoffDeadlineException();
+                    stage = "start";
+                    await WaitForInitialClockAsync(kickoff, progress, observation.WaitForNextAsync, startDiagnostics,
+                        separateClockDeadline ? stoppingToken : start.Token, separateClockDeadline);
                     startDiagnostics.Finish("clock_verified");
                 }
-                catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
+                catch (Exception exception) when (!stoppingToken.IsCancellationRequested &&
+                    exception is OperationCanceledException or InitialKickoffDeadlineException)
                 {
-                    startDiagnostics.Finish("start_timeout");
+                    var confirmationTimeout = stage == "confirm_kickoff";
+                    startDiagnostics.Finish(confirmationTimeout ? "kickoff_confirmation_timeout" : "start_timeout");
+                    if (separateClockDeadline)
+                        TryLog(() => logger.LogWarning("WINDOWS_MATCH_KICKOFF_TIMEOUT run={RunId} stage={Stage} basis={Basis} budget_seconds={Budget}",
+                            stack.RunId, stage, confirmationTimeout ? "first_kickoff_offer" : "referee_normal_start",
+                            StartTimeout.TotalSeconds));
                     using var diagnostics = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                     diagnostics.CancelAfter(TimeSpan.FromSeconds(3));
                     try
@@ -159,7 +166,11 @@ internal sealed class WindowsDevelopmentMatch(
                             "WINDOWS_MATCH_KICKOFF_POST_DEADLINE run={RunId} gc={Response} command={Command} phase={Phase}",
                             stack.RunId, postDeadlineControllerRead, continuationAtFailure?.Command, continuationAtFailure?.Phase));
                     }
-                    throw new TimeoutException("Initial kickoff did not reach RUNNING with a decreasing stage clock within ten seconds.");
+                    throw new TimeoutException(confirmationTimeout
+                        ? "Initial kickoff did not reach a verified referee NORMAL_START within ten seconds of the kickoff offer."
+                        : separateClockDeadline
+                            ? "The match did not reach RUNNING with a decreasing stage clock within ten seconds of observing referee NORMAL_START."
+                            : "Initial kickoff did not reach RUNNING with a decreasing stage clock within ten seconds.", exception);
                 }
                 finally
                 {
@@ -202,6 +213,8 @@ internal sealed class WindowsDevelopmentMatch(
             failure = exception.Message;
             outcome = stage switch
             {
+                "confirm_kickoff" when exception is TimeoutException => "kickoff_confirmation_timeout",
+                "confirm_kickoff" => "kickoff_confirmation_failed",
                 "start" when exception is TimeoutException => "start_timeout",
                 "start" => "start_failed",
                 "prepare_kickoff" => "kickoff_preparation_failed",
@@ -235,6 +248,43 @@ internal sealed class WindowsDevelopmentMatch(
                 logger,
                 AppHostTerminationState.MarkFailed,
                 lifetime.StopApplication);
+        }
+    }
+
+    internal sealed class InitialKickoffDeadlineException : TimeoutException;
+
+    internal static async Task WaitForInitialClockAsync(
+        RefereeCommandSnapshot kickoff, RefereeMatchProgress progress,
+        Func<long, CancellationToken, Task<RefereeLifecycleObservation>> waitForNext,
+        WindowsMatchStartDiagnostics diagnostics, CancellationToken cancellationToken,
+        bool separateClockDeadline, TimeProvider? timeProvider = null)
+    {
+        var time = timeProvider ?? TimeProvider.System;
+        var began = time.GetTimestamp();
+        using var deadline = separateClockDeadline ? new CancellationTokenSource(StartTimeout, time) : null;
+        using var linked = deadline is null ? null :
+            CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        var token = linked?.Token ?? cancellationToken;
+        if (separateClockDeadline)
+            diagnostics.StartClockWindow(StartTimeout, kickoff);
+
+        var cursor = 0L;
+        while (progress.Evidence is null)
+        {
+            token.ThrowIfCancellationRequested();
+            var sample = await waitForNext(cursor, token);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (deadline is not null && time.GetElapsedTime(began) >= StartTimeout)
+            {
+                diagnostics.RecordClockSample(sample, verified: false);
+                throw new InitialKickoffDeadlineException();
+            }
+            token.ThrowIfCancellationRequested();
+            cursor = sample.RequestSequence;
+            if (sample.Udp.CommandCounter != kickoff.CommandCounter)
+                throw new InvalidOperationException("The initial kickoff ended before in-play clock progress was verified.");
+            progress.Observe(sample);
+            diagnostics.RecordClockSample(sample, progress.Evidence is not null);
         }
     }
 
@@ -812,6 +862,7 @@ internal sealed class WindowsMatchStartDiagnostics(
     private readonly TimeProvider time = timeProvider ?? TimeProvider.System;
     private TimeSpan? window;
     private long windowStarted;
+    private (long Started, TimeSpan Budget)? clockDeadline;
     private WindowsMatchControlActionEvidence? inFlight;
     private WindowsMatchControlActionEvidence? actionAtDeadline;
     private bool beganAfterDeadline;
@@ -826,6 +877,15 @@ internal sealed class WindowsMatchStartDiagnostics(
     {
         windowStarted = time.GetTimestamp();
         window = budget;
+    }
+
+    internal void StartClockWindow(TimeSpan budget, RefereeCommandSnapshot kickoff)
+    {
+        clockDeadline = (time.GetTimestamp(), budget);
+        if (logger is not null)
+            WindowsDevelopmentMatch.TryLog(() => logger.LogInformation(
+                "WINDOWS_MATCH_KICKOFF_DEADLINE run={RunId} stage=start basis=referee_normal_start counter={Counter} packet_us={Packet} budget_seconds={Budget}",
+                runId, kickoff.CommandCounter, kickoff.PacketTimestamp, budget.TotalSeconds));
     }
 
     private bool WithinWindow => IsWithinWindow(time.GetTimestamp());
@@ -848,7 +908,10 @@ internal sealed class WindowsMatchStartDiagnostics(
             if (isFrozen) return;
             lastClockSample = sample;
             lastClockCheckAtUtc = observedAtUtc;
-            clockCheckWindow = IsWithinWindow(instant) ? "within_deadline" : "after_deadline";
+            var withinClockDeadline = clockDeadline is { } deadline
+                ? time.GetElapsedTime(deadline.Started, instant) < deadline.Budget
+                : IsWithinWindow(instant);
+            clockCheckWindow = withinClockDeadline ? "within_deadline" : "after_deadline";
             if (verified)
                 clockVerifiedAtUtc ??= observedAtUtc;
         }
