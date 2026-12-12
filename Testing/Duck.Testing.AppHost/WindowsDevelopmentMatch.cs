@@ -1598,11 +1598,27 @@ internal sealed class WindowsOfficialOutPlacement(
         OfficialBallPlacement.TryGetPlacementTeam(udp.Command, out var placementTeam);
         var eventId = FormattableString.Invariant($"placement-{udp.Stage}-{udp.CommandCounter}-{placementTeam}-{udp.DesignatedPositionX:R}-{udp.DesignatedPositionY:R}-{episodeSequence}");
         string transferId;
-        try { transferId = await verifyTarget(token); }
-        catch (Exception exception) when (exception is InvalidOperationException or IOException or JsonException)
+        var ownershipBudget = TimeSpan.FromSeconds(3);
+        var ownershipDeadline = new RefereeMatchDeadline(clock, clock.GetTimestamp(), ownershipBudget);
+        using (var timer = new CancellationTokenSource(ownershipBudget, clock))
+        using (var ownership = CancellationTokenSource.CreateLinkedTokenSource(token, timer.Token))
         {
-            Report("ownership_unverified");
-            return;
+            try
+            {
+                transferId = await verifyTarget(ownership.Token);
+            }
+            catch (OperationCanceledException) when (timer.IsCancellationRequested && !token.IsCancellationRequested)
+            {
+                Report("ownership_timeout");
+                return;
+            }
+
+            token.ThrowIfCancellationRequested();
+            if (timer.IsCancellationRequested || ownershipDeadline.Remaining <= TimeSpan.Zero)
+            {
+                Report("ownership_timeout");
+                return;
+            }
         }
 
         var deadline = new RefereeMatchDeadline(clock, clock.GetTimestamp(), TimeSpan.FromSeconds(3));

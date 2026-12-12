@@ -19,6 +19,8 @@ public sealed class WindowsDevelopmentMatchTests
 {
     [Theory]
     [InlineData("official", true)]
+    [InlineData("ownership_timeout", false)]
+    [InlineData("ownership_mismatch", false)]
     [InlineData("dribbled_too_far", true)]
     [InlineData("disabled", false)]
     [InlineData("placement_supersedes_goal", true)]
@@ -182,10 +184,18 @@ public sealed class WindowsDevelopmentMatchTests
         var sample = new RefereeLifecycleObservation(1, udp, "BallPlacement", "BallPlacement", half, null, api);
         var latest = sample with { RequestSequence = 2, Udp = udp with { PacketTimestamp = 215 } };
         var verified = false;
+        var ownershipClock = new KickoffDeadlineTestClock();
         var placement = new WindowsOfficialOutPlacement(initial,
-            _ =>
+            ownershipToken =>
             {
                 verified = true;
+                if (scenario == "ownership_mismatch")
+                    throw new InvalidOperationException("The owned simulator identity changed.");
+                if (scenario == "ownership_timeout")
+                {
+                    ownershipClock.FireDeadline(TimeSpan.FromSeconds(3));
+                    ownershipToken.ThrowIfCancellationRequested();
+                }
                 if (scenario == "resumed_during_ownership_check")
                 {
                     current = current with { Command = "Direct", Phase = "Running" };
@@ -223,7 +233,14 @@ public sealed class WindowsDevelopmentMatchTests
                     });
                 return Task.FromResult(new SimulatorControlSendEvidence(
                     "local_send_completed", sendStartedAtUtc, sendReturnedAtUtc, payload.Length, null));
-            }, "run-test", logger, archiveEvidence, enabled: scenario != "disabled");
+            }, "run-test", logger, archiveEvidence, enabled: scenario != "disabled", timeProvider: ownershipClock);
+        if (scenario == "ownership_mismatch")
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => placement.ObserveAsync(sample, CancellationToken.None));
+            Assert.Contains("identity changed", error.Message);
+            Assert.Empty(sent);
+            return;
+        }
         if (sendFails)
             await Assert.ThrowsAsync<SocketException>(() => placement.ObserveAsync(sample, CancellationToken.None));
         else if (dockerExecFails)
@@ -248,6 +265,8 @@ public sealed class WindowsDevelopmentMatchTests
         }
 
         if (scenario == "disabled") Assert.False(verified);
+        if (scenario == "ownership_timeout")
+            Assert.Contains(logger.Entries, line => line.Contains("reason=ownership_timeout", StringComparison.Ordinal));
         if (!expected)
         {
             Assert.Empty(sent);
