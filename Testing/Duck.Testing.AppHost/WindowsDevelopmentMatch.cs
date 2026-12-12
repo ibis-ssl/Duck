@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using System.Globalization;
 using System.Net;
 using System.Net.WebSockets;
@@ -722,6 +723,11 @@ internal sealed class WindowsDevelopmentMatch(
                 return new(tracker.SourceName, tracker.Uuid, frame.FrameNumber, frame.Timestamp);
         }
     }
+
+    internal static (bool Goal, bool Official) ReadPlacementSettings(
+        Microsoft.Extensions.Configuration.IConfiguration configuration, bool standardWindowsMatch) =>
+        (standardWindowsMatch && configuration.GetValue("Testing:WindowsMatch:GoalCenterPlacement", true),
+            !standardWindowsMatch || configuration.GetValue("Testing:WindowsMatch:OfficialBallPlacement", true));
 
     internal static async Task ObserveMatchPlacementsAsync(RefereeLifecycleObservation sample,
         WindowsOfficialOutPlacement? officialPlacement, bool goalCenterEnabled,

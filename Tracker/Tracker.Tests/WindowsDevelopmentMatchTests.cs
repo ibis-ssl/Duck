@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
@@ -17,6 +18,46 @@ namespace Tracker.Tests;
 
 public sealed class WindowsDevelopmentMatchTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task MatchPlacementConfigurationGatesBothDispatchPaths(bool goal, bool official)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Testing:WindowsMatch:GoalCenterPlacement"] = goal.ToString(),
+            ["Testing:WindowsMatch:OfficialBallPlacement"] = official.ToString(),
+        }).Build();
+        var modes = WindowsDevelopmentMatch.ReadPlacementSettings(configuration, true);
+        var udp = new RefereeCommandSnapshot(Referee.Types.Command.BallPlacementYellow, 3,
+            "Crane", Referee.Types.Stage.NormalFirstHalf, 200, BlueTeamName: "TIGERs", SourceIdentifier: "gc",
+            NextCommand: Referee.Types.Command.DirectFreeYellow, DesignatedPositionX: 1000, DesignatedPositionY: 2000) { OfficialPlacementEventId = "out-1" };
+        const string half = "NORMAL_FIRST_HALF";
+        var api = new GameControllerMatchSnapshot(GameControllerCommandKind.BallPlacement, GameControllerMatchPhase.BallPlacement,
+            Stage: half, NextCommand: "DIRECT", NextCommandForTeam: "YELLOW", BlueScore: 0, YellowScore: 0,
+            PlacementX: 1, PlacementY: 2, CommandForTeam: "YELLOW", PhaseForTeam: "YELLOW",
+            BlueTeamName: "TIGERs", YellowTeamName: "Crane");
+        var sample = new RefereeLifecycleObservation(1, udp, "BallPlacement", "BallPlacement", half, null, api);
+        var current = new GameControllerContinuationState("BallPlacement", "BallPlacement", half, null, [],
+            "DIRECT", "YELLOW", 0, 0, 1, 2);
+        var officialSends = 0;
+        var goalDispatchCalls = 0;
+        var placement = new WindowsOfficialOutPlacement(udp, _ => Task.FromResult("transfer"),
+            _ => Task.FromResult<GameControllerContinuationState?>(current),
+            (_, _) => Task.FromResult(sample with { RequestSequence = 2, Udp = udp with { PacketTimestamp = 201 } }),
+            (_, bytes, _) =>
+            {
+                officialSends++;
+                return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed", null, null, bytes.Length, null));
+            }, "run-test", new RecordingLogger<WindowsOfficialOutPlacement>(), new WindowsMatchMcapArchiveEvidence());
+        await WindowsDevelopmentMatch.ObserveMatchPlacementsAsync(sample, modes.Official ? placement : null,
+            modes.Goal, (_, _) => { goalDispatchCalls++; return Task.CompletedTask; }, CancellationToken.None);
+        Assert.Equal(official ? 1 : 0, officialSends);
+        Assert.Equal(goal ? 1 : 0, goalDispatchCalls);
+    }
+
     [Theory]
     [InlineData("official", true)]
     [InlineData("goal_center_disabled_without_vision", true)]
@@ -51,6 +92,9 @@ public sealed class WindowsDevelopmentMatchTests
     [InlineData("resumed_before_final_observation", false)]
     [InlineData("new_episode_during_ownership_check", false)]
     [InlineData("no_new_udp_packet", false)]
+    [InlineData("post_game_with_placement", false)]
+    [InlineData("same_counter_target_changed", false)]
+    [InlineData("half_changed_during_ownership_check", false)]
     [InlineData("penalty_next", false)]
     public async Task StandardWindowsOutPlacementSendsOnlyOneBallToTheOfficialPosition(string scenario, bool expected)
     {
@@ -148,6 +192,7 @@ public sealed class WindowsDevelopmentMatchTests
             case "double_touch_wrong_position":
             case "wrong_position": api = api with { PlacementX = 3 }; break;
             case "stale_gc": current = current with { PlacementY = 3 }; break;
+            case "post_game_with_placement": udp = udp with { Stage = Referee.Types.Stage.PostGame }; break;
             case "penalty_next": api = api with { NextCommand = "PENALTY" }; break;
         }
 
@@ -172,6 +217,10 @@ public sealed class WindowsDevelopmentMatchTests
                 }
                 if (scenario == "new_episode_during_ownership_check")
                     latest = latest with { Udp = latest.Udp with { OfficialPlacementEventId = "out-2", CommandCounter = 4 } };
+                if (scenario == "same_counter_target_changed")
+                    latest = latest with { Udp = latest.Udp with { DesignatedPositionX = 1200 } };
+                if (scenario == "half_changed_during_ownership_check")
+                    latest = latest with { Udp = latest.Udp with { Stage = Referee.Types.Stage.NormalSecondHalf } };
                 if (scenario == "no_new_udp_packet")
                     latest = latest with { Udp = latest.Udp with { PacketTimestamp = udp.PacketTimestamp } };
                 return Task.FromResult("owned-transfer");
@@ -2112,8 +2161,20 @@ public sealed class WindowsDevelopmentMatchTests
         var official = udp with { Command = Referee.Types.Command.BallPlacementBlue };
         Assert.False(WindowsGoalPlacementObservation.IsBlockedAtCenter(
             new(1, official, "BallPlacement", "BallPlacement", "NORMAL_FIRST_HALF", null, api), state, "BLUE"));
-        Assert.Equal(eligible, WindowsGoalPlacementObservation.IsBlockedAtCenter(
-            new(1, udp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api), state, "BLUE"));
+        var observed = new RefereeLifecycleObservation(1, udp with
+        {
+            PacketTimestamp = 100, Stage = Referee.Types.Stage.NormalFirstHalf,
+        }, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api);
+        Assert.Equal(eligible, WindowsGoalPlacementObservation.IsBlockedAtCenter(observed, state, "BLUE"));
+        var pending = new WindowsGoalPlacementEvidence(0, 1, "BLUE", observed.Udp);
+        var fresh = observed with { RequestSequence = 2, Udp = observed.Udp with { PacketTimestamp = 101 } };
+        Assert.Equal(eligible, WindowsGoalPlacementObservation.IsMatchingRecheck(
+            observed, fresh, observed.Udp, pending, state));
+        Assert.False(WindowsGoalPlacementObservation.IsMatchingRecheck(observed,
+            fresh with { Udp = fresh.Udp with { BlueScore = 1 } }, observed.Udp, pending, state));
+        Assert.False(WindowsGoalPlacementObservation.IsMatchingRecheck(observed,
+            fresh with { Udp = fresh.Udp with { Stage = Referee.Types.Stage.NormalSecondHalf } },
+            observed.Udp, pending, state));
     }
 
     [Theory]

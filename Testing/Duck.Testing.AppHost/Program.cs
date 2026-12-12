@@ -1088,10 +1088,8 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         throw new InvalidOperationException("The development UDP transfer publish output is missing. Run 'dotnet run --file scripts/start-duck-simulation.cs' from the repository root.");
     }
 
-    var goalCenterEnabled = standardWindowsMatch &&
-        builder.Configuration.GetValue("Testing:WindowsMatch:GoalCenterPlacement", true);
-    var officialPlacementEnabled = !standardWindowsMatch ||
-        builder.Configuration.GetValue("Testing:WindowsMatch:OfficialBallPlacement", true);
+    var (goalCenterEnabled, officialPlacementEnabled) =
+        WindowsDevelopmentMatch.ReadPlacementSettings(builder.Configuration, standardWindowsMatch);
     const string endpointName = "tracker-transport";
     var captureDirectory = windowsMatchDirectory is null ? null : Path.Combine(windowsMatchDirectory, "recording");
     var recordingSetup = captureDirectory is null
