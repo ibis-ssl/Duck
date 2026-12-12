@@ -161,6 +161,31 @@ internal sealed class WindowsGoalPlacementObservation(RefereeCommandSnapshot bas
     }
 
 
+    private readonly Dictionary<(ulong? GoalPacket, uint Blue, uint Yellow, uint StopCounter), int> centerAttempts = [];
+
+    private static (ulong? GoalPacket, uint Blue, uint Yellow, uint StopCounter) CenterAttemptKey(WindowsGoalPlacementEvidence goal) =>
+        (goal.FirstScoreObservation?.PacketTimestamp, goal.BlueScore, goal.YellowScore, goal.Stop!.CommandCounter);
+
+    internal bool HasCenterAttempt(WindowsGoalPlacementEvidence goal) =>
+        goal.Stop is not null && goal.Send is null && centerAttempts.GetValueOrDefault(CenterAttemptKey(goal)) < 3;
+
+    internal bool TryBeginCenterAttempt(WindowsGoalPlacementEvidence goal)
+    {
+        if (!HasCenterAttempt(goal)) return false;
+        var key = CenterAttemptKey(goal);
+        var attempts = centerAttempts.GetValueOrDefault(key);
+        centerAttempts[key] = attempts + 1;
+        return true;
+    }
+
+    internal static bool IsMatchingRecheck(RefereeLifecycleObservation sample, RefereeLifecycleObservation fresh,
+        RefereeCommandSnapshot stop, WindowsGoalPlacementEvidence goal, GameControllerContinuationState? state) =>
+        fresh.RequestSequence > sample.RequestSequence && fresh.Udp.PacketTimestamp > sample.Udp.PacketTimestamp &&
+        fresh.Udp.Command == stop.Command && fresh.Udp.CommandCounter == stop.CommandCounter &&
+        fresh.Udp.Stage == stop.Stage && MatchesMatch(stop, fresh.Udp) &&
+        fresh.Udp.BlueScore == goal.BlueScore && fresh.Udp.YellowScore == goal.YellowScore &&
+        IsBlockedAtCenter(fresh, state, goal.ExpectedTeam);
+
     internal static bool IsBlockedAtCenter(RefereeLifecycleObservation sample, GameControllerContinuationState? state, string team) =>
         sample.Udp.Command == Referee.Types.Command.Stop &&
         sample.Udp.NextCommand == (team == "BLUE" ? Referee.Types.Command.PrepareKickoffBlue : Referee.Types.Command.PrepareKickoffYellow) &&

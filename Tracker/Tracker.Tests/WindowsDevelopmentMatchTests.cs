@@ -375,6 +375,66 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(4, evidence.Snapshot().PlacementSends.Select(send => send.Episode).Distinct().Count());
     }
 
+    [Theory]
+    [InlineData(1060000, 5000000, true)]
+    [InlineData(3000000, 5000000, false)]
+    [InlineData(1060000, 1060000, false)]
+    public async Task GoalOwnershipHasIndependentBudgetAndHonorsMatchCutoff(long elapsed, long matchEnd, bool succeeds)
+    {
+        var clock = new KickoffTestClock();
+        Task<(string Transfer, RefereeMatchDeadline Recheck)> Verify() =>
+            WindowsDevelopmentMatch.VerifyGoalOwnershipAsync(_ =>
+            {
+                clock.Microseconds = elapsed;
+                return Task.FromResult("owned-transfer");
+            }, clock, new(clock, 0, TimeSpan.FromMicroseconds(matchEnd)), CancellationToken.None);
+
+        if (!succeeds)
+        {
+            await Assert.ThrowsAsync<TimeoutException>(() => Verify());
+            return;
+        }
+        var result = await Verify();
+        Assert.Equal("owned-transfer", result.Transfer);
+        Assert.Equal(elapsed, result.Recheck.StartedAt);
+        Assert.Equal(TimeSpan.FromSeconds(1), result.Recheck.Remaining);
+    }
+
+    [Fact]
+    public void GoalCenterStopsAfterThreeAttemptsForTheSameStop()
+    {
+        var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 5, PacketTimestamp: 100);
+        var goal = new WindowsGoalPlacementEvidence(1, 0, "YELLOW", stop, FirstScoreObservation: stop);
+        var observer = new WindowsGoalPlacementObservation(stop);
+        for (var attempt = 0; attempt < 3; attempt++)
+            Assert.True(observer.TryBeginCenterAttempt(goal));
+        var repeatedStop = goal with { Stop = stop with { PacketTimestamp = 200 } };
+        Assert.False(observer.HasCenterAttempt(repeatedStop));
+        Assert.False(observer.TryBeginCenterAttempt(repeatedStop));
+    }
+
+    [Theory]
+    [InlineData(100, 5, Referee.Types.Command.Stop, false)]
+    [InlineData(101, 6, Referee.Types.Command.Stop, false)]
+    [InlineData(101, 5, Referee.Types.Command.BallPlacementYellow, false)]
+    [InlineData(101, 5, Referee.Types.Command.Stop, true)]
+    public void GoalCenterRecheckRequiresNewPacketForOriginalStop(ulong timestamp, uint counter,
+        Referee.Types.Command command, bool expected)
+    {
+        var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 5, "Yellow", Referee.Types.Stage.NormalFirstHalf,
+            100, BlueScore: 1, NextCommand: Referee.Types.Command.PrepareKickoffYellow);
+        var goal = new WindowsGoalPlacementEvidence(1, 0, "YELLOW", stop);
+        var api = new GameControllerMatchSnapshot(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop,
+            "NORMAL_FIRST_HALF", NextCommand: "KICKOFF", NextCommandForTeam: "YELLOW", BlueScore: 1,
+            YellowScore: 0, PlacementX: 0, PlacementY: 0, YellowTeamName: "Yellow");
+        var state = new GameControllerContinuationState("Stop", "Stop", "NORMAL_FIRST_HALF", null,
+            [new("NEXT_COMMAND", "YELLOW", "BLOCKED", true, ["away from placement pos"])], "KICKOFF", "YELLOW", 1, 0, 0, 0);
+        var sample = new RefereeLifecycleObservation(1, stop, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api);
+        var newer = sample with { RequestSequence = 2, Udp = stop with { PacketTimestamp = timestamp,
+            CommandCounter = counter, Command = command } };
+        Assert.Equal(expected, WindowsGoalPlacementObservation.IsMatchingRecheck(sample, newer, stop, goal, state));
+    }
+
     [Fact]
     public void GoalCenterTraceDeduplicatesPollsAndKeepsOnlyFixedGcClassifications()
     {

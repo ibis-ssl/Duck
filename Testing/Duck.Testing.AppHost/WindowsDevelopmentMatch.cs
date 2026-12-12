@@ -248,17 +248,18 @@ internal sealed class WindowsDevelopmentMatch(
                         WindowsGoalPlacementObservation.MatchesMatch(initial.Udp, sample.Udp) &&
                         sample.Udp.Command == Referee.Types.Command.Stop && sample.Udp.CommandCounter == stop.CommandCounter &&
                         sample.Udp.BlueScore == goal.BlueScore && sample.Udp.YellowScore == goal.YellowScore &&
-                        await CheckInitialGoalState(goal))
+                        goalObservation.HasCenterAttempt(goal) && await CheckInitialGoalState(goal) &&
+                        goalObservation.TryBeginCenterAttempt(goal))
                     {
-                        using var refresh = CancellationTokenSource.CreateLinkedTokenSource(token);
-                        var deadline = new RefereeMatchDeadline(TimeProvider.System, TimeProvider.System.GetTimestamp(), TimeSpan.FromSeconds(1));
-                        refresh.CancelAfter(deadline.Duration);
                         var phase = "ownership";
                         var ownershipStarted = TimeProvider.System.GetTimestamp();
                         double OwnershipMs() => TimeProvider.System.GetElapsedTime(ownershipStarted).TotalMilliseconds;
                         try
                         {
-                            var transfer = await VerifyOfficialPlacementTargetAsync(imageEvidence, refresh.Token);
+                            var (transfer, deadline) = await VerifyGoalOwnershipAsync(
+                                ct => VerifyOfficialPlacementTargetAsync(imageEvidence, ct), TimeProvider.System, matchDeadline, token);
+                            using var refresh = CancellationTokenSource.CreateLinkedTokenSource(token);
+                            refresh.CancelAfter(deadline.Remaining > TimeSpan.Zero ? deadline.Remaining : TimeSpan.Zero);
                             goalTrace.Report(goal, phase, "verified", elapsedMs: OwnershipMs());
                             phase = "recheck";
                             var fresh = await observation.PeekNextAsync(sample.RequestSequence, refresh.Token);
@@ -268,12 +269,7 @@ internal sealed class WindowsDevelopmentMatch(
                                 return;
                             }
                             var state = await gcState.ReadContinuationStateAsync(refresh.Token);
-                            var eligible = fresh.RequestSequence > sample.RequestSequence && fresh.Udp.PacketTimestamp > sample.Udp.PacketTimestamp &&
-                                fresh.Udp.Command == stop.Command && fresh.Udp.CommandCounter == stop.CommandCounter &&
-                                fresh.Udp.Stage == stop.Stage && fresh.Udp.SourceIdentifier == stop.SourceIdentifier &&
-                                fresh.Udp.BlueTeamName == stop.BlueTeamName && fresh.Udp.YellowTeamName == stop.YellowTeamName &&
-                                fresh.Udp.BlueScore == goal.BlueScore && fresh.Udp.YellowScore == goal.YellowScore &&
-                                WindowsGoalPlacementObservation.IsBlockedAtCenter(fresh, state, goal.ExpectedTeam);
+                            var eligible = WindowsGoalPlacementObservation.IsMatchingRecheck(sample, fresh, stop, goal, state);
                             goalTrace.ReportGc(goal, phase, state, eligible);
                             if (eligible)
                             {
@@ -739,6 +735,19 @@ internal sealed class WindowsDevelopmentMatch(
         catch (OperationCanceledException) when (!token.IsCancellationRequested) { return null; }
         catch (Exception exception) when (exception is InvalidDataException or FormatException or InvalidOperationException or Google.Protobuf.InvalidProtocolBufferException)
         { return null; }
+    }
+
+    internal static async Task<(string Transfer, RefereeMatchDeadline Recheck)> VerifyGoalOwnershipAsync(
+        Func<CancellationToken, Task<string>> verify, TimeProvider clock, RefereeMatchDeadline? matchDeadline,
+        CancellationToken token)
+    {
+        var ownership = new RefereeMatchDeadline(clock, clock.GetTimestamp(), TimeSpan.FromSeconds(3));
+        EnsurePlacementDispatchWindow(ownership, token, matchDeadline);
+        using var timer = new CancellationTokenSource(ownership.Duration, clock);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, timer.Token);
+        var transfer = await verify(linked.Token);
+        EnsurePlacementDispatchWindow(ownership, linked.Token, matchDeadline);
+        return (transfer, new RefereeMatchDeadline(clock, clock.GetTimestamp(), TimeSpan.FromSeconds(1)));
     }
 
     internal static void EnsurePlacementDispatchWindow(RefereeMatchDeadline deadline, CancellationToken token,
