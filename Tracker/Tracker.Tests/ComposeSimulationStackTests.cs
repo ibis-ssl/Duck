@@ -408,12 +408,17 @@ public sealed class ComposeSimulationStackTests
     [InlineData(false, false, null)]
     [InlineData(false, true, "helper")]
     [InlineData(false, true, "required")]
+    [InlineData(false, true, "exception")]
+    [InlineData(false, true, "engine_changed")]
+    [InlineData(false, true, "service_lost")]
+    [InlineData(false, true, "canceled")]
     public async Task ComposeOwnerReplacementRecreatesNamespaceFollowersWithoutPullingImages(bool useHostNetworking, bool helperEnabled, string? failure)
     {
         var builder = CreateBuilder();
         var stack = new ComposeSimulationStack(
             "duck-recreate-stack", Path.Combine(Path.GetTempPath(), $"duck-recreate-{Guid.NewGuid():N}.yaml"), "docker",
-            useHostNetworking: useHostNetworking);
+            dockerContextName: failure is null ? null : "desktop-linux",
+            useHostNetworking: useHostNetworking, windowsMatchEngineId: failure is null ? null : "A");
         _ = stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:locked", isOwner: true);
         _ = stack.AddService(builder, "simulator", "simulator", "simulator:locked");
         var gameController = stack.AddService(builder, "game-controller", "game-controller", "ssl-game-controller:locked",
@@ -443,7 +448,15 @@ public sealed class ComposeSimulationStackTests
             await runner.OwnerUnavailableObserved.Task.WaitAsync(TimeSpan.FromSeconds(1));
             runner.OwnerContainerId = new string('b', 64);
             await runner.FollowersRecreated.Task.WaitAsync(TimeSpan.FromSeconds(3));
-            if (failure == "required")
+            if (failure == "canceled")
+            {
+                await runner.HelperRecoveryStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                await owner.StopAsync(CancellationToken.None);
+                Assert.False(stack.GoalDispatchRecoveryFailed);
+                Assert.False(lifetime.ApplicationStopping.IsCancellationRequested);
+                Assert.False(runner.SecondRunningObservation.Task.IsCompleted);
+            }
+            else if (failure is "required" or "engine_changed" or "service_lost")
                 await stopped.Task.WaitAsync(TimeSpan.FromSeconds(3));
             else
             {
@@ -453,11 +466,12 @@ public sealed class ComposeSimulationStackTests
                 var endpoint = Assert.Single(gameController.Annotations.OfType<EndpointAnnotation>());
                 Assert.Equal(useHostNetworking ? 8082 : 49173, endpoint.AllocatedEndpoint?.Port);
                 Assert.Equal(!useHostNetworking, runner.Calls.Any(call => call.Contains("port", StringComparer.Ordinal)));
-                Assert.Equal(failure == "helper", stack.GoalDispatchRecoveryFailed);
+                Assert.Equal(failure is "helper" or "exception", stack.GoalDispatchRecoveryFailed);
             }
         }
         finally
         {
+            runner.EngineId = "A";
             await owner.StopAsync(CancellationToken.None);
             await owner.StoppedAsync(CancellationToken.None);
         }
@@ -779,6 +793,7 @@ public sealed class ComposeSimulationStackTests
         /// <summary>Compose CLI に渡された引数列を記録します。</summary>
         public List<string[]> Calls { get; } = [];
         public string? RecoveryFailure { get; init; }
+        public TaskCompletionSource HelperRecoveryStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public string RunningServices { get; set; } = "cm4-sim\nsimulator\ngame-controller\ncrane";
         private int runningObservations;
         public TaskCompletionSource SecondRunningObservation { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -801,6 +816,12 @@ public sealed class ComposeSimulationStackTests
         /// <param name="arguments">実行ファイルへ渡すコマンドライン引数です。</param>
         /// <param name="cancellationToken">処理を中止するためのトークンです。</param>
         /// <returns>実行した試験操作の結果を返します。</returns>
+        private static async Task<ComposeCommandResult> WaitForCancellationAsync(CancellationToken token)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            throw new InvalidOperationException("Expected cancellation.");
+        }
+
         public Task<ComposeCommandResult> RunAsync(
             string executable,
             IReadOnlyList<string> arguments,
@@ -854,6 +875,18 @@ public sealed class ComposeSimulationStackTests
                 FollowersRecreated.TrySetResult(true);
                 var helperOnly = arguments[^1] == ComposeSimulationStack.GoalDispatchService;
                 if (!helperOnly) runningObservations = 0;
+                if (helperOnly)
+                {
+                    HelperRecoveryStarted.TrySetResult();
+                    if (RecoveryFailure == "canceled")
+                        return WaitForCancellationAsync(cancellationToken);
+                    if (RecoveryFailure == "engine_changed")
+                        EngineId = "B";
+                    if (RecoveryFailure == "service_lost")
+                        RunningServices = "cm4-sim\ngame-controller\ncrane";
+                    if (RecoveryFailure is "exception" or "engine_changed" or "service_lost")
+                        throw new IOException("Fixture CLI wait threw.");
+                }
                 if (RecoveryFailure == (helperOnly ? "helper" : "required"))
                     return Task.FromResult(new ComposeCommandResult(17, "", "fixture wait failure"));
             }

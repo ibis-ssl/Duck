@@ -1144,15 +1144,37 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
         var helper = stack.Services.SingleOrDefault(service => service.ServiceName == ComposeSimulationStack.GoalDispatchService);
         if (helper is not null)
         {
-            var result = await stack.RunComposeAsync(runner, cancellationToken,
-                "up", "--pull", "never", "--detach", "--wait", "--wait-timeout", "120",
-                "--force-recreate", "--no-deps", helper.ServiceName).ConfigureAwait(false);
-            if (result.ExitCode != 0)
+            var arguments = stack.CreateComposeArguments("up", "--pull", "never", "--detach", "--wait",
+                "--wait-timeout", "120", "--force-recreate", "--no-deps", helper.ServiceName);
+            await stack.VerifyWindowsMatchEngineAsync(runner, cancellationToken).ConfigureAwait(false);
+            string? failure = null;
+            try
+            {
+                var result = await runner.RunAsync(stack.DockerExecutable, arguments, cancellationToken).ConfigureAwait(false);
+                if (result.ExitCode != 0)
+                    failure = $"exit {result.ExitCode}";
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested &&
+                exception is IOException or System.ComponentModel.Win32Exception or InvalidOperationException or TimeoutException or OperationCanceledException)
+            {
+                await stack.VerifyWindowsMatchEngineAsync(runner, cancellationToken).ConfigureAwait(false);
+                var ownerAfterFailure = await ReadOwnerContainerIdAsync(cancellationToken).ConfigureAwait(false);
+                running = await ReadRunningServicesAsync(cancellationToken).ConfigureAwait(false);
+                await stack.VerifyWindowsMatchEngineAsync(runner, cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (ownerAfterFailure != replacementOwnerId ||
+                    stack.Services.Any(service => service.ServiceName != helper.ServiceName && !running.Contains(service.ServiceName)))
+                    throw;
+                failure = exception.GetType().Name;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if (failure is not null)
             {
                 stack.MarkGoalDispatchRecoveryFailed();
                 running.Remove(helper.ServiceName);
                 const string reason = "Goal center dispatch helper did not recover; placement assistance is disabled for this run.";
-                resourceLogger.GetLogger(helper.Resource).LogWarning("{Reason} Compose exit code: {ExitCode}.", reason, result.ExitCode);
+                resourceLogger.GetLogger(helper.Resource).LogWarning("{Reason} Compose failure: {Failure}.", reason, failure);
                 await PublishStateAsync(helper.Resource, KnownResourceStates.RuntimeUnhealthy, KnownResourceStateStyles.Error, reason)
                     .ConfigureAwait(false);
             }
