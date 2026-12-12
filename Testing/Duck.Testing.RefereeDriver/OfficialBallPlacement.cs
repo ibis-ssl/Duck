@@ -31,7 +31,8 @@ internal static class OfficialBallPlacement
         out float placementX,
         out float placementY,
         out string? expectedRestartTeam,
-        out string reason)
+        out string reason,
+        bool allowExtendedRestartCommands = false)
     {
         placementX = 0;
         placementY = 0;
@@ -44,6 +45,7 @@ internal static class OfficialBallPlacement
             !GameControllerStateMapping.TryParseStage(api.Stage, out var apiStage) || udp.Stage != apiStage ||
             api.BlueScore != udp.BlueScore || api.YellowScore != udp.YellowScore ||
             !MatchesNextCommand(api, udp.NextCommand) ||
+            (!allowExtendedRestartCommands && !MatchesDefaultRestart(api, udp.NextCommand)) ||
             udp.DesignatedPositionX is not { } udpX || udp.DesignatedPositionY is not { } udpY ||
             api.PlacementX is not { } apiX || api.PlacementY is not { } apiY ||
             !float.IsFinite(udpX) || !float.IsFinite(udpY) || !float.IsFinite(apiX) || !float.IsFinite(apiY) ||
@@ -86,6 +88,15 @@ internal static class OfficialBallPlacement
             ("NORMAL_START", "UNKNOWN", Referee.Types.Command.NormalStart) => true,
             ("STOP", "UNKNOWN", Referee.Types.Command.Stop) => true,
             ("HALT", "UNKNOWN", Referee.Types.Command.Halt) => true,
+            _ => false,
+        };
+
+    private static bool MatchesDefaultRestart(GameControllerMatchSnapshot api, Referee.Types.Command? command) =>
+        (api.NextCommand, api.NextCommandForTeam, command) switch
+        {
+            ("DIRECT", "BLUE", Referee.Types.Command.DirectFreeBlue) => true,
+            ("DIRECT", "YELLOW", Referee.Types.Command.DirectFreeYellow) => true,
+            ("FORCE_START", "UNKNOWN", Referee.Types.Command.ForceStart) => true,
             _ => false,
         };
 

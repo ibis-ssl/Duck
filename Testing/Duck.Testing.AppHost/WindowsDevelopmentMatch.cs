@@ -1851,7 +1851,7 @@ internal sealed class WindowsOfficialOutPlacement(
             freshUdp.DesignatedPositionY != udp.DesignatedPositionY ||
             freshApi is null || freshApi.BlueTeamName != freshUdp.BlueTeamName || freshApi.YellowTeamName != freshUdp.YellowTeamName ||
             !OfficialBallPlacement.IsEligibleOfficialPlacement(freshUdp, freshApi, current, placementTeam!,
-                out var x, out var y, out _, out _))
+                out var x, out var y, out _, out _, allowExtendedRestartCommands: true))
         {
             Skip("fresh_gc_udp_mismatch");
             return;
