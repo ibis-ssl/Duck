@@ -485,14 +485,17 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.False(config.RootElement.GetProperty("autoCenterAfterGoalEnabled").GetBoolean());
     }
 
-    [Fact]
-    public void PassiveMatchTrackersUseSeparateOutputsWithoutTakingOverRefereeing()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PassiveMatchTrackersUseSeparateOutputsWithoutTakingOverRefereeing(bool recordErForceRefereeEvents)
     {
         var builder = DistributedApplication.CreateBuilder([]);
         var stack = new ComposeSimulationStack("match-trackers", Path.Combine(Path.GetTempPath(), "tracker-compose.yml"),
             "docker", WindowsDevelopmentMatchInputs.DockerContext);
         stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:test", isOwner: true);
-        WindowsDevelopmentMatchInputs.AddPassiveTrackers(stack, builder, AppContext.BaseDirectory);
+        WindowsDevelopmentMatchInputs.AddPassiveTrackers(stack, builder, AppContext.BaseDirectory,
+            recordErForceRefereeEvents);
 
         var tigers = Assert.Single(stack.Services, item => item.ServiceName == "tracker-tigers");
         var erForce = Assert.Single(stack.Services, item => item.ServiceName == "tracker-erforce");
@@ -503,7 +506,7 @@ public sealed class WindowsDevelopmentMatchTests
         var manifest = stack.RenderYaml();
         Assert.Contains("224.5.23.2:11011", manifest, StringComparison.Ordinal);
         Assert.Contains("11012", manifest, StringComparison.Ordinal);
-        Assert.Contains("11033", manifest, StringComparison.Ordinal);
+        Assert.Equal(new[] { "--vision-port", "10020", "--tracker-port", "11012", "--gc-port", recordErForceRefereeEvents ? "11003" : "11033" }, erForce.Command);
         Assert.DoesNotContain("--aiBlue", manifest, StringComparison.Ordinal);
         Assert.DoesNotContain("--aiYellow", manifest, StringComparison.Ordinal);
     }
@@ -524,6 +527,36 @@ public sealed class WindowsDevelopmentMatchTests
             Assert.DoesNotContain("half-duration: 45s", actual);
             Assert.Equal(original, File.ReadAllBytes(originalPath));
             Assert.Throws<ArgumentOutOfRangeException>(() => WindowsDevelopmentMatchInputs.PrepareFixture(output.FullName, root, "crane", 149));
+        }
+        finally { output.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void WindowsMatchErForceEventsAreLoggedWithoutChangingExistingGameControllerPolicy()
+    {
+        var output = Directory.CreateTempSubdirectory("duck-windows-erforce-");
+        var root = Path.Combine(AppContext.BaseDirectory, "Fixtures", "match");
+        var originalPath = Path.Combine(root, "engine-config-initial.json");
+        var original = File.ReadAllBytes(originalPath);
+        try
+        {
+            WindowsDevelopmentMatchInputs.PrepareFixture(output.FullName, root, "crane");
+            var generated = Path.Combine(output.FullName, "match-engine.json");
+            Assert.Equal(original, File.ReadAllBytes(generated));
+            WindowsDevelopmentMatchInputs.PrepareFixture(output.FullName, root, "crane",
+                recordErForceRefereeEvents: true);
+            using var config = JsonDocument.Parse(File.ReadAllBytes(generated));
+            Assert.False(config.RootElement.GetProperty("autoContinue").GetBoolean());
+            Assert.False(config.RootElement.TryGetProperty("gameEventBehavior", out _));
+            var autoRefs = config.RootElement.GetProperty("autoRefConfigs");
+            var observer = Assert.Single(autoRefs.EnumerateObject());
+            Assert.Equal("ER-Force", observer.Name);
+            var behaviors = observer.Value.GetProperty("gameEventBehavior");
+            var eventTypes = GameEvent.Descriptor.FindFieldByName("type").EnumType.Values;
+            Assert.Equal(eventTypes.Count, behaviors.EnumerateObject().Count());
+            foreach (var eventType in eventTypes)
+                Assert.Equal("BEHAVIOR_LOG", behaviors.GetProperty(eventType.Name).GetString());
+            Assert.Equal(original, File.ReadAllBytes(originalPath));
         }
         finally { output.Delete(recursive: true); }
     }
