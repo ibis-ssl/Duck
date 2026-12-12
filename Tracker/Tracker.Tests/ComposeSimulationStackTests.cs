@@ -150,7 +150,8 @@ public sealed class ComposeSimulationStackTests
         var composeFile = Path.Combine(Path.GetTempPath(), $"duck-optional-recording-leftover-{Guid.NewGuid():N}.yaml");
         var stack = new ComposeSimulationStack("duck-optional-recording-leftover-stack", composeFile, "docker");
         _ = stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:locked", isOwner: true);
-        _ = stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", "transfer:locked",
+        _ = stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", image: null,
+            buildContext: Path.GetTempPath(),
             optionalMountFeatures: [new ComposeOptionalMountFeature("windows-match-recording",
                 new ComposeBindMount(Path.Combine(Path.GetTempPath(), "duck242-mount-probe-missing3-77336337"), "/recording", ReadOnly: false),
                 new Dictionary<string, string> { ["DUCK_MATCH_RECORDING_DIRECTORY"] = "/recording" })]);
@@ -158,7 +159,7 @@ public sealed class ComposeSimulationStackTests
         var runner = new FakeComposeCommandRunner
         {
             FailFirstUpWith = $"Error response from daemon: invalid mount config for type \"bind\": bind source path does not exist: {Path.Combine(Path.GetTempPath(), "duck242-mount-probe-missing3-77336337")}",
-            RemainingProjectResourceKind = "network",
+            RemainingProjectResourceKind = "image",
         };
         var owner = new ComposeSimulationStackOwner(stack, runner,
             app.Services.GetRequiredService<ResourceNotificationService>(),
@@ -170,10 +171,11 @@ public sealed class ComposeSimulationStackTests
         Assert.Equal(2, error.InnerExceptions.Count);
         Assert.Contains("bind source path does not exist", error.InnerExceptions[0].Message, StringComparison.Ordinal);
         Assert.Contains("still owns resources", error.InnerExceptions[1].Message, StringComparison.Ordinal);
+        Assert.Contains($"image:{stack.ProjectName}-development-udp-transfer:latest", error.InnerExceptions[1].Message, StringComparison.Ordinal);
         Assert.Equal(1, runner.Calls.Count(call => call.Contains("up", StringComparer.Ordinal)));
         Assert.Single(runner.Calls, call => call.Contains("down", StringComparer.Ordinal));
         Assert.Contains(runner.Calls, call => call.Take(2).SequenceEqual(["network", "ls"]));
-        Assert.DoesNotContain(runner.Calls, call => call.Take(2).SequenceEqual(["image", "ls"]));
+        Assert.Contains(runner.Calls, call => call.Take(2).SequenceEqual(["image", "ls"]));
     }
 
     [Theory]
