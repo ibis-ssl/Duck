@@ -23,7 +23,8 @@ internal static class WindowsMatchRecording
     ];
 
     internal static Task CaptureAsync(string directory, IPAddress interfaceAddress, CancellationToken cancellationToken) =>
-        CaptureAsync(directory, interfaceAddress, Feeds, UdpTransfer.ListenMulticast, cancellationToken);
+        CaptureAsync(Path.Combine(directory, $"segment-{Guid.NewGuid():N}"), interfaceAddress,
+            Feeds, UdpTransfer.ListenMulticast, cancellationToken);
 
     internal static async Task RunRequiredWithTransferAsync(
         Task recording,
@@ -104,6 +105,7 @@ internal static class WindowsMatchRecording
         Action<object>? writeRecord = null;
         try
         {
+            Directory.CreateDirectory(directory);
             writer = new StreamWriter(new FileStream(partial, FileMode.CreateNew, FileAccess.Write, FileShare.Read),
                 new UTF8Encoding(false), 65536);
             var sync = new object();

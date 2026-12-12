@@ -176,6 +176,60 @@ public sealed class WindowsMatchMcapArchiveTests
         finally { directory.Delete(recursive: true); }
     }
 
+    [Theory]
+    [InlineData("missing", 0, false)]
+    [InlineData("complete", 1, false)]
+    [InlineData("incomplete", 1, true)]
+    [InlineData("finalization_failed", 1, false)]
+    [InlineData("incomplete", 2, false)]
+    public void RequiredCaptureReportsOutcome(string status, int segments, bool truncated)
+    {
+        var root = Directory.CreateTempSubdirectory("duck-required-recording");
+        try
+        {
+            for (var index = 0; index < segments; index++)
+            {
+                var segment = Directory.CreateDirectory(Path.Combine(root.FullName, "recording", $"segment-{index}"));
+                var source = Path.Combine(segment.FullName, "match-capture.jsonl" + (truncated ? ".partial" : ""));
+                var rows = new List<string> { """{"kind":"observer_started","utc":"2026-12-12T00:00:00Z"}""" };
+                foreach (var (kind, feed) in new[] { ("vision", "ssl-vision"), ("tracker_unparsed", "ibis"),
+                             ("tracker_unparsed", "tigers"), ("tracker_unparsed", "er-force"), ("referee", "game-controller") })
+                    rows.Add(JsonSerializer.Serialize(new { kind, source = feed, receivedUtc = "2026-12-12T00:00:01Z", payloadBase64 = "AQID" }));
+                if (status == "finalization_failed") rows.Insert(2, "{");
+                if (!truncated) rows.Add("""{"kind":"observer_stopped","utc":"2026-12-12T00:00:02Z","allReceived":true}""");
+                File.WriteAllLines(source, rows);
+                if (truncated) File.AppendAllText(source, "{");
+            }
+
+            Assert.Equal(status == "complete", WindowsMatchMcapArchive.FinalizeRequiredCapture(
+                root.FullName, new WindowsMatchMcapArchiveEvidence()));
+            using var result = JsonDocument.Parse(File.ReadAllText(Path.Combine(root.FullName, "windows-match-recording-result.json")));
+            Assert.Equal(status, result.RootElement.GetProperty("status").GetString());
+            if (truncated || segments == 2)
+            {
+                var archives = Directory.GetFiles(root.FullName, "*.incomplete.mcap", SearchOption.AllDirectories);
+                Assert.Equal(segments, archives.Length);
+                foreach (var archive in archives)
+                {
+                    var messages = ReadMessages(File.ReadAllBytes(archive));
+                    using var manifest = JsonDocument.Parse(Assert.Single(messages, message => message.Channel == 1).Payload);
+                    Assert.Equal("incomplete", manifest.RootElement.GetProperty("completionStatus").GetString());
+                    Assert.Equal(truncated ? "truncated_final_line" : "capture_restarted",
+                        manifest.RootElement.GetProperty("interruptionReason").GetString());
+                    Assert.Single(messages, message => message.Channel == 2);
+                    using var captureStatus = JsonDocument.Parse(Assert.Single(messages,
+                        message => message.Channel == 7 && HasKind(message.Payload, "capture_incomplete")).Payload);
+                    Assert.Equal(manifest.RootElement.GetProperty("interruptionReason").GetString(),
+                        captureStatus.RootElement.GetProperty("reason").GetString());
+                }
+                if (truncated)
+                    Assert.EndsWith("{", File.ReadAllText(Assert.Single(Directory.GetFiles(
+                        root.FullName, "*.jsonl.partial", SearchOption.AllDirectories))));
+            }
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     private static string ReadText(BinaryReader reader) => Encoding.UTF8.GetString(reader.ReadBytes((int)reader.ReadUInt32()));
     private static HashSet<string> ReadTopics(byte[] bytes)
     {

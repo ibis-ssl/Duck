@@ -1403,9 +1403,8 @@ finally
     {
         try
         {
-            var mcap = WindowsMatchMcapArchive.FinalizeJsonlCapture(windowsMatchDirectory, windowsMatchMcapArchiveEvidence);
-            if (mcap is not null)
-                Console.WriteLine($"Windows match MCAP saved: {Path.GetFileName(mcap)}");
+            if (!WindowsMatchMcapArchive.FinalizeRequiredCapture(windowsMatchDirectory, windowsMatchMcapArchiveEvidence))
+                AppHostTerminationState.MarkFailed();
         }
         catch (Exception exception)
         {
