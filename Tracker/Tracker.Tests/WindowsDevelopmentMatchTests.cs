@@ -18,8 +18,11 @@ namespace Tracker.Tests;
 public sealed class WindowsDevelopmentMatchTests
 {
     [Theory]
-    [InlineData("Cannot connect to the Docker daemon at npipe:////./pipe/dockerDesktopLinuxEngine. Is the docker daemon running?", true)]
+    [InlineData("Cannot connect to the Docker daemon at npipe:////./pipe/dockerDesktopLinuxEngine. Is the docker daemon running?", false)]
     [InlineData("error during connect: Get \"http://localhost/info\": open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified.", true)]
+    [InlineData("failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine; check if the path is correct and if the daemon is running: open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified.", true)]
+    [InlineData("failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine: open //./pipe/dockerDesktopLinuxEngine: Access is denied.", false)]
+    [InlineData("failed to connect to the docker API at npipe:////./pipe/docker_engine: open //./pipe/docker_engine: The system cannot find the file specified.", false)]
     [InlineData("Error response from daemon: No such container: simulator", false)]
     [InlineData("Error response from daemon: permission denied", false)]
     public void OwnershipConnectionFailureIsClassifiedNarrowly(string error, bool expected) =>

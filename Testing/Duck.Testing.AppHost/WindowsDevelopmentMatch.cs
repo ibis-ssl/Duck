@@ -1529,11 +1529,9 @@ internal sealed class OfficialPlacementOwnershipRunner(IComposeCommandRunner inn
     }
 
     internal static bool IsEngineUnavailable(string error) =>
-        error.Split('\n').Select(line => line.TrimStart()).Any(line =>
-            line.StartsWith("Cannot connect to the Docker daemon at ", StringComparison.OrdinalIgnoreCase) ||
-            (line.StartsWith("error during connect:", StringComparison.OrdinalIgnoreCase) &&
-             line.Contains("open //./pipe/dockerDesktopLinuxEngine:", StringComparison.OrdinalIgnoreCase) &&
-             line.Contains("The system cannot find the file specified", StringComparison.OrdinalIgnoreCase)));
+        error.Split('\n').Any(line => line.TrimEnd().TrimEnd('.').EndsWith(
+            "open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified",
+            StringComparison.OrdinalIgnoreCase));
 
     public IAsyncDisposable StartLogs(string executable, IReadOnlyList<string> arguments, Action<string> writeLine) =>
         inner.StartLogs(executable, arguments, writeLine);
