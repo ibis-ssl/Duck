@@ -1117,6 +1117,7 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
             stack, gameControllerEndpoint, duck.Resource.Name, healthEndpoint,
             windowsMatchDirectory, windowsMatchSourceCommit!, craneTeamName, preflight,
             windowsMatchMcapArchiveEvidence,
+            standardWindowsMatch && !string.Equals(builder.Configuration["Testing:WindowsMatch:GoalCenter"], "false", StringComparison.OrdinalIgnoreCase),
             services.GetRequiredService<ResourceNotificationService>(),
             services.GetRequiredService<IHostApplicationLifetime>(),
             services.GetRequiredService<ILogger<WindowsDevelopmentMatch>>()));

@@ -328,3 +328,9 @@ RuntimeHostの既存録画設定と通常運用は変更しません。RuntimeHo
 
 本人専用の再生ページへのアップロードでは、元のMCAPを送らず、再生に必要な座標・審判・配置指令と試合設定だけを抽出します。
 試合設定がない旧ファイルは「未記録」と表示し、推測で補いません。
+
+### 得点後のセンター配置
+
+Windows 標準の `--play-match` は、得点後に同じ試合の審判 UDP と GC の停止状態を照合します。GC が球と中央の距離を理由にキックオフ準備を止めている場合に、所有を確認したシミュレーターへ球だけの配置を最大1回送ります。Duck 側の補助は既定で有効です。比較試験では `Testing__WindowsMatch__GoalCenter=false` を設定できます。
+
+MCAP の添付 `windows-match-result.json` で `goalCenterEnabled` と `goalPlacementObservations` を確認できます。得点時の審判観測、送信結果、中央での Vision 観測、キックオフ指令、RUNNING と時計減少は独立した証拠です。中央の観測だけから送信の効果は確定しません。ER-Force の判定は `/match/gc/autoref-event` に記録されます。

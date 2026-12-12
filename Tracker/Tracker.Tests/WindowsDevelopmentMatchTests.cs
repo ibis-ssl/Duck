@@ -259,6 +259,81 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(sendFails || dockerExecFails ? null : (DateTimeOffset?)sendReturnedAtUtc, recorded.SendCompletedAtUtc);
     }
 
+    [Theory]
+    [InlineData(11u, true)]
+    [InlineData(12u, false)]
+    public void GoalEvidenceRecognizesOnlyAdjacentScoredHaltToStop(uint stopCounter, bool expected)
+    {
+        var baseline = new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 9,
+            Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 90);
+        var witness = new WindowsGoalPlacementObservation(baseline);
+        var halt = baseline with { Command = Referee.Types.Command.Halt, CommandCounter = 10, PacketTimestamp = 100,
+            YellowScore = 1, NextCommand = Referee.Types.Command.PrepareKickoffBlue };
+        var api = new GameControllerMatchSnapshot(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop,
+            "NORMAL_FIRST_HALF", NextCommand: "KICKOFF", NextCommandForTeam: "BLUE",
+            BlueScore: 0, YellowScore: 1, PlacementX: 0, PlacementY: 0);
+        var haltApi = api with { Command = GameControllerCommandKind.Halt, Phase = GameControllerMatchPhase.Halt };
+        Assert.False(witness.Observe(new(1, halt, "Halt", "Halt", "NORMAL_FIRST_HALF", null, haltApi)));
+        var stop = halt with { Command = Referee.Types.Command.Stop, CommandCounter = stopCounter, PacketTimestamp = 110 };
+        Assert.Equal(expected, witness.Observe(new(2, stop, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api)));
+        Assert.Equal(expected, witness.NeedsCenterSample);
+        Assert.Equal(expected ? stop : null, Assert.Single(witness.Events).Stop);
+    }
+
+    [Theory]
+    [InlineData("BLOCKED", "ball away from placement pos", 0, true)]
+    [InlineData("READY_AUTO", "ball away from placement pos", 0, false)]
+    [InlineData("BLOCKED", "bots too close", 0, false)]
+    [InlineData("BLOCKED", "ball away from placement pos", 1, false)]
+    public void GoalCenterRequiresMatchingGcPlacementBlock(string actionState, string issue, float x, bool eligible)
+    {
+        var udp = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 11, YellowScore: 1);
+        var api = new GameControllerMatchSnapshot(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop,
+            "NORMAL_FIRST_HALF", NextCommand: "KICKOFF", NextCommandForTeam: "BLUE",
+            BlueScore: 0, YellowScore: 1, PlacementX: 0, PlacementY: 0);
+        var state = new GameControllerContinuationState("Stop", "Stop", "NORMAL_FIRST_HALF", null,
+            [new("NEXT_COMMAND", "BLUE", actionState, true, [issue])], "KICKOFF", "BLUE", 0, 1, x, 0);
+        Assert.Equal(eligible, WindowsGoalPlacementObservation.IsBlockedAtCenter(
+            new(1, udp, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api), state, "BLUE"));
+    }
+
+    [Fact]
+    public void YellowGoalCenterAndBlueKickoffAreIndependentEvidence()
+    {
+        var baseline = new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 10,
+            Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 100);
+        var witness = new WindowsGoalPlacementObservation(baseline);
+        var stop = baseline with { Command = Referee.Types.Command.Stop, CommandCounter = 11,
+            PacketTimestamp = 110, YellowScore = 1, NextCommand = Referee.Types.Command.PrepareKickoffBlue };
+        var stopApi = new GameControllerMatchSnapshot(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop,
+            "NORMAL_FIRST_HALF", NextCommand: "KICKOFF", NextCommandForTeam: "BLUE",
+            BlueScore: 0, YellowScore: 1, PlacementX: 0, PlacementY: 0);
+        Assert.True(witness.Observe(new(1, stop, "Stop", "Stop", "NORMAL_FIRST_HALF", null, stopApi)));
+        witness.RecordBaseline(new(1, 0, 1, [new(1500, 0)]));
+        witness.RecordCenterSample(new(2, 0, 1, [new(0, 0)]));
+        Assert.Null(Assert.Single(witness.Events).Center);
+        witness.RecordCenterSample(new(3, 0, 2, [new(0, 0)]));
+        Assert.NotNull(Assert.Single(witness.Events).Center);
+        Assert.Null(Assert.Single(witness.Events).NormalStart);
+        var prepare = stop with { Command = Referee.Types.Command.PrepareKickoffBlue,
+            CommandCounter = 12, PacketTimestamp = 120 };
+        var prepareApi = stopApi with { Command = GameControllerCommandKind.Kickoff,
+            Phase = GameControllerMatchPhase.Kickoff, PhaseForTeam = "BLUE", CommandForTeam = "BLUE" };
+        witness.Observe(new(2, prepare, "Kickoff", "Kickoff", "NORMAL_FIRST_HALF", null, prepareApi));
+        Assert.Null(Assert.Single(witness.Events).NormalStart);
+        var start = prepare with { Command = Referee.Types.Command.NormalStart, CommandCounter = 13, PacketTimestamp = 130 };
+        witness.Observe(new(3, start, "NormalStart", "Kickoff", "NORMAL_FIRST_HALF", null,
+            prepareApi with { Command = GameControllerCommandKind.NormalStart, CommandForTeam = "UNKNOWN" }));
+        Assert.Equal(start, Assert.Single(witness.Events).NormalStart);
+        var runningApi = prepareApi with { Command = GameControllerCommandKind.NormalStart, Phase = GameControllerMatchPhase.Running };
+        var running = start with { PacketTimestamp = 140, StageTimeLeftMicroseconds = 10 };
+        witness.Observe(new(4, running, "NormalStart", "Running", "NORMAL_FIRST_HALF", null, runningApi));
+        Assert.Null(Assert.Single(witness.Events).ClockDecreased);
+        var decreased = running with { PacketTimestamp = 150, StageTimeLeftMicroseconds = 9 };
+        witness.Observe(new(5, decreased, "NormalStart", "Running", "NORMAL_FIRST_HALF", null, runningApi));
+        Assert.Equal(decreased, Assert.Single(witness.Events).ClockDecreased);
+    }
+
     [Fact]
     public async Task SimulatorControlSendEvidenceBracketsTheDatagramDeliveredToTheSocket()
     {

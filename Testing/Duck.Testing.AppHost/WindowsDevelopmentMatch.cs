@@ -26,6 +26,7 @@ internal sealed class WindowsDevelopmentMatch(
     string yellowTeam,
     WindowsMatchPreflight preflight,
     WindowsMatchMcapArchiveEvidence mcapArchiveEvidence,
+    bool goalCenterEnabled,
     ResourceNotificationService notifications,
     IHostApplicationLifetime lifetime,
     ILogger<WindowsDevelopmentMatch> logger) : BackgroundService
@@ -62,6 +63,7 @@ internal sealed class WindowsDevelopmentMatch(
         Task<WindowsMatchVisionObservationEvidence>? postSetupVisionTask = null;
         WindowsMatchVisionObservationEvidence? postSetupVision = null;
         string? failure = null;
+        WindowsGoalPlacementObservation? goalObservation = null;
         try
         {
             using var startup = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -196,6 +198,7 @@ internal sealed class WindowsDevelopmentMatch(
                 }
             }
 
+            goalObservation = new(initial.Udp);
             stage = "match";
             using var match = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
             var remainingMatchDuration = matchDeadline?.Remaining ?? MaximumDuration;
@@ -224,6 +227,42 @@ internal sealed class WindowsDevelopmentMatch(
                     }
                     if (officialOutPlacement is not null)
                         await officialOutPlacement.ObserveAsync(sample, token);
+                    var scored = goalObservation.Observe(sample);
+                    if (scored)
+                        goalObservation.RecordBaseline(await TryReadGoalVisionAsync(udp, token));
+                    if (goalCenterEnabled && goalObservation.Current is { Stop: { } stop, Send: null } goal &&
+                        sample.Udp.Command == Referee.Types.Command.Stop && sample.Udp.CommandCounter == stop.CommandCounter &&
+                        sample.Udp.BlueScore == goal.BlueScore && sample.Udp.YellowScore == goal.YellowScore &&
+                        WindowsGoalPlacementObservation.IsBlockedAtCenter(sample, await gcState.ReadContinuationStateAsync(token), goal.ExpectedTeam))
+                    {
+                        using var refresh = CancellationTokenSource.CreateLinkedTokenSource(token);
+                        refresh.CancelAfter(TimeSpan.FromSeconds(1));
+                        try
+                        {
+                            var transfer = await VerifyOfficialPlacementTargetAsync(imageEvidence, refresh.Token);
+                            var fresh = await observation.WaitForNextAsync(sample.RequestSequence, refresh.Token);
+                            var state = await gcState.ReadContinuationStateAsync(refresh.Token);
+                            if (fresh.RequestSequence > sample.RequestSequence && fresh.Udp.PacketTimestamp > sample.Udp.PacketTimestamp &&
+                                fresh.Udp.Command == stop.Command && fresh.Udp.CommandCounter == stop.CommandCounter &&
+                                fresh.Udp.Stage == stop.Stage && fresh.Udp.SourceIdentifier == stop.SourceIdentifier &&
+                                fresh.Udp.BlueTeamName == stop.BlueTeamName && fresh.Udp.YellowTeamName == stop.YellowTeamName &&
+                                fresh.Udp.BlueScore == goal.BlueScore && fresh.Udp.YellowScore == goal.YellowScore &&
+                                WindowsGoalPlacementObservation.IsBlockedAtCenter(fresh, state, goal.ExpectedTeam))
+                            {
+                                goalObservation.RecordSend(new("local_send_not_confirmed", null, null, null, null));
+                                var send = await SendOfficialPlacementAsync(transfer,
+                                    SimulatorKickoffFixture.CreateBallOnlySetupCommand(), refresh.Token);
+                                goalObservation.RecordSend(send with { DockerStandardError = null });
+                            }
+                        }
+                        catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+                        catch (Exception exception) when (exception is InvalidOperationException or IOException or JsonException)
+                        {
+                            logger.LogWarning("Goal center placement could not be verified or sent ({ErrorType}).", exception.GetType().Name);
+                        }
+                    }
+                    if (goalObservation.NeedsCenterSample)
+                        goalObservation.RecordCenterSample(await TryReadGoalVisionAsync(udp, token));
                     await udp.PrepareSecondHalfAsync(sample.Udp, token);
                 }, diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = stack.RunId }), matchDeadline);
             EnsureMatchCompleted(termination, progress);
@@ -272,6 +311,7 @@ internal sealed class WindowsDevelopmentMatch(
                 outcome,
                 () => JsonSerializer.Serialize(new
                 {
+                    goalCenterEnabled, goalPlacementObservations = goalObservation?.Events,
                     status = outcome, stage, failure, sourceCommit, stack.RunId, stack.ProjectName, preflight,
                     runningImages = imageEvidence, trackerTransport,
                     visionBefore = before, visionAfter = after, firstVision, firstTracker, finalTracker, firstWorldModel, finalWorldModel,
@@ -630,14 +670,26 @@ internal sealed class WindowsDevelopmentMatch(
         }
     }
 
-    private static async Task<WindowsMatchVisionSample> ReadLinuxVisionAsync(ComposeMatchUdp udp, CancellationToken token)
+    private static async Task<WindowsMatchVisionSample> ReadLinuxVisionAsync(ComposeMatchUdp udp, CancellationToken token, bool includeBalls = false)
     {
         while (true)
         {
             var datagram = await udp.ObserveAsync("vision", token);
             if (SSL_WrapperPacket.Parser.ParseFrom(datagram).Detection is { } detection)
-                return new(detection.FrameNumber, detection.CameraId, detection.TCapture);
+                return new(detection.FrameNumber, detection.CameraId, detection.TCapture,
+                    includeBalls ? detection.Balls.Where(ball => float.IsFinite(ball.X) && float.IsFinite(ball.Y))
+                        .Select(ball => new WindowsMatchBallPosition(ball.X, ball.Y)).ToArray() : null);
         }
+    }
+
+    private static async Task<WindowsMatchVisionSample?> TryReadGoalVisionAsync(ComposeMatchUdp udp, CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(1));
+        try { return await ReadLinuxVisionAsync(udp, deadline.Token, includeBalls: true); }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { return null; }
+        catch (Exception exception) when (exception is InvalidDataException or FormatException or InvalidOperationException or Google.Protobuf.InvalidProtocolBufferException)
+        { return null; }
     }
 
     private async Task<string> VerifyOfficialPlacementTargetAsync(
@@ -1064,7 +1116,8 @@ internal sealed record WindowsMatchRunningImageEvidence(
 }
 
 internal sealed record WindowsMatchTrackerSample(string SourceName, string Uuid, uint FrameNumber, double Timestamp);
-internal sealed record WindowsMatchVisionSample(uint FrameNumber, uint CameraId, double CaptureTime);
+internal sealed record WindowsMatchVisionSample(uint FrameNumber, uint CameraId, double CaptureTime, IReadOnlyList<WindowsMatchBallPosition>? Balls = null);
+internal sealed record WindowsMatchBallPosition(float Xmm, float Ymm);
 internal sealed record WindowsMatchSimulatorSetupEvidence(
     string RunId, DateTimeOffset SendStartedAtUtc, DateTimeOffset? SendCompletedAtUtc, string LocalSendOutcome,
     string Acknowledgement, string Destination, int DatagramLength, string DatagramSha256,
