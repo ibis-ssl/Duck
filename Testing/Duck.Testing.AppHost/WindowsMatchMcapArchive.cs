@@ -208,7 +208,7 @@ internal static class WindowsMatchMcapArchive
         var intervals = sources.Select(ReadInterval).ToArray();
         var (monitoringStarted, sends) = evidence.Snapshot();
         var assigned = segments.Select(_ => new WindowsMatchMcapArchiveEvidence()).ToArray();
-        if (!restarted && monitoringStarted) assigned[0].MarkOfficialPlacementMonitoringStarted();
+        if (!restarted && monitoringStarted && sends.Count == 0) assigned[0].MarkOfficialPlacementMonitoringStarted();
         var unassigned = new List<WindowsMatchPlacementSendRecord>();
         foreach (var send in sends)
         {
