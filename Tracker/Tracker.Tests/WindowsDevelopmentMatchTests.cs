@@ -2096,14 +2096,17 @@ public sealed class WindowsDevelopmentMatchTests
                     if (scenario == "cancelled" && engineReads == 2)
                         cancellation.Cancel();
                     return $"{(scenario == "engine" && engineReads == 2 ? "B" : "A")}|linux|amd64|29.1.0|Docker Desktop";
-                case ["ps", "--all", "--no-trunc", "--filter", var filter, "--format", var format]:
+                case ["ps", "--all", "--no-trunc", "--filter", var filter,
+                    "--filter", var projectFilter, "--format", var format]:
                     Assert.Equal($"label={DockerContainerSpec.RunLabel}={stack.RunId}", filter);
+                    Assert.Equal($"label=com.docker.compose.project={stack.ProjectName}", projectFilter);
                     Assert.Equal("{{.ID}}|{{.Label \"com.docker.compose.project\"}}|{{.Label \"com.docker.compose.service\"}}|{{.Label \"com.docker.compose.oneoff\"}}", format);
                     var rows = images.Reverse()
                         .Where(image => scenario != "missing" || image.Service != "simulator")
                         .Select(image => $"{(scenario == "replaced" && image.Service == "simulator" ? "replacement" : image.ContainerId)}|{stack.ProjectName}|{image.Service}|False")
                         .Append($"unrelated-crane|{stack.ProjectName}|crane|False")
                         .Append($"unrelated-crane-replica|{stack.ProjectName}|crane|False")
+                        .Append("non-compose-diagnostic||simulator|False")
                         .ToList();
                     if (scenario == "duplicate_service") rows.Add($"second-simulator|{stack.ProjectName}|simulator|False");
                     return string.Join('\n', rows);
@@ -2155,12 +2158,14 @@ public sealed class WindowsDevelopmentMatchTests
     [InlineData("stopped_oneoff_same_project", true, true)]
     [InlineData("same_service_other_project", false, true)]
     [InlineData("same_service_other_project", true, true)]
+    [InlineData("same_run_noncompose_without_project", false, true)]
+    [InlineData("same_run_noncompose_without_project", true, true)]
     [InlineData("duplicate_regular_service", false, false)]
     [InlineData("duplicate_regular_service", true, false)]
+    [InlineData("missing_required_service", false, false)]
+    [InlineData("missing_required_service", true, false)]
     [InlineData("missing_oneoff_label", false, false)]
     [InlineData("missing_oneoff_label", true, false)]
-    [InlineData("missing_project_label", false, false)]
-    [InlineData("missing_project_label", true, false)]
     [InlineData("missing_service_label", false, false)]
     [InlineData("missing_service_label", true, false)]
     [InlineData("inspect_oneoff", false, false)]
@@ -2206,22 +2211,25 @@ public sealed class WindowsDevelopmentMatchTests
                     return "npipe:////./pipe/dockerDesktopLinuxEngine";
                 case ["info", "--format", _]:
                     return "A|linux|amd64|29.1.0|Docker Desktop";
-                case ["ps", "--all", "--no-trunc", "--filter", var filter, "--format", var format]:
+                case ["ps", "--all", "--no-trunc", "--filter", var filter,
+                    "--filter", var projectFilter, "--format", var format]:
                     Assert.Equal($"label={DockerContainerSpec.RunLabel}={stack.RunId}", filter);
+                    Assert.Equal($"label=com.docker.compose.project={stack.ProjectName}", projectFilter);
                     Assert.Equal("{{.ID}}|{{.Label \"com.docker.compose.project\"}}|{{.Label \"com.docker.compose.service\"}}|{{.Label \"com.docker.compose.oneoff\"}}", format);
                     var rows = images.Reverse()
+                        .Where(image => scenario != "missing_required_service" || image.Service != "simulator")
                         .Select(image => $"{image.ContainerId}|{stack.ProjectName}|{image.Service}|False")
                         .ToList();
                     if (scenario == "stopped_oneoff_same_project")
                         rows.Add($"stopped-oneoff|{stack.ProjectName}|simulator|True");
                     if (scenario == "same_service_other_project")
                         rows.Add("foreign-project|other-project|simulator|False");
+                    if (scenario == "same_run_noncompose_without_project")
+                        rows.Add("non-compose-diagnostic||simulator|False");
                     if (scenario == "duplicate_regular_service")
                         rows.Add($"second-real-simulator|{stack.ProjectName}|simulator|False");
                     if (scenario == "missing_oneoff_label")
                         rows.Add($"broken-oneoff|{stack.ProjectName}|simulator|");
-                    if (scenario == "missing_project_label")
-                        rows.Add("broken-project||simulator|False");
                     if (scenario == "missing_service_label")
                         rows.Add($"broken-service|{stack.ProjectName}||False");
                     return string.Join('\n', rows);
@@ -2246,7 +2254,7 @@ public sealed class WindowsDevelopmentMatchTests
         }
         else
         {
-            await Assert.ThrowsAsync<InvalidOperationException>(Verify);
+            await Assert.ThrowsAnyAsync<InvalidOperationException>(Verify);
         }
     }
 

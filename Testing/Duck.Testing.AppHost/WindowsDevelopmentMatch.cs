@@ -945,18 +945,20 @@ internal sealed class WindowsDevelopmentMatch(
         // The inspect and Engine checks below still validate every identity and runtime property.
         var output = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
             ["ps", "--all", "--no-trunc", "--filter", $"label={DockerContainerSpec.RunLabel}={stack.RunId}",
+                "--filter", $"label=com.docker.compose.project={stack.ProjectName}",
                 "--format", "{{.ID}}|{{.Label \"com.docker.compose.project\"}}|{{.Label \"com.docker.compose.service\"}}|{{.Label \"com.docker.compose.oneoff\"}}"], token);
         var ids = new Dictionary<string, string>(StringComparer.Ordinal);
         var expected = expectedServices.ToHashSet(StringComparer.Ordinal);
         foreach (var line in output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
         {
             var fields = line.Split('|', 4);
-            if (fields.Length != 4 || string.IsNullOrWhiteSpace(fields[0]) || string.IsNullOrWhiteSpace(fields[1]))
+            if (fields.Length != 4 || string.IsNullOrWhiteSpace(fields[0]))
                 throw new InvalidOperationException("The placement ownership snapshot contained a malformed container row.");
 
             // Compose's normal `compose ps` view excludes one-off containers. This Docker `ps --all`
-            // snapshot includes them, so preserve that service-container behavior explicitly. A row
-            // from another project cannot satisfy or duplicate a service in this Compose project.
+            // snapshot includes them, so preserve that service-container behavior explicitly. Ignore
+            // rows outside this Compose project before validating their service-specific labels; a
+            // same-run diagnostic container need not have Compose labels at all.
             if (!StringComparer.Ordinal.Equals(fields[1], stack.ProjectName)) continue;
             if (string.IsNullOrWhiteSpace(fields[2]) || !bool.TryParse(fields[3], out var oneOff))
                 throw new InvalidOperationException("The placement ownership snapshot contained malformed Compose labels.");
