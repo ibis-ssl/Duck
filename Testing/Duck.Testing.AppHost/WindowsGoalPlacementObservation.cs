@@ -1,5 +1,6 @@
 using Duck.Testing.RefereeDriver;
 using Duck.Testing.DevelopmentUdpTransfer;
+using Microsoft.Extensions.Logging;
 
 namespace Duck.Testing.AppHost;
 
@@ -175,4 +176,47 @@ internal sealed class WindowsGoalPlacementObservation(RefereeCommandSnapshot bas
         state.ContinueActions.Any(action => action.Type == "NEXT_COMMAND" && action.ForTeam == team &&
             action.State == "BLOCKED" && action.ContinuationIssues is { } issues &&
             issues.Any(issue => issue.Contains("away from placement pos", StringComparison.OrdinalIgnoreCase)));
+}
+
+
+internal sealed class WindowsGoalCenterTrace(string runId, ILogger logger)
+{
+    private (uint Blue, uint Yellow, ulong? Packet)? episode;
+    private readonly Dictionary<string, (string Reason, string? Next, bool? Distance)> lastByPhase = [];
+
+    internal void ReportGc(WindowsGoalPlacementEvidence goal, string phase, GameControllerContinuationState? state, bool eligible)
+    {
+        var offer = state?.ContinueActions.FirstOrDefault(action => action.Type == "NEXT_COMMAND" && action.ForTeam == goal.ExpectedTeam);
+        var next = offer?.State switch
+        {
+            "BLOCKED" => "BLOCKED",
+            "READY_AUTO" => "READY_AUTO",
+            "READY_MANUAL" => "READY_MANUAL",
+            null => "missing",
+            _ => "other",
+        };
+        var distance = offer?.ContinuationIssues?.Any(issue =>
+            issue.Contains("away from placement pos", StringComparison.OrdinalIgnoreCase)) == true;
+        var reason = eligible ? "matched" : state is null ? "gc_unavailable" : offer is null ? "next_command_missing" :
+            next != "BLOCKED" ? "next_command_not_blocked" : !distance ? "blocked_for_other_reason" : "context_mismatch";
+        Report(goal, phase, reason, next, distance);
+    }
+
+    internal void Report(WindowsGoalPlacementEvidence goal, string phase, string reason,
+        string? next = null, bool? distance = null, double? elapsedMs = null, bool force = false, uint? counter = null)
+    {
+        var key = (goal.BlueScore, goal.YellowScore, goal.FirstScoreObservation?.PacketTimestamp);
+        if (episode != key)
+        {
+            episode = key;
+            lastByPhase.Clear();
+        }
+        var value = (reason, next, distance);
+        if (!force && lastByPhase.TryGetValue(phase, out var last) && last == value) return;
+        lastByPhase[phase] = value;
+        WindowsDevelopmentMatch.TryLog(() => logger.LogInformation(
+            "WINDOWS_MATCH_GOAL_CENTER run={RunId} blue={Blue} yellow={Yellow} goal_packet_us={GoalPacket} stop_counter={StopCounter} phase={Phase} reason={Reason} next_command={Next} center_distance={Distance} ownership_ms={OwnershipMs}",
+            runId, goal.BlueScore, goal.YellowScore, key.Item3, counter ?? goal.Stop?.CommandCounter,
+            phase, reason, next, distance, elapsedMs));
+    }
 }

@@ -375,6 +375,30 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(4, evidence.Snapshot().PlacementSends.Select(send => send.Episode).Distinct().Count());
     }
 
+    [Fact]
+    public void GoalCenterTraceDeduplicatesPollsAndKeepsOnlyFixedGcClassifications()
+    {
+        var logger = new RecordingLogger<WindowsGoalCenterTrace>();
+        var trace = new WindowsGoalCenterTrace("run", logger);
+        var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 8, PacketTimestamp: 100);
+        var goal = new WindowsGoalPlacementEvidence(0, 1, "BLUE", stop, FirstScoreObservation: stop);
+        var state = new GameControllerContinuationState("Stop", "Stop", "NORMAL_FIRST_HALF", null,
+            [new("NEXT_COMMAND", "BLUE", "BLOCKED", true, ["away from placement pos; private-gc-body"])]);
+        trace.ReportGc(goal, "initial_gc", state, true);
+        trace.Report(goal, "ownership", "verified", elapsedMs: 500);
+        trace.ReportGc(goal, "initial_gc", state, true);
+        trace.Report(goal, "ownership", "verified", elapsedMs: 600);
+        trace.Report(goal, "ownership", "timeout", elapsedMs: 1000, force: true);
+        trace.Report(goal, "ownership", "timeout", elapsedMs: 1000, force: true);
+        trace.ReportGc(goal with { YellowScore = 2 }, "initial_gc", state, true);
+        Assert.Equal(5, logger.Entries.Count);
+        Assert.All(logger.Entries, line => Assert.DoesNotContain("private-gc-body", line));
+        Assert.Contains("goal_packet_us=100 stop_counter=8 phase=initial_gc reason=matched next_command=BLOCKED center_distance=True",
+            logger.Entries[0], StringComparison.Ordinal);
+        Assert.Contains("phase=ownership reason=verified", logger.Entries[1], StringComparison.Ordinal);
+        Assert.Contains("ownership_ms=500", logger.Entries[1], StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(999999, false, true)]
     [InlineData(1000000, false, false)]
