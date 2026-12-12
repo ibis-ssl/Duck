@@ -334,3 +334,7 @@ RuntimeHostの既存録画設定と通常運用は変更しません。RuntimeHo
 Windows 標準の `--play-match` は、得点後に同じ試合の審判 UDP と GC の停止状態を照合します。GC が球と中央の距離を理由にキックオフ準備を止めている場合に、所有を確認したシミュレーターへ球だけの配置を最大1回送ります。Duck 側の補助は既定で有効です。比較試験では `Testing__WindowsMatch__GoalCenter=false` を設定できます。
 
 MCAP の添付 `windows-match-result.json` で `goalCenterEnabled` と `goalPlacementObservations` を確認できます。得点時の審判観測、送信結果、中央での Vision 観測、キックオフ指令、RUNNING と時計減少は独立した証拠です。中央の観測だけから送信の効果は確定しません。ER-Force の判定は `/match/gc/autoref-event` に記録されます。
+
+### 公式ボール配置
+
+Windows 標準試合の Duck 配置補助は、審判 UDP と GC API が一致する現在の `BALL_PLACEMENT` に従います。反則種別や再開指令の種類を条件にせず、担当チームと有限な指定位置を照合します。試行が所有するシミュレーターへ、同じ指令カウンター・担当・位置の組み合わせにつき球の配置を1回送ります。担当や指定位置が変われば新しい配置として照合します。公式配置が有効な間は、得点後のセンター補助も審判の指定位置を上書きしません。Duck の公式配置補助は `Testing__WindowsMatch__OfficialPlacement=false` で停止できます。

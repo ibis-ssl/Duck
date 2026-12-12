@@ -31,7 +31,8 @@ internal static class OfficialBallPlacement
         out float placementX,
         out float placementY,
         out string? expectedRestartTeam,
-        out string reason)
+        out string reason,
+        bool requireKnownRestart = true)
     {
         placementX = 0;
         placementY = 0;
@@ -43,11 +44,11 @@ internal static class OfficialBallPlacement
             !GameControllerStateMapping.MatchesUdpCommand(api, udp) ||
             !GameControllerStateMapping.TryParseStage(api.Stage, out var apiStage) || udp.Stage != apiStage ||
             api.BlueScore != udp.BlueScore || api.YellowScore != udp.YellowScore ||
-            !((api.NextCommand == "DIRECT" && api.NextCommandForTeam is "BLUE" or "YELLOW" &&
+            (requireKnownRestart && !((api.NextCommand == "DIRECT" && api.NextCommandForTeam is "BLUE" or "YELLOW" &&
                 udp.NextCommand == (api.NextCommandForTeam == "BLUE"
                     ? Referee.Types.Command.DirectFreeBlue : Referee.Types.Command.DirectFreeYellow)) ||
               (api.NextCommand == "FORCE_START" && api.NextCommandForTeam == "UNKNOWN" &&
-                udp.NextCommand == Referee.Types.Command.ForceStart)) ||
+                udp.NextCommand == Referee.Types.Command.ForceStart))) ||
             udp.DesignatedPositionX is not { } udpX || udp.DesignatedPositionY is not { } udpY ||
             api.PlacementX is not { } apiX || api.PlacementY is not { } apiY ||
             !float.IsFinite(udpX) || !float.IsFinite(udpY) || !float.IsFinite(apiX) || !float.IsFinite(apiY) ||
@@ -63,6 +64,7 @@ internal static class OfficialBallPlacement
             continuation.NextCommandForTeam != api.NextCommandForTeam ||
             continuation.BlueScore != udp.BlueScore || continuation.YellowScore != udp.YellowScore ||
             continuation.PlacementX is not { } continuationX || continuation.PlacementY is not { } continuationY ||
+            !float.IsFinite(continuationX) || !float.IsFinite(continuationY) ||
             Math.Abs(continuationX - apiX) > 0.001f || Math.Abs(continuationY - apiY) > 0.001f)
         {
             reason = "A fresh control API read did not match the current UDP/API designated placement.";

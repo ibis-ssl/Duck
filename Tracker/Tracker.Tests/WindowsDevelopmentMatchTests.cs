@@ -19,29 +19,32 @@ public sealed class WindowsDevelopmentMatchTests
 {
     [Theory]
     [InlineData("official", true)]
+    [InlineData("dribbled_too_far", true)]
+    [InlineData("disabled", false)]
+    [InlineData("placement_supersedes_goal", true)]
     [InlineData("goal_line_corner", true)]
     [InlineData("goal_line_goal_kick", true)]
     [InlineData("goal_line_other_assigned_team", true)]
     [InlineData("goal_line_team_mismatch", false)]
-    [InlineData("goal_line_scored_goal", false)]
-    [InlineData("goal_line_type_mismatch", false)]
-    [InlineData("goal_line_old_episode", false)]
-    [InlineData("goal_line_penalty", false)]
+    [InlineData("goal_line_scored_goal", true)]
+    [InlineData("goal_line_type_mismatch", true)]
+    [InlineData("goal_line_old_episode", true)]
+    [InlineData("goal_line_penalty", true)]
     [InlineData("goal_line_other_match", false)]
-    [InlineData("goal_line_wrong_restart_team", false)]
-    [InlineData("goal_line_missing_location", false)]
+    [InlineData("goal_line_wrong_restart_team", true)]
+    [InlineData("goal_line_missing_location", true)]
     [InlineData("goal_line_position_mismatch", false)]
     [InlineData("same_episode_new_udp", true)]
-    [InlineData("mismatched_touch_line_type", false)]
+    [InlineData("mismatched_touch_line_type", true)]
     [InlineData("double_touch", true)]
     [InlineData("double_touch_send_failure", true)]
     [InlineData("double_touch_docker_exec_failure", true)]
     [InlineData("double_touch_wrong_position", false)]
     [InlineData("interference_appended", true)]
     [InlineData("too_fast_in_stop_appended", true)]
-    [InlineData("earlier_episode_with_too_fast_in_stop", false)]
-    [InlineData("earlier_episode_with_interference", false)]
-    [InlineData("no_touch_line_event", false)]
+    [InlineData("earlier_episode_with_too_fast_in_stop", true)]
+    [InlineData("earlier_episode_with_interference", true)]
+    [InlineData("no_touch_line_event", true)]
     [InlineData("wrong_source", false)]
     [InlineData("wrong_teams", false)]
     [InlineData("wrong_position", false)]
@@ -139,6 +142,25 @@ public sealed class WindowsDevelopmentMatchTests
             api = api with { PlacementX = officialX, PlacementY = 4.3f, CommandForTeam = assignedTeam, PhaseForTeam = assignedTeam };
             current = current with { PlacementX = officialX, PlacementY = scenario == "goal_line_position_mismatch" ? 3 : 4.3f };
         }
+        if (scenario == "dribbled_too_far")
+        {
+            var referee = new Referee { Command = udp.Command };
+            referee.GameEvents.Add(new GameEvent
+            {
+                Type = GameEvent.Types.Type.BotDribbledBallTooFar,
+                BotDribbledBallTooFar = new() { ByTeam = Team.Blue },
+            });
+            udp = udp with { OfficialPlacementEventId = UdpRefereeCommandSource.GetOfficialPlacementEventId(referee) };
+            Assert.Null(udp.OfficialPlacementEventId);
+        }
+        if (scenario == "placement_supersedes_goal")
+        {
+            udp = udp with { YellowScore = 1, NextCommand = Referee.Types.Command.PrepareKickoffBlue };
+            api = api with { YellowScore = 1, NextCommand = "KICKOFF", NextCommandForTeam = "BLUE" };
+            current = current with { YellowScore = 1, NextCommand = "KICKOFF", NextCommandForTeam = "BLUE" };
+            Assert.False(WindowsGoalPlacementObservation.IsBlockedAtCenter(
+                new(1, udp, "BallPlacement", "BallPlacement", half, null, api), current, "BLUE"));
+        }
         switch (scenario)
         {
             case "no_touch_line_event": udp = udp with { OfficialPlacementEventId = null }; break;
@@ -199,7 +221,7 @@ public sealed class WindowsDevelopmentMatchTests
                     });
                 return Task.FromResult(new SimulatorControlSendEvidence(
                     "local_send_completed", sendStartedAtUtc, sendReturnedAtUtc, payload.Length, null));
-            }, "run-test", logger, archiveEvidence);
+            }, "run-test", logger, archiveEvidence, enabled: scenario != "disabled");
         if (sendFails)
             await Assert.ThrowsAsync<SocketException>(() => placement.ObserveAsync(sample, CancellationToken.None));
         else if (dockerExecFails)
@@ -223,6 +245,7 @@ public sealed class WindowsDevelopmentMatchTests
             }, CancellationToken.None);
         }
 
+        if (scenario == "disabled") Assert.False(verified);
         if (!expected)
         {
             Assert.Empty(sent);
@@ -235,14 +258,15 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Empty(command.Control.TeleportRobot);
         var expectedPosition = scenario switch
         {
-            "goal_line_corner" or "goal_line_other_assigned_team" => (5.8f, 4.3f),
             "goal_line_goal_kick" => (-5f, 4.3f),
+            _ when scenario.StartsWith("goal_line_", StringComparison.Ordinal) => (5.8f, 4.3f),
             _ => (1f, 2f),
         };
+        var episode = FormattableString.Invariant($"placement-{udp.Stage}-{udp.CommandCounter}-{api.PhaseForTeam}-{udp.DesignatedPositionX:R}-{udp.DesignatedPositionY:R}");
         Assert.Equal(
             sendFails || dockerExecFails
-                ? $"WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run=run-test episode={udp.OfficialPlacementEventId} counter=3 team={api.PhaseForTeam} x_m={expectedPosition.Item1} y_m={expectedPosition.Item2} send_started_at_utc=(null) send_returned_at_utc=(null) sent_bytes=(null) docker_exit={(dockerExecFails ? "23" : "(null)")} stderr_present={dockerExecFails} result=local_send_not_confirmed evidence=none effect=unconfirmed"
-                : $"WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run=run-test episode={udp.OfficialPlacementEventId} counter=3 team={api.PhaseForTeam} x_m={expectedPosition.Item1} y_m={expectedPosition.Item2} send_started_at_utc={sendStartedAtUtc:O} send_returned_at_utc={sendReturnedAtUtc:O} sent_bytes={sent[0].Length} docker_exit=(null) stderr_present=False result=local_send_completed evidence=udp_socket_send effect=unconfirmed",
+                ? $"WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run=run-test episode={episode} counter=3 team={api.PhaseForTeam} x_m={expectedPosition.Item1} y_m={expectedPosition.Item2} send_started_at_utc=(null) send_returned_at_utc=(null) sent_bytes=(null) docker_exit={(dockerExecFails ? "23" : "(null)")} stderr_present={dockerExecFails} result=local_send_not_confirmed evidence=none effect=unconfirmed"
+                : $"WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run=run-test episode={episode} counter=3 team={api.PhaseForTeam} x_m={expectedPosition.Item1} y_m={expectedPosition.Item2} send_started_at_utc={sendStartedAtUtc:O} send_returned_at_utc={sendReturnedAtUtc:O} sent_bytes={sent[0].Length} docker_exit=(null) stderr_present=False result=local_send_completed evidence=udp_socket_send effect=unconfirmed",
             Assert.Single(logger.Entries));
         if (dockerExecFails)
             Assert.DoesNotContain("private-value", Assert.Single(logger.Entries));
@@ -250,13 +274,53 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(0, command.Control.TeleportBall.Vx);
         Assert.Equal(0, command.Control.TeleportBall.Vy);
         var recorded = Assert.Single(archiveEvidence.Snapshot().PlacementSends);
-        Assert.Equal(udp.OfficialPlacementEventId, recorded.Episode);
+        Assert.Equal(episode, recorded.Episode);
         Assert.Equal(3u, recorded.Counter);
         Assert.Equal(api.PhaseForTeam, recorded.Team);
         Assert.Equal(expectedPosition.Item1, recorded.XMetres);
         Assert.Equal(expectedPosition.Item2, recorded.YMetres);
         Assert.Equal(sendFails || dockerExecFails ? "local_send_not_confirmed" : "local_send_completed", recorded.Result);
         Assert.Equal(sendFails || dockerExecFails ? null : (DateTimeOffset?)sendReturnedAtUtc, recorded.SendCompletedAtUtc);
+    }
+
+    [Fact]
+    public async Task OfficialPlacementSendsOncePerAssignmentAndTarget()
+    {
+        const string half = "NORMAL_FIRST_HALF";
+        var baseline = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 2, "Yellow",
+            Referee.Types.Stage.NormalFirstHalf, 100, BlueTeamName: "Blue", SourceIdentifier: "gc");
+        RefereeLifecycleObservation latest = null!;
+        GameControllerContinuationState current = null!;
+        var sends = new List<float>();
+        var evidence = new WindowsMatchMcapArchiveEvidence();
+        var placement = new WindowsOfficialOutPlacement(baseline, _ => Task.FromResult("owned"),
+            _ => Task.FromResult<GameControllerContinuationState?>(current), (_, _) => Task.FromResult(latest),
+            (_, bytes, _) =>
+            {
+                sends.Add(SimulatorCommand.Parser.ParseFrom(bytes).Control.TeleportBall.X);
+                return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed", null, null, bytes.Length, null));
+            }, "run", new RecordingLogger<WindowsOfficialOutPlacement>(), evidence);
+        async Task Observe(long sequence, string team, float x)
+        {
+            var udp = baseline with { Command = team == "BLUE" ? Referee.Types.Command.BallPlacementBlue :
+                Referee.Types.Command.BallPlacementYellow, CommandCounter = 3, PacketTimestamp = (ulong)sequence,
+                DesignatedPositionX = x * 1000, DesignatedPositionY = 0 };
+            var api = new GameControllerMatchSnapshot(GameControllerCommandKind.BallPlacement, GameControllerMatchPhase.BallPlacement,
+                half, BlueScore: 0, YellowScore: 0, PlacementX: x, PlacementY: 0,
+                CommandForTeam: team, PhaseForTeam: team, BlueTeamName: "Blue", YellowTeamName: "Yellow");
+            current = new("BallPlacement", "BallPlacement", half, null, [], BlueScore: 0, YellowScore: 0,
+                PlacementX: x, PlacementY: 0);
+            var sample = new RefereeLifecycleObservation(sequence, udp, "BallPlacement", "BallPlacement", half, null, api);
+            latest = sample with { RequestSequence = sequence + 1, Udp = udp with { PacketTimestamp = (ulong)sequence + 1 } };
+            await placement.ObserveAsync(sample, CancellationToken.None);
+        }
+        await Observe(200, "BLUE", 1);
+        await Observe(202, "BLUE", 1);
+        await Observe(204, "YELLOW", 1);
+        await Observe(206, "YELLOW", 2);
+        await Observe(208, "YELLOW", 2);
+        Assert.Equal([1f, 1f, 2f], sends);
+        Assert.Equal(3, evidence.Snapshot().PlacementSends.Select(send => send.Episode).Distinct().Count());
     }
 
     [Theory]

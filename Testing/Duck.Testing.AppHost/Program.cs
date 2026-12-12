@@ -1118,6 +1118,7 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
             windowsMatchDirectory, windowsMatchSourceCommit!, craneTeamName, preflight,
             windowsMatchMcapArchiveEvidence,
             standardWindowsMatch && !string.Equals(builder.Configuration["Testing:WindowsMatch:GoalCenter"], "false", StringComparison.OrdinalIgnoreCase),
+            !string.Equals(builder.Configuration["Testing:WindowsMatch:OfficialPlacement"], "false", StringComparison.OrdinalIgnoreCase),
             services.GetRequiredService<ResourceNotificationService>(),
             services.GetRequiredService<IHostApplicationLifetime>(),
             services.GetRequiredService<ILogger<WindowsDevelopmentMatch>>()));
