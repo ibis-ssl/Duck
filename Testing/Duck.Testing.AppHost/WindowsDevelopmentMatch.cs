@@ -310,6 +310,7 @@ internal sealed class WindowsDevelopmentMatch(
                         var reason = exception switch
                         {
                             TimeoutException => "deadline_expired",
+                            GoalDispatchGenerationUnavailableException => "goal_helper_generation_unavailable",
                             _ => "operation_failed",
                         };
                         goalTrace.Report(goal, phase, reason, elapsedMs: phase == "ownership" ? OwnershipMs() : null,
@@ -787,9 +788,12 @@ internal sealed class WindowsDevelopmentMatch(
         var pidNamespace = await ReadPidAsync(simulator);
         if (!Regex.IsMatch(pidNamespace, @"\Apid:\[[0-9]+\]\z", RegexOptions.CultureInvariant) ||
             await ReadPidAsync(helper) != pidNamespace)
-            throw new InvalidOperationException("The goal helper is outside the verified Simulator PID namespace.");
+            throw new GoalDispatchGenerationUnavailableException();
         return new(helper, pidNamespace);
     }
+
+    private sealed class GoalDispatchGenerationUnavailableException() :
+        InvalidOperationException("The verified Simulator or goal helper generation is unavailable.");
 
     internal sealed record GoalCenterTarget(string ContainerId, string PidNamespace)
     {
@@ -849,7 +853,11 @@ internal sealed class WindowsDevelopmentMatch(
             var service = services[index];
             if (expectedImages[index].ContainerId is not { Length: > 0 } id ||
                 await ComposeAsync(stack, ownershipRunner, token, ["ps", "--quiet", service]) != id)
-                throw new InvalidOperationException($"The owned {service} container changed before official ball placement.");
+            {
+                if (service is ComposeSimulationStack.GoalDispatchService or "simulator")
+                    throw new GoalDispatchGenerationUnavailableException();
+                throw new InvalidOperationException($"The owned {service} container changed before goal placement.");
+            }
             ids[index] = id;
         }
 

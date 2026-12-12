@@ -38,6 +38,44 @@ public sealed class ComposeSimulationStackTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MonitorContinuesWithoutHelperButStopsWithoutSimulator(bool simulatorMissing)
+    {
+        var builder = CreateBuilder();
+        var stack = new ComposeSimulationStack("duck-goal-monitor",
+            Path.Combine(Path.GetTempPath(), $"duck-goal-monitor-{Guid.NewGuid():N}.yaml"), "docker");
+        stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:locked", isOwner: true);
+        stack.AddService(builder, "simulator", "simulator", "simulator:locked");
+        stack.AddGoalDispatchService(builder);
+        using var app = builder.Build();
+        var lifetime = app.Services.GetRequiredService<IHostApplicationLifetime>();
+        var runner = new FakeComposeCommandRunner { RunningServices = simulatorMissing ? "cm4-sim" : "cm4-sim\nsimulator" };
+        var owner = new ComposeSimulationStackOwner(stack, runner,
+            app.Services.GetRequiredService<ResourceNotificationService>(),
+            app.Services.GetRequiredService<ResourceLoggerService>(), lifetime, pollInterval: TimeSpan.FromMilliseconds(10));
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = lifetime.ApplicationStopping.Register(() => stopped.TrySetResult());
+        await owner.StartAsync(CancellationToken.None);
+        try
+        {
+            if (simulatorMissing)
+                await stopped.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            else
+            {
+                await runner.SecondRunningObservation.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.False(lifetime.ApplicationStopping.IsCancellationRequested);
+            }
+        }
+        finally
+        {
+            await owner.StopAsync(CancellationToken.None);
+            await owner.StoppedAsync(CancellationToken.None);
+        }
+        Assert.DoesNotContain(runner.Calls, command => command.Contains("--force-recreate"));
+    }
+
     [Fact]
     public async Task StandardMatchRecordingMountFailureFailsStartupWithoutRetry()
     {
@@ -380,6 +418,7 @@ public sealed class ComposeSimulationStackTests
         stack.AddPublishedEndpoint(gameController, "control", 8082, System.Net.Sockets.ProtocolType.Tcp);
         _ = stack.AddService(builder, "crane", "crane", "crane:locked");
 
+        stack.AddGoalDispatchService(builder);
         using var app = builder.Build();
         var runner = new FakeComposeCommandRunner(rejectPortQueries: useHostNetworking);
         var owner = new ComposeSimulationStackOwner(
@@ -399,6 +438,8 @@ public sealed class ComposeSimulationStackTests
             runner.OwnerContainerId = new string('b', 64);
             await runner.FollowersRecreated.Task.WaitAsync(TimeSpan.FromSeconds(3));
             await runner.RecoveryStateObserved.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            await runner.SecondRunningObservation.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.False(app.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.IsCancellationRequested);
             var endpoint = Assert.Single(gameController.Annotations.OfType<EndpointAnnotation>());
             Assert.Equal(useHostNetworking ? 8082 : 49173, endpoint.AllocatedEndpoint?.Port);
             Assert.Equal(!useHostNetworking, runner.Calls.Any(call => call.Contains("port", StringComparer.Ordinal)));
@@ -415,7 +456,7 @@ public sealed class ComposeSimulationStackTests
         var noDependenciesIndex = Array.IndexOf(recreate, "--no-deps");
         Assert.True(noDependenciesIndex >= 0);
         Assert.Equal(
-            ["simulator", "game-controller", "crane"],
+            ["simulator", "game-controller", "crane", ComposeSimulationStack.GoalDispatchService],
             recreate[(noDependenciesIndex + 1)..]);
     }
 
@@ -725,6 +766,9 @@ public sealed class ComposeSimulationStackTests
     {
         /// <summary>Compose CLI に渡された引数列を記録します。</summary>
         public List<string[]> Calls { get; } = [];
+        public string RunningServices { get; set; } = "cm4-sim\nsimulator\ngame-controller\ncrane";
+        private int runningObservations;
+        public TaskCompletionSource SecondRunningObservation { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public string EngineId { get; set; } = "A";
         public string? FailFirstUpWith { get; set; }
         public List<string> ManifestsUsedByUp { get; } = [];
@@ -788,7 +832,9 @@ public sealed class ComposeSimulationStackTests
                     return Task.FromResult(new ComposeCommandResult(17, "", "simulated monitor failure"));
                 if (FollowersRecreated.Task.IsCompleted)
                     RecoveryStateObserved.TrySetResult(true);
-                return Task.FromResult(new ComposeCommandResult(0, "cm4-sim\nsimulator\ngame-controller\ncrane", ""));
+                if (++runningObservations >= 2)
+                    SecondRunningObservation.TrySetResult();
+                return Task.FromResult(new ComposeCommandResult(0, RunningServices, ""));
             }
             if (arguments.Contains("--force-recreate", StringComparer.Ordinal))
             {

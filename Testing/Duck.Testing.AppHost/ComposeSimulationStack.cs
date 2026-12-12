@@ -990,6 +990,25 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
         throw new TimeoutException("The Compose Crane service did not pass the existing ROS coordinator and team readiness probe.");
     }
 
+    private bool goalHelperMissing;
+
+    private async Task<string[]> CheckRunningServicesAsync(HashSet<string> running)
+    {
+        var helper = stack.Services.SingleOrDefault(service => service.ServiceName == ComposeSimulationStack.GoalDispatchService);
+        var missingHelper = helper is not null && !running.Contains(helper.ServiceName);
+        if (missingHelper && !goalHelperMissing)
+        {
+            const string reason = "Goal center dispatch helper stopped; placement assistance will skip unavailable generations.";
+            resourceLogger.GetLogger(helper!.Resource).LogWarning("{Reason}", reason);
+            await PublishStateAsync(helper.Resource, KnownResourceStates.RuntimeUnhealthy, KnownResourceStateStyles.Error, reason)
+                .ConfigureAwait(false);
+        }
+        goalHelperMissing = missingHelper;
+
+        return stack.Services.Select(service => service.ServiceName)
+            .Where(name => name != ComposeSimulationStack.GoalDispatchService && !running.Contains(name)).ToArray();
+    }
+
     private async Task MonitorAsync(CancellationToken cancellationToken)
     {
         try
@@ -1014,8 +1033,7 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
                 }
 
                 var running = await ReadRunningServicesAsync(cancellationToken).ConfigureAwait(false);
-                var missing = stack.Services.Select(service => service.ServiceName)
-                    .Where(serviceName => !running.Contains(serviceName)).ToArray();
+                var missing = await CheckRunningServicesAsync(running).ConfigureAwait(false);
                 if (missing.Length > 0)
                 {
                     throw new InvalidOperationException(
@@ -1112,15 +1130,14 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
         }
 
         var running = await ReadRunningServicesAsync(cancellationToken).ConfigureAwait(false);
-        var missing = stack.Services.Select(service => service.ServiceName)
-            .Where(serviceName => !running.Contains(serviceName)).ToArray();
+        var missing = await CheckRunningServicesAsync(running).ConfigureAwait(false);
         if (missing.Length > 0)
         {
             throw new InvalidOperationException(
                 $"Compose namespace followers did not recover after cm4-sim replacement: {string.Join(", ", missing)}.");
         }
 
-        foreach (var service in stack.Services)
+        foreach (var service in stack.Services.Where(service => running.Contains(service.ServiceName)))
         {
             await PublishStateAsync(service.Resource, KnownResourceStates.Running, KnownResourceStateStyles.Success, null)
                 .ConfigureAwait(false);
