@@ -42,25 +42,25 @@ DCP 経路の資源登録、モード別構成、試合進行と受け入れ条�
 - [開発用 UDP 転送の全体図](../../../Testing/duck-development-udp-design.md)の Windows ホスト枠と Docker コンテナ枠が対応する配置である。
 - [配置案](aspire-simulation-test-environment.md#配置案)の DCP ブリッジ内の Duck とは異なる。
 
-次の表は、ある Windows の自動試合で提示された Docker 側の8サービスと、対応するホスト側の処理を整理したものである。サービス名はイメージ名や実行ごとに生成されるコンテナ名ではない。8件すべてを自動試合の必須資源とはしない。
+`--play-match` は Windows 上で RuntimeHost を動かし、AppHost の `WindowsDevelopmentMatch` が試合進行を制御する。Docker 側の現在の登録は次のとおり。サービス名はイメージ名や実行ごとのコンテナ名ではない。
 
 | 配置 | サービス・処理 | 役割 | 起動条件 |
 | --- | --- | --- | --- |
-| Windows | AppHost | 資源の起動・管理、Windows 側の UDP 転送、試合進行制御 | ホスト構成を選択。試合進行制御は自動試合を明示した場合。 |
+| Windows | AppHost / `WindowsDevelopmentMatch` | 資源の起動・管理、Windows 側の UDP 転送、試合進行制御 | `--play-match` で選択。別の `match-controller` コンテナは登録しない。 |
 | Windows | `duck-host-runtime`（`Tracker.RuntimeHost`） | ビジョン受信、Duck のトラッカー出力 | ホスト構成を選択。Duck コンテナは起動しない。 |
-| Docker | `simulator` | シミュレーション、ビジョン送信 | ホスト構成の基本資源。 |
-| Docker | `game-controller` | 審判情報の送信、試合状態の管理 | ホスト構成の基本資源。 |
-| Docker | `crane` | ロボットの制御 | ホスト構成の基本資源。 |
-| Docker | `cm4-sim` | Crane と Simulator の指令・応答経路 | CM4 を使う構成を選択。 |
-| Docker | `development-udp-transfer` | Linux 側のビジョン・トラッカー転送 | 開発用 UDP 転送を選択。 |
-| Docker | `tigers-blue` | TIGERs の青チーム AI | 通常の `match` で登録。参照実装の Windows ホスト経路では登録しない。 |
-| Docker | `autoref-tigers` | 自動審判 | 通常の `match` で登録。参照実装の Windows ホスト経路では登録しない。 |
-| Docker | `match-controller` | 提示例：青 TIGERs の Simulator 指令転送のみ（`RefereeDriver__Enabled=false`）。通常の `match`：試合開始・進行の制御。 | 提示例では起動。通常の `match` では準備確認だけの実行を選ばない場合に登録。参照実装の Windows ホスト経路では登録せず、試合進行は AppHost 内で制御する。 |
+| Docker | `simulator` | シミュレーション、ビジョン送信 | `--play-match` の基本資源。 |
+| Docker | `game-controller` | 審判情報の送信、試合状態の管理 | `--play-match` の基本資源。 |
+| Docker | `crane` | ロボットの制御 | `--play-match` の基本資源。 |
+| Docker | `cm4-sim` | Crane と Simulator の指令・応答経路 | `--play-match` の基本資源。 |
+| Docker | `development-udp-transfer` | Linux 側のビジョン・トラッカー転送 | Windows ホスト構成で登録。発行済み転送資材から構築する。 |
+| Docker | `tigers-blue` | 青 TIGERs の対戦 AI | `--play-match` で登録。`Tracker` 専用の受動観測器とは別資源。 |
+| Docker | `autoref-tigers` | 対戦用の自動審判 | `--play-match` で登録。 |
+| Docker | `vision-viewer` | 試合中の視覚・追跡・審判情報の表示 | `--play-match` で登録する表示用資源。 |
+| Docker | `tracker-tigers`、`tracker-erforce` | TIGERs と ER-Force の受動追跡出力。各自の専用 UDP ポート `11011`、`11012` を使い、対戦 AI や審判制御は行わない。 | `--play-match` の観測用資源。 |
 
-- [Windows の自動試合で選ぶ設定](https://github.com/ibis-ssl/Duck/blob/f1d8ead6509e8abef7302b2e920b46fb5e2b336a/scripts/start-duck-simulation.cs#L86-L98)は `--play-match` でも `Testing:Mode=base` とし、[AppHost 内の試合進行制御](https://github.com/ibis-ssl/Duck/blob/f1d8ead6509e8abef7302b2e920b46fb5e2b336a/Testing/Duck.Testing.AppHost/Program.cs#L1071-L1084)を選ぶ。
-- この実装では Docker 側の基本4資源に開発用 UDP 転送を加えた5サービスを登録する。
-- `tigers-blue`、`autoref-tigers`、`ssl-log-recorder` は[通常の対戦モード用の資源登録](https://github.com/ibis-ssl/Duck/blob/f1d8ead6509e8abef7302b2e920b46fb5e2b336a/Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs#L329-L415)に含まれ、Windows ホスト経路には登録されない。
-- したがって、提示された一覧での `ssl-log-recorder` の欠落を、通常の `match` の記録資源を除く設計変更とはしない。
+- ここでいう「9参照」は、[Windows 試合の準備確認](../../../Testing/README.md#windows-の開発用試合を起動)で照合するイメージ参照の総数である。9つのイメージ使用サービスが共有する異なる外部イメージ参照8件（`tigers-blue` と受動観測器 `tracker-tigers` が同じ参照を共有）に、転送イメージの構築に使う固定 .NET 基底イメージ1件を加える。転送サービス自体は発行物から構築され、9つのイメージ使用サービスには含まれない。
+- `[--play-match の登録と分岐](https://github.com/ibis-ssl/Duck/blob/8451d9d4b5c207d443bdb4a74364490f8ecaf8c4/Testing/Duck.Testing.AppHost/Program.cs#L1090-L1135)`、[Windows 試合の追加資源](https://github.com/ibis-ssl/Duck/blob/8451d9d4b5c207d443bdb4a74364490f8ecaf8c4/Testing/Duck.Testing.AppHost/WindowsDevelopmentMatchInputs.cs#L89-L139)、[対戦資源の登録条件](https://github.com/ibis-ssl/Duck/blob/8451d9d4b5c207d443bdb4a74364490f8ecaf8c4/Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs#L346-L445)を区別して参照する。通常の DCP `Testing:Mode=match` では `ssl-log-recorder` と、準備確認専用でない場合の `match-controller` も追加される。この構成は Windows ホストの `--play-match` と同一ではない。
+- #241 の固定実機記録はその時点で検査・取得した9参照と結果を示す履歴であり、今後の既定資源表として読むものではない。現在の登録条件は上表と実装箇所の参照に従う。
 
 ### Windows Docker Desktop からの準備済み DCP `match`
 
