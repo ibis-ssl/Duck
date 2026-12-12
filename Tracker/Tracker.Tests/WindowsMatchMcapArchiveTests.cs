@@ -182,6 +182,9 @@ public sealed class WindowsMatchMcapArchiveTests
     [InlineData("incomplete", 1, true)]
     [InlineData("finalization_failed", 1, false)]
     [InlineData("incomplete", 2, false)]
+    [InlineData("missing", 2, false)]
+    [InlineData("finalization_failed", 2, false)]
+    [InlineData("incomplete", 2, true)]
     public void RequiredCaptureReportsOutcome(string status, int segments, bool truncated)
     {
         var root = Directory.CreateTempSubdirectory("duck-required-recording");
@@ -190,31 +193,55 @@ public sealed class WindowsMatchMcapArchiveTests
             for (var index = 0; index < segments; index++)
             {
                 var segment = Directory.CreateDirectory(Path.Combine(root.FullName, "recording", $"segment-{index}"));
-                var source = Path.Combine(segment.FullName, "match-capture.jsonl" + (truncated ? ".partial" : ""));
+                if (status == "missing") continue;
+                var partial = truncated && index == 0;
+                var source = Path.Combine(segment.FullName, "match-capture.jsonl" + (partial ? ".partial" : ""));
                 var rows = new List<string> { """{"kind":"observer_started","utc":"2026-12-12T00:00:00Z"}""" };
                 foreach (var (kind, feed) in new[] { ("vision", "ssl-vision"), ("tracker_unparsed", "ibis"),
                              ("tracker_unparsed", "tigers"), ("tracker_unparsed", "er-force"), ("referee", "game-controller") })
-                    rows.Add(JsonSerializer.Serialize(new { kind, source = feed, receivedUtc = "2026-12-12T00:00:01Z", payloadBase64 = "AQID" }));
+                    rows.Add(JsonSerializer.Serialize(new { kind, source = feed, receivedUtc = $"2026-12-12T00:0{index}:01Z", payloadBase64 = "AQID" }));
                 if (status == "finalization_failed") rows.Insert(2, "{");
-                if (!truncated) rows.Add("""{"kind":"observer_stopped","utc":"2026-12-12T00:00:02Z","allReceived":true}""");
-                File.WriteAllLines(source, rows);
-                if (truncated) File.AppendAllText(source, "{");
+                if (!partial) rows.Add("""{"kind":"observer_stopped","utc":"2026-12-12T00:00:02Z","allReceived":true}""");
+                File.WriteAllLines(source, rows.Select(row => row.Replace("T00:00:", $"T00:0{index}:", StringComparison.Ordinal)));
+                if (partial) File.AppendAllText(source, "{");
             }
 
+            var evidence = new WindowsMatchMcapArchiveEvidence();
+            if (segments == 2 && status == "incomplete")
+            {
+                var time = DateTimeOffset.Parse("2026-12-12T00:00:01Z");
+                evidence.RecordPlacementSend(new("observed", 1, "Blue", 1, 2, "local_send_completed", time, 1, 0));
+                evidence.RecordPlacementSend(new("outside", 2, "Blue", 1, 2, "local_send_completed", time.AddHours(1), 1, 0));
+                evidence.RecordPlacementSend(new("unknown", 3, "Blue", 1, 2, "local_send_completed", null, 1, 0));
+            }
             Assert.Equal(status == "complete", WindowsMatchMcapArchive.FinalizeRequiredCapture(
-                root.FullName, new WindowsMatchMcapArchiveEvidence()));
+                root.FullName, evidence));
             using var result = JsonDocument.Parse(File.ReadAllText(Path.Combine(root.FullName, "windows-match-recording-result.json")));
             Assert.Equal(status, result.RootElement.GetProperty("status").GetString());
-            if (truncated || segments == 2)
+            if (segments == 2 && status == "incomplete")
+            {
+                Assert.Equal("capture_restarted", result.RootElement.GetProperty("interruptionReason").GetString());
+                Assert.Equal(2, result.RootElement.GetProperty("unassignedPlacementSends").GetArrayLength());
+                var captures = Directory.GetFiles(root.FullName, "*.mcap", SearchOption.AllDirectories);
+                Assert.Equal(2, captures.Length);
+                Assert.Single(captures.SelectMany(path => ReadMessages(File.ReadAllBytes(path))), message => message.Channel == 8);
+                Assert.Equal(truncated ? 1 : 2, result.RootElement.GetProperty("segments").EnumerateArray()
+                    .Count(segment => segment.GetProperty("status").GetString() == "complete"));
+                var manifests = captures.SelectMany(path => ReadMessages(File.ReadAllBytes(path)))
+                    .Where(message => message.Channel == 1).Select(message => JsonSerializer.Deserialize<JsonElement>(message.Payload)).ToArray();
+                Assert.Equal(2, manifests.Select(manifest => manifest.GetProperty("recordingId").GetString()).Distinct().Count());
+                Assert.All(manifests, manifest => Assert.Equal(root.Name, manifest.GetProperty("runId").GetString()));
+            }
+            if (truncated)
             {
                 var archives = Directory.GetFiles(root.FullName, "*.incomplete.mcap", SearchOption.AllDirectories);
-                Assert.Equal(segments, archives.Length);
+                Assert.Single(archives);
                 foreach (var archive in archives)
                 {
                     var messages = ReadMessages(File.ReadAllBytes(archive));
                     using var manifest = JsonDocument.Parse(Assert.Single(messages, message => message.Channel == 1).Payload);
                     Assert.Equal("incomplete", manifest.RootElement.GetProperty("completionStatus").GetString());
-                    Assert.Equal(truncated ? "truncated_final_line" : "capture_restarted",
+                    Assert.Equal("truncated_final_line",
                         manifest.RootElement.GetProperty("interruptionReason").GetString());
                     Assert.Single(messages, message => message.Channel == 2);
                     using var captureStatus = JsonDocument.Parse(Assert.Single(messages,
