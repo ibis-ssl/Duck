@@ -135,6 +135,13 @@ internal sealed class ComposeSimulationStack(
 {
     /// <summary>ネットワーク名前空間を所有する CM4 シミュレーターの Compose サービス名です。</summary>
     public const string OwnerServiceName = "cm4-sim";
+    internal const string GoalDispatchService = "goal-center-dispatch";
+
+    internal void AddGoalDispatchService(IDistributedApplicationBuilder builder) =>
+        AddService(builder, GoalDispatchService, GoalDispatchService,
+            $"{ProjectName}-development-udp-transfer", entrypoint: "/bin/sleep", command: ["infinity"],
+            dependsOn: [OwnerServiceName, "simulator", "development-udp-transfer"]);
+
     private readonly List<ComposeServiceDefinition> services = [];
     private readonly List<ComposePortBinding> portBindings = [];
     private ComposeCraneReadiness? craneReadiness;
@@ -414,6 +421,8 @@ internal sealed class ComposeSimulationStack(
             {
                 yaml.AppendLine("    network_mode: \"host\"");
             }
+            if (service.ServiceName == GoalDispatchService)
+                yaml.AppendLine("    pid: \"service:simulator\"");
             if (service.DependsOn.Count > 0)
             {
                 yaml.AppendLine("    depends_on:");

@@ -1101,6 +1101,8 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         mounts: recordingSetup?.Mounts,
         endpoints: [new ComposeServiceEndpoint(endpointName, UdpTransfer.LinuxTrackerTransportPort, ProtocolType.Udp)],
         buildContext: publishDirectory);
+    if (goalCenterEnabled)
+        stack.AddGoalDispatchService(builder);
     stack.AddPublishedEndpoint(linuxTransfer, endpointName, UdpTransfer.LinuxTrackerTransportPort, ProtocolType.Udp);
     var endpoint = linuxTransfer.Annotations.OfType<EndpointAnnotation>().Single(a => a.Name == endpointName);
     WindowsDevelopmentVisionRegistration.Configure(

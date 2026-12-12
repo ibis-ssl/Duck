@@ -48,7 +48,6 @@ internal sealed class WindowsDevelopmentMatch(
         string? trackerTransport = null;
         RuntimeVisionHealthResponse? before = null;
         RuntimeVisionHealthResponse? after = null;
-        var goalContainers = new List<GoalCenterContainer>();
         WindowsGoalPlacementObservation? goalObservation = null;
         WindowsMatchVisionSample? firstVision = null;
         string? firstWorldModel = null;
@@ -207,6 +206,9 @@ internal sealed class WindowsDevelopmentMatch(
             match.CancelAfter(remainingMatchDuration);
             if (!await driver.SetAutoContinueAsync(true, match.Token))
                 throw new InvalidOperationException("The Game Controller did not confirm autoContinue after kickoff.");
+            if (goalCenterEnabled && imageEvidence.Single(item => item.Service == ComposeSimulationStack.GoalDispatchService).RuntimeImage !=
+                imageEvidence.Single(item => item.Service == "development-udp-transfer").RuntimeImage)
+                throw new InvalidOperationException("The goal helper did not use the verified local transfer image.");
             goalObservation = new(initial.Udp);
             var goalTrace = new WindowsGoalCenterTrace(stack.RunId, logger);
             var officialOutPlacement = stack.WindowsMatchEngineId is not null
@@ -284,26 +286,15 @@ internal sealed class WindowsDevelopmentMatch(
                                 udpStop.SourceIdentifier ?? "", udpStop.BlueTeamName ?? "", udpStop.YellowTeamName,
                                 udpStop.BlueScore, udpStop.YellowScore, udpStop.Stage!.Value, udpStop.CommandCounter,
                                 udpStop.CommandTimestamp, udpStop.NextCommand!.Value);
-                            var container = new GoalCenterContainer(stack.StackId, stack.RunId, Guid.NewGuid());
-                            goalContainers.Add(container);
-                            ComposeCommandResult result;
-                            try
-                            {
-                                result = await runner.RunAsync(stack.DockerExecutable,
-                                    ["--context", stack.DockerContextName!, .. target.CreateArguments(container, guard, datagram)],
-                                    refresh.Token, () => EnsurePlacementDispatchWindow(deadline, refresh.Token, matchDeadline),
-                                    started: null, (output, input, ct) => PermitGoalCenterAsync(output, input, deadline,
-                                        matchDeadline, ct, () =>
-                                        {
-                                            goalObservation.RecordSend(new("local_send_not_confirmed", null, null, null, null));
-                                            goalTrace.Report(goal, phase, "started", force: true);
-                                        }));
-                            }
-                            catch
-                            {
-                                await TryCleanupGoalContainerAsync(container);
-                                throw;
-                            }
+                            var result = await runner.RunAsync(stack.DockerExecutable,
+                                ["--context", stack.DockerContextName!, .. target.CreateArguments(guard, datagram)],
+                                refresh.Token, () => EnsurePlacementDispatchWindow(deadline, refresh.Token, matchDeadline),
+                                started: null, (output, input, ct) => PermitGoalCenterAsync(output, input, deadline,
+                                    matchDeadline, ct, () =>
+                                    {
+                                        goalObservation.RecordSend(new("local_send_not_confirmed", null, null, null, null));
+                                        goalTrace.Report(goal, phase, "started", force: true);
+                                    }));
                             var send = ResolveGoalCenterSendResult(result, datagram.Length);
                             goalObservation.RecordSend(send.Result == "goal_center_deadline_expired"
                                 ? null : send with { DockerStandardError = null });
@@ -363,14 +354,6 @@ internal sealed class WindowsDevelopmentMatch(
         }
         finally
         {
-            foreach (var container in goalContainers)
-            {
-                if (!await TryCleanupGoalContainerAsync(container) && outcome == "passed")
-                {
-                    outcome = "cleanup_failed";
-                    failure = "Could not verify removal of the owned goal placement container.";
-                }
-            }
             startDiagnostics.Finish(outcome);
             if (simulatorSetup is not null && postSetupVisionTask is null && postSetupVision is null)
                 (postSetupVisionTask, postSetupVision) = SchedulePostSetupVisionObservation(after,
@@ -796,42 +779,26 @@ internal sealed class WindowsDevelopmentMatch(
     private async Task<GoalCenterTarget> VerifyGoalTargetAsync(IReadOnlyList<WindowsMatchRunningImageEvidence> images,
         CancellationToken token)
     {
-        await VerifyPlacementOwnershipAsync(stack, runner, images, token);
+        var helper = await VerifyPlacementOwnershipAsync(stack, runner, images, token);
         var simulator = images.Single(image => image.Service == "simulator").ContainerId!;
-        var owner = images.Single(image => image.Service == ComposeSimulationStack.OwnerServiceName).ContainerId!;
-        var image = images.Single(item => item.Service == "development-udp-transfer").RuntimeImage!;
-        var pidNamespace = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
-            ["exec", simulator, "readlink", "/proc/self/ns/pid"], token);
-        if (!Regex.IsMatch(pidNamespace, @"\Apid:\[[0-9]+\]\z", RegexOptions.CultureInvariant))
-            throw new InvalidOperationException("The Simulator PID namespace could not be verified.");
-        return new(owner, simulator, image, pidNamespace);
+        async Task<string> ReadPidAsync(string id) =>
+            await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
+                ["exec", id, "readlink", "/proc/self/ns/pid"], token);
+        var pidNamespace = await ReadPidAsync(simulator);
+        if (!Regex.IsMatch(pidNamespace, @"\Apid:\[[0-9]+\]\z", RegexOptions.CultureInvariant) ||
+            await ReadPidAsync(helper) != pidNamespace)
+            throw new InvalidOperationException("The goal helper is outside the verified Simulator PID namespace.");
+        return new(helper, pidNamespace);
     }
 
-    internal sealed record GoalCenterTarget(string Owner, string Simulator, string Image, string PidNamespace)
+    internal sealed record GoalCenterTarget(string ContainerId, string PidNamespace)
     {
-        internal string[] CreateArguments(GoalCenterContainer container, GoalCenterDispatch guard, byte[] datagram) =>
-            ["run", "--rm", "--interactive", "--pull=never", .. container.CreateOptions(),
-                "--network", $"container:{Owner}", "--pid", $"container:{Simulator}",
-                "--env", $"DUCK_GOAL_SIMULATOR_PID_NAMESPACE={PidNamespace}", Image,
+        internal string[] CreateArguments(GoalCenterDispatch guard, byte[] datagram) =>
+            ["exec", "-i", "--env", $"DUCK_GOAL_SIMULATOR_PID_NAMESPACE={PidNamespace}",
+                ContainerId, "dotnet", "/app/Duck.Testing.DevelopmentUdpTransfer.dll",
                 GoalCenterDispatch.Option,
                 Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(guard)),
                 Convert.ToBase64String(datagram)];
-    }
-
-    private async Task<bool> TryCleanupGoalContainerAsync(GoalCenterContainer container)
-    {
-        using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-        try
-        {
-            await container.CleanupAsync(stack, runner, cleanup.Token);
-            return true;
-        }
-        catch (Exception exception)
-        {
-            TryLog(() => logger.LogWarning("WINDOWS_MATCH_GOAL_CLEANUP_FAILED run={RunId} container={Name} type={Type}",
-                stack.RunId, container.Name, exception.GetType().Name));
-            return false;
-        }
     }
 
     private async Task<string> VerifyOfficialPlacementTargetAsync(
@@ -873,7 +840,7 @@ internal sealed class WindowsDevelopmentMatch(
     {
         var ownershipRunner = runner;
         await stack.VerifyWindowsMatchEngineAsync(ownershipRunner, token);
-        string[] services = [ComposeSimulationStack.OwnerServiceName, "simulator", "game-controller", "development-udp-transfer"];
+        string[] services = [ComposeSimulationStack.OwnerServiceName, "simulator", "game-controller", ComposeSimulationStack.GoalDispatchService];
         var expectedImages = services.Select(service => images.Single(item =>
             item.Service == service && item.VerificationStatus == "verified")).ToArray();
         var ids = new string[services.Length];
@@ -1023,11 +990,13 @@ internal sealed class WindowsDevelopmentMatch(
         foreach (var service in stack.Services)
         {
             var expected = preflight.Images.SingleOrDefault(candidate => candidate.Service == service.ServiceName);
-            var item = WindowsMatchRunningImageEvidence.Begin(service.ServiceName, expected, service.Image is not null);
+            var goalHelper = service.ServiceName == ComposeSimulationStack.GoalDispatchService;
+            var requiresPreflight = service.Image is not null && !goalHelper;
+            var item = WindowsMatchRunningImageEvidence.Begin(service.ServiceName, expected, requiresPreflight);
             var evidenceIndex = StoreImageEvidence(evidence, -1, item, logger);
             try
             {
-                if (!HasRequiredPreflightImage(service.Image is not null, expected))
+                if (!HasRequiredPreflightImage(requiresPreflight, expected))
                 {
                     item = item.WithFailure("preflight_image_id_missing",
                         $"The fixed image preflight ID is missing for {service.ServiceName}.");
@@ -1048,7 +1017,7 @@ internal sealed class WindowsDevelopmentMatch(
                 var root = document.RootElement;
                 item = CaptureRuntimeImageAfterOwnershipCheck(item, HasOwnedContainerLabels(root, service.ServiceName), () =>
                     (ReadInspectString(root, "Image"), ReadNestedInspectString(root, "Config", "Image")),
-                    requirePlatformManifest: stack.WindowsMatchEngineId is not null && service.Image is not null,
+                    requirePlatformManifest: stack.WindowsMatchEngineId is not null && requiresPreflight,
                     containerInspection: root);
                 StoreImageEvidence(evidence, evidenceIndex, item, logger);
                 EnsureImageVerificationSucceeded(item, service.ServiceName);

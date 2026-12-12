@@ -10,6 +10,34 @@ namespace Tracker.Tests;
 /// <summary>Compose プロジェクトの起動、ポートの割り当て、リソースの再作成と後片付けを検証します。</summary>
 public sealed class ComposeSimulationStackTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GoalHelperIsOptionalAndOnlyItSharesSimulatorPidNamespace(bool enabled)
+    {
+        var builder = CreateBuilder();
+        var stack = new ComposeSimulationStack("duck-match", "fixture.yml", "docker");
+        stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:locked", isOwner: true);
+        stack.AddService(builder, "simulator", "simulator", "simulator:locked");
+        stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", null, buildContext: ".");
+        if (enabled)
+            stack.AddGoalDispatchService(builder);
+
+        var yaml = stack.RenderYaml();
+        Assert.Equal(enabled, yaml.Contains("  goal-center-dispatch:", StringComparison.Ordinal));
+        Assert.Equal(enabled, yaml.Contains("pid:", StringComparison.Ordinal));
+        if (enabled)
+        {
+            var helper = Assert.Single(stack.Services, service => service.ServiceName == ComposeSimulationStack.GoalDispatchService);
+            Assert.Equal("duck-match-development-udp-transfer", helper.Image);
+            Assert.Equal(new[] { "cm4-sim", "simulator", "development-udp-transfer" }, helper.DependsOn);
+            Assert.Empty(helper.Mounts);
+            Assert.Empty(helper.Environment);
+            Assert.Contains("pid: \"service:simulator\"", yaml);
+            Assert.Equal(1, yaml.Split("pid:", StringSplitOptions.None).Length - 1);
+        }
+    }
+
     [Fact]
     public async Task StandardMatchRecordingMountFailureFailsStartupWithoutRetry()
     {
