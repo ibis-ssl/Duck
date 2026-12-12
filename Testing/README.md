@@ -214,7 +214,9 @@ AppHost が異常終了したときは、端末に表示された起動ツール
 
 ### 現行経路と過去の証跡
 
-Windows の `base` では RuntimeHost へのビジョン再送にマルチキャストを使い、`--play-match` では `127.0.0.1:39113/UDP` へのユニキャストを使います。どちらも Windows と Docker の境界は開発用 UDP 転送で接続します。転送を使わなかった旧試験の画像通知0件や旧ポート切替の記録は、現在の経路の検証結果ではありません。Windows と Docker 間の実通信、CM4 再作成後の試合管理機能による再受信は未確認です。
+Windows の `base` では RuntimeHost へのビジョン再送にマルチキャストを使い、`--play-match` では `127.0.0.1:39113/UDP` へのユニキャストを使います。どちらも Windows と Docker の境界は開発用 UDP 転送で接続します。転送を使わなかった旧試験の画像通知0件や旧ポート切替の記録は、現在の経路の検証結果ではありません。この記録では、引数なしの `base` の実通信、CM4 再作成後の再受信、現行版の対象イメージ不在からの受入は確認していません。
+
+FA780 のキャッシュ使用試行では、実装版 `2de1b5b6fc623aff4e96eeccfecf77bb4caec1ce` の標準 `--play-match` で、Simulator の Vision を Windows の RuntimeHost が受信し、ibis Tracker を出力しました。同じ試行で Docker 内の Crane が Tracker を受信・解析し（`tracker_udp_received`、`tracker_parsed`）、世界モデルに Vision と黄の自陣（`on_positive_half:false`）が記録されました。Game Controller の審判 UDP、時計進行、`POST_GAME` も確認しました。この試行では、引数なしの `base` の実通信、CM4 再作成後の再受信、現行版の対象イメージ不在からの受入は確認していません。[FA780 の検証記録](https://github.com/ibis-ssl/Duck/pull/241#issuecomment-7646269417)。
 
 PR #135 で検討した旧 DCP での実現方式は採用していません。現行の Docker Compose では、CM4 を共有ネットワーク名前空間の起点とする方式を採用しています。失敗の実測記録と Docker 構成に関する仮説は分けて保持し、Docker 資源作成失敗の実測はありません。レビュー時に案として挙がった模擬器の応答先 `127.0.0.1`、機体制御側の指令 `12345/UDP`・設定 `12350/UDP`・応答用一斉送信、DCP 成立条件の再評価、I81-07H 重複見出しの整理は当時の記録であり、現在の構成や新しい実測の根拠にはしません（[PR #135 通常レビューの4件](https://github.com/ibis-ssl/Duck/pull/135#issuecomment-6997075946)）。
 
