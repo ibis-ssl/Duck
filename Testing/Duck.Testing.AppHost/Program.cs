@@ -1090,6 +1090,8 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
 
     var goalCenterEnabled = standardWindowsMatch &&
         builder.Configuration.GetValue("Testing:WindowsMatch:GoalCenterPlacement", true);
+    var officialPlacementEnabled = !standardWindowsMatch ||
+        builder.Configuration.GetValue("Testing:WindowsMatch:OfficialBallPlacement", true);
     const string endpointName = "tracker-transport";
     var captureDirectory = windowsMatchDirectory is null ? null : Path.Combine(windowsMatchDirectory, "recording");
     var recordingSetup = captureDirectory is null
@@ -1120,7 +1122,7 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         builder.Services.AddHostedService(services => new WindowsDevelopmentMatch(
             stack, gameControllerEndpoint, duck.Resource.Name, healthEndpoint,
             windowsMatchDirectory, windowsMatchSourceCommit!, craneTeamName, preflight,
-            windowsMatchMcapArchiveEvidence, goalCenterEnabled,
+            windowsMatchMcapArchiveEvidence, goalCenterEnabled, officialPlacementEnabled,
             services.GetRequiredService<ResourceNotificationService>(),
             services.GetRequiredService<IHostApplicationLifetime>(),
             services.GetRequiredService<ILogger<WindowsDevelopmentMatch>>()));

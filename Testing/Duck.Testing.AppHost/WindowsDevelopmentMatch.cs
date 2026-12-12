@@ -27,6 +27,7 @@ internal sealed class WindowsDevelopmentMatch(
     WindowsMatchPreflight preflight,
     WindowsMatchMcapArchiveEvidence mcapArchiveEvidence,
     bool goalCenterEnabled,
+    bool officialPlacementEnabled,
     ResourceNotificationService notifications,
     IHostApplicationLifetime lifetime,
     ILogger<WindowsDevelopmentMatch> logger) : BackgroundService
@@ -209,7 +210,7 @@ internal sealed class WindowsDevelopmentMatch(
                 throw new InvalidOperationException("The Game Controller did not confirm autoContinue after kickoff.");
             goalObservation = new(initial.Udp);
             var goalTrace = new WindowsGoalCenterTrace(stack.RunId, logger);
-            var officialOutPlacement = stack.WindowsMatchEngineId is not null
+            var officialOutPlacement = officialPlacementEnabled && stack.WindowsMatchEngineId is not null
                 ? new WindowsOfficialOutPlacement(initial.Udp,
                     token => VerifyOfficialPlacementTargetAsync(stack, runner, imageEvidence, token),
                     token => gcState.ReadContinuationStateAsync(token), observation.WaitForNextAsync,
@@ -365,7 +366,7 @@ internal sealed class WindowsDevelopmentMatch(
                 () => JsonSerializer.Serialize(new
                 {
                     status = outcome, stage, failure, sourceCommit, stack.RunId, stack.ProjectName, preflight,
-                    runningImages = imageEvidence, trackerTransport, goalCenterEnabled, goalPlacementObservations = goalObservation?.Events,
+                    runningImages = imageEvidence, trackerTransport, goalCenterEnabled, officialPlacementEnabled = officialPlacementEnabled && stack.WindowsMatchEngineId is not null, goalPlacementObservations = goalObservation?.Events,
                     visionBefore = before, visionAfter = after, firstVision, firstTracker, finalTracker, firstWorldModel, finalWorldModel,
                     kickoff, inPlayProgress = progress.Evidence, termination, continuationAtFailure, postDeadlineControllerRead, kickoffSummary = startDiagnostics.Summary,
                     startDiagnostics = startDiagnostics.Snapshot(), lateKickoffActions = startDiagnostics.LateSnapshot(), continuationDiagnostics, simulatorSetup, postSetupVision,
