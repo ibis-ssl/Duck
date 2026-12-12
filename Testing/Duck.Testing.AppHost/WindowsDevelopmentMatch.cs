@@ -226,96 +226,99 @@ internal sealed class WindowsDevelopmentMatch(
                         logger.LogInformation("WINDOWS_MATCH_CLOCK_VERIFIED run={RunId} counter={Counter} packet_us={Packet}",
                             stack.RunId, sample.Udp.CommandCounter, sample.Udp.PacketTimestamp);
                     }
-                    if (officialOutPlacement is not null)
-                        await officialOutPlacement.ObserveAsync(sample, token);
-                    var scored = goalObservation.Observe(sample);
-                    if (scored && goalObservation.Current is { } scoredGoal)
-                        goalTrace.Report(scoredGoal, "score_stop", goalCenterEnabled ? "observed" : "disabled",
-                            counter: sample.Udp.CommandCounter);
-
-                    async Task<bool> CheckInitialGoalState(WindowsGoalPlacementEvidence candidate)
-                    {
-                        var state = await gcState.ReadContinuationStateAsync(token);
-                        var eligible = WindowsGoalPlacementObservation.IsBlockedAtCenter(sample, state, candidate.ExpectedTeam);
-                        goalTrace.ReportGc(candidate, "initial_gc", state, eligible);
-                        return eligible;
-                    }
-                    if (scored)
-                        goalObservation.RecordBaseline(await TryReadGoalVisionAsync(udp, token));
-                    if (goalCenterEnabled && goalObservation.Current is { Stop: { } stop, Send: null } goal &&
-                        WindowsGoalPlacementObservation.MatchesMatch(initial.Udp, sample.Udp) &&
-                        sample.Udp.Command == Referee.Types.Command.Stop && sample.Udp.CommandCounter == stop.CommandCounter &&
-                        sample.Udp.BlueScore == goal.BlueScore && sample.Udp.YellowScore == goal.YellowScore &&
-                        goalObservation.HasCenterAttempt(goal) && await CheckInitialGoalState(goal) &&
-                        goalObservation.TryBeginCenterAttempt(goal))
-                    {
-                        var phase = "ownership";
-                        var ownershipStarted = TimeProvider.System.GetTimestamp();
-                        double OwnershipMs() => TimeProvider.System.GetElapsedTime(ownershipStarted).TotalMilliseconds;
-                        try
-                        {
-                            var (transfer, deadline) = await VerifyGoalOwnershipAsync(
-                                ct => VerifyGoalTargetAsync(imageEvidence, ct), TimeProvider.System, matchDeadline, token);
-                            using var refresh = CancellationTokenSource.CreateLinkedTokenSource(token);
-                            refresh.CancelAfter(deadline.Remaining > TimeSpan.Zero ? deadline.Remaining : TimeSpan.Zero);
-                            goalTrace.Report(goal, phase, "verified", elapsedMs: OwnershipMs());
-                            phase = "recheck";
-                            var fresh = await observation.PeekNextAsync(sample.RequestSequence, refresh.Token);
-                            if (fresh.Udp.Stage == Referee.Types.Stage.PostGame)
-                            {
-                                goalTrace.Report(goal, phase, "post_game");
-                                return;
-                            }
-                            var state = await gcState.ReadContinuationStateAsync(refresh.Token);
-                            var eligible = WindowsGoalPlacementObservation.IsMatchingRecheck(sample, fresh, stop, goal, state);
-                            goalTrace.ReportGc(goal, phase, state, eligible);
-                            if (eligible)
-                            {
-                                phase = "send";
-                                var datagram = SimulatorKickoffFixture.CreateBallOnlySetupCommand();
-                                EnsurePlacementDispatchWindow(deadline, refresh.Token, matchDeadline);
-                                var udpStop = fresh.Udp;
-                                var guard = new GoalCenterDispatch(udpStop.PacketTimestamp!.Value,
-                                    udpStop.SourceIdentifier ?? "", udpStop.BlueTeamName ?? "", udpStop.YellowTeamName,
-                                    udpStop.BlueScore, udpStop.YellowScore, udpStop.Stage!.Value, udpStop.CommandCounter,
-                                    udpStop.CommandTimestamp, udpStop.NextCommand!.Value);
-                                var result = await runner.RunAsync(stack.DockerExecutable,
-                                    ["--context", stack.DockerContextName!, "exec", "-i", transfer, "dotnet",
-                                        "/app/Duck.Testing.DevelopmentUdpTransfer.dll", GoalCenterDispatch.Option,
-                                        Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(guard)),
-                                        Convert.ToBase64String(datagram)],
-                                    refresh.Token, () => EnsurePlacementDispatchWindow(deadline, refresh.Token, matchDeadline),
-                                    started: null, (output, input, ct) => PermitGoalCenterAsync(output, input, deadline,
-                                        matchDeadline, ct, () =>
-                                        {
-                                            goalObservation.RecordSend(new("local_send_not_confirmed", null, null, null, null));
-                                            goalTrace.Report(goal, phase, "started", force: true);
-                                        }));
-                                var send = ResolveGoalCenterSendResult(result, datagram.Length);
-                                goalObservation.RecordSend(send.Result == "goal_center_deadline_expired"
-                                    ? null : send with { DockerStandardError = null });
-                                goalTrace.Report(goal, phase, send.Result, force: true);
-                            }
-                        }
-                        catch (OperationCanceledException) when (!token.IsCancellationRequested)
-                        {
-                            goalTrace.Report(goal, phase, "timeout", elapsedMs: phase == "ownership" ? OwnershipMs() : null, force: true);
-                        }
-                        catch (Exception exception) when (exception is InvalidOperationException or IOException or JsonException or TimeoutException)
-                        {
-                            var reason = exception switch
-                            {
-                                TimeoutException => "deadline_expired",
-                                _ => "operation_failed",
-                            };
-                            goalTrace.Report(goal, phase, reason, elapsedMs: phase == "ownership" ? OwnershipMs() : null,
-                                force: phase == "send" || exception is TimeoutException);
-                        }
-                    }
-                    if (goalObservation.NeedsCenterSample)
-                        goalObservation.RecordCenterSample(await TryReadGoalVisionAsync(udp, token));
+                    await ObserveMatchPlacementsAsync(sample, officialOutPlacement, goalCenterEnabled, ObserveGoalAsync, token);
                     await udp.PrepareSecondHalfAsync(sample.Udp, token);
                 }, diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = stack.RunId }), matchDeadline);
+
+            async Task ObserveGoalAsync(RefereeLifecycleObservation sample, CancellationToken token)
+            {
+                var scored = goalObservation.Observe(sample);
+                if (scored && goalObservation.Current is { } scoredGoal)
+                    goalTrace.Report(scoredGoal, "score_stop", "observed",
+                        counter: sample.Udp.CommandCounter);
+
+                async Task<bool> CheckInitialGoalState(WindowsGoalPlacementEvidence candidate)
+                {
+                    var state = await gcState.ReadContinuationStateAsync(token);
+                    var eligible = WindowsGoalPlacementObservation.IsBlockedAtCenter(sample, state, candidate.ExpectedTeam);
+                    goalTrace.ReportGc(candidate, "initial_gc", state, eligible);
+                    return eligible;
+                }
+                if (scored)
+                    goalObservation.RecordBaseline(await TryReadGoalVisionAsync(udp, token));
+                if (goalObservation.Current is { Stop: { } stop, Send: null } goal &&
+                    WindowsGoalPlacementObservation.MatchesMatch(initial.Udp, sample.Udp) &&
+                    sample.Udp.Command == Referee.Types.Command.Stop && sample.Udp.CommandCounter == stop.CommandCounter &&
+                    sample.Udp.BlueScore == goal.BlueScore && sample.Udp.YellowScore == goal.YellowScore &&
+                    goalObservation.HasCenterAttempt(goal) && await CheckInitialGoalState(goal) &&
+                    goalObservation.TryBeginCenterAttempt(goal))
+                {
+                    var phase = "ownership";
+                    var ownershipStarted = TimeProvider.System.GetTimestamp();
+                    double OwnershipMs() => TimeProvider.System.GetElapsedTime(ownershipStarted).TotalMilliseconds;
+                    try
+                    {
+                        var (transfer, deadline) = await VerifyGoalOwnershipAsync(
+                            ct => VerifyGoalTargetAsync(imageEvidence, ct), TimeProvider.System, matchDeadline, token);
+                        using var refresh = CancellationTokenSource.CreateLinkedTokenSource(token);
+                        refresh.CancelAfter(deadline.Remaining > TimeSpan.Zero ? deadline.Remaining : TimeSpan.Zero);
+                        goalTrace.Report(goal, phase, "verified", elapsedMs: OwnershipMs());
+                        phase = "recheck";
+                        var fresh = await observation.PeekNextAsync(sample.RequestSequence, refresh.Token);
+                        if (fresh.Udp.Stage == Referee.Types.Stage.PostGame)
+                        {
+                            goalTrace.Report(goal, phase, "post_game");
+                            return;
+                        }
+                        var state = await gcState.ReadContinuationStateAsync(refresh.Token);
+                        var eligible = WindowsGoalPlacementObservation.IsMatchingRecheck(sample, fresh, stop, goal, state);
+                        goalTrace.ReportGc(goal, phase, state, eligible);
+                        if (eligible)
+                        {
+                            phase = "send";
+                            var datagram = SimulatorKickoffFixture.CreateBallOnlySetupCommand();
+                            EnsurePlacementDispatchWindow(deadline, refresh.Token, matchDeadline);
+                            var udpStop = fresh.Udp;
+                            var guard = new GoalCenterDispatch(udpStop.PacketTimestamp!.Value,
+                                udpStop.SourceIdentifier ?? "", udpStop.BlueTeamName ?? "", udpStop.YellowTeamName,
+                                udpStop.BlueScore, udpStop.YellowScore, udpStop.Stage!.Value, udpStop.CommandCounter,
+                                udpStop.CommandTimestamp, udpStop.NextCommand!.Value);
+                            var result = await runner.RunAsync(stack.DockerExecutable,
+                                ["--context", stack.DockerContextName!, "exec", "-i", transfer, "dotnet",
+                                    "/app/Duck.Testing.DevelopmentUdpTransfer.dll", GoalCenterDispatch.Option,
+                                    Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(guard)),
+                                    Convert.ToBase64String(datagram)],
+                                refresh.Token, () => EnsurePlacementDispatchWindow(deadline, refresh.Token, matchDeadline),
+                                started: null, (output, input, ct) => PermitGoalCenterAsync(output, input, deadline,
+                                    matchDeadline, ct, () =>
+                                    {
+                                        goalObservation.RecordSend(new("local_send_not_confirmed", null, null, null, null));
+                                        goalTrace.Report(goal, phase, "started", force: true);
+                                    }));
+                            var send = ResolveGoalCenterSendResult(result, datagram.Length);
+                            goalObservation.RecordSend(send.Result == "goal_center_deadline_expired"
+                                ? null : send with { DockerStandardError = null });
+                            goalTrace.Report(goal, phase, send.Result, force: true);
+                        }
+                    }
+                    catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                    {
+                        goalTrace.Report(goal, phase, "timeout", elapsedMs: phase == "ownership" ? OwnershipMs() : null, force: true);
+                    }
+                    catch (Exception exception) when (exception is InvalidOperationException or IOException or JsonException or TimeoutException)
+                    {
+                        var reason = exception switch
+                        {
+                            TimeoutException => "deadline_expired",
+                            _ => "operation_failed",
+                        };
+                        goalTrace.Report(goal, phase, reason, elapsedMs: phase == "ownership" ? OwnershipMs() : null,
+                            force: phase == "send" || exception is TimeoutException);
+                    }
+                }
+                if (goalObservation.NeedsCenterSample)
+                    goalObservation.RecordCenterSample(await TryReadGoalVisionAsync(udp, token));
+            }
             EnsureMatchCompleted(termination, progress);
 
             stage = "final_transport";
@@ -718,6 +721,16 @@ internal sealed class WindowsDevelopmentMatch(
             if (tracker.SourceName == "ibis" && tracker.Uuid == "ibis" && tracker.TrackedFrame is { } frame)
                 return new(tracker.SourceName, tracker.Uuid, frame.FrameNumber, frame.Timestamp);
         }
+    }
+
+    internal static async Task ObserveMatchPlacementsAsync(RefereeLifecycleObservation sample,
+        WindowsOfficialOutPlacement? officialPlacement, bool goalCenterEnabled,
+        Func<RefereeLifecycleObservation, CancellationToken, Task> observeGoal, CancellationToken token)
+    {
+        if (officialPlacement is not null)
+            await officialPlacement.ObserveAsync(sample, token);
+        if (goalCenterEnabled)
+            await observeGoal(sample, token);
     }
 
     private static async Task<WindowsMatchVisionSample> ReadLinuxVisionAsync(ComposeMatchUdp udp, CancellationToken token, bool includeBalls = false)

@@ -19,6 +19,7 @@ public sealed class WindowsDevelopmentMatchTests
 {
     [Theory]
     [InlineData("official", true)]
+    [InlineData("goal_center_disabled_without_vision", true)]
     [InlineData("goal_line_corner", true)]
     [InlineData("goal_line_goal_kick", true)]
     [InlineData("goal_line_other_assigned_team", true)]
@@ -200,7 +201,30 @@ public sealed class WindowsDevelopmentMatchTests
                 return Task.FromResult(new SimulatorControlSendEvidence(
                     "local_send_completed", sendStartedAtUtc, sendReturnedAtUtc, payload.Length, null));
             }, "run-test", logger, archiveEvidence);
-        if (sendFails)
+        if (scenario == "goal_center_disabled_without_vision")
+        {
+            var requests = 0;
+            var unavailableVision = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Task ObserveGoal(RefereeLifecycleObservation _, CancellationToken __)
+            {
+                requests++;
+                return unavailableVision.Task;
+            }
+
+            var scoredStop = sample with
+            {
+                RequestSequence = 0,
+                Udp = sample.Udp with { Command = Referee.Types.Command.Stop, YellowScore = 1 },
+            };
+            var stop = WindowsDevelopmentMatch.ObserveMatchPlacementsAsync(scoredStop, placement, false,
+                ObserveGoal, CancellationToken.None);
+            Assert.True(stop.IsCompletedSuccessfully);
+            var official = WindowsDevelopmentMatch.ObserveMatchPlacementsAsync(sample, placement, false,
+                ObserveGoal, CancellationToken.None);
+            await official.WaitAsync(TimeSpan.FromSeconds(1));
+            Assert.Equal(0, requests);
+        }
+        else if (sendFails)
             await Assert.ThrowsAsync<SocketException>(() => placement.ObserveAsync(sample, CancellationToken.None));
         else if (dockerExecFails)
             await Assert.ThrowsAsync<InvalidOperationException>(() => placement.ObserveAsync(sample, CancellationToken.None));
