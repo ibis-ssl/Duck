@@ -1,25 +1,58 @@
+using System.Globalization;
 using Google.Protobuf;
 
 namespace Duck.Testing.DevelopmentUdpTransfer;
 
 internal sealed record GoalCenterDispatch(
-    DateTimeOffset DeadlineUtc, ulong PacketTimestamp, string SourceIdentifier,
+    ulong PacketTimestamp, string SourceIdentifier,
     string BlueTeam, string YellowTeam, uint BlueScore, uint YellowScore,
     Referee.Types.Stage Stage, uint StopCounter, ulong? CommandTimestamp, Referee.Types.Command NextCommand)
 {
     private const int MaximumQueuedPackets = 64;
     internal const string Option = "--send-goal-center-if-stop";
+    internal const string Ready = "goal-center-ready";
+    private static readonly TimeSpan MaximumBudget = TimeSpan.FromSeconds(1);
 
-    internal async Task<SimulatorControlSendEvidence> RunAsync(
+    internal async Task<SimulatorControlSendEvidence> RunWithPermissionAsync(
+        TextReader input, TextWriter output,
         Func<CancellationToken, ValueTask<ReadOnlyMemory<byte>>> receive,
         Func<ReadOnlyMemory<byte>?> tryReceiveQueued,
         Func<CancellationToken, Task<SimulatorControlSendEvidence>> send,
         TimeProvider clock, CancellationToken cancellationToken)
     {
         var started = clock.GetTimestamp();
-        var remaining = DeadlineUtc - clock.GetUtcNow();
+        using var timer = new CancellationTokenSource(MaximumBudget, clock);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token);
+        var token = linked.Token;
+        var frame = new char[9]; // Eight decimal TimeSpan ticks and a required LF.
+        int read;
+        try
+        {
+            await output.WriteLineAsync(Ready.AsMemory(), token);
+            await output.FlushAsync(token);
+            read = await input.ReadBlockAsync(frame.AsMemory(), token).AsTask().WaitAsync(token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timer.IsCancellationRequested)
+        {
+            return NoSend("goal_center_permission_missing");
+        }
+        if (read != frame.Length || frame[^1] != '\n' ||
+            !int.TryParse(frame.AsSpan(0, 8), NumberStyles.None, CultureInfo.InvariantCulture, out var ticks))
+            return NoSend("goal_center_permission_missing");
+
+        return await RunAsync(receive, tryReceiveQueued, send, clock, cancellationToken,
+            started, TimeSpan.FromTicks(ticks));
+    }
+
+    internal async Task<SimulatorControlSendEvidence> RunAsync(
+        Func<CancellationToken, ValueTask<ReadOnlyMemory<byte>>> receive,
+        Func<ReadOnlyMemory<byte>?> tryReceiveQueued,
+        Func<CancellationToken, Task<SimulatorControlSendEvidence>> send,
+        TimeProvider clock, CancellationToken cancellationToken, long started, TimeSpan budget)
+    {
+        var remaining = budget - clock.GetElapsedTime(started);
         const string expired = "goal_center_deadline_expired";
-        if (remaining <= TimeSpan.Zero || remaining > TimeSpan.FromSeconds(1))
+        if (remaining <= TimeSpan.Zero || budget > MaximumBudget)
             return NoSend(expired);
 
         using var timer = new CancellationTokenSource(remaining, clock);
@@ -31,7 +64,7 @@ internal sealed record GoalCenterDispatch(
             while (true)
             {
                 linked.Token.ThrowIfCancellationRequested();
-                if (clock.GetElapsedTime(started) >= remaining || clock.GetUtcNow() >= DeadlineUtc)
+                if (clock.GetElapsedTime(started) >= budget)
                     return NoSend(expired);
 
                 ReadOnlyMemory<byte> datagram;
@@ -86,7 +119,7 @@ internal sealed record GoalCenterDispatch(
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        if (timer.IsCancellationRequested || clock.GetElapsedTime(started) >= remaining || clock.GetUtcNow() >= DeadlineUtc)
+        if (timer.IsCancellationRequested || clock.GetElapsedTime(started) >= budget)
             return NoSend(expired);
         // A cancellation or exception from the send itself leaves its outcome unknown.
         return await send(linked.Token);

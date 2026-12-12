@@ -276,26 +276,23 @@ internal sealed class WindowsDevelopmentMatch(
                                 phase = "send";
                                 var datagram = SimulatorKickoffFixture.CreateBallOnlySetupCommand();
                                 EnsurePlacementDispatchWindow(deadline, refresh.Token, matchDeadline);
-                                var now = TimeProvider.System.GetUtcNow();
-                                var remaining = deadline.Remaining;
-                                if (matchDeadline?.Remaining is { } matchRemaining && matchRemaining < remaining)
-                                    remaining = matchRemaining;
                                 var udpStop = fresh.Udp;
-                                var guard = new GoalCenterDispatch(now + remaining, udpStop.PacketTimestamp!.Value,
+                                var guard = new GoalCenterDispatch(udpStop.PacketTimestamp!.Value,
                                     udpStop.SourceIdentifier ?? "", udpStop.BlueTeamName ?? "", udpStop.YellowTeamName,
                                     udpStop.BlueScore, udpStop.YellowScore, udpStop.Stage!.Value, udpStop.CommandCounter,
                                     udpStop.CommandTimestamp, udpStop.NextCommand!.Value);
                                 var result = await runner.RunAsync(stack.DockerExecutable,
-                                    ["--context", stack.DockerContextName!, "exec", transfer, "dotnet",
+                                    ["--context", stack.DockerContextName!, "exec", "-i", transfer, "dotnet",
                                         "/app/Duck.Testing.DevelopmentUdpTransfer.dll", GoalCenterDispatch.Option,
                                         Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(guard)),
                                         Convert.ToBase64String(datagram)],
                                     refresh.Token, () => EnsurePlacementDispatchWindow(deadline, refresh.Token, matchDeadline),
-                                    () =>
-                                    {
-                                        goalObservation.RecordSend(new("local_send_not_confirmed", null, null, null, null));
-                                        goalTrace.Report(goal, phase, "started", force: true);
-                                    });
+                                    started: null, (output, input, ct) => PermitGoalCenterAsync(output, input, deadline,
+                                        matchDeadline, ct, () =>
+                                        {
+                                            goalObservation.RecordSend(new("local_send_not_confirmed", null, null, null, null));
+                                            goalTrace.Report(goal, phase, "started", force: true);
+                                        }));
                                 var send = ResolveGoalCenterSendResult(result, datagram.Length);
                                 goalObservation.RecordSend(send.Result == "goal_center_deadline_expired"
                                     ? null : send with { DockerStandardError = null });
@@ -845,6 +842,28 @@ internal sealed class WindowsDevelopmentMatch(
     internal static string[] CreateOfficialPlacementCommand(string transferId, byte[] datagram) =>
         ["exec", transferId, "dotnet", "/app/Duck.Testing.DevelopmentUdpTransfer.dll",
             SimulatorControlDatagramSender.EvidenceSendOption, Convert.ToBase64String(datagram)];
+
+    internal static async Task PermitGoalCenterAsync(TextReader output, TextWriter input,
+        RefereeMatchDeadline deadline, RefereeMatchDeadline? matchDeadline, CancellationToken token,
+        Action permissionStarted)
+    {
+        if (await output.ReadLineAsync(token) != GoalCenterDispatch.Ready)
+            throw new IOException("Goal-center transfer did not become ready.");
+
+        EnsurePlacementDispatchWindow(deadline, token, matchDeadline);
+        var remaining = deadline.Remaining;
+        if (matchDeadline?.Remaining is { } matchRemaining && matchRemaining < remaining)
+            remaining = matchRemaining;
+        if (remaining <= TimeSpan.Zero)
+            throw new TimeoutException("The goal placement dispatch deadline expired before permission.");
+
+        var frame = remaining.Ticks.ToString("D8", System.Globalization.CultureInfo.InvariantCulture) + "\n";
+        token.ThrowIfCancellationRequested();
+        // From the first write, a broken pipe or a lost result cannot establish no send.
+        permissionStarted();
+        await input.WriteAsync(frame.AsMemory(), token);
+        await input.FlushAsync(token);
+    }
 
     internal static SimulatorControlSendEvidence ResolveGoalCenterSendResult(
         ComposeCommandResult result, int expectedPayloadBytes)

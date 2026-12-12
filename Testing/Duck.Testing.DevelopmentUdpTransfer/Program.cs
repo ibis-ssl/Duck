@@ -83,7 +83,8 @@ if (guardedGoalSend)
         canceled.Cancel();
     });
     observer.Client.Blocking = false;
-    var evidence = await request.RunAsync(
+    using var permissionInput = new StreamReader(Console.OpenStandardInput());
+    var evidence = await request.RunWithPermissionAsync(permissionInput, Console.Out,
         async token => (await observer.ReceiveAsync(token)).Buffer,
         () =>
         {

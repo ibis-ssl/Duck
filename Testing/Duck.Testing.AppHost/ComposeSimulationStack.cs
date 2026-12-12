@@ -561,9 +561,15 @@ internal sealed class DockerComposeCommandRunner : IComposeCommandRunner
     }
 
     internal async Task<ComposeCommandResult> RunAsync(string executable, IReadOnlyList<string> arguments,
-        CancellationToken cancellationToken, Action? beforeStart, Action? started)
+        CancellationToken cancellationToken, Action? beforeStart, Action? started,
+        Func<TextReader, TextWriter, CancellationToken, Task>? exchange = null)
     {
         var startInfo = DockerCliProcess.CreateStartInfo(executable, arguments);
+        if (exchange is not null)
+        {
+            startInfo.RedirectStandardInput = true;
+            startInfo.StandardInputEncoding = new System.Text.UTF8Encoding(false);
+        }
         using var process = new Process { StartInfo = startInfo };
         cancellationToken.ThrowIfCancellationRequested();
         beforeStart?.Invoke();
@@ -573,13 +579,17 @@ internal sealed class DockerComposeCommandRunner : IComposeCommandRunner
         }
 
         started?.Invoke();
-        var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
         var error = process.StandardError.ReadToEndAsync(cancellationToken);
+        string output;
         try
         {
+            if (exchange is not null)
+                await exchange(process.StandardOutput, process.StandardInput, cancellationToken).ConfigureAwait(false);
+            var outputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
             await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            output = await outputTask.ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (Exception exception) when (exception is OperationCanceledException || exchange is not null)
         {
             if (!process.HasExited)
             {
@@ -588,7 +598,7 @@ internal sealed class DockerComposeCommandRunner : IComposeCommandRunner
             }
             throw;
         }
-        return new ComposeCommandResult(process.ExitCode, await output.ConfigureAwait(false), await error.ConfigureAwait(false));
+        return new ComposeCommandResult(process.ExitCode, output, await error.ConfigureAwait(false));
     }
 
     /// <summary>Compose ログ追従プロセスを開始します。</summary>

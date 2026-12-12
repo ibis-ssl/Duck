@@ -36,8 +36,8 @@ public sealed class WindowsDevelopmentMatchTests
         bool hasPosition = true, float? x = 0f, float? y = 0f)
     {
         var clock = new GoalDispatchClock();
-        var deadline = clock.GetUtcNow() + TimeSpan.FromSeconds(1);
-        var guard = new GoalCenterDispatch(deadline, 100, "owned-gc", "Blue", "Yellow", 0, 1,
+        var deadline = TimeSpan.FromSeconds(1).Ticks;
+        var guard = new GoalCenterDispatch(100, "owned-gc", "Blue", "Yellow", 0, 1,
             Referee.Types.Stage.NormalFirstHalf, 8, 80, Referee.Types.Command.PrepareKickoffBlue);
         var packet = new Referee
         {
@@ -64,7 +64,7 @@ public sealed class WindowsDevelopmentMatchTests
         {
             sendCount++;
             return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed", null, null, null, null));
-        }, clock, CancellationToken.None);
+        }, clock, CancellationToken.None, 0, TimeSpan.FromSeconds(1));
         Assert.Equal(expected, result.Result);
         Assert.Equal(sends, sendCount);
     }
@@ -81,7 +81,7 @@ public sealed class WindowsDevelopmentMatchTests
         int updateCount = 1, bool expireWhileDraining = false)
     {
         var clock = new GoalDispatchClock();
-        var guard = new GoalCenterDispatch(clock.GetUtcNow() + TimeSpan.FromSeconds(1), 100,
+        var guard = new GoalCenterDispatch(100,
             "owned-gc", "Blue", "Yellow", 0, 1, Referee.Types.Stage.NormalFirstHalf, 8, 80,
             Referee.Types.Command.PrepareKickoffBlue);
         var stop = new Referee
@@ -101,7 +101,7 @@ public sealed class WindowsDevelopmentMatchTests
             () =>
             {
                 if (expireWhileDraining)
-                    clock.Now = guard.DeadlineUtc;
+                    clock.Now = TimeSpan.FromSeconds(1).Ticks;
                 if (!queue.TryDequeue(out var packet)) return null;
                 return packet.ToByteArray();
             },
@@ -110,7 +110,7 @@ public sealed class WindowsDevelopmentMatchTests
                 Assert.Empty(queue);
                 sends++;
                 return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed", null, null, null, null));
-            }, clock, CancellationToken.None);
+            }, clock, CancellationToken.None, 0, TimeSpan.FromSeconds(1));
         Assert.Equal(expectedSends, sends);
     }
 
@@ -121,10 +121,59 @@ public sealed class WindowsDevelopmentMatchTests
     public void GoalCenterOnlyRetriesWhenTransferProvedNoSend(int exitCode, string output, string expected) =>
         Assert.Equal(expected, WindowsDevelopmentMatch.ResolveGoalCenterSendResult(new(exitCode, output, ""), 4).Result);
 
+    [Theory]
+    [InlineData("", 0, "goal_center_permission_missing")]
+    [InlineData("05000000", 0, "goal_center_permission_missing")]
+    [InlineData("05000000\n", 5000000, "goal_center_deadline_expired")]
+    [InlineData("05000000\n", 4999999, "goal_center_referee_changed")]
+    public async Task GoalCenterPermissionUsesTimeBeforeReady(string frame, int elapsed, string expected)
+    {
+        var clock = new GoalDispatchClock();
+        var guard = new GoalCenterDispatch(100, "owned-gc", "Blue", "Yellow", 0, 1,
+            Referee.Types.Stage.NormalFirstHalf, 8, 80, Referee.Types.Command.PrepareKickoffBlue);
+        using var output = new GoalReadyWriter(() => clock.Now = elapsed);
+        var result = await guard.RunWithPermissionAsync(new StringReader(frame), output,
+            _ => ValueTask.FromResult<ReadOnlyMemory<byte>>(new Referee().ToByteArray()),
+            () => null, _ => throw new InvalidOperationException("Unexpected send."), clock, CancellationToken.None);
+        Assert.Equal(GoalCenterDispatch.Ready, output.ToString().Trim());
+        Assert.Equal(expected, result.Result);
+    }
+
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("goal-center-ready\n", true)]
+    public async Task GoalCenterRecordsPermissionAttemptBeforeBrokenPipe(string ready, bool expectedStarted)
+    {
+        var clock = new GoalDispatchClock();
+        var deadline = new RefereeMatchDeadline(clock, 0, TimeSpan.FromSeconds(1));
+        var started = false;
+        await Assert.ThrowsAsync<IOException>(() => WindowsDevelopmentMatch.PermitGoalCenterAsync(
+            new StringReader(ready), new GoalReadyWriter(() => throw new IOException("Broken pipe.")),
+            deadline, null, CancellationToken.None, () => started = true));
+        Assert.Equal(expectedStarted, started);
+    }
+
+    private sealed class GoalReadyWriter(Action beforeWrite) : StringWriter
+    {
+        public override Task WriteLineAsync(ReadOnlyMemory<char> buffer, CancellationToken cancellationToken = default)
+        {
+            beforeWrite();
+            return base.WriteLineAsync(buffer, cancellationToken);
+        }
+
+        public override Task WriteAsync(ReadOnlyMemory<char> buffer, CancellationToken cancellationToken = default)
+        {
+            beforeWrite();
+            return base.WriteAsync(buffer, cancellationToken);
+        }
+    }
+
     private sealed class GoalDispatchClock : TimeProvider
     {
-        internal DateTimeOffset Now { get; set; } = DateTimeOffset.UnixEpoch;
-        public override DateTimeOffset GetUtcNow() => Now;
+        internal long Now { get; set; }
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Now;
+        public override DateTimeOffset GetUtcNow() => throw new InvalidOperationException("UTC must not be used for dispatch.");
     }
 
     [Theory]
