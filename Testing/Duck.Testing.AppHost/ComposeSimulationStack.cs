@@ -552,18 +552,24 @@ internal sealed class DockerComposeCommandRunner : IComposeCommandRunner
     /// <returns>終了コード、標準出力、標準エラーを含む結果です。</returns>
     /// <exception cref="InvalidOperationException">Docker CLI を起動できません。</exception>
     /// <exception cref="OperationCanceledException">実行がキャンセルされました。</exception>
-    public async Task<ComposeCommandResult> RunAsync(
+    public Task<ComposeCommandResult> RunAsync(string executable, IReadOnlyList<string> arguments,
+        CancellationToken cancellationToken) => RunAsync(executable, arguments, cancellationToken, null, null);
+
+    internal async Task<ComposeCommandResult> RunAsync(
         string executable,
         IReadOnlyList<string> arguments,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, Action? beforeStart, Action? started)
     {
         var startInfo = DockerCliProcess.CreateStartInfo(executable, arguments);
         using var process = new Process { StartInfo = startInfo };
+        beforeStart?.Invoke();
+        cancellationToken.ThrowIfCancellationRequested();
         if (!process.Start())
         {
             throw new InvalidOperationException("docker compose could not be started.");
         }
 
+        started?.Invoke();
         var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
         var error = process.StandardError.ReadToEndAsync(cancellationToken);
         try

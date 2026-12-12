@@ -508,6 +508,62 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal(expected ? Referee.Types.Stage.PostGame : initial.Stage, result.LastSnapshot.Stage);
     }
 
+    [Fact]
+    public async Task StopCallbackCanForwardTimedPostGameWithoutAnotherLifecycleRead()
+    {
+        var time = new MatchDeadlineClock { Timestamp = 299_000 };
+        var deadline = new RefereeMatchDeadline(time, 0, TimeSpan.FromMinutes(5));
+        var initial = WindowsDevelopmentMatchTests.WindowsRunningSample(200, 2, 45, Referee.Types.Command.NormalStart).Udp;
+        var stop = WindowsDevelopmentMatchTests.WindowsRunningSample(210, 3, 45, Referee.Types.Command.Stop);
+        var terminal = Observation(211, Referee.Types.Command.Stop, 4, Referee.Types.Stage.PostGame, 211,
+            "Stop", "Stop", "POST_GAME", null) with { MatchedAtTimestamp = 299_999 };
+        RefereeLifecycleObservation? forwarded = null;
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), new LifecycleControlClient(),
+            new SequenceLifecycleObservationSource(stop));
+
+        var result = await fixture.ContinueMatchUntilPostGameAsync(initial, TimeSpan.FromMinutes(5),
+            CancellationToken.None, (sample, _) =>
+            {
+                Assert.Equal(stop, sample);
+                forwarded = terminal;
+                time.Timestamp = 300_000;
+                return Task.CompletedTask;
+            }, null, deadline, () => forwarded);
+
+        Assert.Equal(RefereeMatchTerminationKind.PostGame, result.Kind);
+        Assert.Equal(terminal.Udp, result.LastSnapshot);
+    }
+
+    [Fact]
+    public async Task ExpiredPostGoalDeadlinePreventsDockerProcessStart()
+    {
+        var time = new MatchDeadlineClock { Timestamp = 2_000 };
+        using var match = new CancellationTokenSource();
+        using var assist = CancellationTokenSource.CreateLinkedTokenSource(match.Token);
+        var started = false;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new DockerComposeCommandRunner().RunAsync(
+            "this-executable-must-not-be-started", [], assist.Token,
+            () => WindowsDevelopmentMatch.CheckPostGoalDeadline(time, 0, assist.Token), () => started = true));
+        Assert.False(started);
+        Assert.False(match.IsCancellationRequested);
+    }
+
+    [Fact]
+    public async Task PostGoalSendAbsorbsAssistCancellationButPropagatesMatchCancellation()
+    {
+        using var match = new CancellationTokenSource();
+        using var assist = CancellationTokenSource.CreateLinkedTokenSource(match.Token);
+        assist.Cancel();
+        var result = await WindowsDevelopmentMatch.TrySendPostGoalCenterAsync(
+            () => throw new OperationCanceledException(assist.Token), match.Token);
+        Assert.Null(result);
+        Assert.False(match.IsCancellationRequested);
+
+        match.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => WindowsDevelopmentMatch.TrySendPostGoalCenterAsync(
+            () => throw new OperationCanceledException(assist.Token), match.Token));
+    }
+
     private sealed class MatchDeadlineClock : TimeProvider
     {
         internal long Timestamp { get; set; }

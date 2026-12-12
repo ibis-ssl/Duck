@@ -39,7 +39,7 @@ internal sealed class WindowsDevelopmentMatch(
     private static readonly TimeSpan NormalStartConfirmationTimeout = TimeSpan.FromSeconds(5);
     internal static readonly TimeSpan PostGoalCenterConfirmationTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan MaximumDuration = TimeSpan.FromMinutes(5);
-    private readonly IComposeCommandRunner runner = new DockerComposeCommandRunner();
+    private readonly DockerComposeCommandRunner runner = new DockerComposeCommandRunner();
     private readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(2) };
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -217,6 +217,7 @@ internal sealed class WindowsDevelopmentMatch(
             var postGoalCenterPlacement = stack.WindowsMatchEngineId is not null && autoCenterAfterGoalEnabled
                 ? new WindowsPostGoalCenterPlacement(initial.Udp)
                 : null;
+            RefereeLifecycleObservation? confirmedTerminal = null;
             termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, MaximumDuration, stoppingToken,
                 async (sample, token) =>
                 {
@@ -252,6 +253,16 @@ internal sealed class WindowsDevelopmentMatch(
                                     gcState, yellowTeam);
                                 latest = await WaitForFreshRestartConfirmationAsync(sample.Udp, confirmationObservation,
                                     refreshAndMatch.Token);
+                                if (latest.Udp.Stage == Referee.Types.Stage.PostGame)
+                                {
+                                    if (latest.MatchedAtTimestamp is { } observedAt &&
+                                        TimeProvider.System.GetElapsedTime(confirmationStartedAt, observedAt) < PostGoalCenterConfirmationTimeout &&
+                                        latest.Udp.SourceIdentifier == sample.Udp.SourceIdentifier &&
+                                        latest.Udp.BlueTeamName == sample.Udp.BlueTeamName &&
+                                        latest.Udp.YellowTeamName == sample.Udp.YellowTeamName)
+                                        confirmedTerminal = latest;
+                                    return;
+                                }
                                 continuation = await gcState.ReadContinuationStateAsync(refreshAndMatch.Token);
                                 if (continuation is null)
                                     return;
@@ -273,20 +284,20 @@ internal sealed class WindowsDevelopmentMatch(
                                     postGoalCenterPlacement.ResolveWithoutDispatch(latest.Udp);
                                 return;
                             }
-                            var remaining = RemainingConfirmationWindow(TimeProvider.System,
-                                confirmationStartedAt, PostGoalCenterConfirmationTimeout);
-                            if (remaining <= TimeSpan.Zero)
+                            if (!WindowsPostGoalCenterPlacement.IsSameRestartEpisode(sample.Udp, latest.Udp))
                                 return;
-                            // Recheck freshness immediately before the send, and spend only the same bounded
-                            // confirmation budget on the UDP/API placement request.
-                            if (!WindowsPostGoalCenterPlacement.IsSameRestartEpisode(sample.Udp, latest.Udp) ||
-                                !postGoalCenterPlacement.CanDispatch(latest, continuation, simulatorOwned: true))
+                            var send = await TrySendPostGoalCenterAsync(() => SendOfficialPlacementAsync(transferId,
+                                OfficialBallPlacement.CreateBallPlacementCommand(0, 0), refreshAndMatch.Token,
+                                () => CheckPostGoalDeadline(TimeProvider.System, confirmationStartedAt, refreshAndMatch.Token),
+                                () => postGoalCenterPlacement.MarkDispatched(latest.Udp)), token);
+                            if (send is null)
+                            {
+                                TryLog(() => logger.LogInformation(
+                                    "WINDOWS_MATCH_POST_GOAL_CENTER_TIMEOUT run={RunId} counter={Counter} send_started={Started}",
+                                    stack.RunId, latest.Udp.CommandCounter,
+                                    !postGoalCenterPlacement.HasPendingScore(latest.Udp)));
                                 return;
-                            postGoalCenterPlacement.MarkDispatched(latest.Udp);
-                            using var sendDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-                            sendDeadline.CancelAfter(remaining);
-                            var send = await SendOfficialPlacementAsync(transferId,
-                                OfficialBallPlacement.CreateBallPlacementCommand(0, 0), sendDeadline.Token);
+                            }
                             logger.LogInformation(
                                 "WINDOWS_MATCH_POST_GOAL_CENTER run={RunId} blue_score={BlueScore} yellow_score={YellowScore} counter={Counter} request={Request} send_started_at={SendStartedAt:O} send_returned_at={SendReturnedAt:O} send_result={Result} ball_arrival=unobserved referee_restart=unobserved clock_restart=unobserved",
                                 stack.RunId, latest.Udp.BlueScore, latest.Udp.YellowScore,
@@ -295,7 +306,8 @@ internal sealed class WindowsDevelopmentMatch(
                         }
                     }
                     await udp.PrepareSecondHalfAsync(sample.Udp, token);
-                }, diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = stack.RunId }), matchDeadline);
+                }, diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = stack.RunId }), matchDeadline,
+                () => confirmedTerminal);
             EnsureMatchCompleted(termination, progress);
 
             stage = "final_transport";
@@ -357,6 +369,26 @@ internal sealed class WindowsDevelopmentMatch(
     }
 
     internal sealed class InitialKickoffDeadlineException : TimeoutException;
+
+    internal static async Task<SimulatorControlSendEvidence?> TrySendPostGoalCenterAsync(
+        Func<Task<SimulatorControlSendEvidence>> send, CancellationToken matchToken)
+    {
+        try
+        {
+            return await send();
+        }
+        catch (OperationCanceledException) when (!matchToken.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    internal static void CheckPostGoalDeadline(TimeProvider time, long startedAt, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (RemainingConfirmationWindow(time, startedAt, PostGoalCenterConfirmationTimeout) <= TimeSpan.Zero)
+            throw new OperationCanceledException(token);
+    }
 
     internal static TimeSpan RemainingConfirmationWindow(TimeProvider time, long startedAt, TimeSpan budget) =>
         budget - time.GetElapsedTime(startedAt);
@@ -762,12 +794,16 @@ internal sealed class WindowsDevelopmentMatch(
         return transferId!;
     }
 
+    private Task<SimulatorControlSendEvidence> SendOfficialPlacementAsync(
+        string transferId, byte[] datagram, CancellationToken token) =>
+        SendOfficialPlacementAsync(transferId, datagram, token, null, null);
+
     private async Task<SimulatorControlSendEvidence> SendOfficialPlacementAsync(
-        string transferId, byte[] datagram, CancellationToken token)
+        string transferId, byte[] datagram, CancellationToken token, Action? beforeStart, Action? started)
     {
         var command = CreateOfficialPlacementCommand(transferId, datagram);
         var result = await runner.RunAsync(stack.DockerExecutable,
-            ["--context", stack.DockerContextName!, .. command], token).ConfigureAwait(false);
+            ["--context", stack.DockerContextName!, .. command], token, beforeStart, started).ConfigureAwait(false);
         return ResolveSimulatorControlSendResult(result, datagram.Length);
     }
 

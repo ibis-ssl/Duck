@@ -588,7 +588,8 @@ public sealed class RefereeDriverFixture
         CancellationToken cancellationToken,
         Func<RefereeLifecycleObservation, CancellationToken, Task>? onObservation,
         Action<RefereeContinuationDiagnostic>? onDiagnostic,
-        RefereeMatchDeadline? absoluteDeadline)
+        RefereeMatchDeadline? absoluteDeadline,
+        Func<RefereeLifecycleObservation?>? readConfirmedTerminal = null)
     {
         ArgumentNullException.ThrowIfNull(latestSnapshot);
         if (lifecycleObservations is null)
@@ -684,6 +685,18 @@ public sealed class RefereeDriverFixture
 
             if (onObservation is not null)
                 await onObservation(observation, maximumDurationCancellation.Token).ConfigureAwait(false);
+            if (readConfirmedTerminal?.Invoke() is
+                { Udp.Stage: Referee.Types.Stage.PostGame, MatchedAtTimestamp: { } terminalAt } terminal)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (absoluteDeadline is null ||
+                    (terminalAt >= absoluteDeadline.StartedAt &&
+                     absoluteDeadline.Time.GetElapsedTime(absoluteDeadline.StartedAt, terminalAt) < absoluteDeadline.Duration))
+                {
+                    EnsureNewerSnapshot(observation.Udp, terminal.Udp, "POST_GAME");
+                    return new(RefereeMatchTerminationKind.PostGame, terminal.Udp);
+                }
+            }
             if (pendingAction is { } pending)
             {
                 if (IsExpectedContinueActionEffect(pending.Action, pending.Before, observation.Udp))
