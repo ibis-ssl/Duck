@@ -134,6 +134,8 @@ internal sealed class ComposeSimulationStack(
     string? windowsMatchEngineId = null)
 {
     /// <summary>ネットワーク名前空間を所有する CM4 シミュレーターの Compose サービス名です。</summary>
+    internal bool BindGoalTransferToSimulator { get; set; }
+
     public const string OwnerServiceName = "cm4-sim";
     private readonly List<ComposeServiceDefinition> services = [];
     private readonly List<ComposePortBinding> portBindings = [];
@@ -414,10 +416,13 @@ internal sealed class ComposeSimulationStack(
             {
                 yaml.AppendLine("    network_mode: \"host\"");
             }
-            if (service.DependsOn.Count > 0)
+            var bindGoalTransfer = BindGoalTransferToSimulator && service.ServiceName == "development-udp-transfer";
+            if (bindGoalTransfer)
+                yaml.AppendLine("    pid: \"service:simulator\"");
+            if (service.DependsOn.Count > 0 || bindGoalTransfer)
             {
                 yaml.AppendLine("    depends_on:");
-                foreach (var dependency in service.DependsOn)
+                foreach (var dependency in bindGoalTransfer ? service.DependsOn.Append("simulator").Distinct() : service.DependsOn)
                 {
                     yaml.Append("      - ").Append(Quote(dependency)).Append('\n');
                 }
@@ -557,20 +562,39 @@ internal sealed class DockerComposeCommandRunner : IComposeCommandRunner
         IReadOnlyList<string> arguments,
         CancellationToken cancellationToken)
     {
+        return await RunAsync(executable, arguments, cancellationToken, null, null).ConfigureAwait(false);
+    }
+
+    internal async Task<ComposeCommandResult> RunAsync(string executable, IReadOnlyList<string> arguments,
+        CancellationToken cancellationToken, Action? beforeStart, Action? started,
+        Func<TextReader, TextWriter, CancellationToken, Task>? exchange = null)
+    {
         var startInfo = DockerCliProcess.CreateStartInfo(executable, arguments);
+        if (exchange is not null)
+        {
+            startInfo.RedirectStandardInput = true;
+            startInfo.StandardInputEncoding = new System.Text.UTF8Encoding(false);
+        }
         using var process = new Process { StartInfo = startInfo };
+        cancellationToken.ThrowIfCancellationRequested();
+        beforeStart?.Invoke();
         if (!process.Start())
         {
             throw new InvalidOperationException("docker compose could not be started.");
         }
 
-        var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        started?.Invoke();
         var error = process.StandardError.ReadToEndAsync(cancellationToken);
+        string output;
         try
         {
+            if (exchange is not null)
+                await exchange(process.StandardOutput, process.StandardInput, cancellationToken).ConfigureAwait(false);
+            var outputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
             await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            output = await outputTask.ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (Exception exception) when (exception is OperationCanceledException || exchange is not null)
         {
             if (!process.HasExited)
             {
@@ -579,7 +603,7 @@ internal sealed class DockerComposeCommandRunner : IComposeCommandRunner
             }
             throw;
         }
-        return new ComposeCommandResult(process.ExitCode, await output.ConfigureAwait(false), await error.ConfigureAwait(false));
+        return new ComposeCommandResult(process.ExitCode, output, await error.ConfigureAwait(false));
     }
 
     /// <summary>Compose ログ追従プロセスを開始します。</summary>

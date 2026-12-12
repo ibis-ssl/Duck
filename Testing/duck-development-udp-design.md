@@ -20,6 +20,10 @@ Windows のループバック、WSL 仮想 NIC、Docker の共有ネットワー
 | ビジョン · Linux → Windows | AppHost が `127.0.0.1:39109/UDP` で受信。Windows 標準試合では RuntimeHost の `127.0.0.1:39113/UDP` へユニキャストし、その他の転送ありの構成では `224.5.23.2:10020/UDP` へマルチキャスト | Linux転送 → Windows転送。`host.docker.internal:39109/UDP`へユニキャスト | Simulator → Linux転送、Game Controller、Crane。共有ネットワーク名前空間で`224.5.23.2:10020/UDP`にマルチキャスト |
 | トラッカー · Windows → Linux | Duck → Windows転送。WSL仮想NIC上で`224.5.23.2:11010/UDP`にマルチキャスト | Windows転送 → Linux転送。Windowsの`127.0.0.1`に公開された動的UDPポートへユニキャストし、Dockerがコンテナの`39111/UDP`に配送 | Linux転送 → Game Controller、Crane。共有ネットワーク名前空間の`eth0`から`224.5.23.2:11010/UDP`にマルチキャスト |
 
+### Windows 標準試合の得点後センター戻し
+
+`Testing:WindowsMatch:GoalCenterPlacement` は既定で有効です。得点後に審判の STOP と次のキックオフが一致し、ボールが中央から離れて進行できない場合に限り、ボールだけを中央へ戻します。公式配置の判定とは独立しています。所有確認は最大3秒、その後の再照合と送信は最大1秒です。記録では局所送信、Vision による中央到達、審判による再開を区別します。管理下の Simulator の再生成では旧 PID 名前空間の転送を新しい世代に引き継ぎません。外部からの操作と UDP 送信を一体として扱う保証はありません。
+
 ## 制限事項
 
 ### 適用範囲と採用しない経路

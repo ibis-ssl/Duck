@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -1087,6 +1088,9 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         throw new InvalidOperationException("The development UDP transfer publish output is missing. Run 'dotnet run --file scripts/start-duck-simulation.cs' from the repository root.");
     }
 
+    var goalCenterEnabled = standardWindowsMatch &&
+        builder.Configuration.GetValue("Testing:WindowsMatch:GoalCenterPlacement", true);
+    stack.BindGoalTransferToSimulator = goalCenterEnabled;
     const string endpointName = "tracker-transport";
     var captureDirectory = windowsMatchDirectory is null ? null : Path.Combine(windowsMatchDirectory, "recording");
     var recordingSetup = captureDirectory is null
@@ -1115,7 +1119,7 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         builder.Services.AddHostedService(services => new WindowsDevelopmentMatch(
             stack, gameControllerEndpoint, duck.Resource.Name, healthEndpoint,
             windowsMatchDirectory, windowsMatchSourceCommit!, craneTeamName, preflight,
-            windowsMatchMcapArchiveEvidence,
+            windowsMatchMcapArchiveEvidence, goalCenterEnabled,
             services.GetRequiredService<ResourceNotificationService>(),
             services.GetRequiredService<IHostApplicationLifetime>(),
             services.GetRequiredService<ILogger<WindowsDevelopmentMatch>>()));
