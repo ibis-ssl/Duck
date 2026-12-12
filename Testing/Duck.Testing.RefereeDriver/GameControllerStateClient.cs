@@ -123,6 +123,7 @@ internal sealed class GameControllerStateClient
             GameControllerMatchSnapshot? match = null;
             IReadOnlyList<GameControllerContinueActionStatus>? actions = null;
             var buffer = new byte[4096];
+            DateTimeOffset matchReceivedAt = default, actionsReceivedAt = default;
             while (true)
             {
                 operation.Token.ThrowIfCancellationRequested();
@@ -146,10 +147,16 @@ internal sealed class GameControllerStateClient
                     return null;
                 if (output.RootElement.TryGetProperty("matchState", out var matchState) &&
                     matchState.ValueKind == JsonValueKind.Object)
+                {
                     match = GameControllerStateMapping.Normalize(matchState);
+                    matchReceivedAt = clock.GetUtcNow();
+                }
                 if (output.RootElement.TryGetProperty("gcState", out var gcState) &&
                     gcState.ValueKind == JsonValueKind.Object)
+                {
                     actions = ReadContinueActions(gcState);
+                    actionsReceivedAt = clock.GetUtcNow();
+                }
 
                 if (match is not null && actions is not null)
                 {
@@ -160,7 +167,7 @@ internal sealed class GameControllerStateClient
                         match.Command.ToString(), match.Phase.ToString(), match.Stage,
                         match.StageTimeLeft, actions, match.NextCommand, match.NextCommandForTeam,
                         match.BlueScore, match.YellowScore, match.PlacementX, match.PlacementY);
-                    return new(match, continuation);
+                    return new(match, continuation, matchReceivedAt, actionsReceivedAt);
                 }
             }
         }
@@ -276,7 +283,9 @@ public sealed record GameControllerMatchSnapshot(
 
 internal sealed record GameControllerLifecycleApiState(
     GameControllerMatchSnapshot MatchState,
-    GameControllerContinuationState? Continuation);
+    GameControllerContinuationState? Continuation,
+    DateTimeOffset MatchReceivedAt = default,
+    DateTimeOffset ActionsReceivedAt = default);
 
 /// <summary>一回の状態読取に明示注入する有限窓と、完成message全体のbyte上限。</summary>
 internal sealed record GameControllerStateReadOptions

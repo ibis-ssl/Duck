@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
@@ -143,6 +143,7 @@ internal sealed class ComposeSimulationStack(
     public string DockerExecutable { get; } = dockerExecutable;
     /// <summary>Docker CLI に渡すコンテキスト名です。</summary>
     public string? DockerContextName { get; } = dockerContextName;
+    internal string? VerificationCleanupEngineId { get; set; }
 
     internal string[] CreateComposeArguments(params string[] arguments) =>
         DockerContextName is null
@@ -400,6 +401,11 @@ internal sealed class ComposeSimulationStack(
             yaml.AppendLine("networks:")
                 .AppendLine("  duck-simulation:")
                 .AppendLine("    driver: bridge");
+            if (VerificationCleanupEngineId is not null)
+                yaml.AppendLine("    labels:")
+                    .Append("      duck.aspire.owner: ").Append(Quote(DockerContainerSpec.OwnerValue)).Append('\n')
+                    .Append("      duck.aspire.stack: ").Append(Quote(StackId)).Append('\n')
+                    .Append("      duck.aspire.run: ").Append(Quote(RunId)).Append('\n');
         }
         return yaml.ToString();
     }
@@ -419,6 +425,9 @@ internal sealed class ComposeSimulationStack(
 /// <summary>Compose スタックを Aspire のサービスとホストライフサイクルへ登録します。</summary>
 internal static class ComposeSimulationStackRegistration
 {
+    internal static string RunProjectName(string stackId, string runId) =>
+        "duck-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{stackId}\0{runId}")))
+            .ToLowerInvariant()[..20];
     /// <summary>Compose スタックを作成し、Aspire のサービスとホストライフサイクルへ登録します。</summary>
     /// <param name="builder">スタックを登録する分散アプリケーションビルダーです。</param>
     /// <param name="dockerExecutable">Docker CLI の実行ファイルです。</param>
@@ -443,9 +452,7 @@ internal static class ComposeSimulationStackRegistration
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentException.ThrowIfNullOrWhiteSpace(dockerExecutable);
-        var projectHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{stackId}\0{runId}")))
-            .ToLowerInvariant()[..20];
-        var projectName = $"duck-{projectHash}";
+        var projectName = RunProjectName(stackId, runId);
         var composeFilePath = Path.Combine(Path.GetTempPath(), $"{projectName}.compose.yaml");
         var stack = new ComposeSimulationStack(
             projectName, composeFilePath, dockerExecutable, dockerContextName, useHostNetworking,
@@ -1156,9 +1163,116 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
         var imageArguments = stack.Services.Any(service => service.BuildContext is not null)
             ? new[] { "--rmi", "local" }
             : Array.Empty<string>();
-        await RunRequiredAsync(
-            ComposeArguments(["down", "--remove-orphans", "--timeout", "15", .. imageArguments]),
-            cleanupBudget.Token).ConfigureAwait(false);
+        try
+        {
+            await RunCleanupCommandAsync(stack, runner, imageArguments, cleanupBudget.Token,
+                AppHostTerminationState.MarkVerificationEngineRefused).ConfigureAwait(false);
+            if (stack.VerificationCleanupEngineId is { } engineId)
+                resourceLogger.GetLogger(stack.Services[0].Resource).LogInformation(
+                    "Verification Compose cleanup completed for Run {RunId}, project {ProjectName}, Engine ID {EngineId}.",
+                    stack.RunId, stack.ProjectName, engineId);
+        }
+        catch (Exception error) when (stack.VerificationCleanupEngineId is not null)
+        {
+            AppHostTerminationState.MarkFailed();
+            resourceLogger.GetLogger(stack.Services[0].Resource).LogError(error,
+                "Verification cleanup failed for Run {RunId} and Compose project {ProjectName}.",
+                stack.RunId, stack.ProjectName);
+            throw;
+        }
+    }
+
+    internal static async Task RunCleanupCommandAsync(ComposeSimulationStack stack, IComposeCommandRunner runner,
+        string[] imageArguments, CancellationToken token, Action? markEngineRefused = null)
+    {
+        if (stack.VerificationCleanupEngineId is { } expected)
+        {
+            if (stack.DockerContextName != WindowsDevelopmentMatchInputs.DockerContext ||
+                stack.ProjectName != ComposeSimulationStackRegistration.RunProjectName(stack.StackId, stack.RunId) ||
+                stack.StackId != stack.RunId || stack.RetainOnAppHostStop ||
+                string.IsNullOrWhiteSpace(expected))
+                throw new InvalidOperationException("Verification cleanup scope or expected Engine ID is missing.");
+
+            try
+            {
+                var info = await runner.RunAsync(stack.DockerExecutable,
+                    ["--context", stack.DockerContextName, "info", "--format", "{{.ID}}"], token).ConfigureAwait(false);
+                if (info.ExitCode != 0 || !string.Equals(expected, info.StandardOutput.Trim(), StringComparison.Ordinal))
+                    throw new InvalidOperationException($"Verification cleanup blocked for {stack.RunId}. Expected Engine ID {expected}, observed {info.StandardOutput.Trim()}, info exit {info.ExitCode}.");
+            }
+            catch
+            {
+                markEngineRefused?.Invoke();
+                throw;
+            }
+            await VerifyCleanupOwnershipAsync(stack, runner, token).ConfigureAwait(false);
+            // Recheck before the first mutation. Verification never removes images, volumes, or orphans.
+            var current = await runner.RunAsync(stack.DockerExecutable,
+                ["--context", stack.DockerContextName, "info", "--format", "{{.ID}}"], token).ConfigureAwait(false);
+            if (current.ExitCode != 0 || !string.Equals(expected, current.StandardOutput.Trim(), StringComparison.Ordinal))
+            {
+                markEngineRefused?.Invoke();
+                throw new InvalidOperationException("Verification cleanup blocked: Engine ID changed or became unavailable.");
+            }
+        }
+
+        var args = stack.CreateComposeArguments(stack.VerificationCleanupEngineId is null
+            ? ["down", "--remove-orphans", "--timeout", "15", .. imageArguments]
+            : ["down", "--remove-orphans=false", "--timeout", "15"]);
+        var result = await runner.RunAsync(stack.DockerExecutable, args, token).ConfigureAwait(false);
+        if (result.ExitCode != 0)
+            throw new InvalidOperationException($"docker {string.Join(' ', args)} failed (exit {result.ExitCode}): {result.StandardError.Trim()}");
+    }
+
+    private static async Task VerifyCleanupOwnershipAsync(ComposeSimulationStack stack, IComposeCommandRunner runner,
+        CancellationToken token)
+    {
+        var project = $"label=com.docker.compose.project={stack.ProjectName}";
+        var ids = Lines(await Read("ps", "--all", "--quiet", "--no-trunc", "--filter", project));
+        foreach (var id in ids)
+        {
+            using var container = JsonDocument.Parse(await Read("container", "inspect", "--format", "{{json .Config.Labels}}", id));
+            var labels = container.RootElement;
+            var service = Label(labels, "com.docker.compose.service");
+            if (!Owned(labels) || !stack.Services.Any(item => item.ServiceName == service &&
+                Label(labels, "duck.aspire.resource") == $"compose-{item.Resource.Name}"))
+                throw new InvalidOperationException($"Verification cleanup refused: container {id} has no matching Run ownership.");
+        }
+
+        var taggedNetworks = Lines(await Read("network", "ls", "--quiet", "--no-trunc", "--filter", project));
+        var namedNetworks = Lines(await Read("network", "ls", "--quiet", "--no-trunc", "--filter",
+            $"name=^{System.Text.RegularExpressions.Regex.Escape(stack.NetworkName)}$"));
+        foreach (var id in taggedNetworks.Concat(namedNetworks).Distinct(StringComparer.Ordinal))
+        {
+            using var network = JsonDocument.Parse(await Read("network", "inspect", "--format", "{{json .}}", id));
+            var root = network.RootElement;
+            var labels = root.GetProperty("Labels");
+            var endpoints = root.GetProperty("Containers");
+            if (!Owned(labels) || root.GetProperty("Name").GetString() != stack.NetworkName ||
+                Label(labels, "com.docker.compose.network") != "duck-simulation" ||
+                (endpoints.ValueKind != JsonValueKind.Null &&
+                    endpoints.EnumerateObject().Any(endpoint => !ids.Contains(endpoint.Name, StringComparer.Ordinal))))
+                throw new InvalidOperationException($"Verification cleanup refused: network {id} has no matching Run ownership.");
+        }
+
+        async Task<string> Read(params string[] args)
+        {
+            var result = await runner.RunAsync(stack.DockerExecutable, ["--context", stack.DockerContextName!, .. args], token);
+            if (result.ExitCode != 0)
+                throw new InvalidOperationException($"Verification cleanup inspection failed: {string.Join(' ', args)}.");
+            return result.StandardOutput;
+        }
+
+        bool Owned(JsonElement labels) =>
+            Label(labels, "duck.aspire.owner") == DockerContainerSpec.OwnerValue &&
+            Label(labels, "duck.aspire.stack") == stack.StackId && Label(labels, "duck.aspire.run") == stack.RunId &&
+            Label(labels, "com.docker.compose.project") == stack.ProjectName;
+
+        static string? Label(JsonElement labels, string name) =>
+            labels.ValueKind == JsonValueKind.Object && labels.TryGetProperty(name, out var value) ? value.GetString() : null;
+
+        static string[] Lines(string output) =>
+            output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
     }
 
     private void TryDeleteComposeFile() => TryDeleteComposeFile(stack.ComposeFilePath);

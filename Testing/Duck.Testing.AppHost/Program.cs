@@ -1,4 +1,4 @@
-﻿using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Aspire.Hosting.ApplicationModel;
@@ -1085,6 +1085,8 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var preflight = await WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, identityExpectedEngineId!,
             new DockerComposeCommandRunner(), deadline.Token);
+        if (Environment.GetEnvironmentVariable("DUCK237_SCORE_VERIFICATION") == "1")
+            stack.VerificationCleanupEngineId = preflight.EngineId;
         var gameControllerEndpoint = ((IResourceWithEndpoints)gameController.Resource).GetEndpoint("game-controller-control");
         var healthEndpoint = ((IResourceWithEndpoints)duck.Resource).GetEndpoint("vision-health");
         builder.Services.AddHostedService(services => new WindowsDevelopmentMatch(
@@ -1373,5 +1375,12 @@ if (testingMode == "base" && IsEnabled(builder.Configuration["Testing:DebugHost:
         .WaitForStart(builder.CreateResourceBuilder<IResource>(duck.Resource))
         .WithHttpHealthCheck("/health/vision", endpointName: "http");
 }
-builder.Build().Run();
+try
+{
+    builder.Build().Run();
+}
+catch (Exception error) when (AppHostTerminationState.ExitCode == AppHostTerminationState.VerificationEngineRefusedExitCode)
+{
+    Console.Error.WriteLine(error);
+}
 return AppHostTerminationState.ExitCode;

@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Text;
 
@@ -7,6 +7,82 @@ namespace Tracker.Tests;
 /// <summary>起動元の作業木選択、ログ確保、AppHost の終了値とログ回収を検証します。</summary>
 public sealed class LauncherProcessContractTests
 {
+    [Theory]
+    [InlineData("replacement", "engine", false)]
+    [InlineData("engine", "replacement", false)]
+    [InlineData("engine", "", false)]
+    [InlineData("engine", "engine", false)]
+    [InlineData("engine", "engine", true, 17, false)]
+    [InlineData("engine", "engine", false, 42)]
+    public async Task VerificationFailureCleanupChecksEngineAtComposeCommand(
+        string firstId, string finalId, bool expectedDown, int appHostExit = 17, bool verification = true)
+    {
+        using var directory = new TemporaryDirectory();
+        var run = $"local-verification-{Guid.NewGuid():N}";
+        var projectHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes($"{run}\0{run}"))).ToLowerInvariant()[..20];
+        var project = $"duck-{projectHash}";
+        var manifest = Path.Combine(Path.GetTempPath(), $"{project}.compose.yaml");
+        var owned = true;
+        var down = 0;
+        var engineReads = 0;
+        await File.WriteAllTextAsync(manifest, "owned Compose manifest");
+        try
+        {
+            Task<(int ExitCode, string Stdout, string Stderr)> Docker(string[] args)
+            {
+                Assert.Equal(new[] { "--context", "desktop-linux" }, args[..2]);
+                var output = args[2] switch
+                {
+                    "info" => ++engineReads == 1 ? firstId : finalId,
+                    "ps" => ReadOwned(),
+                    "inspect" => System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, string>
+                    {
+                        ["duck.aspire.owner"] = "duck-apphost", ["duck.aspire.stack"] = run, ["duck.aspire.run"] = run,
+                        ["duck.aspire.resource"] = "compose-cm4-sim", ["com.docker.compose.project"] = project,
+                    }),
+                    "network" => "",
+                    "compose" => Down(),
+                    _ => throw new InvalidOperationException("unexpected Docker command"),
+                };
+                return Task.FromResult((0, output, ""));
+
+                string ReadOwned()
+                {
+                    Assert.Contains(args, filter =>
+                        filter == $"label=duck.aspire.run={run}" || filter == $"label=com.docker.compose.project={project}");
+                    return owned ? "owned-container" : "";
+                }
+
+                string Down()
+                {
+                    Assert.Equal(project, args[Array.IndexOf(args, "--project-name") + 1]);
+                    Assert.Equal(manifest, args[Array.IndexOf(args, "--file") + 1]);
+                    Assert.Contains("down", args);
+                    down++;
+                    owned = false;
+                    return "";
+                }
+            }
+
+            var cleanup = Launcher.CreateFailureCleanup(false,
+                () => Launcher.StopVerificationAsync(run, Path.Combine(directory.Path, "stack.lock"), "engine", Docker));
+            var (exe, args) = Child($"exit {appHostExit}", $"exit {appHostExit}");
+            using var log = new StringWriter();
+            Assert.Equal(appHostExit, await Launcher.RunAppHostAsync(exe, args, directory.Path,
+                new Dictionary<string, string?>(), log, cleanup, deferVerificationEngineRefusal: verification));
+            if (verification)
+                Assert.Equal(0, engineReads);
+            Assert.Equal(expectedDown ? 1 : 0, down);
+            Assert.Equal(!expectedDown, owned);
+            Assert.Equal(!expectedDown, File.Exists(manifest));
+        }
+        finally
+        {
+            File.Delete(manifest);
+        }
+    }
+
     /// <summary>両サブモジュールの配置前に、追跡ファイルを assume-unchanged にして隠した変更を検出し、他方も配置しないことを確認します。</summary>
     [Fact]
     public async Task AssumeUnchangedTrackedFileStopsBeforeEitherPlacement()
@@ -1234,7 +1310,41 @@ public sealed class LauncherProcessContractTests
 
     /// <summary>ログ書き込み失敗時に AppHost と子孫を停止し、全プロセスを回収することを確認します。</summary>
     [Fact]
-    public async Task LogWriteFailureTerminatesTheChildAndDescendant()
+    public async Task VerificationExternalKillWithCleanOutputDoesNotRecover()
+    {
+        using var directory = new TemporaryDirectory();
+        var (exe, args) = Child("Write-Output $PID; Start-Sleep -Seconds 18", "echo $$; sleep 18");
+        using var log = new ExternalKillWriter();
+        var calls = 0;
+        var exit = await Launcher.RunAppHostAsync(exe, args, directory.Path, new Dictionary<string, string?>(),
+            log, () => { calls++; return Task.CompletedTask; }, deferVerificationEngineRefusal: true)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(log.Killed);
+        Assert.NotEqual(0, exit);
+        Assert.Equal(0, calls);
+        Assert.Contains("automatic cleanup skipped", log.ToString());
+    }
+
+    private sealed class ExternalKillWriter : StringWriter
+    {
+        internal bool Killed { get; private set; }
+
+        public override void WriteLine(string? value)
+        {
+            base.WriteLine(value);
+            if (!Killed && int.TryParse(value, out var pid))
+            {
+                using var process = Process.GetProcessById(pid);
+                process.Kill(entireProcessTree: true);
+                Killed = true;
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LogWriteFailureTerminatesTheChildAndDescendant(bool verification)
     {
         using var directory = new TemporaryDirectory();
         var writer = new FailingWriter();
@@ -1245,13 +1355,17 @@ public sealed class LauncherProcessContractTests
         try
         {
             var action = Launcher.RunAppHostAsync(exe, args, directory.Path,
-                new Dictionary<string, string?>(), writer, () =>
+                new Dictionary<string, string?>
+                {
+                    ["Testing__Diagnostics__RunId"] = "log-failure-run",
+                    ["Testing__StackOwnership__StackId"] = "log-failure-run",
+                }, writer, () =>
                 {
                     cleanupCalled = true;
                     return Task.CompletedTask;
-                });
+                }, deferVerificationEngineRefusal: verification);
             await Assert.ThrowsAsync<IOException>(() => action.WaitAsync(TimeSpan.FromSeconds(10)));
-            Assert.True(cleanupCalled);
+            Assert.Equal(!verification, cleanupCalled);
             Assert.Equal(2, writer.ProcessIds.Count);
             foreach (var processId in writer.ProcessIds)
                 await AssertProcessExitedAsync(processId);
