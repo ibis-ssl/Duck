@@ -68,7 +68,17 @@ public sealed class RuntimeMatchRecordingTests
         else
         {
             var completed = Assert.Single(Directory.GetFiles(directory.Path, "*.mcap"));
-            Assert.True(RecordingMcapReader.ReadForPlayback(completed).HasRecordedResults);
+            var expected = RecordingMcapReader.ReadForPlayback(completed);
+            Assert.True(expected.HasRecordedResults);
+            var bytesBeforeInterruption = System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(completed));
+            var partial = completed + ".partial";
+            File.Move(completed, partial);
+            var interrupted = RecordingMcapWriter.PreserveCompletedPartial(completed);
+            var incomplete = completed + ".incomplete";
+            Assert.Equal(bytesBeforeInterruption, System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(incomplete)));
+            Assert.Equal(expected.RawPackets.Count, interrupted.RawPackets.Count);
+            Assert.Throws<InvalidDataException>(() => RecordingMcapReader.ReadForPlayback(incomplete));
+            Assert.Equal(interrupted.RawPackets.Count, RecordingMcapReader.ValidateIncompleteArchive(incomplete).RawPackets.Count);
             Assert.Empty(Directory.GetFiles(directory.Path, "*.partial"));
         }
     }

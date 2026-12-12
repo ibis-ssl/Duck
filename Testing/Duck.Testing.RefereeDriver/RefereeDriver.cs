@@ -12,7 +12,13 @@ public sealed record RefereeCommandSnapshot(
     float? DesignatedPositionX = null,
     float? DesignatedPositionY = null,
     bool? BlueTeamOnPositiveHalf = null,
-    long? StageTimeLeftMicroseconds = null);
+    long? StageTimeLeftMicroseconds = null,
+    ulong? CommandTimestamp = null,
+    string? BlueTeamName = null,
+    string? SourceIdentifier = null)
+{
+    internal string? OfficialPlacementEventId { get; init; }
+}
 
 /// <summary>Send-time state needed to correlate one ball-only simulator placement with the SSL recording.</summary>
 public sealed record SimulatorPlacementDispatchEvidence(
@@ -63,7 +69,10 @@ public sealed record RefereeLifecycleObservation(
     string ApiPhase,
     string? ApiStage,
     TimeSpan? ApiStageTimeLeft,
-    GameControllerMatchSnapshot? ApiSnapshot = null);
+    GameControllerMatchSnapshot? ApiSnapshot = null)
+{
+    internal long? MatchedAtTimestamp { get; init; }
+}
 
 /// <summary>Bounded diagnostics for one STOP/NEXT FORCE_START decision and its observed result.</summary>
 public sealed record RefereeContinuationDiagnostic(
@@ -123,6 +132,11 @@ public sealed record RefereeStateLossEvent(RefereeCommandSnapshot Snapshot)
     public string ToFailureMessage() =>
         $"{FailureReason}: active referee command was lost during Yellow motion; " +
         $"observed {Snapshot.Command} at counter {Snapshot.CommandCounter}.";
+}
+
+internal sealed record RefereeMatchDeadline(TimeProvider Time, long StartedAt, TimeSpan Duration)
+{
+    internal TimeSpan Remaining => Duration - Time.GetElapsedTime(StartedAt);
 }
 
 public enum RefereeMatchTerminationKind
@@ -188,6 +202,33 @@ public sealed class RefereeDriverFixture
         CancellationToken cancellationToken,
         Func<RefereeCommandSnapshot, CancellationToken, Task>? beforeNextCommand = null,
         Func<RefereeLifecycleObservation, CancellationToken, Task>? observeLifecycle = null)
+    {
+        var (preparation, _) = await PrepareAndSendNormalStartAsync(cancellationToken, beforeNextCommand, observeLifecycle);
+        var active = await commandSource.WaitForChangeAsync(
+            preparation.CommandCounter,
+            cancellationToken);
+        EnsureNewerSnapshot(preparation, active, "NORMAL_START");
+        if (active.Command != Referee.Types.Command.NormalStart)
+        {
+            throw new InvalidOperationException(
+                $"Game Controller did not reach NORMAL_START after NORMAL_START; observed {active.Command}.");
+        }
+
+        return active;
+    }
+
+    internal async Task<RefereeCommandSnapshot?> SendInitialKickoffAsync(
+        Func<RefereeCommandSnapshot, CancellationToken, Task> sendNormalStart, CancellationToken cancellationToken)
+    {
+        var (_, sentAfter) = await PrepareAndSendNormalStartAsync(cancellationToken, null, null, sendNormalStart);
+        return sentAfter;
+    }
+
+    private async Task<(RefereeCommandSnapshot Preparation, RefereeCommandSnapshot? SentAfter)> PrepareAndSendNormalStartAsync(
+        CancellationToken cancellationToken,
+        Func<RefereeCommandSnapshot, CancellationToken, Task>? beforeNextCommand,
+        Func<RefereeLifecycleObservation, CancellationToken, Task>? observeLifecycle,
+        Func<RefereeCommandSnapshot, CancellationToken, Task>? sendNormalStart = null)
     {
         var initial = await commandSource.WaitForChangeAsync(null, cancellationToken);
         var stop = initial;
@@ -255,27 +296,19 @@ public sealed class RefereeDriverFixture
             previous = next;
         }
 
-        var alreadyStarted = await WaitForNormalStartReadinessAsync(
+        var ready = await WaitForNormalStartReadinessAsync(
             preparation, lifecycleRequestSequence, cancellationToken).ConfigureAwait(false);
 
-        if (!alreadyStarted)
+        if (ready is not null)
         {
-            await controlClient.SendContinueActionAsync(
-                GameControllerContinueAction.NormalStart,
-                cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (sendNormalStart is null)
+                await controlClient.SendContinueActionAsync(GameControllerContinueAction.NormalStart, cancellationToken);
+            else
+                await sendNormalStart(ready, cancellationToken);
         }
 
-        var active = await commandSource.WaitForChangeAsync(
-            preparation.CommandCounter,
-            cancellationToken);
-        EnsureNewerSnapshot(preparation, active, "NORMAL_START");
-        if (active.Command != Referee.Types.Command.NormalStart)
-        {
-            throw new InvalidOperationException(
-                $"Game Controller did not reach NORMAL_START after NORMAL_START; observed {active.Command}.");
-        }
-
-        return active;
+        return (preparation, ready);
     }
 
     public async Task<RefereeCommandSnapshot> WaitForDirectFreeAfterStopAsync(
@@ -333,7 +366,7 @@ public sealed class RefereeDriverFixture
         }
     }
 
-    private async Task<bool> WaitForNormalStartReadinessAsync(
+    private async Task<RefereeCommandSnapshot?> WaitForNormalStartReadinessAsync(
         RefereeCommandSnapshot preparation,
         long previousRequestSequence,
         CancellationToken cancellationToken)
@@ -353,7 +386,7 @@ public sealed class RefereeDriverFixture
             requestSequence = observation.RequestSequence;
 
             if (IsAlreadyStartedAfterPreparation(preparation, observation))
-                return true;
+                return null;
 
             EnsurePreparationContext(preparation, observation.Udp);
             if (!IsAlignedLifecycleObservation(observation) ||
@@ -369,7 +402,7 @@ public sealed class RefereeDriverFixture
                     string.Equals(action.ForTeam, "UNKNOWN", StringComparison.Ordinal) &&
                     string.Equals(action.State, "READY_AUTO", StringComparison.Ordinal) &&
                     !action.HasContinuationIssues))
-                return false;
+                return observation.Udp;
         }
     }
 
@@ -541,12 +574,21 @@ public sealed class RefereeDriverFixture
     /// Continues only the READY_MANUAL actions required by a normal two-half match, using updates from the
     /// existing referee observation worker and the match's existing maximum-duration budget.
     /// </summary>
-    public async Task<RefereeMatchTerminationResult> ContinueMatchUntilPostGameAsync(
+    public Task<RefereeMatchTerminationResult> ContinueMatchUntilPostGameAsync(
         RefereeCommandSnapshot latestSnapshot,
         TimeSpan maximumDuration,
         CancellationToken cancellationToken,
         Func<RefereeLifecycleObservation, CancellationToken, Task>? onObservation = null,
-        Action<RefereeContinuationDiagnostic>? onDiagnostic = null)
+        Action<RefereeContinuationDiagnostic>? onDiagnostic = null) =>
+        ContinueMatchUntilPostGameAsync(latestSnapshot, maximumDuration, cancellationToken, onObservation, onDiagnostic, null);
+
+    internal async Task<RefereeMatchTerminationResult> ContinueMatchUntilPostGameAsync(
+        RefereeCommandSnapshot latestSnapshot,
+        TimeSpan maximumDuration,
+        CancellationToken cancellationToken,
+        Func<RefereeLifecycleObservation, CancellationToken, Task>? onObservation,
+        Action<RefereeContinuationDiagnostic>? onDiagnostic,
+        RefereeMatchDeadline? absoluteDeadline)
     {
         ArgumentNullException.ThrowIfNull(latestSnapshot);
         if (lifecycleObservations is null)
@@ -555,6 +597,9 @@ public sealed class RefereeDriverFixture
             throw new ArgumentOutOfRangeException(nameof(maximumDuration));
 
         var lastSnapshot = latestSnapshot;
+        var remaining = absoluteDeadline?.Remaining ?? maximumDuration;
+        if (remaining <= TimeSpan.Zero)
+            return new(RefereeMatchTerminationKind.MaximumTimeReached, lastSnapshot);
         if (lastSnapshot.Stage == Referee.Types.Stage.PostGame)
             return new(RefereeMatchTerminationKind.PostGame, lastSnapshot);
 
@@ -562,7 +607,7 @@ public sealed class RefereeDriverFixture
         // ordinary stoppages and restarts remain part of the match's maximum-duration budget.
         using var maximumDurationCancellation =
             CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        maximumDurationCancellation.CancelAfter(maximumDuration);
+        maximumDurationCancellation.CancelAfter(remaining);
         var attemptedActions = new HashSet<string>(StringComparer.Ordinal);
         var emittedForceStartStates = new HashSet<string>(StringComparer.Ordinal);
         long requestSequence = 0;
@@ -621,6 +666,12 @@ public sealed class RefereeDriverFixture
                 var observation = await lifecycleObservations.WaitForNextAsync(
                     requestSequence, maximumDurationCancellation.Token).ConfigureAwait(false);
 
+            if (absoluteDeadline is not null)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (absoluteDeadline.Remaining <= TimeSpan.Zero)
+                    return new(RefereeMatchTerminationKind.MaximumTimeReached, lastSnapshot);
+            }
             if (observation.RequestSequence <= requestSequence)
                 throw new InvalidOperationException("Game Controller lifecycle observation sequence did not advance.");
             requestSequence = observation.RequestSequence;
@@ -660,6 +711,8 @@ public sealed class RefereeDriverFixture
 
             if (observation.Udp.Stage == Referee.Types.Stage.PostGame)
             {
+                if (absoluteDeadline?.Remaining <= TimeSpan.Zero)
+                    return new(RefereeMatchTerminationKind.MaximumTimeReached, lastSnapshot);
                 EnsureNewerSnapshot(lastSnapshot, observation.Udp, "POST_GAME");
                 return new(RefereeMatchTerminationKind.PostGame, observation.Udp);
             }

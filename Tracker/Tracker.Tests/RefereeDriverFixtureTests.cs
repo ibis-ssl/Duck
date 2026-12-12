@@ -1,4 +1,5 @@
-﻿using Duck.Testing.RefereeDriver;
+using Duck.Testing.AppHost;
+using Duck.Testing.RefereeDriver;
 
 namespace Tracker.Tests;
 
@@ -447,6 +448,81 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal(
             [GameControllerContinueAction.ResumeFromHalt, GameControllerContinueAction.NextCommand, GameControllerContinueAction.NormalStart],
             client.Actions);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OpeningOutUsesOrdinaryContinuationAndPostGameStillRequiresClockProgress(bool clockAdvances)
+    {
+        var kickoff = WindowsDevelopmentMatchTests.WindowsRunningSample(200, 2, 45, Referee.Types.Command.NormalStart).Udp;
+        var progress = new RefereeMatchProgress();
+        progress.RecordInitialKickoff(kickoff);
+        var diagnostics = new WindowsMatchStartDiagnostics();
+        var time = new MatchDeadlineClock();
+        var deadline = new RefereeMatchDeadline(time, time.GetTimestamp(), TimeSpan.FromMinutes(5));
+        var samples = new SequenceLifecycleObservationSource(
+            WindowsDevelopmentMatchTests.WindowsRunningSample(210, 3, 45, Referee.Types.Command.Stop),
+            WindowsDevelopmentMatchTests.WindowsRunningSample(220, 4, 45, Referee.Types.Command.BallPlacementBlue),
+            WindowsDevelopmentMatchTests.WindowsRunningSample(240, 6, 44, Referee.Types.Command.DirectFreeBlue),
+            WindowsDevelopmentMatchTests.WindowsRunningSample(250, 6, clockAdvances ? 43 : 44, Referee.Types.Command.DirectFreeBlue),
+            Observation(260, Referee.Types.Command.Stop, 7, Referee.Types.Stage.PostGame, 260, "Stop", "Stop", "POST_GAME", null));
+        var control = new LifecycleControlClient();
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control, samples);
+
+        var termination = await fixture.ContinueMatchUntilPostGameAsync(kickoff, TimeSpan.FromMinutes(5),
+            CancellationToken.None, (sample, _) =>
+            {
+                time.Timestamp = sample.RequestSequence switch { 210 => 100, 220 => 500, 240 => 13_200, 250 => 14_600, _ => 90_000 };
+                WindowsDevelopmentMatch.ObserveContinuedClock(kickoff, progress, sample, diagnostics);
+                return Task.CompletedTask;
+            }, null, deadline);
+
+        Assert.Empty(control.Actions);
+        Assert.Equal(RefereeMatchTerminationKind.PostGame, termination.Kind);
+        if (clockAdvances)
+            WindowsDevelopmentMatch.EnsureMatchCompleted(termination, progress);
+        else
+            Assert.Throws<InvalidOperationException>(() => WindowsDevelopmentMatch.EnsureMatchCompleted(termination, progress));
+    }
+
+    [Theory]
+    [InlineData(299_999, true)]
+    [InlineData(300_000, false)]
+    [InlineData(300_001, false)]
+    public async Task PostGameMustArriveBeforeOriginalMatchDeadline(long observedAt, bool expected)
+    {
+        var initial = new RefereeCommandSnapshot(
+            Referee.Types.Command.NormalStart, 10, Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 100);
+        var postGame = Observation(1, Referee.Types.Command.Stop, 11, Referee.Types.Stage.PostGame, 101,
+            "Stop", "Stop", "POST_GAME", null);
+        var time = new MatchDeadlineClock { Timestamp = 299_000 };
+        var deadline = new RefereeMatchDeadline(time, 0, TimeSpan.FromMinutes(5));
+        var observations = new DeadlineObservationSource(postGame, () => time.Timestamp = observedAt);
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), new LifecycleControlClient(), observations);
+
+        var result = await fixture.ContinueMatchUntilPostGameAsync(
+            initial, TimeSpan.FromMinutes(5), CancellationToken.None, null, null, deadline);
+
+        Assert.Equal(expected, result.IsSuccess);
+        Assert.Equal(expected ? Referee.Types.Stage.PostGame : initial.Stage, result.LastSnapshot.Stage);
+    }
+
+    private sealed class MatchDeadlineClock : TimeProvider
+    {
+        internal long Timestamp { get; set; }
+        public override long TimestampFrequency => 1000;
+        public override long GetTimestamp() => Timestamp;
+    }
+
+    private sealed class DeadlineObservationSource(RefereeLifecycleObservation sample, Action onRead)
+        : IRefereeLifecycleObservationSource
+    {
+        public Task<RefereeLifecycleObservation> WaitForNextAsync(long sequence, CancellationToken cancellationToken)
+        {
+            onRead();
+            return Task.FromResult(sample);
+        }
     }
 
     [Fact]

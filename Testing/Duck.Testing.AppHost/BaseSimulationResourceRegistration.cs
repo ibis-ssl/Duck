@@ -1,4 +1,4 @@
-﻿using Aspire.Hosting;
+using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -52,7 +52,11 @@ internal sealed record BaseSimulationRegistrationOptions(
     bool MatchMode = false,
     bool HostRuntimeProfile = false,
     ComposeSimulationStack? ComposeStack = null,
-    IReadOnlyList<ComposeBindMount>? WindowsMatchGameControllerMounts = null);
+    IReadOnlyList<ComposeBindMount>? WindowsMatchGameControllerMounts = null,
+    string? WindowsMatchGameControllerTag = null,
+    bool WindowsMatchLegacyFeedback = false,
+    bool PreparedDockerMatch = false,
+    IReadOnlyList<DockerContainerMount>? WindowsMatchSimulatorMounts = null);
 
 /// <summary>登録済みの通常シミュレーション資源をまとめた結果です。</summary>
 /// <param name="Duck">Duck リソースです。</param>
@@ -86,7 +90,7 @@ internal static class BaseSimulationResourceRegistration
         IDistributedApplicationBuilder builder,
         ComposeSimulationStack composeStack,
         DockerContainerSpec spec,
-        bool isOwner = false)
+        bool isOwner = false, IEnumerable<string>? dependsOn = null)
     {
         var resource = composeStack.AddService(
             builder,
@@ -96,7 +100,7 @@ internal static class BaseSimulationResourceRegistration
             spec.ContainerArguments,
             spec.Environment,
             mounts: spec.Mounts.Select(mount => new ComposeBindMount(mount.Source, mount.Target, mount.ReadOnly)),
-            isOwner: isOwner);
+            isOwner: isOwner, dependsOn: dependsOn);
         return builder.CreateResourceBuilder<IResourceWithWaitSupport>(resource);
     }
 
@@ -144,6 +148,9 @@ internal static class BaseSimulationResourceRegistration
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(addDuck);
         ArgumentNullException.ThrowIfNull(addGameControllerDependentResource);
+        var windowsLegacyFeedback = options.WindowsMatchLegacyFeedback && !options.MatchMode &&
+            options.ComposeStack is not null && options.WindowsMatchGameControllerMounts is not null;
+        var windowsParticipants = windowsLegacyFeedback ? options.ComposeStack : null;
         var useCm4Simulator = options.IncludeCm4Simulator &&
             (options.MatchMode || UsesCm4Simulator(options.CranePlanner));
 
@@ -167,7 +174,8 @@ internal static class BaseSimulationResourceRegistration
                 $"ghcr.io/ibis-ssl/framework-simulatorcli:{options.SimulatorImageTag}",
                 simulatorArguments,
                 new Dictionary<string, string>(StringComparer.Ordinal),
-                options.StackId));
+                options.StackId,
+                mounts: options.WindowsMatchSimulatorMounts));
         }
         else if (options.UseStandardDcpResources)
         {
@@ -253,7 +261,9 @@ internal static class BaseSimulationResourceRegistration
                 builder,
                 "game-controller",
                 "game-controller",
-                options.MatchMode ? "robocupssl/ssl-game-controller:latest" : "robocupssl/ssl-game-controller:3.20.3",
+                options.WindowsMatchGameControllerTag is { } windowsMatchComposeTag
+                    ? $"robocupssl/ssl-game-controller:{windowsMatchComposeTag}"
+                    : options.MatchMode ? "robocupssl/ssl-game-controller:latest" : FixedMatchDocker.GameControllerReference,
                 command:
                 [
                     "-visionAddress", "224.5.23.2:10020",
@@ -277,7 +287,9 @@ internal static class BaseSimulationResourceRegistration
                 builder,
                 new DockerContainerSpec(
                     "game-controller",
-                    options.MatchMode ? "robocupssl/ssl-game-controller:latest" : "robocupssl/ssl-game-controller:3.20.3",
+                    options.WindowsMatchGameControllerTag is { } windowsMatchStandardTag
+                        ? $"robocupssl/ssl-game-controller:{windowsMatchStandardTag}"
+                        : options.MatchMode ? "robocupssl/ssl-game-controller:latest" : FixedMatchDocker.GameControllerReference,
                     [
                         "-visionAddress", "224.5.23.2:10020",
                         "-trackerAddress", "224.5.23.2:11010",
@@ -308,7 +320,9 @@ internal static class BaseSimulationResourceRegistration
             gameController = AsResourceBuilder(builder, builder.AddDockerWrapper(
                 new DockerContainerSpec(
                     "game-controller",
-                    options.MatchMode ? "robocupssl/ssl-game-controller:latest" : "robocupssl/ssl-game-controller:3.20.3",
+                    options.WindowsMatchGameControllerTag is { } windowsMatchWrapperTag
+                        ? $"robocupssl/ssl-game-controller:{windowsMatchWrapperTag}"
+                        : options.MatchMode ? "robocupssl/ssl-game-controller:latest" : FixedMatchDocker.GameControllerReference,
                     [
                         "-visionAddress", "224.5.23.2:10020",
                         "-trackerAddress", "224.5.23.2:11010",
@@ -329,17 +343,31 @@ internal static class BaseSimulationResourceRegistration
         IResourceBuilder<IResourceWithWaitSupport>? tigersBlue = null;
         IResourceBuilder<IResourceWithWaitSupport>? autoRefTigers = null;
         IResourceBuilder<IResourceWithWaitSupport>? sslLogRecorder = null;
-        if (options.MatchMode)
+        if (options.MatchMode || windowsParticipants is not null)
         {
             var assetRoot = Path.GetFullPath(appHostAssetRoot ?? AppContext.BaseDirectory);
             var sumatraProtocolPath = Path.Combine(assetRoot, "Fixtures", "match", "simulation_protocol_tigers.xml");
             var sumatraUserConfigPath = Path.Combine(assetRoot, "Fixtures", "match", "sumatra-user.xml");
+            if (windowsParticipants is not null)
+            {
+                var userConfig = System.Xml.Linq.XDocument.Load(sumatraUserConfigPath);
+                userConfig.Root!.Element("staticHostname")!.Value = "127.0.0.1";
+                var matchDirectory = Path.GetDirectoryName(options.WindowsMatchGameControllerMounts!
+                    .Single(mount => mount.Target == "/config/ssl-game-controller.yaml").Source)!;
+                sumatraUserConfigPath = Path.Combine(matchDirectory, "sumatra-user.xml");
+                userConfig.Save(sumatraUserConfigPath);
+
+                var protocol = System.Xml.Linq.XDocument.Load(sumatraProtocolPath);
+                var trackerExporter = protocol.Root!.Elements("module").Single(module =>
+                    (string?)module.Attribute("id") == "edu.tigers.sumatra.wp.exporter.VisionTrackerSender");
+                trackerExporter.Element("properties")!.Element("port")!.Value = "10011";
+                sumatraProtocolPath = Path.Combine(matchDirectory, "simulation_protocol_tigers.xml");
+                protocol.Save(sumatraProtocolPath);
+            }
             var autoRefModuliConfigPath = Path.Combine(assetRoot, "Fixtures", "match", "autoreferee.xml");
-            var tigers = AddStandardContainer(
-                builder,
-                new DockerContainerSpec(
+            var tigersSpec = new DockerContainerSpec(
                     "tigers-blue",
-                    $"tigersmannheim/sumatra:{(options.MatchMode ? "latest" : "2025")}",
+                    FixedMatchDocker.TigersTrackerReference,
                     [
                         "--headless", "--aiBlue",
                         "--visionAddress", "224.5.23.2:10020",
@@ -359,22 +387,16 @@ internal static class BaseSimulationResourceRegistration
                             sumatraUserConfigPath,
                             "/Sumatra/config/user.xml",
                             ReadOnly: true),
-                    ]),
-                options.DuckRunId,
-                "tigers-blue");
-            tigers.WithImageSHA256("0c05451f26aeb21bffde4c3d6858b6f441bd6bfaf8286f0ecd799241cb1fbc6c");
-            tigersBlue = AsResourceBuilder(builder, tigers);
+                    ]);
 
-            var autoRef = AddStandardContainer(
-                builder,
-                new DockerContainerSpec(
+            var autoRefSpec = new DockerContainerSpec(
                     "autoref-tigers",
-                    options.MatchMode ? "tigersmannheim/auto-referee:latest" : "tigersmannheim/auto-referee:1.2.0",
+                    FixedMatchDocker.ActiveAutoRefReference,
                     [
                         "--active", "--headless",
                         "--visionAddress", "224.5.23.2:10020",
                         "--refereeAddress", "224.5.23.1:11003",
-                        "--trackerAddress", "224.5.23.2:11010",
+                        "--trackerAddress", windowsParticipants is not null ? "224.5.23.2:10010" : "224.5.23.2:11010",
                     ],
                     new Dictionary<string, string>(StringComparer.Ordinal),
                     options.StackId,
@@ -385,14 +407,29 @@ internal static class BaseSimulationResourceRegistration
                             autoRefModuliConfigPath,
                             "/config/moduli/autoreferee.xml",
                             ReadOnly: true),
-                    ]),
-                options.DuckRunId,
-                "autoref-tigers");
-            autoRef.WithImageSHA256(options.MatchMode
-                ? "96dd8417c1fcf4025ee0a20c8210954068440991989587b68ecdea7d27db6b3d"
-                : "34d74deee2140e9fc2b8549f156422ccc2213969e33463ed23444543c6b120d7");
-            autoRefTigers = AsResourceBuilder(builder, autoRef);
+                    ]);
+            if (windowsParticipants is not null)
+            {
+                tigersBlue = AddComposeContainer(builder, windowsParticipants, tigersSpec,
+                    dependsOn: ["simulator", "game-controller"]);
+                autoRefTigers = AddComposeContainer(builder, windowsParticipants, autoRefSpec,
+                    dependsOn: ["simulator", "game-controller"]);
+            }
+            else
+            {
+                var tigers = AddStandardContainer(builder, tigersSpec, options.DuckRunId, "tigers-blue");
+                tigers.WithImageSHA256("0c05451f26aeb21bffde4c3d6858b6f441bd6bfaf8286f0ecd799241cb1fbc6c");
+                tigersBlue = AsResourceBuilder(builder, tigers);
+                var autoRef = AddStandardContainer(builder, autoRefSpec, options.DuckRunId, "autoref-tigers");
+                autoRef.WithImageSHA256(options.MatchMode
+                    ? "96dd8417c1fcf4025ee0a20c8210954068440991989587b68ecdea7d27db6b3d"
+                    : "34d74deee2140e9fc2b8549f156422ccc2213969e33463ed23444543c6b120d7");
+                autoRefTigers = AsResourceBuilder(builder, autoRef);
+            }
+        }
 
+        if (options.MatchMode)
+        {
             var recorder = AddStandardContainer(
                 builder,
                 new DockerContainerSpec(
@@ -421,16 +458,24 @@ internal static class BaseSimulationResourceRegistration
             var cm4HelperSource = Path.GetFullPath(Path.Combine(
                 appHostAssetRoot ?? AppContext.BaseDirectory,
                 Cm4TransportHelperAssetName));
+            var cm4Arguments = new List<string>
+            {
+                "tini", "--", "cm4_sim", "--robot-ids", "0,1,2,3,4,5,6,7,8,9,10",
+                "--in-port", "12345", "--out-addr", "127.0.0.1", "--out-port", options.SimulatorIbisPort,
+                "--feedback-port-base", "50100", "--multicast-if",
+                windowsLegacyFeedback ? "127.0.0.1" : options.UseStandardDcpResources ? "0.0.0.0" : "127.0.0.1",
+                "--rate-hz", "1000",
+                "--rx-delay-ms", "0", "--rx-jitter-ms", "0", "--rx-loss-rate", "0.0", "--seed", "0",
+            };
+            if (windowsLegacyFeedback)
+            {
+                cm4Arguments.Add("--feedback-relay-port-base");
+                cm4Arguments.Add("50800");
+            }
             var cm4Spec = new DockerContainerSpec(
                 "cm4-sim",
                 $"ghcr.io/ibis-ssl/orion-cm4-sim:{options.Cm4SimulatorImageTag}",
-                [
-                    "tini", "--", "cm4_sim", "--robot-ids", "0,1,2,3,4,5,6,7,8,9,10",
-                    "--in-port", "12345", "--out-addr", "127.0.0.1", "--out-port", options.SimulatorIbisPort,
-                    "--feedback-port-base", "50100", "--multicast-if",
-                    options.UseStandardDcpResources ? "0.0.0.0" : "127.0.0.1", "--rate-hz", "1000",
-                    "--rx-delay-ms", "0", "--rx-jitter-ms", "0", "--rx-loss-rate", "0.0", "--seed", "0",
-                ],
+                cm4Arguments,
                 new Dictionary<string, string>(StringComparer.Ordinal),
                 options.StackId,
                 mounts: options.UseStandardDcpResources && options.ComposeStack is null
@@ -445,8 +490,10 @@ internal static class BaseSimulationResourceRegistration
             }
             else if (options.UseStandardDcpResources)
             {
-                cm4Simulator = AsResourceBuilder(builder, AddStandardContainer(
-                    builder, cm4Spec, options.DuckRunId, "cm4-sim"));
+                var standardCm4 = AddStandardContainer(builder, cm4Spec, options.DuckRunId, "cm4-sim");
+                if (options.PreparedDockerMatch)
+                    standardCm4.WithImageSHA256("e67b773e8b1391d755ec93d4dce30af074481fe02c1cdca21754aa1273c6223b");
+                cm4Simulator = AsResourceBuilder(builder, standardCm4);
                 var cm4Resource = cm4Simulator.Resource;
                 var standardSimulator = builder.CreateResourceBuilder<ContainerResource>(
                     (ContainerResource)simulator.Resource);
@@ -528,6 +575,8 @@ internal static class BaseSimulationResourceRegistration
                 new DockerContainerMount(overlayPath, CraneTargetAddressSettings.ScriptMountTarget, ReadOnly: true),
             ];
         }
+        if (windowsLegacyFeedback)
+            craneCommand += " feedback_format:=legacy";
         if (!useCm4Simulator)
         {
             craneEnvironment["FEEDBACK_SIM_MODE"] = "true";

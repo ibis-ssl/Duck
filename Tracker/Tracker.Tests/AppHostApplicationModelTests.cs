@@ -13,6 +13,39 @@ namespace Tracker.Tests;
 /// <summary>AppHost のアプリケーションモデルに関する構成と動作を検証するテストを提供します。</summary>
 public sealed class AppHostApplicationModelTests
 {
+    /// <summary>標準試合とその他の構成で Vision の待受と送信先が対応することを確認します。</summary>
+    [Theory]
+    [InlineData(true, "127.0.0.1", "127.0.0.1", 39113)]
+    [InlineData(false, "224.5.23.2", "0.0.0.0", 10020)]
+    public async Task WindowsDevelopmentVisionRegistersMatchingReceiverAndSender(
+        bool standardMatch, string address, string listenAddress, int port)
+    {
+        var builder = DistributedApplication.CreateBuilder([]);
+        var runtime = builder.AddExecutable("duck-host-runtime", "dotnet", ".");
+        var trackerEndpoint = new EndpointAnnotation(System.Net.Sockets.ProtocolType.Udp, "tracker-transport", targetPort: 39111);
+        var hostedServices = new ServiceCollection().AddLogging();
+        WindowsDevelopmentVisionRegistration.Configure(runtime, hostedServices, standardMatch,
+            ("test-tracker-interface", System.Net.IPAddress.Loopback, trackerEndpoint));
+
+        var vision = Assert.Single(runtime.Resource.Annotations.OfType<EndpointAnnotation>(),
+            endpoint => endpoint.Name == "vision-udp");
+        Assert.Equal(System.Net.Sockets.ProtocolType.Udp, vision.Protocol);
+        Assert.Equal(port, vision.Port);
+        Assert.Equal(port, vision.TargetPort);
+        Assert.False(vision.IsProxied);
+        var environment = await GetResourceEnvironmentAsync(runtime.Resource);
+        Assert.Equal(address, environment["VisionReceiver__MulticastAddress"]);
+        Assert.Equal(listenAddress, environment["VisionReceiver__ListenAddress"]);
+        var portReference = Assert.IsType<EndpointReferenceExpression>(environment["VisionReceiver__Port"]);
+        Assert.Equal(port.ToString(System.Globalization.CultureInfo.InvariantCulture), await portReference.GetValueAsync());
+        Assert.Equal(!standardMatch, environment.ContainsKey("VisionReceiver__InterfaceAddress"));
+        Assert.Equal("test-tracker-interface", environment["Tracker__Profiles__sim__Publish__InterfaceName"]);
+
+        using var services = hostedServices.BuildServiceProvider();
+        var transfer = Assert.Single(services.GetServices<IHostedService>().OfType<WindowsDevelopmentUdpTransfer>());
+        Assert.Equal(new System.Net.IPEndPoint(System.Net.IPAddress.Parse(address), port), transfer.VisionDestination);
+    }
+
     /// <summary>Windows で RuntimeHost を起動する構成で、Vision・Tracker に必要な UDP 経路を用意し、Duck のコンテナーを登録しないことを確認します。</summary>
     /// <param name="hostNetworking">Compose の host networking を無指定にするか、明示的に無効化する設定値です。</param>
     /// <returns>非同期の検証処理を表すタスクです。</returns>
@@ -2417,7 +2450,7 @@ public sealed class AppHostApplicationModelTests
         var expected = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["autoref-tigers"] = "tigersmannheim/auto-referee@sha256:96dd8417c1fcf4025ee0a20c8210954068440991989587b68ecdea7d27db6b3d",
-            ["cm4-sim"] = "ghcr.io/ibis-ssl/orion-cm4-sim:d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a",
+            ["cm4-sim"] = $"ghcr.io/ibis-ssl/orion-cm4-sim:{FixedMatchDocker.Cm4Tag}",
             ["crane"] = "ghcr.io/ibis-ssl/crane@sha256:40435ed83e7a6c4f79a029fe576f1e3c771b38f5606377b4450668ef5dd4392b",
             ["game-controller"] = "robocupssl/ssl-game-controller@sha256:2c0a03394c37541b6d4df8ec5f97207c70b6ddbe553e04bc4c049ffc58b02ef4",
             ["simulator"] = "ghcr.io/ibis-ssl/framework-simulatorcli@sha256:9573c7cc1551868010218394147a719a9aefb70469df1a807e85dce0f9aa5554",
@@ -2461,6 +2494,35 @@ public sealed class AppHostApplicationModelTests
             Assert.IsType<ComposeServiceResource>(Find(appHost, "simulator"));
         else
             Assert.IsType<ContainerResource>(Find(appHost, "simulator"));
+    }
+
+    [Fact]
+    public async Task DirectMatchPreservesCm4TagWhenCheckingPreparedInputsWithPullsDisabled()
+    {
+        using var appHost = await CreateAppHostAsync(
+            "--Testing:Mode=match",
+            "--Testing:MatchReadinessOnly=true",
+            "--Testing:Cm4Sim:ImageTag=custom-cm4",
+            "--Testing:Match:RequirePreparedInputs=true",
+            "--Testing:Match:NeverPullExternalImages=true");
+        var cm4 = Assert.IsType<ContainerResource>(Find(appHost, "cm4-sim"));
+        Assert.True(cm4.TryGetContainerImageName(out var reference));
+        Assert.Equal("ghcr.io/ibis-ssl/orion-cm4-sim:custom-cm4", reference);
+        Assert.Equal(ImagePullPolicy.Never,
+            Assert.Single(cm4.Annotations.OfType<ContainerImagePullPolicyAnnotation>()).ImagePullPolicy);
+    }
+
+    [Fact]
+    public async Task DockerMatchLauncherArgumentsRegisterTheAcquiredCm4PlatformReference()
+    {
+        var options = Launcher.Options.Parse(["--play-docker-match"]);
+        var settings = FixedMatchDocker.ResolveStandardImageSettings(_ => null, standardMatch: options.DockerMatch);
+        using var appHost = await CreateAppHostAsync(
+            [.. settings.CreateAppHostArguments(options.DockerMatch), "--Testing:MatchReadinessOnly=true"]);
+        var cm4 = Assert.IsType<ContainerResource>(Find(appHost, "cm4-sim"));
+        Assert.True(cm4.TryGetContainerImageName(out var reference));
+        var image = FixedMatchDocker.StandardMatchImages.Single(image => image.Service == "cm4-sim");
+        Assert.Equal(FixedMatchDocker.SelectReference(image, requirePlatformReferences: true), reference);
     }
 
     [Fact]
