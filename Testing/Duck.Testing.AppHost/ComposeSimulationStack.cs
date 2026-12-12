@@ -4,7 +4,6 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Net.WebSockets;
 using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
@@ -193,6 +192,11 @@ internal sealed class ComposeSimulationStack(
             ? ["compose", "--project-name", ProjectName, "--file", ComposeFilePath, .. arguments]
             : ["--context", DockerContextName, "compose", "--project-name", ProjectName, "--file", ComposeFilePath, .. arguments];
 
+    internal string[] CreateDockerArguments(params string[] arguments) =>
+        DockerContextName is null
+            ? arguments
+            : ["--context", DockerContextName, .. arguments];
+
     internal async Task<ComposeCommandResult> RunComposeAsync(
         IComposeCommandRunner runner, CancellationToken cancellationToken, params string[] arguments)
     {
@@ -351,7 +355,11 @@ internal sealed class ComposeSimulationStack(
         foreach (var service in services)
         foreach (var feature in service.OptionalMountFeatures)
         {
-            if (!feature.Enabled || !IsOptionalMountFailure(standardError, service.ServiceName, feature.Mount)) continue;
+            if (!feature.Enabled || service.ServiceName != "development-udp-transfer" ||
+                feature.Name != "windows-match-recording" || !IsOptionalMountFailure(standardError, feature.Mount)) continue;
+            var matchingMounts = services.Sum(candidate => candidate.Mounts.Count(mount =>
+                string.Equals(mount.Source, feature.Mount.Source, StringComparison.OrdinalIgnoreCase)));
+            if (matchingMounts != 1) continue;
             feature.Disable();
             disabledFeature = $"{service.ServiceName}:{feature.Name}";
             return true;
@@ -360,18 +368,44 @@ internal sealed class ComposeSimulationStack(
         return false;
     }
 
-    internal static bool IsOptionalMountFailure(string standardError, string serviceName, ComposeBindMount mount)
+    internal static bool IsOptionalMountFailure(string standardError, ComposeBindMount mount)
     {
         if (!string.Equals(mount.Target, "/recording", StringComparison.Ordinal)) return false;
-        var service = new Regex($@"(?<![A-Za-z0-9_.-]){Regex.Escape(serviceName)}(?![A-Za-z0-9_.-])",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        var recordingTarget = new Regex(@"(?<![A-Za-z0-9_.-])/recording(?![A-Za-z0-9_./-])",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        var reportsFailure = new[] { "denied", "does not exist", "not found", "no such file", "failed", "invalid", "cannot" };
-        return standardError.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).Any(line =>
-            service.IsMatch(line) && recordingTarget.IsMatch(line) &&
-            (line.Contains("mount", StringComparison.OrdinalIgnoreCase) || line.Contains("bind", StringComparison.OrdinalIgnoreCase)) &&
-            reportsFailure.Any(marker => line.Contains(marker, StringComparison.OrdinalIgnoreCase)));
+        var causes = new List<string>();
+        foreach (var line in standardError.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var normalized = NormalizeDockerFailureLine(line);
+            if (IsComposeProgressLine(normalized)) continue;
+            if (!IsDetailedDockerFailure(normalized)) return false;
+            causes.Add(normalized);
+        }
+        var distinctCauses = causes.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (distinctCauses.Length != 1) return false;
+        const string dockerBindSourceMissing = "invalid mount config for type \"bind\": bind source path does not exist: ";
+        var cause = distinctCauses[0];
+        if (!cause.StartsWith(dockerBindSourceMissing, StringComparison.OrdinalIgnoreCase)) return false;
+        var reportedSource = cause[dockerBindSourceMissing.Length..].Trim().Trim('"', '\'');
+        return string.Equals(reportedSource, mount.Source, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string NormalizeDockerFailureLine(string line)
+    {
+        const string response = "error response from daemon:";
+        var position = line.IndexOf(response, StringComparison.OrdinalIgnoreCase);
+        return position < 0 ? line.Trim() : line[(position + response.Length)..].Trim();
+    }
+
+    private static bool IsDetailedDockerFailure(string line) =>
+        new[] { "failed", "denied", "does not exist", "not found", "no such file", "invalid", "cannot", "error:" }
+            .Any(marker => line.Contains(marker, StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsComposeProgressLine(string line)
+    {
+        var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length == 3 &&
+            (parts[0] is "Network" or "Container") &&
+            parts[1].Length > 0 &&
+            (parts[2] is "Creating" or "Created");
     }
 
     /// <summary>Compose サービスのエンドポイントをホスト公開ポートとして登録します。</summary>
@@ -807,6 +841,7 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
     private async Task StartExecutionCoreAsync(CancellationToken cancellationToken)
     {
         var composeUpStarted = false;
+        Exception? recordingMountRecoveryFailure = null;
         var existingPersistentManifest = stack.RetainOnAppHostStop && File.Exists(stack.ComposeFilePath)
             ? await File.ReadAllBytesAsync(stack.ComposeFilePath, cancellationToken).ConfigureAwait(false)
             : null;
@@ -832,7 +867,17 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
             {
                 if (existingPersistentManifest is not null ||
                     !stack.TryDisableOptionalMountFor(exception, out var disabledFeature)) throw;
-                await CleanupFailedAttemptAndVerifyAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await CleanupFailedAttemptAndVerifyAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception cleanupException)
+                {
+                    recordingMountRecoveryFailure = new AggregateException(
+                        "The recording mount error could not be safely recovered; both the initial Compose error and cleanup/verification error are retained.",
+                        exception, cleanupException);
+                    throw recordingMountRecoveryFailure;
+                }
                 resourceLogger.GetLogger(stack.Services[0].Resource)
                     .LogWarning("Compose rejected optional mount feature {Feature}; its owned resources were removed and verified before retry without recording.",
                         disabledFeature);
@@ -867,7 +912,13 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
             }
             if (existingPersistentManifest is null)
             {
-                await TryCleanupAsync().ConfigureAwait(false);
+                if (recordingMountRecoveryFailure is null)
+                    await TryCleanupAsync().ConfigureAwait(false);
+                else
+                    resourceLogger.GetLogger(stack.Services[0].Resource)
+                        .LogError(recordingMountRecoveryFailure,
+                            "Startup cleanup was not retried after recording mount recovery/verification failed for {ProjectName}.",
+                            stack.ProjectName);
             }
             else if (composeUpStarted)
             {
@@ -1203,11 +1254,64 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
 
     private async Task CleanupFailedAttemptAndVerifyAsync(CancellationToken cancellationToken)
     {
-        await CleanupProjectAsync().ConfigureAwait(false);
-        var remainingContainers = await RunRequiredAsync(["ps", "--all", "--quiet"], cancellationToken).ConfigureAwait(false);
-        if (!string.IsNullOrWhiteSpace(remainingContainers))
+        var failures = new List<Exception>();
+        try
+        {
+            await CleanupProjectAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            failures.Add(exception);
+        }
+
+        var projectLabel = $"label=com.docker.compose.project={stack.ProjectName}";
+        var remaining = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (name, arguments) in new[]
+        {
+            ("containers", new[] { "container", "ls", "--all", "--quiet", "--filter", projectLabel }),
+            ("networks", new[] { "network", "ls", "--quiet", "--filter", projectLabel }),
+        })
+        {
+            try
+            {
+                var output = await RunDockerRequiredAsync(arguments, cancellationToken).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(output)) remaining[name] = output;
+            }
+            catch (Exception exception)
+            {
+                failures.Add(exception);
+            }
+        }
+        foreach (var service in stack.Services.Where(service => service.BuildContext is not null && service.Image is null))
+        {
+            var generatedImage = $"{stack.ProjectName}-{service.ServiceName}:latest";
+            try
+            {
+                var output = await RunDockerRequiredAsync(
+                    ["image", "ls", "--quiet", "--filter", $"reference={generatedImage}"], cancellationToken).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(output)) remaining[$"image:{generatedImage}"] = output;
+            }
+            catch (Exception exception)
+            {
+                failures.Add(exception);
+            }
+        }
+        if (remaining.Count > 0)
+            failures.Add(new InvalidOperationException(
+                $"Compose project {stack.ProjectName} still owns resources after startup cleanup; the mount-free retry was not attempted. {string.Join("; ", remaining.Select(pair => $"{pair.Key}={pair.Value.ReplaceLineEndings(",")}"))}"));
+        if (failures.Count > 0)
+            throw new AggregateException(
+                $"Compose project {stack.ProjectName} cleanup and resource verification did not establish a safe retry boundary.", failures);
+    }
+
+    private async Task<string> RunDockerRequiredAsync(string[] arguments, CancellationToken cancellationToken)
+    {
+        var result = await runner.RunAsync(stack.DockerExecutable, stack.CreateDockerArguments(arguments), cancellationToken)
+            .ConfigureAwait(false);
+        if (result.ExitCode != 0)
             throw new InvalidOperationException(
-                $"Compose project {stack.ProjectName} still owns containers after startup cleanup; the mount-free retry was not attempted.");
+                $"docker {string.Join(' ', stack.CreateDockerArguments(arguments))} failed (exit {result.ExitCode}): {result.StandardError.Trim()}");
+        return result.StandardOutput.Trim();
     }
 
     private async Task WriteComposeManifestAsync(string pendingManifest, CancellationToken cancellationToken)
