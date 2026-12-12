@@ -1076,29 +1076,15 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
 
     const string endpointName = "tracker-transport";
     var captureDirectory = windowsMatchDirectory is null ? null : Path.Combine(windowsMatchDirectory, "recording");
-    ComposeOptionalMountFeature? recordingFeature = null;
-    if (captureDirectory is not null)
-    {
-        try
-        {
-            Directory.CreateDirectory(captureDirectory);
-            recordingFeature = new ComposeOptionalMountFeature("windows-match-recording",
-                new ComposeBindMount(captureDirectory, "/recording", ReadOnly: false),
-                new Dictionary<string, string>
-                {
-                    [UdpTransfer.WindowsMatchRecordingDirectoryVariable] = "/recording",
-                });
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-        {
-            Console.Error.WriteLine($"Windows match recording is unavailable; the match will continue: {ex.Message}");
-        }
-    }
+    var recordingSetup = captureDirectory is null
+        ? null
+        : WindowsDevelopmentMatchInputs.PrepareRecording(captureDirectory);
     var linuxTransfer = stack.AddService(builder, "development-udp-transfer", "development-udp-transfer",
         image: null,
+        environment: recordingSetup?.Environment,
+        mounts: recordingSetup?.Mounts,
         endpoints: [new ComposeServiceEndpoint(endpointName, UdpTransfer.LinuxTrackerTransportPort, ProtocolType.Udp)],
-        buildContext: publishDirectory,
-        optionalMountFeatures: recordingFeature is null ? null : [recordingFeature]);
+        buildContext: publishDirectory);
     stack.AddPublishedEndpoint(linuxTransfer, endpointName, UdpTransfer.LinuxTrackerTransportPort, ProtocolType.Udp);
     var endpoint = linuxTransfer.Annotations.OfType<EndpointAnnotation>().Single(a => a.Name == endpointName);
     WindowsDevelopmentVisionRegistration.Configure(
@@ -1407,27 +1393,24 @@ if (testingMode == "base" && IsEnabled(builder.Configuration["Testing:DebugHost:
         .WaitForStart(builder.CreateResourceBuilder<IResource>(duck.Resource))
         .WithHttpHealthCheck("/health/vision", endpointName: "http");
 }
-builder.Build().Run();
-if (windowsMatchDirectory is not null)
+try
 {
-    var directory = Path.Combine(windowsMatchDirectory, "recording");
-    var completedCapture = Path.Combine(directory, "match-capture.jsonl");
-    var partialCapture = completedCapture + ".partial";
-    var allFeeds = File.Exists(completedCapture);
-    var source = allFeeds ? completedCapture : partialCapture;
-    if (File.Exists(source))
+    builder.Build().Run();
+}
+finally
+{
+    if (windowsMatchDirectory is not null)
     {
-        var mcap = Path.Combine(directory, allFeeds ? "match-capture.mcap" : "match-capture.incomplete.mcap");
         try
         {
-            WindowsMatchMcapArchive.Write(windowsMatchDirectory, source, mcap + ".partial",
-                windowsMatchMcapArchiveEvidence);
-            File.Move(mcap + ".partial", mcap);
-            Console.WriteLine($"Windows match MCAP saved: {Path.GetFileName(mcap)}");
+            var mcap = WindowsMatchMcapArchive.FinalizeJsonlCapture(windowsMatchDirectory, windowsMatchMcapArchiveEvidence);
+            if (mcap is not null)
+                Console.WriteLine($"Windows match MCAP saved: {Path.GetFileName(mcap)}");
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException or OverflowException)
+        catch (Exception exception)
         {
-            Console.Error.WriteLine($"Windows match MCAP was not finalized; the original recording was preserved: {ex.Message}");
+            AppHostTerminationState.MarkFailed();
+            Console.Error.WriteLine($"Windows match MCAP was not finalized; the original recording was preserved: {exception}");
         }
     }
 }

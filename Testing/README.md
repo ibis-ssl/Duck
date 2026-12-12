@@ -268,6 +268,6 @@ bash scripts/prepare-cm4-transport.sh Testing/Duck.Testing.AppHost/obj/Debug/net
 
 ## Windows 開発用試合の自動録画
 
-標準の `--play-match` は、Visionの受信データ、Duck・TIGERs・ER-ForceのTracker出力、審判指令を、試走の `recording/match-capture.jsonl` に同じUTC時刻で記録します。フィルターは録画に影響しません。あらかじめWindows側で記録を有効にする必要はありません。
+標準の `--play-match` は追加設定なしで録画を開始し、Visionの生パケット（複数カメラを含む）、Duck・TIGERs・ER-Forceの各Tracker出力、審判指令を、試走の `recording/match-capture.jsonl` に同じUTC時刻で記録します。フィルターは録画に影響しません。
 
-5系統のいずれかが未受信、録画が異常終了、またはファイルの書き込みが失敗した場合は完成ファイルにせず、残った `match-capture.jsonl.partial` と転送サービスのログから確認します。録画の成否と試合の完走は別です。終了時は同じ時系列・試合設定・終了結果を recording/match-capture.mcap にまとめます。入力不足のまま録画処理を終了した場合は match-capture.incomplete.mcap として区別します。変換できないときも元の録画は保持します。Windows開発用試合の検証ログであり、RuntimeHostの既存MCAPは置き換えません。
+録画ディレクトリの準備、Composeマウント、受信、書き込み、確定のどこかに失敗した場合、標準試走を録画なしで続行しません。保存できた受信データは `match-capture.jsonl.partial` と明示的不完全な `match-capture.incomplete.mcap` に残し、録画の一次エラーは転送サービスログ、試走の失敗段階は `windows-match-result.json` で確認できます。欠けた入力を受信済みとして補いません。不完全な記録は完成MCAPとして扱わず、取得済みの時系列・試合設定・終了結果と区別して確認できます。Windows開発用試合の検証ログであり、RuntimeHostの既存MCAP設定は変更しません。

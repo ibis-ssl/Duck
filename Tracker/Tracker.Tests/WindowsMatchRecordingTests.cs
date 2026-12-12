@@ -1,4 +1,8 @@
 using System.Text.Json;
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
+using Duck.Testing.AppHost;
 using Duck.Testing.DevelopmentUdpTransfer;
 using Google.Protobuf;
 
@@ -6,6 +10,149 @@ namespace Tracker.Tests;
 
 public sealed class WindowsMatchRecordingTests
 {
+    [Fact]
+    public async Task InterruptedRecordingFlushesReceivedPacketsAndFailsForMissingFeeds()
+    {
+        var directory = Directory.CreateTempSubdirectory("duck-interrupted-match-recording");
+        UdpClient[]? receivers = null;
+        UdpClient[]? senders = null;
+        try
+        {
+        using var cancellation = new CancellationTokenSource();
+        var feeds = new[]
+        {
+            new WindowsMatchRecording.RecordingFeed("vision", "ssl-vision", new(IPAddress.Loopback, 10020)),
+            new WindowsMatchRecording.RecordingFeed("tracker", "ibis", new(IPAddress.Loopback, 11010)),
+            new WindowsMatchRecording.RecordingFeed("tracker", "tigers", new(IPAddress.Loopback, 11011)),
+            new WindowsMatchRecording.RecordingFeed("tracker", "er-force", new(IPAddress.Loopback, 11012)),
+            new WindowsMatchRecording.RecordingFeed("referee", "game-controller", new(IPAddress.Loopback, 11003)),
+        };
+        receivers = feeds.Select(_ => new UdpClient(new IPEndPoint(IPAddress.Loopback, 0))).ToArray();
+        senders = Enumerable.Range(0, 2).Select(_ => new UdpClient(AddressFamily.InterNetwork)).ToArray();
+        var received = new ConcurrentDictionary<string, TaskCompletionSource>(StringComparer.Ordinal);
+        var receiveCounts = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
+        foreach (var source in new[] { "ssl-vision", "game-controller" })
+            received[source] = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var receiverIndex = 0;
+        var capture = WindowsMatchRecording.CaptureAsync(directory.FullName, IPAddress.Loopback, feeds,
+            (_, _) => receivers[receiverIndex++], cancellation.Token,
+            feed =>
+            {
+                var count = receiveCounts.AddOrUpdate(feed.Source, 1, (_, previous) => previous + 1);
+                var expected = feed.Source == "ssl-vision" ? 2 : 1;
+                if (count >= expected) received.GetValueOrDefault(feed.Source)?.TrySetResult();
+            });
+        var vision = new SSL_WrapperPacket { Detection = new SSL_DetectionFrame { CameraId = 2, FrameNumber = 101 } }.ToByteArray();
+        var secondCamera = new SSL_WrapperPacket { Detection = new SSL_DetectionFrame { CameraId = 5, FrameNumber = 202 } }.ToByteArray();
+        var referee = new Referee { CommandCounter = 7 }.ToByteArray();
+        await senders[0].SendAsync(vision, vision.Length, new IPEndPoint(IPAddress.Loopback, ((IPEndPoint)receivers[0].Client.LocalEndPoint!).Port));
+        await senders[0].SendAsync(secondCamera, secondCamera.Length, new IPEndPoint(IPAddress.Loopback, ((IPEndPoint)receivers[0].Client.LocalEndPoint!).Port));
+        await senders[1].SendAsync(referee, referee.Length, new IPEndPoint(IPAddress.Loopback, ((IPEndPoint)receivers[4].Client.LocalEndPoint!).Port));
+        await Task.WhenAll(received.Values.Select(signal => signal.Task)).WaitAsync(TimeSpan.FromSeconds(5));
+        await cancellation.CancelAsync();
+
+        var error = await Assert.ThrowsAsync<WindowsMatchRecordingException>(() => capture);
+
+        Assert.Contains("no packets were received from: tracker/ibis, tracker/tigers, tracker/er-force", error.InnerException!.Message, StringComparison.Ordinal);
+        var partial = Path.Combine(directory.FullName, "match-capture.jsonl.partial");
+        Assert.True(File.Exists(partial));
+        Assert.False(File.Exists(Path.Combine(directory.FullName, "match-capture.jsonl")));
+        var rows = File.ReadAllLines(partial).Select(line => JsonDocument.Parse(line)).ToArray();
+        try
+        {
+            var visionRows = rows.Where(row => row.RootElement.TryGetProperty("kind", out var kind) && kind.GetString() == "vision").ToArray();
+            Assert.Equal(2, visionRows.Length);
+            Assert.Equal(new[] { 2u, 5u }, visionRows.Select(row => row.RootElement.GetProperty("cameraId").GetUInt32()).ToArray());
+            Assert.Equal(new[] { 101u, 202u }, visionRows.Select(row => row.RootElement.GetProperty("frame").GetUInt32()).ToArray());
+            Assert.Equal(Convert.ToBase64String(vision), visionRows[0].RootElement.GetProperty("payloadBase64").GetString());
+            Assert.Equal(Convert.ToBase64String(secondCamera), visionRows[1].RootElement.GetProperty("payloadBase64").GetString());
+            var refereeRow = Assert.Single(rows.Where(row => row.RootElement.TryGetProperty("source", out var source) && source.GetString() == "game-controller"));
+            Assert.Equal(Convert.ToBase64String(referee), refereeRow.RootElement.GetProperty("payloadBase64").GetString());
+            var stop = Assert.Single(rows.Where(row => row.RootElement.TryGetProperty("kind", out var kind) && kind.GetString() == "observer_stopped"));
+            Assert.False(stop.RootElement.GetProperty("allReceived").GetBoolean());
+            Assert.Equal(0, stop.RootElement.GetProperty("counts")[1].GetProperty("count").GetInt64());
+        }
+        finally
+        {
+            foreach (var row in rows) row.Dispose();
+        }
+        }
+        finally
+        {
+            if (senders is not null) foreach (var sender in senders) sender.Dispose();
+            if (receivers is not null) foreach (var receiver in receivers) receiver.Dispose();
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RequiredRecordingFailureStopsUdpTransferAndFailsTheProcessPath()
+    {
+        using var stopping = new CancellationTokenSource();
+        var transferCanceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var primaryRecordingFailure = new IOException("recording disk failure");
+        var recording = Task.FromException(new WindowsMatchRecordingException("required capture failed", primaryRecordingFailure));
+
+        var error = await Assert.ThrowsAsync<AggregateException>(() => WindowsMatchRecording.RunRequiredWithTransferAsync(
+            recording,
+            async token =>
+            {
+                try
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                }
+                catch (OperationCanceledException)
+                {
+                    transferCanceled.TrySetResult();
+                    throw;
+                }
+            },
+            stopping));
+
+        Assert.True(transferCanceled.Task.IsCompleted);
+        Assert.Contains(error.InnerExceptions, exception => exception is WindowsMatchRecordingException recordingError &&
+            recordingError.InnerException == primaryRecordingFailure);
+    }
+
+    [Fact]
+    public void StandardWindowsMatchRecordingSetupCreatesRequiredBindAndEnvironment()
+    {
+        var directory = Directory.CreateTempSubdirectory("duck-required-match-recording");
+        try
+        {
+        var captureDirectory = Path.Combine(directory.FullName, "recording");
+
+        var setup = WindowsDevelopmentMatchInputs.PrepareRecording(captureDirectory);
+
+        Assert.True(Directory.Exists(captureDirectory));
+        Assert.Equal("/recording", Assert.Single(setup.Environment).Value);
+        Assert.Equal(UdpTransfer.WindowsMatchRecordingDirectoryVariable, Assert.Single(setup.Environment).Key);
+        var mount = Assert.Single(setup.Mounts);
+        Assert.Equal(captureDirectory, mount.Source);
+        Assert.Equal("/recording", mount.Target);
+        Assert.False(mount.ReadOnly);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void StandardWindowsMatchRecordingDirectoryFailureStopsPreparationAndKeepsCause()
+    {
+        var directory = Directory.CreateTempSubdirectory("duck-required-match-recording-error");
+        try
+        {
+        var file = Path.Combine(directory.FullName, "not-a-directory");
+        File.WriteAllText(file, "block");
+
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            WindowsDevelopmentMatchInputs.PrepareRecording(Path.Combine(file, "recording")));
+
+        Assert.Contains("recording is required", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.IsAssignableFrom<IOException>(error.InnerException);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     [Fact]
     public void DefaultWindowsRecordingListIncludesAllFiveFeedEndpoints()
     {

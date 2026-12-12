@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Aspire.Hosting;
+using Duck.Testing.DevelopmentUdpTransfer;
 
 namespace Duck.Testing.AppHost;
 
@@ -13,11 +14,30 @@ internal static class WindowsDevelopmentMatchInputs
     internal const string Cm4Tag = FixedMatchDocker.Cm4Tag;
     internal const string CraneTag = FixedMatchDocker.CraneTag;
     internal const string DockerContext = FixedMatchDocker.DockerContext;
+    internal const string RecordingDirectoryVariable = UdpTransfer.WindowsMatchRecordingDirectoryVariable;
     private const string ManifestInspectionRequirements =
         "Use Docker Desktop with Engine API 1.49 or later and the containerd image store (Settings > General > Use containerd for pulling and storing images), then rerun --play-match.";
 
     internal static bool HasManifestDigest(string? digest) =>
         digest is not null && Regex.IsMatch(digest, @"\Asha256:[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
+
+    internal static WindowsMatchRecordingSetup PrepareRecording(string directory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+        try
+        {
+            Directory.CreateDirectory(directory);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            throw new InvalidOperationException(
+                $"Windows match recording is required, but its output directory is unavailable: {directory}", exception);
+        }
+
+        return new WindowsMatchRecordingSetup(
+            new Dictionary<string, string>(StringComparer.Ordinal) { [RecordingDirectoryVariable] = "/recording" },
+            [new ComposeBindMount(directory, "/recording", ReadOnly: false)]);
+    }
 
     internal static IReadOnlyList<ComposeBindMount> PrepareFixture(string directory, string fixtures, string yellowTeam, int halfSeconds = 45)
     {
@@ -216,6 +236,10 @@ internal static class WindowsDevelopmentMatchInputs
 
 internal sealed record WindowsMatchPreflight(string DockerContext, string EngineId, string EngineVersion, string EngineOperatingSystem,
     IReadOnlyList<WindowsMatchImage> Images);
+
+internal sealed record WindowsMatchRecordingSetup(
+    IReadOnlyDictionary<string, string> Environment,
+    IReadOnlyList<ComposeBindMount> Mounts);
 
 internal sealed record WindowsMatchImage(string Service, string Reference, string DefaultImageId, string Platform,
     string[] RepoDigests, string? PlatformDigest, string PlatformImageId);

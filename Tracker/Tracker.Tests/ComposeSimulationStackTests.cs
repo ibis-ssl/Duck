@@ -1,6 +1,7 @@
 ﻿using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
 using Duck.Testing.AppHost;
+using Duck.Testing.DevelopmentUdpTransfer;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -10,93 +11,31 @@ namespace Tracker.Tests;
 public sealed class ComposeSimulationStackTests
 {
     [Fact]
-    public async Task RecordingMountFailureRetriesWithoutOnlyTheOptionalRecordingFeature()
+    public async Task StandardMatchRecordingMountFailureFailsStartupWithoutRetry()
     {
-        var builder = CreateBuilder();
-        var composeFile = Path.Combine(Path.GetTempPath(), $"duck-optional-recording-{Guid.NewGuid():N}.yaml");
-        var recordingPath = Path.Combine(Path.GetTempPath(), "duck242-mount-probe-missing3-77336337");
-        Directory.CreateDirectory(recordingPath);
-        var stack = new ComposeSimulationStack("duck242mountprobe77336337", composeFile, "docker");
-        _ = stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:locked", isOwner: true);
-        var transfer = stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", image: null,
-            endpoints: [new ComposeServiceEndpoint("tracker-transport", 39112, System.Net.Sockets.ProtocolType.Udp)],
-            buildContext: Path.GetTempPath(),
-            optionalMountFeatures: [new ComposeOptionalMountFeature("windows-match-recording",
-                new ComposeBindMount(recordingPath, "/recording", ReadOnly: false),
-                new Dictionary<string, string> { ["DUCK_MATCH_RECORDING_DIRECTORY"] = "/recording" })]);
-        stack.AddPublishedEndpoint(transfer, "tracker-transport", 39112, System.Net.Sockets.ProtocolType.Udp);
-        using var app = builder.Build();
-        var runner = new FakeComposeCommandRunner
-        {
-            // Captured from Docker Engine 29.9.2 / Compose v2.40.3; only the host-specific source path is substituted.
-            FailFirstUpWith = $" Network duck242mountprobe77336337_default  Creating\n" +
-                " Network duck242mountprobe77336337_default  Created\n" +
-                " Container duck242mountprobe77336337-development-udp-transfer-1  Creating\n" +
-                $" Container duck242mountprobe77336337-development-udp-transfer-1  Error response from daemon: invalid mount config for type \"bind\": bind source path does not exist: {recordingPath}\n" +
-                $"Error response from daemon: invalid mount config for type \"bind\": bind source path does not exist: {recordingPath}",
-        };
-        var owner = new ComposeSimulationStackOwner(stack, runner,
-            app.Services.GetRequiredService<ResourceNotificationService>(),
-            app.Services.GetRequiredService<ResourceLoggerService>(),
-            app.Services.GetRequiredService<IHostApplicationLifetime>());
-
-        await owner.StartAsync(CancellationToken.None);
+        var directory = Directory.CreateTempSubdirectory("duck-required-recording");
         try
         {
-            var ups = runner.Calls.Where(call => call.Contains("up", StringComparer.Ordinal)).ToArray();
-            Assert.Equal(2, ups.Length);
-            Assert.Contains(recordingPath, runner.ManifestsUsedByUp[0], StringComparison.Ordinal);
-            Assert.Contains("DUCK_MATCH_RECORDING_DIRECTORY", runner.ManifestsUsedByUp[0], StringComparison.Ordinal);
-            Assert.DoesNotContain(recordingPath, runner.ManifestsUsedByUp[1], StringComparison.Ordinal);
-            Assert.DoesNotContain("DUCK_MATCH_RECORDING_DIRECTORY", runner.ManifestsUsedByUp[1], StringComparison.Ordinal);
-            var cleanup = Assert.Single(runner.Calls, call => call.Contains("down", StringComparer.Ordinal));
-            var containerCheck = Assert.Single(runner.Calls, call => call.Take(2).SequenceEqual(["container", "ls"]));
-            var networkCheck = Assert.Single(runner.Calls, call => call.Take(2).SequenceEqual(["network", "ls"]));
-            var imageCheck = Assert.Single(runner.Calls, call => call.Take(2).SequenceEqual(["image", "ls"]));
-            foreach (var check in new[] { containerCheck, networkCheck })
-                Assert.Contains($"label=com.docker.compose.project={stack.ProjectName}", check);
-            Assert.Contains($"reference={stack.ProjectName}-development-udp-transfer:latest", imageCheck);
-            Assert.Equal(stack.ProjectName, cleanup[Array.IndexOf(cleanup, "--project-name") + 1]);
-            Assert.True(Array.IndexOf(runner.Calls.ToArray(), cleanup) < Array.IndexOf(runner.Calls.ToArray(), containerCheck));
-            Assert.True(Array.IndexOf(runner.Calls.ToArray(), imageCheck) < Array.IndexOf(runner.Calls.ToArray(), ups[1]));
-            Assert.Equal(49173, Assert.Single(transfer.Annotations.OfType<EndpointAnnotation>()).AllocatedEndpoint?.Port);
-        }
-        finally
-        {
-            await owner.StopAsync(CancellationToken.None);
-            await owner.StoppedAsync(CancellationToken.None);
-            Directory.Delete(recordingPath, recursive: true);
-        }
-    }
-
-    [Theory]
-    [InlineData("composite")]
-    [InlineData("unclassified-composite")]
-    [InlineData("different-host-path")]
-    [InlineData("different-failure")]
-    public async Task UnrelatedComposeFailureDoesNotRetryWithoutRecordingMount(string failureKind)
-    {
+        var composeFile = Path.Combine(directory.FullName, "compose.yaml");
+        var recordingPath = Path.Combine(directory.FullName, "recording");
+        Directory.CreateDirectory(recordingPath);
         var builder = CreateBuilder();
-        var composeFile = Path.Combine(Path.GetTempPath(), $"duck-optional-recording-failure-{Guid.NewGuid():N}.yaml");
-        var stack = new ComposeSimulationStack("duck-optional-recording-failure-stack", composeFile, "docker");
+        var stack = new ComposeSimulationStack("duck-required-recording-stack", composeFile, "docker");
         _ = stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:locked", isOwner: true);
-        _ = stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", "transfer:locked",
-            optionalMountFeatures: [new ComposeOptionalMountFeature("windows-match-recording",
-                new ComposeBindMount(Path.Combine(Path.GetTempPath(), "duck242-mount-probe-missing3-77336337"), "/recording", ReadOnly: false),
-                new Dictionary<string, string> { ["DUCK_MATCH_RECORDING_DIRECTORY"] = "/recording" })]);
+        _ = stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", image: null,
+            environment: new Dictionary<string, string>
+            {
+                [UdpTransfer.WindowsMatchRecordingDirectoryVariable] = "/recording",
+            },
+            mounts: [new ComposeBindMount(recordingPath, "/recording", ReadOnly: false)],
+            buildContext: Path.GetTempPath());
         using var app = builder.Build();
-        var dockerCause = $"Error response from daemon: invalid mount config for type \"bind\": bind source path does not exist: {Path.Combine(Path.GetTempPath(), "duck242-mount-probe-missing3-77336337")}";
-        var failure = failureKind switch
-        {
-            "composite" => dockerCause + "\nError response from daemon: failed to create unrelated service",
-            "unclassified-composite" => dockerCause + "\nDocker daemon reports a second issue",
-            "different-host-path" => dockerCause.Replace("missing3-77336337", "missing3-77336337-extra", StringComparison.Ordinal),
-            _ => dockerCause.Replace("invalid mount config for type \"bind\": bind source path does not exist", "failed to create container", StringComparison.Ordinal),
-        };
-        var runner = new FakeComposeCommandRunner
-        {
-            FailFirstUpWith = failure,
-        };
+        var failure = $" Network duck-required-recording-stack_default  Creating\n" +
+            " Network duck-required-recording-stack_default  Created\n" +
+            " Container duck-required-recording-stack-development-udp-transfer-1  Creating\n" +
+            $" Container duck-required-recording-stack-development-udp-transfer-1  Error response from daemon: invalid mount config for type \"bind\": bind source path does not exist: {recordingPath}\n" +
+            $"Error response from daemon: invalid mount config for type \"bind\": bind source path does not exist: {recordingPath}";
+        var runner = new FakeComposeCommandRunner { FailFirstUpWith = failure };
         var owner = new ComposeSimulationStackOwner(stack, runner,
             app.Services.GetRequiredService<ResourceNotificationService>(),
             app.Services.GetRequiredService<ResourceLoggerService>(),
@@ -104,78 +43,16 @@ public sealed class ComposeSimulationStackTests
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => owner.StartingAsync(CancellationToken.None));
 
-        Assert.Contains(failure.Split('\n')[0], error.Message, StringComparison.Ordinal);
-        Assert.IsType<InvalidOperationException>(error);
+        Assert.Contains("bind source path does not exist", error.Message, StringComparison.Ordinal);
         Assert.Single(runner.Calls, call => call.Contains("up", StringComparer.Ordinal));
-        Assert.False(File.Exists(composeFile));
-    }
-
-    [Fact]
-    public async Task RecordingMountCleanupFailurePreventsMountFreeRetry()
-    {
-        var builder = CreateBuilder();
-        var composeFile = Path.Combine(Path.GetTempPath(), $"duck-optional-recording-cleanup-failure-{Guid.NewGuid():N}.yaml");
-        var stack = new ComposeSimulationStack("duck-optional-recording-cleanup-failure-stack", composeFile, "docker");
-        _ = stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:locked", isOwner: true);
-        _ = stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", "transfer:locked",
-            optionalMountFeatures: [new ComposeOptionalMountFeature("windows-match-recording",
-                new ComposeBindMount(Path.Combine(Path.GetTempPath(), "duck242-mount-probe-missing3-77336337"), "/recording", ReadOnly: false),
-                new Dictionary<string, string> { ["DUCK_MATCH_RECORDING_DIRECTORY"] = "/recording" })]);
-        using var app = builder.Build();
-        var runner = new FakeComposeCommandRunner(failDown: true)
-        {
-            FailFirstUpWith = $"Error response from daemon: invalid mount config for type \"bind\": bind source path does not exist: {Path.Combine(Path.GetTempPath(), "duck242-mount-probe-missing3-77336337")}",
-            RemainingProjectResourceKind = "network",
-        };
-        var owner = new ComposeSimulationStackOwner(stack, runner,
-            app.Services.GetRequiredService<ResourceNotificationService>(),
-            app.Services.GetRequiredService<ResourceLoggerService>(),
-            app.Services.GetRequiredService<IHostApplicationLifetime>());
-
-        var error = await Assert.ThrowsAsync<AggregateException>(() => owner.StartingAsync(CancellationToken.None));
-
-        Assert.Equal(2, error.InnerExceptions.Count);
-        Assert.Contains("bind source path does not exist", error.InnerExceptions[0].Message, StringComparison.Ordinal);
-        Assert.Contains("simulated cleanup failure", error.InnerExceptions[1].Message, StringComparison.Ordinal);
-        Assert.Contains("still owns resources", error.InnerExceptions[1].Message, StringComparison.Ordinal);
-        Assert.Equal(1, runner.Calls.Count(call => call.Contains("up", StringComparer.Ordinal)));
         Assert.Single(runner.Calls, call => call.Contains("down", StringComparer.Ordinal));
-        Assert.Contains(runner.Calls, call => call.Take(2).SequenceEqual(["network", "ls"]));
-    }
-
-    [Fact]
-    public async Task RecordingMountCleanupVerificationFailurePreservesBothErrorsAndPreventsRetry()
-    {
-        var builder = CreateBuilder();
-        var composeFile = Path.Combine(Path.GetTempPath(), $"duck-optional-recording-leftover-{Guid.NewGuid():N}.yaml");
-        var stack = new ComposeSimulationStack("duck-optional-recording-leftover-stack", composeFile, "docker");
-        _ = stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:locked", isOwner: true);
-        _ = stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", image: null,
-            buildContext: Path.GetTempPath(),
-            optionalMountFeatures: [new ComposeOptionalMountFeature("windows-match-recording",
-                new ComposeBindMount(Path.Combine(Path.GetTempPath(), "duck242-mount-probe-missing3-77336337"), "/recording", ReadOnly: false),
-                new Dictionary<string, string> { ["DUCK_MATCH_RECORDING_DIRECTORY"] = "/recording" })]);
-        using var app = builder.Build();
-        var runner = new FakeComposeCommandRunner
+        Assert.Contains(recordingPath, runner.ManifestsUsedByUp[0], StringComparison.Ordinal);
+        Assert.Contains(UdpTransfer.WindowsMatchRecordingDirectoryVariable, runner.ManifestsUsedByUp[0], StringComparison.Ordinal);
+        }
+        finally
         {
-            FailFirstUpWith = $"Error response from daemon: invalid mount config for type \"bind\": bind source path does not exist: {Path.Combine(Path.GetTempPath(), "duck242-mount-probe-missing3-77336337")}",
-            RemainingProjectResourceKind = "image",
-        };
-        var owner = new ComposeSimulationStackOwner(stack, runner,
-            app.Services.GetRequiredService<ResourceNotificationService>(),
-            app.Services.GetRequiredService<ResourceLoggerService>(),
-            app.Services.GetRequiredService<IHostApplicationLifetime>());
-
-        var error = await Assert.ThrowsAsync<AggregateException>(() => owner.StartingAsync(CancellationToken.None));
-
-        Assert.Equal(2, error.InnerExceptions.Count);
-        Assert.Contains("bind source path does not exist", error.InnerExceptions[0].Message, StringComparison.Ordinal);
-        Assert.Contains("still owns resources", error.InnerExceptions[1].Message, StringComparison.Ordinal);
-        Assert.Contains($"image:{stack.ProjectName}-development-udp-transfer:latest", error.InnerExceptions[1].Message, StringComparison.Ordinal);
-        Assert.Equal(1, runner.Calls.Count(call => call.Contains("up", StringComparer.Ordinal)));
-        Assert.Single(runner.Calls, call => call.Contains("down", StringComparer.Ordinal));
-        Assert.Contains(runner.Calls, call => call.Take(2).SequenceEqual(["network", "ls"]));
-        Assert.Contains(runner.Calls, call => call.Take(2).SequenceEqual(["image", "ls"]));
+            directory.Delete(recursive: true);
+        }
     }
 
     [Theory]
@@ -822,7 +699,6 @@ public sealed class ComposeSimulationStackTests
         public List<string[]> Calls { get; } = [];
         public string EngineId { get; set; } = "A";
         public string? FailFirstUpWith { get; set; }
-        public string? RemainingProjectResourceKind { get; set; }
         public List<string> ManifestsUsedByUp { get; } = [];
         /// <summary>Compose up が実際に使用したマニフェストの内容です。</summary>
         public string? ManifestUsedByUp { get; private set; }
@@ -868,14 +744,6 @@ public sealed class ComposeSimulationStackTests
                 var manifestIndex = arguments.ToList().IndexOf("--file");
                 ManifestUsedByUp = File.ReadAllText(arguments[manifestIndex + 1]);
                 OwnerContainerId = new('b', 64);
-            }
-            if (arguments.Take(2).SequenceEqual(["container", "ls"]) ||
-                arguments.Take(2).SequenceEqual(["network", "ls"]) ||
-                arguments.Take(2).SequenceEqual(["image", "ls"]))
-            {
-                var kind = arguments[0];
-                return Task.FromResult(new ComposeCommandResult(0,
-                    RemainingProjectResourceKind == kind ? "owned-resource-id" : "", ""));
             }
             if (arguments.Contains("--quiet", StringComparer.Ordinal))
             {

@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using Duck.Testing.AppHost;
+using Tracker.Diagnostics.Mcap;
 
 namespace Tracker.Tests;
 
@@ -135,6 +136,46 @@ public sealed class WindowsMatchMcapArchiveTests
         }
     }
 
+    [Fact]
+    public void AbnormalStopPublishesAnExplicitIncompleteArchiveAndPreservesInput()
+    {
+        var directory = Directory.CreateTempSubdirectory("duck-interrupted-match-mcap");
+        try
+        {
+        var match = directory.FullName;
+        var recording = Directory.CreateDirectory(Path.Combine(match, "recording")).FullName;
+        var partial = Path.Combine(recording, "match-capture.jsonl.partial");
+        File.WriteAllLines(partial,
+        [
+            """{"kind":"observer_started","utc":"2026-12-12T00:00:00.000Z","feeds":[{"kind":"vision","source":"ssl-vision"}]}""",
+            """{"kind":"vision","source":"ssl-vision","receivedUtc":"2026-12-12T00:00:01.000Z","frame":101,"payloadBase64":"AQID"}""",
+            """{"kind":"vision","source":"ssl-vision","receivedUtc":"2026-12-12T00:00:01.100Z","frame":202,"payloadBase64":"BAUG"}""",
+            """{"kind":"observer_failed","utc":"2026-12-12T00:00:02.000Z","failureType":"IOException","error":"recording stopped during shutdown"}""",
+        ]);
+        File.WriteAllText(Path.Combine(match, "windows-match-result.json"), """{"status":"maximum_duration","failure":"POST_GAME timeout"}""");
+
+        var incomplete = WindowsMatchMcapArchive.FinalizeJsonlCapture(match, new WindowsMatchMcapArchiveEvidence());
+
+        Assert.Equal(Path.Combine(recording, "match-capture.incomplete.mcap"), incomplete);
+        Assert.True(File.Exists(partial));
+        Assert.False(File.Exists(Path.Combine(recording, "match-capture.jsonl")));
+        var bytes = File.ReadAllBytes(incomplete!);
+        Assert.Equal(new byte[] { 0x89, 77, 67, 65, 80, 48, 13, 10 }, bytes[..8]);
+        Assert.Equal(bytes[..8], bytes[^8..]);
+        var messages = ReadMessages(bytes);
+        using var manifest = JsonDocument.Parse(Assert.Single(messages.Where(item => item.Channel == 1)).Payload);
+        Assert.Equal("incomplete", manifest.RootElement.GetProperty("completionStatus").GetString());
+        using var failure = JsonDocument.Parse(Assert.Single(messages.Where(item => HasKind(item.Payload, "observer_failed"))).Payload);
+        Assert.Equal("recording stopped during shutdown", failure.RootElement.GetProperty("error").GetString());
+        using var interruption = JsonDocument.Parse(Assert.Single(messages.Where(item => HasKind(item.Payload, "observer_interrupted"))).Payload);
+        Assert.False(interruption.RootElement.GetProperty("allReceived").GetBoolean());
+        Assert.Equal(2, interruption.RootElement.GetProperty("receivedCounts").GetProperty("vision/ssl-vision").GetInt32());
+        Assert.Equal(0, interruption.RootElement.GetProperty("receivedCounts").GetProperty("tracker/ibis").GetInt32());
+        Assert.Throws<InvalidDataException>(() => RecordingMcapReader.ReadForPlayback(incomplete!));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     private static string ReadText(BinaryReader reader) => Encoding.UTF8.GetString(reader.ReadBytes((int)reader.ReadUInt32()));
     private static HashSet<string> ReadTopics(byte[] bytes)
     {
@@ -156,6 +197,30 @@ public sealed class WindowsMatchMcapArchiveTests
             stream.Position = next;
         }
         return topics;
+    }
+
+    private static List<(ushort Channel, byte[] Payload)> ReadMessages(byte[] bytes)
+    {
+        using var stream = new MemoryStream(bytes);
+        using var reader = new BinaryReader(stream);
+        stream.Position = 8;
+        var messages = new List<(ushort Channel, byte[] Payload)>();
+        while (stream.Position < bytes.Length - 8)
+        {
+            var opcode = reader.ReadByte();
+            var length = checked((long)reader.ReadUInt64());
+            var next = stream.Position + length;
+            if (opcode == 5)
+            {
+                var channel = reader.ReadUInt16();
+                _ = reader.ReadUInt32();
+                _ = reader.ReadUInt64();
+                _ = reader.ReadUInt64();
+                messages.Add((channel, reader.ReadBytes(checked((int)length - 22))));
+            }
+            stream.Position = next;
+        }
+        return messages;
     }
     private static byte[] ReadAttachment(byte[] bytes, string expectedName)
     {

@@ -22,7 +22,11 @@ internal static class WindowsMatchMcapArchive
     ];
 
     internal static void Write(
-        string matchDirectory, string capturePath, string outputPath, WindowsMatchMcapArchiveEvidence evidence)
+        string matchDirectory,
+        string capturePath,
+        string outputPath,
+        WindowsMatchMcapArchiveEvidence evidence,
+        bool incompleteCapture = false)
     {
         using var rows = File.ReadLines(capturePath).GetEnumerator();
         if (!rows.MoveNext()) throw new InvalidDataException("試合録画が空です。");
@@ -43,11 +47,15 @@ internal static class WindowsMatchMcapArchive
         }
         encoder.Message(1, start, JsonSerializer.SerializeToUtf8Bytes(new
         {
-            artifactKind = "recording", recordingId = run, schemaVersion = 2, startedAtUtc = start
+            artifactKind = "recording", recordingId = run, schemaVersion = 2,
+            completionStatus = incompleteCapture ? "incomplete" : "complete", startedAtUtc = start
         }));
         encoder.Message(7, start, Encoding.UTF8.GetBytes(rows.Current));
         DateTimeOffset last = start;
         bool finalizedCapture = false;
+        bool? feedsComplete = null;
+        var receivedCounts = Channels.Where(channel => channel.Kind is "vision" or "tracker" or "referee")
+            .ToDictionary(channel => $"{channel.Kind}/{channel.Source}", _ => 0, StringComparer.Ordinal);
         while (rows.MoveNext())
         {
             if (string.IsNullOrWhiteSpace(rows.Current)) continue;
@@ -57,14 +65,25 @@ internal static class WindowsMatchMcapArchive
             if (kind == "observer_stopped")
             {
                 last = row.GetProperty("utc").GetDateTimeOffset();
+                feedsComplete = row.TryGetProperty("allReceived", out var allReceived) &&
+                    allReceived.ValueKind == JsonValueKind.True;
                 encoder.Message(7, last, Encoding.UTF8.GetBytes(rows.Current));
                 finalizedCapture = true;
                 continue;
             }
             if (!row.TryGetProperty("receivedUtc", out var stamp) || !stamp.TryGetDateTimeOffset(out var at))
+            {
+                if (row.TryGetProperty("utc", out var eventStamp) && eventStamp.TryGetDateTimeOffset(out var eventAt))
+                {
+                    if (eventAt > last) last = eventAt;
+                    encoder.Message(7, eventAt, Encoding.UTF8.GetBytes(rows.Current));
+                }
                 continue;
+            }
             if (at > last) last = at;
             var source = row.TryGetProperty("source", out var src) ? src.GetString() : null;
+            if (source is not null && receivedCounts.TryGetValue($"{kind}/{source}", out var count))
+                receivedCounts[$"{kind}/{source}"] = count + 1;
             var channelIndex = Array.FindIndex(Channels, c => c.Kind == kind && c.Source == source);
             if (channelIndex < 0)
             {
@@ -97,7 +116,30 @@ internal static class WindowsMatchMcapArchive
             }
             else encoder.Message((ushort)(channelIndex + 1), at, Encoding.UTF8.GetBytes(rows.Current));
         }
-        if (!finalizedCapture) throw new InvalidDataException("録画停止記録がありません。未確定のMCAPは完成扱いしません。");
+        if (!finalizedCapture)
+        {
+            if (!incompleteCapture)
+                throw new InvalidDataException("録画停止記録がありません。未確定のMCAPは完成扱いしません。");
+            last = DateTimeOffset.UtcNow;
+            var missing = receivedCounts.Where(pair => pair.Value == 0).Select(pair => pair.Key).ToArray();
+            encoder.Message(7, last, JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                kind = "observer_interrupted", utc = last, allReceived = false,
+                missingFeeds = missing, receivedCounts
+            }));
+            finalizedCapture = true;
+            feedsComplete = false;
+        }
+        if (!incompleteCapture && feedsComplete != true)
+            throw new InvalidDataException("全記録系統が受信済みである確認がありません。録画は完成扱いしません。");
+        if (incompleteCapture && feedsComplete == true)
+        {
+            encoder.Message(7, last, JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                kind = "observer_recording_failed_after_capture", utc = last,
+                allReceived = true, reason = "The source remained partial; publication was not confirmed."
+            }));
+        }
         var settings = ReadSettings(matchDirectory, encoder, last, evidence);
         if (settings.Count > 0)
             encoder.Attachment("match-settings.json", "application/json", last, JsonSerializer.SerializeToUtf8Bytes(settings));
@@ -116,6 +158,23 @@ internal static class WindowsMatchMcapArchive
         dst.Write(Magic);
         dst.Flush();
         dst.BaseStream.Flush();
+    }
+
+    internal static string? FinalizeJsonlCapture(
+        string matchDirectory, WindowsMatchMcapArchiveEvidence evidence)
+    {
+        var directory = Path.Combine(matchDirectory, "recording");
+        var completedCapture = Path.Combine(directory, "match-capture.jsonl");
+        var partialCapture = completedCapture + ".partial";
+        var complete = File.Exists(completedCapture);
+        var source = complete ? completedCapture : partialCapture;
+        if (!File.Exists(source)) return null;
+
+        var output = Path.Combine(directory,
+            complete ? "match-capture.mcap" : "match-capture.incomplete.mcap");
+        Write(matchDirectory, source, output + ".partial", evidence, incompleteCapture: !complete);
+        File.Move(output + ".partial", output);
+        return output;
     }
 
     private static Dictionary<string, object> ReadSettings(

@@ -102,14 +102,25 @@ var capture = string.IsNullOrWhiteSpace(captureDirectory)
     : WindowsMatchRecording.CaptureAsync(captureDirectory, eth0Address, stopping.Token);
 try
 {
-    await UdpTransfer.RunAsync(
-        visionInput, visionOutput, () => visionDestination,
-        trackerInput, trackerOutput, () => UdpTransfer.Tracker,
-        stream => Console.WriteLine($"Sent first {stream} datagram."), stopping.Token);
+    if (string.IsNullOrWhiteSpace(captureDirectory))
+    {
+        await UdpTransfer.RunAsync(
+            visionInput, visionOutput, () => visionDestination,
+            trackerInput, trackerOutput, () => UdpTransfer.Tracker,
+            stream => Console.WriteLine($"Sent first {stream} datagram."), stopping.Token);
+    }
+    else
+    {
+        await WindowsMatchRecording.RunRequiredWithTransferAsync(capture,
+            token => UdpTransfer.RunAsync(
+                visionInput, visionOutput, () => visionDestination,
+                trackerInput, trackerOutput, () => UdpTransfer.Tracker,
+                stream => Console.WriteLine($"Sent first {stream} datagram."), token),
+            stopping);
+    }
 }
 finally
 {
     await stopping.CancelAsync();
-    await capture;
 }
 return 0;
