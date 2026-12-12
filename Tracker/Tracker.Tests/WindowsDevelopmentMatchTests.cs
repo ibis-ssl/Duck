@@ -205,8 +205,10 @@ public sealed class WindowsDevelopmentMatchTests
             (_, _) => Task.FromResult(scenario == "resumed_before_final_observation"
                 ? latest with { Udp = latest.Udp with { Command = Referee.Types.Command.DirectFreeYellow } }
                 : latest),
-            (target, payload, _) =>
+            (target, payload, _, beforeStart, started) =>
             {
+                beforeStart();
+                started();
                 Assert.Equal("owned-transfer", target);
                 sent.Add(payload);
                 if (sendFails)
@@ -249,7 +251,7 @@ public sealed class WindowsDevelopmentMatchTests
         if (!expected)
         {
             Assert.Empty(sent);
-            Assert.Empty(logger.Entries);
+            Assert.DoesNotContain(logger.Entries, line => line.StartsWith("WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND", StringComparison.Ordinal));
             Assert.Empty(archiveEvidence.Snapshot().PlacementSends);
             return;
         }
@@ -262,14 +264,14 @@ public sealed class WindowsDevelopmentMatchTests
             _ when scenario.StartsWith("goal_line_", StringComparison.Ordinal) => (5.8f, 4.3f),
             _ => (1f, 2f),
         };
-        var episode = FormattableString.Invariant($"placement-{udp.Stage}-{udp.CommandCounter}-{api.PhaseForTeam}-{udp.DesignatedPositionX:R}-{udp.DesignatedPositionY:R}");
+        var episode = FormattableString.Invariant($"placement-{udp.Stage}-{udp.CommandCounter}-{api.PhaseForTeam}-{udp.DesignatedPositionX:R}-{udp.DesignatedPositionY:R}-1");
         Assert.Equal(
             sendFails || dockerExecFails
                 ? $"WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run=run-test episode={episode} counter=3 team={api.PhaseForTeam} x_m={expectedPosition.Item1} y_m={expectedPosition.Item2} send_started_at_utc=(null) send_returned_at_utc=(null) sent_bytes=(null) docker_exit={(dockerExecFails ? "23" : "(null)")} stderr_present={dockerExecFails} result=local_send_not_confirmed evidence=none effect=unconfirmed"
                 : $"WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run=run-test episode={episode} counter=3 team={api.PhaseForTeam} x_m={expectedPosition.Item1} y_m={expectedPosition.Item2} send_started_at_utc={sendStartedAtUtc:O} send_returned_at_utc={sendReturnedAtUtc:O} sent_bytes={sent[0].Length} docker_exit=(null) stderr_present=False result=local_send_completed evidence=udp_socket_send effect=unconfirmed",
-            Assert.Single(logger.Entries));
+            Assert.Single(logger.Entries.Where(line => line.StartsWith("WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND", StringComparison.Ordinal))));
         if (dockerExecFails)
-            Assert.DoesNotContain("private-value", Assert.Single(logger.Entries));
+            Assert.DoesNotContain("private-value", Assert.Single(logger.Entries.Where(line => line.StartsWith("WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND", StringComparison.Ordinal))));
         Assert.Equal(expectedPosition, (command.Control.TeleportBall.X, command.Control.TeleportBall.Y));
         Assert.Equal(0, command.Control.TeleportBall.Vx);
         Assert.Equal(0, command.Control.TeleportBall.Vy);
@@ -283,8 +285,10 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(sendFails || dockerExecFails ? null : (DateTimeOffset?)sendReturnedAtUtc, recorded.SendCompletedAtUtc);
     }
 
-    [Fact]
-    public async Task OfficialPlacementSendsOncePerAssignmentAndTarget()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OfficialPlacementSendsOncePerAssignmentAndTarget(bool expireFirstDispatch)
     {
         const string half = "NORMAL_FIRST_HALF";
         var baseline = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 2, "Yellow",
@@ -292,14 +296,20 @@ public sealed class WindowsDevelopmentMatchTests
         RefereeLifecycleObservation latest = null!;
         GameControllerContinuationState current = null!;
         var sends = new List<float>();
+        var clock = new KickoffTestClock();
+        var expire = expireFirstDispatch;
         var evidence = new WindowsMatchMcapArchiveEvidence();
         var placement = new WindowsOfficialOutPlacement(baseline, _ => Task.FromResult("owned"),
             _ => Task.FromResult<GameControllerContinuationState?>(current), (_, _) => Task.FromResult(latest),
-            (_, bytes, _) =>
+            (_, bytes, _, beforeStart, started) =>
             {
+                clock.Microseconds += expire ? 3000000 : 2999999;
+                expire = false;
+                beforeStart();
+                started();
                 sends.Add(SimulatorCommand.Parser.ParseFrom(bytes).Control.TeleportBall.X);
                 return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed", null, null, bytes.Length, null));
-            }, "run", new RecordingLogger<WindowsOfficialOutPlacement>(), evidence);
+            }, "run", new RecordingLogger<WindowsOfficialOutPlacement>(), evidence, timeProvider: clock);
         async Task Observe(long sequence, string team, float x)
         {
             var udp = baseline with { Command = team == "BLUE" ? Referee.Types.Command.BallPlacementBlue :
@@ -315,12 +325,16 @@ public sealed class WindowsDevelopmentMatchTests
             await placement.ObserveAsync(sample, CancellationToken.None);
         }
         await Observe(200, "BLUE", 1);
+        if (expireFirstDispatch) Assert.Empty(sends);
         await Observe(202, "BLUE", 1);
+        await Observe(203, "BLUE", 1);
         await Observe(204, "YELLOW", 1);
         await Observe(206, "YELLOW", 2);
         await Observe(208, "YELLOW", 2);
-        Assert.Equal([1f, 1f, 2f], sends);
-        Assert.Equal(3, evidence.Snapshot().PlacementSends.Select(send => send.Episode).Distinct().Count());
+        await Observe(210, "YELLOW", 1);
+        await Observe(212, "YELLOW", 1);
+        Assert.Equal([1f, 1f, 2f, 1f], sends);
+        Assert.Equal(4, evidence.Snapshot().PlacementSends.Select(send => send.Episode).Distinct().Count());
     }
 
     [Theory]
@@ -332,7 +346,7 @@ public sealed class WindowsDevelopmentMatchTests
         var clock = new KickoffTestClock { Microseconds = elapsed };
         using var stop = new CancellationTokenSource();
         if (canceled) stop.Cancel();
-        var failure = Record.Exception(() => WindowsDevelopmentMatch.EnsureGoalDispatchWindow(
+        var failure = Record.Exception(() => WindowsDevelopmentMatch.EnsurePlacementDispatchWindow(
             new(clock, 0, TimeSpan.FromSeconds(1)), stop.Token));
         Assert.Equal(allowed, failure is null);
     }
@@ -341,7 +355,7 @@ public sealed class WindowsDevelopmentMatchTests
     public void GoalSendRejectsEarlierMatchDeadlineBeforeCancellationArrives()
     {
         var clock = new KickoffTestClock { Microseconds = 800000 };
-        Assert.Throws<TimeoutException>(() => WindowsDevelopmentMatch.EnsureGoalDispatchWindow(
+        Assert.Throws<TimeoutException>(() => WindowsDevelopmentMatch.EnsurePlacementDispatchWindow(
             new(clock, 700000, TimeSpan.FromSeconds(1)), CancellationToken.None,
             new(clock, 0, TimeSpan.FromMilliseconds(800))));
     }

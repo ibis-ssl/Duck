@@ -257,7 +257,7 @@ internal sealed class WindowsDevelopmentMatch(
                                 var datagram = SimulatorKickoffFixture.CreateBallOnlySetupCommand();
                                 var result = await runner.RunAsync(stack.DockerExecutable,
                                     ["--context", stack.DockerContextName!, .. CreateOfficialPlacementCommand(transfer, datagram)],
-                                    refresh.Token, () => EnsureGoalDispatchWindow(deadline, refresh.Token, matchDeadline),
+                                    refresh.Token, () => EnsurePlacementDispatchWindow(deadline, refresh.Token, matchDeadline),
                                     () => goalObservation.RecordSend(new("local_send_not_confirmed", null, null, null, null)));
                                 var send = ResolveSimulatorControlSendResult(result, datagram.Length);
                                 goalObservation.RecordSend(send with { DockerStandardError = null });
@@ -319,7 +319,8 @@ internal sealed class WindowsDevelopmentMatch(
                 outcome,
                 () => JsonSerializer.Serialize(new
                 {
-                    goalCenterEnabled, officialPlacementEnabled, goalPlacementObservations = goalObservation?.Events,
+                    goalCenterEnabled, officialPlacementEnabled = officialPlacementEnabled && stack.WindowsMatchEngineId is not null,
+                    goalPlacementObservations = goalObservation?.Events,
                     status = outcome, stage, failure, sourceCommit, stack.RunId, stack.ProjectName, preflight,
                     runningImages = imageEvidence, trackerTransport,
                     visionBefore = before, visionAfter = after, firstVision, firstTracker, finalTracker, firstWorldModel, finalWorldModel,
@@ -700,7 +701,7 @@ internal sealed class WindowsDevelopmentMatch(
         { return null; }
     }
 
-    internal static void EnsureGoalDispatchWindow(RefereeMatchDeadline deadline, CancellationToken token,
+    internal static void EnsurePlacementDispatchWindow(RefereeMatchDeadline deadline, CancellationToken token,
         RefereeMatchDeadline? matchDeadline = null)
     {
         token.ThrowIfCancellationRequested();
@@ -742,11 +743,11 @@ internal sealed class WindowsDevelopmentMatch(
     }
 
     private async Task<SimulatorControlSendEvidence> SendOfficialPlacementAsync(
-        string transferId, byte[] datagram, CancellationToken token)
+        string transferId, byte[] datagram, CancellationToken token, Action beforeStart, Action started)
     {
         var command = CreateOfficialPlacementCommand(transferId, datagram);
         var result = await runner.RunAsync(stack.DockerExecutable,
-            ["--context", stack.DockerContextName!, .. command], token).ConfigureAwait(false);
+            ["--context", stack.DockerContextName!, .. command], token, beforeStart, started).ConfigureAwait(false);
         return ResolveSimulatorControlSendResult(result, datagram.Length);
     }
 
@@ -1520,51 +1521,110 @@ internal sealed class WindowsOfficialOutPlacement(
     Func<CancellationToken, Task<string>> verifyTarget,
     Func<CancellationToken, Task<GameControllerContinuationState?>> readCurrentState,
     Func<long, CancellationToken, Task<RefereeLifecycleObservation>> readLatestObservation,
-    Func<string, byte[], CancellationToken, Task<SimulatorControlSendEvidence>> send,
+    Func<string, byte[], CancellationToken, Action, Action, Task<SimulatorControlSendEvidence>> send,
     string runId,
     ILogger logger,
     WindowsMatchMcapArchiveEvidence mcapArchiveEvidence,
     bool enabled = true,
-    RefereeMatchDeadline? matchDeadline = null)
+    RefereeMatchDeadline? matchDeadline = null,
+    TimeProvider? timeProvider = null)
 {
-    private readonly HashSet<(Referee.Types.Stage? Stage, uint Counter, Referee.Types.Command Command, float X, float Y)> dispatched = [];
+    private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
+    private (Referee.Types.Stage? Stage, uint Counter, Referee.Types.Command Command, float X, float Y)? active;
+    private long episodeSequence;
+    private bool dispatched;
+    private (long Episode, string Reason)? lastDiagnostic;
+
+    private void Report(string reason)
+    {
+        var diagnostic = (episodeSequence, reason);
+        if (lastDiagnostic == diagnostic) return;
+        lastDiagnostic = diagnostic;
+        WindowsDevelopmentMatch.TryLog(() => logger.LogInformation(
+            "WINDOWS_MATCH_OFFICIAL_PLACEMENT_SKIPPED run={RunId} observation={Observation} reason={Reason}",
+            runId, episodeSequence, reason));
+    }
+
+    private bool TrackPlacement(RefereeLifecycleObservation observation)
+    {
+        var udp = observation.Udp;
+        var api = observation.ApiSnapshot;
+        if (api is null || !WindowsGoalPlacementObservation.MatchesMatch(initial, udp) ||
+            api.BlueTeamName != udp.BlueTeamName || api.YellowTeamName != udp.YellowTeamName ||
+            api.BlueScore != udp.BlueScore || api.YellowScore != udp.YellowScore ||
+            !GameControllerStateMapping.TryParseStage(api.Stage, out var stage) || stage != udp.Stage ||
+            !GameControllerStateMapping.MatchesUdpCommand(api, udp))
+            return false;
+
+        if (udp.Stage == Referee.Types.Stage.PostGame || !OfficialBallPlacement.TryGetPlacementTeam(udp.Command, out var team))
+        {
+            active = null;
+            dispatched = false;
+            return false;
+        }
+
+        if (api is not { Command: GameControllerCommandKind.BallPlacement, Phase: GameControllerMatchPhase.BallPlacement } ||
+            api.CommandForTeam != team || api.PhaseForTeam != team ||
+            udp.DesignatedPositionX is not { } x || udp.DesignatedPositionY is not { } y ||
+            !float.IsFinite(x) || !float.IsFinite(y) ||
+            api.PlacementX is not { } apiX || api.PlacementY is not { } apiY ||
+            !float.IsFinite(apiX) || !float.IsFinite(apiY) ||
+            Math.Abs(apiX - x / 1000f) > 0.001f || Math.Abs(apiY - y / 1000f) > 0.001f)
+            return false;
+
+        var key = (udp.Stage, udp.CommandCounter, udp.Command, x, y);
+        if (active != key)
+        {
+            active = key;
+            episodeSequence = observation.RequestSequence;
+            dispatched = false;
+        }
+        return true;
+    }
 
     internal async Task ObserveAsync(RefereeLifecycleObservation observation, CancellationToken token)
     {
         var udp = observation.Udp;
-        if (!enabled || udp.DesignatedPositionX is not { } udpX || udp.DesignatedPositionY is not { } udpY ||
-            !float.IsFinite(udpX) || !float.IsFinite(udpY) ||
-            udp.Stage is null or Referee.Types.Stage.PostGame ||
-            !OfficialBallPlacement.TryGetPlacementTeam(udp.Command, out var placementTeam) ||
-            observation.ApiSnapshot is not { Command: GameControllerCommandKind.BallPlacement, Phase: GameControllerMatchPhase.BallPlacement } api ||
-            api.BlueTeamName != udp.BlueTeamName || api.YellowTeamName != udp.YellowTeamName ||
-            string.IsNullOrWhiteSpace(initial.BlueTeamName) || string.IsNullOrWhiteSpace(initial.YellowTeamName) ||
-            udp.BlueTeamName != initial.BlueTeamName || udp.YellowTeamName != initial.YellowTeamName ||
-            udp.SourceIdentifier != initial.SourceIdentifier)
+        if (!enabled) return;
+        if (string.IsNullOrWhiteSpace(initial.BlueTeamName) || string.IsNullOrWhiteSpace(initial.YellowTeamName) ||
+            !TrackPlacement(observation))
+        {
+            if (OfficialBallPlacement.TryGetPlacementTeam(udp.Command, out _))
+                Report("initial_gc_udp_placement_mismatch");
             return;
+        }
+        if (dispatched || matchDeadline?.Remaining <= TimeSpan.Zero) return;
 
-        var key = (udp.Stage, udp.CommandCounter, udp.Command, udpX, udpY);
-        if (dispatched.Contains(key) || matchDeadline?.Remaining <= TimeSpan.Zero) return;
-        var eventId = FormattableString.Invariant($"placement-{udp.Stage}-{udp.CommandCounter}-{placementTeam}-{udpX:R}-{udpY:R}");
-        var deadline = new RefereeMatchDeadline(TimeProvider.System, TimeProvider.System.GetTimestamp(), TimeSpan.FromSeconds(3));
+        OfficialBallPlacement.TryGetPlacementTeam(udp.Command, out var placementTeam);
+        var eventId = FormattableString.Invariant($"placement-{udp.Stage}-{udp.CommandCounter}-{placementTeam}-{udp.DesignatedPositionX:R}-{udp.DesignatedPositionY:R}-{episodeSequence}");
+        string transferId;
+        try { transferId = await verifyTarget(token); }
+        catch (Exception exception) when (exception is InvalidOperationException or IOException or JsonException)
+        {
+            Report("ownership_unverified");
+            return;
+        }
+
+        var deadline = new RefereeMatchDeadline(clock, clock.GetTimestamp(), TimeSpan.FromSeconds(3));
         using var refresh = CancellationTokenSource.CreateLinkedTokenSource(token);
         refresh.CancelAfter(deadline.Duration);
-        string transferId;
         GameControllerContinuationState? current;
         RefereeLifecycleObservation latest;
         try
         {
-            transferId = await verifyTarget(refresh.Token);
             current = await readCurrentState(refresh.Token);
             if (current is not { Command: "BallPlacement", Phase: "BallPlacement" })
+            {
+                Report("gc_placement_unavailable");
                 return;
+            }
 
             // Read the matched referee/API pair last, after the potentially slow Docker checks.
             latest = await readLatestObservation(observation.RequestSequence, refresh.Token);
         }
         catch (OperationCanceledException) when (refresh.IsCancellationRequested && !token.IsCancellationRequested)
         {
-            // Ambiguous or unobserved placement: leave the match to the Game Controller.
+            Report("recheck_expired");
             return;
         }
 
@@ -1573,6 +1633,7 @@ internal sealed class WindowsOfficialOutPlacement(
         if (latest.RequestSequence <= observation.RequestSequence ||
             udp.PacketTimestamp is not { } previousTimestamp || freshUdp.PacketTimestamp is not { } timestamp ||
             timestamp <= previousTimestamp ||
+            !TrackPlacement(latest) ||
             freshUdp.CommandCounter != udp.CommandCounter || freshUdp.Command != udp.Command ||
             freshUdp.Stage != udp.Stage || freshUdp.SourceIdentifier != udp.SourceIdentifier ||
             freshUdp.BlueTeamName != udp.BlueTeamName || freshUdp.YellowTeamName != udp.YellowTeamName ||
@@ -1582,19 +1643,19 @@ internal sealed class WindowsOfficialOutPlacement(
             freshApi is null || freshApi.BlueTeamName != freshUdp.BlueTeamName || freshApi.YellowTeamName != freshUdp.YellowTeamName ||
             !OfficialBallPlacement.IsEligibleOfficialPlacement(freshUdp, freshApi, current, placementTeam!,
                 out var x, out var y, out _, out _, requireKnownRestart: false))
+        {
+            Report("gc_udp_placement_mismatch");
             return;
-
-        token.ThrowIfCancellationRequested();
-        if (refresh.IsCancellationRequested || deadline.Remaining <= TimeSpan.Zero || matchDeadline?.Remaining <= TimeSpan.Zero ||
-            !dispatched.Add(key))
-            return;
+        }
 
         SimulatorControlSendEvidence? sendEvidence = null;
         var result = "local_send_not_confirmed";
         var evidenceSource = "none";
         try
         {
-            sendEvidence = await send(transferId, OfficialBallPlacement.CreateBallPlacementCommand(x, y), token);
+            sendEvidence = await send(transferId, OfficialBallPlacement.CreateBallPlacementCommand(x, y), token,
+                () => WindowsDevelopmentMatch.EnsurePlacementDispatchWindow(deadline, refresh.Token, matchDeadline),
+                () => dispatched = true);
             result = sendEvidence.Result;
             if (sendEvidence.SendStartedAtUtc is not null && sendEvidence.SendReturnedAtUtc is not null &&
                 sendEvidence.SentBytes is not null)
@@ -1603,18 +1664,23 @@ internal sealed class WindowsOfficialOutPlacement(
                 throw WindowsDevelopmentMatchInputs.CreateDockerFailureException("exec",
                     sendEvidence.DockerExitCode ?? 1, sendEvidence.DockerStandardError ?? "");
         }
+        catch (TimeoutException) when (!dispatched) { Report("dispatch_deadline_expired"); }
+        catch (OperationCanceledException) when (!dispatched && !token.IsCancellationRequested) { Report("recheck_expired"); }
         finally
         {
-            WindowsDevelopmentMatch.TryLog(() => mcapArchiveEvidence.RecordPlacementSend(new WindowsMatchPlacementSendRecord(
-                eventId, freshUdp.CommandCounter, placementTeam!, x, y, result,
-                sendEvidence?.Result == "local_send_completed" ? sendEvidence.SendReturnedAtUtc : null,
-                sendEvidence?.SentBytes, sendEvidence?.DockerExitCode)));
-            WindowsDevelopmentMatch.TryLog(() => logger.LogInformation(
-                "WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run={RunId} episode={Episode} counter={Counter} team={Team} x_m={X} y_m={Y} send_started_at_utc={SendStartedAtUtc:O} send_returned_at_utc={SendReturnedAtUtc:O} sent_bytes={SentBytes} docker_exit={DockerExitCode} stderr_present={StderrPresent} result={Result} evidence={EvidenceSource} effect=unconfirmed",
-                runId, eventId, freshUdp.CommandCounter, placementTeam, x, y,
-                sendEvidence?.SendStartedAtUtc, sendEvidence?.SendReturnedAtUtc,
-                sendEvidence?.SentBytes, sendEvidence?.DockerExitCode,
-                !string.IsNullOrWhiteSpace(sendEvidence?.DockerStandardError), result, evidenceSource));
+            if (dispatched)
+            {
+                WindowsDevelopmentMatch.TryLog(() => mcapArchiveEvidence.RecordPlacementSend(new WindowsMatchPlacementSendRecord(
+                    eventId, freshUdp.CommandCounter, placementTeam!, x, y, result,
+                    sendEvidence?.Result == "local_send_completed" ? sendEvidence.SendReturnedAtUtc : null,
+                    sendEvidence?.SentBytes, sendEvidence?.DockerExitCode)));
+                WindowsDevelopmentMatch.TryLog(() => logger.LogInformation(
+                    "WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run={RunId} episode={Episode} counter={Counter} team={Team} x_m={X} y_m={Y} send_started_at_utc={SendStartedAtUtc:O} send_returned_at_utc={SendReturnedAtUtc:O} sent_bytes={SentBytes} docker_exit={DockerExitCode} stderr_present={StderrPresent} result={Result} evidence={EvidenceSource} effect=unconfirmed",
+                    runId, eventId, freshUdp.CommandCounter, placementTeam, x, y,
+                    sendEvidence?.SendStartedAtUtc, sendEvidence?.SendReturnedAtUtc,
+                    sendEvidence?.SentBytes, sendEvidence?.DockerExitCode,
+                    !string.IsNullOrWhiteSpace(sendEvidence?.DockerStandardError), result, evidenceSource));
+            }
         }
     }
 }
