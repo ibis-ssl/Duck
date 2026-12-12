@@ -780,6 +780,8 @@ internal sealed class WindowsDevelopmentMatch(
     private async Task<GoalCenterTarget> VerifyGoalTargetAsync(IReadOnlyList<WindowsMatchRunningImageEvidence> images,
         CancellationToken token)
     {
+        if (stack.GoalDispatchRecoveryFailed)
+            throw new GoalDispatchGenerationUnavailableException();
         var helper = await VerifyPlacementOwnershipAsync(stack, runner, images, token);
         var simulator = images.Single(image => image.Service == "simulator").ContainerId!;
         async Task<string> ReadPidAsync(string id) =>

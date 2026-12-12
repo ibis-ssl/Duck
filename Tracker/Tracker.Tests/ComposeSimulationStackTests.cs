@@ -403,9 +403,12 @@ public sealed class ComposeSimulationStackTests
     /// <param name="useHostNetworking">ホストネットワークを使う構成かどうかを指定します。</param>
     /// <returns>非同期試験の完了を表します。</returns>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ComposeOwnerReplacementRecreatesNamespaceFollowersWithoutPullingImages(bool useHostNetworking)
+    [InlineData(false, true, null)]
+    [InlineData(true, true, null)]
+    [InlineData(false, false, null)]
+    [InlineData(false, true, "helper")]
+    [InlineData(false, true, "required")]
+    public async Task ComposeOwnerReplacementRecreatesNamespaceFollowersWithoutPullingImages(bool useHostNetworking, bool helperEnabled, string? failure)
     {
         var builder = CreateBuilder();
         var stack = new ComposeSimulationStack(
@@ -418,9 +421,12 @@ public sealed class ComposeSimulationStackTests
         stack.AddPublishedEndpoint(gameController, "control", 8082, System.Net.Sockets.ProtocolType.Tcp);
         _ = stack.AddService(builder, "crane", "crane", "crane:locked");
 
-        stack.AddGoalDispatchService(builder);
+        if (helperEnabled) stack.AddGoalDispatchService(builder);
         using var app = builder.Build();
-        var runner = new FakeComposeCommandRunner(rejectPortQueries: useHostNetworking);
+        var runner = new FakeComposeCommandRunner(rejectPortQueries: useHostNetworking) { RecoveryFailure = failure };
+        var lifetime = app.Services.GetRequiredService<IHostApplicationLifetime>();
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = lifetime.ApplicationStopping.Register(() => stopped.TrySetResult());
         var owner = new ComposeSimulationStackOwner(
             stack,
             runner,
@@ -437,12 +443,18 @@ public sealed class ComposeSimulationStackTests
             await runner.OwnerUnavailableObserved.Task.WaitAsync(TimeSpan.FromSeconds(1));
             runner.OwnerContainerId = new string('b', 64);
             await runner.FollowersRecreated.Task.WaitAsync(TimeSpan.FromSeconds(3));
-            await runner.RecoveryStateObserved.Task.WaitAsync(TimeSpan.FromSeconds(3));
-            await runner.SecondRunningObservation.Task.WaitAsync(TimeSpan.FromSeconds(3));
-            Assert.False(app.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.IsCancellationRequested);
-            var endpoint = Assert.Single(gameController.Annotations.OfType<EndpointAnnotation>());
-            Assert.Equal(useHostNetworking ? 8082 : 49173, endpoint.AllocatedEndpoint?.Port);
-            Assert.Equal(!useHostNetworking, runner.Calls.Any(call => call.Contains("port", StringComparer.Ordinal)));
+            if (failure == "required")
+                await stopped.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            else
+            {
+                await runner.RecoveryStateObserved.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                await runner.SecondRunningObservation.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.False(app.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.IsCancellationRequested);
+                var endpoint = Assert.Single(gameController.Annotations.OfType<EndpointAnnotation>());
+                Assert.Equal(useHostNetworking ? 8082 : 49173, endpoint.AllocatedEndpoint?.Port);
+                Assert.Equal(!useHostNetworking, runner.Calls.Any(call => call.Contains("port", StringComparer.Ordinal)));
+                Assert.Equal(failure == "helper", stack.GoalDispatchRecoveryFailed);
+            }
         }
         finally
         {
@@ -450,14 +462,14 @@ public sealed class ComposeSimulationStackTests
             await owner.StoppedAsync(CancellationToken.None);
         }
 
-        var recreate = Assert.Single(runner.Calls, call => call.Contains("--force-recreate", StringComparer.Ordinal));
-        Assert.Contains("--pull", recreate);
-        Assert.Contains("never", recreate);
-        var noDependenciesIndex = Array.IndexOf(recreate, "--no-deps");
-        Assert.True(noDependenciesIndex >= 0);
-        Assert.Equal(
-            ["simulator", "game-controller", "crane", ComposeSimulationStack.GoalDispatchService],
-            recreate[(noDependenciesIndex + 1)..]);
+        var recreate = runner.Calls.Where(call => call.Contains("--force-recreate", StringComparer.Ordinal)).ToArray();
+        Assert.Equal(helperEnabled && failure != "required" ? 2 : 1, recreate.Length);
+        Assert.All(recreate, command => Assert.Contains("--wait", command));
+        Assert.Equal(["simulator", "game-controller", "crane"],
+            recreate[0][(Array.IndexOf(recreate[0], "--no-deps") + 1)..]);
+        if (recreate.Length == 2)
+            Assert.Equal(ComposeSimulationStack.GoalDispatchService, recreate[1][^1]);
+        Assert.Single(runner.Calls, command => command.Contains("down"));
     }
 
     /// <summary>Compose 起動失敗時に、所有 project に限定した後片付けが実行されることを確認します。</summary>
@@ -766,6 +778,7 @@ public sealed class ComposeSimulationStackTests
     {
         /// <summary>Compose CLI に渡された引数列を記録します。</summary>
         public List<string[]> Calls { get; } = [];
+        public string? RecoveryFailure { get; init; }
         public string RunningServices { get; set; } = "cm4-sim\nsimulator\ngame-controller\ncrane";
         private int runningObservations;
         public TaskCompletionSource SecondRunningObservation { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -839,6 +852,10 @@ public sealed class ComposeSimulationStackTests
             if (arguments.Contains("--force-recreate", StringComparer.Ordinal))
             {
                 FollowersRecreated.TrySetResult(true);
+                var helperOnly = arguments[^1] == ComposeSimulationStack.GoalDispatchService;
+                if (!helperOnly) runningObservations = 0;
+                if (RecoveryFailure == (helperOnly ? "helper" : "required"))
+                    return Task.FromResult(new ComposeCommandResult(17, "", "fixture wait failure"));
             }
             if (arguments.Contains("port", StringComparer.Ordinal))
             {

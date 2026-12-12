@@ -135,6 +135,10 @@ internal sealed class ComposeSimulationStack(
 {
     /// <summary>ネットワーク名前空間を所有する CM4 シミュレーターの Compose サービス名です。</summary>
     public const string OwnerServiceName = "cm4-sim";
+    private volatile bool goalDispatchRecoveryFailed;
+    internal bool GoalDispatchRecoveryFailed => goalDispatchRecoveryFailed;
+    internal void MarkGoalDispatchRecoveryFailed() => goalDispatchRecoveryFailed = true;
+
     internal const string GoalDispatchService = "goal-center-dispatch";
 
     internal void AddGoalDispatchService(IDistributedApplicationBuilder builder) =>
@@ -1108,7 +1112,7 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
         CancellationToken cancellationToken)
     {
         var followers = stack.Services
-            .Where(service => service.SharesOwnerNamespace)
+            .Where(service => service.SharesOwnerNamespace && service.ServiceName != ComposeSimulationStack.GoalDispatchService)
             .Select(service => service.ServiceName)
             .ToArray();
         if (followers.Length > 0)
@@ -1135,6 +1139,27 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
         {
             throw new InvalidOperationException(
                 $"Compose namespace followers did not recover after cm4-sim replacement: {string.Join(", ", missing)}.");
+        }
+
+        var helper = stack.Services.SingleOrDefault(service => service.ServiceName == ComposeSimulationStack.GoalDispatchService);
+        if (helper is not null)
+        {
+            var result = await stack.RunComposeAsync(runner, cancellationToken,
+                "up", "--pull", "never", "--detach", "--wait", "--wait-timeout", "120",
+                "--force-recreate", "--no-deps", helper.ServiceName).ConfigureAwait(false);
+            if (result.ExitCode != 0)
+            {
+                stack.MarkGoalDispatchRecoveryFailed();
+                running.Remove(helper.ServiceName);
+                const string reason = "Goal center dispatch helper did not recover; placement assistance is disabled for this run.";
+                resourceLogger.GetLogger(helper.Resource).LogWarning("{Reason} Compose exit code: {ExitCode}.", reason, result.ExitCode);
+                await PublishStateAsync(helper.Resource, KnownResourceStates.RuntimeUnhealthy, KnownResourceStateStyles.Error, reason)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                running.Add(helper.ServiceName);
+            }
         }
 
         foreach (var service in stack.Services.Where(service => running.Contains(service.ServiceName)))
