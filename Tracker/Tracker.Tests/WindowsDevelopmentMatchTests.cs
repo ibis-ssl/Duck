@@ -39,7 +39,7 @@ public sealed class WindowsDevelopmentMatchTests
             Stage: half, NextCommand: "DIRECT", NextCommandForTeam: "YELLOW", BlueScore: 0, YellowScore: 0,
             PlacementX: 1, PlacementY: 2, CommandForTeam: "YELLOW", PhaseForTeam: "YELLOW",
             BlueTeamName: "TIGERs", YellowTeamName: "Crane");
-        var sample = new RefereeLifecycleObservation(1, udp, "BallPlacement", "BallPlacement", half, null, api);
+        var sample = new RefereeLifecycleObservation(1, udp, "BallPlacement", "BallPlacement", api.Stage, null, api);
         var current = new GameControllerContinuationState("BallPlacement", "BallPlacement", half, null, [],
             "DIRECT", "YELLOW", 0, 0, 1, 2);
         var officialSends = 0;
@@ -104,6 +104,8 @@ public sealed class WindowsDevelopmentMatchTests
     [InlineData("new_team_after_dispatch", true)]
     [InlineData("half_changed_during_ownership_check", false)]
     [InlineData("penalty_next", false)]
+    [InlineData("official_before_penalty", true)]
+    [InlineData("shootout_placement", false)]
     public async Task StandardWindowsOutPlacementSendsOnlyOneBallToTheOfficialPosition(string scenario, bool expected)
     {
         const string half = "NORMAL_FIRST_HALF";
@@ -225,6 +227,15 @@ public sealed class WindowsDevelopmentMatchTests
             case "wrong_position": api = api with { PlacementX = 3 }; break;
             case "stale_gc": current = current with { PlacementY = 3 }; break;
             case "post_game_with_placement": udp = udp with { Stage = Referee.Types.Stage.PostGame }; break;
+            case "shootout_placement":
+                udp = udp with { Stage = Referee.Types.Stage.PenaltyShootout };
+                api = api with { Stage = "PENALTY_SHOOTOUT" };
+                current = current with { Stage = "PENALTY_SHOOTOUT" };
+                goto case "official_before_penalty";
+            case "official_before_penalty":
+                udp = udp with { NextCommand = Referee.Types.Command.PreparePenaltyYellow };
+                current = current with { NextCommand = "PENALTY" };
+                goto case "penalty_next";
             case "penalty_next": api = api with { NextCommand = "PENALTY" }; break;
         }
 
@@ -235,7 +246,7 @@ public sealed class WindowsDevelopmentMatchTests
         var sendStartedAtUtc = DateTimeOffset.Parse("2026-12-11T12:00:00.1234567+00:00");
         var sendReturnedAtUtc = DateTimeOffset.Parse("2026-12-11T12:00:00.2234567+00:00");
         var archiveEvidence = new WindowsMatchMcapArchiveEvidence();
-        var sample = new RefereeLifecycleObservation(1, udp, "BallPlacement", "BallPlacement", half, null, api);
+        var sample = new RefereeLifecycleObservation(1, udp, "BallPlacement", "BallPlacement", api.Stage, null, api);
         var latest = sample with { RequestSequence = 2, Udp = udp with { PacketTimestamp = 215 } };
         var verified = false;
         var placement = new WindowsOfficialOutPlacement(initial,
@@ -2109,7 +2120,7 @@ public sealed class WindowsDevelopmentMatchTests
             var api = new GameControllerMatchSnapshot(GameControllerCommandKind.BallPlacement,
                 GameControllerMatchPhase.BallPlacement, Stage: half, NextCommand: "DIRECT",
                 BlueTeamName: "TIGERs", YellowTeamName: "Crane");
-            var sample = new RefereeLifecycleObservation(1, udp, "BallPlacement", "BallPlacement", half, null, api);
+            var sample = new RefereeLifecycleObservation(1, udp, "BallPlacement", "BallPlacement", api.Stage, null, api);
             var placement = new WindowsOfficialOutPlacement(udp, _ => Verify(),
                 _ => throw new NotSupportedException("Rejected ownership must not reach the GC recheck."),
                 (_, _) => throw new NotSupportedException("Rejected ownership must not reach the UDP recheck."),
@@ -2461,6 +2472,33 @@ public sealed class WindowsDevelopmentMatchTests
 
         public Task SendContinueActionAsync(GameControllerContinueAction action, CancellationToken cancellationToken) =>
             inner.SendContinueActionAsync(action, cancellationToken);
+    }
+
+    [Theory]
+    [InlineData("gc", true)]
+    [InlineData("other", false)]
+    public async Task OfficialRecheckReplaysOnlySameMatchPostGame(string source, bool replays)
+    {
+        var initial = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 4, "Yellow",
+            Referee.Types.Stage.NormalSecondHalf, 100, BlueTeamName: "Blue", SourceIdentifier: "gc");
+        var terminal = initial with { Stage = Referee.Types.Stage.PostGame, PacketTimestamp = 101, SourceIdentifier = source };
+        const string output = """
+            {"matchState":{"stage":"POST_GAME","command":{"type":"STOP"},"gameState":{"type":"STOP"},
+                "teamState":{"BLUE":{"name":"Blue","goals":0},"YELLOW":{"name":"Yellow","goals":0}}}}
+            """;
+        var api = new GameControllerStateClient(GameControllerWebSocketControlClient.DefaultEndpoint,
+            (_, _) => Task.FromResult<WebSocket>(new RefereeDriverNetworkAdapterTests.RecordingWebSocket(output)));
+        var observations = new ComposeRefereeObservation(new DiagnosticRefereeSource(terminal,
+            terminal with { PacketTimestamp = 102 }), api, "Yellow");
+
+        var recheck = await observations.ReadPlacementRecheckAsync(initial, 4, CancellationToken.None);
+
+        Assert.Equal(replays, observations.HasPendingPostGame);
+        var next = await observations.WaitForNextAsync(4, CancellationToken.None);
+        if (replays)
+            Assert.Same(recheck, next);
+        else
+            Assert.Equal(102UL, next.Udp.PacketTimestamp);
     }
 
     private sealed class DiagnosticRefereeSource(params RefereeCommandSnapshot[] snapshots) : IRefereeCommandSource

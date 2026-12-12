@@ -461,20 +461,25 @@ public sealed class ComposeSimulationStackTests
                 await stopped.Task.WaitAsync(TimeSpan.FromSeconds(3));
             else
             {
-                await runner.RecoveryStateObserved.Task.WaitAsync(TimeSpan.FromSeconds(3));
-                await runner.SecondRunningObservation.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                if (failure == "exception")
+                {
+                    await runner.RequiredRecheckStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                    var helper = Assert.Single(stack.Services,
+                        service => service.ServiceName == ComposeSimulationStack.GoalDispatchService);
+                    var notifications = app.Services.GetRequiredService<ResourceNotificationService>();
+                    await notifications.PublishUpdateAsync(helper.Resource, snapshot => snapshot with
+                    {
+                        State = new ResourceStateSnapshot(KnownResourceStates.RuntimeUnhealthy, KnownResourceStateStyles.Error)
+                    });
+                    Assert.False(runner.MonitorAfterRecovery.Task.IsCompleted);
+                    Assert.False(stack.GoalDispatchRecoveryFailed);
+                    runner.AllowRequiredRecheck.TrySetResult();
+                }
+                await runner.MonitorAfterRecovery.Task.WaitAsync(TimeSpan.FromSeconds(3));
                 Assert.False(app.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.IsCancellationRequested);
                 var endpoint = Assert.Single(gameController.Annotations.OfType<EndpointAnnotation>());
                 Assert.Equal(useHostNetworking ? 8082 : 49173, endpoint.AllocatedEndpoint?.Port);
                 Assert.Equal(!useHostNetworking, runner.Calls.Any(call => call.Contains("port", StringComparer.Ordinal)));
-                if (failure is "helper" or "exception")
-                {
-                    var helper = Assert.Single(stack.Services,
-                        service => service.ServiceName == ComposeSimulationStack.GoalDispatchService);
-                    using var recoveryTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-                    await app.Services.GetRequiredService<ResourceNotificationService>()
-                        .WaitForResourceAsync(helper.Resource.Name, KnownResourceStates.RuntimeUnhealthy, recoveryTimeout.Token);
-                }
                 Assert.Equal(failure is "helper" or "exception", stack.GoalDispatchRecoveryFailed);
             }
         }
@@ -805,6 +810,16 @@ public sealed class ComposeSimulationStackTests
         public TaskCompletionSource HelperRecoveryStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public string RunningServices { get; set; } = "cm4-sim\nsimulator\ngame-controller\ncrane";
         private int runningObservations;
+        public TaskCompletionSource RequiredRecheckStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource AllowRequiredRecheck { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource MonitorAfterRecovery { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private async Task<ComposeCommandResult> CompleteRequiredRecheckAsync(CancellationToken token)
+        {
+            RequiredRecheckStarted.TrySetResult();
+            await AllowRequiredRecheck.Task.WaitAsync(token);
+            return new(0, RunningServices, "");
+        }
         public TaskCompletionSource SecondRunningObservation { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public string EngineId { get; set; } = "A";
         public string? FailFirstUpWith { get; set; }
@@ -815,8 +830,6 @@ public sealed class ComposeSimulationStackTests
         public string? OwnerContainerId { get; set; } = new('a', 64);
         /// <summary>follower 再作成の完了を試験側へ通知します。</summary>
         public TaskCompletionSource<bool> FollowersRecreated { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        /// <summary>復旧状態の観測を試験側へ通知します。</summary>
-        public TaskCompletionSource<bool> RecoveryStateObserved { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         /// <summary>owner が利用不能になったことを試験側へ通知します。</summary>
         public TaskCompletionSource<bool> OwnerUnavailableObserved { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -873,9 +886,12 @@ public sealed class ComposeSimulationStackTests
             {
                 if (failMonitor)
                     return Task.FromResult(new ComposeCommandResult(17, "", "simulated monitor failure"));
-                if (FollowersRecreated.Task.IsCompleted)
-                    RecoveryStateObserved.TrySetResult(true);
-                if (++runningObservations >= 2)
+                runningObservations++;
+                if (FollowersRecreated.Task.IsCompleted && runningObservations == (RecoveryFailure == "exception" ? 3 : 2))
+                    MonitorAfterRecovery.TrySetResult();
+                if (RecoveryFailure == "exception" && HelperRecoveryStarted.Task.IsCompleted && runningObservations == 2)
+                    return CompleteRequiredRecheckAsync(cancellationToken);
+                if (runningObservations >= 2)
                     SecondRunningObservation.TrySetResult();
                 return Task.FromResult(new ComposeCommandResult(0, RunningServices, ""));
             }

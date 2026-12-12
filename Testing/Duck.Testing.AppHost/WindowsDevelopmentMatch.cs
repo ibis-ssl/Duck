@@ -214,7 +214,7 @@ internal sealed class WindowsDevelopmentMatch(
             var officialOutPlacement = officialPlacementEnabled && stack.WindowsMatchEngineId is not null
                 ? new WindowsOfficialOutPlacement(initial.Udp,
                     token => VerifyOfficialPlacementTargetAsync(stack, runner, imageEvidence, token),
-                    token => gcState.ReadContinuationStateAsync(token), observation.WaitForNextAsync,
+                    token => gcState.ReadContinuationStateAsync(token), (sequence, token) => observation.ReadPlacementRecheckAsync(initial.Udp, sequence, token),
                     SendOfficialPlacementAsync, stack.RunId, logger, mcapArchiveEvidence)
                 : null;
             if (officialOutPlacement is not null)
@@ -229,7 +229,8 @@ internal sealed class WindowsDevelopmentMatch(
                         logger.LogInformation("WINDOWS_MATCH_CLOCK_VERIFIED run={RunId} counter={Counter} packet_us={Packet}",
                             stack.RunId, sample.Udp.CommandCounter, sample.Udp.PacketTimestamp);
                     }
-                    await ObserveMatchPlacementsAsync(sample, officialOutPlacement, goalCenterEnabled, ObserveGoalAsync, token);
+                    await ObserveMatchPlacementsAsync(sample, officialOutPlacement, goalCenterEnabled, ObserveGoalAsync, token, () => observation.HasPendingPostGame);
+                    if (observation.HasPendingPostGame) return;
                     await udp.PrepareSecondHalfAsync(sample.Udp, token);
                 }, diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = stack.RunId }), matchDeadline);
 
@@ -731,11 +732,12 @@ internal sealed class WindowsDevelopmentMatch(
 
     internal static async Task ObserveMatchPlacementsAsync(RefereeLifecycleObservation sample,
         WindowsOfficialOutPlacement? officialPlacement, bool goalCenterEnabled,
-        Func<RefereeLifecycleObservation, CancellationToken, Task> observeGoal, CancellationToken token)
+        Func<RefereeLifecycleObservation, CancellationToken, Task> observeGoal, CancellationToken token,
+        Func<bool>? hasPendingPostGame = null)
     {
         if (officialPlacement is not null)
             await officialPlacement.ObserveAsync(sample, token);
-        if (goalCenterEnabled)
+        if (goalCenterEnabled && hasPendingPostGame?.Invoke() != true)
             await observeGoal(sample, token);
     }
 
@@ -1930,10 +1932,25 @@ internal sealed class ComposeRefereeObservation(
 
     private RefereeLifecycleObservation? pending;
 
+    internal bool HasPendingPostGame => pending?.Udp.Stage == Referee.Types.Stage.PostGame;
+
     internal async Task<RefereeLifecycleObservation> PeekNextAsync(long previousRequestSequence, CancellationToken token)
     {
         if (pending is { } cached && cached.RequestSequence > previousRequestSequence) return cached;
         return pending = await ReadNextAsync(previousRequestSequence, token);
+    }
+
+    internal async Task<RefereeLifecycleObservation> ReadPlacementRecheckAsync(
+        RefereeCommandSnapshot initial, long previousRequestSequence, CancellationToken token)
+    {
+        var sample = await WaitForNextAsync(previousRequestSequence, token);
+        if (sample.Udp.Stage == Referee.Types.Stage.PostGame &&
+            sample.Udp.SourceIdentifier == initial.SourceIdentifier &&
+            sample.Udp.BlueTeamName == initial.BlueTeamName && sample.Udp.YellowTeamName == initial.YellowTeamName &&
+            sample.ApiSnapshot is { } state &&
+            state.BlueTeamName == initial.BlueTeamName && state.YellowTeamName == initial.YellowTeamName)
+            pending = sample;
+        return sample;
     }
 
     public Task<RefereeLifecycleObservation> WaitForNextAsync(long previousRequestSequence, CancellationToken token)
