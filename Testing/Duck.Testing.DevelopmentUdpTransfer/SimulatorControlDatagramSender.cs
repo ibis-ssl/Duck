@@ -17,6 +17,20 @@ public sealed record SimulatorControlSendEvidence(
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? DockerStandardError { get; init; }
+
+    // Helper-local elapsed values only: the Windows host and Linux container clocks
+    // are not compared. These fields explain the bounded goal-center dispatch path.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? GoalCenterPermissionWaitMilliseconds { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? GoalCenterParentBudgetMilliseconds { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? GoalCenterEffectiveBudgetMilliseconds { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? GoalCenterRefereeWaitMilliseconds { get; init; }
 }
 
 /// <summary>Captures timestamps at the actual Simulator UDP send call.</summary>

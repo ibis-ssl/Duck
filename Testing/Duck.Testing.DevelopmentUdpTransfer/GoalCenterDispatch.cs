@@ -40,8 +40,19 @@ internal sealed record GoalCenterDispatch(
             !int.TryParse(frame.AsSpan(0, 8), NumberStyles.None, CultureInfo.InvariantCulture, out var ticks))
             return NoSend("goal_center_permission_missing");
 
-        return await RunAsync(receive, tryReceiveQueued, send, clock, cancellationToken,
-            started, TimeSpan.FromTicks(ticks));
+        var permissionReceived = clock.GetTimestamp();
+        var parentBudget = TimeSpan.FromTicks(ticks);
+        var helperRemaining = MaximumBudget - clock.GetElapsedTime(started, permissionReceived);
+        var effectiveBudget = parentBudget < helperRemaining ? parentBudget : helperRemaining;
+        var evidence = await RunAsync(receive, tryReceiveQueued, send, clock, cancellationToken,
+            permissionReceived, effectiveBudget);
+        return evidence with
+        {
+            GoalCenterPermissionWaitMilliseconds = clock.GetElapsedTime(started, permissionReceived).TotalMilliseconds,
+            GoalCenterParentBudgetMilliseconds = parentBudget.TotalMilliseconds,
+            GoalCenterEffectiveBudgetMilliseconds = Math.Max(0, effectiveBudget.TotalMilliseconds),
+            GoalCenterRefereeWaitMilliseconds = clock.GetElapsedTime(permissionReceived).TotalMilliseconds,
+        };
     }
 
     internal async Task<SimulatorControlSendEvidence> RunAsync(

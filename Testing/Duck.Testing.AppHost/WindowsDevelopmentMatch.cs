@@ -258,6 +258,8 @@ internal sealed class WindowsDevelopmentMatch(
                     goalObservation.TryBeginCenterAttempt(goal))
                 {
                     var phase = "ownership";
+                    var permissionWriteStarted = false;
+                    long? helperStartedAt = null;
                     var ownershipStarted = TimeProvider.System.GetTimestamp();
                     double OwnershipMs() => TimeProvider.System.GetElapsedTime(ownershipStarted).TotalMilliseconds;
                     try
@@ -290,21 +292,38 @@ internal sealed class WindowsDevelopmentMatch(
                             var result = await runner.RunAsync(stack.DockerExecutable,
                                 ["--context", stack.DockerContextName!, .. target.CreateArguments(guard, datagram)],
                                 refresh.Token, () => EnsurePlacementDispatchWindow(deadline, refresh.Token, matchDeadline),
-                                started: null, (output, input, ct) => PermitGoalCenterAsync(output, input, deadline,
+                                started: () =>
+                                {
+                                    helperStartedAt = TimeProvider.System.GetTimestamp();
+                                    goalTrace.Report(goal, "dispatch", "helper_started", force: true);
+                                }, (output, input, ct) => PermitGoalCenterAsync(output, input, deadline,
                                     matchDeadline, ct, () =>
                                     {
+                                        permissionWriteStarted = true;
                                         goalObservation.RecordSend(new("local_send_not_confirmed", null, null, null, null));
-                                        goalTrace.Report(goal, phase, "started", force: true);
-                                    }));
+                                        goalTrace.Report(goal, "permission", "write_started", force: true);
+                                    }, helperStartedAt ?? TimeProvider.System.GetTimestamp(),
+                                    (reason, elapsedMs, budgetMs) => goalTrace.Report(goal, "dispatch", reason,
+                                        elapsedMs: elapsedMs, budgetMs: budgetMs, force: true)));
                             var send = ResolveGoalCenterSendResult(result, datagram.Length);
-                            goalObservation.RecordSend(send.Result == "goal_center_deadline_expired"
-                                ? null : send with { DockerStandardError = null });
+                            goalObservation.RecordSend(send with { DockerStandardError = null });
+                            goalTrace.Report(goal, "dispatch", "result_received",
+                                elapsedMs: helperStartedAt is { } startedAt
+                                    ? TimeProvider.System.GetElapsedTime(startedAt).TotalMilliseconds : null,
+                                force: true);
                             goalTrace.Report(goal, phase, send.Result, force: true);
                         }
                     }
                     catch (OperationCanceledException) when (!token.IsCancellationRequested)
                     {
-                        goalTrace.Report(goal, phase, "timeout", elapsedMs: phase == "ownership" ? OwnershipMs() : null, force: true);
+                        if (phase == "send" && !permissionWriteStarted)
+                        {
+                            goalObservation.RecordSend(new("goal_center_permission_missing", null, null, null, null));
+                            goalTrace.Report(goal, "permission", "not_issued", force: true);
+                        }
+                        goalTrace.Report(goal, phase, "timeout", elapsedMs: phase == "ownership" ? OwnershipMs() :
+                            phase == "send" && helperStartedAt is { } dispatchStartedAt
+                                ? TimeProvider.System.GetElapsedTime(dispatchStartedAt).TotalMilliseconds : null, force: true);
                     }
                     catch (Exception exception) when (exception is InvalidOperationException or IOException or JsonException or TimeoutException)
                     {
@@ -314,7 +333,14 @@ internal sealed class WindowsDevelopmentMatch(
                             GoalDispatchGenerationUnavailableException => "goal_helper_generation_unavailable",
                             _ => "operation_failed",
                         };
-                        goalTrace.Report(goal, phase, reason, elapsedMs: phase == "ownership" ? OwnershipMs() : null,
+                        if (phase == "send" && !permissionWriteStarted)
+                        {
+                            goalObservation.RecordSend(new("goal_center_permission_missing", null, null, null, null));
+                            goalTrace.Report(goal, "permission", "not_issued", force: true);
+                        }
+                        goalTrace.Report(goal, phase, reason, elapsedMs: phase == "ownership" ? OwnershipMs() :
+                            phase == "send" && helperStartedAt is { } dispatchStartedAt
+                                ? TimeProvider.System.GetElapsedTime(dispatchStartedAt).TotalMilliseconds : null,
                             force: phase == "send" || exception is TimeoutException);
                     }
                 }
@@ -906,11 +932,13 @@ internal sealed class WindowsDevelopmentMatch(
 
     internal static async Task PermitGoalCenterAsync(TextReader output, TextWriter input,
         RefereeMatchDeadline deadline, RefereeMatchDeadline? matchDeadline, CancellationToken token,
-        Action permissionStarted)
+        Action permissionStarted, long processStartedAt,
+        Action<string, double?, double?>? reportTiming = null)
     {
         if (await output.ReadLineAsync(token) != GoalCenterDispatch.Ready)
             throw new IOException("Goal-center transfer did not become ready.");
 
+        var readyObservedAt = TimeProvider.System.GetTimestamp();
         EnsurePlacementDispatchWindow(deadline, token, matchDeadline);
         var remaining = deadline.Remaining;
         if (matchDeadline?.Remaining is { } matchRemaining && matchRemaining < remaining)
@@ -918,12 +946,17 @@ internal sealed class WindowsDevelopmentMatch(
         if (remaining <= TimeSpan.Zero)
             throw new TimeoutException("The goal placement dispatch deadline expired before permission.");
 
+        reportTiming?.Invoke("ready_observed", TimeProvider.System.GetElapsedTime(processStartedAt, readyObservedAt).TotalMilliseconds, null);
+        reportTiming?.Invoke("permission_budget", null, remaining.TotalMilliseconds);
+
         var frame = remaining.Ticks.ToString("D8", System.Globalization.CultureInfo.InvariantCulture) + "\n";
         token.ThrowIfCancellationRequested();
         // From the first write, a broken pipe or a lost result cannot establish no send.
         permissionStarted();
         await input.WriteAsync(frame.AsMemory(), token);
         await input.FlushAsync(token);
+        reportTiming?.Invoke("permission_written", TimeProvider.System.GetElapsedTime(processStartedAt).TotalMilliseconds,
+            remaining.TotalMilliseconds);
     }
 
     internal static SimulatorControlSendEvidence ResolveGoalCenterSendResult(
@@ -935,7 +968,7 @@ internal sealed class WindowsDevelopmentMatch(
             {
                 var evidence = JsonSerializer.Deserialize<SimulatorControlSendEvidence>(result.StandardOutput, JsonOptions);
                 if (IsValidSimulatorControlSendEvidence(evidence, expectedPayloadBytes) ||
-                    evidence is { Result: "goal_center_referee_changed" or "goal_center_deadline_expired",
+                    evidence is { Result: "goal_center_referee_changed" or "goal_center_deadline_expired" or "goal_center_permission_missing",
                         SendStartedAtUtc: null, SendReturnedAtUtc: null, SentBytes: null, ErrorType: null })
                     return evidence!;
             }
