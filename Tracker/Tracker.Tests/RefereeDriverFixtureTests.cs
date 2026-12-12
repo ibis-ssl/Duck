@@ -495,10 +495,10 @@ public sealed class RefereeDriverFixtureTests
         var initial = new RefereeCommandSnapshot(
             Referee.Types.Command.NormalStart, 10, Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 100);
         var postGame = Observation(1, Referee.Types.Command.Stop, 11, Referee.Types.Stage.PostGame, 101,
-            "Stop", "Stop", "POST_GAME", null);
+            "Stop", "Stop", "POST_GAME", null) with { MatchedAtTimestamp = observedAt };
         var time = new MatchDeadlineClock { Timestamp = 299_000 };
         var deadline = new RefereeMatchDeadline(time, 0, TimeSpan.FromMinutes(5));
-        var observations = new DeadlineObservationSource(postGame, () => time.Timestamp = observedAt);
+        var observations = new DeadlineObservationSource(postGame, () => time.Timestamp = 300_002);
         var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), new LifecycleControlClient(), observations);
 
         var result = await fixture.ContinueMatchUntilPostGameAsync(
@@ -508,6 +508,40 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal(expected ? Referee.Types.Stage.PostGame : initial.Stage, result.LastSnapshot.Stage);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TimelyPostGameStillHonorsCancellationAndPendingStop(bool cancelExternally)
+    {
+        var initial = new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 10,
+            Stage: Referee.Types.Stage.NormalSecondHalf, PacketTimestamp: 100);
+        var running = Observation(1, Referee.Types.Command.NormalStart, 10,
+            Referee.Types.Stage.NormalSecondHalf, 101, "NormalStart", "Running",
+            "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(-1));
+        var postGame = Observation(2, Referee.Types.Command.Halt, 11, Referee.Types.Stage.PostGame, 102,
+            "Halt", "Halt", "POST_GAME", null) with { MatchedAtTimestamp = 299_999 };
+        using var external = new CancellationTokenSource();
+        var clock = new MatchDeadlineClock { Timestamp = 299_000 };
+        var deadline = new RefereeMatchDeadline(clock, 0, TimeSpan.FromMinutes(5));
+        var observations = new DeadlineObservationSource(postGame, () =>
+        {
+            clock.Timestamp = 300_001;
+            if (cancelExternally) external.Cancel();
+        }, running);
+        var control = new LifecycleControlClient(
+            ContinueState("NormalStart", "Running", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(-1), "STOP_GAME"));
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control, observations);
+
+        Task Continue() => fixture.ContinueMatchUntilPostGameAsync(initial, TimeSpan.FromMinutes(5),
+            external.Token, null, null, deadline);
+        if (cancelExternally)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(Continue);
+        else
+            Assert.Contains("did not produce its required fresh state",
+                (await Assert.ThrowsAsync<InvalidOperationException>(Continue)).Message);
+        Assert.Equal([GameControllerContinueAction.StopGame], control.Actions);
+    }
+
     private sealed class MatchDeadlineClock : TimeProvider
     {
         internal long Timestamp { get; set; }
@@ -515,11 +549,13 @@ public sealed class RefereeDriverFixtureTests
         public override long GetTimestamp() => Timestamp;
     }
 
-    private sealed class DeadlineObservationSource(RefereeLifecycleObservation sample, Action onRead)
+    private sealed class DeadlineObservationSource(RefereeLifecycleObservation sample, Action onRead,
+        RefereeLifecycleObservation? first = null)
         : IRefereeLifecycleObservationSource
     {
         public Task<RefereeLifecycleObservation> WaitForNextAsync(long sequence, CancellationToken cancellationToken)
         {
+            if (sequence == 0 && first is not null) return Task.FromResult(first);
             onRead();
             return Task.FromResult(sample);
         }

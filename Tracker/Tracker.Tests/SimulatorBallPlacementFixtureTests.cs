@@ -664,6 +664,8 @@ public sealed class SimulatorBallPlacementFixtureTests
     [Theory]
     [InlineData("neutral", true)]
     [InlineData("assigned_team", false)]
+    [InlineData("penalty_next", false)]
+    [InlineData("kickoff_next", false)]
     [InlineData("different_udp_next", false)]
     public async Task OfficialPlacementSupportsOnlyMatchedGcSelectedNeutralRestart(string scenario, bool eligible)
     {
@@ -671,9 +673,17 @@ public sealed class SimulatorBallPlacementFixtureTests
             "simulator", "Running", "Healthy", "simulator", new string('a', 64), "run-a");
         var readiness = new CurrentSimulatorReadinessProbe(new(DateTimeOffset.UtcNow, [identity]));
         var sender = new RecordingSimulatorControlClient();
+        var apiNextCommand = scenario switch
+        {
+            "penalty_next" => (Name: "PENALTY", Team: "BLUE", Udp: Referee.Types.Command.PreparePenaltyBlue),
+            "kickoff_next" => (Name: "KICKOFF", Team: "BLUE", Udp: Referee.Types.Command.PrepareKickoffBlue),
+            "different_udp_next" => (Name: "FORCE_START", Team: "UNKNOWN", Udp: Referee.Types.Command.DirectFreeBlue),
+            _ => (Name: "FORCE_START", Team: scenario == "assigned_team" ? "BLUE" : "UNKNOWN",
+                Udp: Referee.Types.Command.ForceStart),
+        };
         var placementControl = new GameControllerContinuationState(
             "BallPlacement", "BallPlacement", "NORMAL_SECOND_HALF", null, [],
-            "FORCE_START", "UNKNOWN", 0, 0, -1.5f, 2.5f);
+            apiNextCommand.Name, apiNextCommand.Team, 0, 0, -1.5f, 2.5f);
         var runningControl = new GameControllerContinuationState(
             "ForceStart", "Running", "NORMAL_SECOND_HALF", null, [], null, null, 0, 0);
         var fixture = new SimulatorBallPlacementFixture(
@@ -682,11 +692,11 @@ public sealed class SimulatorBallPlacementFixtureTests
             new(Referee.Types.Command.NormalStart, 3, Stage: Referee.Types.Stage.NormalSecondHalf));
         var udp = new RefereeCommandSnapshot(Referee.Types.Command.BallPlacementBlue, 4,
             Stage: Referee.Types.Stage.NormalSecondHalf, PacketTimestamp: 4000,
-            NextCommand: scenario == "different_udp_next" ? Referee.Types.Command.DirectFreeBlue : Referee.Types.Command.ForceStart,
+            NextCommand: apiNextCommand.Udp,
             DesignatedPositionX: -1500, DesignatedPositionY: 2500);
         var api = new GameControllerMatchSnapshot(GameControllerCommandKind.BallPlacement,
-            GameControllerMatchPhase.BallPlacement, "NORMAL_SECOND_HALF", NextCommand: "FORCE_START",
-            NextCommandForTeam: scenario == "assigned_team" ? "BLUE" : "UNKNOWN", BlueScore: 0, YellowScore: 0,
+            GameControllerMatchPhase.BallPlacement, "NORMAL_SECOND_HALF", NextCommand: apiNextCommand.Name,
+            NextCommandForTeam: apiNextCommand.Team, BlueScore: 0, YellowScore: 0,
             PlacementX: -1.5f, PlacementY: 2.5f, CommandForTeam: "BLUE", PhaseForTeam: "BLUE");
         await fixture.ObserveAsync(new(10, udp, "BallPlacement", "BallPlacement", "NORMAL_SECOND_HALF", null, api),
             CancellationToken.None);

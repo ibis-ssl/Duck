@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
@@ -18,29 +19,72 @@ namespace Tracker.Tests;
 public sealed class WindowsDevelopmentMatchTests
 {
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task MatchPlacementConfigurationGatesBothDispatchPaths(bool goal, bool official)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Testing:WindowsMatch:GoalCenterPlacement"] = goal.ToString(),
+            ["Testing:WindowsMatch:OfficialBallPlacement"] = official.ToString(),
+        }).Build();
+        var modes = WindowsDevelopmentMatch.ReadPlacementSettings(configuration, true);
+        var udp = new RefereeCommandSnapshot(Referee.Types.Command.BallPlacementYellow, 3,
+            "Crane", Referee.Types.Stage.NormalFirstHalf, 200, BlueTeamName: "TIGERs", SourceIdentifier: "gc",
+            NextCommand: Referee.Types.Command.DirectFreeYellow, DesignatedPositionX: 1000, DesignatedPositionY: 2000) { OfficialPlacementEventId = "out-1" };
+        const string half = "NORMAL_FIRST_HALF";
+        var api = new GameControllerMatchSnapshot(GameControllerCommandKind.BallPlacement, GameControllerMatchPhase.BallPlacement,
+            Stage: half, NextCommand: "DIRECT", NextCommandForTeam: "YELLOW", BlueScore: 0, YellowScore: 0,
+            PlacementX: 1, PlacementY: 2, CommandForTeam: "YELLOW", PhaseForTeam: "YELLOW",
+            BlueTeamName: "TIGERs", YellowTeamName: "Crane");
+        var sample = new RefereeLifecycleObservation(1, udp, "BallPlacement", "BallPlacement", api.Stage, null, api);
+        var current = new GameControllerContinuationState("BallPlacement", "BallPlacement", half, null, [],
+            "DIRECT", "YELLOW", 0, 0, 1, 2);
+        var officialSends = 0;
+        var goalDispatchCalls = 0;
+        var placement = new WindowsOfficialOutPlacement(udp, _ => Task.FromResult("transfer"),
+            _ => Task.FromResult<GameControllerContinuationState?>(current),
+            (_, _) => Task.FromResult(sample with { RequestSequence = 2, Udp = udp with { PacketTimestamp = 201 } }),
+            (_, bytes, _) =>
+            {
+                officialSends++;
+                return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed", null, null, bytes.Length, null));
+            }, "run-test", new RecordingLogger<WindowsOfficialOutPlacement>(), new WindowsMatchMcapArchiveEvidence());
+        await WindowsDevelopmentMatch.ObserveMatchPlacementsAsync(sample, modes.Official ? placement : null,
+            modes.Goal, (_, _) => { Assert.Equal(official ? 1 : 0, officialSends); goalDispatchCalls++; return Task.CompletedTask; }, CancellationToken.None);
+        Assert.Equal(official ? 1 : 0, officialSends);
+        Assert.Equal(goal ? 1 : 0, goalDispatchCalls);
+    }
+
+    [Theory]
     [InlineData("official", true)]
+    [InlineData("goal_center_disabled_without_vision", true)]
     [InlineData("goal_line_corner", true)]
     [InlineData("goal_line_goal_kick", true)]
     [InlineData("goal_line_other_assigned_team", true)]
     [InlineData("goal_line_team_mismatch", false)]
-    [InlineData("goal_line_scored_goal", false)]
-    [InlineData("goal_line_type_mismatch", false)]
-    [InlineData("goal_line_old_episode", false)]
+    [InlineData("goal_line_scored_goal", true)]
+    [InlineData("goal_line_type_mismatch", true)]
+    [InlineData("goal_line_old_episode", true)]
     [InlineData("goal_line_penalty", false)]
     [InlineData("goal_line_other_match", false)]
     [InlineData("goal_line_wrong_restart_team", false)]
-    [InlineData("goal_line_missing_location", false)]
+    [InlineData("goal_line_missing_location", true)]
     [InlineData("goal_line_position_mismatch", false)]
+    [InlineData("keeper_held_ball", true)]
+    [InlineData("placement_failed_handoff", true)]
     [InlineData("same_episode_new_udp", true)]
-    [InlineData("mismatched_touch_line_type", false)]
+    [InlineData("mismatched_touch_line_type", true)]
     [InlineData("double_touch", true)]
     [InlineData("double_touch_send_failure", true)]
     [InlineData("double_touch_docker_exec_failure", true)]
     [InlineData("double_touch_wrong_position", false)]
     [InlineData("interference_appended", true)]
     [InlineData("too_fast_in_stop_appended", true)]
-    [InlineData("earlier_episode_with_too_fast_in_stop", false)]
-    [InlineData("earlier_episode_with_interference", false)]
+    [InlineData("earlier_episode_with_too_fast_in_stop", true)]
+    [InlineData("earlier_episode_with_interference", true)]
     [InlineData("no_touch_line_event", false)]
     [InlineData("wrong_source", false)]
     [InlineData("wrong_teams", false)]
@@ -50,7 +94,18 @@ public sealed class WindowsDevelopmentMatchTests
     [InlineData("resumed_before_final_observation", false)]
     [InlineData("new_episode_during_ownership_check", false)]
     [InlineData("no_new_udp_packet", false)]
+    [InlineData("post_game_with_placement", false)]
+    [InlineData("same_counter_target_changed", false)]
+    [InlineData("same_counter_team_changed", false)]
+    [InlineData("source_changed_in_recheck", false)]
+    [InlineData("stop_in_recheck", false)]
+    [InlineData("post_game_in_recheck", false)]
+    [InlineData("new_target_after_dispatch", true)]
+    [InlineData("new_team_after_dispatch", true)]
+    [InlineData("half_changed_during_ownership_check", false)]
     [InlineData("penalty_next", false)]
+    [InlineData("official_before_penalty", true)]
+    [InlineData("shootout_placement", false)]
     public async Task StandardWindowsOutPlacementSendsOnlyOneBallToTheOfficialPosition(string scenario, bool expected)
     {
         const string half = "NORMAL_FIRST_HALF";
@@ -71,7 +126,8 @@ public sealed class WindowsDevelopmentMatchTests
         if (scenario is "interference_appended" or "earlier_episode_with_interference" or
             "too_fast_in_stop_appended" or "earlier_episode_with_too_fast_in_stop" or "mismatched_touch_line_type")
         {
-            var referee = new Referee { Command = udp.Command, NextCommand = udp.NextCommand!.Value };
+            var referee = new Referee { Command = udp.Command, CommandCounter = udp.CommandCounter,
+                NextCommand = udp.NextCommand!.Value, DesignatedPosition = new() { X = 1000, Y = 2000 } };
             var touchLine = new GameEvent { Id = "out-1", BallLeftFieldTouchLine = new() { ByTeam = Team.Blue } };
             if (scenario == "mismatched_touch_line_type")
                 touchLine.Type = GameEvent.Types.Type.PlacementFailed;
@@ -87,7 +143,8 @@ public sealed class WindowsDevelopmentMatchTests
         }
         if (scenario.StartsWith("double_touch", StringComparison.Ordinal))
         {
-            var referee = new Referee { Command = udp.Command, NextCommand = udp.NextCommand!.Value };
+            var referee = new Referee { Command = udp.Command, CommandCounter = udp.CommandCounter,
+                NextCommand = udp.NextCommand!.Value, DesignatedPosition = new() { X = 1000, Y = 2000 } };
             referee.GameEvents.Add(new GameEvent
             {
                 Id = "double-1",
@@ -102,6 +159,8 @@ public sealed class WindowsDevelopmentMatchTests
             var referee = new Referee
             {
                 Command = udp.Command,
+                CommandCounter = udp.CommandCounter,
+                DesignatedPosition = new() { X = 5800, Y = 4300 },
                 NextCommand = scenario switch
                 {
                     "goal_line_penalty" => Referee.Types.Command.PreparePenaltyYellow,
@@ -139,6 +198,26 @@ public sealed class WindowsDevelopmentMatchTests
             api = api with { PlacementX = officialX, PlacementY = 4.3f, CommandForTeam = assignedTeam, PhaseForTeam = assignedTeam };
             current = current with { PlacementX = officialX, PlacementY = scenario == "goal_line_position_mismatch" ? 3 : 4.3f };
         }
+        if (scenario is "keeper_held_ball" or "placement_failed_handoff")
+        {
+            var placementCommand = scenario == "keeper_held_ball"
+                ? Referee.Types.Command.BallPlacementBlue : Referee.Types.Command.BallPlacementYellow;
+            var assignedTeam = scenario == "keeper_held_ball" ? "BLUE" : "YELLOW";
+            var referee = new Referee
+            {
+                Command = placementCommand, CommandCounter = udp.CommandCounter,
+                NextCommand = Referee.Types.Command.DirectFreeBlue,
+                DesignatedPosition = new() { X = 1000, Y = 2000 },
+            };
+            referee.GameEvents.Add(new GameEvent { KeeperHeldBall = new() { ByTeam = Team.Yellow } });
+            referee.GameEvents.Add(new GameEvent { MultipleFouls = new() { ByTeam = Team.Yellow } });
+            if (scenario == "placement_failed_handoff")
+                referee.GameEvents.Add(new GameEvent { PlacementFailed = new() { ByTeam = Team.Blue } });
+            udp = udp with { Command = placementCommand, NextCommand = referee.NextCommand,
+                OfficialPlacementEventId = UdpRefereeCommandSource.GetOfficialPlacementEventId(referee) };
+            api = api with { CommandForTeam = assignedTeam, PhaseForTeam = assignedTeam, NextCommandForTeam = "BLUE" };
+            current = current with { NextCommandForTeam = "BLUE" };
+        }
         switch (scenario)
         {
             case "no_touch_line_event": udp = udp with { OfficialPlacementEventId = null }; break;
@@ -147,6 +226,16 @@ public sealed class WindowsDevelopmentMatchTests
             case "double_touch_wrong_position":
             case "wrong_position": api = api with { PlacementX = 3 }; break;
             case "stale_gc": current = current with { PlacementY = 3 }; break;
+            case "post_game_with_placement": udp = udp with { Stage = Referee.Types.Stage.PostGame }; break;
+            case "shootout_placement":
+                udp = udp with { Stage = Referee.Types.Stage.PenaltyShootout };
+                api = api with { Stage = "PENALTY_SHOOTOUT" };
+                current = current with { Stage = "PENALTY_SHOOTOUT" };
+                goto case "official_before_penalty";
+            case "official_before_penalty":
+                udp = udp with { NextCommand = Referee.Types.Command.PreparePenaltyYellow };
+                current = current with { NextCommand = "PENALTY" };
+                goto case "penalty_next";
             case "penalty_next": api = api with { NextCommand = "PENALTY" }; break;
         }
 
@@ -157,7 +246,7 @@ public sealed class WindowsDevelopmentMatchTests
         var sendStartedAtUtc = DateTimeOffset.Parse("2026-12-11T12:00:00.1234567+00:00");
         var sendReturnedAtUtc = DateTimeOffset.Parse("2026-12-11T12:00:00.2234567+00:00");
         var archiveEvidence = new WindowsMatchMcapArchiveEvidence();
-        var sample = new RefereeLifecycleObservation(1, udp, "BallPlacement", "BallPlacement", half, null, api);
+        var sample = new RefereeLifecycleObservation(1, udp, "BallPlacement", "BallPlacement", api.Stage, null, api);
         var latest = sample with { RequestSequence = 2, Udp = udp with { PacketTimestamp = 215 } };
         var verified = false;
         var placement = new WindowsOfficialOutPlacement(initial,
@@ -171,6 +260,18 @@ public sealed class WindowsDevelopmentMatchTests
                 }
                 if (scenario == "new_episode_during_ownership_check")
                     latest = latest with { Udp = latest.Udp with { OfficialPlacementEventId = "out-2", CommandCounter = 4 } };
+                if (scenario == "same_counter_target_changed")
+                    latest = latest with { Udp = latest.Udp with { DesignatedPositionX = 1200 } };
+                if (scenario == "same_counter_team_changed")
+                    latest = latest with { Udp = latest.Udp with { Command = Referee.Types.Command.BallPlacementBlue } };
+                if (scenario == "source_changed_in_recheck")
+                    latest = latest with { Udp = latest.Udp with { SourceIdentifier = "other-gc" } };
+                if (scenario == "stop_in_recheck")
+                    latest = latest with { Udp = latest.Udp with { Command = Referee.Types.Command.Stop } };
+                if (scenario == "post_game_in_recheck")
+                    latest = latest with { Udp = latest.Udp with { Stage = Referee.Types.Stage.PostGame } };
+                if (scenario == "half_changed_during_ownership_check")
+                    latest = latest with { Udp = latest.Udp with { Stage = Referee.Types.Stage.NormalSecondHalf } };
                 if (scenario == "no_new_udp_packet")
                     latest = latest with { Udp = latest.Udp with { PacketTimestamp = udp.PacketTimestamp } };
                 return Task.FromResult("owned-transfer");
@@ -200,12 +301,63 @@ public sealed class WindowsDevelopmentMatchTests
                 return Task.FromResult(new SimulatorControlSendEvidence(
                     "local_send_completed", sendStartedAtUtc, sendReturnedAtUtc, payload.Length, null));
             }, "run-test", logger, archiveEvidence);
-        if (sendFails)
+        if (scenario == "goal_center_disabled_without_vision")
+        {
+            var requests = 0;
+            var unavailableVision = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Task ObserveGoal(RefereeLifecycleObservation _, CancellationToken __)
+            {
+                requests++;
+                return unavailableVision.Task;
+            }
+
+            var scoredStop = sample with
+            {
+                RequestSequence = 0,
+                Udp = sample.Udp with { Command = Referee.Types.Command.Stop, YellowScore = 1, PacketTimestamp = 205 },
+            };
+            var stop = WindowsDevelopmentMatch.ObserveMatchPlacementsAsync(scoredStop, placement, false,
+                ObserveGoal, CancellationToken.None);
+            Assert.True(stop.IsCompletedSuccessfully);
+            var official = WindowsDevelopmentMatch.ObserveMatchPlacementsAsync(sample, placement, false,
+                ObserveGoal, CancellationToken.None);
+            await official.WaitAsync(TimeSpan.FromSeconds(1));
+            Assert.Equal(0, requests);
+        }
+        else if (sendFails)
             await Assert.ThrowsAsync<SocketException>(() => placement.ObserveAsync(sample, CancellationToken.None));
         else if (dockerExecFails)
             await Assert.ThrowsAsync<InvalidOperationException>(() => placement.ObserveAsync(sample, CancellationToken.None));
         else
             await placement.ObserveAsync(sample, CancellationToken.None);
+        if (scenario is "stop_in_recheck" or "post_game_in_recheck" or "source_changed_in_recheck")
+        {
+            await placement.ObserveAsync(sample with { RequestSequence = 3 }, CancellationToken.None);
+            Assert.Empty(sent);
+        }
+        if (scenario is "new_target_after_dispatch" or "new_team_after_dispatch")
+        {
+            var revised = udp with { PacketTimestamp = 220 };
+            if (scenario == "new_target_after_dispatch")
+            {
+                revised = revised with { DesignatedPositionX = 1500 };
+                api = api with { PlacementX = 1.5f };
+                current = current with { PlacementX = 1.5f };
+            }
+            else
+            {
+                revised = revised with { Command = Referee.Types.Command.BallPlacementBlue, OfficialPlacementEventId = "3:BallPlacementBlue" };
+                api = api with { CommandForTeam = "BLUE", PhaseForTeam = "BLUE" };
+            }
+            var revisedSample = sample with { RequestSequence = 3, Udp = revised, ApiSnapshot = api };
+            latest = revisedSample with { RequestSequence = 4, Udp = revised with { PacketTimestamp = 225 } };
+            await placement.ObserveAsync(revisedSample, CancellationToken.None);
+            await placement.ObserveAsync(sample with { RequestSequence = 5 }, CancellationToken.None);
+            Assert.Equal(2, sent.Count);
+            Assert.Equal(scenario == "new_target_after_dispatch" ? 1.5f : 1f,
+                SimulatorCommand.Parser.ParseFrom(sent[1]).Control.TeleportBall.X);
+            return;
+        }
         if (scenario is "same_episode_new_udp" or "goal_line_corner" or "goal_line_goal_kick")
         {
             // The second observation could send again if episode deduplication were absent.
@@ -226,7 +378,7 @@ public sealed class WindowsDevelopmentMatchTests
         if (!expected)
         {
             Assert.Empty(sent);
-            Assert.Empty(logger.Entries);
+            Assert.Contains(logger.Entries, entry => entry.Contains("WINDOWS_MATCH_OFFICIAL_PLACEMENT_SKIPPED", StringComparison.Ordinal));
             Assert.Empty(archiveEvidence.Snapshot().PlacementSends);
             return;
         }
@@ -235,7 +387,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Empty(command.Control.TeleportRobot);
         var expectedPosition = scenario switch
         {
-            "goal_line_corner" or "goal_line_other_assigned_team" => (5.8f, 4.3f),
+            var name when name.StartsWith("goal_line_", StringComparison.Ordinal) && name != "goal_line_goal_kick" => (5.8f, 4.3f),
             "goal_line_goal_kick" => (-5f, 4.3f),
             _ => (1f, 2f),
         };
@@ -243,9 +395,9 @@ public sealed class WindowsDevelopmentMatchTests
             sendFails || dockerExecFails
                 ? $"WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run=run-test episode={udp.OfficialPlacementEventId} counter=3 team={api.PhaseForTeam} x_m={expectedPosition.Item1} y_m={expectedPosition.Item2} send_started_at_utc=(null) send_returned_at_utc=(null) sent_bytes=(null) docker_exit={(dockerExecFails ? "23" : "(null)")} stderr_present={dockerExecFails} result=local_send_not_confirmed evidence=none effect=unconfirmed"
                 : $"WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run=run-test episode={udp.OfficialPlacementEventId} counter=3 team={api.PhaseForTeam} x_m={expectedPosition.Item1} y_m={expectedPosition.Item2} send_started_at_utc={sendStartedAtUtc:O} send_returned_at_utc={sendReturnedAtUtc:O} sent_bytes={sent[0].Length} docker_exit=(null) stderr_present=False result=local_send_completed evidence=udp_socket_send effect=unconfirmed",
-            Assert.Single(logger.Entries));
+            Assert.Single(logger.Entries, entry => entry.Contains("WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND", StringComparison.Ordinal)));
         if (dockerExecFails)
-            Assert.DoesNotContain("private-value", Assert.Single(logger.Entries));
+            Assert.DoesNotContain("private-value", Assert.Single(logger.Entries, entry => entry.Contains("WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND", StringComparison.Ordinal)));
         Assert.Equal(expectedPosition, (command.Control.TeleportBall.X, command.Control.TeleportBall.Y));
         Assert.Equal(0, command.Control.TeleportBall.Vx);
         Assert.Equal(0, command.Control.TeleportBall.Vy);
@@ -1889,6 +2041,238 @@ public sealed class WindowsDevelopmentMatchTests
         }
     }
 
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("goal_valid")]
+    [InlineData("missing")]
+    [InlineData("duplicate")]
+    [InlineData("duplicate_service")]
+    [InlineData("stopped")]
+    [InlineData("replaced")]
+    [InlineData("service")]
+    [InlineData("label")]
+    [InlineData("image")]
+    [InlineData("namespace")]
+    [InlineData("engine")]
+    [InlineData("cancelled")]
+    public async Task OfficialPlacementRequiresACompleteBatchedOwnershipCheck(string scenario)
+    {
+        var stack = new ComposeSimulationStack("duck-match", "fixture.yml", "fake-docker", "desktop-linux",
+            windowsMatchEngineId: "A");
+        var goalDispatch = scenario == "goal_valid";
+        var transferService = goalDispatch ? ComposeSimulationStack.GoalDispatchService : "development-udp-transfer";
+        string[] services = [ComposeSimulationStack.OwnerServiceName, "simulator", "game-controller", transferService];
+        var images = services.Select(service => new WindowsMatchRunningImageEvidence(service, $"id-{service}",
+            null, null, null, null, false, $"image-{service}", null, "verified", null)).ToArray();
+        var containers = images.Reverse().Select(image => new
+        {
+            Id = scenario == "duplicate" && image.Service == "simulator" ? images[0].ContainerId : image.ContainerId,
+            Image = scenario == "image" && image.Service == "simulator" ? "foreign" : image.RuntimeImage,
+            State = new { Running = scenario != "stopped" || image.Service != "simulator" },
+            Config = new
+            {
+                Labels = new Dictionary<string, string>
+                {
+                    [DockerContainerSpec.OwnerLabel] = DockerContainerSpec.OwnerValue,
+                    [DockerContainerSpec.StackLabel] = stack.StackId,
+                    [DockerContainerSpec.RunLabel] = scenario == "label" ? "foreign" : stack.RunId,
+                    ["com.docker.compose.project"] = stack.ProjectName,
+                    ["com.docker.compose.service"] = scenario == "service" ? "foreign" : image.Service,
+                    ["com.docker.compose.oneoff"] = "False",
+                },
+            },
+        }).ToArray();
+        using var cancellation = new CancellationTokenSource();
+        var engineReads = 0;
+        var runner = new OwnershipRunner(args =>
+        {
+            Assert.Equal(new[] { "--context", "desktop-linux" }, args.Take(2));
+            switch (args[2..])
+            {
+                case ["context", "inspect", "--format", _, "desktop-linux"]:
+                    return "npipe:////./pipe/dockerDesktopLinuxEngine";
+                case ["info", "--format", _]:
+                    engineReads++;
+                    if (scenario == "cancelled" && engineReads == 2)
+                        cancellation.Cancel();
+                    return $"{(scenario == "engine" && engineReads == 2 ? "B" : "A")}|linux|amd64|29.1.0|Docker Desktop";
+                case ["ps", "--all", "--no-trunc", "--filter", var filter,
+                    "--filter", var projectFilter, "--format", var format]:
+                    Assert.Equal($"label={DockerContainerSpec.RunLabel}={stack.RunId}", filter);
+                    Assert.Equal($"label=com.docker.compose.project={stack.ProjectName}", projectFilter);
+                    Assert.Equal("{{.ID}}|{{.Label \"com.docker.compose.project\"}}|{{.Label \"com.docker.compose.service\"}}|{{.Label \"com.docker.compose.oneoff\"}}", format);
+                    var rows = images.Reverse()
+                        .Where(image => scenario != "missing" || image.Service != "simulator")
+                        .Select(image => $"{(scenario == "replaced" && image.Service == "simulator" ? "replacement" : image.ContainerId)}|{stack.ProjectName}|{image.Service}|False")
+                        .Append($"unrelated-crane|{stack.ProjectName}|crane|False")
+                        .Append($"unrelated-crane-replica|{stack.ProjectName}|crane|False")
+                        .Append("non-compose-diagnostic||simulator|False")
+                        .ToList();
+                    if (scenario == "duplicate_service") rows.Add($"second-simulator|{stack.ProjectName}|simulator|False");
+                    return string.Join('\n', rows);
+                case ["inspect", "--type", "container", .. var ids]:
+                    Assert.Equal(images.Select(image => image.ContainerId), ids);
+                    return JsonSerializer.Serialize(scenario == "missing" ? containers.Skip(1) : containers.AsEnumerable());
+                case ["exec", var id, "readlink", "/proc/self/ns/net"]:
+                    return scenario == "namespace" && id == "id-simulator" ? "net:[2]" : "net:[1]";
+                default:
+                    throw new NotSupportedException();
+            }
+        });
+
+        Task<string> Verify() => goalDispatch
+            ? WindowsDevelopmentMatch.VerifyPlacementOwnershipAsync(stack, runner, images, cancellation.Token)
+            : WindowsDevelopmentMatch.VerifyOfficialPlacementTargetAsync(stack, runner, images, cancellation.Token);
+        if (scenario is "valid" or "goal_valid")
+        {
+            Assert.Equal($"id-{transferService}", await Verify());
+            Assert.Equal(10, runner.Calls);
+            Assert.Equal(2, engineReads);
+        }
+        else
+        {
+            const string half = "NORMAL_FIRST_HALF";
+            var udp = new RefereeCommandSnapshot(Referee.Types.Command.BallPlacementYellow, 3,
+                "Crane", Referee.Types.Stage.NormalFirstHalf, 210, BlueTeamName: "TIGERs",
+                SourceIdentifier: "gc") { OfficialPlacementEventId = "out-1" };
+            var api = new GameControllerMatchSnapshot(GameControllerCommandKind.BallPlacement,
+                GameControllerMatchPhase.BallPlacement, Stage: half, NextCommand: "DIRECT",
+                BlueTeamName: "TIGERs", YellowTeamName: "Crane");
+            var sample = new RefereeLifecycleObservation(1, udp, "BallPlacement", "BallPlacement", api.Stage, null, api);
+            var placement = new WindowsOfficialOutPlacement(udp, _ => Verify(),
+                _ => throw new NotSupportedException("Rejected ownership must not reach the GC recheck."),
+                (_, _) => throw new NotSupportedException("Rejected ownership must not reach the UDP recheck."),
+                (_, _, _) => throw new NotSupportedException("Rejected ownership must not send."),
+                stack.RunId, new RecordingLogger<WindowsOfficialOutPlacement>(), new WindowsMatchMcapArchiveEvidence());
+
+            Task Observe() => placement.ObserveAsync(sample, cancellation.Token);
+            if (scenario == "cancelled")
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(Observe);
+            else
+                await Assert.ThrowsAsync<InvalidOperationException>(Observe);
+        }
+    }
+
+    [Theory]
+    [InlineData("stopped_oneoff_same_project", false, true)]
+    [InlineData("stopped_oneoff_same_project", true, true)]
+    [InlineData("same_service_other_project", false, true)]
+    [InlineData("same_service_other_project", true, true)]
+    [InlineData("same_run_noncompose_without_project", false, true)]
+    [InlineData("same_run_noncompose_without_project", true, true)]
+    [InlineData("duplicate_regular_service", false, false)]
+    [InlineData("duplicate_regular_service", true, false)]
+    [InlineData("missing_required_service", false, false)]
+    [InlineData("missing_required_service", true, false)]
+    [InlineData("missing_oneoff_label", false, false)]
+    [InlineData("missing_oneoff_label", true, false)]
+    [InlineData("missing_service_label", false, false)]
+    [InlineData("missing_service_label", true, false)]
+    [InlineData("inspect_oneoff", false, false)]
+    [InlineData("inspect_oneoff", true, false)]
+    [InlineData("inspect_malformed_oneoff", false, false)]
+    [InlineData("inspect_malformed_oneoff", true, false)]
+    public async Task BatchedOwnershipSnapshotMatchesComposeServiceContainersOnly(
+        string scenario, bool goalDispatch, bool expectedSuccess)
+    {
+        var stack = new ComposeSimulationStack("duck-match", "fixture.yml", "fake-docker", "desktop-linux",
+            windowsMatchEngineId: "A");
+        var transferService = goalDispatch ? ComposeSimulationStack.GoalDispatchService : "development-udp-transfer";
+        string[] services = [ComposeSimulationStack.OwnerServiceName, "simulator", "game-controller", transferService];
+        var images = services.Select(service => new WindowsMatchRunningImageEvidence(service, $"id-{service}",
+            null, null, null, null, false, $"image-{service}", null, "verified", null)).ToArray();
+        var containers = images.Reverse().Select(image => new
+        {
+            Id = image.ContainerId,
+            Image = image.RuntimeImage,
+            State = new { Running = true },
+            Config = new
+            {
+                Labels = new Dictionary<string, string>
+                {
+                    [DockerContainerSpec.OwnerLabel] = DockerContainerSpec.OwnerValue,
+                    [DockerContainerSpec.StackLabel] = stack.StackId,
+                    [DockerContainerSpec.RunLabel] = stack.RunId,
+                    ["com.docker.compose.project"] = stack.ProjectName,
+                    ["com.docker.compose.service"] = image.Service,
+                    ["com.docker.compose.oneoff"] =
+                        scenario == "inspect_oneoff" && image.Service == "simulator" ? "True" :
+                        scenario == "inspect_malformed_oneoff" && image.Service == "simulator" ? "unknown" : "False",
+                },
+            },
+        }).ToArray();
+
+        var runner = new OwnershipRunner(args =>
+        {
+            Assert.Equal(new[] { "--context", "desktop-linux" }, args.Take(2));
+            switch (args[2..])
+            {
+                case ["context", "inspect", "--format", _, "desktop-linux"]:
+                    return "npipe:////./pipe/dockerDesktopLinuxEngine";
+                case ["info", "--format", _]:
+                    return "A|linux|amd64|29.1.0|Docker Desktop";
+                case ["ps", "--all", "--no-trunc", "--filter", var filter,
+                    "--filter", var projectFilter, "--format", var format]:
+                    Assert.Equal($"label={DockerContainerSpec.RunLabel}={stack.RunId}", filter);
+                    Assert.Equal($"label=com.docker.compose.project={stack.ProjectName}", projectFilter);
+                    Assert.Equal("{{.ID}}|{{.Label \"com.docker.compose.project\"}}|{{.Label \"com.docker.compose.service\"}}|{{.Label \"com.docker.compose.oneoff\"}}", format);
+                    var rows = images.Reverse()
+                        .Where(image => scenario != "missing_required_service" || image.Service != "simulator")
+                        .Select(image => $"{image.ContainerId}|{stack.ProjectName}|{image.Service}|False")
+                        .ToList();
+                    if (scenario == "stopped_oneoff_same_project")
+                        rows.Add($"stopped-oneoff|{stack.ProjectName}|simulator|True");
+                    if (scenario == "same_service_other_project")
+                        rows.Add("foreign-project|other-project|simulator|False");
+                    if (scenario == "same_run_noncompose_without_project")
+                        rows.Add("non-compose-diagnostic||simulator|False");
+                    if (scenario == "duplicate_regular_service")
+                        rows.Add($"second-real-simulator|{stack.ProjectName}|simulator|False");
+                    if (scenario == "missing_oneoff_label")
+                        rows.Add($"broken-oneoff|{stack.ProjectName}|simulator|");
+                    if (scenario == "missing_service_label")
+                        rows.Add($"broken-service|{stack.ProjectName}||False");
+                    return string.Join('\n', rows);
+                case ["inspect", "--type", "container", .. var ids]:
+                    Assert.Equal(images.Select(image => image.ContainerId), ids);
+                    return JsonSerializer.Serialize(containers.AsEnumerable());
+                case ["exec", _, "readlink", "/proc/self/ns/net"]:
+                    return "net:[1]";
+                default:
+                    throw new NotSupportedException();
+            }
+        });
+
+        Task<string> Verify() => goalDispatch
+            ? WindowsDevelopmentMatch.VerifyPlacementOwnershipAsync(stack, runner, images, CancellationToken.None)
+            : WindowsDevelopmentMatch.VerifyOfficialPlacementTargetAsync(stack, runner, images, CancellationToken.None);
+
+        if (expectedSuccess)
+        {
+            Assert.Equal($"id-{transferService}", await Verify());
+            Assert.Equal(10, runner.Calls);
+        }
+        else
+        {
+            await Assert.ThrowsAnyAsync<InvalidOperationException>(Verify);
+        }
+    }
+
+    private sealed class OwnershipRunner(Func<string[], string> run) : IComposeCommandRunner
+    {
+        public int Calls { get; private set; }
+
+        public Task<ComposeCommandResult> RunAsync(string executable, IReadOnlyList<string> arguments,
+            CancellationToken cancellationToken)
+        {
+            Calls++;
+            return Task.FromResult(new ComposeCommandResult(0, run(arguments.ToArray()), ""));
+        }
+
+        public IAsyncDisposable StartLogs(string executable, IReadOnlyList<string> arguments, Action<string> writeLine) =>
+            throw new NotSupportedException();
+    }
+
     private sealed class PlacementComposeRunner : IComposeCommandRunner
     {
         internal string EngineId { get; set; } = "A";
@@ -1935,6 +2319,451 @@ public sealed class WindowsDevelopmentMatchTests
             return Task.FromResult(string.Empty);
         });
         await udp.SendSimulatorControlAsync(packet, CancellationToken.None);
+    }
+
+    [Theory]
+    [InlineData(1060000, 5000000, true)]
+    [InlineData(3000000, 5000000, false)]
+    [InlineData(1060000, 1060000, false)]
+    public async Task GoalOwnershipHasIndependentBudgetAndHonorsMatchCutoff(long elapsed, long matchEnd, bool succeeds)
+    {
+        var clock = new KickoffTestClock();
+        Task<(string Transfer, RefereeMatchDeadline Recheck)> Verify() =>
+            WindowsDevelopmentMatch.VerifyGoalOwnershipAsync(_ =>
+            {
+                clock.Microseconds = elapsed;
+                return Task.FromResult("owned-transfer");
+            }, clock, new(clock, 0, TimeSpan.FromMicroseconds(matchEnd)), CancellationToken.None);
+
+        if (!succeeds)
+        {
+            await Assert.ThrowsAsync<TimeoutException>(() => Verify());
+            return;
+        }
+        var result = await Verify();
+        Assert.Equal("owned-transfer", result.Transfer);
+        Assert.Equal(elapsed, result.Recheck.StartedAt);
+        Assert.Equal(TimeSpan.FromSeconds(1), result.Recheck.Remaining);
+    }
+
+    [Theory]
+    [InlineData("BLOCKED", "ball away from placement pos", 0, true)]
+    [InlineData("READY_AUTO", "ball away from placement pos", 0, false)]
+    [InlineData("BLOCKED", "bots too close", 0, false)]
+    [InlineData("BLOCKED", "ball away from placement pos", 1, false)]
+    public void GoalCenterRequiresMatchingGcPlacementBlock(string actionState, string issue, float x, bool eligible)
+    {
+        var udp = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 11, YellowScore: 1, YellowTeamName: "Yellow",
+            NextCommand: Referee.Types.Command.PrepareKickoffBlue);
+        var api = new GameControllerMatchSnapshot(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop,
+            "NORMAL_FIRST_HALF", NextCommand: "KICKOFF", NextCommandForTeam: "BLUE",
+            BlueScore: 0, YellowScore: 1, PlacementX: 0, PlacementY: 0, YellowTeamName: "Yellow");
+        var state = new GameControllerContinuationState("Stop", "Stop", "NORMAL_FIRST_HALF", null,
+            [new("NEXT_COMMAND", "BLUE", actionState, true, [issue])], "KICKOFF", "BLUE", 0, 1, x, 0);
+        var official = udp with { Command = Referee.Types.Command.BallPlacementBlue };
+        Assert.False(WindowsGoalPlacementObservation.IsBlockedAtCenter(
+            new(1, official, "BallPlacement", "BallPlacement", "NORMAL_FIRST_HALF", null, api), state, "BLUE"));
+        var observed = new RefereeLifecycleObservation(1, udp with
+        {
+            PacketTimestamp = 100, Stage = Referee.Types.Stage.NormalFirstHalf,
+        }, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api);
+        Assert.Equal(eligible, WindowsGoalPlacementObservation.IsBlockedAtCenter(observed, state, "BLUE"));
+        var pending = new WindowsGoalPlacementEvidence(0, 1, "BLUE", observed.Udp);
+        var fresh = observed with { RequestSequence = 2, Udp = observed.Udp with { PacketTimestamp = 101 } };
+        Assert.Equal(eligible, WindowsGoalPlacementObservation.IsMatchingRecheck(
+            observed, fresh, observed.Udp, pending, state));
+        Assert.False(WindowsGoalPlacementObservation.IsMatchingRecheck(observed,
+            fresh with { Udp = fresh.Udp with { BlueScore = 1 } }, observed.Udp, pending, state));
+        Assert.False(WindowsGoalPlacementObservation.IsMatchingRecheck(observed,
+            fresh with { Udp = fresh.Udp with { Stage = Referee.Types.Stage.NormalSecondHalf } },
+            observed.Udp, pending, state));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void YellowGoalCenterAndBlueKickoffAreIndependentEvidence(bool alreadyRunning)
+    {
+        var baseline = new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 10,
+            Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 100);
+        var witness = new WindowsGoalPlacementObservation(baseline);
+        var stop = baseline with { Command = Referee.Types.Command.Stop, CommandCounter = 11,
+            PacketTimestamp = 110, YellowScore = 1, NextCommand = Referee.Types.Command.PrepareKickoffBlue };
+        var stopApi = new GameControllerMatchSnapshot(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop,
+            "NORMAL_FIRST_HALF", NextCommand: "KICKOFF", NextCommandForTeam: "BLUE",
+            BlueScore: 0, YellowScore: 1, PlacementX: 0, PlacementY: 0);
+        Assert.True(witness.Observe(new(1, stop, "Stop", "Stop", "NORMAL_FIRST_HALF", null, stopApi)));
+        witness.RecordBaseline(new(1, 0, 1, [new(1500, 0)]));
+        witness.RecordCenterSample(new(2, 0, 1, [new(0, 0)]));
+        Assert.Null(Assert.Single(witness.Events).Center);
+        witness.RecordCenterSample(new(3, 0, 2, [new(0, 0)]));
+        Assert.NotNull(Assert.Single(witness.Events).Center);
+        Assert.Null(Assert.Single(witness.Events).NormalStart);
+        var prepare = stop with { Command = Referee.Types.Command.PrepareKickoffBlue,
+            CommandCounter = 12, PacketTimestamp = 120 };
+        var prepareApi = stopApi with { Command = GameControllerCommandKind.Kickoff,
+            Phase = GameControllerMatchPhase.Kickoff, PhaseForTeam = "BLUE", CommandForTeam = "BLUE" };
+        witness.Observe(new(2, prepare, "Kickoff", "Kickoff", "NORMAL_FIRST_HALF", null, prepareApi));
+        Assert.Null(Assert.Single(witness.Events).NormalStart);
+        var start = prepare with { Command = Referee.Types.Command.NormalStart, CommandCounter = 13, PacketTimestamp = 130, StageTimeLeftMicroseconds = 10 };
+        witness.Observe(new(3, start, "NormalStart", "Kickoff", "NORMAL_FIRST_HALF", null,
+            prepareApi with { Command = GameControllerCommandKind.NormalStart, CommandForTeam = "UNKNOWN",
+                Phase = alreadyRunning ? GameControllerMatchPhase.Running : GameControllerMatchPhase.Kickoff }));
+        Assert.Equal(start, Assert.Single(witness.Events).NormalStart);
+        var runningApi = prepareApi with { Command = GameControllerCommandKind.NormalStart, Phase = GameControllerMatchPhase.Running };
+        var running = start with { PacketTimestamp = 140, StageTimeLeftMicroseconds = 10 };
+        witness.Observe(new(4, running, "NormalStart", "Running", "NORMAL_FIRST_HALF", null, runningApi));
+        Assert.Null(Assert.Single(witness.Events).ClockDecreased);
+        var decreased = running with { PacketTimestamp = 150, StageTimeLeftMicroseconds = 9 };
+        witness.Observe(new(5, decreased, "NormalStart", "Running", "NORMAL_FIRST_HALF", null, runningApi));
+        Assert.Equal(decreased, Assert.Single(witness.Events).ClockDecreased);
+    }
+
+    [Theory]
+    [InlineData(true, "sha256:other", false)]
+    [InlineData(true, null, false)]
+    [InlineData(true, "sha256:transfer", true)]
+    [InlineData(false, null, true)]
+    public void StartupImageGateRequiresGoalHelperToShareTheRunningTransferImage(bool enabled, string? helperId, bool accepted)
+    {
+        var transfer = WindowsMatchRunningImageEvidence.Begin("development-udp-transfer", null) with { RuntimeImage = "sha256:transfer" };
+        var helper = WindowsMatchRunningImageEvidence.Begin(ComposeSimulationStack.GoalDispatchService, null) with { RuntimeImage = helperId };
+        WindowsMatchRunningImageEvidence[] images = enabled ? [transfer, helper] : [transfer];
+        if (accepted)
+            WindowsDevelopmentMatch.EnsureGoalHelperUsesTransferImage(enabled, images);
+        else
+            Assert.Throws<InvalidOperationException>(() => WindowsDevelopmentMatch.EnsureGoalHelperUsesTransferImage(enabled, images));
+    }
+
+    [Fact]
+    public void GoalDispatchUsesExistingHelperWithoutCreatingAContainer()
+    {
+        var target = new WindowsDevelopmentMatch.GoalCenterTarget("helper-id", "pid:[123]");
+        var guard = new GoalCenterDispatch(100, "gc", "Blue", "Yellow", 0, 1,
+            Referee.Types.Stage.NormalFirstHalf, 2, 90, Referee.Types.Command.PrepareKickoffBlue);
+        var args = target.CreateArguments(guard, [1, 2, 3]);
+        Assert.Equal(new[]
+        {
+            "exec", "-i", "--env", "DUCK_GOAL_SIMULATOR_PID_NAMESPACE=pid:[123]", "helper-id",
+            "dotnet", "/app/Duck.Testing.DevelopmentUdpTransfer.dll", GoalCenterDispatch.Option,
+        }, args[..8]);
+        Assert.DoesNotContain("--env", WindowsDevelopmentMatch.CreateOfficialPlacementCommand("transfer-id", [1, 2, 3]));
+    }
+
+    [Fact]
+    public async Task GoalCenterPermissionBudgetStartsWhenParentGrantsItAndRemainsWithinHelperLimit()
+    {
+        var clock = new KickoffTestClock();
+        var readyWriter = new AdvancingGoalCenterWriter(clock, TimeSpan.FromMilliseconds(100));
+        var referee = GoalCenterStopPacket().ToByteArray();
+        var parsed = Referee.Parser.ParseFrom(referee);
+        Assert.Equal("gc", parsed.SourceIdentifier);
+        Assert.Equal("Blue", parsed.Blue.Name);
+        Assert.Equal("Yellow", parsed.Yellow.Name);
+        Assert.Equal(101UL, parsed.PacketTimestamp);
+        Assert.Equal(Referee.Types.Stage.NormalFirstHalf, parsed.Stage);
+        Assert.Equal(Referee.Types.Command.Stop, parsed.Command);
+        Assert.Equal(2U, parsed.CommandCounter);
+        Assert.Equal(90UL, parsed.CommandTimestamp);
+        Assert.Equal(Referee.Types.Command.PrepareKickoffBlue, parsed.NextCommand);
+        Assert.Equal(0f, parsed.DesignatedPosition.X);
+        Assert.Equal(0f, parsed.DesignatedPosition.Y);
+        var sends = 0;
+        var guard = new GoalCenterDispatch(100, "gc", "Blue", "Yellow", 0, 0,
+            Referee.Types.Stage.NormalFirstHalf, 2, 90, Referee.Types.Command.PrepareKickoffBlue);
+
+        var evidence = await guard.RunWithPermissionAsync(new StringReader("10000000\n"), readyWriter,
+            _ =>
+            {
+                // The referee receive occurs 850 ms after the parent permission arrives.
+                clock.Microseconds += 850_000;
+                return ValueTask.FromResult<ReadOnlyMemory<byte>>(referee);
+            }, () => null, (beforeSend, _) =>
+            {
+                if (beforeSend() is { } rejected) return Task.FromResult(rejected);
+                sends++;
+                return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed",
+                    DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddMilliseconds(1), 4, null));
+            }, clock, CancellationToken.None);
+
+        Assert.Equal("local_send_completed", evidence.Result);
+        Assert.Equal(1, sends);
+        Assert.Equal(100, evidence.GoalCenterPermissionWaitMilliseconds);
+        Assert.Equal(1000, evidence.GoalCenterParentBudgetMilliseconds);
+        Assert.Equal(900, evidence.GoalCenterEffectiveBudgetMilliseconds);
+        Assert.Equal(850, evidence.GoalCenterRefereeWaitMilliseconds);
+    }
+
+    [Fact]
+    public async Task ExplicitMissingGoalCenterPermissionIsDistinctFromUnknownSendOutcome()
+    {
+        var guard = new GoalCenterDispatch(100, "gc", "Blue", "Yellow", 0, 0,
+            Referee.Types.Stage.NormalFirstHalf, 2, 90, Referee.Types.Command.PrepareKickoffBlue);
+        var evidence = await guard.RunWithPermissionAsync(new StringReader(""), TextWriter.Null,
+            _ => throw new InvalidOperationException("A missing permission must not receive UDP."),
+            () => null, (_, _) => throw new InvalidOperationException("A missing permission must not send."),
+            new KickoffTestClock(), CancellationToken.None);
+        var serialized = JsonSerializer.Serialize(evidence, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
+        var explicitNoSend = WindowsDevelopmentMatch.ResolveGoalCenterSendResult(
+            new ComposeCommandResult(0, serialized, ""), 4);
+        var unknown = WindowsDevelopmentMatch.ResolveGoalCenterSendResult(
+            new ComposeCommandResult(125, "", ""), 4);
+
+        Assert.Equal("goal_center_permission_missing", explicitNoSend.Result);
+        Assert.Equal("local_send_not_confirmed", unknown.Result);
+    }
+
+    [Theory]
+    [InlineData("goal_center_permission_missing", 2)]
+    [InlineData("goal_center_deadline_expired", 2)]
+    [InlineData("goal_center_referee_changed", 1)]
+    [InlineData("local_send_not_confirmed", 1)]
+    [InlineData("local_send_completed", 1)]
+    public async Task StandardMatchObservationRetriesOnlyFreshSameScoreStopsAfterExplicitNoSend(
+        string firstResult, int expectedAttempts)
+    {
+        var baseline = new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 10,
+            Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 100, BlueScore: 0, YellowScore: 0,
+            BlueTeamName: "Blue", YellowTeamName: "Yellow", SourceIdentifier: "gc");
+        var stop = baseline with
+        {
+            Command = Referee.Types.Command.Stop, CommandCounter = 11, PacketTimestamp = 110,
+            YellowScore = 1, CommandTimestamp = 109, NextCommand = Referee.Types.Command.PrepareKickoffBlue,
+        };
+        var api = new GameControllerMatchSnapshot(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop,
+            "NORMAL_FIRST_HALF", NextCommand: "KICKOFF", NextCommandForTeam: "BLUE",
+            BlueScore: 0, YellowScore: 1, PlacementX: 0, PlacementY: 0,
+            BlueTeamName: "Blue", YellowTeamName: "Yellow");
+        var initial = new RefereeLifecycleObservation(1, stop, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api);
+        var dispatchStarts = 0;
+        var stateChecks = 0;
+        var witness = new WindowsGoalPlacementObservation(baseline);
+
+        async Task ObserveStandardEntry(RefereeLifecycleObservation sample, CancellationToken token)
+        {
+            witness.Observe(sample);
+            var attempt = await WindowsDevelopmentMatch.TryBeginGoalCenterAttemptAsync(witness, baseline, sample,
+                _ => { stateChecks++; return Task.FromResult(true); }, token);
+            if (attempt is not null)
+            {
+                dispatchStarts++;
+                witness.RecordSend(new(firstResult, null, null, null, null));
+            }
+        }
+
+        await WindowsDevelopmentMatch.ObserveMatchPlacementsAsync(initial, null, true,
+            ObserveStandardEntry, CancellationToken.None);
+        // Re-reading the same STOP cannot authorize a duplicate attempt.
+        await WindowsDevelopmentMatch.ObserveMatchPlacementsAsync(initial, null, true,
+            ObserveStandardEntry, CancellationToken.None);
+        // A genuinely new, same-score STOP is allowed only after a known no-send.
+        var freshStop = initial with { RequestSequence = 2, Udp = stop with { PacketTimestamp = 111 } };
+        await WindowsDevelopmentMatch.ObserveMatchPlacementsAsync(freshStop, null, true,
+            ObserveStandardEntry, CancellationToken.None);
+
+        Assert.Equal(expectedAttempts, dispatchStarts);
+        Assert.Equal(expectedAttempts, stateChecks);
+    }
+
+    [Theory]
+    [InlineData(449_000, true)]
+    [InlineData(450_000, false)]
+    [InlineData(451_000, false)]
+    public async Task GoalCenterDispatchDoesNotExtendParentDeadlineAcrossDelayedPermission(long refereeDelayUs, bool expectedSend)
+    {
+        var clock = new AdvancingBeforeReadyClock(250_000);
+        var sends = 0;
+        var guard = new GoalCenterDispatch(100, "gc", "Blue", "Yellow", 0, 0,
+            Referee.Types.Stage.NormalFirstHalf, 2, 90, Referee.Types.Command.PrepareKickoffBlue);
+        var evidence = await guard.RunWithPermissionAsync(new AdvancingGoalCenterReader(clock, 150_000, "06000000\n"),
+            TextWriter.Null,
+            _ =>
+            {
+                clock.Microseconds += refereeDelayUs;
+                return ValueTask.FromResult<ReadOnlyMemory<byte>>(GoalCenterStopPacket().ToByteArray());
+            }, () => null, (beforeSend, _) =>
+            {
+                if (beforeSend() is { } rejected) return Task.FromResult(rejected);
+                sends++;
+                return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed",
+                    DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, 4, null));
+            }, clock, CancellationToken.None);
+
+        Assert.Equal(expectedSend ? "local_send_completed" : "goal_center_deadline_expired", evidence.Result);
+        Assert.Equal(expectedSend ? 1 : 0, sends);
+        Assert.Equal(150, evidence.GoalCenterPermissionWaitMilliseconds);
+        Assert.Equal(600, evidence.GoalCenterParentBudgetMilliseconds);
+        Assert.Equal(450, evidence.GoalCenterEffectiveBudgetMilliseconds);
+    }
+
+    [Fact]
+    public async Task GoalCenterDispatchKeepsOneSecondHelperLimitWhenParentGrantIsLonger()
+    {
+        var clock = new AdvancingBeforeReadyClock(250_000);
+        var sends = 0;
+        var guard = new GoalCenterDispatch(100, "gc", "Blue", "Yellow", 0, 0,
+            Referee.Types.Stage.NormalFirstHalf, 2, 90, Referee.Types.Command.PrepareKickoffBlue);
+        var evidence = await guard.RunWithPermissionAsync(new StringReader("10000000\n"), TextWriter.Null,
+            _ =>
+            {
+                clock.Microseconds += 751_000;
+                return ValueTask.FromResult<ReadOnlyMemory<byte>>(GoalCenterStopPacket().ToByteArray());
+            }, () => null, (beforeSend, _) =>
+            {
+                if (beforeSend() is { } rejected) return Task.FromResult(rejected);
+                sends++;
+                return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed",
+                    DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, 4, null));
+            }, clock, CancellationToken.None);
+
+        Assert.Equal("goal_center_deadline_expired", evidence.Result);
+        Assert.Equal(0, sends);
+        Assert.Equal(0d, evidence.GoalCenterPermissionWaitMilliseconds);
+        Assert.Equal(1000d, evidence.GoalCenterParentBudgetMilliseconds);
+        Assert.Equal(750d, evidence.GoalCenterEffectiveBudgetMilliseconds);
+    }
+
+    [Fact]
+    public async Task GoalCenterTimingSeparatesRefereeWaitUdpCallAndParentResultReceipt()
+    {
+        var clock = new AdvancingBeforeReadyClock(250_000);
+        var guard = new GoalCenterDispatch(100, "gc", "Blue", "Yellow", 0, 0,
+            Referee.Types.Stage.NormalFirstHalf, 2, 90, Referee.Types.Command.PrepareKickoffBlue);
+        var evidence = await guard.RunWithPermissionAsync(new AdvancingGoalCenterReader(clock, 50_000, "10000000\n"),
+            TextWriter.Null,
+            _ =>
+            {
+                clock.Microseconds += 100_000;
+                return ValueTask.FromResult<ReadOnlyMemory<byte>>(GoalCenterStopPacket().ToByteArray());
+            }, () => null, (beforeSend, _) =>
+            {
+                if (beforeSend() is { } rejected) return Task.FromResult(rejected);
+                clock.Microseconds += 200_000;
+                return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed",
+                    DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddMilliseconds(1), 4, null));
+            }, clock, CancellationToken.None);
+
+        Assert.Equal("local_send_completed", evidence.Result);
+        Assert.Equal(100, evidence.GoalCenterRefereeWaitMilliseconds);
+        Assert.Equal(200, evidence.GoalCenterUdpSendProcessingMilliseconds);
+        Assert.Equal(600_000, clock.Microseconds);
+
+        var logger = new RecordingLogger<WindowsDevelopmentMatch>();
+        var trace = new WindowsGoalCenterTrace("run", logger);
+        trace.Report(new WindowsGoalPlacementEvidence(0, 1, "BLUE", GoalCenterStopSnapshot()),
+            "dispatch", "result_received", elapsedMs: 600,
+            parentResultReceivedMs: 600,
+            refereeWaitMs: evidence.GoalCenterRefereeWaitMilliseconds,
+            udpSendProcessingMs: evidence.GoalCenterUdpSendProcessingMilliseconds, force: true);
+        var entry = Assert.Single(logger.Entries);
+        Assert.Contains("parent_result_received_ms=600", entry, StringComparison.Ordinal);
+        Assert.Contains("referee_wait_ms=100", entry, StringComparison.Ordinal);
+        Assert.Contains("udp_send_processing_ms=200", entry, StringComparison.Ordinal);
+
+        trace.Report(new WindowsGoalPlacementEvidence(0, 1, "BLUE", GoalCenterStopSnapshot()),
+            "dispatch", "docker_exec_started", force: true);
+        Assert.Contains(logger.Entries, line => line.Contains(
+            "phase=dispatch reason=docker_exec_started", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(0L, 100, 100_001L, 100d)]
+    [InlineData(250_000L, 1000, 750_001L, 750d)]
+    public async Task GoalCenterDeadlinesAreRecheckedAfterSocketPreparationBeforeUdpSend(
+        long beforeReadyUs, int parentBudgetMilliseconds, long socketPreparationUs, double expectedBudgetMilliseconds)
+    {
+        using var receiver = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var endpoint = (IPEndPoint)receiver.Client.LocalEndPoint!;
+        var clock = new AdvancingBeforeReadyClock(beforeReadyUs);
+        var guard = new GoalCenterDispatch(100, "gc", "Blue", "Yellow", 0, 0,
+            Referee.Types.Stage.NormalFirstHalf, 2, 90, Referee.Types.Command.PrepareKickoffBlue);
+        var datagram = new byte[] { 1, 2, 3, 4 };
+        var permissionTicks = TimeSpan.FromMilliseconds(parentBudgetMilliseconds).Ticks;
+
+        var evidence = await guard.RunWithPermissionAsync(new StringReader($"{permissionTicks:D8}\n"), TextWriter.Null,
+            _ => ValueTask.FromResult<ReadOnlyMemory<byte>>(GoalCenterStopPacket().ToByteArray()),
+            () => null,
+            (beforeSend, token) => SimulatorControlDatagramSender.SendAsync(datagram, endpoint, token, () =>
+            {
+                // Sender invokes this guard after it has prepared the socket and immediately
+                // before the real SendAsync call.
+                clock.Microseconds += socketPreparationUs;
+                return beforeSend();
+            }), clock, CancellationToken.None);
+
+        Assert.Equal("goal_center_deadline_expired", evidence.Result);
+        Assert.Equal(expectedBudgetMilliseconds, evidence.GoalCenterEffectiveBudgetMilliseconds);
+        Assert.Null(evidence.SendStartedAtUtc);
+        Assert.Null(evidence.GoalCenterUdpSendProcessingMilliseconds);
+        using var receiveTimeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await receiver.ReceiveAsync(receiveTimeout.Token));
+    }
+
+    private static Referee GoalCenterStopPacket() => new()
+    {
+        SourceIdentifier = "gc",
+        PacketTimestamp = 101,
+        Stage = Referee.Types.Stage.NormalFirstHalf,
+        Command = Referee.Types.Command.Stop,
+        CommandCounter = 2,
+        CommandTimestamp = 90,
+        NextCommand = Referee.Types.Command.PrepareKickoffBlue,
+        DesignatedPosition = new() { X = 0, Y = 0 },
+        Blue = GoalCenterTeam("Blue"),
+        Yellow = GoalCenterTeam("Yellow"),
+    };
+
+    private static Referee.Types.TeamInfo GoalCenterTeam(string name) => new()
+    {
+        Name = name, Score = 0, RedCards = 0, YellowCards = 0,
+        Timeouts = 0, TimeoutTime = 0, Goalkeeper = 0,
+    };
+
+    private sealed class AdvancingGoalCenterWriter(KickoffTestClock clock, TimeSpan readyDelay) : TextWriter
+    {
+        public override System.Text.Encoding Encoding => System.Text.Encoding.UTF8;
+
+        public override Task WriteLineAsync(ReadOnlyMemory<char> buffer, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
+        public override Task FlushAsync(CancellationToken cancellationToken)
+        {
+            clock.Microseconds += (long)readyDelay.TotalMilliseconds * 1_000;
+            return Task.CompletedTask;
+        }
+    }
+
+    private static RefereeCommandSnapshot GoalCenterStopSnapshot() => new(
+        Referee.Types.Command.Stop, 2, YellowTeamName: "Yellow", Stage: Referee.Types.Stage.NormalFirstHalf,
+        PacketTimestamp: 101, BlueScore: 0, YellowScore: 1, NextCommand: Referee.Types.Command.PrepareKickoffBlue,
+        CommandTimestamp: 90, BlueTeamName: "Blue", SourceIdentifier: "gc");
+
+    private sealed class AdvancingBeforeReadyClock(long delayMicroseconds) : KickoffTestClock
+    {
+        private bool first = true;
+        public override long GetTimestamp()
+        {
+            var value = base.GetTimestamp();
+            if (first)
+            {
+                first = false;
+                Microseconds += delayMicroseconds;
+            }
+            return value;
+        }
+    }
+
+    private sealed class AdvancingGoalCenterReader(KickoffTestClock clock, long delayMicroseconds, string input) : TextReader
+    {
+        private readonly StringReader reader = new(input);
+
+        public override ValueTask<int> ReadBlockAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
+        {
+            clock.Microseconds += delayMicroseconds;
+            return reader.ReadBlockAsync(buffer, cancellationToken);
+        }
     }
 
     [Fact]
@@ -2082,6 +2911,107 @@ public sealed class WindowsDevelopmentMatchTests
 
         public Task SendContinueActionAsync(GameControllerContinueAction action, CancellationToken cancellationToken) =>
             inner.SendContinueActionAsync(action, cancellationToken);
+    }
+
+    [Theory]
+    [InlineData("gc", true)]
+    [InlineData("other", false)]
+    public async Task OfficialRecheckReplaysOnlySameMatchPostGame(string source, bool replays)
+    {
+        var initial = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 4, "Yellow",
+            Referee.Types.Stage.NormalSecondHalf, 100, BlueTeamName: "Blue", SourceIdentifier: "gc");
+        var terminal = initial with { Stage = Referee.Types.Stage.PostGame, PacketTimestamp = 101, SourceIdentifier = source };
+        const string output = """
+            {"matchState":{"stage":"POST_GAME","command":{"type":"STOP"},"gameState":{"type":"STOP"},
+                "teamState":{"BLUE":{"name":"Blue","goals":0},"YELLOW":{"name":"Yellow","goals":0}}}}
+            """;
+        var api = new GameControllerStateClient(GameControllerWebSocketControlClient.DefaultEndpoint,
+            (_, _) => Task.FromResult<WebSocket>(new RefereeDriverNetworkAdapterTests.RecordingWebSocket(output)));
+        var observations = new ComposeRefereeObservation(new DiagnosticRefereeSource(terminal,
+            terminal with { PacketTimestamp = 102 }), api, "Yellow");
+
+        var recheck = await observations.ReadPlacementRecheckAsync(initial, 4, CancellationToken.None);
+
+        Assert.Equal(replays, observations.HasPendingPostGame);
+        var next = await observations.WaitForNextAsync(4, CancellationToken.None);
+        if (replays)
+            Assert.Same(recheck, next);
+        else
+            Assert.Equal(102UL, next.Udp.PacketTimestamp);
+    }
+
+    [Fact]
+    public async Task OfficialPlacementRecheckDeliversOnlyTimelyPostGameToMatchTermination()
+    {
+        var clock = new KickoffTestClock();
+        var budget = TimeSpan.FromSeconds(1);
+        var initial = new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 2, "Yellow",
+            Referee.Types.Stage.NormalSecondHalf, 100, BlueTeamName: "Blue", SourceIdentifier: "gc");
+        var placement = initial with
+        {
+            Command = Referee.Types.Command.BallPlacementYellow, CommandCounter = 3, PacketTimestamp = 101,
+            OfficialPlacementEventId = "3:BallPlacementYellow", NextCommand = Referee.Types.Command.DirectFreeYellow,
+            DesignatedPositionX = 1000, DesignatedPositionY = 2000,
+        };
+        var terminal = initial with
+        {
+            Command = Referee.Types.Command.Halt, CommandCounter = 4, PacketTimestamp = 102,
+            Stage = Referee.Types.Stage.PostGame,
+        };
+        var referee = new FinitePlacementRefereeSource(new([placement, terminal]));
+        const string placementState = """
+            {"matchState":{"stage":"NORMAL_SECOND_HALF","command":{"type":"BALL_PLACEMENT","forTeam":"YELLOW"},
+                "gameState":{"type":"BALL_PLACEMENT","forTeam":"YELLOW"},"placementPos":{"x":1,"y":2},
+                "nextCommand":{"type":"DIRECT","forTeam":"YELLOW"},
+                "teamState":{"BLUE":{"name":"Blue","goals":0},"YELLOW":{"name":"Yellow","goals":0}}}}
+            """;
+        const string terminalState = """
+            {"matchState":{"stage":"POST_GAME","command":{"type":"HALT"},"gameState":{"type":"HALT"},
+                "teamState":{"BLUE":{"name":"Blue","goals":0},"YELLOW":{"name":"Yellow","goals":0}}}}
+            """;
+        var reads = 0;
+        var api = new GameControllerStateClient(GameControllerWebSocketControlClient.DefaultEndpoint,
+            (_, _) => Task.FromResult<WebSocket>(++reads == 1
+                ? new RefereeDriverNetworkAdapterTests.RecordingWebSocket(placementState)
+                : new RefereeDriverNetworkAdapterTests.RecordingWebSocket(terminalState,
+                    afterReceive: () => clock.Microseconds = 999_999,
+                    closeOutput: () => { clock.Microseconds = 1_000_001; return Task.CompletedTask; })),
+            timeProvider: clock);
+        var observation = new ComposeRefereeObservation(referee, api, "Yellow");
+        var current = new GameControllerContinuationState("BallPlacement", "BallPlacement", "NORMAL_SECOND_HALF",
+            null, [], "DIRECT", "YELLOW", 0, 0, 1, 2);
+        var control = new DiagnosticControlClient(current, new GameControllerWebSocketControlClient(
+            GameControllerWebSocketControlClient.DefaultEndpoint, (_, _) => throw new InvalidOperationException("Unexpected GC send."), (_, _) => { }));
+        var ownershipChecks = 0;
+        var official = WindowsDevelopmentMatch.CreateOfficialPlacement(initial, observation,
+            _ => { ownershipChecks++; return Task.FromResult("transfer"); }, _ => Task.FromResult<GameControllerContinuationState?>(current),
+            (_, _, _) => throw new InvalidOperationException("Unexpected simulator send."), "run-test",
+            new RecordingLogger<WindowsOfficialOutPlacement>(), new WindowsMatchMcapArchiveEvidence());
+        var driver = new RefereeDriverFixture(referee, control, observation);
+
+        var result = await driver.ContinueMatchUntilPostGameAsync(initial, budget, CancellationToken.None,
+            official.ObserveAsync, null, new RefereeMatchDeadline(clock, 0, budget));
+
+        Assert.Equal(RefereeMatchTerminationKind.PostGame, result.Kind);
+        Assert.Equal(terminal, result.LastSnapshot);
+        Assert.Equal(1, ownershipChecks);
+        Assert.Equal(2, reads);
+        Assert.False(referee.WaitedForAnotherPacket);
+    }
+
+    private sealed class FinitePlacementRefereeSource(Queue<RefereeCommandSnapshot> packets) : IRefereeCommandSource
+    {
+        internal bool WaitedForAnotherPacket { get; private set; }
+
+        public async ValueTask<RefereeCommandSnapshot> WaitForChangeAsync(uint? previousCommandCounter,
+            CancellationToken cancellationToken)
+        {
+            if (packets.TryDequeue(out var packet)) return packet;
+
+            WaitedForAnotherPacket = true;
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException("The referee stream contains no further packets.");
+        }
     }
 
     private sealed class DiagnosticRefereeSource(params RefereeCommandSnapshot[] snapshots) : IRefereeCommandSource

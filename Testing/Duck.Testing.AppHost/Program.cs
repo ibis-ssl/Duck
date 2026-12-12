@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -1087,6 +1088,8 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         throw new InvalidOperationException("The development UDP transfer publish output is missing. Run 'dotnet run --file scripts/start-duck-simulation.cs' from the repository root.");
     }
 
+    var (goalCenterEnabled, officialPlacementEnabled) =
+        WindowsDevelopmentMatch.ReadPlacementSettings(builder.Configuration, standardWindowsMatch);
     const string endpointName = "tracker-transport";
     var captureDirectory = windowsMatchDirectory is null ? null : Path.Combine(windowsMatchDirectory, "recording");
     var recordingSetup = captureDirectory is null
@@ -1098,6 +1101,8 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         mounts: recordingSetup?.Mounts,
         endpoints: [new ComposeServiceEndpoint(endpointName, UdpTransfer.LinuxTrackerTransportPort, ProtocolType.Udp)],
         buildContext: publishDirectory);
+    if (goalCenterEnabled)
+        stack.AddGoalDispatchService(builder);
     stack.AddPublishedEndpoint(linuxTransfer, endpointName, UdpTransfer.LinuxTrackerTransportPort, ProtocolType.Udp);
     var endpoint = linuxTransfer.Annotations.OfType<EndpointAnnotation>().Single(a => a.Name == endpointName);
     WindowsDevelopmentVisionRegistration.Configure(
@@ -1115,7 +1120,7 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         builder.Services.AddHostedService(services => new WindowsDevelopmentMatch(
             stack, gameControllerEndpoint, duck.Resource.Name, healthEndpoint,
             windowsMatchDirectory, windowsMatchSourceCommit!, craneTeamName, preflight,
-            windowsMatchMcapArchiveEvidence,
+            windowsMatchMcapArchiveEvidence, goalCenterEnabled, officialPlacementEnabled,
             services.GetRequiredService<ResourceNotificationService>(),
             services.GetRequiredService<IHostApplicationLifetime>(),
             services.GetRequiredService<ILogger<WindowsDevelopmentMatch>>()));

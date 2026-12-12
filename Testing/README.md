@@ -135,7 +135,7 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 - **通信** — `visionBefore` と `visionAfter` で `diagnostics.successfullyDecodedCount` と `trackerOutput.publishSuccessCount` の増加を確認します。`firstTracker` は Duck の追跡データの受信、`firstWorldModel` の `tracker_detected: true` と `available_tracker: true` は Crane 側での検出と利用可能を示します。
 - **回収** — 終了後に `docker ps -a` で `duck.aspire.owner=duck-apphost` と結果の `runId` に対応する `duck.aspire.stack`、`duck.aspire.run` のラベルを照合し、所有コンテナが残っていないことを確認します。`docker network ls` では結果の `projectName` に対応する `com.docker.compose.project` ラベルを照合します。AppHost 側の停止エラーは `apphost-*.stdout-stderr.log`、異常終了後に起動ツールが行う回収のエラーは起動端末の `Session stack cleanup also failed:` を確認します。
 
-`--play-match` では、タッチラインアウト、ゴールラインアウト、攻撃側の二度触りの後に GC と審判 UDP が同じ公式配置を示すと、試行の Simulator でボールだけを一度配置し、GC の再開判定を待ちます。転送処理の結果は AppHost ログの `WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND` で実行 ID と配置エピソードを照合できます。
+`--play-match` では、GC と審判 UDP が現在の公式配置で一致すると、試行の Simulator でボールだけを一度配置し、GC の再開判定を待ちます。転送処理の結果は AppHost ログの `WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND` で実行 ID と配置指令を照合できます。送信を見送ったときは `WINDOWS_MATCH_OFFICIAL_PLACEMENT_SKIPPED` に理由が出ます。
 
 起動準備後、初回キックオフの準備と `NORMAL_START` の送信は10秒以内です。ローカル送信完了後の5秒で、審判 UDP の `NORMAL_START` を同じ試合の GC API と照合します。どちらの時間切れも `status=kickoff_confirmation_timeout` です。その確認後、`RUNNING` を別の10秒で確認し、時間切れは `status=start_timeout` です。`RUNNING` 確認から試合終了までの上限は5分です。GC API で `RUNNING` を照合した審判 UDP のマイクロ秒時計で減少を確認し、`inPlayProgress` と `termination` の両方が揃えば試合は完走です。ボール配置の送信は AppHost ログ、配置成功とその後の再開の対応は同じ実行 ID の GC イベント履歴で確認します。時計の進行だけで個別の配置成功は判定しません。前後半の長さは既定45秒で、`--play-match --half-seconds 60` のように1から148秒の範囲で指定できます。#231 の `--on-penalty` は #241 では未提供です。`PK` 発生時の停止・続行の切り替えは別工程です。PK戦には対応しません。
 

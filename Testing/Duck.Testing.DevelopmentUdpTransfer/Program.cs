@@ -48,6 +48,7 @@ if (args is ["--send-simulator-control", var encoded])
     return 0;
 }
 
+var guardedGoalSend = args is [GoalCenterDispatch.Option, _, _];
 IPEndPoint? probeEndpoint = args is ["--observe", var kind] ? kind switch
 {
     "vision" => UdpTransfer.Vision,
@@ -55,7 +56,7 @@ IPEndPoint? probeEndpoint = args is ["--observe", var kind] ? kind switch
     "referee" => new(IPAddress.Parse("224.5.23.1"), 11003),
     _ => null,
 } : null;
-if (args.Length > 0 && probeEndpoint is null)
+if (args.Length > 0 && probeEndpoint is null && !guardedGoalSend)
 {
     Console.Error.WriteLine("Expected --observe vision|tracker|referee or --send-simulator-control <base64>.");
     return 2;
@@ -65,6 +66,46 @@ var eth0 = NetworkInterface.GetAllNetworkInterfaces().Single(nic => nic.Name == 
 var eth0Address = eth0.GetIPProperties().UnicastAddresses
     .Select(address => address.Address)
     .First(address => address.AddressFamily == AddressFamily.InterNetwork);
+if (guardedGoalSend)
+{
+    var expectedPidNamespace = Environment.GetEnvironmentVariable("DUCK_GOAL_SIMULATOR_PID_NAMESPACE");
+    if (string.IsNullOrEmpty(expectedPidNamespace) ||
+        new FileInfo("/proc/self/ns/pid").LinkTarget != expectedPidNamespace)
+        return 3;
+
+    var request = System.Text.Json.JsonSerializer.Deserialize<GoalCenterDispatch>(Convert.FromBase64String(args[1]))
+        ?? throw new InvalidOperationException("Missing goal-center referee check.");
+    var datagram = Convert.FromBase64String(args[2]);
+    if (datagram.Length is 0 or > 65507)
+        return 2;
+
+    var referee = new IPEndPoint(IPAddress.Parse("224.5.23.1"), 11003);
+    using var observer = UdpTransfer.ListenMulticast(referee, eth0Address, referee.Address);
+    using var canceled = new CancellationTokenSource();
+    using var cancelOnSignal = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
+    {
+        context.Cancel = true;
+        canceled.Cancel();
+    });
+    observer.Client.Blocking = false;
+    using var permissionInput = new StreamReader(Console.OpenStandardInput());
+    var evidence = await request.RunWithPermissionAsync(permissionInput, Console.Out,
+        async token => (await observer.ReceiveAsync(token)).Buffer,
+        () =>
+        {
+            // This socket has no other reader, and an empty queue must not wait for the next packet.
+            if (!observer.Client.Poll(0, SelectMode.SelectRead))
+                return null;
+            IPEndPoint? remote = null;
+            return observer.Receive(ref remote);
+        },
+        (beforeSend, token) => SimulatorControlDatagramSender.SendAsync(
+            datagram, new IPEndPoint(IPAddress.Loopback, 10300), token, beforeSend),
+        TimeProvider.System, canceled.Token);
+    SimulatorControlDatagramSender.WriteEvidenceBestEffort(Console.Out, evidence);
+    return 0;
+}
+
 if (probeEndpoint is not null)
 {
     using var observer = UdpTransfer.ListenMulticast(probeEndpoint, eth0Address, probeEndpoint.Address);

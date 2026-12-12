@@ -135,6 +135,20 @@ internal sealed class ComposeSimulationStack(
 {
     /// <summary>ネットワーク名前空間を所有する CM4 シミュレーターの Compose サービス名です。</summary>
     public const string OwnerServiceName = "cm4-sim";
+    private volatile bool goalDispatchRecoveryFailed;
+    internal bool GoalDispatchRecoveryFailed => goalDispatchRecoveryFailed;
+    internal void MarkGoalDispatchRecoveryFailed() => goalDispatchRecoveryFailed = true;
+
+    internal const string GoalDispatchService = "goal-center-dispatch";
+
+    internal string GoalTransferImage => $"duck-local-transfer:{ProjectName}";
+    internal bool HasGoalDispatchService => services.Any(service => service.ServiceName == GoalDispatchService);
+
+    internal void AddGoalDispatchService(IDistributedApplicationBuilder builder) =>
+        AddService(builder, GoalDispatchService, GoalDispatchService,
+            GoalTransferImage, entrypoint: "/bin/sleep", command: ["infinity"],
+            dependsOn: [OwnerServiceName, "simulator", "development-udp-transfer"]);
+
     private readonly List<ComposeServiceDefinition> services = [];
     private readonly List<ComposePortBinding> portBindings = [];
     private ComposeCraneReadiness? craneReadiness;
@@ -372,6 +386,9 @@ internal sealed class ComposeSimulationStack(
             {
                 if (service.ServiceName == "development-udp-transfer" && service.Platform == FixedMatchDocker.WindowsMatchPlatform)
                     WindowsDevelopmentMatchInputs.VerifyPublishedTransferDockerfile(context);
+                var sharedGoalImage = service.ServiceName == "development-udp-transfer" && HasGoalDispatchService;
+                if (sharedGoalImage)
+                    yaml.Append("    image: ").Append(Quote(GoalTransferImage)).Append('\n');
                 yaml.AppendLine("    build:");
                 yaml.Append("      context: ").Append(Quote(context)).Append('\n');
                 if (WindowsMatchEngineId is not null)
@@ -414,6 +431,8 @@ internal sealed class ComposeSimulationStack(
             {
                 yaml.AppendLine("    network_mode: \"host\"");
             }
+            if (service.ServiceName == GoalDispatchService)
+                yaml.AppendLine("    pid: \"service:simulator\"");
             if (service.DependsOn.Count > 0)
             {
                 yaml.AppendLine("    depends_on:");
@@ -557,20 +576,39 @@ internal sealed class DockerComposeCommandRunner : IComposeCommandRunner
         IReadOnlyList<string> arguments,
         CancellationToken cancellationToken)
     {
+        return await RunAsync(executable, arguments, cancellationToken, null, null).ConfigureAwait(false);
+    }
+
+    internal async Task<ComposeCommandResult> RunAsync(string executable, IReadOnlyList<string> arguments,
+        CancellationToken cancellationToken, Action? beforeStart, Action? started,
+        Func<TextReader, TextWriter, CancellationToken, Task>? exchange = null)
+    {
         var startInfo = DockerCliProcess.CreateStartInfo(executable, arguments);
+        if (exchange is not null)
+        {
+            startInfo.RedirectStandardInput = true;
+            startInfo.StandardInputEncoding = new System.Text.UTF8Encoding(false);
+        }
         using var process = new Process { StartInfo = startInfo };
+        cancellationToken.ThrowIfCancellationRequested();
+        beforeStart?.Invoke();
         if (!process.Start())
         {
             throw new InvalidOperationException("docker compose could not be started.");
         }
 
-        var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        started?.Invoke();
         var error = process.StandardError.ReadToEndAsync(cancellationToken);
+        string output;
         try
         {
+            if (exchange is not null)
+                await exchange(process.StandardOutput, process.StandardInput, cancellationToken).ConfigureAwait(false);
+            var outputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
             await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            output = await outputTask.ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (Exception exception) when (exception is OperationCanceledException || exchange is not null)
         {
             if (!process.HasExited)
             {
@@ -579,7 +617,7 @@ internal sealed class DockerComposeCommandRunner : IComposeCommandRunner
             }
             throw;
         }
-        return new ComposeCommandResult(process.ExitCode, await output.ConfigureAwait(false), await error.ConfigureAwait(false));
+        return new ComposeCommandResult(process.ExitCode, output, await error.ConfigureAwait(false));
     }
 
     /// <summary>Compose ログ追従プロセスを開始します。</summary>
@@ -962,6 +1000,25 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
         throw new TimeoutException("The Compose Crane service did not pass the existing ROS coordinator and team readiness probe.");
     }
 
+    private bool goalHelperMissing;
+
+    private async Task<string[]> CheckRunningServicesAsync(HashSet<string> running)
+    {
+        var helper = stack.Services.SingleOrDefault(service => service.ServiceName == ComposeSimulationStack.GoalDispatchService);
+        var missingHelper = helper is not null && !running.Contains(helper.ServiceName);
+        if (missingHelper && !goalHelperMissing)
+        {
+            const string reason = "Goal center dispatch helper stopped; placement assistance will skip unavailable generations.";
+            resourceLogger.GetLogger(helper!.Resource).LogWarning("{Reason}", reason);
+            await PublishStateAsync(helper.Resource, KnownResourceStates.RuntimeUnhealthy, KnownResourceStateStyles.Error, reason)
+                .ConfigureAwait(false);
+        }
+        goalHelperMissing = missingHelper;
+
+        return stack.Services.Select(service => service.ServiceName)
+            .Where(name => name != ComposeSimulationStack.GoalDispatchService && !running.Contains(name)).ToArray();
+    }
+
     private async Task MonitorAsync(CancellationToken cancellationToken)
     {
         try
@@ -986,8 +1043,7 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
                 }
 
                 var running = await ReadRunningServicesAsync(cancellationToken).ConfigureAwait(false);
-                var missing = stack.Services.Select(service => service.ServiceName)
-                    .Where(serviceName => !running.Contains(serviceName)).ToArray();
+                var missing = await CheckRunningServicesAsync(running).ConfigureAwait(false);
                 if (missing.Length > 0)
                 {
                     throw new InvalidOperationException(
@@ -1062,7 +1118,7 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
         CancellationToken cancellationToken)
     {
         var followers = stack.Services
-            .Where(service => service.SharesOwnerNamespace)
+            .Where(service => service.SharesOwnerNamespace && service.ServiceName != ComposeSimulationStack.GoalDispatchService)
             .Select(service => service.ServiceName)
             .ToArray();
         if (followers.Length > 0)
@@ -1084,15 +1140,57 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
         }
 
         var running = await ReadRunningServicesAsync(cancellationToken).ConfigureAwait(false);
-        var missing = stack.Services.Select(service => service.ServiceName)
-            .Where(serviceName => !running.Contains(serviceName)).ToArray();
+        var missing = await CheckRunningServicesAsync(running).ConfigureAwait(false);
         if (missing.Length > 0)
         {
             throw new InvalidOperationException(
                 $"Compose namespace followers did not recover after cm4-sim replacement: {string.Join(", ", missing)}.");
         }
 
-        foreach (var service in stack.Services)
+        var helper = stack.Services.SingleOrDefault(service => service.ServiceName == ComposeSimulationStack.GoalDispatchService);
+        if (helper is not null)
+        {
+            var arguments = stack.CreateComposeArguments("up", "--pull", "never", "--detach", "--wait",
+                "--wait-timeout", "120", "--force-recreate", "--no-deps", helper.ServiceName);
+            await stack.VerifyWindowsMatchEngineAsync(runner, cancellationToken).ConfigureAwait(false);
+            string? failure = null;
+            try
+            {
+                var result = await runner.RunAsync(stack.DockerExecutable, arguments, cancellationToken).ConfigureAwait(false);
+                if (result.ExitCode != 0)
+                    failure = $"exit {result.ExitCode}";
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested &&
+                exception is IOException or System.ComponentModel.Win32Exception or InvalidOperationException or TimeoutException or OperationCanceledException)
+            {
+                await stack.VerifyWindowsMatchEngineAsync(runner, cancellationToken).ConfigureAwait(false);
+                var ownerAfterFailure = await ReadOwnerContainerIdAsync(cancellationToken).ConfigureAwait(false);
+                running = await ReadRunningServicesAsync(cancellationToken).ConfigureAwait(false);
+                await stack.VerifyWindowsMatchEngineAsync(runner, cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (ownerAfterFailure != replacementOwnerId ||
+                    stack.Services.Any(service => service.ServiceName != helper.ServiceName && !running.Contains(service.ServiceName)))
+                    throw;
+                failure = exception.GetType().Name;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if (failure is not null)
+            {
+                stack.MarkGoalDispatchRecoveryFailed();
+                running.Remove(helper.ServiceName);
+                const string reason = "Goal center dispatch helper did not recover; placement assistance is disabled for this run.";
+                resourceLogger.GetLogger(helper.Resource).LogWarning("{Reason} Compose failure: {Failure}.", reason, failure);
+                await PublishStateAsync(helper.Resource, KnownResourceStates.RuntimeUnhealthy, KnownResourceStateStyles.Error, reason)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                running.Add(helper.ServiceName);
+            }
+        }
+
+        foreach (var service in stack.Services.Where(service => running.Contains(service.ServiceName)))
         {
             await PublishStateAsync(service.Resource, KnownResourceStates.Running, KnownResourceStateStyles.Success, null)
                 .ConfigureAwait(false);

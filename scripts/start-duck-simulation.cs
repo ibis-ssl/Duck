@@ -2390,6 +2390,9 @@ static class Launcher
                               --camera-count 1|2            Windows standard match camera count (default 2)
                               --vision-noise on|coordinates|off   Vision profile: Realistic (default), coordinates only, or off
                               --half-seconds N               Windows match half seconds (1-148, default 45)
+                              Windows --play-match settings (both default to true):
+                                Testing__WindowsMatch__GoalCenterPlacement=false   Disable the post-goal center assist
+                                Testing__WindowsMatch__OfficialBallPlacement=false Disable official placement assistance
                               --persistent [--stack-id ID]   Keep the Docker RuntimeHost stack after exit
                               --stop-persistent --stack-id ID
                             """);

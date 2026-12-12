@@ -166,7 +166,7 @@ internal static class WindowsDevelopmentMatchInputs
         if (!baseReference.Contains("@sha256:", StringComparison.Ordinal))
             throw new InvalidDataException("The development UDP transfer Dockerfile must pin its base by digest.");
 
-        var references = stack.Services.Where(service => service.Image is not null)
+        var references = stack.Services.Where(service => service.Image is not null && service.ServiceName != ComposeSimulationStack.GoalDispatchService)
             .Select(service => (Service: service.ServiceName, Reference: service.Image!))
             .Append((Service: "transfer-base", Reference: baseReference)).ToArray();
         var coreReferences = references.Where(reference => !IsObserverImage(reference.Service) && reference.Service is not ("tigers-blue" or "autoref-tigers")).ToArray();
