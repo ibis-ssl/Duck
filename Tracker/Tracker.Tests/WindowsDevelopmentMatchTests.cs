@@ -2501,6 +2501,80 @@ public sealed class WindowsDevelopmentMatchTests
             Assert.Equal(102UL, next.Udp.PacketTimestamp);
     }
 
+    [Fact]
+    public async Task OfficialPlacementRecheckDeliversOnlyTimelyPostGameToMatchTermination()
+    {
+        var clock = new KickoffTestClock();
+        var budget = TimeSpan.FromSeconds(1);
+        var initial = new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 2, "Yellow",
+            Referee.Types.Stage.NormalSecondHalf, 100, BlueTeamName: "Blue", SourceIdentifier: "gc");
+        var placement = initial with
+        {
+            Command = Referee.Types.Command.BallPlacementYellow, CommandCounter = 3, PacketTimestamp = 101,
+            OfficialPlacementEventId = "3:BallPlacementYellow", NextCommand = Referee.Types.Command.DirectFreeYellow,
+            DesignatedPositionX = 1000, DesignatedPositionY = 2000,
+        };
+        var terminal = initial with
+        {
+            Command = Referee.Types.Command.Halt, CommandCounter = 4, PacketTimestamp = 102,
+            Stage = Referee.Types.Stage.PostGame,
+        };
+        var referee = new FinitePlacementRefereeSource(new([placement, terminal]));
+        const string placementState = """
+            {"matchState":{"stage":"NORMAL_SECOND_HALF","command":{"type":"BALL_PLACEMENT","forTeam":"YELLOW"},
+                "gameState":{"type":"BALL_PLACEMENT","forTeam":"YELLOW"},"placementPos":{"x":1,"y":2},
+                "nextCommand":{"type":"DIRECT","forTeam":"YELLOW"},
+                "teamState":{"BLUE":{"name":"Blue","goals":0},"YELLOW":{"name":"Yellow","goals":0}}}}
+            """;
+        const string terminalState = """
+            {"matchState":{"stage":"POST_GAME","command":{"type":"HALT"},"gameState":{"type":"HALT"},
+                "teamState":{"BLUE":{"name":"Blue","goals":0},"YELLOW":{"name":"Yellow","goals":0}}}}
+            """;
+        var reads = 0;
+        var api = new GameControllerStateClient(GameControllerWebSocketControlClient.DefaultEndpoint,
+            (_, _) => Task.FromResult<WebSocket>(++reads == 1
+                ? new RefereeDriverNetworkAdapterTests.RecordingWebSocket(placementState)
+                : new RefereeDriverNetworkAdapterTests.RecordingWebSocket(terminalState,
+                    afterReceive: () => clock.Microseconds = 999_999,
+                    closeOutput: () => { clock.Microseconds = 1_000_001; return Task.CompletedTask; })),
+            timeProvider: clock);
+        var observation = new ComposeRefereeObservation(referee, api, "Yellow");
+        var current = new GameControllerContinuationState("BallPlacement", "BallPlacement", "NORMAL_SECOND_HALF",
+            null, [], "DIRECT", "YELLOW", 0, 0, 1, 2);
+        var control = new DiagnosticControlClient(current, new GameControllerWebSocketControlClient(
+            GameControllerWebSocketControlClient.DefaultEndpoint, (_, _) => throw new InvalidOperationException("Unexpected GC send."), (_, _) => { }));
+        var ownershipChecks = 0;
+        var official = WindowsDevelopmentMatch.CreateOfficialPlacement(initial, observation,
+            _ => { ownershipChecks++; return Task.FromResult("transfer"); }, _ => Task.FromResult<GameControllerContinuationState?>(current),
+            (_, _, _) => throw new InvalidOperationException("Unexpected simulator send."), "run-test",
+            new RecordingLogger<WindowsOfficialOutPlacement>(), new WindowsMatchMcapArchiveEvidence());
+        var driver = new RefereeDriverFixture(referee, control, observation);
+
+        var result = await driver.ContinueMatchUntilPostGameAsync(initial, budget, CancellationToken.None,
+            official.ObserveAsync, null, new RefereeMatchDeadline(clock, 0, budget));
+
+        Assert.Equal(RefereeMatchTerminationKind.PostGame, result.Kind);
+        Assert.Equal(terminal, result.LastSnapshot);
+        Assert.Equal(1, ownershipChecks);
+        Assert.Equal(2, reads);
+        Assert.False(referee.WaitedForAnotherPacket);
+    }
+
+    private sealed class FinitePlacementRefereeSource(Queue<RefereeCommandSnapshot> packets) : IRefereeCommandSource
+    {
+        internal bool WaitedForAnotherPacket { get; private set; }
+
+        public async ValueTask<RefereeCommandSnapshot> WaitForChangeAsync(uint? previousCommandCounter,
+            CancellationToken cancellationToken)
+        {
+            if (packets.TryDequeue(out var packet)) return packet;
+
+            WaitedForAnotherPacket = true;
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException("The referee stream contains no further packets.");
+        }
+    }
+
     private sealed class DiagnosticRefereeSource(params RefereeCommandSnapshot[] snapshots) : IRefereeCommandSource
     {
         private int index;

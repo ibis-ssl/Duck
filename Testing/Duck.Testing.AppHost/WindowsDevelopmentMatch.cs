@@ -212,9 +212,9 @@ internal sealed class WindowsDevelopmentMatch(
             goalObservation = new(initial.Udp);
             var goalTrace = new WindowsGoalCenterTrace(stack.RunId, logger);
             var officialOutPlacement = officialPlacementEnabled && stack.WindowsMatchEngineId is not null
-                ? new WindowsOfficialOutPlacement(initial.Udp,
+                ? CreateOfficialPlacement(initial.Udp, observation,
                     token => VerifyOfficialPlacementTargetAsync(stack, runner, imageEvidence, token),
-                    token => gcState.ReadContinuationStateAsync(token), (sequence, token) => observation.ReadPlacementRecheckAsync(initial.Udp, sequence, token),
+                    token => gcState.ReadContinuationStateAsync(token),
                     SendOfficialPlacementAsync, stack.RunId, logger, mcapArchiveEvidence)
                 : null;
             if (officialOutPlacement is not null)
@@ -729,6 +729,15 @@ internal sealed class WindowsDevelopmentMatch(
         Microsoft.Extensions.Configuration.IConfiguration configuration, bool standardWindowsMatch) =>
         (standardWindowsMatch && configuration.GetValue("Testing:WindowsMatch:GoalCenterPlacement", true),
             !standardWindowsMatch || configuration.GetValue("Testing:WindowsMatch:OfficialBallPlacement", true));
+
+    internal static WindowsOfficialOutPlacement CreateOfficialPlacement(RefereeCommandSnapshot initial,
+        ComposeRefereeObservation observation, Func<CancellationToken, Task<string>> verifyTarget,
+        Func<CancellationToken, Task<GameControllerContinuationState?>> readCurrentState,
+        Func<string, byte[], CancellationToken, Task<SimulatorControlSendEvidence>> send,
+        string runId, ILogger logger, WindowsMatchMcapArchiveEvidence archive) =>
+        new(initial, verifyTarget, readCurrentState,
+            (sequence, token) => observation.ReadPlacementRecheckAsync(initial, sequence, token),
+            send, runId, logger, archive);
 
     internal static async Task ObserveMatchPlacementsAsync(RefereeLifecycleObservation sample,
         WindowsOfficialOutPlacement? officialPlacement, bool goalCenterEnabled,
