@@ -18,6 +18,56 @@ namespace Tracker.Tests;
 public sealed class WindowsDevelopmentMatchTests
 {
     [Theory]
+    [InlineData(Referee.Types.Command.BallPlacementBlue, 101UL, false, "goal_center_referee_changed", 0)]
+    [InlineData(Referee.Types.Command.PrepareKickoffBlue, 101UL, false, "goal_center_referee_changed", 0)]
+    [InlineData(Referee.Types.Command.Stop, 100UL, false, "goal_center_deadline_expired", 0)]
+    [InlineData(Referee.Types.Command.Stop, 101UL, true, "goal_center_deadline_expired", 0)]
+    [InlineData(Referee.Types.Command.Stop, 101UL, false, "local_send_completed", 1)]
+    public async Task GoalCenterChecksIndependentRefereePacketAtDispatch(
+        Referee.Types.Command command, ulong timestamp, bool atDeadline, string expected, int sends)
+    {
+        var clock = new GoalDispatchClock();
+        var deadline = clock.GetUtcNow() + TimeSpan.FromSeconds(1);
+        var guard = new GoalCenterDispatch(deadline, 100, "owned-gc", "Blue", "Yellow", 0, 1,
+            Referee.Types.Stage.NormalFirstHalf, 8, 80, Referee.Types.Command.PrepareKickoffBlue);
+        var packet = new Referee
+        {
+            SourceIdentifier = "owned-gc", PacketTimestamp = timestamp, CommandCounter = 8, CommandTimestamp = 80, Command = command,
+            Stage = Referee.Types.Stage.NormalFirstHalf, NextCommand = Referee.Types.Command.PrepareKickoffBlue,
+            Blue = new() { Name = "Blue", Score = 0 }, Yellow = new() { Name = "Yellow", Score = 1 },
+        };
+        var sendCount = 0;
+        var reads = 0;
+        var result = await guard.RunAsync(async token =>
+        {
+            if (++reads > 1)
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            if (atDeadline)
+                clock.Now = deadline;
+            return packet.ToByteArray();
+        }, _ =>
+        {
+            sendCount++;
+            return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed", null, null, null, null));
+        }, clock, CancellationToken.None);
+        Assert.Equal(expected, result.Result);
+        Assert.Equal(sends, sendCount);
+    }
+
+    [Theory]
+    [InlineData(0, "", "local_send_not_confirmed")]
+    [InlineData(0, "{\"result\":\"goal_center_deadline_expired\"}", "goal_center_deadline_expired")]
+    [InlineData(1, "{\"result\":\"goal_center_deadline_expired\"}", "local_send_not_confirmed")]
+    public void GoalCenterOnlyRetriesWhenTransferProvedNoSend(int exitCode, string output, string expected) =>
+        Assert.Equal(expected, WindowsDevelopmentMatch.ResolveGoalCenterSendResult(new(exitCode, output, ""), 4).Result);
+
+    private sealed class GoalDispatchClock : TimeProvider
+    {
+        internal DateTimeOffset Now { get; set; } = DateTimeOffset.UnixEpoch;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Theory]
     [InlineData("Cannot connect to the Docker daemon at npipe:////./pipe/dockerDesktopLinuxEngine. Is the docker daemon running?", false)]
     [InlineData("error during connect: Get \"http://localhost/info\": open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified.", true)]
     [InlineData("failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine; check if the path is correct and if the daemon is running: open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified.", true)]

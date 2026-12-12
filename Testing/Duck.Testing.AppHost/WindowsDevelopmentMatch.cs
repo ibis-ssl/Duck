@@ -275,18 +275,31 @@ internal sealed class WindowsDevelopmentMatch(
                             {
                                 phase = "send";
                                 var datagram = SimulatorKickoffFixture.CreateBallOnlySetupCommand();
+                                EnsurePlacementDispatchWindow(deadline, refresh.Token, matchDeadline);
+                                var now = TimeProvider.System.GetUtcNow();
+                                var remaining = deadline.Remaining;
+                                if (matchDeadline?.Remaining is { } matchRemaining && matchRemaining < remaining)
+                                    remaining = matchRemaining;
+                                var udpStop = fresh.Udp;
+                                var guard = new GoalCenterDispatch(now + remaining, udpStop.PacketTimestamp!.Value,
+                                    udpStop.SourceIdentifier ?? "", udpStop.BlueTeamName ?? "", udpStop.YellowTeamName,
+                                    udpStop.BlueScore, udpStop.YellowScore, udpStop.Stage!.Value, udpStop.CommandCounter,
+                                    udpStop.CommandTimestamp, udpStop.NextCommand!.Value);
                                 var result = await runner.RunAsync(stack.DockerExecutable,
-                                    ["--context", stack.DockerContextName!, .. CreateOfficialPlacementCommand(transfer, datagram)],
+                                    ["--context", stack.DockerContextName!, "exec", transfer, "dotnet",
+                                        "/app/Duck.Testing.DevelopmentUdpTransfer.dll", GoalCenterDispatch.Option,
+                                        Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(guard)),
+                                        Convert.ToBase64String(datagram)],
                                     refresh.Token, () => EnsurePlacementDispatchWindow(deadline, refresh.Token, matchDeadline),
                                     () =>
                                     {
                                         goalObservation.RecordSend(new("local_send_not_confirmed", null, null, null, null));
                                         goalTrace.Report(goal, phase, "started", force: true);
                                     });
-                                var send = ResolveSimulatorControlSendResult(result, datagram.Length);
-                                goalObservation.RecordSend(send with { DockerStandardError = null });
-                                goalTrace.Report(goal, phase, send.Result == "local_send_completed" ? "local_send_completed" :
-                                    "local_send_not_confirmed", force: true);
+                                var send = ResolveGoalCenterSendResult(result, datagram.Length);
+                                goalObservation.RecordSend(send.Result == "goal_center_deadline_expired"
+                                    ? null : send with { DockerStandardError = null });
+                                goalTrace.Report(goal, phase, send.Result, force: true);
                             }
                         }
                         catch (OperationCanceledException) when (!token.IsCancellationRequested)
@@ -832,6 +845,28 @@ internal sealed class WindowsDevelopmentMatch(
     internal static string[] CreateOfficialPlacementCommand(string transferId, byte[] datagram) =>
         ["exec", transferId, "dotnet", "/app/Duck.Testing.DevelopmentUdpTransfer.dll",
             SimulatorControlDatagramSender.EvidenceSendOption, Convert.ToBase64String(datagram)];
+
+    internal static SimulatorControlSendEvidence ResolveGoalCenterSendResult(
+        ComposeCommandResult result, int expectedPayloadBytes)
+    {
+        if (result.ExitCode == 0)
+        {
+            try
+            {
+                var evidence = JsonSerializer.Deserialize<SimulatorControlSendEvidence>(result.StandardOutput, JsonOptions);
+                if (IsValidSimulatorControlSendEvidence(evidence, expectedPayloadBytes) ||
+                    evidence is { Result: "goal_center_referee_changed" or "goal_center_deadline_expired",
+                        SendStartedAtUtc: null, SendReturnedAtUtc: null, SentBytes: null, ErrorType: null })
+                    return evidence!;
+            }
+            catch (JsonException)
+            {
+                // Missing or malformed output cannot prove that no send occurred.
+            }
+        }
+
+        return new("local_send_not_confirmed", null, null, null, null);
+    }
 
     internal static SimulatorControlSendEvidence ResolveSimulatorControlSendResult(
         ComposeCommandResult result, int expectedPayloadBytes)

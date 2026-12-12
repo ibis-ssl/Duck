@@ -116,7 +116,7 @@ internal sealed class WindowsGoalPlacementObservation(RefereeCommandSnapshot bas
         return false;
     }
 
-    internal void RecordSend(SimulatorControlSendEvidence send)
+    internal void RecordSend(SimulatorControlSendEvidence? send)
     {
         if (Current is { } current) Events[^1] = current with { Send = send };
     }
