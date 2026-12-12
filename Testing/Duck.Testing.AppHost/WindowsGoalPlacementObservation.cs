@@ -25,6 +25,14 @@ internal sealed class WindowsGoalPlacementObservation(RefereeCommandSnapshot bas
         var previous = previousObservation;
         previousObservation = observation;
         var udp = observation.Udp;
+        if (!MatchesMatch(baseline, udp))
+        {
+            previousObservation = null;
+            promotedStopCounter = null;
+            prepareArmed = false;
+            NeedsCenterSample = false;
+            return false;
+        }
         var api = observation.ApiSnapshot;
         var expectedTeam = udp.BlueScore > blue && udp.YellowScore == yellow ? "YELLOW" :
             udp.YellowScore > yellow && udp.BlueScore == blue ? "BLUE" : null;
@@ -80,8 +88,14 @@ internal sealed class WindowsGoalPlacementObservation(RefereeCommandSnapshot bas
         }
         if (udp.Command == Referee.Types.Command.NormalStart && prepareArmed && current.NormalStart is null && current.Prepare is { } prepare &&
             udp.CommandCounter > prepare.CommandCounter && udp.PacketTimestamp > prepare.PacketTimestamp &&
-            api?.Phase == GameControllerMatchPhase.Kickoff && api.PhaseForTeam == current.ExpectedTeam)
-            Events[^1] = current = current with { NormalStart = udp };
+            api is { Command: GameControllerCommandKind.NormalStart } &&
+            (api.Phase == GameControllerMatchPhase.Running ||
+             api.Phase == GameControllerMatchPhase.Kickoff && api.PhaseForTeam == current.ExpectedTeam))
+            Events[^1] = current = current with
+            {
+                NormalStart = udp,
+                Running = api.Phase == GameControllerMatchPhase.Running && udp.StageTimeLeftMicroseconds is > 0 ? udp : null,
+            };
         if (current.NormalStart is { } normalStart && udp.Command == normalStart.Command &&
             udp.CommandCounter == normalStart.CommandCounter && udp.PacketTimestamp > normalStart.PacketTimestamp &&
             udp.SourceIdentifier == normalStart.SourceIdentifier &&
@@ -125,11 +139,15 @@ internal sealed class WindowsGoalPlacementObservation(RefereeCommandSnapshot bas
             NeedsCenterSample = false;
         }
     }
+    internal static bool MatchesMatch(RefereeCommandSnapshot initial, RefereeCommandSnapshot sample) =>
+        initial.SourceIdentifier == sample.SourceIdentifier && initial.BlueTeamName == sample.BlueTeamName &&
+        initial.YellowTeamName == sample.YellowTeamName;
+
     internal static bool IsAdjacentScoredHaltToStop(RefereeCommandSnapshot halt,
         RefereeLifecycleObservation? previous, RefereeLifecycleObservation current)
     {
         var stop = current.Udp;
-        return previous is { } prior && prior.RequestSequence < current.RequestSequence &&
+        return previous is { } prior && MatchesMatch(halt, prior.Udp) && MatchesMatch(halt, stop) && prior.RequestSequence < current.RequestSequence &&
             halt.Command == Referee.Types.Command.Halt && stop.Command == Referee.Types.Command.Stop &&
             halt.CommandCounter < uint.MaxValue && stop.CommandCounter == halt.CommandCounter + 1 &&
             prior.Udp.Command == Referee.Types.Command.Halt && prior.Udp.CommandCounter == halt.CommandCounter &&
@@ -143,9 +161,12 @@ internal sealed class WindowsGoalPlacementObservation(RefereeCommandSnapshot bas
 
 
     internal static bool IsBlockedAtCenter(RefereeLifecycleObservation sample, GameControllerContinuationState? state, string team) =>
+        sample.Udp.Command == Referee.Types.Command.Stop &&
+        sample.Udp.NextCommand == (team == "BLUE" ? Referee.Types.Command.PrepareKickoffBlue : Referee.Types.Command.PrepareKickoffYellow) &&
         sample.ApiSnapshot is { Command: GameControllerCommandKind.Stop, Phase: GameControllerMatchPhase.Stop,
             NextCommand: "KICKOFF" } api && api.NextCommandForTeam == team &&
         api.BlueScore == sample.Udp.BlueScore && api.YellowScore == sample.Udp.YellowScore &&
+        api.BlueTeamName == sample.Udp.BlueTeamName && api.YellowTeamName == sample.Udp.YellowTeamName &&
         api.PlacementX is { } x && api.PlacementY is { } y && Math.Abs(x) <= 0.001f && Math.Abs(y) <= 0.001f &&
         state is { Command: "Stop", Phase: "Stop", NextCommand: "KICKOFF" } &&
         state.Stage == api.Stage && state.NextCommandForTeam == team &&

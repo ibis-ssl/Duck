@@ -36,7 +36,7 @@ internal sealed class WindowsDevelopmentMatch(
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan NormalStartConfirmationTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan MaximumDuration = TimeSpan.FromMinutes(5);
-    private readonly IComposeCommandRunner runner = new DockerComposeCommandRunner();
+    private readonly DockerComposeCommandRunner runner = new();
     private readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(2) };
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -231,16 +231,19 @@ internal sealed class WindowsDevelopmentMatch(
                     if (scored)
                         goalObservation.RecordBaseline(await TryReadGoalVisionAsync(udp, token));
                     if (goalCenterEnabled && goalObservation.Current is { Stop: { } stop, Send: null } goal &&
+                        WindowsGoalPlacementObservation.MatchesMatch(initial.Udp, sample.Udp) &&
                         sample.Udp.Command == Referee.Types.Command.Stop && sample.Udp.CommandCounter == stop.CommandCounter &&
                         sample.Udp.BlueScore == goal.BlueScore && sample.Udp.YellowScore == goal.YellowScore &&
                         WindowsGoalPlacementObservation.IsBlockedAtCenter(sample, await gcState.ReadContinuationStateAsync(token), goal.ExpectedTeam))
                     {
                         using var refresh = CancellationTokenSource.CreateLinkedTokenSource(token);
-                        refresh.CancelAfter(TimeSpan.FromSeconds(1));
+                        var deadline = new RefereeMatchDeadline(TimeProvider.System, TimeProvider.System.GetTimestamp(), TimeSpan.FromSeconds(1));
+                        refresh.CancelAfter(deadline.Duration);
                         try
                         {
                             var transfer = await VerifyOfficialPlacementTargetAsync(imageEvidence, refresh.Token);
-                            var fresh = await observation.WaitForNextAsync(sample.RequestSequence, refresh.Token);
+                            var fresh = await observation.PeekNextAsync(sample.RequestSequence, refresh.Token);
+                            if (fresh.Udp.Stage == Referee.Types.Stage.PostGame) return;
                             var state = await gcState.ReadContinuationStateAsync(refresh.Token);
                             if (fresh.RequestSequence > sample.RequestSequence && fresh.Udp.PacketTimestamp > sample.Udp.PacketTimestamp &&
                                 fresh.Udp.Command == stop.Command && fresh.Udp.CommandCounter == stop.CommandCounter &&
@@ -249,14 +252,17 @@ internal sealed class WindowsDevelopmentMatch(
                                 fresh.Udp.BlueScore == goal.BlueScore && fresh.Udp.YellowScore == goal.YellowScore &&
                                 WindowsGoalPlacementObservation.IsBlockedAtCenter(fresh, state, goal.ExpectedTeam))
                             {
-                                goalObservation.RecordSend(new("local_send_not_confirmed", null, null, null, null));
-                                var send = await SendOfficialPlacementAsync(transfer,
-                                    SimulatorKickoffFixture.CreateBallOnlySetupCommand(), refresh.Token);
+                                var datagram = SimulatorKickoffFixture.CreateBallOnlySetupCommand();
+                                var result = await runner.RunAsync(stack.DockerExecutable,
+                                    ["--context", stack.DockerContextName!, .. CreateOfficialPlacementCommand(transfer, datagram)],
+                                    refresh.Token, () => EnsureGoalDispatchWindow(deadline, refresh.Token),
+                                    () => goalObservation.RecordSend(new("local_send_not_confirmed", null, null, null, null)));
+                                var send = ResolveSimulatorControlSendResult(result, datagram.Length);
                                 goalObservation.RecordSend(send with { DockerStandardError = null });
                             }
                         }
                         catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
-                        catch (Exception exception) when (exception is InvalidOperationException or IOException or JsonException)
+                        catch (Exception exception) when (exception is InvalidOperationException or IOException or JsonException or TimeoutException)
                         {
                             logger.LogWarning("Goal center placement could not be verified or sent ({ErrorType}).", exception.GetType().Name);
                         }
@@ -690,6 +696,13 @@ internal sealed class WindowsDevelopmentMatch(
         catch (OperationCanceledException) when (!token.IsCancellationRequested) { return null; }
         catch (Exception exception) when (exception is InvalidDataException or FormatException or InvalidOperationException or Google.Protobuf.InvalidProtocolBufferException)
         { return null; }
+    }
+
+    internal static void EnsureGoalDispatchWindow(RefereeMatchDeadline deadline, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (deadline.Remaining <= TimeSpan.Zero)
+            throw new TimeoutException("The goal placement recheck expired before Docker dispatch.");
     }
 
     private async Task<string> VerifyOfficialPlacementTargetAsync(
@@ -1640,7 +1653,24 @@ internal sealed class ComposeRefereeObservation(
     private long sequence;
     private ulong? previousPacketTimestamp;
 
-    public async Task<RefereeLifecycleObservation> WaitForNextAsync(
+    private RefereeLifecycleObservation? pending;
+
+    internal async Task<RefereeLifecycleObservation> PeekNextAsync(long previousRequestSequence, CancellationToken token)
+    {
+        if (pending is { } cached && cached.RequestSequence > previousRequestSequence) return cached;
+        return pending = await ReadNextAsync(previousRequestSequence, token);
+    }
+
+    public Task<RefereeLifecycleObservation> WaitForNextAsync(long previousRequestSequence, CancellationToken token)
+    {
+        var cached = pending;
+        pending = null;
+        if (cached is not null && cached.RequestSequence > previousRequestSequence)
+            return Task.FromResult(cached);
+        return ReadNextAsync(previousRequestSequence, token);
+    }
+
+    private async Task<RefereeLifecycleObservation> ReadNextAsync(
         long previousRequestSequence, CancellationToken cancellationToken)
     {
         while (true)

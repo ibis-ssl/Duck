@@ -666,16 +666,26 @@ public sealed class RefereeDriverFixture
                 var observation = await lifecycleObservations.WaitForNextAsync(
                     requestSequence, maximumDurationCancellation.Token).ConfigureAwait(false);
 
+            var postGameObservedInTime = observation.Udp.Stage == Referee.Types.Stage.PostGame &&
+                absoluteDeadline is { } deadline && observation.MatchedAtTimestamp is { } matched &&
+                matched >= deadline.StartedAt && deadline.Time.GetElapsedTime(deadline.StartedAt, matched) < deadline.Duration;
             if (absoluteDeadline is not null)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (absoluteDeadline.Remaining <= TimeSpan.Zero)
+                if (!postGameObservedInTime && absoluteDeadline.Remaining <= TimeSpan.Zero)
                     return new(RefereeMatchTerminationKind.MaximumTimeReached, lastSnapshot);
             }
             if (observation.RequestSequence <= requestSequence)
                 throw new InvalidOperationException("Game Controller lifecycle observation sequence did not advance.");
             requestSequence = observation.RequestSequence;
             EnsureNonRegressingSnapshot(lastSnapshot, observation.Udp);
+
+            if (postGameObservedInTime && maximumDurationCancellation.IsCancellationRequested)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                EnsureNewerSnapshot(lastSnapshot, observation.Udp, "POST_GAME");
+                return new(RefereeMatchTerminationKind.PostGame, observation.Udp);
+            }
 
             var isForceStartBoundary = observation.Udp.Command == Referee.Types.Command.Stop &&
                 observation.Udp.NextCommand == Referee.Types.Command.ForceStart;
@@ -711,7 +721,7 @@ public sealed class RefereeDriverFixture
 
             if (observation.Udp.Stage == Referee.Types.Stage.PostGame)
             {
-                if (absoluteDeadline?.Remaining <= TimeSpan.Zero)
+                if (!postGameObservedInTime && absoluteDeadline?.Remaining <= TimeSpan.Zero)
                     return new(RefereeMatchTerminationKind.MaximumTimeReached, lastSnapshot);
                 EnsureNewerSnapshot(lastSnapshot, observation.Udp, "POST_GAME");
                 return new(RefereeMatchTerminationKind.PostGame, observation.Udp);

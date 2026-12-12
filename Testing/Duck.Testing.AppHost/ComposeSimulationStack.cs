@@ -557,13 +557,22 @@ internal sealed class DockerComposeCommandRunner : IComposeCommandRunner
         IReadOnlyList<string> arguments,
         CancellationToken cancellationToken)
     {
+        return await RunAsync(executable, arguments, cancellationToken, null, null).ConfigureAwait(false);
+    }
+
+    internal async Task<ComposeCommandResult> RunAsync(string executable, IReadOnlyList<string> arguments,
+        CancellationToken cancellationToken, Action? beforeStart, Action? started)
+    {
         var startInfo = DockerCliProcess.CreateStartInfo(executable, arguments);
         using var process = new Process { StartInfo = startInfo };
+        cancellationToken.ThrowIfCancellationRequested();
+        beforeStart?.Invoke();
         if (!process.Start())
         {
             throw new InvalidOperationException("docker compose could not be started.");
         }
 
+        started?.Invoke();
         var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
         var error = process.StandardError.ReadToEndAsync(cancellationToken);
         try
