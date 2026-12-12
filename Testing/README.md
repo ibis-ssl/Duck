@@ -270,10 +270,10 @@ bash scripts/prepare-cm4-transport.sh Testing/Duck.Testing.AppHost/obj/Debug/net
 
 ### Windows 標準試合のカメラとノイズ
 
-`--play-match` は 6 × 9 m のフィールドを保ち、左右のカメラ2台と Vision の検出ノイズを既定で使います。ボール・ロボットの座標、ロボットの向き、ボールの見かけの面積にノイズを加えます。既存の遮蔽は維持し、通信ロスやランダムな検出抜けは追加しません。
+`--play-match` は 6 × 9 m のフィールドを保ち、左右のカメラ2台と、シミュレーター付属の Realistic を既定で使います。座標や向きの揺れに加え、検出抜け、カメラ位置誤差、通信ロスも模擬します。
 
 - `--camera-count 1|2`：既定は2台。
-- `--vision-noise on|off`：既定はオン。
+- `--vision-noise on|coordinates|off`：`on` は Realistic（既定）、`coordinates` は従来の座標・向き等のノイズのみ、`off` は検出ノイズなしの None です。None でも従来のボール遮蔽は有効です。
 - 比較例：`dotnet run --file scripts/start-duck-simulation.cs -- --play-match --camera-count 1 --vision-noise off`
 - 採用値とプロファイル名は試走フォルダーと MCAP の `match-settings.json` に記録します。診断モードと Docker 標準試合の既定は変更しません。
 

@@ -210,7 +210,7 @@ static class Launcher
                 ["Testing__WindowsMatch__SourceCommit"] = options.PlayMatch || options.WindowsMatchDiagnostic ? sourceCommit : null,
                 ["Testing__WindowsMatch__HalfSeconds"] = options.PlayMatch || options.WindowsMatchDiagnostic ? options.HalfSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
                 ["Testing__WindowsMatch__CameraCount"] = options.PlayMatch ? options.CameraCount.ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
-                ["Testing__WindowsMatch__VisionNoise"] = options.PlayMatch ? (options.VisionNoise ? "on" : "off") : null,
+                ["Testing__WindowsMatch__VisionNoise"] = options.PlayMatch ? options.VisionNoiseProfile : null,
                 ["Testing__WindowsMatch__LegacyFeedbackEnabled"] = options.PlayMatch ? "true" : null,
                 ["Testing__Compose__StandardBaseEnabled"] = options.DockerMatch || options.HostRuntime ? null : "true",
                 ["Testing__Crane__Planner"] = options.DockerMatch ? "rvo2" : "visibility_graph",
@@ -2316,7 +2316,7 @@ static class Launcher
             yield return ["pull", "--platform", FixedMatchDocker.WindowsMatchPlatform, observer];
     }
 
-    internal sealed record Options(bool Persistent, bool StopPersistent, bool HostRuntime, string StackId, bool PlayMatch = false, int HalfSeconds = 45, bool PrepareMissing = false, bool DockerMatch = false, bool WindowsMatchDiagnostic = false, bool AutoPrepareMissing = false, int CameraCount = 2, bool VisionNoise = true)
+    internal sealed record Options(bool Persistent, bool StopPersistent, bool HostRuntime, string StackId, bool PlayMatch = false, int HalfSeconds = 45, bool PrepareMissing = false, bool DockerMatch = false, bool WindowsMatchDiagnostic = false, bool AutoPrepareMissing = false, int CameraCount = 2, string VisionNoiseProfile = "on")
     {
         internal bool RequiresCleanCheckout => PlayMatch || DockerMatch || WindowsMatchDiagnostic;
         internal bool UsesAutomatedGameController => PlayMatch || DockerMatch || WindowsMatchDiagnostic;
@@ -2343,7 +2343,7 @@ static class Launcher
             var autoPrepareMissing = false;
             int? halfSeconds = null;
             int? cameraCount = null;
-            bool? visionNoise = null;
+            string? visionNoise = null;
             string? id = null;
             for (var i = 0; i < args.Length; i++)
             {
@@ -2364,9 +2364,9 @@ static class Launcher
                         cameraCount = args[i] == "1" ? 1 : 2;
                         break;
                     case "--vision-noise":
-                        if (visionNoise is not null || ++i >= args.Length || args[i] is not ("on" or "off"))
-                            throw new ArgumentException("--vision-noise requires one value: on or off.");
-                        visionNoise = args[i] == "on";
+                        if (visionNoise is not null || ++i >= args.Length || args[i] is not ("on" or "coordinates" or "off"))
+                            throw new ArgumentException("--vision-noise requires one value: on, coordinates, or off.");
+                        visionNoise = args[i];
                         break;
                     case "--half-seconds":
                         if (halfSeconds is not null || ++i >= args.Length ||
@@ -2388,7 +2388,7 @@ static class Launcher
                               --prepare-missing              Acquire missing configured image tags with the Windows match diagnostic
                               --auto-prepare-missing         Opt in to acquire and start with missing configured tags without a prompt (Windows match diagnostic only)
                               --camera-count 1|2            Windows standard match camera count (default 2)
-                              --vision-noise on|off         Windows standard match Vision noise (default on)
+                              --vision-noise on|coordinates|off   Vision profile: Realistic (default), coordinates only, or off
                               --half-seconds N               Windows match half seconds (1-148, default 45)
                               --persistent [--stack-id ID]   Keep the Docker RuntimeHost stack after exit
                               --stop-persistent --stack-id ID
@@ -2415,7 +2415,7 @@ static class Launcher
             if ((cameraCount is not null || visionNoise is not null) && !playMatch)
                 throw new ArgumentException("--camera-count and --vision-noise require --play-match.");
             return new Options(persistent, stop, hostRuntime, id ?? "duck-local-development", playMatch, halfSeconds ?? 45,
-                prepareMissing, dockerMatch, windowsMatchDiagnostic, autoPrepareMissing, cameraCount ?? 2, visionNoise ?? true);
+                prepareMissing, dockerMatch, windowsMatchDiagnostic, autoPrepareMissing, cameraCount ?? 2, visionNoise ?? "on");
         }
     }
 
