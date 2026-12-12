@@ -680,20 +680,24 @@ public sealed class RefereeDriverFixture
             requestSequence = observation.RequestSequence;
             EnsureNonRegressingSnapshot(lastSnapshot, observation.Udp);
 
-            if (postGameObservedInTime && maximumDurationCancellation.IsCancellationRequested)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                EnsureNewerSnapshot(lastSnapshot, observation.Udp, "POST_GAME");
-                return new(RefereeMatchTerminationKind.PostGame, observation.Udp);
-            }
-
             var isForceStartBoundary = observation.Udp.Command == Referee.Types.Command.Stop &&
                 observation.Udp.NextCommand == Referee.Types.Command.ForceStart;
             if (isForceStartBoundary)
                 lastForceStartObservation = observation;
 
-            if (onObservation is not null)
-                await onObservation(observation, maximumDurationCancellation.Token).ConfigureAwait(false);
+            if (onObservation is not null && !(postGameObservedInTime && maximumDurationCancellation.IsCancellationRequested))
+            {
+                try
+                {
+                    await onObservation(observation, maximumDurationCancellation.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (postGameObservedInTime &&
+                    maximumDurationCancellation.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                {
+                    // The observation was already confirmed before the timer fired.
+                }
+            }
+            if (postGameObservedInTime) cancellationToken.ThrowIfCancellationRequested();
             if (pendingAction is { } pending)
             {
                 if (IsExpectedContinueActionEffect(pending.Action, pending.Before, observation.Udp))

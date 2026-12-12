@@ -569,6 +569,43 @@ public sealed class RefereeDriverFixtureTests
             control.Actions);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TimelyPostGameCannotBypassPendingStopGame(bool afterTimer)
+    {
+        var first = Observation(1, Referee.Types.Command.NormalStart, 11, Referee.Types.Stage.NormalSecondHalf, 101,
+            "NormalStart", "Running", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(-1));
+        var clock = TimeProvider.System;
+        var deadline = new RefereeMatchDeadline(clock, clock.GetTimestamp(), TimeSpan.FromSeconds(1));
+        var final = Observation(2, Referee.Types.Command.NormalStart, 12, Referee.Types.Stage.PostGame, 102,
+            "NormalStart", "Running", "POST_GAME", null) with { MatchedAtTimestamp = deadline.StartedAt };
+        var control = new LifecycleControlClient(
+            ContinueState("NormalStart", "Running", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(-1), "STOP_GAME"));
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control,
+            new TimedTerminalObservationSource(first, final, afterTimer));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.ContinueMatchUntilPostGameAsync(
+            first.Udp with { CommandCounter = 10, PacketTimestamp = 100 }, TimeSpan.FromSeconds(1),
+            CancellationToken.None, null, null, deadline));
+        Assert.Contains("StopGame did not produce", error.Message);
+        Assert.Equal([GameControllerContinueAction.StopGame], control.Actions);
+    }
+
+    private sealed class TimedTerminalObservationSource(RefereeLifecycleObservation first,
+        RefereeLifecycleObservation final, bool afterTimer) : IRefereeLifecycleObservationSource
+    {
+        public async Task<RefereeLifecycleObservation> WaitForNextAsync(long sequence, CancellationToken token)
+        {
+            if (sequence == 0) return first;
+            if (afterTimer)
+            {
+                try { await Task.Delay(Timeout.InfiniteTimeSpan, token); }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            }
+            return final;
+        }
+    }
+
     [Fact]
     public async Task ContinueMatchAcceptsFreshSameStageStopAfterResumeFromHalt()
     {

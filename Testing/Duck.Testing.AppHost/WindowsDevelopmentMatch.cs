@@ -255,7 +255,7 @@ internal sealed class WindowsDevelopmentMatch(
                                 var datagram = SimulatorKickoffFixture.CreateBallOnlySetupCommand();
                                 var result = await runner.RunAsync(stack.DockerExecutable,
                                     ["--context", stack.DockerContextName!, .. CreateOfficialPlacementCommand(transfer, datagram)],
-                                    refresh.Token, () => EnsureGoalDispatchWindow(deadline, refresh.Token),
+                                    refresh.Token, () => EnsureGoalDispatchWindow(deadline, refresh.Token, matchDeadline),
                                     () => goalObservation.RecordSend(new("local_send_not_confirmed", null, null, null, null)));
                                 var send = ResolveSimulatorControlSendResult(result, datagram.Length);
                                 goalObservation.RecordSend(send with { DockerStandardError = null });
@@ -698,11 +698,12 @@ internal sealed class WindowsDevelopmentMatch(
         { return null; }
     }
 
-    internal static void EnsureGoalDispatchWindow(RefereeMatchDeadline deadline, CancellationToken token)
+    internal static void EnsureGoalDispatchWindow(RefereeMatchDeadline deadline, CancellationToken token,
+        RefereeMatchDeadline? matchDeadline = null)
     {
         token.ThrowIfCancellationRequested();
-        if (deadline.Remaining <= TimeSpan.Zero)
-            throw new TimeoutException("The goal placement recheck expired before Docker dispatch.");
+        if (deadline.Remaining <= TimeSpan.Zero || matchDeadline?.Remaining <= TimeSpan.Zero)
+            throw new TimeoutException("The goal placement dispatch deadline expired before Docker dispatch.");
     }
 
     private async Task<string> VerifyOfficialPlacementTargetAsync(

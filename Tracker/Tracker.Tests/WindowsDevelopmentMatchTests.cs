@@ -273,6 +273,15 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(allowed, failure is null);
     }
 
+    [Fact]
+    public void GoalSendRejectsEarlierMatchDeadlineBeforeCancellationArrives()
+    {
+        var clock = new KickoffTestClock { Microseconds = 800000 };
+        Assert.Throws<TimeoutException>(() => WindowsDevelopmentMatch.EnsureGoalDispatchWindow(
+            new(clock, 700000, TimeSpan.FromSeconds(1)), CancellationToken.None,
+            new(clock, 0, TimeSpan.FromMilliseconds(800))));
+    }
+
     [Theory]
     [InlineData("source")]
     [InlineData("blue")]
