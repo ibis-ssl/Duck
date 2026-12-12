@@ -546,21 +546,74 @@ public sealed class WindowsDevelopmentMatchTests
             new(Referee.Types.Command.Stop, 11, "ibis-yellow", Referee.Types.Stage.NormalSecondHalf, 101,
                 BlueScore: 9, YellowScore: 8, StageTimeLeftMicroseconds: 400_000,
                 HasBlueTeamInfo: true, HasYellowTeamInfo: true, HasBlueScore: true, HasYellowScore: true));
-        const string apiJson = """{"matchState":{"command":{"type":"STOP","forTeam":"UNKNOWN"},"gameState":{"type":"STOP"},"stage":"NORMAL_SECOND_HALF","stageTimeLeft":"0s","teamState":{"BLUE":{"goals":9},"YELLOW":{"goals":8}}},"gcState":{"continueActions":[{"type":"END_GAME","forTeam":"UNKNOWN","state":"READY_MANUAL","continuationIssues":[]}]}}""";
+        const string staleApiJson = """{"matchState":{"command":{"type":"STOP","forTeam":"UNKNOWN"},"gameState":{"type":"STOP"},"stage":"NORMAL_SECOND_HALF","stageTimeLeft":"0s","teamState":{"BLUE":{"goals":10},"YELLOW":{"goals":8}}},"gcState":{"continueActions":[{"type":"END_GAME","forTeam":"UNKNOWN","state":"READY_MANUAL","continuationIssues":[]}]}}""";
+        const string freshApiJson = """{"matchState":{"command":{"type":"STOP","forTeam":"UNKNOWN"},"gameState":{"type":"STOP"},"stage":"NORMAL_SECOND_HALF","stageTimeLeft":"0s","teamState":{"BLUE":{"goals":9},"YELLOW":{"goals":8}}},"gcState":{"continueActions":[{"type":"END_GAME","forTeam":"UNKNOWN","state":"READY_MANUAL","continuationIssues":[]}]}}""";
+        var apiResponses = new Queue<string>([staleApiJson, freshApiJson]);
         var client = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"), (_, token) =>
         {
             token.ThrowIfCancellationRequested();
             calls.Add("api");
-            return Task.FromResult<WebSocket>(new LifecycleWebSocket(apiJson));
+            return Task.FromResult<WebSocket>(new LifecycleWebSocket(apiResponses.Dequeue()));
         });
         var source = new ComposeRefereeObservation(referee, client, "ibis-yellow");
 
         var observation = await source.WaitForNextAsync(0, CancellationToken.None);
 
-        Assert.Equal(["udp:100", "api", "udp:101"], calls);
+        Assert.Equal(["udp:100", "api", "udp:101", "api"], calls);
         Assert.Equal((ulong)101, observation.Udp.PacketTimestamp);
         Assert.Equal((uint)9, observation.Udp.BlueScore);
         Assert.Equal((uint)8, observation.ApiSnapshot?.YellowScore);
+        Assert.Equal((uint)9, observation.ApiSnapshot?.BlueScore);
+        Assert.True(observation.ApiParsedAtTimestamp >= observation.UdpReceivedAtTimestamp);
+    }
+
+    [Theory]
+    [InlineData(100ul)]
+    [InlineData(99ul)]
+    public async Task ComposeObservationRejectsRepeatedOrDelayedUdpPacketInsteadOfAdvancingSequence(
+        ulong secondTimestamp)
+    {
+        var calls = new List<string>();
+        var repeated = NormalSecondHalfStop(100, 10, 8, 500_000);
+        var later = NormalSecondHalfStop(secondTimestamp, 10, 8, 500_000);
+        var referee = new QueueRefereeCommandSource(calls, repeated, later);
+        var client = CreateLifecycleClient(calls,
+            new Queue<string>([LifecycleApiJson("NORMAL_SECOND_HALF", "1s", 10, 8)]));
+        var source = new ComposeRefereeObservation(referee, client, "ibis-yellow");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => source.WaitForNextAsync(0, timeout.Token));
+
+        Assert.Equal(["udp:100", "api", $"udp:{secondTimestamp}"], calls);
+    }
+
+    [Fact]
+    public async Task ComposeObservationDiscardsPreWaitApiCandidateWhenPostUdpApiReadTimesOut()
+    {
+        var calls = new List<string>();
+        var time = new ManualDeadlineClock();
+        var referee = new QueueRefereeCommandSource(calls,
+            NormalSecondHalfStop(100, 10, 8, 500_000), NormalSecondHalfStop(101, 10, 8, 400_000));
+        const string apiJson = """{"matchState":{"command":{"type":"STOP","forTeam":"UNKNOWN"},"gameState":{"type":"STOP"},"stage":"NORMAL_SECOND_HALF","stageTimeLeft":"1s","teamState":{"BLUE":{"goals":10},"YELLOW":{"goals":8}}},"gcState":{"continueActions":[{"type":"END_GAME","forTeam":"UNKNOWN","state":"READY_MANUAL","continuationIssues":[]}]}}""";
+        var reads = 0;
+        var client = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"), (_, token) =>
+        {
+            calls.Add("api");
+            if (++reads == 2)
+            {
+                time.Advance(TimeSpan.FromSeconds(1));
+                token.ThrowIfCancellationRequested();
+            }
+            return Task.FromResult<WebSocket>(new LifecycleWebSocket(apiJson));
+        }, new GameControllerStateReadOptions { Timeout = TimeSpan.FromSeconds(1) }, time);
+        var source = new ComposeRefereeObservation(referee, client, "ibis-yellow", timeProvider: time);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => source.WaitForNextAsync(0, timeout.Token));
+
+        Assert.Equal(["udp:100", "api", "udp:101", "api"], calls);
     }
 
     [Fact]
@@ -593,7 +646,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(RefereeMatchTerminationCause.ClockExpiry, result.Cause);
         Assert.Equal([GameControllerContinueAction.EndGame], control.Actions);
         Assert.True(control.ValidatedAfterInitialOutput);
-        Assert.Equal(4, calls.Count(call => call == "api"));
+        Assert.Equal(8, calls.Count(call => call == "api"));
     }
 
     [Theory]
@@ -609,11 +662,17 @@ public sealed class WindowsDevelopmentMatchTests
         var calls = new List<string>();
         var postGame = udpBlue is { } score ? PostGamePacket(timestamp, score, 8) : PostGameWithoutScores(timestamp);
         postGame = postGame with { YellowTeamName = team };
+        var nextPostGame = postGame with
+        {
+            PacketTimestamp = timestamp + 1,
+            CommandCounter = checked((uint)(timestamp + 1)),
+        };
+        var lastPrePostGamePacket = timestamp == 105 ? 110ul : 105ul;
         var referee = new QueueRefereeCommandSource(calls,
             NormalSecondHalfStop(100, null, null, 0), NormalSecondHalfStop(101, null, null, 0),
             NormalSecondHalfStop(102, null, null, 0), NormalSecondHalfStop(103, null, null, 0),
-            NormalSecondHalfStop(104, null, null, 0), NormalSecondHalfStop(105, null, null, 0),
-            postGame, postGame);
+            NormalSecondHalfStop(104, null, null, 0), NormalSecondHalfStop(lastPrePostGamePacket, null, null, 0),
+            postGame, nextPostGame);
         var apiResponses = new Queue<string>([
             LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
             LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
@@ -635,9 +694,9 @@ public sealed class WindowsDevelopmentMatchTests
             result.Cause);
         Assert.Equal([GameControllerContinueAction.EndGame], control.Actions);
         Assert.True(control.ValidatedAfterInitialOutput);
-        Assert.Equal(4, calls.Count(call => call == "api"));
+        Assert.Equal(8, calls.Count(call => call == "api"));
         if (success)
-            Assert.Equal(timestamp, result.LastSnapshot.PacketTimestamp);
+            Assert.Equal(timestamp + 1, result.LastSnapshot.PacketTimestamp);
     }
 
     [Theory]
@@ -793,13 +852,21 @@ public sealed class WindowsDevelopmentMatchTests
         }
     }
 
-    private static GameControllerStateClient CreateLifecycleClient(List<string> calls, Queue<string> apiResponses) =>
-        new(new Uri("ws://game-controller:8082/api/control"), (_, token) =>
+    private static GameControllerStateClient CreateLifecycleClient(List<string> calls, Queue<string> apiResponses)
+    {
+        var readCount = 0;
+        string? currentResponse = null;
+        return new(new Uri("ws://game-controller:8082/api/control"), (_, token) =>
         {
             token.ThrowIfCancellationRequested();
             calls.Add("api");
-            return Task.FromResult<WebSocket>(new LifecycleWebSocket(apiResponses.Dequeue()));
+            if (readCount++ % 2 == 0 && apiResponses.TryDequeue(out var nextResponse))
+                currentResponse = nextResponse;
+            if (currentResponse is null)
+                throw new InvalidOperationException("A lifecycle API response must be configured before it is read.");
+            return Task.FromResult<WebSocket>(new LifecycleWebSocket(currentResponse));
         });
+    }
 
     private static RefereeCommandSnapshot NormalSecondHalfStop(
         ulong timestamp, uint? blueScore, uint? yellowScore, long stageTimeLeftMicroseconds) =>

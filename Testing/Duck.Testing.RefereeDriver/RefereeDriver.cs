@@ -77,6 +77,8 @@ public sealed record RefereeLifecycleObservation(
     GameControllerContinuationState? ApiContinuation = null)
 {
     internal long? MatchedAtTimestamp { get; init; }
+    internal long? UdpReceivedAtTimestamp { get; init; }
+    internal long? ApiParsedAtTimestamp { get; init; }
 }
 
 /// <summary>Bounded diagnostics for one STOP/NEXT FORCE_START decision and its observed result.</summary>
@@ -191,6 +193,11 @@ public interface IGameControllerControlClient
         Func<CancellationToken, Task<bool>> validateAfterInitialOutput,
         CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(validateAfterInitialOutput);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!await validateAfterInitialOutput(cancellationToken).ConfigureAwait(false))
+            return false;
+        cancellationToken.ThrowIfCancellationRequested();
         await SendContinueActionAsync(action, cancellationToken).ConfigureAwait(false);
         return true;
     }
@@ -846,6 +853,8 @@ public sealed class RefereeDriverFixture
                     throw new InvalidOperationException("Game Controller pre-send observation sequence did not advance.");
                 requestSequence = latest.RequestSequence;
                 EnsureNonRegressingSnapshot(observation.Udp, latest.Udp);
+                if (onObservation is not null)
+                    await onObservation(latest, maximumDurationCancellation.Token).ConfigureAwait(false);
 
                 if (latest.Udp.Stage == Referee.Types.Stage.PostGame)
                 {
@@ -953,6 +962,10 @@ public sealed class RefereeDriverFixture
                     throw new InvalidOperationException("Game Controller socket-boundary observation sequence did not advance.");
                 requestSequence = latest.RequestSequence;
                 EnsureNonRegressingSnapshot(observation.Udp, latest.Udp);
+                if (onObservation is not null)
+                    await onObservation(latest, token).ConfigureAwait(false);
+                if (absoluteDeadline?.Remaining <= TimeSpan.Zero)
+                    return false;
                 if (latest.Udp.Stage == Referee.Types.Stage.PostGame)
                 {
                     if (!IsConfirmedPostGame(observation.Udp, latest, allowMissingScores: false))

@@ -1591,10 +1591,12 @@ internal sealed class ComposeRefereeObservation(
     IRefereeCommandSource referee,
     GameControllerStateClient api,
     string yellowTeam,
-    Action<RefereeCommandSnapshot, GameControllerMatchSnapshot, long, DateTimeOffset>? observeMatch = null) : IRefereeLifecycleObservationSource
+    Action<RefereeCommandSnapshot, GameControllerMatchSnapshot, long, DateTimeOffset>? observeMatch = null,
+    TimeProvider? timeProvider = null) : IRefereeLifecycleObservationSource
 {
     private long sequence;
     private ulong? previousPacketTimestamp;
+    private TimeProvider Clock { get; } = timeProvider ?? api.TimeProvider;
 
     public async Task<RefereeLifecycleObservation> WaitForNextAsync(
         long previousRequestSequence, CancellationToken cancellationToken)
@@ -1602,17 +1604,33 @@ internal sealed class ComposeRefereeObservation(
         while (true)
         {
             var udp = await referee.WaitForChangeAsync(null, cancellationToken);
+            var udpReceivedAtTimestamp = Clock.GetTimestamp();
             GameControllerLifecycleApiState? lifecycle = null;
             GameControllerMatchSnapshot? state;
             long matchedAtTimestamp;
             DateTimeOffset matchedAtUtc;
             if (udp.Command == Referee.Types.Command.Stop || udp.Stage == Referee.Types.Stage.PostGame)
             {
-                // Read the offered actions together with matchState and match a new UDP packet afterwards.
-                lifecycle = await api.ReadLifecycleStateAsync(cancellationToken);
+                // Keep the offered actions paired with a UDP update, then discard that pre-wait API
+                // candidate and read again. The second API parse must postdate the UDP acquisition.
+                var initialPacketTimestamp = udp.PacketTimestamp;
+                _ = await api.ReadLifecycleStateAsync(cancellationToken);
                 udp = await referee.WaitForChangeAsync(null, cancellationToken);
-                state = lifecycle?.MatchState;
-                (matchedAtTimestamp, matchedAtUtc) = api.GetObservationTime();
+                udpReceivedAtTimestamp = Clock.GetTimestamp();
+                if (initialPacketTimestamp is not { } initialTimestamp ||
+                    udp.PacketTimestamp is not { } nextTimestamp || nextTimestamp <= initialTimestamp)
+                {
+                    await Task.Delay(100, cancellationToken);
+                    continue;
+                }
+                lifecycle = await api.ReadLifecycleStateAsync(cancellationToken);
+                if (lifecycle is null || lifecycle.ParsedAtTimestamp < udpReceivedAtTimestamp)
+                {
+                    await Task.Delay(100, cancellationToken);
+                    continue;
+                }
+                state = lifecycle.MatchState;
+                (matchedAtTimestamp, matchedAtUtc) = (lifecycle.ParsedAtTimestamp, lifecycle.ParsedAtUtc);
             }
             else
             {
@@ -1625,6 +1643,11 @@ internal sealed class ComposeRefereeObservation(
                 }
                 state = read.Snapshot;
                 (matchedAtTimestamp, matchedAtUtc) = (read.ParsedAtTimestamp, read.ParsedAtUtc);
+                if (matchedAtTimestamp < udpReceivedAtTimestamp)
+                {
+                    await Task.Delay(100, cancellationToken);
+                    continue;
+                }
             }
             var scorePresenceComplete = udp.HasBlueTeamInfo && udp.HasYellowTeamInfo &&
                 udp.HasBlueScore && udp.HasYellowScore && state?.BlueScore is not null && state.YellowScore is not null;
@@ -1658,7 +1681,12 @@ internal sealed class ComposeRefereeObservation(
                 previousPacketTimestamp = timestamp;
                 sequence = checked(Math.Max(sequence, previousRequestSequence) + 1);
                 return new(sequence, udp, state.Command.ToString(), state.Phase.ToString(), state.Stage,
-                    state.StageTimeLeft, state, lifecycle?.Continuation) { MatchedAtTimestamp = matchedAtTimestamp };
+                    state.StageTimeLeft, state, lifecycle?.Continuation)
+                {
+                    MatchedAtTimestamp = matchedAtTimestamp,
+                    UdpReceivedAtTimestamp = udpReceivedAtTimestamp,
+                    ApiParsedAtTimestamp = lifecycle?.ParsedAtTimestamp ?? matchedAtTimestamp,
+                };
             }
 
             await Task.Delay(100, cancellationToken);

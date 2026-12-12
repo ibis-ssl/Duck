@@ -169,7 +169,11 @@ internal sealed class GameControllerStateClient
                         match.Command.ToString(), match.Phase.ToString(), match.Stage,
                         match.StageTimeLeft, actions, match.NextCommand, match.NextCommandForTeam,
                         match.BlueScore, match.YellowScore, match.PlacementX, match.PlacementY);
-                    return new(match, continuation);
+                    return new(match, continuation)
+                    {
+                        ParsedAtTimestamp = clock.GetTimestamp(),
+                        ParsedAtUtc = clock.GetUtcNow(),
+                    };
                 }
             }
         }
@@ -243,6 +247,8 @@ internal sealed class GameControllerStateClient
     internal (long Timestamp, DateTimeOffset Utc) GetObservationTime() =>
         (clock.GetTimestamp(), clock.GetUtcNow());
 
+    internal TimeProvider TimeProvider => clock;
+
     private bool ReadWindowExpired(long started, long? checkedAt = null)
     {
         var elapsed = clock.GetElapsedTime(started, checkedAt ?? clock.GetTimestamp());
@@ -300,7 +306,11 @@ public sealed record GameControllerMatchSnapshot(
 
 internal sealed record GameControllerLifecycleApiState(
     GameControllerMatchSnapshot MatchState,
-    GameControllerContinuationState? Continuation);
+    GameControllerContinuationState? Continuation)
+{
+    internal long ParsedAtTimestamp { get; init; }
+    internal DateTimeOffset ParsedAtUtc { get; init; }
+}
 
 /// <summary>一回の状態読取に明示注入する有限窓と、完成message全体のbyte上限。</summary>
 internal sealed record GameControllerStateReadOptions
