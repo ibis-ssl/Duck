@@ -25,6 +25,8 @@ public sealed class WindowsMatchMcapArchiveTests
             ]);
             File.WriteAllText(Path.Combine(d, "ssl-game-controller.yaml"), "game:\n  normal:\n    half-duration: 45s\n    half-time-duration: 2s\n");
             File.WriteAllText(Path.Combine(d, "ibis-vision-viewer.json"), """{"autoBallPlacementEnabled":false,"autoCenterAfterGoalEnabled":false}""");
+            File.WriteAllText(Path.Combine(d, WindowsMatchVisionSettings.MetadataFileName),
+                """{"camera_count":2,"vision_noise":true,"geometry":"Duck2020BTwoCameras","realism":"DuckVisionNoise"}""");
             var sendCompletedAt = DateTimeOffset.Parse("2026-12-12T00:00:01.999Z");
             var archiveEvidence = new WindowsMatchMcapArchiveEvidence();
             archiveEvidence.RecordPlacementSend(new WindowsMatchPlacementSendRecord(
@@ -73,6 +75,9 @@ public sealed class WindowsMatchMcapArchiveTests
                 stream.Position = next;
             }
             using var settings = JsonDocument.Parse(attachments["match-settings.json"]);
+            var simulator = settings.RootElement.GetProperty("simulator");
+            Assert.Equal(2, simulator.GetProperty("camera_count").GetInt32());
+            Assert.True(simulator.GetProperty("vision_noise").GetBoolean());
             Assert.Equal(45, settings.RootElement.GetProperty("half_seconds").GetInt32());
             Assert.Equal(2, settings.RootElement.GetProperty("halftime_seconds").GetInt32());
             Assert.False(settings.RootElement.GetProperty("viewer_auto_placement").GetBoolean());

@@ -328,6 +328,12 @@ internal static class WindowsMatchMcapArchive
     {
         var values = new Dictionary<string, object>(StringComparer.Ordinal);
         var (monitoringStarted, placementSends) = evidence.Snapshot();
+        var simulator = Path.Combine(dir, WindowsMatchVisionSettings.MetadataFileName);
+        if (File.Exists(simulator))
+        {
+            using var json = JsonDocument.Parse(File.ReadAllBytes(simulator));
+            values["simulator"] = json.RootElement.Clone();
+        }
         var gc = Path.Combine(dir, "ssl-game-controller.yaml");
         if (File.Exists(gc))
         {
