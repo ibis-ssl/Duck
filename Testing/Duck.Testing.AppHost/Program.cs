@@ -752,6 +752,7 @@ const string developmentUdpTransferKey = "Testing:Compose:DevelopmentUdpTransfer
 var useDevelopmentUdpTransfer = IsEnabled(builder.Configuration[developmentUdpTransferKey]);
 var windowsMatchDirectory = builder.Configuration["Testing:WindowsMatch:ResultDirectory"];
 var windowsMatchSourceCommit = builder.Configuration["Testing:WindowsMatch:SourceCommit"];
+var windowsMatchMcapArchiveEvidence = new WindowsMatchMcapArchiveEvidence();
 if (useDevelopmentUdpTransfer &&
     (!hostRuntimeDockerPeripherals || testingMode != "base" ||
      !BaseSimulationResourceRegistration.UsesCm4Simulator(cranePlanner)))
@@ -1074,8 +1075,14 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
     }
 
     const string endpointName = "tracker-transport";
+    var captureDirectory = windowsMatchDirectory is null ? null : Path.Combine(windowsMatchDirectory, "recording");
+    var recordingSetup = captureDirectory is null
+        ? null
+        : WindowsDevelopmentMatchInputs.PrepareRecording(captureDirectory);
     var linuxTransfer = stack.AddService(builder, "development-udp-transfer", "development-udp-transfer",
         image: null,
+        environment: recordingSetup?.Environment,
+        mounts: recordingSetup?.Mounts,
         endpoints: [new ComposeServiceEndpoint(endpointName, UdpTransfer.LinuxTrackerTransportPort, ProtocolType.Udp)],
         buildContext: publishDirectory);
     stack.AddPublishedEndpoint(linuxTransfer, endpointName, UdpTransfer.LinuxTrackerTransportPort, ProtocolType.Udp);
@@ -1095,6 +1102,7 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         builder.Services.AddHostedService(services => new WindowsDevelopmentMatch(
             stack, gameControllerEndpoint, duck.Resource.Name, healthEndpoint,
             windowsMatchDirectory, windowsMatchSourceCommit!, craneTeamName, preflight,
+            windowsMatchMcapArchiveEvidence,
             services.GetRequiredService<ResourceNotificationService>(),
             services.GetRequiredService<IHostApplicationLifetime>(),
             services.GetRequiredService<ILogger<WindowsDevelopmentMatch>>()));
@@ -1385,5 +1393,24 @@ if (testingMode == "base" && IsEnabled(builder.Configuration["Testing:DebugHost:
         .WaitForStart(builder.CreateResourceBuilder<IResource>(duck.Resource))
         .WithHttpHealthCheck("/health/vision", endpointName: "http");
 }
-builder.Build().Run();
+try
+{
+    builder.Build().Run();
+}
+finally
+{
+    if (windowsMatchDirectory is not null)
+    {
+        try
+        {
+            if (!WindowsMatchMcapArchive.FinalizeRequiredCapture(windowsMatchDirectory, windowsMatchMcapArchiveEvidence))
+                AppHostTerminationState.MarkFailed();
+        }
+        catch (Exception exception)
+        {
+            AppHostTerminationState.MarkFailed();
+            Console.Error.WriteLine($"Windows match MCAP was not finalized; the original recording was preserved: {exception}");
+        }
+    }
+}
 return AppHostTerminationState.ExitCode;

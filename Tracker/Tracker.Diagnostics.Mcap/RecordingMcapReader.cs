@@ -38,16 +38,35 @@ public static class RecordingMcapReader
         return ReadCore(path, allowPartialPath: true);
     }
 
-    private static RecordingMcapSnapshot ReadCore(string path, bool allowPartialPath)
+    /// <summary>Validate a structurally complete capture retained from an interrupted host run.</summary>
+    internal static RecordingMcapSnapshot ValidateIncompleteArchive(string path)
+    {
+        if (!path.EndsWith(".mcap.incomplete", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException("Interrupted capture archives must use the .mcap.incomplete suffix.");
+        }
+
+        return ReadCore(path, allowPartialPath: false, allowIncompletePath: true);
+    }
+
+    private static RecordingMcapSnapshot ReadCore(string path, bool allowPartialPath, bool allowIncompletePath = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        var incompletePath = path.EndsWith(".mcap.incomplete", StringComparison.OrdinalIgnoreCase);
+        if (incompletePath && !allowIncompletePath)
+        {
+            throw new InvalidDataException("Interrupted .mcap.incomplete recordings are not accepted for normal playback.");
+        }
+
         if (!allowPartialPath && path.EndsWith(".mcap.partial", StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidDataException("未完成の .mcap.partial 録画は通常再生へ読み込めません。");
         }
 
-        if ((!allowPartialPath || !path.EndsWith(".mcap.partial", StringComparison.OrdinalIgnoreCase))
+        if (!incompletePath
+            && ((!allowPartialPath || !path.EndsWith(".mcap.partial", StringComparison.OrdinalIgnoreCase))
             && !Path.GetExtension(path).Equals(".mcap", StringComparison.OrdinalIgnoreCase))
+        )
         {
             throw new InvalidDataException("録画 MCAP の読取には完成名 .mcap を指定してください。");
         }
