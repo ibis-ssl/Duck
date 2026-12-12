@@ -623,6 +623,36 @@ public sealed class RefereeDriverFixtureTests
             control.Actions);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PostGameCannotReplacePendingStopGameEffect(bool forwarded)
+    {
+        var stage = Referee.Types.Stage.NormalSecondHalf;
+        var running = Observation(1, Referee.Types.Command.NormalStart, 11, stage, 101,
+            "NormalStart", "Running", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(-1));
+        var unchanged = running with { RequestSequence = 2, Udp = running.Udp with { PacketTimestamp = 102 } };
+        var terminal = Observation(3, Referee.Types.Command.Stop, 12, Referee.Types.Stage.PostGame, 103,
+            "Stop", "Stop", "POST_GAME", null);
+        var control = new LifecycleControlClient(
+            ContinueState("NormalStart", "Running", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(-1), "STOP_GAME"));
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control,
+            new SequenceLifecycleObservationSource(running, forwarded ? unchanged : terminal));
+        RefereeLifecycleObservation? captured = null;
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.ContinueMatchUntilPostGameAsync(
+            running.Udp with { CommandCounter = 10, PacketTimestamp = 100 }, TimeSpan.FromSeconds(2),
+            CancellationToken.None, (sample, _) =>
+            {
+                if (forwarded && sample.RequestSequence == 2)
+                    captured = terminal;
+                return Task.CompletedTask;
+            }, null, null, () => captured));
+
+        Assert.Equal([GameControllerContinueAction.StopGame], control.Actions);
+        Assert.Contains("action StopGame did not produce", error.Message);
+    }
+
     [Fact]
     public async Task ContinueMatchAcceptsFreshSameStageStopAfterResumeFromHalt()
     {

@@ -687,9 +687,41 @@ public sealed class RefereeDriverFixture
                 await onObservation(observation, maximumDurationCancellation.Token).ConfigureAwait(false);
             var terminal = observation.Udp.Stage == Referee.Types.Stage.PostGame
                 ? observation : readConfirmedTerminal?.Invoke();
+            if (terminal is not null)
+                cancellationToken.ThrowIfCancellationRequested();
+            if (pendingAction is { } pending)
+            {
+                // Consume the ordinary observation first. A forwarded terminal can only supply
+                // the next observation when the ordinary sample did not change the referee state.
+                var effect = terminal is not null &&
+                    !HasNewerRefereeState(pending.Before, observation.Udp) &&
+                    !IsExpectedContinueActionEffect(pending.Action, pending.Before, observation.Udp)
+                    ? terminal : observation;
+                if (IsExpectedContinueActionEffect(pending.Action, pending.Before, effect.Udp))
+                {
+                    if (pending.Action == GameControllerContinueAction.ForceStart)
+                        Report("force_start_observed", "fresh_referee_force_start_received", effect,
+                            action: pending.Action, relatedCommandCounter: pending.Before.CommandCounter);
+                    pendingAction = null;
+                }
+                else if (HasNewerRefereeState(pending.Before, effect.Udp))
+                {
+                    if (pending.Action == GameControllerContinueAction.ForceStart)
+                        Report("force_start_observation_mismatch", "newer_referee_state_was_not_force_start",
+                            observation, action: pending.Action, relatedCommandCounter: pending.Before.CommandCounter);
+                    throw new InvalidOperationException(
+                        $"Game Controller action {pending.Action} did not produce its required fresh state; " +
+                        $"observed {effect.Udp.Command}/{effect.Udp.Stage} after {pending.Before.Command}/{pending.Stage}.");
+                }
+                else
+                {
+                    lastSnapshot = observation.Udp;
+                    continue;
+                }
+            }
+
             if (terminal is { Udp.Stage: Referee.Types.Stage.PostGame })
             {
-                cancellationToken.ThrowIfCancellationRequested();
                 if (absoluteDeadline is { } deadline &&
                     (terminal.MatchedAtTimestamp is not { } matchedAt || matchedAt < deadline.StartedAt ||
                      deadline.Time.GetElapsedTime(deadline.StartedAt, matchedAt) >= deadline.Duration))
@@ -699,30 +731,6 @@ public sealed class RefereeDriverFixture
                 EnsureNonRegressingSnapshot(previous, terminal.Udp);
                 EnsureNewerSnapshot(previous, terminal.Udp, "POST_GAME");
                 return new(RefereeMatchTerminationKind.PostGame, terminal.Udp);
-            }
-            if (pendingAction is { } pending)
-            {
-                if (IsExpectedContinueActionEffect(pending.Action, pending.Before, observation.Udp))
-                {
-                    if (pending.Action == GameControllerContinueAction.ForceStart)
-                        Report("force_start_observed", "fresh_referee_force_start_received", observation,
-                            action: pending.Action, relatedCommandCounter: pending.Before.CommandCounter);
-                    pendingAction = null;
-                }
-                else if (HasNewerRefereeState(pending.Before, observation.Udp))
-                {
-                    if (pending.Action == GameControllerContinueAction.ForceStart)
-                        Report("force_start_observation_mismatch", "newer_referee_state_was_not_force_start",
-                            observation, action: pending.Action, relatedCommandCounter: pending.Before.CommandCounter);
-                    throw new InvalidOperationException(
-                        $"Game Controller action {pending.Action} did not produce its required fresh state; " +
-                        $"observed {observation.Udp.Command}/{observation.Udp.Stage} after {pending.Before.Command}/{pending.Stage}.");
-                }
-                else
-                {
-                    lastSnapshot = observation.Udp;
-                    continue;
-                }
             }
 
             lastSnapshot = observation.Udp;
