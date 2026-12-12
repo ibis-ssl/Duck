@@ -712,23 +712,24 @@ internal sealed class WindowsDevelopmentMatch(
     private async Task<string> VerifyOfficialPlacementTargetAsync(
         IReadOnlyList<WindowsMatchRunningImageEvidence> images, CancellationToken token)
     {
+        var ownershipRunner = new OfficialPlacementOwnershipRunner(runner);
         string? sharedNamespace = null;
         string? transferId = null;
         foreach (var service in new[] { ComposeSimulationStack.OwnerServiceName, "simulator", "game-controller", "development-udp-transfer" })
         {
             var expected = images.Single(item => item.Service == service && item.VerificationStatus == "verified");
-            if (expected.ContainerId is not { } id || await ComposeAsync(token, "ps", "--quiet", service) != id)
+            if (expected.ContainerId is not { } id || await ComposeAsync(stack, ownershipRunner, token, ["ps", "--quiet", service]) != id)
                 throw new InvalidOperationException($"The owned {service} container changed before official ball placement.");
 
-            await stack.VerifyWindowsMatchEngineAsync(runner, token);
-            var json = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
+            await stack.VerifyWindowsMatchEngineAsync(ownershipRunner, token);
+            var json = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, ownershipRunner,
                 ["inspect", "--type", "container", "--format", "{{json .}}", id], token);
             using var document = JsonDocument.Parse(json);
             var root = document.RootElement;
             if (!HasOwnedContainerLabels(root, service) || ReadInspectString(root, "Image") != expected.RuntimeImage)
                 throw new InvalidOperationException($"The owned {service} identity changed before official ball placement.");
 
-            var network = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
+            var network = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, ownershipRunner,
                 ["exec", id, "readlink", "/proc/self/ns/net"], token);
             if (!Regex.IsMatch(network, @"\Anet:\[[0-9]+\]\z", RegexOptions.CultureInvariant) ||
                 sharedNamespace is not null && network != sharedNamespace)
@@ -738,7 +739,7 @@ internal sealed class WindowsDevelopmentMatch(
                 transferId = id;
         }
 
-        await stack.VerifyWindowsMatchEngineAsync(runner, token);
+        await stack.VerifyWindowsMatchEngineAsync(ownershipRunner, token);
         return transferId!;
     }
 
@@ -1516,6 +1517,31 @@ internal sealed class RecordingRefereeCommandSource(
     }
 }
 
+internal sealed class OfficialPlacementOwnershipRunner(IComposeCommandRunner inner) : IComposeCommandRunner
+{
+    public async Task<ComposeCommandResult> RunAsync(string executable, IReadOnlyList<string> arguments, CancellationToken token)
+    {
+        var result = await inner.RunAsync(executable, arguments, token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        if (result.ExitCode != 0 && IsEngineUnavailable(result.StandardError))
+            throw new OfficialPlacementEngineUnavailableException();
+        return result;
+    }
+
+    internal static bool IsEngineUnavailable(string error) =>
+        error.Split('\n').Select(line => line.TrimStart()).Any(line =>
+            line.StartsWith("Cannot connect to the Docker daemon at ", StringComparison.OrdinalIgnoreCase) ||
+            (line.StartsWith("error during connect:", StringComparison.OrdinalIgnoreCase) &&
+             line.Contains("open //./pipe/dockerDesktopLinuxEngine:", StringComparison.OrdinalIgnoreCase) &&
+             line.Contains("The system cannot find the file specified", StringComparison.OrdinalIgnoreCase)));
+
+    public IAsyncDisposable StartLogs(string executable, IReadOnlyList<string> arguments, Action<string> writeLine) =>
+        inner.StartLogs(executable, arguments, writeLine);
+}
+
+internal sealed class OfficialPlacementEngineUnavailableException()
+    : IOException("Docker Engine connection unavailable during official placement ownership verification.");
+
 internal sealed class WindowsOfficialOutPlacement(
     RefereeCommandSnapshot initial,
     Func<CancellationToken, Task<string>> verifyTarget,
@@ -1606,6 +1632,12 @@ internal sealed class WindowsOfficialOutPlacement(
             try
             {
                 transferId = await verifyTarget(ownership.Token);
+            }
+            catch (OfficialPlacementEngineUnavailableException)
+            {
+                token.ThrowIfCancellationRequested();
+                Report("ownership_engine_unavailable");
+                return;
             }
             catch (OperationCanceledException) when (timer.IsCancellationRequested && !token.IsCancellationRequested)
             {

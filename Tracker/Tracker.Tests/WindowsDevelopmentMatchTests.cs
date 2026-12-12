@@ -18,8 +18,17 @@ namespace Tracker.Tests;
 public sealed class WindowsDevelopmentMatchTests
 {
     [Theory]
+    [InlineData("Cannot connect to the Docker daemon at npipe:////./pipe/dockerDesktopLinuxEngine. Is the docker daemon running?", true)]
+    [InlineData("error during connect: Get \"http://localhost/info\": open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified.", true)]
+    [InlineData("Error response from daemon: No such container: simulator", false)]
+    [InlineData("Error response from daemon: permission denied", false)]
+    public void OwnershipConnectionFailureIsClassifiedNarrowly(string error, bool expected) =>
+        Assert.Equal(expected, OfficialPlacementOwnershipRunner.IsEngineUnavailable(error));
+
+    [Theory]
     [InlineData("official", true)]
     [InlineData("ownership_timeout", false)]
+    [InlineData("ownership_engine_unavailable", false)]
     [InlineData("ownership_mismatch", false)]
     [InlineData("dribbled_too_far", true)]
     [InlineData("disabled", false)]
@@ -189,6 +198,8 @@ public sealed class WindowsDevelopmentMatchTests
             ownershipToken =>
             {
                 verified = true;
+                if (scenario == "ownership_engine_unavailable")
+                    throw new OfficialPlacementEngineUnavailableException();
                 if (scenario == "ownership_mismatch")
                     throw new InvalidOperationException("The owned simulator identity changed.");
                 if (scenario == "ownership_timeout")
@@ -265,8 +276,8 @@ public sealed class WindowsDevelopmentMatchTests
         }
 
         if (scenario == "disabled") Assert.False(verified);
-        if (scenario == "ownership_timeout")
-            Assert.Contains(logger.Entries, line => line.Contains("reason=ownership_timeout", StringComparison.Ordinal));
+        if (scenario is "ownership_timeout" or "ownership_engine_unavailable")
+            Assert.Contains(logger.Entries, line => line.Contains($"reason={scenario}", StringComparison.Ordinal));
         if (!expected)
         {
             Assert.Empty(sent);
