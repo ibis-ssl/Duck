@@ -673,15 +673,6 @@ public sealed class SimulatorBallPlacementFixtureTests
             "simulator", "Running", "Healthy", "simulator", new string('a', 64), "run-a");
         var readiness = new CurrentSimulatorReadinessProbe(new(DateTimeOffset.UtcNow, [identity]));
         var sender = new RecordingSimulatorControlClient();
-        var placementControl = new GameControllerContinuationState(
-            "BallPlacement", "BallPlacement", "NORMAL_SECOND_HALF", null, [],
-            "FORCE_START", "UNKNOWN", 0, 0, -1.5f, 2.5f);
-        var runningControl = new GameControllerContinuationState(
-            "ForceStart", "Running", "NORMAL_SECOND_HALF", null, [], null, null, 0, 0);
-        var fixture = new SimulatorBallPlacementFixture(
-            new RefereeDriverFixture(new EmptyRefereeSource(), new SequenceControlClient(placementControl, runningControl)),
-            readiness, sender, identity,
-            new(Referee.Types.Command.NormalStart, 3, Stage: Referee.Types.Stage.NormalSecondHalf));
         var apiNextCommand = scenario switch
         {
             "penalty_next" => (Name: "PENALTY", Team: "BLUE", Udp: Referee.Types.Command.PreparePenaltyBlue),
@@ -690,6 +681,15 @@ public sealed class SimulatorBallPlacementFixtureTests
             _ => (Name: "FORCE_START", Team: scenario == "assigned_team" ? "BLUE" : "UNKNOWN",
                 Udp: Referee.Types.Command.ForceStart),
         };
+        var placementControl = new GameControllerContinuationState(
+            "BallPlacement", "BallPlacement", "NORMAL_SECOND_HALF", null, [],
+            apiNextCommand.Name, apiNextCommand.Team, 0, 0, -1.5f, 2.5f);
+        var runningControl = new GameControllerContinuationState(
+            "ForceStart", "Running", "NORMAL_SECOND_HALF", null, [], null, null, 0, 0);
+        var fixture = new SimulatorBallPlacementFixture(
+            new RefereeDriverFixture(new EmptyRefereeSource(), new SequenceControlClient(placementControl, runningControl)),
+            readiness, sender, identity,
+            new(Referee.Types.Command.NormalStart, 3, Stage: Referee.Types.Stage.NormalSecondHalf));
         var udp = new RefereeCommandSnapshot(Referee.Types.Command.BallPlacementBlue, 4,
             Stage: Referee.Types.Stage.NormalSecondHalf, PacketTimestamp: 4000,
             NextCommand: apiNextCommand.Udp,
