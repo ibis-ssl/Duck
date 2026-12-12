@@ -8,6 +8,47 @@ namespace Tracker.Tests;
 public sealed class WindowsMatchMcapArchiveTests
 {
     [Fact]
+    public void ArchiveMovesGcRefereeEventsToTheirRecordedTimes()
+    {
+        var directory = Directory.CreateTempSubdirectory("duck-gc-timeline");
+        try
+        {
+            var d = directory.FullName;
+            var capture = Path.Combine(d, "capture.jsonl");
+            var archive = Path.Combine(d, "capture.mcap");
+            File.WriteAllLines(capture,
+            [
+                """{"kind":"observer_started","utc":"2026-12-12T00:00:00.000Z"}""",
+                """{"kind":"observer_stopped","utc":"2026-12-12T00:00:02.000Z","allReceived":true}""",
+            ]);
+            File.WriteAllLines(Path.Combine(d, "state-store.json.stream"),
+            [
+                """{"timestamp":"2026-12-11T23:59:59Z","change":{"addPassiveGameEventChange":{"gameEvent":{"type":"GOAL","origin":["outside"]}}}}""",
+                """{"timestamp":"2026-12-12T00:00:00.101123456Z","change":{"origin":"Engine","addPassiveGameEventChange":{"gameEvent":{"id":"first","type":"BALL_LEFT_FIELD_TOUCH_LINE","origin":["ER-Force"]}}}}""",
+                """{"timestamp":"2026-12-12T00:00:00.700Z","state":{"proposalGroups":[{"id":"group","proposals":[{"gameEvent":{"id":"second","type":"BALL_LEFT_FIELD_TOUCH_LINE","origin":["TIGERs AutoRef"]}}]}]},"change":{"addProposalChange":{"proposal":{"gameEvent":{"id":"second","type":"BALL_LEFT_FIELD_TOUCH_LINE","origin":["TIGERs AutoRef"]}}}}}""",
+                """{"timestamp":"2026-12-12T00:00:01.700Z","statePre":{"proposalGroups":[{"id":"group","proposals":[{"gameEvent":{"id":"second","type":"BALL_LEFT_FIELD_TOUCH_LINE","origin":["TIGERs AutoRef"]}},{"gameEvent":{"id":"third","type":"BALL_LEFT_FIELD_TOUCH_LINE","origin":["Other AutoRef"]}}]}]},"change":{"acceptProposalGroupChange":{"groupId":"group","acceptedBy":"Majority"}}}""",
+                """{"timestamp":"2026-12-12T00:00:02.100Z","change":{"addPassiveGameEventChange":{"gameEvent":{"type":"GOAL","origin":["outside"]}}}}""",
+                """{"partial":""",
+            ]);
+            WindowsMatchMcapArchive.Write(d, capture, archive, new WindowsMatchMcapArchiveEvidence());
+            var bytes = File.ReadAllBytes(archive);
+            Assert.Contains("/match/gc/autoref-event", ReadTopics(bytes));
+            var events = ReadMessages(bytes).Where(row => row.Channel == 9)
+                .Select(row => JsonSerializer.Deserialize<JsonElement>(row.Payload)).ToArray();
+            Assert.Equal(new[] { "logged", "proposed", "accepted" },
+                events.Select(row => row.GetProperty("decision").GetString()));
+            Assert.Equal("2026-12-12T00:00:00.101123456Z", events[0].GetProperty("gcTimestamp").GetString());
+            Assert.Equal("ER-Force", events[0].GetProperty("origins")[0].GetString());
+            Assert.Equal("group", events[1].GetProperty("groupId").GetString());
+            Assert.Equal("Majority", events[2].GetProperty("acceptedBy").GetString());
+            Assert.Equal(new[] { "TIGERs AutoRef", "Other AutoRef" },
+                events[2].GetProperty("origins").EnumerateArray().Select(value => value.GetString()));
+            Assert.Equal(JsonValueKind.Null, events[2].GetProperty("gameEvent").ValueKind);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void ArchiveIncludesReplayChannelsAndTheRecordedSettings()
     {
         var directory = Directory.CreateTempSubdirectory("duck-windows-mcap");

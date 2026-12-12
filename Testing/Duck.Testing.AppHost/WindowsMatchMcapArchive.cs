@@ -19,6 +19,7 @@ internal static class WindowsMatchMcapArchive
         ("referee", "game-controller", "/match/referee"),
         ("capture", "", "/match/capture-status"),
         ("placement", "", "/match/placement-send"),
+        ("gc_autoref_event", "", "/match/gc/autoref-event"),
     ];
 
     internal static void Write(
@@ -168,6 +169,7 @@ internal static class WindowsMatchMcapArchive
                 kind = "capture_incomplete", utc = last, reason = captureRestarted ? "capture_restarted" : interruptionReason,
                 segmentInterruptionReason = interruptionReason, sourceState = capturePath.EndsWith(".partial", StringComparison.Ordinal) ? "partial" : "completed",
             }));
+        WriteGameControllerTimeline(matchDirectory, encoder, start, last);
         var settings = ReadSettings(matchDirectory, encoder, last, evidence);
         if (settings.Count > 0)
             encoder.Attachment("match-settings.json", "application/json", last, JsonSerializer.SerializeToUtf8Bytes(settings));
@@ -187,6 +189,122 @@ internal static class WindowsMatchMcapArchive
         dst.Flush();
         dst.BaseStream.Flush();
     }
+
+    private static void WriteGameControllerTimeline(string directory, Encoder encoder, DateTimeOffset start, DateTimeOffset end)
+    {
+        var path = Path.Combine(directory, "state-store.json.stream");
+        if (!File.Exists(path)) return;
+        foreach (var line in File.ReadLines(path))
+        {
+            JsonDocument entry;
+            try { entry = JsonDocument.Parse(line); }
+            catch (JsonException) { continue; } // A partial GC line cannot supply a trustworthy event.
+            using (entry)
+            {
+                var row = entry.RootElement;
+                if (row.ValueKind != JsonValueKind.Object ||
+                    !row.TryGetProperty("timestamp", out var stamp) || stamp.ValueKind != JsonValueKind.String ||
+                    !stamp.TryGetDateTimeOffset(out var at) || at < start || at > end ||
+                    !row.TryGetProperty("change", out var change) || change.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                JsonElement gameEvent;
+                string decision;
+                string? groupId = null;
+                string? acceptedBy = null;
+                if (change.TryGetProperty("addPassiveGameEventChange", out var passive) &&
+                    TryGetObject(passive, "gameEvent", out gameEvent))
+                {
+                    decision = "logged";
+                }
+                else if (change.TryGetProperty("addProposalChange", out var addition) &&
+                    TryGetObject(addition, "proposal", out var proposal) &&
+                    TryGetObject(proposal, "gameEvent", out gameEvent))
+                {
+                    decision = "proposed";
+                    if (row.TryGetProperty("state", out var current))
+                        groupId = FindProposalGroup(current, gameEvent);
+                }
+                else if (change.TryGetProperty("acceptProposalGroupChange", out var accepted) &&
+                    GetString(accepted, "groupId") is { } acceptedGroupId)
+                {
+                    acceptedBy = GetString(accepted, "acceptedBy");
+                    if (!row.TryGetProperty("statePre", out var before)) continue;
+                    foreach (var group in GetArray(before, "proposalGroups"))
+                    {
+                        if (!StringComparer.Ordinal.Equals(GetString(group, "id"), acceptedGroupId)) continue;
+                        var members = new List<JsonElement>();
+                        foreach (var member in GetArray(group, "proposals"))
+                            if (TryGetObject(member, "gameEvent", out var memberEvent)) members.Add(memberEvent);
+                        var origins = members.SelectMany(EventOrigins).Distinct(StringComparer.Ordinal).ToArray();
+                        var types = members.Select(member => GetString(member, "type"))
+                            .Where(type => !string.IsNullOrWhiteSpace(type)).Distinct(StringComparer.Ordinal).ToArray();
+                        if (origins.Length > 0 && types.Length > 0)
+                            WriteRecord("accepted", origins, types[0]!, acceptedGroupId, acceptedBy, null);
+                        break;
+                    }
+                    continue;
+                }
+                else continue;
+
+                Write(gameEvent, decision, groupId, acceptedBy);
+
+                void Write(JsonElement observed, string observedDecision, string? observedGroupId, string? acceptedBySource)
+                {
+                    var origins = EventOrigins(observed).ToArray();
+                    if (origins.Length == 0 || GetString(observed, "type") is not { } eventType) return;
+                    WriteRecord(observedDecision, origins, eventType, observedGroupId, acceptedBySource, observed);
+                }
+
+                void WriteRecord(string observedDecision, string[] origins, string eventType, string? observedGroupId,
+                    string? acceptedBySource, JsonElement? eventPayload)
+                {
+                    encoder.Message(9, at, JsonSerializer.SerializeToUtf8Bytes(new
+                    {
+                        kind = "gc_autoref_event",
+                        utc = at,
+                        gcTimestamp = stamp.GetString(),
+                        decision = observedDecision,
+                        origins,
+                        eventType,
+                        groupId = observedGroupId,
+                        acceptedBy = acceptedBySource,
+                        gameEvent = eventPayload,
+                    }));
+                }
+            }
+        }
+    }
+
+    private static IEnumerable<string> EventOrigins(JsonElement gameEvent) =>
+        GetArray(gameEvent, "origin").Where(value => value.ValueKind == JsonValueKind.String)
+            .Select(value => value.GetString()).OfType<string>().Where(value => !string.IsNullOrWhiteSpace(value));
+
+    private static string? FindProposalGroup(JsonElement state, JsonElement observed)
+    {
+        if (GetString(observed, "id") is not { } id) return null;
+        foreach (var group in GetArray(state, "proposalGroups"))
+        foreach (var proposal in GetArray(group, "proposals"))
+            if (TryGetObject(proposal, "gameEvent", out var member) &&
+                StringComparer.Ordinal.Equals(GetString(member, "id"), id))
+                return GetString(group, "id");
+        return null;
+    }
+
+    private static bool TryGetObject(JsonElement value, string name, out JsonElement property)
+    {
+        property = default;
+        return value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out property) &&
+            property.ValueKind == JsonValueKind.Object;
+    }
+
+    private static IEnumerable<JsonElement> GetArray(JsonElement value, string name) =>
+        value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var items) &&
+        items.ValueKind == JsonValueKind.Array ? items.EnumerateArray() : [];
+
+    private static string? GetString(JsonElement value, string name) =>
+        value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var item) &&
+        item.ValueKind == JsonValueKind.String ? item.GetString() : null;
 
     private static bool HasUnterminatedTail(string path)
     {
