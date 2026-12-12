@@ -26,7 +26,7 @@ internal static class WindowsMatchMcapArchive
         string capturePath,
         string outputPath,
         WindowsMatchMcapArchiveEvidence evidence,
-        bool incompleteCapture = false, string? interruptionReason = null, bool requireAllFeeds = false, string? segmentId = null)
+        bool incompleteCapture = false, string? interruptionReason = null, bool requireAllFeeds = false, string? segmentId = null, bool captureRestarted = false)
     {
         using var rows = File.ReadLines(capturePath).GetEnumerator();
         if (!rows.MoveNext()) throw new InvalidDataException("試合録画が空です。");
@@ -129,17 +129,18 @@ internal static class WindowsMatchMcapArchive
                 throw new InvalidDataException("録画停止記録がありません。未確定のMCAPは完成扱いしません。");
 
             var missing = receivedCounts.Where(pair => pair.Value == 0).Select(pair => pair.Key).ToArray();
+            feedsComplete = missing.Length == 0;
             encoder.Message(7, last, JsonSerializer.SerializeToUtf8Bytes(new
             {
-                kind = "observer_interrupted", utc = last, allReceived = false,
+                kind = "observer_interrupted", utc = last, allReceived = feedsComplete.Value,
                 missingFeeds = missing, receivedCounts
             }));
             interruptionReason ??= "observer_stop_missing";
-            feedsComplete = false;
+
         }
         if (!incompleteCapture && (feedsComplete != true || (requireAllFeeds && receivedCounts.Values.Any(count => count == 0))))
             throw new InvalidDataException("全記録系統が受信済みである確認がありません。録画は完成扱いしません。");
-        if (incompleteCapture && feedsComplete == true && capturePath.EndsWith(".partial", StringComparison.Ordinal))
+        if (incompleteCapture && finalizedCapture && feedsComplete == true && capturePath.EndsWith(".partial", StringComparison.Ordinal))
         {
             encoder.Message(7, last, JsonSerializer.SerializeToUtf8Bytes(new
             {
@@ -155,14 +156,17 @@ internal static class WindowsMatchMcapArchive
         {
             artifactKind = "recording", recordingId = segmentId is null ? run : $"{run}/{segmentId}",
             runId = run, segmentId, schemaVersion = 2,
-            completionStatus = incompleteCapture ? "incomplete" : "complete",
-            interruptionReason,
+            completionStatus = incompleteCapture || captureRestarted ? "incomplete" : "complete",
+            segmentCompletionStatus = incompleteCapture ? "incomplete" : "complete",
+            interruptionReason = captureRestarted ? "capture_restarted" : interruptionReason,
+            segmentInterruptionReason = interruptionReason,
             startedAtUtc = start
         }));
-        if (incompleteCapture)
+        if (incompleteCapture || captureRestarted)
             encoder.Message(7, last, JsonSerializer.SerializeToUtf8Bytes(new
             {
-                kind = "capture_incomplete", utc = last, reason = interruptionReason, sourceState = capturePath.EndsWith(".partial", StringComparison.Ordinal) ? "partial" : "completed",
+                kind = "capture_incomplete", utc = last, reason = captureRestarted ? "capture_restarted" : interruptionReason,
+                segmentInterruptionReason = interruptionReason, sourceState = capturePath.EndsWith(".partial", StringComparison.Ordinal) ? "partial" : "completed",
             }));
         var settings = ReadSettings(matchDirectory, encoder, last, evidence);
         if (settings.Count > 0)
@@ -204,6 +208,7 @@ internal static class WindowsMatchMcapArchive
         var intervals = sources.Select(ReadInterval).ToArray();
         var (monitoringStarted, sends) = evidence.Snapshot();
         var assigned = segments.Select(_ => new WindowsMatchMcapArchiveEvidence()).ToArray();
+        if (!restarted && monitoringStarted) assigned[0].MarkOfficialPlacementMonitoringStarted();
         var unassigned = new List<WindowsMatchPlacementSendRecord>();
         foreach (var send in sends)
         {
@@ -309,7 +314,8 @@ internal static class WindowsMatchMcapArchive
         var output = Path.Combine(separateSegmentArchive ? directory : Path.Combine(matchDirectory, "recording"),
             complete ? "match-capture.mcap" : "match-capture.incomplete.mcap");
         Write(matchDirectory, source, output + ".partial", evidence, incompleteCapture: !complete,
-            requireAllFeeds: true, segmentId: segment is null ? null : Path.GetFileName(segment));
+            requireAllFeeds: true, segmentId: segment is null ? null : Path.GetFileName(segment),
+            captureRestarted: separateSegmentArchive);
         File.Move(output + ".partial", output);
         return output;
     }

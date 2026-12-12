@@ -323,7 +323,7 @@ PR #146 の現行候補では本人指示により受入を実施していませ
 入力系統の欠落や途中停止では `match-capture.incomplete.mcap` として明示し、既知の受信行・不足系統・試合設定・失敗段階を含めます。停止行のないJSONL部分記録も、不完全MCAPへ検査付きでまとめます。元のJSONL部分記録は確定後も残し、正常な試合や完成録画とは扱いません。
 録画結果は試合結果とは別に `windows-match-recording-result.json` に保存します。`status` は `complete`、`incomplete`、`missing`、`finalization_failed` のいずれかです。`archives` に試行ディレクトリからの相対パスを記録し、`complete` 以外はコマンドも失敗とします。
 転送コンテナを再作成した場合は、各世代の原本を `recording/segment-*` に残し、回収できた区間ごとにMCAPを作り、区間の確定状態と試走全体の中断理由を別々に記録します。配置送信は、記録時刻が一つの区間にだけ含まれる場合にその区間に記録します。該当区間がない、複数区間に該当する、または時刻が不明な送信は試走全体の録画結果に残します。部分JSONLの末尾に改行のない壊れたJSONがあれば、その行を原本に残して先頭の完全な行を回収します。途中の壊れた行は変換エラーとします。
-不完全MCAPでは `/match/manifest` の `completionStatus` が `incomplete` となり、`interruptionReason` を `/match/capture-status` の `capture_incomplete` イベントの `reason` にも記録します。
+試走に録画の分断がある場合、各MCAPの `/match/manifest` に `completionStatus: incomplete` と `interruptionReason: capture_restarted` を記録し、`/match/capture-status` にも `capture_incomplete` イベントを出します。区間自体の確定状態と中断理由は `segmentCompletionStatus` と `segmentInterruptionReason` に記録します。停止行がない場合も、完全な受信行で5系統を確認できれば `allReceived: true` と記録し、録画の中断状態も保持します。
 
 RuntimeHostの既存録画設定と通常運用は変更しません。RuntimeHostが異常終了したときは、既存の`.mcap.partial`をまず全体検証します。検証に通る完成構造だけを同一バイトの`.mcap.incomplete`として確定し、読み戻し検証します。通常再生はこの不完全名を拒否します。検証できない途中構造は元の`.mcap.partial`に残し、削除・完成扱いしません。この確定は構造が読めることを示すだけで、試合や全ソースの録画完了を意味しません。
 
