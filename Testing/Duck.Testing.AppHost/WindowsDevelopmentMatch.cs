@@ -211,7 +211,7 @@ internal sealed class WindowsDevelopmentMatch(
             var goalTrace = new WindowsGoalCenterTrace(stack.RunId, logger);
             var officialOutPlacement = stack.WindowsMatchEngineId is not null
                 ? new WindowsOfficialOutPlacement(initial.Udp,
-                    token => VerifyOfficialPlacementTargetAsync(imageEvidence, token),
+                    token => VerifyOfficialPlacementTargetAsync(stack, runner, imageEvidence, token),
                     token => gcState.ReadContinuationStateAsync(token), observation.WaitForNextAsync,
                     SendOfficialPlacementAsync, stack.RunId, logger, mcapArchiveEvidence)
                 : null;
@@ -805,46 +805,23 @@ internal sealed class WindowsDevelopmentMatch(
                 Convert.ToBase64String(datagram)];
     }
 
-    private async Task<string> VerifyOfficialPlacementTargetAsync(
-        IReadOnlyList<WindowsMatchRunningImageEvidence> images, CancellationToken token)
-    {
-        string? sharedNamespace = null;
-        string? transferId = null;
-        foreach (var service in new[] { ComposeSimulationStack.OwnerServiceName, "simulator", "game-controller", "development-udp-transfer" })
-        {
-            var expected = images.Single(item => item.Service == service && item.VerificationStatus == "verified");
-            if (expected.ContainerId is not { } id || await ComposeAsync(token, "ps", "--quiet", service) != id)
-                throw new InvalidOperationException($"The owned {service} container changed before official ball placement.");
-
-            await stack.VerifyWindowsMatchEngineAsync(runner, token);
-            var json = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
-                ["inspect", "--type", "container", "--format", "{{json .}}", id], token);
-            using var document = JsonDocument.Parse(json);
-            var root = document.RootElement;
-            if (!HasOwnedContainerLabels(root, service) || ReadInspectString(root, "Image") != expected.RuntimeImage)
-                throw new InvalidOperationException($"The owned {service} identity changed before official ball placement.");
-
-            var network = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
-                ["exec", id, "readlink", "/proc/self/ns/net"], token);
-            if (!Regex.IsMatch(network, @"\Anet:\[[0-9]+\]\z", RegexOptions.CultureInvariant) ||
-                sharedNamespace is not null && network != sharedNamespace)
-                throw new InvalidOperationException($"The owned {service} does not share the match network namespace.");
-            sharedNamespace = network;
-            if (service == "development-udp-transfer")
-                transferId = id;
-        }
-
-        await stack.VerifyWindowsMatchEngineAsync(runner, token);
-        return transferId!;
-    }
-
-    internal static async Task<string> VerifyPlacementOwnershipAsync(ComposeSimulationStack stack,
+    internal static Task<string> VerifyOfficialPlacementTargetAsync(ComposeSimulationStack stack,
         IComposeCommandRunner runner, IReadOnlyList<WindowsMatchRunningImageEvidence> images,
-        CancellationToken token)
+        CancellationToken token) =>
+        VerifyPlacementOwnershipAsync(stack, runner, images, token, "development-udp-transfer");
+
+    internal static Task<string> VerifyPlacementOwnershipAsync(ComposeSimulationStack stack,
+        IComposeCommandRunner runner, IReadOnlyList<WindowsMatchRunningImageEvidence> images,
+        CancellationToken token) =>
+        VerifyPlacementOwnershipAsync(stack, runner, images, token, ComposeSimulationStack.GoalDispatchService);
+
+    private static async Task<string> VerifyPlacementOwnershipAsync(ComposeSimulationStack stack,
+        IComposeCommandRunner runner, IReadOnlyList<WindowsMatchRunningImageEvidence> images,
+        CancellationToken token, string transferService)
     {
-        var ownershipRunner = runner;
-        await stack.VerifyWindowsMatchEngineAsync(ownershipRunner, token);
-        string[] services = [ComposeSimulationStack.OwnerServiceName, "simulator", "game-controller", ComposeSimulationStack.GoalDispatchService];
+        var goalDispatch = transferService == ComposeSimulationStack.GoalDispatchService;
+        await stack.VerifyWindowsMatchEngineAsync(runner, token);
+        string[] services = [ComposeSimulationStack.OwnerServiceName, "simulator", "game-controller", transferService];
         var expectedImages = services.Select(service => images.Single(item =>
             item.Service == service && item.VerificationStatus == "verified")).ToArray();
         var ids = new string[services.Length];
@@ -852,16 +829,19 @@ internal sealed class WindowsDevelopmentMatch(
         {
             var service = services[index];
             if (expectedImages[index].ContainerId is not { Length: > 0 } id ||
-                await ComposeAsync(stack, ownershipRunner, token, ["ps", "--quiet", service]) != id)
+                await ComposeAsync(stack, runner, token, ["ps", "--quiet", service]) != id)
             {
-                if (service is ComposeSimulationStack.GoalDispatchService or "simulator")
+                if (goalDispatch &&
+                    (service is ComposeSimulationStack.GoalDispatchService or "simulator"))
                     throw new GoalDispatchGenerationUnavailableException();
-                throw new InvalidOperationException($"The owned {service} container changed before goal placement.");
+                throw new InvalidOperationException(goalDispatch
+                    ? $"The owned {service} container changed before goal placement."
+                    : $"The owned {service} container changed before official ball placement.");
             }
             ids[index] = id;
         }
 
-        var json = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, ownershipRunner,
+        var json = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
             ["inspect", "--type", "container", .. ids], token);
         using var document = JsonDocument.Parse(json);
         var results = document.RootElement;
@@ -881,7 +861,7 @@ internal sealed class WindowsDevelopmentMatch(
                 !state.TryGetProperty("Running", out var running) || running.ValueKind != JsonValueKind.True)
                 throw new InvalidOperationException($"The owned {service} identity or running state changed before official ball placement.");
 
-            var network = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, ownershipRunner,
+            var network = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
                 ["exec", id, "readlink", "/proc/self/ns/net"], token);
             if (!Regex.IsMatch(network, @"\Anet:\[[0-9]+\]\z", RegexOptions.CultureInvariant) ||
                 sharedNamespace is not null && network != sharedNamespace)
@@ -889,7 +869,7 @@ internal sealed class WindowsDevelopmentMatch(
             sharedNamespace = network;
         }
 
-        await stack.VerifyWindowsMatchEngineAsync(ownershipRunner, token);
+        await stack.VerifyWindowsMatchEngineAsync(runner, token);
         return ids[^1];
     }
 

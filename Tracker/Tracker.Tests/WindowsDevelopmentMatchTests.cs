@@ -1913,6 +1913,115 @@ public sealed class WindowsDevelopmentMatchTests
         }
     }
 
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("missing")]
+    [InlineData("duplicate")]
+    [InlineData("stopped")]
+    [InlineData("replaced")]
+    [InlineData("service")]
+    [InlineData("label")]
+    [InlineData("image")]
+    [InlineData("namespace")]
+    [InlineData("engine")]
+    [InlineData("cancelled")]
+    public async Task OfficialPlacementRequiresACompleteBatchedOwnershipCheck(string scenario)
+    {
+        var stack = new ComposeSimulationStack("duck-match", "fixture.yml", "fake-docker", "desktop-linux",
+            windowsMatchEngineId: "A");
+        string[] services = [ComposeSimulationStack.OwnerServiceName, "simulator", "game-controller", "development-udp-transfer"];
+        var images = services.Select(service => new WindowsMatchRunningImageEvidence(service, $"id-{service}",
+            null, null, null, null, false, $"image-{service}", null, "verified", null)).ToArray();
+        var containers = images.Reverse().Select(image => new
+        {
+            Id = scenario == "duplicate" && image.Service == "simulator" ? images[0].ContainerId : image.ContainerId,
+            Image = scenario == "image" && image.Service == "simulator" ? "foreign" : image.RuntimeImage,
+            State = new { Running = scenario != "stopped" || image.Service != "simulator" },
+            Config = new
+            {
+                Labels = new Dictionary<string, string>
+                {
+                    [DockerContainerSpec.OwnerLabel] = DockerContainerSpec.OwnerValue,
+                    [DockerContainerSpec.StackLabel] = stack.StackId,
+                    [DockerContainerSpec.RunLabel] = scenario == "label" ? "foreign" : stack.RunId,
+                    ["com.docker.compose.project"] = stack.ProjectName,
+                    ["com.docker.compose.service"] = scenario == "service" ? "foreign" : image.Service,
+                },
+            },
+        }).ToArray();
+        using var cancellation = new CancellationTokenSource();
+        var engineReads = 0;
+        var runner = new OwnershipRunner(args =>
+        {
+            Assert.Equal(new[] { "--context", "desktop-linux" }, args.Take(2));
+            switch (args[2..])
+            {
+                case ["context", "inspect", "--format", _, "desktop-linux"]:
+                    return "npipe:////./pipe/dockerDesktopLinuxEngine";
+                case ["info", "--format", _]:
+                    engineReads++;
+                    if (scenario == "cancelled" && engineReads == 2)
+                        cancellation.Cancel();
+                    return $"{(scenario == "engine" && engineReads == 2 ? "B" : "A")}|linux|amd64|29.1.0|Docker Desktop";
+                case ["compose", "--project-name", "duck-match", "--file", "fixture.yml", "ps", "--quiet", var service]:
+                    return scenario == "replaced" && service == "simulator" ? "replacement" : $"id-{service}";
+                case ["inspect", "--type", "container", .. var ids]:
+                    Assert.Equal(images.Select(image => image.ContainerId), ids);
+                    return JsonSerializer.Serialize(scenario == "missing" ? containers.Skip(1) : containers.AsEnumerable());
+                case ["exec", var id, "readlink", "/proc/self/ns/net"]:
+                    return scenario == "namespace" && id == "id-simulator" ? "net:[2]" : "net:[1]";
+                default:
+                    throw new NotSupportedException();
+            }
+        });
+
+        Task<string> Verify() =>
+            WindowsDevelopmentMatch.VerifyOfficialPlacementTargetAsync(stack, runner, images, cancellation.Token);
+        if (scenario == "valid")
+        {
+            Assert.Equal("id-development-udp-transfer", await Verify());
+            Assert.Equal(13, runner.Calls);
+            Assert.Equal(2, engineReads);
+        }
+        else
+        {
+            const string half = "NORMAL_FIRST_HALF";
+            var udp = new RefereeCommandSnapshot(Referee.Types.Command.BallPlacementYellow, 3,
+                "Crane", Referee.Types.Stage.NormalFirstHalf, 210, BlueTeamName: "TIGERs",
+                SourceIdentifier: "gc") { OfficialPlacementEventId = "out-1" };
+            var api = new GameControllerMatchSnapshot(GameControllerCommandKind.BallPlacement,
+                GameControllerMatchPhase.BallPlacement, Stage: half, NextCommand: "DIRECT",
+                BlueTeamName: "TIGERs", YellowTeamName: "Crane");
+            var sample = new RefereeLifecycleObservation(1, udp, "BallPlacement", "BallPlacement", half, null, api);
+            var placement = new WindowsOfficialOutPlacement(udp, _ => Verify(),
+                _ => throw new NotSupportedException("Rejected ownership must not reach the GC recheck."),
+                (_, _) => throw new NotSupportedException("Rejected ownership must not reach the UDP recheck."),
+                (_, _, _) => throw new NotSupportedException("Rejected ownership must not send."),
+                stack.RunId, new RecordingLogger<WindowsOfficialOutPlacement>(), new WindowsMatchMcapArchiveEvidence());
+
+            Task Observe() => placement.ObserveAsync(sample, cancellation.Token);
+            if (scenario == "cancelled")
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(Observe);
+            else
+                await Assert.ThrowsAsync<InvalidOperationException>(Observe);
+        }
+    }
+
+    private sealed class OwnershipRunner(Func<string[], string> run) : IComposeCommandRunner
+    {
+        public int Calls { get; private set; }
+
+        public Task<ComposeCommandResult> RunAsync(string executable, IReadOnlyList<string> arguments,
+            CancellationToken cancellationToken)
+        {
+            Calls++;
+            return Task.FromResult(new ComposeCommandResult(0, run(arguments.ToArray()), ""));
+        }
+
+        public IAsyncDisposable StartLogs(string executable, IReadOnlyList<string> arguments, Action<string> writeLine) =>
+            throw new NotSupportedException();
+    }
+
     private sealed class PlacementComposeRunner : IComposeCommandRunner
     {
         internal string EngineId { get; set; } = "A";
