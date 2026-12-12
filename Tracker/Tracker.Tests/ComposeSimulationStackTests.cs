@@ -467,6 +467,14 @@ public sealed class ComposeSimulationStackTests
                 var endpoint = Assert.Single(gameController.Annotations.OfType<EndpointAnnotation>());
                 Assert.Equal(useHostNetworking ? 8082 : 49173, endpoint.AllocatedEndpoint?.Port);
                 Assert.Equal(!useHostNetworking, runner.Calls.Any(call => call.Contains("port", StringComparer.Ordinal)));
+                if (failure is "helper" or "exception")
+                {
+                    var helper = Assert.Single(stack.Services,
+                        service => service.ServiceName == ComposeSimulationStack.GoalDispatchService);
+                    using var recoveryTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                    await app.Services.GetRequiredService<ResourceNotificationService>()
+                        .WaitForResourceAsync(helper.Resource.Name, KnownResourceStates.RuntimeUnhealthy, recoveryTimeout.Token);
+                }
                 Assert.Equal(failure is "helper" or "exception", stack.GoalDispatchRecoveryFailed);
             }
         }

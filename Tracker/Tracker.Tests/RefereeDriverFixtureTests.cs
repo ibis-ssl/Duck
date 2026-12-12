@@ -495,10 +495,10 @@ public sealed class RefereeDriverFixtureTests
         var initial = new RefereeCommandSnapshot(
             Referee.Types.Command.NormalStart, 10, Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 100);
         var postGame = Observation(1, Referee.Types.Command.Stop, 11, Referee.Types.Stage.PostGame, 101,
-            "Stop", "Stop", "POST_GAME", null);
+            "Stop", "Stop", "POST_GAME", null) with { MatchedAtTimestamp = observedAt };
         var time = new MatchDeadlineClock { Timestamp = 299_000 };
         var deadline = new RefereeMatchDeadline(time, 0, TimeSpan.FromMinutes(5));
-        var observations = new DeadlineObservationSource(postGame, () => time.Timestamp = observedAt);
+        var observations = new DeadlineObservationSource(postGame, () => time.Timestamp = 300_002);
         var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), new LifecycleControlClient(), observations);
 
         var result = await fixture.ContinueMatchUntilPostGameAsync(
