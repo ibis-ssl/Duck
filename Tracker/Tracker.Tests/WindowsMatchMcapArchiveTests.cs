@@ -180,13 +180,15 @@ public sealed class WindowsMatchMcapArchiveTests
     [InlineData("missing", 0, false)]
     [InlineData("complete", 1, false)]
     [InlineData("complete", 1, false, true)]
+    [InlineData("complete", 1, false, true, "unknown")]
+    [InlineData("complete", 1, false, true, "outside")]
     [InlineData("incomplete", 1, true)]
     [InlineData("finalization_failed", 1, false)]
     [InlineData("incomplete", 2, false)]
     [InlineData("missing", 2, false)]
     [InlineData("finalization_failed", 2, false)]
     [InlineData("incomplete", 2, true)]
-    public void RequiredCaptureReportsOutcome(string status, int segments, bool truncated, bool monitored = false)
+    public void RequiredCaptureReportsOutcome(string status, int segments, bool truncated, bool monitored = false, string? unassigned = null)
     {
         var root = Directory.CreateTempSubdirectory("duck-required-recording");
         try
@@ -209,6 +211,9 @@ public sealed class WindowsMatchMcapArchiveTests
 
             var evidence = new WindowsMatchMcapArchiveEvidence();
             if (monitored) evidence.MarkOfficialPlacementMonitoringStarted();
+            if (unassigned is not null)
+                evidence.RecordPlacementSend(new(unassigned, 7, "Blue", 1, 2, "local_send_completed",
+                    unassigned == "outside" ? DateTimeOffset.Parse("2026-12-12T01:00:00Z") : null, 1, 0));
             if (segments == 2 && status == "incomplete")
             {
                 var time = DateTimeOffset.Parse("2026-12-12T00:00:01Z");
@@ -223,7 +228,7 @@ public sealed class WindowsMatchMcapArchiveTests
             if (status == "complete")
             {
                 var archive = Assert.Single(Directory.GetFiles(root.FullName, "*.mcap", SearchOption.AllDirectories));
-                if (monitored)
+                if (monitored && unassigned is null)
                 {
                     using var settings = JsonDocument.Parse(ReadAttachment(File.ReadAllBytes(archive), "match-settings.json"));
                     Assert.Equal("not_observed", settings.RootElement.GetProperty("duck_placement").GetString());
@@ -231,6 +236,11 @@ public sealed class WindowsMatchMcapArchiveTests
                 else
                 {
                     Assert.DoesNotContain("duck_placement", Encoding.UTF8.GetString(File.ReadAllBytes(archive)));
+                    var sends = result.RootElement.GetProperty("unassignedPlacementSends").EnumerateArray();
+                    if (unassigned is null)
+                        Assert.Empty(sends);
+                    else
+                        Assert.Equal(unassigned, Assert.Single(sends).GetProperty("Episode").GetString());
                 }
             }
             if (segments == 2 && status == "incomplete")
