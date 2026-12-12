@@ -2,7 +2,13 @@
 
 このページでは、Windows 上の Docker Desktop を使い、Aspire で開発用シミュレーション環境を起動する方法を説明します。
 
-日常の起動は、Docker Desktop を起動してリポジトリの最上位ディレクトリで `dotnet run --file scripts/start-duck-simulation.cs` を実行します。Windows 上の RuntimeHost と開発用 UDP 転送を起動します。Windows 実機での通信と終了の先行実測は [課題 #128 の記録](https://github.com/ibis-ssl/Duck/issues/128) を参照してください。これは先行版の結果です。PR #146 の現行候補では、指示により受入試験を実施していません。
+起動経路は次の3つです。
+
+- **Windows の既定 `base`** — 引数なしで Windows 上の RuntimeHost と開発用 UDP 転送を起動します。日常の起動は Docker Desktop を起動し、リポジトリの最上位から `dotnet run --file scripts/start-duck-simulation.cs` を実行します。
+- **Windows RuntimeHost の試合** — [`--play-match`](#windows-の開発用試合を起動) は RuntimeHost を Windows 上で動かし、試合を開始します。該当経路の実機受入記録はこの節にあります。
+- **Docker 内 RuntimeHost の試合** — [`--play-docker-match`](#docker-内-runtimehost-の標準-match) は AppHost/DCP で RuntimeHost を含む標準 `match` をコンテナ内に起動します。
+
+Windows の既定 `base` での通信と終了の先行実測は [課題 #128 の記録](https://github.com/ibis-ssl/Duck/issues/128) を参照してください。これは先行版の結果です。
 
 ## AppHost 設計の読み順
 
@@ -18,11 +24,11 @@
 
 ![Duckの開発・実行構成](duck-architecture.dio.svg)
 
-[編集用原図](duck-architecture.drawio)も参照できます。SVG の単一ページ構造と、原図に対する埋込編集データの整合性を確認しています。画面上の重なりや日本語の読みやすさは未確認で、この原稿の PNG 形式の確認用画像も未生成です。
+[編集用原図](duck-architecture.drawio)も参照できます。
 
 ## AppHost の役割
 
-`Testing/Duck.Testing.AppHost` は `Duck.slnx` に登録済みの Aspire AppHost です。AppHost は `base`、`comparison`、`match` の各構成を登録し、Aspire/DCP を通じて Docker Engine 上のシミュレーター、Game Controller、Crane、Duck RuntimeHost などを起動・管理します。本書の Windows 構成では、AppHost 自体は Windows 上で動く .NET プロセスです。
+`Testing/Duck.Testing.AppHost` は `Duck.slnx` に登録済みの Aspire AppHost です。AppHost は `base`、`comparison`、`match` の各構成を登録し、Aspire/DCP を通じて Docker Engine 上のシミュレーター、Game Controller、Crane、Duck RuntimeHost などを起動・管理します。本書の Windows 経路では AppHost 自体は Windows 上で動く .NET プロセスです。以下の Docker イメージ・コンテナの説明と構成図は DCP が管理するコンテナ側の例で、日常の Windows `base` や `--play-match` では RuntimeHost を Windows 上で動かします。
 
 図中のプロジェクトは編集元です。例えば `Tracker/Tracker.RuntimeHost` は編集元の場所で、`dotnet publish` により `Tracker.RuntimeHost.dll` と依存ファイルが発行先に生成されます。AppHost は `Release` 構成の発行先と、そのプロジェクトの `Dockerfile` から `duck-runtime` イメージを作って `duck` リソースのコンテナを起動します。コンテナ内の起動対象は `/app` にコピーされた `Tracker.RuntimeHost.dll` で、実行コマンドは `dotnet Tracker.RuntimeHost.dll` です。
 
@@ -149,6 +155,10 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 
 [#231 の実測](https://github.com/ibis-ssl/Duck/pull/231) はコミット `3c0b8b8019a1f7fffdd814dc82cb1c3c071e4f0b`、実行 ID `local-20261211T094903Z-d687c8e966be4cdd971c3b7d40574128` の試行です。９参照がない状態から取得、構築、通信、回収を確認しました。結果は `start_timeout`、終了値は 1 でした。
 
+FA780 での #241 実機受入では、キャッシュなしの新規クローンから標準 `--play-match` を実行し、9参照、Linux amd64、映像・追跡情報の送受信、Crane の認識、審判時計の進行、0–0 での `POST_GAME`、終了値0と資源回収を確認しました。この記録は実装版 `1aca53890f49738d902223b5b92b09a799ae43a2` の環境受け入れで、#218 の候補コミット自体の実機結果ではありません。[FA780 キャッシュなしの環境受入記録](https://github.com/ibis-ssl/Duck/pull/241#issuecomment-7648322255)。
+
+同じ `--play-match` 経路の別試行も[記録されています](https://github.com/ibis-ssl/Duck/pull/241#issuecomment-7646269417)。
+
 初回キックオフは、同じ実行ディレクトリの AppHost ログで `WINDOWS_MATCH_KICKOFF_SUMMARY` を検索すると、`NORMAL_START` の送信、GC 応答、準備中の審判 UDP の観測、時計判定を一行で確認できます。`WINDOWS_MATCH_KICKOFF_SEND` と `WINDOWS_MATCH_KICKOFF_UDP` は実行 ID・試行番号・コマンドカウンターで突合できます。`initial_output_received` は制御 WebSocket の送信前の初期応答です。指令単位の ACK はありません。送信結果は WebSocket の終了処理を待たずに記録します。送信の期限は準備開始から10秒です。送信用 WebSocket は初期 `matchState` で準備状態を再確認します。GC がすでに `NORMAL_START` を発行している場合、Duck は送信を中止します。審判 UDP と GC API の照合期限はローカル送信完了から5秒で、照合が成立した時点で判定します。審判 UDP の `NORMAL_START` 確認後、別の10秒で GC API と照合して `RUNNING` を確認します。試合中は GC API で `RUNNING` を照合し、`udp_clock_us` で時計の減少を判定します。`api_clock_us` は GC API 側の観測値です。`clock_window` は時計を判定した時点が期限内か期限後かを示します。期限後に判明した送信結果は `WINDOWS_MATCH_KICKOFF_LATE_SEND`、タイムアウト後に読み直した GC 状態は `WINDOWS_MATCH_KICKOFF_POST_DEADLINE` に出ます。結果 JSON では `startDiagnostics`、`kickoffSummary`、`lateKickoffActions`、`postDeadlineControllerRead` を参照してください。
 
 審判 UDP の `match_consistent_packet_observed` は、送信後に取得した配信が対象 GC API の青黄両チーム名・得点・指令・ステージと一致し、送信前の UDP と同じ送信元 ID でカウンターが一つ進んだことを示します。指令発行時刻とパケット時刻は GC 内の順序確認にのみ使います。Windows の送信時刻との比較は行いません。`unverified_packet_observed` は、UDP は取得したものの対象試合との照合が成立しなかった場合です。どちらもこの試行の指令による反映は `effect=unconfirmed` として記録します。
@@ -223,10 +233,6 @@ AppHost が異常終了したときは、端末に表示された起動ツール
 ### 現行経路と過去の証跡
 
 Windows の `base` では RuntimeHost へのビジョン再送にマルチキャストを使い、`--play-match` では `127.0.0.1:39113/UDP` へのユニキャストを使います。どちらも Windows と Docker の境界は開発用 UDP 転送で接続します。転送を使わなかった旧試験の画像通知0件や旧ポート切替の記録は、現在の経路の検証結果ではありません。この記録では、引数なしの `base` の実通信、CM4 再作成後の再受信、現行版の対象イメージ不在からの受入は確認していません。
-
-FA780 のキャッシュ使用試行では、実装版 `2de1b5b6fc623aff4e96eeccfecf77bb4caec1ce` の標準 `--play-match` で、Simulator の Vision を Windows の RuntimeHost が受信し、ibis Tracker を出力しました。同じ試行で Docker 内の Crane が Tracker を受信・解析し（`tracker_udp_received`、`tracker_parsed`）、世界モデルに Vision と黄の自陣（`on_positive_half:false`）が記録されました。Game Controller の審判 UDP、時計進行、`POST_GAME` も確認しました。この試行では、引数なしの `base` の実通信、CM4 再作成後の再受信、現行版の対象イメージ不在からの受入は確認していません。[FA780 の検証記録](https://github.com/ibis-ssl/Duck/pull/241#issuecomment-7646269417)。
-
-2026-12-12 の別試行では、新規クローンで FA780 の Docker 資源がない状態から、手動で取得せず標準 `--play-match` を実行しました。対象9参照、Linux amd64、映像受信と追跡情報の送受信、Crane の認識、審判時計の進行、0–0 での `POST_GAME`、終了値0と資源回収を確認しました。この結果は実装版 `1aca53890f49738d902223b5b92b09a799ae43a2` の環境受け入れで、#218 の候補コミット自体の実機結果ではありません。[FA780 キャッシュなしの環境受入記録](https://github.com/ibis-ssl/Duck/pull/241#issuecomment-7648322255)。
 
 PR #135 で検討した旧 DCP での実現方式は採用していません。現行の Docker Compose では、CM4 を共有ネットワーク名前空間の起点とする方式を採用しています。失敗の実測記録と Docker 構成に関する仮説は分けて保持し、Docker 資源作成失敗の実測はありません。レビュー時に案として挙がった模擬器の応答先 `127.0.0.1`、機体制御側の指令 `12345/UDP`・設定 `12350/UDP`・応答用一斉送信、DCP 成立条件の再評価、I81-07H 重複見出しの整理は当時の記録であり、現在の構成や新しい実測の根拠にはしません（[PR #135 通常レビューの4件](https://github.com/ibis-ssl/Duck/pull/135#issuecomment-6997075946)）。
 
