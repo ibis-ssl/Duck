@@ -128,6 +128,8 @@ internal sealed class GameControllerStateClient
             socket = await connect(endpoint, operation.Token).ConfigureAwait(false);
             GameControllerMatchSnapshot? match = null;
             IReadOnlyList<GameControllerContinueActionStatus>? actions = null;
+            long? matchStateParsedAt = null;
+            long? continuationParsedAt = null;
             var buffer = new byte[4096];
             while (true)
             {
@@ -152,12 +154,21 @@ internal sealed class GameControllerStateClient
                 using var output = JsonDocument.Parse(message.GetBuffer().AsMemory(0, checked((int)message.Length)));
                 if (output.RootElement.ValueKind != JsonValueKind.Object)
                     return Unavailable("invalid_output");
+                long? parsedFrameAt = null;
                 if (output.RootElement.TryGetProperty("matchState", out var matchState) &&
                     matchState.ValueKind == JsonValueKind.Object)
+                {
                     match = GameControllerStateMapping.Normalize(matchState);
+                    parsedFrameAt = clock.GetTimestamp();
+                    matchStateParsedAt = parsedFrameAt;
+                }
                 if (output.RootElement.TryGetProperty("gcState", out var gcState) &&
                     gcState.ValueKind == JsonValueKind.Object)
+                {
                     actions = ReadContinueActions(gcState);
+                    parsedFrameAt ??= clock.GetTimestamp();
+                    continuationParsedAt = parsedFrameAt;
+                }
 
                 if (match is not null && actions is not null)
                 {
@@ -173,6 +184,8 @@ internal sealed class GameControllerStateClient
                     {
                         ParsedAtTimestamp = clock.GetTimestamp(),
                         ParsedAtUtc = clock.GetUtcNow(),
+                        MatchStateParsedAtTimestamp = matchStateParsedAt!.Value,
+                        ContinuationParsedAtTimestamp = continuationParsedAt!.Value,
                     };
                 }
             }
@@ -310,6 +323,8 @@ internal sealed record GameControllerLifecycleApiState(
 {
     internal long ParsedAtTimestamp { get; init; }
     internal DateTimeOffset ParsedAtUtc { get; init; }
+    internal long MatchStateParsedAtTimestamp { get; init; }
+    internal long ContinuationParsedAtTimestamp { get; init; }
 }
 
 /// <summary>一回の状態読取に明示注入する有限窓と、完成message全体のbyte上限。</summary>

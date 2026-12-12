@@ -8,6 +8,7 @@ using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
+using Duck.Testing.Diagnostics;
 using Duck.Testing.RefereeDriver;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -1604,7 +1605,12 @@ internal sealed class ComposeRefereeObservation(
         while (true)
         {
             var udp = await referee.WaitForChangeAsync(null, cancellationToken);
-            var udpReceivedAtTimestamp = Clock.GetTimestamp();
+            var udpReceivedAtTimestamp = udp.ReceivedAtTimestamp ?? Clock.GetTimestamp();
+            if (!IsFreshUdp(udpReceivedAtTimestamp))
+            {
+                await Task.Delay(100, cancellationToken);
+                continue;
+            }
             GameControllerLifecycleApiState? lifecycle = null;
             GameControllerMatchSnapshot? state;
             long matchedAtTimestamp;
@@ -1616,15 +1622,20 @@ internal sealed class ComposeRefereeObservation(
                 var initialPacketTimestamp = udp.PacketTimestamp;
                 _ = await api.ReadLifecycleStateAsync(cancellationToken);
                 udp = await referee.WaitForChangeAsync(null, cancellationToken);
-                udpReceivedAtTimestamp = Clock.GetTimestamp();
+                udpReceivedAtTimestamp = udp.ReceivedAtTimestamp ?? Clock.GetTimestamp();
                 if (initialPacketTimestamp is not { } initialTimestamp ||
-                    udp.PacketTimestamp is not { } nextTimestamp || nextTimestamp <= initialTimestamp)
+                    udp.PacketTimestamp is not { } nextTimestamp || nextTimestamp <= initialTimestamp ||
+                    !IsFreshUdp(udpReceivedAtTimestamp))
                 {
                     await Task.Delay(100, cancellationToken);
                     continue;
                 }
                 lifecycle = await api.ReadLifecycleStateAsync(cancellationToken);
-                if (lifecycle is null || lifecycle.ParsedAtTimestamp < udpReceivedAtTimestamp)
+                if (lifecycle is null ||
+                    lifecycle.MatchStateParsedAtTimestamp < udpReceivedAtTimestamp ||
+                    lifecycle.ContinuationParsedAtTimestamp < udpReceivedAtTimestamp ||
+                    !IsFreshApi(lifecycle.MatchStateParsedAtTimestamp) ||
+                    !IsFreshApi(lifecycle.ContinuationParsedAtTimestamp))
                 {
                     await Task.Delay(100, cancellationToken);
                     continue;
@@ -1643,7 +1654,7 @@ internal sealed class ComposeRefereeObservation(
                 }
                 state = read.Snapshot;
                 (matchedAtTimestamp, matchedAtUtc) = (read.ParsedAtTimestamp, read.ParsedAtUtc);
-                if (matchedAtTimestamp < udpReceivedAtTimestamp)
+                if (matchedAtTimestamp < udpReceivedAtTimestamp || !IsFreshApi(matchedAtTimestamp))
                 {
                     await Task.Delay(100, cancellationToken);
                     continue;
@@ -1686,11 +1697,26 @@ internal sealed class ComposeRefereeObservation(
                     MatchedAtTimestamp = matchedAtTimestamp,
                     UdpReceivedAtTimestamp = udpReceivedAtTimestamp,
                     ApiParsedAtTimestamp = lifecycle?.ParsedAtTimestamp ?? matchedAtTimestamp,
+                    ApiMatchStateParsedAtTimestamp = lifecycle?.MatchStateParsedAtTimestamp ?? matchedAtTimestamp,
+                    ApiContinuationParsedAtTimestamp = lifecycle?.ContinuationParsedAtTimestamp,
+                    ObservationClock = Clock,
                 };
             }
 
             await Task.Delay(100, cancellationToken);
         }
+    }
+
+    private bool IsFreshUdp(long timestamp)
+    {
+        var age = Clock.GetElapsedTime(timestamp, Clock.GetTimestamp());
+        return age >= TimeSpan.Zero && age <= ServiceReceiveDiagnostics.FreshnessWindow;
+    }
+
+    private bool IsFreshApi(long timestamp)
+    {
+        var age = Clock.GetElapsedTime(timestamp, Clock.GetTimestamp());
+        return age >= TimeSpan.Zero && age <= ServiceReceiveDiagnostics.FreshnessWindow;
     }
 
     private static bool IsReadyManualEndGame(GameControllerContinuationState? continuation) =>

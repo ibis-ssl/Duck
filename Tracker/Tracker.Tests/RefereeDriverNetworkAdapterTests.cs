@@ -162,26 +162,37 @@ public sealed class RefereeDriverNetworkAdapterTests
             Encoding.UTF8.GetString(socket.SentBytes));
     }
 
-    [Fact]
-    public async Task SendJsonRechecksAfterInitialOutputAndSkipsSendWhenObservationChanged()
+    [Theory]
+    [InlineData(GameControllerContinueAction.EndGame, true)]
+    [InlineData(GameControllerContinueAction.EndGame, false)]
+    [InlineData(GameControllerContinueAction.ForceStart, true)]
+    [InlineData(GameControllerContinueAction.ForceStart, false)]
+    public async Task GuardedControlClientValidatesAfterInitialOutputAndSendsOnlyWhenApproved(
+        GameControllerContinueAction action, bool allow)
     {
         var socket = new RecordingWebSocket("initial output");
         var validatedAfterInitialOutput = false;
-
-        var sent = await GameControllerWebSocketTransportOperations.SendJsonAsync(
-            (_, _) => Task.FromResult<WebSocket>(socket),
+        var client = new GameControllerWebSocketControlClient(
             new Uri("ws://localhost/api/control"),
-            "{\"continue_action\":{\"type\":\"END_GAME\",\"for_team\":\"UNKNOWN\"}}",
+            (_, _) => Task.FromResult<WebSocket>(socket),
+            (_, _) => { });
+
+        var sent = await client.SendContinueActionAsync(
+            action,
             _ =>
             {
                 validatedAfterInitialOutput = socket.ReceiveCount == 1;
-                return Task.FromResult(false);
+                return Task.FromResult(allow);
             },
             CancellationToken.None);
 
-        Assert.False(sent);
+        Assert.Equal(allow, sent);
         Assert.True(validatedAfterInitialOutput);
-        Assert.Empty(socket.SentBytes);
+        if (allow)
+            Assert.NotEmpty(socket.SentBytes);
+        else
+            Assert.Empty(socket.SentBytes);
+        Assert.Equal(allow ? 1 : 0, socket.SendCalls);
         Assert.Equal(1, socket.CloseOutputCount);
     }
 

@@ -589,6 +589,55 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Fact]
+    public async Task ComposeObservationRejectsIncreasingButExpiredUdpReceiveEvidence()
+    {
+        var calls = new List<string>();
+        var time = new ManualDeadlineClock();
+        time.Advance(TimeSpan.FromSeconds(6));
+        var first = NormalSecondHalfStop(100, 10, 8, 500_000) with { ReceivedAtTimestamp = 0 };
+        var second = NormalSecondHalfStop(101, 10, 8, 400_000) with { ReceivedAtTimestamp = 0 };
+        var referee = new QueueRefereeCommandSource(calls, first, second);
+        var client = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"),
+            (_, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                calls.Add("api");
+                return Task.FromResult<WebSocket>(new LifecycleWebSocket(
+                    LifecycleApiJson("NORMAL_SECOND_HALF", "1s", 10, 8)));
+            }, timeProvider: time);
+        var source = new ComposeRefereeObservation(referee, client, "ibis-yellow", timeProvider: time);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => source.WaitForNextAsync(0, timeout.Token));
+
+        Assert.Equal(["udp:100", "udp:101"], calls);
+    }
+
+    [Fact]
+    public async Task LifecycleReadRetainsSeparateFrameTimestampsForMatchAndContinuation()
+    {
+        var time = new ManualDeadlineClock();
+        const string continuationFrame = """{"gcState":{"continueActions":[{"type":"END_GAME","forTeam":"UNKNOWN","state":"READY_MANUAL","continuationIssues":[]}]}}""";
+        const string matchFrame = """{"matchState":{"command":{"type":"STOP","forTeam":"UNKNOWN"},"gameState":{"type":"STOP"},"stage":"NORMAL_SECOND_HALF","stageTimeLeft":"1s","teamState":{"BLUE":{"goals":10},"YELLOW":{"goals":8}}}}""";
+        var client = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"),
+            (_, token) => Task.FromResult<WebSocket>(new LifecycleFramesWebSocket(
+                [continuationFrame, matchFrame], frame =>
+                {
+                    if (frame == 1)
+                        time.Advance(TimeSpan.FromSeconds(2));
+                })),
+            new GameControllerStateReadOptions { Timeout = TimeSpan.FromSeconds(3) }, time);
+
+        var state = await client.ReadLifecycleStateAsync(CancellationToken.None);
+
+        Assert.NotNull(state);
+        Assert.Equal(0, state.ContinuationParsedAtTimestamp);
+        Assert.Equal(TimeSpan.FromSeconds(2).Ticks, state.MatchStateParsedAtTimestamp);
+        Assert.True(state.ContinuationParsedAtTimestamp < state.MatchStateParsedAtTimestamp);
+    }
+
+    [Fact]
     public async Task ComposeObservationDiscardsPreWaitApiCandidateWhenPostUdpApiReadTimesOut()
     {
         var calls = new List<string>();
@@ -988,6 +1037,42 @@ public sealed class WindowsDevelopmentMatchTests
                 return Task.FromResult(new WebSocketReceiveResult(0, WebSocketMessageType.Close, true));
             sent = true;
             payload.AsSpan().CopyTo(buffer.AsSpan());
+            return Task.FromResult(new WebSocketReceiveResult(payload.Length, WebSocketMessageType.Text, true));
+        }
+
+        public override Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType messageType,
+            bool endOfMessage, CancellationToken cancellationToken) =>
+            Task.FromException(new InvalidOperationException("Observation fixture must remain read-only."));
+
+        public override void Abort() { }
+        public override Task CloseAsync(WebSocketCloseStatus closeStatus, string? statusDescription,
+            CancellationToken cancellationToken) => Task.CompletedTask;
+        public override Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription,
+            CancellationToken cancellationToken) => Task.CompletedTask;
+        public override void Dispose() => disposed = true;
+    }
+
+    private sealed class LifecycleFramesWebSocket(IReadOnlyList<string> frames, Action<int>? afterFrame = null) : WebSocket
+    {
+        private readonly byte[][] payloads = frames.Select(Encoding.UTF8.GetBytes).ToArray();
+        private int nextFrame;
+        private bool disposed;
+
+        public override WebSocketCloseStatus? CloseStatus => null;
+        public override string? CloseStatusDescription => null;
+        public override WebSocketState State => disposed ? WebSocketState.Closed : WebSocketState.Open;
+        public override string? SubProtocol => null;
+
+        public override Task<WebSocketReceiveResult> ReceiveAsync(
+            ArraySegment<byte> buffer, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (nextFrame >= payloads.Length)
+                return Task.FromResult(new WebSocketReceiveResult(0, WebSocketMessageType.Close, true));
+            var frame = nextFrame++;
+            var payload = payloads[frame];
+            payload.AsSpan().CopyTo(buffer.AsSpan());
+            afterFrame?.Invoke(frame);
             return Task.FromResult(new WebSocketReceiveResult(payload.Length, WebSocketMessageType.Text, true));
         }
 
@@ -1875,6 +1960,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.True(sample.HasYellowScore);
         Assert.Equal(10u, sample.BlueScore);
         Assert.Equal(0u, sample.YellowScore);
+        Assert.NotNull(sample.ReceivedAtTimestamp);
     }
 
     [Fact]
@@ -2053,7 +2139,7 @@ public sealed class WindowsDevelopmentMatchTests
         var packets = new Queue<Referee>([baseline, active]);
         var receiver = new ComposeMatchUdp((_, _) =>
             Task.FromResult(Convert.ToBase64String(packets.Dequeue().ToByteArray())));
-        using var udp = new UdpRefereeCommandSource(receiver);
+        using var udp = new UdpRefereeCommandSource(receiver, timeProvider: clock);
         var source = new Duck.Testing.AppHost.RecordingRefereeCommandSource(udp, diagnostics);
         var output = JsonSerializer.Serialize(new
         {

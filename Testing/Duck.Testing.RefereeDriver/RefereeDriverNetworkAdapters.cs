@@ -19,21 +19,28 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
     private readonly IRefereePacketReceiver receiver;
     private readonly IDisposable? ownedReceiver;
     private readonly bool observeOfficialPlacement;
+    private readonly TimeProvider clock;
 
     public UdpRefereeCommandSource(
         string multicastAddress = DefaultMulticastAddress,
         int port = DefaultPort,
-        IPAddress? interfaceAddress = null)
+        IPAddress? interfaceAddress = null,
+        TimeProvider? timeProvider = null)
     {
         var udpReceiver = new UdpMulticastPacketReceiver(multicastAddress, port, interfaceAddress);
         receiver = udpReceiver;
         ownedReceiver = udpReceiver;
+        clock = timeProvider ?? TimeProvider.System;
     }
 
-    public UdpRefereeCommandSource(IRefereePacketReceiver receiver, bool observeOfficialPlacement = false)
+    public UdpRefereeCommandSource(
+        IRefereePacketReceiver receiver,
+        bool observeOfficialPlacement = false,
+        TimeProvider? timeProvider = null)
     {
         this.receiver = receiver ?? throw new ArgumentNullException(nameof(receiver));
         this.observeOfficialPlacement = observeOfficialPlacement;
+        clock = timeProvider ?? TimeProvider.System;
     }
 
     public async ValueTask<RefereeCommandSnapshot> WaitForChangeAsync(
@@ -43,6 +50,7 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
         while (true)
         {
             var packet = await receiver.ReceiveAsync(cancellationToken);
+            var receivedAtTimestamp = clock.GetTimestamp();
             var referee = Referee.Parser.ParseFrom(packet.ToArray());
             if (previousCommandCounter is null ||
                 referee.CommandCounter > previousCommandCounter ||
@@ -70,6 +78,7 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
                     HasYellowScore: referee.Yellow?.HasScore == true)
                 {
                     OfficialPlacementEventId = observeOfficialPlacement ? GetOfficialPlacementEventId(referee) : null,
+                    ReceivedAtTimestamp = receivedAtTimestamp,
                 };
             }
         }
@@ -594,7 +603,7 @@ public sealed class GameControllerWebSocketControlClient : IGameControllerContro
             Func<CancellationToken, Task<bool>> validateAfterInitialOutput,
             CancellationToken cancellationToken) =>
             GameControllerWebSocketTransportOperations.SendJsonAsync(
-                ConnectAsync, endpoint, json, validateAfterInitialOutput, cancellationToken);
+                connect, endpoint, json, validateAfterInitialOutput, cancellationToken);
 
         public Task<bool?> ReadAutoContinueAsync(Uri endpoint, CancellationToken cancellationToken) =>
             GameControllerWebSocketTransportOperations.ReadAutoContinueAsync(connect, endpoint, cancellationToken);

@@ -1,3 +1,5 @@
+using Duck.Testing.Diagnostics;
+
 namespace Duck.Testing.RefereeDriver;
 
 public sealed record RefereeCommandSnapshot(
@@ -22,6 +24,7 @@ public sealed record RefereeCommandSnapshot(
     bool HasYellowScore = false)
 {
     internal string? OfficialPlacementEventId { get; init; }
+    internal long? ReceivedAtTimestamp { get; init; }
 }
 
 /// <summary>Send-time state needed to correlate one ball-only simulator placement with the SSL recording.</summary>
@@ -79,6 +82,9 @@ public sealed record RefereeLifecycleObservation(
     internal long? MatchedAtTimestamp { get; init; }
     internal long? UdpReceivedAtTimestamp { get; init; }
     internal long? ApiParsedAtTimestamp { get; init; }
+    internal long? ApiMatchStateParsedAtTimestamp { get; init; }
+    internal long? ApiContinuationParsedAtTimestamp { get; init; }
+    internal TimeProvider? ObservationClock { get; init; }
 }
 
 /// <summary>Bounded diagnostics for one STOP/NEXT FORCE_START decision and its observed result.</summary>
@@ -188,18 +194,16 @@ public interface IGameControllerControlClient
         GameControllerContinueAction action,
         CancellationToken cancellationToken);
 
-    async Task<bool> SendContinueActionAsync(
+    Task<bool> SendContinueActionAsync(
         GameControllerContinueAction action,
         Func<CancellationToken, Task<bool>> validateAfterInitialOutput,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(validateAfterInitialOutput);
         cancellationToken.ThrowIfCancellationRequested();
-        if (!await validateAfterInitialOutput(cancellationToken).ConfigureAwait(false))
-            return false;
-        cancellationToken.ThrowIfCancellationRequested();
-        await SendContinueActionAsync(action, cancellationToken).ConfigureAwait(false);
-        return true;
+        // A legacy client cannot place this validation between its initial server output and
+        // the actual send. Fail closed; implementations with a real send boundary override this.
+        return Task.FromResult(false);
     }
 }
 
@@ -715,6 +719,8 @@ public sealed class RefereeDriverFixture
 
             if (onObservation is not null)
                 await onObservation(observation, maximumDurationCancellation.Token).ConfigureAwait(false);
+            if (absoluteDeadline?.Remaining <= TimeSpan.Zero)
+                return new(RefereeMatchTerminationKind.MaximumTimeReached, lastSnapshot);
             if (observation.Udp.Stage == Referee.Types.Stage.PostGame &&
                 !IsConfirmedPostGame(lastSnapshot, observation,
                     allowMissingScores: pendingEndGameCause == RefereeMatchTerminationCause.ClockExpiry &&
@@ -855,6 +861,13 @@ public sealed class RefereeDriverFixture
                 EnsureNonRegressingSnapshot(observation.Udp, latest.Udp);
                 if (onObservation is not null)
                     await onObservation(latest, maximumDurationCancellation.Token).ConfigureAwait(false);
+                if (absoluteDeadline?.Remaining <= TimeSpan.Zero)
+                    return new(RefereeMatchTerminationKind.MaximumTimeReached, lastSnapshot);
+                if (!IsFreshLifecycleEvidence(latest))
+                {
+                    lastSnapshot = latest.Udp;
+                    continue;
+                }
 
                 if (latest.Udp.Stage == Referee.Types.Stage.PostGame)
                 {
@@ -966,6 +979,11 @@ public sealed class RefereeDriverFixture
                     await onObservation(latest, token).ConfigureAwait(false);
                 if (absoluteDeadline?.Remaining <= TimeSpan.Zero)
                     return false;
+                if (!IsFreshLifecycleEvidence(latest))
+                {
+                    lastSnapshot = latest.Udp;
+                    return false;
+                }
                 if (latest.Udp.Stage == Referee.Types.Stage.PostGame)
                 {
                     if (!IsConfirmedPostGame(observation.Udp, latest, allowMissingScores: false))
@@ -1104,6 +1122,39 @@ public sealed class RefereeDriverFixture
 
         return GameControllerStateMapping.MatchesUdpCommand(
             new(apiCommand, apiPhase), observation.Udp.Command);
+    }
+
+    /// <summary>Check UDP receipt and each API part independently against the existing 5s freshness window.</summary>
+    private static bool IsFreshLifecycleEvidence(RefereeLifecycleObservation observation)
+    {
+        var hasTimestamps = observation.UdpReceivedAtTimestamp.HasValue ||
+            observation.ApiMatchStateParsedAtTimestamp.HasValue ||
+            observation.ApiContinuationParsedAtTimestamp.HasValue ||
+            observation.ApiParsedAtTimestamp.HasValue;
+        if (!hasTimestamps)
+            return observation.ObservationClock is null;
+        if (observation.ObservationClock is not { } clock ||
+            observation.UdpReceivedAtTimestamp is not { } udpAt ||
+            observation.ApiMatchStateParsedAtTimestamp is not { } matchAt ||
+            (observation.ApiContinuation is not null &&
+                observation.ApiContinuationParsedAtTimestamp is not { }))
+            return false;
+
+        var now = clock.GetTimestamp();
+        return IsFreshUdp(udpAt) && IsFreshApi(matchAt) &&
+            (observation.ApiContinuation is null || IsFreshApi(observation.ApiContinuationParsedAtTimestamp!.Value));
+
+        bool IsFreshUdp(long timestamp)
+        {
+            var age = clock.GetElapsedTime(timestamp, now);
+            return age >= TimeSpan.Zero && age <= ServiceReceiveDiagnostics.FreshnessWindow;
+        }
+
+        bool IsFreshApi(long timestamp)
+        {
+            var age = clock.GetElapsedTime(timestamp, now);
+            return age >= TimeSpan.Zero && age <= ServiceReceiveDiagnostics.FreshnessWindow;
+        }
     }
 
     private static bool IsConfirmedPostGame(

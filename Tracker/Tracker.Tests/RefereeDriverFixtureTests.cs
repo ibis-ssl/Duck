@@ -1,4 +1,5 @@
 using Duck.Testing.AppHost;
+using Duck.Testing.Diagnostics;
 using Duck.Testing.RefereeDriver;
 
 namespace Tracker.Tests;
@@ -518,6 +519,70 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal(expected ? Referee.Types.Stage.PostGame : initial.Stage, result.LastSnapshot.Stage);
     }
 
+    [Fact]
+    public async Task PostGameObservedBeforeDeadlineExpiresDuringCallbackReturnsMaximumTimeReached()
+    {
+        var initial = new RefereeCommandSnapshot(
+            Referee.Types.Command.NormalStart, 10, Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 100);
+        var postGame = Observation(1, Referee.Types.Command.Stop, 11, Referee.Types.Stage.PostGame, 101,
+            "Stop", "Stop", "POST_GAME", null) with { ApiStage = "NORMAL_FIRST_HALF" };
+        var time = new MatchDeadlineClock { Timestamp = 0 };
+        var deadline = new RefereeMatchDeadline(time, 0, TimeSpan.FromSeconds(1));
+        var observations = new ExhaustingLifecycleObservationSource(postGame);
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), new LifecycleControlClient(), observations);
+
+        var result = await fixture.ContinueMatchUntilPostGameAsync(
+            initial, TimeSpan.FromSeconds(1), CancellationToken.None,
+            (_, _) =>
+            {
+                time.Timestamp = 1000;
+                return Task.CompletedTask;
+            }, null, deadline);
+
+        Assert.Equal(RefereeMatchTerminationKind.MaximumTimeReached, result.Kind);
+        Assert.Equal(initial.Stage, result.LastSnapshot.Stage);
+    }
+
+    [Fact]
+    public async Task EndGamePreSendPostGameExpiresDuringCallbackReturnsMaximumTimeReached()
+    {
+        var initial = ScoreMatchInitial();
+        var scoreEvidence = ScoreDifferenceObservation(10, 8, 101, requestSequence: 1);
+        var postGame = Observation(2, Referee.Types.Command.Stop, 12, Referee.Types.Stage.PostGame, 102,
+            "Stop", "Stop", "POST_GAME", null) with
+        {
+            Udp = Observation(2, Referee.Types.Command.Stop, 12, Referee.Types.Stage.PostGame, 102,
+                "Stop", "Stop", "POST_GAME", null).Udp with
+            {
+                YellowTeamName = scoreEvidence.Udp.YellowTeamName,
+            },
+        };
+        var time = new MatchDeadlineClock();
+        var deadline = new RefereeMatchDeadline(time, 0, TimeSpan.FromSeconds(1));
+        var observations = new SequenceLifecycleObservationSource(scoreEvidence, postGame);
+        var control = new LifecycleControlClient(
+            ContinueState("Stop", "Stop", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(20), "END_GAME", 10, 8));
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control, observations);
+        var postGameNotifications = 0;
+
+        var result = await fixture.ContinueMatchUntilPostGameAsync(
+            initial, TimeSpan.FromSeconds(2), CancellationToken.None,
+            (sample, _) =>
+            {
+                if (sample.Udp.Stage == Referee.Types.Stage.PostGame)
+                {
+                    postGameNotifications++;
+                    time.Timestamp = 1000;
+                }
+                return Task.CompletedTask;
+            }, null, deadline);
+
+        Assert.Equal(RefereeMatchTerminationKind.MaximumTimeReached, result.Kind);
+        Assert.Equal(Referee.Types.Stage.NormalSecondHalf, result.LastSnapshot.Stage);
+        Assert.Equal(1, postGameNotifications);
+        Assert.Empty(control.Actions);
+    }
+
     private sealed class MatchDeadlineClock : TimeProvider
     {
         internal long Timestamp { get; set; }
@@ -640,9 +705,9 @@ public sealed class RefereeDriverFixtureTests
             return Task.FromResult(true);
         }, CancellationToken.None);
 
-        Assert.True(validated);
-        Assert.True(sent);
-        Assert.Equal([action], control.Actions);
+        Assert.False(validated);
+        Assert.False(sent);
+        Assert.Empty(control.Actions);
     }
 
     [Theory]
@@ -660,9 +725,68 @@ public sealed class RefereeDriverFixtureTests
             return Task.FromResult(false);
         }, CancellationToken.None);
 
-        Assert.True(validated);
+        Assert.False(validated);
         Assert.False(sent);
         Assert.Empty(control.Actions);
+    }
+
+    [Theory]
+    [InlineData(GameControllerContinueAction.EndGame, "udp")]
+    [InlineData(GameControllerContinueAction.EndGame, "matchState")]
+    [InlineData(GameControllerContinueAction.EndGame, "continuation")]
+    [InlineData(GameControllerContinueAction.ForceStart, "udp")]
+    [InlineData(GameControllerContinueAction.ForceStart, "matchState")]
+    [InlineData(GameControllerContinueAction.ForceStart, "continuation")]
+    public async Task ContinueMatchRejectsIndividuallyStaleEvidenceImmediatelyBeforeSend(
+        GameControllerContinueAction action, string staleEvidence)
+    {
+        var clock = new MatchDeadlineClock();
+        const long fresh = 0;
+        const long stale = -5001;
+        var udp = staleEvidence == "udp" ? stale : fresh;
+        var match = staleEvidence == "matchState" ? stale : fresh;
+        var continuationAt = staleEvidence == "continuation" ? stale : fresh;
+        RefereeCommandSnapshot initial;
+        IRefereeLifecycleObservationSource observations;
+        GameControllerContinuationState continuation;
+        if (action == GameControllerContinueAction.EndGame)
+        {
+            initial = ScoreMatchInitial();
+            var first = WithEvidenceTimes(ScoreDifferenceObservation(10, 8, 101, requestSequence: 1), clock,
+                fresh, fresh, fresh);
+            var beforeSend = WithEvidenceTimes(ScoreDifferenceObservation(10, 8, 102, requestSequence: 2), clock,
+                fresh, fresh, fresh);
+            var boundary = WithEvidenceTimes(ScoreDifferenceObservation(10, 8, 103, requestSequence: 3), clock,
+                udp, match, continuationAt);
+            var postGame = Observation(4, Referee.Types.Command.Stop, 14, Referee.Types.Stage.PostGame, 104,
+                "Stop", "Stop", "POST_GAME", null);
+            observations = new SequenceLifecycleObservationSource(first, beforeSend, boundary, postGame);
+            continuation = ContinueState("Stop", "Stop", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(20),
+                "END_GAME", 10, 8);
+        }
+        else
+        {
+            initial = new(Referee.Types.Command.Stop, 50, Stage: Referee.Types.Stage.NormalSecondHalf, PacketTimestamp: 500);
+            var first = WithEvidenceTimes(ReadyForceStartGuardObservation(1, 51, 501, Referee.Types.Stage.NormalSecondHalf),
+                clock, fresh, fresh, fresh);
+            var boundary = WithEvidenceTimes(ReadyForceStartGuardObservation(2, 51, 502, Referee.Types.Stage.NormalSecondHalf),
+                clock, udp, match, continuationAt);
+            var postGame = Observation(3, Referee.Types.Command.Stop, 52, Referee.Types.Stage.PostGame, 503,
+                "Stop", "Stop", "POST_GAME", null);
+            observations = new SequenceLifecycleObservationSource(first, boundary, postGame);
+            continuation = new("Stop", "Stop", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(17),
+                [new("FORCE_START", "UNKNOWN", "READY_MANUAL", HasContinuationIssues: false)],
+                "FORCE_START", "UNKNOWN");
+        }
+        var control = new GuardedLifecycleControlClient(continuation);
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control, observations);
+
+        var result = await fixture.ContinueMatchUntilPostGameAsync(initial, TimeSpan.FromSeconds(10),
+            CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.Empty(control.Actions);
+        Assert.True(control.ValidatedAfterInitialOutput);
     }
 
     [Fact]
@@ -734,6 +858,58 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal(RefereeMatchTerminationKind.MaximumTimeReached, result.Kind);
         Assert.Empty(control.Actions);
         Assert.True(control.ValidatedAfterInitialOutput);
+    }
+
+    [Theory]
+    [InlineData(GameControllerContinueAction.EndGame)]
+    [InlineData(GameControllerContinueAction.ForceStart)]
+    public async Task ContinueMatchDoesNotSendWhenSocketCallbackExpiresLifecycleEvidence(
+        GameControllerContinueAction action)
+    {
+        var clock = new MatchDeadlineClock();
+        RefereeLifecycleObservation Evidence(RefereeLifecycleObservation sample) =>
+            WithEvidenceTimes(sample, clock, 0, 0, 0);
+        RefereeCommandSnapshot initial;
+        IRefereeLifecycleObservationSource observations;
+        GameControllerContinuationState continuation;
+        var callbackSequence = action == GameControllerContinueAction.EndGame ? 3 : 2;
+        if (action == GameControllerContinueAction.EndGame)
+        {
+            initial = ScoreMatchInitial();
+            observations = new SequenceLifecycleObservationSource(
+                Evidence(ScoreDifferenceObservation(10, 8, 101, requestSequence: 1)),
+                Evidence(ScoreDifferenceObservation(10, 8, 102, requestSequence: 2)),
+                Evidence(ScoreDifferenceObservation(10, 8, 103, requestSequence: 3)),
+                Observation(4, Referee.Types.Command.Stop, 14, Referee.Types.Stage.PostGame, 104,
+                    "Stop", "Stop", "POST_GAME", null));
+            continuation = ContinueState("Stop", "Stop", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(20),
+                "END_GAME", 10, 8);
+        }
+        else
+        {
+            initial = new(Referee.Types.Command.Stop, 50, Stage: Referee.Types.Stage.NormalSecondHalf, PacketTimestamp: 500);
+            observations = new SequenceLifecycleObservationSource(
+                Evidence(ReadyForceStartGuardObservation(1, 51, 501, Referee.Types.Stage.NormalSecondHalf)),
+                Evidence(ReadyForceStartGuardObservation(2, 51, 502, Referee.Types.Stage.NormalSecondHalf)),
+                Observation(3, Referee.Types.Command.Stop, 52, Referee.Types.Stage.PostGame, 503,
+                    "Stop", "Stop", "POST_GAME", null));
+            continuation = new("Stop", "Stop", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(17),
+                [new("FORCE_START", "UNKNOWN", "READY_MANUAL", HasContinuationIssues: false)],
+                "FORCE_START", "UNKNOWN");
+        }
+        var control = new GuardedLifecycleControlClient(continuation);
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control, observations);
+
+        var result = await fixture.ContinueMatchUntilPostGameAsync(initial, TimeSpan.FromSeconds(10),
+            CancellationToken.None, (sample, _) =>
+            {
+                if (sample.RequestSequence == callbackSequence)
+                    clock.Timestamp = 5001;
+                return Task.CompletedTask;
+            });
+
+        Assert.True(result.IsSuccess);
+        Assert.Empty(control.Actions);
     }
 
     [Fact]
@@ -2104,6 +2280,20 @@ public sealed class RefereeDriverFixtureTests
                     BlueScore: blueScore, YellowScore: yellowScore)
                 : null));
 
+    private static RefereeLifecycleObservation WithEvidenceTimes(
+        RefereeLifecycleObservation observation,
+        TimeProvider clock,
+        long udpReceivedAt,
+        long matchStateParsedAt,
+        long continuationParsedAt) => observation with
+        {
+            UdpReceivedAtTimestamp = udpReceivedAt,
+            ApiParsedAtTimestamp = Math.Max(matchStateParsedAt, continuationParsedAt),
+            ApiMatchStateParsedAtTimestamp = matchStateParsedAt,
+            ApiContinuationParsedAtTimestamp = continuationParsedAt,
+            ObservationClock = clock,
+        };
+
     private static GameControllerMatchSnapshot ForceStartApiSnapshot(
         string? nextCommand = "FORCE_START",
         string? nextCommandForTeam = "UNKNOWN",
@@ -2244,6 +2434,18 @@ public sealed class RefereeDriverFixtureTests
             if (SendException is { } exception)
                 return Task.FromException(exception);
             return Task.CompletedTask;
+        }
+
+        public async Task<bool> SendContinueActionAsync(
+            GameControllerContinueAction action,
+            Func<CancellationToken, Task<bool>> validateAfterInitialOutput,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!await validateAfterInitialOutput(cancellationToken).ConfigureAwait(false))
+                return false;
+            await SendContinueActionAsync(action, cancellationToken).ConfigureAwait(false);
+            return true;
         }
     }
 
