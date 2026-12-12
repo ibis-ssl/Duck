@@ -2048,6 +2048,24 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Fact]
+    public void OnlyGoalDispatchJoinsVerifiedSimulatorPidNamespace()
+    {
+        var target = new WindowsDevelopmentMatch.GoalCenterTarget("owner-id", "simulator-id", "sha256:transfer", "pid:[123]");
+        var guard = new GoalCenterDispatch(100, "gc", "Blue", "Yellow", 0, 1,
+            Referee.Types.Stage.NormalFirstHalf, 2, 90, Referee.Types.Command.PrepareKickoffBlue);
+        var args = target.CreateArguments(guard, [1, 2, 3]);
+
+        Assert.Equal(new[]
+        {
+            "run", "--rm", "--interactive", "--pull=never",
+            "--network", "container:owner-id", "--pid", "container:simulator-id",
+            "--env", "DUCK_GOAL_SIMULATOR_PID_NAMESPACE=pid:[123]", "sha256:transfer",
+            GoalCenterDispatch.Option,
+        }, args[..12]);
+        Assert.DoesNotContain("--pid", WindowsDevelopmentMatch.CreateOfficialPlacementCommand("transfer-id", [1, 2, 3]));
+    }
+
+    [Fact]
     public void OfficialPlacementUsesItsSeparateEvidenceArgument()
     {
         byte[] packet = [9, 8, 7];

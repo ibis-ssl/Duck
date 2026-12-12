@@ -1090,7 +1090,6 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
 
     var goalCenterEnabled = standardWindowsMatch &&
         builder.Configuration.GetValue("Testing:WindowsMatch:GoalCenterPlacement", true);
-    stack.BindGoalTransferToSimulator = goalCenterEnabled;
     const string endpointName = "tracker-transport";
     var captureDirectory = windowsMatchDirectory is null ? null : Path.Combine(windowsMatchDirectory, "recording");
     var recordingSetup = captureDirectory is null

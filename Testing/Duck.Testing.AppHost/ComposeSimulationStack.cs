@@ -134,8 +134,6 @@ internal sealed class ComposeSimulationStack(
     string? windowsMatchEngineId = null)
 {
     /// <summary>ネットワーク名前空間を所有する CM4 シミュレーターの Compose サービス名です。</summary>
-    internal bool BindGoalTransferToSimulator { get; set; }
-
     public const string OwnerServiceName = "cm4-sim";
     private readonly List<ComposeServiceDefinition> services = [];
     private readonly List<ComposePortBinding> portBindings = [];
@@ -416,13 +414,10 @@ internal sealed class ComposeSimulationStack(
             {
                 yaml.AppendLine("    network_mode: \"host\"");
             }
-            var bindGoalTransfer = BindGoalTransferToSimulator && service.ServiceName == "development-udp-transfer";
-            if (bindGoalTransfer)
-                yaml.AppendLine("    pid: \"service:simulator\"");
-            if (service.DependsOn.Count > 0 || bindGoalTransfer)
+            if (service.DependsOn.Count > 0)
             {
                 yaml.AppendLine("    depends_on:");
-                foreach (var dependency in bindGoalTransfer ? service.DependsOn.Append("simulator").Distinct() : service.DependsOn)
+                foreach (var dependency in service.DependsOn)
                 {
                     yaml.Append("      - ").Append(Quote(dependency)).Append('\n');
                 }

@@ -68,6 +68,11 @@ var eth0Address = eth0.GetIPProperties().UnicastAddresses
     .First(address => address.AddressFamily == AddressFamily.InterNetwork);
 if (guardedGoalSend)
 {
+    var expectedPidNamespace = Environment.GetEnvironmentVariable("DUCK_GOAL_SIMULATOR_PID_NAMESPACE");
+    if (string.IsNullOrEmpty(expectedPidNamespace) ||
+        new FileInfo("/proc/self/ns/pid").LinkTarget != expectedPidNamespace)
+        return 3;
+
     var request = System.Text.Json.JsonSerializer.Deserialize<GoalCenterDispatch>(Convert.FromBase64String(args[1]))
         ?? throw new InvalidOperationException("Missing goal-center referee check.");
     var datagram = Convert.FromBase64String(args[2]);

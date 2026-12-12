@@ -258,7 +258,7 @@ internal sealed class WindowsDevelopmentMatch(
                     double OwnershipMs() => TimeProvider.System.GetElapsedTime(ownershipStarted).TotalMilliseconds;
                     try
                     {
-                        var (transfer, deadline) = await VerifyGoalOwnershipAsync(
+                        var (target, deadline) = await VerifyGoalOwnershipAsync(
                             ct => VerifyGoalTargetAsync(imageEvidence, ct), TimeProvider.System, matchDeadline, token);
                         using var refresh = CancellationTokenSource.CreateLinkedTokenSource(token);
                         refresh.CancelAfter(deadline.Remaining > TimeSpan.Zero ? deadline.Remaining : TimeSpan.Zero);
@@ -284,10 +284,7 @@ internal sealed class WindowsDevelopmentMatch(
                                 udpStop.BlueScore, udpStop.YellowScore, udpStop.Stage!.Value, udpStop.CommandCounter,
                                 udpStop.CommandTimestamp, udpStop.NextCommand!.Value);
                             var result = await runner.RunAsync(stack.DockerExecutable,
-                                ["--context", stack.DockerContextName!, "exec", "-i", transfer, "dotnet",
-                                    "/app/Duck.Testing.DevelopmentUdpTransfer.dll", GoalCenterDispatch.Option,
-                                    Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(guard)),
-                                    Convert.ToBase64String(datagram)],
+                                ["--context", stack.DockerContextName!, .. target.CreateArguments(guard, datagram)],
                                 refresh.Token, () => EnsurePlacementDispatchWindow(deadline, refresh.Token, matchDeadline),
                                 started: null, (output, input, ct) => PermitGoalCenterAsync(output, input, deadline,
                                     matchDeadline, ct, () =>
@@ -755,8 +752,8 @@ internal sealed class WindowsDevelopmentMatch(
         { return null; }
     }
 
-    internal static async Task<(string Transfer, RefereeMatchDeadline Recheck)> VerifyGoalOwnershipAsync(
-        Func<CancellationToken, Task<string>> verify, TimeProvider clock, RefereeMatchDeadline? matchDeadline,
+    internal static async Task<(T Transfer, RefereeMatchDeadline Recheck)> VerifyGoalOwnershipAsync<T>(
+        Func<CancellationToken, Task<T>> verify, TimeProvider clock, RefereeMatchDeadline? matchDeadline,
         CancellationToken token)
     {
         var ownership = new RefereeMatchDeadline(clock, clock.GetTimestamp(), TimeSpan.FromSeconds(3));
@@ -776,19 +773,29 @@ internal sealed class WindowsDevelopmentMatch(
             throw new TimeoutException("The goal placement dispatch deadline expired before Docker dispatch.");
     }
 
-    private async Task<string> VerifyGoalTargetAsync(IReadOnlyList<WindowsMatchRunningImageEvidence> images,
+    private async Task<GoalCenterTarget> VerifyGoalTargetAsync(IReadOnlyList<WindowsMatchRunningImageEvidence> images,
         CancellationToken token)
     {
-        var transfer = await VerifyPlacementOwnershipAsync(stack, runner, images, token);
+        await VerifyPlacementOwnershipAsync(stack, runner, images, token);
         var simulator = images.Single(image => image.Service == "simulator").ContainerId!;
-        async Task<string> ReadPidNamespace(string id) =>
-            await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
-                ["exec", id, "readlink", "/proc/self/ns/pid"], token);
-        var simulatorNamespace = await ReadPidNamespace(simulator);
-        var transferNamespace = await ReadPidNamespace(transfer);
-        if (!Regex.IsMatch(simulatorNamespace, @"\Apid:\[[0-9]+\]\z") || simulatorNamespace != transferNamespace)
-            throw new InvalidOperationException("The goal placement transfer is outside the verified Simulator PID namespace.");
-        return transfer;
+        var owner = images.Single(image => image.Service == ComposeSimulationStack.OwnerServiceName).ContainerId!;
+        var image = images.Single(item => item.Service == "development-udp-transfer").RuntimeImage!;
+        var pidNamespace = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
+            ["exec", simulator, "readlink", "/proc/self/ns/pid"], token);
+        if (!Regex.IsMatch(pidNamespace, @"\Apid:\[[0-9]+\]\z", RegexOptions.CultureInvariant))
+            throw new InvalidOperationException("The Simulator PID namespace could not be verified.");
+        return new(owner, simulator, image, pidNamespace);
+    }
+
+    internal sealed record GoalCenterTarget(string Owner, string Simulator, string Image, string PidNamespace)
+    {
+        internal string[] CreateArguments(GoalCenterDispatch guard, byte[] datagram) =>
+            ["run", "--rm", "--interactive", "--pull=never",
+                "--network", $"container:{Owner}", "--pid", $"container:{Simulator}",
+                "--env", $"DUCK_GOAL_SIMULATOR_PID_NAMESPACE={PidNamespace}", Image,
+                GoalCenterDispatch.Option,
+                Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(guard)),
+                Convert.ToBase64String(datagram)];
     }
 
     private async Task<string> VerifyOfficialPlacementTargetAsync(
