@@ -103,7 +103,7 @@ internal sealed class WindowsDevelopmentMatch(
                 initial.Udp.Command != Referee.Types.Command.Stop ||
                 initial.Udp.BlueTeamOnPositiveHalf is not { } bluePositive)
                 throw new InvalidOperationException("The Game Controller did not start from the owned initial match fixture.");
-            var setupDatagram = SimulatorKickoffFixture.CreateOwnHalfSetupCommand(bluePositive);
+            var setupDatagram = udp.CreateKickoffSetupCommand(bluePositive);
             var setupStartedAt = DateTimeOffset.UtcNow;
             try
             {
@@ -928,7 +928,7 @@ internal sealed class WindowsDevelopmentMatch(
         Regex.IsMatch(output, @"(?im)^\s*available_tracker:\s*true\s*$");
 
     internal static ComposeMatchUdp CreateMatchUdp(ComposeSimulationStack stack, IComposeCommandRunner runner) =>
-        new((token, arguments) => ComposeAsync(stack, runner, token, arguments));
+        new((token, arguments) => ComposeAsync(stack, runner, token, arguments), ballOnlyKickoff: stack.WindowsMatchEngineId is not null);
 
     private Task<string> ComposeAsync(CancellationToken token, params string[] arguments) =>
         ComposeAsync(stack, runner, token, arguments);
@@ -1543,7 +1543,7 @@ internal sealed class WindowsOfficialOutPlacement(
     }
 }
 
-internal sealed class ComposeMatchUdp(Func<CancellationToken, string[], Task<string>> compose)
+internal sealed class ComposeMatchUdp(Func<CancellationToken, string[], Task<string>> compose, bool ballOnlyKickoff = false)
     : IRefereePacketReceiver
 {
     private static readonly string[] TransferExecutable =
@@ -1551,14 +1551,18 @@ internal sealed class ComposeMatchUdp(Func<CancellationToken, string[], Task<str
 
     private bool secondHalfSetup;
 
+    internal byte[] CreateKickoffSetupCommand(bool blueTeamOnPositiveHalf) => ballOnlyKickoff
+        ? SimulatorKickoffFixture.CreateBallOnlySetupCommand()
+        : SimulatorKickoffFixture.CreateOwnHalfSetupCommand(blueTeamOnPositiveHalf);
+
     internal async Task PrepareSecondHalfAsync(RefereeCommandSnapshot sample, CancellationToken token)
     {
-        // Centre the existing fixture again during second-half preparation.
+        // Apply the same kickoff setup policy once during second-half preparation.
         if (sample.Stage == Referee.Types.Stage.NormalSecondHalfPre &&
             sample.Command is Referee.Types.Command.Stop or Referee.Types.Command.PrepareKickoffBlue or Referee.Types.Command.PrepareKickoffYellow &&
             !secondHalfSetup && sample.BlueTeamOnPositiveHalf is { } bluePositive)
         {
-            await SendSimulatorControlAsync(SimulatorKickoffFixture.CreateOwnHalfSetupCommand(bluePositive), token);
+            await SendSimulatorControlAsync(CreateKickoffSetupCommand(bluePositive), token);
             secondHalfSetup = true;
         }
     }

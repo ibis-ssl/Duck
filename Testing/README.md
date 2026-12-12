@@ -268,9 +268,9 @@ bash scripts/prepare-cm4-transport.sh Testing/Duck.Testing.AppHost/obj/Debug/net
 
 ## Windows 開発用試合の自動録画
 
-### Windows 標準試合のカメラとノイズ
+### Windows 標準試合のキックオフとカメラ
 
-`--play-match` は 6 × 9 m のフィールドを保ち、左右のカメラ2台と、シミュレーター付属の Realistic を既定で使います。座標や向きの揺れに加え、検出抜け、カメラ位置誤差、通信ロスも模擬します。
+`--play-match` は 6 × 9 m のフィールドを保ち、左右のカメラ2台と、シミュレーター付属の Realistic を既定で使います。各ハーフの開始準備ではボールだけを中央に置きます。ロボットの位置や速度は書き換えず、各チームに任せます。座標や向きの揺れに加え、検出抜け、カメラ位置誤差、通信ロスも模擬します。
 
 - `--camera-count 1|2`：既定は2台。
 - `--vision-noise on|coordinates|off`：`on` は Realistic（既定）、`coordinates` は従来の座標・向き等のノイズのみ、`off` は検出ノイズなしの None です。None でも従来のボール遮蔽は有効です。
