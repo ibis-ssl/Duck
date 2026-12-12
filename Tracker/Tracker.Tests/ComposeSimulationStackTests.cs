@@ -29,7 +29,8 @@ public sealed class ComposeSimulationStackTests
         if (enabled)
         {
             var helper = Assert.Single(stack.Services, service => service.ServiceName == ComposeSimulationStack.GoalDispatchService);
-            Assert.Equal("duck-match-development-udp-transfer", helper.Image);
+            Assert.Equal("duck-local-transfer:duck-match", helper.Image);
+            Assert.Equal(2, yaml.Split("image: \"duck-local-transfer:duck-match\"", StringSplitOptions.None).Length - 1);
             Assert.Equal(new[] { "cm4-sim", "simulator", "development-udp-transfer" }, helper.DependsOn);
             Assert.Empty(helper.Mounts);
             Assert.Empty(helper.Environment);

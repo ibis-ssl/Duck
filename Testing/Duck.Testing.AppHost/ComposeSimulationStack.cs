@@ -141,9 +141,12 @@ internal sealed class ComposeSimulationStack(
 
     internal const string GoalDispatchService = "goal-center-dispatch";
 
+    internal string GoalTransferImage => $"duck-local-transfer:{ProjectName}";
+    internal bool HasGoalDispatchService => services.Any(service => service.ServiceName == GoalDispatchService);
+
     internal void AddGoalDispatchService(IDistributedApplicationBuilder builder) =>
         AddService(builder, GoalDispatchService, GoalDispatchService,
-            $"{ProjectName}-development-udp-transfer", entrypoint: "/bin/sleep", command: ["infinity"],
+            GoalTransferImage, entrypoint: "/bin/sleep", command: ["infinity"],
             dependsOn: [OwnerServiceName, "simulator", "development-udp-transfer"]);
 
     private readonly List<ComposeServiceDefinition> services = [];
@@ -383,6 +386,9 @@ internal sealed class ComposeSimulationStack(
             {
                 if (service.ServiceName == "development-udp-transfer" && service.Platform == FixedMatchDocker.WindowsMatchPlatform)
                     WindowsDevelopmentMatchInputs.VerifyPublishedTransferDockerfile(context);
+                var sharedGoalImage = service.ServiceName == "development-udp-transfer" && HasGoalDispatchService;
+                if (sharedGoalImage)
+                    yaml.Append("    image: ").Append(Quote(GoalTransferImage)).Append('\n');
                 yaml.AppendLine("    build:");
                 yaml.Append("      context: ").Append(Quote(context)).Append('\n');
                 if (WindowsMatchEngineId is not null)

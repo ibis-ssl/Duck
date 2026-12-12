@@ -70,6 +70,7 @@ internal sealed class WindowsDevelopmentMatch(
             startup.CancelAfter(StartupTimeout);
             await notifications.WaitForResourceAsync(runtimeResourceName, KnownResourceStates.Running, startup.Token);
             await VerifyRunningImagesAsync(imageEvidence, startup.Token);
+            EnsureGoalHelperUsesTransferImage(goalCenterEnabled, imageEvidence);
             trackerTransport = await ComposeAsync(startup.Token, "port", "--protocol", "udp",
                 ComposeSimulationStack.OwnerServiceName,
                 UdpTransfer.LinuxTrackerTransportPort.ToString(CultureInfo.InvariantCulture));
@@ -206,9 +207,6 @@ internal sealed class WindowsDevelopmentMatch(
             match.CancelAfter(remainingMatchDuration);
             if (!await driver.SetAutoContinueAsync(true, match.Token))
                 throw new InvalidOperationException("The Game Controller did not confirm autoContinue after kickoff.");
-            if (goalCenterEnabled && imageEvidence.Single(item => item.Service == ComposeSimulationStack.GoalDispatchService).RuntimeImage !=
-                imageEvidence.Single(item => item.Service == "development-udp-transfer").RuntimeImage)
-                throw new InvalidOperationException("The goal helper did not use the verified local transfer image.");
             goalObservation = new(initial.Udp);
             var goalTrace = new WindowsGoalCenterTrace(stack.RunId, logger);
             var officialOutPlacement = stack.WindowsMatchEngineId is not null
@@ -1046,6 +1044,16 @@ internal sealed class WindowsDevelopmentMatch(
                 throw;
             }
         }
+    }
+
+    internal static void EnsureGoalHelperUsesTransferImage(bool enabled, IReadOnlyList<WindowsMatchRunningImageEvidence> images)
+    {
+        if (!enabled)
+            return;
+        var helper = images.Single(item => item.Service == ComposeSimulationStack.GoalDispatchService);
+        var transfer = images.Single(item => item.Service == "development-udp-transfer");
+        if (helper.RuntimeImage is not { Length: > 0 } id || id != transfer.RuntimeImage)
+            throw new InvalidOperationException("The goal helper did not use the verified local transfer image.");
     }
 
     internal static bool HasRequiredPreflightImage(bool required, WindowsMatchImage? expected) =>

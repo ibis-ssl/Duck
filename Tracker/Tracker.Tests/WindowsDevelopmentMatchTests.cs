@@ -2047,6 +2047,22 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(decreased, Assert.Single(witness.Events).ClockDecreased);
     }
 
+    [Theory]
+    [InlineData(true, "sha256:other", false)]
+    [InlineData(true, null, false)]
+    [InlineData(true, "sha256:transfer", true)]
+    [InlineData(false, null, true)]
+    public void StartupImageGateRequiresGoalHelperToShareTheRunningTransferImage(bool enabled, string? helperId, bool accepted)
+    {
+        var transfer = WindowsMatchRunningImageEvidence.Begin("development-udp-transfer", null) with { RuntimeImage = "sha256:transfer" };
+        var helper = WindowsMatchRunningImageEvidence.Begin(ComposeSimulationStack.GoalDispatchService, null) with { RuntimeImage = helperId };
+        WindowsMatchRunningImageEvidence[] images = enabled ? [transfer, helper] : [transfer];
+        if (accepted)
+            WindowsDevelopmentMatch.EnsureGoalHelperUsesTransferImage(enabled, images);
+        else
+            Assert.Throws<InvalidOperationException>(() => WindowsDevelopmentMatch.EnsureGoalHelperUsesTransferImage(enabled, images));
+    }
+
     [Fact]
     public void GoalDispatchUsesExistingHelperWithoutCreatingAContainer()
     {
