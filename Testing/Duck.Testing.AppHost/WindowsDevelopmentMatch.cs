@@ -709,29 +709,54 @@ internal sealed class WindowsDevelopmentMatch(
             throw new TimeoutException("The goal placement dispatch deadline expired before Docker dispatch.");
     }
 
-    private async Task<string> VerifyOfficialPlacementTargetAsync(
+    private Task<string> VerifyOfficialPlacementTargetAsync(
         IReadOnlyList<WindowsMatchRunningImageEvidence> images, CancellationToken token,
-        Action<string, string>? reportStep = null)
+        Action<string, string>? reportStep = null) =>
+        VerifyPlacementOwnershipAsync(stack, runner, images, token, reportStep);
+
+    internal static async Task<string> VerifyPlacementOwnershipAsync(ComposeSimulationStack stack,
+        IComposeCommandRunner runner, IReadOnlyList<WindowsMatchRunningImageEvidence> images,
+        CancellationToken token, Action<string, string>? reportStep = null)
     {
-        var serviceInProgress = "engine_final";
+        var serviceInProgress = "engine_initial";
         var ownershipRunner = new OfficialPlacementOwnershipRunner(runner,
             command => reportStep?.Invoke(serviceInProgress, command));
-        string? sharedNamespace = null;
-        string? transferId = null;
-        foreach (var service in new[] { ComposeSimulationStack.OwnerServiceName, "simulator", "game-controller", "development-udp-transfer" })
+        await stack.VerifyWindowsMatchEngineAsync(ownershipRunner, token);
+        string[] services = [ComposeSimulationStack.OwnerServiceName, "simulator", "game-controller", "development-udp-transfer"];
+        var expectedImages = services.Select(service => images.Single(item =>
+            item.Service == service && item.VerificationStatus == "verified")).ToArray();
+        var ids = new string[services.Length];
+        for (var index = 0; index < services.Length; index++)
         {
+            var service = services[index];
             serviceInProgress = service;
-            var expected = images.Single(item => item.Service == service && item.VerificationStatus == "verified");
-            if (expected.ContainerId is not { } id || await ComposeAsync(stack, ownershipRunner, token, ["ps", "--quiet", service]) != id)
+            if (expectedImages[index].ContainerId is not { Length: > 0 } id ||
+                await ComposeAsync(stack, ownershipRunner, token, ["ps", "--quiet", service]) != id)
                 throw new InvalidOperationException($"The owned {service} container changed before official ball placement.");
+            ids[index] = id;
+        }
 
-            await stack.VerifyWindowsMatchEngineAsync(ownershipRunner, token);
-            var json = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, ownershipRunner,
-                ["inspect", "--type", "container", "--format", "{{json .}}", id], token);
-            using var document = JsonDocument.Parse(json);
-            var root = document.RootElement;
-            if (!HasOwnedContainerLabels(root, service) || ReadInspectString(root, "Image") != expected.RuntimeImage)
-                throw new InvalidOperationException($"The owned {service} identity changed before official ball placement.");
+        serviceInProgress = "containers";
+        var json = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, ownershipRunner,
+            ["inspect", "--type", "container", .. ids], token);
+        using var document = JsonDocument.Parse(json);
+        var results = document.RootElement;
+        if (results.ValueKind != JsonValueKind.Array || results.GetArrayLength() != ids.Length)
+            throw new InvalidOperationException("The placement ownership snapshot did not contain all required containers.");
+
+        string? sharedNamespace = null;
+        for (var index = 0; index < services.Length; index++)
+        {
+            var service = services[index];
+            serviceInProgress = service;
+            var id = ids[index];
+            var matches = results.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.Object &&
+                ReadInspectString(item, "Id") == id).ToArray();
+            if (matches.Length != 1 || !HasOwnedContainerLabels(stack, matches[0], service) ||
+                ReadInspectString(matches[0], "Image") != expectedImages[index].RuntimeImage ||
+                !matches[0].TryGetProperty("State", out var state) || state.ValueKind != JsonValueKind.Object ||
+                !state.TryGetProperty("Running", out var running) || running.ValueKind != JsonValueKind.True)
+                throw new InvalidOperationException($"The owned {service} identity or running state changed before official ball placement.");
 
             var network = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, ownershipRunner,
                 ["exec", id, "readlink", "/proc/self/ns/net"], token);
@@ -739,13 +764,11 @@ internal sealed class WindowsDevelopmentMatch(
                 sharedNamespace is not null && network != sharedNamespace)
                 throw new InvalidOperationException($"The owned {service} does not share the match network namespace.");
             sharedNamespace = network;
-            if (service == "development-udp-transfer")
-                transferId = id;
         }
 
         serviceInProgress = "engine_final";
         await stack.VerifyWindowsMatchEngineAsync(ownershipRunner, token);
-        return transferId!;
+        return ids[^1];
     }
 
     private async Task<SimulatorControlSendEvidence> SendOfficialPlacementAsync(
@@ -832,7 +855,7 @@ internal sealed class WindowsDevelopmentMatch(
                     ["inspect", "--type", "container", "--format", "{{json .}}", id], token);
                 using var document = JsonDocument.Parse(json);
                 var root = document.RootElement;
-                item = CaptureRuntimeImageAfterOwnershipCheck(item, HasOwnedContainerLabels(root, service.ServiceName), () =>
+                item = CaptureRuntimeImageAfterOwnershipCheck(item, HasOwnedContainerLabels(stack, root, service.ServiceName), () =>
                     (ReadInspectString(root, "Image"), ReadNestedInspectString(root, "Config", "Image")),
                     requirePlatformManifest: stack.WindowsMatchEngineId is not null && service.Image is not null,
                     containerInspection: root);
@@ -903,7 +926,7 @@ internal sealed class WindowsDevelopmentMatch(
             os is not null && architecture is not null ? $"{os}/{architecture}" : null);
     }
 
-    private bool HasOwnedContainerLabels(JsonElement root, string serviceName)
+    private static bool HasOwnedContainerLabels(ComposeSimulationStack stack, JsonElement root, string serviceName)
     {
         if (!root.TryGetProperty("Config", out var config) || config.ValueKind != JsonValueKind.Object ||
             !config.TryGetProperty("Labels", out var labels) || labels.ValueKind != JsonValueKind.Object)

@@ -2194,6 +2194,84 @@ public sealed class WindowsDevelopmentMatchTests
         }
     }
 
+    [Theory]
+    [InlineData(null, 13)]
+    [InlineData("id", 3)]
+    [InlineData("missing", 7)]
+    [InlineData("label", 7)]
+    [InlineData("image", 7)]
+    [InlineData("stopped", 7)]
+    [InlineData("namespace", 9)]
+    [InlineData("engine", 13)]
+    [InlineData("endpoint", 12)]
+    public async Task PlacementOwnershipBatchesInspectAndRejectsMismatches(string? fault, int commandCount)
+    {
+        var stack = new ComposeSimulationStack("duck-match", "fixture.yml", "fake-docker", "desktop-linux",
+            windowsMatchEngineId: "A");
+        var roles = new[] { ComposeSimulationStack.OwnerServiceName, "simulator", "game-controller", "development-udp-transfer" };
+        var images = roles.Select((role, i) => new WindowsMatchRunningImageEvidence(role,
+            new string((char)('a' + i), 64), null, null, null, null, false, "sha256:image", null, "verified", null)).ToArray();
+        var runner = new OwnershipSnapshotRunner(stack, images, fault);
+        if (fault is null)
+            Assert.Equal(images[^1].ContainerId, await WindowsDevelopmentMatch.VerifyPlacementOwnershipAsync(
+                stack, runner, images, CancellationToken.None));
+        else
+            await Assert.ThrowsAsync<InvalidOperationException>(() => WindowsDevelopmentMatch.VerifyPlacementOwnershipAsync(
+                stack, runner, images, CancellationToken.None));
+        Assert.Equal(commandCount, runner.Commands);
+        Assert.Equal(commandCount >= 7 ? 1 : 0, runner.InspectCalls);
+    }
+
+    private sealed class OwnershipSnapshotRunner(ComposeSimulationStack stack,
+        WindowsMatchRunningImageEvidence[] images, string? fault) : IComposeCommandRunner
+    {
+        internal int Commands { get; private set; }
+        internal int InspectCalls { get; private set; }
+
+        public Task<ComposeCommandResult> RunAsync(string executable, IReadOnlyList<string> arguments, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            Assert.Equal(new[] { "--context", "desktop-linux" }, arguments.Take(2));
+            Commands++;
+            var output = arguments.Skip(2).ToArray() switch
+            {
+                ["context", "inspect", ..] => Commands == 12 && fault == "endpoint" ? "tcp://127.0.0.1:2375" :
+                    "npipe:////./pipe/dockerDesktopLinuxEngine",
+                ["info", ..] => $"{(Commands == 13 && fault == "engine" ? "B" : "A")}|linux|amd64|29.1.0|Docker Desktop",
+                ["compose", .., "ps", "--quiet", var role] => fault == "id" ? "changed" :
+                    images.Single(image => image.Service == role).ContainerId!,
+                ["inspect", "--type", "container", .. var ids] => Inspect(ids),
+                ["exec", var id, "readlink", "/proc/self/ns/net"] => fault == "namespace" && id == images[1].ContainerId
+                    ? "net:[2]" : "net:[1]",
+                _ => throw new NotSupportedException(),
+            };
+            return Task.FromResult(new ComposeCommandResult(0, output, ""));
+        }
+
+        private string Inspect(string[] ids)
+        {
+            InspectCalls++;
+            Assert.Equal(images.Select(image => image.ContainerId), ids);
+            return JsonSerializer.Serialize(images.Take(fault == "missing" ? 3 : 4).Reverse().Select(image => new
+            {
+                Id = image.ContainerId,
+                Image = fault == "image" ? "wrong" : image.RuntimeImage,
+                State = new { Running = fault != "stopped" },
+                Config = new { Labels = new Dictionary<string, string>
+                {
+                    [DockerContainerSpec.OwnerLabel] = DockerContainerSpec.OwnerValue,
+                    [DockerContainerSpec.StackLabel] = stack.StackId,
+                    [DockerContainerSpec.RunLabel] = fault == "label" ? "other" : stack.RunId,
+                    ["com.docker.compose.project"] = stack.ProjectName,
+                    ["com.docker.compose.service"] = image.Service,
+                } },
+            }));
+        }
+
+        public IAsyncDisposable StartLogs(string executable, IReadOnlyList<string> arguments, Action<string> writeLine) =>
+            throw new NotSupportedException();
+    }
+
     private sealed class PlacementComposeRunner : IComposeCommandRunner
     {
         internal string EngineId { get; set; } = "A";
