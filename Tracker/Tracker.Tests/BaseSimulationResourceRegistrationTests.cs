@@ -773,7 +773,9 @@ public sealed class BaseSimulationResourceRegistrationTests
                         Assert.Equal(new[] { "ACam", "AReferee", "ATimer", "AVisionFilter", "AWorldPredictor",
                             "BotParamsManager", "GeometryUpdater", "VisionTrackerSender" }, ids);
                     var userConfig = System.Xml.Linq.XDocument.Load(Path.Combine(fixtureRoot, "sumatra-user.xml")).Root!;
+                    Assert.Equal("true", (string?)userConfig.Element("controlBlueTeam"));
                     Assert.Equal("false", (string?)userConfig.Element("controlYellowTeam"));
+                    Assert.Null(userConfig.Element("staticHostname"));
                 }
                 var originalExporter = System.Xml.Linq.XDocument.Load(
                     Path.Combine(matchFixtureRoot, "simulation_protocol_tigers.xml")).Root!.Elements("module")
@@ -809,7 +811,8 @@ public sealed class BaseSimulationResourceRegistrationTests
                 Assert.Contains("feedback_format:=legacy", yaml);
                 Assert.Contains("--feedback-relay-port-base", yaml);
                 Assert.Contains("50800", yaml);
-                Assert.Contains("<staticHostname>127.0.0.1</staticHostname>", File.ReadAllText(Path.Combine(fixtureRoot, "sumatra-user.xml")));
+                if (!unifiedTigers)
+                    Assert.Contains("<staticHostname>127.0.0.1</staticHostname>", File.ReadAllText(Path.Combine(fixtureRoot, "sumatra-user.xml")));
                 foreach (var role in new[] { "tigers-blue", "autoref-tigers" })
                 {
                     Assert.True(services[role].SharesOwnerNamespace);

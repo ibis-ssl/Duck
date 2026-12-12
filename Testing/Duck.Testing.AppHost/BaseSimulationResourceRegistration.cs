@@ -355,7 +355,13 @@ internal static class BaseSimulationResourceRegistration
             if (windowsParticipants is not null)
             {
                 var userConfig = System.Xml.Linq.XDocument.Load(sumatraUserConfigPath);
-                userConfig.Root!.Element("staticHostname")!.Value = "127.0.0.1";
+                var staticHostname = userConfig.Root!.Element("staticHostname")!;
+                // Sumatra 2025 starts its SSL robot clients when the first Vision sender
+                // triggers reconnect(). A nonempty static hostname disables that trigger.
+                if (unifiedTigers)
+                    staticHostname.Remove();
+                else
+                    staticHostname.Value = "127.0.0.1";
                 var matchDirectory = Path.GetDirectoryName(options.WindowsMatchGameControllerMounts!
                     .Single(mount => mount.Target == "/config/ssl-game-controller.yaml").Source)!;
                 sumatraUserConfigPath = Path.Combine(matchDirectory, "sumatra-user.xml");
