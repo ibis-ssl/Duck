@@ -37,6 +37,7 @@ internal sealed class WindowsDevelopmentMatch(
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan NormalStartConfirmationTimeout = TimeSpan.FromSeconds(5);
+    internal static readonly TimeSpan PostGoalCenterConfirmationTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan MaximumDuration = TimeSpan.FromMinutes(5);
     private readonly IComposeCommandRunner runner = new DockerComposeCommandRunner();
     private readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(2) };
@@ -214,7 +215,7 @@ internal sealed class WindowsDevelopmentMatch(
                     SendOfficialPlacementAsync, stack.RunId, logger)
                 : null;
             var postGoalCenterPlacement = stack.WindowsMatchEngineId is not null && autoCenterAfterGoalEnabled
-                ? new WindowsPostGoalCenterPlacement(initial.Udp, logger, stack.RunId)
+                ? new WindowsPostGoalCenterPlacement(initial.Udp)
                 : null;
             termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, MaximumDuration, stoppingToken,
                 async (sample, token) =>
@@ -237,30 +238,55 @@ internal sealed class WindowsDevelopmentMatch(
                             var transferId = await VerifyOfficialPlacementTargetAsync(imageEvidence, token);
                             if (string.IsNullOrWhiteSpace(transferId))
                                 return;
-                            using var refresh = CancellationTokenSource.CreateLinkedTokenSource(token);
-                            refresh.CancelAfter(TimeSpan.FromSeconds(3));
+                            var confirmationStartedAt = TimeProvider.System.GetTimestamp();
+                            using var refresh = new CancellationTokenSource(PostGoalCenterConfirmationTimeout);
+                            using var refreshAndMatch = CancellationTokenSource.CreateLinkedTokenSource(token, refresh.Token);
                             RefereeLifecycleObservation latest;
                             GameControllerContinuationState? continuation;
                             try
                             {
-                                var current = await gcState.ReadContinuationStateAsync(refresh.Token);
-                                latest = await observation.WaitForNextAsync(sample.RequestSequence, refresh.Token);
-                                continuation = await gcState.ReadContinuationStateAsync(refresh.Token);
-                                if (current is not { Command: "Stop", Phase: "Stop" })
+                                // This source owns its UDP read cursor. Internal confirmation must not consume
+                                // the lifecycle driver's shared observation (POST_GAME included).
+                                using var confirmationReferee = new UdpRefereeCommandSource(udp, observeOfficialPlacement: true);
+                                var confirmationObservation = new ComposeRefereeObservation(confirmationReferee,
+                                    gcState, yellowTeam);
+                                latest = await WaitForFreshRestartConfirmationAsync(sample.Udp, confirmationObservation,
+                                    refreshAndMatch.Token);
+                                continuation = await gcState.ReadContinuationStateAsync(refreshAndMatch.Token);
+                                if (continuation is null)
                                     return;
                             }
-                            catch (OperationCanceledException) when (refresh.IsCancellationRequested && !token.IsCancellationRequested)
+                            catch (OperationCanceledException) when (!token.IsCancellationRequested)
                             {
+                                return;
+                            }
+                            catch (Exception exception) when (!token.IsCancellationRequested &&
+                                exception is WebSocketException or HttpRequestException or IOException or TimeoutException)
+                            {
+                                // A transient controller/API gap is not a resolved score; the next new
+                                // referee observation gets another bounded confirmation attempt.
                                 return;
                             }
                             if (!postGoalCenterPlacement.CanDispatch(latest, continuation, simulatorOwned: true))
                             {
-                                postGoalCenterPlacement.ResolveWithoutDispatch(latest.Udp);
+                                if (WindowsPostGoalCenterPlacement.ShouldResolveWithoutDispatch(sample.Udp, latest.Udp, continuation))
+                                    postGoalCenterPlacement.ResolveWithoutDispatch(latest.Udp);
                                 return;
                             }
+                            var remaining = RemainingConfirmationWindow(TimeProvider.System,
+                                confirmationStartedAt, PostGoalCenterConfirmationTimeout);
+                            if (remaining <= TimeSpan.Zero)
+                                return;
+                            // Recheck freshness immediately before the send, and spend only the same bounded
+                            // confirmation budget on the UDP/API placement request.
+                            if (!WindowsPostGoalCenterPlacement.IsSameRestartEpisode(sample.Udp, latest.Udp) ||
+                                !postGoalCenterPlacement.CanDispatch(latest, continuation, simulatorOwned: true))
+                                return;
                             postGoalCenterPlacement.MarkDispatched(latest.Udp);
+                            using var sendDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                            sendDeadline.CancelAfter(remaining);
                             var send = await SendOfficialPlacementAsync(transferId,
-                                OfficialBallPlacement.CreateBallPlacementCommand(0, 0), token);
+                                OfficialBallPlacement.CreateBallPlacementCommand(0, 0), sendDeadline.Token);
                             logger.LogInformation(
                                 "WINDOWS_MATCH_POST_GOAL_CENTER run={RunId} blue_score={BlueScore} yellow_score={YellowScore} counter={Counter} request={Request} send_started_at={SendStartedAt:O} send_returned_at={SendReturnedAt:O} send_result={Result} ball_arrival=unobserved referee_restart=unobserved clock_restart=unobserved",
                                 stack.RunId, latest.Udp.BlueScore, latest.Udp.YellowScore,
@@ -331,6 +357,25 @@ internal sealed class WindowsDevelopmentMatch(
     }
 
     internal sealed class InitialKickoffDeadlineException : TimeoutException;
+
+    internal static TimeSpan RemainingConfirmationWindow(TimeProvider time, long startedAt, TimeSpan budget) =>
+        budget - time.GetElapsedTime(startedAt);
+
+    internal static async Task<RefereeLifecycleObservation> WaitForFreshRestartConfirmationAsync(
+        RefereeCommandSnapshot candidate,
+        IRefereeLifecycleObservationSource independentObservation,
+        CancellationToken cancellationToken)
+    {
+        var cursor = 0L;
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var latest = await independentObservation.WaitForNextAsync(cursor, cancellationToken);
+            cursor = latest.RequestSequence;
+            if (latest.Udp.PacketTimestamp > candidate.PacketTimestamp)
+                return latest;
+        }
+    }
 
     internal static async Task<RefereeLifecycleObservation> SendAndConfirmInitialKickoffAsync(
         RefereeCommandSnapshot initial, Func<CancellationToken, Task<RefereeCommandSnapshot?>> sendInitialKickoff,
@@ -1582,10 +1627,7 @@ internal sealed class WindowsOfficialOutPlacement(
     }
 }
 
-internal sealed class WindowsPostGoalCenterPlacement(
-    RefereeCommandSnapshot baseline,
-    ILogger logger,
-    string runId)
+internal sealed class WindowsPostGoalCenterPlacement(RefereeCommandSnapshot baseline)
 {
     private uint observedBlueScore = baseline.BlueScore;
     private uint observedYellowScore = baseline.YellowScore;
@@ -1643,6 +1685,30 @@ internal sealed class WindowsPostGoalCenterPlacement(
         return true;
     }
 
+    internal static bool IsSameRestartEpisode(RefereeCommandSnapshot candidate, RefereeCommandSnapshot latest) =>
+        latest.PacketTimestamp > candidate.PacketTimestamp &&
+        latest.CommandCounter == candidate.CommandCounter &&
+        latest.Stage == candidate.Stage && latest.Command == candidate.Command &&
+        latest.NextCommand == candidate.NextCommand && latest.BlueScore == candidate.BlueScore &&
+        latest.YellowScore == candidate.YellowScore && latest.BlueTeamName == candidate.BlueTeamName &&
+        latest.YellowTeamName == candidate.YellowTeamName && latest.SourceIdentifier == candidate.SourceIdentifier;
+
+    internal static bool IsConfirmedDifferentState(RefereeCommandSnapshot candidate,
+        RefereeCommandSnapshot latest, GameControllerContinuationState? continuation)
+    {
+        if (continuation is null)
+            return false;
+        return latest.Stage != candidate.Stage || latest.BlueScore != candidate.BlueScore ||
+            latest.YellowScore != candidate.YellowScore || latest.SourceIdentifier != candidate.SourceIdentifier ||
+            latest.Command != Referee.Types.Command.Stop ||
+            latest.NextCommand is not (Referee.Types.Command.PrepareKickoffBlue or Referee.Types.Command.PrepareKickoffYellow) ||
+            continuation.Command != "Stop" || continuation.Phase != "Stop" || continuation.NextCommand != "KICKOFF";
+    }
+
+    internal static bool ShouldResolveWithoutDispatch(RefereeCommandSnapshot candidate,
+        RefereeCommandSnapshot? latest, GameControllerContinuationState? continuation) =>
+        latest is not null && IsConfirmedDifferentState(candidate, latest, continuation);
+
     private bool IsSameMatch(RefereeCommandSnapshot udp) =>
         (baselineBlueTeam is null || udp.BlueTeamName == baselineBlueTeam) &&
         udp.YellowTeamName == baselineYellowTeam &&
@@ -1653,8 +1719,7 @@ internal sealed class WindowsPostGoalCenterPlacement(
         if (pendingScore is not { } pending || pending.Blue != udp.BlueScore || pending.Yellow != udp.YellowScore ||
             !dispatchedScores.Add((pending.Blue, pending.Yellow)))
             throw new InvalidOperationException("The post-goal center placement score was already dispatched or is no longer current.");
-        logger.LogInformation("WINDOWS_MATCH_POST_GOAL_CENTER_DISPATCHING run={RunId} blue_score={BlueScore} yellow_score={YellowScore} counter={Counter}",
-            runId, pending.Blue, pending.Yellow, udp.CommandCounter);
+        // Mark before the network request so an unknown timeout outcome cannot duplicate a dispatch.
     }
 
     internal static bool IsEligible(RefereeCommandSnapshot udp, GameControllerMatchSnapshot? api,
@@ -1673,6 +1738,7 @@ internal sealed class WindowsPostGoalCenterPlacement(
             api.NextCommandForTeam != (udp.NextCommand == Referee.Types.Command.PrepareKickoffBlue ? "BLUE" : "YELLOW") ||
             continuation is not { Command: "Stop", Phase: "Stop", NextCommand: "KICKOFF" } ||
             continuation.BlueScore != udp.BlueScore || continuation.YellowScore != udp.YellowScore ||
+            !GameControllerStateMapping.TryParseStage(continuation.Stage, out var continuationStage) || continuationStage != udp.Stage ||
             continuation.NextCommandForTeam != api.NextCommandForTeam ||
             continuation.PlacementX is not { } continuationX || continuation.PlacementY is not { } continuationY ||
             Math.Abs(continuationX) > 0.001f || Math.Abs(continuationY) > 0.001f)

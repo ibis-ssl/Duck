@@ -51,6 +51,8 @@ AppHostの `WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND` は公式目標とUDP送信�
 
 標準 Windows `--play-match` は WindowsDevelopmentMatch の試合観測で得点増加を記録し、Referee STOP/KICKOFF と一致する Game Controller 状態が距離条件でブロックされている場合、既存の simulator-control 経路でボールのみセンターへ送る。同一スコアの送信は一度だけ。既定で有効で、`--no-center-after-goal` で無効にできる。送信記録は到達の証明ではない。センター到達には独立したボール座標の受動観測が必要で、審判キックオフ開始と同一ハーフの時計減少も別々に記録する。審判のキックオフ指令や時計は操作しない。場外・PK の配置処理は変更していない。公式場外配置用の独立した設定スイッチは未実装で、別課題として扱う。
 
+送信直前の再照合は Docker 所有確認後に開始する単調時計の2秒窓で行い、simulator-control 送信にもその残り時間だけを与える。照合では新しい Referee UDP とそれに対応する Game Controller 状態について、同じ試合・ハーフ・STOP/KICKOFF 再開エピソード・得点を確認し、Game Controller の公式配置位置がセンターのままであることを確認する。送信前に待機を示すログは出さない。一時的な API null・切断・期限切れでは得点を処理済みにせず、次の新しい観測で再試行する。再開や別スコアなど実際に変化した状態を確認した場合だけ候補を閉じる。再照合には専用 UDP 観測カーソルを使い、試合継続側の共有観測から `POST_GAME` を消費しない。RefereeDriver.Host の直接起動では設定未指定時に従来の有効動作を保ち、明示 `false` だけを無効化として扱う。
+
 FA780での試走報告では、前半の自然得点1–0後、counter 21でセンター配置UDPを一度送信した。Game Controller はその後 KICKOFF、続いて NORMAL_START を示し、同じ前半の時計は89.134秒から85.494秒へ進んだ。これは送信、審判再開、時計進行を別々に示すが、センター到達の直接的なボール座標証拠にはならない。
 
 `--play-match` の前後半は各1〜148秒（既定45秒）で、`RUNNING` 照合から `POST_GAME` までの上限は5分である。停止中も時間が経過するため、上限内の完走は保証しない。前後半各5分の通常尺は未確認（[#206](https://github.com/ibis-ssl/Duck/issues/206)）。`PK`戦および停止・続行の切替は今回の対象外。`[#234](https://github.com/ibis-ssl/Duck/issues/234)`は通常試合中の`PK`用ボール配置のみを追跡する。

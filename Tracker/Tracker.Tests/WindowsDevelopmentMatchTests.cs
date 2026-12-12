@@ -9,6 +9,7 @@ using Duck.Testing.AppHost;
 using Duck.Testing.Diagnostics;
 using Duck.Testing.DevelopmentUdpTransfer;
 using Duck.Testing.RefereeDriver;
+using Duck.Testing.RefereeDriver.Hosting;
 using Google.Protobuf;
 using Microsoft.Extensions.Logging;
 using Tracker.RuntimeHost;
@@ -1385,12 +1386,71 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Fact]
+    public void PostGoalConfirmationExpiresByMonotonicBudgetAndChecksSameRestartEpisode()
+    {
+        var time = TimeProvider.System;
+        var started = time.GetTimestamp() - 3 * Stopwatch.Frequency;
+        Assert.True(WindowsDevelopmentMatch.RemainingConfirmationWindow(time, started,
+            WindowsDevelopmentMatch.PostGoalCenterConfirmationTimeout) <= TimeSpan.Zero);
+
+        var candidate = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 12,
+            Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 120, BlueScore: 1, YellowScore: 0,
+            NextCommand: Referee.Types.Command.PrepareKickoffYellow, BlueTeamName: "Blue",
+            YellowTeamName: "Yellow", SourceIdentifier: "source");
+        var newerSameEpisode = candidate with { PacketTimestamp = 121 };
+        Assert.True(WindowsPostGoalCenterPlacement.IsSameRestartEpisode(candidate, newerSameEpisode));
+        Assert.False(WindowsPostGoalCenterPlacement.IsSameRestartEpisode(candidate,
+            newerSameEpisode with { CommandCounter = 13 }));
+        Assert.False(WindowsPostGoalCenterPlacement.IsSameRestartEpisode(candidate,
+            newerSameEpisode with { Stage = Referee.Types.Stage.PostGame }));
+    }
+
+    [Fact]
+    public async Task FreshConfirmationLeavesTransientGapsOpenAndReturnsTerminalObservation()
+    {
+        var candidate = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 12,
+            Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 120);
+        var terminal = new RefereeLifecycleObservation(1,
+            new(Referee.Types.Command.Stop, 13, Stage: Referee.Types.Stage.PostGame, PacketTimestamp: 130),
+            "STOP", "STOP", "POST_GAME", null);
+        var source = new SequenceLifecycleObservationSource(
+            new RefereeLifecycleObservation(1, candidate, "STOP", "STOP", "NORMAL_FIRST_HALF", null),
+            terminal);
+
+        var result = await WindowsDevelopmentMatch.WaitForFreshRestartConfirmationAsync(candidate, source,
+            CancellationToken.None);
+
+        Assert.Same(terminal, result);
+        Assert.Equal(2, source.ReadCount);
+    }
+
+    [Fact]
+    public void NullAndTransientControllerStateDoNotResolvePendingScore()
+    {
+        var candidate = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 12,
+            Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 120, BlueScore: 1, YellowScore: 0,
+            NextCommand: Referee.Types.Command.PrepareKickoffYellow);
+
+        Assert.False(WindowsPostGoalCenterPlacement.ShouldResolveWithoutDispatch(candidate, candidate, null));
+        Assert.False(WindowsPostGoalCenterPlacement.ShouldResolveWithoutDispatch(candidate, null, null));
+        Assert.True(WindowsPostGoalCenterPlacement.ShouldResolveWithoutDispatch(candidate,
+            candidate with { Command = Referee.Types.Command.NormalStart },
+            new("NormalStart", "Running", "NORMAL_FIRST_HALF", null, [], "KICKOFF", "YELLOW", 1, 0)));
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("true", true)]
+    [InlineData("false", false)]
+    public void MatchControllerDirectHostPreservesUnspecifiedPostGoalDefault(string? configured, bool expected) =>
+        Assert.Equal(expected, MatchControllerWorker.ShouldEnablePostGoalCenter(configured));
+
+    [Fact]
     public void ScoreObservationAndPlacementDispatchAreTrackedSeparately()
     {
         var tracker = new WindowsPostGoalCenterPlacement(
             new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 1,
-                Stage: Referee.Types.Stage.NormalFirstHalf, BlueScore: 0, YellowScore: 0),
-            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, "run-test");
+                Stage: Referee.Types.Stage.NormalFirstHalf, BlueScore: 0, YellowScore: 0));
         tracker.ObserveScore(new(Referee.Types.Command.Stop, 2,
             Stage: Referee.Types.Stage.NormalFirstHalf, BlueScore: 1, YellowScore: 0));
         Assert.True(tracker.HasPendingScore(new(Referee.Types.Command.Stop, 3,
@@ -1403,6 +1463,22 @@ public sealed class WindowsDevelopmentMatchTests
             Stage: Referee.Types.Stage.NormalFirstHalf, BlueScore: 1, YellowScore: 1));
         Assert.True(tracker.HasPendingScore(new(Referee.Types.Command.Stop, 5,
             Stage: Referee.Types.Stage.NormalFirstHalf, BlueScore: 1, YellowScore: 1)));
+    }
+
+    private sealed class SequenceLifecycleObservationSource(params RefereeLifecycleObservation[] observations)
+        : IRefereeLifecycleObservationSource
+    {
+        private int index;
+        public int ReadCount => index;
+
+        public Task<RefereeLifecycleObservation> WaitForNextAsync(long previousRequestSequence,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (index >= observations.Length)
+                throw new InvalidOperationException("No more observations are available.");
+            return Task.FromResult(observations[index++]);
+        }
     }
 
     [Fact]

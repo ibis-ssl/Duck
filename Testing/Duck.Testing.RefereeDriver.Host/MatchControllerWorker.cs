@@ -302,7 +302,11 @@ internal sealed class MatchControllerWorker(
     private readonly TimeSpan maximumMatchDuration = ReadDuration(configuration["MatchController:MaximumDuration"]);
     private readonly string resultPath = ReadResultPath(configuration["MatchController:ResultPath"]);
     private readonly bool requireInPlayProgress = configuration.GetValue<bool>("MatchController:RequireInPlayProgress");
-    private readonly bool autoCenterAfterGoalEnabled = configuration.GetValue<bool>("MatchController:AutoCenterAfterGoalEnabled");
+    // Direct host runs that do not know about the Windows-only opt-out retain the prior default.
+    private readonly bool autoCenterAfterGoalEnabled = ShouldEnablePostGoalCenter(configuration["MatchController:AutoCenterAfterGoalEnabled"]);
+
+    internal static bool ShouldEnablePostGoalCenter(string? configured) =>
+        !string.Equals(configured, "false", StringComparison.OrdinalIgnoreCase);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
