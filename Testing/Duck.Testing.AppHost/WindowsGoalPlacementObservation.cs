@@ -260,7 +260,7 @@ internal sealed class WindowsGoalCenterTrace(string runId, ILogger logger)
     internal void Report(WindowsGoalPlacementEvidence goal, string phase, string reason,
         string? next = null, bool? distance = null, double? elapsedMs = null, bool force = false,
         uint? counter = null, double? budgetMs = null, double? parentResultReceivedMs = null,
-        double? refereeWaitMs = null, double? udpCallMs = null)
+        double? refereeWaitMs = null, double? udpSendProcessingMs = null)
     {
         var key = (goal.BlueScore, goal.YellowScore, goal.FirstScoreObservation?.PacketTimestamp);
         if (episode != key)
@@ -272,9 +272,9 @@ internal sealed class WindowsGoalCenterTrace(string runId, ILogger logger)
         if (!force && lastByPhase.TryGetValue(phase, out var last) && last == value) return;
         lastByPhase[phase] = value;
         WindowsDevelopmentMatch.TryLog(() => logger.LogInformation(
-            "WINDOWS_MATCH_GOAL_CENTER run={RunId} blue={Blue} yellow={Yellow} goal_packet_us={GoalPacket} stop_counter={StopCounter} phase={Phase} reason={Reason} next_command={Next} center_distance={Distance} ownership_ms={OwnershipMs} elapsed_ms={ElapsedMs} budget_ms={BudgetMs} parent_result_received_ms={ParentResultReceivedMs} referee_wait_ms={RefereeWaitMs} udp_call_ms={UdpCallMs}",
+            "WINDOWS_MATCH_GOAL_CENTER run={RunId} blue={Blue} yellow={Yellow} goal_packet_us={GoalPacket} stop_counter={StopCounter} phase={Phase} reason={Reason} next_command={Next} center_distance={Distance} ownership_ms={OwnershipMs} elapsed_ms={ElapsedMs} budget_ms={BudgetMs} parent_result_received_ms={ParentResultReceivedMs} referee_wait_ms={RefereeWaitMs} udp_send_processing_ms={UdpSendProcessingMs}",
             runId, goal.BlueScore, goal.YellowScore, key.Item3, counter ?? goal.Stop?.CommandCounter,
             phase, reason, next, distance, phase == "ownership" ? elapsedMs : null, elapsedMs, budgetMs,
-            parentResultReceivedMs, refereeWaitMs, udpCallMs));
+            parentResultReceivedMs, refereeWaitMs, udpSendProcessingMs));
     }
 }

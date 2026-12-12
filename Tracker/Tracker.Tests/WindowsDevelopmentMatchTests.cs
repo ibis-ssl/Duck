@@ -2043,8 +2043,10 @@ public sealed class WindowsDevelopmentMatchTests
 
     [Theory]
     [InlineData("valid")]
+    [InlineData("goal_valid")]
     [InlineData("missing")]
     [InlineData("duplicate")]
+    [InlineData("duplicate_service")]
     [InlineData("stopped")]
     [InlineData("replaced")]
     [InlineData("service")]
@@ -2057,7 +2059,9 @@ public sealed class WindowsDevelopmentMatchTests
     {
         var stack = new ComposeSimulationStack("duck-match", "fixture.yml", "fake-docker", "desktop-linux",
             windowsMatchEngineId: "A");
-        string[] services = [ComposeSimulationStack.OwnerServiceName, "simulator", "game-controller", "development-udp-transfer"];
+        var goalDispatch = scenario == "goal_valid";
+        var transferService = goalDispatch ? ComposeSimulationStack.GoalDispatchService : "development-udp-transfer";
+        string[] services = [ComposeSimulationStack.OwnerServiceName, "simulator", "game-controller", transferService];
         var images = services.Select(service => new WindowsMatchRunningImageEvidence(service, $"id-{service}",
             null, null, null, null, false, $"image-{service}", null, "verified", null)).ToArray();
         var containers = images.Reverse().Select(image => new
@@ -2091,8 +2095,16 @@ public sealed class WindowsDevelopmentMatchTests
                     if (scenario == "cancelled" && engineReads == 2)
                         cancellation.Cancel();
                     return $"{(scenario == "engine" && engineReads == 2 ? "B" : "A")}|linux|amd64|29.1.0|Docker Desktop";
-                case ["compose", "--project-name", "duck-match", "--file", "fixture.yml", "ps", "--quiet", var service]:
-                    return scenario == "replaced" && service == "simulator" ? "replacement" : $"id-{service}";
+                case ["ps", "--all", "--no-trunc", "--filter", var filter, "--format", var format]:
+                    Assert.Equal($"label={DockerContainerSpec.RunLabel}={stack.RunId}", filter);
+                    Assert.Equal("{{.ID}}|{{.Label \"com.docker.compose.service\"}}", format);
+                    var rows = images.Reverse()
+                        .Where(image => scenario != "missing" || image.Service != "simulator")
+                        .Select(image => $"{(scenario == "replaced" && image.Service == "simulator" ? "replacement" : image.ContainerId)}|{image.Service}")
+                        .Append("unrelated-crane|crane")
+                        .ToList();
+                    if (scenario == "duplicate_service") rows.Add("second-simulator|simulator");
+                    return string.Join('\n', rows);
                 case ["inspect", "--type", "container", .. var ids]:
                     Assert.Equal(images.Select(image => image.ContainerId), ids);
                     return JsonSerializer.Serialize(scenario == "missing" ? containers.Skip(1) : containers.AsEnumerable());
@@ -2103,12 +2115,13 @@ public sealed class WindowsDevelopmentMatchTests
             }
         });
 
-        Task<string> Verify() =>
-            WindowsDevelopmentMatch.VerifyOfficialPlacementTargetAsync(stack, runner, images, cancellation.Token);
-        if (scenario == "valid")
+        Task<string> Verify() => goalDispatch
+            ? WindowsDevelopmentMatch.VerifyPlacementOwnershipAsync(stack, runner, images, cancellation.Token)
+            : WindowsDevelopmentMatch.VerifyOfficialPlacementTargetAsync(stack, runner, images, cancellation.Token);
+        if (scenario is "valid" or "goal_valid")
         {
-            Assert.Equal("id-development-udp-transfer", await Verify());
-            Assert.Equal(13, runner.Calls);
+            Assert.Equal($"id-{transferService}", await Verify());
+            Assert.Equal(10, runner.Calls);
             Assert.Equal(2, engineReads);
         }
         else
@@ -2393,6 +2406,8 @@ public sealed class WindowsDevelopmentMatchTests
 
     [Theory]
     [InlineData("goal_center_permission_missing", 2)]
+    [InlineData("goal_center_deadline_expired", 2)]
+    [InlineData("goal_center_referee_changed", 1)]
     [InlineData("local_send_not_confirmed", 1)]
     [InlineData("local_send_completed", 1)]
     public async Task StandardMatchObservationRetriesOnlyFreshSameScoreStopsAfterExplicitNoSend(
@@ -2521,7 +2536,7 @@ public sealed class WindowsDevelopmentMatchTests
 
         Assert.Equal("local_send_completed", evidence.Result);
         Assert.Equal(100, evidence.GoalCenterRefereeWaitMilliseconds);
-        Assert.Equal(200, evidence.GoalCenterUdpCallMilliseconds);
+        Assert.Equal(200, evidence.GoalCenterUdpSendProcessingMilliseconds);
         Assert.Equal(600_000, clock.Microseconds);
 
         var logger = new RecordingLogger<WindowsDevelopmentMatch>();
@@ -2530,11 +2545,16 @@ public sealed class WindowsDevelopmentMatchTests
             "dispatch", "result_received", elapsedMs: 600,
             parentResultReceivedMs: 600,
             refereeWaitMs: evidence.GoalCenterRefereeWaitMilliseconds,
-            udpCallMs: evidence.GoalCenterUdpCallMilliseconds, force: true);
+            udpSendProcessingMs: evidence.GoalCenterUdpSendProcessingMilliseconds, force: true);
         var entry = Assert.Single(logger.Entries);
         Assert.Contains("parent_result_received_ms=600", entry, StringComparison.Ordinal);
         Assert.Contains("referee_wait_ms=100", entry, StringComparison.Ordinal);
-        Assert.Contains("udp_call_ms=200", entry, StringComparison.Ordinal);
+        Assert.Contains("udp_send_processing_ms=200", entry, StringComparison.Ordinal);
+
+        trace.Report(new WindowsGoalPlacementEvidence(0, 1, "BLUE", GoalCenterStopSnapshot()),
+            "dispatch", "docker_exec_started", force: true);
+        Assert.Contains(logger.Entries, line => line.Contains(
+            "phase=dispatch reason=docker_exec_started", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -2565,7 +2585,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal("goal_center_deadline_expired", evidence.Result);
         Assert.Equal(expectedBudgetMilliseconds, evidence.GoalCenterEffectiveBudgetMilliseconds);
         Assert.Null(evidence.SendStartedAtUtc);
-        Assert.Null(evidence.GoalCenterUdpCallMilliseconds);
+        Assert.Null(evidence.GoalCenterUdpSendProcessingMilliseconds);
         using var receiveTimeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
             await receiver.ReceiveAsync(receiveTimeout.Token));

@@ -149,7 +149,7 @@ internal sealed record GoalCenterDispatch(
         return sendEvidence with
         {
             GoalCenterRefereeWaitMilliseconds = refereeWaitMilliseconds,
-            GoalCenterUdpCallMilliseconds = sendEvidence.SendStartedAtUtc is null
+            GoalCenterUdpSendProcessingMilliseconds = sendEvidence.SendStartedAtUtc is null
                 ? null : clock.GetElapsedTime(sendStarted).TotalMilliseconds,
         };
     }

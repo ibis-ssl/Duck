@@ -293,7 +293,7 @@ internal sealed class WindowsDevelopmentMatch(
                                 started: () =>
                                 {
                                     helperStartedAt = TimeProvider.System.GetTimestamp();
-                                    goalTrace.Report(goal, "dispatch", "helper_started", force: true);
+                                    goalTrace.Report(goal, "dispatch", "docker_exec_started", force: true);
                                 }, (output, input, ct) => PermitGoalCenterAsync(output, input, deadline,
                                     matchDeadline, ct, () =>
                                     {
@@ -311,7 +311,7 @@ internal sealed class WindowsDevelopmentMatch(
                                 elapsedMs: resultReceivedMs,
                                 parentResultReceivedMs: resultReceivedMs,
                                 refereeWaitMs: send.GoalCenterRefereeWaitMilliseconds,
-                                udpCallMs: send.GoalCenterUdpCallMilliseconds,
+                                udpSendProcessingMs: send.GoalCenterUdpSendProcessingMilliseconds,
                                 force: true);
                             goalTrace.Report(goal, phase, send.Result, force: true);
                         }
@@ -886,12 +886,13 @@ internal sealed class WindowsDevelopmentMatch(
         string[] services = [ComposeSimulationStack.OwnerServiceName, "simulator", "game-controller", transferService];
         var expectedImages = services.Select(service => images.Single(item =>
             item.Service == service && item.VerificationStatus == "verified")).ToArray();
+        var idsByService = await ReadPlacementContainerIdsAsync(stack, runner, token);
         var ids = new string[services.Length];
         for (var index = 0; index < services.Length; index++)
         {
             var service = services[index];
-            if (expectedImages[index].ContainerId is not { Length: > 0 } id ||
-                await ComposeAsync(stack, runner, token, ["ps", "--quiet", service]) != id)
+            if (!idsByService.TryGetValue(service, out var id) ||
+                expectedImages[index].ContainerId is not { Length: > 0 } expectedId || id != expectedId)
             {
                 if (goalDispatch &&
                     (service is ComposeSimulationStack.GoalDispatchService or "simulator"))
@@ -933,6 +934,26 @@ internal sealed class WindowsDevelopmentMatch(
 
         await stack.VerifyWindowsMatchEngineAsync(runner, token);
         return ids[^1];
+    }
+
+    private static async Task<Dictionary<string, string>> ReadPlacementContainerIdsAsync(
+        ComposeSimulationStack stack, IComposeCommandRunner runner, CancellationToken token)
+    {
+        // Read one fresh, run-scoped snapshot rather than starting one Compose CLI process per service.
+        // The inspect and Engine checks below still validate every identity and runtime property.
+        var output = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
+            ["ps", "--all", "--no-trunc", "--filter", $"label={DockerContainerSpec.RunLabel}={stack.RunId}",
+                "--format", "{{.ID}}|{{.Label \"com.docker.compose.service\"}}"], token);
+        var ids = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var line in output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var fields = line.Split('|', 2);
+            if (fields.Length != 2 || string.IsNullOrWhiteSpace(fields[0]) || string.IsNullOrWhiteSpace(fields[1]))
+                throw new InvalidOperationException("The placement ownership snapshot contained a malformed container row.");
+            if (!ids.TryAdd(fields[1], fields[0]))
+                throw new InvalidOperationException($"The placement ownership snapshot contained duplicate {fields[1]} containers.");
+        }
+        return ids;
     }
 
     private async Task<SimulatorControlSendEvidence> SendOfficialPlacementAsync(
