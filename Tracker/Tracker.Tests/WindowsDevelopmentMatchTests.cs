@@ -2349,7 +2349,7 @@ public sealed class WindowsDevelopmentMatchTests
         var guard = new GoalCenterDispatch(100, "gc", "Blue", "Yellow", 0, 0,
             Referee.Types.Stage.NormalFirstHalf, 2, 90, Referee.Types.Command.PrepareKickoffBlue);
 
-        var evidence = await guard.RunWithPermissionAsync(new StringReader("09000000\n"), readyWriter,
+        var evidence = await guard.RunWithPermissionAsync(new StringReader("10000000\n"), readyWriter,
             _ =>
             {
                 // The referee receive occurs 850 ms after the parent permission arrives.
@@ -2365,7 +2365,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal("local_send_completed", evidence.Result);
         Assert.Equal(1, sends);
         Assert.Equal(100, evidence.GoalCenterPermissionWaitMilliseconds);
-        Assert.Equal(900, evidence.GoalCenterParentBudgetMilliseconds);
+        Assert.Equal(1000, evidence.GoalCenterParentBudgetMilliseconds);
         Assert.Equal(900, evidence.GoalCenterEffectiveBudgetMilliseconds);
         Assert.Equal(850, evidence.GoalCenterRefereeWaitMilliseconds);
     }
@@ -2391,49 +2391,84 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Fact]
-    public void CenterAssistRetriesKnownNoSendWithinLimitButNeverUnknownOutcome()
+    public void CenterAssistProductionGateRetriesOnlyFreshSameScoreStopsForExplicitNoSend()
     {
         var baseline = new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 10,
-            Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 100,
+            Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 100, BlueScore: 0, YellowScore: 0,
             BlueTeamName: "Blue", YellowTeamName: "Yellow", SourceIdentifier: "gc");
         var witness = new WindowsGoalPlacementObservation(baseline);
         var stop = baseline with
         {
             Command = Referee.Types.Command.Stop, CommandCounter = 11, PacketTimestamp = 110,
-            YellowScore = 1, NextCommand = Referee.Types.Command.PrepareKickoffBlue,
+            YellowScore = 1, CommandTimestamp = 109, NextCommand = Referee.Types.Command.PrepareKickoffBlue,
         };
         var api = new GameControllerMatchSnapshot(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop,
             "NORMAL_FIRST_HALF", NextCommand: "KICKOFF", NextCommandForTeam: "BLUE",
             BlueScore: 0, YellowScore: 1, PlacementX: 0, PlacementY: 0,
             BlueTeamName: "Blue", YellowTeamName: "Yellow");
-        Assert.True(witness.Observe(new(1, stop, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api)));
+        var initial = new RefereeLifecycleObservation(1, stop, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api);
+        Assert.True(witness.Observe(initial));
+        var goal = witness.Current!;
+        Assert.True(witness.CanAttemptCenter(goal, baseline, initial));
+        Assert.True(witness.TryBeginCenterAttempt(goal, baseline, initial));
+        witness.RecordSend(new("goal_center_permission_missing", null, null, null, null));
+        Assert.False(witness.CanAttemptCenter(goal, baseline, initial));
 
-        foreach (var result in new[] { "goal_center_permission_missing", "goal_center_deadline_expired", "goal_center_permission_missing" })
+        goal = witness.Current!;
+        Assert.False(witness.CanAttemptCenter(goal, baseline,
+            initial with { RequestSequence = 2, Udp = stop with { PacketTimestamp = 111, YellowScore = 2 } }));
+        Assert.False(witness.CanAttemptCenter(goal, baseline,
+            initial with { RequestSequence = 2, Udp = stop with { PacketTimestamp = 111, Command = Referee.Types.Command.PrepareKickoffBlue } }));
+        Assert.False(witness.CanAttemptCenter(goal, baseline,
+            initial with { RequestSequence = 2, Udp = stop with { PacketTimestamp = 111, SourceIdentifier = "other" } }));
+
+        foreach (var (sequence, stamp, result) in new[]
+                 {
+                     (2L, 111UL, "goal_center_deadline_expired"),
+                     (3L, 112UL, "goal_center_permission_missing"),
+                 })
         {
-            Assert.True(witness.TryBeginCenterAttempt(witness.Current!));
+            var fresh = initial with { RequestSequence = sequence, Udp = stop with { PacketTimestamp = stamp } };
+            goal = witness.Current!;
+            Assert.True(witness.CanAttemptCenter(goal, baseline, fresh));
+            Assert.True(witness.TryBeginCenterAttempt(goal, baseline, fresh));
             witness.RecordSend(new(result, null, null, null, null));
         }
-        Assert.False(witness.HasCenterAttempt(witness.Current!));
+        goal = witness.Current!;
+        var afterLimit = initial with { RequestSequence = 4, Udp = stop with { PacketTimestamp = 113 } };
+        Assert.False(witness.CanAttemptCenter(goal, baseline, afterLimit));
 
         var unknownWitness = new WindowsGoalPlacementObservation(baseline);
-        Assert.True(unknownWitness.Observe(new(1, stop, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api)));
-        Assert.True(unknownWitness.TryBeginCenterAttempt(unknownWitness.Current!));
+        Assert.True(unknownWitness.Observe(initial));
+        var unknownGoal = unknownWitness.Current!;
+        Assert.True(unknownWitness.CanAttemptCenter(unknownGoal, baseline, initial));
+        Assert.True(unknownWitness.TryBeginCenterAttempt(unknownGoal, baseline, initial));
         unknownWitness.RecordSend(new("local_send_not_confirmed", null, null, null, null));
-        Assert.False(unknownWitness.HasCenterAttempt(unknownWitness.Current!));
+        unknownGoal = unknownWitness.Current!;
+        Assert.False(unknownWitness.CanAttemptCenter(unknownGoal, baseline, afterLimit));
+
+        var sentWitness = new WindowsGoalPlacementObservation(baseline);
+        Assert.True(sentWitness.Observe(initial));
+        var sentGoal = sentWitness.Current!;
+        Assert.True(sentWitness.TryBeginCenterAttempt(sentGoal, baseline, initial));
+        sentWitness.RecordSend(new("local_send_completed", DateTimeOffset.UnixEpoch,
+            DateTimeOffset.UnixEpoch, 34, null));
+        sentGoal = sentWitness.Current!;
+        Assert.False(sentWitness.CanAttemptCenter(sentGoal, baseline, afterLimit));
     }
 
     [Theory]
-    [InlineData(899_000, true)]
-    [InlineData(900_000, false)]
-    [InlineData(901_000, false)]
-    public async Task GoalCenterDispatchRejectsRefereeAtOrAfterGrantedDeadline(long refereeDelayUs, bool expectedSend)
+    [InlineData(449_000, true)]
+    [InlineData(450_000, false)]
+    [InlineData(451_000, false)]
+    public async Task GoalCenterDispatchDoesNotExtendParentDeadlineAcrossDelayedPermission(long refereeDelayUs, bool expectedSend)
     {
-        var clock = new KickoffTestClock();
+        var clock = new AdvancingBeforeReadyClock(250_000);
         var sends = 0;
         var guard = new GoalCenterDispatch(100, "gc", "Blue", "Yellow", 0, 0,
             Referee.Types.Stage.NormalFirstHalf, 2, 90, Referee.Types.Command.PrepareKickoffBlue);
-        var evidence = await guard.RunWithPermissionAsync(new StringReader("09000000\n"),
-            new AdvancingGoalCenterWriter(clock, TimeSpan.FromMilliseconds(100)),
+        var evidence = await guard.RunWithPermissionAsync(new AdvancingGoalCenterReader(clock, 150_000, "06000000\n"),
+            TextWriter.Null,
             _ =>
             {
                 clock.Microseconds += refereeDelayUs;
@@ -2447,17 +2482,19 @@ public sealed class WindowsDevelopmentMatchTests
 
         Assert.Equal(expectedSend ? "local_send_completed" : "goal_center_deadline_expired", evidence.Result);
         Assert.Equal(expectedSend ? 1 : 0, sends);
+        Assert.Equal(150, evidence.GoalCenterPermissionWaitMilliseconds);
+        Assert.Equal(600, evidence.GoalCenterParentBudgetMilliseconds);
+        Assert.Equal(450, evidence.GoalCenterEffectiveBudgetMilliseconds);
     }
 
     [Fact]
     public async Task GoalCenterDispatchKeepsOneSecondHelperLimitWhenParentGrantIsLonger()
     {
-        var clock = new KickoffTestClock();
+        var clock = new AdvancingBeforeReadyClock(250_000);
         var sends = 0;
         var guard = new GoalCenterDispatch(100, "gc", "Blue", "Yellow", 0, 0,
             Referee.Types.Stage.NormalFirstHalf, 2, 90, Referee.Types.Command.PrepareKickoffBlue);
-        var evidence = await guard.RunWithPermissionAsync(new StringReader("09000000\n"),
-            new AdvancingGoalCenterWriter(clock, TimeSpan.FromMilliseconds(250)),
+        var evidence = await guard.RunWithPermissionAsync(new StringReader("10000000\n"), TextWriter.Null,
             _ =>
             {
                 clock.Microseconds += 751_000;
@@ -2471,9 +2508,46 @@ public sealed class WindowsDevelopmentMatchTests
 
         Assert.Equal("goal_center_deadline_expired", evidence.Result);
         Assert.Equal(0, sends);
-        Assert.Equal(250d, evidence.GoalCenterPermissionWaitMilliseconds);
-        Assert.Equal(900d, evidence.GoalCenterParentBudgetMilliseconds);
+        Assert.Equal(0d, evidence.GoalCenterPermissionWaitMilliseconds);
+        Assert.Equal(1000d, evidence.GoalCenterParentBudgetMilliseconds);
         Assert.Equal(750d, evidence.GoalCenterEffectiveBudgetMilliseconds);
+    }
+
+    [Fact]
+    public async Task GoalCenterTimingSeparatesRefereeWaitUdpCallAndParentResultReceipt()
+    {
+        var clock = new AdvancingBeforeReadyClock(250_000);
+        var guard = new GoalCenterDispatch(100, "gc", "Blue", "Yellow", 0, 0,
+            Referee.Types.Stage.NormalFirstHalf, 2, 90, Referee.Types.Command.PrepareKickoffBlue);
+        var evidence = await guard.RunWithPermissionAsync(new AdvancingGoalCenterReader(clock, 50_000, "10000000\n"),
+            TextWriter.Null,
+            _ =>
+            {
+                clock.Microseconds += 100_000;
+                return ValueTask.FromResult<ReadOnlyMemory<byte>>(GoalCenterStopPacket().ToByteArray());
+            }, () => null, _ =>
+            {
+                clock.Microseconds += 200_000;
+                return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed",
+                    DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddMilliseconds(1), 4, null));
+            }, clock, CancellationToken.None);
+
+        Assert.Equal("local_send_completed", evidence.Result);
+        Assert.Equal(100, evidence.GoalCenterRefereeWaitMilliseconds);
+        Assert.Equal(200, evidence.GoalCenterUdpCallMilliseconds);
+        Assert.Equal(600_000, clock.Microseconds);
+
+        var logger = new RecordingLogger<WindowsDevelopmentMatch>();
+        var trace = new WindowsGoalCenterTrace("run", logger);
+        trace.Report(new WindowsGoalPlacementEvidence(0, 1, "BLUE", GoalCenterStopSnapshot()),
+            "dispatch", "result_received", elapsedMs: 600,
+            parentResultReceivedMs: 600,
+            refereeWaitMs: evidence.GoalCenterRefereeWaitMilliseconds,
+            udpCallMs: evidence.GoalCenterUdpCallMilliseconds, force: true);
+        var entry = Assert.Single(logger.Entries);
+        Assert.Contains("parent_result_received_ms=600", entry, StringComparison.Ordinal);
+        Assert.Contains("referee_wait_ms=100", entry, StringComparison.Ordinal);
+        Assert.Contains("udp_call_ms=200", entry, StringComparison.Ordinal);
     }
 
     private static Referee GoalCenterStopPacket() => new()
@@ -2507,6 +2581,37 @@ public sealed class WindowsDevelopmentMatchTests
         {
             clock.Microseconds += (long)readyDelay.TotalMilliseconds * 1_000;
             return Task.CompletedTask;
+        }
+    }
+
+    private static RefereeCommandSnapshot GoalCenterStopSnapshot() => new(
+        Referee.Types.Command.Stop, 2, YellowTeamName: "Yellow", Stage: Referee.Types.Stage.NormalFirstHalf,
+        PacketTimestamp: 101, BlueScore: 0, YellowScore: 1, NextCommand: Referee.Types.Command.PrepareKickoffBlue,
+        CommandTimestamp: 90, BlueTeamName: "Blue", SourceIdentifier: "gc");
+
+    private sealed class AdvancingBeforeReadyClock(long delayMicroseconds) : KickoffTestClock
+    {
+        private bool first = true;
+        public override long GetTimestamp()
+        {
+            var value = base.GetTimestamp();
+            if (first)
+            {
+                first = false;
+                Microseconds += delayMicroseconds;
+            }
+            return value;
+        }
+    }
+
+    private sealed class AdvancingGoalCenterReader(KickoffTestClock clock, long delayMicroseconds, string input) : TextReader
+    {
+        private readonly StringReader reader = new(input);
+
+        public override ValueTask<int> ReadBlockAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
+        {
+            clock.Microseconds += delayMicroseconds;
+            return reader.ReadBlockAsync(buffer, cancellationToken);
         }
     }
 

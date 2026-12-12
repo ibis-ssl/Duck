@@ -250,12 +250,9 @@ internal sealed class WindowsDevelopmentMatch(
                 }
                 if (scored)
                     goalObservation.RecordBaseline(await TryReadGoalVisionAsync(udp, token));
-                if (goalObservation.Current is { Stop: { } stop, Send: null } goal &&
-                    WindowsGoalPlacementObservation.MatchesMatch(initial.Udp, sample.Udp) &&
-                    sample.Udp.Command == Referee.Types.Command.Stop && sample.Udp.CommandCounter == stop.CommandCounter &&
-                    sample.Udp.BlueScore == goal.BlueScore && sample.Udp.YellowScore == goal.YellowScore &&
-                    goalObservation.HasCenterAttempt(goal) && await CheckInitialGoalState(goal) &&
-                    goalObservation.TryBeginCenterAttempt(goal))
+                if (goalObservation.Current is { Stop: { } stop } goal &&
+                    goalObservation.CanAttemptCenter(goal, initial.Udp, sample) && await CheckInitialGoalState(goal) &&
+                    goalObservation.TryBeginCenterAttempt(goal, initial.Udp, sample))
                 {
                     var phase = "ownership";
                     var permissionWriteStarted = false;
@@ -307,9 +304,13 @@ internal sealed class WindowsDevelopmentMatch(
                                         elapsedMs: elapsedMs, budgetMs: budgetMs, force: true)));
                             var send = ResolveGoalCenterSendResult(result, datagram.Length);
                             goalObservation.RecordSend(send with { DockerStandardError = null });
+                            var resultReceivedMs = helperStartedAt is { } startedAt
+                                ? TimeProvider.System.GetElapsedTime(startedAt).TotalMilliseconds : (double?)null;
                             goalTrace.Report(goal, "dispatch", "result_received",
-                                elapsedMs: helperStartedAt is { } startedAt
-                                    ? TimeProvider.System.GetElapsedTime(startedAt).TotalMilliseconds : null,
+                                elapsedMs: resultReceivedMs,
+                                parentResultReceivedMs: resultReceivedMs,
+                                refereeWaitMs: send.GoalCenterRefereeWaitMilliseconds,
+                                udpCallMs: send.GoalCenterUdpCallMilliseconds,
                                 force: true);
                             goalTrace.Report(goal, phase, send.Result, force: true);
                         }

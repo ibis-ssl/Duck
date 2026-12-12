@@ -20,11 +20,12 @@ internal sealed record GoalCenterDispatch(
         Func<CancellationToken, Task<SimulatorControlSendEvidence>> send,
         TimeProvider clock, CancellationToken cancellationToken)
     {
-        var started = clock.GetTimestamp();
+        var helperStarted = clock.GetTimestamp();
         using var timer = new CancellationTokenSource(MaximumBudget, clock);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token);
         var token = linked.Token;
         var frame = new char[9]; // Eight decimal TimeSpan ticks and a required LF.
+        var readyIssued = clock.GetTimestamp();
         int read;
         try
         {
@@ -42,16 +43,16 @@ internal sealed record GoalCenterDispatch(
 
         var permissionReceived = clock.GetTimestamp();
         var parentBudget = TimeSpan.FromTicks(ticks);
-        var helperRemaining = MaximumBudget - clock.GetElapsedTime(started, permissionReceived);
-        var effectiveBudget = parentBudget < helperRemaining ? parentBudget : helperRemaining;
+        var effectiveBudget = RemainingBudget(helperStarted, readyIssued, parentBudget, permissionReceived, clock);
         var evidence = await RunAsync(receive, tryReceiveQueued, send, clock, cancellationToken,
-            permissionReceived, effectiveBudget);
+            helperStarted, readyIssued, parentBudget, permissionReceived);
         return evidence with
         {
-            GoalCenterPermissionWaitMilliseconds = clock.GetElapsedTime(started, permissionReceived).TotalMilliseconds,
+            GoalCenterPermissionWaitMilliseconds = clock.GetElapsedTime(readyIssued, permissionReceived).TotalMilliseconds,
             GoalCenterParentBudgetMilliseconds = parentBudget.TotalMilliseconds,
             GoalCenterEffectiveBudgetMilliseconds = Math.Max(0, effectiveBudget.TotalMilliseconds),
-            GoalCenterRefereeWaitMilliseconds = clock.GetElapsedTime(permissionReceived).TotalMilliseconds,
+            GoalCenterRefereeWaitMilliseconds = evidence.GoalCenterRefereeWaitMilliseconds ??
+                clock.GetElapsedTime(permissionReceived).TotalMilliseconds,
         };
     }
 
@@ -59,11 +60,12 @@ internal sealed record GoalCenterDispatch(
         Func<CancellationToken, ValueTask<ReadOnlyMemory<byte>>> receive,
         Func<ReadOnlyMemory<byte>?> tryReceiveQueued,
         Func<CancellationToken, Task<SimulatorControlSendEvidence>> send,
-        TimeProvider clock, CancellationToken cancellationToken, long started, TimeSpan budget)
+        TimeProvider clock, CancellationToken cancellationToken,
+        long helperStarted, long readyIssued, TimeSpan parentBudget, long permissionReceived)
     {
-        var remaining = budget - clock.GetElapsedTime(started);
         const string expired = "goal_center_deadline_expired";
-        if (remaining <= TimeSpan.Zero || budget > MaximumBudget)
+        var remaining = RemainingBudget(helperStarted, readyIssued, parentBudget, clock.GetTimestamp(), clock);
+        if (remaining <= TimeSpan.Zero || parentBudget > MaximumBudget)
             return NoSend(expired);
 
         using var timer = new CancellationTokenSource(remaining, clock);
@@ -75,7 +77,7 @@ internal sealed record GoalCenterDispatch(
             while (true)
             {
                 linked.Token.ThrowIfCancellationRequested();
-                if (clock.GetElapsedTime(started) >= budget)
+                if (RemainingBudget(helperStarted, readyIssued, parentBudget, clock.GetTimestamp(), clock) <= TimeSpan.Zero)
                     return NoSend(expired);
 
                 ReadOnlyMemory<byte> datagram;
@@ -130,10 +132,26 @@ internal sealed record GoalCenterDispatch(
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        if (timer.IsCancellationRequested || clock.GetElapsedTime(started) >= budget)
+        var sendStarted = clock.GetTimestamp();
+        if (timer.IsCancellationRequested ||
+            RemainingBudget(helperStarted, readyIssued, parentBudget, sendStarted, clock) <= TimeSpan.Zero)
             return NoSend(expired);
         // A cancellation or exception from the send itself leaves its outcome unknown.
-        return await send(linked.Token);
+        var refereeWaitMilliseconds = clock.GetElapsedTime(permissionReceived, sendStarted).TotalMilliseconds;
+        var sendEvidence = await send(linked.Token);
+        return sendEvidence with
+        {
+            GoalCenterRefereeWaitMilliseconds = refereeWaitMilliseconds,
+            GoalCenterUdpCallMilliseconds = clock.GetElapsedTime(sendStarted).TotalMilliseconds,
+        };
+    }
+
+    private static TimeSpan RemainingBudget(long helperStarted, long readyIssued, TimeSpan parentBudget,
+        long now, TimeProvider clock)
+    {
+        var parentRemaining = parentBudget - clock.GetElapsedTime(readyIssued, now);
+        var helperRemaining = MaximumBudget - clock.GetElapsedTime(helperStarted, now);
+        return parentRemaining < helperRemaining ? parentRemaining : helperRemaining;
     }
 
     private static SimulatorControlSendEvidence NoSend(string reason) => new(reason, null, null, null, null);

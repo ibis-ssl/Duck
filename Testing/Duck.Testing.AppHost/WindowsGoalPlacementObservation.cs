@@ -162,6 +162,8 @@ internal sealed class WindowsGoalPlacementObservation(RefereeCommandSnapshot bas
 
 
     private readonly Dictionary<(ulong? GoalPacket, uint Blue, uint Yellow, uint StopCounter), int> centerAttempts = [];
+    private readonly Dictionary<(ulong? GoalPacket, uint Blue, uint Yellow, uint StopCounter),
+        (long RequestSequence, ulong PacketTimestamp)> lastCenterAttemptObservations = [];
 
     private static (ulong? GoalPacket, uint Blue, uint Yellow, uint StopCounter) CenterAttemptKey(WindowsGoalPlacementEvidence goal) =>
         (goal.FirstScoreObservation?.PacketTimestamp, goal.BlueScore, goal.YellowScore, goal.Stop!.CommandCounter);
@@ -171,12 +173,38 @@ internal sealed class WindowsGoalPlacementObservation(RefereeCommandSnapshot bas
         (goal.Send is null || goal.Send.Result is "goal_center_permission_missing" or "goal_center_deadline_expired") &&
         centerAttempts.GetValueOrDefault(CenterAttemptKey(goal)) < 3;
 
-    internal bool TryBeginCenterAttempt(WindowsGoalPlacementEvidence goal)
+    internal bool CanAttemptCenter(WindowsGoalPlacementEvidence goal, RefereeCommandSnapshot initial,
+        RefereeLifecycleObservation sample)
     {
-        if (!HasCenterAttempt(goal)) return false;
+        if (!HasCenterAttempt(goal) || goal.Stop is not { } stop ||
+            !MatchesMatch(initial, sample.Udp) || !MatchesMatch(initial, stop) ||
+            sample.Udp.Command != Referee.Types.Command.Stop || sample.Udp.CommandCounter != stop.CommandCounter ||
+            sample.Udp.Stage != stop.Stage || sample.Udp.CommandTimestamp != stop.CommandTimestamp ||
+            sample.Udp.BlueScore != goal.BlueScore || sample.Udp.YellowScore != goal.YellowScore ||
+            stop.BlueScore != goal.BlueScore || stop.YellowScore != goal.YellowScore ||
+            sample.Udp.NextCommand != stop.NextCommand ||
+            stop.NextCommand != (goal.ExpectedTeam == "BLUE"
+                ? Referee.Types.Command.PrepareKickoffBlue : Referee.Types.Command.PrepareKickoffYellow) ||
+            stop.PacketTimestamp is not { } stopPacket || sample.Udp.PacketTimestamp is not { } packetTimestamp ||
+            packetTimestamp < stopPacket)
+            return false;
+
+        var key = CenterAttemptKey(goal);
+        if (lastCenterAttemptObservations.TryGetValue(key, out var previous) &&
+            (sample.RequestSequence <= previous.RequestSequence || packetTimestamp <= previous.PacketTimestamp))
+            return false;
+
+        return true;
+    }
+
+    internal bool TryBeginCenterAttempt(WindowsGoalPlacementEvidence goal, RefereeCommandSnapshot initial,
+        RefereeLifecycleObservation sample)
+    {
+        if (!CanAttemptCenter(goal, initial, sample)) return false;
         var key = CenterAttemptKey(goal);
         var attempts = centerAttempts.GetValueOrDefault(key);
         centerAttempts[key] = attempts + 1;
+        lastCenterAttemptObservations[key] = (sample.RequestSequence, sample.Udp.PacketTimestamp!.Value);
         return true;
     }
 
@@ -231,7 +259,8 @@ internal sealed class WindowsGoalCenterTrace(string runId, ILogger logger)
 
     internal void Report(WindowsGoalPlacementEvidence goal, string phase, string reason,
         string? next = null, bool? distance = null, double? elapsedMs = null, bool force = false,
-        uint? counter = null, double? budgetMs = null)
+        uint? counter = null, double? budgetMs = null, double? parentResultReceivedMs = null,
+        double? refereeWaitMs = null, double? udpCallMs = null)
     {
         var key = (goal.BlueScore, goal.YellowScore, goal.FirstScoreObservation?.PacketTimestamp);
         if (episode != key)
@@ -243,8 +272,9 @@ internal sealed class WindowsGoalCenterTrace(string runId, ILogger logger)
         if (!force && lastByPhase.TryGetValue(phase, out var last) && last == value) return;
         lastByPhase[phase] = value;
         WindowsDevelopmentMatch.TryLog(() => logger.LogInformation(
-            "WINDOWS_MATCH_GOAL_CENTER run={RunId} blue={Blue} yellow={Yellow} goal_packet_us={GoalPacket} stop_counter={StopCounter} phase={Phase} reason={Reason} next_command={Next} center_distance={Distance} ownership_ms={OwnershipMs} elapsed_ms={ElapsedMs} budget_ms={BudgetMs}",
+            "WINDOWS_MATCH_GOAL_CENTER run={RunId} blue={Blue} yellow={Yellow} goal_packet_us={GoalPacket} stop_counter={StopCounter} phase={Phase} reason={Reason} next_command={Next} center_distance={Distance} ownership_ms={OwnershipMs} elapsed_ms={ElapsedMs} budget_ms={BudgetMs} parent_result_received_ms={ParentResultReceivedMs} referee_wait_ms={RefereeWaitMs} udp_call_ms={UdpCallMs}",
             runId, goal.BlueScore, goal.YellowScore, key.Item3, counter ?? goal.Stop?.CommandCounter,
-            phase, reason, next, distance, phase == "ownership" ? elapsedMs : null, elapsedMs, budgetMs));
+            phase, reason, next, distance, phase == "ownership" ? elapsedMs : null, elapsedMs, budgetMs,
+            parentResultReceivedMs, refereeWaitMs, udpCallMs));
     }
 }

@@ -31,6 +31,9 @@ public sealed record SimulatorControlSendEvidence(
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public double? GoalCenterRefereeWaitMilliseconds { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? GoalCenterUdpCallMilliseconds { get; init; }
 }
 
 /// <summary>Captures timestamps at the actual Simulator UDP send call.</summary>
