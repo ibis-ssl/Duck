@@ -18,6 +18,8 @@ internal sealed class RefereeApiMatcher : IRefereeLifecycleObservationSource
         ArgumentNullException.ThrowIfNull(observer);
         this.receiver = receiver;
         this.observer = observer;
+        if (!ReferenceEquals(receiver.Clock, observer.Clock))
+            throw new ArgumentException("UDP and API observation must use the same monotonic clock.", nameof(observer));
     }
 
     /// <summary>開始時のUDP証跡を保持してAPIを取得し、完了時にも同じpacketと現在有効なAPI要求を照合する。</summary>
@@ -98,7 +100,14 @@ internal sealed class RefereeApiMatcher : IRefereeLifecycleObservationSource
             {
                 return new(api.RequestSequence, udp.Command, api.State.Command.ToString(),
                     api.State.Phase.ToString(), api.State.Stage, api.State.StageTimeLeft, api.State,
-                    api.Continuation);
+                    api.Continuation)
+                {
+                    UdpReceivedAtTimestamp = udp.Diagnostic.ReceivedAtTimestamp,
+                    ApiParsedAtTimestamp = api.ReadCompletedTimestamp,
+                    ApiMatchStateParsedAtTimestamp = api.MatchStateParsedAtTimestamp,
+                    ApiContinuationParsedAtTimestamp = api.ContinuationParsedAtTimestamp,
+                    ObservationClock = observer.Clock,
+                };
             }
 
             await completed.WaitAsync(cancellationToken).ConfigureAwait(false);

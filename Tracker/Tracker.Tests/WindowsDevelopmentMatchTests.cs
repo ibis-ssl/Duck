@@ -555,7 +555,7 @@ public sealed class WindowsDevelopmentMatchTests
             calls.Add("api");
             return Task.FromResult<WebSocket>(new LifecycleWebSocket(apiResponses.Dequeue()));
         });
-        var source = new ComposeRefereeObservation(referee, client, "ibis-yellow");
+        var source = new ComposeRefereeObservation(referee, client, "ibis-yellow", requireFreshPacketTimestamp: true);
 
         var observation = await source.WaitForNextAsync(0, CancellationToken.None);
 
@@ -565,6 +565,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal((uint)8, observation.ApiSnapshot?.YellowScore);
         Assert.Equal((uint)9, observation.ApiSnapshot?.BlueScore);
         Assert.True(observation.ApiParsedAtTimestamp >= observation.UdpReceivedAtTimestamp);
+        Assert.True(observation.RequiresFreshPacketTimestamp);
     }
 
     [Theory]
@@ -579,7 +580,7 @@ public sealed class WindowsDevelopmentMatchTests
         var referee = new QueueRefereeCommandSource(calls, repeated, later);
         var client = CreateLifecycleClient(calls,
             new Queue<string>([LifecycleApiJson("NORMAL_SECOND_HALF", "1s", 10, 8)]));
-        var source = new ComposeRefereeObservation(referee, client, "ibis-yellow");
+        var source = new ComposeRefereeObservation(referee, client, "ibis-yellow", requireFreshPacketTimestamp: false);
         using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
@@ -605,7 +606,8 @@ public sealed class WindowsDevelopmentMatchTests
                 return Task.FromResult<WebSocket>(new LifecycleWebSocket(
                     LifecycleApiJson("NORMAL_SECOND_HALF", "1s", 10, 8)));
             }, timeProvider: time);
-        var source = new ComposeRefereeObservation(referee, client, "ibis-yellow", timeProvider: time);
+        var source = new ComposeRefereeObservation(referee, client, "ibis-yellow", timeProvider: time,
+            requireFreshPacketTimestamp: false);
         using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
@@ -632,6 +634,7 @@ public sealed class WindowsDevelopmentMatchTests
         var state = await client.ReadLifecycleStateAsync(CancellationToken.None);
 
         Assert.NotNull(state);
+        Assert.True(state.HasFrameTimestamps);
         Assert.Equal(0, state.ContinuationParsedAtTimestamp);
         Assert.Equal(TimeSpan.FromSeconds(2).Ticks, state.MatchStateParsedAtTimestamp);
         Assert.True(state.ContinuationParsedAtTimestamp < state.MatchStateParsedAtTimestamp);
@@ -656,7 +659,8 @@ public sealed class WindowsDevelopmentMatchTests
             }
             return Task.FromResult<WebSocket>(new LifecycleWebSocket(apiJson));
         }, new GameControllerStateReadOptions { Timeout = TimeSpan.FromSeconds(1) }, time);
-        var source = new ComposeRefereeObservation(referee, client, "ibis-yellow", timeProvider: time);
+        var source = new ComposeRefereeObservation(referee, client, "ibis-yellow", timeProvider: time,
+            requireFreshPacketTimestamp: false);
         using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
@@ -681,7 +685,7 @@ public sealed class WindowsDevelopmentMatchTests
             LifecycleApiJson("POST_GAME", "0s", 10, 8),
         ]);
         var client = CreateLifecycleClient(calls, apiResponses);
-        var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow");
+        var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow", requireFreshPacketTimestamp: false);
         var continuation = EndGameContinuation(blueScore: null, yellowScore: null);
         var control = new ComposeBoundaryControlClient(continuation);
         var fixture = new RefereeDriverFixture(
@@ -729,7 +733,7 @@ public sealed class WindowsDevelopmentMatchTests
             LifecycleApiJson(apiStage, "0s", apiBlue, apiBlue.HasValue ? 8u : null),
         ]);
         var client = CreateLifecycleClient(calls, apiResponses);
-        var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow");
+        var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow", requireFreshPacketTimestamp: false);
         var control = new ComposeBoundaryControlClient(EndGameContinuation(null, null));
         var fixture = new RefereeDriverFixture(new NoCommandSource(), control, observations);
 
@@ -763,7 +767,7 @@ public sealed class WindowsDevelopmentMatchTests
             LifecycleApiJson("POST_GAME", "0s", hasScores ? 10u : null, hasScores ? 8u : null),
         ]);
         var client = CreateLifecycleClient(calls, apiResponses);
-        var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow");
+        var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow", requireFreshPacketTimestamp: false);
         var control = new ComposeBoundaryControlClient(EndGameContinuation(null, null));
         var fixture = new RefereeDriverFixture(new NoCommandSource(), control, observations);
 
@@ -794,7 +798,7 @@ public sealed class WindowsDevelopmentMatchTests
             LifecycleApiJson("POST_GAME", "0s", null, null),
         ]);
         var client = CreateLifecycleClient(calls, apiResponses);
-        var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow");
+        var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow", requireFreshPacketTimestamp: false);
         var control = new ComposeBoundaryControlClient(EndGameContinuation(null, null));
         var fixture = new RefereeDriverFixture(new NoCommandSource(), control, observations);
 
@@ -823,7 +827,7 @@ public sealed class WindowsDevelopmentMatchTests
             LifecycleApiJson("POST_GAME", "0s", 10, 8),
         ]);
         var client = CreateLifecycleClient(calls, apiResponses);
-        var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow");
+        var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow", requireFreshPacketTimestamp: false);
         var control = new ComposeBoundaryControlClient(EndGameContinuation(10, 8));
         var fixture = new RefereeDriverFixture(
             new NoCommandSource(), control, observations);
@@ -846,7 +850,7 @@ public sealed class WindowsDevelopmentMatchTests
             NormalSecondHalfStop(100, 9, 8, 0), NormalSecondHalfStop(101, 9, 8, 0));
         var client = CreateLifecycleClient(calls,
             new Queue<string>([LifecycleApiJson("NORMAL_SECOND_HALF", "0s", 10, 8)]));
-        var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow");
+        var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow", requireFreshPacketTimestamp: false);
         var control = new ComposeBoundaryControlClient(EndGameContinuation(10, 8));
         var fixture = new RefereeDriverFixture(
             new NoCommandSource(), control, observations);
@@ -1306,7 +1310,7 @@ public sealed class WindowsDevelopmentMatchTests
         var api = new GameControllerStateClient(GameControllerWebSocketControlClient.DefaultEndpoint,
             (_, _) => Task.FromResult<WebSocket>(socket), timeProvider: time);
         var observation = new ComposeRefereeObservation(new DiagnosticRefereeSource(active), api, "Yellow",
-            diagnostics.RecordMatchConsistentReferee);
+            diagnostics.RecordMatchConsistentReferee, requireFreshPacketTimestamp: false);
 
         Task<RefereeCommandSnapshot?> Send(CancellationToken token)
         {
@@ -2157,7 +2161,8 @@ public sealed class WindowsDevelopmentMatchTests
         });
         var api = new GameControllerStateClient(GameControllerWebSocketControlClient.DefaultEndpoint,
             (_, _) => Task.FromResult<WebSocket>(new RefereeDriverNetworkAdapterTests.RecordingWebSocket(output)), timeProvider: clock);
-        var observation = new ComposeRefereeObservation(source, api, "crane", diagnostics.RecordMatchConsistentReferee);
+        var observation = new ComposeRefereeObservation(source, api, "crane", diagnostics.RecordMatchConsistentReferee,
+            requireFreshPacketTimestamp: false);
 
         var preparation = await source.WaitForChangeAsync(null, CancellationToken.None);
         Assert.Equal(baseline.Blue.Name, preparation.BlueTeamName);

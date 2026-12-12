@@ -186,6 +186,7 @@ internal sealed class GameControllerStateClient
                         ParsedAtUtc = clock.GetUtcNow(),
                         MatchStateParsedAtTimestamp = matchStateParsedAt!.Value,
                         ContinuationParsedAtTimestamp = continuationParsedAt!.Value,
+                        HasFrameTimestamps = true,
                     };
                 }
             }
@@ -325,6 +326,7 @@ internal sealed record GameControllerLifecycleApiState(
     internal DateTimeOffset ParsedAtUtc { get; init; }
     internal long MatchStateParsedAtTimestamp { get; init; }
     internal long ContinuationParsedAtTimestamp { get; init; }
+    internal bool HasFrameTimestamps { get; init; }
 }
 
 /// <summary>一回の状態読取に明示注入する有限窓と、完成message全体のbyte上限。</summary>

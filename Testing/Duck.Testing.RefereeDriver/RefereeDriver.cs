@@ -85,6 +85,7 @@ public sealed record RefereeLifecycleObservation(
     internal long? ApiMatchStateParsedAtTimestamp { get; init; }
     internal long? ApiContinuationParsedAtTimestamp { get; init; }
     internal TimeProvider? ObservationClock { get; init; }
+    internal bool RequiresFreshPacketTimestamp { get; init; }
 }
 
 /// <summary>Bounded diagnostics for one STOP/NEXT FORCE_START decision and its observed result.</summary>
@@ -1142,7 +1143,10 @@ public sealed class RefereeDriverFixture
 
         var now = clock.GetTimestamp();
         return IsFreshUdp(udpAt) && IsFreshApi(matchAt) &&
-            (observation.ApiContinuation is null || IsFreshApi(observation.ApiContinuationParsedAtTimestamp!.Value));
+            (observation.ApiContinuation is null || IsFreshApi(observation.ApiContinuationParsedAtTimestamp!.Value)) &&
+            (!observation.RequiresFreshPacketTimestamp ||
+                observation.Udp.PacketTimestamp is { } packetTimestamp &&
+                IsFreshPacketTimestamp(packetTimestamp, clock.GetUtcNow()));
 
         bool IsFreshUdp(long timestamp)
         {
@@ -1153,6 +1157,28 @@ public sealed class RefereeDriverFixture
         bool IsFreshApi(long timestamp)
         {
             var age = clock.GetElapsedTime(timestamp, now);
+            return age >= TimeSpan.Zero && age <= ServiceReceiveDiagnostics.FreshnessWindow;
+        }
+
+        static bool IsFreshPacketTimestamp(ulong timestamp, DateTimeOffset now)
+        {
+            // SSL GC defines packet_timestamp as UNIX microseconds at the sender. This is
+            // intentionally an absolute wall-clock check only for guarded actions; local
+            // monotonic receive age above remains a separate, required check.
+            var seconds = timestamp / 1_000_000;
+            if (seconds > (ulong)DateTimeOffset.MaxValue.ToUnixTimeSeconds())
+                return false;
+            DateTimeOffset sentAt;
+            try
+            {
+                sentAt = DateTimeOffset.FromUnixTimeSeconds((long)seconds)
+                    .AddTicks(checked((long)(timestamp % 1_000_000) * 10));
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                return false;
+            }
+            var age = now - sentAt;
             return age >= TimeSpan.Zero && age <= ServiceReceiveDiagnostics.FreshnessWindow;
         }
     }

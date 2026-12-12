@@ -26,6 +26,7 @@ internal sealed class RefereeReceiveService : IRefereeCommandSource, IAsyncDispo
 
     /// <summary>競合試験が既存処理の境界を観測する。未指定時は処理へ介入しない。</summary>
     internal Action<RefereeReceiveBoundary>? BoundaryObserver { get; init; }
+    internal TimeProvider Clock => diagnostics.Clock;
 
     internal RefereeReceiveService(
         IRefereeDatagramReceiver receiver,

@@ -90,7 +90,8 @@ internal sealed class WindowsDevelopmentMatch(
             using var referee = new UdpRefereeCommandSource(udp, observeOfficialPlacement: stack.WindowsMatchEngineId is not null);
             var recordedReferee = new RecordingRefereeCommandSource(referee, startDiagnostics);
             var gcState = new GameControllerStateClient(endpoint, ConnectAsync);
-            var observation = new ComposeRefereeObservation(recordedReferee, gcState, yellowTeam, startDiagnostics.RecordMatchConsistentReferee);
+            var observation = new ComposeRefereeObservation(recordedReferee, gcState, yellowTeam,
+                startDiagnostics.RecordMatchConsistentReferee, requireFreshPacketTimestamp: true);
             var driver = new RefereeDriverFixture(recordedReferee, control, observation);
             before = await WaitForVisionAsync(null, startup.Token);
             firstVision = await ReadLinuxVisionAsync(udp, startup.Token);
@@ -1593,7 +1594,8 @@ internal sealed class ComposeRefereeObservation(
     GameControllerStateClient api,
     string yellowTeam,
     Action<RefereeCommandSnapshot, GameControllerMatchSnapshot, long, DateTimeOffset>? observeMatch = null,
-    TimeProvider? timeProvider = null) : IRefereeLifecycleObservationSource
+    TimeProvider? timeProvider = null,
+    bool requireFreshPacketTimestamp = true) : IRefereeLifecycleObservationSource
 {
     private long sequence;
     private ulong? previousPacketTimestamp;
@@ -1700,6 +1702,7 @@ internal sealed class ComposeRefereeObservation(
                     ApiMatchStateParsedAtTimestamp = lifecycle?.MatchStateParsedAtTimestamp ?? matchedAtTimestamp,
                     ApiContinuationParsedAtTimestamp = lifecycle?.ContinuationParsedAtTimestamp,
                     ObservationClock = Clock,
+                    RequiresFreshPacketTimestamp = requireFreshPacketTimestamp,
                 };
             }
 

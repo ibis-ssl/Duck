@@ -789,6 +789,76 @@ public sealed class RefereeDriverFixtureTests
         Assert.True(control.ValidatedAfterInitialOutput);
     }
 
+    [Theory]
+    [InlineData(GameControllerContinueAction.EndGame, -6, false)]
+    [InlineData(GameControllerContinueAction.EndGame, 0, true)]
+    [InlineData(GameControllerContinueAction.EndGame, 6, false)]
+    [InlineData(GameControllerContinueAction.ForceStart, -6, false)]
+    [InlineData(GameControllerContinueAction.ForceStart, 0, true)]
+    [InlineData(GameControllerContinueAction.ForceStart, 6, false)]
+    public async Task ContinueMatchChecksWindowsPacketTimestampAtGuardedSend(
+        GameControllerContinueAction action, int packetAgeSeconds, bool expectSend)
+    {
+        var clock = new MatchDeadlineClock();
+        var packetTime = (ulong)(DateTimeOffset.UtcNow.AddSeconds(packetAgeSeconds).ToUnixTimeMilliseconds() * 1000);
+        RefereeLifecycleObservation WindowsEvidence(RefereeLifecycleObservation observation) =>
+            WithEvidenceTimes(observation, clock, 0, 0, 0) with
+            {
+                Udp = observation.Udp with { PacketTimestamp = packetTime + (ulong)observation.RequestSequence },
+                RequiresFreshPacketTimestamp = true,
+            };
+
+        RefereeCommandSnapshot initial;
+        IRefereeLifecycleObservationSource observations;
+        GameControllerContinuationState continuation;
+        if (action == GameControllerContinueAction.EndGame)
+        {
+            initial = ScoreMatchInitial();
+            observations = new SequenceLifecycleObservationSource(
+                WindowsEvidence(ScoreDifferenceObservation(10, 8, 101, requestSequence: 1)),
+                WindowsEvidence(ScoreDifferenceObservation(10, 8, 102, requestSequence: 2)),
+                WindowsEvidence(ScoreDifferenceObservation(10, 8, 103, requestSequence: 3)),
+                Observation(4, Referee.Types.Command.Stop, 14, Referee.Types.Stage.PostGame, packetTime + 4,
+                    "Stop", "Stop", "POST_GAME", null));
+            continuation = ContinueState("Stop", "Stop", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(20),
+                "END_GAME", 10, 8);
+        }
+        else
+        {
+            initial = new(Referee.Types.Command.Stop, 50, Stage: Referee.Types.Stage.NormalSecondHalf,
+                PacketTimestamp: packetTime);
+            var forceStartObservations = new List<RefereeLifecycleObservation>
+            {
+                WindowsEvidence(ReadyForceStartGuardObservation(1, 51, packetTime + 1,
+                    Referee.Types.Stage.NormalSecondHalf)),
+                WindowsEvidence(ReadyForceStartGuardObservation(2, 51, packetTime + 2,
+                    Referee.Types.Stage.NormalSecondHalf)),
+            };
+            if (expectSend)
+                forceStartObservations.Add(Observation(3, Referee.Types.Command.ForceStart, 52,
+                    Referee.Types.Stage.NormalSecondHalf, packetTime + 3,
+                    "Running", "Running", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(17)));
+            forceStartObservations.Add(Observation(expectSend ? 4 : 3, Referee.Types.Command.Stop,
+                expectSend ? 53u : 52u, Referee.Types.Stage.PostGame, packetTime + (expectSend ? 4u : 3u),
+                "Stop", "Stop", "POST_GAME", null));
+            observations = new SequenceLifecycleObservationSource([.. forceStartObservations]);
+            continuation = new("Stop", "Stop", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(17),
+                [new("FORCE_START", "UNKNOWN", "READY_MANUAL", HasContinuationIssues: false)],
+                "FORCE_START", "UNKNOWN");
+        }
+
+        var control = new GuardedLifecycleControlClient(continuation);
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control, observations);
+
+        var result = await fixture.ContinueMatchUntilPostGameAsync(initial, TimeSpan.FromSeconds(10),
+            CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(expectSend ? new[] { action } : Array.Empty<GameControllerContinueAction>(), control.Actions);
+        Assert.Equal(action == GameControllerContinueAction.ForceStart || expectSend,
+            control.ValidatedAfterInitialOutput);
+    }
+
     [Fact]
     public async Task LegacyControlClientDoesNotSendWhenGuardDeadlineHasExpired()
     {

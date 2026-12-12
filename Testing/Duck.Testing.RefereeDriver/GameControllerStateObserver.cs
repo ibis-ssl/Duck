@@ -13,6 +13,7 @@ internal sealed class GameControllerStateObserver
     private long? timestampHighWaterMark;
     private long clockVersion;
     private GameControllerApiObservation? current;
+    internal TimeProvider Clock => clock;
 
     internal GameControllerStateObserver(
         Uri endpoint,
@@ -107,7 +108,17 @@ internal sealed class GameControllerStateObserver
                 current = null;
                 return null;
             }
-            current = new(state.MatchState, state.Continuation, readEndpoint, generation, sequence, started, completed, age);
+            current = new(state.MatchState, state.Continuation, readEndpoint, generation, sequence, started, completed, age)
+            {
+                MatchStateParsedAtTimestamp = state.HasFrameTimestamps
+                    ? state.MatchStateParsedAtTimestamp
+                    : completed,
+                ContinuationParsedAtTimestamp = state.Continuation is null
+                    ? null
+                    : state.HasFrameTimestamps
+                        ? state.ContinuationParsedAtTimestamp
+                        : completed,
+            };
             return current;
         }
     }
@@ -184,4 +195,8 @@ internal sealed record GameControllerApiObservation(
     long RequestSequence,
     long ReadStartedTimestamp,
     long ReadCompletedTimestamp,
-    TimeSpan AgeUpperBound);
+    TimeSpan AgeUpperBound)
+{
+    internal long MatchStateParsedAtTimestamp { get; init; }
+    internal long? ContinuationParsedAtTimestamp { get; init; }
+}
