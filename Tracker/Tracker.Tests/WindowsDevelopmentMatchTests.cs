@@ -14,6 +14,26 @@ namespace Tracker.Tests;
 
 public sealed class WindowsDevelopmentMatchTests
 {
+    [Theory]
+    [InlineData(99, true, true, 10, 20, false)] // received before the boundary, published after it
+    [InlineData(100, true, true, 10, 20, false)]
+    [InlineData(101, false, false, 0, 0, false)] // cached Tracker flags with a fresh publication
+    [InlineData(101, true, false, 10, 20, false)]
+    [InlineData(101, true, true, 20, 10, false)]
+    [InlineData(101, true, true, 10, 20, true)]
+    public void PostGameCraneRequiresFreshReceiveParseAndPublish(
+        long received, bool hasReceive, bool hasParse, int parsedUs, int publishedUs, bool expected)
+    {
+        var output = $"ball_info:\n  tracker_detected: true\nrobot_info:\n- id: 0\n  available_tracker: true\n" +
+            $"delay_checkpoints:\n  reference_timestamp_ns: {received}\n  checkpoints:\n" +
+            (hasReceive ? "  - name: tracker_udp_received\n    relative_time_us: 0\n    value: ''\n" : "") +
+            (hasParse ? $"  - name: tracker_parsed\n    relative_time_us: {parsedUs}\n    value: ''\n" : "") +
+            $"  - name: world_model_published\n    relative_time_us: {publishedUs}\n    value: ''\n---\n";
+
+        Assert.True(WindowsDevelopmentMatch.HasCraneTracker(output));
+        Assert.Equal(expected, WindowsDevelopmentMatch.HasFreshCraneTrackerCheckpoints(output, 100));
+    }
+
     [Fact]
     public async Task ComposeObservationReadsUdpAgainAfterControllerApi()
     {

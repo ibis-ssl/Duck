@@ -40,6 +40,12 @@ internal sealed class WindowsDevelopmentMatch(
     {
         ulong? scoreVerificationBaselinePacketTimestamp = null;
         var verifyScore = Environment.GetEnvironmentVariable("DUCK237_SCORE_VERIFICATION") == "1";
+        var verifyPostGameTransport = verifyScore &&
+            Environment.GetEnvironmentVariable("DUCK237_POST_GAME_TRANSPORT") == "1";
+        long? postGameCraneBoundaryNs = null;
+        DateTimeOffset? postGameVisionBoundaryUtc = null;
+        RuntimeVisionHealthResponse? postGameVision = null;
+        WindowsMatchTrackerSample? postGameTrackerBaseline = null;
         var progress = new RefereeMatchProgress();
         var stage = "transport";
         var outcome = "transport_failed";
@@ -150,6 +156,26 @@ internal sealed class WindowsDevelopmentMatch(
                     onDiagnostic: diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = stack.RunId }));
                 WindowsScoreVerification.RequireTermination(scoredStop.Udp, termination, startDiagnostics.Snapshot(),
                     DateTimeOffset.UtcNow);
+                if (verifyPostGameTransport)
+                {
+                    stage = "verification_post_game_transport";
+                    using var final = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                    final.CancelAfter(TimeSpan.FromSeconds(25));
+                    await VerifyVerificationOwnershipAsync(final.Token);
+                    var clock = await ComposeAsync(final.Token, "exec", "-T", "crane", "python3", "-c",
+                        "import time; print(time.clock_gettime_ns(time.CLOCK_MONOTONIC))");
+                    if (!long.TryParse(clock, NumberStyles.None, CultureInfo.InvariantCulture, out var boundary) || boundary <= 0)
+                        throw new InvalidDataException("Crane CLOCK_MONOTONIC did not return a positive nanosecond timestamp.");
+                    postGameCraneBoundaryNs = boundary;
+                    postGameVisionBoundaryUtc = DateTimeOffset.UtcNow;
+
+                    postGameVision = await WaitForVisionAsync(null, final.Token, postGameVisionBoundaryUtc);
+                    postGameTrackerBaseline = await ReadLinuxTrackerAsync(udp, final.Token);
+                    finalTracker = await ReadLinuxTrackerAsync(udp, final.Token);
+                    RequireAdvancedFinalTracker(postGameTrackerBaseline, finalTracker);
+                    finalWorldModel = await WaitForCraneTrackerAsync(final.Token, boundary);
+                    after = await WaitForVisionAsync(postGameVision, final.Token, DateTimeOffset.UtcNow);
+                }
                 outcome = "passed";
                 return;
 
@@ -287,7 +313,13 @@ internal sealed class WindowsDevelopmentMatch(
                     visionBefore = before, visionAfter = after, firstVision, firstTracker, finalTracker, firstWorldModel, finalWorldModel,
                     kickoff, inPlayProgress = progress.Evidence, termination, continuationAtFailure,
                     startDiagnostics = startDiagnostics.Snapshot(), continuationDiagnostics, simulatorSetup, postSetupVision,
-                }, verifyScore, scoreVerificationBaselinePacketTimestamp),
+                }, verifyScore, scoreVerificationBaselinePacketTimestamp, verifyPostGameTransport,
+                    verifyPostGameTransport ? new
+                    {
+                        craneBoundaryNs = postGameCraneBoundaryNs, visionBoundaryUtc = postGameVisionBoundaryUtc,
+                        vision = postGameVision, trackerBaseline = postGameTrackerBaseline,
+                        tracker = finalTracker, craneWorldModel = finalWorldModel, subsequentVision = after,
+                    } : null, outcome == "passed"),
                 new { actions = startDiagnostics.Snapshot(), simulatorSetup, postSetupVision },
                 continuationDiagnostics,
                 logger,
@@ -324,15 +356,18 @@ internal sealed class WindowsDevelopmentMatch(
             throw new InvalidDataException("The Linux Tracker sample did not advance across the match.");
     }
 
-    internal static string SerializeMatchResult<T>(T result, bool verifyScore, ulong? baselinePacketTimestamp = null)
+    internal static string SerializeMatchResult<T>(T result, bool verifyScore, ulong? baselinePacketTimestamp = null,
+        bool verifyPostGameTransport = false, object? transportEvidence = null, bool passed = false)
     {
         if (!verifyScore)
             return JsonSerializer.Serialize(result, JsonOptions);
 
         var json = JsonSerializer.SerializeToNode(result, JsonOptions)!.AsObject();
         json.Remove("finalTransport");
-        json["verificationScope"] = "score_only";
-        json["postGameTransport"] = "not_verified";
+        json["verificationScope"] = verifyPostGameTransport ? "score_and_post_game_transport" : "score_only";
+        json["postGameTransport"] = verifyPostGameTransport && passed ? "verified" : "not_verified";
+        if (verifyPostGameTransport)
+            json["postGameTransportEvidence"] = JsonSerializer.SerializeToNode(transportEvidence, JsonOptions);
         json["cleanupEvidenceRequired"] = true;
         json["scoreVerificationBaselinePacketTimestamp"] = baselinePacketTimestamp;
         return json.ToJsonString(JsonOptions);
@@ -717,20 +752,21 @@ internal sealed class WindowsDevelopmentMatch(
         tracker.PublishSuccessCount > (previous?.TrackerOutput?.PublishSuccessCount ?? 0) &&
         tracker.PublishFailureCount == (previous?.TrackerOutput?.PublishFailureCount ?? 0);
 
-    private Task<string> WaitForCraneTrackerAsync(CancellationToken token) =>
+    private Task<string> WaitForCraneTrackerAsync(CancellationToken token, long? receivedAfterNs = null) =>
         WaitForCraneSampleAsync(ct => runner.RunAsync(stack.DockerExecutable,
             stack.CreateComposeArguments("exec", "-T", "crane", "timeout", "8s", "bash", "-lc",
                 "source /root/ibis_ws/install/setup.bash && exec ros2 topic echo --qos-durability volatile --once /world_model"), ct),
-            token);
+            token, receivedAfterNs);
 
     internal static async Task<string> WaitForCraneSampleAsync(Func<CancellationToken, Task<ComposeCommandResult>> read,
-        CancellationToken token)
+        CancellationToken token, long? receivedAfterNs = null)
     {
         while (true)
         {
             token.ThrowIfCancellationRequested();
             var result = await read(token);
-            if (result.ExitCode == 0 && HasCraneTracker(result.StandardOutput))
+            if (result.ExitCode == 0 && HasCraneTracker(result.StandardOutput) &&
+                (receivedAfterNs is null || HasFreshCraneTrackerCheckpoints(result.StandardOutput, receivedAfterNs.Value)))
                 return result.StandardOutput;
             await Task.Delay(250, token);
         }
@@ -739,6 +775,30 @@ internal sealed class WindowsDevelopmentMatch(
     internal static bool HasCraneTracker(string output) =>
         Regex.IsMatch(output, @"(?im)^\s*tracker_detected:\s*true\s*$") &&
         Regex.IsMatch(output, @"(?im)^\s*available_tracker:\s*true\s*$");
+
+    internal static bool HasFreshCraneTrackerCheckpoints(string output, long boundaryNs)
+    {
+        // ros2 topic echo --once emits one YAML message. Tracker receive must be its first checkpoint.
+        var delay = Regex.Match(output, @"(?m)^delay_checkpoints:[ \t]*\r?\n(?<body>(?:[ \t]+[^\r\n]*\r?\n?)*)");
+        var body = delay.Groups["body"].Value;
+        var reference = Regex.Match(body, @"(?m)^[ \t]+reference_timestamp_ns:[ \t]*(\d+)[ \t]*\r?$");
+        if (!long.TryParse(reference.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture,
+                out var receiveNs) || receiveNs <= boundaryNs)
+            return false;
+
+        var checkpoints = Regex.Matches(body,
+            @"(?m)^[ \t]*-[ \t]+name:[ \t]*(\w+)[ \t]*\r?\n[ \t]+relative_time_us:[ \t]*(-?\d+)[ \t]*\r?$");
+        if (checkpoints.Count == 0 || checkpoints[0].Groups[1].Value != "tracker_udp_received" ||
+            checkpoints[0].Groups[2].Value != "0")
+            return false;
+
+        var parsed = checkpoints.SingleOrDefault(point => point.Groups[1].Value == "tracker_parsed");
+        var published = checkpoints.SingleOrDefault(point => point.Groups[1].Value == "world_model_published");
+        return parsed is not null && published is not null && parsed.Index < published.Index &&
+            int.TryParse(parsed.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var parsedUs) &&
+            int.TryParse(published.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var publishedUs) &&
+            publishedUs >= parsedUs;
+    }
 
     private async Task<string> ComposeAsync(CancellationToken token, params string[] arguments)
     {
