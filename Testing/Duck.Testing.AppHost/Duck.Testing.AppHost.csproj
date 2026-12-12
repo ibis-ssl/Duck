@@ -4,9 +4,11 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <DefineConstants>$(DefineConstants);DUCK_APPHOST</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <Compile Include="..\..\scripts\start-duck-simulation.cs" Link="FixedMatchDocker.cs" />
     <InternalsVisibleTo Include="Tracker.Tests" />
   </ItemGroup>
   <ItemGroup>
@@ -24,6 +26,8 @@
     <Content Include="Fixtures\match\simulation_protocol_tigers.xml" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\match\sumatra-user.xml" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\match\autoreferee.xml" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Fixtures\match\Duck2020BTwoCameras.txt;Fixtures\match\DuckVisionNoise.txt"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Fixtures\match\ssl-game-controller-match.yaml" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\match\state-store-initial.json.stream" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\match\engine-config-initial.json" CopyToOutputDirectory="PreserveNewest" />
@@ -38,17 +42,17 @@
              CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
+  <!-- The repair target owns build output placement for both CM4 files. -->
   <ItemGroup Condition="Exists('$(IntermediateOutputPath)cm4-transport-control') and '$(DuckHostRuntimeProfile)' != 'true'">
     <Content Include="$(IntermediateOutputPath)cm4-transport-control"
              Link="cm4-transport-control"
-             CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="../../native/cm4-transport/*.c;../../native/cm4-transport/*.h" LogicalName="Cm4HelperSource.%(Filename)%(Extension)" />
     <Content Include="$(IntermediateOutputPath)cm4-transport-control.sha256"
              Condition="Exists('$(IntermediateOutputPath)cm4-transport-control.sha256') and '$(DuckHostRuntimeProfile)' != 'true'"
-             Link="cm4-transport-control.sha256" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+             Link="cm4-transport-control.sha256" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <Target Name="PublishCraneLaunchOverlay" BeforeTargets="CopyFilesToOutputDirectory" Condition="'$(DuckHostRuntimeProfile)' != 'true'">
     <PropertyGroup>
@@ -61,5 +65,25 @@
           DestinationFiles="$(OutputPath)crane-launch-overlay" />
     <Exec Condition="$([MSBuild]::IsOSPlatform('Unix'))"
           Command="chmod 0755 &quot;$(OutputPath)crane-launch-overlay&quot;" />
+  </Target>
+  <UsingTask TaskName="InstallCm4OutputPair" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <Task>
+      <Code Type="Class" Language="cs" Source="$(MSBuildProjectDirectory)/Build/InstallCm4OutputPair.cs" />
+    </Task>
+  </UsingTask>
+  <ItemGroup>
+    <Compile Remove="Build/InstallCm4OutputPair.cs" />
+  </ItemGroup>
+  <Target Name="RepairPreparedCm4TransportHelperOutput"
+          AfterTargets="CopyFilesToOutputDirectory"
+          Condition="'$(DuckHostRuntimeProfile)' != 'true' and Exists('$(IntermediateOutputPath)cm4-transport-control') and Exists('$(IntermediateOutputPath)cm4-transport-control.sha256')">
+    <ItemGroup>
+      <_Cm4NativeSource Include="../../native/cm4-transport/*.c;../../native/cm4-transport/*.h" />
+    </ItemGroup>
+    <InstallCm4OutputPair NativeSources="@(_Cm4NativeSource)" IntermediateDirectory="$(IntermediateOutputPath)"
+                          OutputDirectory="$(OutputPath)" />
+    <ItemGroup>
+      <FileWrites Include="$(OutputPath)cm4-transport-control;$(OutputPath)cm4-transport-control.sha256" />
+    </ItemGroup>
   </Target>
 </Project>

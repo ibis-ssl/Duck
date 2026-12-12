@@ -13,6 +13,7 @@ namespace Duck.Testing.AppHost;
 /// <param name="linuxTrackerEndpoint">Linux 側 Tracker 受信ポートを割り当てる Aspire エンドポイントです。</param>
 /// <param name="logger">中継の開始と最初のパケットを記録するロガーです。</param>
 /// <param name="windowsVisionTransportPort">Windows 側 Vision 転送の受信ポートです。</param>
+/// <param name="visionDestination">標準試合で RuntimeHost が Vision を受けるループバック終点です。</param>
 internal sealed class WindowsDevelopmentUdpTransfer(
     IPAddress trackerInterface,
     EndpointAnnotation linuxTrackerEndpoint,
@@ -20,6 +21,9 @@ internal sealed class WindowsDevelopmentUdpTransfer(
     int windowsVisionTransportPort = UdpTransfer.WindowsVisionTransportPort,
     IPEndPoint? visionDestination = null) : BackgroundService
 {
+    /// <summary>Vision データグラムの転送先です。</summary>
+    internal IPEndPoint VisionDestination => visionDestination ?? UdpTransfer.Vision;
+
     /// <summary>Docker Desktop の Linux ネットワークへ接続する WSL 仮想インターフェイスを選択します。</summary>
     /// <returns>選択したインターフェイス名と非ループバック IPv4 アドレスです。</returns>
     /// <exception cref="PlatformNotSupportedException">現在の OS が Windows ではありません。</exception>
@@ -69,7 +73,7 @@ internal sealed class WindowsDevelopmentUdpTransfer(
             logger.LogInformation("Listening for forwarded Vision on loopback UDP {Port} and Tracker on {TrackerInterface}.",
                 windowsVisionTransportPort, trackerInterface);
             await UdpTransfer.RunAsync(
-                visionInput, visionOutput, () => visionDestination ?? UdpTransfer.Vision,
+                visionInput, visionOutput, () => VisionDestination,
                 trackerInput, trackerOutput, () => new IPEndPoint(IPAddress.Loopback,
                     linuxTrackerEndpoint.AllocatedEndpoint?.Port ??
                         throw new InvalidOperationException("Compose did not publish its development Tracker transport port.")),

@@ -42,6 +42,7 @@
     <ProjectReference Include="..\Tracker.RuntimeHost\Tracker.RuntimeHost.csproj" />
     <ProjectReference Include="..\..\Testing\Duck.Testing.AppHost\Duck.Testing.AppHost.csproj" />
     <ProjectReference Include="..\..\Testing\Duck.Testing.RefereeDriver\Duck.Testing.RefereeDriver.csproj" />
+    <ProjectReference Include="..\..\Testing\Duck.Testing.DevelopmentUdpTransfer\Duck.Testing.DevelopmentUdpTransfer.csproj" />
     <ProjectReference Include="..\..\Testing\Duck.Testing.RefereeDriver.Host\Duck.Testing.RefereeDriver.Host.csproj" />
     <ProjectReference Include="..\..\Testing\Duck.Testing.CraneLaunchOverlay\Duck.Testing.CraneLaunchOverlay.csproj" />
     <ProjectReference Include="..\..\Testing\Duck.Testing.Diagnostics\Duck.Testing.Diagnostics.csproj" />
