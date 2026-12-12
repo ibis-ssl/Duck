@@ -17,17 +17,18 @@ internal sealed record WindowsMatchVisionSettings(
             null or "2" => 2,
             _ => throw new InvalidOperationException("Testing:WindowsMatch:CameraCount must be 1 or 2."),
         };
-        var noiseEnabled = noise switch
+        var realism = noise switch
         {
-            "off" => false,
-            null or "on" => true,
-            _ => throw new InvalidOperationException("Testing:WindowsMatch:VisionNoise must be on or off."),
+            "off" => "None",
+            null or "on" => "Realistic",
+            "coordinates" => "DuckVisionNoise",
+            _ => throw new InvalidOperationException("Testing:WindowsMatch:VisionNoise must be on, coordinates, or off."),
         };
         var geometry = cameras == 2 ? "Duck2020BTwoCameras" : "2020B";
-        var realism = noiseEnabled ? "DuckVisionNoise" : "None";
+        var noiseEnabled = realism != "None";
         var mounts = new List<DockerContainerMount>(2);
         if (cameras == 2) mounts.Add(FixtureMount("simulator", geometry, fixtureRoot));
-        if (noiseEnabled) mounts.Add(FixtureMount("simulator-realism", realism, fixtureRoot));
+        if (realism == "DuckVisionNoise") mounts.Add(FixtureMount("simulator-realism", realism, fixtureRoot));
         return new(cameras, noiseEnabled, geometry, realism, mounts.AsReadOnly());
     }
 

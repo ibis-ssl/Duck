@@ -4,12 +4,17 @@ namespace Duck.Testing.RefereeDriver;
 
 internal static class SimulatorKickoffFixture
 {
+    internal static byte[] CreateBallOnlySetupCommand() =>
+        new SimulatorCommand { Control = CreateCenteredBallControl() }.ToByteArray();
+
+    private static SimulatorControl CreateCenteredBallControl() => new()
+    {
+        TeleportBall = new TeleportBall { X = 0, Y = 0, Z = 0, Vx = 0, Vy = 0, Vz = 0 },
+    };
+
     internal static byte[] CreateOwnHalfSetupCommand(bool blueTeamOnPositiveHalf)
     {
-        var control = new SimulatorControl
-        {
-            TeleportBall = new TeleportBall { X = 0, Y = 0, Z = 0, Vx = 0, Vy = 0, Vz = 0 },
-        };
+        var control = CreateCenteredBallControl();
         var yellow = new (uint Id, float X, float Y)[]
         {
             (0, 4.2f, 0), (1, 1.2f, -2), (2, 1.2f, -1), (3, 1.2f, 0), (4, 1.2f, 1),

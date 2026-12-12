@@ -1816,7 +1816,15 @@ public sealed class WindowsDevelopmentMatchTests
             windowsMatchEngineId: expectedEngine);
         var runner = new PlacementComposeRunner();
         var udp = WindowsDevelopmentMatch.CreateMatchUdp(stack, runner);
-        var firstHalfPacket = SimulatorKickoffFixture.CreateOwnHalfSetupCommand(false);
+        var firstHalfPacket = udp.CreateKickoffSetupCommand(false);
+        var setup = SimulatorCommand.Parser.ParseFrom(firstHalfPacket).Control;
+        Assert.Equal(expectedEngine is null ? 22 : 0, setup.TeleportRobot.Count);
+        Assert.Equal(0f, setup.TeleportBall.X);
+        Assert.Equal(0f, setup.TeleportBall.Y);
+        Assert.Equal(0f, setup.TeleportBall.Z);
+        Assert.Equal(0f, setup.TeleportBall.Vx);
+        Assert.Equal(0f, setup.TeleportBall.Vy);
+        Assert.Equal(0f, setup.TeleportBall.Vz);
         var secondHalf = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 12, "crane",
             Referee.Types.Stage.NormalSecondHalfPre, 3456, 0, 0, Referee.Types.Command.PrepareKickoffBlue)
         {
@@ -1847,7 +1855,13 @@ public sealed class WindowsDevelopmentMatchTests
         if (expectedSends >= 1)
             Assert.Equal(Convert.ToBase64String(firstHalfPacket), runner.Placements[0].Payload);
         if (expectedSends == 2)
-            Assert.Equal(Convert.ToBase64String(SimulatorKickoffFixture.CreateOwnHalfSetupCommand(true)), runner.Placements[1].Payload);
+        {
+            var packet = SimulatorCommand.Parser.ParseFrom(Convert.FromBase64String(runner.Placements[1].Payload));
+            Assert.Equal(expectedEngine is null ? 22 : 0, packet.Control.TeleportRobot.Count);
+            Assert.Equal(0f, packet.Control.TeleportBall.X);
+            Assert.Equal(0f, packet.Control.TeleportBall.Y);
+            Assert.Equal(0f, packet.Control.TeleportBall.Z);
+        }
     }
 
     private sealed class PlacementComposeRunner : IComposeCommandRunner
