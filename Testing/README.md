@@ -226,6 +226,8 @@ Windows の `base` では RuntimeHost へのビジョン再送にマルチキャ
 
 FA780 のキャッシュ使用試行では、実装版 `2de1b5b6fc623aff4e96eeccfecf77bb4caec1ce` の標準 `--play-match` で、Simulator の Vision を Windows の RuntimeHost が受信し、ibis Tracker を出力しました。同じ試行で Docker 内の Crane が Tracker を受信・解析し（`tracker_udp_received`、`tracker_parsed`）、世界モデルに Vision と黄の自陣（`on_positive_half:false`）が記録されました。Game Controller の審判 UDP、時計進行、`POST_GAME` も確認しました。この試行では、引数なしの `base` の実通信、CM4 再作成後の再受信、現行版の対象イメージ不在からの受入は確認していません。[FA780 の検証記録](https://github.com/ibis-ssl/Duck/pull/241#issuecomment-7646269417)。
 
+2026-12-12 の別試行では、新規クローンで FA780 の Docker 資源がない状態から、手動で取得せず標準 `--play-match` を実行しました。対象9参照、Linux amd64、映像受信と追跡情報の送受信、Crane の認識、審判時計の進行、0–0 での `POST_GAME`、終了値0と資源回収を確認しました。この結果は実装版 `1aca53890f49738d902223b5b92b09a799ae43a2` の環境受け入れで、#218 の候補コミット自体の実機結果ではありません。[FA780 キャッシュなしの環境受入記録](https://github.com/ibis-ssl/Duck/pull/241#issuecomment-7648322255)。
+
 PR #135 で検討した旧 DCP での実現方式は採用していません。現行の Docker Compose では、CM4 を共有ネットワーク名前空間の起点とする方式を採用しています。失敗の実測記録と Docker 構成に関する仮説は分けて保持し、Docker 資源作成失敗の実測はありません。レビュー時に案として挙がった模擬器の応答先 `127.0.0.1`、機体制御側の指令 `12345/UDP`・設定 `12350/UDP`・応答用一斉送信、DCP 成立条件の再評価、I81-07H 重複見出しの整理は当時の記録であり、現在の構成や新しい実測の根拠にはしません（[PR #135 通常レビューの4件](https://github.com/ibis-ssl/Duck/pull/135#issuecomment-6997075946)）。
 
 Docker 内 RuntimeHost の標準 `match` は `--play-docker-match` が不足する固定入力と Java エージェントを準備してから AppHost をビルドします。追加の `PowerShell` 準備スクリプトや利用者による生成物のコピーは不要です。
