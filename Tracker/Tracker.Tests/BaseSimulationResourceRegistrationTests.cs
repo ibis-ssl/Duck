@@ -679,9 +679,11 @@ public sealed class BaseSimulationResourceRegistrationTests
     /// <summary>選択したシミュレーションサービスが DCP 所有のコンテナリソースとして登録されることを確認します。</summary>
     /// <returns>非同期試験の完了を表します。</returns>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task BaseRegistrationUsesDcpOwnedContainerResourcesForTheSelectedSimulationServices(bool windowsCompose)
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    [InlineData(true, true, false)]
+    public async Task BaseRegistrationUsesDcpOwnedContainerResourcesForTheSelectedSimulationServices(bool windowsCompose, bool unifiedTigers, bool blueAi)
     {
         var builder = DistributedApplication.CreateBuilder([]);
         var fixtureRoot = Path.Combine(Path.GetTempPath(), "duck-base-model-" + Guid.NewGuid().ToString("N"));
@@ -690,6 +692,8 @@ public sealed class BaseSimulationResourceRegistrationTests
         Directory.CreateDirectory(matchFixtureRoot);
         foreach (var source in Directory.EnumerateFiles(Path.Combine(AppContext.BaseDirectory, "Fixtures", "match")))
             File.Copy(source, Path.Combine(matchFixtureRoot, Path.GetFileName(source)));
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "simulation_protocol_windows_tracker.xml"),
+            Path.Combine(fixtureRoot, "Fixtures", "simulation_protocol_windows_tracker.xml"));
         File.WriteAllText(Path.Combine(fixtureRoot, BaseSimulationResourceRegistration.Cm4TransportHelperAssetName), "fixture-only");
         File.WriteAllText(Path.Combine(fixtureRoot, "crane-launch-overlay"), "fixture-only");
         var craneTargetSettings = CraneTargetAddressSettings.FromConfiguration(
@@ -724,13 +728,17 @@ public sealed class BaseSimulationResourceRegistrationTests
                     MatchMode: !windowsCompose,
                     ComposeStack: compose,
                     WindowsMatchGameControllerMounts: mounts,
-                    WindowsMatchLegacyFeedback: true),
+                    WindowsMatchLegacyFeedback: true, WindowsMatchUnifiedTigers: unifiedTigers,
+                    WindowsMatchBlueAiEnabled: blueAi),
                 _ => AddDuck(builder),
                 _ => { },
                 appHostAssetRoot: fixtureRoot);
 
             if (compose is not null)
             {
+                if (unifiedTigers)
+                    WindowsDevelopmentMatchInputs.AddPassiveTrackers(compose, builder, AppContext.BaseDirectory,
+                        recordErForceRefereeEvents: true, useMatchTigersTracker: true);
                 var services = compose.Services.ToDictionary(service => service.ServiceName);
                 foreach (var role in new[] { "simulator", "cm4-sim", "crane", "game-controller", "tigers-blue", "autoref-tigers" })
                     Assert.Contains(role, services.Keys);
@@ -742,7 +750,7 @@ public sealed class BaseSimulationResourceRegistrationTests
                 Assert.Contains(craneReference, yaml);
                 Assert.Contains(Launcher.BuildWindowsMatchPullCommands(Launcher.Options.Parse(["--play-match"])),
                     command => command.SequenceEqual(new[] { "pull", "--platform", "linux/amd64", craneReference }));
-                Assert.Contains("--aiBlue", yaml);
+                Assert.Equal(blueAi, services["tigers-blue"].Command.Contains("--aiBlue"));
                 Assert.Contains("--active", yaml);
                 var blueTrackerMount = Assert.Single(services["tigers-blue"].Mounts,
                     mount => mount.Target == "/Sumatra/config/moduli/simulation_protocol.xml");
@@ -752,7 +760,20 @@ public sealed class BaseSimulationResourceRegistrationTests
                 var blueExporter = System.Xml.Linq.XDocument.Load(blueTrackerMount.Source).Root!.Elements("module")
                     .Single(module => (string?)module.Attribute("id") == trackerModuleId).Element("properties")!;
                 Assert.Equal("224.5.23.2", blueExporter.Element("address")!.Value);
-                Assert.Equal("10011", blueExporter.Element("port")!.Value);
+                Assert.Equal(unifiedTigers ? "11011" : "10011", blueExporter.Element("port")!.Value);
+                if (unifiedTigers)
+                {
+                    Assert.Single(services.Values, service => service.Image == FixedMatchDocker.TigersTrackerReference);
+                    Assert.DoesNotContain("tracker-tigers", services.Keys);
+                    Assert.Contains("tracker-erforce", services.Keys);
+                    var ids = System.Xml.Linq.XDocument.Load(blueTrackerMount.Source).Root!.Elements("module")
+                        .Select(module => ((string)module.Attribute("id")!).Split('.')[^1]).Order(StringComparer.Ordinal);
+                    if (!blueAi)
+                        Assert.Equal(new[] { "ACam", "AReferee", "ATimer", "AVisionFilter", "AWorldPredictor",
+                            "BotParamsManager", "GeometryUpdater", "VisionTrackerSender" }, ids);
+                    var userConfig = System.Xml.Linq.XDocument.Load(Path.Combine(fixtureRoot, "sumatra-user.xml")).Root!;
+                    Assert.Equal("false", (string?)userConfig.Element("controlYellowTeam"));
+                }
                 var originalExporter = System.Xml.Linq.XDocument.Load(
                     Path.Combine(matchFixtureRoot, "simulation_protocol_tigers.xml")).Root!.Elements("module")
                     .Single(module => (string?)module.Attribute("id") == trackerModuleId).Element("properties")!;

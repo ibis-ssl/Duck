@@ -927,7 +927,9 @@ var baseResources = BaseSimulationResourceRegistration.Add(
         WindowsMatchGameControllerMounts: windowsMatchMounts,
         WindowsMatchSimulatorMounts: windowsMatchVision?.Mounts,
         WindowsMatchGameControllerTag: prepareWindowsMatchInputs ? gameControllerImageTag : null,
-        WindowsMatchLegacyFeedback: IsEnabled(builder.Configuration["Testing:WindowsMatch:LegacyFeedbackEnabled"])),
+        WindowsMatchLegacyFeedback: IsEnabled(builder.Configuration["Testing:WindowsMatch:LegacyFeedbackEnabled"]),
+        WindowsMatchUnifiedTigers: standardWindowsMatch,
+        WindowsMatchBlueAiEnabled: !string.Equals(builder.Configuration["Testing:WindowsMatch:BlueAiEnabled"], "false", StringComparison.OrdinalIgnoreCase)),
     simulatorResource =>
     {
         if (hostRuntimeDockerPeripherals && testingMode != "base")
@@ -1107,7 +1109,7 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
     {
         WindowsDevelopmentMatchInputs.AddVisionViewer(stack, builder, windowsMatchDirectory);
         WindowsDevelopmentMatchInputs.AddPassiveTrackers(stack, builder, AppContext.BaseDirectory,
-            recordErForceRefereeEvents: standardWindowsMatch);
+            recordErForceRefereeEvents: standardWindowsMatch, useMatchTigersTracker: standardWindowsMatch);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var preflight = await WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, identityExpectedEngineId!,
             new DockerComposeCommandRunner(), deadline.Token, prepareWindowsMatchInputs);

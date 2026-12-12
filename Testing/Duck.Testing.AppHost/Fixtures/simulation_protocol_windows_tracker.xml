@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Windows match comparison tracker. Derived from the Sumatra 2025 simulation protocol fixture. -->
+<centralSoftware>
+    <globalConfiguration>
+        <environment>SIMULATOR</environment>
+    </globalConfiguration>
+    <module id="edu.tigers.sumatra.cam.ACam">
+        <implementation>edu.tigers.sumatra.cam.SSLVisionCam</implementation>
+        <properties>
+            <port>10020</port>
+        </properties>
+    </module>
+    <module id="edu.tigers.sumatra.geometry.GeometryUpdater">
+        <dependency>edu.tigers.sumatra.cam.ACam</dependency>
+    </module>
+    <module id="edu.tigers.sumatra.vision.AVisionFilter">
+        <implementation>edu.tigers.sumatra.vision.VisionFilterImpl</implementation>
+        <dependency>edu.tigers.sumatra.referee.AReferee</dependency>
+        <dependency>edu.tigers.sumatra.cam.ACam</dependency>
+    </module>
+    <module id="edu.tigers.sumatra.wp.AWorldPredictor">
+        <implementation>edu.tigers.sumatra.wp.WorldInfoCollector</implementation>
+        <dependency>edu.tigers.sumatra.referee.AReferee</dependency>
+        <dependency>edu.tigers.sumatra.vision.AVisionFilter</dependency>
+        <dependency>edu.tigers.sumatra.botparams.BotParamsManager</dependency>
+        <dependency>edu.tigers.sumatra.timer.ATimer</dependency>
+        <dependency>edu.tigers.sumatra.cam.ACam</dependency>
+    </module>
+    <module id="edu.tigers.sumatra.referee.AReferee">
+        <implementation>edu.tigers.sumatra.referee.Referee</implementation>
+        <properties>
+            <source>NETWORK</source>
+            <port>11003</port>
+            <gameController>false</gameController>
+            <publishRefereeMessages>false</publishRefereeMessages>
+        </properties>
+    </module>
+    <module id="edu.tigers.sumatra.botparams.BotParamsManager" />
+    <module id="edu.tigers.sumatra.timer.ATimer">
+        <implementation>edu.tigers.sumatra.timer.SumatraTimer</implementation>
+    </module>
+    <module id="edu.tigers.sumatra.wp.exporter.VisionTrackerSender">
+        <implementation>edu.tigers.sumatra.wp.exporter.VisionTrackerSender</implementation>
+        <properties>
+            <address>224.5.23.2</address>
+            <port>11011</port>
+        </properties>
+        <dependency>edu.tigers.sumatra.wp.AWorldPredictor</dependency>
+    </module>
+</centralSoftware>

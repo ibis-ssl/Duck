@@ -56,7 +56,9 @@ internal sealed record BaseSimulationRegistrationOptions(
     string? WindowsMatchGameControllerTag = null,
     bool WindowsMatchLegacyFeedback = false,
     bool PreparedDockerMatch = false,
-    IReadOnlyList<DockerContainerMount>? WindowsMatchSimulatorMounts = null);
+    IReadOnlyList<DockerContainerMount>? WindowsMatchSimulatorMounts = null,
+    bool WindowsMatchUnifiedTigers = false,
+    bool WindowsMatchBlueAiEnabled = true);
 
 /// <summary>登録済みの通常シミュレーション資源をまとめた結果です。</summary>
 /// <param name="Duck">Duck リソースです。</param>
@@ -348,6 +350,8 @@ internal static class BaseSimulationResourceRegistration
             var assetRoot = Path.GetFullPath(appHostAssetRoot ?? AppContext.BaseDirectory);
             var sumatraProtocolPath = Path.Combine(assetRoot, "Fixtures", "match", "simulation_protocol_tigers.xml");
             var sumatraUserConfigPath = Path.Combine(assetRoot, "Fixtures", "match", "sumatra-user.xml");
+            var unifiedTigers = windowsParticipants is not null && options.WindowsMatchUnifiedTigers;
+            var passiveTigers = unifiedTigers && !options.WindowsMatchBlueAiEnabled;
             if (windowsParticipants is not null)
             {
                 var userConfig = System.Xml.Linq.XDocument.Load(sumatraUserConfigPath);
@@ -357,10 +361,14 @@ internal static class BaseSimulationResourceRegistration
                 sumatraUserConfigPath = Path.Combine(matchDirectory, "sumatra-user.xml");
                 userConfig.Save(sumatraUserConfigPath);
 
-                var protocol = System.Xml.Linq.XDocument.Load(sumatraProtocolPath);
+                var protocol = System.Xml.Linq.XDocument.Load(passiveTigers
+                    ? Path.Combine(assetRoot, "Fixtures", "simulation_protocol_windows_tracker.xml")
+                    : sumatraProtocolPath);
                 var trackerExporter = protocol.Root!.Elements("module").Single(module =>
                     (string?)module.Attribute("id") == "edu.tigers.sumatra.wp.exporter.VisionTrackerSender");
-                trackerExporter.Element("properties")!.Element("port")!.Value = "10011";
+                trackerExporter.Element("properties")!.Element("port")!.Value = unifiedTigers
+                    ? WindowsDevelopmentMatchInputs.TigersTrackerPort.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    : "10011";
                 sumatraProtocolPath = Path.Combine(matchDirectory, "simulation_protocol_tigers.xml");
                 protocol.Save(sumatraProtocolPath);
             }
@@ -368,7 +376,10 @@ internal static class BaseSimulationResourceRegistration
             var tigersSpec = new DockerContainerSpec(
                     "tigers-blue",
                     FixedMatchDocker.TigersTrackerReference,
-                    [
+                    passiveTigers
+                    ? ["--headless", "--visionAddress", "224.5.23.2:10020", "--refereeAddress", "224.5.23.1:11003",
+                       "--moduli", "simulation_protocol"]
+                    : [
                         "--headless", "--aiBlue",
                         "--visionAddress", "224.5.23.2:10020",
                         "--refereeAddress", "224.5.23.1:11003",

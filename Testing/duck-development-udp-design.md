@@ -338,3 +338,9 @@ MCAP の添付 `windows-match-result.json` で `goalCenterEnabled` と `goalPlac
 ### 公式ボール配置
 
 Windows 標準試合の Duck 配置補助は、審判 UDP と GC API が一致する現在の `BALL_PLACEMENT` に従います。反則種別や再開指令の種類を条件にせず、担当チームと有限な指定位置を照合します。試行が所有するシミュレーターへ、照合した現在の配置局面につき球の配置を1回送ります。担当や指定位置が変われば新しい配置として照合し、位置が元に戻った場合も新しい局面とします。所有先を確認した後に再照合を始め、Docker 起動直前に再照合の3秒枠と試合全体の期限を確認します。公式配置が有効な間は、得点後のセンター補助も審判の指定位置を上書きしません。Duck の公式配置補助は `Testing__WindowsMatch__OfficialPlacement=false` で停止できます。
+
+### Windows 標準試合の TIGERs 追跡
+
+標準の `--play-match` では `tigers-blue` の一つの Sumatra が青AIと追跡を担当します。追跡を UDP 11011 に出力し、録画では従来どおり `tigers` として扱います。`Testing__WindowsMatch__BlueAiEnabled=false` の場合は同じ枠で追跡専用の構成を読み込み、AI、ロボット制御、AutoRef、チーム登録のモジュールを起動しません。対戦用の TIGERs AutoRef は別サービスで従来の UDP 10010 を維持します。GC と Crane の入力、および Duck と ER-Force の追跡経路は従来と同じです。
+
+統合前の構成では青AI側の UDP 10011 と比較側の UDP 11011 が別々に設定されていました。Sumatra の追跡送信 UUID は送信側インスタンスごとに生成されます。比較用構成からも制御モジュールが起動することは構成とソースで確認できましたが、同一ポートへの重複送信は実測で確認していません。

@@ -133,18 +133,21 @@ internal static class WindowsDevelopmentMatchInputs
     private const string IsolatedErForceRefereePort = "11033";
 
     internal static void AddPassiveTrackers(ComposeSimulationStack stack, IDistributedApplicationBuilder builder,
-        string appHostDirectory, bool recordErForceRefereeEvents = false)
+        string appHostDirectory, bool recordErForceRefereeEvents = false, bool useMatchTigersTracker = false)
     {
-        var fixture = Path.Combine(appHostDirectory, "Fixtures", "simulation_protocol_comparison.xml");
-        if (!File.Exists(fixture))
-            throw new FileNotFoundException("TIGERs tracker fixture is missing.", fixture);
+        if (!useMatchTigersTracker)
+        {
+            var fixture = Path.Combine(appHostDirectory, "Fixtures", "simulation_protocol_comparison.xml");
+            if (!File.Exists(fixture))
+                throw new FileNotFoundException("TIGERs tracker fixture is missing.", fixture);
 
-        stack.AddService(builder, TigersTrackerService, TigersTrackerService, FixedMatchDocker.TigersTrackerReference,
-            command: ["--headless", "--moduli", "simulation_protocol_comparison",
-                "--visionAddress", "224.5.23.2:10020", "--refereeAddress", "224.5.23.1:11003",
-                "--trackerAddress", $"224.5.23.2:{TigersTrackerPort}"],
-            mounts: [new ComposeBindMount(fixture, "/Sumatra/config/moduli/simulation_protocol_comparison.xml",
-                ReadOnly: true)]);
+            stack.AddService(builder, TigersTrackerService, TigersTrackerService, FixedMatchDocker.TigersTrackerReference,
+                command: ["--headless", "--moduli", "simulation_protocol_comparison",
+                    "--visionAddress", "224.5.23.2:10020", "--refereeAddress", "224.5.23.1:11003",
+                    "--trackerAddress", $"224.5.23.2:{TigersTrackerPort}"],
+                mounts: [new ComposeBindMount(fixture, "/Sumatra/config/moduli/simulation_protocol_comparison.xml",
+                    ReadOnly: true)]);
+        }
         // Standard matches preconfigure ER-Force as log-only. Other entry points keep it isolated.
         stack.AddService(builder, ErForceTrackerService, ErForceTrackerService, FixedMatchDocker.ErForceTrackerReference,
             command: ["--vision-port", "10020", "--tracker-port",
@@ -204,7 +207,8 @@ internal static class WindowsDevelopmentMatchInputs
             if (inspection.Engine != engine || inspection.Missing.Length > 0)
                 throw new InvalidOperationException("Docker inputs changed after tag preparation. Rerun the launcher to inspect the configured tags again.");
             evidence.AddRange(inspection.Present);
-            foreach (var (service, reference) in references.Where(item => IsObserverImage(item.Service)))
+            foreach (var (service, reference) in references.Where(item => IsObserverImage(item.Service) ||
+                (stack.WindowsMatchEngineId is not null && item.Service == "tigers-blue")))
                 evidence.Add(await FixedMatchDocker.InspectImageAsync(Run, service, reference, strict: true));
             foreach (var image in evidence.Where(image => image.Service != "transfer-base"))
                 stack.Services.Single(item => item.ServiceName == image.Service).UsePreparedImage(image.Reference);
