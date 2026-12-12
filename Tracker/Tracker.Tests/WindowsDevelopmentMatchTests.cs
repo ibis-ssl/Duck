@@ -198,7 +198,7 @@ public sealed class WindowsDevelopmentMatchTests
         var verified = false;
         var ownershipClock = new KickoffDeadlineTestClock();
         var placement = new WindowsOfficialOutPlacement(initial,
-            ownershipToken =>
+            (ownershipToken, reportStep) =>
             {
                 verified = true;
                 if (scenario == "ownership_engine_unavailable")
@@ -207,6 +207,9 @@ public sealed class WindowsDevelopmentMatchTests
                     throw new InvalidOperationException("The owned simulator identity changed.");
                 if (scenario == "ownership_timeout")
                 {
+                    ownershipClock.Microseconds = 2_400_000;
+                    reportStep("game-controller", "engine_info");
+                    ownershipClock.Microseconds = 3_000_000;
                     ownershipClock.FireDeadline(TimeSpan.FromSeconds(3));
                     ownershipToken.ThrowIfCancellationRequested();
                 }
@@ -280,7 +283,9 @@ public sealed class WindowsDevelopmentMatchTests
 
         if (scenario == "disabled") Assert.False(verified);
         if (scenario is "ownership_timeout" or "ownership_engine_unavailable")
-            Assert.Contains(logger.Entries, line => line.Contains($"reason={scenario}", StringComparison.Ordinal));
+            Assert.Contains(logger.Entries, line => line.Contains($"reason={scenario}", StringComparison.Ordinal) &&
+                (scenario != "ownership_timeout" ||
+                 line.Contains("service=game-controller step=engine_info ownership_ms=3000 step_ms=600", StringComparison.Ordinal)));
         if (!expected)
         {
             Assert.Empty(sent);
@@ -332,7 +337,7 @@ public sealed class WindowsDevelopmentMatchTests
         var clock = new KickoffTestClock();
         var expire = expireFirstDispatch;
         var evidence = new WindowsMatchMcapArchiveEvidence();
-        var placement = new WindowsOfficialOutPlacement(baseline, _ => Task.FromResult("owned"),
+        var placement = new WindowsOfficialOutPlacement(baseline, (_, _) => Task.FromResult("owned"),
             _ => Task.FromResult<GameControllerContinuationState?>(current), (_, _) => Task.FromResult(latest),
             (_, bytes, _, beforeStart, started) =>
             {

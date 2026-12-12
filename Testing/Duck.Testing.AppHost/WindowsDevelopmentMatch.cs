@@ -210,7 +210,7 @@ internal sealed class WindowsDevelopmentMatch(
                 throw new InvalidOperationException("The Game Controller did not confirm autoContinue after kickoff.");
             var officialOutPlacement = stack.WindowsMatchEngineId is not null
                 ? new WindowsOfficialOutPlacement(initial.Udp,
-                    token => VerifyOfficialPlacementTargetAsync(imageEvidence, token),
+                    (token, reportStep) => VerifyOfficialPlacementTargetAsync(imageEvidence, token, reportStep),
                     token => gcState.ReadContinuationStateAsync(token), observation.PeekNextAsync,
                     SendOfficialPlacementAsync, stack.RunId, logger, mcapArchiveEvidence,
                     officialPlacementEnabled, matchDeadline)
@@ -710,13 +710,17 @@ internal sealed class WindowsDevelopmentMatch(
     }
 
     private async Task<string> VerifyOfficialPlacementTargetAsync(
-        IReadOnlyList<WindowsMatchRunningImageEvidence> images, CancellationToken token)
+        IReadOnlyList<WindowsMatchRunningImageEvidence> images, CancellationToken token,
+        Action<string, string>? reportStep = null)
     {
-        var ownershipRunner = new OfficialPlacementOwnershipRunner(runner);
+        var serviceInProgress = "engine_final";
+        var ownershipRunner = new OfficialPlacementOwnershipRunner(runner,
+            command => reportStep?.Invoke(serviceInProgress, command));
         string? sharedNamespace = null;
         string? transferId = null;
         foreach (var service in new[] { ComposeSimulationStack.OwnerServiceName, "simulator", "game-controller", "development-udp-transfer" })
         {
+            serviceInProgress = service;
             var expected = images.Single(item => item.Service == service && item.VerificationStatus == "verified");
             if (expected.ContainerId is not { } id || await ComposeAsync(stack, ownershipRunner, token, ["ps", "--quiet", service]) != id)
                 throw new InvalidOperationException($"The owned {service} container changed before official ball placement.");
@@ -739,6 +743,7 @@ internal sealed class WindowsDevelopmentMatch(
                 transferId = id;
         }
 
+        serviceInProgress = "engine_final";
         await stack.VerifyWindowsMatchEngineAsync(ownershipRunner, token);
         return transferId!;
     }
@@ -1517,10 +1522,19 @@ internal sealed class RecordingRefereeCommandSource(
     }
 }
 
-internal sealed class OfficialPlacementOwnershipRunner(IComposeCommandRunner inner) : IComposeCommandRunner
+internal sealed class OfficialPlacementOwnershipRunner(IComposeCommandRunner inner, Action<string>? reportCommand = null) : IComposeCommandRunner
 {
     public async Task<ComposeCommandResult> RunAsync(string executable, IReadOnlyList<string> arguments, CancellationToken token)
     {
+        reportCommand?.Invoke(arguments.Count > 2 ? arguments[2] switch
+        {
+            "compose" => "compose_ps",
+            "context" => "context_inspect",
+            "info" => "engine_info",
+            "inspect" => "container_inspect",
+            "exec" => "network_namespace",
+            _ => "unknown",
+        } : "unknown");
         var result = await inner.RunAsync(executable, arguments, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         if (result.ExitCode != 0 && IsEngineUnavailable(result.StandardError))
@@ -1542,7 +1556,7 @@ internal sealed class OfficialPlacementEngineUnavailableException()
 
 internal sealed class WindowsOfficialOutPlacement(
     RefereeCommandSnapshot initial,
-    Func<CancellationToken, Task<string>> verifyTarget,
+    Func<CancellationToken, Action<string, string>, Task<string>> verifyTarget,
     Func<CancellationToken, Task<GameControllerContinuationState?>> readCurrentState,
     Func<long, CancellationToken, Task<RefereeLifecycleObservation>> readLatestObservation,
     Func<string, byte[], CancellationToken, Action, Action, Task<SimulatorControlSendEvidence>> send,
@@ -1557,16 +1571,16 @@ internal sealed class WindowsOfficialOutPlacement(
     private (Referee.Types.Stage? Stage, uint Counter, Referee.Types.Command Command, float X, float Y)? active;
     private long episodeSequence;
     private bool dispatched;
-    private (long Episode, string Reason)? lastDiagnostic;
+    private (long Episode, string Reason, string? Service, string? Step)? lastDiagnostic;
 
-    private void Report(string reason)
+    private void Report(string reason, string? service = null, string? step = null, double? elapsedMs = null, double? stepElapsedMs = null)
     {
-        var diagnostic = (episodeSequence, reason);
+        var diagnostic = (episodeSequence, reason, service, step);
         if (lastDiagnostic == diagnostic) return;
         lastDiagnostic = diagnostic;
         WindowsDevelopmentMatch.TryLog(() => logger.LogInformation(
-            "WINDOWS_MATCH_OFFICIAL_PLACEMENT_SKIPPED run={RunId} observation={Observation} reason={Reason}",
-            runId, episodeSequence, reason));
+            "WINDOWS_MATCH_OFFICIAL_PLACEMENT_SKIPPED run={RunId} observation={Observation} reason={Reason} service={Service} step={Step} ownership_ms={ElapsedMs} step_ms={StepElapsedMs}",
+            runId, episodeSequence, reason, service, step, elapsedMs, stepElapsedMs));
     }
 
     private bool TrackPlacement(RefereeLifecycleObservation observation)
@@ -1624,29 +1638,41 @@ internal sealed class WindowsOfficialOutPlacement(
         string transferId;
         var ownershipBudget = TimeSpan.FromSeconds(3);
         var ownershipDeadline = new RefereeMatchDeadline(clock, clock.GetTimestamp(), ownershipBudget);
+        var service = "unknown";
+        var step = "unknown";
+        var stepStarted = ownershipDeadline.StartedAt;
+        void ReportOwnership(string reason) => Report(reason, service, step,
+            clock.GetElapsedTime(ownershipDeadline.StartedAt).TotalMilliseconds,
+            clock.GetElapsedTime(stepStarted).TotalMilliseconds);
+
         using (var timer = new CancellationTokenSource(ownershipBudget, clock))
         using (var ownership = CancellationTokenSource.CreateLinkedTokenSource(token, timer.Token))
         {
             try
             {
-                transferId = await verifyTarget(ownership.Token);
+                transferId = await verifyTarget(ownership.Token, (currentService, currentStep) =>
+                {
+                    service = currentService;
+                    step = currentStep;
+                    stepStarted = clock.GetTimestamp();
+                });
             }
             catch (OfficialPlacementEngineUnavailableException)
             {
                 token.ThrowIfCancellationRequested();
-                Report("ownership_engine_unavailable");
+                ReportOwnership("ownership_engine_unavailable");
                 return;
             }
             catch (OperationCanceledException) when (timer.IsCancellationRequested && !token.IsCancellationRequested)
             {
-                Report("ownership_timeout");
+                ReportOwnership("ownership_timeout");
                 return;
             }
 
             token.ThrowIfCancellationRequested();
             if (timer.IsCancellationRequested || ownershipDeadline.Remaining <= TimeSpan.Zero)
             {
-                Report("ownership_timeout");
+                ReportOwnership("ownership_timeout");
                 return;
             }
         }
