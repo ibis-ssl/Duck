@@ -7,6 +7,27 @@ using Duck.Testing.DevelopmentUdpTransfer;
 if (!OperatingSystem.IsLinux())
     throw new PlatformNotSupportedException("The container entry point requires Linux.");
 
+if (args is [SimulatorControlDatagramSender.EvidenceSendOption, var encodedWithEvidence])
+{
+    byte[] datagram;
+    try { datagram = Convert.FromBase64String(encodedWithEvidence); }
+    catch (FormatException)
+    {
+        Console.Error.WriteLine("Simulator control payload must be base64.");
+        return 2;
+    }
+    if (datagram.Length is 0 or > 65507)
+    {
+        Console.Error.WriteLine("Simulator control payload must be one IPv4 UDP datagram.");
+        return 2;
+    }
+
+    var evidence = await SimulatorControlDatagramSender.SendAsync(
+        datagram, new IPEndPoint(IPAddress.Loopback, 10300));
+    SimulatorControlDatagramSender.WriteEvidenceBestEffort(Console.Out, evidence);
+    return 0;
+}
+
 if (args is ["--send-simulator-control", var encoded])
 {
     byte[] datagram;
@@ -75,8 +96,31 @@ using var trackerInput = new UdpClient(new IPEndPoint(IPAddress.Any, UdpTransfer
 using var trackerOutput = UdpTransfer.SendMulticast(eth0Address);
 var visionDestination = new IPEndPoint(windowsAddress, UdpTransfer.WindowsVisionTransportPort);
 Console.WriteLine($"Listening for Vision on eth0 ({eth0Address}) and Tracker on UDP {UdpTransfer.LinuxTrackerTransportPort}.");
-await UdpTransfer.RunAsync(
-    visionInput, visionOutput, () => visionDestination,
-    trackerInput, trackerOutput, () => UdpTransfer.Tracker,
-    stream => Console.WriteLine($"Sent first {stream} datagram."), stopping.Token);
+var captureDirectory = Environment.GetEnvironmentVariable(WindowsMatchRecording.DirectoryVariable);
+var capture = string.IsNullOrWhiteSpace(captureDirectory)
+    ? Task.CompletedTask
+    : WindowsMatchRecording.CaptureAsync(captureDirectory, eth0Address, stopping.Token);
+try
+{
+    if (string.IsNullOrWhiteSpace(captureDirectory))
+    {
+        await UdpTransfer.RunAsync(
+            visionInput, visionOutput, () => visionDestination,
+            trackerInput, trackerOutput, () => UdpTransfer.Tracker,
+            stream => Console.WriteLine($"Sent first {stream} datagram."), stopping.Token);
+    }
+    else
+    {
+        await WindowsMatchRecording.RunRequiredWithTransferAsync(capture,
+            token => UdpTransfer.RunAsync(
+                visionInput, visionOutput, () => visionDestination,
+                trackerInput, trackerOutput, () => UdpTransfer.Tracker,
+                stream => Console.WriteLine($"Sent first {stream} datagram."), token),
+            stopping);
+    }
+}
+finally
+{
+    await stopping.CancelAsync();
+}
 return 0;

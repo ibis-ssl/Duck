@@ -1,20 +1,23 @@
 # Duck 開発環境の Windows／Docker UDP 転送設計
 
-Duck #128 のWindows開発環境では、Duck RuntimeHostをWindowsで起動し、Simulator、Game Controller、Crane、CM4 simulatorは既存の固定イメージで動かす。Duckと各製品のプログラムは本番と開発で共通にする。開発用`base`の内外で、ビジョンとトラッカーのマルチキャスト受信先、ポート、データ形式を維持する。開発用の転送機能はAppHostと専用イメージに置く。
+Duck #128 のWindows開発環境では、Duck RuntimeHostをWindowsで起動し、Simulator、Game Controller、Crane、CM4 simulatorは既存の固定イメージで動かす。Duckと各製品のプログラムは本番と開発で共通にする。ビジョンとトラッカーのデータ形式は共通とし、Windows 標準試合のビジョンは専用のループバック受信先を使う。開発用の転送機能はAppHostと専用イメージに置く。
 
 ![開発環境の Windows と Docker の UDP 転送設計](duck-development-udp.dio.svg)
 
-図の編集元ファイルは[draw.io](duck-development-udp.drawio)です。図は開発用`base`設定におけるWindowsの既定構成を示します。適用範囲は[制限事項](#制限事項)を参照してください。 Windows 転送は `WindowsDevelopmentUdpTransfer`、両側の共通転送処理は `UdpTransfer` が担う。図は構成・責務・接続関係を示し、関数単位の処理は後述の詳細図で示す。 公開ポートは `ComposeSimulationStackOwner` が管理し、`ComposeEndpointProjection` が `EndpointAnnotation.AllocatedEndpoint` に反映する。同じ割り当て情報を Windows 転送が送信時に参照する。
+図の編集元ファイルは[draw.io](duck-development-udp.drawio)です。図は開発用 `base` の UDP 転送と、Windows 標準試合で選ぶビジョンの転送先を示します。適用範囲は[制限事項](#制限事項)を参照してください。 Windows 転送は `WindowsDevelopmentUdpTransfer`、両側の共通転送処理は `UdpTransfer` が担う。図は構成・責務・接続関係を示し、関数単位の処理は後述の詳細図で示す。 公開ポートは `ComposeSimulationStackOwner` が管理し、`ComposeEndpointProjection` が `EndpointAnnotation.AllocatedEndpoint` に反映する。同じ割り当て情報を Windows 転送が送信時に参照する。
 
 ## 本番と共通の部分と開発環境の違い
 
-本番と共通にするのは製品プログラム、UDPマルチキャストを使う通信方式、ビジョンとトラッカーのデータ形式です。開発環境ではDockerの内外とも製品がマルチキャストで送受信し、WindowsとDockerの境界だけをUDPユニキャストで接続します。WindowsのループバックとWSL仮想ネットワークアダプター、Dockerの共有ネットワーク名前空間、境界の転送は開発環境用の配置です。
+製品プログラムと UDP データ形式は本番と共通です。
+開発環境では Windows と Docker の境界を UDP ユニキャストで接続します。
+Windows 標準試合では RuntimeHost へのビジョン再送にもユニキャストを使います。
+Windows のループバック、WSL 仮想 NIC、Docker の共有ネットワーク名前空間は開発用の配置です。
 
 図のアドレスとポートは開発用`base`の値です。Duckのトラッカーは起動ツールが選ぶ`sim`設定で`11010/UDP`を使います。リポジトリの設定では`default`が`10010/UDP`、`fast`が`10011/UDP`です。本番との適用範囲の違いは[制限事項](#制限事項)を参照してください。[RuntimeHostの設定定義](../Tracker/Tracker.RuntimeHost/appsettings.json)。
 
 | 方向 | Docker 外の Windows | Windows と Docker の境界 | Docker 内の Linux |
 | --- | --- | --- | --- |
-| ビジョン · Linux → Windows | Windows転送 → Duck。ループバック上で`224.5.23.2:10020/UDP`にマルチキャスト | Linux転送 → Windows転送。`host.docker.internal:39109/UDP`へユニキャスト | Simulator → Linux転送、Game Controller、Crane。共有ネットワーク名前空間で`224.5.23.2:10020/UDP`にマルチキャスト |
+| ビジョン · Linux → Windows | AppHost が `127.0.0.1:39109/UDP` で受信。Windows 標準試合では RuntimeHost の `127.0.0.1:39113/UDP` へユニキャストし、その他の転送ありの構成では `224.5.23.2:10020/UDP` へマルチキャスト | Linux転送 → Windows転送。`host.docker.internal:39109/UDP`へユニキャスト | Simulator → Linux転送、Game Controller、Crane。共有ネットワーク名前空間で`224.5.23.2:10020/UDP`にマルチキャスト |
 | トラッカー · Windows → Linux | Duck → Windows転送。WSL仮想NIC上で`224.5.23.2:11010/UDP`にマルチキャスト | Windows転送 → Linux転送。Windowsの`127.0.0.1`に公開された動的UDPポートへユニキャストし、Dockerがコンテナの`39111/UDP`に配送 | Linux転送 → Game Controller、Crane。共有ネットワーク名前空間の`eth0`から`224.5.23.2:11010/UDP`にマルチキャスト |
 
 ## 制限事項
@@ -22,6 +25,11 @@ Duck #128 のWindows開発環境では、Duck RuntimeHostをWindowsで起動し�
 ### 適用範囲と採用しない経路
 
 - 開発用 `base` 構成のビジョンとトラッカーの通常の転送を対象とする。TIGERs は別設定で扱い、試合の起動・進行・固定入力の準備は転送の契約に含めない。CM4 の応答は既存の共有ネットワーク名前空間内で扱う。
+- Windows 標準試合（`--play-match`）で開発用 UDP 転送が有効な場合だけ、
+  AppHost から RuntimeHost の `127.0.0.1:39113/UDP` へビジョンをユニキャストする。
+  その他の Windows 転送ありの構成では従来のマルチキャストを使う。
+  転送なしの構成、Linux 内のビジョン、トラッカー転送、本番は従来の設定を使う。
+- この標準試合構成では、Windows 側の `224.5.23.2:10020/UDP` を購読していた外部ツールに AppHost の再送は届かない。
 - 境界の転送とインターフェースの割り当ては開発環境固有であり、本番環境の配置や設定に含めない。本番で選ばれている設定や実際のネットワーク配置は本設計の確認範囲外とする。
 - Windows と Docker の境界は UDP ユニキャストで接続し、境界を越える直接のマルチキャスト経路は採用しない。これは直接経路が不可能であるとの判断ではない。
 - CM4 の共有ネットワーク名前空間は現行の Docker Compose で採用する。採用しなかったのは旧 DCP でこの構成を実現する方式であり、共有名前空間そのものではない。
@@ -32,6 +40,18 @@ Duck #128 のWindows開発環境では、Duck RuntimeHostをWindowsで起動し�
 開発用の Windows 既定構成には、.NET 10 SDK、Linux コンテナを実行できる Docker Desktop、および Docker Desktop 側で稼働中の WSL 仮想ネットワークアダプターが1つ必要である。初回の復元・イメージ取得にはネットワーク接続が必要となる。準備・起動手順は[開発者の操作](#開発者の操作)を参照する。
 
 Docker Desktopのホストネットワーク機能は、版4.34以降で設定から有効にできます。Linuxコンテナとホスト間の双方向TCP・UDP通信に対応しますが、処理は第4層で行われます。コンテナはホストのネットワークインターフェースを直接使えず、そのIPアドレスで待ち受けることもできません。[Docker公式資料「ホストネットワークドライバー」](https://docs.docker.com/engine/network/drivers/host/)。
+
+### Windows 標準試合の確認範囲
+
+標準の `--play-match` は不足する試合用イメージ参照9件を自動取得して環境を構築する。先行版 `00421d0bf56215a3e604b1a621c0783c7b07143a` のFA780試行では、新規クローンで対象イメージ参照と旧イメージIDがない状態から、手動の取得や設定なしで9件を取得した。取得時には共有されている既存イメージ層の一部を再利用してビルド・起動した。Duckがビジョンを受信して追跡情報を送信し、Craneの受信と試合時計の進行を確認した。環境の成立と試合の完走は別に判定する。
+
+同じ先行版の短縮試行3回のうち、既存イメージを使った2回は完走した。対象イメージを再取得した1回も環境構築・通信・時計進行は成立したが、前半の青の公式配置カウンター12をUDP送信した後、審判は配置待ちのまま5分上限に達して終了値1となった。この配置時の受動座標がなく、配置の適用とその後の球の動きは未確認である。別の完走試行では公式配置の送信記録6件のうち座標を観測した5件で、球は公式目標から0〜2.7cmの範囲にあった。[FA780の試行記録](https://github.com/ibis-ssl/Duck/pull/241#issuecomment-7619183322)。
+
+公開候補 `2de1b5b6fc623aff4e96eeccfecf77bb4caec1ce` は、FA780で既存イメージを使い、Windowsの標準コマンド `--play-match --half-seconds 15` で試行した。前後半は各15秒で、時計が進み、0–0で `POST_GAME` に到達して終了値0となった。同じ版の自動CIでは `test` が成功し、Linux受入2項目はスキップされた。この版での対象イメージ不在からの受入と得点後の再開は未確認である。[検証記録](https://github.com/ibis-ssl/Duck/pull/241#issuecomment-7646269417)、[同じ試行のリプレイ](https://duck-match-replay.ableisle37.chatgpt.site/?run=6ca4501240aa60d7f31cdfacfefcc37853b34499ab2c9e00e075339dc9d50a34)。
+
+AppHostの `WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND` は公式目標とUDP送信の開始・戻りを記録するが、Simulatorへの適用、Game Controllerの配置成功、その後の審判再開を証明しない。これらは同じ実行の受動記録で個別に確認する。手動配置後に試合が進んでも、自動配置成功の証拠とはしない。
+
+`--play-match` の前後半は各1〜148秒（既定45秒）で、`RUNNING` 照合から `POST_GAME` までの上限は5分である。停止中も時間が経過するため、上限内の完走は保証しない。前後半各5分の通常尺は未確認（[#206](https://github.com/ibis-ssl/Duck/issues/206)）。`PK`戦および停止・続行の切替は今回の対象外。`[#234](https://github.com/ibis-ssl/Duck/issues/234)`は通常試合中の`PK`用ボール配置のみを追跡する。
 
 ### 転送と復旧で保証しないこと
 
@@ -55,9 +75,12 @@ Docker Desktop のホストネットワーク機能を有効にした Windows �
 
 マルチキャストの直接試験でパケットがどこで欠落したかは特定できていません。別のDocker Desktopの版、ネットワークやインターフェースの設定で届くかも未確認です。上記の受信0件は試験条件下の観測であり、境界を越えるマルチキャストが不可能だとする根拠にはなりません。
 
-### 今回の設計で境界だけをユニキャストにする理由
+### ユニキャストを使う理由
 
-Windows 実機で受信を確認したユニキャストを境界で使い、両側では製品のマルチキャストを維持する。転送サービスはUDPデータの内容を変えずに運び、受信側で該当区間の受信先と製品ポートへ再送する。これによりDuckや各製品のプログラムを開発用に分岐させず、複数の製品が同じ受信先から受信できる。WindowsとDockerの境界に置く転送とインターフェースの割り当ては開発環境固有であり、本番環境の配置や設定には含めない。
+Windows 実機で受信を確認したユニキャストを境界で使う。
+Windows 標準試合では、ビジョン再送時の送信エラー 10051 を回避するため、
+RuntimeHost の専用ループバックへ転送する。
+OS 側の発生原因と試合完走はこの転送確認の範囲外とする。
 
 ## 開発者の操作
 
@@ -81,20 +104,20 @@ Linux 内で受信を確認済みの構成は `--helper-free-compose` で選ぶ�
 
 ### 目的と責務
 
-製品の通信先・ポート・UDP データ形式を変えず、Windows と Docker の境界だけをユニキャストで接続する。転送の対象と対象外の処理は[適用範囲と採用しない経路](#適用範囲と採用しない経路)を参照する。
+UDP データの内容を保ち、Windows と Docker の境界および Windows 標準試合の RuntimeHost へのビジョン再送をユニキャストで接続する。転送の対象と対象外の処理は[適用範囲と採用しない経路](#適用範囲と採用しない経路)を参照する。
 
 | 配置 | 担当する処理 | 担当しない処理 |
 | --- | --- | --- |
 | Windows の AppHost | WSL 仮想ネットワークアダプターの選択、公開ポートの取得と更新 | 製品データの復号 |
 | Windows の転送 | ビジョンをループバックへ再送、トラッカーを動的公開ポートへ送信 | Linux 内の製品受信の判定 |
 | Docker の Linux 転送 | ビジョンを Windows へ送信、トラッカーを共有ネットワーク名前空間へ再送 | CM4 の応答の転送 |
-| 製品 | 既存のマルチキャストによる送受信 | 開発用の境界ポートの管理 |
+| 製品 | 構成で指定された宛先での送受信 | 開発用の境界ポートの管理 |
 
 ### 実装詳細
 
 冒頭の全体図は役割の色と実行場所の枠を区別して示す。Docker 内にも外部製品と開発用転送の両方が配置される（[製品のコンテナ登録](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs#L84-L99)、[共有名前空間の設定](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/ComposeSimulationStack.cs#L347-L349)）。詳細図はビジョンとトラッカーの送受信の順序図、および公開ポートの監視・更新を示す処理図に分ける。
 
-起動時に AppHost は開発用 Linux 転送とその公開先を登録し、同じ割り当て情報を渡して Windows 転送をサービスとして登録する。[登録箇所](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/Program.cs#L1031-L1040)。 配置の管理を担う `ComposeSimulationStackOwner` も [AppHost のサービスとして登録](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/ComposeSimulationStack.cs#L445-L451) される。各経路が動き始める条件は次のとおり。
+起動時に AppHost は開発用 Linux 転送とその公開先を登録する。Windows 転送にはトラッカーの公開先を渡し、ビジョンの再送先を RuntimeHost の待受と対で設定する。[AppHost の登録](Duck.Testing.AppHost/Program.cs)、[Windows のビジョン設定](Duck.Testing.AppHost/WindowsDevelopmentVisionRegistration.cs)。 配置の管理を担う `ComposeSimulationStackOwner` も [AppHost のサービスとして登録](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/ComposeSimulationStack.cs#L445-L451) される。各経路が動き始める条件は次のとおり。
 
 | 発動する条件 | 処理を担う型・起動箇所 | 後続の詳細 |
 | --- | --- | --- |
@@ -115,7 +138,7 @@ Linux 内で受信を確認済みの構成は `--helper-free-compose` で選ぶ�
 | --- | --- | --- |
 | Simulator からの入力（外部） | —（外部） | 製品側からのマルチキャスト入力。製品内部の関数は対象外。 |
 | Linux のビジョン転送 | [`UdpTransfer.ListenMulticast`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L23-L38)、[`UdpTransfer.ForwardAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L97-L115) | eth0 で受けるソケットを準備し、Windows へ送信する。 |
-| Windows のビジョン転送 | [`UdpTransfer.SendMulticast`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L45-L60)、[`UdpTransfer.ForwardAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L97-L115) | マルチキャスト送信口を準備し、ループバックで受信したデータを再送する。 |
+| Windows のビジョン転送 | [`WindowsDevelopmentUdpTransfer.ExecuteTransferAsync`](Duck.Testing.AppHost/WindowsDevelopmentUdpTransfer.cs) | `127.0.0.1:39109/UDP` で受信し、標準試合では専用のループバック宛先へ、それ以外の転送ありの構成ではマルチキャスト宛先へ再送する。 |
 | Duck のビジョン受信 | [`RuntimeVisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.RuntimeHost/RuntimeVisionReceiverService.cs#L55-L112) | 製品側の UDP 受信処理。 |
 | 並行転送の停止 | [`UdpTransfer.RunAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L73-L95) | 双方の転送を並行実行し、一方が終了すると他方を取り消して両方の完了を待つ。 |
 | 終了理由（条件） | —（条件） | 正常完了・停止要求に伴う取り消し例外と、それ以外の受信・送信等の例外を区別する。 |
@@ -169,7 +192,7 @@ Linux 内で受信を確認済みの構成は `--helper-free-compose` で選ぶ�
 
 図の編集元は [draw.io](duck-development-udp-port-flow.drawio)。監視は初回の公開ポート取得などの起動処理が成功した後に開始する。初回取得失敗は[起動失敗の処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/ComposeSimulationStack.cs#L694-L744)であり、図中の監視失敗とは区別する。
 
-**ビジョン（Linux → Windows）:** Simulator が Linux 内の `224.5.23.2:10020/UDP` に送信する。Game Controller と Crane は同じ名前空間で直接受信する経路を持つ。Linux 転送は `eth0` で受信し、起動時に IPv4 を解決した `host.docker.internal:39109/UDP` に送る。Windows 転送は `127.0.0.1:39109/UDP` で待ち受け、ループバック上の `224.5.23.2:10020/UDP` に再送する。Duck は `VisionReceiver:InterfaceAddress` でループバックを選ぶ。
+**ビジョン（Linux → Windows）:** Simulator が Linux 内の `224.5.23.2:10020/UDP` に送信する。Game Controller と Crane は同じ名前空間で直接受信する経路を持つ。Linux 転送は `eth0` で受信し、起動時に IPv4 を解決した `host.docker.internal:39109/UDP` に送る。Windows 転送は `127.0.0.1:39109/UDP` で待ち受ける。Windows 標準試合では RuntimeHost が `127.0.0.1:39113/UDP` で待ち受け、AppHost はその宛先へユニキャストする。それ以外の Windows 転送ありの構成では、従来どおりループバック上の `224.5.23.2:10020/UDP` に再送し、RuntimeHost は `VisionReceiver:InterfaceAddress` で参加インターフェースを指定する。
 
 **トラッカー（Windows → Linux）:** Duck は `Tracker:Profiles:sim:Publish:InterfaceName` で指定された WSL 仮想ネットワークアダプターから `224.5.23.2:11010/UDP` に送信する。Windows 転送は同じアダプターで受信し、送信ごとに公開ポートを参照して `127.0.0.1` へ送る。公開先は CM4 の共有ネットワーク名前空間の `39111/UDP` であり、Linux 転送は全 IPv4 アドレスで待ち受け、`eth0` から `224.5.23.2:11010/UDP` に再送する。
 
@@ -177,7 +200,7 @@ Linux 内で受信を確認済みの構成は `--helper-free-compose` で選ぶ�
 
 Windows と Linux のどちらでも、ビジョンまたはトラッカーの受信・送信（送信先取得を含む）で例外が発生すると、その転送と並行するもう一方も取り消し、両方の完了を待つ。停止要求に伴う取り消し例外は通常終了として扱う。それ以外の例外は Windows では終了値 1 の記録と重大ログの出力後に再送出し、Linux では呼出元の起動処理へ伝達する。通常の停止要求とそれ以外の例外を混同しない。
 
-根拠: [Linux の受信・送信設定](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/Program.cs#L10-L31)、[Windows の受信・送信設定](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/WindowsDevelopmentUdpTransfer.cs#L58-L84)、[製品のインターフェース設定](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/Program.cs#L904-L905)、[UDP データ単位の送信](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L97-L115)。
+根拠: [Linux の受信・送信設定](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/Program.cs#L10-L31)、[Windows の受信・送信処理](Duck.Testing.AppHost/WindowsDevelopmentUdpTransfer.cs)、[RuntimeHost の待受設定](Duck.Testing.AppHost/WindowsDevelopmentVisionRegistration.cs)、[UDP データ単位の送信](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L97-L115)。
 
 ### 公開ポートの取得と更新
 
@@ -240,12 +263,20 @@ Windows と Docker Desktop の固定構成では、先行版の標準起動で�
 
 ### Windows 標準起動での試合確認
 
-`dotnet run --file scripts/start-duck-simulation.cs -- --play-match` は Windows の一時セッションを使う。通信の基準は Windows 実機で使ったコミット `68ff65fbfedd5e933b553d6ce4f5d3ea535f33fa`。この実測では UTC 21:25:18.523 に Duck が Vision に参加し、21:25:18.643 に Linux が Tracker を転送し、21:25:22 に Crane の world model が Tracker 検出と利用可能を報告した。21:25:22.612 時点で Duck は Vision 255 件を復号し、Tracker 123 件を送信した。両方の失敗数は 0。この実測は試合完走の確認ではない。
+`--play-match` は Windows の一時実行を使う。起動時に Git コミットと実行 ID を記録し、不足する固定 `Proto` と９件のイメージ参照を取得する。内訳は９サービスで共有する８件のイメージ参照と、転送イメージの構築に使う .NET 基底イメージ１件。青 TIGERs と TIGERs の `Tracker` が同じイメージを使う。発行済みの転送用 `Dockerfile` は取得に使った固定 `digest` を含む手順全体と照合する。`Compose` のサービス起動、転送イメージの構築には取得と同じ `linux/amd64` を指定する。
 
-起動時に現在の Git コミットと実行 ID を記録する。Proto は既存の起動前検査を通し、Docker Desktop の `desktop-linux`、Linux amd64 の固定５参照をローカルで確認する。対象は Simulator `a52b6bd`、CM4 `d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a`、Game Controller `3.20.3`、Crane `scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d`、転送の Dockerfile が指定する .NET runtime digest。イメージの ID、digest とプラットフォームを実行記録に残す。
+Windows 標準試合は実行ごとの GC 初期状態で青の自陣を +X、黄の自陣を −X に設定する。攻撃先は青が −X 側、黄が +X 側になる。標準のキックオフ準備では球だけを配置する。後半は GC がキックオフ担当を切り替え、自陣の割当は別操作で変更しない限り維持する。
 
-既存の短時間試合設定と初期配置を使い、黄色を Crane とする。Duck の Detection 復号数と Tracker 送信数の増加、Crane の新しい world model、同じ Compose プロジェクトでの審判 UDP と Game Controller API を照合する。ホストの診断は HTTP 200 と `IsReady=false / Unattributed` が併存する。試合開始は審判の `NORMAL_START`、GC の `RUNNING`、同じ前半ステージでの試合時計の減少で判定する。初回の開始操作から 10 秒で成立しなければ開始未達と記録する。成立後は前後半を進めて `POST_GAME` を待つ。上限到達、通信経路の未成立、中断はそれぞれ記録する。結果は実行 ID 配下に残し、停止処理はこの Compose プロジェクトの所有資源に適用する。
-前後半は既定で各45秒とし、標準起動の `--play-match --half-seconds N` で各半を1から148秒の整数に変更できる。2秒の休憩を含む通常試合の時計が5分を超えない範囲に限る。停止中の時間もあるため、最大実行時間5分以内の完走は保証しない。変更は実行ごとの試合設定の複製に限り、延長戦と元の設定は変更しない。
+[#231 の実測](https://github.com/ibis-ssl/Duck/pull/231) はコミット `3c0b8b8019a1f7fffdd814dc82cb1c3c071e4f0b`、実行 ID `local-20261211T094903Z-d687c8e966be4cdd971c3b7d40574128` に対応する。対象９参照がない状態から取得、構築、Duck の Vision・Tracker と Crane の通信、回収を確認した。時計進行確認は `start_timeout`、終了値 1 だった。環境の成立と試合の進行は別々に記録する。イメージ、通信、回収の確認先は [Windows の試合手順](README.md#windows-の開発用試合を起動)を参照する。#231 の `--on-penalty` は #241 では未提供。`PK` 発生時の停止・続行の切り替えは別工程とする。
+
+`--play-docker-match` の固定入力が不足している場合、`Proto` と Docker の読み取り検査で不足を確定し、実際に取得する固定 URL・コミット・参照・ハッシュ値、配置先と Docker 接続先を一つの計画として提示する。対話端末で明示的に `OK` を入力した場合だけ、その計画を再検査して取得・配置へ進む。拒否、入力終了、非対話端末、承認後の計画変更は取得や AppHost 起動の前に停止し、新しい計画は次回の明示的な起動で確認する。最初から入力が揃っていれば確認を省く。Windows 診断で固定 `Proto` や Docker イメージの不足も明示的に準備するコマンドは `--windows-match-diagnostic --prepare-missing` である。`--prepare-missing` はこの診断用であり、`--play-match` と `--play-docker-match` では受け付けない。
+
+AppHost の実効参照名を取得前に固定値と照合し、同じ実効値を起動引数で渡す。ローカルの `appsettings` や実行時の基準ディレクトリ上書きによって解決不能なら停止する。各イメージ取得の直前に取得済み参照を除いた不足一覧と参照名・固定参照を再照合し、変化があればその取得を行わない。すべての配置・取得後は起動準備の前に両方を読み取り専用で再検査し、Docker 参照の変化は今回取得した固定参照の追加だけを許す。設定ディレクトリの読み取り拒否や列挙失敗は対象の場所を示して準備前に停止する。拒否、入力終了、非対話時、承認前後の計画不一致は対話端末での再実行方法を表示し、取得・配置・試合開始の前に停止する。`Proto` の保管領域がない場合は、既存の作業コピーと静的構成を先に検査し、公式 HTTPS URL から固定コミットを隔離領域に取得する。複数の不足があれば全件を取得後にまとめて検査し、既存の入力も含め再照合してから配置する。配置後も既存の起動前検査を行う。不一致や検査不能、取得・配置・清掃の失敗があれば起動を停止する。Docker は同じ接続先で手元の参照を先に照合する。`--play-docker-match` では実行サービス7件を個別の `PlatformReference` で取得し、RuntimeHost と RefereeDriver の `Dockerfile` 基底イメージ2件を固定 `PinnedReference`（上位参照）で取得する。`match-build-cm4-helper` は検証済み生成物がない、または古い場合にだけ計画へ含め、現行生成物があれば取得しない。Windows 診断で `--prepare-missing` を指定した場合は、設定で選んだ Simulator、CM4、Game Controller、Crane の参照と転送用基底イメージを照合し、不足分を取得する。転送用基底イメージには固定 `digest` を使う。
+
+AutoRef の補助ファイルは `obj/Debug/net10.0` の入力記録と内容を確認し、AppHost のビルド後に `bin/Debug/net10.0` の実体もハッシュ照合する。ビルドが古い内容を残した場合は、検証済みの `obj` 出力から同じ `bin` 試験用ディレクトリ内だけを修復し、修復できなければ AppHost を起動しない。
+
+既存の短時間試合設定と初期配置を使い、黄色を Crane とする。Duck の `Detection` 復号数と `Tracker` 送信数の増加、Crane の新しい `world model`、同じ `Compose` プロジェクトでの審判 UDP と Game Controller API を照合する。ホストの診断は HTTP 200 と `IsReady=false / Unattributed` が併存する。審判の `NORMAL_START` を同じ試合の GC API と照合し、GC の `RUNNING` を確認して試合継続へ進む。標準 Windows 試合では前後半の開始準備でボールだけを中央に置き、ロボットの位置・速度は書き換えない。キックオフ準備開始から `NORMAL_START` のローカル送信完了まで10秒、送信完了から審判 UDP と GC API の照合まで5秒、照合から `RUNNING` の確認まで10秒とし、期限超過した段階を結果に記録する。時計の減少は、前半または後半の同じハーフ内の記録から完走判定に用いる。成立後は前後半を進めて `POST_GAME` を待つ。上限到達、通信経路の未成立、中断はそれぞれ記録する。結果は `artifacts/duck-simulation/<run-id>/windows-match-result.json` に残し、停止処理はこの `Compose` プロジェクトの所有資源に適用する。
+Windows ホスト試合と Windows 診断の前後半は既定で各45秒とし、`--play-match --half-seconds N` または `--windows-match-diagnostic --half-seconds N` で各半を1から148秒の整数に変更できる。`--play-docker-match` では `--half-seconds` を受け付けない。診断引数は通信診断用であり、正式受入とは扱わない。2秒の休憩を含む通常試合の時計が5分を超えない範囲に限る。停止中の時間もあるため、最大実行時間5分以内の完走は保証しない。変更は実行ごとの試合設定の複製に限り、延長戦と元の設定は変更しない。
 
 開始診断はこの判定を変更しない。初期 Simulator 配置は実行 ID、送信前の Referee command/stage/counter/packet timestamp/残り時間、UDP payload の長さと SHA-256、ローカル送信開始・完了時刻を記録する。配置後の Vision は既存 RuntimeHost health endpoint の新しい復号数と実受信時刻を、開始条件の結果が確定してから別タスクで最大3秒観測する。送信完了 UTC と実受信 UTC の両方があり、後者が新しい場合だけ「配置送信後」と分類し、片方でも欠ければ時刻未確認と記録する。開始処理はこの観測を待たず、未観測や観測エラーでも試合判定を変えない。Game Controller 操作ごとに送信前後の状態と時刻、Referee UDP の command/stage/counter/packet timestamp/残り時間と受信時刻を関連付ける。Referee StageTimeLeft は未設定と明示0を区別する。WS 操作メソッドの完了は送信完了としてだけ扱い、Game Controller の応答とは表示しない。
 
@@ -270,3 +301,29 @@ PR #146 の現行候補では本人指示により受入を実施していませ
 11月19日の実機確認は候補 `d04be004683775209a319bacccb968677cfe7578` を起動後、CM4の再作成前に`Ctrl+C` で中断しました。製品側でビジョンデータ、トラッカーデータ、CM4の応答を受信した確認、パケット件数、再作成後の通信復旧は採取していません。AppHostの記録値は0、端末の終了値は1で、出力回収は別に記録されています。この候補の実機受入は未完了です。[課題 #128 の旧版記録](https://github.com/ibis-ssl/Duck/issues/128)、[課題 #136 の実機中断記録](https://github.com/ibis-ssl/Duck/issues/136)。
 
 比較資料: [標準構成の既存実機検証](../reports/issue128-standard-dcp-helper-free-20261118.md)、[Windows と Docker 間の既存測定](../reports/issue128-relay-free-direct-path-20261118.md)。
+
+## Windows 標準試走の録画と再生
+
+標準の `--play-match` は、起動時に受信専用の録画を自動で開始します。
+ビューワーの表示フィルターは収録対象に影響しません。
+
+| 記録するもの | 意味 |
+| --- | --- |
+| Vision、Duck・TIGERs・ER-ForceのTracker | Visionの複数カメラを含む生受信パケットと受信時刻、3系統それぞれのTracker出力を保存する。未受信の入力は補わない。 |
+| 審判指令、Duckの配置指令送信 | 審判から受け取った指令と、シミュレーターへの送信記録を別の時系列に置く。送信を配置成功とは扱わない。 |
+| 実際に使った試合設定と終了結果 | `match-settings.json` と設定の原本を同じMCAPに添付する。前後半の秒数と、ビューワー独自の自動配置およびDuckの配置補助を区別する。 |
+
+録画は既存転送と別の受信ソケットで行い、試合進行に指令を送りません。
+`--play-match` では出力ディレクトリ、Composeバインド、5系統の受信、ファイルの確定までを必須にし、録画なしへ切り替えて続行しません。
+録画エラーは転送プロセスを失敗させ、試走の結果も失敗として残します。保存できた受信行と一次エラーをJSONL部分記録および転送サービスログに保持します。
+
+終了時は `recording/match-capture.mcap` を確定します。時間切れでも5系統が受信され、録画が閉じていればその試合の記録を保存します。
+入力系統の欠落や途中停止では `match-capture.incomplete.mcap` として明示し、既知の受信行・不足系統・試合設定・失敗段階を含めます。停止行のないJSONL部分記録も、不完全MCAPへ検査付きでまとめます。元のJSONL部分記録は確定後も残し、正常な試合や完成録画とは扱いません。
+録画結果は試合結果とは別に `windows-match-recording-result.json` に保存します。`status` は `complete`、`incomplete`、`missing`、`finalization_failed` のいずれかです。`archives` に試行ディレクトリからの相対パスを記録し、`complete` 以外はコマンドも失敗とします。
+転送コンテナを再作成した場合は、各世代の原本を `recording/segment-*` に残し、回収できた区間ごとにMCAPを作り、区間の確定状態と試走全体の中断理由を別々に記録します。配置送信は、記録時刻が一つの区間にだけ含まれる場合にその区間に記録します。該当区間がない、複数区間に該当する、または時刻が不明な送信は試走全体の録画結果に残します。部分JSONLの末尾に改行のない壊れたJSONがあれば、その行を原本に残して先頭の完全な行を回収します。途中の壊れた行は変換エラーとします。
+試走に録画の分断がある場合、各MCAPの `/match/manifest` に `completionStatus: incomplete` と `interruptionReason: capture_restarted` を記録し、`/match/capture-status` にも `capture_incomplete` イベントを出します。区間自体の確定状態と中断理由は `segmentCompletionStatus` と `segmentInterruptionReason` に記録します。停止行がない場合も、完全な受信行で5系統を確認できれば `allReceived: true` と記録し、録画の中断状態も保持します。
+
+RuntimeHostの既存録画設定と通常運用は変更しません。RuntimeHostが異常終了したときは、既存の`.mcap.partial`をまず全体検証します。検証に通る完成構造だけを同一バイトの`.mcap.incomplete`として確定し、読み戻し検証します。通常再生はこの不完全名を拒否します。検証できない途中構造は元の`.mcap.partial`に残し、削除・完成扱いしません。この確定は構造が読めることを示すだけで、試合や全ソースの録画完了を意味しません。
+
+本人専用の再生ページへのアップロードでは、元のMCAPを送らず、再生に必要な座標・審判・配置指令と試合設定だけを抽出します。
+試合設定がない旧ファイルは「未記録」と表示し、推測で補いません。

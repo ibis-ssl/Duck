@@ -407,6 +407,41 @@ public sealed class RecordingMcapWriter : IDisposable
         }
     }
 
+    /// <summary>
+    /// Retain a failed host run only when its already-written MCAP is structurally complete.
+    /// The original bytes are moved to a non-playback suffix after validation.
+    /// </summary>
+    internal RecordingMcapSnapshot PreserveAsIncomplete()
+    {
+        lock (gate)
+        {
+            writer?.Dispose();
+            writer = null;
+            return PreserveCompletedPartial(completedPath);
+        }
+    }
+
+    internal static RecordingMcapSnapshot PreserveCompletedPartial(string completedPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(completedPath);
+        var fullCompletedPath = Path.GetFullPath(completedPath);
+        if (!Path.GetExtension(fullCompletedPath).Equals(".mcap", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("The interrupted recording destination must end in .mcap.", nameof(completedPath));
+        }
+
+        var partialPath = fullCompletedPath + ".partial";
+        var incompletePath = fullCompletedPath + ".incomplete";
+        _ = RecordingMcapReader.ValidateCompletedPartial(partialPath);
+        if (File.Exists(incompletePath) || File.Exists(fullCompletedPath))
+        {
+            throw new IOException("An archive destination already exists; the partial recording was preserved.");
+        }
+
+        File.Move(partialPath, incompletePath);
+        return RecordingMcapReader.ValidateIncompleteArchive(incompletePath);
+    }
+
     /// <summary>未確定の writer を閉じ、完成名へは公開しない。</summary>
     public void Dispose()
     {

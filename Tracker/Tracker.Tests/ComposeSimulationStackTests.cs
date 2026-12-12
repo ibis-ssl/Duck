@@ -1,6 +1,7 @@
 ﻿using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
 using Duck.Testing.AppHost;
+using Duck.Testing.DevelopmentUdpTransfer;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -9,6 +10,119 @@ namespace Tracker.Tests;
 /// <summary>Compose プロジェクトの起動、ポートの割り当て、リソースの再作成と後片付けを検証します。</summary>
 public sealed class ComposeSimulationStackTests
 {
+    [Fact]
+    public async Task StandardMatchRecordingMountFailureFailsStartupWithoutRetry()
+    {
+        var directory = Directory.CreateTempSubdirectory("duck-required-recording");
+        try
+        {
+        var composeFile = Path.Combine(directory.FullName, "compose.yaml");
+        var recordingPath = Path.Combine(directory.FullName, "recording");
+        Directory.CreateDirectory(recordingPath);
+        var builder = CreateBuilder();
+        var stack = new ComposeSimulationStack("duck-required-recording-stack", composeFile, "docker");
+        _ = stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:locked", isOwner: true);
+        _ = stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", image: null,
+            environment: new Dictionary<string, string>
+            {
+                [UdpTransfer.WindowsMatchRecordingDirectoryVariable] = "/recording",
+            },
+            mounts: [new ComposeBindMount(recordingPath, "/recording", ReadOnly: false)],
+            buildContext: Path.GetTempPath());
+        using var app = builder.Build();
+        var failure = $" Network duck-required-recording-stack_default  Creating\n" +
+            " Network duck-required-recording-stack_default  Created\n" +
+            " Container duck-required-recording-stack-development-udp-transfer-1  Creating\n" +
+            $" Container duck-required-recording-stack-development-udp-transfer-1  Error response from daemon: invalid mount config for type \"bind\": bind source path does not exist: {recordingPath}\n" +
+            $"Error response from daemon: invalid mount config for type \"bind\": bind source path does not exist: {recordingPath}";
+        var runner = new FakeComposeCommandRunner { FailFirstUpWith = failure };
+        var owner = new ComposeSimulationStackOwner(stack, runner,
+            app.Services.GetRequiredService<ResourceNotificationService>(),
+            app.Services.GetRequiredService<ResourceLoggerService>(),
+            app.Services.GetRequiredService<IHostApplicationLifetime>());
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => owner.StartingAsync(CancellationToken.None));
+
+        Assert.Contains("bind source path does not exist", error.Message, StringComparison.Ordinal);
+        Assert.Single(runner.Calls, call => call.Contains("up", StringComparer.Ordinal));
+        Assert.Single(runner.Calls, call => call.Contains("down", StringComparer.Ordinal));
+        Assert.Contains(recordingPath, runner.ManifestsUsedByUp[0], StringComparison.Ordinal);
+        Assert.Contains(UdpTransfer.WindowsMatchRecordingDirectoryVariable, runner.ManifestsUsedByUp[0], StringComparison.Ordinal);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("startup", "desktop-linux", "A", 0, 0)]
+    [InlineData("shutdown", "desktop-linux", "A", 1, 0)]
+    [InlineData("recreate", "desktop-linux", "A", 1, 0)]
+    [InlineData("unchanged", "desktop-linux", "A", 1, 1)]
+    [InlineData("startup", "desktop-linux", null, 1, 1)] // Diagnostic
+    [InlineData("startup", null, null, 1, 1)] // Base
+    public async Task WindowsMatchComposeMutationsRequireTheVerifiedEngine(
+        string change, string? context, string? expectedEngine, int upCount, int downCount)
+    {
+        var builder = CreateBuilder();
+        var composeFile = Path.Combine(Path.GetTempPath(), $"duck-engine-{Guid.NewGuid():N}.yaml");
+        var stack = new ComposeSimulationStack("duck-engine-test", composeFile, "docker", context,
+            windowsMatchEngineId: expectedEngine);
+        _ = stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:locked", isOwner: true);
+        _ = stack.AddService(builder, "crane", "crane", "crane:locked");
+
+        using var app = builder.Build();
+        var runner = new FakeComposeCommandRunner { EngineId = change == "startup" ? "B" : "A" };
+        var lifetime = app.Services.GetRequiredService<IHostApplicationLifetime>();
+        var owner = new ComposeSimulationStackOwner(stack, runner,
+            app.Services.GetRequiredService<ResourceNotificationService>(),
+            app.Services.GetRequiredService<ResourceLoggerService>(), lifetime,
+            pollInterval: change == "recreate" ? TimeSpan.FromMilliseconds(10) : TimeSpan.FromHours(1));
+        var stopping = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = lifetime.ApplicationStopping.Register(() => stopping.TrySetResult());
+        try
+        {
+            if (change == "startup" && expectedEngine is not null)
+            {
+                await Assert.ThrowsAsync<InvalidOperationException>(() => owner.StartAsync(CancellationToken.None));
+                // Both initial up and the failure cleanup down were checked.
+                Assert.Equal(2, runner.Calls.Count(args => args.Contains("info")));
+            }
+            else
+            {
+                await owner.StartAsync(CancellationToken.None);
+                if (change is "shutdown" or "recreate")
+                    runner.EngineId = "B";
+                if (change == "recreate")
+                {
+                    runner.OwnerContainerId = new('b', 64);
+                    await stopping.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                }
+
+                await owner.StopAsync(CancellationToken.None);
+                if (change is "shutdown" or "recreate")
+                {
+                    await Assert.ThrowsAsync<InvalidOperationException>(() => owner.StoppedAsync(CancellationToken.None));
+                    Assert.True(File.Exists(composeFile));
+                }
+                else
+                    await owner.StoppedAsync(CancellationToken.None);
+            }
+
+            Assert.Equal(upCount, runner.Calls.Count(args => args.Contains("up")));
+            Assert.Equal(downCount, runner.Calls.Count(args => args.Contains("down")));
+            if (expectedEngine is null)
+                Assert.DoesNotContain(runner.Calls, args => args.Contains("info"));
+        }
+        finally
+        {
+            await owner.StopAsync(CancellationToken.None);
+            File.Delete(composeFile);
+            AppHostTerminationState.Reset();
+        }
+    }
+
     /// <summary>開発用 UDP transfer が所有プロジェクト内でビルドされ、Tracker endpoint を loopback に公開し、停止時に自身の Compose project と生成物だけを片付けることを確認します。</summary>
     /// <returns>非同期試験の完了を表します。</returns>
     [Fact]
@@ -583,6 +697,9 @@ public sealed class ComposeSimulationStackTests
     {
         /// <summary>Compose CLI に渡された引数列を記録します。</summary>
         public List<string[]> Calls { get; } = [];
+        public string EngineId { get; set; } = "A";
+        public string? FailFirstUpWith { get; set; }
+        public List<string> ManifestsUsedByUp { get; } = [];
         /// <summary>Compose up が実際に使用したマニフェストの内容です。</summary>
         public string? ManifestUsedByUp { get; private set; }
         /// <summary>所有コンテナを模擬するための ID を保持します。</summary>
@@ -605,10 +722,23 @@ public sealed class ComposeSimulationStackTests
             CancellationToken cancellationToken)
         {
             Calls.Add(arguments.ToArray());
-            if (failUp && arguments.Contains("up", StringComparer.Ordinal))
+            if (arguments.SequenceEqual(["--context", "desktop-linux", "context", "inspect", "--format",
+                "{{.Endpoints.docker.Host}}", "desktop-linux"]))
+                return Task.FromResult(new ComposeCommandResult(0, "npipe:////./pipe/dockerDesktopLinuxEngine", ""));
+            if (arguments.Count == 5 && arguments[2] == "info")
+                return Task.FromResult(new ComposeCommandResult(0, $"{EngineId}|linux|amd64|29.1.0|Docker Desktop", ""));
+            if (arguments.Contains("up", StringComparer.Ordinal))
             {
-                return Task.FromResult(new ComposeCommandResult(17, "", "fixture startup failure"));
+                var manifestIndex = arguments.ToList().IndexOf("--file");
+                ManifestsUsedByUp.Add(File.ReadAllText(arguments[manifestIndex + 1]));
             }
+            if ((failUp || FailFirstUpWith is not null && Calls.Count(call => call.Contains("up", StringComparer.Ordinal)) == 1) &&
+                arguments.Contains("up", StringComparer.Ordinal))
+            {
+                return Task.FromResult(new ComposeCommandResult(17, "", FailFirstUpWith ?? "fixture startup failure"));
+            }
+            if (arguments.Contains("up", StringComparer.Ordinal) && OwnerContainerId is null)
+                OwnerContainerId = new('c', 64);
             if (mutateOnUp && arguments.Contains("up", StringComparer.Ordinal))
             {
                 var manifestIndex = arguments.ToList().IndexOf("--file");
@@ -650,6 +780,11 @@ public sealed class ComposeSimulationStackTests
             if (failDown && arguments.Contains("down", StringComparer.Ordinal))
             {
                 return Task.FromResult(new ComposeCommandResult(17, "", "simulated cleanup failure"));
+            }
+            if (arguments.Contains("down", StringComparer.Ordinal))
+            {
+                OwnerContainerId = null;
+                return Task.FromResult(new ComposeCommandResult(0, "", ""));
             }
             return Task.FromResult(new ComposeCommandResult(0, "", ""));
         }
