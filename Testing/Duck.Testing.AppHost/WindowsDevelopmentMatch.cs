@@ -1724,20 +1724,70 @@ internal sealed class WindowsOfficialOutPlacement(
     ILogger logger,
     WindowsMatchMcapArchiveEvidence mcapArchiveEvidence)
 {
-    private readonly HashSet<string> dispatched = new(StringComparer.Ordinal);
+    private (string Id, float? X, float? Y)? currentPlacement;
+    private bool dispatched;
+    private ulong? lastPacketTimestamp;
+
+    private (uint Counter, Referee.Types.Command Command, string Reason)? lastSkip;
 
     internal async Task ObserveAsync(RefereeLifecycleObservation observation, CancellationToken token)
     {
         var udp = observation.Udp;
-        if (udp.OfficialPlacementEventId is not { } eventId || dispatched.Contains(eventId) ||
-            udp.Stage is not (Referee.Types.Stage.NormalFirstHalf or Referee.Types.Stage.NormalSecondHalf) ||
-            !OfficialBallPlacement.TryGetPlacementTeam(udp.Command, out var placementTeam) ||
-            observation.ApiSnapshot is not { NextCommand: "DIRECT" } api ||
+        var isPlacement = OfficialBallPlacement.TryGetPlacementTeam(udp.Command, out var placementTeam);
+
+        void Skip(string reason)
+        {
+            var key = (udp.CommandCounter, udp.Command, reason);
+            if (lastSkip == key) return;
+            lastSkip = key;
+            WindowsDevelopmentMatch.TryLog(() => logger.LogInformation(
+                "WINDOWS_MATCH_OFFICIAL_PLACEMENT_SKIPPED run={RunId} counter={Counter} team={Team} reason={Reason}",
+                runId, udp.CommandCounter, placementTeam, reason));
+        }
+
+        if (udp.SourceIdentifier != initial.SourceIdentifier ||
+            udp.BlueTeamName != initial.BlueTeamName || udp.YellowTeamName != initial.YellowTeamName ||
+            udp.PacketTimestamp is not { } observedAt || observedAt <= lastPacketTimestamp)
+        {
+            if (isPlacement) Skip("referee_stream_or_timestamp_mismatch");
+            return;
+        }
+        lastPacketTimestamp = observedAt;
+
+        if (!isPlacement)
+        {
+            currentPlacement = null;
+            dispatched = false;
+            return;
+        }
+
+        if (udp.OfficialPlacementEventId is not { } eventId)
+        {
+            Skip("placement_identity_missing");
+            return;
+        }
+        if (udp.Stage is not (Referee.Types.Stage.NormalFirstHalf or Referee.Types.Stage.NormalSecondHalf) ||
+            observation.ApiSnapshot is not { } api ||
             api.BlueTeamName != udp.BlueTeamName || api.YellowTeamName != udp.YellowTeamName ||
             string.IsNullOrWhiteSpace(initial.BlueTeamName) || string.IsNullOrWhiteSpace(initial.YellowTeamName) ||
             udp.BlueTeamName != initial.BlueTeamName || udp.YellowTeamName != initial.YellowTeamName ||
             udp.SourceIdentifier != initial.SourceIdentifier)
+        {
+            Skip("initial_gc_udp_mismatch");
             return;
+        }
+
+        var placement = (eventId, udp.DesignatedPositionX, udp.DesignatedPositionY);
+        if (currentPlacement != placement)
+        {
+            currentPlacement = placement;
+            dispatched = false;
+        }
+        if (dispatched)
+        {
+            Skip("already_dispatched");
+            return;
+        }
 
         var transferId = await verifyTarget(token);
         using var refresh = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -1748,38 +1798,61 @@ internal sealed class WindowsOfficialOutPlacement(
         {
             current = await readCurrentState(refresh.Token);
             if (current is not { Command: "BallPlacement", Phase: "BallPlacement" })
+            {
+                Skip("gc_placement_ended");
                 return;
+            }
 
             // Read the matched referee/API pair last, after the potentially slow Docker checks.
             latest = await readLatestObservation(observation.RequestSequence, refresh.Token);
         }
         catch (OperationCanceledException) when (refresh.IsCancellationRequested && !token.IsCancellationRequested)
         {
-            // Ambiguous or unobserved placement: leave the match to the Game Controller.
+            Skip("recheck_timeout");
             return;
         }
 
         var freshUdp = latest.Udp;
         var freshApi = latest.ApiSnapshot;
+        if (latest.RequestSequence > observation.RequestSequence &&
+            freshUdp.SourceIdentifier == initial.SourceIdentifier &&
+            freshUdp.BlueTeamName == initial.BlueTeamName && freshUdp.YellowTeamName == initial.YellowTeamName &&
+            freshUdp.PacketTimestamp is { } freshAt && freshAt > observedAt)
+        {
+            lastPacketTimestamp = freshAt;
+            if (freshUdp.Command != udp.Command || freshUdp.Stage != udp.Stage)
+            {
+                currentPlacement = null;
+                dispatched = false;
+            }
+        }
+
         if (latest.RequestSequence <= observation.RequestSequence ||
             udp.PacketTimestamp is not { } previousTimestamp || freshUdp.PacketTimestamp is not { } timestamp ||
             timestamp <= previousTimestamp ||
             freshUdp.OfficialPlacementEventId != eventId ||
             freshUdp.CommandCounter != udp.CommandCounter || freshUdp.Command != udp.Command ||
+            freshUdp.NextCommand != udp.NextCommand ||
             freshUdp.Stage != udp.Stage || freshUdp.SourceIdentifier != udp.SourceIdentifier ||
             freshUdp.BlueTeamName != udp.BlueTeamName || freshUdp.YellowTeamName != udp.YellowTeamName ||
             freshUdp.BlueScore != udp.BlueScore || freshUdp.YellowScore != udp.YellowScore ||
             freshUdp.DesignatedPositionX != udp.DesignatedPositionX ||
             freshUdp.DesignatedPositionY != udp.DesignatedPositionY ||
             freshApi is null || freshApi.BlueTeamName != freshUdp.BlueTeamName || freshApi.YellowTeamName != freshUdp.YellowTeamName ||
-            freshApi.NextCommand != "DIRECT" ||
             !OfficialBallPlacement.IsEligibleOfficialPlacement(freshUdp, freshApi, current, placementTeam!,
                 out var x, out var y, out _, out _))
+        {
+            Skip("fresh_gc_udp_mismatch");
             return;
+        }
 
         token.ThrowIfCancellationRequested();
-        if (refresh.IsCancellationRequested || !dispatched.Add(eventId))
+        if (refresh.IsCancellationRequested)
+        {
+            Skip("recheck_timeout");
             return;
+        }
+        dispatched = true;
 
         SimulatorControlSendEvidence? sendEvidence = null;
         var result = "local_send_not_confirmed";

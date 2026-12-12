@@ -43,11 +43,7 @@ internal static class OfficialBallPlacement
             !GameControllerStateMapping.MatchesUdpCommand(api, udp) ||
             !GameControllerStateMapping.TryParseStage(api.Stage, out var apiStage) || udp.Stage != apiStage ||
             api.BlueScore != udp.BlueScore || api.YellowScore != udp.YellowScore ||
-            !((api.NextCommand == "DIRECT" && api.NextCommandForTeam is "BLUE" or "YELLOW" &&
-                udp.NextCommand == (api.NextCommandForTeam == "BLUE"
-                    ? Referee.Types.Command.DirectFreeBlue : Referee.Types.Command.DirectFreeYellow)) ||
-              (api.NextCommand == "FORCE_START" && api.NextCommandForTeam == "UNKNOWN" &&
-                udp.NextCommand == Referee.Types.Command.ForceStart)) ||
+            !MatchesNextCommand(api, udp.NextCommand) ||
             udp.DesignatedPositionX is not { } udpX || udp.DesignatedPositionY is not { } udpY ||
             api.PlacementX is not { } apiX || api.PlacementY is not { } apiY ||
             !float.IsFinite(udpX) || !float.IsFinite(udpY) || !float.IsFinite(apiX) || !float.IsFinite(apiY) ||
@@ -75,6 +71,23 @@ internal static class OfficialBallPlacement
         reason = $"Fresh official {expectedTeam} BALL_PLACEMENT designated position matches the current GC state.";
         return true;
     }
+
+    private static bool MatchesNextCommand(GameControllerMatchSnapshot api, Referee.Types.Command? command) =>
+        (api.NextCommand, api.NextCommandForTeam, command) switch
+        {
+            (null, null, null) => true,
+            ("DIRECT", "BLUE", Referee.Types.Command.DirectFreeBlue) => true,
+            ("DIRECT", "YELLOW", Referee.Types.Command.DirectFreeYellow) => true,
+            ("KICKOFF", "BLUE", Referee.Types.Command.PrepareKickoffBlue) => true,
+            ("KICKOFF", "YELLOW", Referee.Types.Command.PrepareKickoffYellow) => true,
+            ("PENALTY", "BLUE", Referee.Types.Command.PreparePenaltyBlue) => true,
+            ("PENALTY", "YELLOW", Referee.Types.Command.PreparePenaltyYellow) => true,
+            ("FORCE_START", "UNKNOWN", Referee.Types.Command.ForceStart) => true,
+            ("NORMAL_START", "UNKNOWN", Referee.Types.Command.NormalStart) => true,
+            ("STOP", "UNKNOWN", Referee.Types.Command.Stop) => true,
+            ("HALT", "UNKNOWN", Referee.Types.Command.Halt) => true,
+            _ => false,
+        };
 
     internal static bool TryGetPlacementTeam(Referee.Types.Command command, out string? team)
     {

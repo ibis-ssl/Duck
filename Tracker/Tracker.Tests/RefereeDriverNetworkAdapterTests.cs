@@ -8,79 +8,21 @@ namespace Tracker.Tests;
 public sealed class RefereeDriverNetworkAdapterTests
 {
     [Theory]
-    [InlineData("unique", "out-1")]
-    [InlineData("drawn", "out-1")]
-    [InlineData("speed,fouls", "out-1")]
-    [InlineData("interference,unique,speed,fouls,cards,drawn", "out-1")]
-    [InlineData("failed,unique", null)]
-    [InlineData("succeeded,fouls", null)]
-    [InlineData("boundary,drawn", null)]
-    [InlineData("unknown,speed", null)]
-    [InlineData("mismatched,unique", null)]
-    public void TouchLineOutLookupStopsAtTheCurrentPlacementBoundary(string suffix, string? expected)
+    [InlineData(false, "4:BallPlacementBlue")]
+    [InlineData(true, "6:BallPlacementYellow")]
+    public void OfficialPlacementUsesCurrentCommandDespitePrecedingFoulOrFailedPlacement(bool handoff, string expected)
     {
         var referee = new Referee
         {
-            Command = Referee.Types.Command.BallPlacementYellow,
-            NextCommand = Referee.Types.Command.DirectFreeYellow,
+            Command = handoff ? Referee.Types.Command.BallPlacementYellow : Referee.Types.Command.BallPlacementBlue,
+            CommandCounter = handoff ? 6u : 4u,
+            NextCommand = Referee.Types.Command.DirectFreeBlue,
+            DesignatedPosition = new() { X = -3819.8924f, Y = -2000 },
         };
-        referee.GameEvents.Add(new GameEvent
-        {
-            Id = "out-1", BallLeftFieldTouchLine = new() { ByTeam = Team.Blue },
-        });
-        foreach (var eventName in suffix.Split(','))
-        {
-            referee.GameEvents.Add(eventName switch
-            {
-                "unique" => new GameEvent { BotCrashUnique = new() },
-                "drawn" => new GameEvent { BotCrashDrawn = new() },
-                "speed" => new GameEvent { BotTooFastInStop = new() },
-                "interference" => new GameEvent { BotInterferedPlacement = new() },
-                "fouls" => new GameEvent { MultipleFouls = new() },
-                "cards" => new GameEvent { MultipleCards = new() },
-                "failed" => new GameEvent { PlacementFailed = new() },
-                "succeeded" => new GameEvent { PlacementSucceeded = new() },
-                "boundary" => new GameEvent { BoundaryCrossing = new() },
-                "unknown" => new GameEvent(),
-                "mismatched" => new GameEvent { Type = GameEvent.Types.Type.PlacementFailed, BotCrashDrawn = new() },
-                _ => throw new ArgumentOutOfRangeException(nameof(suffix)),
-            });
-        }
-
-        Assert.Equal(expected, UdpRefereeCommandSource.GetOfficialPlacementEventId(referee));
-    }
-
-    [Theory]
-    [InlineData("direct_blue", "double-1")]
-    [InlineData("direct_yellow", null)]
-    [InlineData("penalty", null)]
-    [InlineData("missing_location", null)]
-    [InlineData("mismatched_type", null)]
-    [InlineData("ended_episode", null)]
-    public void DoubleTouchRequiresCurrentOfficialPlacementAndOppositeDirectRestart(string scenario, string? expected)
-    {
-        var referee = new Referee
-        {
-            Command = Referee.Types.Command.BallPlacementBlue,
-            NextCommand = scenario switch
-            {
-                "direct_yellow" => Referee.Types.Command.DirectFreeYellow,
-                "penalty" => Referee.Types.Command.PreparePenaltyBlue,
-                _ => Referee.Types.Command.DirectFreeBlue,
-            },
-        };
-        var foul = new GameEvent
-        {
-            Id = "double-1",
-            Type = scenario == "mismatched_type" ? GameEvent.Types.Type.PlacementFailed : GameEvent.Types.Type.AttackerDoubleTouchedBall,
-            AttackerDoubleTouchedBall = new() { ByTeam = Team.Yellow },
-        };
-        if (scenario != "missing_location")
-            foul.AttackerDoubleTouchedBall.Location = new() { X = 3, Y = 4 };
-        referee.GameEvents.Add(foul);
-        if (scenario == "ended_episode")
+        referee.GameEvents.Add(new GameEvent { KeeperHeldBall = new() { ByTeam = Team.Yellow } });
+        referee.GameEvents.Add(new GameEvent { MultipleFouls = new() { ByTeam = Team.Yellow } });
+        if (handoff)
             referee.GameEvents.Add(new GameEvent { PlacementFailed = new() { ByTeam = Team.Blue } });
-        referee.GameEvents.Add(new GameEvent { BotTooFastInStop = new() });
 
         Assert.Equal(expected, UdpRefereeCommandSource.GetOfficialPlacementEventId(referee));
     }
