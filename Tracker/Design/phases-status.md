@@ -1,3 +1,7 @@
+## 課題 #177 の工程
+
+[試合録画と通常再生の設計](DebugHost/match-recording-design.md)を基準に、固定起点へ録画と再計算の製品差分を取り込んだ。保存結果の通常再生、記録時条件での再計算、ホスト障害時の確定防止を焦点テストで確認する。作業範囲と終了条件は[作業状況](tasks-status.md)で管理する。
+
 ## 2026-11-26 課題128 kickoff `next_command` ローカル修正
 
 公開 HEAD `d9f5d8b3728a7cdf584f64b64037e3f03f89fc61` の通常 CI で `MatchControllerWorkerTests` 9件が失敗した。Linux match image に対応する上流 GC `e267c58abfe351b4051cd28e9380e60de6c028bb` の PREPARE UDP 生成を確認し、Linux wire 形の Yellow 4/2、Blue 5/2 と Windows 3.20.3 形の Yellow 4/4、Blue 5/5 の両方を受け入れる最小修正を作成した。どちらも同じ新鮮な API の KICKOFF/team/stage/score および `NORMAL_START / READY_AUTO` の照合を通す必要があり、開始後の新しい `NORMAL_START` 確認も維持する。
@@ -21,6 +25,11 @@
 ## 2026-11-19 課題147の計測と最適化
 
 `I147-MEASURE` は固定入力の計測手順と最小ツールを[先行PR148](https://github.com/ibis-ssl/Duck/pull/148)にまとめる。`-c Release` でのビルド、局所24件と実記録の照合が成功した。通常レビューの必須3件に加え、独立レビューで見つかった受信順の問題を修正した。`I147-OPTIMIZE` はその作業ブランチを統合先とする[後続PR149](https://github.com/ibis-ssl/Duck/pull/149)で、近接重複判定の割り当て削減と回帰試験を扱う。以後の検証と判定は各PRと報告書に記録する。課題の統合・完了判定は別途行う。[分割計画](../../reports/issue147-measurement-plan-20261119.md)を参照。通信構成の課題128の状態は変更しない。
+
+## 課題150の設定合成設計
+
+- `I150-DESIGN` は[設計案](../../Configuration/Design/configuration-composition-design.md)を本人へ提示する段階とする。単体本番と開発用AppHostで共有する独立ライブラリ、後勝ちの値合成、型付き引数、条件、出典と起動前検証を対象とし、課題147の性能改善とは独立する。
+- `I150-CONTRACT-TEST` は設計案に対応する試験だけを別の変更範囲で準備する。製品未実装の項目と試験側の参照実装で確認した項目を分ける。依存の導入、製品実装、実サービス起動、既定ブランチへの統合は今回の段階に含めず、[課題150](https://github.com/ibis-ssl/Duck/issues/150)の完了とは扱わない。
 
 ## 2026-11-15 Duck #128 / 下書きPR #129 のホスト RuntimeHost 構成
 

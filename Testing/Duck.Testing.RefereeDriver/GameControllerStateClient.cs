@@ -31,7 +31,10 @@ internal sealed class GameControllerStateClient
     }
 
     /// <summary>接続と受信に同じ有限期限を適用し、初期Outputの後に対応済みの公開状態を観測する。呼出取消は伝播する。</summary>
-    internal async Task<GameControllerMatchSnapshot?> ReadMatchStateAsync(CancellationToken cancellationToken)
+    internal async Task<GameControllerMatchSnapshot?> ReadMatchStateAsync(CancellationToken cancellationToken) =>
+        (await ReadTimedMatchStateAsync(cancellationToken).ConfigureAwait(false))?.Snapshot;
+
+    internal async Task<GameControllerMatchStateRead?> ReadTimedMatchStateAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (options.MaximumMessageBytes <= 0 || options.Timeout <= TimeSpan.Zero ||
@@ -75,8 +78,10 @@ internal sealed class GameControllerStateClient
                     return null;
 
                 var normalized = GameControllerStateMapping.Normalize(matchState);
-                operationToken.ThrowIfCancellationRequested();
-                return ReadWindowExpired(started) ? null : normalized;
+                var parsedAt = clock.GetTimestamp();
+                return normalized is null || ReadWindowExpired(started, parsedAt)
+                    ? null
+                    : new(normalized, parsedAt, clock.GetUtcNow());
             }
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested)
@@ -106,7 +111,8 @@ internal sealed class GameControllerStateClient
 
     /// <summary>読取開始からの単調経過で期限到達と時計逆行を拒否し、遅い正常応答も成功にしない。</summary>
     /// <summary>Reads current match state and the controller's explicitly offered continue actions.</summary>
-    internal async Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken cancellationToken)
+    internal async Task<GameControllerContinuationState?> ReadContinuationStateAsync(
+        CancellationToken cancellationToken, Action<string>? reportStatus = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (options.MaximumMessageBytes <= 0 || options.Timeout <= TimeSpan.Zero ||
@@ -127,15 +133,17 @@ internal sealed class GameControllerStateClient
             {
                 operation.Token.ThrowIfCancellationRequested();
                 if (ReadWindowExpired(started))
-                    return null;
+                    return Unavailable("timeout");
                 using var message = new MemoryStream();
                 while (true)
                 {
                     var received = await socket.ReceiveAsync(buffer.AsMemory(), operation.Token).ConfigureAwait(false);
                     operation.Token.ThrowIfCancellationRequested();
-                    if (ReadWindowExpired(started) || received.MessageType != WebSocketMessageType.Text ||
+                    if (ReadWindowExpired(started))
+                        return Unavailable("timeout");
+                    if (received.MessageType != WebSocketMessageType.Text ||
                         message.Length + received.Count > options.MaximumMessageBytes)
-                        return null;
+                        return Unavailable("invalid_output");
                     message.Write(buffer, 0, received.Count);
                     if (received.EndOfMessage)
                         break;
@@ -143,7 +151,7 @@ internal sealed class GameControllerStateClient
 
                 using var output = JsonDocument.Parse(message.GetBuffer().AsMemory(0, checked((int)message.Length)));
                 if (output.RootElement.ValueKind != JsonValueKind.Object)
-                    return null;
+                    return Unavailable("invalid_output");
                 if (output.RootElement.TryGetProperty("matchState", out var matchState) &&
                     matchState.ValueKind == JsonValueKind.Object)
                     match = GameControllerStateMapping.Normalize(matchState);
@@ -155,7 +163,8 @@ internal sealed class GameControllerStateClient
                 {
                     operation.Token.ThrowIfCancellationRequested();
                     if (ReadWindowExpired(started))
-                        return null;
+                        return Unavailable("timeout");
+                    reportStatus?.Invoke("received");
                     return new(match.Command.ToString(), match.Phase.ToString(), match.Stage,
                         match.StageTimeLeft, actions, match.NextCommand, match.NextCommandForTeam,
                         match.BlueScore, match.YellowScore, match.PlacementX, match.PlacementY);
@@ -165,17 +174,17 @@ internal sealed class GameControllerStateClient
         catch (OperationCanceledException) when (deadline.IsCancellationRequested)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            return null;
+            return Unavailable("timeout");
         }
         catch (JsonException)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            return null;
+            return Unavailable("invalid_output");
         }
         catch (WebSocketException)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            return null;
+            return Unavailable("connection_failed");
         }
         finally
         {
@@ -184,6 +193,12 @@ internal sealed class GameControllerStateClient
                 await GameControllerWebSocketTransportOperations.CloseOutputGracefullyAsync(socket).ConfigureAwait(false);
                 socket.Dispose();
             }
+        }
+
+        GameControllerContinuationState? Unavailable(string status)
+        {
+            reportStatus?.Invoke(status);
+            return null;
         }
     }
 
@@ -218,9 +233,9 @@ internal sealed class GameControllerStateClient
             ? value.GetString()
             : null;
 
-    private bool ReadWindowExpired(long started)
+    private bool ReadWindowExpired(long started, long? checkedAt = null)
     {
-        var elapsed = clock.GetElapsedTime(started, clock.GetTimestamp());
+        var elapsed = clock.GetElapsedTime(started, checkedAt ?? clock.GetTimestamp());
         return elapsed < TimeSpan.Zero || elapsed >= options.Timeout;
     }
 }
@@ -238,6 +253,9 @@ public enum GameControllerCommandKind
     Direct,
     Penalty,
 }
+
+internal sealed record GameControllerMatchStateRead(
+    GameControllerMatchSnapshot Snapshot, long ParsedAtTimestamp, DateTimeOffset ParsedAtUtc);
 
 /// <summary>公開matchStateから正規化する試合状態。未確認は成功状態にしない。</summary>
 public enum GameControllerMatchPhase
@@ -266,7 +284,9 @@ public sealed record GameControllerMatchSnapshot(
     float? PlacementY = null,
     string? CommandForTeam = null,
     string? PhaseForTeam = null,
-    bool? BlueTeamOnPositiveHalf = null);
+    bool? BlueTeamOnPositiveHalf = null,
+    string? BlueTeamName = null,
+    string? YellowTeamName = null);
 
 /// <summary>一回の状態読取に明示注入する有限窓と、完成message全体のbyte上限。</summary>
 internal sealed record GameControllerStateReadOptions

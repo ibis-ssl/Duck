@@ -7,6 +7,512 @@ namespace Tracker.Tests;
 /// <summary>起動元の作業木選択、ログ確保、AppHost の終了値とログ回収を検証します。</summary>
 public sealed class LauncherProcessContractTests
 {
+    [Fact]
+    public async Task ProtoPreparationPlanIdentifiesLocalAndRemoteSourcesWithoutWriting()
+    {
+        using var fixture = await SubmoduleFixture.CreateAsync();
+        var gameStore = Path.Combine(fixture.Root, ".git", "modules", "SslProto", "src", "external", "ssl-game-controller");
+        Directory.Move(gameStore, Path.Combine(fixture.Root, ".git", "saved-game-controller-store"));
+        var environment = Launcher.CreateRestrictedGitEnvironment();
+        var filesBefore = Directory.EnumerateFileSystemEntries(fixture.Root, "*", SearchOption.AllDirectories)
+            .OrderBy(path => path, StringComparer.Ordinal).ToArray();
+        var indexPath = Path.Combine(fixture.Root, ".git", "index");
+        var indexBefore = File.ReadAllBytes(indexPath);
+
+        var targets = await Launcher.InspectProtoPreparationTargetsAsync(fixture.Root, environment);
+
+        var remote = Assert.Single(targets, target => target.Fetch);
+        Assert.Equal(gameStore, remote.ObjectStorePath);
+        Assert.Equal(fixture.Worktree("ssl-game-controller"), remote.WorkingCopyPath);
+        Assert.Equal("https://github.com/RoboCup-SSL/ssl-game-controller", remote.Url);
+        var local = Assert.Single(targets, target => !target.Fetch);
+        Assert.Equal(fixture.Worktree("ssl-simulation-protocol"), local.WorkingCopyPath);
+        Assert.True(Directory.Exists(local.ObjectStorePath));
+        Assert.Equal(filesBefore, Directory.EnumerateFileSystemEntries(fixture.Root, "*", SearchOption.AllDirectories)
+            .OrderBy(path => path, StringComparer.Ordinal).ToArray());
+        Assert.Equal(indexBefore, File.ReadAllBytes(indexPath));
+    }
+
+    [Fact]
+    public async Task NormalPreparationNeverFetchesMissingProto()
+    {
+        using var fixture = await SubmoduleFixture.CreateAsync();
+        var store = Path.Combine(fixture.Root, ".git", "modules", "SslProto", "src", "external", "ssl-game-controller");
+        Directory.Move(store, Path.Combine(fixture.Root, ".git", "saved-game-controller-store"));
+        var fetches = 0;
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root,
+                fetchMissing: (_, _, _) => { fetches++; return Task.CompletedTask; }));
+
+        Assert.Contains("no network fetch was attempted", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(0, fetches);
+        Assert.False(Directory.Exists(fixture.Worktree("ssl-game-controller")));
+        Assert.False(Directory.Exists(fixture.Worktree("ssl-simulation-protocol")));
+    }
+
+    /// <summary>submodule.update の検査診断は終了値にかかわらず取得前に停止させます。</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task UpdateConfigDiagnosticStopsBeforeFetchAndStart(int exitCode)
+    {
+        using var fixture = await SubmoduleFixture.CreateAsync();
+        var store = Path.Combine(fixture.Root, ".git", "modules", "SslProto", "src", "external", "ssl-game-controller");
+        Directory.Move(store, Path.Combine(fixture.Root, ".git", "saved-game-controller-store"));
+        var fetches = 0;
+        var starts = 0;
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, prepareMissing: true,
+                fetchMissing: (_, _, _) => { fetches++; return Task.CompletedTask; },
+                captureUpdateConfig: _ => Task.FromResult((exitCode, string.Empty, "synthetic config diagnostic")));
+            starts++;
+        });
+
+        Assert.Contains("uninspectable update command", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(0, fetches);
+        Assert.Equal(0, starts);
+    }
+
+    /// <summary>配置失敗時も全 staging 領域を回収し、元の失敗と配置済み先を報告します。</summary>
+    [Fact]
+    public async Task StagingCleanupFailurePreservesPlacementFailureAndAttemptsEveryArea()
+    {
+        using var fixture = await SubmoduleFixture.CreateAsync();
+        var names = new[] { "ssl-game-controller", "ssl-simulation-protocol" };
+        var savedStores = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var name in names)
+        {
+            var store = Path.Combine(fixture.Root, ".git", "modules", "SslProto", "src", "external", name);
+            var saved = Path.Combine(fixture.Root, ".git", $"saved-{name}");
+            Directory.Move(store, saved);
+            savedStores[name] = saved;
+        }
+
+        var fetchCount = 0;
+        var placementCount = 0;
+        var cleanupAttempts = new List<string>();
+        var placedDestination = Path.Combine(fixture.Root, ".git", "modules", "SslProto", "src", "external", names[0]);
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, prepareMissing: true,
+                fetchMissing: (path, _, _) =>
+                {
+                    var name = names[fetchCount++];
+                    Directory.Move(savedStores[name], path);
+                    return Task.CompletedTask;
+                },
+                placeStagedStore: (source, destination) =>
+                {
+                    if (placementCount++ == 0) Directory.Move(source, destination);
+                    else throw new IOException("synthetic second placement failure");
+                },
+                cleanupStagingArea: path =>
+                {
+                    cleanupAttempts.Add(path);
+                    if (cleanupAttempts.Count == 1) throw new IOException("synthetic cleanup failure");
+                    Directory.Delete(path, recursive: true);
+                }));
+
+        Assert.Contains("synthetic second placement failure", failure.ToString(), StringComparison.Ordinal);
+        Assert.Contains(placedDestination, failure.Message, StringComparison.Ordinal);
+        Assert.Contains("Staging cleanup failed", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(2, cleanupAttempts.Count);
+        Assert.True(Directory.Exists(placedDestination));
+        Assert.True(Directory.Exists(cleanupAttempts[0]));
+        Assert.False(Directory.Exists(cleanupAttempts[1]));
+    }
+
+    /// <summary>取得失敗と回収失敗が重なっても主原因と残留先を示し、全 staging 領域を回収します。</summary>
+    [Fact]
+    public async Task FetchFailureAndStagingCleanupFailurePreservePrimaryErrorAndTryEveryArea()
+    {
+        using var fixture = await SubmoduleFixture.CreateAsync();
+        var names = new[] { "ssl-game-controller", "ssl-simulation-protocol" };
+        var savedStores = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var name in names)
+        {
+            var store = Path.Combine(fixture.Root, ".git", "modules", "SslProto", "src", "external", name);
+            var saved = Path.Combine(fixture.Root, ".git", $"saved-{name}");
+            Directory.Move(store, saved);
+            savedStores[name] = saved;
+        }
+
+        var fetchCount = 0;
+        var starts = 0;
+        var cleanupAttempts = new List<string>();
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, prepareMissing: true,
+                fetchMissing: async (path, _, _) =>
+                {
+                    var name = names[fetchCount++];
+                    if (fetchCount == 2)
+                    {
+                        Directory.CreateDirectory(path);
+                        await File.WriteAllTextAsync(Path.Combine(path, "partial"), "synthetic partial acquisition");
+                        throw new IOException("synthetic primary acquisition failure");
+                    }
+                    Directory.Move(savedStores[name], path);
+                },
+                cleanupStagingArea: path =>
+                {
+                    cleanupAttempts.Add(path);
+                    if (cleanupAttempts.Count == 1) throw new IOException("synthetic staging cleanup failure");
+                    Directory.Delete(path, recursive: true);
+                });
+            starts++;
+        });
+
+        Assert.Contains("synthetic primary acquisition failure", failure.ToString(), StringComparison.Ordinal);
+        Assert.Contains("Staging cleanup failed", failure.Message, StringComparison.Ordinal);
+        Assert.Contains(cleanupAttempts[0], failure.Message, StringComparison.Ordinal);
+        Assert.Equal(2, fetchCount);
+        Assert.Equal(0, starts);
+        Assert.Equal(2, cleanupAttempts.Count);
+        Assert.True(Directory.Exists(cleanupAttempts[0]));
+        Assert.False(Directory.Exists(cleanupAttempts[1]));
+    }
+
+    [Fact]
+    public async Task PreparedModePreservesStoreThatAppearsDuringFetch()
+    {
+        using var fixture = await SubmoduleFixture.CreateAsync();
+        var store = Path.Combine(fixture.Root, ".git", "modules", "SslProto", "src", "external", "ssl-game-controller");
+        var saved = Path.Combine(fixture.Root, ".git", "saved-game-controller-store");
+        Directory.Move(store, saved);
+        string? staging = null;
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, prepareMissing: true,
+                fetchMissing: (path, _, _) =>
+                {
+                    staging = Path.GetDirectoryName(path);
+                    Directory.Move(saved, store);
+                    return Task.CompletedTask;
+                }));
+
+        Assert.Contains("Proto store appeared during preparation", failure.ToString(), StringComparison.Ordinal);
+        Assert.True(Directory.Exists(store));
+        Assert.NotNull(staging);
+        Assert.False(Directory.Exists(staging));
+        Assert.False(Directory.Exists(fixture.Worktree("ssl-game-controller")));
+    }
+
+    /// <summary>片方の store が欠けても既存 checkout の固定 Proto 内容を取得前と配置前に照合します。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MissingStoreChecksAvailableMaterializedProtoBeforeAndAfterFetch(bool changeDuringFetch)
+    {
+        using var fixture = await SubmoduleFixture.CreateAsync();
+        var missingStore = Path.Combine(fixture.Root, ".git", "modules", "SslProto", "src", "external", "ssl-game-controller");
+        var saved = Path.Combine(fixture.Root, ".git", "saved-game-controller-store");
+        Directory.Move(missingStore, saved);
+        await GitAsync(fixture.Root, "submodule", "update", "--init", "--no-fetch", "--checkout", "--", "SslProto/src/external/ssl-simulation-protocol");
+        var simulation = fixture.Worktree("ssl-simulation-protocol");
+        var excluded = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "ssl_gc_common.proto", "ssl_vision_geometry.proto", "ssl_vision_detection.proto"
+        };
+        var proto = Directory.EnumerateFiles(Path.Combine(simulation, "proto"), "*.proto", SearchOption.AllDirectories)
+            .First(path => !excluded.Contains(Path.GetFileName(path)));
+        var original = await File.ReadAllTextAsync(proto);
+
+        var fetches = 0;
+        if (!changeDuringFetch) await File.AppendAllTextAsync(proto, "\n// local mismatch\n");
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, prepareMissing: true,
+                fetchMissing: (path, _, _) =>
+                {
+                    fetches++;
+                    Directory.Move(saved, path);
+                    File.AppendAllText(proto, "\n// changed during fetch\n");
+                    return Task.CompletedTask;
+                }));
+
+        Assert.Contains("differs from its pinned blob", failure.ToString(), StringComparison.Ordinal);
+        Assert.Equal(changeDuringFetch ? 1 : 0, fetches);
+        Assert.False(Directory.Exists(missingStore));
+        await File.WriteAllTextAsync(proto, original);
+    }
+
+    /// <summary>ストアまたは作業木の祖先が不正なら、取得の前に停止します。</summary>
+    [Theory]
+    [InlineData("store")]
+    [InlineData("worktree")]
+    public async Task InvalidProtoPathAncestorStopsBeforeFetch(string invalidPath)
+    {
+        using var fixture = await SubmoduleFixture.CreateAsync();
+        if (invalidPath == "store")
+        {
+            var external = Path.Combine(fixture.Root, ".git", "modules", "SslProto", "src", "external");
+            Directory.Move(external, external + "-saved");
+            await File.WriteAllTextAsync(external, "not a directory");
+        }
+        else
+        {
+            var external = Path.Combine(fixture.Root, "SslProto", "src", "external");
+            Directory.CreateDirectory(Path.GetDirectoryName(external)!);
+            await File.WriteAllTextAsync(external, "not a directory");
+        }
+        var fetches = 0;
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, prepareMissing: true,
+                fetchMissing: (_, _, _) => { fetches++; return Task.CompletedTask; }));
+
+        Assert.Contains("non-directory ancestor", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(0, fetches);
+    }
+
+    /// <summary>不足 store と同時に既存の固定 Proto が読めない場合、取得・起動へ進まないことを確認します。</summary>
+    [Fact]
+    public async Task UnreadableAvailableProtoStopsBeforeFetchAndStart()
+    {
+        using var fixture = await SubmoduleFixture.CreateAsync();
+        var missingStore = Path.Combine(fixture.Root, ".git", "modules", "SslProto", "src", "external", "ssl-game-controller");
+        Directory.Move(missingStore, Path.Combine(fixture.Root, ".git", "saved-game-controller-store"));
+        await GitAsync(fixture.Root, "submodule", "update", "--init", "--no-fetch", "--checkout", "--", "SslProto/src/external/ssl-simulation-protocol");
+        var worktree = fixture.Worktree("ssl-simulation-protocol");
+        var proto = Directory.EnumerateFiles(Path.Combine(worktree, "proto"), "*.proto", SearchOption.AllDirectories)
+            .First(path => !new[] { "ssl_gc_common.proto", "ssl_vision_geometry.proto", "ssl_vision_detection.proto" }.Contains(Path.GetFileName(path), StringComparer.Ordinal));
+        var fetches = 0;
+        var starts = 0;
+
+        async Task RunPreflightThenStartAsync()
+        {
+            await Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, prepareMissing: true,
+                fetchMissing: (_, _, _) => { fetches++; return Task.CompletedTask; },
+                readProtoFile: path => string.Equals(path, proto, StringComparison.Ordinal)
+                    ? throw new UnauthorizedAccessException("synthetic unreadable Proto")
+                    : File.ReadAllBytes(path));
+            starts++;
+        }
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(RunPreflightThenStartAsync);
+
+        Assert.Contains("could not be read", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(0, fetches);
+        Assert.Equal(0, starts);
+    }
+
+    /// <summary>解決済み Directory.Build ファイルを検査できない場合、取得前と配置前に停止します。</summary>
+    [Theory]
+    [InlineData("Directory.Build.props", false)]
+    [InlineData("Directory.Build.props", true)]
+    [InlineData("Directory.Build.targets", false)]
+    [InlineData("Directory.Build.targets", true)]
+    public async Task UninspectableResolvedDirectoryBuildFileStopsBeforeFetchAndStart(string fileName, bool failAfterFetch)
+    {
+        using var fixture = await SubmoduleFixture.CreateAsync();
+        var missingStore = Path.Combine(fixture.Root, ".git", "modules", "SslProto", "src", "external", "ssl-game-controller");
+        var saved = Path.Combine(fixture.Root, ".git", "saved-game-controller-store");
+        Directory.Move(missingStore, saved);
+        var buildFile = Path.Combine(fixture.Root, "SslProto", fileName);
+        await File.WriteAllTextAsync(buildFile, "<Project />");
+        var inspections = 0;
+        var fetches = 0;
+        var starts = 0;
+        FileAttributes InspectPath(string path)
+        {
+            if (string.Equals(path, buildFile, StringComparison.Ordinal) && ++inspections == (failAfterFetch ? 2 : 1))
+                throw new UnauthorizedAccessException($"synthetic unreadable {fileName}");
+            return File.GetAttributes(path);
+        }
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, prepareMissing: true,
+                fetchMissing: (path, _, _) =>
+                {
+                    fetches++;
+                    Directory.Move(saved, path);
+                    return Task.CompletedTask;
+                },
+                inspectAttributes: InspectPath);
+            starts++;
+        });
+
+        Assert.Contains(fileName, failure.ToString(), StringComparison.Ordinal);
+        Assert.Contains("could not be inspected", failure.ToString(), StringComparison.Ordinal);
+        Assert.Equal(failAfterFetch ? 1 : 0, fetches);
+        Assert.False(Directory.Exists(missingStore));
+        Assert.Equal(0, starts);
+    }
+
+    /// <summary>配置先のパスまたは祖先へのアクセス拒否で、取得・起動を止めます。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AccessDeniedProtoPlacementPathStopsBeforeFetchAndStart(bool denyAncestor)
+    {
+        using var fixture = await SubmoduleFixture.CreateAsync();
+        var missingStore = Path.Combine(fixture.Root, ".git", "modules", "SslProto", "src", "external", "ssl-game-controller");
+        Directory.Move(missingStore, Path.Combine(fixture.Root, ".git", "saved-game-controller-store"));
+        var deniedPath = denyAncestor
+            ? Path.Combine(fixture.Root, ".git", "modules", "SslProto", "src", "external")
+            : missingStore;
+        FileAttributes InspectPath(string path) => string.Equals(path, deniedPath, StringComparison.Ordinal)
+            ? throw new UnauthorizedAccessException("synthetic inaccessible Proto placement path")
+            : File.GetAttributes(path);
+        var fetches = 0;
+        var starts = 0;
+
+        async Task RunPreflightThenStartAsync()
+        {
+            await Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, prepareMissing: true,
+                fetchMissing: (_, _, _) => { fetches++; return Task.CompletedTask; },
+                inspectAttributes: InspectPath);
+            starts++;
+        }
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(RunPreflightThenStartAsync);
+
+        Assert.Contains("could not be inspected", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(0, fetches);
+        Assert.Equal(0, starts);
+    }
+
+    [Fact]
+    public async Task PreparedModeDoesNotPlaceStoreWhenPostFetchReinspectionFails()
+    {
+        using var fixture = await SubmoduleFixture.CreateAsync();
+        var store = Path.Combine(fixture.Root, ".git", "modules", "SslProto", "src", "external", "ssl-game-controller");
+        var saved = Path.Combine(fixture.Root, ".git", "saved-game-controller-store");
+        Directory.Move(store, saved);
+        var project = Path.Combine(fixture.Root, "SslProto", "SslProto.csproj");
+        var contents = await File.ReadAllTextAsync(project);
+        string? staging = null;
+        var fetches = 0;
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, prepareMissing: true,
+                fetchMissing: async (path, _, _) =>
+                {
+                    fetches++;
+                    staging = Path.GetDirectoryName(path);
+                    Directory.Move(saved, path);
+                    await File.WriteAllTextAsync(project, contents.Replace("</Project>", "<ItemGroup><Protobuf Remove=\"src/external/ssl-game-controller/proto/**/*.proto\" /></ItemGroup></Project>", StringComparison.Ordinal));
+                }));
+
+        Assert.Contains("Fixed Proto preparation stopped", failure.Message);
+        Assert.Contains("updates or removes Protobuf items", failure.ToString());
+        Assert.Equal(1, fetches);
+        Assert.NotNull(staging);
+        Assert.False(Directory.Exists(staging));
+        Assert.False(Directory.Exists(store));
+        Assert.False(Directory.Exists(saved));
+        Assert.False(Directory.Exists(fixture.Worktree("ssl-game-controller")));
+        Assert.False(Directory.Exists(fixture.Worktree("ssl-simulation-protocol")));
+        await File.WriteAllTextAsync(project, contents);
+    }
+
+    [Fact]
+    public async Task PreparedModeFetchFailureKeepsExistingInputAndRemovesOnlyStaging()
+    {
+        using var fixture = await SubmoduleFixture.CreateAsync();
+        var store = Path.Combine(fixture.Root, ".git", "modules", "SslProto", "src", "external", "ssl-game-controller");
+        var saved = Path.Combine(fixture.Root, ".git", "mock-missing-store");
+        Directory.Move(store, saved);
+        var existing = Path.Combine(fixture.Root, ".git", "modules", "SslProto", "src", "external", "ssl-simulation-protocol");
+        await GitAsync(fixture.Root, "submodule", "update", "--init", "--no-fetch", "--checkout", "--", "SslProto/src/external/ssl-simulation-protocol");
+        var config = await File.ReadAllBytesAsync(Path.Combine(existing, "config"));
+        var worktree = fixture.Worktree("ssl-simulation-protocol");
+        var before = await GitAsync(worktree, "rev-parse", "HEAD");
+        string? staging = null;
+        var calls = 0;
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, prepareMissing: true,
+                fetchMissing: async (path, _, _) =>
+                {
+                    calls++;
+                    staging = Path.GetDirectoryName(path)!;
+                    Directory.CreateDirectory(path);
+                    await File.WriteAllTextAsync(Path.Combine(path, "partial"), "partial");
+                    throw new IOException("synthetic acquisition failure");
+                }));
+        Assert.Contains("synthetic acquisition failure", failure.Message);
+        Assert.Equal(1, calls);
+        Assert.NotNull(staging);
+        Assert.False(Directory.Exists(staging));
+        Assert.False(Directory.Exists(store));
+        Assert.False(Directory.Exists(fixture.Worktree("ssl-game-controller")));
+        Assert.True(Directory.Exists(saved));
+        Assert.Equal(config, await File.ReadAllBytesAsync(Path.Combine(existing, "config")));
+        Assert.Equal(before, await GitAsync(worktree, "rev-parse", "HEAD"));
+        Assert.Empty(await GitAsync(worktree, "status", "--porcelain=v1"));
+    }
+
+    [Fact]
+    public async Task PreparedModeDoesNotFetchWhenProtoRulesConflict()
+    {
+        using var fixture = await SubmoduleFixture.CreateAsync();
+        var store = Path.Combine(fixture.Root, ".git", "modules", "SslProto", "src", "external", "ssl-game-controller");
+        var existing = Path.Combine(fixture.Root, ".git", "modules", "SslProto", "src", "external", "ssl-simulation-protocol");
+        var before = await File.ReadAllBytesAsync(Path.Combine(existing, "config"));
+        var saved = Path.Combine(fixture.Root, ".git", "mock-fetched-store");
+        Directory.Move(store, saved);
+        var project = Path.Combine(fixture.Root, "SslProto", "SslProto.csproj");
+        var contents = await File.ReadAllTextAsync(project);
+        await File.WriteAllTextAsync(project, contents.Replace("</Project>", "<ItemGroup><Protobuf Remove=\"src/external/ssl-game-controller/proto/**/*.proto\" /></ItemGroup></Project>", StringComparison.Ordinal));
+        var calls = 0;
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, prepareMissing: true,
+                fetchMissing: (path, _, _) => { calls++; Directory.Move(saved, path); return Task.CompletedTask; }));
+        Assert.Contains("updates or removes Protobuf items", failure.Message);
+        Assert.Equal(0, calls);
+        Assert.True(Directory.Exists(saved));
+        Assert.False(Directory.Exists(store));
+        Assert.Equal(before, await File.ReadAllBytesAsync(Path.Combine(existing, "config")));
+        Assert.False(Directory.Exists(fixture.Worktree("ssl-game-controller")));
+        Assert.False(Directory.Exists(fixture.Worktree("ssl-simulation-protocol")));
+    }
+
+    [Fact]
+    public async Task PreparedModeReusesExistingStoreAndPlacesOnlyTheMissingStore()
+    {
+        using var fixture = await SubmoduleFixture.CreateAsync();
+        var store = Path.Combine(fixture.Root, ".git", "modules", "SslProto", "src", "external", "ssl-game-controller");
+        var saved = Path.Combine(fixture.Root, ".git", "mock-fetched-store");
+        Directory.Move(store, saved);
+        var calls = 0;
+        var environment = Launcher.CreateRestrictedGitEnvironment();
+        await Launcher.PrepareMatchInputsAsync(
+            async () =>
+            {
+                var plan = await Launcher.InspectProtoPreparationReadOnlyPlanAsync(fixture.Root, environment);
+                return new Launcher.MatchPreparationPlan(plan.MissingStores.ToArray(),
+                    new("engine-id|linux|amd64|version|Docker Desktop", string.Empty, [], []))
+                { LocalWorkingCopies = plan.LocalWorkingCopies.ToArray() };
+            },
+            approved => Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, environment, prepareMissing: true,
+                fetchMissing: (path, url, commit) =>
+                {
+                    calls++;
+                    Assert.Equal("https://github.com/RoboCup-SSL/ssl-game-controller", url);
+                    Assert.Equal("9b0765fe7a07a55124f6ee957d4559348462d227", commit);
+                    Directory.Move(saved, path);
+                    return Task.CompletedTask;
+                }, approvedTargets: approved.Proto, approvedLocalWorkingCopies: approved.LocalWorkingCopies),
+            _ => throw new Exception("No missing Docker image"),
+            () => false, () =>
+            {
+                Assert.Equal(0, calls);
+                Assert.False(Directory.Exists(store));
+                Assert.False(Directory.Exists(fixture.Worktree("ssl-game-controller")));
+                Assert.False(Directory.Exists(fixture.Worktree("ssl-simulation-protocol")));
+                return "OK";
+            }, _ => { });
+        Assert.Equal(1, calls);
+        Assert.True(Directory.Exists(fixture.Worktree("ssl-game-controller")));
+        Assert.True(Directory.Exists(fixture.Worktree("ssl-simulation-protocol")));
+        await Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, prepareMissing: true,
+            fetchMissing: (_, _, _) => throw new InvalidOperationException("prepared input must not be fetched"));
+    }
+
     /// <summary>両サブモジュールの配置前に、追跡ファイルを assume-unchanged にして隠した変更を検出し、他方も配置しないことを確認します。</summary>
     [Fact]
     public async Task AssumeUnchangedTrackedFileStopsBeforeEitherPlacement()

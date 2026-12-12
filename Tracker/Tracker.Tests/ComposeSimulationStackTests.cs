@@ -1,6 +1,7 @@
 ﻿using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
 using Duck.Testing.AppHost;
+using Duck.Testing.DevelopmentUdpTransfer;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -9,6 +10,186 @@ namespace Tracker.Tests;
 /// <summary>Compose プロジェクトの起動、ポートの割り当て、リソースの再作成と後片付けを検証します。</summary>
 public sealed class ComposeSimulationStackTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GoalHelperIsOptionalAndOnlyItSharesSimulatorPidNamespace(bool enabled)
+    {
+        var builder = CreateBuilder();
+        var stack = new ComposeSimulationStack("duck-match", "fixture.yml", "docker");
+        stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:locked", isOwner: true);
+        stack.AddService(builder, "simulator", "simulator", "simulator:locked");
+        stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", null, buildContext: ".");
+        if (enabled)
+            stack.AddGoalDispatchService(builder);
+
+        var yaml = stack.RenderYaml();
+        Assert.Equal(enabled, yaml.Contains("  goal-center-dispatch:", StringComparison.Ordinal));
+        Assert.Equal(enabled, yaml.Contains("pid:", StringComparison.Ordinal));
+        if (enabled)
+        {
+            var helper = Assert.Single(stack.Services, service => service.ServiceName == ComposeSimulationStack.GoalDispatchService);
+            Assert.Equal("duck-local-transfer:duck-match", helper.Image);
+            Assert.Equal(2, yaml.Split("image: \"duck-local-transfer:duck-match\"", StringSplitOptions.None).Length - 1);
+            Assert.Equal(new[] { "cm4-sim", "simulator", "development-udp-transfer" }, helper.DependsOn);
+            Assert.Empty(helper.Mounts);
+            Assert.Empty(helper.Environment);
+            Assert.Contains("pid: \"service:simulator\"", yaml);
+            Assert.Equal(1, yaml.Split("pid:", StringSplitOptions.None).Length - 1);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MonitorContinuesWithoutHelperButStopsWithoutSimulator(bool simulatorMissing)
+    {
+        var builder = CreateBuilder();
+        var stack = new ComposeSimulationStack("duck-goal-monitor",
+            Path.Combine(Path.GetTempPath(), $"duck-goal-monitor-{Guid.NewGuid():N}.yaml"), "docker");
+        stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:locked", isOwner: true);
+        stack.AddService(builder, "simulator", "simulator", "simulator:locked");
+        stack.AddGoalDispatchService(builder);
+        using var app = builder.Build();
+        var lifetime = app.Services.GetRequiredService<IHostApplicationLifetime>();
+        var runner = new FakeComposeCommandRunner { RunningServices = simulatorMissing ? "cm4-sim" : "cm4-sim\nsimulator" };
+        var owner = new ComposeSimulationStackOwner(stack, runner,
+            app.Services.GetRequiredService<ResourceNotificationService>(),
+            app.Services.GetRequiredService<ResourceLoggerService>(), lifetime, pollInterval: TimeSpan.FromMilliseconds(10));
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = lifetime.ApplicationStopping.Register(() => stopped.TrySetResult());
+        await owner.StartAsync(CancellationToken.None);
+        try
+        {
+            if (simulatorMissing)
+                await stopped.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            else
+            {
+                await runner.SecondRunningObservation.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.False(lifetime.ApplicationStopping.IsCancellationRequested);
+            }
+        }
+        finally
+        {
+            await owner.StopAsync(CancellationToken.None);
+            await owner.StoppedAsync(CancellationToken.None);
+        }
+        Assert.DoesNotContain(runner.Calls, command => command.Contains("--force-recreate"));
+    }
+
+    [Fact]
+    public async Task StandardMatchRecordingMountFailureFailsStartupWithoutRetry()
+    {
+        var directory = Directory.CreateTempSubdirectory("duck-required-recording");
+        try
+        {
+        var composeFile = Path.Combine(directory.FullName, "compose.yaml");
+        var recordingPath = Path.Combine(directory.FullName, "recording");
+        Directory.CreateDirectory(recordingPath);
+        var builder = CreateBuilder();
+        var stack = new ComposeSimulationStack("duck-required-recording-stack", composeFile, "docker");
+        _ = stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:locked", isOwner: true);
+        _ = stack.AddService(builder, "development-udp-transfer", "development-udp-transfer", image: null,
+            environment: new Dictionary<string, string>
+            {
+                [UdpTransfer.WindowsMatchRecordingDirectoryVariable] = "/recording",
+            },
+            mounts: [new ComposeBindMount(recordingPath, "/recording", ReadOnly: false)],
+            buildContext: Path.GetTempPath());
+        using var app = builder.Build();
+        var failure = $" Network duck-required-recording-stack_default  Creating\n" +
+            " Network duck-required-recording-stack_default  Created\n" +
+            " Container duck-required-recording-stack-development-udp-transfer-1  Creating\n" +
+            $" Container duck-required-recording-stack-development-udp-transfer-1  Error response from daemon: invalid mount config for type \"bind\": bind source path does not exist: {recordingPath}\n" +
+            $"Error response from daemon: invalid mount config for type \"bind\": bind source path does not exist: {recordingPath}";
+        var runner = new FakeComposeCommandRunner { FailFirstUpWith = failure };
+        var owner = new ComposeSimulationStackOwner(stack, runner,
+            app.Services.GetRequiredService<ResourceNotificationService>(),
+            app.Services.GetRequiredService<ResourceLoggerService>(),
+            app.Services.GetRequiredService<IHostApplicationLifetime>());
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => owner.StartingAsync(CancellationToken.None));
+
+        Assert.Contains("bind source path does not exist", error.Message, StringComparison.Ordinal);
+        Assert.Single(runner.Calls, call => call.Contains("up", StringComparer.Ordinal));
+        Assert.Single(runner.Calls, call => call.Contains("down", StringComparer.Ordinal));
+        Assert.Contains(recordingPath, runner.ManifestsUsedByUp[0], StringComparison.Ordinal);
+        Assert.Contains(UdpTransfer.WindowsMatchRecordingDirectoryVariable, runner.ManifestsUsedByUp[0], StringComparison.Ordinal);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("startup", "desktop-linux", "A", 0, 0)]
+    [InlineData("shutdown", "desktop-linux", "A", 1, 0)]
+    [InlineData("recreate", "desktop-linux", "A", 1, 0)]
+    [InlineData("unchanged", "desktop-linux", "A", 1, 1)]
+    [InlineData("startup", "desktop-linux", null, 1, 1)] // Diagnostic
+    [InlineData("startup", null, null, 1, 1)] // Base
+    public async Task WindowsMatchComposeMutationsRequireTheVerifiedEngine(
+        string change, string? context, string? expectedEngine, int upCount, int downCount)
+    {
+        var builder = CreateBuilder();
+        var composeFile = Path.Combine(Path.GetTempPath(), $"duck-engine-{Guid.NewGuid():N}.yaml");
+        var stack = new ComposeSimulationStack("duck-engine-test", composeFile, "docker", context,
+            windowsMatchEngineId: expectedEngine);
+        _ = stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:locked", isOwner: true);
+        _ = stack.AddService(builder, "crane", "crane", "crane:locked");
+
+        using var app = builder.Build();
+        var runner = new FakeComposeCommandRunner { EngineId = change == "startup" ? "B" : "A" };
+        var lifetime = app.Services.GetRequiredService<IHostApplicationLifetime>();
+        var owner = new ComposeSimulationStackOwner(stack, runner,
+            app.Services.GetRequiredService<ResourceNotificationService>(),
+            app.Services.GetRequiredService<ResourceLoggerService>(), lifetime,
+            pollInterval: change == "recreate" ? TimeSpan.FromMilliseconds(10) : TimeSpan.FromHours(1));
+        var stopping = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = lifetime.ApplicationStopping.Register(() => stopping.TrySetResult());
+        try
+        {
+            if (change == "startup" && expectedEngine is not null)
+            {
+                await Assert.ThrowsAsync<InvalidOperationException>(() => owner.StartAsync(CancellationToken.None));
+                // Both initial up and the failure cleanup down were checked.
+                Assert.Equal(2, runner.Calls.Count(args => args.Contains("info")));
+            }
+            else
+            {
+                await owner.StartAsync(CancellationToken.None);
+                if (change is "shutdown" or "recreate")
+                    runner.EngineId = "B";
+                if (change == "recreate")
+                {
+                    runner.OwnerContainerId = new('b', 64);
+                    await stopping.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                }
+
+                await owner.StopAsync(CancellationToken.None);
+                if (change is "shutdown" or "recreate")
+                {
+                    await Assert.ThrowsAsync<InvalidOperationException>(() => owner.StoppedAsync(CancellationToken.None));
+                    Assert.True(File.Exists(composeFile));
+                }
+                else
+                    await owner.StoppedAsync(CancellationToken.None);
+            }
+
+            Assert.Equal(upCount, runner.Calls.Count(args => args.Contains("up")));
+            Assert.Equal(downCount, runner.Calls.Count(args => args.Contains("down")));
+            if (expectedEngine is null)
+                Assert.DoesNotContain(runner.Calls, args => args.Contains("info"));
+        }
+        finally
+        {
+            await owner.StopAsync(CancellationToken.None);
+            File.Delete(composeFile);
+            AppHostTerminationState.Reset();
+        }
+    }
+
     /// <summary>開発用 UDP transfer が所有プロジェクト内でビルドされ、Tracker endpoint を loopback に公開し、停止時に自身の Compose project と生成物だけを片付けることを確認します。</summary>
     /// <returns>非同期試験の完了を表します。</returns>
     [Fact]
@@ -223,14 +404,22 @@ public sealed class ComposeSimulationStackTests
     /// <param name="useHostNetworking">ホストネットワークを使う構成かどうかを指定します。</param>
     /// <returns>非同期試験の完了を表します。</returns>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ComposeOwnerReplacementRecreatesNamespaceFollowersWithoutPullingImages(bool useHostNetworking)
+    [InlineData(false, true, null)]
+    [InlineData(true, true, null)]
+    [InlineData(false, false, null)]
+    [InlineData(false, true, "helper")]
+    [InlineData(false, true, "required")]
+    [InlineData(false, true, "exception")]
+    [InlineData(false, true, "engine_changed")]
+    [InlineData(false, true, "service_lost")]
+    [InlineData(false, true, "canceled")]
+    public async Task ComposeOwnerReplacementRecreatesNamespaceFollowersWithoutPullingImages(bool useHostNetworking, bool helperEnabled, string? failure)
     {
         var builder = CreateBuilder();
         var stack = new ComposeSimulationStack(
             "duck-recreate-stack", Path.Combine(Path.GetTempPath(), $"duck-recreate-{Guid.NewGuid():N}.yaml"), "docker",
-            useHostNetworking: useHostNetworking);
+            dockerContextName: failure is null ? null : "desktop-linux",
+            useHostNetworking: useHostNetworking, windowsMatchEngineId: failure is null ? null : "A");
         _ = stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:locked", isOwner: true);
         _ = stack.AddService(builder, "simulator", "simulator", "simulator:locked");
         var gameController = stack.AddService(builder, "game-controller", "game-controller", "ssl-game-controller:locked",
@@ -238,8 +427,12 @@ public sealed class ComposeSimulationStackTests
         stack.AddPublishedEndpoint(gameController, "control", 8082, System.Net.Sockets.ProtocolType.Tcp);
         _ = stack.AddService(builder, "crane", "crane", "crane:locked");
 
+        if (helperEnabled) stack.AddGoalDispatchService(builder);
         using var app = builder.Build();
-        var runner = new FakeComposeCommandRunner(rejectPortQueries: useHostNetworking);
+        var runner = new FakeComposeCommandRunner(rejectPortQueries: useHostNetworking) { RecoveryFailure = failure };
+        var lifetime = app.Services.GetRequiredService<IHostApplicationLifetime>();
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = lifetime.ApplicationStopping.Register(() => stopped.TrySetResult());
         var owner = new ComposeSimulationStackOwner(
             stack,
             runner,
@@ -256,25 +449,42 @@ public sealed class ComposeSimulationStackTests
             await runner.OwnerUnavailableObserved.Task.WaitAsync(TimeSpan.FromSeconds(1));
             runner.OwnerContainerId = new string('b', 64);
             await runner.FollowersRecreated.Task.WaitAsync(TimeSpan.FromSeconds(3));
-            await runner.RecoveryStateObserved.Task.WaitAsync(TimeSpan.FromSeconds(3));
-            var endpoint = Assert.Single(gameController.Annotations.OfType<EndpointAnnotation>());
-            Assert.Equal(useHostNetworking ? 8082 : 49173, endpoint.AllocatedEndpoint?.Port);
-            Assert.Equal(!useHostNetworking, runner.Calls.Any(call => call.Contains("port", StringComparer.Ordinal)));
+            if (failure == "canceled")
+            {
+                await runner.HelperRecoveryStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                await owner.StopAsync(CancellationToken.None);
+                Assert.False(stack.GoalDispatchRecoveryFailed);
+                Assert.False(lifetime.ApplicationStopping.IsCancellationRequested);
+                Assert.False(runner.SecondRunningObservation.Task.IsCompleted);
+            }
+            else if (failure is "required" or "engine_changed" or "service_lost")
+                await stopped.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            else
+            {
+                await runner.RecoveryStateObserved.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                await runner.SecondRunningObservation.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.False(app.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.IsCancellationRequested);
+                var endpoint = Assert.Single(gameController.Annotations.OfType<EndpointAnnotation>());
+                Assert.Equal(useHostNetworking ? 8082 : 49173, endpoint.AllocatedEndpoint?.Port);
+                Assert.Equal(!useHostNetworking, runner.Calls.Any(call => call.Contains("port", StringComparer.Ordinal)));
+                Assert.Equal(failure is "helper" or "exception", stack.GoalDispatchRecoveryFailed);
+            }
         }
         finally
         {
+            runner.EngineId = "A";
             await owner.StopAsync(CancellationToken.None);
             await owner.StoppedAsync(CancellationToken.None);
         }
 
-        var recreate = Assert.Single(runner.Calls, call => call.Contains("--force-recreate", StringComparer.Ordinal));
-        Assert.Contains("--pull", recreate);
-        Assert.Contains("never", recreate);
-        var noDependenciesIndex = Array.IndexOf(recreate, "--no-deps");
-        Assert.True(noDependenciesIndex >= 0);
-        Assert.Equal(
-            ["simulator", "game-controller", "crane"],
-            recreate[(noDependenciesIndex + 1)..]);
+        var recreate = runner.Calls.Where(call => call.Contains("--force-recreate", StringComparer.Ordinal)).ToArray();
+        Assert.Equal(helperEnabled && failure != "required" ? 2 : 1, recreate.Length);
+        Assert.All(recreate, command => Assert.Contains("--wait", command));
+        Assert.Equal(["simulator", "game-controller", "crane"],
+            recreate[0][(Array.IndexOf(recreate[0], "--no-deps") + 1)..]);
+        if (recreate.Length == 2)
+            Assert.Equal(ComposeSimulationStack.GoalDispatchService, recreate[1][^1]);
+        Assert.Single(runner.Calls, command => command.Contains("down"));
     }
 
     /// <summary>Compose 起動失敗時に、所有 project に限定した後片付けが実行されることを確認します。</summary>
@@ -583,6 +793,14 @@ public sealed class ComposeSimulationStackTests
     {
         /// <summary>Compose CLI に渡された引数列を記録します。</summary>
         public List<string[]> Calls { get; } = [];
+        public string? RecoveryFailure { get; init; }
+        public TaskCompletionSource HelperRecoveryStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public string RunningServices { get; set; } = "cm4-sim\nsimulator\ngame-controller\ncrane";
+        private int runningObservations;
+        public TaskCompletionSource SecondRunningObservation { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public string EngineId { get; set; } = "A";
+        public string? FailFirstUpWith { get; set; }
+        public List<string> ManifestsUsedByUp { get; } = [];
         /// <summary>Compose up が実際に使用したマニフェストの内容です。</summary>
         public string? ManifestUsedByUp { get; private set; }
         /// <summary>所有コンテナを模擬するための ID を保持します。</summary>
@@ -599,16 +817,35 @@ public sealed class ComposeSimulationStackTests
         /// <param name="arguments">実行ファイルへ渡すコマンドライン引数です。</param>
         /// <param name="cancellationToken">処理を中止するためのトークンです。</param>
         /// <returns>実行した試験操作の結果を返します。</returns>
+        private static async Task<ComposeCommandResult> WaitForCancellationAsync(CancellationToken token)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            throw new InvalidOperationException("Expected cancellation.");
+        }
+
         public Task<ComposeCommandResult> RunAsync(
             string executable,
             IReadOnlyList<string> arguments,
             CancellationToken cancellationToken)
         {
             Calls.Add(arguments.ToArray());
-            if (failUp && arguments.Contains("up", StringComparer.Ordinal))
+            if (arguments.SequenceEqual(["--context", "desktop-linux", "context", "inspect", "--format",
+                "{{.Endpoints.docker.Host}}", "desktop-linux"]))
+                return Task.FromResult(new ComposeCommandResult(0, "npipe:////./pipe/dockerDesktopLinuxEngine", ""));
+            if (arguments.Count == 5 && arguments[2] == "info")
+                return Task.FromResult(new ComposeCommandResult(0, $"{EngineId}|linux|amd64|29.1.0|Docker Desktop", ""));
+            if (arguments.Contains("up", StringComparer.Ordinal))
             {
-                return Task.FromResult(new ComposeCommandResult(17, "", "fixture startup failure"));
+                var manifestIndex = arguments.ToList().IndexOf("--file");
+                ManifestsUsedByUp.Add(File.ReadAllText(arguments[manifestIndex + 1]));
             }
+            if ((failUp || FailFirstUpWith is not null && Calls.Count(call => call.Contains("up", StringComparer.Ordinal)) == 1) &&
+                arguments.Contains("up", StringComparer.Ordinal))
+            {
+                return Task.FromResult(new ComposeCommandResult(17, "", FailFirstUpWith ?? "fixture startup failure"));
+            }
+            if (arguments.Contains("up", StringComparer.Ordinal) && OwnerContainerId is null)
+                OwnerContainerId = new('c', 64);
             if (mutateOnUp && arguments.Contains("up", StringComparer.Ordinal))
             {
                 var manifestIndex = arguments.ToList().IndexOf("--file");
@@ -630,11 +867,29 @@ public sealed class ComposeSimulationStackTests
                     return Task.FromResult(new ComposeCommandResult(17, "", "simulated monitor failure"));
                 if (FollowersRecreated.Task.IsCompleted)
                     RecoveryStateObserved.TrySetResult(true);
-                return Task.FromResult(new ComposeCommandResult(0, "cm4-sim\nsimulator\ngame-controller\ncrane", ""));
+                if (++runningObservations >= 2)
+                    SecondRunningObservation.TrySetResult();
+                return Task.FromResult(new ComposeCommandResult(0, RunningServices, ""));
             }
             if (arguments.Contains("--force-recreate", StringComparer.Ordinal))
             {
                 FollowersRecreated.TrySetResult(true);
+                var helperOnly = arguments[^1] == ComposeSimulationStack.GoalDispatchService;
+                if (!helperOnly) runningObservations = 0;
+                if (helperOnly)
+                {
+                    HelperRecoveryStarted.TrySetResult();
+                    if (RecoveryFailure == "canceled")
+                        return WaitForCancellationAsync(cancellationToken);
+                    if (RecoveryFailure == "engine_changed")
+                        EngineId = "B";
+                    if (RecoveryFailure == "service_lost")
+                        RunningServices = "cm4-sim\ngame-controller\ncrane";
+                    if (RecoveryFailure is "exception" or "engine_changed" or "service_lost")
+                        throw new IOException("Fixture CLI wait threw.");
+                }
+                if (RecoveryFailure == (helperOnly ? "helper" : "required"))
+                    return Task.FromResult(new ComposeCommandResult(17, "", "fixture wait failure"));
             }
             if (arguments.Contains("port", StringComparer.Ordinal))
             {
@@ -650,6 +905,11 @@ public sealed class ComposeSimulationStackTests
             if (failDown && arguments.Contains("down", StringComparer.Ordinal))
             {
                 return Task.FromResult(new ComposeCommandResult(17, "", "simulated cleanup failure"));
+            }
+            if (arguments.Contains("down", StringComparer.Ordinal))
+            {
+                OwnerContainerId = null;
+                return Task.FromResult(new ComposeCommandResult(0, "", ""));
             }
             return Task.FromResult(new ComposeCommandResult(0, "", ""));
         }

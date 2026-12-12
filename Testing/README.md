@@ -31,7 +31,7 @@ RuntimeHost を変更したら起動ツールを実行し直します。AppHost 
 - Docker Desktop を起動し、Linux コンテナを実行できる状態にします。AppHost は Docker CLI と選択中の Docker 接続先を使います。
 - Windowsで動かす既定構成では、Docker Desktop側で稼働中のWSL仮想アダプターが1つ必要です。
 - 初回起動時は Docker Engine からコンテナレジストリへ接続できる必要があります。
-- リポジトリを取得したら、依存関係を復元する前に、課題 #158 のサブモジュール準備手順を確認します。
+- 引数なしの `base` を初めて起動するときは、依存関係を復元する前に課題 #158 のサブモジュールを準備します。 `--play-match` は不足分を自動で準備します。
 
 課題 #158 の初回準備では、次の2つのサブモジュールだけを対象にします。
 
@@ -95,7 +95,7 @@ dotnet run --file scripts/start-duck-simulation.cs
 
 `--helper-free-compose` と `--persistent` は `Tracker.RuntimeHost` プロジェクトを `Release` で発行し、RuntimeHost を Docker 内で動かします。AppHost はこの発行物を使って RuntimeHost イメージを構築します。
 
-Windows RuntimeHost 構成では、Windows と Docker の製品間通信にマルチキャストを使い、環境の境界は UDP ユニキャストでつなぎます。不足する固定イメージは起動時に取得します。試合設定には管理画面を使ってください。
+Windows の `base` では、環境の境界を UDP ユニキャストでつなぎ、RuntimeHost へのビジョン再送は `224.5.23.2:10020/UDP` のマルチキャストを使います。不足する固定イメージは起動時に取得します。試合設定には管理画面を使ってください。
 
 既定の起動は停止時に実行資源を片付ける方式です。同じ端末で `Ctrl+C` を押した後、プロセスの終了と記録の完了を確認してください。正常停止時の終了値は `0` です。AppHost が異常終了した場合は、その終了値を返します。資源を保持するときは同じ識別子で再起動し、削除時もその識別子を指定します。識別子を省略した場合の既定値は `duck-local-development` です。
 
@@ -115,22 +115,70 @@ dotnet run --file scripts/start-duck-simulation.cs -- --persistent --stack-id du
 dotnet run --file scripts/start-duck-simulation.cs -- --stop-persistent --stack-id duck-local-dev
 ```
 
-`--host-runtime` は引数なしと同じ Windows 標準構成を選びます。経路と製品の配置は [開発用 UDP 転送設計図](duck-development-udp-design.md) を参照してください。`Testing:Compose:StandardBaseEnabled=false` を明示した従来の DCP 経路と `comparison` / `match` には CM4 関連処理が残ります。
+引数なしと `--host-runtime` は従来どおり Windows の `base` 構成を選びます。Windows RuntimeHost の開発用試合は `--play-match` で起動し、Docker 内 RuntimeHost の標準 `match` は `--play-docker-match` で明示します。Windows RuntimeHost の通信診断は `--windows-match-diagnostic` で明示し、正式受入とは扱いません。経路と製品の配置は [開発用 UDP 転送設計図](duck-development-udp-design.md) を参照してください。
 
-### Windows の試合を自動確認
-[Windows の前提条件](#windows-の前提条件)を満たした端末で、次の1コマンドを実行します。Git、.NET 10 SDK、Docker Desktop、WSL は事前に用意してください。固定通信定義の検査と安全な手元からの準備、依存関係の復元、発行とビルド、所有資源の起動・停止は起動ツールが行います。不足する固定通信定義のデータや固定イメージの外部取得、開発環境の導入や設定の変更は自動では行いません。
+### Windows の開発用試合を起動
 
-変更のない checkout、起動済みの Docker Desktop の `desktop-linux`、および [固定５参照](duck-development-udp-design.md#windows-標準起動での試合確認) が揃った環境で、リポジトリの最上位から実行します。
+[Windows の前提条件](#windows-の前提条件)を満たした端末で、Git、.NET 10 SDK、起動済みの Docker Desktop / WSL を用意し、リポジトリの最上位から次の1コマンドを実行します。
 
 ```powershell
 dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 ```
 
-起動ツールは Proto の既存検査を通し、AppHost は固定イメージのローカル ID・digest・Linux amd64 を照合してから起動します。不足した場合は準備失敗として終了します。固定コンテナのイメージはローカルのものを使い、転送イメージは固定ベースからこの Compose プロジェクトで生成します。
+変更のない作業コピーで実行します。初回は Git の取得先、NuGet、イメージ配布元へ接続できる必要があります。起動ツールは不足している固定の `Proto` を自動で準備し、現在の `desktop-linux` がローカルの Docker Desktop Linux/amd64 `Engine` を指すことを最初のイメージ取得前に確認します。起動ごとの一時 Docker `Context` と検証済みの `Engine ID` を、イメージ取得、AppHost 起動、起動ツールの異常時回収で共有します。AppHost も `Compose` の起動・再作成・停止前に同じ接続先と `Engine ID` を確認し、変更を検出した場合はその操作を中止します。確認と Docker CLI の操作は別コマンドです。一時 `Context` でも既存の Docker CLI 拡張機能の検索順を引き継ぎます。取得するのは９参照です。９サービスで共有する８件のイメージ参照と、転送イメージの構築に使う .NET 基底イメージ１件です。青 TIGERs と TIGERs の `Tracker` が同じイメージを使います。基底イメージは固定 `digest` で取得し、発行済みの `Dockerfile` が同じ参照を使うことを `Compose` の起動前に確認します。取得、サービス起動、転送イメージの構築は `linux/amd64` を使います。
 
-前後半は既定で各45秒です。 `--play-match --half-seconds 60` のように指定すると、前後半を同じ秒数へ変更します。指定範囲は1から148秒までの整数です。試合の打ち切り上限5分は別の条件であり、変更しません。通信の確認後、初回キックオフ操作から 10 秒の間に審判の `NORMAL_START`、Game Controller の `RUNNING`、前半時計の減少を確認します。その後も試合を進め、`POST_GAME` と終了後の再受信を確認してから成功とします。最大試合時間は５分です。終了結果と検証に使ったサンプルは `artifacts/duck-simulation/<run-id>/windows-match-result.json` に残ります。同じ場所に起動条件と AppHost ログが残ります。中断には同じ端末の `Ctrl+C` を使います。
+標準 Windows 試合には `Docker Engine API 1.49` 以上と Docker Desktop の `containerd` によるイメージ保存が必要です。`docker image inspect --platform linux/amd64` から `Descriptor.digest` を読み、起動後はコンテナの `ImageManifestDescriptor` の `digest` と `platform` が取得した値と `linux/amd64` に一致することを確認します。従来のイメージ保存方式では、イメージ検査が成功しても `Descriptor.digest` が欠けることがあります。取得できなければ対象のイメージを表示して `Compose` の起動前に停止します。Docker Desktop の `Settings > General > Use containerd for pulling and storing images` と `Engine API` の版を確認してください。 [イメージ検査の仕様](https://docs.docker.com/reference/cli/docker/image/inspect/) · [Docker Desktop のイメージ保存方式](https://docs.docker.com/desktop/features/containerd/) · [コンテナ検査の仕様](https://docs.docker.com/reference/api/engine/version/v1.49/)
 
-Windows 自動試合の得点後センター戻しとアウト後の公式配置補助は独立して切り替えます。既定値、操作、検証条件は [ボール配置補助の設計](duck-development-udp-design.md#windows-自動試合のボール配置補助) を参照してください。
+`--play-match` の RuntimeHost は `127.0.0.1:39113/UDP` でビジョンをユニキャスト受信します。環境が成立したかは次の記録で確認します。
+
+- **取得と起動** — 起動した端末の `Prepare match image:` で取得対象を確認します。取得後の参照とイメージ ID は `artifacts/duck-simulation/<run-id>/windows-match-result.json` の `preflight.images`、実行中のイメージとの照合は同じファイルの `runningImages` で確認します。
+- **通信** — `visionBefore` と `visionAfter` で `diagnostics.successfullyDecodedCount` と `trackerOutput.publishSuccessCount` の増加を確認します。`firstTracker` は Duck の追跡データの受信、`firstWorldModel` の `tracker_detected: true` と `available_tracker: true` は Crane 側での検出と利用可能を示します。
+- **回収** — 終了後に `docker ps -a` で `duck.aspire.owner=duck-apphost` と結果の `runId` に対応する `duck.aspire.stack`、`duck.aspire.run` のラベルを照合し、所有コンテナが残っていないことを確認します。`docker network ls` では結果の `projectName` に対応する `com.docker.compose.project` ラベルを照合します。AppHost 側の停止エラーは `apphost-*.stdout-stderr.log`、異常終了後に起動ツールが行う回収のエラーは起動端末の `Session stack cleanup also failed:` を確認します。
+
+`--play-match` では、タッチラインアウト、ゴールラインアウト、攻撃側の二度触りの後に GC と審判 UDP が同じ公式配置を示すと、試行の Simulator でボールだけを一度配置し、GC の再開判定を待ちます。転送処理の結果は AppHost ログの `WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND` で実行 ID と配置エピソードを照合できます。
+
+起動準備後、初回キックオフの準備と `NORMAL_START` の送信は10秒以内です。ローカル送信完了後の5秒で、審判 UDP の `NORMAL_START` を同じ試合の GC API と照合します。どちらの時間切れも `status=kickoff_confirmation_timeout` です。その確認後、`RUNNING` を別の10秒で確認し、時間切れは `status=start_timeout` です。`RUNNING` 確認から試合終了までの上限は5分です。GC API で `RUNNING` を照合した審判 UDP のマイクロ秒時計で減少を確認し、`inPlayProgress` と `termination` の両方が揃えば試合は完走です。ボール配置の送信は AppHost ログ、配置成功とその後の再開の対応は同じ実行 ID の GC イベント履歴で確認します。時計の進行だけで個別の配置成功は判定しません。前後半の長さは既定45秒で、`--play-match --half-seconds 60` のように1から148秒の範囲で指定できます。#231 の `--on-penalty` は #241 では未提供です。`PK` 発生時の停止・続行の切り替えは別工程です。PK戦には対応しません。
+
+[#231 の実測](https://github.com/ibis-ssl/Duck/pull/231) はコミット `3c0b8b8019a1f7fffdd814dc82cb1c3c071e4f0b`、実行 ID `local-20261211T094903Z-d687c8e966be4cdd971c3b7d40574128` の試行です。９参照がない状態から取得、構築、通信、回収を確認しました。結果は `start_timeout`、終了値は 1 でした。
+
+初回キックオフは、同じ実行ディレクトリの AppHost ログで `WINDOWS_MATCH_KICKOFF_SUMMARY` を検索すると、`NORMAL_START` の送信、GC 応答、準備中の審判 UDP の観測、時計判定を一行で確認できます。`WINDOWS_MATCH_KICKOFF_SEND` と `WINDOWS_MATCH_KICKOFF_UDP` は実行 ID・試行番号・コマンドカウンターで突合できます。`initial_output_received` は制御 WebSocket の送信前の初期応答です。指令単位の ACK はありません。送信結果は WebSocket の終了処理を待たずに記録します。送信の期限は準備開始から10秒です。送信用 WebSocket は初期 `matchState` で準備状態を再確認します。GC がすでに `NORMAL_START` を発行している場合、Duck は送信を中止します。審判 UDP と GC API の照合期限はローカル送信完了から5秒で、照合が成立した時点で判定します。審判 UDP の `NORMAL_START` 確認後、別の10秒で GC API と照合して `RUNNING` を確認します。試合中は GC API で `RUNNING` を照合し、`udp_clock_us` で時計の減少を判定します。`api_clock_us` は GC API 側の観測値です。`clock_window` は時計を判定した時点が期限内か期限後かを示します。期限後に判明した送信結果は `WINDOWS_MATCH_KICKOFF_LATE_SEND`、タイムアウト後に読み直した GC 状態は `WINDOWS_MATCH_KICKOFF_POST_DEADLINE` に出ます。結果 JSON では `startDiagnostics`、`kickoffSummary`、`lateKickoffActions`、`postDeadlineControllerRead` を参照してください。
+
+審判 UDP の `match_consistent_packet_observed` は、送信後に取得した配信が対象 GC API の青黄両チーム名・得点・指令・ステージと一致し、送信前の UDP と同じ送信元 ID でカウンターが一つ進んだことを示します。指令発行時刻とパケット時刻は GC 内の順序確認にのみ使います。Windows の送信時刻との比較は行いません。`unverified_packet_observed` は、UDP は取得したものの対象試合との照合が成立しなかった場合です。どちらもこの試行の指令による反映は `effect=unconfirmed` として記録します。
+
+Windows の試合コマンドでは、SSL Vision 表示画面も自動で起動します。
+Aspire の `vision-viewer` にある `vision-viewer-http` を開くと、フィールド上のボールとロボットの位置を見られます。Game Controller の操作画面とは別です。
+
+表示画面のポートは既定では Windows ホストのループバックにだけ割り当てられます。同じ `LAN` からの観戦は、利用環境で設定した転送先を開いてください。
+
+### Docker 内 RuntimeHost の標準 `match`
+
+固定入力の確認・不足分の準備を含む Docker 内 RuntimeHost の標準 `match` は、次の別名で起動します。
+
+```powershell
+dotnet run --file scripts/start-duck-simulation.cs -- --play-docker-match
+```
+
+この経路は青 TIGERs、TIGERs AutoRef、SSL `log recorder`、`match controller` を含みます。入力がそろっていれば確認なしで進みます。不足があれば、固定 `Proto` の URL・コミットと、取得する Docker イメージの固定参照・linux/amd64 の照合値・Docker Desktop の実行環境を一度に表示します。対話端末でその計画に `OK` を入力した場合だけ準備を開始し、準備前に同じ計画か再照合します。拒否、入力終了、非対話端末、または計画の変更では取得・AppHost 起動を行いません。AutoRef の Java `agent` は事前照合済みの固定 AutoRef linux/amd64 イメージ内の `JDK` 25 で生成します。生成時はコンテナがイメージを自動取得しないようにし、イメージが消えていたら停止します。入力は読み取り専用、生成先は AppHost の `obj/Debug/net10.0` です。ビルド後は AppHost が実際に使う `bin/Debug/net10.0` の補助ファイルもハッシュ照合し、不一致なら検証済みの `obj` 出力からその試験用出力内だけを修復します。修復できない場合は AppHost 起動前に停止します。`--prepare-missing` と `--half-seconds` はこの経路では受け付けません。手動の生成・コピーやホストの Java は不要です。固定入力の不一致または取得失敗は理由を表示して試合開始前に停止します。
+
+`--play-docker-match` の取得計画は AppHost の `match` の資源登録と固定 `image lock` に対応します。そこには Simulator、CM4 simulator、Game Controller、Crane、TIGERs、AutoRef、SSL `log recorder` の7サービスと、RuntimeHost と RefereeDriver の `Dockerfile` 基底イメージ2件が含まれます。CM4 補助プログラムの生成用イメージ `match-build-cm4-helper` は、検証済みの生成物がまだない場合に限って計画へ加え、生成物が最新なら取得対象から外します。診断構成向けの転送イメージ を標準 `match` に加えて取得することはありません。参照名を別版へ置き換えず、Linux/amd64 `digest` を照合します。
+
+`Dockerfile` とサービス構成から読む設定を含む詳細は [AppHost の試合設定](Duck.Testing.AppHost/Program.cs) と [固定 `image lock`](Duck.Testing.AppHost/linux-image-lock.json) を参照してください。
+
+### Windows RuntimeHost の診断
+
+既存の Windows 試合コマンドとは分離した診断用 Windows RuntimeHost 実行は、明示して以下を実行します。この診断も正式受入とは扱いません。
+
+```powershell
+dotnet run --file scripts/start-duck-simulation.cs -- --windows-match-diagnostic
+```
+
+不足している固定 `Proto` や Docker イメージをこの診断起動で明示的に準備する場合は、`--prepare-missing` を加えます。
+
+```powershell
+dotnet run --file scripts/start-duck-simulation.cs -- --windows-match-diagnostic --prepare-missing
+```
+
+診断試合の前後半は既定で各45秒です。 `--windows-match-diagnostic --half-seconds 60` のように指定すると、前後半を同じ秒数へ変更します。指定範囲は1から148秒までの整数です。試合の打ち切り上限5分は別の条件であり、変更しません。通信の確認後、初回キックオフ操作から 10 秒の間に審判の `NORMAL_START`、Game Controller の `RUNNING`、前半時計の減少を確認します。その後も試合を進め、`POST_GAME` と終了後の再受信を確認してから診断の成功とします。これは正式受入とは扱いません。最大試合時間は５分です。終了結果と検証に使ったサンプルは `artifacts/duck-simulation/<run-id>/windows-match-result.json` に残ります。同じ場所に起動条件と AppHost ログが残ります。中断には同じ端末の `Ctrl+C` を使います。
 
 フル試合 CI は候補コミットのブランチを指定し、`.NET tests` の手動実行で `mode=match` と `require_full_match=true` を選びます。`ASPIRE full-stack Linux acceptance` の完了と、試合 artifact の `status=passed`、`fullMatchPassed=true`、`initialKickoff`、`inPlayProgress` を確認します。Linux では正常キックオフ後に前半時計が進んだ二点を確認し、`MATCH_TRANSITION` の `in_play_progress` に時計の値を記録します。時間切れと、試合ジョブの省略は完走の条件を満たしません。この CI の試合構成は Linux 上のフルスタックです。Windows と Docker Desktop 間の実通信は Windows 実機の実行記録で確認します。
 
@@ -143,9 +191,9 @@ CM4 補助プログラムの要否は、起動経路とモードで決まりま�
 | 補助ファイル | 用途と必要なモード | このリポジトリでの準備 |
 | --- | --- | --- |
 | `cm4-transport-control` | 旧 DCP の `base`／`comparison` で CM4 simulator を使う場合と、旧 DCP の `match` で必要な Linux x64 補助プログラムです。 | 旧 DCP の `base`／`comparison` で `rvo2` を使う場合は不要です。GitHub Actions は Ubuntu 上で必要な場合に生成します。共有ネットワーク名前空間構成では使いません。 |
-| `autoref-game-log-agent.jar` | `match` の AutoRef コンテナに付ける Java エージェントです。AutoRef のモジュールが有効になった後、既存の `GameLogRecorder` を開始します。 | `scripts/build_autoref_game_log_agent.sh` が `javac --release 17` と `jar` で作ります。GitHub Actions は Ubuntu 上でこのスクリプトを実行してから AppHost をビルドします。AppHost のビルド・発行は既存ファイルのコピーだけです。 |
+| `autoref-game-log-agent.jar` | `match` の AutoRef コンテナに付ける Java エージェントです。AutoRef のモジュールが有効になった後、既存の `GameLogRecorder` を開始します。 | `--play-docker-match` は事前に照合した AutoRef linux/amd64 イメージ内の `JDK` 25 で生成します。生成時にイメージ取得は行わず、イメージが失われた場合は停止します。GitHub Actions は `scripts/build_autoref_game_log_agent.sh` と Ubuntu の `javac --release 17` を使います。AppHost のビルド・発行後に、実際の `bin` 出力を検証済み `obj` 内のファイルと照合し、古い内容なら安全に修復します。 |
 
-コピー元は AppHost プロジェクトの `$(IntermediateOutputPath)` です。上記の `Debug` 手順と CI では `Testing/Duck.Testing.AppHost/obj/Debug/net10.0` に準備し、ビルド時に `bin/Debug/net10.0` へコピーされます。`Release` など別の構成では中間出力先も変わります。いずれもファイルが存在する場合だけコピーする設定で、欠落していてもビルド時には生成しません。起動時に必要なモードを選ぶと、ファイルがないためリソースの起動に失敗します。
+コピー元は AppHost プロジェクトの `$(IntermediateOutputPath)` です。`--play-docker-match` と CI は `Testing/Duck.Testing.AppHost/obj/Debug/net10.0` に準備し、ビルド時に `bin/Debug/net10.0` へコピーされます。`Release` など別の構成では中間出力先も変わります。AppHost のビルド自体はファイルが存在する場合だけコピーし、欠落していても生成しません。起動ツールはビルド後、実際に使う `bin` の補助ファイルの SHA-256 を検証済み `obj` 内のファイルと比較し、古い内容を検出した場合は `bin/Debug/net10.0` 内でのみ修復してから起動します。直接起動する場合は事前に準備してください。
 
 一方、Crane の起動を補助する `crane-launch-overlay` は AppHost のビルドで Linux x64 向けに自動発行されます。この処理は CM4 補助プログラムや Java エージェントの生成を含みません。
 
@@ -166,11 +214,13 @@ AppHost が異常終了したときは、端末に表示された起動ツール
 
 ### 現行経路と過去の証跡
 
-現在の起動経路では Windows 上の RuntimeHost と Docker 内の各製品がマルチキャストを使い、Windows と Docker の境界だけを開発用 UDP 転送で接続します。転送を使わなかった旧試験の画像通知0件や旧ポート切替の記録は、現在の経路の検証結果ではありません。Windows と Docker 間の実通信、CM4 再作成後の試合管理機能による再受信は未確認です。
+Windows の `base` では RuntimeHost へのビジョン再送にマルチキャストを使い、`--play-match` では `127.0.0.1:39113/UDP` へのユニキャストを使います。どちらも Windows と Docker の境界は開発用 UDP 転送で接続します。転送を使わなかった旧試験の画像通知0件や旧ポート切替の記録は、現在の経路の検証結果ではありません。この記録では、引数なしの `base` の実通信、CM4 再作成後の再受信、現行版の対象イメージ不在からの受入は確認していません。
+
+FA780 のキャッシュ使用試行では、実装版 `2de1b5b6fc623aff4e96eeccfecf77bb4caec1ce` の標準 `--play-match` で、Simulator の Vision を Windows の RuntimeHost が受信し、ibis Tracker を出力しました。同じ試行で Docker 内の Crane が Tracker を受信・解析し（`tracker_udp_received`、`tracker_parsed`）、世界モデルに Vision と黄の自陣（`on_positive_half:false`）が記録されました。Game Controller の審判 UDP、時計進行、`POST_GAME` も確認しました。この試行では、引数なしの `base` の実通信、CM4 再作成後の再受信、現行版の対象イメージ不在からの受入は確認していません。[FA780 の検証記録](https://github.com/ibis-ssl/Duck/pull/241#issuecomment-7646269417)。
 
 PR #135 で検討した旧 DCP での実現方式は採用していません。現行の Docker Compose では、CM4 を共有ネットワーク名前空間の起点とする方式を採用しています。失敗の実測記録と Docker 構成に関する仮説は分けて保持し、Docker 資源作成失敗の実測はありません。レビュー時に案として挙がった模擬器の応答先 `127.0.0.1`、機体制御側の指令 `12345/UDP`・設定 `12350/UDP`・応答用一斉送信、DCP 成立条件の再評価、I81-07H 重複見出しの整理は当時の記録であり、現在の構成や新しい実測の根拠にはしません（[PR #135 通常レビューの4件](https://github.com/ibis-ssl/Duck/pull/135#issuecomment-6997075946)）。
 
-Windows で `match` の準備操作を減らすには、Linux 補助プログラムを Docker Desktop の Linux コンテナで生成し、Java 17 でエージェントを作って AppHost のビルド前に配置・検証する PowerShell 準備スクリプトを追加する案があります。現在その自動化はありません。
+Docker 内 RuntimeHost の標準 `match` は `--play-docker-match` が不足する固定入力と Java エージェントを準備してから AppHost をビルドします。追加の `PowerShell` 準備スクリプトや利用者による生成物のコピーは不要です。
 
 関連する実装・検証記録は [Aspire シミュレーションテスト環境](../Tracker/Design/Testing/aspire-simulation-test-environment.md) と [課題 49 のフォローアップ記録](../Tracker/Design/Testing/issue49-kickoff-api-phase-followup.md)を参照してください。
 
@@ -217,3 +267,20 @@ bash scripts/prepare-cm4-transport.sh Testing/Duck.Testing.AppHost/obj/Debug/net
 ```
 
 生成された `cm4-transport-control` と `cm4-transport-control.sha256` を一組として扱います。CI の同じソースに対する成果物にもこの2ファイルが含まれます。Windows では正規 CI の成果物とマニフェストを照合してから、この2ファイルだけを対応する中間出力先へ配置し、AppHost を再構築します。Release の場合は中間出力先も Release とします。異なるソースやハッシュの不一致、欠落、Linux x64 の静的実行形式でない場合は起動前に停止します。自動ダウンロードはしません。コンパイラーも正規成果物もない場合は準備できないため、起動を続けません。既存の #158 の Proto 準備とは別です。通常の補助プログラムなしの構成には適用しません。
+
+## Windows 開発用試合の自動録画
+
+### Windows 標準試合のキックオフとカメラ
+
+`--play-match` は 6 × 9 m のフィールドを保ち、左右のカメラ2台と、シミュレーター付属の Realistic を既定で使います。各ハーフの開始準備ではボールだけを中央に置きます。ロボットの位置や速度は書き換えず、各チームに任せます。座標や向きの揺れに加え、検出抜け、カメラ位置誤差、通信ロスも模擬します。
+
+- `--camera-count 1|2`：既定は2台。
+- `--vision-noise on|coordinates|off`：`on` は Realistic（既定）、`coordinates` は従来の座標・向き等のノイズのみ、`off` は検出ノイズなしの None です。None でも従来のボール遮蔽は有効です。
+- 比較例：`dotnet run --file scripts/start-duck-simulation.cs -- --play-match --camera-count 1 --vision-noise off`
+- 採用値とプロファイル名は試走フォルダーと MCAP の `match-settings.json` に記録します。診断モードと Docker 標準試合の既定は変更しません。
+
+標準の `--play-match` は追加設定なしで録画を開始し、Visionの生パケット（複数カメラを含む）、Duck・TIGERs・ER-Forceの各Tracker出力、審判指令を、試走の `recording/match-capture.jsonl` に同じUTC時刻で記録します。フィルターは録画に影響しません。
+
+録画ディレクトリの準備、Composeマウント、受信、書き込み、確定のどこかに失敗した場合、標準試走を録画なしで続行しません。録画結果は試走フォルダーの `artifacts/duck-simulation/<stack-id>/windows-match-recording-result.json` で確認します。`status` は、録画が確定した場合は `complete`、一部を確定できたものの試走全体の録画が不完全な場合は `incomplete`、元のJSONLがない場合は `missing`、元のJSONLはあるもののMCAPを一つも確定できなかった場合は `finalization_failed` です。`archives` に列挙された試走フォルダーからの相対パスを開き、実際に残っているMCAPを確認してください。
+
+MCAPが残らない場合もあります。録画結果のJSON自体がない場合も含め、`recording/` 以下に残っているJSONL、途中の `.partial`、MCAPの有無を確認し、録画のエラーはAppHostの出力や転送サービスログを確認してください。試合の成否や失敗段階は、同じ試走フォルダーの `windows-match-result.json` で録画とは別に確認します。欠けた入力を受信済みとして補いません。不完全な記録は完成MCAPとして扱わず、取得済みの時系列・試合設定・終了結果と区別して確認できます。Windows開発用試合の検証ログであり、RuntimeHostの既存MCAP設定は変更しません。
