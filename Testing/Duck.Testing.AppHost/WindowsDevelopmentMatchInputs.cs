@@ -39,7 +39,8 @@ internal static class WindowsDevelopmentMatchInputs
             [new ComposeBindMount(directory, "/recording", ReadOnly: false)]);
     }
 
-    internal static IReadOnlyList<ComposeBindMount> PrepareFixture(string directory, string fixtures, string yellowTeam, int halfSeconds = 45)
+    internal static IReadOnlyList<ComposeBindMount> PrepareFixture(string directory, string fixtures, string yellowTeam, int halfSeconds = 45,
+        bool recordErForceRefereeEvents = false)
     {
         if (halfSeconds is < 1 or > 148)
             throw new ArgumentOutOfRangeException(nameof(halfSeconds));
@@ -71,7 +72,23 @@ internal static class WindowsDevelopmentMatchInputs
         File.WriteAllText(statePath, state.ToJsonString() + "\n");
 
         var enginePath = Path.Combine(directory, "match-engine.json");
-        File.Copy(Path.Combine(fixtures, "engine-config-initial.json"), enginePath);
+        var engineFixturePath = Path.Combine(fixtures, "engine-config-initial.json");
+        if (recordErForceRefereeEvents)
+        {
+            var engine = JsonNode.Parse(File.ReadAllText(engineFixturePath))!.AsObject();
+            var autoRefConfigs = engine["autoRefConfigs"]?.AsObject() ?? new JsonObject();
+            var behavior = new JsonObject();
+            foreach (var eventType in GameEvent.Descriptor.FindFieldByName("type").EnumType.Values)
+                behavior[eventType.Name] = "BEHAVIOR_LOG";
+            autoRefConfigs[ErForceAutoRefIdentifier] = new JsonObject { ["gameEventBehavior"] = behavior };
+            if (engine["autoRefConfigs"] is null)
+                engine["autoRefConfigs"] = autoRefConfigs;
+            File.WriteAllText(enginePath, engine.ToJsonString() + "\n");
+        }
+        else
+        {
+            File.Copy(engineFixturePath, enginePath);
+        }
         return
         [
             new(configPath, "/config/ssl-game-controller.yaml", ReadOnly: true),
@@ -111,9 +128,12 @@ internal static class WindowsDevelopmentMatchInputs
     internal const string ErForceTrackerService = "tracker-erforce";
     internal const int TigersTrackerPort = 11011;
     internal const int ErForceTrackerPort = 11012;
+    internal const string ErForceAutoRefIdentifier = "ER-Force";
+    private const string RefereeUdpPort = "11003";
+    private const string IsolatedErForceRefereePort = "11033";
 
     internal static void AddPassiveTrackers(ComposeSimulationStack stack, IDistributedApplicationBuilder builder,
-        string appHostDirectory)
+        string appHostDirectory, bool recordErForceRefereeEvents = false)
     {
         var fixture = Path.Combine(appHostDirectory, "Fixtures", "simulation_protocol_comparison.xml");
         if (!File.Exists(fixture))
@@ -125,10 +145,11 @@ internal static class WindowsDevelopmentMatchInputs
                 "--trackerAddress", $"224.5.23.2:{TigersTrackerPort}"],
             mounts: [new ComposeBindMount(fixture, "/Sumatra/config/moduli/simulation_protocol_comparison.xml",
                 ReadOnly: true)]);
-        // A separate referee input keeps this tracking-only service out of match officiating.
+        // Standard matches preconfigure ER-Force as log-only. Other entry points keep it isolated.
         stack.AddService(builder, ErForceTrackerService, ErForceTrackerService, FixedMatchDocker.ErForceTrackerReference,
             command: ["--vision-port", "10020", "--tracker-port",
-                ErForceTrackerPort.ToString(System.Globalization.CultureInfo.InvariantCulture), "--gc-port", "11033"]);
+                ErForceTrackerPort.ToString(System.Globalization.CultureInfo.InvariantCulture), "--gc-port",
+                recordErForceRefereeEvents ? RefereeUdpPort : IsolatedErForceRefereePort]);
     }
 
     private static bool IsObserverImage(string service) =>
