@@ -82,8 +82,17 @@ if (guardedGoalSend)
         context.Cancel = true;
         canceled.Cancel();
     });
+    observer.Client.Blocking = false;
     var evidence = await request.RunAsync(
         async token => (await observer.ReceiveAsync(token)).Buffer,
+        () =>
+        {
+            // This socket has no other reader, and an empty queue must not wait for the next packet.
+            if (!observer.Client.Poll(0, SelectMode.SelectRead))
+                return null;
+            IPEndPoint? remote = null;
+            return observer.Receive(ref remote);
+        },
         token => SimulatorControlDatagramSender.SendAsync(datagram, new IPEndPoint(IPAddress.Loopback, 10300), token),
         TimeProvider.System, canceled.Token);
     SimulatorControlDatagramSender.WriteEvidenceBestEffort(Console.Out, evidence);

@@ -7,10 +7,12 @@ internal sealed record GoalCenterDispatch(
     string BlueTeam, string YellowTeam, uint BlueScore, uint YellowScore,
     Referee.Types.Stage Stage, uint StopCounter, ulong? CommandTimestamp, Referee.Types.Command NextCommand)
 {
+    private const int MaximumQueuedPackets = 64;
     internal const string Option = "--send-goal-center-if-stop";
 
     internal async Task<SimulatorControlSendEvidence> RunAsync(
         Func<CancellationToken, ValueTask<ReadOnlyMemory<byte>>> receive,
+        Func<ReadOnlyMemory<byte>?> tryReceiveQueued,
         Func<CancellationToken, Task<SimulatorControlSendEvidence>> send,
         TimeProvider clock, CancellationToken cancellationToken)
     {
@@ -24,14 +26,37 @@ internal sealed record GoalCenterDispatch(
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token);
         try
         {
+            var matchedStop = false;
+            var queuedCount = 0;
             while (true)
             {
                 linked.Token.ThrowIfCancellationRequested();
-                var packet = Referee.Parser.ParseFrom((await receive(linked.Token)).Span);
+                if (clock.GetElapsedTime(started) >= remaining || clock.GetUtcNow() >= DeadlineUtc)
+                    return NoSend(expired);
+
+                ReadOnlyMemory<byte> datagram;
+                if (matchedStop)
+                {
+                    if (tryReceiveQueued() is not { } queued)
+                        break;
+                    if (++queuedCount > MaximumQueuedPackets)
+                        return NoSend("goal_center_referee_changed");
+                    datagram = queued;
+                }
+                else
+                {
+                    datagram = await receive(linked.Token);
+                }
+
+                var packet = Referee.Parser.ParseFrom(datagram.Span);
                 if (packet.SourceIdentifier != SourceIdentifier || string.IsNullOrWhiteSpace(SourceIdentifier) ||
                     packet.Blue?.Name != BlueTeam || packet.Yellow?.Name != YellowTeam)
                     return NoSend("goal_center_referee_changed");
-                if (!packet.HasPacketTimestamp || packet.PacketTimestamp <= PacketTimestamp)
+                if (!packet.HasPacketTimestamp)
+                    return NoSend("goal_center_referee_changed");
+                // Compare every queued packet with the original recheck. A reordered STOP
+                // cannot erase an intervening change observed after that recheck.
+                if (packet.PacketTimestamp <= PacketTimestamp)
                     continue;
 
                 if (!packet.HasCommand || packet.Command != Referee.Types.Command.Stop ||
@@ -47,10 +72,7 @@ internal sealed record GoalCenterDispatch(
                     Math.Abs(position.X) > 1 || Math.Abs(position.Y) > 1)
                     return NoSend("goal_center_referee_changed");
 
-                linked.Token.ThrowIfCancellationRequested();
-                if (clock.GetElapsedTime(started) >= remaining || clock.GetUtcNow() >= DeadlineUtc)
-                    return NoSend(expired);
-                break;
+                matchedStop = true;
             }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timer.IsCancellationRequested)
@@ -58,8 +80,15 @@ internal sealed record GoalCenterDispatch(
             return NoSend(expired);
         }
 
-        // A cancellation or exception from the send itself leaves its outcome unknown.
+        catch (InvalidProtocolBufferException)
+        {
+            return NoSend("goal_center_referee_changed");
+        }
+
         cancellationToken.ThrowIfCancellationRequested();
+        if (timer.IsCancellationRequested || clock.GetElapsedTime(started) >= remaining || clock.GetUtcNow() >= DeadlineUtc)
+            return NoSend(expired);
+        // A cancellation or exception from the send itself leaves its outcome unknown.
         return await send(linked.Token);
     }
 

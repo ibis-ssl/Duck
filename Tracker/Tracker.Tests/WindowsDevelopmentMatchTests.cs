@@ -60,13 +60,58 @@ public sealed class WindowsDevelopmentMatchTests
             if (atDeadline)
                 clock.Now = deadline;
             return packet.ToByteArray();
-        }, _ =>
+        }, () => null, _ =>
         {
             sendCount++;
             return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed", null, null, null, null));
         }, clock, CancellationToken.None);
         Assert.Equal(expected, result.Result);
         Assert.Equal(sends, sendCount);
+    }
+
+    [Theory]
+    [InlineData(Referee.Types.Command.BallPlacementBlue, 102UL, 0)]
+    [InlineData(Referee.Types.Command.PrepareKickoffBlue, 102UL, 0)]
+    [InlineData(Referee.Types.Command.BallPlacementBlue, 100UL, 1)]
+    [InlineData(Referee.Types.Command.Stop, 102UL, 1)]
+    [InlineData(Referee.Types.Command.Stop, 102UL, 0, 65)]
+    [InlineData(Referee.Types.Command.Stop, 102UL, 0, 1, true)]
+    public async Task GoalCenterChecksQueuedRefereeUpdatesBeforeSending(
+        Referee.Types.Command queuedCommand, ulong queuedTimestamp, int expectedSends,
+        int updateCount = 1, bool expireWhileDraining = false)
+    {
+        var clock = new GoalDispatchClock();
+        var guard = new GoalCenterDispatch(clock.GetUtcNow() + TimeSpan.FromSeconds(1), 100,
+            "owned-gc", "Blue", "Yellow", 0, 1, Referee.Types.Stage.NormalFirstHalf, 8, 80,
+            Referee.Types.Command.PrepareKickoffBlue);
+        var stop = new Referee
+        {
+            SourceIdentifier = "owned-gc", PacketTimestamp = 101, CommandCounter = 8,
+            CommandTimestamp = 80, Command = Referee.Types.Command.Stop,
+            Stage = Referee.Types.Stage.NormalFirstHalf, NextCommand = Referee.Types.Command.PrepareKickoffBlue,
+            Blue = new() { Name = "Blue", Score = 0 }, Yellow = new() { Name = "Yellow", Score = 1 },
+            DesignatedPosition = new() { X = 0, Y = 0 },
+        };
+        var update = stop.Clone();
+        update.Command = queuedCommand;
+        update.PacketTimestamp = queuedTimestamp;
+        var queue = new Queue<Referee>(Enumerable.Repeat(update, updateCount).Append(stop));
+        var sends = 0;
+        await guard.RunAsync(_ => ValueTask.FromResult<ReadOnlyMemory<byte>>(stop.ToByteArray()),
+            () =>
+            {
+                if (expireWhileDraining)
+                    clock.Now = guard.DeadlineUtc;
+                if (!queue.TryDequeue(out var packet)) return null;
+                return packet.ToByteArray();
+            },
+            _ =>
+            {
+                Assert.Empty(queue);
+                sends++;
+                return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed", null, null, null, null));
+            }, clock, CancellationToken.None);
+        Assert.Equal(expectedSends, sends);
     }
 
     [Theory]
