@@ -852,6 +852,7 @@ var fixtureManifestPath =
 
 var duckRunId = builder.Configuration["Testing:Diagnostics:RunId"] ?? Guid.NewGuid().ToString("N");
 IReadOnlyList<ComposeBindMount>? windowsMatchMounts = null;
+WindowsMatchVisionSettings? windowsMatchVision = null;
 if (windowsMatchDirectory is not null)
 {
     if (!OperatingSystem.IsWindows() || !useDevelopmentUdpTransfer ||
@@ -868,6 +869,16 @@ if (windowsMatchDirectory is not null)
     var halfSecondsText = builder.Configuration["Testing:WindowsMatch:HalfSeconds"] ?? "45";
     if (!int.TryParse(halfSecondsText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var halfSeconds) || halfSeconds is < 1 or > 148)
         throw new InvalidOperationException("Testing:WindowsMatch:HalfSeconds must be an integer from 1 to 148.");
+    if (standardWindowsMatch)
+    {
+        windowsMatchVision = WindowsMatchVisionSettings.Create(
+            builder.Configuration["Testing:WindowsMatch:CameraCount"],
+            builder.Configuration["Testing:WindowsMatch:VisionNoise"],
+            Path.Combine(AppContext.BaseDirectory, "Fixtures", "match"));
+        simulatorGeometry = windowsMatchVision.Geometry;
+        simulatorRealism = windowsMatchVision.Realism;
+        windowsMatchVision.WriteMetadata(windowsMatchDirectory);
+    }
     windowsMatchMounts = WindowsDevelopmentMatchInputs.PrepareFixture(windowsMatchDirectory,
         Path.Combine(AppContext.BaseDirectory, "Fixtures", "match"), craneTeamName, halfSeconds);
 }
@@ -913,6 +924,7 @@ var baseResources = BaseSimulationResourceRegistration.Add(
         HostRuntimeProfile: hostRuntimeDockerPeripherals,
         ComposeStack: composeStack,
         WindowsMatchGameControllerMounts: windowsMatchMounts,
+        WindowsMatchSimulatorMounts: windowsMatchVision?.Mounts,
         WindowsMatchGameControllerTag: prepareWindowsMatchInputs ? gameControllerImageTag : null,
         WindowsMatchLegacyFeedback: IsEnabled(builder.Configuration["Testing:WindowsMatch:LegacyFeedbackEnabled"])),
     simulatorResource =>

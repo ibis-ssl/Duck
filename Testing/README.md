@@ -268,6 +268,15 @@ bash scripts/prepare-cm4-transport.sh Testing/Duck.Testing.AppHost/obj/Debug/net
 
 ## Windows 開発用試合の自動録画
 
+### Windows 標準試合のカメラとノイズ
+
+`--play-match` は 6 × 9 m のフィールドを保ち、左右のカメラ2台と Vision の検出ノイズを既定で使います。ボール・ロボットの座標、ロボットの向き、ボールの見かけの面積にノイズを加えます。既存の遮蔽は維持し、通信ロスやランダムな検出抜けは追加しません。
+
+- `--camera-count 1|2`：既定は2台。
+- `--vision-noise on|off`：既定はオン。
+- 比較例：`dotnet run --file scripts/start-duck-simulation.cs -- --play-match --camera-count 1 --vision-noise off`
+- 採用値とプロファイル名は試走フォルダーと MCAP の `match-settings.json` に記録します。診断モードと Docker 標準試合の既定は変更しません。
+
 標準の `--play-match` は追加設定なしで録画を開始し、Visionの生パケット（複数カメラを含む）、Duck・TIGERs・ER-Forceの各Tracker出力、審判指令を、試走の `recording/match-capture.jsonl` に同じUTC時刻で記録します。フィルターは録画に影響しません。
 
 録画ディレクトリの準備、Composeマウント、受信、書き込み、確定のどこかに失敗した場合、標準試走を録画なしで続行しません。保存できた受信データは `match-capture.jsonl.partial` と明示的不完全な `match-capture.incomplete.mcap` に残し、録画の一次エラーは転送サービスログ、試走の失敗段階は `windows-match-result.json` で確認できます。欠けた入力を受信済みとして補いません。不完全な記録は完成MCAPとして扱わず、取得済みの時系列・試合設定・終了結果と区別して確認できます。Windows開発用試合の検証ログであり、RuntimeHostの既存MCAP設定は変更しません。

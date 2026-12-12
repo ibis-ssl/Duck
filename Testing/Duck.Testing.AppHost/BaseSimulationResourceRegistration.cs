@@ -55,7 +55,8 @@ internal sealed record BaseSimulationRegistrationOptions(
     IReadOnlyList<ComposeBindMount>? WindowsMatchGameControllerMounts = null,
     string? WindowsMatchGameControllerTag = null,
     bool WindowsMatchLegacyFeedback = false,
-    bool PreparedDockerMatch = false);
+    bool PreparedDockerMatch = false,
+    IReadOnlyList<DockerContainerMount>? WindowsMatchSimulatorMounts = null);
 
 /// <summary>登録済みの通常シミュレーション資源をまとめた結果です。</summary>
 /// <param name="Duck">Duck リソースです。</param>
@@ -173,7 +174,8 @@ internal static class BaseSimulationResourceRegistration
                 $"ghcr.io/ibis-ssl/framework-simulatorcli:{options.SimulatorImageTag}",
                 simulatorArguments,
                 new Dictionary<string, string>(StringComparer.Ordinal),
-                options.StackId));
+                options.StackId,
+                mounts: options.WindowsMatchSimulatorMounts));
         }
         else if (options.UseStandardDcpResources)
         {
