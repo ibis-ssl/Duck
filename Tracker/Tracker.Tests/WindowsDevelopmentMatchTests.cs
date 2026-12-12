@@ -508,6 +508,31 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.DoesNotContain("--aiYellow", manifest, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WindowsMatchFixtureSelectsInitialSidesWithoutChangingSource(bool standardMatch)
+    {
+        var output = Directory.CreateTempSubdirectory("duck-windows-match-sides-");
+        var root = Path.Combine(AppContext.BaseDirectory, "Fixtures", "match");
+        var source = Path.Combine(root, "state-store-initial.json.stream");
+        var original = File.ReadAllBytes(source);
+        try
+        {
+            var mounts = WindowsDevelopmentMatchInputs.PrepareFixture(output.FullName, root, "crane",
+                reverseInitialSides: standardMatch);
+            var stateMount = Assert.Single(mounts, mount => mount.Target == "/tmp/state-store.json.stream");
+            using var state = JsonDocument.Parse(File.ReadAllBytes(stateMount.Source));
+            var teams = state.RootElement.GetProperty("state").GetProperty("teamState");
+            Assert.Equal(standardMatch, teams.GetProperty("BLUE").GetProperty("onPositiveHalf").GetBoolean());
+            Assert.Equal(!standardMatch, teams.GetProperty("YELLOW").GetProperty("onPositiveHalf").GetBoolean());
+            Assert.Equal("Blue", teams.GetProperty("BLUE").GetProperty("name").GetString());
+            Assert.Equal("crane", teams.GetProperty("YELLOW").GetProperty("name").GetString());
+            Assert.Equal(original, File.ReadAllBytes(source));
+        }
+        finally { output.Delete(recursive: true); }
+    }
+
     [Fact]
     public void CustomNormalHalfDurationKeepsOvertimeAndOriginalFixture()
     {

@@ -263,6 +263,8 @@ Windows と Docker Desktop の固定構成では、先行版の標準起動で�
 
 `--play-match` は Windows の一時実行を使う。起動時に Git コミットと実行 ID を記録し、不足する固定 `Proto` と９件のイメージ参照を取得する。内訳は９サービスで共有する８件のイメージ参照と、転送イメージの構築に使う .NET 基底イメージ１件。青 TIGERs と TIGERs の `Tracker` が同じイメージを使う。発行済みの転送用 `Dockerfile` は取得に使った固定 `digest` を含む手順全体と照合する。`Compose` のサービス起動、転送イメージの構築には取得と同じ `linux/amd64` を指定する。
 
+Windows 標準試合は実行ごとの GC 初期状態で青の自陣を +X、黄の自陣を −X に設定する。攻撃先は青が −X 側、黄が +X 側になる。標準のキックオフ準備では球だけを配置する。後半は GC がキックオフ担当を切り替え、自陣の割当は別操作で変更しない限り維持する。
+
 [#231 の実測](https://github.com/ibis-ssl/Duck/pull/231) はコミット `3c0b8b8019a1f7fffdd814dc82cb1c3c071e4f0b`、実行 ID `local-20261211T094903Z-d687c8e966be4cdd971c3b7d40574128` に対応する。対象９参照がない状態から取得、構築、Duck の Vision・Tracker と Crane の通信、回収を確認した。時計進行確認は `start_timeout`、終了値 1 だった。環境の成立と試合の進行は別々に記録する。イメージ、通信、回収の確認先は [Windows の試合手順](README.md#windows-の開発用試合を起動)を参照する。#231 の `--on-penalty` は #241 では未提供。`PK` 発生時の停止・続行の切り替えは別工程とする。
 
 `--play-docker-match` の固定入力が不足している場合、`Proto` と Docker の読み取り検査で不足を確定し、実際に取得する固定 URL・コミット・参照・ハッシュ値、配置先と Docker 接続先を一つの計画として提示する。対話端末で明示的に `OK` を入力した場合だけ、その計画を再検査して取得・配置へ進む。拒否、入力終了、非対話端末、承認後の計画変更は取得や AppHost 起動の前に停止し、新しい計画は次回の明示的な起動で確認する。最初から入力が揃っていれば確認を省く。Windows 診断で固定 `Proto` や Docker イメージの不足も明示的に準備するコマンドは `--windows-match-diagnostic --prepare-missing` である。`--prepare-missing` はこの診断用であり、`--play-match` と `--play-docker-match` では受け付けない。
