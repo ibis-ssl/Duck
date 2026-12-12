@@ -2102,6 +2102,7 @@ public sealed class WindowsDevelopmentMatchTests
                         .Where(image => scenario != "missing" || image.Service != "simulator")
                         .Select(image => $"{(scenario == "replaced" && image.Service == "simulator" ? "replacement" : image.ContainerId)}|{image.Service}")
                         .Append("unrelated-crane|crane")
+                        .Append("unrelated-crane-replica|crane")
                         .ToList();
                     if (scenario == "duplicate_service") rows.Add("second-simulator|simulator");
                     return string.Join('\n', rows);

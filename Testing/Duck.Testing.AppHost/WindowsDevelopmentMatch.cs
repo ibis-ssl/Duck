@@ -886,7 +886,7 @@ internal sealed class WindowsDevelopmentMatch(
         string[] services = [ComposeSimulationStack.OwnerServiceName, "simulator", "game-controller", transferService];
         var expectedImages = services.Select(service => images.Single(item =>
             item.Service == service && item.VerificationStatus == "verified")).ToArray();
-        var idsByService = await ReadPlacementContainerIdsAsync(stack, runner, token);
+        var idsByService = await ReadPlacementContainerIdsAsync(stack, runner, services, token);
         var ids = new string[services.Length];
         for (var index = 0; index < services.Length; index++)
         {
@@ -937,7 +937,8 @@ internal sealed class WindowsDevelopmentMatch(
     }
 
     private static async Task<Dictionary<string, string>> ReadPlacementContainerIdsAsync(
-        ComposeSimulationStack stack, IComposeCommandRunner runner, CancellationToken token)
+        ComposeSimulationStack stack, IComposeCommandRunner runner, IReadOnlyCollection<string> expectedServices,
+        CancellationToken token)
     {
         // Read one fresh, run-scoped snapshot rather than starting one Compose CLI process per service.
         // The inspect and Engine checks below still validate every identity and runtime property.
@@ -945,11 +946,13 @@ internal sealed class WindowsDevelopmentMatch(
             ["ps", "--all", "--no-trunc", "--filter", $"label={DockerContainerSpec.RunLabel}={stack.RunId}",
                 "--format", "{{.ID}}|{{.Label \"com.docker.compose.service\"}}"], token);
         var ids = new Dictionary<string, string>(StringComparer.Ordinal);
+        var expected = expectedServices.ToHashSet(StringComparer.Ordinal);
         foreach (var line in output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
         {
             var fields = line.Split('|', 2);
             if (fields.Length != 2 || string.IsNullOrWhiteSpace(fields[0]) || string.IsNullOrWhiteSpace(fields[1]))
                 throw new InvalidOperationException("The placement ownership snapshot contained a malformed container row.");
+            if (!expected.Contains(fields[1])) continue;
             if (!ids.TryAdd(fields[1], fields[0]))
                 throw new InvalidOperationException($"The placement ownership snapshot contained duplicate {fields[1]} containers.");
         }
