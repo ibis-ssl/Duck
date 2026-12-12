@@ -750,27 +750,19 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
             : null;
         Directory.CreateDirectory(Path.GetDirectoryName(stack.ComposeFilePath)!);
         var pendingManifest = stack.ComposeFilePath + ".tmp";
-        try
-        {
-            await File.WriteAllTextAsync(pendingManifest, stack.RenderYaml(),
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken).ConfigureAwait(false);
-            cancellationToken.ThrowIfCancellationRequested();
-            File.Move(pendingManifest, stack.ComposeFilePath, overwrite: true);
-        }
-        finally
-        {
-            TryDeleteComposeFile(pendingManifest);
-        }
+        await WriteComposeManifestAsync(pendingManifest, cancellationToken).ConfigureAwait(false);
         try
         {
             var buildArguments = stack.Services.Any(service => service.BuildContext is not null)
                 ? new[] { "--build" }
                 : Array.Empty<string>();
+            string[] upArguments =
+            [
+                "up", "--pull", stack.PullMissingImages ? "missing" : "never",
+                "--detach", "--wait", "--wait-timeout", "120", .. buildArguments
+            ];
             composeUpStarted = true;
-            await RunRequiredAsync(
-                ["up", "--pull", stack.PullMissingImages ? "missing" : "never",
-                    "--detach", "--wait", "--wait-timeout", "120", .. buildArguments], cancellationToken)
-                .ConfigureAwait(false);
+            await RunRequiredAsync(upArguments, cancellationToken).ConfigureAwait(false);
             ownerContainerId = await ReadOwnerContainerIdAsync(cancellationToken).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("Compose did not report a running cm4-sim owner after startup.");
             logs = runner.StartLogs(stack.DockerExecutable, stack.CreateComposeArguments("logs", "--follow", "--no-color", "--timestamps"), WriteLog);
@@ -1125,10 +1117,26 @@ internal sealed class ComposeSimulationStackOwner : IHostedLifecycleService
         var result = await stack.RunComposeAsync(runner, cancellationToken, arguments).ConfigureAwait(false);
         if (result.ExitCode != 0)
         {
-            throw new InvalidOperationException(
+            var exception = new InvalidOperationException(
                 $"docker {string.Join(' ', stack.CreateComposeArguments(arguments))} failed (exit {result.ExitCode}): {result.StandardError.Trim()}");
+            throw exception;
         }
         return result.StandardOutput.Trim();
+    }
+
+    private async Task WriteComposeManifestAsync(string pendingManifest, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await File.WriteAllTextAsync(pendingManifest, stack.RenderYaml(),
+                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(pendingManifest, stack.ComposeFilePath, overwrite: true);
+        }
+        finally
+        {
+            TryDeleteComposeFile(pendingManifest);
+        }
     }
 
     private async Task PublishStateAsync(

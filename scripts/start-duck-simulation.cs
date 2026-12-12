@@ -3278,7 +3278,7 @@ internal static class FixedMatchDocker
     {
         var expectedBase = FixedImages.Single(image => image.Service == "transfer-base").Reference;
         var expected = Encoding.UTF8.GetBytes(
-            $"FROM {expectedBase}\nWORKDIR /app\nCOPY Duck.Testing.DevelopmentUdpTransfer.dll Duck.Testing.DevelopmentUdpTransfer.deps.json Duck.Testing.DevelopmentUdpTransfer.runtimeconfig.json ./\nENTRYPOINT [\"dotnet\", \"Duck.Testing.DevelopmentUdpTransfer.dll\"]\n");
+            $"FROM {expectedBase}\nWORKDIR /app\nCOPY Duck.Testing.DevelopmentUdpTransfer.dll Duck.Testing.DevelopmentUdpTransfer.deps.json Duck.Testing.DevelopmentUdpTransfer.runtimeconfig.json SslProto.dll Google.Protobuf.dll ./\nENTRYPOINT [\"dotnet\", \"Duck.Testing.DevelopmentUdpTransfer.dll\"]\n");
         var path = Path.Combine(buildContext, "Dockerfile");
         if (!File.ReadAllBytes(path).AsSpan().SequenceEqual(expected))
             throw new InvalidDataException($"Development UDP transfer Dockerfile differs from the fixed recipe at '{path}'. Restore the fixed recipe and retry.");

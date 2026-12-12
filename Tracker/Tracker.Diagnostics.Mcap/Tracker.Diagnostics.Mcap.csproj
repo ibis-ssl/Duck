@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Tracker.Tests" />
+    <InternalsVisibleTo Include="Tracker.RuntimeHost" />
   </ItemGroup>
 
 </Project>

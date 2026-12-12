@@ -26,6 +26,7 @@ internal sealed class WindowsDevelopmentMatch(
     string yellowTeam,
     WindowsMatchPreflight preflight,
     bool autoCenterAfterGoalEnabled,
+    WindowsMatchMcapArchiveEvidence mcapArchiveEvidence,
     ResourceNotificationService notifications,
     IHostApplicationLifetime lifetime,
     ILogger<WindowsDevelopmentMatch> logger) : BackgroundService
@@ -212,12 +213,14 @@ internal sealed class WindowsDevelopmentMatch(
                 ? new WindowsOfficialOutPlacement(initial.Udp,
                     token => VerifyOfficialPlacementTargetAsync(imageEvidence, token),
                     token => gcState.ReadContinuationStateAsync(token), observation.WaitForNextAsync,
-                    SendOfficialPlacementAsync, stack.RunId, logger)
+                    SendOfficialPlacementAsync, stack.RunId, logger, mcapArchiveEvidence)
                 : null;
             var postGoalCenterPlacement = stack.WindowsMatchEngineId is not null && autoCenterAfterGoalEnabled
                 ? new WindowsPostGoalCenterPlacement(initial.Udp)
                 : null;
             RefereeLifecycleObservation? confirmedTerminal = null;
+            if (officialOutPlacement is not null)
+                mcapArchiveEvidence.MarkOfficialPlacementMonitoringStarted();
             termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, MaximumDuration, stoppingToken,
                 async (sample, token) =>
                 {
@@ -1578,7 +1581,8 @@ internal sealed class WindowsOfficialOutPlacement(
     Func<long, CancellationToken, Task<RefereeLifecycleObservation>> readLatestObservation,
     Func<string, byte[], CancellationToken, Task<SimulatorControlSendEvidence>> send,
     string runId,
-    ILogger logger)
+    ILogger logger,
+    WindowsMatchMcapArchiveEvidence mcapArchiveEvidence)
 {
     private readonly HashSet<string> dispatched = new(StringComparer.Ordinal);
 
@@ -1653,6 +1657,10 @@ internal sealed class WindowsOfficialOutPlacement(
         }
         finally
         {
+            WindowsDevelopmentMatch.TryLog(() => mcapArchiveEvidence.RecordPlacementSend(new WindowsMatchPlacementSendRecord(
+                eventId, freshUdp.CommandCounter, placementTeam!, x, y, result,
+                sendEvidence?.Result == "local_send_completed" ? sendEvidence.SendReturnedAtUtc : null,
+                sendEvidence?.SentBytes, sendEvidence?.DockerExitCode)));
             WindowsDevelopmentMatch.TryLog(() => logger.LogInformation(
                 "WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run={RunId} episode={Episode} counter={Counter} team={Team} x_m={X} y_m={Y} send_started_at_utc={SendStartedAtUtc:O} send_returned_at_utc={SendReturnedAtUtc:O} sent_bytes={SentBytes} docker_exit={DockerExitCode} stderr_present={StderrPresent} result={Result} evidence={EvidenceSource} effect=unconfirmed",
                 runId, eventId, freshUdp.CommandCounter, placementTeam, x, y,
