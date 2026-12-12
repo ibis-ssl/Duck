@@ -2053,7 +2053,11 @@ public sealed class WindowsDevelopmentMatchTests
         var target = new WindowsDevelopmentMatch.GoalCenterTarget("owner-id", "simulator-id", "sha256:transfer", "pid:[123]");
         var guard = new GoalCenterDispatch(100, "gc", "Blue", "Yellow", 0, 1,
             Referee.Types.Stage.NormalFirstHalf, 2, 90, Referee.Types.Command.PrepareKickoffBlue);
-        var args = target.CreateArguments(guard, [1, 2, 3]);
+        var container = new GoalCenterContainer("stack", "run", Guid.NewGuid());
+        var args = target.CreateArguments(container, guard, [1, 2, 3]);
+        var options = container.CreateOptions();
+        Assert.Equal(options, args.Skip(4).Take(options.Length));
+        args = [.. args.Take(4), .. args.Skip(4 + options.Length)];
 
         Assert.Equal(new[]
         {
@@ -2063,6 +2067,79 @@ public sealed class WindowsDevelopmentMatchTests
             GoalCenterDispatch.Option,
         }, args[..12]);
         Assert.DoesNotContain("--pid", WindowsDevelopmentMatch.CreateOfficialPlacementCommand("transfer-id", [1, 2, 3]));
+    }
+
+    [Theory]
+    [InlineData("matching")]
+    [InlineData("foreign_run")]
+    [InlineData("wrong_engine")]
+    public async Task GoalDispatchCleanupHandlesCreatedButNotStartedContainer(string scenario)
+    {
+        var container = new GoalCenterContainer("stack", "run", Guid.NewGuid());
+        var stack = new ComposeSimulationStack("duck-match", "fixture.yml", "fake-docker",
+            "desktop-linux", stackId: "stack", runId: "run", windowsMatchEngineId: "A");
+        var runner = new UnstartedGoalContainerRunner(container, scenario);
+        if (scenario != "matching")
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                container.CleanupAsync(stack, runner, CancellationToken.None));
+            Assert.Equal(2, runner.Containers.Count);
+            return;
+        }
+
+        await container.CleanupAsync(stack, runner, CancellationToken.None);
+        Assert.Equal(new[] { new string('b', 64) }, runner.Containers);
+        await container.CleanupAsync(stack, runner, CancellationToken.None);
+        Assert.Single(runner.Containers);
+    }
+
+    private sealed class UnstartedGoalContainerRunner(GoalCenterContainer container, string scenario) : IComposeCommandRunner
+    {
+        private static readonly string OwnedId = new('a', 64);
+        internal List<string> Containers { get; } = [OwnedId, new string('b', 64)];
+
+        public Task<ComposeCommandResult> RunAsync(string executable, IReadOnlyList<string> arguments, CancellationToken token)
+        {
+            Assert.Equal(new[] { "--context", "desktop-linux" }, arguments.Take(2));
+            var args = arguments.Skip(2).ToArray();
+            string output;
+            switch (args)
+            {
+                case ["context", "inspect", "--format", _, "desktop-linux"]:
+                    output = "npipe:////./pipe/dockerDesktopLinuxEngine";
+                    break;
+                case ["info", "--format", _]:
+                    output = $"{(scenario == "wrong_engine" ? "B" : "A")}|linux|amd64|29.1.0|Docker Desktop";
+                    break;
+                case ["ps", "-aq", "--no-trunc", "--filter", var name, "--filter", var attempt]:
+                    Assert.Equal($"name=^/{container.Name}$", name);
+                    Assert.Equal($"label=duck.aspire.goal-attempt={container.Attempt:N}", attempt);
+                    output = Containers.Contains(OwnedId) ? OwnedId : "";
+                    break;
+                case ["inspect", "--type", "container", "--format", "{{json .}}", var id]:
+                    Assert.Equal(OwnedId, id);
+                    var labels = container.CreateOptions().Skip(2).Where((_, index) => index % 2 == 1)
+                        .Select(arg => arg.Split('=', 2)).ToDictionary(pair => pair[0], pair => pair[1]);
+                    if (scenario == "foreign_run") labels["duck.aspire.run"] = "other-run";
+                    output = JsonSerializer.Serialize(new
+                    {
+                        Id = id, Name = "/" + container.Name, Config = new { Labels = labels },
+                        State = new { Status = "created" },
+                    });
+                    break;
+                case ["rm", "-f", var id]:
+                    Assert.Equal(OwnedId, id);
+                    Assert.True(Containers.Remove(id));
+                    output = id;
+                    break;
+                default:
+                    throw new NotSupportedException(string.Join(' ', args));
+            }
+            return Task.FromResult(new ComposeCommandResult(0, output, ""));
+        }
+
+        public IAsyncDisposable StartLogs(string executable, IReadOnlyList<string> arguments, Action<string> writeLine) =>
+            throw new NotSupportedException();
     }
 
     [Fact]

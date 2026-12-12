@@ -48,6 +48,7 @@ internal sealed class WindowsDevelopmentMatch(
         string? trackerTransport = null;
         RuntimeVisionHealthResponse? before = null;
         RuntimeVisionHealthResponse? after = null;
+        var goalContainers = new List<GoalCenterContainer>();
         WindowsGoalPlacementObservation? goalObservation = null;
         WindowsMatchVisionSample? firstVision = null;
         string? firstWorldModel = null;
@@ -283,15 +284,26 @@ internal sealed class WindowsDevelopmentMatch(
                                 udpStop.SourceIdentifier ?? "", udpStop.BlueTeamName ?? "", udpStop.YellowTeamName,
                                 udpStop.BlueScore, udpStop.YellowScore, udpStop.Stage!.Value, udpStop.CommandCounter,
                                 udpStop.CommandTimestamp, udpStop.NextCommand!.Value);
-                            var result = await runner.RunAsync(stack.DockerExecutable,
-                                ["--context", stack.DockerContextName!, .. target.CreateArguments(guard, datagram)],
-                                refresh.Token, () => EnsurePlacementDispatchWindow(deadline, refresh.Token, matchDeadline),
-                                started: null, (output, input, ct) => PermitGoalCenterAsync(output, input, deadline,
-                                    matchDeadline, ct, () =>
-                                    {
-                                        goalObservation.RecordSend(new("local_send_not_confirmed", null, null, null, null));
-                                        goalTrace.Report(goal, phase, "started", force: true);
-                                    }));
+                            var container = new GoalCenterContainer(stack.StackId, stack.RunId, Guid.NewGuid());
+                            goalContainers.Add(container);
+                            ComposeCommandResult result;
+                            try
+                            {
+                                result = await runner.RunAsync(stack.DockerExecutable,
+                                    ["--context", stack.DockerContextName!, .. target.CreateArguments(container, guard, datagram)],
+                                    refresh.Token, () => EnsurePlacementDispatchWindow(deadline, refresh.Token, matchDeadline),
+                                    started: null, (output, input, ct) => PermitGoalCenterAsync(output, input, deadline,
+                                        matchDeadline, ct, () =>
+                                        {
+                                            goalObservation.RecordSend(new("local_send_not_confirmed", null, null, null, null));
+                                            goalTrace.Report(goal, phase, "started", force: true);
+                                        }));
+                            }
+                            catch
+                            {
+                                await TryCleanupGoalContainerAsync(container);
+                                throw;
+                            }
                             var send = ResolveGoalCenterSendResult(result, datagram.Length);
                             goalObservation.RecordSend(send.Result == "goal_center_deadline_expired"
                                 ? null : send with { DockerStandardError = null });
@@ -351,6 +363,14 @@ internal sealed class WindowsDevelopmentMatch(
         }
         finally
         {
+            foreach (var container in goalContainers)
+            {
+                if (!await TryCleanupGoalContainerAsync(container) && outcome == "passed")
+                {
+                    outcome = "cleanup_failed";
+                    failure = "Could not verify removal of the owned goal placement container.";
+                }
+            }
             startDiagnostics.Finish(outcome);
             if (simulatorSetup is not null && postSetupVisionTask is null && postSetupVision is null)
                 (postSetupVisionTask, postSetupVision) = SchedulePostSetupVisionObservation(after,
@@ -789,13 +809,29 @@ internal sealed class WindowsDevelopmentMatch(
 
     internal sealed record GoalCenterTarget(string Owner, string Simulator, string Image, string PidNamespace)
     {
-        internal string[] CreateArguments(GoalCenterDispatch guard, byte[] datagram) =>
-            ["run", "--rm", "--interactive", "--pull=never",
+        internal string[] CreateArguments(GoalCenterContainer container, GoalCenterDispatch guard, byte[] datagram) =>
+            ["run", "--rm", "--interactive", "--pull=never", .. container.CreateOptions(),
                 "--network", $"container:{Owner}", "--pid", $"container:{Simulator}",
                 "--env", $"DUCK_GOAL_SIMULATOR_PID_NAMESPACE={PidNamespace}", Image,
                 GoalCenterDispatch.Option,
                 Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(guard)),
                 Convert.ToBase64String(datagram)];
+    }
+
+    private async Task<bool> TryCleanupGoalContainerAsync(GoalCenterContainer container)
+    {
+        using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        try
+        {
+            await container.CleanupAsync(stack, runner, cleanup.Token);
+            return true;
+        }
+        catch (Exception exception)
+        {
+            TryLog(() => logger.LogWarning("WINDOWS_MATCH_GOAL_CLEANUP_FAILED run={RunId} container={Name} type={Type}",
+                stack.RunId, container.Name, exception.GetType().Name));
+            return false;
+        }
     }
 
     private async Task<string> VerifyOfficialPlacementTargetAsync(
