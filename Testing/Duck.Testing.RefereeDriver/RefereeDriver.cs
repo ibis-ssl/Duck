@@ -670,7 +670,7 @@ public sealed class RefereeDriverFixture
             if (absoluteDeadline is not null)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (absoluteDeadline.Remaining <= TimeSpan.Zero)
+                if (observation.Udp.Stage != Referee.Types.Stage.PostGame && absoluteDeadline.Remaining <= TimeSpan.Zero)
                     return new(RefereeMatchTerminationKind.MaximumTimeReached, lastSnapshot);
             }
             if (observation.RequestSequence <= requestSequence)
@@ -685,17 +685,20 @@ public sealed class RefereeDriverFixture
 
             if (onObservation is not null)
                 await onObservation(observation, maximumDurationCancellation.Token).ConfigureAwait(false);
-            if (readConfirmedTerminal?.Invoke() is
-                { Udp.Stage: Referee.Types.Stage.PostGame, MatchedAtTimestamp: { } terminalAt } terminal)
+            var terminal = observation.Udp.Stage == Referee.Types.Stage.PostGame
+                ? observation : readConfirmedTerminal?.Invoke();
+            if (terminal is { Udp.Stage: Referee.Types.Stage.PostGame })
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (absoluteDeadline is null ||
-                    (terminalAt >= absoluteDeadline.StartedAt &&
-                     absoluteDeadline.Time.GetElapsedTime(absoluteDeadline.StartedAt, terminalAt) < absoluteDeadline.Duration))
-                {
-                    EnsureNewerSnapshot(observation.Udp, terminal.Udp, "POST_GAME");
-                    return new(RefereeMatchTerminationKind.PostGame, terminal.Udp);
-                }
+                if (absoluteDeadline is { } deadline &&
+                    (terminal.MatchedAtTimestamp is not { } matchedAt || matchedAt < deadline.StartedAt ||
+                     deadline.Time.GetElapsedTime(deadline.StartedAt, matchedAt) >= deadline.Duration))
+                    return new(RefereeMatchTerminationKind.MaximumTimeReached, lastSnapshot);
+
+                var previous = ReferenceEquals(terminal, observation) ? lastSnapshot : observation.Udp;
+                EnsureNonRegressingSnapshot(previous, terminal.Udp);
+                EnsureNewerSnapshot(previous, terminal.Udp, "POST_GAME");
+                return new(RefereeMatchTerminationKind.PostGame, terminal.Udp);
             }
             if (pendingAction is { } pending)
             {
@@ -720,14 +723,6 @@ public sealed class RefereeDriverFixture
                     lastSnapshot = observation.Udp;
                     continue;
                 }
-            }
-
-            if (observation.Udp.Stage == Referee.Types.Stage.PostGame)
-            {
-                if (absoluteDeadline?.Remaining <= TimeSpan.Zero)
-                    return new(RefereeMatchTerminationKind.MaximumTimeReached, lastSnapshot);
-                EnsureNewerSnapshot(lastSnapshot, observation.Udp, "POST_GAME");
-                return new(RefereeMatchTerminationKind.PostGame, observation.Udp);
             }
 
             lastSnapshot = observation.Udp;
