@@ -881,7 +881,7 @@ if (windowsMatchDirectory is not null)
     }
     windowsMatchMounts = WindowsDevelopmentMatchInputs.PrepareFixture(windowsMatchDirectory,
         Path.Combine(AppContext.BaseDirectory, "Fixtures", "match"), craneTeamName, halfSeconds,
-        recordErForceRefereeEvents: standardWindowsMatch);
+        recordErForceRefereeEvents: standardWindowsMatch, reverseInitialSides: standardWindowsMatch);
 }
 var desktopBridgeSetting = builder.Configuration["Testing:IdentityControl:DesktopBridgeEnabled"];
 var enableStandardBaseDuckIdentityBridge =

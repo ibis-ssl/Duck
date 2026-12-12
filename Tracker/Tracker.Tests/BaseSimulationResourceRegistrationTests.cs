@@ -702,7 +702,8 @@ public sealed class BaseSimulationResourceRegistrationTests
         try
         {
             var compose = windowsCompose ? new ComposeSimulationStack("duck-base-test", Path.Combine(fixtureRoot, "compose.yaml"), "docker") : null;
-            var mounts = windowsCompose ? WindowsDevelopmentMatchInputs.PrepareFixture(fixtureRoot, matchFixtureRoot, "crane") : null;
+            var mounts = windowsCompose ? WindowsDevelopmentMatchInputs.PrepareFixture(fixtureRoot, matchFixtureRoot, "crane",
+                reverseInitialSides: unifiedTigers) : null;
             var resources = BaseSimulationResourceRegistration.Add(
                 builder,
                 new BaseSimulationRegistrationOptions(
@@ -781,6 +782,24 @@ public sealed class BaseSimulationResourceRegistrationTests
                 var autoRefCommand = services["autoref-tigers"].Command;
                 Assert.Contains(autoRefCommand.Zip(autoRefCommand.Skip(1)),
                     pair => pair == ("--trackerAddress", "224.5.23.2:10010"));
+                var stateMount = Assert.Single(services["game-controller"].Mounts,
+                    mount => mount.Target == "/tmp/state-store.json.stream");
+                using var state = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(stateMount.Source));
+                var teams = state.RootElement.GetProperty("state").GetProperty("teamState");
+                var blueOwnPositive = teams.GetProperty("BLUE").GetProperty("onPositiveHalf").GetBoolean();
+                var yellowOwnPositive = teams.GetProperty("YELLOW").GetProperty("onPositiveHalf").GetBoolean();
+                Assert.Equal(unifiedTigers, blueOwnPositive);
+                Assert.Equal(!unifiedTigers, yellowOwnPositive);
+                if (unifiedTigers)
+                {
+                    // The GC broadcasts BLUE's own half; the opposing goal is on the other half.
+                    var initialReferee = new Referee { BlueTeamOnPositiveHalf = blueOwnPositive };
+                    Assert.Equal(-1, initialReferee.BlueTeamOnPositiveHalf ? -1 : 1); // Blue TIGERs
+                    Assert.Equal(1, !initialReferee.BlueTeamOnPositiveHalf ? -1 : 1); // Yellow Crane
+                    var transport = new ComposeMatchUdp((_, _) => throw new InvalidOperationException(), ballOnlyKickoff: true);
+                    var setup = SimulatorCommand.Parser.ParseFrom(transport.CreateKickoffSetupCommand(blueOwnPositive));
+                    Assert.Empty(setup.Control.TeleportRobot);
+                }
                 var gcCommand = services["game-controller"].Command;
                 Assert.Contains(gcCommand.Zip(gcCommand.Skip(1)),
                     pair => pair == ("-trackerAddress", "224.5.23.2:11010"));

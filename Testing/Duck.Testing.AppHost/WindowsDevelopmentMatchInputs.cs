@@ -40,7 +40,7 @@ internal static class WindowsDevelopmentMatchInputs
     }
 
     internal static IReadOnlyList<ComposeBindMount> PrepareFixture(string directory, string fixtures, string yellowTeam, int halfSeconds = 45,
-        bool recordErForceRefereeEvents = false)
+        bool recordErForceRefereeEvents = false, bool reverseInitialSides = false)
     {
         if (halfSeconds is < 1 or > 148)
             throw new ArgumentOutOfRangeException(nameof(halfSeconds));
@@ -67,6 +67,11 @@ internal static class WindowsDevelopmentMatchInputs
         var teams = state["state"]!["teamState"]!;
         teams["YELLOW"]!["name"] = yellowTeam;
         teams["BLUE"]!["name"] = "Blue";
+        if (reverseInitialSides)
+        {
+            teams["BLUE"]!["onPositiveHalf"] = true;
+            teams["YELLOW"]!["onPositiveHalf"] = false;
+        }
         state["change"]!["updateTeamStateChange"]!["teamName"] = yellowTeam;
         var statePath = Path.Combine(directory, "state-store.json.stream");
         File.WriteAllText(statePath, state.ToJsonString() + "\n");
