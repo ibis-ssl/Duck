@@ -99,7 +99,8 @@ if (guardedGoalSend)
             IPEndPoint? remote = null;
             return observer.Receive(ref remote);
         },
-        token => SimulatorControlDatagramSender.SendAsync(datagram, new IPEndPoint(IPAddress.Loopback, 10300), token),
+        (beforeSend, token) => SimulatorControlDatagramSender.SendAsync(
+            datagram, new IPEndPoint(IPAddress.Loopback, 10300), token, beforeSend),
         TimeProvider.System, canceled.Token);
     SimulatorControlDatagramSender.WriteEvidenceBestEffort(Console.Out, evidence);
     return 0;

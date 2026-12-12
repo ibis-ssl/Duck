@@ -43,11 +43,19 @@ public static class SimulatorControlDatagramSender
 
     public static async Task<SimulatorControlSendEvidence> SendAsync(
         byte[] datagram, IPEndPoint endpoint, CancellationToken cancellationToken = default)
+        => await SendAsync(datagram, endpoint, cancellationToken, null).ConfigureAwait(false);
+
+    internal static async Task<SimulatorControlSendEvidence> SendAsync(
+        byte[] datagram, IPEndPoint endpoint, CancellationToken cancellationToken,
+        Func<SimulatorControlSendEvidence?>? beforeSend)
     {
         ArgumentNullException.ThrowIfNull(datagram);
         ArgumentNullException.ThrowIfNull(endpoint);
 
         using var sender = new UdpClient(AddressFamily.InterNetwork);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (beforeSend?.Invoke() is { } rejected)
+            return rejected;
         var startedAtUtc = DateTimeOffset.UtcNow;
         var sentBytes = await sender.SendAsync(datagram, endpoint, cancellationToken).ConfigureAwait(false);
         return new("local_send_completed", startedAtUtc, DateTimeOffset.UtcNow, sentBytes, null);

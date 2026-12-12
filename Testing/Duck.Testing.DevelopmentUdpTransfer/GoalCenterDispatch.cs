@@ -17,7 +17,7 @@ internal sealed record GoalCenterDispatch(
         TextReader input, TextWriter output,
         Func<CancellationToken, ValueTask<ReadOnlyMemory<byte>>> receive,
         Func<ReadOnlyMemory<byte>?> tryReceiveQueued,
-        Func<CancellationToken, Task<SimulatorControlSendEvidence>> send,
+        Func<Func<SimulatorControlSendEvidence?>, CancellationToken, Task<SimulatorControlSendEvidence>> send,
         TimeProvider clock, CancellationToken cancellationToken)
     {
         var helperStarted = clock.GetTimestamp();
@@ -59,7 +59,7 @@ internal sealed record GoalCenterDispatch(
     internal async Task<SimulatorControlSendEvidence> RunAsync(
         Func<CancellationToken, ValueTask<ReadOnlyMemory<byte>>> receive,
         Func<ReadOnlyMemory<byte>?> tryReceiveQueued,
-        Func<CancellationToken, Task<SimulatorControlSendEvidence>> send,
+        Func<Func<SimulatorControlSendEvidence?>, CancellationToken, Task<SimulatorControlSendEvidence>> send,
         TimeProvider clock, CancellationToken cancellationToken,
         long helperStarted, long readyIssued, TimeSpan parentBudget, long permissionReceived)
     {
@@ -138,11 +138,19 @@ internal sealed record GoalCenterDispatch(
             return NoSend(expired);
         // A cancellation or exception from the send itself leaves its outcome unknown.
         var refereeWaitMilliseconds = clock.GetElapsedTime(permissionReceived, sendStarted).TotalMilliseconds;
-        var sendEvidence = await send(linked.Token);
+        var sendEvidence = await send(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return timer.IsCancellationRequested ||
+                   RemainingBudget(helperStarted, readyIssued, parentBudget, clock.GetTimestamp(), clock) <= TimeSpan.Zero
+                ? NoSend(expired)
+                : null;
+        }, linked.Token);
         return sendEvidence with
         {
             GoalCenterRefereeWaitMilliseconds = refereeWaitMilliseconds,
-            GoalCenterUdpCallMilliseconds = clock.GetElapsedTime(sendStarted).TotalMilliseconds,
+            GoalCenterUdpCallMilliseconds = sendEvidence.SendStartedAtUtc is null
+                ? null : clock.GetElapsedTime(sendStarted).TotalMilliseconds,
         };
     }
 

@@ -2355,8 +2355,9 @@ public sealed class WindowsDevelopmentMatchTests
                 // The referee receive occurs 850 ms after the parent permission arrives.
                 clock.Microseconds += 850_000;
                 return ValueTask.FromResult<ReadOnlyMemory<byte>>(referee);
-            }, () => null, _ =>
+            }, () => null, (beforeSend, _) =>
             {
+                if (beforeSend() is { } rejected) return Task.FromResult(rejected);
                 sends++;
                 return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed",
                     DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddMilliseconds(1), 4, null));
@@ -2377,7 +2378,7 @@ public sealed class WindowsDevelopmentMatchTests
             Referee.Types.Stage.NormalFirstHalf, 2, 90, Referee.Types.Command.PrepareKickoffBlue);
         var evidence = await guard.RunWithPermissionAsync(new StringReader(""), TextWriter.Null,
             _ => throw new InvalidOperationException("A missing permission must not receive UDP."),
-            () => null, _ => throw new InvalidOperationException("A missing permission must not send."),
+            () => null, (_, _) => throw new InvalidOperationException("A missing permission must not send."),
             new KickoffTestClock(), CancellationToken.None);
         var serialized = JsonSerializer.Serialize(evidence, new JsonSerializerOptions(JsonSerializerDefaults.Web));
 
@@ -2390,13 +2391,16 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal("local_send_not_confirmed", unknown.Result);
     }
 
-    [Fact]
-    public void CenterAssistProductionGateRetriesOnlyFreshSameScoreStopsForExplicitNoSend()
+    [Theory]
+    [InlineData("goal_center_permission_missing", 2)]
+    [InlineData("local_send_not_confirmed", 1)]
+    [InlineData("local_send_completed", 1)]
+    public async Task StandardMatchObservationRetriesOnlyFreshSameScoreStopsAfterExplicitNoSend(
+        string firstResult, int expectedAttempts)
     {
         var baseline = new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 10,
             Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 100, BlueScore: 0, YellowScore: 0,
             BlueTeamName: "Blue", YellowTeamName: "Yellow", SourceIdentifier: "gc");
-        var witness = new WindowsGoalPlacementObservation(baseline);
         var stop = baseline with
         {
             Command = Referee.Types.Command.Stop, CommandCounter = 11, PacketTimestamp = 110,
@@ -2407,54 +2411,34 @@ public sealed class WindowsDevelopmentMatchTests
             BlueScore: 0, YellowScore: 1, PlacementX: 0, PlacementY: 0,
             BlueTeamName: "Blue", YellowTeamName: "Yellow");
         var initial = new RefereeLifecycleObservation(1, stop, "Stop", "Stop", "NORMAL_FIRST_HALF", null, api);
-        Assert.True(witness.Observe(initial));
-        var goal = witness.Current!;
-        Assert.True(witness.CanAttemptCenter(goal, baseline, initial));
-        Assert.True(witness.TryBeginCenterAttempt(goal, baseline, initial));
-        witness.RecordSend(new("goal_center_permission_missing", null, null, null, null));
-        Assert.False(witness.CanAttemptCenter(goal, baseline, initial));
+        var dispatchStarts = 0;
+        var stateChecks = 0;
+        var witness = new WindowsGoalPlacementObservation(baseline);
 
-        goal = witness.Current!;
-        Assert.False(witness.CanAttemptCenter(goal, baseline,
-            initial with { RequestSequence = 2, Udp = stop with { PacketTimestamp = 111, YellowScore = 2 } }));
-        Assert.False(witness.CanAttemptCenter(goal, baseline,
-            initial with { RequestSequence = 2, Udp = stop with { PacketTimestamp = 111, Command = Referee.Types.Command.PrepareKickoffBlue } }));
-        Assert.False(witness.CanAttemptCenter(goal, baseline,
-            initial with { RequestSequence = 2, Udp = stop with { PacketTimestamp = 111, SourceIdentifier = "other" } }));
-
-        foreach (var (sequence, stamp, result) in new[]
-                 {
-                     (2L, 111UL, "goal_center_deadline_expired"),
-                     (3L, 112UL, "goal_center_permission_missing"),
-                 })
+        async Task ObserveStandardEntry(RefereeLifecycleObservation sample, CancellationToken token)
         {
-            var fresh = initial with { RequestSequence = sequence, Udp = stop with { PacketTimestamp = stamp } };
-            goal = witness.Current!;
-            Assert.True(witness.CanAttemptCenter(goal, baseline, fresh));
-            Assert.True(witness.TryBeginCenterAttempt(goal, baseline, fresh));
-            witness.RecordSend(new(result, null, null, null, null));
+            witness.Observe(sample);
+            var attempt = await WindowsDevelopmentMatch.TryBeginGoalCenterAttemptAsync(witness, baseline, sample,
+                _ => { stateChecks++; return Task.FromResult(true); }, token);
+            if (attempt is not null)
+            {
+                dispatchStarts++;
+                witness.RecordSend(new(firstResult, null, null, null, null));
+            }
         }
-        goal = witness.Current!;
-        var afterLimit = initial with { RequestSequence = 4, Udp = stop with { PacketTimestamp = 113 } };
-        Assert.False(witness.CanAttemptCenter(goal, baseline, afterLimit));
 
-        var unknownWitness = new WindowsGoalPlacementObservation(baseline);
-        Assert.True(unknownWitness.Observe(initial));
-        var unknownGoal = unknownWitness.Current!;
-        Assert.True(unknownWitness.CanAttemptCenter(unknownGoal, baseline, initial));
-        Assert.True(unknownWitness.TryBeginCenterAttempt(unknownGoal, baseline, initial));
-        unknownWitness.RecordSend(new("local_send_not_confirmed", null, null, null, null));
-        unknownGoal = unknownWitness.Current!;
-        Assert.False(unknownWitness.CanAttemptCenter(unknownGoal, baseline, afterLimit));
+        await WindowsDevelopmentMatch.ObserveMatchPlacementsAsync(initial, null, true,
+            ObserveStandardEntry, CancellationToken.None);
+        // Re-reading the same STOP cannot authorize a duplicate attempt.
+        await WindowsDevelopmentMatch.ObserveMatchPlacementsAsync(initial, null, true,
+            ObserveStandardEntry, CancellationToken.None);
+        // A genuinely new, same-score STOP is allowed only after a known no-send.
+        var freshStop = initial with { RequestSequence = 2, Udp = stop with { PacketTimestamp = 111 } };
+        await WindowsDevelopmentMatch.ObserveMatchPlacementsAsync(freshStop, null, true,
+            ObserveStandardEntry, CancellationToken.None);
 
-        var sentWitness = new WindowsGoalPlacementObservation(baseline);
-        Assert.True(sentWitness.Observe(initial));
-        var sentGoal = sentWitness.Current!;
-        Assert.True(sentWitness.TryBeginCenterAttempt(sentGoal, baseline, initial));
-        sentWitness.RecordSend(new("local_send_completed", DateTimeOffset.UnixEpoch,
-            DateTimeOffset.UnixEpoch, 34, null));
-        sentGoal = sentWitness.Current!;
-        Assert.False(sentWitness.CanAttemptCenter(sentGoal, baseline, afterLimit));
+        Assert.Equal(expectedAttempts, dispatchStarts);
+        Assert.Equal(expectedAttempts, stateChecks);
     }
 
     [Theory]
@@ -2473,8 +2457,9 @@ public sealed class WindowsDevelopmentMatchTests
             {
                 clock.Microseconds += refereeDelayUs;
                 return ValueTask.FromResult<ReadOnlyMemory<byte>>(GoalCenterStopPacket().ToByteArray());
-            }, () => null, _ =>
+            }, () => null, (beforeSend, _) =>
             {
+                if (beforeSend() is { } rejected) return Task.FromResult(rejected);
                 sends++;
                 return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed",
                     DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, 4, null));
@@ -2499,8 +2484,9 @@ public sealed class WindowsDevelopmentMatchTests
             {
                 clock.Microseconds += 751_000;
                 return ValueTask.FromResult<ReadOnlyMemory<byte>>(GoalCenterStopPacket().ToByteArray());
-            }, () => null, _ =>
+            }, () => null, (beforeSend, _) =>
             {
+                if (beforeSend() is { } rejected) return Task.FromResult(rejected);
                 sends++;
                 return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed",
                     DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, 4, null));
@@ -2525,8 +2511,9 @@ public sealed class WindowsDevelopmentMatchTests
             {
                 clock.Microseconds += 100_000;
                 return ValueTask.FromResult<ReadOnlyMemory<byte>>(GoalCenterStopPacket().ToByteArray());
-            }, () => null, _ =>
+            }, () => null, (beforeSend, _) =>
             {
+                if (beforeSend() is { } rejected) return Task.FromResult(rejected);
                 clock.Microseconds += 200_000;
                 return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed",
                     DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddMilliseconds(1), 4, null));
@@ -2548,6 +2535,40 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Contains("parent_result_received_ms=600", entry, StringComparison.Ordinal);
         Assert.Contains("referee_wait_ms=100", entry, StringComparison.Ordinal);
         Assert.Contains("udp_call_ms=200", entry, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0L, 100, 100_001L, 100d)]
+    [InlineData(250_000L, 1000, 750_001L, 750d)]
+    public async Task GoalCenterDeadlinesAreRecheckedAfterSocketPreparationBeforeUdpSend(
+        long beforeReadyUs, int parentBudgetMilliseconds, long socketPreparationUs, double expectedBudgetMilliseconds)
+    {
+        using var receiver = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var endpoint = (IPEndPoint)receiver.Client.LocalEndPoint!;
+        var clock = new AdvancingBeforeReadyClock(beforeReadyUs);
+        var guard = new GoalCenterDispatch(100, "gc", "Blue", "Yellow", 0, 0,
+            Referee.Types.Stage.NormalFirstHalf, 2, 90, Referee.Types.Command.PrepareKickoffBlue);
+        var datagram = new byte[] { 1, 2, 3, 4 };
+        var permissionTicks = TimeSpan.FromMilliseconds(parentBudgetMilliseconds).Ticks;
+
+        var evidence = await guard.RunWithPermissionAsync(new StringReader($"{permissionTicks:D8}\n"), TextWriter.Null,
+            _ => ValueTask.FromResult<ReadOnlyMemory<byte>>(GoalCenterStopPacket().ToByteArray()),
+            () => null,
+            (beforeSend, token) => SimulatorControlDatagramSender.SendAsync(datagram, endpoint, token, () =>
+            {
+                // Sender invokes this guard after it has prepared the socket and immediately
+                // before the real SendAsync call.
+                clock.Microseconds += socketPreparationUs;
+                return beforeSend();
+            }), clock, CancellationToken.None);
+
+        Assert.Equal("goal_center_deadline_expired", evidence.Result);
+        Assert.Equal(expectedBudgetMilliseconds, evidence.GoalCenterEffectiveBudgetMilliseconds);
+        Assert.Null(evidence.SendStartedAtUtc);
+        Assert.Null(evidence.GoalCenterUdpCallMilliseconds);
+        using var receiveTimeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await receiver.ReceiveAsync(receiveTimeout.Token));
     }
 
     private static Referee GoalCenterStopPacket() => new()

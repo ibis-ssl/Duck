@@ -250,10 +250,11 @@ internal sealed class WindowsDevelopmentMatch(
                 }
                 if (scored)
                     goalObservation.RecordBaseline(await TryReadGoalVisionAsync(udp, token));
-                if (goalObservation.Current is { Stop: { } stop } goal &&
-                    goalObservation.CanAttemptCenter(goal, initial.Udp, sample) && await CheckInitialGoalState(goal) &&
-                    goalObservation.TryBeginCenterAttempt(goal, initial.Udp, sample))
+                var goal = await TryBeginGoalCenterAttemptAsync(goalObservation, initial.Udp, sample,
+                    CheckInitialGoalState, token);
+                if (goal is not null)
                 {
+                    var stop = goal.Stop!;
                     var phase = "ownership";
                     var permissionWriteStarted = false;
                     long? helperStartedAt = null;
@@ -775,6 +776,22 @@ internal sealed class WindowsDevelopmentMatch(
             await officialPlacement.ObserveAsync(sample, token);
         if (goalCenterEnabled && hasPendingPostGame?.Invoke() != true)
             await observeGoal(sample, token);
+    }
+
+    internal static async Task<WindowsGoalPlacementEvidence?> TryBeginGoalCenterAttemptAsync(
+        WindowsGoalPlacementObservation observation, RefereeCommandSnapshot initial,
+        RefereeLifecycleObservation sample,
+        Func<WindowsGoalPlacementEvidence, Task<bool>> checkInitial,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (observation.Current is not { Stop: not null } goal ||
+            !observation.CanAttemptCenter(goal, initial, sample) ||
+            !await checkInitial(goal).ConfigureAwait(false))
+            return null;
+
+        token.ThrowIfCancellationRequested();
+        return observation.TryBeginCenterAttempt(goal, initial, sample) ? goal : null;
     }
 
     private static async Task<WindowsMatchVisionSample> ReadLinuxVisionAsync(ComposeMatchUdp udp, CancellationToken token, bool includeBalls = false)
