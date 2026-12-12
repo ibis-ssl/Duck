@@ -26,7 +26,7 @@ Windows のループバック、WSL 仮想 NIC、Docker の共有ネットワー
 
 親は READY を受け取ってから残り時間を許可フレームに記します。ヘルパーは READY の直前に単調時計を記録し、親期限と独立した起動後1秒期限の早い方を送信直前に確認します。ソケット準備後、実際の `SendAsync` 直前にも同じ二期限を確認します。期限は送信開始の保証であり、開始済み送信の物理配送時刻は保証しません。READY前の時間を親予算から二重控除しません。Docker exec を親が停止しても、コンテナ内の期限を保証したことにはなりません。親CLIが許可書込みを始めた後に結果を受け取れない場合は送信結果不明とし、自動再送しません。
 
-- 再試行できるのは `goal_center_permission_missing` と `goal_center_deadline_expired` の明示的な未送信だけです。`goal_center_permission_missing` には、ヘルパーの応答と、親が許可書込みを始める前に失敗し未送信が確実な場合を含みます。再試行時も同じ得点・STOPの新しい審判UDPを再照合し、試行全体で最大3回です。許可書込み開始後の結果不明、送信開始済み、`goal_center_referee_changed` は再試行しません。
+- 再試行できるのは、許可を書き込む前に未送信であることが確実な場合だけです。再試行のたびに、新しい審判UDPで同じ試合の同じ得点・STOPを再照合します。たとえば所有確認の中断で送信していない場合や、`goal_center_permission_missing`／`goal_center_deadline_expired` の結果が未送信を示す場合が該当します。許可書込み開始後の結果不明、送信開始済み、または審判状態が変わった場合は再試行しません。試行全体の上限は3回です。
 - `GoalCenterPermissionWaitMilliseconds` は READY 発行から親の許可受信までです。`GoalCenterRefereeWaitMilliseconds`／`referee_wait_ms` は許可受信から送信処理へ渡す直前、または未送信の判定までです。ソケット準備後に期限切れと判定した時間はこの区間に含めません。
 - 送信に進んだ場合の `GoalCenterUdpSendProcessingMilliseconds`／`udp_send_processing_ms` は送信処理へ渡ってから、ソケット準備・その後の期限確認・`SendAsync` の復帰までです。ソケット準備後の期限拒否は `referee_wait_ms` の区間外で、UDP開始前のためこの値は記録されません。`parent_result_received_ms` は親が Docker exec の結果を受け取るまでです。AppHost の `docker_exec_started` は Windows 側 Docker CLI の起動、`ready_observed` は Linux ヘルパーの READY 受信を示します。UDP送信開始・復帰の UTC とヘルパー内の経過時間は別々に記録し、ホストと Linux コンテナの時計を相互比較しません。
 

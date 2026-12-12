@@ -919,6 +919,7 @@ internal sealed class WindowsDevelopmentMatch(
             var matches = results.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.Object &&
                 ReadInspectString(item, "Id") == id).ToArray();
             if (matches.Length != 1 || !HasOwnedContainerLabels(stack, matches[0], service) ||
+                !TryReadComposeOneOff(matches[0], out var isOneOff) || isOneOff ||
                 ReadInspectString(matches[0], "Image") != expectedImages[index].RuntimeImage ||
                 !matches[0].TryGetProperty("State", out var state) || state.ValueKind != JsonValueKind.Object ||
                 !state.TryGetProperty("Running", out var running) || running.ValueKind != JsonValueKind.True)
@@ -944,17 +945,24 @@ internal sealed class WindowsDevelopmentMatch(
         // The inspect and Engine checks below still validate every identity and runtime property.
         var output = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
             ["ps", "--all", "--no-trunc", "--filter", $"label={DockerContainerSpec.RunLabel}={stack.RunId}",
-                "--format", "{{.ID}}|{{.Label \"com.docker.compose.service\"}}"], token);
+                "--format", "{{.ID}}|{{.Label \"com.docker.compose.project\"}}|{{.Label \"com.docker.compose.service\"}}|{{.Label \"com.docker.compose.oneoff\"}}"], token);
         var ids = new Dictionary<string, string>(StringComparer.Ordinal);
         var expected = expectedServices.ToHashSet(StringComparer.Ordinal);
         foreach (var line in output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
         {
-            var fields = line.Split('|', 2);
-            if (fields.Length != 2 || string.IsNullOrWhiteSpace(fields[0]) || string.IsNullOrWhiteSpace(fields[1]))
+            var fields = line.Split('|', 4);
+            if (fields.Length != 4 || string.IsNullOrWhiteSpace(fields[0]) || string.IsNullOrWhiteSpace(fields[1]))
                 throw new InvalidOperationException("The placement ownership snapshot contained a malformed container row.");
-            if (!expected.Contains(fields[1])) continue;
-            if (!ids.TryAdd(fields[1], fields[0]))
-                throw new InvalidOperationException($"The placement ownership snapshot contained duplicate {fields[1]} containers.");
+
+            // Compose's normal `compose ps` view excludes one-off containers. This Docker `ps --all`
+            // snapshot includes them, so preserve that service-container behavior explicitly. A row
+            // from another project cannot satisfy or duplicate a service in this Compose project.
+            if (!StringComparer.Ordinal.Equals(fields[1], stack.ProjectName)) continue;
+            if (string.IsNullOrWhiteSpace(fields[2]) || !bool.TryParse(fields[3], out var oneOff))
+                throw new InvalidOperationException("The placement ownership snapshot contained malformed Compose labels.");
+            if (oneOff || !expected.Contains(fields[2])) continue;
+            if (!ids.TryAdd(fields[2], fields[0]))
+                throw new InvalidOperationException($"The placement ownership snapshot contained duplicate {fields[2]} containers.");
         }
         return ids;
     }
@@ -1194,6 +1202,14 @@ internal sealed class WindowsDevelopmentMatch(
 
     private static string? ReadLabel(JsonElement labels, string name) =>
         labels.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static bool TryReadComposeOneOff(JsonElement root, out bool oneOff)
+    {
+        oneOff = false;
+        return root.TryGetProperty("Config", out var config) && config.ValueKind == JsonValueKind.Object &&
+            config.TryGetProperty("Labels", out var labels) && labels.ValueKind == JsonValueKind.Object &&
+            bool.TryParse(ReadLabel(labels, "com.docker.compose.oneoff"), out oneOff);
+    }
 
     private static string? ReadInspectString(JsonElement root, string name) =>
         root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;

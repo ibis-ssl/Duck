@@ -2078,6 +2078,7 @@ public sealed class WindowsDevelopmentMatchTests
                     [DockerContainerSpec.RunLabel] = scenario == "label" ? "foreign" : stack.RunId,
                     ["com.docker.compose.project"] = stack.ProjectName,
                     ["com.docker.compose.service"] = scenario == "service" ? "foreign" : image.Service,
+                    ["com.docker.compose.oneoff"] = "False",
                 },
             },
         }).ToArray();
@@ -2097,14 +2098,14 @@ public sealed class WindowsDevelopmentMatchTests
                     return $"{(scenario == "engine" && engineReads == 2 ? "B" : "A")}|linux|amd64|29.1.0|Docker Desktop";
                 case ["ps", "--all", "--no-trunc", "--filter", var filter, "--format", var format]:
                     Assert.Equal($"label={DockerContainerSpec.RunLabel}={stack.RunId}", filter);
-                    Assert.Equal("{{.ID}}|{{.Label \"com.docker.compose.service\"}}", format);
+                    Assert.Equal("{{.ID}}|{{.Label \"com.docker.compose.project\"}}|{{.Label \"com.docker.compose.service\"}}|{{.Label \"com.docker.compose.oneoff\"}}", format);
                     var rows = images.Reverse()
                         .Where(image => scenario != "missing" || image.Service != "simulator")
-                        .Select(image => $"{(scenario == "replaced" && image.Service == "simulator" ? "replacement" : image.ContainerId)}|{image.Service}")
-                        .Append("unrelated-crane|crane")
-                        .Append("unrelated-crane-replica|crane")
+                        .Select(image => $"{(scenario == "replaced" && image.Service == "simulator" ? "replacement" : image.ContainerId)}|{stack.ProjectName}|{image.Service}|False")
+                        .Append($"unrelated-crane|{stack.ProjectName}|crane|False")
+                        .Append($"unrelated-crane-replica|{stack.ProjectName}|crane|False")
                         .ToList();
-                    if (scenario == "duplicate_service") rows.Add("second-simulator|simulator");
+                    if (scenario == "duplicate_service") rows.Add($"second-simulator|{stack.ProjectName}|simulator|False");
                     return string.Join('\n', rows);
                 case ["inspect", "--type", "container", .. var ids]:
                     Assert.Equal(images.Select(image => image.ContainerId), ids);
@@ -2146,6 +2147,106 @@ public sealed class WindowsDevelopmentMatchTests
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(Observe);
             else
                 await Assert.ThrowsAsync<InvalidOperationException>(Observe);
+        }
+    }
+
+    [Theory]
+    [InlineData("stopped_oneoff_same_project", false, true)]
+    [InlineData("stopped_oneoff_same_project", true, true)]
+    [InlineData("same_service_other_project", false, true)]
+    [InlineData("same_service_other_project", true, true)]
+    [InlineData("duplicate_regular_service", false, false)]
+    [InlineData("duplicate_regular_service", true, false)]
+    [InlineData("missing_oneoff_label", false, false)]
+    [InlineData("missing_oneoff_label", true, false)]
+    [InlineData("missing_project_label", false, false)]
+    [InlineData("missing_project_label", true, false)]
+    [InlineData("missing_service_label", false, false)]
+    [InlineData("missing_service_label", true, false)]
+    [InlineData("inspect_oneoff", false, false)]
+    [InlineData("inspect_oneoff", true, false)]
+    [InlineData("inspect_malformed_oneoff", false, false)]
+    [InlineData("inspect_malformed_oneoff", true, false)]
+    public async Task BatchedOwnershipSnapshotMatchesComposeServiceContainersOnly(
+        string scenario, bool goalDispatch, bool expectedSuccess)
+    {
+        var stack = new ComposeSimulationStack("duck-match", "fixture.yml", "fake-docker", "desktop-linux",
+            windowsMatchEngineId: "A");
+        var transferService = goalDispatch ? ComposeSimulationStack.GoalDispatchService : "development-udp-transfer";
+        string[] services = [ComposeSimulationStack.OwnerServiceName, "simulator", "game-controller", transferService];
+        var images = services.Select(service => new WindowsMatchRunningImageEvidence(service, $"id-{service}",
+            null, null, null, null, false, $"image-{service}", null, "verified", null)).ToArray();
+        var containers = images.Reverse().Select(image => new
+        {
+            Id = image.ContainerId,
+            Image = image.RuntimeImage,
+            State = new { Running = true },
+            Config = new
+            {
+                Labels = new Dictionary<string, string>
+                {
+                    [DockerContainerSpec.OwnerLabel] = DockerContainerSpec.OwnerValue,
+                    [DockerContainerSpec.StackLabel] = stack.StackId,
+                    [DockerContainerSpec.RunLabel] = stack.RunId,
+                    ["com.docker.compose.project"] = stack.ProjectName,
+                    ["com.docker.compose.service"] = image.Service,
+                    ["com.docker.compose.oneoff"] =
+                        scenario == "inspect_oneoff" && image.Service == "simulator" ? "True" :
+                        scenario == "inspect_malformed_oneoff" && image.Service == "simulator" ? "unknown" : "False",
+                },
+            },
+        }).ToArray();
+
+        var runner = new OwnershipRunner(args =>
+        {
+            Assert.Equal(new[] { "--context", "desktop-linux" }, args.Take(2));
+            switch (args[2..])
+            {
+                case ["context", "inspect", "--format", _, "desktop-linux"]:
+                    return "npipe:////./pipe/dockerDesktopLinuxEngine";
+                case ["info", "--format", _]:
+                    return "A|linux|amd64|29.1.0|Docker Desktop";
+                case ["ps", "--all", "--no-trunc", "--filter", var filter, "--format", var format]:
+                    Assert.Equal($"label={DockerContainerSpec.RunLabel}={stack.RunId}", filter);
+                    Assert.Equal("{{.ID}}|{{.Label \"com.docker.compose.project\"}}|{{.Label \"com.docker.compose.service\"}}|{{.Label \"com.docker.compose.oneoff\"}}", format);
+                    var rows = images.Reverse()
+                        .Select(image => $"{image.ContainerId}|{stack.ProjectName}|{image.Service}|False")
+                        .ToList();
+                    if (scenario == "stopped_oneoff_same_project")
+                        rows.Add($"stopped-oneoff|{stack.ProjectName}|simulator|True");
+                    if (scenario == "same_service_other_project")
+                        rows.Add("foreign-project|other-project|simulator|False");
+                    if (scenario == "duplicate_regular_service")
+                        rows.Add($"second-real-simulator|{stack.ProjectName}|simulator|False");
+                    if (scenario == "missing_oneoff_label")
+                        rows.Add($"broken-oneoff|{stack.ProjectName}|simulator|");
+                    if (scenario == "missing_project_label")
+                        rows.Add("broken-project||simulator|False");
+                    if (scenario == "missing_service_label")
+                        rows.Add($"broken-service|{stack.ProjectName}||False");
+                    return string.Join('\n', rows);
+                case ["inspect", "--type", "container", .. var ids]:
+                    Assert.Equal(images.Select(image => image.ContainerId), ids);
+                    return JsonSerializer.Serialize(containers.AsEnumerable());
+                case ["exec", _, "readlink", "/proc/self/ns/net"]:
+                    return "net:[1]";
+                default:
+                    throw new NotSupportedException();
+            }
+        });
+
+        Task<string> Verify() => goalDispatch
+            ? WindowsDevelopmentMatch.VerifyPlacementOwnershipAsync(stack, runner, images, CancellationToken.None)
+            : WindowsDevelopmentMatch.VerifyOfficialPlacementTargetAsync(stack, runner, images, CancellationToken.None);
+
+        if (expectedSuccess)
+        {
+            Assert.Equal($"id-{transferService}", await Verify());
+            Assert.Equal(10, runner.Calls);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(Verify);
         }
     }
 
