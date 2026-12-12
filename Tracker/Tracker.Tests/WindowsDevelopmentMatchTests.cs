@@ -23,8 +23,17 @@ public sealed class WindowsDevelopmentMatchTests
     [InlineData(Referee.Types.Command.Stop, 100UL, false, "goal_center_deadline_expired", 0)]
     [InlineData(Referee.Types.Command.Stop, 101UL, true, "goal_center_deadline_expired", 0)]
     [InlineData(Referee.Types.Command.Stop, 101UL, false, "local_send_completed", 1)]
+    [InlineData(Referee.Types.Command.Stop, 101UL, false, "goal_center_referee_changed", 0, false, null, null)]
+    [InlineData(Referee.Types.Command.Stop, 101UL, false, "goal_center_referee_changed", 0, true, null, null)]
+    [InlineData(Referee.Types.Command.Stop, 101UL, false, "goal_center_referee_changed", 0, true, null, 0f)]
+    [InlineData(Referee.Types.Command.Stop, 101UL, false, "goal_center_referee_changed", 0, true, 0f, null)]
+    [InlineData(Referee.Types.Command.Stop, 101UL, false, "goal_center_referee_changed", 0, true, float.NaN, 0f)]
+    [InlineData(Referee.Types.Command.Stop, 101UL, false, "goal_center_referee_changed", 0, true, 0f, float.PositiveInfinity)]
+    [InlineData(Referee.Types.Command.Stop, 101UL, false, "goal_center_referee_changed", 0, true, 1.01f, 0f)]
+    [InlineData(Referee.Types.Command.Stop, 101UL, false, "goal_center_referee_changed", 0, true, 0f, -1.01f)]
     public async Task GoalCenterChecksIndependentRefereePacketAtDispatch(
-        Referee.Types.Command command, ulong timestamp, bool atDeadline, string expected, int sends)
+        Referee.Types.Command command, ulong timestamp, bool atDeadline, string expected, int sends,
+        bool hasPosition = true, float? x = 0f, float? y = 0f)
     {
         var clock = new GoalDispatchClock();
         var deadline = clock.GetUtcNow() + TimeSpan.FromSeconds(1);
@@ -36,6 +45,12 @@ public sealed class WindowsDevelopmentMatchTests
             Stage = Referee.Types.Stage.NormalFirstHalf, NextCommand = Referee.Types.Command.PrepareKickoffBlue,
             Blue = new() { Name = "Blue", Score = 0 }, Yellow = new() { Name = "Yellow", Score = 1 },
         };
+        if (hasPosition)
+        {
+            packet.DesignatedPosition = new();
+            if (x is { } px) packet.DesignatedPosition.X = px;
+            if (y is { } py) packet.DesignatedPosition.Y = py;
+        }
         var sendCount = 0;
         var reads = 0;
         var result = await guard.RunAsync(async token =>

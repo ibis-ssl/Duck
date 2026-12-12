@@ -42,8 +42,9 @@ internal sealed record GoalCenterDispatch(
                     packet.Yellow is not { HasScore: true } yellow || yellow.Score != YellowScore ||
                     !packet.HasNextCommand || packet.NextCommand != NextCommand ||
                     NextCommand is not (Referee.Types.Command.PrepareKickoffBlue or Referee.Types.Command.PrepareKickoffYellow) ||
-                    packet.DesignatedPosition is { } position &&
-                        (!position.HasX || !position.HasY || !(Math.Abs(position.X) <= 1 && Math.Abs(position.Y) <= 1)))
+                    packet.DesignatedPosition is not { HasX: true, HasY: true } position ||
+                    !float.IsFinite(position.X) || !float.IsFinite(position.Y) ||
+                    Math.Abs(position.X) > 1 || Math.Abs(position.Y) > 1)
                     return NoSend("goal_center_referee_changed");
 
                 linked.Token.ThrowIfCancellationRequested();
