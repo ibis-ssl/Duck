@@ -1347,6 +1347,38 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Fact]
+    public void StandardWindowsPlayMatchEnablesPostGoalCenterByDefaultAndCanDisableIt()
+    {
+        Assert.True(Launcher.Options.Parse(["--play-match"]).AutoCenterAfterGoalEnabled);
+        Assert.False(Launcher.Options.Parse(["--play-match", "--no-center-after-goal"]).AutoCenterAfterGoalEnabled);
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--no-center-after-goal"]));
+    }
+
+    [Theory]
+    [InlineData("valid_goal", true)]
+    [InlineData("no_score_change", false)]
+    [InlineData("penalty", false)]
+    [InlineData("wrong_api_score", false)]
+    [InlineData("not_distance_blocked", false)]
+    public void PostGoalCenterGateRequiresAcceptedScoreAndBlockedKickoff(string scenario, bool expected)
+    {
+        var udp = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 12,
+            Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 120,
+            BlueScore: scenario == "wrong_api_score" ? 2u : 1u, YellowScore: 0,
+            NextCommand: scenario == "penalty" ? Referee.Types.Command.PreparePenaltyYellow : Referee.Types.Command.PrepareKickoffYellow,
+            BlueTeamName: "Blue", SourceIdentifier: "source");
+        var api = new GameControllerMatchSnapshot(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop,
+            "NORMAL_FIRST_HALF", NextCommand: "KICKOFF", NextCommandForTeam: "YELLOW",
+            BlueScore: 1, YellowScore: 0);
+        var issue = scenario == "not_distance_blocked" ? "another issue" : "Ball is away from placement pos";
+        var continuation = new GameControllerContinuationState("Stop", "Stop", "NORMAL_FIRST_HALF", null,
+            [new("NEXT_COMMAND", "YELLOW", "BLOCKED", true, [issue])], "KICKOFF", "YELLOW", 1, 0, 0, 0);
+        var previousBlue = scenario == "no_score_change" ? 1u : 0u;
+
+        Assert.Equal(expected, WindowsPostGoalCenterPlacement.IsEligible(udp, api, continuation, previousBlue, 0));
+    }
+
+    [Fact]
     public void PlayDockerMatchSelectsStandardTigersAndAutoRefMode()
     {
         var match = Launcher.Options.Parse(["--play-docker-match"]);

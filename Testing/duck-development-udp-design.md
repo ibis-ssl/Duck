@@ -49,6 +49,8 @@ Docker Desktopのホストネットワーク機能は、版4.34以降で設定�
 
 AppHostの `WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND` は公式目標とUDP送信の開始・戻りを記録するが、Simulatorへの適用、Game Controllerの配置成功、その後の審判再開を証明しない。これらは同じ実行の受動記録で個別に確認する。手動配置後に試合が進んでも、自動配置成功の証拠とはしない。
 
+標準 Windows `--play-match` は WindowsDevelopmentMatch の試合観測で得点増加を確認し、Referee STOP/KICKOFF と一致する Game Controller 状態がボール距離でブロックされている場合に、既存の simulator-control 送信経路でボールのみをセンターへ配置する。同一得点は一度だけ送信し、初期値は有効。`--no-center-after-goal` で無効化できる。公式場外配置および PK 用の配置判定とは独立し、審判のキックオフ指令・時計進行は操作しない。センター到達、審判キックオフ開始、同一ハーフの時計減少は別々に記録して評価する。
+
 標準Windows開発試合では Duck の MatchController が有効得点後のボールをセンターへ配置する。既定で有効で、`MatchController:AutoCenterAfterGoalEnabled=false` により無効化できる。ビューワー設定の自動センター配置は無効のままにし、場外イベント用の公式配置とは独立させる。得点増加を受けて配置してもキックオフや時計は操作しない。センター到達は配置イベントの `confirmed`、キックオフ開始は Referee `NORMAL_START` と同一試合の Game Controller `KICKOFF` 状態遷移、時計進行は同一ハーフでの `StageTimeLeft` 減少として別々に記録・判定する。審判の正規再開条件が成立しない場合、配置確認を試合再開成功に読み替えない。
 
 `--play-match` の前後半は各1〜148秒（既定45秒）で、`RUNNING` 照合から `POST_GAME` までの上限は5分である。停止中も時間が経過するため、上限内の完走は保証しない。前後半各5分の通常尺は未確認（[#206](https://github.com/ibis-ssl/Duck/issues/206)）。`PK`戦および停止・続行の切替は今回の対象外。`[#234](https://github.com/ibis-ssl/Duck/issues/234)`は通常試合中の`PK`用ボール配置のみを追跡する。

@@ -210,6 +210,7 @@ static class Launcher
                 ["Testing__WindowsMatch__SourceCommit"] = options.PlayMatch || options.WindowsMatchDiagnostic ? sourceCommit : null,
                 ["Testing__WindowsMatch__HalfSeconds"] = options.PlayMatch || options.WindowsMatchDiagnostic ? options.HalfSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
                 ["Testing__WindowsMatch__LegacyFeedbackEnabled"] = options.PlayMatch ? "true" : null,
+                ["Testing__WindowsMatch__AutoCenterAfterGoalEnabled"] = options.PlayMatch ? options.AutoCenterAfterGoalEnabled.ToString().ToLowerInvariant() : null,
                 ["Testing__Compose__StandardBaseEnabled"] = options.DockerMatch || options.HostRuntime ? null : "true",
                 ["Testing__Crane__Planner"] = options.DockerMatch ? "rvo2" : "visibility_graph",
                 ["Testing__ContainerMode"] = "true",
@@ -2314,8 +2315,9 @@ static class Launcher
             yield return ["pull", "--platform", FixedMatchDocker.WindowsMatchPlatform, observer];
     }
 
-    internal sealed record Options(bool Persistent, bool StopPersistent, bool HostRuntime, string StackId, bool PlayMatch = false, int HalfSeconds = 45, bool PrepareMissing = false, bool DockerMatch = false, bool WindowsMatchDiagnostic = false, bool AutoPrepareMissing = false)
+    internal sealed record Options(bool Persistent, bool StopPersistent, bool HostRuntime, string StackId, bool PlayMatch = false, int HalfSeconds = 45, bool PrepareMissing = false, bool DockerMatch = false, bool WindowsMatchDiagnostic = false, bool AutoPrepareMissing = false, bool DisableCenterAfterGoal = false)
     {
+        internal bool AutoCenterAfterGoalEnabled => PlayMatch && !DisableCenterAfterGoal;
         internal bool RequiresCleanCheckout => PlayMatch || DockerMatch || WindowsMatchDiagnostic;
         internal bool UsesAutomatedGameController => PlayMatch || DockerMatch || WindowsMatchDiagnostic;
         internal string StartupTestingMode => PlayMatch ? "windows-host-match"
@@ -2339,6 +2341,7 @@ static class Launcher
             var windowsMatchDiagnostic = false;
             var prepareMissing = false;
             var autoPrepareMissing = false;
+            var disableCenterAfterGoal = false;
             int? halfSeconds = null;
             string? id = null;
             for (var i = 0; i < args.Length; i++)
@@ -2350,6 +2353,7 @@ static class Launcher
                     case "--host-runtime": explicitHostRuntime = true; break;
                     case "--helper-free-compose": helperFreeCompose = true; break;
                     case "--play-match": playMatch = true; break;
+                    case "--no-center-after-goal": disableCenterAfterGoal = true; break;
                     case "--play-docker-match": dockerMatch = true; break;
                     case "--windows-match-diagnostic": windowsMatchDiagnostic = true; break;
                     case "--prepare-missing": prepareMissing = true; break;
@@ -2369,6 +2373,7 @@ static class Launcher
                               --host-runtime                   Windows native RuntimeHost base simulation
                               --helper-free-compose          Run RuntimeHost inside Docker for this session
                               --play-match                   Windows RuntimeHost match; prepare missing fixed Proto and pull images on desktop-linux
+                              --no-center-after-goal         Disable the Windows match post-goal center placement (requires --play-match)
                               --play-docker-match            Docker RuntimeHost standard match; prepare missing fixed inputs as needed
                               --windows-match-diagnostic     Diagnose one Windows RuntimeHost match
                               --prepare-missing              Acquire missing configured image tags with the Windows match diagnostic
@@ -2396,7 +2401,8 @@ static class Launcher
             if (autoPrepareMissing && !windowsMatchDiagnostic) throw new ArgumentException("--auto-prepare-missing requires --windows-match-diagnostic.");
             if (autoPrepareMissing) prepareMissing = true;
             if (halfSeconds is not null && !playMatch && !windowsMatchDiagnostic) throw new ArgumentException("--half-seconds requires --play-match or --windows-match-diagnostic.");
-            return new Options(persistent, stop, hostRuntime, id ?? "duck-local-development", playMatch, halfSeconds ?? 45, prepareMissing, dockerMatch, windowsMatchDiagnostic, autoPrepareMissing);
+            if (disableCenterAfterGoal && !playMatch) throw new ArgumentException("--no-center-after-goal requires --play-match.");
+            return new Options(persistent, stop, hostRuntime, id ?? "duck-local-development", playMatch, halfSeconds ?? 45, prepareMissing, dockerMatch, windowsMatchDiagnostic, autoPrepareMissing, disableCenterAfterGoal);
         }
     }
 

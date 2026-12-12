@@ -25,6 +25,7 @@ internal sealed class WindowsDevelopmentMatch(
     string sourceCommit,
     string yellowTeam,
     WindowsMatchPreflight preflight,
+    bool autoCenterAfterGoalEnabled,
     ResourceNotificationService notifications,
     IHostApplicationLifetime lifetime,
     ILogger<WindowsDevelopmentMatch> logger) : BackgroundService
@@ -209,6 +210,9 @@ internal sealed class WindowsDevelopmentMatch(
                     token => gcState.ReadContinuationStateAsync(token), observation.WaitForNextAsync,
                     SendOfficialPlacementAsync, stack.RunId, logger)
                 : null;
+            var postGoalCenterPlacement = stack.WindowsMatchEngineId is not null && autoCenterAfterGoalEnabled
+                ? new WindowsPostGoalCenterPlacement(initial.Udp, logger, stack.RunId)
+                : null;
             termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, MaximumDuration, stoppingToken,
                 async (sample, token) =>
                 {
@@ -221,6 +225,20 @@ internal sealed class WindowsDevelopmentMatch(
                     }
                     if (officialOutPlacement is not null)
                         await officialOutPlacement.ObserveAsync(sample, token);
+                    if (postGoalCenterPlacement is not null)
+                    {
+                        var continuation = await gcState.ReadContinuationStateAsync(token);
+                        if (postGoalCenterPlacement.TryAccept(sample, continuation))
+                        {
+                            var transferId = await VerifyOfficialPlacementTargetAsync(imageEvidence, token);
+                            var send = await SendOfficialPlacementAsync(transferId,
+                                OfficialBallPlacement.CreateBallPlacementCommand(0, 0), token);
+                            logger.LogInformation(
+                                "WINDOWS_MATCH_POST_GOAL_CENTER run={RunId} blue_score={BlueScore} yellow_score={YellowScore} counter={Counter} sent_at={SentAt:O} send_result={Result} restart_progressed=unconfirmed",
+                                stack.RunId, sample.Udp.BlueScore, sample.Udp.YellowScore,
+                                sample.Udp.CommandCounter, send.SendReturnedAtUtc, send.Result);
+                        }
+                    }
                     await udp.PrepareSecondHalfAsync(sample.Udp, token);
                 }, diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = stack.RunId }), matchDeadline);
             EnsureMatchCompleted(termination, progress);
@@ -1532,6 +1550,53 @@ internal sealed class WindowsOfficialOutPlacement(
                 sendEvidence?.SentBytes, sendEvidence?.DockerExitCode,
                 !string.IsNullOrWhiteSpace(sendEvidence?.DockerStandardError), result, evidenceSource));
         }
+    }
+}
+
+internal sealed class WindowsPostGoalCenterPlacement(
+    RefereeCommandSnapshot baseline,
+    ILogger logger,
+    string runId)
+{
+    private uint blueScore = baseline.BlueScore;
+    private uint yellowScore = baseline.YellowScore;
+    private readonly HashSet<(uint Blue, uint Yellow)> dispatched = [];
+
+    internal bool TryAccept(RefereeLifecycleObservation observation, GameControllerContinuationState? continuation)
+    {
+        var udp = observation.Udp;
+        if (!IsEligible(udp, observation.ApiSnapshot, continuation, blueScore, yellowScore))
+            return false;
+        blueScore = udp.BlueScore;
+        yellowScore = udp.YellowScore;
+        if (!dispatched.Add((blueScore, yellowScore)))
+            return false;
+        logger.LogInformation("WINDOWS_MATCH_POST_GOAL_CENTER_ACCEPTED run={RunId} score={Blue}-{Yellow} referee_counter={Counter} request={Request}",
+            runId, blueScore, yellowScore, udp.CommandCounter, observation.RequestSequence);
+        return true;
+    }
+
+    internal static bool IsEligible(RefereeCommandSnapshot udp, GameControllerMatchSnapshot? api,
+        GameControllerContinuationState? continuation, uint previousBlueScore, uint previousYellowScore)
+    {
+        if (udp.Stage is not (Referee.Types.Stage.NormalFirstHalf or Referee.Types.Stage.NormalSecondHalf) ||
+            udp.Command != Referee.Types.Command.Stop ||
+            udp.NextCommand is not (Referee.Types.Command.PrepareKickoffBlue or Referee.Types.Command.PrepareKickoffYellow) ||
+            (udp.BlueScore <= previousBlueScore && udp.YellowScore <= previousYellowScore) ||
+            (udp.BlueScore > previousBlueScore && udp.YellowScore > previousYellowScore) ||
+            api is null || api.Command != GameControllerCommandKind.Stop || api.Phase != GameControllerMatchPhase.Stop ||
+            !GameControllerStateMapping.TryParseStage(api.Stage, out var apiStage) || apiStage != udp.Stage ||
+            api.NextCommand != "KICKOFF" || api.BlueScore != udp.BlueScore || api.YellowScore != udp.YellowScore ||
+            api.NextCommandForTeam != (udp.NextCommand == Referee.Types.Command.PrepareKickoffBlue ? "BLUE" : "YELLOW") ||
+            continuation is not { Command: "Stop", Phase: "Stop", NextCommand: "KICKOFF" } ||
+            continuation.BlueScore != udp.BlueScore || continuation.YellowScore != udp.YellowScore ||
+            continuation.NextCommandForTeam != api.NextCommandForTeam)
+            return false;
+
+        var action = continuation.ContinueActions.SingleOrDefault(item =>
+            item.Type == "NEXT_COMMAND" && item.ForTeam == api.NextCommandForTeam);
+        return action is { State: "BLOCKED", ContinuationIssues: not null } &&
+            action.ContinuationIssues.Any(issue => issue.Contains("away from placement pos", StringComparison.OrdinalIgnoreCase));
     }
 }
 
