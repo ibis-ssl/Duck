@@ -150,6 +150,36 @@ public sealed class TrackerEngineCloseRobotDuplicateContractTests : IClassFixtur
         Assert.InRange(allocatedBytes, 0, allocationBudgetBytes);
     }
 
+    /// <summary>
+    /// 同じカメラの同じフレームに同じ機体が二重に写っても、順序や信頼度によらず
+    /// 追跡中の位置に近い観測が遠方の候補で上書きされないことを確認する。
+    /// </summary>
+    [Theory]
+    [InlineData(false, 1f, 1f)]
+    [InlineData(true, 1f, 1f)]
+    [InlineData(false, 1f, 0.9f)]
+    [InlineData(true, 0.9f, 1f)]
+    public void Update_PrefersNearTrackForDuplicateIdInOneDetection(bool reverse, float nearConfidence, float farConfidence)
+    {
+        var engine = fixture.CreateEngine();
+        var settings = fixture.CreateSettings(reorderWindowNs: 0, mergeWindowNs: 0);
+        _ = engine.Update(CreateDetectionPacket(robotsBlue: [CreateRobot(robotId: 3, x: -1677)]), settings);
+
+        var near = CreateRobot(robotId: 3, x: -1673, confidence: nearConfidence);
+        var far = CreateRobot(robotId: 3, x: -3855, confidence: farConfidence);
+        var result = engine.Update(CreateDetectionPacket(
+            frameNumber: 2,
+            robotsBlue: reverse ? [far, near] : [near, far],
+            captureTimeSeconds: 1.016,
+            sentTimeSeconds: 1.016), settings);
+
+        var robot = Assert.Single(Assert.Single(result.CommittedFrames).Robots);
+        Assert.Equal(TrackerTeam.Blue, robot.Team);
+        Assert.Equal(3u, robot.RobotId);
+        Assert.InRange(robot.XMm, -1677d, -1673d);
+    }
+
+
     private TrackerFrame TrackSingleDetection(SSL_DetectionRobot[] robots)
     {
         var engine = fixture.CreateEngine();
