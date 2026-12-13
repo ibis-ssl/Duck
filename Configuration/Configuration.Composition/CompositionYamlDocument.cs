@@ -21,7 +21,7 @@ internal sealed class CompositionFailure(CompositionErrorCode code, YamlNode? no
 }
 
 internal sealed record ParameterDeclaration(string Name, ScalarValueKind Kind, ScalarValue? DefaultValue, YamlNode? DeclarationNode);
-internal sealed record IncludeDeclaration(string File, IReadOnlyDictionary<string, YamlNode> Arguments, YamlNode Node);
+internal sealed record IncludeDeclaration(string File, IReadOnlyDictionary<string, YamlNode> Arguments, YamlNode Node, YamlScalarNode? Condition);
 internal sealed record InstanceDeclaration(YamlNode Name, YamlNode Kind, YamlMappingNode Settings, YamlNode Node);
 
 internal sealed record CompositionYamlDocument(
@@ -176,9 +176,10 @@ internal sealed record CompositionYamlDocument(
         foreach (var includeNode in sequence.Children)
         {
             var map = AsMapping(includeNode);
+            RequireOnlyKeys(map, "file", "args", "when");
+            YamlScalarNode? condition = null;
             if (TryGet(map, "when", out var whenNode))
-                throw new CompositionFailure(CompositionErrorCode.UnsupportedCondition, whenNode);
-            RequireOnlyKeys(map, "file", "args");
+                condition = whenNode as YamlScalarNode ?? throw new CompositionFailure(CompositionErrorCode.InvalidCondition, whenNode);
             if (!TryGet(map, "file", out var fileNode))
                 throw new CompositionFailure(CompositionErrorCode.InvalidStructure, includeNode);
 
@@ -195,7 +196,7 @@ internal sealed record CompositionYamlDocument(
                 foreach (var pair in args)
                     arguments.Add(ScalarKey(pair.Key), pair.Value);
             }
-            includes.Add(new(file, arguments, includeNode));
+            includes.Add(new(file, arguments, includeNode, condition));
         }
         return includes;
     }
