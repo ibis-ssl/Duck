@@ -225,18 +225,18 @@ public sealed class YamlConfigurationComposer : IConfigurationComposer
             IReadOnlyDictionary<string, ScalarValue> supplied)
         {
             var values = new Dictionary<string, ScalarValue>(StringComparer.Ordinal);
-            foreach (var name in supplied.Keys)
-                if (!declarations.ContainsKey(name))
+            foreach (var (name, suppliedValue) in supplied)
+                if (!declarations.ContainsKey(name) || !values.TryAdd(name, suppliedValue))
                     throw new CompositionFailure(CompositionErrorCode.InvalidArgument);
 
             foreach (var declaration in declarations.Values)
             {
-                ScalarValue? value = supplied.TryGetValue(declaration.Name, out var explicitValue) ? explicitValue : declaration.DefaultValue;
+                ScalarValue? value = values.TryGetValue(declaration.Name, out var explicitValue) ? explicitValue : declaration.DefaultValue;
                 if (value is null)
                     throw new CompositionFailure(CompositionErrorCode.InvalidArgument, declaration.DeclarationNode);
                 if (value.Kind != declaration.Kind)
                     throw new CompositionFailure(CompositionErrorCode.TypeMismatch, declaration.DeclarationNode);
-                values.Add(declaration.Name, value);
+                values[declaration.Name] = value;
             }
             return new ReadOnlyDictionary<string, ScalarValue>(values);
         }

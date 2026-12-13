@@ -4,6 +4,49 @@ namespace Configuration.Composition.Tests;
 
 public sealed class YamlConfigurationComposerTests
 {
+    [Fact]
+    public async Task Case_insensitive_arguments_do_not_override_a_differently_cased_default()
+    {
+        var result = await ComposeCaseSensitivePorts("{ type: int, default: 9000 }");
+
+        var configuration = Assert.IsType<ResolvedConfiguration>(result.Configuration);
+        var settings = configuration.Instances["worker"].Settings.Values;
+        Assert.Equal(8001L, Assert.IsType<ConfigValue.Scalar>(settings["first"]).Value.Integer);
+        Assert.Equal(9000L, Assert.IsType<ConfigValue.Scalar>(settings["second"]).Value.Integer);
+    }
+
+    [Fact]
+    public async Task Case_insensitive_arguments_do_not_satisfy_a_differently_cased_required_parameter()
+    {
+        var result = await ComposeCaseSensitivePorts("{ type: int }");
+
+        Assert.Null(result.Configuration);
+        Assert.Equal(CompositionErrorCode.InvalidArgument, Assert.Single(result.Diagnostics).Code);
+    }
+
+    private static async Task<CompositionResult> ComposeCaseSensitivePorts(string secondDeclaration)
+    {
+        using var files = new TemporaryConfigurationFiles();
+        files.Write("entry.yaml", $$"""
+            version: 1
+            parameters:
+              port: { type: int }
+              Port: {{secondDeclaration}}
+            instances:
+              - name: worker
+                kind: service
+                settings:
+                  first: { parameter: port }
+                  second: { parameter: Port }
+            """);
+        var arguments = new Dictionary<string, ScalarValue>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["port"] = ScalarValue.FromInteger(8001)
+        };
+        return await new YamlConfigurationComposer().ComposeAsync(
+            Request(files, "entry.yaml", new CompositionLimits(), arguments), CancellationToken.None);
+    }
+
     [Theory]
     [InlineData("{ port: 80 }", "{}", "base.yaml")]
     [InlineData("{}", "{ port: 80 }", "entry.yaml")]

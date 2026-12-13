@@ -33,3 +33,9 @@ Windows 固有の別名・ハードリンクは検証対象外。シンボリッ
 
 合成後に子を持つ写像は、その子だけを出典一覧に残す。両順序でポート番号とその指定元が一致し、空写像同士なら空の採用値と両方の出典を保持することを確認した。
 Linux、SDK 10.0.401 で `dotnet test Testing/Configuration.Composition.Tests -c Release --no-restore` を実行し、追加 3 件を含む 21 件すべて合格した。
+
+## IF-249-01 引数名の大文字と小文字
+
+`69582f9` の公開 API に、実 YAML で `port` と `Port` を別々に宣言し、大文字小文字を区別しない辞書で `port=8001` だけを渡した。値の検索に呼出側の辞書を使っていたため、`Port` の既定値 9000 が 8001 に置き換わり、既定値を省いた必須引数でも合成に成功する不具合を 2 件とも再現した。
+
+実際に列挙した引数を `StringComparer.Ordinal` の辞書に登録し、同じ綴りの値だけを採用するよう変更した。既定値ありなら 8001 と 9000、なしなら `InvalidArgument` で構成なしとなる。Linux、SDK 10.0.401 で `dotnet test Testing/Configuration.Composition.Tests -c Release --no-restore` を実行し、追加 2 件を含む 23 件すべて合格した。
