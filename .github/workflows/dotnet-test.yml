@@ -1962,3 +1962,63 @@ jobs:
         run: |
           echo "Match archive verification failed; diagnostic artifacts were uploaded when sanitization succeeded." >&2
           exit 1
+
+  publish-tracker:
+    name: Publish Duck tracker to GHCR
+    needs: test
+    if: >-
+      github.repository == 'ibis-ssl/Duck' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      vars.DUCK_TRACKER_GHCR_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency: duck-tracker-ghcr-main
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/ibis-ssl/duck-tracker
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          submodules: true
+
+      - name: Build and check the release image
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$IMAGE:sha-$GITHUB_SHA"
+          docker build -f Tracker/Tracker.RuntimeHost/Dockerfile.source \
+            --build-arg DUCK_REVISION="$GITHUB_SHA" -t "$tag" .
+          test "$(docker image inspect "$tag" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$GITHUB_SHA"
+          test "$(docker image inspect "$tag" --format '{{index .Config.Labels "org.opencontainers.image.source"}}')" = "https://github.com/ibis-ssl/Duck"
+          docker run --rm --network none --entrypoint sh "$tag" -ec '
+            test -f /app/Tracker.RuntimeHost.dll
+            test -f /app/SslProto.dll
+            test -s /app/licenses/SOURCE
+            test -z "$(find /app -type f ! -name "*.dll" ! -name "*.pdb" \
+              ! -name "Tracker.RuntimeHost" ! -name "libfizzy_mcap_native.so" \
+              ! -name "Tracker.RuntimeHost.deps.json" ! -name "Tracker.RuntimeHost.runtimeconfig.json" \
+              ! -name "appsettings.json" ! -path "/app/licenses/*" -print)"
+          '
+
+      - name: Publish only the current tested main revision
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOCKER_CONFIG: ${{ runner.temp }}/duck-tracker-docker
+        run: |
+          set -euo pipefail
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$tip" != "$GITHUB_SHA" ]]; then
+            echo "main has advanced; skipping this revision"
+            exit 0
+          fi
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker push "$IMAGE:sha-$GITHUB_SHA"
+          docker tag "$IMAGE:sha-$GITHUB_SHA" "$IMAGE:main"
+          docker push "$IMAGE:main"
+          docker image inspect "$IMAGE:main" --format '{{json .RepoDigests}}' >> "$GITHUB_STEP_SUMMARY"

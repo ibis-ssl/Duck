@@ -11,8 +11,15 @@ RUN dotnet publish Tracker/Tracker.RuntimeHost/Tracker.RuntimeHost.csproj \
 FROM mcr.microsoft.com/dotnet/runtime@sha256:0cf09aaccf6a9f68900aed4c73fb28fe25bb59ec85de4dea08ba02240a8635f3
 WORKDIR /app
 COPY --from=build /out/ /app/
+COPY LICENSE /app/licenses/Duck.LICENSE
+COPY SslProto/src/external/ssl-game-controller/LICENSE /app/licenses/ssl-game-controller.LICENSE
+COPY SslProto/src/external/ssl-simulation-protocol/LICENSE /app/licenses/ssl-simulation-protocol.LICENSE
+COPY Tracker/Tracker.RuntimeHost/Google.Protobuf.LICENSE /app/licenses/Google.Protobuf.LICENSE
+COPY --from=build /root/.nuget/packages/fizzy.mcapsharp/*/THIRD-PARTY-NOTICES.md /app/licenses/
+COPY --from=build /root/.nuget/packages/fizzy.mcapsharp/*/MCAP-LICENSE.txt /app/licenses/
 ARG DUCK_REVISION
 RUN test "${#DUCK_REVISION}" = 40 && ! echo "$DUCK_REVISION" | grep -q '[^0-9a-f]'
+RUN echo "https://github.com/ibis-ssl/Duck/tree/$DUCK_REVISION" > /app/licenses/SOURCE
 LABEL org.opencontainers.image.source="https://github.com/ibis-ssl/Duck" \
       org.opencontainers.image.revision="$DUCK_REVISION"
 ENTRYPOINT ["dotnet", "Tracker.RuntimeHost.dll"]

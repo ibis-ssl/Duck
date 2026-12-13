@@ -1,4 +1,7 @@
 **
+!LICENSE
+!SslProto/src/external/ssl-game-controller/LICENSE
+!SslProto/src/external/ssl-simulation-protocol/LICENSE
 !Directory.Packages.props
 !SslProto/SslProto.csproj
 !SslProto/src/external/ssl-game-controller/proto/**/*.proto
@@ -11,3 +14,10 @@
 **/bin/
 **/obj/
 **/.git
+**/*.log
+**/*.mcap
+**/.env*
+**/NuGet.Config
+**/*.pfx
+**/*.key
+**/*.pem
