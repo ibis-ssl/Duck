@@ -1,59 +1,62 @@
-# 試合自動テストの得点差による終了
+# 得点差で試合を終える条件
 
-## 目的
+通常の前半・後半で時間が残っていても、**どちらかが10点以上、かつ2点差以上**なら、Duck の試合自動テストは試合終了を要求できます。
+得点だけでは終了しません。試合が停止中（`STOP`）で、Game Controller（GC）が終了操作を許可していることも必要です。
 
-通常の前半・後半が対象です。残り時間があり、先行チームが10点以上を取り、2点以上の差がついたときは、審判が提示する終了候補を試合自動テストが選びます。得点差で終わった試合と、後半の時計が満了して終わった試合は、結果を分けて記録します。
-
-## 10対8になったときの流れ
-
-後半に残り時間があるとき、青が9対8からもう1点取って10対8になったとします。青は10点に達し、黄との差は2点です。「先行チームが10点以上、かつ2点差以上」という得点条件を両方満たす例です。
-
-試合自動テストの `RefereeDriver` は、得点後の停止指令を審判UDPで受け取ります。そこで終了を決めるのではなく、管理APIからも両チームの得点と試合状態を取得して、UDPの内容と照合します。両方が一致し、審判が有効な終了候補を出していれば、送信の直前に同じ条件をもう一度確かめます。条件が変わっていなければ、終了指令を一度だけ送ります。
-
-同じ後半でも、残り時間があり10対9なら、先行チームは10点に達していますが、差が1点なので終了候補を選びません。9対0なら、差は十分でも先行チームが10点に達していないため、同じく得点差では終了しません。
-
-## 送信直前の確認から試合終了まで
-
-図は、接続前にUDPと管理APIを取り直し、終了候補を選べると再判定したところから始まります。送信の直前と終了の確認時には、`WaitForNextAsync` から照合済みの新しい観測を受け取ります。Linuxでは常駐の `RefereeObservationWorker.ObserveAsync` が審判UDPと管理APIを取得・照合するので、呼び出し側はその結果を待ちます。Windowsでは `WaitForNextAsync` の呼び出し内で取得・照合します。
-
-![終了指令の送信と終了確認](duck-match-score-termination-sequence.dio.svg)
-
-| 処理名 | 関数名 | 短い説明 |
+| 青対黄 | 得点による判定 | 理由 |
 | --- | --- | --- |
-| 常駐観測の取得と照合（Linux） | [`RefereeObservationWorker.ObserveAsync`](https://github.com/ibis-ssl/Duck/blob/292a6da012f58c158bf515de8694725bf74661ec/Testing/Duck.Testing.RefereeDriver.Host/RefereeDriverApplication.cs#L213-L221) | 審判UDPと管理APIを継続して取得・照合する。 |
-| 照合済み観測の待機（Linux） | [`RefereeApiMatcher.WaitForNextAsync`](https://github.com/ibis-ssl/Duck/blob/292a6da012f58c158bf515de8694725bf74661ec/Testing/Duck.Testing.RefereeDriver/RefereeApiMatcher.cs#L84) | 常駐観測から、前回より新しい照合済み観測が届くのを待って返す。 |
-| 観測の取得と照合（Windows） | [`ComposeRefereeObservation.WaitForNextAsync`](https://github.com/ibis-ssl/Duck/blob/292a6da012f58c158bf515de8694725bf74661ec/Testing/Duck.Testing.AppHost/WindowsDevelopmentMatch.cs#L899) | 審判UDPと管理APIを照合し、観測を返す。 |
-| 送信直前の照合 | [`ValidateAtSocketBoundaryAsync`](https://github.com/ibis-ssl/Duck/blob/292a6da012f58c158bf515de8694725bf74661ec/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L882) | 送信用WebSocketの初期応答後に照合済みの観測を受け取り、状態・得点・候補を再確認する。 |
-| 終了確認 | [`IsConfirmedPostGame`](https://github.com/ibis-ssl/Duck/blob/292a6da012f58c158bf515de8694725bf74661ec/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L1035) | 照合済みの観測から、新しく一致した `POST_GAME` を確認する。 |
-| 結果記録（Linux） | [`PersistAsync`](https://github.com/ibis-ssl/Duck/blob/292a6da012f58c158bf515de8694725bf74661ec/Testing/Duck.Testing.RefereeDriver.Host/MatchControllerWorker.cs#L576) | 成功・失敗の試験結果を保存する。 |
-| 結果記録（Windows） | [`PersistResultAndStopAsync`](https://github.com/ibis-ssl/Duck/blob/292a6da012f58c158bf515de8694725bf74661ec/Testing/Duck.Testing.AppHost/WindowsDevelopmentMatch.cs#L230) | 成功・失敗の試験結果を保存する。 |
+| 9対0 | 続行 | 青が10点に届いていない |
+| 10対9 | 続行 | 1点差しかない |
+| 10対8 | 終了候補を確認 | 青が10点で2点差 |
+| 9対11 | 終了候補を確認 | 黄が11点で2点差 |
 
-指令を送れただけでは試験を成功としません。Linux・Windowsともに、同じ試合の新しいUDPと管理APIが、試合の段階・指令・状態・両チームの得点で一致することを確認します。新しい `POST_GAME` を確認し、終了後の通信確認にも通ったら成功です。得点欠落を許す条件は、次節の時計満了に限ります。
+## 10対8で停止してから終了するまで
 
-保護付き送信では、UDPのローカル受信時刻とAPIの各フレーム解析時刻を、同じ単調時計で送信境界まで個別に確認します。Windowsではこれに加えて、SSL Game Controller仕様の送信時刻 `packet_timestamp`（UNIXマイクロ秒）もローカルUTCと照合し、未来の時刻または5秒を超えて古い時刻なら送信しません。UDPの送信元時計とWindows/Docker実行環境のUTCが同期している必要があります。ずれが5秒窓を超える場合は保護を解除せず、送信を見送ります。
+1. **得点を照合する**
+   Duck の `RefereeDriver` が審判の UDP 通知と GC の管理 API を読みます。どちらも同じ試合の `STOP` で、青10点・黄8点を示すことを確認します。
+2. **終了候補を選ぶ**
+   GC が提示する操作一覧（`gcState.continueActions`）から、チーム指定なし（`UNKNOWN`）で実行可能（`READY_MANUAL`、阻害要因なし）の `END_GAME` を探します。次の審判指令（`matchState.nextCommand`）とは別です。
+3. **送信直前に再確認する**
+   試合状態・得点・終了候補を読み直し、条件が変わらなければ `END_GAME` を一度送ります。たとえば10対7に訂正されたら、点差が十分でも送信を見送り、新しい得点で判定し直します。
+4. **終了を確認する**
+   同じ試合の新しい UDP 通知と管理 API で、試合終了（`POST_GAME`）と両チームの得点が一致することを確認します。試験の合格には、終了後の通信確認も必要です。
 
-## 送信と記録の判断
+![送信直前の再確認から終了結果の記録まで](duck-match-score-termination-sequence.dio.svg)
 
-### 得点差で終わるとき
+## 結果の読み方
 
-10対8、8対10、10対0はいずれも得点条件を満たします。ただし、得点やチームの情報が欠けている、情報が古い、得点が食い違う、または候補が無効なら、終了指令は送りません。管理APIの `goals: null` は得点欠落です。不正な型や整数の範囲外の値があれば、観測そのものを無効とします。
+試合の終了理由と試験の合否は別です。Windows では `windows-match-result.json` の `termination.cause`、Docker では `match-result.json` の `terminationCause` を確認します。合否はどちらも `status` に残ります。
 
-終了候補は、管理APIの継続操作一覧（`gcState.continueActions`）で確認します。同じ候補の種類が `END_GAME`、対象チームが `UNKNOWN`、状態が `READY_MANUAL` で、実行を妨げる項目がないことが必要です。候補を選んだときから両チームの得点が変わっていないことも、送信前に確認します。たとえば10対8が10対7へ訂正された場合は、どちらの得点も終了条件を満たしますが、今の送信は止め、次の判定で改めて選びます。
+| Windows | Docker | 終了理由 |
+| --- | --- | --- |
+| `1` | `ScoreDifference` | 残り時間があるうちに得点差で終了を要求した |
+| `2` | `ClockExpiry` | 後半の時計が満了したため終了を要求した |
+| `0` | `Unknown` | Duck が終了を要求する前に、両チームの得点が一致する新しい `POST_GAME` を確認した |
 
-`matchState.nextCommand` は終了候補の確認には使いません。通常再開の `FORCE_START` は別の処理です。送信前に、審判UDPの次指令と、管理APIの試合状態にある次指令の種類を照合します。管理APIの対象チームは `UNKNOWN` でなければなりません。送信の直前に管理APIの継続情報を読み直し、次指令と対象チームが先に照合した試合状態と一致し、有効な再開候補がある場合だけ送ります。
-
-### 後半の時計が満了したとき
-
-UDPで後半の残り時間が0以下だと実測できれば、得点差による終了条件も満たしている場合でも時計満了を優先します。管理APIの表示が丸めで0秒でも、UDPに正の残り時間があれば、時計満了ではなく得点差の条件を判定します。UDPに時計値がなければ、管理APIの0秒だけでは満了とみなしません。
-
-時計満了で有効な終了候補がある場合は、得点が欠けていても終了指令を送れます。ただし、存在する得点の不一致は許しません。実測0以下を根拠に `END_GAME` を送った後に限り、存在する得点が食い違わなければ、得点が欠けたままの `POST_GAME` でも終了を確定します。送信前の得点欠落 `POST_GAME` では、終了を確定しません。
-
-### 結果に残す終了理由
-
-試験側が `END_GAME` を送る前でも、同じ試合の新しい審判UDPと管理APIで `POST_GAME` と両チームの得点が一致すれば、終了を受理します。試験側からは終了理由を特定できないため、`Unknown` と記録します。送信後は、同じ試合の新しい `POST_GAME` を照合してから、送信時の理由を残します。得点差による終了と時計満了は区別して記録します。
+**時計と得点差が同時に条件を満たした場合は、後半の時計満了を優先します。**
+例えば10対8で管理 API が残り0秒を示しても、UDP に残り時間があれば得点差で判定します。UDP に時計の値がなく、管理 API の表示だけが0秒の場合は満了と断定しません。前半の時間切れは次の段階へ進む合図です。
 
 ## 制限事項
 
-試合時間、ボール配置、審判の継続条件と設定は変更しません。
+- 得点差での終了には、両チームの情報と得点が必要です。古い情報、得点の欠落（`goals: null` を含む）や不一致では送信しません。不正な型や範囲外の値は読み取り失敗として扱います。
+- 後半の残り時間が UDP で0以下と確認できた場合に限り、得点が欠けていても終了を要求し、その後の `POST_GAME` を受理できます。取得できた得点の不一致は許容しません。
+- Windows では、UDP の送信時刻（`packet_timestamp`）が未来か、5秒を超えて古い場合は送信を見送ります。GC と実行環境の時計を合わせてください。
+
+<details>
+<summary>図と実装の対応</summary>
+
+Linux では常駐処理が UDP と管理 API を照合し、Windows では観測のたびに取得して照合します。送信直前まで、UDP の受信と API の各応答の解析からの経過時間をそれぞれ単調時計で確認します。
+
+| 処理名 | 関数名 | 短い説明 |
+| --- | --- | --- |
+| 常駐観測の取得と照合（Linux） | [`RefereeObservationWorker.ObserveAsync`](https://github.com/ibis-ssl/Duck/blob/1b64afb15f9f7baf9c2ff04959cf0b47e64739b9/Testing/Duck.Testing.RefereeDriver.Host/RefereeDriverApplication.cs#L214-L222) | 審判UDPと管理APIを継続して取得・照合する。 |
+| 照合済み観測の待機（Linux） | [`RefereeApiMatcher.WaitForNextAsync`](https://github.com/ibis-ssl/Duck/blob/1b64afb15f9f7baf9c2ff04959cf0b47e64739b9/Testing/Duck.Testing.RefereeDriver/RefereeApiMatcher.cs#L86) | 常駐観測から、前回より新しい照合済み観測が届くのを待って返す。 |
+| 観測の取得と照合（Windows） | [`ComposeRefereeObservation.WaitForNextAsync`](https://github.com/ibis-ssl/Duck/blob/1b64afb15f9f7baf9c2ff04959cf0b47e64739b9/Testing/Duck.Testing.AppHost/WindowsDevelopmentMatch.cs#L1666) | 審判UDPと管理APIを照合し、観測を返す。 |
+| 送信直前の照合 | [`ValidateAtSocketBoundaryAsync`](https://github.com/ibis-ssl/Duck/blob/1b64afb15f9f7baf9c2ff04959cf0b47e64739b9/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L999) | 送信用WebSocketの初期応答後に照合済みの観測を受け取り、状態・得点・候補を再確認する。 |
+| 終了確認 | [`IsConfirmedPostGame`](https://github.com/ibis-ssl/Duck/blob/1b64afb15f9f7baf9c2ff04959cf0b47e64739b9/Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs#L1221) | 照合済みの観測から、新しく一致した `POST_GAME` を確認する。 |
+| 結果記録（Linux） | [`PersistAsync`](https://github.com/ibis-ssl/Duck/blob/1b64afb15f9f7baf9c2ff04959cf0b47e64739b9/Testing/Duck.Testing.RefereeDriver.Host/MatchControllerWorker.cs#L576) | 成功・失敗の試験結果を保存する。 |
+| 結果記録（Windows） | [`PersistResultAndStopAsync`](https://github.com/ibis-ssl/Duck/blob/1b64afb15f9f7baf9c2ff04959cf0b47e64739b9/Testing/Duck.Testing.AppHost/WindowsDevelopmentMatch.cs#L453) | 成功・失敗の試験結果を保存する。 |
+
+</details>
 
 関連: [Duck #216](https://github.com/ibis-ssl/Duck/issues/216) · [SSL公式競技規則 §4.4.3](https://robocup-ssl.github.io/ssl-rules/sslrules.html)
