@@ -42,7 +42,7 @@ Crane と Game Controller の確認処理はそれぞれの役割に対して登
 
 ### 独立した準備確認
 
-`HealthCheck` は再検証ループの後続呼び出しではありません。Aspire `ResourceHealthCheckService` が独立して呼び出し、共有する現行状態を使って資源ごとの準備を判定します。08–13 の選択順と結果は表を参照してください。
+`HealthCheck` は再検証ループの後続呼び出しではありません。Aspire `ResourceHealthCheckService` が独立して呼び出し、共有する現行状態を使って資源ごとの準備を判定します。準備確認の選択順と結果は次の表を参照してください。
 
 ![AppHost の ResourceHealthCheckService が独立に呼ぶ準備確認と共有状態](aspire-apphost-health-check.dio.svg)
 
