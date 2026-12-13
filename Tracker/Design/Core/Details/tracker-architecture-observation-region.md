@@ -16,6 +16,8 @@
 | --- | --- | --- |
 | 追跡を更新 | [`TrackerEngine.Update`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40)、[`TrackerEngine.CommitGroup`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L101)、[`UpdateCameraBallTrackStates`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L11)、[`UpdateCameraRobotTrackStates`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTracking.cs#L11) | `CommitGroup` の処理位置で、時系列処理により確定した検出情報群から追跡用観測を作る際に領域を適用する。ロボットは `CollectCameraRobotObservations` の候補登録、番号間の近接判定、カメラ間の外れ値除外より前に絞る。ボールは信頼度順の対応付けと追跡状態の生成より前に絞る。 |
 
+以下は設計上の後続範囲であり、[#229](https://github.com/ibis-ssl/Duck/pull/229) 時点では起動設定から領域を指定できない。
+
 両ホストの設定解決は `Tracker.ObservationRegion.MinXMm`、`MaxXMm`、`MinYMm`、`MaxYMm` を `TrackerEngineSettings` へ渡す。設定の複製・比較や設定プロファイルの切り替えでも領域を保持する。`Tracker.CaptureReplay` の再計算も同じ追跡処理内の領域適用を通る。
 
 ## 記録・通常再生・再計算の違い
@@ -44,7 +46,26 @@
 
 ## 具体例
 
-次は動作を説明するための座標例である。矩形は `-3000 ≤ X ≤ 3000`、`-2000 ≤ Y ≤ 2000`（mm）とし、四辺と角を領域内に含める。
+緑枠は練習領域、灰色の外枠は競技フィールド全体を表す。SSL-Vision 座標（mm）で観測中心を判定し、緑枠の四辺と角も領域内に含める。外側の観測は追跡に使わず、元の入力には残す。
+
+![SSL-Vision 座標で示した練習領域の四辺と、内外の背番号7の観測](../Figures/observation-region-field-example.dio.svg)
+
+後続で使う設計上の設定例。既存のホスト設定と同じJSONの階層で、`Tracker.ObservationRegion` の4値を示す。未設定の場合は全域を追跡対象とする。
+
+```json
+{
+  "Tracker": {
+    "ObservationRegion": {
+      "MinXMm": -3000,
+      "MaxXMm": 3000,
+      "MinYMm": -2000,
+      "MaxYMm": 2000
+    }
+  }
+}
+```
+
+[#229](https://github.com/ibis-ssl/Duck/pull/229) の実装範囲は `Tracker.Core` での領域適用まで。現行のホスト起動設定からは指定できない。実効領域のMCAP保存、通常再生時の表示、実効領域を使う再計算は後続の実装範囲となる。
 
 | 観測 | 座標 | 領域内外 | 追跡と記録 |
 | --- | --- | --- | --- |
@@ -53,7 +74,7 @@
 | ボール | `(0, 0)` mm | 内側 | 未加工入力を録画し、追跡候補に使う。 |
 | ボール | `(0, 2300)` mm | 外側 | 未加工入力には残すが、候補選定と観測更新には使わない。 |
 
-同じMCAPには内外の全観測と録画時の矩形が残る。通常再生は矩形を表示して確認し、再計算は記録済み矩形を使うため、この例では背番号7の外側ロボットが再計算結果に加わらない。
+後続の設計では、同じMCAPに内外の全観測と録画時の矩形を残す。記録済みの矩形で再計算すると、この例の外側の背番号7は追跡候補に入らない。
 
 ## 制限事項
 

@@ -22,6 +22,68 @@ public class TrackerCoordinatorResetAndProfileTests : IClassFixture<TrackerContr
     private TrackerCoordinatorTestFactory Factory { get; }
 
     /// <summary>
+    /// 初期設定・値が等しい切替要求・値が異なる切替要求で観測領域が保持・比較され、追跡へ渡ることを確認する。
+    /// </summary>
+    [Fact]
+    public void Coordinator_PreservesAndComparesObservationRegionForInitialAndProfileSettings()
+    {
+        var snapshotStore = new TrackedSnapshotStore();
+        var publisher = new TrackerCoordinatorRecordingTrackerPacketPublisher();
+        var publisherOptions = Fixture.CreatePublisherOptions();
+        var initialRegion = new TrackerObservationRegion(-20, 20, -20, 20);
+        var initialSettings = Fixture.CreateSettings(
+            reorderWindowNs: 0,
+            mergeWindowNs: 0,
+            observationRegion: initialRegion);
+        var coordinator = Factory.CreateCoordinator(
+            snapshotStore,
+            publisher,
+            [],
+            initialSettings,
+            publisherOptions);
+        var receivedAt = new DateTimeOffset(2026, 12, 7, 12, 0, 0, TimeSpan.Zero);
+
+        var initialResult = coordinator.ProcessPacket(
+            TrackerContractTestData.CreateDetectionPacket(
+                frameNumber: 1,
+                balls: [TrackerContractTestData.CreateBall(x: 50)],
+                captureTimeSeconds: 1),
+            receivedAt);
+
+        Assert.Empty(Assert.Single(initialResult.CommittedFrames).Balls);
+
+        var equalRegionResult = coordinator.RequestProfileSwitchWithResult(
+            Fixture.CreateResolvedOptions(
+                Fixture.CreateSettings(
+                    reorderWindowNs: 0,
+                    mergeWindowNs: 0,
+                    observationRegion: new TrackerObservationRegion(-20, 20, -20, 20)),
+                publisherOptions),
+            receivedAt.AddMilliseconds(1));
+        Assert.Null(equalRegionResult);
+
+        var changedRegionResult = coordinator.RequestProfileSwitchWithResult(
+            Fixture.CreateResolvedOptions(
+                Fixture.CreateSettings(
+                    reorderWindowNs: 0,
+                    mergeWindowNs: 0,
+                    observationRegion: new TrackerObservationRegion(-100, 100, -100, 100)),
+                publisherOptions),
+            receivedAt.AddMilliseconds(2));
+        Assert.NotNull(changedRegionResult);
+        Assert.Contains(TrackerEventKind.ProfileSwitched, changedRegionResult.EmittedEvents.Select(item => item.Kind));
+
+        var switchedResult = coordinator.ProcessPacket(
+            TrackerContractTestData.CreateDetectionPacket(
+                frameNumber: 2,
+                balls: [TrackerContractTestData.CreateBall(x: 50)],
+                captureTimeSeconds: 2),
+            receivedAt.AddSeconds(1));
+
+        Assert.Single(Assert.Single(switchedResult.CommittedFrames).Balls);
+    }
+
+    /// <summary>
     /// 何を確認しているか: geometry reset 時に observer 通知前へ tracked snapshot が clear されることを確認する。
     /// </summary>
     [Fact]
