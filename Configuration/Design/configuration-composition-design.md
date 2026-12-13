@@ -2,6 +2,8 @@
 
 状態: Issue #249 の初版は独立した YAML 合成ライブラリとして実装済みです。CEL 条件評価は後続課題で扱い、初版は `when` を明示的に拒否します。
 
+[初版で動く例](#一般的な利用例) ／ [既存設定からの移行手順](#既存設定からの移行手順)
+
 設計対象の基準は `main` の `7c8e860899f08acd4b02a0cdf1b44eba180a9f21` です。旧基準 `d215ec0c3b9daef978bf889c15addbe97623da59` は履歴の参照だけに使います。
 
 ## 目的と範囲
@@ -21,76 +23,60 @@
 
 ## 一般的な利用例
 
-共通設定 `parts/base.yaml` を取り込み、入口 `entry.yaml` で通信に使う番号だけを変更する例です。条件なしの例は初版でも実行できます。
+共通設定のポート番号だけを変更し、ほかの設定はそのまま使います。下の二つの YAML はライブラリの試験で使うファイルです。Duck を起動する設定ではありません。
 
-この節の `worker`、`service`、`port`、`enabled` は仕組みを説明するための汎用の架空キーです。Duck の実設定として使う値ではありません。Duck の実際の設定項目を使った提案例は[Duck 側の利用設計案](duck-configuration-composition-usage.md#本番で-duck-単体を使う最短例)に示します。
+[呼び出し例](../Configuration.Composition/README.md#呼び出し)では、入口の `entryPort` に整数 `8001` を渡します。入口を先に読みますが、**設定を適用する順番は共通設定が先、入口が後**です。
 
-```yaml
-# parts/base.yaml
-version: 1
-instances:
-  - name: worker
-    kind: service
-    settings:
-      port: 8000
-      enabled: true
-```
+![共通設定のポート 8000 を入口で 8001 に変更し、enabled は true のまま残す](configuration-composition-order.dio.svg)
+
+**入口：[entry.yaml](../../Testing/Configuration.Composition.Tests/Fixtures/TypedArguments/entry.yaml)**
 
 ```yaml
-# entry.yaml
 version: 1
+parameters:
+  entryPort: { type: int }
 includes:
   - file: parts/base.yaml
 instances:
   - name: worker
     kind: service
     settings:
-      port: 8001
+      port: { parameter: entryPort }
 ```
 
-| 設定項目 | 共通設定 | 入口 | 採用値 |
-| --- | --- | --- | --- |
-| `port` | 8000 | 8001 | 8001 |
-| `enabled` | `true` | 指定なし | `true` |
-
-1. 共通設定 `parts/base.yaml` を適用します。
-2. 入口 `entry.yaml` の同名・同種別の設定を重ねます。
-
-この例で採用される設定は、次の2項目です。
+**共通設定：[parts/base.yaml](../../Testing/Configuration.Composition.Tests/Fixtures/TypedArguments/parts/base.yaml)**
 
 ```yaml
-worker:
-  kind: service
-  settings:
-    port: 8001
-    enabled: true
+version: 1
+parameters:
+  childPort: { type: int, default: 8000 }
+  enabled: { type: bool, default: true }
+instances:
+  - name: worker
+    kind: service
+    settings:
+      port: { parameter: childPort }
+      enabled: { parameter: enabled }
 ```
 
-この表示は説明用であり、合成結果の出力形式を定めるものではありません。
+| 設定項目 | 共通設定 | 入口 | 採用値 | 採用した設定の出典 |
+| --- | --- | --- | --- | --- |
+| `port` | 8000 | 8001 | 8001 | `entry.yaml` |
+| `enabled` | `true` | 指定なし | `true` | `parts/base.yaml` |
 
-呼出側は入口と引数を `CompositionRequest` にまとめ、合成結果を受け取る案です。
+合成に成功すると、`Instances` から採用値を取得できます。例えば `Values["/instances/worker/settings/port"]` を見ると、8000 と 8001 の両方について、ファイル・行・列・取り込み経路・適用順をたどれます。同じ値が続いても履歴は残ります。
 
-```csharp
-CompositionResult result =
-    await composer.ComposeAsync(request, cancellationToken);
-```
+### 初版の制限
 
-例えば `CompositionRequest` に次の値を指定します。上限は設計上の提案値を使います。
-
-| 要求の項目 | 指定例 |
-| --- | --- |
-| `EntryFile` | `/config/entry.yaml` |
-| `Arguments` | 空の辞書 |
-| `AllowedRoots` | `/config` を含む一覧 |
-| `Limits` | 読込量、深さなどの上限 |
-
-成功時は `Configuration`、失敗時は `Diagnostics` を確認します。型変換と有効値の検証を通すまで、呼出側はサービスを開始しません。
+- 引数名は大文字と小文字を区別します。整数の代わりに文字列 `"8001"` は渡せません。
+- 入口は絶対パスで指定します。子のパスはその取り込みを書いたファイルを基準に解決します。許可したディレクトリの外や、循環する取り込みは拒否します。ハードリンクや Windows 固有の別名は同一と判定できない場合があります。
+- 条件付きの取り込み（`when`）は、条件が真でも偽でも未対応エラー（`UnsupportedCondition`）になります。合成失敗時に途中までの設定は返しません。
 
 ## 処理の流れ
 
 ![設定合成の処理の流れ](configuration-composition-flow.dio.svg)
 
-図の入力欄は、[利用例](#一般的な利用例)の `parts/base.yaml` と `entry.yaml` の抜粋です。結果欄の `port: 8001` と `enabled: true` は、同じ例の採用値です。
+図では[利用例](#一般的な利用例)と同じ値を、引数を使わず YAML に直接書いています。結果欄の `port: 8001` と `enabled: true` は、同じ例の採用値です。
 
 ### 読込・解析
 
@@ -101,6 +87,8 @@ CompositionResult result =
 現在の文書の宣言に対して明示引数と既定値を解決する。例えば `port` の既定値が 8000 で、整数 8001 を渡せば 8001 を使う。
 
 ### 条件の評価
+
+初版は `when` を拒否します。以下は条件評価を導入した後の設計です。
 
 現在の文書の宣言済み引数で取り込みごとの条件を評価する。条件なし、または真の場合だけ子へ進む。偽なら子を開かず、除外理由を記録する。
 
@@ -439,6 +427,20 @@ public sealed record ResolvedValueTrace(
 | 呼出側境界 | 合成結果を呼出側の型と規則で検証する。検証失敗時にホストや外部資源を開始しない。 |
 | 機密情報 | 機密分類前のエラーは種別と安全に取得できる位置だけを返し、原文、キー、条件式の文字列値を露出しない。 |
 | 独立性 | 合成ライブラリの公開・推移依存と配布物に、特定アプリケーションやホストの型を含めない。 |
+
+## 既存設定からの移行手順
+
+**ここからはライブラリ取り込み後の提案です。** [Duck 側の起動経路](duck-configuration-composition-usage.md)はまだ切り替えていません。
+
+まず単体の Duck で設定値が変わらないことを確かめます。その後、開発環境から起動した Duck でも同じ結果になることを確かめます。既存の起動方法は、比較を終えるまで残します。
+
+| 順番 | 変更する箇所 | 次に進む条件 |
+| --- | --- | --- |
+| 1. 現行値を記録 | [appsettings.json](../../Tracker/Tracker.RuntimeHost/appsettings.json) と起動引数を使い、上書き後の設定を取得 | 既定起動と引数指定の両方に比較用の値がある |
+| 2. RuntimeHost（単体起動） | YAML を合成し、Duck の型に変換・検証してからサービスを登録 | 同じ入力条件で全項目の型と値が現行と一致する。例：既定の Vision 受信ポートは 10020、選択プロファイルは sim。不正な設定では起動しない |
+| 3. AppHost（開発環境） | 同じ変換・検証を再利用し、検証済みの起動計画から各サービスを登録 | 同じ試合設定で、Duck の採用値、起動するサービス、通信先が現行と一致し、Vision 受信からトラッカー送信まで確認できる |
+
+差異があれば候補と出典から原因を調べ、その段階で移行を止めます。起動経路への接続は別の変更で行います。
 
 ## 未決事項
 
