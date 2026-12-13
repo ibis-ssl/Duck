@@ -1,0 +1,10 @@
+version: 1
+parameters:
+  childPort: { type: int, default: 8000 }
+  enabled: { type: bool, default: true }
+instances:
+  - name: worker
+    kind: service
+    settings:
+      port: { parameter: childPort }
+      enabled: { parameter: enabled }
