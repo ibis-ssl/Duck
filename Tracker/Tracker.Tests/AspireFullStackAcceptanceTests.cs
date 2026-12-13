@@ -78,6 +78,24 @@ public sealed class AspireFullStackAcceptanceTests(ITestOutputHelper output)
         Assert.Equal("Succeeded", source.LastReadEvidence.UdpDecodeStatus);
     }
 
+    /// <summary>審判の応答に受信有無のフラグがない場合は、得点がゼロでもチーム情報と得点を受信済みとみなさないことを確認します。</summary>
+    [Fact]
+    public async Task HttpRefereeSourceDoesNotInferScorePresenceFromZeroWhenFlagsAreMissing()
+    {
+        const string body = """
+            {"isReady":true,"refereeCommand":{"command":1,"commandCounter":41,"yellowTeamName":"crane","blueScore":0,"yellowScore":0}}
+            """;
+        using var client = new HttpClient(new StaticResponseHandler(body)) { BaseAddress = new Uri("http://localhost/") };
+        var source = new HttpRefereeCommandSource(client);
+
+        var snapshot = await source.WaitForChangeAsync(null, CancellationToken.None);
+
+        Assert.False(snapshot.HasBlueTeamInfo);
+        Assert.False(snapshot.HasYellowTeamInfo);
+        Assert.False(snapshot.HasBlueScore);
+        Assert.False(snapshot.HasYellowScore);
+    }
+
     /// <summary>初期待機失敗時にも診断に必要な最後のUDP受信数とヘルス状態が失われないことを確認します。</summary>
     [Fact]
     public async Task InitialRefereeWaitFailureRetainsLastSuccessfulUdpReceiveCounters()
@@ -2138,10 +2156,10 @@ public sealed class AspireFullStackAcceptanceTests(ITestOutputHelper output)
                 ReadSingle(commandElement, "designatedPositionX"),
                 ReadSingle(commandElement, "designatedPositionY"),
                 ReadBoolean(commandElement, "blueTeamOnPositiveHalf"),
-                HasBlueTeamInfo: ReadBoolean(commandElement, "hasBlueTeamInfo"),
-                HasYellowTeamInfo: ReadBoolean(commandElement, "hasYellowTeamInfo"),
-                HasBlueScore: ReadBoolean(commandElement, "hasBlueScore"),
-                HasYellowScore: ReadBoolean(commandElement, "hasYellowScore"));
+                HasBlueTeamInfo: ReadBoolean(commandElement, "hasBlueTeamInfo") is true,
+                HasYellowTeamInfo: ReadBoolean(commandElement, "hasYellowTeamInfo") is true,
+                HasBlueScore: ReadBoolean(commandElement, "hasBlueScore") is true,
+                HasYellowScore: ReadBoolean(commandElement, "hasYellowScore") is true);
 
         private static RefereeHealthReadEvidence CreateHistoryEvidence(
             RefereeCommandHistoryEntry command,
