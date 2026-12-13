@@ -34,6 +34,7 @@ internal sealed class WindowsDevelopmentMatch(
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan InitialKickoffPreparationTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan NormalStartConfirmationTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan MaximumDuration = TimeSpan.FromMinutes(5);
     private readonly IComposeCommandRunner runner = new DockerComposeCommandRunner();
@@ -69,6 +70,9 @@ internal sealed class WindowsDevelopmentMatch(
             startup.CancelAfter(StartupTimeout);
             await notifications.WaitForResourceAsync(runtimeResourceName, KnownResourceStates.Running, startup.Token);
             await VerifyRunningImagesAsync(imageEvidence, startup.Token);
+            var officialPlacementTransferId = stack.WindowsMatchEngineId is not null
+                ? await VerifyOfficialPlacementTargetAsync(stack, runner, imageEvidence, startup.Token)
+                : null;
             trackerTransport = await ComposeAsync(startup.Token, "port", "--protocol", "udp",
                 ComposeSimulationStack.OwnerServiceName,
                 UdpTransfer.LinuxTrackerTransportPort.ToString(CultureInfo.InvariantCulture));
@@ -164,8 +168,12 @@ internal sealed class WindowsDevelopmentMatch(
                     if (standardWindowsMatch)
                         TryLog(() => logger.LogWarning("WINDOWS_MATCH_KICKOFF_TIMEOUT run={RunId} stage={Stage} basis={Basis} budget_seconds={Budget}",
                             stack.RunId, stage, confirmationTimeout ? startDiagnostics.KickoffDeadlineBasis : "referee_normal_start",
-                            (confirmationTimeout && startDiagnostics.KickoffDeadlineBasis == "normal_start_local_send"
-                                ? NormalStartConfirmationTimeout : StartTimeout).TotalSeconds));
+                            (confirmationTimeout ? startDiagnostics.KickoffDeadlineBasis switch
+                            {
+                                "normal_start_local_send" => NormalStartConfirmationTimeout,
+                                "first_kickoff_offer" => InitialKickoffPreparationTimeout,
+                                _ => StartTimeout,
+                            } : StartTimeout).TotalSeconds));
                     using var diagnostics = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                     diagnostics.CancelAfter(TimeSpan.FromSeconds(3));
                     try
@@ -186,7 +194,7 @@ internal sealed class WindowsDevelopmentMatch(
                     throw new TimeoutException(confirmationTimeout
                         ? startDiagnostics.KickoffDeadlineBasis == "normal_start_local_send"
                             ? "The referee and Game Controller did not confirm NORMAL_START within five seconds of local send completion."
-                            : "The initial kickoff did not send NORMAL_START within ten seconds of the kickoff offer."
+                            : "The initial kickoff did not send NORMAL_START within fifteen seconds of the kickoff offer."
                         : standardWindowsMatch
                             ? "The Game Controller did not confirm RUNNING within ten seconds of observing referee NORMAL_START."
                             : "Initial kickoff did not reach RUNNING with a decreasing stage clock within ten seconds.", exception);
@@ -207,11 +215,12 @@ internal sealed class WindowsDevelopmentMatch(
             if (!await driver.SetAutoContinueAsync(true, match.Token))
                 throw new InvalidOperationException("The Game Controller did not confirm autoContinue after kickoff.");
             logger.LogInformation("Windows match autoContinue confirmed for run {RunId}.", stack.RunId);
-            var officialOutPlacement = stack.WindowsMatchEngineId is not null
+            var officialOutPlacement = officialPlacementTransferId is not null
                 ? new WindowsOfficialOutPlacement(initial.Udp,
-                    token => VerifyOfficialPlacementTargetAsync(imageEvidence, token),
+                    _ => Task.FromResult(officialPlacementTransferId),
                     token => gcState.ReadContinuationStateAsync(token), observation.WaitForNextAsync,
-                    SendOfficialPlacementAsync, stack.RunId, logger, mcapArchiveEvidence)
+                    (id, data, token) => SendOfficialPlacementAsync(stack, runner, id, data, logger, token),
+                    stack.RunId, logger, mcapArchiveEvidence)
                 : null;
             if (officialOutPlacement is not null)
                 mcapArchiveEvidence.MarkOfficialPlacementMonitoringStarted();
@@ -299,12 +308,12 @@ internal sealed class WindowsDevelopmentMatch(
         var time = timeProvider ?? TimeProvider.System;
         var began = time.GetTimestamp();
         RefereeCommandSnapshot? preparation;
-        using (var sendDeadline = new CancellationTokenSource(StartTimeout, time))
+        using (var sendDeadline = new CancellationTokenSource(InitialKickoffPreparationTimeout, time))
         using (var send = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, sendDeadline.Token))
         {
-            diagnostics.StartWindow(StartTimeout, enforceSendDeadline: true, startedAt: began);
+            diagnostics.StartWindow(InitialKickoffPreparationTimeout, enforceSendDeadline: true, startedAt: began);
             send.Token.ThrowIfCancellationRequested();
-            if (time.GetElapsedTime(began) >= StartTimeout)
+            if (time.GetElapsedTime(began) >= InitialKickoffPreparationTimeout)
                 throw new InitialKickoffDeadlineException();
             preparation = await sendInitialKickoff(send.Token);
         }
@@ -643,15 +652,17 @@ internal sealed class WindowsDevelopmentMatch(
         }
     }
 
-    private async Task<string> VerifyOfficialPlacementTargetAsync(
-        IReadOnlyList<WindowsMatchRunningImageEvidence> images, CancellationToken token)
+    internal static async Task<string> VerifyOfficialPlacementTargetAsync(ComposeSimulationStack stack,
+        IComposeCommandRunner runner, IReadOnlyList<WindowsMatchRunningImageEvidence> images, CancellationToken token)
     {
         string? sharedNamespace = null;
         string? transferId = null;
         foreach (var service in new[] { ComposeSimulationStack.OwnerServiceName, "simulator", "game-controller", "development-udp-transfer" })
         {
             var expected = images.Single(item => item.Service == service && item.VerificationStatus == "verified");
-            if (expected.ContainerId is not { } id || await ComposeAsync(token, "ps", "--quiet", service) != id)
+            if (expected.ContainerId is not { } id ||
+                !Regex.IsMatch(id, @"\A[a-f0-9]{64}\z", RegexOptions.CultureInvariant) ||
+                await ComposeAsync(stack, runner, token, ["ps", "--quiet", service]) != id)
                 throw new InvalidOperationException($"The owned {service} container changed before official ball placement.");
 
             await stack.VerifyWindowsMatchEngineAsync(runner, token);
@@ -659,7 +670,7 @@ internal sealed class WindowsDevelopmentMatch(
                 ["inspect", "--type", "container", "--format", "{{json .}}", id], token);
             using var document = JsonDocument.Parse(json);
             var root = document.RootElement;
-            if (!HasOwnedContainerLabels(root, service) || ReadInspectString(root, "Image") != expected.RuntimeImage)
+            if (!HasOwnedContainerLabels(stack, root, service) || ReadInspectString(root, "Image") != expected.RuntimeImage)
                 throw new InvalidOperationException($"The owned {service} identity changed before official ball placement.");
 
             var network = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
@@ -676,13 +687,64 @@ internal sealed class WindowsDevelopmentMatch(
         return transferId!;
     }
 
-    private async Task<SimulatorControlSendEvidence> SendOfficialPlacementAsync(
-        string transferId, byte[] datagram, CancellationToken token)
+    internal static async Task<SimulatorControlSendEvidence> SendOfficialPlacementAsync(
+        ComposeSimulationStack stack, IComposeCommandRunner runner, string transferId, byte[] datagram,
+        ILogger logger, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         var command = CreateOfficialPlacementCommand(transferId, datagram);
-        var result = await runner.RunAsync(stack.DockerExecutable,
-            ["--context", stack.DockerContextName!, .. command], token).ConfigureAwait(false);
+        ComposeCommandResult result;
+        try
+        {
+            // The startup check pins this local endpoint and the full container ID. A context
+            // edit or container replacement must never redirect an in-flight match's send.
+            result = await runner.RunAsync(stack.DockerExecutable,
+                ["--host", FixedMatchDocker.LocalDockerDesktopEndpoint, .. command], token).ConfigureAwait(false);
+        }
+        catch (Exception) when (!token.IsCancellationRequested)
+        {
+            await DiagnoseFailureAsync();
+            throw;
+        }
+        if (result.ExitCode != 0)
+            await DiagnoseFailureAsync();
         return ResolveSimulatorControlSendResult(result, datagram.Length);
+
+        async Task DiagnoseFailureAsync()
+        {
+            using var diagnostic = CancellationTokenSource.CreateLinkedTokenSource(token);
+            diagnostic.CancelAfter(TimeSpan.FromSeconds(2));
+            var status = "unavailable";
+            try
+            {
+                var inspectionTask = runner.RunAsync(stack.DockerExecutable,
+                    ["--host", FixedMatchDocker.LocalDockerDesktopEndpoint, "inspect", "--type", "container",
+                        "--format", "{{.State.Running}}", transferId], diagnostic.Token);
+                _ = inspectionTask.ContinueWith(static completed => _ = completed.Exception,
+                    CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+                var cancellation = Task.Delay(Timeout.InfiniteTimeSpan, diagnostic.Token);
+                if (await Task.WhenAny(inspectionTask, cancellation).ConfigureAwait(false) != inspectionTask)
+                {
+                    status = "cancelled_or_timeout";
+                }
+                else
+                {
+                    var inspection = await inspectionTask.ConfigureAwait(false);
+                    status = inspection.ExitCode == 0 ? inspection.StandardOutput.Trim() switch
+                    {
+                        "true" => "running",
+                        "false" => "stopped",
+                        _ => "unavailable",
+                    } : "unavailable";
+                }
+            }
+            catch (OperationCanceledException) { status = "cancelled_or_timeout"; }
+            catch (Exception) { /* Diagnostics must preserve the original send outcome. */ }
+            TryLog(() => logger.LogWarning(
+                "WINDOWS_MATCH_OFFICIAL_PLACEMENT_FAILURE_DIAGNOSTIC run={RunId} transfer={TransferId} state={State} retry=false",
+                stack.RunId, transferId, status));
+        }
     }
 
     internal static string[] CreateOfficialPlacementCommand(string transferId, byte[] datagram) =>
@@ -760,7 +822,7 @@ internal sealed class WindowsDevelopmentMatch(
                     ["inspect", "--type", "container", "--format", "{{json .}}", id], token);
                 using var document = JsonDocument.Parse(json);
                 var root = document.RootElement;
-                item = CaptureRuntimeImageAfterOwnershipCheck(item, HasOwnedContainerLabels(root, service.ServiceName), () =>
+                item = CaptureRuntimeImageAfterOwnershipCheck(item, HasOwnedContainerLabels(stack, root, service.ServiceName), () =>
                     (ReadInspectString(root, "Image"), ReadNestedInspectString(root, "Config", "Image")),
                     requirePlatformManifest: stack.WindowsMatchEngineId is not null && service.Image is not null,
                     containerInspection: root);
@@ -831,7 +893,7 @@ internal sealed class WindowsDevelopmentMatch(
             os is not null && architecture is not null ? $"{os}/{architecture}" : null);
     }
 
-    private bool HasOwnedContainerLabels(JsonElement root, string serviceName)
+    private static bool HasOwnedContainerLabels(ComposeSimulationStack stack, JsonElement root, string serviceName)
     {
         if (!root.TryGetProperty("Config", out var config) || config.ValueKind != JsonValueKind.Object ||
             !config.TryGetProperty("Labels", out var labels) || labels.ValueKind != JsonValueKind.Object)
@@ -1493,7 +1555,7 @@ internal sealed class WindowsOfficialOutPlacement(
             if (current is not { Command: "BallPlacement", Phase: "BallPlacement" })
                 return;
 
-            // Read the matched referee/API pair last, after the potentially slow Docker checks.
+            // Read the matched referee/API pair last, immediately before dispatch eligibility.
             latest = await readLatestObservation(observation.RequestSequence, refresh.Token);
         }
         catch (OperationCanceledException) when (refresh.IsCancellationRequested && !token.IsCancellationRequested)
