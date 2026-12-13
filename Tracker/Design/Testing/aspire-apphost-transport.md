@@ -6,7 +6,7 @@ Docker 内の DCP 試合で、Crane の制御を CM4 経由で Simulator に届�
 
 ## 実行例と処理順
 
-固定入力を準備した Windows 端末で、リポジトリの最上位から次を実行します。準備条件と試合結果の場所は [Testing README](../../../Testing/README.md) を参照してください。
+固定入力を準備した Windows 端末で、リポジトリの最上位から次を実行します。準備条件と試合結果の場所は [試験の起動手順](../../../Testing/README.md) を参照してください。
 
 ```powershell
 dotnet run --file scripts/start-duck-simulation.cs -- --play-docker-match
@@ -24,7 +24,7 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-docker-match
 
 ## 設定
 
-以下は AppHost プロセスへの指定例です。PowerShell の環境変数は専用の端末で設定し、AppHost 起動時に渡します。準備済みの Docker 試合では、ランチャーが選ぶ構成と一致させます。
+以下は AppHost プロセスへの指定例です。`PowerShell` の環境変数は専用の端末で設定し、AppHost 起動時に渡します。準備済みの Docker 試合では、起動ツールが選ぶ構成と一致させます。
 
 | 用途 | AppHost の設定キー | 環境変数と値の例 |
 | --- | --- | --- |
@@ -32,7 +32,7 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-docker-match
 | Crane の送信先を明示する | `Testing:Crane:TargetAddress` | `$env:Testing__Crane__TargetAddress = 'cm4-sim'`。省略時は構成が選んだ資源名を使います。 |
 | 所有確認に使う Docker 接続先を照合する | `Testing:IdentityControl:DockerContext` と `Testing:IdentityControl:ExpectedEngineId` | `$env:Testing__IdentityControl__DockerContext = 'desktop-linux'` と `$env:Testing__IdentityControl__ExpectedEngineId = '<照合済みの Engine ID>'`。 |
 
-[Windows Docker Desktop での入力準備と接続先の照合](aspire-apphost-resources.md#windows-docker-desktop-からの準備済み-dcp-match)
+[Windows Docker Desktop での入力準備と接続先の照合](aspire-apphost-match.md#起動前の確認)
 
 ## 制限事項
 
