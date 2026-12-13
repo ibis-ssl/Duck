@@ -4,22 +4,27 @@
 
 Crane・Simulator・CM4 コンテナ間の制御 UDP、CM4 への転送先設定、AppHost の所有確認を説明します。まず利用者に見える状況と対象の起動モードを示し、その後に処理と失敗条件を示します。
 
-## 全体のどこか
+## 実行例と処理順
 
-DCP 資源が登録された後、AppHost は資源通知から実体を照合し、通信先を決めます。通信転送と準備確認は並行して進みます。DCP 通知の `Starting` は「一覧には起動中と出るが、Docker 実体をまだ一意に特定できない状態」です。コンテナ ID を受け取るまでは、起動中の表示と所有確認を別に扱います。
-
-![試験環境の全体の進行](aspire-apphost-flow-overview.dio.svg)
+固定入力を準備した Windows 端末で `dotnet run --file scripts/start-duck-simulation.cs -- --play-docker-match` を実行する例です。Windows の AppHost が DCP に Linux コンテナの起動を依頼し、Crane の制御を CM4 経由で Simulator へ届けます。[準備と結果の確認](../../../Testing/README.md)
 
 ![転送と観測の処理順](aspire-apphost-transport-flow.dio.svg)
 
-![AppHost の全体通信](aspire-apphost-communication.dio.svg)
+| 段階 | 何が起きるか |
+| --- | --- |
+| 起動 | AppHost が資源を登録します。CM4 を選んだ構成では、Simulator が CM4 の起動を待ちます。 |
+| 通知と対象確認 | DCP 通知の完全 ID と、Docker 側の所有者・世代を照合します。 |
+| 初回の接続と転送 | 確認済みの CM4 宛先を Simulator に渡し、Simulator の所有確認後に CM4 の転送先を適用します。Crane は起動時に選択した CM4 宛先へ送ります。 |
+| 再作成と再接続 | 旧転送先を無効化し、旧資源の終了と新資源の所有を確認してから宛先を適用します。 |
+| 終了 | 所有資源の停止と回収を確認します。[停止と回収](aspire-apphost-readiness.md) |
 
-| 利用場面 | 通信／起動モード | この文書で見る箇所 |
-| --- | --- | --- |
-| Crane の指令が Simulator に届かない | `base` / `match`、CM4 選択の有無 | [Crane の起動時宛先](#crane-起動時の宛先設定) |
-| 試合の制御 UDP を CM4 経由で送る | DCP `match`、`cm4-sim` 起動 | [CM4 への転送先適用と再設定](#稼働中-cm4-の転送先を初期適用再設定する)、[UDP 経路](#要求応答と-udp-経路) |
-| 再作成後に古い宛先へ送ってしまう | 所有確認済み DCP `match` | [再作成後の再適用](#cm4再作成後の初期適用) |
-| 起動中なのに準備完了にならない | 標準 DCP 資源の通知・所有・サービス確認 | [資源所有と準備状態](#通常構成の所有照合と準備状態の分離) |
+試験担当者が起動直後の Dashboard で `cm4-sim` の `Starting` を見た時点では、起動処理が進んでいることが分かります。転送先が確定したかは、同じ試行の所有確認と再適用の診断で確認します。
+
+## 設定と制限
+
+`Testing:Crane:TargetAddress=cm4-sim` は Crane の送信先を表す設定です。Docker 接続先と Engine ID の照合や、曖昧な資源で転送を確定しない条件は以下の実装詳細を参照してください。転送先を設定できたことと、アプリケーションが UDP を受信・復号できたことは別々に確認します。
+
+[全体の通信配置](aspire-apphost-communication.dio.svg) · [資源通知から所有確認](#資源通知から所有確認へ) · [CM4 の再設定](#稼働中-cm4-の転送先を初期適用再設定する)
 
 ## Crane 起動時の宛先設定
 
@@ -50,8 +55,6 @@ DCP 資源が登録された後、AppHost は資源通知から実体を照合�
 Simulator の応答は CM4 側 `50100–50110` で受け、送信元 IPv4 とロボット ID `0–10` を確認して `127.0.0.1:50100+id` へ渡します。CM4 の前景サーバーは `127.0.0.1:12346` からのデータだけを受け、適用済み Simulator IPv4 の `12346` へ送信します。宛先無効中、送信元不一致、ID 範囲外は破棄します。
 
 ## 資源通知から所有確認へ
-
-**利用場面。** Aspire Dashboard で `Starting` と表示されても、コンテナ ID が未確定なら起動成功・所有確認済みとは扱えません。
 
 **設定例。** 既定の DCP 資源は AppHost が登録した `ContainerResource` から通知を受け、同じ `Testing:IdentityControl:DockerContext` と `ExpectedEngineId` で読み取り専用照合します。任意のコンテナ名や任意の Docker context に切り替えません。
 

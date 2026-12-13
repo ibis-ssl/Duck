@@ -134,6 +134,8 @@ UDP データの内容を保ち、Windows と Docker の境界および Windows 
 
 ![ビジョンの転送の処理](duck-development-udp-flow.dio.svg)
 
+[ビジョン転送図を原寸で開く](duck-development-udp-flow.dio.svg)
+
 | 処理名 | 関数名 | 短い説明 |
 | --- | --- | --- |
 | Simulator からの入力（外部） | —（外部） | 製品側からのマルチキャスト入力。製品内部の関数は対象外。 |
@@ -151,6 +153,8 @@ UDP データの内容を保ち、Windows と Docker の境界および Windows 
 #### トラッカーの転送
 
 ![トラッカーの転送の処理](duck-development-udp-tracker-flow.dio.svg)
+
+[トラッカー転送図を原寸で開く](duck-development-udp-tracker-flow.dio.svg)
 
 | 処理名 | 関数名 | 短い説明 |
 | --- | --- | --- |

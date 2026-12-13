@@ -55,11 +55,21 @@ Aspire の準備確認は DCP 通知とは独立しています。標準経路�
 | Windows の画面 | Dashboard が示す `game-controller` / `debug-host` URL | 動的ポートを使用し、ホスト側は `127.0.0.1` に限定する。コンテナ内部ポートと Windows のポートを混同しない。 |
 | 準備確認 API | 対象コンテナ内の役割別 TCP ポート | 診断値は `run-id`・資源 ID・完全コンテナ ID に結び付ける。ポート一覧は[資源設計](aspire-apphost-resources.md#dcp-経路の対象資源)を参照。 |
 
-## 明示モードと DebugHost
+## Game Controller と審判情報だけを診断する
 
-- `GameControllerVisionOnly=true` は simulator、Duck、Game Controller、RefereeDriver の四資源を選びます。UDP `224.5.23.1:11003` の送信者は Game Controller だけです。UDP を Windows に公開せず、Game Controller の HTTP 8082 は Windows の loopback に動的 TCP ポートで公開します。RefereeDriver は既定で観測専用です。
-- `debug-host` は `Tracker.DebugHost` の Web サービスで、Duck の `Tracker.RuntimeHost` とは別です。比較モードでは自分の追跡・UDP 送信を無効にし、ビジョンと Duck／TIGERs／ER-Force の追跡出力を受けて表示・比較・記録します。`Tracker.RuntimeHost` は Duck のトラッカー本体です。
-- DebugHost の `/health/vision` と `/health/comparison` は入力準備と比較準備を別に示します。比較が出ない場合、まず入力件数、その後に各追跡器の受信、最後に比較結果を照合します。
+Game Controller の API 応答と RefereeDriver の審判 UDP 観測を照合できます。
+
+AppHost の起動時に `Testing:GameControllerVisionOnly=true` を指定します。Simulator、Duck、Game Controller、RefereeDriver が起動します。Game Controller の内部 HTTP 8082 は Windows のループバックに動的ポートで公開されます。
+
+RefereeDriver は既定で観測専用です。審判 UDP は Windows に公開されず、観測結果だけでは制御指令の成立や試合完走を確認できません。
+
+## DebugHost で追跡出力を比較する
+
+画面で Duck、TIGERs、ER-Force の出力を比較し、入力を記録できます。結果が出ないときは `/health/vision`、各追跡器の受信、`/health/comparison` の順に確認します。
+
+AppHost で `Testing:Mode=comparison` を指定し、Dashboard の `debug-host` の URL を開きます。
+
+比較用の `Tracker.DebugHost` は自身の追跡計算と UDP 送信を無効にします。比較結果から試合進行や実機受入は判定できません。
 
 ## 所有再構成の診断
 

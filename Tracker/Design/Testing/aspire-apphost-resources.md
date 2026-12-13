@@ -155,9 +155,13 @@ AppHost は対戦資源を登録し、参加資源の準備状態を出力する
 
 ### 視覚入力だけの準備確認
 
+次の図の Simulator から Duck への視覚入力が確認対象です。対戦時は同じ図の Crane・CM4・Simulator 間が制御経路になり、試合遷移は後段の試合進行図の処理に対応します。
+
+![視覚入力と Crane・CM4・Simulator の接続](aspire-apphost-communication.dio.svg)
+
 **利用場面。** 比較や試合制御を含めず、Simulator から Duck の視覚入力復号までを確認します。
 
-**設定例。** `Testing:VisionSimulationOnly=true` を明示します。既存の `RuntimeHostOnly` は Duck だけを起動する別の1資源選択です。
+**設定例。** AppHost のプロジェクト `Testing/Duck.Testing.AppHost/Duck.Testing.AppHost.csproj` の起動引数に `--Testing:VisionSimulationOnly=true` を渡します。既存の `RuntimeHostOnly` は Duck だけを起動する別の1資源選択です。
 
 **実際の動作。** `simulator` と `duck` の2資源を標準 Aspire `ContainerResource` として登録し、UDP はホストへ公開しません。Simulator は `linux-image-lock.json` の `framework-simulator` 一覧ダイジェストを使用し、既存イメージの `Entrypoint=["tini","--"]` / `Cmd=["./bin/simulator-cli"]` に合わせて `tini` と `-- ./bin/simulator-cli -g 2020B --realism None --ibis-port 12346 --ibis-team-color yellow` を指定します。`tini` を二重起動引数にしません。Simulator 起動後に Duck を開始し、Duck の `/health/vision` で復号済み入力を確認します。これは比較や全体構成の受入ではありません。
 
@@ -165,15 +169,19 @@ AppHost は対戦資源を登録し、参加資源の準備状態を出力する
 
 **利用場面。** DCP `match` で Crane のロボット制御と Simulator の応答を `cm4-sim` 経由で送ります。
 
-**設定例。** 試合時は `cm4-sim` を選択します。CM4 simulator へはコマンド `12345/UDP`、設定データグラム `12350/UDP`、Simulator 方向には `mode 3` を使用します。
+**設定例。** 同じ AppHost の起動引数に `--Testing:Mode=match` を渡すと `cm4-sim` を含む対戦経路が選ばれます。CM4 simulator へはコマンド `12345/UDP`、設定データグラム `12350/UDP`、Simulator 方向には `mode 3` を使用します。
 
 **実際の動作。** `CraneIbisPacketAdapter` はロボット単位65バイトのコマンドを11スロットの715バイト `Ibis` 入力フレームへ包み、`cm4-sim:12345` へ送ります。CM4 simulator が Simulator 向け `mode 3` に変換します。設定データグラムも `cm4-sim:12350` へ送り、同じアダプターが転送します。Simulator への直送アダプターは `match` に配線しません。
 
 ### 試合遷移の記録
 
+図の準備・開始・進行・結果保存を、`match-controller` のログで追います。
+
+![試合開始から結果保存まで](aspire-apphost-match-lifecycle.dio.svg)
+
 **利用場面。** CI または DCP `match` のログから、準備・開始・進行・終了のどこまで成立したかを判定します。
 
-**設定例。** 通常の `match` では `match-controller` が当該実行の所有者・スタックラベルで一意に識別できる状態にします。
+**設定例。** 同じ AppHost に起動引数 `--Testing:Mode=match --Testing:MatchReadinessOnly=false` を渡します。試行の所有者・スタックラベルで `match-controller` を特定します。
 
 **実際の動作。** `MatchControllerWorker` は準備通過、確認済み `NormalStart`、審判指令・ステージ・得点・再開、配置の送信・確認・拒否、終端結果を `MATCH_TRANSITION` 構造化行として出します。観測ごとの反復行は出しません。CI は試合終了後まで `docker logs --follow` でこの行を追い、終了後に追従を止め、無害化済み stdout/stderr を成果物に保存します。終端行がなければ失敗扱いです。`status=passed` は `PostGame`、配置確認、終端準備確認のすべてが成立した場合だけです。
 

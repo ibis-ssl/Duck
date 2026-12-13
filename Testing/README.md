@@ -1,5 +1,9 @@
 # Duck の開発試験を始める
 
+通常の Windows `base` では、Windows の Duck と Docker Desktop の試験資源を UDP 転送で接続します。下図はこの経路の配置です。
+
+![Windows と Docker Desktop の開発環境](duck-development-udp.dio.svg)
+
 ## 起動経路を選ぶ
 
 | 用途 | コマンド | 起動する RuntimeHost | 詳細 |

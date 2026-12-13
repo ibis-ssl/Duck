@@ -24,17 +24,11 @@ DCP は資源状態を AppHost に通知し、Aspire の `ResourceHealthCheckSer
 
 HealthCheck の方法は資源ごとに異なります。Simulator は `/health/vision` の HTTP 応答、Crane は Docker exec で実行する ROS 診断、Game Controller は WebSocket API を確認します。DCP の通知そのものがこれらの HealthCheck を実行するわけではありません。旧ホスト起動管理のマルチキャスト監視は使わず、診断の期限切れ、復号失敗、対象 ID の変更では準備未完了とします。
 
-設計上の処理であり、実機受入済みを示さない。
+ここで説明する準備判定は設計上の処理です。実機での受入は、対象の実行記録で確認します。
 
-通知監視と準備確認は独立して呼び出され、所有情報を共有する。
+図の資源登録は配置図の AppHost と DCP に対応します。通知監視と準備確認は所有情報を共有し、別々に呼び出されます。準備確認は一回の呼び出しで、対象に登録された処理を一つ選びます。
 
-資源ごとの準備判定は一つの呼び出しでいずれか一つを選択する。
-
-図の資源登録は配置図の AppHost と DCP に対応する。
-
-Simulator の復号診断を用いる確認処理は、役割が `simulator` かつ `hostRuntimeProfile` が偽の場合に登録する。
-
-Crane と Game Controller の確認処理はそれぞれの役割に対して登録する。
+Simulator の復号診断は、役割が `simulator` で `hostRuntimeProfile` が偽のときに登録します。Crane と Game Controller の確認処理は、それぞれの役割に対して登録します。
 
 ### 通知監視と所有再検証
 
