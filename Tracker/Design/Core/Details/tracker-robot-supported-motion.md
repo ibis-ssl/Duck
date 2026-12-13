@@ -61,6 +61,8 @@
 
 一方、録画 B の青 1 では 589.33 → 67.07 mm、黄 6 では 995.06 → 10.43 mm と変位が減りました。これは欠測処理そのものが直ったことを意味しません。
 
+続いて、[減速や旋回でも観測を強く反映する案](tracker-robot-braking.md)を試しました。黄 0 は改善しましたが、走行中の誤検出で新たな飛びが生じました。
+
 ## ER-Force の対策との違い
 
 [ER-Force は別 ID が近すぎる検出を判別](https://github.com/robotics-erlangen/framework/blob/38563d11879b4b8dd4ee8009b1d49cc88fae8abf/src/amun/processor/tracking/tracker.cpp#L434-L463)し、[同じ ID の位置が 0.5 m を超えて離れると別候補を検討](https://github.com/robotics-erlangen/framework/blob/38563d11879b4b8dd4ee8009b1d49cc88fae8abf/src/amun/processor/tracking/tracker.cpp#L598-L671)します。主カメラからの観測が 42 ms を超えて古くなると、他のカメラからその候補を更新しません。
