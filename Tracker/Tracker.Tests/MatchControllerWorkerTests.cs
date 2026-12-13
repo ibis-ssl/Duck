@@ -121,6 +121,7 @@ public sealed class MatchControllerWorkerTests
         Assert.False(MatchControllerReadinessProbe.IsVisionResponseReady(notReady.RootElement));
     }
 
+    /// <summary>終了指令を送る前に得点不明の試合終了を受信しても、成功とせず時間上限に達すること。</summary>
     [Fact]
     public async Task RunMatchDoesNotPersistUnsentPostGameWithMissingScores()
     {
@@ -140,6 +141,7 @@ public sealed class MatchControllerWorkerTests
         Assert.Equal("MaximumTimeReached", result.TerminationKind);
     }
 
+    /// <summary>最初の停止から試合終了まで進むと、特定できない終了理由を Unknown として記録すること。</summary>
     [Fact]
     public async Task RunMatchPersistsCompletePostGameResultAfterInitialStop()
     {

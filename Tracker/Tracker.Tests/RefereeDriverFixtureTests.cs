@@ -451,6 +451,7 @@ public sealed class RefereeDriverFixtureTests
             client.Actions);
     }
 
+    /// <summary>開始直後の場外では通常の続行処理を使い、試合終了には時計の進行を要求すること。</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -497,6 +498,7 @@ public sealed class RefereeDriverFixtureTests
             Assert.Throws<InvalidOperationException>(() => WindowsDevelopmentMatch.EnsureMatchCompleted(termination, progress));
     }
 
+    /// <summary>当初の監視期限より前に届いた試合終了だけを受理すること。</summary>
     [Theory]
     [InlineData(299_999, true)]
     [InlineData(300_000, false)]
@@ -519,6 +521,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal(expected ? Referee.Types.Stage.PostGame : initial.Stage, result.LastSnapshot.Stage);
     }
 
+    /// <summary>期限内に試合終了を観測しても、通知処理中に期限を過ぎたら時間上限とすること。</summary>
     [Fact]
     public async Task PostGameObservedBeforeDeadlineExpiresDuringCallbackReturnsMaximumTimeReached()
     {
@@ -543,6 +546,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal(initial.Stage, result.LastSnapshot.Stage);
     }
 
+    /// <summary>終了指令の直前に試合終了を観測しても、通知処理で期限を過ぎたら時間上限とすること。</summary>
     [Fact]
     public async Task EndGamePreSendPostGameExpiresDuringCallbackReturnsMaximumTimeReached()
     {
@@ -600,6 +604,7 @@ public sealed class RefereeDriverFixtureTests
         }
     }
 
+    /// <summary>前半と後半の各段階で最新の手動操作候補を使って試合終了まで進むこと。</summary>
     [Fact]
     public async Task ContinueMatchUntilPostGameUsesFreshManualActionsAcrossBothNormalHalves()
     {
@@ -659,6 +664,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal(RefereeMatchTerminationCause.ClockExpiry, result.Cause);
     }
 
+    /// <summary>得点差の条件を満たし、最新の停止状態が一致したら、終了指令を一度だけ送って試合終了を確認すること。</summary>
     [Theory]
     [InlineData(10u, 8u, Referee.Types.Stage.NormalFirstHalf)]
     [InlineData(8u, 10u, Referee.Types.Stage.NormalFirstHalf)]
@@ -690,6 +696,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.EndGame], control.Actions);
     }
 
+    /// <summary>旧クライアントは送信直前に再判定できないため、許可を返す関数を渡しても送信しないこと。</summary>
     [Theory]
     [InlineData(GameControllerContinueAction.EndGame)]
     [InlineData(GameControllerContinueAction.ForceStart)]
@@ -710,6 +717,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>旧クライアントに拒否を返す関数を渡しても、再判定や送信を行わないこと。</summary>
     [Theory]
     [InlineData(GameControllerContinueAction.EndGame)]
     [InlineData(GameControllerContinueAction.ForceStart)]
@@ -730,6 +738,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>送信直前に確認した情報が一つでも古ければ送信しないこと。</summary>
     [Theory]
     [InlineData(GameControllerContinueAction.EndGame, "udp")]
     [InlineData(GameControllerContinueAction.EndGame, "matchState")]
@@ -789,6 +798,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.True(control.ValidatedAfterInitialOutput);
     }
 
+    /// <summary>Windows の送信直前の再判定で審判パケットの送信時刻を検査すること。</summary>
     [Theory]
     [InlineData(GameControllerContinueAction.EndGame, -6, false)]
     [InlineData(GameControllerContinueAction.EndGame, 0, true)]
@@ -859,6 +869,7 @@ public sealed class RefereeDriverFixtureTests
             control.ValidatedAfterInitialOutput);
     }
 
+    /// <summary>再判定の期限が過ぎていれば旧クライアントは送信しないこと。</summary>
     [Fact]
     public async Task LegacyControlClientDoesNotSendWhenGuardDeadlineHasExpired()
     {
@@ -877,6 +888,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>接続後の再判定中に試合の監視期限を超えたら送信しないこと。</summary>
     [Theory]
     [InlineData(GameControllerContinueAction.EndGame)]
     [InlineData(GameControllerContinueAction.ForceStart)]
@@ -930,6 +942,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.True(control.ValidatedAfterInitialOutput);
     }
 
+    /// <summary>接続後の処理中に試合状態の観測が古くなったら送信しないこと。</summary>
     [Theory]
     [InlineData(GameControllerContinueAction.EndGame)]
     [InlineData(GameControllerContinueAction.ForceStart)]
@@ -982,6 +995,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>旧クライアントでも再判定を必要としない通常の操作は送れること。</summary>
     [Fact]
     public async Task LegacyControlClientStillSendsUnguardedActionsNormally()
     {
@@ -992,6 +1006,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.NormalStart], control.Actions);
     }
 
+    /// <summary>送信前後の確認で観測したボール配置指令を一度だけ通知すること。</summary>
     [Theory]
     [InlineData("pre-send")]
     [InlineData("websocket-guard")]
@@ -1032,6 +1047,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>勝者の得点または点差が基準に届かない場合、得点差で試合を終了しないこと。</summary>
     [Theory]
     [InlineData(9u, 0u)]
     [InlineData(10u, 9u)]
@@ -1048,6 +1064,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>得点の欠落、不一致、期限切れがあれば得点差による終了指令を送らないこと。</summary>
     [Theory]
     [InlineData("missing")]
     [InlineData("mismatch")]
@@ -1073,6 +1090,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>初回の候補にない終了操作が後から現れても、その判定では終了しないこと。</summary>
     [Fact]
     public async Task ContinueMatchDoesNotEndWhenInitialEndGameCandidateIsAbsentButLaterAppears()
     {
@@ -1093,6 +1111,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>UDP にチーム情報や得点がない場合に 0 点とみなさないこと。</summary>
     [Theory]
     [InlineData(10u, 0u, false, true, true, true)]
     [InlineData(10u, 0u, true, false, true, true)]
@@ -1121,6 +1140,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>得点差による終了指令を送る直前に、両チームの得点を再確認すること。</summary>
     [Theory]
     [InlineData(null, 8u)]
     [InlineData(9u, 8u)]
@@ -1139,6 +1159,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>手動で実行でき、妨げとなる条件がない終了候補だけを使うこと。</summary>
     [Theory]
     [InlineData("END_GAME", "BLOCKED", false)]
     [InlineData("END_GAME", "READY_AUTO", false)]
@@ -1161,6 +1182,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>試合状態がキックオフのままでも、実行可能な手動の終了候補を使えること。</summary>
     [Fact]
     public async Task ContinueMatchUsesReadyManualEndGameActionWhenMatchStateStillShowsKickoff()
     {
@@ -1181,6 +1203,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.EndGame], control.Actions);
     }
 
+    /// <summary>時計満了と得点差の条件が同時に成立したら時計満了を優先すること。</summary>
     [Fact]
     public async Task ContinueMatchPrefersClockExpiryWhenScoreConditionAlsoHolds()
     {
@@ -1225,6 +1248,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.EndGame], control.Actions);
     }
 
+    /// <summary>得点差による終了指令を送っても試合終了を観測しなければ成功にしないこと。</summary>
     [Fact]
     public async Task ContinueMatchDoesNotTreatScoreEndGameSendAsSuccessWithoutPostGame()
     {
@@ -1245,6 +1269,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.EndGame], control.Actions);
     }
 
+    /// <summary>API 読み取り中に UDP の得点が変われば得点差で終了しないこと。</summary>
     [Fact]
     public async Task ContinueMatchRejectsScoreEndGameWhenUdpScoreChangesDuringApiRead()
     {
@@ -1262,6 +1287,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>初回の WebSocket 応答後、終了指令を送る前に得点が変わっていないか再確認すること。</summary>
     [Theory]
     [InlineData(11u, 8u, 10u, 8u, false)]
     [InlineData(10u, 8u, 11u, 8u, false)]
@@ -1292,6 +1318,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal(expectSend ? [GameControllerContinueAction.EndGame] : [], control.Actions);
     }
 
+    /// <summary>送信直前に新しい試合終了を確認したら、重ねて終了指令を送らないこと。</summary>
     [Fact]
     public async Task ContinueMatchReturnsFreshPostGameObservedAtSocketBoundaryWithoutSendingAgain()
     {
@@ -1313,6 +1340,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>接続前に試合終了を受け取った場合、終了理由を推測しないこと。</summary>
     [Fact]
     public async Task ContinueMatchDoesNotInferEndGameCauseFromPostGameBeforeSocketConnect()
     {
@@ -1331,6 +1359,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>送信直前に新しい UDP を取得できなければ得点差による終了指令を送らないこと。</summary>
     [Fact]
     public async Task ContinueMatchDoesNotSendScoreEndGameWhenFreshPreSendUdpIsUnavailable()
     {
@@ -1346,6 +1375,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>同じ UDP パケットの再受信を根拠に得点差による終了指令を送らないこと。</summary>
     [Fact]
     public async Task ContinueMatchDoesNotSendScoreEndGameWithRepeatedPreSendUdpPacket()
     {
@@ -1363,6 +1393,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>API の残り時間が丸めで 0 でも、UDP のマイクロ秒単位の残り時間を使うこと。</summary>
     [Fact]
     public async Task ContinueMatchUsesUdpMicrosecondsWhenApiRoundsLiveClockToZero()
     {
@@ -1398,6 +1429,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.EndGame], control.Actions);
     }
 
+    /// <summary>API と UDP の残り時間がともに 0 なら時計満了とすること。</summary>
     [Fact]
     public async Task ContinueMatchKeepsRoundedZeroAsClockExpiryWhenUdpClockIsZero()
     {
@@ -1433,6 +1465,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.EndGame], control.Actions);
     }
 
+    /// <summary>UDP の得点がなくても、時計の満了を実測できたら終了理由を時計満了とすること。</summary>
     [Fact]
     public async Task ContinueMatchKeepsMeasuredClockExpiryWhenUdpScoresAreMissing()
     {
@@ -1469,6 +1502,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.EndGame], control.Actions);
     }
 
+    /// <summary>UDP の時計が欠けているときは API の丸めた 0 だけで満了としないこと。</summary>
     [Fact]
     public async Task ContinueMatchDoesNotTreatApiRoundedZeroAsExpiryWhenUdpClockIsMissing()
     {
@@ -1486,6 +1520,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>API の時計が丸めで 0 になり得点も食い違う場合、得点差で終了しないこと。</summary>
     [Fact]
     public async Task ContinueMatchRejectsRoundedZeroScoreEndGameWhenApiScoresDisagree()
     {
@@ -1726,6 +1761,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.ResumeFromHalt], control.Actions);
     }
 
+    /// <summary>時計が残っていても、停止中の次の指令が実行可能な強制開始なら送信すること。</summary>
     [Fact]
     public async Task ContinueMatchIssuesReadyManualForceStartForStoppedNextCommandEvenWhileClockHasTimeLeft()
     {
@@ -1760,6 +1796,7 @@ public sealed class RefereeDriverFixtureTests
             item.Reason == "fresh_referee_force_start_received" && item.Udp.Command == Referee.Types.Command.ForceStart);
     }
 
+    /// <summary>実行可能な手動候補が強制開始だけなら通常どおり強制開始すること。</summary>
     [Fact]
     public async Task ContinueMatchKeepsNormalForceStartWhenItIsTheOnlyReadyManualOffer()
     {
@@ -1794,6 +1831,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.ForceStart], control.Actions);
     }
 
+    /// <summary>強制開始の送信例外を記録し、審判が受信したとはみなさないこと。</summary>
     [Fact]
     public async Task ContinueMatchRecordsForceStartLocalSendExceptionWithoutTreatingItAsGcReceipt()
     {
@@ -1823,6 +1861,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.DoesNotContain(diagnostics, item => item.EventName == "force_start_observed");
     }
 
+    /// <summary>強制開始を送信できても新たな指令を受信しなければ反映未確認と記録すること。</summary>
     [Fact]
     public async Task ContinueMatchRecordsNoFreshForceStartWhenOnlyLocalSendReturns()
     {
@@ -1879,6 +1918,7 @@ public sealed class RefereeDriverFixtureTests
             "force_start_send_returned" or "force_start_send_exception");
     }
 
+    /// <summary>再確認で次の段階への移行から強制開始に変わった場合、強制開始を記録すること。</summary>
     [Fact]
     public async Task ContinueMatchRecordsForceStartWhenRecheckChangesNextStageToForceStart()
     {
@@ -1907,6 +1947,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Contains(diagnostics, item => item.EventName == "force_start_observed");
     }
 
+    /// <summary>UDP が強制開始、API がキックオフを示す場合、強制開始を拒否すること。</summary>
     [Fact]
     public async Task ContinueMatchRejectsForceStartWhenUdpForceStartDisagreesWithApiKickoff()
     {
@@ -1934,6 +1975,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.DoesNotContain(diagnostics, item => item.EventName == "force_start_send_started");
     }
 
+    /// <summary>再確認で UDP と API の次の指令が一致しなければ強制開始を拒否すること。</summary>
     [Fact]
     public async Task ContinueMatchRejectsRecheckedForceStartWhenUdpAndApiNextCommandsDisagree()
     {
@@ -1961,6 +2003,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>強制開始の後に終了指令を送り、試合終了を確認できること。</summary>
     [Fact]
     public async Task ContinueMatchForceStartProgressesThroughEndGameToPostGame()
     {
@@ -2020,6 +2063,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.ForceStart, GameControllerContinueAction.EndGame], control.Actions);
     }
 
+    /// <summary>強制開始に対して想定外の審判指令が返った場合に失敗とすること。</summary>
     [Fact]
     public async Task ContinueMatchFailsWhenForceStartProducesAnUnexpectedRefereeEffect()
     {
@@ -2049,6 +2093,7 @@ public sealed class RefereeDriverFixtureTests
             item.Reason == "newer_referee_state_was_not_force_start" && item.Udp.CommandCounter == 52);
     }
 
+    /// <summary>手動操作後に古い状態へ戻った強制開始の結果を拒否すること。</summary>
     [Fact]
     public async Task ContinueMatchRejectsRegressingForceStartEffectAfterManualAction()
     {
@@ -2074,6 +2119,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.ForceStart], control.Actions);
     }
 
+    /// <summary>別の試合段階で観測した強制開始を今回の操作結果にしないこと。</summary>
     [Fact]
     public async Task ContinueMatchRejectsForceStartEffectForDifferentStage()
     {

@@ -534,6 +534,7 @@ public sealed class WindowsDevelopmentMatchTests
         finally { output.Delete(recursive: true); }
     }
 
+    /// <summary>審判 API の読み取り後に UDP の状態を取り直すこと。</summary>
     [Fact]
     public async Task ComposeObservationReadsUdpAgainAfterControllerApi()
     {
@@ -567,6 +568,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.True(observation.RequiresFreshPacketTimestamp);
     }
 
+    /// <summary>同一または遅延した UDP パケットでは観測番号を進めないこと。</summary>
     [Theory]
     [InlineData(100ul)]
     [InlineData(99ul)]
@@ -588,6 +590,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(["udp:100", "api", $"udp:{secondTimestamp}"], calls);
     }
 
+    /// <summary>受信時刻が前回より新しくても、期限を過ぎた UDP の観測を拒否すること。</summary>
     [Fact]
     public async Task ComposeObservationRejectsIncreasingButExpiredUdpReceiveEvidence()
     {
@@ -615,6 +618,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(["udp:100", "udp:101"], calls);
     }
 
+    /// <summary>試合状態と続行候補の解析時刻をフレーム別に保持すること。</summary>
     [Fact]
     public async Task LifecycleReadRetainsSeparateFrameTimestampsForMatchAndContinuation()
     {
@@ -639,6 +643,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.True(state.ContinuationParsedAtTimestamp < state.MatchStateParsedAtTimestamp);
     }
 
+    /// <summary>UDP 受信後の API 読み取りが時間切れなら、待機前の候補を使わないこと。</summary>
     [Fact]
     public async Task ComposeObservationDiscardsPreWaitApiCandidateWhenPostUdpApiReadTimesOut()
     {
@@ -668,6 +673,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(["udp:100", "api", "udp:101", "api"], calls);
     }
 
+    /// <summary>得点が欠けていても時計満了が確認でき、終了操作を選べる場合は送信すること。</summary>
     [Fact]
     public async Task ComposeObservationSendsClockExpiryWhenScoresAreMissingButEndGameIsReady()
     {
@@ -701,6 +707,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(8, calls.Count(call => call == "api"));
     }
 
+    /// <summary>時計満了で送信した後は、新たに届いた一致する試合終了だけを確定すること。</summary>
     [Theory]
     [InlineData(null, null, "POST_GAME", 107, "ibis-yellow", true)]
     [InlineData(10u, 10u, "POST_GAME", 107, "ibis-yellow", true)]
@@ -751,6 +758,7 @@ public sealed class WindowsDevelopmentMatchTests
             Assert.Equal(timestamp + 1, result.LastSnapshot.PacketTimestamp);
     }
 
+    /// <summary>終了指令の送信前に試合終了を受理するには得点が必要なこと。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -781,6 +789,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.False(control.ValidatedAfterInitialOutput);
     }
 
+    /// <summary>送信直前の再判定で得点のない試合終了を受理しないこと。</summary>
     [Fact]
     public async Task ComposeObservationDoesNotAcceptScorelessPostGameAtPreSendBoundary()
     {
@@ -810,6 +819,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.True(control.ValidatedAfterInitialOutput);
     }
 
+    /// <summary>UDP に残り時間がある場合、API の丸めた 0 を時計満了としないこと。</summary>
     [Fact]
     public async Task ComposeObservationDoesNotTreatRoundedZeroAsClockExpiryWhenUdpHasTimeLeft()
     {
@@ -841,6 +851,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.True(control.ValidatedAfterInitialOutput);
     }
 
+    /// <summary>時計満了時の得点欠落の例外を、得点の不一致に適用しないこと。</summary>
     [Fact]
     public async Task ComposeObservationDoesNotUseClockExceptionToBypassPresentScoreMismatch()
     {
@@ -1283,6 +1294,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(scenario is "send_budget_consumed_by_log" or "preparation_ready_at_15_seconds" ? 0 : 1, sendAttempts);
     }
 
+    /// <summary>接続を閉じる時点で期限を過ぎても、キックオフの判定には API の解析時刻を使うこと。</summary>
     [Theory]
     [InlineData(false, -1, false)]
     [InlineData(false, 0, false)]
@@ -1950,6 +1962,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Contains(FixedMatchDocker.StandardMatchImages, image => image.Service == "autoref-tigers");
     }
 
+    /// <summary>試験が管理するネットワーク名前空間の審判パケットから得点の有無を読み取ること。</summary>
     [Fact]
     public async Task RefereeObserverParsesTheOwnedNamespaceUdpPacket()
     {
@@ -2117,6 +2130,7 @@ public sealed class WindowsDevelopmentMatchTests
         }
     }
 
+    /// <summary>キックオフ時に試合と整合する UDP パケットと未確認のパケットを区別すること。</summary>
     [Theory]
     [InlineData("correlated")]
     [InlineData("foreign_pair")]

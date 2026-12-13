@@ -7,6 +7,7 @@ namespace Tracker.Tests;
 
 public sealed class RefereeReceiveDiagnosticsTests
 {
+    /// <summary>チーム情報の欠落と、チーム情報内の得点の欠落を区別して保持すること。</summary>
     [Fact]
     public async Task RefereeReceiveServicePreservesMissingTeamAndScorePresence()
     {
@@ -46,6 +47,7 @@ public sealed class RefereeReceiveDiagnosticsTests
         }
     }
 
+    /// <summary>受信した審判の残り時間をマイクロ秒単位のまま保持すること。</summary>
     [Fact]
     public async Task RefereeReceiveServicePreservesMeasuredStageTimeLeftMicroseconds()
     {

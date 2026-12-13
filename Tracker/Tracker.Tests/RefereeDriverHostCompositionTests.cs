@@ -21,6 +21,7 @@ namespace Tracker.Tests;
 /// <summary>標準構成の起動・観測・停止を、通信境界だけを置換した実HTTPで確認する。</summary>
 public sealed class RefereeDriverHostCompositionTests
 {
+    /// <summary>明示設定したホストが一つの審判受信経路を使い、API と照合した状態を HTTP で返すこと。</summary>
     [Theory]
     [InlineData(null)]
     [InlineData("192.0.2.8")]

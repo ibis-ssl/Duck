@@ -14,6 +14,7 @@ namespace Tracker.Tests;
 
 public sealed class RefereeApiMatcherTests
 {
+    /// <summary>試合終了時に UDP と API の段階を照合し、既知の得点が異なれば拒否すること。</summary>
     [Theory]
     [InlineData("POST_GAME", null, null, true)]
     [InlineData("POST_GAME", 0u, 0u, true)]
@@ -39,6 +40,7 @@ public sealed class RefereeApiMatcherTests
         Assert.Equal(matched ? "Matched" : "PostGameMismatch", result.Reason);
     }
 
+    /// <summary>Linux で新しく届いた一致する試合終了だけを確定すること。</summary>
     [Theory]
     [InlineData(false, false, "POST_GAME", 4u, true)]
     [InlineData(false, true, "POST_GAME", 4u, false)]
@@ -87,6 +89,7 @@ public sealed class RefereeApiMatcherTests
             : RefereeMatchTerminationCause.MaximumDuration, result.Cause);
     }
 
+    /// <summary>Linux で UDP、試合状態、続行候補の一つでも期限切れなら送信しないこと。</summary>
     [Theory]
     [InlineData("udp")]
     [InlineData("matchState")]
@@ -270,6 +273,7 @@ public sealed class RefereeApiMatcherTests
         Assert.Equal(0, fixture.Api.SendCalls);
     }
 
+    /// <summary>照合した試合状態と同じ API 読み取りから続行候補を受け取ること。</summary>
     [Fact]
     public async Task MatchedLifecycleObservationCarriesContinueActionsFromTheSameApiRead()
     {
@@ -295,6 +299,7 @@ public sealed class RefereeApiMatcherTests
         Assert.Equal("END_GAME", Assert.Single(observation.ApiContinuation!.ContinueActions).Type);
     }
 
+    /// <summary>Linux で試合状態と続行候補の受信フレームごとに解析時刻を保持すること。</summary>
     [Fact]
     public async Task LinuxMatcherCarriesSeparateMatchAndContinuationFrameTimestamps()
     {

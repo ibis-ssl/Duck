@@ -162,6 +162,7 @@ public sealed class RefereeDriverNetworkAdapterTests
             Encoding.UTF8.GetString(socket.SentBytes));
     }
 
+    /// <summary>初回応答を受信してから再判定し、許可された場合だけ制御メッセージを送ること。</summary>
     [Theory]
     [InlineData(GameControllerContinueAction.EndGame, true)]
     [InlineData(GameControllerContinueAction.EndGame, false)]

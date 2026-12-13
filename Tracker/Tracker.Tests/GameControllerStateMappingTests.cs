@@ -102,6 +102,7 @@ public sealed class GameControllerStateMappingTests
             });
     }
 
+    /// <summary>同じ接続で、キックオフ状態と試合終了の候補を両方取得できること。</summary>
     [Fact]
     public async Task ReadsEndGameOfferAlongsideKICKOFFMatchStateFromOneControllerSession()
     {
@@ -195,6 +196,7 @@ public sealed class GameControllerStateMappingTests
         Assert.Equal(1, socket.DisposeCalls);
     }
 
+    /// <summary>両チームの得点が null なら、0 点とせず未取得のまま扱うこと。</summary>
     [Fact]
     public async Task NullGoalsArePreservedAsMissingScores()
     {
@@ -209,6 +211,7 @@ public sealed class GameControllerStateMappingTests
         Assert.Null(observed.YellowScore);
     }
 
+    /// <summary>得点は 0 以上の符号付き 32 ビット整数か欠落だけを受け付けること。</summary>
     [Theory]
     [InlineData("2147483647", 2147483647u, true)]
     [InlineData("2147483648", 0u, false)]

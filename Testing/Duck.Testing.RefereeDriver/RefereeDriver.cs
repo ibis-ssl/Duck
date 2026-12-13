@@ -2,6 +2,26 @@ using Duck.Testing.Diagnostics;
 
 namespace Duck.Testing.RefereeDriver;
 
+/// <summary>審判の指令と試合状況を、受信した一つのパケットから取り出した値です。</summary>
+/// <param name="Command">現在の指令。</param>
+/// <param name="CommandCounter">指令が更新されるたびに進む番号。</param>
+/// <param name="YellowTeamName">黄チームの名前。</param>
+/// <param name="Stage">試合の進行段階。</param>
+/// <param name="PacketTimestamp">パケットの送信時刻（マイクロ秒）。</param>
+/// <param name="BlueScore">青の得点。0 点と未取得は HasBlueScore で区別します。</param>
+/// <param name="YellowScore">黄の得点。0 点と未取得は HasYellowScore で区別します。</param>
+/// <param name="NextCommand">審判が予告した次の指令。</param>
+/// <param name="DesignatedPositionX">ボール配置先の X 座標（ミリメートル）。</param>
+/// <param name="DesignatedPositionY">ボール配置先の Y 座標（ミリメートル）。</param>
+/// <param name="BlueTeamOnPositiveHalf">青が X 座標の正側を守る場合は true。</param>
+/// <param name="StageTimeLeftMicroseconds">現在の段階の残り時間（マイクロ秒）。</param>
+/// <param name="CommandTimestamp">現在の指令の発行時刻（マイクロ秒）。</param>
+/// <param name="BlueTeamName">青チームの名前。</param>
+/// <param name="SourceIdentifier">審判情報の送信元を識別する値。</param>
+/// <param name="HasBlueTeamInfo">青のチーム情報が含まれていた場合は true。</param>
+/// <param name="HasYellowTeamInfo">黄のチーム情報が含まれていた場合は true。</param>
+/// <param name="HasBlueScore">青の得点が明示されていた場合は true。</param>
+/// <param name="HasYellowScore">黄の得点が明示されていた場合は true。</param>
 public sealed record RefereeCommandSnapshot(
     Referee.Types.Command Command,
     uint CommandCounter,
@@ -159,19 +179,29 @@ public enum RefereeMatchTerminationKind
     MaximumTimeReached,
 }
 
+/// <summary>試合の監視を終えた理由を表します。</summary>
 public enum RefereeMatchTerminationCause
 {
+    /// <summary>試合終了を確認しましたが、終了理由を特定できません。</summary>
     Unknown,
+    /// <summary>一方が 10 点以上かつ 2 点差以上となり、終了指令の送信後に試合終了を確認しました。</summary>
     ScoreDifference,
+    /// <summary>試合時計の満了による終了指令の送信後に試合終了を確認しました。</summary>
     ClockExpiry,
+    /// <summary>試合終了の確認前に、試験の待ち時間が上限に達しました。</summary>
     MaximumDuration,
 }
 
+/// <summary>試合終了を確認できたかどうかと、監視を終えた理由を返します。</summary>
+/// <param name="Kind">試合終了の確認と時間上限への到達を区別する結果。</param>
+/// <param name="LastSnapshot">判定時の最後の審判情報。</param>
+/// <param name="Cause">監視を終えた理由。理由を指定しない場合は null。</param>
 public sealed record RefereeMatchTerminationResult(
     RefereeMatchTerminationKind Kind,
     RefereeCommandSnapshot LastSnapshot,
     RefereeMatchTerminationCause? Cause = null)
 {
+    /// <summary>審判の試合終了状態を確認した場合に限り true を返します。</summary>
     public bool IsSuccess => Kind == RefereeMatchTerminationKind.PostGame;
 }
 
@@ -195,6 +225,11 @@ public interface IGameControllerControlClient
         GameControllerContinueAction action,
         CancellationToken cancellationToken);
 
+    /// <summary>送信直前の再判定に通った場合にだけ操作を送ります。既定実装は送信しません。</summary>
+    /// <param name="action">試合を進めるために審判へ要求する操作。</param>
+    /// <param name="validateAfterInitialOutput">接続先の初回応答を受信した後に、送信してよいかを再判定する処理。</param>
+    /// <param name="cancellationToken">処理の取り消しを通知するトークン。</param>
+    /// <returns>送信を完了した場合は true。審判が操作を適用したことまでは示しません。既定実装は false を返します。</returns>
     Task<bool> SendContinueActionAsync(
         GameControllerContinueAction action,
         Func<CancellationToken, Task<bool>> validateAfterInitialOutput,
