@@ -1,0 +1,7 @@
+Prepare the source.tar.gz file in an empty directory. From that directory:
+tar -xzf source.tar.gz
+sha256sum -c SHA256SUMS
+docker buildx build --platform linux/amd64 -f dist/Dockerfile --output type=oci,dest=./image.tar .
+This uses the separate packaging recipe, not the publish-only Dockerfile in src.
+To repack after local edits, regenerate SHA256SUMS and pack src, dist and SHA256SUMS only.
+The version label identifies the unmodified Duck source. Update it for derivatives.
