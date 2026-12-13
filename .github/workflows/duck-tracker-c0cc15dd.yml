@@ -1,0 +1,86 @@
+name: Publish Duck tracker snapshot c0cc15dd
+on:
+  push:
+    branches: [publish/duck-tracker-c0cc15dd-once]
+permissions: {}
+jobs:
+  snapshot:
+    if: >-
+      github.repository == 'ibis-ssl/Duck' &&
+      github.repository_id == '1234440134' &&
+      github.actor_id == '36392290' &&
+      github.event.created == true &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    env:
+      SOURCE_SHA: c0cc15dd6070a7b4a67e3c3d9c255472da9a7bc7
+      IMAGE: ghcr.io/ibis-ssl/duck-tracker
+    steps:
+      - name: Fetch the single reviewed packaging commit and its source parent
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q
+          git fetch -q --no-tags --depth=2 https://github.com/ibis-ssl/Duck.git "$GITHUB_SHA"
+          test "$(git show -s --format=%P "$GITHUB_SHA")" = "$SOURCE_SHA"
+          git archive "$GITHUB_SHA" packaging-c0cc15dd | tar -xf -
+          test "$(git rev-parse "$SOURCE_SHA:SslProto/src/external/ssl-game-controller")" = 9b0765fe7a07a55124f6ee957d4559348462d227
+          test "$(git rev-parse "$SOURCE_SHA:SslProto/src/external/ssl-simulation-protocol")" = 1e719a8d410cc84847ec69104da44fed13738291
+
+      - name: Check the organization package namespace without overwriting another package
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/ibis-ssl/Duck/git/ref/heads/main --jq .object.sha)" = "$SOURCE_SHA"
+          bash packaging-c0cc15dd/check-name.sh
+
+      - name: Assemble pinned sources without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash packaging-c0cc15dd/assemble.sh
+          cd context
+          docker buildx build --load --platform linux/amd64 -f dist/Dockerfile -t "$IMAGE:sha-$SOURCE_SHA" .
+          tag="$IMAGE:sha-$SOURCE_SHA"
+          test "$(docker inspect "$tag" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$SOURCE_SHA"
+          test "$(docker inspect "$tag" --format '{{index .Config.Labels "org.opencontainers.image.source"}}')" = https://github.com/ibis-ssl/Duck
+          docker run --rm --network none --read-only --entrypoint sh "$tag" -ec '
+            test -s /app/Tracker.RuntimeHost.dll
+            test -s /app/SslProto.dll
+            for name in Duck.LICENSE ssl-game-controller.LICENSE ssl-simulation-protocol.LICENSE Fizzy.McapSharp.LICENSE Google.Protobuf.LICENSE Microsoft.Runtime.LICENSE Microsoft.Runtime.NOTICES.txt THIRD-PARTY-NOTICES.md MCAP-LICENSE.txt SOURCE; do
+              test -s "/app/licenses/$name"
+            done
+            test -s /usr/share/dotnet/LICENSE.txt
+            test -s /usr/share/dotnet/ThirdPartyNotices.txt
+            test "$(stat -c %a /usr/share/duck/source.tar.gz)" = 444
+            cat /usr/share/duck/source.tar.gz
+          ' | cmp - source.tar.gz
+          sha256sum source.tar.gz | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish only this source revision
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOCKER_CONFIG: ${{ runner.temp }}/tracker-publish-c0cc15dd
+        run: |
+          set -euo pipefail
+          bash packaging-c0cc15dd/check-name.sh
+          test "$(gh api repos/ibis-ssl/Duck/git/ref/heads/main --jq .object.sha)" = "$SOURCE_SHA"
+          mkdir -m 700 "$DOCKER_CONFIG"
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:sha-$SOURCE_SHA"
+          digest=$(docker buildx imagetools inspect "$IMAGE:sha-$SOURCE_SHA" | awk '$1=="Digest:"{print $2}')
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf '%s@%s\n' "$IMAGE" "$digest" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$(gh api repos/ibis-ssl/Duck/git/ref/heads/main --jq .object.sha)" = "$SOURCE_SHA" ]]; then
+            docker tag "$IMAGE:sha-$SOURCE_SHA" "$IMAGE:main"
+            docker push "$IMAGE:main"
+            test "$(docker buildx imagetools inspect "$IMAGE:main" | awk '$1=="Digest:"{print $2}')" = "$digest"
+          fi
