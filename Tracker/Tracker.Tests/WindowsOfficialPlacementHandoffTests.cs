@@ -9,9 +9,12 @@ namespace Tracker.Tests;
 public sealed class WindowsOfficialPlacementHandoffTests
 {
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task FailedPlacementAllowsFreshOpposingCommandForTheSameOutAndTarget(bool firstBlue)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task FailedPlacementAllowsOneFreshOpposingCommandForTheSameOutAndTarget(
+        bool firstBlue, bool preservingEventFollowsFailure)
     {
         // 2026-12-13: Blue #8, then Yellow #10 after PLACEMENT_FAILED. The
         // original out and target survive, while the official restart team changes.
@@ -32,17 +35,28 @@ public sealed class WindowsOfficialPlacementHandoffTests
         second.Command = secondCommand;
         second.CommandCounter = 10;
         second.CommandTimestamp = second.PacketTimestamp = 1000;
-        second.NextCommand = firstBlue ? Referee.Types.Command.DirectFreeBlue : Referee.Types.Command.DirectFreeYellow;
+        second.NextCommand = firstBlue ? Referee.Types.Command.DirectFreeYellow : Referee.Types.Command.DirectFreeBlue;
         second.GameEvents.Add(new GameEvent
         {
-            Id = "failed-blue", Type = GameEvent.Types.Type.PlacementFailed,
+            Id = "failed-blue", CreatedTimestamp = 900, Type = GameEvent.Types.Type.PlacementFailed,
             Origin = { "Engine" }, PlacementFailed = new() { ByTeam = firstBlue ? Team.Blue : Team.Yellow },
         });
+        if (preservingEventFollowsFailure)
+            second.GameEvents.Add(new GameEvent
+            {
+                Id = "speed-1", CreatedTimestamp = 950, Type = GameEvent.Types.Type.BotTooFastInStop,
+                BotTooFastInStop = new() { ByTeam = firstBlue ? Team.Blue : Team.Yellow },
+            });
+        var third = second.Clone();
+        third.CommandCounter = 12;
+        third.PacketTimestamp = 1200;
+        third.CommandTimestamp = 1100;
 
         using var source = new UdpRefereeCommandSource(
-            new Packets(first.ToByteArray(), second.ToByteArray()), observeOfficialPlacement: true);
+            new Packets(first.ToByteArray(), second.ToByteArray(), third.ToByteArray()), observeOfficialPlacement: true);
         var blueUdp = await source.WaitForChangeAsync(null, CancellationToken.None);
         var secondUdp = await source.WaitForChangeAsync(blueUdp.CommandCounter, CancellationToken.None);
+        var thirdUdp = await source.WaitForChangeAsync(secondUdp.CommandCounter, CancellationToken.None);
         var active = Observation(1, blueUdp, firstTeam);
         var ownershipChecks = 0;
         var freshReads = 0;
@@ -84,7 +98,9 @@ public sealed class WindowsOfficialPlacementHandoffTests
             RequestSequence = 3,
             Udp = blueUdp with { Command = Referee.Types.Command.Stop, CommandCounter = 9, PacketTimestamp = 900 },
         }, CancellationToken.None);
-        active = Observation(4, secondUdp, secondTeam, firstTeam);
+        active = Observation(4, secondUdp, secondTeam, secondTeam);
+        await ObserveTwice();
+        active = Observation(6, thirdUdp, secondTeam, secondTeam);
         await ObserveTwice();
 
         Assert.True(ownershipChecks == 2, string.Join("; ", verifyInputs));

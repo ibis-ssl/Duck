@@ -18,7 +18,10 @@ public sealed record RefereeCommandSnapshot(
     string? SourceIdentifier = null)
 {
     internal string? OfficialPlacementEventId { get; init; }
+    internal OfficialPlacementHandoffEvidence? OfficialPlacementHandoff { get; init; }
 }
+
+internal sealed record OfficialPlacementHandoffEvidence(string FailureEventId, Team FailedBy, ulong FailureTimestamp);
 
 /// <summary>Send-time state needed to correlate one ball-only simulator placement with the SSL recording.</summary>
 public sealed record SimulatorPlacementDispatchEvidence(

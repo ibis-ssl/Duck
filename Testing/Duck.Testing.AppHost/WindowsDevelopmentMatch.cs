@@ -1518,12 +1518,12 @@ internal sealed class WindowsOfficialOutPlacement(
     ILogger logger,
     WindowsMatchMcapArchiveEvidence mcapArchiveEvidence)
 {
-    private readonly HashSet<uint> dispatched = [];
+    private readonly Dictionary<string, PlacementEpisode> episodes = new(StringComparer.Ordinal);
 
     internal async Task ObserveAsync(RefereeLifecycleObservation observation, CancellationToken token)
     {
         var udp = observation.Udp;
-        if (udp.OfficialPlacementEventId is not { } eventId || dispatched.Contains(udp.CommandCounter) ||
+        if (udp.OfficialPlacementEventId is not { } eventId ||
             udp.Stage is not (Referee.Types.Stage.NormalFirstHalf or Referee.Types.Stage.NormalSecondHalf) ||
             !OfficialBallPlacement.TryGetPlacementTeam(udp.Command, out var placementTeam) ||
             observation.ApiSnapshot is not { NextCommand: "DIRECT" } api ||
@@ -1531,6 +1531,11 @@ internal sealed class WindowsOfficialOutPlacement(
             string.IsNullOrWhiteSpace(initial.BlueTeamName) || string.IsNullOrWhiteSpace(initial.YellowTeamName) ||
             udp.BlueTeamName != initial.BlueTeamName || udp.YellowTeamName != initial.YellowTeamName ||
             udp.SourceIdentifier != initial.SourceIdentifier)
+            return;
+
+        episodes.TryGetValue(eventId, out var episode);
+        if (episode is null && udp.OfficialPlacementHandoff is not null ||
+            episode is not null && (udp.OfficialPlacementHandoff is null || episode.HandoffConsumed))
             return;
 
         var transferId = await verifyTarget(token);
@@ -1559,6 +1564,7 @@ internal sealed class WindowsOfficialOutPlacement(
             udp.PacketTimestamp is not { } previousTimestamp || freshUdp.PacketTimestamp is not { } timestamp ||
             timestamp <= previousTimestamp ||
             freshUdp.OfficialPlacementEventId != eventId ||
+            freshUdp.OfficialPlacementHandoff != udp.OfficialPlacementHandoff ||
             freshUdp.CommandCounter != udp.CommandCounter || freshUdp.Command != udp.Command ||
             freshUdp.Stage != udp.Stage || freshUdp.SourceIdentifier != udp.SourceIdentifier ||
             freshUdp.BlueTeamName != udp.BlueTeamName || freshUdp.YellowTeamName != udp.YellowTeamName ||
@@ -1571,9 +1577,28 @@ internal sealed class WindowsOfficialOutPlacement(
                 out var x, out var y, out _, out _))
             return;
 
-        token.ThrowIfCancellationRequested();
-        if (refresh.IsCancellationRequested || !dispatched.Add(udp.CommandCounter))
+        if (episode is not null &&
+            (!IsEligibleHandoff(episode, udp, placementTeam!, x, y) ||
+             !IsEligibleHandoff(episode, freshUdp, placementTeam!, x, y)))
             return;
+
+        token.ThrowIfCancellationRequested();
+        if (refresh.IsCancellationRequested)
+            return;
+
+        if (episode is null)
+        {
+            episode = new PlacementEpisode(
+                udp.CommandCounter, udp.PacketTimestamp!.Value, udp.CommandTimestamp,
+                udp.SourceIdentifier!, udp.BlueTeamName!, udp.YellowTeamName!, placementTeam!,
+                udp.BlueScore, udp.YellowScore, x, y);
+            if (!episodes.TryAdd(eventId, episode))
+                return;
+        }
+        else
+        {
+            episode.HandoffConsumed = true;
+        }
 
         SimulatorControlSendEvidence? sendEvidence = null;
         var result = "local_send_not_confirmed";
@@ -1602,6 +1627,51 @@ internal sealed class WindowsOfficialOutPlacement(
                 sendEvidence?.SentBytes, sendEvidence?.DockerExitCode,
                 !string.IsNullOrWhiteSpace(sendEvidence?.DockerStandardError), result, evidenceSource));
         }
+    }
+
+    private static bool IsEligibleHandoff(
+        PlacementEpisode episode, RefereeCommandSnapshot udp, string placementTeam, float x, float y)
+    {
+        var handoff = udp.OfficialPlacementHandoff;
+        if (handoff is null || string.IsNullOrWhiteSpace(handoff.FailureEventId) ||
+            string.IsNullOrWhiteSpace(episode.SourceIdentifier) ||
+            handoff.FailedBy.ToString().ToUpperInvariant() != episode.PlacementTeam ||
+            placementTeam != OppositeTeam(episode.PlacementTeam) ||
+            udp.CommandCounter <= episode.InitialCommandCounter ||
+            udp.PacketTimestamp is not { } packetTimestamp || packetTimestamp <= episode.InitialPacketTimestamp ||
+            episode.InitialCommandTimestamp is not { } initialCommandTimestamp ||
+            udp.CommandTimestamp is not { } commandTimestamp || commandTimestamp <= initialCommandTimestamp ||
+            udp.SourceIdentifier != episode.SourceIdentifier ||
+            udp.BlueTeamName != episode.BlueTeamName || udp.YellowTeamName != episode.YellowTeamName ||
+            udp.BlueScore != episode.BlueScore || udp.YellowScore != episode.YellowScore ||
+            udp.DesignatedPositionX is not { } targetX || udp.DesignatedPositionY is not { } targetY ||
+            Math.Abs(x - episode.PlacementX) > 0.001f || Math.Abs(y - episode.PlacementY) > 0.001f ||
+            Math.Abs(targetX / 1000f - episode.PlacementX) > 0.001f ||
+            Math.Abs(targetY / 1000f - episode.PlacementY) > 0.001f)
+            return false;
+
+        return handoff.FailureTimestamp > initialCommandTimestamp;
+    }
+
+    private static string OppositeTeam(string team) => team == "BLUE" ? "YELLOW" : "BLUE";
+
+    private sealed class PlacementEpisode(
+        uint initialCommandCounter, ulong initialPacketTimestamp, ulong? initialCommandTimestamp,
+        string sourceIdentifier, string blueTeamName, string yellowTeamName, string placementTeam,
+        uint blueScore, uint yellowScore, float placementX, float placementY)
+    {
+        internal uint InitialCommandCounter { get; } = initialCommandCounter;
+        internal ulong InitialPacketTimestamp { get; } = initialPacketTimestamp;
+        internal ulong? InitialCommandTimestamp { get; } = initialCommandTimestamp;
+        internal string SourceIdentifier { get; } = sourceIdentifier;
+        internal string BlueTeamName { get; } = blueTeamName;
+        internal string YellowTeamName { get; } = yellowTeamName;
+        internal string PlacementTeam { get; } = placementTeam;
+        internal uint BlueScore { get; } = blueScore;
+        internal uint YellowScore { get; } = yellowScore;
+        internal float PlacementX { get; } = placementX;
+        internal float PlacementY { get; } = placementY;
+        internal bool HandoffConsumed { get; set; }
     }
 }
 
