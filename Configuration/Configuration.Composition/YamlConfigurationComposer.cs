@@ -316,8 +316,14 @@ public sealed class YamlConfigurationComposer : IConfigurationComposer
                         file,
                         includePath);
                 }
-                if (newMap.Values.Count == 0)
+                // Only an empty mapping is itself a leaf in the final trace.
+                if (merged.Count == 0)
+                {
                     RecordCandidate(fullPath, incoming, localPath, origins, file, includePath);
+                    return incoming;
+                }
+                if (oldMap.Values.Count == 0)
+                    _candidateHistory.Remove(fullPath);
                 return new ConfigValue.Mapping(new ReadOnlyDictionary<string, ConfigValue>(merged));
             }
 

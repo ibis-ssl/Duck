@@ -4,6 +4,51 @@ namespace Configuration.Composition.Tests;
 
 public sealed class YamlConfigurationComposerTests
 {
+    [Theory]
+    [InlineData("{ port: 80 }", "{}", "base.yaml")]
+    [InlineData("{}", "{ port: 80 }", "entry.yaml")]
+    public async Task Tracks_only_final_mapping_leaves_regardless_of_empty_mapping_order(
+        string first, string second, string expectedSource)
+    {
+        using var files = new TemporaryConfigurationFiles();
+        files.Write("base.yaml", NetworkSettings(first));
+        files.Write("entry.yaml", NetworkSettings(second) + "\nincludes: [{ file: base.yaml }]");
+
+        var configuration = Assert.IsType<ResolvedConfiguration>((await Compose(files, "entry.yaml")).Configuration);
+        var network = Assert.IsType<ConfigValue.Mapping>(configuration.Instances["worker"].Settings.Values["network"]);
+        Assert.Equal(80L, Assert.IsType<ConfigValue.Scalar>(network.Values["port"]).Value.Integer);
+        Assert.False(configuration.Values.ContainsKey("/instances/worker/settings/network"));
+        var port = configuration.Values["/instances/worker/settings/network/port"];
+        Assert.Equal(network.Values["port"], port.AdoptedValue);
+        Assert.Equal(expectedSource, Path.GetFileName(port.AdoptedFrom.File));
+        Assert.Equal(port.AdoptedFrom, Assert.Single(port.Candidates).Origin);
+    }
+
+    [Fact]
+    public async Task Preserves_both_origins_when_the_merged_mapping_stays_empty()
+    {
+        using var files = new TemporaryConfigurationFiles();
+        files.Write("base.yaml", NetworkSettings("{}"));
+        files.Write("entry.yaml", NetworkSettings("{}") + "\nincludes: [{ file: base.yaml }]");
+
+        var configuration = Assert.IsType<ResolvedConfiguration>((await Compose(files, "entry.yaml")).Configuration);
+        var network = Assert.IsType<ConfigValue.Mapping>(configuration.Instances["worker"].Settings.Values["network"]);
+        Assert.Empty(network.Values);
+        var trace = configuration.Values["/instances/worker/settings/network"];
+        Assert.Equal(network, trace.AdoptedValue);
+        Assert.Equal(new[] { "base.yaml", "entry.yaml" }, trace.Candidates.Select(c => Path.GetFileName(c.Origin.File)));
+        Assert.Equal(trace.Candidates[1].Origin, trace.AdoptedFrom);
+    }
+
+    private static string NetworkSettings(string mapping) => $"""
+        version: 1
+        instances:
+          - name: worker
+            kind: service
+            settings:
+              network: {mapping}
+        """;
+
     [Fact]
     public async Task Rejects_a_quoted_true_condition_even_after_a_valid_include()
     {
