@@ -1973,7 +1973,10 @@ jobs:
       vars.DUCK_TRACKER_GHCR_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    concurrency: duck-tracker-ghcr-main
+    concurrency:
+      group: duck-tracker-ghcr-main
+      # A slower test for an older push must not evict the latest waiting revision.
+      queue: max
     permissions:
       contents: read
       packages: write
