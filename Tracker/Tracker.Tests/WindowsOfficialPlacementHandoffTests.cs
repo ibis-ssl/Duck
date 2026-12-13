@@ -8,6 +8,10 @@ namespace Tracker.Tests;
 
 public sealed class WindowsOfficialPlacementHandoffTests
 {
+    /// <summary>
+    /// 同じアウトで配置に失敗し、相手チームに担当が替わったとき、同じ目標へのボール配置指令を一度だけ送ることを確認する。
+    /// 初回の再照合が時間切れでも、正式な交代には対応し、古い指令や重複した通知では再送しない。
+    /// </summary>
     [Theory]
     [InlineData(true, false, false)]
     [InlineData(false, false, false)]
