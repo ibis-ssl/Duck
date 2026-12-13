@@ -1,0 +1,10 @@
+version: 1
+parameters:
+  entryPort: { type: int, default: 8001 }
+includes:
+  - file: parts/base.yaml
+instances:
+  - name: worker
+    kind: service
+    settings:
+      port: { parameter: entryPort }
