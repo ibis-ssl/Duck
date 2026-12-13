@@ -68,7 +68,17 @@ public sealed class RuntimeMatchRecordingTests
         else
         {
             var completed = Assert.Single(Directory.GetFiles(directory.Path, "*.mcap"));
-            Assert.True(RecordingMcapReader.ReadForPlayback(completed).HasRecordedResults);
+            var expected = RecordingMcapReader.ReadForPlayback(completed);
+            Assert.True(expected.HasRecordedResults);
+            var bytesBeforeInterruption = System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(completed));
+            var partial = completed + ".partial";
+            File.Move(completed, partial);
+            var interrupted = RecordingMcapWriter.PreserveCompletedPartial(completed);
+            var incomplete = completed + ".incomplete";
+            Assert.Equal(bytesBeforeInterruption, System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(incomplete)));
+            Assert.Equal(expected.RawPackets.Count, interrupted.RawPackets.Count);
+            Assert.Throws<InvalidDataException>(() => RecordingMcapReader.ReadForPlayback(incomplete));
+            Assert.Equal(interrupted.RawPackets.Count, RecordingMcapReader.ValidateIncompleteArchive(incomplete).RawPackets.Count);
             Assert.Empty(Directory.GetFiles(directory.Path, "*.partial"));
         }
     }
@@ -501,7 +511,17 @@ public sealed class RuntimeMatchRecordingTests
         using var directory = new TemporaryDirectory();
         var captureDirectory = Directory.CreateDirectory(Path.Combine(directory.Path, "recording")).FullName;
         var startedAt = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
-        var resolvedOptions = RuntimeTrackerConfigurationResolver.Resolve(new RuntimeTrackerOptions());
+        var defaults = RuntimeTrackerConfigurationResolver.Resolve(new RuntimeTrackerOptions());
+        var resolvedOptions = new TrackerRuntimeResolvedOptions
+        {
+            Enabled = defaults.Enabled,
+            EngineSettings = new TrackerEngineSettings
+            {
+                ProfileName = defaults.EngineSettings.ProfileName,
+                ObservationRegion = new TrackerObservationRegion(-20, 20, -20, 20),
+            },
+            PublisherOptions = defaults.PublisherOptions,
+        };
         using var recording = new RuntimeMatchRecordingSession(NullLogger<RuntimeMatchRecordingSession>.Instance);
 
         var engine = new RecordingEngine();
@@ -553,6 +573,7 @@ public sealed class RuntimeMatchRecordingTests
         Assert.Equal([11u], engine.Packets.Select(packet => packet.Detection.FrameNumber));
 
         var effectiveConfiguration = Assert.Single(recordingSnapshot.EffectiveConfigurations).Configuration;
+        Assert.False(effectiveConfiguration.TryGetProperty("ObservationRegion", out _));
         var areaSelection = effectiveConfiguration.GetProperty("AreaSelection");
         Assert.False(areaSelection.GetProperty("Enabled").GetBoolean());
         Assert.Equal("all-field", areaSelection.GetProperty("Scope").GetString());

@@ -220,6 +220,12 @@ public class CaptureReplayTests : IClassFixture<TrackerContractFixture>
                       "KalmanInitialVelocityVariance": 111,
                       "KalmanProcessNoiseScale": 222,
                       "MeasurementNoiseVarianceScale": 333,
+                      "ObservationRegion": {
+                        "MinXMm": -20,
+                        "MaxXMm": 20,
+                        "MinYMm": -20,
+                        "MaxYMm": 20
+                      },
                       "RobotTracker": {
                         "IdentitySwitchDistanceMm": 145,
                         "OrientationMeasurementNoiseRad": 0.07,
@@ -248,6 +254,7 @@ public class CaptureReplayTests : IClassFixture<TrackerContractFixture>
             Assert.Equal(111d, settings.KalmanInitialVelocityVariance);
             Assert.Equal(222d, settings.KalmanProcessNoiseScale);
             Assert.Equal(333d, settings.MeasurementNoiseVarianceScale);
+            Assert.Null(settings.ObservationRegion);
             Assert.Equal(145d, settings.RobotTracker.IdentitySwitchDistanceMm);
             Assert.Equal(0.07d, settings.RobotTracker.OrientationMeasurementNoiseRad);
             Assert.Equal(0.08d, settings.RobotTracker.OrientationProcessNoise);

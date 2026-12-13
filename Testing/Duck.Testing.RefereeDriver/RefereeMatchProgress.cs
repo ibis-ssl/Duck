@@ -32,31 +32,57 @@ internal sealed class RefereeMatchProgress
         }
     }
 
+    internal void RecordInitialRunning(RefereeLifecycleObservation verifiedRunning)
+    {
+        if (InitialKickoff is not null)
+            return;
+
+        RecordInitialKickoff(verifiedRunning.Udp);
+        if (InitialKickoff is not null)
+            Observe(verifiedRunning, kickoff: null, useUdpClock: true);
+    }
+
     // Windows calls this during its initial kickoff window before enabling auto-continue.
     internal void Observe(RefereeLifecycleObservation observation) => Observe(observation, kickoff: null);
 
-    internal string? ObserveAfterKickoff(RefereeLifecycleObservation observation) =>
-        InitialKickoff is { } kickoff ? Observe(observation, kickoff) : "initial_kickoff_missing";
+    internal string? ObserveAfterKickoff(RefereeLifecycleObservation observation, bool allowNormalMatchRestarts = false,
+        bool useUdpClock = false) =>
+        InitialKickoff is { } kickoff ? Observe(observation, kickoff, allowNormalMatchRestarts, useUdpClock) : "initial_kickoff_missing";
 
-    private string? Observe(RefereeLifecycleObservation observation, RefereeInitialKickoff? kickoff)
+    private string? Observe(RefereeLifecycleObservation observation, RefereeInitialKickoff? kickoff,
+        bool allowNormalMatchRestarts = false, bool useUdpClock = false)
     {
         if (Evidence is not null)
             return null;
 
-        if (observation.Udp.Stage != Referee.Types.Stage.NormalFirstHalf ||
-            observation.ApiPhase != nameof(GameControllerMatchPhase.Running) ||
-            observation.ApiStage != "NORMAL_FIRST_HALF")
+        var firstHalf = observation.Udp.Stage == Referee.Types.Stage.NormalFirstHalf && observation.ApiStage == "NORMAL_FIRST_HALF";
+        var secondHalf = observation.Udp.Stage == Referee.Types.Stage.NormalSecondHalf && observation.ApiStage == "NORMAL_SECOND_HALF";
+        if ((!firstHalf && !(allowNormalMatchRestarts && secondHalf)) ||
+            observation.ApiPhase != nameof(GameControllerMatchPhase.Running))
             return "not_first_half_running";
 
+        var stage = firstHalf ? "NORMAL_FIRST_HALF" : "NORMAL_SECOND_HALF";
         var command = observation.Udp.Command;
+        var refereeCommand = command.ToString();
         var apiCommand = observation.ApiCommand;
         var matchingCommand = (command, apiCommand) is (Referee.Types.Command.NormalStart, nameof(GameControllerCommandKind.NormalStart)) ||
+            allowNormalMatchRestarts && (command, apiCommand) is
+                (Referee.Types.Command.DirectFreeBlue or Referee.Types.Command.DirectFreeYellow, nameof(GameControllerCommandKind.Direct)) ||
             kickoff is not null &&
             (command, apiCommand) is (Referee.Types.Command.ForceStart, nameof(GameControllerCommandKind.ForceStart));
         if (!matchingCommand)
             return "command_not_eligible_or_mismatched";
 
-        if (observation.ApiStageTimeLeft is not { } timeLeft || timeLeft <= TimeSpan.Zero)
+        var remaining = observation.ApiStageTimeLeft;
+        if (useUdpClock)
+        {
+            // The GC API clock is rounded to seconds. The matched referee packet retains microseconds.
+            remaining = observation.Udp.StageTimeLeftMicroseconds is >= long.MinValue / 10 and <= long.MaxValue / 10 and var microseconds
+                ? TimeSpan.FromTicks(microseconds * 10) : null;
+        }
+        if (remaining is not { } timeLeft ||
+            timeLeft <= TimeSpan.Zero && (!useUdpClock || first is null || first.CommandCounter != observation.Udp.CommandCounter ||
+                first.RefereeCommand != refereeCommand || first.Stage != stage))
             return "clock_missing_or_nonpositive";
 
         if (observation.Udp.PacketTimestamp is not { } packetTimestamp ||
@@ -66,13 +92,13 @@ internal sealed class RefereeMatchProgress
         if (kickoff is not null)
         {
             if (observation.Udp.CommandCounter < kickoff.CommandCounter ||
-                command == Referee.Types.Command.ForceStart && observation.Udp.CommandCounter == kickoff.CommandCounter)
+                command != Referee.Types.Command.NormalStart && observation.Udp.CommandCounter == kickoff.CommandCounter)
                 return "command_not_after_kickoff";
             latestPacketTimestamp = packetTimestamp;
         }
 
         var sample = new RefereeRunningSample(observation.Udp.CommandCounter, packetTimestamp,
-            observation.ApiStage, command.ToString(), observation.ApiPhase, timeLeft, apiCommand, observation.RequestSequence);
+            stage, refereeCommand, observation.ApiPhase, timeLeft, apiCommand, observation.RequestSequence);
         if (first is null)
         {
             first = sample;
@@ -83,7 +109,7 @@ internal sealed class RefereeMatchProgress
             first = sample;
             return "command_changed_between_samples";
         }
-        if (sample.CommandCounter != first.CommandCounter || sample.RefereeCommand != first.RefereeCommand)
+        if (sample.CommandCounter != first.CommandCounter || sample.RefereeCommand != first.RefereeCommand || sample.Stage != first.Stage)
             return "command_changed_between_samples";
         if (sample.PacketTimestamp <= first.PacketTimestamp)
             return "packet_missing_or_stale";

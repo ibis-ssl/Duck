@@ -302,20 +302,33 @@ internal sealed class RuntimeMatchRecordingSession(ILogger<RuntimeMatchRecording
         }
     }
 
-    internal void Publish(PendingCompletion? pending)
+    internal RecordingMcapWriter? DetachForIncompletePreservation()
+    {
+        lock (gate)
+        {
+            var current = writer;
+            writer = null;
+            recordingId = null;
+            return current;
+        }
+    }
+
+    internal bool Publish(PendingCompletion? pending)
     {
         if (pending is null)
         {
-            return;
+            return true;
         }
 
         try
         {
             pending.Writer.Complete(pending.StoppedAtUtc);
+            return true;
         }
         catch (Exception exception)
         {
             logger.LogError(exception, "Could not complete RuntimeHost match recording; the partial file will not be published.");
+            return false;
         }
     }
 

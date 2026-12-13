@@ -60,7 +60,8 @@ internal static class GameControllerStateMapping
                 ReadTeamScore(matchState, "BLUE"), ReadTeamScore(matchState, "YELLOW"),
                 ReadPlacementCoordinate(matchState, "x"), ReadPlacementCoordinate(matchState, "y"),
                 ReadTeamName(matchState, "command"), ReadTeamName(matchState, "gameState"),
-                ReadTeamBoolean(matchState, "BLUE", "onPositiveHalf"));
+                ReadTeamBoolean(matchState, "BLUE", "onPositiveHalf"),
+                ReadTeamProperty(matchState, "BLUE", "name"), ReadTeamProperty(matchState, "YELLOW", "name"));
     }
 
     /// <summary>指令と試合状態がともに対応する組だけを一致とし、列挙値の数値を相互変換しない。</summary>
@@ -153,6 +154,13 @@ internal static class GameControllerStateMapping
             ? value.GetString()
             : null;
     }
+
+    private static string? ReadTeamProperty(JsonElement matchState, string teamName, string propertyName) =>
+        matchState.TryGetProperty("teamState", out var teams) && teams.ValueKind == JsonValueKind.Object &&
+        teams.TryGetProperty(teamName, out var team) && team.ValueKind == JsonValueKind.Object &&
+        team.TryGetProperty(propertyName, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
 
     private static uint? ReadTeamScore(JsonElement matchState, string teamName)
     {
