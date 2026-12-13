@@ -247,6 +247,12 @@ public sealed partial class TrackerEngine
     {
         foreach (var robot in robots.OrderByDescending(candidate => candidate.Confidence).ThenBy(candidate => candidate.RobotId))
         {
+            if (!float.IsFinite(robot.X) || !float.IsFinite(robot.Y)
+                || !float.IsFinite(robot.Orientation) || !float.IsFinite(robot.Confidence))
+            {
+                continue;
+            }
+
             if (HasCloseRobotObservationWithDifferentId(observations, team, robot, cameraId))
             {
                 continue;

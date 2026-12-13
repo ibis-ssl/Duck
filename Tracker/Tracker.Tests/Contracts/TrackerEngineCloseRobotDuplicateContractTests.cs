@@ -180,6 +180,30 @@ public sealed class TrackerEngineCloseRobotDuplicateContractTests : IClassFixtur
     }
 
 
+    /// <summary>
+    /// 座標・向き・信頼度のいずれかが有限でない観測は、単独でも採用せず、
+    /// 同じ機体の有効な観測があれば入力順にかかわらずその観測を残すことを確認する。
+    /// </summary>
+    [Theory]
+    [InlineData(float.NaN, 0f, 0f, 1f)]
+    [InlineData(0f, float.NaN, 0f, 1f)]
+    [InlineData(0f, 0f, float.NaN, 1f)]
+    [InlineData(0f, 0f, 0f, float.NaN)]
+    public void Update_IgnoresNonFiniteRobotObservations(float x, float y, float orientation, float confidence)
+    {
+        var invalid = CreateRobot(3, x, y, orientation, confidence);
+        var valid = CreateRobot(robotId: 3, x: 100f, orientation: 0.5f);
+
+        Assert.Empty(TrackSingleDetection([invalid]).Robots);
+        foreach (var frame in new[] { TrackSingleDetection([invalid, valid]), TrackSingleDetection([valid, invalid]) })
+        {
+            var robot = Assert.Single(frame.Robots);
+            Assert.Equal(3u, robot.RobotId);
+            Assert.Equal(100d, robot.XMm);
+            Assert.Equal(0.5d, robot.OrientationRad);
+        }
+    }
+
     private TrackerFrame TrackSingleDetection(SSL_DetectionRobot[] robots)
     {
         var engine = fixture.CreateEngine();
