@@ -343,7 +343,8 @@ public sealed partial class TrackerEngine
         var predictedState = PredictRobotTrackState(settings, previousState, observation.EventTimestampNs);
         var deltaSeconds = GetPredictionDeltaSeconds(previousState.LastUpdateTimestampNs, observation.EventTimestampNs);
         var distanceMm = GetDistanceMm(predictedState.XMm, predictedState.YMm, observation.XMm, observation.YMm);
-        if (distanceMm > GetRobotMovementGateMm(settings))
+        var movementGateMm = GetRobotMovementGateMm(settings);
+        if (distanceMm > movementGateMm)
         {
             var measurementVariance = GetObservedRobotUncertaintyMm(settings, observation.Confidence);
             var orientationMeasurementVariance = GetObservedRobotOrientationUncertaintyRad(settings, observation.Confidence);
@@ -357,14 +358,35 @@ public sealed partial class TrackerEngine
                 observation.Confidence / GetRobotMeasurementNoise(settings));
         }
 
+        // 通常は等速のまま。試験でのみ、ゲート内にある実観測から今回の 1 区間を補う。
+        var trial = MotionTrial?.Accepts(deltaSeconds, observation.Confidence) == true ? MotionTrial : null;
+        var history = previousState.LastInnovation;
+        if (trial is not null && history is not null)
+        {
+            predictedState = PredictAcceleratingRobot(trial, predictedState, history, observation, deltaSeconds);
+        }
+
         var observedMeasurementVariance = GetObservedRobotUncertaintyMm(settings, observation.Confidence);
+        var x = UpdateKalmanAxis(predictedState.XAxis, previousState.XMm, observation.XMm, deltaSeconds, observedMeasurementVariance);
+        var y = UpdateKalmanAxis(predictedState.YAxis, previousState.YMm, observation.YMm, deltaSeconds, observedMeasurementVariance);
+        RobotInnovation? innovation = null;
+        if (trial is not null)
+        {
+            innovation = new RobotInnovation(observation, observation.XMm - predictedState.XMm,
+                observation.YMm - predictedState.YMm, deltaSeconds, history?.Observation, history?.Previous);
+            if (history is not null)
+            {
+                (x, y) = CorrectRobotMotion(x, y, predictedState, history, innovation, movementGateMm, observedMeasurementVariance);
+            }
+        }
+
         var observedOrientationMeasurementVariance = GetObservedRobotOrientationUncertaintyRad(settings, observation.Confidence);
         var angularVelocityLimitRadPerS = GetRobotAngularVelocityLimitRadPerS(settings);
-        // Kalman update は predicted state を基準にし、observed velocity は previous position から計算する。
         return predictedState with
         {
-            XAxis = UpdateKalmanAxis(predictedState.XAxis, previousState.XAxis.Position, observation.XMm, deltaSeconds, observedMeasurementVariance),
-            YAxis = UpdateKalmanAxis(predictedState.YAxis, previousState.YAxis.Position, observation.YMm, deltaSeconds, observedMeasurementVariance),
+            XAxis = x,
+            YAxis = y,
+            LastInnovation = innovation,
             OrientationAxis = UpdateKalmanAxis(
                 predictedState.OrientationAxis,
                 previousState.OrientationAxis.Position,
@@ -389,7 +411,7 @@ public sealed partial class TrackerEngine
     {
         if (frameTimestampNs <= previousState.LastUpdateTimestampNs)
         {
-            return previousState;
+            return previousState.LastInnovation is null ? previousState : previousState with { LastInnovation = null };
         }
 
         var visibilityHalfLifeSeconds = GetRobotVisibilityHalfLifeSeconds(settings);
@@ -398,6 +420,7 @@ public sealed partial class TrackerEngine
         return predictedState with
         {
             LastUpdateTimestampNs = frameTimestampNs,
+            LastInnovation = null,
             Visibility = ComputeDecayVisibility(previousState.Visibility, GetPredictionDeltaSeconds(previousState.LastUpdateTimestampNs, frameTimestampNs), visibilityHalfLifeSeconds),
             Quality = ComputeDecayQuality(previousState.Quality, GetPredictionDeltaSeconds(previousState.LastUpdateTimestampNs, frameTimestampNs), visibilityHalfLifeSeconds),
         };
@@ -571,6 +594,9 @@ public sealed partial class TrackerEngine
         float Visibility,
         double Quality)
     {
+        /// <summary>試験時だけ保持する直近の観測。再初期化・欠測後は引き継がない。</summary>
+        public RobotInnovation? LastInnovation { get; init; }
+
         /// <summary>
         /// 現在推定位置の X 座標。単位は mm。
         /// </summary>

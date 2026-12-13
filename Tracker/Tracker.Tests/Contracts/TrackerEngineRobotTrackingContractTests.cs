@@ -8,9 +8,191 @@ namespace Tracker.Tests;
 /// </summary>
 public class TrackerEngineRobotTrackingContractTests : TrackerEngineContractTestBase, IClassFixture<TrackerContractFixture>
 {
+    /// <summary>ロボット追跡の入出力を検証するため、共通のテスト環境を受け取る。</summary>
     public TrackerEngineRobotTrackingContractTests(TrackerContractFixture fixture)
         : base(fixture)
     {
+    }
+
+    /// <summary>
+    /// 静止から一定方向に加速したとき、追跡位置が飛んだり速度がゼロに戻ったりしない。
+    /// </summary>
+    [Theory]
+    [InlineData(1, 0, 0)]
+    [InlineData(1, 0, 3000)]
+    [InlineData(0, -1, 3000)]
+    public void Update_TracksSustainedAccelerationWithoutJumping(int dx, int dy, double accelerationLimit)
+    {
+        // 32 ms 周期。5 m/s² で 0.6 秒加速し、その後は 3 m/s（1 回に 96 mm）で直進する。
+        var engine = new TrackerEngine { MotionTrial = new(MaxAccelerationMmPerS2: accelerationLimit) };
+        var previous = 0d;
+        for (int frame = 0; frame <= 80; frame++)
+        {
+            var t = Math.Max(0, (frame - 40) * 0.032);
+            var x = 2500 * Math.Pow(Math.Min(t, 0.6), 2) + 3000 * Math.Max(0, t - 0.6);
+            var robot = ObserveRobot(engine, frame, 0.032, dx * x, dy * x);
+            var position = dx * robot.XMm + dy * robot.YMm;
+            var velocity = dx * robot.VXMmPerS + dy * robot.VYMmPerS;
+
+            if (t > 0)
+            {
+                Assert.True(velocity > 0, $"frame {frame}: 直進中に速度が失われました。");
+                Assert.InRange(position - previous, 0, 120);
+                Assert.InRange(Math.Abs(position - x), 0, 60);
+            }
+
+            previous = position;
+        }
+    }
+
+    /// <summary>
+    /// 加速直後に急停止または直角に旋回したら、元の進行方向へ動き続けない。
+    /// </summary>
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(false, 3000)]
+    [InlineData(true, 0)]
+    [InlineData(true, 3000)]
+    public void Update_SettlesAfterSuddenStopOrTurn(bool turn, double accelerationLimit)
+    {
+        var engine = new TrackerEngine { MotionTrial = new(MaxAccelerationMmPerS2: accelerationLimit) };
+        for (int frame = 0; frame <= 150; frame++)
+        {
+            var t = Math.Max(0, (frame - 80) * 0.016);
+            var x = 2500 * Math.Pow(Math.Min(t, 0.6), 2);
+            var y = turn ? 3000 * Math.Max(0, t - 0.6) : 0;
+            var robot = ObserveRobot(engine, frame, 0.016, x, y);
+            Assert.True(robot.XMm <= 960, $"frame {frame}: 進行方向に 60 mm を超えて行き過ぎました。");
+            if (t >= 0.8)
+            {
+                Assert.InRange(Math.Abs(robot.VXMmPerS), 0, 100);
+                Assert.InRange(Math.Abs(robot.XMm - 900), 0, 10);
+                if (turn)
+                {
+                    Assert.True(robot.VYMmPerS > 0);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 単発のずれや欠測をまたぐ二つのずれを連続した移動と誤認せず、実際の置き直しには追従する。
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3000)]
+    public void Update_DistinguishesIsolatedOffsetsFromRelocation(double accelerationLimit)
+    {
+        var engine = new TrackerEngine { MotionTrial = new(MaxAccelerationMmPerS2: accelerationLimit) };
+        for (int frame = 0; frame < 60; frame++)
+        {
+            ObserveRobot(engine, frame, 0.032, 0);
+        }
+
+        var isolated = ObserveRobot(engine, 60, 0.032, 80);
+        Assert.InRange(Math.Abs(isolated.XMm), 0, 10);
+        ObserveRobot(engine, 61, 0.032, null);
+        var recovered = ObserveRobot(engine, 62, 0.032, 80);
+        Assert.InRange(Math.Abs(recovered.XMm), 0, 15);
+
+        var repositioned = ObserveRobot(engine, 63, 0.032, 1500);
+        Assert.Equal(1500, repositioned.XMm, precision: 3);
+        Assert.Equal(0, repositioned.VXMmPerS);
+    }
+
+    /// <summary>静止した機体の位置が 2 回同じだけずれても、通常の観測更新を超える移動や速度を作らない。</summary>
+    [Theory]
+    [InlineData(1f, 0)]
+    [InlineData(1f, 3000)]
+    [InlineData(0.1f, 0)]
+    [InlineData(0.1f, 3000)]
+    public void Update_RejectsRepeatedOffsetsWithoutObservedMotion(float confidence, double accelerationLimit)
+    {
+        var baseline = Fixture.CreateEngine();
+        var trial = new TrackerEngine { MotionTrial = new(MaxAccelerationMmPerS2: accelerationLimit) };
+        for (int frame = 1; frame <= 210; frame++)
+        {
+            var offset = frame is 185 or 186;
+            var x = offset ? 80 : 0;
+            var quality = offset ? confidence : 1f;
+            var expected = ObserveRobot(baseline, frame, 0.016, x, confidence: quality);
+            var actual = ObserveRobot(trial, frame, 0.016, x, confidence: quality);
+            Assert.Equal(expected.XMm, actual.XMm, precision: 6);
+            Assert.Equal(expected.VXMmPerS, actual.VXMmPerS, precision: 6);
+        }
+    }
+
+    /// <summary>観測から求めた加速度は、4 点が新しく同じ方向に加速した 1 区間だけに使う。</summary>
+    [Theory]
+    [InlineData(16, 1f, 60, 0, 32, true)]  // 毎回 4 mm ずつ移動量が増える
+    [InlineData(null, 1f, 60, 0, 32, false)] // 途中で見失う
+    [InlineData(16, 0.1f, 60, 0, 32, false)] // 信頼度が低い
+    [InlineData(16, 1f, 36, 0, 32, false)] // 停止
+    [InlineData(16, 1f, 12, 0, 32, false)] // 反転
+    [InlineData(16, 1f, 36, 24, 32, false)] // 直角に旋回
+    [InlineData(16, 1f, 100, 0, 51, false)] // 50 ms を超えた
+    [InlineData(16, 1f, 1500, 0, 32, false)] // 置き直しで初期化
+    public void Update_BoundsAccelerationToFreshStraightMotion(
+        int? firstX, float confidence, int lastX, int lastY, int lastIntervalMs, bool accelerating)
+    {
+        // 32 ms ごとに 0 → 16 → 36 → 60 mm と進むと、加速度は約 3.91 m/s²。
+        TrackedRobotState Track(double limit)
+        {
+            var engine = new TrackerEngine { MotionTrial = new(MaxAccelerationMmPerS2: limit) };
+            for (int frame = 0; frame < 181; frame++)
+            {
+                ObserveRobot(engine, frame, 0.032, 0);
+            }
+
+            ObserveRobot(engine, 181, 0.032, firstX, confidence: confidence);
+            ObserveRobot(engine, 182, 0.032, 36);
+            return ObserveRobot(engine, 183, 0.032, lastX, lastY, extraMs: lastIntervalMs - 32);
+        }
+
+        var reference = Track(0);
+        var result = Track(3000);
+        if (!accelerating)
+        {
+            Assert.Equal(reference.XMm, result.XMm);
+            Assert.Equal(reference.VXMmPerS, result.VXMmPerS);
+            return;
+        }
+
+        // 3 m/s² を 32 ms だけ加えた上限は位置 1.536 mm、速度 96 mm/s。
+        Assert.InRange(result.XMm - reference.XMm, 0.01, 1.536);
+        Assert.InRange(result.VXMmPerS - reference.VXMmPerS, 1, 96);
+        Assert.InRange(Track(1500).XMm, reference.XMm + 0.01, result.XMm - 0.01);
+    }
+
+    /// <summary>加速を見込める直前に見失った場合、欠測中も復帰直後も過去の加速度を足さない。</summary>
+    [Fact]
+    public void Update_UsesConstantVelocityWhenMissingAndOnReacquisition()
+    {
+        var reference = new TrackerEngine { MotionTrial = new() };
+        var trial = new TrackerEngine { MotionTrial = new(MaxAccelerationMmPerS2: 3000) };
+        for (int frame = 0; frame <= 184; frame++)
+        {
+            double? x = frame switch { 181 => 16, 182 => 36, 183 => null, 184 => 88, _ => 0 };
+            var expected = ObserveRobot(reference, frame, 0.032, x);
+            var actual = ObserveRobot(trial, frame, 0.032, x);
+            Assert.Equal(expected.XMm, actual.XMm);
+            Assert.Equal(expected.VXMmPerS, actual.VXMmPerS);
+        }
+    }
+
+    private TrackedRobotState ObserveRobot(ITrackerEngine engine, int frame, double interval, double? x,
+        double y = 0, float confidence = 1, int extraMs = 0)
+    {
+        var settings = Fixture.CreateSettings(
+            reorderWindowNs: 0,
+            mergeWindowNs: 0,
+            robotTracker: new() { MeasurementNoise = 20, ProcessNoise = 0.1, OutlierLimitMm = 120 });
+        var packet = TrackerContractTestData.CreateDetectionPacket(
+            frameNumber: (uint)frame,
+            captureTimeSeconds: 1 + frame * interval + extraMs / 1000d,
+            robotsBlue: x.HasValue ? [TrackerContractTestData.CreateRobot(8, (float)x.Value, (float)y, confidence: confidence)] : []);
+
+        return Assert.Single(Assert.Single(engine.Update(packet, settings).CommittedFrames).Robots);
     }
 
     /// <summary>
