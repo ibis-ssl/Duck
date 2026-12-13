@@ -17,7 +17,7 @@ Duck はロボットサッカー（SSL）のトラッカーです。SSL-Vision �
 ## Windows の開発用試合
 
 Git と WSL を用意し、Docker Desktop を Linux コンテナで起動します。
-接続先は `desktop-linux` です。初回は [Docker Desktop の要件](Testing/README.md#windows-の開発用試合を起動)を確認してください。
+接続先は `desktop-linux` です。初回は [Docker Desktop の要件](Testing/README.md#windows-の前提条件)を確認してください。
 
 変更のない作業コピーで次を実行します。起動ツールが不足している通信定義とイメージを取得し、Windows 上の Duck と Docker 内のシミュレーターや Crane を接続します。
 
@@ -63,7 +63,7 @@ dotnet run --project Tracker/Tracker.CaptureReplay -- --capture match.mcap
 ```
 
 `match.mcap` は録画ファイルのパスに置き換えます。保存時の追跡状態と判定イベントを処理順に表示します。
-再計算や遅延の分析は [CaptureReplay の利用手順](Tracker/Tracker.CaptureReplay/README.md)を参照してください。
+MCAP の再計算と JSONL キャプチャーの遅延分析は [CaptureReplay の利用手順](Tracker/Tracker.CaptureReplay/README.md)を参照してください。
 
 ## 開発とテスト
 
