@@ -69,3 +69,5 @@
 - [ER-Force の観測分散](https://github.com/robotics-erlangen/framework/blob/38563d11879b4b8dd4ee8009b1d49cc88fae8abf/src/amun/processor/tracking/robotfilter.cpp#L302-L319)は主カメラで 4 mm、副カメラで 20 mm を二乗します。対照では全カメラを一律に設定しました。[運動のばらつき](https://github.com/robotics-erlangen/framework/blob/38563d11879b4b8dd4ee8009b1d49cc88fae8abf/src/amun/processor/tracking/robotfilter.cpp#L203-L247)は加速度の標準偏差 4 m/s² 相当、初期分散は位置・速度それぞれ 1 m²、1 (m/s)² とした場合を分けました。
 
 並べ替え 10 ms・集約幅 20 ms、再計算の信頼度は 1 に固定。係数の中央値は観測間隔が 10 ms 超、50 ms 以下の補正から求めました。指令、加速度の外挿、出力時刻までの先読みは使っていません。ER-Force のカメラ選択や指令の受信状況は録画から確定できず、比較案はその実装の再現ではありません。
+
+[連続して移動した場合だけ観測を強く反映する試験](tracker-robot-supported-motion.md)では、静止中の誤検出と減速中の速度の持ち越しを切り分けています。
