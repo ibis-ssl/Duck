@@ -166,8 +166,12 @@ internal sealed class WindowsDevelopmentMatch(
                     if (standardWindowsMatch)
                         TryLog(() => logger.LogWarning("WINDOWS_MATCH_KICKOFF_TIMEOUT run={RunId} stage={Stage} basis={Basis} budget_seconds={Budget}",
                             stack.RunId, stage, confirmationTimeout ? startDiagnostics.KickoffDeadlineBasis : "referee_normal_start",
-                            (confirmationTimeout && startDiagnostics.KickoffDeadlineBasis == "normal_start_local_send"
-                                ? NormalStartConfirmationTimeout : StartTimeout).TotalSeconds));
+                            (confirmationTimeout ? startDiagnostics.KickoffDeadlineBasis switch
+                            {
+                                "normal_start_local_send" => NormalStartConfirmationTimeout,
+                                "first_kickoff_offer" => InitialKickoffPreparationTimeout,
+                                _ => StartTimeout,
+                            } : StartTimeout).TotalSeconds));
                     using var diagnostics = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                     diagnostics.CancelAfter(TimeSpan.FromSeconds(3));
                     try
