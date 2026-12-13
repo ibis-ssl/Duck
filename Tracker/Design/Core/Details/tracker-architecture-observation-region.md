@@ -16,6 +16,8 @@
 | --- | --- | --- |
 | 追跡を更新 | [`TrackerEngine.Update`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40)、[`TrackerEngine.CommitGroup`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L101)、[`UpdateCameraBallTrackStates`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L11)、[`UpdateCameraRobotTrackStates`](https://github.com/ibis-ssl/Duck/blob/bd9e541731f524eabaf84b06577fe9e7f97b880e/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTracking.cs#L11) | `CommitGroup` の処理位置で、時系列処理により確定した検出情報群から追跡用観測を作る際に領域を適用する。ロボットは `CollectCameraRobotObservations` の候補登録、番号間の近接判定、カメラ間の外れ値除外より前に絞る。ボールは信頼度順の対応付けと追跡状態の生成より前に絞る。 |
 
+以下は設計上の後続範囲であり、[#229](https://github.com/ibis-ssl/Duck/pull/229) 時点では起動設定から領域を指定できない。
+
 両ホストの設定解決は `Tracker.ObservationRegion.MinXMm`、`MaxXMm`、`MinYMm`、`MaxYMm` を `TrackerEngineSettings` へ渡す。設定の複製・比較や設定プロファイルの切り替えでも領域を保持する。`Tracker.CaptureReplay` の再計算も同じ追跡処理内の領域適用を通る。
 
 ## 記録・通常再生・再計算の違い
