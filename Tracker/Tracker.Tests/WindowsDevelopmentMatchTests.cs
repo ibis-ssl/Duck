@@ -624,6 +624,8 @@ public sealed class WindowsDevelopmentMatchTests
     [Theory]
     [InlineData("crosses_original_deadline")]
     [InlineData("send_budget_consumed_by_log")]
+    [InlineData("preparation_ready_before_15_seconds")]
+    [InlineData("preparation_ready_at_15_seconds")]
     [InlineData("matched_before_deadline_returned_after")]
     [InlineData("matched_after_deadline")]
     [InlineData("late_confirmation")]
@@ -639,7 +641,10 @@ public sealed class WindowsDevelopmentMatchTests
         var logger = new RecordingLogger<WindowsDevelopmentMatch>(entry =>
         {
             if (scenario == "send_budget_consumed_by_log" && entry.Contains("basis=first_kickoff_offer", StringComparison.Ordinal))
-                time.Microseconds = 10_000_000;
+                time.Microseconds = 15_000_000;
+            if (scenario is "preparation_ready_before_15_seconds" or "preparation_ready_at_15_seconds" &&
+                entry.Contains("basis=first_kickoff_offer", StringComparison.Ordinal))
+                time.Microseconds = scenario == "preparation_ready_before_15_seconds" ? 14_999_999 : 15_000_000;
         });
         var diagnostics = new WindowsMatchStartDiagnostics("run-test", logger, timeProvider: time);
         var confirmed = WindowsRunningSample(202, 2, 45, Referee.Types.Command.NormalStart);
@@ -658,9 +663,19 @@ public sealed class WindowsDevelopmentMatchTests
             if (scenario == "not_sent")
                 return Task.FromResult<RefereeCommandSnapshot?>(preparation);
             Assert.True(diagnostics.BeginAction(GameControllerContinueAction.NormalStart));
-            time.Microseconds = scenario == "late_send_start" ? 10_000_000 : 7_783_000;
+            time.Microseconds = scenario switch
+            {
+                "late_send_start" => 15_000_000,
+                "preparation_ready_before_15_seconds" => 14_999_999,
+                _ => 7_783_000,
+            };
             diagnostics.RecordSendMilestone(GameControllerSendMilestone.SendStarted, null);
-            time.Microseconds = scenario == "late_send_end" ? 10_000_000 : 7_800_000;
+            time.Microseconds = scenario switch
+            {
+                "late_send_end" => 15_000_000,
+                "preparation_ready_before_15_seconds" => 14_999_999,
+                _ => 7_800_000,
+            };
             diagnostics.RecordSendMilestone(GameControllerSendMilestone.SendFinished, null);
             if (scenario == "late_cleanup")
                 time.Microseconds = 12_800_000;
@@ -675,6 +690,7 @@ public sealed class WindowsDevelopmentMatchTests
                 "late_confirmation" => 12_800_000,
                 "matched_after_deadline" => 12_800_001,
                 "matched_before_deadline_returned_after" => 12_799_999,
+                "preparation_ready_before_15_seconds" => 15_100_000,
                 _ => 10_765_000,
             };
             if (scenario == "no_response" || scenario == "stale_or_other_match" && reads == 3)
@@ -706,11 +722,16 @@ public sealed class WindowsDevelopmentMatchTests
         Task<RefereeLifecycleObservation> Verify() => WindowsDevelopmentMatch.SendAndConfirmInitialKickoffAsync(
             preparation, Send, Read, diagnostics, CancellationToken.None, time);
 
-        if (scenario is "crosses_original_deadline" or "matched_before_deadline_returned_after")
+        if (scenario is "crosses_original_deadline" or "matched_before_deadline_returned_after" or "preparation_ready_before_15_seconds")
         {
             var result = await Verify();
             Assert.Equal(confirmed.Udp, result.Udp);
-            Assert.Equal(scenario == "crosses_original_deadline" ? 10_765_000L : 12_799_999L, result.MatchedAtTimestamp);
+            Assert.Equal(scenario switch
+            {
+                "crosses_original_deadline" => 10_765_000L,
+                "matched_before_deadline_returned_after" => 12_799_999L,
+                _ => 15_100_000L,
+            }, result.MatchedAtTimestamp);
             Assert.Equal(1, reads);
             Assert.Single(logger.Entries, entry => entry.Contains("WINDOWS_MATCH_KICKOFF_SEND", StringComparison.Ordinal));
             Assert.Single(logger.Entries, entry => entry.Contains("WINDOWS_MATCH_KICKOFF_UDP", StringComparison.Ordinal));
@@ -725,7 +746,7 @@ public sealed class WindowsDevelopmentMatchTests
             await Assert.ThrowsAsync<WindowsDevelopmentMatch.InitialKickoffDeadlineException>(Verify);
             Assert.Equal(scenario is "late_confirmation" or "matched_after_deadline" ? 1 : 0, reads);
         }
-        Assert.Equal(scenario == "send_budget_consumed_by_log" ? 0 : 1, sendAttempts);
+        Assert.Equal(scenario is "send_budget_consumed_by_log" or "preparation_ready_at_15_seconds" ? 0 : 1, sendAttempts);
     }
 
     [Theory]
@@ -1950,6 +1971,211 @@ public sealed class WindowsDevelopmentMatchTests
             SimulatorControlDatagramSender.EvidenceSendOption, Convert.ToBase64String(packet),
         }, arguments);
         Assert.NotEqual("--send-simulator-control", SimulatorControlDatagramSender.EvidenceSendOption);
+    }
+
+    [Theory]
+    [InlineData("success", 1)]
+    [InlineData("exit_failure", 2)]
+    [InlineData("exception", 2)]
+    [InlineData("diagnostic_failure", 2)]
+    [InlineData("diagnostic_timeout", 2)]
+    [InlineData("cancelled", 1)]
+    public async Task OfficialPlacementKeepsTheStartupTargetAndOnlyDiagnosesFailure(string scenario, int calls)
+    {
+        var stack = new ComposeSimulationStack("original-match", "original.yml", "original-docker",
+            "mutable-context", windowsMatchEngineId: "original-engine");
+        var transferId = new string('a', 64);
+        byte[] payload = [9, 8, 7];
+        var logger = new RecordingLogger<WindowsOfficialOutPlacement>();
+        using var cancellation = new CancellationTokenSource();
+        var runner = new OfficialPlacementRunner(async (executable, arguments, token) =>
+        {
+            Assert.Equal("original-docker", executable);
+            Assert.Equal(new[] { "--host", "npipe:////./pipe/dockerDesktopLinuxEngine" }, arguments.Take(2));
+            if (arguments[2] == "exec")
+            {
+                Assert.Equal(WindowsDevelopmentMatch.CreateOfficialPlacementCommand(transferId, payload), arguments[2..]);
+                if (scenario == "exception")
+                    throw new IOException("send outcome unknown");
+                if (scenario == "cancelled")
+                {
+                    cancellation.Cancel();
+                    token.ThrowIfCancellationRequested();
+                }
+                return new(scenario == "success" ? 0 : 23, "", "private diagnostic detail");
+            }
+            Assert.Equal(new[] { "inspect", "--type", "container", "--format", "{{.State.Running}}", transferId }, arguments[2..]);
+            Assert.True(token.CanBeCanceled);
+            if (scenario == "diagnostic_timeout")
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            if (scenario == "diagnostic_failure")
+                throw new IOException("private diagnostic detail");
+            return new(0, "false", "");
+        });
+
+        Task<SimulatorControlSendEvidence> Send() => WindowsDevelopmentMatch.SendOfficialPlacementAsync(
+            stack, runner, transferId, payload, logger, cancellation.Token);
+        if (scenario == "exception")
+            Assert.Equal("send outcome unknown", (await Assert.ThrowsAsync<IOException>(Send)).Message);
+        else if (scenario == "cancelled")
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(Send);
+        else
+            Assert.Equal(scenario == "success" ? "local_send_completed" : "local_send_not_confirmed", (await Send()).Result);
+
+        Assert.Equal(calls, runner.Calls);
+        if (calls == 1)
+            Assert.Empty(logger.Entries);
+        else
+            Assert.DoesNotContain("private diagnostic detail", Assert.Single(logger.Entries));
+    }
+
+    private sealed class OfficialPlacementRunner(
+        Func<string, string[], CancellationToken, Task<ComposeCommandResult>> run) : IComposeCommandRunner
+    {
+        internal int Calls { get; private set; }
+
+        public Task<ComposeCommandResult> RunAsync(string executable, IReadOnlyList<string> arguments, CancellationToken token)
+        {
+            Calls++;
+            return run(executable, arguments.ToArray(), token);
+        }
+
+        public IAsyncDisposable StartLogs(string executable, IReadOnlyList<string> arguments, Action<string> writeLine) =>
+            throw new NotSupportedException();
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task OfficialPlacementReturnsOriginalFailureWhenDiagnosticRunnerDoesNotReap(
+        bool shortMatchDeadline, bool sendThrows)
+    {
+        var stack = new ComposeSimulationStack("original-match", "original.yml", "original-docker",
+            "mutable-context", windowsMatchEngineId: "original-engine");
+        var transferId = new string('a', 64);
+        var diagnosticStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var delayedDiagnostic = new TaskCompletionSource<ComposeCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var matchDeadline = new CancellationTokenSource();
+        if (shortMatchDeadline)
+            matchDeadline.CancelAfter(TimeSpan.FromMilliseconds(150));
+        var runner = new OfficialPlacementRunner(async (_, arguments, token) =>
+        {
+            if (arguments[2] == "exec")
+            {
+                if (sendThrows)
+                    throw new IOException("original send exception");
+                return new ComposeCommandResult(23, "send output", "send stderr");
+            }
+
+            Assert.Equal("inspect", arguments[2]);
+            diagnosticStarted.TrySetResult(token);
+            return await delayedDiagnostic.Task;
+        });
+        var stopwatch = Stopwatch.StartNew();
+
+        var send = WindowsDevelopmentMatch.SendOfficialPlacementAsync(stack, runner, transferId,
+            [9, 8, 7], new RecordingLogger<WindowsOfficialOutPlacement>(), matchDeadline.Token);
+        try
+        {
+            if (sendThrows)
+            {
+                var exception = await Assert.ThrowsAsync<IOException>(() => send.WaitAsync(
+                    TimeSpan.FromSeconds(shortMatchDeadline ? 1.5 : 3)));
+                Assert.Equal("original send exception", exception.Message);
+            }
+            else
+            {
+                var result = await send.WaitAsync(TimeSpan.FromSeconds(shortMatchDeadline ? 1.5 : 3));
+                Assert.Equal("local_send_not_confirmed", result.Result);
+                Assert.Equal(23, result.DockerExitCode);
+                Assert.Equal("send stderr", result.DockerStandardError);
+            }
+            Assert.Equal(2, runner.Calls);
+            var diagnosticToken = await diagnosticStarted.Task.WaitAsync(TimeSpan.FromSeconds(1));
+            Assert.True(diagnosticToken.IsCancellationRequested);
+            Assert.True(stopwatch.Elapsed < (shortMatchDeadline ? TimeSpan.FromSeconds(1.5) : TimeSpan.FromSeconds(3)));
+        }
+        finally
+        {
+            delayedDiagnostic.TrySetException(new IOException("late diagnostic failure"));
+        }
+    }
+
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("short_id")]
+    [InlineData("replaced_at_startup")]
+    [InlineData("wrong_owner")]
+    [InlineData("wrong_image")]
+    [InlineData("wrong_namespace")]
+    [InlineData("wrong_endpoint")]
+    [InlineData("wrong_engine")]
+    public async Task OfficialPlacementVerifiesTheOriginalMatchOnceAtStartup(string scenario)
+    {
+        var stack = new ComposeSimulationStack("original-match", "original.yml", "original-docker",
+            "mutable-context", stackId: "original-stack", runId: "original-run", windowsMatchEngineId: "A");
+        string[] roles = [ComposeSimulationStack.OwnerServiceName, "simulator", "game-controller", "development-udp-transfer"];
+        var images = roles.Select((role, index) => new WindowsMatchRunningImageEvidence(role,
+            scenario == "short_id" ? "short-id" : new string((char)('a' + index), 64),
+            null, null, null, null, false, "sha256:original-image", null, "verified", null)).ToArray();
+        var startupFinished = false;
+        var runner = new OfficialPlacementRunner((executable, args, _) =>
+        {
+            Assert.Equal(stack.DockerExecutable, executable);
+            if (startupFinished)
+            {
+                // Context now points elsewhere, the tag has been rebuilt and the Compose service
+                // could have a replacement ID. No discovery may run; exec still uses the original ID.
+                Assert.Equal(new[] { "--host", "npipe:////./pipe/dockerDesktopLinuxEngine" }, args.Take(2));
+                Assert.Equal("exec", args[2]);
+                Assert.Equal(images[^1].ContainerId, args[3]);
+                return Task.FromResult(new ComposeCommandResult(0, "", ""));
+            }
+            Assert.Equal(new[] { "--context", "mutable-context" }, args.Take(2));
+            var output = args[2..] switch
+            {
+                ["compose", "--project-name", "original-match", "--file", "original.yml", "ps", "--quiet", var role] =>
+                    scenario == "replaced_at_startup" ? "replacement-id" : images.Single(image => image.Service == role).ContainerId!,
+                ["context", "inspect", ..] => scenario == "wrong_endpoint" ? "tcp://other-engine:2375" :
+                    "npipe:////./pipe/dockerDesktopLinuxEngine",
+                ["info", ..] => $"{(scenario == "wrong_engine" ? "B" : "A")}|linux|amd64|29.1.0|Docker Desktop",
+                ["inspect", "--type", "container", "--format", "{{json .}}", var id] => Inspect(id),
+                ["exec", var id, "readlink", "/proc/self/ns/net"] =>
+                    scenario == "wrong_namespace" && id == images[^1].ContainerId ? "net:[2]" : "net:[1]",
+                _ => throw new NotSupportedException(),
+            };
+            return Task.FromResult(new ComposeCommandResult(0, output, ""));
+        });
+        Task<string> Verify() => WindowsDevelopmentMatch.VerifyOfficialPlacementTargetAsync(stack, runner, images, CancellationToken.None);
+        if (scenario != "valid")
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(Verify);
+            return;
+        }
+
+        var transferId = await Verify();
+        Assert.Equal(images[^1].ContainerId, transferId);
+        Assert.Equal(22, runner.Calls);
+        startupFinished = true;
+        await WindowsDevelopmentMatch.SendOfficialPlacementAsync(stack, runner, transferId, [9, 8, 7],
+            new RecordingLogger<WindowsOfficialOutPlacement>(), CancellationToken.None);
+        Assert.Equal(23, runner.Calls);
+
+        string Inspect(string id) => JsonSerializer.Serialize(new
+        {
+            Id = id,
+            Image = scenario == "wrong_image" ? "sha256:other-image" : "sha256:original-image",
+            Config = new { Labels = new Dictionary<string, string>
+            {
+                [DockerContainerSpec.OwnerLabel] = DockerContainerSpec.OwnerValue,
+                [DockerContainerSpec.StackLabel] = stack.StackId,
+                [DockerContainerSpec.RunLabel] = scenario == "wrong_owner" ? "other-run" : stack.RunId,
+                ["com.docker.compose.project"] = stack.ProjectName,
+                ["com.docker.compose.service"] = images.Single(image => image.ContainerId == id).Service,
+            } },
+        });
     }
 
     [Fact]
