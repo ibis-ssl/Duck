@@ -37,7 +37,7 @@ Windows 標準試合はキックオフ準備から `NORMAL_START` の送信ま�
 - **Windows `base`** — Aspire Dashboard、起動端末、`artifacts/duck-simulation/<run-id>/apphost-*.stdout-stderr.log` を確認します。
 - **Windows `--play-match`** — `artifacts/duck-simulation/<run-id>/windows-match-result.json` の起動、通信、キックオフ、時計、終了の証拠を確認します。環境の起動成功だけでは試合完走になりません。`RUNNING` 後の時計進行と `POST_GAME` を確認してください。
 - **Windows の録画** — 同じ試行フォルダーの `windows-match-recording-result.json` で録画状態と保存先を確認します。完成時は `recording/match-capture.mcap` に保存します。[録画と再生](duck-development-udp-design.md#windows-標準試走の録画と再生)
-- **Docker `--play-docker-match`** — 試合結果と資源・ログ回収は[対戦の結果保存](../Tracker/Design/Testing/aspire-apphost-resources.md#試合の開始配置終了)の保存先に従います。
+- **Docker `--play-docker-match`** — 試合結果は Windows の一時フォルダーにある `duck-aspire-match-results/<stackId>/match-result.json` で確認します。資源・ログ回収は[対戦の結果保存](../Tracker/Design/Testing/aspire-apphost-resources.md#試合の開始配置終了)の保存先に従います。
 
 [#241 のキャッシュなし受入記録](https://github.com/ibis-ssl/Duck/pull/241#issuecomment-7648322255)は実装版 `1aca53890f49738d902223b5b92b09a799ae43a2` の `--play-match` 実測です。#218 の候補コミット自体の実機結果ではありません。`--play-match` の15秒期限と配置確認の詳細は [Windows 試合設計](duck-development-udp-design.md)を参照してください。
 
