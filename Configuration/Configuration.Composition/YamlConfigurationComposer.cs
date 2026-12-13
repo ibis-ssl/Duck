@@ -5,8 +5,13 @@ using YamlDotNet.RepresentationModel;
 
 namespace Configuration.Composition;
 
+/// <summary>ローカルの YAML ファイルを深さ優先で読み、子の設定を記述順に合成した後で親の設定を適用します。</summary>
 public sealed class YamlConfigurationComposer : IConfigurationComposer
 {
+    /// <summary>相対取り込みと型付き引数を解決し、採用値と候補の出典を記録します。条件指定 <c>when</c> は評価せず拒否します。</summary>
+    /// <param name="request">入口の絶対パス、引数、読込上限と許可するディレクトリ。</param>
+    /// <param name="cancellationToken">取消要求を検出すると、構成を返さず <see cref="CompositionErrorCode.Cancelled"/> を報告します。</param>
+    /// <returns>成功時は確定した構成と出典、失敗時や取消時は構成を含まない診断結果。</returns>
     public async ValueTask<CompositionResult> ComposeAsync(CompositionRequest request, CancellationToken cancellationToken)
     {
         try
