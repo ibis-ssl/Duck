@@ -117,15 +117,27 @@ public sealed class RefereeApiMatcherTests
             _ => observation with { ApiContinuationParsedAtTimestamp = -TimeSpan.FromSeconds(6).Ticks },
         } : observation);
         var driver = new RefereeDriverFixture(fixture.Service, control, source);
-
-        var result = await driver.ContinueMatchUntilPostGameAsync(
+        using var cancellation = new CancellationTokenSource();
+        var continuation = driver.ContinueMatchUntilPostGameAsync(
             new(Referee.Types.Command.NormalStart, 7, YellowTeamName: "yellow",
                 Stage: Referee.Types.Stage.NormalSecondHalf, PacketTimestamp: 0),
-            TimeSpan.FromMilliseconds(100), CancellationToken.None);
+            TimeSpan.FromSeconds(10), cancellation.Token);
 
-        Assert.Equal(0, control.SendCount);
-        Assert.True(control.SocketGuardInvoked);
-        Assert.Equal(RefereeMatchTerminationCause.MaximumDuration, result.Cause);
+        try
+        {
+            var completed = await Task.WhenAny(control.SocketGuardValidation.Task, continuation)
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Same(control.SocketGuardValidation.Task, completed);
+            Assert.False(await control.SocketGuardValidation.Task);
+            Assert.Equal(0, control.SendCount);
+        }
+        finally
+        {
+            await cancellation.CancelAsync();
+        }
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await continuation.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     private sealed class DrivenLifecycleSource(
@@ -149,7 +161,8 @@ public sealed class RefereeApiMatcherTests
                 [new("END_GAME", "UNKNOWN", "READY_MANUAL", HasContinuationIssues: false)]);
 
         public int SendCount { get; private set; }
-        public bool SocketGuardInvoked { get; private set; }
+        public TaskCompletionSource<bool> SocketGuardValidation { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken token) =>
             Task.FromResult<GameControllerContinuationState?>(Continuation);
@@ -164,8 +177,9 @@ public sealed class RefereeApiMatcherTests
         public async Task<bool> SendContinueActionAsync(GameControllerContinueAction action,
             Func<CancellationToken, Task<bool>> validateAfterInitialOutput, CancellationToken token)
         {
-            SocketGuardInvoked = true;
-            if (!await validateAfterInitialOutput(token))
+            var isValid = await validateAfterInitialOutput(token);
+            SocketGuardValidation.TrySetResult(isValid);
+            if (!isValid)
                 return false;
             await SendContinueActionAsync(action, token);
             return true;
