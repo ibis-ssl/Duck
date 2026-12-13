@@ -54,12 +54,14 @@ public sealed partial class TrackerEngine
         {
             var detectionObservations = new Dictionary<CameraRobotKey, RobotObservation>();
             AddRobotObservations(
+                settings,
                 detectionObservations,
                 TrackerTeam.Yellow,
                 detection.RobotsYellow,
                 detection.CameraId,
                 detection.EventTimestampNs);
             AddRobotObservations(
+                settings,
                 detectionObservations,
                 TrackerTeam.Blue,
                 detection.RobotsBlue,
@@ -235,7 +237,8 @@ public sealed partial class TrackerEngine
             });
     }
 
-    private static void AddRobotObservations(
+    private void AddRobotObservations(
+        TrackerEngineSettings settings,
         Dictionary<CameraRobotKey, RobotObservation> observations,
         TrackerTeam team,
         IEnumerable<SSL_DetectionRobot> robots,
@@ -244,9 +247,29 @@ public sealed partial class TrackerEngine
     {
         foreach (var robot in robots.OrderByDescending(candidate => candidate.Confidence).ThenBy(candidate => candidate.RobotId))
         {
+            if (!float.IsFinite(robot.X) || !float.IsFinite(robot.Y)
+                || !float.IsFinite(robot.Orientation) || !float.IsFinite(robot.Confidence))
+            {
+                continue;
+            }
+
             if (HasCloseRobotObservationWithDifferentId(observations, team, robot, cameraId))
             {
                 continue;
+            }
+
+            // 同じ検出内の同一 ID は後勝ち。ただし追跡位置に近い候補を遠方の候補で消さない。
+            var key = new CameraRobotKey(cameraId, team, robot.RobotId);
+            if (observations.TryGetValue(key, out var current)
+                && cameraRobotTrackStates.TryGetValue(key, out var track))
+            {
+                var predicted = PredictRobotTrackState(settings, track, eventTimestampNs);
+                var gate = GetRobotMovementGateMm(settings);
+                if (GetDistanceMm(predicted.XMm, predicted.YMm, current.XMm, current.YMm) <= gate
+                    && GetDistanceMm(predicted.XMm, predicted.YMm, robot.X, robot.Y) > gate)
+                {
+                    continue;
+                }
             }
 
             AddRobotObservation(observations, team, robot, cameraId, eventTimestampNs);
