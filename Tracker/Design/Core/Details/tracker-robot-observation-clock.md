@@ -38,6 +38,8 @@
 
 各点で「採用した観測 → 出力時点までに届いた最後の観測 → 今の観測」の移動を調べました。同じカメラで採用した観測と推定位置を特定できない点は、この内訳にだけ含めていません。正しい位置が分かる実験ではなく、通信時間の測定でもありません。
 
+[確定した位置だけを出力時刻まで進める試験](tracker-robot-output-projection.md)では、この差を減らした代わりに、補正の切り替わりで座標が飛ぶ例がありました。
+
 ## ER-Force はいつの位置を返すか
 
 ER-Force の公開実装は [カメラごとに撮影時刻を見積もり](https://github.com/robotics-erlangen/framework/blob/38563d11879b4b8dd4ee8009b1d49cc88fae8abf/src/amun/processor/tracking/tracker.cpp#L97-L150)、[出力要求の時刻](https://github.com/robotics-erlangen/framework/blob/38563d11879b4b8dd4ee8009b1d49cc88fae8abf/src/amun/processor/tracking/tracker.cpp#L229-L262)まで[観測時点の推定を進めます](https://github.com/robotics-erlangen/framework/blob/38563d11879b4b8dd4ee8009b1d49cc88fae8abf/src/amun/processor/tracking/robotfilter.cpp#L93-L120)。
