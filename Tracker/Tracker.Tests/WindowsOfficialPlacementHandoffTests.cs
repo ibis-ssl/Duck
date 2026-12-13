@@ -8,42 +8,55 @@ namespace Tracker.Tests;
 
 public sealed class WindowsOfficialPlacementHandoffTests
 {
-    [Fact]
-    public async Task FailedBluePlacementAllowsOneFreshYellowCommandForTheSameOutAndTarget()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FailedPlacementAllowsFreshOpposingCommandForTheSameOutAndTarget(bool firstBlue)
     {
         // 2026-12-13: Blue #8, then Yellow #10 after PLACEMENT_FAILED. The
         // original out and target survive, while the official restart team changes.
         const string outId = "1e4387b7-dd67-4f2e-a2f2-62b1d3230de4";
         const float xMm = -1099.4668f;
         const float yMm = 2800;
-        var blue = Packet(Referee.Types.Command.BallPlacementBlue, 8, 800);
-        blue.GameEvents.Add(new GameEvent
+        var firstTeam = firstBlue ? "BLUE" : "YELLOW";
+        var secondTeam = firstBlue ? "YELLOW" : "BLUE";
+        var firstCommand = firstBlue ? Referee.Types.Command.BallPlacementBlue : Referee.Types.Command.BallPlacementYellow;
+        var secondCommand = firstBlue ? Referee.Types.Command.BallPlacementYellow : Referee.Types.Command.BallPlacementBlue;
+        var first = Packet(firstCommand, 8, 800);
+        first.GameEvents.Add(new GameEvent
         {
             Id = outId, Type = GameEvent.Types.Type.BallLeftFieldTouchLine,
-            BallLeftFieldTouchLine = new() { ByTeam = Team.Yellow },
+            BallLeftFieldTouchLine = new() { ByTeam = firstBlue ? Team.Yellow : Team.Blue },
         });
-        var yellow = blue.Clone();
-        yellow.Command = Referee.Types.Command.BallPlacementYellow;
-        yellow.CommandCounter = 10;
-        yellow.CommandTimestamp = yellow.PacketTimestamp = 1000;
-        yellow.NextCommand = Referee.Types.Command.DirectFreeYellow;
-        yellow.GameEvents.Add(new GameEvent
+        var second = first.Clone();
+        second.Command = secondCommand;
+        second.CommandCounter = 10;
+        second.CommandTimestamp = second.PacketTimestamp = 1000;
+        second.NextCommand = firstBlue ? Referee.Types.Command.DirectFreeBlue : Referee.Types.Command.DirectFreeYellow;
+        second.GameEvents.Add(new GameEvent
         {
             Id = "failed-blue", Type = GameEvent.Types.Type.PlacementFailed,
-            Origin = { "Engine" }, PlacementFailed = new() { ByTeam = Team.Blue },
+            Origin = { "Engine" }, PlacementFailed = new() { ByTeam = firstBlue ? Team.Blue : Team.Yellow },
         });
 
         using var source = new UdpRefereeCommandSource(
-            new Packets(blue.ToByteArray(), yellow.ToByteArray()), observeOfficialPlacement: true);
+            new Packets(first.ToByteArray(), second.ToByteArray()), observeOfficialPlacement: true);
         var blueUdp = await source.WaitForChangeAsync(null, CancellationToken.None);
-        var yellowUdp = await source.WaitForChangeAsync(blueUdp.CommandCounter, CancellationToken.None);
-        var active = Observation(1, blueUdp, "BLUE");
+        var secondUdp = await source.WaitForChangeAsync(blueUdp.CommandCounter, CancellationToken.None);
+        var active = Observation(1, blueUdp, firstTeam);
         var ownershipChecks = 0;
         var freshReads = 0;
+        var verifyInputs = new List<string>();
+        var observationLabel = "first";
         var sent = new List<SimulatorCommand>();
         var archive = new WindowsMatchMcapArchiveEvidence();
         var placement = new WindowsOfficialOutPlacement(blueUdp,
-            _ => { ownershipChecks++; return Task.FromResult("owned-transfer"); },
+            _ =>
+            {
+                ownershipChecks++;
+                verifyInputs.Add($"{observationLabel}:counter={active.Udp.CommandCounter}:command={active.Udp.Command}");
+                return Task.FromResult("owned-transfer");
+            },
             _ => Task.FromResult<GameControllerContinuationState?>(new(
                 "BallPlacement", "BallPlacement", active.ApiStage, null, [],
                 "DIRECT", active.ApiSnapshot!.NextCommandForTeam, 0, 0, xMm / 1000, yMm / 1000)),
@@ -71,10 +84,10 @@ public sealed class WindowsOfficialPlacementHandoffTests
             RequestSequence = 3,
             Udp = blueUdp with { Command = Referee.Types.Command.Stop, CommandCounter = 9, PacketTimestamp = 900 },
         }, CancellationToken.None);
-        active = Observation(4, yellowUdp, "YELLOW");
+        active = Observation(4, secondUdp, secondTeam, firstTeam);
         await ObserveTwice();
 
-        Assert.Equal(2, ownershipChecks);
+        Assert.True(ownershipChecks == 2, string.Join("; ", verifyInputs));
         Assert.Equal(2, freshReads);
         Assert.Equal(2, sent.Count);
         Assert.All(sent, command =>
@@ -85,12 +98,14 @@ public sealed class WindowsOfficialPlacementHandoffTests
         });
         var sends = archive.Snapshot().PlacementSends;
         Assert.Equal(new uint[] { 8, 10 }, sends.Select(s => s.Counter));
-        Assert.Equal(new[] { "BLUE", "YELLOW" }, sends.Select(s => s.Team));
-        Assert.NotEqual(sends[0].Episode, sends[1].Episode);
+        Assert.Equal(new[] { firstTeam, secondTeam }, sends.Select(s => s.Team));
+        Assert.Equal(sends[0].Episode, sends[1].Episode);
 
         async Task ObserveTwice()
         {
+            observationLabel = $"counter={active.Udp.CommandCounter}:first";
             await placement.ObserveAsync(active, CancellationToken.None);
+            observationLabel = $"counter={active.Udp.CommandCounter}:duplicate";
             await placement.ObserveAsync(active with
             {
                 RequestSequence = active.RequestSequence + 2,
@@ -102,15 +117,18 @@ public sealed class WindowsOfficialPlacementHandoffTests
         {
             PacketTimestamp = timestamp, CommandTimestamp = timestamp, Command = command, CommandCounter = counter,
             Stage = Referee.Types.Stage.NormalFirstHalf, StageTimeLeft = 30_000_000,
-            NextCommand = Referee.Types.Command.DirectFreeBlue, SourceIdentifier = "same-gc",
+            NextCommand = command == Referee.Types.Command.BallPlacementBlue
+                ? Referee.Types.Command.DirectFreeBlue : Referee.Types.Command.DirectFreeYellow,
+            SourceIdentifier = "same-gc",
             DesignatedPosition = new() { X = xMm, Y = yMm },
             Blue = TeamInfo("Blue"), Yellow = TeamInfo("Yellow"),
         };
 
-        RefereeLifecycleObservation Observation(long sequence, RefereeCommandSnapshot udp, string team) =>
+        RefereeLifecycleObservation Observation(long sequence, RefereeCommandSnapshot udp, string team, string? nextTeam = null) =>
             new(sequence, udp, "BallPlacement", "BallPlacement", "NORMAL_FIRST_HALF", TimeSpan.FromSeconds(30),
                 new(GameControllerCommandKind.BallPlacement, GameControllerMatchPhase.BallPlacement,
-                    Stage: "NORMAL_FIRST_HALF", NextCommand: "DIRECT", NextCommandForTeam: team,
+                    Stage: "NORMAL_FIRST_HALF", NextCommand: "DIRECT",
+                    NextCommandForTeam: nextTeam ?? team,
                     BlueScore: 0, YellowScore: 0, PlacementX: xMm / 1000, PlacementY: yMm / 1000,
                     CommandForTeam: team, PhaseForTeam: team, BlueTeamName: "Blue", YellowTeamName: "Yellow"));
     }
