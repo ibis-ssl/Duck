@@ -307,7 +307,7 @@ public sealed class YamlConfigurationComposerTests
         Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == CompositionErrorCode.FileCountExceeded);
     }
 
-    /// <summary>取り込みの深さ、合計バイト数、単一ファイルのバイト数、ノード数の各上限を超えると、対応する診断だけを返すことを確認します。</summary>
+    /// <summary>取り込みの深さ、合計バイト数、単一ファイルのバイト数、ノード数の各上限を超えると、構成を返さず、対応する診断を返すことを確認します。</summary>
     [Fact]
     public async Task Rejects_depth_byte_and_node_limits_without_returning_partial_configuration()
     {
