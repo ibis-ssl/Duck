@@ -84,8 +84,6 @@ dotnet run --project Tracker/Tracker.DebugHost --launch-profile https
 
 ### `Tracker.RuntimeHost` の場合
 
-Crane で使う場合は、[Docker イメージの作成手順](Tracker/Tracker.RuntimeHost/README.md) を参照してください。
-
 ```bash
 dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profile sim
 ```

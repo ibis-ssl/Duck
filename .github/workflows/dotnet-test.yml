@@ -1983,7 +1983,7 @@ jobs:
     env:
       IMAGE: ghcr.io/ibis-ssl/duck-tracker
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
           submodules: true
@@ -1993,19 +1993,28 @@ jobs:
         run: |
           set -euo pipefail
           tag="$IMAGE:sha-$GITHUB_SHA"
-          docker build -f Tracker/Tracker.RuntimeHost/Dockerfile.source \
-            --build-arg DUCK_REVISION="$GITHUB_SHA" -t "$tag" .
+          bash scripts/tracker-release/test-publish.sh
+          bash scripts/tracker-release/prepare.sh
+          cd "$RUNNER_TEMP/duck-release"
+          docker buildx build --load --platform linux/amd64 --build-context distribution=. -f dist/Dockerfile \
+            --build-arg DUCK_REVISION="$GITHUB_SHA" -t "$tag" src
           test "$(docker image inspect "$tag" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$GITHUB_SHA"
           test "$(docker image inspect "$tag" --format '{{index .Config.Labels "org.opencontainers.image.source"}}')" = "https://github.com/ibis-ssl/Duck"
           docker run --rm --network none --entrypoint sh "$tag" -ec '
             test -f /app/Tracker.RuntimeHost.dll
             test -f /app/SslProto.dll
+            test -s /app/licenses/Microsoft.Runtime.NOTICES.txt
+            test -s /app/licenses/Microsoft.Runtime.LICENSE
+            test "$(stat -c %a /usr/share/duck/source.tar.gz)" = 444
             test -s /app/licenses/SOURCE
             test -z "$(find /app -type f ! -name "*.dll" ! -name "*.pdb" \
               ! -name "Tracker.RuntimeHost" ! -name "libfizzy_mcap_native.so" \
               ! -name "Tracker.RuntimeHost.deps.json" ! -name "Tracker.RuntimeHost.runtimeconfig.json" \
               ! -name "appsettings.json" ! -path "/app/licenses/*" -print)"
-          '
+            cat /usr/share/duck/source.tar.gz
+          ' | cmp - source.tar.gz
+          docker run --rm --network none --entrypoint cat "$tag" /app/licenses/SOURCE | cmp - dist/SOURCE
+          sha256sum source.tar.gz >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish only the current tested main revision
         shell: bash
@@ -2014,14 +2023,4 @@ jobs:
           DOCKER_CONFIG: ${{ runner.temp }}/duck-tracker-docker
         run: |
           set -euo pipefail
-          tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
-          if [[ "$tip" != "$GITHUB_SHA" ]]; then
-            echo "main has advanced; skipping this revision"
-            exit 0
-          fi
-          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          trap 'docker logout ghcr.io' EXIT
-          docker push "$IMAGE:sha-$GITHUB_SHA"
-          docker tag "$IMAGE:sha-$GITHUB_SHA" "$IMAGE:main"
-          docker push "$IMAGE:main"
-          docker image inspect "$IMAGE:main" --format '{{json .RepoDigests}}' >> "$GITHUB_STEP_SUMMARY"
+          bash scripts/tracker-release/publish.sh

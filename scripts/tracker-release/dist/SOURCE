@@ -1,0 +1,18 @@
+Duck Tracker source and local build recipe: /usr/share/duck/source.tar.gz
+https://github.com/ibis-ssl/Duck/tree/@REVISION@
+Duck source files are unmodified. Distribution recipe and supporting files are separate.
+Duck: MIT; see /app/licenses/Duck.LICENSE.
+RoboCup SSL protocol definitions: upstream root licenses GPLv3.
+GC: https://github.com/RoboCup-SSL/ssl-game-controller/tree/9b0765fe7a07a55124f6ee957d4559348462d227
+Simulation: https://github.com/RoboCup-SSL/ssl-simulation-protocol/tree/1e719a8d410cc84847ec69104da44fed13738291
+The 31 proto files and 2 upstream licenses are in src/SslProto/src/external.
+The build produces C# message types in SslProto.dll with Grpc.Tools 2.80.0.
+Fizzy.McapSharp 0.2.0: dist/Fizzy-src.tar.gz includes modified MCAP, native/Cargo.lock and vendor patch records.
+https://github.com/0xfizzy/Fizzy.McapSharp/tree/95a0571ff77078658475442be6cabb7320e50f04
+Google.Protobuf 3.34.1: dist/Google.Protobuf-src.tar.gz
+https://github.com/protocolbuffers/protobuf/tree/4b0c3aacf0657fbf38253b38918d3358dd4319ec
+Microsoft packages 10.0.7: https://github.com/dotnet/dotnet/tree/b16286c2284fecf303dbc12a0bb152476d662e44/src/runtime
+.NET Runtime 10.0.13: https://github.com/dotnet/runtime/tree/6aa72daa24f66c01c3d7b6a32519e9d21396deec
+Ubuntu 24.04: see dist/ubuntu-sources.tsv for versions, dist/ubuntu-dsc.tsv for source control URLs and file hashes.
+Download the .dsc plus the listed files from the same source package page, verify hashes, then use dpkg-source -x on the .dsc.
+See /app/licenses and /usr/share/dotnet for notices. Network access to MCR and NuGet is required.
