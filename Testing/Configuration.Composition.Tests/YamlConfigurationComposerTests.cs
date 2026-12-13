@@ -2,8 +2,10 @@ using Configuration.Composition;
 
 namespace Configuration.Composition.Tests;
 
+/// <summary>実際の YAML ファイルを使い、設定の合成結果と出典、失敗時の診断を検証します。</summary>
 public sealed class YamlConfigurationComposerTests
 {
+    /// <summary>入力辞書が大小文字を区別しなくても、<c>port</c> の指定で <c>Port</c> の既定値が変わらないことを確認します。</summary>
     [Fact]
     public async Task Case_insensitive_arguments_do_not_override_a_differently_cased_default()
     {
@@ -15,6 +17,7 @@ public sealed class YamlConfigurationComposerTests
         Assert.Equal(9000L, Assert.IsType<ConfigValue.Scalar>(settings["second"]).Value.Integer);
     }
 
+    /// <summary>必須の <c>Port</c> に対して <c>port</c> だけを渡すと、未指定として構成を返さないことを確認します。</summary>
     [Fact]
     public async Task Case_insensitive_arguments_do_not_satisfy_a_differently_cased_required_parameter()
     {
@@ -47,6 +50,10 @@ public sealed class YamlConfigurationComposerTests
             Request(files, "entry.yaml", new CompositionLimits(), arguments), CancellationToken.None);
     }
 
+    /// <summary>空写像を重ねる順序にかかわらず、残ったポート番号とその出典だけを記録することを確認します。</summary>
+    /// <param name="first">先に適用する子ファイルのネットワーク設定。</param>
+    /// <param name="second">後から適用する入口ファイルのネットワーク設定。</param>
+    /// <param name="expectedSource">ポート番号を指定したファイル名。</param>
     [Theory]
     [InlineData("{ port: 80 }", "{}", "base.yaml")]
     [InlineData("{}", "{ port: 80 }", "entry.yaml")]
@@ -67,6 +74,7 @@ public sealed class YamlConfigurationComposerTests
         Assert.Equal(port.AdoptedFrom, Assert.Single(port.Candidates).Origin);
     }
 
+    /// <summary>空写像同士を合成すると、空の設定と両方の出典が残り、後の指定を採用することを確認します。</summary>
     [Fact]
     public async Task Preserves_both_origins_when_the_merged_mapping_stays_empty()
     {
@@ -92,6 +100,7 @@ public sealed class YamlConfigurationComposerTests
               network: {mapping}
         """;
 
+    /// <summary>正しい取り込みの後でも、引用符で囲んだ <c>when: 'true'</c> は未対応として構成を返さないことを確認します。</summary>
     [Fact]
     public async Task Rejects_a_quoted_true_condition_even_after_a_valid_include()
     {
@@ -109,6 +118,7 @@ public sealed class YamlConfigurationComposerTests
         Assert.Equal(CompositionErrorCode.UnsupportedCondition, Assert.Single(result.Diagnostics).Code);
     }
 
+    /// <summary>文書内の入れ子が深さの上限を超えると、構成を返さず上限超過を通知することを確認します。</summary>
     [Fact]
     public async Task Rejects_excessive_structure_depth_before_loading_the_document()
     {
@@ -119,6 +129,7 @@ public sealed class YamlConfigurationComposerTests
         Assert.Equal(CompositionErrorCode.ValueLimitExceeded, Assert.Single(result.Diagnostics).Code);
     }
 
+    /// <summary>同じ子を異なる引数で二度取り込んでも循環とせず、同値の上書きを含む全候補と出典を適用順に残すことを確認します。</summary>
     [Fact]
     public async Task Reuses_one_child_with_distinct_arguments_and_keeps_equal_candidates()
     {
@@ -165,6 +176,7 @@ public sealed class YamlConfigurationComposerTests
         Assert.True(Assert.IsType<ConfigValue.Scalar>(configuration.Instances["worker"].Settings.Values["enabled"]).Value.Boolean);
     }
 
+    /// <summary>入口と子のノード数を通算し、合計が上限を超えると構成を返さないことを確認します。</summary>
     [Fact]
     public async Task Counts_yaml_nodes_across_the_entire_request()
     {
@@ -176,6 +188,8 @@ public sealed class YamlConfigurationComposerTests
         Assert.Equal(CompositionErrorCode.ValueLimitExceeded, Assert.Single(result.Diagnostics).Code);
     }
 
+    /// <summary>写像の合成キーや、アンカーまたはタグの付いたキーを拒否することを確認します。</summary>
+    /// <param name="setting">未対応のキー表現を含む設定項目。</param>
     [Theory]
     [InlineData("<<: { port: 8001 }")]
     [InlineData("&anchor port: 8001")]
@@ -189,6 +203,7 @@ public sealed class YamlConfigurationComposerTests
         Assert.NotEmpty(result.Diagnostics);
     }
 
+    /// <summary>入口の整数引数で子のポート番号だけを上書きし、有効フラグと上書き前後の出典が残ることを確認します。</summary>
     [Fact]
     public async Task Reads_typed_yaml_and_tracks_composition_candidates_and_sources()
     {
@@ -221,6 +236,7 @@ public sealed class YamlConfigurationComposerTests
         Assert.Equal(2, configuration.Sources.Count);
     }
 
+    /// <summary>子の整数を入口で文字列に置き換えると、型不一致となり途中の構成も返さないことを確認します。</summary>
     [Fact]
     public async Task Rejects_type_mismatch_without_returning_partial_configuration()
     {
@@ -234,6 +250,7 @@ public sealed class YamlConfigurationComposerTests
         Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == CompositionErrorCode.TypeMismatch);
     }
 
+    /// <summary><c>when: false</c> が付いた取り込みでは、子が存在しなくてもファイル未検出ではなく条件未対応を返すことを確認します。</summary>
     [Fact]
     public async Task Rejects_unsupported_when_without_opening_the_child()
     {
@@ -246,6 +263,7 @@ public sealed class YamlConfigurationComposerTests
         Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == CompositionErrorCode.UnsupportedCondition);
     }
 
+    /// <summary>子が入口を再び取り込む場合、循環を検出して構成を返さないことを確認します。</summary>
     [Fact]
     public async Task Rejects_include_cycle_without_returning_partial_configuration()
     {
@@ -259,6 +277,7 @@ public sealed class YamlConfigurationComposerTests
         Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == CompositionErrorCode.IncludeCycle);
     }
 
+    /// <summary>相対パスで許可ディレクトリの外を指す場合、実在するファイルでも取り込まないことを確認します。</summary>
     [Fact]
     public async Task Rejects_include_outside_allowed_root()
     {
@@ -274,6 +293,7 @@ public sealed class YamlConfigurationComposerTests
         Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == CompositionErrorCode.IncludeOutsideAllowedRoot);
     }
 
+    /// <summary>読込上限が一件なら入口だけで枠を使い切り、子を取り込むと構成を返さないことを確認します。</summary>
     [Fact]
     public async Task Rejects_file_limit_without_returning_partial_configuration()
     {
@@ -287,6 +307,7 @@ public sealed class YamlConfigurationComposerTests
         Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == CompositionErrorCode.FileCountExceeded);
     }
 
+    /// <summary>取り込みの深さ、合計バイト数、単一ファイルのバイト数、ノード数の各上限を超えると、対応する診断だけを返すことを確認します。</summary>
     [Fact]
     public async Task Rejects_depth_byte_and_node_limits_without_returning_partial_configuration()
     {
@@ -309,6 +330,7 @@ public sealed class YamlConfigurationComposerTests
         Assert.Contains(valuesResult.Diagnostics, diagnostic => diagnostic.Code == CompositionErrorCode.ValueLimitExceeded);
     }
 
+    /// <summary>子の引数が親の引数を明示的に参照した場合、親に渡した整数が子の設定に反映されることを確認します。</summary>
     [Fact]
     public async Task Passes_only_explicitly_referenced_parent_arguments_to_child_parameters()
     {
@@ -325,6 +347,7 @@ public sealed class YamlConfigurationComposerTests
         Assert.Equal(8001L, Assert.IsType<ConfigValue.Scalar>(settings.Values["port"]).Value.Integer);
     }
 
+    /// <summary>開始前に取消を要求すると、構成を返さず取消の診断を返すことを確認します。</summary>
     [Fact]
     public async Task Reports_cancellation_without_returning_partial_configuration()
     {
@@ -340,6 +363,7 @@ public sealed class YamlConfigurationComposerTests
         Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == CompositionErrorCode.Cancelled);
     }
 
+    /// <summary>同じ写像で同一キーを二度指定すると、値が同じでも重複として拒否することを確認します。</summary>
     [Fact]
     public async Task Rejects_duplicate_yaml_keys()
     {
@@ -352,6 +376,7 @@ public sealed class YamlConfigurationComposerTests
         Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == CompositionErrorCode.DuplicateKey);
     }
 
+    /// <summary>整数型の入口引数に数字の文字列を渡しても、暗黙変換せず型不一致を返すことを確認します。</summary>
     [Fact]
     public async Task Rejects_request_argument_type_mismatch()
     {
