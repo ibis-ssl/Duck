@@ -4,6 +4,8 @@
 
 ![Windows と Docker Desktop の開発環境](duck-development-udp.dio.svg)
 
+[構成図を原寸で開く](duck-development-udp.dio.svg)
+
 ## 起動経路を選ぶ
 
 | 用途 | コマンド | 起動する RuntimeHost | 詳細 |
