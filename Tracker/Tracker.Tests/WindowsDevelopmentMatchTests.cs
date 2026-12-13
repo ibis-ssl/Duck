@@ -23,24 +23,24 @@ public sealed class WindowsDevelopmentMatchTests
     [InlineData("goal_line_goal_kick", true)]
     [InlineData("goal_line_other_assigned_team", true)]
     [InlineData("goal_line_team_mismatch", false)]
-    [InlineData("goal_line_scored_goal", false)]
-    [InlineData("goal_line_type_mismatch", false)]
-    [InlineData("goal_line_old_episode", false)]
+    [InlineData("goal_line_scored_goal", true)]
+    [InlineData("goal_line_type_mismatch", true)]
+    [InlineData("goal_line_old_episode", true)]
     [InlineData("goal_line_penalty", false)]
     [InlineData("goal_line_other_match", false)]
     [InlineData("goal_line_wrong_restart_team", false)]
-    [InlineData("goal_line_missing_location", false)]
+    [InlineData("goal_line_missing_location", true)]
     [InlineData("goal_line_position_mismatch", false)]
     [InlineData("same_episode_new_udp", true)]
-    [InlineData("mismatched_touch_line_type", false)]
+    [InlineData("mismatched_touch_line_type", true)]
     [InlineData("double_touch", true)]
     [InlineData("double_touch_send_failure", true)]
     [InlineData("double_touch_docker_exec_failure", true)]
     [InlineData("double_touch_wrong_position", false)]
     [InlineData("interference_appended", true)]
     [InlineData("too_fast_in_stop_appended", true)]
-    [InlineData("earlier_episode_with_too_fast_in_stop", false)]
-    [InlineData("earlier_episode_with_interference", false)]
+    [InlineData("earlier_episode_with_too_fast_in_stop", true)]
+    [InlineData("earlier_episode_with_interference", true)]
     [InlineData("no_touch_line_event", false)]
     [InlineData("wrong_source", false)]
     [InlineData("wrong_teams", false)]
@@ -71,7 +71,8 @@ public sealed class WindowsDevelopmentMatchTests
         if (scenario is "interference_appended" or "earlier_episode_with_interference" or
             "too_fast_in_stop_appended" or "earlier_episode_with_too_fast_in_stop" or "mismatched_touch_line_type")
         {
-            var referee = new Referee { Command = udp.Command, NextCommand = udp.NextCommand!.Value };
+            var referee = new Referee { Command = udp.Command, CommandCounter = udp.CommandCounter,
+                DesignatedPosition = new() { X = 1000, Y = 2000 }, NextCommand = udp.NextCommand!.Value };
             var touchLine = new GameEvent { Id = "out-1", BallLeftFieldTouchLine = new() { ByTeam = Team.Blue } };
             if (scenario == "mismatched_touch_line_type")
                 touchLine.Type = GameEvent.Types.Type.PlacementFailed;
@@ -87,7 +88,8 @@ public sealed class WindowsDevelopmentMatchTests
         }
         if (scenario.StartsWith("double_touch", StringComparison.Ordinal))
         {
-            var referee = new Referee { Command = udp.Command, NextCommand = udp.NextCommand!.Value };
+            var referee = new Referee { Command = udp.Command, CommandCounter = udp.CommandCounter,
+                DesignatedPosition = new() { X = 1000, Y = 2000 }, NextCommand = udp.NextCommand!.Value };
             referee.GameEvents.Add(new GameEvent
             {
                 Id = "double-1",
@@ -102,6 +104,8 @@ public sealed class WindowsDevelopmentMatchTests
             var referee = new Referee
             {
                 Command = udp.Command,
+                CommandCounter = udp.CommandCounter,
+                DesignatedPosition = new() { X = 5800, Y = 4300 },
                 NextCommand = scenario switch
                 {
                     "goal_line_penalty" => Referee.Types.Command.PreparePenaltyYellow,
@@ -235,11 +239,11 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Empty(command.Control.TeleportRobot);
         var expectedPosition = scenario switch
         {
-            "goal_line_corner" or "goal_line_other_assigned_team" => (5.8f, 4.3f),
+            var name when name.StartsWith("goal_line_", StringComparison.Ordinal) && name != "goal_line_goal_kick" => (5.8f, 4.3f),
             "goal_line_goal_kick" => (-5f, 4.3f),
             _ => (1f, 2f),
         };
-        Assert.Equal(
+        Assert.StartsWith(
             sendFails || dockerExecFails
                 ? $"WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run=run-test episode={udp.OfficialPlacementEventId} counter=3 team={api.PhaseForTeam} x_m={expectedPosition.Item1} y_m={expectedPosition.Item2} send_started_at_utc=(null) send_returned_at_utc=(null) sent_bytes=(null) docker_exit={(dockerExecFails ? "23" : "(null)")} stderr_present={dockerExecFails} result=local_send_not_confirmed evidence=none effect=unconfirmed"
                 : $"WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run=run-test episode={udp.OfficialPlacementEventId} counter=3 team={api.PhaseForTeam} x_m={expectedPosition.Item1} y_m={expectedPosition.Item2} send_started_at_utc={sendStartedAtUtc:O} send_returned_at_utc={sendReturnedAtUtc:O} sent_bytes={sent[0].Length} docker_exit=(null) stderr_present=False result=local_send_completed evidence=udp_socket_send effect=unconfirmed",

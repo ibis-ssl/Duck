@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Diagnostics;
 using System.Net;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
@@ -640,24 +641,51 @@ internal sealed class WindowsDevelopmentMatch(
         }
     }
 
-    private async Task<string> VerifyOfficialPlacementTargetAsync(
-        IReadOnlyList<WindowsMatchRunningImageEvidence> images, CancellationToken token)
-    {
-        string? sharedNamespace = null;
-        string? transferId = null;
-        foreach (var service in new[] { ComposeSimulationStack.OwnerServiceName, "simulator", "game-controller", "development-udp-transfer" })
-        {
-            var expected = images.Single(item => item.Service == service && item.VerificationStatus == "verified");
-            if (expected.ContainerId is not { } id || await ComposeAsync(token, "ps", "--quiet", service) != id)
-                throw new InvalidOperationException($"The owned {service} container changed before official ball placement.");
+    private Task<string> VerifyOfficialPlacementTargetAsync(
+        IReadOnlyList<WindowsMatchRunningImageEvidence> images, CancellationToken token) =>
+        VerifyOfficialPlacementTargetAsync(stack, runner, images, token);
 
-            await stack.VerifyWindowsMatchEngineAsync(runner, token);
-            var json = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
-                ["inspect", "--type", "container", "--format", "{{json .}}", id], token);
-            using var document = JsonDocument.Parse(json);
-            var root = document.RootElement;
-            if (!HasOwnedContainerLabels(root, service) || ReadInspectString(root, "Image") != expected.RuntimeImage)
-                throw new InvalidOperationException($"The owned {service} identity changed before official ball placement.");
+    internal static async Task<string> VerifyOfficialPlacementTargetAsync(ComposeSimulationStack stack,
+        IComposeCommandRunner runner, IReadOnlyList<WindowsMatchRunningImageEvidence> images,
+        CancellationToken token)
+    {
+        await stack.VerifyWindowsMatchEngineAsync(runner, token);
+        string[] services = [ComposeSimulationStack.OwnerServiceName, "simulator", "game-controller", "development-udp-transfer"];
+        var expectedImages = services.Select(service => images.Single(item =>
+            item.Service == service && item.VerificationStatus == "verified")).ToArray();
+        var idsByService = await ReadPlacementContainerIdsAsync(stack, runner, services, token);
+        var ids = new string[services.Length];
+        for (var index = 0; index < services.Length; index++)
+        {
+            var service = services[index];
+            if (!idsByService.TryGetValue(service, out var id) ||
+                expectedImages[index].ContainerId is not { Length: > 0 } expectedId || id != expectedId)
+            {
+                throw new InvalidOperationException($"The owned {service} container changed before official ball placement.");
+            }
+            ids[index] = id;
+        }
+
+        var json = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
+            ["inspect", "--type", "container", .. ids], token);
+        using var document = JsonDocument.Parse(json);
+        var results = document.RootElement;
+        if (results.ValueKind != JsonValueKind.Array || results.GetArrayLength() != ids.Length)
+            throw new InvalidOperationException("The placement ownership snapshot did not contain all required containers.");
+
+        string? sharedNamespace = null;
+        for (var index = 0; index < services.Length; index++)
+        {
+            var service = services[index];
+            var id = ids[index];
+            var matches = results.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.Object &&
+                ReadInspectString(item, "Id") == id).ToArray();
+            if (matches.Length != 1 || !HasOwnedContainerLabels(stack, matches[0], service) ||
+                !TryReadComposeOneOff(matches[0], out var isOneOff) || isOneOff ||
+                ReadInspectString(matches[0], "Image") != expectedImages[index].RuntimeImage ||
+                !matches[0].TryGetProperty("State", out var state) || state.ValueKind != JsonValueKind.Object ||
+                !state.TryGetProperty("Running", out var running) || running.ValueKind != JsonValueKind.True)
+                throw new InvalidOperationException($"The owned {service} identity or running state changed before official ball placement.");
 
             var network = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
                 ["exec", id, "readlink", "/proc/self/ns/net"], token);
@@ -665,12 +693,50 @@ internal sealed class WindowsDevelopmentMatch(
                 sharedNamespace is not null && network != sharedNamespace)
                 throw new InvalidOperationException($"The owned {service} does not share the match network namespace.");
             sharedNamespace = network;
-            if (service == "development-udp-transfer")
-                transferId = id;
         }
 
         await stack.VerifyWindowsMatchEngineAsync(runner, token);
-        return transferId!;
+        return ids[^1];
+    }
+
+    private static async Task<Dictionary<string, string>> ReadPlacementContainerIdsAsync(
+        ComposeSimulationStack stack, IComposeCommandRunner runner, IReadOnlyCollection<string> expectedServices,
+        CancellationToken token)
+    {
+        // Read one fresh, run-scoped snapshot rather than starting one Compose CLI process per service.
+        // The inspect and Engine checks below still validate every identity and runtime property.
+        var output = await WindowsDevelopmentMatchInputs.RunDockerAsync(stack, runner,
+            ["ps", "--all", "--no-trunc", "--filter", $"label={DockerContainerSpec.RunLabel}={stack.RunId}",
+                "--filter", $"label=com.docker.compose.project={stack.ProjectName}",
+                "--format", "{{.ID}}|{{.Label \"com.docker.compose.project\"}}|{{.Label \"com.docker.compose.service\"}}|{{.Label \"com.docker.compose.oneoff\"}}"], token);
+        var ids = new Dictionary<string, string>(StringComparer.Ordinal);
+        var expected = expectedServices.ToHashSet(StringComparer.Ordinal);
+        foreach (var line in output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var fields = line.Split('|', 4);
+            if (fields.Length != 4 || string.IsNullOrWhiteSpace(fields[0]))
+                throw new InvalidOperationException("The placement ownership snapshot contained a malformed container row.");
+
+            // Compose's normal `compose ps` view excludes one-off containers. This Docker `ps --all`
+            // snapshot includes them, so preserve that service-container behavior explicitly. Ignore
+            // rows outside this Compose project before validating their service-specific labels; a
+            // same-run diagnostic container need not have Compose labels at all.
+            if (!StringComparer.Ordinal.Equals(fields[1], stack.ProjectName)) continue;
+            if (string.IsNullOrWhiteSpace(fields[2]) || !bool.TryParse(fields[3], out var oneOff))
+                throw new InvalidOperationException("The placement ownership snapshot contained malformed Compose labels.");
+            if (oneOff || !expected.Contains(fields[2])) continue;
+            if (!ids.TryAdd(fields[2], fields[0]))
+                throw new InvalidOperationException($"The placement ownership snapshot contained duplicate {fields[2]} containers.");
+        }
+        return ids;
+    }
+
+    private static bool TryReadComposeOneOff(JsonElement root, out bool oneOff)
+    {
+        oneOff = false;
+        return root.TryGetProperty("Config", out var config) && config.ValueKind == JsonValueKind.Object &&
+            config.TryGetProperty("Labels", out var labels) && labels.ValueKind == JsonValueKind.Object &&
+            bool.TryParse(ReadLabel(labels, "com.docker.compose.oneoff"), out oneOff);
     }
 
     private async Task<SimulatorControlSendEvidence> SendOfficialPlacementAsync(
@@ -828,7 +894,10 @@ internal sealed class WindowsDevelopmentMatch(
             os is not null && architecture is not null ? $"{os}/{architecture}" : null);
     }
 
-    private bool HasOwnedContainerLabels(JsonElement root, string serviceName)
+    private bool HasOwnedContainerLabels(JsonElement root, string serviceName) =>
+        HasOwnedContainerLabels(stack, root, serviceName);
+
+    private static bool HasOwnedContainerLabels(ComposeSimulationStack stack, JsonElement root, string serviceName)
     {
         if (!root.TryGetProperty("Config", out var config) || config.ValueKind != JsonValueKind.Object ||
             !config.TryGetProperty("Labels", out var labels) || labels.ValueKind != JsonValueKind.Object)
@@ -1456,34 +1525,71 @@ internal sealed class WindowsOfficialOutPlacement(
     ILogger logger,
     WindowsMatchMcapArchiveEvidence mcapArchiveEvidence)
 {
-    private readonly HashSet<string> dispatched = new(StringComparer.Ordinal);
+    private readonly HashSet<uint> dispatched = [];
+    private RefereeCommandSnapshot? newestReferee;
+    private bool ended;
+
+    private bool ObserveReferee(RefereeCommandSnapshot udp)
+    {
+        if (ended || string.IsNullOrWhiteSpace(initial.SourceIdentifier) ||
+            udp.SourceIdentifier != initial.SourceIdentifier ||
+            udp.BlueTeamName != initial.BlueTeamName || udp.YellowTeamName != initial.YellowTeamName ||
+            udp.PacketTimestamp is not { } timestamp ||
+            udp.CommandCounter < initial.CommandCounter || timestamp < initial.PacketTimestamp.GetValueOrDefault())
+            return false;
+
+        if (newestReferee is { } previous &&
+            (timestamp <= previous.PacketTimestamp.GetValueOrDefault() || udp.CommandCounter < previous.CommandCounter))
+            return false;
+
+        if (udp.Stage == Referee.Types.Stage.PostGame)
+        {
+            ended = true;
+            return false;
+        }
+        if (newestReferee is { } sameCounter && udp.CommandCounter == sameCounter.CommandCounter &&
+            udp.Command != sameCounter.Command)
+            return false;
+
+        newestReferee = udp;
+        return true;
+    }
 
     internal async Task ObserveAsync(RefereeLifecycleObservation observation, CancellationToken token)
     {
         var udp = observation.Udp;
-        if (udp.OfficialPlacementEventId is not { } eventId || dispatched.Contains(eventId) ||
+        if (!ObserveReferee(udp) || udp.OfficialPlacementEventId is not { } eventId || dispatched.Contains(udp.CommandCounter) ||
             udp.Stage is not (Referee.Types.Stage.NormalFirstHalf or Referee.Types.Stage.NormalSecondHalf) ||
             !OfficialBallPlacement.TryGetPlacementTeam(udp.Command, out var placementTeam) ||
-            observation.ApiSnapshot is not { NextCommand: "DIRECT" } api ||
+            observation.ApiSnapshot is not { } api ||
             api.BlueTeamName != udp.BlueTeamName || api.YellowTeamName != udp.YellowTeamName ||
             string.IsNullOrWhiteSpace(initial.BlueTeamName) || string.IsNullOrWhiteSpace(initial.YellowTeamName) ||
             udp.BlueTeamName != initial.BlueTeamName || udp.YellowTeamName != initial.YellowTeamName ||
             udp.SourceIdentifier != initial.SourceIdentifier)
             return;
 
+        var evaluatedAt = DateTimeOffset.UtcNow;
+        var phaseStarted = Stopwatch.GetTimestamp();
         var transferId = await verifyTarget(token);
+        var ownershipMs = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
         using var refresh = CancellationTokenSource.CreateLinkedTokenSource(token);
         refresh.CancelAfter(TimeSpan.FromSeconds(3));
         GameControllerContinuationState? current;
         RefereeLifecycleObservation latest;
+        double controlReadMs;
+        double refereeRecheckMs;
         try
         {
+            phaseStarted = Stopwatch.GetTimestamp();
             current = await readCurrentState(refresh.Token);
+            controlReadMs = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
             if (current is not { Command: "BallPlacement", Phase: "BallPlacement" })
                 return;
 
             // Read the matched referee/API pair last, after the potentially slow Docker checks.
+            phaseStarted = Stopwatch.GetTimestamp();
             latest = await readLatestObservation(observation.RequestSequence, refresh.Token);
+            refereeRecheckMs = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
         }
         catch (OperationCanceledException) when (refresh.IsCancellationRequested && !token.IsCancellationRequested)
         {
@@ -1493,32 +1599,35 @@ internal sealed class WindowsOfficialOutPlacement(
 
         var freshUdp = latest.Udp;
         var freshApi = latest.ApiSnapshot;
-        if (latest.RequestSequence <= observation.RequestSequence ||
+        if (latest.RequestSequence <= observation.RequestSequence || !ObserveReferee(freshUdp) ||
             udp.PacketTimestamp is not { } previousTimestamp || freshUdp.PacketTimestamp is not { } timestamp ||
             timestamp <= previousTimestamp ||
             freshUdp.OfficialPlacementEventId != eventId ||
             freshUdp.CommandCounter != udp.CommandCounter || freshUdp.Command != udp.Command ||
+            freshUdp.NextCommand != udp.NextCommand ||
             freshUdp.Stage != udp.Stage || freshUdp.SourceIdentifier != udp.SourceIdentifier ||
             freshUdp.BlueTeamName != udp.BlueTeamName || freshUdp.YellowTeamName != udp.YellowTeamName ||
             freshUdp.BlueScore != udp.BlueScore || freshUdp.YellowScore != udp.YellowScore ||
             freshUdp.DesignatedPositionX != udp.DesignatedPositionX ||
             freshUdp.DesignatedPositionY != udp.DesignatedPositionY ||
             freshApi is null || freshApi.BlueTeamName != freshUdp.BlueTeamName || freshApi.YellowTeamName != freshUdp.YellowTeamName ||
-            freshApi.NextCommand != "DIRECT" ||
             !OfficialBallPlacement.IsEligibleOfficialPlacement(freshUdp, freshApi, current, placementTeam!,
                 out var x, out var y, out _, out _))
             return;
 
         token.ThrowIfCancellationRequested();
-        if (refresh.IsCancellationRequested || !dispatched.Add(eventId))
+        // Consume the official command before dispatch: even an ambiguous send
+        // must not be retried, including after a target change or another STOP.
+        if (refresh.IsCancellationRequested || !dispatched.Add(udp.CommandCounter))
             return;
 
         SimulatorControlSendEvidence? sendEvidence = null;
         var result = "local_send_not_confirmed";
         var evidenceSource = "none";
+        var dispatchStarted = Stopwatch.GetTimestamp();
         try
         {
-            sendEvidence = await send(transferId, OfficialBallPlacement.CreateBallPlacementCommand(x, y), token);
+            sendEvidence = await send(transferId, OfficialBallPlacement.CreateBallPlacementCommand(x, y), refresh.Token);
             result = sendEvidence.Result;
             if (sendEvidence.SendStartedAtUtc is not null && sendEvidence.SendReturnedAtUtc is not null &&
                 sendEvidence.SentBytes is not null)
@@ -1529,16 +1638,19 @@ internal sealed class WindowsOfficialOutPlacement(
         }
         finally
         {
+            var dispatchMs = Stopwatch.GetElapsedTime(dispatchStarted).TotalMilliseconds;
             WindowsDevelopmentMatch.TryLog(() => mcapArchiveEvidence.RecordPlacementSend(new WindowsMatchPlacementSendRecord(
                 eventId, freshUdp.CommandCounter, placementTeam!, x, y, result,
                 sendEvidence?.Result == "local_send_completed" ? sendEvidence.SendReturnedAtUtc : null,
                 sendEvidence?.SentBytes, sendEvidence?.DockerExitCode)));
             WindowsDevelopmentMatch.TryLog(() => logger.LogInformation(
-                "WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run={RunId} episode={Episode} counter={Counter} team={Team} x_m={X} y_m={Y} send_started_at_utc={SendStartedAtUtc:O} send_returned_at_utc={SendReturnedAtUtc:O} sent_bytes={SentBytes} docker_exit={DockerExitCode} stderr_present={StderrPresent} result={Result} evidence={EvidenceSource} effect=unconfirmed",
+                "WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run={RunId} episode={Episode} counter={Counter} team={Team} x_m={X} y_m={Y} send_started_at_utc={SendStartedAtUtc:O} send_returned_at_utc={SendReturnedAtUtc:O} sent_bytes={SentBytes} docker_exit={DockerExitCode} stderr_present={StderrPresent} result={Result} evidence={EvidenceSource} effect=unconfirmed evaluation_started_at_utc={EvaluatedAt:O} ownership_ms={OwnershipMs} controller_read_ms={ControlReadMs} referee_recheck_ms={RefereeRecheckMs} dispatch_ms={DispatchMs}",
                 runId, eventId, freshUdp.CommandCounter, placementTeam, x, y,
                 sendEvidence?.SendStartedAtUtc, sendEvidence?.SendReturnedAtUtc,
                 sendEvidence?.SentBytes, sendEvidence?.DockerExitCode,
-                !string.IsNullOrWhiteSpace(sendEvidence?.DockerStandardError), result, evidenceSource));
+                !string.IsNullOrWhiteSpace(sendEvidence?.DockerStandardError), result, evidenceSource,
+                evaluatedAt, ownershipMs, controlReadMs, refereeRecheckMs,
+                dispatchMs));
         }
     }
 }
