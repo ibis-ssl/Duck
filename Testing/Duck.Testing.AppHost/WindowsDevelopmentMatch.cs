@@ -709,15 +709,27 @@ internal sealed class WindowsDevelopmentMatch(
             var status = "unavailable";
             try
             {
-                var inspection = await runner.RunAsync(stack.DockerExecutable,
+                var inspectionTask = runner.RunAsync(stack.DockerExecutable,
                     ["--host", FixedMatchDocker.LocalDockerDesktopEndpoint, "inspect", "--type", "container",
-                        "--format", "{{.State.Running}}", transferId], diagnostic.Token).ConfigureAwait(false);
-                status = inspection.ExitCode == 0 ? inspection.StandardOutput.Trim() switch
+                        "--format", "{{.State.Running}}", transferId], diagnostic.Token);
+                _ = inspectionTask.ContinueWith(static completed => _ = completed.Exception,
+                    CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+                var cancellation = Task.Delay(Timeout.InfiniteTimeSpan, diagnostic.Token);
+                if (await Task.WhenAny(inspectionTask, cancellation).ConfigureAwait(false) != inspectionTask)
                 {
-                    "true" => "running",
-                    "false" => "stopped",
-                    _ => "unavailable",
-                } : "unavailable";
+                    status = "cancelled_or_timeout";
+                }
+                else
+                {
+                    var inspection = await inspectionTask.ConfigureAwait(false);
+                    status = inspection.ExitCode == 0 ? inspection.StandardOutput.Trim() switch
+                    {
+                        "true" => "running",
+                        "false" => "stopped",
+                        _ => "unavailable",
+                    } : "unavailable";
+                }
             }
             catch (OperationCanceledException) { status = "cancelled_or_timeout"; }
             catch (Exception) { /* Diagnostics must preserve the original send outcome. */ }

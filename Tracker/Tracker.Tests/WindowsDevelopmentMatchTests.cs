@@ -2024,6 +2024,65 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task OfficialPlacementReturnsOriginalFailureWhenDiagnosticRunnerDoesNotReap(
+        bool shortMatchDeadline, bool sendThrows)
+    {
+        var stack = new ComposeSimulationStack("original-match", "original.yml", "original-docker",
+            "mutable-context", windowsMatchEngineId: "original-engine");
+        var transferId = new string('a', 64);
+        var diagnosticStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var delayedDiagnostic = new TaskCompletionSource<ComposeCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var matchDeadline = new CancellationTokenSource();
+        if (shortMatchDeadline)
+            matchDeadline.CancelAfter(TimeSpan.FromMilliseconds(150));
+        var runner = new OfficialPlacementRunner(async (_, arguments, token) =>
+        {
+            if (arguments[2] == "exec")
+            {
+                if (sendThrows)
+                    throw new IOException("original send exception");
+                return new ComposeCommandResult(23, "send output", "send stderr");
+            }
+
+            Assert.Equal("inspect", arguments[2]);
+            diagnosticStarted.TrySetResult(token);
+            return await delayedDiagnostic.Task;
+        });
+        var stopwatch = Stopwatch.StartNew();
+
+        var send = WindowsDevelopmentMatch.SendOfficialPlacementAsync(stack, runner, transferId,
+            [9, 8, 7], new RecordingLogger<WindowsOfficialOutPlacement>(), matchDeadline.Token);
+        try
+        {
+            if (sendThrows)
+            {
+                var exception = await Assert.ThrowsAsync<IOException>(() => send.WaitAsync(
+                    TimeSpan.FromSeconds(shortMatchDeadline ? 1.5 : 3)));
+                Assert.Equal("original send exception", exception.Message);
+            }
+            else
+            {
+                var result = await send.WaitAsync(TimeSpan.FromSeconds(shortMatchDeadline ? 1.5 : 3));
+                Assert.Equal("local_send_not_confirmed", result.Result);
+                Assert.Equal(23, result.DockerExitCode);
+                Assert.Equal("send stderr", result.DockerStandardError);
+            }
+            Assert.Equal(2, runner.Calls);
+            var diagnosticToken = await diagnosticStarted.Task.WaitAsync(TimeSpan.FromSeconds(1));
+            Assert.True(diagnosticToken.IsCancellationRequested);
+            Assert.True(stopwatch.Elapsed < (shortMatchDeadline ? TimeSpan.FromSeconds(1.5) : TimeSpan.FromSeconds(3)));
+        }
+        finally
+        {
+            delayedDiagnostic.TrySetException(new IOException("late diagnostic failure"));
+        }
+    }
+
+    [Theory]
     [InlineData("valid")]
     [InlineData("short_id")]
     [InlineData("replaced_at_startup")]
