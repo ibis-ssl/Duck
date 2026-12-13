@@ -113,7 +113,7 @@ dotnet run --file scripts/start-duck-simulation.cs
 dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --no-restore
 ```
 
-資源を保持する場合は、起動と削除に同じ識別子を指定します。保持した資源は再起動時に再利用される場合があるため、変更を反映するには通常起動を使うか、既存の資源を明示的に削除してから起動します。資源を再利用した過去の測定と今回の検証範囲は、[起動手順の検証範囲](Testing/README.md#検証範囲と未確認事項)を参照してください。
+資源を保持する場合は、起動と削除に同じ識別子を指定します。保持した資源は再起動時に再利用される場合があるため、変更を反映するには通常起動を使うか、既存の資源を明示的に削除してから起動します。資源を再利用した過去の測定と今回の検証範囲は、[起動手順の検証範囲](Testing/README.md#設計と診断)を参照してください。
 
 ```powershell
 dotnet run --file scripts/start-duck-simulation.cs -- --persistent --stack-id duck-local-dev
@@ -133,4 +133,4 @@ Git、.NET 10 SDK、WSL と、Linux コンテナを実行できる Docker Deskto
 dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 ```
 
-起動ツールが不足している固定 `Proto` と試合用イメージを取得し、Duck と転送イメージを構築して、Windows 上の Duck と Docker 側の Simulator、Game Controller、Crane、TIGERs、AutoRef を接続します。試合環境の成立は、イメージの照合、ビジョン・追跡データと Crane の通信、終了後の資源の回収で確認します。時計進行と完走は別に確認します。起動条件と結果ファイルの場所は [Windows の試合手順](Testing/README.md#windows-の開発用試合を起動)を参照してください。
+起動ツールが不足している固定 `Proto` と試合用イメージを取得し、Duck と転送イメージを構築して、Windows 上の Duck と Docker 側の Simulator、Game Controller、Crane、TIGERs、AutoRef を接続します。試合環境の成立は、イメージの照合、ビジョン・追跡データと Crane の通信、終了後の資源の回収で確認します。時計進行と完走は別に確認します。起動条件と結果ファイルの場所は [Windows の試合手順](Testing/README.md#設定例と起動)を参照してください。

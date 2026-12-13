@@ -4,6 +4,8 @@
 
 通信準備の判定、起動待ち、失敗後の停止と資源回収の順序・条件を説明します。
 
+AppHost は論理資源を登録し、DCP はそのコンテナを管理します。DCP の資源通知は起動・停止などの状態変化を伝えるもので、通信やサービスの準備完了そのものではありません。
+
 ## 全体のどこか
 
 資源の起動依存、サービス別の準備確認、試験終了と回収が全体のどこに位置するかを示します。
@@ -12,7 +14,9 @@
 
 ![試験環境の全体の進行](aspire-apphost-flow-overview.dio.svg)
 
-DCP は資源状態を AppHost に通知し、Aspire の `ResourceHealthCheckService` は別に登録済み HealthCheck を呼び出します。通知の流れは[資源通知から所有再検証までの図](aspire-apphost-readiness.dio.svg)、HealthCheck の呼び出しと共有状態は次の図に示します。
+DCP は資源状態を AppHost に通知し、Aspire の `ResourceHealthCheckService` は別に登録済み HealthCheck を呼び出します。通知から所有再検証までを次の図に、HealthCheck の呼び出しと共有状態を後段の図に示します。
+
+![資源通知から所有再検証まで](aspire-apphost-readiness.dio.svg)
 
 `GameControllerVisionOnly` で `Testing:IdentityControl:DesktopBridgeEnabled=true` の場合、Game Controller は Duck の開始だけを `WaitForStart` で待ちます。Duck の診断識別子が未確定な間は `/health/vision` が未準備となるため、健康状態を待つ依存にすると Game Controller と RefereeDriver の起動が止まります。RefereeDriver は Game Controller の開始後に起動し、Game Controller API の状態と審判情報を照合します。デスクトップブリッジを無効にする従来経路では、Game Controller の Duck 健康状態待ちを維持します。
 
@@ -33,8 +37,6 @@ Crane と Game Controller の確認処理はそれぞれの役割に対して登
 ### 通知監視と所有再検証
 
 登録後、通知監視、CM4 セッションの完了通知、所有再検証は並行して動きます。通知監視と完了通知の要求は容量 1 のシグナルに合流します。検証中にも次の要求を1件保持できます。
-
-![資源通知から所有再検証まで](aspire-apphost-readiness.dio.svg)
 
 ### 独立した準備確認
 
