@@ -33,6 +33,7 @@ internal sealed class WindowsDevelopmentMatch(
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan InitialKickoffPreparationTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan NormalStartConfirmationTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan MaximumDuration = TimeSpan.FromMinutes(5);
     private readonly IComposeCommandRunner runner = new DockerComposeCommandRunner();
@@ -187,7 +188,7 @@ internal sealed class WindowsDevelopmentMatch(
                     throw new TimeoutException(confirmationTimeout
                         ? startDiagnostics.KickoffDeadlineBasis == "normal_start_local_send"
                             ? "The referee and Game Controller did not confirm NORMAL_START within five seconds of local send completion."
-                            : "The initial kickoff did not send NORMAL_START within ten seconds of the kickoff offer."
+                            : "The initial kickoff did not send NORMAL_START within fifteen seconds of the kickoff offer."
                         : standardWindowsMatch
                             ? "The Game Controller did not confirm RUNNING within ten seconds of observing referee NORMAL_START."
                             : "Initial kickoff did not reach RUNNING with a decreasing stage clock within ten seconds.", exception);
@@ -300,12 +301,12 @@ internal sealed class WindowsDevelopmentMatch(
         var time = timeProvider ?? TimeProvider.System;
         var began = time.GetTimestamp();
         RefereeCommandSnapshot? preparation;
-        using (var sendDeadline = new CancellationTokenSource(StartTimeout, time))
+        using (var sendDeadline = new CancellationTokenSource(InitialKickoffPreparationTimeout, time))
         using (var send = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, sendDeadline.Token))
         {
-            diagnostics.StartWindow(StartTimeout, enforceSendDeadline: true, startedAt: began);
+            diagnostics.StartWindow(InitialKickoffPreparationTimeout, enforceSendDeadline: true, startedAt: began);
             send.Token.ThrowIfCancellationRequested();
-            if (time.GetElapsedTime(began) >= StartTimeout)
+            if (time.GetElapsedTime(began) >= InitialKickoffPreparationTimeout)
                 throw new InitialKickoffDeadlineException();
             preparation = await sendInitialKickoff(send.Token);
         }

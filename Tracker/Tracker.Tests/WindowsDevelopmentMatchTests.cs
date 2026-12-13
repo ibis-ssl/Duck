@@ -624,6 +624,8 @@ public sealed class WindowsDevelopmentMatchTests
     [Theory]
     [InlineData("crosses_original_deadline")]
     [InlineData("send_budget_consumed_by_log")]
+    [InlineData("preparation_ready_before_15_seconds")]
+    [InlineData("preparation_ready_at_15_seconds")]
     [InlineData("matched_before_deadline_returned_after")]
     [InlineData("matched_after_deadline")]
     [InlineData("late_confirmation")]
@@ -639,7 +641,10 @@ public sealed class WindowsDevelopmentMatchTests
         var logger = new RecordingLogger<WindowsDevelopmentMatch>(entry =>
         {
             if (scenario == "send_budget_consumed_by_log" && entry.Contains("basis=first_kickoff_offer", StringComparison.Ordinal))
-                time.Microseconds = 10_000_000;
+                time.Microseconds = 15_000_000;
+            if (scenario is "preparation_ready_before_15_seconds" or "preparation_ready_at_15_seconds" &&
+                entry.Contains("basis=first_kickoff_offer", StringComparison.Ordinal))
+                time.Microseconds = scenario == "preparation_ready_before_15_seconds" ? 14_999_999 : 15_000_000;
         });
         var diagnostics = new WindowsMatchStartDiagnostics("run-test", logger, timeProvider: time);
         var confirmed = WindowsRunningSample(202, 2, 45, Referee.Types.Command.NormalStart);
@@ -658,9 +663,19 @@ public sealed class WindowsDevelopmentMatchTests
             if (scenario == "not_sent")
                 return Task.FromResult<RefereeCommandSnapshot?>(preparation);
             Assert.True(diagnostics.BeginAction(GameControllerContinueAction.NormalStart));
-            time.Microseconds = scenario == "late_send_start" ? 10_000_000 : 7_783_000;
+            time.Microseconds = scenario switch
+            {
+                "late_send_start" => 15_000_000,
+                "preparation_ready_before_15_seconds" => 14_999_999,
+                _ => 7_783_000,
+            };
             diagnostics.RecordSendMilestone(GameControllerSendMilestone.SendStarted, null);
-            time.Microseconds = scenario == "late_send_end" ? 10_000_000 : 7_800_000;
+            time.Microseconds = scenario switch
+            {
+                "late_send_end" => 15_000_000,
+                "preparation_ready_before_15_seconds" => 14_999_999,
+                _ => 7_800_000,
+            };
             diagnostics.RecordSendMilestone(GameControllerSendMilestone.SendFinished, null);
             if (scenario == "late_cleanup")
                 time.Microseconds = 12_800_000;
@@ -675,6 +690,7 @@ public sealed class WindowsDevelopmentMatchTests
                 "late_confirmation" => 12_800_000,
                 "matched_after_deadline" => 12_800_001,
                 "matched_before_deadline_returned_after" => 12_799_999,
+                "preparation_ready_before_15_seconds" => 15_100_000,
                 _ => 10_765_000,
             };
             if (scenario == "no_response" || scenario == "stale_or_other_match" && reads == 3)
@@ -706,11 +722,16 @@ public sealed class WindowsDevelopmentMatchTests
         Task<RefereeLifecycleObservation> Verify() => WindowsDevelopmentMatch.SendAndConfirmInitialKickoffAsync(
             preparation, Send, Read, diagnostics, CancellationToken.None, time);
 
-        if (scenario is "crosses_original_deadline" or "matched_before_deadline_returned_after")
+        if (scenario is "crosses_original_deadline" or "matched_before_deadline_returned_after" or "preparation_ready_before_15_seconds")
         {
             var result = await Verify();
             Assert.Equal(confirmed.Udp, result.Udp);
-            Assert.Equal(scenario == "crosses_original_deadline" ? 10_765_000L : 12_799_999L, result.MatchedAtTimestamp);
+            Assert.Equal(scenario switch
+            {
+                "crosses_original_deadline" => 10_765_000L,
+                "matched_before_deadline_returned_after" => 12_799_999L,
+                _ => 15_100_000L,
+            }, result.MatchedAtTimestamp);
             Assert.Equal(1, reads);
             Assert.Single(logger.Entries, entry => entry.Contains("WINDOWS_MATCH_KICKOFF_SEND", StringComparison.Ordinal));
             Assert.Single(logger.Entries, entry => entry.Contains("WINDOWS_MATCH_KICKOFF_UDP", StringComparison.Ordinal));
@@ -725,7 +746,7 @@ public sealed class WindowsDevelopmentMatchTests
             await Assert.ThrowsAsync<WindowsDevelopmentMatch.InitialKickoffDeadlineException>(Verify);
             Assert.Equal(scenario is "late_confirmation" or "matched_after_deadline" ? 1 : 0, reads);
         }
-        Assert.Equal(scenario == "send_budget_consumed_by_log" ? 0 : 1, sendAttempts);
+        Assert.Equal(scenario is "send_budget_consumed_by_log" or "preparation_ready_at_15_seconds" ? 0 : 1, sendAttempts);
     }
 
     [Theory]
