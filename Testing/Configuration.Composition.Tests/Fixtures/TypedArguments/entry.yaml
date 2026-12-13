@@ -1,6 +1,6 @@
 version: 1
 parameters:
-  entryPort: { type: int, default: 8001 }
+  entryPort: { type: int }
 includes:
   - file: parts/base.yaml
 instances:

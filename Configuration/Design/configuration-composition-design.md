@@ -1,6 +1,6 @@
 # 設定合成ライブラリの設計案
 
-状態: 未実装の設定合成ライブラリ設計案です。
+状態: Issue #249 の初版は独立した YAML 合成ライブラリとして実装済みです。CEL 条件評価は後続課題で扱い、初版は `when` を明示的に拒否します。
 
 設計対象の基準は `main` の `7c8e860899f08acd4b02a0cdf1b44eba180a9f21` です。旧基準 `d215ec0c3b9daef978bf889c15addbe97623da59` は履歴の参照だけに使います。
 
@@ -21,7 +21,7 @@
 
 ## 一般的な利用例
 
-共通設定 `parts/base.yaml` を取り込み、入口 `entry.yaml` で通信に使う番号だけを変更する例です。これは設計上の案で、まだ実行できません。
+共通設定 `parts/base.yaml` を取り込み、入口 `entry.yaml` で通信に使う番号だけを変更する例です。条件なしの例は初版でも実行できます。
 
 この節の `worker`、`service`、`port`、`enabled` は仕組みを説明するための汎用の架空キーです。Duck の実設定として使う値ではありません。Duck の実際の設定項目を使った提案例は[Duck 側の利用設計案](duck-configuration-composition-usage.md#本番で-duck-単体を使う最短例)に示します。
 
@@ -408,7 +408,7 @@ public sealed record ResolvedValueTrace(
 
 ### `YAML` 読込
 
-`YAML` の解析と文書型の取得には [`YamlDotNet`](https://github.com/aaubry/YamlDotNet) を採用する。これは `CEL` 評価器の選定とは分けて扱う。採用は設計上の選択であり、製品プロジェクトへの依存追加や実装を意味しない。行・列の保持、重複キー検出、`YAML` 1.2 相当の単一値解釈、別名等の無効化、深さとサイズの制限は、実装時に確認する。あわせて、`YAML` の位置情報や文字列の引用、同じファイルの二回利用、Windows の別名位置でも出典と循環検出が安定することを、読込側の検証で確認する。
+`YAML` の解析と文書型の取得には [`YamlDotNet`](https://github.com/aaubry/YamlDotNet) を採用する。これは `CEL` 評価器の選定とは分けて扱う。行・列の保持、重複キー検出、`YAML` 1.2 相当の単一値解釈、別名等の無効化、深さとサイズの制限は、実装時に確認する。あわせて、`YAML` の位置情報や文字列の引用、同じファイルの二回利用、Windows の別名位置でも出典と循環検出が安定することを、読込側の検証で確認する。
 
 ### `CEL` 式評価
 
@@ -442,4 +442,4 @@ public sealed record ResolvedValueTrace(
 
 ## 未決事項
 
-[`YamlDotNet`](https://github.com/aaubry/YamlDotNet) は設計上の `YAML` 読込依存として選定済みですが、版と実装は未確定です。`CEL` 評価器、対象 .NET、評価・読込上限、ファイルの実体識別は未決で、技術検証後に確定します。製品への依存追加と実装はまだ行っていません。
+初版は .NET 10 と YamlDotNet 18.1.0 を使用します。読込上限は `CompositionLimits` で指定します。ファイルの循環はリンク解決後のパスで調べます。ハードリンクや Windows 固有の別名の同一性は保証しません。`CEL` 評価器の選定は後続課題です。

@@ -2,6 +2,12 @@
 
 Issue #249 と設計 #152 を基準に、独立した `Configuration.Composition` C# ライブラリを段階的に実装する。
 
+## 実装状態
+
+- 実 YAML fixture と `CompositionRequest` → `IConfigurationComposer.ComposeAsync` → `CompositionResult` の経路を実装し、候補値とファイル位置付き出典を返す。
+- 条件なしの相対取り込み、型付き引数、型・形不一致、循環、許可ルート、取消、読込・展開・値の上限を実装した。
+- `when` を `UnsupportedCondition` で拒否する。条件評価は後続課題。
+
 ## 責務と公開境界
 
 - 公開 API は設計案の `CompositionRequest`、`IConfigurationComposer.ComposeAsync`、`CompositionResult` を起点にする。
@@ -11,8 +17,8 @@ Issue #249 と設計 #152 を基準に、独立した `Configuration.Composition
 
 ## 検証単位
 
-1. `TypedArguments` の実 YAML 2 枚を、明示的な型付き引数と条件なしの相対取り込みで展開し、最終 `port: 8001`、`enabled: true`、候補 8000/8001 と各ファイルの出典を確認する。
-2. 型不一致、循環、許可ルート外、上限、取消、`when` を個別に拒否し、すべて失敗結果に構成がないことを確認する。
+1. `TypedArguments` の実 YAML 2 枚を、Compose 要求の明示的な型付き引数と条件なしの相対取り込みで展開し、最終 `port: 8001`、`enabled: true`、候補 8000/8001 と各ファイルの出典を確認する。
+2. 型不一致、循環、許可ルート外、深さ・ファイル数・バイト数・値数の上限、取消、`when` を個別に拒否し、失敗結果に構成がないことを確認する。
 3. YAML ライブラリと公開 API の依存境界を確認し、Duck／Aspire の参照がないことを確かめる。
 
 ## 設計上の選択と非目標
