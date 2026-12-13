@@ -1518,7 +1518,9 @@ internal sealed class WindowsOfficialOutPlacement(
     ILogger logger,
     WindowsMatchMcapArchiveEvidence mcapArchiveEvidence)
 {
-    private readonly Dictionary<string, PlacementEpisode> episodes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, PlacementEpisode> observedEpisodes = new(StringComparer.Ordinal);
+    private readonly HashSet<string> initialDispatchAttempts = new(StringComparer.Ordinal);
+    private readonly HashSet<string> handoffDispatchAttempts = new(StringComparer.Ordinal);
 
     internal async Task ObserveAsync(RefereeLifecycleObservation observation, CancellationToken token)
     {
@@ -1533,10 +1535,36 @@ internal sealed class WindowsOfficialOutPlacement(
             udp.SourceIdentifier != initial.SourceIdentifier)
             return;
 
-        episodes.TryGetValue(eventId, out var episode);
-        if (episode is null && udp.OfficialPlacementHandoff is not null ||
-            episode is not null && (udp.OfficialPlacementHandoff is null || episode.HandoffConsumed))
+        if (!OfficialBallPlacement.IsObservedOfficialPlacement(udp, api, placementTeam!,
+                out var observedX, out var observedY, out _, out _) ||
+            udp.PacketTimestamp is not { } observedPacketTimestamp ||
+            string.IsNullOrWhiteSpace(udp.SourceIdentifier))
             return;
+
+        var isHandoff = udp.OfficialPlacementHandoff is not null;
+        if (!observedEpisodes.TryGetValue(eventId, out var episode))
+        {
+            if (isHandoff)
+                return;
+
+            episode = new PlacementEpisode(
+                udp.CommandCounter, observedPacketTimestamp, udp.CommandTimestamp,
+                udp.SourceIdentifier!, udp.BlueTeamName!, udp.YellowTeamName!, placementTeam!,
+                udp.BlueScore, udp.YellowScore, observedX, observedY);
+            if (!observedEpisodes.TryAdd(eventId, episode))
+                return;
+        }
+        else if (isHandoff)
+        {
+            if (handoffDispatchAttempts.Contains(eventId) ||
+                !IsEligibleHandoff(episode, udp, placementTeam!, observedX, observedY))
+                return;
+        }
+        else if (handoffDispatchAttempts.Contains(eventId) || initialDispatchAttempts.Contains(eventId) ||
+                 !IsSameInitialPlacementObservation(episode, udp, placementTeam!, observedX, observedY))
+        {
+            return;
+        }
 
         var transferId = await verifyTarget(token);
         using var refresh = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -1577,7 +1605,7 @@ internal sealed class WindowsOfficialOutPlacement(
                 out var x, out var y, out _, out _))
             return;
 
-        if (episode is not null &&
+        if (isHandoff &&
             (!IsEligibleHandoff(episode, udp, placementTeam!, x, y) ||
              !IsEligibleHandoff(episode, freshUdp, placementTeam!, x, y)))
             return;
@@ -1586,19 +1614,9 @@ internal sealed class WindowsOfficialOutPlacement(
         if (refresh.IsCancellationRequested)
             return;
 
-        if (episode is null)
-        {
-            episode = new PlacementEpisode(
-                udp.CommandCounter, udp.PacketTimestamp!.Value, udp.CommandTimestamp,
-                udp.SourceIdentifier!, udp.BlueTeamName!, udp.YellowTeamName!, placementTeam!,
-                udp.BlueScore, udp.YellowScore, x, y);
-            if (!episodes.TryAdd(eventId, episode))
-                return;
-        }
-        else
-        {
-            episode.HandoffConsumed = true;
-        }
+        var dispatchAttempts = isHandoff ? handoffDispatchAttempts : initialDispatchAttempts;
+        if (!dispatchAttempts.Add(eventId))
+            return;
 
         SimulatorControlSendEvidence? sendEvidence = null;
         var result = "local_send_not_confirmed";
@@ -1627,6 +1645,24 @@ internal sealed class WindowsOfficialOutPlacement(
                 sendEvidence?.SentBytes, sendEvidence?.DockerExitCode,
                 !string.IsNullOrWhiteSpace(sendEvidence?.DockerStandardError), result, evidenceSource));
         }
+    }
+
+    private static bool IsSameInitialPlacementObservation(
+        PlacementEpisode episode, RefereeCommandSnapshot udp, string placementTeam, float x, float y)
+    {
+        return placementTeam == episode.PlacementTeam &&
+            OfficialBallPlacement.TryGetPlacementTeam(udp.Command, out var commandTeam) &&
+            commandTeam == episode.PlacementTeam &&
+            udp.CommandCounter == episode.InitialCommandCounter &&
+            udp.PacketTimestamp is { } packetTimestamp && packetTimestamp >= episode.InitialPacketTimestamp &&
+            udp.CommandTimestamp == episode.InitialCommandTimestamp &&
+            udp.SourceIdentifier == episode.SourceIdentifier &&
+            udp.BlueTeamName == episode.BlueTeamName && udp.YellowTeamName == episode.YellowTeamName &&
+            udp.BlueScore == episode.BlueScore && udp.YellowScore == episode.YellowScore &&
+            udp.DesignatedPositionX is { } targetX && udp.DesignatedPositionY is { } targetY &&
+            Math.Abs(x - episode.PlacementX) <= 0.001f && Math.Abs(y - episode.PlacementY) <= 0.001f &&
+            Math.Abs(targetX / 1000f - episode.PlacementX) <= 0.001f &&
+            Math.Abs(targetY / 1000f - episode.PlacementY) <= 0.001f;
     }
 
     private static bool IsEligibleHandoff(
@@ -1671,7 +1707,6 @@ internal sealed class WindowsOfficialOutPlacement(
         internal uint YellowScore { get; } = yellowScore;
         internal float PlacementX { get; } = placementX;
         internal float PlacementY { get; } = placementY;
-        internal bool HandoffConsumed { get; set; }
     }
 }
 

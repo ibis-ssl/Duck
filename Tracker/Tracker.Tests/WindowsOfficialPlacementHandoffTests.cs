@@ -9,12 +9,14 @@ namespace Tracker.Tests;
 public sealed class WindowsOfficialPlacementHandoffTests
 {
     [Theory]
-    [InlineData(true, false)]
-    [InlineData(false, false)]
-    [InlineData(true, true)]
-    [InlineData(false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, false, true)]
     public async Task FailedPlacementAllowsOneFreshOpposingCommandForTheSameOutAndTarget(
-        bool firstBlue, bool preservingEventFollowsFailure)
+        bool firstBlue, bool preservingEventFollowsFailure, bool initialRefreshTimesOut)
     {
         // 2026-12-13: Blue #8, then Yellow #10 after PLACEMENT_FAILED. The
         // original out and target survive, while the official restart team changes.
@@ -60,6 +62,7 @@ public sealed class WindowsOfficialPlacementHandoffTests
         var active = Observation(1, blueUdp, firstTeam);
         var ownershipChecks = 0;
         var freshReads = 0;
+        var currentStateReads = 0;
         var verifyInputs = new List<string>();
         var observationLabel = "first";
         var sent = new List<SimulatorCommand>();
@@ -71,9 +74,7 @@ public sealed class WindowsOfficialPlacementHandoffTests
                 verifyInputs.Add($"{observationLabel}:counter={active.Udp.CommandCounter}:command={active.Udp.Command}");
                 return Task.FromResult("owned-transfer");
             },
-            _ => Task.FromResult<GameControllerContinuationState?>(new(
-                "BallPlacement", "BallPlacement", active.ApiStage, null, [],
-                "DIRECT", active.ApiSnapshot!.NextCommandForTeam, 0, 0, xMm / 1000, yMm / 1000)),
+            ReadCurrentState,
             (_, _) =>
             {
                 freshReads++;
@@ -91,21 +92,45 @@ public sealed class WindowsOfficialPlacementHandoffTests
                     "local_send_completed", null, null, bytes.Length, null));
             }, "handoff-regression", NullLogger.Instance, archive);
 
-        await ObserveTwice();
-        Assert.Single(sent);
+        if (initialRefreshTimesOut)
+        {
+            await placement.ObserveAsync(active, CancellationToken.None);
+            Assert.Empty(sent);
+        }
+        else
+        {
+            await ObserveTwice();
+            Assert.Single(sent);
+        }
         await placement.ObserveAsync(active with
         {
             RequestSequence = 3,
             Udp = blueUdp with { Command = Referee.Types.Command.Stop, CommandCounter = 9, PacketTimestamp = 900 },
         }, CancellationToken.None);
+        if (initialRefreshTimesOut)
+        {
+            active = Observation(4, secondUdp, secondTeam, secondTeam);
+            await RejectCandidate(secondUdp with { SourceIdentifier = "other-gc" });
+            await RejectCandidate(secondUdp with { OfficialPlacementEventId = "other-out" });
+            var movedTarget = secondUdp with { DesignatedPositionX = xMm + 10 };
+            await RejectCandidate(movedTarget, active.ApiSnapshot! with { PlacementX = xMm / 1000 + 0.01f });
+            await RejectCandidate(secondUdp with
+            {
+                CommandCounter = 7, PacketTimestamp = 995, CommandTimestamp = 700,
+            });
+            Assert.Empty(sent);
+        }
         active = Observation(4, secondUdp, secondTeam, secondTeam);
         await ObserveTwice();
         active = Observation(6, thirdUdp, secondTeam, secondTeam);
         await ObserveTwice();
+        // A delayed first-team packet must not revive the placement after handoff.
+        active = Observation(9, blueUdp, firstTeam);
+        await placement.ObserveAsync(active, CancellationToken.None);
 
         Assert.True(ownershipChecks == 2, string.Join("; ", verifyInputs));
-        Assert.Equal(2, freshReads);
-        Assert.Equal(2, sent.Count);
+        Assert.Equal(initialRefreshTimesOut ? 1 : 2, freshReads);
+        Assert.Equal(initialRefreshTimesOut ? 1 : 2, sent.Count);
         Assert.All(sent, command =>
         {
             Assert.Empty(command.Control.TeleportRobot);
@@ -113,9 +138,9 @@ public sealed class WindowsOfficialPlacementHandoffTests
             Assert.Equal(yMm / 1000, command.Control.TeleportBall.Y);
         });
         var sends = archive.Snapshot().PlacementSends;
-        Assert.Equal(new uint[] { 8, 10 }, sends.Select(s => s.Counter));
-        Assert.Equal(new[] { firstTeam, secondTeam }, sends.Select(s => s.Team));
-        Assert.Equal(sends[0].Episode, sends[1].Episode);
+        Assert.Equal(initialRefreshTimesOut ? new uint[] { 10 } : new uint[] { 8, 10 }, sends.Select(s => s.Counter));
+        Assert.Equal(initialRefreshTimesOut ? new[] { secondTeam } : new[] { firstTeam, secondTeam }, sends.Select(s => s.Team));
+        Assert.All(sends, sendRecord => Assert.Equal(outId, sendRecord.Episode));
 
         async Task ObserveTwice()
         {
@@ -127,6 +152,24 @@ public sealed class WindowsOfficialPlacementHandoffTests
                 RequestSequence = active.RequestSequence + 2,
                 Udp = active.Udp with { PacketTimestamp = active.Udp.PacketTimestamp + 2 },
             }, CancellationToken.None);
+        }
+
+        async Task RejectCandidate(RefereeCommandSnapshot udp, GameControllerMatchSnapshot? api = null)
+        {
+            var candidate = Observation(4, udp, secondTeam, secondTeam);
+            if (api is not null)
+                candidate = candidate with { ApiSnapshot = api };
+            await placement.ObserveAsync(candidate, CancellationToken.None);
+        }
+
+        async Task<GameControllerContinuationState?> ReadCurrentState(CancellationToken cancellationToken)
+        {
+            if (initialRefreshTimesOut && currentStateReads++ == 0)
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+
+            return new GameControllerContinuationState(
+                "BallPlacement", "BallPlacement", active.ApiStage, null, [],
+                "DIRECT", active.ApiSnapshot!.NextCommandForTeam, 0, 0, xMm / 1000, yMm / 1000);
         }
 
         Referee Packet(Referee.Types.Command command, uint counter, ulong timestamp) => new()

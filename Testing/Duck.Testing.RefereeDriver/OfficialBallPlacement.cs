@@ -36,6 +36,42 @@ internal static class OfficialBallPlacement
         placementX = 0;
         placementY = 0;
         expectedRestartTeam = null;
+        if (!IsObservedOfficialPlacement(udp, api, expectedTeam, out var observedX, out var observedY,
+                out var observedRestartTeam, out reason))
+            return false;
+
+        var matchedApi = api!;
+        if (continuation is null || continuation.Command != nameof(GameControllerCommandKind.BallPlacement) ||
+            continuation.Phase != nameof(GameControllerMatchPhase.BallPlacement) ||
+            continuation.Stage != matchedApi.Stage || continuation.NextCommand != matchedApi.NextCommand ||
+            continuation.NextCommandForTeam != matchedApi.NextCommandForTeam ||
+            continuation.BlueScore != udp.BlueScore || continuation.YellowScore != udp.YellowScore ||
+            continuation.PlacementX is not { } continuationX || continuation.PlacementY is not { } continuationY ||
+            Math.Abs(continuationX - observedX) > 0.001f || Math.Abs(continuationY - observedY) > 0.001f)
+        {
+            reason = "A fresh control API read did not match the current UDP/API designated placement.";
+            return false;
+        }
+
+        placementX = observedX;
+        placementY = observedY;
+        expectedRestartTeam = observedRestartTeam;
+        reason = $"Fresh official {expectedTeam} BALL_PLACEMENT designated position matches the current GC state.";
+        return true;
+    }
+
+    internal static bool IsObservedOfficialPlacement(
+        RefereeCommandSnapshot udp,
+        GameControllerMatchSnapshot? api,
+        string expectedTeam,
+        out float placementX,
+        out float placementY,
+        out string? expectedRestartTeam,
+        out string reason)
+    {
+        placementX = 0;
+        placementY = 0;
+        expectedRestartTeam = null;
         if (!TryGetPlacementTeam(udp.Command, out var udpTeam) || udpTeam != expectedTeam ||
             api is null || api.Command != GameControllerCommandKind.BallPlacement ||
             api.Phase != GameControllerMatchPhase.BallPlacement || api.CommandForTeam != expectedTeam ||
@@ -53,26 +89,14 @@ internal static class OfficialBallPlacement
             !float.IsFinite(udpX) || !float.IsFinite(udpY) || !float.IsFinite(apiX) || !float.IsFinite(apiY) ||
             Math.Abs(apiX - udpX / 1000f) > 0.001f || Math.Abs(apiY - udpY / 1000f) > 0.001f)
         {
-            reason = "Fresh UDP and Game Controller API do not agree on the official team and designated ball-placement position.";
-            return false;
-        }
-
-        if (continuation is null || continuation.Command != nameof(GameControllerCommandKind.BallPlacement) ||
-            continuation.Phase != nameof(GameControllerMatchPhase.BallPlacement) ||
-            continuation.Stage != api.Stage || continuation.NextCommand != api.NextCommand ||
-            continuation.NextCommandForTeam != api.NextCommandForTeam ||
-            continuation.BlueScore != udp.BlueScore || continuation.YellowScore != udp.YellowScore ||
-            continuation.PlacementX is not { } continuationX || continuation.PlacementY is not { } continuationY ||
-            Math.Abs(continuationX - apiX) > 0.001f || Math.Abs(continuationY - apiY) > 0.001f)
-        {
-            reason = "A fresh control API read did not match the current UDP/API designated placement.";
+            reason = "UDP and Game Controller API do not agree on the observed official team and designated ball-placement position.";
             return false;
         }
 
         placementX = apiX;
         placementY = apiY;
         expectedRestartTeam = api.NextCommandForTeam;
-        reason = $"Fresh official {expectedTeam} BALL_PLACEMENT designated position matches the current GC state.";
+        reason = $"Observed official {expectedTeam} BALL_PLACEMENT designated position matches the UDP/API pair.";
         return true;
     }
 

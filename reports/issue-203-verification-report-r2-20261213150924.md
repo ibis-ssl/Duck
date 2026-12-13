@@ -1,0 +1,37 @@
+# Duck #203 / PR #246 — 初回照合タイムアウト回帰の追加報告
+
+## 対象
+
+- 対象PR: [#246](https://github.com/ibis-ssl/Duck/pull/246)、既存の draft
+- 作業開始時の公開HEAD: `af9acad97b2909e5815999b646223c1f7326a24e`
+- PRの取り込み先: `main`。作業再開時に取得した `origin/main` は `b65c8f012c659c6949e669fa8176b79479853a1a`。作業ブランチへの取り込みは行っていない。
+- ブランチ: `codex/issue-203-official-placement-only`
+- 前報告: [issue-203-verification-report-20261213142140.md](issue-203-verification-report-20261213142140.md)
+- 報告範囲: 通常の検証・修正追補。独立最終レビュー報告ではない。
+
+## D203-IFR-01
+
+初回の正式配置を示すUDP/APIの一致を観測していても、その直後の制御API再照合がタイムアウトすると、従来は初回配置の情報が保持されなかった。後続の有効なPLACEMENT_FAILEDと反対担当へのDIRECTが同じアウト・同じ目標で確認されても、交代の送信候補として扱われないことを常設テストで再現した。
+
+修正では、正式配置を示すUDP/APIペアの検証と、送信試行・重複抑止を分けた。初回配置のGC、アウト、担当、指令番号、時刻、チーム名、得点、目標をペア確認後に観測記録へ保存し、制御状態の再照合がタイムアウトしても残す。送信を開始する直前に初回または交代の送信試行を個別に消費するため、同じ交代の再観測や結果不明の送信を再送しない。
+
+送信候補は従来どおり最新のUDP/API・制御状態を再照合する。交代には、記録済みの同一アウト・同一目標・同一GCに属する元担当の配置失敗、反対担当への新しい公式指令、鮮度と同一試合の一致が必要。別GC、別アウト、変更目標、古い指令は拒否する。#247の固定送信先・送信診断経路、#204、独立レビュー用の予約・報告ファイルには変更を加えていない。
+
+## 回帰結果
+
+| 段階 | 結果 | 内容 |
+|---|---:|---|
+| 修正前・追加した初回タイムアウトケース | 0/2 | 黄→青、青→黄とも、初回タイムアウト後に交代送信が発生せず失敗。従来ケース4件は成功。 |
+| 修正後・配置交代回帰 | 6/6 | 従来4件と初回照合タイムアウト2方向。タイムアウト経路では初回送信なし、正当な交代で1回送信、同じ交代の再観測では追加送信なし。 |
+| 初回修正時・通常配置境界との併用 | 39/39 | `WindowsOfficialPlacementHandoffTests` と `StandardWindowsOutPlacementSendsOnlyOneBallToTheOfficialPosition` の限定実行。別GC、別アウト、変更目標、古い指令の拒否もタイムアウト後の交代候補で確認。 |
+| 出力値の初期化を調整した直後 | 23/39 | 前任の実行結果。継続APIの座標を未確定の出力値（0）と比べていたため、指定位置が原点以外の正当な送信まで拒否した。 |
+| 比較対象を修正した後 | 39/39 | UDPとAPIで一致した観測座標（observedX、observedY）と継続APIの座標を比較。交代後に元担当の古い通知が再到着しても送信しないことも両方向で確認。 |
+| 関連試験 | 324/324 | 配置・Windows試合処理・MCAP記録。上記39件を含む。失敗・スキップとも0件。 |
+
+対象試験の実行コマンドは `dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --filter 'FullyQualifiedName~WindowsOfficialPlacementHandoffTests|FullyQualifiedName~StandardWindowsOutPlacementSendsOnlyOneBallToTheOfficialPosition' --no-restore -p:DuckHostRuntimeProfile=true`。関連試験では同じビルドを使用し、フィルターを `FullyQualifiedName~Placement|FullyQualifiedName~WindowsDevelopmentMatchTests|FullyQualifiedName~WindowsMatchMcapArchiveTests` に変更した。クラウドの Linux、.NET SDK 10.0.401 で実行。CIの手動起動は行っていない。
+
+## 未確認事項・範囲
+
+FA780は操作していない。実機での配置到達、Game Controllerの配置成功、時計再開、通常尺完走は未確認。試験結果はこの特定の送信前再照合タイムアウトに対する回帰であり、試合の現場受入を意味しない。
+
+この追補は通常報告の改訂版として追加し、独立最終レビューの報告・予約ファイルは変更していない。PRはdraftのまま。main、手動CI、FA780、共有中継は操作していない。
