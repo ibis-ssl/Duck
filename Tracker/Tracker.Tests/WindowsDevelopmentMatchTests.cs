@@ -1952,6 +1952,152 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.NotEqual("--send-simulator-control", SimulatorControlDatagramSender.EvidenceSendOption);
     }
 
+    [Theory]
+    [InlineData("success", 1)]
+    [InlineData("exit_failure", 2)]
+    [InlineData("exception", 2)]
+    [InlineData("diagnostic_failure", 2)]
+    [InlineData("diagnostic_timeout", 2)]
+    [InlineData("cancelled", 1)]
+    public async Task OfficialPlacementKeepsTheStartupTargetAndOnlyDiagnosesFailure(string scenario, int calls)
+    {
+        var stack = new ComposeSimulationStack("original-match", "original.yml", "original-docker",
+            "mutable-context", windowsMatchEngineId: "original-engine");
+        var transferId = new string('a', 64);
+        byte[] payload = [9, 8, 7];
+        var logger = new RecordingLogger<WindowsOfficialOutPlacement>();
+        using var cancellation = new CancellationTokenSource();
+        var runner = new OfficialPlacementRunner(async (executable, arguments, token) =>
+        {
+            Assert.Equal("original-docker", executable);
+            Assert.Equal(new[] { "--host", "npipe:////./pipe/dockerDesktopLinuxEngine" }, arguments.Take(2));
+            if (arguments[2] == "exec")
+            {
+                Assert.Equal(WindowsDevelopmentMatch.CreateOfficialPlacementCommand(transferId, payload), arguments[2..]);
+                if (scenario == "exception")
+                    throw new IOException("send outcome unknown");
+                if (scenario == "cancelled")
+                {
+                    cancellation.Cancel();
+                    token.ThrowIfCancellationRequested();
+                }
+                return new(scenario == "success" ? 0 : 23, "", "private diagnostic detail");
+            }
+            Assert.Equal(new[] { "inspect", "--type", "container", "--format", "{{.State.Running}}", transferId }, arguments[2..]);
+            Assert.True(token.CanBeCanceled);
+            if (scenario == "diagnostic_timeout")
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            if (scenario == "diagnostic_failure")
+                throw new IOException("private diagnostic detail");
+            return new(0, "false", "");
+        });
+
+        Task<SimulatorControlSendEvidence> Send() => WindowsDevelopmentMatch.SendOfficialPlacementAsync(
+            stack, runner, transferId, payload, logger, cancellation.Token);
+        if (scenario == "exception")
+            Assert.Equal("send outcome unknown", (await Assert.ThrowsAsync<IOException>(Send)).Message);
+        else if (scenario == "cancelled")
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(Send);
+        else
+            Assert.Equal(scenario == "success" ? "local_send_completed" : "local_send_not_confirmed", (await Send()).Result);
+
+        Assert.Equal(calls, runner.Calls);
+        if (calls == 1)
+            Assert.Empty(logger.Entries);
+        else
+            Assert.DoesNotContain("private diagnostic detail", Assert.Single(logger.Entries));
+    }
+
+    private sealed class OfficialPlacementRunner(
+        Func<string, string[], CancellationToken, Task<ComposeCommandResult>> run) : IComposeCommandRunner
+    {
+        internal int Calls { get; private set; }
+
+        public Task<ComposeCommandResult> RunAsync(string executable, IReadOnlyList<string> arguments, CancellationToken token)
+        {
+            Calls++;
+            return run(executable, arguments.ToArray(), token);
+        }
+
+        public IAsyncDisposable StartLogs(string executable, IReadOnlyList<string> arguments, Action<string> writeLine) =>
+            throw new NotSupportedException();
+    }
+
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("short_id")]
+    [InlineData("replaced_at_startup")]
+    [InlineData("wrong_owner")]
+    [InlineData("wrong_image")]
+    [InlineData("wrong_namespace")]
+    [InlineData("wrong_endpoint")]
+    [InlineData("wrong_engine")]
+    public async Task OfficialPlacementVerifiesTheOriginalMatchOnceAtStartup(string scenario)
+    {
+        var stack = new ComposeSimulationStack("original-match", "original.yml", "original-docker",
+            "mutable-context", stackId: "original-stack", runId: "original-run", windowsMatchEngineId: "A");
+        string[] roles = [ComposeSimulationStack.OwnerServiceName, "simulator", "game-controller", "development-udp-transfer"];
+        var images = roles.Select((role, index) => new WindowsMatchRunningImageEvidence(role,
+            scenario == "short_id" ? "short-id" : new string((char)('a' + index), 64),
+            null, null, null, null, false, "sha256:original-image", null, "verified", null)).ToArray();
+        var startupFinished = false;
+        var runner = new OfficialPlacementRunner((executable, args, _) =>
+        {
+            Assert.Equal(stack.DockerExecutable, executable);
+            if (startupFinished)
+            {
+                // Context now points elsewhere, the tag has been rebuilt and the Compose service
+                // could have a replacement ID. No discovery may run; exec still uses the original ID.
+                Assert.Equal(new[] { "--host", "npipe:////./pipe/dockerDesktopLinuxEngine" }, args.Take(2));
+                Assert.Equal("exec", args[2]);
+                Assert.Equal(images[^1].ContainerId, args[3]);
+                return Task.FromResult(new ComposeCommandResult(0, "", ""));
+            }
+            Assert.Equal(new[] { "--context", "mutable-context" }, args.Take(2));
+            var output = args[2..] switch
+            {
+                ["compose", "--project-name", "original-match", "--file", "original.yml", "ps", "--quiet", var role] =>
+                    scenario == "replaced_at_startup" ? "replacement-id" : images.Single(image => image.Service == role).ContainerId!,
+                ["context", "inspect", ..] => scenario == "wrong_endpoint" ? "tcp://other-engine:2375" :
+                    "npipe:////./pipe/dockerDesktopLinuxEngine",
+                ["info", ..] => $"{(scenario == "wrong_engine" ? "B" : "A")}|linux|amd64|29.1.0|Docker Desktop",
+                ["inspect", "--type", "container", "--format", "{{json .}}", var id] => Inspect(id),
+                ["exec", var id, "readlink", "/proc/self/ns/net"] =>
+                    scenario == "wrong_namespace" && id == images[^1].ContainerId ? "net:[2]" : "net:[1]",
+                _ => throw new NotSupportedException(),
+            };
+            return Task.FromResult(new ComposeCommandResult(0, output, ""));
+        });
+        Task<string> Verify() => WindowsDevelopmentMatch.VerifyOfficialPlacementTargetAsync(stack, runner, images, CancellationToken.None);
+        if (scenario != "valid")
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(Verify);
+            return;
+        }
+
+        var transferId = await Verify();
+        Assert.Equal(images[^1].ContainerId, transferId);
+        Assert.Equal(22, runner.Calls);
+        startupFinished = true;
+        await WindowsDevelopmentMatch.SendOfficialPlacementAsync(stack, runner, transferId, [9, 8, 7],
+            new RecordingLogger<WindowsOfficialOutPlacement>(), CancellationToken.None);
+        Assert.Equal(23, runner.Calls);
+
+        string Inspect(string id) => JsonSerializer.Serialize(new
+        {
+            Id = id,
+            Image = scenario == "wrong_image" ? "sha256:other-image" : "sha256:original-image",
+            Config = new { Labels = new Dictionary<string, string>
+            {
+                [DockerContainerSpec.OwnerLabel] = DockerContainerSpec.OwnerValue,
+                [DockerContainerSpec.StackLabel] = stack.StackId,
+                [DockerContainerSpec.RunLabel] = scenario == "wrong_owner" ? "other-run" : stack.RunId,
+                ["com.docker.compose.project"] = stack.ProjectName,
+                ["com.docker.compose.service"] = images.Single(image => image.ContainerId == id).Service,
+            } },
+        });
+    }
+
     [Fact]
     public async Task LegacyControlOptionStaysSilentWhileEvidenceOptionWritesPlacementReceipt()
     {
