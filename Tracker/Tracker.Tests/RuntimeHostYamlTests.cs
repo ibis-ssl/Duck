@@ -190,6 +190,78 @@ public sealed class RuntimeHostYamlTests : IDisposable
         Assert.DoesNotContain(((IConfigurationRoot)builder.Configuration).Providers, p => p is RuntimeHostYaml);
     }
 
+    /// <summary>実際の起動で YAML・JSON・CLI のログレベルが不正なら、値を漏らさず受信・録画の開始前に終了します。</summary>
+    [Theory]
+    [InlineData("yaml")]
+    [InlineData("json")]
+    [InlineData("cli")]
+    public async Task InvalidLoggingLevelStopsBeforeStartingServices(string source)
+    {
+        const string marker = "secretprobe_yaml";
+        var yaml = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "appsettings.yaml"));
+        if (source == "yaml")
+        {
+            yaml = yaml.Replace("Default: \"Warning\"", $"Default: \"{marker}\"", StringComparison.Ordinal);
+            Assert.Contains(marker, yaml);
+        }
+        Write("appsettings.yaml", yaml);
+        if (source == "json")
+        {
+            Write("appsettings.json", """{"Logging":{"LogLevel":{"Default":"secretprobe_yaml"}}}""");
+        }
+
+        var start = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet",
+            WorkingDirectory = root.FullName,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            ArgumentList =
+            {
+                // テスト出力では Hosting が共有フレームワークにあるため、テストの依存関係で実行します。
+                "exec",
+                "--runtimeconfig", Path.Combine(AppContext.BaseDirectory, "Tracker.Tests.runtimeconfig.json"),
+                "--depsfile", Path.Combine(AppContext.BaseDirectory, "Tracker.Tests.deps.json"),
+                typeof(RuntimeHostCommandLine).Assembly.Location,
+                "--Tracker:PublishUdp=false",
+                "--VisionReceiver:ListenAddress=127.0.0.1",
+                "--VisionReceiver:MulticastAddress=127.0.0.1",
+                "--Tracker:Diagnostics:DirectoryPath=diagnostics",
+                "--RuntimeHost:MatchRecording:DirectoryPath=recordings"
+            }
+        };
+        if (source == "cli")
+        {
+            start.ArgumentList.Add("--Logging:LogLevel:Default=" + marker);
+        }
+
+        using var child = System.Diagnostics.Process.Start(start)!;
+        var output = child.StandardOutput.ReadToEndAsync();
+        var error = child.StandardError.ReadToEndAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        try
+        {
+            await child.WaitForExitAsync(timeout.Token);
+        }
+        finally
+        {
+            if (!child.HasExited)
+            {
+                child.Kill(entireProcessTree: true);
+                await child.WaitForExitAsync();
+            }
+        }
+        Assert.DoesNotContain(marker, await output);
+        Assert.DoesNotContain(marker, await error);
+        Assert.Contains("RuntimeHost:", await error);
+        Assert.Equal(2, child.ExitCode);
+        Assert.DoesNotContain("receiving SSL-Vision", await output);
+        Assert.False(Directory.Exists(Path.Combine(root.FullName, "diagnostics")));
+        Assert.False(Directory.Exists(Path.Combine(root.FullName, "recordings")));
+    }
+
     private HostApplicationBuilder CreateBuilder(string[] args) => Host.CreateApplicationBuilder(
         new HostApplicationBuilderSettings { ContentRootPath = root.FullName, EnvironmentName = "Testing", Args = args });
 

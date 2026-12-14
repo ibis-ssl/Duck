@@ -26,10 +26,19 @@ if (RuntimeIdentityControlRelay.IsRelayCommand(args))
 else
 {
     HostApplicationBuilder builder;
+    IHost host;
     try
     {
         builder = Host.CreateApplicationBuilder(args);
         await RuntimeHostYaml.ConfigureAsync(builder, args);
+        builder.Services.AddRuntimeHost(builder.Configuration);
+        if (RuntimeVisionDiagnosticsHttpService.IsEnabled(builder.Configuration))
+        {
+            builder.Services.AddHostedService<RuntimeVisionDiagnosticsHttpService>();
+        }
+
+        // ログレベルなどの設定は Build 時に初めて検証されます。
+        host = builder.Build();
     }
     catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException or ArgumentException
         or FormatException or IOException or UnauthorizedAccessException)
@@ -39,13 +48,6 @@ else
         return;
     }
 
-    builder.Services.AddRuntimeHost(builder.Configuration);
-    if (RuntimeVisionDiagnosticsHttpService.IsEnabled(builder.Configuration))
-    {
-        builder.Services.AddHostedService<RuntimeVisionDiagnosticsHttpService>();
-    }
-
-    var host = builder.Build();
     var diagnosticsLogProvider = new McapDiagnosticsLoggerProvider(builder.Configuration["Tracker:Diagnostics:DirectoryPath"]);
     await McapDiagnosticsHostRunner.RunAsync(
         host.Services.GetRequiredService<ILoggerFactory>(),
