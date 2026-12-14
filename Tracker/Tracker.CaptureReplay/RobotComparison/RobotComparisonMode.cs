@@ -1,40 +1,31 @@
+using Tracker.Core;
+using Tracker.Core.Robots;
+
 namespace Tracker.CaptureReplay;
 
-[Flags]
-internal enum RobotParts
+internal readonly record struct RobotComparisonMode(RobotTrackingParts Parts, bool Aligned)
 {
-    Control = 0,
-    Observation = 1,
-    Prediction = 2,
-    Velocity = 4,
-    Variance = 8,
-    Output = 16,
-    Er = Observation | Prediction | Velocity | Variance | Output,
-}
+    internal RobotTrackingBlocks Compose() => RobotTrackingBlocks.Create(Parts, Aligned);
 
-internal readonly record struct RobotComparisonMode(RobotParts Parts, bool Aligned)
-{
-    internal bool Uses(RobotParts part) => (Parts & part) != 0;
+    internal string Label => Parts == RobotTrackingParts.ErForce ? "er" : Parts.ToString().Replace(", ", ",").ToLowerInvariant();
 
-    internal string Label => Parts.ToString().Replace(", ", ",").ToLowerInvariant();
-
-    internal static RobotParts Parse(string value)
+    internal static RobotTrackingParts Parse(string value)
     {
         if (value is "er" or "control")
         {
-            return value == "er" ? RobotParts.Er : RobotParts.Control;
+            return value == "er" ? RobotTrackingParts.ErForce : RobotTrackingParts.Control;
         }
 
-        var parts = RobotParts.Control;
+        var parts = RobotTrackingParts.Control;
         foreach (var token in value.Split(','))
         {
             var part = token switch
             {
-                "observation" => RobotParts.Observation,
-                "prediction" => RobotParts.Prediction,
-                "velocity" => RobotParts.Velocity,
-                "variance" => RobotParts.Variance,
-                "output" => RobotParts.Output,
+                "observation" => RobotTrackingParts.Observation,
+                "prediction" => RobotTrackingParts.Prediction,
+                "velocity" => RobotTrackingParts.Velocity,
+                "variance" => RobotTrackingParts.Variance,
+                "output" => RobotTrackingParts.Output,
                 _ => throw new InvalidDataException($"比較する処理が不正です: {token}"),
             };
             if ((parts & part) != 0)

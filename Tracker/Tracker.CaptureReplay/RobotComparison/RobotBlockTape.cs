@@ -1,10 +1,12 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Tracker.Core;
+using Tracker.Core.Robots;
 
 namespace Tracker.CaptureReplay;
 
 // 出力とともに計算直前の入力を残す。直前までの別方式の状態を再構成せず、1 行だけでも照合できる。
-internal sealed class RobotBlockTape(TextWriter destination, RobotComparisonMode mode, Func<ComparisonStep> active)
+internal sealed class RobotBlockTape(TextWriter destination, RobotComparisonMode mode, Func<ComparisonStep> active) : IRobotBlockTrace
 {
     private const string Format = "duck.robot-block.v1/ssl-mm-rad-ns";
     private static readonly JsonSerializerOptions Json = new()
@@ -21,7 +23,8 @@ internal sealed class RobotBlockTape(TextWriter destination, RobotComparisonMode
 
     private long sequence;
 
-    internal void Write<TInput, TResult>(string block, TInput input, TResult result)
+    /// <summary>一つの計算に渡した入力と結果を同じ行に記録する。</summary>
+    public void Write<TInput, TResult>(string block, TInput input, TResult result)
     {
         var step = active();
         var row = new Row(Format, step.Case, step.Index, step.QueryNs, step.Team, step.Id, ++sequence,
@@ -37,7 +40,7 @@ internal sealed class RobotBlockTape(TextWriter destination, RobotComparisonMode
             throw new InvalidDataException("ブロックは observation、prediction、correction、output、all から指定してください。");
         }
 
-        RobotParts? replacement = options switch
+        RobotTrackingParts? replacement = options switch
         {
             [] => null,
             ["--parts", var parts] => RobotComparisonMode.Parse(parts),
@@ -69,7 +72,7 @@ internal sealed class RobotBlockTape(TextWriter destination, RobotComparisonMode
 
             var original = RobotComparisonMode.Parse(row.Parts);
             var replay = new RobotComparisonMode(replacement ?? original, row.Parameters == "aligned");
-            var actual = Recalculate(row, replay);
+            var actual = Recalculate(row, replay.Compose());
             checkedRows++;
             if (!JsonElement.DeepEquals(actual, row.Output))
             {
@@ -91,27 +94,27 @@ internal sealed class RobotBlockTape(TextWriter destination, RobotComparisonMode
         return replacement is null && changedRows > 0 ? 1 : 0;
     }
 
-    private static JsonElement Recalculate(Row row, RobotComparisonMode mode)
+    private static JsonElement Recalculate(Row row, RobotTrackingBlocks blocks)
     {
         var input = row.Input;
         switch (row.Block)
         {
             case "observation":
                 var observations = input.Deserialize<ObservationInput>(Json);
-                return JsonSerializer.SerializeToElement(RobotComparisonBlocks.Select(observations, mode), Json);
+                return JsonSerializer.SerializeToElement(blocks.Observation.Run(observations), Json);
             case "prediction":
                 var state = input.Deserialize<PredictionInput>(Json);
-                return JsonSerializer.SerializeToElement(RobotComparisonBlocks.Predict(state, mode), Json);
+                return JsonSerializer.SerializeToElement(blocks.Prediction.Run(state), Json);
             case "correction":
                 var prediction = input.Deserialize<Prediction>(Json);
-                return JsonSerializer.SerializeToElement(RobotComparisonBlocks.Correct(prediction, mode), Json);
+                return JsonSerializer.SerializeToElement(blocks.Correction.Run(prediction), Json);
             case "output":
                 var read = input.Deserialize<OutputInput>(Json);
                 if (read.QueryNs != row.QueryNs)
                 {
                     throw new InvalidDataException("出力と共通部の照会時刻が一致しません。");
                 }
-                return JsonSerializer.SerializeToElement(RobotComparisonBlocks.Output(read, mode), Json);
+                return JsonSerializer.SerializeToElement(blocks.Output.Run(read), Json);
             default:
                 throw new InvalidDataException("未知のブロックです。");
         }

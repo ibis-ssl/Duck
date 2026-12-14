@@ -1,4 +1,4 @@
-namespace Tracker.CaptureReplay;
+namespace Tracker.Core.Robots;
 
 // 量は mm、rad、秒。角度にも同じ二状態の更新式を使い、角度差だけを最短方向に丸める。
 internal readonly record struct Kinematics(
@@ -39,16 +39,16 @@ internal readonly record struct AxisEstimate(
             VelocityVariance + noise.Speed * noise.Speed);
     }
 
-    internal AxisEstimate Correct(double residual, double sigma, double seconds, RobotComparisonMode mode)
+    internal AxisEstimate Correct(double residual, double sigma, double seconds, RobotTrackingParts correction)
     {
         var innovation = PositionVariance + sigma * sigma;
         var weight = PositionVariance / innovation;
         // 制御側は位置残差を経過秒数で割って位置と同じ重みを掛ける。
         // 同時刻または過去の観測から差分速度は作らない。
-        var velocityWeight = mode.Uses(RobotParts.Velocity)
+        var velocityWeight = correction.HasFlag(RobotTrackingParts.Velocity)
             ? Cross / innovation
             : seconds > 0 ? weight / seconds : 0;
-        var variance = mode.Uses(RobotParts.Variance)
+        var variance = correction.HasFlag(RobotTrackingParts.Variance)
             ? VelocityVariance - Cross / innovation * Cross
             : (1 - weight) * VelocityVariance;
         return new AxisEstimate(
@@ -95,8 +95,8 @@ internal readonly record struct MotionEstimate(AxisEstimate X, AxisEstimate Y, A
     }
 
     internal MotionEstimate Correct(Kinematics measurement, double positionSigma, double angleSigma,
-        double seconds, RobotComparisonMode mode) => new(
-        X.Correct(measurement.X - X.Position, positionSigma, seconds, mode),
-        Y.Correct(measurement.Y - Y.Position, positionSigma, seconds, mode),
-        Heading.Correct(measurement.Angle - Heading.Position, angleSigma, seconds, mode));
+        double seconds, RobotTrackingParts correction) => new(
+        X.Correct(measurement.X - X.Position, positionSigma, seconds, correction),
+        Y.Correct(measurement.Y - Y.Position, positionSigma, seconds, correction),
+        Heading.Correct(measurement.Angle - Heading.Position, angleSigma, seconds, correction));
 }

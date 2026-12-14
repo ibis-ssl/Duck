@@ -1,4 +1,6 @@
 using System.Globalization;
+using Tracker.Core;
+using Tracker.Core.Robots;
 
 namespace Tracker.CaptureReplay;
 
@@ -63,13 +65,13 @@ internal static class RobotComparisonCommand
 
             var matrix = parts == "matrix";
             var includeProduct = parts is "duck" or "matrix";
-            RobotParts[] combinations = parts switch
+            RobotTrackingParts[] combinations = parts switch
             {
                 "duck" => [],
-                "matrix" => Enumerable.Range(0, (int)RobotParts.Er + 1).Select(i => (RobotParts)i).ToArray(),
+                "matrix" => Enumerable.Range(0, (int)RobotTrackingParts.ErForce + 1).Select(i => (RobotTrackingParts)i).ToArray(),
                 _ => [RobotComparisonMode.Parse(parts)],
             };
-            var needsProduct = includeProduct || blocks || combinations.Any(p => !p.HasFlag(RobotParts.Observation));
+            var needsProduct = includeProduct || blocks || combinations.Any(p => !p.HasFlag(RobotTrackingParts.Observation));
             if (!blocks)
             {
                 output.Write(matrix ? "mode\tparameters\t" : "");
@@ -77,7 +79,7 @@ internal static class RobotComparisonCommand
             }
             ComparisonStep active = default;
             ProductRobotTrace? product = null;
-            var tracks = new List<(string Prefix, RobotComparisonTracker Tracker)>();
+            var tracks = new List<(string Prefix, RobotTrackingPipeline Tracker)>();
             foreach (var step in recording ?? ReadSteps(path))
             {
                 active = step;
@@ -89,7 +91,7 @@ internal static class RobotComparisonCommand
                     {
                         var mode = new RobotComparisonMode(selection, parameters == "aligned");
                         var prefix = matrix ? $"{mode.Label}\t{parameters}\t" : "";
-                        var tracker = new RobotComparisonTracker(mode,
+                        var tracker = new RobotTrackingPipeline(mode.Compose(),
                             internalTrace ? row => WriteInternal(output, active, row) : null,
                             blocks ? new RobotBlockTape(output, mode, () => active) : null);
                         tracks.Add((prefix, tracker));

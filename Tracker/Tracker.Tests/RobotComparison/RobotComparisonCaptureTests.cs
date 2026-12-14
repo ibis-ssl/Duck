@@ -77,18 +77,30 @@ public sealed class RobotComparisonCaptureTests
     [Fact]
     public void ProductTracePreservesEpochNanoseconds()
     {
-        var product = new ProductRobotTrace();
-        const long start = 1_797_299_000_000_000_001;
-        var observations = new List<long>();
-        for (var i = 0; i < 30; i++)
+        var path = Path.GetTempFileName();
+        try
         {
-            var ns = start + i * 16_000_000;
-            var sample = new RobotSample(ns, i % 2, new(i, 10, 0, 0, 0, 0));
-            var (_, accepted) = product.Step(new ComparisonStep("epoch", i + 1, ns, "Y", 3, sample));
-            observations.AddRange(accepted.Select(a => a.SourceNs));
+            const long start = 1_797_299_000_000_000_001;
+            using (var writer = File.CreateText(path))
+            {
+                writer.WriteLine("case\tstep\tsource_ns\tquery_ns\tcamera\tteam\tid\tx_mm\ty_mm\tangle_rad");
+                for (var i = 0; i < 30; i++)
+                {
+                    var ns = start + i * 16_000_000;
+                    writer.WriteLine($"epoch\t{i + 1}\t{ns}\t{ns}\t{i % 2}\tY\t3\t{i}\t10\t0");
+                }
+            }
+            var trace = Run(path, "--parts", "duck", "--parameters", "sim");
+            Assert.True(trace.Code == 0, trace.Errors);
+            var observations = trace.Output.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
+                .Select(row => row.Split('\t')).Where(row => row[7] == "obs").ToArray();
+            Assert.NotEmpty(observations);
+            Assert.All(observations, row => Assert.Equal(0, (long.Parse(row[2]) - start) % 16_000_000));
         }
-        Assert.NotEmpty(observations);
-        Assert.All(observations, actual => Assert.Equal(0, (actual - start) % 16_000_000));
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     private static SSL_WrapperPacket Frame(uint camera, double time, float? x)

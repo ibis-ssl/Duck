@@ -3,6 +3,7 @@ using System.Text.Json;
 using Fizzy.McapSharp;
 using Tracker.Core;
 using Tracker.Diagnostics.Mcap;
+using Tracker.Core.Robots;
 
 namespace Tracker.CaptureReplay;
 
