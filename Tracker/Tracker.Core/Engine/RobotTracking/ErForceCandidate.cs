@@ -82,6 +82,9 @@ internal sealed class ErForceCandidate(int id, int camera, long timeNs, MotionEs
         trace?.Invoke(new FilterTrace(id, Camera, switched, current.Variance, prediction.Noise, correction));
     }
 
+    // 確定済みの状態から照会時刻の出力を読む。保留中の観測や履歴を消費しない。
+    internal Kinematics Peek(long nowNs) => blocks.Output.Run(new OutputInput(nowNs, current, []))!.Value;
+
     internal (Kinematics, IReadOnlyList<Correction>) Drain(long nowNs)
     {
         AdvanceTo(nowNs);

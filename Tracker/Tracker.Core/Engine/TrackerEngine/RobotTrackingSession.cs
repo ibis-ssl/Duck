@@ -146,7 +146,7 @@ public sealed partial class TrackerEngine
         {
             if (!tracks.TryGetValue(key, out var track))
             {
-                track = new RobotTrackingPipeline(blocks, firstQueryNs: firstQueryNs, keepHistory: false);
+                track = new RobotTrackingPipeline(blocks, firstQueryNs: firstQueryNs, keepHistory: false, preferFreshCamera: !comparison);
                 tracks[key] = track;
             }
             return track;

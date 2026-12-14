@@ -1,0 +1,95 @@
+using Tracker.Core;
+
+namespace Tracker.Tests;
+
+/// <summary>先着カメラが見失ったときの位置の連続性と、他機体への影響を確認する。</summary>
+public sealed class RuntimeCameraHandoffTests
+{
+    /// <summary>加速中に先着カメラが欠測しても、位置の急変を抑え、別機体の追跡と撮影時刻を保つ。</summary>
+    [Theory]
+    [InlineData(0u)]
+    [InlineData(1u)]
+    public void EarlyHandoffReducesMotionErrorWithEitherCamera(uint primary)
+    {
+        var current = Replay(new TrackerEngine());
+        var reference = Replay(TrackerEngine.ForRobotComparison(RobotTrackingParts.ErForce));
+        Assert.Equal(reference.Length, current.Length);
+        foreach (var (actual, expected) in current.Zip(reference))
+        {
+            Assert.Equal(expected.DataTimestampNs, actual.DataTimestampNs);
+            Assert.Equal(State(expected, 1).XMm, State(actual, 1).XMm);
+            Assert.Equal(State(expected, 1).VXMmPerS, State(actual, 1).VXMmPerS);
+        }
+
+        var oldError = MaximumMoveError(reference);
+        var newError = MaximumMoveError(current);
+        Assert.True(oldError > 60, $"既存方式の座標飛びを再現できません: {oldError}");
+        Assert.True(newError < 35 && newError < oldError / 2, $"移動誤差: {oldError} → {newError}");
+
+        TrackerFrame[] Replay(TrackerEngine engine)
+        {
+            var options = new TrackerEngineSettings { ReorderWindowNs = 10_000_000, MergeWindowNs = 20_000_000 };
+            var frames = new List<TrackerFrame>();
+            for (var i = 0; i < 58; i++)
+            {
+                foreach (var camera in new[] { primary, 1 - primary })
+                {
+                    if (i >= 10 && camera == primary)
+                    {
+                        continue;
+                    }
+
+                    var t = (100 + i * 16) / 1000d;
+                    var frame = new SSL_DetectionFrame
+                    {
+                        CameraId = camera, FrameNumber = (uint)i + 1, TCapture = t, TSent = t,
+                        RobotsBlue =
+                        {
+                            new SSL_DetectionRobot
+                            {
+                                RobotId = 0, X = (float)(Position(i) + (camera == 0 ? -20 : 20)),
+                                Y = 0, Orientation = 0, Confidence = 1, PixelX = 0, PixelY = 0,
+                            },
+                            new SSL_DetectionRobot
+                            {
+                                RobotId = 1, X = 1500, Y = 100, Orientation = 0, Confidence = 1, PixelX = 0, PixelY = 0,
+                            },
+                        },
+                    };
+                    if (i >= 10)
+                    {
+                        // 別機体は先着側でも見えている。先着カメラが失ったのは青0だけ。
+                        frames.AddRange(engine.Update(new SSL_WrapperPacket
+                        {
+                            Detection = new SSL_DetectionFrame
+                            {
+                                CameraId = primary, FrameNumber = (uint)i + 1, TCapture = t, TSent = t,
+                                RobotsBlue = { frame.RobotsBlue[1].Clone() },
+                            },
+                        }, options).CommittedFrames);
+                    }
+                    frames.AddRange(engine.Update(new SSL_WrapperPacket { Detection = frame }, options).CommittedFrames);
+                }
+            }
+            return frames.ToArray();
+        }
+
+        static double Position(int i)
+        {
+            var accelerating = Math.Clamp(i - 10, 0, 12);
+            return accelerating * accelerating * 2 + 48 * Math.Max(0, i - 22);
+        }
+
+        static TrackedRobotState State(TrackerFrame frame, uint id) => Assert.Single(frame.Robots, r => r.RobotId == id);
+
+        static double MaximumMoveError(TrackerFrame[] frames)
+        {
+            var errors = frames.Select(frame =>
+            {
+                var i = (int)frame.SourceDetections.Max(d => d.SourceFrameNumber) - 1;
+                return State(frame, 0).XMm - Position(i);
+            }).ToArray();
+            return errors.Zip(errors.Skip(1), (a, b) => Math.Abs(b - a)).Max();
+        }
+    }
+}
