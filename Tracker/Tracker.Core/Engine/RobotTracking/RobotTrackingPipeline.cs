@@ -2,7 +2,8 @@ namespace Tracker.Core.Robots;
 
 // 1 機体ごとに独立した状態を持つ。別カメラを主にした候補を並走させ、出力される候補の履歴だけを返す。
 internal sealed class RobotTrackingPipeline(
-    RobotTrackingBlocks blocks, Action<FilterTrace>? trace = null, IRobotBlockTrace? tape = null, long firstQueryNs = 0)
+    RobotTrackingBlocks blocks, Action<FilterTrace>? trace = null, IRobotBlockTrace? tape = null, long firstQueryNs = 0,
+    bool keepHistory = true)
 {
     private bool productStarted;
     private long startNs = firstQueryNs;
@@ -90,7 +91,7 @@ internal sealed class RobotTrackingPipeline(
         var candidate = assignment.Parent is { } parent
             ? candidates.First(c => c.Id == parent).Duplicate(assignment.Filter)
             : new ErForceCandidate(assignment.Filter, incoming.Camera, incoming.SourceNs,
-                MotionEstimate.Start(incoming.Value), blocks, trace, tape);
+                MotionEstimate.Start(incoming.Value), blocks, trace, tape, keepHistory);
         candidates.Add(candidate);
     }
 }

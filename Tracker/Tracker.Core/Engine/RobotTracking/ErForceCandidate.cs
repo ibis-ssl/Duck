@@ -2,7 +2,7 @@ namespace Tracker.Core.Robots;
 
 // 候補を複製するときは未処理の撮影と、まだ表示していない補正の履歴も引き継ぐ。
 internal sealed class ErForceCandidate(int id, int camera, long timeNs, MotionEstimate estimate,
-    RobotTrackingBlocks blocks, Action<FilterTrace>? trace, IRobotBlockTrace? tape)
+    RobotTrackingBlocks blocks, Action<FilterTrace>? trace, IRobotBlockTrace? tape, bool keepHistory)
 {
     private readonly Queue<(RobotSample Sample, bool Switched)> waiting = [];
     private readonly List<Correction> pending = [];
@@ -17,7 +17,7 @@ internal sealed class ErForceCandidate(int id, int camera, long timeNs, MotionEs
 
     internal ErForceCandidate Duplicate(int newId)
     {
-        var child = new ErForceCandidate(newId, Camera, LastNs, current.Estimate, blocks, trace, tape)
+        var child = new ErForceCandidate(newId, Camera, LastNs, current.Estimate, blocks, trace, tape, keepHistory)
         {
             Count = Count,
             LastPrimaryNs = LastPrimaryNs,
@@ -73,6 +73,11 @@ internal sealed class ErForceCandidate(int id, int camera, long timeNs, MotionEs
         LastNs = sample.SourceNs;
         var measured = sample with { Value = prediction.Measurement.ToWirePrecision() };
         var correction = new Correction(measured, associationPoint, current.Estimate.Read());
+        // 本体で必要なのは今回観測したかだけ。非表示候補に過去の診断行を蓄積しない。
+        if (!keepHistory)
+        {
+            pending.Clear();
+        }
         pending.Add(correction);
         trace?.Invoke(new FilterTrace(id, Camera, switched, current.Variance, prediction.Noise, correction));
     }

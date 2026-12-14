@@ -90,6 +90,7 @@ internal static class TrackerSettingsFactory
         var profileSettings = new TrackerEngineSettings
         {
             ProfileName = profileName,
+            RobotTrackingMode = tracker.RobotTrackingMode,
             ReorderWindowNs = profile.Engine?.ReorderWindowNs ?? defaults.ReorderWindowNs,
             MergeWindowNs = profile.Engine?.MergeWindowNs ?? defaults.MergeWindowNs,
             GeometryResetFieldLengthThresholdMm = profile.Engine?.GeometryResetFieldLengthThresholdMm
@@ -119,6 +120,7 @@ internal static class TrackerSettingsFactory
         return new TrackerEngineSettings
         {
             ProfileName = settings.ProfileName,
+            RobotTrackingMode = settings.RobotTrackingMode,
             ReorderWindowNs = overrides.ReorderWindowNs ?? settings.ReorderWindowNs,
             MergeWindowNs = overrides.MergeWindowNs ?? settings.MergeWindowNs,
             GeometryResetFieldLengthThresholdMm = settings.GeometryResetFieldLengthThresholdMm,
@@ -149,6 +151,7 @@ internal static class TrackerSettingsFactory
         return new TrackerEngineSettings
         {
             ProfileName = settings.ProfileName,
+            RobotTrackingMode = settings.RobotTrackingMode,
             ReorderWindowNs = settings.ReorderWindowNs,
             MergeWindowNs = settings.MergeWindowNs,
             GeometryResetFieldLengthThresholdMm = settings.GeometryResetFieldLengthThresholdMm,
