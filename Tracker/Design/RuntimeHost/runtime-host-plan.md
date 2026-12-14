@@ -96,6 +96,12 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profil
 - 時刻が同じか、どちらかが正の有限値でない場合は、後から届いた方を残す。
 - 形状の更新順を保つため、後から届いた方だけに形状がある場合や、両者の形状が異なる場合も後から届いた方を残す。先に届いた方に形状があり、別枠や別のカメラに異なる形状が残っている場合も同様。
 
+同じ周期に同じカメラから、新しい撮影（1.00 秒）、古い撮影（0.99 秒）の順で届くと、到着順だけで上書きする方式では古い方が追跡に渡る。形状の差がなければ、現在は受信時に新しい方を残す。すでに周期処理へ渡した撮影は巻き戻さない。
+
+これは、[受信待ちの各撮影を順に処理する ER-Force](https://github.com/ibis-ssl/framework/blob/38563d11879b4b8dd4ee8009b1d49cc88fae8abf/src/amun/processor/tracking/tracker.cpp#L94-L152) の移植ではなく、カメラごとに 1 件に絞る Duck 独自の選択規則である。
+
+**確認範囲**：逆順を作った試験では、受信から周期処理を経て送信した追跡結果と録画上の採否を照合した。比較した短縮試合 3 本の録画では、記録順で同じカメラの撮影時刻が逆行した例はなかった。試合中の停止を解消することは確認していない。
+
 録画中は受信した両方の原文を残す。周期処理に渡さなかった方には、[採用しなかった理由](https://github.com/ibis-ssl/Duck/blob/fc72d3137d6874b9165526c96d75343be2360275/Tracker/Tracker.RuntimeHost/RuntimeVisionReceiverService.cs#L209)として `superseded-before-operation-loop` を記録する。
 
 `RuntimeHostLifecycleService` は周期ごとに `RuntimeHostOperationLoop.ProcessLatestPacket` を呼ぶ。追跡が有効な場合だけ未処理分を一括で取り出し、受信時刻順に `TrackerCoordinator.ProcessPacket` へ渡す。取り出した分はバッファから除く。追跡が無効、または未処理分がなくても次の周期を待つ。追跡フレームの確定数が 0 の場合、確定済みの追跡結果に対する新しいスナップショットの更新と UDP 送信は行わない（形状変更による状態の消去とは別）。確定した追跡フレームごとに最新状態を更新し、パケットを生成する。UDP 送信が無効でも状態の更新とパケット生成は行う。
