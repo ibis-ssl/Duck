@@ -12,6 +12,7 @@ instances:
         SourceName: "ibis"
         Uuid: "ibis"
         ActiveProfileName: "sim"
+        RobotTrackingMode: "ErForce"  # 従来方式は "Duck"。ボール追跡には影響しません。
         Diagnostics:
           DirectoryPath: "diagnostic-logs"
         Profiles:
