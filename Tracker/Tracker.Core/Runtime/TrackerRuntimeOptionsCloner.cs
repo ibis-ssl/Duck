@@ -31,6 +31,7 @@ internal static class TrackerRuntimeOptionsCloner
         {
             ProfileName = settings.ProfileName,
             RobotTrackingMode = settings.RobotTrackingMode,
+            ErForceNearbyIdRejection = settings.ErForceNearbyIdRejection,
             ObservationRegion = settings.ObservationRegion,
             ReorderWindowNs = settings.ReorderWindowNs,
             MergeWindowNs = settings.MergeWindowNs,

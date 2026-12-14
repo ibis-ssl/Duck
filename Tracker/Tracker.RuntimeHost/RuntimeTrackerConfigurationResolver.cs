@@ -29,6 +29,7 @@ public static class RuntimeTrackerConfigurationResolver
             EngineSettings = new TrackerEngineSettings
             {
                 ProfileName = profileName,
+                ErForceNearbyIdRejection = options.ErForceNearbyIdRejection,
                 RobotTrackingMode = options.RobotTrackingMode switch
                 {
                     nameof(RobotTrackingMode.ErForce) => RobotTrackingMode.ErForce,
