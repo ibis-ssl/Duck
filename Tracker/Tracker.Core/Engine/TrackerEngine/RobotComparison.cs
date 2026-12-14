@@ -25,10 +25,14 @@ public sealed partial class TrackerEngine
         private readonly Dictionary<RobotKey, RobotTrackingPipeline> tracks = [];
         private readonly Dictionary<RobotKey, List<RobotSample>> accepted = [];
         private long firstQueryNs;
+        private long arrivals;
+
+        internal long NextArrival() => ++arrivals;
 
         internal void Clear()
         {
             firstQueryNs = 0;
+            arrivals = 0;
             tracks.Clear();
             accepted.Clear();
         }
@@ -77,6 +81,8 @@ public sealed partial class TrackerEngine
                 return fresh;
             }
 
+            // 同じ撮影時刻のカメラは先に届いたものが主になる。球と保存用のカメラ順には手を触れない。
+            detections = detections.OrderBy(d => d.EventTimestampNs).ThenBy(d => d.ArrivalOrder).ToArray();
             // ER 方式では、1 枚の撮影を 1 照会とする。グループ末尾に見えている機体だけを出力する。
             for (var i = 0; i < detections.Count; i++)
             {

@@ -50,22 +50,29 @@ public sealed class RobotComparisonEngineTests
 
     /// <summary>同じ時刻の 2 カメラを待つと本家の組末尾と一致し、即時確定時は 2 枚目が後着になる。</summary>
     [Theory]
-    [InlineData(0, 1, 1)]
-    [InlineData(1, 2, 0)]
-    public void CameraWindowControlsWhichNativeStepIsVisible(long waitNs, int expectedStep, int drops)
+    [InlineData(0, "overlap", 1, 1)]
+    [InlineData(1, "overlap", 2, 0)]
+    [InlineData(1, "overlap_reverse", 2, 0)]
+    public void CameraWindowControlsWhichNativeStepIsVisible(long waitNs, string sample, int expectedStep, int drops)
     {
         var settings = new TrackerEngineSettings { ReorderWindowNs = waitNs, MergeWindowNs = 0 };
         var engine = TrackerEngine.ForRobotComparison(RobotTrackingParts.ErForce);
-        var first = engine.Update(Frame(100_000_000, -20), settings);
-        var other = Frame(100_000_000, 20);
-        other.Detection.CameraId = 1;
-        var second = engine.Update(other, settings);
+        var camera0 = Frame(100_000_000, -20);
+        var camera1 = Frame(100_000_000, 20);
+        camera1.Detection.CameraId = 1;
+        var reversed = sample == "overlap_reverse";
+        var first = engine.Update(reversed ? camera1 : camera0, settings);
+        var second = engine.Update(reversed ? camera0 : camera1, settings);
         Assert.Equal(drops, second.Diagnostics.LatePacketDropCount);
         var next = engine.Update(Frame(116_000_000, -4), settings);
         var group = Assert.Single((waitNs == 0 ? first : next).CommittedFrames);
         var actual = Assert.Single(group.Robots);
+        if (waitNs != 0)
+        {
+            Assert.Equal(new uint[] { 0, 1 }, group.SourceDetections.Select(d => d.CameraId));
+        }
         var expected = File.ReadLines(Path.Combine(AppContext.BaseDirectory, "RobotComparison", "expected.tsv"))
-            .Select(line => line.Split('\t')).Single(fields => fields[0] == "overlap"
+            .Select(line => line.Split('\t')).Single(fields => fields[0] == sample
                 && fields[1] == expectedStep.ToString(CultureInfo.InvariantCulture) && fields[7] == "out");
         Assert.InRange(Math.Abs(actual.XMm - double.Parse(expected[8], CultureInfo.InvariantCulture)), 0, 0.001);
     }
