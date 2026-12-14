@@ -11,27 +11,43 @@ internal static class RobotComparisonCommand
     private const string OutputHeader =
         "case\tstep\tsource_ns\tquery_ns\tcamera\tteam\tid\tstage\tx_mm\ty_mm\tvx_mm_s\tvy_mm_s\tangle_rad\tomega_rad_s";
 
+    private const string InternalHeader =
+        "case\tstep\tsource_ns\tquery_ns\tcamera\tteam\tid\tfilter\tprimary\tswitch\tR_mm2\tQxx_mm2\tQxv_mm2_s\tQvv_mm2_s2"
+        + "\tpred_x_mm\tpred_y_mm\tpred_vx_mm_s\tpred_vy_mm_s\tpred_angle_rad\tpred_omega_rad_s"
+        + "\tpost_x_mm\tpost_y_mm\tpost_vx_mm_s\tpost_vy_mm_s\tpost_angle_rad\tpost_omega_rad_s";
+
     internal static int Run(string[] args, TextWriter output, TextWriter errors)
     {
         try
         {
+            var internalTrace = args is [.., "--trace", "internal"];
+            if (internalTrace)
+            {
+                args = args[..^2];
+            }
+
             if (args is not [var path, "--parts", "er", "--parameters", "native"])
             {
-                errors.WriteLine("compare-robots 入力.tsv --parts er --parameters native");
+                errors.WriteLine("compare-robots 入力.tsv --parts er --parameters native [--trace internal]");
                 return 2;
             }
 
-            output.WriteLine(OutputHeader);
+            output.WriteLine(internalTrace ? InternalHeader : OutputHeader);
+            ComparisonStep active = default;
             RobotComparisonTracker? tracker = null;
             foreach (var step in ReadSteps(path))
             {
+                active = step;
                 if (step.Index == 1)
                 {
-                    tracker = new RobotComparisonTracker(step.QueryNs);
+                    tracker = new RobotComparisonTracker(internalTrace ? row => WriteInternal(output, active, row) : null);
                 }
 
                 var (result, updates) = tracker!.Step(step.QueryNs, step.Sample);
-                WriteRows(output, step, result, updates);
+                if (!internalTrace)
+                {
+                    WriteRows(output, step, result, updates);
+                }
             }
 
             return 0;
@@ -92,6 +108,20 @@ internal static class RobotComparisonCommand
     private static bool ReadNumber(string text, out float value) =>
         float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value) && float.IsFinite(value);
 
+    private static string Format(Kinematics value) => FormattableString.Invariant(
+        $"{value.X:R}\t{value.Y:R}\t{value.Vx:R}\t{value.Vy:R}\t{value.Angle:R}\t{value.Omega:R}");
+
+    private static void WriteInternal(TextWriter output, ComparisonStep step, FilterTrace row)
+    {
+        var sample = row.Update.Observation;
+        var noise = row.Noise;
+        output.Write(FormattableString.Invariant(
+            $"{step.Case}\t{step.Index}\t{sample.SourceNs}\t{step.QueryNs}\t{sample.Camera}\t{step.Team}\t{step.Id}\t{row.Filter}\t{row.Primary}\t{(row.Switched ? 1 : 0)}\t"));
+        output.Write(FormattableString.Invariant(
+            $"{row.Variance:R}\t{noise.Position * noise.Position:R}\t{noise.Position * noise.Speed:R}\t{noise.Speed * noise.Speed:R}\t"));
+        output.WriteLine($"{Format(row.Update.Prior)}\t{Format(row.Update.Posterior)}");
+    }
+
     private static void WriteRows(
         TextWriter output, ComparisonStep step, Kinematics? result, IReadOnlyList<Correction> updates)
     {
@@ -110,8 +140,7 @@ internal static class RobotComparisonCommand
         {
             output.Write(FormattableString.Invariant(
                 $"{step.Case}\t{step.Index}\t{last?.SourceNs ?? 0}\t{step.QueryNs}\t{last?.Camera ?? -1}\t{step.Team}\t{step.Id}\t{stage}\t"));
-            output.WriteLine(FormattableString.Invariant(
-                $"{value.X:R}\t{value.Y:R}\t{value.Vx:R}\t{value.Vy:R}\t{value.Angle:R}\t{value.Omega:R}"));
+            output.WriteLine(Format(value));
         }
     }
 }

@@ -6,27 +6,36 @@ internal readonly record struct Kinematics(
 {
     internal static double Wrap(double radians) => Math.IEEERemainder(radians, Math.Tau);
 
+    internal static float NormalizeWireAngle(double radians) => (float)Wrap((float)radians);
+
     // 参照出力は m 系の単精度。方位はフィールド座標系へ変換してから単精度で受け渡される。
     internal Kinematics ToWirePrecision() => new(
         (float)(X / 1000) * 1000d, (float)(Y / 1000) * 1000d,
         (float)(Vx / 1000) * 1000d, (float)(Vy / 1000) * 1000d,
-        Wrap((float)Wrap(Angle + Math.PI / 2) - Math.PI / 2), (float)Omega);
+        Wrap(NormalizeWireAngle(Angle + Math.PI / 2) - Math.PI / 2), (float)Omega);
+}
+
+internal readonly record struct ProcessNoise(double Position, double Speed)
+{
+    internal static ProcessNoise ForStep(double seconds, double accelerationSigma, double switchSigma)
+    {
+        var speed = accelerationSigma * seconds;
+        return new ProcessNoise(speed * seconds / 2 + switchSigma, speed);
+    }
 }
 
 internal readonly record struct AxisEstimate(
     double Position, double Velocity, double PositionVariance, double Cross, double VelocityVariance)
 {
-    internal AxisEstimate Predict(double seconds, double accelerationSigma, double switchSigma, double brakeLimit)
+    internal AxisEstimate Predict(double seconds, ProcessNoise noise, double brakeLimit)
     {
-        var speedNoise = accelerationSigma * seconds;
-        var positionNoise = speedNoise * seconds / 2 + switchSigma;
         var brake = Math.Clamp(-Velocity / Math.Max(0.01, seconds), -brakeLimit, brakeLimit);
         return new AxisEstimate(
             Position + (Velocity + brake * seconds / 2) * seconds,
             Velocity + brake * seconds,
-            PositionVariance + seconds * (2 * Cross + VelocityVariance * seconds) + positionNoise * positionNoise,
-            Cross + seconds * VelocityVariance + positionNoise * speedNoise,
-            VelocityVariance + speedNoise * speedNoise);
+            PositionVariance + seconds * (2 * Cross + VelocityVariance * seconds) + noise.Position * noise.Position,
+            Cross + seconds * VelocityVariance + noise.Position * noise.Speed,
+            VelocityVariance + noise.Speed * noise.Speed);
     }
 
     internal AxisEstimate Correct(double residual, double sigma)
@@ -53,20 +62,32 @@ internal readonly record struct MotionEstimate(AxisEstimate X, AxisEstimate Y, A
     internal Kinematics Read() => new(
         X.Position, Y.Position, X.Velocity, Y.Velocity, Kinematics.Wrap(Heading.Position), Heading.Velocity);
 
-    internal MotionEstimate Predict(double seconds, bool switched, long targetNs)
+    internal MotionEstimate Predict(double seconds, ProcessNoise noise, bool switched, long targetNs)
     {
         // 絶対時刻の起点から 20 ms 未満だけ、本家の初期値（目標速度 0）が有効。
         // 正の角速度だけに上限がかかり、角度の計算には制限前の速度を使う。
         var initial = targetNs < 20_000_000;
-        var angle = Heading.Predict(seconds, 10, switched ? 0.05 : 0, initial ? 60 : 0);
+        var angle = Heading.Predict(seconds, ProcessNoise.ForStep(seconds, 10, switched ? 0.05 : 0), initial ? 60 : 0);
         return new MotionEstimate(
-            X.Predict(seconds, 4000, switched ? 20 : 0, initial ? 10_000 : 0),
-            Y.Predict(seconds, 4000, switched ? 20 : 0, initial ? 10_000 : 0),
+            X.Predict(seconds, noise, initial ? 10_000 : 0),
+            Y.Predict(seconds, noise, initial ? 10_000 : 0),
             angle with { Velocity = Math.Min(angle.Velocity, 10 * Math.Tau) });
     }
 
-    internal MotionEstimate Correct(Kinematics measurement, bool primary) => new(
-        X.Correct(measurement.X - X.Position, primary ? 4 : 20),
-        Y.Correct(measurement.Y - Y.Position, primary ? 4 : 20),
-        Heading.Correct(Kinematics.Wrap(measurement.Angle - Heading.Position), primary ? 0.01 : 0.03));
+    // 観測を予測に最も近い角度で表す。方位の単精度化を更新より後に回すと、
+    // ±π をまたいだあとの角速度差が次の欠測時の外挿へ積み上がる。
+    internal (MotionEstimate Prior, Kinematics Measurement) Align(Kinematics sample)
+    {
+        var prediction = (float)(Heading.Position + Math.PI / 2);
+        var normalized = Kinematics.NormalizeWireAngle(prediction);
+        var heading = prediction == normalized ? Heading : Heading with { Position = normalized - Math.PI / 2 };
+        var angle = (float)(sample.Angle + Math.PI / 2);
+        var nearest = normalized + Kinematics.NormalizeWireAngle(angle - normalized);
+        return (this with { Heading = heading }, sample.ToWirePrecision() with { Angle = nearest - Math.PI / 2 });
+    }
+
+    internal MotionEstimate Correct(Kinematics measurement, double positionSigma, double angleSigma) => new(
+        X.Correct(measurement.X - X.Position, positionSigma),
+        Y.Correct(measurement.Y - Y.Position, positionSigma),
+        Heading.Correct(measurement.Angle - Heading.Position, angleSigma));
 }
