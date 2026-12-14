@@ -18,7 +18,14 @@ public sealed partial class TrackerEngine
 
         foreach (var entry in observations)
         {
-            cameraRobotTrackStates[entry.Key] = CreateObservedRobotTrackState(settings, entry.Key, entry.Value);
+            var next = CreateObservedRobotTrackState(settings, entry.Key, entry.Value);
+#if DUCK_CAPTURE_XY_TRIAL
+            if (UseCaptureXyTrial)
+            {
+                next = UpdateTrial(next, cameraRobotTrackStates.GetValueOrDefault(entry.Key), entry.Value);
+            }
+#endif
+            cameraRobotTrackStates[entry.Key] = next;
         }
 
         foreach (var existingEntry in cameraRobotTrackStates.ToList())
@@ -602,6 +609,11 @@ public sealed partial class TrackerEngine
     {
         /// <summary>試験時だけ保持する直近の観測。再初期化・欠測後は引き継がない。</summary>
         public RobotInnovation? LastInnovation { get; init; }
+
+#if DUCK_CAPTURE_XY_TRIAL
+        /// <summary>比較ビルドだけで使う、カメラ別の最終観測と XY 推定器。</summary>
+        public XyTrack? Comparison { get; init; }
+#endif
 
         /// <summary>
         /// 現在推定位置の X 座標。単位は mm。

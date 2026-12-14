@@ -11,4 +11,12 @@
     <ProjectReference Include="..\..\SslProto\SslProto.csproj" />
   </ItemGroup>
 
+  <PropertyGroup Condition="'$(DuckCaptureXyTrial)' == 'true'">
+    <DefineConstants>$(DefineConstants);DUCK_CAPTURE_XY_TRIAL</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(DuckCaptureXyTrial)' == 'true'">
+    <Compile Include="../Tracker.Tests/Comparison/CaptureTimeXyEstimator.cs" Link="Comparison/CaptureTimeXyEstimator.cs" />
+  </ItemGroup>
+
 </Project>

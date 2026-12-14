@@ -142,7 +142,8 @@ public sealed partial class TrackerEngine
         }
 
         var observedCameraRobotKeys = UpdateCameraRobotTrackStates(settings, trackingDetections, frameTimestampNs);
-        foreach (var robotEntry in CollectMergedRobotStates(observedCameraRobotKeys))
+        var mergedRobotStates = CollectMergedRobotStates(observedCameraRobotKeys);
+        foreach (var robotEntry in mergedRobotStates)
         {
             var trackedRobot = CreateTrackedRobot(robotEntry.Key, robotEntry.Value);
             if (!PassesOutputVisibility(trackedRobot.Visibility, GetRobotOutputVisibilityThreshold(settings)))
@@ -168,6 +169,13 @@ public sealed partial class TrackerEngine
             .Select(key => new RobotKey(key.Team, key.RobotId))
             .ToHashSet();
         var contactState = CreateBallContactState(settings, primaryBall, robots, freshRobotKeys, frameTimestampNs, previousContactState);
+#if DUCK_CAPTURE_XY_TRIAL
+        // 接触判定には従来の座標を使い、出力する位置と並進速度だけを比較対象にする。
+        if (UseCaptureXyTrial)
+        {
+            ApplyTrialOutput(robots, mergedRobotStates);
+        }
+#endif
         robots = ApplyBallContactFlags(robots, contactState);
         UpdateLatestBallContactState(primaryBall, contactState);
         PruneLatestBallContactStates(balls);

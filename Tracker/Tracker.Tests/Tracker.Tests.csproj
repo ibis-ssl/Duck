@@ -57,4 +57,12 @@
     <Compile Remove="AspireFullStackAcceptanceTests.cs" />
   </ItemGroup>
 
+  <PropertyGroup Condition="'$(DuckCaptureXyTrial)' == 'true'">
+    <DefineConstants>$(DefineConstants);DUCK_CAPTURE_XY_TRIAL</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(DuckCaptureXyTrial)' == 'true'">
+    <Compile Remove="Comparison/CaptureTimeXyEstimator.cs" />
+  </ItemGroup>
+
 </Project>
