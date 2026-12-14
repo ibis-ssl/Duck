@@ -99,6 +99,73 @@ public sealed class RuntimeHostYamlTests : IDisposable
         Assert.IsType<CommandLineConfigurationProvider>(config.Providers.Last(p => p.TryGet("Tracker:ActiveProfileName", out _)));
     }
 
+    /// <summary>AppHost の match 用環境変数が既定設定と環境別 JSON に優先し、CLI が最後に採用されることを確認します。</summary>
+    [Fact]
+    public async Task MatchEnvironmentPreservesProfileAndOverrides()
+    {
+        Write("appsettings.json", """{"VisionReceiver":{"Port":19000}}""");
+        Write("appsettings.Testing.json", """{"VisionReceiver":{"Port":19001},"Tracker":{"ActiveProfileName":"fast"}}""");
+        var prefix = $"DUCK_TEST_{Guid.NewGuid():N}_";
+        var variables = new Dictionary<string, string>
+        {
+            ["Tracker__ActiveProfileName"] = "sim",
+            ["Tracker__PublishUdp"] = "false",
+            ["Tracker__Receive__Enabled"] = "true",
+            ["Tracker__Receive__Port"] = "11010",
+            ["VisionReceiver__Port"] = "10020",
+        };
+
+        try
+        {
+            foreach (var (name, value) in variables)
+            {
+                Environment.SetEnvironmentVariable(prefix + name, value);
+            }
+
+            string[] args = ["--VisionReceiver:Port=19002"];
+            var builder = CreateBuilder(args);
+            builder.Configuration.AddEnvironmentVariables(prefix);
+            await RuntimeHostYaml.ConfigureAsync(builder, args);
+            var config = (IConfigurationRoot)builder.Configuration;
+            var tracker = RuntimeTrackerConfigurationResolver.Resolve(config.GetSection("Tracker").Get<RuntimeTrackerOptions>()!);
+            Assert.Equal("sim", tracker.EngineSettings.ProfileName);
+            Assert.Equal(10_000_000, tracker.EngineSettings.ReorderWindowNs);
+            Assert.Equal(11010, tracker.PublisherOptions.Port);
+            Assert.False(tracker.PublisherOptions.PublishUdp);
+            var receive = config.GetSection("Tracker:Receive").Get<RuntimeTrackerReceiveOptions>()!;
+            Assert.True(receive.Enabled);
+            Assert.Equal(11010, receive.Port);
+            Assert.Equal("19002", config["VisionReceiver:Port"]);
+            Assert.IsType<Microsoft.Extensions.Configuration.EnvironmentVariables.EnvironmentVariablesConfigurationProvider>(
+                config.Providers.Last(provider => provider.TryGet("Tracker:ActiveProfileName", out _)));
+        }
+        finally
+        {
+            foreach (var name in variables.Keys)
+            {
+                Environment.SetEnvironmentVariable(prefix + name, null);
+            }
+        }
+    }
+
+    /// <summary>環境別 JSON と標準 JSON を再読込しても、明示した値以外の YAML 設定を維持します。</summary>
+    [Fact]
+    public async Task JsonOverlayCanReloadOverYaml()
+    {
+        Write("appsettings.json", """{"Tracker":{"ActiveProfileName":"default"}}""");
+        Write("appsettings.Testing.json", """{"Tracker":{"ActiveProfileName":"fast"}}""");
+        var builder = CreateBuilder([]);
+        await RuntimeHostYaml.ConfigureAsync(builder, []);
+        var config = (IConfigurationRoot)builder.Configuration;
+        Assert.Equal("fast", config["Tracker:ActiveProfileName"]);
+        Assert.True(config.Providers.OfType<JsonConfigurationProvider>()
+            .Single(p => p.Source.Path == "appsettings.Testing.json").Source.ReloadOnChange);
+        Write("appsettings.Testing.json", "{}");
+        config.Reload();
+        Assert.Equal("default", config["Tracker:ActiveProfileName"]);
+        Assert.Equal("11010", config["Tracker:Profiles:sim:Publish:Port"]);
+    }
+
     /// <summary>壊れた文書、型違い、条件評価失敗、累積上限超過ではホストを構築せず停止します。</summary>
     [Theory]
     [InlineData("secret: [")]
@@ -116,11 +183,15 @@ public sealed class RuntimeHostYamlTests : IDisposable
         var builder = CreateBuilder([]);
         var error = await Assert.ThrowsAsync<InvalidDataException>(() => RuntimeHostYaml.ConfigureAsync(builder, []));
         Assert.DoesNotContain("secret", error.Message);
+        if (body.StartsWith("includes:\n", StringComparison.Ordinal))
+        {
+            Assert.Equal("FileCountExceeded", error.Message);
+        }
         Assert.DoesNotContain(((IConfigurationRoot)builder.Configuration).Providers, p => p is RuntimeHostYaml);
     }
 
     private HostApplicationBuilder CreateBuilder(string[] args) => Host.CreateApplicationBuilder(
-        new HostApplicationBuilderSettings { ContentRootPath = root.FullName, Args = args });
+        new HostApplicationBuilderSettings { ContentRootPath = root.FullName, EnvironmentName = "Testing", Args = args });
 
     private void Write(string name, string data) => File.WriteAllText(Path.Combine(root.FullName, name), data);
 
