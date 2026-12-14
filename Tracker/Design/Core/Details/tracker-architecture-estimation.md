@@ -4,7 +4,9 @@
 
 ## 概要と全体図上の担当範囲
 
-観測されたロボットとボールをカメラごとに追跡し、時系列と状態推定を統合して確定可能なフィールド状態を作る。入口は検出情報、出口は `TrackerEngine.Update` が返す確定状態と派生イベントである。
+標準の RuntimeHost はロボットを [ER-Force 方式](tracker-robot-comparison.md)で追跡します。
+以下の図で「カメラ別のロボット状態を更新」から「ロボットを統合し、出力対象を選ぶ」までは、従来方式（`Duck`）を選んだ場合です。
+ER 方式では、同じ箇所で機体ごとに候補を更新し、組の最後の撮影を処理した時点の結果を返します。
 
 ![全体図上の担当範囲（ロボット・ボールの追跡とカメラ統合）](../Figures/tracker-architecture-estimation-scope.dio.svg)
 
@@ -110,6 +112,8 @@
 比較元は[キック・接触の契約テスト](https://github.com/ibis-ssl/Duck/blob/d73c8c0e92df48a76aa61be635a6e1744f6dfd3f/Tracker/Tracker.Tests/Contracts/TrackerEngineKickContactContractTests.cs)。検出後の継続・停止は[イベントの詳細](tracker-architecture-events.md)を参照。
 
 ### ロボット追跡
+
+以下は従来方式の処理です。標準の処理は[撮影から出力まで](tracker-robot-comparison.md#撮影から出力まで)を参照してください。
 
 同じチーム・同じ番号のロボットを、カメラごとに追跡します。TIGERs の `RobotTracker` を参考に、位置と速度、向きと角速度を分けて推定します。
 

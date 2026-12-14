@@ -46,6 +46,7 @@
 | 処理が返す状態・通知と、結果を公開するクラス境界です。 | [内部状態と公開契約](Details/tracker-architecture-contracts.md) |
 | 全体図の「検出情報を受け取る」と「結果を配信する」に対応します。 | [入力・出力と通信経路](Details/tracker-architecture-io.md) |
 | 全体図の入力から追跡に渡す設定と、実行中の切り替え条件を示します。 | [設定とその切り替え](Details/tracker-architecture-settings.md) |
+| 標準起動時のロボット追跡と、撮影から出力までの違いを調べます。 | [ロボット追跡の方式と比較](Details/tracker-robot-comparison.md) |
 | 全体図の追跡エンジンが観測を統合し、位置や速度を推定する処理です。 | [ロボット・ボールの追跡とカメラ統合](Details/tracker-architecture-estimation.md) |
 | 全体図の「イベント順に結果を反映」と、手前でイベントを検出する処理です。 | [イベントの検出と配信](Details/tracker-architecture-events.md) |
 | 配信後の表示と、全体を検証するときの条件をまとめます。 | [表示・受け入れ条件・テスト](Details/tracker-architecture-verification.md) |
