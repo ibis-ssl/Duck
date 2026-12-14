@@ -34,6 +34,7 @@ public sealed partial class TrackerEngine
     private sealed class RobotTrackingSession(RobotTrackingBlocks blocks, bool comparison)
     {
         private readonly Dictionary<RobotKey, RobotTrackingPipeline> tracks = [];
+        private bool rejectNearbyIds;
         private long firstQueryNs;
         private long arrivals;
 
@@ -49,6 +50,13 @@ public sealed partial class TrackerEngine
         internal HashSet<RobotKey> Update(TrackerEngine engine, TrackerEngineSettings settings,
             IReadOnlyList<BufferedDetection> detections, long timestampNs, List<TrackedRobotState> robots)
         {
+            if (rejectNearbyIds != settings.ErForceNearbyIdRejection)
+            {
+                // 切替前の出力履歴を新しい方式の判定に流用しない。
+                tracks.Clear();
+                firstQueryNs = 0;
+                rejectNearbyIds = settings.ErForceNearbyIdRejection;
+            }
             if (firstQueryNs == 0)
             {
                 firstQueryNs = timestampNs;
@@ -64,6 +72,21 @@ public sealed partial class TrackerEngine
                 var samples = new Dictionary<RobotKey, RobotSample?>();
                 Read(frame.RobotsBlue, TrackerTeam.Blue);
                 Read(frame.RobotsYellow, TrackerTeam.Yellow);
+                // 今回の出力で位置を更新する前に、全機体の判定を終える。列挙順で結果を変えない。
+                foreach (var track in tracks.Values)
+                {
+                    track.Expire(frame.EventTimestampNs);
+                }
+                if (rejectNearbyIds)
+                {
+                    foreach (var (key, sample) in samples)
+                    {
+                        if (sample is { } incoming && IsNearAnotherNumber(key.RobotId, incoming))
+                        {
+                            samples[key] = null;
+                        }
+                    }
+                }
                 foreach (var (key, track) in tracks.ToArray())
                 {
                     var incoming = samples.GetValueOrDefault(key);
@@ -142,11 +165,25 @@ public sealed partial class TrackerEngine
             }
         }
 
+        private bool IsNearAnotherNumber(uint number, RobotSample sample)
+        {
+            // チームをまたいで比較するが、相手の同じ番号は比較対象外。
+            foreach (var (key, track) in tracks)
+            {
+                if (key.RobotId != number && track.IsNearPublishedPosition(sample))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         private RobotTrackingPipeline Track(RobotKey key)
         {
             if (!tracks.TryGetValue(key, out var track))
             {
-                track = new RobotTrackingPipeline(blocks, firstQueryNs: firstQueryNs, keepHistory: false);
+                track = new RobotTrackingPipeline(blocks, firstQueryNs: firstQueryNs, keepHistory: false,
+                    rememberPublishedPositions: rejectNearbyIds);
                 tracks[key] = track;
             }
             return track;

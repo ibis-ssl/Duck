@@ -15,6 +15,7 @@ internal static class TrackerRuntimeResolvedOptionsComparer
         return left.Enabled == right.Enabled
             && left.EngineSettings.ProfileName == right.EngineSettings.ProfileName
             && left.EngineSettings.RobotTrackingMode == right.EngineSettings.RobotTrackingMode
+            && left.EngineSettings.ErForceNearbyIdRejection == right.EngineSettings.ErForceNearbyIdRejection
             && left.EngineSettings.ObservationRegion == right.EngineSettings.ObservationRegion
             && left.EngineSettings.ReorderWindowNs == right.EngineSettings.ReorderWindowNs
             && left.EngineSettings.MergeWindowNs == right.EngineSettings.MergeWindowNs

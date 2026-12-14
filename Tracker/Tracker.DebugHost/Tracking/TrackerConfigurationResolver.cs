@@ -50,6 +50,7 @@ public static class TrackerConfigurationResolver
             EngineSettings = new TrackerEngineSettings
             {
                 ProfileName = profileName,
+                ErForceNearbyIdRejection = options.ErForceNearbyIdRejection,
                 ReorderWindowNs = activeProfile.Engine.ReorderWindowNs,
                 MergeWindowNs = activeProfile.Engine.MergeWindowNs,
                 GeometryResetFieldLengthThresholdMm = activeProfile.Engine.GeometryResetFieldLengthThresholdMm,
