@@ -12,8 +12,20 @@ internal sealed class RobotComparisonTracker(long startNs)
 
     internal (Kinematics? Result, IReadOnlyList<Correction> Updates) Step(long nowNs, RobotSample? sample)
     {
-        var multiple = candidates.Count > 1;
-        candidates.RemoveAll(c => nowNs - c.LastNs > (multiple || c.Count < 5 ? 200_000_000 : 1_000_000_000));
+        // 候補を一件ずつ除く。最後に残った安定候補だけ保持時間が延びる。
+        for (var i = 0; i < candidates.Count;)
+        {
+            var candidate = candidates[i];
+            var lifetimeNs = candidates.Count == 1 && candidate.Count >= 5 ? 1_000_000_000 : 200_000_000;
+            if (nowNs - candidate.LastNs > lifetimeNs)
+            {
+                candidates.RemoveAt(i);
+            }
+            else
+            {
+                i++;
+            }
+        }
 
         if (sample is { } incoming && incoming.SourceNs > latestByCamera.GetValueOrDefault(incoming.Camera))
         {
@@ -27,7 +39,7 @@ internal sealed class RobotComparisonTracker(long startNs)
 
     private void Accept(RobotSample incoming)
     {
-        var nearby = candidates.Where(c => c.IsNear(incoming)).ToArray();
+        var nearby = candidates.Where(c => c.Accepts(incoming)).ToArray();
         if (nearby.Length == 0)
         {
             var first = new Candidate(incoming.Camera, incoming.SourceNs, MotionEstimate.Start(incoming.Value));
@@ -46,10 +58,7 @@ internal sealed class RobotComparisonTracker(long startNs)
 
         foreach (var candidate in nearby)
         {
-            if (incoming.Camera == candidate.Camera || incoming.SourceNs - candidate.LastPrimaryNs <= 42_000_000)
-            {
-                candidate.Apply(incoming, false);
-            }
+            candidate.Apply(incoming, false);
         }
     }
 
@@ -63,14 +72,19 @@ internal sealed class RobotComparisonTracker(long startNs)
         internal long LastPrimaryNs { get; private set; } = timeNs;
         internal int Count { get; private set; }
 
-        internal bool IsNear(RobotSample sample)
+        internal bool Accepts(RobotSample sample)
         {
+            if (sample.Camera != Camera && sample.SourceNs - LastPrimaryNs > 42_000_000)
+            {
+                return false;
+            }
+
             var dx = sample.Value.X - associationPoint.X;
             var dy = sample.Value.Y - associationPoint.Y;
             return dx * dx + dy * dy < 500 * 500;
         }
 
-        internal Candidate WithCamera(int cameraId) => new(cameraId, LastNs, current);
+        internal Candidate WithCamera(int cameraId) => new(cameraId, LastNs, current) { Count = Count };
 
         internal void Apply(RobotSample sample, bool switched)
         {
@@ -82,11 +96,15 @@ internal sealed class RobotComparisonTracker(long startNs)
             var primary = sample.Camera == Camera;
             if (primary)
             {
-                Count++;
+                if (!switched)
+                {
+                    Count++;
+                }
+
                 LastPrimaryNs = sample.SourceNs;
             }
 
-            var prior = current.Predict((sample.SourceNs - LastNs) * 1e-9, switched);
+            var prior = current.Predict((sample.SourceNs - LastNs) * 1e-9, switched, sample.SourceNs);
             associationPoint = prior.Read();
             var measured = sample with { Value = sample.Value.ToWirePrecision() };
             current = prior.Correct(measured.Value, primary);
@@ -96,7 +114,7 @@ internal sealed class RobotComparisonTracker(long startNs)
 
         internal (Kinematics, IReadOnlyList<Correction>) Drain(long nowNs)
         {
-            var result = current.Predict((nowNs - LastNs) * 1e-9, false).Read().ToWirePrecision();
+            var result = current.Predict((nowNs - LastNs) * 1e-9, false, nowNs).Read().ToWirePrecision();
             var updates = pending.ToArray();
             pending.Clear();
             return (result, updates);

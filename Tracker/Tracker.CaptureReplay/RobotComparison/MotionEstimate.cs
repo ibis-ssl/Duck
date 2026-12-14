@@ -16,13 +16,14 @@ internal readonly record struct Kinematics(
 internal readonly record struct AxisEstimate(
     double Position, double Velocity, double PositionVariance, double Cross, double VelocityVariance)
 {
-    internal AxisEstimate Predict(double seconds, double accelerationSigma, double switchSigma)
+    internal AxisEstimate Predict(double seconds, double accelerationSigma, double switchSigma, double brakeLimit)
     {
         var speedNoise = accelerationSigma * seconds;
         var positionNoise = speedNoise * seconds / 2 + switchSigma;
+        var brake = Math.Clamp(-Velocity / Math.Max(0.01, seconds), -brakeLimit, brakeLimit);
         return new AxisEstimate(
-            Position + Velocity * seconds,
-            Velocity,
+            Position + (Velocity + brake * seconds / 2) * seconds,
+            Velocity + brake * seconds,
             PositionVariance + seconds * (2 * Cross + VelocityVariance * seconds) + positionNoise * positionNoise,
             Cross + seconds * VelocityVariance + positionNoise * speedNoise,
             VelocityVariance + speedNoise * speedNoise);
@@ -52,10 +53,17 @@ internal readonly record struct MotionEstimate(AxisEstimate X, AxisEstimate Y, A
     internal Kinematics Read() => new(
         X.Position, Y.Position, X.Velocity, Y.Velocity, Kinematics.Wrap(Heading.Position), Heading.Velocity);
 
-    internal MotionEstimate Predict(double seconds, bool switched) => new(
-        X.Predict(seconds, 4000, switched ? 20 : 0),
-        Y.Predict(seconds, 4000, switched ? 20 : 0),
-        Heading.Predict(seconds, 10, switched ? 0.05 : 0));
+    internal MotionEstimate Predict(double seconds, bool switched, long targetNs)
+    {
+        // 絶対時刻の起点から 20 ms 未満だけ、本家の初期値（目標速度 0）が有効。
+        // 正の角速度だけに上限がかかり、角度の計算には制限前の速度を使う。
+        var initial = targetNs < 20_000_000;
+        var angle = Heading.Predict(seconds, 10, switched ? 0.05 : 0, initial ? 60 : 0);
+        return new MotionEstimate(
+            X.Predict(seconds, 4000, switched ? 20 : 0, initial ? 10_000 : 0),
+            Y.Predict(seconds, 4000, switched ? 20 : 0, initial ? 10_000 : 0),
+            angle with { Velocity = Math.Min(angle.Velocity, 10 * Math.Tau) });
+    }
 
     internal MotionEstimate Correct(Kinematics measurement, bool primary) => new(
         X.Correct(measurement.X - X.Position, primary ? 4 : 20),
