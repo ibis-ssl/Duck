@@ -58,8 +58,8 @@ public sealed class TrackerEngineSettings
     /// </summary>
     public string ProfileName { get; init; } = "default";
 
-    /// <summary>今回のロボット追跡方式。指定のない従来の設定や録画は Duck として扱う。</summary>
-    public RobotTrackingMode RobotTrackingMode { get; init; } = RobotTrackingMode.Duck;
+    /// <summary>ロボット追跡方式。新規の追跡には ErForce のみ使用できる。</summary>
+    public RobotTrackingMode RobotTrackingMode { get; init; } = RobotTrackingMode.ErForce;
 
     /// <summary>
     /// 追跡候補として使う観測中心の練習領域。null の場合は全域を対象にする。

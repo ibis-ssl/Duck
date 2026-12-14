@@ -4,56 +4,39 @@ namespace Tracker.Core;
 
 public sealed partial class TrackerEngine
 {
-    private RobotTrackingSession? robotSession;
+    private sealed record RobotKey(TrackerTeam Team, uint RobotId);
+    private readonly RobotTrackingSession robotSession;
 
-    private void SelectRobotTracking(RobotTrackingMode mode)
+    // 比較時だけ、出力候補が今回実際に採用した撮影を通知する。
+    internal Action<RobotSample>? OnRobotObservation { get; init; }
+
+    /// <summary>ER 方式の観測、予測、補正、出力を本家の雑音設定で使う。</summary>
+    public TrackerEngine() : this(RobotTrackingParts.ErForce, alignNoise: false, comparison: false) { }
+
+    private TrackerEngine(RobotTrackingParts parts, bool alignNoise, bool comparison)
     {
-        // 比較用ファクトリは選択したブロックを固定し、実行時の方式設定では上書きしない。
-        if (robotSession is { IsComparison: true })
-        {
-            return;
-        }
-        switch (mode)
-        {
-            case RobotTrackingMode.ErForce:
-                if (robotSession is null)
-                {
-                    cameraRobotTrackStates.Clear();
-                    robotMergeContributors.Clear();
-                    robotSession = new RobotTrackingSession(
-                        RobotTrackingBlocks.Create(RobotTrackingParts.ErForce, alignNoise: false), comparison: false);
-                }
-                break;
-            case RobotTrackingMode.Duck:
-                robotSession = null;
-                break;
-            default:
-                throw new ArgumentOutOfRangeException(nameof(mode));
-        }
+        robotSession = new RobotTrackingSession(RobotTrackingBlocks.Create(parts, alignNoise), comparison);
     }
 
     /// <summary>
     /// ロボットの処理を部分ごとに選んで比較するエンジンを作る。
-    /// 本体では引数なしで生成し、設定に指定した方式を使う。
+    /// 本体では引数なしで生成し、全処理を ER 方式で実行する。
     /// </summary>
     /// <param name="erForceParts">ER-Force 方式で処理する箇所。それ以外は比較用の対照方式を使う。</param>
     /// <param name="alignNoise">全カメラの観測誤差をそろえ、切替時の追加雑音を無効にする。</param>
     /// <returns>各機体の比較状態を独立して保持するトラッカー。</returns>
     public static TrackerEngine ForRobotComparison(RobotTrackingParts erForceParts, bool alignNoise = false)
     {
-        var comparison = new RobotTrackingSession(RobotTrackingBlocks.Create(erForceParts, alignNoise), comparison: true);
-        return new TrackerEngine { robotSession = comparison, OnRobotObservation = comparison.Accept };
+        return new TrackerEngine(erForceParts, alignNoise, comparison: true);
     }
 
     // 記録の直接照合と違い、TrackerEngine では通常の領域指定・並べ替え・フレーム確定を先に適用する。
     private sealed class RobotTrackingSession(RobotTrackingBlocks blocks, bool comparison)
     {
         private readonly Dictionary<RobotKey, RobotTrackingPipeline> tracks = [];
-        private readonly Dictionary<RobotKey, List<RobotSample>> accepted = [];
         private long firstQueryNs;
         private long arrivals;
 
-        internal bool IsComparison => comparison;
         internal long NextArrival() => ++arrivals;
 
         internal void Clear()
@@ -61,18 +44,6 @@ public sealed partial class TrackerEngine
             firstQueryNs = 0;
             arrivals = 0;
             tracks.Clear();
-            accepted.Clear();
-        }
-
-        internal void Accept(TrackerTeam team, uint id, uint camera, long sourceNs, double x, double y, double angle)
-        {
-            var key = new RobotKey(team, id);
-            if (!accepted.TryGetValue(key, out var samples))
-            {
-                samples = [];
-                accepted[key] = samples;
-            }
-            samples.Add(new RobotSample(sourceNs, checked((int)camera), new(x, y, 0, 0, angle, 0)));
         }
 
         internal HashSet<RobotKey> Update(TrackerEngine engine, TrackerEngineSettings settings,
@@ -84,30 +55,6 @@ public sealed partial class TrackerEngine
             }
 
             var fresh = new HashSet<RobotKey>();
-            if (!blocks.UsesCandidates)
-            {
-                // 従来方式が実際に選んだ観測を、その順序で使う。
-                accepted.Clear();
-                var observed = engine.UpdateCameraRobotTrackStates(settings, detections, timestampNs);
-                var live = engine.CollectMergedRobotStates(observed);
-                foreach (var expired in tracks.Keys.Where(key => !live.ContainsKey(key)).ToArray())
-                {
-                    tracks.Remove(expired);
-                }
-
-                foreach (var (key, states) in live)
-                {
-                    var samples = accepted.GetValueOrDefault(key);
-                    var result = Track(key).Step(detections[^1].EventTimestampNs, null, samples ?? []);
-                    if (samples is not null)
-                    {
-                        fresh.Add(key);
-                    }
-                    Publish(key, result.Result, states.Average(s => s.Visibility), states.Average(s => s.Quality));
-                }
-                return fresh;
-            }
-
             // 同じ撮影時刻のカメラは先に届いたものが主になる。球と保存用のカメラ順には手を触れない。
             detections = detections.OrderBy(d => d.EventTimestampNs).ThenBy(d => d.ArrivalOrder).ToArray();
             // ER 方式では、1 枚の撮影を 1 照会とする。グループ末尾に見えている機体だけを出力する。
@@ -120,7 +67,9 @@ public sealed partial class TrackerEngine
                 foreach (var (key, track) in tracks.ToArray())
                 {
                     var incoming = samples.GetValueOrDefault(key);
-                    var (result, updates) = track.Step(frame.EventTimestampNs, incoming, []);
+                    // 比較用の単一候補に渡すのは、確定した撮影で検出した機体だけ。
+                    var (result, updates) = track.Step(frame.EventTimestampNs, incoming,
+                        !blocks.UsesCandidates && incoming is { } detected ? [detected] : []);
                     if (!track.HasCandidates)
                     {
                         tracks.Remove(key);
@@ -129,6 +78,7 @@ public sealed partial class TrackerEngine
                         && update.Observation.Camera == seen.Camera))
                     {
                         fresh.Add(key);
+                        engine.OnRobotObservation?.Invoke(seen);
                     }
                     if (i == detections.Count - 1)
                     {

@@ -4,13 +4,12 @@
 
 ## 概要と全体図上の担当範囲
 
-標準の RuntimeHost はロボットを [ER-Force 方式](tracker-robot-comparison.md)で追跡します。
-以下の図で「カメラ別のロボット状態を更新」から「ロボットを統合し、出力対象を選ぶ」までは、従来方式（`Duck`）を選んだ場合です。
+ロボットを [ER-Force 方式](tracker-robot-comparison.md)で追跡します。
 ER 方式では、同じ箇所で機体ごとに候補を更新し、組の最後の撮影を処理した時点の結果を返します。
 
 ![全体図上の担当範囲（ロボット・ボールの追跡とカメラ統合）](../Figures/tracker-architecture-estimation-scope.dio.svg)
 
-受信済みの検出情報を `TrackerEngine.Update` が受け取り、観測を時刻でまとめます。確定する組ごとにカメラ別の状態を更新・統合し、確定した状態と派生イベントを結果の反映へ渡します。
+受信済みの検出情報を `TrackerEngine.Update` が受け取り、観測を時刻でまとめます。確定する組ごとにボールをカメラ間で統合し、機体ごとの候補を更新して、確定した状態と派生イベントを結果の反映へ渡します。
 
 ### 検出情報から追跡結果まで
 
@@ -26,15 +25,15 @@ ER 方式では、同じ箇所で機体ごとに候補を更新し、組の最�
 | 確定結果なし | [`TrackerEngine.FlushCommittedFrames`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L11) | 未確定の組は保留する。初期化イベントまで抑止するわけではない。 |
 | カメラ別のボール状態を更新 | [`TrackerEngine.UpdateCameraBallTrackStates`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L11) | 確定する観測の組からカメラごとのボール状態を更新する。 |
 | ボールを統合し、候補を選別 | [`TrackerEngine.CollectMergedBallStates`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L193)、[`TrackerEngine.AssignMergedBallIdentity`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L309)、[`TrackerEngine.CommitGroup`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L114-L140) | ボールの状態を統合して識別子を割り当て、可視性・主対象の継続・補助候補の観測条件を使って出力対象を選ぶ。 |
-| カメラ別のロボット状態を更新 | [`TrackerEngine.UpdateCameraRobotTrackStates`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTracking.cs#L11) | ボールの候補選別を終えてから、カメラごとのロボット状態を更新する。 |
-| ロボットを統合し、出力対象を選ぶ | [`TrackerEngine.CollectMergedRobotStates`](https://github.com/ibis-ssl/Duck/blob/b600632d130b2c8a1d305f4eb4b39a47e85f8d7a/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTracking.cs#L437-L467)、[`TrackerEngine.CreateTrackedRobot`](https://github.com/ibis-ssl/Duck/blob/b600632d130b2c8a1d305f4eb4b39a47e85f8d7a/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTracking.cs#L472-L502)、[`TrackerEngine.CommitGroup`](https://github.com/ibis-ssl/Duck/blob/b600632d130b2c8a1d305f4eb4b39a47e85f8d7a/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L145-L157) | [合成に使うカメラを選び](#見失ったときに使うカメラ)、可視性の基準を満たす機体を出力順に並べる。 |
+| 機体ごとに候補を更新 | [`RobotTrackingSession.Update`](../../../Tracker.Core/Engine/TrackerEngine/RobotTrackingSession.cs) | 同じ色と機体番号の観測を撮影ごとに処理する。 |
+| 機体ごとに出力を選ぶ | [`RobotTrackingPipeline.Step`](../../../Tracker.Core/Engine/RobotTracking/RobotTrackingPipeline.cs) | 候補から 1 台分の位置と速度を返す。有効な候補がなければ出力しない。 |
 | 確定状態とイベントを返す | [`TrackerEngine.CommitGroup`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L101)、[`TrackerEngine.Update`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40) | 観測の組ごとの確定状態とイベントを `TrackerUpdateResult` で返す。 |
 
 ## アルゴリズム設計
 
 追跡は決定的な古典的手法とし、状態推定には線形 Kalman filter を使う。パーティクルフィルターや学習に基づく推定方式は使わない。
 
-この方針では、TIGERs の次の実装を参考にする。
+ボールと後続処理では、TIGERs の次の実装を参考にする。
 
 - `VisionFilterImpl`
   - カメラごとの処理、統合、品質評価、公開周期の分離
@@ -42,8 +41,6 @@ ER 方式では、同じ箇所で機体ごとに候補を更新し、組の最�
   - ボール追跡処理群の統合、キック検出、キック推定の前処理分離
 - `BallTracker`
   - 個々のボールの Kalman filter、追跡状態の健全度、追跡状態が確立したかの判定、外れ値の除外
-- `RobotTracker`
-  - 個々のロボットの位置と角度を別々に推定する処理、向きの連続化、外れ値の除外
 - `TrackerPacketGenerator`
   - フィールド全体の状態表現から official tracker proto への専用変換
   - 競技規則の判定側が、未加工の入力パケットを直接扱わずに済む責務境界を保つ
@@ -54,8 +51,6 @@ ER 方式では、同じ箇所で機体ごとに候補を更新し、組の最�
 
 - `VisionFilterImpl`
   - 本設計では `TrackerCoordinator` と `TrackerEngine` の分担に相当
-- `RobotTracker`
-  - 本設計のカメラごとのロボット追跡状態に相当
 - `BallTracker`
   - 本設計のカメラごとのボール追跡状態に相当
 - `BallFilterPreprocessor`
@@ -70,18 +65,18 @@ ER 方式では、同じ箇所で機体ごとに候補を更新し、組の最�
 ### 全体方針
 
 - カメラごとの未加工の観測を時系列順に処理する
-- カメラごとにいったん局所的に追跡し、その結果を統合してフィールド全体の状態を作る
+- ボールはカメラごとにいったん局所的に追跡し、その結果を統合してフィールド全体の状態を作る
 - 対象の識別はボール / チーム / ロボット ID で分けて管理する
 - 対応付けは明示的な規則で決める
 - 状態推定の動作は設定で調整できるようにする
 - 推定処理には直線運動を前提とする Kalman filter を使う
 - ボールについては、追跡本体と、キックや追加の付随情報を推定する処理を分離する
-- カメラごとの追跡状態を不確かさに応じて重み付けし、フィールド全体の状態を作る。統合後に別の状態推定は重ねない。
+- ボールはカメラごとの追跡状態を不確かさに応じて重み付けし、フィールド全体の状態を作る。統合後に別の状態推定は重ねない。
 - ボールの追跡 ID を次のフレームに引き継ぐため、前フレームの位置・速度・最終観測時刻を保持する。
 
-実装契約:
+ボール追跡の実装契約:
 
-- カメラごとのボール・ロボットの追跡状態は、観測値をそのまま上書きする簡易追跡ではなく、予測と観測更新を持つ線形 Kalman filter で更新する
+- カメラごとのボールの追跡状態は、観測値をそのまま上書きする簡易追跡ではなく、予測と観測更新を持つ線形 Kalman filter で更新する
 - 各追跡状態は少なくとも状態の推定値と共分散相当の不確かさを保持する
 - `ProcessNoise` は `KalmanProcessNoiseScale` を通して process noise の共分散へ、`MeasurementNoise` は `MeasurementNoiseVarianceScale` を通して measurement noise の共分散へ反映する。`Gate` は、観測値と予測値の差や距離に基づき、観測を追跡状態へ対応付けてよいかの判定に使う
 - `KalmanInitialVelocityVariance`、`KalmanProcessNoiseScale`、`MeasurementNoiseVarianceScale` は設定プロファイルごとの外部設定値とし、静止時の検出情報の小さな揺れと移動への追従性の兼ね合いを、ソースコードの変更なしで調整できるようにする
@@ -92,8 +87,8 @@ ER 方式では、同じ箇所で機体ごとに候補を更新し、組の最�
 段階分割:
 
 1. raw vision の正規化
-2. カメラ単位の追跡状態の更新
-3. カメラをまたいだ統合
+2. カメラごとにボールを追跡し、カメラ間で統合
+3. 機体ごとにロボットを追跡
 4. キック・接触・ボールの場外退出の計算
 5. 公式の通信形式への変換
 6. 競技規則の判定で使うイベント通知
@@ -113,59 +108,11 @@ ER 方式では、同じ箇所で機体ごとに候補を更新し、組の最�
 
 ### ロボット追跡
 
-以下は従来方式の処理です。標準の処理は[撮影から出力まで](tracker-robot-comparison.md#撮影から出力まで)を参照してください。
+同じ色と機体番号の組を 1 台として扱います。複数のカメラから得た位置を単純に平均せず、撮影時刻ごとに予測と観測の差で候補を更新します。
 
-同じチーム・同じ番号のロボットを、カメラごとに追跡します。TIGERs の `RobotTracker` を参考に、位置と速度、向きと角速度を分けて推定します。
+例えば黄 5 を見失っても、有効な候補があれば短時間は予測を返します。最後の観測から 200 ミリ秒を超えた候補は削除します。候補が 1 件で更新回数が 5 回以上なら期限は 1 秒です。欠測による可視性の減衰はありません。
 
-#### 見失ったときに使うカメラ
-
-黄5を最後に捉えたのがカメラ1だけなら、次の瞬間に両方のカメラが見失っても、**カメラ1の予測だけ**を使います。位置を固定するのではなく、最後に採用したカメラで予測を続けます。
-
-![黄5の欠測時の比較。古いカメラ0の予測を混ぜると出力が場外に飛び、カメラ1だけなら直前の近くに留まる](../Figures/tracker-architecture-robot-dropout.dio.svg)
-
-録画の同じ区間を新旧の処理で再生し、時刻を手動で16ミリ秒進めて比べました。図の距離は出力位置の変化で、実際の位置との誤差ではありません。
-
-| 確定した観測の組で起きたこと | この機体の合成に使うカメラ |
-| --- | --- |
-| 観測を採用した | 今回採用した全台。外れ値は含めず、別のカメラだけが捉えればそのカメラに切り替える。 |
-| どの観測も採用できなかった | 最後に採用した組のうち、追跡が続いているカメラだけ。以前の別のカメラには戻さない。 |
-| その全台の追跡が途切れた | 新しい観測を採用するまで、この機体を出力しない。 |
-
-複数台なら位置の不確かさが小さいほど重く合成します。欠測中は可視性が下がり、出力基準を下回ると内部に追跡状態が残っていても表示しません。追跡状態の初期化時にはカメラの選択も消去します。
-
-この欠測時の選び方は **Duck の録画を基にした独自の対策**です。[ER-Force の実装](https://github.com/robotics-erlangen/framework/blob/38563d11879b4b8dd4ee8009b1d49cc88fae8abf/src/amun/processor/tracking/tracker.cpp#L155-L262) はボールの主カメラを優先し、候補を1つ選んで先頭に残します。Duck は加重合成を続けます。[位置・速度の推定実験](https://github.com/ibis-ssl/Duck/pull/256)とは別の処理です。
-
-#### ロボットの状態と判定
-
-ロボットの状態表現:
-
-- 状態量
-  - 位置用 Kalman filter: `x, y, vx, vy`
-  - 向き用 Kalman filter: `theta, omega`
-- 観測量
-  - 位置用 Kalman filter: `x, y`
-  - 向き用 Kalman filter: `theta`
-- 推定
-  - 位置用 Kalman filter: 等速移動
-  - 向き用 Kalman filter: 一定角速度
-
-ロボット追跡の Kalman filter 要件:
-
-- `team + robot id` ごとに camera-local track を維持し、位置系と向き系を独立した線形 Kalman filter として更新する
-- 同一カメラ / チームの未加工の検出情報に、既に採用済みロボットと近すぎる別 ID ロボットが含まれる場合は、TIGERs の `Geometry.getBotRadius() * 1.5` 相当の距離を基準に後続候補を採用しない
-- 近接して重複したロボットの採用順は一意に決める。検出の信頼度が高い候補を優先し、信頼度が同じ場合はロボット ID の小さい候補を優先する
-- 同じカメラ・チームの別 ID の追跡状態の近くで、検出されたロボット ID だけが突然変わる候補は、同一 ID の通常の位置ずれより起きにくいものとして扱う。`RobotTracker.IdentitySwitchDistanceMm` の範囲では既存の識別情報を優先し、新しい ID の観測を採用しない
-- 同じカメラ・チーム・ロボット ID の候補が統合する時間幅内に複数ある場合は、既存の同一 ID の追跡状態に近い候補を遠方の候補より優先する。後続の検出情報に含まれる誤った ID により、追跡位置を瞬間移動させない
-- 向き観測は観測更新前に角度を連続化して、`-pi` / `pi` 境界の不連続を状態推定外へ漏らさない
-- 向き用 Kalman filter の観測分散、予測分散、初期角速度分散は、角度 rad と角速度 rad/s に対応する単位で扱い、位置 mm 用の不確かさをそのまま流用しない。設定プロファイルの `MeasurementNoiseVarianceScale`、`KalmanProcessNoiseScale`、`KalmanInitialVelocityVariance` は、既定値との比率で角度系の基準値へ反映する
-- 静止したロボットの向きの小さな揺れが、過大な角速度として表示されないよう、向き用 Kalman filter の速度更新には角速度の上限を適用する
-- 対応付けの判定は、生の観測値との差分だけではなく、予測状態に対する対応付け規則として使う
-- 観測が欠けた場合は予測のみを行い、可視性減衰と追跡状態削除判定は別責務として扱う
-- 統合に使う不確かさは、最新の観測の信頼度だけでなく、状態推定処理後の位置の不確かさを基準にする
-- 欠測により可視性が十分低下した更新の途絶えた追跡状態は内部状態として短時間残せるが、追跡フレーム / 表示画面 / 公式形式のパケットへ出し続けてはならない
-- 外部出力の可否は `OutputVisibilityThreshold` で判定し、設定値の基準は `0.05` とする
-
-向きを連続した角度として扱い、`-pi` / `pi` 境界での跳びを状態管理側で吸収する。
+[ER-Force 由来の処理と Duck 独自の重複判定](tracker-robot-comparison.md#撮影から出力まで)を参照してください。
 
 ### 観測が欠落したときの状態例
 
@@ -251,16 +198,15 @@ TIGERs 由来で重視する点:
 
 ### カメラ統合
 
-複数のカメラから同一対象が見えるときは、単純平均ではなく「規則に基づく候補選別 + 不確かさに応じた重み付き統合」を行う。
+複数のカメラから同じボールが見えるときは、単純平均ではなく「規則に基づく候補選別 + 不確かさに応じた重み付き統合」を行う。
 
 - まず位置の近さによる判定と ID 規則で同一候補を束ねる
 - ボールでは、状態推定処理で得られた直前のボール位置、または浮き球キックの投影位置の近くにある camera-local track だけを、主対象の候補に残す
 - ボールはカメラごとに代表追跡状態を 1 つ選んでから統合する
-- ロボットは同一 `team + robot id` の camera-local track だけを束ねる
 - 統合自体はカメラごとの状態推定の内部状態の不確かさを重みとして使う
 - ボール観測の信頼度は、不確かさの算出に反映する。
 - 統合後のフィールド全体には、別の状態推定を重ねない
-- `TrackedBallState` / `TrackedRobotState` は、camera-local track 群から追跡フレームごとに合成した フィールド全体の状態を表すスナップショットとする
+- `TrackedBallState` は、camera-local track 群から追跡フレームごとに合成した フィールド全体の状態を表すスナップショットとする
 
 統合時の安定性要件:
 

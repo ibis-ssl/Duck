@@ -6,7 +6,7 @@ namespace Tracker.Core;
 [JsonConverter(typeof(JsonStringEnumConverter<RobotTrackingMode>))]
 public enum RobotTrackingMode
 {
-    /// <summary>カメラごとに追跡して統合する従来方式。方式の記録がない旧録画の再計算にも使用する。</summary>
+    /// <summary>旧録画の来歴を識別する値。新規の追跡や再計算には使用できない。</summary>
     Duck,
     /// <summary>ER-Force 由来の観測・予測・補正・出力を組み合わせた方式。指令値は使わない。</summary>
     ErForce,

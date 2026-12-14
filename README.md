@@ -53,7 +53,7 @@ dotnet run --project Tracker/Tracker.DebugHost --launch-profile http -- --Tracke
 dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profile sim
 ```
 
-ロボットは [ER-Force 方式](Tracker/Design/Core/Details/tracker-robot-comparison.md)で追跡します。従来方式に戻すには、上のコマンドの末尾に `--Tracker:RobotTrackingMode=Duck` を追加します。ボールの追跡はどちらも同じです。
+ロボットは [ER-Force 方式](Tracker/Design/Core/Details/tracker-robot-comparison.md)で追跡します。ボールは従来どおり Duck が追跡します。旧方式で記録した試合も [保存結果を再生](Tracker/Tracker.CaptureReplay/README.md#試合録画の通常再生と再計算)できます。
 
 同梱の `sim` 設定では、検出情報を `224.5.23.2:10020` で受信し、追跡結果を `TrackerWrapperPacket` として `224.5.23.2:11010` に送ります。
 `--profile` を省略すると、[設定ファイル](Tracker/Tracker.RuntimeHost/appsettings.yaml)の `Tracker:ActiveProfileName` を使います。別の YAML で起動するには `--RuntimeYaml=/path/to/field.yaml` を渡します。上書きの順番と再読込については[単体起動と設定](Tracker/Design/RuntimeHost/runtime-host-plan.md#単体起動と設定)を参照してください。

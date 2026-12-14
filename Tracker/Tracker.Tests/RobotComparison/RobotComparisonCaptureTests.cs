@@ -107,7 +107,7 @@ public sealed class RobotComparisonCaptureTests
                     writer.WriteLine($"epoch\t{i + 1}\t{ns}\t{ns}\t{i % 2}\tY\t3\t{i}\t10\t0");
                 }
             }
-            var trace = Run(path, "--parts", "duck", "--parameters", "sim");
+            var trace = Run(path, "--parts", "runtime", "--parameters", "sim");
             Assert.True(trace.Code == 0, trace.Errors);
             var observations = trace.Output.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
                 .Select(row => row.Split('\t')).Where(row => row[7] == "obs").ToArray();

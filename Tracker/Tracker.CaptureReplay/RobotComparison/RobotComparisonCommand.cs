@@ -53,21 +53,21 @@ internal static class RobotComparisonCommand
             }
 
             if (args is not [var path, "--parts", var parts, "--parameters", var parameters]
-                || (parts == "duck" ? parameters != "sim" : parameters is not ("native" or "aligned"))
-                || ((internalTrace || blocks) && parts is "matrix" or "duck"))
+                || (parts == "runtime" ? parameters != "sim" : parameters is not ("native" or "aligned"))
+                || ((internalTrace || blocks) && parts is "matrix" or "runtime"))
             {
                 errors.WriteLine("compare-robots 入力.tsv --parts er|control|matrix|処理,... --parameters native|aligned [--trace internal|blocks]");
                 errors.WriteLine("compare-robots 録画.mcap|録画.jsonl.gz --robot B0|Y0 --export-input または --parts 以下を指定");
-                errors.WriteLine("compare-robots 入力.tsv --parts duck --parameters sim");
+                errors.WriteLine("compare-robots 入力.tsv --parts runtime --parameters sim");
                 errors.WriteLine("compare-robots 記録.jsonl --block all|observation|prediction|correction|output [--parts 処理,...]");
                 return 2;
             }
 
             var matrix = parts == "matrix";
-            var includeProduct = parts is "duck" or "matrix";
+            var includeProduct = parts is "runtime" or "matrix";
             RobotTrackingParts[] combinations = parts switch
             {
-                "duck" => [],
+                "runtime" => [],
                 "matrix" => Enumerable.Range(0, (int)RobotTrackingParts.ErForce + 1).Select(i => (RobotTrackingParts)i).ToArray(),
                 _ => [RobotComparisonMode.Parse(parts)],
             };
@@ -101,7 +101,7 @@ internal static class RobotComparisonCommand
                 var (baseline, accepted) = product?.Step(step) ?? (null, Array.Empty<RobotSample>());
                 if (includeProduct)
                 {
-                    WriteProduct(output, step, baseline, accepted, matrix ? "duck\tsim\t" : "");
+                    WriteProduct(output, step, baseline, accepted, matrix ? "runtime\tsim\t" : "");
                 }
 
                 foreach (var (prefix, tracker) in tracks)

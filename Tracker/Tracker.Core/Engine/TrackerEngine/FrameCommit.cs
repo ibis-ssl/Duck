@@ -87,9 +87,7 @@ public sealed partial class TrackerEngine
         latestBallContactStates.Clear();
         latestBallLeftFieldStates.Clear();
         mergedBallIdentityStates.Clear();
-        cameraRobotTrackStates.Clear();
-        robotMergeContributors.Clear();
-        robotSession?.Clear();
+        robotSession.Clear();
         activeKickState = null;
         lastCommittedPrimaryBall = null;
         kickBelowStillMovingThresholdFrameCount = 0;
@@ -143,9 +141,7 @@ public sealed partial class TrackerEngine
             balls.Add(ballCandidate.TrackedBall);
         }
 
-        var freshRobotKeys = robotSession is null
-            ? TrackDuckRobots(settings, trackingDetections, frameTimestampNs, robots)
-            : robotSession.Update(this, settings, trackingDetections, frameTimestampNs, robots);
+        var freshRobotKeys = robotSession.Update(this, settings, trackingDetections, frameTimestampNs, robots);
         robots.Sort(TrackedRobotComparer.Instance);
 
         var primaryBall = balls.FirstOrDefault();

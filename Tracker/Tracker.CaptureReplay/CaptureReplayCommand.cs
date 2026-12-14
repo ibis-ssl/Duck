@@ -42,6 +42,19 @@ public static class CaptureReplayCommand
             return 2;
         }
 
+        try
+        {
+            return Replay(options, output, errorOutput);
+        }
+        catch (NotSupportedException error)
+        {
+            errorOutput.WriteLine(error.Message);
+            return 2;
+        }
+    }
+
+    private static int Replay(ReplayOptions options, TextWriter output, TextWriter errorOutput)
+    {
         var inputPaths = ReplayInputPathResolver.Resolve(options.CapturePath!, options.SettingsPath);
         if (inputPaths.CapturePath.EndsWith(".mcap", StringComparison.OrdinalIgnoreCase)
             || inputPaths.CapturePath.EndsWith(".mcap.partial", StringComparison.OrdinalIgnoreCase))
@@ -66,7 +79,11 @@ public static class CaptureReplayCommand
                 var playback = RecordingMcapReader.ReadForPlayback(inputPaths.CapturePath);
                 if (!playback.HasRecordedResults)
                 {
-                    errorOutput.WriteLine("MCAP に通常再生用の結果がありません。再計算には --recalculate を指定してください。");
+                    var canRecalculate = playback.EffectiveConfigurations.All(config =>
+                        RecordingMcapSettingsValidator.Read(config).RobotTrackingMode == RobotTrackingMode.ErForce);
+                    errorOutput.WriteLine(canRecalculate
+                        ? "MCAP に通常再生用の結果がありません。再計算には --recalculate を指定してください。"
+                        : "MCAP に通常再生用の結果がありません。従来方式 Duck の録画は再計算できません。");
                     return 2;
                 }
 
@@ -92,6 +109,11 @@ public static class CaptureReplayCommand
         }
 
         var settings = TrackerSettingsFactory.Create(options.ProfileName, inputPaths.SettingsPath, options.SettingsOverrides);
+        if (settings.RobotTrackingMode != RobotTrackingMode.ErForce)
+        {
+            errorOutput.WriteLine("従来方式 Duck の設定では再計算できません。");
+            return 2;
+        }
         var legacySummary = CaptureReplayRunner.Run(
             inputPaths.CapturePath,
             settings,

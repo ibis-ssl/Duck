@@ -19,8 +19,8 @@ internal sealed class ProductRobotTrace
     {
         engine = new TrackerEngine
         {
-            OnRobotObservation = (_, _, camera, time, x, y, angle) =>
-                accepted.Add(new RobotSample(checked(time + clockOriginNs!.Value), checked((int)camera), new(x, y, 0, 0, angle, 0))),
+            OnRobotObservation = sample =>
+                accepted.Add(sample with { SourceNs = checked(sample.SourceNs + clockOriginNs!.Value) }),
         };
     }
 
