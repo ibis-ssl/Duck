@@ -105,4 +105,66 @@ public sealed class RuntimeCameraHandoffTests
             return errors.Zip(errors.Skip(1), (a, b) => Math.Abs(b - a)).Max();
         }
     }
+
+    /// <summary>主カメラ欠測中の遠方候補や別カメラの単発の外れで、静止中の位置・速度が変わらない。</summary>
+    /// <param name="rejectNearbyIds">同一カメラで近接する別番号の検出を除くか。</param>
+    /// <param name="remoteCandidate">遠方の候補を連続観測するか。偽の場合は別カメラの単発の外れ。</param>
+    /// <param name="missingCaptures">主カメラの欠測枚数。</param>
+    [Theory]
+    [InlineData(false, true, 5)]
+    [InlineData(true, true, 5)]
+    [InlineData(false, false, 6)]
+    [InlineData(false, false, 10)]
+    [InlineData(true, false, 6)]
+    [InlineData(true, false, 10)]
+    public void UnreliableCameraCandidateDoesNotReplaceTheActiveTrack(bool rejectNearbyIds, bool remoteCandidate, int missingCaptures)
+    {
+        var engine = new TrackerEngine();
+        var settings = new TrackerEngineSettings
+        {
+            ReorderWindowNs = 10_000_000, MergeWindowNs = 20_000_000, ErForceNearbyIdRejection = rejectNearbyIds,
+        };
+        var frames = new List<TrackerFrame>();
+        for (var i = 0; i < 36; i++)
+        {
+            var mainMissing = i >= 18 && i < 18 + missingCaptures;
+            if (!mainMissing)
+            {
+                Capture(i, 0, 0);
+            }
+
+            if (!remoteCandidate || mainMissing)
+            {
+                Capture(i, 1, remoteCandidate ? 1200 : i == 21 ? 380 : 0);
+            }
+        }
+
+        Assert.True(frames.Count > 12);
+        Assert.Contains(frames.SelectMany(f => f.SourceDetections), d => d.CameraId == 1);
+        Assert.All(frames, frame =>
+        {
+            var robot = Assert.Single(frame.Robots);
+            Assert.Equal(0, robot.XMm);
+            Assert.Equal(0, robot.VXMmPerS);
+        });
+
+        void Capture(int i, uint camera, float x)
+        {
+            var t = (33 + 16 * i) / 1000d;
+            frames.AddRange(engine.Update(new SSL_WrapperPacket
+            {
+                Detection = new SSL_DetectionFrame
+                {
+                    CameraId = camera, FrameNumber = (uint)i + 1, TCapture = t, TSent = t,
+                    RobotsBlue =
+                    {
+                        new SSL_DetectionRobot
+                        {
+                            RobotId = 0, X = x, Y = 0, Orientation = 0, Confidence = 1, PixelX = 0, PixelY = 0,
+                        },
+                    },
+                },
+            }, settings).CommittedFrames);
+        }
+    }
 }

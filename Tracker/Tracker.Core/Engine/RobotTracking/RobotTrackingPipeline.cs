@@ -14,7 +14,7 @@ internal sealed class RobotTrackingPipeline(
     private CameraHandoff? handoff;
     private long startNs = firstQueryNs;
     private int lastFilterId;
-    private readonly Dictionary<int, long> latestByCamera = [];
+    private readonly Dictionary<int, CameraSamples> latestByCamera = [];
     private readonly List<ErForceCandidate> candidates = [];
 
     private static bool InDifferentMotion(ErForceCandidate old, ErForceCandidate fresh, long timeNs)
@@ -66,10 +66,11 @@ internal sealed class RobotTrackingPipeline(
             startNs = nowNs;
         }
 
-        var previousNs = sample is { } packet ? latestByCamera.GetValueOrDefault(packet.Camera) : 0;
+        var cameraSamples = sample is { } packet ? latestByCamera.GetValueOrDefault(packet.Camera) : default;
+        var previousNs = cameraSamples.Latest.SourceNs;
         if (useEr && sample is { } incoming && incoming.SourceNs > previousNs)
         {
-            latestByCamera[incoming.Camera] = incoming.SourceNs;
+            latestByCamera[incoming.Camera] = new CameraSamples(incoming, cameraSamples.Latest);
             foreach (var candidate in candidates)
             {
                 candidate.AdvanceTo(incoming.SourceNs);
@@ -97,15 +98,17 @@ internal sealed class RobotTrackingPipeline(
         }
 
         var visible = candidates.Find(c => !useEr || nowNs - startNs <= 500_000_000 || c.Count >= 5);
-        // Duck 独自: 先着カメラだけが古く、別候補との予測が大きく違う場合に切替を早める。
+        // Duck 独自: 先着カメラだけが古く、同じ観測の関連付けから分かれた別候補との予測が大きく違う場合に切替を早める。
         ErForceCandidate? source = null;
         if (preferFreshCamera && visible is not null && visible.LastPrimaryNs > 0
             && nowNs - visible.LastPrimaryNs > PrimaryStaleNs
             && sample is { } latest && latest.SourceNs > previousNs && latest.Camera != visible.Camera)
         {
             var fresh = candidates.Where(c => c.Camera == latest.Camera && c.Count >= 5
+                && c.AssociationOriginId == visible.AssociationOriginId
                 && c.LastPrimaryNs > 0 && nowNs - c.LastPrimaryNs <= AlternativeFreshNs).Take(2).ToArray();
-            if (fresh.Length == 1 && InDifferentMotion(visible, fresh[0], nowNs))
+            if (fresh.Length == 1 && CanTrustHandoff(visible, fresh[0], cameraSamples, latest)
+                && InDifferentMotion(visible, fresh[0], nowNs))
             {
                 source = visible;
                 visible = fresh[0];
@@ -146,6 +149,40 @@ internal sealed class RobotTrackingPipeline(
         }
         return (result, updates);
     }
+
+    private static bool CanTrustHandoff(ErForceCandidate current, ErForceCandidate next,
+        CameraSamples samples, RobotSample latest)
+    {
+        // 現候補が位置と速度の両方で生観測と合うなら、副候補だけの補正による食い違いと扱う。
+        var old = current.Peek(latest.SourceNs);
+        var oldFits = double.Hypot(latest.Value.X - old.X, latest.Value.Y - old.Y) <= PositionDisagreementMm
+            && SupportsMotion(samples, latest, old, MotionDisagreementMmPerS);
+        return !oldFits && SupportsMotion(samples, latest, next.Peek(latest.SourceNs),
+            PositionDisagreementMm * 1e9 / HandoffDurationNs);
+    }
+
+    private static bool SupportsMotion(CameraSamples samples, RobotSample latest, Kinematics estimate, double toleranceMmPerSecond)
+    {
+        // 直近の連続した撮影2区間で、候補の速度が示す移動と実測の移動が整合することを確認する。
+        return samples.Previous.SourceNs > 0 && SupportsSegment(samples.Previous, samples.Latest)
+            && SupportsSegment(samples.Latest, latest);
+
+        bool SupportsSegment(RobotSample from, RobotSample to)
+        {
+            var elapsed = to.SourceNs - from.SourceNs;
+            if (elapsed <= 0 || elapsed >= HandoffDurationNs)
+            {
+                return false;
+            }
+
+            var seconds = elapsed / 1e9;
+            var moveError = double.Hypot(to.Value.X - from.Value.X - estimate.Vx * seconds,
+                to.Value.Y - from.Value.Y - estimate.Vy * seconds);
+            return moveError <= toleranceMmPerSecond * seconds;
+        }
+    }
+
+    private readonly record struct CameraSamples(RobotSample Latest, RobotSample Previous);
 
     private readonly record struct CameraHandoff(int CandidateId, long StartNs, double OffsetX, double OffsetY);
 
