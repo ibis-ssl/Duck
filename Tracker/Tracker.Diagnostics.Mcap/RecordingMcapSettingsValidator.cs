@@ -45,6 +45,24 @@ public static class RecordingMcapSettingsValidator
         RequireProperties(GetRequiredProperty(json, "KickDetector"),
             ["KickSpeedThresholdMmPerS", "ChipHeightThresholdMm", "ContactMarginMm"]);
 
+        // 旧録画ではこの欄がない。未知の方式を従来方式に読み替えて再計算しない。
+        var modes = json.EnumerateObject()
+            .Where(p => p.Name.Equals(nameof(TrackerEngineSettings.RobotTrackingMode), StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        if (modes.Length > 1 || modes.Length == 1 && (modes[0].Value.ValueKind != JsonValueKind.String
+            || modes[0].Value.GetString() is not (nameof(RobotTrackingMode.Duck) or nameof(RobotTrackingMode.ErForce))))
+        {
+            throw new InvalidDataException("録画のロボット追跡方式が不正です。");
+        }
+
+        // 欄がない録画は方式記録の導入前。保存した JSON は書き換えず、読取結果だけに当時の方式を補う。
+        if (modes.Length == 0)
+        {
+            var historical = json.Deserialize<System.Text.Json.Nodes.JsonObject>()!;
+            historical[nameof(TrackerEngineSettings.RobotTrackingMode)] = nameof(RobotTrackingMode.Duck);
+            json = JsonSerializer.SerializeToElement(historical);
+        }
+
         var settings = json.Deserialize<TrackerEngineSettings>(JsonOptions)
             ?? throw new InvalidDataException("Recording MCAP effective configuration is empty.");
         if (string.IsNullOrWhiteSpace(settings.ProfileName))

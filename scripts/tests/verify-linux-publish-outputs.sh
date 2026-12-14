@@ -116,7 +116,8 @@ publish_project \
   "Tracker.RuntimeHost.dll" \
   "Tracker.RuntimeHost.deps.json" \
   "Tracker.RuntimeHost.runtimeconfig.json" \
-  "appsettings.json"
+  "appsettings.json" \
+  "appsettings.yaml"
 
 publish_project \
   "Tracker/Tracker.DebugHost" \

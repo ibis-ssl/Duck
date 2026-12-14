@@ -1,0 +1,364 @@
+schema_version: 3
+producer:
+  skill: chat-handoff-manager
+  mode: independent_final_review_preparation
+  generated_at: "2026-12-04T18:38:44Z"
+repository: ibis-ssl/Duck
+issue_or_pr: "Issue #216 / PR #217 (parent #128)"
+task_id: null
+branch: task/issue216-score-based-match-end
+base_ref: main
+target:
+  current_head: 198ebff9f3e881bcda7336b21a5b10a3c5662010
+  reviewed_head: 198ebff9f3e881bcda7336b21a5b10a3c5662010
+  commit_range: "b82a35c66b8ef685d9a97036bc5de08c9a90381e..198ebff9f3e881bcda7336b21a5b10a3c5662010"
+
+authoritative_requirements:
+  - source: user_instruction
+    reference: "Parent request for final independent-review preparation"
+    summary: "Save unsaved normal review details, handoff, and necessary trace data; reserve one final-review report path without writing it; no implementation/design/test edits."
+  - source: issue
+    reference: "https://github.com/ibis-ssl/Duck/issues/216"
+    summary: "Select the referee's normal END_GAME offer only for fresh, matching UDP/API scores and eligible score difference; preserve clock expiry, POST_GAME confirmation, normal restart and edge-case tests."
+  - source: design
+    reference: "Testing/duck-match-score-termination-design.md"
+    summary: "Check same-observation continueActions initially and before send; fallback to normal restart without a valid score candidate; clock expiry takes priority; require new POST_GAME."
+  - source: repository_instruction
+    reference: "AGENTS.md; Tracker/Design/tasks-status.md"
+    summary: "Preserve target branch; tasks-status may only be edited by designated work-splitting, consistency, or progress-sync roles. No #216 entry exists."
+  - source: pr
+    reference: "https://github.com/ibis-ssl/Duck/pull/217#issuecomment-7420521964"
+    summary: "Normal re-review passed at 198ebff; Host composition 16/16; exact-head automatic CI reports 1782 passed, 4 skipped, 0 failed."
+
+development_policy:
+  method: "Report and handoff preparation only."
+  testing_order: "No tests in this preparation; use prior exact-head evidence."
+  governing_source: "Current user instruction, Duck AGENTS.md, review-worker, report-writer, chat-handoff-manager."
+validation_plan:
+  commands:
+    - "Read Issue #216, design, PR comments, full changed-file manifest, exact-head CI metadata."
+    - "After report/handoff commit and push, read back public PR head and Draft state."
+    - "Next reviewer resolves CI only for the exact latest public head."
+  required_failure_diagnostics:
+    - "Report any public/local HEAD mismatch."
+    - "Do not turn missing or in-progress automatic CI into success; do not launch manual CI."
+blocked: []
+
+authorized_actions:
+  - read_repository
+  - write_report
+  - write_handoff
+  - commit
+  - push
+write_boundary:
+  allowed:
+    - path_or_operation: "reports/issue216-score-based-match-end-normal-review-20261204.md"
+      reason: "Persist unsaved normal-review history."
+    - path_or_operation: "handoffs/issue216-pr217-independent-final-review-pre-freeze-20261204.yaml"
+      reason: "Persist the fresh-chat handoff."
+    - path_or_operation: "reports/issue216-score-based-match-end-independent-final-review-20261204.md"
+      reason: "Reserve exactly one future report path; do not create in this task."
+    - path_or_operation: "Normal commit and push containing only the two preparation files to task/issue216-score-based-match-end."
+      reason: "Explicitly authorized if needed."
+  forbidden:
+    - path_or_operation: "Implementation, design, test, workflow, configuration, task-status, or issue state."
+      reason: "Outside user scope; tasks-status has a restricted updater rule."
+    - path_or_operation: "Writing the independent-final-review report before a fresh reviewer passes."
+      reason: "Explicitly prohibited by the user."
+    - path_or_operation: "Manual CI, real match, Ready conversion, other PR, or merge."
+      reason: "Explicitly prohibited by the user."
+
+scope:
+  - "Preserve the normal-review disposition and evidence at implementation HEAD 198ebff9f3e881bcda7336b21a5b10a3c5662010."
+  - "Prepare a complete handoff and reserve one independent report path."
+  - "Read back the pre-freeze public HEAD after normal push."
+non_goals:
+  - "Perform the independent final review."
+  - "Change product/design/tests or task status."
+  - "Run real-match acceptance, manual CI, Ready, or merge."
+
+files:
+  changed:
+    - path: "reports/issue216-score-based-match-end-normal-review-20261204.md"
+      purpose: "Detailed normal-review history, evidence, and held items."
+    - path: "handoffs/issue216-pr217-independent-final-review-pre-freeze-20261204.yaml"
+      purpose: "Schema-v3 handoff; reserves but does not create final report."
+  inspected:
+    - path: "AGENTS.md"
+      purpose: "Environment and branch-start requirements."
+    - path: "Testing/duck-match-score-termination-design.md"
+      purpose: "Accepted design and review criteria."
+    - path: "Tracker/Design/tasks-status.md"
+      purpose: "Confirmed no #216 entry and read update-role restriction."
+    - path: "18 files in b82a35c..198ebff"
+      purpose: "Reviewed diff manifest and review context."
+    - path: "Issue #216, PR #217 comments #7418953365/#7419437208/#7420166006/#7420521964"
+      purpose: "Requirements, findings, dispositions, and normal-review result."
+  intentionally_untouched:
+    - path_or_area: "Product, design, test, task-status, workflow, and configuration files"
+      reason: "Outside review-report preparation scope."
+    - path_or_area: "Reserved independent-review report"
+      reason: "Future independent reviewer must write only after a passing verdict."
+
+commands:
+  - command: "git fetch origin main; verify branch, HEAD, FETCH_HEAD, status, merge-base."
+    purpose: "Resolve target identity and clean worktree."
+    exit_code: 0
+    result: passed
+    head_sha: 198ebff9f3e881bcda7336b21a5b10a3c5662010
+    evidence: "Branch task/issue216-score-based-match-end; worktree clean before report additions; PR base and merge-base b82a35c66b8ef685d9a97036bc5de08c9a90381e."
+  - command: "git diff --stat/name-status/diff --check FETCH_HEAD...198ebff9f3e881bcda7336b21a5b10a3c5662010"
+    purpose: "Capture implementation diff and whitespace result."
+    exit_code: 0
+    result: passed
+    head_sha: 198ebff9f3e881bcda7336b21a5b10a3c5662010
+    evidence: "18 files changed; 661 insertions, 42 deletions; diff --check exit 0."
+  - command: "GitHub PR, review comments, workflow jobs, artifacts, and exact-commit workflow runs read"
+    purpose: "Verify status and evidence provenance."
+    exit_code: 0
+    result: passed
+    head_sha: 198ebff9f3e881bcda7336b21a5b10a3c5662010
+    evidence: "PR open/Draft; workflow run and artifact metadata head_sha match 198ebff."
+
+tests:
+  - name: "RefereeDriverHostCompositionTests"
+    phase: regression
+    result: passed
+    head_sha: 198ebff9f3e881bcda7336b21a5b10a3c5662010
+    evidence: "16 passed, 0 failed, 0 skipped; fake referee emits separate matchState and gcState messages."
+  - name: "ContinueMatchKeepsNormalForceStartWhenItIsTheOnlyReadyManualOffer"
+    phase: regression
+    result: passed
+    head_sha: 198ebff9f3e881bcda7336b21a5b10a3c5662010
+    evidence: "UDP/API both 10-8; only FORCE_START offered; one ForceStart sent."
+  - name: "Historical-judgment mutation of normal restart test"
+    phase: verification
+    result: failed
+    head_sha: 198ebff9f3e881bcda7336b21a5b10a3c5662010
+    evidence: "Temporarily removed initial/pre-send candidate gates; expected [ForceStart], actual []; source was restored before the final passing run."
+  - name: "Aggregate focused tests"
+    phase: verification
+    result: passed
+    head_sha: 198ebff9f3e881bcda7336b21a5b10a3c5662010
+    evidence: "17 passed, 0 failed, 0 skipped (Host composition 16 + normal restart regression 1)."
+
+ci:
+  required: true
+  workflow: ".NET tests"
+  run_id: 47397355266
+  head_sha: 198ebff9f3e881bcda7336b21a5b10a3c5662010
+  conclusion: success
+  artifacts:
+    - id: 15874057137
+      name: "issue81-runtime-bundle-823ceab247acafdab22cac62526ebc02b122ae59-47397355266-1"
+      purpose: "Issue #81 runtime-input artifact; not used as #216 behavior evidence."
+
+implementation:
+  outcome: completed
+  final_head: 198ebff9f3e881bcda7336b21a5b10a3c5662010
+  commits:
+    - sha: 8975c572c6798bf7325462c1aa7b2925cc0f9d42
+      purpose: "Initial score-based termination implementation; F216-01/F216-02 identified."
+    - sha: 11664ef9e9207d900bcbfa278a8a504e1dc2b87b
+      purpose: "F216-02 resolved; F216-01 remained partially open."
+    - sha: 8cdf153af4a3cb004dd9948079b6b09c841ec7b5
+      purpose: "Initial and pre-send offer gates fixed; Host mock protocol regression remained."
+    - sha: 198ebff9f3e881bcda7336b21a5b10a3c5662010
+      purpose: "Test-only fake-referee protocol fix and 10-8 normal restart regression; normal re-review passed."
+  addressed_findings:
+    - id: F216-01
+      reviewed_head: 198ebff9f3e881bcda7336b21a5b10a3c5662010
+      disposition: addressed
+      evidence: "PR comments #7419437208, #7420166006, #7420521964; Host 16/16; exact-head CI."
+    - id: F216-02
+      reviewed_head: 198ebff9f3e881bcda7336b21a5b10a3c5662010
+      disposition: addressed
+      evidence: "PR comments #7418953365 and #7419437208, followed by pass at #7420521964."
+  failure_diagnostics:
+    - type: test_result
+      location: "PR comment #7420166006; Tracker.Tests/RefereeDriverHostCompositionTests.cs"
+      summary: "At 8cdf153 three host-composition rows timed out because mock emitted matchState only; all 16 passed after matching fixed GC two-message protocol."
+    - type: test_result
+      location: "Tracker.Tests/RefereeDriverFixtureTests.cs: ContinueMatchKeepsNormalForceStartWhenItIsTheOnlyReadyManualOffer"
+      summary: "Old-gate mutation produced expected [ForceStart], actual []; restored code passed."
+  blocked_items: []
+  summary:
+    - "Preparation makes no product, design, or test changes."
+    - "Normal review pass at 198ebff; independent final review is next."
+
+review:
+  mode: independent_final_review
+  reviewed_head: unknown
+  reviewer:
+    identity: unknown
+    role: independent_final_reviewer
+    continuity:
+      previous_reviewer_identity: "Normal review PR comments are under GitHub login ssaattww; internal reviewer identity is unavailable."
+      changed: true
+      reason: "Fresh independent reviewer/chat must be distinct from implementer and normal reviewer."
+    independence:
+      implemented_change: unknown
+      implemented_review_fix: unknown
+      served_as_normal_reviewer: unknown
+      inherited_conversation: unknown
+      evidence:
+        - "Independence must be verified when the fresh review chat is selected."
+  verdict: incomplete
+  required_coverage:
+    - criterion: "Independent review of frozen full PR tree and direct dependencies."
+      disposition: unexplored
+      evidence: "Not started; freeze the latest public HEAD after the preparation commit."
+    - criterion: "Issue/design conformance, edge cases, compatibility, errors, tests, CI, reports, scope, maintainability."
+      disposition: unexplored
+      evidence: "Next reviewer must create its own full coverage matrix."
+  validation_assessment:
+    - item: "Historical normal re-review at 198ebff."
+      result: supported
+      evidence: "PR comment #7420521964 and exact-head CI run 47397355266."
+    - item: "Future preparation HEAD has matching CI."
+      result: unavailable
+      evidence: "Resolve the new public HEAD and automatic run; manual CI is outside scope."
+  reserved_report_paths:
+    - "reports/issue216-score-based-match-end-independent-final-review-20261204.md"
+  report_attestation:
+    allowed: true
+    reviewed_implementation_head: null
+    allowed_paths:
+      - "reports/issue216-score-based-match-end-independent-final-review-20261204.md"
+    required_first_parent: null
+    maximum_commits_after_reviewed_head: 1
+    forbidden_path_classes:
+      - executable
+      - skill
+      - design
+      - workflow
+      - configuration
+      - tracking
+      - handoff
+      - product
+    no_later_commits_required: true
+    validation_status: pending
+    validation_evidence:
+      - "Before independent review, freeze the public PR head that includes this preparation commit."
+      - "A passing attestation may be one commit whose first parent is that frozen head and whose only changed path is the reserved final report."
+      - "Record attestation SHA externally; any other later repository commit invalidates completion."
+  summary:
+    - "Normal re-review: pass at 198ebff; F216-01/F216-02 addressed."
+    - "Independent review: not started; this packet's verdict is incomplete."
+
+report:
+  report_type: review_report
+  outcome: created
+  persistence_mode: repository_file
+  paths:
+    - "reports/issue216-score-based-match-end-normal-review-20261204.md"
+  reviewed_head: 198ebff9f3e881bcda7336b21a5b10a3c5662010
+  attestation_head: null
+  pr_comments:
+    - target: "PR #217 normal re-review"
+      url_or_id: "https://github.com/ibis-ssl/Duck/pull/217#issuecomment-7420521964"
+  summary:
+    - "Detailed public-evidence-bounded report; future final report is not written."
+
+findings: []
+held:
+  - item: "Independent final review"
+    reason: "Fresh reviewer required after preparation commit and exact public-head freeze."
+    owner: parent
+    remaining_risk: "No independent technical verdict yet."
+    verdict_impact: "Independent-review stage incomplete."
+  - item: "Real-match acceptance / Issue #128 integration"
+    reason: "Separate stage and outside this preparation."
+    owner: parent
+    remaining_risk: "Real match not verified by this CI."
+    verdict_impact: "Does not claim match acceptance or issue closure."
+unexplored:
+  - area: "Independent review of the eventual frozen PR head."
+    blocker: "Not started."
+    remaining_risk: "Normal review cannot substitute for independent review."
+    verdict_impact: "Final verdict incomplete."
+unknown:
+  - field_or_fact: "Underlying normal-review worker identity and full internal coverage matrix."
+    reason: "Not included in public PR comments."
+  - field_or_fact: "Public PR HEAD after this packet/report commit."
+    reason: "It is only knowable after commit and push; will be read back and returned externally."
+not_applicable:
+  - field_or_area: "Writing the independent-final-review report."
+    reason: "Only reserve the path until the fresh independent reviewer passes."
+  - field_or_area: "Editing Tracker/Design/tasks-status.md."
+    reason: "No #216 row; repository restricts updates to designated sync roles."
+
+remaining_risks:
+  - "Automatic CI for the post-preparation HEAD may not yet be complete; resolve by exact head SHA."
+  - "Two additional ASPIRE acceptance jobs were skipped; CI success is not real-match acceptance."
+  - "Reserved independent-final-review report has not been written."
+
+source_payloads:
+  - source_skill: "GitHub PR discussion"
+    output_contract_version: "Normalized comments fetched read-only"
+    content_type: application/yaml
+    payload: |
+      issuecomment-7418953365: |
+        Normal review at 8975c572 found F216-01: the end-game offer is in gcState.continueActions while matchState.nextCommand can remain KICKOFF; add a real-format valid-offer test. It found F216-02: distinguish missing UDP scores/team info from a measured zero and validate both teams. 78 focused tests passed; CI had 1773 passed/4 skipped; real three-run acceptance not done. Severity was not stated.
+      issuecomment-7419437208: |
+        At 11664ef9 F216-02 was resolved; F216-01 remained because initial read omitted the offer, allowing a later-only offer to be sent and potentially suppressing normal restart. Add initial/send-time candidate checks and candidate-change/normal-restart regressions. 84+107 tests passed; CI had 1778 passed/4 skipped; real match not done. Severity was not stated.
+      issuecomment-7420166006: |
+        At 8cdf153 F216-01/F216-02 were reported resolved, but three Host composition rows regressed because mock emitted matchState only while fixed referee sends matchState and gcState separately. Previous version had 16 passing; 8cdf had 13 passing/3 failing. Same-diff CI showed the same three failures. Real acceptance not started.
+      issuecomment-7420521964: |
+        At 198ebff the mock matched fixed referee's two message types; all 16 Host composition tests passed. With API and UDP both 10-8 and only normal restart offered, test confirms one restart send; removing previous decision gates causes failure. No product/match-condition change. Exact same-tree CI: 1782 passed, 4 skipped, 0 failed. Real acceptance is separate; PR remains draft.
+  - source_skill: "GitHub workflow metadata"
+    output_contract_version: "Workflow run/job/artifact metadata"
+    content_type: application/yaml
+    payload: |
+      run: 47397355266; event pull_request; head_sha 198ebff9f3e881bcda7336b21a5b10a3c5662010; workflow .NET tests; job 145266321268/test completed success.
+      Additional jobs ASPIRE-NET-002 Linux packet flow and ASPIRE full-stack Linux acceptance skipped.
+      Artifact 15874057137 is Issue #81 runtime bundle and is not used for #216 behavior claims.
+  - source_skill: "Report writer"
+    output_contract_version: "report-writer skill contract"
+    content_type: application/yaml
+    payload: |
+      report_type: review_report
+      complete_body_path: reports/issue216-score-based-match-end-normal-review-20261204.md
+      reviewed_implementation_head: 198ebff9f3e881bcda7336b21a5b10a3c5662010
+      reserved_independent_report_path: reports/issue216-score-based-match-end-independent-final-review-20261204.md
+      reserved_path_created: false
+      independent_report_attestation_head: null
+
+extensions:
+  - namespace: pre_freeze_head_resolution
+    payload: |
+      This packet is written before its own preparation commit. Its target.current_head captures the implementation review head 198ebff. After push, fetch PR #217 and record the new public HEAD externally; the fresh reviewer must freeze that exact latest public head and inspect this report/handoff-only commit as part of the full tree. CI run 47397355266 applies to 198ebff only.
+  - namespace: external_task_tracking
+    payload: |
+      Parent Todo: https://kero-todo-sync-pilot.ableisle37.chatgpt.site/todo?view=board#work-todo-577d92cb-481a-43d1-bc2c-1b06bdd875be
+      Existing PR comment #7420521964 is the concise review progress record. Issue #216 has no comments. No tasks-status change was authorized by repository's update-role restriction.
+
+next_action:
+  type: review
+  target_skill: review-worker
+  mode: independent_final_review
+  summary: "In a fresh independent chat, review the exact latest public PR #217 HEAD after this packet is pushed; write the reserved final report only after a passing verdict."
+  instructions:
+    - "Verify the fresh reviewer did not implement the change, implement review fixes, or serve as normal reviewer; this implementation/preparation chat is not independent."
+    - "Read Issue #216, design, every changed file, direct dependencies, current-head CI and this handoff; produce the full required coverage matrix."
+    - "If public HEAD differs, use the read-back SHA. Do not transfer CI success from 198ebff to a later head."
+    - "No manual CI, real match, Ready transition, merge, or Issue close."
+    - "If review fails, do not persist a passing attestation; return to normal fix verification."
+    - "If review passes, at most one report-only attestation commit may use the reserved path and exact frozen head as first parent."
+  required_attachments_or_references:
+    - "https://github.com/ibis-ssl/Duck/issues/216"
+    - "https://github.com/ibis-ssl/Duck/pull/217"
+    - "https://github.com/ibis-ssl/Duck/pull/217#issuecomment-7420521964"
+    - "https://github.com/ibis-ssl/Duck/actions/runs/47397355266/job/145266321268"
+    - "Testing/duck-match-score-termination-design.md"
+    - "reports/issue216-score-based-match-end-normal-review-20261204.md"
+    - "reports/issue216-score-based-match-end-independent-final-review-20261204.md (reserved; not written)"
+  requested_authorized_actions:
+    - read_repository
+    - write_report
+    - commit
+transport:
+  method: repository_file
+  packet_path: "handoffs/issue216-pr217-independent-final-review-pre-freeze-20261204.yaml"
+  packet_url: null
+  transport_note: "Persist and push this packet before the independent review. Permissions do not automatically transfer; return the new public PR head inline for the fresh chat to freeze."

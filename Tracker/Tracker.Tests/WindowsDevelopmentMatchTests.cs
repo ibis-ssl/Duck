@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Aspire.Hosting;
 using Duck.Testing.AppHost;
@@ -485,6 +486,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.False(config.RootElement.GetProperty("autoCenterAfterGoalEnabled").GetBoolean());
     }
 
+    /// <summary>標準試合と隔離時で審判入力だけが切り替わり、座標の出力先が変わらないことを確認する。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -511,6 +513,371 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.DoesNotContain("--aiYellow", manifest, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WindowsMatchFixtureSelectsInitialSidesWithoutChangingSource(bool standardMatch)
+    {
+        var output = Directory.CreateTempSubdirectory("duck-windows-match-sides-");
+        var root = Path.Combine(AppContext.BaseDirectory, "Fixtures", "match");
+        var source = Path.Combine(root, "state-store-initial.json.stream");
+        var original = File.ReadAllBytes(source);
+        try
+        {
+            var mounts = WindowsDevelopmentMatchInputs.PrepareFixture(output.FullName, root, "crane",
+                reverseInitialSides: standardMatch);
+            var stateMount = Assert.Single(mounts, mount => mount.Target == "/tmp/state-store.json.stream");
+            using var state = JsonDocument.Parse(File.ReadAllBytes(stateMount.Source));
+            var teams = state.RootElement.GetProperty("state").GetProperty("teamState");
+            Assert.Equal(standardMatch, teams.GetProperty("BLUE").GetProperty("onPositiveHalf").GetBoolean());
+            Assert.Equal(!standardMatch, teams.GetProperty("YELLOW").GetProperty("onPositiveHalf").GetBoolean());
+            Assert.Equal("Blue", teams.GetProperty("BLUE").GetProperty("name").GetString());
+            Assert.Equal("crane", teams.GetProperty("YELLOW").GetProperty("name").GetString());
+            Assert.Equal(original, File.ReadAllBytes(source));
+        }
+        finally { output.Delete(recursive: true); }
+    }
+
+    /// <summary>審判 API の読み取り後に UDP の状態を取り直すこと。</summary>
+    [Fact]
+    public async Task ComposeObservationReadsUdpAgainAfterControllerApi()
+    {
+        var calls = new List<string>();
+        var referee = new QueueRefereeCommandSource(calls,
+            new(Referee.Types.Command.Stop, 10, "ibis-yellow", Referee.Types.Stage.NormalSecondHalf, 100,
+                BlueScore: 10, YellowScore: 8, StageTimeLeftMicroseconds: 500_000,
+                HasBlueTeamInfo: true, HasYellowTeamInfo: true, HasBlueScore: true, HasYellowScore: true),
+            new(Referee.Types.Command.Stop, 11, "ibis-yellow", Referee.Types.Stage.NormalSecondHalf, 101,
+                BlueScore: 9, YellowScore: 8, StageTimeLeftMicroseconds: 400_000,
+                HasBlueTeamInfo: true, HasYellowTeamInfo: true, HasBlueScore: true, HasYellowScore: true));
+        const string staleApiJson = """{"matchState":{"command":{"type":"STOP","forTeam":"UNKNOWN"},"gameState":{"type":"STOP"},"stage":"NORMAL_SECOND_HALF","stageTimeLeft":"0s","teamState":{"BLUE":{"goals":10},"YELLOW":{"goals":8}}},"gcState":{"continueActions":[{"type":"END_GAME","forTeam":"UNKNOWN","state":"READY_MANUAL","continuationIssues":[]}]}}""";
+        const string freshApiJson = """{"matchState":{"command":{"type":"STOP","forTeam":"UNKNOWN"},"gameState":{"type":"STOP"},"stage":"NORMAL_SECOND_HALF","stageTimeLeft":"0s","teamState":{"BLUE":{"goals":9},"YELLOW":{"goals":8}}},"gcState":{"continueActions":[{"type":"END_GAME","forTeam":"UNKNOWN","state":"READY_MANUAL","continuationIssues":[]}]}}""";
+        var apiResponses = new Queue<string>([staleApiJson, freshApiJson]);
+        var client = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"), (_, token) =>
+        {
+            token.ThrowIfCancellationRequested();
+            calls.Add("api");
+            return Task.FromResult<WebSocket>(new LifecycleWebSocket(apiResponses.Dequeue()));
+        });
+        var source = new ComposeRefereeObservation(referee, client, "ibis-yellow", requireFreshPacketTimestamp: true);
+
+        var observation = await source.WaitForNextAsync(0, CancellationToken.None);
+
+        Assert.Equal(["udp:100", "api", "udp:101", "api"], calls);
+        Assert.Equal((ulong)101, observation.Udp.PacketTimestamp);
+        Assert.Equal((uint)9, observation.Udp.BlueScore);
+        Assert.Equal((uint)8, observation.ApiSnapshot?.YellowScore);
+        Assert.Equal((uint)9, observation.ApiSnapshot?.BlueScore);
+        Assert.True(observation.ApiParsedAtTimestamp >= observation.UdpReceivedAtTimestamp);
+        Assert.True(observation.RequiresFreshPacketTimestamp);
+    }
+
+    /// <summary>同一または遅延した UDP パケットでは観測番号を進めないこと。</summary>
+    [Theory]
+    [InlineData(100ul)]
+    [InlineData(99ul)]
+    public async Task ComposeObservationRejectsRepeatedOrDelayedUdpPacketInsteadOfAdvancingSequence(
+        ulong secondTimestamp)
+    {
+        var calls = new List<string>();
+        var repeated = NormalSecondHalfStop(100, 10, 8, 500_000);
+        var later = NormalSecondHalfStop(secondTimestamp, 10, 8, 500_000);
+        var referee = new QueueRefereeCommandSource(calls, repeated, later);
+        var client = CreateLifecycleClient(calls,
+            new Queue<string>([LifecycleApiJson("NORMAL_SECOND_HALF", "1s", 10, 8)]));
+        var source = new ComposeRefereeObservation(referee, client, "ibis-yellow", requireFreshPacketTimestamp: false);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => source.WaitForNextAsync(0, timeout.Token));
+
+        Assert.Equal(["udp:100", "api", $"udp:{secondTimestamp}"], calls);
+    }
+
+    /// <summary>受信時刻が前回より新しくても、期限を過ぎた UDP の観測を拒否すること。</summary>
+    [Fact]
+    public async Task ComposeObservationRejectsIncreasingButExpiredUdpReceiveEvidence()
+    {
+        var calls = new List<string>();
+        var time = new ManualDeadlineClock();
+        time.Advance(TimeSpan.FromSeconds(6));
+        var first = NormalSecondHalfStop(100, 10, 8, 500_000) with { ReceivedAtTimestamp = 0 };
+        var second = NormalSecondHalfStop(101, 10, 8, 400_000) with { ReceivedAtTimestamp = 0 };
+        var referee = new QueueRefereeCommandSource(calls, first, second);
+        var client = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"),
+            (_, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                calls.Add("api");
+                return Task.FromResult<WebSocket>(new LifecycleWebSocket(
+                    LifecycleApiJson("NORMAL_SECOND_HALF", "1s", 10, 8)));
+            }, timeProvider: time);
+        var source = new ComposeRefereeObservation(referee, client, "ibis-yellow", timeProvider: time,
+            requireFreshPacketTimestamp: false);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => source.WaitForNextAsync(0, timeout.Token));
+
+        Assert.Equal(["udp:100", "udp:101"], calls);
+    }
+
+    /// <summary>試合状態と続行候補の解析時刻をフレーム別に保持すること。</summary>
+    [Fact]
+    public async Task LifecycleReadRetainsSeparateFrameTimestampsForMatchAndContinuation()
+    {
+        var time = new ManualDeadlineClock();
+        const string continuationFrame = """{"gcState":{"continueActions":[{"type":"END_GAME","forTeam":"UNKNOWN","state":"READY_MANUAL","continuationIssues":[]}]}}""";
+        const string matchFrame = """{"matchState":{"command":{"type":"STOP","forTeam":"UNKNOWN"},"gameState":{"type":"STOP"},"stage":"NORMAL_SECOND_HALF","stageTimeLeft":"1s","teamState":{"BLUE":{"goals":10},"YELLOW":{"goals":8}}}}""";
+        var client = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"),
+            (_, token) => Task.FromResult<WebSocket>(new LifecycleFramesWebSocket(
+                [continuationFrame, matchFrame], frame =>
+                {
+                    if (frame == 1)
+                        time.Advance(TimeSpan.FromSeconds(2));
+                })),
+            new GameControllerStateReadOptions { Timeout = TimeSpan.FromSeconds(3) }, time);
+
+        var state = await client.ReadLifecycleStateAsync(CancellationToken.None);
+
+        Assert.NotNull(state);
+        Assert.True(state.HasFrameTimestamps);
+        Assert.Equal(0, state.ContinuationParsedAtTimestamp);
+        Assert.Equal(TimeSpan.FromSeconds(2).Ticks, state.MatchStateParsedAtTimestamp);
+        Assert.True(state.ContinuationParsedAtTimestamp < state.MatchStateParsedAtTimestamp);
+    }
+
+    /// <summary>UDP 受信後の API 読み取りが時間切れなら、待機前の候補を使わないこと。</summary>
+    [Fact]
+    public async Task ComposeObservationDiscardsPreWaitApiCandidateWhenPostUdpApiReadTimesOut()
+    {
+        var calls = new List<string>();
+        var time = new ManualDeadlineClock();
+        var referee = new QueueRefereeCommandSource(calls,
+            NormalSecondHalfStop(100, 10, 8, 500_000), NormalSecondHalfStop(101, 10, 8, 400_000));
+        const string apiJson = """{"matchState":{"command":{"type":"STOP","forTeam":"UNKNOWN"},"gameState":{"type":"STOP"},"stage":"NORMAL_SECOND_HALF","stageTimeLeft":"1s","teamState":{"BLUE":{"goals":10},"YELLOW":{"goals":8}}},"gcState":{"continueActions":[{"type":"END_GAME","forTeam":"UNKNOWN","state":"READY_MANUAL","continuationIssues":[]}]}}""";
+        var reads = 0;
+        var client = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"), (_, token) =>
+        {
+            calls.Add("api");
+            if (++reads == 2)
+            {
+                time.Advance(TimeSpan.FromSeconds(1));
+                token.ThrowIfCancellationRequested();
+            }
+            return Task.FromResult<WebSocket>(new LifecycleWebSocket(apiJson));
+        }, new GameControllerStateReadOptions { Timeout = TimeSpan.FromSeconds(1) }, time);
+        var source = new ComposeRefereeObservation(referee, client, "ibis-yellow", timeProvider: time,
+            requireFreshPacketTimestamp: false);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => source.WaitForNextAsync(0, timeout.Token));
+
+        Assert.Equal(["udp:100", "api", "udp:101", "api"], calls);
+    }
+
+    /// <summary>得点が欠けていても時計満了が確認でき、終了操作を選べる場合は送信すること。</summary>
+    [Fact]
+    public async Task ComposeObservationSendsClockExpiryWhenScoresAreMissingButEndGameIsReady()
+    {
+        var calls = new List<string>();
+        var referee = new QueueRefereeCommandSource(calls,
+            NormalSecondHalfStop(100, null, null, 0), NormalSecondHalfStop(101, null, null, 0),
+            NormalSecondHalfStop(102, null, null, 0), NormalSecondHalfStop(103, null, null, 0),
+            NormalSecondHalfStop(104, null, null, 0), NormalSecondHalfStop(105, null, null, 0),
+            PostGamePacket(106, 10, 8), PostGamePacket(107, 10, 8));
+        var apiResponses = new Queue<string>([
+            LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
+            LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
+            LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
+            LifecycleApiJson("POST_GAME", "0s", 10, 8),
+        ]);
+        var client = CreateLifecycleClient(calls, apiResponses);
+        var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow", requireFreshPacketTimestamp: false);
+        var continuation = EndGameContinuation(blueScore: null, yellowScore: null);
+        var control = new ComposeBoundaryControlClient(continuation);
+        var fixture = new RefereeDriverFixture(
+            new NoCommandSource(), control, observations);
+
+        var result = await fixture.ContinueMatchUntilPostGameAsync(
+            new(Referee.Types.Command.NormalStart, 9, YellowTeamName: "ibis-yellow", Stage: Referee.Types.Stage.NormalSecondHalf,
+                PacketTimestamp: 99), TimeSpan.FromSeconds(2), CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(RefereeMatchTerminationCause.ClockExpiry, result.Cause);
+        Assert.Equal([GameControllerContinueAction.EndGame], control.Actions);
+        Assert.True(control.ValidatedAfterInitialOutput);
+        Assert.Equal(8, calls.Count(call => call == "api"));
+    }
+
+    /// <summary>時計満了で送信した後は、新たに届いた一致する試合終了だけを確定すること。</summary>
+    [Theory]
+    [InlineData(null, null, "POST_GAME", 107, "ibis-yellow", true)]
+    [InlineData(10u, 10u, "POST_GAME", 107, "ibis-yellow", true)]
+    [InlineData(null, null, "POST_GAME", 105, "ibis-yellow", false)]
+    [InlineData(null, null, "NORMAL_SECOND_HALF", 107, "ibis-yellow", false)]
+    [InlineData(10u, 9u, "POST_GAME", 107, "ibis-yellow", false)]
+    [InlineData(null, null, "POST_GAME", 107, "other-team", false)]
+    public async Task ComposeObservationConfirmsSentClockExpiryOnlyWithFreshMatchingPostGame(
+        uint? udpBlue, uint? apiBlue, string apiStage, ulong timestamp, string team, bool success)
+    {
+        var calls = new List<string>();
+        var postGame = udpBlue is { } score ? PostGamePacket(timestamp, score, 8) : PostGameWithoutScores(timestamp);
+        postGame = postGame with { YellowTeamName = team };
+        var nextPostGame = postGame with
+        {
+            PacketTimestamp = timestamp + 1,
+            CommandCounter = checked((uint)(timestamp + 1)),
+        };
+        var lastPrePostGamePacket = timestamp == 105 ? 110ul : 105ul;
+        var referee = new QueueRefereeCommandSource(calls,
+            NormalSecondHalfStop(100, null, null, 0), NormalSecondHalfStop(101, null, null, 0),
+            NormalSecondHalfStop(102, null, null, 0), NormalSecondHalfStop(103, null, null, 0),
+            NormalSecondHalfStop(104, null, null, 0), NormalSecondHalfStop(lastPrePostGamePacket, null, null, 0),
+            postGame, nextPostGame);
+        var apiResponses = new Queue<string>([
+            LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
+            LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
+            LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
+            LifecycleApiJson(apiStage, "0s", apiBlue, apiBlue.HasValue ? 8u : null),
+        ]);
+        var client = CreateLifecycleClient(calls, apiResponses);
+        var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow", requireFreshPacketTimestamp: false);
+        var control = new ComposeBoundaryControlClient(EndGameContinuation(null, null));
+        var fixture = new RefereeDriverFixture(new NoCommandSource(), control, observations);
+
+        var result = await fixture.ContinueMatchUntilPostGameAsync(
+            new(Referee.Types.Command.NormalStart, 9, YellowTeamName: "ibis-yellow",
+                Stage: Referee.Types.Stage.NormalSecondHalf, PacketTimestamp: 99),
+            TimeSpan.FromMilliseconds(500), CancellationToken.None);
+
+        Assert.Equal(success, result.IsSuccess);
+        Assert.Equal(success ? RefereeMatchTerminationCause.ClockExpiry : RefereeMatchTerminationCause.MaximumDuration,
+            result.Cause);
+        Assert.Equal([GameControllerContinueAction.EndGame], control.Actions);
+        Assert.True(control.ValidatedAfterInitialOutput);
+        Assert.Equal(8, calls.Count(call => call == "api"));
+        if (success)
+            Assert.Equal(timestamp + 1, result.LastSnapshot.PacketTimestamp);
+    }
+
+    /// <summary>終了指令の送信前に試合終了を受理するには得点が必要なこと。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ComposeObservationRequiresScoresForPostGameBeforeSendingEndGame(bool hasScores)
+    {
+        var calls = new List<string>();
+        var referee = new QueueRefereeCommandSource(calls,
+            NormalSecondHalfStop(100, null, null, 400_000), NormalSecondHalfStop(101, null, null, 400_000),
+            hasScores ? PostGamePacket(102, 10, 8) : PostGameWithoutScores(102),
+            hasScores ? PostGamePacket(103, 10, 8) : PostGameWithoutScores(103));
+        var apiResponses = new Queue<string>([
+            LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
+            LifecycleApiJson("POST_GAME", "0s", hasScores ? 10u : null, hasScores ? 8u : null),
+        ]);
+        var client = CreateLifecycleClient(calls, apiResponses);
+        var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow", requireFreshPacketTimestamp: false);
+        var control = new ComposeBoundaryControlClient(EndGameContinuation(null, null));
+        var fixture = new RefereeDriverFixture(new NoCommandSource(), control, observations);
+
+        var result = await fixture.ContinueMatchUntilPostGameAsync(
+            new(Referee.Types.Command.NormalStart, 9, YellowTeamName: "ibis-yellow", Stage: Referee.Types.Stage.NormalSecondHalf,
+                PacketTimestamp: 99), TimeSpan.FromMilliseconds(300), CancellationToken.None);
+
+        Assert.Equal(hasScores, result.IsSuccess);
+        Assert.Equal(hasScores ? RefereeMatchTerminationCause.Unknown : RefereeMatchTerminationCause.MaximumDuration,
+            result.Cause);
+        Assert.Empty(control.Actions);
+        Assert.False(control.ValidatedAfterInitialOutput);
+    }
+
+    /// <summary>送信直前の再判定で得点のない試合終了を受理しないこと。</summary>
+    [Fact]
+    public async Task ComposeObservationDoesNotAcceptScorelessPostGameAtPreSendBoundary()
+    {
+        var calls = new List<string>();
+        var referee = new QueueRefereeCommandSource(calls,
+            NormalSecondHalfStop(100, null, null, 0), NormalSecondHalfStop(101, null, null, 0),
+            NormalSecondHalfStop(102, null, null, 0), NormalSecondHalfStop(103, null, null, 0),
+            PostGameWithoutScores(104), PostGameWithoutScores(105),
+            PostGameWithoutScores(106), PostGameWithoutScores(107));
+        var apiResponses = new Queue<string>([
+            LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
+            LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
+            LifecycleApiJson("POST_GAME", "0s", null, null),
+            LifecycleApiJson("POST_GAME", "0s", null, null),
+        ]);
+        var client = CreateLifecycleClient(calls, apiResponses);
+        var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow", requireFreshPacketTimestamp: false);
+        var control = new ComposeBoundaryControlClient(EndGameContinuation(null, null));
+        var fixture = new RefereeDriverFixture(new NoCommandSource(), control, observations);
+
+        var result = await fixture.ContinueMatchUntilPostGameAsync(
+            new(Referee.Types.Command.NormalStart, 9, YellowTeamName: "ibis-yellow", Stage: Referee.Types.Stage.NormalSecondHalf,
+                PacketTimestamp: 99), TimeSpan.FromMilliseconds(300), CancellationToken.None);
+
+        Assert.Equal(RefereeMatchTerminationCause.MaximumDuration, result.Cause);
+        Assert.Empty(control.Actions);
+        Assert.True(control.ValidatedAfterInitialOutput);
+    }
+
+    /// <summary>UDP に残り時間がある場合、API の丸めた 0 を時計満了としないこと。</summary>
+    [Fact]
+    public async Task ComposeObservationDoesNotTreatRoundedZeroAsClockExpiryWhenUdpHasTimeLeft()
+    {
+        var calls = new List<string>();
+        var referee = new QueueRefereeCommandSource(calls,
+            NormalSecondHalfStop(100, 10, 8, 400_000), NormalSecondHalfStop(101, 10, 8, 400_000),
+            NormalSecondHalfStop(102, 10, 8, 400_000), NormalSecondHalfStop(103, 10, 8, 400_000),
+            NormalSecondHalfStop(104, 10, 8, 400_000), NormalSecondHalfStop(105, 10, 8, 400_000),
+            PostGamePacket(106, 10, 8), PostGamePacket(107, 10, 8));
+        var apiResponses = new Queue<string>([
+            LifecycleApiJson("NORMAL_SECOND_HALF", "0s", 10, 8),
+            LifecycleApiJson("NORMAL_SECOND_HALF", "0s", 10, 8),
+            LifecycleApiJson("NORMAL_SECOND_HALF", "0s", 10, 8),
+            LifecycleApiJson("POST_GAME", "0s", 10, 8),
+        ]);
+        var client = CreateLifecycleClient(calls, apiResponses);
+        var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow", requireFreshPacketTimestamp: false);
+        var control = new ComposeBoundaryControlClient(EndGameContinuation(10, 8));
+        var fixture = new RefereeDriverFixture(
+            new NoCommandSource(), control, observations);
+
+        var result = await fixture.ContinueMatchUntilPostGameAsync(
+            new(Referee.Types.Command.NormalStart, 9, YellowTeamName: "ibis-yellow", Stage: Referee.Types.Stage.NormalSecondHalf,
+                PacketTimestamp: 99), TimeSpan.FromSeconds(2), CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(RefereeMatchTerminationCause.ScoreDifference, result.Cause);
+        Assert.Equal([GameControllerContinueAction.EndGame], control.Actions);
+        Assert.True(control.ValidatedAfterInitialOutput);
+    }
+
+    /// <summary>時計満了時の得点欠落の例外を、得点の不一致に適用しないこと。</summary>
+    [Fact]
+    public async Task ComposeObservationDoesNotUseClockExceptionToBypassPresentScoreMismatch()
+    {
+        var calls = new List<string>();
+        var referee = new QueueRefereeCommandSource(calls,
+            NormalSecondHalfStop(100, 9, 8, 0), NormalSecondHalfStop(101, 9, 8, 0));
+        var client = CreateLifecycleClient(calls,
+            new Queue<string>([LifecycleApiJson("NORMAL_SECOND_HALF", "0s", 10, 8)]));
+        var observations = new ComposeRefereeObservation(referee, client, "ibis-yellow", requireFreshPacketTimestamp: false);
+        var control = new ComposeBoundaryControlClient(EndGameContinuation(10, 8));
+        var fixture = new RefereeDriverFixture(
+            new NoCommandSource(), control, observations);
+
+        var result = await fixture.ContinueMatchUntilPostGameAsync(
+            new(Referee.Types.Command.NormalStart, 9, YellowTeamName: "ibis-yellow", Stage: Referee.Types.Stage.NormalSecondHalf,
+                PacketTimestamp: 99), TimeSpan.FromMilliseconds(250), CancellationToken.None);
+
+        Assert.Equal(RefereeMatchTerminationCause.MaximumDuration, result.Cause);
+        Assert.Empty(control.Actions);
+        Assert.False(control.ValidatedAfterInitialOutput);
+    }
+
     [Fact]
     public void CustomNormalHalfDurationKeepsOvertimeAndOriginalFixture()
     {
@@ -531,6 +898,7 @@ public sealed class WindowsDevelopmentMatchTests
         finally { output.Delete(recursive: true); }
     }
 
+    /// <summary>ER-Force の全判定が記録専用となり、既存の審判設定と原本が変わらないことを確認する。</summary>
     [Fact]
     public void WindowsMatchErForceEventsAreLoggedWithoutChangingExistingGameControllerPolicy()
     {
@@ -564,6 +932,210 @@ public sealed class WindowsDevelopmentMatchTests
     private const string SimulatorReference = "ghcr.io/ibis-ssl/framework-simulatorcli:a52b6bd";
     private const string SimulatorDefaultImageId = "sha256:f505fcb144ca5fcadcbfa828c814df0262e3112f6038fdbccf4da10bae580f79";
     private const string SimulatorPlatformImageId = "sha256:9573c7cc1551868010218394147a719a9aefb70469df1a807e85dce0f9aa5554";
+
+    private sealed class QueueRefereeCommandSource(List<string> calls, params RefereeCommandSnapshot[] snapshots)
+        : IRefereeCommandSource
+    {
+        private readonly Queue<RefereeCommandSnapshot> remaining = new(snapshots);
+
+        public async ValueTask<RefereeCommandSnapshot> WaitForChangeAsync(
+            uint? previousCommandCounter, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (remaining.Count == 0)
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            var snapshot = remaining.Dequeue();
+            calls.Add($"udp:{snapshot.PacketTimestamp}");
+            return snapshot;
+        }
+    }
+
+    private static GameControllerStateClient CreateLifecycleClient(List<string> calls, Queue<string> apiResponses)
+    {
+        var readCount = 0;
+        string? currentResponse = null;
+        return new(new Uri("ws://game-controller:8082/api/control"), (_, token) =>
+        {
+            token.ThrowIfCancellationRequested();
+            calls.Add("api");
+            if (readCount++ % 2 == 0 && apiResponses.TryDequeue(out var nextResponse))
+                currentResponse = nextResponse;
+            if (currentResponse is null)
+                throw new InvalidOperationException("A lifecycle API response must be configured before it is read.");
+            return Task.FromResult<WebSocket>(new LifecycleWebSocket(currentResponse));
+        });
+    }
+
+    private static RefereeCommandSnapshot NormalSecondHalfStop(
+        ulong timestamp, uint? blueScore, uint? yellowScore, long stageTimeLeftMicroseconds) =>
+        new(Referee.Types.Command.Stop, checked((uint)timestamp), "ibis-yellow",
+            Referee.Types.Stage.NormalSecondHalf, timestamp,
+            blueScore ?? 0, yellowScore ?? 0, StageTimeLeftMicroseconds: stageTimeLeftMicroseconds,
+            HasBlueTeamInfo: blueScore.HasValue, HasYellowTeamInfo: yellowScore.HasValue,
+            HasBlueScore: blueScore.HasValue, HasYellowScore: yellowScore.HasValue);
+
+    private static RefereeCommandSnapshot PostGamePacket(ulong timestamp, uint blueScore, uint yellowScore) =>
+        new(Referee.Types.Command.Stop, checked((uint)timestamp), "ibis-yellow",
+            Referee.Types.Stage.PostGame, timestamp, blueScore, yellowScore,
+            HasBlueTeamInfo: true, HasYellowTeamInfo: true, HasBlueScore: true, HasYellowScore: true);
+
+    private static RefereeCommandSnapshot PostGameWithoutScores(ulong timestamp) =>
+        new(Referee.Types.Command.Stop, checked((uint)timestamp), "ibis-yellow",
+            Referee.Types.Stage.PostGame, timestamp);
+
+    private static string LifecycleApiJson(string stage, string stageTimeLeft, uint? blueScore, uint? yellowScore)
+    {
+        var matchState = new Dictionary<string, object?>
+        {
+            ["command"] = new { type = "STOP", forTeam = "UNKNOWN" },
+            ["gameState"] = new { type = "STOP" },
+            ["stage"] = stage,
+            ["stageTimeLeft"] = stageTimeLeft,
+        };
+        if (blueScore.HasValue || yellowScore.HasValue)
+        {
+            var teamState = new Dictionary<string, object>();
+            if (blueScore is { } blue)
+                teamState["BLUE"] = new { goals = blue };
+            if (yellowScore is { } yellow)
+                teamState["YELLOW"] = new { goals = yellow };
+            matchState["teamState"] = teamState;
+        }
+        else
+        {
+            matchState["teamState"] = new
+            {
+                BLUE = new { goals = (uint?)null },
+                YELLOW = new { goals = (uint?)null },
+            };
+        }
+
+        return JsonSerializer.Serialize(new
+        {
+            matchState,
+            gcState = new
+            {
+                continueActions = new[]
+                {
+                    new { type = "END_GAME", forTeam = "UNKNOWN", state = "READY_MANUAL", continuationIssues = Array.Empty<string>() },
+                },
+            },
+        });
+    }
+
+    private static GameControllerContinuationState EndGameContinuation(uint? blueScore, uint? yellowScore) =>
+        new("Stop", "Stop", "NORMAL_SECOND_HALF", TimeSpan.Zero,
+            [new("END_GAME", "UNKNOWN", "READY_MANUAL", HasContinuationIssues: false)],
+            BlueScore: blueScore, YellowScore: yellowScore);
+
+    private sealed class ComposeBoundaryControlClient(GameControllerContinuationState continuation)
+        : IGameControllerControlClient
+    {
+        public List<GameControllerContinueAction> Actions { get; } = [];
+        public bool ValidatedAfterInitialOutput { get; private set; }
+
+        public Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult<GameControllerContinuationState?>(continuation);
+        }
+
+        public Task SendContinueActionAsync(GameControllerContinueAction action, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Actions.Add(action);
+            return Task.CompletedTask;
+        }
+
+        public async Task<bool> SendContinueActionAsync(
+            GameControllerContinueAction action,
+            Func<CancellationToken, Task<bool>> validateAfterInitialOutput,
+            CancellationToken cancellationToken)
+        {
+            ValidatedAfterInitialOutput = true;
+            if (!await validateAfterInitialOutput(cancellationToken))
+                return false;
+            Actions.Add(action);
+            return true;
+        }
+    }
+
+    private sealed class NoCommandSource : IRefereeCommandSource
+    {
+        public ValueTask<RefereeCommandSnapshot> WaitForChangeAsync(
+            uint? previousCommandCounter, CancellationToken cancellationToken) =>
+            ValueTask.FromException<RefereeCommandSnapshot>(new InvalidOperationException("Unused by lifecycle fixture."));
+    }
+
+    private sealed class LifecycleWebSocket(string json) : WebSocket
+    {
+        private readonly byte[] payload = Encoding.UTF8.GetBytes(json);
+        private bool sent;
+        private bool disposed;
+
+        public override WebSocketCloseStatus? CloseStatus => null;
+        public override string? CloseStatusDescription => null;
+        public override WebSocketState State => disposed ? WebSocketState.Closed : WebSocketState.Open;
+        public override string? SubProtocol => null;
+
+        public override Task<WebSocketReceiveResult> ReceiveAsync(
+            ArraySegment<byte> buffer, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (sent)
+                return Task.FromResult(new WebSocketReceiveResult(0, WebSocketMessageType.Close, true));
+            sent = true;
+            payload.AsSpan().CopyTo(buffer.AsSpan());
+            return Task.FromResult(new WebSocketReceiveResult(payload.Length, WebSocketMessageType.Text, true));
+        }
+
+        public override Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType messageType,
+            bool endOfMessage, CancellationToken cancellationToken) =>
+            Task.FromException(new InvalidOperationException("Observation fixture must remain read-only."));
+
+        public override void Abort() { }
+        public override Task CloseAsync(WebSocketCloseStatus closeStatus, string? statusDescription,
+            CancellationToken cancellationToken) => Task.CompletedTask;
+        public override Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription,
+            CancellationToken cancellationToken) => Task.CompletedTask;
+        public override void Dispose() => disposed = true;
+    }
+
+    private sealed class LifecycleFramesWebSocket(IReadOnlyList<string> frames, Action<int>? afterFrame = null) : WebSocket
+    {
+        private readonly byte[][] payloads = frames.Select(Encoding.UTF8.GetBytes).ToArray();
+        private int nextFrame;
+        private bool disposed;
+
+        public override WebSocketCloseStatus? CloseStatus => null;
+        public override string? CloseStatusDescription => null;
+        public override WebSocketState State => disposed ? WebSocketState.Closed : WebSocketState.Open;
+        public override string? SubProtocol => null;
+
+        public override Task<WebSocketReceiveResult> ReceiveAsync(
+            ArraySegment<byte> buffer, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (nextFrame >= payloads.Length)
+                return Task.FromResult(new WebSocketReceiveResult(0, WebSocketMessageType.Close, true));
+            var frame = nextFrame++;
+            var payload = payloads[frame];
+            payload.AsSpan().CopyTo(buffer.AsSpan());
+            afterFrame?.Invoke(frame);
+            return Task.FromResult(new WebSocketReceiveResult(payload.Length, WebSocketMessageType.Text, true));
+        }
+
+        public override Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType messageType,
+            bool endOfMessage, CancellationToken cancellationToken) =>
+            Task.FromException(new InvalidOperationException("Observation fixture must remain read-only."));
+
+        public override void Abort() { }
+        public override Task CloseAsync(WebSocketCloseStatus closeStatus, string? statusDescription,
+            CancellationToken cancellationToken) => Task.CompletedTask;
+        public override Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription,
+            CancellationToken cancellationToken) => Task.CompletedTask;
+        public override void Dispose() => disposed = true;
+    }
 
     [Theory]
     [InlineData(false)]
@@ -632,6 +1204,8 @@ public sealed class WindowsDevelopmentMatchTests
     [Theory]
     [InlineData("crosses_original_deadline")]
     [InlineData("send_budget_consumed_by_log")]
+    [InlineData("preparation_ready_before_15_seconds")]
+    [InlineData("preparation_ready_at_15_seconds")]
     [InlineData("matched_before_deadline_returned_after")]
     [InlineData("matched_after_deadline")]
     [InlineData("late_confirmation")]
@@ -647,7 +1221,10 @@ public sealed class WindowsDevelopmentMatchTests
         var logger = new RecordingLogger<WindowsDevelopmentMatch>(entry =>
         {
             if (scenario == "send_budget_consumed_by_log" && entry.Contains("basis=first_kickoff_offer", StringComparison.Ordinal))
-                time.Microseconds = 10_000_000;
+                time.Microseconds = 15_000_000;
+            if (scenario is "preparation_ready_before_15_seconds" or "preparation_ready_at_15_seconds" &&
+                entry.Contains("basis=first_kickoff_offer", StringComparison.Ordinal))
+                time.Microseconds = scenario == "preparation_ready_before_15_seconds" ? 14_999_999 : 15_000_000;
         });
         var diagnostics = new WindowsMatchStartDiagnostics("run-test", logger, timeProvider: time);
         var confirmed = WindowsRunningSample(202, 2, 45, Referee.Types.Command.NormalStart);
@@ -666,9 +1243,19 @@ public sealed class WindowsDevelopmentMatchTests
             if (scenario == "not_sent")
                 return Task.FromResult<RefereeCommandSnapshot?>(preparation);
             Assert.True(diagnostics.BeginAction(GameControllerContinueAction.NormalStart));
-            time.Microseconds = scenario == "late_send_start" ? 10_000_000 : 7_783_000;
+            time.Microseconds = scenario switch
+            {
+                "late_send_start" => 15_000_000,
+                "preparation_ready_before_15_seconds" => 14_999_999,
+                _ => 7_783_000,
+            };
             diagnostics.RecordSendMilestone(GameControllerSendMilestone.SendStarted, null);
-            time.Microseconds = scenario == "late_send_end" ? 10_000_000 : 7_800_000;
+            time.Microseconds = scenario switch
+            {
+                "late_send_end" => 15_000_000,
+                "preparation_ready_before_15_seconds" => 14_999_999,
+                _ => 7_800_000,
+            };
             diagnostics.RecordSendMilestone(GameControllerSendMilestone.SendFinished, null);
             if (scenario == "late_cleanup")
                 time.Microseconds = 12_800_000;
@@ -683,6 +1270,7 @@ public sealed class WindowsDevelopmentMatchTests
                 "late_confirmation" => 12_800_000,
                 "matched_after_deadline" => 12_800_001,
                 "matched_before_deadline_returned_after" => 12_799_999,
+                "preparation_ready_before_15_seconds" => 15_100_000,
                 _ => 10_765_000,
             };
             if (scenario == "no_response" || scenario == "stale_or_other_match" && reads == 3)
@@ -714,11 +1302,16 @@ public sealed class WindowsDevelopmentMatchTests
         Task<RefereeLifecycleObservation> Verify() => WindowsDevelopmentMatch.SendAndConfirmInitialKickoffAsync(
             preparation, Send, Read, diagnostics, CancellationToken.None, time);
 
-        if (scenario is "crosses_original_deadline" or "matched_before_deadline_returned_after")
+        if (scenario is "crosses_original_deadline" or "matched_before_deadline_returned_after" or "preparation_ready_before_15_seconds")
         {
             var result = await Verify();
             Assert.Equal(confirmed.Udp, result.Udp);
-            Assert.Equal(scenario == "crosses_original_deadline" ? 10_765_000L : 12_799_999L, result.MatchedAtTimestamp);
+            Assert.Equal(scenario switch
+            {
+                "crosses_original_deadline" => 10_765_000L,
+                "matched_before_deadline_returned_after" => 12_799_999L,
+                _ => 15_100_000L,
+            }, result.MatchedAtTimestamp);
             Assert.Equal(1, reads);
             Assert.Single(logger.Entries, entry => entry.Contains("WINDOWS_MATCH_KICKOFF_SEND", StringComparison.Ordinal));
             Assert.Single(logger.Entries, entry => entry.Contains("WINDOWS_MATCH_KICKOFF_UDP", StringComparison.Ordinal));
@@ -733,9 +1326,10 @@ public sealed class WindowsDevelopmentMatchTests
             await Assert.ThrowsAsync<WindowsDevelopmentMatch.InitialKickoffDeadlineException>(Verify);
             Assert.Equal(scenario is "late_confirmation" or "matched_after_deadline" ? 1 : 0, reads);
         }
-        Assert.Equal(scenario == "send_budget_consumed_by_log" ? 0 : 1, sendAttempts);
+        Assert.Equal(scenario is "send_budget_consumed_by_log" or "preparation_ready_at_15_seconds" ? 0 : 1, sendAttempts);
     }
 
+    /// <summary>接続を閉じる時点で期限を過ぎても、キックオフの判定には API の解析時刻を使うこと。</summary>
     [Theory]
     [InlineData(false, -1, false)]
     [InlineData(false, 0, false)]
@@ -783,7 +1377,7 @@ public sealed class WindowsDevelopmentMatchTests
         var api = new GameControllerStateClient(GameControllerWebSocketControlClient.DefaultEndpoint,
             (_, _) => Task.FromResult<WebSocket>(socket), timeProvider: time);
         var observation = new ComposeRefereeObservation(new DiagnosticRefereeSource(active), api, "Yellow",
-            diagnostics.RecordMatchConsistentReferee);
+            diagnostics.RecordMatchConsistentReferee, requireFreshPacketTimestamp: false);
 
         Task<RefereeCommandSnapshot?> Send(CancellationToken token)
         {
@@ -1403,6 +1997,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Contains(FixedMatchDocker.StandardMatchImages, image => image.Service == "autoref-tigers");
     }
 
+    /// <summary>試験が管理するネットワーク名前空間の審判パケットから得点の有無を読み取ること。</summary>
     [Fact]
     public async Task RefereeObserverParsesTheOwnedNamespaceUdpPacket()
     {
@@ -1413,7 +2008,8 @@ public sealed class WindowsDevelopmentMatchTests
             PacketTimestamp = 123,
             StageTimeLeft = 456789,
             Stage = Referee.Types.Stage.NormalFirstHalf,
-            Yellow = new() { Name = "crane" },
+            Yellow = new() { Name = "crane", Score = 0 },
+            Blue = new() { Name = "ibis", Score = 10 },
         };
         var receiver = new ComposeMatchUdp((_, arguments) =>
         {
@@ -1430,6 +2026,13 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(123ul, sample.PacketTimestamp);
         Assert.Equal(456789, sample.StageTimeLeftMicroseconds);
         Assert.Equal("crane", sample.YellowTeamName);
+        Assert.True(sample.HasBlueTeamInfo);
+        Assert.True(sample.HasYellowTeamInfo);
+        Assert.True(sample.HasBlueScore);
+        Assert.True(sample.HasYellowScore);
+        Assert.Equal(10u, sample.BlueScore);
+        Assert.Equal(0u, sample.YellowScore);
+        Assert.NotNull(sample.ReceivedAtTimestamp);
     }
 
     [Fact]
@@ -1562,6 +2165,7 @@ public sealed class WindowsDevelopmentMatchTests
         }
     }
 
+    /// <summary>キックオフ時に試合と整合する UDP パケットと未確認のパケットを区別すること。</summary>
     [Theory]
     [InlineData("correlated")]
     [InlineData("foreign_pair")]
@@ -1608,7 +2212,7 @@ public sealed class WindowsDevelopmentMatchTests
         var packets = new Queue<Referee>([baseline, active]);
         var receiver = new ComposeMatchUdp((_, _) =>
             Task.FromResult(Convert.ToBase64String(packets.Dequeue().ToByteArray())));
-        using var udp = new UdpRefereeCommandSource(receiver);
+        using var udp = new UdpRefereeCommandSource(receiver, timeProvider: clock);
         var source = new Duck.Testing.AppHost.RecordingRefereeCommandSource(udp, diagnostics);
         var output = JsonSerializer.Serialize(new
         {
@@ -1626,7 +2230,8 @@ public sealed class WindowsDevelopmentMatchTests
         });
         var api = new GameControllerStateClient(GameControllerWebSocketControlClient.DefaultEndpoint,
             (_, _) => Task.FromResult<WebSocket>(new RefereeDriverNetworkAdapterTests.RecordingWebSocket(output)), timeProvider: clock);
-        var observation = new ComposeRefereeObservation(source, api, "crane", diagnostics.RecordMatchConsistentReferee);
+        var observation = new ComposeRefereeObservation(source, api, "crane", diagnostics.RecordMatchConsistentReferee,
+            requireFreshPacketTimestamp: false);
 
         var preparation = await source.WaitForChangeAsync(null, CancellationToken.None);
         Assert.Equal(baseline.Blue.Name, preparation.BlueTeamName);
@@ -1849,7 +2454,15 @@ public sealed class WindowsDevelopmentMatchTests
             windowsMatchEngineId: expectedEngine);
         var runner = new PlacementComposeRunner();
         var udp = WindowsDevelopmentMatch.CreateMatchUdp(stack, runner);
-        var firstHalfPacket = SimulatorKickoffFixture.CreateOwnHalfSetupCommand(false);
+        var firstHalfPacket = udp.CreateKickoffSetupCommand(false);
+        var setup = SimulatorCommand.Parser.ParseFrom(firstHalfPacket).Control;
+        Assert.Equal(expectedEngine is null ? 22 : 0, setup.TeleportRobot.Count);
+        Assert.Equal(0f, setup.TeleportBall.X);
+        Assert.Equal(0f, setup.TeleportBall.Y);
+        Assert.Equal(0f, setup.TeleportBall.Z);
+        Assert.Equal(0f, setup.TeleportBall.Vx);
+        Assert.Equal(0f, setup.TeleportBall.Vy);
+        Assert.Equal(0f, setup.TeleportBall.Vz);
         var secondHalf = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 12, "crane",
             Referee.Types.Stage.NormalSecondHalfPre, 3456, 0, 0, Referee.Types.Command.PrepareKickoffBlue)
         {
@@ -1880,7 +2493,13 @@ public sealed class WindowsDevelopmentMatchTests
         if (expectedSends >= 1)
             Assert.Equal(Convert.ToBase64String(firstHalfPacket), runner.Placements[0].Payload);
         if (expectedSends == 2)
-            Assert.Equal(Convert.ToBase64String(SimulatorKickoffFixture.CreateOwnHalfSetupCommand(true)), runner.Placements[1].Payload);
+        {
+            var packet = SimulatorCommand.Parser.ParseFrom(Convert.FromBase64String(runner.Placements[1].Payload));
+            Assert.Equal(expectedEngine is null ? 22 : 0, packet.Control.TeleportRobot.Count);
+            Assert.Equal(0f, packet.Control.TeleportBall.X);
+            Assert.Equal(0f, packet.Control.TeleportBall.Y);
+            Assert.Equal(0f, packet.Control.TeleportBall.Z);
+        }
     }
 
     private sealed class PlacementComposeRunner : IComposeCommandRunner
@@ -1944,6 +2563,211 @@ public sealed class WindowsDevelopmentMatchTests
             SimulatorControlDatagramSender.EvidenceSendOption, Convert.ToBase64String(packet),
         }, arguments);
         Assert.NotEqual("--send-simulator-control", SimulatorControlDatagramSender.EvidenceSendOption);
+    }
+
+    [Theory]
+    [InlineData("success", 1)]
+    [InlineData("exit_failure", 2)]
+    [InlineData("exception", 2)]
+    [InlineData("diagnostic_failure", 2)]
+    [InlineData("diagnostic_timeout", 2)]
+    [InlineData("cancelled", 1)]
+    public async Task OfficialPlacementKeepsTheStartupTargetAndOnlyDiagnosesFailure(string scenario, int calls)
+    {
+        var stack = new ComposeSimulationStack("original-match", "original.yml", "original-docker",
+            "mutable-context", windowsMatchEngineId: "original-engine");
+        var transferId = new string('a', 64);
+        byte[] payload = [9, 8, 7];
+        var logger = new RecordingLogger<WindowsOfficialOutPlacement>();
+        using var cancellation = new CancellationTokenSource();
+        var runner = new OfficialPlacementRunner(async (executable, arguments, token) =>
+        {
+            Assert.Equal("original-docker", executable);
+            Assert.Equal(new[] { "--host", "npipe:////./pipe/dockerDesktopLinuxEngine" }, arguments.Take(2));
+            if (arguments[2] == "exec")
+            {
+                Assert.Equal(WindowsDevelopmentMatch.CreateOfficialPlacementCommand(transferId, payload), arguments[2..]);
+                if (scenario == "exception")
+                    throw new IOException("send outcome unknown");
+                if (scenario == "cancelled")
+                {
+                    cancellation.Cancel();
+                    token.ThrowIfCancellationRequested();
+                }
+                return new(scenario == "success" ? 0 : 23, "", "private diagnostic detail");
+            }
+            Assert.Equal(new[] { "inspect", "--type", "container", "--format", "{{.State.Running}}", transferId }, arguments[2..]);
+            Assert.True(token.CanBeCanceled);
+            if (scenario == "diagnostic_timeout")
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            if (scenario == "diagnostic_failure")
+                throw new IOException("private diagnostic detail");
+            return new(0, "false", "");
+        });
+
+        Task<SimulatorControlSendEvidence> Send() => WindowsDevelopmentMatch.SendOfficialPlacementAsync(
+            stack, runner, transferId, payload, logger, cancellation.Token);
+        if (scenario == "exception")
+            Assert.Equal("send outcome unknown", (await Assert.ThrowsAsync<IOException>(Send)).Message);
+        else if (scenario == "cancelled")
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(Send);
+        else
+            Assert.Equal(scenario == "success" ? "local_send_completed" : "local_send_not_confirmed", (await Send()).Result);
+
+        Assert.Equal(calls, runner.Calls);
+        if (calls == 1)
+            Assert.Empty(logger.Entries);
+        else
+            Assert.DoesNotContain("private diagnostic detail", Assert.Single(logger.Entries));
+    }
+
+    private sealed class OfficialPlacementRunner(
+        Func<string, string[], CancellationToken, Task<ComposeCommandResult>> run) : IComposeCommandRunner
+    {
+        internal int Calls { get; private set; }
+
+        public Task<ComposeCommandResult> RunAsync(string executable, IReadOnlyList<string> arguments, CancellationToken token)
+        {
+            Calls++;
+            return run(executable, arguments.ToArray(), token);
+        }
+
+        public IAsyncDisposable StartLogs(string executable, IReadOnlyList<string> arguments, Action<string> writeLine) =>
+            throw new NotSupportedException();
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task OfficialPlacementReturnsOriginalFailureWhenDiagnosticRunnerDoesNotReap(
+        bool shortMatchDeadline, bool sendThrows)
+    {
+        var stack = new ComposeSimulationStack("original-match", "original.yml", "original-docker",
+            "mutable-context", windowsMatchEngineId: "original-engine");
+        var transferId = new string('a', 64);
+        var diagnosticStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var delayedDiagnostic = new TaskCompletionSource<ComposeCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var matchDeadline = new CancellationTokenSource();
+        if (shortMatchDeadline)
+            matchDeadline.CancelAfter(TimeSpan.FromMilliseconds(150));
+        var runner = new OfficialPlacementRunner(async (_, arguments, token) =>
+        {
+            if (arguments[2] == "exec")
+            {
+                if (sendThrows)
+                    throw new IOException("original send exception");
+                return new ComposeCommandResult(23, "send output", "send stderr");
+            }
+
+            Assert.Equal("inspect", arguments[2]);
+            diagnosticStarted.TrySetResult(token);
+            return await delayedDiagnostic.Task;
+        });
+        var stopwatch = Stopwatch.StartNew();
+
+        var send = WindowsDevelopmentMatch.SendOfficialPlacementAsync(stack, runner, transferId,
+            [9, 8, 7], new RecordingLogger<WindowsOfficialOutPlacement>(), matchDeadline.Token);
+        try
+        {
+            if (sendThrows)
+            {
+                var exception = await Assert.ThrowsAsync<IOException>(() => send.WaitAsync(
+                    TimeSpan.FromSeconds(shortMatchDeadline ? 1.5 : 3)));
+                Assert.Equal("original send exception", exception.Message);
+            }
+            else
+            {
+                var result = await send.WaitAsync(TimeSpan.FromSeconds(shortMatchDeadline ? 1.5 : 3));
+                Assert.Equal("local_send_not_confirmed", result.Result);
+                Assert.Equal(23, result.DockerExitCode);
+                Assert.Equal("send stderr", result.DockerStandardError);
+            }
+            Assert.Equal(2, runner.Calls);
+            var diagnosticToken = await diagnosticStarted.Task.WaitAsync(TimeSpan.FromSeconds(1));
+            Assert.True(diagnosticToken.IsCancellationRequested);
+            Assert.True(stopwatch.Elapsed < (shortMatchDeadline ? TimeSpan.FromSeconds(1.5) : TimeSpan.FromSeconds(3)));
+        }
+        finally
+        {
+            delayedDiagnostic.TrySetException(new IOException("late diagnostic failure"));
+        }
+    }
+
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("short_id")]
+    [InlineData("replaced_at_startup")]
+    [InlineData("wrong_owner")]
+    [InlineData("wrong_image")]
+    [InlineData("wrong_namespace")]
+    [InlineData("wrong_endpoint")]
+    [InlineData("wrong_engine")]
+    public async Task OfficialPlacementVerifiesTheOriginalMatchOnceAtStartup(string scenario)
+    {
+        var stack = new ComposeSimulationStack("original-match", "original.yml", "original-docker",
+            "mutable-context", stackId: "original-stack", runId: "original-run", windowsMatchEngineId: "A");
+        string[] roles = [ComposeSimulationStack.OwnerServiceName, "simulator", "game-controller", "development-udp-transfer"];
+        var images = roles.Select((role, index) => new WindowsMatchRunningImageEvidence(role,
+            scenario == "short_id" ? "short-id" : new string((char)('a' + index), 64),
+            null, null, null, null, false, "sha256:original-image", null, "verified", null)).ToArray();
+        var startupFinished = false;
+        var runner = new OfficialPlacementRunner((executable, args, _) =>
+        {
+            Assert.Equal(stack.DockerExecutable, executable);
+            if (startupFinished)
+            {
+                // Context now points elsewhere, the tag has been rebuilt and the Compose service
+                // could have a replacement ID. No discovery may run; exec still uses the original ID.
+                Assert.Equal(new[] { "--host", "npipe:////./pipe/dockerDesktopLinuxEngine" }, args.Take(2));
+                Assert.Equal("exec", args[2]);
+                Assert.Equal(images[^1].ContainerId, args[3]);
+                return Task.FromResult(new ComposeCommandResult(0, "", ""));
+            }
+            Assert.Equal(new[] { "--context", "mutable-context" }, args.Take(2));
+            var output = args[2..] switch
+            {
+                ["compose", "--project-name", "original-match", "--file", "original.yml", "ps", "--quiet", var role] =>
+                    scenario == "replaced_at_startup" ? "replacement-id" : images.Single(image => image.Service == role).ContainerId!,
+                ["context", "inspect", ..] => scenario == "wrong_endpoint" ? "tcp://other-engine:2375" :
+                    "npipe:////./pipe/dockerDesktopLinuxEngine",
+                ["info", ..] => $"{(scenario == "wrong_engine" ? "B" : "A")}|linux|amd64|29.1.0|Docker Desktop",
+                ["inspect", "--type", "container", "--format", "{{json .}}", var id] => Inspect(id),
+                ["exec", var id, "readlink", "/proc/self/ns/net"] =>
+                    scenario == "wrong_namespace" && id == images[^1].ContainerId ? "net:[2]" : "net:[1]",
+                _ => throw new NotSupportedException(),
+            };
+            return Task.FromResult(new ComposeCommandResult(0, output, ""));
+        });
+        Task<string> Verify() => WindowsDevelopmentMatch.VerifyOfficialPlacementTargetAsync(stack, runner, images, CancellationToken.None);
+        if (scenario != "valid")
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(Verify);
+            return;
+        }
+
+        var transferId = await Verify();
+        Assert.Equal(images[^1].ContainerId, transferId);
+        Assert.Equal(22, runner.Calls);
+        startupFinished = true;
+        await WindowsDevelopmentMatch.SendOfficialPlacementAsync(stack, runner, transferId, [9, 8, 7],
+            new RecordingLogger<WindowsOfficialOutPlacement>(), CancellationToken.None);
+        Assert.Equal(23, runner.Calls);
+
+        string Inspect(string id) => JsonSerializer.Serialize(new
+        {
+            Id = id,
+            Image = scenario == "wrong_image" ? "sha256:other-image" : "sha256:original-image",
+            Config = new { Labels = new Dictionary<string, string>
+            {
+                [DockerContainerSpec.OwnerLabel] = DockerContainerSpec.OwnerValue,
+                [DockerContainerSpec.StackLabel] = stack.StackId,
+                [DockerContainerSpec.RunLabel] = scenario == "wrong_owner" ? "other-run" : stack.RunId,
+                ["com.docker.compose.project"] = stack.ProjectName,
+                ["com.docker.compose.service"] = images.Single(image => image.ContainerId == id).Service,
+            } },
+        });
     }
 
     [Fact]

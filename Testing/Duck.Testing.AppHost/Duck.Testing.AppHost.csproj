@@ -8,6 +8,9 @@
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../../Configuration/Configuration.Composition/Configuration.Composition.csproj" IsAspireProjectResource="false" />
+    <Content Include="apphost.yaml;apphost-match.yaml;apphost-simulation.yaml"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Compile Include="..\..\scripts\start-duck-simulation.cs" Link="FixedMatchDocker.cs" />
     <InternalsVisibleTo Include="Tracker.Tests" />
   </ItemGroup>
@@ -26,6 +29,8 @@
     <Content Include="Fixtures\match\simulation_protocol_tigers.xml" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\match\sumatra-user.xml" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\match\autoreferee.xml" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Fixtures\match\Duck2020BTwoCameras.txt;Fixtures\match\DuckVisionNoise.txt"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Fixtures\match\ssl-game-controller-match.yaml" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\match\state-store-initial.json.stream" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\match\engine-config-initial.json" CopyToOutputDirectory="PreserveNewest" />

@@ -32,6 +32,9 @@ public sealed class RuntimeTrackerOptions
     /// </summary>
     public string Uuid { get; init; } = "ibisduck-tracker";
 
+    /// <summary>ロボットの追跡方式。ErForce のみ使用できる。</summary>
+    public string RobotTrackingMode { get; init; } = nameof(Core.RobotTrackingMode.ErForce);
+
     /// <summary>
     /// 起動時に選択する profile 名。
     /// </summary>

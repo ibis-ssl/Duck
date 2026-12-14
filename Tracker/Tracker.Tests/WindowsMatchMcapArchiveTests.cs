@@ -7,6 +7,7 @@ namespace Tracker.Tests;
 
 public sealed class WindowsMatchMcapArchiveTests
 {
+    /// <summary>自動審判の記録・提案・採用が元の時刻で別系列に入り、審判指令が保たれることを確認する。</summary>
     [Fact]
     public void ArchiveMovesGcRefereeEventsToTheirRecordedTimes()
     {
@@ -15,10 +16,12 @@ public sealed class WindowsMatchMcapArchiveTests
         {
             var d = directory.FullName;
             var capture = Path.Combine(d, "capture.jsonl");
+            const string command = """{"kind":"referee","source":"game-controller","receivedUtc":"2026-12-12T00:00:01.100Z","command":"Stop","counter":1}""";
             var archive = Path.Combine(d, "capture.mcap");
             File.WriteAllLines(capture,
             [
                 """{"kind":"observer_started","utc":"2026-12-12T00:00:00.000Z"}""",
+                command,
                 """{"kind":"observer_stopped","utc":"2026-12-12T00:00:02.000Z","allReceived":true}""",
             ]);
             File.WriteAllLines(Path.Combine(d, "state-store.json.stream"),
@@ -33,7 +36,12 @@ public sealed class WindowsMatchMcapArchiveTests
             WindowsMatchMcapArchive.Write(d, capture, archive, new WindowsMatchMcapArchiveEvidence());
             var bytes = File.ReadAllBytes(archive);
             Assert.Contains("/match/gc/autoref-event", ReadTopics(bytes));
-            var events = ReadMessages(bytes).Where(row => row.Channel == 9)
+            var messages = ReadMessages(bytes);
+            Assert.Equal(command, Encoding.UTF8.GetString(Assert.Single(messages, row => row.Channel == 6).Payload));
+            var timeline = messages.Where(row => row.Channel == 9).ToArray();
+            var start = (ulong)new DateTimeOffset(2026, 12, 12, 0, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds() * 1_000_000_000;
+            Assert.Equal(new[] { start + 101_123_400, start + 700_000_000, start + 1_700_000_000 }, timeline.Select(row => row.LogTime));
+            var events = timeline
                 .Select(row => JsonSerializer.Deserialize<JsonElement>(row.Payload)).ToArray();
             Assert.Equal(new[] { "logged", "proposed", "accepted" },
                 events.Select(row => row.GetProperty("decision").GetString()));
@@ -66,6 +74,8 @@ public sealed class WindowsMatchMcapArchiveTests
             ]);
             File.WriteAllText(Path.Combine(d, "ssl-game-controller.yaml"), "game:\n  normal:\n    half-duration: 45s\n    half-time-duration: 2s\n");
             File.WriteAllText(Path.Combine(d, "ibis-vision-viewer.json"), """{"autoBallPlacementEnabled":false,"autoCenterAfterGoalEnabled":false}""");
+            File.WriteAllText(Path.Combine(d, WindowsMatchVisionSettings.MetadataFileName),
+                """{"camera_count":2,"vision_noise":true,"geometry":"Duck2020BTwoCameras","realism":"DuckVisionNoise"}""");
             var sendCompletedAt = DateTimeOffset.Parse("2026-12-12T00:00:01.999Z");
             var archiveEvidence = new WindowsMatchMcapArchiveEvidence();
             archiveEvidence.RecordPlacementSend(new WindowsMatchPlacementSendRecord(
@@ -114,6 +124,9 @@ public sealed class WindowsMatchMcapArchiveTests
                 stream.Position = next;
             }
             using var settings = JsonDocument.Parse(attachments["match-settings.json"]);
+            var simulator = settings.RootElement.GetProperty("simulator");
+            Assert.Equal(2, simulator.GetProperty("camera_count").GetInt32());
+            Assert.True(simulator.GetProperty("vision_noise").GetBoolean());
             Assert.Equal(45, settings.RootElement.GetProperty("half_seconds").GetInt32());
             Assert.Equal(2, settings.RootElement.GetProperty("halftime_seconds").GetInt32());
             Assert.False(settings.RootElement.GetProperty("viewer_auto_placement").GetBoolean());
@@ -358,12 +371,12 @@ public sealed class WindowsMatchMcapArchiveTests
         return topics;
     }
 
-    private static List<(ushort Channel, byte[] Payload)> ReadMessages(byte[] bytes)
+    private static List<(ushort Channel, byte[] Payload, ulong LogTime)> ReadMessages(byte[] bytes)
     {
         using var stream = new MemoryStream(bytes);
         using var reader = new BinaryReader(stream);
         stream.Position = 8;
-        var messages = new List<(ushort Channel, byte[] Payload)>();
+        var messages = new List<(ushort Channel, byte[] Payload, ulong LogTime)>();
         while (stream.Position < bytes.Length - 8)
         {
             var opcode = reader.ReadByte();
@@ -373,9 +386,9 @@ public sealed class WindowsMatchMcapArchiveTests
             {
                 var channel = reader.ReadUInt16();
                 _ = reader.ReadUInt32();
+                var logTime = reader.ReadUInt64();
                 _ = reader.ReadUInt64();
-                _ = reader.ReadUInt64();
-                messages.Add((channel, reader.ReadBytes(checked((int)length - 22))));
+                messages.Add((channel, reader.ReadBytes(checked((int)length - 22)), logTime));
             }
             stream.Position = next;
         }

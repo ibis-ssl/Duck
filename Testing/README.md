@@ -64,6 +64,9 @@ docker info --format '{{.OSType}}'
 
 ## AppHost を直接起動する場合
 
+[起動するサービスと設定の優先順](../Tracker/Design/Testing/aspire-apphost-yaml.md)を確認できます。
+通常は [apphost.yaml](Duck.Testing.AppHost/apphost.yaml) を使います。別の設定で試す場合は同じ場所の `apphost-*.yaml` もまとめてコピーし、環境変数 `AppHostYaml` でコピー先の入口を指定します。
+
 `base` の `visibility_graph` は CM4 simulator を起動します。起動ツールの `--helper-free-compose` と `--persistent` が使う現行 Docker Compose では、CM4 を共有ネットワーク名前空間の起点にする方式を採用済みです。採用していないのは旧 DCP での実現方式であり、CM4 共有名前空間そのものではありません。この現行 Docker Compose は CM4 補助プログラムを必要としません。AppHost 直接起動で `Testing:Compose:StandardBaseEnabled=true` を指定できるのは、`Testing:Mode=base`、`Testing:Crane:Planner=visibility_graph`、`Testing:RuntimeHostOnWindows=false` の構成です。以下の `rvo2` の例は旧 DCP 経路で、CM4 simulator 自体を起動しません。
 
 AppHost は Docker イメージのビルド元に `Tracker.RuntimeHost` の `Release` 構成の発行先を使います。先に RuntimeHost の `dotnet publish` を実行し、その後 AppHost を起動します。
@@ -137,11 +140,11 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 
 `--play-match` では、タッチラインアウト、ゴールラインアウト、攻撃側の二度触りの後に GC と審判 UDP が同じ公式配置を示すと、試行の Simulator でボールだけを一度配置し、GC の再開判定を待ちます。転送処理の結果は AppHost ログの `WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND` で実行 ID と配置エピソードを照合できます。
 
-起動準備後、初回キックオフの準備と `NORMAL_START` の送信は10秒以内です。ローカル送信完了後の5秒で、審判 UDP の `NORMAL_START` を同じ試合の GC API と照合します。どちらの時間切れも `status=kickoff_confirmation_timeout` です。その確認後、`RUNNING` を別の10秒で確認し、時間切れは `status=start_timeout` です。`RUNNING` 確認から試合終了までの上限は5分です。GC API で `RUNNING` を照合した審判 UDP のマイクロ秒時計で減少を確認し、`inPlayProgress` と `termination` の両方が揃えば試合は完走です。ボール配置の送信は AppHost ログ、配置成功とその後の再開の対応は同じ実行 ID の GC イベント履歴で確認します。時計の進行だけで個別の配置成功は判定しません。前後半の長さは既定45秒で、`--play-match --half-seconds 60` のように1から148秒の範囲で指定できます。#231 の `--on-penalty` は #241 では未提供です。`PK` 発生時の停止・続行の切り替えは別工程です。PK戦には対応しません。
+起動準備後、初回キックオフの準備開始から `NORMAL_START` の送信までは15秒以内です。ローカル送信完了後の5秒で、審判 UDP の `NORMAL_START` を同じ試合の GC API と照合します。どちらの時間切れも `status=kickoff_confirmation_timeout` です。その確認後、`RUNNING` を別の10秒で確認し、時間切れは `status=start_timeout` です。`RUNNING` 確認から試合終了までの上限は5分です。GC API で `RUNNING` を照合した審判 UDP のマイクロ秒時計で減少を確認し、`inPlayProgress` と `termination` の両方が揃えば試合は完走です。ボール配置の送信は AppHost ログ、配置成功とその後の再開の対応は同じ実行 ID の GC イベント履歴で確認します。時計の進行だけで個別の配置成功は判定しません。前後半の長さは既定45秒で、`--play-match --half-seconds 60` のように1から148秒の範囲で指定できます。#231 の `--on-penalty` は #241 では未提供です。`PK` 発生時の停止・続行の切り替えは別工程です。PK戦には対応しません。
 
 [#231 の実測](https://github.com/ibis-ssl/Duck/pull/231) はコミット `3c0b8b8019a1f7fffdd814dc82cb1c3c071e4f0b`、実行 ID `local-20261211T094903Z-d687c8e966be4cdd971c3b7d40574128` の試行です。９参照がない状態から取得、構築、通信、回収を確認しました。結果は `start_timeout`、終了値は 1 でした。
 
-初回キックオフは、同じ実行ディレクトリの AppHost ログで `WINDOWS_MATCH_KICKOFF_SUMMARY` を検索すると、`NORMAL_START` の送信、GC 応答、準備中の審判 UDP の観測、時計判定を一行で確認できます。`WINDOWS_MATCH_KICKOFF_SEND` と `WINDOWS_MATCH_KICKOFF_UDP` は実行 ID・試行番号・コマンドカウンターで突合できます。`initial_output_received` は制御 WebSocket の送信前の初期応答です。指令単位の ACK はありません。送信結果は WebSocket の終了処理を待たずに記録します。送信の期限は準備開始から10秒です。送信用 WebSocket は初期 `matchState` で準備状態を再確認します。GC がすでに `NORMAL_START` を発行している場合、Duck は送信を中止します。審判 UDP と GC API の照合期限はローカル送信完了から5秒で、照合が成立した時点で判定します。審判 UDP の `NORMAL_START` 確認後、別の10秒で GC API と照合して `RUNNING` を確認します。試合中は GC API で `RUNNING` を照合し、`udp_clock_us` で時計の減少を判定します。`api_clock_us` は GC API 側の観測値です。`clock_window` は時計を判定した時点が期限内か期限後かを示します。期限後に判明した送信結果は `WINDOWS_MATCH_KICKOFF_LATE_SEND`、タイムアウト後に読み直した GC 状態は `WINDOWS_MATCH_KICKOFF_POST_DEADLINE` に出ます。結果 JSON では `startDiagnostics`、`kickoffSummary`、`lateKickoffActions`、`postDeadlineControllerRead` を参照してください。
+初回キックオフは、同じ実行ディレクトリの AppHost ログで `WINDOWS_MATCH_KICKOFF_SUMMARY` を検索すると、`NORMAL_START` の送信、GC 応答、準備中の審判 UDP の観測、時計判定を一行で確認できます。`WINDOWS_MATCH_KICKOFF_SEND` と `WINDOWS_MATCH_KICKOFF_UDP` は実行 ID・試行番号・コマンドカウンターで突合できます。`initial_output_received` は制御 WebSocket の送信前の初期応答です。指令単位の ACK はありません。送信結果は WebSocket の終了処理を待たずに記録します。送信の期限は準備開始から15秒です。送信用 WebSocket は初期 `matchState` で準備状態を再確認します。GC がすでに `NORMAL_START` を発行している場合、Duck は送信を中止します。審判 UDP と GC API の照合期限はローカル送信完了から5秒で、照合が成立した時点で判定します。審判 UDP の `NORMAL_START` 確認後、別の10秒で GC API と照合して `RUNNING` を確認します。試合中は GC API で `RUNNING` を照合し、`udp_clock_us` で時計の減少を判定します。`api_clock_us` は GC API 側の観測値です。`clock_window` は時計を判定した時点が期限内か期限後かを示します。期限後に判明した送信結果は `WINDOWS_MATCH_KICKOFF_LATE_SEND`、タイムアウト後に読み直した GC 状態は `WINDOWS_MATCH_KICKOFF_POST_DEADLINE` に出ます。結果 JSON では `startDiagnostics`、`kickoffSummary`、`lateKickoffActions`、`postDeadlineControllerRead` を参照してください。
 
 審判 UDP の `match_consistent_packet_observed` は、送信後に取得した配信が対象 GC API の青黄両チーム名・得点・指令・ステージと一致し、送信前の UDP と同じ送信元 ID でカウンターが一つ進んだことを示します。指令発行時刻とパケット時刻は GC 内の順序確認にのみ使います。Windows の送信時刻との比較は行いません。`unverified_packet_observed` は、UDP は取得したものの対象試合との照合が成立しなかった場合です。どちらもこの試行の指令による反映は `effect=unconfirmed` として記録します。
 
@@ -214,7 +217,9 @@ AppHost が異常終了したときは、端末に表示された起動ツール
 
 ### 現行経路と過去の証跡
 
-Windows の `base` では RuntimeHost へのビジョン再送にマルチキャストを使い、`--play-match` では `127.0.0.1:39113/UDP` へのユニキャストを使います。どちらも Windows と Docker の境界は開発用 UDP 転送で接続します。転送を使わなかった旧試験の画像通知0件や旧ポート切替の記録は、現在の経路の検証結果ではありません。Windows と Docker 間の実通信、CM4 再作成後の試合管理機能による再受信は未確認です。
+Windows の `base` では RuntimeHost へのビジョン再送にマルチキャストを使い、`--play-match` では `127.0.0.1:39113/UDP` へのユニキャストを使います。どちらも Windows と Docker の境界は開発用 UDP 転送で接続します。転送を使わなかった旧試験の画像通知0件や旧ポート切替の記録は、現在の経路の検証結果ではありません。この記録では、引数なしの `base` の実通信、CM4 再作成後の再受信、現行版の対象イメージ不在からの受入は確認していません。
+
+FA780 のキャッシュ使用試行では、実装版 `2de1b5b6fc623aff4e96eeccfecf77bb4caec1ce` の標準 `--play-match` で、Simulator の Vision を Windows の RuntimeHost が受信し、ibis Tracker を出力しました。同じ試行で Docker 内の Crane が Tracker を受信・解析し（`tracker_udp_received`、`tracker_parsed`）、世界モデルに Vision と黄の自陣（`on_positive_half:false`）が記録されました。Game Controller の審判 UDP、時計進行、`POST_GAME` も確認しました。この試行では、引数なしの `base` の実通信、CM4 再作成後の再受信、現行版の対象イメージ不在からの受入は確認していません。[FA780 の検証記録](https://github.com/ibis-ssl/Duck/pull/241#issuecomment-7646269417)。
 
 PR #135 で検討した旧 DCP での実現方式は採用していません。現行の Docker Compose では、CM4 を共有ネットワーク名前空間の起点とする方式を採用しています。失敗の実測記録と Docker 構成に関する仮説は分けて保持し、Docker 資源作成失敗の実測はありません。レビュー時に案として挙がった模擬器の応答先 `127.0.0.1`、機体制御側の指令 `12345/UDP`・設定 `12350/UDP`・応答用一斉送信、DCP 成立条件の再評価、I81-07H 重複見出しの整理は当時の記録であり、現在の構成や新しい実測の根拠にはしません（[PR #135 通常レビューの4件](https://github.com/ibis-ssl/Duck/pull/135#issuecomment-6997075946)）。
 
@@ -268,6 +273,17 @@ bash scripts/prepare-cm4-transport.sh Testing/Duck.Testing.AppHost/obj/Debug/net
 
 ## Windows 開発用試合の自動録画
 
+### Windows 標準試合のキックオフとカメラ
+
+`--play-match` は 6 × 9 m のフィールドを保ち、左右のカメラ2台と、シミュレーター付属の Realistic を既定で使います。各ハーフの開始準備ではボールだけを中央に置きます。ロボットの位置や速度は書き換えず、各チームに任せます。座標や向きの揺れに加え、検出抜け、カメラ位置誤差、通信ロスも模擬します。
+
+- `--camera-count 1|2`：既定は2台。
+- `--vision-noise on|coordinates|off`：`on` は Realistic（既定）、`coordinates` は従来の座標・向き等のノイズのみ、`off` は検出ノイズなしの None です。None でも従来のボール遮蔽は有効です。
+- 比較例：`dotnet run --file scripts/start-duck-simulation.cs -- --play-match --camera-count 1 --vision-noise off`
+- 採用値とプロファイル名は試走フォルダーと MCAP の `match-settings.json` に記録します。診断モードと Docker 標準試合の既定は変更しません。
+
 標準の `--play-match` は追加設定なしで録画を開始し、Visionの生パケット（複数カメラを含む）、Duck・TIGERs・ER-Forceの各Tracker出力、審判指令を、試走の `recording/match-capture.jsonl` に同じUTC時刻で記録します。フィルターは録画に影響しません。
 
-録画ディレクトリの準備、Composeマウント、受信、書き込み、確定のどこかに失敗した場合、標準試走を録画なしで続行しません。保存できた受信データは `match-capture.jsonl.partial` と明示的不完全な `match-capture.incomplete.mcap` に残し、録画の一次エラーは転送サービスログ、試走の失敗段階は `windows-match-result.json` で確認できます。欠けた入力を受信済みとして補いません。不完全な記録は完成MCAPとして扱わず、取得済みの時系列・試合設定・終了結果と区別して確認できます。Windows開発用試合の検証ログであり、RuntimeHostの既存MCAP設定は変更しません。
+録画ディレクトリの準備、Composeマウント、受信、書き込み、確定のどこかに失敗した場合、標準試走を録画なしで続行しません。録画結果は試走フォルダーの `artifacts/duck-simulation/<stack-id>/windows-match-recording-result.json` で確認します。`status` は、録画が確定した場合は `complete`、一部を確定できたものの試走全体の録画が不完全な場合は `incomplete`、元のJSONLがない場合は `missing`、元のJSONLはあるもののMCAPを一つも確定できなかった場合は `finalization_failed` です。`archives` に列挙された試走フォルダーからの相対パスを開き、実際に残っているMCAPを確認してください。
+
+MCAPが残らない場合もあります。録画結果のJSON自体がない場合も含め、`recording/` 以下に残っているJSONL、途中の `.partial`、MCAPの有無を確認し、録画のエラーはAppHostの出力や転送サービスログを確認してください。試合の成否や失敗段階は、同じ試走フォルダーの `windows-match-result.json` で録画とは別に確認します。欠けた入力を受信済みとして補いません。不完全な記録は完成MCAPとして扱わず、取得済みの時系列・試合設定・終了結果と区別して確認できます。Windows開発用試合の検証ログであり、RuntimeHostの既存MCAP設定は変更しません。

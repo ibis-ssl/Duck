@@ -27,6 +27,9 @@ internal sealed class ReplaySettingsFile
     /// </summary>
     public TrackerRuntimeOverrides? RuntimeOverrides { get; set; }
 
+    /// <summary>設定ファイルのロボット追跡方式。省略時は現行の ErForce を使う。</summary>
+    public RobotTrackingMode? RobotTrackingMode { get; set; }
+
     /// <summary>
     /// profile 名から profile 設定への対応を表す。
     /// </summary>
@@ -41,7 +44,7 @@ internal sealed class ReplayResolvedOptions
     /// <summary>
     /// replay にそのまま使う engine settings。
     /// </summary>
-    public TrackerEngineSettings? EngineSettings { get; set; }
+    public System.Text.Json.JsonElement? EngineSettings { get; set; }
 }
 
 /// <summary>
