@@ -10,7 +10,7 @@ public sealed class RuntimeVisionPacketBuffer
     private RuntimeVisionPacket? latestNonDetectionPacket;
 
     /// <summary>
-    /// latest SSL-Vision packet と受信時刻を保存する。
+    /// 同一周期・同一カメラでは新しい撮影を保存する。時刻が不明・同値、または後着側に固有の形状がある場合は後着を優先する。
     /// </summary>
     public void StorePacket(SSL_WrapperPacket packet, DateTimeOffset receivedAt)
     {
@@ -31,6 +31,12 @@ public sealed class RuntimeVisionPacketBuffer
             if (packet.Detection is not null)
             {
                 latestDetectionPacketsByCamera.TryGetValue(packet.Detection.CameraId, out replacedPacket);
+                // 戻り値は録画に非採用として残すパケット。先着を維持するときは今回届いた側を返す。
+                if (replacedPacket is not null && ShouldKeepBuffered(replacedPacket.Packet, packet))
+                {
+                    return runtimePacket;
+                }
+
                 latestDetectionPacketsByCamera[packet.Detection.CameraId] = runtimePacket;
             }
             else
@@ -41,6 +47,17 @@ public sealed class RuntimeVisionPacketBuffer
 
             return replacedPacket;
         }
+    }
+
+    private static bool ShouldKeepBuffered(SSL_WrapperPacket buffered, SSL_WrapperPacket incoming)
+    {
+        var current = buffered.Detection.TCapture;
+        var candidate = incoming.Detection.TCapture;
+        // 後着側に固有の形状がある場合は、形状更新を失わないよう従来の後着優先を維持する。
+        return double.IsFinite(current) && current > 0 &&
+            double.IsFinite(candidate) && candidate > 0 &&
+            candidate < current &&
+            (incoming.Geometry is null || incoming.Geometry.Equals(buffered.Geometry));
     }
 
     /// <summary>

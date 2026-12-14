@@ -505,8 +505,58 @@ public sealed class RuntimeMatchRecordingTests
         Assert.Empty(Directory.GetFiles(directory.Path));
     }
 
-    [Fact]
-    public async Task SameCameraPackets_RecordBothButOnlyLatestIsTracked_AndMoveAsOneMcap()
+    /// <summary>撮影時刻の同値・不明時は後着優先とし、番号が巻き戻っても撮影時刻を優先する。</summary>
+    [Theory]
+    [InlineData(2, 2)]
+    [InlineData(2, 0)]
+    [InlineData(2, -1)]
+    [InlineData(2, double.NaN)]
+    [InlineData(double.PositiveInfinity, 1)]
+    [InlineData(1, 2)]
+    public void SameCamera_KeepsLaterArrivalUnlessCaptureIsKnownOlder(double firstTime, double secondTime)
+    {
+        var buffer = new RuntimeVisionPacketBuffer();
+        var first = TrackerContractTestData.CreateDetectionPacket(uint.MaxValue, captureTimeSeconds: firstTime);
+        var second = TrackerContractTestData.CreateDetectionPacket(0, captureTimeSeconds: secondTime);
+        buffer.StorePacket(first, DateTimeOffset.UnixEpoch);
+        buffer.StorePacket(second, DateTimeOffset.UnixEpoch.AddMilliseconds(1));
+
+        Assert.True(buffer.TryTakeLatestBatch(out var batch));
+        Assert.Equal(second, Assert.Single(batch).Packet);
+    }
+
+    /// <summary>古い撮影にだけ含まれる形状を失う場合は従来通り後着を丸ごと採用する。</summary>
+    [Theory]
+    [InlineData(12000, null, false)]
+    [InlineData(12000, 12000, false)]
+    [InlineData(null, 12000, true)]
+    [InlineData(12000, 15000, true)]
+    public void SameCamera_PreservesDistinctLateGeometry(int? firstLength, int? lateLength, bool keepLate)
+    {
+        var buffer = new RuntimeVisionPacketBuffer();
+        var first = TrackerContractTestData.CreateDetectionPacket(0, captureTimeSeconds: 2);
+        var late = TrackerContractTestData.CreateDetectionPacket(uint.MaxValue, captureTimeSeconds: 1);
+        if (firstLength is int length)
+        {
+            first.Geometry = TrackerContractTestData.CreateGeometryPacket(length).Geometry;
+        }
+        if (lateLength is int otherLength)
+        {
+            late.Geometry = TrackerContractTestData.CreateGeometryPacket(otherLength).Geometry;
+        }
+
+        buffer.StorePacket(first, DateTimeOffset.UnixEpoch);
+        buffer.StorePacket(late, DateTimeOffset.UnixEpoch.AddMilliseconds(1));
+
+        Assert.True(buffer.TryTakeLatestBatch(out var batch));
+        Assert.Equal(keepLate ? late : first, Assert.Single(batch).Packet);
+    }
+
+    /// <summary>順着・逆着の両方で生記録を到着順に保ち、新しい撮影だけを追跡・再生する。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SameCameraPackets_RecordBothButOnlyLatestIsTracked_AndMoveAsOneMcap(bool reversed)
     {
         using var directory = new TemporaryDirectory();
         var captureDirectory = Directory.CreateDirectory(Path.Combine(directory.Path, "recording")).FullName;
@@ -544,13 +594,14 @@ public sealed class RuntimeMatchRecordingTests
             NullLogger<RuntimeMatchRecordingHostedService>.Instance);
         await recordingHost.StartAsync(CancellationToken.None);
         var diagnostics = new RuntimeVisionReceiverDiagnostics(new ServiceReceiveDiagnostics());
-        var first = TrackerContractTestData.CreateDetectionPacket(frameNumber: 10, cameraId: 2);
-        var latest = TrackerContractTestData.CreateDetectionPacket(frameNumber: 11, cameraId: 2);
+        var older = TrackerContractTestData.CreateDetectionPacket(10, 2, captureTimeSeconds: 0.99);
+        var latest = TrackerContractTestData.CreateDetectionPacket(11, 2, captureTimeSeconds: 1);
+        var (first, second) = reversed ? (latest, older) : (older, latest);
         var firstAt = startedAt.AddMilliseconds(1);
-        var latestAt = startedAt.AddMilliseconds(2);
+        var secondAt = startedAt.AddMilliseconds(2);
 
         Assert.True(Receive(first, firstAt, packetBuffer, diagnostics, recording));
-        Assert.True(Receive(latest, latestAt, packetBuffer, diagnostics, recording));
+        Assert.True(Receive(second, secondAt, packetBuffer, diagnostics, recording));
         Assert.True(operationLoop.ProcessLatestPacket());
         timeProvider.SetUtcNow(startedAt.AddSeconds(1));
         await recordingHost.StopAsync(CancellationToken.None);
@@ -564,13 +615,20 @@ public sealed class RuntimeMatchRecordingTests
 
         var recordingSnapshot = RecordingMcapReader.Read(movedPath);
         Assert.Equal([0UL, 1UL], recordingSnapshot.RawPackets.Select(packet => packet.Sequence));
-        Assert.Equal([10u, 11u], recordingSnapshot.RawPackets
-            .Select(packet => SSL_WrapperPacket.Parser.ParseFrom(packet.Payload).Detection.FrameNumber));
-        Assert.Equal([false, true], recordingSnapshot.PacketContexts
-            .OrderBy(context => context.PacketSequence)
-            .Select(context => context.TrackingEnabled));
-        Assert.Equal("superseded-before-operation-loop", recordingSnapshot.PacketContexts[0].Reason);
-        Assert.Equal([11u], engine.Packets.Select(packet => packet.Detection.FrameNumber));
+        Assert.Equal(first.ToByteArray(), recordingSnapshot.RawPackets[0].Payload);
+        Assert.Equal(second.ToByteArray(), recordingSnapshot.RawPackets[1].Payload);
+        var contexts = recordingSnapshot.PacketContexts.ToDictionary(context => context.PacketSequence);
+        var skipped = contexts[reversed ? 1UL : 0UL];
+        Assert.False(skipped.TrackingEnabled);
+        Assert.Equal("superseded-before-operation-loop", skipped.Reason);
+        Assert.True(contexts[reversed ? 0UL : 1UL].TrackingEnabled);
+        Assert.Equal(latest.ToByteArray(), Assert.Single(engine.Packets).ToByteArray());
+        RecordingMcapReplayContractValidator.Validate(recordingSnapshot);
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        Assert.Equal(0, CaptureReplayCommand.Run(
+            ["--capture", movedPath, "--recalculate", "--expect", "packets==1"], stdout, stderr));
+        Assert.Empty(stderr.ToString());
 
         var effectiveConfiguration = Assert.Single(recordingSnapshot.EffectiveConfigurations).Configuration;
         Assert.False(effectiveConfiguration.TryGetProperty("ObservationRegion", out _));
