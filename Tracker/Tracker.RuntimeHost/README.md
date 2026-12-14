@@ -49,8 +49,8 @@ Duck 本体は MIT です。再配布時は各部品の条件を確認してく�
 初回の[公開処理](https://github.com/ibis-ssl/Duck/actions/runs/49161407165)は完了しています。
 [初回版 `c0cc15dd`](https://github.com/ibis-ssl/Duck/commit/c0cc15dd6070a7b4a67e3c3d9c255472da9a7bc7) では匿名取得と同梱ソースの一致を確認しました。実機での動作確認はしていません。
 
-[自動更新](../../.github/workflows/dotnet-test.yml)はまだ無効です。
-この変更を `main` に入れるだけでは公開しません。自動更新を始める場合は、別の PR で公開ジョブの既定オフ (`false`) を解除し、リポジトリの Actions 変数 `DUCK_TRACKER_GHCR_ENABLED` を `true` に設定します。変数の設定だけでは公開されません。
+[自動更新](../../.github/workflows/dotnet-test.yml)を有効にするには、`ibis-ssl/Duck` の Actions 変数 `DUCK_TRACKER_GHCR_ENABLED` を `true` に設定します。
+停止するには、変数を `false` に変更するか削除します。変数の変更だけでは公開処理は始まりません。
 
 有効化後は `main` への push でテストと配布物の検査に合格した版だけを公開します。
 コミット別のタグは上書きしません。`:main` は更新直前に Git の `main` と一致した場合だけ更新します。
