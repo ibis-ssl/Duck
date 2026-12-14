@@ -1966,7 +1966,9 @@ jobs:
   publish-tracker:
     name: Publish Duck tracker to GHCR
     needs: test
+    # Keep this gate closed until automatic GHCR publication is approved in a separate PR.
     if: >-
+      false &&
       github.repository == 'ibis-ssl/Duck' &&
       github.event_name == 'push' &&
       github.ref == 'refs/heads/main' &&
