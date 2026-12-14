@@ -13,9 +13,10 @@ internal sealed class ErForceCandidate(int id, int camera, long timeNs, MotionEs
     private readonly List<Correction> pending = [];
     private Corrected current = new(id, camera, timeNs, estimate, 0, 0);
     private Kinematics associationPoint = estimate.Read();
-    internal int Id => id;
+    internal int Id { get; } = id;
+    internal int AssociationOriginId { get; private init; } = id;
     internal int Camera { get; private set; } = camera;
-    internal CandidateView View => new(id, Camera, LastPrimaryNs, waiting.Count > 0, associationPoint);
+    internal CandidateView View => new(Id, Camera, LastPrimaryNs, waiting.Count > 0, associationPoint);
     internal long LastNs { get; private set; } = timeNs;
     internal long LastPrimaryNs { get; private set; }
     internal int Count { get; private set; }
@@ -31,6 +32,7 @@ internal sealed class ErForceCandidate(int id, int camera, long timeNs, MotionEs
         var child = new ErForceCandidate(newId, Camera, LastNs, current.Estimate, blocks, trace, tape, keepHistory,
             rememberPublishedPositions)
         {
+            AssociationOriginId = AssociationOriginId,
             Count = Count,
             LastPrimaryNs = LastPrimaryNs,
             associationPoint = associationPoint,
@@ -83,7 +85,7 @@ internal sealed class ErForceCandidate(int id, int camera, long timeNs, MotionEs
             LastPrimaryNs = sample.SourceNs;
         }
 
-        var input = new PredictionInput(id, Camera, LastNs, switched, current.Estimate, sample);
+        var input = new PredictionInput(Id, Camera, LastNs, switched, current.Estimate, sample);
         var prediction = blocks.Prediction.Run(input);
         tape?.Write("prediction", input, prediction);
         current = blocks.Correction.Run(prediction);
@@ -112,8 +114,11 @@ internal sealed class ErForceCandidate(int id, int camera, long timeNs, MotionEs
             }
         }
         pending.Add(correction);
-        trace?.Invoke(new FilterTrace(id, Camera, switched, current.Variance, prediction.Noise, correction));
+        trace?.Invoke(new FilterTrace(Id, Camera, switched, current.Variance, prediction.Noise, correction));
     }
+
+    // 確定済みの状態から照会時刻の出力を読む。保留中の観測や履歴を消費しない。
+    internal Kinematics Peek(long nowNs) => blocks.Output.Run(new OutputInput(nowNs, current, []))!.Value;
 
     internal (Kinematics, IReadOnlyList<Correction>) Drain(long nowNs)
     {
