@@ -100,9 +100,9 @@ public sealed class YamlConfigurationComposerTests
               network: {mapping}
         """;
 
-    /// <summary>正しい取り込みの後でも、引用符で囲んだ <c>when: 'true'</c> は未対応として構成を返さないことを確認します。</summary>
+    /// <summary>正しい取り込みの後でも、真の条件で存在しない子を開いたら部分構成を返さないことを確認します。</summary>
     [Fact]
-    public async Task Rejects_a_quoted_true_condition_even_after_a_valid_include()
+    public async Task Opens_a_missing_child_only_if_the_condition_is_true()
     {
         using var files = new TemporaryConfigurationFiles();
         files.Write("entry.yaml", """
@@ -115,7 +115,7 @@ public sealed class YamlConfigurationComposerTests
         files.Write("child.yaml", "version: 1\n");
         var result = await Compose(files, "entry.yaml");
         Assert.Null(result.Configuration);
-        Assert.Equal(CompositionErrorCode.UnsupportedCondition, Assert.Single(result.Diagnostics).Code);
+        Assert.Equal(CompositionErrorCode.FileNotFound, Assert.Single(result.Diagnostics).Code);
     }
 
     /// <summary>文書内の入れ子が深さの上限を超えると、構成を返さず上限超過を通知することを確認します。</summary>
@@ -250,17 +250,21 @@ public sealed class YamlConfigurationComposerTests
         Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == CompositionErrorCode.TypeMismatch);
     }
 
-    /// <summary><c>when: false</c> が付いた取り込みでは、子が存在しなくてもファイル未検出ではなく条件未対応を返すことを確認します。</summary>
+    /// <summary><c>when: false</c> が付いた取り込みでは、子を開かず、除外の記録だけを返すことを確認します。</summary>
     [Fact]
-    public async Task Rejects_unsupported_when_without_opening_the_child()
+    public async Task Skips_missing_child_for_false_condition()
     {
         using var files = new TemporaryConfigurationFiles();
         files.Write("entry.yaml", "version: 1\nincludes:\n  - file: missing.yaml\n    when: false\n");
 
         var result = await Compose(files, "entry.yaml");
 
-        Assert.Null(result.Configuration);
-        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == CompositionErrorCode.UnsupportedCondition);
+        var config = Assert.IsType<ResolvedConfiguration>(result.Configuration);
+        Assert.Single(config.Sources);
+        var decision = Assert.Single(config.Includes);
+        Assert.False(decision.ConditionResult);
+        Assert.Empty(decision.IncludedFile);
+        Assert.Equal(3, decision.Line);
     }
 
     /// <summary>子が入口を再び取り込む場合、循環を検出して構成を返さないことを確認します。</summary>
@@ -389,6 +393,195 @@ public sealed class YamlConfigurationComposerTests
 
         Assert.Null(result.Configuration);
         Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == CompositionErrorCode.TypeMismatch);
+    }
+
+    /// <summary>実 YAML で親の引数の上書き、スカラー比較、算術および論理演算を評価して子を取り込みます。</summary>
+    [Theory]
+    [InlineData("enabled && port >= 8000")]
+    [InlineData("port + 1 == 8002 && -port < 0")]
+    [InlineData("port % 2 == 1 && port / 2 == 4000 && 2 * (port - 8000) == 2")]
+    [InlineData("0.5 + gain == 2.0 && gain / 2.0 == 0.75")]
+    [InlineData("name == \"日本語\" && !false")]
+    [InlineData("true || 1 / 0 > 0")]
+    [InlineData("1 / 0 > 0 || true")]
+    public async Task Selects_child_using_resolved_arguments(string expression)
+    {
+        using var files = new TemporaryConfigurationFiles();
+        files.Write("entry.yaml", $$"""
+            version: 1
+            parameters:
+              enabled: { type: bool, default: true }
+              port: { type: int, default: 1 }
+              gain: { type: double, default: 1.5 }
+              name: { type: string, default: "日本語" }
+            includes:
+              - file: child.yaml
+                when: '{{expression}}'
+            """);
+        files.Write("child.yaml", NetworkSettings("{}"));
+        var request = Request(files, "entry.yaml", new CompositionLimits(),
+            new Dictionary<string, ScalarValue> { ["port"] = ScalarValue.FromInteger(8001) });
+        var result = await new YamlConfigurationComposer().ComposeAsync(request, CancellationToken.None);
+        Assert.True(result.IsSuccess, result.Diagnostics.FirstOrDefault()?.ToString());
+        var configuration = result.Configuration!;
+        Assert.True(Assert.Single(configuration.Includes).ConditionResult);
+        Assert.Equal(2, configuration.Sources.Count);
+        Assert.Contains("worker", configuration.Instances.Keys);
+    }
+
+    /// <summary>構文・型・実行エラーと未許可の式は既に読み込んだ値や機密を含む診断を返しません。</summary>
+    [Theory]
+    [InlineData("secretKey")]
+    [InlineData("false && secretKey")]
+    [InlineData("true || 1 == \"secretKey\"")]
+    [InlineData("1 == ")]
+    [InlineData("1")]
+    [InlineData("1 / 0 > 0")]
+    [InlineData("9223372036854775807 + 1 < 0")]
+    [InlineData("1.0 / 0.0 > 0.0")]
+    [InlineData("1e308 * 1e308 > 0.0")]
+    [InlineData("1 == 1.0")]
+    [InlineData("size(\"secretKey\") > 0")]
+    [InlineData("\"secretKey\" + \"!\" == \"x\"")]
+    [InlineData("[1].exists(x, x == 1)")]
+    public async Task Invalid_condition_returns_only_a_safe_diagnostic(string expression)
+    {
+        using var files = new TemporaryConfigurationFiles();
+        files.Write("secretKey.yaml", $"version: 1\nincludes:\n  - file: first.yaml\n  - file: missing.yaml\n    when: '{expression}'\n");
+        files.Write("first.yaml", NetworkSettings("{}"));
+        var result = await Compose(files, "secretKey.yaml");
+        Assert.Null(result.Configuration);
+        var diagnostic = Assert.Single(result.Diagnostics);
+        Assert.True(diagnostic.Code is CompositionErrorCode.InvalidCondition or CompositionErrorCode.UnsupportedCondition);
+        Assert.Equal(5, diagnostic.Line);
+        Assert.DoesNotContain("secretKey", diagnostic.ToString());
+    }
+
+    /// <summary>親と子の予算は独立させず、偽の場合や短絡する枝でも上限超過を隠しません。</summary>
+    [Fact]
+    public async Task Nested_conditions_share_the_request_budget()
+    {
+        using var files = new TemporaryConfigurationFiles();
+        files.Write("entry.yaml", "version: 1\nincludes:\n  - file: child.yaml\n    when: '1 == 1'\n");
+        files.Write("child.yaml", "version: 1\nincludes:\n  - file: missing.yaml\n    when: 'false && true'\n");
+        var limited = await Compose(files, "entry.yaml", new CompositionLimits { MaximumConditionCost = 5 });
+        Assert.Null(limited.Configuration);
+        Assert.Equal(CompositionErrorCode.ConditionLimitExceeded, Assert.Single(limited.Diagnostics).Code);
+        var exact = await Compose(files, "entry.yaml", new CompositionLimits { MaximumConditionCost = 6 });
+        Assert.Equal(new bool?[] { false, true }, exact.Configuration!.Includes.Select(x => x.ConditionResult));
+    }
+
+    /// <summary>条件が偽でも親に記述した取り込み先の形式は検証します。</summary>
+    [Fact]
+    public async Task False_still_requires_a_relative_file_name()
+    {
+        using var files = new TemporaryConfigurationFiles();
+        files.Write("entry.yaml", "version: 1\nincludes:\n  - file: /missing.yaml\n    when: false\n");
+        var result = await Compose(files, "entry.yaml");
+        Assert.Null(result.Configuration);
+        Assert.Equal(CompositionErrorCode.InvalidStructure, Assert.Single(result.Diagnostics).Code);
+    }
+
+    /// <summary>台数と用途を組み合わせ、取り込みの選択と除外の境界を確認します。</summary>
+    [Theory]
+    [InlineData(3, "comparison", false)]
+    [InlineData(4, "comparison", true)]
+    [InlineData(3, "normal", false)]
+    [InlineData(4, "normal", false)]
+    public async Task Camera_mode_selects_only_the_comparison_input(int cameras, string mode, bool selected)
+    {
+        using var files = new TemporaryConfigurationFiles();
+        files.Write("entry.yaml", """
+            version: 1
+            parameters:
+              cameraCount: { type: int }
+              mode: { type: string }
+            includes:
+              - file: comparison.yaml
+                when: 'cameraCount >= 4 && mode == "comparison"'
+            """);
+        files.Write("comparison.yaml", NetworkSettings("{}"));
+        var request = Request(files, "entry.yaml", new CompositionLimits(),
+            new Dictionary<string, ScalarValue>
+            {
+                ["cameraCount"] = ScalarValue.FromInteger(cameras),
+                ["mode"] = ScalarValue.FromString(mode)
+            });
+        var result = await new YamlConfigurationComposer().ComposeAsync(request, CancellationToken.None);
+        var config = Assert.IsType<ResolvedConfiguration>(result.Configuration);
+        Assert.Equal(selected, Assert.Single(config.Includes).ConditionResult);
+        Assert.Equal(selected, config.Instances.ContainsKey("worker"));
+    }
+
+    /// <summary>単一式の長さ、文字列バイト数、節点数、深さを短絡する枝でも制限します。</summary>
+    [Fact]
+    public async Task Rejects_excessive_expression_shapes()
+    {
+        using var files = new TemporaryConfigurationFiles();
+        foreach (var expression in new[]
+        {
+            "false" + new string(' ', 4092),
+            "false && \"" + new string('あ', 86) + "\" == \"\"",
+            string.Join(" && ", Enumerable.Repeat("true", 34)),
+            string.Concat(Enumerable.Repeat("!(", 17)) + "true" + new string(')', 17)
+        })
+        {
+            files.Write("entry.yaml", $"version: 1\nincludes:\n  - file: missing.yaml\n    when: '{expression}'\n");
+            var result = await Compose(files, "entry.yaml");
+            Assert.Null(result.Configuration);
+            Assert.Equal(CompositionErrorCode.ConditionLimitExceeded, Assert.Single(result.Diagnostics).Code);
+        }
+    }
+
+    /// <summary>短絡する条件でも取消済みの要求からは設定を得られません。</summary>
+    [Fact]
+    public async Task Cancellation_is_not_a_false_decision()
+    {
+        using var files = new TemporaryConfigurationFiles();
+        files.Write("entry.yaml", "version: 1\nincludes:\n  - file: missing.yaml\n    when: 'false && true'\n");
+        var result = await new YamlConfigurationComposer().ComposeAsync(Request(files, "entry.yaml", new CompositionLimits()),
+            new CancellationToken(canceled: true));
+        Assert.Null(result.Configuration);
+        Assert.Equal(CompositionErrorCode.Cancelled, Assert.Single(result.Diagnostics).Code);
+    }
+
+    /// <summary>同じ合成器を再利用しても要求間で予算を共有せず、UTF-8 で文字列の大きさを数えます。</summary>
+    [Fact]
+    public async Task String_cost_is_per_reference_and_resets_for_each_request()
+    {
+        using var files = new TemporaryConfigurationFiles();
+        files.Write("entry.yaml", """
+            version: 1
+            parameters:
+              key: { type: string, default: "例" }
+            includes:
+              - file: missing.yaml
+                when: 'key != "例"'
+            """);
+        var composer = new YamlConfigurationComposer();
+        foreach (int limit in new[] { 9, 8, 9 })
+        {
+            var request = Request(files, "entry.yaml", new CompositionLimits { MaximumConditionCost = limit });
+            var result = await composer.ComposeAsync(request, CancellationToken.None);
+            if (limit == 9)
+                Assert.False(Assert.Single(result.Configuration!.Includes).ConditionResult);
+            else
+            {
+                Assert.Null(result.Configuration);
+                Assert.Equal(CompositionErrorCode.ConditionLimitExceeded, Assert.Single(result.Diagnostics).Code);
+            }
+        }
+    }
+
+    /// <summary>条件がない既存文書は条件用の予算がゼロでも取り込み、判定は未指定とします。</summary>
+    [Fact]
+    public async Task Unconditional_include_needs_no_condition_budget()
+    {
+        using var files = new TemporaryConfigurationFiles();
+        files.Write("entry.yaml", "version: 1\nincludes: [{ file: first.yaml }]\n");
+        files.Write("first.yaml", NetworkSettings("{}"));
+        var result = await Compose(files, "entry.yaml", new CompositionLimits { MaximumConditionCost = 0 });
+        Assert.Null(Assert.Single(result.Configuration!.Includes).ConditionResult);
     }
 
     private static Task<CompositionResult> Compose(TemporaryConfigurationFiles files, string entry, CompositionLimits? limits = null) =>
