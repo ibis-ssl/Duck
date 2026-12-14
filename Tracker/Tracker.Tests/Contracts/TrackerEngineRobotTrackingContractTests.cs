@@ -683,4 +683,84 @@ public class TrackerEngineRobotTrackingContractTests : TrackerEngineContractTest
         Assert.Equal(230, trackedRobot.YMm, precision: 3);
         Assert.Equal(0.3, trackedRobot.OrientationRad, precision: 3);
     }
+
+    /// <summary>
+    /// カメラが切り替わった直後に見失っても、古い視点の予測を合成に戻さない。
+    /// </summary>
+    [Fact]
+    public void Update_KeepsLastObservedCameraDuringRobotDropout()
+    {
+        var engine = Fixture.CreateEngine();
+        var settings = Fixture.CreateSettings(reorderWindowNs: 0, mergeWindowNs: 0);
+
+        _ = engine.Update(TrackerContractTestData.CreateDetectionPacket(
+            cameraId: 0, captureTimeSeconds: 1.000,
+            robotsYellow: [TrackerContractTestData.CreateRobot(robotId: 5, x: 0)]), settings);
+        var switched = engine.Update(TrackerContractTestData.CreateDetectionPacket(
+            cameraId: 1, captureTimeSeconds: 2.000,
+            robotsYellow: [TrackerContractTestData.CreateRobot(robotId: 5, x: 2000)]), settings);
+        var missing = engine.Update(TrackerContractTestData.CreateDetectionPacket(
+            cameraId: 0, captureTimeSeconds: 2.016,
+            balls: [TrackerContractTestData.CreateBall(x: 2000)]), settings);
+
+        var lastSeen = Assert.Single(Assert.Single(switched.CommittedFrames).Robots);
+        var predicted = Assert.Single(Assert.Single(missing.CommittedFrames).Robots);
+        Assert.Equal(2000, lastSeen.XMm, precision: 3);
+        Assert.Equal(lastSeen.XMm, predicted.XMm, precision: 3);
+        Assert.True(predicted.Visibility < lastSeen.Visibility);
+        Assert.False(predicted.HasBallContact);
+    }
+
+    /// <summary>
+    /// 同じ組の採用観測をすべて維持し、次の組で外れ値として除いたカメラは欠測でも使わない。
+    /// </summary>
+    [Fact]
+    public void Update_PredictsFromAllAndOnlyAcceptedCamerasOfLastObservedGroup()
+    {
+        var engine = Fixture.CreateEngine();
+        var settings = Fixture.CreateSettings(reorderWindowNs: 0, mergeWindowNs: 20_000_000);
+
+        TrackerUpdateResult Send(uint camera, double time, float? x = null) =>
+            engine.Update(TrackerContractTestData.CreateDetectionPacket(
+                cameraId: camera, captureTimeSeconds: time,
+                robotsYellow: x is null ? [] : [TrackerContractTestData.CreateRobot(robotId: 5, x: x.Value)]), settings);
+
+        // 10 ms ずれていても同じ組。欠測時も両方の予測を使う。
+        _ = Send(0, 1.000, 100);
+        _ = Send(1, 1.010, 140);
+        var observed = Send(0, 1.030);
+        var missing = Send(0, 1.060, 100);
+        Assert.Equal(120, Assert.Single(Assert.Single(observed.CommittedFrames).Robots).XMm, precision: 3);
+        Assert.InRange(Assert.Single(Assert.Single(missing.CommittedFrames).Robots).XMm, 101, 139);
+
+        // 1.060 s の組ではカメラ 1 の遠方候補が除外される。
+        _ = Send(1, 1.070, 2000);
+        var filtered = Send(0, 1.090);
+        var after = Send(0, 1.120);
+        Assert.Equal(100, Assert.Single(Assert.Single(filtered.CommittedFrames).Robots).XMm, precision: 3);
+        Assert.Equal(100, Assert.Single(Assert.Single(after.CommittedFrames).Robots).XMm, precision: 3);
+    }
+
+    /// <summary>
+    /// 直近の視点が先に出力対象外になり消滅しても、古い視点は再観測まで復活しない。
+    /// </summary>
+    [Fact]
+    public void Update_RequiresNewObservationAfterLastContributorExpires()
+    {
+        var engine = Fixture.CreateEngine();
+        var settings = Fixture.CreateSettings(reorderWindowNs: 0, mergeWindowNs: 0,
+            robotTracker: new TrackerRobotTrackerOverrides { VisibilityHalfLifeSeconds = 1, OutputVisibilityThreshold = 0.05 });
+
+        TrackerFrame Send(uint camera, double time, params SSL_DetectionRobot[] robots) =>
+            Assert.Single(engine.Update(TrackerContractTestData.CreateDetectionPacket(
+                cameraId: camera, captureTimeSeconds: time, robotsYellow: robots), settings).CommittedFrames);
+
+        _ = Send(0, 1.000, TrackerContractTestData.CreateRobot(robotId: 5, x: 0));
+        var switched = Send(1, 1.100, TrackerContractTestData.CreateRobot(robotId: 5, x: 2000, confidence: 0.1f));
+        Assert.Equal(2000, Assert.Single(switched.Robots).XMm, precision: 3);
+        Assert.Empty(Send(0, 3.100).Robots); // カメラ 1 の可視性は 0.025。出力対象外。
+        Assert.Empty(Send(0, 5.100).Robots); // カメラ 1 は消滅。カメラ 0 はまだ内部に残る。
+        var restored = Send(0, 5.200, TrackerContractTestData.CreateRobot(robotId: 5, x: 500));
+        Assert.Equal(500, Assert.Single(restored.Robots).XMm, precision: 3);
+    }
 }

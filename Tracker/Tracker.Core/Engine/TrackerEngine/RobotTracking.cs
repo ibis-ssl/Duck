@@ -432,15 +432,26 @@ public sealed partial class TrackerEngine
     }
 
     /// <summary>
-    /// camera-local robot track を team と robot id 単位の merge bucket にまとめる。
+    /// チームと ID ごとに今回の採用観測を合成し、欠測中は直前に採用したカメラの予測だけを使う。
     /// </summary>
     private Dictionary<RobotKey, List<RobotTrackState>> CollectMergedRobotStates(
         HashSet<CameraRobotKey> observedCameraRobotKeys)
     {
-        var mergedStates = new Dictionary<RobotKey, List<RobotTrackState>>();
+        var mergedStates = observedCameraRobotKeys
+            .GroupBy(key => new RobotKey(key.Team, key.RobotId))
+            .ToDictionary(group => group.Key, group => group.Select(key => cameraRobotTrackStates[key]).ToList());
+
+        // 観測のあった機体は今回の組で入れ替える。欠測だけでは別の視点を復活させない。
+        robotMergeContributors.RemoveWhere(key =>
+            !cameraRobotTrackStates.ContainsKey(key) || mergedStates.ContainsKey(new RobotKey(key.Team, key.RobotId)));
 
         foreach (var entry in cameraRobotTrackStates)
         {
+            if (!robotMergeContributors.Contains(entry.Key))
+            {
+                continue;
+            }
+
             var robotKey = new RobotKey(entry.Key.Team, entry.Key.RobotId);
             if (!mergedStates.TryGetValue(robotKey, out var bucket))
             {
@@ -451,18 +462,7 @@ public sealed partial class TrackerEngine
             bucket.Add(entry.Value);
         }
 
-        foreach (var robotKey in mergedStates.Keys.ToList())
-        {
-            var freshStates = observedCameraRobotKeys
-                .Where(cameraKey => cameraKey.Team == robotKey.Team && cameraKey.RobotId == robotKey.RobotId)
-                .Select(cameraKey => cameraRobotTrackStates[cameraKey])
-                .ToList();
-            if (freshStates.Count > 0)
-            {
-                mergedStates[robotKey] = freshStates;
-            }
-        }
-
+        robotMergeContributors.UnionWith(observedCameraRobotKeys);
         return mergedStates;
     }
 

@@ -23,6 +23,7 @@ public sealed partial class TrackerEngine : ITrackerEngine
     private readonly Dictionary<int, BallLeftFieldState> latestBallLeftFieldStates = [];
     private readonly Dictionary<int, MergedBallIdentityState> mergedBallIdentityStates = [];
     private readonly Dictionary<CameraRobotKey, RobotTrackState> cameraRobotTrackStates = [];
+    private readonly HashSet<CameraRobotKey> robotMergeContributors = [];
     private TrackerGeometrySnapshot? geometrySnapshot;
     private KickEventState? activeKickState;
     private TrackedBallState? lastCommittedPrimaryBall;
