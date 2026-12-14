@@ -197,7 +197,11 @@ internal static class WindowsMatchMcapArchive
         foreach (var line in File.ReadLines(path))
         {
             JsonDocument entry;
-            try { entry = JsonDocument.Parse(line); }
+            try
+            {
+                if (!HasReadableGcStrings(line)) continue;
+                entry = JsonDocument.Parse(line);
+            }
             catch (JsonException) { continue; } // A partial GC line cannot supply a trustworthy event.
             using (entry)
             {
@@ -274,6 +278,22 @@ internal static class WindowsMatchMcapArchive
                 }
             }
         }
+    }
+
+    private static bool HasReadableGcStrings(string line)
+    {
+        // JsonDocument はエスケープされた文字列の復号を参照時まで遅らせる。
+        // 判定を書き始める前に、この行の Unicode エスケープだけを確かめる。
+        if (!line.Contains("\\u", StringComparison.Ordinal)) return true;
+        var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(line));
+        while (reader.Read())
+        {
+            if (reader.TokenType is not (JsonTokenType.String or JsonTokenType.PropertyName) || !reader.ValueIsEscaped)
+                continue;
+            try { _ = reader.GetString(); }
+            catch (InvalidOperationException) { return false; }
+        }
+        return true;
     }
 
     private static IEnumerable<string> EventOrigins(JsonElement gameEvent) =>
