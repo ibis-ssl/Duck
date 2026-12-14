@@ -13,6 +13,7 @@ instances:
         Uuid: "ibis"
         ActiveProfileName: "sim"
         RobotTrackingMode: "ErForce"  # ロボットは ErForce のみ。ボール追跡には影響しません。
+        ErForceNearbyIdRejection: false  # true で同一カメラの別番号との近接判定を有効化
         Diagnostics:
           DirectoryPath: "diagnostic-logs"
         Profiles:

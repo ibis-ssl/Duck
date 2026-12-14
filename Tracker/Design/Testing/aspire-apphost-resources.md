@@ -30,7 +30,7 @@ Docker 内の `duck` と `match-controller` は起動しません。
 | 転送 | `development-udp-transfer` | Windows 側の転送処理とビジョン・追跡結果をやり取り |
 | 試合 | `simulator`、`game-controller`、`autoref-tigers` | 競技環境の再現、審判指令の配信、自動審判 |
 | 対戦 | `crane`、`cm4-sim`、`tigers-blue` | Crane の制御と中継、青チームの対戦 AI |
-| 観測 | `tracker-tigers`、`tracker-erforce`、`vision-viewer` | 追跡結果を別々のポート（11011、11012）へ送り、画面で比較 |
+| 観測 | `tracker-tigers`、`tracker-erforce`、`vision-viewer` | `vision-viewer` は Duck の追跡結果（11010）を表示。TIGERs（11011）と ER-Force（11012）の結果は MCAP に記録し、再生時に比較 |
 
 **TIGERs が二つ見える理由**：青の AI と観測用トラッカーは同じイメージを使いますが、別のコンテナです。
 観測用は対戦に参加しません。[対戦側の登録](../../../Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs)と[観測側の登録](../../../Testing/Duck.Testing.AppHost/WindowsDevelopmentMatchInputs.cs)で役割を分けています。

@@ -33,6 +33,7 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
         if (explicitMode)
         {
             args.Add("--Tracker:RobotTrackingMode=ErForce");
+            args.Add("--Tracker:ErForceNearbyIdRejection=true");
         }
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
         {
@@ -49,12 +50,19 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
         var store = host.Services.GetRequiredService<TrackedSnapshotStore>();
         var settings = loop.AppliedOptions.EngineSettings;
         Assert.Equal(RobotTrackingMode.ErForce, settings.RobotTrackingMode);
+        Assert.Equal(explicitMode, settings.ErForceNearbyIdRejection);
         var reference = File.ReadLines(Path.Combine(AppContext.BaseDirectory, "RobotComparison", "expected.tsv"))
             .Select(line => line.Split('\t')).Where(row => row[0] == "brake" && row[7] == "out").ToArray();
         Assert.Equal(12, reference.Length);
         for (var i = 0; i < reference.Length; i++)
         {
             var packet = RuntimeRobotTrackingTests.Packet(i);
+            if (explicitMode && i == 2)
+            {
+                var wrongNumber = packet.Detection.RobotsBlue[0].Clone();
+                wrongNumber.RobotId = 2;
+                packet.Detection.RobotsBlue.Add(wrongNumber);
+            }
             Assert.True(RuntimeVisionReceiverService.ProcessDatagram(packet.ToByteArray(), DateTimeOffset.UtcNow,
                 buffer, diagnostics, NullLogger.Instance, remoteEndpoint: "127.0.0.1:10020", recordingSession: session));
             Assert.True(loop.ProcessLatestPacket());
@@ -72,7 +80,9 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
         var file = Assert.Single(directory.GetFiles("*.mcap")).FullName;
         var recording = RecordingMcapReader.Read(file);
         Assert.Equal(reference.Length, recording.Results.Count);
-        Assert.Equal(RobotTrackingMode.ErForce, RecordingMcapSettingsValidator.Read(Assert.Single(recording.EffectiveConfigurations)).RobotTrackingMode);
+        var recorded = RecordingMcapSettingsValidator.Read(Assert.Single(recording.EffectiveConfigurations));
+        Assert.Equal(RobotTrackingMode.ErForce, recorded.RobotTrackingMode);
+        Assert.Equal(explicitMode, recorded.ErForceNearbyIdRejection);
         using var output = new StringWriter();
         using var error = new StringWriter();
         Assert.Equal(0, CaptureReplayCommand.Run(

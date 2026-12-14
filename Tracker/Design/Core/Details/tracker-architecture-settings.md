@@ -17,6 +17,7 @@
 | 設定名 | 意味 | 単位 | 設定例 | 効く箇所 |
 | --- | --- | --- | --- | --- |
 | `Tracker:Enabled` | 追跡の起動 | なし | 無効 | 追跡の起動条件 |
+| `Tracker:ErForceNearbyIdRejection` | [同じカメラで近くに現れた別番号を除く](tracker-robot-comparison.md#近くの別番号を除くとき) | なし | 無効 | ロボット観測の選別 |
 | `Tracker:PublishUdp` | UDP への送信 | なし | 有効 | 公式形式の配信 |
 | `Tracker:SourceName` | 表示元名 | なし | `ibis` | 公式形式の送信元 |
 | `Tracker:Uuid` | 送信元識別子 | なし | `ibis` | 公式形式の送信元 |
@@ -216,7 +217,7 @@ DebugHost の起動時に選ぶ設定と、実行中の切り替えで追跡・�
 | `RobotTracker:OutputVisibilityThreshold` | 出力する可視性の下限 | なし | `0.05` | 統合結果の選別 |
 | `RobotTracker:Gate` | 観測との対応距離を決める係数 | なし | `1.0` | 観測と追跡状態の対応付け |
 | `RobotTracker:OutlierLimitMm` | 外れ値の距離上限 | mm | `120.0` | 観測の選別 |
-| `RobotTracker:IdentitySwitchDistanceMm` | 別 ID への入れ替わりを調べる距離 | mm | `135.0` | ロボット観測の選別 |
+| `RobotTracker:IdentitySwitchDistanceMm` | 旧方式の設定。ER-Force 式の判定距離は 135 mm 固定 | mm | `135.0` | 現行の判定では未使用 |
 | `RobotTracker:OrientationMeasurementNoiseRad` | 向き観測の雑音 | rad | `0.05` | 向きの観測補正 |
 | `RobotTracker:OrientationProcessNoise` | 向きの予測に使う雑音の設定値 | 実装内の係数 | `0.05` | 向きの予測 |
 | `RobotTracker:InitialAngularVelocityVariance` | 初期角速度の分散 | (rad/s)² | `10.0` | 向き推定の初期化 |

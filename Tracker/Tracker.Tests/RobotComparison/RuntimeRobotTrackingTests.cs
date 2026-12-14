@@ -63,6 +63,8 @@ public sealed class RuntimeRobotTrackingTests
             new("initial", JsonSerializer.SerializeToElement(data), DateTimeOffset.UnixEpoch));
 
         Assert.Equal(RobotTrackingMode.ErForce, Read().RobotTrackingMode);
+        Assert.True(data.Remove("ErForceNearbyIdRejection"));
+        Assert.False(Read().ErForceNearbyIdRejection);
         Assert.True(data.Remove("RobotTrackingMode"));
         Assert.Equal(RobotTrackingMode.Duck, Read().RobotTrackingMode);
         Assert.Throws<NotSupportedException>(() => new TrackerEngine().Update(Packet(0), Read()));

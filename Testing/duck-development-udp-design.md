@@ -82,6 +82,19 @@ Windows 標準試合では、ビジョン再送時の送信エラー 10051 を�
 RuntimeHost の専用ループバックへ転送する。
 OS 側の発生原因と試合完走はこの転送確認の範囲外とする。
 
+### Windows の UDP 送信失敗を調べる
+
+AppHost の重大ログで、どちらの送信に失敗したかを確認する。
+
+| ログの方向 | 実際の送信先 |
+| --- | --- |
+| Vision (Linux to Windows host) | 標準試合は `127.0.0.1:39113`、通常の開発構成は `224.5.23.2:10020` |
+| Tracker (Windows host to Docker Linux) | `127.0.0.1` と、その送信時に Docker が公開していたポート |
+
+送信で `SocketException` が発生すると、方向・宛先・ソケットエラー名・OS のエラー番号・元の例外が同じログに残る。
+受信失敗やポート未割り当ては送信失敗と区別する。Linux 側の中継は元の例外をそのまま返す。
+このログは送信後のパケット消失や、宛先での受信成否までは示さない。
+
 ## 開発者の操作
 
 | 場面 | 操作 |
@@ -142,11 +155,11 @@ UDP データの内容を保ち、Windows と Docker の境界および Windows 
 | Linux のビジョン転送 | [`UdpTransfer.ListenMulticast`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L23-L38)、[`UdpTransfer.ForwardAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L97-L115) | eth0 で受けるソケットを準備し、Windows へ送信する。 |
 | Windows のビジョン転送 | [`WindowsDevelopmentUdpTransfer.ExecuteTransferAsync`](Duck.Testing.AppHost/WindowsDevelopmentUdpTransfer.cs) | `127.0.0.1:39109/UDP` で受信し、標準試合では専用のループバック宛先へ、それ以外の転送ありの構成ではマルチキャスト宛先へ再送する。 |
 | Duck のビジョン受信 | [`RuntimeVisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.RuntimeHost/RuntimeVisionReceiverService.cs#L55-L112) | 製品側の UDP 受信処理。 |
-| 並行転送の停止 | [`UdpTransfer.RunAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L73-L95) | 双方の転送を並行実行し、一方が終了すると他方を取り消して両方の完了を待つ。 |
+| 並行転送の停止 | [`UdpTransfer.RunAsync`](Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs) | 双方の転送を並行実行し、一方が終了すると他方を取り消して両方の完了を待つ。 |
 | 終了理由（条件） | —（条件） | 正常完了・停止要求に伴う取り消し例外と、それ以外の受信・送信等の例外を区別する。 |
-| 通常終了・通常取消 | [`UdpTransfer.RunAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L73-L95)、[`WindowsDevelopmentUdpTransfer.ExecuteTransferAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/WindowsDevelopmentUdpTransfer.cs#L58-L84) | 停止要求がある場合の取り消し例外は処理し、異常終了値や重大ログを設定しない。正常完了も失敗としない。 |
-| Windows の転送例外 | [`WindowsDevelopmentUdpTransfer.ExecuteTransferAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/WindowsDevelopmentUdpTransfer.cs#L58-L84)、[`AppHostTerminationState.MarkFailed`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/AppHostTerminationState.cs#L15) | 例外を受けて終了値 1 を記録し、重大ログを出力して再送出する。 |
-| Linux の転送例外 | [`UdpTransfer.RunAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L73-L95) | 例外は [`Program.cs` の起動処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/Program.cs#L16-L31) に伝達される。Windows の終了値は設定しない。 |
+| 通常終了・通常取消 | [`UdpTransfer.RunAsync`](Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs)、[`WindowsDevelopmentUdpTransfer.ExecuteTransferAsync`](Duck.Testing.AppHost/WindowsDevelopmentUdpTransfer.cs) | 停止要求がある場合の取り消し例外は処理し、異常終了値や重大ログを設定しない。正常完了も失敗としない。 |
+| Windows の転送例外 | [`WindowsDevelopmentUdpTransfer.ExecuteTransferAsync`](Duck.Testing.AppHost/WindowsDevelopmentUdpTransfer.cs)、[`AppHostTerminationState.MarkFailed`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/AppHostTerminationState.cs#L15) | 例外を受けて終了値 1 を記録し、重大ログを出力して再送出する。 |
+| Linux の転送例外 | [`UdpTransfer.RunAsync`](Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs) | 例外は [`Program.cs` の起動処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/Program.cs#L16-L31) に伝達される。Windows の終了値は設定しない。 |
 
 図の編集元は [draw.io](duck-development-udp-flow.drawio)。Linux 側のソケット準備と転送開始は [`Program.cs` の型や関数に属さない処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/Program.cs#L22-L31) にある。
 
@@ -159,17 +172,17 @@ UDP データの内容を保ち、Windows と Docker の境界および Windows 
 | 処理名 | 関数名 | 短い説明 |
 | --- | --- | --- |
 | Duck のトラッカー送信 | [`UdpTrackerPacketPublisher.Publish`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/UdpTrackerPacketPublisher.cs#L70-L82) | 製品側のトラッカーデータを送信する。 |
-| Windows の受信・公開先参照 | [`WindowsDevelopmentUdpTransfer.ExecuteTransferAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/WindowsDevelopmentUdpTransfer.cs#L58-L84)、[`UdpTransfer.ListenMulticast`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L23-L38)、[`UdpTransfer.ForwardAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L97-L115) | 受信口を準備し、受信ごとに割り当てを参照する。送信先取得はラムダ式である。 |
+| Windows の受信・公開先参照 | [`WindowsDevelopmentUdpTransfer.ExecuteTransferAsync`](Duck.Testing.AppHost/WindowsDevelopmentUdpTransfer.cs)、[`UdpTransfer.ListenMulticast`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L23-L38)、[`UdpTransfer.ForwardAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L97-L115) | 受信口を準備し、受信ごとに割り当てを参照する。送信先取得はラムダ式である。 |
 | 公開ポートの割り当て（条件） | —（条件） | 割り当て情報の有無で分岐する。独立した関数ではない。 |
 | 割り当てあり：送信 | [`UdpTransfer.ForwardAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L97-L115) | 取得した公開ポートへデータを送信する。 |
 | Linux のトラッカー再送 | [`UdpTransfer.SendMulticast`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L45-L60)、[`UdpTransfer.ForwardAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L97-L115) | eth0 のマルチキャスト送信口を準備し、受信口 39111 のデータを再送する。 |
 | 製品の受信経路（外部） | —（外部） | Linux 内の製品への受信経路。製品自身の受信成功を意味しない。 |
-| 割り当てなし：送信せず失敗 | [`UdpTransfer.RunAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L73-L95)、[`AppHostTerminationState.MarkFailed`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/AppHostTerminationState.cs#L15) | 送信先取得の例外で並行転送を停止し、異常終了値を記録する。 |
-| 並行転送の停止 | [`UdpTransfer.RunAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L73-L95) | 双方の転送を並行実行し、一方が終了すると他方を取り消して両方の完了を待つ。 |
+| 割り当てなし：送信せず失敗 | [`UdpTransfer.RunAsync`](Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs)、[`AppHostTerminationState.MarkFailed`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/AppHostTerminationState.cs#L15) | 送信先取得の例外で並行転送を停止し、異常終了値を記録する。 |
+| 並行転送の停止 | [`UdpTransfer.RunAsync`](Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs) | 双方の転送を並行実行し、一方が終了すると他方を取り消して両方の完了を待つ。 |
 | 終了理由（条件） | —（条件） | 正常完了・停止要求に伴う取り消し例外と、それ以外の受信・送信等の例外を区別する。 |
-| 通常終了・通常取消 | [`UdpTransfer.RunAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L73-L95)、[`WindowsDevelopmentUdpTransfer.ExecuteTransferAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/WindowsDevelopmentUdpTransfer.cs#L58-L84) | 停止要求がある場合の取り消し例外は処理し、異常終了値や重大ログを設定しない。正常完了も失敗としない。 |
-| Windows の転送例外 | [`WindowsDevelopmentUdpTransfer.ExecuteTransferAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/WindowsDevelopmentUdpTransfer.cs#L58-L84)、[`AppHostTerminationState.MarkFailed`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/AppHostTerminationState.cs#L15) | 例外を受けて終了値 1 を記録し、重大ログを出力して再送出する。 |
-| Linux の転送例外 | [`UdpTransfer.RunAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs#L73-L95) | 例外は [`Program.cs` の起動処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/Program.cs#L16-L31) に伝達される。Windows の終了値は設定しない。 |
+| 通常終了・通常取消 | [`UdpTransfer.RunAsync`](Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs)、[`WindowsDevelopmentUdpTransfer.ExecuteTransferAsync`](Duck.Testing.AppHost/WindowsDevelopmentUdpTransfer.cs) | 停止要求がある場合の取り消し例外は処理し、異常終了値や重大ログを設定しない。正常完了も失敗としない。 |
+| Windows の転送例外 | [`WindowsDevelopmentUdpTransfer.ExecuteTransferAsync`](Duck.Testing.AppHost/WindowsDevelopmentUdpTransfer.cs)、[`AppHostTerminationState.MarkFailed`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.AppHost/AppHostTerminationState.cs#L15) | 例外を受けて終了値 1 を記録し、重大ログを出力して再送出する。 |
+| Linux の転送例外 | [`UdpTransfer.RunAsync`](Duck.Testing.DevelopmentUdpTransfer/UdpTransfer.cs) | 例外は [`Program.cs` の起動処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Testing/Duck.Testing.DevelopmentUdpTransfer/Program.cs#L16-L31) に伝達される。Windows の終了値は設定しない。 |
 
 図の編集元は [draw.io](duck-development-udp-tracker-flow.drawio)。
 

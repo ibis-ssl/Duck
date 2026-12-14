@@ -60,6 +60,7 @@ Windows 標準試合は `PREPARE_KICKOFF` から `NORMAL_START` の送信まで1
 [#241 のキャッシュなし受入記録](https://github.com/ibis-ssl/Duck/pull/241#issuecomment-7648322255)は実装版 `1aca53890f49738d902223b5b92b09a799ae43a2` の `--play-match` 実測です。#218 の候補コミット自体の実機結果ではありません。`--play-match` の15秒期限と配置確認の詳細は [Windows 試合設計](duck-development-udp-design.md)を参照してください。
 
 ## 設計と診断
+- [試験環境の全体構成図（原寸）](duck-architecture.dio.svg)
 
 - [試験環境の配置と起動](../Tracker/Design/Testing/aspire-simulation-test-environment.md)
 - [起動するサービスと試合結果](../Tracker/Design/Testing/aspire-apphost-resources.md)
