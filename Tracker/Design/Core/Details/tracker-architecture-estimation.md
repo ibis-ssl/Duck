@@ -25,7 +25,7 @@
 | カメラ別のボール状態を更新 | [`TrackerEngine.UpdateCameraBallTrackStates`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L11) | 確定する観測の組からカメラごとのボール状態を更新する。 |
 | ボールを統合し、候補を選別 | [`TrackerEngine.CollectMergedBallStates`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L193)、[`TrackerEngine.AssignMergedBallIdentity`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L309)、[`TrackerEngine.CommitGroup`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L114-L140) | ボールの状態を統合して識別子を割り当て、可視性・主対象の継続・補助候補の観測条件を使って出力対象を選ぶ。 |
 | カメラ別のロボット状態を更新 | [`TrackerEngine.UpdateCameraRobotTrackStates`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTracking.cs#L11) | ボールの候補選別を終えてから、カメラごとのロボット状態を更新する。 |
-| ロボットを統合し、出力対象を選ぶ | [`TrackerEngine.CollectMergedRobotStates`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTracking.cs#L414)、[`TrackerEngine.CreateTrackedRobot`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTracking.cs#L449)、[`TrackerEngine.CommitGroup`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L143-L155) | カメラ別のロボット状態を統合し、可視性を満たす対象を出力順に並べる。 |
+| ロボットを統合し、出力対象を選ぶ | [`TrackerEngine.CollectMergedRobotStates`](https://github.com/ibis-ssl/Duck/blob/b600632d130b2c8a1d305f4eb4b39a47e85f8d7a/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTracking.cs#L437-L467)、[`TrackerEngine.CreateTrackedRobot`](https://github.com/ibis-ssl/Duck/blob/b600632d130b2c8a1d305f4eb4b39a47e85f8d7a/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTracking.cs#L472-L502)、[`TrackerEngine.CommitGroup`](https://github.com/ibis-ssl/Duck/blob/b600632d130b2c8a1d305f4eb4b39a47e85f8d7a/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L145-L157) | [合成に使うカメラを選び](#見失ったときに使うカメラ)、可視性の基準を満たす機体を出力順に並べる。 |
 | 確定状態とイベントを返す | [`TrackerEngine.CommitGroup`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L101)、[`TrackerEngine.Update`](https://github.com/ibis-ssl/Duck/blob/53a4e713ff0f3f99fdd4d8d4ac7fdc587af70d4c/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40) | 観測の組ごとの確定状態とイベントを `TrackerUpdateResult` で返す。 |
 
 ## アルゴリズム設計
@@ -111,33 +111,27 @@
 
 ### ロボット追跡
 
-ロボットは `team + robot id` が既知なので、対応付け問題はボールより小さい。
+同じチーム・同じ番号のロボットを、カメラごとに追跡します。TIGERs の `RobotTracker` を参考に、位置と速度、向きと角速度を分けて推定します。
 
-TIGERs の `RobotTracker` に合わせ、位置系と向き系の推定処理を分ける。
+#### 見失ったときに使うカメラ
 
-処理段階:
+黄5を最後に捉えたのがカメラ1だけなら、次の瞬間に両方のカメラが見失っても、**カメラ1の予測だけ**を使います。位置を固定するのではなく、最後に採用したカメラで予測を続けます。
 
-1. カメラ単位の観測を正規化する
-2. カメラごとに `team + robot id` のロボット追跡状態を維持する
-3. 同一 `team + robot id` の複数のカメラ追跡状態を束ねて統合する
-4. 既存追跡状態と ID で直接対応付ける
-5. 位置・速度と、向き・角速度を、別々の推定処理で更新する
-6. 向きを連続した角度として扱い、複数回の回転も補正する
-7. 欠測時は予測のみ行い可視性を減衰する
-8. 外れ値は対応付けの判定で除外する
+![黄5の欠測時の比較。古いカメラ0の予測を混ぜると出力が場外に飛び、カメラ1だけなら直前の近くに留まる](../Figures/tracker-architecture-robot-dropout.dio.svg)
 
-TIGERs 由来で重視する点:
+録画の同じ区間を新旧の処理で再生し、時刻を手動で16ミリ秒進めて比べました。図の距離は出力位置の変化で、実際の位置との誤差ではありません。
 
-- 位置と向きの推定処理を分ける
-- 速度上限、角速度上限による外れ値除外
-- 追跡状態の健全度と更新頻度から可視性 / 品質値を作る
-- カメラごとの追跡状態と統合後のロボットを分けて扱う
+| 確定した観測の組で起きたこと | この機体の合成に使うカメラ |
+| --- | --- |
+| 観測を採用した | 今回採用した全台。外れ値は含めず、別のカメラだけが捉えればそのカメラに切り替える。 |
+| どの観測も採用できなかった | 最後に採用した組のうち、追跡が続いているカメラだけ。以前の別のカメラには戻さない。 |
+| その全台の追跡が途切れた | 新しい観測を採用するまで、この機体を出力しない。 |
 
-ロボットごとの可視性:
+複数台なら位置の不確かさが小さいほど重く合成します。欠測中は可視性が下がり、出力基準を下回ると内部に追跡状態が残っていても表示しません。追跡状態の初期化時にはカメラの選択も消去します。
 
-- 直近 1 秒程度の更新履歴を保持する
-- 更新頻度と平均観測間隔から `visibility` を作る
-- 長時間欠測したロボットは出力から外す
+この欠測時の選び方は **Duck の録画を基にした独自の対策**です。[ER-Force の実装](https://github.com/robotics-erlangen/framework/blob/38563d11879b4b8dd4ee8009b1d49cc88fae8abf/src/amun/processor/tracking/tracker.cpp#L155-L262) はボールの主カメラを優先し、候補を1つ選んで先頭に残します。Duck は加重合成を続けます。[位置・速度の推定実験](https://github.com/ibis-ssl/Duck/pull/256)とは別の処理です。
+
+#### ロボットの状態と判定
 
 ロボットの状態表現:
 
