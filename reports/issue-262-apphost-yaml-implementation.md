@@ -59,6 +59,21 @@ dotnet test Tracker/Tracker.Tests --no-build --filter "FullyQualifiedName~Invali
 配布物でも先頭行が `version: [` のファイルを前述のモデル生成コマンドに `--AppHostYaml=ファイルの絶対パス` で指定し、未使用のロックパスで試した。
 結果は `Invalid AppHost YAML`、非ゼロ終了、指定したファイルパス・識別用の値の出力なし、ロック生成なし。
 
+### 上書き後の組み合わせ（独立レビュー対応）
+
+個々の値が有効でも、Windows 上で RuntimeHost を使う設定に比較モードや `rvo2` を組み合わせると、
+資源登録中に初めて失敗し、ロックと Crane の設定ファイルが残る経路があった。
+通常起動だけで両条件とチーム設定を Docker の照会前に検査するよう移した。
+不正なポートやチーム色は項目名と制約だけを表示する。専用のモデル生成経路は変更していない。
+
+```sh
+dotnet test Tracker/Tracker.Tests --no-build --filter "FullyQualifiedName~InvalidEffectiveSettingsLeaveNoStartupFiles|FullyQualifiedName~CraneFixtureSettingsTests"
+```
+
+- 入口 YAML の `RuntimeHostOnWindows` を有効にし、引数で比較モード、`rvo2`、不正ポート、不正なチーム色を個別に指定。4件ともモデルを返さず、ロック・設定ファイルの生成なし、不正値の出力なし。
+- 標準ビルドの DLL を直接起動し、同じ設定を環境変数 `Testing__RuntimeHostOnWindows=true` で指定した場合も4件とも非ゼロ終了し、同じ結果を確認した。終了コードの共通化は行っていない。
+- 修正後、上記の AppHost・RuntimeHost 試験は追加4件を含め **161/161**、チーム設定は別途 **5/5** 通過した。
+
 ## 対象外
 
 Docker の資源起動、実機・試合の完走、Linux 上の実行は検証していない。

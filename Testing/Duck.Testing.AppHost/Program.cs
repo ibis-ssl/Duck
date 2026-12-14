@@ -726,10 +726,6 @@ if (matchRecordingEnabled && testingMode != "match")
 {
     throw new InvalidOperationException($"{matchRecordingEnabledKey} can only be used with Testing:Mode=match.");
 }
-// Resolve the active engine before registering DCP ownership/readiness observers.
-// This is read-only Docker metadata access; it does not change the selected context.
-await ResolveDockerIdentityAsync();
-
 var simulatorIbisPort =
     builder.Configuration["Testing:Simulator:IbisPort"]!;
 var hostRuntimeDockerPeripherals = IsEnabled(builder.Configuration["Testing:RuntimeHostOnWindows"]);
@@ -748,6 +744,18 @@ if (hostRuntimeDockerPeripherals && usePersistentContainerLifetime)
 var duckVisionInterfaceAddress = builder.Configuration["Testing:Duck:VisionInterfaceAddress"];
 var refereeDriverInterfaceAddress = builder.Configuration["Testing:RefereeDriver:InterfaceAddress"];
 var cranePlanner = builder.Configuration["Testing:Crane:Planner"]!;
+if (hostRuntimeDockerPeripherals && testingMode != "base")
+{
+    throw new InvalidOperationException(
+        "Testing:RuntimeHostOnWindows is currently supported only with Testing:Mode=base.");
+}
+
+if (hostRuntimeDockerPeripherals && !BaseSimulationResourceRegistration.UsesCm4Simulator(cranePlanner))
+{
+    throw new InvalidOperationException(
+        "Testing:RuntimeHostOnWindows currently requires the CM4 simulator profile (visibility_graph).");
+}
+
 const string developmentUdpTransferKey = "Testing:Compose:DevelopmentUdpTransfer";
 var useDevelopmentUdpTransfer = IsEnabled(builder.Configuration[developmentUdpTransferKey]);
 var windowsMatchDirectory = builder.Configuration["Testing:WindowsMatch:ResultDirectory"];
@@ -800,7 +808,7 @@ var craneTargetAddressSettings = CraneTargetAddressSettings.FromConfiguration(
 if (!int.TryParse(simulatorIbisPort, out var simulatorIbisPortNumber) ||
     simulatorIbisPortNumber is < 1 or > 65535)
 {
-    throw new InvalidOperationException($"Testing:Simulator:IbisPort must be a valid UDP port number; received '{simulatorIbisPort}'.");
+    throw new InvalidOperationException("Testing:Simulator:IbisPort must be a valid UDP port number.");
 }
 if (useComposeHostNetworking &&
     simulatorIbisPortNumber is 10020 or 11003 or 11010 or 12345 or >= 10300 and <= 10302 or >= 50100 and <= 50110)
@@ -808,6 +816,11 @@ if (useComposeHostNetworking &&
     throw new InvalidOperationException(
         "Testing:Simulator:IbisPort overlaps a Vision, Tracker, referee, simulator-control, CM4-command or robot-feedback UDP port in the shared host network.");
 }
+var craneFixtureSettings = CraneFixtureSettings.FromConfiguration(builder.Configuration);
+// Resolve the active engine before registering DCP ownership/readiness observers.
+// This is read-only Docker metadata access; it does not change the selected context.
+await ResolveDockerIdentityAsync();
+
 var ownershipLockPath =
     builder.Configuration["Testing:StackOwnership:LockPath"] ??
     Path.Combine(Path.GetTempPath(), "duck-aspire-stack.lock");
@@ -829,7 +842,6 @@ if (standardWindowsMatch)
     craneImageTag = FixedMatchDocker.ResolveWindowsMatchCraneTag(builder.Configuration["Testing:Crane:ImageTag"]);
 var tigersImageTag = builder.Configuration["Testing:Comparison:TigersImageTag"] ?? (testingMode == "match" ? "latest" : "2025");
 var erForceImageTag = builder.Configuration["Testing:Comparison:ErForceImageTag"] ?? "2025.1.0";
-var craneFixtureSettings = CraneFixtureSettings.FromConfiguration(builder.Configuration);
 var craneTeamName = craneFixtureSettings.TeamName;
 var craneTeamColor = craneFixtureSettings.TeamColor;
 var cm4SimulatorImageTag =
@@ -928,18 +940,6 @@ var baseResources = BaseSimulationResourceRegistration.Add(
         WindowsMatchLegacyFeedback: IsEnabled(builder.Configuration["Testing:WindowsMatch:LegacyFeedbackEnabled"])),
     simulatorResource =>
     {
-        if (hostRuntimeDockerPeripherals && testingMode != "base")
-        {
-            throw new InvalidOperationException(
-                "Testing:RuntimeHostOnWindows is currently supported only with Testing:Mode=base.");
-        }
-
-        if (hostRuntimeDockerPeripherals && !BaseSimulationResourceRegistration.UsesCm4Simulator(cranePlanner))
-        {
-            throw new InvalidOperationException(
-                "Testing:RuntimeHostOnWindows currently requires the CM4 simulator profile (visibility_graph).");
-        }
-
         if (hostRuntimeDockerPeripherals)
         {
             var appHostBuildConfiguration = new DirectoryInfo(

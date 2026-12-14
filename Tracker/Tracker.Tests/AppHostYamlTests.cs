@@ -132,5 +132,40 @@ public sealed class AppHostYamlTests
         }
     }
 
+    /// <summary>通常起動では YAML と上書きの組合せをロック取得や資源登録より先に検査し、不正な値は表示しません。</summary>
+    [Theory]
+    [InlineData("--Testing:Mode=comparison", "supported only with Testing:Mode=base")]
+    [InlineData("--Testing:Crane:Planner=rvo2", "requires the CM4 simulator profile")]
+    [InlineData("--Testing:Simulator:IbisPort=private-marker", "Testing:Simulator:IbisPort")]
+    [InlineData("--Testing:Crane:TeamColor=private-marker", "Testing:Crane:TeamColor")]
+    public async Task InvalidEffectiveSettingsLeaveNoStartupFiles(string argument, string expected)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var entry = Path.Combine(directory.FullName, "apphost.yaml");
+            var child = "apphost-simulation.yaml";
+            File.WriteAllText(entry, ReadEntry().Replace("RuntimeHostOnWindows: false", "RuntimeHostOnWindows: true"));
+            File.Copy(Path.Combine(AppContext.BaseDirectory, child), Path.Combine(directory.FullName, child));
+            var lockPath = Path.Combine(directory.FullName, "stack.lock");
+            var manifest = Path.Combine(directory.FullName, "fixture.json");
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            {
+                using var host = await DistributedApplicationTestingBuilder.CreateAsync<Projects.Duck_Testing_AppHost>(
+                    ["--AppHostYaml=" + entry, argument, "--Testing:StackOwnership:LockPath=" + lockPath,
+                     "--Testing:Crane:FixtureManifestPath=" + manifest,
+                     "--Testing:IdentityControl:DockerExecutable=should-not-run"]);
+            });
+            Assert.Contains(expected, error.Message);
+            Assert.DoesNotContain("private-marker", error.ToString());
+            Assert.False(File.Exists(lockPath));
+            Assert.False(File.Exists(manifest));
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
     private static string ReadEntry() => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "apphost.yaml"));
 }

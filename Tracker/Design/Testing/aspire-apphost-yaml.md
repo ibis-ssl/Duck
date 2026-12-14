@@ -27,7 +27,10 @@ AppHost は、テストに使うサービスを組み立てる役目です。
 1. 既存の環境変数やコマンドラインからモードを取得します。指定がなければ入口の `mode` の既定値を使います。
 2. [設定合成ライブラリ](../../../Configuration/Configuration.Composition/README.md) が `when` を評価し、[試合用](../../../Testing/Duck.Testing.AppHost/apphost-match.yaml) または [通常・比較用](../../../Testing/Duck.Testing.AppHost/apphost-simulation.yaml) からプランナーとチーム名を読みます。入口の共通設定と合成します。
 3. [AppHostYaml](../../../Testing/Duck.Testing.AppHost/AppHostYaml.cs) が `apphost`（種類 `duck.apphost`）の全20項目を検証します。型の違い、未知の項目、欠落、無効な条件、[合成上限](../../../Configuration/Design/configuration-composition-design.md)の超過は、資源を登録する前に値やパスを出さずに拒否します。
-4. 検証済みの値を既存の設定より低い優先度で登録します。[起動処理](../../../Testing/Duck.Testing.AppHost/Program.cs) が最終値で資源を組み立てます。
+4. 検証済みの値を既存の設定より低い優先度で登録します。[通常の起動処理](../../../Testing/Duck.Testing.AppHost/Program.cs) は上書き後の組み合わせを確認してから、ロックを取得し、資源を登録します。
+
+例えば `RuntimeHostOnWindows: true` で起動できるのは `base` と `visibility_graph` の組み合わせです。
+引数で `comparison` に切り替えたり、プランナーを `rvo2` に変更したりすると、ロックも Crane のチーム設定ファイルも作らずに終了します。
 
 ## 上書きの例
 
