@@ -1,9 +1,14 @@
+using FieldPoint = System.Numerics.Vector2;
+
 namespace Tracker.Core.Robots;
 
 // 候補を複製するときは未処理の撮影と、まだ表示していない補正の履歴も引き継ぐ。
 internal sealed class ErForceCandidate(int id, int camera, long timeNs, MotionEstimate estimate,
-    RobotTrackingBlocks blocks, Action<FilterTrace>? trace, IRobotBlockTrace? tape, bool keepHistory)
+    RobotTrackingBlocks blocks, Action<FilterTrace>? trace, IRobotBlockTrace? tape, bool keepHistory,
+    bool rememberPublishedPositions)
 {
+    // カメラごとに最後に出力された生位置。予測値や未出力の観測値は判定に使わない。
+    private readonly Dictionary<int, FieldPoint>? published = rememberPublishedPositions ? [] : null;
     private readonly Queue<(RobotSample Sample, bool Switched)> waiting = [];
     private readonly List<Correction> pending = [];
     private Corrected current = new(id, camera, timeNs, estimate, 0, 0);
@@ -15,9 +20,16 @@ internal sealed class ErForceCandidate(int id, int camera, long timeNs, MotionEs
     internal long LastPrimaryNs { get; private set; }
     internal int Count { get; private set; }
 
+    internal bool IsNearPublishedPosition(RobotSample sample) =>
+        published is not null && published.TryGetValue(sample.Camera, out var previous)
+            && FieldPoint.Distance(previous, Metres(sample.Value)) < 0.135f;
+
+    private static FieldPoint Metres(Kinematics value) => new((float)(value.X / 1000), (float)(value.Y / 1000));
+
     internal ErForceCandidate Duplicate(int newId)
     {
-        var child = new ErForceCandidate(newId, Camera, LastNs, current.Estimate, blocks, trace, tape, keepHistory)
+        var child = new ErForceCandidate(newId, Camera, LastNs, current.Estimate, blocks, trace, tape, keepHistory,
+            rememberPublishedPositions)
         {
             Count = Count,
             LastPrimaryNs = LastPrimaryNs,
@@ -28,6 +40,13 @@ internal sealed class ErForceCandidate(int id, int camera, long timeNs, MotionEs
             child.waiting.Enqueue(entry);
         }
         child.pending.AddRange(pending);
+        if (published is not null)
+        {
+            foreach (var (cameraId, position) in published)
+            {
+                child.published!.Add(cameraId, position);
+            }
+        }
         return child;
     }
 
@@ -73,10 +92,24 @@ internal sealed class ErForceCandidate(int id, int camera, long timeNs, MotionEs
         LastNs = sample.SourceNs;
         var measured = sample with { Value = prediction.Measurement.ToWirePrecision() };
         var correction = new Correction(measured, associationPoint, current.Estimate.Read());
-        // 本体で必要なのは今回観測したかだけ。非表示候補に過去の診断行を蓄積しない。
+        // 本体は最新の一件だけを保持。近接判定時は、候補が表示された時に備えてカメラ別に一件残す。
         if (!keepHistory)
         {
-            pending.Clear();
+            if (published is null)
+            {
+                pending.Clear();
+            }
+            else
+            {
+                for (var i = 0; i < pending.Count; i++)
+                {
+                    if (pending[i].Observation.Camera == sample.Camera)
+                    {
+                        pending.RemoveAt(i);
+                        break;
+                    }
+                }
+            }
         }
         pending.Add(correction);
         trace?.Invoke(new FilterTrace(id, Camera, switched, current.Variance, prediction.Noise, correction));
@@ -90,6 +123,13 @@ internal sealed class ErForceCandidate(int id, int camera, long timeNs, MotionEs
         AdvanceTo(nowNs);
         var updates = pending.ToArray();
         pending.Clear();
+        if (published is not null)
+        {
+            foreach (var update in updates)
+            {
+                published[update.Observation.Camera] = Metres(update.Observation.Value);
+            }
+        }
         var input = new OutputInput(nowNs, current, tape is null ? [] : updates.Select(u => u.Observation).ToArray());
         var result = blocks.Output.Run(input);
         tape?.Write("output", input, result);

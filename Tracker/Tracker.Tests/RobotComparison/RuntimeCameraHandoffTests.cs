@@ -7,9 +7,11 @@ public sealed class RuntimeCameraHandoffTests
 {
     /// <summary>加速中に先着カメラが欠測しても、位置の急変を抑え、別機体の追跡と撮影時刻を保つ。</summary>
     [Theory]
-    [InlineData(0u)]
-    [InlineData(1u)]
-    public void EarlyHandoffReducesMotionErrorWithEitherCamera(uint primary)
+    [InlineData(0u, false)]
+    [InlineData(0u, true)]
+    [InlineData(1u, false)]
+    [InlineData(1u, true)]
+    public void EarlyHandoffReducesMotionErrorWithEitherCamera(uint primary, bool rejectNearbyIds)
     {
         var current = Replay(new TrackerEngine());
         var reference = Replay(TrackerEngine.ForRobotComparison(RobotTrackingParts.ErForce));
@@ -21,6 +23,9 @@ public sealed class RuntimeCameraHandoffTests
             Assert.Equal(State(expected, 1).VXMmPerS, State(actual, 1).VXMmPerS);
         }
 
+        Assert.Equal(!rejectNearbyIds, current.Any(f => f.Robots.Any(r => r.RobotId == 2)));
+        Assert.Equal(!rejectNearbyIds, reference.Any(f => f.Robots.Any(r => r.RobotId == 2)));
+
         var oldError = MaximumMoveError(reference);
         var newError = MaximumMoveError(current);
         Assert.True(oldError > 60, $"既存方式の座標飛びを再現できません: {oldError}");
@@ -28,7 +33,7 @@ public sealed class RuntimeCameraHandoffTests
 
         TrackerFrame[] Replay(TrackerEngine engine)
         {
-            var options = new TrackerEngineSettings { ReorderWindowNs = 10_000_000, MergeWindowNs = 20_000_000 };
+            var options = new TrackerEngineSettings { ReorderWindowNs = 10_000_000, MergeWindowNs = 20_000_000, ErForceNearbyIdRejection = rejectNearbyIds };
             var frames = new List<TrackerFrame>();
             for (var i = 0; i < 58; i++)
             {
@@ -68,6 +73,14 @@ public sealed class RuntimeCameraHandoffTests
                             },
                         }, options).CommittedFrames);
                     }
+                    if (i == 14)
+                    {
+                        frame.RobotsBlue.Add(new SSL_DetectionRobot
+                        {
+                            RobotId = 2, X = 1501, Y = 100, Orientation = 0, Confidence = 1, PixelX = 0, PixelY = 0,
+                        });
+                    }
+
                     frames.AddRange(engine.Update(new SSL_WrapperPacket { Detection = frame }, options).CommittedFrames);
                 }
             }
