@@ -20,10 +20,11 @@
 | 録画と送信 | 上記 2 系列で録画した採用入力から再計算し、保存フレームから通信形式を再生成 | 機体の再計算結果が一致。送信 58 件の内容と再生成したパケットが一致 |
 | 旧 MCAP | 削除前の `Duck` 録画 2 本を通常再生し、同じファイルに再計算を指定 | 通常再生の出力は削除前とバイト一致。再計算だけを終了コード 2 で拒否 |
 | 本家設定の単体比較 | `compare-robots` に `extracted.tsv` と `query57.tsv` をそれぞれ `--parts er --parameters native` で入力 | 18,019 行と 20,362 行の出力がそれぞれ削除前とバイト一致 |
+| 製品設定の比較 | 配布 YAML の `sim` を解決し、製品比較列の全エンジン設定と照合 | 全項目一致。単眼の `brake` 12 件で、再生既定の 100 ms を適用した場合は 9 件目から 4 観測、修正後は配布設定の 10 ms で 3 件目から 10 観測を採用 |
 
 ## 自動テストと配布確認
 
-.NET SDK 10.0.401、Release で下記 218 件が成功。方式欄の有無、重複検出、候補期限、比較表の全構成と単独実行の一致を含む。
+.NET SDK 10.0.401、Release で下記 219 件が成功。方式欄の有無、重複検出、候補期限、比較表の全構成と単独実行の一致を含む。
 
 ```bash
 dotnet test Tracker/Tracker.Tests -c Release -m:1 --filter 'FullyQualifiedName~TrackerEngine|FullyQualifiedName~Robot|FullyQualifiedName~RuntimeMatchRecording|FullyQualifiedName~CaptureReplay'
