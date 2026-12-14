@@ -23,6 +23,7 @@ internal readonly record struct RobotComparisonMode(RobotTrackingParts Parts, bo
             {
                 "observation" => RobotTrackingParts.Observation,
                 "prediction" => RobotTrackingParts.Prediction,
+                "position" => RobotTrackingParts.Position,
                 "velocity" => RobotTrackingParts.Velocity,
                 "variance" => RobotTrackingParts.Variance,
                 "output" => RobotTrackingParts.Output,

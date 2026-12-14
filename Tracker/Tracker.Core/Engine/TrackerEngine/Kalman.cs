@@ -52,20 +52,27 @@ public sealed partial class TrackerEngine
         double deltaSeconds,
         double processVariance)
     {
+        return PredictKalmanAxisWithNoise(state, deltaSeconds, processVariance * deltaSeconds * deltaSeconds, processVariance);
+    }
+
+    // 通常の追跡と部品の比較で同じ式を使う。比較時は各成分の雑音をそれぞれ共通値へそろえる。
+    internal static KalmanAxisState PredictKalmanAxisWithNoise(
+        KalmanAxisState state, double deltaSeconds, double positionNoise, double velocityNoise)
+    {
         return state with
         {
             Position = state.Position + state.Velocity * deltaSeconds,
             PositionVariance = state.PositionVariance
                 + (deltaSeconds * deltaSeconds * state.VelocityVariance)
-                + (processVariance * deltaSeconds * deltaSeconds),
-            VelocityVariance = state.VelocityVariance + processVariance,
+                + positionNoise,
+            VelocityVariance = state.VelocityVariance + velocityNoise,
         };
     }
 
     /// <summary>
     /// predicted state と measurement から 1 軸の Kalman state を更新する。
     /// </summary>
-    private static KalmanAxisState UpdateKalmanAxis(
+    internal static KalmanAxisState UpdateKalmanAxis(
         KalmanAxisState predictedState,
         double previousPosition,
         double measurement,
@@ -139,7 +146,7 @@ public sealed partial class TrackerEngine
     /// <summary>
     /// 1 軸の位置、速度、それぞれの分散を保持する Kalman state。
     /// </summary>
-    private readonly record struct KalmanAxisState(
+    internal readonly record struct KalmanAxisState(
         double Position,
         double Velocity,
         double PositionVariance,

@@ -9,7 +9,7 @@ public sealed class RobotComparisonEngineTests
 {
     private static readonly TrackerEngineSettings Immediate = new() { ReorderWindowNs = 0, MergeWindowNs = 0 };
 
-    /// <summary>全撮影を採用する 1 カメラの停止例で、32 構成の各計算結果を両入口から比較する。</summary>
+    /// <summary>全撮影を採用する 1 カメラの停止例で、64 構成の各計算結果を両入口から比較する。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -81,7 +81,7 @@ public sealed class RobotComparisonEngineTests
     /// <summary>未定義ビットを通常起動と解釈して運転を始めない。</summary>
     [Fact]
     public void UnsupportedPartsFailBeforeAnyPacketIsApplied() =>
-        Assert.Throws<ArgumentOutOfRangeException>(() => TrackerEngine.ForRobotComparison((RobotTrackingParts)32));
+        Assert.Throws<ArgumentOutOfRangeException>(() => TrackerEngine.ForRobotComparison((RobotTrackingParts)64));
 
     private static SSL_WrapperPacket Frame(long timeNs, float x, float y = 0) => new()
     {

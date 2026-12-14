@@ -23,7 +23,7 @@ internal readonly record struct PredictionInput(
 
 internal readonly record struct Prediction(
     int Filter, int Primary, long PreviousNs, bool Switched, RobotSample Sample,
-    MotionEstimate Prior, Kinematics Measurement, ProcessNoise Noise);
+    Kinematics Previous, MotionEstimate Prior, Kinematics Measurement, ProcessNoise Noise);
 
 internal readonly record struct Corrected(
     int Filter, int Primary, long UpdatedNs, MotionEstimate Estimate, double Variance, double AngleVariance);

@@ -15,15 +15,17 @@ internal sealed record RobotTrackingBlocks(
         {
             throw new ArgumentOutOfRangeException(nameof(parts), "未定義のロボット追跡処理です。");
         }
-        var correction = parts & (RobotTrackingParts.Velocity | RobotTrackingParts.Variance);
+        const RobotTrackingParts correctionParts =
+            RobotTrackingParts.Position | RobotTrackingParts.Velocity | RobotTrackingParts.Variance;
+        var correction = parts & correctionParts;
         return new RobotTrackingBlocks(
             parts.HasFlag(RobotTrackingParts.Observation) ? new ErForceObservation() : new DuckObservation(),
             parts.HasFlag(RobotTrackingParts.Prediction) ? new ErForcePrediction(alignNoise) : new DuckPrediction(alignNoise),
             correction switch
             {
                 RobotTrackingParts.Control => new DuckCorrection(alignNoise),
-                RobotTrackingParts.Velocity or RobotTrackingParts.Variance => new MixedCorrection(alignNoise, correction),
-                _ => new ErForceCorrection(alignNoise),
+                correctionParts => new ErForceCorrection(alignNoise),
+                _ => new MixedCorrection(alignNoise, correction),
             },
             parts.HasFlag(RobotTrackingParts.Output) ? new ErForceOutput() : new HoldOutput());
     }

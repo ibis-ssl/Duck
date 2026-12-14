@@ -71,6 +71,43 @@ public sealed class RobotBlockReplayTests
         }
     }
 
+    /// <summary>同じ補正前状態から、選択した成分だけが ER 方式に変わることを確かめる。</summary>
+    [Fact]
+    public void CorrectionCanSwitchPositionVelocityAndCovarianceIndependently()
+    {
+        var correction = Lines(Record("er", "native")).First(row => row["block"]!.GetValue<string>() == "correction");
+        var input = correction["input"]!;
+        input["measurement"]!["x"] = 100;
+        input["previous_ns"] = 80_000_000;
+        input["prior"]!["x"]!["cross"] = 12_000;
+        var line = correction.ToJsonString();
+
+        var duck = Axis("control");
+        var er = Axis("er");
+        Assert.Equal(100d, duck["position"]!.GetValue<double>());
+        Assert.NotEqual(100d, er["position"]!.GetValue<double>());
+        Assert.Equal(5000d, duck["velocity"]!.GetValue<double>());
+        Assert.NotEqual(5000d, er["velocity"]!.GetValue<double>());
+        Assert.NotEqual(0d, er["cross"]!.GetValue<double>());
+        foreach (var choice in new[] { "position", "velocity", "variance" })
+        {
+            var mixed = Axis(choice);
+            foreach (var key in new[] { "position", "velocity", "position_variance", "velocity_variance", "cross" })
+            {
+                var component = key is "position" or "velocity" ? key : "variance";
+                var expected = choice == component ? er : duck;
+                Assert.True(JsonNode.DeepEquals(expected[key], mixed[key]), $"{choice}: {key}");
+            }
+        }
+
+        JsonNode Axis(string parts)
+        {
+            var result = Replay(line, "correction", "--parts", parts);
+            Assert.True(result.Code == 0, result.Errors);
+            return JsonNode.Parse(result.Output)!["output"]!["estimate"]!["x"]!;
+        }
+    }
+
     /// <summary>期待値が壊れていたら差のあった位置を示し、候補のない状態からの復元要求は拒否する。</summary>
     [Fact]
     public void VerifierRejectsBadExpectedOutputAndMissingHistory()

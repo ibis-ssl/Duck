@@ -18,6 +18,8 @@ public enum RobotTrackingParts
     Variance = 8,
     /// <summary>最後に補正した時刻から照会時刻まで進めて出力する。</summary>
     Output = 16,
+    /// <summary>観測の重みが 1 に近くても、予測値を残して位置と向きを補正する。</summary>
+    Position = 32,
     /// <summary>すべての処理を ER-Force 方式にする。</summary>
-    ErForce = Observation | Prediction | Velocity | Variance | Output,
+    ErForce = Observation | Prediction | Velocity | Variance | Output | Position,
 }

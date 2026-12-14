@@ -8,7 +8,7 @@ namespace Tracker.CaptureReplay;
 // 出力とともに計算直前の入力を残す。直前までの別方式の状態を再構成せず、1 行だけでも照合できる。
 internal sealed class RobotBlockTape(TextWriter destination, RobotComparisonMode mode, Func<ComparisonStep> active) : IRobotBlockTrace
 {
-    private const string Format = "duck.robot-block.v1/ssl-mm-rad-ns";
+    private const string Format = "duck.robot-block.v2/ssl-mm-rad-ns";
     private static readonly JsonSerializerOptions Json = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,

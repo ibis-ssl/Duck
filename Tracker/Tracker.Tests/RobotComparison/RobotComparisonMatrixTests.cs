@@ -13,7 +13,7 @@ public sealed class RobotComparisonMatrixTests
     public void MatrixMatchesEveryIsolatedRun()
     {
         var matrix = Run("matrix", "native").GroupBy(line => line.Split('\t')[0]).ToArray();
-        Assert.Equal(33, matrix.Length);
+        Assert.Equal(65, matrix.Length);
         foreach (var group in matrix)
         {
             var profile = group.Key == "duck" ? "sim" : "native";
@@ -37,7 +37,7 @@ public sealed class RobotComparisonMatrixTests
 
         Assert.Equal(["116000000", "148000000"], Times("duck"));
         Assert.Equal(Times("duck"), Times("control"));
-        Assert.Equal(Times("duck"), Times("prediction,velocity,variance,output"));
+        Assert.Equal(Times("duck"), Times("prediction,velocity,variance,output,position"));
         Assert.Equal(12, Times("observation").Length);
         Assert.Equal(Times("er"), Times("observation"));
     }
@@ -50,7 +50,7 @@ public sealed class RobotComparisonMatrixTests
         string[] Values(string mode, string stage) => rows.Where(r => r[0] == mode && r[9] == stage)
             .Select(r => string.Join('\t', r[10..])).ToArray();
 
-        const string held = "observation,prediction,velocity,variance";
+        const string held = "observation,prediction,velocity,variance,position";
         Assert.Equal(Values("er", "post"), Values(held, "post"));
         var moving = Values("er", "out");
         var stationary = Values(held, "out");
