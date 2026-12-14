@@ -88,6 +88,7 @@ public sealed partial class TrackerEngine
         latestBallLeftFieldStates.Clear();
         mergedBallIdentityStates.Clear();
         cameraRobotTrackStates.Clear();
+        robotMergeContributors.Clear();
         activeKickState = null;
         lastCommittedPrimaryBall = null;
         kickBelowStillMovingThresholdFrameCount = 0;
