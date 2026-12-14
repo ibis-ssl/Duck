@@ -72,8 +72,8 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profil
 | SSL-Vision UDP 受信待ち | [`RunAsync`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeVisionReceiverService.cs#L55)（`RuntimeVisionReceiverService`） | UDP の受信を待つ。 |
 | 復号できる？ | [`ProcessDatagram`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeVisionReceiverService.cs#L155) | 受信パケットの復号を試みる。 |
 | 破棄・記録 受信継続 | [`RecordDecodeFailure`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeVisionReceiverService.cs#L441) | 復号失敗を記録し、受信待ちに戻る。 |
-| 最新分を保存 | [`StorePacket`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeVisionPacketBuffer.cs#L15) | 受信時刻と複製を保持する。 |
-| 最新値バッファ カメラごと | [`StorePacket`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeVisionPacketBuffer.cs#L15)、[`TryTakeLatestBatch`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeVisionPacketBuffer.cs#L36) | 最新値を保持し、取り出した分を除く。検出情報なしは別枠。 |
+| 最新分を保存 | [`StorePacket`](https://github.com/ibis-ssl/Duck/blob/fc72d3137d6874b9165526c96d75343be2360275/Tracker/Tracker.RuntimeHost/RuntimeVisionPacketBuffer.cs#L16) | 同じカメラの未処理分と撮影時刻を比べる。 |
+| 最新値バッファ カメラごと | [`StorePacket`](https://github.com/ibis-ssl/Duck/blob/fc72d3137d6874b9165526c96d75343be2360275/Tracker/Tracker.RuntimeHost/RuntimeVisionPacketBuffer.cs#L16)、[`TryTakeLatestBatch`](https://github.com/ibis-ssl/Duck/blob/fc72d3137d6874b9165526c96d75343be2360275/Tracker/Tracker.RuntimeHost/RuntimeVisionPacketBuffer.cs#L76) | 最新値を保持し、取り出した分を除く。検出情報なしは別枠。 |
 | 周期待ち 既定 16 ms・設定可 | [`WaitForNextTickAsync`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeHostPeriodicTickSource.cs#L42) | 設定で指定された周期まで待つ。 |
 | 追跡有効・ 未処理あり？ | [`ProcessLatestPacket`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeHostOperationLoop.cs#L30) | 追跡の有効性と未処理分の有無を確認し、受信時刻順に取り出す。 |
 | 処理なし 次周期 | [`RunAsync`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeHostLifecycleService.cs#L43)（`RuntimeHostLifecycleService`） | 追跡を呼ばず次の周期へ進む。 |
@@ -86,7 +86,23 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profil
 | 非送信 次周期 | [`Publish`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.Core/Runtime/UdpTrackerPacketPublisher.cs#L70) | 送信無効なら UDP に送らず戻る。 |
 | UDP 送信 次の周期 | [`Publish`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.Core/Runtime/UdpTrackerPacketPublisher.cs#L70) | 有効時に送信し、残る未処理分を処理して次の周期へ進む。 |
 
-`RuntimeVisionReceiverService` は UDP を受信し、`SSL_WrapperPacket` を復号する。復号失敗は受信診断に記録して破棄し、次の受信を続ける。受信と周期処理は独立して動作し、接点は最新値バッファだけとする。`RuntimeVisionPacketBuffer` が受信時刻とパケットの複製を保持する。検出情報はカメラ番号ごとの最新分、検出情報を持たないパケットは別の一件を保持する。
+`RuntimeVisionReceiverService` は UDP を受信し、`SSL_WrapperPacket` を復号する。復号失敗は受信診断に記録して破棄し、次の受信を続ける。受信と周期処理は独立して動作し、接点は最新値バッファだけとする。
+
+**同じカメラから複数届いたとき**
+
+`RuntimeVisionPacketBuffer` は、次の取り出しまでに届いた検出情報をカメラごとに 1 件だけ保持する。検出情報のないパケットは別枠で最後に届いた 1 件を保持する。
+
+- 通常は撮影時刻（`TCapture`）が新しい方を残す。フレーム番号では判定しない。
+- 時刻が同じか、どちらかが正の有限値でない場合は、後から届いた方を残す。
+- 形状の更新順を保つため、後から届いた方だけに形状がある場合や、両者の形状が異なる場合も後から届いた方を残す。先に届いた方に形状があり、別枠や別のカメラに異なる形状が残っている場合も同様。
+
+同じ周期に同じカメラから、新しい撮影（1.00 秒）、古い撮影（0.99 秒）の順で届くと、到着順だけで上書きする方式では古い方が追跡に渡る。形状の差がなければ、現在は受信時に新しい方を残す。すでに周期処理へ渡した撮影は巻き戻さない。
+
+これは、[受信待ちの各撮影を順に処理する ER-Force](https://github.com/ibis-ssl/framework/blob/38563d11879b4b8dd4ee8009b1d49cc88fae8abf/src/amun/processor/tracking/tracker.cpp#L94-L152) の移植ではなく、カメラごとに 1 件に絞る Duck 独自の選択規則である。
+
+**確認範囲**：逆順を作った試験では、受信から周期処理を経て送信した追跡結果と録画上の採否を照合した。比較した短縮試合 3 本の録画では、記録順で同じカメラの撮影時刻が逆行した例はなかった。試合中の停止を解消することは確認していない。
+
+録画中は受信した両方の原文を残す。周期処理に渡さなかった方には、[採用しなかった理由](https://github.com/ibis-ssl/Duck/blob/fc72d3137d6874b9165526c96d75343be2360275/Tracker/Tracker.RuntimeHost/RuntimeVisionReceiverService.cs#L209)として `superseded-before-operation-loop` を記録する。
 
 `RuntimeHostLifecycleService` は周期ごとに `RuntimeHostOperationLoop.ProcessLatestPacket` を呼ぶ。追跡が有効な場合だけ未処理分を一括で取り出し、受信時刻順に `TrackerCoordinator.ProcessPacket` へ渡す。取り出した分はバッファから除く。追跡が無効、または未処理分がなくても次の周期を待つ。追跡フレームの確定数が 0 の場合、確定済みの追跡結果に対する新しいスナップショットの更新と UDP 送信は行わない（形状変更による状態の消去とは別）。確定した追跡フレームごとに最新状態を更新し、パケットを生成する。UDP 送信が無効でも状態の更新とパケット生成は行う。
 
@@ -98,7 +114,8 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profil
 | 受信 | マルチキャスト以外の IPv4 を指定 | マルチキャストに参加せず、指定した待受先で UDP を受ける |
 | 受信 | `VisionReceiver:Enabled=false` | 受信口を開かない |
 | 復号 | 正常／不正な通信形式 | 保存・受信診断の更新／破棄・復号失敗の記録と受信の継続 |
-| 保存 | 同じ処理周期の間にカメラ 0 の A、カメラ 1 の B、カメラ 0 の C を順に受信 | 次の周期で B、C の順に処理。A は上書きされ、新規の受信がなければ次の周期に B、C を再処理しない（説明用の例） |
+| 保存 | 形状なしでカメラ 0 の A、カメラ 1 の B、カメラ 0 の C を順に受信。C の撮影時刻が A より新しい | B、C の受信時刻順に処理。取り出した分は次の周期に再処理しない |
+| 保存 | 同じ受信順で、C の撮影時刻が A より古い | A、B の受信時刻順に処理。C は追跡に使わない |
 | 周期処理 | `Tracker:Enabled=false` または未処理分なし | 追跡処理を呼ばず、次の周期を待つ |
 | 確定 | 確定した追跡フレームが 0 件 | 新しい追跡スナップショットも UDP 送信もなし。次の周期を待つ |
 | 確定 | 追跡フレームが確定 | 最新スナップショットを更新し、公式形式のパケットを生成する |
