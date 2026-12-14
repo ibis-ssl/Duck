@@ -96,9 +96,13 @@ internal static class RobotCaptureInput
 
             using var doc = JsonDocument.Parse(message.Data);
             var row = doc.RootElement;
+            if (row.ValueKind != JsonValueKind.Object)
+            {
+                throw new InvalidDataException("試合録画の行がオブジェクトではありません。");
+            }
             if (message.Channel.Topic == "/match/manifest")
             {
-                complete = row.TryGetProperty("completionStatus", out var status) && status.ValueEquals("complete");
+                complete = row.TryGetProperty("completionStatus", out var status) && status.ValueKind == JsonValueKind.String && status.ValueEquals("complete");
                 continue;
             }
             if (!row.TryGetProperty("payloadBase64", out var payload) || payload.ValueKind != JsonValueKind.String)

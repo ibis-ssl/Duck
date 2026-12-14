@@ -73,6 +73,23 @@ public sealed class RobotComparisonCaptureTests
         }
     }
 
+    /// <summary>破損した録画を有効な空の比較結果として受理しない。</summary>
+    [Fact]
+    public void BrokenRecordingIsAnInputError()
+    {
+        var directory = Directory.CreateTempSubdirectory("duck-comparison-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "broken.mcap");
+            File.WriteAllBytes(path, [0, 1, 2, 3]);
+            Assert.Equal(2, Run(path, "--robot", "Y2", "--export-input").Code);
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
     /// <summary>UNIX 時刻を使うときも製品が採用した撮影時刻は元の ns を 1 ns も失わない。</summary>
     [Fact]
     public void ProductTracePreservesEpochNanoseconds()

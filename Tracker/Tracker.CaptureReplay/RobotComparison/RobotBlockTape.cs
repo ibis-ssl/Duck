@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using Tracker.Core;
 using Tracker.Core.Robots;
 
@@ -13,7 +14,15 @@ internal sealed class RobotBlockTape(TextWriter destination, RobotComparisonMode
     {
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
-        RespectRequiredConstructorParameters = true,
+        AllowDuplicateProperties = false,
+        // record struct の欠落項目を 0 や null に補うと、実測 0 と区別できなくなる。
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver().WithAddedModifier(info =>
+        {
+            foreach (var property in info.Properties)
+            {
+                property.IsRequired = true;
+            }
+        }),
         RespectNullableAnnotations = true,
     };
 
@@ -49,6 +58,7 @@ internal sealed class RobotBlockTape(TextWriter destination, RobotComparisonMode
 
         long checkedRows = 0;
         long changedRows = 0;
+        var cases = new HashSet<string>(StringComparer.Ordinal);
         Row? previous = null;
         foreach (var line in File.ReadLines(path))
         {
@@ -58,8 +68,10 @@ internal sealed class RobotBlockTape(TextWriter destination, RobotComparisonMode
                 || row.Parameters is not ("native" or "aligned")
                 || row.Block is not ("observation" or "prediction" or "correction" or "output")
                 || (previous is { } last && last.Case == row.Case
-                    && (row.Team != last.Team || row.Id != last.Id || row.Sequence <= last.Sequence
-                        || row.Step < last.Step || row.QueryNs < last.QueryNs)))
+                    ? row.Team != last.Team || row.Id != last.Id || row.Sequence <= last.Sequence
+                        || row.Step < last.Step || row.QueryNs < last.QueryNs
+                        || (row.Step == last.Step && row.QueryNs != last.QueryNs)
+                    : !cases.Add(row.Case)))
             {
                 throw new InvalidDataException($"単体再生の形式または順序が不正です: {row.Case}/{row.Sequence}");
             }
@@ -97,22 +109,41 @@ internal sealed class RobotBlockTape(TextWriter destination, RobotComparisonMode
     private static JsonElement Recalculate(Row row, RobotTrackingBlocks blocks)
     {
         var input = row.Input;
+        bool Valid(RobotSample sample) =>
+            sample.Camera >= 0 && sample.SourceNs > 0 && sample.SourceNs <= row.QueryNs;
+
+        void ValidateState(int filter, int primary, long lastNs, RobotSample sample)
+        {
+            if (filter < 1 || primary < 0 || lastNs < 0 || lastNs > row.QueryNs || !Valid(sample))
+            {
+                throw new InvalidDataException("予測・補正に渡す候補、カメラまたは撮影時刻が不正です。");
+            }
+        }
+
         switch (row.Block)
         {
             case "observation":
                 var observations = input.Deserialize<ObservationInput>(Json);
+                if ((observations.Incoming is { } incoming && !Valid(incoming))
+                    || observations.NextFilter < 1 || observations.PreviousCameraNs < 0
+                    || observations.PreviousCameraNs > row.QueryNs || !observations.Product.All(Valid))
+                {
+                    throw new InvalidDataException("観測選択に渡す候補または撮影時刻が不正です。");
+                }
                 return JsonSerializer.SerializeToElement(blocks.Observation.Run(observations), Json);
             case "prediction":
                 var state = input.Deserialize<PredictionInput>(Json);
+                ValidateState(state.Filter, state.Primary, state.PreviousNs, state.Sample);
                 return JsonSerializer.SerializeToElement(blocks.Prediction.Run(state), Json);
             case "correction":
                 var prediction = input.Deserialize<Prediction>(Json);
+                ValidateState(prediction.Filter, prediction.Primary, prediction.PreviousNs, prediction.Sample);
                 return JsonSerializer.SerializeToElement(blocks.Correction.Run(prediction), Json);
             case "output":
                 var read = input.Deserialize<OutputInput>(Json);
-                if (read.QueryNs != row.QueryNs)
+                if (read.QueryNs != row.QueryNs || read.Track?.UpdatedNs > row.QueryNs || !read.Published.All(Valid))
                 {
-                    throw new InvalidDataException("出力と共通部の照会時刻が一致しません。");
+                    throw new InvalidDataException("出力の撮影時刻または照会時刻が不正です。");
                 }
                 return JsonSerializer.SerializeToElement(blocks.Output.Run(read), Json);
             default:

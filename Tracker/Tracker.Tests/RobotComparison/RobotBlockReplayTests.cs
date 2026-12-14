@@ -123,6 +123,28 @@ public sealed class RobotBlockReplayTests
         Assert.Contains("復元できません", unsupported.Errors);
     }
 
+    /// <summary>欠落した状態をゼロ扱いせず、時刻の不一致や二重定義も入力エラーにする。</summary>
+    [Fact]
+    public void InvalidStateOrClockIsNotSilentlyDefaulted()
+    {
+        var tape = Lines(Record("er", "native")).ToArray();
+        var observation = tape[0].ToJsonString();
+        var duplicate = observation.Replace("\"step\":1,", "\"step\":1,\"step\":1,", StringComparison.Ordinal);
+        Assert.Equal(2, Replay(duplicate, "all").Code);
+        tape[0]["input"]!["product"] = null;
+        Assert.Equal(2, Replay(tape[0].ToJsonString(), "all").Code);
+
+        var prediction = tape[1];
+        prediction["query_ns"] = 100_000_001;
+        Assert.Equal(2, Replay(observation + Environment.NewLine + prediction.ToJsonString(), "all").Code);
+        prediction["input"]!["sample"]!["source_ns"] = 101_000_000;
+        Assert.Equal(2, Replay(prediction.ToJsonString(), "prediction").Code);
+
+        var correction = tape[2];
+        correction["input"]!["previous"]!.AsObject().Remove("vx");
+        Assert.Equal(2, Replay(correction.ToJsonString(), "correction").Code);
+    }
+
     private static IEnumerable<JsonNode> Lines(string tape) =>
         tape.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries).Select(line => JsonNode.Parse(line)!);
 
