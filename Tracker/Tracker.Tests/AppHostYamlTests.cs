@@ -102,6 +102,9 @@ public sealed class AppHostYamlTests
     [InlineData("mode !=", "missing ==")]
     [InlineData("version: 1", "version: [")]
     [InlineData("version: 1", "oversize")]
+    [InlineData("apphost-simulation.yaml", "missing.yaml")]
+    [InlineData("IbisPort: 12346", "")]
+    [InlineData("IbisPort: 12346", "IbisPort: [1]")]
     public async Task InvalidYamlFailsBeforeAppHostRegistration(string before, string after)
     {
         var directory = Directory.CreateTempSubdirectory();
@@ -111,14 +114,17 @@ public sealed class AppHostYamlTests
             string yaml = ReadEntry().Replace("2020B", "private-marker");
             File.WriteAllText(entry, after == "oversize" ? yaml + "#" + new string('x', 1048576) : yaml.Replace(before, after));
             File.Copy(Path.Combine(AppContext.BaseDirectory, "apphost-simulation.yaml"), Path.Combine(directory.FullName, "apphost-simulation.yaml"));
+            var lockPath = Path.Combine(directory.FullName, "stack.lock");
             var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             {
                 using var host = await DistributedApplicationTestingBuilder.CreateAsync<Projects.Duck_Testing_AppHost>(
                     ["--AppHostYaml=" + entry, "--Testing:Mode=base", "--Testing:Simulator:IbisPort=12346",
+                     "--Testing:NamespaceProbe:GenerateModel=true", "--Testing:StackOwnership:LockPath=" + lockPath,
                      "--Testing:IdentityControl:DockerExecutable=should-not-run"]);
             });
             Assert.Contains("Invalid AppHost YAML", error.Message);
             Assert.DoesNotContain("private-marker", error.ToString());
+            Assert.False(File.Exists(lockPath));
         }
         finally
         {
