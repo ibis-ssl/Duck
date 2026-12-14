@@ -106,6 +106,7 @@ internal static class RobotComparisonCommand
 
                 foreach (var (prefix, tracker) in tracks)
                 {
+                    tracker.Expire(step.QueryNs);
                     var (result, updates) = tracker.Step(step.QueryNs, step.Sample, accepted);
                     if (!internalTrace && !blocks)
                     {

@@ -3,7 +3,7 @@ namespace Tracker.Core.Robots;
 // 1 機体ごとに独立した状態を持つ。別カメラを主にした候補を並走させ、出力される候補の履歴だけを返す。
 internal sealed class RobotTrackingPipeline(
     RobotTrackingBlocks blocks, Action<FilterTrace>? trace = null, IRobotBlockTrace? tape = null, long firstQueryNs = 0,
-    bool keepHistory = true)
+    bool keepHistory = true, bool rememberPublishedPositions = false)
 {
     private bool productStarted;
     private long startNs = firstQueryNs;
@@ -13,17 +13,22 @@ internal sealed class RobotTrackingPipeline(
 
     internal bool HasCandidates => candidates.Count != 0;
 
-    internal (Kinematics? Result, IReadOnlyList<Correction> Updates) Step(
-        long nowNs, RobotSample? sample, IReadOnlyList<RobotSample> duckObservations)
+    internal bool IsNearPublishedPosition(RobotSample sample)
     {
-        var useEr = blocks.UsesCandidates;
-        if (startNs == 0)
+        foreach (var candidate in candidates)
         {
-            startNs = nowNs;
+            if (candidate.IsNearPublishedPosition(sample))
+            {
+                return true;
+            }
         }
+        return false;
+    }
 
+    internal void Expire(long nowNs)
+    {
         // 候補を一件ずつ除く。最後に残った安定候補だけ保持時間が延びる。
-        for (var i = 0; useEr && i < candidates.Count;)
+        for (var i = 0; blocks.UsesCandidates && i < candidates.Count;)
         {
             var candidate = candidates[i];
             var lifetimeNs = candidates.Count == 1 && candidate.Count >= 5 ? 1_000_000_000 : 200_000_000;
@@ -35,6 +40,16 @@ internal sealed class RobotTrackingPipeline(
             {
                 i++;
             }
+        }
+    }
+
+    internal (Kinematics? Result, IReadOnlyList<Correction> Updates) Step(
+        long nowNs, RobotSample? sample, IReadOnlyList<RobotSample> duckObservations)
+    {
+        var useEr = blocks.UsesCandidates;
+        if (startNs == 0)
+        {
+            startNs = nowNs;
         }
 
         var previousNs = sample is { } packet ? latestByCamera.GetValueOrDefault(packet.Camera) : 0;
@@ -91,7 +106,7 @@ internal sealed class RobotTrackingPipeline(
         var candidate = assignment.Parent is { } parent
             ? candidates.First(c => c.Id == parent).Duplicate(assignment.Filter)
             : new ErForceCandidate(assignment.Filter, incoming.Camera, incoming.SourceNs,
-                MotionEstimate.Start(incoming.Value), blocks, trace, tape, keepHistory);
+                MotionEstimate.Start(incoming.Value), blocks, trace, tape, keepHistory, rememberPublishedPositions);
         candidates.Add(candidate);
     }
 }
