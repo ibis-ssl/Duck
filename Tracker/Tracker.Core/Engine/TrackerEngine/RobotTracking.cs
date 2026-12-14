@@ -361,7 +361,7 @@ public sealed partial class TrackerEngine
         // 通常は等速のまま。試験でのみ、ゲート内にある実観測から今回の 1 区間を補う。
         var trial = MotionTrial?.Accepts(deltaSeconds, observation.Confidence) == true ? MotionTrial : null;
         var history = previousState.LastInnovation;
-        if (trial is not null && history is not null)
+        if (trial is { UseMedianMotion: false } && history is not null)
         {
             predictedState = PredictAcceleratingRobot(trial, predictedState, history, observation, deltaSeconds);
         }
@@ -374,7 +374,13 @@ public sealed partial class TrackerEngine
         {
             innovation = new RobotInnovation(observation, observation.XMm - predictedState.XMm,
                 observation.YMm - predictedState.YMm, deltaSeconds, history?.Observation, history?.Previous);
-            if (history is not null)
+            if (trial.UseMedianMotion)
+            {
+                RobotObservation[] samples = [observation, .. history?.Samples.Take(5) ?? []];
+                innovation = innovation with { Samples = samples };
+                (x, y) = EstimateMedianMotion(x, y, samples);
+            }
+            else if (history is not null)
             {
                 (x, y) = CorrectRobotMotion(x, y, predictedState, history, innovation, movementGateMm, observedMeasurementVariance);
             }

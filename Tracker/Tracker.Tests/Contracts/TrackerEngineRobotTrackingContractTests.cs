@@ -180,6 +180,59 @@ public class TrackerEngineRobotTrackingContractTests : TrackerEngineContractTest
         }
     }
 
+    /// <summary>静止中に同じ位置ずれが 1〜2 回続いても、位置と速度を動かさない。</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void MedianMotion_IgnoresBriefOffset(int length)
+    {
+        var engine = new TrackerEngine { MotionTrial = new(UseMedianMotion: true) };
+        for (var i = 0; i < 24; i++)
+        {
+            var offset = i >= 10 && i < 10 + length;
+            var robot = ObserveRobot(engine, i, 0.016, offset ? 80 : 0);
+            Assert.Equal(0d, robot.XMm, 6);
+            Assert.Equal(0d, robot.VXMmPerS, 6);
+        }
+    }
+
+    /// <summary>撮影間隔が一定でなくても両軸の定速移動を再現し、停止後に速度を残さない。</summary>
+    [Fact]
+    public void MedianMotion_TracksConstantVelocityAndSettles()
+    {
+        var engine = new TrackerEngine { MotionTrial = new(UseMedianMotion: true) };
+        for (var i = 0; i < 36; i++)
+        {
+            var ms = i * 24 + (i % 2) * 8;
+            var x = Math.Clamp(ms - 240, 0, 240);
+            var robot = ObserveRobot(engine, i, 0.024, x, -x, extraMs: ms - i * 24);
+            if (i is >= 16 and <= 20 || i >= 26)
+            {
+                var speed = i <= 20 ? 1000d : 0d;
+                Assert.Equal(x, robot.XMm, 4);
+                Assert.Equal(-x, robot.YMm, 4);
+                Assert.Equal(speed, robot.VXMmPerS, 3);
+                Assert.Equal(-speed, robot.VYMmPerS, 3);
+            }
+        }
+    }
+
+    /// <summary>欠測を挟むと以前の観測を使わず、通常の補正から再開する。</summary>
+    [Fact]
+    public void MedianMotion_DropsHistoryAfterMissingObservation()
+    {
+        var trial = new TrackerEngine { MotionTrial = new(UseMedianMotion: true) };
+        var baseline = Fixture.CreateEngine();
+        for (var i = 0; i <= 12; i++)
+        {
+            double? x = i == 10 ? null : i > 10 ? 40 : 0;
+            var expected = ObserveRobot(baseline, i, 0.032, x);
+            var actual = ObserveRobot(trial, i, 0.032, x);
+            Assert.Equal(expected.XMm, actual.XMm, 6);
+            Assert.Equal(expected.VXMmPerS, actual.VXMmPerS, 6);
+        }
+    }
+
     private TrackedRobotState ObserveRobot(ITrackerEngine engine, int frame, double interval, double? x,
         double y = 0, float confidence = 1, int extraMs = 0)
     {

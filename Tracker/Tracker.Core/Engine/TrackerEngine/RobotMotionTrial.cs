@@ -3,7 +3,7 @@ namespace Tracker.Core;
 public sealed partial class TrackerEngine
 {
     /// <summary>
-    /// 比較試験専用の設定。未指定なら従来の等速予測、加速度上限が 0 なら観測の補正だけを試す。
+    /// 比較試験専用の設定。中央値を選ぶと加速度の試験は併用せず、観測がそろうまでは通常の補正を使う。
     /// </summary>
     internal sealed record RobotMotionTrial(
         double MaxAccelerationMmPerS2 = 0d,
@@ -11,7 +11,8 @@ public sealed partial class TrackerEngine
         double MaxIntervalSeconds = 0.050d,
         double MinConfidence = 0.5d,
         double MinSpeedMmPerS = 500d,
-        double MinDirectionCosine = 0.95d)
+        double MinDirectionCosine = 0.95d,
+        bool UseMedianMotion = false)
     {
         internal bool Accepts(double interval, float confidence) =>
             interval > 0d && interval >= MinIntervalSeconds && interval <= MaxIntervalSeconds && confidence >= MinConfidence;
@@ -20,14 +21,55 @@ public sealed partial class TrackerEngine
     /// <summary>試験で明示した場合に限り有効。通常起動の設定や公開 API には追加しない。</summary>
     internal RobotMotionTrial? MotionTrial { get; init; }
 
-    /// <summary>同じカメラの同じ機体を追った直近 3 点。過去の履歴そのものは参照しない。</summary>
+    /// <summary>同じカメラの同じ機体について、補正前の予測との差と試験で必要な直近の観測だけを保持する。</summary>
     private sealed record RobotInnovation(
         RobotObservation Observation,
         double ErrorX,
         double ErrorY,
         double IntervalSeconds,
         RobotObservation? Previous,
-        RobotObservation? Before);
+        RobotObservation? Before)
+    {
+        /// <summary>中央値試験だけで保持する新しい順の観測。最新を含めて最大 6 点。</summary>
+        public RobotObservation[] Samples { get; init; } = [];
+    }
+
+    /// <summary>
+    /// 直近 5 区間の速度と、現在の撮影時刻にそろえた 5 点の位置を軸ごとの中央値で求める。
+    /// 位置の単位は mm、速度は mm/s。通常の分散とカメラ間の重みは変えない。
+    /// </summary>
+    private static (KalmanAxisState X, KalmanAxisState Y) EstimateMedianMotion(
+        KalmanAxisState x, KalmanAxisState y, RobotObservation[] samples)
+    {
+        if (samples.Length < 6)
+        {
+            return (x, y);
+        }
+
+        KalmanAxisState Estimate(KalmanAxisState axis, Func<RobotObservation, double> coordinate)
+        {
+            Span<double> values = stackalloc double[5];
+            for (var i = 0; i < values.Length; i++)
+            {
+                var dt = GetPredictionDeltaSeconds(samples[i + 1].EventTimestampNs, samples[i].EventTimestampNs);
+                values[i] = (coordinate(samples[i]) - coordinate(samples[i + 1])) / dt;
+            }
+
+            values.Sort();
+            var velocity = values[2];
+            for (var i = 0; i < values.Length; i++)
+            {
+                var age = (samples[0].EventTimestampNs - samples[i].EventTimestampNs) * 1e-9;
+                values[i] = coordinate(samples[i]) + velocity * age;
+            }
+
+            values.Sort();
+            return axis with { Position = values[2], Velocity = velocity };
+        }
+
+        return (Estimate(x, static sample => sample.XMm), Estimate(y, static sample => sample.YMm));
+    }
+
 
     /// <summary>これまでの 3 点から求めた加速度を、今回の観測でも加速中のときだけ 1 区間使う。</summary>
     private static RobotTrackState PredictAcceleratingRobot(
