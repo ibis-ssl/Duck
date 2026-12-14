@@ -153,6 +153,27 @@ dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots match.mcap 
 `duck` だけが製品の実計算で、比較用に抽出した 1 台分を信頼度 1 として入力する。標準の並べ替え待ち 100 ms、まとめる幅 20 ms を保ち、未確定の末尾は強制確定しない。
 `duck` の出力は最後に確定した値で、`er` の予測先と同一の時刻を表すとは限らない。
 
+### TrackerEngine からの切替
+
+```csharp
+var standard = new TrackerEngine(); // 従来の Duck
+var comparison = TrackerEngine.ForRobotComparison(
+    RobotTrackingParts.Observation | RobotTrackingParts.Prediction, alignNoise: true);
+var full = TrackerEngine.ForRobotComparison(RobotTrackingParts.ErForce);
+```
+
+比較用の処理を `Tracker.Core` に置き、`IRobotBlock<TInput, TOutput>` を実装する部品をトラッカーと録画比較で共有する。
+`ErForceObservation`、`ErForcePrediction`、`ErForceCorrection`、`ErForceOutput` は本家に合わせる部品。
+通常の `new TrackerEngine()` は従来のカメラ別追跡と合成を使う。
+
+トラッカーの入口では、領域指定・並べ替え・グループ確定を済ませてから、その中の撮影の順に比較する。
+撮影をまとめたフレームの時刻は従来どおりグループの先頭で、比較処理の出力はグループの最後の撮影時点。
+このため、生データの到着順で直接比較するコマンドとは入力が違うことがある。
+
+単一カメラの急停止 12 撮影で、並べ替え・まとめ待ちを 0 にして全撮影を採用させた。
+同じ撮影を使う比較コマンドの列と `TrackerEngine.Update` の結果は、32 構成 × 2 設定のすべてで座標・向き・速度が一致した。
+これは両入口の照合で、本家との照合は全選択・`native` だけである。
+
 ## ある時点の計算だけを再生する
 
 「230 ms の撮影を受けた時点の観測選択だけを変えたらどうなるか」を、試合全体を繰り返さずに調べる。

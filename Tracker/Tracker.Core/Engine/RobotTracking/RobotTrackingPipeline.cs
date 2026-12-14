@@ -2,13 +2,15 @@ namespace Tracker.Core.Robots;
 
 // 1 機体ごとに独立した状態を持つ。別カメラを主にした候補を並走させ、出力される候補の履歴だけを返す。
 internal sealed class RobotTrackingPipeline(
-    RobotTrackingBlocks blocks, Action<FilterTrace>? trace = null, IRobotBlockTrace? tape = null)
+    RobotTrackingBlocks blocks, Action<FilterTrace>? trace = null, IRobotBlockTrace? tape = null, long firstQueryNs = 0)
 {
     private bool productStarted;
-    private long startNs;
+    private long startNs = firstQueryNs;
     private int lastFilterId;
     private readonly Dictionary<int, long> latestByCamera = [];
     private readonly List<ErForceCandidate> candidates = [];
+
+    internal bool HasCandidates => candidates.Count != 0;
 
     internal (Kinematics? Result, IReadOnlyList<Correction> Updates) Step(
         long nowNs, RobotSample? sample, IReadOnlyList<RobotSample> duckObservations)
