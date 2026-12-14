@@ -273,7 +273,8 @@ internal sealed record MatchControllerResult(
     SimulatorResponseObservation? InitialSetupSimulatorResponse = null,
     TimeSpan? ConfiguredMaximumDuration = null,
     RefereeMatchProgressEvidence? InPlayProgress = null,
-    RefereeInitialKickoff? InitialKickoff = null)
+    RefereeInitialKickoff? InitialKickoff = null,
+    string? TerminationCause = null)
 {
     public string? InitialStopCommand => InitialStopSnapshot?.Command.ToString().ToUpperInvariant();
 
@@ -316,6 +317,7 @@ internal sealed class MatchControllerWorker(
         RefereeCommandSnapshot? finalSnapshot = null;
         RefereeCommandSnapshot? initialStopSnapshot = null;
         string? terminationKind = null;
+        string? terminationCause = null;
         MatchControllerReadiness? initialReadiness = null;
         MatchControllerReadiness? finalReadiness = null;
         GameControllerContinuationState? startTimeoutContinuationState = null;
@@ -405,6 +407,7 @@ internal sealed class MatchControllerWorker(
                 }).ConfigureAwait(false);
             finalSnapshot = termination.LastSnapshot;
             terminationKind = termination.Kind.ToString();
+            terminationCause = termination.Cause?.ToString();
             var maximumTimeContinuationState = termination.Kind == RefereeMatchTerminationKind.MaximumTimeReached
                 ? await ReadTerminalContinuationStateAsync().ConfigureAwait(false)
                 : null;
@@ -428,7 +431,7 @@ internal sealed class MatchControllerWorker(
                 StartTimeoutContinuationState: startTimeoutContinuationState,
                 MaximumTimeContinuationState: maximumTimeContinuationState,
                 ConfiguredMaximumDuration: maximumMatchDuration, InPlayProgress: inPlayProgress.Evidence,
-                InitialKickoff: inPlayProgress.InitialKickoff)).ConfigureAwait(false);
+                InitialKickoff: inPlayProgress.InitialKickoff, TerminationCause: terminationCause)).ConfigureAwait(false);
             WriteTerminalTransition(result, runId, progressRejections);
             return result;
         }
@@ -441,7 +444,7 @@ internal sealed class MatchControllerWorker(
                 failure, ballPlacementEvents, initialStopSnapshot,
                 StartTimeoutContinuationState: startTimeoutContinuationState,
                 ConfiguredMaximumDuration: maximumMatchDuration, InPlayProgress: inPlayProgress.Evidence,
-                InitialKickoff: inPlayProgress.InitialKickoff)).ConfigureAwait(false);
+                InitialKickoff: inPlayProgress.InitialKickoff, TerminationCause: terminationCause)).ConfigureAwait(false);
             WriteTerminalTransition(result, runId, progressRejections);
             return result;
         }
@@ -506,6 +509,7 @@ internal sealed class MatchControllerWorker(
             status = result.Status,
             stage = result.StageReached,
             terminationKind = result.TerminationKind,
+            terminationCause = result.TerminationCause,
             match005EndpointReached = result.Match005EndpointReached,
             match005EndpointKind = result.Match005EndpointKind,
             result.ConfiguredMaximumDuration,

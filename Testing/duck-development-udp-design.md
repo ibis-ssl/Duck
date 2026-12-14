@@ -13,7 +13,7 @@ Duck #128 のWindows開発環境では、Duck RuntimeHostをWindowsで起動し�
 Windows 標準試合では RuntimeHost へのビジョン再送にもユニキャストを使います。
 Windows のループバック、WSL 仮想 NIC、Docker の共有ネットワーク名前空間は開発用の配置です。
 
-図のアドレスとポートは開発用`base`の値です。Duckのトラッカーは起動ツールが選ぶ`sim`設定で`11010/UDP`を使います。リポジトリの設定では`default`が`10010/UDP`、`fast`が`10011/UDP`です。本番との適用範囲の違いは[制限事項](#制限事項)を参照してください。[RuntimeHostの設定定義](../Tracker/Tracker.RuntimeHost/appsettings.json)。
+図のアドレスとポートは開発用`base`の値です。Duckのトラッカーは起動ツールが選ぶ`sim`設定で`11010/UDP`を使います。リポジトリの設定では`default`が`10010/UDP`、`fast`が`10011/UDP`です。本番との適用範囲の違いは[制限事項](#制限事項)を参照してください。[RuntimeHostの設定定義](../Tracker/Tracker.RuntimeHost/appsettings.yaml)。
 
 | 方向 | Docker 外の Windows | Windows と Docker の境界 | Docker 内の Linux |
 | --- | --- | --- | --- |

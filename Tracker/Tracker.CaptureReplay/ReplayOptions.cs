@@ -267,6 +267,15 @@ internal sealed record ReplayOptions
             Usage:
               dotnet run --project Tracker/Tracker.CaptureReplay -- --capture <file-or-session-folder-or-mcap> [options]
 
+              dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots <input.tsv> --parts matrix --parameters aligned
+              dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots <input.tsv> --parts er --parameters native [--trace internal|blocks]
+              dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots <recording.mcap> --robot B0 --export-input
+              dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots <blocks.jsonl> --block all|observation|prediction|correction|output [--parts <selection>]
+
+            Robot selections:
+              er, control, or a comma-separated list of observation,prediction,position,velocity,variance,output.
+              Use --parameters native or aligned. Use --parts runtime --parameters sim for the production baseline.
+
             Options:
               --profile <name>             Tracker profile settings to use. default: sim
               --settings <file>            Tracker settings JSON. Accepts Tracker.DebugHost appsettings.json or capture metadata shape.
@@ -283,7 +292,7 @@ internal sealed record ReplayOptions
               --ball-track-lifetime-ns <v> Override BallTracker.TrackLifetimeNs for replay.
               --merge-window-ns <value>    Override Engine.MergeWindowNs for replay.
               --reorder-window-ns <value>  Override Engine.ReorderWindowNs for replay.
-              --recalculate               Recompute a match MCAP with its recorded settings and processing order.
+              --recalculate               Recompute an ErForce match MCAP with its recorded settings and processing order.
               Match MCAP playback displays saved results by default.
               -h, --help                   Show help.
 

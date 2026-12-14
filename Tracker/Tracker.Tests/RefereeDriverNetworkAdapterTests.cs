@@ -162,6 +162,41 @@ public sealed class RefereeDriverNetworkAdapterTests
             Encoding.UTF8.GetString(socket.SentBytes));
     }
 
+    /// <summary>初回応答を受信してから再判定し、許可された場合だけ制御メッセージを送ること。</summary>
+    [Theory]
+    [InlineData(GameControllerContinueAction.EndGame, true)]
+    [InlineData(GameControllerContinueAction.EndGame, false)]
+    [InlineData(GameControllerContinueAction.ForceStart, true)]
+    [InlineData(GameControllerContinueAction.ForceStart, false)]
+    public async Task GuardedControlClientValidatesAfterInitialOutputAndSendsOnlyWhenApproved(
+        GameControllerContinueAction action, bool allow)
+    {
+        var socket = new RecordingWebSocket("initial output");
+        var validatedAfterInitialOutput = false;
+        var client = new GameControllerWebSocketControlClient(
+            new Uri("ws://localhost/api/control"),
+            (_, _) => Task.FromResult<WebSocket>(socket),
+            (_, _) => { });
+
+        var sent = await client.SendContinueActionAsync(
+            action,
+            _ =>
+            {
+                validatedAfterInitialOutput = socket.ReceiveCount == 1;
+                return Task.FromResult(allow);
+            },
+            CancellationToken.None);
+
+        Assert.Equal(allow, sent);
+        Assert.True(validatedAfterInitialOutput);
+        if (allow)
+            Assert.NotEmpty(socket.SentBytes);
+        else
+            Assert.Empty(socket.SentBytes);
+        Assert.Equal(allow ? 1 : 0, socket.SendCalls);
+        Assert.Equal(1, socket.CloseOutputCount);
+    }
+
     [Fact]
     public async Task ControlClientSetsYellowTeamNameUsingGameControllerUpdateTeamState()
     {
@@ -311,6 +346,7 @@ public sealed class RefereeDriverNetworkAdapterTests
         private WebSocketState state = WebSocketState.Open;
 
         public int CloseOutputCount { get; private set; }
+        public int ReceiveCount => receiveCount;
         public int SendCalls { get; private set; }
         public byte[] SentBytes { get; private set; } = [];
         public override WebSocketCloseStatus? CloseStatus => null;

@@ -2574,6 +2574,29 @@ public sealed class AppHostApplicationModelTests
         Assert.Contains(".github/workflows/dotnet-test.yml", error.Message);
     }
 
+    /// <summary>既定と各モードで起動対象外の資源が混入せず、Duck に同じ受信設定が届くことを確認します。</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("base")]
+    [InlineData("comparison")]
+    [InlineData("match")]
+    public async Task AppHostYamlSelectsOnlyExpectedResources(string? mode)
+    {
+        using var appHost = await CreateAppHostAsync(mode == null ? [] : ["--Testing:Mode=" + mode]);
+        var expected = new List<string> { "simulator", "game-controller", "crane", "cm4-sim", "duck" };
+        if (mode == "comparison")
+            expected.AddRange(["tracker-tigers", "tracker-erforce", "debug-host"]);
+        if (mode == "match")
+            expected.AddRange(["tigers-blue", "autoref-tigers", "ssl-log-recorder", "match-controller"]);
+        Assert.Equal(expected.Order(), appHost.Resources.Select(resource => resource.Name).Order());
+
+        var environment = await GetResourceEnvironmentAsync(Assert.IsType<ContainerResource>(Find(appHost, "duck")));
+        Assert.Equal("sim", environment["Tracker__ActiveProfileName"].ToString());
+        Assert.Equal("224.5.23.2", environment["VisionReceiver__MulticastAddress"].ToString());
+        Assert.Equal("10020", environment["VisionReceiver__Port"].ToString());
+        Assert.Equal(mode == "match", environment.ContainsKey("Tracker__Receive__Enabled"));
+    }
+
     private static async Task<IDistributedApplicationTestingBuilder> CreateAppHostAsync(params string[] additionalArgs)
     {
         var captureRoot = Path.Combine(Path.GetTempPath(), "duck-debug-host-apphost-model-" + Guid.NewGuid().ToString("N"));

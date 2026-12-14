@@ -1,20 +1,32 @@
 # Duck の開発試験を始める
 
-通常の Windows `base` では、Windows の Duck と Docker Desktop の試験資源を UDP 転送で接続します。下図はこの経路の配置です。
+Duck を Windows と Docker のどちらで動かすかによって、試合の制御と通信の経路が変わります。
 
-![Windows と Docker Desktop の開発環境](duck-development-udp.dio.svg)
+![Windows で動かす自動試合と Docker 内で動かす自動試合](../Tracker/Design/Testing/aspire-apphost-match-hosts.dio.svg)
 
-[構成図を原寸で開く](duck-development-udp.dio.svg)
+[構成図を原寸で開く](../Tracker/Design/Testing/aspire-apphost-match-hosts.dio.svg)
 
 ## 起動経路を選ぶ
 
-| 用途 | コマンド | 起動する RuntimeHost | 詳細 |
-| --- | --- | --- | --- |
-| 日常の Windows `base` | `dotnet run --file scripts/start-duck-simulation.cs` | Windows | [Windows と Docker の準備・転送](duck-development-udp-design.md) |
-| Windows 上で標準試合 | `dotnet run --file scripts/start-duck-simulation.cs -- --play-match` | Windows | [試合の手順と受入条件](duck-development-udp-design.md#実機記録と受入状況) |
-| Docker 内で試合 | `dotnet run --file scripts/start-duck-simulation.cs -- --play-docker-match` | Linux コンテナ | [試合の起動準備](../Tracker/Design/Testing/aspire-apphost-match.md#起動前の確認) |
+3経路とも、シミュレーター、ゲームコントローラー、Crane、CM4 シミュレーター、Duck を使います。違うのは Duck の実行場所と、試合を自動で進めるサービスです。
 
-`--windows-match-diagnostic` は通信診断用です。正式な試合受入には使いません。
+| 目的 | 起動方法 | 共通の5つに加えて動くもの | 動かないもの |
+| --- | --- | --- | --- |
+| Windows で手動試験 | 引数なし | Windows の Duck と Docker をつなぐ UDP 転送 | 青の対戦 AI、自動審判、試合の自動進行と自動録画、Docker 内の Duck |
+| Windows で自動試合 | `--play-match` | UDP 転送、青の対戦 AI、自動審判、観測用トラッカーとビューワー。Windows の AppHost が試合を進め、MCAP を保存 | Docker 内の Duck、Docker 側の試合制御 `match-controller`、`ssl-log-recorder` |
+| Docker 内で自動試合 | `--play-docker-match` | 青の対戦 AI、自動審判、`match-controller`、`ssl-log-recorder`。Duck も Docker 内 | Windows の Duck、Windows／Docker 間の開発用 UDP 転送、Windows 試合の観測サービスと MCAP 録画 |
+
+次のコマンドはリポジトリの最上位で実行します。
+
+```powershell
+dotnet run --file scripts/start-duck-simulation.cs
+dotnet run --file scripts/start-duck-simulation.cs -- --play-match
+dotnet run --file scripts/start-duck-simulation.cs -- --play-docker-match
+```
+
+試合を自分で操作する場合は、引数なしで起動した後、Aspire Dashboard に表示されるゲームコントローラーの接続先を開きます。試合の通信だけを診断するなら `--windows-match-diagnostic` を使います。この診断は試合の受入結果には含めません。
+
+設定の入口は [apphost.yaml](Duck.Testing.AppHost/apphost.yaml) です。初期値は YAML にあり、起動ツールが経路に合わせて値を上書きします。たとえば `--play-match` は AppHost の `base` に対戦用資源を追加する経路で、`match` ではありません。直接起動のモード、別の YAML の使い方、上書きの順序は [AppHost の設定](../Tracker/Design/Testing/aspire-apphost-yaml.md)を参照してください。Duck 単体の `appsettings.yaml` とは別です。
 
 ## 準備
 
@@ -40,7 +52,7 @@ Windows 標準試合は `PREPARE_KICKOFF` から `NORMAL_START` の送信まで1
 
 ## 結果を確認する
 
-- **Windows `base`** — Aspire Dashboard、起動端末、`artifacts/duck-simulation/<run-id>/apphost-*.stdout-stderr.log` を確認します。
+- **Windows `base`** — Aspire Dashboard、起動端末、`artifacts/duck-simulation/<stack-id>/apphost-*.stdout-stderr.log` を確認します。
 - **Windows `--play-match`** — `artifacts/duck-simulation/<run-id>/windows-match-result.json` の起動、通信、試合開始、時計、終了の証拠を確認します。環境の起動成功だけでは試合完走になりません。`RUNNING` 後の時計進行と `POST_GAME` を確認してください。
 - **Windows の録画** — 同じ試行フォルダの `windows-match-recording-result.json` で録画状態と保存先を確認します。完成時は `recording/match-capture.mcap` に保存します。[録画と再生](duck-development-udp-design.md#windows-標準試走の録画と再生)
 - **Docker `--play-docker-match`** — 試合結果は Windows の一時フォルダにある `duck-aspire-match-results/<stackId>/match-result.json` で確認します。終了判定と失敗理由は[試合結果の読み方](../Tracker/Design/Testing/aspire-apphost-match.md#試合結果を読む)を参照してください。
