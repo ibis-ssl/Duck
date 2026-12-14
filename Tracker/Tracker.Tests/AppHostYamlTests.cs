@@ -1,0 +1,130 @@
+using Aspire.Hosting.Testing;
+using Duck.Testing.AppHost;
+using Microsoft.Extensions.Configuration;
+
+namespace Tracker.Tests;
+
+/// <summary>開発用起動設定を配布された YAML から読み、従来の優先順と異常時の境界を検証します。</summary>
+public sealed class AppHostYamlTests
+{
+    /// <summary>指定なしと各モードで移行前の既定値と採用元が一致することを確認します。</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("base")]
+    [InlineData("comparison")]
+    [InlineData("match")]
+    public async Task DefaultsAndSourcesMatchOriginalModes(string? mode)
+    {
+        using var configuration = new ConfigurationManager();
+        if (mode != null)
+            configuration.AddCommandLine([$"--Testing:Mode={mode}"]);
+        await AppHostYaml.ConfigureAsync(configuration);
+
+        var match = mode == "match";
+        var defaults = new Dictionary<string, string>
+        {
+            ["Testing:Mode"] = mode ?? "base",
+            ["Testing:ContainerLifetime:Mode"] = "session",
+            ["Testing:Simulator:Geometry"] = "2020B",
+            ["Testing:Simulator:Realism"] = "None",
+            ["Testing:Simulator:IbisPort"] = "12346",
+            ["Testing:Simulator:IbisTeamColor"] = "yellow",
+            ["Testing:Crane:Planner"] = match ? "rvo2" : "visibility_graph",
+            ["Testing:Crane:TeamName"] = match ? "ibis" : "crane",
+            ["Testing:Crane:TeamColor"] = "YELLOW",
+            ["Testing:RuntimeHostOnWindows"] = "false",
+            ["Testing:DebugHost:VisionObserverEnabled"] = "false",
+            ["Testing:MatchReadinessOnly"] = "false",
+            ["Testing:MatchRecording:Enabled"] = "false",
+            ["Testing:WindowsMatch:HalfSeconds"] = "45",
+            ["Testing:WindowsMatch:CameraCount"] = "2",
+            ["Testing:WindowsMatch:VisionNoise"] = "on",
+            ["RefereeDriver:Enabled"] = "false",
+            ["MatchController:MaximumDuration"] = "00:05:00",
+            ["MatchController:ReadinessTimeout"] = "00:02:00",
+            ["MatchController:RequireInPlayProgress"] = "false"
+        };
+        var yaml = Assert.Single(((IConfigurationRoot)configuration).Providers.OfType<AppHostYaml>());
+        foreach (var (key, expected) in defaults)
+        {
+            Assert.Equal(expected, configuration[key]);
+            var source = key is "Testing:Crane:Planner" or "Testing:Crane:TeamName"
+                ? match ? "apphost-match.yaml" : "apphost-simulation.yaml"
+                : "apphost.yaml";
+            Assert.Equal(source, Path.GetFileName(yaml.Origin(key).File));
+        }
+        Assert.Null(configuration["Testing:Compose:StandardBaseEnabled"]);
+        Assert.Null(configuration["Testing:IdentityControl:DesktopBridgeEnabled"]);
+    }
+
+    /// <summary>明示したファイルを使い、既存設定、環境変数、コマンドラインの順で上書きします。</summary>
+    [Fact]
+    public async Task ExistingProvidersOverrideSelectedYaml()
+    {
+        var prefix = "DUCK_TEST_" + Guid.NewGuid().ToString("N") + "_";
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var entry = Path.Combine(directory.FullName, "custom.yaml");
+            File.WriteAllText(entry, ReadEntry().Replace("12346", "12347").Replace("2020B", "Custom"));
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "apphost-match.yaml"), Path.Combine(directory.FullName, "apphost-match.yaml"));
+            Environment.SetEnvironmentVariable(prefix + "Testing__Mode", "comparison");
+            Environment.SetEnvironmentVariable(prefix + "Testing__Simulator__IbisPort", "12349");
+            using var configuration = new ConfigurationManager();
+            configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Testing:Simulator:IbisPort"] = "12348",
+                ["Testing:Crane:TeamName"] = "custom_team"
+            });
+            configuration.AddEnvironmentVariables(prefix);
+            configuration.AddCommandLine(["--Testing:Mode=match", "--AppHostYaml=" + entry]);
+            await AppHostYaml.ConfigureAsync(configuration);
+            Assert.Equal("match", configuration["Testing:Mode"]);
+            Assert.Equal("rvo2", configuration["Testing:Crane:Planner"]);
+            Assert.Equal("custom_team", configuration["Testing:Crane:TeamName"]);
+            Assert.Equal("Custom", configuration["Testing:Simulator:Geometry"]);
+            Assert.Equal("12349", configuration["Testing:Simulator:IbisPort"]);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(prefix + "Testing__Mode", null);
+            Environment.SetEnvironmentVariable(prefix + "Testing__Simulator__IbisPort", null);
+            directory.Delete(true);
+        }
+    }
+
+    /// <summary>不正な型、範囲、条件、構文、上限を資源登録より前に拒否し、値を例外に含めません。</summary>
+    [Theory]
+    [InlineData("IbisPort: 12346", "IbisPort: \"12346\"")]
+    [InlineData("CameraCount: 2", "CameraCount: 3")]
+    [InlineData("Enabled: false", "Enabled: 1")]
+    [InlineData("VisionNoise: \"on\"", "Other: true")]
+    [InlineData("mode !=", "missing ==")]
+    [InlineData("version: 1", "version: [")]
+    [InlineData("version: 1", "oversize")]
+    public async Task InvalidYamlFailsBeforeAppHostRegistration(string before, string after)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string entry = Path.Combine(directory.FullName, "private-marker.yaml");
+            string yaml = ReadEntry().Replace("2020B", "private-marker");
+            File.WriteAllText(entry, after == "oversize" ? yaml + "#" + new string('x', 1048576) : yaml.Replace(before, after));
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "apphost-simulation.yaml"), Path.Combine(directory.FullName, "apphost-simulation.yaml"));
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            {
+                using var host = await DistributedApplicationTestingBuilder.CreateAsync<Projects.Duck_Testing_AppHost>(
+                    ["--AppHostYaml=" + entry, "--Testing:Mode=base", "--Testing:Simulator:IbisPort=12346",
+                     "--Testing:IdentityControl:DockerExecutable=should-not-run"]);
+            });
+            Assert.Contains("Invalid AppHost YAML", error.Message);
+            Assert.DoesNotContain("private-marker", error.ToString());
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
+    private static string ReadEntry() => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "apphost.yaml"));
+}

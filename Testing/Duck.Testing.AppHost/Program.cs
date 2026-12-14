@@ -182,6 +182,7 @@ if (args.Length > 0 && args[0] == "--summarize-autoref-input-archive")
 LauncherLogHandles.PreventChildInheritance();
 AppHostTerminationState.Reset();
 var builder = DistributedApplication.CreateBuilder(args);
+await AppHostYaml.ConfigureAsync(builder.Configuration);
 var repositoryRoot = FindRepositoryRoot();
 const string containerLifetimeModeKey = "Testing:ContainerLifetime:Mode";
 var configuredContainerLifetimeMode = builder.Configuration[containerLifetimeModeKey];
@@ -252,8 +253,8 @@ if (composeHostNetworkingSetting is not null && !bool.TryParse(composeHostNetwor
 var useComposeHostNetworking = IsEnabled(composeHostNetworkingSetting);
 if (useComposeHostNetworking &&
     (!IsEnabled(builder.Configuration["Testing:RuntimeHostOnWindows"]) ||
-     (builder.Configuration["Testing:Mode"] ?? "base") != "base" ||
-     (builder.Configuration["Testing:Crane:Planner"] ?? "visibility_graph") != "visibility_graph"))
+     builder.Configuration["Testing:Mode"] != "base" ||
+     builder.Configuration["Testing:Crane:Planner"] != "visibility_graph"))
 {
     throw new InvalidOperationException(
         $"{composeHostNetworkingKey} requires Testing:RuntimeHostOnWindows=true, Testing:Mode=base and Testing:Crane:Planner=visibility_graph.");
@@ -489,10 +490,10 @@ if (IsEnabled(builder.Configuration["Testing:VisionSimulationOnly"]))
         Path.Combine(Path.GetTempPath(), "duck-aspire-stack.lock");
     using var visionOnlyOwnershipLease = StackOwnershipLease.Acquire(visionOnlyLockPath);
     var visionOnlyRunId = builder.Configuration["Testing:Diagnostics:RunId"] ?? Guid.NewGuid().ToString("N");
-    var visionSimulatorGeometry = builder.Configuration["Testing:Simulator:Geometry"] ?? "2020B";
-    var visionSimulatorRealism = builder.Configuration["Testing:Simulator:Realism"] ?? "None";
-    var visionSimulatorIbisPort = builder.Configuration["Testing:Simulator:IbisPort"] ?? "12346";
-    var simulatorTeamColor = builder.Configuration["Testing:Simulator:IbisTeamColor"] ?? "yellow";
+    var visionSimulatorGeometry = builder.Configuration["Testing:Simulator:Geometry"]!;
+    var visionSimulatorRealism = builder.Configuration["Testing:Simulator:Realism"]!;
+    var visionSimulatorIbisPort = builder.Configuration["Testing:Simulator:IbisPort"]!;
+    var simulatorTeamColor = builder.Configuration["Testing:Simulator:IbisTeamColor"]!;
     if (!int.TryParse(visionSimulatorIbisPort, out var visionSimulatorIbisPortNumber) ||
         visionSimulatorIbisPortNumber is < 1 or > 65535)
     {
@@ -557,10 +558,10 @@ if (IsEnabled(builder.Configuration["Testing:GameControllerVisionOnly"]))
         throw new InvalidOperationException(
             "Testing:OwnedReconfiguration:Enabled requires Testing:IdentityControl:DockerContext and Testing:IdentityControl:ExpectedEngineId.");
     }
-    var gcVisionSimulatorGeometry = builder.Configuration["Testing:Simulator:Geometry"] ?? "2020B";
-    var gcVisionSimulatorRealism = builder.Configuration["Testing:Simulator:Realism"] ?? "None";
-    var gcVisionSimulatorIbisPort = builder.Configuration["Testing:Simulator:IbisPort"] ?? "12346";
-    var gcVisionSimulatorTeamColor = builder.Configuration["Testing:Simulator:IbisTeamColor"] ?? "yellow";
+    var gcVisionSimulatorGeometry = builder.Configuration["Testing:Simulator:Geometry"]!;
+    var gcVisionSimulatorRealism = builder.Configuration["Testing:Simulator:Realism"]!;
+    var gcVisionSimulatorIbisPort = builder.Configuration["Testing:Simulator:IbisPort"]!;
+    var gcVisionSimulatorTeamColor = builder.Configuration["Testing:Simulator:IbisTeamColor"]!;
     if (!int.TryParse(gcVisionSimulatorIbisPort, out var gcVisionSimulatorIbisPortNumber) ||
         gcVisionSimulatorIbisPortNumber is < 1 or > 65535)
     {
@@ -698,7 +699,7 @@ if (IsEnabled(builder.Configuration["Testing:GameControllerVisionOnly"]))
     return 0;
 }
 
-var testingMode = builder.Configuration["Testing:Mode"] ?? "base";
+var testingMode = builder.Configuration["Testing:Mode"]!;
 if (testingMode is not "base" and not "comparison" and not "match")
 {
     throw new InvalidOperationException($"Unsupported Testing:Mode '{testingMode}'. Supported modes are 'base', 'comparison', and 'match'.");
@@ -730,7 +731,7 @@ if (matchRecordingEnabled && testingMode != "match")
 await ResolveDockerIdentityAsync();
 
 var simulatorIbisPort =
-    builder.Configuration["Testing:Simulator:IbisPort"] ?? "12346";
+    builder.Configuration["Testing:Simulator:IbisPort"]!;
 var hostRuntimeDockerPeripherals = IsEnabled(builder.Configuration["Testing:RuntimeHostOnWindows"]);
 if (hostRuntimeDockerPeripherals &&
     (IsEnabled(builder.Configuration["RefereeDriver:Enabled"]) ||
@@ -746,8 +747,7 @@ if (hostRuntimeDockerPeripherals && usePersistentContainerLifetime)
 }
 var duckVisionInterfaceAddress = builder.Configuration["Testing:Duck:VisionInterfaceAddress"];
 var refereeDriverInterfaceAddress = builder.Configuration["Testing:RefereeDriver:InterfaceAddress"];
-var cranePlanner = builder.Configuration["Testing:Crane:Planner"] ??
-    (testingMode == "match" ? "rvo2" : "visibility_graph");
+var cranePlanner = builder.Configuration["Testing:Crane:Planner"]!;
 const string developmentUdpTransferKey = "Testing:Compose:DevelopmentUdpTransfer";
 var useDevelopmentUdpTransfer = IsEnabled(builder.Configuration[developmentUdpTransferKey]);
 var windowsMatchDirectory = builder.Configuration["Testing:WindowsMatch:ResultDirectory"];
@@ -815,11 +815,11 @@ using var stackOwnershipLease = StackOwnershipLease.Acquire(ownershipLockPath);
 var simulatorImageTag =
     builder.Configuration["Testing:Simulator:ImageTag"] ?? (testingMode == "match" ? "latest" : FixedMatchDocker.SimulatorTag);
 var simulatorGeometry =
-    builder.Configuration["Testing:Simulator:Geometry"] ?? "2020B";
+    builder.Configuration["Testing:Simulator:Geometry"]!;
 var simulatorRealism =
-    builder.Configuration["Testing:Simulator:Realism"] ?? "None";
+    builder.Configuration["Testing:Simulator:Realism"]!;
 var simulatorIbisTeamColor =
-    builder.Configuration["Testing:Simulator:IbisTeamColor"] ?? "yellow";
+    builder.Configuration["Testing:Simulator:IbisTeamColor"]!;
 var craneImageTag =
     builder.Configuration["Testing:Crane:ImageTag"] ??
     (testingMode == "match" ? "scenario-develop" : FixedMatchDocker.CraneTag);
@@ -829,9 +829,7 @@ if (standardWindowsMatch)
     craneImageTag = FixedMatchDocker.ResolveWindowsMatchCraneTag(builder.Configuration["Testing:Crane:ImageTag"]);
 var tigersImageTag = builder.Configuration["Testing:Comparison:TigersImageTag"] ?? (testingMode == "match" ? "latest" : "2025");
 var erForceImageTag = builder.Configuration["Testing:Comparison:ErForceImageTag"] ?? "2025.1.0";
-var craneFixtureSettings = CraneFixtureSettings.FromConfiguration(
-    builder.Configuration,
-    testingMode == "match" ? "ibis" : CraneFixtureSettings.DefaultTeamName);
+var craneFixtureSettings = CraneFixtureSettings.FromConfiguration(builder.Configuration);
 var craneTeamName = craneFixtureSettings.TeamName;
 var craneTeamColor = craneFixtureSettings.TeamColor;
 var cm4SimulatorImageTag =
@@ -866,7 +864,7 @@ if (windowsMatchDirectory is not null)
     if (Path.GetFullPath(windowsMatchDirectory) != Path.Combine(repositoryRoot, "artifacts", "duck-simulation", stackId) ||
         stackId != duckRunId || !Directory.Exists(windowsMatchDirectory))
         throw new InvalidOperationException("The Windows development match requires the current launcher result directory.");
-    var halfSecondsText = builder.Configuration["Testing:WindowsMatch:HalfSeconds"] ?? "45";
+    var halfSecondsText = builder.Configuration["Testing:WindowsMatch:HalfSeconds"]!;
     if (!int.TryParse(halfSecondsText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var halfSeconds) || halfSeconds is < 1 or > 148)
         throw new InvalidOperationException("Testing:WindowsMatch:HalfSeconds must be an integer from 1 to 148.");
     if (standardWindowsMatch)
@@ -1213,10 +1211,10 @@ if (testingMode == "match")
         .WithEnvironment("MatchController__ParticipantResources", "simulator,game-controller,crane,duck,tigers-blue,autoref-tigers,ssl-log-recorder")
         .WithEnvironment("MatchController__ParticipantStatusPath", "/match-results/participant-status.json")
         .WithEnvironment("MatchController__ResultPath", "/match-results/match-result.json")
-        .WithEnvironment("MatchController__MaximumDuration", builder.Configuration["MatchController:MaximumDuration"] ?? "00:05:00")
-        .WithEnvironment("MatchController__ReadinessTimeout", builder.Configuration["MatchController:ReadinessTimeout"] ?? "00:02:00")
+        .WithEnvironment("MatchController__MaximumDuration", builder.Configuration["MatchController:MaximumDuration"]!)
+        .WithEnvironment("MatchController__ReadinessTimeout", builder.Configuration["MatchController:ReadinessTimeout"]!)
         .WithEnvironment("MatchController__RequireInPlayProgress",
-            builder.Configuration["MatchController:RequireInPlayProgress"] ?? "false")
+            builder.Configuration["MatchController:RequireInPlayProgress"]!)
         .WithBindMount(resultDirectory, "/match-results", isReadOnly: false)
         .WithContainerRuntimeArgs(
             "--label", $"{DockerContainerSpec.OwnerLabel}={DockerContainerSpec.OwnerValue}",
