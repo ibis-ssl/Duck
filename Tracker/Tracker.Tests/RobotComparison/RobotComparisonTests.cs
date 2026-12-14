@@ -12,13 +12,16 @@ public sealed class RobotComparisonTests
     [Theory]
     [InlineData("input.tsv", "expected.tsv")]
     [InlineData("candidates.tsv", "published.tsv")]
+    [InlineData("late.tsv", "late-published.tsv")]
     public void NativeTraceMatchesReferenceAtEveryStage(string input, string expected) =>
         VerifyRows(input, expected, internalTrace: false);
 
     /// <summary>出力されない候補も含め、実際の補正時刻、主カメラ、雑音、補正前後の値を本家と照合する。</summary>
-    [Fact]
-    public void HiddenCandidatesAreUpdatedInTheSameOrderAsTheOriginal() =>
-        VerifyRows("candidates.tsv", "internal.tsv", internalTrace: true);
+    [Theory]
+    [InlineData("candidates.tsv", "internal.tsv")]
+    [InlineData("late.tsv", "late-internal.tsv")]
+    public void HiddenCandidatesAreUpdatedInTheSameOrderAsTheOriginal(string input, string expected) =>
+        VerifyRows(input, expected, internalTrace: true);
 
     private static void VerifyRows(string input, string expectedName, bool internalTrace)
     {

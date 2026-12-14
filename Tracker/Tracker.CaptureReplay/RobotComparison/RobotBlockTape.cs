@@ -1,0 +1,119 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Tracker.CaptureReplay;
+
+// 出力とともに計算直前の入力を残す。直前までの別方式の状態を再構成せず、1 行だけでも照合できる。
+internal sealed class RobotBlockTape(TextWriter destination, RobotComparisonMode mode, Func<ComparisonStep> active)
+{
+    private const string Format = "duck.robot-block.v1/ssl-mm-rad-ns";
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        RespectRequiredConstructorParameters = true,
+        RespectNullableAnnotations = true,
+    };
+
+    private readonly record struct Row(
+        string Schema, string Case, int Step, long QueryNs, string Team, uint Id, long Sequence,
+        string Block, string Parts, string Parameters, JsonElement Input, JsonElement Output);
+
+    private long sequence;
+
+    internal void Write<TInput, TResult>(string block, TInput input, TResult result)
+    {
+        var step = active();
+        var row = new Row(Format, step.Case, step.Index, step.QueryNs, step.Team, step.Id, ++sequence,
+            block, mode.Label, mode.Aligned ? "aligned" : "native",
+            JsonSerializer.SerializeToElement(input, Json), JsonSerializer.SerializeToElement(result, Json));
+        destination.WriteLine(JsonSerializer.Serialize(row, Json));
+    }
+
+    internal static int Replay(string path, string block, string[] options, TextWriter output, TextWriter errors)
+    {
+        if (block is not ("observation" or "prediction" or "correction" or "output" or "all"))
+        {
+            throw new InvalidDataException("ブロックは observation、prediction、correction、output、all から指定してください。");
+        }
+
+        RobotParts? replacement = options switch
+        {
+            [] => null,
+            ["--parts", var parts] => RobotComparisonMode.Parse(parts),
+            _ => throw new InvalidDataException("単体再生の追加指定は --parts のみです。"),
+        };
+
+        long checkedRows = 0;
+        long changedRows = 0;
+        Row? previous = null;
+        foreach (var line in File.ReadLines(path))
+        {
+            var row = JsonSerializer.Deserialize<Row>(line, Json);
+            if (row.Schema != Format || row.Team is not ("Y" or "B") || row.Step < 1 || row.Sequence < 1
+                || row.QueryNs < 0 || string.IsNullOrWhiteSpace(row.Case)
+                || row.Parameters is not ("native" or "aligned")
+                || row.Block is not ("observation" or "prediction" or "correction" or "output")
+                || (previous is { } last && last.Case == row.Case
+                    && (row.Team != last.Team || row.Id != last.Id || row.Sequence <= last.Sequence
+                        || row.Step < last.Step || row.QueryNs < last.QueryNs)))
+            {
+                throw new InvalidDataException($"単体再生の形式または順序が不正です: {row.Case}/{row.Sequence}");
+            }
+
+            previous = row;
+            if (block != "all" && block != row.Block)
+            {
+                continue;
+            }
+
+            var original = RobotComparisonMode.Parse(row.Parts);
+            var replay = new RobotComparisonMode(replacement ?? original, row.Parameters == "aligned");
+            var actual = Recalculate(row, replay);
+            checkedRows++;
+            if (!JsonElement.DeepEquals(actual, row.Output))
+            {
+                if (changedRows++ == 0)
+                {
+                    errors.WriteLine($"最初の差: {row.Case} step={row.Step} seq={row.Sequence} {row.Block}");
+                }
+            }
+
+            output.WriteLine(JsonSerializer.Serialize(row with { Parts = replay.Label, Output = actual }, Json));
+        }
+
+        if (checkedRows == 0)
+        {
+            throw new InvalidDataException("該当する処理の入力がありません。");
+        }
+
+        errors.WriteLine($"単体再生: {checkedRows} 行、差分 {changedRows} 行");
+        return replacement is null && changedRows > 0 ? 1 : 0;
+    }
+
+    private static JsonElement Recalculate(Row row, RobotComparisonMode mode)
+    {
+        var input = row.Input;
+        switch (row.Block)
+        {
+            case "observation":
+                var observations = input.Deserialize<ObservationInput>(Json);
+                return JsonSerializer.SerializeToElement(RobotComparisonBlocks.Select(observations, mode), Json);
+            case "prediction":
+                var state = input.Deserialize<PredictionInput>(Json);
+                return JsonSerializer.SerializeToElement(RobotComparisonBlocks.Predict(state, mode), Json);
+            case "correction":
+                var prediction = input.Deserialize<Prediction>(Json);
+                return JsonSerializer.SerializeToElement(RobotComparisonBlocks.Correct(prediction, mode), Json);
+            case "output":
+                var read = input.Deserialize<OutputInput>(Json);
+                if (read.QueryNs != row.QueryNs)
+                {
+                    throw new InvalidDataException("出力と共通部の照会時刻が一致しません。");
+                }
+                return JsonSerializer.SerializeToElement(RobotComparisonBlocks.Output(read, mode), Json);
+            default:
+                throw new InvalidDataException("未知のブロックです。");
+        }
+    }
+}

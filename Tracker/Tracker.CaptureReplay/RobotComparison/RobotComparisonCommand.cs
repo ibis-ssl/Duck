@@ -20,18 +20,25 @@ internal static class RobotComparisonCommand
     {
         try
         {
+            if (args is [var tapePath, "--block", var block, .. var options])
+            {
+                return RobotBlockTape.Replay(tapePath, block, options, output, errors);
+            }
+
+            var blocks = args is [.., "--trace", "blocks"];
             var internalTrace = args is [.., "--trace", "internal"];
-            if (internalTrace)
+            if (internalTrace || blocks)
             {
                 args = args[..^2];
             }
 
             if (args is not [var path, "--parts", var parts, "--parameters", var parameters]
                 || (parts == "duck" ? parameters != "sim" : parameters is not ("native" or "aligned"))
-                || (internalTrace && parts is "matrix" or "duck"))
+                || ((internalTrace || blocks) && parts is "matrix" or "duck"))
             {
-                errors.WriteLine("compare-robots 入力.tsv --parts er|control|matrix|処理,... --parameters native|aligned [--trace internal]");
+                errors.WriteLine("compare-robots 入力.tsv --parts er|control|matrix|処理,... --parameters native|aligned [--trace internal|blocks]");
                 errors.WriteLine("compare-robots 入力.tsv --parts duck --parameters sim");
+                errors.WriteLine("compare-robots 記録.jsonl --block all|observation|prediction|correction|output [--parts 処理,...]");
                 return 2;
             }
 
@@ -43,9 +50,12 @@ internal static class RobotComparisonCommand
                 "matrix" => Enumerable.Range(0, (int)RobotParts.Er + 1).Select(i => (RobotParts)i).ToArray(),
                 _ => [RobotComparisonMode.Parse(parts)],
             };
-            var needsProduct = includeProduct || combinations.Any(p => !p.HasFlag(RobotParts.Observation));
-            output.Write(matrix ? "mode\tparameters\t" : "");
-            output.WriteLine(internalTrace ? InternalHeader : OutputHeader);
+            var needsProduct = includeProduct || blocks || combinations.Any(p => !p.HasFlag(RobotParts.Observation));
+            if (!blocks)
+            {
+                output.Write(matrix ? "mode\tparameters\t" : "");
+                output.WriteLine(internalTrace ? InternalHeader : OutputHeader);
+            }
             ComparisonStep active = default;
             ProductRobotTrace? product = null;
             var tracks = new List<(string Prefix, RobotComparisonTracker Tracker)>();
@@ -61,7 +71,8 @@ internal static class RobotComparisonCommand
                         var mode = new RobotComparisonMode(selection, parameters == "aligned");
                         var prefix = matrix ? $"{mode.Label}\t{parameters}\t" : "";
                         var tracker = new RobotComparisonTracker(mode,
-                            internalTrace ? row => WriteInternal(output, active, row) : null);
+                            internalTrace ? row => WriteInternal(output, active, row) : null,
+                            blocks ? new RobotBlockTape(output, mode, () => active) : null);
                         tracks.Add((prefix, tracker));
                     }
                 }
@@ -75,7 +86,7 @@ internal static class RobotComparisonCommand
                 foreach (var (prefix, tracker) in tracks)
                 {
                     var (result, updates) = tracker.Step(step.QueryNs, step.Sample, accepted);
-                    if (!internalTrace)
+                    if (!internalTrace && !blocks)
                     {
                         WriteRows(output, step, result, updates, prefix);
                     }
@@ -84,7 +95,7 @@ internal static class RobotComparisonCommand
 
             return 0;
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
             errors.WriteLine(ex.Message);
             return 2;

@@ -1,0 +1,119 @@
+using System.Text.Json.Nodes;
+using Tracker.CaptureReplay;
+
+namespace Tracker.Tests;
+
+/// <summary>各ブロックの入出力を保存し、他の処理を動かさずに再計算できることを検証する。</summary>
+public sealed class RobotBlockReplayTests
+{
+    /// <summary>非表示候補の更新を含め、1 行ずつ再計算すると記録時と同じ出力が得られる。</summary>
+    [Theory]
+    [InlineData("er", "native")]
+    [InlineData("control", "aligned")]
+    [InlineData("observation,velocity", "aligned")]
+    public void EachRecordedBoundaryCanBeRunOnItsOwn(string parts, string parameters)
+    {
+        var tape = Record(parts, parameters);
+        var replay = Replay(tape, "all");
+        Assert.Equal(0, replay.Code);
+        Assert.Equal(tape, replay.Output);
+        foreach (var block in new[] { "observation", "prediction", "correction", "output" })
+        {
+            var rows = Lines(tape).Where(r => r["block"]!.GetValue<string>() == block);
+            var one = rows.Last().ToJsonString() + Environment.NewLine;
+            var isolated = Replay(one, block);
+            Assert.Equal(0, isolated.Code);
+            Assert.True(JsonNode.DeepEquals(JsonNode.Parse(one), JsonNode.Parse(isolated.Output)));
+        }
+    }
+
+    /// <summary>同じ系列で、予測の出力がそのまま補正の入力になり、補正後状態を選んで出力する。</summary>
+    [Fact]
+    public void PredictionAndCorrectionShareTheStateIncludingCovariance()
+    {
+        var tape = Lines(Record("er", "native")).ToArray();
+        var count = 0;
+        for (var i = 0; i < tape.Length; i++)
+        {
+            if (tape[i]["block"]!.GetValue<string>() != "prediction")
+            {
+                continue;
+            }
+            Assert.Equal("correction", tape[i + 1]["block"]!.GetValue<string>());
+            Assert.True(JsonNode.DeepEquals(tape[i]["output"], tape[i + 1]["input"]));
+            count++;
+        }
+
+        Assert.Equal(42, count);
+        Assert.Contains(tape, r => r["block"]!.GetValue<string>() == "output" && r["output"] is null);
+        Assert.True(JsonNode.DeepEquals(tape[2]["output"], tape[3]["input"]!["track"]));
+    }
+
+    /// <summary>単体で別方式に差し替えても、入力値や候補の順序が巻き戻らないことを検証する。</summary>
+    [Theory]
+    [InlineData("observation")]
+    [InlineData("prediction")]
+    [InlineData("correction")]
+    [InlineData("output")]
+    public void SwitchingOneBlockPreservesItsRecordedInputs(string block)
+    {
+        var tape = Record("er", "native");
+        var original = Lines(tape).Where(r => r["block"]!.GetValue<string>() == block).ToArray();
+        var changed = Replay(tape, block, "--parts", "control");
+        Assert.Equal(0, changed.Code);
+        Assert.Contains("最初の差", changed.Errors);
+        var rows = Lines(changed.Output).ToArray();
+        Assert.Equal(original.Length, rows.Length);
+        for (var i = 0; i < rows.Length; i++)
+        {
+            Assert.True(JsonNode.DeepEquals(original[i]["input"], rows[i]["input"]));
+            Assert.True(JsonNode.DeepEquals(original[i]["sequence"], rows[i]["sequence"]));
+        }
+    }
+
+    /// <summary>期待値が壊れていたら差のあった位置を示し、候補のない状態からの復元要求は拒否する。</summary>
+    [Fact]
+    public void VerifierRejectsBadExpectedOutputAndMissingHistory()
+    {
+        var first = Lines(Record("er", "native")).First();
+        first["output"] = new JsonArray();
+        var different = Replay(first.ToJsonString(), "observation");
+        Assert.Equal(1, different.Code);
+        Assert.Contains("backfill step=1 seq=1 observation", different.Errors);
+
+        var unsupported = Replay(Record("control", "native"), "observation", "--parts", "er");
+        Assert.Equal(2, unsupported.Code);
+        Assert.Contains("復元できません", unsupported.Errors);
+    }
+
+    private static IEnumerable<JsonNode> Lines(string tape) =>
+        tape.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries).Select(line => JsonNode.Parse(line)!);
+
+    private static string Record(string parts, string parameters)
+    {
+        using var output = new StringWriter();
+        using var errors = new StringWriter();
+        var path = Path.Combine(AppContext.BaseDirectory, "RobotComparison", "candidates.tsv");
+        var code = CaptureReplayCommand.Run(
+            ["compare-robots", path, "--parts", parts, "--parameters", parameters, "--trace", "blocks"], output, errors);
+        Assert.True(code == 0, errors.ToString());
+        return output.ToString();
+    }
+
+    private static (int Code, string Output, string Errors) Replay(string tape, string block, params string[] flags)
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, tape);
+            using var output = new StringWriter();
+            using var errors = new StringWriter();
+            var code = CaptureReplayCommand.Run(["compare-robots", path, "--block", block, .. flags], output, errors);
+            return (code, output.ToString(), errors.ToString());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+}

@@ -77,6 +77,23 @@
 - 同じカメラの古い撮影は無視するが、別カメラから遅れて届いた撮影で更新時刻が戻る場合がある。ここは本家のリリースビルドの観測結果との比較に限る。
 - ±π 付近の向きは、測定値と予測値の差を取る前後の丸め順で回転方向が変わった。フィールド座標に換算する時点をそろえて解消した。
 
+### さらに 800 ケースで隠れた候補の更新順を検証
+
+上の 181 ケースとは別に、後着やカメラの同時観測を含む試験を本家と再照合した。
+
+| 追加の入力 | 照会数 | 表示に関する行数 | 補正の内部行数 | 表示列の最大位置差 | 表示列の最大速度差 |
+|---|---:|---:|---:|---:|---:|
+| 3 カメラ等 200 ケース | 8,000 | 21,365 | 14,115 | 1.66×10⁻⁹ mm 以下 | 2.95×10⁻⁸ mm/s 以下 |
+| 別に用意した 2 カメラ 600 ケース | 24,000 | 61,440 | 28,381 | 5.07×10⁻⁹ mm 以下 | 3.28×10⁻⁸ mm/s 以下 |
+
+最初の 200 ケースでは、表示で 21 ケース、内部補正で 59 ケースに差があった。
+例として、210 ms にカメラ 1 が 0 mm を撮影し、250 ms にカメラ 0 が 300 mm を撮影。その後にカメラ 2 から 230 ms の撮影が届いた。
+表示中の候補を再び補正すると 446.241 mm になったが、本家は 360.739 mm を維持した。
+
+原因は、未処理の撮影を持つ候補の扱いだった。複製時には待ち行列も引き継ぎ、主カメラとその撮影時刻は、受け取った時点ではなく実際に補正するときに変える。
+修正後は 181 + 200 + 600 の計 981 ケース、47,008 照会。表示列 133,048 行、内部補正 58,509 行がすべて上記の許容範囲に収まった。
+[後着の再現入力](../Tracker/Tracker.Tests/RobotComparison/late.tsv)では、表示が同じでも内部補正が 1 行足りない場合も検出する。
+
 ## 部分ごとの比較
 
 同じ入力で 5 か所を独立に選び、全 32 通りを実行する。これに加え、製品の `TrackerEngine` を `sim` 設定で一度動かし、外れ値の選別を通った実際の採用列と確定済み出力を `duck` として別に残す。
@@ -103,6 +120,25 @@
 `duck` だけが製品の実計算で、比較用に抽出した 1 台分を信頼度 1 として入力する。標準の並べ替え待ち 100 ms、まとめる幅 20 ms を保ち、未確定の末尾は強制確定しない。
 `duck` の出力は最後に確定した値で、`er` の予測先と同一の時刻を表すとは限らない。
 
+## ある時点の計算だけを再生する
+
+「230 ms の撮影を受けた時点の観測選択だけを変えたらどうなるか」を、試合全体を繰り返さずに調べる。
+`--trace blocks` で、観測選択、予測、補正、出力の呼び出しごとに入力と結果を 1 行の JSON として残す。
+各行に機体・時刻・候補・計算直前の状態が入るため、1 行だけのファイルにも同じコマンドを使える。
+
+```sh
+dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots Tracker/Tracker.Tests/RobotComparison/candidates.tsv --parts er --parameters native --trace blocks > blocks.jsonl
+dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots blocks.jsonl --block all > checked.jsonl
+dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots blocks.jsonl --block correction --parts control > changed.jsonl
+```
+
+人工 9 ケースの 166 行（観測選択 41、予測 42、補正 42、出力 41）を単体再生。記録時と差分 0 行。
+同じ入力のまま各部位で対照方式に差し替えると、順に 38、20、42、6 行で差を検出した。
+これは内部状態や割当を含む行の差であり、追跡精度の優劣ではない。この検証は C# の単体再生に限り、本家との照合とは別である。
+
+単体再生では差し替えた結果を後続ブロックに伝えない。差が後にどう広がるかは `--parts` で入力の先頭から通して見る。
+製品が選んだ観測だけを使った記録から、存在しない ER の候補履歴は作らない。
+
 ### 再現方法
 
 [人工入力](../Tracker/Tracker.Tests/RobotComparison/input.tsv)と[本家の実行結果](../Tracker/Tracker.Tests/RobotComparison/expected.tsv)は先頭 2 行の試験群と境界事例から選んだ計 27 ケース、137 照会、476 行。
@@ -114,7 +150,7 @@
 dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots Tracker/Tracker.Tests/RobotComparison/input.tsv --parts er --parameters native
 dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots Tracker/Tracker.Tests/RobotComparison/candidates.tsv --parts er --parameters native --trace internal
 dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots Tracker/Tracker.Tests/RobotComparison/input.tsv --parts matrix --parameters aligned
-dotnet test Tracker/Tracker.Tests --filter FullyQualifiedName~RobotComparison
+dotnet test Tracker/Tracker.Tests --filter 'FullyQualifiedName~RobotComparison|FullyQualifiedName~RobotBlockReplay'
 ```
 
 ボール、ロボットへの指令、実機での性能は対象外。録画そのものや上流のソースは含めない。
