@@ -8,7 +8,7 @@ namespace Configuration.Composition;
 /// <summary>ローカルの YAML ファイルを深さ優先で読み、子の設定を記述順に合成した後で親の設定を適用します。</summary>
 public sealed class YamlConfigurationComposer : IConfigurationComposer
 {
-    /// <summary>相対取り込みと型付き引数を解決し、採用値と候補の出典を記録します。条件指定 <c>when</c> は評価せず拒否します。</summary>
+    /// <summary>相対取り込みと型付き引数を解決し、採用値と候補の出典を記録します。条件が偽なら子を開きません。</summary>
     /// <param name="request">入口の絶対パス、引数、読込上限と許可するディレクトリ。</param>
     /// <param name="cancellationToken">取消要求を検出すると、構成を返さず <see cref="CompositionErrorCode.Cancelled"/> を報告します。</param>
     /// <returns>成功時は確定した構成と出典、失敗時や取消時は構成を含まない診断結果。</returns>
@@ -71,7 +71,7 @@ public sealed class YamlConfigurationComposer : IConfigurationComposer
             throw new CompositionFailure(CompositionErrorCode.InvalidRequest);
         var limits = request.Limits;
         if (limits.MaximumDepth < 0 || limits.MaximumFiles < 1 || limits.MaximumFileBytes < 1 ||
-            limits.MaximumTotalBytes < 1 || limits.MaximumValueDepth < 1 || limits.MaximumValues < 1)
+            limits.MaximumTotalBytes < 1 || limits.MaximumValueDepth < 1 || limits.MaximumValues < 1 || limits.MaximumConditionCost < 0)
             throw new CompositionFailure(CompositionErrorCode.InvalidRequest);
         if (request.AllowedRoots.Any(root => string.IsNullOrWhiteSpace(root) || !Path.IsPathFullyQualified(root)))
             throw new CompositionFailure(CompositionErrorCode.InvalidRequest);
@@ -106,6 +106,7 @@ public sealed class YamlConfigurationComposer : IConfigurationComposer
         private readonly List<string> _activePaths = [];
         private readonly Dictionary<string, MutableInstance> _instances = new(StringComparer.Ordinal);
         private readonly Dictionary<string, List<ValueCandidate>> _candidateHistory = new(StringComparer.Ordinal);
+        private readonly IncludeConditions _conditions = new(request.Limits.MaximumConditionCost, cancellationToken);
         private readonly List<IncludeDecision> _includes = [];
         private readonly List<SourceFileFingerprint> _sources = [];
         private long _totalBytes;
@@ -166,6 +167,13 @@ public sealed class YamlConfigurationComposer : IConfigurationComposer
                 foreach (var include in document.Includes)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    bool? decision = include.Condition is null ? null : _conditions.Evaluate(include.Condition, arguments);
+                    if (decision is false)
+                    {
+                        _includes.Add(new(canonicalFile, string.Empty, checked((int)include.Node.Start.Line),
+                            checked((int)include.Node.Start.Column), ++_applicationOrder) { ConditionResult = false });
+                        continue;
+                    }
                     if (depth + 1 > request.Limits.MaximumDepth)
                         throw Failure(CompositionErrorCode.DepthLimitExceeded, include.Node);
                     var childPath = ResolvePhysicalPath(Path.Combine(Path.GetDirectoryName(canonicalFile)!, include.File));
@@ -173,7 +181,7 @@ public sealed class YamlConfigurationComposer : IConfigurationComposer
                     var childArguments = BindIncludeArguments(include, arguments);
                     var nextChain = chain.Append(canonicalFile).ToArray();
                     await ExpandAsync(childPath, childArguments, depth + 1, nextChain).ConfigureAwait(false);
-                    _includes.Add(new(canonicalFile, childPath, checked((int)include.Node.Start.Line), checked((int)include.Node.Start.Column), ++_applicationOrder));
+                    _includes.Add(new(canonicalFile, childPath, checked((int)include.Node.Start.Line), checked((int)include.Node.Start.Column), ++_applicationOrder) { ConditionResult = decision });
                 }
 
                 foreach (var declaration in document.Instances)

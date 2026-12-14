@@ -101,7 +101,11 @@ public sealed record CompositionLimits(
     long MaximumFileBytes = 1_048_576,
     long MaximumTotalBytes = 8_388_608,
     int MaximumValueDepth = 64,
-    int MaximumValues = 100_000);
+    int MaximumValues = 100_000)
+{
+    /// <summary>一回の合成で使える条件の全節点数と参照文字列の UTF-8 バイト数の合計です。</summary>
+    public int MaximumConditionCost { get; init; } = 65536;
+}
 
 /// <summary>設定を読み込む入口と、合成に使う引数・制約をまとめます。</summary>
 /// <param name="EntryFile">入口となるローカル YAML ファイルの絶対パス。</param>
@@ -139,7 +143,7 @@ public enum CompositionErrorCode
     InvalidArgument,
     /// <summary>引数や設定値の型、値の形、または同名インスタンスの種別が一致しません。</summary>
     TypeMismatch,
-    /// <summary>初版では評価できない条件指定 <c>when</c> が取り込みに含まれます。</summary>
+    /// <summary>許可されていない式を含む条件指定 <c>when</c> が取り込みに含まれます。</summary>
     UnsupportedCondition,
     /// <summary>現在の取り込み経路にあるファイルを再び参照しています。</summary>
     IncludeCycle,
@@ -160,7 +164,11 @@ public enum CompositionErrorCode
     /// <summary>取消要求を受け、合成を中止しました。</summary>
     Cancelled,
     /// <summary>アクセス権やリンクの解決など、ファイルの入出力に関する問題が発生しました。</summary>
-    IoError
+    IoError,
+    /// <summary>条件の構文、型または実行結果が不正です。</summary>
+    InvalidCondition,
+    /// <summary>条件の大きさ、深さまたは累積評価量が上限を超えました。</summary>
+    ConditionLimitExceeded
 }
 
 /// <summary>入力の原文や値を含めずにエラーの種類と位置を示します。</summary>
@@ -181,7 +189,7 @@ public sealed record CompositionResult(ResolvedConfiguration? Configuration, IRe
 /// <summary>全ファイルを合成した設定と、値が決まるまでの記録です。</summary>
 /// <param name="Instances">インスタンス名をキーとした確定設定。</param>
 /// <param name="Values">最終的な単一値、配列、空写像ごとの採用値と候補。パスは <c>/instances/worker/settings/port</c> の形式で、名前中の <c>~</c> と <c>/</c> はそれぞれ <c>~0</c> と <c>~1</c> に置き換えます。</param>
-/// <param name="Includes">子の展開が完了した順の取り込み記録。同じファイルを二度取り込むと二件になります。</param>
+/// <param name="Includes">子の展開が完了した順の取り込み記録。除外した子は判定時に記録します。同じファイルを二度取り込むと二件になります。</param>
 /// <param name="Sources">入力パスごとに最後に読み込んだ内容のハッシュとバイト数。</param>
 public sealed record ResolvedConfiguration(
     IReadOnlyDictionary<string, ResolvedInstance> Instances,
@@ -224,13 +232,17 @@ public sealed record ResolvedValueTrace(
     IReadOnlyList<ValueCandidate> Candidates,
     int ApplicationOrder);
 
-/// <summary>ある文書から別の文書を一度取り込んだ記録です。</summary>
+/// <summary>相対取り込みを採用または除外した記録です。</summary>
 /// <param name="ParentFile">取り込みを記述した親ファイルの絶対パス。</param>
-/// <param name="IncludedFile">親ファイルの位置を基準に解決した子ファイルの絶対パス。</param>
+/// <param name="IncludedFile">親ファイルの位置を基準に解決した子ファイルの絶対パス。条件が偽なら空文字列。</param>
 /// <param name="Line">親の取り込み項目が始まる行番号。1 から数えます。</param>
 /// <param name="Column">親の取り込み項目が始まる列番号。1 から数えます。</param>
-/// <param name="ApplicationOrder">子の展開が完了したときの通し番号。値の候補と共通で、1 から数えます。</param>
-public sealed record IncludeDecision(string ParentFile, string IncludedFile, int Line, int Column, int ApplicationOrder);
+/// <param name="ApplicationOrder">子の展開または除外が完了したときの通し番号。値の候補と共通で、1 から数えます。</param>
+public sealed record IncludeDecision(string ParentFile, string IncludedFile, int Line, int Column, int ApplicationOrder)
+{
+    /// <summary>条件なしは null、条件ありはその判定です。偽なら子を開かず IncludedFile は空文字列です。</summary>
+    public bool? ConditionResult { get; init; }
+}
 
 /// <summary>合成時に読み込んだファイルの内容を後から照合するための記録です。</summary>
 /// <param name="File">読み込んだファイルの絶対パス。</param>
