@@ -57,6 +57,8 @@ dotnet run --no-build --project Tracker/Tracker.CaptureReplay -- compare-robots 
 最初に、同じ `case` の同じ `step` で、採用したカメラと撮影時刻（`obs`）を比べます。
 その後、予測（`pred`）、補正（`post`）、照会結果（`out` または `absent`）の順で見ます。
 `duck` は製品が採用した観測と確定した出力だけを記録し、比較用の内部状態は作りません。
+対象の機体を検出しなかった照会では、`duck` は最後の確定値を保持し、`er` は有効な候補を照会時刻まで進めます。
+同じ `step` でも、出力が表す時刻まで同じとは限りません。
 
 ### 補正だけを再計算する例
 

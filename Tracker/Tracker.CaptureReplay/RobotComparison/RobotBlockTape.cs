@@ -112,9 +112,33 @@ internal sealed class RobotBlockTape(TextWriter destination, RobotComparisonMode
         bool Valid(RobotSample sample) =>
             sample.Camera >= 0 && sample.SourceNs > 0 && sample.SourceNs <= row.QueryNs;
 
+        bool ValidTrack(int filter, int primary, long updatedNs) =>
+            filter >= 1 && primary >= 0 && updatedNs > 0 && updatedNs <= row.QueryNs;
+
+        bool ValidCandidates(ObservationInput observations)
+        {
+            // 製品の観測列だけを記録した場合、候補の一覧はない。
+            if (observations.Candidates is null)
+            {
+                return true;
+            }
+
+            var ids = new HashSet<int>();
+            foreach (var candidate in observations.Candidates)
+            {
+                // 未更新の主カメラに限り、最後の撮影時刻は 0 で表す。
+                if (candidate.Filter < 1 || candidate.Filter >= observations.NextFilter || !ids.Add(candidate.Filter)
+                    || candidate.Primary < 0 || candidate.LastPrimaryNs < 0 || candidate.LastPrimaryNs > row.QueryNs)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         void ValidateState(int filter, int primary, long lastNs, RobotSample sample)
         {
-            if (filter < 1 || primary < 0 || lastNs < 0 || lastNs > row.QueryNs || !Valid(sample))
+            if (!ValidTrack(filter, primary, lastNs) || !Valid(sample))
             {
                 throw new InvalidDataException("予測・補正に渡す候補、カメラまたは撮影時刻が不正です。");
             }
@@ -126,7 +150,8 @@ internal sealed class RobotBlockTape(TextWriter destination, RobotComparisonMode
                 var observations = input.Deserialize<ObservationInput>(Json);
                 if ((observations.Incoming is { } incoming && !Valid(incoming))
                     || observations.NextFilter < 1 || observations.PreviousCameraNs < 0
-                    || observations.PreviousCameraNs > row.QueryNs || !observations.Product.All(Valid))
+                    || observations.PreviousCameraNs > row.QueryNs || !observations.Product.All(Valid)
+                    || !ValidCandidates(observations))
                 {
                     throw new InvalidDataException("観測選択に渡す候補または撮影時刻が不正です。");
                 }
@@ -141,9 +166,12 @@ internal sealed class RobotBlockTape(TextWriter destination, RobotComparisonMode
                 return JsonSerializer.SerializeToElement(blocks.Correction.Run(prediction), Json);
             case "output":
                 var read = input.Deserialize<OutputInput>(Json);
-                if (read.QueryNs != row.QueryNs || read.Track?.UpdatedNs > row.QueryNs || !read.Published.All(Valid))
+                if (read.QueryNs != row.QueryNs || !read.Published.All(Valid)
+                    || (read.Track is { } track
+                        ? !ValidTrack(track.Filter, track.Primary, track.UpdatedNs)
+                        : read.Published.Count != 0))
                 {
-                    throw new InvalidDataException("出力の撮影時刻または照会時刻が不正です。");
+                    throw new InvalidDataException("出力候補、撮影時刻または照会時刻が不正です。");
                 }
                 return JsonSerializer.SerializeToElement(blocks.Output.Run(read), Json);
             default:

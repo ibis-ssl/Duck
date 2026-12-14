@@ -145,6 +145,46 @@ public sealed class RobotBlockReplayTests
         Assert.Equal(2, Replay(correction.ToJsonString(), "correction").Code);
     }
 
+    /// <summary>同じ候補の二重登録や未発行の番号、未来の主カメラ時刻を観測選択に渡さない。</summary>
+    [Fact]
+    public void ObservationRejectsDuplicateOrImpossibleCandidateHistory()
+    {
+        var row = Lines(Record("er", "native")).First(r => r["input"]!["candidates"] is JsonArray { Count: > 0 });
+        AssertBadInput(row, i => i["candidates"]!.AsArray().Add(i["candidates"]![0]!.DeepClone()));
+        AssertBadInput(row, i => i["candidates"]![0]!["filter"] = 0);
+        AssertBadInput(row, i => i["candidates"]![0]!["filter"] = i["next_filter"]!.GetValue<int>());
+        AssertBadInput(row, i => i["candidates"]![0]!["primary"] = -1);
+        AssertBadInput(row, i => i["candidates"]![0]!["last_primary_ns"] = -1);
+        AssertBadInput(row, i => i["candidates"]![0]!["last_primary_ns"] = row["query_ns"]!.GetValue<long>() + 1);
+    }
+
+    /// <summary>確定した候補の番号・時刻と、出力対象に紐づく公開観測の有無を検査する。</summary>
+    [Fact]
+    public void PublishedTrackRequiresValidIdentityAndUpdateTime()
+    {
+        var tape = Lines(Record("er", "native")).ToArray();
+        var row = tape.First(r => r["input"]!["published"] is JsonArray { Count: > 0 });
+        AssertBadInput(row, i => i["track"]!["filter"] = 0);
+        AssertBadInput(row, i => i["track"]!["primary"] = -1);
+        AssertBadInput(row, i => i["track"]!["updated_ns"] = -1);
+        AssertBadInput(row, i => i["track"]!["updated_ns"] = 0);
+        AssertBadInput(row, i => i["track"]!["updated_ns"] = row["query_ns"]!.GetValue<long>() + 1);
+        AssertBadInput(row, i => i["track"] = null);
+        foreach (var block in new[] { "prediction", "correction" })
+        {
+            AssertBadInput(tape.First(r => r["block"]!.GetValue<string>() == block), i => i["previous_ns"] = 0);
+        }
+    }
+
+    private static void AssertBadInput(JsonNode row, Action<JsonNode> edit)
+    {
+        var copy = row.DeepClone();
+        edit(copy["input"]!);
+        var result = Replay(copy.ToJsonString(), "all");
+        Assert.Equal(2, result.Code);
+        Assert.Empty(result.Output);
+    }
+
     private static IEnumerable<JsonNode> Lines(string tape) =>
         tape.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries).Select(line => JsonNode.Parse(line)!);
 
