@@ -1,0 +1,49 @@
+name: Check Duck tracker image
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/tracker-image-check.yml'
+      - '.github/workflows/dotnet-test.yml'
+      - 'scripts/tracker-release/**'
+      - 'Tracker/Tracker.RuntimeHost/Dockerfile.source*'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      IMAGE: duck-tracker-pr
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          submodules: true
+
+      - name: Check bundled sources and start RuntimeHost on loopback
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$IMAGE:sha-$GITHUB_SHA"
+          trap 'docker rm -f tracker-check >/dev/null 2>&1 || :; docker image rm "$tag" >/dev/null 2>&1 || :' EXIT
+          bash scripts/tracker-release/build.sh
+          mkdir "$RUNNER_TEMP/verify"
+          cd "$RUNNER_TEMP/verify"
+          tar -xzf "$RUNNER_TEMP/duck-release/source.tar.gz"
+          sha256sum --quiet -c SHA256SUMS
+          docker run -d --network none --name tracker-check "$tag" \
+            --Tracker:PublishUdp=false --VisionReceiver:MulticastAddress=127.0.0.1 \
+            --VisionReceiver:ListenAddress=127.0.0.1 --VisionReceiver:Port=46992
+          for attempt in {1..20}; do
+            test "$(docker inspect -f '{{.State.Running}}' tracker-check)" = true || break
+            if docker logs tracker-check 2>&1 | grep -F 'RuntimeHost receiving SSL-Vision packets from 127.0.0.1:46992'; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs tracker-check
+          exit 1
