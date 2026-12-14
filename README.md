@@ -54,7 +54,7 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profil
 ```
 
 同梱の `sim` 設定では、検出情報を `224.5.23.2:10020` で受信し、追跡結果を `TrackerWrapperPacket` として `224.5.23.2:11010` に送ります。
-`--profile` を省略すると、[設定ファイル](Tracker/Tracker.RuntimeHost/appsettings.json)の `Tracker:ActiveProfileName` を使います。
+`--profile` を省略すると、[設定ファイル](Tracker/Tracker.RuntimeHost/appsettings.yaml)の `Tracker:ActiveProfileName` を使います。別の YAML で起動するには `--RuntimeYaml=/path/to/field.yaml` を渡します。上書きの順番と再読込については[単体起動と設定](Tracker/Design/RuntimeHost/runtime-host-plan.md#単体起動と設定)を参照してください。
 
 ### Tracker.CaptureReplay
 

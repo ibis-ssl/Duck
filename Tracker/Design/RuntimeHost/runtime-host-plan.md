@@ -34,7 +34,7 @@ raw vision は SSL-Vision の検出情報を指し、カメラの画像や動画
 
 ### 単体起動と設定
 
-リポジトリの最上位から起動する例（[README の単体起動](../../../README.md#trackerruntimehost-の場合)）。
+リポジトリの最上位から起動する例（[README の単体起動](../../../README.md#trackerruntimehost)）。
 
 ```bash
 dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profile sim
@@ -42,7 +42,28 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profil
 
 `RuntimeHostCommandLine` は .NET のコマンドライン設定と対応表を使って `--profile <name>` または `--profile=<name>` を `Tracker:ActiveProfileName` に反映する。環境変数・設定ファイルからも設定を受け、`RuntimeTrackerConfigurationResolver` が既存の設定プロファイルを解決し、`TrackerRuntimeResolvedOptions` を生成する。CLI から設定プロファイルの定義は作らない。
 
-設定ファイルの値は [`appsettings.json`](../../Tracker.RuntimeHost/appsettings.json) を参照する。汎用の設定合成方式は [#170](https://github.com/ibis-ssl/Duck/issues/170) の設計に委ねる。
+単体起動では [appsettings.yaml](../../Tracker.RuntimeHost/appsettings.yaml) を一度だけ読み込む。
+例えば、送信先を変えずに実験用の受信ポートだけ変えるなら、`VisionReceiver__Port=11020` を環境変数に指定する。
+このとき `--VisionReceiver:Port=12020` も渡すと、受信ポートは `12020` になる。
+
+| 適用順（後が優先） | 処理 |
+| --- | --- |
+| YAML | [合成ライブラリ](../../../Configuration/Configuration.Composition/README.md)が `when` を評価し、子を記述順に取り込んでから親の値を重ねる |
+| JSON | 既存利用者の `appsettings.json`、次に `appsettings.{環境名}.json` を適用。配布時の標準 JSON は空のオブジェクト |
+| 環境変数 | AppHost の `Tracker__ActiveProfileName=sim` などを反映する |
+| 起動引数 | `--profile fast` など、今回の起動に限った変更を反映する |
+
+別ファイルは `--RuntimeYaml=/config/field.yaml` で指定する。相対パスはホストのコンテンツルート基準。
+指定がなければ同ルートの `appsettings.yaml`、なければ実行ファイルと同じディレクトリを使う。
+明示指定したファイルが読めない場合は既定ファイルで代用しない。
+
+[RuntimeHostYaml](../../Tracker.RuntimeHost/RuntimeHostYaml.cs) は `kind: duck.runtime` の一つの構成を受け取り、
+`settings` 配下を .NET の設定キーに変換する。例えば受信ポートは整数で指定し、引用符付き文字列にはしない。
+取り込み先は入口のディレクトリ内に限る。配布に含める部品は `config/` 以下に `.yaml` で置く。
+
+合成失敗や型違い、不明なプロファイルでは、受信・録画のサービスを登録する前に終了コード 2 で停止する。
+設定の原文は表示しない。YAML の変更は再起動で反映し、既存 JSON は従来の再読込を維持する。
+再読込後も追跡の有効・無効は起動時の値を維持し、すべての設定が動的に変わるわけではない。
 
 | 入力・操作 | 条件 | 採用値・結果 |
 | --- | --- | --- |
