@@ -51,16 +51,20 @@ internal sealed class WindowsDevelopmentUdpTransfer(
     /// <summary>Windows 側で受けた Vision と Tracker のデータを Docker 側との境界へ転送します。</summary>
     /// <param name="stoppingToken">ホスト停止を通知するトークンです。</param>
     /// <returns>転送ループの完了を表す非同期処理です。</returns>
-    /// <exception cref="SocketException">必要な UDP ソケットを開始できません。</exception>
+    /// <exception cref="SocketException">ソケットの開始または受信に失敗しました。</exception>
+    /// <exception cref="UdpTransferSendException">Vision または Tracker の送信に失敗しました。</exception>
     /// <exception cref="InvalidOperationException">転送先の Compose ポートが公開されていません。</exception>
     protected override Task ExecuteAsync(CancellationToken stoppingToken) => ExecuteTransferAsync(stoppingToken);
 
     /// <summary>UDP ソケットを準備して Windows と Linux 間の転送を開始します。</summary>
     /// <param name="stoppingToken">ホスト停止を通知するトークンです。</param>
     /// <returns>転送ループの完了を表す非同期処理です。</returns>
-    /// <exception cref="SocketException">必要な UDP ソケットを開始できません。</exception>
+    /// <exception cref="SocketException">ソケットの開始または受信に失敗しました。</exception>
+    /// <exception cref="UdpTransferSendException">Vision または Tracker の送信に失敗しました。</exception>
     /// <exception cref="InvalidOperationException">転送先の Compose ポートが公開されていません。</exception>
-    internal async Task ExecuteTransferAsync(CancellationToken stoppingToken)
+    /// <param name="sendDatagram">検証時に UDP 送信だけを差し替える関数です。</param>
+    internal async Task ExecuteTransferAsync(CancellationToken stoppingToken,
+        Func<UdpClient, ReadOnlyMemory<byte>, IPEndPoint, CancellationToken, ValueTask<int>>? sendDatagram = null)
     {
         try
         {
@@ -77,11 +81,20 @@ internal sealed class WindowsDevelopmentUdpTransfer(
                 trackerInput, trackerOutput, () => new IPEndPoint(IPAddress.Loopback,
                     linuxTrackerEndpoint.AllocatedEndpoint?.Port ??
                         throw new InvalidOperationException("Compose did not publish its development Tracker transport port.")),
-                stream => logger.LogInformation("Sent first {Stream} datagram.", stream), stoppingToken);
+                stream => logger.LogInformation("Sent first {Stream} datagram.", stream), stoppingToken,
+                sendDatagram ?? UdpTransfer.SendDatagramAsync, includeSendDiagnostics: true);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
             // Ctrl+C and normal AppHost shutdown preserve the successful exit code.
+        }
+        catch (UdpTransferSendException exception) when (exception.InnerException is SocketException failure)
+        {
+            AppHostTerminationState.MarkFailed();
+            var direction = exception.Stream == "Vision" ? "Linux to Windows host" : "Windows host to Docker Linux";
+            logger.LogCritical(failure, "UDP {Stream} ({Direction}) send to {Destination} failed: {SocketErrorCode} (native {NativeErrorCode}).",
+                exception.Stream, direction, exception.Destination, failure.SocketErrorCode, failure.NativeErrorCode);
+            throw;
         }
         catch (Exception exception)
         {
