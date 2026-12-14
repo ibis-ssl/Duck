@@ -25,8 +25,20 @@ if (RuntimeIdentityControlRelay.IsRelayCommand(args))
 }
 else
 {
-    var builder = Host.CreateApplicationBuilder(args);
-    RuntimeHostCommandLine.ApplyOverrides(builder.Configuration, args);
+    HostApplicationBuilder builder;
+    try
+    {
+        builder = Host.CreateApplicationBuilder(args);
+        await RuntimeHostYaml.ConfigureAsync(builder, args);
+    }
+    catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException or ArgumentException
+        or FormatException or IOException or UnauthorizedAccessException)
+    {
+        Console.Error.WriteLine("RuntimeHost: 設定を読み込めません。YAML、プロファイル、上書き指定を確認してください。");
+        Environment.ExitCode = 2;
+        return;
+    }
+
     builder.Services.AddRuntimeHost(builder.Configuration);
     if (RuntimeVisionDiagnosticsHttpService.IsEnabled(builder.Configuration))
     {
