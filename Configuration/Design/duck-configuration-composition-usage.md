@@ -1,6 +1,6 @@
 # Duck で設定合成を利用する設計案
 
-この文書は構想時点の提案です。現在使える機能は[設定合成ライブラリ](../Configuration.Composition/README.md)と [RuntimeHost の単体起動](../../Tracker/Design/RuntimeHost/runtime-host-plan.md#単体起動と設定)を参照してください。AppHost の起動計画や以下の `--config`・`--instance` は未実装です。設定合成の共通契約と、架空キーを使った完全な合成例は[設定合成ライブラリの設計案](configuration-composition-design.md#構造と設定値の例)を参照してください。この文書は実際の Duck 設定項目と、Duck 固有の構成・起動経路・運用上の表示例をまとめます。
+この文書は構想時点の提案です。現在使える機能は[設定合成ライブラリ](../Configuration.Composition/README.md)、[RuntimeHost の単体起動](../../Tracker/Design/RuntimeHost/runtime-host-plan.md#単体起動と設定)、[開発用 AppHost の既定値](../../Tracker/Design/Testing/aspire-apphost-yaml.md)を参照してください。ビルド前の起動計画や以下の `--config`・`--instance` は未実装です。設定合成の共通契約と、架空キーを使った完全な合成例は[設定合成ライブラリの設計案](configuration-composition-design.md#構造と設定値の例)を参照してください。この文書は実際の Duck 設定項目と、Duck 固有の構成・起動経路・運用上の表示例をまとめます。
 
 ![Duckの起動経路と設定合成](duck-configuration-composition-startup.dio.svg)
 
