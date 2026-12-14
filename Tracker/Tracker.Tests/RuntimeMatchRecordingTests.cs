@@ -648,6 +648,55 @@ public sealed class RuntimeMatchRecordingTests
             }));
     }
 
+    /// <summary>同じ形状の逆着ペアに別形状が挟まる場合、従来の適用順と録画の採否を保つ。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SameCamera_InterleavedGeometryKeepsArrivalOrder(bool otherCamera)
+    {
+        using var directory = new TemporaryDirectory();
+        var start = DateTimeOffset.UnixEpoch.AddDays(1);
+        var options = RuntimeTrackerConfigurationResolver.Resolve(new RuntimeTrackerOptions());
+        using var recording = new RuntimeMatchRecordingSession(NullLogger<RuntimeMatchRecordingSession>.Instance);
+        recording.Start(directory.Path, options, start);
+        var buffer = new RuntimeVisionPacketBuffer();
+        var loop = new RuntimeHostOperationLoop(buffer, CreateCoordinator(new TrackerEngine(), options), options, recording);
+        var diagnostics = new RuntimeVisionReceiverDiagnostics(new ServiceReceiveDiagnostics());
+        var first = TrackerContractTestData.CreateDetectionPacket(11, 2, captureTimeSeconds: 1);
+        first.Geometry = TrackerContractTestData.CreateGeometryPacket(12000).Geometry;
+        var middle = TrackerContractTestData.CreateGeometryPacket(15000);
+        if (otherCamera)
+        {
+            middle.Detection = TrackerContractTestData.CreateDetectionPacket(11, 3).Detection;
+        }
+
+        var late = TrackerContractTestData.CreateDetectionPacket(10, 2, captureTimeSeconds: 0.99);
+        late.Geometry = first.Geometry.Clone();
+        Assert.True(Receive(first, start.AddMilliseconds(1), buffer, diagnostics, recording));
+        Assert.True(Receive(middle, start.AddMilliseconds(2), buffer, diagnostics, recording));
+        Assert.True(Receive(late, start.AddMilliseconds(3), buffer, diagnostics, recording));
+        Assert.True(loop.ProcessLatestPacket());
+        recording.Complete(start.AddSeconds(1));
+
+        var snapshot = RecordingMcapReader.Read(Assert.Single(Directory.GetFiles(directory.Path, "*.mcap")));
+        Assert.Equal([15000, 12000], snapshot.ControlEvents
+            .Where(item => item.EventKind == "geometry-updated")
+            .Select(item => SSL_GeometryData.Parser.ParseFrom(
+                Convert.FromBase64String(item.Payload.GetProperty("protobufBase64").GetString()!)).Field.FieldLength));
+        Assert.Equal(first.ToByteArray(), snapshot.RawPackets[0].Payload);
+        Assert.Equal(middle.ToByteArray(), snapshot.RawPackets[1].Payload);
+        Assert.Equal(late.ToByteArray(), snapshot.RawPackets[2].Payload);
+        var contexts = snapshot.PacketContexts.ToDictionary(context => context.PacketSequence);
+        Assert.False(contexts[0].TrackingEnabled);
+        Assert.Equal("superseded-before-operation-loop", contexts[0].Reason);
+        Assert.True(contexts[1].TrackingEnabled);
+        // 別カメラの検出がある場合、Core は形状リセット後に古い検出だけを遅延破棄する。
+        Assert.Equal(!otherCamera, contexts[2].TrackingEnabled);
+        Assert.Equal(otherCamera ? "tracker-late-input-dropped" : null, contexts[2].Reason);
+        RecordingMcapReplayContractValidator.Validate(snapshot);
+        Assert.Equal(otherCamera ? 1 : 2, CaptureReplayRunner.Run(snapshot, [], 10, 16).PacketCount);
+    }
+
     [Fact]
     public void SameTickGeometryThenEmptyPacket_RetainsRawButDoesNotApplyReplacedGeometry()
     {

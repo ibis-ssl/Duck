@@ -10,7 +10,8 @@ public sealed class RuntimeVisionPacketBuffer
     private RuntimeVisionPacket? latestNonDetectionPacket;
 
     /// <summary>
-    /// 同一周期・同一カメラでは新しい撮影を保存する。時刻が不明・同値、または後着側に固有の形状がある場合は後着を優先する。
+    /// 同一周期・同一カメラでは新しい撮影を保存する。撮影時刻が不明・同値の場合や、
+    /// 後着側に固有の形状がある場合、先着側と別の形状が混在する場合は後着を優先する。
     /// </summary>
     public void StorePacket(SSL_WrapperPacket packet, DateTimeOffset receivedAt)
     {
@@ -49,7 +50,7 @@ public sealed class RuntimeVisionPacketBuffer
         }
     }
 
-    private static bool ShouldKeepBuffered(SSL_WrapperPacket buffered, SSL_WrapperPacket incoming)
+    private bool ShouldKeepBuffered(SSL_WrapperPacket buffered, SSL_WrapperPacket incoming)
     {
         var current = buffered.Detection.TCapture;
         var candidate = incoming.Detection.TCapture;
@@ -57,7 +58,16 @@ public sealed class RuntimeVisionPacketBuffer
         return double.IsFinite(current) && current > 0 &&
             double.IsFinite(candidate) && candidate > 0 &&
             candidate < current &&
-            (incoming.Geometry is null || incoming.Geometry.Equals(buffered.Geometry));
+            (incoming.Geometry is null || incoming.Geometry.Equals(buffered.Geometry)) &&
+            (buffered.Geometry is null || !HasDifferentGeometry(buffered.Geometry));
+    }
+
+    private bool HasDifferentGeometry(SSL_GeometryData geometry)
+    {
+        // A → B → A の先着を残すと最終形状が B に変わる。形状単独・別カメラの両方を確認する。
+        return (latestNonDetectionPacket?.Packet.Geometry is { } standalone && !geometry.Equals(standalone)) ||
+            latestDetectionPacketsByCamera.Values.Any(pending =>
+                pending.Packet.Geometry is { } other && !geometry.Equals(other));
     }
 
     /// <summary>
