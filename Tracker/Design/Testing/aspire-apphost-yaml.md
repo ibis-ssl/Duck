@@ -1,0 +1,44 @@
+# 開発用 AppHost の設定
+
+AppHost は、テストに使うサービスを組み立てる役目です。
+例えば、比較するときだけ外部トラッカーを加えます。既定のポートやチーム名は [apphost.yaml](../../../Testing/Duck.Testing.AppHost/apphost.yaml) から読みます。
+
+## 何が起動するか
+
+以下は **AppHost を直接起動した場合** の標準構成です。
+共通の5つはシミュレーター、ゲームコントローラー、Crane、CM4 シミュレーター、Duck です。
+
+| `Testing:Mode` | 共通の5つに加えるもの | Crane のプランナー・チーム名 |
+| --- | --- | --- |
+| 指定なし・`base` | なし | `visibility_graph`・`crane` |
+| `comparison` | TIGERs と ER-Force のトラッカー、DebugHost | `visibility_graph`・`crane` |
+| `match` | 青チームの TIGERs、TIGERs 自動審判、試合記録、試合進行役 | `rvo2`・`ibis` |
+
+比較用の3つは試合では起動しません。試合の青チームと比較用のトラッカーは別の役割です。
+いずれも Duck には `sim` と Vision の `224.5.23.2:10020` を渡します。
+直接起動の `match` では Duck の追跡結果の UDP 送信を止め、`224.5.23.2:11010` で追跡結果を受信します。
+
+[Windows の起動ツール](../../../Testing/README.md) は別途、起動対象や値を明示します。
+例として `--play-match` は `match` ではなく `base` と Windows 上の RuntimeHost を選び、対戦用の資源を追加します。
+この表は起動ツールのオプション表ではありません。
+
+## 決定の流れ
+
+1. 既存の環境変数やコマンドラインからモードを取得します。指定がなければ入口の `mode` の既定値を使います。
+2. [設定合成ライブラリ](../../../Configuration/Configuration.Composition/README.md) が `when` を評価し、[試合用](../../../Testing/Duck.Testing.AppHost/apphost-match.yaml) または [通常・比較用](../../../Testing/Duck.Testing.AppHost/apphost-simulation.yaml) からプランナーとチーム名を読みます。入口の共通設定と合成します。
+3. [AppHostYaml](../../../Testing/Duck.Testing.AppHost/AppHostYaml.cs) が `apphost`（種類 `duck.apphost`）の全20項目を検証します。型の違い、未知の項目、欠落、無効な条件、[合成上限](../../../Configuration/Design/configuration-composition-design.md)の超過は、資源を登録する前に値やパスを出さずに拒否します。
+4. 検証済みの値を既存の設定より低い優先度で登録します。[起動処理](../../../Testing/Duck.Testing.AppHost/Program.cs) が最終値で資源を組み立てます。
+
+## 上書きの例
+
+優先度は低い順に **YAML → 既存のファイル設定 → 環境変数 → コマンドライン** です。
+例えば YAML の `IbisPort: 12346` に対して、環境変数 `Testing__Simulator__IbisPort=22346` を指定すると 22346 を使います。
+さらに `--Testing:Simulator:IbisPort=32346` を渡せば 32346 です。
+YAML でポートを文字列にした場合は、後から正しい値を渡しても起動しません。
+
+## 配布と制限
+
+- ビルド出力の `apphost.yaml`、`apphost-simulation.yaml`、`apphost-match.yaml` は同じ場所に置きます。別の入口は環境変数 `AppHostYaml` または AppHost の `--AppHostYaml=絶対パス` で指定します。相対指定はプロセスの作業ディレクトリ基準です。
+- 入口を替えるときも3ファイルを一緒にコピーします。子ファイルは記述元を基準に解決し、入口のディレクトリ外は参照できません。選んだ子がなくても配布版には戻りません。
+- 起動時に一度だけ読みます。イメージの固定、実行ごとの識別子、Docker の所有確認、個別の診断モードは従来の処理が決めます。起動ツールが行う事前準備を YAML で変更するものではありません。
+- [RuntimeHost 単体](../RuntimeHost/runtime-host-plan.md#単体起動と設定)の `appsettings.yaml` は別の設定です。AppHost 用の YAML を渡しません。

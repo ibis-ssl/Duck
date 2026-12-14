@@ -64,6 +64,9 @@ docker info --format '{{.OSType}}'
 
 ## AppHost を直接起動する場合
 
+[起動するサービスと設定の優先順](../Tracker/Design/Testing/aspire-apphost-yaml.md)を確認できます。
+通常は [apphost.yaml](Duck.Testing.AppHost/apphost.yaml) を使います。別の設定で試す場合は同じ場所の `apphost-*.yaml` もまとめてコピーし、環境変数 `AppHostYaml` でコピー先の入口を指定します。
+
 `base` の `visibility_graph` は CM4 simulator を起動します。起動ツールの `--helper-free-compose` と `--persistent` が使う現行 Docker Compose では、CM4 を共有ネットワーク名前空間の起点にする方式を採用済みです。採用していないのは旧 DCP での実現方式であり、CM4 共有名前空間そのものではありません。この現行 Docker Compose は CM4 補助プログラムを必要としません。AppHost 直接起動で `Testing:Compose:StandardBaseEnabled=true` を指定できるのは、`Testing:Mode=base`、`Testing:Crane:Planner=visibility_graph`、`Testing:RuntimeHostOnWindows=false` の構成です。以下の `rvo2` の例は旧 DCP 経路で、CM4 simulator 自体を起動しません。
 
 AppHost は Docker イメージのビルド元に `Tracker.RuntimeHost` の `Release` 構成の発行先を使います。先に RuntimeHost の `dotnet publish` を実行し、その後 AppHost を起動します。
