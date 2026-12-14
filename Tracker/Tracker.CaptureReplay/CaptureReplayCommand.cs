@@ -5,7 +5,7 @@ using Tracker.Diagnostics.Mcap;
 
 namespace Tracker.CaptureReplay;
 
-/// <summary>The argument entry used by the CaptureReplay executable.</summary>
+/// <summary>録画の再生と比較コマンドの入口。</summary>
 public static class CaptureReplayCommand
 {
     private static readonly JsonSerializerOptions PlaybackJson = new(JsonSerializerDefaults.Web)
@@ -13,15 +13,20 @@ public static class CaptureReplayCommand
         NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals,
     };
 
-    /// <summary>Run CaptureReplay arguments and write the normal command output.</summary>
+    /// <summary>コマンドを実行し、結果と診断を標準出力・標準エラーへ書き出す。</summary>
     public static int Run(string[] args) => Run(args, Console.Out, Console.Error);
 
-    /// <summary>Run CaptureReplay arguments with caller-provided output streams.</summary>
+    /// <summary>コマンドを実行し、結果と診断を指定の出力先に分けて書き出す。</summary>
     public static int Run(string[] args, TextWriter output, TextWriter errorOutput)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(errorOutput);
+
+        if (args is ["compare-robots", ..])
+        {
+            return RobotComparisonCommand.Run(args[1..], output, errorOutput);
+        }
 
         var options = ReplayOptions.Parse(args);
         if (options.ShowHelp)

@@ -27,6 +27,9 @@ internal sealed class ReplaySettingsFile
     /// </summary>
     public TrackerRuntimeOverrides? RuntimeOverrides { get; set; }
 
+    /// <summary>保存したロボット追跡方式。方式がない旧設定では Duck として再生する。</summary>
+    public RobotTrackingMode RobotTrackingMode { get; set; }
+
     /// <summary>
     /// profile 名から profile 設定への対応を表す。
     /// </summary>

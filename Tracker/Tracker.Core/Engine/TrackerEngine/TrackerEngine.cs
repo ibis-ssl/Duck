@@ -67,6 +67,7 @@ public sealed partial class TrackerEngine : ITrackerEngine
             activeProfileName = settings.ProfileName;
         }
 
+        SelectRobotTracking(effectiveSettings.RobotTrackingMode);
         if (packet?.Geometry is not null)
         {
             var updatedGeometrySnapshot = CreateGeometrySnapshot(packet.Geometry);

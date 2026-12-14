@@ -5,6 +5,30 @@ namespace Tracker.Core;
 /// </summary>
 public sealed partial class TrackerEngine
 {
+    /// <summary>比較再生のときだけ、補正に使う前の採用観測を値で通知する。通常時は未設定。</summary>
+    internal Action<TrackerTeam, uint, uint, long, double, double, double>? OnRobotObservation { get; init; }
+
+    private HashSet<RobotKey> TrackDuckRobots(
+        TrackerEngineSettings settings, IReadOnlyList<BufferedDetection> trackingDetections,
+        long frameTimestampNs, List<TrackedRobotState> robots)
+    {
+        var observedCameraRobotKeys = UpdateCameraRobotTrackStates(settings, trackingDetections, frameTimestampNs);
+        foreach (var robotEntry in CollectMergedRobotStates(observedCameraRobotKeys))
+        {
+            var trackedRobot = CreateTrackedRobot(robotEntry.Key, robotEntry.Value);
+            if (!PassesOutputVisibility(trackedRobot.Visibility, GetRobotOutputVisibilityThreshold(settings)))
+            {
+                continue;
+            }
+
+            robots.Add(trackedRobot);
+        }
+
+        return observedCameraRobotKeys
+            .Select(key => new RobotKey(key.Team, key.RobotId))
+            .ToHashSet();
+    }
+
     /// <summary>
     /// camera ごとの robot observation を track state に反映し、未観測 track は予測または破棄する。
     /// </summary>
@@ -18,6 +42,8 @@ public sealed partial class TrackerEngine
 
         foreach (var entry in observations)
         {
+            OnRobotObservation?.Invoke(entry.Key.Team, entry.Key.RobotId, entry.Key.CameraId,
+                entry.Value.EventTimestampNs, entry.Value.XMm, entry.Value.YMm, entry.Value.OrientationRad);
             cameraRobotTrackStates[entry.Key] = CreateObservedRobotTrackState(settings, entry.Key, entry.Value);
         }
 

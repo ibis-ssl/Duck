@@ -25,6 +25,7 @@ dotnet run --project Tracker/Tracker.CaptureReplay/Tracker.CaptureReplay.csproj 
 ## 試合録画の通常再生と再計算
 
 試合録画の MCAP ファイルを指定すると、通常再生で保存時の追跡状態と判定イベントを処理順に出力する。記録時に適用した設定で再計算するには `--recalculate` を追加する。
+ロボットの再計算には録画の `RobotTrackingMode` を使う。方式を記録していない旧 MCAP は `Duck` として扱い、標準起動の既定値には置き換えない。
 
 ```bash
 dotnet run --project Tracker/Tracker.CaptureReplay -- --capture match.mcap
@@ -32,6 +33,50 @@ dotnet run --project Tracker/Tracker.CaptureReplay -- --capture match.mcap --rec
 ```
 
 試合録画の取り扱いは[試合録画と通常再生の設計](../Design/DebugHost/match-recording-design.md)を参照する。
+
+## ロボット追跡を部分ごとに比較する
+
+同じ試合の青 0 番を例に、従来の Duck と ER-Force 方式で結果が分かれる処理を調べます。
+`--robot Y3` なら黄 3 番です。通常の再生やサービスの設定は変わりません。
+
+```bash
+dotnet build Tracker/Tracker.CaptureReplay
+dotnet run --no-build --project Tracker/Tracker.CaptureReplay -- compare-robots match.mcap --robot B0 --export-input > blue0.tsv
+dotnet run --no-build --project Tracker/Tracker.CaptureReplay -- compare-robots blue0.tsv --parts matrix --parameters aligned > result.tsv
+```
+
+`matrix` は次の 6 か所を切り替えた 64 構成と、従来の Duck の計算を使う `duck` 列を出します。
+全構成が不要なときは、たとえば `--parts observation,velocity` で観測の選択と速度補正だけを ER 方式にします。
+
+| 調べたいこと | 指定 |
+|---|---|
+| 本家と同じ方式で照合する | `--parts er --parameters native` |
+| 観測選択、予測、位置・速度・共分散の補正、出力を選ぶ | `--parts observation,prediction,position,velocity,variance,output` から必要な名前だけを指定 |
+| 共通の雑音条件で全項目を対照にする | `--parts control --parameters aligned` |
+| 従来の Duck で確定した値を確認する | `--parts duck --parameters sim` |
+
+最初に、同じ `case` の同じ `step` で、採用したカメラと撮影時刻（`obs`）を比べます。
+その後、予測（`pred`）、補正（`post`）、照会結果（`out` または `absent`）の順で見ます。
+`duck` は従来方式が採用した観測と確定した出力だけを記録し、比較用の内部状態は作りません。
+対象の機体を検出しなかった照会では、`duck` は最後の確定値を保持し、`er` は有効な候補を照会時刻まで進めます。
+同じ `step` でも、出力が表す時刻まで同じとは限りません。
+標準の RuntimeHost は `er` と同じ処理を使いますが、撮影をまとめてから出力します。
+その挙動を再現する場合は、比較用に 1 台を抽出せず、MCAP を `--recalculate` で読みます。
+
+### 補正だけを再計算する例
+
+```bash
+dotnet run --no-build --project Tracker/Tracker.CaptureReplay -- compare-robots blue0.tsv --parts er --parameters native --trace blocks > blocks.jsonl
+dotnet run --no-build --project Tracker/Tracker.CaptureReplay -- compare-robots blocks.jsonl --block correction --parts position,variance > without-er-velocity.jsonl
+```
+
+`--block` は `observation`、`prediction`、`correction`、`output` または `all`。1 行だけ切り出しても再計算できます。
+例では位置と共分散を ER 方式のまま残し、速度だけ対照に替えます。後の行の入力は記録したままです。
+
+`--parts` を省くと元の方式で照合し、差があれば終了コード 1 を返します。方式の変更時は差を表示し、再計算できれば 0。
+入力エラーは 2 です。途中まで出力されていても、終了コード 2 の結果は使用しないでください。
+
+[追跡の比較設計と制限](../Design/Core/Details/tracker-robot-comparison.md) · [本家との照合結果](../../reports/pr-264-er-force-robot-comparison.md)
 
 ## 遅延分析
 

@@ -89,6 +89,7 @@ public sealed partial class TrackerEngine
         mergedBallIdentityStates.Clear();
         cameraRobotTrackStates.Clear();
         robotMergeContributors.Clear();
+        robotSession?.Clear();
         activeKickState = null;
         lastCommittedPrimaryBall = null;
         kickBelowStillMovingThresholdFrameCount = 0;
@@ -142,18 +143,9 @@ public sealed partial class TrackerEngine
             balls.Add(ballCandidate.TrackedBall);
         }
 
-        var observedCameraRobotKeys = UpdateCameraRobotTrackStates(settings, trackingDetections, frameTimestampNs);
-        foreach (var robotEntry in CollectMergedRobotStates(observedCameraRobotKeys))
-        {
-            var trackedRobot = CreateTrackedRobot(robotEntry.Key, robotEntry.Value);
-            if (!PassesOutputVisibility(trackedRobot.Visibility, GetRobotOutputVisibilityThreshold(settings)))
-            {
-                continue;
-            }
-
-            robots.Add(trackedRobot);
-        }
-
+        var freshRobotKeys = robotSession is null
+            ? TrackDuckRobots(settings, trackingDetections, frameTimestampNs, robots)
+            : robotSession.Update(this, settings, trackingDetections, frameTimestampNs, robots);
         robots.Sort(TrackedRobotComparer.Instance);
 
         var primaryBall = balls.FirstOrDefault();
@@ -165,9 +157,6 @@ public sealed partial class TrackerEngine
             && latestBallLeftFieldStates.TryGetValue(primaryBall.InternalTrackId, out var currentPrimaryLeftFieldState)
             ? currentPrimaryLeftFieldState
             : null;
-        var freshRobotKeys = observedCameraRobotKeys
-            .Select(key => new RobotKey(key.Team, key.RobotId))
-            .ToHashSet();
         var contactState = CreateBallContactState(settings, primaryBall, robots, freshRobotKeys, frameTimestampNs, previousContactState);
         robots = ApplyBallContactFlags(robots, contactState);
         UpdateLatestBallContactState(primaryBall, contactState);

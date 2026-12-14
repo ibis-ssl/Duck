@@ -8,7 +8,7 @@ public sealed partial class TrackerEngine
     /// <summary>
     /// SSL_DetectionFrame を event-time buffer 用の immutable snapshot に変換する。
     /// </summary>
-    private static BufferedDetection CreateBufferedDetection(SSL_DetectionFrame detection)
+    private BufferedDetection CreateBufferedDetection(SSL_DetectionFrame detection)
     {
         return new BufferedDetection(
             detection.FrameNumber,
@@ -16,7 +16,8 @@ public sealed partial class TrackerEngine
             ConvertSecondsToNanoseconds(SelectEventTimeSeconds(detection)),
             detection.Balls.ToList(),
             detection.RobotsYellow.ToList(),
-            detection.RobotsBlue.ToList());
+            detection.RobotsBlue.ToList(),
+            robotSession?.NextArrival() ?? 0);
     }
 
     /// <summary>
@@ -100,7 +101,8 @@ public sealed partial class TrackerEngine
         long EventTimestampNs,
         IReadOnlyList<SSL_DetectionBall> Balls,
         IReadOnlyList<SSL_DetectionRobot> RobotsYellow,
-        IReadOnlyList<SSL_DetectionRobot> RobotsBlue);
+        IReadOnlyList<SSL_DetectionRobot> RobotsBlue,
+        long ArrivalOrder);
 
     /// <summary>
     /// merge window 内で同じ world frame に統合する detection group。
