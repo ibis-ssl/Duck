@@ -63,3 +63,16 @@ dotnet publish Tracker/Tracker.RuntimeHost -p:PublishProfile=LinuxContainer -o .
 [起動処理](../Tracker/Tracker.RuntimeHost/Program.cs)ではこの時点で `AddRuntimeHost` を呼ばずに戻るため、UDP 受信・録画サービスを登録しない。
 
 Docker 実行、実機、Crane、実試合、AppHost 自体の YAML 移行は対象外。LinuxContainer は発行プロファイル名で、今回の手元の DLL 実行は Windows。最終版の CI と独立レビューは PR 側で別途確認する。
+
+## 独立レビュー指摘の修正
+
+`2c89c59` の main を通常マージした `90861a0` で、ログレベルの不正値が例外の原文に含まれることを再現した。
+合成時は文字列として正しくても、ログレベルの妥当性は .NET がホストを構築した時点で判明する。
+`7e8b39e` でサービス登録と `Build()` を設定エラーの処理範囲に移した。起動後の実行処理は範囲外に残した。
+
+実行テストの初回はテスト出力だけから Hosting を解決できなかったため、`dotnet exec` にテスト側の実行設定・依存定義を渡した。
+その経路とは別に、再発行した DLL 単体でも次を確認した。
+
+- YAML・JSON・CLI それぞれに不正な `Logging:LogLevel:Default` を指定し、3 経路とも終了 2、入力値の出力なし、受信開始ログなし、診断・録画ディレクトリなし。
+- 上記の異常 5 種も同じ停止条件を満たした。正常時は環境変数 51681、CLI 優先 51682 で受信を開始し、診断・録画ディレクトリを作成した。
+- RuntimeHost 関連 57 件と AppHost モデル 3 件の計 60 件、設定合成 53 件が成功。検証後の再取得時点でも main は `2c89c59`。
