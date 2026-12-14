@@ -1,3 +1,4 @@
+81cb8bc34a7c38a4d0f6a513a03bde6cd2a9b648750941b1f6cc1bdf8c8fd1bd  ./celly/1.2.0/celly.1.2.0.nupkg
 64ee5e631018f7cbb5f8eeef73c84ee90384f886898187b0201cbe9d0cce1234  ./fizzy.mcapsharp/0.2.0/fizzy.mcapsharp.0.2.0.nupkg
 34eeff7f2a4cfaf9e904b79939e4f1d96b106ce6360406b0645f764fd5993e15  ./google.protobuf/3.34.1/google.protobuf.3.34.1.nupkg
 0ddf13ba20a09652872174229db58b3fd4363fd19833142dd63d1c3f90474d29  ./grpc.tools/2.80.0/grpc.tools.2.80.0.nupkg
@@ -29,3 +30,4 @@ e94067075a2e5b04645441ade712df5d9be962c0904098a32af06504224e9a63  ./microsoft.ex
 5edc9f759dba9239ee085fd81db74676c21e47f9f1496ef2c90674e2c39af515  ./microsoft.extensions.options/10.0.7/microsoft.extensions.options.10.0.7.nupkg
 7100612f5224465d65c5a648980641552dfd09f5a407e27afa1255115044df92  ./microsoft.extensions.primitives/10.0.7/microsoft.extensions.primitives.10.0.7.nupkg
 7d5fb645c133055fc95273c338b71edd50502aabe8df6cdc4d63197897000098  ./system.diagnostics.eventlog/10.0.7/system.diagnostics.eventlog.10.0.7.nupkg
+59ffe65ade67ad9d886267f877b634a450363cb81b94e19db9ca4c36461416f6  ./yamldotnet/18.1.0/yamldotnet.18.1.0.nupkg

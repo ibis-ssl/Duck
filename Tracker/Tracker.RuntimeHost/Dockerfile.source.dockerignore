@@ -3,6 +3,7 @@
 !SslProto/src/external/ssl-game-controller/LICENSE
 !SslProto/src/external/ssl-simulation-protocol/LICENSE
 !Directory.Packages.props
+!Configuration/Configuration.Composition/**
 !SslProto/SslProto.csproj
 !SslProto/src/external/ssl-game-controller/proto/**/*.proto
 !SslProto/src/external/ssl-simulation-protocol/proto/**/*.proto

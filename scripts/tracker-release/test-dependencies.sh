@@ -11,11 +11,10 @@ build() {
     -f "$out/dist/Dockerfile" "$testroot/src"
 }
 # An unrelated central declaration must not change the resolved tracker graph.
-if ! grep -q 'Include="Celly"' "$props"; then
-  sed -i '/<ItemGroup>/a\    <PackageVersion Include="Celly" Version="[1.2.0]" />' "$props"
-fi
+sed -i '/Include="Celly"/a\    <PackageVersion Include="Duck.Unreferenced.Test" Version="1.0.0" />' "$props"
+grep -q Duck.Unreferenced.Test "$props"
 build > "$testroot/unrelated.log" 2>&1 || { tail -40 "$testroot/unrelated.log"; exit 1; }
-echo 'PASS unrelated Celly'
+echo 'PASS unrelated central package'
 # A successful restore of a different shipped version must fail at the comparison, not on a network error.
 sed -i '/Include="Google.Protobuf"/s/3\.34\.1/3.34.0/' "$props"
 if build > "$testroot/changed.log" 2>&1; then echo 'Accepted a changed dependency' >&2; exit 1; fi

@@ -1,3 +1,4 @@
+src/Configuration/Configuration.Composition/Configuration.Composition.csproj
 src/Directory.Packages.props
 src/LICENSE
 src/SslProto/SslProto.csproj
@@ -16,4 +17,5 @@ src/Tracker/Tracker.RuntimeHost/Properties/PublishProfiles/LinuxContainer.pubxml
 src/Tracker/Tracker.RuntimeHost/README.md
 src/Tracker/Tracker.RuntimeHost/Tracker.RuntimeHost.csproj
 src/Tracker/Tracker.RuntimeHost/appsettings.json
+src/Tracker/Tracker.RuntimeHost/appsettings.yaml
 src/TrackerConnectionLib/TrackerConnectionLib.csproj
