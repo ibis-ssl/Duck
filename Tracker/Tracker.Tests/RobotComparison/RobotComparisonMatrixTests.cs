@@ -1,5 +1,8 @@
 using System.Globalization;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
 using Tracker.CaptureReplay;
+using Tracker.RuntimeHost;
 
 namespace Tracker.Tests;
 
@@ -7,6 +10,24 @@ namespace Tracker.Tests;
 public sealed class RobotComparisonMatrixTests
 {
     private static readonly string Input = Path.Combine(AppContext.BaseDirectory, "RobotComparison", "input.tsv");
+
+    /// <summary>比較の製品列が配布 YAML の sim と同じ設定で追跡し、独自の待ち時間を加えないことを確認する。</summary>
+    [Fact]
+    public async Task ProductComparisonUsesShippedSimulationSettings()
+    {
+        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
+        {
+            ContentRootPath = AppContext.BaseDirectory, EnvironmentName = "Testing", Args = [],
+        });
+        using var configuration = (IDisposable)builder.Configuration;
+        builder.Configuration.Sources.Clear();
+        builder.Configuration.AddJsonFile("appsettings.json", optional: true);
+        await RuntimeHostYaml.ConfigureAsync(builder, []);
+        var options = builder.Configuration.GetRequiredSection("Tracker").Get<RuntimeTrackerOptions>()!;
+        var shipped = RuntimeTrackerConfigurationResolver.Resolve(options).EngineSettings;
+        Assert.Equal("sim", shipped.ProfileName);
+        Assert.Equivalent(shipped, ProductRobotTrace.Settings, strict: true);
+    }
 
     /// <summary>全組合せで、製品と各構成を個別実行した場合の採用・補正・出力の並びが再現する。</summary>
     [Fact]
@@ -16,7 +37,7 @@ public sealed class RobotComparisonMatrixTests
         Assert.Equal(65, matrix.Length);
         foreach (var group in matrix)
         {
-            var profile = group.Key == "duck" ? "sim" : "native";
+            var profile = group.Key == "runtime" ? "sim" : "native";
             var prefix = $"{group.Key}\t{profile}\t";
             var expected = Run(group.Key, profile);
             Assert.Equal(expected, group.Select(line =>
@@ -27,7 +48,7 @@ public sealed class RobotComparisonMatrixTests
         }
     }
 
-    /// <summary>製品が確定前に捨てた同一カメラの観測を制御側で使わず、観測切替時だけ取り込む。</summary>
+    /// <summary>製品が確定した撮影を対照側に渡し、観測切替時には全撮影を待たずに取り込む。</summary>
     [Fact]
     public void ObservationSwitchUsesActualProductDecisions()
     {
@@ -35,9 +56,11 @@ public sealed class RobotComparisonMatrixTests
         string[] Times(string name) => rows.Where(r => r[0] == name && r[2] == "brake" && r[9] == "obs")
             .Select(r => r[4]).ToArray();
 
-        Assert.Equal(["116000000", "148000000"], Times("duck"));
-        Assert.Equal(Times("duck"), Times("control"));
-        Assert.Equal(Times("duck"), Times("prediction,velocity,variance,output,position"));
+        var captures = Enumerable.Range(0, 10).Select(i => (100_000_000 + i * 16_000_000).ToString(CultureInfo.InvariantCulture));
+        Assert.Equal(captures, Times("runtime"));
+        Assert.Equal("3", rows.First(r => r[0] == "runtime" && r[2] == "brake" && r[9] == "obs")[3]);
+        Assert.Equal(Times("runtime"), Times("control"));
+        Assert.Equal(Times("runtime"), Times("prediction,velocity,variance,output,position"));
         Assert.Equal(12, Times("observation").Length);
         Assert.Equal(Times("er"), Times("observation"));
     }
@@ -77,7 +100,8 @@ public sealed class RobotComparisonMatrixTests
     [InlineData("unknown", "native")]
     [InlineData("velocity,velocity", "aligned")]
     [InlineData("er", "sim")]
-    [InlineData("duck", "aligned")]
+    [InlineData("runtime", "aligned")]
+    [InlineData("duck", "sim")]
     public void InvalidCombinationFailsBeforeWritingOutput(string parts, string parameters)
     {
         using var output = new StringWriter();

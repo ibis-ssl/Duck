@@ -32,8 +32,7 @@ public static class RuntimeTrackerConfigurationResolver
                 RobotTrackingMode = options.RobotTrackingMode switch
                 {
                     nameof(RobotTrackingMode.ErForce) => RobotTrackingMode.ErForce,
-                    nameof(RobotTrackingMode.Duck) => RobotTrackingMode.Duck,
-                    _ => throw new InvalidOperationException("Tracker:RobotTrackingMode には ErForce または Duck を指定してください。"),
+                    _ => throw new InvalidOperationException("Tracker:RobotTrackingMode には ErForce を指定してください。"),
                 },
                 ReorderWindowNs = profile.Engine.ReorderWindowNs,
                 MergeWindowNs = profile.Engine.MergeWindowNs,

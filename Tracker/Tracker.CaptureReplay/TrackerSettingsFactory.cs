@@ -73,9 +73,18 @@ internal static class TrackerSettingsFactory
             stream,
             new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
             ?? throw new InvalidDataException($"Settings file '{settingsPath}' is empty.");
-        if (document.ResolvedTrackerOptions?.EngineSettings is not null)
+        if (document.ResolvedTrackerOptions?.EngineSettings is { } recorded)
         {
-            return document.ResolvedTrackerOptions.EngineSettings;
+            if (!recorded.EnumerateObject().Any(p =>
+                p.Name.Equals(nameof(TrackerEngineSettings.RobotTrackingMode), StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new NotSupportedException("追跡方式の記録がない旧録画は再計算できません。");
+            }
+            return recorded.Deserialize<TrackerEngineSettings>(new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        }
+        if (document.TrackerOptions is not null && document.TrackerOptions.RobotTrackingMode != RobotTrackingMode.ErForce)
+        {
+            throw new NotSupportedException("従来方式 Duck の録画は再計算できません。");
         }
 
         var tracker = document.Tracker ?? document.TrackerOptions ?? document;
@@ -90,7 +99,7 @@ internal static class TrackerSettingsFactory
         var profileSettings = new TrackerEngineSettings
         {
             ProfileName = profileName,
-            RobotTrackingMode = tracker.RobotTrackingMode,
+            RobotTrackingMode = tracker.RobotTrackingMode ?? RobotTrackingMode.ErForce,
             ReorderWindowNs = profile.Engine?.ReorderWindowNs ?? defaults.ReorderWindowNs,
             MergeWindowNs = profile.Engine?.MergeWindowNs ?? defaults.MergeWindowNs,
             GeometryResetFieldLengthThresholdMm = profile.Engine?.GeometryResetFieldLengthThresholdMm

@@ -274,7 +274,7 @@ internal sealed record ReplayOptions
 
             Robot selections:
               er, control, or a comma-separated list of observation,prediction,position,velocity,variance,output.
-              Use --parameters native or aligned. Use --parts duck --parameters sim for the production baseline.
+              Use --parameters native or aligned. Use --parts runtime --parameters sim for the production baseline.
 
             Options:
               --profile <name>             Tracker profile settings to use. default: sim
@@ -292,7 +292,7 @@ internal sealed record ReplayOptions
               --ball-track-lifetime-ns <v> Override BallTracker.TrackLifetimeNs for replay.
               --merge-window-ns <value>    Override Engine.MergeWindowNs for replay.
               --reorder-window-ns <value>  Override Engine.ReorderWindowNs for replay.
-              --recalculate               Recompute a match MCAP with its recorded settings and processing order.
+              --recalculate               Recompute an ErForce match MCAP with its recorded settings and processing order.
               Match MCAP playback displays saved results by default.
               -h, --help                   Show help.
 

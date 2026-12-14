@@ -15,20 +15,18 @@ public sealed class RuntimeRobotTrackingTests
     {
         var live = new TrackerEngine();
         var comparison = TrackerEngine.ForRobotComparison(RobotTrackingParts.ErForce);
-        var legacy = new TrackerEngine();
-        var different = false;
+        var defaults = new TrackerEngine();
         for (var i = 0; i < 12; i++)
         {
             var packet = Packet(i);
             var actual = Assert.Single(live.Update(packet, Er).CommittedFrames);
             var expected = Assert.Single(comparison.Update(packet, new()).CommittedFrames);
-            var previous = Assert.Single(legacy.Update(packet, new()).CommittedFrames);
+            var standard = Assert.Single(defaults.Update(packet, new()).CommittedFrames);
             Assert.Equal(JsonSerializer.Serialize(expected.Robots), JsonSerializer.Serialize(actual.Robots));
             Assert.Single(actual.Balls);
-            Assert.Equal(JsonSerializer.Serialize(previous.Balls), JsonSerializer.Serialize(actual.Balls));
-            different |= Assert.Single(actual.Robots).VXMmPerS != Assert.Single(previous.Robots).VXMmPerS;
+            Assert.Equal(JsonSerializer.Serialize(standard.Balls), JsonSerializer.Serialize(actual.Balls));
+            Assert.Equal(JsonSerializer.Serialize(standard.Robots), JsonSerializer.Serialize(actual.Robots));
         }
-        Assert.True(different);
     }
 
     /// <summary>番号・向きがない検出、非有限値、同じ機体の複数候補で他機体や球を失わず、比較時は不備を伝える。</summary>
@@ -52,7 +50,7 @@ public sealed class RuntimeRobotTrackingTests
         Assert.Throws<InvalidDataException>(() => comparison.Update(packet, Er));
     }
 
-    /// <summary>方式未記録の MCAP は Duck で再計算し、未知の方式を勝手に Duck として再生しない。</summary>
+    /// <summary>方式未記録の MCAP は来歴を Duck として読み、未知の方式と区別する。</summary>
     [Fact]
     public void ReplayDistinguishesAbsentModeFromInvalidMode()
     {
@@ -67,6 +65,7 @@ public sealed class RuntimeRobotTrackingTests
         Assert.Equal(RobotTrackingMode.ErForce, Read().RobotTrackingMode);
         Assert.True(data.Remove("RobotTrackingMode"));
         Assert.Equal(RobotTrackingMode.Duck, Read().RobotTrackingMode);
+        Assert.Throws<NotSupportedException>(() => new TrackerEngine().Update(Packet(0), Read()));
         data["RobotTrackingMode"] = "unknown";
         Assert.Throws<InvalidDataException>(Read);
         data["RobotTrackingMode"] = 1;

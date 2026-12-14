@@ -86,7 +86,15 @@ public static class RecordingMcapReplayContractValidator
         IReadOnlyDictionary<string, TrackerEngineSettings> settingsByGeneration)
     {
         var initialConfiguration = recording.EffectiveConfigurations[0];
-        var initialSettings = GetSettings(settingsByGeneration, initialConfiguration.GenerationId);
+        // 旧方式の録画も検証できるように、フィールド変更の判定に必要な設定と入力だけを渡す。
+        // 検出結果をエンジンへ再投入したり、録画の追跡方式を変更したりしない。
+        var geometrySettings = settingsByGeneration.ToDictionary(pair => pair.Key, pair => new TrackerEngineSettings
+        {
+            ProfileName = pair.Value.ProfileName,
+            GeometryResetFieldLengthThresholdMm = pair.Value.GeometryResetFieldLengthThresholdMm,
+            GeometryResetFieldWidthThresholdMm = pair.Value.GeometryResetFieldWidthThresholdMm,
+        });
+        var initialSettings = GetSettings(geometrySettings, initialConfiguration.GenerationId);
         var engine = new TrackerEngine();
         if (initialConfiguration.InitialGeometryBase64 is { } initialGeometryBase64)
         {
@@ -111,7 +119,7 @@ public static class RecordingMcapReplayContractValidator
             var generationId = context?.ConfigurationGenerationId
                 ?? orderEvents.FirstOrDefault()?.ConfigurationGenerationId
                 ?? throw new InvalidDataException($"Recording MCAP update order {order} has no effective settings generation.");
-            var settings = GetSettings(settingsByGeneration, generationId);
+            var settings = GetSettings(geometrySettings, generationId);
 
             SSL_WrapperPacket? packet = null;
             if (context is not null)
@@ -126,6 +134,7 @@ public static class RecordingMcapReplayContractValidator
                 var rawPayload = rawBySequence[context.PacketSequence].Payload;
                 _ = SslVisionGeometryValidator.ExtractWrapperPacketGeometry(rawPayload);
                 packet = SSL_WrapperPacket.Parser.ParseFrom(rawPayload);
+                packet.Detection = null;
             }
             else
             {

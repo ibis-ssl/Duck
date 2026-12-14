@@ -17,7 +17,7 @@ public sealed partial class TrackerEngine
             detection.Balls.ToList(),
             detection.RobotsYellow.ToList(),
             detection.RobotsBlue.ToList(),
-            robotSession?.NextArrival() ?? 0);
+            robotSession.NextArrival());
     }
 
     /// <summary>

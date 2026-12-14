@@ -7,8 +7,8 @@ namespace Tracker.CaptureReplay;
 // フィルター内部の比較とは別に保持し、制御実験を製品そのものと誤認させない。
 internal sealed class ProductRobotTrace
 {
-    private static readonly TrackerEngineSettings Settings = TrackerSettingsFactory.Create(
-        "sim", null, new TrackerSettingOverrides(null, null, null, null, null, null));
+    internal static readonly TrackerEngineSettings Settings = TrackerSettingsFactory.Create(
+        "sim", null, new TrackerSettingOverrides(null, null, null, null, null, ReorderWindowNs: 10_000_000));
 
     private readonly List<RobotSample> accepted = [];
     private readonly TrackerEngine engine;
@@ -19,8 +19,8 @@ internal sealed class ProductRobotTrace
     {
         engine = new TrackerEngine
         {
-            OnRobotObservation = (_, _, camera, time, x, y, angle) =>
-                accepted.Add(new RobotSample(checked(time + clockOriginNs!.Value), checked((int)camera), new(x, y, 0, 0, angle, 0))),
+            OnRobotObservation = sample =>
+                accepted.Add(sample with { SourceNs = checked(sample.SourceNs + clockOriginNs!.Value) }),
         };
     }
 

@@ -31,6 +31,11 @@ public static class TrackerConfigurationResolver
         string profileName,
         TrackerRuntimeOverrides? runtimeOverrides = null)
     {
+        if (options.RobotTrackingMode != nameof(RobotTrackingMode.ErForce))
+        {
+            throw new InvalidOperationException("Tracker:RobotTrackingMode には ErForce を指定してください。");
+        }
+
         if (!options.Profiles.TryGetValue(profileName, out var activeProfile))
         {
             throw new InvalidOperationException(

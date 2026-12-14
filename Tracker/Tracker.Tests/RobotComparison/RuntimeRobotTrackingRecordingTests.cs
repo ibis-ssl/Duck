@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
 using Google.Protobuf;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -17,12 +16,12 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
 {
     private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("duck-robot-mode-");
 
-    /// <summary>切替なしなら本家の急停止軌跡、Duck 指定なら従来の軌跡を記録し、球は同じ結果に保つ。</summary>
-    /// <param name="mode">検証する実効方式。ErForce のときは起動引数で方式を指定しない。</param>
+    /// <summary>標準起動と ErForce の明示指定で本家の急停止軌跡が記録され、再計算できることを確認する。</summary>
+    /// <param name="explicitMode">起動引数で ErForce を明示するか。</param>
     [Theory]
-    [InlineData(RobotTrackingMode.ErForce)]
-    [InlineData(RobotTrackingMode.Duck)]
-    public async Task HostUsesSelectedModeForProcessingAndRecording(RobotTrackingMode mode)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HostUsesErForceForProcessingAndRecording(bool explicitMode)
     {
         var args = new List<string>
         {
@@ -31,9 +30,9 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
             "--Tracker:Profiles:sim:Engine:ReorderWindowNs=0", "--Tracker:Profiles:sim:Engine:MergeWindowNs=0",
             $"--RuntimeHost:MatchRecording:DirectoryPath={directory.FullName}",
         };
-        if (mode == RobotTrackingMode.Duck)
+        if (explicitMode)
         {
-            args.Add("--Tracker:RobotTrackingMode=Duck");
+            args.Add("--Tracker:RobotTrackingMode=ErForce");
         }
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
         {
@@ -49,13 +48,7 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
         var loop = host.Services.GetRequiredService<RuntimeHostOperationLoop>();
         var store = host.Services.GetRequiredService<TrackedSnapshotStore>();
         var settings = loop.AppliedOptions.EngineSettings;
-        Assert.Equal(mode, settings.RobotTrackingMode);
-        var legacy = new TrackerEngine();
-        var legacySettings = RuntimeTrackerConfigurationResolver.Resolve(new RuntimeTrackerOptions
-        {
-            ActiveProfileName = "sim", RobotTrackingMode = "Duck",
-            Profiles = builder.Configuration.GetSection("Tracker").Get<RuntimeTrackerOptions>()!.Profiles,
-        }).EngineSettings;
+        Assert.Equal(RobotTrackingMode.ErForce, settings.RobotTrackingMode);
         var reference = File.ReadLines(Path.Combine(AppContext.BaseDirectory, "RobotComparison", "expected.tsv"))
             .Select(line => line.Split('\t')).Where(row => row[0] == "brake" && row[7] == "out").ToArray();
         Assert.Equal(12, reference.Length);
@@ -66,35 +59,70 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
                 buffer, diagnostics, NullLogger.Instance, remoteEndpoint: "127.0.0.1:10020", recordingSession: session));
             Assert.True(loop.ProcessLatestPacket());
             var frame = Assert.IsType<TrackerFrame>(store.GetSnapshot().LatestFrame);
-            var old = Assert.Single(legacy.Update(packet, legacySettings).CommittedFrames);
             Assert.Single(frame.Balls);
-            Assert.Equal(JsonSerializer.Serialize(old.Balls), JsonSerializer.Serialize(frame.Balls));
-
             var robot = Assert.Single(frame.Robots);
-            if (mode == RobotTrackingMode.ErForce)
-            {
-                double Expected(int column) => double.Parse(reference[i][column], CultureInfo.InvariantCulture);
-                Assert.InRange(Math.Abs(Expected(8) - robot.XMm), 0, 0.001);
-                Assert.InRange(Math.Abs(Expected(9) - robot.YMm), 0, 0.001);
-                Assert.InRange(Math.Abs(Expected(10) - robot.VXMmPerS), 0, 0.01);
-                Assert.InRange(Math.Abs(Expected(11) - robot.VYMmPerS), 0, 0.01);
-            }
-            else
-            {
-                Assert.Equal(JsonSerializer.Serialize(old.Robots), JsonSerializer.Serialize(frame.Robots));
-            }
+            double Expected(int column) => double.Parse(reference[i][column], CultureInfo.InvariantCulture);
+            Assert.InRange(Math.Abs(Expected(8) - robot.XMm), 0, 0.001);
+            Assert.InRange(Math.Abs(Expected(9) - robot.YMm), 0, 0.001);
+            Assert.InRange(Math.Abs(Expected(10) - robot.VXMmPerS), 0, 0.01);
+            Assert.InRange(Math.Abs(Expected(11) - robot.VYMmPerS), 0, 0.01);
         }
         await host.StopAsync();
 
         var file = Assert.Single(directory.GetFiles("*.mcap")).FullName;
         var recording = RecordingMcapReader.Read(file);
         Assert.Equal(reference.Length, recording.Results.Count);
-        Assert.Equal(mode, RecordingMcapSettingsValidator.Read(Assert.Single(recording.EffectiveConfigurations)).RobotTrackingMode);
+        Assert.Equal(RobotTrackingMode.ErForce, RecordingMcapSettingsValidator.Read(Assert.Single(recording.EffectiveConfigurations)).RobotTrackingMode);
         using var output = new StringWriter();
         using var error = new StringWriter();
         Assert.Equal(0, CaptureReplayCommand.Run(
             ["--capture", file, "--recalculate", "--expect", "committed-frames==12"], output, error));
         Assert.Equal(string.Empty, error.ToString());
+    }
+
+    /// <summary>方式記録の導入前後の旧録画を保存結果のまま再生し、再計算だけを拒否する。</summary>
+    /// <param name="explicitMode">旧方式を明記した録画か。</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LegacyPlaybackKeepsSavedValuesAndRejectsRecalculation(bool explicitMode)
+    {
+        var settings = JsonSerializer.SerializeToNode(new TrackerEngineSettings())!.AsObject();
+        settings["AreaSelection"] = JsonSerializer.SerializeToNode(new
+        {
+            Enabled = false, Scope = "all-field", CoordinateSystem = "ssl-field-center", Units = "mm",
+        });
+        if (explicitMode)
+        {
+            settings["RobotTrackingMode"] = "Duck";
+        }
+        else
+        {
+            settings.Remove("RobotTrackingMode");
+        }
+
+        var file = Path.Combine(directory.FullName, "legacy.mcap");
+        var at = DateTimeOffset.UnixEpoch.AddDays(20000);
+        using (var writer = new RecordingMcapWriter(file, "legacy", at,
+            JsonSerializer.SerializeToElement(settings), "initial", recordResults: true))
+        {
+            writer.WriteRawPacket(RuntimeRobotTrackingTests.Packet(0).ToByteArray(), at, "camera", 0);
+            writer.WritePacketContext(new RecordingMcapPacketContext(0, 1, "initial", true, true, null), at);
+            writer.WriteResult(new RecordingMcapResult(1, at,
+                [new TrackerFrame { FrameNumber = 1, Robots = [new TrackedRobotState { RobotId = 3, XMm = 1234.5 }] }], []));
+            writer.Complete(at.AddSeconds(1));
+        }
+
+        var recording = RecordingMcapReader.ReadForPlayback(file);
+        var config = Assert.Single(recording.EffectiveConfigurations);
+        Assert.Equal(RobotTrackingMode.Duck, RecordingMcapSettingsValidator.Read(config).RobotTrackingMode);
+        Assert.Equal(explicitMode, config.Configuration.TryGetProperty("RobotTrackingMode", out _));
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        Assert.Equal(0, CaptureReplayCommand.Run(["--capture", file], output, error));
+        Assert.Contains("1234.5", output.ToString());
+        Assert.Equal(2, CaptureReplayCommand.Run(["--capture", file, "--recalculate"], output, error));
+        Assert.Contains("Duck", error.ToString());
     }
 
     /// <summary>この検証用に作った録画だけを削除する。</summary>

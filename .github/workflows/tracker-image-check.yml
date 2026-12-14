@@ -8,6 +8,10 @@ on:
       - '.github/workflows/dotnet-test.yml'
       - 'scripts/tracker-release/**'
       - 'Tracker/Tracker.RuntimeHost/Dockerfile.source*'
+      - 'Tracker/Tracker.Core/**/*.cs'
+      - 'Tracker/Tracker.Diagnostics.Mcap/**/*.cs'
+      - 'Tracker/Tracker.RuntimeHost/**/*.cs'
+      - 'Tracker/Tracker.RuntimeHost/appsettings.yaml'
 
 permissions:
   contents: read

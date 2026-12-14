@@ -174,7 +174,7 @@ public sealed class TrackerEngineObservationRegionContractTests : IClassFixture<
         Assert.InRange(filteredFrame.Balls[0].XMm, 0, 20);
         Assert.InRange(filteredFrame.Robots[0].YMm, -20, 0);
         Assert.True(filteredFrame.Balls[0].Visibility < 1f);
-        Assert.True(filteredFrame.Robots[0].Visibility < 1f);
+        Assert.Equal(1f, filteredFrame.Robots[0].Visibility);
         Assert.Equal(1_000_000_000L, filteredFrame.DataTimestampNs);
         var retained = Assert.Single(filteredFrame.SourceDetections);
         Assert.Equal((uint)70, retained.SourceFrameNumber);

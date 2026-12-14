@@ -2,7 +2,7 @@ namespace Tracker.Core.Robots;
 
 internal sealed class DuckPrediction(bool alignNoise) : IRobotBlock<PredictionInput, Prediction>
 {
-    /// <summary>Duck 本体と同じ 1 軸の予測を共通の雑音条件で使う。</summary>
+    /// <summary>比較対照として球追跡と共通の 1 軸の予測を共通の雑音条件で使う。</summary>
     public Prediction Run(PredictionInput input)
     {
         var seconds = (input.Sample.SourceNs - input.PreviousNs) * 1e-9;
@@ -25,7 +25,7 @@ internal sealed class DuckPrediction(bool alignNoise) : IRobotBlock<PredictionIn
             var predicted = TrackerEngine.PredictKalmanAxisWithNoise(
                 new(axis.Position, axis.Velocity, axis.PositionVariance, axis.VelocityVariance), seconds,
                 q.Position * q.Position, q.Speed * q.Speed);
-            // Duck に前回の相関はない。ER の補正と組み合わせるときのため、この区間で生じた分だけを持つ。
+            // 対照の計算では前回の相関を保持しない。ER の補正と組み合わせるときのため、この区間で生じた分だけを持つ。
             var cross = seconds * axis.VelocityVariance + q.Position * q.Speed;
             return new AxisEstimate(predicted.Position, predicted.Velocity, predicted.PositionVariance,
                 cross, predicted.VelocityVariance);
@@ -35,7 +35,7 @@ internal sealed class DuckPrediction(bool alignNoise) : IRobotBlock<PredictionIn
 
 internal sealed class DuckCorrection(bool alignNoise) : IRobotBlock<Prediction, Corrected>
 {
-    /// <summary>Duck 本体の 1 軸の補正を使い、観測速度を前回位置から計算する。</summary>
+    /// <summary>比較対照として球追跡と共通の 1 軸の補正を使い、観測速度を前回位置から計算する。</summary>
     public Corrected Run(Prediction input)
     {
         var noise = MeasurementNoise.For(input, alignNoise);

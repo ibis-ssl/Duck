@@ -40,16 +40,10 @@ raw vision は SSL-Vision の検出情報を指し、カメラの画像や動画
 dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profile sim
 ```
 
-ロボット追跡は [ER-Force 方式](../Core/Details/tracker-robot-comparison.md)を既定とする。切り替えは全プロファイル共通で、ボールの追跡方式は変えない。
+ロボット追跡は [ER-Force 方式](../Core/Details/tracker-robot-comparison.md)に統一した。`settings.Tracker.RobotTrackingMode` は省略するか `ErForce` を指定する。旧方式の `Duck` は指定できない。ボール追跡は変更しない。
 
-| 設定する場所 | ER-Force 方式 | 従来の Duck 方式 |
-|---|---|---|
-| YAML の `settings.Tracker` 直下 | `RobotTrackingMode: "ErForce"`（省略可） | `RobotTrackingMode: "Duck"` |
-| 環境変数 | `Tracker__RobotTrackingMode=ErForce` | `Tracker__RobotTrackingMode=Duck` |
-| 起動引数 | `--Tracker:RobotTrackingMode=ErForce` | `--Tracker:RobotTrackingMode=Duck` |
-
-ER 方式の予測・補正には本家に合わせた定数を使う。`RobotTracker` の従来方式向け雑音や外れ値の設定は使わない。
-どちらの方式でも、プロファイルの並べ替え待ち・統合幅とロボットの出力可視性の基準は使う。
+ER 方式の予測・補正には本家に合わせた定数を使う。従来のロボット用雑音や外れ値の設定は使わない。
+プロファイルの並べ替え待ち・統合幅とロボットの出力可視性の基準は使う。
 方式の指定が不正な場合は起動前に終了コード 2 で停止する。
 
 `RuntimeHostCommandLine` は .NET のコマンドライン設定と対応表を使って `--profile <name>` または `--profile=<name>` を `Tracker:ActiveProfileName` に反映する。環境変数・設定ファイルからも設定を受け、`RuntimeTrackerConfigurationResolver` が既存の設定プロファイルを解決し、`TrackerRuntimeResolvedOptions` を生成する。CLI から設定プロファイルの定義は作らない。
