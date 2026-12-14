@@ -33,6 +33,46 @@ dotnet run --project Tracker/Tracker.CaptureReplay -- --capture match.mcap --rec
 
 試合録画の取り扱いは[試合録画と通常再生の設計](../Design/DebugHost/match-recording-design.md)を参照する。
 
+## ロボット追跡を部分ごとに比較する
+
+同じ試合の青 0 番を例に、Duck と ER-Force 方式で結果が分かれる処理を調べます。
+`--robot Y3` なら黄 3 番です。通常の再生やサービスの設定は変わりません。
+
+```bash
+dotnet build Tracker/Tracker.CaptureReplay
+dotnet run --no-build --project Tracker/Tracker.CaptureReplay -- compare-robots match.mcap --robot B0 --export-input > blue0.tsv
+dotnet run --no-build --project Tracker/Tracker.CaptureReplay -- compare-robots blue0.tsv --parts matrix --parameters aligned > result.tsv
+```
+
+`matrix` は次の 6 か所を切り替えた 64 構成と、通常の Duck の計算を使う `duck` 列を出します。
+全構成が不要なときは、たとえば `--parts observation,velocity` で観測の選択と速度補正だけを ER 方式にします。
+
+| 調べたいこと | 指定 |
+|---|---|
+| 本家と同じ方式で照合する | `--parts er --parameters native` |
+| 観測選択、予測、位置・速度・共分散の補正、出力を選ぶ | `--parts observation,prediction,position,velocity,variance,output` から必要な名前だけを指定 |
+| 共通の雑音条件で全項目を対照にする | `--parts control --parameters aligned` |
+| 通常の Duck で確定した値を確認する | `--parts duck --parameters sim` |
+
+最初に、同じ `case` の同じ `step` で、採用したカメラと撮影時刻（`obs`）を比べます。
+その後、予測（`pred`）、補正（`post`）、照会結果（`out` または `absent`）の順で見ます。
+`duck` は製品が採用した観測と確定した出力だけを記録し、比較用の内部状態は作りません。
+
+### 補正だけを再計算する例
+
+```bash
+dotnet run --no-build --project Tracker/Tracker.CaptureReplay -- compare-robots blue0.tsv --parts er --parameters native --trace blocks > blocks.jsonl
+dotnet run --no-build --project Tracker/Tracker.CaptureReplay -- compare-robots blocks.jsonl --block correction --parts position,variance > without-er-velocity.jsonl
+```
+
+`--block` は `observation`、`prediction`、`correction`、`output` または `all`。1 行だけ切り出しても再計算できます。
+例では位置と共分散を ER 方式のまま残し、速度だけ対照に替えます。後の行の入力は記録したままです。
+
+`--parts` を省くと元の方式で照合し、差があれば終了コード 1 を返します。方式の変更時は差を表示し、再計算できれば 0。
+入力エラーは 2 です。途中まで出力されていても、終了コード 2 の結果は使用しないでください。
+
+[追跡の比較設計と制限](../Design/Core/Details/tracker-robot-comparison.md) · [本家との照合結果](../../reports/pr-264-er-force-robot-comparison.md)
+
 ## 遅延分析
 
 raw vision に対して自前トラッカーが遅れて見える場合は、キャプチャーファイルを直接読む代わりに `--analyze-latency` を使います。未加工の検出情報の受信周期と、再生後に追跡フレームが確定するまでの `ReceivedAt` 基準の遅延を同じ出力で確認できます。
