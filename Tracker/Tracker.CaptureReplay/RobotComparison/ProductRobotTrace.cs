@@ -12,13 +12,14 @@ internal sealed class ProductRobotTrace
     private readonly List<RobotSample> accepted = [];
     private readonly TrackerEngine engine;
     private Kinematics? latest;
+    private long? clockOriginNs;
 
     internal ProductRobotTrace()
     {
         engine = new TrackerEngine
         {
             OnRobotObservation = (_, _, camera, time, x, y, angle) =>
-                accepted.Add(new RobotSample(time, checked((int)camera), new(x, y, 0, 0, angle, 0))),
+                accepted.Add(new RobotSample(checked(time + clockOriginNs!.Value), checked((int)camera), new(x, y, 0, 0, angle, 0))),
         };
     }
 
@@ -27,12 +28,22 @@ internal sealed class ProductRobotTrace
         accepted.Clear();
         if (step.Sample is { } sample)
         {
+            // UNIX 時刻をそのまま double 秒へ変換すると下位の ns が消える。
+            // 1 日分の後着余地を残して製品入力の起点だけをずらし、採用通知で元に戻す。
+            clockOriginNs ??= Math.Max(0, sample.SourceNs - TimeSpan.TicksPerDay * TimeSpan.NanosecondsPerTick);
+            var relativeNs = sample.SourceNs - clockOriginNs.Value;
+            var seconds = relativeNs / 1e9;
+            if (relativeNs <= 0 || (long)Math.Round(seconds * 1e9, MidpointRounding.AwayFromZero) != relativeNs)
+            {
+                throw new InvalidDataException("製品比較で撮影時刻の ns を維持できません。入力の期間を短くしてください。");
+            }
+
             var detection = new SSL_DetectionFrame
             {
                 CameraId = (uint)sample.Camera,
                 FrameNumber = (uint)step.Index,
-                TCapture = sample.SourceNs * 1e-9,
-                TSent = step.QueryNs * 1e-9,
+                TCapture = seconds,
+                TSent = (step.QueryNs - clockOriginNs.Value) / 1e9,
             };
             var robots = step.Team == "B" ? detection.RobotsBlue : detection.RobotsYellow;
             robots.Add(new SSL_DetectionRobot

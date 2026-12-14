@@ -25,6 +25,24 @@ internal static class RobotComparisonCommand
                 return RobotBlockTape.Replay(tapePath, block, options, output, errors);
             }
 
+            IEnumerable<ComparisonStep>? recording = null;
+            if (args is [var capture, "--robot", var robot, .. var rest])
+            {
+                recording = RobotCaptureInput.Read(capture, robot);
+                if (rest is ["--export-input"])
+                {
+                    output.WriteLine(InputHeader);
+                    foreach (var step in recording)
+                    {
+                        var point = step.Sample.GetValueOrDefault().Value;
+                        output.WriteLine(FormattableString.Invariant(
+                            $"{step.Case}\t{step.Index}\t{step.Sample?.SourceNs ?? 0}\t{step.QueryNs}\t{step.Sample?.Camera ?? -1}\t{step.Team}\t{step.Id}\t{point.X:R}\t{point.Y:R}\t{point.Angle:R}"));
+                    }
+                    return 0;
+                }
+                args = [capture, .. rest];
+            }
+
             var blocks = args is [.., "--trace", "blocks"];
             var internalTrace = args is [.., "--trace", "internal"];
             if (internalTrace || blocks)
@@ -37,6 +55,7 @@ internal static class RobotComparisonCommand
                 || ((internalTrace || blocks) && parts is "matrix" or "duck"))
             {
                 errors.WriteLine("compare-robots 入力.tsv --parts er|control|matrix|処理,... --parameters native|aligned [--trace internal|blocks]");
+                errors.WriteLine("compare-robots 録画.mcap|録画.jsonl.gz --robot B0|Y0 --export-input または --parts 以下を指定");
                 errors.WriteLine("compare-robots 入力.tsv --parts duck --parameters sim");
                 errors.WriteLine("compare-robots 記録.jsonl --block all|observation|prediction|correction|output [--parts 処理,...]");
                 return 2;
@@ -59,7 +78,7 @@ internal static class RobotComparisonCommand
             ComparisonStep active = default;
             ProductRobotTrace? product = null;
             var tracks = new List<(string Prefix, RobotComparisonTracker Tracker)>();
-            foreach (var step in ReadSteps(path))
+            foreach (var step in recording ?? ReadSteps(path))
             {
                 active = step;
                 if (step.Index == 1)
@@ -95,7 +114,8 @@ internal static class RobotComparisonCommand
 
             return 0;
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException
+            or FormatException or OverflowException)
         {
             errors.WriteLine(ex.Message);
             return 2;
