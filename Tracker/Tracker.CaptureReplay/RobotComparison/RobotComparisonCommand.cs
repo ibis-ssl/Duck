@@ -26,27 +26,59 @@ internal static class RobotComparisonCommand
                 args = args[..^2];
             }
 
-            if (args is not [var path, "--parts", "er", "--parameters", "native"])
+            if (args is not [var path, "--parts", var parts, "--parameters", var parameters]
+                || (parts == "duck" ? parameters != "sim" : parameters is not ("native" or "aligned"))
+                || (internalTrace && parts is "matrix" or "duck"))
             {
-                errors.WriteLine("compare-robots 入力.tsv --parts er --parameters native [--trace internal]");
+                errors.WriteLine("compare-robots 入力.tsv --parts er|control|matrix|処理,... --parameters native|aligned [--trace internal]");
+                errors.WriteLine("compare-robots 入力.tsv --parts duck --parameters sim");
                 return 2;
             }
 
+            var matrix = parts == "matrix";
+            var includeProduct = parts is "duck" or "matrix";
+            RobotParts[] combinations = parts switch
+            {
+                "duck" => [],
+                "matrix" => Enumerable.Range(0, (int)RobotParts.Er + 1).Select(i => (RobotParts)i).ToArray(),
+                _ => [RobotComparisonMode.Parse(parts)],
+            };
+            var needsProduct = includeProduct || combinations.Any(p => !p.HasFlag(RobotParts.Observation));
+            output.Write(matrix ? "mode\tparameters\t" : "");
             output.WriteLine(internalTrace ? InternalHeader : OutputHeader);
             ComparisonStep active = default;
-            RobotComparisonTracker? tracker = null;
+            ProductRobotTrace? product = null;
+            var tracks = new List<(string Prefix, RobotComparisonTracker Tracker)>();
             foreach (var step in ReadSteps(path))
             {
                 active = step;
                 if (step.Index == 1)
                 {
-                    tracker = new RobotComparisonTracker(internalTrace ? row => WriteInternal(output, active, row) : null);
+                    product = needsProduct ? new ProductRobotTrace() : null;
+                    tracks.Clear();
+                    foreach (var selection in combinations)
+                    {
+                        var mode = new RobotComparisonMode(selection, parameters == "aligned");
+                        var prefix = matrix ? $"{mode.Label}\t{parameters}\t" : "";
+                        var tracker = new RobotComparisonTracker(mode,
+                            internalTrace ? row => WriteInternal(output, active, row) : null);
+                        tracks.Add((prefix, tracker));
+                    }
                 }
 
-                var (result, updates) = tracker!.Step(step.QueryNs, step.Sample);
-                if (!internalTrace)
+                var (baseline, accepted) = product?.Step(step) ?? (null, Array.Empty<RobotSample>());
+                if (includeProduct)
                 {
-                    WriteRows(output, step, result, updates);
+                    WriteProduct(output, step, baseline, accepted, matrix ? "duck\tsim\t" : "");
+                }
+
+                foreach (var (prefix, tracker) in tracks)
+                {
+                    var (result, updates) = tracker.Step(step.QueryNs, step.Sample, accepted);
+                    if (!internalTrace)
+                    {
+                        WriteRows(output, step, result, updates, prefix);
+                    }
                 }
             }
 
@@ -123,24 +155,39 @@ internal static class RobotComparisonCommand
     }
 
     private static void WriteRows(
-        TextWriter output, ComparisonStep step, Kinematics? result, IReadOnlyList<Correction> updates)
+        TextWriter output, ComparisonStep step, Kinematics? result, IReadOnlyList<Correction> updates, string prefix)
     {
         RobotSample? last = null;
         foreach (var update in updates)
         {
             last = update.Observation;
-            Write("obs", update.Observation.Value);
-            Write("pred", update.Prior);
-            Write("post", update.Posterior);
+            WriteRow(output, step, last, "obs", update.Observation.Value, prefix);
+            WriteRow(output, step, last, "pred", update.Prior, prefix);
+            WriteRow(output, step, last, "post", update.Posterior, prefix);
         }
 
-        Write(result is null ? "absent" : "out", result.GetValueOrDefault());
+        WriteRow(output, step, last, result is null ? "absent" : "out", result.GetValueOrDefault(), prefix);
+    }
 
-        void Write(string stage, Kinematics value)
+    private static void WriteProduct(
+        TextWriter output, ComparisonStep step, Kinematics? result, IReadOnlyList<RobotSample> samples, string prefix)
+    {
+        RobotSample? last = null;
+        foreach (var sample in samples)
         {
-            output.Write(FormattableString.Invariant(
-                $"{step.Case}\t{step.Index}\t{last?.SourceNs ?? 0}\t{step.QueryNs}\t{last?.Camera ?? -1}\t{step.Team}\t{step.Id}\t{stage}\t"));
-            output.WriteLine(Format(value));
+            last = sample;
+            WriteRow(output, step, last, "obs", sample.Value, prefix);
         }
+
+        WriteRow(output, step, last, result is null ? "absent" : "out", result.GetValueOrDefault(), prefix);
+    }
+
+    private static void WriteRow(
+        TextWriter output, ComparisonStep step, RobotSample? last, string stage, Kinematics value, string prefix)
+    {
+        output.Write(prefix);
+        output.Write(FormattableString.Invariant(
+            $"{step.Case}\t{step.Index}\t{last?.SourceNs ?? 0}\t{step.QueryNs}\t{last?.Camera ?? -1}\t{step.Team}\t{step.Id}\t{stage}\t"));
+        output.WriteLine(Format(value));
     }
 }

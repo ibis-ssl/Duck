@@ -27,28 +27,36 @@ internal readonly record struct ProcessNoise(double Position, double Speed)
 internal readonly record struct AxisEstimate(
     double Position, double Velocity, double PositionVariance, double Cross, double VelocityVariance)
 {
-    internal AxisEstimate Predict(double seconds, ProcessNoise noise, double brakeLimit)
+    internal AxisEstimate Predict(double seconds, ProcessNoise noise, double brakeLimit, bool carryCross = true)
     {
+        var cross = carryCross ? Cross : 0;
         var brake = Math.Clamp(-Velocity / Math.Max(0.01, seconds), -brakeLimit, brakeLimit);
         return new AxisEstimate(
             Position + (Velocity + brake * seconds / 2) * seconds,
             Velocity + brake * seconds,
-            PositionVariance + seconds * (2 * Cross + VelocityVariance * seconds) + noise.Position * noise.Position,
-            Cross + seconds * VelocityVariance + noise.Position * noise.Speed,
+            PositionVariance + seconds * (2 * cross + VelocityVariance * seconds) + noise.Position * noise.Position,
+            cross + seconds * VelocityVariance + noise.Position * noise.Speed,
             VelocityVariance + noise.Speed * noise.Speed);
     }
 
-    internal AxisEstimate Correct(double residual, double sigma)
+    internal AxisEstimate Correct(double residual, double sigma, double seconds, RobotComparisonMode mode)
     {
         var innovation = PositionVariance + sigma * sigma;
         var weight = PositionVariance / innovation;
-        var velocityWeight = Cross / innovation;
+        // 制御側は位置残差を経過秒数で割って位置と同じ重みを掛ける。
+        // 同時刻または過去の観測から差分速度は作らない。
+        var velocityWeight = mode.Uses(RobotParts.Velocity)
+            ? Cross / innovation
+            : seconds > 0 ? weight / seconds : 0;
+        var variance = mode.Uses(RobotParts.Variance)
+            ? VelocityVariance - Cross / innovation * Cross
+            : (1 - weight) * VelocityVariance;
         return new AxisEstimate(
             Position + weight * residual,
             Velocity + velocityWeight * residual,
             (1 - weight) * PositionVariance,
             (1 - weight) * Cross,
-            VelocityVariance - velocityWeight * Cross);
+            variance);
     }
 }
 
@@ -62,15 +70,15 @@ internal readonly record struct MotionEstimate(AxisEstimate X, AxisEstimate Y, A
     internal Kinematics Read() => new(
         X.Position, Y.Position, X.Velocity, Y.Velocity, Kinematics.Wrap(Heading.Position), Heading.Velocity);
 
-    internal MotionEstimate Predict(double seconds, ProcessNoise noise, bool switched, long targetNs)
+    internal MotionEstimate Predict(double seconds, ProcessNoise noise, bool switched, long targetNs, bool carryCross = true)
     {
         // 絶対時刻の起点から 20 ms 未満だけ、本家の初期値（目標速度 0）が有効。
         // 正の角速度だけに上限がかかり、角度の計算には制限前の速度を使う。
         var initial = targetNs < 20_000_000;
-        var angle = Heading.Predict(seconds, ProcessNoise.ForStep(seconds, 10, switched ? 0.05 : 0), initial ? 60 : 0);
+        var angle = Heading.Predict(seconds, ProcessNoise.ForStep(seconds, 10, switched ? 0.05 : 0), initial ? 60 : 0, carryCross);
         return new MotionEstimate(
-            X.Predict(seconds, noise, initial ? 10_000 : 0),
-            Y.Predict(seconds, noise, initial ? 10_000 : 0),
+            X.Predict(seconds, noise, initial ? 10_000 : 0, carryCross),
+            Y.Predict(seconds, noise, initial ? 10_000 : 0, carryCross),
             angle with { Velocity = Math.Min(angle.Velocity, 10 * Math.Tau) });
     }
 
@@ -86,8 +94,9 @@ internal readonly record struct MotionEstimate(AxisEstimate X, AxisEstimate Y, A
         return (this with { Heading = heading }, sample.ToWirePrecision() with { Angle = nearest - Math.PI / 2 });
     }
 
-    internal MotionEstimate Correct(Kinematics measurement, double positionSigma, double angleSigma) => new(
-        X.Correct(measurement.X - X.Position, positionSigma),
-        Y.Correct(measurement.Y - Y.Position, positionSigma),
-        Heading.Correct(measurement.Angle - Heading.Position, angleSigma));
+    internal MotionEstimate Correct(Kinematics measurement, double positionSigma, double angleSigma,
+        double seconds, RobotComparisonMode mode) => new(
+        X.Correct(measurement.X - X.Position, positionSigma, seconds, mode),
+        Y.Correct(measurement.Y - Y.Position, positionSigma, seconds, mode),
+        Heading.Correct(measurement.Angle - Heading.Position, angleSigma, seconds, mode));
 }

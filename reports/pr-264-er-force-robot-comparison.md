@@ -77,6 +77,32 @@
 - 同じカメラの古い撮影は無視するが、別カメラから遅れて届いた撮影で更新時刻が戻る場合がある。ここは本家のリリースビルドの観測結果との比較に限る。
 - ±π 付近の向きは、測定値と予測値の差を取る前後の丸め順で回転方向が変わった。フィールド座標に換算する時点をそろえて解消した。
 
+## 部分ごとの比較
+
+同じ入力で 5 か所を独立に選び、全 32 通りを実行する。これに加え、製品の `TrackerEngine` を `sim` 設定で一度動かし、外れ値の選別を通った実際の採用列と確定済み出力を `duck` として別に残す。
+
+| 切替名 | 選択時 | 選択しないとき |
+|---|---|---|
+| observation | ER 方式の複数候補で観測を選ぶ | Duck が採用した観測を順に 1 候補へ渡す |
+| prediction | 位置と速度の誤差の相関を次の予測へ持ち越す | 前回の相関を 0 として予測する |
+| velocity | 位置とは別の重みで速度を補正する | 正の時間差があれば、位置の補正分を経過秒数で割って速度に足す |
+| variance | 観測から速度のばらつきをどこまで絞れたかを相関から計算する | 速度の分散を位置と同じ比率で縮める |
+| output | 確定済みの状態から照会時刻まで予測する | 最後の補正位置に留める |
+
+`--parameters aligned` は、全 32 通りで位置の観測誤差を 4 mm、角度を 0.01 rad に固定し、カメラ切替時の追加雑音をなくす。
+`native` では副カメラは 20 mm、0.03 rad とし、引継ぎ時の追加雑音も適用する。
+位置の初期分散 10⁶ mm²、速度の初期分散 10⁶ (mm/s)²、加速度の標準偏差 4,000 mm/s² は共通。
+
+**一致を確認した範囲**
+
+- 本家との照合は `er`（全選択）かつ `native` のみ。切替追加後にも 10 群を再実行し、上の表と内部照合に差はなかった。
+- `matrix` は人工 27 ケースの 32 構成と製品の対照について、まとめて実行した全行と、各構成を個別実行した全行の一致を `native` で確認した。製品と各構成の値が同じという意味ではない。
+- 共通設定では、急停止例で製品が選んだ 2 件だけを観測切替なしで使用し、観測切替ありでは 12 件を採用した。出力の外挿だけを変えても、次の補正結果は変化しないことも確認した。
+
+`control`（全解除）は部品を比較するための対照であり、製品を再現したものではない。
+`duck` だけが製品の実計算で、比較用に抽出した 1 台分を信頼度 1 として入力する。標準の並べ替え待ち 100 ms、まとめる幅 20 ms を保ち、未確定の末尾は強制確定しない。
+`duck` の出力は最後に確定した値で、`er` の予測先と同一の時刻を表すとは限らない。
+
 ### 再現方法
 
 [人工入力](../Tracker/Tracker.Tests/RobotComparison/input.tsv)と[本家の実行結果](../Tracker/Tracker.Tests/RobotComparison/expected.tsv)は先頭 2 行の試験群と境界事例から選んだ計 27 ケース、137 照会、476 行。
@@ -87,6 +113,7 @@
 ```sh
 dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots Tracker/Tracker.Tests/RobotComparison/input.tsv --parts er --parameters native
 dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots Tracker/Tracker.Tests/RobotComparison/candidates.tsv --parts er --parameters native --trace internal
+dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots Tracker/Tracker.Tests/RobotComparison/input.tsv --parts matrix --parameters aligned
 dotnet test Tracker/Tracker.Tests --filter FullyQualifiedName~RobotComparison
 ```
 

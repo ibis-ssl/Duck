@@ -267,6 +267,9 @@ internal sealed record ReplayOptions
             Usage:
               dotnet run --project Tracker/Tracker.CaptureReplay -- --capture <file-or-session-folder-or-mcap> [options]
 
+              dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots <input.tsv> --parts matrix --parameters aligned
+              dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots <input.tsv> --parts er --parameters native [--trace internal]
+
             Options:
               --profile <name>             Tracker profile settings to use. default: sim
               --settings <file>            Tracker settings JSON. Accepts Tracker.DebugHost appsettings.json or capture metadata shape.

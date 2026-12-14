@@ -8,15 +8,29 @@ internal readonly record struct FilterTrace(
     int Filter, int Primary, bool Switched, double Variance, ProcessNoise Noise, Correction Update);
 
 // 1ケースにつき1台。別カメラを主にした候補を並走させ、出力される候補の履歴だけを返す。
-internal sealed class RobotComparisonTracker(Action<FilterTrace>? trace)
+internal sealed class RobotComparisonTracker(RobotComparisonMode mode, Action<FilterTrace>? trace)
 {
+    private Candidate? single;
     private long startNs;
     private int lastFilterId;
     private readonly Dictionary<int, long> latestByCamera = [];
     private readonly List<Candidate> candidates = [];
 
-    internal (Kinematics? Result, IReadOnlyList<Correction> Updates) Step(long nowNs, RobotSample? sample)
+    internal (Kinematics? Result, IReadOnlyList<Correction> Updates) Step(
+        long nowNs, RobotSample? sample, IReadOnlyList<RobotSample> duckObservations)
     {
+        if (!mode.Uses(RobotParts.Observation))
+        {
+            // 同じ製品の採用列を各構成に一度ずつ渡す。ここで再選別しない。
+            foreach (var observation in duckObservations)
+            {
+                single ??= NewTrack(observation);
+                single.Enqueue(observation, false);
+            }
+
+            return single is null ? (null, []) : single.Drain(nowNs);
+        }
+
         if (startNs == 0)
         {
             startNs = nowNs;
@@ -58,6 +72,9 @@ internal sealed class RobotComparisonTracker(Action<FilterTrace>? trace)
         return visible.Drain(nowNs);
     }
 
+    private Candidate NewTrack(RobotSample sample) => new(
+        ++lastFilterId, sample.Camera, sample.SourceNs, MotionEstimate.Start(sample.Value), mode, trace);
+
     private void Accept(RobotSample incoming)
     {
         // カメラごとに一候補を更新する。主カメラがまだなければ最も近い候補を引き継ぐ。
@@ -90,9 +107,7 @@ internal sealed class RobotComparisonTracker(Action<FilterTrace>? trace)
         if (nearest is null || !selected.ContainsKey(incoming.Camera))
         {
             selected.Remove(incoming.Camera);
-            var id = ++lastFilterId;
-            var candidate = nearest?.WithCamera(id, incoming.Camera)
-                ?? new Candidate(id, incoming.Camera, incoming.SourceNs, MotionEstimate.Start(incoming.Value), trace);
+            var candidate = nearest is null ? NewTrack(incoming) : nearest.WithCamera(++lastFilterId, incoming.Camera);
             candidate.Enqueue(incoming, nearest is not null);
             candidates.Add(candidate);
         }
@@ -103,7 +118,8 @@ internal sealed class RobotComparisonTracker(Action<FilterTrace>? trace)
         }
     }
 
-    private sealed class Candidate(int id, int camera, long timeNs, MotionEstimate estimate, Action<FilterTrace>? trace)
+    private sealed class Candidate(int id, int camera, long timeNs, MotionEstimate estimate,
+        RobotComparisonMode mode, Action<FilterTrace>? trace)
     {
         private readonly Queue<(RobotSample Sample, bool Switched)> waiting = [];
         private readonly List<Correction> pending = [];
@@ -127,7 +143,7 @@ internal sealed class RobotComparisonTracker(Action<FilterTrace>? trace)
 
         internal Candidate WithCamera(int newId, int cameraId)
         {
-            var child = new Candidate(newId, cameraId, LastNs, current, trace) { Count = Count };
+            var child = new Candidate(newId, cameraId, LastNs, current, mode, trace) { Count = Count };
             child.pending.AddRange(pending);
             return child;
         }
@@ -160,13 +176,15 @@ internal sealed class RobotComparisonTracker(Action<FilterTrace>? trace)
         private void Apply(RobotSample sample, bool switched)
         {
             var seconds = (sample.SourceNs - LastNs) * 1e-9;
-            var noise = ProcessNoise.ForStep(seconds, 4000, switched ? 20 : 0);
-            var (prior, measurement) = current.Predict(seconds, noise, switched, sample.SourceNs).Align(sample.Value);
+            var switchNoise = switched && !mode.Aligned;
+            var noise = ProcessNoise.ForStep(seconds, 4000, switchNoise ? 20 : 0);
+            var (prior, measurement) = current.Predict(seconds, noise, switchNoise, sample.SourceNs,
+                mode.Uses(RobotParts.Prediction)).Align(sample.Value);
             associationPoint = prior.Read();
             var measured = sample with { Value = measurement.ToWirePrecision() };
-            var primary = sample.Camera == Camera;
+            var primary = mode.Aligned || sample.Camera == Camera;
             var sigma = primary ? 4d : 20d;
-            current = prior.Correct(measurement, sigma, primary ? 0.01 : 0.03);
+            current = prior.Correct(measurement, sigma, primary ? 0.01 : 0.03, seconds, mode);
             LastNs = sample.SourceNs;
             var correction = new Correction(measured, associationPoint, current.Read());
             pending.Add(correction);
@@ -176,7 +194,10 @@ internal sealed class RobotComparisonTracker(Action<FilterTrace>? trace)
         internal (Kinematics, IReadOnlyList<Correction>) Drain(long nowNs)
         {
             AdvanceTo(nowNs);
-            var result = current.Predict((nowNs - LastNs) * 1e-9, default, false, nowNs).Read().ToWirePrecision();
+            var output = mode.Uses(RobotParts.Output)
+                ? current.Predict((nowNs - LastNs) * 1e-9, default, false, nowNs)
+                : current;
+            var result = output.Read().ToWirePrecision();
             var updates = pending.ToArray();
             pending.Clear();
             return (result, updates);
