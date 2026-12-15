@@ -1,12 +1,90 @@
 using System.Text;
 using System.Text.Json;
 using Duck.Testing.AppHost;
+using Duck.Testing.DevelopmentUdpTransfer;
+using Duck.Testing.RefereeDriver;
+using Google.Protobuf;
 using Tracker.Diagnostics.Mcap;
+using RefCommand = Referee.Types.Command;
 
 namespace Tracker.Tests;
 
 public sealed class WindowsMatchMcapArchiveTests
 {
+    /// <summary>得点後の送信、中央の観測、キックオフ、時計の再進行はそれぞれ録画で確認できた時刻だけを残します。</summary>
+    [Theory]
+    [InlineData("restart", true, true, true)]
+    [InlineData("clock_paused", true, true, false)]
+    [InlineData("still_outside", false, true, true)]
+    [InlineData("repeated_capture", false, true, true)]
+    [InlineData("other_camera", false, true, true)]
+    [InlineData("official_placement", true, false, false)]
+    [InlineData("wrong_team", true, false, false)]
+    [InlineData("no_restart", true, false, false)]
+    public void GoalCenterEvidenceSeparatesPositionAndRestart(string scenario, bool centered, bool restarted, bool advancing)
+    {
+        var directory = Directory.CreateTempSubdirectory("duck-match-goal");
+        try
+        {
+            var sent = DateTimeOffset.Parse("2026-12-12T00:13:38.151Z");
+            var capture = Path.Combine(directory.FullName, "capture.jsonl");
+            var output = Path.Combine(directory.FullName, "capture.mcap");
+            var stop = new RefereeCommandSnapshot(RefCommand.Stop, 21, "Crane", Referee.Types.Stage.NormalFirstHalf,
+                1000, 1, 0, RefCommand.PrepareKickoffYellow, 0, 0, CommandTimestamp: 900, BlueTeamName: "Blue", SourceIdentifier: "gc");
+            var evidence = new WindowsMatchMcapArchiveEvidence();
+            evidence.RecordPlacementSend(new("goal:gc:21:900", 21, "GOAL_CENTER", 0, 0,
+                "local_send_completed", sent, 15, 0) { GoalStop = stop });
+            var lines = new List<string> { JsonSerializer.Serialize(new { kind = "observer_started", utc = sent.AddSeconds(-1) }) };
+            Vision(-1, 0, 39, 0);
+            Command(10, RefCommand.Stop, 21);
+            Vision(15, 0, 40, 3000);
+            Vision(30, scenario == "other_camera" ? 1u : 0u, scenario == "repeated_capture" ? 40 : 41,
+                scenario == "still_outside" ? 151 : 150);
+            if (scenario == "official_placement") Command(35, RefCommand.BallPlacementBlue, 22);
+            if (scenario != "no_restart")
+            {
+                Command(40, scenario == "wrong_team" ? RefCommand.PrepareKickoffBlue : RefCommand.PrepareKickoffYellow, 22);
+                Command(50, RefCommand.NormalStart, 23);
+                Command(60, RefCommand.NormalStart, 23, scenario == "clock_paused" ? 5_000_000 : 4_990_000);
+            }
+            Vision(70, 0, 42, 0);
+            lines.Add(JsonSerializer.Serialize(new { kind = "observer_stopped", utc = sent.AddSeconds(1), allReceived = true }));
+            File.WriteAllLines(capture, lines);
+            WindowsMatchMcapArchive.Write(directory.FullName, capture, output, evidence);
+            var bytes = File.ReadAllBytes(output);
+            using var attachment = JsonDocument.Parse(ReadAttachment(bytes, "goal-center-observations.json"));
+            var goal = Assert.Single(attachment.RootElement.EnumerateArray());
+            Assert.Equal(sent, goal.GetProperty("sentAtUtc").GetDateTimeOffset());
+            var position = goal.GetProperty("centerObserved");
+            Assert.Equal(centered, position.ValueKind == JsonValueKind.Object);
+            if (centered) Assert.Equal(sent.AddMilliseconds(30), position.GetProperty("receivedAtUtc").GetDateTimeOffset());
+            AssertTime("prepareKickoffAtUtc", restarted, 40);
+            AssertTime("normalStartAtUtc", restarted, 50);
+            AssertTime("clockAdvancedAtUtc", advancing, 60);
+
+            void AssertTime(string field, bool observed, int ms)
+            {
+                if (observed) Assert.Equal(sent.AddMilliseconds(ms), goal.GetProperty(field).GetDateTimeOffset());
+                else Assert.Equal(JsonValueKind.Null, goal.GetProperty(field).ValueKind);
+            }
+            void Add(string kind, IMessage packet, int ms) => lines.Add(JsonSerializer.Serialize(WindowsMatchRecording.Decode(
+                WindowsMatchRecording.Feeds.Single(f => f.Kind == kind), packet.ToByteArray(), sent.AddMilliseconds(ms))));
+            void Vision(int ms, uint camera, double time, float x) => Add("vision", new SSL_WrapperPacket
+            {
+                Detection = new() { CameraId = camera, FrameNumber = (uint)time, TCapture = time,
+                    Balls = { new SSL_DetectionBall { X = x, Y = 0 } } },
+            }, ms);
+            void Command(int ms, RefCommand command, uint counter, long left = 5_000_000) => Add("referee", new Referee
+            {
+                SourceIdentifier = "gc", Stage = Referee.Types.Stage.NormalFirstHalf, StageTimeLeft = left,
+                PacketTimestamp = 1000 + (ulong)ms, Command = command, CommandCounter = counter,
+                CommandTimestamp = counter == 21 ? 900UL : 1000 + (ulong)counter, NextCommand = RefCommand.PrepareKickoffYellow,
+                Blue = new() { Name = "Blue", Score = 1 }, Yellow = new() { Name = "Crane", Score = 0 },
+            }, ms);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     [Fact]
     public void ArchiveIncludesReplayChannelsAndTheRecordedSettings()
     {

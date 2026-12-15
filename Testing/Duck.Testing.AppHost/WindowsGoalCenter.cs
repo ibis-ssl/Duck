@@ -10,6 +10,7 @@ internal sealed class WindowsGoalCenter(RefereeCommandSnapshot baseline)
     private readonly RefereeCommandSnapshot initial = baseline;
     private RefereeCommandSnapshot? previous = baseline;
     private long lastSequence;
+    private ulong lastSentAt;
     private string? kickoffTeam;
     private bool blocked;
 
@@ -75,8 +76,9 @@ internal sealed class WindowsGoalCenter(RefereeCommandSnapshot baseline)
         blocked = gc.ContinueActions.Where(a => a.Type == "NEXT_COMMAND").ToArray() is [{ State: "BLOCKED" } next] &&
             next.ForTeam == kickoffTeam &&
             next.ContinuationIssues?.Any(issue => issue.Contains("away from placement pos", StringComparison.Ordinal)) == true;
-        if (!blocked || !wasBlocked)
+        if (!blocked || !wasBlocked || udp.CommandTimestamp.Value <= lastSentAt)
             return false;
+        lastSentAt = udp.CommandTimestamp.Value;
         kickoffTeam = null;
         return true;
     }

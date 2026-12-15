@@ -1711,7 +1711,10 @@ internal sealed class WindowsOfficialOutPlacement(
             WindowsDevelopmentMatch.TryLog(() => mcapArchiveEvidence.RecordPlacementSend(new WindowsMatchPlacementSendRecord(
                 eventId, freshUdp.CommandCounter, placementTeam!, x, y, result,
                 sendEvidence?.Result == "local_send_completed" ? sendEvidence.SendReturnedAtUtc : null,
-                sendEvidence?.SentBytes, sendEvidence?.DockerExitCode)));
+                sendEvidence?.SentBytes, sendEvidence?.DockerExitCode)
+            {
+                GoalStop = placementTeam == "GOAL_CENTER" ? freshUdp : null,
+            }));
             WindowsDevelopmentMatch.TryLog(() => logger.LogInformation(
                 "WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run={RunId} episode={Episode} counter={Counter} team={Team} x_m={X} y_m={Y} send_started_at_utc={SendStartedAtUtc:O} send_returned_at_utc={SendReturnedAtUtc:O} sent_bytes={SentBytes} docker_exit={DockerExitCode} stderr_present={StderrPresent} result={Result} evidence={EvidenceSource} effect=unconfirmed",
                 runId, eventId, freshUdp.CommandCounter, placementTeam, x, y,

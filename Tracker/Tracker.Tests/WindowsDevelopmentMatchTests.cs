@@ -1059,6 +1059,7 @@ public sealed class WindowsDevelopmentMatchTests
     [InlineData("not_distance", true, false)]
     [InlineData("no_time", true, false)]
     [InlineData("multiple_goals", true, false)]
+    [InlineData("score_edit", true, true)]
     [InlineData("offered_placement", true, false)]
     [InlineData("end_game", true, false)]
     public async Task GoalCenterDoesNotOverrideOfficialPlacement(string scenario, bool center, bool expectCenter)
@@ -1095,6 +1096,9 @@ public sealed class WindowsDevelopmentMatchTests
             }, "test", new RecordingLogger<WindowsOfficialOutPlacement>(), archive,
             WindowsDevelopmentMatchInputs.ReadGoalCenterPlacement(configuration, true) ? new WindowsGoalCenter(initial) : null);
 
+        // 既存試走の GC 履歴では無得点の HALT の途中で得点が確定し、次の STOP で中央待ちになった。
+        if (scenario == "blue_halt")
+            await Observe(Referee.Types.Command.Halt, 5);
         if (scenario == "yellow_stop") packet.Yellow.Score++;
         else if (scenario != "no_score") packet.Blue.Score++;
         if (scenario == "multiple_goals") packet.Blue.Score++;
@@ -1113,6 +1117,12 @@ public sealed class WindowsDevelopmentMatchTests
             await Observe(Referee.Types.Command.Stop, scenario == "counter_changed" ? 7u : 6u);
             await Observe(Referee.Types.Command.Stop, scenario == "counter_changed" ? 7u : 6u);
         }
+        if (scenario == "score_edit")
+        {
+            packet.Blue.Score++;
+            await Observe(Referee.Types.Command.Stop, 6);
+            await Observe(Referee.Types.Command.Stop, 6);
+        }
         packet.SourceIdentifier = "gc";
         packet.StageTimeLeft = 5_000_000;
         packet.DesignatedPosition = new() { X = -4300, Y = -2800 };
@@ -1126,6 +1136,7 @@ public sealed class WindowsDevelopmentMatchTests
         if (expectCenter) expected.Add(("GOAL_CENTER", 0, 0));
         expected.Add(("BLUE", -4.3f, -2.8f));
         Assert.Equal(expected, archive.Snapshot().PlacementSends.Select(r => (r.Team, (float)r.XMetres, (float)r.YMetres)));
+        Assert.Equal(expectCenter ? 1 : 0, archive.Snapshot().PlacementSends.Count(r => r.GoalStop is { Command: Referee.Types.Command.Stop }));
         Assert.Equal(expected.Select(e => (e.X, e.Y)), sent.Select(s => (s.Control.TeleportBall.X, s.Control.TeleportBall.Y)));
         Assert.All(sent, command => Assert.Empty(command.Control.TeleportRobot));
 
