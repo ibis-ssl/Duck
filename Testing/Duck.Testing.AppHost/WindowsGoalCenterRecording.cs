@@ -17,8 +17,6 @@ internal sealed class WindowsGoalCenterRecording(string episode, RefereeCommandS
     private long? timeLeftAtStart;
     private DateTimeOffset? clockAdvanced;
 
-    private DateTimeOffset SentAt => sentAt;
-
     private object Summary => new
     {
         episode, sentAtUtc = sentAt, blueScore = stop.BlueScore, yellowScore = stop.YellowScore,
@@ -28,14 +26,12 @@ internal sealed class WindowsGoalCenterRecording(string episode, RefereeCommandS
     /// <summary>録画本体の行順を保ち、中央戻しの判定だけを受信時刻順に実行します。</summary>
     internal sealed class Timeline(WindowsGoalCenterRecording[] goals)
     {
-        private readonly DateTimeOffset firstSentAt = goals.Min(goal => goal.SentAt);
         private readonly List<VisionSample> vision = [];
         private readonly List<RefereeSample> referee = [];
 
         internal void Record(string kind, DateTimeOffset received, JsonElement row)
         {
-            if (kind == "referee" && received <= firstSentAt ||
-                !row.TryGetProperty("payloadBase64", out var raw) || raw.ValueKind != JsonValueKind.String ||
+            if (!row.TryGetProperty("payloadBase64", out var raw) || raw.ValueKind != JsonValueKind.String ||
                 !raw.TryGetBytesFromBase64(out var bytes))
                 return;
             try
@@ -85,7 +81,8 @@ internal sealed class WindowsGoalCenterRecording(string episode, RefereeCommandS
     {
         foreach (var packet in referee)
         {
-            if (packet.Received > sentAt && !ObserveReferee(packet)) break;
+            // 送信完了を待つ間にも審判は進む。送信判断に使った STOP からたどる。
+            if (!ObserveReferee(packet)) break;
         }
         var until = start ?? differentCommandAt;
         foreach (var frame in vision)
@@ -107,7 +104,8 @@ internal sealed class WindowsGoalCenterRecording(string episode, RefereeCommandS
 
     private bool ObserveReferee(RefereeSample packet)
     {
-        if (packet.SourceIdentifier != stop.SourceIdentifier || !(packet.PacketTimestamp > latestPacket))
+        if (packet.SourceIdentifier != stop.SourceIdentifier || !(packet.PacketTimestamp > latestPacket) ||
+            packet.CommandCounter < stop.CommandCounter || packet.CommandTimestamp < stop.CommandTimestamp)
             return true;
         latestPacket = packet.PacketTimestamp;
         if (packet.Stage == stop.Stage && packet.BlueTeam == stop.BlueTeamName && packet.YellowTeam == stop.YellowTeamName &&

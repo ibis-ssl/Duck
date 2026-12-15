@@ -18,11 +18,17 @@
 
 [中央戻しの判定](../Testing/Duck.Testing.AppHost/WindowsGoalCenter.cs)は、得点が確定した `HALT` から直後の `STOP` へ進むケースと、最初に `STOP` で得点が見えるケースを扱います。正式配置のための次の指令を先読みせず、通常の観測ループで中央待ちが続いたときだけ送信します。[設定と確認箇所](../Testing/duck-development-udp-design.md#得点後のセンター戻し)
 
-Windows、.NET SDK 10.0.405 で以下の関連試験が **515件成功、失敗・スキップなし** でした。Linux 専用 CLI を実行する1件はフィルターで除外しています。
+Windows、.NET SDK 10.0.405 で以下の関連試験が **527件成功、失敗・スキップなし** でした。Linux 専用 CLI を実行する1件はフィルターで除外しています。
 
 - [審判系列](../Tracker/Tracker.Tests/WindowsDevelopmentMatchTests.cs)：試験用の審判パケットと GC 応答を本番の読み取り処理に通しました。青・黄の得点、得点訂正、中央の座標欠落、指令変更、配置の優先を確認しました。送信内容はボールだけです。中央戻しの有効・無効どちらでも、場外配置、担当交代、両者失敗後の再配置を確認しました。
 - [録画](../Tracker/Tracker.Tests/WindowsMatchMcapArchiveTests.cs)：試験用の Vision と審判パケットを録画処理で変換し、MCAP の添付を読み戻しました。中央を観測せず再開、中央を観測しても再開しない、別指令に切り替わる、時計が進まない場合を区別しました。開始前・開始時刻・開始後の中央観測、正式配置直後の観測、送信前の最新撮影（100秒）より古い撮影（97・98秒）が遅れて届くケースは、行を入れ替えても同じ結果です。古い撮影の後に新しい撮影が2回届けば中央観測を記録し、1回だけなら記録しません。修正前の8件の誤判定を再現し、修正後にこの20ケースが通ることと、元の審判・Vision の行と順序が変わらないことを確認しました。
 - [設定](../Tracker/Tracker.Tests/AppHostYamlTests.cs)：旧設定での既定値、明示的な上書き、不正な値の拒否、対象外構成での無効化を確認しました。
+
+### 送信完了より先に審判が進む場合
+
+ボールを動かす要求を送ってからローカルの完了時刻を記録するまでに、審判が次へ進む場合があります。過去の録画の受信間隔を使った合成試験で、正式配置が完了の2 ms前、中央の観測が完了の約21 ms後でも、修正前は中央到達に含めていました。この版で実試合中に起きたという証拠ではありません。
+
+追加の変換試験12件では、正式な配置指令と試合開始を完了の2 ms前、同時、1 ms後、中央観測より後に置き、行順も反転しました。送信判断時の `STOP` より新しい同じ GC の通知は、送信完了前でも確認します。一方、中央観測に使う Vision は送信完了後、開始や別の指令より前に限ります。古いパケット、古い指令番号や指令時刻、別の GC は境界にしません。修正前は12件中6件が失敗し、修正後は正順・逆順ともすべて通りました。試合制御は変更していません。
 
 ```text
 dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --no-restore -p:DuckHostRuntimeProfile=true -m:3 --filter "(FullyQualifiedName~WindowsDevelopmentMatchTests&FullyQualifiedName!~LegacyControlOptionStaysSilentWhileEvidenceOptionWritesPlacementReceipt)|FullyQualifiedName~AppHostYamlTests|FullyQualifiedName~WindowsOfficialPlacementHandoffTests|FullyQualifiedName~WindowsMatchMcapArchiveTests|FullyQualifiedName~WindowsMatchRecordingTests|FullyQualifiedName~WindowsMatchVisionSettingsTests|FullyQualifiedName~RefereeDriverFixtureTests|FullyQualifiedName~CraneFixtureSettingsTests|FullyQualifiedName~SimulatorBallPlacementFixtureTests|FullyQualifiedName~MatchTerminationAcceptanceTests"
