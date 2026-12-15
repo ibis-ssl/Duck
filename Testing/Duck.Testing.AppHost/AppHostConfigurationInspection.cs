@@ -64,10 +64,30 @@ internal sealed class AppHostConfigurationInspection
             if (form == OverrideForm.Invalid || name.Equals("key", StringComparison.OrdinalIgnoreCase))
                 return false;
             if (form == OverrideForm.FollowingValue &&
-                (++i == args.Length || args[i].StartsWith("--", StringComparison.Ordinal)))
+                (++i == args.Length || LooksLikeInspectionSetting(args[i])))
                 return false;
         }
         return true;
+    }
+
+    private static bool LooksLikeInspectionSetting(string token)
+    {
+        if (token.StartsWith("--", StringComparison.Ordinal))
+            return true;
+
+        // /tmp/path のような値は許し、確認に関係する設定だけは値として飲み込まないようにします。
+        if (ClassifyOverride(token, out var name) == OverrideForm.Invalid)
+            return false;
+
+        const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
+        return name.Equals("key", comparison) ||
+            name.Equals("AppHostYaml", comparison) ||
+            name.Equals("Testing:Mode", comparison) ||
+            name.Equals("Testing:RuntimeHostOnWindows", comparison) ||
+            name.Equals(AppHostEffectiveSettings.SimulatorPortKey, comparison) ||
+            name.StartsWith(AppHostEffectiveSettings.SimulatorPortKey + ":", comparison) ||
+            name.Equals(AppHostEffectiveSettings.PlannerKey, comparison) ||
+            name.StartsWith(AppHostEffectiveSettings.PlannerKey + ":", comparison);
     }
 
     private static OverrideForm ClassifyOverride(string token, out ReadOnlySpan<char> name)
@@ -163,12 +183,11 @@ internal sealed class AppHostConfigurationInspection
     {
         foreach (var provider in configuration.Providers.Reverse())
         {
+            // 採用元に子キーがあれば、同じ元に単一値もあっても構造が異常です。
+            if (provider.GetChildKeys([], key).Any())
+                throw new InvalidDataException();
             if (provider.TryGet(key, out var value))
                 return value;
-
-            // JSON の配列や物体は子キーになるため、下位設定に黙って戻さないようにします。
-            if (provider is JsonConfigurationProvider && provider.GetChildKeys([], key).Any())
-                throw new InvalidDataException();
         }
         return null;
     }

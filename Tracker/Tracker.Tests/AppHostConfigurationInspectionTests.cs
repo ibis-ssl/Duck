@@ -196,6 +196,78 @@ public sealed class AppHostConfigurationInspectionTests
         Assert.Contains($"採用元: {source}", result.Output);
     }
 
+    /// <summary>採用元の子キーは、同じ設定元に単一値もある場合を含め、既定値や単一値に読み替えません。</summary>
+    [Theory]
+    [InlineData("JSON", true)]
+    [InlineData("環境変数", false)]
+    [InlineData("環境変数", true)]
+    [InlineData("起動引数", false)]
+    [InlineData("起動引数", true)]
+    [InlineData("秘密保存場所", false)]
+    public async Task WinningProviderCannotSupplyChildren(string source, bool withScalar)
+    {
+        using var fixture = new InspectionProcess();
+        string[] args = ["config", "check"];
+        switch (source)
+        {
+            case "JSON":
+                fixture.Write("appsettings.json",
+                    """{"Testing:Simulator:IbisPort":32346,"Testing:Simulator:IbisPort:0":33346}""");
+                break;
+            case "環境変数":
+                fixture.Environment["Testing__Simulator__IbisPort__0"] = "33346";
+                if (withScalar)
+                    fixture.Environment["Testing__Simulator__IbisPort"] = "32346";
+                break;
+            case "起動引数":
+                args = [.. args, $"--{Planner}:0=rvo2"];
+                if (withScalar)
+                    args = [.. args, $"--{Planner}=visibility_graph"];
+                break;
+            default:
+                fixture.Write(Path.Combine("Microsoft", "UserSecrets", fixture.SecretsId, "secrets.json"),
+                    """{"Testing:Simulator:IbisPort:0":"private-apphost-marker"}""");
+                break;
+        }
+
+        var result = await fixture.RunAsync(args);
+
+        Assert.Equal(2, result.Exit);
+        Assert.Empty(result.Output);
+        Assert.Contains("AppHost: 設定を確認できません", result.Error);
+        Assert.DoesNotContain("33346", result.Error);
+        Assert.DoesNotContain(Marker, result.Error);
+    }
+
+    /// <summary>より上位の単一値があれば、下位の設定元で単一値と子キーが併存していても妨げません。</summary>
+    [Theory]
+    [InlineData(false, "環境変数")]
+    [InlineData(true, "起動引数")]
+    public async Task HigherScalarWinsOverChildrenInALowerProvider(bool lowerIsEnvironment, string source)
+    {
+        using var fixture = new InspectionProcess();
+        string[] args = ["config", "explain", "--key", Port];
+        if (lowerIsEnvironment)
+        {
+            fixture.Environment["Testing__Simulator__IbisPort__0"] = "33346";
+            fixture.Environment["Testing__Simulator__IbisPort"] = "32346";
+            args = [.. args, $"--{Port}=35000"];
+        }
+        else
+        {
+            fixture.Write("appsettings.json",
+                """{"Testing:Simulator:IbisPort":32346,"Testing:Simulator:IbisPort:0":33346}""");
+            fixture.Environment["Testing__Simulator__IbisPort"] = "35000";
+        }
+
+        var result = await fixture.RunAsync(args);
+
+        Assert.Equal(0, result.Exit);
+        Assert.Empty(result.Error);
+        Assert.Contains($"{Port} = 35000", result.Output);
+        Assert.Contains($"採用元: {source}", result.Output);
+    }
+
     /// <summary>有効な YAML でも上書きで確認対象を無効にした場合は、値を表示せず設定確認を失敗させます。</summary>
     [Theory]
     [InlineData("--Testing:Simulator:IbisPort=0")]
@@ -234,6 +306,12 @@ public sealed class AppHostConfigurationInspectionTests
     [InlineData("config", "check", "KEY=private-apphost-marker")]
     [InlineData("config", "explain", "--key", Port, "--key", Planner)]
     [InlineData("config", "explain", "--key", Port, "--KEY=private-apphost-marker")]
+    [InlineData("config", "explain", "--key", Port, "--Other", "/KEY=private-apphost-marker")]
+    [InlineData("config", "explain", "--key", Port, "--Other", "/Testing:Simulator:IbisPort=35000")]
+    [InlineData("config", "explain", "--key", Port, "--Other", "/Testing:Crane:Planner:0=rvo2")]
+    [InlineData("config", "check", "--Other", "/key", "private-apphost-marker")]
+    [InlineData("config", "check", "--Other", "/Testing:Mode=match")]
+    [InlineData("config", "check", "--Other", "AppHostYaml=private-apphost-marker")]
     [InlineData("config", "check", "--AppHostYaml")]
     [InlineData("config", "check", "--AppHostYaml", "--Testing:Mode=base")]
     [InlineData("config", "check", "--=private-apphost-marker")]
@@ -269,6 +347,33 @@ public sealed class AppHostConfigurationInspectionTests
         Assert.Equal(0, result.Exit);
         Assert.Empty(result.Error);
         Assert.Contains("試合は起動していません", result.Output);
+    }
+
+    /// <summary>通常のパス、明示した値、確認対象外の子設定は検査コマンドと衝突しません。</summary>
+    [Fact]
+    public async Task ExplicitValuesAndUnrelatedChildrenAreAllowed()
+    {
+        using var fixture = new InspectionProcess();
+        var result = await fixture.RunAsync(["config", "explain", "--key", Port,
+            "--Other:Path", "/tmp/path", "--Other:Name", "key", "--Other:Inline=--key",
+            "--Other:InlineAgain=/Testing:Simulator:IbisPort=35000", "--Other:Sequence:0=value"]);
+
+        Assert.Equal(0, result.Exit);
+        Assert.Empty(result.Error);
+        Assert.Contains($"{Port} = 12346", result.Output);
+    }
+
+    /// <summary>別の設定の値として置かれていなければ、スラッシュ形式も従来どおり設定に使えます。</summary>
+    [Fact]
+    public async Task ASeparateSlashOverrideIsStillApplied()
+    {
+        using var fixture = new InspectionProcess();
+        var result = await fixture.RunAsync(["config", "explain", "--key", Port, $"/{Port}=35000"]);
+
+        Assert.Equal(0, result.Exit);
+        Assert.Empty(result.Error);
+        Assert.Contains($"{Port} = 35000", result.Output);
+        Assert.Contains("採用元: 起動引数", result.Output);
     }
 
     /// <summary>確認を取り消すと成功値を出さず、取消しを示す終了コードを返します。</summary>
