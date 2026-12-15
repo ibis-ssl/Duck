@@ -70,6 +70,11 @@
         <div class="vision-alert">@rawSnapshot.LastError</div>
     }
 
+    @if (viewerMode == ViewerMode.Tracked && profileSwitchConflict)
+    {
+        <div class="vision-alert" role="alert">別の操作と重なったため設定を切り替えませんでした。現在の設定を確認して、必要なら選び直してください。</div>
+    }
+
     @{
         var selectedView = ResolveSelectedView(rawSnapshot);
         var trackedView = TrackedVisionViewState.FromSnapshot(trackedSnapshot);
@@ -328,6 +333,7 @@
     private VisionLiveDisplayRenderSnapshot liveDisplaySnapshot = VisionLiveDisplayRenderSnapshot.Empty;
     private VisionPacketSnapshot rawSnapshot = VisionPacketSnapshot.Empty;
     private TrackedSnapshot trackedSnapshot = new(null, null, "default", 0, 0);
+    private bool profileSwitchConflict;
     private VisionLiveComparisonViewState comparisonViewState = CreateInitialComparisonViewState();
     private Task? refreshTask;
     private string selectedViewKey = AggregateViewKey;
@@ -529,9 +535,10 @@
         return Task.CompletedTask;
     }
 
-    private Task RequestProfileSwitchAsync(string profileName)
+    private Task RequestProfileSwitchAsync(TrackerProfileOptionViewState selection)
     {
-        ProfileRequestService.RequestProfileSwitch(profileName);
+        profileSwitchConflict = !ProfileRequestService.RequestScreenProfileSwitch(
+            selection.Name, selection.ProfileGeneration);
         CaptureLiveDisplaySnapshot();
         return Task.CompletedTask;
     }

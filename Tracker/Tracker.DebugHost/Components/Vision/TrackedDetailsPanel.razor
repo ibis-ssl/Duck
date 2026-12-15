@@ -40,7 +40,7 @@
                     <button type="button"
                             class="@ProfileButtonClass(profile)"
                             disabled="@profile.IsActive"
-                            @onclick="@(() => OnRequestProfileSwitch.InvokeAsync(profile.Name))">
+                            @onclick="@(() => OnRequestProfileSwitch.InvokeAsync(profile))">
                         @profile.Name
                     </button>
                 }
@@ -186,8 +186,9 @@
     [Parameter, EditorRequired]
     public TrackerProfileControlViewState ProfileControl { get; set; } = default!;
 
+    /// <summary>描画時の世代と設定名を組にして選択を通知します。</summary>
     [Parameter, EditorRequired]
-    public EventCallback<string> OnRequestProfileSwitch { get; set; }
+    public EventCallback<TrackerProfileOptionViewState> OnRequestProfileSwitch { get; set; }
 
     private static string FormatTimestamp(DateTimeOffset? timestamp)
     {

@@ -21,22 +21,24 @@ public sealed record TrackerProfileControlViewState(
         var profiles = options.Profiles.Keys
             .Select(name => new TrackerProfileOptionViewState(
                 name,
-                string.Equals(name, activeProfileName, StringComparison.OrdinalIgnoreCase)))
+                string.Equals(name, activeProfileName, StringComparison.OrdinalIgnoreCase),
+                snapshot.ProfileGeneration))
             .ToList();
 
-        if (profiles.Count == 0)
+        if (!profiles.Any(profile => profile.IsActive))
         {
-            profiles.Add(new TrackerProfileOptionViewState(activeProfileName, true));
-        }
-        else if (!profiles.Any(profile => profile.IsActive))
-        {
-            profiles.Add(new TrackerProfileOptionViewState(activeProfileName, true));
+            profiles.Add(new TrackerProfileOptionViewState(activeProfileName, true, snapshot.ProfileGeneration));
         }
 
         return new TrackerProfileControlViewState(activeProfileName, profiles);
     }
 }
 
+/// <summary>画面の選択肢と、そのボタンを描画したときの適用済み世代です。</summary>
+/// <param name="Name">登録済みの設定名です。</param>
+/// <param name="IsActive">現在適用されている設定かを示します。</param>
+/// <param name="ProfileGeneration">クリック時ではなく描画時に読み取った世代です。</param>
 public sealed record TrackerProfileOptionViewState(
     string Name,
-    bool IsActive);
+    bool IsActive,
+    long ProfileGeneration);
