@@ -1,5 +1,20 @@
 #!/usr/bin/env bash
 
+verify_crane_recording_disabled() {
+  local crane_id="$1"
+  if docker inspect --format '{{json .Config.Cmd}}' "$crane_id" | jq -e 'any(.[]; endswith(" record:=false"))' > /dev/null &&
+    docker exec "$crane_id" bash -lc '
+      pgrep -f "[r]os2 bag record" > /dev/null
+      [[ $? == 1 ]] || exit 1
+      bag="$(find /root -maxdepth 8 -type f \( -name metadata.yaml -o -name "*.mcap" -o -name "*.db3" \) -print -quit)" || exit 1
+      [[ -z "$bag" ]]
+    '; then
+    printf 'status=disabled\n'
+  else
+    printf 'status=disable-not-verified\n'
+  fi
+}
+
 capture_crane_recordings() {
   local crane_id="$1" bag_paths="$2" crane_capture_dir="$3" raw_recovery_root="$4"
   local apphost_dll="$5" recorder_shutdown_exit_code="$6" discovery_exit_code="$7"

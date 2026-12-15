@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -940,7 +941,9 @@ var baseResources = BaseSimulationResourceRegistration.Add(
         WindowsMatchSimulatorMounts: windowsMatchVision?.Mounts,
         WindowsMatchGameControllerTag: prepareWindowsMatchInputs ? gameControllerImageTag : null,
         WindowsMatchLegacyFeedback: standardWindowsMatch,
-        WindowsMatchCraneRecordingEnabled: windowsMatchCraneRecordingEnabled),
+        WindowsMatchCraneRecordingEnabled: windowsMatchCraneRecordingEnabled,
+        DcpMatchCraneRecordingEnabled: testingMode != "match" ||
+            builder.Configuration.GetValue("Testing:Match:CraneRecordingEnabled", true)),
     simulatorResource =>
     {
         if (hostRuntimeDockerPeripherals)

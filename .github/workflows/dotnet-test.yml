@@ -22,6 +22,10 @@ on:
         description: Require POST_GAME and an advancing in-play referee clock (match mode)
         type: boolean
         default: false
+      record_crane:
+        description: Record and upload the separate Crane ROS bag, including raw recovery on archive failure (match mode)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -587,6 +591,8 @@ jobs:
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/task/pr28-aspire-005' || github.ref == 'refs/heads/task/pr28-aspire-006a' || github.ref == 'refs/heads/task/pr28-aspire-006b')) || (github.event_name == 'pull_request' && (github.head_ref == 'task/pr28-aspire-005' || github.head_ref == 'task/pr28-aspire-006a' || github.head_ref == 'task/pr28-aspire-006b' || github.head_ref == 'task/issue72-aspire-006c-integration' || github.head_ref == 'task/issue51-aspire-006g1'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      SKIP_CRANE_RECORDING: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'match' && !inputs.record_crane && 'true' || 'false' }}
 
     steps:
       - name: Check out repository
@@ -806,6 +812,9 @@ jobs:
             if [[ "${GITHUB_EVENT_NAME:-}" == "workflow_dispatch" && "$dispatch_mode" == "match" ]]; then
               export MatchController__MaximumDuration=00:15:00
               export MatchController__RequireInPlayProgress="${{ inputs.require_full_match }}"
+              if [[ "$SKIP_CRANE_RECORDING" == true ]]; then
+                export Testing__Match__CraneRecordingEnabled=false
+              fi
             fi
           fi
           printf '%s\n' "$apphost_mode" > "$RUNNER_TEMP/aspire-full-stack-mode"
@@ -1384,6 +1393,9 @@ jobs:
             elif [[ -z "$crane_id" ]]; then
               printf 'status=missing-container\nreason=no-current-run-owned-crane-container\n' \
                 > "$crane_capture_dir/capture-status.txt"
+            elif [[ "$SKIP_CRANE_RECORDING" == true ]]; then
+              source scripts/match-recording-preservation.sh
+              verify_crane_recording_disabled "$crane_id" > "$crane_capture_dir/capture-status.txt"
             else
               crane_bag_paths="$crane_capture_dir/bag-paths.txt"
               if docker exec "$crane_id" bash -lc \
@@ -1758,6 +1770,7 @@ jobs:
           echo "archive_success=$archive_success" >> "$GITHUB_OUTPUT"
 
       - name: MATCH-005の終了点と証跡保存を確認
+        id: match_evidence
         if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.mode == 'match' && steps.aspire_full_stack_start.outcome == 'success' }}
         shell: bash
         env:
@@ -1839,23 +1852,34 @@ jobs:
             fi
           done
           crane_status="$results_dir/match/crane-recording/capture-status.txt"
-          if [[ ! -f "$crane_status" ]] || ! grep -Fxq 'status=archived' "$crane_status" || \
-            ! grep -Fxq 'recorder_shutdown_exit_code=0' "$crane_status" || \
-            ! grep -Fxq 'discovery_exit_code=0' "$crane_status"; then
-            fail_gate crane-bag-not-finalized-and-archived
-          fi
-          crane_archive_count="$(find "$results_dir/match/crane-recording" -maxdepth 1 -type f -name '*.tar.gz' | wc -l)"
-          if [[ "$crane_archive_count" -lt 1 ]]; then
-            fail_gate crane-bag-archive-missing
+          if [[ "$SKIP_CRANE_RECORDING" == true ]]; then
+            if [[ ! -f "$crane_status" || "$(cat "$crane_status")" != "status=disabled" ]]; then
+              fail_gate crane-bag-disable-not-verified
+            fi
+            if compgen -G "$results_dir/match/crane-recording/*.gz" > /dev/null; then
+              fail_gate unexpected-crane-bag-archive
+            fi
+            crane_bag=disabled
+          else
+            if [[ ! -f "$crane_status" ]] || ! grep -Fxq 'status=archived' "$crane_status" || \
+              ! grep -Fxq 'recorder_shutdown_exit_code=0' "$crane_status" || \
+              ! grep -Fxq 'discovery_exit_code=0' "$crane_status"; then
+              fail_gate crane-bag-not-finalized-and-archived
+            fi
+            crane_archive_count="$(find "$results_dir/match/crane-recording" -maxdepth 1 -type f -name '*.tar.gz' | wc -l)"
+            if [[ "$crane_archive_count" -lt 1 ]]; then
+              fail_gate crane-bag-archive-missing
+            fi
+            crane_bag=finalized-and-archived
           fi
           transition_log="$results_dir/match/match-transitions.stdout.log"
           if [[ ! -s "$transition_log" ]] || ! grep -Fq '"eventName":"match_terminated"' "$transition_log"; then
             fail_gate match-transition-terminal-summary-missing
           fi
           if [[ "$run_endpoint" == "post_game" ]]; then
-            printf 'status=passed\nreason=post-game-endpoint-and-evidence-preserved\nfullMatchPassed=%s\nrunEndpoint=post_game\nconfiguredMaximumDuration=%s\nmatchResultStatus=%s\nallNineResourceLogs=complete\nsslRecorderArchive=finalized\ncraneBag=finalized-and-archived\n' \
+            printf 'status=passed\nreason=post-game-endpoint-and-evidence-preserved\nfullMatchPassed=%s\nrunEndpoint=post_game\nconfiguredMaximumDuration=%s\nmatchResultStatus=%s\nallNineResourceLogs=complete\nsslRecorderArchive=finalized\ncraneBag=%s\n' \
               "$result_full_match_passed" \
-              "$configured_duration" "$result_status" > "$status_file"
+              "$configured_duration" "$result_status" "$crane_bag" > "$status_file"
             echo "MATCH-005の終了点・証跡保存はpassです。runEndpoint=post_game; configuredMaximumDuration=$configured_duration; fullMatchPassed=$result_full_match_passed。"
             if [[ "$result_status" == "passed" && "$result_full_match_passed" == true ]]; then
               printf 'status=passed\nfullMatchPassed=true\nrunEndpoint=post_game\nconfiguredMaximumDuration=%s\n' \
@@ -1872,8 +1896,8 @@ jobs:
               echo "::warning title=試合全体は未達::MATCH-005の終了点・証跡保存はpassですが、POST_GAME後のmatch result status=$result_status のため fullMatchPassed=false です。"
             fi
           else
-            printf 'status=passed\nreason=allowed-run-endpoint-and-evidence-preserved\nfullMatchPassed=false\nrunEndpoint=%s\nconfiguredMaximumDuration=%s\nmatchResultStatus=%s\nallNineResourceLogs=complete\nsslRecorderArchive=finalized\ncraneBag=finalized-and-archived\n' \
-              "$run_endpoint" "$configured_duration" "$result_status" > "$status_file"
+            printf 'status=passed\nreason=allowed-run-endpoint-and-evidence-preserved\nfullMatchPassed=false\nrunEndpoint=%s\nconfiguredMaximumDuration=%s\nmatchResultStatus=%s\nallNineResourceLogs=complete\nsslRecorderArchive=finalized\ncraneBag=%s\n' \
+              "$run_endpoint" "$configured_duration" "$result_status" "$crane_bag" > "$status_file"
             if [[ "$run_endpoint" == "maximum_duration_watchdog" ]]; then
               referee_stage="$(jq -r '.maximumTimeContinuationState.stage // "unknown"' "$result")"
               referee_command="$(jq -r '.maximumTimeContinuationState.command // "unknown"' "$result")"
@@ -1897,6 +1921,7 @@ jobs:
           fi
 
       - name: Require a completed match with in-play referee progress
+        id: full_match_check
         if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.require_full_match }}
         shell: bash
         run: |
@@ -1931,8 +1956,64 @@ jobs:
           grep -Fx 'status=passed' "$match/full-match-gate.txt"
           grep -Fx 'fullMatchPassed=true' "$match/full-match-gate.txt"
 
+      - name: Summarize the manual match
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.mode == 'match' }}
+        shell: bash
+        env:
+          SANITIZED: ${{ steps.cleanup_full_stack.outputs.sanitization_success }}
+          EVIDENCE: ${{ steps.match_evidence.outcome }}
+          FULL_MATCH: ${{ steps.full_match_check.outcome }}
+        run: |
+          set -euo pipefail
+          result="$GITHUB_WORKSPACE/artifacts/aspire-full-stack/match/match-result.json"
+          {
+            printf '## 短縮試合の結果\n\n'
+            if [[ "$SANITIZED" != true ]]; then
+              echo 'サニタイズ未完了のため、結果と診断を公開していません。'
+            elif [[ ! -s "$result" ]]; then
+              echo '得点・終了状態は未取得です。起動ログと試合結果の回収状況を確認してください。'
+            else
+              jq -er '
+                def score: if type == "number" and . >= 0 and floor == . then tostring else "未取得" end;
+                def outcome:
+                  if .terminationKind == "MaximumTimeReached" then "中断：監視上限（15 分）"
+                  elif .stageReached == "readiness" then "未完走：参加サービスの準備中に停止"
+                  elif .stageReached == "start" then "未完走：キックオフの準備中に停止"
+                  elif .status != "passed" or .fullMatchPassed != true or .terminationKind != "PostGame" then
+                    "未完走：" + ((.failure // "" | split(":")[0] // "") |
+                      if test("^MATCH_[A-Z0-9_]{1,64}$") then . else "match-result.json の failure を参照" end)
+                  elif .terminationCause == "ClockExpiry" then "試合終了：時計満了"
+                  elif .terminationCause == "ScoreDifference" then "試合終了：得点差"
+                  else "試合終了：POST_GAME" end;
+                "終了・中断時の得点：青 \(.finalBlueScore | score) 対 黄 \(.finalYellowScore | score)\n\n\(outcome)"
+              ' "$result"
+              printf '\n終了点・証跡：%s / 時計進行を含む完走判定：%s\n' "$EVIDENCE" "$FULL_MATCH"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload sanitized short match results without recordings
+        if: ${{ always() && env.SKIP_CRANE_RECORDING == 'true' && steps.cleanup_full_stack.outputs.sanitization_success == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: aspire-full-stack-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            artifacts/aspire-full-stack/*.txt
+            artifacts/aspire-full-stack/*.log
+            artifacts/aspire-full-stack/dcp-startup-failure/*.txt
+            artifacts/aspire-full-stack/dcp-cleanup/*.txt
+            artifacts/aspire-full-stack/resource-logs/*.tsv
+            artifacts/aspire-full-stack/resource-logs/*.log
+            artifacts/aspire-full-stack/match/*.json
+            artifacts/aspire-full-stack/match/*.txt
+            artifacts/aspire-full-stack/match/*.log
+            artifacts/aspire-full-stack/match/autoref/*.input-summary.json
+            artifacts/aspire-full-stack/match/autoref/*.txt
+            artifacts/aspire-full-stack/match/crane-recording/capture-status.txt
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Upload full-stack acceptance evidence
-        if: ${{ always() && steps.cleanup_full_stack.outputs.sanitization_success == 'true' }}
+        if: ${{ always() && env.SKIP_CRANE_RECORDING == 'false' && steps.cleanup_full_stack.outputs.sanitization_success == 'true' }}
         uses: actions/upload-artifact@v7
         with:
           name: aspire-full-stack-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1948,7 +2029,7 @@ jobs:
           exit 1
 
       - name: Upload unsanitized Crane recovery recordings
-        if: ${{ always() && hashFiles('artifacts/aspire-full-stack-raw/crane-recording/**') != '' }}
+        if: ${{ always() && env.SKIP_CRANE_RECORDING == 'false' && hashFiles('artifacts/aspire-full-stack-raw/crane-recording/**') != '' }}
         uses: actions/upload-artifact@v7
         with:
           name: aspire-full-stack-raw-crane-${{ github.run_id }}-${{ github.run_attempt }}
