@@ -138,7 +138,7 @@ internal sealed class WindowsDevelopmentMatch(
                     if (standardWindowsMatch)
                     {
                         var confirmed = await SendAndConfirmInitialKickoffAsync(initial.Udp,
-                            (onWaiting, token) => driver.SendInitialKickoffAsync((prepared, sendToken) =>
+                            (onWaiting, token) => driver.SendInitialKickoffAsync(initial.Udp, (prepared, sendToken) =>
                                 control.RecordActionAsync(GameControllerContinueAction.NormalStart,
                                     () => wireControl.SendInitialNormalStartAsync(prepared, sendToken)), onWaiting, token),
                             observation.WaitForNextAsync, startDiagnostics, stoppingToken);
@@ -309,7 +309,9 @@ internal sealed class WindowsDevelopmentMatch(
         var time = timeProvider ?? TimeProvider.System;
         var began = time.GetTimestamp();
         RefereeCommandSnapshot? preparation;
-        using (var sendDeadline = new CancellationTokenSource(InitialKickoffPreparationTimeout, time))
+        using (var sendDeadline = new CancellationTokenSource(WaitingKickoffLimit, time))
+        using (var ordinaryDeadline = new CancellationTokenSource(InitialKickoffPreparationTimeout, time))
+        using (var expireAtFifteen = ordinaryDeadline.Token.Register(sendDeadline.Cancel))
         using (var send = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, sendDeadline.Token))
         {
             diagnostics.StartWindow(InitialKickoffPreparationTimeout, enforceSendDeadline: true, startedAt: began);
@@ -319,11 +321,13 @@ internal sealed class WindowsDevelopmentMatch(
             // Extend the current observation loop once, never repeat a command or restart the clock.
             void OnWaiting()
             {
-                var elapsed = time.GetElapsedTime(began);
-                if (diagnostics.PreparationBudget == WaitingKickoffLimit || elapsed >= InitialKickoffPreparationTimeout)
+                if (diagnostics.PreparationBudget == WaitingKickoffLimit ||
+                    time.GetElapsedTime(began) >= InitialKickoffPreparationTimeout)
                     return;
+
+                // Dispose waits for a racing timeout callback. Never announce extra time if it won.
+                expireAtFifteen.Dispose();
                 send.Token.ThrowIfCancellationRequested();
-                sendDeadline.CancelAfter(WaitingKickoffLimit - elapsed);
                 diagnostics.StartWindow(WaitingKickoffLimit, enforceSendDeadline: true, startedAt: began);
             }
 

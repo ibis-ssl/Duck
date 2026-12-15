@@ -288,9 +288,10 @@ public sealed class RefereeDriverFixture
     }
 
     internal async Task<RefereeCommandSnapshot?> SendInitialKickoffAsync(
+        RefereeCommandSnapshot initialMatch,
         Func<RefereeCommandSnapshot, CancellationToken, Task> sendNormalStart, Action onWaiting, CancellationToken cancellationToken)
     {
-        var (_, sentAfter) = await PrepareAndSendNormalStartAsync(cancellationToken, null, null, sendNormalStart, onWaiting);
+        var (_, sentAfter) = await PrepareAndSendNormalStartAsync(cancellationToken, null, null, sendNormalStart, onWaiting, initialMatch);
         return sentAfter;
     }
 
@@ -299,9 +300,12 @@ public sealed class RefereeDriverFixture
         Func<RefereeCommandSnapshot, CancellationToken, Task>? beforeNextCommand,
         Func<RefereeLifecycleObservation, CancellationToken, Task>? observeLifecycle,
         Func<RefereeCommandSnapshot, CancellationToken, Task>? sendNormalStart = null,
-        Action? onWaiting = null)
+        Action? onWaiting = null,
+        RefereeCommandSnapshot? initialMatch = null)
     {
         var initial = await commandSource.WaitForChangeAsync(null, cancellationToken);
+        if (initialMatch is not null)
+            EnsureSameKickoffMatch(initialMatch, initial);
         var stop = initial;
         if (initial.Command == Referee.Types.Command.Halt)
         {
@@ -325,6 +329,8 @@ public sealed class RefereeDriverFixture
                 $"Expected initial referee command HALT or STOP, but observed {initial.Command}.");
         }
 
+        if (initialMatch is not null)
+            EnsureSameKickoffMatch(initialMatch, stop);
         if (beforeNextCommand is not null)
             await beforeNextCommand(stop, cancellationToken).ConfigureAwait(false);
 
@@ -342,6 +348,8 @@ public sealed class RefereeDriverFixture
             EnsureNewerSnapshot(previous, next, "NEXT_COMMAND");
             if (IsPreparation(next.Command))
             {
+                if (initialMatch is not null)
+                    EnsureSameKickoffMatch(initialMatch, next);
                 preparation = next;
                 break;
             }
@@ -437,6 +445,14 @@ public sealed class RefereeDriverFixture
         }
     }
 
+    private static void EnsureSameKickoffMatch(RefereeCommandSnapshot expected, RefereeCommandSnapshot current)
+    {
+        if (current.SourceIdentifier != expected.SourceIdentifier || current.Stage != expected.Stage ||
+            current.BlueTeamName != expected.BlueTeamName || current.YellowTeamName != expected.YellowTeamName ||
+            current.BlueScore != expected.BlueScore || current.YellowScore != expected.YellowScore)
+            throw new InvalidOperationException("The referee or initial kickoff match changed before NORMAL_START.");
+    }
+
     private async Task<RefereeCommandSnapshot?> WaitForNormalStartReadinessAsync(
         RefereeCommandSnapshot preparation,
         long previousRequestSequence,
@@ -461,15 +477,16 @@ public sealed class RefereeDriverFixture
                 return null;
 
             EnsurePreparationContext(preparation, observation.Udp);
-            if (onWaiting is not null && (observation.Udp.SourceIdentifier != preparation.SourceIdentifier ||
-                observation.Udp.BlueTeamName != preparation.BlueTeamName))
-                throw new InvalidOperationException("The initial kickoff referee or blue team changed before NORMAL_START.");
+            if (onWaiting is not null)
+                EnsureSameKickoffMatch(preparation, observation.Udp);
             if (!IsAlignedLifecycleObservation(observation) ||
                 !IsKickoffLifecycleContext(preparation, observation))
                 continue;
 
             var current = await controlClient.ReadContinuationStateAsync(cancellationToken).ConfigureAwait(false);
-            if (!IsCurrentKickoffContinuationContext(preparation, observation, current))
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!IsFreshLifecycleEvidence(observation) ||
+                !IsCurrentKickoffContinuationContext(preparation, observation, current))
                 continue;
 
             if (current!.ContinueActions.Any(action =>
