@@ -50,6 +50,7 @@ internal static class WindowsMatchMcapArchive
         var centers = evidence.Snapshot().PlacementSends
             .Where(s => s.GoalStop is not null && s.SendCompletedAtUtc.HasValue && s.Result == "local_send_completed")
             .Select(s => new WindowsGoalCenterRecording(s.Episode, s.GoalStop!, s.SendCompletedAtUtc!.Value)).ToArray();
+        var centerTimeline = centers.Length == 0 ? null : new WindowsGoalCenterRecording.Timeline(centers);
         DateTimeOffset last = start;
         bool finalizedCapture = false;
         bool? feedsComplete = null;
@@ -102,8 +103,7 @@ internal static class WindowsMatchMcapArchive
                 continue;
             }
             if (kind is "vision" or "referee")
-                foreach (var center in centers)
-                    center.Observe(kind, at, row);
+                centerTimeline?.Record(kind, at, row);
             if (kind == "tracker")
             {
                 var frame = new
@@ -178,9 +178,9 @@ internal static class WindowsMatchMcapArchive
         var settings = ReadSettings(matchDirectory, encoder, last, evidence);
         if (settings.Count > 0)
             encoder.Attachment("match-settings.json", "application/json", last, JsonSerializer.SerializeToUtf8Bytes(settings));
-        if (centers.Length > 0)
+        if (centerTimeline is not null)
             encoder.Attachment("goal-center-observations.json", "application/json", last,
-                JsonSerializer.SerializeToUtf8Bytes(centers.Select(c => c.Summary)));
+                JsonSerializer.SerializeToUtf8Bytes(centerTimeline.Summarize()));
         foreach (var (name, mime) in new[]
         {
             ("ssl-game-controller.yaml","application/yaml"), ("ibis-vision-viewer.json","application/json"),

@@ -13,15 +13,28 @@ public sealed class WindowsMatchMcapArchiveTests
 {
     /// <summary>得点後の送信、中央の観測、キックオフ、時計の再進行はそれぞれ録画で確認できた時刻だけを残します。</summary>
     [Theory]
-    [InlineData("restart", true, true, true)]
-    [InlineData("clock_paused", true, true, false)]
-    [InlineData("still_outside", false, true, true)]
-    [InlineData("repeated_capture", false, true, true)]
-    [InlineData("other_camera", false, true, true)]
-    [InlineData("official_placement", true, false, false)]
-    [InlineData("wrong_team", true, false, false)]
-    [InlineData("no_restart", true, false, false)]
-    public void GoalCenterEvidenceSeparatesPositionAndRestart(string scenario, bool centered, bool restarted, bool advancing)
+    [InlineData("restart", 30, true, true, false)]
+    [InlineData("clock_paused", 30, true, false, false)]
+    [InlineData("still_outside", null, true, true, false)]
+    [InlineData("repeated_capture", null, true, true, false)]
+    [InlineData("other_camera", null, true, true, false)]
+    [InlineData("official_placement", 30, false, false, false)]
+    [InlineData("wrong_team", 30, false, false, false)]
+    [InlineData("no_restart", 30, false, false, false)]
+    [InlineData("start_before_center", null, true, true, false)]
+    [InlineData("start_before_center", null, true, true, true)]
+    [InlineData("start_after_center", 30, true, true, false)]
+    [InlineData("start_after_center", 30, true, true, true)]
+    [InlineData("start_at_center", null, true, true, false)]
+    [InlineData("start_at_center", null, true, true, true)]
+    [InlineData("placement_before_center", null, false, false, false)]
+    [InlineData("placement_before_center", null, false, false, true)]
+    [InlineData("old_capture", null, true, true, false)]
+    [InlineData("old_capture", null, true, true, true)]
+    [InlineData("recovers_after_old_capture", 32, true, true, false)]
+    [InlineData("recovers_after_old_capture", 32, true, true, true)]
+    public void GoalCenterEvidenceSeparatesPositionAndRestart(
+        string scenario, int? centerAt, bool restarted, bool advancing, bool swapRows)
     {
         var directory = Directory.CreateTempSubdirectory("duck-match-goal");
         try
@@ -34,41 +47,68 @@ public sealed class WindowsMatchMcapArchiveTests
             var evidence = new WindowsMatchMcapArchiveEvidence();
             evidence.RecordPlacementSend(new("goal:gc:21:900", 21, "GOAL_CENTER", 0, 0,
                 "local_send_completed", sent, 15, 0) { GoalStop = stop });
-            var lines = new List<string> { JsonSerializer.Serialize(new { kind = "observer_started", utc = sent.AddSeconds(-1) }) };
-            Vision(-1, 0, 39, 0);
+            var packets = new List<(string Kind, int Milliseconds, string Row)>();
+            var oldCapture = scenario is "old_capture" or "recovers_after_old_capture";
+            var startAt = scenario switch
+            {
+                "start_before_center" => 29, "start_at_center" => 30, "start_after_center" => 31, _ => 50,
+            };
+            var prepareAt = startAt < 50 ? 20 : 40;
+            Vision(-1, 0, oldCapture ? 100 : 39, 0);
             Command(10, RefCommand.Stop, 21);
-            Vision(15, 0, 40, 3000);
-            Vision(30, scenario == "other_camera" ? 1u : 0u, scenario == "repeated_capture" ? 40 : 41,
+            Vision(15, 0, oldCapture ? 97 : 40, 3000);
+            Vision(30, scenario == "other_camera" ? 1u : 0u, oldCapture ? 98 : scenario == "repeated_capture" ? 40 : 41,
                 scenario == "still_outside" ? 151 : 150);
+            if (oldCapture) Vision(31, 0, 101, 149);
+            if (scenario == "recovers_after_old_capture") Vision(32, 0, 102, 149);
             if (scenario == "official_placement") Command(35, RefCommand.BallPlacementBlue, 22);
+            if (scenario == "placement_before_center") Command(29, RefCommand.BallPlacementBlue, 22);
             if (scenario != "no_restart")
             {
-                Command(40, scenario == "wrong_team" ? RefCommand.PrepareKickoffBlue : RefCommand.PrepareKickoffYellow, 22);
-                Command(50, RefCommand.NormalStart, 23);
+                Command(prepareAt, scenario == "wrong_team" ? RefCommand.PrepareKickoffBlue : RefCommand.PrepareKickoffYellow, 22);
+                Command(startAt, RefCommand.NormalStart, 23);
                 Command(60, RefCommand.NormalStart, 23, scenario == "clock_paused" ? 5_000_000 : 4_990_000);
             }
             Vision(70, 0, 42, 0);
-            lines.Add(JsonSerializer.Serialize(new { kind = "observer_stopped", utc = sent.AddSeconds(1), allReceived = true }));
-            File.WriteAllLines(capture, lines);
+            var ordered = packets.OrderBy(p => p.Milliseconds).ToArray();
+            if (swapRows)
+            {
+                var indices = oldCapture ? (("vision", -1), ("vision", 15)) :
+                    (("vision", 30), ("referee", scenario == "placement_before_center" ? 29 : startAt));
+                var first = Find(indices.Item1);
+                var second = Find(indices.Item2);
+                (ordered[first], ordered[second]) = (ordered[second], ordered[first]);
+            }
+            File.WriteAllLines(capture,
+            [
+                JsonSerializer.Serialize(new { kind = "observer_started", utc = sent.AddSeconds(-1) }),
+                .. ordered.Select(p => p.Row),
+                JsonSerializer.Serialize(new { kind = "observer_stopped", utc = sent.AddSeconds(1), allReceived = true }),
+            ]);
             WindowsMatchMcapArchive.Write(directory.FullName, capture, output, evidence);
             var bytes = File.ReadAllBytes(output);
+            Assert.Equal(ordered.Select(packet => packet.Row),
+                ReadMessages(bytes).Where(message => message.Channel is 2 or 6)
+                    .Select(message => Encoding.UTF8.GetString(message.Payload)));
             using var attachment = JsonDocument.Parse(ReadAttachment(bytes, "goal-center-observations.json"));
             var goal = Assert.Single(attachment.RootElement.EnumerateArray());
             Assert.Equal(sent, goal.GetProperty("sentAtUtc").GetDateTimeOffset());
             var position = goal.GetProperty("centerObserved");
-            Assert.Equal(centered, position.ValueKind == JsonValueKind.Object);
-            if (centered) Assert.Equal(sent.AddMilliseconds(30), position.GetProperty("receivedAtUtc").GetDateTimeOffset());
-            AssertTime("prepareKickoffAtUtc", restarted, 40);
-            AssertTime("normalStartAtUtc", restarted, 50);
+            Assert.Equal(centerAt.HasValue, position.ValueKind == JsonValueKind.Object);
+            if (centerAt is { } ms) Assert.Equal(sent.AddMilliseconds(ms), position.GetProperty("receivedAtUtc").GetDateTimeOffset());
+            AssertTime("prepareKickoffAtUtc", restarted, prepareAt);
+            AssertTime("normalStartAtUtc", restarted, startAt);
             AssertTime("clockAdvancedAtUtc", advancing, 60);
 
+            int Find((string Kind, int Milliseconds) key) =>
+                Array.FindIndex(ordered, packet => (packet.Kind, packet.Milliseconds) == key);
             void AssertTime(string field, bool observed, int ms)
             {
                 if (observed) Assert.Equal(sent.AddMilliseconds(ms), goal.GetProperty(field).GetDateTimeOffset());
                 else Assert.Equal(JsonValueKind.Null, goal.GetProperty(field).ValueKind);
             }
-            void Add(string kind, IMessage packet, int ms) => lines.Add(JsonSerializer.Serialize(WindowsMatchRecording.Decode(
-                WindowsMatchRecording.Feeds.Single(f => f.Kind == kind), packet.ToByteArray(), sent.AddMilliseconds(ms))));
+            void Add(string kind, IMessage packet, int ms) => packets.Add((kind, ms, JsonSerializer.Serialize(WindowsMatchRecording.Decode(
+                WindowsMatchRecording.Feeds.Single(f => f.Kind == kind), packet.ToByteArray(), sent.AddMilliseconds(ms)))));
             void Vision(int ms, uint camera, double time, float x) => Add("vision", new SSL_WrapperPacket
             {
                 Detection = new() { CameraId = camera, FrameNumber = (uint)time, TCapture = time,

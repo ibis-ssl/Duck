@@ -322,8 +322,10 @@ Windows ホスト試合と Windows 診断の前後半は既定で各45秒とし�
 
 実効値は `windows-match-result.json` の `goalCenterPlacement`、送信時刻は MCAP の `/match/placement-send` の `GOAL_CENTER` で確認します。送信時刻が判明した区間の添付 `goal-center-observations.json` では、次の証拠を別々に記録します。見えなかった項目は `null` です。
 
-- `centerObserved`：送信後に同じカメラの撮影時刻が進み、ボールが1個だけ中央から150 mm以内に見えた時刻と位置。送信の効果を証明するものではありません。
+- `centerObserved`：中央戻しの送信後、開始や別の指令より前にボールが1個だけ中央から150 mm以内に見えた時刻と位置。同じカメラで、それまでの最新より新しい撮影を2回以上受けた場合に記録します。送信の効果を証明するものではありません。
 - `prepareKickoffAtUtc`、`normalStartAtUtc`、`clockAdvancedAtUtc`：予告どおりの準備、開始、同じ開始指令での残り時間減少。途中で別の指令に切り替わった場合、その後の再開は含めません。
+
+録画の行順ではなく受信時刻で前後を判定します。開始や別の指令と同時刻の撮影は、中央到達の証拠にしません。カメラの撮影時刻は修正や変換をせず、同じカメラから遅れて届く古い撮影を除くために使います。
 
 ### Linux フル試合 CI の進行証跡
 

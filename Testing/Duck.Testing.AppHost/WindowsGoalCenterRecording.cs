@@ -8,79 +8,130 @@ namespace Duck.Testing.AppHost;
 /// <summary>試合終了後、同じ録画区間からボールの中央観測と審判の再開を別々に抽出します。</summary>
 internal sealed class WindowsGoalCenterRecording(string episode, RefereeCommandSnapshot stop, DateTimeOffset sentAt)
 {
-    private readonly Dictionary<uint, double> captureTimes = [];
+    private readonly Dictionary<uint, (double CaptureTime, bool AfterSend)> captureTimes = [];
     private ulong? latestPacket = stop.PacketTimestamp;
-    private bool finished;
     private object? center;
     private DateTimeOffset? prepare;
     private DateTimeOffset? start;
+    private DateTimeOffset? differentCommandAt;
     private long? timeLeftAtStart;
     private DateTimeOffset? clockAdvanced;
 
-    internal object Summary => new
+    private DateTimeOffset SentAt => sentAt;
+
+    private object Summary => new
     {
         episode, sentAtUtc = sentAt, blueScore = stop.BlueScore, yellowScore = stop.YellowScore,
         centerObserved = center, prepareKickoffAtUtc = prepare, normalStartAtUtc = start, clockAdvancedAtUtc = clockAdvanced,
     };
 
-    internal void Observe(string kind, DateTimeOffset received, JsonElement row)
+    /// <summary>録画本体の行順を保ち、中央戻しの判定だけを受信時刻順に実行します。</summary>
+    internal sealed class Timeline(WindowsGoalCenterRecording[] goals)
     {
-        if (finished || received <= sentAt || kind == "vision" && (center is not null || start.HasValue) ||
-            !row.TryGetProperty("payloadBase64", out var raw) || raw.ValueKind != JsonValueKind.String ||
-            !raw.TryGetBytesFromBase64(out var bytes))
-            return;
-        try
+        private readonly DateTimeOffset firstSentAt = goals.Min(goal => goal.SentAt);
+        private readonly List<VisionSample> vision = [];
+        private readonly List<RefereeSample> referee = [];
+
+        internal void Record(string kind, DateTimeOffset received, JsonElement row)
         {
-            if (kind == "vision")
-                ObserveVision(SSL_WrapperPacket.Parser.ParseFrom(bytes).Detection, received);
-            else
-                ObserveReferee(Referee.Parser.ParseFrom(bytes), received);
+            if (kind == "referee" && received <= firstSentAt ||
+                !row.TryGetProperty("payloadBase64", out var raw) || raw.ValueKind != JsonValueKind.String ||
+                !raw.TryGetBytesFromBase64(out var bytes))
+                return;
+            try
+            {
+                if (kind == "vision")
+                {
+                    var frame = SSL_WrapperPacket.Parser.ParseFrom(bytes).Detection;
+                    if (frame is not { HasCameraId: true, HasTCapture: true, HasFrameNumber: true } || !double.IsFinite(frame.TCapture))
+                        return;
+                    var ball = frame.Balls is [{ HasX: true, HasY: true } onlyBall] ? onlyBall : null;
+                    vision.Add(new(received, frame.CameraId, frame.TCapture, frame.FrameNumber, ball?.X, ball?.Y));
+                }
+                else
+                {
+                    var packet = Referee.Parser.ParseFrom(bytes);
+                    referee.Add(new(received, packet.PacketTimestamp, packet.SourceIdentifier, packet.Stage,
+                        packet.Command, packet.CommandTimestamp, packet.NextCommand,
+                        packet.HasCommandCounter ? packet.CommandCounter : null,
+                        packet.Blue?.Name, packet.Blue is { HasScore: true } blue ? blue.Score : null,
+                        packet.Yellow?.Name, packet.Yellow is { HasScore: true } yellow ? yellow.Score : null,
+                        packet.HasStageTimeLeft ? packet.StageTimeLeft : null));
+                }
+            }
+            catch (InvalidProtocolBufferException)
+            {
+                // 補足観測を得られなくても元の録画はそのまま残す。
+            }
         }
-        catch (InvalidProtocolBufferException)
+
+        internal object[] Summarize()
         {
-            // 補足観測を得られなくても元の録画はそのまま残す。
+            referee.Sort(static (a, b) => (a.Received, a.PacketTimestamp).CompareTo((b.Received, b.PacketTimestamp)));
+            vision.Sort(static (a, b) => (a.Received, a.CameraId, a.CaptureTime, a.FrameNumber)
+                .CompareTo((b.Received, b.CameraId, b.CaptureTime, b.FrameNumber)));
+            return goals.Select(goal => goal.Summarize(referee, vision)).ToArray();
         }
     }
 
-    private void ObserveVision(SSL_DetectionFrame? frame, DateTimeOffset received)
+    private readonly record struct VisionSample(DateTimeOffset Received, uint CameraId, double CaptureTime,
+        uint FrameNumber, float? X, float? Y);
+
+    private readonly record struct RefereeSample(DateTimeOffset Received, ulong PacketTimestamp, string SourceIdentifier,
+        Referee.Types.Stage Stage, RefCommand Command, ulong CommandTimestamp, RefCommand NextCommand,
+        uint? CommandCounter, string? BlueTeam, uint? BlueScore, string? YellowTeam, uint? YellowScore, long? TimeLeft);
+
+    private object Summarize(List<RefereeSample> referee, List<VisionSample> vision)
     {
-        if (frame is not { HasCameraId: true, HasTCapture: true, HasFrameNumber: true } || !double.IsFinite(frame.TCapture))
-            return;
-        // 撮影時刻はシミュレーターの時計。UTC に換算せず、送信後に受けた同じカメラ内での進みを確認する。
-        if (captureTimes.TryAdd(frame.CameraId, frame.TCapture) || frame.TCapture <= captureTimes[frame.CameraId])
-            return;
-        captureTimes[frame.CameraId] = frame.TCapture;
-        if (frame.Balls is [{ HasX: true, HasY: true } b] && b.X * b.X + b.Y * b.Y <= 150 * 150)
-            center = new { receivedAtUtc = received, cameraId = frame.CameraId, frameNumber = frame.FrameNumber, xMm = b.X, yMm = b.Y };
+        foreach (var packet in referee)
+        {
+            if (packet.Received > sentAt && !ObserveReferee(packet)) break;
+        }
+        var until = start ?? differentCommandAt;
+        foreach (var frame in vision)
+        {
+            if (until is { } boundary && frame.Received >= boundary) break;
+            // 撮影時刻はシミュレーターの時計。UTCに換算せず、同じカメラで送信前に受けた最新撮影も基準にする。
+            if (captureTimes.TryGetValue(frame.CameraId, out var previous) && frame.CaptureTime <= previous.CaptureTime)
+                continue;
+            var afterSend = frame.Received > sentAt;
+            captureTimes[frame.CameraId] = (frame.CaptureTime, afterSend);
+            if (afterSend && previous.AfterSend && frame.X is { } x && frame.Y is { } y && x * x + y * y <= 150 * 150)
+            {
+                center = new { receivedAtUtc = frame.Received, cameraId = frame.CameraId, frameNumber = frame.FrameNumber, xMm = x, yMm = y };
+                break;
+            }
+        }
+        return Summary;
     }
 
-    private void ObserveReferee(Referee packet, DateTimeOffset received)
+    private bool ObserveReferee(RefereeSample packet)
     {
         if (packet.SourceIdentifier != stop.SourceIdentifier || !(packet.PacketTimestamp > latestPacket))
-            return;
+            return true;
         latestPacket = packet.PacketTimestamp;
-        if (packet.Stage == stop.Stage && packet.Blue is { HasScore: true } blue && packet.Yellow is { HasScore: true } yellow &&
-            blue.Name == stop.BlueTeamName && yellow.Name == stop.YellowTeamName &&
-            blue.Score == stop.BlueScore && yellow.Score == stop.YellowScore && packet.HasCommandCounter)
+        if (packet.Stage == stop.Stage && packet.BlueTeam == stop.BlueTeamName && packet.YellowTeam == stop.YellowTeamName &&
+            packet.BlueScore == stop.BlueScore && packet.YellowScore == stop.YellowScore && packet.CommandCounter is { } counter)
         {
-            switch ((long)packet.CommandCounter - stop.CommandCounter)
+            switch ((long)counter - stop.CommandCounter)
             {
                 case 0 when !prepare.HasValue && packet.Command == RefCommand.Stop &&
                     packet.CommandTimestamp == stop.CommandTimestamp && packet.NextCommand == stop.NextCommand:
-                    return;
+                    return true;
                 case 1 when !start.HasValue && packet.Command == stop.NextCommand:
-                    prepare ??= received;
-                    return;
+                    prepare ??= packet.Received;
+                    return true;
                 case 2 when prepare.HasValue && packet.Command == RefCommand.NormalStart:
-                    start ??= received;
-                    if (!packet.HasStageTimeLeft) return;
-                    timeLeftAtStart ??= packet.StageTimeLeft;
-                    if (packet.StageTimeLeft >= timeLeftAtStart) return;
-                    clockAdvanced = received;
-                    break;
+                    start ??= packet.Received;
+                    if (packet.TimeLeft is not { } timeLeft) return true;
+                    timeLeftAtStart ??= timeLeft;
+                    if (timeLeft >= timeLeftAtStart) return true;
+                    clockAdvanced = packet.Received;
+                    return false;
             }
         }
         // 正式配置など別の指令に移ったら、その先の再開を中央戻しに紐づけない。
-        finished = true;
+        differentCommandAt = packet.Received;
+        return false;
     }
 }

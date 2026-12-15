@@ -18,10 +18,10 @@
 
 [中央戻しの判定](../Testing/Duck.Testing.AppHost/WindowsGoalCenter.cs)は、得点が確定した `HALT` から直後の `STOP` へ進むケースと、最初に `STOP` で得点が見えるケースを扱います。正式配置のための次の指令を先読みせず、通常の観測ループで中央待ちが続いたときだけ送信します。[設定と確認箇所](../Testing/duck-development-udp-design.md#得点後のセンター戻し)
 
-Windows、.NET SDK 10.0.405 で以下の関連試験が **503件成功、失敗・スキップなし** でした。Linux 専用 CLI を実行する1件はフィルターで除外しています。
+Windows、.NET SDK 10.0.405 で以下の関連試験が **515件成功、失敗・スキップなし** でした。Linux 専用 CLI を実行する1件はフィルターで除外しています。
 
 - [審判系列](../Tracker/Tracker.Tests/WindowsDevelopmentMatchTests.cs)：試験用の審判パケットと GC 応答を本番の読み取り処理に通しました。青・黄の得点、得点訂正、中央の座標欠落、指令変更、配置の優先を確認しました。送信内容はボールだけです。中央戻しの有効・無効どちらでも、場外配置、担当交代、両者失敗後の再配置を確認しました。
-- [録画](../Tracker/Tracker.Tests/WindowsMatchMcapArchiveTests.cs)：試験用の Vision と審判パケットを録画処理で変換し、MCAP の添付を読み戻しました。中央を観測せず再開、中央を観測しても再開しない、別指令に切り替わる、時計が進まない場合を区別しました。
+- [録画](../Tracker/Tracker.Tests/WindowsMatchMcapArchiveTests.cs)：試験用の Vision と審判パケットを録画処理で変換し、MCAP の添付を読み戻しました。中央を観測せず再開、中央を観測しても再開しない、別指令に切り替わる、時計が進まない場合を区別しました。開始前・開始時刻・開始後の中央観測、正式配置直後の観測、送信前の最新撮影（100秒）より古い撮影（97・98秒）が遅れて届くケースは、行を入れ替えても同じ結果です。古い撮影の後に新しい撮影が2回届けば中央観測を記録し、1回だけなら記録しません。修正前の8件の誤判定を再現し、修正後にこの20ケースが通ることと、元の審判・Vision の行と順序が変わらないことを確認しました。
 - [設定](../Tracker/Tracker.Tests/AppHostYamlTests.cs)：旧設定での既定値、明示的な上書き、不正な値の拒否、対象外構成での無効化を確認しました。
 
 ```text
@@ -30,4 +30,6 @@ dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --no-restore -p:DuckHostR
 
 ## 残る確認
 
-この版で Windows 標準試合を起動し、実際の得点後に中央の観測と審判によるキックオフが同じ録画に残るかは未確認です。場所が不明な場合に補助はしません。場外補助を正式指令の処理から独立させる設定は含みません。#203 はこの変更だけでは閉じません。
+この版で Windows 標準試合を起動し、実際の得点後に中央の観測と審判によるキックオフが同じ録画に残るかは未確認です。実試合での再生や音も検証していません。場所が不明な場合に補助はしません。場外補助を正式指令の処理から独立させる設定は含みません。#203 はこの変更だけでは閉じません。
+
+固定版の GC ソースでは、[配置先だけを書き換える処理](https://github.com/RoboCup-SSL/ssl-game-controller/blob/9b0765fe7a07a55124f6ee957d4559348462d227/internal/app/statemachine/change_placementpos.go#L5-L8)があり、同じ `STOP` の指令番号・時刻で座標だけが変わり得ます。録画の添付はこの変更を別指令として扱いません。指令時刻だけが変わる `NORMAL_START` も別指令として扱いませんが、固定版の GC は[番号と時刻を一緒に更新する](https://github.com/RoboCup-SSL/ssl-game-controller/blob/9b0765fe7a07a55124f6ee957d4559348462d227/internal/app/publish/messagegenerator.go#L88-L110)ため、通常の通知で後者が起きる経路は見つかっていません。
