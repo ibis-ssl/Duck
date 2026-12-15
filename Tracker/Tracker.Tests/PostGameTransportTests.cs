@@ -59,28 +59,72 @@ public sealed class PostGameTransportTests
     public void ExplicitWindowsOptInOnly(bool standard, string? flag, bool expected) =>
         Assert.Equal(expected, PostGameTransport.Enabled(standard, flag));
 
-    /// <summary>タイムアウト、別の段階、送信時刻のないパケットを終了証拠にしない。</summary>
+    /// <summary>確定した終了結果と対になった UDP/API だけで、終了後通信の観測を許可する。</summary>
     [Fact]
-    public void ObservationStartsOnlyOnConfirmedPostGame()
+    public void RequiresTheMatchedPostGameResult()
     {
-        var packet = new RefereeCommandSnapshot(Referee.Types.Command.Halt, 6, Teams.Yellow, Referee.Types.Stage.PostGame,
-            PacketTimestamp: 100, BlueScore: 8, YellowScore: 10, BlueTeamName: Teams.Blue,
-            HasBlueTeamInfo: true, HasYellowTeamInfo: true);
-        var confirmed = new RefereeMatchTerminationResult(RefereeMatchTerminationKind.PostGame, packet,
-            RefereeMatchTerminationCause.ScoreDifference);
-        Assert.Equal(Teams, PostGameTransport.RequirePostGame(confirmed, Teams.Yellow));
+        var kickoff = PostGameTransport.CaptureKickoff(Match(isPostGame: false), Teams.Yellow);
+        Assert.NotNull(kickoff);
+        var terminal = Match(isPostGame: true);
+        var result = Termination(terminal);
+        var evidence = PostGameTransport.RequirePostGame(result, kickoff, terminal);
+        Assert.Equal(Teams, evidence.Teams);
+        Assert.Equal("gc", evidence.SourceIdentifier);
+        Assert.Equal(terminal.Udp.PacketTimestamp, evidence.PostGamePacketTimestamp);
+        Assert.Equal(terminal.RequestSequence, evidence.TerminalObservationSequence);
+
         Assert.Throws<InvalidDataException>(() => PostGameTransport.RequirePostGame(
-            confirmed with { Kind = RefereeMatchTerminationKind.MaximumTimeReached }, Teams.Yellow));
+            result with { Kind = RefereeMatchTerminationKind.MaximumTimeReached }, kickoff, terminal));
+        Assert.Throws<InvalidDataException>(() => PostGameTransport.RequirePostGame(
+            result with { LastSnapshot = terminal.Udp with { } }, kickoff, terminal));
+        Assert.Throws<InvalidDataException>(() => PostGameTransport.RequirePostGame(result, null, terminal));
+        Assert.Throws<InvalidDataException>(() => PostGameTransport.RequirePostGame(result, kickoff, null));
+        Assert.Null(PostGameTransport.CaptureKickoff(Match(isPostGame: false), "other"));
+    }
+
+    /// <summary>終了側だけ変わった青チーム、審判送信元、古い・未来のパケットを採用しない。</summary>
+    [Theory]
+    [InlineData("TIGERs", "TIGERs", "gc", -10, true)]
+    [InlineData("Other", "TIGERs", "gc", -10, false)]
+    [InlineData("TIGERs", "Other", "gc", -10, false)]
+    [InlineData("Other", "Other", "gc", -10, false)]
+    [InlineData("TIGERs", "TIGERs", "unknown", -10, false)]
+    [InlineData("TIGERs", "TIGERs", "gc", -5_500, false)]
+    [InlineData("TIGERs", "TIGERs", "gc", 50_000, false)]
+    public void ChecksCurrentTeamsAndSignedPacketAtPostGame(string udpBlue, string apiBlue, string source,
+        int packetOffsetMs, bool accepted)
+    {
+        var kickoff = PostGameTransport.CaptureKickoff(Match(isPostGame: false), Teams.Yellow);
+        var terminal = Match(isPostGame: true, udpBlue, apiBlue, source, packetOffsetMs);
+        var result = Termination(terminal);
+        if (accepted)
+            Assert.Equal(Teams, PostGameTransport.RequirePostGame(result, kickoff, terminal).Teams);
+        else
+            Assert.Throws<InvalidDataException>(() => PostGameTransport.RequirePostGame(result, kickoff, terminal));
+    }
+
+    /// <summary>時刻や両チーム名を採取できなければ、正常な終了結果でも通信の根拠にしない。</summary>
+    [Fact]
+    public void NeitherKickoffNorTerminalCanUseIncompleteMatchEvidence()
+    {
+        var start = Match(isPostGame: false);
+        var kickoff = PostGameTransport.CaptureKickoff(start, Teams.Yellow);
+        Assert.Null(PostGameTransport.CaptureKickoff(start with { ObservationClock = null }, Teams.Yellow));
+        Assert.Null(PostGameTransport.CaptureKickoff(start with { Udp = start.Udp with { SourceIdentifier = null } }, Teams.Yellow));
+        var end = Match(isPostGame: true);
         foreach (var invalid in new[]
         {
-            packet with { Stage = Referee.Types.Stage.NormalSecondHalf }, packet with { PacketTimestamp = null },
-            packet with { HasBlueTeamInfo = false }, packet with { BlueTeamName = null }, packet with { BlueTeamName = "" },
-            packet with { HasYellowTeamInfo = false }, packet with { YellowTeamName = "unrelated-club" },
-            packet with { BlueTeamName = Teams.Yellow },
+            end with { ApiSnapshot = null },
+            end with { RequiresFreshPacketTimestamp = false },
+            end with { UdpReceivedAtTimestamp = null },
+            end with { ApiMatchStateParsedAtTimestamp = null },
+            end with { Udp = end.Udp with { PacketTimestamp = null } },
+            end with { Udp = end.Udp with { HasYellowTeamInfo = false } },
+            end with { Udp = end.Udp with { HasBlueTeamInfo = false } },
+            end with { Udp = end.Udp with { BlueTeamName = "" } },
+            end with { Udp = end.Udp with { SourceIdentifier = "" } },
         })
-            Assert.Throws<InvalidDataException>(() => PostGameTransport.RequirePostGame(
-                confirmed with { LastSnapshot = invalid }, Teams.Yellow));
-        Assert.Throws<InvalidDataException>(() => PostGameTransport.RequirePostGame(confirmed, ""));
+            Assert.Throws<InvalidDataException>(() => PostGameTransport.RequirePostGame(Termination(invalid), kickoff, invalid));
     }
 
     /// <summary>Vision と Tracker の両方が観測開始より後、かつ読み取り時刻以前に進む必要がある。</summary>
@@ -185,7 +229,7 @@ public sealed class PostGameTransportTests
             : Health(vision: 5, tracker: 5) with { TrackerOutput = null };
         var upper = Lower with { MonotonicNs = 3_000_000 };
         PostGameTransportEvidence Confirm() =>
-            PostGameTransport.Confirm(Start, Health(), baseline, final, Lower, receipt, upper, Start.AddSeconds(4), after);
+            PostGameTransport.Confirm(VerifiedReferee(), Start, Health(), baseline, final, Lower, receipt, upper, Start.AddSeconds(4), after);
 
         if (accepted)
             Assert.Equal(firstFrame, Confirm().TrackerBaseline.FrameNumber);
@@ -218,7 +262,7 @@ public sealed class PostGameTransportTests
         var receipt = Assert.IsType<PostGameReceipt>(PostGameTransport.ReadReceipt(Sample, Boundary));
         var upper = Lower with { MonotonicNs = 1_005_001 };
         PostGameTransportEvidence Confirm(PostGameClock end) =>
-            PostGameTransport.Confirm(Start, Health(), Ibis, Next, Lower, receipt, end, Start.AddSeconds(4),
+            PostGameTransport.Confirm(VerifiedReferee(), Start, Health(), Ibis, Next, Lower, receipt, end, Start.AddSeconds(4),
                 Health(vision: 5, tracker: 5, frame: 100));
         Assert.Throws<InvalidDataException>(() => Confirm(upper with { MonotonicNs = 1_005_000 }));
         Assert.Throws<InvalidDataException>(() => Confirm(upper with { TimeNamespace = "time:[999]" }));
@@ -228,8 +272,50 @@ public sealed class PostGameTransportTests
         using var json = JsonDocument.Parse(PostGameTransport.WithEvidence(ordinary, Confirm(upper), options));
         Assert.Equal("abc", json.RootElement.GetProperty("runId").GetString());
         Assert.Equal(1, json.RootElement.GetProperty("termination").GetProperty("cause").GetInt32());
+        var referee = json.RootElement.GetProperty("postGameTransportEvidence").GetProperty("referee");
+        Assert.Equal("gc", referee.GetProperty("sourceIdentifier").GetString());
+        Assert.Equal(Teams.Blue, referee.GetProperty("teams").GetProperty("blue").GetString());
         Assert.Equal(1_000_001, json.RootElement.GetProperty("postGameTransportEvidence").GetProperty("crane")
             .GetProperty("receivedNs").GetInt64());
+    }
+
+    private static PostGameRefereeEvidence VerifiedReferee()
+    {
+        var kickoff = PostGameTransport.CaptureKickoff(Match(isPostGame: false), Teams.Yellow);
+        var terminal = Match(isPostGame: true);
+        return PostGameTransport.RequirePostGame(Termination(terminal), kickoff, terminal);
+    }
+
+    private static RefereeMatchTerminationResult Termination(RefereeLifecycleObservation terminal) =>
+        new(RefereeMatchTerminationKind.PostGame, terminal.Udp, RefereeMatchTerminationCause.ScoreDifference);
+
+    private static RefereeLifecycleObservation Match(bool isPostGame, string udpBlue = "TIGERs", string apiBlue = "TIGERs",
+        string source = "gc", int packetOffsetMs = -10)
+    {
+        var clock = new MatchClock();
+        var sentAt = clock.GetUtcNow().AddMilliseconds(isPostGame ? packetOffsetMs : -1500);
+        var receivedAt = clock.GetTimestamp();
+        var udp = new RefereeCommandSnapshot(isPostGame ? Referee.Types.Command.Halt : Referee.Types.Command.NormalStart,
+            isPostGame ? 6u : 2u, Teams.Yellow, isPostGame ? Referee.Types.Stage.PostGame : Referee.Types.Stage.NormalFirstHalf,
+            PacketTimestamp: checked((ulong)sentAt.ToUnixTimeMilliseconds() * 1000),
+            BlueScore: 8, YellowScore: 10, BlueTeamName: udpBlue, SourceIdentifier: source,
+            HasBlueTeamInfo: true, HasYellowTeamInfo: true);
+        var stage = isPostGame ? "POST_GAME" : "NORMAL_FIRST_HALF";
+        var api = new GameControllerMatchSnapshot(
+            isPostGame ? GameControllerCommandKind.Halt : GameControllerCommandKind.NormalStart,
+            isPostGame ? GameControllerMatchPhase.Halt : GameControllerMatchPhase.Running, stage,
+            BlueTeamName: apiBlue, YellowTeamName: Teams.Yellow);
+        return new(isPostGame ? 6 : 2, udp, api.Command.ToString(), api.Phase.ToString(), stage, null, api)
+        {
+            MatchedAtTimestamp = receivedAt, UdpReceivedAtTimestamp = receivedAt, ApiMatchStateParsedAtTimestamp = receivedAt,
+            ObservationClock = clock, RequiresFreshPacketTimestamp = true,
+        };
+    }
+
+    private sealed class MatchClock : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => Start.AddSeconds(10);
+        public override long GetTimestamp() => 100_000;
     }
 
     private static RuntimeVisionHealthResponse Health(int vision = 1, int tracker = 1, uint frame = 41) =>

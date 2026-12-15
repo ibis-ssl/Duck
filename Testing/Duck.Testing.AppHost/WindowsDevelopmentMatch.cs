@@ -129,6 +129,8 @@ internal sealed class WindowsDevelopmentMatch(
             logger.LogInformation("Windows match transport passed; starting the initial kickoff.");
 
             var standardWindowsMatch = stack.WindowsMatchEngineId is not null;
+            var observePostGame = PostGameTransport.Enabled(standardWindowsMatch, Environment.GetEnvironmentVariable("DUCK237_POST_GAME_TRANSPORT"));
+            PostGameRefereeIdentity? kickoffIdentity = null;
             RefereeMatchDeadline? matchDeadline = null;
             stage = standardWindowsMatch ? "confirm_kickoff" : "start";
             using (var start = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken))
@@ -146,6 +148,8 @@ internal sealed class WindowsDevelopmentMatch(
                         var running = await WaitForVerifiedRunningAsync(initial.Udp, confirmed, observation.WaitForNextAsync,
                             startDiagnostics, stoppingToken);
                         kickoff = running.Udp;
+                        if (observePostGame)
+                            kickoffIdentity = PostGameTransport.CaptureKickoff(running, yellowTeam);
                         matchDeadline = new(TimeProvider.System, running.MatchedAtTimestamp!.Value, MaximumDuration);
                         progress.RecordInitialRunning(running);
                         logger.LogInformation("WINDOWS_MATCH_RUNNING_VERIFIED run={RunId} counter={Counter} packet_us={Packet}",
@@ -225,9 +229,12 @@ internal sealed class WindowsDevelopmentMatch(
                 : null;
             if (officialOutPlacement is not null)
                 mcapArchiveEvidence.MarkOfficialPlacementMonitoringStarted();
+            RefereeLifecycleObservation? terminalObservation = null;
             termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, MaximumDuration, stoppingToken,
                 async (sample, token) =>
                 {
+                    if (observePostGame && sample.Udp.Stage == Referee.Types.Stage.PostGame)
+                        terminalObservation = sample;
                     if (matchDeadline is not null && progress.Evidence is null &&
                         ObserveContinuedClock(kickoff, progress, sample, startDiagnostics))
                     {
@@ -243,11 +250,11 @@ internal sealed class WindowsDevelopmentMatch(
 
             stage = "final_transport";
             using var final = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            if (PostGameTransport.Enabled(standardWindowsMatch, Environment.GetEnvironmentVariable("DUCK237_POST_GAME_TRANSPORT")))
+            if (observePostGame)
             {
                 stage = "post_game_transport";
                 final.CancelAfter(TimeSpan.FromSeconds(25));
-                var expectedTeams = PostGameTransport.RequirePostGame(termination, yellowTeam);
+                var refereeEvidence = PostGameTransport.RequirePostGame(termination, kickoffIdentity, terminalObservation);
                 await RequireOriginalReceiversAsync();
 
                 var visionBoundary = DateTimeOffset.UtcNow;
@@ -256,13 +263,13 @@ internal sealed class WindowsDevelopmentMatch(
                 finalTracker = await ReadFinalTrackerAsync();
 
                 var lower = await udp.ReadPostGameClockAsync(final.Token);
-                var crane = await WaitForCraneTrackerAsync(final.Token, new PostGameCraneBoundary(lower, expectedTeams));
+                var crane = await WaitForCraneTrackerAsync(final.Token, new PostGameCraneBoundary(lower, refereeEvidence.Teams));
                 var upper = await udp.ReadPostGameClockAsync(final.Token);
                 finalWorldModel = crane.Message;
                 var subsequentBoundary = DateTimeOffset.UtcNow;
                 after = await WaitForVisionAsync(vision, final.Token, subsequentBoundary);
                 await RequireOriginalReceiversAsync();
-                postGameTransport = PostGameTransport.Confirm(visionBoundary, vision, trackerBaseline, finalTracker, lower,
+                postGameTransport = PostGameTransport.Confirm(refereeEvidence, visionBoundary, vision, trackerBaseline, finalTracker, lower,
                     crane.Receipt ?? throw new InvalidDataException("Missing Crane checkpoints."), upper, subsequentBoundary, after);
             }
             else

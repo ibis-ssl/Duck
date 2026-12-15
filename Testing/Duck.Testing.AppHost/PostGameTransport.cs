@@ -10,10 +10,13 @@ namespace Duck.Testing.AppHost;
 
 internal sealed record PostGameClock(string TimeNamespace, long MonotonicNs);
 internal sealed record PostGameTeams(string Yellow, string Blue);
+internal sealed record PostGameRefereeIdentity(PostGameTeams Teams, string SourceIdentifier, ulong PacketTimestamp);
+internal sealed record PostGameRefereeEvidence(PostGameTeams Teams, string SourceIdentifier, ulong KickoffPacketTimestamp,
+    ulong PostGamePacketTimestamp, long TerminalObservationSequence, DateTimeOffset VerifiedAtUtc);
 internal sealed record PostGameCraneBoundary(PostGameClock Clock, PostGameTeams Teams);
 internal sealed record PostGameReceipt(string TimeNamespace, long ReceivedNs, int ParsedUs, int PublishedUs);
 internal sealed record PostGameTransportEvidence(
-    DateTimeOffset VisionBoundaryUtc, RuntimeVisionHealthResponse Vision, WindowsMatchTrackerSample TrackerBaseline,
+    PostGameRefereeEvidence Referee, DateTimeOffset VisionBoundaryUtc, RuntimeVisionHealthResponse Vision, WindowsMatchTrackerSample TrackerBaseline,
     PostGameClock AfterTracker, PostGameReceipt Crane, PostGameClock AfterCrane, DateTimeOffset SubsequentVisionBoundaryUtc);
 
 /// <summary>終了後の通信だけを観測する。得点差終了の判定や END_GAME の回数はここでは判定しない。</summary>
@@ -21,18 +24,58 @@ internal static class PostGameTransport
 {
     internal static bool Enabled(bool standardWindowsMatch, string? flag) => standardWindowsMatch && flag == "1";
 
-    internal static PostGameTeams RequirePostGame(RefereeMatchTerminationResult result, string expectedYellowTeam)
+    internal static PostGameRefereeIdentity? CaptureKickoff(RefereeLifecycleObservation running, string expectedYellowTeam)
     {
-        if (!result.IsSuccess || result.LastSnapshot is not { Stage: Referee.Types.Stage.PostGame, PacketTimestamp: > 0 } snapshot)
-            throw new InvalidDataException("Missing a confirmed POST_GAME packet.");
+        if (running is not
+            {
+                Udp.Stage: Referee.Types.Stage.NormalFirstHalf,
+                ApiSnapshot: { Stage: "NORMAL_FIRST_HALF", Phase: GameControllerMatchPhase.Running },
+            } || !IsFreshMatchEvidence(running))
+            return null;
 
-        // 標準試走の Crane は黄固定。試合終了を確定した審判情報から両チームを得る。
-        var blue = snapshot.BlueTeamName;
-        if (!snapshot.HasYellowTeamInfo || !snapshot.HasBlueTeamInfo ||
-            string.IsNullOrWhiteSpace(expectedYellowTeam) || snapshot.YellowTeamName != expectedYellowTeam ||
-            string.IsNullOrWhiteSpace(blue) || blue == expectedYellowTeam)
-            throw new InvalidDataException("Missing or inconsistent team identity in the confirmed POST_GAME packet.");
-        return new(expectedYellowTeam, blue);
+        var identity = ReadIdentity(running);
+        return identity?.Teams.Yellow == expectedYellowTeam ? identity : null;
+    }
+
+    internal static PostGameRefereeEvidence RequirePostGame(RefereeMatchTerminationResult result,
+        PostGameRefereeIdentity? kickoff, RefereeLifecycleObservation? terminal)
+    {
+        if (!result.IsSuccess || terminal is not
+            {
+                Udp.Stage: Referee.Types.Stage.PostGame,
+                ApiSnapshot.Stage: "POST_GAME",
+                ObservationClock: { } clock,
+            } || !ReferenceEquals(result.LastSnapshot, terminal.Udp))
+            throw new InvalidDataException("Missing the matched UDP/API observation that confirmed POST_GAME.");
+        if (!IsFreshMatchEvidence(terminal))
+            throw new InvalidDataException("The confirmed POST_GAME observation is not fresh.");
+
+        var end = ReadIdentity(terminal);
+        if (kickoff is null || end is null || end.Teams != kickoff.Teams ||
+            end.SourceIdentifier != kickoff.SourceIdentifier || end.PacketTimestamp <= kickoff.PacketTimestamp)
+            throw new InvalidDataException("The confirmed POST_GAME does not match the kickoff teams and referee source.");
+
+        return new(end.Teams, end.SourceIdentifier, kickoff.PacketTimestamp, end.PacketTimestamp,
+            terminal.RequestSequence, clock.GetUtcNow());
+    }
+
+    private static bool IsFreshMatchEvidence(RefereeLifecycleObservation observation) =>
+        observation is { ObservationClock: not null, RequiresFreshPacketTimestamp: true } &&
+        RefereeDriverFixture.IsFreshLifecycleEvidence(observation);
+
+    private static PostGameRefereeIdentity? ReadIdentity(RefereeLifecycleObservation observation)
+    {
+        var udp = observation.Udp;
+        var blue = udp.BlueTeamName;
+        var source = udp.SourceIdentifier;
+        if (!udp.HasBlueTeamInfo || !udp.HasYellowTeamInfo ||
+            string.IsNullOrWhiteSpace(udp.YellowTeamName) || string.IsNullOrWhiteSpace(blue) ||
+            string.IsNullOrWhiteSpace(source) || blue == udp.YellowTeamName ||
+            udp.PacketTimestamp is not { } timestamp || timestamp == 0 ||
+            observation.ApiSnapshot is not { } api || api.YellowTeamName != udp.YellowTeamName || api.BlueTeamName != blue)
+            return null;
+
+        return new(new(udp.YellowTeamName, blue), source, timestamp);
     }
 
     // Windows の時刻どうしだけを比較する。Linux で記録する Crane の時刻とは引き算しない。
@@ -106,8 +149,9 @@ internal static class PostGameTransport
         return parsed.HasValue && published.HasValue ? new(timeNamespace, ns, parsed.Value, published.Value) : null;
     }
 
-    internal static PostGameTransportEvidence Confirm(DateTimeOffset first, RuntimeVisionHealthResponse vision,
-        WindowsMatchTrackerSample trackerBaseline, WindowsMatchTrackerSample finalTracker, PostGameClock lower,
+    internal static PostGameTransportEvidence Confirm(PostGameRefereeEvidence referee, DateTimeOffset first,
+        RuntimeVisionHealthResponse vision, WindowsMatchTrackerSample trackerBaseline, WindowsMatchTrackerSample finalTracker,
+        PostGameClock lower,
         PostGameReceipt receipt, PostGameClock upper, DateTimeOffset last, RuntimeVisionHealthResponse visionAfter)
     {
         RequireAdvance(vision, trackerBaseline, finalTracker);
@@ -120,7 +164,7 @@ internal static class PostGameTransport
             receipt.ReceivedNs > upper.MonotonicNs || receipt.PublishedUs > (upper.MonotonicNs - receipt.ReceivedNs) / 1_000 ||
             last <= first)
             throw new InvalidDataException("Crane checkpoints fall outside the observed post-game interval.");
-        return new(first, vision, trackerBaseline, lower, receipt, upper, last);
+        return new(referee, first, vision, trackerBaseline, lower, receipt, upper, last);
     }
 
     internal static string WithEvidence(string result, PostGameTransportEvidence? evidence, JsonSerializerOptions options)
