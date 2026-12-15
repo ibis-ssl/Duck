@@ -3,12 +3,17 @@ using Tracker.DebugHost.Tracking;
 
 namespace Tracker.DebugHost.Components.Vision;
 
+/// <summary>追跡画面に表示する適用済みの設定名と選択肢をまとめます。</summary>
+/// <param name="ActiveProfileName">現在適用されている設定の名前です。</param>
+/// <param name="Profiles">同じ時点の設定から作った選択肢です。</param>
 public sealed record TrackerProfileControlViewState(
     string ActiveProfileName,
     IReadOnlyList<TrackerProfileOptionViewState> Profiles)
 {
+    /// <summary>現在の設定以外にも選べる設定があるかを示します。</summary>
     public bool CanSwitch => Profiles.Count > 1;
 
+    /// <summary>表示する設定名と各ボタンの世代を同じスナップショットから取得します。</summary>
     public static TrackerProfileControlViewState FromOptions(TrackerOptions options, TrackedSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(options);

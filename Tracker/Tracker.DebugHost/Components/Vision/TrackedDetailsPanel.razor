@@ -180,9 +180,11 @@
 </aside>
 
 @code {
+    /// <summary>選択中の追跡フレームと配信状況を示します。</summary>
     [Parameter, EditorRequired]
     public TrackedVisionViewState ViewState { get; set; } = default!;
 
+    /// <summary>適用済みの設定と切り替え先の選択肢を表示します。</summary>
     [Parameter, EditorRequired]
     public TrackerProfileControlViewState ProfileControl { get; set; } = default!;
 

@@ -762,6 +762,7 @@
         Compare,
     }
 
+    /// <summary>画面を閉じる際に定期更新を停止し、使用したリソースを解放します。</summary>
     public async ValueTask DisposeAsync()
     {
         await disposalTokenSource.CancelAsync();
