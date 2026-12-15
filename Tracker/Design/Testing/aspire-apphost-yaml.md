@@ -43,21 +43,50 @@ Windows 標準試走（`--play-match`）だけが `Testing:WindowsMatch:CraneRec
 
 ## 起動せずに設定を確認する
 
-リポジトリの最上位から、AppHost を直接呼び出します。最初に `config` を置いてください。
+`config check` は開発用 AppHost の設定を検査します。
+`config explain` は同じ検査の後、指定した1項目の採用値・採用元・適用順を表示します。
+
+`--key` で確認できるのは受信ポートとプランナーです。同梱の設定を上書きしない場合、次の値を使います。
+
+| 確認する項目 | `--key` に指定する名前 | 採用値 | 採用元 |
+| --- | --- | --- | --- |
+| シミュレータの受信ポート | `Testing:Simulator:IbisPort` | `12346` | `apphost.yaml` |
+| プランナー（通常・比較） | `Testing:Crane:Planner` | `visibility_graph` | `apphost-simulation.yaml` |
+| プランナー（試合） | `Testing:Crane:Planner` | `rvo2` | `apphost-match.yaml` |
+
+リポジトリの最上位から次のように実行します。
 
 ```sh
-dotnet run --project Testing/Duck.Testing.AppHost --no-launch-profile -- config check
-dotnet run --project Testing/Duck.Testing.AppHost --no-launch-profile -- config explain --key Testing:Simulator:IbisPort --Testing:Simulator:IbisPort=32346
-dotnet run --project Testing/Duck.Testing.AppHost --no-launch-profile -- config explain --key Testing:Crane:Planner --Testing:Mode=match
+cd Testing/Duck.Testing.AppHost
+dotnet run --no-launch-profile -- config check
+dotnet run --no-launch-profile -- config explain --key Testing:Simulator:IbisPort
+dotnet run --no-launch-profile -- config explain --key Testing:Crane:Planner --Testing:Mode=match
 ```
 
-- `check` は YAML の構成・型・上限と、上書き後のポート、プランナー、Windows で RuntimeHost を使うモードの組み合わせを検査します。失敗した場合は採用値を表示しません。
-- `explain` は同じ検査を行い、指定した1項目の採用値、採用元、適用順を表示します。例えば試合のプランナーは `rvo2`、採用元は同梱の `apphost-match.yaml` です。同梱以外のファイル名や古い候補値、秘密保存場所からの値は表示しません。
-- ポートとプランナーには、採用される設定元で単一の値を指定します。同じ設定元に子項目がある場合は、単一の値も指定されていたとしても異常とします。上位の設定元に正しい単一の値がある場合は、下位に子項目が残っていても上位の値を採用します。
-- 入口 YAML を替えるには末尾に `--AppHostYaml=ファイルのパス` を渡します。`--key` は `explain` の直後に一度だけ使います。確認に関わる引数と同じ形の文字列を別の設定値にする場合は、`--項目名=値` のように1引数で指定します。確認コマンドの誤配置や無効な指定から試合の起動に切り替わることはありません。
-- 成功は終了コード0、指定や設定の異常は2、確認処理の失敗は1、Ctrl+C の取消しは130です。Docker への照会、ロックや試走用ファイルの作成、資源の登録は行いません。イメージや通信、試走そのものは検査しません。
+最後のコマンドでは `--Testing:Mode=match` で試合用の設定を選びます。
 
-Windows 用起動ツールのオプションではありません。[RuntimeHost 単体の確認](../RuntimeHost/runtime-host-plan.md#単体起動と設定)とも別です。
+```text
+Testing:Crane:Planner = rvo2
+採用元: 取り込み YAML apphost-match.yaml（順番 2）
+適用順: 取り込み YAML apphost-match.yaml（順番 2）
+```
+
+「適用順」の最後が採用元です。[上書きの例](#上書きの例)では環境変数より起動引数が優先され、ポートは `32346` です。
+
+### 検査条件と終了時の動作
+
+| 確認点 | 条件・結果 |
+| --- | --- |
+| 検査対象 | YAML の構成・型・上限と、上書き後の受信ポートとプランナーを検査します。 |
+| 値の形式 | 採用元には子項目のない単一の値が必要です。優先度の低い設定元の子項目は無視します。 |
+| Windows 上の RuntimeHost | `Testing:RuntimeHostOnWindows=true` なら `base` と `visibility_graph` の組み合わせが必要です。 |
+| 別の設定ファイル | 入口を替える場合は末尾に `--AppHostYaml=ファイルのパス` を付けます。 |
+| 引数 | `config` は先頭、`--key` は `explain` の直後に一度だけ置きます。引数と紛らわしい値は `--項目名=値` と書きます。 |
+| 表示 | 同梱以外のファイル名、上書き前の値、秘密保存場所からの値は表示しません。失敗時は採用値を表示せず、通常起動にも進みません。 |
+| 終了コード | `0` 成功、`1` 確認処理の失敗、`2` 引数や設定の誤り、`130` `Ctrl+C` による中止。 |
+
+Docker への照会、イメージや通信の確認、ロックや試走用ファイルの作成、資源の登録、試走は行いません。
+Windows の起動ツールや [RuntimeHost 単体の確認](../RuntimeHost/runtime-host-plan.md#単体起動と設定)とは別のコマンドです。
 
 ## 配布と制限
 
