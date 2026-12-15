@@ -28,7 +28,7 @@ else
     var (inspection, hostArguments) = RuntimeHostConfigurationInspection.Parse(args);
     if (inspection == ConfigInspectionKind.Invalid)
     {
-        Console.Error.WriteLine("RuntimeHost: config check または config explain --key VisionReceiver:Port を指定してください。");
+        Console.Error.WriteLine("RuntimeHost: config check または config explain --key VisionReceiver:Port を先頭に置き、起動引数には値を指定してください。");
         Environment.ExitCode = 2;
         return;
     }
@@ -54,6 +54,10 @@ else
         builder.Services.AddRuntimeHost(builder.Configuration);
         if (RuntimeVisionDiagnosticsHttpService.IsEnabled(builder.Configuration))
         {
+            if (inspection != ConfigInspectionKind.None)
+            {
+                RuntimeVisionDiagnosticsHttpService.ValidateListenerPort(builder.Configuration);
+            }
             builder.Services.AddHostedService<RuntimeVisionDiagnosticsHttpService>();
         }
 

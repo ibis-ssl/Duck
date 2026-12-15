@@ -22,18 +22,58 @@ internal static class RuntimeHostConfigurationInspection
 
     internal static (ConfigInspectionKind Kind, string[] HostArguments) Parse(string[] args)
     {
-        if (args.Length == 0 || !string.Equals(args[0], "config", StringComparison.OrdinalIgnoreCase))
+        if (args.Length == 0 || !IsConfig(args[0]))
         {
-            return (ConfigInspectionKind.None, args);
+            return ContainsMisplacedConfig(args) ? (ConfigInspectionKind.Invalid, []) : (ConfigInspectionKind.None, args);
         }
 
-        return args switch
+        (ConfigInspectionKind Kind, string[] HostArguments) invocation = args switch
         {
             [_, "check", .. var forwarded] => (ConfigInspectionKind.Check, forwarded),
             [_, "explain", "--key", VisionPortKey, .. var forwarded] => (ConfigInspectionKind.ExplainPort, forwarded),
             _ => (ConfigInspectionKind.Invalid, []),
         };
+        return HasMissingOverrideValue(invocation.HostArguments) ? (ConfigInspectionKind.Invalid, []) : invocation;
     }
+
+    private static bool ContainsMisplacedConfig(string[] args)
+    {
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (IsConfig(args[i]))
+            {
+                return true;
+            }
+            // .NET の設定引数と同じく、別トークンで渡した値は操作名として扱わない。
+            if (TakesFollowingValue(args[i]))
+            {
+                i++;
+            }
+        }
+        return false;
+    }
+
+    private static bool HasMissingOverrideValue(string[] args)
+    {
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (!TakesFollowingValue(args[i]))
+            {
+                continue;
+            }
+            if (i + 1 == args.Length)
+            {
+                return true;
+            }
+            i++;
+        }
+        return false;
+    }
+
+    private static bool IsConfig(string value) => string.Equals(value, "config", StringComparison.OrdinalIgnoreCase);
+
+    private static bool TakesFollowingValue(string value) =>
+        (value.StartsWith("--", StringComparison.Ordinal) || value.StartsWith('/')) && !value.Contains('=');
 
     internal static void WriteResult(ConfigInspectionKind kind, HostApplicationBuilder builder, TextWriter output)
     {

@@ -404,6 +404,17 @@ public sealed class RuntimeHostYamlTests : IDisposable
         AssertDoesNotStart(output);
     }
 
+    /// <summary>設定値の文字列が起動引数のように見えても、従来の設定値として受け取ります。</summary>
+    [Fact]
+    public async Task InspectionRetainsOptionLikeValue()
+    {
+        var (exitCode, output, error) = await RunHostAsync(["config", "check", "--Tracker:SourceName", "--literal"]);
+        Assert.Equal(0, exitCode);
+        Assert.Contains("設定は有効です。", output);
+        Assert.Empty(error);
+        AssertDoesNotStart(output);
+    }
+
     /// <summary>確認する設定の起動引数に値がなければ、既定値で成功した扱いにしません。</summary>
     [Theory]
     [InlineData(false, "--RuntimeYaml")]
