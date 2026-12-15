@@ -1167,6 +1167,9 @@ public sealed class WindowsDevelopmentMatchTests
     }
 
     [Theory]
+    [InlineData("waiting_ready_after_15")]
+    [InlineData("waiting_ready_at_20")]
+    [InlineData("waiting_at_deadline")]
     [InlineData("crosses_original_deadline")]
     [InlineData("send_budget_consumed_by_log")]
     [InlineData("preparation_ready_before_15_seconds")]
@@ -1200,16 +1203,26 @@ public sealed class WindowsDevelopmentMatchTests
         };
         var reads = 0;
         var sendAttempts = 0;
-        Task<RefereeCommandSnapshot?> Send(CancellationToken token)
+        Task<RefereeCommandSnapshot?> Send(Action onWaiting, CancellationToken token)
         {
             sendAttempts++;
             token.ThrowIfCancellationRequested();
+            if (scenario.StartsWith("waiting_", StringComparison.Ordinal))
+            {
+                time.Microseconds = scenario == "waiting_at_deadline" ? 15_000_000 : 14_000_000;
+                onWaiting();
+                time.Microseconds = 16_000_000;
+                onWaiting();
+                Assert.Equal(TimeSpan.FromSeconds(scenario == "waiting_at_deadline" ? 15 : 20), diagnostics.PreparationBudget);
+            }
             diagnostics.RecordReferee(preparation);
             if (scenario == "not_sent")
                 return Task.FromResult<RefereeCommandSnapshot?>(preparation);
             Assert.True(diagnostics.BeginAction(GameControllerContinueAction.NormalStart));
             time.Microseconds = scenario switch
             {
+                "waiting_ready_after_15" or "waiting_at_deadline" => 17_000_000,
+                "waiting_ready_at_20" => 20_000_000,
                 "late_send_start" => 15_000_000,
                 "preparation_ready_before_15_seconds" => 14_999_999,
                 _ => 7_783_000,
@@ -1217,6 +1230,7 @@ public sealed class WindowsDevelopmentMatchTests
             diagnostics.RecordSendMilestone(GameControllerSendMilestone.SendStarted, null);
             time.Microseconds = scenario switch
             {
+                "waiting_ready_after_15" => 17_100_000,
                 "late_send_end" => 15_000_000,
                 "preparation_ready_before_15_seconds" => 14_999_999,
                 _ => 7_800_000,
@@ -1232,6 +1246,7 @@ public sealed class WindowsDevelopmentMatchTests
             Assert.False(token.IsCancellationRequested);
             time.Microseconds = scenario switch
             {
+                "waiting_ready_after_15" => 21_000_000,
                 "late_confirmation" => 12_800_000,
                 "matched_after_deadline" => 12_800_001,
                 "matched_before_deadline_returned_after" => 12_799_999,
@@ -1267,12 +1282,13 @@ public sealed class WindowsDevelopmentMatchTests
         Task<RefereeLifecycleObservation> Verify() => WindowsDevelopmentMatch.SendAndConfirmInitialKickoffAsync(
             preparation, Send, Read, diagnostics, CancellationToken.None, time);
 
-        if (scenario is "crosses_original_deadline" or "matched_before_deadline_returned_after" or "preparation_ready_before_15_seconds")
+        if (scenario is "waiting_ready_after_15" or "crosses_original_deadline" or "matched_before_deadline_returned_after" or "preparation_ready_before_15_seconds")
         {
             var result = await Verify();
             Assert.Equal(confirmed.Udp, result.Udp);
             Assert.Equal(scenario switch
             {
+                "waiting_ready_after_15" => 21_000_000L,
                 "crosses_original_deadline" => 10_765_000L,
                 "matched_before_deadline_returned_after" => 12_799_999L,
                 _ => 15_100_000L,
@@ -1344,7 +1360,7 @@ public sealed class WindowsDevelopmentMatchTests
         var observation = new ComposeRefereeObservation(new DiagnosticRefereeSource(active), api, "Yellow",
             diagnostics.RecordMatchConsistentReferee, requireFreshPacketTimestamp: false);
 
-        Task<RefereeCommandSnapshot?> Send(CancellationToken token)
+        Task<RefereeCommandSnapshot?> Send(Action onWaiting, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             diagnostics.RecordReferee(preparation);

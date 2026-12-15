@@ -355,6 +355,67 @@ public sealed class RefereeDriverFixtureTests
             client.Actions);
     }
 
+    /// <summary>同じ試合の準備待ちだけを通知し、開始可能になるまで指令を再送しないこと。</summary>
+    [Theory]
+    [InlineData("WAITING", "BLUE", 1)]
+    [InlineData("WAITING", "YELLOW", 0)]
+    [InlineData("BLOCKED", "BLUE", 0)]
+    [InlineData("READY_MANUAL", "BLUE", 0)]
+    public async Task InitialKickoffOnlyExtendsForMatchingWaitingAction(string state, string team, int expected)
+    {
+        var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 1,
+            Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 100);
+        var preparation = new RefereeCommandSnapshot(Referee.Types.Command.PrepareKickoffBlue, 2,
+            YellowTeamName: "ibis", Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 200,
+            BlueScore: 0, YellowScore: 0, NextCommand: Referee.Types.Command.PrepareKickoffBlue);
+        var observations = new SequenceLifecycleObservationSource(
+            KickoffObservation(1, preparation with { PacketTimestamp = 201 }),
+            KickoffObservation(2, preparation with { PacketTimestamp = 202 }));
+        var client = new LifecycleControlClient(
+            KickoffContinuation(preparation, state) with
+            {
+                NextCommandForTeam = team,
+                ContinueActions = [new("NORMAL_START", "UNKNOWN", state, true, ["2 s left for preparation"])],
+            },
+            KickoffContinuation(preparation, "READY_AUTO"));
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(stop, preparation), client, observations);
+        var waits = 0;
+        var ready = await fixture.SendInitialKickoffAsync(
+            (_, token) => client.SendContinueActionAsync(GameControllerContinueAction.NormalStart, token),
+            () => waits++, CancellationToken.None);
+
+        Assert.Equal(expected, waits);
+        Assert.Equal(202ul, ready?.PacketTimestamp);
+        Assert.Equal([GameControllerContinueAction.NextCommand, GameControllerContinueAction.NormalStart], client.Actions);
+    }
+
+    /// <summary>準備待ちの途中で審判が変わった場合は別の審判に開始指令を送らないこと。</summary>
+    [Fact]
+    public async Task InitialKickoffRejectsChangedRefereeAfterWaiting()
+    {
+        var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 1,
+            Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 100, SourceIdentifier: "gc");
+        var preparation = stop with
+        {
+            Command = Referee.Types.Command.PrepareKickoffBlue, CommandCounter = 2,
+            PacketTimestamp = 200, NextCommand = Referee.Types.Command.PrepareKickoffBlue,
+            BlueScore = 0, YellowScore = 0,
+        };
+        var observations = new SequenceLifecycleObservationSource(
+            KickoffObservation(1, preparation with { PacketTimestamp = 201 }),
+            KickoffObservation(2, preparation with { PacketTimestamp = 202, SourceIdentifier = "other" }));
+        var client = new LifecycleControlClient(
+            KickoffContinuation(preparation, "WAITING"), KickoffContinuation(preparation, "READY_AUTO"));
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(stop, preparation), client, observations);
+        var waits = 0;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.SendInitialKickoffAsync(
+            (_, token) => client.SendContinueActionAsync(GameControllerContinueAction.NormalStart, token),
+            () => waits++, CancellationToken.None));
+
+        Assert.Equal(1, waits);
+        Assert.Equal([GameControllerContinueAction.NextCommand], client.Actions);
+    }
+
     [Fact]
     public async Task DriveToActiveAsyncWaitsForCurrentNormalStartReadyAutoAction()
     {

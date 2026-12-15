@@ -288,9 +288,9 @@ public sealed class RefereeDriverFixture
     }
 
     internal async Task<RefereeCommandSnapshot?> SendInitialKickoffAsync(
-        Func<RefereeCommandSnapshot, CancellationToken, Task> sendNormalStart, CancellationToken cancellationToken)
+        Func<RefereeCommandSnapshot, CancellationToken, Task> sendNormalStart, Action onWaiting, CancellationToken cancellationToken)
     {
-        var (_, sentAfter) = await PrepareAndSendNormalStartAsync(cancellationToken, null, null, sendNormalStart);
+        var (_, sentAfter) = await PrepareAndSendNormalStartAsync(cancellationToken, null, null, sendNormalStart, onWaiting);
         return sentAfter;
     }
 
@@ -298,7 +298,8 @@ public sealed class RefereeDriverFixture
         CancellationToken cancellationToken,
         Func<RefereeCommandSnapshot, CancellationToken, Task>? beforeNextCommand,
         Func<RefereeLifecycleObservation, CancellationToken, Task>? observeLifecycle,
-        Func<RefereeCommandSnapshot, CancellationToken, Task>? sendNormalStart = null)
+        Func<RefereeCommandSnapshot, CancellationToken, Task>? sendNormalStart = null,
+        Action? onWaiting = null)
     {
         var initial = await commandSource.WaitForChangeAsync(null, cancellationToken);
         var stop = initial;
@@ -367,7 +368,7 @@ public sealed class RefereeDriverFixture
         }
 
         var ready = await WaitForNormalStartReadinessAsync(
-            preparation, lifecycleRequestSequence, cancellationToken).ConfigureAwait(false);
+            preparation, lifecycleRequestSequence, onWaiting, cancellationToken).ConfigureAwait(false);
 
         if (ready is not null)
         {
@@ -439,6 +440,7 @@ public sealed class RefereeDriverFixture
     private async Task<RefereeCommandSnapshot?> WaitForNormalStartReadinessAsync(
         RefereeCommandSnapshot preparation,
         long previousRequestSequence,
+        Action? onWaiting,
         CancellationToken cancellationToken)
     {
         if (lifecycleObservations is null)
@@ -459,6 +461,9 @@ public sealed class RefereeDriverFixture
                 return null;
 
             EnsurePreparationContext(preparation, observation.Udp);
+            if (onWaiting is not null && (observation.Udp.SourceIdentifier != preparation.SourceIdentifier ||
+                observation.Udp.BlueTeamName != preparation.BlueTeamName))
+                throw new InvalidOperationException("The initial kickoff referee or blue team changed before NORMAL_START.");
             if (!IsAlignedLifecycleObservation(observation) ||
                 !IsKickoffLifecycleContext(preparation, observation))
                 continue;
@@ -473,6 +478,10 @@ public sealed class RefereeDriverFixture
                     string.Equals(action.State, "READY_AUTO", StringComparison.Ordinal) &&
                     !action.HasContinuationIssues))
                 return observation.Udp;
+
+            if (onWaiting is not null && current.ContinueActions.Any(action =>
+                    action is { Type: "NORMAL_START", ForTeam: "UNKNOWN", State: "WAITING" }))
+                onWaiting();
         }
     }
 
