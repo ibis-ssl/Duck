@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Duck.Testing.RefereeDriver;
 
 namespace Duck.Testing.AppHost;
 
@@ -168,6 +169,30 @@ internal static class WindowsMatchMcapArchive
                 kind = "capture_incomplete", utc = last, reason = captureRestarted ? "capture_restarted" : interruptionReason,
                 segmentInterruptionReason = interruptionReason, sourceState = capturePath.EndsWith(".partial", StringComparison.Ordinal) ? "partial" : "completed",
             }));
+        // 試合中はメモリに保持し、観測終了後に既存の録画へまとめて書く。
+        var loops = evidence.KickoffOffers();
+        var outcome = evidence.Outcome;
+        if (loops.Count > 0 || outcome is not null)
+        {
+            var id = checked((ushort)(Channels.Length + 1));
+            encoder.Record(4, b => { b.Write(id); b.Write((ushort)0); Text(b, "/duck/match/loop_diagnostic"); Text(b, "json"); b.Write(0u); });
+            foreach (var loop in loops)
+                encoder.Message(id, loop.AtUtc, JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    schemaVersion = 1, kind = "loop", runId = run, loopName = "first_kickoff_offer",
+                    iteration = loop.Iteration, requestSequence = (long?)null,
+                    observedAtUtc = loop.ApiAcquiredAtUtc, record = loop.Record,
+                }), DateTimeOffset.UtcNow);
+            if (outcome is not null)
+                encoder.Message(id, outcome.AtUtc, JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    schemaVersion = 1, kind = "match_outcome", runId = run, loopName = "first_kickoff_offer",
+                    matchOutcome = outcome.Status, stage = outcome.Stage, decidedAtUtc = outcome.AtUtc,
+                    incompleteKickoffOffers = loops.Count(l => l.Omitted),
+                    lastAttempt = loops.LastOrDefault()?.Iteration,
+                    lastObservation = loops.LastOrDefault(l => l.ApiAcquiredAtUtc.HasValue)?.Iteration,
+                }), DateTimeOffset.UtcNow);
+        }
         var settings = ReadSettings(matchDirectory, encoder, last, evidence);
         if (settings.Count > 0)
             encoder.Attachment("match-settings.json", "application/json", last, JsonSerializer.SerializeToUtf8Bytes(settings));
@@ -219,6 +244,23 @@ internal static class WindowsMatchMcapArchive
             else unassigned.Add(send);
         }
 
+        // 単独の録画には、観測終了後に確定した失敗も含める。再起動時は区間を推測しない。
+        var loops = evidence.KickoffOffers();
+        var archivedLoops = 0;
+        if (!restarted && evidence.Outcome is { } outcome)
+            assigned[0].RecordOutcome(outcome.Status, outcome.Stage, outcome.AtUtc);
+        foreach (var loop in loops)
+        {
+            if (!restarted) assigned[0].AddKickoffOffer(loop);
+            else
+            {
+                var matches = Enumerable.Range(0, intervals.Length)
+                    .Where(i => intervals[i] is { } bounds && loop.AtUtc >= bounds.Start && loop.AtUtc <= bounds.End)
+                    .Take(2).ToArray();
+                if (matches.Length == 1) assigned[matches[0]].AddKickoffOffer(loop);
+            }
+        }
+
         for (var index = 0; index < segments.Length; index++)
         {
             var segment = segments[index];
@@ -234,6 +276,7 @@ internal static class WindowsMatchMcapArchive
                 error = exception.Message;
             }
             if (archive is null) unassigned.AddRange(assigned[index].Snapshot().PlacementSends);
+            else archivedLoops += assigned[index].KickoffOffers().Count;
             segmentResults.Add(new
             {
                 segmentId = Path.GetFileName(segment),
@@ -251,6 +294,10 @@ internal static class WindowsMatchMcapArchive
         File.WriteAllText(Path.Combine(matchDirectory, "windows-match-recording-result.json"),
             JsonSerializer.Serialize(new { status, runId = Path.GetFileName(matchDirectory), archives,
                 interruptionReason = restarted ? "capture_restarted" : null, segments = segmentResults,
+                kickoffOfferIterations = loops.Count, unarchivedKickoffOffers = loops.Count - archivedLoops,
+                incompleteKickoffOffers = loops.Count(l => l.Omitted),
+                lastObservation = loops.LastOrDefault(l => l.ApiAcquiredAtUtc.HasValue)?.Iteration,
+                outcomeArchived = evidence.Outcome is not null && !restarted && archives.Count == 1,
                 placementMonitoringStarted = monitoringStarted, unassignedPlacementSends = unassigned }));
         if (status != "complete")
             Console.Error.WriteLine($"Required Windows match recording: {status}.");
@@ -415,12 +462,12 @@ internal static class WindowsMatchMcapArchive
             memory.WriteTo(destination.BaseStream);
         }
         private void Prefix(byte op, ulong length){destination.Write(op);destination.Write(length);}
-        internal void Message(ushort channel, DateTimeOffset utc, byte[] payload)
+        internal void Message(ushort channel, DateTimeOffset utc, byte[] payload, DateTimeOffset? publishedAtUtc = null)
         {
             Prefix(5, (ulong)payload.Length + 22);
             destination.Write(channel); destination.Write(0u);
             var at = Timestamp(utc);
-            destination.Write(at); destination.Write(at); destination.Write(payload);
+            destination.Write(at); destination.Write(publishedAtUtc is { } published ? Timestamp(published) : at); destination.Write(payload);
         }
         internal void Attachment(string name, string type, DateTimeOffset utc, byte[] payload) =>
             Record(9, b =>
@@ -444,11 +491,68 @@ internal sealed record WindowsMatchPlacementSendRecord(
     int? SentBytes,
     int? DockerExitCode);
 
+internal sealed record WindowsKickoffOfferRecord(
+    long Iteration, DateTimeOffset AtUtc, DateTimeOffset? ApiAcquiredAtUtc, object Record, bool Omitted);
+internal sealed record WindowsMatchOutcome(string Status, string Stage, DateTimeOffset AtUtc);
+
 internal sealed class WindowsMatchMcapArchiveEvidence
 {
     private readonly object sync = new();
     private readonly List<WindowsMatchPlacementSendRecord> placementSends = [];
     private bool officialPlacementMonitoringStarted;
+    private readonly List<WindowsKickoffOfferRecord> kickoffOffers = [];
+
+    internal WindowsMatchOutcome? Outcome { get; private set; }
+
+    internal void RecordOutcome(string status, string stage, DateTimeOffset atUtc) =>
+        Outcome = new(status, stage, atUtc);
+
+    internal void RecordKickoffOffer(long iteration, DateTimeOffset startedAtUtc, RefereeCommandSnapshot initial,
+        GameControllerLifecycleApiState? sample, DateTimeOffset? readEndedAtUtc, string? readStatus,
+        string? decision, string? firstRejectionReason, string? failureStage, string? errorType, DateTimeOffset? failedAtUtc)
+    {
+        // 開始待ちの上限は2分、再読取りは250ms間隔。判定に使う値だけを切り出す。
+        var state = sample?.Continuation;
+        var observedAtUtc = state is null ? null : sample?.ParsedAtUtc;
+        var at = observedAtUtc ?? readEndedAtUtc ?? failedAtUtc ?? startedAtUtc;
+        JsonElement? controller = null;
+        string? omission = null;
+        try
+        {
+            if (state is not null)
+            {
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    state.Command, state.Phase, state.Stage, state.NextCommand, state.NextCommandForTeam,
+                    continueActions = state.ContinueActions.Select(a => new
+                        { a.Type, a.ForTeam, a.State, a.HasContinuationIssues }),
+                }, JsonSerializerOptions.Web);
+                if (bytes.Length <= 8 * 1024) controller = JsonSerializer.Deserialize<JsonElement>(bytes);
+                else omission = "size_limit";
+            }
+        }
+        catch (Exception error)
+        {
+            omission = error.GetType().Name;
+        }
+        AddKickoffOffer(new(iteration, at, observedAtUtc, new
+        {
+            startedAtUtc, apiAcquiredAtUtc = observedAtUtc, readEndedAtUtc, readStatus, decision, firstRejectionReason,
+            failureStage, errorType, failedAtUtc, udpNextCommand = initial.NextCommand?.ToString(),
+            udpPacketTimestampUs = initial.PacketTimestamp, udpReceivedAtTimestamp = initial.ReceivedAtTimestamp,
+            controller, omission,
+        }, omission is not null));
+    }
+
+    internal void AddKickoffOffer(WindowsKickoffOfferRecord row)
+    {
+        lock (sync) kickoffOffers.Add(row);
+    }
+
+    internal IReadOnlyList<WindowsKickoffOfferRecord> KickoffOffers()
+    {
+        lock (sync) return kickoffOffers.ToArray();
+    }
 
     internal void MarkOfficialPlacementMonitoringStarted()
     {
