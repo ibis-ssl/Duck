@@ -128,6 +128,11 @@ internal static class GameControllerStateMapping
             : api.PhaseForTeam == expectedTeam;
     }
 
+    internal static bool MatchesPlacementNextCommand(Referee.Types.Command? udp, string? command, string? team) =>
+        (udp, command, team) is (Referee.Types.Command.DirectFreeBlue, "DIRECT", "BLUE")
+            or (Referee.Types.Command.DirectFreeYellow, "DIRECT", "YELLOW")
+            or (Referee.Types.Command.ForceStart, "FORCE_START", "UNKNOWN");
+
     internal static bool MatchesPostGame(
         GameControllerMatchSnapshot? api, RefereeCommandSnapshot udp, bool allowMissingScores)
     {

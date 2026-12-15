@@ -43,11 +43,7 @@ internal static class OfficialBallPlacement
             !GameControllerStateMapping.MatchesUdpCommand(api, udp) ||
             !GameControllerStateMapping.TryParseStage(api.Stage, out var apiStage) || udp.Stage != apiStage ||
             api.BlueScore != udp.BlueScore || api.YellowScore != udp.YellowScore ||
-            !((api.NextCommand == "DIRECT" && api.NextCommandForTeam is "BLUE" or "YELLOW" &&
-                udp.NextCommand == (api.NextCommandForTeam == "BLUE"
-                    ? Referee.Types.Command.DirectFreeBlue : Referee.Types.Command.DirectFreeYellow)) ||
-              (api.NextCommand == "FORCE_START" && api.NextCommandForTeam == "UNKNOWN" &&
-                udp.NextCommand == Referee.Types.Command.ForceStart)) ||
+            !GameControllerStateMapping.MatchesPlacementNextCommand(udp.NextCommand, api.NextCommand, api.NextCommandForTeam) ||
             udp.DesignatedPositionX is not { } udpX || udp.DesignatedPositionY is not { } udpY ||
             api.PlacementX is not { } apiX || api.PlacementY is not { } apiY ||
             !float.IsFinite(udpX) || !float.IsFinite(udpY) || !float.IsFinite(apiX) || !float.IsFinite(apiY) ||
