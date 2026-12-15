@@ -51,7 +51,7 @@ Docker Desktopのホストネットワーク機能は、版4.34以降で設定�
 
 AppHostの `WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND` は公式目標とUDP送信の開始・戻りを記録するが、Simulatorへの適用、Game Controllerの配置成功、その後の審判再開を証明しない。これらは同じ実行の受動記録で個別に確認する。手動配置後に試合が進んでも、自動配置成功の証拠とはしない。
 
-`--play-match` の前後半は各1〜148秒（既定45秒）で、`RUNNING` 照合から `POST_GAME` までの上限は5分である。停止中も時間が経過するため、上限内の完走は保証しない。前後半各5分の通常尺は未確認（[#206](https://github.com/ibis-ssl/Duck/issues/206)）。`PK`戦および停止・続行の切替は今回の対象外。`[#234](https://github.com/ibis-ssl/Duck/issues/234)`は通常試合中の`PK`用ボール配置のみを追跡する。
+`--play-match` の前後半は各1〜300秒（既定45秒）で、休憩は0〜60秒（既定2秒）。`RUNNING` 照合から `POST_GAME` までの実時間上限は、各半148秒以下かつ休憩込みで300秒以下なら5分、それ以外は30分とする。停止中も時間が経過するため、上限内の完走は保証しない。前後半各5分・休憩0秒の[完走記録](https://github.com/ibis-ssl/Duck/pull/211#issuecomment-7739068239)は、試合開始時の待機延長を加える前の結果である。`PK`戦および停止・続行の切替は今回の対象外。`[#234](https://github.com/ibis-ssl/Duck/issues/234)`は通常試合中の`PK`用ボール配置のみを追跡する。
 
 ### 転送と復旧で保証しないこと
 
@@ -300,18 +300,20 @@ AppHost の実効参照名を取得前に固定値と照合し、同じ実効値
 
 AutoRef の補助ファイルは `obj/Debug/net10.0` の入力記録と内容を確認し、AppHost のビルド後に `bin/Debug/net10.0` の実体もハッシュ照合する。ビルドが古い内容を残した場合は、検証済みの `obj` 出力から同じ `bin` 試験用ディレクトリ内だけを修復し、修復できなければ AppHost を起動しない。
 
-既存の短時間試合設定と初期配置を使い、黄色を Crane とする。Duck の `Detection` 復号数と `Tracker` 送信数の増加、Crane の新しい `world model`、同じ `Compose` プロジェクトでの審判 UDP と Game Controller API を照合する。ホストの診断は HTTP 200 と `IsReady=false / Unattributed` が併存する。審判の `NORMAL_START` を同じ試合の GC API と照合し、GC の `RUNNING` を確認して試合継続へ進む。標準 Windows 試合では前後半の開始準備でボールだけを中央に置き、ロボットの位置・速度は書き換えない。
+指定した試合時間と既存の初期配置を使い、黄色を Crane とする。Duck の `Detection` 復号数と `Tracker` 送信数の増加、Crane の新しい `world model`、同じ `Compose` プロジェクトでの審判 UDP と Game Controller API を照合する。ホストの診断は HTTP 200 と `IsReady=false / Unattributed` が併存する。審判の `NORMAL_START` を同じ試合の GC API と照合し、GC の `RUNNING` を確認して試合継続へ進む。標準 Windows 試合では前後半の開始準備でボールだけを中央に置き、ロボットの位置・速度は書き換えない。
 
 初回キックオフでは、準備開始から `NORMAL_START` のローカル送信完了までの期限を通常15秒とする。
-期限前に同じ審判・両チーム・得点・試合段階で `NORMAL_START` が `WAITING` になれば、準備開始から通算20秒まで待つ。
+審判 UDP と Game Controller API の新しい観測を照合し、審判・両チーム・得点・試合段階・開始側が変わっていないことを確認する。
+そのうえで、15秒の期限前に `NORMAL_START` が `WAITING` だと確認できた場合だけ、準備開始から通算20秒まで待つ。
 例えば14秒で準備中、17秒で開始可能になれば、その場で一度だけ送信する。待機が続いても期限は延びない。
 
-継続操作の取得後も審判 UDP と GC API の観測が新しく、同じキックオフで `READY_AUTO` かつ阻害要因がない場合だけ送信に進む。
+継続操作の取得後も両方の観測が新しく、同じ準備指令で `READY_AUTO` かつ阻害要因がない場合だけ送信に進む。
 `NEXT_COMMAND` をやり直さず、送信結果が不明でも `NORMAL_START` を再送しない。
 送信完了から審判 UDP と GC API の照合まで5秒、照合から `RUNNING` の確認まで10秒とし、期限超過した段階を結果に記録する。
 
 時計の減少は、前半または後半の同じハーフ内の記録から完走判定に用いる。成立後は前後半を進めて `POST_GAME` を待つ。上限到達、通信経路の未成立、中断はそれぞれ記録する。結果は `artifacts/duck-simulation/<run-id>/windows-match-result.json` に残し、停止処理はこの `Compose` プロジェクトの所有資源に適用する。
-Windows ホスト試合と Windows 診断の前後半は既定で各45秒とし、`--play-match --half-seconds N` または `--windows-match-diagnostic --half-seconds N` で各半を1から148秒の整数に変更できる。`--play-docker-match` では `--half-seconds` を受け付けない。診断引数は通信診断用であり、正式受入とは扱わない。2秒の休憩を含む通常試合の時計が5分を超えない範囲に限る。停止中の時間もあるため、最大実行時間5分以内の完走は保証しない。変更は実行ごとの試合設定の複製に限り、延長戦と元の設定は変更しない。
+
+Windows 標準試合と Windows 診断では `--half-seconds` で各半、`--half-time-seconds` で休憩の秒数を指定する。Windows 標準試合では、初回の `RUNNING` 確認を起点に、試合時計の確認と試合の続行に同じ期限を使う。変更は実行ごとの通常戦の複製に限り、延長戦と元の設定は変更しない。`--play-docker-match` はどちらの指定も受け付けない。Windows 診断は正式受入とは扱わない。
 
 開始診断はこの判定を変更しない。初期 Simulator 配置は実行 ID、送信前の Referee command/stage/counter/packet timestamp/残り時間、UDP payload の長さと SHA-256、ローカル送信開始・完了時刻を記録する。配置後の Vision は既存 RuntimeHost health endpoint の新しい復号数と実受信時刻を、開始条件の結果が確定してから別タスクで最大3秒観測する。送信完了 UTC と実受信 UTC の両方があり、後者が新しい場合だけ「配置送信後」と分類し、片方でも欠ければ時刻未確認と記録する。開始処理はこの観測を待たず、未観測や観測エラーでも試合判定を変えない。Game Controller 操作ごとに送信前後の状態と時刻、Referee UDP の command/stage/counter/packet timestamp/残り時間と受信時刻を関連付ける。Referee StageTimeLeft は未設定と明示0を区別する。WS 操作メソッドの完了は送信完了としてだけ扱い、Game Controller の応答とは表示しない。
 

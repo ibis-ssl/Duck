@@ -33,7 +33,8 @@ internal sealed class AppHostYaml : ConfigurationProvider, IConfigurationSource
                 throw new InvalidDataException();
 
             yaml.AddSettings(instance.Settings, resolved, "");
-            if (Schema.Keys.Any(key => key != WindowsMatchCraneRecordingEnabledKey && !yaml.Data.ContainsKey(key))
+            if (Schema.Keys.Any(key => key is not ("Testing:WindowsMatch:HalfTimeSeconds" or WindowsMatchCraneRecordingEnabledKey)
+                    && !yaml.Data.ContainsKey(key))
                 || mode != null && yaml.Data["Testing:Mode"] != mode)
                 throw new InvalidDataException();
         }
@@ -92,7 +93,8 @@ internal sealed class AppHostYaml : ConfigurationProvider, IConfigurationSource
         ["Testing:Simulator:Realism"] = IsName,
         ["Testing:Simulator:IbisTeamColor"] = v => v.String is "yellow" or "blue",
         ["Testing:Simulator:IbisPort"] = v => v.Kind == ScalarValueKind.Integer && v.Integer is >= 1 and <= 65535,
-        ["Testing:WindowsMatch:HalfSeconds"] = v => v.Kind == ScalarValueKind.Integer && v.Integer is >= 1 and <= 148,
+        ["Testing:WindowsMatch:HalfSeconds"] = v => v.Kind == ScalarValueKind.Integer && v.Integer is >= 1 and <= 300,
+        ["Testing:WindowsMatch:HalfTimeSeconds"] = v => v.Kind == ScalarValueKind.Integer && v.Integer is >= 0 and <= 60,
         ["Testing:WindowsMatch:CameraCount"] = v => v.Kind == ScalarValueKind.Integer && v.Integer is 1 or 2,
         ["Testing:WindowsMatch:VisionNoise"] = v => v.String is "on" or "coordinates" or "off",
         [WindowsMatchCraneRecordingEnabledKey] = IsBoolean,

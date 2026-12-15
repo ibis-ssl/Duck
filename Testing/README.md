@@ -42,17 +42,19 @@ git submodule update --init -- SslProto/src/external/ssl-game-controller SslProt
 
 ## 設定例と起動
 
-Windows 標準試走では、Duck の試合録画は保存し、Crane の別の ROS バッグは既定で作成しません。Crane の録画が必要な試走だけ、起動時の環境変数 `Testing__WindowsMatch__CraneRecordingEnabled` を `true` にしてください。AppHost YAML の項目は `Testing:WindowsMatch:CraneRecordingEnabled` です。Windows 診断や他の起動経路には適用しません。
-
-前後半を各60秒にする例です。既定は各45秒で、指定できる範囲は1〜148秒です。
+前後半を各5分、休憩なしにする例です。既定は各45秒、休憩2秒です。各半は1〜300秒、休憩は0〜60秒で指定できます。
 
 ```powershell
-dotnet run --file scripts/start-duck-simulation.cs -- --play-match --half-seconds 60
+dotnet run --file scripts/start-duck-simulation.cs -- --play-match --half-seconds 300 --half-time-seconds 0
 ```
 
-Windows 標準試合では、初回キックオフの準備開始から `NORMAL_START` の送信完了まで通常15秒待ちます。同じ試合で審判が準備中（`WAITING`）なら、指令を再送せず通算20秒まで待ちます。送信完了から審判 UDP と Game Controller API の照合まで5秒、その後 `RUNNING` の確認まで10秒です。
+Windows 標準試走では、Duck の試合録画は保存し、Crane の別の ROS バッグは既定で作成しません。Crane の録画が必要な試走だけ、起動時の環境変数 `Testing__WindowsMatch__CraneRecordingEnabled` を `true` にしてください。AppHost YAML の項目は `Testing:WindowsMatch:CraneRecordingEnabled` です。Windows 診断や他の起動経路には適用しません。
 
-`RUNNING` から `POST_GAME` までの上限は5分です。停止中も時間が経過するため完走は保証されません。`PK` 戦と `PK` 中の停止・続行切替には対応しません。各段階と失敗条件は[試合の設計・制限](duck-development-udp-design.md#実機記録と受入状況)を参照してください。
+Windows 標準試合では、試合開始の準備に入ってから最初の `NORMAL_START` の送信を終えるまでの上限は通常15秒です。期限前に同じ試合で審判が準備中（`WAITING`）と確認できた場合だけ、準備開始から通算20秒まで待ちます。指令は再送しません。
+
+送信完了から審判 UDP と Game Controller API の照合まで5秒、その後 `RUNNING` の確認まで10秒です。
+
+初回の `RUNNING` から `POST_GAME` までの上限は各半148秒以下で休憩を含む合計が300秒以下なら5分、それ以外は30分です。停止中も時間が経過するため完走は保証されません。`PK` 戦と `PK` 中の停止・続行切替には対応しません。各段階と失敗条件は[試合の設計・制限](duck-development-udp-design.md#実機記録と受入状況)を参照してください。
 
 ## 結果を確認する
 
@@ -61,7 +63,7 @@ Windows 標準試合では、初回キックオフの準備開始から `NORMAL_
 - **Windows の録画** — 同じ試行フォルダの `windows-match-recording-result.json` で録画状態と保存先を確認します。完成時は `recording/match-capture.mcap` に保存します。[録画と再生](duck-development-udp-design.md#windows-標準試走の録画と再生)
 - **Docker `--play-docker-match`** — 試合結果は Windows の一時フォルダにある `duck-aspire-match-results/<stackId>/match-result.json` で確認します。終了判定と失敗理由は[試合結果の読み方](../Tracker/Design/Testing/aspire-apphost-match.md#試合結果を読む)を参照してください。
 
-[#241 のキャッシュなし受入記録](https://github.com/ibis-ssl/Duck/pull/241#issuecomment-7648322255)は実装版 `1aca53890f49738d902223b5b92b09a799ae43a2` の `--play-match` 実測です。#218 の候補コミット自体の実機結果ではありません。`--play-match` の15秒期限と配置確認の詳細は [Windows 試合設計](duck-development-udp-design.md)を参照してください。
+[#241 のキャッシュなし受入記録](https://github.com/ibis-ssl/Duck/pull/241#issuecomment-7648322255)は実装版 `1aca53890f49738d902223b5b92b09a799ae43a2` の `--play-match` 実測です。#218 の候補コミット自体の実機結果ではありません。`--play-match` の開始期限と配置確認の詳細は [Windows 試合設計](duck-development-udp-design.md)を参照してください。
 
 ## 設計と診断
 - [試験環境の全体構成図（原寸）](duck-architecture.dio.svg)

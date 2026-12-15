@@ -865,6 +865,7 @@ var fixtureManifestPath =
 var duckRunId = builder.Configuration["Testing:Diagnostics:RunId"] ?? Guid.NewGuid().ToString("N");
 IReadOnlyList<ComposeBindMount>? windowsMatchMounts = null;
 WindowsMatchVisionSettings? windowsMatchVision = null;
+TimeSpan windowsMatchMaximumDuration = default;
 if (windowsMatchDirectory is not null)
 {
     if (!OperatingSystem.IsWindows() || !useDevelopmentUdpTransfer ||
@@ -878,9 +879,8 @@ if (windowsMatchDirectory is not null)
     if (Path.GetFullPath(windowsMatchDirectory) != Path.Combine(repositoryRoot, "artifacts", "duck-simulation", stackId) ||
         stackId != duckRunId || !Directory.Exists(windowsMatchDirectory))
         throw new InvalidOperationException("The Windows development match requires the current launcher result directory.");
-    var halfSecondsText = builder.Configuration["Testing:WindowsMatch:HalfSeconds"]!;
-    if (!int.TryParse(halfSecondsText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var halfSeconds) || halfSeconds is < 1 or > 148)
-        throw new InvalidOperationException("Testing:WindowsMatch:HalfSeconds must be an integer from 1 to 148.");
+    var timing = WindowsDevelopmentMatchInputs.ReadTiming(builder.Configuration);
+    windowsMatchMaximumDuration = timing.MaximumDuration;
     if (standardWindowsMatch)
     {
         windowsMatchVision = WindowsMatchVisionSettings.Create(
@@ -892,8 +892,8 @@ if (windowsMatchDirectory is not null)
         windowsMatchVision.WriteMetadata(windowsMatchDirectory);
     }
     windowsMatchMounts = WindowsDevelopmentMatchInputs.PrepareFixture(windowsMatchDirectory,
-        Path.Combine(AppContext.BaseDirectory, "Fixtures", "match"), craneTeamName, halfSeconds,
-        reverseInitialSides: standardWindowsMatch);
+        Path.Combine(AppContext.BaseDirectory, "Fixtures", "match"), craneTeamName, timing.HalfSeconds,
+        reverseInitialSides: standardWindowsMatch, halfTimeSeconds: timing.HalfTimeSeconds);
 }
 var desktopBridgeSetting = builder.Configuration["Testing:IdentityControl:DesktopBridgeEnabled"];
 var enableStandardBaseDuckIdentityBridge =
@@ -1115,7 +1115,7 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         var healthEndpoint = ((IResourceWithEndpoints)duck.Resource).GetEndpoint("vision-health");
         builder.Services.AddHostedService(services => new WindowsDevelopmentMatch(
             stack, gameControllerEndpoint, duck.Resource.Name, healthEndpoint,
-            windowsMatchDirectory, windowsMatchSourceCommit!, craneTeamName, preflight,
+            windowsMatchDirectory, windowsMatchSourceCommit!, craneTeamName, preflight, windowsMatchMaximumDuration,
             windowsMatchMcapArchiveEvidence,
             services.GetRequiredService<ResourceNotificationService>(),
             services.GetRequiredService<IHostApplicationLifetime>(),
