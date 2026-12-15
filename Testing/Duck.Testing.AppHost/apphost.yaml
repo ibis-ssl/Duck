@@ -32,6 +32,7 @@ instances:
           CameraCount: 2
           VisionNoise: "on"
           CraneRecordingEnabled: false
+          GoalCenterPlacement: true
       RefereeDriver:
         Enabled: false
       MatchController:
