@@ -45,3 +45,10 @@ main `4cfa130`（#271）を取り込んだ `48df8df` で再検証した。公式
 - 広い関連試験は370件中367件が合格。残る3件は同じ Windows 上の main でも同じ理由で失敗。Linux 専用の転送 CLI を起動する1件と、一時 Git 領域の回収・ファイル書き換えを調べるランチャー試験2件。これら3件を除いた再実行は367件すべて合格。
 
 試験記録は試験端末の `artifacts/pr246-main-4cfa130-integration/` の `focused.trx`、`related.trx`、`baseline.trx`、`related-applicable.trx`。Docker を使った試走は行っていないため、実際の配置成功、時計再開、試合完走は未確認。マージ前に独立レビューと正式試走を残す。
+## 2026-12-15 の再レビュー対応：ダブルタッチ
+
+固定版 Game Controller 3.20.3 は、最初の配置失敗で[配置担当を反対チームに交代](https://github.com/RoboCup-SSL/ssl-game-controller/blob/8050f232c3130323bbd91d1d3d56e9553506c8e4/internal/app/engine/process_continue_next_action.go#L368-L383)する。一方で[直接フリーキックの再開先も変える](https://github.com/RoboCup-SSL/ssl-game-controller/blob/8050f232c3130323bbd91d1d3d56e9553506c8e4/internal/app/statemachine/change_gameevent.go#L189-L197)のは Div A で[場外の履歴](https://github.com/RoboCup-SSL/ssl-game-controller/blob/8050f232c3130323bbd91d1d3d56e9553506c8e4/internal/app/statemachine/change_gameevent.go#L553-L566)がある場合に限る。今回、すでに配置の対象だったダブルタッチについて、場外の履歴がなければ元の再開先を確認するようにした。場外の経路、UDP/API の再照合、受信時刻、#271 の手動配置は変更していない。
+
+過去ログではなく固定版の動作を再現した入力で確認。黄のダブルタッチ→青が配置・青が再開→青が失敗→黄が配置・青が再開とした。修正前 `2c8f5a7` は黄の送信が欠落し、逆に再開先まで黄にした不正な入力を受理した。修正後、正当な指令だけを一度送り、異なる再開先・UDP/API の不一致・古い失敗を拒否した。場外の履歴がある場合は既存どおり再開先の交代を求める。
+
+Windows / .NET SDK 10.0.405 の関連試験は390件合格。上記7ケースと、従来の手動配置25ケースを含む。前節で main にもあると確認した Windows の3件は除いた。試験端末の `artifacts/pr246-double-touch/red.trx` と `green.trx` に記録した。正式試走、その他の反則の追加対応は範囲外。

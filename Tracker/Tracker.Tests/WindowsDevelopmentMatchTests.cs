@@ -1217,26 +1217,57 @@ public sealed class WindowsDevelopmentMatchTests
         }
     }
 
-    /// <summary>場外から青・黄の公式配置を経て手動配置になっても、同じ目標への送信と記録は各指令で一度ずつになる。</summary>
-    [Fact]
-    public async Task SendsEachOfficialAssignmentAndThenManualRecoveryOnce()
+    /// <summary>固定版GCの場外とダブルタッチの交代を検証し、不正な交代を拒否しても手動配置は一度だけ送る。</summary>
+    [Theory]
+    [InlineData("field_out", true)]
+    [InlineData("field_out_wrong_restart", false)]
+    [InlineData("double_touch", true)]
+    [InlineData("double_touch_with_field_out", true)]
+    [InlineData("double_touch_wrong_restart", false)]
+    [InlineData("double_touch_api_mismatch", false)]
+    [InlineData("double_touch_stale_failure", false)]
+    public async Task SendsEachOfficialAssignmentAndThenManualRecoveryOnce(string scenario, bool expectHandoff)
     {
+        var doubleTouch = scenario.StartsWith("double_touch", StringComparison.Ordinal);
+        var priorFieldOut = scenario == "double_touch_with_field_out";
+        var eventId = doubleTouch ? "double-touch" : "out";
+        var targetX = doubleTouch ? -1.1f : -4.3f;
+        var targetY = doubleTouch ? 0.9f : -2.8f;
         var clock = new KickoffTestClock { Microseconds = 10_000_000 };
         var packet = new Referee
         {
             Stage = Referee.Types.Stage.NormalFirstHalf, StageTimeLeft = 5_000_000,
-            SourceIdentifier = "gc", DesignatedPosition = new() { X = -4300, Y = -2800 },
+            SourceIdentifier = "gc", DesignatedPosition = new() { X = targetX * 1000, Y = targetY * 1000 },
             Blue = new() { Name = "Blue", Score = 0 }, Yellow = new() { Name = "Crane", Score = 0 },
             GameEvents =
             {
-                new GameEvent
+                doubleTouch ? new GameEvent
                 {
-                    Id = "out", Type = GameEvent.Types.Type.BallLeftFieldGoalLine,
+                    Id = eventId, Type = GameEvent.Types.Type.AttackerDoubleTouchedBall,
+                    AttackerDoubleTouchedBall = new() { ByTeam = Team.Yellow, Location = new() { X = targetX, Y = targetY } },
+                } : new GameEvent
+                {
+                    Id = eventId, Type = GameEvent.Types.Type.BallLeftFieldGoalLine,
                     BallLeftFieldGoalLine = new() { ByTeam = Team.Yellow, Location = new() { X = -4500, Y = -2800 } },
                 },
             },
         };
-        const string manualPlacementHint = """{"gcState":{"continueActions":[],"continueHints":[{"message":"Manually place the ball at x: -4.30m, y: -2.80m"}]}}""";
+        if (priorFieldOut)
+        {
+            packet.GameEvents.Insert(0, new GameEvent
+            {
+                Id = "earlier-out", Type = GameEvent.Types.Type.BallLeftFieldTouchLine,
+                BallLeftFieldTouchLine = new() { ByTeam = Team.Yellow, Location = new() { X = targetX, Y = 3 } },
+            });
+        }
+        var manualPlacementHint = JsonSerializer.Serialize(new
+        {
+            gcState = new
+            {
+                continueActions = Array.Empty<object>(),
+                continueHints = new[] { new { message = FormattableString.Invariant($"Manually place the ball at x: {targetX:F2}m, y: {targetY:F2}m") } },
+            },
+        });
         const string noManualPlacementHint = """{"gcState":{"continueActions":[]}}""";
         using var source = new UdpRefereeCommandSource(new PlacementPackets(packet), true, clock);
         var api = new GameControllerStateClient(new Uri("ws://gc/api/control"),
@@ -1261,24 +1292,34 @@ public sealed class WindowsDevelopmentMatchTests
             "official-and-manual-placement", new RecordingLogger<WindowsOfficialOutPlacement>(), archive);
 
         await placement.ObserveAsync(first, token);
-        RecordFailure(Team.Blue, 9_005_000);
-        SetCommand(Referee.Types.Command.BallPlacementYellow, 10, 9_010_000, Referee.Types.Command.DirectFreeYellow);
-        await placement.ObserveAsync(await reader.WaitForNextAsync(first.RequestSequence, token), token);
+        RecordFailure(Team.Blue, scenario == "double_touch_stale_failure" ? 8_999_000UL : 9_005_000UL);
+        // Div A の場外は DIRECT も黄へ移り、ダブルタッチは配置だけ黄へ移る。
+        var restartBlue = doubleTouch && !priorFieldOut;
+        if (scenario.EndsWith("_wrong_restart", StringComparison.Ordinal))
+            restartBlue = !restartBlue;
+        SetCommand(Referee.Types.Command.BallPlacementYellow, 10, 9_010_000,
+            restartBlue ? Referee.Types.Command.DirectFreeBlue : Referee.Types.Command.DirectFreeYellow);
+        var second = await reader.WaitForNextAsync(first.RequestSequence, token);
+        await placement.ObserveAsync(second, token);
+        await placement.ObserveAsync(await reader.WaitForNextAsync(second.RequestSequence, token), token);
         RecordFailure(Team.Yellow, 9_015_000);
         SetCommand(Referee.Types.Command.Stop, 11, 9_020_000, Referee.Types.Command.DirectFreeBlue);
         var stop = await reader.WaitForNextAsync(0, token);
         await placement.ObserveAsync(stop, token);
         await placement.ObserveAsync(await reader.WaitForNextAsync(stop.RequestSequence, token), token);
 
-        Assert.Equal(3, sent.Count);
+        Assert.Equal(expectHandoff ? 3 : 2, sent.Count);
         Assert.All(sent, command =>
         {
             Assert.Empty(command.Control.TeleportRobot);
-            Assert.Equal(-4.3f, command.Control.TeleportBall.X);
-            Assert.Equal(-2.8f, command.Control.TeleportBall.Y);
+            Assert.Equal(targetX, command.Control.TeleportBall.X);
+            Assert.Equal(targetY, command.Control.TeleportBall.Y);
         });
-        Assert.Equal(new[] { ("out", 8u, "BLUE"), ("out", 10u, "YELLOW"), ("manual:gc:11:9020000", 11u, "MANUAL") },
-            archive.Snapshot().PlacementSends.Select(record => (record.Episode, record.Counter, record.Team)));
+        var expectedSends = new List<(string Episode, uint Counter, string Team)> { (eventId, 8, "BLUE") };
+        if (expectHandoff)
+            expectedSends.Add((eventId, 10, "YELLOW"));
+        expectedSends.Add(("manual:gc:11:9020000", 11, "MANUAL"));
+        Assert.Equal(expectedSends, archive.Snapshot().PlacementSends.Select(record => (record.Episode, record.Counter, record.Team)));
 
         void SetCommand(Referee.Types.Command command, uint counter, ulong timestamp, Referee.Types.Command restart)
         {
@@ -1300,14 +1341,17 @@ public sealed class WindowsDevelopmentMatchTests
             var type = isStop ? "STOP" : "BALL_PLACEMENT";
             var forTeam = isStop ? "UNKNOWN" : packet.Command == Referee.Types.Command.BallPlacementBlue ? "BLUE" : "YELLOW";
             var state = new { type, forTeam };
+            var apiRestartTeam = packet.NextCommand == Referee.Types.Command.DirectFreeBlue ? "BLUE" : "YELLOW";
+            if (scenario == "double_touch_api_mismatch" && packet.Command == Referee.Types.Command.BallPlacementYellow)
+                apiRestartTeam = "YELLOW";
             return JsonSerializer.Serialize(new
             {
                 matchState = new
                 {
                     command = state, gameState = state, stage = "NORMAL_FIRST_HALF", stageTimeLeft = "5s",
                     teamState = new { BLUE = new { goals = 0, name = "Blue" }, YELLOW = new { goals = 0, name = "Crane" } },
-                    nextCommand = new { type = "DIRECT", forTeam = packet.NextCommand == Referee.Types.Command.DirectFreeBlue ? "BLUE" : "YELLOW" },
-                    placementPos = new { x = -4.3, y = -2.8 },
+                    nextCommand = new { type = "DIRECT", forTeam = apiRestartTeam },
+                    placementPos = new { x = targetX, y = targetY },
                 },
             });
         }

@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Tracker.Tests;
 
+/// <summary>公式の場外配置が相手チームに引き継がれるときの送信条件を検証する。</summary>
 public sealed class WindowsOfficialPlacementHandoffTests
 {
     /// <summary>
@@ -205,6 +206,7 @@ public sealed class WindowsOfficialPlacementHandoffTests
     private sealed class Packets(params byte[][] packets) : IRefereePacketReceiver
     {
         private readonly Queue<byte[]> remaining = new(packets);
+        /// <summary>試験に登録した審判パケットを到着順に一つ返す。</summary>
         public ValueTask<ReadOnlyMemory<byte>> ReceiveAsync(CancellationToken cancellationToken) =>
             ValueTask.FromResult<ReadOnlyMemory<byte>>(remaining.Dequeue());
     }

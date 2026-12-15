@@ -155,11 +155,14 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
         {
             var failedBy = failed.PlacementFailed.ByTeam;
             var currentPlacementTeam = referee.Command == Referee.Types.Command.BallPlacementBlue ? Team.Blue : Team.Yellow;
+            // GC は非場外のダブルタッチでは配置担当だけを交代し、元の直接フリーキックを維持する。
+            var restartTeam = gameEvent.EventCase == GameEvent.EventOneofCase.AttackerDoubleTouchedBall &&
+                !HasFieldOutHistory(referee) ? Opposite(byTeam.Value) : currentPlacementTeam;
             if (!referee.HasCommandCounter || !referee.HasCommandTimestamp ||
                 referee.DesignatedPosition is not { HasX: true, HasY: true } target ||
                 !float.IsFinite(target.X) || !float.IsFinite(target.Y) ||
                 currentPlacementTeam != Opposite(failedBy) ||
-                referee.NextCommand != DirectFor(currentPlacementTeam) ||
+                referee.NextCommand != DirectFor(restartTeam) ||
                 !failed.HasCreatedTimestamp ||
                 CompareGameEventToCommand(failed.CreatedTimestamp, referee.CommandTimestamp) >= 0)
                 return null;
@@ -174,6 +177,14 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
             new(failed.HasId && !string.IsNullOrWhiteSpace(failed.Id) ? failed.Id : $"timestamp:{failed.CreatedTimestamp}",
                 failed.PlacementFailed.ByTeam, failed.CreatedTimestamp));
     }
+
+    // 固定版 GC の ballLeftField と同じ事象を調べる。新たな配置指令の種類は受理しない。
+    private static bool HasFieldOutHistory(Referee referee) =>
+        referee.GameEvents.Any(gameEvent =>
+            gameEvent.Type is GameEvent.Types.Type.BallLeftFieldGoalLine or GameEvent.Types.Type.BallLeftFieldTouchLine
+                or GameEvent.Types.Type.AimlessKick or GameEvent.Types.Type.PossibleGoal ||
+            gameEvent.EventCase is GameEvent.EventOneofCase.BallLeftFieldGoalLine or GameEvent.EventOneofCase.BallLeftFieldTouchLine
+                or GameEvent.EventOneofCase.AimlessKick or GameEvent.EventOneofCase.PossibleGoal);
 
     private static Team Opposite(Team team) => team == Team.Blue ? Team.Yellow : Team.Blue;
 
