@@ -7,9 +7,7 @@ public sealed partial class TrackerEngine : ITrackerEngine
 {
     private const double BallTrackMatchDistanceMm = 120d;
     private const double BallMergeDistanceMm = 120d;
-    private const double RobotTrackMovementGateMm = 120d;
     private const double RobotRadiusMm = 90d;
-    private const double RobotCloseDuplicateDistanceMm = RobotRadiusMm * 1.5d;
     private const double BallRadiusMm = 21.5d;
     private const int BallGrownUpObservationCount = 3;
     private const double KickStillMovingSpeedThresholdMmPerS = 400d;
@@ -22,7 +20,6 @@ public sealed partial class TrackerEngine : ITrackerEngine
     private readonly Dictionary<int, BallContactState> latestBallContactStates = [];
     private readonly Dictionary<int, BallLeftFieldState> latestBallLeftFieldStates = [];
     private readonly Dictionary<int, MergedBallIdentityState> mergedBallIdentityStates = [];
-    private readonly Dictionary<CameraRobotKey, RobotTrackState> cameraRobotTrackStates = [];
     private TrackerGeometrySnapshot? geometrySnapshot;
     private KickEventState? activeKickState;
     private TrackedBallState? lastCommittedPrimaryBall;
@@ -44,14 +41,17 @@ public sealed partial class TrackerEngine : ITrackerEngine
     {
         ArgumentNullException.ThrowIfNull(settings);
 
-        var effectiveSettings = settings;
+        var effectiveSettings = profileSwitchRequest?.ResolvedBaseSettings ?? settings;
+        if (effectiveSettings.RobotTrackingMode != RobotTrackingMode.ErForce)
+        {
+            throw new NotSupportedException($"ロボット追跡方式 {effectiveSettings.RobotTrackingMode} は使用できません。ErForce を指定してください。");
+        }
         var emittedEvents = new List<TrackerEvent>();
         var latePacketDropCount = 0;
         var forceFlushBufferedGroups = false;
 
         if (profileSwitchRequest is not null)
         {
-            effectiveSettings = profileSwitchRequest.ResolvedBaseSettings;
             activeProfileName = profileSwitchRequest.ProfileName;
             // profile switch event は state clear 後、同じ result 内の WorldFrameCommitted より前に出す。
             ClearPendingStateAndAdvanceLateCutoff(settings.MergeWindowNs);

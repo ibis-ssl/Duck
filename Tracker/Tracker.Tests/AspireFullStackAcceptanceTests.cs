@@ -47,7 +47,7 @@ public sealed class AspireFullStackAcceptanceTests(ITestOutputHelper output)
     public async Task HttpRefereeLifecycleObservationPreservesMatchedUdpAndApiContext()
     {
         const string body = """
-            {"isReady":true,"reason":"Matched","refereeCommand":{"command":4,"commandCounter":7,"yellowTeamName":"crane","stage":0,"packetTimestamp":100,"blueScore":null,"yellowScore":1,"nextCommand":5,"designatedPositionX":null,"designatedPositionY":null,"blueTeamOnPositiveHalf":false},"diagnostic":{"inputId":"referee","receiverEpoch":3,"successfullyDecodedCount":4,"decodeFailureCount":2,"lastReceivedAt":"2026-11-10T13:58:00Z","decodeStatus":"Succeeded","isReady":true,"reason":"Ready","sourceKey":"172.18.0.2:11003","remoteEndpoint":"172.18.0.2:11003"},"api":{"state":{"command":2,"phase":2,"stage":"NORMAL_FIRST_HALF_PRE","stageTimeLeft":"00:00:25","nextCommand":"KICKOFF","nextCommandForTeam":"BLUE","blueScore":null,"yellowScore":1,"placementX":null,"placementY":null,"commandForTeam":"UNKNOWN","phaseForTeam":"UNKNOWN","teamState":{"BLUE":{"onPositiveHalf":true}}},"requestSequence":12,"ageUpperBound":"00:00:00.0100000"}}
+            {"isReady":true,"reason":"Matched","refereeCommand":{"command":4,"commandCounter":7,"yellowTeamName":"crane","stage":0,"packetTimestamp":100,"blueScore":null,"yellowScore":1,"nextCommand":5,"designatedPositionX":null,"designatedPositionY":null,"blueTeamOnPositiveHalf":false,"hasBlueTeamInfo":true,"hasYellowTeamInfo":true,"hasBlueScore":false,"hasYellowScore":true},"diagnostic":{"inputId":"referee","receiverEpoch":3,"successfullyDecodedCount":4,"decodeFailureCount":2,"lastReceivedAt":"2026-11-10T13:58:00Z","decodeStatus":"Succeeded","isReady":true,"reason":"Ready","sourceKey":"172.18.0.2:11003","remoteEndpoint":"172.18.0.2:11003"},"api":{"state":{"command":2,"phase":2,"stage":"NORMAL_FIRST_HALF_PRE","stageTimeLeft":"00:00:25","nextCommand":"KICKOFF","nextCommandForTeam":"BLUE","blueScore":null,"yellowScore":1,"placementX":null,"placementY":null,"commandForTeam":"UNKNOWN","phaseForTeam":"UNKNOWN","teamState":{"BLUE":{"onPositiveHalf":true}}},"requestSequence":12,"ageUpperBound":"00:00:00.0100000"}}
             """;
         using var client = new HttpClient(new StaticResponseHandler(body)) { BaseAddress = new Uri("http://localhost/") };
         var source = new HttpRefereeCommandSource(client);
@@ -57,6 +57,10 @@ public sealed class AspireFullStackAcceptanceTests(ITestOutputHelper output)
         Assert.Equal(12, observation.RequestSequence);
         Assert.Equal((uint)0, observation.Udp.BlueScore);
         Assert.Equal((uint)1, observation.Udp.YellowScore);
+        Assert.True(observation.Udp.HasBlueTeamInfo);
+        Assert.True(observation.Udp.HasYellowTeamInfo);
+        Assert.False(observation.Udp.HasBlueScore);
+        Assert.True(observation.Udp.HasYellowScore);
         Assert.Equal(Referee.Types.Command.PrepareKickoffBlue, observation.Udp.NextCommand);
         Assert.Equal("KICKOFF", observation.ApiSnapshot!.NextCommand);
         Assert.Equal("BLUE", observation.ApiSnapshot.NextCommandForTeam);
@@ -72,6 +76,24 @@ public sealed class AspireFullStackAcceptanceTests(ITestOutputHelper output)
         Assert.Equal(2L, source.LastReadEvidence.UdpDecodeFailureCount);
         Assert.Equal("172.18.0.2:11003", source.LastReadEvidence.UdpRemoteEndpoint);
         Assert.Equal("Succeeded", source.LastReadEvidence.UdpDecodeStatus);
+    }
+
+    /// <summary>審判の応答に受信有無のフラグがない場合は、得点がゼロでもチーム情報と得点を受信済みとみなさないことを確認します。</summary>
+    [Fact]
+    public async Task HttpRefereeSourceDoesNotInferScorePresenceFromZeroWhenFlagsAreMissing()
+    {
+        const string body = """
+            {"isReady":true,"refereeCommand":{"command":1,"commandCounter":41,"yellowTeamName":"crane","blueScore":0,"yellowScore":0}}
+            """;
+        using var client = new HttpClient(new StaticResponseHandler(body)) { BaseAddress = new Uri("http://localhost/") };
+        var source = new HttpRefereeCommandSource(client);
+
+        var snapshot = await source.WaitForChangeAsync(null, CancellationToken.None);
+
+        Assert.False(snapshot.HasBlueTeamInfo);
+        Assert.False(snapshot.HasYellowTeamInfo);
+        Assert.False(snapshot.HasBlueScore);
+        Assert.False(snapshot.HasYellowScore);
     }
 
     /// <summary>初期待機失敗時にも診断に必要な最後のUDP受信数とヘルス状態が失われないことを確認します。</summary>
@@ -2133,7 +2155,11 @@ public sealed class AspireFullStackAcceptanceTests(ITestOutputHelper output)
                 TryParseRefereeCommandProperty(commandElement, "nextCommand"),
                 ReadSingle(commandElement, "designatedPositionX"),
                 ReadSingle(commandElement, "designatedPositionY"),
-                ReadBoolean(commandElement, "blueTeamOnPositiveHalf"));
+                ReadBoolean(commandElement, "blueTeamOnPositiveHalf"),
+                HasBlueTeamInfo: ReadBoolean(commandElement, "hasBlueTeamInfo") is true,
+                HasYellowTeamInfo: ReadBoolean(commandElement, "hasYellowTeamInfo") is true,
+                HasBlueScore: ReadBoolean(commandElement, "hasBlueScore") is true,
+                HasYellowScore: ReadBoolean(commandElement, "hasYellowScore") is true);
 
         private static RefereeHealthReadEvidence CreateHistoryEvidence(
             RefereeCommandHistoryEntry command,

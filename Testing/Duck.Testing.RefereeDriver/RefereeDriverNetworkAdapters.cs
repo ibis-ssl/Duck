@@ -19,21 +19,37 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
     private readonly IRefereePacketReceiver receiver;
     private readonly IDisposable? ownedReceiver;
     private readonly bool observeOfficialPlacement;
+    private readonly TimeProvider clock;
 
+    /// <summary>指定したマルチキャストグループに参加し、審判指令を受信します。</summary>
+    /// <param name="multicastAddress">受信する IPv4 マルチキャストアドレス。</param>
+    /// <param name="port">受信する UDP ポート番号。</param>
+    /// <param name="interfaceAddress">参加に使うネットワークインターフェイスのアドレス。省略時は既定の経路を使います。</param>
+    /// <param name="timeProvider">受信時点を記録する時計。省略時はシステムの時計を使います。</param>
     public UdpRefereeCommandSource(
         string multicastAddress = DefaultMulticastAddress,
         int port = DefaultPort,
-        IPAddress? interfaceAddress = null)
+        IPAddress? interfaceAddress = null,
+        TimeProvider? timeProvider = null)
     {
         var udpReceiver = new UdpMulticastPacketReceiver(multicastAddress, port, interfaceAddress);
         receiver = udpReceiver;
         ownedReceiver = udpReceiver;
+        clock = timeProvider ?? TimeProvider.System;
     }
 
-    public UdpRefereeCommandSource(IRefereePacketReceiver receiver, bool observeOfficialPlacement = false)
+    /// <summary>呼び出し側が管理する受信器から審判指令を読み取ります。</summary>
+    /// <param name="receiver">審判パケットの受信器。破棄は呼び出し側が行います。</param>
+    /// <param name="observeOfficialPlacement">公式のボール配置指令に対応するイベント ID を調べる場合は true。</param>
+    /// <param name="timeProvider">受信時点を記録する時計。省略時はシステムの時計を使います。</param>
+    public UdpRefereeCommandSource(
+        IRefereePacketReceiver receiver,
+        bool observeOfficialPlacement = false,
+        TimeProvider? timeProvider = null)
     {
         this.receiver = receiver ?? throw new ArgumentNullException(nameof(receiver));
         this.observeOfficialPlacement = observeOfficialPlacement;
+        clock = timeProvider ?? TimeProvider.System;
     }
 
     public async ValueTask<RefereeCommandSnapshot> WaitForChangeAsync(
@@ -43,6 +59,7 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
         while (true)
         {
             var packet = await receiver.ReceiveAsync(cancellationToken);
+            var receivedAtTimestamp = clock.GetTimestamp();
             var referee = Referee.Parser.ParseFrom(packet.ToArray());
             if (previousCommandCounter is null ||
                 referee.CommandCounter > previousCommandCounter ||
@@ -64,10 +81,15 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
                     referee.HasStageTimeLeft ? referee.StageTimeLeft : null,
                     referee.HasCommandTimestamp ? referee.CommandTimestamp : null,
                     referee.Blue?.Name,
-                    referee.HasSourceIdentifier ? referee.SourceIdentifier : null)
+                    referee.HasSourceIdentifier ? referee.SourceIdentifier : null,
+                    HasBlueTeamInfo: referee.Blue is not null,
+                    HasYellowTeamInfo: referee.Yellow is not null,
+                    HasBlueScore: referee.Blue?.HasScore == true,
+                    HasYellowScore: referee.Yellow?.HasScore == true)
                 {
                     OfficialPlacementEventId = identity?.EventId,
                     OfficialPlacementHandoff = identity?.Handoff,
+                    ReceivedAtTimestamp = receivedAtTimestamp,
                 };
             }
         }
@@ -239,6 +261,18 @@ public interface IGameControllerWebSocketTransport
 {
     Task SendJsonAsync(Uri endpoint, string json, CancellationToken cancellationToken);
 
+    /// <summary>初回応答の後に再判定してから制御メッセージを送ります。既定実装は送信しません。</summary>
+    /// <param name="endpoint">審判の制御用 WebSocket の接続先。</param>
+    /// <param name="json">送信する制御メッセージ。</param>
+    /// <param name="validateAfterInitialOutput">接続先の初回応答を受信した後に、送信してよいかを再判定する処理。</param>
+    /// <param name="cancellationToken">処理の取り消しを通知するトークン。</param>
+    /// <returns>送信を完了した場合は true。審判が操作を適用したことまでは示しません。既定実装は false を返します。</returns>
+    Task<bool> SendJsonAsync(
+        Uri endpoint,
+        string json,
+        Func<CancellationToken, Task<bool>> validateAfterInitialOutput,
+        CancellationToken cancellationToken) => Task.FromResult(false);
+
     Task<GameControllerContinuationState?> ReadContinuationStateAsync(
         Uri endpoint, CancellationToken cancellationToken);
 
@@ -332,6 +366,35 @@ public static class GameControllerWebSocketTransportOperations
             {
                 await CloseOutputGracefullyAsync(socket).ConfigureAwait(false);
             }
+        }
+    }
+
+    /// <summary>接続先の初回応答を受け取り、再判定が通った場合だけ送信し、接続を閉じます。</summary>
+    /// <param name="connect">指定の接続先に WebSocket を開く処理。</param>
+    /// <param name="endpoint">審判の制御用 WebSocket の接続先。</param>
+    /// <param name="json">送信する制御メッセージ。</param>
+    /// <param name="validateAfterInitialOutput">接続先の初回応答を受信した後に、送信してよいかを再判定する処理。</param>
+    /// <param name="cancellationToken">処理の取り消しを通知するトークン。</param>
+    /// <returns>送信を完了した場合は true。審判が操作を適用したことまでは示しません。再判定で送信を見送った場合は false。</returns>
+    public static async Task<bool> SendJsonAsync(
+        Func<Uri, CancellationToken, Task<WebSocket>> connect,
+        Uri endpoint,
+        string json,
+        Func<CancellationToken, Task<bool>> validateAfterInitialOutput,
+        CancellationToken cancellationToken)
+    {
+        using var socket = await connect(endpoint, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            _ = await ReceiveTextMessageAsync(socket, cancellationToken).ConfigureAwait(false);
+            if (!await validateAfterInitialOutput(cancellationToken).ConfigureAwait(false))
+                return false;
+            await SendTextMessageAsync(socket, json, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        finally
+        {
+            await CloseOutputGracefullyAsync(socket).ConfigureAwait(false);
         }
     }
 
@@ -509,6 +572,18 @@ public sealed class GameControllerWebSocketControlClient : IGameControllerContro
             cancellationToken);
     }
 
+    /// <summary>指定した操作を制御メッセージに変換し、送信直前の再判定を通信処理に委ねます。</summary>
+    /// <param name="action">試合を進めるために審判へ要求する操作。</param>
+    /// <param name="validateAfterInitialOutput">接続先の初回応答を受信した後に、送信してよいかを再判定する処理。</param>
+    /// <param name="cancellationToken">処理の取り消しを通知するトークン。</param>
+    /// <returns>送信を完了した場合は true。審判が操作を適用したことまでは示しません。再判定を扱えない既定の通信実装では false。</returns>
+    public Task<bool> SendContinueActionAsync(
+        GameControllerContinueAction action,
+        Func<CancellationToken, Task<bool>> validateAfterInitialOutput,
+        CancellationToken cancellationToken) =>
+        transport.SendJsonAsync(endpoint, CreateContinueActionMessage(action),
+            validateAfterInitialOutput, cancellationToken);
+
     internal Task SendInitialNormalStartAsync(RefereeCommandSnapshot preparation, CancellationToken cancellationToken)
     {
         if (transport is not ClientWebSocketJsonTransport websocket)
@@ -605,6 +680,14 @@ public sealed class GameControllerWebSocketControlClient : IGameControllerContro
         internal Task SendJsonAsync(Uri endpoint, string json, CancellationToken cancellationToken,
             Action<GameControllerMatchSnapshot> validateBeforeSend) =>
             GameControllerWebSocketTransportOperations.SendJsonAsync(connect, endpoint, json, cancellationToken, observe, validateBeforeSend);
+
+        public Task<bool> SendJsonAsync(
+            Uri endpoint,
+            string json,
+            Func<CancellationToken, Task<bool>> validateAfterInitialOutput,
+            CancellationToken cancellationToken) =>
+            GameControllerWebSocketTransportOperations.SendJsonAsync(
+                connect, endpoint, json, validateAfterInitialOutput, cancellationToken);
 
         public Task<bool?> ReadAutoContinueAsync(Uri endpoint, CancellationToken cancellationToken) =>
             GameControllerWebSocketTransportOperations.ReadAutoContinueAsync(connect, endpoint, cancellationToken);

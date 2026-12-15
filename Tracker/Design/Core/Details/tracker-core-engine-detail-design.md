@@ -154,7 +154,7 @@ var flushCutoffTimestampNs = maxSeenDetectionTimestampNs.Value - settings.Reorde
 | --- | --- | --- |
 | `UpdateCameraBallTrackStates` → `CollectMergedBallStates` | 複数カメラから同じボールを観測 | 統合したボールの状態を生成 |
 | `AssignMergedBallIdentity` → `IsFreshPreviousPrimaryBall` | 前回の primary ball が継続条件を満たす | 主対象を先頭に置く |
-| `UpdateCameraRobotTrackStates` → `CollectMergedRobotStates` | 同じロボット ID に近傍観測と遠方の外れ値がある | 近傍観測を優先 |
+| `RobotTrackingSession.Update` → `RobotTrackingPipeline.Step` | 同じロボット ID に近傍観測と遠方の外れ値がある | 近傍観測を優先 |
 | `CreateBallContactState` → `CreateBallLeftFieldState` → `UpdateKickState` | 接触・退出・キックの各判定条件に該当 | 派生状態を更新 |
 
 次は既存テストの期待値の例である。実測値ではない。
@@ -222,20 +222,10 @@ var flushCutoffTimestampNs = maxSeenDetectionTimestampNs.Value - settings.Reorde
   - `CreateTrackedBall`
   - `IsFreshPreviousPrimaryBall`
   - ボール追跡に関する非公開の `record`
-- `Tracker/Tracker.Core/Engine/TrackerEngine/RobotTracking.cs`
-  - `UpdateCameraRobotTrackStates`
-  - `CollectCameraRobotObservations`
-  - `DropFarRobotOutliersWhenSameRobotHasNearObservation`
-  - `IsNearExistingRobotTrack`
-  - `AddRobotObservations`
-  - `HasCloseRobotObservationWithDifferentId`
-  - `AddRobotObservation`
-  - `CreateObservedRobotTrackState`
-  - `CreatePredictedRobotTrackState`
-  - `PredictRobotTrackState`
-  - `CollectMergedRobotStates`
-  - `CreateTrackedRobot`
-  - ロボットの識別子・観測・追跡に関する非公開の `record`
+- `Tracker/Tracker.Core/Engine/TrackerEngine/RobotTrackingSession.cs`
+  - `RobotTrackingSession.Update` で機体ごとに撮影を渡す
+- `Tracker/Tracker.Core/Engine/RobotTracking/RobotTrackingPipeline.cs`
+  - `Step` で [ER-Force 方式の観測・予測・補正・出力](tracker-robot-comparison.md)を実行する
 - `Tracker/Tracker.Core/Engine/TrackerEngine/Contact.cs`
   - `CreateBallContactState`
   - `ApplyBallContactFlags`
@@ -265,7 +255,7 @@ var flushCutoffTimestampNs = maxSeenDetectionTimestampNs.Value - settings.Reorde
   - `CreateInitialKalmanAxis`
   - `PredictKalmanAxis`
   - `UpdateKalmanAxis`
-  - 向きを推定する Kalman filter の速度分散、予測に伴う分散、速度の範囲制限の指定
+  - ボールの追跡と比較対照で使う 1 軸の予測・補正
 - `Tracker/Tracker.Core/Engine/TrackerEngine/Settings.cs`
   - 設定値を決定する非公開の補助処理
   - 可視性と観測品質の減衰処理
@@ -380,7 +370,7 @@ var flushCutoffTimestampNs = maxSeenDetectionTimestampNs.Value - settings.Reorde
 - フィールド形状の大幅変更に伴う追跡状態の初期化で未処理の検出情報を捨てる箇所
 - primary ball の継続を、secondary ball の並べ替えより優先する箇所
 - Kalman filter の更新で予測状態と前回の位置を併用する箇所
-- ロボットの遠方外れ値を同一ロボット ID の近傍観測で落とす箇所
+- 同じ撮影に同色・同番号の複数の有効な検出があるとき、その機体だけを欠測とする箇所
 
 ## 挙動を変えないための注意点
 
@@ -398,9 +388,9 @@ var flushCutoffTimestampNs = maxSeenDetectionTimestampNs.Value - settings.Reorde
 - primary ball の継続判定を、secondary ball の並べ替えより優先する。
 - secondary ball は、可視性の降順、最後に観測できた時刻の降順、内部追跡 ID の昇順という安定した順序を維持する。
 - secondary ball の出力は、新しい観測と、追跡の確立に必要な観測回数の条件を維持する。
-- ボールとロボットの Kalman filter の更新は予測状態を基準にし、観測値から速度を算出する際には前回の位置を使う。
-- Kalman filter の向きの軸では、位置（mm）用の共分散を流用しない。角度（rad）用の measurement noise と process noise に対応する分散と、角速度の範囲制限を使う。設定プロファイルの Kalman filter の倍率設定は、既定値との比で rad 用の基準値へ反映する。
-- ロボットの観測収集では、統合する時間範囲内でカメラ、チーム、ロボット ID が同じ候補について、既存の同一 ID の追跡位置への近さを優先する。さらに、既存の別 ID の追跡位置の近傍への突然の ID 変更候補を `RobotTracker.IdentitySwitchDistanceMm` で抑制する。ID が急に入れ替わることは小さな位置ずれより起きづらいという前提を、対応付けに反映する。
+- ボールの Kalman filter の更新は予測状態を基準にし、観測値から速度を算出する際には前回の位置を使う。
+- ロボットは同じ撮影時刻の観測を受信順に処理し、各機体の候補を更新する。位置や速度の更新には [ER-Force 方式の予測と補正](tracker-robot-comparison.md#撮影から出力まで)を使う。
+- 同じ撮影で同色・同番号の有効な検出が複数あれば、その機体を欠測として予測を使う。近接していても異なる機体番号は統合しない。
 - 上書き設定の解決処理は `null` の意味と既定値を変えない。
 - `TrackerPacketGenerator` の単位変換は `mm -> m`、`mm/s -> m/s`、`ns -> s` のままにする。
 - `TrackerPacketGenerator` は `KickedBall` が `IsStillMoving == true` の場合だけ公式形式の `kicked_ball` を出す。

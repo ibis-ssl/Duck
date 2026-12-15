@@ -110,8 +110,8 @@ internal sealed class GameControllerStateClient
     }
 
     /// <summary>読取開始からの単調経過で期限到達と時計逆行を拒否し、遅い正常応答も成功にしない。</summary>
-    /// <summary>Reads current match state and the controller's explicitly offered continue actions.</summary>
-    internal async Task<GameControllerContinuationState?> ReadContinuationStateAsync(
+    /// <summary>Reads match state and offered continue actions from one controller connection.</summary>
+    internal async Task<GameControllerLifecycleApiState?> ReadLifecycleStateAsync(
         CancellationToken cancellationToken, Action<string>? reportStatus = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -128,6 +128,8 @@ internal sealed class GameControllerStateClient
             socket = await connect(endpoint, operation.Token).ConfigureAwait(false);
             GameControllerMatchSnapshot? match = null;
             IReadOnlyList<GameControllerContinueActionStatus>? actions = null;
+            long? matchStateParsedAt = null;
+            long? continuationParsedAt = null;
             var buffer = new byte[4096];
             while (true)
             {
@@ -152,12 +154,21 @@ internal sealed class GameControllerStateClient
                 using var output = JsonDocument.Parse(message.GetBuffer().AsMemory(0, checked((int)message.Length)));
                 if (output.RootElement.ValueKind != JsonValueKind.Object)
                     return Unavailable("invalid_output");
+                long? parsedFrameAt = null;
                 if (output.RootElement.TryGetProperty("matchState", out var matchState) &&
                     matchState.ValueKind == JsonValueKind.Object)
+                {
                     match = GameControllerStateMapping.Normalize(matchState);
+                    parsedFrameAt = clock.GetTimestamp();
+                    matchStateParsedAt = parsedFrameAt;
+                }
                 if (output.RootElement.TryGetProperty("gcState", out var gcState) &&
                     gcState.ValueKind == JsonValueKind.Object)
+                {
                     actions = ReadContinueActions(gcState);
+                    parsedFrameAt ??= clock.GetTimestamp();
+                    continuationParsedAt = parsedFrameAt;
+                }
 
                 if (match is not null && actions is not null)
                 {
@@ -165,9 +176,18 @@ internal sealed class GameControllerStateClient
                     if (ReadWindowExpired(started))
                         return Unavailable("timeout");
                     reportStatus?.Invoke("received");
-                    return new(match.Command.ToString(), match.Phase.ToString(), match.Stage,
+                    var continuation = new GameControllerContinuationState(
+                        match.Command.ToString(), match.Phase.ToString(), match.Stage,
                         match.StageTimeLeft, actions, match.NextCommand, match.NextCommandForTeam,
                         match.BlueScore, match.YellowScore, match.PlacementX, match.PlacementY);
+                    return new(match, continuation)
+                    {
+                        ParsedAtTimestamp = clock.GetTimestamp(),
+                        ParsedAtUtc = clock.GetUtcNow(),
+                        MatchStateParsedAtTimestamp = matchStateParsedAt!.Value,
+                        ContinuationParsedAtTimestamp = continuationParsedAt!.Value,
+                        HasFrameTimestamps = true,
+                    };
                 }
             }
         }
@@ -195,12 +215,17 @@ internal sealed class GameControllerStateClient
             }
         }
 
-        GameControllerContinuationState? Unavailable(string status)
+        GameControllerLifecycleApiState? Unavailable(string status)
         {
             reportStatus?.Invoke(status);
             return null;
         }
     }
+
+    /// <summary>Reads current match state and the controller's explicitly offered continue actions.</summary>
+    internal async Task<GameControllerContinuationState?> ReadContinuationStateAsync(
+        CancellationToken cancellationToken, Action<string>? reportStatus = null) =>
+        (await ReadLifecycleStateAsync(cancellationToken, reportStatus).ConfigureAwait(false))?.Continuation;
 
     private static IReadOnlyList<GameControllerContinueActionStatus>? ReadContinueActions(JsonElement gcState)
     {
@@ -232,6 +257,11 @@ internal sealed class GameControllerStateClient
         element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;
+
+    internal (long Timestamp, DateTimeOffset Utc) GetObservationTime() =>
+        (clock.GetTimestamp(), clock.GetUtcNow());
+
+    internal TimeProvider TimeProvider => clock;
 
     private bool ReadWindowExpired(long started, long? checkedAt = null)
     {
@@ -287,6 +317,17 @@ public sealed record GameControllerMatchSnapshot(
     bool? BlueTeamOnPositiveHalf = null,
     string? BlueTeamName = null,
     string? YellowTeamName = null);
+
+internal sealed record GameControllerLifecycleApiState(
+    GameControllerMatchSnapshot MatchState,
+    GameControllerContinuationState? Continuation)
+{
+    internal long ParsedAtTimestamp { get; init; }
+    internal DateTimeOffset ParsedAtUtc { get; init; }
+    internal long MatchStateParsedAtTimestamp { get; init; }
+    internal long ContinuationParsedAtTimestamp { get; init; }
+    internal bool HasFrameTimestamps { get; init; }
+}
 
 /// <summary>一回の状態読取に明示注入する有限窓と、完成message全体のbyte上限。</summary>
 internal sealed record GameControllerStateReadOptions

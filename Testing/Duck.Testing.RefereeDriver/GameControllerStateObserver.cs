@@ -4,7 +4,7 @@ namespace Duck.Testing.RefereeDriver;
 internal sealed class GameControllerStateObserver
 {
     private readonly object gate = new();
-    private readonly Func<Uri, CancellationToken, Task<GameControllerMatchSnapshot?>> read;
+    private readonly Func<Uri, CancellationToken, Task<GameControllerLifecycleApiState?>> read;
     private readonly TimeSpan observationWindow;
     private readonly TimeProvider clock;
     private Uri endpoint;
@@ -13,12 +13,32 @@ internal sealed class GameControllerStateObserver
     private long? timestampHighWaterMark;
     private long clockVersion;
     private GameControllerApiObservation? current;
+    internal TimeProvider Clock => clock;
 
     internal GameControllerStateObserver(
         Uri endpoint,
         Func<Uri, CancellationToken, Task<GameControllerMatchSnapshot?>> read,
         TimeSpan observationWindow,
         TimeProvider? timeProvider = null)
+        : this(endpoint, WrapMatchStateReader(read), observationWindow, timeProvider, combinedReader: true)
+    {
+    }
+
+    internal GameControllerStateObserver(
+        Uri endpoint,
+        Func<Uri, CancellationToken, Task<GameControllerLifecycleApiState?>> read,
+        TimeSpan observationWindow,
+        TimeProvider? timeProvider = null)
+        : this(endpoint, read, observationWindow, timeProvider, combinedReader: true)
+    {
+    }
+
+    private GameControllerStateObserver(
+        Uri endpoint,
+        Func<Uri, CancellationToken, Task<GameControllerLifecycleApiState?>> read,
+        TimeSpan observationWindow,
+        TimeProvider? timeProvider,
+        bool combinedReader)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
         ArgumentNullException.ThrowIfNull(read);
@@ -28,6 +48,17 @@ internal sealed class GameControllerStateObserver
         this.read = read;
         this.observationWindow = observationWindow;
         clock = timeProvider ?? TimeProvider.System;
+    }
+
+    private static Func<Uri, CancellationToken, Task<GameControllerLifecycleApiState?>> WrapMatchStateReader(
+        Func<Uri, CancellationToken, Task<GameControllerMatchSnapshot?>> read)
+    {
+        ArgumentNullException.ThrowIfNull(read);
+        return async (uri, token) =>
+        {
+            var match = await read(uri, token).ConfigureAwait(false);
+            return match is null ? null : new(match, null);
+        };
     }
 
     /// <summary>開始前に要求番号と接続先世代を固定し、最新要求の有効な結果だけを公開する。</summary>
@@ -51,7 +82,7 @@ internal sealed class GameControllerStateObserver
             startedClockVersion = clockVersion;
         }
 
-        GameControllerMatchSnapshot? state;
+        GameControllerLifecycleApiState? state;
         try
         {
             state = await read(readEndpoint, cancellationToken).ConfigureAwait(false);
@@ -77,7 +108,17 @@ internal sealed class GameControllerStateObserver
                 current = null;
                 return null;
             }
-            current = new(state, readEndpoint, generation, sequence, started, completed, age);
+            current = new(state.MatchState, state.Continuation, readEndpoint, generation, sequence, started, completed, age)
+            {
+                MatchStateParsedAtTimestamp = state.HasFrameTimestamps
+                    ? state.MatchStateParsedAtTimestamp
+                    : completed,
+                ContinuationParsedAtTimestamp = state.Continuation is null
+                    ? null
+                    : state.HasFrameTimestamps
+                        ? state.ContinuationParsedAtTimestamp
+                        : completed,
+            };
             return current;
         }
     }
@@ -148,9 +189,14 @@ internal sealed class GameControllerStateObserver
 /// <summary>同じ単調時計で採ったAPI観測context。世代は接続先設定のローカル世代で、所有証明ではない。</summary>
 internal sealed record GameControllerApiObservation(
     GameControllerMatchSnapshot State,
+    GameControllerContinuationState? Continuation,
     Uri Endpoint,
     long EndpointGeneration,
     long RequestSequence,
     long ReadStartedTimestamp,
     long ReadCompletedTimestamp,
-    TimeSpan AgeUpperBound);
+    TimeSpan AgeUpperBound)
+{
+    internal long MatchStateParsedAtTimestamp { get; init; }
+    internal long? ContinuationParsedAtTimestamp { get; init; }
+}

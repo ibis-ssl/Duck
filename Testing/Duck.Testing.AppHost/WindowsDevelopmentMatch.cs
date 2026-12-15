@@ -8,6 +8,7 @@ using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
+using Duck.Testing.Diagnostics;
 using Duck.Testing.RefereeDriver;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -93,7 +94,8 @@ internal sealed class WindowsDevelopmentMatch(
             using var referee = new UdpRefereeCommandSource(udp, observeOfficialPlacement: stack.WindowsMatchEngineId is not null);
             var recordedReferee = new RecordingRefereeCommandSource(referee, startDiagnostics);
             var gcState = new GameControllerStateClient(endpoint, ConnectAsync);
-            var observation = new ComposeRefereeObservation(recordedReferee, gcState, yellowTeam, startDiagnostics.RecordMatchConsistentReferee);
+            var observation = new ComposeRefereeObservation(recordedReferee, gcState, yellowTeam,
+                startDiagnostics.RecordMatchConsistentReferee, requireFreshPacketTimestamp: true);
             var driver = new RefereeDriverFixture(recordedReferee, control, observation);
             before = await WaitForVisionAsync(null, startup.Token);
             firstVision = await ReadLinuxVisionAsync(udp, startup.Token);
@@ -212,6 +214,7 @@ internal sealed class WindowsDevelopmentMatch(
             match.CancelAfter(remainingMatchDuration);
             if (!await driver.SetAutoContinueAsync(true, match.Token))
                 throw new InvalidOperationException("The Game Controller did not confirm autoContinue after kickoff.");
+            logger.LogInformation("Windows match autoContinue confirmed for run {RunId}.", stack.RunId);
             var officialOutPlacement = officialPlacementTransferId is not null
                 ? new WindowsOfficialOutPlacement(initial.Udp,
                     _ => Task.FromResult(officialPlacementTransferId),
@@ -1494,6 +1497,14 @@ internal sealed class RecordingGameControllerControlClient(
             throw;
         }
     }
+
+    // Kickoff diagnostics track startup sends only. The match driver records guarded
+    // continuation sends and can distinguish a rejected recheck from a local send.
+    public Task<bool> SendContinueActionAsync(
+        GameControllerContinueAction action,
+        Func<CancellationToken, Task<bool>> validateAfterInitialOutput,
+        CancellationToken cancellationToken) =>
+        inner.SendContinueActionAsync(action, validateAfterInitialOutput, cancellationToken);
 }
 
 internal sealed class RecordingRefereeCommandSource(
@@ -1749,10 +1760,13 @@ internal sealed class ComposeRefereeObservation(
     IRefereeCommandSource referee,
     GameControllerStateClient api,
     string yellowTeam,
-    Action<RefereeCommandSnapshot, GameControllerMatchSnapshot, long, DateTimeOffset>? observeMatch = null) : IRefereeLifecycleObservationSource
+    Action<RefereeCommandSnapshot, GameControllerMatchSnapshot, long, DateTimeOffset>? observeMatch = null,
+    TimeProvider? timeProvider = null,
+    bool requireFreshPacketTimestamp = true) : IRefereeLifecycleObservationSource
 {
     private long sequence;
     private ulong? previousPacketTimestamp;
+    private TimeProvider Clock { get; } = timeProvider ?? api.TimeProvider;
 
     public async Task<RefereeLifecycleObservation> WaitForNextAsync(
         long previousRequestSequence, CancellationToken cancellationToken)
@@ -1760,23 +1774,123 @@ internal sealed class ComposeRefereeObservation(
         while (true)
         {
             var udp = await referee.WaitForChangeAsync(null, cancellationToken);
-            // The UDP packet is already available when the API read starts, so the parsed API
-            // response is the later of the two evidence timestamps, before socket teardown.
-            var read = await api.ReadTimedMatchStateAsync(cancellationToken);
+            var udpReceivedAtTimestamp = udp.ReceivedAtTimestamp ?? Clock.GetTimestamp();
+            if (!IsFreshUdp(udpReceivedAtTimestamp))
+            {
+                await Task.Delay(100, cancellationToken);
+                continue;
+            }
+            GameControllerLifecycleApiState? lifecycle = null;
+            GameControllerMatchSnapshot? state;
+            long matchedAtTimestamp;
+            DateTimeOffset matchedAtUtc;
+            if (udp.Command == Referee.Types.Command.Stop || udp.Stage == Referee.Types.Stage.PostGame)
+            {
+                // Keep the offered actions paired with a UDP update, then discard that pre-wait API
+                // candidate and read again. The second API parse must postdate the UDP acquisition.
+                var initialPacketTimestamp = udp.PacketTimestamp;
+                _ = await api.ReadLifecycleStateAsync(cancellationToken);
+                udp = await referee.WaitForChangeAsync(null, cancellationToken);
+                udpReceivedAtTimestamp = udp.ReceivedAtTimestamp ?? Clock.GetTimestamp();
+                if (initialPacketTimestamp is not { } initialTimestamp ||
+                    udp.PacketTimestamp is not { } nextTimestamp || nextTimestamp <= initialTimestamp ||
+                    !IsFreshUdp(udpReceivedAtTimestamp))
+                {
+                    await Task.Delay(100, cancellationToken);
+                    continue;
+                }
+                lifecycle = await api.ReadLifecycleStateAsync(cancellationToken);
+                if (lifecycle is null ||
+                    lifecycle.MatchStateParsedAtTimestamp < udpReceivedAtTimestamp ||
+                    lifecycle.ContinuationParsedAtTimestamp < udpReceivedAtTimestamp ||
+                    !IsFreshApi(lifecycle.MatchStateParsedAtTimestamp) ||
+                    !IsFreshApi(lifecycle.ContinuationParsedAtTimestamp))
+                {
+                    await Task.Delay(100, cancellationToken);
+                    continue;
+                }
+                state = lifecycle.MatchState;
+                (matchedAtTimestamp, matchedAtUtc) = (lifecycle.ParsedAtTimestamp, lifecycle.ParsedAtUtc);
+            }
+            else
+            {
+                // Retain the kickoff and placement path: parsed API evidence follows the received UDP.
+                var read = await api.ReadTimedMatchStateAsync(cancellationToken);
+                if (read is null)
+                {
+                    await Task.Delay(100, cancellationToken);
+                    continue;
+                }
+                state = read.Snapshot;
+                (matchedAtTimestamp, matchedAtUtc) = (read.ParsedAtTimestamp, read.ParsedAtUtc);
+                if (matchedAtTimestamp < udpReceivedAtTimestamp || !IsFreshApi(matchedAtTimestamp))
+                {
+                    await Task.Delay(100, cancellationToken);
+                    continue;
+                }
+            }
+            var scorePresenceComplete = udp.HasBlueTeamInfo && udp.HasYellowTeamInfo &&
+                udp.HasBlueScore && udp.HasYellowScore && state?.BlueScore is not null && state.YellowScore is not null;
+            var scoresMatch = scorePresenceComplete &&
+                state!.BlueScore == udp.BlueScore && state.YellowScore == udp.YellowScore;
+            var scoreConflict = state is not null &&
+                ((udp.HasBlueTeamInfo && udp.HasBlueScore &&
+                  state.BlueScore is { } blueScore && blueScore != udp.BlueScore) ||
+                 (udp.HasYellowTeamInfo && udp.HasYellowScore &&
+                  state.YellowScore is { } yellowScore && yellowScore != udp.YellowScore));
+            var clockExpiryWithoutCompleteScores = !scorePresenceComplete && !scoreConflict &&
+                IsReadyManualEndGame(lifecycle?.Continuation) &&
+                udp.Command == Referee.Types.Command.Stop &&
+                udp.Stage == Referee.Types.Stage.NormalSecondHalf &&
+                udp.StageTimeLeftMicroseconds is <= 0 &&
+                state?.Command == GameControllerCommandKind.Stop &&
+                state.Phase == GameControllerMatchPhase.Stop &&
+                state.Stage == "NORMAL_SECOND_HALF";
+            var scoresAllowObservation = udp.Stage == Referee.Types.Stage.PostGame
+                ? GameControllerStateMapping.MatchesPostGame(state, udp, allowMissingScores: true)
+                : udp.Command == Referee.Types.Command.Stop
+                    ? scoresMatch || clockExpiryWithoutCompleteScores
+                    : state?.BlueScore == udp.BlueScore && state.YellowScore == udp.YellowScore;
             if (udp.YellowTeamName == yellowTeam && udp.PacketTimestamp is { } timestamp &&
                 (previousPacketTimestamp is not { } previous || timestamp > previous) &&
-                read is { Snapshot: var state } && GameControllerStateMapping.TryParseStage(state.Stage, out var stage) &&
+                state is not null && GameControllerStateMapping.TryParseStage(state.Stage, out var stage) &&
                 stage == udp.Stage && GameControllerStateMapping.MatchesUdpCommand(state, udp) &&
-                state.BlueScore == udp.BlueScore && state.YellowScore == udp.YellowScore)
+                scoresAllowObservation)
             {
-                observeMatch?.Invoke(udp, state, read.ParsedAtTimestamp, read.ParsedAtUtc);
+                observeMatch?.Invoke(udp, state, matchedAtTimestamp, matchedAtUtc);
                 previousPacketTimestamp = timestamp;
                 sequence = checked(Math.Max(sequence, previousRequestSequence) + 1);
                 return new(sequence, udp, state.Command.ToString(), state.Phase.ToString(), state.Stage,
-                    state.StageTimeLeft, state) { MatchedAtTimestamp = read.ParsedAtTimestamp };
+                    state.StageTimeLeft, state, lifecycle?.Continuation)
+                {
+                    MatchedAtTimestamp = matchedAtTimestamp,
+                    UdpReceivedAtTimestamp = udpReceivedAtTimestamp,
+                    ApiParsedAtTimestamp = lifecycle?.ParsedAtTimestamp ?? matchedAtTimestamp,
+                    ApiMatchStateParsedAtTimestamp = lifecycle?.MatchStateParsedAtTimestamp ?? matchedAtTimestamp,
+                    ApiContinuationParsedAtTimestamp = lifecycle?.ContinuationParsedAtTimestamp,
+                    ObservationClock = Clock,
+                    RequiresFreshPacketTimestamp = requireFreshPacketTimestamp,
+                };
             }
 
             await Task.Delay(100, cancellationToken);
         }
     }
+
+    private bool IsFreshUdp(long timestamp)
+    {
+        var age = Clock.GetElapsedTime(timestamp, Clock.GetTimestamp());
+        return age >= TimeSpan.Zero && age <= ServiceReceiveDiagnostics.FreshnessWindow;
+    }
+
+    private bool IsFreshApi(long timestamp)
+    {
+        var age = Clock.GetElapsedTime(timestamp, Clock.GetTimestamp());
+        return age >= TimeSpan.Zero && age <= ServiceReceiveDiagnostics.FreshnessWindow;
+    }
+
+    private static bool IsReadyManualEndGame(GameControllerContinuationState? continuation) =>
+        continuation?.ContinueActions.Any(action =>
+            action.Type == "END_GAME" && action.ForTeam == "UNKNOWN" &&
+            action.State == "READY_MANUAL" && !action.HasContinuationIssues) == true;
 }

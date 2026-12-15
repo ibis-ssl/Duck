@@ -1,6 +1,6 @@
 # Duck で設定合成を利用する設計案
 
-状態: ライブラリと Duck 側の接続は未実装の提案です。設定合成の共通契約と、架空キーを使った完全な合成例は[設定合成ライブラリの設計案](configuration-composition-design.md#構造と設定値の例)を参照してください。この文書は実際の Duck 設定項目と、Duck 固有の構成・起動経路・運用上の表示例をまとめます。
+この文書は構想時点の提案です。現在使える機能は[設定合成ライブラリ](../Configuration.Composition/README.md)、[RuntimeHost の単体起動](../../Tracker/Design/RuntimeHost/runtime-host-plan.md#単体起動と設定)、[開発用 AppHost の既定値](../../Tracker/Design/Testing/aspire-apphost-yaml.md)を参照してください。ビルド前の起動計画や以下の `--config`・`--instance` は未実装です。設定合成の共通契約と、架空キーを使った完全な合成例は[設定合成ライブラリの設計案](configuration-composition-design.md#構造と設定値の例)を参照してください。この文書は実際の Duck 設定項目と、Duck 固有の構成・起動経路・運用上の表示例をまとめます。
 
 ![Duckの起動経路と設定合成](duck-configuration-composition-startup.dio.svg)
 
@@ -41,7 +41,7 @@ Duck 側の変換・検証と起動計画の型は、既に AppHost から参照
 
 ## Duck／Aspire の設定例
 
-以下は採用を提案する `YAML` の記述例であり、現在実行できる設定やコマンドではない。`version`、`parameters`、`includes`、`instances` と `kind` は提案中の合成形式で、現在の Duck 設定形式ではない。`duck.runtime` の `settings` 配下にある Duck 項目は、現行の [RuntimeHost 設定](../../Tracker/Tracker.RuntimeHost/appsettings.json)に基づく。`parts` と `profiles` の共通ファイルは配布側が用意し、利用者は入口のファイルだけを編集できるようにする。読み取り器自体は未採用であり、先に C# の責務と動作を決める。
+以下は採用を提案する `YAML` の記述例であり、現在実行できる設定やコマンドではない。`version`、`parameters`、`includes`、`instances` と `kind` は提案中の合成形式で、現在の Duck 設定形式ではない。`duck.runtime` の `settings` 配下にある Duck 項目は、提案時の [RuntimeHost 設定](../../tools/Tracker.Performance/runtimehost-baseline.json)に基づく。`parts` と `profiles` の共通ファイルは配布側が用意し、利用者は入口のファイルだけを編集できるようにする。読み取り器自体は未採用であり、先に C# の責務と動作を決める。
 
 ### 本番で Duck 単体を使う最短例
 
@@ -55,7 +55,7 @@ includes:
 
 提案する起動方法は `Tracker.RuntimeHost --config config/field.yaml --instance duck`。この経路は外部サービスを起動しない。同じ入口に複数の設定がある場合は `--instance` で選ぶが、単体用の検証では外部サービスの宣言を許さない。
 
-上記で配布する `config/parts/duck-runtime.yaml` の具体例を示す。`settings` 内の `VisionReceiver`、`RuntimeHost`、`Tracker`、`Tracker.Profiles.sim` の項目名と値は、現行の RuntimeHost 設定にあるものを使う。合成形式の `parameters` はこの値の一部を差し替える提案であり、現行の `appsettings.json` に存在する宣言ではない。
+上記で配布する `config/parts/duck-runtime.yaml` の具体例を示す。`settings` 内の `VisionReceiver`、`RuntimeHost`、`Tracker`、`Tracker.Profiles.sim` の項目名と値は、現行の RuntimeHost 設定にあるものを使う。合成形式の `parameters` はこの値の一部を差し替える提案であり、提案時の `appsettings.json` に存在する宣言ではない。
 
 ```yaml
 version: 1

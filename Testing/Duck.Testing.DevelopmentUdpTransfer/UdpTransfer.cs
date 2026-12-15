@@ -76,7 +76,7 @@ public static class UdpTransfer
     /// <param name="stoppingToken">中継を停止するキャンセルトークンです。</param>
     /// <returns>いずれかの中継処理が終了した後、残る中継も停止する非同期操作です。</returns>
     /// <exception cref="SocketException">受信または送信ソケットでネットワーク操作に失敗しました。</exception>
-    public static async Task RunAsync(
+    public static Task RunAsync(
         UdpClient visionInput,
         UdpClient visionOutput,
         Func<IPEndPoint> visionDestination,
@@ -84,11 +84,31 @@ public static class UdpTransfer
         UdpClient trackerOutput,
         Func<IPEndPoint> trackerDestination,
         Action<string> firstPacketSent,
-        CancellationToken stoppingToken)
+        CancellationToken stoppingToken) =>
+        RunAsync(visionInput, visionOutput, visionDestination, trackerInput, trackerOutput,
+            trackerDestination, firstPacketSent, stoppingToken, SendDatagramAsync, includeSendDiagnostics: false);
+
+    internal static ValueTask<int> SendDatagramAsync(
+        UdpClient output, ReadOnlyMemory<byte> payload, IPEndPoint target, CancellationToken token) =>
+        output.SendAsync(payload, target, token);
+
+    internal static async Task RunAsync(
+        UdpClient visionInput,
+        UdpClient visionOutput,
+        Func<IPEndPoint> visionDestination,
+        UdpClient trackerInput,
+        UdpClient trackerOutput,
+        Func<IPEndPoint> trackerDestination,
+        Action<string> firstPacketSent,
+        CancellationToken stoppingToken,
+        Func<UdpClient, ReadOnlyMemory<byte>, IPEndPoint, CancellationToken, ValueTask<int>> sendDatagram,
+        bool includeSendDiagnostics)
     {
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-        var vision = ForwardAsync(visionInput, visionOutput, visionDestination, () => firstPacketSent("Vision"), cancellation.Token);
-        var tracker = ForwardAsync(trackerInput, trackerOutput, trackerDestination, () => firstPacketSent("Tracker"), cancellation.Token);
+        var vision = ForwardAsync(visionInput, visionOutput, visionDestination, "Vision", firstPacketSent,
+            sendDatagram, includeSendDiagnostics, cancellation.Token);
+        var tracker = ForwardAsync(trackerInput, trackerOutput, trackerDestination, "Tracker", firstPacketSent,
+            sendDatagram, includeSendDiagnostics, cancellation.Token);
         await Task.WhenAny(vision, tracker);
         await cancellation.CancelAsync();
         try
@@ -104,19 +124,41 @@ public static class UdpTransfer
         UdpClient input,
         UdpClient output,
         Func<IPEndPoint> destination,
-        Action firstPacketSent,
+        string stream,
+        Action<string> firstPacketSent,
+        Func<UdpClient, ReadOnlyMemory<byte>, IPEndPoint, CancellationToken, ValueTask<int>> sendDatagram,
+        bool includeSendDiagnostics,
         CancellationToken cancellationToken)
     {
         var sentFirstPacket = false;
         while (!cancellationToken.IsCancellationRequested)
         {
             var datagram = await input.ReceiveAsync(cancellationToken);
-            await output.SendAsync(datagram.Buffer, destination(), cancellationToken);
+            var target = destination();
+            try
+            {
+                await sendDatagram(output, datagram.Buffer, target, cancellationToken);
+            }
+            catch (SocketException failure) when (includeSendDiagnostics)
+            {
+                throw new UdpTransferSendException(stream, target, failure);
+            }
             if (!sentFirstPacket)
             {
-                firstPacketSent();
+                firstPacketSent(stream);
                 sentFirstPacket = true;
             }
         }
     }
+}
+
+/// <summary>送信に失敗した中継の種類と、その送信に使った宛先を保持します。</summary>
+internal sealed class UdpTransferSendException(string stream, IPEndPoint destination, SocketException failure)
+    : IOException($"UDP {stream} send to {destination} failed: {failure.SocketErrorCode} (native {failure.NativeErrorCode}).", failure)
+{
+    /// <summary>転送中のデータの種類です。</summary>
+    public string Stream { get; } = stream;
+
+    /// <summary>送信時に解決した宛先です。</summary>
+    public IPEndPoint Destination { get; } = destination;
 }

@@ -52,45 +52,32 @@ public sealed partial class TrackerEngine
         double deltaSeconds,
         double processVariance)
     {
+        return PredictKalmanAxisWithNoise(state, deltaSeconds, processVariance * deltaSeconds * deltaSeconds, processVariance);
+    }
+
+    // 通常の追跡と部品の比較で同じ式を使う。比較時は各成分の雑音をそれぞれ共通値へそろえる。
+    internal static KalmanAxisState PredictKalmanAxisWithNoise(
+        KalmanAxisState state, double deltaSeconds, double positionNoise, double velocityNoise)
+    {
         return state with
         {
             Position = state.Position + state.Velocity * deltaSeconds,
             PositionVariance = state.PositionVariance
                 + (deltaSeconds * deltaSeconds * state.VelocityVariance)
-                + (processVariance * deltaSeconds * deltaSeconds),
-            VelocityVariance = state.VelocityVariance + processVariance,
+                + positionNoise,
+            VelocityVariance = state.VelocityVariance + velocityNoise,
         };
     }
 
     /// <summary>
     /// predicted state と measurement から 1 軸の Kalman state を更新する。
     /// </summary>
-    private static KalmanAxisState UpdateKalmanAxis(
+    internal static KalmanAxisState UpdateKalmanAxis(
         KalmanAxisState predictedState,
         double previousPosition,
         double measurement,
         double deltaSeconds,
         double measurementVariance)
-    {
-        return UpdateKalmanAxis(
-            predictedState,
-            previousPosition,
-            measurement,
-            deltaSeconds,
-            measurementVariance,
-            velocityLimit: null);
-    }
-
-    /// <summary>
-    /// predicted state と measurement から 1 軸の Kalman state を、任意の速度上限付きで更新する。
-    /// </summary>
-    private static KalmanAxisState UpdateKalmanAxis(
-        KalmanAxisState predictedState,
-        double previousPosition,
-        double measurement,
-        double deltaSeconds,
-        double measurementVariance,
-        double? velocityLimit)
     {
         var innovationVariance = predictedState.PositionVariance + measurementVariance;
         if (innovationVariance <= 0d)
@@ -103,7 +90,6 @@ public sealed partial class TrackerEngine
         var observedVelocity = deltaSeconds > 0d
             ? (measurement - previousPosition) / deltaSeconds
             : predictedState.Velocity;
-        observedVelocity = ClampMagnitude(observedVelocity, velocityLimit);
         if (gain >= 0.9999d)
         {
             return predictedState with
@@ -118,28 +104,16 @@ public sealed partial class TrackerEngine
         return predictedState with
         {
             Position = predictedState.Position + gain * (measurement - predictedState.Position),
-            Velocity = ClampMagnitude(predictedState.Velocity + gain * (observedVelocity - predictedState.Velocity), velocityLimit),
+            Velocity = predictedState.Velocity + gain * (observedVelocity - predictedState.Velocity),
             PositionVariance = Math.Max(0.001d, (1d - gain) * predictedState.PositionVariance),
             VelocityVariance = Math.Max(0.001d, (1d - gain) * predictedState.VelocityVariance),
         };
     }
 
-    private static KalmanAxisState ClampKalmanAxisVelocity(KalmanAxisState state, double velocityLimit)
-    {
-        return state with { Velocity = ClampMagnitude(state.Velocity, velocityLimit) };
-    }
-
-    private static double ClampMagnitude(double value, double? limit)
-    {
-        return limit is null
-            ? value
-            : Math.Clamp(value, -limit.Value, limit.Value);
-    }
-
     /// <summary>
     /// 1 軸の位置、速度、それぞれの分散を保持する Kalman state。
     /// </summary>
-    private readonly record struct KalmanAxisState(
+    internal readonly record struct KalmanAxisState(
         double Position,
         double Velocity,
         double PositionVariance,
