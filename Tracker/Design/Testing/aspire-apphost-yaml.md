@@ -41,6 +41,23 @@ YAML でポートを文字列にした場合は、後から正しい値を渡し
 
 Windows 標準試走（`--play-match`）だけが `Testing:WindowsMatch:CraneRecordingEnabled` を使います。この項目を省略した場合は `false` です。`true` にすると Crane の別録画を追加します。Duck の試合録画はこの設定にかかわらず保存します。
 
+## 起動せずに設定を確認する
+
+リポジトリの最上位から、AppHost を直接呼び出します。最初に `config` を置いてください。
+
+```sh
+dotnet run --project Testing/Duck.Testing.AppHost --no-launch-profile -- config check
+dotnet run --project Testing/Duck.Testing.AppHost --no-launch-profile -- config explain --key Testing:Simulator:IbisPort --Testing:Simulator:IbisPort=32346
+dotnet run --project Testing/Duck.Testing.AppHost --no-launch-profile -- config explain --key Testing:Crane:Planner --Testing:Mode=match
+```
+
+- `check` は YAML の構成・型・上限と、上書き後のポート、プランナー、Windows で RuntimeHost を使うモードの組み合わせを検査します。失敗した場合は採用値を表示しません。
+- `explain` は同じ検査を行い、指定した1項目の採用値、採用元、適用順を表示します。例えば試合のプランナーは `rvo2`、採用元は同梱の `apphost-match.yaml` です。同梱以外のファイル名や古い候補値、秘密保存場所からの値は表示しません。
+- 入口 YAML を替えるには末尾に `--AppHostYaml=ファイルのパス` を渡します。確認コマンドの誤配置や無効な指定から試合の起動に切り替わることはありません。
+- 成功は終了コード0、指定や設定の異常は2、確認処理の失敗は1、Ctrl+C の取消しは130です。Docker への照会、ロックや試走用ファイルの作成、資源の登録は行いません。イメージや通信、試走そのものは検査しません。
+
+Windows 用起動ツールのオプションではありません。[RuntimeHost 単体の確認](../RuntimeHost/runtime-host-plan.md#単体起動と設定)とも別です。
+
 ## 配布と制限
 
 - ビルド出力の `apphost.yaml`、`apphost-simulation.yaml`、`apphost-match.yaml` は同じ場所に置きます。別の入口は環境変数 `AppHostYaml` または AppHost の `--AppHostYaml=絶対パス` で指定します。相対指定はプロセスの作業ディレクトリ基準です。
