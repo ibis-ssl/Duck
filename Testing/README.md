@@ -42,6 +42,8 @@ git submodule update --init -- SslProto/src/external/ssl-game-controller SslProt
 
 ## 設定例と起動
 
+Windows 標準試走では、Duck の試合録画は保存し、Crane の別の ROS バッグは既定で作成しません。Crane の録画が必要な試走だけ、起動時の環境変数 `Testing__WindowsMatch__CraneRecordingEnabled` を `true` にしてください。AppHost YAML の項目は `Testing:WindowsMatch:CraneRecordingEnabled` です。Windows 診断や他の起動経路には適用しません。
+
 前後半を各60秒にする例です。既定は各45秒で、指定できる範囲は1〜148秒です。
 
 ```powershell

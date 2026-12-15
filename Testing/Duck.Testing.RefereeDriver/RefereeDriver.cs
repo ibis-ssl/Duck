@@ -44,8 +44,12 @@ public sealed record RefereeCommandSnapshot(
     bool HasYellowScore = false)
 {
     internal string? OfficialPlacementEventId { get; init; }
+    internal OfficialPlacementHandoffEvidence? OfficialPlacementHandoff { get; init; }
+    internal bool HasCommandCounter { get; init; }
     internal long? ReceivedAtTimestamp { get; init; }
 }
+
+internal sealed record OfficialPlacementHandoffEvidence(string FailureEventId, Team FailedBy, ulong FailureTimestamp);
 
 /// <summary>Send-time state needed to correlate one ball-only simulator placement with the SSL recording.</summary>
 public sealed record SimulatorPlacementDispatchEvidence(
@@ -155,7 +159,10 @@ public sealed record GameControllerContinuationState(
     uint? BlueScore = null,
     uint? YellowScore = null,
     float? PlacementX = null,
-    float? PlacementY = null);
+    float? PlacementY = null)
+{
+    internal string? ManualPlacementHint { get; init; }
+}
 
 public sealed record RefereeStateLossEvent(RefereeCommandSnapshot Snapshot)
 {
@@ -1196,7 +1203,7 @@ public sealed class RefereeDriverFixture
     }
 
     /// <summary>Check UDP receipt and each API part independently against the existing 5s freshness window.</summary>
-    private static bool IsFreshLifecycleEvidence(RefereeLifecycleObservation observation)
+    internal static bool IsFreshLifecycleEvidence(RefereeLifecycleObservation observation)
     {
         var hasTimestamps = observation.UdpReceivedAtTimestamp.HasValue ||
             observation.ApiMatchStateParsedAtTimestamp.HasValue ||

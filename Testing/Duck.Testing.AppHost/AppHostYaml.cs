@@ -7,6 +7,7 @@ namespace Duck.Testing.AppHost;
 /// <summary>資源登録前に開発用の既定値だけを読み、既存の起動引数や環境変数を優先します。</summary>
 internal sealed class AppHostYaml : ConfigurationProvider, IConfigurationSource
 {
+    internal const string WindowsMatchCraneRecordingEnabledKey = "Testing:WindowsMatch:CraneRecordingEnabled";
     private readonly Dictionary<string, ValueOrigin> origins = new(StringComparer.OrdinalIgnoreCase);
 
     internal static async Task ConfigureAsync(IConfigurationManager configuration)
@@ -32,7 +33,8 @@ internal sealed class AppHostYaml : ConfigurationProvider, IConfigurationSource
                 throw new InvalidDataException();
 
             yaml.AddSettings(instance.Settings, resolved, "");
-            if (yaml.Data.Count != Schema.Count || mode != null && yaml.Data["Testing:Mode"] != mode)
+            if (Schema.Keys.Any(key => key != WindowsMatchCraneRecordingEnabledKey && !yaml.Data.ContainsKey(key))
+                || mode != null && yaml.Data["Testing:Mode"] != mode)
                 throw new InvalidDataException();
         }
         catch (Exception ex) when (ex is InvalidDataException or ArgumentException or IOException
@@ -93,6 +95,7 @@ internal sealed class AppHostYaml : ConfigurationProvider, IConfigurationSource
         ["Testing:WindowsMatch:HalfSeconds"] = v => v.Kind == ScalarValueKind.Integer && v.Integer is >= 1 and <= 148,
         ["Testing:WindowsMatch:CameraCount"] = v => v.Kind == ScalarValueKind.Integer && v.Integer is 1 or 2,
         ["Testing:WindowsMatch:VisionNoise"] = v => v.String is "on" or "coordinates" or "off",
+        [WindowsMatchCraneRecordingEnabledKey] = IsBoolean,
         ["Testing:RuntimeHostOnWindows"] = IsBoolean,
         ["Testing:DebugHost:VisionObserverEnabled"] = IsBoolean,
         ["Testing:MatchReadinessOnly"] = IsBoolean,
