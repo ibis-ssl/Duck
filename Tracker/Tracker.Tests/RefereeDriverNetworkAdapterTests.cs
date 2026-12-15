@@ -7,6 +7,84 @@ namespace Tracker.Tests;
 
 public sealed class RefereeDriverNetworkAdapterTests
 {
+    [Theory]
+    [InlineData("unique", "out-1")]
+    [InlineData("drawn", "out-1")]
+    [InlineData("speed,fouls", "out-1")]
+    [InlineData("interference,unique,speed,fouls,cards,drawn", "out-1")]
+    [InlineData("failed,unique", null)]
+    [InlineData("succeeded,fouls", null)]
+    [InlineData("boundary,drawn", null)]
+    [InlineData("unknown,speed", null)]
+    [InlineData("mismatched,unique", null)]
+    public void TouchLineOutLookupStopsAtTheCurrentPlacementBoundary(string suffix, string? expected)
+    {
+        var referee = new Referee
+        {
+            Command = Referee.Types.Command.BallPlacementYellow,
+            NextCommand = Referee.Types.Command.DirectFreeYellow,
+        };
+        referee.GameEvents.Add(new GameEvent
+        {
+            Id = "out-1", BallLeftFieldTouchLine = new() { ByTeam = Team.Blue },
+        });
+        foreach (var eventName in suffix.Split(','))
+        {
+            referee.GameEvents.Add(eventName switch
+            {
+                "unique" => new GameEvent { BotCrashUnique = new() },
+                "drawn" => new GameEvent { BotCrashDrawn = new() },
+                "speed" => new GameEvent { BotTooFastInStop = new() },
+                "interference" => new GameEvent { BotInterferedPlacement = new() },
+                "fouls" => new GameEvent { MultipleFouls = new() },
+                "cards" => new GameEvent { MultipleCards = new() },
+                "failed" => new GameEvent { PlacementFailed = new() },
+                "succeeded" => new GameEvent { PlacementSucceeded = new() },
+                "boundary" => new GameEvent { BoundaryCrossing = new() },
+                "unknown" => new GameEvent(),
+                "mismatched" => new GameEvent { Type = GameEvent.Types.Type.PlacementFailed, BotCrashDrawn = new() },
+                _ => throw new ArgumentOutOfRangeException(nameof(suffix)),
+            });
+        }
+
+        Assert.Equal(expected, UdpRefereeCommandSource.GetOfficialPlacementEventId(referee));
+    }
+
+    [Theory]
+    [InlineData("direct_blue", "double-1")]
+    [InlineData("direct_yellow", null)]
+    [InlineData("penalty", null)]
+    [InlineData("missing_location", null)]
+    [InlineData("mismatched_type", null)]
+    [InlineData("ended_episode", null)]
+    public void DoubleTouchRequiresCurrentOfficialPlacementAndOppositeDirectRestart(string scenario, string? expected)
+    {
+        var referee = new Referee
+        {
+            Command = Referee.Types.Command.BallPlacementBlue,
+            NextCommand = scenario switch
+            {
+                "direct_yellow" => Referee.Types.Command.DirectFreeYellow,
+                "penalty" => Referee.Types.Command.PreparePenaltyBlue,
+                _ => Referee.Types.Command.DirectFreeBlue,
+            },
+        };
+        var foul = new GameEvent
+        {
+            Id = "double-1",
+            Type = scenario == "mismatched_type" ? GameEvent.Types.Type.PlacementFailed : GameEvent.Types.Type.AttackerDoubleTouchedBall,
+            AttackerDoubleTouchedBall = new() { ByTeam = Team.Yellow },
+        };
+        if (scenario != "missing_location")
+            foul.AttackerDoubleTouchedBall.Location = new() { X = 3, Y = 4 };
+        referee.GameEvents.Add(foul);
+        if (scenario == "ended_episode")
+            referee.GameEvents.Add(new GameEvent { PlacementFailed = new() { ByTeam = Team.Blue } });
+        referee.GameEvents.Add(new GameEvent { BotTooFastInStop = new() });
+
+        Assert.Equal(expected, UdpRefereeCommandSource.GetOfficialPlacementEventId(referee));
+    }
+
     [Fact]
     public async Task UdpSourceSkipsPacketsWithNonAdvancingCommandCounter()
     {
@@ -82,6 +160,41 @@ public sealed class RefereeDriverNetworkAdapterTests
         Assert.Equal(
             "{\"continue_action\":{\"type\":\"NEXT_COMMAND\",\"for_team\":\"UNKNOWN\"}}",
             Encoding.UTF8.GetString(socket.SentBytes));
+    }
+
+    /// <summary>初回応答を受信してから再判定し、許可された場合だけ制御メッセージを送ること。</summary>
+    [Theory]
+    [InlineData(GameControllerContinueAction.EndGame, true)]
+    [InlineData(GameControllerContinueAction.EndGame, false)]
+    [InlineData(GameControllerContinueAction.ForceStart, true)]
+    [InlineData(GameControllerContinueAction.ForceStart, false)]
+    public async Task GuardedControlClientValidatesAfterInitialOutputAndSendsOnlyWhenApproved(
+        GameControllerContinueAction action, bool allow)
+    {
+        var socket = new RecordingWebSocket("initial output");
+        var validatedAfterInitialOutput = false;
+        var client = new GameControllerWebSocketControlClient(
+            new Uri("ws://localhost/api/control"),
+            (_, _) => Task.FromResult<WebSocket>(socket),
+            (_, _) => { });
+
+        var sent = await client.SendContinueActionAsync(
+            action,
+            _ =>
+            {
+                validatedAfterInitialOutput = socket.ReceiveCount == 1;
+                return Task.FromResult(allow);
+            },
+            CancellationToken.None);
+
+        Assert.Equal(allow, sent);
+        Assert.True(validatedAfterInitialOutput);
+        if (allow)
+            Assert.NotEmpty(socket.SentBytes);
+        else
+            Assert.Empty(socket.SentBytes);
+        Assert.Equal(allow ? 1 : 0, socket.SendCalls);
+        Assert.Equal(1, socket.CloseOutputCount);
     }
 
     [Fact]
@@ -225,13 +338,16 @@ public sealed class RefereeDriverNetworkAdapterTests
         }
     }
 
-    private sealed class RecordingWebSocket(string initialMessage) : WebSocket
+    internal sealed class RecordingWebSocket(string initialMessage, bool failSend = false, Action? afterReceive = null, Action? beforeSend = null,
+        Func<Task>? closeOutput = null, string[]? subsequentMessages = null) : WebSocket
     {
-        private readonly byte[] initialBytes = Encoding.UTF8.GetBytes(initialMessage);
+        private readonly byte[][] output = new[] { initialMessage }.Concat(subsequentMessages ?? []).Select(Encoding.UTF8.GetBytes).ToArray();
         private int receiveCount;
         private WebSocketState state = WebSocketState.Open;
 
         public int CloseOutputCount { get; private set; }
+        public int ReceiveCount => receiveCount;
+        public int SendCalls { get; private set; }
         public byte[] SentBytes { get; private set; } = [];
         public override WebSocketCloseStatus? CloseStatus => null;
         public override string? CloseStatusDescription => null;
@@ -252,21 +368,26 @@ public sealed class RefereeDriverNetworkAdapterTests
             cancellationToken.ThrowIfCancellationRequested();
             CloseOutputCount++;
             state = WebSocketState.CloseSent;
-            return Task.CompletedTask;
+            return closeOutput?.Invoke() ?? Task.CompletedTask;
         }
 
         public override Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (receiveCount++ != 0)
+            if (receiveCount >= output.Length)
                 throw new InvalidOperationException("The fake socket has no more input messages.");
-            initialBytes.AsSpan().CopyTo(buffer.AsSpan());
-            return Task.FromResult(new WebSocketReceiveResult(initialBytes.Length, WebSocketMessageType.Text, endOfMessage: true));
+            var bytes = output[receiveCount++];
+            bytes.AsSpan().CopyTo(buffer.AsSpan());
+            afterReceive?.Invoke();
+            return Task.FromResult(new WebSocketReceiveResult(bytes.Length, WebSocketMessageType.Text, endOfMessage: true));
         }
 
         public override Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken)
         {
+            SendCalls++;
             cancellationToken.ThrowIfCancellationRequested();
+            beforeSend?.Invoke();
+            if (failSend) throw new WebSocketException("synthetic send failure");
             SentBytes = buffer.ToArray();
             return Task.CompletedTask;
         }

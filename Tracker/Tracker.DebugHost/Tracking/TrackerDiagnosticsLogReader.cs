@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using Fizzy.McapSharp;
 using Microsoft.Extensions.Options;
 using Tracker.DebugHost.Vision;
+using Tracker.Diagnostics.Mcap;
 
 namespace Tracker.DebugHost.Tracking;
 
@@ -552,6 +553,7 @@ public sealed class TrackerDiagnosticsLogReader
         var skippedMessageCount = 0;
         var messageNumber = 0;
         var reader = new McapReaderFactory(path);
+        RecordingMcapReader.ValidateIfRecording(path, reader);
         foreach (var message in reader.ReadMessages(new McapMessageFilter { Topic = "/diagnostics" }))
         {
             messageNumber++;

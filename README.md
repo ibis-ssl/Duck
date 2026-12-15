@@ -1,126 +1,81 @@
 # Duck
 
-Duck は SSL ロボット向けの支援リポジトリです。現在は SSL-Vision パケットの受信、未加工入力 / 追跡結果の可視化、公式形式の `TrackerWrapperPacket` の送信を行うトラッカー関連機能を中心にしています。
+Duck はロボットサッカー（SSL）のトラッカーです。SSL-Vision が検出したボールとロボットの位置から動きを追跡し、結果を Crane などのプログラムに送ります。
 
-Windows と Docker Desktop を使った Aspire 開発環境の準備・起動手順と構成図は、[開発用シミュレーション環境の利用手順](Testing/README.md)を参照してください。
+## やりたいことから選ぶ
 
-## リポジトリ構成
+| やりたいこと | 使うもの |
+| --- | --- |
+| シミュレーターで試合を動かし、Duck の出力が Crane に届くか確かめる | [Windows の開発用試合](#windows-の開発用試合) |
+| 検出位置と追跡結果をブラウザーで見比べる | [Tracker.DebugHost](#trackerdebughost) |
+| 画面を開かずに追跡結果を送る | [Tracker.RuntimeHost](#trackerruntimehost) |
+| 録画した試合をコマンドで分析する | [Tracker.CaptureReplay](#trackercapturereplay) |
 
-- `Tracker/Tracker.Core`: トラッカーの中核処理、パケット生成、実行契約。
-- `Tracker/Tracker.RuntimeHost`: 画面なしで SSL-Vision を受信し、トラッカーを周期実行して公式形式の `TrackerWrapperPacket` を送信する実行用アプリケーション。
-- `Tracker/Tracker.DebugHost`: SSL-Vision から受信した検出情報とトラッカーの追跡結果を表示する ASP.NET Core のアプリケーション。
-- `Tracker/Tracker.CaptureReplay`: 保存済みのキャプチャーを再生・分析する CLI ツール。
-- `Tracker/Tracker.Tests`: トラッカーとサーバー周辺のテスト。
-- `TrackerConnectionLib`: トラッカー接続用の再利用ライブラリ。
-- `TrackerConnectionLibExample`: `TrackerConnectionLib` の利用例となるクライアント。
-- `SslProto`: トラッカーのコンポーネントが使う通信形式の生成型。
-- `reports`: 調査、レビュー、引き継ぎ、検証レポート。
+以下のコマンドは .NET 10 SDK を使い、リポジトリの最上位で実行します。
+試合を起動せずに各ツールを初めて使う場合は、先に[通信定義を準備](#トラッカーを単体で使う)してください。
 
-## 参考仕様資料
+## Windows の開発用試合
 
-[ibis-ssl の仕様資料](reference/specs)は、参照用の Git サブモジュールです。親リポジトリは参照先の Git コミットを固定して記録し、資料を更新するときはサブモジュールの参照コミットを更新します。Duck の実行には不要です。
+Git と WSL を用意し、Docker Desktop を Linux コンテナで起動します。
+接続先は `desktop-linux` です。初回は [Docker Desktop の要件](Testing/README.md#準備)を確認してください。
 
-## 前提
+変更のない作業コピーで次を実行します。起動ツールが不足している通信定義とイメージを取得し、Windows 上の Duck と Docker 内のシミュレーターや Crane を接続します。
 
-- .NET SDK 10.0
-- `Tracker.RuntimeHost` または `Tracker.DebugHost` で SSL-Vision を受信する場合は SSL-Vision 互換のパケット送信元
-
-## ビルド
-
-リポジトリの最上位から実行します。
-
-```bash
-dotnet build Tracker/Tracker.Tests/Tracker.Tests.csproj --no-restore
+```powershell
+dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 ```
 
-Codex の隔離環境でキャッシュの影響を避けた検証記録を取りたい場合は、リポジトリ内の一時領域を明示します。
+試合後は `artifacts/duck-simulation/<run-id>/windows-match-result.json` を開きます。
+`firstTracker` は Duck の追跡結果を受信した記録です。`firstWorldModel` に `tracker_detected: true` と `available_tracker: true` があれば、Crane は追跡結果を利用できる状態です。
+
+試合を自分で操作する場合は、[開発用シミュレーションの起動手順](Testing/README.md)に従い、引数なしで起動します。こちらは初回に通信定義の準備が必要です。
+
+## トラッカーを単体で使う
+
+初回は次のコマンドで通信定義を準備します。DebugHost と RuntimeHost で現在の動きを追跡するには、別途 SSL-Vision 互換の送信元が必要です。
 
 ```bash
-mkdir -p .codex-dotnet-home .codex-nuget-packages
-
-DOTNET_CLI_HOME="$PWD/.codex-dotnet-home" \
-NUGET_PACKAGES="$PWD/.codex-nuget-packages" \
-dotnet build Tracker/Tracker.Tests/Tracker.Tests.csproj --no-cache --force
+git submodule update --init -- SslProto/src/external/ssl-game-controller SslProto/src/external/ssl-simulation-protocol
 ```
 
-## テスト
+### Tracker.DebugHost
 
 ```bash
-dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --no-restore
+dotnet run --project Tracker/Tracker.DebugHost --launch-profile http -- --Tracker:Enabled=true --Tracker:PublishUdp=false
 ```
 
-## Aspire全体受入の起動設定
+起動後に `http://localhost:5289` を開きます。この例では追跡結果を画面に表示し、UDP では送信しません。
+画面操作と設定の変更は [DebugHost の利用手順](Tracker/Tracker.DebugHost/README.md)を参照してください。
 
-全体受入試験では、AppHostと受入試験に同じ識別子と設定ファイルの場所を渡します。設定ファイルは実行ごとに別の名前を使い、既存のものを再利用しません。AppHostの起動前に次を設定してください。
-
-```bash
-stack_id="local-$(date -u +%Y%m%dT%H%M%SZ)-$$"
-results_dir="$PWD/artifacts/aspire-full-stack"
-mkdir -p "$results_dir"
-manifest_path="$results_dir/crane-fixture-$stack_id.json"
-export Testing__StackOwnership__StackId="$stack_id"
-export Testing__StackOwnership__LockPath="${TMPDIR:-/tmp}/duck-aspire-$stack_id.lock"
-export Testing__Crane__FixtureManifestPath="$manifest_path"
-export DUCK_ASPIRE_STACK_ID="$stack_id"
-export DUCK_ASPIRE_FIXTURE_MANIFEST="$manifest_path"
-```
-
-起動から全資源の準備完了、所有者と識別子の確認、受入試験、所有資源の後始末まで、CIと同じ順序で行います。手順と後始末の対象は[CIの設定](.github/workflows/dotnet-test.yml)を参照してください。準備完了前に全体受入試験を開始しません。
-
-## Tracker.DebugHost の起動
-
-```bash
-dotnet run --project Tracker/Tracker.DebugHost --launch-profile https
-```
-
-既定の起動設定では、次の URL に接続できます。
-
-- `https://localhost:7042`
-- `http://localhost:5289`
-
-`Tracker.DebugHost` の設定、UI、設定プロファイルの切り替え、API の詳細は [DebugHost の利用手順](Tracker/Tracker.DebugHost/README.md) を参照してください。
-
-## `sim` 設定プロファイルで起動する例
-
-### `Tracker.RuntimeHost` の場合
+### Tracker.RuntimeHost
 
 ```bash
 dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profile sim
 ```
 
-`--profile <name>` は `Tracker.RuntimeHost` の起動時に有効な設定プロファイルを指定します。未指定時は `appsettings.json` の `Tracker:ActiveProfileName` を使います。
-同梱の `sim` 設定では、順序を補正する時間幅は 10 ms（`ReorderWindowNs=10000000`）です。
+ロボットは [ER-Force 方式](Tracker/Design/Core/Details/tracker-robot-comparison.md)で追跡します。ボールは従来どおり Duck が追跡します。旧方式で記録した試合も [保存結果を再生](Tracker/Tracker.CaptureReplay/README.md#試合録画の通常再生と再計算)できます。
 
-### `Tracker.DebugHost` の場合
+同梱の `sim` 設定では、検出情報を `224.5.23.2:10020` で受信し、追跡結果を `TrackerWrapperPacket` として `224.5.23.2:11010` に送ります。
+`--profile` を省略すると、[設定ファイル](Tracker/Tracker.RuntimeHost/appsettings.yaml)の `Tracker:ActiveProfileName` を使います。別の YAML で起動するには `--RuntimeYaml=/path/to/field.yaml` を渡します。上書きの順番と再読込については[単体起動と設定](Tracker/Design/RuntimeHost/runtime-host-plan.md#単体起動と設定)を参照してください。
+
+### Tracker.CaptureReplay
 
 ```bash
-dotnet run --project Tracker/Tracker.DebugHost --launch-profile https
+dotnet run --project Tracker/Tracker.CaptureReplay -- --capture match.mcap
 ```
 
-`sim` 設定プロファイルの既定設定では SSL-Vision を `224.5.23.2:10020` で受信し、公式形式の `TrackerWrapperPacket` を `224.5.23.2:11010` へ送信します。
+`match.mcap` は録画ファイルのパスに置き換えます。保存時の追跡状態と判定イベントを処理順に表示します。
+MCAP の再計算と JSONL キャプチャーの遅延分析は [CaptureReplay の利用手順](Tracker/Tracker.CaptureReplay/README.md)を参照してください。
 
-## 開発用シミュレーションの起動
+## 開発とテスト
 
-Windows で以下を実行します。起動するファイルが属する作業木を使い、必要な発行と構築を毎回行います。停止するときは同じ端末で `Ctrl+C` を押し、終了と記録が完了したことを確認してください。
+追跡処理のテストには、[単体起動](#トラッカーを単体で使う)と同じ通信定義が必要です。開発用シミュレーションを停止してから実行します。
 
-```powershell
-dotnet run --file scripts/start-duck-simulation.cs
+```bash
+dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj
 ```
 
-追跡処理の試験は起動した環境を停止してから実行します。
-
-```powershell
-dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --no-restore
-```
-
-資源を保持する場合は、起動と削除に同じ識別子を指定します。保持した資源は再起動時に再利用される場合があるため、変更を反映するには通常起動を使うか、既存の資源を明示的に削除してから起動します。資源を再利用した過去の測定と今回の検証範囲は、[起動手順の検証範囲](Testing/README.md#検証範囲と未確認事項)を参照してください。
-
-```powershell
-dotnet run --file scripts/start-duck-simulation.cs -- --persistent --stack-id duck-local-dev
-# 終了後、同じ識別子で再起動
-dotnet run --file scripts/start-duck-simulation.cs -- --persistent --stack-id duck-local-dev
-# 使い終えた資源を削除
-dotnet run --file scripts/start-duck-simulation.cs -- --stop-persistent --stack-id duck-local-dev
-```
-
-この手順はbase simulationとTrackerのローカル確認用です。Game Controllerのmatch設定とUI操作は手動です。Auto-refereeテストは今後の用途で、まだ実装・検証していません。
+- [シミュレーションの構成と試験手順](Testing/README.md)：試合の設定、録画、終了後の確認
+- [トラッカーの設計](Tracker/Design/Core/README.md)：検出情報の処理から追跡結果の出力まで
+- [開発環境の通信経路](Testing/duck-development-udp-design.md)：Windows と Docker の間でやり取りするデータ
+- [参考仕様](reference/specs)：実行には不要な参照用サブモジュール

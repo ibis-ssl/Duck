@@ -13,7 +13,7 @@ public static class RuntimeTrackerConfigurationResolver
     /// <param name="options">RuntimeHost の tracker 設定。</param>
     /// <returns>coordinator に適用する解決済み runtime 設定。</returns>
     /// <exception cref="ArgumentNullException"><paramref name="options"/> が <see langword="null"/> の場合。</exception>
-    /// <exception cref="InvalidOperationException">active profile が設定一覧に存在しない場合。</exception>
+    /// <exception cref="InvalidOperationException">プロファイルまたはロボット追跡方式が不正な場合。</exception>
     public static TrackerRuntimeResolvedOptions Resolve(RuntimeTrackerOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -29,6 +29,12 @@ public static class RuntimeTrackerConfigurationResolver
             EngineSettings = new TrackerEngineSettings
             {
                 ProfileName = profileName,
+                ErForceNearbyIdRejection = options.ErForceNearbyIdRejection,
+                RobotTrackingMode = options.RobotTrackingMode switch
+                {
+                    nameof(RobotTrackingMode.ErForce) => RobotTrackingMode.ErForce,
+                    _ => throw new InvalidOperationException("Tracker:RobotTrackingMode には ErForce を指定してください。"),
+                },
                 ReorderWindowNs = profile.Engine.ReorderWindowNs,
                 MergeWindowNs = profile.Engine.MergeWindowNs,
                 GeometryResetFieldLengthThresholdMm = profile.Engine.GeometryResetFieldLengthThresholdMm,

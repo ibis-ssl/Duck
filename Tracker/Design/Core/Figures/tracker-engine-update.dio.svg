@@ -1,0 +1,115 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="3120" viewBox="0 0 360 1560" content="&lt;mxfile host=&quot;app.diagrams.net&quot; compressed=&quot;true&quot;&gt;&lt;diagram id=&quot;tracker-engine-update&quot; name=&quot;Update：受付から確定まで&quot;&gt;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&lt;/diagram&gt;&lt;/mxfile&gt;">
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0 0 L7 3.5 L0 7 Z" fill="#334155" />
+    </marker>
+  </defs>
+  <rect width="360" height="1560" fill="#fff" />
+  <text x="180" y="22" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="16" font-weight="bold" text-anchor="middle">Update：受付から確定まで</text>
+  <rect x="30" y="39" width="300" height="48" rx="7" fill="#e0f2fe" stroke="#0369a1" stroke-width="1.4" />
+  <text x="180.0" y="59.0" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="14" font-weight="bold" text-anchor="middle">TrackerEngine.Update</text>
+  <text x="180.0" y="77.0" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="14" font-weight="normal" text-anchor="middle">入力／制御要求</text>
+  <polygon points="180.0,111 298,143.0 180.0,175 62,143.0" fill="#fff4d9" stroke="#b45309" stroke-width="1.4" />
+  <text x="180.0" y="148.0" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="14" font-weight="bold" text-anchor="middle">切り替え要求あり？</text>
+  <rect x="8" y="205" width="236" height="84" rx="7" fill="#e0f2fe" stroke="#0369a1" stroke-width="1.4" />
+  <text x="126.0" y="225.35" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="11" font-weight="normal" text-anchor="middle">設定・名前を切り替え</text>
+  <text x="126.0" y="242.35" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="11" font-weight="normal" text-anchor="middle">Update</text>
+  <text x="126.0" y="259.35" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="11" font-weight="normal" text-anchor="middle">ClearPendingStateAndAdvanceLateCutoff</text>
+  <text x="126.0" y="276.35" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="11" font-weight="normal" text-anchor="middle">ProfileSwitched を追加</text>
+  <rect x="256" y="205" width="96" height="66" rx="7" fill="#fff" stroke="#64748b" stroke-width="1.4" />
+  <text x="304.0" y="224.9" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="14" font-weight="normal" text-anchor="middle">要求なし</text>
+  <text x="304.0" y="242.9" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="14" font-weight="normal" text-anchor="middle">名前を設定</text>
+  <text x="304.0" y="260.9" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="14" font-weight="normal" text-anchor="middle">Update</text>
+  <polygon points="180.0,319 298,351.0 180.0,383 62,351.0" fill="#fff4d9" stroke="#b45309" stroke-width="1.4" />
+  <text x="180.0" y="356.0" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="14" font-weight="bold" text-anchor="middle">形状あり？</text>
+  <rect x="30" y="413" width="300" height="48" rx="7" fill="#e0f2fe" stroke="#0369a1" stroke-width="1.4" />
+  <text x="180.0" y="426.55" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="13" font-weight="normal" text-anchor="middle">形状の変換と初期化判定</text>
+  <text x="180.0" y="441.55" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="13" font-weight="normal" text-anchor="middle">CreateGeometrySnapshot</text>
+  <text x="180.0" y="456.55" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="13" font-weight="normal" text-anchor="middle">ShouldResetForGeometryChange</text>
+  <polygon points="180.0,485 298,517.0 180.0,549 62,517.0" fill="#fff4d9" stroke="#b45309" stroke-width="1.4" />
+  <text x="180.0" y="522.0" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="14" font-weight="bold" text-anchor="middle">既存形状あり？</text>
+  <polygon points="180.0,595 310,639.0 180.0,683 50,639.0" fill="#fff4d9" stroke="#b45309" stroke-width="1.4" />
+  <text x="180.0" y="644.0" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="14" font-weight="bold" text-anchor="middle">大幅変更？</text>
+  <rect x="8" y="717" width="236" height="84" rx="7" fill="#e0f2fe" stroke="#0369a1" stroke-width="1.4" />
+  <text x="126.0" y="732.85" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="11" font-weight="normal" text-anchor="middle">旧状態を消去</text>
+  <text x="126.0" y="747.85" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="11" font-weight="normal" text-anchor="middle">ClearPendingStateAndAdvanceLateCutoff</text>
+  <text x="126.0" y="762.85" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="11" font-weight="normal" text-anchor="middle">GeometryReset を追加</text>
+  <text x="126.0" y="777.85" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="11" font-weight="normal" text-anchor="middle">強制確定を指定</text>
+  <text x="126.0" y="792.85" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="11" font-weight="normal" text-anchor="middle">Update</text>
+  <rect x="256" y="717" width="96" height="84" rx="7" fill="#fff" stroke="#64748b" stroke-width="1.4" />
+  <text x="304.0" y="746.0" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="14" font-weight="bold" text-anchor="middle">小幅</text>
+  <text x="304.0" y="764.0" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="14" font-weight="normal" text-anchor="middle">初期化なし</text>
+  <text x="304.0" y="782.0" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="14" font-weight="normal" text-anchor="middle">強制なし</text>
+  <rect x="30" y="835" width="300" height="48" rx="7" fill="#e0f2fe" stroke="#0369a1" stroke-width="1.4" />
+  <text x="180.0" y="848.55" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="13" font-weight="normal" text-anchor="middle">geometrySnapshot</text>
+  <text x="180.0" y="863.55" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="13" font-weight="normal" text-anchor="middle">新しい形状へ更新</text>
+  <text x="180.0" y="878.55" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="13" font-weight="normal" text-anchor="middle">Update</text>
+  <polygon points="180.0,1028 280,1063.0 180.0,1098 80,1063.0" fill="#fff4d9" stroke="#b45309" stroke-width="1.4" />
+  <text x="180.0" y="1068.0" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="14" font-weight="bold" text-anchor="middle">検出あり？</text>
+  <rect x="30" y="1128" width="300" height="48" rx="7" fill="#e0f2fe" stroke="#0369a1" stroke-width="1.4" />
+  <text x="180.0" y="1141.55" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="13" font-weight="normal" text-anchor="middle">観測時刻を選ぶ</text>
+  <text x="180.0" y="1156.55" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="13" font-weight="normal" text-anchor="middle">CreateBufferedDetection</text>
+  <text x="180.0" y="1171.55" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="13" font-weight="normal" text-anchor="middle">SelectEventTimeSeconds</text>
+  <polygon points="180.0,1200 280,1235.0 180.0,1270 80,1235.0" fill="#fff4d9" stroke="#b45309" stroke-width="1.4" />
+  <text x="180.0" y="1240.0" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="14" font-weight="bold" text-anchor="middle">遅延境界以下？</text>
+  <rect x="8" y="1298" width="150" height="48" rx="7" fill="#dcfce7" stroke="#15803d" stroke-width="1.4" />
+  <text x="83.0" y="1311.55" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="13" font-weight="normal" text-anchor="middle">破棄</text>
+  <text x="83.0" y="1326.55" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="13" font-weight="normal" text-anchor="middle">drop +1</text>
+  <text x="83.0" y="1341.55" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="13" font-weight="normal" text-anchor="middle">Update</text>
+  <rect x="170" y="1298" width="182" height="66" rx="7" fill="#e0f2fe" stroke="#0369a1" stroke-width="1.4" />
+  <text x="261.0" y="1313.05" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="13" font-weight="normal" text-anchor="middle">正常受付</text>
+  <text x="261.0" y="1328.05" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="13" font-weight="normal" text-anchor="middle">バッファへ追加</text>
+  <text x="261.0" y="1343.05" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="13" font-weight="normal" text-anchor="middle">最新観測時刻を更新</text>
+  <text x="261.0" y="1358.05" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="13" font-weight="normal" text-anchor="middle">Update</text>
+  <rect x="30" y="1398" width="300" height="66" rx="7" fill="#e0f2fe" stroke="#0369a1" stroke-width="1.4" />
+  <text x="180.0" y="1418.0" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="14" font-weight="bold" text-anchor="middle">FlushCommittedFrames</text>
+  <text x="180.0" y="1436.0" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="14" font-weight="normal" text-anchor="middle">未確定分を判定</text>
+  <text x="180.0" y="1450" fill="#075985" font-family="Noto Sans CJK JP, sans-serif" font-size="14" font-weight="normal" text-anchor="middle">確定処理の詳細</text>
+  <rect x="30" y="1494" width="300" height="48" rx="7" fill="#dcfce7" stroke="#15803d" stroke-width="1.4" />
+  <text x="180.0" y="1507.55" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="13" font-weight="normal" text-anchor="middle">TrackerUpdateResult</text>
+  <text x="180.0" y="1522.55" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="13" font-weight="normal" text-anchor="middle">全確定結果・イベント・診断</text>
+  <text x="180.0" y="1537.55" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="13" font-weight="normal" text-anchor="middle">Update</text>
+  <rect x="30" y="912" width="300" height="107" rx="7" fill="#fff" stroke="#fff" stroke-width="1.4" />
+  <text x="180.0" y="926.0" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="14" font-weight="bold" text-anchor="middle">初回は初期化・強制なし</text>
+  <text x="180.0" y="943.0" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="14" font-weight="normal" text-anchor="middle">設定切替と形状の大幅変更が</text>
+  <text x="180.0" y="960.0" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="14" font-weight="normal" text-anchor="middle">同一入力で成立した場合</text>
+  <text x="180.0" y="977.0" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="14" font-weight="normal" text-anchor="middle">ProfileSwitched</text>
+  <text x="180.0" y="994.0" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="14" font-weight="normal" text-anchor="middle">↓ GeometryReset</text>
+  <text x="180.0" y="1011.0" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="14" font-weight="normal" text-anchor="middle">↓ WorldFrameCommitted（確定時）</text>
+  <polyline points="180.0,87 180.0,111" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)" />
+  <polyline points="121,159 126,188 126,205" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)" />
+  <text x="91" y="190" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="12" font-weight="normal" text-anchor="middle">あり</text>
+  <polyline points="239,159 239,174 304,174 304,205" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)" />
+  <text x="280" y="194" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="12" font-weight="normal" text-anchor="middle">なし</text>
+  <polyline points="126,289 126,303 180,303 180,319" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)" />
+  <polyline points="304,271 304,303 180,303 180,319" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)" />
+  <polyline points="180.0,383 180.0,413" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)" />
+  <text x="210" y="403" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="12" font-weight="normal" text-anchor="middle">あり</text>
+  <polyline points="62,351 4,351 4,1038 151.429,1038" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)" />
+  <text x="39" y="342" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="12" font-weight="normal" text-anchor="middle">形状なし</text>
+  <polyline points="180.0,461 180.0,485" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)" />
+  <polyline points="180.0,549 180.0,595" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)" />
+  <text x="211" y="584" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="12" font-weight="normal" text-anchor="middle">あり</text>
+  <polyline points="298,517 356,517 356,859 330,859" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)" />
+  <text x="323" y="508" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="12" font-weight="normal" text-anchor="middle">初回</text>
+  <polyline points="115,661 126,699 126,717" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)" />
+  <text x="76" y="699" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="12" font-weight="normal" text-anchor="middle">大幅変更</text>
+  <polyline points="245,661 304,699 304,717" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)" />
+  <text x="319" y="688" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="12" font-weight="normal" text-anchor="middle">なし</text>
+  <polyline points="126,801 126,818 180,818 180,835" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)" />
+  <polyline points="304,801 304,818 180,818 180,835" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)" />
+  <polyline points="180,883 180,901 344,901 344,1063 280,1063" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)" />
+  <polyline points="180.0,1098 180.0,1128" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)" />
+  <text x="208" y="1118" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="12" font-weight="normal" text-anchor="middle">あり</text>
+  <polyline points="180.0,1176 180.0,1200" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)" />
+  <polyline points="130,1252.5 130,1263 83,1263 83,1298" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)" />
+  <text x="108" y="1285" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="12" font-weight="normal" text-anchor="middle">はい</text>
+  <polyline points="230,1252.5 230,1263 261,1263 261,1298" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)" />
+  <text x="290" y="1285" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="12" font-weight="normal" text-anchor="middle">いいえ</text>
+  <polyline points="83,1346 83,1380 180,1380 180,1398" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)" />
+  <polyline points="261,1364 261,1380 180,1380 180,1398" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)" />
+  <polyline points="80,1063 18,1063 18,1085 4,1085 4,1422 30,1422" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)" />
+  <text x="49" y="1083" fill="#172536" font-family="Noto Sans CJK JP, sans-serif" font-size="12" font-weight="normal" text-anchor="middle">検出なし</text>
+  <polyline points="180,1464 180,1494" fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)" />
+</svg>
