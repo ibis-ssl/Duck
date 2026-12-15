@@ -7,6 +7,57 @@ namespace Tracker.Tests;
 
 public sealed class WindowsMatchMcapArchiveTests
 {
+    /// <summary>自動審判の記録・提案・採用が元の時刻で別系列に入り、審判指令が保たれることを確認する。</summary>
+    [Fact]
+    public void ArchiveMovesGcRefereeEventsToTheirRecordedTimes()
+    {
+        var directory = Directory.CreateTempSubdirectory("duck-gc-timeline");
+        try
+        {
+            var d = directory.FullName;
+            var capture = Path.Combine(d, "capture.jsonl");
+            const string command = """{"kind":"referee","source":"game-controller","receivedUtc":"2026-12-12T00:00:01.100Z","command":"Stop","counter":1}""";
+            var archive = Path.Combine(d, "capture.mcap");
+            File.WriteAllLines(capture,
+            [
+                """{"kind":"observer_started","utc":"2026-12-12T00:00:00.000Z"}""",
+                command,
+                """{"kind":"observer_stopped","utc":"2026-12-12T00:00:02.000Z","allReceived":true}""",
+            ]);
+            File.WriteAllLines(Path.Combine(d, "state-store.json.stream"),
+            [
+                """{"timestamp":"2026-12-11T23:59:59Z","change":{"addPassiveGameEventChange":{"gameEvent":{"type":"GOAL","origin":["outside"]}}}}""",
+                """{"timestamp":"2026-12-12T00:00:00.101123456Z","change":{"origin":"Engine","addPassiveGameEventChange":{"gameEvent":{"id":"first","type":"BALL_LEFT_FIELD_TOUCH_LINE","origin":["ER-Force"]}}}}""",
+                """{"timestamp":"2026-12-12T00:00:00.400Z","change":{"addPassiveGameEventChange":{"gameEvent":{"type":"GOAL","origin":["\uD800"]}}}}""",
+                """{"timestamp":"2026-12-12T00:00:00.700Z","state":{"proposalGroups":[{"id":"group","proposals":[{"gameEvent":{"id":"second","type":"BALL_LEFT_FIELD_TOUCH_LINE","origin":["TIGERs\u0020AutoRef"]}}]}]},"change":{"addProposalChange":{"proposal":{"gameEvent":{"id":"second","type":"BALL_LEFT_FIELD_TOUCH_LINE","origin":["TIGERs AutoRef"]}}}}}""",
+                """{"timestamp":"2026-12-12T00:00:01.700Z","statePre":{"proposalGroups":[{"id":"group","proposals":[{"gameEvent":{"id":"second","type":"BALL_LEFT_FIELD_TOUCH_LINE","origin":["TIGERs AutoRef"]}},{"gameEvent":{"id":"third","type":"BALL_LEFT_FIELD_TOUCH_LINE","origin":["Other AutoRef"]}}]}]},"change":{"acceptProposalGroupChange":{"groupId":"group","acceptedBy":"Majority"}}}""",
+                """{"timestamp":"2026-12-12T00:00:02.100Z","change":{"addPassiveGameEventChange":{"gameEvent":{"type":"GOAL","origin":["outside"]}}}}""",
+                """{"partial":""",
+            ]);
+            WindowsMatchMcapArchive.Write(d, capture, archive, new WindowsMatchMcapArchiveEvidence());
+            var bytes = File.ReadAllBytes(archive);
+            Assert.Contains("/match/gc/autoref-event", ReadTopics(bytes));
+            var messages = ReadMessages(bytes);
+            Assert.Equal(command, Encoding.UTF8.GetString(Assert.Single(messages, row => row.Channel == 6).Payload));
+            var timeline = messages.Where(row => row.Channel == 9).ToArray();
+            var start = (ulong)new DateTimeOffset(2026, 12, 12, 0, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds() * 1_000_000_000;
+            Assert.Equal(new[] { start + 101_123_400, start + 700_000_000, start + 1_700_000_000 }, timeline.Select(row => row.LogTime));
+            var events = timeline
+                .Select(row => JsonSerializer.Deserialize<JsonElement>(row.Payload)).ToArray();
+            Assert.Equal(new[] { "logged", "proposed", "accepted" },
+                events.Select(row => row.GetProperty("decision").GetString()));
+            Assert.Equal("2026-12-12T00:00:00.101123456Z", events[0].GetProperty("gcTimestamp").GetString());
+            Assert.Equal("ER-Force", events[0].GetProperty("origins")[0].GetString());
+            Assert.Equal("TIGERs AutoRef", events[1].GetProperty("origins")[0].GetString());
+            Assert.Equal("group", events[1].GetProperty("groupId").GetString());
+            Assert.Equal("Majority", events[2].GetProperty("acceptedBy").GetString());
+            Assert.Equal(new[] { "TIGERs AutoRef", "Other AutoRef" },
+                events[2].GetProperty("origins").EnumerateArray().Select(value => value.GetString()));
+            Assert.Equal(JsonValueKind.Null, events[2].GetProperty("gameEvent").ValueKind);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     [Fact]
     public void ArchiveIncludesReplayChannelsAndTheRecordedSettings()
     {
@@ -322,12 +373,12 @@ public sealed class WindowsMatchMcapArchiveTests
         return topics;
     }
 
-    private static List<(ushort Channel, byte[] Payload)> ReadMessages(byte[] bytes)
+    private static List<(ushort Channel, byte[] Payload, ulong LogTime)> ReadMessages(byte[] bytes)
     {
         using var stream = new MemoryStream(bytes);
         using var reader = new BinaryReader(stream);
         stream.Position = 8;
-        var messages = new List<(ushort Channel, byte[] Payload)>();
+        var messages = new List<(ushort Channel, byte[] Payload, ulong LogTime)>();
         while (stream.Position < bytes.Length - 8)
         {
             var opcode = reader.ReadByte();
@@ -337,9 +388,9 @@ public sealed class WindowsMatchMcapArchiveTests
             {
                 var channel = reader.ReadUInt16();
                 _ = reader.ReadUInt32();
+                var logTime = reader.ReadUInt64();
                 _ = reader.ReadUInt64();
-                _ = reader.ReadUInt64();
-                messages.Add((channel, reader.ReadBytes(checked((int)length - 22))));
+                messages.Add((channel, reader.ReadBytes(checked((int)length - 22)), logTime));
             }
             stream.Position = next;
         }

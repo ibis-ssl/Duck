@@ -893,7 +893,7 @@ if (windowsMatchDirectory is not null)
     }
     windowsMatchMounts = WindowsDevelopmentMatchInputs.PrepareFixture(windowsMatchDirectory,
         Path.Combine(AppContext.BaseDirectory, "Fixtures", "match"), craneTeamName, halfSeconds,
-        reverseInitialSides: standardWindowsMatch);
+        reverseInitialSides: standardWindowsMatch, recordErForceRefereeEvents: standardWindowsMatch);
 }
 var desktopBridgeSetting = builder.Configuration["Testing:IdentityControl:DesktopBridgeEnabled"];
 var enableStandardBaseDuckIdentityBridge =
@@ -1107,7 +1107,8 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
     if (windowsMatchDirectory is not null)
     {
         WindowsDevelopmentMatchInputs.AddVisionViewer(stack, builder, windowsMatchDirectory);
-        WindowsDevelopmentMatchInputs.AddPassiveTrackers(stack, builder, AppContext.BaseDirectory);
+        WindowsDevelopmentMatchInputs.AddPassiveTrackers(stack, builder, AppContext.BaseDirectory,
+            recordErForceRefereeEvents: standardWindowsMatch);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var preflight = await WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, identityExpectedEngineId!,
             new DockerComposeCommandRunner(), deadline.Token, prepareWindowsMatchInputs);
