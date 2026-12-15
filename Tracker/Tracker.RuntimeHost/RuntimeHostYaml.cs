@@ -5,6 +5,7 @@ using Configuration.Composition;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Configuration.Json;
 using Microsoft.Extensions.Hosting;
+using Tracker.Core;
 
 namespace Tracker.RuntimeHost;
 
@@ -53,7 +54,8 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
         var receive = configuration.GetSection(RuntimeTrackerReceiveOptions.SectionName).Get<RuntimeTrackerReceiveOptions>() ?? new();
         var host = configuration.GetSection(RuntimeHostOptions.SectionName).Get<RuntimeHostOptions>() ?? new();
         var tracker = RuntimeTrackerConfigurationResolver.Resolve(
-            configuration.GetSection(RuntimeTrackerOptions.SectionName).Get<RuntimeTrackerOptions>() ?? new());
+            configuration.GetSection(RuntimeTrackerOptions.SectionName).Get<RuntimeTrackerOptions>() ?? new(),
+            RuntimeTrackerConfigurationResolver.ReadStartupRegion(configuration));
         static bool IsIPv4(string? address) =>
             IPAddress.TryParse(address, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork;
         static bool IsOptionalIPv4(string? address) => string.IsNullOrWhiteSpace(address) || IsIPv4(address);
@@ -87,6 +89,7 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
             {
                 "VisionReceiver" => typeof(RuntimeVisionReceiverOptions),
                 "Tracker" => typeof(RuntimeTrackerOptions),
+                "Tracker:ObservationRegion" => typeof(TrackerObservationRegion),
                 "Tracker:Receive" => typeof(RuntimeTrackerReceiveOptions),
                 "Tracker:Diagnostics" => typeof(Dictionary<string, string>),
                 "RuntimeHost" => typeof(RuntimeHostOptions),
@@ -99,6 +102,10 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
             expected = Nullable.GetUnderlyingType(expected) ?? expected;
             if (node is ConfigValue.Mapping child && expected.IsClass && expected != typeof(string))
             {
+                if (expected == typeof(TrackerObservationRegion) && child.Values.Count == 0)
+                {
+                    throw new InvalidDataException("Tracker:ObservationRegion が空です。");
+                }
                 AddMapping(child, resolved, path, key + ":", expected);
                 continue;
             }
@@ -113,6 +120,7 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
             {
                 ScalarValueKind.Boolean when expected == typeof(bool) => value.Boolean.ToString(),
                 ScalarValueKind.Integer when expected == typeof(long) || expected == typeof(int)
+                    || (parent == typeof(TrackerObservationRegion) && expected == typeof(double))
                     => value.Integer.ToString(CultureInfo.InvariantCulture),
                 ScalarValueKind.Double when expected == typeof(double) => value.Double.ToString("R", CultureInfo.InvariantCulture),
                 ScalarValueKind.String when expected == typeof(string) => value.String,

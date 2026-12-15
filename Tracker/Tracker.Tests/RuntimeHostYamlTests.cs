@@ -190,6 +190,49 @@ public sealed class RuntimeHostYamlTests : IDisposable
         Assert.DoesNotContain(((IConfigurationRoot)builder.Configuration).Providers, p => p is RuntimeHostYaml);
     }
 
+    /// <summary>観測領域に欠落、余分な座標、型違い、非有限値、逆転があれば起動の前に拒否する。</summary>
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{ MaxXMm: 1, MinYMm: 0, MaxYMm: 1 }")]
+    [InlineData("{ MinXMm: 0, MaxXMm: 1, MinYMm: 0, MaxYMm: 1, Height: 1 }")]
+    [InlineData("{ MinXMm: '0', MaxXMm: 1, MinYMm: 0, MaxYMm: 1 }")]
+    [InlineData("{ MinXMm: 1, MaxXMm: 1, MinYMm: 0, MaxYMm: 1 }")]
+    [InlineData("{ MinXMm: 0, MaxXMm: 1, MinYMm: 2, MaxYMm: 1 }")]
+    [InlineData("{ MinXMm: 0, MaxXMm: 1, MinYMm: 0, MaxYMm: 1 }", "NaN")]
+    public async Task InvalidObservationRegionStopsStartup(string region, string? maxX = null)
+    {
+        Write("appsettings.yaml", $$"""
+            version: 1
+            instances:
+              - name: tracker
+                kind: duck.runtime
+                settings:
+                  Tracker:
+                    ObservationRegion: {{region}}
+            """);
+        var builder = CreateBuilder(maxX is null ? [] : [$"--Tracker:ObservationRegion:MaxXMm={maxX}"]);
+        var error = await Record.ExceptionAsync(() => RuntimeHostYaml.ConfigureAsync(builder, []));
+        Assert.True(error is InvalidDataException or ArgumentException, error?.ToString());
+    }
+
+    /// <summary>JSON で全域に戻した後に一辺だけを指定しても、消した矩形の他の三辺は使わない。</summary>
+    [Fact]
+    public async Task PartialOverrideAfterNullCannotReviveOldBounds()
+    {
+        Write("appsettings.yaml", """
+            version: 1
+            instances:
+              - name: tracker
+                kind: duck.runtime
+                settings:
+                  Tracker:
+                    ObservationRegion: { MinXMm: 0, MaxXMm: 1, MinYMm: 0, MaxYMm: 1 }
+            """);
+        Write("appsettings.json", """{"Tracker":{"ObservationRegion":null}}""");
+        var args = new[] { "--Tracker:ObservationRegion:MaxXMm=2" };
+        await Assert.ThrowsAsync<InvalidDataException>(() => RuntimeHostYaml.ConfigureAsync(CreateBuilder(args), args));
+    }
+
     /// <summary>実際の起動で YAML・JSON・CLI のログレベルが不正なら、値を漏らさず受信・録画の開始前に終了します。</summary>
     [Theory]
     [InlineData("yaml")]

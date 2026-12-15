@@ -1,4 +1,6 @@
-﻿using Tracker.Core;
+﻿using System.Globalization;
+using Microsoft.Extensions.Configuration;
+using Tracker.Core;
 
 namespace Tracker.RuntimeHost;
 
@@ -14,7 +16,9 @@ public static class RuntimeTrackerConfigurationResolver
     /// <returns>coordinator に適用する解決済み runtime 設定。</returns>
     /// <exception cref="ArgumentNullException"><paramref name="options"/> が <see langword="null"/> の場合。</exception>
     /// <exception cref="InvalidOperationException">プロファイルまたはロボット追跡方式が不正な場合。</exception>
-    public static TrackerRuntimeResolvedOptions Resolve(RuntimeTrackerOptions options)
+    public static TrackerRuntimeResolvedOptions Resolve(RuntimeTrackerOptions options) => Resolve(options, null);
+
+    internal static TrackerRuntimeResolvedOptions Resolve(RuntimeTrackerOptions options, TrackerObservationRegion? region)
     {
         ArgumentNullException.ThrowIfNull(options);
 
@@ -29,6 +33,7 @@ public static class RuntimeTrackerConfigurationResolver
             EngineSettings = new TrackerEngineSettings
             {
                 ProfileName = profileName,
+                ObservationRegion = region,
                 ErForceNearbyIdRejection = options.ErForceNearbyIdRejection,
                 RobotTrackingMode = options.RobotTrackingMode switch
                 {
@@ -56,6 +61,44 @@ public static class RuntimeTrackerConfigurationResolver
                 Uuid = options.Uuid,
             },
         };
+    }
+
+    // 再読込対象の RuntimeTrackerOptions とは分け、起動時の矩形だけを全プロファイルで使う。
+    internal static TrackerObservationRegion? ReadStartupRegion(IConfiguration configuration)
+    {
+        const string key = "Tracker:ObservationRegion";
+        var section = configuration.GetSection(key);
+        if (section.Value is not null)
+        {
+            throw new InvalidDataException($"{key} には矩形を指定してください。");
+        }
+
+        // JSON の null は下位の四辺をすべて解除する。その後に一辺だけ指定しても残り三辺を復活させない。
+        var fields = section.GetChildren();
+        if (configuration is IConfigurationRoot root)
+        {
+            var activeNames = root.Providers.Reverse()
+                .TakeWhile(provider => !provider.TryGet(key, out _))
+                .SelectMany(provider => provider.GetChildKeys([], key))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            fields = fields.Where(field => activeNames.Contains(field.Key));
+        }
+
+        var bounds = fields.ToDictionary(field => field.Key, StringComparer.OrdinalIgnoreCase);
+        if (bounds.Count == 0)
+        {
+            return null;
+        }
+        if (bounds.Count != 4 || bounds.Values.Any(field => field.GetChildren().Any()))
+        {
+            throw new InvalidDataException($"{key} には X、Y の上下限を指定してください。");
+        }
+        double Read(string name) =>
+            bounds.TryGetValue(name, out var field)
+                && double.TryParse(field.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
+                ? value : throw new InvalidDataException($"{key}:{name} には数値を指定してください。");
+
+        return new TrackerObservationRegion(Read("MinXMm"), Read("MaxXMm"), Read("MinYMm"), Read("MaxYMm"));
     }
 
     private static RuntimeTrackerProfileOptions ResolveProfile(

@@ -83,6 +83,129 @@ public sealed class RuntimeMatchRecordingTests
         }
     }
 
+    /// <summary>起動時の練習領域を再読込で変えず、コピーした MCAP だけで適用範囲と矩形外の元入力を復元する。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StartupRegion_SurvivesReloadAndTravelsWithUnfilteredPackets(bool enabled)
+    {
+        using var copy = new TemporaryDirectory();
+        var file = Path.Combine(copy.Path, "match.mcap");
+        var packets = new List<byte[]>();
+        using (var capture = new TemporaryDirectory())
+        {
+            File.WriteAllText(Path.Combine(capture.Path, "appsettings.yaml"), """
+                version: 1
+                instances:
+                  - name: tracker
+                    kind: duck.runtime
+                    settings:
+                      Tracker:
+                        PublishUdp: false
+                        ObservationRegion: { MinXMm: -20, MaxXMm: 20.5, MinYMm: -30, MaxYMm: 30 }
+                        Profiles:
+                          default:
+                            Engine: { ReorderWindowNs: 0, MergeWindowNs: 0 }
+                """);
+            if (!enabled)
+            {
+                File.WriteAllText(Path.Combine(capture.Path, "appsettings.json"), """{"Tracker":{"ObservationRegion":null}}""");
+            }
+            var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { ContentRootPath = capture.Path });
+            await RuntimeHostYaml.ConfigureAsync(builder, []);
+            var config = builder.Configuration;
+            config["RuntimeHost:MatchRecording:DirectoryPath"] = capture.Path;
+            var clock = new TestTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+            builder.Services.AddSingleton<TimeProvider>(clock).AddRuntimeHost(config);
+            using var host = builder.Build();
+            var recorder = host.Services.GetServices<IHostedService>().OfType<RuntimeMatchRecordingHostedService>().Single();
+            var session = host.Services.GetRequiredService<RuntimeMatchRecordingSession>();
+            var loop = host.Services.GetRequiredService<RuntimeHostOperationLoop>();
+            var buffer = host.Services.GetRequiredService<RuntimeVisionPacketBuffer>();
+            var diagnostics = host.Services.GetRequiredService<RuntimeVisionReceiverDiagnostics>();
+            await recorder.StartAsync(CancellationToken.None);
+
+            void Submit(uint number)
+            {
+                var packet = TrackerContractTestData.CreateDetectionPacket(number, 3,
+                    robotsYellow: [TrackerContractTestData.CreateRobot(7, x: 10), TrackerContractTestData.CreateRobot(8, x: 200)],
+                    balls: [TrackerContractTestData.CreateBall(x: 200), TrackerContractTestData.CreateBall(x: 10)],
+                    captureTimeSeconds: 1 + number * 0.01, sentTimeSeconds: 1 + number * 0.01);
+                packets.Add(packet.ToByteArray());
+                clock.SetUtcNow(clock.GetUtcNow().AddMilliseconds(10));
+                Assert.True(Receive(packet, clock.GetUtcNow(), buffer, diagnostics, session));
+                Assert.True(loop.ProcessLatestPacket());
+            }
+
+            Submit(1);
+            config["Tracker:ObservationRegion:MaxXMm"] = "400";
+            ((IConfigurationRoot)config).Reload();
+            Submit(2);
+            config["Tracker:ObservationRegion:MinXMm"] = "invalid";
+            config["Tracker:ErForceNearbyIdRejection"] = "true";
+            ((IConfigurationRoot)config).Reload();
+            Submit(3);
+            await recorder.StopAsync(CancellationToken.None);
+            File.Copy(Assert.Single(Directory.GetFiles(capture.Path, "*.mcap")), file);
+        }
+
+        Assert.Single(Directory.GetFiles(copy.Path));
+        var snapshot = RecordingMcapReader.Read(file);
+        Assert.Equal(packets.Count, snapshot.RawPackets.Count);
+        for (var i = 0; i < packets.Count; i++)
+        {
+            Assert.Equal(packets[i], snapshot.RawPackets[i].Payload);
+        }
+        var settings = RecordingMcapSettingsValidator.ReadAll(snapshot);
+        Assert.Equal(2, settings.Count);
+        Assert.False(settings[snapshot.EffectiveConfigurations[0].GenerationId].ErForceNearbyIdRejection);
+        Assert.True(settings[snapshot.EffectiveConfigurations[1].GenerationId].ErForceNearbyIdRejection);
+        var expected = enabled ? new TrackerObservationRegion(-20, 20.5, -30, 30) : null;
+        Assert.All(settings.Values, generation => Assert.Equal(expected, generation.ObservationRegion));
+        var frames = snapshot.Results.SelectMany(result => result.Frames).ToArray();
+        Assert.Equal(3, frames.Length);
+        Assert.All(frames, frame =>
+        {
+            Assert.Equal(enabled ? 1 : 2, frame.Robots.Count);
+            if (enabled)
+            {
+                Assert.Equal(10, Assert.Single(frame.Robots).XMm, precision: 3);
+                Assert.Equal(10, Assert.Single(frame.Balls).XMm, precision: 3);
+            }
+            var source = Assert.Single(frame.SourceDetections);
+            Assert.Equal([10f, 200f], source.RobotsYellow.Select(robot => robot.X));
+            Assert.Equal([200f, 10f], source.Balls.Select(ball => ball.X));
+        });
+
+        var otherArea = JsonNode.Parse(snapshot.EffectiveConfigurations[1].Configuration.GetRawText())!.AsObject();
+        otherArea["AreaSelection"] = RecordingMcapSettingsValidator.WriteAreaSelection(
+            new TrackerObservationRegion(0, 10, 0, 10)).Deserialize<JsonNode>();
+        var changed = snapshot.EffectiveConfigurations[1] with { Configuration = JsonSerializer.SerializeToElement(otherArea) };
+        Assert.Throws<InvalidDataException>(() => RecordingMcapSettingsValidator.ReadAll(snapshot with
+        {
+            EffectiveConfigurations = [snapshot.EffectiveConfigurations[0], changed],
+        }));
+    }
+
+    /// <summary>矩形の欠落・不正な座標・重複・無効と有効の矛盾は全域扱いにせず拒否する。</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData(", \"Rectangle\":{\"MaxXMm\":1,\"MinYMm\":0,\"MaxYMm\":1}")]
+    [InlineData(", \"Rectangle\":{\"MinXMm\":2,\"MaxXMm\":1,\"MinYMm\":0,\"MaxYMm\":1}")]
+    [InlineData(", \"Rectangle\":{\"MinXMm\":0,\"MaxXMm\":1,\"MinYMm\":0,\"MaxYMm\":1,\"maxYMm\":2}")]
+    [InlineData(", \"Enabled\":false, \"Rectangle\":{\"MinXMm\":0,\"MaxXMm\":1,\"MinYMm\":0,\"MaxYMm\":1}")]
+    public void InvalidRecordedRegion_IsNotTreatedAsAllField(string suffix)
+    {
+        var settings = JsonNode.Parse(CreateEffectiveConfiguration().GetRawText())!.AsObject();
+        settings.Remove("AreaSelection");
+        var json = settings.ToJsonString()[..^1] + """
+            , "AreaSelection":{"Enabled":true,"Scope":"rectangle","CoordinateSystem":"ssl-field-center","Units":"mm"
+            """ + suffix + "}}";
+        using var document = JsonDocument.Parse(json);
+        Assert.Throws<InvalidDataException>(() => RecordingMcapSettingsValidator.Read(
+            new RecordingMcapEffectiveConfiguration("initial", document.RootElement, DateTimeOffset.UnixEpoch)));
+    }
+
     [Fact]
     public async Task Recalculation_UsesLiveReloadAtItsRecordedProcessingBoundary()
     {
@@ -633,8 +756,10 @@ public sealed class RuntimeMatchRecordingTests
         var effectiveConfiguration = Assert.Single(recordingSnapshot.EffectiveConfigurations).Configuration;
         Assert.False(effectiveConfiguration.TryGetProperty("ObservationRegion", out _));
         var areaSelection = effectiveConfiguration.GetProperty("AreaSelection");
-        Assert.False(areaSelection.GetProperty("Enabled").GetBoolean());
-        Assert.Equal("all-field", areaSelection.GetProperty("Scope").GetString());
+        Assert.True(areaSelection.GetProperty("Enabled").GetBoolean());
+        Assert.Equal("rectangle", areaSelection.GetProperty("Scope").GetString());
+        Assert.Equal(resolvedOptions.EngineSettings.ObservationRegion,
+            RecordingMcapSettingsValidator.Read(recordingSnapshot.EffectiveConfigurations[0]).ObservationRegion);
         Assert.Equal("ssl-field-center", areaSelection.GetProperty("CoordinateSystem").GetString());
         Assert.Equal("mm", areaSelection.GetProperty("Units").GetString());
 
