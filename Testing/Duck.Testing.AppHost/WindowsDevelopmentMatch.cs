@@ -54,6 +54,7 @@ internal sealed class WindowsDevelopmentMatch(
         string? finalWorldModel = null;
         WindowsMatchTrackerSample? firstTracker = null;
         WindowsMatchTrackerSample? finalTracker = null;
+        PostGameTransportEvidence? postGameTransport = null;
         RefereeCommandSnapshot? kickoff = null;
         RefereeMatchTerminationResult? termination = null;
         GameControllerContinuationState? continuationAtFailure = null;
@@ -242,14 +243,56 @@ internal sealed class WindowsDevelopmentMatch(
 
             stage = "final_transport";
             using var final = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            final.CancelAfter(TimeSpan.FromSeconds(15));
-            var finalBaseline = await WaitForVisionAsync(after, final.Token);
-            finalTracker = await ReadLinuxTrackerAsync(udp, final.Token);
-            if (finalTracker.FrameNumber <= firstTracker.FrameNumber || finalTracker.Timestamp <= firstTracker.Timestamp)
-                throw new InvalidDataException("The Linux Tracker sample did not advance across the match.");
-            finalWorldModel = await WaitForCraneTrackerAsync(final.Token);
-            after = await WaitForVisionAsync(finalBaseline, final.Token);
+            if (PostGameTransport.Enabled(standardWindowsMatch, Environment.GetEnvironmentVariable("DUCK237_POST_GAME_TRANSPORT")))
+            {
+                stage = "post_game_transport";
+                final.CancelAfter(TimeSpan.FromSeconds(25));
+                PostGameTransport.RequirePostGame(termination);
+                await RequireOriginalReceiversAsync();
+
+                var visionBoundary = DateTimeOffset.UtcNow;
+                var vision = await WaitForVisionAsync(after, final.Token, visionBoundary);
+                var trackerBaseline = await ReadLinuxTrackerAsync(udp, final.Token);
+                finalTracker = await ReadFinalTrackerAsync();
+                PostGameTransport.RequireAdvance(vision, trackerBaseline, finalTracker);
+
+                var lower = await udp.ReadPostGameClockAsync(final.Token);
+                var crane = await WaitForCraneTrackerAsync(final.Token, lower);
+                var upper = await udp.ReadPostGameClockAsync(final.Token);
+                finalWorldModel = crane.Message;
+                var subsequentBoundary = DateTimeOffset.UtcNow;
+                after = await WaitForVisionAsync(vision, final.Token, subsequentBoundary);
+                await RequireOriginalReceiversAsync();
+                postGameTransport = PostGameTransport.Confirm(visionBoundary, vision, trackerBaseline, lower,
+                    crane.Receipt ?? throw new InvalidDataException("Missing Crane checkpoints."), upper, subsequentBoundary);
+            }
+            else
+            {
+                final.CancelAfter(TimeSpan.FromSeconds(15));
+                var finalBaseline = await WaitForVisionAsync(after, final.Token);
+                finalTracker = await ReadFinalTrackerAsync();
+                finalWorldModel = await WaitForCraneTrackerAsync(final.Token);
+                after = await WaitForVisionAsync(finalBaseline, final.Token);
+            }
             outcome = "passed";
+
+            async Task<WindowsMatchTrackerSample> ReadFinalTrackerAsync()
+            {
+                var sample = await ReadLinuxTrackerAsync(udp, final.Token);
+                if (sample.FrameNumber <= firstTracker.FrameNumber || sample.Timestamp <= firstTracker.Timestamp)
+                    throw new InvalidDataException("The Linux Tracker sample did not advance across the match.");
+                return sample;
+            }
+
+            async Task RequireOriginalReceiversAsync()
+            {
+                foreach (var service in new[] { "development-udp-transfer", "crane" })
+                {
+                    var expected = imageEvidence.Single(item => item.Service == service && item.VerificationStatus == "verified");
+                    if (expected.ContainerId is null || await ComposeAsync(final.Token, "ps", "--quiet", service) != expected.ContainerId)
+                        throw new InvalidDataException($"The verified {service} container changed during post-game observation.");
+                }
+            }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
@@ -282,14 +325,14 @@ internal sealed class WindowsDevelopmentMatch(
             outcome = await PersistResultAndStopAsync(
                 Path.Combine(resultDirectory, "windows-match-result.json"),
                 outcome,
-                () => JsonSerializer.Serialize(new
+                () => PostGameTransport.WithEvidence(JsonSerializer.Serialize(new
                 {
                     status = outcome, stage, failure, sourceCommit, stack.RunId, stack.ProjectName, preflight,
                     runningImages = imageEvidence, trackerTransport,
                     visionBefore = before, visionAfter = after, firstVision, firstTracker, finalTracker, firstWorldModel, finalWorldModel,
                     kickoff, inPlayProgress = progress.Evidence, termination, continuationAtFailure, postDeadlineControllerRead, kickoffSummary = startDiagnostics.Summary,
                     startDiagnostics = startDiagnostics.Snapshot(), lateKickoffActions = startDiagnostics.LateSnapshot(), continuationDiagnostics, simulatorSetup, postSetupVision,
-                }, JsonOptions),
+                }, JsonOptions), postGameTransport, JsonOptions),
                 new { actions = startDiagnostics.Snapshot(), lateKickoffActions = startDiagnostics.LateSnapshot(), kickoffSummary = startDiagnostics.Summary, postDeadlineControllerRead, simulatorSetup, postSetupVision },
                 continuationDiagnostics,
                 logger,
@@ -936,7 +979,7 @@ internal sealed class WindowsDevelopmentMatch(
     }
 
     private async Task<RuntimeVisionHealthResponse> WaitForVisionAsync(RuntimeVisionHealthResponse? previous,
-        CancellationToken token)
+        CancellationToken token, DateTimeOffset? receivedAfter = null)
     {
         var uri = new UriBuilder(await visionHealth.GetValueAsync(token)
             ?? throw new InvalidOperationException("The RuntimeHost diagnostic endpoint has not been allocated."))
@@ -954,7 +997,8 @@ internal sealed class WindowsDevelopmentMatch(
                 {
                     await using var body = await response.Content.ReadAsStreamAsync(token);
                     var current = await JsonSerializer.DeserializeAsync<RuntimeVisionHealthResponse>(body, JsonOptions, token);
-                    if (current is not null && IsFreshTransport(current, previous))
+                    if (current is not null && IsFreshTransport(current, previous) &&
+                        (receivedAfter is null || PostGameTransport.IsNewVision(current, receivedAfter.Value, DateTimeOffset.UtcNow)))
                         return current;
                 }
             }
@@ -975,15 +1019,25 @@ internal sealed class WindowsDevelopmentMatch(
         tracker.PublishSuccessCount > (previous?.TrackerOutput?.PublishSuccessCount ?? 0) &&
         tracker.PublishFailureCount == (previous?.TrackerOutput?.PublishFailureCount ?? 0);
 
-    private async Task<string> WaitForCraneTrackerAsync(CancellationToken token)
+    private async Task<string> WaitForCraneTrackerAsync(CancellationToken token) =>
+        (await WaitForCraneTrackerAsync(token, null)).Message;
+
+    private async Task<(string Message, PostGameReceipt? Receipt)> WaitForCraneTrackerAsync(
+        CancellationToken token, PostGameClock? boundary)
     {
+        const string echo = "source /root/ibis_ws/install/setup.bash && exec ros2 topic echo --qos-durability volatile --once /world_model";
         while (true)
         {
             var result = await stack.RunComposeAsync(runner, token,
                 "exec", "-T", "crane", "timeout", "8s", "bash", "-lc",
-                "source /root/ibis_ws/install/setup.bash && exec ros2 topic echo --qos-durability volatile --once /world_model");
+                boundary is null ? echo : "readlink /proc/self/ns/time && " + echo);
             if (result.ExitCode == 0 && HasCraneTracker(result.StandardOutput))
-                return result.StandardOutput;
+            {
+                if (boundary is null)
+                    return (result.StandardOutput, null);
+                if (PostGameTransport.ReadReceipt(result.StandardOutput, boundary) is { } receipt)
+                    return (result.StandardOutput[(result.StandardOutput.IndexOf('\n') + 1)..], receipt);
+            }
             await Task.Delay(250, token);
         }
     }
@@ -1803,6 +1857,9 @@ internal sealed class ComposeMatchUdp(Func<CancellationToken, string[], Task<str
 
     internal async Task<byte[]> ObserveAsync(string stream, CancellationToken token) =>
         Convert.FromBase64String(await compose(token, [.. TransferExecutable, "--observe", stream]));
+
+    internal async Task<PostGameClock> ReadPostGameClockAsync(CancellationToken token) =>
+        PostGameTransport.ParseClock(await compose(token, [.. TransferExecutable, "--post-game-clock"]));
 
     internal Task SendSimulatorControlAsync(byte[] datagram, CancellationToken token) =>
         compose(token, [.. TransferExecutable, "--send-simulator-control", Convert.ToBase64String(datagram)]);

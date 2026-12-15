@@ -7,6 +7,19 @@ using Duck.Testing.DevelopmentUdpTransfer;
 if (!OperatingSystem.IsLinux())
     throw new PlatformNotSupportedException("The container entry point requires Linux.");
 
+if (args is ["--post-game-clock"])
+{
+    // Linux の .NET 10 では Stopwatch は CLOCK_MONOTONIC。時刻名前空間を確認できない場合は比較しない。
+    if (new FileInfo("/proc/self/ns/time").LinkTarget is not { } clock ||
+        System.Diagnostics.Stopwatch.Frequency != 1_000_000_000)
+    {
+        Console.Error.WriteLine("Linux monotonic time namespace is unavailable.");
+        return 2;
+    }
+    Console.WriteLine(FormattableString.Invariant($"{clock} {System.Diagnostics.Stopwatch.GetTimestamp()}"));
+    return 0;
+}
+
 if (args is [SimulatorControlDatagramSender.EvidenceSendOption, var encodedWithEvidence])
 {
     byte[] datagram;

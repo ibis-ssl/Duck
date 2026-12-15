@@ -1,0 +1,123 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Duck.Testing.RefereeDriver;
+using Tracker.RuntimeHost;
+using YamlDotNet.RepresentationModel;
+
+namespace Duck.Testing.AppHost;
+
+internal sealed record PostGameClock(string TimeNamespace, long MonotonicNs);
+internal sealed record PostGameReceipt(string TimeNamespace, long ReceivedNs, int ParsedUs, int PublishedUs);
+internal sealed record PostGameTransportEvidence(
+    DateTimeOffset VisionBoundaryUtc, RuntimeVisionHealthResponse Vision, WindowsMatchTrackerSample TrackerBaseline,
+    PostGameClock AfterTracker, PostGameReceipt Crane, PostGameClock AfterCrane, DateTimeOffset SubsequentVisionBoundaryUtc);
+
+/// <summary>終了後の通信だけを観測する。得点差終了の判定や END_GAME の回数はここでは判定しない。</summary>
+internal static class PostGameTransport
+{
+    internal static bool Enabled(bool standardWindowsMatch, string? flag) => standardWindowsMatch && flag == "1";
+
+    internal static void RequirePostGame(RefereeMatchTerminationResult result)
+    {
+        if (!result.IsSuccess || result.LastSnapshot is not { Stage: Referee.Types.Stage.PostGame, PacketTimestamp: > 0 })
+            throw new InvalidDataException("Missing a confirmed POST_GAME packet.");
+    }
+
+    // Windows の時刻どうしだけを比較する。Linux で記録する Crane の時刻とは引き算しない。
+    internal static bool IsNewVision(RuntimeVisionHealthResponse sample, DateTimeOffset boundary, DateTimeOffset now) =>
+        sample.Diagnostics.LastReceivedAt > boundary && sample.Diagnostics.LastReceivedAt <= now &&
+        sample.TrackerOutput?.LastFrameReceivedAt > boundary && sample.TrackerOutput.LastFrameReceivedAt <= now;
+
+    internal static void RequireAdvance(RuntimeVisionHealthResponse vision, WindowsMatchTrackerSample previous,
+        WindowsMatchTrackerSample current)
+    {
+        if (previous is not { SourceName: "ibis", Uuid: "ibis", Timestamp: > 0 } ||
+            current is not { SourceName: "ibis", Uuid: "ibis" } ||
+            !double.IsFinite(current.Timestamp) || current.Timestamp <= previous.Timestamp ||
+            current.FrameNumber <= previous.FrameNumber ||
+            vision.TrackerOutput?.LatestFrameNumber is not { } sent || previous.FrameNumber < sent)
+            throw new InvalidDataException("No advancing ibis frames after the post-game Vision observation.");
+    }
+
+    internal static PostGameClock ParseClock(string output)
+    {
+        var fields = output.Trim().Split(' ');
+        if (fields.Length != 2 || !Regex.IsMatch(fields[0], @"\Atime:\[[1-9][0-9]*\]\z") ||
+            !long.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out var ns) || ns <= 0)
+            throw new InvalidDataException("Missing Linux monotonic clock or time namespace.");
+        return new(fields[0], ns);
+    }
+
+    // Crane は最初のチェックポイントに UDP 受信の絶対時刻を置く。古い入力の遅い公開を数えない。
+    internal static PostGameReceipt? ReadReceipt(string output, PostGameClock boundary)
+    {
+        var newline = output.IndexOf('\n');
+        var timeNamespace = newline < 0 ? null : output[..newline].TrimEnd('\r');
+        if (timeNamespace is null || timeNamespace != boundary.TimeNamespace)
+            throw new InvalidDataException("Crane and the UDP observer do not share a verified time namespace.");
+        var message = output[(newline + 1)..].TrimEnd();
+        if (message.EndsWith("\n---", StringComparison.Ordinal))
+            message = message[..^3];
+        var stream = new YamlStream();
+        stream.Load(new StringReader(message));
+        if (stream.Documents.Count != 1 || stream.Documents[0].RootNode is not YamlMappingNode root ||
+            Get(root, "ball_info") is not YamlMappingNode ball || Scalar(ball, "tracker_detected") != "true" ||
+            !(HasRobot(root, "robot_info_ours") || HasRobot(root, "robot_info_theirs")) ||
+            Get(root, "delay_checkpoints") is not YamlMappingNode delay ||
+            !long.TryParse(Scalar(delay, "reference_timestamp_ns"), NumberStyles.None, CultureInfo.InvariantCulture, out var ns) ||
+            ns <= boundary.MonotonicNs || Get(delay, "checkpoints") is not YamlSequenceNode points)
+            return null;
+
+        int? parsed = null, published = null;
+        for (var index = 0; index < points.Children.Count; index++)
+        {
+            if (points[index] is not YamlMappingNode point || Scalar(point, "name") is not { } name ||
+                !int.TryParse(Scalar(point, "relative_time_us"), NumberStyles.None, CultureInfo.InvariantCulture, out var us))
+                return null;
+            if (index == 0 && name != "tracker_udp_received")
+                return null;
+            switch (name)
+            {
+                case "tracker_udp_received" when index != 0 || us != 0:
+                    return null;
+                case "tracker_parsed":
+                    if (parsed is not null) return null;
+                    parsed = us;
+                    break;
+                case "world_model_published":
+                    if (published is not null || parsed is null || us < parsed) return null;
+                    published = us;
+                    break;
+            }
+        }
+        return parsed.HasValue && published.HasValue ? new(timeNamespace, ns, parsed.Value, published.Value) : null;
+    }
+
+    internal static PostGameTransportEvidence Confirm(DateTimeOffset first, RuntimeVisionHealthResponse vision,
+        WindowsMatchTrackerSample trackerBaseline, PostGameClock lower, PostGameReceipt receipt,
+        PostGameClock upper, DateTimeOffset last)
+    {
+        if (lower.TimeNamespace != receipt.TimeNamespace || receipt.TimeNamespace != upper.TimeNamespace ||
+            receipt.ReceivedNs <= lower.MonotonicNs ||
+            receipt.ReceivedNs > upper.MonotonicNs || receipt.PublishedUs > (upper.MonotonicNs - receipt.ReceivedNs) / 1_000 ||
+            last <= first)
+            throw new InvalidDataException("Crane checkpoints fall outside the observed post-game interval.");
+        return new(first, vision, trackerBaseline, lower, receipt, upper, last);
+    }
+
+    internal static string WithEvidence(string result, PostGameTransportEvidence? evidence, JsonSerializerOptions options)
+    {
+        if (evidence is null) return result;
+        var document = JsonNode.Parse(result)!.AsObject();
+        document["postGameTransportEvidence"] = JsonSerializer.SerializeToNode(evidence, options);
+        return document.ToJsonString(options);
+    }
+
+    private static YamlNode? Get(YamlMappingNode node, string key) =>
+        node.Children.TryGetValue(new YamlScalarNode(key), out var value) ? value : null;
+    private static string? Scalar(YamlMappingNode node, string key) => (Get(node, key) as YamlScalarNode)?.Value;
+    private static bool HasRobot(YamlMappingNode root, string key) => Get(root, key) is YamlSequenceNode list &&
+        list.Children.OfType<YamlMappingNode>().Any(robot => Scalar(robot, "available_tracker") == "true");
+}
