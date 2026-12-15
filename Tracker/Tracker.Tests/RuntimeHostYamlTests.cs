@@ -373,8 +373,82 @@ public sealed class RuntimeHostYamlTests : IDisposable
         AssertDoesNotStart(output);
     }
 
+    /// <summary>確認コマンドを起動引数の後ろに置いた場合も通常起動へ進みません。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MisplacedInspectionIsRejectedBeforeNormalStartup(bool inlineProfile)
+    {
+        // 旧実装で通常起動を選んでも、ログ設定が不正ならサービスは開始されない。
+        string[] args = inlineProfile
+            ? ["--profile=sim", "config", "check", "--Logging:LogLevel:Default=invalid"]
+            : ["--profile", "sim", "config", "check", "--Logging:LogLevel:Default=invalid"];
+        var (exitCode, output, error) = await RunHostAsync(args);
+        Assert.Equal(2, exitCode);
+        Assert.Empty(output);
+        Assert.Contains("config check または config explain", error);
+        AssertDoesNotStart(output);
+    }
+
+    /// <summary>設定値として渡した config は、確認コマンドとみなしません。</summary>
+    [Theory]
+    [InlineData("--Tracker:SourceName")]
+    [InlineData("/Tracker:SourceName")]
+    public async Task ConfigOptionValueRetainsNormalArgumentMeaning(string option)
+    {
+        var (exitCode, output, error) = await RunHostAsync([option, "config", "--Logging:LogLevel:Default=invalid"]);
+        Assert.Equal(2, exitCode);
+        Assert.Empty(output);
+        Assert.Contains("設定を読み込めません", error);
+        Assert.DoesNotContain("config check または config explain", error);
+        AssertDoesNotStart(output);
+    }
+
+    /// <summary>確認する設定の起動引数に値がなければ、既定値で成功した扱いにしません。</summary>
+    [Theory]
+    [InlineData(false, "--RuntimeYaml")]
+    [InlineData(true, "--VisionReceiver:Port")]
+    public async Task InspectionRejectsTrailingOptionWithoutValue(bool explain, string option)
+    {
+        string[] args = explain ? ["config", "explain", "--key", "VisionReceiver:Port"] : ["config", "check"];
+        var (exitCode, output, error) = await RunHostAsync(args, finalArgument: option);
+        Assert.Equal(2, exitCode);
+        Assert.Empty(output);
+        Assert.Contains("config check または config explain", error);
+        AssertDoesNotStart(output);
+    }
+
+    /// <summary>利用される診断 HTTP ポートだけを、待受を開始せずに検証します。</summary>
+    [Theory]
+    [InlineData("abc", false, true, 2)]
+    [InlineData("0", false, true, 2)]
+    [InlineData("65536", false, true, 2)]
+    [InlineData("1", false, true, 0)]
+    [InlineData("65535", false, true, 0)]
+    [InlineData("abc", false, false, 0)]
+    [InlineData("abc", true, true, 0)]
+    public async Task InspectionChecksDiagnosticPortOnlyWhenUsed(string port, bool container, bool enabled, int expectedExitCode)
+    {
+        string[] args = ["config", "check", "--Testing:Mode=base",
+            $"--Testing:Diagnostics:Http:Enabled={enabled}", $"--Testing:Diagnostics:Http:Port={port}"];
+        var (exitCode, output, error) = await RunHostAsync(args, finalArgument: $"--Testing:ContainerMode={container}");
+        Assert.Equal(expectedExitCode, exitCode);
+        if (expectedExitCode == 0)
+        {
+            Assert.Contains("設定は有効です。", output);
+            Assert.Empty(error);
+        }
+        else
+        {
+            Assert.Empty(output);
+            Assert.Contains("設定を読み込めません", error);
+            Assert.DoesNotContain($"={port}", error);
+        }
+        AssertDoesNotStart(output);
+    }
+
     private async Task<(int ExitCode, string Output, string Error)> RunHostAsync(
-        IEnumerable<string> args, string? visionPortEnvironment = null)
+        IEnumerable<string> args, string? visionPortEnvironment = null, string? finalArgument = null)
     {
         var start = new ProcessStartInfo
         {
@@ -413,6 +487,10 @@ public sealed class RuntimeHostYamlTests : IDisposable
         start.ArgumentList.Add("--Testing:ContainerMode=false");
         start.ArgumentList.Add("--Tracker:Diagnostics:DirectoryPath=diagnostics");
         start.ArgumentList.Add("--RuntimeHost:MatchRecording:DirectoryPath=recordings");
+        if (finalArgument is not null)
+        {
+            start.ArgumentList.Add(finalArgument);
+        }
 
         using var child = Process.Start(start)!;
         var output = child.StandardOutput.ReadToEndAsync();
