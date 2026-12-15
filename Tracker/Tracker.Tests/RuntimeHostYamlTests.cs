@@ -390,6 +390,21 @@ public sealed class RuntimeHostYamlTests : IDisposable
         AssertDoesNotStart(output);
     }
 
+    /// <summary>設定値の位置にあっても、独立した確認操作の並びを通常起動に渡しません。</summary>
+    [Theory]
+    [InlineData("--identity-control", "config", "check")]
+    [InlineData("--identity-control", "config", "explain")]
+    [InlineData("--Tracker:SourceName", "config", "check")]
+    [InlineData("/Tracker:SourceName", "CONFIG", "ExPLain")]
+    public async Task ReservedInspectionSequenceDoesNotBecomeOptionValue(string option, string command, string operation)
+    {
+        // 修正前に通常起動へ分岐しても、ログ設定が不正ならサービスは開始されない。
+        var (exitCode, output, error) = await RunHostAsync([option, command, operation, "--Logging:LogLevel:Default=invalid"]);
+        Assert.Equal((2, ""), (exitCode, output));
+        Assert.Contains("config check または config explain", error);
+        AssertDoesNotStart(output);
+    }
+
     /// <summary>名前のない接頭辞が後続の確認コマンドを設定値として消費しないことを確認します。</summary>
     [Theory]
     [InlineData("--")]
@@ -422,11 +437,14 @@ public sealed class RuntimeHostYamlTests : IDisposable
 
     /// <summary>設定値として渡した config は、確認コマンドとみなしません。</summary>
     [Theory]
-    [InlineData("--Tracker:SourceName")]
-    [InlineData("/Tracker:SourceName")]
-    public async Task ConfigOptionValueRetainsNormalArgumentMeaning(string option)
+    [InlineData("--Tracker:SourceName", "config")]
+    [InlineData("/Tracker:SourceName", "config")]
+    [InlineData("--Tracker:SourceName", "config check")]
+    [InlineData("--Tracker:SourceName", "config", "--Tracker:Uuid", "check")]
+    [InlineData("--Tracker:SourceName=config", "check=value")]
+    public async Task ConfigOptionValueRetainsNormalArgumentMeaning(params string[] args)
     {
-        var (exitCode, output, error) = await RunHostAsync([option, "config", "--Logging:LogLevel:Default=invalid"]);
+        var (exitCode, output, error) = await RunHostAsync([.. args, "--Logging:LogLevel:Default=invalid"]);
         Assert.Equal(2, exitCode);
         Assert.Empty(output);
         Assert.Contains("設定を読み込めません", error);
@@ -441,6 +459,39 @@ public sealed class RuntimeHostYamlTests : IDisposable
         var (exitCode, output, error) = await RunHostAsync(["config", "check", "--Tracker:SourceName", "--literal"]);
         Assert.Equal(0, exitCode);
         Assert.Contains("設定は有効です。", output);
+        Assert.Empty(error);
+        AssertDoesNotStart(output);
+    }
+
+    /// <summary>設定提供元に黙って無視される形式を、設定確認の成功として扱いません。</summary>
+    [Theory]
+    [InlineData("check", "-RuntimeYaml", "missing.yaml")]
+    [InlineData("explain", "-VisionReceiver:Port", "12026")]
+    [InlineData("check", "--=x")]
+    [InlineData("check", "/=x")]
+    [InlineData("check", "=x")]
+    [InlineData("check", "bare")]
+    public async Task InspectionRejectsUnconsumedOrEmptyKeyArguments(string operation, params string[] overrides)
+    {
+        string[] args = operation == "explain"
+            ? ["config", "explain", "--key", "VisionReceiver:Port", .. overrides]
+            : ["config", "check", .. overrides];
+        var (exitCode, output, error) = await RunHostAsync(args);
+        Assert.Equal((2, ""), (exitCode, output));
+        Assert.Contains("config check または config explain", error);
+        AssertDoesNotStart(output);
+    }
+
+    /// <summary>分割指定、スラッシュ付きの分割指定、等号付きの指定で採用値を確認できます。</summary>
+    [Theory]
+    [InlineData("12026", "--VisionReceiver:Port", "12026")]
+    [InlineData("12027", "/VisionReceiver:Port", "12027")]
+    [InlineData("12028", "VisionReceiver:Port=12028")]
+    public async Task InspectionRetainsNamedOverrideForms(string expected, params string[] overrides)
+    {
+        var (exitCode, output, error) = await RunHostAsync(["config", "explain", "--key", "VisionReceiver:Port", .. overrides]);
+        Assert.Equal(0, exitCode);
+        Assert.Contains($"VisionReceiver:Port = {expected}", output);
         Assert.Empty(error);
         AssertDoesNotStart(output);
     }
