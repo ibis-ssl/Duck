@@ -90,35 +90,61 @@ YAML の変更は再起動で反映し、既存 JSON は従来の再読込を維
 
 ### 起動せずに設定を確認する
 
-設定ファイルを編集した後は、単体起動と同じ検証を通信なしで行える。受信ポートが想定と異なるときは、どの設定が優先されたかを確認できる。
+リポジトリの最上位で実行する。どちらのコマンドも結果を表示して終了し、受信、送信、録画、診断を開始しない。
+
+#### 設定ファイルを編集したら
 
 ```bash
 dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- config check
-dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- config explain --key VisionReceiver:Port --VisionReceiver:Port=12020
 ```
 
-`config explain` の表示対象は `VisionReceiver:Port` のみ。`--key` は `explain` の直後に一度だけ指定する。
-上の例では採用値は `12020`、採用元は「起動引数」となる。
-適用順は、この項目に値があった設定元を優先度の低い順に並べる。YAML 内の番号は合成時の適用順を示す。どの設定にも値がなければ「コード既定値」と表示する。
-通常起動と同じ `--RuntimeYaml`、`--profile`、環境変数、起動引数を使える。設定ファイルのパスや、採用しなかった値は表示しない。
-上書きの引数は、`--VisionReceiver:Port 12020`、`/VisionReceiver:Port 12020`、`VisionReceiver:Port=12020` のように名前と値を組にして、確認コマンドの後ろに置く。
-確認コマンドは、名前や値を省いた指定、対応していない短い指定、単独の文字列を受け付けない。
-等号で別の設定を指定した引数は、直前の引数の値にならない。例えば `--Tracker:SourceName --environment=Staging` はエラーとなる。
-値が `x=y` や `--environment=Staging` なら、`--Tracker:SourceName=x=y` のように設定名と一つの引数にする。
+成功すると「設定は有効です。トラッカーは起動していません。」と表示する。
+ポートの空きや通信の可否は検査しない。
 
-`RuntimeYaml`、`contentRoot`、`Tracker:Diagnostics:DirectoryPath`、`RuntimeHost:MatchRecording:DirectoryPath` は、区切り文字を含むパスを別の引数でも指定できる。例えば `--RuntimeYaml ./run=qa/settings.yaml` の等号はパスの一部となる。
-区切り文字のない `run=qa.yaml` は `--RuntimeYaml=run=qa.yaml` と書く。設定の階層名は、後ろに区切り文字があってもパスとはみなさない。
+#### 受信ポートが想定と違ったら
 
-受信ポートには `1` から `65535` までの整数を一つだけ指定する。例えば JSON の `"Port": [11456]` は配列なので、両方の確認コマンドがエラーを返す。
-より優先度の高い環境変数や起動引数で数値を指定すれば、その値を採用する。
+`config explain` で実際の採用値と、その値を決めた設定元を調べる。
 
-`dotnet run` の区切りの `--` は例のとおり一つだけ書く。名前のない `--` や `/` の後ろに確認コマンドを置いた場合も、起動せずに使い方を表示する。
-別々の引数として `config check` または `config explain` を先頭以外に置いた場合は、値の位置でも通常起動には進まない。値として渡す `config` 一語や、一つの引数にした `"config check"` はそのまま使える。
+```bash
+dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- config explain --key VisionReceiver:Port
+```
 
-成功時の終了コードは `0`。設定や指定方法が不正なら `2`、指定ファイルを読み込めない場合など確認を実行できなければ `1` を返す。
-コンテナ外で診断用の待受を有効にした場合、`Testing:Diagnostics:Http:Port` にも受信ポートと同じ単一の整数の規則を適用する。未指定なら `39108` を使う。
-診断が無効な場合やコンテナ内では、この項目を使わない。
-受信、送信、録画、診断の処理は開始しない。ポートが実際に空いているかなど、通信できるかどうかの確認は行わない。
+表示例：末尾に `--VisionReceiver:Port=12020` を加えた場合。
+
+| 表示 | 読み方 |
+| --- | --- |
+| `VisionReceiver:Port = 12020` | この設定で起動すると `12020` で受信する。 |
+| `採用元: 起動引数` | ファイルの値より起動引数を優先した。 |
+| `適用順` | 受信ポートを指定した設定元が並ぶ。右端の `起動引数` が採用元。 |
+
+`入口 YAML` と `取り込み YAML` の番号は合成順を表す。値の指定がなければ `コード既定値` と表示する。
+
+表示対象は受信ポートだけ。ファイル名や不採用の値は表示しない。
+
+#### 確認後の対応
+
+| 終了コード | 意味 | 次にすること |
+| --- | --- | --- |
+| `0` | 設定は有効 | 動かす場合は[単体起動](#単体起動と設定)に進む。 |
+| `1` | 検査を実行できない | 指定したファイルを読み取れるか確認する。 |
+| `2` | 設定または引数が不正 | 設定値と指定方法を見直す。 |
+| `130` | 確認を中断 | 必要ならもう一度実行する。 |
+
+#### 引数を追加するとき
+
+`--RuntimeYaml`、`--profile`、環境変数は通常起動と同じように使える。
+
+- `dotnet run` の区切り `--` は一つだけ書き、その直後に確認コマンドを置く。
+- `--key` は `explain` の直後に一度だけ指定する。
+- 上書きする設定は確認コマンドの後に置く。例：`--VisionReceiver:Port 12020`。
+
+| 項目 | 条件 |
+| --- | --- |
+| `VisionReceiver:Port` | `1` ～ `65535` の整数を一つだけ指定する。JSON の `"Port": [11456]` は配列なので、優先度の高い設定で整数を指定しなければエラーになる。 |
+| `Testing:Diagnostics:Http:Port` | コンテナ外で診断を有効にした場合だけ、同じ範囲の整数を一つ指定する。省略時は `39108`。 |
+
+等号を含む値は `--Tracker:SourceName=x=y` や `--RuntimeYaml=run=qa.yaml` のように一つの引数にまとめる。
+[引数を誤った場合の動作](../../../reports/issue-150-runtimehost-config-inspection.md#確認操作と設定値の区別)と[等号を含むファイル名の例](../../../reports/issue-150-runtimehost-config-inspection.md#等号を含むパスと設定キーの区別)を参照。
 
 ### 単体の受信と周期処理
 
