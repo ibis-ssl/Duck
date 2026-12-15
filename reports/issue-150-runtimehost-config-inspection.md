@@ -11,7 +11,7 @@
 
 Windows、.NET SDK `10.0.405`。既存の依存キャッシュと、この作業専用のビルド出力だけを使用した。
 
-- `RuntimeHostYamlTests` と `RuntimeRobotTrackingSettingsTests` の計32件が成功。合成時の既定値、取り込みと入口、JSON、環境変数、起動引数の順、コード既定値、入力の拒否を確認した。
+- `RuntimeHostYamlTests` と `RuntimeRobotTrackingSettingsTests` の計46件が成功。合成時の既定値、取り込みと入口、JSON、環境変数、起動引数の順、コード既定値、入力の拒否を確認した。
 - UDP と診断 HTTP の予定ポートを別のテスト用ソケットで確保した状態で、`check` と `explain` が成功した。受信と診断の開始メッセージ、診断と録画のディレクトリはなかった。
 - 同じ `Tracker.RuntimeHost.dll` を通常起動すると、ループバック UDP は待受を開始し、送った24バイトの Vision パケット1件を受信した。終了後、そのプロセスの待受は0件。
 - 実行ファイルで `config check` と `config explain --key VisionReceiver:Port` を直接実行した。上書きしたポートの採用元は「起動引数」。順番は「入口 YAML → 起動引数」だった。
@@ -21,3 +21,12 @@ dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --filter 'FullyQualifiedN
 ```
 
 標準の AppHost ビルドは、Windows の絶対パスを指定した出力で既存のパス結合エラー `MSB3191` が出る。上の指定では対象外の配布物作成を省いた。Docker、実機、AppHost の動作、文書検査は今回のローカル検証に含めていない。
+
+## レビュー指摘の再検証
+
+修正前の実行ファイルで追加13件を実行し、指摘に対応する7件が失敗した。通常起動に進む可能性がある再現では、不正なログ設定を渡してサービスの開始前に止めた。
+
+- `--profile sim config check` と `--profile=sim config check` は、通常起動ではなく使い方の案内を返し、終了コード `2` となった。
+- `config check --RuntimeYaml` と `config explain --key VisionReceiver:Port --VisionReceiver:Port` は、値の不足で終了コード `2` となった。通常の引数の値としての `config` や、引数に見える文字列の解釈は変えていない。
+- 非コンテナで使う診断ポートは `abc`、`0`、`65536` を拒否し、`1` と `65535` を受け付けた。診断を無効にした場合と、コンテナの固定ポートを使う場合は未使用のポート指定を検証しない。
+- 修正後の通常起動で `--Tracker:SourceName config` を指定し、ループバックで Vision パケット1件を受信した。終了後の待受は0件。
