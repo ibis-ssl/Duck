@@ -56,7 +56,7 @@ else
         {
             if (inspection != ConfigInspectionKind.None)
             {
-                RuntimeVisionDiagnosticsHttpService.ValidateListenerPort(builder.Configuration);
+                RuntimeHostConfigurationInspection.ValidateDiagnosticsPort(builder.Configuration);
             }
             builder.Services.AddHostedService<RuntimeVisionDiagnosticsHttpService>();
         }

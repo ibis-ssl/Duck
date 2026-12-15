@@ -103,7 +103,8 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- config e
 通常起動と同じ `--RuntimeYaml`、`--profile`、環境変数、起動引数を使える。設定ファイルのパスや、採用しなかった値は表示しない。
 上書きの引数は、`--VisionReceiver:Port 12020`、`/VisionReceiver:Port 12020`、`VisionReceiver:Port=12020` のように名前と値を組にして、確認コマンドの後ろに置く。
 確認コマンドは、名前や値を省いた指定、対応していない短い指定、単独の文字列を受け付けない。
-別の設定と紛らわしい値は、`--Tracker:SourceName=--key` のように等号でつなぐ。
+等号で別の設定を指定した引数は、直前の引数の値になることはない。例えば `--Tracker:SourceName --environment=Staging` は名前に対応する値がないためエラーとなる。
+文字列の値として `--environment=Staging` を指定するなら、`--Tracker:SourceName=--environment=Staging` と書く。
 
 受信ポートには `1` から `65535` までの整数を一つだけ指定する。例えば JSON の `"Port": [11456]` は配列なので、両方の確認コマンドがエラーを返す。
 より優先度の高い環境変数や起動引数で数値を指定すれば、その値を採用する。
@@ -112,7 +113,8 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- config e
 別々の引数として `config check` または `config explain` を先頭以外に置いた場合は、値の位置でも通常起動には進まない。値として渡す `config` 一語や、一つの引数にした `"config check"` はそのまま使える。
 
 成功時の終了コードは `0`。設定や指定方法が不正なら `2`、指定ファイルを読み込めない場合など確認を実行できなければ `1` を返す。
-コンテナ外で診断用の待受を有効にした場合、そのポートは `1` から `65535` までの整数でなければならない。
+コンテナ外で診断用の待受を有効にした場合、`Testing:Diagnostics:Http:Port` にも受信ポートと同じ単一の整数の規則を適用する。未指定なら `39108` を使う。
+診断が無効な場合やコンテナ内では、この項目を使わない。
 受信、送信、録画、診断の処理は開始しない。ポートが実際に空いているかなど、通信できるかどうかの確認は行わない。
 
 ### 単体の受信と周期処理

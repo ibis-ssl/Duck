@@ -521,6 +521,13 @@ public sealed class RuntimeHostYamlTests : IDisposable
     [InlineData("check", "--Tracker:SourceName", "--RuntimeYaml=ignored.yaml")]
     [InlineData("explain", "--Tracker:SourceName", "VisionReceiver:Port=12020")]
     [InlineData("explain", "--Tracker:SourceName", "/visionreceiver:port:0=15000")]
+    [InlineData("check", "--Tracker:SourceName", "--environment=Staging")]
+    [InlineData("explain", "--Tracker:SourceName", "/CoNtEnTrOoT=missing")]
+    [InlineData("check", "--Tracker:SourceName", "ApPlIcAtIoNnAmE=DuckInspectionFixture")]
+    [InlineData("explain", "--Tracker:SourceName", "hostBuilder:reloadConfigOnChange=invalid")]
+    [InlineData("check", "--Tracker:SourceName", "--OtherSetting=value")]
+    [InlineData("explain", "--Tracker:SourceName", "--environment", "--VisionReceiver:Port=12026")]
+    [InlineData("check", "--Tracker:SourceName", "--Other:Setting", "--VisionReceiver:Port=12026")]
     [InlineData("check", "-RuntimeYaml", "missing.yaml")]
     [InlineData("explain", "-VisionReceiver:Port", "12026")]
     [InlineData("check", "--=x")]
@@ -540,6 +547,7 @@ public sealed class RuntimeHostYamlTests : IDisposable
 
     /// <summary>分割指定、スラッシュ付きの分割指定、等号付きの指定で採用値を確認できます。</summary>
     [Theory]
+    [InlineData("12024", "--Tracker:SourceName=--environment=Staging", "--VisionReceiver:Port=12024")]
     [InlineData("12025", "--Tracker:SourceName=--key", "--VisionReceiver:Port=12025")]
     [InlineData("12026", "--VisionReceiver:Port", "12026")]
     [InlineData("12027", "/VisionReceiver:Port", "12027")]
@@ -550,6 +558,34 @@ public sealed class RuntimeHostYamlTests : IDisposable
         Assert.Equal(0, exitCode);
         Assert.Contains($"VisionReceiver:Port = {expected}", output);
         Assert.Empty(error);
+        AssertDoesNotStart(output);
+    }
+
+    /// <summary>独立した環境名とアプリ名の指定で、対応する JSON のポートを採用します。</summary>
+    [Theory]
+    [InlineData("--eNvIrOnMeNt=Staging", "appsettings.Staging.json")]
+    [InlineData("/applicationName=DuckInspectionFixture", "DuckInspectionFixture.settings.json")]
+    public async Task ExplainPortUsesHostSelectedJson(string argument, string jsonName)
+    {
+        Write(jsonName, """{"VisionReceiver":{"Port":12029}}""");
+        var (exitCode, output, error) = await RunHostAsync(["config", "explain", "--key", "VisionReceiver:Port", argument]);
+        Assert.Equal(0, exitCode);
+        Assert.Empty(error);
+        Assert.Contains("VisionReceiver:Port = 12029", output);
+        AssertDoesNotStart(output);
+    }
+
+    /// <summary>絶対パス内に等号があっても、別の設定ではなく YAML ファイルの場所として使います。</summary>
+    [Fact]
+    public async Task ExplainPortRetainsAbsoluteYamlPathWithEquals()
+    {
+        var folder = root.CreateSubdirectory("yaml=fixture");
+        var yaml = Path.Combine(folder.FullName, "entry.yaml");
+        File.WriteAllText(yaml, "version: 1\ninstances: [{ name: tracker, kind: duck.runtime, settings: { VisionReceiver: { Port: 12029 } } }]\n");
+        var (exitCode, output, error) = await RunHostAsync(["config", "explain", "--key", "VisionReceiver:Port", "--RuntimeYaml", yaml]);
+        Assert.Equal(0, exitCode);
+        Assert.Empty(error);
+        Assert.Contains("VisionReceiver:Port = 12029", output);
         AssertDoesNotStart(output);
     }
 
@@ -594,6 +630,58 @@ public sealed class RuntimeHostYamlTests : IDisposable
             Assert.DoesNotContain($"={port}", error);
         }
         AssertDoesNotStart(output);
+    }
+
+    /// <summary>診断に実際に使うポートに子項目があれば、同じ設定元の数値や既定値で成功した扱いにしません。</summary>
+    [Theory]
+    [InlineData("base", false, true, 2, "--Testing:Diagnostics:Http:Port:0=0")]
+    [InlineData("comparison", false, false, 2, "--Testing:Diagnostics:Http:Port:0=0")]
+    [InlineData("base", false, true, 2, "--Testing:Diagnostics:Http:Port=39109", "--Testing:Diagnostics:Http:Port:0=0")]
+    [InlineData("base", false, false, 0, "--Testing:Diagnostics:Http:Port:0=0")]
+    [InlineData("base", true, true, 0, "--Testing:Diagnostics:Http:Port:0=0")]
+    public async Task InspectionRejectsDiagnosticPortChildrenOnlyWhenUsed(
+        string mode, bool container, bool enabled, int expectedExitCode, params string[] overrides)
+    {
+        var (exitCode, output, error) = await RunHostAsync(
+            ["config", "check", $"--Testing:Mode={mode}", $"--Testing:Diagnostics:Http:Enabled={enabled}", .. overrides],
+            finalArgument: $"--Testing:ContainerMode={container}");
+        Assert.Equal(expectedExitCode, exitCode);
+        if (expectedExitCode == 0)
+        {
+            Assert.Contains("設定は有効です。", output);
+            Assert.Empty(error);
+        }
+        else
+        {
+            Assert.Empty(output);
+            Assert.Contains("設定を読み込めません", error);
+        }
+        AssertDoesNotStart(output);
+    }
+
+    /// <summary>診断ポートの配列、オブジェクト、null は拒否し、より上位の数値があれば採用します。</summary>
+    [Theory]
+    [InlineData("[0]")]
+    [InlineData("""{"nested":"private-marker"}""")]
+    [InlineData("[]")]
+    [InlineData("{}")]
+    [InlineData("null")]
+    [InlineData("\"\"")]
+    public async Task ExplainRejectsNonScalarDiagnosticPortButRetainsHigherScalar(string json)
+    {
+        Write("appsettings.json", """{"Testing":{"Diagnostics":{"Http":{"Port":""" + json + "}}}}");
+        string[] args = ["config", "explain", "--key", "VisionReceiver:Port", "--Testing:Diagnostics:Http:Enabled=true"];
+        var (invalidExitCode, invalidOutput, invalidError) = await RunHostAsync(args);
+        Assert.Equal((2, ""), (invalidExitCode, invalidOutput));
+        Assert.Contains("設定を読み込めません", invalidError);
+        Assert.DoesNotContain("private-marker", invalidError);
+        AssertDoesNotStart(invalidOutput);
+
+        var (validExitCode, validOutput, validError) = await RunHostAsync([.. args, "--Testing:Diagnostics:Http:Port=39109"]);
+        Assert.Equal(0, validExitCode);
+        Assert.Empty(validError);
+        Assert.Contains("VisionReceiver:Port = 10020", validOutput);
+        AssertDoesNotStart(validOutput);
     }
 
     private async Task<(int ExitCode, string Output, string Error)> RunHostAsync(

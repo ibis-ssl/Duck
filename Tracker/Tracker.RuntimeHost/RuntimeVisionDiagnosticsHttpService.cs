@@ -40,17 +40,10 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
             ? "http://+:39108/"
             : $"http://127.0.0.1:{ReadLoopbackPort(configuration)}/";
 
-    /// <summary>診断を開始する構成について、待受を開かずに使用するポートを検証します。</summary>
-    internal static void ValidateListenerPort(IConfiguration configuration)
-    {
-        if (!configuration.GetValue<bool>("Testing:ContainerMode") && ReadLoopbackPort(configuration) is < 1 or > 65535)
-        {
-            throw new InvalidDataException();
-        }
-    }
+    internal const string LoopbackPortKey = "Testing:Diagnostics:Http:Port";
 
-    private static int ReadLoopbackPort(IConfiguration configuration) =>
-        configuration.GetValue<int?>("Testing:Diagnostics:Http:Port") ?? 39108;
+    internal static int ReadLoopbackPort(IConfiguration configuration) =>
+        configuration.GetValue<int?>(LoopbackPortKey) ?? 39108;
 
     /// <summary>受信診断と Tracker 出力の現在状態からヘルス応答を作成する。</summary>
     /// <param name="diagnostics">Vision および Tracker の受信診断。</param>

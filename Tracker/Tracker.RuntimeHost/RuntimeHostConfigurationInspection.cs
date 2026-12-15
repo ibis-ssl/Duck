@@ -69,7 +69,7 @@ internal static class RuntimeHostConfigurationInspection
             }
             if (form == OverrideForm.FollowingValue)
             {
-                if (i + 1 == args.Length || IsInspectionSetting(args[i + 1]))
+                if (i + 1 == args.Length || CannotBeFollowingValue(args[i + 1]))
                 {
                     return false;
                 }
@@ -85,20 +85,27 @@ internal static class RuntimeHostConfigurationInspection
         string.Equals(value, "check", StringComparison.OrdinalIgnoreCase)
         || string.Equals(value, "explain", StringComparison.OrdinalIgnoreCase);
 
-    private static bool IsInspectionSetting(string token)
+    private static bool CannotBeFollowingValue(string token)
     {
-        // --literal や絶対パスは値として許し、確認に使う設定だけは前の引数に取り込ませない。
-        if (ClassifyOverride(token, out var name) == OverrideForm.Unrecognized)
+        var form = ClassifyOverride(token, out var name);
+        if (form == OverrideForm.Unrecognized)
         {
             return false;
         }
 
+        // /設定=値 と区別できる絶対パスは、途中に等号があっても値として許す。
+        if (Path.IsPathFullyQualified(token) && (!token.StartsWith('/') || name.Contains('/')))
+        {
+            return false;
+        }
+
+        // 等号付きの指定は、設定名が将来増えても前の引数へ取り込ませない。
+        // --literal のような値は許し、単独でも意味を持つ設定名だけ区別する。
         const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
-        return name.Equals("key", comparison) || name.Equals("profile", comparison) || name.Equals("RuntimeYaml", comparison)
-            || name.StartsWith(RuntimeVisionReceiverOptions.SectionName + ":", comparison)
-            || name.StartsWith(RuntimeTrackerOptions.SectionName + ":", comparison)
-            || name.StartsWith(RuntimeHostOptions.SectionName + ":", comparison)
-            || name.StartsWith("Testing:", comparison) || name.StartsWith("Logging:", comparison);
+        return form == OverrideForm.InlineValue || name.Contains(':')
+            || name.Equals("key", comparison) || name.Equals("profile", comparison) || name.Equals("RuntimeYaml", comparison)
+            || name.Equals(HostDefaults.ApplicationKey, comparison) || name.Equals(HostDefaults.EnvironmentKey, comparison)
+            || name.Equals(HostDefaults.ContentRootKey, comparison);
     }
 
     private static OverrideForm ClassifyOverride(string token, out ReadOnlySpan<char> name)
@@ -116,26 +123,42 @@ internal static class RuntimeHostConfigurationInspection
             : prefixLength > 0 ? OverrideForm.FollowingValue : OverrideForm.Unrecognized;
     }
 
-    private static void ValidateVisionPortShape(IConfigurationRoot configuration)
+    private static void ValidatePortShape(IConfigurationRoot configuration, string key)
     {
         foreach (var provider in configuration.Providers.Reverse())
         {
-            // 配列やオブジェクトは子キーだけが残る。上位の単一値で上書き済みなら下位は検査しない。
-            if (provider.GetChildKeys([], VisionPortKey).Any())
+            // 採用元に子項目や空の値があれば、下位の値や既定値へ読み替えない。
+            var hasValue = provider.TryGet(key, out var value);
+            if (provider.GetChildKeys([], key).Any() || (hasValue && string.IsNullOrEmpty(value)))
             {
                 throw new InvalidDataException();
             }
-            if (provider.TryGet(VisionPortKey, out _))
+            if (hasValue)
             {
                 return;
             }
         }
     }
 
+    internal static void ValidateDiagnosticsPort(IConfigurationRoot configuration)
+    {
+        // コンテナーではこの項目を使わず、常に決まったポートで待ち受ける。
+        if (configuration.GetValue<bool>("Testing:ContainerMode"))
+        {
+            return;
+        }
+
+        ValidatePortShape(configuration, RuntimeVisionDiagnosticsHttpService.LoopbackPortKey);
+        if (RuntimeVisionDiagnosticsHttpService.ReadLoopbackPort(configuration) is < 1 or > 65535)
+        {
+            throw new InvalidDataException();
+        }
+    }
+
     internal static void WriteResult(ConfigInspectionKind kind, HostApplicationBuilder builder, TextWriter output)
     {
         var configuration = (IConfigurationRoot)builder.Configuration;
-        ValidateVisionPortShape(configuration);
+        ValidatePortShape(configuration, VisionPortKey);
         if (kind == ConfigInspectionKind.Check)
         {
             output.WriteLine("RuntimeHost: 設定は有効です。トラッカーは起動していません。");
