@@ -34,8 +34,41 @@ Windows、.NET SDK 10.0.405 で以下の関連試験が **527件成功、失敗�
 dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --no-restore -p:DuckHostRuntimeProfile=true -m:3 --filter "(FullyQualifiedName~WindowsDevelopmentMatchTests&FullyQualifiedName!~LegacyControlOptionStaysSilentWhileEvidenceOptionWritesPlacementReceipt)|FullyQualifiedName~AppHostYamlTests|FullyQualifiedName~WindowsOfficialPlacementHandoffTests|FullyQualifiedName~WindowsMatchMcapArchiveTests|FullyQualifiedName~WindowsMatchRecordingTests|FullyQualifiedName~WindowsMatchVisionSettingsTests|FullyQualifiedName~RefereeDriverFixtureTests|FullyQualifiedName~CraneFixtureSettingsTests|FullyQualifiedName~SimulatorBallPlacementFixtureTests|FullyQualifiedName~MatchTerminationAcceptanceTests"
 ```
 
+## Windows 標準試走の結果
+
+`b42a91ba` で各45秒、ハーフ間2秒の試走を1回行いました。試合専用 GC の通常の Goal 操作を使い、中央から約2.44 m離れていたボールを動かさず、青の得点を確定させました。自然得点ではありません。
+
+| センター戻しの送信完了から | 確認したこと |
+| --- | --- |
+| 0 ms | `STOP #14`、青1–0。Duck はボールだけを中央へ戻す要求を1回送信 |
+| +51 ms | 両カメラの撮影9111で、ボールは中央から約22 mm／19 mm |
+| +212 ms | カメラ0で黄5がボールから114 mm。接触までは不明 |
+| +309 ms / +1,194 ms | カメラ0でボールが中央から150 mm／1 mを超える |
+| 終了 | GC はボールが中央から1.91 m離れていると回答。黄キックオフの準備・開始・時計再進行なし。残り29.63秒のまま試合の制限時間に達した |
+
+得点後に2回目の補助や正式配置指令はなく、ロボットを戻す要求も送っていません。録画は確定し、`goal-center-observations.json` には中央観測だけが記録されました。MCAP は330,560,510バイト、SHA-256 は `9ea490631f37313017a4b232feef59107bc6ac2033ff31c014ae65b25c686d19` です。録画が確定したことと、試合を再開できたことは別です。
+
+### 中央が空くまで待つには
+
+試走の生 Vision と Duck の `ibis` トラッカー出力を、同じ撮影時刻で照合しました。固定版シミュレーターの開始時の機体は両チームとも ID 0〜10です。ただし、これは実行中の登録機体を知らせる入力ではありません。
+
+| 元録画のデータ | 中央半径540 mmでの読み方 |
+| --- | --- |
+| 送信の約949 ms前、`ibis` は22台で最近559 mm。両カメラで同じ撮影を見ると22台で最近531 mm | トラッカー単独では「空いた」と誤判定 |
+| 送信の約57 ms前／28 ms前、生 Vision は最近406 mm／374 mm | まだ空いていない |
+| 送信2.020秒後、生 Vision は最近541 mmだが21台 | 1台不明なので空いたとは扱えない |
+| 送信2.037秒後／2.070秒後、生 Vision は22台・最近552 mm／579 mm。続いて同じ `STOP` の新しい通知を受信 | 空きの候補。すでに補助した試合の録画なので、送信を待てば再開したという証拠ではない |
+
+送信の前3秒〜後12秒で照合した443組のうち、`ibis` だけなら22台すべてが半径外でも、生 Vision では機体の不足や余分な ID のため判定できない組が113ありました。トラッカーは古い観測から予測した位置も出力するため、フレームの時刻が新しくても各機体の実測が新しいとは限りません。GC の「ボールに近い機体」は移動前のボールの周囲を調べるため、中央の空き確認には使えません。
+
+次の小さな変更は、この試走に属する発信元から、**現在の稼働IDすべてと各機体の新しい実測位置**を一緒に取得できるようにすることです。既存の録画入力を再利用するなら、2カメラの同じ撮影と受信元を対応づけ、登録機体が揃わない回は保留します。現在の録画入力には発信元の記録や稼働IDの変更通知がなく、この判定は未実装です。
+
+入力を追加するなら、シミュレーターが[内部で作っている両チームの実位置](https://github.com/ibis-ssl/framework/blob/a52b6bdecd97a277544dd6f275afbf4483781e12/src/amun/simulator/simulator.cpp#L276-L292)を、試走内で要求したときだけ読み出す方法が考えられます。現行の Ibis フィードバックは1チームの情報なので、そのまま代用はできません。
+
+送信直前に同じ `STOP` の新しい通知を照合し、測定が揃って半径内が空いていればボールだけを1回戻します。審判の同じパケットが録画に2通ずつあったため、新しい通知は件数ではなくパケット時刻の前進で判定します。未送信と確認できた保留だけは次の通知で判定し直し、送信後や結果が不明な場合は再送しません。正式な配置指令や初回配置はこの確認の対象外です。
+
 ## 残る確認
 
-この版で Windows 標準試合を起動し、実際の得点後に中央の観測と審判によるキックオフが同じ録画に残るかは未確認です。実試合での再生や音も検証していません。場所が不明な場合に補助はしません。場外補助を正式指令の処理から独立させる設定は含みません。#203 はこの変更だけでは閉じません。
+得点後のキックオフと時計再進行を、同じ標準試走で確認する必要があります。実試合での再生や音は検証していません。場外補助を正式指令の処理から独立させる設定は含みません。#203 はこの変更だけでは閉じません。
 
 固定版の GC ソースでは、[配置先だけを書き換える処理](https://github.com/RoboCup-SSL/ssl-game-controller/blob/9b0765fe7a07a55124f6ee957d4559348462d227/internal/app/statemachine/change_placementpos.go#L5-L8)があり、同じ `STOP` の指令番号・時刻で座標だけが変わり得ます。録画の添付はこの変更を別指令として扱いません。指令時刻だけが変わる `NORMAL_START` も別指令として扱いませんが、固定版の GC は[番号と時刻を一緒に更新する](https://github.com/RoboCup-SSL/ssl-game-controller/blob/9b0765fe7a07a55124f6ee957d4559348462d227/internal/app/publish/messagegenerator.go#L88-L110)ため、通常の通知で後者が起きる経路は見つかっていません。
