@@ -8,3 +8,9 @@
 - Duck の試合ログ録画は既定どおり。Windows 診断、他の起動経路、Crane 単独起動は変更しない。
 - AppHost が設定の既定値、明示値、不正値を区別し、生成する Crane の起動指令を確認する。
 - 実試走を行うまでは、通常尺の完走も容量対策の実測も未確認とする。
+
+## 実装と検証
+
+- AppHost は `Testing:WindowsMatch:CraneRecordingEnabled` を読み、Windows 標準試走の Crane にだけ `record:=false` または `record:=true` を渡します。配布 YAML も、項目のない旧 YAML も、既定は無効です。起動時の環境変数 `Testing__WindowsMatch__CraneRecordingEnabled=true` で上書きできます。
+- FA780 の .NET SDK 10.0.405 で、Docker を起動せず、変更前の設定・資源登録34件と、変更後の設定・資源登録・Windows MCAP 53件がすべて成功しました。既定、明示の有効・無効、不正な値、別の起動経路に録画引数が漏れないことを検証しました。
+- 実際の Crane コンテナ内の録画有無、空き容量の推移、通常尺の完走は未確認です。Crane 本体、配布イメージ、Duck の記録処理は変更していません。

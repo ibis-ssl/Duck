@@ -760,6 +760,10 @@ const string developmentUdpTransferKey = "Testing:Compose:DevelopmentUdpTransfer
 var useDevelopmentUdpTransfer = IsEnabled(builder.Configuration[developmentUdpTransferKey]);
 var windowsMatchDirectory = builder.Configuration["Testing:WindowsMatch:ResultDirectory"];
 var windowsMatchSourceCommit = builder.Configuration["Testing:WindowsMatch:SourceCommit"];
+var standardWindowsMatch = windowsMatchDirectory is not null &&
+    IsEnabled(builder.Configuration["Testing:WindowsMatch:LegacyFeedbackEnabled"]);
+var windowsMatchCraneRecordingEnabled = standardWindowsMatch &&
+    WindowsDevelopmentMatchInputs.ReadCraneRecordingEnabled(builder.Configuration);
 var windowsMatchMcapArchiveEvidence = new WindowsMatchMcapArchiveEvidence();
 if (useDevelopmentUdpTransfer &&
     (!hostRuntimeDockerPeripherals || testingMode != "base" ||
@@ -836,8 +840,6 @@ var simulatorIbisTeamColor =
 var craneImageTag =
     builder.Configuration["Testing:Crane:ImageTag"] ??
     (testingMode == "match" ? "scenario-develop" : FixedMatchDocker.CraneTag);
-var standardWindowsMatch = windowsMatchDirectory is not null &&
-    IsEnabled(builder.Configuration["Testing:WindowsMatch:LegacyFeedbackEnabled"]);
 if (standardWindowsMatch)
     craneImageTag = FixedMatchDocker.ResolveWindowsMatchCraneTag(builder.Configuration["Testing:Crane:ImageTag"]);
 var tigersImageTag = builder.Configuration["Testing:Comparison:TigersImageTag"] ?? (testingMode == "match" ? "latest" : "2025");
@@ -937,7 +939,8 @@ var baseResources = BaseSimulationResourceRegistration.Add(
         WindowsMatchGameControllerMounts: windowsMatchMounts,
         WindowsMatchSimulatorMounts: windowsMatchVision?.Mounts,
         WindowsMatchGameControllerTag: prepareWindowsMatchInputs ? gameControllerImageTag : null,
-        WindowsMatchLegacyFeedback: IsEnabled(builder.Configuration["Testing:WindowsMatch:LegacyFeedbackEnabled"])),
+        WindowsMatchLegacyFeedback: standardWindowsMatch,
+        WindowsMatchCraneRecordingEnabled: windowsMatchCraneRecordingEnabled),
     simulatorResource =>
     {
         if (hostRuntimeDockerPeripherals)

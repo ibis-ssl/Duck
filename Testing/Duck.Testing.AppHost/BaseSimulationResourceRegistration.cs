@@ -28,6 +28,7 @@ namespace Duck.Testing.AppHost;
 /// <param name="MatchMode">試合モードの資源を登録するかどうかを示します。</param>
 /// <param name="HostRuntimeProfile">ホスト RuntimeHost プロファイルを使用するかどうかを示します。</param>
 /// <param name="ComposeStack">資源を追加する既存の Compose スタックです。</param>
+/// <param name="WindowsMatchCraneRecordingEnabled">Windows 標準試走で Crane の別録画を有効にするかどうかです。</param>
 internal sealed record BaseSimulationRegistrationOptions(
     string SimulatorIbisPort,
     string SimulatorImageTag,
@@ -56,7 +57,8 @@ internal sealed record BaseSimulationRegistrationOptions(
     string? WindowsMatchGameControllerTag = null,
     bool WindowsMatchLegacyFeedback = false,
     bool PreparedDockerMatch = false,
-    IReadOnlyList<DockerContainerMount>? WindowsMatchSimulatorMounts = null);
+    IReadOnlyList<DockerContainerMount>? WindowsMatchSimulatorMounts = null,
+    bool WindowsMatchCraneRecordingEnabled = false);
 
 /// <summary>登録済みの通常シミュレーション資源をまとめた結果です。</summary>
 /// <param name="Duck">Duck リソースです。</param>
@@ -576,7 +578,9 @@ internal static class BaseSimulationResourceRegistration
             ];
         }
         if (windowsLegacyFeedback)
-            craneCommand += " feedback_format:=legacy";
+            craneCommand += options.WindowsMatchCraneRecordingEnabled
+                ? " feedback_format:=legacy record:=true"
+                : " feedback_format:=legacy record:=false";
         if (!useCm4Simulator)
         {
             craneEnvironment["FEEDBACK_SIM_MODE"] = "true";
