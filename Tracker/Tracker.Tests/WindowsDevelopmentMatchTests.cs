@@ -875,7 +875,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.False(control.ValidatedAfterInitialOutput);
     }
 
-    /// <summary>ランチャーの指定が通常戦だけに反映され、起動記録と試合の残り時間が一致することを確認します。</summary>
+    /// <summary>ランチャーの指定を環境変数から読み、Game Controller に渡す通常戦の設定と実時間上限に反映することを確認します。</summary>
     [Theory]
     [InlineData("--play-match", 45, 2, 300)]
     [InlineData("--play-match --half-seconds 148 --half-time-seconds 4", 148, 4, 300)]
@@ -888,10 +888,20 @@ public sealed class WindowsDevelopmentMatchTests
         var options = Launcher.Options.Parse(args.Split(' '));
         var environment = new Dictionary<string, string?>();
         options.SetMatchTiming(environment);
+        var prefix = "DUCK_TIMING_" + Guid.NewGuid().ToString("N") + "_";
         using var configuration = new ConfigurationManager();
-        configuration.AddInMemoryCollection(environment.ToDictionary(pair => pair.Key.Replace("__", ":"), pair => pair.Value));
-        await AppHostYaml.ConfigureAsync(configuration);
-
+        try
+        {
+            foreach (var (key, value) in environment)
+                Environment.SetEnvironmentVariable(prefix + key, value);
+            configuration.AddEnvironmentVariables(prefix);
+            await AppHostYaml.ConfigureAsync(configuration);
+        }
+        finally
+        {
+            foreach (var key in environment.Keys)
+                Environment.SetEnvironmentVariable(prefix + key, null);
+        }
         var timing = WindowsDevelopmentMatchInputs.ReadTiming(configuration);
         Assert.Equal((half, pause, TimeSpan.FromSeconds(limit)), timing);
         Assert.Equal("00:05:00", configuration["MatchController:MaximumDuration"]);
@@ -903,9 +913,11 @@ public sealed class WindowsDevelopmentMatchTests
         var output = Directory.CreateTempSubdirectory();
         try
         {
-            WindowsDevelopmentMatchInputs.PrepareFixture(output.FullName, Path.Combine(AppContext.BaseDirectory, "Fixtures", "match"),
+            var mounts = WindowsDevelopmentMatchInputs.PrepareFixture(output.FullName, Path.Combine(AppContext.BaseDirectory, "Fixtures", "match"),
                 "crane", timing.HalfSeconds, halfTimeSeconds: timing.HalfTimeSeconds);
-            var game = File.ReadAllText(Path.Combine(output.FullName, "ssl-game-controller.yaml")).ReplaceLineEndings("\n");
+            var mount = Assert.Single(mounts, candidate => candidate.Target == "/config/ssl-game-controller.yaml");
+            Assert.True(mount.ReadOnly);
+            var game = File.ReadAllText(mount.Source).ReplaceLineEndings("\n");
             Assert.Contains($"  normal:\n    half-duration: {half}s\n    half-time-duration: {pause}s", game);
             Assert.Contains("  overtime:\n    half-duration: 30s\n    half-time-duration: 2s", game);
         }

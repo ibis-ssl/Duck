@@ -69,11 +69,14 @@ public sealed class GameControllerStateMappingTests
         Assert.Equal(blueOnPositiveHalf, observed.BlueTeamOnPositiveHalf);
     }
 
-    [Fact]
-    public async Task ReadsContinuationActionsAcrossSeparateCurrentOutputMessages()
+    /// <summary>試合時計の明示0秒を含め、別々の応答から試合状態と操作候補を読み取ることを確認します。</summary>
+    [Theory]
+    [InlineData("-1s", -1)]
+    [InlineData("0s", 0)]
+    public async Task ReadsContinuationActionsAcrossSeparateCurrentOutputMessages(string clock, int seconds)
     {
         using var socket = new OneOutputSocket(
-            """{"matchState":{"command":{"type":"STOP","forTeam":"UNKNOWN"},"gameState":{"type":"STOP"},"stage":"NORMAL_FIRST_HALF","stageTimeLeft":"-1s","teamState":{"BLUE":{"goals":1},"YELLOW":{"goals":0}},"placementPos":{"x":0,"y":0},"nextCommand":{"type":"KICKOFF","forTeam":"YELLOW"}}}""",
+            $$$$"""{"matchState":{"command":{"type":"STOP","forTeam":"UNKNOWN"},"gameState":{"type":"STOP"},"stage":"NORMAL_FIRST_HALF","stageTimeLeft":"{{{{clock}}}}","teamState":{"BLUE":{"goals":1},"YELLOW":{"goals":0}},"placementPos":{"x":0,"y":0},"nextCommand":{"type":"KICKOFF","forTeam":"YELLOW"}}}""",
             """{"gcState":{"continueActions":[{"type":"NEXT_COMMAND","forTeam":"YELLOW","state":"BLOCKED","continuationIssues":["Ball is 3.72 m (>1.00 m) away from placement pos"]}]}}""");
 
         var observed = await CreateClient(socket).ReadContinuationStateAsync(CancellationToken.None)
@@ -83,7 +86,7 @@ public sealed class GameControllerStateMappingTests
         Assert.Equal("Stop", observed.Command);
         Assert.Equal("Stop", observed.Phase);
         Assert.Equal("NORMAL_FIRST_HALF", observed.Stage);
-        Assert.Equal(TimeSpan.FromSeconds(-1), observed.StageTimeLeft);
+        Assert.Equal(TimeSpan.FromSeconds(seconds), observed.StageTimeLeft);
         Assert.Equal("KICKOFF", observed.NextCommand);
         Assert.Equal("YELLOW", observed.NextCommandForTeam);
         Assert.Equal((uint)1, observed.BlueScore);

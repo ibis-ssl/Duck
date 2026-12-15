@@ -763,6 +763,8 @@ public sealed class BaseSimulationResourceRegistrationTests
                 var gcCommand = services["game-controller"].Command;
                 Assert.Contains(gcCommand.Zip(gcCommand.Skip(1)),
                     pair => pair == ("-trackerAddress", "224.5.23.2:11010"));
+                Assert.Contains(new ComposeBindMount(Path.Combine(fixtureRoot, "ssl-game-controller.yaml"),
+                    "/config/ssl-game-controller.yaml", ReadOnly: true), services["game-controller"].Mounts);
                 Assert.Contains("/Sumatra/config/moduli/simulation_protocol.xml", yaml);
                 Assert.Contains("/config/moduli/autoreferee.xml", yaml);
                 Assert.Contains("224.5.23.2:11010", yaml);
