@@ -128,6 +128,8 @@ internal sealed class GameControllerStateClient
             socket = await connect(endpoint, operation.Token).ConfigureAwait(false);
             GameControllerMatchSnapshot? match = null;
             IReadOnlyList<GameControllerContinueActionStatus>? actions = null;
+            FailedOutPlacement? failedPlacement = null;
+            string? manualHint = null;
             long? matchStateParsedAt = null;
             long? continuationParsedAt = null;
             var buffer = new byte[4096];
@@ -159,6 +161,8 @@ internal sealed class GameControllerStateClient
                     matchState.ValueKind == JsonValueKind.Object)
                 {
                     match = GameControllerStateMapping.Normalize(matchState);
+                    failedPlacement = match?.Command == GameControllerCommandKind.Stop
+                        ? FailedOutPlacement.FromMatchState(matchState) : null;
                     parsedFrameAt = clock.GetTimestamp();
                     matchStateParsedAt = parsedFrameAt;
                 }
@@ -166,6 +170,9 @@ internal sealed class GameControllerStateClient
                     gcState.ValueKind == JsonValueKind.Object)
                 {
                     actions = ReadContinueActions(gcState);
+                    manualHint = gcState.TryGetProperty("continueHints", out var hints) &&
+                        hints.ValueKind == JsonValueKind.Array && hints.GetArrayLength() == 1 &&
+                        hints[0].ValueKind == JsonValueKind.Object ? ReadString(hints[0], "message") : null;
                     parsedFrameAt ??= clock.GetTimestamp();
                     continuationParsedAt = parsedFrameAt;
                 }
@@ -179,7 +186,11 @@ internal sealed class GameControllerStateClient
                     var continuation = new GameControllerContinuationState(
                         match.Command.ToString(), match.Phase.ToString(), match.Stage,
                         match.StageTimeLeft, actions, match.NextCommand, match.NextCommandForTeam,
-                        match.BlueScore, match.YellowScore, match.PlacementX, match.PlacementY);
+                        match.BlueScore, match.YellowScore, match.PlacementX, match.PlacementY)
+                    {
+                        ManualPlacementHint = manualHint,
+                        FailedPlacement = failedPlacement,
+                    };
                     return new(match, continuation)
                     {
                         ParsedAtTimestamp = clock.GetTimestamp(),

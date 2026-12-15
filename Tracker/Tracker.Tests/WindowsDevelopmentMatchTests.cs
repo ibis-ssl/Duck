@@ -1032,6 +1032,141 @@ public sealed class WindowsDevelopmentMatchTests
             ValueTask.FromException<RefereeCommandSnapshot>(new InvalidOperationException("Unused by lifecycle fixture."));
     }
 
+    private sealed class PlacementPackets(Referee packet) : IRefereePacketReceiver
+    {
+        /// <summary>同一指令で時刻だけ進めた審判パケットを再現する。</summary>
+        public ValueTask<ReadOnlyMemory<byte>> ReceiveAsync(CancellationToken cancellationToken)
+        {
+            packet.PacketTimestamp++;
+            return ValueTask.FromResult<ReadOnlyMemory<byte>>(packet.ToByteArray());
+        }
+    }
+
+    /// <summary>同じ場外の両チーム失敗後、GCが再照合時も手動配置を求めるときだけボールを一度送る。</summary>
+    [Theory]
+    [InlineData("both", 2)]
+    [InlineData("one", 1)]
+    [InlineData("same_team", 1)]
+    [InlineData("duplicate_id", 1)]
+    [InlineData("missing_hint", 1)]
+    [InlineData("wrong_hint", 1)]
+    [InlineData("non_position_block", 1)]
+    [InlineData("waiting", 1)]
+    [InlineData("different_event", 1)]
+    [InlineData("different_target", 1)]
+    [InlineData("stale", 1)]
+    [InlineData("different_gc", 1)]
+    [InlineData("new_command", 1)]
+    [InlineData("withdrawn_hint", 1)]
+    [InlineData("unknown_send", 2)]
+    [InlineData("missing_initial", 0)]
+    [InlineData("expired_half", 1)]
+    [InlineData("changed_score", 1)]
+    [InlineData("repeated_packet", 1)]
+    [InlineData("next_team_changed", 1)]
+    public async Task RecoversOnlyCurrentManualPlacementOnce(string scenario, int expected)
+    {
+        const string half = "NORMAL_FIRST_HALF";
+        var clock = new KickoffTestClock { Microseconds = 10_000_000 };
+        var start = new RefereeCommandSnapshot(Referee.Types.Command.BallPlacementBlue, 8,
+            "Crane", Referee.Types.Stage.NormalFirstHalf, 400, NextCommand: Referee.Types.Command.DirectFreeBlue,
+            DesignatedPositionX: -4300, DesignatedPositionY: -2800, BlueTeamName: "Blue", SourceIdentifier: "gc")
+            { OfficialPlacementEventId = "out" };
+        var api = new GameControllerMatchSnapshot(GameControllerCommandKind.BallPlacement, GameControllerMatchPhase.BallPlacement,
+            half, null, "DIRECT", "BLUE", 0, 0, -4.3f, -2.8f, "BLUE", "BLUE", null, "Blue", "Crane");
+        var action = new GameControllerContinuationState("BallPlacement", "BallPlacement", half, null, [],
+            "DIRECT", "BLUE", 0, 0, -4.3f, -2.8f);
+        var first = new RefereeLifecycleObservation(1, start, "BallPlacement", "BallPlacement", half, null, api);
+        var latest = first with { RequestSequence = 2, Udp = start with { PacketTimestamp = 410 } };
+        var sent = new List<SimulatorCommand>();
+        var placement = new WindowsOfficialOutPlacement(start, _ => Task.FromResult("owned"),
+            _ => Task.FromResult<GameControllerContinuationState?>(action), (_, _) => Task.FromResult(latest),
+            (_, data, _) =>
+            {
+                sent.Add(SimulatorCommand.Parser.ParseFrom(data));
+                if (sent.Count == 2 && scenario == "unknown_send")
+                    throw new IOException("unknown");
+                return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed",
+                    clock.GetUtcNow(), clock.GetUtcNow(), data.Length, null));
+            }, "test", new RecordingLogger<WindowsOfficialOutPlacement>(), new WindowsMatchMcapArchiveEvidence());
+        if (scenario != "missing_initial")
+            await placement.ObserveAsync(first, default);
+
+        var packet = new Referee
+        {
+            Command = Referee.Types.Command.Stop, CommandCounter = 11, CommandTimestamp = 800,
+            PacketTimestamp = scenario == "stale" ? 900UL : 9_000_000UL,
+            Stage = Referee.Types.Stage.NormalFirstHalf, StageTimeLeft = 5_000_000,
+            SourceIdentifier = scenario == "different_gc" ? "other" : "gc",
+            Blue = new() { Name = "Blue", Score = 0 }, Yellow = new() { Name = "Crane", Score = 0 },
+            DesignatedPosition = new() { X = -4300, Y = -2800 }, NextCommand = Referee.Types.Command.DirectFreeBlue,
+            GameEvents =
+            {
+                new GameEvent { Id = "out", CreatedTimestamp = 300, Type = GameEvent.Types.Type.BallLeftFieldGoalLine,
+                    BallLeftFieldGoalLine = new() { ByTeam = Team.Yellow } },
+                new GameEvent { Id = "f1", CreatedTimestamp = 500, Type = GameEvent.Types.Type.PlacementFailed,
+                    PlacementFailed = new() { ByTeam = Team.Blue } },
+                new GameEvent { Id = "f2", CreatedTimestamp = 700, Type = GameEvent.Types.Type.PlacementFailed,
+                    PlacementFailed = new() { ByTeam = Team.Yellow } },
+            },
+        };
+        if (scenario == "expired_half") packet.StageTimeLeft = 0;
+        if (scenario == "next_team_changed") packet.NextCommand = Referee.Types.Command.DirectFreeYellow;
+        if (scenario == "one") packet.GameEvents.RemoveAt(2);
+        if (scenario == "same_team") packet.GameEvents[2].PlacementFailed.ByTeam = Team.Blue;
+        if (scenario == "duplicate_id") packet.GameEvents[2].Id = "f1";
+        const string match = """
+            {"matchState":{"command":{"type":"STOP"},"gameState":{"type":"STOP"},"stage":"NORMAL_FIRST_HALF",
+              "stageTimeLeft":"5s","teamState":{"BLUE":{"goals":0,"name":"Blue"},"YELLOW":{"goals":0,"name":"Crane"}},
+              "nextCommand":{"type":"DIRECT","forTeam":"BLUE"},"placementPos":{"x":-4.3,"y":-2.8},
+              "gameEvents":[{"id":"out","type":"BALL_LEFT_FIELD_GOAL_LINE","ballLeftFieldGoalLine":{"byTeam":"YELLOW"}},
+                {"id":"f1","type":"PLACEMENT_FAILED","placementFailed":{"byTeam":"BLUE"}},
+                {"id":"f2","type":"PLACEMENT_FAILED","placementFailed":{"byTeam":"YELLOW"}}]}}
+            """;
+        const string gc = """
+            {"gcState":{"continueActions":[{"type":"NEXT_COMMAND","forTeam":"BLUE","state":"BLOCKED",
+              "continuationIssues":["Ball is 1.19 m (>1.00 m) away from placement pos"]}],
+              "continueHints":[{"message":"Manually place the ball at x: -4.30m, y: -2.80m"}]}}
+            """;
+        var state = scenario switch
+        {
+            "different_target" => match.Replace("-4.3", "4.3"),
+            "different_event" => match.Replace("f1", "old"),
+            _ => match,
+        };
+        var offer = scenario switch
+        {
+            "missing_hint" => gc.Replace("continueHints", "missing"),
+            "wrong_hint" => gc.Replace("-4.30", "4.30"),
+            "non_position_block" => gc.Replace("away from placement pos", "not steady"),
+            "waiting" => gc.Replace("BLOCKED", "WAITING"),
+            _ => gc,
+        };
+        using var udp = new UdpRefereeCommandSource(new PlacementPackets(packet), true, clock);
+        var client = new GameControllerStateClient(new Uri("ws://gc/api/control"),
+            (_, _) => Task.FromResult<WebSocket>(new LifecycleFramesWebSocket([offer, state])), timeProvider: clock);
+        var reader = new ComposeRefereeObservation(udp, client, "Crane", timeProvider: clock);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var stop = await reader.WaitForNextAsync(2, timeout.Token);
+        if (scenario == "withdrawn_hint") offer = gc.Replace("continueHints", "missing");
+        latest = await reader.WaitForNextAsync(stop.RequestSequence, timeout.Token);
+        if (scenario == "new_command") latest = latest with { Udp = latest.Udp with { CommandCounter = 12 } };
+        if (scenario == "changed_score") latest = latest with { Udp = latest.Udp with { BlueScore = 1 } };
+        if (scenario == "repeated_packet") latest = latest with { Udp = latest.Udp with { PacketTimestamp = stop.Udp.PacketTimestamp } };
+        if (scenario == "unknown_send")
+            await Assert.ThrowsAsync<IOException>(() => placement.ObserveAsync(stop, timeout.Token));
+        else
+            await placement.ObserveAsync(stop, timeout.Token);
+        await placement.ObserveAsync(stop, timeout.Token);
+        Assert.Equal(expected, sent.Count);
+        foreach (var cmd in sent)
+        {
+            Assert.Empty(cmd.Control.TeleportRobot);
+            Assert.Equal(-4.3f, cmd.Control.TeleportBall.X);
+            Assert.Equal(-2.8f, cmd.Control.TeleportBall.Y);
+        }
+    }
+
     private sealed class LifecycleWebSocket(string json) : WebSocket
     {
         private readonly byte[] payload = Encoding.UTF8.GetBytes(json);

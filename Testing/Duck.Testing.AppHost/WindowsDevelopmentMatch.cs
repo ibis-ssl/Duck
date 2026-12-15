@@ -1530,10 +1530,16 @@ internal sealed class WindowsOfficialOutPlacement(
     WindowsMatchMcapArchiveEvidence mcapArchiveEvidence)
 {
     private readonly HashSet<string> dispatched = new(StringComparer.Ordinal);
+    private (RefereeCommandSnapshot Initial, float X, float Y)? pendingRecovery;
 
     internal async Task ObserveAsync(RefereeLifecycleObservation observation, CancellationToken token)
     {
         var udp = observation.Udp;
+        if (udp.FailedPlacement is { } failures)
+        {
+            await RecoverAsync(observation, failures, token);
+            return;
+        }
         if (udp.OfficialPlacementEventId is not { } eventId || dispatched.Contains(eventId) ||
             udp.Stage is not (Referee.Types.Stage.NormalFirstHalf or Referee.Types.Stage.NormalSecondHalf) ||
             !OfficialBallPlacement.TryGetPlacementTeam(udp.Command, out var placementTeam) ||
@@ -1586,6 +1592,60 @@ internal sealed class WindowsOfficialOutPlacement(
         if (refresh.IsCancellationRequested || !dispatched.Add(eventId))
             return;
 
+        pendingRecovery = null;
+        await DispatchAsync(transferId, eventId, freshUdp, placementTeam!, x, y, token);
+        pendingRecovery = (freshUdp, x, y);
+    }
+
+    private async Task RecoverAsync(RefereeLifecycleObservation sample, FailedOutPlacement failures, CancellationToken token)
+    {
+        if (pendingRecovery is not { } pending)
+            return;
+        var first = pending.Initial;
+        var stop = sample.Udp;
+        // Initial placement → STOP → opposing placement → STOP. A new restart is not a retry.
+        if (first.OfficialPlacementEventId != failures.EventId ||
+            string.IsNullOrWhiteSpace(first.SourceIdentifier) || stop.SourceIdentifier != first.SourceIdentifier ||
+            stop.BlueTeamName != first.BlueTeamName || stop.YellowTeamName != first.YellowTeamName ||
+            stop.Stage != first.Stage || stop.BlueScore != first.BlueScore || stop.YellowScore != first.YellowScore ||
+            (long)stop.CommandCounter != (long)first.CommandCounter + 3 ||
+            !(stop.PacketTimestamp > first.PacketTimestamp) ||
+            !OfficialBallPlacement.TryGetPlacementTeam(first.Command, out var firstTeam) ||
+            firstTeam != failures.RestartTeam || !failures.IsRequested(sample, pending.X, pending.Y))
+            return;
+
+        using var refresh = CancellationTokenSource.CreateLinkedTokenSource(token);
+        refresh.CancelAfter(TimeSpan.FromSeconds(3));
+        string transferId;
+        RefereeLifecycleObservation latest;
+        try
+        {
+            transferId = await verifyTarget(refresh.Token);
+            latest = await readLatestObservation(sample.RequestSequence, refresh.Token);
+        }
+        catch (OperationCanceledException) when (refresh.IsCancellationRequested && !token.IsCancellationRequested)
+        {
+            return;
+        }
+
+        var fresh = latest.Udp;
+        if (latest.RequestSequence <= sample.RequestSequence || !(fresh.PacketTimestamp > stop.PacketTimestamp) ||
+            fresh.CommandCounter != stop.CommandCounter || fresh.CommandTimestamp != stop.CommandTimestamp ||
+            fresh.Stage != stop.Stage || fresh.SourceIdentifier != stop.SourceIdentifier ||
+            fresh.BlueTeamName != stop.BlueTeamName || fresh.YellowTeamName != stop.YellowTeamName ||
+            fresh.BlueScore != stop.BlueScore || fresh.YellowScore != stop.YellowScore ||
+            fresh.DesignatedPositionX != stop.DesignatedPositionX || fresh.DesignatedPositionY != stop.DesignatedPositionY ||
+            !failures.IsRequested(latest, pending.X, pending.Y) || refresh.IsCancellationRequested)
+            return;
+
+        token.ThrowIfCancellationRequested();
+        pendingRecovery = null; // Consume before sending, including ambiguous transport failures.
+        await DispatchAsync(transferId, failures.EventId, fresh, "MANUAL", pending.X, pending.Y, token);
+    }
+
+    private async Task DispatchAsync(string transferId, string eventId, RefereeCommandSnapshot freshUdp,
+        string placementTeam, float x, float y, CancellationToken token)
+    {
         SimulatorControlSendEvidence? sendEvidence = null;
         var result = "local_send_not_confirmed";
         var evidenceSource = "none";
