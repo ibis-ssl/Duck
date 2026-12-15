@@ -8,6 +8,8 @@ Duck を Windows と Docker のどちらで動かすかによって、試合の�
 
 ## 起動経路を選ぶ
 
+手元で環境を起動せずに得点や完走を確認したい場合は、[GitHub Actions で短縮試合を実行する](../Tracker/Design/Testing/aspire-apphost-match.md#github-actions-で短縮試合を実行する)を参照してください。
+
 3経路とも、シミュレーター、ゲームコントローラー、Crane、CM4 シミュレーター、Duck を使います。違うのは Duck の実行場所と、試合を自動で進めるサービスです。
 
 | 目的 | 起動方法 | 共通の5つに加えて動くもの | 動かないもの |
