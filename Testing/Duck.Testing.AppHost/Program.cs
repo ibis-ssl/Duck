@@ -179,6 +179,9 @@ if (args.Length > 0 && args[0] == "--summarize-autoref-input-archive")
         summary.RefereeRecords > 0 && summary.VisionDetectionRecords > 0 ? 0 : 1;
 }
 
+if (AppHostConfigurationInspection.Parse(args) is { } inspection)
+    return await inspection.RunFromConsoleAsync();
+
 LauncherLogHandles.PreventChildInheritance();
 AppHostTerminationState.Reset();
 var builder = DistributedApplication.CreateBuilder(args);
@@ -727,7 +730,7 @@ if (matchRecordingEnabled && testingMode != "match")
     throw new InvalidOperationException($"{matchRecordingEnabledKey} can only be used with Testing:Mode=match.");
 }
 var simulatorIbisPort =
-    builder.Configuration["Testing:Simulator:IbisPort"]!;
+    builder.Configuration[AppHostEffectiveSettings.SimulatorPortKey]!;
 var hostRuntimeDockerPeripherals = IsEnabled(builder.Configuration["Testing:RuntimeHostOnWindows"]);
 if (hostRuntimeDockerPeripherals &&
     (IsEnabled(builder.Configuration["RefereeDriver:Enabled"]) ||
@@ -743,18 +746,9 @@ if (hostRuntimeDockerPeripherals && usePersistentContainerLifetime)
 }
 var duckVisionInterfaceAddress = builder.Configuration["Testing:Duck:VisionInterfaceAddress"];
 var refereeDriverInterfaceAddress = builder.Configuration["Testing:RefereeDriver:InterfaceAddress"];
-var cranePlanner = builder.Configuration["Testing:Crane:Planner"]!;
-if (hostRuntimeDockerPeripherals && testingMode != "base")
-{
-    throw new InvalidOperationException(
-        "Testing:RuntimeHostOnWindows is currently supported only with Testing:Mode=base.");
-}
-
-if (hostRuntimeDockerPeripherals && !BaseSimulationResourceRegistration.UsesCm4Simulator(cranePlanner))
-{
-    throw new InvalidOperationException(
-        "Testing:RuntimeHostOnWindows currently requires the CM4 simulator profile (visibility_graph).");
-}
+var cranePlanner = builder.Configuration[AppHostEffectiveSettings.PlannerKey]!;
+if (hostRuntimeDockerPeripherals)
+    AppHostEffectiveSettings.ValidateWindowsProfile(testingMode, cranePlanner);
 
 const string developmentUdpTransferKey = "Testing:Compose:DevelopmentUdpTransfer";
 var useDevelopmentUdpTransfer = IsEnabled(builder.Configuration[developmentUdpTransferKey]);
@@ -809,11 +803,7 @@ var craneTargetAddressSettings = CraneTargetAddressSettings.FromConfiguration(
     useStandardBase: true,
     useMode4PacketAdapter: useMode4PacketAdapter,
     useComposeProfile: hostRuntimeDockerPeripherals || useHelperFreeStandardCompose);
-if (!int.TryParse(simulatorIbisPort, out var simulatorIbisPortNumber) ||
-    simulatorIbisPortNumber is < 1 or > 65535)
-{
-    throw new InvalidOperationException("Testing:Simulator:IbisPort must be a valid UDP port number.");
-}
+var simulatorIbisPortNumber = AppHostEffectiveSettings.ReadSimulatorPort(simulatorIbisPort);
 if (useComposeHostNetworking &&
     simulatorIbisPortNumber is 10020 or 11003 or 11010 or 12345 or >= 10300 and <= 10302 or >= 50100 and <= 50110)
 {
