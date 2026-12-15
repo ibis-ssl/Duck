@@ -43,7 +43,7 @@ internal sealed class AppHostConfigurationInspection
             // 設定の値が config でも許可し、確認コマンドの並びは通常起動に渡しません。
             if (IsConfig(args[i]) && (!isValue || i + 1 < args.Length && IsOperation(args[i + 1])))
                 return InvalidInvocation();
-            isValue = !isValue && ClassifyOverride(args[i]) == OverrideForm.FollowingValue;
+            isValue = !isValue && ClassifyOverride(args[i], out _) == OverrideForm.FollowingValue;
         }
         return null;
     }
@@ -60,8 +60,8 @@ internal sealed class AppHostConfigurationInspection
     {
         for (var i = 0; i < args.Length; i++)
         {
-            var form = ClassifyOverride(args[i]);
-            if (form == OverrideForm.Invalid)
+            var form = ClassifyOverride(args[i], out var name);
+            if (form == OverrideForm.Invalid || name.Equals("key", StringComparison.OrdinalIgnoreCase))
                 return false;
             if (form == OverrideForm.FollowingValue &&
                 (++i == args.Length || args[i].StartsWith("--", StringComparison.Ordinal)))
@@ -70,12 +70,12 @@ internal sealed class AppHostConfigurationInspection
         return true;
     }
 
-    private static OverrideForm ClassifyOverride(string token)
+    private static OverrideForm ClassifyOverride(string token, out ReadOnlySpan<char> name)
     {
         var prefixLength = token.StartsWith("--", StringComparison.Ordinal) ? 2 : token.StartsWith('/') ? 1 : 0;
         var body = token.AsSpan(prefixLength);
         var separator = body.IndexOf('=');
-        var name = separator < 0 ? body : body[..separator];
+        name = separator < 0 ? body : body[..separator];
         if (name.IsWhiteSpace() || name.StartsWith("-", StringComparison.Ordinal) ||
             name.Trim().Length != name.Length)
             return OverrideForm.Invalid;
@@ -123,8 +123,10 @@ internal sealed class AppHostConfigurationInspection
             using var configuration = builder.Configuration;
             await AppHostYaml.ConfigureAsync(configuration, cancellationToken);
 
-            var port = AppHostEffectiveSettings.ReadSimulatorPort(configuration[AppHostEffectiveSettings.SimulatorPortKey]);
-            var planner = configuration[AppHostEffectiveSettings.PlannerKey];
+            var settingsRoot = (IConfigurationRoot)configuration;
+            var port = AppHostEffectiveSettings.ReadSimulatorPort(
+                ReadEffectiveScalar(settingsRoot, AppHostEffectiveSettings.SimulatorPortKey));
+            var planner = ReadEffectiveScalar(settingsRoot, AppHostEffectiveSettings.PlannerKey);
             if (!AppHostEffectiveSettings.IsSupportedPlanner(planner))
                 throw new InvalidDataException();
             if (!bool.TryParse(configuration["Testing:RuntimeHostOnWindows"], out var windowsRuntime))
@@ -134,7 +136,7 @@ internal sealed class AppHostConfigurationInspection
 
             var result = key is null
                 ? "AppHost: YAML と対象設定は有効です。試合は起動していません。"
-                : Describe((IConfigurationRoot)configuration, key,
+                : Describe(settingsRoot, key,
                     key == AppHostEffectiveSettings.SimulatorPortKey ? port.ToString(CultureInfo.InvariantCulture) : planner!);
             cancellationToken.ThrowIfCancellationRequested();
             output.WriteLine(result);
@@ -155,6 +157,20 @@ internal sealed class AppHostConfigurationInspection
             error.WriteLine("AppHost: 設定の確認を実行できません。");
             return 1;
         }
+    }
+
+    private static string? ReadEffectiveScalar(IConfigurationRoot configuration, string key)
+    {
+        foreach (var provider in configuration.Providers.Reverse())
+        {
+            if (provider.TryGet(key, out var value))
+                return value;
+
+            // JSON の配列や物体は子キーになるため、下位設定に黙って戻さないようにします。
+            if (provider is JsonConfigurationProvider && provider.GetChildKeys([], key).Any())
+                throw new InvalidDataException();
+        }
+        return null;
     }
 
     private static string Describe(IConfigurationRoot configuration, string key, string value)

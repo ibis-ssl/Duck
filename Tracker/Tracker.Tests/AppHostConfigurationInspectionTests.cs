@@ -136,6 +136,66 @@ public sealed class AppHostConfigurationInspectionTests
         Assert.DoesNotContain(fixture.Directory, result.Error);
     }
 
+    /// <summary>確認対象の JSON に数値や名前ではなく物体や配列があると、既定値に戻さず異常とします。</summary>
+    [Theory]
+    [InlineData("Simulator", "IbisPort", "[12834]")]
+    [InlineData("Simulator", "IbisPort", "{\"value\":12834}")]
+    [InlineData("Simulator", "IbisPort", "[]")]
+    [InlineData("Simulator", "IbisPort", "{}")]
+    [InlineData("Simulator", "IbisPort", "null")]
+    [InlineData("Crane", "Planner", "[\"rvo2\"]")]
+    [InlineData("Crane", "Planner", "{\"select\":\"private-apphost-marker\"}")]
+    [InlineData("Crane", "Planner", "[]")]
+    [InlineData("Crane", "Planner", "{}")]
+    [InlineData("Crane", "Planner", "null")]
+    public async Task InspectionRejectsTheWinningNonScalarInJson(string section, string setting, string json)
+    {
+        using var fixture = new InspectionProcess();
+        fixture.Write("appsettings.json", "{\"Testing\":{\"" + section + "\":{\"" + setting + "\":" + json + "}}}");
+
+        // 別の項目を説明する場合にも、同じ設定検査を通します。
+        var result = await fixture.RunAsync(["config", "explain", "--key", setting == "IbisPort" ? Planner : Port]);
+
+        Assert.Equal(2, result.Exit);
+        Assert.Empty(result.Output);
+        Assert.Contains("AppHost: 設定を確認できません", result.Error);
+        Assert.DoesNotContain(Marker, result.Error);
+        Assert.DoesNotContain("12834", result.Error);
+    }
+
+    /// <summary>構造が違う下位 JSON より優先される有効な設定があれば、従来どおりそちらを使います。</summary>
+    [Theory]
+    [InlineData("環境別 JSON")]
+    [InlineData("環境変数")]
+    [InlineData("起動引数")]
+    public async Task HigherScalarStillWinsOverAJsonObjectOrArray(string source)
+    {
+        using var fixture = new InspectionProcess();
+        fixture.Write("appsettings.json", """{"Testing":{"Simulator":{"IbisPort":[12834]},"Crane":{"Planner":{"select":"rvo2"}}}}""");
+        string[] args = ["config", "explain", "--key", Port];
+        switch (source)
+        {
+            case "環境別 JSON":
+                fixture.Write("appsettings.Development.json",
+                    """{"Testing":{"Simulator":{"IbisPort":32346},"Crane":{"Planner":"rvo2"}}}""");
+                break;
+            case "環境変数":
+                fixture.Environment["Testing__Simulator__IbisPort"] = "32346";
+                fixture.Environment["Testing__Crane__Planner"] = "rvo2";
+                break;
+            default:
+                args = [.. args, $"--{Port}=32346", $"--{Planner}=rvo2"];
+                break;
+        }
+
+        var result = await fixture.RunAsync(args);
+
+        Assert.Equal(0, result.Exit);
+        Assert.Empty(result.Error);
+        Assert.Contains($"{Port} = 32346", result.Output);
+        Assert.Contains($"採用元: {source}", result.Output);
+    }
+
     /// <summary>有効な YAML でも上書きで確認対象を無効にした場合は、値を表示せず設定確認を失敗させます。</summary>
     [Theory]
     [InlineData("--Testing:Simulator:IbisPort=0")]
@@ -168,6 +228,12 @@ public sealed class AppHostConfigurationInspectionTests
     [InlineData("--Testing:Mode", "config", "check")]
     [InlineData("--", "config", "check")]
     [InlineData("config", "wrong")]
+    [InlineData("config", "check", "--key", "private-apphost-marker")]
+    [InlineData("config", "check", "--key=private-apphost-marker")]
+    [InlineData("config", "check", "/KEY=private-apphost-marker")]
+    [InlineData("config", "check", "KEY=private-apphost-marker")]
+    [InlineData("config", "explain", "--key", Port, "--key", Planner)]
+    [InlineData("config", "explain", "--key", Port, "--KEY=private-apphost-marker")]
     [InlineData("config", "check", "--AppHostYaml")]
     [InlineData("config", "check", "--AppHostYaml", "--Testing:Mode=base")]
     [InlineData("config", "check", "--=private-apphost-marker")]
@@ -198,7 +264,7 @@ public sealed class AppHostConfigurationInspectionTests
     public async Task CheckSupportsAnOrdinaryValueNamedConfig()
     {
         using var fixture = new InspectionProcess();
-        var result = await fixture.RunAsync(["config", "check", "--Testing:Crane:TeamName", "config"]);
+        var result = await fixture.RunAsync(["config", "check", "--Testing:Crane:TeamName", "config", "--Other:Key=--key", "--Other:Name", "key"]);
 
         Assert.Equal(0, result.Exit);
         Assert.Empty(result.Error);
