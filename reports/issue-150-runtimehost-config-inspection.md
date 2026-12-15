@@ -11,7 +11,7 @@
 
 Windows、.NET SDK `10.0.405`。既存の依存キャッシュと、この作業専用のビルド出力だけを使用した。
 
-- `RuntimeHostYamlTests` と `RuntimeRobotTrackingSettingsTests` の計46件が成功。合成時の既定値、取り込みと入口、JSON、環境変数、起動引数の順、コード既定値、入力の拒否を確認した。
+- `RuntimeHostYamlTests` と `RuntimeRobotTrackingSettingsTests` の計53件が成功。合成時の既定値、取り込みと入口、JSON、環境変数、起動引数の順、コード既定値、入力の拒否を確認した。
 - UDP と診断 HTTP の予定ポートを別のテスト用ソケットで確保した状態で、`check` と `explain` が成功した。受信と診断の開始メッセージ、診断と録画のディレクトリはなかった。
 - 同じ `Tracker.RuntimeHost.dll` を通常起動すると、ループバック UDP は待受を開始し、送った24バイトの Vision パケット1件を受信した。終了後、そのプロセスの待受は0件。
 - 実行ファイルで `config check` と `config explain --key VisionReceiver:Port` を直接実行した。上書きしたポートの採用元は「起動引数」。順番は「入口 YAML → 起動引数」だった。
@@ -30,3 +30,8 @@ dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --filter 'FullyQualifiedN
 - `config check --RuntimeYaml` と `config explain --key VisionReceiver:Port --VisionReceiver:Port` は、値の不足で終了コード `2` となった。通常の引数の値としての `config` や、引数に見える文字列の解釈は変えていない。
 - 非コンテナで使う診断ポートは `abc`、`0`、`65536` を拒否し、`1` と `65535` を受け付けた。診断を無効にした場合と、コンテナの固定ポートを使う場合は未使用のポート指定を検証しない。
 - 修正後の通常起動で `--Tracker:SourceName config` を指定し、ループバックで Vision パケット1件を受信した。終了後の待受は0件。
+
+### 名前のない引数
+
+修正前の実行ファイルでは、追加7件のうち4件で、名前が空か空白だけの `--` と `/` が後続の `config` を値として扱い、通常起動の分岐へ進んだ。不正なログ設定でサービス開始前に止め、分岐先を確認した。
+修正後は、どちらの接頭辞でも使い方を表示して終了コード `2` となった。実際に `dotnet run` から余分な `--` を渡す場合も終了コード `2`、`--Tracker:SourceName config` を渡して設定を確認する場合は `0` だった。共有の通信先や Docker は使用していない。
