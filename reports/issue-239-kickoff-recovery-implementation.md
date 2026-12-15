@@ -1,0 +1,35 @@
+# 初回キックオフで審判の準備完了を待つ
+
+[課題 #239](https://github.com/ibis-ssl/Duck/issues/239) ／ [PR #270](https://github.com/ibis-ssl/Duck/pull/270) ／ [標準試合の設計](../Testing/duck-development-udp-design.md#実機記録と受入状況)
+
+## 起きたこと
+
+Windows 標準試合の記録では、すでに `NEXT_COMMAND` が反映されていた。
+15秒の期限内に確認できた最後の `NORMAL_START` は準備残り2秒の `WAITING` で、まだ送っていない。
+期限後の別読みでは残り1秒だった。開始できた証拠ではないため、期限後の読み取りを送信判断に使わない。
+
+## 変更とレビュー対応
+
+基準は main `6e57659`、実装は `3bded37` と `73d9c8b`。
+通常15秒の期限と、同じ起点の20秒の上限を設けた。準備中を確認した場合だけ15秒側の取り消し通知を解除する。
+すでに通知が実行中なら完了まで待って取り消しを確認し、期限延長として記録しない。
+追加の5秒は残り2秒の事例に猶予を持たせるための上限で、完走保証ではない。
+
+レビュー前は準備指令を基準にしていたため、準備前に審判が変わるケースを検出できなかった。
+AppHost が最初に確認した試合を基準とし、継続操作の取得中に古くなった観測も送信・延長に使わないようにした。
+送信後の照合期限、後半の処理、ボール配置、録画は変更していない。
+
+## 検証
+
+Windows、.NET SDK 10.0.405。実際の RefereeDriver と AppHost の待機処理に手動時計を注入した。
+17秒で開始可能になれば1回送信、20秒到達では未送信、結果不明なら再送なしを確認した。
+準備前の審判・チーム・得点の変化、待機中の審判変更、古い観測、15秒到達時の待機通知も確認した。
+
+```text
+dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --no-restore --filter "(FullyQualifiedName~WindowsDevelopmentMatchTests|FullyQualifiedName~RefereeDriverFixtureTests|FullyQualifiedName~RefereeDriverNetworkAdapterTests)&FullyQualifiedName!~LegacyControlOptionStaysSilentWhileEvidenceOptionWritesPlacementReceipt"
+```
+
+上記381件成功。初回検証で除外対象の転送 CLI テストは Windows 上で失敗した。
+転送プログラムの Linux 専用チェックでの PlatformNotSupportedException をイベントログで確認した。
+Linux での当該テストと、実際の標準試合での復旧は未確認。
+文書更新前に main を再取得し、対象2文書に差分がないことを確認した。

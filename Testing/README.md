@@ -48,7 +48,9 @@ git submodule update --init -- SslProto/src/external/ssl-game-controller SslProt
 dotnet run --file scripts/start-duck-simulation.cs -- --play-match --half-seconds 60
 ```
 
-Windows 標準試合は `PREPARE_KICKOFF` から `NORMAL_START` の送信まで15秒、送信完了後の審判 UDP と Game Controller API の照合まで5秒、その後 `RUNNING` の確認まで10秒です。`RUNNING` から `POST_GAME` までの上限は5分です。停止中も時間が経過するため完走は保証されません。`PK` 戦と `PK` 中の停止・続行切替には対応しません。各段階と失敗条件は[試合の設計・制限](duck-development-udp-design.md#実機記録と受入状況)を参照してください。
+Windows 標準試合では、初回キックオフの準備開始から `NORMAL_START` の送信完了まで通常15秒待ちます。同じ試合で審判が準備中（`WAITING`）なら、指令を再送せず通算20秒まで待ちます。送信完了から審判 UDP と Game Controller API の照合まで5秒、その後 `RUNNING` の確認まで10秒です。
+
+`RUNNING` から `POST_GAME` までの上限は5分です。停止中も時間が経過するため完走は保証されません。`PK` 戦と `PK` 中の停止・続行切替には対応しません。各段階と失敗条件は[試合の設計・制限](duck-development-udp-design.md#実機記録と受入状況)を参照してください。
 
 ## 結果を確認する
 
