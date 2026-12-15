@@ -97,11 +97,17 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- config c
 dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- config explain --key VisionReceiver:Port --VisionReceiver:Port=12020
 ```
 
-`config explain` の表示対象は `VisionReceiver:Port` のみ。上の例では採用値は `12020`、採用元は「起動引数」となる。
+`config explain` の表示対象は `VisionReceiver:Port` のみ。`--key` は `explain` の直後に一度だけ指定する。
+上の例では採用値は `12020`、採用元は「起動引数」となる。
 適用順は、この項目に値があった設定元を優先度の低い順に並べる。YAML 内の番号は合成時の適用順を示す。どの設定にも値がなければ「コード既定値」と表示する。
 通常起動と同じ `--RuntimeYaml`、`--profile`、環境変数、起動引数を使える。設定ファイルのパスや、採用しなかった値は表示しない。
 上書きの引数は、`--VisionReceiver:Port 12020`、`/VisionReceiver:Port 12020`、`VisionReceiver:Port=12020` のように名前と値を組にして、確認コマンドの後ろに置く。
 確認コマンドは、名前や値を省いた指定、対応していない短い指定、単独の文字列を受け付けない。
+別の設定と紛らわしい値は、`--Tracker:SourceName=--key` のように等号でつなぐ。
+
+受信ポートには `1` から `65535` までの整数を一つだけ指定する。例えば JSON の `"Port": [11456]` は配列なので、両方の確認コマンドがエラーを返す。
+より優先度の高い環境変数や起動引数で数値を指定すれば、その値を採用する。
+
 `dotnet run` の区切りの `--` は例のとおり一つだけ書く。名前のない `--` や `/` の後ろに確認コマンドを置いた場合も、起動せずに使い方を表示する。
 別々の引数として `config check` または `config explain` を先頭以外に置いた場合は、値の位置でも通常起動には進まない。値として渡す `config` 一語や、一つの引数にした `"config check"` はそのまま使える。
 

@@ -53,7 +53,7 @@ internal static class RuntimeHostConfigurationInspection
             {
                 return true;
             }
-            isValue = !isValue && ClassifyOverride(args[i]) == OverrideForm.FollowingValue;
+            isValue = !isValue && ClassifyOverride(args[i], out _) == OverrideForm.FollowingValue;
         }
         return false;
     }
@@ -62,14 +62,14 @@ internal static class RuntimeHostConfigurationInspection
     {
         for (var i = 0; i < args.Length; i++)
         {
-            var form = ClassifyOverride(args[i]);
-            if (form == OverrideForm.Unrecognized)
+            var form = ClassifyOverride(args[i], out var name);
+            if (form == OverrideForm.Unrecognized || name.Equals("key", StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
             if (form == OverrideForm.FollowingValue)
             {
-                if (i + 1 == args.Length)
+                if (i + 1 == args.Length || IsInspectionSetting(args[i + 1]))
                 {
                     return false;
                 }
@@ -85,18 +85,29 @@ internal static class RuntimeHostConfigurationInspection
         string.Equals(value, "check", StringComparison.OrdinalIgnoreCase)
         || string.Equals(value, "explain", StringComparison.OrdinalIgnoreCase);
 
-    private static OverrideForm ClassifyOverride(string token)
+    private static bool IsInspectionSetting(string token)
     {
-        var prefixLength = token.StartsWith("--", StringComparison.Ordinal) ? 2 : token.StartsWith('/') ? 1 : 0;
-        if (prefixLength == 0 && token.StartsWith('-'))
+        // --literal や絶対パスは値として許し、確認に使う設定だけは前の引数に取り込ませない。
+        if (ClassifyOverride(token, out var name) == OverrideForm.Unrecognized)
         {
-            return OverrideForm.Unrecognized;
+            return false;
         }
 
+        const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
+        return name.Equals("key", comparison) || name.Equals("profile", comparison) || name.Equals("RuntimeYaml", comparison)
+            || name.StartsWith(RuntimeVisionReceiverOptions.SectionName + ":", comparison)
+            || name.StartsWith(RuntimeTrackerOptions.SectionName + ":", comparison)
+            || name.StartsWith(RuntimeHostOptions.SectionName + ":", comparison)
+            || name.StartsWith("Testing:", comparison) || name.StartsWith("Logging:", comparison);
+    }
+
+    private static OverrideForm ClassifyOverride(string token, out ReadOnlySpan<char> name)
+    {
+        var prefixLength = token.StartsWith("--", StringComparison.Ordinal) ? 2 : token.StartsWith('/') ? 1 : 0;
         var body = token.AsSpan(prefixLength);
         var separator = body.IndexOf('=');
-        var name = separator < 0 ? body : body[..separator];
-        if (name.IsWhiteSpace())
+        name = separator < 0 ? body : body[..separator];
+        if (name.IsWhiteSpace() || (prefixLength == 0 && token.StartsWith('-')))
         {
             return OverrideForm.Unrecognized;
         }
@@ -105,15 +116,32 @@ internal static class RuntimeHostConfigurationInspection
             : prefixLength > 0 ? OverrideForm.FollowingValue : OverrideForm.Unrecognized;
     }
 
+    private static void ValidateVisionPortShape(IConfigurationRoot configuration)
+    {
+        foreach (var provider in configuration.Providers.Reverse())
+        {
+            // 配列やオブジェクトは子キーだけが残る。上位の単一値で上書き済みなら下位は検査しない。
+            if (provider.GetChildKeys([], VisionPortKey).Any())
+            {
+                throw new InvalidDataException();
+            }
+            if (provider.TryGet(VisionPortKey, out _))
+            {
+                return;
+            }
+        }
+    }
+
     internal static void WriteResult(ConfigInspectionKind kind, HostApplicationBuilder builder, TextWriter output)
     {
+        var configuration = (IConfigurationRoot)builder.Configuration;
+        ValidateVisionPortShape(configuration);
         if (kind == ConfigInspectionKind.Check)
         {
             output.WriteLine("RuntimeHost: 設定は有効です。トラッカーは起動していません。");
             return;
         }
 
-        var configuration = (IConfigurationRoot)builder.Configuration;
         var vision = configuration.GetSection(RuntimeVisionReceiverOptions.SectionName).Get<RuntimeVisionReceiverOptions>() ?? new();
         var environmentJson = $"appsettings.{builder.Environment.EnvironmentName}.json";
         var sources = new List<string>();

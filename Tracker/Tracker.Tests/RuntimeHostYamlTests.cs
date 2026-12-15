@@ -292,6 +292,54 @@ public sealed class RuntimeHostYamlTests : IDisposable
         AssertDoesNotStart(output);
     }
 
+    /// <summary>JSON の受信ポートが単一の数値でなければ、既定値で成功した扱いにしません。</summary>
+    [Theory]
+    [InlineData("[11456]")]
+    [InlineData("""{"nested":"private-marker"}""")]
+    [InlineData("[]")]
+    [InlineData("{}")]
+    [InlineData("null")]
+    public async Task InspectionRejectsNonScalarJsonPort(string json)
+    {
+        Write("appsettings.json", """{"VisionReceiver":{"Port":""" + json + "}}");
+        var (exitCode, output, error) = await RunHostAsync(["config", "explain", "--key", "VisionReceiver:Port"]);
+        Assert.Equal((2, ""), (exitCode, output));
+        Assert.Contains("設定を読み込めません", error);
+        Assert.DoesNotContain("private-marker", error);
+        AssertDoesNotStart(output);
+    }
+
+    /// <summary>環境変数や引数で受信ポートに子項目があると、同じ設定元に数値があっても拒否します。</summary>
+    [Theory]
+    [InlineData("15000", null)]
+    [InlineData("15000", "15001")]
+    [InlineData(null, null, "--VisionReceiver:Port:0=15000")]
+    [InlineData(null, null, "--VisionReceiver:Port=15001", "--VisionReceiver:Port:0=15000")]
+    public async Task CheckRejectsPortChildren(string? child, string? port, params string[] overrides)
+    {
+        var (exitCode, output, error) = await RunHostAsync(["config", "check", .. overrides], port, visionPortChild: child);
+        Assert.Equal((2, ""), (exitCode, output));
+        Assert.Contains("設定を読み込めません", error);
+        AssertDoesNotStart(output);
+    }
+
+    /// <summary>下位の設定に受信ポートの子項目があっても、上位の数値を採用できます。</summary>
+    [Theory]
+    [InlineData("環境変数", "15002", null)]
+    [InlineData("起動引数", null, "15000", "--VisionReceiver:Port=15002")]
+    public async Task ExplainPortUsesHigherScalarOverLowerChildren(string source, string? port, string? child, params string[] overrides)
+    {
+        Write("appsettings.json", """{"VisionReceiver":{"Port":[11456]}}""");
+        var (exitCode, output, error) = await RunHostAsync(
+            ["config", "explain", "--key", "VisionReceiver:Port", .. overrides], port, visionPortChild: child);
+        Assert.Equal(0, exitCode);
+        Assert.Empty(error);
+        Assert.Contains("VisionReceiver:Port = 15002", output);
+        Assert.Contains($"採用元: {source}", output);
+        Assert.DoesNotContain("11456", output);
+        AssertDoesNotStart(output);
+    }
+
     /// <summary>ポート指定がない場合、YAML や上書きの値ではなくコード既定値と表示します。</summary>
     [Fact]
     public async Task ExplainPortDistinguishesCodeDefault()
@@ -465,6 +513,14 @@ public sealed class RuntimeHostYamlTests : IDisposable
 
     /// <summary>設定提供元に黙って無視される形式を、設定確認の成功として扱いません。</summary>
     [Theory]
+    [InlineData("check", "--key", "Tracker:SourceName")]
+    [InlineData("explain", "--key", "Tracker:SourceName")]
+    [InlineData("explain", "--KEY=Tracker:SourceName")]
+    [InlineData("check", "--Tracker:SourceName", "/key=Tracker:SourceName")]
+    [InlineData("check", "--Tracker:SourceName", "--VisionReceiver:Port=0")]
+    [InlineData("check", "--Tracker:SourceName", "--RuntimeYaml=ignored.yaml")]
+    [InlineData("explain", "--Tracker:SourceName", "VisionReceiver:Port=12020")]
+    [InlineData("explain", "--Tracker:SourceName", "/visionreceiver:port:0=15000")]
     [InlineData("check", "-RuntimeYaml", "missing.yaml")]
     [InlineData("explain", "-VisionReceiver:Port", "12026")]
     [InlineData("check", "--=x")]
@@ -484,6 +540,7 @@ public sealed class RuntimeHostYamlTests : IDisposable
 
     /// <summary>分割指定、スラッシュ付きの分割指定、等号付きの指定で採用値を確認できます。</summary>
     [Theory]
+    [InlineData("12025", "--Tracker:SourceName=--key", "--VisionReceiver:Port=12025")]
     [InlineData("12026", "--VisionReceiver:Port", "12026")]
     [InlineData("12027", "/VisionReceiver:Port", "12027")]
     [InlineData("12028", "VisionReceiver:Port=12028")]
@@ -540,7 +597,8 @@ public sealed class RuntimeHostYamlTests : IDisposable
     }
 
     private async Task<(int ExitCode, string Output, string Error)> RunHostAsync(
-        IEnumerable<string> args, string? visionPortEnvironment = null, string? finalArgument = null)
+        IEnumerable<string> args, string? visionPortEnvironment = null, string? finalArgument = null,
+        string? visionPortChild = null)
     {
         var start = new ProcessStartInfo
         {
@@ -568,6 +626,11 @@ public sealed class RuntimeHostYamlTests : IDisposable
         else
         {
             start.Environment["VisionReceiver__Port"] = visionPortEnvironment;
+        }
+        start.Environment.Remove("VisionReceiver__Port__0");
+        if (visionPortChild is not null)
+        {
+            start.Environment["VisionReceiver__Port__0"] = visionPortChild;
         }
         foreach (var arg in args)
         {
