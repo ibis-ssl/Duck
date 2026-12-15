@@ -61,11 +61,57 @@ dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --no-restore -p:DuckHostR
 
 送信の前3秒〜後12秒で照合した443組のうち、`ibis` だけなら22台すべてが半径外でも、生 Vision では機体の不足や余分な ID のため判定できない組が113ありました。トラッカーは古い観測から予測した位置も出力するため、フレームの時刻が新しくても各機体の実測が新しいとは限りません。GC の「ボールに近い機体」は移動前のボールの周囲を調べるため、中央の空き確認には使えません。
 
-次の小さな変更は、この試走に属する発信元から、**現在の稼働IDすべてと各機体の新しい実測位置**を一緒に取得できるようにすることです。既存の録画入力を再利用するなら、2カメラの同じ撮影と受信元を対応づけ、登録機体が揃わない回は保留します。現在の録画入力には発信元の記録や稼働IDの変更通知がなく、この判定は未実装です。
+次の小さな変更は、この試走に属する発信元から、**現在の稼働IDすべてと各機体の新しい実測位置**を一緒に取得できるようにすることです。既存の録画入力を再利用するなら、2カメラの同じ撮影と受信元を対応づけ、登録機体が揃わない回は保留します。現在の録画入力には発信元の記録や稼働IDの変更通知がなく、標準試合ではこの判定は未実装です。
 
 入力を追加するなら、シミュレーターが[内部で作っている両チームの実位置](https://github.com/ibis-ssl/framework/blob/a52b6bdecd97a277544dd6f275afbf4483781e12/src/amun/simulator/simulator.cpp#L276-L292)を、試走内で要求したときだけ読み出す方法が考えられます。現行の Ibis フィードバックは1チームの情報なので、そのまま代用はできません。
 
 送信直前に同じ `STOP` の新しい通知を照合し、測定が揃って半径内が空いていればボールだけを1回戻します。審判の同じパケットが録画に2通ずつあったため、新しい通知は件数ではなくパケット時刻の前進で判定します。未送信と確認できた保留だけは次の通知で判定し直し、送信後や結果が不明な場合は再送しません。正式な配置指令や初回配置はこの確認の対象外です。
+
+## 閉じたシミュレーションでの比較（2026-12-16）
+
+**中央を横切る機体を待ってから、ボールだけを1回送る** 方法を試しました。Windows 標準試合の動作はまだ変えていません。これは元の録画の再生ではなく、元の試走で黄5が触れたかどうかも分かりません。
+
+| 得点後の条件 | Goal 操作から送信まで | 送信後の判定 |
+| --- | ---: | --- |
+| 空き確認なし（3回） | 295 / 294 / 290 ms | 全回で中央を外れ、GC は 1.76 / 1.73 / 1.73 m 離れているとして `BLOCKED`。残り 38.359 / 38.312 / 38.392 秒のまま |
+| 全22台を確認（3回） | 1,934 / 1,907 / 1,938 ms | 全回で黄のキックオフ準備 → 開始 → `RUNNING`。残り 38.361 → 35.174 / 38.316 → 35.188 / 38.180 → 34.977 秒 |
+
+各試走で1回だけ送信しました。所要時間は試験側で Goal を入力した周期の先頭から送信呼び出し直前までを測りました。生 Vision はカメラごとにボールが1個の観測だけを使い、両方にある場合は中央に近い方で判定しました。空き確認なしでは送信後253〜277 msで、ボールが半径150 mmを外れる観測が3回続きました。確認ありでは送信時の最短距離が634 / 649 / 607 mmで、キックオフ準備まで同じ離脱はありません。
+
+時計は再開指令から GC の `RUNNING` を確認するまでの残り秒数です。再開しない場合は送信の12秒後に GC の回答と時計を確認しました。試走ごとにノイズが異なるため、同じ入力を再計算した比較ではありません。
+
+### 何を待ったか
+
+[試験専用の読み取り](../Tracker/Tracker.Tests/GoalCenterSnapshot.cs)は、機体の指令や GC の規則に介入しません。ロボットを追加・除去しない閉域で、両チームの ID 0〜10 を固定しました。
+
+1. 同じ送信元のカメラ0と1から、撮影時刻・フレーム番号が同じ2枚を取ります。両方に映る機体は中央に近い方を使い、欠測や予測値で穴を埋めません。
+2. 最初の `STOP` の時点で見た撮影よりも新しく、両カメラの受信がその後で、最初の受信から100 ms以内のものだけを使います。22台が揃い、すべて中央から540 mmを超えるまで待ちます。距離と時間はこの試験の仮値です。
+3. その後に届いた同じ `STOP` と GC の回答を [#280 の判定](../Testing/Duck.Testing.AppHost/WindowsGoalCenter.cs) に通します。中央待ちが続くときだけ送信し、以降の進行は GC に任せます。
+
+### どう再現したか
+
+- Duck `734f0a8` の `WindowsDevelopmentMatchInputs.PrepareFixture`（45秒、陣地反転、準備3秒）、`TrackerEngine`（sim）、`WindowsOfficialOutPlacement` を使用。公式 GC v3.20.3 と公開 simulator-cli `c7a7f7d`、カメラ2台、`Realistic` で実行しました。
+- [Crane #1607 の試合構成](https://github.com/ibis-ssl/crane/blob/70e45a6c4f7fbd05faff7b545927c40d7c2fd4f7/docker/match-vs-tigers/docker-compose.yaml#L1-L36)に合わせ、[送信用の直列化](https://github.com/ibis-ssl/crane/blob/70e45a6c4f7fbd05faff7b545927c40d7c2fd4f7/crane_sender/include/crane_sender/robot_packet.h) → ID別65バイト → [CM4 `cb33ccca`](https://github.com/ibis-ssl/Orion_CM4/blob/cb33cccad854efe522dc6496f834dfa8ce8e8b4d/cm4/bridge/cm4_sim.cpp) の受理カウンタ → 715バイトの5番枠（モード3）→ 黄5の CRC 正常な戻りと生 Vision の移動を照合しました。6試走で黄5の送信数と最終受理カウンタの合計はともに1,828、CRCを照合した戻りは14,524件です。機体番号は先頭バイトではなく受信ポートで区別します。`7df3d65` は単一ポート版です。
+- 初回の `RUNNING` 後、ボールを中央から2.44 m離し、黄5に中央を横切る目標 (+0.25, +0.25) m を設定。黄5が中央の500 mm以内に入ると青の Goal 操作を行い、850 ms後に目標を (−1, 0) m に戻しました。両条件とも同じ目標を使い、空き確認の結果は機体への指令に渡さず、得点後の `STOP` は約250 ms間隔で確認しました。目標値は試験用で、Crane の AI ではありません。
+- 閉域 Linux では GC の審判 UDP を受信できず、[公式 CI 接続の Referee](https://github.com/RoboCup-SSL/ssl-game-controller/blob/8050f232c3130323bbd91d1d3d56e9553506c8e4/internal/app/gc/gc.go#L68-L86) を受信処理に渡し、別に WebSocket で状態を照合しました。得点後に続行指令を注入していません。`NORMAL_START` に続く `RUNNING` は準備時間満了によるもので、ロボットのキック成功は検証していません。
+- [読み取りの回帰試験](../Tracker/Tracker.Tests/WindowsGoalCenterSnapshotTests.cs)24件を含む関連551件が成功（失敗・スキップ0）。上の試験コマンドに `|FullyQualifiedName~GoalCenter` を追加し、Linux、SDK 10.0.401、`-m:1` で実行しました。ビルド警告38件（追加2ファイルは0件）、シミュレーターのデータ処理1 ms超の警告32件がありました。
+
+### Windows で実施する前に
+
+`#280` が指定する [simulator-cli と CM4](../scripts/start-duck-simulation.cs#L3011-L3021) は `a52b6bd` と `d7a2e07c` で、新式の組合せではありません。実試走の代わりにはできません。また、登録変更や別の発信元を排除できない場所で、この固定22台の判定を使うことはできません。
+
+試走専用のネットワークと機体の所有範囲を事前に確かめます。以下は占有確認のみで、既存の中継やコンテナを停止しません。
+
+```powershell
+$endpoint = docker context inspect desktop-linux --format '{{.Endpoints.docker.Host}}'
+if ($LASTEXITCODE -ne 0 -or $endpoint -ne 'npipe:////./pipe/dockerDesktopLinuxEngine') { throw 'Docker Desktop の接続先を確認してください' }
+docker --context desktop-linux ps --no-trunc --format '{{.ID}} {{.Names}} {{.Image}} {{.Ports}}'
+$ports = @(59800,18082,10020,11003,11010,11011,11012,12345,12346) + (10300..10302) + (12400..12410) + (50100..50110)
+Get-NetUDPEndpoint | Where-Object LocalPort -In $ports | Select-Object LocalAddress,LocalPort,OwningProcess
+Get-NetTCPConnection -State Listen | Where-Object LocalPort -In $ports | Select-Object LocalAddress,LocalPort,OwningProcess
+```
+
+空きポートだけでは独立性は保証できません。既存の中継・試合の所有者、イメージの版、マルチキャストの混入を確認できない場合は開始しません。
 
 ## 残る確認
 
