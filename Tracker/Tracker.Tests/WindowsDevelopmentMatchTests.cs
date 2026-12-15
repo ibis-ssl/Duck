@@ -941,6 +941,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Empty(calls);
     }
 
+    /// <summary>各半の秒数を通常戦の設定の複製にだけ反映し、延長戦と元ファイルを維持し、上限超過を拒否することを確認します。</summary>
     [Fact]
     public void CustomNormalHalfDurationKeepsOvertimeAndOriginalFixture()
     {

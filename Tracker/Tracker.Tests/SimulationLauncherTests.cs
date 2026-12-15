@@ -18,6 +18,7 @@ public sealed class SimulationLauncherTests
             Launcher.BuildWindowsMatchPullCommands(Launcher.Options.Parse(["--windows-match-diagnostic"])).Select(command => command[^1]));
     }
 
+    /// <summary>各半の秒数を1秒から300秒まで指定でき、Windows標準試合の起動モードが変わらないことを確認します。</summary>
     [Theory]
     [InlineData("1")]
     [InlineData("60")]
@@ -31,6 +32,7 @@ public sealed class SimulationLauncherTests
         Assert.True(options.HostRuntime);
     }
 
+    /// <summary>各半の秒数が範囲外か整数でない場合、起動引数を拒否することを確認します。</summary>
     [Theory]
     [InlineData("0")]
     [InlineData("301")]
