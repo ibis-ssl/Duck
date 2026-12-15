@@ -7,23 +7,28 @@ namespace Tracker.Tests;
 /// <summary>開発用起動設定を配布された YAML から読み、従来の優先順と異常時の境界を検証します。</summary>
 public sealed class AppHostYamlTests
 {
-    /// <summary>配布時の設定と休憩時間がない旧設定の両方で通常戦の試合時計を読み取ります。</summary>
+    /// <summary>通常戦の試合時計を読み、休憩と Crane の録画を省略した旧設定でも既定値を維持することを確認します。</summary>
     [Theory]
-    [InlineData("HalfTimeSeconds: 0", 0)]
-    [InlineData("", 2)]
-    public async Task WindowsClockUsesYamlWithoutLauncher(string breakSetting, int expectedPause)
+    [InlineData(300, "HalfTimeSeconds: 0", 0, false, 30)]
+    [InlineData(300, "", 2, false, 30)]
+    [InlineData(45, "", 2, true, 5)]
+    public async Task WindowsClockUsesYamlWithoutLauncher(int halves, string breakSetting, int expectedPause,
+        bool omitCraneRecording, int expectedMaximumMinutes)
     {
         var directory = Directory.CreateTempSubdirectory();
         try
         {
             var file = Path.Combine(directory.FullName, "custom.yaml");
-            File.WriteAllText(file, ReadEntry().Replace("HalfSeconds: 45", "HalfSeconds: 300")
-                .Replace("HalfTimeSeconds: 2", breakSetting));
+            var yaml = ReadEntry().Replace("HalfSeconds: 45", $"HalfSeconds: {halves}")
+                .Replace("HalfTimeSeconds: 2", breakSetting);
+            File.WriteAllText(file, omitCraneRecording ? yaml.Replace("CraneRecordingEnabled: false", "") : yaml);
             File.Copy(Path.Combine(AppContext.BaseDirectory, "apphost-simulation.yaml"), Path.Combine(directory.FullName, "apphost-simulation.yaml"));
             using var configuration = new ConfigurationManager();
             configuration.AddCommandLine(["--AppHostYaml=" + file]);
             await AppHostYaml.ConfigureAsync(configuration);
-            Assert.Equal((300, expectedPause, TimeSpan.FromMinutes(30)), WindowsDevelopmentMatchInputs.ReadTiming(configuration));
+            Assert.Equal((halves, expectedPause, TimeSpan.FromMinutes(expectedMaximumMinutes)),
+                WindowsDevelopmentMatchInputs.ReadTiming(configuration));
+            Assert.False(WindowsDevelopmentMatchInputs.ReadCraneRecordingEnabled(configuration));
         }
         finally { directory.Delete(true); }
     }
@@ -61,6 +66,7 @@ public sealed class AppHostYamlTests
             ["Testing:WindowsMatch:HalfTimeSeconds"] = "2",
             ["Testing:WindowsMatch:CameraCount"] = "2",
             ["Testing:WindowsMatch:VisionNoise"] = "on",
+            [AppHostYaml.WindowsMatchCraneRecordingEnabledKey] = "false",
             ["RefereeDriver:Enabled"] = "false",
             ["MatchController:MaximumDuration"] = "00:05:00",
             ["MatchController:ReadinessTimeout"] = "00:02:00",
@@ -92,6 +98,7 @@ public sealed class AppHostYamlTests
             File.Copy(Path.Combine(AppContext.BaseDirectory, "apphost-match.yaml"), Path.Combine(directory.FullName, "apphost-match.yaml"));
             Environment.SetEnvironmentVariable(prefix + "Testing__Mode", "comparison");
             Environment.SetEnvironmentVariable(prefix + "Testing__Simulator__IbisPort", "12349");
+            Environment.SetEnvironmentVariable(prefix + "Testing__WindowsMatch__CraneRecordingEnabled", "true");
             using var configuration = new ConfigurationManager();
             configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
@@ -106,11 +113,13 @@ public sealed class AppHostYamlTests
             Assert.Equal("custom_team", configuration["Testing:Crane:TeamName"]);
             Assert.Equal("Custom", configuration["Testing:Simulator:Geometry"]);
             Assert.Equal("12349", configuration["Testing:Simulator:IbisPort"]);
+            Assert.True(WindowsDevelopmentMatchInputs.ReadCraneRecordingEnabled(configuration));
         }
         finally
         {
             Environment.SetEnvironmentVariable(prefix + "Testing__Mode", null);
             Environment.SetEnvironmentVariable(prefix + "Testing__Simulator__IbisPort", null);
+            Environment.SetEnvironmentVariable(prefix + "Testing__WindowsMatch__CraneRecordingEnabled", null);
             directory.Delete(true);
         }
     }
@@ -121,6 +130,7 @@ public sealed class AppHostYamlTests
     [InlineData("HalfSeconds: 45", "HalfSeconds: 301")]
     [InlineData("HalfTimeSeconds: 2", "HalfTimeSeconds: 61")]
     [InlineData("CameraCount: 2", "CameraCount: 3")]
+    [InlineData("CraneRecordingEnabled: false", "CraneRecordingEnabled: \"false\"")]
     [InlineData("Enabled: false", "Enabled: 1")]
     [InlineData("VisionNoise: \"on\"", "Other: true")]
     [InlineData("mode !=", "missing ==")]
@@ -189,6 +199,41 @@ public sealed class AppHostYamlTests
         {
             directory.Delete(true);
         }
+    }
+
+    /// <summary>以前の YAML で Crane の別録画の項目がなくても、無効の既定値で読み込めることを確認します。</summary>
+    [Fact]
+    public async Task MissingCraneRecordingSettingKeepsRecordingOffInWindowsMatch()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var entry = Path.Combine(directory.FullName, "custom.yaml");
+            File.WriteAllText(entry, ReadEntry().Replace("CraneRecordingEnabled: false", ""));
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "apphost-simulation.yaml"),
+                Path.Combine(directory.FullName, "apphost-simulation.yaml"));
+            using var configuration = new ConfigurationManager();
+            configuration.AddCommandLine([$"--AppHostYaml={entry}"]);
+            await AppHostYaml.ConfigureAsync(configuration);
+            Assert.False(WindowsDevelopmentMatchInputs.ReadCraneRecordingEnabled(configuration));
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
+    /// <summary>Crane の別録画に真偽値以外を指定すると、値の内容を明かさずに拒否することを確認します。</summary>
+    [Fact]
+    public async Task InvalidCraneRecordingOverrideIsRejected()
+    {
+        using var configuration = new ConfigurationManager();
+        configuration.AddCommandLine([$"--{AppHostYaml.WindowsMatchCraneRecordingEnabledKey}=private-marker"]);
+        await AppHostYaml.ConfigureAsync(configuration);
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            WindowsDevelopmentMatchInputs.ReadCraneRecordingEnabled(configuration));
+        Assert.Contains(AppHostYaml.WindowsMatchCraneRecordingEnabledKey, error.Message);
+        Assert.DoesNotContain("private-marker", error.ToString());
     }
 
     private static string ReadEntry() => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "apphost.yaml"));

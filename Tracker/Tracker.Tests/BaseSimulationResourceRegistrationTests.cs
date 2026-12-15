@@ -676,14 +676,21 @@ public sealed class BaseSimulationResourceRegistrationTests
         }
     }
 
-    /// <summary>選択したシミュレーションサービスが DCP 所有のコンテナリソースとして登録されることを確認します。</summary>
+    /// <summary>選んだ試験経路に資源を登録し、Windows 標準試走でだけ Crane の録画を切り替えることを確認します。</summary>
     /// <returns>非同期試験の完了を表します。</returns>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task BaseRegistrationUsesDcpOwnedContainerResourcesForTheSelectedSimulationServices(bool windowsCompose)
+    [InlineData(false, "true", null)]
+    [InlineData(true, null, "record:=false")]
+    [InlineData(true, "false", "record:=false")]
+    [InlineData(true, "true", "record:=true")]
+    public async Task BaseRegistrationUsesDcpOwnedContainerResourcesForTheSelectedSimulationServices(
+        bool windowsCompose, string? craneRecordingOverride, string? expectedCraneRecordingArgument)
     {
         var builder = DistributedApplication.CreateBuilder([]);
+        using var matchConfiguration = new ConfigurationManager();
+        if (craneRecordingOverride is not null)
+            matchConfiguration.AddCommandLine([$"--{AppHostYaml.WindowsMatchCraneRecordingEnabledKey}={craneRecordingOverride}"]);
+        await AppHostYaml.ConfigureAsync(matchConfiguration);
         var fixtureRoot = Path.Combine(Path.GetTempPath(), "duck-base-model-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(fixtureRoot);
         var matchFixtureRoot = Path.Combine(fixtureRoot, "Fixtures", "match");
@@ -724,7 +731,8 @@ public sealed class BaseSimulationResourceRegistrationTests
                     MatchMode: !windowsCompose,
                     ComposeStack: compose,
                     WindowsMatchGameControllerMounts: mounts,
-                    WindowsMatchLegacyFeedback: true),
+                    WindowsMatchLegacyFeedback: true,
+                    WindowsMatchCraneRecordingEnabled: WindowsDevelopmentMatchInputs.ReadCraneRecordingEnabled(matchConfiguration)),
                 _ => AddDuck(builder),
                 _ => { },
                 appHostAssetRoot: fixtureRoot);
@@ -739,6 +747,8 @@ public sealed class BaseSimulationResourceRegistrationTests
                 var yaml = compose.RenderYaml();
                 var craneReference = "ghcr.io/ibis-ssl/crane:scenario-develop";
                 Assert.Equal(craneReference, services["crane"].Image);
+                Assert.Contains(services["crane"].Command,
+                    command => command.EndsWith($" {expectedCraneRecordingArgument}", StringComparison.Ordinal));
                 Assert.Contains(craneReference, yaml);
                 Assert.Contains(Launcher.BuildWindowsMatchPullCommands(Launcher.Options.Parse(["--play-match"])),
                     command => command.SequenceEqual(new[] { "pull", "--platform", "linux/amd64", craneReference }));
@@ -784,7 +794,9 @@ public sealed class BaseSimulationResourceRegistrationTests
             Assert.IsType<ContainerResource>(resources.Simulator.Resource);
             Assert.IsType<ContainerResource>(resources.GameController.Resource);
             Assert.IsType<ContainerResource>(resources.Cm4Simulator!.Resource);
-            Assert.IsType<ContainerResource>(resources.Crane.Resource);
+            var crane = Assert.IsType<ContainerResource>(resources.Crane.Resource);
+            Assert.DoesNotContain(await GetArgumentsAsync(crane),
+                argument => argument.Contains(" record:=", StringComparison.Ordinal));
             var cm4HelperMount = Assert.Single(
                 resources.Cm4Simulator.Resource.Annotations.OfType<ContainerMountAnnotation>());
             Assert.Equal(

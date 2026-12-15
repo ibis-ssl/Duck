@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Aspire.Hosting;
 using Duck.Testing.DevelopmentUdpTransfer;
+using Microsoft.Extensions.Configuration;
 
 namespace Duck.Testing.AppHost;
 
@@ -20,6 +21,17 @@ internal static class WindowsDevelopmentMatchInputs
 
     internal static bool HasManifestDigest(string? digest) =>
         digest is not null && Regex.IsMatch(digest, @"\Asha256:[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
+
+    /// <summary>Windows 標準試走に限る Crane の別録画を読み、旧設定で未指定なら無効にします。</summary>
+    internal static bool ReadCraneRecordingEnabled(IConfiguration configuration)
+    {
+        const string key = AppHostYaml.WindowsMatchCraneRecordingEnabledKey;
+        var value = configuration[key];
+        if (value is null) return false;
+        if (!bool.TryParse(value, out var enabled))
+            throw new InvalidOperationException($"{key} must be true or false.");
+        return enabled;
+    }
 
     internal static WindowsMatchRecordingSetup PrepareRecording(string directory)
     {

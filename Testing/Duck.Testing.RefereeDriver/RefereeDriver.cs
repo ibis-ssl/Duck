@@ -44,9 +44,12 @@ public sealed record RefereeCommandSnapshot(
     bool HasYellowScore = false)
 {
     internal string? OfficialPlacementEventId { get; init; }
+    internal OfficialPlacementHandoffEvidence? OfficialPlacementHandoff { get; init; }
     internal bool HasCommandCounter { get; init; }
     internal long? ReceivedAtTimestamp { get; init; }
 }
+
+internal sealed record OfficialPlacementHandoffEvidence(string FailureEventId, Team FailedBy, ulong FailureTimestamp);
 
 /// <summary>Send-time state needed to correlate one ball-only simulator placement with the SSL recording.</summary>
 public sealed record SimulatorPlacementDispatchEvidence(

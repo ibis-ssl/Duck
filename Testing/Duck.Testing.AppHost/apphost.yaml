@@ -32,6 +32,7 @@ instances:
           HalfTimeSeconds: 2
           CameraCount: 2
           VisionNoise: "on"
+          CraneRecordingEnabled: false
       RefereeDriver:
         Enabled: false
       MatchController:
