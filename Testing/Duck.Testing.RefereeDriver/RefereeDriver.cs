@@ -330,7 +330,12 @@ public sealed class RefereeDriverFixture
         }
 
         if (initialMatch is not null)
+        {
             EnsureSameKickoffMatch(initialMatch, stop);
+            if (initialMatch.NextCommand is not (Referee.Types.Command.PrepareKickoffBlue or Referee.Types.Command.PrepareKickoffYellow) ||
+                stop.NextCommand != initialMatch.NextCommand)
+                throw new InvalidOperationException("The initial kickoff team changed before NEXT_COMMAND.");
+        }
         if (beforeNextCommand is not null)
             await beforeNextCommand(stop, cancellationToken).ConfigureAwait(false);
 
@@ -349,7 +354,11 @@ public sealed class RefereeDriverFixture
             if (IsPreparation(next.Command))
             {
                 if (initialMatch is not null)
+                {
                     EnsureSameKickoffMatch(initialMatch, next);
+                    if (next.Command != initialMatch.NextCommand)
+                        throw new InvalidOperationException("The prepared kickoff team does not match the initial offer.");
+                }
                 preparation = next;
                 break;
             }

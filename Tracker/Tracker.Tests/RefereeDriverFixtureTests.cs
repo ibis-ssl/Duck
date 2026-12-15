@@ -364,7 +364,7 @@ public sealed class RefereeDriverFixtureTests
     public async Task InitialKickoffOnlyExtendsForMatchingWaitingAction(string state, string team, int expected)
     {
         var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 1, YellowTeamName: "ibis",
-            Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 100);
+            Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 100, NextCommand: Referee.Types.Command.PrepareKickoffBlue);
         var preparation = new RefereeCommandSnapshot(Referee.Types.Command.PrepareKickoffBlue, 2,
             YellowTeamName: "ibis", Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 200,
             BlueScore: 0, YellowScore: 0, NextCommand: Referee.Types.Command.PrepareKickoffBlue);
@@ -394,7 +394,8 @@ public sealed class RefereeDriverFixtureTests
     public async Task InitialKickoffRejectsChangedRefereeAfterWaiting()
     {
         var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 1,
-            Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 100, SourceIdentifier: "gc");
+            Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 100, SourceIdentifier: "gc",
+            NextCommand: Referee.Types.Command.PrepareKickoffBlue);
         var preparation = stop with
         {
             Command = Referee.Types.Command.PrepareKickoffBlue, CommandCounter = 2,
@@ -425,7 +426,8 @@ public sealed class RefereeDriverFixtureTests
     public async Task InitialKickoffRejectsForeignPreparation(string mismatch)
     {
         var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 1, Stage: Referee.Types.Stage.NormalFirstHalfPre,
-            PacketTimestamp: 100, BlueTeamName: "Blue", YellowTeamName: "Yellow", SourceIdentifier: "gc");
+            PacketTimestamp: 100, BlueTeamName: "Blue", YellowTeamName: "Yellow", SourceIdentifier: "gc",
+            NextCommand: Referee.Types.Command.PrepareKickoffBlue);
         var preparation = stop with
         {
             Command = Referee.Types.Command.PrepareKickoffBlue, CommandCounter = 2,
@@ -449,22 +451,27 @@ public sealed class RefereeDriverFixtureTests
     /// <summary>実際の期限タイマーを進め、同一試合の準備待ちだけが15秒を越え、20秒以降や結果不明時は再送しないこと。</summary>
     [Theory]
     [InlineData("ready", 17)]
+    [InlineData("ready", 17, true)]
+    [InlineData("changed_stop", 17, false)]
+    [InlineData("changed_stop", 17, true)]
+    [InlineData("changed_prepare", 17, false)]
+    [InlineData("changed_prepare", 17, true)]
     [InlineData("deadline", 20)]
     [InlineData("unknown", 17)]
     [InlineData("stale_waiting", 17)]
     [InlineData("stale_ready", 19)]
     [InlineData("waiting_at_15", 17)]
-    public async Task InitialKickoffObservesOneBoundedWindow(string scenario, int readyAt)
+    public async Task InitialKickoffObservesOneBoundedWindow(string scenario, int readyAt, bool yellow = false)
     {
         var clock = new ManualDeadlineClock();
         var diagnostics = new WindowsMatchStartDiagnostics(timeProvider: clock);
+        var offered = yellow ? Referee.Types.Command.PrepareKickoffYellow : Referee.Types.Command.PrepareKickoffBlue;
+        var opposite = yellow ? Referee.Types.Command.PrepareKickoffBlue : Referee.Types.Command.PrepareKickoffYellow;
         var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 1, Stage: Referee.Types.Stage.NormalFirstHalfPre,
-            PacketTimestamp: 100, BlueTeamName: "Blue", YellowTeamName: "Yellow", SourceIdentifier: "gc");
-        var prep = stop with
-        {
-            Command = Referee.Types.Command.PrepareKickoffBlue, CommandCounter = 2,
-            PacketTimestamp = 200, NextCommand = Referee.Types.Command.PrepareKickoffBlue,
-        };
+            PacketTimestamp: 100, BlueTeamName: "Blue", YellowTeamName: "Yellow", SourceIdentifier: "gc", NextCommand: offered);
+        var latestStop = scenario == "changed_stop" ? stop with { NextCommand = opposite } : stop;
+        var prepared = scenario == "changed_prepare" ? opposite : offered;
+        var prep = stop with { Command = prepared, CommandCounter = 2, PacketTimestamp = 200, NextCommand = prepared };
         var waitingTime = TimeSpan.FromSeconds(scenario == "stale_waiting" ? 8 : 13).Ticks;
         var readyTime = TimeSpan.FromSeconds(scenario == "stale_ready" ? 13 : 14).Ticks;
         var observations = new ExhaustingLifecycleObservationSource(
@@ -476,7 +483,7 @@ public sealed class RefereeDriverFixtureTests
                 ? scenario == "waiting_at_15" ? 15 : 14
                 : readyAt - 14)),
         };
-        var driver = new RefereeDriverFixture(new FakeRefereeCommandSource(stop, prep), client, observations);
+        var driver = new RefereeDriverFixture(new FakeRefereeCommandSource(latestStop, prep), client, observations);
         var attempts = 0;
         Task Send(RefereeCommandSnapshot snapshot, CancellationToken token)
         {
@@ -502,6 +509,19 @@ public sealed class RefereeDriverFixtureTests
             (waiting, token) => driver.SendInitialKickoffAsync(stop, Send, waiting, token),
             (_, _) => Task.FromResult(new RefereeLifecycleObservation(3, active, "NormalStart", "Running",
                 api.Stage, null, api) { MatchedAtTimestamp = clock.GetTimestamp() }), diagnostics, CancellationToken.None, clock);
+
+        if (scenario is "changed_stop" or "changed_prepare")
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(Run);
+            Assert.Equal(0, client.ReadCount);
+            Assert.Equal(TimeSpan.FromSeconds(15), diagnostics.PreparationBudget);
+            Assert.Equal(0, attempts);
+            if (scenario == "changed_stop")
+                Assert.Empty(client.Actions);
+            else
+                Assert.Equal([GameControllerContinueAction.NextCommand], client.Actions);
+            return;
+        }
 
         if (scenario == "ready")
             Assert.Equal(active, (await Run()).Udp);
