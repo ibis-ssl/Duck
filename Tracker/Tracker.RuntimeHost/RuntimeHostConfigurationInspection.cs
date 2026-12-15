@@ -33,7 +33,7 @@ internal static class RuntimeHostConfigurationInspection
             [_, "explain", "--key", VisionPortKey, .. var forwarded] => (ConfigInspectionKind.ExplainPort, forwarded),
             _ => (ConfigInspectionKind.Invalid, []),
         };
-        return HasMissingOverrideValue(invocation.HostArguments) ? (ConfigInspectionKind.Invalid, []) : invocation;
+        return HasMalformedSplitOverride(invocation.HostArguments) ? (ConfigInspectionKind.Invalid, []) : invocation;
     }
 
     private static bool ContainsMisplacedConfig(string[] args)
@@ -45,7 +45,7 @@ internal static class RuntimeHostConfigurationInspection
                 return true;
             }
             // .NET の設定引数と同じく、別トークンで渡した値は操作名として扱わない。
-            if (TakesFollowingValue(args[i]))
+            if (ClassifySplitSwitch(args[i]).ConsumesNext)
             {
                 i++;
             }
@@ -53,11 +53,16 @@ internal static class RuntimeHostConfigurationInspection
         return false;
     }
 
-    private static bool HasMissingOverrideValue(string[] args)
+    private static bool HasMalformedSplitOverride(string[] args)
     {
         for (var i = 0; i < args.Length; i++)
         {
-            if (!TakesFollowingValue(args[i]))
+            var (nameless, consumesNext) = ClassifySplitSwitch(args[i]);
+            if (nameless)
+            {
+                return true;
+            }
+            if (!consumesNext)
             {
                 continue;
             }
@@ -72,8 +77,17 @@ internal static class RuntimeHostConfigurationInspection
 
     private static bool IsConfig(string value) => string.Equals(value, "config", StringComparison.OrdinalIgnoreCase);
 
-    private static bool TakesFollowingValue(string value) =>
-        (value.StartsWith("--", StringComparison.Ordinal) || value.StartsWith('/')) && !value.Contains('=');
+    private static (bool Nameless, bool ConsumesNext) ClassifySplitSwitch(string value)
+    {
+        var prefixLength = value.StartsWith("--", StringComparison.Ordinal) ? 2 : value.StartsWith('/') ? 1 : 0;
+        if (prefixLength == 0 || value.Contains('='))
+        {
+            return default;
+        }
+        // 名前がなければ、後続トークンを設定値として消費しない。
+        var nameless = value.AsSpan(prefixLength).IsWhiteSpace();
+        return (nameless, !nameless);
+    }
 
     internal static void WriteResult(ConfigInspectionKind kind, HostApplicationBuilder builder, TextWriter output)
     {
