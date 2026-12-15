@@ -1529,7 +1529,9 @@ internal sealed class WindowsOfficialOutPlacement(
     ILogger logger,
     WindowsMatchMcapArchiveEvidence mcapArchiveEvidence)
 {
-    private readonly HashSet<string> dispatched = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, PlacementEpisode> observedEpisodes = new(StringComparer.Ordinal);
+    private readonly HashSet<string> initialDispatchAttempts = new(StringComparer.Ordinal);
+    private readonly HashSet<string> handoffDispatchAttempts = new(StringComparer.Ordinal);
     private readonly HashSet<(string Source, uint Counter, ulong IssuedAt)> dispatchedManual = [];
 
     internal async Task ObserveAsync(RefereeLifecycleObservation observation, CancellationToken token)
@@ -1541,7 +1543,7 @@ internal sealed class WindowsOfficialOutPlacement(
                 await PlaceManuallyAsync(observation, request, token);
             return;
         }
-        if (udp.OfficialPlacementEventId is not { } eventId || dispatched.Contains(eventId) ||
+        if (udp.OfficialPlacementEventId is not { } eventId ||
             udp.Stage is not (Referee.Types.Stage.NormalFirstHalf or Referee.Types.Stage.NormalSecondHalf) ||
             !OfficialBallPlacement.TryGetPlacementTeam(udp.Command, out var placementTeam) ||
             observation.ApiSnapshot is not { NextCommand: "DIRECT" } api ||
@@ -1550,6 +1552,37 @@ internal sealed class WindowsOfficialOutPlacement(
             udp.BlueTeamName != initial.BlueTeamName || udp.YellowTeamName != initial.YellowTeamName ||
             udp.SourceIdentifier != initial.SourceIdentifier)
             return;
+
+        if (!OfficialBallPlacement.IsObservedOfficialPlacement(udp, api, placementTeam!,
+                out var observedX, out var observedY, out _, out _) ||
+            udp.PacketTimestamp is not { } observedPacketTimestamp ||
+            string.IsNullOrWhiteSpace(udp.SourceIdentifier))
+            return;
+
+        var isHandoff = udp.OfficialPlacementHandoff is not null;
+        if (!observedEpisodes.TryGetValue(eventId, out var episode))
+        {
+            if (isHandoff)
+                return;
+
+            episode = new PlacementEpisode(
+                udp.CommandCounter, observedPacketTimestamp, udp.CommandTimestamp,
+                udp.SourceIdentifier!, udp.BlueTeamName!, udp.YellowTeamName!, placementTeam!,
+                udp.BlueScore, udp.YellowScore, observedX, observedY);
+            if (!observedEpisodes.TryAdd(eventId, episode))
+                return;
+        }
+        else if (isHandoff)
+        {
+            if (handoffDispatchAttempts.Contains(eventId) ||
+                !IsEligibleHandoff(episode, udp, placementTeam!, observedX, observedY))
+                return;
+        }
+        else if (handoffDispatchAttempts.Contains(eventId) || initialDispatchAttempts.Contains(eventId) ||
+                 !IsSameInitialPlacementObservation(episode, udp, placementTeam!, observedX, observedY))
+        {
+            return;
+        }
 
         var transferId = await verifyTarget(token);
         using var refresh = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -1577,6 +1610,7 @@ internal sealed class WindowsOfficialOutPlacement(
             udp.PacketTimestamp is not { } previousTimestamp || freshUdp.PacketTimestamp is not { } timestamp ||
             timestamp <= previousTimestamp ||
             freshUdp.OfficialPlacementEventId != eventId ||
+            freshUdp.OfficialPlacementHandoff != udp.OfficialPlacementHandoff ||
             freshUdp.CommandCounter != udp.CommandCounter || freshUdp.Command != udp.Command ||
             freshUdp.Stage != udp.Stage || freshUdp.SourceIdentifier != udp.SourceIdentifier ||
             freshUdp.BlueTeamName != udp.BlueTeamName || freshUdp.YellowTeamName != udp.YellowTeamName ||
@@ -1589,8 +1623,17 @@ internal sealed class WindowsOfficialOutPlacement(
                 out var x, out var y, out _, out _))
             return;
 
+        if (isHandoff &&
+            (!IsEligibleHandoff(episode, udp, placementTeam!, x, y) ||
+             !IsEligibleHandoff(episode, freshUdp, placementTeam!, x, y)))
+            return;
+
         token.ThrowIfCancellationRequested();
-        if (refresh.IsCancellationRequested || !dispatched.Add(eventId))
+        if (refresh.IsCancellationRequested)
+            return;
+
+        var dispatchAttempts = isHandoff ? handoffDispatchAttempts : initialDispatchAttempts;
+        if (!dispatchAttempts.Add(eventId))
             return;
 
         await DispatchAsync(transferId, eventId, freshUdp, placementTeam!, x, y, token);
@@ -1666,6 +1709,68 @@ internal sealed class WindowsOfficialOutPlacement(
                 sendEvidence?.SentBytes, sendEvidence?.DockerExitCode,
                 !string.IsNullOrWhiteSpace(sendEvidence?.DockerStandardError), result, evidenceSource));
         }
+    }
+
+    private static bool IsSameInitialPlacementObservation(
+        PlacementEpisode episode, RefereeCommandSnapshot udp, string placementTeam, float x, float y)
+    {
+        return placementTeam == episode.PlacementTeam &&
+            OfficialBallPlacement.TryGetPlacementTeam(udp.Command, out var commandTeam) &&
+            commandTeam == episode.PlacementTeam &&
+            udp.CommandCounter == episode.InitialCommandCounter &&
+            udp.PacketTimestamp is { } packetTimestamp && packetTimestamp >= episode.InitialPacketTimestamp &&
+            udp.CommandTimestamp == episode.InitialCommandTimestamp &&
+            udp.SourceIdentifier == episode.SourceIdentifier &&
+            udp.BlueTeamName == episode.BlueTeamName && udp.YellowTeamName == episode.YellowTeamName &&
+            udp.BlueScore == episode.BlueScore && udp.YellowScore == episode.YellowScore &&
+            udp.DesignatedPositionX is { } targetX && udp.DesignatedPositionY is { } targetY &&
+            Math.Abs(x - episode.PlacementX) <= 0.001f && Math.Abs(y - episode.PlacementY) <= 0.001f &&
+            Math.Abs(targetX / 1000f - episode.PlacementX) <= 0.001f &&
+            Math.Abs(targetY / 1000f - episode.PlacementY) <= 0.001f;
+    }
+
+    private static bool IsEligibleHandoff(
+        PlacementEpisode episode, RefereeCommandSnapshot udp, string placementTeam, float x, float y)
+    {
+        var handoff = udp.OfficialPlacementHandoff;
+        if (handoff is null || string.IsNullOrWhiteSpace(handoff.FailureEventId) ||
+            string.IsNullOrWhiteSpace(episode.SourceIdentifier) ||
+            handoff.FailedBy.ToString().ToUpperInvariant() != episode.PlacementTeam ||
+            placementTeam != OppositeTeam(episode.PlacementTeam) ||
+            udp.CommandCounter <= episode.InitialCommandCounter ||
+            udp.PacketTimestamp is not { } packetTimestamp || packetTimestamp <= episode.InitialPacketTimestamp ||
+            episode.InitialCommandTimestamp is not { } initialCommandTimestamp ||
+            udp.CommandTimestamp is not { } commandTimestamp || commandTimestamp <= initialCommandTimestamp ||
+            udp.SourceIdentifier != episode.SourceIdentifier ||
+            udp.BlueTeamName != episode.BlueTeamName || udp.YellowTeamName != episode.YellowTeamName ||
+            udp.BlueScore != episode.BlueScore || udp.YellowScore != episode.YellowScore ||
+            udp.DesignatedPositionX is not { } targetX || udp.DesignatedPositionY is not { } targetY ||
+            Math.Abs(x - episode.PlacementX) > 0.001f || Math.Abs(y - episode.PlacementY) > 0.001f ||
+            Math.Abs(targetX / 1000f - episode.PlacementX) > 0.001f ||
+            Math.Abs(targetY / 1000f - episode.PlacementY) > 0.001f)
+            return false;
+
+        return handoff.FailureTimestamp > initialCommandTimestamp;
+    }
+
+    private static string OppositeTeam(string team) => team == "BLUE" ? "YELLOW" : "BLUE";
+
+    private sealed class PlacementEpisode(
+        uint initialCommandCounter, ulong initialPacketTimestamp, ulong? initialCommandTimestamp,
+        string sourceIdentifier, string blueTeamName, string yellowTeamName, string placementTeam,
+        uint blueScore, uint yellowScore, float placementX, float placementY)
+    {
+        internal uint InitialCommandCounter { get; } = initialCommandCounter;
+        internal ulong InitialPacketTimestamp { get; } = initialPacketTimestamp;
+        internal ulong? InitialCommandTimestamp { get; } = initialCommandTimestamp;
+        internal string SourceIdentifier { get; } = sourceIdentifier;
+        internal string BlueTeamName { get; } = blueTeamName;
+        internal string YellowTeamName { get; } = yellowTeamName;
+        internal string PlacementTeam { get; } = placementTeam;
+        internal uint BlueScore { get; } = blueScore;
+        internal uint YellowScore { get; } = yellowScore;
+        internal float PlacementX { get; } = placementX;
+        internal float PlacementY { get; } = placementY;
     }
 }
 

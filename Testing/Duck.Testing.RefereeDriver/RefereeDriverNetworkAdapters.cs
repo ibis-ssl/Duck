@@ -65,6 +65,7 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
                 referee.CommandCounter > previousCommandCounter ||
                 referee.Stage == Referee.Types.Stage.PostGame)
             {
+                var identity = observeOfficialPlacement ? GetOfficialPlacementIdentity(referee) : null;
                 return new RefereeCommandSnapshot(
                     referee.Command,
                     referee.CommandCounter,
@@ -86,7 +87,8 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
                     HasBlueScore: referee.Blue?.HasScore == true,
                     HasYellowScore: referee.Yellow?.HasScore == true)
                 {
-                    OfficialPlacementEventId = observeOfficialPlacement ? GetOfficialPlacementEventId(referee) : null,
+                    OfficialPlacementEventId = identity?.EventId,
+                    OfficialPlacementHandoff = identity?.Handoff,
                     HasCommandCounter = referee.HasCommandCounter,
                     ReceivedAtTimestamp = receivedAtTimestamp,
                 };
@@ -95,13 +97,34 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
     }
 
     internal static string? GetOfficialPlacementEventId(Referee referee)
+        => GetOfficialPlacementIdentity(referee)?.EventId;
+
+    private static OfficialPlacementIdentity? GetOfficialPlacementIdentity(Referee referee)
     {
         if (referee.Command is not (Referee.Types.Command.BallPlacementBlue or Referee.Types.Command.BallPlacementYellow))
             return null;
 
         var index = referee.GameEvents.Count - 1;
-        while (index >= 0 && PreservesOfficialPlacement(referee.GameEvents[index]))
-            index--;
+        GameEvent? failed = null;
+        while (index >= 0)
+        {
+            var candidate = referee.GameEvents[index];
+            if (PreservesOfficialPlacement(candidate))
+            {
+                index--;
+                continue;
+            }
+            if (candidate.EventCase == GameEvent.EventOneofCase.PlacementFailed)
+            {
+                if (candidate.HasType && candidate.Type != GameEvent.Types.Type.PlacementFailed ||
+                    candidate.PlacementFailed.ByTeam is not (Team.Blue or Team.Yellow))
+                    return null;
+                failed = candidate;
+                index--;
+                continue;
+            }
+            break;
+        }
 
         if (index < 0)
             return null;
@@ -119,14 +142,59 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
                 when float.IsFinite(location.X) && float.IsFinite(location.Y) => doubleTouch.ByTeam,
             _ => (Team?)null,
         };
-        if ((byTeam, referee.NextCommand) is not
-            ((Team.Blue, Referee.Types.Command.DirectFreeYellow) or (Team.Yellow, Referee.Types.Command.DirectFreeBlue)))
+        if (byTeam is not (Team.Blue or Team.Yellow))
             return null;
 
-        if (gameEvent.HasId && !string.IsNullOrWhiteSpace(gameEvent.Id))
-            return gameEvent.Id;
-        return gameEvent.HasCreatedTimestamp ? $"timestamp:{gameEvent.CreatedTimestamp}" : null;
+        var eventId = gameEvent.HasId && !string.IsNullOrWhiteSpace(gameEvent.Id)
+            ? gameEvent.Id
+            : gameEvent.HasCreatedTimestamp ? $"timestamp:{gameEvent.CreatedTimestamp}" : null;
+        if (eventId is null)
+            return null;
+
+        if (failed is not null)
+        {
+            var failedBy = failed.PlacementFailed.ByTeam;
+            var currentPlacementTeam = referee.Command == Referee.Types.Command.BallPlacementBlue ? Team.Blue : Team.Yellow;
+            // GC は非場外のダブルタッチでは配置担当だけを交代し、元の直接フリーキックを維持する。
+            var restartTeam = gameEvent.EventCase == GameEvent.EventOneofCase.AttackerDoubleTouchedBall &&
+                !HasFieldOutHistory(referee) ? Opposite(byTeam.Value) : currentPlacementTeam;
+            if (!referee.HasCommandCounter || !referee.HasCommandTimestamp ||
+                referee.DesignatedPosition is not { HasX: true, HasY: true } target ||
+                !float.IsFinite(target.X) || !float.IsFinite(target.Y) ||
+                currentPlacementTeam != Opposite(failedBy) ||
+                referee.NextCommand != DirectFor(restartTeam) ||
+                !failed.HasCreatedTimestamp ||
+                CompareGameEventToCommand(failed.CreatedTimestamp, referee.CommandTimestamp) >= 0)
+                return null;
+        }
+        else if ((byTeam, referee.NextCommand) is not
+            ((Team.Blue, Referee.Types.Command.DirectFreeYellow) or (Team.Yellow, Referee.Types.Command.DirectFreeBlue)))
+        {
+            return null;
+        }
+
+        return new(eventId, failed is null ? null :
+            new(failed.HasId && !string.IsNullOrWhiteSpace(failed.Id) ? failed.Id : $"timestamp:{failed.CreatedTimestamp}",
+                failed.PlacementFailed.ByTeam, failed.CreatedTimestamp));
     }
+
+    // 固定版 GC の ballLeftField と同じ事象を調べる。新たな配置指令の種類は受理しない。
+    private static bool HasFieldOutHistory(Referee referee) =>
+        referee.GameEvents.Any(gameEvent =>
+            gameEvent.Type is GameEvent.Types.Type.BallLeftFieldGoalLine or GameEvent.Types.Type.BallLeftFieldTouchLine
+                or GameEvent.Types.Type.AimlessKick or GameEvent.Types.Type.PossibleGoal ||
+            gameEvent.EventCase is GameEvent.EventOneofCase.BallLeftFieldGoalLine or GameEvent.EventOneofCase.BallLeftFieldTouchLine
+                or GameEvent.EventOneofCase.AimlessKick or GameEvent.EventOneofCase.PossibleGoal);
+
+    private static Team Opposite(Team team) => team == Team.Blue ? Team.Yellow : Team.Blue;
+
+    private static Referee.Types.Command DirectFor(Team team) =>
+        team == Team.Blue ? Referee.Types.Command.DirectFreeBlue : Referee.Types.Command.DirectFreeYellow;
+
+    private static int CompareGameEventToCommand(ulong eventTimestamp, ulong commandTimestamp) =>
+        eventTimestamp.CompareTo(commandTimestamp);
+
+    private sealed record OfficialPlacementIdentity(string EventId, OfficialPlacementHandoffEvidence? Handoff);
 
     private static bool PreservesOfficialPlacement(GameEvent gameEvent)
     {
