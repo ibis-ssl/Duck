@@ -9,6 +9,8 @@ namespace Tracker.RuntimeHost;
 /// </summary>
 public static class RuntimeTrackerConfigurationResolver
 {
+    internal const string ObservationRegionKey = RuntimeTrackerOptions.SectionName + ":ObservationRegion";
+
     /// <summary>
     /// RuntimeHost tracker options を `TrackerCoordinator` が使う resolved options に変換する。
     /// </summary>
@@ -66,16 +68,18 @@ public static class RuntimeTrackerConfigurationResolver
     // 再読込対象の RuntimeTrackerOptions とは分け、起動時の矩形だけを全プロファイルで使う。
     internal static TrackerObservationRegion? ReadStartupRegion(IConfiguration configuration)
     {
-        const string key = "Tracker:ObservationRegion";
+        const string key = ObservationRegionKey;
         var section = configuration.GetSection(key);
-        if (section.Value is not null)
+        var root = configuration as IConfigurationRoot;
+        if (section.Value is not null || root?.Providers.OfType<RuntimeHostJsonSource.Provider>()
+            .Any(provider => provider.HasInvalidObservationRegion) == true)
         {
             throw new InvalidDataException($"{key} には矩形を指定してください。");
         }
 
         // JSON の null は下位の四辺をすべて解除する。その後に一辺だけ指定しても残り三辺を復活させない。
         var fields = section.GetChildren();
-        if (configuration is IConfigurationRoot root)
+        if (root is not null)
         {
             var activeNames = root.Providers.Reverse()
                 .TakeWhile(provider => !provider.TryGet(key, out _))

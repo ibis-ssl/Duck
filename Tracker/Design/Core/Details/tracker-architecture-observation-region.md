@@ -63,7 +63,9 @@ Tracker:
     MaxYMm: 2000
 ```
 
-全域を追跡するときは YAML から `ObservationRegion` ごと省く。互換用の JSON で上書きする場合は `{"Tracker":{"ObservationRegion":null}}` でも全域に戻せる。
+全域を追跡するときは YAML から `ObservationRegion` ごと省く。互換用の JSON で下位の設定を上書きする場合は、`{"Tracker":{"ObservationRegion":null}}` で全域に戻せる。
+
+JSON で領域を省略した場合は下位の設定を維持する。四辺の一部だけを上書きする場合も、合成後に有効な四辺が揃うことが必要となる。JSON の空オブジェクト `{}`、配列などの不正な領域指定は全域とみなさず、受信・録画の開始前に停止する。
 
 | 観測 | 座標 | 領域内外 | 追跡と記録 |
 | --- | --- | --- | --- |

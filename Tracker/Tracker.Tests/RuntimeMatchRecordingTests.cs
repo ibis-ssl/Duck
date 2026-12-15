@@ -107,9 +107,10 @@ public sealed class RuntimeMatchRecordingTests
                           default:
                             Engine: { ReorderWindowNs: 0, MergeWindowNs: 0 }
                 """);
+            var json = Path.Combine(capture.Path, "appsettings.json");
             if (!enabled)
             {
-                File.WriteAllText(Path.Combine(capture.Path, "appsettings.json"), """{"Tracker":{"ObservationRegion":null}}""");
+                File.WriteAllText(json, """{"Tracker":{"ObservationRegion":null}}""");
             }
             var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { ContentRootPath = capture.Path });
             await RuntimeHostYaml.ConfigureAsync(builder, []);
@@ -138,11 +139,10 @@ public sealed class RuntimeMatchRecordingTests
             }
 
             Submit(1);
-            config["Tracker:ObservationRegion:MaxXMm"] = "400";
+            File.WriteAllText(json, """{"Tracker":{"ObservationRegion":{"MaxXMm":400}}}""");
             ((IConfigurationRoot)config).Reload();
             Submit(2);
-            config["Tracker:ObservationRegion:MinXMm"] = "invalid";
-            config["Tracker:ErForceNearbyIdRejection"] = "true";
+            File.WriteAllText(json, """{"Tracker":{"ObservationRegion":{},"ErForceNearbyIdRejection":true}}""");
             ((IConfigurationRoot)config).Reload();
             Submit(3);
             await recorder.StopAsync(CancellationToken.None);

@@ -45,6 +45,10 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
         var sources = configuration.Sources;
         var json = sources.OfType<JsonConfigurationSource>().First(source => source.Path == "appsettings.json");
         sources.Insert(sources.IndexOf(json), yaml);
+        foreach (var source in sources.OfType<JsonConfigurationSource>().ToArray())
+        {
+            sources[sources.IndexOf(source)] = new RuntimeHostJsonSource(source);
+        }
         Validate(configuration);
     }
 
@@ -89,7 +93,7 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
             {
                 "VisionReceiver" => typeof(RuntimeVisionReceiverOptions),
                 "Tracker" => typeof(RuntimeTrackerOptions),
-                "Tracker:ObservationRegion" => typeof(TrackerObservationRegion),
+                RuntimeTrackerConfigurationResolver.ObservationRegionKey => typeof(TrackerObservationRegion),
                 "Tracker:Receive" => typeof(RuntimeTrackerReceiveOptions),
                 "Tracker:Diagnostics" => typeof(Dictionary<string, string>),
                 "RuntimeHost" => typeof(RuntimeHostOptions),
