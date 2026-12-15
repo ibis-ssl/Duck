@@ -69,7 +69,7 @@ internal static class RuntimeHostConfigurationInspection
             }
             if (form == OverrideForm.FollowingValue)
             {
-                if (i + 1 == args.Length || CannotBeFollowingValue(args[i + 1]))
+                if (i + 1 == args.Length || CannotBeFollowingValue(name, args[i + 1]))
                 {
                     return false;
                 }
@@ -85,7 +85,7 @@ internal static class RuntimeHostConfigurationInspection
         string.Equals(value, "check", StringComparison.OrdinalIgnoreCase)
         || string.Equals(value, "explain", StringComparison.OrdinalIgnoreCase);
 
-    private static bool CannotBeFollowingValue(string token)
+    private static bool CannotBeFollowingValue(ReadOnlySpan<char> valueKey, string token)
     {
         var form = ClassifyOverride(token, out var name);
         if (form == OverrideForm.Unrecognized)
@@ -93,19 +93,39 @@ internal static class RuntimeHostConfigurationInspection
             return false;
         }
 
-        // /設定=値 と区別できる絶対パスは、途中に等号があっても値として許す。
-        if (Path.IsPathFullyQualified(token) && (!token.StartsWith('/') || name.Contains('/')))
+        const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
+        var dashSwitch = token.StartsWith("--", comparison);
+        var slashPrefix = token.StartsWith('/');
+        var firstSeparator = name.IndexOfAny('/', '\\');
+        var colon = name.IndexOf(':');
+        var drivePath = !dashSwitch && !slashPrefix && colon == 1 && firstSeparator == 2 && char.IsAsciiLetter(name[0]);
+        var hierarchy = colon >= 0 && (firstSeparator < 0 || colon < firstSeparator) && !drivePath;
+
+        // 設定の階層名は、後ろにパスの区切りがあっても前の引数の値にしない。
+        if (hierarchy || name.Equals("key", comparison) || name.Equals("profile", comparison)
+            || name.Equals("RuntimeYaml", comparison) || name.Equals(HostDefaults.ApplicationKey, comparison)
+            || name.Equals(HostDefaults.EnvironmentKey, comparison) || name.Equals(HostDefaults.ContentRootKey, comparison))
         {
-            return false;
+            return true;
         }
 
-        // 等号付きの指定は、設定名が将来増えても前の引数へ取り込ませない。
-        // --literal のような値は許し、単独でも意味を持つ設定名だけ区別する。
+        if (form != OverrideForm.InlineValue)
+        {
+            return false; // --literal のような文字列の値は維持する。
+        }
+
+        // /設定=値 と区別できる絶対パス、およびパス項目の区切り付き相対パスだけを値にする。
+        var absolutePath = drivePath || (slashPrefix && firstSeparator >= 0) || token.StartsWith(@"\\", comparison);
+        var pathValue = TakesPath(valueKey) && token.AsSpan(slashPrefix ? 1 : 0).IndexOfAny('/', '\\') >= 0;
+        return dashSwitch || (!absolutePath && !pathValue);
+    }
+
+    private static bool TakesPath(ReadOnlySpan<char> key)
+    {
         const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
-        return form == OverrideForm.InlineValue || name.Contains(':')
-            || name.Equals("key", comparison) || name.Equals("profile", comparison) || name.Equals("RuntimeYaml", comparison)
-            || name.Equals(HostDefaults.ApplicationKey, comparison) || name.Equals(HostDefaults.EnvironmentKey, comparison)
-            || name.Equals(HostDefaults.ContentRootKey, comparison);
+        return key.Equals("RuntimeYaml", comparison) || key.Equals(HostDefaults.ContentRootKey, comparison)
+            || key.Equals("Tracker:Diagnostics:DirectoryPath", comparison)
+            || key.Equals("RuntimeHost:MatchRecording:DirectoryPath", comparison);
     }
 
     private static OverrideForm ClassifyOverride(string token, out ReadOnlySpan<char> name)

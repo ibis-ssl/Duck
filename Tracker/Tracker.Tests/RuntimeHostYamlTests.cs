@@ -528,6 +528,12 @@ public sealed class RuntimeHostYamlTests : IDisposable
     [InlineData("check", "--Tracker:SourceName", "--OtherSetting=value")]
     [InlineData("explain", "--Tracker:SourceName", "--environment", "--VisionReceiver:Port=12026")]
     [InlineData("check", "--Tracker:SourceName", "--Other:Setting", "--VisionReceiver:Port=12026")]
+    [InlineData("check", "--Tracker:SourceName", "/VisionReceiver:Port:a/b=0")]
+    [InlineData("explain", "--RuntimeYaml", "/visionReceiver:Port:a/b=0")]
+    [InlineData("check", "--Testing:Diagnostics:Http:Enabled=true", "--Tracker:SourceName", "/Testing:Diagnostics:Http:Port:a/b=0")]
+    [InlineData("explain", "--RuntimeYaml", "/environment=Staging/path.yaml")]
+    [InlineData("check", "--Tracker:SourceName", "x=y")]
+    [InlineData("explain", "--Tracker:SourceName", "https://fixture.invalid/?x=y")]
     [InlineData("check", "-RuntimeYaml", "missing.yaml")]
     [InlineData("explain", "-VisionReceiver:Port", "12026")]
     [InlineData("check", "--=x")]
@@ -575,17 +581,53 @@ public sealed class RuntimeHostYamlTests : IDisposable
         AssertDoesNotStart(output);
     }
 
-    /// <summary>絶対パス内に等号があっても、別の設定ではなく YAML ファイルの場所として使います。</summary>
-    [Fact]
-    public async Task ExplainPortRetainsAbsoluteYamlPathWithEquals()
+    /// <summary>絶対・相対の YAML パス内の等号を、別の設定の区切りと取り違えません。</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("yaml=fixture/entry.yaml")]
+    [InlineData("./yaml=fixture/entry.yaml")]
+    [InlineData("yaml/entry=fixture.yaml")]
+    [InlineData("./entry=fixture.yaml")]
+    [InlineData("yaml=fixture\\entry.yaml")]
+    public async Task ExplainPortRetainsYamlPathWithEquals(string? relative)
     {
-        var folder = root.CreateSubdirectory("yaml=fixture");
-        var yaml = Path.Combine(folder.FullName, "entry.yaml");
+        var yaml = Path.GetFullPath(relative ?? "yaml=fixture/entry.yaml", root.FullName);
+        Directory.CreateDirectory(Path.GetDirectoryName(yaml)!);
         File.WriteAllText(yaml, "version: 1\ninstances: [{ name: tracker, kind: duck.runtime, settings: { VisionReceiver: { Port: 12029 } } }]\n");
-        var (exitCode, output, error) = await RunHostAsync(["config", "explain", "--key", "VisionReceiver:Port", "--RuntimeYaml", yaml]);
+        var (exitCode, output, error) = await RunHostAsync(
+            ["config", "explain", "--key", "VisionReceiver:Port", "--RuntimeYaml", relative ?? yaml]);
         Assert.Equal(0, exitCode);
         Assert.Empty(error);
         Assert.Contains("VisionReceiver:Port = 12029", output);
+        AssertDoesNotStart(output);
+    }
+
+    /// <summary>等号を含む相対パスで指定した作業ルートから、対象の JSON を読み込みます。</summary>
+    [Fact]
+    public async Task ExplainPortRetainsRelativeContentRootWithEquals()
+    {
+        var folder = root.CreateSubdirectory("content=root");
+        File.WriteAllText(Path.Combine(folder.FullName, "appsettings.json"), """{"VisionReceiver":{"Port":12030}}""");
+        var relative = Path.GetRelativePath(AppContext.BaseDirectory, folder.FullName);
+        var (exitCode, output, error) = await RunHostAsync(
+            ["config", "explain", "--key", "VisionReceiver:Port", "--contentRoot", relative]);
+        Assert.Equal(0, exitCode);
+        Assert.Empty(error);
+        Assert.Contains("VisionReceiver:Port = 12030", output);
+        AssertDoesNotStart(output);
+    }
+
+    /// <summary>診断・試合録画の保存先が等号を含むパスでも、確認だけを実行して保存先は作りません。</summary>
+    [Theory]
+    [InlineData("--Tracker:Diagnostics:DirectoryPath", "logs=qa/run")]
+    [InlineData("--RuntimeHost:MatchRecording:DirectoryPath", "./mcap=qa/run")]
+    [InlineData("--RuntimeHost:MatchRecording:DirectoryPath", "C:\\mcap=qa\\run")]
+    public async Task InspectionRetainsOutputDirectoryWithEquals(string key, string path)
+    {
+        var (exitCode, output, error) = await RunHostAsync(["config", "check", key, path]);
+        Assert.Equal(0, exitCode);
+        Assert.Empty(error);
+        Assert.Contains("設定は有効です。", output);
         AssertDoesNotStart(output);
     }
 

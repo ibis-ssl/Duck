@@ -103,8 +103,11 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- config e
 通常起動と同じ `--RuntimeYaml`、`--profile`、環境変数、起動引数を使える。設定ファイルのパスや、採用しなかった値は表示しない。
 上書きの引数は、`--VisionReceiver:Port 12020`、`/VisionReceiver:Port 12020`、`VisionReceiver:Port=12020` のように名前と値を組にして、確認コマンドの後ろに置く。
 確認コマンドは、名前や値を省いた指定、対応していない短い指定、単独の文字列を受け付けない。
-等号で別の設定を指定した引数は、直前の引数の値になることはない。例えば `--Tracker:SourceName --environment=Staging` は名前に対応する値がないためエラーとなる。
-文字列の値として `--environment=Staging` を指定するなら、`--Tracker:SourceName=--environment=Staging` と書く。
+等号で別の設定を指定した引数は、直前の引数の値にならない。例えば `--Tracker:SourceName --environment=Staging` はエラーとなる。
+値が `x=y` や `--environment=Staging` なら、`--Tracker:SourceName=x=y` のように設定名と一つの引数にする。
+
+`RuntimeYaml`、`contentRoot`、`Tracker:Diagnostics:DirectoryPath`、`RuntimeHost:MatchRecording:DirectoryPath` は、区切り文字を含むパスを別の引数でも指定できる。例えば `--RuntimeYaml ./run=qa/settings.yaml` の等号はパスの一部となる。
+区切り文字のない `run=qa.yaml` は `--RuntimeYaml=run=qa.yaml` と書く。設定の階層名は、後ろに区切り文字があってもパスとはみなさない。
 
 受信ポートには `1` から `65535` までの整数を一つだけ指定する。例えば JSON の `"Port": [11456]` は配列なので、両方の確認コマンドがエラーを返す。
 より優先度の高い環境変数や起動引数で数値を指定すれば、その値を採用する。
