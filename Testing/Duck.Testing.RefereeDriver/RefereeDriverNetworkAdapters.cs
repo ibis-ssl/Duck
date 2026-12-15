@@ -89,6 +89,7 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
                 {
                     OfficialPlacementEventId = identity?.EventId,
                     OfficialPlacementHandoff = identity?.Handoff,
+                    HasCommandCounter = referee.HasCommandCounter,
                     ReceivedAtTimestamp = receivedAtTimestamp,
                 };
             }

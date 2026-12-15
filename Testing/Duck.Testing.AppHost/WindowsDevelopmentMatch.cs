@@ -1532,10 +1532,17 @@ internal sealed class WindowsOfficialOutPlacement(
     private readonly Dictionary<string, PlacementEpisode> observedEpisodes = new(StringComparer.Ordinal);
     private readonly HashSet<string> initialDispatchAttempts = new(StringComparer.Ordinal);
     private readonly HashSet<string> handoffDispatchAttempts = new(StringComparer.Ordinal);
+    private readonly HashSet<(string Source, uint Counter, ulong IssuedAt)> dispatchedManual = [];
 
     internal async Task ObserveAsync(RefereeLifecycleObservation observation, CancellationToken token)
     {
         var udp = observation.Udp;
+        if (udp.Command == Referee.Types.Command.Stop)
+        {
+            if (ManualBallPlacement.FromObservation(observation) is { } request)
+                await PlaceManuallyAsync(observation, request, token);
+            return;
+        }
         if (udp.OfficialPlacementEventId is not { } eventId ||
             udp.Stage is not (Referee.Types.Stage.NormalFirstHalf or Referee.Types.Stage.NormalSecondHalf) ||
             !OfficialBallPlacement.TryGetPlacementTeam(udp.Command, out var placementTeam) ||
@@ -1629,6 +1636,52 @@ internal sealed class WindowsOfficialOutPlacement(
         if (!dispatchAttempts.Add(eventId))
             return;
 
+        await DispatchAsync(transferId, eventId, freshUdp, placementTeam!, x, y, token);
+    }
+
+    private async Task PlaceManuallyAsync(RefereeLifecycleObservation sample, ManualBallPlacement request, CancellationToken token)
+    {
+        var stop = sample.Udp;
+        var key = (request.Source, request.Counter, request.IssuedAt);
+        if (dispatchedManual.Contains(key) || stop.SourceIdentifier != initial.SourceIdentifier ||
+            string.IsNullOrWhiteSpace(initial.BlueTeamName) || string.IsNullOrWhiteSpace(initial.YellowTeamName) ||
+            stop.BlueTeamName != initial.BlueTeamName || stop.YellowTeamName != initial.YellowTeamName)
+            return;
+
+        using var refresh = CancellationTokenSource.CreateLinkedTokenSource(token);
+        refresh.CancelAfter(TimeSpan.FromSeconds(3));
+        string transferId;
+        RefereeLifecycleObservation latest;
+        try
+        {
+            transferId = await verifyTarget(refresh.Token);
+            latest = await readLatestObservation(sample.RequestSequence, refresh.Token);
+        }
+        catch (OperationCanceledException) when (refresh.IsCancellationRequested && !token.IsCancellationRequested)
+        {
+            return;
+        }
+
+        var fresh = latest.Udp;
+        if (latest.RequestSequence <= sample.RequestSequence || !(fresh.PacketTimestamp > stop.PacketTimestamp) ||
+            fresh.CommandCounter != stop.CommandCounter || fresh.CommandTimestamp != stop.CommandTimestamp ||
+            fresh.NextCommand != stop.NextCommand ||
+            fresh.Stage != stop.Stage || fresh.SourceIdentifier != stop.SourceIdentifier ||
+            fresh.BlueTeamName != stop.BlueTeamName || fresh.YellowTeamName != stop.YellowTeamName ||
+            fresh.BlueScore != stop.BlueScore || fresh.YellowScore != stop.YellowScore ||
+            fresh.DesignatedPositionX != stop.DesignatedPositionX || fresh.DesignatedPositionY != stop.DesignatedPositionY ||
+            ManualBallPlacement.FromObservation(latest) != request || refresh.IsCancellationRequested)
+            return;
+
+        token.ThrowIfCancellationRequested();
+        if (dispatchedManual.Add(key)) // Consume before sending, including ambiguous transport failures.
+            await DispatchAsync(transferId, $"manual:{request.Source}:{request.Counter}:{request.IssuedAt}",
+                fresh, "MANUAL", request.X, request.Y, token);
+    }
+
+    private async Task DispatchAsync(string transferId, string eventId, RefereeCommandSnapshot freshUdp,
+        string placementTeam, float x, float y, CancellationToken token)
+    {
         SimulatorControlSendEvidence? sendEvidence = null;
         var result = "local_send_not_confirmed";
         var evidenceSource = "none";
