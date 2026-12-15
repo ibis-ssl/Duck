@@ -390,6 +390,36 @@ public sealed class RuntimeHostYamlTests : IDisposable
         AssertDoesNotStart(output);
     }
 
+    /// <summary>名前のない接頭辞が後続の確認コマンドを設定値として消費しないことを確認します。</summary>
+    [Theory]
+    [InlineData("--")]
+    [InlineData("/")]
+    [InlineData("-- ")]
+    [InlineData("/ ")]
+    [InlineData("-")]
+    public async Task NamelessSwitchBeforeInspectionDoesNotStartHost(string switchToken)
+    {
+        // 修正前に通常起動へ分岐しても、サービスの開始前に止める。
+        var (exitCode, output, error) = await RunHostAsync([switchToken, "config", "check", "--Logging:LogLevel:Default=invalid"]);
+        Assert.Equal(2, exitCode);
+        Assert.Empty(output);
+        Assert.Contains("config check または config explain", error);
+        AssertDoesNotStart(output);
+    }
+
+    /// <summary>確認コマンドに名前のない起動引数を付けても、成功としません。</summary>
+    [Theory]
+    [InlineData("--")]
+    [InlineData("/")]
+    public async Task InspectionRejectsNamelessSwitch(string switchToken)
+    {
+        var (exitCode, output, error) = await RunHostAsync(["config", "check"], finalArgument: switchToken);
+        Assert.Equal(2, exitCode);
+        Assert.Empty(output);
+        Assert.Contains("config check または config explain", error);
+        AssertDoesNotStart(output);
+    }
+
     /// <summary>設定値として渡した config は、確認コマンドとみなしません。</summary>
     [Theory]
     [InlineData("--Tracker:SourceName")]
