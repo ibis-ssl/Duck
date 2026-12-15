@@ -13,7 +13,10 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
 {
     private readonly Dictionary<string, ValueOrigin> origins = new(StringComparer.OrdinalIgnoreCase);
 
-    internal static async Task ConfigureAsync(HostApplicationBuilder builder, string[] args)
+    internal IReadOnlyList<(int Order, bool IsIncluded)> VisionPortSteps { get; private set; } = [];
+
+    internal static async Task ConfigureAsync(
+        HostApplicationBuilder builder, string[] args, CancellationToken cancellationToken = default)
     {
         var configuration = builder.Configuration;
         RuntimeHostCommandLine.ApplyOverrides(configuration, args);
@@ -24,10 +27,16 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
                 "appsettings.yaml");
         var request = new CompositionRequest(path, new Dictionary<string, ScalarValue>(),
             new CompositionLimits(), [Path.GetDirectoryName(path)!]);
-        var result = await new YamlConfigurationComposer().ComposeAsync(request, CancellationToken.None);
+        var result = await new YamlConfigurationComposer().ComposeAsync(request, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         if (!result.IsSuccess)
         {
-            throw new InvalidDataException(result.Diagnostics[0].Code.ToString());
+            var code = result.Diagnostics[0].Code;
+            if (code is CompositionErrorCode.FileNotFound or CompositionErrorCode.IoError)
+            {
+                throw new IOException(code.ToString());
+            }
+            throw new InvalidDataException(code.ToString());
         }
 
         var resolved = result.Configuration!;
@@ -118,7 +127,13 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
                 ScalarValueKind.String when expected == typeof(string) => value.String,
                 _ => throw new InvalidDataException()
             });
-            origins.Add(key, resolved.Values[path].AdoptedFrom);
+            var trace = resolved.Values[path];
+            origins.Add(key, trace.AdoptedFrom);
+            if (key == RuntimeHostConfigurationInspection.VisionPortKey)
+            {
+                VisionPortSteps = trace.Candidates.Select(candidate =>
+                    (candidate.Origin.ApplicationOrder, candidate.Origin.IncludePath.Count > 1)).ToArray();
+            }
         }
     }
 

@@ -1,5 +1,9 @@
+using System.Diagnostics;
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Configuration.CommandLine;
 using Microsoft.Extensions.Configuration.Json;
@@ -210,7 +214,169 @@ public sealed class RuntimeHostYamlTests : IDisposable
             Write("appsettings.json", """{"Logging":{"LogLevel":{"Default":"secretprobe_yaml"}}}""");
         }
 
-        var start = new System.Diagnostics.ProcessStartInfo
+        var args = source == "cli" ? new[] { "--Logging:LogLevel:Default=" + marker } : [];
+        var (exitCode, output, error) = await RunHostAsync(args);
+        Assert.DoesNotContain(marker, output);
+        Assert.DoesNotContain(marker, error);
+        Assert.Contains("RuntimeHost:", error);
+        Assert.Equal(2, exitCode);
+        AssertDoesNotStart(output);
+    }
+
+    /// <summary>実行ファイルで各上書きの採用値と順番を確かめ、入力パスと候補値が出ないことを確認します。</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    public async Task ExplainPortShowsEffectiveSourceAndOrder(int highestLayer)
+    {
+        const string marker = "config-inspection-secret";
+        Write(marker + "-child.yaml", """
+            version: 1
+            parameters:
+              port: { type: int, default: 19200 }
+            instances:
+              - name: tracker
+                kind: duck.runtime
+                settings:
+                  VisionReceiver: { Port: { parameter: port } }
+            """);
+        var entry = """
+            version: 1
+            includes: [{ file: config-inspection-secret-child.yaml }]
+            instances:
+              - name: tracker
+                kind: duck.runtime
+                settings:
+                  Tracker: { SourceName: config-inspection-secret }
+            """;
+        if (highestLayer >= 1)
+        {
+            entry += "\n      VisionReceiver: { Port: 19201 }";
+        }
+        Write(marker + "-entry.yaml", entry);
+        if (highestLayer >= 2)
+        {
+            Write("appsettings.json", """{"VisionReceiver":{"Port":19202}}""");
+        }
+        if (highestLayer >= 3)
+        {
+            Write("appsettings.Testing.json", """{"VisionReceiver":{"Port":19203}}""");
+        }
+
+        var args = new List<string> { "config", "explain", "--key", "VisionReceiver:Port",
+            "--RuntimeYaml=" + Path.Combine(root.FullName, marker + "-entry.yaml") };
+        if (highestLayer == 5)
+        {
+            args.Add("--VisionReceiver:Port=19205");
+        }
+        var (exitCode, output, error) = await RunHostAsync(args, highestLayer >= 4 ? "19204" : null);
+        Assert.Equal(0, exitCode);
+        Assert.Empty(error);
+        Assert.DoesNotContain(marker, output);
+        Assert.DoesNotContain(root.FullName, output);
+        string[] layers = ["取り込み YAML", "入口 YAML", "JSON", "環境別 JSON", "環境変数", "起動引数"];
+        var lines = output.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(3, lines.Length);
+        Assert.Equal($"VisionReceiver:Port = {19200 + highestLayer}", lines[0]);
+        Assert.StartsWith($"採用元: {layers[highestLayer]}", lines[1]);
+        Assert.Equal($"適用順: {string.Join(" → ", layers.Take(highestLayer + 1))}",
+            Regex.Replace(lines[2], "（順番 [0-9]+）", ""));
+        var orders = Regex.Matches(lines[2], "（順番 ([0-9]+)）")
+            .Select(entry => int.Parse(entry.Groups[1].Value, CultureInfo.InvariantCulture)).ToArray();
+        Assert.Equal(highestLayer == 0 ? 1 : 2, orders.Length);
+        Assert.True(orders.Length == 1 || orders[0] < orders[1]);
+        AssertDoesNotStart(output);
+    }
+
+    /// <summary>ポート指定がない場合、YAML や上書きの値ではなくコード既定値と表示します。</summary>
+    [Fact]
+    public async Task ExplainPortDistinguishesCodeDefault()
+    {
+        Write("appsettings.yaml", "version: 1\ninstances: [{ name: tracker, kind: duck.runtime, settings: { Tracker: { Enabled: true } } }]");
+        var (exitCode, output, error) = await RunHostAsync(["config", "explain", "--key", "VisionReceiver:Port"]);
+        Assert.Equal(0, exitCode);
+        Assert.Empty(error);
+        Assert.Contains("VisionReceiver:Port = 10006", output);
+        Assert.Contains("採用元: コード既定値", output);
+        AssertDoesNotStart(output);
+    }
+
+    /// <summary>受信と診断 HTTP を有効にしても待受を開始せず、録画や診断のファイルを作りません。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InspectionDoesNotStartNetworkOrRecording(bool explain)
+    {
+        using var udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { ExclusiveAddressUse = true };
+        using var tcp = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { ExclusiveAddressUse = true };
+        udp.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        tcp.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        tcp.Listen(1);
+        var port = ((IPEndPoint)udp.LocalEndPoint!).Port;
+        var httpPort = ((IPEndPoint)tcp.LocalEndPoint!).Port;
+        var args = new List<string> { "config" };
+        args.AddRange(explain ? ["explain", "--key", "VisionReceiver:Port"] : new[] { "check" });
+        args.AddRange([$"--VisionReceiver:Port={port}", "--VisionReceiver:Enabled=true",
+            "--Testing:Diagnostics:Http:Enabled=true", $"--Testing:Diagnostics:Http:Port={httpPort}"]);
+        var (exitCode, output, error) = await RunHostAsync(args);
+        Assert.Equal(0, exitCode);
+        Assert.Empty(error);
+        Assert.Contains(explain ? $"VisionReceiver:Port = {port}" : "設定は有効です。", output);
+        AssertDoesNotStart(output);
+    }
+
+    /// <summary>不正な設定と公開対象外の項目を拒否し、診断に入力の値やパスを含めません。</summary>
+    [Theory]
+    [InlineData("yaml", 2)]
+    [InlineData("port", 2)]
+    [InlineData("profile", 2)]
+    [InlineData("log", 2)]
+    [InlineData("key", 2)]
+    [InlineData("missing", 1)]
+    public async Task InspectionRejectsInvalidOrPrivateInput(string kind, int expectedExitCode)
+    {
+        const string marker = "private-inspection-input";
+        var args = new List<string> { "config", "check" };
+        switch (kind)
+        {
+            case "yaml":
+                Write("appsettings.yaml", "version: 1\n" + marker + ": [");
+                break;
+            case "port":
+                args.Add("--VisionReceiver:Port=0");
+                break;
+            case "profile":
+                args.Add("--profile=" + marker);
+                break;
+            case "log":
+                args.Add("--Logging:LogLevel:Default=" + marker);
+                break;
+            case "key":
+                args = ["config", "explain", "--key", "Tracker:Diagnostics:DirectoryPath",
+                    "--Tracker:Diagnostics:DirectoryPath=" + marker];
+                break;
+            case "missing":
+                args.Add("--RuntimeYaml=" + Path.Combine(root.FullName, marker + ".yaml"));
+                break;
+        }
+
+        var (exitCode, output, error) = await RunHostAsync(args);
+        Assert.Equal(expectedExitCode, exitCode);
+        Assert.Empty(output);
+        Assert.Contains("RuntimeHost:", error);
+        Assert.DoesNotContain(marker, error);
+        Assert.DoesNotContain(root.FullName, error);
+        AssertDoesNotStart(output);
+    }
+
+    private async Task<(int ExitCode, string Output, string Error)> RunHostAsync(
+        IEnumerable<string> args, string? visionPortEnvironment = null)
+    {
+        var start = new ProcessStartInfo
         {
             FileName = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet",
             WorkingDirectory = root.FullName,
@@ -224,20 +390,31 @@ public sealed class RuntimeHostYamlTests : IDisposable
                 "exec",
                 "--runtimeconfig", Path.Combine(AppContext.BaseDirectory, "Tracker.Tests.runtimeconfig.json"),
                 "--depsfile", Path.Combine(AppContext.BaseDirectory, "Tracker.Tests.deps.json"),
-                typeof(RuntimeHostCommandLine).Assembly.Location,
-                "--Tracker:PublishUdp=false",
-                "--VisionReceiver:ListenAddress=127.0.0.1",
-                "--VisionReceiver:MulticastAddress=127.0.0.1",
-                "--Tracker:Diagnostics:DirectoryPath=diagnostics",
-                "--RuntimeHost:MatchRecording:DirectoryPath=recordings"
+                typeof(RuntimeHostCommandLine).Assembly.Location
             }
         };
-        if (source == "cli")
+        start.Environment["DOTNET_ENVIRONMENT"] = "Testing";
+        start.Environment.Remove("DOTNET_VisionReceiver__Port");
+        if (visionPortEnvironment is null)
         {
-            start.ArgumentList.Add("--Logging:LogLevel:Default=" + marker);
+            start.Environment.Remove("VisionReceiver__Port");
         }
+        else
+        {
+            start.Environment["VisionReceiver__Port"] = visionPortEnvironment;
+        }
+        foreach (var arg in args)
+        {
+            start.ArgumentList.Add(arg);
+        }
+        start.ArgumentList.Add("--Tracker:PublishUdp=false");
+        start.ArgumentList.Add("--VisionReceiver:ListenAddress=127.0.0.1");
+        start.ArgumentList.Add("--VisionReceiver:MulticastAddress=127.0.0.1");
+        start.ArgumentList.Add("--Testing:ContainerMode=false");
+        start.ArgumentList.Add("--Tracker:Diagnostics:DirectoryPath=diagnostics");
+        start.ArgumentList.Add("--RuntimeHost:MatchRecording:DirectoryPath=recordings");
 
-        using var child = System.Diagnostics.Process.Start(start)!;
+        using var child = Process.Start(start)!;
         var output = child.StandardOutput.ReadToEndAsync();
         var error = child.StandardError.ReadToEndAsync();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -253,11 +430,13 @@ public sealed class RuntimeHostYamlTests : IDisposable
                 await child.WaitForExitAsync();
             }
         }
-        Assert.DoesNotContain(marker, await output);
-        Assert.DoesNotContain(marker, await error);
-        Assert.Contains("RuntimeHost:", await error);
-        Assert.Equal(2, child.ExitCode);
-        Assert.DoesNotContain("receiving SSL-Vision", await output);
+        return (child.ExitCode, await output, await error);
+    }
+
+    private void AssertDoesNotStart(string output)
+    {
+        Assert.DoesNotContain("receiving SSL-Vision", output);
+        Assert.DoesNotContain("receive diagnostics listening", output);
         Assert.False(Directory.Exists(Path.Combine(root.FullName, "diagnostics")));
         Assert.False(Directory.Exists(Path.Combine(root.FullName, "recordings")));
     }
