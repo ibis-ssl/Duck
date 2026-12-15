@@ -44,6 +44,8 @@ git submodule update --init -- SslProto/src/external/ssl-game-controller SslProt
 
 Windows 標準試走では、Duck の試合録画は保存し、Crane の別の ROS バッグは既定で作成しません。Crane の録画が必要な試走だけ、起動時の環境変数 `Testing__WindowsMatch__CraneRecordingEnabled` を `true` にしてください。AppHost YAML の項目は `Testing:WindowsMatch:CraneRecordingEnabled` です。Windows 診断や他の起動経路には適用しません。
 
+`--play-match` では、得点後に審判が中央への配置を待っていると、Duck がボールだけを戻します。この補助を切るには環境変数 `Testing__WindowsMatch__GoalCenterPlacement` を `false` にします。審判からの正式な配置指令には引き続き従います。[判定条件と録画の見方](duck-development-udp-design.md#得点後のセンター戻し)
+
 前後半を各60秒にする例です。既定は各45秒で、指定できる範囲は1〜148秒です。
 
 ```powershell

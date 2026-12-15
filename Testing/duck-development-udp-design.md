@@ -305,6 +305,26 @@ Windows ホスト試合と Windows 診断の前後半は既定で各45秒とし�
 
 開始診断はこの判定を変更しない。初期 Simulator 配置は実行 ID、送信前の Referee command/stage/counter/packet timestamp/残り時間、UDP payload の長さと SHA-256、ローカル送信開始・完了時刻を記録する。配置後の Vision は既存 RuntimeHost health endpoint の新しい復号数と実受信時刻を、開始条件の結果が確定してから別タスクで最大3秒観測する。送信完了 UTC と実受信 UTC の両方があり、後者が新しい場合だけ「配置送信後」と分類し、片方でも欠ければ時刻未確認と記録する。開始処理はこの観測を待たず、未観測や観測エラーでも試合判定を変えない。Game Controller 操作ごとに送信前後の状態と時刻、Referee UDP の command/stage/counter/packet timestamp/残り時間と受信時刻を関連付ける。Referee StageTimeLeft は未設定と明示0を区別する。WS 操作メソッドの完了は送信完了としてだけ扱い、Game Controller の応答とは表示しない。
 
+### 得点後のセンター戻し
+
+たとえば青が得点し、ボールが青の攻撃先のゴールに残っているとします。Windows 標準試合では次の順で進みます。
+
+| 場面 | Duck の動作 |
+| --- | --- |
+| 審判が青に1点を加え、黄のキックオフを予告 | 得点確定が `HALT` 中なら次の `STOP` を待つ |
+| 同じ `STOP` で中央からの距離が再開を妨げている | 審判 UDP と Game Controller の応答を2回照合し、ボールだけを中央に1回置く |
+| 審判が正式な配置を指示 | 中央戻しの待機を解除し、通常の配置処理で指定位置を扱う |
+| ボールが中央に来た | キックオフの開始は審判に任せる。ロボットは初期配置に戻さない |
+
+両方の座標が明示的に `(0, 0)` でなければ、中央とはみなしません。得点のない停止、ハーフ終了時、次のキックオフ担当が一致しない場合も送りません。起動時に確認した転送先を使い、試合中の Docker 照会は増やしません。
+
+[AppHost の設定](Duck.Testing.AppHost/apphost.yaml) の `Testing:WindowsMatch:GoalCenterPlacement` は未指定でも有効です。無効にしても正式な配置指令、担当交代、両者失敗後の手動配置案内への対応は変わりません。配置を補助した試合はチームの配置性能の評価には使いません。
+
+実効値は `windows-match-result.json` の `goalCenterPlacement`、送信時刻は MCAP の `/match/placement-send` の `GOAL_CENTER` で確認します。送信時刻が判明した区間の添付 `goal-center-observations.json` では、次の証拠を別々に記録します。見えなかった項目は `null` です。
+
+- `centerObserved`：送信後に同じカメラの撮影時刻が進み、ボールが1個だけ中央から150 mm以内に見えた時刻と位置。送信の効果を証明するものではありません。
+- `prepareKickoffAtUtc`、`normalStartAtUtc`、`clockAdvancedAtUtc`：予告どおりの準備、開始、同じ開始指令での残り時間減少。途中で別の指令に切り替わった場合、その後の再開は含めません。
+
 ### Linux フル試合 CI の進行証跡
 
 Linux の試合コントローラーは、既存の初回キックオフ手順で取得した `NORMAL_START` のステージ、指令番号、UDP パケット時刻を `initialKickoff` に保存する。その後の前半で、審判 UDP と GC API の指令がともに `NormalStart` またはともに `ForceStart` で、API のフェーズが `Running` の二点を採る。二点の指令と指令番号は同じで、UDP 時刻は初回キックオフより後かつ増加し、正の残り時間は厳密に減少する。再開の `ForceStart` は初回キックオフより後の指令番号を必要とする。
