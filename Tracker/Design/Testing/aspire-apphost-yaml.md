@@ -26,7 +26,7 @@ AppHost は、テストに使うサービスを組み立てる役目です。
 
 1. 既存の環境変数やコマンドラインからモードを取得します。指定がなければ入口の `mode` の既定値を使います。
 2. [設定合成ライブラリ](../../../Configuration/Configuration.Composition/README.md) が `when` を評価し、[試合用](../../../Testing/Duck.Testing.AppHost/apphost-match.yaml) または [通常・比較用](../../../Testing/Duck.Testing.AppHost/apphost-simulation.yaml) からプランナーとチーム名を読みます。入口の共通設定と合成します。
-3. [AppHostYaml](../../../Testing/Duck.Testing.AppHost/AppHostYaml.cs) が `apphost`（種類 `duck.apphost`）の全20項目を検証します。型の違い、未知の項目、欠落、無効な条件、[合成上限](../../../Configuration/Design/configuration-composition-design.md)の超過は、資源を登録する前に値やパスを出さずに拒否します。
+3. [AppHostYaml](../../../Testing/Duck.Testing.AppHost/AppHostYaml.cs) が `apphost`（種類 `duck.apphost`）の設定を検証します。型の違い、未知の項目、必須項目の欠落、無効な条件、[合成上限](../../../Configuration/Design/configuration-composition-design.md)の超過は、資源を登録する前に値やパスを出さずに拒否します。
 4. 検証済みの値を既存の設定より低い優先度で登録します。[通常の起動処理](../../../Testing/Duck.Testing.AppHost/Program.cs) は上書き後の組み合わせを確認してから、ロックを取得し、資源を登録します。
 
 例えば `RuntimeHostOnWindows: true` で起動できるのは `base` と `visibility_graph` の組み合わせです。
@@ -38,6 +38,8 @@ AppHost は、テストに使うサービスを組み立てる役目です。
 例えば YAML の `IbisPort: 12346` に対して、環境変数 `Testing__Simulator__IbisPort=22346` を指定すると 22346 を使います。
 さらに `--Testing:Simulator:IbisPort=32346` を渡せば 32346 です。
 YAML でポートを文字列にした場合は、後から正しい値を渡しても起動しません。
+
+Windows 標準試走（`--play-match`）だけが `Testing:WindowsMatch:CraneRecordingEnabled` を使います。この項目を省略した場合は `false` です。`true` にすると Crane の別録画を追加します。Duck の試合録画はこの設定にかかわらず保存します。
 
 ## 配布と制限
 
