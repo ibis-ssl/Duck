@@ -604,12 +604,16 @@ public sealed class RefereeDriverFixtureTests
         }
     }
 
-    /// <summary>前半と後半の各段階で最新の手動操作候補を使って試合終了まで進むこと。</summary>
-    [Fact]
-    public async Task ContinueMatchUntilPostGameUsesFreshManualActionsAcrossBothNormalHalves()
+    /// <summary>休憩の残り時間が未設定か正なら待ち、明示の0秒以下で一度だけ後半へ進め、試合を終了できることを確認します。</summary>
+    [Theory]
+    [InlineData(5, -1)]
+    [InlineData(null, 0)]
+    public async Task ContinueMatchUntilPostGameUsesFreshManualActionsAcrossBothNormalHalves(
+        int? firstHalfTimeSampleSeconds, int halfTimeRemainingSeconds)
     {
         var initial = new RefereeCommandSnapshot(
             Referee.Types.Command.NormalStart, 10, Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 100);
+        var halfTimeRemaining = TimeSpan.FromSeconds(halfTimeRemainingSeconds);
         var observations = new SequenceLifecycleObservationSource(
             Observation(1, Referee.Types.Command.Halt, 11, Referee.Types.Stage.NormalFirstHalf, 101,
                 "Halt", "Halt", "NORMAL_FIRST_HALF", TimeSpan.FromSeconds(25)),
@@ -618,9 +622,9 @@ public sealed class RefereeDriverFixtureTests
             Observation(3, Referee.Types.Command.Stop, 13, Referee.Types.Stage.NormalFirstHalf, 103,
                 "Stop", "Stop", "NORMAL_FIRST_HALF", TimeSpan.FromSeconds(-1)),
             Observation(4, Referee.Types.Command.Halt, 14, Referee.Types.Stage.NormalHalfTime, 104,
-                "Halt", "Halt", "NORMAL_HALF_TIME", TimeSpan.FromSeconds(5)),
+                "Halt", "Halt", "NORMAL_HALF_TIME", firstHalfTimeSampleSeconds is { } secondsLeft ? TimeSpan.FromSeconds(secondsLeft) : null),
             Observation(5, Referee.Types.Command.Halt, 15, Referee.Types.Stage.NormalHalfTime, 105,
-                "Halt", "Halt", "NORMAL_HALF_TIME", TimeSpan.FromSeconds(-1)),
+                "Halt", "Halt", "NORMAL_HALF_TIME", halfTimeRemaining),
             Observation(6, Referee.Types.Command.Stop, 16, Referee.Types.Stage.NormalSecondHalfPre, 106,
                 "Stop", "Stop", "NORMAL_SECOND_HALF_PRE", TimeSpan.FromSeconds(45)),
             Observation(7, Referee.Types.Command.NormalStart, 17, Referee.Types.Stage.NormalSecondHalf, 107,
@@ -646,7 +650,7 @@ public sealed class RefereeDriverFixtureTests
         var control = new LifecycleControlClient(
             ContinueState("Halt", "Halt", "NORMAL_FIRST_HALF", TimeSpan.FromSeconds(25), "RESUME_FROM_HALT"),
             ContinueState("Stop", "Stop", "NORMAL_FIRST_HALF", TimeSpan.FromSeconds(-1), "NEXT_STAGE"),
-            ContinueState("Halt", "Halt", "NORMAL_HALF_TIME", TimeSpan.FromSeconds(-1), "NEXT_STAGE"),
+            ContinueState("Halt", "Halt", "NORMAL_HALF_TIME", halfTimeRemaining, "NEXT_STAGE"),
             ContinueState("NormalStart", "Running", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(-1), "STOP_GAME"),
             ContinueState("Stop", "Stop", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(-1), "END_GAME", 0, 0));
         var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control, observations);
