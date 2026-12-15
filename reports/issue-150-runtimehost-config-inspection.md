@@ -11,7 +11,7 @@
 
 Windows、.NET SDK `10.0.405`。既存の依存キャッシュと、この作業専用のビルド出力だけを使用した。
 
-- `RuntimeHostYamlTests` と `RuntimeRobotTrackingSettingsTests` の計53件が成功。合成時の既定値、取り込みと入口、JSON、環境変数、起動引数の順、コード既定値、入力の拒否を確認した。
+- `RuntimeHostYamlTests` と `RuntimeRobotTrackingSettingsTests` の計69件が成功。合成時の既定値、取り込みと入口、JSON、環境変数、起動引数の順、コード既定値、入力の拒否を確認した。
 - UDP と診断 HTTP の予定ポートを別のテスト用ソケットで確保した状態で、`check` と `explain` が成功した。受信と診断の開始メッセージ、診断と録画のディレクトリはなかった。
 - 同じ `Tracker.RuntimeHost.dll` を通常起動すると、ループバック UDP は待受を開始し、送った24バイトの Vision パケット1件を受信した。終了後、そのプロセスの待受は0件。
 - 実行ファイルで `config check` と `config explain --key VisionReceiver:Port` を直接実行した。上書きしたポートの採用元は「起動引数」。順番は「入口 YAML → 起動引数」だった。
@@ -35,3 +35,14 @@ dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --filter 'FullyQualifiedN
 
 修正前の実行ファイルでは、追加7件のうち4件で、名前が空か空白だけの `--` と `/` が後続の `config` を値として扱い、通常起動の分岐へ進んだ。不正なログ設定でサービス開始前に止め、分岐先を確認した。
 修正後は、どちらの接頭辞でも使い方を表示して終了コード `2` となった。実際に `dotnet run` から余分な `--` を渡す場合も終了コード `2`、`--Tracker:SourceName config` を渡して設定を確認する場合は `0` だった。共有の通信先や Docker は使用していない。
+
+### 確認操作と設定値の区別
+
+| 見直した前提 | 修正前の実行ファイルでの観測 | 修正後の境界 |
+| --- | --- | --- |
+| 通常の引数の値を読み飛ばせば誤起動を防げる | `--identity-control config check` と `--Tracker:SourceName config check` が通常起動側の検証へ進んだ | 独立した引数の `config` と確認操作名の組は、値の位置にあっても通常起動に渡さない |
+| 設定提供元に黙殺される引数でも確認成功としてよい | `config check -RuntimeYaml missing.yaml` と `config check --=x` は終了コード `0`。`-VisionReceiver:Port 12026` を使った説明は既定値 `10020` を表示した | 確認時は、名前と値の組として読めない引数を終了コード `2` で拒否する |
+
+修正前は追加18件のうち10件で失敗を再現し、8件の互換性確認は成功した。通常起動に分岐する再現では、不正なログ設定でサービス開始前に止めた。修正後は表の入力をすべて使い方の誤りとして拒否した。
+
+値としての `config` と `"config check"` は維持した。受信ポートは `--名前 値`、`/名前 値`、`名前=値` の各形式で指定した値が採用された。単独の `--identity-control` は入力を閉じた場合に従来どおりソケット接続前に終了した。
