@@ -360,3 +360,7 @@ Game Controller が最初のキックオフを提示するまで、Windows の A
 試合中は周回の結果をメモリに保持し、終了時に AppHost が既存の試合用 MCAP の `/duck/match/loop_diagnostic` に追加します。試合中のディスク書き込みや RuntimeHost への送信は増やしません。診断のために審判への再読取りや操作の再送も行いません。
 
 周回番号、管理 API の取得時刻、判定結果を記録します。読取りに失敗した周回では時刻や状態を過去の観測で埋めません。終了記録では最終試行と最終有効観測の周回番号を区別します。録画が分断された場合は時刻が一意に属する区間だけに記録し、保存できなかった周回数を `windows-match-recording-result.json` の `unarchivedKickoffOffers` で確認できます。
+
+`matchOutcome` は試合進行の判定結果です。`windows-match-result.json` の保存に失敗すると実行は `evidence_failed` になり得るため、MCAP の `passed` だけでは結果ファイルの保存成功や正常な終了コードを確認できません。
+
+録画確定前に AppHost 自身が異常終了すると、メモリに保持した周回の診断は回収できません。
