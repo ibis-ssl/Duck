@@ -20,6 +20,13 @@ internal static class RuntimeHostConfigurationInspection
 {
     internal const string VisionPortKey = "VisionReceiver:Port";
 
+    private enum OverrideForm
+    {
+        Unrecognized,
+        InlineValue,
+        FollowingValue,
+    }
+
     internal static (ConfigInspectionKind Kind, string[] HostArguments) Parse(string[] args)
     {
         if (args.Length == 0 || !IsConfig(args[0]))
@@ -33,60 +40,69 @@ internal static class RuntimeHostConfigurationInspection
             [_, "explain", "--key", VisionPortKey, .. var forwarded] => (ConfigInspectionKind.ExplainPort, forwarded),
             _ => (ConfigInspectionKind.Invalid, []),
         };
-        return HasMalformedSplitOverride(invocation.HostArguments) ? (ConfigInspectionKind.Invalid, []) : invocation;
+        return HasValidOverrides(invocation.HostArguments) ? invocation : (ConfigInspectionKind.Invalid, []);
     }
 
     private static bool ContainsMisplacedConfig(string[] args)
     {
+        var isValue = false;
         for (var i = 0; i < args.Length; i++)
         {
-            if (IsConfig(args[i]))
+            // 単独の設定値 config は維持するが、確認操作の並びは通常起動に渡さない。
+            if (IsConfig(args[i]) && (!isValue || (i + 1 < args.Length && IsInspectionOperation(args[i + 1]))))
             {
                 return true;
             }
-            // .NET の設定引数と同じく、別トークンで渡した値は操作名として扱わない。
-            if (ClassifySplitSwitch(args[i]).ConsumesNext)
-            {
-                i++;
-            }
+            isValue = !isValue && ClassifyOverride(args[i]) == OverrideForm.FollowingValue;
         }
         return false;
     }
 
-    private static bool HasMalformedSplitOverride(string[] args)
+    private static bool HasValidOverrides(string[] args)
     {
         for (var i = 0; i < args.Length; i++)
         {
-            var (nameless, consumesNext) = ClassifySplitSwitch(args[i]);
-            if (nameless)
+            var form = ClassifyOverride(args[i]);
+            if (form == OverrideForm.Unrecognized)
             {
-                return true;
+                return false;
             }
-            if (!consumesNext)
+            if (form == OverrideForm.FollowingValue)
             {
-                continue;
+                if (i + 1 == args.Length)
+                {
+                    return false;
+                }
+                i++;
             }
-            if (i + 1 == args.Length)
-            {
-                return true;
-            }
-            i++;
         }
-        return false;
+        return true;
     }
 
     private static bool IsConfig(string value) => string.Equals(value, "config", StringComparison.OrdinalIgnoreCase);
 
-    private static (bool Nameless, bool ConsumesNext) ClassifySplitSwitch(string value)
+    private static bool IsInspectionOperation(string value) =>
+        string.Equals(value, "check", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(value, "explain", StringComparison.OrdinalIgnoreCase);
+
+    private static OverrideForm ClassifyOverride(string token)
     {
-        var prefixLength = value.StartsWith("--", StringComparison.Ordinal) ? 2 : value.StartsWith('/') ? 1 : 0;
-        if (prefixLength == 0 || value.Contains('='))
+        var prefixLength = token.StartsWith("--", StringComparison.Ordinal) ? 2 : token.StartsWith('/') ? 1 : 0;
+        if (prefixLength == 0 && token.StartsWith('-'))
         {
-            return default;
+            return OverrideForm.Unrecognized;
         }
-        // 名前がなければ、後続トークンを設定値として消費しない。
-        var nameless = value.AsSpan(prefixLength).IsWhiteSpace();
-        return (nameless, !nameless);
+
+        var body = token.AsSpan(prefixLength);
+        var separator = body.IndexOf('=');
+        var name = separator < 0 ? body : body[..separator];
+        if (name.IsWhiteSpace())
+        {
+            return OverrideForm.Unrecognized;
+        }
+
+        return separator >= 0 ? OverrideForm.InlineValue
+            : prefixLength > 0 ? OverrideForm.FollowingValue : OverrideForm.Unrecognized;
     }
 
     internal static void WriteResult(ConfigInspectionKind kind, HostApplicationBuilder builder, TextWriter output)
