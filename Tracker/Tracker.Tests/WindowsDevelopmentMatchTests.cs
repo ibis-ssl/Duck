@@ -1042,24 +1042,25 @@ public sealed class WindowsDevelopmentMatchTests
         }
     }
 
-    /// <summary>同じ場外の両チーム失敗後、GCが再照合時も手動配置を求めるときだけボールを一度送る。</summary>
+    /// <summary>GCの現行手動配置要求を再照合し、直前の経緯や初回送信に関係なく同じ指令で一度だけボールを送る。</summary>
     [Theory]
     [InlineData("both", 2)]
-    [InlineData("one", 1)]
-    [InlineData("same_team", 1)]
-    [InlineData("duplicate_id", 1)]
+    [InlineData("one", 2)]
+    [InlineData("same_team", 2)]
+    [InlineData("duplicate_id", 2)]
     [InlineData("missing_hint", 1)]
     [InlineData("wrong_hint", 1)]
-    [InlineData("non_position_block", 1)]
-    [InlineData("waiting", 1)]
-    [InlineData("different_event", 1)]
+    [InlineData("non_position_block", 2)]
+    [InlineData("waiting", 2)]
+    [InlineData("different_event", 2)]
     [InlineData("different_target", 1)]
     [InlineData("stale", 1)]
     [InlineData("different_gc", 1)]
     [InlineData("new_command", 1)]
     [InlineData("withdrawn_hint", 1)]
     [InlineData("unknown_send", 2)]
-    [InlineData("missing_initial", 0)]
+    [InlineData("missing_initial", 1)]
+    [InlineData("recorded_foul", 1)]
     [InlineData("expired_half", 1)]
     [InlineData("changed_score", 1)]
     [InlineData("repeated_packet", 1)]
@@ -1089,7 +1090,7 @@ public sealed class WindowsDevelopmentMatchTests
                 return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed",
                     clock.GetUtcNow(), clock.GetUtcNow(), data.Length, null));
             }, "test", new RecordingLogger<WindowsOfficialOutPlacement>(), new WindowsMatchMcapArchiveEvidence());
-        if (scenario != "missing_initial")
+        if (scenario is not ("missing_initial" or "recorded_foul"))
             await placement.ObserveAsync(first, default);
 
         var packet = new Referee
@@ -1115,6 +1116,18 @@ public sealed class WindowsDevelopmentMatchTests
         if (scenario == "one") packet.GameEvents.RemoveAt(2);
         if (scenario == "same_team") packet.GameEvents[2].PlacementFailed.ByTeam = Team.Blue;
         if (scenario == "duplicate_id") packet.GameEvents[2].Id = "f1";
+        if (scenario == "recorded_foul")
+        {
+            // FA780 #271 の指令31の投影。時刻・識別子は試験用に置換し、イベント履歴は含めない。
+            packet = new Referee
+            {
+                Command = Referee.Types.Command.Stop, CommandCounter = 31, CommandTimestamp = 8_999_000,
+                PacketTimestamp = 9_000_000, Stage = Referee.Types.Stage.NormalSecondHalf, StageTimeLeft = 2_519_643,
+                SourceIdentifier = "recorded-gc", Blue = new() { Name = "Blue", Score = 0 },
+                Yellow = new() { Name = "Crane", Score = 0 }, NextCommand = Referee.Types.Command.DirectFreeBlue,
+                DesignatedPosition = new() { X = -4147.286f, Y = -2000 },
+            };
+        }
         const string match = """
             {"matchState":{"command":{"type":"STOP"},"gameState":{"type":"STOP"},"stage":"NORMAL_FIRST_HALF",
               "stageTimeLeft":"5s","teamState":{"BLUE":{"goals":0,"name":"Blue"},"YELLOW":{"goals":0,"name":"Crane"}},
@@ -1142,10 +1155,25 @@ public sealed class WindowsDevelopmentMatchTests
             "waiting" => gc.Replace("BLOCKED", "WAITING"),
             _ => gc,
         };
+        if (scenario == "recorded_foul")
+        {
+            // 同じ試走から、判定に使う API 項目だけ抜粋。過去のイベント履歴は不要。
+            state = """{"matchState":{"stage":"NORMAL_SECOND_HALF","command":{"type":"STOP","forTeam":"UNKNOWN"},"gameState":{"type":"STOP","forTeam":null},"stageTimeLeft":"3s","teamState":{"BLUE":{"name":"Blue","goals":0},"YELLOW":{"name":"Crane","goals":0}},"nextCommand":{"type":"DIRECT","forTeam":"BLUE"},"placementPos":{"x":-4.147286,"y":-2}},"gcState":{"continueHints":[{"message":"Manually place the ball at x: -4.15m, y: -2.00m"}],"continueActions":[{"type":"NEXT_COMMAND","forTeam":"BLUE","continuationIssues":["Ball is 7.83 m (>1.00 m) away from placement pos"],"readyAt":null,"state":"BLOCKED"}]}}""";
+            offer = state;
+            placement = new WindowsOfficialOutPlacement(start with
+                { SourceIdentifier = packet.SourceIdentifier, BlueTeamName = packet.Blue.Name, YellowTeamName = packet.Yellow.Name },
+                _ => Task.FromResult("owned"), _ => throw new InvalidOperationException("No initial placement is required."),
+                (_, _) => Task.FromResult(latest), (_, data, _) =>
+                {
+                    sent.Add(SimulatorCommand.Parser.ParseFrom(data));
+                    return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed",
+                        clock.GetUtcNow(), clock.GetUtcNow(), data.Length, null));
+                }, "test", new RecordingLogger<WindowsOfficialOutPlacement>(), new WindowsMatchMcapArchiveEvidence());
+        }
         using var udp = new UdpRefereeCommandSource(new PlacementPackets(packet), true, clock);
         var client = new GameControllerStateClient(new Uri("ws://gc/api/control"),
             (_, _) => Task.FromResult<WebSocket>(new LifecycleFramesWebSocket([offer, state])), timeProvider: clock);
-        var reader = new ComposeRefereeObservation(udp, client, "Crane", timeProvider: clock);
+        var reader = new ComposeRefereeObservation(udp, client, packet.Yellow.Name, timeProvider: clock);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         var stop = await reader.WaitForNextAsync(2, timeout.Token);
         if (scenario == "withdrawn_hint") offer = gc.Replace("continueHints", "missing");
@@ -1162,8 +1190,8 @@ public sealed class WindowsDevelopmentMatchTests
         foreach (var cmd in sent)
         {
             Assert.Empty(cmd.Control.TeleportRobot);
-            Assert.Equal(-4.3f, cmd.Control.TeleportBall.X);
-            Assert.Equal(-2.8f, cmd.Control.TeleportBall.Y);
+            Assert.Equal(scenario == "recorded_foul" ? -4.147286f : -4.3f, cmd.Control.TeleportBall.X);
+            Assert.Equal(scenario == "recorded_foul" ? -2f : -2.8f, cmd.Control.TeleportBall.Y);
         }
     }
 

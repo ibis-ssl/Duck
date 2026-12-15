@@ -128,7 +128,6 @@ internal sealed class GameControllerStateClient
             socket = await connect(endpoint, operation.Token).ConfigureAwait(false);
             GameControllerMatchSnapshot? match = null;
             IReadOnlyList<GameControllerContinueActionStatus>? actions = null;
-            FailedOutPlacement? failedPlacement = null;
             string? manualHint = null;
             long? matchStateParsedAt = null;
             long? continuationParsedAt = null;
@@ -161,8 +160,6 @@ internal sealed class GameControllerStateClient
                     matchState.ValueKind == JsonValueKind.Object)
                 {
                     match = GameControllerStateMapping.Normalize(matchState);
-                    failedPlacement = match?.Command == GameControllerCommandKind.Stop
-                        ? FailedOutPlacement.FromMatchState(matchState) : null;
                     parsedFrameAt = clock.GetTimestamp();
                     matchStateParsedAt = parsedFrameAt;
                 }
@@ -189,7 +186,6 @@ internal sealed class GameControllerStateClient
                         match.BlueScore, match.YellowScore, match.PlacementX, match.PlacementY)
                     {
                         ManualPlacementHint = manualHint,
-                        FailedPlacement = failedPlacement,
                     };
                     return new(match, continuation)
                     {

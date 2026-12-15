@@ -1530,14 +1530,15 @@ internal sealed class WindowsOfficialOutPlacement(
     WindowsMatchMcapArchiveEvidence mcapArchiveEvidence)
 {
     private readonly HashSet<string> dispatched = new(StringComparer.Ordinal);
-    private (RefereeCommandSnapshot Initial, float X, float Y)? pendingRecovery;
+    private readonly HashSet<(string Source, uint Counter, ulong IssuedAt)> dispatchedManual = [];
 
     internal async Task ObserveAsync(RefereeLifecycleObservation observation, CancellationToken token)
     {
         var udp = observation.Udp;
-        if (udp.FailedPlacement is { } failures)
+        if (udp.Command == Referee.Types.Command.Stop)
         {
-            await RecoverAsync(observation, failures, token);
+            if (ManualBallPlacement.FromObservation(observation) is { } request)
+                await PlaceManuallyAsync(observation, request, token);
             return;
         }
         if (udp.OfficialPlacementEventId is not { } eventId || dispatched.Contains(eventId) ||
@@ -1592,26 +1593,16 @@ internal sealed class WindowsOfficialOutPlacement(
         if (refresh.IsCancellationRequested || !dispatched.Add(eventId))
             return;
 
-        pendingRecovery = null;
         await DispatchAsync(transferId, eventId, freshUdp, placementTeam!, x, y, token);
-        pendingRecovery = (freshUdp, x, y);
     }
 
-    private async Task RecoverAsync(RefereeLifecycleObservation sample, FailedOutPlacement failures, CancellationToken token)
+    private async Task PlaceManuallyAsync(RefereeLifecycleObservation sample, ManualBallPlacement request, CancellationToken token)
     {
-        if (pendingRecovery is not { } pending)
-            return;
-        var first = pending.Initial;
         var stop = sample.Udp;
-        // Initial placement → STOP → opposing placement → STOP. A new restart is not a retry.
-        if (first.OfficialPlacementEventId != failures.EventId ||
-            string.IsNullOrWhiteSpace(first.SourceIdentifier) || stop.SourceIdentifier != first.SourceIdentifier ||
-            stop.BlueTeamName != first.BlueTeamName || stop.YellowTeamName != first.YellowTeamName ||
-            stop.Stage != first.Stage || stop.BlueScore != first.BlueScore || stop.YellowScore != first.YellowScore ||
-            (long)stop.CommandCounter != (long)first.CommandCounter + 3 ||
-            !(stop.PacketTimestamp > first.PacketTimestamp) ||
-            !OfficialBallPlacement.TryGetPlacementTeam(first.Command, out var firstTeam) ||
-            firstTeam != failures.RestartTeam || !failures.IsRequested(sample, pending.X, pending.Y))
+        var key = (request.Source, request.Counter, request.IssuedAt);
+        if (dispatchedManual.Contains(key) || stop.SourceIdentifier != initial.SourceIdentifier ||
+            string.IsNullOrWhiteSpace(initial.BlueTeamName) || string.IsNullOrWhiteSpace(initial.YellowTeamName) ||
+            stop.BlueTeamName != initial.BlueTeamName || stop.YellowTeamName != initial.YellowTeamName)
             return;
 
         using var refresh = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -1635,12 +1626,13 @@ internal sealed class WindowsOfficialOutPlacement(
             fresh.BlueTeamName != stop.BlueTeamName || fresh.YellowTeamName != stop.YellowTeamName ||
             fresh.BlueScore != stop.BlueScore || fresh.YellowScore != stop.YellowScore ||
             fresh.DesignatedPositionX != stop.DesignatedPositionX || fresh.DesignatedPositionY != stop.DesignatedPositionY ||
-            !failures.IsRequested(latest, pending.X, pending.Y) || refresh.IsCancellationRequested)
+            ManualBallPlacement.FromObservation(latest) != request || refresh.IsCancellationRequested)
             return;
 
         token.ThrowIfCancellationRequested();
-        pendingRecovery = null; // Consume before sending, including ambiguous transport failures.
-        await DispatchAsync(transferId, failures.EventId, fresh, "MANUAL", pending.X, pending.Y, token);
+        if (dispatchedManual.Add(key)) // Consume before sending, including ambiguous transport failures.
+            await DispatchAsync(transferId, $"manual:{request.Source}:{request.Counter}:{request.IssuedAt}",
+                fresh, "MANUAL", request.X, request.Y, token);
     }
 
     private async Task DispatchAsync(string transferId, string eventId, RefereeCommandSnapshot freshUdp,

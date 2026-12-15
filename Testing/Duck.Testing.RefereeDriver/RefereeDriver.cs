@@ -44,7 +44,7 @@ public sealed record RefereeCommandSnapshot(
     bool HasYellowScore = false)
 {
     internal string? OfficialPlacementEventId { get; init; }
-    internal FailedOutPlacement? FailedPlacement { get; init; }
+    internal bool HasCommandCounter { get; init; }
     internal long? ReceivedAtTimestamp { get; init; }
 }
 
@@ -159,7 +159,6 @@ public sealed record GameControllerContinuationState(
     float? PlacementY = null)
 {
     internal string? ManualPlacementHint { get; init; }
-    internal FailedOutPlacement? FailedPlacement { get; init; }
 }
 
 public sealed record RefereeStateLossEvent(RefereeCommandSnapshot Snapshot)

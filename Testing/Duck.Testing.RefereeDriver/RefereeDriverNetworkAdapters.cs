@@ -87,7 +87,7 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
                     HasYellowScore: referee.Yellow?.HasScore == true)
                 {
                     OfficialPlacementEventId = observeOfficialPlacement ? GetOfficialPlacementEventId(referee) : null,
-                    FailedPlacement = observeOfficialPlacement ? FailedOutPlacement.FromReferee(referee) : null,
+                    HasCommandCounter = referee.HasCommandCounter,
                     ReceivedAtTimestamp = receivedAtTimestamp,
                 };
             }
