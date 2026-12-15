@@ -1,15 +1,37 @@
 # RuntimeHost の練習領域と試合録画（#278）
 
-[親課題 #27](https://github.com/ibis-ssl/Duck/issues/27) ／ [観測領域の仕様](../Tracker/Design/Core/Details/tracker-architecture-observation-region.md)
+[親課題 #27](https://github.com/ibis-ssl/Duck/issues/27) ／ [仕様とフィールド図](../Tracker/Design/Core/Details/tracker-architecture-observation-region.md) ／ [試合録画の契約](../Tracker/Design/DebugHost/match-recording-design.md)
 
-## 変更前に確認したこと
+## 何を直したか
 
-基点は `6a44de28cf28989f2f786c2d2aa90c924386fa9a`。#229 で追跡候補の絞り込みは導入済みだが、RuntimeHost の設定解決は矩形を渡さない。`RuntimeMatchRecordingSession` は常に `AreaSelection.Enabled=false` を書き、設定の読取側も全域以外を拒否する。
+基点は `6a44de28cf28989f2f786c2d2aa90c924386fa9a`。#171 の設計と #225 の追跡部分はあったが、起動時に練習領域を指定できず、手動で矩形を渡しても録画には「全域」と書かれていた。
 
-## 確認する範囲
+- 単体 RuntimeHost の起動時に四辺を検査し、再読込される設定とは分けて保持する。プロファイルの変更でも最初の領域を渡す。
+- 追跡前の生パケットは従来どおり残す。録画開始時と設定変更時に MCAP の実効設定 `AreaSelection` へ、全域か矩形かと、矩形ならその四辺を保存する。
+- 読み戻し時は座標系、単位、有効状態、四辺と設定の世代間の一致を検査する。欠落や矛盾を「全域」に読み替えない。
 
-- 起動時に矩形を指定すると内側の観測だけを追跡し、未設定時は全域を使う。不正な矩形は受け付けない。
-- 他の設定を再読み込みしても、追跡と記録には起動時の領域を使う。
-- 生成した MCAP だけを別のディレクトリへコピーし、領域外を含む元入力と実際の判断領域を読み返す。
+## 1 本だけを持ち出した試験
 
-DebugHost の起動、再生画面、再計算コマンドと AppHost は変更対象外。
+`StartupRegion_SurvivesReloadAndTravelsWithUnfilteredPackets` で配布時と同じ YAML の合成、サービス登録、受信処理、追跡、試合録画を通した。パケットはソケットではなく受信処理の入口にバイト列で渡した。別のディレクトリへ MCAP だけをコピーし、設定ファイルと元の録画を含む作業ディレクトリを破棄してから読んだ。
+
+| 試験 | 矩形を指定 | JSON の null で全域に戻す |
+| --- | --- | --- |
+| 起動時の実効範囲（mm） | X = −20 ～ 20.5、Y = −30 ～ 30 | 全域 |
+| 毎回送信する黄ロボット | 7 番 X = 10、8 番 X = 200 | 同左 |
+| 追跡結果 | 各フレーム 1 台、X = 10。ボールも X = 10 | 各フレーム 2 台 |
+| 生入力 | 3 パケットとも送信したバイト列と一致。2 台・2 球とも残存 | 同左 |
+| 実効設定 | 初期・変更後とも同じ矩形 | 両方とも全域 |
+
+2 回目の受信前に X 上限を 400 に変更した。3 回目の前に不正な下限と近接 ID 判定の有効化を同時に指定した。領域の変更だけでは新しい設定世代は生じず、近接 ID 判定だけが変わった。
+
+## 検証と残件
+
+.NET SDK 10.0.401、Linux、対象フィルターで **140 件成功**。起動時の欠落・不正値、上書き順、録画の不整合、既存の全域録画、受信順、観測領域に関する既存の回帰試験を含む。
+
+```sh
+dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --filter 'FullyQualifiedName~RuntimeMatchRecording|FullyQualifiedName~RecordingMcap|FullyQualifiedName~CaptureReplayTests|FullyQualifiedName~RuntimeTrackerConfiguration|FullyQualifiedName~RuntimeHostOperationLoop|FullyQualifiedName~RuntimeHostServiceCollection|FullyQualifiedName~RuntimeRobotTracking|FullyQualifiedName~TrackerCoordinator|FullyQualifiedName~RuntimeVisionReceiver|FullyQualifiedName~RuntimeHostYamlTests|FullyQualifiedName~TrackerEngineObservationRegionContractTests|FullyQualifiedName~TrackerCoordinatorResetAndProfileTests'
+```
+
+初回の試験では更新順を表す世代名を通番と誤認し、テスト 2 件が失敗した。格納された世代 ID で読むようテストを直して再確認した。
+
+今回の対象は単体 RuntimeHost と MCAP の保存・読み戻し。実機のネットワーク試験、AppHost の試合、DebugHost での指定、再生画面の表示は検証していない。
