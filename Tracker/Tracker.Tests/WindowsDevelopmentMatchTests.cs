@@ -1061,6 +1061,10 @@ public sealed class WindowsDevelopmentMatchTests
     [InlineData("unknown_send", 2)]
     [InlineData("missing_initial", 1)]
     [InlineData("recorded_foul", 1)]
+    [InlineData("force_start", 1)]
+    [InlineData("force_start_withdrawn", 0)]
+    [InlineData("force_start_wrong_api_team", 0)]
+    [InlineData("force_start_replaced_by_direct", 0)]
     [InlineData("expired_half", 1)]
     [InlineData("changed_score", 1)]
     [InlineData("repeated_packet", 1)]
@@ -1090,7 +1094,8 @@ public sealed class WindowsDevelopmentMatchTests
                 return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed",
                     clock.GetUtcNow(), clock.GetUtcNow(), data.Length, null));
             }, "test", new RecordingLogger<WindowsOfficialOutPlacement>(), new WindowsMatchMcapArchiveEvidence());
-        if (scenario is not ("missing_initial" or "recorded_foul"))
+        var forceStart = scenario.StartsWith("force_start", StringComparison.Ordinal);
+        if (scenario is not ("missing_initial" or "recorded_foul") && !forceStart)
             await placement.ObserveAsync(first, default);
 
         var packet = new Referee
@@ -1155,6 +1160,16 @@ public sealed class WindowsDevelopmentMatchTests
             "waiting" => gc.Replace("BLOCKED", "WAITING"),
             _ => gc,
         };
+        if (forceStart)
+        {
+            // GC v3.20.3 が進展なしで出す、次が FORCE_START/UNKNOWN の手動配置案内。
+            packet.NextCommand = Referee.Types.Command.ForceStart;
+            packet.GameEvents.Clear();
+            var nextTeam = scenario == "force_start_wrong_api_team" ? "BLUE" : "UNKNOWN";
+            state = state.Replace("""{"type":"DIRECT","forTeam":"BLUE"}""",
+                JsonSerializer.Serialize(new { type = "FORCE_START", forTeam = nextTeam }), StringComparison.Ordinal);
+            offer = offer.Replace(""" "forTeam":"BLUE", """.Trim(), """ "forTeam":"UNKNOWN", """.Trim(), StringComparison.Ordinal);
+        }
         if (scenario == "recorded_foul")
         {
             // 同じ試走から、判定に使う API 項目だけ抜粋。過去のイベント履歴は不要。
@@ -1176,7 +1191,14 @@ public sealed class WindowsDevelopmentMatchTests
         var reader = new ComposeRefereeObservation(udp, client, packet.Yellow.Name, timeProvider: clock);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         var stop = await reader.WaitForNextAsync(2, timeout.Token);
-        if (scenario == "withdrawn_hint") offer = gc.Replace("continueHints", "missing");
+        if (scenario is "withdrawn_hint" or "force_start_withdrawn")
+            offer = offer.Replace("continueHints", "missing", StringComparison.Ordinal);
+        if (scenario == "force_start_replaced_by_direct")
+        {
+            packet.NextCommand = Referee.Types.Command.DirectFreeBlue;
+            state = match;
+            offer = gc;
+        }
         latest = await reader.WaitForNextAsync(stop.RequestSequence, timeout.Token);
         if (scenario == "new_command") latest = latest with { Udp = latest.Udp with { CommandCounter = 12 } };
         if (scenario == "changed_score") latest = latest with { Udp = latest.Udp with { BlueScore = 1 } };

@@ -1622,6 +1622,7 @@ internal sealed class WindowsOfficialOutPlacement(
         var fresh = latest.Udp;
         if (latest.RequestSequence <= sample.RequestSequence || !(fresh.PacketTimestamp > stop.PacketTimestamp) ||
             fresh.CommandCounter != stop.CommandCounter || fresh.CommandTimestamp != stop.CommandTimestamp ||
+            fresh.NextCommand != stop.NextCommand ||
             fresh.Stage != stop.Stage || fresh.SourceIdentifier != stop.SourceIdentifier ||
             fresh.BlueTeamName != stop.BlueTeamName || fresh.YellowTeamName != stop.YellowTeamName ||
             fresh.BlueScore != stop.BlueScore || fresh.YellowScore != stop.YellowScore ||
