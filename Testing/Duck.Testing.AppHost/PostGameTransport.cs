@@ -9,6 +9,8 @@ using YamlDotNet.RepresentationModel;
 namespace Duck.Testing.AppHost;
 
 internal sealed record PostGameClock(string TimeNamespace, long MonotonicNs);
+internal sealed record PostGameTeams(string Yellow, string Blue);
+internal sealed record PostGameCraneBoundary(PostGameClock Clock, PostGameTeams Teams);
 internal sealed record PostGameReceipt(string TimeNamespace, long ReceivedNs, int ParsedUs, int PublishedUs);
 internal sealed record PostGameTransportEvidence(
     DateTimeOffset VisionBoundaryUtc, RuntimeVisionHealthResponse Vision, WindowsMatchTrackerSample TrackerBaseline,
@@ -19,10 +21,18 @@ internal static class PostGameTransport
 {
     internal static bool Enabled(bool standardWindowsMatch, string? flag) => standardWindowsMatch && flag == "1";
 
-    internal static void RequirePostGame(RefereeMatchTerminationResult result)
+    internal static PostGameTeams RequirePostGame(RefereeMatchTerminationResult result, string expectedYellowTeam)
     {
-        if (!result.IsSuccess || result.LastSnapshot is not { Stage: Referee.Types.Stage.PostGame, PacketTimestamp: > 0 })
+        if (!result.IsSuccess || result.LastSnapshot is not { Stage: Referee.Types.Stage.PostGame, PacketTimestamp: > 0 } snapshot)
             throw new InvalidDataException("Missing a confirmed POST_GAME packet.");
+
+        // 標準試走の Crane は黄固定。試合終了を確定した審判情報から両チームを得る。
+        var blue = snapshot.BlueTeamName;
+        if (!snapshot.HasYellowTeamInfo || !snapshot.HasBlueTeamInfo ||
+            string.IsNullOrWhiteSpace(expectedYellowTeam) || snapshot.YellowTeamName != expectedYellowTeam ||
+            string.IsNullOrWhiteSpace(blue) || blue == expectedYellowTeam)
+            throw new InvalidDataException("Missing or inconsistent team identity in the confirmed POST_GAME packet.");
+        return new(expectedYellowTeam, blue);
     }
 
     // Windows の時刻どうしだけを比較する。Linux で記録する Crane の時刻とは引き算しない。
@@ -51,11 +61,11 @@ internal static class PostGameTransport
     }
 
     // Crane は最初のチェックポイントに UDP 受信の絶対時刻を置く。古い入力の遅い公開を数えない。
-    internal static PostGameReceipt? ReadReceipt(string output, PostGameClock boundary)
+    internal static PostGameReceipt? ReadReceipt(string output, PostGameCraneBoundary boundary)
     {
         var newline = output.IndexOf('\n');
         var timeNamespace = newline < 0 ? null : output[..newline].TrimEnd('\r');
-        if (timeNamespace is null || timeNamespace != boundary.TimeNamespace)
+        if (timeNamespace is null || timeNamespace != boundary.Clock.TimeNamespace)
             throw new InvalidDataException("Crane and the UDP observer do not share a verified time namespace.");
         var message = output[(newline + 1)..].TrimEnd();
         if (message.EndsWith("\n---", StringComparison.Ordinal))
@@ -63,11 +73,12 @@ internal static class PostGameTransport
         var stream = new YamlStream();
         stream.Load(new StringReader(message));
         if (stream.Documents.Count != 1 || stream.Documents[0].RootNode is not YamlMappingNode root ||
+            !MatchesCraneTeams(root, boundary.Teams) ||
             Get(root, "ball_info") is not YamlMappingNode ball || Scalar(ball, "tracker_detected") != "true" ||
             !(HasRobot(root, "robot_info_ours") || HasRobot(root, "robot_info_theirs")) ||
             Get(root, "delay_checkpoints") is not YamlMappingNode delay ||
             !long.TryParse(Scalar(delay, "reference_timestamp_ns"), NumberStyles.None, CultureInfo.InvariantCulture, out var ns) ||
-            ns <= boundary.MonotonicNs || Get(delay, "checkpoints") is not YamlSequenceNode points)
+            ns <= boundary.Clock.MonotonicNs || Get(delay, "checkpoints") is not YamlSequenceNode points)
             return null;
 
         int? parsed = null, published = null;
@@ -96,9 +107,14 @@ internal static class PostGameTransport
     }
 
     internal static PostGameTransportEvidence Confirm(DateTimeOffset first, RuntimeVisionHealthResponse vision,
-        WindowsMatchTrackerSample trackerBaseline, PostGameClock lower, PostGameReceipt receipt,
-        PostGameClock upper, DateTimeOffset last)
+        WindowsMatchTrackerSample trackerBaseline, WindowsMatchTrackerSample finalTracker, PostGameClock lower,
+        PostGameReceipt receipt, PostGameClock upper, DateTimeOffset last, RuntimeVisionHealthResponse visionAfter)
     {
+        RequireAdvance(vision, trackerBaseline, finalTracker);
+        // RuntimeHost は送信前に同じ連番を保存する。後から読んだ番号より先の受信を根拠にしない。
+        if (visionAfter.TrackerOutput?.LatestFrameNumber is not { } latest || finalTracker.FrameNumber > latest)
+            throw new InvalidDataException("The latest RuntimeHost frame does not cover the observed ibis frames.");
+
         if (lower.TimeNamespace != receipt.TimeNamespace || receipt.TimeNamespace != upper.TimeNamespace ||
             receipt.ReceivedNs <= lower.MonotonicNs ||
             receipt.ReceivedNs > upper.MonotonicNs || receipt.PublishedUs > (upper.MonotonicNs - receipt.ReceivedNs) / 1_000 ||
@@ -114,6 +130,13 @@ internal static class PostGameTransport
         document["postGameTransportEvidence"] = JsonSerializer.SerializeToNode(evidence, options);
         return document.ToJsonString(options);
     }
+
+    private static bool MatchesCraneTeams(YamlMappingNode root, PostGameTeams teams) =>
+        Scalar(root, "is_yellow") == "true" &&
+        Get(root, "play_situation") is YamlMappingNode situation &&
+        Get(situation, "referee_raw") is YamlMappingNode referee &&
+        Get(referee, "yellow") is YamlMappingNode yellow && Scalar(yellow, "name") == teams.Yellow &&
+        Get(referee, "blue") is YamlMappingNode blue && Scalar(blue, "name") == teams.Blue;
 
     private static YamlNode? Get(YamlMappingNode node, string key) =>
         node.Children.TryGetValue(new YamlScalarNode(key), out var value) ? value : null;

@@ -2,6 +2,7 @@ using System.Text.Json;
 using Duck.Testing.AppHost;
 using Duck.Testing.Diagnostics;
 using Duck.Testing.RefereeDriver;
+using Google.Protobuf;
 using Tracker.RuntimeHost;
 
 namespace Tracker.Tests;
@@ -11,9 +12,19 @@ public sealed class PostGameTransportTests
 {
     private static readonly DateTimeOffset Start = DateTimeOffset.UnixEpoch.AddDays(1);
     private static readonly PostGameClock Lower = new("time:[123]", 1_000_000);
+    private static readonly PostGameTeams Teams = new("ibis", "TIGERs");
+    private static readonly PostGameCraneBoundary Boundary = new(Lower, Teams);
     private static readonly WindowsMatchTrackerSample Ibis = new("ibis", "ibis", 42, 5);
+    private static readonly WindowsMatchTrackerSample Next = new("ibis", "ibis", 43, 6);
     private const string Sample = """
         time:[123]
+        is_yellow: true
+        play_situation:
+          referee_raw:
+            yellow:
+              name: ibis
+            blue:
+              name: TIGERs
         ball_info:
           tracker_detected: true
         robot_info_ours: []
@@ -52,17 +63,24 @@ public sealed class PostGameTransportTests
     [Fact]
     public void ObservationStartsOnlyOnConfirmedPostGame()
     {
-        var packet = new RefereeCommandSnapshot(Referee.Types.Command.Halt, 6, Stage: Referee.Types.Stage.PostGame,
-            PacketTimestamp: 100);
+        var packet = new RefereeCommandSnapshot(Referee.Types.Command.Halt, 6, Teams.Yellow, Referee.Types.Stage.PostGame,
+            PacketTimestamp: 100, BlueScore: 8, YellowScore: 10, BlueTeamName: Teams.Blue,
+            HasBlueTeamInfo: true, HasYellowTeamInfo: true);
         var confirmed = new RefereeMatchTerminationResult(RefereeMatchTerminationKind.PostGame, packet,
             RefereeMatchTerminationCause.ScoreDifference);
-        PostGameTransport.RequirePostGame(confirmed);
-        Assert.Throws<InvalidDataException>(() => PostGameTransport.RequirePostGame(confirmed with
-            { Kind = RefereeMatchTerminationKind.MaximumTimeReached }));
-        Assert.Throws<InvalidDataException>(() => PostGameTransport.RequirePostGame(confirmed with
-            { LastSnapshot = packet with { Stage = Referee.Types.Stage.NormalSecondHalf } }));
-        Assert.Throws<InvalidDataException>(() => PostGameTransport.RequirePostGame(confirmed with
-            { LastSnapshot = packet with { PacketTimestamp = null } }));
+        Assert.Equal(Teams, PostGameTransport.RequirePostGame(confirmed, Teams.Yellow));
+        Assert.Throws<InvalidDataException>(() => PostGameTransport.RequirePostGame(
+            confirmed with { Kind = RefereeMatchTerminationKind.MaximumTimeReached }, Teams.Yellow));
+        foreach (var invalid in new[]
+        {
+            packet with { Stage = Referee.Types.Stage.NormalSecondHalf }, packet with { PacketTimestamp = null },
+            packet with { HasBlueTeamInfo = false }, packet with { BlueTeamName = null }, packet with { BlueTeamName = "" },
+            packet with { HasYellowTeamInfo = false }, packet with { YellowTeamName = "unrelated-club" },
+            packet with { BlueTeamName = Teams.Yellow },
+        })
+            Assert.Throws<InvalidDataException>(() => PostGameTransport.RequirePostGame(
+                confirmed with { LastSnapshot = invalid }, Teams.Yellow));
+        Assert.Throws<InvalidDataException>(() => PostGameTransport.RequirePostGame(confirmed, ""));
     }
 
     /// <summary>Vision と Tracker の両方が観測開始より後、かつ読み取り時刻以前に進む必要がある。</summary>
@@ -123,10 +141,56 @@ public sealed class PostGameTransportTests
     public void UsesOneWorldModelInTheSameTimeNamespace()
     {
         Assert.Equal(new PostGameReceipt("time:[123]", 1_000_001, 2, 5),
-            PostGameTransport.ReadReceipt(Sample.Replace("\n", "\r\n"), Lower));
-        Assert.Throws<InvalidDataException>(() => PostGameTransport.ReadReceipt(Sample, Lower with { TimeNamespace = "time:[124]" }));
-        Assert.Throws<InvalidDataException>(() => PostGameTransport.ReadReceipt(Sample["time:[123]\n".Length..], Lower));
-        Assert.Null(PostGameTransport.ReadReceipt(Sample + "\n" + Sample["time:[123]\n".Length..], Lower));
+            PostGameTransport.ReadReceipt(Sample.Replace("\n", "\r\n"), Boundary));
+        Assert.Throws<InvalidDataException>(() => PostGameTransport.ReadReceipt(Sample, Boundary with { Clock = Lower with { TimeNamespace = "time:[124]" } }));
+        Assert.Throws<InvalidDataException>(() => PostGameTransport.ReadReceipt(Sample["time:[123]\n".Length..], Boundary));
+        Assert.Null(PostGameTransport.ReadReceipt(Sample + "\n" + Sample["time:[123]\n".Length..], Boundary));
+    }
+
+    /// <summary>同じ時計と新しい受信でも、今の試合と矛盾する Crane の色やチームを採用しない。</summary>
+    [Theory]
+    [InlineData("is_yellow: true", "is_yellow: false")]
+    [InlineData("is_yellow: true", "color_missing: true")]
+    [InlineData("name: ibis", "name: unrelated-club")]
+    [InlineData("name: TIGERs", "name: ibis")]
+    [InlineData("name: TIGERs", "name: ''")]
+    [InlineData("referee_raw:", "referee_missing:")]
+    public void RejectsWrongOrMissingMatchIdentity(string from, string to) =>
+        Assert.Null(PostGameTransport.ReadReceipt(Sample.Replace(from, to), Boundary));
+
+    /// <summary>同じ ibis 名でも、RuntimeHost の観測区間に入らないフレームは終了後の証拠にしない。</summary>
+    [Theory]
+    [InlineData(42u, 43u, 100u, true)]
+    [InlineData(41u, 43u, 43u, true)]
+    [InlineData(5_000_000u, 5_000_001u, 100u, false)]
+    [InlineData(42u, 101u, 100u, false)]
+    [InlineData(42u, 43u, null, false)]
+    [InlineData(40u, 43u, 100u, false)]
+    [InlineData(42u, 42u, 100u, false)]
+    public async Task ObservedTrackerFramesMustBeInsideRuntimeInterval(uint firstFrame, uint finalFrame,
+        uint? latestFrame, bool accepted)
+    {
+        static string Packet(uint frame, double timestamp) => Convert.ToBase64String(new TrackerWrapperPacket
+        {
+            SourceName = "ibis", Uuid = "ibis", TrackedFrame = new TrackedFrame { FrameNumber = frame, Timestamp = timestamp },
+        }.ToByteArray());
+
+        var packets = new Queue<string>([Packet(firstFrame, 5), Packet(finalFrame, 6)]);
+        var udp = new ComposeMatchUdp((_, _) => Task.FromResult(packets.Dequeue()));
+        var baseline = await WindowsDevelopmentMatch.ReadLinuxTrackerAsync(udp, CancellationToken.None);
+        var final = await WindowsDevelopmentMatch.ReadLinuxTrackerAsync(udp, CancellationToken.None);
+        var receipt = Assert.IsType<PostGameReceipt>(PostGameTransport.ReadReceipt(Sample, Boundary));
+        var after = latestFrame is { } number
+            ? Health(vision: 5, tracker: 5, frame: number)
+            : Health(vision: 5, tracker: 5) with { TrackerOutput = null };
+        var upper = Lower with { MonotonicNs = 3_000_000 };
+        PostGameTransportEvidence Confirm() =>
+            PostGameTransport.Confirm(Start, Health(), baseline, final, Lower, receipt, upper, Start.AddSeconds(4), after);
+
+        if (accepted)
+            Assert.Equal(firstFrame, Confirm().TrackerBaseline.FrameNumber);
+        else
+            Assert.Throws<InvalidDataException>(() => Confirm());
     }
 
     /// <summary>古い受信からの遅い公開、処理の欠落、重複や逆転を合格にしない。</summary>
@@ -145,16 +209,17 @@ public sealed class PostGameTransportTests
     [InlineData("post_processed", "tracker_udp_received")]
     [InlineData("post_processed", "world_model_published")]
     public void RejectsOldOrIncompleteEvidence(string from, string to) =>
-        Assert.Null(PostGameTransport.ReadReceipt(Sample.Replace(from, to), Lower));
+        Assert.Null(PostGameTransport.ReadReceipt(Sample.Replace(from, to), Boundary));
 
     /// <summary>公開時刻が観測区間を超える、または途中で時計が変わると記録を確定しない。</summary>
     [Fact]
     public void RequiresTheSameClockUntilPublication()
     {
-        var receipt = Assert.IsType<PostGameReceipt>(PostGameTransport.ReadReceipt(Sample, Lower));
+        var receipt = Assert.IsType<PostGameReceipt>(PostGameTransport.ReadReceipt(Sample, Boundary));
         var upper = Lower with { MonotonicNs = 1_005_001 };
         PostGameTransportEvidence Confirm(PostGameClock end) =>
-            PostGameTransport.Confirm(Start, Health(), Ibis, Lower, receipt, end, Start.AddSeconds(4));
+            PostGameTransport.Confirm(Start, Health(), Ibis, Next, Lower, receipt, end, Start.AddSeconds(4),
+                Health(vision: 5, tracker: 5, frame: 100));
         Assert.Throws<InvalidDataException>(() => Confirm(upper with { MonotonicNs = 1_005_000 }));
         Assert.Throws<InvalidDataException>(() => Confirm(upper with { TimeNamespace = "time:[999]" }));
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true };

@@ -247,24 +247,23 @@ internal sealed class WindowsDevelopmentMatch(
             {
                 stage = "post_game_transport";
                 final.CancelAfter(TimeSpan.FromSeconds(25));
-                PostGameTransport.RequirePostGame(termination);
+                var expectedTeams = PostGameTransport.RequirePostGame(termination, yellowTeam);
                 await RequireOriginalReceiversAsync();
 
                 var visionBoundary = DateTimeOffset.UtcNow;
                 var vision = await WaitForVisionAsync(after, final.Token, visionBoundary);
                 var trackerBaseline = await ReadLinuxTrackerAsync(udp, final.Token);
                 finalTracker = await ReadFinalTrackerAsync();
-                PostGameTransport.RequireAdvance(vision, trackerBaseline, finalTracker);
 
                 var lower = await udp.ReadPostGameClockAsync(final.Token);
-                var crane = await WaitForCraneTrackerAsync(final.Token, lower);
+                var crane = await WaitForCraneTrackerAsync(final.Token, new PostGameCraneBoundary(lower, expectedTeams));
                 var upper = await udp.ReadPostGameClockAsync(final.Token);
                 finalWorldModel = crane.Message;
                 var subsequentBoundary = DateTimeOffset.UtcNow;
                 after = await WaitForVisionAsync(vision, final.Token, subsequentBoundary);
                 await RequireOriginalReceiversAsync();
-                postGameTransport = PostGameTransport.Confirm(visionBoundary, vision, trackerBaseline, lower,
-                    crane.Receipt ?? throw new InvalidDataException("Missing Crane checkpoints."), upper, subsequentBoundary);
+                postGameTransport = PostGameTransport.Confirm(visionBoundary, vision, trackerBaseline, finalTracker, lower,
+                    crane.Receipt ?? throw new InvalidDataException("Missing Crane checkpoints."), upper, subsequentBoundary, after);
             }
             else
             {
@@ -1023,7 +1022,7 @@ internal sealed class WindowsDevelopmentMatch(
         (await WaitForCraneTrackerAsync(token, null)).Message;
 
     private async Task<(string Message, PostGameReceipt? Receipt)> WaitForCraneTrackerAsync(
-        CancellationToken token, PostGameClock? boundary)
+        CancellationToken token, PostGameCraneBoundary? boundary)
     {
         const string echo = "source /root/ibis_ws/install/setup.bash && exec ros2 topic echo --qos-durability volatile --once /world_model";
         while (true)
