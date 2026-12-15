@@ -5,3 +5,4 @@
 - `main` が作業対象として指定され、作業木に変更がなく、早送りで統合できる場合だけ更新する。その場合は `git fetch origin main` の後に `git merge --ff-only --no-overwrite-ignore origin/main` を使う。無視されたファイルとの衝突などで更新できない場合は停止して報告する。指定 PR、固定コミット、指定ブランチ、既存変更または進行中の作業がある場合は、勝手に切り替えない。ファイルの削除・移動・上書き、`reset`、強制更新をしない。
 - 対象環境でこの `AGENTS.md` をまだ取得できていない場合、親は子担当への依頼に同じ開始条件と `--no-overwrite-ignore` を含む更新手順を記載する。
 - 作業元の取得・更新と環境準備は別に扱う。通常の作業開始では道具の導入や構築を繰り返さない。親または本人が明示する一回限りの準備は別の作業として扱う。
+- PR 本文を CLI や API で直接指定する場合も、先に [Duck の PR テンプレート](.github/pull_request_template.md) を読み、pstack の `poteto-mode/playbooks/opening-a-pr.md` の本文形式に従う。
