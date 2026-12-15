@@ -88,6 +88,22 @@ YAML の変更は再起動で反映し、既存 JSON は従来の再読込を維
 
 運用時に調整する値は設定に出す。通信形式の項目名など、固定すべき契約は設定化しない。
 
+### 起動せずに設定を確認する
+
+設定ファイルを編集した後は、単体起動と同じ検証を通信なしで行える。受信ポートが想定と異なるときは、どの設定が優先されたかを確認できる。
+
+```bash
+dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- config check
+dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- config explain --key VisionReceiver:Port --VisionReceiver:Port=12020
+```
+
+`config explain` の表示対象は `VisionReceiver:Port` のみ。上の例では採用値は `12020`、採用元は「起動引数」となる。
+適用順は、この項目に値があった設定元を優先度の低い順に並べる。YAML 内の番号は合成時の適用順を示す。どの設定にも値がなければ「コード既定値」と表示する。
+通常起動と同じ `--RuntimeYaml`、`--profile`、環境変数、起動引数を使える。設定ファイルのパスや、採用しなかった値は表示しない。
+
+成功時の終了コードは `0`。設定や指定方法が不正なら `2`、指定ファイルを読み込めない場合など確認を実行できなければ `1` を返す。
+受信、送信、録画、診断の処理は開始しない。ポートが実際に空いているかなど、通信できるかどうかの確認は行わない。
+
 ### 単体の受信と周期処理
 
 ![単体起動の代表的な処理](runtime-host-standalone.dio.svg)
