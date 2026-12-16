@@ -758,6 +758,33 @@ jobs:
             python3 scripts/verify_aspire_match_publish_contexts.py --repo-root "$GITHUB_WORKSPACE"
           fi
 
+      - name: Prepare the isolated CM4 comparison
+        id: command_probe
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'match' && inputs.require_full_match && !inputs.record_crane }}
+        shell: bash
+        env:
+          CANDIDATE: 28908e58562743c16355b478d1e0cb9f355d02f8
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$GITHUB_REPOSITORY" = ibis-ssl/Duck && "$GITHUB_REF" = refs/heads/ci/307-match-command-probe ]]
+          [[ "$RUNNER_ENVIRONMENT" = github-hosted && "$SKIP_CRANE_RECORDING" = true ]]
+          if ! command -v tcpdump >/dev/null; then
+            sudo -n apt-get update -qq
+            sudo -n apt-get install -yqq --no-install-recommends tcpdump
+          fi
+          command -v tcpdump nsenter timeout jq
+          probe="$RUNNER_TEMP/duck307-gha-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir "$probe" "$probe/replay"
+          git archive "$CANDIDATE" | tar -xf - -C "$probe/replay"
+          for sub in SslProto/src/external/{ssl-game-controller,ssl-simulation-protocol}; do
+            test "$(git rev-parse "$CANDIDATE:$sub")" = "$(git -C "$sub" rev-parse HEAD)"
+            mkdir -p "$probe/replay/$sub"
+            cp -a "$sub/proto" "$probe/replay/$sub/"
+          done
+          dotnet build "$probe/replay/Tracker/Tracker.CaptureReplay/Tracker.CaptureReplay.csproj" -c Release -v quiet
+          echo "Comparing Tracker.CaptureReplay from $CANDIDATE with recorded trial inputs only"
+
       - name: Start the AppHost
         id: aspire_full_stack_start
         if: ${{ steps.aspire_full_stack_build.outcome == 'success' }}
@@ -973,6 +1000,12 @@ jobs:
             ) &
             printf '%s\n' "$!" > "$transition_pid_file"
 
+            if [[ "${{ steps.command_probe.outcome }}" == "success" ]]; then
+              probe="$RUNNER_TEMP/duck307-$stack_id"
+              bash scripts/issue-307-match-capture.sh &
+              probe_pid=$!
+              trap 'touch "$probe/finished"; wait "$probe_pid" || true' EXIT
+            fi
             if ! python3 scripts/verify_aspire_match_acceptance.py \
               --apphost-pid "$apphost_pid" \
               --stack-id "$stack_id" \
@@ -981,6 +1014,11 @@ jobs:
               > "$results_dir/match-readiness.stdout.log" 2>&1; then
               printf 'acceptance_status=failed\n' >> "$transition_status"
               fail_startup "$(tail -n 20 "$results_dir/match-readiness.stdout.log" 2>/dev/null || printf 'MATCH_ACCEPTANCE_FAILURE: match verification failed.')"
+            fi
+            if [[ -n "${probe_pid:-}" ]]; then
+              touch "$probe/finished"
+              if wait "$probe_pid"; then touch "$probe/captured"; fi
+              trap - EXIT
             fi
             printf 'acceptance_status=passed\n' >> "$transition_status"
             expected_resources=(simulator game-controller cm4-sim crane duck tigers-blue autoref-tigers ssl-log-recorder match-controller)
@@ -1990,6 +2028,20 @@ jobs:
               printf '\n終了点・証跡：%s / 時計進行を含む完走判定：%s\n' "$EVIDENCE" "$FULL_MATCH"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Compare against simulator positions and discard private trial data
+        if: ${{ always() && steps.command_probe.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          probe="$RUNNER_TEMP/duck307-gha-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'rm -f "$probe/trial.pcap"' EXIT
+          if [[ ! -f "$probe/captured" ]]; then
+            echo "::error::The comparison does not have a complete, verified recording"
+            exit 1
+          fi
+          dotnet "$probe/replay/Tracker/Tracker.CaptureReplay/bin/Release/net10.0/Tracker.CaptureReplay.dll" \
+            compare-robots "$probe/trial.pcap" --cm4-match --own-team Y
 
       - name: Upload sanitized short match results without recordings
         if: ${{ always() && env.SKIP_CRANE_RECORDING == 'true' && steps.cleanup_full_stack.outputs.sanitization_success == 'true' }}
