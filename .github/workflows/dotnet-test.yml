@@ -763,7 +763,7 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'match' && inputs.require_full_match && !inputs.record_crane }}
         shell: bash
         env:
-          CANDIDATE: 28908e58562743c16355b478d1e0cb9f355d02f8
+          CANDIDATE: 2452fe435e7be1801c9091a3fb3f93d49b3eecbe
         run: |
           set -euo pipefail
           umask 077
