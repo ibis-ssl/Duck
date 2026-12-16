@@ -150,6 +150,21 @@ internal sealed class RobotTrackingPipeline(
         return (result, updates);
     }
 
+    // 切替中・欠測中の推定値を、連続して観測した移動と取り違えない。
+    internal (RobotSample Previous, RobotSample Current)? RecentPrimaryMotion(long endNs, long triggerNs)
+    {
+        if (triggerNs - endNs is <= 0 or > PrimaryStaleNs || handoff is not null
+            || candidates.Count == 0 || candidates[0].LastPrimaryNs != endNs
+            || !latestByCamera.TryGetValue(candidates[0].Camera, out var pair)
+            || pair.Latest.SourceNs != endNs || pair.Previous.SourceNs <= 0
+            || endNs - pair.Previous.SourceNs is <= 0 or > AlternativeFreshNs)
+        {
+            return null;
+        }
+
+        return (pair.Previous, pair.Latest);
+    }
+
     private static bool CanTrustHandoff(ErForceCandidate current, ErForceCandidate next,
         CameraSamples samples, RobotSample latest)
     {

@@ -48,7 +48,8 @@ public sealed partial class TrackerEngine
         }
 
         internal HashSet<RobotKey> Update(TrackerEngine engine, TrackerEngineSettings settings,
-            IReadOnlyList<BufferedDetection> detections, long timestampNs, List<TrackedRobotState> robots)
+            IReadOnlyList<BufferedDetection> detections, long timestampNs, List<TrackedRobotState> robots,
+            TrackedBallState? primaryBall)
         {
             if (rejectNearbyIds != settings.ErForceNearbyIdRejection)
             {
@@ -63,6 +64,9 @@ public sealed partial class TrackerEngine
             }
 
             var fresh = new HashSet<RobotKey>();
+            var trigger = engine.EnableRobotOutputLead && !comparison && !rejectNearbyIds && settings.ObservationRegion is null
+                ? engine.pendingDetections.LastOrDefault()
+                : null;
             // 同じ撮影時刻のカメラは先に届いたものが主になる。球と保存用のカメラ順には手を触れない。
             detections = detections.OrderBy(d => d.EventTimestampNs).ThenBy(d => d.ArrivalOrder).ToArray();
             // ER 方式では、1 枚の撮影を 1 照会とする。グループ末尾に見えている機体だけを出力する。
@@ -105,6 +109,11 @@ public sealed partial class TrackerEngine
                     }
                     if (i == detections.Count - 1)
                     {
+                        if (trigger is not null && result is { } state
+                            && track.RecentPrimaryMotion(frame.EventTimestampNs, trigger.EventTimestampNs) is { } motion)
+                        {
+                            result = LeadRobotOutput(key, state, motion, trigger, primaryBall, GetContactMarginMm(settings));
+                        }
                         Publish(key, result, 1, 1);
                     }
                 }

@@ -53,8 +53,10 @@ internal readonly record struct MotionEstimate(AxisEstimate X, AxisEstimate Y, A
 // 位置、速度、分散のどれを換えても、測定値とその重みの前提は統一する。
 internal readonly record struct MeasurementNoise(double Position, double Angle)
 {
+    internal const double PrimaryPositionMm = 4;
+
     internal static MeasurementNoise For(Prediction input, bool aligned) =>
-        aligned || input.Sample.Camera == input.Primary ? new(4, 0.01) : new(20, 0.03);
+        aligned || input.Sample.Camera == input.Primary ? new(PrimaryPositionMm, 0.01) : new(20, 0.03);
 
     internal Corrected After(Prediction input, MotionEstimate estimate) =>
         new(input.Filter, input.Primary, input.Sample.SourceNs, estimate, Position * Position, Angle * Angle);

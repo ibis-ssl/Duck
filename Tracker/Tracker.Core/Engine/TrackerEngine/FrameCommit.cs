@@ -141,10 +141,10 @@ public sealed partial class TrackerEngine
             balls.Add(ballCandidate.TrackedBall);
         }
 
-        var freshRobotKeys = robotSession.Update(this, settings, trackingDetections, frameTimestampNs, robots);
+        var primaryBall = balls.FirstOrDefault();
+        var freshRobotKeys = robotSession.Update(this, settings, trackingDetections, frameTimestampNs, robots, primaryBall);
         robots.Sort(TrackedRobotComparer.Instance);
 
-        var primaryBall = balls.FirstOrDefault();
         var previousContactState = primaryBall is not null
             && latestBallContactStates.TryGetValue(primaryBall.InternalTrackId, out var currentPrimaryContactState)
             ? currentPrimaryContactState
