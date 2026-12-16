@@ -110,6 +110,17 @@ public sealed class RobotCommandPredictionTests(ITestOutputHelper output)
         }
     }
 
+    /// <summary>失効した機体と同じ番号が再登場しても、前の機体に予約した指令を使わない。</summary>
+    [Fact]
+    public void ReacquisitionDropsScheduledCommandsForAnExpiredTrack()
+    {
+        var engine = new TrackerEngine(Blue);
+        Read(engine, Frame(100));
+        Assert.True(engine.TryQueueRobotVelocity(Blue, 0, 350_000_000, 1500, 0));
+        Read(engine, Frame(350));
+        Assert.Equal(0, Read(engine, Frame(360, missing: true)).VXMmPerS);
+    }
+
     /// <summary>発進、停止、直角旋回で、視覚だけの場合と比べて追従のずれ、位置誤差、移動誤差を測る。</summary>
     /// <param name="beforeX">切替前の X 速度（mm/s）。</param>
     /// <param name="afterX">切替後の X 速度（mm/s）。</param>
@@ -164,7 +175,8 @@ public sealed class RobotCommandPredictionTests(ITestOutputHelper output)
         output.WriteLine($"Vision: {a}; command: {b}");
         Assert.True(Math.Abs(b.Delay) < Math.Abs(a.Delay));
         Assert.True(b.Rms < a.Rms);
-        Assert.True(b.MaxJump < 100);
+        Assert.True(b.MaxJump < a.MaxJump);
+        Assert.True(b.MaxAfter < a.MaxAfter);
     }
 
     private sealed class Score

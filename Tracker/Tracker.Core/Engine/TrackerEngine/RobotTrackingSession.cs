@@ -42,7 +42,11 @@ public sealed partial class TrackerEngine
     /// <returns>対象が有効で、未確定の時間帯に新しい指令として登録できた場合だけ真。</returns>
     public bool TryQueueRobotVelocity(TrackerTeam team, uint robotId, long effectiveNs, double vxMmPerS, double vyMmPerS,
         double accelerationLimitMmPerS2 = 0)
-        => robotSession.TryQueue(team, robotId, effectiveNs, vxMmPerS, vyMmPerS, accelerationLimitMmPerS2);
+        => robotSession.TryQueue(team, robotId, effectiveNs, new(vxMmPerS, vyMmPerS, accelerationLimitMmPerS2));
+
+    // シミュレーターの非常停止時は速度目標をゼロとみなさず、直前の指令の適用区間だけを閉じる。
+    internal void EndRobotVelocity(TrackerTeam team, uint robotId, long effectiveNs)
+        => robotSession.TryQueue(team, robotId, effectiveNs, null);
 
     /// <summary>
     /// ロボットの処理を部分ごとに選んで比較するエンジンを作る。
@@ -68,9 +72,9 @@ public sealed partial class TrackerEngine
 
         internal long NextArrival() => ++arrivals;
 
-        internal bool TryQueue(TrackerTeam team, uint robotId, long effectiveNs, double vx, double vy, double limit) =>
+        internal bool TryQueue(TrackerTeam team, uint robotId, long effectiveNs, RobotCommandHistory.Velocity? goal) =>
             team == ownTeam && effectiveNs >= lastFrameNs && effectiveNs - lastFrameNs <= 1_000_000_000
-                && controls.TryGetValue(robotId, out var history) && history.TryAdd(effectiveNs, vx, vy, limit);
+                && controls.TryGetValue(robotId, out var history) && history.TryAdd(effectiveNs, goal);
 
         internal void Clear()
         {
@@ -109,9 +113,14 @@ public sealed partial class TrackerEngine
                 Read(frame.RobotsBlue, TrackerTeam.Blue);
                 Read(frame.RobotsYellow, TrackerTeam.Yellow);
                 // 今回の出力で位置を更新する前に、全機体の判定を終える。列挙順で結果を変えない。
-                foreach (var track in tracks.Values)
+                foreach (var (key, track) in tracks)
                 {
                     track.Expire(frame.EventTimestampNs);
+                    if (key.Team == ownTeam && !track.HasCandidates)
+                    {
+                        // 同じ撮影ですぐに再検出しても、失効した機体の指令は引き継がない。
+                        controls[key.RobotId].Clear();
+                    }
                 }
                 if (rejectNearbyIds)
                 {

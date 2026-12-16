@@ -7,13 +7,21 @@ internal sealed class RobotCommandHistory
     // simulator-cli の ibis 既定値（mm/s²）。各軸ではなく平面上の速度差に適用する。
     private const double SpeedUp = 4_000;
     private const double Brake = 6_000;
-    private readonly List<(long TimeNs, double Vx, double Vy, double Limit)> commands = [];
+    internal readonly record struct Velocity(double Vx, double Vy, double Limit);
 
-    internal bool TryAdd(long timeNs, double vx, double vy, double limit)
+    // 速度ゼロ（制動）と、指令が途絶えたときの惰性走行を区別する。
+    private readonly List<(long TimeNs, Velocity? Goal)> commands = [];
+
+    internal void Clear() => commands.Clear();
+
+    internal bool TryAdd(long timeNs, Velocity? goal)
     {
-        if (timeNs <= 0 || !double.IsFinite(vx) || !double.IsFinite(vy)
-            || !double.IsFinite(limit) || limit < 0 || double.Hypot(vx, vy) > 32_767
-            || (commands.Count > 0 && timeNs <= commands[^1].TimeNs))
+        if (timeNs <= 0 || (commands.Count > 0 && timeNs <= commands[^1].TimeNs))
+        {
+            return false;
+        }
+        if (goal is { } target && (!double.IsFinite(target.Vx) || !double.IsFinite(target.Vy)
+            || !double.IsFinite(target.Limit) || target.Limit < 0 || double.Hypot(target.Vx, target.Vy) > 32_767))
         {
             return false;
         }
@@ -23,7 +31,7 @@ internal sealed class RobotCommandHistory
         {
             commands.RemoveRange(0, 1024);
         }
-        commands.Add((timeNs, vx, vy, limit));
+        commands.Add((timeNs, goal));
         return true;
     }
 
@@ -45,18 +53,18 @@ internal sealed class RobotCommandHistory
         var used = false;
         for (var i = first; i < commands.Count && commands[i].TimeNs < targetNs; i++)
         {
-            var command = commands[i];
+            var (timeNs, goal) = commands[i];
             var until = i + 1 < commands.Count ? Math.Min(targetNs, commands[i + 1].TimeNs) : targetNs;
-            if (until - command.TimeNs >= LifetimeNs)
+            if (goal is not { } command || until - timeNs >= LifetimeNs)
             {
                 continue;
             }
 
-            var dt = (until - Math.Max(command.TimeNs, fromNs)) * 1e-9;
+            var dt = (until - Math.Max(timeNs, fromNs)) * 1e-9;
             var previousX = vx + dvx;
             var previousY = vy + dvy;
-            var speedLimit = double.Hypot(command.Vx, command.Vy) < double.Hypot(previousX, previousY) ? Brake : SpeedUp;
-            var limit = command.Limit > 0 ? Math.Min(speedLimit, command.Limit) : speedLimit;
+            var defaultLimit = double.Hypot(command.Vx, command.Vy) < double.Hypot(previousX, previousY) ? Brake : SpeedUp;
+            var limit = command.Limit > 0 ? Math.Min(defaultLimit, command.Limit) : defaultLimit;
             var errorX = command.Vx - previousX;
             var errorY = command.Vy - previousY;
             // 目標までの時間を最低 10 ms とし、指令の加速度上限と目標速度の両方を超えない。
