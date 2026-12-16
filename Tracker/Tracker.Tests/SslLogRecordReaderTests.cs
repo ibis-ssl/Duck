@@ -11,6 +11,137 @@ public sealed class SslLogRecordReaderTests
 {
     private static readonly DateTimeOffset StartedAt = new(2026, 11, 4, 2, 0, 0, TimeSpan.Zero);
 
+    private const string Commit = "0123456789abcdef0123456789abcdef01234567";
+
+    /// <summary>受信順が前後しても全カメラ・全周期と終了得点を一試合にまとめ、原文や送信元を公開しないことを確認する。</summary>
+    [Fact]
+    public void ExportsAnonymousReplayWithBothCamerasAndFinalScoreInReceiverTimeOrder()
+    {
+        var geometry = new SSL_WrapperPacket
+        {
+            Geometry = new SSL_GeometryData
+            {
+                Field = new SSL_GeometryFieldSize { FieldLength = 12000, FieldWidth = 9000 },
+                Calib = { new SSL_GeometryCameraCalibration
+                    { CameraId = 1, DerivedCameraWorldTx = -3000, DerivedCameraWorldTy = 250, DerivedCameraWorldTz = 4200 } },
+            },
+        };
+        var vision = MotionPacket(1200, -300, 700, 600);
+        vision.Detection.CameraId = 0;
+        vision.Detection.RobotsYellow[0].Orientation = 900;
+        vision.Detection.Balls.Add(new SSL_DetectionBall { X = 2000, Y = -1000 });
+        var tracker = TrackerPacket();
+        tracker.SourceName = "private-name";
+        tracker.TrackedFrame.Robots.Add(new TrackedRobot
+        {
+            RobotId = new RobotId { Id = 5, Team = Team.Blue },
+            Pos = new Vector2 { X = 1.5f, Y = -2 }, Orientation = .5f,
+        });
+        tracker.TrackedFrame.Balls.Add(new TrackedBall { Pos = new Vector3 { X = .5f, Y = .75f } });
+        var second = tracker.Clone();
+        second.TrackedFrame.FrameNumber = 2;
+        second.SourceName = "Duck";
+        var unnamed = tracker.Clone();
+        unnamed.ClearUuid();
+        unnamed.ClearSourceName();
+        var start = RefereePacket(Referee.Types.Command.NormalStart);
+        start.Stage = Referee.Types.Stage.NormalFirstHalf;
+        start.SourceIdentifier = "private-referee";
+        start.Yellow = new Referee.Types.TeamInfo { Name = "private-team", Score = 0 };
+        start.Blue = new Referee.Types.TeamInfo { Score = 0 };
+        var end = start.Clone();
+        end.Stage = Referee.Types.Stage.PostGame;
+        end.Yellow.Score = 1;
+        var archive = CreateArchive(
+            Record(4, StartedAt, geometry.ToByteArray()),
+            Record(3, StartedAt, start.ToByteArray()),
+            Record(4, StartedAt.AddMilliseconds(1), vision.ToByteArray()),
+            Record(5, StartedAt.AddMilliseconds(4), second.ToByteArray()),
+            Record(5, StartedAt.AddMilliseconds(3), tracker.ToByteArray()),
+            Record(4, StartedAt.AddMilliseconds(4), new SSL_WrapperPacket { Detection = new SSL_DetectionFrame { CameraId = 1 } }.ToByteArray()),
+            Record(5, StartedAt.AddMilliseconds(5), unnamed.ToByteArray()),
+            Record(3, StartedAt.AddSeconds(92), end.ToByteArray()));
+        using var replay = ExportReplay(archive);
+        var root = replay.RootElement;
+        Assert.Equal("gha-123-1", root.GetProperty("run_id").GetString());
+        Assert.Equal(Commit, root.GetProperty("source_commit").GetString());
+        Assert.Equal(StartedAt, root.GetProperty("time_origin_utc").GetDateTimeOffset());
+        var settings = root.GetProperty("match_settings");
+        Assert.Equal("[12,9]", settings.GetProperty("vision_field_m").GetRawText());
+        var cameras = settings.GetProperty("vision_camera_layout");
+        Assert.Equal(2, cameras.GetArrayLength());
+        Assert.Equal("[-3,0.25,4.2]", cameras[1].GetProperty("xyz_m").GetRawText());
+        var rows = root.GetProperty("observations");
+        Assert.Equal(7, rows.GetArrayLength());
+        Assert.Equal(0, rows[0].GetProperty("team_stats").GetProperty("yellow").GetProperty("score").GetInt32());
+        Assert.Equal("[[1,1.2,-0.3,null,0]]", rows[1].GetProperty("vision_yellow_robots").GetRawText());
+        Assert.Equal("[[2,-1,0]]", rows[1].GetProperty("vision_balls").GetRawText());
+        Assert.Equal(StartedAt.AddMilliseconds(3), rows[2].GetProperty("utc").GetDateTimeOffset());
+        Assert.Equal("[[5,1.5,-2,0.5]]", rows[2].GetProperty("blue_robot_xy_m").GetRawText());
+        Assert.Equal("[0.5,0.75]", rows[2].GetProperty("ball_xy_m").GetRawText());
+        Assert.Equal(2, rows[3].GetProperty("tracker_frame").GetInt32());
+        Assert.Equal(1, rows[4].GetProperty("vision_camera_id").GetInt32());
+        var source = rows[2].GetProperty("tracker_source").GetString();
+        Assert.Equal(source, rows[3].GetProperty("tracker_source").GetString());
+        Assert.Equal("送信元不明 1", source);
+        Assert.Equal("送信元情報なし", rows[5].GetProperty("tracker_source").GetString());
+        Assert.Equal("POST_GAME", rows[6].GetProperty("stage").GetString());
+        Assert.Equal(1, rows[6].GetProperty("team_stats").GetProperty("yellow").GetProperty("score").GetInt32());
+        foreach (var forbidden in new[] { "private-", "test-source", "payload", "Duck", "ibis", "ER-Force" })
+            Assert.DoesNotContain(forbidden, root.GetRawText());
+    }
+
+    /// <summary>追跡結果がないときも実測した Vision のみを残し、未知の得点をゼロとして補わないことを確認する。</summary>
+    [Fact]
+    public void ExportsVisionWithoutInventingATrackerOrMissingScores()
+    {
+        var vision = VisionPacket(new SSL_DetectionBall { X = 500, Y = 400 }).ToByteArray();
+        using var replay = ExportReplay(CreateArchive(
+            Record(3, StartedAt, RefereePacket().ToByteArray()),
+            Record(4, StartedAt.AddMilliseconds(1), vision),
+            Record(4, StartedAt.AddMilliseconds(2), vision)), """{"fullMatchPassed":false}""");
+        var rows = replay.RootElement.GetProperty("observations");
+        Assert.Equal(3, rows.GetArrayLength());
+        Assert.False(rows[0].GetProperty("team_stats").TryGetProperty("yellow", out _));
+        Assert.Equal("Vision（生座標）", rows[1].GetProperty("tracker_source").GetString());
+        Assert.Equal("Vision（生座標）", rows[2].GetProperty("tracker_source").GetString());
+    }
+
+    /// <summary>終端欠落・得点不一致・欠損アーカイブ・座標なしの記録は完走した再生ファイルとして出力しない。</summary>
+    [Fact]
+    public void RejectsUnverifiableMatchReplays()
+    {
+        var vision = VisionPacket(new SSL_DetectionBall { X = 500, Y = 400 }).ToByteArray();
+        var referee = RefereePacket();
+        referee.Stage = Referee.Types.Stage.NormalFirstHalf;
+        referee.Blue = new Referee.Types.TeamInfo { Score = 0 };
+        referee.Yellow = new Referee.Types.TeamInfo { Score = 1 };
+        byte[] Archive() => CreateArchive(
+            Record(4, StartedAt, vision),
+            Record(4, StartedAt.AddMilliseconds(1), vision),
+            Record(3, StartedAt.AddSeconds(10), referee.ToByteArray()));
+        Assert.Throws<InvalidDataException>(() => ExportReplay(Archive()));
+        referee.Stage = Referee.Types.Stage.PostGame;
+        referee.Yellow.Score = 2;
+        Assert.Throws<InvalidDataException>(() => ExportReplay(Archive()));
+        referee.Yellow.Score = 1;
+        Assert.Throws<InvalidDataException>(() => ExportReplay(CreateArchive(Record(3, StartedAt, referee.ToByteArray()))));
+        Assert.Throws<InvalidDataException>(() => ExportReplay(Archive(), """{"fullMatchPassed":true,"finalBlueScore":null,"finalYellowScore":1}"""));
+        Assert.Throws<InvalidDataException>(() => ExportReplay(CreateArchiveWithTrailingData(
+            [1, 2], Record(4, StartedAt, vision), Record(4, StartedAt.AddSeconds(1), vision), Record(3, StartedAt, referee.ToByteArray()))));
+    }
+
+    private static JsonDocument ExportReplay(byte[] archive,
+        string result = """{"fullMatchPassed":true,"finalBlueScore":0,"finalYellowScore":1}""")
+    {
+        using var source = new MemoryStream(archive);
+        using var replay = new MemoryStream();
+        using var match = JsonDocument.Parse(result);
+        SslLogMatchReplay.Write(source, replay, "gha-123-1", Commit, match.RootElement);
+        return JsonDocument.Parse(replay.ToArray());
+    }
+
+
     [Fact]
     public void ReadsNullSimulatorResponseDatagramLengthAsUnavailable()
     {

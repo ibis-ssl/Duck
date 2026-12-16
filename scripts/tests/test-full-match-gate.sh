@@ -179,6 +179,7 @@ run_case off_sanitization_failed 1 1
   cd "$scratch/off_watchdog"
   match=artifacts/aspire-full-stack/match
   mkdir -p "$match/ssl-archive-raw" "$match/autoref" artifacts/aspire-full-stack-raw/crane-recording
+  touch "$match/replay.json" "$match/replay.json.partial"
   touch "$match/ssl-archive-raw/game.log.gz" "$match/autoref/game.log.gz" "$match/recording.mcap" \
     "$match/crane-recording/game.tar.gz" artifacts/aspire-full-stack-raw/crane-recording/bag.db3
   awk '
@@ -187,7 +188,8 @@ run_case off_sanitization_failed 1 1
     found && /^          if-no-files-found:/ { exit }
   ' "$workflow" | while read -r pattern; do compgen -G "$pattern" || true; done > "$scratch/paths"
   grep -Fxq "$match/match-result.json" "$scratch/paths"
+  grep -Fxq "$match/replay.json" "$scratch/paths"
   grep -Fxq "$match/match-transitions.stdout.log" "$scratch/paths"
   grep -Fxq "$match/crane-recording/capture-status.txt" "$scratch/paths"
-  if grep -Eq '\.(gz|mcap|db3)$|/[^/]+-raw/' "$scratch/paths"; then exit 1; fi
+  if grep -Eq '\.(gz|mcap|db3|partial)$|/[^/]+-raw/' "$scratch/paths"; then exit 1; fi
 )

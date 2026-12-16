@@ -1733,6 +1733,15 @@ jobs:
                 "${match_verifier_args[@]}"; then
                 archive_success=false
               fi
+              if [[ "$SKIP_CRANE_RECORDING" == true ]]; then
+                if ! dotnet Testing/Duck.Testing.AppHost/bin/Debug/net10.0/Duck.Testing.AppHost.dll \
+                  --export-match-replay "$recorder_archive" "$match_result" "$stack_id" "$GITHUB_SHA" \
+                  > "$RUNNER_TEMP/replay.json.partial" ||
+                  ! mv "$RUNNER_TEMP/replay.json.partial" "$results_dir/match/replay.json"; then
+                  echo "::error::Could not produce a verified short-match replay."
+                  archive_success=false
+                fi
+              fi
             fi
 
             shopt -s nullglob

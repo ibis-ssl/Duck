@@ -56,6 +56,28 @@ if (args.Length > 0 && args[0] == "--preserve-crane-recording")
     }
 }
 
+if (args.Length > 0 && args[0] == "--export-match-replay")
+{
+    if (args.Length != 5)
+    {
+        Console.Error.WriteLine("Usage: Duck.Testing.AppHost --export-match-replay <archive> <result> <run-id> <commit>");
+        return 2;
+    }
+
+    try
+    {
+        using var archive = File.OpenRead(args[1]);
+        using var result = JsonDocument.Parse(File.ReadAllBytes(args[2]));
+        SslLogMatchReplay.Write(archive, Console.OpenStandardOutput(), args[3], args[4], result.RootElement);
+        return 0;
+    }
+    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+    {
+        Console.Error.WriteLine("Could not verify the match replay.");
+        return 1;
+    }
+}
+
 if (args.Length > 0 && args[0] == "--verify-motion-archive")
 {
     if (args.Length is < 2 or > 4)
