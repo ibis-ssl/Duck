@@ -21,7 +21,7 @@ namespace Tracker.Tests;
 /// <summary>実際の受信・API照合とHTTP経路を組み、標準CIの隔離した動的ポートで検証する。</summary>
 public sealed class RefereeDriverHostHealthTests
 {
-    /// <summary>審判のヘルスチェックを有効にすると、コンテナ内では全インターフェース、コンテナ外ではループバックだけで待ち受けることを確認します。</summary>
+    /// <summary>審判のヘルスチェックを有効にすると、HTTP の待ち受け先をコンテナ内では全インターフェース、コンテナ外ではループバックに設定することを確認します。</summary>
     [Theory]
     [InlineData(true, "http://0.0.0.0:39110")]
     [InlineData(false, "http://127.0.0.1:39110")]
