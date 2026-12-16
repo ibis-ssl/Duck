@@ -11,6 +11,8 @@ public sealed class DockerContainerWrapperLifecycleTests
 {
     private const string FullContainerId = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
     private const string AbbreviatedContainerId = "abcdef012345";
+    private const string HealthPortLeasePath = "__duck_test_health_port_lease/";
+    private const int HealthPortLeaseAttempts = 4;
 
     [Fact]
     public async Task GracefulShutdownStopsAndRemovesOnlyTheVerifiedOwnedContainer()
@@ -22,7 +24,7 @@ public sealed class DockerContainerWrapperLifecycleTests
 
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false);
         using var cancellation = new CancellationTokenSource();
-        var options = fake.Options(FindOpenPort());
+        var options = fake.Options();
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
         var run = DockerContainerWrapper.RunAsync(options, cancellation.Token);
 
@@ -56,7 +58,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         using var fake = new FakeDockerClient(slowCreate: true, foreignImage: false);
         using var cancellation = new CancellationTokenSource();
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
-        var run = DockerContainerWrapper.RunAsync(fake.Options(FindOpenPort()), cancellation.Token);
+        var run = DockerContainerWrapper.RunAsync(fake.Options(), cancellation.Token);
 
         await WaitUntilAsync(() => File.Exists(fake.TracePath) && File.ReadAllText(fake.TracePath).Contains("run --detach", StringComparison.Ordinal));
         cancellation.Cancel();
@@ -81,7 +83,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         using var fake = new FakeDockerClient(
             slowCreate: true, foreignImage: false, delayedDiscovery: true);
         using var cancellation = new CancellationTokenSource();
-        var run = DockerContainerWrapper.RunAsync(fake.Options(FindOpenPort()), cancellation.Token);
+        var run = DockerContainerWrapper.RunAsync(fake.Options(), cancellation.Token);
         await WaitUntilAsync(() => File.Exists(fake.TracePath) &&
             File.ReadAllText(fake.TracePath).Contains("run --detach", StringComparison.Ordinal));
         cancellation.Cancel();
@@ -107,7 +109,7 @@ public sealed class DockerContainerWrapperLifecycleTests
 
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: true);
 
-        var exitCode = await DockerContainerWrapper.RunAsync(fake.Options(FindOpenPort())).WaitAsync(TimeSpan.FromSeconds(10));
+        var exitCode = await DockerContainerWrapper.RunAsync(fake.Options()).WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.NotEqual(0, exitCode);
         var commands = File.ReadAllText(fake.TracePath);
@@ -125,7 +127,7 @@ public sealed class DockerContainerWrapperLifecycleTests
 
         using var fake = new FakeDockerClient(slowCreate: true, foreignImage: true);
         using var cancellation = new CancellationTokenSource();
-        var run = DockerContainerWrapper.RunAsync(fake.Options(FindOpenPort()), cancellation.Token);
+        var run = DockerContainerWrapper.RunAsync(fake.Options(), cancellation.Token);
         await WaitUntilAsync(() => File.Exists(fake.TracePath) &&
             File.ReadAllText(fake.TracePath).Contains("run --detach", StringComparison.Ordinal));
         cancellation.Cancel();
@@ -147,7 +149,7 @@ public sealed class DockerContainerWrapperLifecycleTests
 
         using var fake = new FakeDockerClient(slowCreate: true, foreignImage: false, inspectFailure: true);
         using var cancellation = new CancellationTokenSource();
-        var run = DockerContainerWrapper.RunAsync(fake.Options(FindOpenPort()), cancellation.Token);
+        var run = DockerContainerWrapper.RunAsync(fake.Options(), cancellation.Token);
         await WaitUntilAsync(() => File.Exists(fake.TracePath) &&
             File.ReadAllText(fake.TracePath).Contains("run --detach", StringComparison.Ordinal));
         cancellation.Cancel();
@@ -170,7 +172,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         using var fake = new FakeDockerClient(
             slowCreate: false, foreignImage: false, changeOwnerOnStop: true);
         using var cancellation = new CancellationTokenSource();
-        var options = fake.Options(FindOpenPort());
+        var options = fake.Options();
         var run = DockerContainerWrapper.RunAsync(options, cancellation.Token);
         await WaitForReadyAsync(options.HealthPort);
         cancellation.Cancel();
@@ -191,7 +193,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         }
 
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false);
-        var options = fake.Options(FindOpenPort()) with
+        var options = fake.Options() with
         {
             ExpectedProcessName = "process-that-is-not-running",
             StartupTimeoutSeconds = 1,
@@ -219,7 +221,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         }
 
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false, processName: processName);
-        var options = fake.Options(FindOpenPort()) with
+        var options = fake.Options() with
         {
             ReadinessProfile = profile,
             StartupTimeoutSeconds = 1,
@@ -463,7 +465,7 @@ public sealed class DockerContainerWrapperLifecycleTests
             craneProbeTimeoutResponses: 2);
         using var cancellation = new CancellationTokenSource();
         var diagnostics = new List<string>();
-        var options = fake.Options(FindOpenPort()) with
+        var options = fake.Options() with
         {
             ReadinessProfile = "crane",
             ExpectedProcessName = "ros2",
@@ -509,7 +511,7 @@ public sealed class DockerContainerWrapperLifecycleTests
             processName: "ros2",
             craneProbeTimeoutResponses: 100);
         var diagnostics = new List<string>();
-        var options = fake.Options(FindOpenPort()) with
+        var options = fake.Options() with
         {
             ReadinessProfile = "crane",
             ExpectedProcessName = "ros2",
@@ -544,7 +546,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         }
 
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false);
-        var options = fake.Options(FindOpenPort()) with
+        var options = fake.Options() with
         {
             ReadinessProfile = "simulator",
             StartupTimeoutSeconds = 1,
@@ -554,6 +556,90 @@ public sealed class DockerContainerWrapperLifecycleTests
 
         Assert.NotEqual(0, exitCode);
         Assert.Contains($"top {FullContainerId}", File.ReadAllText(fake.TracePath));
+    }
+
+    /// <summary>候補ポートが先に使われても、実際のヘルス応答と終了後の確保解除まで確認する。</summary>
+    [Fact]
+    public async Task OccupiedHealthPortRetriesBeforeTheWrapperStartsAndReleasesTheLease()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var occupied = new TcpListener(IPAddress.Loopback, 0);
+        occupied.Start();
+        var occupiedPort = ((IPEndPoint)occupied.LocalEndpoint).Port;
+        var firstCandidate = true;
+        using var observer = new HttpListener();
+        int healthPort;
+
+        using (var fake = new FakeDockerClient(slowCreate: false, foreignImage: false))
+        {
+            var options = fake.Options(() =>
+            {
+                if (!firstCandidate)
+                {
+                    return ProposeHealthPort();
+                }
+
+                firstCandidate = false;
+                return occupiedPort;
+            });
+            healthPort = options.HealthPort;
+            Assert.NotEqual(occupiedPort, healthPort);
+            using var competitor = new TcpListener(IPAddress.Loopback, healthPort);
+            var bindFailure = Assert.Throws<SocketException>(() => competitor.Start());
+            Assert.Equal(SocketError.AddressAlreadyInUse, bindFailure.SocketErrorCode);
+
+            using var cancellation = new CancellationTokenSource();
+            var run = DockerContainerWrapper.RunAsync(options, cancellation.Token);
+            try
+            {
+                await WaitForReadyAsync(healthPort);
+                using var client = new HttpClient(new HttpClientHandler { UseProxy = false });
+                using var response = await client.GetAsync($"http://127.0.0.1:{healthPort}/health/live").WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            }
+            finally
+            {
+                cancellation.Cancel();
+                Assert.Equal(0, await run.WaitAsync(TimeSpan.FromSeconds(10)));
+            }
+
+            Assert.Contains($"rm --force {FullContainerId}", File.ReadAllText(fake.TracePath));
+            // 検証時のポート再取得で同じ競合を作らないよう、別の接頭辞でポートを保持する。
+            observer.Prefixes.Add($"http://127.0.0.1:{healthPort}/__duck_test_observer/");
+            observer.Start();
+        }
+
+        using var replacement = new HttpListener();
+        replacement.Prefixes.Add($"http://127.0.0.1:{healthPort}/{HealthPortLeasePath}");
+        replacement.Start();
+    }
+
+    /// <summary>候補がすべて使用中なら、回数を制限して元のポート競合を返す。</summary>
+    [Fact]
+    public void OccupiedHealthPortCandidatesStopAtTheRetryLimit()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var occupied = new TcpListener(IPAddress.Loopback, 0);
+        occupied.Start();
+        var occupiedPort = ((IPEndPoint)occupied.LocalEndpoint).Port;
+        var attempts = 0;
+        using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false);
+        var error = Assert.Throws<HttpListenerException>(() => fake.Options(() =>
+        {
+            Assert.InRange(++attempts, 1, HealthPortLeaseAttempts);
+            return occupiedPort;
+        }));
+
+        Assert.Equal(HealthPortLeaseAttempts, attempts);
+        Assert.Equal(AddressAlreadyInUseErrorCode, error.ErrorCode);
     }
 
     [Fact]
@@ -566,7 +652,7 @@ public sealed class DockerContainerWrapperLifecycleTests
 
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false, slowStop: true);
         using var cancellation = new CancellationTokenSource();
-        var options = fake.Options(FindOpenPort()) with { ShutdownTimeoutSeconds = 1 };
+        var options = fake.Options() with { ShutdownTimeoutSeconds = 1 };
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
         var run = DockerContainerWrapper.RunAsync(options, cancellation.Token);
         await WaitForReadyAsync(options.HealthPort);
@@ -587,7 +673,7 @@ public sealed class DockerContainerWrapperLifecycleTests
 
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false);
         using var cancellation = new CancellationTokenSource();
-        var options = fake.Options(FindOpenPort()) with { LogFollowerReapTimeoutMilliseconds = 0 };
+        var options = fake.Options() with { LogFollowerReapTimeoutMilliseconds = 0 };
         var run = DockerContainerWrapper.RunAsync(options, cancellation.Token);
         await WaitForReadyAsync(options.HealthPort);
         cancellation.Cancel();
@@ -608,7 +694,7 @@ public sealed class DockerContainerWrapperLifecycleTests
 
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false);
         using var cancellation = new CancellationTokenSource();
-        var options = fake.Options(FindOpenPort());
+        var options = fake.Options();
         var run = DockerContainerWrapper.RunAsync(
             options,
             cancellation.Token,
@@ -637,7 +723,7 @@ public sealed class DockerContainerWrapperLifecycleTests
 
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false, rejectRemove: true);
         using var cancellation = new CancellationTokenSource();
-        var options = fake.Options(FindOpenPort());
+        var options = fake.Options();
         var run = DockerContainerWrapper.RunAsync(options, cancellation.Token);
         await WaitForReadyAsync(options.HealthPort);
         cancellation.Cancel();
@@ -657,7 +743,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         using var fake = new FakeDockerClient(slowCreate: true, foreignImage: false, emptyDiscovery: true);
         using var cancellation = new CancellationTokenSource();
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
-        var run = DockerContainerWrapper.RunAsync(fake.Options(FindOpenPort()), cancellation.Token);
+        var run = DockerContainerWrapper.RunAsync(fake.Options(), cancellation.Token);
         await WaitUntilAsync(() => File.Exists(fake.TracePath) && File.ReadAllText(fake.TracePath).Contains("run --detach", StringComparison.Ordinal));
         cancellation.Cancel();
 
@@ -687,7 +773,7 @@ public sealed class DockerContainerWrapperLifecycleTests
             packetTransport,
             controlTransport,
             _ => Task.FromResult(true));
-        var options = fake.Options(FindOpenPort()) with
+        var options = fake.Options() with
         {
             ExpectedProcessName = string.Empty,
             ReadinessProfile = "game-controller",
@@ -755,7 +841,7 @@ public sealed class DockerContainerWrapperLifecycleTests
             packetTransport,
             controlTransport,
             _ => Task.FromResult(true));
-        var options = fake.Options(FindOpenPort()) with
+        var options = fake.Options() with
         {
             ExpectedProcessName = string.Empty,
             ReadinessProfile = "game-controller",
@@ -883,7 +969,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         var monitor = new ScriptedGameControllerReadinessMonitor(
             GameControllerRuntimeReadiness.Recovering,
             GameControllerRuntimeReadiness.Healthy);
-        var options = fake.Options(FindOpenPort()) with
+        var options = fake.Options() with
         {
             ExpectedProcessName = string.Empty,
             ReadinessProfile = "game-controller",
@@ -918,7 +1004,7 @@ public sealed class DockerContainerWrapperLifecycleTests
             GameControllerRuntimeReadiness.Recovering,
             GameControllerRuntimeReadiness.Recovering,
             GameControllerRuntimeReadiness.Failed);
-        var options = fake.Options(FindOpenPort()) with
+        var options = fake.Options() with
         {
             ExpectedProcessName = string.Empty,
             ReadinessProfile = "game-controller",
@@ -943,7 +1029,7 @@ public sealed class DockerContainerWrapperLifecycleTests
 
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false);
         var monitor = new ScriptedGameControllerReadinessMonitor(GameControllerRuntimeReadiness.Recovering);
-        var options = fake.Options(FindOpenPort()) with
+        var options = fake.Options() with
         {
             ReadinessProfile = "game-controller",
             ExpectedCraneTeamName = "crane",
@@ -966,7 +1052,7 @@ public sealed class DockerContainerWrapperLifecycleTests
 
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false);
         var monitor = new ScriptedGameControllerReadinessMonitor(GameControllerRuntimeReadiness.Recovering);
-        var options = fake.Options(FindOpenPort()) with
+        var options = fake.Options() with
         {
             ExpectedProcessName = string.Empty,
             ReadinessProfile = "game-controller",
@@ -993,7 +1079,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false);
         using var cancellation = new CancellationTokenSource();
         var monitor = new ScriptedGameControllerReadinessMonitor(GameControllerRuntimeReadiness.Recovering);
-        var options = fake.Options(FindOpenPort()) with
+        var options = fake.Options() with
         {
             ExpectedProcessName = string.Empty,
             ReadinessProfile = "game-controller",
@@ -1061,11 +1147,40 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.Fail("Condition was not met before its deadline.");
     }
 
-    private static int FindOpenPort()
+    private static readonly int AddressAlreadyInUseErrorCode =
+        new SocketException((int)SocketError.AddressAlreadyInUse).ErrorCode;
+
+    private static int ProposeHealthPort()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
+
+    private static (HttpListener Listener, int Port) AcquireHealthPortLease(Func<int> proposePort)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            var port = proposePort();
+            var lease = new HttpListener();
+            try
+            {
+                // 同一プロセスの Wrapper は同じソケットに / を登録するので、ポートを手放さず起動できる。
+                lease.Prefixes.Add($"http://127.0.0.1:{port}/{HealthPortLeasePath}");
+                lease.Start();
+                return (lease, port);
+            }
+            catch (HttpListenerException error) when (
+                error.ErrorCode == AddressAlreadyInUseErrorCode && attempt < HealthPortLeaseAttempts)
+            {
+                lease.Close();
+            }
+            catch
+            {
+                lease.Close();
+                throw;
+            }
+        }
     }
 
     private sealed class ManualTimeProvider(DateTimeOffset initialTime) : TimeProvider
@@ -1135,6 +1250,7 @@ public sealed class DockerContainerWrapperLifecycleTests
     private sealed class FakeDockerClient : IDisposable
     {
         private readonly string directory = Path.Combine(Path.GetTempPath(), $"duck-wrapper-test-{Guid.NewGuid():N}");
+        private (HttpListener Listener, int Port)? healthPortLease;
 
         public FakeDockerClient(
             bool slowCreate,
@@ -1224,11 +1340,19 @@ public sealed class DockerContainerWrapperLifecycleTests
             File.WriteAllText(InspectionPath, inspection.ToJsonString());
         }
 
-        public DockerWrapperLaunchOptions Options(int port) => new(
-            "simulator", "test/image:tag", ["tini", "--", "simulator"], new(), "stack-17", "run-17", port,
-            ExecutablePath, "simulator-cli");
+        public DockerWrapperLaunchOptions Options(Func<int>? proposePort = null)
+        {
+            var lease = healthPortLease ??= AcquireHealthPortLease(proposePort ?? ProposeHealthPort);
+            return new(
+                "simulator", "test/image:tag", ["tini", "--", "simulator"], new(), "stack-17", "run-17", lease.Port,
+                ExecutablePath, "simulator-cli");
+        }
 
-        public void Dispose() => Directory.Delete(directory, recursive: true);
+        public void Dispose()
+        {
+            healthPortLease?.Listener.Close();
+            Directory.Delete(directory, recursive: true);
+        }
 
         private static DockerContainerSpec CreateSpec() =>
             new("simulator", "test/image:tag", ["tini", "--", "simulator"], new Dictionary<string, string>(), "stack-17", "run-17");
