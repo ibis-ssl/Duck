@@ -20,6 +20,9 @@ internal sealed class Cm4MatchComparison
     private int onlyBaseline;
     private int onlyControlled;
     private int changed;
+    private int outputs;
+    private int groupedOutputs;
+    private long totalOffsetNs;
 
     internal static int Run(string path, TextWriter output)
     {
@@ -88,16 +91,19 @@ internal sealed class Cm4MatchComparison
                 Track(SSL_WrapperPacket.Parser.ParseFrom(packet.Data));
             }
         }
+        var comparable = registered > 0 && scores.HasMotion;
         output.WriteLine(JsonSerializer.Serialize(new
         {
-            frames = offsets.Count, cameras = cameras.Count,
+            comparable, frames = offsets.Count, cameras = cameras.Count,
             wireJitterP95Ms = Math.Round(p95 / 1e6, 3), cameraLeadMs = CameraLeadNs / 1_000_000,
+            outputs, groupedOutputs,
+            meanOutputOffsetMs = outputs == 0 ? (double?)null : Math.Round(totalOffsetNs / 1e6 / outputs, 3),
             commandPackets, registered, changed, late, onlyBaseline, onlyControlled,
             feedback = players.Sum(p => p.Scores.Reference.Count),
             breaks = players.Sum(p => p.Scores.Reference.Breaks),
             results = scores.Result(),
         }));
-        if (registered == 0 || !scores.HasMotion)
+        if (!comparable)
         {
             throw new InvalidDataException("速度指令または撮影と物理位置の時刻対応を確認できません。");
         }
@@ -127,11 +133,15 @@ internal sealed class Cm4MatchComparison
         }
         foreach (var (left, right) in a.CommittedFrames.Zip(b.CommittedFrames))
         {
-            var at = left.DataTimestampNs;
-            if (at != right.DataTimestampNs)
+            // フレームのラベルは先頭だが、RobotTrackingSession が出力する状態は最後の撮影時点。
+            var at = left.SourceDetections.Max(d => d.EventTimestampNs);
+            if (left.DataTimestampNs != right.DataTimestampNs || at != right.SourceDetections.Max(d => d.EventTimestampNs))
             {
                 throw new InvalidDataException("比較するフレームの撮影時刻が一致しません。");
             }
+            outputs++;
+            if (at != left.DataTimestampNs) groupedOutputs++;
+            totalOffsetNs += at - left.DataTimestampNs;
             foreach (var x in left.Robots.Where(IsOwn))
             {
                 var y = right.Robots.SingleOrDefault(r => r.Team == Team && r.RobotId == x.RobotId);

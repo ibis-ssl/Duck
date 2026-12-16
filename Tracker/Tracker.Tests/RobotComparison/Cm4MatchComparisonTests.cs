@@ -17,6 +17,7 @@ public sealed class Cm4MatchComparisonTests
         Assert.True(code == 0, error + json);
         using var parsed = JsonDocument.Parse(json);
         var root = parsed.RootElement;
+        Assert.True(root.GetProperty("comparable").GetBoolean());
         Assert.Equal(0, root.GetProperty("wireJitterP95Ms").GetDouble());
         Assert.Equal(2, root.GetProperty("cameras").GetInt32());
         Assert.Equal(0, root.GetProperty("breaks").GetInt32());
@@ -31,6 +32,20 @@ public sealed class Cm4MatchComparisonTests
         }
         Assert.Contains("lagMs", json);
         Assert.DoesNotContain("payload", json);
+    }
+
+    /// <summary>16 ms 間隔の撮影をまとめても、等速で進む機体を 16 mm 先行していると誤判定しない。</summary>
+    [Fact]
+    public void RobotOutputIsScoredAtTheLastCaptureOfTheGroup()
+    {
+        var (code, json, error) = Run("steady");
+        Assert.True(code == 0, error + json);
+        using var parsed = JsonDocument.Parse(json);
+        var root = parsed.RootElement;
+        var baseline = root.GetProperty("results").GetProperty("all").GetProperty("baseline");
+        Assert.InRange(baseline.GetProperty("rmsPositionMm").GetDouble(), 0, 2);
+        Assert.True(root.GetProperty("groupedOutputs").GetInt32() > 50);
+        Assert.Equal(16, root.GetProperty("meanOutputOffsetMs").GetDouble());
     }
 
     /// <summary>既知の加速度に対する速度の遅れを符号付きで測り、一度の外れと元の位置への復帰を数える。</summary>
@@ -57,7 +72,35 @@ public sealed class Cm4MatchComparisonTests
         Assert.Equal(48, result.GetProperty("baseline").GetProperty("lagMs").GetInt32());
         Assert.Equal(-16, result.GetProperty("controlled").GetProperty("lagMs").GetInt32());
         Assert.Equal(2, result.GetProperty("baseline").GetProperty("jumps").GetInt32());
+        var steps = JsonSerializer.SerializeToElement(scores.Result()).GetProperty("allOutputSteps");
+        Assert.Equal(2, steps.GetProperty("over100Baseline").GetInt32());
+        Assert.Equal(0, steps.GetProperty("over100Controlled").GetInt32());
         Assert.Equal(0, result.GetProperty("controlled").GetProperty("jumps").GetInt32());
+    }
+
+    /// <summary>指令に反して動かない機体の速度誤差は、短い中断をまたいで合算しない。</summary>
+    [Fact]
+    public void FalseMotionEndsWhenTheErrorOrCommandDisappears()
+    {
+        var scores = new Cm4MatchScores();
+        var robot = new Cm4MatchScores.Robot();
+        for (int ms = 0; ms <= 1000; ms += 8)
+        {
+            var feedback = new byte[128];
+            (feedback[0], feedback[1], feedback[2], feedback[3]) = (0xab, 0xea, 10, (byte)(ms / 8));
+            robot.Reference.Add(ms * 1_000_000L, feedback);
+        }
+        for (int ms = 200; ms <= 600; ms += 20)
+        {
+            scores.Add(robot, ms * 1_000_000L, ms == 320 ? null : 500,
+                new TrackedRobotState(), new TrackedRobotState { VXMmPerS = ms == 440 ? 0 : 180 }, null);
+        }
+        var result = JsonSerializer.SerializeToElement(scores.Result());
+        var slow = result.GetProperty("slowDespiteCommand");
+        Assert.Equal(20, slow.GetProperty("samples").GetInt32());
+        Assert.Equal(0, slow.GetProperty("longestBaselineErrorMs").GetDouble());
+        Assert.Equal(140, slow.GetProperty("longestControlledErrorMs").GetDouble());
+        Assert.Equal(8, result.GetProperty("opposed").GetProperty("count").GetInt32());
     }
 
     /// <summary>位置通知が一度だけ欠けたときに、その前後をつないで人工的な速度を作らない。</summary>
@@ -84,6 +127,11 @@ public sealed class Cm4MatchComparisonTests
         var result = Run(defect);
         Assert.Equal(2, result.Code);
         Assert.NotEmpty(result.Error);
+        if (defect is "wrongClock" or "noCommands")
+        {
+            using var diagnostic = JsonDocument.Parse(result.Json);
+            Assert.False(diagnostic.RootElement.GetProperty("comparable").GetBoolean());
+        }
     }
 
     private static (int Code, string Json, string Error) Run(string? defect = null)
@@ -169,7 +217,8 @@ public sealed class Cm4MatchComparisonTests
         }
         if (defect == "incomplete") writer.Write(42);
 
-        static (int X, int Y) Position(int t, int id) =>
+        (int X, int Y) Position(int t, int id) =>
+            defect == "steady" ? (t, id == 7 ? -1000 : 0) :
             (Math.Clamp(t - 400, 0, 600), (id == 7 ? -1000 : 0) + Math.Clamp(t - 1000, 0, 500));
         static void Encode(Span<byte> dest, int value) => BinaryPrimitives.WriteUInt16BigEndian(dest, (ushort)(value + 32767));
 

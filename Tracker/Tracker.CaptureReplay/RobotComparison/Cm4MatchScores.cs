@@ -22,6 +22,12 @@ internal sealed class Cm4MatchScores
     private int anchors;
     private int scored;
     private int excluded;
+    private int steps;
+    private int stepsOver100Baseline;
+    private int stepsOver100Controlled;
+    private int slowMotionSamples;
+    private long peakFalseMotionBaseline;
+    private long peakFalseMotionControlled;
 
     internal sealed class Robot
     {
@@ -30,6 +36,8 @@ internal sealed class Cm4MatchScores
         internal XY PreviousBaseline;
         internal XY PreviousControlled;
         internal long? StillSince;
+        internal long? FalseMotionBaseline;
+        internal long? FalseMotionControlled;
     }
 
     internal void Add(Robot robot, long at, double? goal, TrackedRobotState baseline, TrackedRobotState controlled, SSL_DetectionRobot? raw)
@@ -37,6 +45,13 @@ internal sealed class Cm4MatchScores
         var consecutive = robot.PreviousNs != 0 && at - robot.PreviousNs is > 0 and <= 40_000_000;
         var a = new Estimate(baseline, consecutive ? robot.PreviousBaseline : null);
         var b = new Estimate(controlled, consecutive ? robot.PreviousControlled : null);
+        // 物理位置の欠測や実際の再配置で採点できない区間も含め、出力そのものの飛びを別に残す。
+        if (consecutive)
+        {
+            steps++;
+            if (XY.Distance(a.Position, robot.PreviousBaseline) > 100) stepsOver100Baseline++;
+            if (XY.Distance(b.Position, robot.PreviousControlled) > 100) stepsOver100Controlled++;
+        }
         (robot.PreviousNs, robot.PreviousBaseline, robot.PreviousControlled) = (at, a.Position, b.Position);
 
         Span<XY> window = stackalloc XY[61];
@@ -49,7 +64,8 @@ internal sealed class Cm4MatchScores
         scored++;
         var before = Velocity(window, Zero - 20);
         var after = Velocity(window, Zero + 20);
-        var speed = Velocity(window, Zero).Length();
+        var velocity = Velocity(window, Zero);
+        var speed = velocity.Length();
         if (speed >= 300 && raw is not null)
         {
             // 速度推定を使わず、撮影位置と機体位置が同じ時計に載ったかを検査する。
@@ -84,14 +100,31 @@ internal sealed class Cm4MatchScores
         if (speed > 80 || goal is not >= 400)
         {
             robot.StillSince = null;
+            return;
         }
-        else
+        if (!consecutive || robot.StillSince is null)
         {
-            if (!consecutive || robot.StillSince is null) robot.StillSince = at;
-            if (at - robot.StillSince >= 120_000_000)
+            robot.StillSince = at;
+            robot.FalseMotionBaseline = robot.FalseMotionControlled = null;
+        }
+        slowMotionSamples++;
+        MeasureError(a, ref robot.FalseMotionBaseline, ref peakFalseMotionBaseline);
+        MeasureError(b, ref robot.FalseMotionControlled, ref peakFalseMotionControlled);
+        if (at - robot.StillSince >= 120_000_000)
+        {
+            opposed.Add(a, b, window);
+        }
+
+        // 120 ms 未満の発進直後も含め、速度誤差が 80 mm/s を超え続けた観測幅（単発は 0）。
+        void MeasureError(Estimate estimate, ref long? since, ref long peak)
+        {
+            if (XY.Distance(estimate.Velocity, velocity) <= 80)
             {
-                opposed.Add(a, b, window);
+                since = null;
+                return;
             }
+            since ??= at;
+            peak = Math.Max(peak, at - since.Value);
         }
     }
 
@@ -102,6 +135,13 @@ internal sealed class Cm4MatchScores
     internal object Result() => new
     {
         scored, excluded, anchors,
+        allOutputSteps = new { steps, over100Baseline = stepsOver100Baseline, over100Controlled = stepsOver100Controlled },
+        slowDespiteCommand = new
+        {
+            samples = slowMotionSamples,
+            longestBaselineErrorMs = slowMotionSamples == 0 ? (double?)null : Math.Round(peakFalseMotionBaseline / 1e6, 3),
+            longestControlledErrorMs = slowMotionSamples == 0 ? (double?)null : Math.Round(peakFalseMotionControlled / 1e6, 3),
+        },
         alignedRmsMm = anchors == 0 ? (double?)null : Math.Round(Math.Sqrt(alignedError / anchors), 3),
         equivalentTimeMs = anchors == 0 ? (double?)null : Math.Round(Math.Sqrt(alignedError / motionEnergy) * 1000, 3),
         earlyRmsMm = anchors == 0 ? (double?)null : Math.Round(Math.Sqrt(earlyError / anchors), 3),
