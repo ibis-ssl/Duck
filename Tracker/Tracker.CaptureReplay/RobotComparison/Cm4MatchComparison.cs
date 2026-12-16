@@ -1,0 +1,184 @@
+using System.Text.Json;
+using Tracker.Core;
+using static Tracker.CaptureReplay.Cm4MatchTape;
+
+namespace Tracker.CaptureReplay;
+
+// Linux 短縮試合の固定条件（None・黄）のみ。通常録画・実機にはこの時刻換算を使わない。
+internal sealed class Cm4MatchComparison
+{
+    private const TrackerTeam Team = TrackerTeam.Yellow;
+    private const long CameraLeadNs = 30_000_000; // t_capture = 物理更新時刻 + (35 - 5) ms
+    private readonly TrackerEngine baseline = new();
+    private readonly TrackerEngine controlled = new(Team);
+    private readonly Cm4MatchScores scores = new();
+    private readonly Player[] players = Enumerable.Range(0, Cm4VelocitySlot.Robots).Select(_ => new Player()).ToArray();
+    private long wireMinusCaptureNs;
+    private int commandPackets;
+    private int registered;
+    private int late;
+    private int onlyBaseline;
+    private int onlyControlled;
+    private int changed;
+
+    internal static int Run(string path, TextWriter output)
+    {
+        var match = new Cm4MatchComparison();
+        match.Compare(path, output);
+        return 0;
+    }
+
+    private void Compare(string path, TextWriter output)
+    {
+        // 1 周目：時計と採点用の物理位置。Vision の送信予定と実際の出力の差の中央値で、
+        // 単調時計を同一名前空間の記録時計へ換算する。追従の良し悪しから時差を選ばない。
+        var offsets = new List<long>();
+        var cameras = new HashSet<uint>();
+        foreach (var packet in Read(path))
+        {
+            if (packet.Port >= FeedbackBase)
+            {
+                players[packet.Port - FeedbackBase].Scores.Reference.Add(packet.WireNs, packet.Data);
+            }
+            else if (packet.Port == VisionPort && SSL_WrapperPacket.Parser.ParseFrom(packet.Data).Detection is { } frame)
+            {
+                var sent = Nanoseconds(frame.TSent);
+                if (!frame.HasCameraId || Math.Abs(sent - Nanoseconds(frame.TCapture) - 5_000_000) > 1000)
+                {
+                    throw new InvalidDataException("None のカメラ時刻（処理 5 ms）が必要です。");
+                }
+                offsets.Add(packet.WireNs - sent);
+                cameras.Add(frame.CameraId);
+            }
+        }
+        if (offsets.Count == 0)
+        {
+            throw new InvalidDataException("撮影データがありません。");
+        }
+        offsets.Sort();
+        var median = offsets[offsets.Count / 2];
+        wireMinusCaptureNs = median - CameraLeadNs;
+        var jitter = offsets.Select(offset => Math.Abs(offset - median)).Order().ToArray();
+        var p95 = jitter[(jitter.Length - 1) * 95 / 100];
+        if (p95 > 10_000_000)
+        {
+            throw new InvalidDataException("Vision 送信時刻のばらつきが 10 ms を超えるため比較できません。");
+        }
+
+        // 2 周目：届いた順に同じ撮影を両方に渡す。物理位置はここでは渡さない。
+        foreach (var packet in Read(path))
+        {
+            if (packet.Port == CommandPort)
+            {
+                var t = checked(packet.WireNs - wireMinusCaptureNs);
+                commandPackets++;
+                for (uint id = 0; id < players.Length; id++)
+                {
+                    var player = players[id];
+                    if (player.LastVision is { } seen && t - player.LastVisionNs is >= 0 and <= 500_000_000
+                        && player.Slot.Queue(controlled, Team, id, t, (seen.X, seen.Y), packet.Data) is { } goal)
+                    {
+                        if (goal.Speed.HasValue) registered++;
+                        player.Keep(goal);
+                    }
+                }
+            }
+            else if (packet.Port == VisionPort)
+            {
+                Track(SSL_WrapperPacket.Parser.ParseFrom(packet.Data));
+            }
+        }
+        output.WriteLine(JsonSerializer.Serialize(new
+        {
+            frames = offsets.Count, cameras = cameras.Count,
+            wireJitterP95Ms = Math.Round(p95 / 1e6, 3), cameraLeadMs = CameraLeadNs / 1_000_000,
+            commandPackets, registered, changed, late, onlyBaseline, onlyControlled,
+            feedback = players.Sum(p => p.Scores.Reference.Count),
+            breaks = players.Sum(p => p.Scores.Reference.Breaks),
+            results = scores.Result(),
+        }));
+        if (registered == 0 || !scores.HasMotion)
+        {
+            throw new InvalidDataException("速度指令または撮影と物理位置の時刻対応を確認できません。");
+        }
+    }
+
+    private void Track(SSL_WrapperPacket packet)
+    {
+        if (packet.Detection is { } frame)
+        {
+            var time = Nanoseconds(frame.TCapture);
+            foreach (var robot in frame.RobotsYellow)
+            {
+                if (robot.HasRobotId && robot.RobotId < players.Length && robot.HasX && robot.HasY
+                    && float.IsFinite(robot.X) && float.IsFinite(robot.Y))
+                {
+                    var player = players[robot.RobotId];
+                    if (time > player.LastVisionNs) (player.LastVision, player.LastVisionNs) = (robot, time);
+                }
+            }
+        }
+        var a = baseline.Update(packet, ProductRobotTrace.Settings);
+        var b = controlled.Update(packet, ProductRobotTrace.Settings);
+        late += a.Diagnostics.LatePacketDropCount;
+        if (a.CommittedFrames.Count != b.CommittedFrames.Count)
+        {
+            throw new InvalidDataException("比較するフレーム数が一致しません。");
+        }
+        foreach (var (left, right) in a.CommittedFrames.Zip(b.CommittedFrames))
+        {
+            var at = left.DataTimestampNs;
+            if (at != right.DataTimestampNs)
+            {
+                throw new InvalidDataException("比較するフレームの撮影時刻が一致しません。");
+            }
+            foreach (var x in left.Robots.Where(IsOwn))
+            {
+                var y = right.Robots.SingleOrDefault(r => r.Team == Team && r.RobotId == x.RobotId);
+                if (y is null)
+                {
+                    onlyBaseline++;
+                    continue;
+                }
+                if (x.VXMmPerS != y.VXMmPerS || x.VYMmPerS != y.VYMmPerS) changed++;
+                var player = players[x.RobotId];
+                var raw = left.SourceDetections.Where(d => d.EventTimestampNs == at)
+                    .SelectMany(d => d.RobotsYellow).FirstOrDefault(r => r.HasRobotId && r.RobotId == x.RobotId);
+                scores.Add(player.Scores, checked(at + wireMinusCaptureNs), player.SpeedAt(at), x, y, raw);
+            }
+            onlyControlled += right.Robots.Count(r => IsOwn(r)
+                && !left.Robots.Any(p => p.Team == Team && p.RobotId == r.RobotId));
+        }
+
+        static bool IsOwn(TrackedRobotState robot) => robot.Team == Team && robot.RobotId < Cm4VelocitySlot.Robots;
+    }
+
+    private static long Nanoseconds(double seconds) =>
+        checked((long)Math.Round(seconds * 1e9, MidpointRounding.AwayFromZero));
+
+    private sealed class Player
+    {
+        internal Cm4MatchScores.Robot Scores { get; } = new();
+        internal Cm4VelocitySlot Slot { get; } = new();
+        internal SSL_DetectionRobot? LastVision;
+        internal long LastVisionNs;
+        private readonly Queue<Cm4VelocitySlot.Applied> goals = new();
+        private Cm4VelocitySlot.Applied current;
+
+        internal void Keep(Cm4VelocitySlot.Applied goal)
+        {
+            if (goals.Count >= 2048) goals.Dequeue();
+            goals.Enqueue(goal);
+        }
+
+        // 出力確定までに届いた、撮影時刻より先の目標を採点の条件に使わない。
+        internal double? SpeedAt(long time)
+        {
+            while (goals.TryPeek(out var next) && next.TimeNs <= time)
+            {
+                current = goals.Dequeue();
+            }
+            return time - current.TimeNs is >= 0 and < 20_000_000 ? current.Speed : null;
+        }
+    }
+}

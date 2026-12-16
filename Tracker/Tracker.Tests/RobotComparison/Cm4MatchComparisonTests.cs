@@ -1,0 +1,191 @@
+using System.Buffers.Binary;
+using System.Text.Json;
+using Google.Protobuf;
+using Tracker.CaptureReplay;
+using Tracker.Core;
+
+namespace Tracker.Tests;
+
+/// <summary>試合の時刻のずれ、機体ごとの指令、物理位置を含むデータから実際の比較コマンドを実行する。</summary>
+public sealed class Cm4MatchComparisonTests
+{
+    /// <summary>同じ連番の黄2台を別々に扱い、時計を合わせた位置と指令に反して動かない時間を確認する。</summary>
+    [Fact]
+    public void ClockAndRobotIdsAreMatchedBeforeScoring()
+    {
+        var (code, json, error) = Run();
+        Assert.True(code == 0, error + json);
+        using var parsed = JsonDocument.Parse(json);
+        var root = parsed.RootElement;
+        Assert.Equal(0, root.GetProperty("wireJitterP95Ms").GetDouble());
+        Assert.Equal(2, root.GetProperty("cameras").GetInt32());
+        Assert.Equal(0, root.GetProperty("breaks").GetInt32());
+        Assert.True(root.GetProperty("registered").GetInt32() > root.GetProperty("commandPackets").GetInt32());
+        Assert.True(root.GetProperty("changed").GetInt32() > 0);
+        var result = root.GetProperty("results");
+        Assert.InRange(result.GetProperty("alignedRmsMm").GetDouble(), 0, 0.01);
+        Assert.True(result.GetProperty("unalignedRmsMm").GetDouble() > 20);
+        foreach (var step in new[] { "start", "turn", "brake", "stop", "opposed" })
+        {
+            Assert.True(result.GetProperty(step).GetProperty("count").GetInt32() > 0, step + json);
+        }
+        Assert.Contains("lagMs", json);
+        Assert.DoesNotContain("payload", json);
+    }
+
+    /// <summary>既知の加速度に対する速度の遅れを符号付きで測り、一度の外れと元の位置への復帰を数える。</summary>
+    [Fact]
+    public void DelayIsComparedToTheIndependentTrajectoryNotProcessingTime()
+    {
+        var scores = new Cm4MatchScores();
+        var robot = new Cm4MatchScores.Robot();
+        for (int ms = 0; ms <= 2400; ms += 8)
+        {
+            var feedback = new byte[128];
+            (feedback[0], feedback[1], feedback[2], feedback[3]) = (0xab, 0xea, 10, (byte)(ms / 8));
+            BinaryPrimitives.WriteSingleLittleEndian(feedback.AsSpan(44), ms * ms / 2_000_000f);
+            robot.Reference.Add(ms * 1_000_000L, feedback);
+        }
+        for (int ms = 800; ms <= 2000; ms += 16)
+        {
+            var x = ms * ms / 2000d;
+            scores.Add(robot, ms * 1_000_000L, null,
+                new TrackedRobotState { XMm = x + (ms == 1200 ? 250 : 0), VXMmPerS = ms - 48 },
+                new TrackedRobotState { XMm = x, VXMmPerS = ms + 16 }, null);
+        }
+        var result = JsonSerializer.SerializeToElement(scores.Result()).GetProperty("all");
+        Assert.Equal(48, result.GetProperty("baseline").GetProperty("lagMs").GetInt32());
+        Assert.Equal(-16, result.GetProperty("controlled").GetProperty("lagMs").GetInt32());
+        Assert.Equal(2, result.GetProperty("baseline").GetProperty("jumps").GetInt32());
+        Assert.Equal(0, result.GetProperty("controlled").GetProperty("jumps").GetInt32());
+    }
+
+    /// <summary>位置通知が一度だけ欠けたときに、その前後をつないで人工的な速度を作らない。</summary>
+    [Fact]
+    public void AFeedbackGapExcludesTheWholeLagWindow()
+    {
+        using var complete = JsonDocument.Parse(Run().Json);
+        using var gapped = JsonDocument.Parse(Run("gap").Json);
+        Assert.Equal(1, gapped.RootElement.GetProperty("breaks").GetInt32());
+        Assert.True(gapped.RootElement.GetProperty("results").GetProperty("scored").GetInt32()
+            < complete.RootElement.GetProperty("results").GetProperty("scored").GetInt32());
+    }
+
+    /// <summary>別の撮影条件、対応しない位置、指令なし、破損したパケットは有効な比較として報告しない。</summary>
+    /// <param name="defect">比較が成立しない条件。</param>
+    [Theory]
+    [InlineData("processing")]
+    [InlineData("wrongClock")]
+    [InlineData("noCommands")]
+    [InlineData("incomplete")]
+    [InlineData("wrongTeam")]
+    public void InvalidMatchIsRejected(string defect)
+    {
+        var result = Run(defect);
+        Assert.Equal(2, result.Code);
+        Assert.NotEmpty(result.Error);
+    }
+
+    private static (int Code, string Json, string Error) Run(string? defect = null)
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            WriteMatch(path, defect);
+            using var output = new StringWriter();
+            using var errors = new StringWriter();
+            var color = defect == "wrongTeam" ? "B" : "Y";
+            var code = CaptureReplayCommand.Run(["compare-robots", path, "--cm4-match", "--own-team", color], output, errors);
+            return (code, output.ToString(), errors.ToString());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    private static void WriteMatch(string path, string? defect)
+    {
+        using var writer = new BinaryWriter(File.Create(path));
+        writer.Write(0xa1b23c4d);
+        writer.Write((ushort)2);
+        writer.Write((ushort)4);
+        writer.Write(0L);
+        writer.Write(65535);
+        writer.Write(1);
+
+        for (int t = 0; t <= 2400; t++)
+        {
+            if (t % 8 == 0)
+            {
+                foreach (var id in new[] { 2, 7 })
+                {
+                    if (id == 2 && t == 920 && defect == "gap") continue;
+                    var (x, y) = Position(t, id);
+                    var data = new byte[128];
+                    (data[0], data[1], data[2], data[3]) = (0xab, 0xea, 10, (byte)(t / 8));
+                    BinaryPrimitives.WriteSingleLittleEndian(data.AsSpan(44), x / 1000f);
+                    BinaryPrimitives.WriteSingleLittleEndian(data.AsSpan(48), y / 1000f);
+                    Write(t, 50100 + id, data);
+                }
+            }
+            if (t % 4 == 0 && defect != "noCommands")
+            {
+                var data = new byte[715];
+                foreach (var id in new[] { 2, 7 })
+                {
+                    var (x, y) = Position(t, id);
+                    var slot = data.AsSpan(id * 65, 65);
+                    (slot[0], slot[2], slot[23], slot[24]) = ((byte)id, (byte)(t / 4), 1, 3);
+                    Encode(slot[3..], x);
+                    Encode(slot[5..], y);
+                    Encode(slot[13..], 4000);
+                    Encode(slot[15..], 3000);
+                    Encode(slot[25..], t is >= 400 and < 1500 or >= 1800 ? 1000 : 0);
+                    Encode(slot[27..], t < 1000 ? 0 : 1571);
+                }
+                Write(t, 12346, data);
+            }
+            if (t >= 35 && (t - 35) % 16 == 0)
+            {
+                var source = t - 35;
+                var delayed = defect == "wrongClock" ? 120 : 0;
+                var frame = new SSL_DetectionFrame
+                {
+                    CameraId = (uint)(source / 16 % 2), FrameNumber = (uint)(source / 16),
+                    TCapture = 100 + (source + 30) / 1000d,
+                    TSent = 100 + (t + (defect == "processing" ? 5 : 0)) / 1000d,
+                };
+                foreach (var id in new[] { 2, 7 })
+                {
+                    var (x, y) = Position(source - delayed, id);
+                    frame.RobotsYellow.Add(new SSL_DetectionRobot
+                    {
+                        RobotId = (uint)id, Confidence = 1, Orientation = 0, X = x, Y = y,
+                    });
+                }
+                Write(t, 10020, new SSL_WrapperPacket { Detection = frame }.ToByteArray());
+            }
+        }
+        if (defect == "incomplete") writer.Write(42);
+
+        static (int X, int Y) Position(int t, int id) =>
+            (Math.Clamp(t - 400, 0, 600), (id == 7 ? -1000 : 0) + Math.Clamp(t - 1000, 0, 500));
+        static void Encode(Span<byte> dest, int value) => BinaryPrimitives.WriteUInt16BigEndian(dest, (ushort)(value + 32767));
+
+        void Write(int t, int port, byte[] data)
+        {
+            writer.Write(1_700_000_000 + t / 1000);
+            writer.Write(t % 1000 * 1_000_000);
+            writer.Write(data.Length + 42);
+            writer.Write(data.Length + 42);
+            var header = new byte[42];
+            (header[12], header[14], header[23]) = (8, 0x45, 17);
+            BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(16), (ushort)(data.Length + 28));
+            BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(36), (ushort)port);
+            BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(38), (ushort)(data.Length + 8));
+            writer.Write(header);
+            writer.Write(data);
+        }
+    }
+}
