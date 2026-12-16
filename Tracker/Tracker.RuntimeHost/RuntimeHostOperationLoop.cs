@@ -120,7 +120,7 @@ public sealed class RuntimeHostOperationLoop
         }
 
         lastObservedOptions = observed;
-        var target = RuntimeTrackerConfigurationResolver.Resolve(observed);
+        var target = RuntimeTrackerConfigurationResolver.Resolve(observed, resolvedOptions.EngineSettings.ObservationRegion);
         // The tracking enable switch remains a startup constraint.
         target = new TrackerRuntimeResolvedOptions
         {
