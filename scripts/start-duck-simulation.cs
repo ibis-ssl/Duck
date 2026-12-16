@@ -208,7 +208,6 @@ static class Launcher
                 ["Testing__WindowsMatch__ResultDirectory"] = options.PlayMatch || options.WindowsMatchDiagnostic ? artifactDirectory : null,
                 ["Testing__WindowsMatch__PrepareMissing"] = options.PrepareMissing ? "true" : "false",
                 ["Testing__WindowsMatch__SourceCommit"] = options.PlayMatch || options.WindowsMatchDiagnostic ? sourceCommit : null,
-                ["Testing__WindowsMatch__HalfSeconds"] = options.PlayMatch || options.WindowsMatchDiagnostic ? options.HalfSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
                 ["Testing__WindowsMatch__CameraCount"] = options.PlayMatch ? options.CameraCount.ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
                 ["Testing__WindowsMatch__VisionNoise"] = options.PlayMatch ? options.VisionNoiseProfile : null,
                 ["Testing__WindowsMatch__LegacyFeedbackEnabled"] = options.PlayMatch ? "true" : null,
@@ -230,6 +229,7 @@ static class Launcher
                 ["Testing__IdentityControl__ExpectedEngineId"] = preparedEngineId,
                 ["Testing__IdentityControl__DockerExecutable"] = docker
             };
+            options.SetMatchTiming(environment);
             if (windowsMatchDocker is not null)
                 windowsMatchDocker.ConfigureAppHost(environment);
             foreach (var setting in gitEnvironment) environment[setting.Key] = setting.Value;
@@ -2288,7 +2288,9 @@ static class Launcher
         {
             lines.Add($"source_commit={sourceCommit}");
             if (options.PlayMatch || options.WindowsMatchDiagnostic)
-                lines.AddRange([$"match_half_seconds={options.HalfSeconds}", "match_maximum_duration_seconds=300"]);
+                lines.AddRange([$"match_half_seconds={options.HalfSeconds}",
+                    $"match_half_time_seconds={options.HalfTimeSeconds}",
+                    $"match_maximum_duration_seconds={WindowsMatchTiming.MaximumSeconds(options.HalfSeconds, options.HalfTimeSeconds)}"]);
             lines.AddRange(RequiredProtoSubmodules.Select(submodule => $"proto_{submodule.Name}={submodule.Commit}"));
         }
         return [.. lines];
@@ -2316,8 +2318,15 @@ static class Launcher
             yield return ["pull", "--platform", FixedMatchDocker.WindowsMatchPlatform, observer];
     }
 
-    internal sealed record Options(bool Persistent, bool StopPersistent, bool HostRuntime, string StackId, bool PlayMatch = false, int HalfSeconds = 45, bool PrepareMissing = false, bool DockerMatch = false, bool WindowsMatchDiagnostic = false, bool AutoPrepareMissing = false, int CameraCount = 2, string VisionNoiseProfile = "on")
+    internal sealed record Options(bool Persistent, bool StopPersistent, bool HostRuntime, string StackId, bool PlayMatch = false, int HalfSeconds = 45, bool PrepareMissing = false, bool DockerMatch = false, bool WindowsMatchDiagnostic = false, bool AutoPrepareMissing = false, int CameraCount = 2, string VisionNoiseProfile = "on", int HalfTimeSeconds = 2)
     {
+        internal void SetMatchTiming(IDictionary<string, string?> environment)
+        {
+            var match = PlayMatch || WindowsMatchDiagnostic;
+            environment["Testing__WindowsMatch__HalfSeconds"] = match ? HalfSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
+            environment["Testing__WindowsMatch__HalfTimeSeconds"] = match ? HalfTimeSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
+        }
+
         internal bool RequiresCleanCheckout => PlayMatch || DockerMatch || WindowsMatchDiagnostic;
         internal bool UsesAutomatedGameController => PlayMatch || DockerMatch || WindowsMatchDiagnostic;
         internal string StartupTestingMode => PlayMatch ? "windows-host-match"
@@ -2342,6 +2351,7 @@ static class Launcher
             var prepareMissing = false;
             var autoPrepareMissing = false;
             int? halfSeconds = null;
+            int? halfTimeSeconds = null;
             int? cameraCount = null;
             string? visionNoise = null;
             string? id = null;
@@ -2368,10 +2378,16 @@ static class Launcher
                             throw new ArgumentException("--vision-noise requires one value: on, coordinates, or off.");
                         visionNoise = args[i];
                         break;
+                    case "--half-time-seconds":
+                        if (halfTimeSeconds is not null || ++i >= args.Length ||
+                            !int.TryParse(args[i], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var pause) || pause is < 0 or > 60)
+                            throw new ArgumentException("--half-time-seconds requires one integer from 0 to 60.");
+                        halfTimeSeconds = pause;
+                        break;
                     case "--half-seconds":
                         if (halfSeconds is not null || ++i >= args.Length ||
-                            !int.TryParse(args[i], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seconds) || seconds is < 1 or > 148)
-                            throw new ArgumentException("--half-seconds requires one integer from 1 to 148.");
+                            !int.TryParse(args[i], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seconds) || seconds is < 1 or > 300)
+                            throw new ArgumentException("--half-seconds requires one integer from 1 to 300.");
                         halfSeconds = seconds;
                         break;
                     case "--stack-id": if (++i >= args.Length) throw new ArgumentException("--stack-id requires a value."); id = args[i]; break;
@@ -2389,7 +2405,8 @@ static class Launcher
                               --auto-prepare-missing         Opt in to acquire and start with missing configured tags without a prompt (Windows match diagnostic only)
                               --camera-count 1|2            Windows standard match camera count (default 2)
                               --vision-noise on|coordinates|off   Vision profile: Realistic (default), coordinates only, or off
-                              --half-seconds N               Windows match half seconds (1-148, default 45)
+                              --half-seconds N               Windows match half seconds (1-300, default 45)
+                              --half-time-seconds N          Windows half-time break (0-60, default 2)
                               --persistent [--stack-id ID]   Keep the Docker RuntimeHost stack after exit
                               --stop-persistent --stack-id ID
                             """);
@@ -2411,11 +2428,12 @@ static class Launcher
             if (prepareMissing && !windowsMatchDiagnostic) throw new ArgumentException("--prepare-missing requires --windows-match-diagnostic.");
             if (autoPrepareMissing && !windowsMatchDiagnostic) throw new ArgumentException("--auto-prepare-missing requires --windows-match-diagnostic.");
             if (autoPrepareMissing) prepareMissing = true;
+            if (halfTimeSeconds is not null && !playMatch && !windowsMatchDiagnostic) throw new ArgumentException("--half-time-seconds requires --play-match or --windows-match-diagnostic.");
             if (halfSeconds is not null && !playMatch && !windowsMatchDiagnostic) throw new ArgumentException("--half-seconds requires --play-match or --windows-match-diagnostic.");
             if ((cameraCount is not null || visionNoise is not null) && !playMatch)
                 throw new ArgumentException("--camera-count and --vision-noise require --play-match.");
             return new Options(persistent, stop, hostRuntime, id ?? "duck-local-development", playMatch, halfSeconds ?? 45,
-                prepareMissing, dockerMatch, windowsMatchDiagnostic, autoPrepareMissing, cameraCount ?? 2, visionNoise ?? "on");
+                prepareMissing, dockerMatch, windowsMatchDiagnostic, autoPrepareMissing, cameraCount ?? 2, visionNoise ?? "on", halfTimeSeconds ?? 2);
         }
     }
 
@@ -3006,6 +3024,13 @@ internal static class FixedCm4TransportHelper
 namespace Duck.Testing.AppHost
 {
 #endif
+
+/// <summary>Windows 試合の実時間上限を起動記録と監視処理で共有します。</summary>
+internal static class WindowsMatchTiming
+{
+    internal static int MaximumSeconds(int halfSeconds, int halfTimeSeconds) =>
+        halfSeconds <= 148 && 2 * halfSeconds + halfTimeSeconds <= 300 ? 300 : 1800;
+}
 
 /// <summary>Read-only inspection and fixed Docker references shared by the launcher and AppHost.</summary>
 internal static class FixedMatchDocker

@@ -57,18 +57,24 @@ public sealed class DockerCliCommandRunnerProcessTests
         Assert.True(child.HasExited);
     }
 
+    /// <summary>実時間によらず、処理期限で所有する子プロセスを終了・回収することを確認します。</summary>
     [Fact]
     public async Task TimeoutKillsAndWaitsForTheOwnedCliProcess()
     {
         var child = new ControlledChildProcess(blockStandardOutput: true);
-        var runner = CreateRunner(child);
-
-        await Assert.ThrowsAsync<TimeoutException>(() => runner.ExecuteWithStdioAsync(
+        var clock = new ManualDeadlineClock();
+        var runner = new DockerCliCommandRunner("controlled-docker", new ControlledChildProcessFactory(child), clock);
+        var operation = runner.ExecuteWithStdioAsync(
             ["exec", "-i", "owned-container-id"],
             "request\n",
             64,
             TimeSpan.FromSeconds(1),
-            CancellationToken.None));
+            CancellationToken.None);
+        await child.StandardOutputReader.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        clock.Advance(TimeSpan.FromMilliseconds(749));
+        Assert.False(operation.IsCompleted);
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        await Assert.ThrowsAsync<TimeoutException>(() => operation).WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Equal(1, child.KillCalls);
         Assert.Equal(1, child.WaitCallsAfterKill);

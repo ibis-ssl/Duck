@@ -42,13 +42,15 @@ git submodule update --init -- SslProto/src/external/ssl-game-controller SslProt
 
 ## 設定例と起動
 
-前後半を各60秒にする例です。既定は各45秒で、指定できる範囲は1〜148秒です。
+前後半を各5分、休憩なしにする例です。既定は各45秒、休憩2秒です。各半は1〜300秒、休憩は0〜60秒で指定できます。
 
 ```powershell
-dotnet run --file scripts/start-duck-simulation.cs -- --play-match --half-seconds 60
+dotnet run --file scripts/start-duck-simulation.cs -- --play-match --half-seconds 300 --half-time-seconds 0
 ```
 
-Windows 標準試合は `PREPARE_KICKOFF` から `NORMAL_START` の送信まで15秒、送信完了後の審判 UDP と Game Controller API の照合まで5秒、その後 `RUNNING` の確認まで10秒です。`RUNNING` から `POST_GAME` までの上限は5分です。停止中も時間が経過するため完走は保証されません。`PK` 戦と `PK` 中の停止・続行切替には対応しません。各段階と失敗条件は[試合の設計・制限](duck-development-udp-design.md#実機記録と受入状況)を参照してください。
+Windows 標準試走では、Duck の試合録画は保存し、Crane の別の ROS バッグは既定で作成しません。Crane の録画が必要な試走だけ、起動時の環境変数 `Testing__WindowsMatch__CraneRecordingEnabled` を `true` にしてください。AppHost YAML の項目は `Testing:WindowsMatch:CraneRecordingEnabled` です。Windows 診断や他の起動経路には適用しません。
+
+Windows 標準試合は `PREPARE_KICKOFF` から `NORMAL_START` の送信まで15秒、送信完了後の審判 UDP と Game Controller API の照合まで5秒、その後 `RUNNING` の確認まで10秒です。`RUNNING` から `POST_GAME` までの上限は各半148秒以下で休憩を含む合計が300秒以下なら5分、それ以外は30分です。停止中も時間が経過するため完走は保証されません。`PK` 戦と `PK` 中の停止・続行切替には対応しません。各段階と失敗条件は[試合の設計・制限](duck-development-udp-design.md#実機記録と受入状況)を参照してください。
 
 ## 結果を確認する
 

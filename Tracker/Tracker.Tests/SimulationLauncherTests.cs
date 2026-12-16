@@ -18,10 +18,12 @@ public sealed class SimulationLauncherTests
             Launcher.BuildWindowsMatchPullCommands(Launcher.Options.Parse(["--windows-match-diagnostic"])).Select(command => command[^1]));
     }
 
+    /// <summary>各半の秒数を1秒から300秒まで指定でき、Windows標準試合の起動モードが変わらないことを確認します。</summary>
     [Theory]
     [InlineData("1")]
     [InlineData("60")]
     [InlineData("148")]
+    [InlineData("300")]
     public void MatchHalfSecondsAcceptsValidValues(string value)
     {
         var options = Launcher.Options.Parse(["--play-match", "--half-seconds", value]);
@@ -30,9 +32,10 @@ public sealed class SimulationLauncherTests
         Assert.True(options.HostRuntime);
     }
 
+    /// <summary>各半の秒数が範囲外か整数でない場合、起動引数を拒否することを確認します。</summary>
     [Theory]
     [InlineData("0")]
-    [InlineData("149")]
+    [InlineData("301")]
     [InlineData("abc")]
     public void MatchHalfSecondsRejectsInvalidValues(string value) =>
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--half-seconds", value]));
@@ -46,6 +49,17 @@ public sealed class SimulationLauncherTests
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--windows-match-diagnostic", "--helper-free-compose", "--half-seconds", "60"]));
         Assert.Equal(60, Launcher.Options.Parse(["--windows-match-diagnostic", "--half-seconds", "60"]).HalfSeconds);
     }
+
+    /// <summary>休憩時間の範囲外、重複、値なし、対象外のモードを拒否します。</summary>
+    [Theory]
+    [InlineData("--play-match --half-time-seconds -1")]
+    [InlineData("--play-match --half-time-seconds 61")]
+    [InlineData("--play-match --half-time-seconds 0 --half-time-seconds 2")]
+    [InlineData("--play-match --half-time-seconds")]
+    [InlineData("--play-docker-match --half-time-seconds 2")]
+    [InlineData("--half-time-seconds 2")]
+    public void RejectsInvalidHalfTime(string arguments) =>
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(arguments.Split(' ')));
 
     [Fact]
     public void HalfSecondsRequiresMatch() =>

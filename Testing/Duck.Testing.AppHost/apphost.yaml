@@ -29,8 +29,10 @@ instances:
           Enabled: false
         WindowsMatch:
           HalfSeconds: 45
+          HalfTimeSeconds: 2
           CameraCount: 2
           VisionNoise: "on"
+          CraneRecordingEnabled: false
       RefereeDriver:
         Enabled: false
       MatchController:

@@ -12,6 +12,7 @@ using Duck.Testing.DevelopmentUdpTransfer;
 using Duck.Testing.RefereeDriver;
 using Google.Protobuf;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Configuration;
 using Tracker.RuntimeHost;
 
 namespace Tracker.Tests;
@@ -874,6 +875,73 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.False(control.ValidatedAfterInitialOutput);
     }
 
+    /// <summary>ランチャーの指定を環境変数から読み、Game Controller に渡す通常戦の設定と実時間上限に反映することを確認します。</summary>
+    [Theory]
+    [InlineData("--play-match", 45, 2, 300)]
+    [InlineData("--play-match --half-seconds 148 --half-time-seconds 4", 148, 4, 300)]
+    [InlineData("--play-match --half-seconds 148 --half-time-seconds 5", 148, 5, 1800)]
+    [InlineData("--play-match --half-seconds 149 --half-time-seconds 0", 149, 0, 1800)]
+    [InlineData("--play-match --half-seconds 300 --half-time-seconds 0", 300, 0, 1800)]
+    [InlineData("--windows-match-diagnostic --half-seconds 60", 60, 2, 300)]
+    public async Task WindowsTimingReachesGameController(string args, int half, int pause, int limit)
+    {
+        var options = Launcher.Options.Parse(args.Split(' '));
+        var environment = new Dictionary<string, string?>();
+        options.SetMatchTiming(environment);
+        var prefix = "DUCK_TIMING_" + Guid.NewGuid().ToString("N") + "_";
+        using var configuration = new ConfigurationManager();
+        try
+        {
+            foreach (var (key, value) in environment)
+                Environment.SetEnvironmentVariable(prefix + key, value);
+            configuration.AddEnvironmentVariables(prefix);
+            await AppHostYaml.ConfigureAsync(configuration);
+        }
+        finally
+        {
+            foreach (var key in environment.Keys)
+                Environment.SetEnvironmentVariable(prefix + key, null);
+        }
+        var timing = WindowsDevelopmentMatchInputs.ReadTiming(configuration);
+        Assert.Equal((half, pause, TimeSpan.FromSeconds(limit)), timing);
+        Assert.Equal("00:05:00", configuration["MatchController:MaximumDuration"]);
+        var record = Launcher.BuildStartupModeLines(options, "session", "test", "run", DateTime.UtcNow, "commit");
+        Assert.Contains($"match_half_seconds={half}", record);
+        Assert.Contains($"match_half_time_seconds={pause}", record);
+        Assert.Contains($"match_maximum_duration_seconds={limit}", record);
+
+        var output = Directory.CreateTempSubdirectory();
+        try
+        {
+            var mounts = WindowsDevelopmentMatchInputs.PrepareFixture(output.FullName, Path.Combine(AppContext.BaseDirectory, "Fixtures", "match"),
+                "crane", timing.HalfSeconds, halfTimeSeconds: timing.HalfTimeSeconds);
+            var mount = Assert.Single(mounts, candidate => candidate.Target == "/config/ssl-game-controller.yaml");
+            Assert.True(mount.ReadOnly);
+            var game = File.ReadAllText(mount.Source).ReplaceLineEndings("\n");
+            Assert.Contains($"  normal:\n    half-duration: {half}s\n    half-time-duration: {pause}s", game);
+            Assert.Contains("  overtime:\n    half-duration: 30s\n    half-time-duration: 2s", game);
+        }
+        finally { output.Delete(true); }
+
+        var clock = new ManualDeadlineClock();
+        var running = clock.GetTimestamp();
+        clock.Advance(TimeSpan.FromSeconds(20));
+        var deadline = new RefereeMatchDeadline(clock, running, timing.MaximumDuration);
+        Assert.Equal(TimeSpan.FromSeconds(limit - 20), deadline.Remaining);
+        clock.Advance(TimeSpan.FromSeconds(limit - 20));
+        Assert.Equal(TimeSpan.Zero, deadline.Remaining);
+
+        var calls = new List<string>();
+        var observations = new ComposeRefereeObservation(new QueueRefereeCommandSource(calls),
+            CreateLifecycleClient(calls, new Queue<string>()), "ibis-yellow", requireFreshPacketTimestamp: false);
+        var driver = new RefereeDriverFixture(new NoCommandSource(), new ComposeBoundaryControlClient(EndGameContinuation(null, null)), observations);
+        var result = await driver.ContinueMatchUntilPostGameAsync(new(Referee.Types.Command.NormalStart, 9),
+            timing.MaximumDuration, CancellationToken.None, null, null, deadline);
+        Assert.Equal(RefereeMatchTerminationKind.MaximumTimeReached, result.Kind);
+        Assert.Empty(calls);
+    }
+
+    /// <summary>各半の秒数を通常戦の設定の複製にだけ反映し、延長戦と元ファイルを維持し、上限超過を拒否することを確認します。</summary>
     [Fact]
     public void CustomNormalHalfDurationKeepsOvertimeAndOriginalFixture()
     {
@@ -889,7 +957,7 @@ public sealed class WindowsDevelopmentMatchTests
             Assert.Contains("half-duration: 30s", actual);
             Assert.DoesNotContain("half-duration: 45s", actual);
             Assert.Equal(original, File.ReadAllBytes(originalPath));
-            Assert.Throws<ArgumentOutOfRangeException>(() => WindowsDevelopmentMatchInputs.PrepareFixture(output.FullName, root, "crane", 149));
+            Assert.Throws<ArgumentOutOfRangeException>(() => WindowsDevelopmentMatchInputs.PrepareFixture(output.FullName, root, "crane", 301));
         }
         finally { output.Delete(recursive: true); }
     }
