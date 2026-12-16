@@ -71,18 +71,19 @@ internal sealed class Cm4CommandReplay(string path, TrackerTeam ownTeam) : IDisp
         }
 
         var speed = Signed(data[24..]);
-        var theta = Signed(data[26..]) / 1000d;
+        // CM4 の atan2 は ±π。その端は量子化後に ±3,142 mrad になり得る。
+        var thetaMilliRad = Signed(data[26..]);
         var acceleration = Signed(data[12..]);
         var speedCap = Signed(data[14..]);
         if (data[23] != 3 || (data[22] & 0b1001) != 1 || BinaryPrimitives.ReadUInt16BigEndian(data[20..]) > 500
-            || speed < 0 || Math.Abs(theta) > Math.PI || acceleration < 0 || speedCap < 0)
+            || speed < 0 || Math.Abs(thetaMilliRad) > 3142 || acceleration < 0 || speedCap < 0)
         {
             // 非常停止や視覚喪失時は惰性。mode 4 の終端速度も目標速度ではない。
             engine.EndRobotVelocity(OwnTeam, id, timeNs);
             return;
         }
 
-        var (sin, cos) = Math.SinCos(theta);
+        var (sin, cos) = Math.SinCos(thetaMilliRad / 1000d);
         speed = speedCap > 0 ? Math.Min(speed, speedCap) : speed;
         if (engine.TryQueueRobotVelocity(OwnTeam, id, timeNs, speed * cos, speed * sin, acceleration))
         {

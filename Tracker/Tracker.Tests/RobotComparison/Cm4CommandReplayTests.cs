@@ -31,6 +31,21 @@ public sealed class Cm4CommandReplayTests
         Assert.Equal(original.Select(r => r.Split('\t')[2]), controlled.Select(r => r.Split('\t')[2]));
     }
 
+    /// <summary>CM4 が負の X 軸に沿った速度を量子化しても、±π 付近の指令を失わない。</summary>
+    /// <param name="milliradians">パケット上の角度（ミリラジアン）。</param>
+    [Theory]
+    [InlineData(-3142)]
+    [InlineData(3142)]
+    public void QuantizedHalfTurnStillPointsBackwards(int milliradians)
+    {
+        BinaryPrimitives.WriteUInt16BigEndian(datagram.AsSpan(Offset + 27), (ushort)(32767 + milliradians));
+        var parts = Run(Row(160))[12].Split('\t');
+        Assert.True(double.Parse(parts[10], CultureInfo.InvariantCulture) < -55);
+        Assert.InRange(Math.Abs(double.Parse(parts[11], CultureInfo.InvariantCulture)), 0, 0.03);
+        BinaryPrimitives.WriteUInt16BigEndian(datagram.AsSpan(Offset + 27), 32767 + 3143);
+        Assert.Equal(Run(), Run(Row(160)));
+    }
+
     /// <summary>再送で有効時間を延長せず、非常停止は直前の指令を打ち切って惰性走行にする。</summary>
     [Fact]
     public void DuplicateCounterAndCoastingAreNotNewVelocityTargets()
@@ -76,7 +91,7 @@ public sealed class Cm4CommandReplayTests
         Run(Row(160), ownTeam: "?", expectedCode: 2);
     }
 
-    /// <summary>機体から受け取った加速度上限と速度上限を発進時の予測へ反映する。</summary>
+    /// <summary>指令に含まれる加速度上限と速度上限を発進時の予測へ反映する。</summary>
     [Fact]
     public void PacketLimitsBoundTheFirstStep()
     {

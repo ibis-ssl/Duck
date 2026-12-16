@@ -149,6 +149,10 @@ public sealed partial class TrackerEngine
                     if (incoming is { } seen && updates.Any(update => update.Observation.SourceNs == seen.SourceNs
                         && update.Observation.Camera == seen.Camera))
                     {
+                        if (key.Team == ownTeam)
+                        {
+                            controls[key.RobotId].Observe(seen);
+                        }
                         fresh.Add(key);
                         engine.OnRobotObservation?.Invoke(seen);
                     }

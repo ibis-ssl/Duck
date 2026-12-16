@@ -121,6 +121,53 @@ public sealed class RobotCommandPredictionTests(ITestOutputHelper output)
         Assert.Equal(0, Read(engine, Frame(360, missing: true)).VXMmPerS);
     }
 
+    /// <summary>壁に阻まれた機体の先読みを打ち切り、発進を観測すると指令を再び使う。</summary>
+    [Fact]
+    public void ABlockedRobotStopsAcceleratingUntilMotionIsObserved()
+    {
+        var engine = new TrackerEngine(Blue);
+        for (var ms = 100; ms <= 2600; ms += 10)
+        {
+            var sample = Read(engine, Frame(ms));
+            Assert.InRange(Math.Abs(sample.XMm), 0, 2);
+            Assert.InRange(Math.Abs(sample.VXMmPerS), 0, 100);
+            if (ms >= 500)
+            {
+                Assert.InRange(Math.Abs(sample.VXMmPerS), 0, 1);
+            }
+            if (ms >= 200)
+            {
+                for (var i = 0; i < 10; i++)
+                {
+                    Assert.True(engine.TryQueueRobotVelocity(Blue, 0, (ms + i) * 1_000_000L, 1000, 0));
+                }
+            }
+        }
+        var moving = Read(engine, Frame(2610, 20));
+        Assert.True(engine.TryQueueRobotVelocity(Blue, 0, 2_610_000_000, 1000, 0));
+        var projected = Read(engine, Frame(2620, missing: true));
+        Assert.Equal(40, projected.VXMmPerS - moving.VXMmPerS, 3);
+    }
+
+    /// <summary>実測が途切れた後に新しい指令が続いても、加速し続けることはない。</summary>
+    [Fact]
+    public void MissingObservationsBoundHowLongNewCommandsCanAccelerate()
+    {
+        var engine = new TrackerEngine(Blue);
+        for (var ms = 100; ms <= 200; ms += 10)
+        {
+            Read(engine, Frame(ms, ms - 100));
+        }
+        for (var ms = 200; ms < 350; ms++)
+        {
+            Assert.True(engine.TryQueueRobotVelocity(Blue, 0, ms * 1_000_000L, 3000, 0));
+        }
+        var first = Read(engine, Frame(300, missing: true));
+        var second = Read(engine, Frame(350, missing: true));
+        Assert.Equal(first.VXMmPerS, second.VXMmPerS, 3);
+        Assert.Equal(first.VXMmPerS * 0.05, second.XMm - first.XMm, 3);
+    }
+
     /// <summary>発進、停止、直角旋回で、視覚だけの場合と比べて追従のずれ、位置誤差、移動誤差を測る。</summary>
     /// <param name="beforeX">切替前の X 速度（mm/s）。</param>
     /// <param name="afterX">切替後の X 速度（mm/s）。</param>
