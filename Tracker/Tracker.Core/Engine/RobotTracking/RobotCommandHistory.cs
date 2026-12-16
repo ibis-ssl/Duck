@@ -1,0 +1,85 @@
+namespace Tracker.Core.Robots;
+
+// 同じ機体の複数カメラ候補が読み取る。照会では指令を消費せず、観測で確定した状態から計算し直す。
+internal sealed class RobotCommandHistory
+{
+    private const long LifetimeNs = 20_000_000;
+    // simulator-cli の ibis 既定値（mm/s²）。各軸ではなく平面上の速度差に適用する。
+    private const double SpeedUp = 4_000;
+    private const double Brake = 6_000;
+    private readonly List<(long TimeNs, double Vx, double Vy, double Limit)> commands = [];
+
+    internal bool TryAdd(long timeNs, double vx, double vy, double limit)
+    {
+        if (timeNs <= 0 || !double.IsFinite(vx) || !double.IsFinite(vy)
+            || !double.IsFinite(limit) || limit < 0 || double.Hypot(vx, vy) > 32_767
+            || (commands.Count > 0 && timeNs <= commands[^1].TimeNs))
+        {
+            return false;
+        }
+
+        // 安定候補の最長保持時間は 1 秒。1 kHz の CM4 出力を残しつつ、撮影停止中も上限を設ける。
+        if (commands.Count == 2048)
+        {
+            commands.RemoveRange(0, 1024);
+        }
+        commands.Add((timeNs, vx, vy, limit));
+        return true;
+    }
+
+    internal Adjustment? Project(long fromNs, long targetNs, double vx, double vy)
+    {
+        if (targetNs <= fromNs || commands.Count == 0 || commands[0].TimeNs >= targetNs)
+        {
+            return null;
+        }
+
+        var first = commands.Count - 1;
+        while (first > 0 && commands[first].TimeNs > fromNs)
+        {
+            first--;
+        }
+
+        // 指令が切り替わる時刻で区切る。ER-Force と同じく、区間末で 20 ms 以上古い指令は使わない。
+        double dx = 0, dy = 0, dvx = 0, dvy = 0;
+        var used = false;
+        for (var i = first; i < commands.Count && commands[i].TimeNs < targetNs; i++)
+        {
+            var command = commands[i];
+            var until = i + 1 < commands.Count ? Math.Min(targetNs, commands[i + 1].TimeNs) : targetNs;
+            if (until - command.TimeNs >= LifetimeNs)
+            {
+                continue;
+            }
+
+            var dt = (until - Math.Max(command.TimeNs, fromNs)) * 1e-9;
+            var previousX = vx + dvx;
+            var previousY = vy + dvy;
+            var speedLimit = double.Hypot(command.Vx, command.Vy) < double.Hypot(previousX, previousY) ? Brake : SpeedUp;
+            var limit = command.Limit > 0 ? Math.Min(speedLimit, command.Limit) : speedLimit;
+            var errorX = command.Vx - previousX;
+            var errorY = command.Vy - previousY;
+            // 目標までの時間を最低 10 ms とし、指令の加速度上限と目標速度の両方を超えない。
+            var scale = dt / Math.Max(Math.Max(0.01, dt), double.Hypot(errorX, errorY) / limit);
+            var dvX = errorX * scale;
+            var dvY = errorY * scale;
+            // 区間中は等加速度。その後も、その区間で増減した分の速度で進む。
+            var remaining = dt / 2 + (targetNs - until) * 1e-9;
+            dx += dvX * remaining;
+            dy += dvY * remaining;
+            dvx += dvX;
+            dvy += dvY;
+            used = true;
+        }
+        return used ? new Adjustment(dx, dy, dvx, dvy) : null;
+    }
+
+    internal readonly record struct Adjustment(double X, double Y, double Vx, double Vy)
+    {
+        internal MotionEstimate ApplyTo(MotionEstimate value) => value with
+        {
+            X = value.X with { Position = value.X.Position + X, Velocity = value.X.Velocity + Vx },
+            Y = value.Y with { Position = value.Y.Position + Y, Velocity = value.Y.Velocity + Vy },
+        };
+    }
+}

@@ -13,10 +13,36 @@ public sealed partial class TrackerEngine
     /// <summary>ER 方式の観測、予測、補正、出力を本家の雑音設定で使う。</summary>
     public TrackerEngine() : this(RobotTrackingParts.ErForce, alignNoise: false, comparison: false) { }
 
-    private TrackerEngine(RobotTrackingParts parts, bool alignNoise, bool comparison)
+    /// <summary>指定した自チームだけ、撮影時刻と同期した並進速度の指令を予測に利用できるようにする。</summary>
+    /// <param name="ownTeam">指令の送信先として確認済みの自チーム色。</param>
+    public TrackerEngine(TrackerTeam ownTeam)
+        : this(RobotTrackingParts.ErForce, alignNoise: false, comparison: false, ownTeam)
     {
-        robotSession = new RobotTrackingSession(RobotTrackingBlocks.Create(parts, alignNoise), comparison);
+        if (ownTeam is not (TrackerTeam.Blue or TrackerTeam.Yellow))
+        {
+            throw new ArgumentOutOfRangeException(nameof(ownTeam));
+        }
     }
+
+    private TrackerEngine(RobotTrackingParts parts, bool alignNoise, bool comparison, TrackerTeam ownTeam = TrackerTeam.Unknown)
+    {
+        robotSession = new RobotTrackingSession(RobotTrackingBlocks.Create(parts, alignNoise), comparison, ownTeam);
+    }
+
+    /// <summary>
+    /// 追跡中の自チーム機へ届く速度指令を記録する。観測やフレームは生成しない。
+    /// 同じスレッドから、指令が効く区間を確定する Update より先に呼び出す。
+    /// </summary>
+    /// <param name="team">指令の送信先の色。</param>
+    /// <param name="robotId">指令の送信先の機体番号。</param>
+    /// <param name="effectiveNs">撮影と同じ時計に換算した指令の適用開始時刻（ナノ秒）。</param>
+    /// <param name="vxMmPerS">SSL フィールド座標での目標 X 速度（mm/s）。</param>
+    /// <param name="vyMmPerS">SSL フィールド座標での目標 Y 速度（mm/s）。</param>
+    /// <param name="accelerationLimitMmPerS2">機体の加速度上限（mm/s²）。0 はシミュレーターの既定値を使う。</param>
+    /// <returns>対象が有効で、未確定の時間帯に新しい指令として登録できた場合だけ真。</returns>
+    public bool TryQueueRobotVelocity(TrackerTeam team, uint robotId, long effectiveNs, double vxMmPerS, double vyMmPerS,
+        double accelerationLimitMmPerS2 = 0)
+        => robotSession.TryQueue(team, robotId, effectiveNs, vxMmPerS, vyMmPerS, accelerationLimitMmPerS2);
 
     /// <summary>
     /// ロボットの処理を部分ごとに選んで比較するエンジンを作る。
@@ -31,20 +57,28 @@ public sealed partial class TrackerEngine
     }
 
     // 記録の直接照合と違い、TrackerEngine では通常の領域指定・並べ替え・フレーム確定を先に適用する。
-    private sealed class RobotTrackingSession(RobotTrackingBlocks blocks, bool comparison)
+    private sealed class RobotTrackingSession(RobotTrackingBlocks blocks, bool comparison, TrackerTeam ownTeam)
     {
         private readonly Dictionary<RobotKey, RobotTrackingPipeline> tracks = [];
+        private readonly Dictionary<uint, RobotCommandHistory> controls = [];
+        private long lastFrameNs;
         private bool rejectNearbyIds;
         private long firstQueryNs;
         private long arrivals;
 
         internal long NextArrival() => ++arrivals;
 
+        internal bool TryQueue(TrackerTeam team, uint robotId, long effectiveNs, double vx, double vy, double limit) =>
+            team == ownTeam && effectiveNs >= lastFrameNs && effectiveNs - lastFrameNs <= 1_000_000_000
+                && controls.TryGetValue(robotId, out var history) && history.TryAdd(effectiveNs, vx, vy, limit);
+
         internal void Clear()
         {
             firstQueryNs = 0;
             arrivals = 0;
             tracks.Clear();
+            controls.Clear();
+            lastFrameNs = 0;
         }
 
         internal HashSet<RobotKey> Update(TrackerEngine engine, TrackerEngineSettings settings,
@@ -54,6 +88,7 @@ public sealed partial class TrackerEngine
             {
                 // 切替前の出力履歴を新しい方式の判定に流用しない。
                 tracks.Clear();
+                controls.Clear();
                 firstQueryNs = 0;
                 rejectNearbyIds = settings.ErForceNearbyIdRejection;
             }
@@ -69,6 +104,7 @@ public sealed partial class TrackerEngine
             for (var i = 0; i < detections.Count; i++)
             {
                 var frame = detections[i];
+                lastFrameNs = frame.EventTimestampNs;
                 var samples = new Dictionary<RobotKey, RobotSample?>();
                 Read(frame.RobotsBlue, TrackerTeam.Blue);
                 Read(frame.RobotsYellow, TrackerTeam.Yellow);
@@ -96,6 +132,10 @@ public sealed partial class TrackerEngine
                     if (!track.HasCandidates)
                     {
                         tracks.Remove(key);
+                        if (key.Team == ownTeam)
+                        {
+                            controls.Remove(key.RobotId);
+                        }
                     }
                     if (incoming is { } seen && updates.Any(update => update.Observation.SourceNs == seen.SourceNs
                         && update.Observation.Camera == seen.Camera))
@@ -182,7 +222,18 @@ public sealed partial class TrackerEngine
         {
             if (!tracks.TryGetValue(key, out var track))
             {
-                track = new RobotTrackingPipeline(blocks, firstQueryNs: firstQueryNs, keepHistory: false,
+                var selected = blocks;
+                if (key.Team == ownTeam)
+                {
+                    var commands = new RobotCommandHistory();
+                    controls.Add(key.RobotId, commands);
+                    selected = blocks with
+                    {
+                        Prediction = new ErForcePrediction(alignNoise: false, commands),
+                        Output = new ErForceOutput(commands),
+                    };
+                }
+                track = new RobotTrackingPipeline(selected, firstQueryNs: firstQueryNs, keepHistory: false,
                     preferFreshCamera: !comparison, rememberPublishedPositions: rejectNearbyIds);
                 tracks[key] = track;
             }

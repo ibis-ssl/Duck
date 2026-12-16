@@ -1,0 +1,216 @@
+using System.Text.Json;
+using Tracker.Core;
+using Xunit.Abstractions;
+
+namespace Tracker.Tests;
+
+/// <summary>時刻付き並進速度を実際のトラッカーに入力し、指令の有無で出力を比較する。</summary>
+/// <param name="output">同じ撮影列の比較数値の出力先。</param>
+public sealed class RobotCommandPredictionTests(ITestOutputHelper output)
+{
+    private static readonly TrackerEngineSettings Immediate = new() { ReorderWindowNs = 0, MergeWindowNs = 0 };
+    private const TrackerTeam Blue = TrackerTeam.Blue;
+
+    /// <summary>実測のない機体は作らず、登録した色と番号だけで指令の有効区間を外挿する。</summary>
+    [Fact]
+    public void OnlyConfirmedOwnRobotMovesAfterTheCommandBecomesEffective()
+    {
+        var engine = new TrackerEngine(Blue);
+        Assert.False(engine.TryQueueRobotVelocity(Blue, 0, 100_000_000, 500, 500));
+        var initial = Frame(100);
+        initial.Detection.RobotsBlue.Add(new SSL_DetectionRobot { RobotId = 1, X = -800, Y = 0, Orientation = 0 });
+        initial.Detection.RobotsYellow.Add(new SSL_DetectionRobot { RobotId = 0, X = 800, Y = 0, Orientation = 0 });
+        initial.Detection.Balls.Add(new SSL_DetectionBall { X = 1000, Y = 1500, Confidence = 1 });
+        var reference = new TrackerEngine();
+        reference.Update(initial, Immediate);
+        engine.Update(initial, Immediate);
+        Assert.True(engine.TryQueueRobotVelocity(Blue, 0, 110_000_000, 1000, -1000));
+        Assert.False(engine.TryQueueRobotVelocity(TrackerTeam.Yellow, 0, 110_000_000, 1000, -1000));
+        Assert.False(engine.TryQueueRobotVelocity(Blue, 2, 110_000_000, 1000, -1000));
+        Assert.False(engine.TryQueueRobotVelocity(Blue, 0, 110_000_000, 0, 0));
+        Assert.False(engine.TryQueueRobotVelocity(Blue, 0, 109_000_000, 0, 0));
+        Assert.False(engine.TryQueueRobotVelocity(Blue, 0, 111_000_000, double.NaN, 0));
+        Assert.False(engine.TryQueueRobotVelocity(Blue, 0, 111_000_000, 0, double.PositiveInfinity));
+        Assert.False(engine.TryQueueRobotVelocity(Blue, 0, long.MaxValue, 1000, 0));
+        Assert.False(engine.TryQueueRobotVelocity(Blue, 0, 111_000_000, double.MaxValue, 0));
+        Assert.False(engine.TryQueueRobotVelocity(Blue, 0, 111_000_000, 1000, 0, -1));
+        foreach (var time in new[] { 108, 110, 115, 120, 130, 145 })
+        {
+            var packet = Frame(time, missing: true);
+            packet.Detection.Balls.Add(initial.Detection.Balls[0].Clone());
+            var frame = Assert.Single(engine.Update(packet, Immediate).CommittedFrames);
+            var other = Assert.Single(reference.Update(packet, Immediate).CommittedFrames);
+            Assert.Equal(JsonSerializer.Serialize(other.Balls), JsonSerializer.Serialize(frame.Balls));
+            Assert.Equal(3, frame.Robots.Count);
+            foreach (var robot in frame.Robots)
+            {
+                if (robot.Team == Blue && robot.RobotId == 0 && time is 115 or 120)
+                {
+                    var seconds = (time - 110) / 1000d;
+                    Assert.Equal(2000 / Math.Sqrt(2) * seconds * seconds, robot.XMm, 5);
+                    Assert.Equal(-robot.XMm, robot.YMm, 5);
+                    Assert.Equal(4_000 / Math.Sqrt(2) * seconds, robot.VXMmPerS, 5);
+                    Assert.Equal(-robot.VXMmPerS, robot.VYMmPerS, 5);
+                }
+                else
+                {
+                    var original = Assert.Single(other.Robots, r => robot.Team == r.Team && robot.RobotId == r.RobotId);
+                    Assert.Equal(JsonSerializer.Serialize(original), JsonSerializer.Serialize(robot));
+                }
+            }
+        }
+    }
+
+    /// <summary>指令を複数回切り替えても、途中の外挿で指令を消費せず、次の撮影で補正する。</summary>
+    [Fact]
+    public void CommandIntervalsApplyOnceAndVisionStillCorrectsThePosition()
+    {
+        var engine = new TrackerEngine(Blue);
+        engine.Update(Frame(100), Immediate);
+        Assert.True(engine.TryQueueRobotVelocity(Blue, 0, 100_000_000, 1000, 0));
+        Assert.True(engine.TryQueueRobotVelocity(Blue, 0, 110_000_000, 0, 0));
+        var peek = Read(engine, Frame(115, missing: true));
+        Assert.Equal(0.35, peek.XMm, 5);
+        Assert.Equal(20, peek.VXMmPerS, 5);
+        var actual = Read(engine, Frame(120, 0.4f));
+        Assert.Equal(0.4, actual.XMm, 4);
+        Assert.Equal(0, actual.VXMmPerS, 3);
+        Assert.True(engine.TryQueueRobotVelocity(Blue, 0, 120_000_000, 1000, 0));
+        var corrected = Read(engine, Frame(130, -5));
+        Assert.True(corrected.XMm < 1);
+        Assert.False(engine.TryQueueRobotVelocity(Blue, 0, 129_000_000, 1000, 0));
+    }
+
+    /// <summary>既定起動、指令なし、期限切れ、プロファイル切替では指令履歴を適用しない。</summary>
+    [Fact]
+    public void DisabledExpiredAndResetInputsUseObservationOnly()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new TrackerEngine(TrackerTeam.Unknown));
+        var original = new TrackerEngine();
+        var engine = new TrackerEngine(Blue);
+        foreach (var time in new[] { 100, 120, 140, 160, 180 })
+        {
+            var frame = Frame(time, time - 100);
+            var change = time == 160 ? new TrackerProfileSwitchRequest
+            {
+                ProfileName = "second", ResolvedBaseSettings = Immediate,
+            } : null;
+            var expected = Assert.Single(original.Update(frame, Immediate, change).CommittedFrames);
+            var actual = Assert.Single(engine.Update(frame, Immediate, change).CommittedFrames);
+            Assert.Equal(JsonSerializer.Serialize(expected.Robots), JsonSerializer.Serialize(actual.Robots));
+            if (time == 100)
+            {
+                Assert.False(original.TryQueueRobotVelocity(Blue, 0, 105_000_000, 2500, 0));
+                Assert.True(engine.TryQueueRobotVelocity(Blue, 0, 100_000_000, 2500, 0));
+            }
+            if (time == 140)
+            {
+                Assert.True(engine.TryQueueRobotVelocity(Blue, 0, 170_000_000, -2500, 0));
+            }
+        }
+    }
+
+    /// <summary>発進、停止、直角旋回で、視覚だけの場合と比べて追従のずれ、位置誤差、移動誤差を測る。</summary>
+    /// <param name="beforeX">切替前の X 速度（mm/s）。</param>
+    /// <param name="afterX">切替後の X 速度（mm/s）。</param>
+    /// <param name="afterY">切替後の Y 速度（mm/s）。</param>
+    /// <param name="acceleration">模擬機体の加速度の大きさ（mm/s²）。</param>
+    [Theory]
+    [InlineData(0, 1200, 0, 4000)]
+    [InlineData(1200, 0, 0, 6000)]
+    [InlineData(1200, 0, 1200, 4000)]
+    [InlineData(0, 1200, 0, 3200)]
+    [InlineData(0, 1200, 0, 5000)]
+    [InlineData(1200, 0, 0, 5000)]
+    [InlineData(1200, 0, 0, 7200)]
+    [InlineData(1200, 0, 1200, 3500)]
+    [InlineData(1200, 0, 1200, 5000)]
+    public void SameVisionAndClockWithAndWithoutInputs(double beforeX, double afterX, double afterY, double acceleration)
+    {
+        var baseline = new TrackerEngine();
+        var controlled = new TrackerEngine(Blue);
+        var a = new Score();
+        var b = new Score();
+        var dx = afterX - beforeX;
+        var length = double.Hypot(dx, afterY);
+        var duration = length / acceleration;
+        for (var ms = -400; ms <= 800; ms += 16)
+        {
+            var seconds = ms / 1000d;
+            var t = Math.Clamp(seconds, 0, duration);
+            var travel = t * t / (2 * duration) + Math.Max(seconds - duration, 0);
+            var x = beforeX * seconds + dx * travel;
+            var y = afterY * travel;
+            var packet = Frame(1000 + ms, (float)x, (float)y);
+            var plain = Read(baseline, packet);
+            var predicted = Read(controlled, packet);
+            if (ms >= 0)
+            {
+                Measure(a, plain);
+                Measure(b, predicted);
+            }
+            for (var i = 0; i < 16; i++)
+            {
+                Assert.True(controlled.TryQueueRobotVelocity(Blue, 0, (1000 + ms + i) * 1_000_000L,
+                    ms < 0 ? beforeX : afterX, ms < 0 ? 0 : afterY));
+            }
+
+            void Measure(Score score, TrackedRobotState robot)
+            {
+                var progress = ((robot.VXMmPerS - beforeX) * dx + robot.VYMmPerS * afterY) / (length * length);
+                score.Add(ms, progress, robot.XMm - x, robot.YMm - y, duration);
+            }
+        }
+        output.WriteLine($"Vision: {a}; command: {b}");
+        Assert.True(Math.Abs(b.Delay) < Math.Abs(a.Delay));
+        Assert.True(b.Rms < a.Rms);
+        Assert.True(b.MaxJump < 100);
+    }
+
+    private sealed class Score
+    {
+        private int count;
+        private double sum;
+        private double lastX, lastY;
+        internal double Delay { get; private set; } = double.NaN;
+        internal double Rms => Math.Sqrt(sum / count);
+        internal double MaxJump { get; private set; }
+        internal double MaxAfter { get; private set; }
+
+        internal void Add(int ms, double progress, double x, double y, double duration)
+        {
+            if (progress >= 0.5 && double.IsNaN(Delay))
+            {
+                Delay = ms - duration * 500;
+            }
+            if (count > 0)
+            {
+                MaxJump = Math.Max(MaxJump, double.Hypot(x - lastX, y - lastY));
+            }
+            if (ms >= duration * 1000)
+            {
+                MaxAfter = Math.Max(MaxAfter, double.Hypot(x, y));
+            }
+            (lastX, lastY) = (x, y);
+            sum += x * x + y * y;
+            count++;
+        }
+
+        /// <summary>速度半到達の時刻差と位置・移動・到達後の誤差を記録する。</summary>
+        public override string ToString() => FormattableString.Invariant(
+            $"N={count} delay_ms={Delay:F3} rms_mm={Rms:F3} max_move_error_mm={MaxJump:F3} max_after_mm={MaxAfter:F3}");
+    }
+
+    private static TrackedRobotState Read(TrackerEngine engine, SSL_WrapperPacket packet) =>
+        Assert.Single(Assert.Single(engine.Update(packet, Immediate).CommittedFrames).Robots);
+
+    private static SSL_WrapperPacket Frame(int timeMs, float x = 0, float y = 0, bool missing = false)
+    {
+        var frame = new SSL_DetectionFrame { CameraId = 0, TCapture = timeMs / 1000d, TSent = timeMs / 1000d };
+        if (!missing)
+        {
+            frame.RobotsBlue.Add(new SSL_DetectionRobot { RobotId = 0, X = x, Y = y, Orientation = 0, Confidence = 1 });
+        }
+        return new SSL_WrapperPacket { Detection = frame };
+    }
+}
