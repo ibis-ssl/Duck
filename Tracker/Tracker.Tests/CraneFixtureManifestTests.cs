@@ -2,6 +2,7 @@ using Duck.Testing.AppHost;
 
 namespace Tracker.Tests;
 
+/// <summary>Crane のチーム設定を保存したマニフェストの読み書きを検証します。</summary>
 public sealed class CraneFixtureManifestTests
 {
     /// <summary>保存したチーム設定を同じスタックで読み出せる一方、別のスタックからの読み出しと上書きは拒否されることを確認します。</summary>
@@ -31,6 +32,7 @@ public sealed class CraneFixtureManifestTests
         }
     }
 
+    /// <summary>ファイルの欠落、JSON の破損、チーム名の不正のいずれでも、読み込み時に <see cref="InvalidDataException"/> が発生することを確認します。</summary>
     [Fact]
     public void MissingMalformedOrInvalidManifestFailsClosed()
     {
