@@ -21,6 +21,7 @@ namespace Tracker.Tests;
 /// <summary>実際の受信・API照合とHTTP経路を組み、標準CIの隔離した動的ポートで検証する。</summary>
 public sealed class RefereeDriverHostHealthTests
 {
+    /// <summary>審判のヘルスチェックを有効にすると、コンテナ内では全インターフェース、コンテナ外ではループバックだけで待ち受けることを確認します。</summary>
     [Theory]
     [InlineData(true, "http://0.0.0.0:39110")]
     [InlineData(false, "http://127.0.0.1:39110")]
@@ -32,6 +33,7 @@ public sealed class RefereeDriverHostHealthTests
         Assert.Equal(expected, builder.Configuration["urls"]);
     }
 
+    /// <summary>ヘルスチェックの有効化が未設定または false の場合、既存の HTTP 待ち受け先を変更しないことを確認します。</summary>
     [Theory]
     [InlineData(null)]
     [InlineData("false")]
@@ -44,6 +46,7 @@ public sealed class RefereeDriverHostHealthTests
         Assert.Equal("http://127.0.0.1:42345", builder.Configuration["urls"]);
     }
 
+    /// <summary>審判パケットと API が一致すると命令と受信情報を HTTP 200 で返し、照会だけでは証拠の有効期間を延ばさず 3 秒を過ぎると 503 になることを確認します。</summary>
     [Fact]
     public async Task HealthReportsActualEvidenceAndExpiresWithoutRefreshingEitherInput()
     {
@@ -90,6 +93,7 @@ public sealed class RefereeDriverHostHealthTests
         Assert.Equal(1, fixture.Core.Api.DisposeCalls);
     }
 
+    /// <summary>命令カウンター 8 と 9 のパケットを続けて受信すると、ヘルスチェックの応答に両方の命令と送信元、受信世代が含まれることを確認します。</summary>
     [Fact]
     public async Task HealthRetainsRecentAcceptedRefereeCommandsForPollingConsumers()
     {
@@ -114,6 +118,7 @@ public sealed class RefereeDriverHostHealthTests
         });
     }
 
+    /// <summary>コンテナ ID が欠落または短すぎる場合、所有情報を返さず、ゲームコントローラーの API に接続せずに HTTP 503 を返すことを確認します。</summary>
     [Theory]
     [InlineData(null)]
     [InlineData("short-id")]
@@ -131,6 +136,7 @@ public sealed class RefereeDriverHostHealthTests
         Assert.Equal(0, fixture.Core.Api.SendCalls);
     }
 
+    /// <summary>審判パケットが HALT で API が STOP の場合、不一致として準備不可とし、API に命令を送らず HTTP 503 を返すことを確認します。</summary>
     [Fact]
     public async Task DifferentApiCommandCannotPassHttpHealth()
     {
@@ -148,6 +154,7 @@ public sealed class RefereeDriverHostHealthTests
         Assert.Equal(1, fixture.Core.Api.DisposeCalls);
     }
 
+    /// <summary>審判パケットをまだ受信していない場合、受信成功数は 0、API 接続なしで HTTP 503 を返すことを確認します。</summary>
     [Fact]
     public async Task NoReceivedPacketCannotPassHttpHealth()
     {
@@ -162,6 +169,7 @@ public sealed class RefereeDriverHostHealthTests
         Assert.Equal(1, fixture.Core.Receiver.ReceiveCalls);
     }
 
+    /// <summary>ヘルスチェックの有効化が未設定または false の場合、審判の準備状況を公開せず HTTP 404 を返すことを確認します。</summary>
     [Theory]
     [InlineData(null)]
     [InlineData("false")]
