@@ -4,6 +4,7 @@ namespace Tracker.Tests;
 
 public sealed class CraneFixtureManifestTests
 {
+    /// <summary>保存したチーム設定を同じスタックで読み出せる一方、別のスタックからの読み出しと上書きは拒否されることを確認します。</summary>
     [Fact]
     public void ReadsOnlyTheExpectedStackAndNeverReplacesAnExistingManifest()
     {
