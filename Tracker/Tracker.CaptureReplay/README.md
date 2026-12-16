@@ -64,6 +64,29 @@ dotnet run --no-build --project Tracker/Tracker.CaptureReplay -- compare-robots 
 標準の RuntimeHost は `er` と同じ処理を使いますが、撮影をまとめてから出力します。
 その挙動を再現する場合は、比較用に 1 台を抽出せず、MCAP を `--recalculate` で読みます。
 
+### 自チームの指令で追従が変わるかを調べる
+
+同じ青 2 番の撮影列を、指令なし・ありで比較します。通常の起動設定は変えません。
+
+```bash
+dotnet run --no-build --project Tracker/Tracker.CaptureReplay -- compare-robots blue2.tsv --parts runtime --parameters sim > vision-only.tsv
+dotnet run --no-build --project Tracker/Tracker.CaptureReplay -- compare-robots blue2.tsv --parts runtime --parameters sim --cm4-commands cm4.tsv --own-team B > with-commands.tsv
+```
+
+`cm4.tsv` は 1 ケース分のタブ区切りです。先頭行を次の列名にし、時刻の昇順に記録します。
+
+| 列名 | 値 |
+|---|---|
+| `case` | 撮影列と同じケース名。録画を `--robot B2` で直接読む場合は `B2` |
+| `effective_ns` | Vision の撮影と同じ時計で、指令が機体に効き始める時刻（ns）。同時刻の重複不可 |
+| `team` | 記録時に確定した宛先の色（`B` / `Y`）。`--own-team` には自チームの色を指定 |
+| `payload_base64` | CM4 からシミュレーターへの 715 バイトを Base64 で表したもの |
+
+速度を予測に使うのは、位置制御後の mode 3 のみです。Crane の位置指令や機体からの返信ではありません。
+**既存の Vision 録画だけから、指令の適用時刻や宛先は復元できません。** 別に記録した上の入力が必要です。
+標準エラーの登録数が 0 件なら、指令は取り込めていません。
+結果の読み方と制約は[指令あり・なしの比較](../../reports/issue-300-command-prediction-experiment.md)を参照してください。
+
 ### 補正だけを再計算する例
 
 ```bash

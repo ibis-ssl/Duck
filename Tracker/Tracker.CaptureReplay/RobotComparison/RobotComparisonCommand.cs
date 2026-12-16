@@ -45,6 +45,15 @@ internal static class RobotComparisonCommand
                 args = [capture, .. rest];
             }
 
+            string? commandsPath = null;
+            var ownTeam = TrackerTeam.Unknown;
+            if (args is [_, "--parts", "runtime", "--parameters", "sim", "--cm4-commands", var file, "--own-team", "B" or "Y"])
+            {
+                commandsPath = file;
+                ownTeam = args[^1] == "B" ? TrackerTeam.Blue : TrackerTeam.Yellow;
+                args = args[..5];
+            }
+
             var blocks = args is [.., "--trace", "blocks"];
             var internalTrace = args is [.., "--trace", "internal"];
             if (internalTrace || blocks)
@@ -58,11 +67,12 @@ internal static class RobotComparisonCommand
             {
                 errors.WriteLine("compare-robots 入力.tsv --parts er|control|matrix|処理,... --parameters native|aligned [--trace internal|blocks]");
                 errors.WriteLine("compare-robots 録画.mcap|録画.jsonl.gz --robot B0|Y0 --export-input または --parts 以下を指定");
-                errors.WriteLine("compare-robots 入力.tsv --parts runtime --parameters sim");
+                errors.WriteLine("compare-robots 入力.tsv --parts runtime --parameters sim [--cm4-commands 指令.tsv --own-team B|Y]");
                 errors.WriteLine("compare-robots 記録.jsonl --block all|observation|prediction|correction|output [--parts 処理,...]");
                 return 2;
             }
 
+            using var commands = commandsPath is null ? null : new Cm4CommandReplay(commandsPath, ownTeam);
             var matrix = parts == "matrix";
             var includeProduct = parts is "runtime" or "matrix";
             RobotTrackingParts[] combinations = parts switch
@@ -85,7 +95,8 @@ internal static class RobotComparisonCommand
                 active = step;
                 if (step.Index == 1)
                 {
-                    product = needsProduct ? new ProductRobotTrace() : null;
+                    commands?.Begin(step.Case);
+                    product = needsProduct ? new ProductRobotTrace(commands) : null;
                     tracks.Clear();
                     foreach (var selection in combinations)
                     {
@@ -115,6 +126,7 @@ internal static class RobotComparisonCommand
                 }
             }
 
+            commands?.Finish(errors);
             return 0;
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException

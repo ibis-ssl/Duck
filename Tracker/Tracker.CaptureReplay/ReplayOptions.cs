@@ -268,6 +268,7 @@ internal sealed record ReplayOptions
               dotnet run --project Tracker/Tracker.CaptureReplay -- --capture <file-or-session-folder-or-mcap> [options]
 
               dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots <input.tsv> --parts matrix --parameters aligned
+              dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots <input.tsv> --parts runtime --parameters sim [--cm4-commands <cm4.tsv> --own-team B|Y]
               dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots <input.tsv> --parts er --parameters native [--trace internal|blocks]
               dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots <recording.mcap> --robot B0 --export-input
               dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots <blocks.jsonl> --block all|observation|prediction|correction|output [--parts <selection>]
