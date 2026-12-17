@@ -1,3 +1,7 @@
+## 課題 #177 の工程
+
+[試合録画と通常再生の設計](DebugHost/match-recording-design.md)を基準に、固定起点へ録画と再計算の製品差分を取り込んだ。保存結果の通常再生、記録時条件での再計算、ホスト障害時の確定防止を焦点テストで確認する。作業範囲と終了条件は[作業状況](tasks-status.md)で管理する。
+
 ## 2026-11-26 課題128 kickoff `next_command` ローカル修正
 
 公開 HEAD `d9f5d8b3728a7cdf584f64b64037e3f03f89fc61` の通常 CI で `MatchControllerWorkerTests` 9件が失敗した。Linux match image に対応する上流 GC `e267c58abfe351b4051cd28e9380e60de6c028bb` の PREPARE UDP 生成を確認し、Linux wire 形の Yellow 4/2、Blue 5/2 と Windows 3.20.3 形の Yellow 4/4、Blue 5/5 の両方を受け入れる最小修正を作成した。どちらも同じ新鮮な API の KICKOFF/team/stage/score および `NORMAL_START / READY_AUTO` の照合を通す必要があり、開始後の新しい `NORMAL_START` 確認も維持する。
@@ -22,6 +26,11 @@
 
 `I147-MEASURE` は固定入力の計測手順と最小ツールを[先行PR148](https://github.com/ibis-ssl/Duck/pull/148)にまとめる。`-c Release` でのビルド、局所24件と実記録の照合が成功した。通常レビューの必須3件に加え、独立レビューで見つかった受信順の問題を修正した。`I147-OPTIMIZE` はその作業ブランチを統合先とする[後続PR149](https://github.com/ibis-ssl/Duck/pull/149)で、近接重複判定の割り当て削減と回帰試験を扱う。以後の検証と判定は各PRと報告書に記録する。課題の統合・完了判定は別途行う。[分割計画](../../reports/issue147-measurement-plan-20261119.md)を参照。通信構成の課題128の状態は変更しない。
 
+## 課題150の設定合成設計
+
+- `I150-DESIGN` は[設計案](../../Configuration/Design/configuration-composition-design.md)を本人へ提示する段階とする。単体本番と開発用AppHostで共有する独立ライブラリ、後勝ちの値合成、型付き引数、条件、出典と起動前検証を対象とし、課題147の性能改善とは独立する。
+- `I150-CONTRACT-TEST` は設計案に対応する試験だけを別の変更範囲で準備する。製品未実装の項目と試験側の参照実装で確認した項目を分ける。依存の導入、製品実装、実サービス起動、既定ブランチへの統合は今回の段階に含めず、[課題150](https://github.com/ibis-ssl/Duck/issues/150)の完了とは扱わない。
+
 ## 2026-11-15 Duck #128 / 下書きPR #129 のホスト RuntimeHost 構成
 
 > これは2026-11-15時点の設計・実装記録であり、現在の完了状態を示すものではない。後続の本人指示により、UDP中継とCM4 C補助プログラムの全撤去が必須になった。当時の中継なし単一宛先通信の試作で確認できたのはRuntimeHostによる復号と送信までで、Game ControllerとCraneの受信は未確認だった。CM4の補助プログラムなし構成における所有側の再作成と応答も未実装・未検証だった。現在の測定と未解決事項は[Duck #128の直接UDP記録](../../reports/issue128-relay-free-direct-path-20261118.md)を参照する。
@@ -37,10 +46,10 @@
 ## 2026-11-08 #54 作業開始
 
 - #53 / PR #121 は `task/issue50-aspire-006g` に統合され、課題 #53 は閉じている。#54 は未着手から開始する次の正式な子課題で、同時に動く作業担当・実行中処理はなかった。
-- 専用 branch `task/issue54-aspire-006g4` は最新の親 HEAD `c9f693e5d32da89e8a986609016bdd088f110dbd` から作成。親 PR #118 の base は `design/issue18-aspire-test-orchestration` のままで、main merge は対象外。
-- 既存 run `42488259296` の artifact では `MaximumTimeReached` / `fullMatchPassed=false`。SSL archive と readiness時の各 resource startup log は保存済みだが、完全な各 resource stdout/stderr と Crane bag は artifact に見当たらない。後処理時点で AppHost/DCP 管理 container は残っていなかった。
-- 対象 scope は `ASPIRE-MATCH-005` の試合完了・結果・SSL記録・Crane記録データ・全起動対象ログを失敗時も保存すること。試合未完了を成功扱いせず、#53で得た証拠や通信試験は重複しない。
-- 着手記録: `reports/issue54-intake-20261108.md`。Docker/full-stack の再実行はまだ行っていない。
+- 専用ブランチ `task/issue54-aspire-006g4` は、当時の親ブランチの先端 `c9f693e5d32da89e8a986609016bdd088f110dbd` から作成した。親 PR #118 の取り込み先は `design/issue18-aspire-test-orchestration` のままとし、main ブランチへの取り込みは対象外とした。
+- 既存の CI 実行 `42488259296` の成果物では、結果は `MaximumTimeReached` / `fullMatchPassed=false` だった。SSL の記録ファイルと、準備確認時の各資源の起動ログは保存されていた。一方、各資源の完全な標準出力・標準エラーと Crane の記録データは、成果物の中に見当たらなかった。後処理の時点で、AppHost と DCP の管理下にあるコンテナは残っていなかった。
+- `ASPIRE-MATCH-005` では試合の完了を確認する。試合結果、SSL の記録、Crane の記録データ、全起動対象のログは、失敗時にも保存する。試合未完了を成功扱いせず、#53 で得た証拠や通信試験と重複させない。
+- 着手記録: `reports/issue54-intake-20261108.md`。Docker での全体試験は、まだ再実行していない。
 ## 課題128の起動手順移行
 
 - `I128-LAUNCH-01` は [変更番号130](https://github.com/ibis-ssl/Duck/pull/130) の通常再レビュー6件通過。該当版の自動検証成功。追跡対象文書の比較で新規指摘なし。独立最終レビューは対象コミット`0eb8f8da3f225c84958833d3bad5be469b705585`で`pass_with_held`（必須指摘0件、任意改善1件、保留あり）。[報告](../../reports/issue-128-pr130-independent-final-review-20261119.md)を参照。今回の統合候補は対象外のため、別の独立レビューが必要。標準構成の起動手順を置き換える段階とし、後続の構成変更とは別に追跡する。[初回の実装・検証記録](../../reports/issue-128-pr130-launcher-implementation-verification-20261118.md)と[通常レビュー指摘の修正・検証記録](../../reports/issue-128-pr130-fix-verification-20261118.md)を参照。常駐起動中の終了は[追加の検証記録](../../reports/issue-128-pr130-persistent-shutdown-verification-20261119.md)を参照。
@@ -376,11 +385,19 @@ CI停止取消修正は受付待ちの3行だけを変更し、現在の実装�
 
 ## Issue #52 status update (2026-11-07)
 
-At implementation HEAD `ff1ce32b8d9245f3ee0a46b575d035f785839e56`, the offline motion verifier has passed normal review (`pass_with_held`); I52-NR-001/002/003 are closed. Exact-head CI run `42380286902` passed the standard test job; Linux packet-flow and full-stack acceptance were skipped. Issue #52 remains incomplete: live ASPIRE-MATCH-003 was not run because primary evidence that the current Docker version matches #43 is unavailable. PR #119 remains Draft and unmerged. Independent final review is pending.
+試合の記録から両チームの移動を確かめるプログラムの実装 `ff1ce32b8d9245f3ee0a46b575d035f785839e56` は、通常レビューで保留事項付きの合格（`pass_with_held`）となった。指摘 I52-NR-001/002/003 は解消した。
+
+この版の CI `42380286902` では標準テストが成功した。Linux のパケット疎通試験と、全体を接続した受入試験はどちらも実行されなかった。
+
+当時の Docker の版が課題 #43 と同じだと確認できる一次資料がなく、ASPIRE-MATCH-003 の実通信による試験は行わなかった。この時点では課題 #52 は未完了で、PR #119 は下書きのまま未統合だった。独立した最終レビューを待っていた。
 
 ## Issue #52 status update (2026-11-07)
 
-At source HEAD `a95ad91c8e45718c56219110063739a111301034`, the offline verifier has passed normal review (`pass_with_held`); I52-NR-001/002/003 and I52-IFR-001 are closed. Exact-head CI run `42381288692` passed the standard test job; Linux packet-flow and full-stack acceptance were skipped. Issue #52 remains incomplete: live ASPIRE-MATCH-003 was not run because primary evidence that the current Docker version matches #43 is unavailable. PR #119 remains Draft and unmerged. A fresh independent final review is pending.
+試合の記録から両チームの移動を確かめるプログラムの修正版 `a95ad91c8e45718c56219110063739a111301034` は、通常レビューで保留事項付きの合格（`pass_with_held`）となった。指摘 I52-NR-001/002/003 に加え、I52-IFR-001 も解消した。
+
+この版の CI `42381288692` では標準テストが成功した。Linux のパケット疎通試験と、全体を接続した受入試験はどちらも実行されなかった。
+
+引き続き、当時の Docker の版が課題 #43 と同じだと確認できる一次資料がなく、ASPIRE-MATCH-003 の実通信による試験は行わなかった。課題 #52 は未完了で、PR #119 は下書きのまま未統合だった。修正版を対象に、改めて独立した最終レビューを待っていた。
 
 ## 2026年11月8日の#52再開記録
 
@@ -520,3 +537,7 @@ Windows上のRuntimeHostは、直接マルチキャスト試験で`0.0.0.0:10020
 下書き PR #168 の実装版 `30b53f7f88f2630b0a6f9304dc7ace5bd6487112` に対する通常再レビューの必須指摘は0件。隔離回帰試験2件と自動CI 45962964653 が成功した。[通常レビュー・修正確認・検証報告](../../reports/issue14-cm4-helper-preflight-20261127.md)と[引継ぎ](../../handoffs/issue175-pr168-pre-freeze-20261127.yaml)を同期する。工程振り返りは既存手順の適用不足であり、スキル変更なし。記録差分の確認後に親へ引き渡す。独立最終レビューの予約・実施、実機受入、マージは未実施。
 
 - 独立最終の必須2件を受けて通常修正へ戻った。予約ID `duck-pr168-issue175-ifr-20261127-v1` は維持し、予約先は未変更。隔離試験12件成功と呼出元4件の確認を報告書に追記した。独立担当による再確認は未実施。
+
+### 2026-12-13 #203 通常配置送信の速度対策
+
+`I203-PLACEMENT-SEND-01` は最新`main`から独立した小差分として実装・単体検証する。通常配置の指令選別と審判再照合を維持し、送信時のDocker再照会を起動時へ移す。固定接続先・完全ID、通常時追加照会なし、失敗時のみ有界診断・再送なしを回帰確認する。#246は変更しない。実測、実機受入、独立レビューとマージは未実施として引き渡す。

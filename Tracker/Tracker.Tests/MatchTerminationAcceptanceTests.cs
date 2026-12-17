@@ -4,8 +4,10 @@ using Duck.Testing.RefereeDriver.Hosting;
 
 namespace Tracker.Tests;
 
+/// <summary>試合の初期設定と終了判定の根拠が結果にどう記録されるかを検証します。</summary>
 public sealed class MatchTerminationAcceptanceTests
 {
+    /// <summary>青チームの初期陣地と、シミュレーターへの設定送信先・応答元・応答サイズ・受信時刻を結果に残すことを確認します。</summary>
     [Fact]
     public async Task InitialSimulatorSetupResponseIsPersistedWithDestinationAndTiming()
     {
@@ -33,6 +35,7 @@ public sealed class MatchTerminationAcceptanceTests
         Assert.Equal("2026-11-10T12:00:00.002+00:00", observation.GetProperty("ResponseReceivedAtUtc").GetString());
     }
 
+    /// <summary>試合終了時の入力がすべてそろうと成功を記録し、最後の審判指示と時刻も残すことを確認します。</summary>
     [Fact]
     public async Task PostGameIsSuccessfulAndPersistsCompleteFinalInputEvidence()
     {
@@ -64,6 +67,7 @@ public sealed class MatchTerminationAcceptanceTests
         Assert.True(match.GetProperty("finalInputEvidence").GetProperty("IsComplete").GetBoolean());
     }
 
+    /// <summary>制限時間に達すると失敗を記録し、最後の審判指示を残して終了時の入力証拠は空にすることを確認します。</summary>
     [Fact]
     public async Task MaximumTimeIsFailureAndPersistsLastPartialEvidence()
     {
@@ -90,6 +94,7 @@ public sealed class MatchTerminationAcceptanceTests
         Assert.Equal(System.Text.Json.JsonValueKind.Null, match.GetProperty("finalInputEvidence").ValueKind);
     }
 
+    /// <summary>試合終了を受信しても最終入力の一部が欠ければ、審判指示の履歴を残して失敗と記録することを確認します。</summary>
     [Fact]
     public async Task PostGameWithoutAllFreshFinalInputsIsFailure()
     {
@@ -117,6 +122,7 @@ public sealed class MatchTerminationAcceptanceTests
         Assert.Equal(2, result.RootElement.GetProperty("refereeCommands").GetArrayLength());
     }
 
+    /// <summary>試合終了を示すパケットでも、時刻が直前と同じなら新しい終了通知として受け付けないことを確認します。</summary>
     [Fact]
     public async Task PostGameWithUnchangedPacketTimestampIsRejectedAsStale()
     {
@@ -133,6 +139,7 @@ public sealed class MatchTerminationAcceptanceTests
         Assert.Contains("was not newer", failure.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>終了の根拠がないまま最終段階の結果を書き込むと、終了情報の欠落を示す失敗になることを確認します。</summary>
     [Fact]
     public async Task FinalStageCannotBePersistedAsPassedWithoutTerminationEvidence()
     {

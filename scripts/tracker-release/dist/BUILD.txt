@@ -1,0 +1,5 @@
+Extract source.tar.gz in an empty directory, retaining the archive there.
+tar -xzf source.tar.gz
+sha256sum -c SHA256SUMS
+docker buildx build --platform linux/amd64 --build-arg DUCK_REVISION="$(cat dist/revision)" --build-context distribution=. -f dist/Dockerfile --output type=oci,dest=./image.tar src
+For derivatives, update the revision, SOURCE and checksums, and repack src, dist and SHA256SUMS.

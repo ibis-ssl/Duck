@@ -7,6 +7,7 @@ using Xunit.Abstractions;
 
 namespace Tracker.Tests;
 
+/// <summary>ロボットの移動を待つ間に審判の指示が変わった場合の中断条件と診断記録を検証します。</summary>
 public sealed class ActiveRefereeMotionWaitTests
 {
     private readonly ITestOutputHelper output;
@@ -16,6 +17,7 @@ public sealed class ActiveRefereeMotionWaitTests
         this.output = output;
     }
 
+    /// <summary>移動中の Stop で失敗したとき、指示と番号に加え、直前の Vision のフレーム番号・ボールの Y 座標・青ロボット ID を記録することを確認します。</summary>
     [Fact]
     public async Task PersistsVisionFramesAdjacentToActiveStopFailure()
     {
@@ -60,6 +62,7 @@ public sealed class ActiveRefereeMotionWaitTests
         }
     }
 
+    /// <summary>黄チームの移動を待つ間に Halt を受け取ると、審判状態の喪失を報告し、そこまでの指示履歴を残すことを確認します。</summary>
     [Fact]
     public async Task InjectedHaltStopsRecordedYellowMotionBeforeTimeoutAndPreservesDiagnosticHistory()
     {
@@ -179,6 +182,7 @@ public sealed class ActiveRefereeMotionWaitTests
         output.WriteLine($"test-owned loopback UDP socket disposed={packetReceiver.IsDisposed}");
     }
 
+    /// <summary>移動が完了すると、その結果を返し、並行する審判の監視をキャンセルすることを確認します。</summary>
     [Fact]
     public async Task ReturnsMovementAndCancelsTheRefereeMonitor()
     {
@@ -198,6 +202,7 @@ public sealed class ActiveRefereeMotionWaitTests
         Assert.True(source.CancellationObserved.Task.IsCompleted);
     }
 
+    /// <summary>試合を続けられない状態になると、移動待ちを中断し、状態が変わったときの審判情報を例外に含めることを確認します。</summary>
     [Fact]
     public async Task StopsMotionAndReturnsTheLatestSnapshotWhenActiveIsLost()
     {
@@ -244,6 +249,7 @@ public sealed class ActiveRefereeMotionWaitTests
         Assert.True(motionCanceled.Task.IsCompleted);
     }
 
+    /// <summary>次の審判指示でも試合を続けられる場合、移動結果を受け取ってから監視を終了することを確認します。</summary>
     [Fact]
     public async Task KeepsMonitoringWhenTheNextCommandIsStillActive()
     {
@@ -265,6 +271,7 @@ public sealed class ActiveRefereeMotionWaitTests
         Assert.True(source.CancellationObserved.Task.IsCompleted);
     }
 
+    /// <summary>移動と審判状態の喪失がともに確定済みの場合、移動の成功より状態の喪失を優先することを確認します。</summary>
     [Fact]
     public async Task PrefersStateLossWhenMotionAndLossAreAlreadyComplete()
     {
@@ -282,6 +289,7 @@ public sealed class ActiveRefereeMotionWaitTests
         Assert.Equal(lost, exception.StateLoss.Snapshot);
     }
 
+    /// <summary>移動待ちの時間切れによるキャンセルを審判状態の喪失に置き換えず、監視もキャンセルすることを確認します。</summary>
     [Fact]
     public async Task PreservesMotionTimeoutCancellationWithoutReportingStateLoss()
     {

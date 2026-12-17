@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Tracker.Core;
 
 /// <summary>
@@ -55,6 +57,23 @@ public sealed class TrackerEngineSettings
     /// この settings snapshot の profile 名。
     /// </summary>
     public string ProfileName { get; init; } = "default";
+
+    /// <summary>ロボット追跡方式。新規の追跡には ErForce のみ使用できる。</summary>
+    public RobotTrackingMode RobotTrackingMode { get; init; } = RobotTrackingMode.ErForce;
+
+    /// <summary>同じカメラで前回までに出力した別番号の近くにある検出を ER-Force 式で除く。省略時は除かない。</summary>
+    public bool ErForceNearbyIdRejection { get; init; }
+
+    /// <summary>
+    /// 追跡候補として使う観測中心の練習領域。null の場合は全域を対象にする。
+    /// </summary>
+    [JsonIgnore]
+    public TrackerObservationRegion? ObservationRegion { get; init; }
+
+    /// <summary>他の設定は変えず、指定した観測領域を持つ独立した設定を返す。</summary>
+    /// <param name="region">追跡対象の矩形。全域を対象とする場合は null。</param>
+    public TrackerEngineSettings WithObservationRegion(TrackerObservationRegion? region) =>
+        TrackerRuntimeOptionsCloner.CloneSettings(this, region);
 
     /// <summary>
     /// event-time reorder buffer の待機幅。単位は ns。
