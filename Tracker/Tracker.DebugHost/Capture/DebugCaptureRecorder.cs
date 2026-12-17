@@ -44,7 +44,8 @@ public interface ISampleCaptureInput
 /// <summary>設定固定から排他的な記録、明示停止時の確定までを一回の録画として扱います。</summary>
 internal sealed class DebugCaptureRecorder : IVisionCaptureInput, ITrackerCaptureInput, ISampleCaptureInput, IDisposable
 {
-    private readonly object gate = new();
+    private readonly object lifecycleGate = new();
+    private readonly object writerGate = new();
     private readonly Func<(long Revision, JsonElement Value)> settings;
     private readonly string directory;
     private readonly string prefix;
@@ -99,20 +100,25 @@ internal sealed class DebugCaptureRecorder : IVisionCaptureInput, ITrackerCaptur
 
     internal void SetRecording(bool on)
     {
-        lock (gate)
+        lock (lifecycleGate)
         {
             if (on)
             {
-                if (active is not null) return;
-                var token = getReloadToken?.Invoke();
-                var initial = settings();
-                DebugCaptureValidation.CheckSettings(initial.Value);
-                active = new ActiveRecording(new DebugCaptureArchive(directory, prefix, DateTimeOffset.UtcNow, initial.Value),
-                    initial.Revision, token);
+                lock (writerGate)
+                {
+                    if (active is not null) return;
+                    var token = getReloadToken?.Invoke();
+                    var initial = settings();
+                    DebugCaptureValidation.CheckSettings(initial.Value);
+                    active = new ActiveRecording(new DebugCaptureArchive(directory, prefix, DateTimeOffset.UtcNow, initial.Value),
+                        initial.Revision, token);
+                }
                 return;
             }
-            if (active is not { } recording) return;
-            active = null;
+
+            // 受け付け済みの書き込みを待って録画を切り離し、確定中は受信側を待たせない。
+            var recording = DetachRecording();
+            if (recording is null) return;
             using (recording.Archive)
             {
                 var final = settings();
@@ -129,7 +135,7 @@ internal sealed class DebugCaptureRecorder : IVisionCaptureInput, ITrackerCaptur
     /// <param name="time">受信した時刻。</param>
     public void Capture(ReadOnlySpan<byte> payload, EndPoint endpoint, DateTimeOffset time)
     {
-        lock (gate)
+        lock (writerGate)
         {
             if (active?.Archive is not { } archive) return;
             try { archive.Vision(payload.ToArray(), endpoint.ToString(), time); }
@@ -152,7 +158,7 @@ internal sealed class DebugCaptureRecorder : IVisionCaptureInput, ITrackerCaptur
     public void CaptureSample(Func<VisionLiveDisplayRenderSnapshot> acquire)
     {
         ActiveRecording? startedIn;
-        lock (gate) startedIn = active;
+        lock (writerGate) startedIn = active;
         if (startedIn is null) return;
 
         // 採取中は書き込みや停止を待たせず、完了後も同じ録画のときだけ受け付ける。
@@ -166,7 +172,7 @@ internal sealed class DebugCaptureRecorder : IVisionCaptureInput, ITrackerCaptur
 
     private void Record(Action<DebugCaptureArchive> append, ActiveRecording? expected = null)
     {
-        lock (gate)
+        lock (writerGate)
         {
             if (active?.Archive is not { } archive || (expected is not null && !ReferenceEquals(active, expected))) return;
             try { append(archive); }
@@ -174,13 +180,22 @@ internal sealed class DebugCaptureRecorder : IVisionCaptureInput, ITrackerCaptur
         }
     }
 
+    private ActiveRecording? DetachRecording()
+    {
+        lock (writerGate)
+        {
+            var recording = active;
+            active = null;
+            return recording;
+        }
+    }
+
     /// <summary>保持中の録画を閉じます。明示停止されていない録画は完成扱いにしません。</summary>
     public void Dispose()
     {
-        lock (gate)
+        lock (lifecycleGate)
         {
-            active?.Archive.Dispose();
-            active = null;
+            DetachRecording()?.Archive.Dispose();
         }
     }
 }

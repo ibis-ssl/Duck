@@ -123,6 +123,87 @@ public sealed partial class DebugCaptureArchiveTests(TrackerContractFixture fixt
         Assert.EndsWith(".mcap.partial", Assert.Single(Directory.GetFiles(folder)));
     }
 
+    /// <summary>録画の確定中も生視覚と外部追跡の記録経路を止めず、停止した録画と次の録画を混ぜないことを確認します。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CaptureOffDoesNotBlockLiveInputsOrMixRecordings(bool settingsChanged)
+    {
+        var fixturePath = Path.Combine(AppContext.BaseDirectory, "Fixtures", "DebugHostCapture", "portable-v1.mcap");
+        var settings = Assert.Single(Read(fixturePath), row => row.Kind == "settings").Content.GetProperty("data").Clone();
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume = new ManualResetEventSlim();
+        var timeout = TimeSpan.FromSeconds(5);
+        var settingsReads = 0;
+        using var recorder = new DebugCaptureRecorder(folder, "capture", () =>
+        {
+            if (Interlocked.Increment(ref settingsReads) != 2)
+                return (0L, settings);
+
+            checking.SetResult();
+            if (!resume.Wait(TimeSpan.FromSeconds(30)))
+                throw new TimeoutException("確定の再開を受け取れませんでした。");
+            return (settingsChanged ? 1L : 0L, settings);
+        });
+        var capture = new VisionPacketCaptureRuntimeControl(false, changeCapture: recorder.SetRecording);
+        var endpoint = new IPEndPoint(IPAddress.Loopback, 1);
+        Assert.True(capture.SetEnabled(true));
+        recorder.Capture([1], endpoint, DateTimeOffset.UtcNow);
+
+        var stop = Task.Factory.StartNew(() => capture.SetEnabled(false), CancellationToken.None,
+            TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        Task? received = null;
+        try
+        {
+            await checking.Task.WaitAsync(timeout);
+            received = Task.Run(() =>
+            {
+                recorder.Capture([2], endpoint, DateTimeOffset.UtcNow);
+                recorder.CapturePacket(new TrackerWrapperPacket { Uuid = "during-stop" }, DateTimeOffset.UtcNow,
+                    endpoint.ToString(), "external", "during-stop");
+            });
+            await received.WaitAsync(timeout);
+            Assert.False(stop.IsCompleted);
+            Assert.Empty(Directory.GetFiles(folder, "*.mcap"));
+            Assert.Single(Directory.GetFiles(folder, "*.mcap.partial"));
+        }
+        finally
+        {
+            resume.Set();
+            await stop.WaitAsync(timeout);
+            if (received is not null)
+                await received.WaitAsync(timeout);
+        }
+
+        Assert.Equal(!settingsChanged, await stop);
+        Assert.False(capture.Enabled);
+        var previous = Directory.GetFiles(folder, "*.mcap");
+        if (settingsChanged)
+        {
+            Assert.NotNull(capture.LastError);
+            Assert.Empty(previous);
+            Assert.Single(Directory.GetFiles(folder, "*.mcap.partial"));
+        }
+        else
+        {
+            Assert.Null(capture.LastError);
+            var rows = Read(Assert.Single(previous));
+            Assert.DoesNotContain(rows, row => row.Kind == "tracker");
+            Assert.Equal((byte)1, ReadOnlyVisionByte(rows));
+        }
+
+        Assert.True(capture.SetEnabled(true));
+        recorder.Capture([3], endpoint, DateTimeOffset.UtcNow);
+        Assert.True(capture.SetEnabled(false));
+        var nextRows = Read(Assert.Single(Directory.GetFiles(folder, "*.mcap").Except(previous)));
+        Assert.DoesNotContain(nextRows, row => row.Kind == "tracker");
+        Assert.Equal((byte)3, ReadOnlyVisionByte(nextRows));
+    }
+
+    private static byte ReadOnlyVisionByte((string Kind, JsonElement Content)[] rows) =>
+        Assert.Single(Assert.Single(rows, row => row.Kind == "vision").Content.GetProperty("data")
+            .GetProperty("payload").GetBytesFromBase64());
+
     /// <summary>別の録画への切替にまたがった標本を混ぜず、新しい録画の標本だけを保存します。</summary>
     [Fact]
     public void SampleTakenAcrossOffAndNewOnIsNotAddedToEitherRecording()
