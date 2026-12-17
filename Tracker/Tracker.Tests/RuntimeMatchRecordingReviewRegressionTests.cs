@@ -28,6 +28,7 @@ public sealed class RuntimeMatchRecordingReviewRegressionTests
 
     // NR-177-02: reproduce the actual late detection + applied geometry, and remove
     // both control records at the third engine update, retaining the original raw/context.
+    /// <summary>遅れて届いた入力に対応する形状の更新とリセットがどちらも欠けた場合は録画を確定せず、完成ファイルを作らないことを確認します。</summary>
     [Fact]
     public async Task NR17702_CompletionRejectsLateGeometryWithBothEventsOmitted()
     {
@@ -56,6 +57,7 @@ public sealed class RuntimeMatchRecordingReviewRegressionTests
         Assert.False(File.Exists(badPath));
     }
 
+    /// <summary>完全な録画から入力3件を読み取れる一方、遅れて届いた入力の形状更新とリセットの両方を除いた MCAP は拒否することを確認します。</summary>
     [Fact]
     public async Task NR17702_ReaderRejectsCompleteMcapWithBothLateGeometryEventsOmitted()
     {
@@ -71,6 +73,7 @@ public sealed class RuntimeMatchRecordingReviewRegressionTests
         Assert.Throws<InvalidDataException>(() => RecordingMcapReader.Read(badPath));
     }
 
+    /// <summary>再計算コマンドが正常な録画では成功し、遅れた入力の形状更新とリセットがともに欠けていれば例外または非ゼロの終了値で失敗することを確認します。</summary>
     [Fact]
     public async Task NR17702_CliRejectsCompleteMcapWithBothLateGeometryEventsOmitted()
     {
@@ -97,6 +100,7 @@ public sealed class RuntimeMatchRecordingReviewRegressionTests
             $"Incomplete MCAP accepted: exit={exitCode}, output={output}, error={error}, failure={failure}");
     }
 
+    /// <summary>設定項目や形状の更新・リセットの記録を欠く場合、録画の確定・通常再生・診断が同じ理由で拒否することを確認します。</summary>
     [Theory]
     [InlineData("settings")]
     [InlineData("geometry-updated")]
@@ -179,6 +183,7 @@ public sealed class RuntimeMatchRecordingReviewRegressionTests
     // NR-177-03: a datagram arrives while the start boundary is draining shape A.
     // The receive timestamp (-1 ms) is before the eventual start timestamp, as in
     // the review probe; the gate delays its admission until after StartTime.
+    /// <summary>録画開始前の入力を処理中に次の入力が届いても、2つの形状を順に適用し、読み取り可能な録画が1件残ることを確認します。</summary>
     [Fact]
     public async Task NR17703_ArrivalDuringStartDrainDoesNotInvalidateRecording()
     {
@@ -220,6 +225,7 @@ public sealed class RuntimeMatchRecordingReviewRegressionTests
         _ = RecordingMcapReader.Read(Assert.Single(completed));
     }
 
+    /// <summary>停止時に残った入力の処理で例外が起きても録画を閉じ、完成ファイルを作らず、その後の検出を処理できることを確認します。</summary>
     [Fact]
     public async Task NR17703_StopClosesRecordingEvenIfEngineThrowsWhileDraining()
     {
@@ -241,6 +247,7 @@ public sealed class RuntimeMatchRecordingReviewRegressionTests
     }
 
     // NR-177-05: exact values/order from the review's switch-merge-window probe.
+    /// <summary>入力をまとめる時間幅を変更した場合、記録した2世代の設定を使った再計算の確定フレーム数が実行時と一致することを確認します。</summary>
     [Fact]
     public void NR17705_CliMatchesLiveSwitchWhenMergeWindowChanges()
     {
