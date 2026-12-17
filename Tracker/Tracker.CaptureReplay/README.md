@@ -109,7 +109,8 @@ dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots trial.pcap 
 
 主カメラ欠測時を比べるなら、末尾に `--camera-gaps` を加えます。
 `cameraCoverage.primaryMissing` に、その間の撮影と物理位置がそろった点の誤差が出ます。
-`start.count` が 0 なら、その試合では欠測中の発進を比べられません。
+`start.count` は発進前後の採点点数で、発進の回数ではありません。
+`onsets.confirmed` が 0 なら、その試合で主欠測中に始まった発進は確認できていません。
 [試走への組み込み方と集計の読み方](../../reports/issue-322-match-camera-evidence.md)を確認してください。
 
 ### Crane に届く機体通知を指令と見比べる

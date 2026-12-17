@@ -17,6 +17,9 @@ internal sealed class Cm4MatchScores(bool cameraCoverage = false)
     private readonly Pair opposed = new();
     private readonly CoverageScore[]? byCamera = cameraCoverage
         ? Enum.GetValues<Cm4MatchCameraGaps.Phase>().Select(_ => new CoverageScore()).ToArray() : null;
+    private readonly Pair firstOutputAtOnset = new();
+    private int primaryMissingOnsets;
+    private int primaryMissingOnsetsWithMovingCommand;
     private double alignedError;
     private double earlyError;
     private double unalignedError;
@@ -33,6 +36,14 @@ internal sealed class Cm4MatchScores(bool cameraCoverage = false)
     private long peakFalseMotionBaseline;
     private long peakFalseMotionControlled;
 
+    internal readonly record struct Onsets(int Count, int WithMovingCommand);
+
+    internal void CountOnsets(Onsets value)
+    {
+        primaryMissingOnsets += value.Count;
+        primaryMissingOnsetsWithMovingCommand += value.WithMovingCommand;
+    }
+
     internal sealed class Robot
     {
         internal SimulatorReference Reference { get; } = new();
@@ -45,7 +56,7 @@ internal sealed class Cm4MatchScores(bool cameraCoverage = false)
     }
 
     internal void Add(Robot robot, long at, double? goal, TrackedRobotState baseline, TrackedRobotState controlled,
-        SSL_DetectionRobot? raw, Cm4MatchCameraGaps.Evidence evidence = default)
+        SSL_DetectionRobot? raw, Cm4MatchCameraGaps.Evidence evidence = default, Onsets onsets = default)
     {
         var consecutive = robot.PreviousNs != 0 && at - robot.PreviousNs is > 0 and <= 40_000_000;
         var a = new Estimate(baseline, consecutive ? robot.PreviousBaseline : null);
@@ -96,6 +107,10 @@ internal sealed class Cm4MatchScores(bool cameraCoverage = false)
         var finalSpeed = after.Length();
         all.Add(a, b, window);
         camera?.Add(a, b, window, initialSpeed < 100 && finalSpeed >= 250, goal, commandEffect);
+        if (onsets.Count > 0 && evidence.Phase == Cm4MatchCameraGaps.Phase.PrimaryMissing)
+        {
+            firstOutputAtOnset.Add(a, b, window);
+        }
         if (initialSpeed < 100 && finalSpeed >= 250)
         {
             start.Add(a, b, window);
@@ -188,7 +203,12 @@ internal sealed class Cm4MatchScores(bool cameraCoverage = false)
         {
             unknown = entries[(int)Cm4MatchCameraGaps.Phase.Unknown].Result(),
             bothFresh = entries[(int)Cm4MatchCameraGaps.Phase.BothFresh].Result(),
-            primaryMissing = entries[(int)Cm4MatchCameraGaps.Phase.PrimaryMissing].Result(),
+            primaryMissing = entries[(int)Cm4MatchCameraGaps.Phase.PrimaryMissing].Result(new
+            {
+                confirmed = primaryMissingOnsets,
+                withMovingCommand = primaryMissingOnsetsWithMovingCommand,
+                firstOutput = firstOutputAtOnset.Summary(),
+            }),
             secondaryMissing = entries[(int)Cm4MatchCameraGaps.Phase.SecondaryMissing].Result(),
             bothMissing = entries[(int)Cm4MatchCameraGaps.Phase.BothMissing].Result(),
             primaryReturned = entries[(int)Cm4MatchCameraGaps.Phase.PrimaryReturned].Result(),
@@ -246,14 +266,23 @@ internal sealed class Cm4MatchScores(bool cameraCoverage = false)
             }
         }
 
-        internal object Result() => new
+        internal object Result(object? onsets = null)
         {
-            paired, onlyBaseline, onlyControlled = OnlyControlled, otherSelected,
-            scoredWithFreshCommand, startsWithMovingCommand, scoredCommandEffect,
-            maxSelectedPrimaryAgeMs = Milliseconds(maxPrimaryAgeNs),
-            maxCorrectionAgeMs = Milliseconds(maxCorrectionAgeNs),
-            all = all.Summary(), start = start.Summary(),
-        };
+            var result = new Dictionary<string, object?>
+            {
+                ["paired"] = paired, ["onlyBaseline"] = onlyBaseline, ["onlyControlled"] = OnlyControlled,
+                ["otherSelected"] = otherSelected, ["scoredWithFreshCommand"] = scoredWithFreshCommand,
+                ["startsWithMovingCommand"] = startsWithMovingCommand, ["scoredCommandEffect"] = scoredCommandEffect,
+                ["maxSelectedPrimaryAgeMs"] = Milliseconds(maxPrimaryAgeNs),
+                ["maxCorrectionAgeMs"] = Milliseconds(maxCorrectionAgeNs),
+                ["all"] = all.Summary(), ["start"] = start.Summary(),
+            };
+            if (onsets is not null)
+            {
+                result["onsets"] = onsets;
+            }
+            return result;
+        }
 
         private static double? Milliseconds(long? ns) => ns.HasValue ? Math.Round(ns.Value / 1e6, 3) : null;
     }

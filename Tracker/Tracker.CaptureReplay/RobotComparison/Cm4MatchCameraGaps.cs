@@ -59,13 +59,18 @@ internal sealed class Cm4MatchCameraGaps
 
         var robot = robots[robotId];
         var phase = robot.Classify(at, output.Camera);
+        robot.SaveAnchor(at);
         return new(phase, output.PrimaryNs > 0 ? at - output.PrimaryNs : null,
             at - output.CorrectionNs, robot.UsesOther(output.Camera));
     }
 
+    internal bool IsPrimaryMissingThroughout(uint robotId, long from, long to) =>
+        robots[robotId].IsPrimaryMissingThroughout(from, to);
+
     private sealed class Robot
     {
-        private readonly Dictionary<int, long> latest = [];
+        private readonly Dictionary<int, List<long>> observations = [];
+        private readonly List<(long At, (int Primary, int Secondary)? Pair)> anchors = [];
         private (int Primary, int Secondary)? pair;
         private long lastOutput;
         private long recoveryUntil;
@@ -73,7 +78,82 @@ internal sealed class Cm4MatchCameraGaps
 
         internal bool UsesOther(int camera) => pair is { } current && current.Primary != camera;
 
-        internal void See(int camera, long at) => latest[camera] = Math.Max(latest.GetValueOrDefault(camera), at);
+        internal void SaveAnchor(long at) => anchors.Add((at, pair));
+
+        internal void See(int camera, long at)
+        {
+            if (!observations.TryGetValue(camera, out var times))
+            {
+                times = [];
+                observations.Add(camera, times);
+            }
+            if (times.Count == 0 || times[^1] < at)
+            {
+                times.Add(at);
+            }
+        }
+
+        internal bool IsPrimaryMissingThroughout(long from, long to)
+        {
+            var index = anchors.FindLastIndex(a => a.At <= from);
+            if (index < 0 || from - anchors[index].At > 2 * FreshNs
+                || anchors[index].Pair is not { } active)
+            {
+                return false;
+            }
+            // 主・副の定義が測定区間の内側で変わった場合は、開始区間を割り当てない。
+            for (index++; index < anchors.Count && anchors[index].At <= to; index++)
+            {
+                if (anchors[index].Pair != active)
+                {
+                    return false;
+                }
+            }
+
+            var main = observations[active.Primary];
+            var mainAtStart = AtOrBefore(main, from);
+            if (mainAtStart < 0 || from - main[mainAtStart] <= FreshNs
+                || AtOrBefore(main, to) != mainAtStart)
+            {
+                return false;
+            }
+
+            var peer = observations[active.Secondary];
+            var peerAtStart = AtOrBefore(peer, from);
+            if (peerAtStart < 0 || from - peer[peerAtStart] > FreshNs)
+            {
+                return false;
+            }
+            var peerAtEnd = AtOrBefore(peer, to);
+            for (var k = peerAtStart + 1; k <= peerAtEnd; k++)
+            {
+                if (peer[k] - peer[k - 1] > FreshNs)
+                {
+                    return false;
+                }
+            }
+            if (to - peer[peerAtEnd] > FreshNs)
+            {
+                return false;
+            }
+
+            foreach (var (camera, times) in observations)
+            {
+                var other = AtOrBefore(times, to);
+                if (camera != active.Primary && camera != active.Secondary
+                    && other >= 0 && times[other] >= from - FreshNs)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static int AtOrBefore(List<long> times, long value)
+        {
+            var index = times.BinarySearch(value);
+            return index < 0 ? ~index - 1 : index;
+        }
 
         internal Phase Classify(long at, int choice)
         {
@@ -83,7 +163,7 @@ internal sealed class Cm4MatchCameraGaps
             }
             lastOutput = at;
 
-            var fresh = latest.Where(entry => at - entry.Value is >= 0 and <= FreshNs)
+            var fresh = observations.Where(entry => at - entry.Value[^1] is >= 0 and <= FreshNs)
                 .Select(entry => entry.Key).Take(3).ToArray();
             if (pair is { } saved && fresh.Any(camera => camera != saved.Primary && camera != saved.Secondary))
             {
@@ -114,7 +194,7 @@ internal sealed class Cm4MatchCameraGaps
 
             if (phase == Phase.PrimaryMissing)
             {
-                recoveryUntil = latest[primary] + RecoveryNs;
+                recoveryUntil = observations[primary][^1] + RecoveryNs;
             }
             if (at < recoveryUntil)
             {

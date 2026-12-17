@@ -77,7 +77,15 @@ internal sealed class Cm4MatchComparison
             throw new InvalidDataException("Vision 送信時刻のばらつきが 10 ms を超えるため比較できません。");
         }
 
-        // 2 周目：届いた順に同じ撮影を両方に渡す。物理位置はここでは渡さない。
+        if (cameraGaps is not null)
+        {
+            foreach (var player in players)
+            {
+                player.PrepareOnsets();
+            }
+        }
+
+        // 2 周目：届いた順に同じ撮影を両方に渡す。物理位置は推定には渡さない。
         foreach (var packet in Read(path))
         {
             if (packet.Port == CommandPort)
@@ -166,6 +174,10 @@ internal sealed class Cm4MatchComparison
             foreach (var x in left.Robots.Where(IsOwn))
             {
                 var evidence = cameraGaps?.Read(x.RobotId, at) ?? default;
+                var player = players[x.RobotId];
+                var wireAt = checked(at + wireMinusCaptureNs);
+                var onset = cameraGaps is { } gaps ? player.ReadOnsets(gaps, x.RobotId, wireAt, wireMinusCaptureNs) : default;
+                scores.CountOnsets(onset);
                 var y = right.Robots.SingleOrDefault(r => r.Team == Team && r.RobotId == x.RobotId);
                 if (y is null)
                 {
@@ -174,11 +186,9 @@ internal sealed class Cm4MatchComparison
                     continue;
                 }
                 if (x.VXMmPerS != y.VXMmPerS || x.VYMmPerS != y.VYMmPerS) changed++;
-                var player = players[x.RobotId];
                 var raw = left.SourceDetections.Where(d => d.EventTimestampNs == at)
                     .SelectMany(d => d.RobotsYellow).FirstOrDefault(r => r.HasRobotId && r.RobotId == x.RobotId);
-                scores.Add(player.Scores, checked(at + wireMinusCaptureNs), player.SpeedAt(at), x, y, raw,
-                    evidence);
+                scores.Add(player.Scores, wireAt, player.SpeedAt(at), x, y, raw, evidence, onset);
             }
             var missingBase = right.Robots.Count(r => IsOwn(r)
                 && !left.Robots.Any(p => p.Team == Team && p.RobotId == r.RobotId));
@@ -200,11 +210,67 @@ internal sealed class Cm4MatchComparison
         internal long LastVisionNs;
         private readonly Queue<Cm4VelocitySlot.Applied> goals = new();
         private Cm4VelocitySlot.Applied current;
+        private Queue<SimulatorReference.Onset>? onsets;
+        private List<Cm4VelocitySlot.Applied>? applied;
+
+        internal void PrepareOnsets()
+        {
+            onsets = new(Scores.Reference.FindOnsets());
+            applied = [];
+        }
+
+        internal Cm4MatchScores.Onsets ReadOnsets(Cm4MatchCameraGaps gaps, uint id, long wireAt, long offsetNs)
+        {
+            if (onsets is not { } pending)
+            {
+                return default;
+            }
+
+            var count = 0;
+            var supported = 0;
+            while (pending.TryPeek(out var onset) && onset.ToNs <= wireAt)
+            {
+                pending.Dequeue();
+                var from = checked(onset.FromNs - offsetNs);
+                var to = checked(onset.ToNs - offsetNs);
+                if (wireAt - onset.ToNs > 40_000_000 || !gaps.IsPrimaryMissingThroughout(id, from, to))
+                {
+                    continue;
+                }
+                count++;
+                if (HadMovingCommand(from, to))
+                {
+                    supported++;
+                }
+            }
+            return new(count, supported);
+        }
+
+        private bool HadMovingCommand(long from, long to)
+        {
+            var history = applied!;
+            var index = history.FindLastIndex(goal => goal.TimeNs <= from);
+            if (index < 0 || from - history[index].TimeNs >= 20_000_000 || history[index].Speed is not >= 400)
+            {
+                return false;
+            }
+
+            for (; index + 1 < history.Count && history[index + 1].TimeNs <= to; index++)
+            {
+                if (history[index + 1].TimeNs - history[index].TimeNs >= 20_000_000
+                    || history[index + 1].Speed is not >= 400)
+                {
+                    return false;
+                }
+            }
+            return to - history[index].TimeNs < 20_000_000;
+        }
 
         internal void Keep(Cm4VelocitySlot.Applied goal)
         {
             if (goals.Count >= 2048) goals.Dequeue();
             goals.Enqueue(goal);
+            applied?.Add(goal);
         }
 
         // 出力確定までに届いた、撮影時刻より先の目標を採点の条件に使わない。

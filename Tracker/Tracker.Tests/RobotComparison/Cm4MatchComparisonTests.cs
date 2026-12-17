@@ -313,6 +313,55 @@ public sealed class Cm4MatchComparisonTests
         Assert.False(data.RootElement.GetProperty("comparable").GetBoolean());
     }
 
+    /// <summary>欠測より前に動き始めた場合と、主カメラが戻ったあとに動き始めた場合を発進点に数えない。</summary>
+    [Theory]
+    [InlineData("gapAfterMotion", 1)]
+    [InlineData("gapBeforeMotion", 2)]
+    public void SamplesAroundTheStartAreNotOnsetsDuringCameraLoss(string fixture, int oldCount)
+    {
+        var result = Run(fixture, cameraCoverage: true);
+        Assert.Equal(0, result.Code);
+        using var data = JsonDocument.Parse(result.Json);
+        var missing = data.RootElement.GetProperty("cameraCoverage").GetProperty("primaryMissing");
+        Assert.Equal(oldCount, missing.GetProperty("start").GetProperty("count").GetInt32());
+        Assert.Equal(oldCount, missing.GetProperty("startsWithMovingCommand").GetInt32());
+        Assert.Equal(0, missing.GetProperty("onsets").GetProperty("confirmed").GetInt32());
+        Assert.Equal(0, missing.GetProperty("onsets").GetProperty("firstOutput").GetProperty("count").GetInt32());
+    }
+
+    /// <summary>物理位置の発進区間全体が主側欠測に入るときだけ1回と数え、後着の指令は発進に結びつけない。</summary>
+    [Theory]
+    [InlineData("onsetInGap", 1, 1)]
+    [InlineData("onsetInGapLateCommand", 1, 0)]
+    [InlineData("onsetStraddlesGap", 0, 0)]
+    [InlineData("onsetCreptBeforeGap", 0, 0)]
+    [InlineData("onsetBothGap", 0, 0)]
+    [InlineData("onsetReturnsInside", 0, 0)]
+    public void OnsetNeedsCoverageAcrossThePhysicalStartBracket(string fixture, int expected, int withCommand)
+    {
+        var result = Run(fixture, cameraCoverage: true);
+        Assert.Equal(0, result.Code);
+        using var data = JsonDocument.Parse(result.Json);
+        var missing = data.RootElement.GetProperty("cameraCoverage").GetProperty("primaryMissing");
+        var onsets = missing.GetProperty("onsets");
+        Assert.Equal(expected, onsets.GetProperty("confirmed").GetInt32());
+        Assert.Equal(withCommand, onsets.GetProperty("withMovingCommand").GetInt32());
+        Assert.Equal(expected, onsets.GetProperty("firstOutput").GetProperty("count").GetInt32());
+    }
+
+    /// <summary>片側欠測直後の復帰と、両側欠測を挟んだ再検出は混ぜない。</summary>
+    [Theory]
+    [InlineData("returnAfterPrimaryGap", 2)]
+    [InlineData("returnAfterBothGap", 0)]
+    public void ImmediatePrimaryReturnDoesNotIncludeRecoveryFromBothCamerasMissing(string fixture, int expected)
+    {
+        var result = Run(fixture, cameraCoverage: true);
+        Assert.Equal(0, result.Code);
+        using var data = JsonDocument.Parse(result.Json);
+        var coverage = data.RootElement.GetProperty("cameraCoverage");
+        Assert.Equal(expected, coverage.GetProperty("primaryReturned").GetProperty("all").GetProperty("count").GetInt32());
+    }
+
     private static (int Code, string Json, string Error) Run(string? defect = null, bool cameraCoverage = false)
     {
         var path = Path.GetTempFileName();
@@ -352,7 +401,7 @@ public sealed class Cm4MatchComparisonTests
                     var (x, y) = Position(t, id);
                     var data = new byte[128];
                     (data[0], data[1], data[2], data[3]) = (0xab, 0xea, 10, (byte)(t / 8));
-                    BinaryPrimitives.WriteSingleLittleEndian(data.AsSpan(44), x / 1000f);
+                    BinaryPrimitives.WriteSingleLittleEndian(data.AsSpan(44), MeasuredX(t, id, x) / 1000f);
                     BinaryPrimitives.WriteSingleLittleEndian(data.AsSpan(48), y / 1000f);
                     Write(t, 50100 + id, data);
                 }
@@ -378,24 +427,50 @@ public sealed class Cm4MatchComparisonTests
                     Encode(slot[5..], y);
                     Encode(slot[13..], 4000);
                     Encode(slot[15..], 3000);
-                    Encode(slot[25..], t is >= 400 and < 1500 or >= 1800 ? 1000 : 0);
+                    var goalStart = defect switch
+                    {
+                        "gapBeforeMotion" or "onsetStraddlesGap" => 280,
+                        "onsetInGapLateCommand" => 416,
+                        _ => 400,
+                    };
+                    Encode(slot[25..], t >= goalStart && t < 1500 || t >= 1800 ? 1000 : 0);
                     Encode(slot[27..], t < 1000 ? 0 : 1571);
                 }
                 Write(t, 12346, data);
             }
-            if (t >= 35 && (t - 35) % 16 == 0)
+            var insideReturn = defect == "onsetReturnsInside" && t == 443;
+            if (insideReturn || t >= 35 && (t - 35) % 16 == 0)
             {
                 var source = t - 35;
                 var delayed = defect == "wrongClock" ? 120 : 0;
                 var frame = new SSL_DetectionFrame
                 {
-                    CameraId = defect == "oneCamera" ? 0u : (uint)((source / 16 + (defect == "cameraGap1" ? 1 : 0)) % 2),
+                    CameraId = defect == "oneCamera" || insideReturn ? 0u : (uint)((source / 16 + (defect == "cameraGap1" ? 1 : 0)) % 2),
                     FrameNumber = (uint)(source / 16),
                     TCapture = 100 + (source + 30) / 1000d,
                     TSent = 100 + (t + (defect == "processing" ? 5 : 0)) / 1000d,
                 };
                 foreach (var id in new[] { 2, 7 })
                 {
+                    var onsetDrop = id == 2 && frame.CameraId == 0 && (defect switch
+                    {
+                        "gapAfterMotion" => source == 448,
+                        "gapBeforeMotion" => source is 320 or 352,
+                        "onsetInGap" or "onsetInGapLateCommand" or "onsetStraddlesGap" or "onsetBothGap" or "onsetCreptBeforeGap"
+                            or "onsetReturnsInside" => source is 384 or 416,
+                        "returnAfterPrimaryGap" or "returnAfterBothGap" => source is 704 or 736 or 768 or 800,
+                        _ => false,
+                    });
+                    var secondaryDrop = id == 2 && frame.CameraId == 1 && (defect switch
+                    {
+                        "onsetBothGap" => source is 368 or 400,
+                        "returnAfterBothGap" => source is 752 or 784 or 816,
+                        _ => false,
+                    });
+                    if (onsetDrop || secondaryDrop)
+                    {
+                        continue;
+                    }
                     var atStart = id == 2 && source is >= 320 and < 512
                         && (defect == "cameraStart" && frame.CameraId == 0 || defect == "cameraSecondary" && frame.CameraId == 1);
                     if (atStart)
@@ -411,7 +486,7 @@ public sealed class Cm4MatchComparisonTests
                     var (x, y) = Position(source - delayed, id);
                     var detection = new SSL_DetectionRobot
                     {
-                        RobotId = (uint)id, Confidence = 1, Orientation = 0, X = x, Y = y,
+                        RobotId = (uint)id, Confidence = 1, Orientation = 0, X = MeasuredX(source - delayed, id, x), Y = y,
                     };
                     frame.RobotsYellow.Add(detection);
                     if (gapTest && oneSide && defect == "cameraDuplicate")
@@ -426,7 +501,10 @@ public sealed class Cm4MatchComparisonTests
 
         (int X, int Y) Position(int t, int id) =>
             defect == "steady" ? (t, id == 7 ? -1000 : 0) :
-            (Math.Clamp(t - 400, 0, 600), (id == 7 ? -1000 : 0) + Math.Clamp(t - 1000, 0, 500));
+            (Math.Clamp(t - (id == 2 && defect == "onsetStraddlesGap" ? 392 : 400), 0, 600),
+                (id == 7 ? -1000 : 0) + Math.Clamp(t - 1000, 0, 500));
+        float MeasuredX(int t, int id, int x) => id == 2 && defect == "onsetCreptBeforeGap"
+            ? x + Math.Clamp(t - 360, 0, 40) * 0.06f : x;
         static void Encode(Span<byte> dest, int value) => BinaryPrimitives.WriteUInt16BigEndian(dest, (ushort)(value + 32767));
 
         void Write(int t, int port, byte[] data)
