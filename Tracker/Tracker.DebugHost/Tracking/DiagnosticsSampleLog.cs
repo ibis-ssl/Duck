@@ -288,6 +288,7 @@ public sealed class DiagnosticsSampleLogWriter : IDisposable
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
             {
                 writeFailed = true;
+                session.RecordWriteFailure();
                 skippedRecordCount++;
                 errorCount++;
                 UpdateMetadata();

@@ -12,6 +12,7 @@
 @inject Microsoft.Extensions.Configuration.IConfiguration Configuration
 @inject TrackerProfileRequestService ProfileRequestService
 @inject VisionPacketCaptureRuntimeControl CaptureControl
+@inject VisionPacketCaptureSession CaptureSession
 @inject VisionPacketCaptureWriter PacketCaptureWriter
 @inject TrackerRenderSnapshotCaptureWriter RenderSnapshotCaptureWriter
 @inject TrackerPacketSnapshotLogWriter PacketSnapshotLogWriter
@@ -78,6 +79,11 @@
     @if (captureNotice is not null)
     {
         <div class="vision-alert" role="alert">@captureNotice</div>
+    }
+
+    @if (CaptureControl.HasWriteFailure)
+    {
+        <div class="vision-alert" role="alert">この録画は正常に保存できませんでした。保存先とログを確認してください。</div>
     }
 
     @if (viewerMode == ViewerMode.Tracked && profileSwitchConflict)
@@ -571,10 +577,11 @@
                 CaptureControl.TryStop(() =>
                 {
                     SampleLogWriter.Stop();
-                    PacketCaptureWriter.Stop();
-                    RenderSnapshotCaptureWriter.Stop();
-                    PacketSnapshotLogWriter.Stop();
-                    AlignmentLogWriter.Stop();
+                    PacketCaptureWriter.Stop(closeSession: false);
+                    RenderSnapshotCaptureWriter.Stop(closeSession: false);
+                    PacketSnapshotLogWriter.Stop(closeSession: false);
+                    AlignmentLogWriter.Stop(closeSession: false);
+                    CaptureSession.Stop();
                 });
             }
             catch (Exception ex)

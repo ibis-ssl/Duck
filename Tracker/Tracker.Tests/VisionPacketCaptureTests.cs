@@ -326,6 +326,41 @@ public class VisionPacketCaptureTests : IClassFixture<TrackerContractFixture>
         }
     }
 
+    /// <summary>保存先を開けない録画を正常保存と表示せず、閉鎖を確認した後だけ設定受付を再開します。</summary>
+    [Fact]
+    public void CaptureDirectoryIsAFile_ReportsWriteFailureEvenAfterWritersClose()
+    {
+        var directory = Directory.CreateTempSubdirectory("duck-a2-output-");
+        try
+        {
+            var destination = Path.Combine(directory.FullName, "not-a-directory");
+            File.WriteAllText(destination, "preserve");
+            var control = new VisionPacketCaptureRuntimeControl(initialEnabled: false);
+            var session = CreateCaptureSession(destination, "capture", enabled: false, runtimeControl: control);
+            using var writer = new VisionPacketCaptureWriter(session, NullLogger<VisionPacketCaptureWriter>.Instance);
+
+            Assert.True(control.TryStart());
+            writer.Capture([1, 2, 3], new IPEndPoint(IPAddress.Loopback, 10020), DateTimeOffset.UtcNow);
+            Assert.True(control.HasWriteFailure);
+            Assert.Null(control.TryReserveProfileChange());
+            Assert.True(control.TryStop(writer.Stop));
+            // 停止の成功はファイルの保存成功ではない。既存ファイルを上書きもしない。
+            Assert.True(control.HasWriteFailure);
+            Assert.Equal("preserve", File.ReadAllText(destination));
+            using (var permit = control.TryReserveProfileChange())
+            {
+                Assert.NotNull(permit);
+            }
+            Assert.True(control.TryStart());
+            Assert.False(control.HasWriteFailure);
+            Assert.True(control.TryStop(writer.Stop));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     /// <summary>
     /// 何を確認しているか: diagnostics sample writer の停止が shared capture session 全体を止めないことを確認する。
     /// </summary>

@@ -11,6 +11,7 @@ public sealed class VisionPacketCaptureRuntimeControl : ITrackerProfileSwitchAdm
     private Phase phase;
     private int pendingChanges;
     private bool settingsNeedRecovery;
+    private bool writeFailed;
     private long recordingEpoch;
 
     private enum Phase { Off, Recording, Closing, CloseFailed }
@@ -34,6 +35,19 @@ public sealed class VisionPacketCaptureRuntimeControl : ITrackerProfileSwitchAdm
     /// <summary>設定変更の途中で失敗し、再適用を確認するまで録画を始められない状態です。</summary>
     internal bool SettingsNeedRecovery { get { lock (gate) return settingsNeedRecovery; } }
 
+    /// <summary>最終書き込みでハンドルを閉じられても、記録内容に失敗があったことは次回開始まで保持します。</summary>
+    internal bool HasWriteFailure { get { lock (gate) return writeFailed; } }
+
+    /// <summary>各ライターで発生した保存失敗を、録画の排他状態とは別に記録します。</summary>
+    internal void RecordWriteFailure()
+    {
+        lock (gate)
+        {
+            if (phase != Phase.Off)
+                writeFailed = true;
+        }
+    }
+
     /// <summary>最終書き込みに失敗し、停止の再実行が必要かを取得します。</summary>
     internal bool NeedsStopRetry { get { lock (gate) return phase == Phase.CloseFailed; } }
 
@@ -45,6 +59,7 @@ public sealed class VisionPacketCaptureRuntimeControl : ITrackerProfileSwitchAdm
             if (!allowEnable || phase != Phase.Off || pendingChanges != 0 || settingsNeedRecovery)
                 return false;
             recordingEpoch++;
+            writeFailed = false;
             phase = Phase.Recording;
             return true;
         }
@@ -69,7 +84,11 @@ public sealed class VisionPacketCaptureRuntimeControl : ITrackerProfileSwitchAdm
         }
         catch
         {
-            lock (gate) phase = Phase.CloseFailed;
+            lock (gate)
+            {
+                phase = Phase.CloseFailed;
+                writeFailed = true;
+            }
             throw;
         }
 

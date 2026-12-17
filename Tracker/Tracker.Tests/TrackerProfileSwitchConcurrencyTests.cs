@@ -254,6 +254,7 @@ public sealed class TrackerProfileSwitchConcurrencyTests
         Assert.True(capture.TryStart());
         Assert.Throws<IOException>(() => capture.TryStop(() => throw new IOException("final write")));
         Assert.True(capture.NeedsStopRetry);
+        Assert.True(capture.HasWriteFailure);
         Assert.False(capture.TryStart());
         Assert.False(requests.RequestProfileSwitch("fast"));
         Assert.Empty(observer.Events);
