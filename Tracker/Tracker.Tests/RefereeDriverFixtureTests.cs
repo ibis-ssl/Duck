@@ -4,8 +4,10 @@ using Duck.Testing.RefereeDriver;
 
 namespace Tracker.Tests;
 
+/// <summary>審判指令と試合制御の観測を受けて試合を開始・再開する条件と、異常時や期限到達時の判断を検証します。</summary>
 public sealed class RefereeDriverFixtureTests
 {
+    /// <summary>黄・青どちらのキックオフ準備でも、次指令が同じ準備指令または通常開始なら、次指令の要求に続いて通常開始を送ることを確認します。</summary>
     [Theory]
     [InlineData(Referee.Types.Command.PrepareKickoffYellow, "YELLOW", 4, Referee.Types.Command.PrepareKickoffYellow, 4)]
     [InlineData(Referee.Types.Command.PrepareKickoffBlue, "BLUE", 5, Referee.Types.Command.PrepareKickoffBlue, 5)]
@@ -47,6 +49,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.NextCommand, GameControllerContinueAction.NormalStart], client.Actions);
     }
 
+    /// <summary>キックオフのチーム・ステージ・得点に食い違いがある間は待ち、一致する観測が届いてから通常開始に進むことを確認します。</summary>
     [Theory]
     [InlineData("team")]
     [InlineData("linux-team")]
@@ -101,6 +104,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.NextCommand, GameControllerContinueAction.NormalStart], client.Actions);
     }
 
+    /// <summary>観測番号が進まない、パケット時刻が古い、またはキックオフ準備と次指令のチームが違う場合は通常開始を送らずに失敗することを確認します。</summary>
     [Theory]
     [InlineData("sequence")]
     [InlineData("packet")]
@@ -146,6 +150,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.NextCommand], client.Actions);
     }
 
+    /// <summary>最初から STOP なら HALT からの再開を要求せず、次指令を要求して青のキックオフ準備から通常開始に進むことを確認します。</summary>
     [Fact]
     public async Task DriveToActiveAsyncContinuesDirectlyFromInitialStop()
     {
@@ -170,6 +175,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.NextCommand, GameControllerContinueAction.NormalStart], client.Actions);
     }
 
+    /// <summary>キックオフ準備の前に黄チームの正式な配置指示を一度だけ通知し、その後に通常開始に進むことを確認します。</summary>
     [Fact]
     public async Task DriveToActiveAsyncObservesOfficialBallPlacementBeforePreparation()
     {
@@ -205,6 +211,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([placement], observed);
     }
 
+    /// <summary>UDP の黄チームの配置指示に対し API が青チームを示すと、配置を通知せず次指令の要求だけで失敗することを確認します。</summary>
     [Fact]
     public async Task DriveToActiveAsyncRejectsBallPlacementWithoutMatchedControllerState()
     {
@@ -236,6 +243,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.NextCommand], control.Actions);
     }
 
+    /// <summary>STOP 後に黄の配置と直接フリーキックを順に通知し、API の局面がフリーキックでもプレー中でも制御操作を送らないことを確認します。</summary>
     [Theory]
     [InlineData("FreeKick", "YELLOW")]
     [InlineData("Running", "UNKNOWN")]
@@ -280,6 +288,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>黄チームの直接フリーキック中は動作の観測結果を受け取れることを確認します。</summary>
     [Fact]
     public async Task WaitForMotionWhileActiveAsyncAcceptsDirectFreeCommand()
     {
@@ -293,6 +302,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal("motion observed", result);
     }
 
+    /// <summary>HALT の解除後に STOP を通知し、それから次指令の要求と通常開始を順に送ることを確認します。</summary>
     [Fact]
     public async Task DriveToActiveAsyncResumesFromHaltThenAdvancesFromStop()
     {
@@ -328,6 +338,7 @@ public sealed class RefereeDriverFixtureTests
             client.Actions.Select(action => action.ToString()));
     }
 
+    /// <summary>HALT の解除と次指令の要求に続き、黄のキックオフ準備後には通常開始を送ることを確認します。</summary>
     [Fact]
     public async Task DriveToActiveAsyncUsesNormalStartAfterPreparationCommand()
     {
@@ -355,6 +366,7 @@ public sealed class RefereeDriverFixtureTests
             client.Actions);
     }
 
+    /// <summary>通常開始が手動可の間は待ち、2回目の読み取りで自動実行可になってから通常開始を一度送ることを確認します。</summary>
     [Fact]
     public async Task DriveToActiveAsyncWaitsForCurrentNormalStartReadyAutoAction()
     {
@@ -386,6 +398,7 @@ public sealed class RefereeDriverFixtureTests
             client.Actions);
     }
 
+    /// <summary>キックオフ準備を観測せずに強制開始が届くと、準備指令が必要なことを示して試合開始を拒否することを確認します。</summary>
     [Fact]
     public async Task DriveToActiveAsyncRejectsForceStartWithoutObservedPreparation()
     {
@@ -405,6 +418,7 @@ public sealed class RefereeDriverFixtureTests
             client.Actions);
     }
 
+    /// <summary>HALT の解除後に指令番号が30から29に戻ると、次指令を要求せずエラーを返すことを確認します。</summary>
     [Fact]
     public async Task DriveToActiveAsyncRejectsRegressingRefereeCounter()
     {
@@ -421,6 +435,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.ResumeFromHalt], client.Actions);
     }
 
+    /// <summary>通常開始を要求した後に STOP が届くと、通常開始を確認できなかったことを示して失敗することを確認します。</summary>
     [Fact]
     public async Task DriveToActiveAsyncFailsWhenSecondContinueActionDoesNotReachActiveCommand()
     {
@@ -1597,6 +1612,7 @@ public sealed class RefereeDriverFixtureTests
             TimeSpan.FromSeconds(20), NextCommand: "KICKOFF", NextCommandForTeam: "BLUE",
             BlueScore: scoresMissing ? null : blueScore, YellowScore: scoresMissing ? null : yellowScore);
 
+    /// <summary>HALT の解除後に同じ前半で番号が進んだ STOP を受け入れ、再開要求を繰り返さず時間上限まで監視することを確認します。</summary>
     [Fact]
     public async Task ContinueMatchAcceptsFreshSameStageStopAfterResumeFromHalt()
     {
@@ -1621,6 +1637,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.ResumeFromHalt], control.Actions);
     }
 
+    /// <summary>試合中の最初の STOP では監視を終えず、通常開始に戻っても時間上限への到達は成功としないことを確認します。</summary>
     [Fact]
     public async Task ContinueMatchContinuesUntilMaximumAfterFirstInMatchStop()
     {
@@ -1648,6 +1665,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>直接フリーキックからプレーを再開して再び STOP になっても、制御操作を送らず時間上限まで監視することを確認します。</summary>
     [Fact]
     public async Task ContinueMatchContinuesAfterRunningResumesAndStopsAgain()
     {
@@ -1676,6 +1694,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>HALT の解除後に同じ前半で番号が進んだ青の配置指示を受け入れ、追加の制御操作をせず時間上限まで監視することを確認します。</summary>
     [Fact]
     public async Task ContinueMatchAcceptsFreshSameStageBallPlacementBlueAfterResumeFromHalt()
     {
@@ -1700,6 +1719,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.ResumeFromHalt], control.Actions);
     }
 
+    /// <summary>HALT の解除後に番号が進んだ黄の配置指示が届いても、必要な再開後の状態を確認できずに失敗することを確認します。</summary>
     [Fact]
     public async Task ContinueMatchRejectsUnrelatedFreshStateAfterResumeFromHalt()
     {
@@ -1722,6 +1742,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.ResumeFromHalt], control.Actions);
     }
 
+    /// <summary>HALT の解除後に青の配置指示が届いても、指令番号が進んでいなければ再開後の状態として認めないことを確認します。</summary>
     [Fact]
     public async Task ContinueMatchRejectsBallPlacementStateWithoutCommandCounterAdvanceAfterResumeFromHalt()
     {
@@ -1744,6 +1765,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.ResumeFromHalt], control.Actions);
     }
 
+    /// <summary>同じ指令番号の HALT が続く間、時間上限までに再開要求を一度しか送らないことを確認します。</summary>
     [Fact]
     public async Task ContinueMatchUntilPostGameDoesNotRepeatResumeWhileSameHaltPersists()
     {
@@ -1893,6 +1915,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.DoesNotContain(diagnostics, item => item.EventName == "force_start_observed");
     }
 
+    /// <summary>再確認の結果、次のステージへの移行を選ぶと、送信が例外になっても強制開始は未選択と記録し、強制開始の送信履歴は残さないことを確認します。</summary>
     [Fact]
     public async Task ContinueMatchUsesRecheckedNextStageWithoutRecordingForceStartSend()
     {
@@ -2149,6 +2172,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.ForceStart], control.Actions);
     }
 
+    /// <summary>観測した API の次指令や対象チームが強制開始の条件に合わなければ、不一致を記録し操作せず時間上限まで待つことを確認します。</summary>
     [Theory]
     [InlineData(null, "UNKNOWN")]
     [InlineData("NORMAL_START", "UNKNOWN")]
@@ -2183,6 +2207,7 @@ public sealed class RefereeDriverFixtureTests
             item.ContinuationState?.ContinueActions.Single().Type == "FORCE_START");
     }
 
+    /// <summary>送信直前に読み取った次指令や対象チームが観測時の API と一致しない場合は、強制開始を送らず時間上限まで待つことを確認します。</summary>
     [Theory]
     [InlineData("NORMAL_START", "UNKNOWN")]
     [InlineData(null, "UNKNOWN")]
@@ -2211,6 +2236,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>送信前の再確認で前半の状態や HALT が返り、観測した後半の STOP と食い違う場合は強制開始を送らないことを確認します。</summary>
     [Theory]
     [InlineData("Stop", "Stop", "NORMAL_FIRST_HALF")]
     [InlineData("Halt", "Halt", "NORMAL_SECOND_HALF")]
@@ -2238,6 +2264,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>強制開始が禁止・自動実行可または続行上の問題を伴う手動実行可なら、見送った理由を記録し操作せず待つことを確認します。</summary>
     [Theory]
     [InlineData("BLOCKED", false)]
     [InlineData("READY_AUTO", false)]
@@ -2270,6 +2297,7 @@ public sealed class RefereeDriverFixtureTests
             item.ContinuationState?.ContinueActions.Single().State == actionState);
     }
 
+    /// <summary>手動で強制開始できるとの通知があっても、観測に対応する API の状態が欠けていれば送信せず時間上限まで待つことを確認します。</summary>
     [Fact]
     public async Task ContinueMatchWaitsWhenForceStartApiSnapshotIsUnavailable()
     {
@@ -2291,6 +2319,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>HALT の解除が無効で続行上の問題もある場合は、操作せず時間上限まで待つことを確認します。</summary>
     [Fact]
     public async Task ContinueMatchUntilPostGameFailsClosedWhenManualActionIsBlocked()
     {
@@ -2311,6 +2340,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>前半の残り時間がゼロで次のステージと次の指令の両方が提示されると、次のステージへの移行だけを要求することを確認します。</summary>
     [Fact]
     public async Task ContinueMatchUsesOfferedNextStageAtRoundedZeroAndDoesNotChooseLaterKickoff()
     {
@@ -2336,6 +2366,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.NextStage], control.Actions);
     }
 
+    /// <summary>制御状態の読み取り中または操作の送信中に時間上限を迎えると、最後の HALT とその指令番号を結果に残すことを確認します。</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -2357,6 +2388,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal(41u, result.LastSnapshot.CommandCounter);
     }
 
+    /// <summary>制御状態の読み取り中に呼び出し元がキャンセルした場合は、時間上限の結果に変えずキャンセル例外を返すことを確認します。</summary>
     [Fact]
     public async Task ContinueMatchPreservesCallerCancellationDuringControlRead()
     {
