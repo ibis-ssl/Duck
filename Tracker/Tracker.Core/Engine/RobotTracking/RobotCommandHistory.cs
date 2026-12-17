@@ -10,6 +10,9 @@ internal sealed class RobotCommandHistory
     private const long ResponseNs = 80_000_000;
     private const double StillRadiusMm = 12;
     private const double ResponseSeconds = ResponseNs * 1e-9;
+    private const long SustainedCommandNs = 3 * ResponseNs;
+    private const long DetectionGapNs = ResponseNs / 2;
+    private const double ForwardEvidenceMm = StillRadiusMm / 4;
     // 80 ms 分の加速と、始点・終点にそれぞれ 12 mm の幅を見込んだ速度差（620 mm/s）。
     private const double LargeSpeedGap = SpeedUp * ResponseSeconds + 2 * StillRadiusMm / ResponseSeconds;
 
@@ -23,6 +26,9 @@ internal sealed class RobotCommandHistory
     private RobotSample? anchor;
     private long lastSeenNs;
     private Excursion? excursion;
+    private MotionWitness? firstCameraMotion, secondCameraMotion;
+    private bool moreThanTwoCameras;
+    private long lastMotionNs, lastRecoveryNs;
 
     internal void Clear()
     {
@@ -30,12 +36,24 @@ internal sealed class RobotCommandHistory
         anchor = null;
         excursion = null;
         lastSeenNs = 0;
+        firstCameraMotion = secondCameraMotion = null;
+        moreThanTwoCameras = false;
+        lastMotionNs = lastRecoveryNs = 0;
     }
 
     // 4 m/s² なら 80 ms で 12.8 mm 動く。同じカメラの実測が 12 mm（主カメラの 3σ）以内なら、
     // 壁に当たった場合などを想定し、同じ指令だけで動き続けていると推定しない。
     internal void Observe(RobotSample sample)
     {
+        if (sample.SourceNs >= lastMotionNs && !moreThanTwoCameras)
+        {
+            if (lastMotionNs != 0 && sample.SourceNs - lastMotionNs >= DetectionGapNs)
+            {
+                lastRecoveryNs = sample.SourceNs;
+            }
+            RememberMotion(Position.From(sample));
+            lastMotionNs = sample.SourceNs;
+        }
         if (anchor is { } first && sample.SourceNs - lastSeenNs < ResponseNs)
         {
             if (sample.SourceNs <= lastSeenNs)
@@ -43,7 +61,14 @@ internal sealed class RobotCommandHistory
                 return;
             }
             // 復帰の確認には同じカメラが必要。確認後は別カメラの観測でも発進を見落とさない。
-            excursion = excursion?.Observe(sample);
+            var before = excursion;
+            excursion = before?.Observe(sample);
+            if (before is { Return: null } && excursion is null)
+            {
+                // 1 枚だけの離脱ではなかった。離脱前の静止証拠を次の地点まで流用しない。
+                firstCameraMotion = firstCameraMotion?.Forget();
+                secondCameraMotion = secondCameraMotion?.Forget();
+            }
             if (sample.Camera != first.Camera)
             {
                 return;
@@ -73,6 +98,80 @@ internal sealed class RobotCommandHistory
 
         internal static Position From(RobotSample sample)
             => new(sample.SourceNs, sample.Camera, sample.Value.X, sample.Value.Y);
+    }
+
+    // 速度の指令に沿った移動を、カメラ間のずれを混ぜずに確かめる。
+    private void RememberMotion(Position next)
+    {
+        if (firstCameraMotion is { } primary && primary.Raw.Camera == next.Camera)
+        {
+            firstCameraMotion = primary.Add(next);
+        }
+        else if (secondCameraMotion is { } secondary && secondary.Raw.Camera == next.Camera)
+        {
+            secondCameraMotion = secondary.Add(next);
+        }
+        else if (firstCameraMotion is null)
+        {
+            firstCameraMotion = new(next, next.TimeNs, next.TimeNs, next.X, next.Y, next.X, next.Y);
+        }
+        else if (secondCameraMotion is null)
+        {
+            secondCameraMotion = new(next, next.TimeNs, next.TimeNs, next.X, next.Y, next.X, next.Y);
+        }
+        else
+        {
+            moreThanTwoCameras = true;
+        }
+    }
+
+    private readonly record struct MotionWitness(
+        Position Raw, long SinceNs, long LastMovingNs, double FastX, double FastY, double SlowX, double SlowY)
+    {
+        internal MotionWitness Add(Position next)
+        {
+            var elapsed = next.TimeNs - Raw.TimeNs;
+            if (elapsed <= 0)
+            {
+                return this;
+            }
+            if (elapsed >= ResponseNs)
+            {
+                return new(next, next.TimeNs, next.TimeNs, next.X, next.Y, next.X, next.Y);
+            }
+            // 同じカメラの短い平均と長い平均の差を使う。長い平均は固定位置ずれも引き継ぐ。
+            var fast = (double)elapsed / (elapsed + ResponseNs / 4);
+            var slow = (double)elapsed / (elapsed + ResponseNs);
+            var fastX = FastX + (next.X - FastX) * fast;
+            var fastY = FastY + (next.Y - FastY) * fast;
+            var slowX = SlowX + (next.X - SlowX) * slow;
+            var slowY = SlowY + (next.Y - SlowY) * slow;
+            var lastMoving = double.Hypot(fastX - slowX, fastY - slowY) > StillRadiusMm / 2
+                ? next.TimeNs : LastMovingNs;
+            return new(next, SinceNs, lastMoving, fastX, fastY, slowX, slowY);
+        }
+
+        internal MotionWitness Forget() => new(Raw, Raw.TimeNs, Raw.TimeNs, Raw.X, Raw.Y, Raw.X, Raw.Y);
+        internal bool Fresh(long ns) => ns >= Raw.TimeNs && ns - Raw.TimeNs <= ResponseNs / 2;
+        // 反転の途中で一瞬止まっても、直前まで移動していれば静止扱いにしない。
+        internal bool WasMoving(long ns) => ns - LastMovingNs < ResponseNs;
+        internal bool Ready => Raw.TimeNs - SinceNs >= 2 * ResponseNs;
+        internal double Progress(Velocity command, double goalSpeed)
+            => ((FastX - SlowX) * command.Vx + (FastY - SlowY) * command.Vy) / goalSpeed;
+    }
+
+    private (double Progress, bool Steady) ReadMotion(long ns, Velocity command, double goalSpeed)
+    {
+        if (moreThanTwoCameras)
+        {
+            return default;
+        }
+        var first = firstCameraMotion is { } a && a.Fresh(ns) ? a : (MotionWitness?)null;
+        var second = secondCameraMotion is { } b && b.Fresh(ns) ? b : (MotionWitness?)null;
+        var progress = Math.Max(first?.Progress(command, goalSpeed) ?? 0, second?.Progress(command, goalSpeed) ?? 0);
+        var steady = (first?.Ready == true || second?.Ready == true)
+            && first?.WasMoving(ns) != true && second?.WasMoving(ns) != true;
+        return (progress, steady);
     }
 
     // 長く静止した地点から 1 枚だけ離れ、次の同一カメラの撮影で戻ったかを記憶する。
@@ -143,6 +242,7 @@ internal sealed class RobotCommandHistory
         }
 
         var stationary = anchor is { } point && lastSeenNs - point.SourceNs >= ResponseNs;
+        var speed = double.Hypot(vx, vy);
         var first = commands.Count - 1;
         while (first > 0 && commands[first].TimeNs > fromNs)
         {
@@ -158,17 +258,28 @@ internal sealed class RobotCommandHistory
             var (timeNs, goal, started) = commands[i];
             var until = i + 1 < commands.Count ? Math.Min(targetNs, commands[i + 1].TimeNs) : targetNs;
             if (goal is not { } command || until - timeNs >= LifetimeNs
-                || until - fromNs > ResponseNs || (stationary && timeNs - started >= ResponseNs))
+                || until - fromNs > ResponseNs)
             {
                 continue;
             }
 
             // 観測前の指令も、観測後に効く区間だけで判定する。
             var start = Math.Max(timeNs, fromNs);
-            if (excursion is { Return: { } origin } span && start >= span.Latest.TimeNs
+            var goalSpeed = double.Hypot(command.Vx, command.Vy);
+            // 普通の発進とは分け、移動指令が長く続いても速度が上がらないときだけ補助を見直す。
+            var support = start - started >= SustainedCommandNs && goalSpeed > speed + SpeedUp * ResponseSeconds
+                ? ReadMotion(start, command, goalSpeed) : default;
+            // 再検出後に前進を確認した区間だけ、静止時の抑制を早めに解除する。
+            var confirmed = support.Progress >= ForwardEvidenceMm
+                && lastRecoveryNs != 0 && start >= lastRecoveryNs && start - lastRecoveryNs < ResponseNs;
+            if (stationary && !confirmed && timeNs - started >= ResponseNs)
+            {
+                continue;
+            }
+            if (!confirmed && excursion is { Return: { } origin } span && start >= span.Latest.TimeNs
                 && start - origin.TimeNs < ResponseNs && start - started >= ResponseNs
                 && !span.HasAdvanced(command, origin)
-                && double.Hypot(command.Vx, command.Vy) > double.Hypot(vx, vy) + LargeSpeedGap)
+                && goalSpeed > speed + LargeSpeedGap)
             {
                 // 指令方向への前進が見えない間だけ、大きな再加速を最長 80 ms 保留する。
                 if (until - origin.TimeNs <= ResponseNs)
@@ -188,9 +299,14 @@ internal sealed class RobotCommandHistory
             // 目標までの時間を最低 10 ms とし、指令の加速度上限と目標速度の両方を超えない。
             var scale = dt / Math.Max(Math.Max(0.01, dt), double.Hypot(errorX, errorY) / limit);
             // 発進が観測できない間は移動指令の効果を徐々に下げ、80 ms でゼロにする。
-            if (stationary)
+            if (stationary && !confirmed)
             {
                 scale *= 1 - (double)(timeNs - started) / ResponseNs;
+            }
+            if (excursion is null && support.Steady)
+            {
+                // 1 枚だけずれて戻る場合の判定には、新しい減衰を重ねない。
+                scale *= Math.Clamp(support.Progress / ForwardEvidenceMm, 0, 1);
             }
             var dvX = errorX * scale;
             var dvY = errorY * scale;
