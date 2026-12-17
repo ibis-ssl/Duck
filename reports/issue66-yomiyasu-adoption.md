@@ -28,7 +28,9 @@
 
 ## 試す方法とやめ方
 
-使用したのは [v1.1.0 の固定コミット](https://github.com/nanaism/yomiyasu/tree/0df47749139dfd64ad3d55e7d53d3839e5874848/skills/yomiyasu)。`skills/yomiyasu/LICENSE` は MIT、`UNICODE-LICENSE.txt` は Unicode License V3。配る場合は両方を残す。使ったのは同梱の検査2本と共通処理 `markdown_visibility.py` で、実行には Python 3 の標準ライブラリだけを使う。Duck への依存追加はない。
+実行に使ったのは [#66で指定したコミット `0df47749`](https://github.com/nanaism/yomiyasu/tree/0df47749139dfd64ad3d55e7d53d3839e5874848/skills/yomiyasu)。公式リモートの `v1.1.0` タグが現在指す[コミット `c2ffae67`](https://github.com/nanaism/yomiyasu/commit/c2ffae670994fec96daef92e0bc219f5c1923113)とは履歴の識別子が異なる。ただし両者のリポジトリ全体のツリーは `c3571af31e9dcc31130f31223caa4cf177811cca` で一致し、スクリプト・説明・許諾の内容は同一だった。再現時はタグの移動に依存せず、以下のフルSHAを指定する。
+
+`skills/yomiyasu/LICENSE` は MIT、`UNICODE-LICENSE.txt` は Unicode License V3。配る場合は両方を残す。使ったのは同梱の検査2本と共通処理 `markdown_visibility.py` で、実行には Python 3 の標準ライブラリだけを使う。Duck への依存追加はない。
 
 ```sh
 work=$(mktemp -d)
