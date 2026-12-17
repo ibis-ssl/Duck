@@ -783,7 +783,7 @@ internal sealed class WindowsDevelopmentMatch(
         };
     }
 
-    private static bool IsValidSimulatorControlSendEvidence(
+    internal static bool IsValidSimulatorControlSendEvidence(
         SimulatorControlSendEvidence? evidence, int expectedPayloadBytes)
     {
         if (evidence is null || evidence.Result != "local_send_completed" ||
@@ -1543,8 +1543,9 @@ internal sealed class WindowsOfficialOutPlacement(
         {
             var centerTransferId = await verifyTarget(token);
             token.ThrowIfCancellationRequested();
-            await DispatchAsync(centerTransferId, $"goal:{udp.SourceIdentifier}:{udp.CommandCounter}:{udp.CommandTimestamp}",
-                udp, "GOAL_CENTER", 0, 0, token);
+            if (await DispatchAsync(centerTransferId, $"goal:{udp.SourceIdentifier}:{udp.CommandCounter}:{udp.CommandTimestamp}",
+                    udp, "GOAL_CENTER", 0, 0, token))
+                goalCenter.ConfirmSend(observation.ObservationClock!);
             return;
         }
         if (udp.Command == Referee.Types.Command.Stop)
@@ -1689,7 +1690,7 @@ internal sealed class WindowsOfficialOutPlacement(
                 fresh, "MANUAL", request.X, request.Y, token);
     }
 
-    private async Task DispatchAsync(string transferId, string eventId, RefereeCommandSnapshot freshUdp,
+    private async Task<bool> DispatchAsync(string transferId, string eventId, RefereeCommandSnapshot freshUdp,
         string placementTeam, float x, float y, CancellationToken token)
     {
         SimulatorControlSendEvidence? sendEvidence = null;
@@ -1697,7 +1698,8 @@ internal sealed class WindowsOfficialOutPlacement(
         var evidenceSource = "none";
         try
         {
-            sendEvidence = await send(transferId, OfficialBallPlacement.CreateBallPlacementCommand(x, y), token);
+            var command = OfficialBallPlacement.CreateBallPlacementCommand(x, y);
+            sendEvidence = await send(transferId, command, token);
             result = sendEvidence.Result;
             if (sendEvidence.SendStartedAtUtc is not null && sendEvidence.SendReturnedAtUtc is not null &&
                 sendEvidence.SentBytes is not null)
@@ -1705,6 +1707,7 @@ internal sealed class WindowsOfficialOutPlacement(
             if (result != "local_send_completed")
                 throw WindowsDevelopmentMatchInputs.CreateDockerFailureException("exec",
                     sendEvidence.DockerExitCode ?? 1, sendEvidence.DockerStandardError ?? "");
+            return WindowsDevelopmentMatch.IsValidSimulatorControlSendEvidence(sendEvidence, command.Length);
         }
         finally
         {

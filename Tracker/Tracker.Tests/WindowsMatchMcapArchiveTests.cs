@@ -15,6 +15,7 @@ public sealed class WindowsMatchMcapArchiveTests
     /// <summary>得点後の送信、中央の観測、キックオフ、時計の再進行はそれぞれ録画で確認できた時刻だけを残します。</summary>
     [Theory]
     [InlineData("restart", 30, true, true, false)]
+    [InlineData("retry", 30, true, true, false)]
     [InlineData("clock_paused", 30, true, false, false)]
     [InlineData("still_outside", null, true, true, false)]
     [InlineData("repeated_capture", null, true, true, false)]
@@ -48,6 +49,9 @@ public sealed class WindowsMatchMcapArchiveTests
             var evidence = new WindowsMatchMcapArchiveEvidence();
             evidence.RecordPlacementSend(new("goal:gc:21:900", 21, "GOAL_CENTER", 0, 0,
                 "local_send_completed", sent, 15, 0) { GoalStop = stop });
+            if (scenario == "retry")
+                evidence.RecordPlacementSend(new("goal:gc:21:900", 21, "GOAL_CENTER", 0, 0,
+                    "local_send_completed", sent.AddMilliseconds(22), 15, 0) { GoalStop = stop with { PacketTimestamp = 1020 } });
             var packets = new List<(string Kind, int Milliseconds, string Row)>();
             var oldCapture = scenario is "old_capture" or "recovers_after_old_capture";
             var startAt = scenario switch
@@ -94,6 +98,8 @@ public sealed class WindowsMatchMcapArchiveTests
             using var attachment = JsonDocument.Parse(ReadAttachment(bytes, "goal-center-observations.json"));
             var goal = Assert.Single(attachment.RootElement.EnumerateArray());
             Assert.Equal(sent, goal.GetProperty("sentAtUtc").GetDateTimeOffset());
+            Assert.Equal(scenario == "retry" ? new[] { sent, sent.AddMilliseconds(22) } : [sent],
+                goal.GetProperty("sendTimesUtc").EnumerateArray().Select(t => t.GetDateTimeOffset()));
             var position = goal.GetProperty("centerObserved");
             Assert.Equal(centerAt.HasValue, position.ValueKind == JsonValueKind.Object);
             if (centerAt is { } ms) Assert.Equal(sent.AddMilliseconds(ms), position.GetProperty("receivedAtUtc").GetDateTimeOffset());

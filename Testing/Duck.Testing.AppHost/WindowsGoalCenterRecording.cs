@@ -6,8 +6,9 @@ using RefCommand = Referee.Types.Command;
 namespace Duck.Testing.AppHost;
 
 /// <summary>試合終了後、同じ録画区間からボールの中央観測と審判の再開を別々に抽出します。</summary>
-internal sealed class WindowsGoalCenterRecording(string episode, RefereeCommandSnapshot stop, DateTimeOffset sentAt)
+internal sealed class WindowsGoalCenterRecording(string episode, RefereeCommandSnapshot stop, DateTimeOffset[] sends)
 {
+    private readonly DateTimeOffset sentAt = sends[0];
     private readonly Dictionary<uint, (double CaptureTime, bool AfterSend)> captureTimes = [];
     private ulong? latestPacket = stop.PacketTimestamp;
     private object? center;
@@ -19,7 +20,7 @@ internal sealed class WindowsGoalCenterRecording(string episode, RefereeCommandS
 
     private object Summary => new
     {
-        episode, sentAtUtc = sentAt, blueScore = stop.BlueScore, yellowScore = stop.YellowScore,
+        episode, sentAtUtc = sentAt, sendTimesUtc = sends, blueScore = stop.BlueScore, yellowScore = stop.YellowScore,
         centerObserved = center, prepareKickoffAtUtc = prepare, normalStartAtUtc = start, clockAdvancedAtUtc = clockAdvanced,
     };
 
