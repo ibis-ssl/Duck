@@ -763,7 +763,7 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'match' && inputs.require_full_match && !inputs.record_crane }}
         shell: bash
         env:
-          CANDIDATE: 5560634d0177d935c491219381093c582801f79c
+          CANDIDATE: c46aa05ea16f443677d4dbbcced3d8e6f8904d5c
           COMPARISON_BASE: 8c8c710c5c88b4a0fd733b2592ed18f9cf9ad246
         run: |
           set -euo pipefail
@@ -2068,18 +2068,20 @@ jobs:
           dotnet "$probe/candidate/Tracker/Tracker.CaptureReplay/bin/Release/net10.0/Tracker.CaptureReplay.dll" \
             compare-robots "$probe/feedback.pcap" --crane-feedback sim-legacy --own-team Y \
             | jq -ne '
-              reduce inputs as $p ({n:0, id:{},nonzero:0,sameMoving:0,next:0,gap:0,bad:0};
+              reduce inputs as $p ({n:0, id:{},nonzero:0,sameMoving:0,next:0,gap:0,late20:0,bad:0};
                 ($p.robotId|tostring) as $i |
                 ([$p.odomSpeedXMps, $p.odomSpeedYMps]) as $v |
                 .n += 1 |
-                if $p.commandEcho != null or $p.sampleNs != null or $p.source != "sim-legacy" or
+                .expected //= $p.sender |
+                if $p.sender != .expected or $p.sourceBasis != "declared" or $p.commandEcho != null or $p.sampleNs != null or $p.source != "sim-legacy" or
                    $p.team != "Y" or $p.robotId > 10 or $p.mouseQuality != null or ($v|index(null)) != null
                 then .bad += 1 else . end |
+                if $p.wireGapNs >= 20000000 then .late20 += 1 else . end |
                 if $p.txAdvance == 1 then .next += 1 elif $p.txAdvance != null then .gap += 1 else . end |
                 if $v != [0,0] then .nonzero += 1 |
                   if .id[$i] == $v and $p.txAdvance == 1 then .sameMoving += 1 else . end
                 else . end | .id[$i] = $v)
-              | .robots = (.id|length) | del(.id)
+              | .robots = (.id|length) | del(.id,.expected)
               | if .robots == 11 and .bad == 0 and .nonzero > 0 then . else error(tostring) end'
 
       - name: Upload sanitized short match results without recordings
