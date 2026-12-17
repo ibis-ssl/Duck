@@ -55,7 +55,6 @@ ER 方式の予測・補正には本家に合わせた定数を使う。従来�
 | 適用順（後が優先） | 処理 |
 | --- | --- |
 | YAML | [合成ライブラリ](../../../Configuration/Configuration.Composition/README.md)が `when` を評価し、子を記述順に取り込んでから親の値を重ねる |
-| JSON | 既存利用者の `appsettings.json`、次に `appsettings.{環境名}.json` を適用。配布時の標準 JSON は空のオブジェクト |
 | 環境変数 | AppHost の `Tracker__ActiveProfileName=sim` などを反映する |
 | 起動引数 | `--profile fast` など、今回の起動に限った変更を反映する |
 
@@ -71,8 +70,7 @@ ER 方式の予測・補正には本家に合わせた定数を使う。従来�
 ログレベルなど、ホスト構築時に初めて判明する設定エラーも、受信・録画を開始せず終了コード 2 で停止する。
 いずれも設定値や例外の原文は表示しない。起動後の実行障害はこの設定エラーに含めない。
 
-YAML の変更は再起動で反映し、既存 JSON は従来の再読込を維持する。
-再読込後も追跡の有効・無効は起動時の値を維持し、すべての設定が動的に変わるわけではない。
+YAML の変更は次回起動時に反映する。実行中の自動再読込は行わない。
 
 | 入力・操作 | 条件 | 採用値・結果 |
 | --- | --- | --- |
@@ -87,6 +85,24 @@ YAML の変更は再起動で反映し、既存 JSON は従来の再読込を維
 `sim` では順序補正の時間幅も 10 ms（`ReorderWindowNs=10000000`）となる。これは受信と独立した処理周期の既定値 16 ms とは別の値である。
 
 運用時に調整する値は設定に出す。通信形式の項目名など、固定すべき契約は設定化しない。
+
+### 旧 JSON から移行する
+
+**古いファイルを残しても設定は反映されない。** RuntimeHost は `appsettings.json` と
+`appsettings.{環境名}.json` を開かない。内容が壊れていても起動を妨げず、YAML の代わりにも使わない。
+
+1. [配布 YAML](../../Tracker.RuntimeHost/appsettings.yaml) をコピーする。旧ファイルが空の `{}` だけなら移行は不要。
+2. `kind: duck.runtime` の `settings` の中で、変更していた項目を置き換える。
+3. [設定を確認](#起動せずに設定を確認する)してから、同じ `--RuntimeYaml` と引数で起動し直す。
+
+| 旧ファイルの使い方 | 移行先 |
+| --- | --- |
+| 受信ポートを変更 | `settings` → `VisionReceiver` の `Port: 12020`。数値は引用符で囲まない。 |
+| 環境名ごとに設定を変更 | 環境ごとの YAML を `--RuntimeYaml=/config/field.yaml` で選ぶ。環境名からは自動選択しない。 |
+| その場だけプロファイルを変更 | 環境変数 `Tracker__ActiveProfileName=fast` または起動引数 `--profile fast`。 |
+| `ObservationRegion: null` で全域に戻す | 取り込み先を含めて [観測領域](../Core/Details/tracker-architecture-observation-region.md) の指定を省く。 |
+
+AppHost 経由でも、RuntimeHost が読む設定ファイルは YAML のみ。AppHost 自体の設定や録画形式は変わらない。
 
 ### 起動せずに設定を確認する
 
@@ -140,7 +156,7 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- config e
 
 | 項目 | 条件 |
 | --- | --- |
-| `VisionReceiver:Port` | `1` ～ `65535` の整数を一つだけ指定する。JSON の `"Port": [11456]` は配列なので、優先度の高い設定で整数を指定しなければエラーになる。 |
+| `VisionReceiver:Port` | `1` ～ `65535` の整数を一つだけ指定する。YAML で `Port: [11456]` と書くと配列になるため、`Port: 11456` と書く。 |
 | `Testing:Diagnostics:Http:Port` | コンテナ外で診断を有効にした場合だけ、同じ範囲の整数を一つ指定する。省略時は `39108`。 |
 
 等号を含む値は `--Tracker:SourceName=x=y` や `--RuntimeYaml=run=qa.yaml` のように一つの引数にまとめる。

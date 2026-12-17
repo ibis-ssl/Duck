@@ -2525,7 +2525,7 @@ public sealed class AppHostApplicationModelTests
         Assert.Equal(FixedMatchDocker.SelectReference(image, requirePlatformReferences: true), reference);
     }
 
-    /// <summary>試合の配布物がない場合は旧 JSON ではなく RuntimeHost の YAML を不足項目として報告します。</summary>
+    /// <summary>準備済み入力がないときは、必要なファイルのパスをまとめてエラーに示し、対象ディレクトリを作らないことを確認します。</summary>
     [Fact]
     public void MatchPreparedInputsMissingPathsAreReportedWithoutCreatingInputs()
     {
@@ -2542,7 +2542,7 @@ public sealed class AppHostApplicationModelTests
         Assert.False(Directory.Exists(absent));
     }
 
-    /// <summary>試合用の事前検査を選んだとき、配布 YAML などの不足をモデル登録前に検出します。</summary>
+    /// <summary>入力検査を有効にすると、実ファイルがそろえば試合制御を登録し、不足時は対象パスと準備に使うワークフローを示して失敗することを確認します。</summary>
     [Fact]
     public async Task MatchPreparedInputsOptInChecksActualBuildInputsBeforeModelRegistration()
     {
