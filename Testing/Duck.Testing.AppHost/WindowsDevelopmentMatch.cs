@@ -265,9 +265,9 @@ internal sealed class WindowsDevelopmentMatch(
                 var trackerBaseline = await ReadLinuxTrackerAsync(udp, final.Token);
                 finalTracker = await ReadFinalTrackerAsync();
 
-                var lower = await udp.ReadPostGameClockAsync(final.Token);
+                var lower = await PostGameTransport.ReadCraneClockAsync(ComposeAsync, final.Token);
                 var crane = await WaitForCraneTrackerAsync(final.Token, new PostGameCraneBoundary(lower, refereeEvidence.Teams));
-                var upper = await udp.ReadPostGameClockAsync(final.Token);
+                var upper = await PostGameTransport.ReadCraneClockAsync(ComposeAsync, final.Token);
                 finalWorldModel = crane.Message;
                 var subsequentBoundary = DateTimeOffset.UtcNow;
                 after = await WaitForVisionAsync(vision, final.Token, subsequentBoundary);
@@ -1893,9 +1893,6 @@ internal sealed class ComposeMatchUdp(Func<CancellationToken, string[], Task<str
 
     internal async Task<byte[]> ObserveAsync(string stream, CancellationToken token) =>
         Convert.FromBase64String(await compose(token, [.. TransferExecutable, "--observe", stream]));
-
-    internal async Task<PostGameClock> ReadPostGameClockAsync(CancellationToken token) =>
-        PostGameTransport.ParseClock(await compose(token, [.. TransferExecutable, "--post-game-clock"]));
 
     internal Task SendSimulatorControlAsync(byte[] datagram, CancellationToken token) =>
         compose(token, [.. TransferExecutable, "--send-simulator-control", Convert.ToBase64String(datagram)]);

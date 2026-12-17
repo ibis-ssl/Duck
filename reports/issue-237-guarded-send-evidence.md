@@ -37,7 +37,38 @@ jq '
 3. 直前の得点 STOP より新しい `POST_GAME` を審判記録で照合し、#289 の `postGameTransportEvidence` と終了時のパケット時刻が一致すること、終了後の Vision → ibis Tracker → Crane → 後続 Vision を同じ試行で確認します。試合中に例外があっても送信記録だけが残る場合があり、送信記録だけでは合格になりません。
 4. 同じ Docker Engine の試行専用プロジェクト全体で、停止済みを含む資源の片付けを確認します。所有が判別できない資源は操作しません。
 
-今回の追加は観測のみです。試験用審判の隔離と得点操作は含みません。正式な Windows 試走とその後始末は未実施です。
+今回の追加は観測のみです。試験用審判の隔離設定や得点操作を製品に組み込んではいません。
+
+## Windows での得点差終了（計時修正前）
+
+**得点差終了を確認しました。終了後の Crane 受信は未確認です。** [`3fe2a75`](https://github.com/ibis-ssl/Duck/commit/3fe2a7542eea8626d62f8c7c1a18d29f0fa5be05) の試行 `local-20261217T071017Z-017dc595a7294743a722aa312bfa695c` を標準 Windows 試合（各60秒・休憩2秒）で1回実行しました。専用 GC への補助操作は前半進行中の得点設定2回（青–黄 0–0 → 0–8 → 10–8）だけです。
+
+| 同じ試行の記録 | 確認結果 |
+|---|---|
+| 前半残り39.678秒 | 10–8 で GC が STOP。製品の `END_GAME` はローカル送信完了1回。起動2件・期限後0件・再確認付き1件を通して結果不明・進行中・見送りはすべて0件 |
+| MCAP の `/match/referee` | 同じ審判・両チームの 10–8。最終 STOP → 初回 POST_GAME → 製品が確認した POST_GAME のパケット時刻は 1797491507092230 → 1797491507097064 → 1797491508532005 µs。終了理由は `ScoreDifference` |
+| 初回 POST_GAME の後 | 録画に Vision 1,236件・ibis 264フレーム（1427〜1690）。結果 JSON の `finalTracker` は1541 |
+| 終了後の観測 | [中継と Crane の時計の照合](https://github.com/ibis-ssl/Duck/blob/3fe2a7542eea8626d62f8c7c1a18d29f0fa5be05/Testing/Duck.Testing.AppHost/PostGameTransport.cs#L106-L111)で停止。終了コード1、`postGameTransportEvidence` なし。受信がなかったという証明ではない |
+| 後始末 | 10サービスの実行イメージを照合。専用コンテナ・ネットワーク・ボリューム・イメージ残存0件。試行前の他のコンテナ、ネットワーク、ボリュームは不変 |
+
+原本を照合するときの SHA-256：
+
+- `windows-match-result.json`（全イメージ ID は `runningImages`）: `1ffa471c94461ab0893d22d7e604a93412da49e7c837732ba71c256d87f904b2`
+- `match-capture.mcap`（69,327,583 バイト）: `b3dd7e40b393bbcc930239bed56eb7683d7686c8bcb8d30d12e042eb2ed3a50f`
+
+## Crane の受信を測る時計の修正
+
+通信のネットワークを共有していても、コンテナ間で同じ時刻名前空間を使うとは限りません。ibis の観測後に **Crane コンテナ内** で単調時計を読み、同じコンテナの世界モデルを取得してから、もう一度そこで時計を読みます。時計は既存イメージの `/usr/bin/perl` と `Time::HiRes` で Linux の `CLOCK_MONOTONIC` を読みます。時計が読めない場合、途中で時刻名前空間が変わった場合は不合格です。中継の時計や壁時計に代替しません。
+
+[試行時の Crane](https://github.com/ibis-ssl/crane/blob/a2e3aefdb58123ed88fbe24ba327e0186aa1fe75/crane_world_model_publisher/src/world_model_data_provider.cpp#L391-L407) は、新着の Tracker 受信を処理した周期だけ受信・解析の印を付けます。最新の受信時刻が観測開始より後で、解析と[公開直前の記録](https://github.com/ibis-ssl/crane/blob/a2e3aefdb58123ed88fbe24ba327e0186aa1fe75/crane_world_model_publisher/src/world_model_publisher.cpp#L115-L140)までが観測区間に収まる必要があります。利用可能の表示や Vision だけの周期では合格にしません。
+
+| 試合を起動しない対照 | 結果 |
+|---|---|
+| 同じ Crane イメージ（`sha256:07bde37bc10b43232a4c7d0490b658f6d947bfbe499b683e072158a7ffd0aa75`）をネットワークなしで使用 | 新しい時計2回の間に C++ の `steady_clock` が入ることを10/10件確認。別々の実行で読んだ両境界と観測シェルの時刻名前空間も一致 |
+| 保存済み世界モデル3本。名前空間と境界だけを模擬 | 別試行 [#217](https://github.com/ibis-ssl/Duck/pull/217) の受信時刻 443578183824 ns は開始をその1 ns 前にすると採用、1 ns 後または別時計では拒否。#217 の最後と今回の最初は Vision 始まりのため不採用。5/5件が期待どおり |
+| Windows 関連4クラス | 464件成功・1件失敗。失敗は Linux 専用の中継コマンドを Windows で起動する既存試験。試験と同一の DLL を隔離した Linux で実行すると従来コマンドの出力0バイト、記録付きは送信完了3バイト。両方とも終了コード0 |
+
+これは計測の検証です。**修正後の試合は未実施です。** 別試行の世界モデルを今回の受信証拠に足すことはできません。また、観測区間内の新着を確認するもので、個々の UDP パケットの同一性や別の発行者まで証明するものではありません。
 
 ## 合成対照の結果
 
