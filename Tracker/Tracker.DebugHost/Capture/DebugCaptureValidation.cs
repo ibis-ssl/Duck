@@ -196,9 +196,10 @@ internal static class DebugCaptureValidation
         Require(double.IsFinite(interval) && interval > 0 && double.IsFinite(distance) && distance >= 0);
     }
 
-    internal static T ReadExact<T>(JsonElement row)
+    internal static T ReadExact<T>(JsonElement row, Action<T, JsonElement>? restore = null)
     {
         var value = row.Deserialize<T>(DebugCaptureArchive.Json);
+        if (value is not null) restore?.Invoke(value, row);
         Require(value is not null && JsonElement.DeepEquals(row, JsonSerializer.SerializeToElement(value, DebugCaptureArchive.Json)),
             $"録画の {typeof(T).Name} に欠落、未知の項目、または不正な値があります。");
         return value!;

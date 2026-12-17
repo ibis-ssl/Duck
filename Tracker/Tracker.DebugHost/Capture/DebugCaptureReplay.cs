@@ -75,7 +75,8 @@ public sealed class DebugCaptureReplay
                             throw new InvalidDataException("録画したフィールド形状の項目が欠落または矛盾しています。");
                     }
                     var savedFrame = data.GetProperty("frame");
-                    sample.Frame = savedFrame.ValueKind == JsonValueKind.Null ? null : DebugCaptureValidation.ReadExact<TrackerFrame>(savedFrame);
+                    sample.Frame = savedFrame.ValueKind == JsonValueKind.Null ? null :
+                        DebugCaptureValidation.ReadExact<TrackerFrame>(savedFrame, RestoreFramePresence);
                     if (sample.Observation.WorldFrameCommitted != (sample.Frame is not null) ||
                         (sample.Frame is { } frame && (frame.Balls is null || frame.Robots is null ||
                             frame.Balls.Any(b => b is null) || frame.Robots.Any(r => r is null))) ||
@@ -108,6 +109,25 @@ public sealed class DebugCaptureReplay
         s is { Balls: not null, Robots: not null } && s.Balls.Count == s.BallCount && s.Robots.Count == s.RobotCount &&
         s.Balls.All(b => b is not null && double.IsFinite(b.XMm) && double.IsFinite(b.YMm)) &&
         s.Robots.All(r => r is not null && double.IsFinite(r.XMm) && double.IsFinite(r.YMm));
+
+    private static void RestoreFramePresence(TrackerFrame frame, JsonElement saved) =>
+        RestoreArray(frame.SourceDetections, saved.GetProperty("sourceDetections"), (source, detection) =>
+        {
+            RestoreArray(source.Balls, detection.GetProperty("balls"), RestorePresence);
+            RestoreArray(source.RobotsYellow, detection.GetProperty("robotsYellow"), RestorePresence);
+            RestoreArray(source.RobotsBlue, detection.GetProperty("robotsBlue"), RestorePresence);
+        });
+
+    private static void RestoreArray<T>(IReadOnlyList<T> values, JsonElement saved, Action<T, JsonElement> restore) where T : class
+    {
+        if (values is null || saved.ValueKind != JsonValueKind.Array || values.Count != saved.GetArrayLength())
+            throw new InvalidDataException("録画の追跡フレームに不正な検出一覧があります。");
+        for (int i = 0; i < values.Count; i++)
+        {
+            var value = values[i] ?? throw new InvalidDataException("録画の追跡フレームに空の検出があります。");
+            restore(value, saved[i]);
+        }
+    }
 
     // 記録側は protobuf の値と HasX を併記する。値だけをセットすると「未設定」が「明示的な 0」に変わる。
     private static void RestorePresence(IMessage message, JsonElement saved)
