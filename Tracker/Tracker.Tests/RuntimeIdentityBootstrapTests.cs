@@ -9,6 +9,7 @@ using Tracker.RuntimeHost;
 
 namespace Tracker.Tests;
 
+/// <summary>Duck の起動時に資源キーを固定せず、最初の引き渡しで確定する流れを検証します。</summary>
 public sealed class RuntimeIdentityBootstrapTests
 {
     private const string RunId = "run-06a3-fixture";
@@ -16,6 +17,7 @@ public sealed class RuntimeIdentityBootstrapTests
     private const string RoleName = "duck";
     private const string ContainerId = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+    /// <summary>初回に確定した資源キーの再送は受け入れ、別のキーは拒否して現在の識別情報と準備状態を保つことを確認します。</summary>
     [Fact]
     public async Task FirstHandoffBindsTheVerifiedResourceKeyAndRejectsAnotherKey()
     {
@@ -74,6 +76,7 @@ public sealed class RuntimeIdentityBootstrapTests
         Assert.Equal(200, RuntimeVisionDiagnosticsHttpService.GetHealth(receiverDiagnostics, ContainerConfiguration()).StatusCode);
     }
 
+    /// <summary>RuntimeHost 単独構成では Duck だけを登録し、資源キーを指定せずに識別情報の受け付けを有効にすることを確認します。</summary>
     [Fact]
     public async Task RuntimeHostOnlyOptInRegistersDuckAndEnablesUnboundIdentityControl()
     {
