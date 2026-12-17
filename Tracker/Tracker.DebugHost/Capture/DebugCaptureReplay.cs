@@ -38,7 +38,7 @@ public sealed class DebugCaptureReplay
         var capture = new DebugCaptureReplay { Samples = samples };
         var packets = new Dictionary<int, Packet>();
         var vision = new DebugCaptureVisionEvidence();
-        DebugCaptureValidation.Visit(reader, (kind, sequence, data) =>
+        DebugCaptureValidation.Visit(reader, (kind, sequence, utc, data) =>
         {
             switch (kind)
             {
@@ -46,7 +46,7 @@ public sealed class DebugCaptureReplay
                     capture.Settings = data.Clone();
                     break;
                 case "vision":
-                    vision.Observe(data);
+                    vision.Observe(data, utc);
                     break;
                 case "tracker":
                     var snapshot = DebugCaptureValidation.ReadExact<TrackerPacketSnapshotRecord>(data);
@@ -93,7 +93,7 @@ public sealed class DebugCaptureReplay
                             JsonSerializer.SerializeToElement(sample.Observation.TrackedSemanticSummary, DebugCaptureArchive.Json),
                             JsonSerializer.SerializeToElement(DiagnosticsSampleRecord.CreateTrackedSemanticSummary(own), DebugCaptureArchive.Json)))
                             throw new InvalidDataException("自前の追跡標本の座標と、描画フレームが一致しません。");
-                        vision.Check(own.SourceDetections);
+                        vision.Check(own);
                     }
                     break;
                 case "alignment":

@@ -116,6 +116,25 @@ public sealed partial class DebugCaptureArchiveTests
         Assert.False(Assert.Single(restored.Balls).HasArea);
     }
 
+    /// <summary>確定後または確定と同じミリ秒の生 Vision は、元観測を否定する根拠にしません。</summary>
+    [Theory]
+    [InlineData(-2)]
+    [InlineData(0)]
+    public void LaterOrAmbiguousVisionDoesNotReplaceCommittedSource(int processingOffsetMs)
+    {
+        var source = CreateSourceDetection("absent");
+        var later = CreateSourceDetection("explicit-zero");
+        later.Balls[0].X = 28;
+        var path = RecordFixture(samples: 1, detection: source, vision: [VisionDatagram(later)], processingOffsetMs: processingOffsetMs);
+
+        var result = CreateReplayReader(folder).ReadFile(path);
+
+        Assert.Null(result.Error);
+        var ball = Assert.Single(Assert.Single(Assert.Single(result.Capture!.Samples).Frame!.SourceDetections).Balls);
+        Assert.Equal(15, ball.X);
+        Assert.False(ball.HasArea);
+    }
+
     /// <summary>最初の採取前に終了した録画は、同じ形式で設定と標本なしを表示します。</summary>
     [Fact]
     public async Task EmptyCaptureShowsSettingsAndNoSamplesRatherThanAnEmptyDiagnosticsLog()
@@ -241,7 +260,7 @@ public sealed partial class DebugCaptureArchiveTests
         return new SSL_WrapperPacket { Detection = frame }.ToByteArray();
     }
 
-    private string RecordFixture(int samples, TrackerSourceDetectionFrame? detection = null, byte[][]? vision = null)
+    private string RecordFixture(int samples, TrackerSourceDetectionFrame? detection = null, byte[][]? vision = null, int processingOffsetMs = 2)
     {
         var (recorder, profiles) = Create();
         using (recorder)
@@ -278,6 +297,7 @@ public sealed partial class DebugCaptureArchiveTests
                     TrackedSnapshot = new TrackedSnapshot(new TrackerFrame
                     {
                         FrameNumber = (uint)i, Balls = [new TrackedBallState { XMm = 10 * i }],
+                        ProcessedAtNs = t.AddMilliseconds(processingOffsetMs).ToUnixTimeMilliseconds() * 1_000_000L,
                         SourceDetections = detection is null ? [] : [detection]
                     }, time, "fast", 0, 0)
                 });

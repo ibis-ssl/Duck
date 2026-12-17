@@ -10,14 +10,15 @@ namespace Tracker.DebugHost.Capture;
 internal sealed class DebugCaptureVisionEvidence
 {
     private readonly record struct DetectionKey(uint CameraId, uint FrameNumber, long EventTimeNs);
+    private readonly record struct Receipt(string Fingerprint, long ReceivedAtMs);
 
     private static readonly JsonSerializerOptions ObservationJson = new(DebugCaptureArchive.Json)
         { NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals };
 
-    private readonly Dictionary<DetectionKey, string> first = [];
-    private readonly HashSet<(DetectionKey Key, string Fingerprint)> alternatives = [];
+    private readonly Dictionary<DetectionKey, Receipt> first = [];
+    private readonly Dictionary<DetectionKey, List<Receipt>> alternatives = [];
 
-    internal void Observe(JsonElement data)
+    internal void Observe(JsonElement data, DateTimeOffset receivedAt)
     {
         if (!data.TryGetProperty("payload", out var payload) || payload.ValueKind != JsonValueKind.String ||
             !payload.TryGetBytesFromBase64(out var bytes))
@@ -32,21 +33,36 @@ internal sealed class DebugCaptureVisionEvidence
         double seconds = detection.TCapture > 0 ? detection.TCapture : detection.TSent;
         long timeNs = (long)Math.Round(seconds * 1_000_000_000d, MidpointRounding.AwayFromZero);
         var key = new DetectionKey(detection.CameraId, detection.FrameNumber, timeNs);
-        var fingerprint = Fingerprint(detection.Balls, detection.RobotsYellow, detection.RobotsBlue);
-        if (!first.TryAdd(key, fingerprint) && first[key] != fingerprint)
-            alternatives.Add((key, fingerprint));
+        var receipt = new Receipt(Fingerprint(detection.Balls, detection.RobotsYellow, detection.RobotsBlue),
+            receivedAt.ToUnixTimeMilliseconds());
+        if (first.TryAdd(key, receipt)) return;
+        var previous = first[key];
+        if (previous.Fingerprint == receipt.Fingerprint && previous.ReceivedAtMs <= receipt.ReceivedAtMs) return;
+        if (!alternatives.TryGetValue(key, out var other))
+            alternatives.Add(key, other = []);
+        other.Add(receipt);
     }
 
-    internal void Check(IReadOnlyList<TrackerSourceDetectionFrame> sources)
+    internal void Check(TrackerFrame frame)
     {
-        foreach (var source in sources)
+        // 確定時刻はミリ秒精度。後着は元入力でなく、同じミリ秒だけでは前後を断定できない。
+        var processedAtMs = frame.ProcessedAtNs > 0 ? frame.ProcessedAtNs / 1_000_000L : long.MaxValue;
+        foreach (var source in frame.SourceDetections)
         {
             var key = new DetectionKey(source.CameraId, source.SourceFrameNumber, source.EventTimestampNs);
-            // 収録開始前に使った観測は、描画フレームだけに残る。別のパケットで補わない。
             if (!first.TryGetValue(key, out var recorded)) continue;
             var fingerprint = Fingerprint(source.Balls, source.RobotsYellow, source.RobotsBlue);
-            if (fingerprint != recorded && !alternatives.Contains((key, fingerprint)))
-                throw new InvalidDataException("生 Vision パケットと、追跡フレームの元観測が一致しません。");
+            bool Matches(Receipt r) => r.ReceivedAtMs <= processedAtMs && r.Fingerprint == fingerprint;
+            var hasEarlier = recorded.ReceivedAtMs < processedAtMs;
+            if (Matches(recorded)) continue;
+            if (alternatives.TryGetValue(key, out var other))
+            {
+                if (other.Any(Matches)) continue;
+                hasEarlier |= other.Any(r => r.ReceivedAtMs < processedAtMs);
+            }
+
+            // 収録開始前に使った観測など、時刻から照合できる入力がなければ記録した元観測を保つ。
+            if (hasEarlier) throw new InvalidDataException("生 Vision パケットと、追跡フレームの元観測が一致しません。");
         }
     }
 
