@@ -13,7 +13,7 @@ Duck を Windows と Docker のどちらで動かすかによって、試合の�
 | 目的 | 起動方法 | 共通の5つに加えて動くもの | 動かないもの |
 | --- | --- | --- | --- |
 | Windows で手動試験 | 引数なし | Windows の Duck と Docker をつなぐ UDP 転送 | 青の対戦 AI、自動審判、試合の自動進行と自動録画、Docker 内の Duck |
-| Windows で自動試合 | `--play-match` | UDP 転送、青の対戦 AI、自動審判、観測用トラッカーとビューワー。Windows の AppHost が試合を進め、MCAP を保存 | Docker 内の Duck、Docker 側の試合制御 `match-controller`、`ssl-log-recorder` |
+| Windows で自動試合 | `--play-match` | UDP 転送、青の対戦 AI、自動審判、観測用トラッカー、Duck の追跡結果を表示する画面。Windows の AppHost が試合を進め、MCAP を保存 | Docker 内の Duck、Docker 側の試合制御 `match-controller`、`ssl-log-recorder` |
 | Docker 内で自動試合 | `--play-docker-match` | 青の対戦 AI、自動審判、`match-controller`、`ssl-log-recorder`。Duck も Docker 内 | Windows の Duck、Windows／Docker 間の開発用 UDP 転送、Windows 試合の観測サービスと MCAP 録画 |
 
 次のコマンドはリポジトリの最上位で実行します。
@@ -48,24 +48,41 @@ git submodule update --init -- SslProto/src/external/ssl-game-controller SslProt
 dotnet run --file scripts/start-duck-simulation.cs -- --play-match --half-seconds 300 --half-time-seconds 0
 ```
 
-Windows 標準試走では、Duck の試合録画は保存し、Crane の別の ROS バッグは既定で作成しません。Crane の録画が必要な試走だけ、起動時の環境変数 `Testing__WindowsMatch__CraneRecordingEnabled` を `true` にしてください。AppHost YAML の項目は `Testing:WindowsMatch:CraneRecordingEnabled` です。Windows 診断や他の起動経路には適用しません。
+Windows 標準試走では Duck が試合を録画します。Crane が別に行う ROS の録画は既定で無効です。Crane の録画が必要な試走だけ、起動時の環境変数 `Testing__WindowsMatch__CraneRecordingEnabled` を `true` にしてください。AppHost YAML の項目は `Testing:WindowsMatch:CraneRecordingEnabled` です。Windows 診断や他の起動経路には適用しません。
 
 Windows 標準試合は `PREPARE_KICKOFF` から `NORMAL_START` の送信まで15秒、送信完了後の審判 UDP と Game Controller API の照合まで5秒、その後 `RUNNING` の確認まで10秒です。`RUNNING` から `POST_GAME` までの上限は各半148秒以下で休憩を含む合計が300秒以下なら5分、それ以外は30分です。停止中も時間が経過するため完走は保証されません。`PK` 戦と `PK` 中の停止・続行切替には対応しません。各段階と失敗条件は[試合の設計・制限](duck-development-udp-design.md#実機記録と受入状況)を参照してください。
 
 ## 結果を確認する
 
-- **Windows `base`** — Aspire Dashboard、起動端末、`artifacts/duck-simulation/<stack-id>/apphost-*.stdout-stderr.log` を確認します。
-- **Windows `--play-match`** — `artifacts/duck-simulation/<run-id>/windows-match-result.json` の起動、通信、試合開始、時計、終了の証拠を確認します。環境の起動成功だけでは試合完走になりません。`RUNNING` 後の時計進行と `POST_GAME` を確認してください。
-- **Windows の録画** — 同じ試行フォルダの `windows-match-recording-result.json` で録画状態と保存先を確認します。完成時は `recording/match-capture.mcap` に保存します。[録画と再生](duck-development-udp-design.md#windows-標準試走の録画と再生)
-- **Docker `--play-docker-match`** — 試合結果は Windows の一時フォルダにある `duck-aspire-match-results/<stackId>/match-result.json` で確認します。終了判定と失敗理由は[試合結果の読み方](../Tracker/Design/Testing/aspire-apphost-match.md#試合結果を読む)を参照してください。
+### Windows で手動試験（引数なし・`base`）
+
+Aspire Dashboard と起動端末で起動状況を確認します。AppHost のログは `artifacts/duck-simulation/<stack-id>/apphost-*.stdout-stderr.log` です。
+
+### Windows で自動試合（`--play-match`）
+
+**録画が完成していても、試合が完走したとは限りません。** 同じ試行の `artifacts/duck-simulation/<run-id>/` で次の二つを確認します。
+
+**試合：`windows-match-result.json`**
+
+起動・通信・試合開始の記録に加え、`RUNNING` 後に時計が進み、`POST_GAME` に到達したかを確認します。試合終了後の通信確認も通ると、`status` は `passed` になります。
+
+**録画：`windows-match-recording-result.json`**
+
+`status` が `complete` なら、録画は `recording/match-capture.mcap` にあります。`archives` は試行フォルダからの相対パスで保存先を示します。[録画と再生](duck-development-udp-design.md#windows-標準試走の録画と再生)
 
 [#241 のキャッシュなし受入記録](https://github.com/ibis-ssl/Duck/pull/241#issuecomment-7648322255)は実装版 `1aca53890f49738d902223b5b92b09a799ae43a2` の `--play-match` 実測です。#218 の候補コミット自体の実機結果ではありません。`--play-match` の15秒期限と配置確認の詳細は [Windows 試合設計](duck-development-udp-design.md)を参照してください。
 
-## 設計と診断
-- [試験環境の全体構成図（原寸）](duck-architecture.dio.svg)
+### Docker 内で自動試合（`--play-docker-match`）
 
-- [試験環境の配置と起動](../Tracker/Design/Testing/aspire-simulation-test-environment.md)
-- [起動するサービスと試合結果](../Tracker/Design/Testing/aspire-apphost-resources.md)
-- [通信と診断ログの読み方](../Tracker/Design/Testing/aspire-apphost-diagnostics.md)
-- [準備確認・停止と回収](../Tracker/Design/Testing/aspire-apphost-readiness.md)
-- [Windows／Docker UDP 転送](duck-development-udp-design.md)
+Windows の一時フォルダで `duck-aspire-match-results/<stackId>/match-result.json` を開きます。終了判定と失敗理由は[試合結果の読み方](../Tracker/Design/Testing/aspire-apphost-match.md#試合結果を読む)で確認します。
+
+## 設計と診断
+
+| 確かめたいこと | 参照先 |
+| --- | --- |
+| 試験環境の全体像 | [試験環境の全体構成図（原寸）](duck-architecture.dio.svg) |
+| どの処理をどこで動かすか | [試験環境の配置と起動](../Tracker/Design/Testing/aspire-simulation-test-environment.md) |
+| 対戦と観測をどのサービスが担うか | [起動するサービスと試合結果](../Tracker/Design/Testing/aspire-apphost-resources.md) |
+| 試験がどこで止まったか | [通信と診断ログの読み方](../Tracker/Design/Testing/aspire-apphost-diagnostics.md) |
+| 起動後と終了時に何を確認するか | [準備確認・停止と回収](../Tracker/Design/Testing/aspire-apphost-readiness.md) |
+| Windows と Docker の間で何を送るか | [Windows／Docker UDP 転送](duck-development-udp-design.md) |
