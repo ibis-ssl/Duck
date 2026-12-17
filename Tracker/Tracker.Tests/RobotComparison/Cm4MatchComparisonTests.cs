@@ -448,6 +448,83 @@ public sealed class Cm4MatchComparisonTests
         Assert.Equal(0, json.RootElement.GetProperty("registered").GetInt32());
     }
 
+    /// <summary>静止中に有効な停止指令を受けた機体は、以後の運動で時計を照合できれば、同じ推定結果も採点できる。</summary>
+    [Fact]
+    public void AScoredCommandDoesNotNeedToChangeTheSelectedRobot()
+    {
+        var result = Run("stopWhileStill", cameraCoverage: true, scoreRobot: "7");
+        using var document = JsonDocument.Parse(result.Json);
+        var root = document.RootElement;
+        var scores = root.GetProperty("results");
+        Assert.True(scores.GetProperty("scoredWithCommand").GetInt32() > 0);
+        Assert.Equal(0, scores.GetProperty("scoredWithCommandEffect").GetInt32());
+        Assert.Equal(scores.GetProperty("all").GetProperty("baseline").GetRawText(),
+            scores.GetProperty("all").GetProperty("controlled").GetRawText());
+        Assert.True(root.GetProperty("comparable").GetBoolean(), result.Error);
+        Assert.Equal(0, result.Code);
+    }
+
+    /// <summary>組に対応する指令が撮影の間で失効しても比較でき、採点範囲外の指令や時刻のずれでは比較できない。</summary>
+    [Theory]
+    [InlineData("expiredCommand", 0)]
+    [InlineData("intermittentCommand", 0)]
+    [InlineData("afterVision", 2)]
+    [InlineData("unscoredCommand", 2)]
+    [InlineData("noCommands", 2)]
+    [InlineData("wrongClock", 2)]
+    public void SelectedRobotNeedsCommandAndSynchronizedTruth(string fixture, int expectedCode)
+    {
+        var result = Run(fixture, cameraCoverage: true, scoreRobot: "7");
+        Assert.Equal(expectedCode, result.Code);
+        using var json = JsonDocument.Parse(result.Json);
+        Assert.Equal(expectedCode == 0, json.RootElement.GetProperty("comparable").GetBoolean());
+    }
+
+    /// <summary>発進区間を覆った指令が初回出力までに失効しても、物理位置と両方式の出力が揃えば差ゼロを採点する。</summary>
+    [Theory]
+    [InlineData(true, 1, true)]
+    [InlineData(true, 0, false)]
+    [InlineData(false, 1, false)]
+    public void SameOutputAtCommandedOnsetNeedsPairedTruth(bool hasTruth, int withCommand, bool expected)
+    {
+        var scores = new Cm4MatchScores(cameraCoverage: true);
+        var robot = new Cm4MatchScores.Robot();
+        if (hasTruth) AddStationaryTruth(robot);
+        var sameOutput = new TrackedRobotState { XMm = 1 };
+        scores.Add(robot, 200_000_000L, null, sameOutput, sameOutput, null,
+            new(Cm4MatchCameraGaps.Phase.PrimaryMissing, null, null, false), new(1, withCommand));
+        Assert.Equal(expected, scores.HasPairedCommand);
+        var pair = JsonSerializer.SerializeToElement(scores.CameraResult()).GetProperty("primaryMissing")
+            .GetProperty("onsets").GetProperty("firstOutputWithMovingCommand");
+        Assert.Equal(expected ? 1 : 0, pair.GetProperty("count").GetInt32());
+        Assert.Equal(pair.GetProperty("baseline").GetRawText(), pair.GetProperty("controlled").GetRawText());
+    }
+
+    /// <summary>有効期限内の出力がない指令は、出力の長い途切れをまたいで採点の根拠にしない。</summary>
+    [Theory]
+    [InlineData(16, true)]
+    [InlineData(80, false)]
+    public void ExpiredCommandOnlyCountsAcrossConsecutivePairedOutputs(int gapMs, bool expected)
+    {
+        var scores = new Cm4MatchScores();
+        var robot = new Cm4MatchScores.Robot();
+        AddStationaryTruth(robot);
+        var same = new TrackedRobotState();
+        scores.Add(robot, 180_000_000L, null, same, same, null);
+        scores.Add(robot, (180 + gapMs) * 1_000_000L, null, same, same, null, commandBetweenOutputs: true);
+        Assert.Equal(expected, scores.HasPairedCommand);
+    }
+
+    private static void AddStationaryTruth(Cm4MatchScores.Robot robot)
+    {
+        for (var ms = 0; ms <= 400; ms += 8)
+        {
+            var feedback = new byte[128];
+            (feedback[0], feedback[1], feedback[2], feedback[3]) = (0xab, 0xea, 10, (byte)(ms / 8));
+            robot.Reference.Add(ms * 1_000_000L, feedback);
+        }
+    }
+
     /// <summary>片側欠測直後の復帰と、両側欠測を挟んだ再検出は混ぜない。</summary>
     [Theory]
     [InlineData("returnAfterPrimaryGap", 2)]
@@ -514,6 +591,7 @@ public sealed class Cm4MatchComparisonTests
             if (t % 4 == 0 && (defect switch
                 {
                     "noCommands" => false,
+                    "stopWhileStill" => t is >= 160 and <= 320,
                     "afterVision" => t == 2400,
                     "unscoredCommand" => t == 2300,
                     "expiredCommand" => t == 628,

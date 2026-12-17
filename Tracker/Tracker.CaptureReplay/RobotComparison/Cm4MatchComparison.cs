@@ -111,7 +111,8 @@ internal sealed class Cm4MatchComparison
                 Track(SSL_WrapperPacket.Parser.ParseFrom(packet.Data.Span));
             }
         }
-        var comparable = registered > 0 && scores.HasScoredCommandEffect && scores.HasMotion;
+        var commandScored = scoredRobot.HasValue ? scores.HasPairedCommand : scores.HasScoredCommandEffect;
+        var comparable = registered > 0 && scores.HasMotion && commandScored;
         var summary = new
         {
             comparable, frames = offsets.Count, cameras = cameras.Count,
@@ -140,7 +141,9 @@ internal sealed class Cm4MatchComparison
         }
         if (!comparable)
         {
-            throw new InvalidDataException("採点できた指令の効果、または撮影と物理位置の時刻対応を確認できません。");
+            throw new InvalidDataException(scoredRobot.HasValue
+                ? "対象機の指令に対応する採点、または撮影と物理位置の時刻対応を確認できません。"
+                : "採点できた指令の効果、または撮影と物理位置の時刻対応を確認できません。");
         }
     }
 
@@ -196,7 +199,8 @@ internal sealed class Cm4MatchComparison
                 if (x.VXMmPerS != y.VXMmPerS || x.VYMmPerS != y.VYMmPerS) changed++;
                 var raw = left.SourceDetections.Where(d => d.EventTimestampNs == at)
                     .SelectMany(d => d.RobotsYellow).FirstOrDefault(r => r.HasRobotId && r.RobotId == x.RobotId);
-                scores.Add(player.Scores, wireAt, player.SpeedAt(at), x, y, raw, evidence, onset);
+                var speed = player.SpeedAt(at, out var commandBetweenOutputs);
+                scores.Add(player.Scores, wireAt, speed, x, y, raw, evidence, onset, commandBetweenOutputs);
             }
             var missingBase = right.Robots.Count(r => IsOwn(r)
                 && !left.Robots.Any(p => p.Team == Team && p.RobotId == r.RobotId));
@@ -286,11 +290,13 @@ internal sealed class Cm4MatchComparison
         }
 
         // 出力確定までに届いた、撮影時刻より先の目標を採点の条件に使わない。
-        internal double? SpeedAt(long time)
+        internal double? SpeedAt(long time, out bool commandBetweenOutputs)
         {
+            commandBetweenOutputs = false;
             while (goals.TryPeek(out var next) && next.TimeNs <= time)
             {
                 current = goals.Dequeue();
+                commandBetweenOutputs |= current.Speed.HasValue;
             }
             return time - current.TimeNs is >= 0 and < 20_000_000 ? current.Speed : null;
         }

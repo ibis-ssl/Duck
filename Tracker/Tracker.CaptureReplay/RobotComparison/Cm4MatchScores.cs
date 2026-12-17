@@ -57,7 +57,8 @@ internal sealed class Cm4MatchScores(bool cameraCoverage = false)
     }
 
     internal void Add(Robot robot, long at, double? goal, TrackedRobotState baseline, TrackedRobotState controlled,
-        SSL_DetectionRobot? raw, Cm4MatchCameraGaps.Evidence evidence = default, Onsets onsets = default)
+        SSL_DetectionRobot? raw, Cm4MatchCameraGaps.Evidence evidence = default, Onsets onsets = default,
+        bool commandBetweenOutputs = false)
     {
         var consecutive = robot.PreviousNs != 0 && at - robot.PreviousNs is > 0 and <= 40_000_000;
         var a = new Estimate(baseline, consecutive ? robot.PreviousBaseline : null);
@@ -86,6 +87,7 @@ internal sealed class Cm4MatchScores(bool cameraCoverage = false)
         }
         scored++;
         if (goal.HasValue) scoredWithCommand++;
+        HasPairedCommand |= goal.HasValue || (consecutive && commandBetweenOutputs);
         // 同一撮影・設定に対し、速度指令だけが異なる対の実出力で判定する。
         // 指令が失効しても、すでに更新された推定状態には差が残る。
         var commandEffect = a.Position != b.Position || a.Velocity != b.Velocity;
@@ -114,6 +116,7 @@ internal sealed class Cm4MatchScores(bool cameraCoverage = false)
             if (onsets.WithMovingCommand > 0)
             {
                 firstOutputAtOnsetWithMovingCommand?.Add(a, b, window);
+                HasPairedCommand = true;
             }
         }
         if (initialSpeed < 100 && finalSpeed >= 250)
@@ -178,6 +181,10 @@ internal sealed class Cm4MatchScores(bool cameraCoverage = false)
     }
 
     internal bool HasScoredCommandEffect => scoredWithCommandEffect > 0;
+
+    // 指令付きの比較が成立したかは、二方式が異なる結果を出したかとは別。
+    // 発進区間を覆った指令は、初回出力の時点では失効している場合もある。
+    internal bool HasPairedCommand { get; private set; }
 
     // 動いている機体で前後 30 ms より今が近く、差が物理演算 1 周期未満であること。
     internal bool HasMotion => anchors >= 20 && alignedError < Math.Min(earlyError, unalignedError)
