@@ -8,7 +8,7 @@ Duck を Windows と Docker のどちらで動かすかによって、試合の�
 
 ## 起動経路を選ぶ
 
-3経路とも、シミュレータ、ゲームコントローラー、Crane、CM4 シミュレータ、Duck を使います。違うのは Duck の実行場所と、試合を自動で進めるサービスです。
+3経路とも、シミュレータ、審判情報を送信する Game Controller、Crane、CM4 シミュレータ、Duck を使います。違うのは Duck の実行場所と、試合を自動で進めるサービスです。
 
 | 目的 | 起動方法 | 共通の5つに加えて動くもの | 動かないもの |
 | --- | --- | --- | --- |
@@ -24,7 +24,7 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 dotnet run --file scripts/start-duck-simulation.cs -- --play-docker-match
 ```
 
-試合を自分で操作する場合は、引数なしで起動した後、Aspire Dashboard に表示されるゲームコントローラーの接続先を開きます。試合の通信だけを診断するなら `--windows-match-diagnostic` を使います。この診断は試合の受入結果には含めません。
+試合を自分で操作するには、引数なしで起動し、Aspire Dashboard の `game-controller` に表示された接続先を開きます。試合の通信だけを診断するなら `--windows-match-diagnostic` を使います。この診断は試合の受入結果には含めません。
 
 設定の入口は [apphost.yaml](Duck.Testing.AppHost/apphost.yaml) です。初期値は YAML にあり、起動ツールが経路に合わせて値を上書きします。たとえば `--play-match` は AppHost の `base` に対戦用資源を追加する経路で、`match` ではありません。直接起動のモード、別の YAML の使い方、上書きの順序は [AppHost の設定](../Tracker/Design/Testing/aspire-apphost-yaml.md)を参照してください。Duck 単体の `appsettings.yaml` とは別です。
 
