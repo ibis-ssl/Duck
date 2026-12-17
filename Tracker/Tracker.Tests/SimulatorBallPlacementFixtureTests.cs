@@ -109,7 +109,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.Equal("confirmed", Assert.Single(fixture.Events).Status);
     }
 
-    /// <summary>得点が変わらなくてもハーフタイムから後半開始前への遷移を観測すると、配置指示を1回送り、後続の観測で確認済みにすることを確認します。</summary>
+    /// <summary>同じ得点で後半開始前に移るだけでは配置を指示せず、青のキックオフ準備指示を観測して1回送り、次の観測で配置を確認済みにすることを確認します。</summary>
     [Fact]
     public async Task SendsBallOnlyForObservedScoreInvariantHalfTimeToSecondHalfKickoff()
     {
@@ -863,7 +863,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.Equal("sent_unconfirmed", Assert.Single(fixture.Events).Status);
     }
 
-    /// <summary>API の配置先が UDP の指定位置と異なると、ペナルティーの配置指示を送らず未送信と記録することを確認します。</summary>
+    /// <summary>ペナルティーの指定位置が UDP と試合状態では X 座標 −3.5 m でも、継続状態の API では −3.4 m なら配置を指示しないことを確認します。</summary>
     [Fact]
     public async Task DoesNotPlacePenaltyBallWhenApiTargetDoesNotMatchUdpDesignatedTarget()
     {
@@ -896,7 +896,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.Equal("not_sent", Assert.Single(fixture.Events).Status);
     }
 
-    /// <summary>次の指示を妨げている理由がボールの場外なら、ペナルティーの配置指示を送らず未送信と記録することを確認します。</summary>
+    /// <summary>次の指示を妨げている理由がボールの場外だけなら、ペナルティーの配置指示を送らず未送信と記録することを確認します。</summary>
     [Fact]
     public async Task DoesNotPlacePenaltyBallWhenNextCommandIsBlockedForAnotherReason()
     {
