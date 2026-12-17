@@ -56,12 +56,12 @@ public sealed class RefereeApiMatcherTests
     {
         await using var fixture = await MatchFixture.CreateAsync(Referee.Types.Command.Stop);
         var control = new ClockEndControl();
-        var source = new DrivenLifecycleSource(async (index, token) =>
+        var stops = new Queue<RefereeLifecycleObservation>();
+        var postGameIndex = clockEnd ? 4 : 1;
+        long sequence = 0;
+        for (var index = 1; index <= postGameIndex; index++)
         {
-            var stop = clockEnd && index <= 3;
-            if (!stop && index != (clockEnd ? 4 : 1))
-                await Task.Delay(Timeout.InfiniteTimeSpan, token);
-
+            var stop = index < postGameIndex;
             var packet = CreatePacket((uint)(7 + index), Referee.Types.Command.Stop);
             packet.Stage = stop ? Referee.Types.Stage.NormalSecondHalf : Referee.Types.Stage.PostGame;
             packet.PacketTimestamp = stop ? (ulong)index : timestamp;
@@ -73,8 +73,18 @@ public sealed class RefereeApiMatcherTests
                 continueActions: stop ? ClockEndControl.Continuation.ContinueActions : [],
                 stage: stop ? "NORMAL_SECOND_HALF" : apiStage,
                 blueScore: !stop && missing ? null : stop ? 0u : apiBlue));
-            await fixture.ReadAsync();
-        }, fixture.Matcher);
+            var pair = await fixture.ReadAsync();
+            if (stop)
+            {
+                Assert.True(pair.IsReady, pair.Reason);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                var matched = await fixture.Matcher.WaitForNextAsync(sequence, timeout.Token);
+                stops.Enqueue(matched);
+                sequence = matched.RequestSequence;
+            }
+        }
+
+        var source = new PreparedStopSource(stops, fixture.Matcher);
         var driver = new RefereeDriverFixture(fixture.Service, control, source);
 
         var result = await driver.ContinueMatchUntilPostGameAsync(
@@ -141,6 +151,15 @@ public sealed class RefereeApiMatcherTests
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
             await continuation.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    /// <summary>試合の制限時間に入力の準備を含めず、停止の照合結果を順に返した後は実際の照合器で試合終了を待つ。</summary>
+    private sealed class PreparedStopSource(Queue<RefereeLifecycleObservation> stops, RefereeApiMatcher matcher)
+        : IRefereeLifecycleObservationSource
+    {
+        /// <summary>準備した停止情報を使い切ったら、直前より新しい審判情報を待つ。</summary>
+        public Task<RefereeLifecycleObservation> WaitForNextAsync(long sequence, CancellationToken token) =>
+            stops.TryDequeue(out var stop) ? Task.FromResult(stop) : matcher.WaitForNextAsync(sequence, token);
     }
 
     private sealed class DrivenLifecycleSource(
