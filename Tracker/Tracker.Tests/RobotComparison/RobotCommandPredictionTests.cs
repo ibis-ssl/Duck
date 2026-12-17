@@ -151,19 +151,25 @@ public sealed class RobotCommandPredictionTests(ITestOutputHelper output)
 
     /// <summary>静止中に 1 枚だけ横へずれて戻っても、指令だけで前進速度を増やし続けない。</summary>
     /// <param name="cameras">交互に撮影するカメラの台数。</param>
+    /// <param name="periodMs">指令を出す間隔（ms）。各撮影の 1 ms 前にも有効な指令を出す。</param>
+    /// <param name="offset">1 番カメラに固有の X 座標のずれ（mm）。</param>
     [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    public void ReturningFromOneSidewaysOutlierLimitsFalseForwardSpeed(int cameras)
+    [InlineData(1, 1, 0f)]
+    [InlineData(2, 1, 0f)]
+    [InlineData(1, 10, 0f)]
+    [InlineData(2, 10, 0f)]
+    [InlineData(2, 1, 4f)]
+    public void ReturningFromOneSidewaysOutlierLimitsFalseForwardSpeed(int cameras, int periodMs, float offset)
     {
-        var engine = ObserveSidewaysOutlier(cameras);
+        var engine = ObserveSidewaysOutlier(cameras, periodMs, otherX: offset);
         var peak = 0d;
         for (var ms = 1410; ms <= 1800; ms += 10)
         {
-            var packet = Frame(ms);
-            packet.Detection.CameraId = (uint)((ms / 10) % cameras);
+            var camera = (uint)((ms / 10) % cameras);
+            var packet = Frame(ms, camera == 1 ? offset : 0);
+            packet.Detection.CameraId = camera;
             peak = Math.Max(peak, Math.Abs(Read(engine, packet).VXMmPerS));
-            QueueForward(engine, ms);
+            QueueForward(engine, ms, periodMs);
         }
 
         Assert.InRange(peak, 0, 80);
@@ -185,25 +191,74 @@ public sealed class RobotCommandPredictionTests(ITestOutputHelper output)
         Assert.InRange(projected.VXMmPerS - observed.VXMmPerS, 35, 40.001);
     }
 
-    private static TrackerEngine ObserveSidewaysOutlier(int cameras)
+    /// <summary>最初の静止位置が 4 mm 前にずれていても、戻った位置からの発進に追従する。</summary>
+    [Fact]
+    public void LaunchAfterReturnIsNotHeldUntilTheRobotPassesTheFirstMeasurement()
+    {
+        var engine = ObserveSidewaysOutlier(1, initialX: 4);
+        for (var elapsed = 0; elapsed < 50; elapsed += 10)
+        {
+            Read(engine, Frame(1410 + elapsed, 0.002f * elapsed * elapsed));
+            QueueForward(engine, 1410 + elapsed);
+        }
+        var moved = Read(engine, Frame(1460, 5));
+
+        // 4,000 mm/s² で 50 ms 加速し、5 mm 進んだときの真値は 200 mm/s。
+        Assert.InRange(Math.Abs(moved.VXMmPerS - 200), 0, 80);
+    }
+
+    /// <summary>復帰を確認したカメラが欠けたときも、別のカメラに映る発進に追従する。</summary>
+    /// <param name="offset">1 番カメラに固有の X 座標のずれ（mm）。</param>
+    [Theory]
+    [InlineData(0f)]
+    [InlineData(-4f)]
+    public void LaunchOnAnotherCameraIsNotHeldByTheLastStationaryFrame(float offset)
+    {
+        var engine = ObserveSidewaysOutlier(2, otherX: offset);
+        var before = Frame(1410, offset);
+        before.Detection.CameraId = 1;
+        Read(engine, before);
+        QueueForward(engine, 1410);
+        Read(engine, Frame(1420));
+        QueueForward(engine, 1420);
+
+        // 0 番の映像が途絶え、1 番だけが 20 ms ごとに届く。
+        for (var elapsed = 10; elapsed <= 90; elapsed += 20)
+        {
+            var packet = Frame(1420 + elapsed, offset + 0.002f * elapsed * elapsed);
+            packet.Detection.CameraId = 1;
+            var moved = Read(engine, packet);
+            Assert.InRange(Math.Abs(moved.VXMmPerS - 4 * elapsed), 0, 80);
+            if (elapsed < 90)
+            {
+                QueueForward(engine, 1420 + elapsed);
+                QueueForward(engine, 1430 + elapsed);
+            }
+        }
+    }
+
+    private static TrackerEngine ObserveSidewaysOutlier(
+        int cameras, int periodMs = 1, float initialX = 0, float otherX = 0)
     {
         var engine = new TrackerEngine(Blue);
         for (var ms = 1000; ms <= 1400; ms += 10)
         {
-            var packet = Frame(ms, y: ms == 1400 ? 13 : 0);
-            packet.Detection.CameraId = (uint)((ms / 10) % cameras);
+            var camera = (uint)((ms / 10) % cameras);
+            var x = camera == 1 ? otherX : ms == 1000 ? initialX : 0;
+            var packet = Frame(ms, x, y: ms == 1400 ? 13 : 0);
+            packet.Detection.CameraId = camera;
             Read(engine, packet);
             if (ms >= 1100)
             {
-                QueueForward(engine, ms);
+                QueueForward(engine, ms, periodMs);
             }
         }
         return engine;
     }
 
-    private static void QueueForward(TrackerEngine engine, int ms)
+    private static void QueueForward(TrackerEngine engine, int ms, int periodMs = 1)
     {
-        for (var i = 0; i < 10; i++)
+        for (var i = periodMs - 1; i < 10; i += periodMs)
         {
             Assert.True(engine.TryQueueRobotVelocity(Blue, 0, (ms + i) * 1_000_000L, 1000, 0));
         }

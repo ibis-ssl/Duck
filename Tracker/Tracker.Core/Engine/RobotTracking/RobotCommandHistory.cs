@@ -38,17 +38,22 @@ internal sealed class RobotCommandHistory
     {
         if (anchor is { } first && sample.SourceNs - lastSeenNs < ResponseNs)
         {
-            if (sample.Camera != first.Camera || sample.SourceNs <= lastSeenNs)
+            if (sample.SourceNs <= lastSeenNs)
             {
                 return;
             }
+            // 復帰の確認には同じカメラが必要。確認後は別カメラの観測でも発進を見落とさない。
             excursion = excursion?.Observe(sample);
+            if (sample.Camera != first.Camera)
+            {
+                return;
+            }
             if (double.Hypot(sample.Value.X - first.Value.X, sample.Value.Y - first.Value.Y) > StillRadiusMm)
             {
                 // 加速から減速に転じる一瞬を拾わないよう、静止を 2 区間確認した場所だけを覚える。
                 if (lastSeenNs - first.SourceNs >= 2 * ResponseNs)
                 {
-                    excursion = new Excursion(first.Value.X, first.Value.Y);
+                    excursion = new Excursion(Position.From(first));
                 }
                 anchor = sample;
             }
@@ -61,21 +66,41 @@ internal sealed class RobotCommandHistory
         lastSeenNs = sample.SourceNs;
     }
 
+    private readonly record struct Position(long TimeNs, int Camera, double X, double Y)
+    {
+        internal bool AheadOf(Position origin, Velocity command)
+            => (X - origin.X) * command.Vx + (Y - origin.Y) * command.Vy > 0;
+
+        internal static Position From(RobotSample sample)
+            => new(sample.SourceNs, sample.Camera, sample.Value.X, sample.Value.Y);
+    }
+
     // 長く静止した地点から 1 枚だけ離れ、次の同一カメラの撮影で戻ったかを記憶する。
     private readonly record struct Excursion(
-        double RestX, double RestY, (long SinceNs, double X, double Y)? Return = null)
+        Position Rest, Position? Return = null, Position Primary = default,
+        Position? OtherStart = null, Position Latest = default)
     {
         internal Excursion? Observe(RobotSample sample)
         {
-            var since = Return?.SinceNs ?? sample.SourceNs;
-            var dx = sample.Value.X - RestX;
-            var dy = sample.Value.Y - RestY;
-            if (sample.SourceNs - since >= ResponseNs || double.Hypot(dx, dy) > StillRadiusMm)
+            var next = Position.From(sample);
+            if (next.Camera != Rest.Camera)
+            {
+                // カメラ間の固定ずれを前進と誤らないよう、そのカメラの初回位置と比較する。
+                var origin = OtherStart is { } other && other.Camera == next.Camera ? other : next;
+                return this with { OtherStart = origin, Latest = next };
+            }
+            if ((Return is { } first && next.TimeNs - first.TimeNs >= ResponseNs)
+                || double.Hypot(next.X - Rest.X, next.Y - Rest.Y) > StillRadiusMm)
             {
                 return null;
             }
-            return this with { Return = (since, dx, dy) };
+            return this with { Return = Return ?? next, Latest = next, Primary = next };
         }
+
+        // 静止の基準点が前方にずれていても、復帰後の前進を妨げない。
+        internal bool HasAdvanced(Velocity command, Position origin)
+            => Primary.AheadOf(Rest, command) || Primary.AheadOf(origin, command)
+                || (OtherStart is { } other && Latest.Camera == other.Camera && Latest.AheadOf(other, command));
     }
 
     internal bool TryAdd(long timeNs, Velocity? goal)
@@ -134,16 +159,22 @@ internal sealed class RobotCommandHistory
                 continue;
             }
 
-            // 指令方向へ進んだ裏付けがなく、大きな再加速だけが残る区間を飛ばす。
-            if (excursion?.Return is { } offset && timeNs >= lastSeenNs
-                && timeNs - offset.SinceNs < ResponseNs && timeNs - started >= ResponseNs
-                && offset.X * command.Vx + offset.Y * command.Vy <= 0
+            // 観測前の指令も、観測後に効く区間だけで判定する。
+            var start = Math.Max(timeNs, fromNs);
+            if (excursion is { Return: { } origin } span && start >= span.Latest.TimeNs
+                && start - origin.TimeNs < ResponseNs && start - started >= ResponseNs
+                && !span.HasAdvanced(command, origin)
                 && double.Hypot(command.Vx, command.Vy) > double.Hypot(vx, vy) + LargeSpeedGap)
             {
-                continue;
+                // 指令方向への前進が見えない間だけ、大きな再加速を最長 80 ms 保留する。
+                if (until - origin.TimeNs <= ResponseNs)
+                {
+                    continue;
+                }
+                start = origin.TimeNs + ResponseNs;
             }
 
-            var dt = (until - Math.Max(timeNs, fromNs)) * 1e-9;
+            var dt = (until - start) * 1e-9;
             var previousX = vx + dvx;
             var previousY = vy + dvy;
             var defaultLimit = double.Hypot(command.Vx, command.Vy) < double.Hypot(previousX, previousY) ? Brake : SpeedUp;
