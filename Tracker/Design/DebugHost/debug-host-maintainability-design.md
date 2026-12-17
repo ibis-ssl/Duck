@@ -9,7 +9,7 @@ CaptureOn 比較ログの機能仕様は `debug-host-cli-ui-detail-design.md` �
 ## 対象範囲
 
 - `Tracker/Tracker.CaptureReplay/Program.cs`
-- `Tracker/Tracker.DebugHost/Tracking/TrackerCoordinator.cs`
+- 旧配置（履歴）：`Tracker/Tracker.DebugHost/Tracking/TrackerCoordinator.cs`。現行は [追跡調整処理](../../Tracker.Core/Runtime/TrackerCoordinator.cs) と [結果配信](../../Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs)、[設定切り替え](../../Tracker.Core/Runtime/TrackerCoordinator.ProfileSwitch.cs)。
 - `Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor`
 - `Tracker.DebugHost/Tracking` の診断、render snapshot、設定プロファイルの切り替えに関わる処理
 - `Tracker.DebugHost/Vision` のキャプチャー、受信、状態の保存に関わる既存の責務境界の確認
