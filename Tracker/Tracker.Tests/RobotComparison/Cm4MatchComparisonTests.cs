@@ -349,6 +349,49 @@ public sealed class Cm4MatchComparisonTests
         Assert.Equal(expected, onsets.GetProperty("firstOutput").GetProperty("count").GetInt32());
     }
 
+    /// <summary>移動指令があった発進と初回出力を採点できた発進が同じときだけ、指令付きの誤差を出す。</summary>
+    [Theory]
+    [InlineData("mixedOnsetMissingCommandTruth", 1, 0)]
+    [InlineData("mixedOnsetMissingOtherTruth", 1, 1)]
+    [InlineData("mixedOnsetBothScorable", 2, 1)]
+    public void MovingCommandAndScorableFirstOutputMustBelongToTheSameOnset(string fixture, int allScored, int commandScored)
+    {
+        var result = Run(fixture, cameraCoverage: true);
+        Assert.True(result.Code == 0, result.Error + result.Json);
+        using var document = JsonDocument.Parse(result.Json);
+        var root = document.RootElement;
+        Assert.True(root.GetProperty("comparable").GetBoolean());
+        var onsets = root.GetProperty("cameraCoverage").GetProperty("primaryMissing").GetProperty("onsets");
+        Assert.Equal(2, onsets.GetProperty("confirmed").GetInt32());
+        Assert.Equal(1, onsets.GetProperty("withMovingCommand").GetInt32());
+        var firstOutput = onsets.GetProperty("firstOutput");
+        Assert.Equal(allScored, firstOutput.GetProperty("count").GetInt32());
+
+        // 真値欠落ありの2例はここまで同じ。採点できた機体と移動指令があった機体を確かめる。
+        var withCommand = onsets.GetProperty("firstOutputWithMovingCommand");
+        Assert.Equal(commandScored, withCommand.GetProperty("count").GetInt32());
+        if (commandScored == 0)
+        {
+            Assert.Equal(JsonValueKind.Null, withCommand.GetProperty("baseline").ValueKind);
+            Assert.Equal(JsonValueKind.Null, withCommand.GetProperty("controlled").ValueKind);
+        }
+        else
+        {
+            var onlyMovingCommandWasScorable = allScored == commandScored ? firstOutput : ReadCommandOnlyResult();
+            Assert.Equal(onlyMovingCommandWasScorable.GetRawText(), withCommand.GetRawText());
+            Assert.True(double.IsFinite(withCommand.GetProperty("controlled").GetProperty("rmsVelocityMmS").GetDouble()));
+        }
+
+        static JsonElement ReadCommandOnlyResult()
+        {
+            var single = Run("mixedOnsetMissingOtherTruth", cameraCoverage: true);
+            Assert.True(single.Code == 0, single.Error + single.Json);
+            using var document = JsonDocument.Parse(single.Json);
+            return document.RootElement.GetProperty("cameraCoverage").GetProperty("primaryMissing")
+                .GetProperty("onsets").GetProperty("firstOutput").Clone();
+        }
+    }
+
     /// <summary>片側欠測直後の復帰と、両側欠測を挟んだ再検出は混ぜない。</summary>
     [Theory]
     [InlineData("returnAfterPrimaryGap", 2)]
@@ -391,13 +434,17 @@ public sealed class Cm4MatchComparisonTests
         writer.Write(65535);
         writer.Write(1);
 
+        var mixedOnsets = defect is "mixedOnsetMissingCommandTruth" or "mixedOnsetMissingOtherTruth" or "mixedOnsetBothScorable";
         for (int t = 0; t <= 2400; t++)
         {
             if (t % 8 == 0)
             {
                 foreach (var id in new[] { 2, 7 })
                 {
-                    if ((id == 2 && t == 920 && defect == "gap") || (id == 7 && defect == "otherRobotCommand")) continue;
+                    var missingPhysicalSample = (defect, t, id) is
+                        ("mixedOnsetMissingCommandTruth", 464, 2) or ("mixedOnsetMissingOtherTruth", 464, 7);
+                    if (missingPhysicalSample || (id == 2 && t == 920 && defect == "gap")
+                        || (id == 7 && defect == "otherRobotCommand")) continue;
                     var (x, y) = Position(t, id);
                     var data = new byte[128];
                     (data[0], data[1], data[2], data[3]) = (0xab, 0xea, 10, (byte)(t / 8));
@@ -431,6 +478,7 @@ public sealed class Cm4MatchComparisonTests
                     {
                         "gapBeforeMotion" or "onsetStraddlesGap" => 280,
                         "onsetInGapLateCommand" => 416,
+                        _ when mixedOnsets && id == 7 => 432,
                         _ => 400,
                     };
                     Encode(slot[25..], t >= goalStart && t < 1500 || t >= 1800 ? 1000 : 0);
@@ -467,7 +515,8 @@ public sealed class Cm4MatchComparisonTests
                         "returnAfterBothGap" => source is 752 or 784 or 816,
                         _ => false,
                     });
-                    if (onsetDrop || secondaryDrop)
+                    var mixedOnsetDrop = mixedOnsets && frame.CameraId == 0 && source is 352 or 384 or 416 or 448;
+                    if (onsetDrop || secondaryDrop || mixedOnsetDrop)
                     {
                         continue;
                     }

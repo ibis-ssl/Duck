@@ -111,6 +111,8 @@ dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots trial.pcap 
 `cameraCoverage.primaryMissing` に、その間の撮影と物理位置がそろった点の誤差が出ます。
 `start.count` は発進前後の採点点数で、発進の回数ではありません。
 `onsets.confirmed` が 0 なら、その試合で主欠測中に始まった発進は確認できていません。
+指令の有無を比べるときは、指令があり採点もできた同じ組を集める `onsets.firstOutputWithMovingCommand` を見ます。
+そこの `count` が 0 なら、試合全体を比較できても主欠測中の発進に対する指令の効果は判定できません。
 [試走への組み込み方と集計の読み方](../../reports/issue-322-match-camera-evidence.md)を確認してください。
 
 ### Crane に届く機体通知を指令と見比べる

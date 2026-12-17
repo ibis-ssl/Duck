@@ -18,6 +18,7 @@ internal sealed class Cm4MatchScores(bool cameraCoverage = false)
     private readonly CoverageScore[]? byCamera = cameraCoverage
         ? Enum.GetValues<Cm4MatchCameraGaps.Phase>().Select(_ => new CoverageScore()).ToArray() : null;
     private readonly Pair firstOutputAtOnset = new();
+    private readonly Pair? firstOutputAtOnsetWithMovingCommand = cameraCoverage ? new() : null;
     private int primaryMissingOnsets;
     private int primaryMissingOnsetsWithMovingCommand;
     private double alignedError;
@@ -110,6 +111,10 @@ internal sealed class Cm4MatchScores(bool cameraCoverage = false)
         if (onsets.Count > 0 && evidence.Phase == Cm4MatchCameraGaps.Phase.PrimaryMissing)
         {
             firstOutputAtOnset.Add(a, b, window);
+            if (onsets.WithMovingCommand > 0)
+            {
+                firstOutputAtOnsetWithMovingCommand?.Add(a, b, window);
+            }
         }
         if (initialSpeed < 100 && finalSpeed >= 250)
         {
@@ -208,6 +213,7 @@ internal sealed class Cm4MatchScores(bool cameraCoverage = false)
                 confirmed = primaryMissingOnsets,
                 withMovingCommand = primaryMissingOnsetsWithMovingCommand,
                 firstOutput = firstOutputAtOnset.Summary(),
+                firstOutputWithMovingCommand = firstOutputAtOnsetWithMovingCommand!.Summary(),
             }),
             secondaryMissing = entries[(int)Cm4MatchCameraGaps.Phase.SecondaryMissing].Result(),
             bothMissing = entries[(int)Cm4MatchCameraGaps.Phase.BothMissing].Result(),
