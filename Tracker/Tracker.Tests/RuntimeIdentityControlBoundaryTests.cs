@@ -6,10 +6,12 @@ using Tracker.RuntimeHost;
 
 namespace Tracker.Tests;
 
+/// <summary>識別情報を受け付けるソケットと中継処理が、不正入力や応答の停止に対処できることを検証します。</summary>
 public sealed class RuntimeIdentityControlBoundaryTests
 {
     private static readonly JsonSerializerOptions MessageJsonOptions = new() { PropertyNameCaseInsensitive = true };
 
+    /// <summary>準備・確定メッセージが不正な場合や応答後に切断された場合も、次の正常な引き渡しを受け付けることを確認します。</summary>
     [Theory]
     [InlineData("prepare")]
     [InlineData("commit")]
@@ -55,6 +57,7 @@ public sealed class RuntimeIdentityControlBoundaryTests
         Assert.Null(cleanupError);
     }
 
+    /// <summary>すでに使われているソケットへの接続待ちを開始できなくても、元のソケットを残し、既存のサーバーで引き渡しを続けられることを確認します。</summary>
     [Fact]
     public async Task FailedServerDoesNotDeleteAnotherOwnersSocketPath()
     {
@@ -77,6 +80,7 @@ public sealed class RuntimeIdentityControlBoundaryTests
         Assert.Equal(0, handoffExit);
     }
 
+    /// <summary>接続後に送信しないクライアントがいても、待ち時間を制限して後続の引き渡しを完了できることを確認します。</summary>
     [Fact]
     public async Task IdleClientHasDeadlineAndDoesNotStarveLaterHandoff()
     {
@@ -104,6 +108,7 @@ public sealed class RuntimeIdentityControlBoundaryTests
         Assert.Equal(0, handoffExit);
     }
 
+    /// <summary>サイズ上限を超えたメッセージには確認要求を返さず、次の正常な引き渡しを受け付けることを確認します。</summary>
     [Fact]
     public async Task OversizedFrameIsRejectedAndLaterHandoffCompletes()
     {
@@ -148,6 +153,7 @@ public sealed class RuntimeIdentityControlBoundaryTests
     }
 
 
+    /// <summary>既存の通常ファイルと同じパスでサーバーの起動に失敗しても、そのファイルと内容を保つことを確認します。</summary>
     [Fact]
     public async Task FailedServerDoesNotDeleteAnotherOwnersRegularFile()
     {
@@ -165,6 +171,7 @@ public sealed class RuntimeIdentityControlBoundaryTests
         File.Delete(path);
     }
 
+    /// <summary>サーバーが作成したソケットのパスは、サーバーの終了後に残らないことを確認します。</summary>
     [Fact]
     public async Task ServerRemovesTheSocketPathItSuccessfullyBound()
     {
@@ -176,6 +183,7 @@ public sealed class RuntimeIdentityControlBoundaryTests
         Assert.False(File.Exists(path));
     }
 
+    /// <summary>確認要求に対する確定メッセージが届かない場合も、待ち時間を制限して後続の引き渡しを完了できることを確認します。</summary>
     [Fact]
     public async Task IdleCommitHasDeadlineAndDoesNotStarveLaterHandoff()
     {
@@ -215,6 +223,7 @@ public sealed class RuntimeIdentityControlBoundaryTests
         Assert.Equal(0, handoffExit);
     }
 
+    /// <summary>中継処理への入力がサイズ上限を超えたら、0以外の終了コードを返すことを確認します。</summary>
     [Fact]
     public async Task RelayRejectsOversizedInputFrame()
     {
@@ -248,6 +257,7 @@ public sealed class RuntimeIdentityControlBoundaryTests
         Assert.NotEqual(0, relayExit);
     }
 
+    /// <summary>応答の書き込みが終わらなくても、キャンセル時は中継処理が終了コード130を返すことを確認します。</summary>
     [Fact]
     public async Task RelayCancelsWhenOutputWriterDoesNotComplete()
     {

@@ -7,8 +7,10 @@ using Tracker.RuntimeHost;
 
 namespace Tracker.Tests;
 
+/// <summary>制御ソケット経由の識別情報の受け渡しと、受け渡し後の準備状態を検証します。</summary>
 public sealed class RuntimeIdentityControlProtocolTests
 {
+    /// <summary>新しい識別情報を受け入れると旧世代の受信結果を無効にし、新たに2回正常に検出データを受け取ると正常応答に戻ることを確認します。</summary>
     [Fact]
     public async Task SameContainerControlSocketAcceptsIdentityAndResetsOldReadiness()
     {
@@ -78,6 +80,7 @@ public sealed class RuntimeIdentityControlProtocolTests
         Assert.Equal(200, RuntimeVisionDiagnosticsHttpService.GetHealth(receiverDiagnostics, ContainerConfiguration()).StatusCode);
     }
 
+    /// <summary>確定要求の起動 ID が異なる場合、引き渡しに失敗して識別情報を登録しないことを確認します。</summary>
     [Fact]
     public async Task ControlSocketRejectsCommitWithDifferentBootId()
     {
@@ -106,6 +109,7 @@ public sealed class RuntimeIdentityControlProtocolTests
         Assert.Null(diagnostics.Snapshot.Identity);
     }
 
+    /// <summary>実行 ID や資源キーの不一致、古い世代、準備時と異なるコンテナ ID の確定要求を拒否し、元の識別情報を保つことを確認します。</summary>
     [Fact]
     public async Task ControlSocketRejectsWrongOwnerStaleGenerationAndDelayedCommit()
     {
@@ -155,6 +159,7 @@ public sealed class RuntimeIdentityControlProtocolTests
         }
     }
 
+    /// <summary>受け入れ済みの識別情報を再送しても、復号成功数と準備完了を保つことを確認します。</summary>
     [Fact]
     public async Task RepeatingAcceptedIdentityDoesNotResetReadiness()
     {
@@ -197,6 +202,7 @@ public sealed class RuntimeIdentityControlProtocolTests
         Assert.True(duplicateSnapshot.IsReady);
     }
 
+    /// <summary>ホストサービスの制御ソケットで識別情報を受け入れても、その時点の Vision の状態確認は503を返すことを確認します。</summary>
     [Fact]
     public async Task HostedControlServiceStartsSocketAndAcceptsIdentityHandoff()
     {

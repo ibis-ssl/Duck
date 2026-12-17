@@ -6,8 +6,10 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Tracker.Tests;
 
+/// <summary>稼働前と稼働後で資源キーが変わった場合の引き渡し先を検証します。</summary>
 public sealed class ContainerIdentityCurrentResourceKeyTests
 {
+    /// <summary>稼働前のキーではなく稼働通知のキーを1回だけ引き渡し、処理経過の記録にはキーの値を残さないことを確認します。</summary>
     [Fact]
     public async Task RunningObservationBindsItsKeyAfterAnInitialNonRunningKey()
     {
