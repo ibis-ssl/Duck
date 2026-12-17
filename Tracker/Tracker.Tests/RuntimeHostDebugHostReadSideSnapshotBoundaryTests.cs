@@ -35,6 +35,7 @@ public class RuntimeHostDebugHostReadSideSnapshotBoundaryTests : IClassFixture<T
         Assert.DoesNotContain("TrackedStore.GetSnapshot(", homeSource, StringComparison.Ordinal);
     }
 
+    /// <summary>ホーム画面のソースにボールの照合距離を指定する正しい設定キーがあり、誤った階層のキーが含まれないことを確認します。</summary>
     [Fact]
     public void HomeLiveComparison_UsesTheConfiguredTrackerComparisonGate()
     {
@@ -44,6 +45,7 @@ public class RuntimeHostDebugHostReadSideSnapshotBoundaryTests : IClassFixture<T
         Assert.DoesNotContain("Tracker:Comparison:BallDistanceGateMeters", homeSource, StringComparison.Ordinal);
     }
 
+    /// <summary>ボールの照合距離に指定した 5 m が比較状態に反映され、ボールが1組対応することを確認します。</summary>
     [Fact]
     public void LiveComparisonProvider_UsesConfiguredNonDefaultBallDistanceGate()
     {
@@ -82,6 +84,7 @@ public class RuntimeHostDebugHostReadSideSnapshotBoundaryTests : IClassFixture<T
         Assert.Single(state.TrackerDifference.Difference!.Balls.Matches);
     }
 
+    /// <summary>選択した外部トラッカーが取得できなくても選択を保持し、再び取得できると比較が成立することを確認します。</summary>
     [Fact]
     public void LiveComparisonProvider_PreservesSelectedThirdPartySourceWhenUnavailableAndRestoresIt()
     {

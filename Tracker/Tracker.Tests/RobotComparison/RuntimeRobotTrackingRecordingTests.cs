@@ -54,6 +54,7 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
         var reference = File.ReadLines(Path.Combine(AppContext.BaseDirectory, "RobotComparison", "expected.tsv"))
             .Select(line => line.Split('\t')).Where(row => row[0] == "brake" && row[7] == "out").ToArray();
         Assert.Equal(12, reference.Length);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         for (var i = 0; i < reference.Length; i++)
         {
             var packet = RuntimeRobotTrackingTests.Packet(i);
@@ -65,7 +66,13 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
             }
             Assert.True(RuntimeVisionReceiverService.ProcessDatagram(packet.ToByteArray(), DateTimeOffset.UtcNow,
                 buffer, diagnostics, NullLogger.Instance, remoteEndpoint: "127.0.0.1:10020", recordingSession: session));
-            Assert.True(loop.ProcessLatestPacket());
+            // 10 分の設定確認周期を待たず、実際の受信通知で各フレームが確定する。
+            while (store.GetSnapshot().PublishSuccessCount < i + 1)
+            {
+                await Task.Delay(1, timeout.Token);
+            }
+
+            Assert.Equal(i + 1, store.GetSnapshot().PublishSuccessCount);
             var frame = Assert.IsType<TrackerFrame>(store.GetSnapshot().LatestFrame);
             Assert.Single(frame.Balls);
             var robot = Assert.Single(frame.Robots);

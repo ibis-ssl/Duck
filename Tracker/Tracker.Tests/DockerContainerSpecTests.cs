@@ -3,8 +3,10 @@ using System.Text.Json;
 
 namespace Tracker.Tests;
 
+/// <summary>Docker コンテナの起動引数と、操作対象が自分のコンテナかどうかの識別を検証します。</summary>
 public sealed class DockerContainerSpecTests
 {
+    /// <summary>固定の名前、ホストネットワーク、所有者などのラベル、環境変数と実行コマンドを含む起動引数が組み立てられることを確認します。</summary>
     [Fact]
     public void RunArgumentsUseOneFixedHostNetworkContainerAndExplicitOwnerLabels()
     {
@@ -30,6 +32,7 @@ public sealed class DockerContainerSpecTests
             spec.CreateRunArguments());
     }
 
+    /// <summary>コンテナの削除・名前・マウント・ネットワークを上書きする予約済み引数を渡すと、例外で拒否されることを確認します。</summary>
     [Theory]
     [InlineData("--rm")]
     [InlineData("--name")]
@@ -47,6 +50,7 @@ public sealed class DockerContainerSpecTests
         Assert.Contains("reserved", exception.Message, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>シェルの制御記号を含むコマンド文字列でも、bash と -c に続く一つの引数として渡ることを確認します。</summary>
     [Fact]
     public void ShellMetacharactersRemainIndividualArguments()
     {
@@ -64,6 +68,7 @@ public sealed class DockerContainerSpecTests
         Assert.Contains("source setup && ros2 launch crane.launch.xml", args);
     }
 
+    /// <summary>所有コンテナの検索条件に所有者・スタック・資源・実行 ID のラベルがすべて含まれることを確認します。</summary>
     [Fact]
     public void OwnerDiscoveryIsScopedToOneStackResourceAndRun()
     {
@@ -80,6 +85,7 @@ public sealed class DockerContainerSpecTests
             spec.CreateOwnerDiscoveryArguments());
     }
 
+    /// <summary>コンテナ ID・イメージ・ネットワーク・実行ラベルが一致すれば所有対象と認め、いずれかが違えば拒むことを確認します。</summary>
     [Fact]
     public void ExactOwnerInspectionRejectsForeignImageNetworkOrLabels()
     {
@@ -96,6 +102,7 @@ public sealed class DockerContainerSpecTests
         Assert.False(spec.IsExactOwner(wrongRun.RootElement, "container-id"));
     }
 
+    /// <summary>指定されたコンテナ ID が調査・強制削除の引数に入り、空白の ID では削除引数を作れないことを確認します。</summary>
     [Fact]
     public void DestructiveDockerArgumentsRequireExactContainerId()
     {
@@ -104,6 +111,7 @@ public sealed class DockerContainerSpecTests
         Assert.Throws<ArgumentException>(() => DockerContainerSpec.CreateRemoveArguments(" "));
     }
 
+    /// <summary>Docker コマンドをホストのシェル経由で起動せず、制御記号を含む文字列も引数リストにそのまま渡すことを確認します。</summary>
     [Fact]
     public void DockerCliUsesArgumentListInsteadOfAHostShellString()
     {

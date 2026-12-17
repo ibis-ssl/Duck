@@ -3,8 +3,10 @@ using Duck.Testing.AppHost;
 
 namespace Tracker.Tests;
 
+/// <summary>ゲームコントローラーの審判信号と黄チーム名による準備判定、および名前を再設定する条件を検証します。</summary>
 public sealed class RefereeReadinessStateTests
 {
+    /// <summary>最初の HALT を受信するまでは準備不可とし、受信後は既知の命令が有効期間内に届けば準備済みを維持することを確認します。</summary>
     [Fact]
     public void GameControllerRequiresInitialHaltThenAcceptsKnownTransitionsWhileFresh()
     {
@@ -24,6 +26,7 @@ public sealed class RefereeReadinessStateTests
         Assert.True(state.IsHealthy(now.AddSeconds(1)));
     }
 
+    /// <summary>審判命令が有効でも、黄チーム名が大文字と小文字を含めて設定値と一致するまでは準備済みにならないことを確認します。</summary>
     [Fact]
     public void GameControllerWaitsForExactYellowTeamNameBeforeReportingHealthy()
     {
@@ -47,6 +50,7 @@ public sealed class RefereeReadinessStateTests
         Assert.True(state.IsHealthy(now.AddSeconds(2)));
     }
 
+    /// <summary>黄チーム情報のない HALT では準備不可となり、次の有効な命令に正しい黄チーム名があれば準備済みに戻ることを確認します。</summary>
     [Fact]
     public void MissingYellowTeamPacketIsUnhealthyAndAValidPacketRecoversReadiness()
     {
@@ -74,6 +78,7 @@ public sealed class RefereeReadinessStateTests
         Assert.True(state.IsHealthy(now.AddSeconds(1)));
     }
 
+    /// <summary>黄チーム名の設定要求は 1 秒以上空けて最大 3 回まで送り、規定の名前を確認した後は再送しないことを確認します。</summary>
     [Fact]
     public void TeamNameConfigurationRetriesAtIntervalsThenStopsAndConfirmationSuppressesFurtherSends()
     {
@@ -88,6 +93,7 @@ public sealed class RefereeReadinessStateTests
         Assert.False(policy.TryBeginSend(now.AddSeconds(4), expectedNameObserved: true));
     }
 
+    /// <summary>1 回目の設定要求の後に正しい黄チーム名を確認した場合、再送の時刻になっても追加の要求を送らないことを確認します。</summary>
     [Fact]
     public void TeamNameConfigurationSuppressesRetryImmediatelyAfterExpectedNameIsObserved()
     {
@@ -98,6 +104,7 @@ public sealed class RefereeReadinessStateTests
         Assert.False(policy.TryBeginSend(now.AddSeconds(1), expectedNameObserved: true));
     }
 
+    /// <summary>黄チーム名の復旧要求を 1 秒間隔で 3 回許可し、要求を送ったかどうかにかかわらず、復旧開始から 10 秒で確認の期限に達することを確認します。</summary>
     [Fact]
     public void TeamNameRecoveryAllowsThreeOneSecondRequestsAndFinalConfirmationGrace()
     {
@@ -126,6 +133,7 @@ public sealed class RefereeReadinessStateTests
         Assert.True(noRequestPolicy.IsRecoveryExpired(firstRecovery, firstRecovery.AddSeconds(10)));
     }
 
+    /// <summary>起動時に名前の設定を 2 回試みた場合、復旧中に残り 1 回だけ送信でき、復旧期限の 10 秒までは確認を待つことを確認します。</summary>
     [Fact]
     public void StartupAttemptsConsumeTheSameBudgetUsedByLaterRecovery()
     {
@@ -144,6 +152,7 @@ public sealed class RefereeReadinessStateTests
         Assert.True(policy.IsRecoveryExpired(recovery, recovery.AddSeconds(10)));
     }
 
+    /// <summary>前回の要求が完了してから 1 秒が経ち確認猶予も取れる場合は再送を許可し、復旧期限までに要求と確認を終えられない場合は再送しないことを確認します。</summary>
     [Fact]
     public void RecoveryDoesNotStartARequestThatCannotFinishWithConfirmationGrace()
     {
@@ -160,6 +169,7 @@ public sealed class RefereeReadinessStateTests
         Assert.False(nearDeadlinePolicy.TryBeginSend(started.AddSeconds(7.001), expectedNameObserved: false, started));
     }
 
+    /// <summary>未知の命令や有効期間切れは準備不可となり、再起動後は最初の HALT を確認し直すことを確認します。</summary>
     [Fact]
     public void UnknownOrStaleCommandIsUnhealthyAndNewGenerationMustSeeHaltAgain()
     {

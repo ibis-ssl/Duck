@@ -10,12 +10,14 @@ using Xunit.Abstractions;
 
 namespace Tracker.Tests;
 
+/// <summary>各トラッカーから受信したデータを基に、比較するフレームを選び、組ごとの差分を返す処理を検証します。</summary>
 public sealed class TrackerDifferenceSnapshotEvaluatorTests(ITestOutputHelper output)
 {
     private static readonly DateTimeOffset Now = new(2026, 10, 18, 12, 0, 0, TimeSpan.Zero);
     private const int MeasurementWarmupCalls = 500;
     private const int MeasurementIterations = 3_000;
 
+    /// <summary>Duck、TIGERs、ER-Force の全 3 組で、双方のフレーム番号とロボット・ボールの X 座標の差が比較結果に含まれることを確認します。</summary>
     [Fact]
     public void Evaluate_UsesResolvedThreeTrackerSnapshotsAndPropagatesObjectDifferences()
     {
@@ -40,6 +42,7 @@ public sealed class TrackerDifferenceSnapshotEvaluatorTests(ITestOutputHelper ou
             pair => AssertPair(pair, "TIGERs", 12, "ER-Force", 13, expectedRobotDeltaX: 3, expectedBallDeltaX: 4));
     }
 
+    /// <summary>TIGERs が同じ UUID で異なるポートから送信した場合、最後に受信したフレームを使って Duck との差を求めることを確認します。</summary>
     [Fact]
     public void Evaluate_UsesNewestPacketWhenOneResolvedIdentityHasSeveralEndpoints()
     {
@@ -67,6 +70,7 @@ public sealed class TrackerDifferenceSnapshotEvaluatorTests(ITestOutputHelper ou
             robot => robot.Team == Team.Blue && robot.RobotId == 3).PositionDelta!.Value.X);
     }
 
+    /// <summary>ER-Force のデータがない場合、ER-Force の欠落を示し、Duck と TIGERs の組も含めて比較結果を返さないことを確認します。</summary>
     [Fact]
     public void Evaluate_DoesNotCalculatePairsWhenResolvedRoleIsMissing()
     {
@@ -82,6 +86,7 @@ public sealed class TrackerDifferenceSnapshotEvaluatorTests(ITestOutputHelper ou
         Assert.Empty(result.Pairs);
     }
 
+    /// <summary>Duck にだけある黄 4 番のロボットと 2 球目のボールが、TIGERs に対応相手のないものとして報告されることを確認します。</summary>
     [Fact]
     public void Evaluate_PropagatesMissingRobotsAndUnmatchedBallsFromResolvedPackets()
     {
@@ -105,6 +110,7 @@ public sealed class TrackerDifferenceSnapshotEvaluatorTests(ITestOutputHelper ou
         Assert.Empty(pair.Difference.Balls.UnmatchedComparisonIndices);
     }
 
+    /// <summary>Duck と TIGERs が同じ UUID を使うと、両者の競合を示し、比較する組を作らないことを確認します。</summary>
     [Fact]
     public void Evaluate_RejectsResolvedRoleIdentityConflictBeforeCreatingPairs()
     {
@@ -122,6 +128,7 @@ public sealed class TrackerDifferenceSnapshotEvaluatorTests(ITestOutputHelper ou
         Assert.Empty(result.Pairs);
     }
 
+    /// <summary>TIGERs に 2 つの UUID があると、TIGERs の競合を示し、比較する組を作らないことを確認します。</summary>
     [Fact]
     public void Evaluate_RejectsResolvedRoleWithMultipleIdentityKeysBeforeCreatingPairs()
     {
@@ -139,6 +146,7 @@ public sealed class TrackerDifferenceSnapshotEvaluatorTests(ITestOutputHelper ou
         Assert.Empty(result.Pairs);
     }
 
+    /// <summary>3 者を識別できても片側または両側にフレームがない場合、欠落した側を示し、存在するフレームの番号だけを返して差分は計算しないことを確認します。</summary>
     [Theory]
     [InlineData(false, true, TrackerDifferencePairStatus.MissingReferenceFrame)]
     [InlineData(true, false, TrackerDifferencePairStatus.MissingComparisonFrame)]
@@ -171,6 +179,7 @@ public sealed class TrackerDifferenceSnapshotEvaluatorTests(ITestOutputHelper ou
         Assert.Equal(comparisonHasFrame ? 12u : null, duckTigers.ComparisonFrameNumber);
     }
 
+    /// <summary>3 者の模擬データで比較処理の時間とメモリ割り当てを計測し、最後のヘルスチェックが HTTP 200 と 3 組の比較結果を返すことを確認します。</summary>
     [Fact]
     public void HealthEndpoint_ReportsSyntheticStoreToEvaluatorTimeAndAllocationCost()
     {

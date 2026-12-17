@@ -10,8 +10,10 @@ using Tracker.RuntimeHost;
 
 namespace Tracker.Tests;
 
+/// <summary>制御ソケットの受付が異常終了した場合と、中継の出力が滞った場合の終了処理を検証します。</summary>
 public sealed class RuntimeIdentityControlLivenessTests
 {
+    /// <summary>接続の受付が異常終了するとタスクに障害が残り、破棄時にはサーバー自身のソケットが削除されることを確認します。</summary>
     [Fact]
     public async Task FatalAcceptLoopIsObservedAndOwnedSocketIsCleaned()
     {
@@ -39,6 +41,7 @@ public sealed class RuntimeIdentityControlLivenessTests
         Assert.False(socketPathRemains, "Cleanup must run even after the accept task faults.");
     }
 
+    /// <summary>ホストの停止要求を待たずに受付の異常終了を検出し、例外をホストに伝えてソケットを片付けることを確認します。</summary>
     [Fact]
     public async Task HostedServiceObservesFatalAcceptAndCleansSocket()
     {
@@ -80,6 +83,7 @@ public sealed class RuntimeIdentityControlLivenessTests
         Assert.False(socketPathRemains, "The hosted service must clean its owned socket after a fatal accept-loop completion.");
     }
 
+    /// <summary>応答の書き込みや書き出しが止まっても、外部キャンセルなしで中継を異常終了し、次の引き渡しは成功することを確認します。</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

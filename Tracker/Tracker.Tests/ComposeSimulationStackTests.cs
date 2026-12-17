@@ -10,6 +10,7 @@ namespace Tracker.Tests;
 /// <summary>Compose プロジェクトの起動、ポートの割り当て、リソースの再作成と後片付けを検証します。</summary>
 public sealed class ComposeSimulationStackTests
 {
+    /// <summary>標準試合の録画用マウントに失敗すると、録画設定を外して再試行せず、起動と後片付けを各1回行ってエラーを返すことを確認します。</summary>
     [Fact]
     public async Task StandardMatchRecordingMountFailureFailsStartupWithoutRetry()
     {
@@ -55,6 +56,7 @@ public sealed class ComposeSimulationStackTests
         }
     }
 
+    /// <summary>指定した Docker エンジンと異なる場合は Compose による起動や停止を実行せず、エンジン未指定時は照合せずに起動・停止することを確認します。</summary>
     [Theory]
     [InlineData("startup", "desktop-linux", "A", 0, 0)]
     [InlineData("shutdown", "desktop-linux", "A", 1, 0)]
