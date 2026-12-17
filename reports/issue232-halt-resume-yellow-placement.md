@@ -90,7 +90,25 @@ dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --filter 'FullyQualifiedN
 
 このコマンドは既存の回帰テスト用です。上記の UDP と WebSocket を使う52系列を実行するコマンドではありません。[PR 上の通信再現手順とログ](https://github.com/ibis-ssl/Duck/pull/233#issuecomment-7796417387) に前後半の先行確認があります。
 
+## 標準Windows試合での追試（12月18日）
+
+**無効ゴール後の黄配置を正規の審判通信で受理し、後半まで試合を続けました。試合全体は完走していません。**
+
+FA780 の Windows AppHost と Docker Desktop で `--play-match --half-seconds 45 --half-time-seconds 2` を実行しました。対象は `main` の `dc5024f` と PR 実装 `bc78736` の競合なし統合です。変更していない統合版で `RefereeDriverFixtureTests` は **147/147 成功**。試合に限り、解除送信後と確認成立時に既存の診断へ記録する6行を追加しました。判定式、送信処理、観測周期は同じです。
+
+試験役は前半に公式 Game Controller 3.20.3 へ `POSSIBLE_GOAL`（青、上限16台に対して17台）を1回送りました。以後の無効判定、配置、再開は試験役から指示していません。Linux の先行試験と異なり、途中の `STOP` を取り除かず、標準の審判 UDP と API を使っています。
+
+| 確認先 | 同じ無効ゴールの経過 |
+| --- | --- |
+| Game Controller の履歴 | 0–0のまま `INVALID_GOAL`。`HALT → STOP → BALL_PLACEMENT(YELLOW)`。`STOP` の発行から黄配置の発行までは **27.064 ms**。 |
+| Duck の診断 | `HALT #9` に対して `RESUME_FROM_HALT` を1回送信。途中の `STOP #10` ではなく、`BallPlacementYellow #11` で解除を確認。前半、UDPの両得点は明示0、APIも両得点0かつ指令・状態とも黄配置。 |
+| その後 | 両チームの配置失敗を経て、GCは黄の直接フリーキックを発行。後半まで進行した。 |
+
+その後、青1–0で後半残り16.635秒の時点の `STOP #36` が最後の観測です。試合は300秒の上限で `maximum_duration`（終了コード1）となりました。元の黄配置で打ち切ったのではありませんが、別の停止の原因や `POST_GAME` への到達をこの結果からは主張しません。
+
+実行ID：`local-20261217T211520Z-57677630828642da9906eb81514fa972`。同じ実行の `windows-match-result.json`（SHA-256 `26a1d944271715aca2c560aac5c5fcfedeebee2b5ff9bc1d05147b2bf5f567fe`）の `continuationDiagnostics` を、GCの `state-store.json.stream` の履歴 `17–27` と照合しました。
+
 ## 未確認
 
-- Windows 実機＋Dockerの正規構成、公式GCの標準UDP配信、全ロボットを動かす前後半の通し試合は未確認です。上の実GC試験と模擬GC試験は、いずれもそれらの代替ではありません。
+- Windows の標準経路で黄配置を受理するところまでは確認済みです。後半の別の停止からの復旧と、Windows での `POST_GAME` 到達は、この試走では確認できていません。
 - 無効ゴールの後に監視を続けられることだけを確認しました。自然ゴールの成立、得点後のセンターへの配置、キックオフの再開、[親課題 #128](https://github.com/ibis-ssl/Duck/issues/128) の正式受入を示す証拠ではありません。
