@@ -201,7 +201,7 @@ public sealed class GameControllerStateTransportTests
         }
     }
 
-    /// <summary>32 KiB の注記を含む試合履歴を分割受信しても、既定の制限内で試合状態と続行状態のどちらからも停止指令を読み取り、何も送信せず接続を閉じることを確認します。</summary>
+    /// <summary>32 KiB の注記を含む試合履歴を分割受信しても、既定の制限内で試合状態と続行状態のどちらからも HALT 指令を読み取り、何も送信せず接続を閉じることを確認します。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
