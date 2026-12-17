@@ -130,6 +130,64 @@ public sealed class TrackerEngineCameraUpdateTests
         Assert.Equal(1u, Assert.Single(next.Robots).RobotId);
     }
 
+    /// <summary>同じ撮影の後着で接触やキックを二重通知しない。補正した位置の出力は省略しない。</summary>
+    [Fact]
+    public void ACorrectionDoesNotReportTheSameKickTwice()
+    {
+        var engine = new TrackerEngine();
+        var contact = engine.Update(CreateDetectionPacket(1, 0, balls: [CreateBall(0, 0)],
+            robotsYellow: [CreateRobot(4, 80, 0)], captureTimeSeconds: 1), Live);
+        Assert.Contains(contact.EmittedEvents, e => e.Kind == TrackerEventKind.ContactChanged);
+        var supplement = engine.Update(CreateDetectionPacket(1, 1, balls: [CreateBall(0, 0)],
+            robotsYellow: [CreateRobot(4, 80, 0)], captureTimeSeconds: 1), Live);
+        Assert.Equal(TrackerEventKind.WorldFrameCommitted, Assert.Single(supplement.EmittedEvents).Kind);
+
+        var kick = engine.Update(CreateDetectionPacket(2, 0, balls: [CreateBall(110, 0)], captureTimeSeconds: 1.1), Live);
+        Assert.Contains(kick.EmittedEvents, e => e.Kind == TrackerEventKind.KickDetected);
+        var corrected = engine.Update(CreateDetectionPacket(2, 1, balls: [CreateBall(110, 0)], captureTimeSeconds: 1.1), Live);
+        Assert.Equal(TrackerEventKind.WorldFrameCommitted, Assert.Single(corrected.EmittedEvents).Kind);
+        Assert.NotNull(Assert.Single(corrected.CommittedFrames).KickedBall);
+    }
+
+    /// <summary>後着を許す時間幅を広く指定しても、保持上限で確定した撮影を再処理しない。</summary>
+    [Fact]
+    public void RejectsObservationsEvictedByTheReplayBound()
+    {
+        var engine = new TrackerEngine();
+        var wide = new TrackerEngineSettings { PublishOnCameraArrival = true, ReorderWindowNs = 1_000_000_000 };
+        for (var i = 0; i <= 64; i++)
+        {
+            Assert.Single(engine.Update(Packet(i, 0, i), wide).CommittedFrames);
+        }
+        var expired = engine.Update(Packet(0, 1, 999), wide);
+        Assert.Empty(expired.CommittedFrames);
+        Assert.Equal(1, expired.Diagnostics.LatePacketDropCount);
+        var recent = Assert.Single(engine.Update(Packet(64, 1, 5), wide).CommittedFrames);
+        Assert.Equal(66u, recent.FrameNumber);
+        Assert.Equal(1_064_000_000, recent.DataTimestampNs);
+    }
+
+    /// <summary>出力方式の切り替え前に受理した観測を、切り替え後の配信に混ぜない。</summary>
+    [Fact]
+    public void SwitchingOutOfCameraUpdatesKeepsThePreviousCutoff()
+    {
+        var engine = new TrackerEngine();
+        Output(engine, Packet(0, 1, 5));
+        var batch = new TrackerEngineSettings { ReorderWindowNs = 1 };
+        Assert.Empty(engine.Update(Packet(0, 0, 10), batch).CommittedFrames);
+        Assert.Empty(engine.Update(Packet(16, 0, 20), batch).CommittedFrames);
+        var next = Assert.Single(engine.Update(Packet(32, 0, 30), batch).CommittedFrames);
+        Assert.Equal(1_016_000_000, next.DataTimestampNs);
+        Assert.Equal(1u, Assert.Single(next.Robots).RobotId);
+        var request = new TrackerProfileSwitchRequest
+        {
+            RequestVersion = 1, ProfileName = "sim", ResolvedBaseSettings = Live,
+        };
+        var reset = engine.Update(Packet(48, 1, 10), batch, request);
+        Assert.Equal(TrackerEventKind.ProfileSwitched, reset.EmittedEvents[0].Kind);
+        Assert.Equal(2u, Assert.Single(Assert.Single(reset.CommittedFrames).Robots).RobotId);
+    }
+
     private static TrackerFrame Output(TrackerEngine engine, SSL_WrapperPacket packet)
     {
         var result = engine.Update(packet, Live);

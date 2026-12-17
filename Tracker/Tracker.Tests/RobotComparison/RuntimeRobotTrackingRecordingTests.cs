@@ -163,6 +163,7 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
     public void LegacyPlaybackKeepsSavedValuesAndRejectsRecalculation(bool explicitMode)
     {
         var settings = JsonSerializer.SerializeToNode(new TrackerEngineSettings())!.AsObject();
+        settings.Remove("PublishOnCameraArrival");
         settings["AreaSelection"] = JsonSerializer.SerializeToNode(new
         {
             Enabled = false, Scope = "all-field", CoordinateSystem = "ssl-field-center", Units = "mm",
@@ -191,6 +192,7 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
         var recording = RecordingMcapReader.ReadForPlayback(file);
         var config = Assert.Single(recording.EffectiveConfigurations);
         Assert.Equal(RobotTrackingMode.Duck, RecordingMcapSettingsValidator.Read(config).RobotTrackingMode);
+        Assert.False(RecordingMcapSettingsValidator.Read(config).PublishOnCameraArrival);
         Assert.Equal(explicitMode, config.Configuration.TryGetProperty("RobotTrackingMode", out _));
         using var output = new StringWriter();
         using var error = new StringWriter();

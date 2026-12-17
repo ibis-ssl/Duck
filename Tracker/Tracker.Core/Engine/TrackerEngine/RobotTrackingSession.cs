@@ -116,7 +116,11 @@ public sealed partial class TrackerEngine
                         && update.Observation.Camera == seen.Camera))
                     {
                         fresh.Add(key);
-                        engine.OnRobotObservation?.Invoke(seen);
+                        // 先行出力では、履歴の確定・再計算時に既に伝えた観測を重ねて通知しない。
+                        if (!engine.cameraUpdates || frame.ArrivalOrder == engine.replayArrivalOrder)
+                        {
+                            engine.OnRobotObservation?.Invoke(seen);
+                        }
                     }
                     if (i == detections.Count - 1)
                     {

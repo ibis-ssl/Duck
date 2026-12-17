@@ -222,4 +222,5 @@ internal sealed record TrackerSettingOverrides(
     double? BallOutputVisibility,
     long? BallTrackLifetimeNs,
     long? MergeWindowNs,
-    long? ReorderWindowNs);
+    long? ReorderWindowNs,
+    bool? PublishOnCameraArrival = null);

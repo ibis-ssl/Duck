@@ -133,7 +133,7 @@ internal static class TrackerSettingsFactory
             ProfileName = settings.ProfileName,
             RobotTrackingMode = settings.RobotTrackingMode,
             ErForceNearbyIdRejection = settings.ErForceNearbyIdRejection,
-            PublishOnCameraArrival = settings.PublishOnCameraArrival,
+            PublishOnCameraArrival = overrides.PublishOnCameraArrival ?? settings.PublishOnCameraArrival,
             ReorderWindowNs = overrides.ReorderWindowNs ?? settings.ReorderWindowNs,
             MergeWindowNs = overrides.MergeWindowNs ?? settings.MergeWindowNs,
             GeometryResetFieldLengthThresholdMm = settings.GeometryResetFieldLengthThresholdMm,

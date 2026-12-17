@@ -15,9 +15,9 @@ public sealed class RuntimeHostYamlTests : IDisposable
 {
     private readonly DirectoryInfo root = Directory.CreateTempSubdirectory("duck-yaml-");
 
-    /// <summary>旧 JSON と各プロファイルの解決結果および全設定値が同じであることを確認します。</summary>
+    /// <summary>従来の値を維持し、標準の sim だけがカメラ受信ごとの出力を有効にすることを確認します。</summary>
     [Fact]
-    public async Task ShippedYamlMatchesLegacySettings()
+    public async Task ShippedYamlPreservesLegacyValuesAndEnablesCameraUpdatesOnlyInSimulation()
     {
         var repo = new DirectoryInfo(AppContext.BaseDirectory);
         while (repo != null && !File.Exists(Path.Combine(repo.FullName, "Duck.slnx")))
@@ -44,6 +44,8 @@ public sealed class RuntimeHostYamlTests : IDisposable
             Assert.Equal("appsettings.yaml", Path.GetFileName(yaml.Origin(key).File));
         }
 
+        // 性能比較用の固定ファイルは変更しない。新しく追加した値だけを期待値に重ねる。
+        baseline["Tracker:Profiles:sim:Engine:PublishOnCameraArrival"] = "true";
         foreach (var profile in new[] { "sim", "default", "fast" })
         {
             static string Resolve(IConfiguration config, string name)
