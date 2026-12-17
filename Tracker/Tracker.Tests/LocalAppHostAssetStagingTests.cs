@@ -14,6 +14,7 @@ public sealed class LocalAppHostAssetStagingTests : IDisposable
     private string Helper => Path.Combine(Bundle, "cm4-transport-control");
     private string Destination => Path.Combine(Output, "cm4-transport-control");
 
+    /// <summary>同梱された補助実行ファイルとチェックサムの組を取得でき、存在しない明示指定は例外になることを確認します。</summary>
     [Fact]
     public void ResolvesCompleteBundlePairAndRejectsInvalidOverride()
     {
@@ -24,6 +25,7 @@ public sealed class LocalAppHostAssetStagingTests : IDisposable
         Assert.Contains("Configured CM4 transport helper does not exist", ex.Message);
     }
 
+    /// <summary>優先する配置先に実行ファイルかチェックサムの片方しかないとき、別の候補で補わずに拒否し、既存ファイルも変更しないことを確認します。</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -39,6 +41,7 @@ public sealed class LocalAppHostAssetStagingTests : IDisposable
         Assert.False(File.Exists(Path.Combine(Output, "crane-launch-overlay")));
     }
 
+    /// <summary>実行ファイル・チェックサム・起動用の追加ファイルを配置し、検証後の片付けでは元の実行ファイルとチェックサムを残すことを確認します。</summary>
     [Fact]
     public void StagesWholePairThenCleansOnlyOwnedFiles()
     {
@@ -55,6 +58,7 @@ public sealed class LocalAppHostAssetStagingTests : IDisposable
         Assert.True(File.Exists(Helper + ".sha256"));
     }
 
+    /// <summary>既に同じファイルの組があれば維持し、既存チェックサムを異なる内容に変えた場合は上書きせずに配置を拒否することを確認します。</summary>
     [Fact]
     public void ExistingMatchingPairIsPreservedAndConflictingManifestIsRejected()
     {
@@ -75,6 +79,7 @@ public sealed class LocalAppHostAssetStagingTests : IDisposable
         Assert.Equal(GetSha256(Helper), GetSha256(Destination));
     }
 
+    /// <summary>起動用の追加ファイルがなければ配置した組を戻し、配置後に別の処理が変更した実行ファイルは片付けで残すことを確認します。</summary>
     [Fact]
     public void MissingOverlayRollsBackPairAndChangedStagedFileIsNotRemoved()
     {
@@ -89,6 +94,7 @@ public sealed class LocalAppHostAssetStagingTests : IDisposable
         Assert.False(File.Exists(Destination + ".sha256"));
     }
 
+    /// <summary>元の実行ファイルがチェックサムと一致しない場合は、探索と配置の両方で拒否し、配置先にファイルを作らないことを確認します。</summary>
     [Fact]
     public void InvalidSourcePairIsRejectedBeforeAnyPlacement()
     {
@@ -100,6 +106,7 @@ public sealed class LocalAppHostAssetStagingTests : IDisposable
         Assert.Empty(Directory.EnumerateFiles(Output));
     }
 
+    /// <summary>終了時の確認が失敗しても一時配置を片付け、元からあったファイルを残し、本処理の例外があればそちらを優先して伝えることを確認します。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -138,6 +145,7 @@ public sealed class LocalAppHostAssetStagingTests : IDisposable
         Assert.Equal(hasBodyFailure, secondary.Any(message => message.Contains(shutdownFailure.Message)));
     }
 
+    /// <summary>一つのファイルの読み取りまたは削除が失敗しても、他の未変更ファイルを片付け、変更されたファイルは残して、失敗したパスと原因を報告することを確認します。</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -165,6 +173,7 @@ public sealed class LocalAppHostAssetStagingTests : IDisposable
         Assert.True(File.Exists(Helper));
     }
 
+    /// <summary>起動用の追加ファイルがないため配置に失敗し、片付けの削除も失敗した場合、最初の配置エラーを例外として返し、削除の失敗は別に記録することを確認します。</summary>
     [Fact]
     public void RollbackFailureDoesNotReplacePlacementFailure()
     {
