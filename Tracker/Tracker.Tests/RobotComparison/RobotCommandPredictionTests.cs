@@ -321,6 +321,55 @@ public sealed class RobotCommandPredictionTests(ITestOutputHelper output)
         Assert.InRange(Math.Sqrt(error2 / count), 0, 60);
     }
 
+    /// <summary>欠測の間に一枚だけ前方へずれても、移動指令からの加速を再開しない。</summary>
+    [Fact]
+    public void OneNoisyReacquisitionDoesNotResumeAccelerationDuringTheNextGap()
+    {
+        var engine = new TrackerEngine(Blue);
+        for (var t = 0; t <= 560; t += 10)
+        {
+            Read(engine, Frame(1000 + t, missing: t > 500));
+            if (t >= 100)
+            {
+                QueueForward(engine, 1000 + t);
+            }
+        }
+
+        var isolated = Read(engine, Frame(1570, x: 10));
+        QueueForward(engine, 1570);
+        for (var t = 580; t <= 630; t += 10)
+        {
+            var projection = Read(engine, Frame(1000 + t, missing: true));
+            Assert.Equal(isolated.VXMmPerS, projection.VXMmPerS, 3);
+            QueueForward(engine, 1000 + t);
+        }
+    }
+
+
+    /// <summary>欠測前に座標が変わっても、再検出後に位置が変わらなければ発進としない。</summary>
+    /// <param name="loseAgain">再検出の次から再び見失う場合は真。</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MotionBeforeTheGapDoesNotCountAsMotionAfterIt(bool loseAgain)
+    {
+        var engine = new TrackerEngine(Blue);
+        TrackedRobotState? result = null;
+        for (var t = 0; t <= 610; t += 10)
+        {
+            var missing = (t > 500 && t < 570) || (loseAgain && t > 570);
+            result = Read(engine, Frame(1000 + t, x: t <= 480 ? -12 : 0, missing: missing));
+            if (t >= 100)
+            {
+                QueueForward(engine, 1000 + t);
+            }
+        }
+
+        Assert.NotNull(result);
+        Assert.InRange(Math.Abs(result.VXMmPerS), 0, 80);
+    }
+
+
     private static SSL_WrapperPacket FrameWithLateralNoise(int relativeMs, int cameras, float xMm)
     {
         var frame = relativeMs / 10;

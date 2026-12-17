@@ -113,11 +113,11 @@ internal sealed class RobotCommandHistory
         }
         else if (firstCameraMotion is null)
         {
-            firstCameraMotion = new(next, next.TimeNs, next.TimeNs, next.X, next.Y, next.X, next.Y);
+            firstCameraMotion = new(next, next.TimeNs, next.TimeNs, next.X, next.Y, next.X, next.Y, null, null);
         }
         else if (secondCameraMotion is null)
         {
-            secondCameraMotion = new(next, next.TimeNs, next.TimeNs, next.X, next.Y, next.X, next.Y);
+            secondCameraMotion = new(next, next.TimeNs, next.TimeNs, next.X, next.Y, next.X, next.Y, null, null);
         }
         else
         {
@@ -126,7 +126,8 @@ internal sealed class RobotCommandHistory
     }
 
     private readonly record struct MotionWitness(
-        Position Raw, long SinceNs, long LastMovingNs, double FastX, double FastY, double SlowX, double SlowY)
+        Position Raw, long SinceNs, long LastMovingNs, double FastX, double FastY, double SlowX, double SlowY,
+        Position? Previous, Position? Earlier)
     {
         internal MotionWitness Add(Position next)
         {
@@ -137,7 +138,7 @@ internal sealed class RobotCommandHistory
             }
             if (elapsed >= ResponseNs)
             {
-                return new(next, next.TimeNs, next.TimeNs, next.X, next.Y, next.X, next.Y);
+                return new(next, next.TimeNs, next.TimeNs, next.X, next.Y, next.X, next.Y, null, null);
             }
             // 同じカメラの短い平均と長い平均の差を使う。長い平均は固定位置ずれも引き継ぐ。
             var fast = (double)elapsed / (elapsed + ResponseNs / 4);
@@ -148,19 +149,29 @@ internal sealed class RobotCommandHistory
             var slowY = SlowY + (next.Y - SlowY) * slow;
             var lastMoving = double.Hypot(fastX - slowX, fastY - slowY) > StillRadiusMm / 2
                 ? next.TimeNs : LastMovingNs;
-            return new(next, SinceNs, lastMoving, fastX, fastY, slowX, slowY);
+            return new(next, SinceNs, lastMoving, fastX, fastY, slowX, slowY, Raw, Previous);
         }
 
-        internal MotionWitness Forget() => new(Raw, Raw.TimeNs, Raw.TimeNs, Raw.X, Raw.Y, Raw.X, Raw.Y);
+        internal MotionWitness Forget() => new(Raw, Raw.TimeNs, Raw.TimeNs, Raw.X, Raw.Y, Raw.X, Raw.Y, null, null);
         internal bool Fresh(long ns) => ns >= Raw.TimeNs && ns - Raw.TimeNs <= ResponseNs / 2;
         // 反転の途中で一瞬止まっても、直前まで移動していれば静止扱いにしない。
         internal bool WasMoving(long ns) => ns - LastMovingNs < ResponseNs;
         internal bool Ready => Raw.TimeNs - SinceNs >= 2 * ResponseNs;
         internal double Progress(Velocity command, double goalSpeed)
             => ((FastX - SlowX) * command.Vx + (FastY - SlowY) * command.Vy) / goalSpeed;
+
+        internal bool ShowsRecovery(long recoveryNs, Velocity command, double goalSpeed)
+        {
+            // 復帰した 1 枚だけのずれを、本当の発進とみなさない。
+            // 同じカメラで復帰後の 2 区間が続けて前進していることを確認する。
+            return Previous is { } previous && Earlier is { } earlier && earlier.TimeNs >= recoveryNs
+                && previous.AheadOf(earlier, command) && Raw.AheadOf(previous, command)
+                && (Raw.X - earlier.X) * command.Vx + (Raw.Y - earlier.Y) * command.Vy >= ForwardEvidenceMm * goalSpeed
+                && Progress(command, goalSpeed) >= ForwardEvidenceMm;
+        }
     }
 
-    private (double Progress, bool Steady) ReadMotion(long ns, Velocity command, double goalSpeed)
+    private (double Progress, bool Steady, bool ConfirmedRecovery) ReadMotion(long ns, Velocity command, double goalSpeed)
     {
         if (moreThanTwoCameras)
         {
@@ -171,7 +182,10 @@ internal sealed class RobotCommandHistory
         var progress = Math.Max(first?.Progress(command, goalSpeed) ?? 0, second?.Progress(command, goalSpeed) ?? 0);
         var steady = (first?.Ready == true || second?.Ready == true)
             && first?.WasMoving(ns) != true && second?.WasMoving(ns) != true;
-        return (progress, steady);
+        var recovered = lastRecoveryNs != 0 && ns >= lastRecoveryNs && ns - lastRecoveryNs < ResponseNs
+            && (first?.ShowsRecovery(lastRecoveryNs, command, goalSpeed) == true
+                || second?.ShowsRecovery(lastRecoveryNs, command, goalSpeed) == true);
+        return (progress, steady, recovered);
     }
 
     // 長く静止した地点から 1 枚だけ離れ、次の同一カメラの撮影で戻ったかを記憶する。
@@ -270,8 +284,7 @@ internal sealed class RobotCommandHistory
             var support = start - started >= SustainedCommandNs && goalSpeed > speed + SpeedUp * ResponseSeconds
                 ? ReadMotion(start, command, goalSpeed) : default;
             // 再検出後に前進を確認した区間だけ、静止時の抑制を早めに解除する。
-            var confirmed = support.Progress >= ForwardEvidenceMm
-                && lastRecoveryNs != 0 && start >= lastRecoveryNs && start - lastRecoveryNs < ResponseNs;
+            var confirmed = support.ConfirmedRecovery;
             if (stationary && !confirmed && timeNs - started >= ResponseNs)
             {
                 continue;
