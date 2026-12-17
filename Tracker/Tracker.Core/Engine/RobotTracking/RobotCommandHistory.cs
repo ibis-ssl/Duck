@@ -86,8 +86,12 @@ internal sealed class RobotCommandHistory
             if (next.Camera != Rest.Camera)
             {
                 // カメラ間の固定ずれを前進と誤らないよう、そのカメラの初回位置と比較する。
-                var origin = OtherStart is { } other && other.Camera == next.Camera ? other : next;
-                return this with { OtherStart = origin, Latest = next };
+                if (OtherStart is { } other && other.Camera != next.Camera)
+                {
+                    // 3 台目で比較元を失う場合は、追加の加速抑制をやめる。
+                    return null;
+                }
+                return this with { OtherStart = OtherStart ?? next, Latest = next };
             }
             if ((Return is { } first && next.TimeNs - first.TimeNs >= ResponseNs)
                 || double.Hypot(next.X - Rest.X, next.Y - Rest.Y) > StillRadiusMm)

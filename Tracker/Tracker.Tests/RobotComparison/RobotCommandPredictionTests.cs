@@ -209,10 +209,12 @@ public sealed class RobotCommandPredictionTests(ITestOutputHelper output)
 
     /// <summary>復帰を確認したカメラが欠けたときも、別のカメラに映る発進に追従する。</summary>
     /// <param name="offset">1 番カメラに固有の X 座標のずれ（mm）。</param>
+    /// <param name="thirdCamera">0 番の代わりに 2 番が撮影する場合は true。</param>
     [Theory]
-    [InlineData(0f)]
-    [InlineData(-4f)]
-    public void LaunchOnAnotherCameraIsNotHeldByTheLastStationaryFrame(float offset)
+    [InlineData(0f, false)]
+    [InlineData(-4f, false)]
+    [InlineData(0f, true)]
+    public void LaunchOnAnotherCameraIsNotHeldByTheLastStationaryFrame(float offset, bool thirdCamera)
     {
         var engine = ObserveSidewaysOutlier(2, otherX: offset);
         var before = Frame(1410, offset);
@@ -222,19 +224,37 @@ public sealed class RobotCommandPredictionTests(ITestOutputHelper output)
         Read(engine, Frame(1420));
         QueueForward(engine, 1420);
 
-        // 0 番の映像が途絶え、1 番だけが 20 ms ごとに届く。
-        for (var elapsed = 10; elapsed <= 90; elapsed += 20)
+        // 0 番が途絶え、1 番だけが 20 ms ごとに届くか、1 番と 2 番が交互に届く。
+        for (var elapsed = 10; elapsed <= 90; elapsed += 10)
         {
-            var packet = Frame(1420 + elapsed, offset + 0.002f * elapsed * elapsed);
-            packet.Detection.CameraId = 1;
-            var moved = Read(engine, packet);
-            Assert.InRange(Math.Abs(moved.VXMmPerS - 4 * elapsed), 0, 80);
-            if (elapsed < 90)
+            if (elapsed % 20 != 0 || thirdCamera)
             {
-                QueueForward(engine, 1420 + elapsed);
-                QueueForward(engine, 1430 + elapsed);
+                var packet = Frame(1420 + elapsed, offset + 0.002f * elapsed * elapsed);
+                packet.Detection.CameraId = elapsed % 20 != 0 ? 1U : 2U;
+                var moved = Read(engine, packet);
+                Assert.InRange(Math.Abs(moved.VXMmPerS - 4 * elapsed), 0, 80);
             }
+            QueueForward(engine, 1420 + elapsed);
         }
+    }
+
+    /// <summary>復帰から 80 ms の境界をまたぐ指令は、境界後の時間だけ加速させる。</summary>
+    [Fact]
+    public void ACommandSpanningTheHoldBoundaryAcceleratesOnlyAfterIt()
+    {
+        var engine = ObserveSidewaysOutlier(1);
+        for (var ms = 1410; ms < 1480; ms += 10)
+        {
+            Read(engine, Frame(ms));
+            QueueForward(engine, ms);
+        }
+        var last = Read(engine, Frame(1480));
+        QueueForward(engine, 1480);
+
+        // 復帰は 1410 ms。最後の指令（1489 ms）は、1508 ms でもまだ有効。
+        var projected = Read(engine, Frame(1508, missing: true));
+        var added = double.Hypot(projected.VXMmPerS - last.VXMmPerS, projected.VYMmPerS - last.VYMmPerS);
+        Assert.Equal(72, added, 3); // 4,000 mm/s² × (1508 − 1490) ms。
     }
 
     private static TrackerEngine ObserveSidewaysOutlier(
