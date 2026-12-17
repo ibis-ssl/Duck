@@ -102,10 +102,15 @@ public sealed partial class TrackerEngine
             }
 
             predicted.Add(predictedState);
-            // 未着側の予測は出力だけに使う。速度の基準を他のカメラの時刻まで進めない。
-            if (!cameraUpdates || byCamera.Contains(predictedState.CameraId))
+            // 出力は組の最終時刻を使うが、未検出のカメラは自分の撮影時刻までしか進めない。
+            var updateTimeNs = cameraUpdates
+                ? byCamera[predictedState.CameraId].FirstOrDefault()?.EventTimestampNs
+                : frameTimestampNs;
+            if (updateTimeNs is long timeNs)
             {
-                cameraBallTrackStates[existingEntry.Key] = predictedState;
+                cameraBallTrackStates[existingEntry.Key] = timeNs == frameTimestampNs
+                    ? predictedState
+                    : CreatePredictedBallTrackState(settings, existingEntry.Value, timeNs) ?? existingEntry.Value;
             }
         }
 
@@ -198,10 +203,13 @@ public sealed partial class TrackerEngine
     private List<MergedBallState> CollectMergedBallStates(
         TrackerEngineSettings settings,
         HashSet<int> observedBallTrackIds,
-        List<BallTrackState> staleStates)
+        List<BallTrackState> staleStates,
+        long frameTimestampNs)
     {
         var freshStates = cameraBallTrackStates.Values
             .Where(state => observedBallTrackIds.Contains(state.LocalTrackId))
+            // 位置をまとめる時刻だけを合わせ、カメラ別の速度計算の基準は実際の撮影時刻に残す。
+            .Select(state => cameraUpdates ? PredictBallTrackState(settings, state, frameTimestampNs) : state)
             .OrderBy(state => state.LocalTrackId)
             .ToList();
         staleStates.Sort((left, right) => left.LocalTrackId.CompareTo(right.LocalTrackId));
@@ -433,8 +441,8 @@ public sealed partial class TrackerEngine
         }
 
         // 未確定の二枚の間に、後着した別カメラの観測が差し込まれることがある。
-        // 一台だけの証拠を連続と数えるのは、撮影順が確定した後に限る。
-        if (replayArrivalOrder is null && next.HasFreshObservation)
+        // 一台だけの証拠を連続と数えるのは、その撮影の補正期限を過ぎた後に限る。
+        if (next.HasFreshObservation && (replayArrivalOrder is null || next.LastVisibleTimestampNs < replayCutoffNs))
         {
             if (next.InternalTrackId == pendingPrimaryBallId)
             {

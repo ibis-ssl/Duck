@@ -6,6 +6,7 @@ public sealed partial class TrackerEngine
     private const int CameraObservationLimit = 64;
     private bool cameraUpdates;
     private readonly long? replayArrivalOrder;
+    private readonly long replayCutoffNs;
     private TrackerFrame? lastAnnouncedBallFrame;
     private int? pendingPrimaryBallId;
 
@@ -22,6 +23,33 @@ public sealed partial class TrackerEngine
                 && arrival.EventTimestampNs <= pendingDetections.Min(d => d.EventTimestampNs);
     }
 
+    // 撮影時刻がわずかにずれた別カメラも一つの球を見ている。同じカメラの次の撮影は
+    // 必ず次の組にし、同時刻の観測は分割しない。位置は各組の最後の撮影時刻で出す。
+    private List<BufferedDetectionGroup> CameraGroups(long spanNs)
+    {
+        var groups = new List<BufferedDetectionGroup>();
+        var batch = new List<BufferedDetection>();
+        foreach (var instant in OrderedDetections().GroupBy(d => d.EventTimestampNs))
+        {
+            if (batch.Count > 0 && (instant.Key - batch[0].EventTimestampNs > spanNs
+                || batch.Count + instant.Count() > CameraObservationLimit
+                || instant.Any(d => batch.Any(previous => previous.CameraId == d.CameraId))))
+            {
+                CloseBatch();
+                batch = [];
+            }
+            batch.AddRange(instant);
+        }
+        CloseBatch();
+        return groups;
+
+        void CloseBatch()
+        {
+            var latest = batch[^1].EventTimestampNs;
+            groups.Add(new BufferedDetectionGroup(latest, latest, batch));
+        }
+    }
+
     // 本体は後着期限を過ぎた時点の状態だけを持つ。期限内の観測を撮影順に複製上で再生し、
     // 途中の計算は配信しない。同時刻に別のカメラが届いても、球や接触を二度進めない。
     private List<TrackerFrame> PublishCameraUpdate(
@@ -34,13 +62,15 @@ public sealed partial class TrackerEngine
             return [];
         }
 
-        var groups = OrderedGroups(mergeWindowNs: 0);
+        var span = Math.Min(settings.ReorderWindowNs, settings.MergeWindowNs);
+        var groups = CameraGroups(span);
         var cutoff = groups[^1].AnchorTimestampNs - settings.ReorderWindowNs;
         var frames = new List<TrackerFrame>(1);
         var retained = pendingDetections.Count;
         var start = 0;
+        // 先着の期限だけで確定すると、まだ受理できる後着側を別の場外や接触と数えてしまう。
         while (start < groups.Count - 1
-            && (groups[start].AnchorTimestampNs < cutoff || retained > CameraObservationLimit))
+            && (cutoff - groups[start].Detections[0].EventTimestampNs > span || retained > CameraObservationLimit))
         {
             var group = groups[start++];
             CommitGroup(group, settings, frames, events, advanceOnly: true);
@@ -51,7 +81,7 @@ public sealed partial class TrackerEngine
             pendingDetections.RemoveAll(d => d.EventTimestampNs <= lastCommittedGroupCloseTimestampNs);
         }
 
-        var current = new TrackerEngine(this, arrival.ArrivalOrder);
+        var current = new TrackerEngine(this, arrival.ArrivalOrder, cutoff);
         for (var i = start; i < groups.Count - 1; i++)
         {
             current.CommitGroup(groups[i], settings, frames, events, advanceOnly: true);
@@ -73,10 +103,12 @@ public sealed partial class TrackerEngine
     }
 
     // 未確定分は呼び出し元が再生する。確定済みの球の状態は不変、各機体の追跡履歴は独立させる。
-    private TrackerEngine(TrackerEngine settled, long arrivalOrder)
+    private TrackerEngine(TrackerEngine settled, long arrivalOrder, long cutoff)
     {
         cameraUpdates = true;
         replayArrivalOrder = arrivalOrder;
+        replayCutoffNs = cutoff;
+        pendingPrimaryBallId = settled.pendingPrimaryBallId;
         OnRobotObservation = settled.OnRobotObservation;
         robotSession = settled.robotSession.CopyForReplay();
         cameraBallTrackStates = new(settled.cameraBallTrackStates);

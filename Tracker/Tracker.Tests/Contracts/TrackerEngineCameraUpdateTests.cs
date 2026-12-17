@@ -58,8 +58,9 @@ public sealed class TrackerEngineCameraUpdateTests
     {
         var live = new TrackerEngine();
         var ordered = new TrackerEngine();
-        // 撮影順の対照は先行方式で即時確定させ、後着の再計算を通さない。
-        var chronological = new TrackerEngineSettings { PublishOnCameraArrival = true };
+        // 球は同じ時間幅で統合し、機体は逆順補正を通さない単独計算とも照合する。
+        var immediate = new TrackerEngine();
+        var perShot = new TrackerEngineSettings { PublishOnCameraArrival = true };
         for (var i = 0; i < 20; i++)
         {
             var a = Packet(16 * i + 7, 0, 10 * i);
@@ -68,8 +69,12 @@ public sealed class TrackerEngineCameraUpdateTests
             var corrected = Output(live, b);
             Assert.Equal(early.DataTimestampNs, corrected.DataTimestampNs);
             Assert.Equal(2, corrected.Robots.Count);
-            Assert.Single(ordered.Update(b, chronological).CommittedFrames);
-            SamePacket(Assert.Single(ordered.Update(a, chronological).CommittedFrames), corrected);
+            Output(ordered, b);
+            SamePacket(Output(ordered, a), corrected);
+            immediate.Update(b, perShot);
+            var robotReference = Assert.Single(immediate.Update(a, perShot).CommittedFrames);
+            var writer = new TrackerPacketGenerator("ibis", "ibis");
+            Assert.Equal(writer.Generate(robotReference).TrackedFrame.Robots, writer.Generate(corrected).TrackedFrame.Robots);
         }
     }
 
@@ -183,6 +188,24 @@ public sealed class TrackerEngineCameraUpdateTests
         }
     }
 
+    /// <summary>ボールが写らなかったときも、別カメラの撮影時刻を次の速度計算の起点にしない。</summary>
+    [Fact]
+    public void AnotherCameraCannotMoveTheVelocityReferenceOfAMissedBall()
+    {
+        var one = new TrackerEngine();
+        var two = new TrackerEngine();
+        var writer = new TrackerPacketGenerator("ibis", "ibis");
+        for (uint i = 0; i < 4; i++)
+        {
+            var t = 1 + 0.016 * i;
+            var a = CreateDetectionPacket(i, 0, balls: i == 2 ? [] : [CreateBall(i == 3 ? 2 : 0)], captureTimeSeconds: t);
+            var expected = writer.Generate(Output(one, a)).TrackedFrame;
+            var actual = writer.Generate(Output(two, a)).TrackedFrame;
+            Assert.Equal(Assert.Single(expected.Balls).Vel.X, Assert.Single(actual.Balls).Vel.X);
+            Output(two, CreateDetectionPacket(i, 1, captureTimeSeconds: t + 0.007));
+        }
+    }
+
     /// <summary>未着側の球を予測しても速度はそのカメラの観測間隔で測り、微小な移動をキックと誤認しない。</summary>
     /// <param name="offset">球を撮ったカメラと先着側の撮影時刻差（秒）。</param>
     [Theory]
@@ -253,8 +276,14 @@ public sealed class TrackerEngineCameraUpdateTests
     }
 
     /// <summary>境界の外を示した一枚だけで場外を通知せず、補正後も場外のときは一度通知する。</summary>
-    [Fact]
-    public void OutsideObservationCorrectedInsideTheFieldDoesNotReportAnExit()
+    /// <param name="offset">二台目の撮影時刻のずれ（秒）。</param>
+    /// <param name="late">撮影時刻が新しい次の一枚が先に届くか。</param>
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(0.007, false)]
+    [InlineData(-0.007, false)]
+    [InlineData(0.007, true)]
+    public void OutsideObservationCorrectedInsideTheFieldDoesNotReportAnExit(double offset, bool late)
     {
         var engine = new TrackerEngine();
         engine.Update(CreateGeometryPacket(), Live);
@@ -262,13 +291,20 @@ public sealed class TrackerEngineCameraUpdateTests
         for (uint i = 0; i < 18; i++)
         {
             var t = 1 + 0.016 * i;
-            foreach (var packet in new[]
+            var a = CreateDetectionPacket(i, 0, balls: [CreateBall(6002)], captureTimeSeconds: t);
+            var b = CreateDetectionPacket(i, 1, balls: [CreateBall(i < 9 ? 5995 : 6010)], captureTimeSeconds: t + offset);
+            if (late)
             {
-                CreateDetectionPacket(i, 0, balls: [CreateBall(6002)], captureTimeSeconds: t),
-                CreateDetectionPacket(i, 1, balls: [CreateBall(i < 9 ? 5995 : 6010)], captureTimeSeconds: t),
-            })
+                if (i == 0)
+                {
+                    Output(engine, a);
+                }
+                a = CreateDetectionPacket(i + 1, 0, balls: [CreateBall(6002)], captureTimeSeconds: t + 0.016);
+            }
+            foreach (var packet in new[] { a, b })
             {
                 var update = engine.Update(packet, Live);
+                Assert.Equal(0, update.Diagnostics.LatePacketDropCount);
                 exits += update.EmittedEvents.Count(e => e.Kind == TrackerEventKind.BallLeftField);
                 if (i < 9)
                 {
@@ -304,10 +340,15 @@ public sealed class TrackerEngineCameraUpdateTests
 
     /// <summary>三台目が暫定の主球交代を取り消したとき、同じ場外と継続中の接触を二度通知しない。</summary>
     /// <param name="established">三台目が以前から主球を観測していたか。</param>
+    /// <param name="offset">三台目の撮影時刻のずれ（秒）。</param>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void CorrectingThePreviewBallCannotRepeatAnExitOrContact(bool established)
+    [InlineData(true, 0)]
+    [InlineData(false, 0)]
+    [InlineData(true, 0.001)]
+    [InlineData(true, -0.001)]
+    [InlineData(false, 0.001)]
+    [InlineData(false, -0.001)]
+    public void CorrectingThePreviewBallCannotRepeatAnExitOrContact(bool established, double offset)
     {
         var engine = new TrackerEngine();
         engine.Update(CreateGeometryPacket(), Live);
@@ -319,7 +360,7 @@ public sealed class TrackerEngineCameraUpdateTests
             for (uint camera = 0; camera < count; camera++)
             {
                 var packet = CreateDetectionPacket(i, camera, balls: [CreateBall(i == 4 && camera < 2 ? 0 : 6010)],
-                    robotsYellow: [CreateRobot(4, 5895)], captureTimeSeconds: 1 + i * 0.016);
+                    robotsYellow: [CreateRobot(4, 5895)], captureTimeSeconds: 1 + i * 0.016 + (camera == 2 ? offset : 0));
                 var update = engine.Update(packet, Live);
                 var frame = Assert.Single(update.CommittedFrames);
                 if (established)
@@ -340,7 +381,8 @@ public sealed class TrackerEngineCameraUpdateTests
             }
         }
 
-        Assert.Equal([1_000_000_000L], exits);
+        var firstCapture = established && offset > 0 ? 1_001_000_000L : 1_000_000_000L;
+        Assert.Equal([firstCapture], exits);
         Assert.Equal([true], changes);
     }
 

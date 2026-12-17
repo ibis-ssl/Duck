@@ -103,7 +103,7 @@ public sealed partial class TrackerEngine
         var robots = new List<TrackedRobotState>();
         var previousPrimaryBall = lastCommittedPrimaryBall;
         var (observed, predicted) = UpdateCameraBallTrackStates(settings, trackingDetections, frameTimestampNs);
-        var mergedBalls = CollectMergedBallStates(settings, observed, predicted);
+        var mergedBalls = CollectMergedBallStates(settings, observed, predicted, frameTimestampNs);
         var ballCandidates = AssignMergedBallIdentity(settings, mergedBalls, frameTimestampNs)
             .Where(ballEntry => PassesOutputVisibility(ballEntry.Visibility, GetBallOutputVisibilityThreshold(settings)))
             .Select(ballEntry => new BallOutputCandidate(ballEntry, CreateTrackedBall(ballEntry)))

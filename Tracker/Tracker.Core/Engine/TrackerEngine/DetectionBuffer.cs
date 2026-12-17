@@ -47,14 +47,13 @@ public sealed partial class TrackerEngine
         return detection.TCapture > 0 ? detection.TCapture : detection.TSent;
     }
 
+    private IOrderedEnumerable<BufferedDetection> OrderedDetections() =>
+        pendingDetections.OrderBy(detection => detection.EventTimestampNs)
+            .ThenBy(detection => detection.CameraId)
+            .ThenBy(detection => detection.SourceFrameNumber);
+
     private List<BufferedDetectionGroup> OrderedGroups(long mergeWindowNs) =>
-        BuildDetectionGroups(
-            pendingDetections
-                .OrderBy(detection => detection.EventTimestampNs)
-                .ThenBy(detection => detection.CameraId)
-                .ThenBy(detection => detection.SourceFrameNumber)
-                .ToList(),
-            mergeWindowNs);
+        BuildDetectionGroups(OrderedDetections().ToList(), mergeWindowNs);
 
     /// <summary>
     /// event time 順の detection を merge window 単位の committed frame 候補へまとめる。
