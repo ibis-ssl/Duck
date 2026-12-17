@@ -2,8 +2,10 @@ using Duck.Testing.AppHost;
 
 namespace Tracker.Tests;
 
+/// <summary>DebugHost の記録先と再生元をコンテナに割り当てる際の作成条件とアクセス権を検証します。</summary>
 public sealed class DebugHostCaptureMountSettingsTests
 {
+    /// <summary>ローカルアプリデータ配下に実行 ID ごとの記録先を作り、コンテナから書き込める設定にすることを確認します。</summary>
     [Fact]
     public void CreateCapture_UsesRunScopedLocalAppDataAndCreatesOnlyNewDirectory()
     {
@@ -29,6 +31,7 @@ public sealed class DebugHostCaptureMountSettingsTests
         }
     }
 
+    /// <summary>安全でない実行 ID を拒否し、ローカルアプリデータの内外に新しい項目を作らないことを確認します。</summary>
     [Theory]
     [InlineData("..")]
     [InlineData("../outside")]
@@ -54,6 +57,7 @@ public sealed class DebugHostCaptureMountSettingsTests
         }
     }
 
+    /// <summary>実行 ID のディレクトリが既にあれば、既存のファイルを保ち、記録先を新設せずに拒否することを確認します。</summary>
     [Fact]
     public void CreateCapture_RejectsPreexistingRunDirectoryWithoutChangingItsContents()
     {
@@ -78,6 +82,7 @@ public sealed class DebugHostCaptureMountSettingsTests
         }
     }
 
+    /// <summary>再生元には既存の絶対パスを読み取り専用で割り当て、存在しないディレクトリは作成しないことを確認します。</summary>
     [Fact]
     public void CreateReplay_UsesExistingAbsoluteDirectoryReadOnlyAndNeverCreatesOrChangesSource()
     {
@@ -107,6 +112,7 @@ public sealed class DebugHostCaptureMountSettingsTests
         }
     }
 
+    /// <summary>上位ディレクトリが外部を指すシンボリックリンクなら、リンク先の内容を変えずに記録先の作成を拒否することを確認します。</summary>
     [Fact]
     public void CreateCapture_RejectsReparsePointAncestorWithoutChangingExternalTarget()
     {

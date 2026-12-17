@@ -12,8 +12,10 @@ using TrackerConnectionLib;
 
 namespace Tracker.Tests;
 
+/// <summary>DebugHost が引き継いだ実行識別情報と、新たに受信したデータとの対応を検証します。</summary>
 public sealed class DebugHostIdentityControlTests
 {
+    /// <summary>異なる役割の要求を拒否し、識別情報の引き継ぎ後は古い受信試行を除き、新しい Vision と追跡結果をその識別情報で記録することを確認します。</summary>
     [Fact]
     public async Task ExistingPrepareChallengeCommitRelayAttributesNewTrackerReceives()
     {
@@ -71,6 +73,7 @@ public sealed class DebugHostIdentityControlTests
         Assert.True(source.IsReady);
     }
 
+    /// <summary>Vision 専用では追跡結果の受信がなくても識別情報を引き継ぎ、Vision の受信で準備完了になることを確認します。</summary>
     [Fact]
     public async Task VisionOnlyIdentityControlDoesNotRequireTrackerReceive()
     {
