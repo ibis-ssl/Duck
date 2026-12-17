@@ -280,7 +280,7 @@ public sealed class CraneLaunchOverlayTests
         }
     }
 
-    /// <summary>Linux でアダプターの待機中に終了シグナルを受けると、管理対象の ROS プロセスを停止して終了コード143を返すことを確認します。</summary>
+    /// <summary>Linux でアダプターの待機中に終了シグナルを受けると、ROS に見立てた子プロセスを停止して終了コード143を返すことを確認します。</summary>
     [Fact]
     public async Task AdapterWaitPathReapsRosGroupWhenTerminationSignalArrives()
     {
