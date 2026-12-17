@@ -171,7 +171,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.All(docker.Calls, call => Assert.True(FakeReadOnlyDockerCli.IsReadOnly(call.Arguments)));
     }
 
-    /// <summary>環境変数で Docker の接続先やコンテキストを上書きする指定を拒否することを確認します。</summary>
+    /// <summary>DOCKER_HOST の指定、または想定と異なる DOCKER_CONTEXT の指定を拒否することを確認します。</summary>
     [Theory]
     [InlineData("unix:///somewhere", null)]
     [InlineData(null, "default")]
@@ -625,7 +625,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.Equal(0, disposeCalls);
     }
 
-    /// <summary>停止完了直後にキャンセルされた場合、破棄を呼び出さず破棄段階の失敗として返すことを確認します。</summary>
+    /// <summary>停止処理が正常に終わった時点でキャンセル済みなら、破棄を呼び出さず破棄段階の失敗を返すことを確認します。</summary>
     [Fact]
     public async Task CleanupChecksCancellationAfterStopCallbackCompletesBeforeStartingDispose()
     {
