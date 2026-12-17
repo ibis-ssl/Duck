@@ -4,13 +4,15 @@ using RefStage = Referee.Types.Stage;
 
 namespace Duck.Testing.AppHost;
 
-/// <summary>得点直後の同じ STOP で中央への配置待ちが続く間だけ、一度ボールを戻します。</summary>
+/// <summary>得点直後の同じ STOP で、審判が距離を理由に再開を待っている間だけボールを中央に戻します。</summary>
 internal sealed class WindowsGoalCenter(RefereeCommandSnapshot baseline)
 {
     private readonly RefereeCommandSnapshot initial = baseline;
     private RefereeCommandSnapshot? previous = baseline;
     private long lastSequence;
-    private ulong lastSentAt;
+    private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(1);
+    private ulong lastAttemptedStop;
+    private long? confirmedAt;
     private string? kickoffTeam;
     private bool blocked;
 
@@ -45,7 +47,8 @@ internal sealed class WindowsGoalCenter(RefereeCommandSnapshot baseline)
         // 得点の確定が HALT で届く場合と、最初に STOP で見える場合があります。
         if (udp.BlueScore != prior.BlueScore || udp.YellowScore != prior.YellowScore)
         {
-            if (udp.CommandCounter < prior.CommandCounter || udp.CommandTimestamp < prior.CommandTimestamp)
+            if (udp.CommandTimestamp.Value <= lastAttemptedStop ||
+                udp.CommandCounter < prior.CommandCounter || udp.CommandTimestamp < prior.CommandTimestamp)
                 return Cancel();
             kickoffTeam = ((long)udp.BlueScore - prior.BlueScore, (long)udp.YellowScore - prior.YellowScore) switch
             {
@@ -72,15 +75,32 @@ internal sealed class WindowsGoalCenter(RefereeCommandSnapshot baseline)
                 a is { Type: "END_GAME", State: "READY_MANUAL" }))
             return Cancel();
 
+        // 送信完了から間隔を空け、送信前・直後に得た「まだ遠い」を使い回さない。
+        var stop = udp.CommandTimestamp.Value;
+        if (stop < lastAttemptedStop) return Cancel();
+        if (stop == lastAttemptedStop && !CanRetry(sample)) return false;
+
         // 通常の観測ループで再照合する。先読みで次の正式な配置指令を消費しない。
         blocked = gc.ContinueActions.Where(a => a.Type == "NEXT_COMMAND").ToArray() is [{ State: "BLOCKED" } next] &&
             next.ForTeam == kickoffTeam &&
             next.ContinuationIssues?.Any(issue => issue.Contains("away from placement pos", StringComparison.Ordinal)) == true;
-        if (!blocked || !wasBlocked || udp.CommandTimestamp.Value <= lastSentAt)
+        if (!blocked || !wasBlocked)
             return false;
-        lastSentAt = udp.CommandTimestamp.Value;
-        kickoffTeam = null;
+        lastAttemptedStop = stop;
+        confirmedAt = null;
+        blocked = false;
         return true;
+    }
+
+    internal void ConfirmSend(TimeProvider clock) => confirmedAt = clock.GetTimestamp();
+
+    private bool CanRetry(RefereeLifecycleObservation sample)
+    {
+        if (confirmedAt is not { } sent || sample.ObservationClock is not { } clock) return false;
+        return NewEnough(sample.UdpReceivedAtTimestamp) && NewEnough(sample.ApiMatchStateParsedAtTimestamp) &&
+            NewEnough(sample.ApiContinuationParsedAtTimestamp);
+
+        bool NewEnough(long? at) => at is { } timestamp && clock.GetElapsedTime(sent, timestamp) >= RetryInterval;
     }
 
     private bool Cancel()

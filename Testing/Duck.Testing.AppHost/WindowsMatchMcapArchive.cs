@@ -49,7 +49,9 @@ internal static class WindowsMatchMcapArchive
         encoder.Message(7, start, Encoding.UTF8.GetBytes(rows.Current));
         var centers = evidence.Snapshot().PlacementSends
             .Where(s => s.GoalStop is not null && s.SendCompletedAtUtc.HasValue && s.Result == "local_send_completed")
-            .Select(s => new WindowsGoalCenterRecording(s.Episode, s.GoalStop!, s.SendCompletedAtUtc!.Value)).ToArray();
+            .GroupBy(s => s.Episode)
+            .Select(sends => new WindowsGoalCenterRecording(sends.Key, sends.First().GoalStop!,
+                sends.Select(s => s.SendCompletedAtUtc!.Value).ToArray())).ToArray();
         var centerTimeline = centers.Length == 0 ? null : new WindowsGoalCenterRecording.Timeline(centers);
         DateTimeOffset last = start;
         bool finalizedCapture = false;
