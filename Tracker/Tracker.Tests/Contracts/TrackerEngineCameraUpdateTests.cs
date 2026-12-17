@@ -58,6 +58,8 @@ public sealed class TrackerEngineCameraUpdateTests
     {
         var live = new TrackerEngine();
         var ordered = new TrackerEngine();
+        // 撮影順の対照は先行方式で即時確定させ、後着の再計算を通さない。
+        var chronological = new TrackerEngineSettings { PublishOnCameraArrival = true };
         for (var i = 0; i < 20; i++)
         {
             var a = Packet(16 * i + 7, 0, 10 * i);
@@ -66,8 +68,8 @@ public sealed class TrackerEngineCameraUpdateTests
             var corrected = Output(live, b);
             Assert.Equal(early.DataTimestampNs, corrected.DataTimestampNs);
             Assert.Equal(2, corrected.Robots.Count);
-            Assert.Single(ordered.Update(b, new()).CommittedFrames);
-            SamePacket(Assert.Single(ordered.Update(a, new()).CommittedFrames), corrected);
+            Assert.Single(ordered.Update(b, chronological).CommittedFrames);
+            SamePacket(Assert.Single(ordered.Update(a, chronological).CommittedFrames), corrected);
         }
     }
 
@@ -130,23 +132,174 @@ public sealed class TrackerEngineCameraUpdateTests
         Assert.Equal(1u, Assert.Single(next.Robots).RobotId);
     }
 
-    /// <summary>同じ撮影の後着で接触やキックを二重通知しない。補正した位置の出力は省略しない。</summary>
+    /// <summary>片側だけの遠方誤検出で主球を替えず、二台の一致または単眼での再観測なら実際の再配置に追従する。</summary>
+    /// <param name="pair">移動後に二台目も同じ場所で球を観測するか。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ARemoteOutlierCannotStealThePrimaryBallButPlacementIsAccepted(bool pair)
+    {
+        var engine = new TrackerEngine();
+        var writer = new TrackerPacketGenerator("ibis", "ibis");
+        for (uint i = 0; i < 10; i++)
+        {
+            var t = 1 + 0.016 * i;
+            var a = Output(engine, CreateDetectionPacket(i, 0,
+                balls: [CreateBall(i == 4 ? 3000 : i >= 7 ? -3000 : 0)], captureTimeSeconds: t));
+            if (i < 7)
+            {
+                Assert.Equal(1, a.PrimaryBallTrackId);
+                Assert.Equal(0f, writer.Generate(a).TrackedFrame.Balls[0].Pos.X);
+            }
+            if (i < 7 || pair)
+            {
+                var b = Output(engine, CreateDetectionPacket(i, 1,
+                    balls: [CreateBall(i >= 7 ? -3000 : 0)], captureTimeSeconds: t));
+                Assert.Equal(i >= 7 ? -3f : 0f, writer.Generate(b).TrackedFrame.Balls[0].Pos.X);
+            }
+            if (i >= 7)
+            {
+                var moved = i >= (pair ? 8 : 9);
+                Assert.Equal(moved ? -3f : 0f, writer.Generate(a).TrackedFrame.Balls[0].Pos.X);
+            }
+        }
+    }
+
+    /// <summary>撮影の早い側が毎回後着しても、撮影順の間に挟まる別の球を連続観測と誤認して主球を入れ替えない。</summary>
+    [Fact]
+    public void EarlierCameraCanDisproveAProvisionalBallReplacement()
+    {
+        var engine = new TrackerEngine();
+        for (uint i = 0; i < 12; i++)
+        {
+            var t = 1 + 0.016 * i;
+            var a = Output(engine, CreateDetectionPacket(i, 0,
+                balls: [CreateBall(i >= 3 ? 3000 : 0)], captureTimeSeconds: t));
+            var b = Output(engine, CreateDetectionPacket(i, 1,
+                balls: [CreateBall()], captureTimeSeconds: t - 0.005));
+            Assert.Equal(0, a.Balls[0].XMm);
+            Assert.Equal(0, b.Balls[0].XMm);
+            Assert.Equal(a.PrimaryBallTrackId, b.PrimaryBallTrackId);
+        }
+    }
+
+    /// <summary>未着側の球を予測しても速度はそのカメラの観測間隔で測り、微小な移動をキックと誤認しない。</summary>
+    /// <param name="offset">球を撮ったカメラと先着側の撮影時刻差（秒）。</param>
+    [Theory]
+    [InlineData(0.0001)]
+    [InlineData(0.005)]
+    public void PredictedBallIsNotASecondMeasurement(double offset)
+    {
+        var engine = new TrackerEngine();
+        var reference = new TrackerEngine();
+        var writer = new TrackerPacketGenerator("ibis", "ibis");
+        var ball = new TrackerBallTrackerOverrides { MeasurementNoise = 100, ProcessNoise = 0.1 };
+        var live = new TrackerEngineSettings { PublishOnCameraArrival = true, ReorderWindowNs = 10_000_000, BallTracker = ball };
+        var single = new TrackerEngineSettings { BallTracker = ball };
+        for (uint i = 0; i < 12; i++)
+        {
+            var t = 1 + 0.016 * i;
+            var early = engine.Update(CreateDetectionPacket(i, 0, captureTimeSeconds: t), live);
+            var b = CreateDetectionPacket(i, 1, balls: [CreateBall(i == 0 ? 0 : 2)],
+                robotsYellow: [CreateRobot(4, 115)], captureTimeSeconds: t + offset);
+            var expected = Assert.Single(reference.Update(b, single).CommittedFrames);
+            var actual = engine.Update(b, live);
+            var corrected = Assert.Single(actual.CommittedFrames);
+            var output = writer.Generate(corrected).TrackedFrame;
+            Assert.Equal(Assert.Single(writer.Generate(expected).TrackedFrame.Balls).Vel.X, Assert.Single(output.Balls).Vel.X);
+            Assert.Equal(expected.PrimaryBallTrackId, corrected.PrimaryBallTrackId);
+            Assert.Null(output.KickedBall);
+            Assert.DoesNotContain(early.EmittedEvents.Concat(actual.EmittedEvents), e => e.Kind == TrackerEventKind.KickDetected);
+            if (i > 0)
+            {
+                Assert.InRange(Assert.Single(Assert.Single(early.CommittedFrames).Balls).XMm, 0, 5);
+            }
+        }
+    }
+
+    /// <summary>片方にしか映らない接触を、もう片方が先に届くたびに解除しない。観測終了後は一度だけ解除する。</summary>
+    /// <param name="offset">接触を撮ったカメラと先着側の撮影時刻差（秒）。</param>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(0.0001)]
+    [InlineData(0.007)]
+    public void MissingCameraIsNotAContactRelease(double offset)
+    {
+        var engine = new TrackerEngine();
+        var changes = new List<bool>();
+        for (uint i = 0; i < 20; i++)
+        {
+            var t = 1 + 0.016 * i;
+            var a = CreateDetectionPacket(i, 0, captureTimeSeconds: t);
+            var b = CreateDetectionPacket(i, 1, balls: [CreateBall()], robotsYellow: i < 15 ? [CreateRobot(4, 115)] : [],
+                captureTimeSeconds: t + offset);
+            foreach (var packet in new[] { a, b })
+            {
+                var update = engine.Update(packet, Live);
+                var frame = Assert.Single(update.CommittedFrames);
+                var touching = frame.LatestContact?.IsInContact == true;
+                Assert.Equal(touching, frame.Robots.Any(robot => robot.HasBallContact));
+                if (i is >= 2 and < 15)
+                {
+                    Assert.True(touching);
+                }
+                if (update.EmittedEvents.Any(e => e.Kind == TrackerEventKind.ContactChanged))
+                {
+                    changes.Add(touching);
+                }
+            }
+        }
+        Assert.Equal([true, false], changes);
+    }
+
+    /// <summary>境界の外を示した一枚だけで場外を通知せず、補正後も場外のときは一度通知する。</summary>
+    [Fact]
+    public void OutsideObservationCorrectedInsideTheFieldDoesNotReportAnExit()
+    {
+        var engine = new TrackerEngine();
+        engine.Update(CreateGeometryPacket(), Live);
+        var exits = 0;
+        for (uint i = 0; i < 18; i++)
+        {
+            var t = 1 + 0.016 * i;
+            foreach (var packet in new[]
+            {
+                CreateDetectionPacket(i, 0, balls: [CreateBall(6002)], captureTimeSeconds: t),
+                CreateDetectionPacket(i, 1, balls: [CreateBall(i < 9 ? 5995 : 6010)], captureTimeSeconds: t),
+            })
+            {
+                var update = engine.Update(packet, Live);
+                exits += update.EmittedEvents.Count(e => e.Kind == TrackerEventKind.BallLeftField);
+                if (i < 9)
+                {
+                    Assert.Null(Assert.Single(update.CommittedFrames).BallLeftField);
+                    Assert.Equal(0, exits);
+                }
+            }
+        }
+        Assert.Equal(1, exits);
+    }
+
+    /// <summary>接触とキックは後着期限を過ぎてから一度だけ通知し、公式パケットにも未確定のキックを載せない。</summary>
     [Fact]
     public void ACorrectionDoesNotReportTheSameKickTwice()
     {
         var engine = new TrackerEngine();
-        var contact = engine.Update(CreateDetectionPacket(1, 0, balls: [CreateBall(0, 0)],
-            robotsYellow: [CreateRobot(4, 80, 0)], captureTimeSeconds: 1), Live);
-        Assert.Contains(contact.EmittedEvents, e => e.Kind == TrackerEventKind.ContactChanged);
-        var supplement = engine.Update(CreateDetectionPacket(1, 1, balls: [CreateBall(0, 0)],
-            robotsYellow: [CreateRobot(4, 80, 0)], captureTimeSeconds: 1), Live);
-        Assert.Equal(TrackerEventKind.WorldFrameCommitted, Assert.Single(supplement.EmittedEvents).Kind);
-
-        var kick = engine.Update(CreateDetectionPacket(2, 0, balls: [CreateBall(110, 0)], captureTimeSeconds: 1.1), Live);
-        Assert.Contains(kick.EmittedEvents, e => e.Kind == TrackerEventKind.KickDetected);
-        var corrected = engine.Update(CreateDetectionPacket(2, 1, balls: [CreateBall(110, 0)], captureTimeSeconds: 1.1), Live);
-        Assert.Equal(TrackerEventKind.WorldFrameCommitted, Assert.Single(corrected.EmittedEvents).Kind);
-        Assert.NotNull(Assert.Single(corrected.CommittedFrames).KickedBall);
+        var writer = new TrackerPacketGenerator("ibis", "ibis");
+        for (uint i = 0; i < 4; i++)
+        {
+            for (uint camera = 0; camera < 2; camera++)
+            {
+                var packet = CreateDetectionPacket(i, camera, balls: [CreateBall(i == 0 ? 0 : 110)],
+                    robotsYellow: i == 0 ? [CreateRobot(4, 80)] : [], captureTimeSeconds: 1 + i * 0.1);
+                var update = engine.Update(packet, Live);
+                var frame = Assert.Single(update.CommittedFrames);
+                Assert.Equal(i == 1, frame.LatestContact?.IsInContact == true);
+                Assert.Equal(camera == 0 && i is 1 or 2, update.EmittedEvents.Any(e => e.Kind == TrackerEventKind.ContactChanged));
+                Assert.Equal(camera == 0 && i == 2, update.EmittedEvents.Any(e => e.Kind == TrackerEventKind.KickDetected));
+                Assert.Equal(i >= 2, writer.Generate(frame).TrackedFrame.KickedBall is not null);
+            }
+        }
     }
 
     /// <summary>後着を許す時間幅を広く指定しても、保持上限で確定した撮影を再処理しない。</summary>

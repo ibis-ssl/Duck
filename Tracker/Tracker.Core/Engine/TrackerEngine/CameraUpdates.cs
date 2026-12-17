@@ -7,6 +7,7 @@ public sealed partial class TrackerEngine
     private bool cameraUpdates;
     private readonly long? replayArrivalOrder;
     private TrackerFrame? previousCameraOutput;
+    private int? pendingPrimaryBallId;
 
     private bool RejectCameraObservation(BufferedDetection arrival, TrackerEngineSettings settings)
     {
@@ -69,14 +70,13 @@ public sealed partial class TrackerEngine
         OnRobotObservation = settled.OnRobotObservation;
         robotSession = settled.robotSession.CopyForReplay();
         cameraBallTrackStates = new(settled.cameraBallTrackStates);
-        latestBallContactStates = new(settled.latestBallContactStates);
-        latestBallLeftFieldStates = new(settled.latestBallLeftFieldStates);
+        latestBallContactStates = settled.latestBallContactStates;
+        latestBallLeftFieldStates = settled.latestBallLeftFieldStates;
         mergedBallIdentityStates = new(settled.mergedBallIdentityStates);
         geometrySnapshot = settled.geometrySnapshot;
         activeKickState = settled.activeKickState;
         lastCommittedPrimaryBall = settled.lastCommittedPrimaryBall;
         activeProfileName = settled.activeProfileName;
-        kickBelowStillMovingThresholdFrameCount = settled.kickBelowStillMovingThresholdFrameCount;
         nextCameraBallTrackId = settled.nextCameraBallTrackId;
         nextMergedBallTrackId = settled.nextMergedBallTrackId;
         nextCommittedFrameNumber = settled.nextCommittedFrameNumber;

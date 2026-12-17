@@ -69,8 +69,10 @@ public sealed partial class TrackerEngine
         pendingDetections.Clear();
         maxSeenDetectionTimestampNs = null;
         previousCameraOutput = null;
+        pendingPrimaryBallId = null;
         cameraBallTrackStates.Clear();
         latestBallContactStates.Clear();
+        contactCamera = null;
         latestBallLeftFieldStates.Clear();
         mergedBallIdentityStates.Clear();
         robotSession.Clear();
@@ -100,8 +102,9 @@ public sealed partial class TrackerEngine
         var balls = new List<TrackedBallState>();
         var robots = new List<TrackedRobotState>();
         var previousPrimaryBall = lastCommittedPrimaryBall;
-        var observedBallTrackIds = UpdateCameraBallTrackStates(settings, trackingDetections, frameTimestampNs);
-        var ballCandidates = AssignMergedBallIdentity(settings, CollectMergedBallStates(settings, observedBallTrackIds))
+        var (observed, predicted) = UpdateCameraBallTrackStates(settings, trackingDetections, frameTimestampNs);
+        var mergedBalls = CollectMergedBallStates(settings, observed, predicted);
+        var ballCandidates = AssignMergedBallIdentity(settings, mergedBalls, frameTimestampNs)
             .Where(ballEntry => PassesOutputVisibility(ballEntry.Visibility, GetBallOutputVisibilityThreshold(settings)))
             .Select(ballEntry => new BallOutputCandidate(ballEntry, CreateTrackedBall(ballEntry)))
             .ToList();
@@ -116,6 +119,10 @@ public sealed partial class TrackerEngine
                     : TrackedBallComparer.Instance.Compare(left.TrackedBall, right.TrackedBall);
             });
 
+        if (cameraUpdates)
+        {
+            SelectCameraPrimaryBall(ballCandidates, previousPrimaryBall);
+        }
         for (var index = 0; index < ballCandidates.Count; index++)
         {
             var ballCandidate = ballCandidates[index];
@@ -129,7 +136,7 @@ public sealed partial class TrackerEngine
             balls.Add(ballCandidate.TrackedBall);
         }
 
-        var freshRobotKeys = robotSession.Update(this, settings, trackingDetections, frameTimestampNs, robots);
+        var observingCameras = robotSession.Update(this, settings, trackingDetections, frameTimestampNs, robots);
         robots.Sort(TrackedRobotComparer.Instance);
 
         var primaryBall = balls.FirstOrDefault();
@@ -141,18 +148,23 @@ public sealed partial class TrackerEngine
             && latestBallLeftFieldStates.TryGetValue(primaryBall.InternalTrackId, out var currentPrimaryLeftFieldState)
             ? currentPrimaryLeftFieldState
             : null;
-        var contactState = CreateBallContactState(settings, primaryBall, robots, freshRobotKeys, frameTimestampNs, previousContactState);
-        robots = ApplyBallContactFlags(robots, contactState);
-        UpdateLatestBallContactState(primaryBall, contactState);
-        PruneLatestBallContactStates(balls);
-        var ballLeftFieldState = CreateBallLeftFieldState(primaryBall, previousPrimaryBall, geometrySnapshot, previousLeftFieldState);
-        UpdateLatestBallLeftFieldState(primaryBall, ballLeftFieldState);
-        PruneLatestBallLeftFieldStates(balls);
+        var contactState = previousContactState;
+        var ballLeftFieldState = previousLeftFieldState;
+        var kickDetected = false;
+        // 位置は先行出力するが、取り消せない出来事は後着期限を過ぎた観測だけで判定する。
+        if (replayArrivalOrder is null)
+        {
+            contactState = CreateBallContactState(settings, primaryBall, robots, observingCameras, trackingDetections,
+                frameTimestampNs, previousContactState);
+            UpdateLatestBallContactState(primaryBall, contactState);
+            PruneLatestBallContactStates(balls);
+            ballLeftFieldState = CreateBallLeftFieldState(primaryBall, previousPrimaryBall, geometrySnapshot, previousLeftFieldState);
+            UpdateLatestBallLeftFieldState(primaryBall, ballLeftFieldState);
+            PruneLatestBallLeftFieldStates(balls);
 
-        var kickUpdate = UpdateKickState(settings, primaryBall, previousPrimaryBall, previousContactState, contactState, frameTimestampNs);
-        activeKickState = kickUpdate.KickState;
+            (activeKickState, kickDetected) = UpdateKickState(settings, primaryBall, previousPrimaryBall, previousContactState, contactState, frameTimestampNs);
+        }
         lastCommittedPrimaryBall = primaryBall;
-
         lastCommittedGroupCloseTimestampNs = group.CloseTimestampNs;
         if (advanceOnly)
         {
@@ -167,8 +179,8 @@ public sealed partial class TrackerEngine
             GeometrySnapshot = geometrySnapshot,
             Balls = balls,
             PrimaryBallTrackId = balls.Count > 0 ? balls[0].InternalTrackId : null,
-            Robots = robots,
-            KickedBall = activeKickState,
+            Robots = ApplyBallContactFlags(robots, contactState),
+            KickedBall = activeKickState?.BallTrackId == primaryBall?.InternalTrackId ? activeKickState : null,
             LatestContact = contactState,
             BallLeftField = ballLeftFieldState,
             Metadata = new TrackerFrameMetadata
@@ -186,14 +198,13 @@ public sealed partial class TrackerEngine
             FrameNumber = committedFrame.FrameNumber,
             ProfileName = activeProfileName,
         });
-        var kickDetected = kickUpdate.KickDetected;
         if (arrival is not null)
         {
             // 同じ時刻を再計算しても、通知済みの出来事を繰り返さない。
             previousContactState = previousCameraOutput?.LatestContact;
             previousLeftFieldState = previousCameraOutput?.BallLeftField;
-            kickDetected = activeKickState is not null
-                && previousCameraOutput?.KickedBall?.StartTimestampNs != activeKickState.StartTimestampNs;
+            kickDetected = committedFrame.KickedBall is { } kick
+                && previousCameraOutput?.KickedBall?.StartTimestampNs != kick.StartTimestampNs;
         }
         if (kickDetected)
         {
