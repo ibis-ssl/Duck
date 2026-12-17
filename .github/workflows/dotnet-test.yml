@@ -763,7 +763,7 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'match' && inputs.require_full_match && !inputs.record_crane }}
         shell: bash
         env:
-          CANDIDATE: 77eeaf0bcde2d42df26c6ed95eb5fb065ed1291e
+          CANDIDATE: a2b230c5495891528e062fa07b97ce599f1dac3a
         run: |
           set -euo pipefail
           umask 077
@@ -2032,10 +2032,22 @@ jobs:
       - name: Compare against simulator positions and discard private trial data
         if: ${{ always() && steps.command_probe.outcome == 'success' }}
         shell: bash
+        env:
+          MATCH_READY: ${{ steps.aspire_full_stack_ready.outcome }}
+          MATCH_EVIDENCE: ${{ steps.match_evidence.outcome }}
+          FULL_MATCH: ${{ steps.full_match_check.outcome }}
+          CLEANUP: ${{ steps.cleanup_full_stack.outcome }}
+          ARCHIVE: ${{ steps.cleanup_full_stack.outputs.archive_success }}
+          SANITIZED: ${{ steps.cleanup_full_stack.outputs.sanitization_success }}
         run: |
           set -euo pipefail
           probe="$RUNNER_TEMP/duck307-gha-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           trap 'rm -f "$probe/trial.pcap"' EXIT
+          if [[ "$MATCH_READY" != success || "$MATCH_EVIDENCE" != success || "$FULL_MATCH" != success || \
+                "$CLEANUP" != success || "$ARCHIVE" != true || "$SANITIZED" != true ]]; then
+            echo "::error::The match was not completed with verified evidence and cleanup"
+            exit 1
+          fi
           if [[ ! -f "$probe/captured" ]]; then
             echo "::error::The comparison does not have a complete, verified recording"
             exit 1
