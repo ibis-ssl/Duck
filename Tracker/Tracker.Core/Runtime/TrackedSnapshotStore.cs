@@ -9,6 +9,7 @@ public sealed class TrackedSnapshotStore
     private TrackerFrame? latestFrame;
     private DateTimeOffset? receivedAt;
     private string activeProfileName;
+    private long profileGeneration;
     private long publishSuccessCount;
     private long publishFailureCount;
 
@@ -34,7 +35,10 @@ public sealed class TrackedSnapshotStore
                 receivedAt,
                 activeProfileName,
                 publishSuccessCount,
-                publishFailureCount);
+                publishFailureCount)
+            {
+                ProfileGeneration = profileGeneration,
+            };
         }
     }
 
@@ -71,6 +75,7 @@ public sealed class TrackedSnapshotStore
         lock (gate)
         {
             activeProfileName = profileName;
+            profileGeneration++;
             latestFrame = null;
             receivedAt = null;
         }

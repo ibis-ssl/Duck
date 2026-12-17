@@ -79,6 +79,10 @@ ASPNETCORE_URLS=http://0.0.0.0:5289 dotnet run --project Tracker/Tracker.DebugHo
 - `VisionReceiver:Profiles` に同名の設定プロファイルがある場合は、受信処理のマルチキャスト用の通信アドレス、通信ポート、使用する IPv4 の通信アドレスもその設定プロファイルに追従します
 - 新しい入力から追跡フレームが確定すると、新しい設定プロファイルに基づく追跡結果が再表示されます
 
+画面と API の操作が重なったときは、DebugHost が先に受け付けた操作を優先します。
+例えば、画面を開いた後に API で `fast` へ切り替わると、変更前のボタンを押しても設定は上書きされません。
+画面にお知らせが出たら、現在の設定を確認して、必要なら選び直してください。拒否した操作は自動では再実行しません。
+
 ### `Diagnostics` ページ
 
 #### MCAP の閲覧
@@ -123,6 +127,7 @@ curl -k -X POST https://localhost:7042/api/tracker/profile-switch/fast
 
 - URL 内のパラメータ `{profileName}` は `Tracker:Profiles` に定義した名前です
 - 既定の起動設定の通常系では `202 Accepted` が返ります
+- 画面からの切り替え中は `409 Conflict` が返ります。切り替えが済んでから届く POST は、新しい要求として扱います
 - 存在しない設定プロファイルの名前を指定すると `Tracker:Profiles` の解決に失敗し、現状実装では 4xx ではなくサーバーエラーになります
 
 ## 設定ファイル
