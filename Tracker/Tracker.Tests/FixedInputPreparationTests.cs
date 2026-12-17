@@ -419,7 +419,7 @@ public sealed class FixedInputPreparationTests
         Assert.Empty(runner.Pulls);
     }
 
-    /// <summary>Proto、ローカルの作業ツリー、Docker イメージをまとめて一度だけ確認し、Proto の準備とイメージの取得をそれぞれ一度だけ行うことを確認します。</summary>
+    /// <summary>Proto、ローカルの作業ツリー、Docker イメージの準備についてまとめて一度だけ承認を求め、Proto の準備とイメージの取得を各1回行うことを確認します。</summary>
     [Fact]
     public async Task OneApprovedCombinedPlanUsesOneProtoAndOneDockerPreparationOwner()
     {
@@ -965,7 +965,7 @@ public sealed class FixedInputPreparationTests
         finally { temporary.Delete(recursive: true); }
     }
 
-    /// <summary>JSON のリフレクションが無効でも、準備開始から取得、完了、起動要求までを一つの試行 ID で記録し、取得出力の原文は残さないことを確認します。</summary>
+    /// <summary>準備から起動要求まで同じ試行 ID を使い、取得出力の原文を残さないことを確認します。環境変数で指定した場合のみ、JSON のリフレクションが無効なことも検証します。</summary>
     [Fact]
     public async Task PreparationJournalCorrelatesStartAcquisitionFinishAndStartupWithoutRawPullOutput()
     {
