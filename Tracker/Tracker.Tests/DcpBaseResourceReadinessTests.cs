@@ -4,11 +4,13 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 
 namespace Tracker.Tests;
 
+/// <summary>コンテナの識別情報が変わったときの世代交代と、準備完了を保留する条件を検証します。</summary>
 public sealed class DcpBaseResourceReadinessTests
 {
     private const string FirstContainerId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     private const string NextContainerId = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+    /// <summary>現在のコンテナ ID を取得できても、所有とサービスの裏付けがなければ準備未完了とすることを確認します。</summary>
     [Fact]
     public async Task CurrentIdentityCandidateNeverBecomesReadyWithoutOwnershipAndServiceProof()
     {
@@ -28,6 +30,7 @@ public sealed class DcpBaseResourceReadinessTests
         Assert.Equal(HealthStatus.Unhealthy, health.Status);
     }
 
+    /// <summary>資源キーやコンテナ ID が変わると世代を更新し、旧世代の準備状態を引き継がないことを確認します。</summary>
     [Fact]
     public void NewResourceKeyOrContainerIdInvalidatesThePreviousReadinessGeneration()
     {
@@ -52,6 +55,7 @@ public sealed class DcpBaseResourceReadinessTests
         Assert.False(next.IsReady);
     }
 
+    /// <summary>退役済みの資源キーから通知が来ても、最新のコンテナ候補を上書きしないことを確認します。</summary>
     [Fact]
     public void RetiredResourceKeyCannotReplaceTheLatestContainerCandidate()
     {
@@ -69,6 +73,7 @@ public sealed class DcpBaseResourceReadinessTests
         Assert.False(snapshot.IsReady);
     }
 
+    /// <summary>新旧の資源キーを区別できない間は準備未完了とし、旧キーの停止後に新キーを候補にすることを確認します。</summary>
     [Fact]
     public void AmbiguousReplacementKeyStaysUnreadyUntilOldKeyStops()
     {
@@ -94,6 +99,7 @@ public sealed class DcpBaseResourceReadinessTests
         Assert.False(current.IsReady);
     }
 
+    /// <summary>通知を処理するときは入れ替え後のキーだけを採用し、旧キーからの遅着通知を無視することを確認します。</summary>
     [Fact]
     public void EventConsumerPromotesOnlyReplacementKeyAndIgnoresLateRetiredKey()
     {
@@ -126,6 +132,7 @@ public sealed class DcpBaseResourceReadinessTests
         Assert.False(snapshot.IsReady);
     }
 
+    /// <summary>稼働中のキーが2つ通知されたら、旧キーが停止するまで現在のコンテナを確定しないことを確認します。</summary>
     [Fact]
     public void EventConsumerKeepsBothRunningKeysAmbiguousUntilOldKeyStops()
     {
@@ -163,6 +170,7 @@ public sealed class DcpBaseResourceReadinessTests
         Assert.False(promoted.IsReady);
     }
 
+    /// <summary>初期の仮キーしかない場合は、その終了通知を待たずに実行時の資源キーを採用することを確認します。</summary>
     [Theory]
     [InlineData("simulator", false)]
     [InlineData("simulator", true)]
@@ -209,6 +217,7 @@ public sealed class DcpBaseResourceReadinessTests
         Assert.False(afterLatePlaceholder.IsReady);
     }
 
+    /// <summary>完全な識別情報を一度取得した後は、別のキーを仮キーの後継として即座に採用しないことを確認します。</summary>
     [Fact]
     public void EventConsumerDoesNotPromoteAnotherKeyAfterAFullIdentityWasObserved()
     {
@@ -237,6 +246,7 @@ public sealed class DcpBaseResourceReadinessTests
         Assert.False(ambiguous.IsReady);
     }
 
+    /// <summary>異なる完全な識別情報が同時に有効な場合、対象を一意に選ばず準備未完了とすることを確認します。</summary>
     [Fact]
     public void EventConsumerKeepsTwoDifferentActiveFullIdentitiesAmbiguous()
     {

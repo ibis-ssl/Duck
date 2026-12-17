@@ -9,8 +9,10 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Tracker.Tests;
 
+/// <summary>コンテナの検査や終了を待つ間も通知を受け取り、CM4 のセッションを重複させないことを検証します。</summary>
 public sealed class DcpBaseResourceReadinessObserverConcurrencyTests
 {
+    /// <summary>先に登録されたサービスが起動を待たせても、準備状態の監視処理を開始できることを確認します。</summary>
     [Fact]
     public async Task StartsReadinessObserverBeforeEarlierBlockingHostedService()
     {
@@ -59,6 +61,7 @@ public sealed class DcpBaseResourceReadinessObserverConcurrencyTests
         public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
+    /// <summary>前の所有検査の完了を待たずに新しい資源キーを受け取り、候補が曖昧な間は所有を確定しないことを確認します。</summary>
     [Fact]
     public async Task ConsumesNewResourceKeyWhilePreviousOwnershipInspectionIsPending()
     {
@@ -131,6 +134,7 @@ public sealed class DcpBaseResourceReadinessObserverConcurrencyTests
         }
     }
 
+    /// <summary>現在の所有を確認した CM4 だけでセッションを開始し、DCP の停止通知と実行プロセスの終了を受けて後始末することを確認します。</summary>
     [Theory]
     [InlineData(0, false, false)]
     [InlineData(1, false, false)]
@@ -436,6 +440,7 @@ public sealed class DcpBaseResourceReadinessObserverConcurrencyTests
         }
     }
 
+    /// <summary>CM4 起動後にシミュレーターの所有が判明したら初期接続先を設定し、応答不一致なら設定結果を不明とすることを確認します。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -581,6 +586,7 @@ public sealed class DcpBaseResourceReadinessObserverConcurrencyTests
         }
     }
 
+    /// <summary>古い実行セッションが終了するまでは、代わりの CM4 セッションを開始しないことを確認します。</summary>
     [Fact]
     public async Task DoesNotStartReplacementWhilePriorOwnedExecSessionHasNotExited()
     {
@@ -682,6 +688,7 @@ public sealed class DcpBaseResourceReadinessObserverConcurrencyTests
         }
     }
 
+    /// <summary>同じ資源キーでも別のコンテナ ID の停止通知では、元の CM4 セッションを破棄しないことを確認します。</summary>
     [Fact]
     public async Task DoesNotTreatDifferentCurrentContainerAsTheStoppedOwnedSession()
     {
