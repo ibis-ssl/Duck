@@ -4,10 +4,12 @@ using Xunit.Abstractions;
 
 namespace Tracker.Tests;
 
+/// <summary>2 つの追跡結果でロボットとボールを対応付け、位置や速度の差を求める処理を検証します。</summary>
 public sealed class TrackerDifferenceCalculatorTests(ITestOutputHelper output)
 {
     private const int DenseBallCount = 48;
 
+    /// <summary>同じチーム・ID のロボットでは位置・速度・角速度と ±π をまたぐ角度の差を求め、片方にしかいない機体の位置差は null になることを確認します。</summary>
     [Fact]
     public void Calculate_RobotsMatchesByTeamAndIdAndReportsMissingWithoutZeroDelta()
     {
@@ -43,6 +45,7 @@ public sealed class TrackerDifferenceCalculatorTests(ITestOutputHelper output)
         Assert.Null(unmatched.PositionDelta);
     }
 
+    /// <summary>ボールの組数を最大にしたうえで距離の合計が最小の組み合わせを選び、余ったボールは未対応として残すことを確認します。</summary>
     [Fact]
     public void Calculate_BallsMaximizesPairCountThenMinimizesTotalDistance()
     {
@@ -77,6 +80,7 @@ public sealed class TrackerDifferenceCalculatorTests(ITestOutputHelper output)
         Assert.Equal([0], result.Balls.UnmatchedComparisonIndices);
     }
 
+    /// <summary>球数と総距離が同じ組み合わせが複数ある場合、ボールのインデックスの組が辞書順で最小になるものを選ぶことを確認します。</summary>
     [Fact]
     public void Calculate_BallEqualCostAssignmentsUseLexicographicallySmallestIndexPairs()
     {
@@ -88,6 +92,7 @@ public sealed class TrackerDifferenceCalculatorTests(ITestOutputHelper output)
         Assert.Equal([(0, 0), (1, 1)], result.Balls.Matches.Select(match => (match.ReferenceIndex, match.ComparisonIndex)));
     }
 
+    /// <summary>距離が上限と等しいボールは対応付け、上限を超える場合や座標が NaN の場合は未対応とすることを確認します。</summary>
     [Fact]
     public void Calculate_BallGateIsInclusiveAndNonFiniteCoordinatesAreUnmatched()
     {
@@ -101,6 +106,7 @@ public sealed class TrackerDifferenceCalculatorTests(ITestOutputHelper output)
         Assert.Equal([1], result.Balls.UnmatchedComparisonIndices);
     }
 
+    /// <summary>両側とも最大 5 球の 100 通りの配置で、選ばれるボールの組が総当たりで求めた結果と一致することを確認します。</summary>
     [Fact]
     public void Calculate_BallAssignmentsMatchBruteForceOracleForSmallGraphs()
     {
@@ -125,6 +131,7 @@ public sealed class TrackerDifferenceCalculatorTests(ITestOutputHelper output)
         }
     }
 
+    /// <summary>対応するボールの位置と速度について、比較側から基準側を引いた値が各軸の差になることを確認します。</summary>
     [Fact]
     public void Calculate_BallDifferencesContainPositionAndVelocityDelta()
     {
@@ -138,6 +145,7 @@ public sealed class TrackerDifferenceCalculatorTests(ITestOutputHelper output)
         Assert.Equal(new Vector3Difference(4, 5, 6), match.VelocityDelta);
     }
 
+    /// <summary>ロボットとボールの位置・速度やロボットの角速度について、1 億から小さな値を引いた差が丸められて 1 億に戻らないことを確認します。</summary>
     [Fact]
     public void Calculate_PreservesFloatSourcePrecisionWhenComputingNumericDeltas()
     {
@@ -162,6 +170,7 @@ public sealed class TrackerDifferenceCalculatorTests(ITestOutputHelper output)
         Assert.Equal(new Vector3Difference(99_999_999, 99_999_998, 99_999_997), ball.VelocityDelta);
     }
 
+    /// <summary>同じ位置にある 48 球ずつを比較すると、全て同じインデックス同士で対になり、処理時間は 5 秒未満、メモリ割り当ては 64 MiB 未満となることを確認します。</summary>
     [Fact]
     public void Calculate_DenseEqualCostBallMatrixPreservesLexicographicTieBreak()
     {

@@ -6,6 +6,7 @@ using Tracker.Diagnostics.Mcap;
 
 namespace Tracker.Tests;
 
+/// <summary>Windows での試合録画の確定、再生用データと設定の保存、不完全な録画の扱いを検証します。</summary>
 public sealed class WindowsMatchMcapArchiveTests
 {
     /// <summary>同じ提示の反復、読取失敗と待機取消を区別し、試合用MCAPの時刻と最後の判断を検証する。</summary>
@@ -135,6 +136,7 @@ public sealed class WindowsMatchMcapArchiveTests
         finally { root.Delete(recursive: true); }
     }
 
+    /// <summary>再生用の記録と試合設定を MCAP に保存し、配置指示の送信を観測しても配置の効果は未確認として区別することを確認します。</summary>
     [Fact]
     public void ArchiveIncludesReplayChannelsAndTheRecordedSettings()
     {
@@ -239,6 +241,7 @@ public sealed class WindowsMatchMcapArchiveTests
         finally { directory.Delete(recursive: true); }
     }
 
+    /// <summary>配置監視を開始して送信記録がなければ未観測と記録し、監視自体を始めていなければ項目を省くことを確認します。</summary>
     [Fact]
     public void EmptyPlacementMonitorIsRecordedAsNotObservedButInactiveMonitorIsOmitted()
     {
@@ -269,6 +272,7 @@ public sealed class WindowsMatchMcapArchiveTests
         }
     }
 
+    /// <summary>異常停止時には元の未完了ファイルを残して中断理由と受信件数を含む未完了の MCAP を作り、通常再生は拒否することを確認します。</summary>
     [Fact]
     public void AbnormalStopPublishesAnExplicitIncompleteArchiveAndPreservesInput()
     {
@@ -309,6 +313,7 @@ public sealed class WindowsMatchMcapArchiveTests
         finally { directory.Delete(recursive: true); }
     }
 
+    /// <summary>必須の試合録画の有無や中断・確定失敗を結果ファイルに区別して記録し、完全な録画の場合だけ成功を返すことを確認します。</summary>
     [Theory]
     [InlineData("missing", 0, false)]
     [InlineData("complete", 1, false)]

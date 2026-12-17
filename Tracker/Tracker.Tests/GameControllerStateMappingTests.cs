@@ -6,6 +6,7 @@ using Duck.Testing.RefereeDriver;
 
 namespace Tracker.Tests;
 
+/// <summary>試合制御の状態を審判のステージやチーム別指令と照合する条件を検証します。</summary>
 public sealed class GameControllerStateMappingTests
 {
     /// <summary>公開APIの名前を内部指令と試合状態へ正規化し、API数値をUDP列挙値へ直接変換しない。</summary>
@@ -42,6 +43,7 @@ public sealed class GameControllerStateMappingTests
         Assert.Equal(1, socket.DisposeCalls);
     }
 
+    /// <summary>試合状態に明示された青チームの陣地を、正側・負側ともに保持することを確認します。</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -134,6 +136,7 @@ public sealed class GameControllerStateMappingTests
         Assert.Equal(0, socket.SendCalls);
     }
 
+    /// <summary>固定した試合状態と黄チームの次指令の通知から、初回の黄キックオフ準備に進めると判定することを確認します。</summary>
     [Fact]
     public async Task PinnedControllerFixtureAcceptsItsYellowKickoffOffer()
     {
@@ -150,6 +153,7 @@ public sealed class GameControllerStateMappingTests
         Assert.True(WindowsDevelopmentMatch.HasFirstKickoffOffer(offer, Referee.Types.Command.PrepareKickoffYellow));
     }
 
+    /// <summary>前後半の開始前と試合中、ハーフタイム、試合終了の各ステージ名を対応する審判の値に変換することを確認します。</summary>
     [Theory]
     [InlineData("NORMAL_FIRST_HALF_PRE", Referee.Types.Stage.NormalFirstHalfPre)]
     [InlineData("NORMAL_FIRST_HALF", Referee.Types.Stage.NormalFirstHalf)]
@@ -163,6 +167,7 @@ public sealed class GameControllerStateMappingTests
         Assert.Equal(expected, actual);
     }
 
+    /// <summary>未対応の延長前半と未指定のステージ名は変換を拒否することを確認します。</summary>
     [Fact]
     public void RejectsUnsupportedWireStageNames()
     {
@@ -283,6 +288,7 @@ public sealed class GameControllerStateMappingTests
         Assert.Equal(expected, GameControllerStateMapping.MatchesUdpCommand(api, udp));
     }
 
+    /// <summary>黄の配置と直接フリーキックは指令や局面の対象チームの不一致を拒否し、プレー中の直接フリーキックでは局面のチームが未指定でも一致とすることを確認します。</summary>
     [Fact]
     public void MatchesBallPlacementAndDirectCommandsOnlyWhenApiTeamMatchesUdpTeam()
     {
@@ -308,6 +314,7 @@ public sealed class GameControllerStateMappingTests
             directApi with { Phase = GameControllerMatchPhase.Running, PhaseForTeam = null }, directUdp));
     }
 
+    /// <summary>青と黄のペナルティー準備で API と UDP の対象チームが一致する場合を受け入れ、指令や局面のチームが異なる場合は拒否することを確認します。</summary>
     [Fact]
     public void MatchesPenaltyCommandsOnlyWhenApiTeamMatchesUdpTeam()
     {
