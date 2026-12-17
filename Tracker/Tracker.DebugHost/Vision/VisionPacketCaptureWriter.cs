@@ -2,6 +2,7 @@ using System.Net;
 
 namespace Tracker.DebugHost.Vision;
 
+/// <summary>録画が有効な間に受信した視覚パケットを、セッションの記録先に追記します。</summary>
 public sealed class VisionPacketCaptureWriter : IDisposable, Tracker.DebugHost.Capture.IVisionCaptureInput
 {
     private readonly object gate = new();
@@ -30,6 +31,7 @@ public sealed class VisionPacketCaptureWriter : IDisposable, Tracker.DebugHost.C
         }
     }
 
+    /// <inheritdoc/>
     public void Capture(ReadOnlySpan<byte> payload, EndPoint remoteEndpoint, DateTimeOffset receivedAt)
     {
         if (!session.Enabled)

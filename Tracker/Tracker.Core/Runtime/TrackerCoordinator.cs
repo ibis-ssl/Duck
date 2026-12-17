@@ -20,6 +20,8 @@ public sealed partial class TrackerCoordinator
     private bool appliedSettingsKnown = true;
 
     /// <summary>適用済みの設定だけを同一時点で複製します。要求中の設定は含みません。</summary>
+    /// <returns>適用世代、解決済み設定の複製、適用済み上書きの複製。上書きがないときは3番目が <see langword="null"/> です。</returns>
+    /// <exception cref="InvalidOperationException">適用済みの設定を特定できない場合。</exception>
     public (long Revision, TrackerRuntimeResolvedOptions Options, TrackerRuntimeOverrides? Overrides) CaptureAppliedConfiguration()
     {
         lock (gate)
