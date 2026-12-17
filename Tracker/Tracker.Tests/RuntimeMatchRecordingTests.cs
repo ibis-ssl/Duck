@@ -208,7 +208,7 @@ public sealed class RuntimeMatchRecordingTests
             new RecordingMcapEffectiveConfiguration("initial", document.RootElement, DateTimeOffset.UnixEpoch)));
     }
 
-    /// <summary>実行中の設定変更を前後の入力と同じ順序で記録し、移動した MCAP の2世代の設定を使って再計算できることを確認します。</summary>
+    /// <summary>設定変更前に受け取った2件目の入力を変更後の設定で処理し、移動した MCAP でも記録した2世代の設定で再計算できることを確認します。</summary>
     [Fact]
     public async Task Recalculation_UsesLiveReloadAtItsRecordedProcessingBoundary()
     {
