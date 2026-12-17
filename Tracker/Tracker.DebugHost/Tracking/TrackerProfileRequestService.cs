@@ -13,6 +13,10 @@ public sealed class TrackerProfileRequestService(
     /// <summary>
     /// 指定 profile と任意の runtime override を解決し、tracker coordinator へ profile switch を要求する。
     /// </summary>
+    /// <param name="profileName">切り替える登録済みプロファイルの名前。</param>
+    /// <param name="requestedAt">要求の時刻。指定しない場合は現在のUTC時刻を使います。</param>
+    /// <param name="runtimeOverrides">今回の上書き値。指定しない場合は設定にある上書き値を使います。</param>
+    /// <exception cref="InvalidOperationException">対象のプロファイルが登録されていないか、追跡方式が未対応の場合。</exception>
     public void RequestProfileSwitch(
         string profileName,
         DateTimeOffset? requestedAt = null,

@@ -12,6 +12,9 @@ namespace Tracker.DebugHost.Capture;
 public interface IVisionCaptureInput
 {
     /// <summary>不正なパケットも含め、到着順のバイト列を保存します。</summary>
+    /// <param name="payload">解析前のUDPデータグラム全体。</param>
+    /// <param name="remoteEndpoint">このデータグラムの送信元。</param>
+    /// <param name="receivedAt">データグラムを受信した時刻。</param>
     void Capture(ReadOnlySpan<byte> payload, EndPoint remoteEndpoint, DateTimeOffset receivedAt);
 }
 
@@ -19,6 +22,11 @@ public interface IVisionCaptureInput
 public interface ITrackerCaptureInput
 {
     /// <summary>送信元、受信時刻、追跡時刻を持つパケットを保存します。</summary>
+    /// <param name="packet">フレームと送信元情報を含む追跡パケット。</param>
+    /// <param name="receivedAt">パケットを受信した時刻。フレームの追跡時刻とは別です。</param>
+    /// <param name="remoteEndpoint">送信元のアドレスとポート。不明なら <see langword="null"/>。</param>
+    /// <param name="sourceRole">比較元の区分（自チーム、外部など）。</param>
+    /// <param name="sourceLabel">比較元を識別する表示名。指定しない場合は <see langword="null"/>。</param>
     void CapturePacket(TrackerWrapperPacket packet, DateTimeOffset receivedAt, string? remoteEndpoint, string sourceRole, string? sourceLabel);
 }
 
@@ -26,6 +34,7 @@ public interface ITrackerCaptureInput
 public interface ISampleCaptureInput
 {
     /// <summary>現在の録画が採取の前後で同じときに限り、標本を保存します。</summary>
+    /// <param name="acquire">録画用に、同じ時点の生観測と追跡結果を一組取得する処理。</param>
     void CaptureSample(Func<VisionLiveDisplayRenderSnapshot> acquire);
     /// <summary>録画が無効な期間の通知です。録画全体の確定は行いません。</summary>
     void CaptureOff();
@@ -43,6 +52,12 @@ internal sealed class DebugCaptureRecorder : IVisionCaptureInput, ITrackerCaptur
 
     private sealed record ActiveRecording(DebugCaptureArchive Archive, long AppliedRevision, IChangeToken? ReloadToken);
 
+    /// <summary>適用済みの設定と受信・配信条件を記録する録画先を準備します。</summary>
+    /// <param name="tracker">プロファイル定義、既定の上書き、外部トラッカーの受信設定。</param>
+    /// <param name="vision">録画先、視覚受信設定、標本の採取間隔。</param>
+    /// <param name="coordinator">現在適用されているプロファイルと設定を取得する先。</param>
+    /// <param name="initialPublisher">外部トラッカーの受信先を解決するための起動時の配信設定。</param>
+    /// <param name="configuration">ボールの比較距離と、録画中の設定再読込みを確認するための構成。</param>
     public DebugCaptureRecorder(IOptions<TrackerOptions> tracker, IOptions<VisionReceiverOptions> vision,
         TrackerCoordinator coordinator, TrackerPublisherOptions initialPublisher, IConfiguration configuration)
         : this(VisionPacketCaptureFile.ResolveDirectoryPath(vision.Value.PacketCapture.DirectoryPath),
@@ -107,6 +122,10 @@ internal sealed class DebugCaptureRecorder : IVisionCaptureInput, ITrackerCaptur
         }
     }
 
+    /// <summary>録画中に受信した視覚パケットを、解析せずに保存します。</summary>
+    /// <param name="payload">受信したままのUDPデータグラム。</param>
+    /// <param name="endpoint">データグラムの送信元。</param>
+    /// <param name="time">受信した時刻。</param>
     public void Capture(ReadOnlySpan<byte> payload, EndPoint endpoint, DateTimeOffset time)
     {
         lock (gate)
@@ -117,9 +136,16 @@ internal sealed class DebugCaptureRecorder : IVisionCaptureInput, ITrackerCaptur
         }
     }
 
+    /// <summary>録画中の比較元パケットを受信時刻とともに保存します。</summary>
+    /// <param name="packet">受信した追跡パケット。</param>
+    /// <param name="time">受信した時刻。</param>
+    /// <param name="endpoint">送信元のアドレスとポート。不明なら <see langword="null"/>。</param>
+    /// <param name="role">自チーム・外部などの比較元の区分。</param>
+    /// <param name="label">比較元の表示名。未指定なら <see langword="null"/>。</param>
     public void CapturePacket(TrackerWrapperPacket packet, DateTimeOffset time, string? endpoint, string role, string? label) =>
         Record(a => a.Tracker(TrackerPacketSnapshotRecord.FromPacket(packet, time, endpoint, role, label)));
 
+    /// <inheritdoc/>
     public void CaptureSample(Func<VisionLiveDisplayRenderSnapshot> acquire)
     {
         ActiveRecording? startedIn;
@@ -132,6 +158,7 @@ internal sealed class DebugCaptureRecorder : IVisionCaptureInput, ITrackerCaptur
     }
 
     // 各入力の停止は録画全体の停止ではない。Capture Off の一箇所だけが確定する。
+    /// <inheritdoc/>
     public void CaptureOff() { }
 
     private void Record(Action<DebugCaptureArchive> append, ActiveRecording? expected = null)
@@ -144,6 +171,7 @@ internal sealed class DebugCaptureRecorder : IVisionCaptureInput, ITrackerCaptur
         }
     }
 
+    /// <summary>保持中の録画を閉じます。明示停止されていない録画は完成扱いにしません。</summary>
     public void Dispose()
     {
         lock (gate)

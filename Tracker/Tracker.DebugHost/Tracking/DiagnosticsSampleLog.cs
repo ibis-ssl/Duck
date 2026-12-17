@@ -254,6 +254,7 @@ public sealed class DiagnosticsSampleLogWriter : IDisposable, Tracker.DebugHost.
         }
     }
 
+    /// <inheritdoc/>
     void Tracker.DebugHost.Capture.ISampleCaptureInput.CaptureSample(Func<VisionLiveDisplayRenderSnapshot> acquire) =>
         CaptureSample(acquire());
 
@@ -335,6 +336,7 @@ public sealed class DiagnosticsSampleLogWriter : IDisposable, Tracker.DebugHost.
         }
     }
 
+    /// <inheritdoc/>
     void Tracker.DebugHost.Capture.ISampleCaptureInput.CaptureOff() => Stop();
 
     private void EnsureWriter(DateTimeOffset receivedAt)

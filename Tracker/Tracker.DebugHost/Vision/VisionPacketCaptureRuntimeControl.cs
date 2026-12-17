@@ -8,6 +8,7 @@ public sealed class VisionPacketCaptureRuntimeControl
     private bool enabled;
     private readonly Action<bool>? changeCapture;
     /// <summary>最後の保存失敗の理由。完成したファイルとしては扱いません。</summary>
+    /// <value>最後に失敗した状態切替の理由。初期状態と、状態切替に成功した後は <see langword="null"/> です。</value>
     public string? LastError { get; private set; }
 
     /// <summary>
