@@ -4,8 +4,10 @@ using Duck.Testing.AppHost;
 
 namespace Tracker.Tests;
 
+/// <summary>起動前に確認する排他的な制御ポートの選択と、重複または占有の判定を検証します。</summary>
 public sealed class ExclusiveControlPortPreflightTests
 {
+    /// <summary>基本構成の確認対象が、制御APIのデュアルスタックTCPと2種類の指令入力UDPに限られ、10020と11010を含まないことを確認します。</summary>
     [Fact]
     public void BaseConfigurationChecksOnlyItsExclusiveControlEndpoints()
     {
@@ -20,6 +22,7 @@ public sealed class ExclusiveControlPortPreflightTests
         Assert.DoesNotContain(ports, port => port.Port is 10020 or 11010);
     }
 
+    /// <summary>Ibisの指令を受け取るシミュレーターのUDPポートには、設定した22346が使われることを確認します。</summary>
     [Fact]
     public void BaseConfigurationUsesConfiguredSimulatorIbisPort()
     {
@@ -27,6 +30,7 @@ public sealed class ExclusiveControlPortPreflightTests
         Assert.Contains(new ExclusiveControlPort("simulator Ibis-command input", ProtocolType.Udp, 22346), ports);
     }
 
+    /// <summary>CM4シミュレーターを使わない構成では、CM4入力を確認対象から外し、Ibis指令用のUDPポートは残すことを確認します。</summary>
     [Fact]
     public void NonVisibilityConfigurationOmitsUnusedCm4InputPort()
     {
@@ -35,6 +39,7 @@ public sealed class ExclusiveControlPortPreflightTests
         Assert.Contains(ports, port => port.Port == 22346 && port.Protocol == ProtocolType.Udp);
     }
 
+    /// <summary>CM4指令入力とシミュレーターのIbis指令入力に同じUDPポートを選ぶと、両方の入力名とポート番号を示して拒否することを確認します。</summary>
     [Fact]
     public void BaseConfigurationRejectsTheSameUdpPortForCm4AndSimulator()
     {
@@ -47,6 +52,7 @@ public sealed class ExclusiveControlPortPreflightTests
         Assert.Contains("12345", exception.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>既に占有されたUDPポートが設定にも重複している場合、ソケットの確保を試すより先に、両サービス名とポートを示す重複エラーになることを確認します。</summary>
     [Fact]
     public void EnsureAvailableRejectsDuplicateEndpointsBeforeBinding()
     {
@@ -68,6 +74,7 @@ public sealed class ExclusiveControlPortPreflightTests
         Assert.Null(exception.InnerException);
     }
 
+    /// <summary>使おうとするUDPポートが既に占有されている場合、サービス名とポート番号を示し、元のソケット例外も保持することを確認します。</summary>
     [Fact]
     public void EnsureAvailable_ReportsOccupiedUdpEndpoint()
     {
@@ -82,6 +89,7 @@ public sealed class ExclusiveControlPortPreflightTests
         Assert.IsType<SocketException>(exception.InnerException);
     }
 
+    /// <summary>使おうとするTCPポートが既に占有されている場合、サービス名とポート番号を示し、元のソケット例外も保持することを確認します。</summary>
     [Fact]
     public void EnsureAvailable_ReportsOccupiedTcpEndpoint()
     {
@@ -96,6 +104,7 @@ public sealed class ExclusiveControlPortPreflightTests
         Assert.IsType<SocketException>(exception.InnerException);
     }
 
+    /// <summary>IPv6で占有されたTCPポートをデュアルスタックの制御APIに使おうとすると、制御API名とポート番号を含むエラーになることを確認します。</summary>
     [Fact]
     public void EnsureAvailable_ReportsOccupiedIpv6DualStackTcpEndpoint()
     {
@@ -130,6 +139,7 @@ public sealed class ExclusiveControlPortPreflightTests
         Assert.IsType<SocketException>(exception.InnerException);
     }
 
+    /// <summary>IPv6専用ソケットでUDPポートを占有しても、同じ番号のIPv4専用サービスは占有と判定されないことを確認します。</summary>
     [Fact]
     public void EnsureAvailable_DoesNotTreatIpv6OnlyUdpEndpointAsOccupiedForIpv4Service()
     {
