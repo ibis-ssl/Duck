@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <ReplayKind Condition="'$(ReplayKind)' == ''">Immediate</ReplayKind>
+    <AssemblyName>Replay</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(ReplayKind).cs" />
+    <PackageReference Include="Google.Protobuf" Version="3.34.1" />
+    <Reference Include="SslProto"><HintPath>$(BaselineDir)/SslProto.dll</HintPath></Reference>
+    <Reference Include="Duck322Ref"><HintPath>$(BaselineDir)/Duck322Ref.dll</HintPath><Aliases>Parent</Aliases></Reference>
+    <Reference Include="Tracker.Core"><HintPath>$(CandidateDir)/Tracker.Core.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>
