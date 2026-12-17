@@ -72,7 +72,7 @@ public sealed class RefereeDriverHostCompositionTests
         Assert.Null(response.Headers.Location);
     }
 
-    /// <summary>機能の指定がない場合や無効値の場合は、審判の稼働確認が 404 になり、受信器の生成や API 接続・送信、制御操作を行わないことを確認します。</summary>
+    /// <summary>機能の指定がない場合、false または不正な文字列の場合は、審判の稼働確認が 404 になり、受信器の生成や API 接続・送信、制御操作を行わないことを確認します。</summary>
     [Theory]
     [InlineData(null)]
     [InlineData("false")]
@@ -150,7 +150,7 @@ public sealed class RefereeDriverHostCompositionTests
         Assert.Empty(fixture.Control.Actions);
     }
 
-    /// <summary>コンテナ ID が未設定または短いと2件を読み取れても受信元を特定できず、準備未完了のまま API に接続しないことを確認します。</summary>
+    /// <summary>コンテナ ID が未設定または短いと、2件を読み取れても受信側の診断にコンテナの識別情報が残らず、準備未完了のまま API に接続しないことを確認します。</summary>
     [Theory]
     [InlineData(null)]
     [InlineData("short-id")]
@@ -171,7 +171,7 @@ public sealed class RefereeDriverHostCompositionTests
         Assert.Equal(0, fixture.Transports.SendCalls);
     }
 
-    /// <summary>停止時に受信待ちと API の応答待ちを取り消し、受信器とソケットを一度ずつ破棄して準備完了を解除することを確認します。</summary>
+    /// <summary>停止時に受信待ちと API の応答待ちを取り消し、受信器とソケットを一度ずつ破棄し、停止後は準備未完了になっていることを確認します。</summary>
     [Fact]
     public async Task StopCancelsReceiveAndPendingApiAndDisposesOwnedReceiverOnce()
     {
