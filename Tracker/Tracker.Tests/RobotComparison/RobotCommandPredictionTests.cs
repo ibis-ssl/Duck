@@ -149,6 +149,66 @@ public sealed class RobotCommandPredictionTests(ITestOutputHelper output)
         Assert.Equal(40, projected.VXMmPerS - moving.VXMmPerS, 3);
     }
 
+    /// <summary>静止中に 1 枚だけ横へずれて戻っても、指令だけで前進速度を増やし続けない。</summary>
+    /// <param name="cameras">交互に撮影するカメラの台数。</param>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void ReturningFromOneSidewaysOutlierLimitsFalseForwardSpeed(int cameras)
+    {
+        var engine = ObserveSidewaysOutlier(cameras);
+        var peak = 0d;
+        for (var ms = 1410; ms <= 1800; ms += 10)
+        {
+            var packet = Frame(ms);
+            packet.Detection.CameraId = (uint)((ms / 10) % cameras);
+            peak = Math.Max(peak, Math.Abs(Read(engine, packet).VXMmPerS));
+            QueueForward(engine, ms);
+        }
+
+        Assert.InRange(peak, 0, 80);
+    }
+
+    /// <summary>次の撮影でも元の範囲を外れるか、指令方向へ動いていれば、加速を妨げない。</summary>
+    /// <param name="x">次の撮影での前進距離（mm）。</param>
+    /// <param name="y">次の撮影での横ずれ（mm）。</param>
+    [Theory]
+    [InlineData(0f, 13f)]
+    [InlineData(4f, 0f)]
+    public void ContinuedMotionStillUsesTheCommand(float x, float y)
+    {
+        var engine = ObserveSidewaysOutlier(1);
+        var observed = Read(engine, Frame(1410, x, y));
+        QueueForward(engine, 1410);
+        var projected = Read(engine, Frame(1420, missing: true));
+
+        Assert.InRange(projected.VXMmPerS - observed.VXMmPerS, 35, 40.001);
+    }
+
+    private static TrackerEngine ObserveSidewaysOutlier(int cameras)
+    {
+        var engine = new TrackerEngine(Blue);
+        for (var ms = 1000; ms <= 1400; ms += 10)
+        {
+            var packet = Frame(ms, y: ms == 1400 ? 13 : 0);
+            packet.Detection.CameraId = (uint)((ms / 10) % cameras);
+            Read(engine, packet);
+            if (ms >= 1100)
+            {
+                QueueForward(engine, ms);
+            }
+        }
+        return engine;
+    }
+
+    private static void QueueForward(TrackerEngine engine, int ms)
+    {
+        for (var i = 0; i < 10; i++)
+        {
+            Assert.True(engine.TryQueueRobotVelocity(Blue, 0, (ms + i) * 1_000_000L, 1000, 0));
+        }
+    }
+
     /// <summary>実測が途切れた後に新しい指令が続いても、加速し続けることはない。</summary>
     [Fact]
     public void MissingObservationsBoundHowLongNewCommandsCanAccelerate()
