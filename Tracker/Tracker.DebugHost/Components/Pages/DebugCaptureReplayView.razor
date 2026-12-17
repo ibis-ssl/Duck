@@ -98,6 +98,7 @@
 
 @code {
     /// <summary>設定と全標本の整合性を検査した、選択中の単一録画です。</summary>
+    /// <value>親の診断ページが必ず指定する再生データです。現在の追跡設定には書き戻しません。</value>
     [Parameter, EditorRequired] public DebugCaptureReplay Recording { get; set; } = null!;
     private static readonly JsonSerializerOptions Pretty = new() { WriteIndented = true };
     private static readonly (string Key, string Label)[] SettingsSections = [
