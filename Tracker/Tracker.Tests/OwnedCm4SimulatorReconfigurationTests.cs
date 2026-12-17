@@ -6,8 +6,10 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Tracker.Tests;
 
+/// <summary>CM4 とシミュレーターを再起動する順序と、接続先の再設定を中止する条件を確認します。</summary>
 public sealed class OwnedCm4SimulatorReconfigurationTests
 {
+    /// <summary>呼び出し前にキャンセルされていれば、DCP アダプターから再起動を要求しないことを確認します。</summary>
     [Fact]
     public async Task DcpAdapterDoesNotDispatchRestartWhenCallerIsAlreadyCanceled()
     {
@@ -47,6 +49,7 @@ public sealed class OwnedCm4SimulatorReconfigurationTests
         Assert.Equal(0, restartCalls);
     }
 
+    /// <summary>再起動を保護する処理が元のコマンドを1回だけ呼び、接続先を再設定して元の実行結果を返すことを確認します。</summary>
     [Fact]
     public async Task RestartGuardCallsTheCapturedCommandOnceAndReturnsItsResult()
     {
@@ -99,6 +102,7 @@ public sealed class OwnedCm4SimulatorReconfigurationTests
         Assert.Equal(replacement, controller.LastAppliedPair);
     }
 
+    /// <summary>シミュレーターの再起動前に経路を無効化し、入れ替えを確認した新しい組み合わせだけを適用することを確認します。</summary>
     [Fact]
     public async Task ReconfigurationInvalidatesBeforeRestartAndAppliesOnlyTheReplacement()
     {
@@ -116,6 +120,7 @@ public sealed class OwnedCm4SimulatorReconfigurationTests
         Assert.Equal(replacement, controller.LastAppliedPair);
     }
 
+    /// <summary>CM4 の再起動では経路を無効化し、CM4 とシミュレーターを順に入れ替えてから接続先を1回だけ設定することを確認します。</summary>
     [Fact]
     public async Task Cm4RestartInvalidatesThenWaitsForBothOwnedReplacementsBeforeApplyingOnce()
     {
@@ -155,6 +160,7 @@ public sealed class OwnedCm4SimulatorReconfigurationTests
         Assert.Equal(afterSimulator, controller.LastAppliedPair);
     }
 
+    /// <summary>標準構成では CM4 とシミュレーターの接続先を適用してから、元の Crane 再起動コマンドを1回呼ぶことを確認します。</summary>
     [Fact]
     public async Task StandardCm4RestartRunsCapturedCraneRestartAfterCurrentTargetApply()
     {
@@ -215,6 +221,7 @@ public sealed class OwnedCm4SimulatorReconfigurationTests
         Assert.Equal(["invalidate", "restart-cm4", "wait-cm4", "restart-simulator", "wait-replacement", "apply", "restart-crane"], adapter.Events);
     }
 
+    /// <summary>Crane の現在の通知が稼働中で所有対象と一致するときだけ、再起動の前提が満たされることを確認します。</summary>
     [Theory]
     [InlineData("Stopped", false, false)]
     [InlineData("Starting", false, false)]
@@ -289,6 +296,7 @@ public sealed class OwnedCm4SimulatorReconfigurationTests
         Assert.Equal(0, craneCalls);
     }
 
+    /// <summary>Crane の所有を確認できなければ、経路の無効化や Crane の再起動に進まないことを確認します。</summary>
     [Fact]
     public async Task Cm4RestartDoesNotDispatchCraneRestartWithoutCurrentOwnership()
     {
@@ -331,6 +339,7 @@ public sealed class OwnedCm4SimulatorReconfigurationTests
         Assert.Empty(adapter.Events);
     }
 
+    /// <summary>CM4 再起動で接続先の適用直後にキャンセルされると、Crane を再起動せず経路を不明とすることを確認します。</summary>
     [Fact]
     public async Task Cm4RestartCancellationAfterApplyDoesNotDispatchCraneRestart()
     {
@@ -362,6 +371,7 @@ public sealed class OwnedCm4SimulatorReconfigurationTests
         Assert.Equal(Cm4TransportTargetPhase.Unknown, controller.Snapshot().Phase);
     }
 
+    /// <summary>CM4 再起動で接続先の適用中に期限を超えると、キャンセルとは区別して失敗を返し、Crane を再起動しないことを確認します。</summary>
     [Fact]
     public async Task Cm4RestartDeadlineDuringApplyDoesNotDispatchCraneRestart()
     {
@@ -390,6 +400,7 @@ public sealed class OwnedCm4SimulatorReconfigurationTests
         Assert.Equal(Cm4TransportTargetPhase.Unknown, controller.Snapshot().Phase);
     }
 
+    /// <summary>CM4 入れ替え時に同じシミュレーターの所有情報だけが更新されても、後続の再起動と接続先設定に進めることを確認します。</summary>
     [Fact]
     public async Task Cm4RestartAcceptsFreshProofForSameSimulatorIdentity()
     {
@@ -426,6 +437,7 @@ public sealed class OwnedCm4SimulatorReconfigurationTests
         Assert.Equal(afterSimulator, controller.LastAppliedPair);
     }
 
+    /// <summary>再起動を要求する前にシミュレーターが別の個体に変われば、再起動も接続先の設定も行わないことを確認します。</summary>
     [Fact]
     public async Task Cm4RestartDoesNotAcceptAReplacementSimulatorIdentityBeforeItsRestart()
     {
@@ -466,6 +478,7 @@ public sealed class OwnedCm4SimulatorReconfigurationTests
         Assert.Equal(Cm4TransportTargetPhase.Invalidated, controller.Snapshot().Phase);
     }
 
+    /// <summary>シミュレーター入れ替え後に同じ CM4 の所有情報が更新されても、新しい組み合わせで接続先を設定できることを確認します。</summary>
     [Fact]
     public async Task Cm4RestartAcceptsFreshProofForSameCm4AfterSimulatorReplacement()
     {
@@ -499,6 +512,7 @@ public sealed class OwnedCm4SimulatorReconfigurationTests
         Assert.Equal(replacement, controller.LastAppliedPair);
     }
 
+    /// <summary>経路を無効化できたか不明なら、CM4 もシミュレーターも再起動せず、接続先を設定しないことを確認します。</summary>
     [Fact]
     public async Task UnknownCm4InvalidationDoesNotDispatchEitherRestartOrApply()
     {
@@ -529,6 +543,7 @@ public sealed class OwnedCm4SimulatorReconfigurationTests
         Assert.Null(controller.LastAppliedPair);
     }
 
+    /// <summary>CM4 の再起動に失敗した場合、シミュレーターの再起動や接続先の設定に進まず無効状態を保つことを確認します。</summary>
     [Fact]
     public async Task FailedCm4RestartDoesNotRestartSimulatorOrApplyTarget()
     {
@@ -562,6 +577,7 @@ public sealed class OwnedCm4SimulatorReconfigurationTests
         Assert.Equal(Cm4TransportTargetPhase.Invalidated, controller.Snapshot().Phase);
     }
 
+    /// <summary>CM4 の再起動直後にキャンセルされた場合、経路を無効のままにし、シミュレーターを再起動しないことを確認します。</summary>
     [Fact]
     public async Task CancellationAfterCm4RestartDoesNotDispatchSimulatorRestartOrApply()
     {
@@ -598,6 +614,7 @@ public sealed class OwnedCm4SimulatorReconfigurationTests
         Assert.Equal(Cm4TransportTargetPhase.Invalidated, controller.Snapshot().Phase);
     }
 
+    /// <summary>再起動後の CM4 を確認できなければ、シミュレーターの再起動にも接続先の設定にも進まないことを確認します。</summary>
     [Fact]
     public async Task UnconfirmedCm4ReplacementDoesNotRestartSimulatorOrApply()
     {
@@ -628,6 +645,7 @@ public sealed class OwnedCm4SimulatorReconfigurationTests
         Assert.Null(controller.LastAppliedPair);
     }
 
+    /// <summary>シミュレーターだけを再起動する場合も、遠隔での無効化結果が不明なら再起動を始めないことを確認します。</summary>
     [Fact]
     public async Task UnknownRemoteInvalidationDoesNotRestartSimulator()
     {
@@ -646,6 +664,7 @@ public sealed class OwnedCm4SimulatorReconfigurationTests
         Assert.Equal(Cm4TransportTargetPhase.Unknown, controller.Snapshot().Phase);
     }
 
+    /// <summary>経路の無効化後にキャンセルされた場合、シミュレーターを再起動せず旧接続先も復元しないことを確認します。</summary>
     [Fact]
     public async Task CancellationAfterInvalidationDoesNotRestartOrRestoreTarget()
     {
@@ -667,6 +686,7 @@ public sealed class OwnedCm4SimulatorReconfigurationTests
         Assert.Null(controller.LastAppliedPair);
     }
 
+    /// <summary>無効化応答の直後にキャンセルされた場合、シミュレーターの再起動要求を一度も送ろうとしないことを確認します。</summary>
     [Fact]
     public async Task CancellationAfterInvalidationAckDoesNotDispatchRestart()
     {
@@ -688,6 +708,7 @@ public sealed class OwnedCm4SimulatorReconfigurationTests
         Assert.Equal(Cm4TransportTargetPhase.Invalidated, controller.Snapshot().Phase);
     }
 
+    /// <summary>シミュレーター入れ替え後の設定応答直後にキャンセルされると、成功を返さず経路を不明とすることを確認します。</summary>
     [Fact]
     public async Task CancellationAfterFinalApplyAckDoesNotReturnSuccess()
     {
@@ -709,6 +730,7 @@ public sealed class OwnedCm4SimulatorReconfigurationTests
         Assert.Equal(Cm4TransportTargetPhase.Unknown, controller.Snapshot().Phase);
     }
 
+    /// <summary>入れ替え後の最終設定中に期限を超えた場合、キャンセルと区別して失敗を返し、適用済みにしないことを確認します。</summary>
     [Fact]
     public async Task OperationDeadlineDuringFinalApplyDoesNotReturnSuccess()
     {
@@ -731,6 +753,7 @@ public sealed class OwnedCm4SimulatorReconfigurationTests
         Assert.Null(controller.LastAppliedPair);
     }
 
+    /// <summary>新しいシミュレーターへの接続先設定の成否が不明でも、以前の接続先には戻さないことを確認します。</summary>
     [Fact]
     public async Task UnknownReplacementApplyDoesNotRestorePriorTarget()
     {

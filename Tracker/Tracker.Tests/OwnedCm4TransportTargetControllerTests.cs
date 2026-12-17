@@ -3,6 +3,7 @@ using Duck.Testing.AppHost;
 
 namespace Tracker.Tests;
 
+/// <summary>CM4 の補助プロセスへの接続先設定と無効化を模擬し、応答を採用できる条件を確認します。</summary>
 public sealed class OwnedCm4TransportTargetControllerTests
 {
     private static readonly JsonSerializerOptions ProtocolJsonOptions = new()
@@ -16,6 +17,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
     private const string SimulatorReplacementId = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
     private const string NetworkId = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
 
+    /// <summary>所有する CM4 に標準入出力経由でシミュレーターのアドレスを設定し、一致する応答を受けて初めて適用済みになることを確認します。</summary>
     [Fact]
     public async Task AppliesSimulatorAddressThroughOwnedCm4StdioConsumerAndPublishesOnlyMatchingAcknowledgement()
     {
@@ -64,6 +66,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
         });
     }
 
+    /// <summary>Docker の検査結果の末尾に改行があってもシミュレーターのアドレスを適用できることを確認します。</summary>
     [Fact]
     public async Task AcceptsDockerCliFinalNewlineAfterInspectTemplateOutput()
     {
@@ -86,6 +89,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
         Assert.Equal("172.30.0.3", controller.Snapshot().TargetAddress);
     }
 
+    /// <summary>所有情報の世代が更新されても、接続先の適用と無効化には稼働中の補助プロセスの起動世代を使うことを確認します。</summary>
     [Fact]
     public async Task UsesLiveHelperLaunchGenerationWithFreshCurrentOwnershipProof()
     {
@@ -120,6 +124,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
         Assert.Equal(2, current.Cm4.Generation);
     }
 
+    /// <summary>設定中に補助プロセスのセッションが切り替わった場合、受け取った応答では適用済みと判断しないことを確認します。</summary>
     [Fact]
     public async Task DoesNotAcceptAnAcknowledgementFromAChangedHelperSession()
     {
@@ -148,6 +153,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
         Assert.Equal(Cm4TransportTargetPhase.Unknown, controller.Snapshot().Phase);
     }
 
+    /// <summary>補助プロセスのセッションが始まっていない段階では、接続先の設定要求を送らないことを確認します。</summary>
     [Fact]
     public async Task DoesNotDispatchWithoutAStartedHelperSession()
     {
@@ -169,6 +175,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
         Assert.Equal(Cm4TransportTargetPhase.Unknown, controller.Snapshot().Phase);
     }
 
+    /// <summary>停止に進めると判断する前に CM4 側で経路の無効化を確認し、保存済みの接続先を消すことを確認します。</summary>
     [Fact]
     public async Task RemotelyInvalidatesTheOwnedRouteBeforeReturningAStopGate()
     {
@@ -209,6 +216,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
         Assert.Equal(sharedWireFixture, runner.LastStdioInput!.TrimEnd('\r', '\n'));
     }
 
+    /// <summary>無効化後に CM4 の入れ替えを確認すると、古い接続先を復活させずに新しい CM4 へ無効状態を引き継ぐことを確認します。</summary>
     [Fact]
     public async Task InvalidatedRouteRebindsOnlyToTheConfirmedCm4ReplacementWithoutRevivingTheTarget()
     {
@@ -238,6 +246,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
         Assert.True(controller.IsInvalidatedFor(current));
     }
 
+    /// <summary>適用済みの経路で所有情報を更新してから CM4 を入れ替えると、接続先を消して初期状態に戻すことを確認します。</summary>
     [Fact]
     public async Task AppliedRouteRebindsAfterReapedSessionWhenTheSameCm4HasFreshProof()
     {
@@ -262,6 +271,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
         Assert.Null(controller.Snapshot().TargetAddress);
     }
 
+    /// <summary>シミュレーターや入れ替え前の CM4 の情報が一致しなければ、無効状態を別の組み合わせへ引き継がないことを確認します。</summary>
     [Fact]
     public async Task InvalidatedRouteCannotRebindWhenSimulatorOrOldCm4ProofDiffers()
     {
@@ -286,6 +296,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
         Assert.False(controller.IsInvalidatedFor(current));
     }
 
+    /// <summary>CM4 に無効化要求を送った後でキャンセルされると、接続先を消し、無効化の成否を不明とすることを確認します。</summary>
     [Fact]
     public async Task CancellationAfterRemoteInvalidationDispatchLeavesTheStopGateUnknown()
     {
@@ -320,6 +331,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
         Assert.Equal(2, runner.StdioCalls);
     }
 
+    /// <summary>無効化の開始後に前の設定応答が届いても、無効化済みの経路を再び有効にしないことを確認します。</summary>
     [Fact]
     public async Task LateApplyAcknowledgementCannotReopenRouteAfterInvalidationBegins()
     {
@@ -358,6 +370,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
         Assert.Equal(2, runner.StdioCalls);
     }
 
+    /// <summary>所有者が異なるコンテナには設定要求を送らず、接続先を公開しないことを確認します。</summary>
     [Fact]
     public async Task RejectsForeignOwnerBeforeStartingTheControlCommand()
     {
@@ -374,6 +387,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
         Assert.Null(controller.Snapshot().TargetAddress);
     }
 
+    /// <summary>Docker エンジンの ID が異なる場合、コンテナの検査や設定要求の送信に進まないことを確認します。</summary>
     [Fact]
     public async Task RejectsWrongEngineBeforeInspectingOrStartingTheControlCommand()
     {
@@ -389,6 +403,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
         Assert.Equal(Cm4TransportTargetPhase.Unknown, controller.Snapshot().Phase);
     }
 
+    /// <summary>別の設定世代への応答は採用せず、接続先を未確定のままにすることを確認します。</summary>
     [Fact]
     public async Task RejectsAcknowledgementForDifferentConfigurationEpoch()
     {
@@ -412,6 +427,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
         Assert.Null(controller.Snapshot().TargetAddress);
     }
 
+    /// <summary>応答の後に余分な標準出力が続く場合、接続先の適用結果を不明とすることを確認します。</summary>
     [Fact]
     public async Task RejectsAdditionalStdoutAfterAcknowledgement()
     {
@@ -431,6 +447,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
         Assert.Equal(Cm4TransportTargetPhase.Unknown, controller.Snapshot().Phase);
     }
 
+    /// <summary>CM4 とシミュレーターが異なるネットワークに接続されていれば、設定要求を送らないことを確認します。</summary>
     [Fact]
     public async Task RejectsDifferentNetworkAttachmentsBeforeStartingTheControlCommand()
     {
@@ -445,6 +462,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
         Assert.Equal(Cm4TransportTargetPhase.Unknown, controller.Snapshot().Phase);
     }
 
+    /// <summary>シミュレーターの宛先がマルチキャストアドレスなら、設定要求を送らず接続先も公開しないことを確認します。</summary>
     [Fact]
     public async Task RejectsMulticastSimulatorTargetAddressBeforeStartingTheControlCommand()
     {
@@ -460,6 +478,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
         Assert.Null(controller.Snapshot().TargetAddress);
     }
 
+    /// <summary>設定中にシミュレーターの世代が変われば、応答が届いても接続先を確定しないことを確認します。</summary>
     [Fact]
     public async Task RejectsAcknowledgementWhenSimulatorGenerationChangesDuringApply()
     {
@@ -478,6 +497,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
         Assert.Null(controller.Snapshot().TargetAddress);
     }
 
+    /// <summary>制御コマンド開始後にキャンセルされた場合、以前のアドレスを復元せず接続先を不明とすることを確認します。</summary>
     [Fact]
     public async Task CancellationAfterExecBeginsLeavesTargetUnknownAndDoesNotRestorePreviousAddress()
     {
@@ -501,6 +521,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
         Assert.Null(controller.Snapshot().TargetAddress);
     }
 
+    /// <summary>新しい設定が適用された後に旧世代の応答が届いても、新しい接続先を維持することを確認します。</summary>
     [Fact]
     public async Task LateAcknowledgementFromSupersededEpochCannotPublishOldTarget()
     {
@@ -537,6 +558,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
         Assert.Equal(SimulatorId, controller.Snapshot().SimulatorContainerId);
     }
 
+    /// <summary>最終照合中にキャンセルされた場合、設定先を適用済みとして公開しないことを確認します。</summary>
     [Fact]
     public async Task CancellationAtFinalInspectDoesNotPublishAppliedTarget()
     {
@@ -558,6 +580,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
         Assert.Null(controller.Snapshot().TargetAddress);
     }
 
+    /// <summary>CM4 側の制御コマンドが0以外で終了した場合、接続先を消して適用結果を不明とすることを確認します。</summary>
     [Fact]
     public async Task NonzeroRemoteExitLeavesAppliedStateUnknown()
     {
