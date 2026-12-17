@@ -79,7 +79,7 @@ public sealed class MatchParticipantStatusProjectionTests
         }
     }
 
-    /// <summary>参加状態を JSON から復元しても Duck の送信元と世代情報が残り、別の試合の送信元を採用しないことを確認します。</summary>
+    /// <summary>参加状態を JSON から復元しても Duck の送信元と世代情報が残り、試合 ID と資源 ID がともに異なる送信元は採用しないことを確認します。</summary>
     [Fact]
     public void ParticipantStatusSnapshotRetainsDuckTrackerSourcesAndGenerationEvidence()
     {
@@ -287,7 +287,7 @@ public sealed class MatchParticipantStatusProjectionTests
         Assert.False(before.IsSameGeneration(after));
     }
 
-    /// <summary>コンテナ ID・作成時刻・ネットワークが同じでも、起動時刻が変わると別世代と判定することを確認します。</summary>
+    /// <summary>コンテナ ID・作成時刻・ネットワークが同じでも、起動時刻と再起動回数が変わると別世代と判定することを確認します。</summary>
     [Fact]
     public void DockerRestartIsANewGenerationEvenWhenIdCreatedAndNetworkAreUnchanged()
     {
