@@ -2,7 +2,7 @@ using System.Buffers.Binary;
 
 namespace Tracker.CaptureReplay;
 
-// 単発の Linux 試合で採った 3 経路専用。tcpdump -i eth0 -s 0 -w （Ethernet / IPv4 / UDP）。
+// 試合比較用と Crane 向け通知用の pcap は別に読む。同じポートでも宛先と用途が異なる。
 internal static class Cm4MatchTape
 {
     internal const ushort VisionPort = 10020;
@@ -10,9 +10,11 @@ internal static class Cm4MatchTape
     internal const ushort FeedbackBase = 50100;
     private const uint VisionMulticast = 0xe0051702; // 224.5.23.2
 
-    internal readonly record struct Packet(long WireNs, int Port, ReadOnlyMemory<byte> Data);
+    internal readonly record struct Packet(long WireNs, int Port, ReadOnlyMemory<byte> Data, uint Source);
 
-    internal static IEnumerable<Packet> Read(string path)
+    internal static IEnumerable<Packet> Read(string path) => Read(path, IsMatchRoute);
+
+    internal static IEnumerable<Packet> Read(string path, Func<uint, int, int, bool> accepts)
     {
         using var file = File.OpenRead(path);
         using var reader = new BinaryReader(file);
@@ -94,12 +96,12 @@ internal static class Cm4MatchTape
                 pending.Remove(key);
                 data = vision.Bytes;
             }
-            if (data.Length <= 8 || UdpLength(data) != data.Length || !ExpectedSize(Port(data), data.Length - 8))
+            if (data.Length <= 8 || UdpLength(data) != data.Length || !accepts(Address(30), Port(data), data.Length - 8))
             {
-                throw Invalid("UDP の宛先ポートか長さが試験の 3 経路と一致しません。");
+                throw Invalid("UDP の宛先・ポート・長さが指定の記録経路と一致しません。");
             }
             // 分割時にはすべての断片がそろった時刻で受け取る。
-            yield return new(wireNs, Port(data), data.AsMemory(8));
+            yield return new(wireNs, Port(data), data.AsMemory(8), Address(26));
         }
         if (pending.Count != 0) throw Invalid("末尾までに撮影の全断片がそろいませんでした。");
 
@@ -132,11 +134,11 @@ internal static class Cm4MatchTape
         }
     }
 
-    private static bool ExpectedSize(int port, int size) => port switch
+    private static bool IsMatchRoute(uint destination, int port, int size) => port switch
     {
         VisionPort => true,
         CommandPort => size == Cm4VelocitySlot.PacketSize,
-        >= FeedbackBase and < FeedbackBase + Cm4VelocitySlot.Robots => size == 128,
+        >= FeedbackBase and < FeedbackBase + Cm4VelocitySlot.Robots => size == 128 && destination >> 28 != 0xe,
         _ => false,
     };
 }
