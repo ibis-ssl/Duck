@@ -1574,7 +1574,7 @@ public sealed class WindowsDevelopmentMatchTests
         }
     }
 
-    /// <summary>通常開始の送信期限を超えてからは送信せず、ローカル送信後の確認には別の期限を設けて照合時点で判定することを確認します。</summary>
+    /// <summary>準備中に通常開始の送信期限に達すれば送信に進まず、期限内に送信が完了した場合は別の確認期限を設けて応答の照合時点で判定することを確認します。</summary>
     [Theory]
     [InlineData("crosses_original_deadline")]
     [InlineData("send_budget_consumed_by_log")]
@@ -3220,7 +3220,7 @@ public sealed class WindowsDevelopmentMatchTests
         return (process.ExitCode, await standardOutput, await standardError);
     }
 
-    /// <summary>短縮試合の入力を出力先に用意し、前後半各45秒・準備3秒・黄チーム名 crane・前半開始前の状態を設定することを確認します。</summary>
+    /// <summary>短縮試合の入力を出力先に用意し、前後半各45秒・準備の制限時間3秒・黄チーム名 crane・前半開始前の状態を設定することを確認します。</summary>
     [Fact]
     public void WindowsFixtureReusesShortMatchButSetsTheCurrentTeamAndKickoffTimeout()
     {
