@@ -47,7 +47,7 @@ public class VisionPacketStoreTests
         Assert.Single(snapshot.Detection.Balls);
     }
 
-    /// <summary>フィールド情報だけを受信すると受信件数と受信時刻は進むが、直前の検出時刻・フレーム番号・黄ロボットの X 座標は変わらないことを確認します。</summary>
+    /// <summary>フィールド情報だけを受信するとパケットの総数と最終受信時刻は進み、直前の検出フレームの受信時刻・番号・黄ロボットの X 座標は変わらないことを確認します。</summary>
     [Fact]
     public void StorePacket_GeometryOnlyPacketDoesNotAdvanceRetainedDetectionTimestamp()
     {

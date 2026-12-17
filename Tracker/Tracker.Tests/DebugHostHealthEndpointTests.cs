@@ -11,7 +11,7 @@ namespace Tracker.Tests;
 /// <summary>比較用の稼働確認 API が返す Vision の受信状況とトラッカー同士の差を検証します。</summary>
 public sealed class DebugHostHealthEndpointTests
 {
-    /// <summary>トラッカーの比較元がなく応答が 503 でも、Vision の受信件数、直近の検出時刻、ロボットとボールの位置が返ることを確認します。</summary>
+    /// <summary>比較対象のトラッカーがなく応答が 503 でも、Vision の受信件数、直近の検出フレームの受信時刻、ロボットとボールの位置が返ることを確認します。</summary>
     [Fact]
     public async Task ComparisonHealthReportsVisionPacketsInsteadOfTrackerSnapshots()
     {
@@ -70,7 +70,7 @@ public sealed class DebugHostHealthEndpointTests
             response.GetType().GetProperty("Sources")?.GetValue(response)));
     }
 
-    /// <summary>3つのトラッカーがそろうと 200 で3組の比較を返し、Duck と TIGERs のフレーム番号とロボット・ボールの X 座標差が一致することを確認します。</summary>
+    /// <summary>3つのトラッカーで 200 と3組の比較結果を返し、Duck のフレーム1と TIGERs のフレーム2でロボットとボールの X 座標差がともに2になることを確認します。</summary>
     [Fact]
     public void ComparisonHealthIncludesDifferencesFromTheThreeResolvedLiveTrackerSnapshots()
     {
