@@ -18,12 +18,16 @@ internal sealed class RobotCommandHistory
     private readonly List<(long TimeNs, Velocity? Goal, long StartedNs)> commands = [];
     private RobotSample? anchor;
     private long lastSeenNs;
+    private long observedStepNs;
+    private long lastOutputObservationNs;
 
     internal void Clear()
     {
         commands.Clear();
         anchor = null;
         lastSeenNs = 0;
+        observedStepNs = 0;
+        lastOutputObservationNs = 0;
     }
 
     // 4 m/s² なら 80 ms で 12.8 mm 動く。同じカメラの実測が 12 mm（主カメラの 3σ）以内なら、
@@ -76,7 +80,24 @@ internal sealed class RobotCommandHistory
         return true;
     }
 
-    internal Adjustment? Project(long fromNs, long targetNs, double vx, double vy)
+    internal void RecordOutputObservation(long atNs)
+    {
+        if (atNs <= lastOutputObservationNs) return;
+        observedStepNs = lastOutputObservationNs > 0 && atNs - lastOutputObservationNs < ResponseNs
+            ? Math.Min(atNs - lastOutputObservationNs, 16_000_000) : 0;
+        lastOutputObservationNs = atNs;
+    }
+
+    // 観測補正の状態は変更せず、同じ撮影周期の出力速度だけを最大64 mm/s補助する。
+    internal VelocityDelta? AssistOutput(long atNs, double vx, double vy)
+    {
+        if (atNs != lastOutputObservationNs || observedStepNs == 0
+            || Project(atNs - observedStepNs, atNs, vx, vy) is not { } delta) return null;
+        var scale = 64 / Math.Max(64, double.Hypot(delta.Vx, delta.Vy));
+        return new VelocityDelta(delta.Vx * scale, delta.Vy * scale);
+    }
+
+    private VelocityDelta? Project(long fromNs, long targetNs, double vx, double vy)
     {
         if (targetNs <= fromNs || commands.Count == 0 || commands[0].TimeNs >= targetNs)
         {
@@ -92,7 +113,7 @@ internal sealed class RobotCommandHistory
 
         // 指令が切り替わる時刻で区切る。ER-Force と同じく、区間末で 20 ms 以上古い指令は使わない。
         // 観測が途切れた場合も 80 ms を超えて指令だけで加減速しない。
-        double dx = 0, dy = 0, dvx = 0, dvy = 0;
+        double dvx = 0, dvy = 0;
         var used = false;
         for (var i = first; i < commands.Count && commands[i].TimeNs < targetNs; i++)
         {
@@ -120,23 +141,12 @@ internal sealed class RobotCommandHistory
             }
             var dvX = errorX * scale;
             var dvY = errorY * scale;
-            // 区間中は等加速度。その後も、その区間で増減した分の速度で進む。
-            var remaining = dt / 2 + (targetNs - until) * 1e-9;
-            dx += dvX * remaining;
-            dy += dvY * remaining;
             dvx += dvX;
             dvy += dvY;
             used = true;
         }
-        return used ? new Adjustment(dx, dy, dvx, dvy) : null;
+        return used ? new VelocityDelta(dvx, dvy) : null;
     }
 
-    internal readonly record struct Adjustment(double X, double Y, double Vx, double Vy)
-    {
-        internal MotionEstimate ApplyTo(MotionEstimate value) => value with
-        {
-            X = value.X with { Position = value.X.Position + X, Velocity = value.X.Velocity + Vx },
-            Y = value.Y with { Position = value.Y.Position + Y, Velocity = value.Y.Velocity + Vy },
-        };
-    }
+    internal readonly record struct VelocityDelta(double Vx, double Vy);
 }

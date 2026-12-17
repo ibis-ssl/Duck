@@ -25,8 +25,7 @@ public sealed class Cm4CommandReplayTests
         var parts = controlled[12].Split('\t');
         var vx = double.Parse(parts[10], CultureInfo.InvariantCulture);
         var vy = double.Parse(parts[11], CultureInfo.InvariantCulture);
-        Assert.InRange(vx, 34, 36);
-        Assert.InRange(vy, 46, 48);
+        Assert.InRange(double.Hypot(vx, vy), 55, 64.00001);
         Assert.Equal(0.927, Math.Atan2(vy, vx), 5);
         Assert.Equal(original.Select(r => r.Split('\t')[2]), controlled.Select(r => r.Split('\t')[2]));
     }
