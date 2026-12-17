@@ -1332,18 +1332,22 @@ public sealed class RefereeDriverFixtureTests
             (_, _) => Task.FromResult(sockets.Dequeue()), diagnostics.RecordSendMilestone);
         List<WindowsMatchGuardedSend>? sends = record ? [] : null;
         var control = new Duck.Testing.AppHost.RecordingGameControllerControlClient(wire, diagnostics, sends);
+        var finalBlueScore = scoreStillMatches ? 10u : 11u;
         var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control,
             new SequenceLifecycleObservationSource(
                 ScoreDifferenceObservation(10, 8, 101, requestSequence: 1),
                 ScoreDifferenceObservation(10, 8, 102, requestSequence: 2),
-                ScoreDifferenceObservation(scoreStillMatches ? 10u : 11u, 8, 103, requestSequence: 3),
+                ScoreDifferenceObservation(finalBlueScore, 8, 103, requestSequence: 3),
                 Observation(4, Referee.Types.Command.Stop, 14, Referee.Types.Stage.PostGame, 104,
-                    "Stop", "Stop", "POST_GAME", null)));
+                    "Stop", "Stop", "POST_GAME", null, blueScore: finalBlueScore, yellowScore: 8)));
 
         var result = await fixture.ContinueMatchUntilPostGameAsync(ScoreMatchInitial(),
             TimeSpan.FromSeconds(5), CancellationToken.None);
 
         Assert.True(result.IsSuccess);
+        Assert.Equal(Referee.Types.Stage.PostGame, result.LastSnapshot.Stage);
+        Assert.Equal(finalBlueScore, result.LastSnapshot.BlueScore);
+        Assert.Equal(8u, result.LastSnapshot.YellowScore);
         Assert.Equal(scoreStillMatches ? RefereeMatchTerminationCause.ScoreDifference : RefereeMatchTerminationCause.Unknown,
             result.Cause);
         Assert.Equal(0, state.SendCalls);
