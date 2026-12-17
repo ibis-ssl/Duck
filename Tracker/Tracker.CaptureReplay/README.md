@@ -115,6 +115,8 @@ dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots trial.pcap 
 そこの `count` が 0 なら、試合全体を比較できても主欠測中の発進に対する指令の効果は判定できません。
 [試走への組み込み方と集計の読み方](../../reports/issue-322-match-camera-evidence.md)を確認してください。
 
+同一試合を機体別に比較する場合は [2機の採点手順・判定・対照結果](../../reports/issue-322-match-camera-evidence.md#自チームの2機を同じ入力で比べる) を参照。採点対象を指定しても、推定器に入れるほかの機体の撮影や指令は取り除かない。
+
 ### Crane に届く機体通知を指令と見比べる
 
 **通知が届いた時刻と、車輪が動いた時刻は別です。**

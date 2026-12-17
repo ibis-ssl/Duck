@@ -10,6 +10,7 @@ internal sealed class Cm4MatchComparison
 {
     private const TrackerTeam Team = TrackerTeam.Yellow;
     private const long CameraLeadNs = 30_000_000; // t_capture = 物理更新時刻 + (35 - 5) ms
+    private readonly uint? scoredRobot;
     private readonly TrackerEngine baseline;
     private readonly Cm4MatchCameraGaps? cameraGaps;
     private readonly TrackerEngine controlled = new(Team);
@@ -26,16 +27,17 @@ internal sealed class Cm4MatchComparison
     private int groupedOutputs;
     private long totalOffsetNs;
 
-    private Cm4MatchComparison(bool cameraCoverage)
+    private Cm4MatchComparison(bool cameraCoverage, uint? scoredRobot)
     {
+        this.scoredRobot = scoredRobot;
         cameraGaps = cameraCoverage ? new Cm4MatchCameraGaps() : null;
         scores = new Cm4MatchScores(cameraCoverage);
         baseline = cameraGaps is { } gaps ? new() { OnRobotOutputCamera = gaps.CaptureOutput } : new();
     }
 
-    internal static int Run(string path, TextWriter output, bool cameraCoverage = false)
+    internal static int Run(string path, TextWriter output, bool cameraCoverage = false, uint? scoredRobot = null)
     {
-        var match = new Cm4MatchComparison(cameraCoverage);
+        var match = new Cm4MatchComparison(cameraCoverage, scoredRobot);
         match.Compare(path, output);
         return 0;
     }
@@ -45,12 +47,13 @@ internal sealed class Cm4MatchComparison
         // 1 周目：時計と採点用の物理位置。Vision の送信予定と実際の出力の差の中央値で、
         // 単調時計を同一名前空間の記録時計へ換算する。追従の良し悪しから時差を選ばない。
         var offsets = new List<long>();
-        var cameras = new HashSet<uint>();
+        var cameras = new SortedDictionary<uint, int>();
         foreach (var packet in Read(path))
         {
             if (packet.Port >= FeedbackBase)
             {
-                players[packet.Port - FeedbackBase].Scores.Reference.Add(packet.WireNs, packet.Data.Span);
+                var id = (uint)(packet.Port - FeedbackBase);
+                if (ScoreId(id)) players[id].Scores.Reference.Add(packet.WireNs, packet.Data.Span);
             }
             else if (packet.Port == VisionPort && SSL_WrapperPacket.Parser.ParseFrom(packet.Data.Span).Detection is { } frame)
             {
@@ -60,7 +63,7 @@ internal sealed class Cm4MatchComparison
                     throw new InvalidDataException("None のカメラ時刻（処理 5 ms）が必要です。");
                 }
                 offsets.Add(packet.WireNs - sent);
-                cameras.Add(frame.CameraId);
+                cameras[frame.CameraId] = cameras.GetValueOrDefault(frame.CameraId) + 1;
             }
         }
         if (offsets.Count == 0)
@@ -98,7 +101,7 @@ internal sealed class Cm4MatchComparison
                     if (player.LastVision is { } seen && t - player.LastVisionNs is >= 0 and <= 500_000_000
                         && player.Slot.Queue(controlled, Team, id, t, (seen.X, seen.Y), packet.Data.Span) is { } goal)
                     {
-                        if (goal.Speed.HasValue) registered++;
+                        if (goal.Speed.HasValue && ScoreId(id)) registered++;
                         player.Keep(goal);
                     }
                 }
@@ -127,6 +130,11 @@ internal sealed class Cm4MatchComparison
         else
         {
             var withCamera = JsonSerializer.SerializeToNode(summary)!.AsObject();
+            if (scoredRobot is { } id)
+            {
+                withCamera["scoredRobotId"] = id;
+                withCamera["framesPerCamera"] = JsonSerializer.SerializeToNode(cameras);
+            }
             withCamera["cameraCoverage"] = JsonSerializer.SerializeToNode(scores.CameraResult());
             output.WriteLine(withCamera.ToJsonString());
         }
@@ -196,8 +204,12 @@ internal sealed class Cm4MatchComparison
             scores.CountMissingBaseline(missingBase);
         }
 
-        static bool IsOwn(TrackedRobotState robot) => robot.Team == Team && robot.RobotId < Cm4VelocitySlot.Robots;
+        bool IsOwn(TrackedRobotState robot) =>
+            robot.Team == Team && robot.RobotId < Cm4VelocitySlot.Robots && ScoreId(robot.RobotId);
     }
+
+    // 機体を絞るのは採点だけ。両推定器には他機を含む全撮影と、指令あり側には全機の指令を渡す。
+    private bool ScoreId(uint id) => scoredRobot is null || id == scoredRobot;
 
     private static long Nanoseconds(double seconds) =>
         checked((long)Math.Round(seconds * 1e9, MidpointRounding.AwayFromZero));

@@ -392,6 +392,62 @@ public sealed class Cm4MatchComparisonTests
         }
     }
 
+    /// <summary>同じ試合を各機について採点し、別の機体の指令や物理位置で欠測の発進を補わない。</summary>
+    /// <param name="fixture">両機の指令・真値が揃う場合と、片方の指令のみ・真値欠測の場合。</param>
+    /// <param name="y2">黄2番で比較対象となる組数。</param>
+    /// <param name="y7">黄7番で比較対象となる組数。</param>
+    [Theory]
+    [InlineData("mixedOnsetBothCommands", 1, 1)]
+    [InlineData("mixedOnsetBothScorable", 1, 0)]
+    [InlineData("mixedOnsetMissingCommandTruth", 0, 0)]
+    public void SameMatchSeparatesOwnRobotScores(string fixture, int y2, int y7)
+    {
+        var combined = Read(null);
+        var two = Read("2");
+        var seven = Read("7");
+        Assert.False(combined.TryGetProperty("scoredRobotId", out _));
+        Assert.Equal(2, two.GetProperty("scoredRobotId").GetInt32());
+        Assert.Equal(7, seven.GetProperty("scoredRobotId").GetInt32());
+        var perCamera = two.GetProperty("framesPerCamera");
+        Assert.Equal(seven.GetProperty("framesPerCamera").GetRawText(), perCamera.GetRawText());
+        Assert.Equal(two.GetProperty("frames").GetInt32(), perCamera.GetProperty("0").GetInt32() + perCamera.GetProperty("1").GetInt32());
+        Assert.Equal(y2, Count(two));
+        Assert.Equal(y7, Count(seven));
+        Assert.Equal(y2 + y7, Count(combined));
+        foreach (var key in new[] { "frames", "cameras", "outputs", "commandPackets" })
+        {
+            Assert.Equal(combined.GetProperty(key).GetInt32(), two.GetProperty(key).GetInt32());
+            Assert.Equal(combined.GetProperty(key).GetInt32(), seven.GetProperty(key).GetInt32());
+        }
+        foreach (var key in new[] { "feedback", "registered", "changed" })
+        {
+            Assert.Equal(combined.GetProperty(key).GetInt32(), two.GetProperty(key).GetInt32() + seven.GetProperty(key).GetInt32());
+        }
+
+        JsonElement Read(string? id)
+        {
+            var result = Run(fixture, cameraCoverage: true, scoreRobot: id);
+            Assert.True(result.Code == 0, result.Error + result.Json);
+            using var document = JsonDocument.Parse(result.Json);
+            return document.RootElement.Clone();
+        }
+
+        static int Count(JsonElement root) => root.GetProperty("cameraCoverage").GetProperty("primaryMissing")
+            .GetProperty("onsets").GetProperty("firstOutputWithMovingCommand").GetProperty("count").GetInt32();
+    }
+
+    /// <summary>存在しない機体を指定しても、ほかの機体の成績を返さない。</summary>
+    [Fact]
+    public void AnAbsentRobotCannotBorrowAnotherRobotsEvidence()
+    {
+        var result = Run("mixedOnsetBothCommands", cameraCoverage: true, scoreRobot: "3");
+        Assert.Equal(2, result.Code);
+        using var json = JsonDocument.Parse(result.Json);
+        Assert.False(json.RootElement.GetProperty("comparable").GetBoolean());
+        Assert.Equal(0, json.RootElement.GetProperty("feedback").GetInt32());
+        Assert.Equal(0, json.RootElement.GetProperty("registered").GetInt32());
+    }
+
     /// <summary>片側欠測直後の復帰と、両側欠測を挟んだ再検出は混ぜない。</summary>
     [Theory]
     [InlineData("returnAfterPrimaryGap", 2)]
@@ -405,7 +461,7 @@ public sealed class Cm4MatchComparisonTests
         Assert.Equal(expected, coverage.GetProperty("primaryReturned").GetProperty("all").GetProperty("count").GetInt32());
     }
 
-    private static (int Code, string Json, string Error) Run(string? defect = null, bool cameraCoverage = false)
+    private static (int Code, string Json, string Error) Run(string? defect = null, bool cameraCoverage = false, string? scoreRobot = null)
     {
         var path = Path.GetTempFileName();
         try
@@ -415,7 +471,9 @@ public sealed class Cm4MatchComparisonTests
             using var errors = new StringWriter();
             var color = defect == "wrongTeam" ? "B" : "Y";
             string[] args = ["compare-robots", path, "--cm4-match", "--own-team", color];
-            var code = CaptureReplayCommand.Run(cameraCoverage ? [.. args, "--camera-gaps"] : args, output, errors);
+            if (cameraCoverage) args = [.. args, "--camera-gaps"];
+            if (scoreRobot is not null) args = [.. args, "--score-robot", scoreRobot];
+            var code = CaptureReplayCommand.Run(args, output, errors);
             return (code, output.ToString(), errors.ToString());
         }
         finally
@@ -434,7 +492,7 @@ public sealed class Cm4MatchComparisonTests
         writer.Write(65535);
         writer.Write(1);
 
-        var mixedOnsets = defect is "mixedOnsetMissingCommandTruth" or "mixedOnsetMissingOtherTruth" or "mixedOnsetBothScorable";
+        var mixedOnsets = defect is "mixedOnsetMissingCommandTruth" or "mixedOnsetMissingOtherTruth" or "mixedOnsetBothScorable" or "mixedOnsetBothCommands";
         for (int t = 0; t <= 2400; t++)
         {
             if (t % 8 == 0)
@@ -478,7 +536,7 @@ public sealed class Cm4MatchComparisonTests
                     {
                         "gapBeforeMotion" or "onsetStraddlesGap" => 280,
                         "onsetInGapLateCommand" => 416,
-                        _ when mixedOnsets && id == 7 => 432,
+                        _ when mixedOnsets && id == 7 && defect != "mixedOnsetBothCommands" => 432,
                         _ => 400,
                     };
                     Encode(slot[25..], t >= goalStart && t < 1500 || t >= 1800 ? 1000 : 0);
