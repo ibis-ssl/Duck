@@ -2,7 +2,28 @@
 
 対象：[課題 #232](https://github.com/ibis-ssl/Duck/issues/232) · [PR #233](https://github.com/ibis-ssl/Duck/pull/233) · [試合中の再開確認の仕様](../Tracker/Design/Testing/aspire-apphost-match-settings.md#試合中に-halt-を解除した後)
 
-## 結果
+## 公式Game Controllerでの前後比較（12月18日）
+
+後半に発生する無効ゴールを[公式GC v3.20.3](https://github.com/RoboCup-SSL/ssl-game-controller/releases/tag/v3.20.3)に判定させました。GCは途中に`STOP`を出します。Duckがそのパケットだけを見逃しても、PRの監視は黄配置を受け入れ、次のフリーキックと終了まで追跡しました。
+
+| 試合監視の比較対象 | 同じ条件での結果 | Duckが送った解除 |
+| --- | --- | --- |
+| main `6416cae` | 1試行中1回、正式な黄配置で「解除後の状態を確認できない」という例外 | 1回 |
+| #233 `94976c6` | 3試行すべてで黄配置 → 黄の直接フリーキック → `POST_GAME`を観測 | 毎試行1回 |
+
+**入力と観測を分ける。** テスト側は新規の公式GCに、後半の`FORCE_START`から青の`POSSIBLE_GOAL`を入力します。出場数17、設定上限16なので、GC自身が`INVALID_GOAL`を生成し、得点を0対0に保ち、次指令を黄の直接フリーキックにしました。Duckが`RESUME_FROM_HALT`を送った後、試験用の操作役がGCの正式な黄配置操作を選択。フリーキックと試合終了も試験側からGCに入力しています。自然な得点・配置の完遂や、時計による試合終了の証明ではありません。
+
+| GCが生成した審判情報 | Duckが観測したもの |
+| --- | --- |
+| `HALT #4 → STOP #5 → BALL_PLACEMENT_YELLOW #6` | 途中の`STOP #5`のみ受信境界で除外。候補3試行で各2、1、1パケット。`HALT #4`の次は黄配置`#6` |
+| 黄配置：指令も状態も`YELLOW`、配置先 (5.0, 4.3) m、次指令は`DIRECT/YELLOW` | 候補は同じGCのパケットとWebSocket状態を照合し、黄配置を解除済みの証拠として受理 |
+| `DIRECT_FREE_YELLOW #7 → POST_GAME / HALT #8` | 候補は両方を観測し`PostGame`を返した。mainは`#6`で打ち切り |
+
+**検証経路。** 試行ごとにLinux版公式GCを新規起動（配布バイナリ SHA-256 `d7ccc71206648c17b04026d455a4cd402a2d67aef56912227efc68bc036c7b89`）。クラウドではOSのインターフェース一覧を取得できないため、[GCのローカル試験プロトコル](https://github.com/RoboCup-SSL/ssl-game-controller/blob/v3.20.3/proto/ci/ssl_gc_ci.proto)が返す`CiOutput.referee_msg`のバイト列を変更せずループバックUDPへ転送しました。`/api/control`はGCへ直接接続しています。これは実GCのパケットとAPIの検証であり、GC標準のUDP配信経路やWindows/Dockerを通す試験ではありません。
+
+比較した`RefereeDriver.cs`のGit blobはmain `6173b50`、PR `34ed726`。これだけを替え、共通の受信・照合・WebSocket送信実装と同一の試験条件でビルドしました。GitHub Actionsの手動起動やFA780の既存試合は使っていません。
+
+## 模擬GCによる52系列の結果
 
 2026年12月17日、クラウドの Linux と .NET SDK 10.0.401 で実施。前後半に同じ26種類ずつ、計52系列を各版に与えました。比較に使った候補は、現行と PR の実装コミットを競合なく仮統合したツリーです。
 
@@ -15,7 +36,7 @@
 
 差が出たのは、短い `STOP` の後の黄配置を解除確認に使う14件です。`STOP` を1パケット受信したものの、APIとの照合で次のUDPを受信した時点で黄配置に変わっていた例も含みます。既存の `STOP` と青配置を受け入れる結果は変わりません。
 
-## 再現条件
+## 模擬GCの再現条件
 
 Windows 標準試験と同じ `ComposeMatchUdp`、`UdpRefereeCommandSource`、`RecordingRefereeCommandSource`、`GameControllerStateClient`、`ComposeRefereeObservation`、`RecordingGameControllerControlClient`、`WindowsOfficialOutPlacement`、`RefereeDriverFixture` を呼びました。Docker 側から渡る審判情報をループバック UDP の protobuf で、Game Controller API をループバック WebSocket `/api/control` の分割 JSON で代替しました。実際の試合は起動していません。
 
@@ -56,5 +77,5 @@ dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --filter 'FullyQualifiedN
 
 ## 未確認
 
-- Windows 実機、Docker 内の実際の Game Controller との通信、前後半を通した試合は今回の検証に含めていません。
+- Windows 実機＋Dockerの正規構成、公式GCの標準UDP配信、全ロボットを動かす前後半の通し試合は未確認です。上の実GC試験と模擬GC試験は、いずれもそれらの代替ではありません。
 - 無効ゴールの後に監視を続けられることだけを確認しました。自然ゴールの成立、得点後のセンターへの配置、キックオフの再開、[親課題 #128](https://github.com/ibis-ssl/Duck/issues/128) の正式受入を示す証拠ではありません。
