@@ -16,6 +16,32 @@ public sealed partial class DebugCaptureArchiveTests(TrackerContractFixture fixt
 {
     private readonly string folder = Directory.CreateTempSubdirectory("duck-capture-b2-").FullName;
 
+    /// <summary>画面とAPIのどちらで切り替えても、未指定の上書き値は実際に適用した値として録画します。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AcceptedSwitchWithoutExplicitOverridesRecordsConfiguredOverride(bool fromScreen)
+    {
+        var snapshots = new TrackedSnapshotStore();
+        var configured = new TrackerRuntimeOverrides { RobotTracker = new() { Gate = 0.63 } };
+        var (recorder, profiles) = Create(configuredOverrides: configured, snapshots: snapshots);
+        using (recorder)
+        {
+            var accepted = fromScreen
+                ? profiles.RequestScreenProfileSwitch("fast", snapshots.GetSnapshot().ProfileGeneration)
+                : profiles.RequestProfileSwitch("fast");
+            Assert.True(accepted);
+            recorder.SetRecording(true);
+            recorder.SetRecording(false);
+        }
+
+        var path = Assert.Single(Directory.GetFiles(folder, "*.mcap"));
+        var settings = Assert.Single(Read(path), row => row.Kind == "settings").Content.GetProperty("data");
+        Assert.Equal("fast", settings.GetProperty("appliedProfile").GetString());
+        Assert.Equal(0.63, settings.GetProperty("runtimeOverrides").GetProperty("robotTracker").GetProperty("gate").GetDouble());
+        Assert.Equal(0.63, settings.GetProperty("engine").GetProperty("robotTracker").GetProperty("gate").GetDouble());
+    }
+
     /// <summary>切替後の定義・上書き・実効値、壊れた生パケット、標本と外部追跡の対応が一つの録画に残ります。</summary>
     [Fact]
     public void CaptureReadsBackAppliedSettingsRawBytesAndExactSampleReferences()
@@ -242,23 +268,26 @@ public sealed partial class DebugCaptureArchiveTests(TrackerContractFixture fixt
 
     /// <summary>通常の制御経路と同じ設定解決器・コーディネーターから録画を構成します。</summary>
     private (DebugCaptureRecorder, TrackerProfileRequestService) Create(TrackerObservationRegion? region = null,
-        IConfiguration? configuration = null)
+        IConfiguration? configuration = null, TrackerRuntimeOverrides? configuredOverrides = null,
+        TrackedSnapshotStore? snapshots = null)
     {
         var options = Options.Create(new TrackerOptions
         {
+            RuntimeOverrides = configuredOverrides ?? new(),
             PublishUdp = false,
             Profiles = new(StringComparer.OrdinalIgnoreCase) { ["default"] = new(), ["fast"] = new()
                 { RobotTracker = new() { Gate = 0.85 }, Publish = new() { Port = 12000 } } }
         });
+        snapshots ??= new TrackedSnapshotStore();
         var initial = TrackerConfigurationResolver.Resolve(options.Value);
         var coordinator = new TrackerCoordinator(fixture.CreateEngine(), fixture.CreatePacketGenerator(),
             new TrackerRuntimeResolvedOptions { Enabled = initial.Enabled, EngineSettings = initial.EngineSettings.WithObservationRegion(region),
-                PublisherOptions = initial.PublisherOptions }, new TrackedSnapshotStore(), new CountingPublisher(), []);
+                PublisherOptions = initial.PublisherOptions }, snapshots, new CountingPublisher(), []);
         var vision = Options.Create(new VisionReceiverOptions { PacketCapture = new() { DirectoryPath = folder } });
         var config = configuration ?? new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>
             { ["TrackerComparison:BallDistanceGateMeters"] = "0.75" }).Build();
         return (new DebugCaptureRecorder(options,vision,coordinator,initial.PublisherOptions,config),
-            new TrackerProfileRequestService(options,coordinator));
+            new TrackerProfileRequestService(options, coordinator, snapshots));
     }
 
     /// <summary>書込み側の内部状態ではなく、完成後のファイルを別の読取り器で検証します。</summary>

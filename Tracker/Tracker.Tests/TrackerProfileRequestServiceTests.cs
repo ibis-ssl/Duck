@@ -62,9 +62,10 @@ public class TrackerProfileRequestServiceTests : IClassFixture<TrackerContractFi
                     },
                 },
             }),
-            coordinator);
+            coordinator,
+            snapshotStore);
 
-        service.RequestProfileSwitch("fast", new DateTimeOffset(2026, 5, 10, 9, 10, 0, TimeSpan.Zero));
+        Assert.True(service.RequestProfileSwitch("fast", new DateTimeOffset(2026, 5, 10, 9, 10, 0, TimeSpan.Zero)));
 
         var snapshot = snapshotStore.GetSnapshot();
 
@@ -95,7 +96,8 @@ public class TrackerProfileRequestServiceTests : IClassFixture<TrackerContractFi
             []);
         var service = new TrackerProfileRequestService(
             Options.Create(new TrackerOptions()),
-            coordinator);
+            coordinator,
+            snapshotStore);
 
         var ex = Assert.Throws<InvalidOperationException>(() => service.RequestProfileSwitch("missing"));
 

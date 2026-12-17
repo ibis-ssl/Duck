@@ -147,13 +147,7 @@ app.UseAntiforgery();
 app.MapStaticAssets();
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
-app.MapPost(
-    "/api/tracker/profile-switch/{profileName}",
-    (string profileName, TrackerProfileRequestService profileRequestService) =>
-    {
-        profileRequestService.RequestProfileSwitch(profileName);
-        return Results.Accepted($"/api/tracker/profile-switch/{profileName}");
-    });
+app.MapTrackerProfileSwitch();
 app.MapGet(
     "/health/comparison",
     (ExternalTrackerSnapshotStore trackerSnapshots,
