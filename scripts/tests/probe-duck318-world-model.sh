@@ -97,7 +97,8 @@ send() {
     *) fail "unknown fixture frame $number" ;;
   esac
   # TrackerWrapperPacket > TrackedFrame > Yellow 3, y=0.5 m, visibility=1.
-  printf '%b' "\x0a\x07duck318\x1a\x29\x08$seq\x11$time\x22\x1c\x0a\x04\x08\x03\x10\x01\x12\x0a\x0d$pos\x15\x00\x00\x00\x3f\x1d\x00\x00\x00\x00\x35\x00\x00\x80\x3f" >&9
+  # Bash printf can split the bytes into UDP packets; dd writes one complete frame.
+  printf '%b' "\x0a\x07duck318\x1a\x29\x08$seq\x11$time\x22\x1c\x0a\x04\x08\x03\x10\x01\x12\x0a\x0d$pos\x15\x00\x00\x00\x3f\x1d\x00\x00\x00\x00\x35\x00\x00\x80\x3f" | dd bs=52 count=1 iflag=fullblock status=none >&9
   printf 'UDP_SENT\t%s\t%s\t%s\t%s\n' "$EPOCHREALTIME" "$number" "$t" "$x"
 }
 wait_x() {
