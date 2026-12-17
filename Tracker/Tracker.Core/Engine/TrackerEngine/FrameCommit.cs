@@ -18,13 +18,7 @@ public sealed partial class TrackerEngine
             return [];
         }
 
-        var bufferedGroups = BuildDetectionGroups(
-            pendingDetections
-                .OrderBy(detection => detection.EventTimestampNs)
-                .ThenBy(detection => detection.CameraId)
-                .ThenBy(detection => detection.SourceFrameNumber)
-                .ToList(),
-            settings.MergeWindowNs);
+        var bufferedGroups = OrderedGroups(settings.MergeWindowNs);
 
         var flushableGroupCount = forceFlushBufferedGroups ? bufferedGroups.Count : 0;
         if (!forceFlushBufferedGroups)
@@ -65,16 +59,7 @@ public sealed partial class TrackerEngine
     {
         if (pendingDetections.Count > 0)
         {
-            var latestBufferedGroupCloseTimestampNs = BuildDetectionGroups(
-                    pendingDetections
-                        .OrderBy(detection => detection.EventTimestampNs)
-                        .ThenBy(detection => detection.CameraId)
-                        .ThenBy(detection => detection.SourceFrameNumber)
-                        .ToList(),
-                    mergeWindowNs)
-                .Select(group => group.CloseTimestampNs)
-                .DefaultIfEmpty()
-                .Max();
+            var latestBufferedGroupCloseTimestampNs = OrderedGroups(cameraUpdates ? 0 : mergeWindowNs)[^1].CloseTimestampNs;
 
             lastCommittedGroupCloseTimestampNs = lastCommittedGroupCloseTimestampNs is null
                 ? latestBufferedGroupCloseTimestampNs
@@ -83,6 +68,7 @@ public sealed partial class TrackerEngine
 
         pendingDetections.Clear();
         maxSeenDetectionTimestampNs = null;
+        previousCameraOutput = null;
         cameraBallTrackStates.Clear();
         latestBallContactStates.Clear();
         latestBallLeftFieldStates.Clear();
@@ -102,7 +88,9 @@ public sealed partial class TrackerEngine
         BufferedDetectionGroup group,
         TrackerEngineSettings settings,
         List<TrackerFrame> committedFrames,
-        List<TrackerEvent> emittedEvents)
+        List<TrackerEvent> emittedEvents,
+        bool advanceOnly = false,
+        BufferedDetection? arrival = null)
     {
         var orderedDetections = group.Detections;
         var trackingDetections = ApplyObservationRegion(orderedDetections, settings.ObservationRegion);
@@ -165,6 +153,12 @@ public sealed partial class TrackerEngine
         activeKickState = kickUpdate.KickState;
         lastCommittedPrimaryBall = primaryBall;
 
+        lastCommittedGroupCloseTimestampNs = group.CloseTimestampNs;
+        if (advanceOnly)
+        {
+            return;
+        }
+
         var committedFrame = new TrackerFrame
         {
             FrameNumber = nextCommittedFrameNumber++,
@@ -181,7 +175,8 @@ public sealed partial class TrackerEngine
             {
                 ProfileName = activeProfileName,
             },
-            SourceDetections = CreateSourceDetectionFrames(orderedDetections),
+            // 先行出力では同じ撮影を補正のたびに新規の観測として数えない。
+            SourceDetections = CreateSourceDetectionFrames(arrival is null ? orderedDetections : [arrival]),
         };
 
         committedFrames.Add(committedFrame);
@@ -191,7 +186,16 @@ public sealed partial class TrackerEngine
             FrameNumber = committedFrame.FrameNumber,
             ProfileName = activeProfileName,
         });
-        if (kickUpdate.KickDetected)
+        var kickDetected = kickUpdate.KickDetected;
+        if (arrival is not null)
+        {
+            // 同じ時刻を再計算しても、通知済みの出来事を繰り返さない。
+            previousContactState = previousCameraOutput?.LatestContact;
+            previousLeftFieldState = previousCameraOutput?.BallLeftField;
+            kickDetected = activeKickState is not null
+                && previousCameraOutput?.KickedBall?.StartTimestampNs != activeKickState.StartTimestampNs;
+        }
+        if (kickDetected)
         {
             emittedEvents.Add(new TrackerEvent
             {
@@ -220,8 +224,6 @@ public sealed partial class TrackerEngine
                 ProfileName = activeProfileName,
             });
         }
-
-        lastCommittedGroupCloseTimestampNs = group.CloseTimestampNs;
     }
 
     /// <summary>

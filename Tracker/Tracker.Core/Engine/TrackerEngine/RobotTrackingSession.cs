@@ -38,6 +38,21 @@ public sealed partial class TrackerEngine
         private long firstQueryNs;
         private long arrivals;
 
+        internal RobotTrackingSession CopyForReplay()
+        {
+            var copy = new RobotTrackingSession(blocks, comparison)
+            {
+                rejectNearbyIds = rejectNearbyIds,
+                firstQueryNs = firstQueryNs,
+                arrivals = arrivals,
+            };
+            foreach (var (key, track) in tracks)
+            {
+                copy.tracks.Add(key, track.CopyForReplay());
+            }
+            return copy;
+        }
+
         internal long NextArrival() => ++arrivals;
 
         internal void Clear()

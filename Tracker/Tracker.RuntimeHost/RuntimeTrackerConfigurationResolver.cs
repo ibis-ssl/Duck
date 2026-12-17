@@ -42,6 +42,7 @@ public static class RuntimeTrackerConfigurationResolver
                     nameof(RobotTrackingMode.ErForce) => RobotTrackingMode.ErForce,
                     _ => throw new InvalidOperationException("Tracker:RobotTrackingMode には ErForce を指定してください。"),
                 },
+                PublishOnCameraArrival = profile.Engine.PublishOnCameraArrival,
                 ReorderWindowNs = profile.Engine.ReorderWindowNs,
                 MergeWindowNs = profile.Engine.MergeWindowNs,
                 GeometryResetFieldLengthThresholdMm = profile.Engine.GeometryResetFieldLengthThresholdMm,

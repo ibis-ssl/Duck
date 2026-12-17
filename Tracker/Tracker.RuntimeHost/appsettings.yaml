@@ -58,6 +58,7 @@ instances:
               MulticastAddress: "224.5.23.2"
               Port: 11010
             Engine:
+              PublishOnCameraArrival: true  # 先着で配信し、未着分は前回の追跡状態から予測する
               ReorderWindowNs: 10000000
               MergeWindowNs: 20000000
               GeometryResetFieldLengthThresholdMm: 500

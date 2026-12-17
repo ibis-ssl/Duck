@@ -81,6 +81,9 @@ internal sealed class TrackerProfileOptions
 /// </summary>
 internal sealed class TrackerEngineOptions
 {
+    /// <summary>カメラごとの受信で位置を配信し、順序補正の範囲内で届いた観測も反映する。省略時は統合の確定を待つ。</summary>
+    public bool PublishOnCameraArrival { get; set; }
+
     /// <summary>
     /// reorder buffer の待機幅を ns 単位で表す。
     /// </summary>
