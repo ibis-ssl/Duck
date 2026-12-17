@@ -31,8 +31,7 @@ public sealed class RuntimeHostYamlTests : IDisposable
         Assert.NotNull(repo);
         var baseline = new ConfigurationBuilder().AddJsonFile(
             Path.Combine(repo.FullName, "tools", "Tracker.Performance", "runtimehost-baseline.json")).Build();
-        var builder = CreateBuilder([]);
-        await RuntimeHostYaml.ConfigureAsync(builder, []);
+        var builder = await CreateBuilderAsync([]);
         var yaml = Assert.Single(((IConfigurationRoot)builder.Configuration).Providers.OfType<RuntimeHostYaml>());
         foreach (var (key, expected) in baseline.AsEnumerable().Where(pair => pair.Value != null))
         {
@@ -64,7 +63,7 @@ public sealed class RuntimeHostYamlTests : IDisposable
         }
     }
 
-    /// <summary>条件付きの子、親、互換 JSON、CLI を重ね、最終値を決めた提供元を検証します。</summary>
+    /// <summary>条件付きの子、親と CLI を重ね、古い JSON が YAML の値を変更しないことを確認します。</summary>
     [Fact]
     public async Task LaterOverridesWinWithoutLosingYamlOrigin()
     {
@@ -92,20 +91,19 @@ public sealed class RuntimeHostYamlTests : IDisposable
             """);
         Write("appsettings.json", """{"VisionReceiver":{"Port":19202}}""");
         string[] args = ["--RuntimeYaml=entry.yaml", "--profile=default"];
-        var builder = CreateBuilder(args);
-        await RuntimeHostYaml.ConfigureAsync(builder, args);
+        var builder = await CreateBuilderAsync(args);
         var config = (IConfigurationRoot)builder.Configuration;
         var yaml = Assert.Single(config.Providers.OfType<RuntimeHostYaml>());
         Assert.Equal("child.yaml", Path.GetFileName(yaml.Origin("VisionReceiver:Enabled").File));
         Assert.Equal("entry.yaml", Path.GetFileName(yaml.Origin("VisionReceiver:Port").File));
         Assert.True(yaml.TryGet("VisionReceiver:Port", out var port));
         Assert.Equal("19201", port);
-        Assert.Equal("19202", config["VisionReceiver:Port"]);
-        Assert.IsAssignableFrom<JsonConfigurationProvider>(config.Providers.Last(p => p.TryGet("VisionReceiver:Port", out _)));
+        Assert.Equal("19201", config["VisionReceiver:Port"]);
+        Assert.Same(yaml, config.Providers.Last(p => p.TryGet("VisionReceiver:Port", out _)));
         Assert.IsType<CommandLineConfigurationProvider>(config.Providers.Last(p => p.TryGet("Tracker:ActiveProfileName", out _)));
     }
 
-    /// <summary>AppHost の match 用環境変数が既定設定と環境別 JSON に優先し、CLI が最後に採用されることを確認します。</summary>
+    /// <summary>AppHost が試合用に渡す環境変数を適用し、受信・配信とプロファイルの解決結果を確認します。</summary>
     [Fact]
     public async Task MatchEnvironmentPreservesProfileAndOverrides()
     {
@@ -128,10 +126,8 @@ public sealed class RuntimeHostYamlTests : IDisposable
                 Environment.SetEnvironmentVariable(prefix + name, value);
             }
 
-            string[] args = ["--VisionReceiver:Port=19002"];
-            var builder = CreateBuilder(args);
+            var builder = await CreateBuilderAsync([]);
             builder.Configuration.AddEnvironmentVariables(prefix);
-            await RuntimeHostYaml.ConfigureAsync(builder, args);
             var config = (IConfigurationRoot)builder.Configuration;
             var tracker = RuntimeTrackerConfigurationResolver.Resolve(config.GetSection("Tracker").Get<RuntimeTrackerOptions>()!);
             Assert.Equal("sim", tracker.EngineSettings.ProfileName);
@@ -141,7 +137,7 @@ public sealed class RuntimeHostYamlTests : IDisposable
             var receive = config.GetSection("Tracker:Receive").Get<RuntimeTrackerReceiveOptions>()!;
             Assert.True(receive.Enabled);
             Assert.Equal(11010, receive.Port);
-            Assert.Equal("19002", config["VisionReceiver:Port"]);
+            Assert.Equal("10020", config["VisionReceiver:Port"]);
             Assert.IsType<Microsoft.Extensions.Configuration.EnvironmentVariables.EnvironmentVariablesConfigurationProvider>(
                 config.Providers.Last(provider => provider.TryGet("Tracker:ActiveProfileName", out _)));
         }
@@ -154,21 +150,20 @@ public sealed class RuntimeHostYamlTests : IDisposable
         }
     }
 
-    /// <summary>環境別 JSON と標準 JSON を再読込しても、明示した値以外の YAML 設定を維持します。</summary>
+    /// <summary>旧ファイルの設定や入口の差し替えは、起動時にも再読込時にも採用しません。</summary>
     [Fact]
-    public async Task JsonOverlayCanReloadOverYaml()
+    public async Task LegacyJsonCannotSelectYamlOrOverrideSettingsOnReload()
     {
-        Write("appsettings.json", """{"Tracker":{"ActiveProfileName":"default"}}""");
+        Write("appsettings.json", """{"RuntimeYaml":"missing.yaml","Tracker":{"ActiveProfileName":"default"}}""");
         Write("appsettings.Testing.json", """{"Tracker":{"ActiveProfileName":"fast"}}""");
-        var builder = CreateBuilder([]);
-        await RuntimeHostYaml.ConfigureAsync(builder, []);
+        var builder = await CreateBuilderAsync([]);
+        using var configuration = (IDisposable)builder.Configuration;
         var config = (IConfigurationRoot)builder.Configuration;
-        Assert.Equal("fast", config["Tracker:ActiveProfileName"]);
-        Assert.True(config.Providers.OfType<JsonConfigurationProvider>()
-            .Single(p => p.Source.Path == "appsettings.Testing.json").Source.ReloadOnChange);
-        Write("appsettings.Testing.json", "{}");
+        Assert.DoesNotContain(config.Providers, provider => provider is JsonConfigurationProvider);
+        Assert.Equal("sim", config["Tracker:ActiveProfileName"]);
+        Write("appsettings.Testing.json", "{");
         config.Reload();
-        Assert.Equal("default", config["Tracker:ActiveProfileName"]);
+        Assert.Equal("sim", config["Tracker:ActiveProfileName"]);
         Assert.Equal("11010", config["Tracker:Profiles:sim:Publish:Port"]);
     }
 
@@ -186,14 +181,12 @@ public sealed class RuntimeHostYamlTests : IDisposable
             body = "includes:\n" + string.Concat(Enumerable.Repeat("  - file: child.yaml\n", 256));
         }
         Write("appsettings.yaml", "version: 1\n" + body);
-        var builder = CreateBuilder([]);
-        var error = await Assert.ThrowsAsync<InvalidDataException>(() => RuntimeHostYaml.ConfigureAsync(builder, []));
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => CreateBuilderAsync([]));
         Assert.DoesNotContain("secret", error.Message);
         if (body.StartsWith("includes:\n", StringComparison.Ordinal))
         {
             Assert.Equal("FileCountExceeded", error.Message);
         }
-        Assert.DoesNotContain(((IConfigurationRoot)builder.Configuration).Providers, p => p is RuntimeHostYaml);
     }
 
     /// <summary>観測領域に欠落、余分な座標、型違い、非有限値、逆転があれば起動の前に拒否する。</summary>
@@ -217,62 +210,22 @@ public sealed class RuntimeHostYamlTests : IDisposable
                   Tracker:
                     ObservationRegion: {{region}}
             """);
-        var builder = CreateBuilder(maxX is null ? [] : [$"--Tracker:ObservationRegion:MaxXMm={maxX}"]);
-        var error = await Record.ExceptionAsync(() => RuntimeHostYaml.ConfigureAsync(builder, []));
+        var error = await Record.ExceptionAsync(() =>
+            CreateBuilderAsync(maxX is null ? [] : [$"--Tracker:ObservationRegion:MaxXMm={maxX}"]));
         Assert.True(error is InvalidDataException or ArgumentException, error?.ToString());
     }
 
-    /// <summary>JSON で全域に戻した後に一辺だけを指定しても、消した矩形の他の三辺は使わない。</summary>
-    [Fact]
-    public async Task PartialOverrideAfterNullCannotReviveOldBounds()
-    {
-        Write("appsettings.yaml", """
-            version: 1
-            instances:
-              - name: tracker
-                kind: duck.runtime
-                settings:
-                  Tracker:
-                    ObservationRegion: { MinXMm: 0, MaxXMm: 1, MinYMm: 0, MaxYMm: 1 }
-            """);
-        Write("appsettings.json", """{"Tracker":{"ObservationRegion":null}}""");
-        var args = new[] { "--Tracker:ObservationRegion:MaxXMm=2" };
-        await Assert.ThrowsAsync<InvalidDataException>(() => RuntimeHostYaml.ConfigureAsync(CreateBuilder(args), args));
-    }
-
-    /// <summary>互換 JSON の空や型違いの領域を全域とみなさず、実際の起動で受信・録画前に拒否します。</summary>
+    /// <summary>旧ファイルで矩形を解除・変更できず、YAML と引数で設定した範囲だけを採用します。</summary>
     [Theory]
-    [InlineData("""{"Tracker":{"ObservationRegion":{}}}""", true)]
-    [InlineData("""{"Tracker":{"ObservationRegion":{}}}""", false)]
-    [InlineData("""{"Tracker":{"ObservationRegion":[]}}""", true)]
-    [InlineData("""{"Tracker":{"ObservationRegion":[1,2,3,4]}}""", true)]
-    [InlineData("""{"Tracker":{"ObservationRegion":"secretprobe_region"}}""", true)]
-    [InlineData("""{"Tracker":{"ObservationRegion":{"MinXMm":{}}}}""", true)]
-    [InlineData("""{"Tracker":{"ObservationRegion":{"MinXMm":[]}}}""", true)]
-    [InlineData("""{"Tracker":{"ObservationRegion":{}}}""", true, true)]
-    [InlineData("""{"tracker:observationregion":{}}""", true)]
-    public async Task InvalidObservationRegionJsonStopsBeforeStartingServices(
-        string json, bool hasYamlRegion, bool inEnvironmentFile = false)
+    [InlineData("""{"Tracker":{"ObservationRegion":null}}""", true, 1.0)]
+    [InlineData("""{"Tracker":{"ObservationRegion":{}}}""", true, 1.0)]
+    [InlineData("""{"Tracker":{"ObservationRegion":{"MaxXMm":4}}}""", false, null)]
+    [InlineData("""{"Tracker":{"ObservationRegion":null}}""", true, 2.5, "--Tracker:ObservationRegion:MaxXMm=2.5")]
+    public async Task RegionComesFromYamlAndArgumentsOnly(string json, bool hasRegion, double? maxX, params string[] args)
     {
-        WriteRegionYaml(hasYamlRegion);
-        Write(inEnvironmentFile ? "appsettings.Testing.json" : "appsettings.json", json);
-        await AssertStopsBeforeStartingServices("secretprobe_region");
-    }
-
-    /// <summary>JSON で四辺の一部を上書き、省略、または明示 null で全域へ戻せることを確認します。</summary>
-    [Theory]
-    [InlineData("{}", 1.0)]
-    [InlineData("{}", null, false)]
-    [InlineData("""{"Tracker":{}}""", 1.0)]
-    [InlineData("""{"Tracker":{"ObservationRegion":null}}""", null)]
-    [InlineData("""{/* 領域の一部だけ変更 */"tracker":{"observationregion":{"MaxXMm":2.5,}},}""", 2.5)]
-    [InlineData("""{"tracker:observationregion:MaxXMm":2.5}""", 2.5)]
-    public async Task ValidObservationRegionJsonKeepsOverrideOrder(string json, double? maxX, bool hasYamlRegion = true)
-    {
-        WriteRegionYaml(hasYamlRegion);
+        WriteRegionYaml(hasRegion);
         Write("appsettings.Testing.json", json);
-        var builder = CreateBuilder([]);
-        await RuntimeHostYaml.ConfigureAsync(builder, []);
+        var builder = await CreateBuilderAsync(args);
         builder.Services.AddRuntimeHost(builder.Configuration);
         using var host = builder.Build();
         var region = host.Services.GetRequiredService<TrackerRuntimeResolvedOptions>().EngineSettings.ObservationRegion;
@@ -293,10 +246,9 @@ public sealed class RuntimeHostYamlTests : IDisposable
         Write("appsettings.yaml", yaml);
     }
 
-    /// <summary>実際の起動で YAML・JSON・CLI のログレベルが不正なら、値を漏らさず受信・録画の開始前に終了します。</summary>
+    /// <summary>実際の起動で YAML・CLI のログレベルが不正なら、値を漏らさず受信・録画の開始前に終了します。</summary>
     [Theory]
     [InlineData("yaml")]
-    [InlineData("json")]
     [InlineData("cli")]
     public async Task InvalidLoggingLevelStopsBeforeStartingServices(string source)
     {
@@ -308,10 +260,6 @@ public sealed class RuntimeHostYamlTests : IDisposable
             Assert.Contains(marker, yaml);
         }
         Write("appsettings.yaml", yaml);
-        if (source == "json")
-        {
-            Write("appsettings.json", """{"Logging":{"LogLevel":{"Default":"secretprobe_yaml"}}}""");
-        }
         await AssertStopsBeforeStartingServices(marker, source == "cli" ? "--Logging:LogLevel:Default=" + marker : null);
     }
 
@@ -332,8 +280,6 @@ public sealed class RuntimeHostYamlTests : IDisposable
     [InlineData(1)]
     [InlineData(2)]
     [InlineData(3)]
-    [InlineData(4)]
-    [InlineData(5)]
     public async Task ExplainPortShowsEffectiveSourceAndOrder(int highestLayer)
     {
         const string marker = "config-inspection-secret";
@@ -361,27 +307,21 @@ public sealed class RuntimeHostYamlTests : IDisposable
             entry += "\n      VisionReceiver: { Port: 19201 }";
         }
         Write(marker + "-entry.yaml", entry);
-        if (highestLayer >= 2)
-        {
-            Write("appsettings.json", """{"VisionReceiver":{"Port":19202}}""");
-        }
-        if (highestLayer >= 3)
-        {
-            Write("appsettings.Testing.json", """{"VisionReceiver":{"Port":19203}}""");
-        }
+        Write("appsettings.json", """{"VisionReceiver":{"Port":19288}}""");
+        Write("appsettings.Testing.json", """{"VisionReceiver":{"Port":19289}}""");
 
         var args = new List<string> { "config", "explain", "--key", "VisionReceiver:Port",
             "--RuntimeYaml=" + Path.Combine(root.FullName, marker + "-entry.yaml") };
-        if (highestLayer == 5)
+        if (highestLayer == 3)
         {
-            args.Add("--VisionReceiver:Port=19205");
+            args.Add("--VisionReceiver:Port=19203");
         }
-        var (exitCode, output, error) = await RunHostAsync(args, highestLayer >= 4 ? "19204" : null);
+        var (exitCode, output, error) = await RunHostAsync(args, highestLayer >= 2 ? "19202" : null);
         Assert.Equal(0, exitCode);
         Assert.Empty(error);
         Assert.DoesNotContain(marker, output);
         Assert.DoesNotContain(root.FullName, output);
-        string[] layers = ["取り込み YAML", "入口 YAML", "JSON", "環境別 JSON", "環境変数", "起動引数"];
+        string[] layers = ["取り込み YAML", "入口 YAML", "環境変数", "起動引数"];
         var lines = output.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         Assert.Equal(3, lines.Length);
         Assert.Equal($"VisionReceiver:Port = {19200 + highestLayer}", lines[0]);
@@ -395,16 +335,24 @@ public sealed class RuntimeHostYamlTests : IDisposable
         AssertDoesNotStart(output);
     }
 
-    /// <summary>JSON の受信ポートが単一の数値でなければ、既定値で成功した扱いにしません。</summary>
+    /// <summary>YAML の受信ポートが単一の数値でなければ、既定値で成功した扱いにしません。</summary>
     [Theory]
     [InlineData("[11456]")]
     [InlineData("""{"nested":"private-marker"}""")]
     [InlineData("[]")]
     [InlineData("{}")]
     [InlineData("null")]
-    public async Task InspectionRejectsNonScalarJsonPort(string json)
+    public async Task InspectionRejectsNonScalarYamlPort(string port)
     {
-        Write("appsettings.json", """{"VisionReceiver":{"Port":""" + json + "}}");
+        Write("appsettings.yaml", $$"""
+            version: 1
+            instances:
+              - name: tracker
+                kind: duck.runtime
+                settings:
+                  VisionReceiver:
+                    Port: {{port}}
+            """);
         var (exitCode, output, error) = await RunHostAsync(["config", "explain", "--key", "VisionReceiver:Port"]);
         Assert.Equal((2, ""), (exitCode, output));
         Assert.Contains("設定を読み込めません", error);
@@ -426,7 +374,7 @@ public sealed class RuntimeHostYamlTests : IDisposable
         AssertDoesNotStart(output);
     }
 
-    /// <summary>下位の設定に受信ポートの子項目があっても、上位の数値を採用できます。</summary>
+    /// <summary>旧 JSON を無視し、環境変数に子項目があっても上位の引数から単一の数値を採用できます。</summary>
     [Theory]
     [InlineData("環境変数", "15002", null)]
     [InlineData("起動引数", null, "15000", "--VisionReceiver:Port=15002")]
@@ -670,17 +618,18 @@ public sealed class RuntimeHostYamlTests : IDisposable
         AssertDoesNotStart(output);
     }
 
-    /// <summary>独立した環境名とアプリ名の指定で、対応する JSON のポートを採用します。</summary>
+    /// <summary>環境名やアプリ名を指定しても、対応する JSON を読み込みません。</summary>
     [Theory]
     [InlineData("--eNvIrOnMeNt=Staging", "appsettings.Staging.json")]
     [InlineData("/applicationName=DuckInspectionFixture", "DuckInspectionFixture.settings.json")]
-    public async Task ExplainPortUsesHostSelectedJson(string argument, string jsonName)
+    public async Task ExplainPortIgnoresHostSelectedJson(string argument, string jsonName)
     {
-        Write(jsonName, """{"VisionReceiver":{"Port":12029}}""");
+        Write(jsonName, "{");
         var (exitCode, output, error) = await RunHostAsync(["config", "explain", "--key", "VisionReceiver:Port", argument]);
         Assert.Equal(0, exitCode);
         Assert.Empty(error);
-        Assert.Contains("VisionReceiver:Port = 12029", output);
+        Assert.Contains("VisionReceiver:Port = 10020", output);
+        Assert.Contains("採用元: 入口 YAML", output);
         AssertDoesNotStart(output);
     }
 
@@ -705,12 +654,13 @@ public sealed class RuntimeHostYamlTests : IDisposable
         AssertDoesNotStart(output);
     }
 
-    /// <summary>等号を含む相対パスで指定した作業ルートから、対象の JSON を読み込みます。</summary>
+    /// <summary>等号を含む相対パスで指定した作業ルートから、対象の YAML を読み込みます。</summary>
     [Fact]
     public async Task ExplainPortRetainsRelativeContentRootWithEquals()
     {
         var folder = root.CreateSubdirectory("content=root");
-        File.WriteAllText(Path.Combine(folder.FullName, "appsettings.json"), """{"VisionReceiver":{"Port":12030}}""");
+        File.WriteAllText(Path.Combine(folder.FullName, "appsettings.yaml"),
+            "version: 1\ninstances: [{ name: tracker, kind: duck.runtime, settings: { VisionReceiver: { Port: 12030 } } }]");
         var relative = Path.GetRelativePath(AppContext.BaseDirectory, folder.FullName);
         var (exitCode, output, error) = await RunHostAsync(
             ["config", "explain", "--key", "VisionReceiver:Port", "--contentRoot", relative]);
@@ -804,29 +754,40 @@ public sealed class RuntimeHostYamlTests : IDisposable
         AssertDoesNotStart(output);
     }
 
-    /// <summary>診断ポートの配列、オブジェクト、null は拒否し、より上位の数値があれば採用します。</summary>
+    /// <summary>破損した旧ファイルを残しても、設定確認のどちらも通信・録画を開始せず成功します。</summary>
     [Theory]
-    [InlineData("[0]")]
-    [InlineData("""{"nested":"private-marker"}""")]
-    [InlineData("[]")]
-    [InlineData("{}")]
-    [InlineData("null")]
-    [InlineData("\"\"")]
-    public async Task ExplainRejectsNonScalarDiagnosticPortButRetainsHigherScalar(string json)
+    [InlineData("appsettings.json")]
+    [InlineData("appsettings.Testing.json")]
+    [InlineData("Tracker.RuntimeHost.settings.json")]
+    [InlineData("Tracker.RuntimeHost.settings.Testing.json")]
+    public async Task BrokenLegacyFileDoesNotBlockInspection(string name)
     {
-        Write("appsettings.json", """{"Testing":{"Diagnostics":{"Http":{"Port":""" + json + "}}}}");
-        string[] args = ["config", "explain", "--key", "VisionReceiver:Port", "--Testing:Diagnostics:Http:Enabled=true"];
-        var (invalidExitCode, invalidOutput, invalidError) = await RunHostAsync(args);
-        Assert.Equal((2, ""), (invalidExitCode, invalidOutput));
-        Assert.Contains("設定を読み込めません", invalidError);
-        Assert.DoesNotContain("private-marker", invalidError);
-        AssertDoesNotStart(invalidOutput);
+        Write(name, "{");
+        var check = await RunHostAsync(["config", "check"]);
+        var explain = await RunHostAsync(["config", "explain", "--key", "VisionReceiver:Port"]);
+        Assert.Equal((0, ""), (check.ExitCode, check.Error));
+        Assert.Equal((0, ""), (explain.ExitCode, explain.Error));
+        Assert.Contains("設定は有効です。", check.Output);
+        Assert.Contains("VisionReceiver:Port = 10020", explain.Output);
+        AssertDoesNotStart(check.Output + explain.Output);
+    }
 
-        var (validExitCode, validOutput, validError) = await RunHostAsync([.. args, "--Testing:Diagnostics:Http:Port=39109"]);
-        Assert.Equal(0, validExitCode);
-        Assert.Empty(validError);
-        Assert.Contains("VisionReceiver:Port = 10020", validOutput);
-        AssertDoesNotStart(validOutput);
+    /// <summary>起動と設定確認は同じ不正なポート指定を受信・録画の前に拒否します。</summary>
+    [Theory]
+    [InlineData("--VisionReceiver:Port:0=14000")]
+    [InlineData("--Testing:Diagnostics:Http:Port:0=14300")]
+    [InlineData("--Testing:Diagnostics:Http:Port=0")]
+    [InlineData("--Testing:Diagnostics:Http:Port=")]
+    public async Task StartupAndInspectionRejectInvalidPorts(string invalid)
+    {
+        string[] args = ["--Testing:Diagnostics:Http:Enabled=true", invalid];
+        foreach (string[] command in new string[][] { [], ["config", "check"], ["config", "explain", "--key", "VisionReceiver:Port"] })
+        {
+            var result = await RunHostAsync([.. command, .. args]);
+            Assert.Equal((2, ""), (result.ExitCode, result.Output));
+            Assert.Contains("設定を読み込めません", result.Error);
+            AssertDoesNotStart(result.Output);
+        }
     }
 
     private async Task<(int ExitCode, string Output, string Error)> RunHostAsync(
@@ -907,8 +868,8 @@ public sealed class RuntimeHostYamlTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(root.FullName, "recordings")));
     }
 
-    private HostApplicationBuilder CreateBuilder(string[] args) => Host.CreateApplicationBuilder(
-        new HostApplicationBuilderSettings { ContentRootPath = root.FullName, EnvironmentName = "Testing", Args = args });
+    private Task<HostApplicationBuilder> CreateBuilderAsync(string[] args) =>
+        RuntimeHostYaml.CreateBuilderAsync([$"--contentRoot={root.FullName}", "--environment=Testing", .. args]);
 
     private void Write(string name, string data) => File.WriteAllText(Path.Combine(root.FullName, name), data);
 
