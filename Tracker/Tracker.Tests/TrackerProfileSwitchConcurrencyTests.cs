@@ -263,6 +263,37 @@ public sealed class TrackerProfileSwitchConcurrencyTests
         Assert.Equal(["profile:fast"], observer.Events);
     }
 
+    /// <summary>配信設定の反映途中で失敗したら録画を許可せず、正常な設定を明示的に反映してから再開します。</summary>
+    [Theory]
+    [InlineData("default")]
+    [InlineData("fast")]
+    public void FailedLivePublisherUpdate_RequiresKnownGoodProfileBeforeNextRecording(string recoveryProfile)
+    {
+        options.Profiles["bad"] = new TrackerProfileOptions
+        {
+            Publish = new TrackerPublishProfileOptions { MulticastAddress = "not-an-ip" },
+        };
+        var initial = TrackerConfigurationResolver.Resolve(options);
+        using var realPublisher = new UdpTrackerPacketPublisher(initial.PublisherOptions);
+        var actualCoordinator = new TrackerCoordinator(
+            new TrackerEngine(), new TrackerPacketGenerator(options.SourceName, options.Uuid),
+            initial, snapshots, realPublisher, []);
+        var actualRequests = new TrackerProfileRequestService(Options.Create(options), actualCoordinator, snapshots, capture);
+
+        Assert.Throws<InvalidOperationException>(() => actualRequests.RequestProfileSwitch("bad"));
+        Assert.False(capture.TryStart());
+        Assert.True(capture.SettingsNeedRecovery);
+        // 不完全な前回の要求を同値の成功として扱わない。
+        Assert.Throws<InvalidOperationException>(() => actualRequests.RequestProfileSwitch("bad"));
+        Assert.False(capture.TryStart());
+
+        Assert.True(actualRequests.RequestProfileSwitch(recoveryProfile));
+        Assert.Equal(recoveryProfile, snapshots.GetSnapshot().ActiveProfileName);
+        Assert.False(capture.SettingsNeedRecovery);
+        Assert.True(capture.TryStart());
+        Assert.True(capture.TryStop(() => { }));
+    }
+
     private sealed class DenyAtApplication(VisionPacketCaptureRuntimeControl control) : ITrackerProfileSwitchAdmission
     {
         internal int Checks { get; private set; }
@@ -274,6 +305,7 @@ public sealed class TrackerProfileSwitchConcurrencyTests
         private sealed class Permit(DenyAtApplication owner, ITrackerProfileSwitchPermit actual) : ITrackerProfileSwitchPermit
         {
             public bool CanApply { get { owner.Checks++; return false; } }
+            public void RecordApplicationResult(bool completed) => actual.RecordApplicationResult(completed);
             public void Dispose() { owner.Releases++; actual.Dispose(); }
         }
     }

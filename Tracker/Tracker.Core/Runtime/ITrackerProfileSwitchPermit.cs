@@ -5,4 +5,7 @@ public interface ITrackerProfileSwitchPermit : IDisposable
 {
     /// <summary>追跡エンジンに設定を渡す直前にも変更を許可できるかを取得します。</summary>
     bool CanApply { get; }
+
+    /// <summary>反映を始めた要求が、すべての設定の同期を完了したかを記録します。</summary>
+    void RecordApplicationResult(bool completed);
 }

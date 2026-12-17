@@ -20,6 +20,7 @@ public sealed partial class TrackerCoordinator
     private PendingProfileSwitchRequest? inFlightRequest;
     private int nextRequestVersion = 1;
     private bool isProcessingUpdate;
+    private bool guardedSwitchNeedsRecovery;
 
     /// <summary>
     /// tracker engine と配信先を受け取り、初期 publisher 設定を適用する。
@@ -92,7 +93,8 @@ public sealed partial class TrackerCoordinator
                 var normalizedRuntimeOverrides = runtimeOverrides is null
                     ? new TrackerRuntimeOverrides()
                     : TrackerRuntimeOptionsCloner.CloneRuntimeOverrides(runtimeOverrides);
-                if (TrackerRuntimeResolvedOptionsComparer.AreResolvedOptionsEquivalent(desiredOptions, normalizedTarget) &&
+                if (!guardedSwitchNeedsRecovery &&
+                    TrackerRuntimeResolvedOptionsComparer.AreResolvedOptionsEquivalent(desiredOptions, normalizedTarget) &&
                     TrackerRuntimeResolvedOptionsComparer.AreRuntimeOverridesEquivalent(desiredRuntimeOverrides, normalizedRuntimeOverrides) &&
                     pendingRequest is null &&
                     inFlightRequest is null)
@@ -166,6 +168,7 @@ public sealed partial class TrackerCoordinator
             if (inFlightRequest?.Permit is { } activePermit)
             {
                 inFlightRequest = null;
+                RecordGuardedSwitchResult(activePermit, completed: false);
                 activePermit.Dispose();
             }
             if (pendingRequest?.Permit is { } pendingPermit)

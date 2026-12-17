@@ -30,6 +30,12 @@ public sealed partial class TrackerCoordinator
             }
 
             NotifyObservers(observer => observer.OnProfileSwitched(profileName));
+            RecordGuardedSwitchResult(applying?.Permit, completed: true);
+        }
+        catch
+        {
+            RecordGuardedSwitchResult(applying?.Permit, completed: false);
+            throw;
         }
         finally
         {
@@ -39,6 +45,14 @@ public sealed partial class TrackerCoordinator
                 permit.Dispose();
             }
         }
+    }
+
+    private void RecordGuardedSwitchResult(ITrackerProfileSwitchPermit? permit, bool completed)
+    {
+        if (permit is null) return;
+
+        guardedSwitchNeedsRecovery = !completed;
+        permit.RecordApplicationResult(completed);
     }
 
     /// <summary>

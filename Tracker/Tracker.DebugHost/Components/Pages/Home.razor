@@ -560,7 +560,9 @@
         if (!CaptureControl.Enabled && !CaptureControl.NeedsStopRetry)
         {
             if (!CaptureControl.TryStart())
-                captureNotice = "設定の反映または録画の終了処理が終わってから、録画を開始してください。";
+                captureNotice = CaptureControl.SettingsNeedRecovery
+                    ? "前回の設定変更を最後まで確認できませんでした。設定を選び直してから録画してください。"
+                    : "設定の反映または録画の終了処理が終わってから、録画を開始してください。";
         }
         else
         {
@@ -568,11 +570,11 @@
             {
                 CaptureControl.TryStop(() =>
                 {
+                    SampleLogWriter.Stop();
                     PacketCaptureWriter.Stop();
                     RenderSnapshotCaptureWriter.Stop();
                     PacketSnapshotLogWriter.Stop();
                     AlignmentLogWriter.Stop();
-                    SampleLogWriter.Stop();
                 });
             }
             catch (Exception ex)

@@ -10,6 +10,8 @@ public sealed class VisionPacketCaptureRuntimeControl : ITrackerProfileSwitchAdm
     private readonly bool allowEnable;
     private Phase phase;
     private int pendingChanges;
+    private bool settingsNeedRecovery;
+    private long recordingEpoch;
 
     private enum Phase { Off, Recording, Closing, CloseFailed }
 
@@ -26,6 +28,12 @@ public sealed class VisionPacketCaptureRuntimeControl : ITrackerProfileSwitchAdm
     /// <summary>書き込み側が新しい記録を受け付ける間だけ真です。</summary>
     public bool Enabled { get { lock (gate) return phase == Phase.Recording; } }
 
+    /// <summary>現在受け付けている録画を識別し、録画外では null を返します。</summary>
+    internal long? RecordingEpoch { get { lock (gate) return phase == Phase.Recording ? recordingEpoch : null; } }
+
+    /// <summary>設定変更の途中で失敗し、再適用を確認するまで録画を始められない状態です。</summary>
+    internal bool SettingsNeedRecovery { get { lock (gate) return settingsNeedRecovery; } }
+
     /// <summary>最終書き込みに失敗し、停止の再実行が必要かを取得します。</summary>
     internal bool NeedsStopRetry { get { lock (gate) return phase == Phase.CloseFailed; } }
 
@@ -34,8 +42,9 @@ public sealed class VisionPacketCaptureRuntimeControl : ITrackerProfileSwitchAdm
     {
         lock (gate)
         {
-            if (!allowEnable || phase != Phase.Off || pendingChanges != 0)
+            if (!allowEnable || phase != Phase.Off || pendingChanges != 0 || settingsNeedRecovery)
                 return false;
+            recordingEpoch++;
             phase = Phase.Recording;
             return true;
         }
@@ -85,6 +94,11 @@ public sealed class VisionPacketCaptureRuntimeControl : ITrackerProfileSwitchAdm
         private bool released;
 
         public bool CanApply { get { lock (owner.gate) return !released && owner.phase == Phase.Off; } }
+
+        public void RecordApplicationResult(bool completed)
+        {
+            lock (owner.gate) owner.settingsNeedRecovery = !completed;
+        }
 
         public void Dispose()
         {

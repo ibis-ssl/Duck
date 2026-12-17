@@ -246,6 +246,86 @@ public class VisionPacketCaptureTests : IClassFixture<TrackerContractFixture>
         Assert.Equal(1, record.TrackedSemanticSummary?.BallCount);
     }
 
+    /// <summary>以前の録画で取得を始めた標本は、停止・設定変更・再録画の後も新しいファイルには入りません。</summary>
+    [Fact]
+    public async Task DiagnosticsSampleFinishingAfterProfileChange_DoesNotCrossRecordingBoundary()
+    {
+        var directory = Directory.CreateTempSubdirectory("duck-a2-epoch-");
+        try
+        {
+            var control = new VisionPacketCaptureRuntimeControl(initialEnabled: true);
+            var session = CreateCaptureSession(directory.FullName, "epoch", enabled: true, runtimeControl: control);
+            using var writer = new DiagnosticsSampleLogWriter(session, NullLogger<DiagnosticsSampleLogWriter>.Instance);
+            var opts = new TrackerOptions
+            {
+                PublishUdp = false,
+                Profiles = new() { ["default"] = new(), ["sim"] = new() },
+            };
+            var resolved = TrackerConfigurationResolver.Resolve(opts);
+            var raw = new VisionPacketStore();
+            var tracked = new TrackedSnapshotStore();
+            var provider = CreateSnapshotProvider(raw, tracked);
+            using var udp = new UdpTrackerPacketPublisher(resolved.PublisherOptions);
+            var coordinator = new TrackerCoordinator(fixture.CreateEngine(), fixture.CreatePacketGenerator(), resolved, tracked, udp, []);
+            var requests = new TrackerProfileRequestService(Options.Create(opts), coordinator, tracked, control);
+
+            void RecordInput(uint frameNumber)
+            {
+                var time = DateTimeOffset.UtcNow;
+                raw.StorePacket(CreateRawPacket(1, frameNumber), new IPEndPoint(IPAddress.Loopback, 10020), time);
+                tracked.UpdateLatestFrame(fixture.CreateFrame(frameNumber: frameNumber, dataTimestampNs: frameNumber), time);
+            }
+
+            RecordInput(111);
+            writer.CaptureSample(provider.CaptureRenderTickSnapshot);
+            var oldPath = Assert.IsType<string>(writer.CapturePath);
+            var acquired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var release = new ManualResetEventSlim();
+            var pending = Task.Run(() => writer.CaptureSample(() =>
+            {
+                var oldSample = provider.CaptureRenderTickSnapshot();
+                acquired.TrySetResult();
+                if (!release.Wait(TimeSpan.FromSeconds(10)))
+                    throw new TimeoutException("旧録画の標本を再開できませんでした。");
+                return oldSample;
+            }));
+
+            try
+            {
+                await acquired.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.False(requests.RequestProfileSwitch("sim"));
+                Assert.True(control.TryStop(() =>
+                {
+                    writer.Stop();
+                    session.Stop();
+                }));
+                Assert.True(requests.RequestProfileSwitch("sim"));
+                Assert.True(control.TryStart());
+                RecordInput(222);
+            }
+            finally
+            {
+                release.Set();
+                await pending.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+
+            writer.CaptureSample(provider.CaptureRenderTickSnapshot);
+            var newPath = Assert.IsType<string>(writer.CapturePath);
+            Assert.NotEqual(oldPath, newPath);
+            Assert.True(control.TryStop(() =>
+            {
+                writer.Stop();
+                session.Stop();
+            }));
+            Assert.Equal((uint)111, Assert.Single(DiagnosticsSampleLogReader.ReadRecords(oldPath)).TrackedFrameNumber);
+            Assert.Equal((uint)222, Assert.Single(DiagnosticsSampleLogReader.ReadRecords(newPath)).TrackedFrameNumber);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     /// <summary>
     /// 何を確認しているか: diagnostics sample writer の停止が shared capture session 全体を止めないことを確認する。
     /// </summary>
