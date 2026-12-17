@@ -354,6 +354,29 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  duck318-world-model-ros:
+    name: Duck 318 Crane ROS world_model evidence
+    if: ${{ github.event_name == 'pull_request' && github.repository == 'ibis-ssl/Duck' && github.event.pull_request.number == 318 && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Observe fixed Crane ROS output
+        shell: bash
+        run: bash scripts/tests/probe-duck318-world-model.sh
+      - name: Preserve ROS subscriber evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: duck318-world-model-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/duck318-world-model
+          if-no-files-found: error
+
   aspire-net-002:
     name: ASPIRE-NET-002 Linux packet flow
     if: ${{ github.event_name == 'workflow_dispatch' }}
