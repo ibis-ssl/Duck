@@ -11,7 +11,7 @@ namespace Tracker.Tests;
 /// <summary>Windows の試合に必要な記録先、受信データの保存内容、失敗時の処理を検証します。</summary>
 public sealed class WindowsMatchRecordingTests
 {
-    /// <summary>記録の中断時に受信済みの Vision と審判のデータを保存し、未受信の入力を示して失敗することを確認します。</summary>
+    /// <summary>記録中断時は受信済みの Vision と審判のデータを未完了ファイルに保存し、完成版を作らずに未受信の入力を示して失敗することを確認します。</summary>
     [Fact]
     public async Task InterruptedRecordingFlushesReceivedPacketsAndFailsForMissingFeeds()
     {
