@@ -12,6 +12,7 @@ public sealed class SslLogRecordReaderTests
 {
     private static readonly DateTimeOffset StartedAt = new(2026, 11, 4, 2, 0, 0, TimeSpan.Zero);
 
+    /// <summary>試合結果の宛先ポートは整数で読み取り、送信バイト数が null の場合と項目自体がない場合はどちらも null を返すことを確認します。</summary>
     [Fact]
     public void ReadsNullSimulatorResponseDatagramLengthAsUnavailable()
     {

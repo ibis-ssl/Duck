@@ -339,6 +339,7 @@ public sealed class MatchControllerWorkerTests
         Assert.Contains("autoContinue=false", result.Failure, StringComparison.Ordinal);
     }
 
+    /// <summary>試合参加に必要な準備が整わない場合は制御操作を送らずに失敗とし、初期の準備状況を保存して認証情報をログに出さないことを確認します。</summary>
     [Fact]
     public async Task RunMatchPersistsInitialReadinessEvidenceAndDoesNotStartWhenIncomplete()
     {
@@ -374,6 +375,7 @@ public sealed class MatchControllerWorkerTests
             .GetProperty("resources").EnumerateArray(), resource => resource.GetProperty("resourceId").GetString() == "tigers-blue");
     }
 
+    /// <summary>監視の時間上限に達した場合は完走ではなく失敗とし、設定した上限時間と中断時の続行操作の候補を保存することを確認します。</summary>
     [Fact]
     public async Task RunMatchPersistsMaximumTimeAsFailure()
     {
