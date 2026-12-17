@@ -176,7 +176,10 @@ internal static class DebugCaptureValidation
         foreach (var key in new[] { "publish", "robotTracker", "ballTracker", "kickDetector" })
             Require(s.GetProperty("runtimeOverrides").GetProperty(key).ValueKind == JsonValueKind.Object, $"上書き設定の {key} が不正です。");
         var effective = s.GetProperty("effective");
-        ReadExact<TrackerEffectiveThresholds>(effective);
+        // v1 の書き手と同じ換算・上限処理で、保存した全実効値を照合する。表示には録画内の値を使う。
+        Require(JsonElement.DeepEquals(effective, JsonSerializer.SerializeToElement(
+            TrackerEngine.GetEffectiveThresholds(recordedEngine), DebugCaptureArchive.Json)),
+            "実効しきい値が録画内のエンジン設定から得られる値と一致しません。");
         ReadExact<TrackerPublisherOptions>(s.GetProperty("publish"));
         ReadExact<VisionReceiverResolvedOptions>(s.GetProperty("visionReceive"));
         ReadExact<TrackerReceiveEndpointOptions>(s.GetProperty("trackerReceive"));

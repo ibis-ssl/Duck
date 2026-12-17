@@ -100,6 +100,8 @@ public sealed partial class DebugCaptureArchiveTests
     [InlineData("unknown-mode")]
     [InlineData("overrides-disagree")]
     [InlineData("positive-gate-disagrees")]
+    [InlineData("effective-visibility-outside-range")]
+    [InlineData("effective-half-life-disagrees")]
     [InlineData("missing-completion")]
     [InlineData("partial")]
     [InlineData("crc")]
@@ -218,6 +220,8 @@ public sealed partial class DebugCaptureArchiveTests
             if (kind == "tracker" && fault == "source-payload-disagrees") data["semanticSummary"]!["balls"]![0]!["xMm"] = 7777;
             if (kind == "sample" && fault == "sample-render-disagrees") data["trackedSemanticSummary"]!["balls"]![0]!["xMm"] = 7777;
             if (seq == 1 && fault == "unknown-mode") data["engine"]!["robotTrackingMode"] = 999;
+            if (seq == 1 && fault == "effective-visibility-outside-range") data["effective"]!["ballOutputVisibilityThreshold"] = 1.5;
+            if (seq == 1 && fault == "effective-half-life-disagrees") data["effective"]!["ballVisibilityHalfLifeSeconds"] = 123;
             if (seq == 1 && fault == "positive-gate-disagrees") data["engine"]!["robotTracker"]!["gate"] = .72;
             if (seq == 1 && fault == "overrides-disagree") data["engine"]!["robotTracker"]!["gate"] = -1;
             if (seq == 1 && fault == "units") data["units"]!["comparisonDistance"] = "mm";
