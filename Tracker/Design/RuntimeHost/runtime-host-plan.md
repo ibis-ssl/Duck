@@ -165,6 +165,22 @@ Vision の取り出しは、設定変更を確認する時刻まで待たない�
 | 送信 | `Tracker:PublishUdp=false` | 最新状態の更新とパケット生成は行うが、UDP へ送信しない |
 | 送信 | 送信時に例外 | 失敗を統計に記録する |
 
+### 受信通知に変えるとどれだけ早くなるか
+
+周期待ちの削減を確認するため、計測時の main（`6416cae`）と、そこに #311 だけを加えた版（`02caa73`）を比較した。同じ試合録画の6区間（各方式で計5,976入力）を、Linuxの同一ホスト内で交互に再生し、追跡結果のUDPを別ソケットで受け取るまで測った。
+
+| 測る区間 | 指標 | 周期方式 | 受信通知方式 | 短縮 |
+| --- | --- | ---: | ---: | ---: |
+| 出力を確定させたVision入力の復号開始からUDP受信まで | 中央値 | 4.784 ms | 0.354 ms | 4.430 ms（93%） |
+| 同上 | 95パーセンタイル | 15.057 ms | 1.751 ms | 13.306 ms（88%） |
+| 結果に使った最新の観測の受信からUDP受信まで | 中央値 | 22.972 ms | 16.482 ms | 6.490 ms（28%） |
+
+確定させた入力を起点にした中央値は6区間すべてで短くなった。一方、最大値は初回比較で29.264 msから69.242 msに伸びた。該当区間の再測定でも通知方式の最大値は4.834～98.103 msとばらついたため、最長の遅れまで改善したとは言えない。
+
+カメラ入力の並べ替えと統合の待ち時間は残る。撮影からVisionが届くまでの時間、実機での遅延、座標飛びの改善はこの計測の対象ではない。Windowsの標準試合は完走を確認したが、Windows上の遅延は未計測。2台目を待たずに先行出力する変更（[#318](https://github.com/ibis-ssl/Duck/pull/318)）と録画書き込みの分離も含めていない。
+
+[追試の比較条件と結果](https://kero-todo-sync-pilot.ableisle37.chatgpt.site/todo?view=board#work-todo-40d821a7-9dec-4a24-8082-b4b9d7225b1d) · [実装レポートと再実行手順](../../../reports/issue-309-vision-receive-events.md)
+
 ### 共通実行処理の境界（`RUNTIME-HOST-005`、`RUNTIME-HOST-009`）
 
 `TrackerCoordinator` は `ITrackerEngine.Update` を直列に実行し、`TrackerUpdateResult.EmittedEvents` の順でイベントを処理する。設定プロファイルの切り替えの制御要求を管理し、確定済み追跡フレームごとに `TrackedSnapshotStore` を更新する。`TrackerPacketGenerator` が公式形式の `TrackerWrapperPacket` を生成し、`ITrackerPacketPublisher` へ送信を依頼する。送信設定の反映、成功・失敗の統計と通知も共通実行処理の責務とする。
