@@ -32,10 +32,13 @@
 
 `skills/yomiyasu/LICENSE` は MIT、`UNICODE-LICENSE.txt` は Unicode License V3。配る場合は両方を残す。使ったのは同梱の検査2本と共通処理 `markdown_visibility.py` で、実行には Python 3 の標準ライブラリだけを使う。Duck への依存追加はない。
 
+`before.md` と `after.md` には上表の対象段落を文書ごとに抜き出し、空行でつなぐ。前者は基準版、後者はこのPRの版を使う。両ファイルのある場所で次を実行する。通常のクローンはタグと枝からたどれる履歴だけを取得するため、指定SHAを含まないことがある。空のリポジトリを作り、指定SHAだけを公式URLから直接取得する。
+
 ```sh
 work=$(mktemp -d)
 pin=0df47749139dfd64ad3d55e7d53d3839e5874848
-git clone --bare https://github.com/nanaism/yomiyasu.git "$work/source.git"
+git init --bare --quiet "$work/source.git"
+git --git-dir="$work/source.git" fetch --no-tags --depth=1 https://github.com/nanaism/yomiyasu.git "$pin"
 git --git-dir="$work/source.git" worktree add --detach "$work/tool" "$pin"
 test "$(git -C "$work/tool" rev-parse HEAD)" = "$pin"
 scripts="$work/tool/skills/yomiyasu/scripts"
@@ -44,6 +47,6 @@ python3 -B "$scripts/yomiyasu_diff.py" before.md after.md --stance=説明 --json
 git --git-dir="$work/source.git" worktree remove "$work/tool"
 ```
 
-`before.md` と `after.md` には上表の行を文書ごとに抜き出し、空行でつなぐ。前者は基準版、後者はこのPRの版を使う。既存の検査は Duck ルートで `npm run lint:md:text`、`npm run lint:md:spell`、`npm run lint:md:whitelist` にそれぞれ `-- --files Tracker/Design/Core/tracker-architecture-plan.md Tracker/Tracker.DebugHost/README.md` を付けて再現できる。
+既存の検査は Duck ルートで `npm run lint:md:text`、`npm run lint:md:spell`、`npm run lint:md:whitelist` にそれぞれ `-- --files Tracker/Design/Core/tracker-architecture-plan.md Tracker/Tracker.DebugHost/README.md` を付けて再現できる。
 
-固定コミットから別の作業ツリーを作り、同じ手引き段落で検査出力がバイト単位で一致し、作業ツリーを除去できることを確かめた。不要になったらこの試行専用の一時ディレクトリを削除する。共通設定には登録しないので、Duck のビルドから外す手順はない。更新は明示的に別のコミットを選んだときだけとし、他リポジトリには展開しない。
+空の一時ディレクトリから実行し、指定SHAを取得できること、手引きの採点と前後比較の出力が既存の検証結果とバイト単位で一致すること、作業ツリーを除去できることを確かめた。不要になったら、この試行で作った一時ディレクトリ（`$work`）だけを削除する。共通設定には登録しないので、Duck のビルドから外す手順はない。更新は明示的に別のコミットを選んだときだけとし、他リポジトリには展開しない。
