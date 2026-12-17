@@ -763,7 +763,8 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'match' && inputs.require_full_match && !inputs.record_crane }}
         shell: bash
         env:
-          CANDIDATE: 6ec2fac93e985fb91575bd347603a4a54445d876
+          CANDIDATE: 0353d5d5c3ddb48ad324228a9e4fcdd46c5da99d
+          COMPARISON_BASE: 8c8c710c5c88b4a0fd733b2592ed18f9cf9ad246
         run: |
           set -euo pipefail
           umask 077
@@ -775,15 +776,20 @@ jobs:
           fi
           command -v tcpdump nsenter timeout jq
           probe="$RUNNER_TEMP/duck307-gha-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          mkdir "$probe" "$probe/replay"
-          git archive "$CANDIDATE" | tar -xf - -C "$probe/replay"
-          for sub in SslProto/src/external/{ssl-game-controller,ssl-simulation-protocol}; do
-            test "$(git rev-parse "$CANDIDATE:$sub")" = "$(git -C "$sub" rev-parse HEAD)"
-            mkdir -p "$probe/replay/$sub"
-            cp -a "$sub/proto" "$probe/replay/$sub/"
+          mkdir "$probe"
+          for label in base candidate; do
+            if [[ "$label" == base ]]; then rev="$COMPARISON_BASE"; else rev="$CANDIDATE"; fi
+            replay="$probe/$label"
+            mkdir "$replay"
+            git archive "$rev" | tar -xf - -C "$replay"
+            for sub in SslProto/src/external/{ssl-game-controller,ssl-simulation-protocol}; do
+              test "$(git rev-parse "$rev:$sub")" = "$(git -C "$sub" rev-parse HEAD)"
+              mkdir -p "$replay/$sub"
+              cp -a "$sub/proto" "$replay/$sub/"
+            done
+            dotnet build "$replay/Tracker/Tracker.CaptureReplay/Tracker.CaptureReplay.csproj" -c Release -v quiet
+            echo "Prepared comparison $label from $rev"
           done
-          dotnet build "$probe/replay/Tracker/Tracker.CaptureReplay/Tracker.CaptureReplay.csproj" -c Release -v quiet
-          echo "Comparing Tracker.CaptureReplay from $CANDIDATE with recorded trial inputs only"
 
       - name: Start the AppHost
         id: aspire_full_stack_start
@@ -2052,8 +2058,11 @@ jobs:
             echo "::error::The comparison does not have a complete, verified recording"
             exit 1
           fi
-          dotnet "$probe/replay/Tracker/Tracker.CaptureReplay/bin/Release/net10.0/Tracker.CaptureReplay.dll" \
-            compare-robots "$probe/trial.pcap" --cm4-match --own-team Y
+          for label in base candidate; do
+            echo "CM4 comparison result: $label"
+            dotnet "$probe/$label/Tracker/Tracker.CaptureReplay/bin/Release/net10.0/Tracker.CaptureReplay.dll" \
+              compare-robots "$probe/trial.pcap" --cm4-match --own-team Y
+          done
 
       - name: Upload sanitized short match results without recordings
         if: ${{ always() && env.SKIP_CRANE_RECORDING == 'true' && steps.cleanup_full_stack.outputs.sanitization_success == 'true' }}
