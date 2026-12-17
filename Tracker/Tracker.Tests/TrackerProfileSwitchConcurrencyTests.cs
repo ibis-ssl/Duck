@@ -116,6 +116,8 @@ public sealed class TrackerProfileSwitchConcurrencyTests
         var button = GetSimButton();
         Assert.True(requests.RequestProfileSwitch("default"));
         Assert.Throws<InvalidOperationException>(() => requests.RequestProfileSwitch("missing"));
+        Assert.True(capture.TryStart());
+        Assert.True(capture.TryStop(() => { }));
         Assert.True(requests.RequestScreenProfileSwitch(button.Name, button.ProfileGeneration));
         Assert.Equal(["profile:sim"], observer.Events);
     }

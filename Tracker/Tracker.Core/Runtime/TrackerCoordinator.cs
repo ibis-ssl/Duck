@@ -70,12 +70,19 @@ public sealed partial class TrackerCoordinator
         _ = RequestProfileSwitchWithResult(targetOptions, receivedAt, runtimeOverrides);
     }
 
-    /// <summary>空きなら設定を直ちに反映します。任意の予約は、未処理の要求と一緒に保持し、適用・破棄時に解放します。</summary>
+    /// <summary>処理中でなければ設定を直ちに反映し、エンジンの結果を返します。</summary>
     public TrackerUpdateResult? RequestProfileSwitchWithResult(
         TrackerRuntimeResolvedOptions targetOptions,
         DateTimeOffset receivedAt,
-        TrackerRuntimeOverrides? runtimeOverrides = null,
-        ITrackerProfileSwitchPermit? permit = null)
+        TrackerRuntimeOverrides? runtimeOverrides = null)
+        => RequestProfileSwitchWithResult(targetOptions, receivedAt, runtimeOverrides, null);
+
+    /// <summary>任意の予約を未処理の要求と一緒に保持し、適用・置換・破棄の際に解放します。</summary>
+    public TrackerUpdateResult? RequestProfileSwitchWithResult(
+        TrackerRuntimeResolvedOptions targetOptions,
+        DateTimeOffset receivedAt,
+        TrackerRuntimeOverrides? runtimeOverrides,
+        ITrackerProfileSwitchPermit? permit)
     {
         lock (gate)
         {
