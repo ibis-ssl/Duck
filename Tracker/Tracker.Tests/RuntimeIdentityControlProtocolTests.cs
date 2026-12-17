@@ -109,7 +109,7 @@ public sealed class RuntimeIdentityControlProtocolTests
         Assert.Null(diagnostics.Snapshot.Identity);
     }
 
-    /// <summary>実行 ID や資源キーの不一致、古い世代、準備時と異なるコンテナ ID の確定要求を拒否し、元の識別情報を保つことを確認します。</summary>
+    /// <summary>実行 ID や資源キーが異なる要求、旧世代や同一世代の別コンテナ、準備時と異なる ID での確定を拒否し、元の識別情報を保つことを確認します。</summary>
     [Fact]
     public async Task ControlSocketRejectsWrongOwnerStaleGenerationAndDelayedCommit()
     {
