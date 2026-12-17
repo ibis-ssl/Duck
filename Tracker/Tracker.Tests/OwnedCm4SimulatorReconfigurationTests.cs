@@ -753,7 +753,7 @@ public sealed class OwnedCm4SimulatorReconfigurationTests
         Assert.Null(controller.LastAppliedPair);
     }
 
-    /// <summary>新しいシミュレーターへの接続先設定の成否が不明でも、以前の接続先には戻さないことを確認します。</summary>
+    /// <summary>新しいシミュレーターへの接続先設定の成否が不明な場合、適用済みの組み合わせを残さず失敗を返すことを確認します。</summary>
     [Fact]
     public async Task UnknownReplacementApplyDoesNotRestorePriorTarget()
     {

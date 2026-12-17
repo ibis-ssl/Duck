@@ -331,7 +331,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
         Assert.Equal(2, runner.StdioCalls);
     }
 
-    /// <summary>無効化の開始後に前の設定応答が届いても、無効化済みの経路を再び有効にしないことを確認します。</summary>
+    /// <summary>無効化要求の開始後に旧世代の設定応答が届いても採用せず、無効化が完了して接続先が空になることを確認します。</summary>
     [Fact]
     public async Task LateApplyAcknowledgementCannotReopenRouteAfterInvalidationBegins()
     {
@@ -497,7 +497,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
         Assert.Null(controller.Snapshot().TargetAddress);
     }
 
-    /// <summary>制御コマンド開始後にキャンセルされた場合、以前のアドレスを復元せず接続先を不明とすることを確認します。</summary>
+    /// <summary>初回の設定コマンド開始後にキャンセルされると、キャンセル例外が伝わり、経路は不明で接続先は空になることを確認します。</summary>
     [Fact]
     public async Task CancellationAfterExecBeginsLeavesTargetUnknownAndDoesNotRestorePreviousAddress()
     {
@@ -521,7 +521,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
         Assert.Null(controller.Snapshot().TargetAddress);
     }
 
-    /// <summary>新しい設定が適用された後に旧世代の応答が届いても、新しい接続先を維持することを確認します。</summary>
+    /// <summary>新しい設定要求の開始後に届く旧世代の応答を採用せず、新世代の設定だけを適用することを確認します。</summary>
     [Fact]
     public async Task LateAcknowledgementFromSupersededEpochCannotPublishOldTarget()
     {
@@ -580,7 +580,7 @@ public sealed class OwnedCm4TransportTargetControllerTests
         Assert.Null(controller.Snapshot().TargetAddress);
     }
 
-    /// <summary>CM4 側の制御コマンドが0以外で終了した場合、接続先を消して適用結果を不明とすることを確認します。</summary>
+    /// <summary>CM4 側の制御コマンドが0以外で終了した場合、適用結果は不明で接続先は空になることを確認します。</summary>
     [Fact]
     public async Task NonzeroRemoteExitLeavesAppliedStateUnknown()
     {
