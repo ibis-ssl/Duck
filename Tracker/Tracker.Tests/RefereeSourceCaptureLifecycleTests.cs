@@ -7,8 +7,10 @@ using Duck.Testing.RefereeDriver;
 
 namespace Tracker.Tests;
 
+/// <summary>審判信号の送信元を受信時に記録し、記録の終了や受信世代の切り替えを扱う処理を検証します。</summary>
 public sealed class RefereeSourceCaptureLifecycleTests
 {
+    /// <summary>復号できないUDPパケットも送信元のポートごとに2件と1件で記録され、完了後のパケットは保存した件数に加わらないことを確認します。</summary>
     [Fact]
     public async Task ExistingReceivePumpCapturesRawSendersBeforeDecodeAndFreezesTheWindow()
     {
@@ -67,6 +69,7 @@ public sealed class RefereeSourceCaptureLifecycleTests
         }
     }
 
+    /// <summary>受信世代を切り替えると旧世代の送信元を記録せず、新世代を中断した場合は新しい送信元だけを未完了の記録として保存することを確認します。</summary>
     [Fact]
     public void NewIdentityEpochDiscardsPreviousSourcesAndAbortPreservesAnIncompleteArtifact()
     {
@@ -102,6 +105,7 @@ public sealed class RefereeSourceCaptureLifecycleTests
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }
+    /// <summary>受信待ちの途中で識別情報を置き換えた場合、待機中だった旧世代のパケットを新世代に付け替えず、その後のパケットだけが記録に残ることを確認します。</summary>
     [Fact]
     public async Task IdentityReplacementDuringPendingReceiveCannotRelabelTheOldPacket()
     {

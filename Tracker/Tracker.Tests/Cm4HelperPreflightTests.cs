@@ -7,6 +7,7 @@ namespace Tracker.Tests;
 /// <summary>起動前の補助ファイルの照合条件を検証します。</summary>
 public sealed class Cm4HelperPreflightTests
 {
+    /// <summary>照合情報と一致する静的な Linux x64 実行ファイルを受け入れ、欠落、入力の変更、形式の不一致を拒否することを確認します。</summary>
     [Fact]
     public void CompleteManifestAcceptsMatchingStaticElfAndRejectsChangedInputs()
     {

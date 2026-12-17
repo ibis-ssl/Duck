@@ -7,6 +7,7 @@ using Duck.Testing.AppHost;
 
 namespace Tracker.Tests;
 
+/// <summary>試合前の Proto と Docker イメージの準備、承認後の再点検、失敗時の復元を、模擬コマンドや一時ファイルで検証します。</summary>
 public sealed class FixedInputPreparationTests
 {
     private const string FixedTransferDockerfile =
@@ -15,6 +16,7 @@ public sealed class FixedInputPreparationTests
         "COPY Duck.Testing.DevelopmentUdpTransfer.dll Duck.Testing.DevelopmentUdpTransfer.deps.json Duck.Testing.DevelopmentUdpTransfer.runtimeconfig.json SslProto.dll Google.Protobuf.dll ./\n" +
         "ENTRYPOINT [\"dotnet\", \"Duck.Testing.DevelopmentUdpTransfer.dll\"]\n";
 
+    /// <summary>Docker 標準試合は --play-docker-match で選び、試合時間の上書きや Windows 診断用の準備オプションとの併用を拒むことを確認します。</summary>
     [Fact]
     public void DockerStandardMatchUsesDedicatedAliasAndDiagnosticsStaySeparate()
     {
@@ -39,6 +41,7 @@ public sealed class FixedInputPreparationTests
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--prepare-missing"]));
     }
 
+    /// <summary>Docker の設定ディレクトリを指定した場合も、名前を指定した単一のコンテキストから接続先を取り出す引数を組み立てることを確認します。</summary>
     [Fact]
     public void DockerContextEndpointInspectUsesSingleNamedContextObjectFormat()
     {
@@ -49,6 +52,7 @@ public sealed class FixedInputPreparationTests
             Launcher.DockerContextEndpointInspectArguments("desktop-linux", "trial-config"));
     }
 
+    /// <summary>Docker の接続先に末尾の改行がない場合と、LF または CRLF が一つだけ付く場合を同じ接続先として扱うことを確認します。</summary>
     [Theory]
     [InlineData("npipe:////./pipe/dockerDesktopLinuxEngine", "npipe:////./pipe/dockerDesktopLinuxEngine")]
     [InlineData("npipe:////./pipe/dockerDesktopLinuxEngine\n", "npipe:////./pipe/dockerDesktopLinuxEngine")]
@@ -58,6 +62,7 @@ public sealed class FixedInputPreparationTests
         Assert.Equal(expected, Launcher.NormalizeDockerEndpointOutput(output));
     }
 
+    /// <summary>Docker の接続先に余分な改行、単独の CR、別の行、または先頭の空白が含まれる場合は拒むことを確認します。</summary>
     [Theory]
     [InlineData("npipe:////./pipe/dockerDesktopLinuxEngine\n\n")]
     [InlineData("npipe:////./pipe/dockerDesktopLinuxEngine\r")]
@@ -68,6 +73,7 @@ public sealed class FixedInputPreparationTests
         Assert.Throws<InvalidOperationException>(() => Launcher.NormalizeDockerEndpointOutput(output));
     }
 
+    /// <summary>未初期化と確認できた固定 Proto の作業ツリー不足だけを許し、ほかの削除や変更があれば試合用の作業ツリーを不適格とすることを確認します。</summary>
     [Fact]
     public void MatchCleanCheckoutAllowsOnlyVerifiedUninitializedFixedProtoGitlinks()
     {
@@ -90,6 +96,7 @@ public sealed class FixedInputPreparationTests
             Launcher.MatchGitStatusArguments);
     }
 
+    /// <summary>未初期化の Proto の準備を断った場合、取得処理を呼ばず、承認段階で中止した記録を残すことを確認します。</summary>
     [Fact]
     public async Task DeclinedUninitializedProtoPlanLeavesTheMissingCheckoutUnprepared()
     {
@@ -120,6 +127,7 @@ public sealed class FixedInputPreparationTests
         Assert.False(Launcher.IsMatchCheckoutCleanOrOnlyMissingFixedProtoWorktrees(root, status, []));
     }
 
+    /// <summary>承認の拒否、入力不能、再点検失敗を区別し、試行全体と不足イメージに理由を記録して取得を開始しないことを確認します。</summary>
     [Theory]
     [InlineData(false, "declined", "ApprovalDeclined")]
     [InlineData(false, "eof", "ApprovalUnavailable")]
@@ -178,6 +186,7 @@ public sealed class FixedInputPreparationTests
             FixedMatchDocker.AcquisitionOutcome.NewlyAcquired);
     }
 
+    /// <summary>未初期化の Proto の準備を承認すると一度だけ準備し、未取得の例外扱いなしで作業ツリーの最終点検が通ることを確認します。</summary>
     [Fact]
     public async Task ApprovedUninitializedProtoPlanCanPrepareAndRestoreCleanCheckout()
     {
@@ -221,6 +230,7 @@ public sealed class FixedInputPreparationTests
             item.Outcome == FixedMatchDocker.AcquisitionOutcome.Completed);
     }
 
+    /// <summary>標準試合のイメージ一覧に試合用サービスとビルド用を合わせた10件が揃い、転送用の transfer-base は含まれないことを確認します。</summary>
     [Fact]
     public void StandardMatchPreparationUsesTheCompletePinnedServiceImagePlan()
     {
@@ -303,6 +313,7 @@ public sealed class FixedInputPreparationTests
         await File.WriteAllLinesAsync(Path.Combine(outputDirectory, "cm4-transport-control.sha256"), lines);
     }
 
+    /// <summary>承認を断ったときや入力が途切れたとき、または標準入力がリダイレクトされているときは、準備の書き込みも AppHost の起動もしないことを確認します。</summary>
     [Theory]
     [InlineData(false, "NO", "declined", 1, false)]
     [InlineData(false, null, "ended", 1, false)]
@@ -347,6 +358,7 @@ public sealed class FixedInputPreparationTests
         Assert.Empty(runner.Pulls);
     }
 
+    /// <summary>一度承認した計画でも、再点検で Proto の保存先や Docker の取得対象などが変われば、書き込まずに中止することを確認します。</summary>
     [Theory]
     [InlineData("proto-store", false)]
     [InlineData("local-checkout", false)]
@@ -407,6 +419,7 @@ public sealed class FixedInputPreparationTests
         Assert.Empty(runner.Pulls);
     }
 
+    /// <summary>Proto、ローカルの作業ツリー、Docker イメージの準備についてまとめて一度だけ承認を求め、Proto の準備とイメージの取得を各1回行うことを確認します。</summary>
     [Fact]
     public async Task OneApprovedCombinedPlanUsesOneProtoAndOneDockerPreparationOwner()
     {
@@ -454,6 +467,7 @@ public sealed class FixedInputPreparationTests
         Assert.Equal(dockerPlan.Missing.Select(image => image.PinnedReference), runner.Pulls);
     }
 
+    /// <summary>標準試合では Proto の固定コミット、作業先、実際に取得するイメージを一括表示し、一度の承認後に再点検して準備することを確認します。</summary>
     [Fact]
     public async Task StandardMatchShowsOneCombinedPlanAndRechecksItAfterApproval()
     {
@@ -497,6 +511,7 @@ public sealed class FixedInputPreparationTests
             line.Contains(image.PlatformDigest) && line.Contains("linux/amd64"));
     }
 
+    /// <summary>Proto の準備後に承認時の計画と食い違いが生じたら、Docker イメージの取得前に中止することを確認します。</summary>
     [Fact]
     public async Task ProtoPlanDriftAfterPreparationStopsBeforeDockerAcquisition()
     {
@@ -538,6 +553,7 @@ public sealed class FixedInputPreparationTests
         Assert.Contains("inputs changed before Docker acquisition", error.Message);
     }
 
+    /// <summary>承認を待つ間に不足がすべて解消した場合も計画の変更とみなし、処理を続けず再実行を求めることを確認します。</summary>
     [Fact]
     public async Task PlanBecomingCompleteDuringApprovalRequiresRerun()
     {
@@ -552,6 +568,7 @@ public sealed class FixedInputPreparationTests
         Assert.Equal(2, calls);
     }
 
+    /// <summary>Proto とイメージの準備を終えた後の最終点検で、入力不足や Docker エンジンの変更、点検失敗を検出すると中止することを確認します。</summary>
     [Theory]
     [InlineData("proto-missing")]
     [InlineData("docker-missing")]
@@ -587,6 +604,7 @@ public sealed class FixedInputPreparationTests
         Assert.Equal(new[] { "inspect", "inspect", "proto", "inspect", "pull", "inspect" }, calls);
     }
 
+    /// <summary>最初のイメージを取得した後で Proto の前提が崩れた場合、次のイメージを取得せずに失敗を返すことを確認します。</summary>
     [Fact]
     public async Task ProtoDriftBetweenImagePullsStopsTheNextPull()
     {
@@ -609,6 +627,7 @@ public sealed class FixedInputPreparationTests
         Assert.Equal(approved.Missing[0].PinnedReference, Assert.Single(runner.Pulls));
     }
 
+    /// <summary>取得のたびに残りの計画を照合し、参照やキャッシュが変わった場合や点検に失敗した場合は2件目を取得しないことを確認します。</summary>
     [Theory]
     [InlineData("stable", 2)]
     [InlineData("tag-appeared", 1)]
@@ -627,6 +646,7 @@ public sealed class FixedInputPreparationTests
         Assert.Equal(approved.Missing.Take(pulls).Select(image => image.PinnedReference), runner.Pulls);
     }
 
+    /// <summary>不足していたシミュレーターの取得中に CM4 のタグが消えた場合、取得自体が成功しても最終点検で拒むことを確認します。</summary>
     [Fact]
     public async Task FinalInspectionRejectsCm4TagDisappearingDuringTheOnlyPull()
     {
@@ -645,6 +665,7 @@ public sealed class FixedInputPreparationTests
         Assert.Empty((await FixedMatchDocker.InspectAsync(runner.Run)).Missing);
     }
 
+    /// <summary>設定ディレクトリが未作成なら既定値を使い、パスの不正や読み取り不能の場合は対象パスを示して承認前に中止することを確認します。</summary>
     [Theory]
     [InlineData("missing")]
     [InlineData("missing-parent")]
@@ -719,6 +740,7 @@ public sealed class FixedInputPreparationTests
         finally { temporary.Delete(recursive: true); }
     }
 
+    /// <summary>許可されていないタグの変更を拒み、上書きを許可した場合も検証したイメージ設定をそのまま AppHost に渡すことを確認します。</summary>
     [Fact]
     public void LauncherValidatesEffectiveTagsAndPassesTheSameSettingsToAppHost()
     {
@@ -762,6 +784,7 @@ public sealed class FixedInputPreparationTests
         finally { directory.Delete(recursive: true); }
     }
 
+    /// <summary>--play-docker-match だけで試合用イメージのタグが決まり、AppHost に試合モードと RVO2 を渡すことを確認します。</summary>
     [Fact]
     public void PlayMatchLocksMatchTagsAndAppHostModeWithoutAnExtraFlag()
     {
@@ -795,6 +818,7 @@ public sealed class FixedInputPreparationTests
         finally { directory.Delete(recursive: true); }
     }
 
+    /// <summary>必要な入力が揃っていれば確認や追加取得を省き、全サービスのイメージを再利用した記録を残すことを確認します。</summary>
     [Fact]
     public async Task CompleteInputsSkipConfirmationAndAcquisition()
     {
@@ -821,6 +845,7 @@ public sealed class FixedInputPreparationTests
             reused.Select(item => item.Service).Order());
     }
 
+    /// <summary>固定参照の取得成功、承認拒否、取得失敗を区別し、認証情報を出さずに同じ試行 ID で結果を記録することを確認します。</summary>
     [Theory]
     [InlineData("acquired", "NewlyAcquired", 1)]
     [InlineData("declined", "RejectedBeforeAcquisition", 0)]
@@ -859,6 +884,7 @@ public sealed class FixedInputPreparationTests
         Assert.DoesNotContain("authorization", serializedDiagnostics, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>取得に成功しても、標準出力で実際のレイヤー転送と完了を確認できる場合だけ新規取得とし、再利用や判定不能と区別することを確認します。</summary>
     [Theory]
     [InlineData("Status: Image is up to date for fixed/image:tag", "", "CacheReused")]
     [InlineData("0123456789ab: Already exists\nabcdef012345: Already exists\nStatus: Downloaded newer image", "", "CacheReused")]
@@ -890,6 +916,7 @@ public sealed class FixedInputPreparationTests
             Assert.DoesNotContain(stderr, serializedDiagnostics, StringComparison.Ordinal);
     }
 
+    /// <summary>初回の Docker 情報やイメージの点検に失敗しても、エラー出力の機密情報を伏せて試行 ID と失敗理由を保存することを確認します。</summary>
     [Theory]
     [InlineData("info", "DockerCommandFailed")]
     [InlineData("inspect", "DockerImageInspectionFailed")]
@@ -938,6 +965,7 @@ public sealed class FixedInputPreparationTests
         finally { temporary.Delete(recursive: true); }
     }
 
+    /// <summary>準備から起動要求まで同じ試行 ID を使い、取得出力の原文を残さないことを確認します。環境変数で指定した場合のみ、JSON のリフレクションが無効なことも検証します。</summary>
     [Fact]
     public async Task PreparationJournalCorrelatesStartAcquisitionFinishAndStartupWithoutRawPullOutput()
     {
@@ -998,6 +1026,7 @@ public sealed class FixedInputPreparationTests
         finally { temporary.Delete(recursive: true); }
     }
 
+    /// <summary>Docker 情報の取得が初回点検、取得直前、最終点検のどこで失敗したかを記録し、エラー出力の機密情報を残さないことを確認します。</summary>
     [Theory]
     [InlineData("InitialInspection", 0)]
     [InlineData("PreAcquisitionCheck", 0)]
@@ -1059,6 +1088,7 @@ public sealed class FixedInputPreparationTests
         finally { temporary.Delete(recursive: true); }
     }
 
+    /// <summary>イメージ取得後の検証に失敗した場合は元の試行 ID で失敗理由と終了を記録し、未加工のエラーを残さないことを確認します。</summary>
     [Fact]
     public async Task PostPullInspectionFailureWritesTerminalEventWithTheOriginalAttemptId()
     {
@@ -1094,6 +1124,7 @@ public sealed class FixedInputPreparationTests
         finally { temporary.Delete(recursive: true); }
     }
 
+    /// <summary>不足する cm4-sim の取得と取得後の点検で、同じプラットフォーム用ダイジェストを参照することを確認します。</summary>
     [Fact]
     public async Task EmptyMatchStoreAcquiresAndStartsCm4ByTheSamePlatformDigestReference()
     {
@@ -1114,6 +1145,7 @@ public sealed class FixedInputPreparationTests
         Assert.Equal(cm4.PlatformReference, Assert.Single(after.Present, image => image.Service == "cm4-sim").Reference);
     }
 
+    /// <summary>標準試合の承認時の出力に示す cm4-sim の参照が、実際に取得コマンドへ渡す参照と一致することを確認します。</summary>
     [Fact]
     public async Task StandardMatchApprovalDisplaysTheExactPlatformReferenceThatWillBePulled()
     {
@@ -1136,6 +1168,7 @@ public sealed class FixedInputPreparationTests
         Assert.Contains($"  Image {cm4.Service}: {acquired} (", displayed, StringComparison.Ordinal);
     }
 
+    /// <summary>Windows 試合では設定されたタグで不足イメージを取得し、起動に使う参照と解決後のイメージ ID、プラットフォーム、ダイジェストを記録することを確認します。</summary>
     [Fact]
     public async Task WindowsMatchPreparationPullsConfiguredTagsAndRecordsTheResolvedImage()
     {
@@ -1215,6 +1248,7 @@ public sealed class FixedInputPreparationTests
         finally { temporary.Delete(recursive: true); }
     }
 
+    /// <summary>Windows 試合で設定タグの取得に失敗した場合、別の参照で取り直さず AppHost の起動前に中止することを確認します。</summary>
     [Fact]
     public async Task WindowsMatchConfiguredTagPullFailureStopsBeforeAppHostStartup()
     {
@@ -1247,6 +1281,7 @@ public sealed class FixedInputPreparationTests
         Assert.DoesNotContain(runner.Calls, arguments => arguments.Contains("RegistryConfig", StringComparer.Ordinal));
     }
 
+    /// <summary>サービスをタグ指定で準備する場合も、転送用ベースイメージの固定ダイジェストが一致しなければ拒むことを確認します。</summary>
     [Fact]
     public async Task ConfiguredTagPreparationStillVerifiesThePinnedTransferBaseDigest()
     {
@@ -1262,6 +1297,7 @@ public sealed class FixedInputPreparationTests
         Assert.DoesNotContain("RegistryConfig", runner.Calls.SelectMany(arguments => arguments), StringComparer.Ordinal);
     }
 
+    /// <summary>検証済みの CM4 ヘルパーを再利用し、ソースの変更やマニフェストの破損を検出したときは再構築することを確認します。</summary>
     [Fact]
     public async Task Cm4HelperUsesTheReadOnlyNetworkIsolatedPinnedCraneBuilderAndReusesVerifiedOutput()
     {
@@ -1311,6 +1347,7 @@ public sealed class FixedInputPreparationTests
         finally { root.Delete(recursive: true); }
     }
 
+    /// <summary>CM4 ヘルパーのビルドや配置が失敗しても元の実行ファイルとマニフェストを保持し、再試行で準備できることを確認します。</summary>
     [Fact]
     public async Task Cm4HelperBuildAndPlacementFailuresPreservePriorPairAndAllowRetry()
     {
@@ -1358,6 +1395,7 @@ public sealed class FixedInputPreparationTests
         finally { root.Delete(recursive: true); }
     }
 
+    /// <summary>AutoRef エージェントの生成済み JAR を再利用し、再構築の失敗時は元の JAR を残して次の成功時に更新することを確認します。</summary>
     [Fact]
     public async Task AutoRefAgentReusesOutputsAndFailedRebuildKeepsPriorOutputForRetry()
     {
@@ -1426,6 +1464,7 @@ public sealed class FixedInputPreparationTests
         finally { root.Delete(recursive: true); }
     }
 
+    /// <summary>点検後に固定ビルダーのイメージが消えた場合は再取得せず、JAR を出力しないまま失敗することを確認します。</summary>
     [Fact]
     public async Task AutoRefAgentStopsIfPinnedBuilderDisappearsAfterPreflight()
     {
@@ -1454,6 +1493,7 @@ public sealed class FixedInputPreparationTests
         finally { root.Delete(recursive: true); }
     }
 
+    /// <summary>AppHost の出力先にある JAR の更新時刻が新しくても中身が古ければ、検証済みの中間出力で修復し、一時ファイルを残さないことを確認します。</summary>
     [Fact]
     public async Task AutoRefAgentRepairsNewerStaleAppHostJarFromVerifiedIntermediateOutput()
     {
@@ -1493,6 +1533,7 @@ public sealed class FixedInputPreparationTests
         finally { root.Delete(recursive: true); }
     }
 
+    /// <summary>AppHost への JAR の差し替えに失敗すると、元の出力を保持して一時ファイルを片付け、失敗を呼び出し元に返すことを確認します。</summary>
     [Fact]
     public async Task AutoRefAgentStopsAndPreservesBinOutputWhenRepairCannotCommit()
     {
@@ -1530,6 +1571,7 @@ public sealed class FixedInputPreparationTests
         finally { root.Delete(recursive: true); }
     }
 
+    /// <summary>出力パスが正常なら AppHost のビルド処理を呼び、指定先に AutoRef 用の JAR を書き込めることを確認します。</summary>
     [Fact]
     public async Task AutoRefAppHostBuildValidatesOutputPathsBeforeWriting()
     {
@@ -1553,6 +1595,7 @@ public sealed class FixedInputPreparationTests
         finally { root.Delete(recursive: true); }
     }
 
+    /// <summary>出力先の親ディレクトリや中間出力先がリンクの場合は、AppHost のビルド処理を呼ぶ前に拒むことを確認します。</summary>
     [Theory]
     [InlineData("bin-parent")]
     [InlineData("obj-target")]
@@ -1586,6 +1629,7 @@ public sealed class FixedInputPreparationTests
         finally { root.Delete(recursive: true); }
     }
 
+    /// <summary>AutoRef のマニフェスト配置に失敗すると元の JAR と入力ハッシュを復元し、再試行で更新できることを確認します。</summary>
     [Fact]
     public async Task AutoRefAgentManifestPlacementFailureRestoresThePreviousPairAndAllowsRetry()
     {
@@ -1636,6 +1680,7 @@ public sealed class FixedInputPreparationTests
         finally { root.Delete(recursive: true); }
     }
 
+    /// <summary>AutoRef の配置失敗後に復元も失敗した場合は、元の JAR と入力ハッシュを退避先に保ち、復旧用のパスを通知することを確認します。</summary>
     [Fact]
     public async Task AutoRefAgentRetainsThePreviousPairAndReportsRecoveryPathWhenRollbackFails()
     {
@@ -1691,6 +1736,7 @@ public sealed class FixedInputPreparationTests
         finally { root.Delete(recursive: true); }
     }
 
+    /// <summary>標準試合の準備を承認してもイメージ取得が失敗した場合は、取得を一度で打ち切り、起動に進めないことを確認します。</summary>
     [Fact]
     public async Task StandardMatchPullFailureStopsBeforeAppHostStartupAfterOneApproval()
     {
@@ -1711,6 +1757,7 @@ public sealed class FixedInputPreparationTests
         Assert.Contains("failed", error.Message, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>初回点検で不足がなくても、再点検で入力の変更が判明した場合は、承認も追加取得も行わず中止することを確認します。</summary>
     [Fact]
     public async Task CompletePlanDriftStopsBeforeStartupWithoutPromptOrAcquisition()
     {
@@ -1735,6 +1782,7 @@ public sealed class FixedInputPreparationTests
         Assert.Empty(runner.Pulls);
     }
 
+    /// <summary>固定イメージのリポジトリ、プラットフォーム、対象マニフェストのダイジェストを照合し、欠落や不一致を拒むことを確認します。</summary>
     [Fact]
     public void FixedEvidenceRequiresRepositoryPlatformAndSelectedManifest()
     {
@@ -1748,6 +1796,7 @@ public sealed class FixedInputPreparationTests
         Assert.Throws<InvalidDataException>(() => FixedMatchDocker.VerifyFixedImage(image, actual with { RepoDigests = ["other/repo@" + image.PinnedReference.Split('@')[1]] }));
     }
 
+    /// <summary>ループバックの例外設定は許し、ミラーの使用や ghcr.io の安全な通信を無効にする設定を拒むことを確認します。</summary>
     [Fact]
     public void RegistryPreparationRejectsInsecureOrMirroredSources()
     {
@@ -1763,6 +1812,7 @@ public sealed class FixedInputPreparationTests
             """));
     }
 
+    /// <summary>Windows 試合では設定したタグで不足分を取得して linux/amd64 を使い、取得失敗や既定プラットフォームの相違があれば中止することを確認します。</summary>
     [Theory]
     [InlineData(false, false, false)]
     [InlineData(true, false, false)]
@@ -1821,6 +1871,7 @@ public sealed class FixedInputPreparationTests
         finally { temporary.Delete(recursive: true); }
     }
 
+    /// <summary>配置済み Dockerfile が元と異なれば、事前準備モードでは取得前に拒み、通常モードではプラットフォーム指定を加えないことを確認します。</summary>
     [Theory]
     [InlineData("RUN echo changed\n")]
     [InlineData("FROM mcr.microsoft.com/dotnet/runtime:latest\n")]
@@ -1854,6 +1905,7 @@ public sealed class FixedInputPreparationTests
         finally { temporary.Delete(recursive: true); }
     }
 
+    /// <summary>Windows 標準試合では配置済みの定義が新しくてもダイジェストが違えば Compose を起動せず、必要なダイジェストが読めない場合も拒むことを確認します。</summary>
     [Fact]
     public async Task StandardWindowsMatchRejectsNewerPublishedRecipeWithADifferentDigestBeforeCompose()
     {
@@ -1987,6 +2039,7 @@ public sealed class FixedInputPreparationTests
             throw new NotSupportedException();
     }
 
+    /// <summary>Proto の取得元が公式 URL と異なる場合や取得先に既存ファイルがある場合は、取得処理を呼ばずに元のファイルを残すことを確認します。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

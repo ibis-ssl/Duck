@@ -3,10 +3,12 @@ using Tracker.DebugHost.Tracking;
 
 namespace Tracker.Tests;
 
+/// <summary>Duck、TIGERs、ER-Force の受信状況から、3 者を比較できるかどうかの判定を検証します。</summary>
 public sealed class TrackerComparisonReadinessTests
 {
     private static readonly DateTimeOffset Now = new(2026, 10, 18, 12, 0, 0, TimeSpan.Zero);
 
+    /// <summary>Duck、TIGERs、ER-Force から 5 秒以内にそれぞれ異なる UUID のデータが届くと、欠落も競合もなく比較できることを確認します。</summary>
     [Fact]
     public void Evaluate_RequiresThreeDistinctFreshDecodableRoleSources()
     {
@@ -22,6 +24,7 @@ public sealed class TrackerComparisonReadinessTests
         Assert.Contains(result.Sources, source => source.LogicalRole == "TIGERs" && source.SourceUuid == "tigers-id");
     }
 
+    /// <summary>いずれかの最新データが欠けた場合、期限切れの Duck のデータでは不足を補えず、欠落した相手が示されることを確認します。</summary>
     [Theory]
     [InlineData("Duck")]
     [InlineData("TIGERs")]
@@ -41,6 +44,7 @@ public sealed class TrackerComparisonReadinessTests
         Assert.Contains(missingRole, result.MissingRoles);
     }
 
+    /// <summary>Duck と TIGERs が同じ UUID を使うと、両者が競合として報告され、比較できないことを確認します。</summary>
     [Fact]
     public void Evaluate_RejectsOneIdentityClaimedByMultipleLogicalRoles()
     {
@@ -54,6 +58,7 @@ public sealed class TrackerComparisonReadinessTests
         Assert.Contains("TIGERs", result.ConflictingRoles);
     }
 
+    /// <summary>TIGERs の送信元が複数でも、UUID が同じなら比較でき、異なると競合することを確認します。</summary>
     [Fact]
     public void Evaluate_GroupsSameUuidAcrossEndpointsButRejectsOneRoleWithMultipleIdentities()
     {
@@ -75,6 +80,7 @@ public sealed class TrackerComparisonReadinessTests
         Assert.Contains("TIGERs", result.ConflictingRoles);
     }
 
+    /// <summary>UUID のない TIGERs のデータが異なる送信元から届くと、競合のため比較できないことを確認します。</summary>
     [Fact]
     public void Evaluate_RejectsOneRoleClaimedByMultipleUuidlessEndpoints()
     {

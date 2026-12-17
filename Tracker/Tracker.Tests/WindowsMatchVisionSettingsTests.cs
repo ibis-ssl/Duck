@@ -4,8 +4,10 @@ using Duck.Testing.AppHost;
 
 namespace Tracker.Tests;
 
+/// <summary>Windows の試合で使うカメラ台数と Vision ノイズの設定を検証します。</summary>
 public sealed class WindowsMatchVisionSettingsTests
 {
+    /// <summary>カメラ台数とノイズの組み合わせがシミュレーターの設定と保存するメタデータに反映されることを確認します。</summary>
     [Theory]
     [InlineData(null, null, 2, true, 1, "Realistic")]
     [InlineData("1", "on", 1, true, 0, "Realistic")]
@@ -52,6 +54,7 @@ public sealed class WindowsMatchVisionSettingsTests
         finally { directory.Delete(recursive: true); }
     }
 
+    /// <summary>試合起動時の既定はカメラ2台・ノイズ有効で、上書きを受け付け、不正値や重複した台数指定を拒否することを確認します。</summary>
     [Fact]
     public void LauncherDefaultsToTwoCamerasWithNoiseAndAcceptsOverrides()
     {

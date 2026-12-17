@@ -12,6 +12,7 @@ using Xunit.Abstractions;
 
 namespace Tracker.Tests;
 
+/// <summary>ネットワーク名前空間の検証を開始できる条件、コンテナの再作成順と後片付けを確認します。</summary>
 public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
 {
     private static readonly TimeSpan ProbeDeadline = TimeSpan.FromSeconds(60);
@@ -21,6 +22,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
     private const string EngineVariable = "DUCK_I81_NAMESPACE_DCP_EXPECTED_ENGINE_ID";
     private const string RunIdVariable = "DUCK_I81_NAMESPACE_DCP_RUN_ID";
 
+    /// <summary>実環境の検証を有効にする設定がなければ、検証が無効のままになることを確認します。</summary>
     [Theory]
     [InlineData(null)]
     public void MissingNativeProbeGateDoesNotEnableTheFixture(string? value)
@@ -28,6 +30,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.False(NamespaceProbeTestSettings.Parse(value, null, null).Enabled);
     }
 
+    /// <summary>実環境の検証を有効にする設定が存在する場合、true 以外の値は拒否されることを確認します。</summary>
     [Theory]
     [InlineData("false")]
     [InlineData("")]
@@ -39,6 +42,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
             NamespaceProbeTestSettings.Parse(value, null, null));
     }
 
+    /// <summary>検証を有効にしても、エンジン ID や実行 ID が未指定、または実行 ID が不正なら拒否することを確認します。</summary>
     [Theory]
     [InlineData(null, "run_01")]
     [InlineData("engine", null)]
@@ -51,6 +55,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
             NamespaceProbeTestSettings.Parse("true", engineId, runId));
     }
 
+    /// <summary>検証を有効にすると、接続先は desktop-linux に固定され、指定したエンジン ID と実行 ID が採用されることを確認します。</summary>
     [Fact]
     public void EnabledNativeProbeAcceptsOnlyTheApprovedContextAndExplicitIdentity()
     {
@@ -62,6 +67,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.Equal("run_01", settings.RunId);
     }
 
+    /// <summary>後片付けに使える時間が検証全体の制限時間から経過時間を引いた残りだけになることを確認します。</summary>
     [Theory]
     [InlineData(0, 60)]
     [InlineData(44, 16)]
@@ -74,6 +80,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
             NamespaceProbeCleanupBudget.Remaining(TimeSpan.FromSeconds(elapsedSeconds)));
     }
 
+    /// <summary>後片付けで検証期限を使い切った場合、ログの読み取り終了を待たないことを確認します。</summary>
     [Fact]
     public void ReaderJoinUsesNoBudgetAfterCleanupConsumesProbeDeadline()
     {
@@ -89,6 +96,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.Equal(TimeSpan.Zero, maximumWait);
     }
 
+    /// <summary>ログの終了待ちには後片付け開始時と現在の残り時間の短い方を使い、0～250 ミリ秒に収めることを確認します。</summary>
     [Theory]
     [InlineData(250, 0, 0)]
     [InlineData(250, 50, 50)]
@@ -109,6 +117,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.Equal(TimeSpan.FromMilliseconds(expectedMilliseconds), wait);
     }
 
+    /// <summary>接続先のエンジン ID が一致しなければ、イメージやコンテナを調べる前に読み取りだけで事前確認を打ち切ることを確認します。</summary>
     [Fact]
     public async Task ReadOnlyPreflightRejectsAnEffectiveEngineMismatchBeforeInspectingImagesOrContainers()
     {
@@ -126,6 +135,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.All(docker.Calls, call => Assert.True(FakeReadOnlyDockerCli.IsReadOnly(call.Arguments)));
     }
 
+    /// <summary>指定のイメージを手元で確認できなければ、実行 ID の重複を調べる前に読み取りだけで事前確認を打ち切ることを確認します。</summary>
     [Fact]
     public async Task ReadOnlyPreflightRejectsMissingPinnedCacheBeforeCheckingRunIdCollision()
     {
@@ -143,6 +153,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.All(docker.Calls, call => Assert.True(FakeReadOnlyDockerCli.IsReadOnly(call.Arguments)));
     }
 
+    /// <summary>同じ実行 ID のコンテナが見つかれば、変更操作を行わずに検証を拒否することを確認します。</summary>
     [Fact]
     public async Task ReadOnlyPreflightRejectsRunIdCollisionWithoutAnyMutationCommand()
     {
@@ -160,6 +171,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.All(docker.Calls, call => Assert.True(FakeReadOnlyDockerCli.IsReadOnly(call.Arguments)));
     }
 
+    /// <summary>DOCKER_HOST の指定、または想定と異なる DOCKER_CONTEXT の指定を拒否することを確認します。</summary>
     [Theory]
     [InlineData("unix:///somewhere", null)]
     [InlineData(null, "default")]
@@ -169,6 +181,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
             NamespaceProbeDockerSelection.ValidateOverrides(ExpectedContext, dockerHost, dockerContext));
     }
 
+    /// <summary>後片付けの際に承認済みのエンジンを確認できなければ、停止も破棄も行わずエラーを返すことを確認します。</summary>
     [Fact]
     public async Task CleanupDoesNotStopOrDisposeWhenTheApprovedEngineCheckFails()
     {
@@ -196,6 +209,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.Equal(0, disposeCalls);
     }
 
+    /// <summary>後片付けの期限がすでに切れていれば、エンジン照合・停止・破棄を始めずにキャンセルを返すことを確認します。</summary>
     [Fact]
     public async Task CleanupDeadlineExpiryDoesNotInvokeReadOrLifecycleCallbacks()
     {
@@ -230,6 +244,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.Equal(0, disposeCalls);
     }
 
+    /// <summary>所有側の起動通知を待つ間に先着した追従側の通知も保持し、両方のコンテナ ID を取得できることを確認します。</summary>
     [Fact]
     public async Task NotificationMonitorKeepsOtherResourceEventsSeenBeforeTheRequestedOwner()
     {
@@ -253,6 +268,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.Equal(followerId, followerObservation.ContainerId);
     }
 
+    /// <summary>再作成前の世代を除外し、新しいコンテナの完全な ID と資源 ID を返すことを確認します。</summary>
     [Fact]
     public async Task NotificationMonitorRejectsThePriorGenerationAndReturnsTheNextFullId()
     {
@@ -275,6 +291,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.Equal("owner-next-key", observation.ResourceId);
     }
 
+    /// <summary>世代数の上限内でも所有側が予定外に再作成されたら、追従側の起動を拒否することを確認します。</summary>
     [Fact]
     public async Task NotificationMonitorRejectsAnUnexpectedOwnerGenerationBeforeTheFollowerRestartEvenWithinLimit()
     {
@@ -331,6 +348,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.Equal(0, followerRestartCalls);
     }
 
+    /// <summary>合計3世代の時点でも、所有側を計画にない2度目の再起動に進めないことを確認します。</summary>
     [Fact]
     public async Task NotificationMonitorRejectsAnotherOwnerRestartAtThreePlannedGenerations()
     {
@@ -384,6 +402,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.Equal(0, unexpectedOwnerRestartCalls);
     }
 
+    /// <summary>追従側を止めて所有側を再起動し、追従側を起動する手順で両側の新旧4世代を観測できることを確認します。</summary>
     [Fact]
     public async Task NotificationMonitorAllowsThePlannedOwnerThenFollowerRecreationOrder()
     {
@@ -455,6 +474,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.Equal(1, followerStartCalls);
     }
 
+    /// <summary>5世代目の通知も記録し、上限の4世代を超えた後は次の操作を実行しないことを確認します。</summary>
     [Fact]
     public async Task NotificationMonitorRecordsAllGenerationsAndBlocksAnotherCommandAfterTheFourGenerationLimit()
     {
@@ -493,6 +513,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.Equal(0, commandCalls);
     }
 
+    /// <summary>Aspire の現在状態が停止処理中なら、待ち行列に残る古い稼働通知で起動成功にしないことを確認します。</summary>
     [Fact]
     public async Task NotificationMonitorRejectsQueuedRunningObservationWhenAspireCurrentIsStopped()
     {
@@ -526,6 +547,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
             monitor.WaitForRunningAsync(resource, null, timeout.Token));
     }
 
+    /// <summary>次の世代がすでに稼働中なら、待ち行列に残る旧世代の終了通知で停止確認を成功させないことを確認します。</summary>
     [Fact]
     public async Task NotificationMonitorRejectsQueuedTerminalObservationWhenAspireCurrentIsNextGeneration()
     {
@@ -571,6 +593,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
             monitor.WaitForStoppedAsync(resource, oldId, timeout.Token));
     }
 
+    /// <summary>停止中のキャンセルを停止段階の失敗として返し、破棄に進まないことを確認します。</summary>
     [Fact]
     public async Task CleanupCancellationDuringStopReturnsFailureWithoutStartingDispose()
     {
@@ -602,6 +625,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.Equal(0, disposeCalls);
     }
 
+    /// <summary>停止処理が正常に終わった時点でキャンセル済みなら、破棄を呼び出さず破棄段階の失敗を返すことを確認します。</summary>
     [Fact]
     public async Task CleanupChecksCancellationAfterStopCallbackCompletesBeforeStartingDispose()
     {
@@ -628,6 +652,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.Equal(0, disposeCalls);
     }
 
+    /// <summary>停止時の入出力エラーを停止段階の失敗として返し、破棄を始めないことを確認します。</summary>
     [Fact]
     public async Task CleanupStopFailureReturnsFailureWithoutStartingDispose()
     {
@@ -649,6 +674,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.Equal(0, disposeCalls);
     }
 
+    /// <summary>停止が完了してから破棄で入出力エラーが起きた場合、破棄段階の失敗として返すことを確認します。</summary>
     [Fact]
     public async Task CleanupDisposeFailureIsReturnedAfterTheStopCompletes()
     {
@@ -670,6 +696,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.Equal(1, stopCalls);
     }
 
+    /// <summary>所有側がループバック用のポートのほかに別のポートも公開している場合、検証に失敗することを確認します。</summary>
     [Fact]
     public async Task OwnerPortBindingValidationRejectsAnyAdditionalPublishedPort()
     {
@@ -681,6 +708,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
             AssertOwnerEndpointIsLoopbackOnlyAsync(docker, "owner-id", CancellationToken.None));
     }
 
+    /// <summary>所有側のポート割り当てが欠けているか想定外の形式なら、公開範囲を確認できないため拒否することを確認します。</summary>
     [Theory]
     [InlineData("{}")]
     [InlineData("""{"HostConfig":{"PortBindings":null}}""")]
@@ -694,6 +722,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
             AssertOwnerEndpointIsLoopbackOnlyAsync(docker, "owner-id", CancellationToken.None));
     }
 
+    /// <summary>追従側のポート割り当てが欠けているか想定外の形式なら、非公開とはみなさず拒否することを確認します。</summary>
     [Theory]
     [InlineData("{}")]
     [InlineData("""{"HostConfig":{"PortBindings":null}}""")]
@@ -707,6 +736,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
             AssertFollowerHasNoPublishedHostPortsAsync(docker, "follower-id", CancellationToken.None));
     }
 
+    /// <summary>実行 ID でコンテナを一覧にするとき、コンテナ ID を省略せずに取得する指定を付けることを確認します。</summary>
     [Fact]
     public async Task RunIdInventoryRequestsNonTruncatedContainerIds()
     {
@@ -724,6 +754,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.Contains("--no-trunc", docker.Calls.Last().Arguments);
     }
 
+    /// <summary>実行 ID と役割のラベルが一致しても、状態が読めないコンテナは検証対象と断定しないことを確認します。</summary>
     [Fact]
     public void RemainingOwnedContainerCannotBeConfirmedWithoutAReadableState()
     {
@@ -744,6 +775,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.False(HasOwnedProbeLabels(json, id, "run_01"));
     }
 
+    /// <summary>所有を確認できたコンテナの完全な ID・役割・状態を記録し、一覧の短縮 ID は区別することを確認します。</summary>
     [Fact]
     public void CleanupInspectionRecordsFullIdRoleAndStateAndRejectsShortInventoryIds()
     {
@@ -763,6 +795,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.Equal(id, truncated.ContainerId);
     }
 
+    /// <summary>所有対象外、照合前に消えたコンテナ、詳細取得失敗を別々の結果として記録することを確認します。</summary>
     [Fact]
     public void CleanupInspectionDistinguishesForeignLabelsMissingObjectsAndInspectFailures()
     {
@@ -780,6 +813,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.Equal("inspect-failed", failed.Classification);
     }
 
+    /// <summary>検証用コンテナが終了済みでも、一覧から消えるまでは後片付けの完了とみなさないことを確認します。</summary>
     [Fact]
     public async Task CleanupVerificationWaitsForAnExitedOwnedContainerToDisappear()
     {
@@ -805,6 +839,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.Equal(3, docker.Calls.Count);
     }
 
+    /// <summary>検証用コンテナが残り続ける場合、後片付けの確認は成功せずキャンセルで終わることを確認します。</summary>
     [Fact]
     public async Task CleanupVerificationDoesNotSucceedWhileOwnedContainerRemains()
     {
@@ -840,6 +875,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         Assert.Equal(4, docker.Calls.Count);
     }
 
+    /// <summary>ログの読み取りが停止要求に応じなくても、待機期限後に停止未完了を返すことを確認します。</summary>
     [Fact]
     public async Task ResourceLogCaptureCancellationReturnsWhenAReaderDoesNotStop()
     {
@@ -872,6 +908,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
             State = new { Status = state },
         });
 
+    /// <summary>名前空間を共有する実環境で、検証対象の2コンテナだけを各1回再作成できることを確認します。</summary>
     [NativeNamespaceProbeFact]
     public async Task NativeNamespaceProbeRecreatesOnlyItsTwoOwnedContainersOnce()
     {
@@ -887,6 +924,7 @@ public sealed class NamespaceProbeDcpAcceptanceTests(ITestOutputHelper output)
         await RunNativeProbeAsync(settings);
     }
 
+    /// <summary>既定のブリッジ接続を使う実環境で、検証対象の2コンテナだけを各1回再作成できることを確認します。</summary>
     [NativeNamespaceProbeFact]
     public async Task NativeBridgeProbeRecreatesOnlyItsTwoOwnedContainersOnce()
     {
