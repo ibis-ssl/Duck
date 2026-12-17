@@ -36,7 +36,7 @@ public sealed class RobotCommandPredictionTests(ITestOutputHelper output)
         Assert.False(engine.TryQueueRobotVelocity(Blue, 0, 111_000_000, 1000, 0, -1));
         foreach (var time in new[] { 108, 110, 115, 120, 130, 145 })
         {
-            var packet = Frame(time, missing: true);
+            var packet = Frame(time);
             packet.Detection.Balls.Add(initial.Detection.Balls[0].Clone());
             var frame = Assert.Single(engine.Update(packet, Immediate).CommittedFrames);
             var other = Assert.Single(reference.Update(packet, Immediate).CommittedFrames);
@@ -46,9 +46,9 @@ public sealed class RobotCommandPredictionTests(ITestOutputHelper output)
             {
                 if (robot.Team == Blue && robot.RobotId == 0 && time is 115 or 120)
                 {
-                    var seconds = (time - 110) / 1000d;
-                    Assert.Equal(2000 / Math.Sqrt(2) * seconds * seconds, robot.XMm, 5);
-                    Assert.Equal(-robot.XMm, robot.YMm, 5);
+                    const double seconds = .005;
+                    Assert.Equal(0, robot.XMm, 5);
+                    Assert.Equal(0, robot.YMm, 5);
                     Assert.Equal(4_000 / Math.Sqrt(2) * seconds, robot.VXMmPerS, 5);
                     Assert.Equal(-robot.VXMmPerS, robot.VYMmPerS, 5);
                 }
@@ -61,7 +61,7 @@ public sealed class RobotCommandPredictionTests(ITestOutputHelper output)
         }
     }
 
-    /// <summary>指令を複数回切り替えても、途中の外挿で指令を消費せず、次の撮影で補正する。</summary>
+    /// <summary>指令を切り替えても、欠測中の出力、補正位置や次の状態を変えず、指令自体を消費しない。</summary>
     [Fact]
     public void CommandIntervalsApplyOnceAndVisionStillCorrectsThePosition()
     {
@@ -70,11 +70,15 @@ public sealed class RobotCommandPredictionTests(ITestOutputHelper output)
         Assert.True(engine.TryQueueRobotVelocity(Blue, 0, 100_000_000, 1000, 0));
         Assert.True(engine.TryQueueRobotVelocity(Blue, 0, 110_000_000, 0, 0));
         var peek = Read(engine, Frame(115, missing: true));
-        Assert.Equal(0.35, peek.XMm, 5);
-        Assert.Equal(20, peek.VXMmPerS, 5);
+        Assert.Equal(0, peek.XMm, 5);
+        Assert.Equal(0, peek.VXMmPerS, 5);
         var actual = Read(engine, Frame(120, 0.4f));
-        Assert.Equal(0.4, actual.XMm, 4);
-        Assert.Equal(0, actual.VXMmPerS, 3);
+        var baseline = new TrackerEngine();
+        Read(baseline, Frame(100));
+        Read(baseline, Frame(115, missing: true));
+        var observationOnly = Read(baseline, Frame(120, 0.4f));
+        Assert.Equal(observationOnly.XMm, actual.XMm);
+        Assert.InRange(Math.Abs(actual.VXMmPerS - observationOnly.VXMmPerS), 0, 64);
         Assert.True(engine.TryQueueRobotVelocity(Blue, 0, 120_000_000, 1000, 0));
         var corrected = Read(engine, Frame(130, -5));
         Assert.True(corrected.XMm < 1);
@@ -145,8 +149,8 @@ public sealed class RobotCommandPredictionTests(ITestOutputHelper output)
         }
         var moving = Read(engine, Frame(2610, 20));
         Assert.True(engine.TryQueueRobotVelocity(Blue, 0, 2_610_000_000, 1000, 0));
-        var projected = Read(engine, Frame(2620, missing: true));
-        Assert.Equal(40, projected.VXMmPerS - moving.VXMmPerS, 3);
+        var noVision = Read(engine, Frame(2620, missing: true));
+        Assert.InRange(Math.Abs(noVision.VXMmPerS - moving.VXMmPerS), 0, 64);
     }
 
     /// <summary>実測が途切れた後に新しい指令が続いても、加速し続けることはない。</summary>
@@ -202,6 +206,9 @@ public sealed class RobotCommandPredictionTests(ITestOutputHelper output)
             var packet = Frame(1000 + ms, (float)x, (float)y);
             var plain = Read(baseline, packet);
             var predicted = Read(controlled, packet);
+            Assert.Equal(plain.XMm, predicted.XMm);
+            Assert.Equal(plain.YMm, predicted.YMm);
+            Assert.InRange(double.Hypot(predicted.VXMmPerS - plain.VXMmPerS, predicted.VYMmPerS - plain.VYMmPerS), 0, 64.00001);
             if (ms >= 0)
             {
                 Measure(a, plain);
@@ -220,10 +227,10 @@ public sealed class RobotCommandPredictionTests(ITestOutputHelper output)
             }
         }
         output.WriteLine($"Vision: {a}; command: {b}");
-        Assert.True(Math.Abs(b.Delay) < Math.Abs(a.Delay));
-        Assert.True(b.Rms < a.Rms);
-        Assert.True(b.MaxJump < a.MaxJump);
-        Assert.True(b.MaxAfter < a.MaxAfter);
+        Assert.True(Math.Abs(b.Delay) <= Math.Abs(a.Delay));
+        Assert.Equal(a.Rms, b.Rms);
+        Assert.Equal(a.MaxJump, b.MaxJump);
+        Assert.Equal(a.MaxAfter, b.MaxAfter);
     }
 
     private sealed class Score

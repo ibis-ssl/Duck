@@ -176,22 +176,23 @@ public sealed class Cm4MatchComparisonTests
         Assert.DoesNotContain("224.5.", result.Error);
     }
 
-    /// <summary>採点時刻では失効済みでも、同じ機体の推定状態に残る指令の差は比較できる。</summary>
+    /// <summary>採点の撮影時刻で失効した指令を、その後の補正済み状態に持ち越さない。</summary>
     /// <param name="mode">単発指令または撮影の間で失効する間欠指令。</param>
     [Theory]
     [InlineData("expiredCommand")]
     [InlineData("intermittentCommand")]
-    public void ScoredEffectOutlivesCommandFreshness(string mode)
+    public void ExpiredCommandDoesNotLeaveAScoredEffect(string mode)
     {
         var (code, json, error) = Run(mode);
-        Assert.True(code == 0, error + json);
+        Assert.Equal(2, code);
+        Assert.NotEmpty(error);
         using var parsed = JsonDocument.Parse(json);
         var root = parsed.RootElement;
-        Assert.True(root.GetProperty("comparable").GetBoolean());
+        Assert.False(root.GetProperty("comparable").GetBoolean());
         var scores = root.GetProperty("results");
         Assert.Equal(136, scores.GetProperty("scored").GetInt32());
         Assert.Equal(0, scores.GetProperty("scoredWithCommand").GetInt32());
-        Assert.True(scores.GetProperty("scoredWithCommandEffect").GetInt32() > 0);
+        Assert.Equal(0, scores.GetProperty("scoredWithCommandEffect").GetInt32());
     }
 
     /// <summary>別の撮影条件、対応しない位置、指令なし、破損したパケットは有効な比較として報告しない。</summary>
