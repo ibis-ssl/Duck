@@ -177,15 +177,21 @@ public sealed class RobotCommandPredictionTests(ITestOutputHelper output)
     }
 
     /// <summary>停止後の指令方向の変更に、変更前の横ずれを再利用しない。</summary>
-    [Fact]
-    public void ANewDirectionDoesNotReuseOldLateralDrift()
+    /// <param name="switchAt">横ずれが終わる時刻、またはその後に新指令へ切り替える時刻。</param>
+    [Theory]
+    [InlineData(560)]
+    [InlineData(570)]
+    [InlineData(960)]
+    public void ANewDirectionDoesNotReuseOldLateralDrift(int switchAt)
     {
         var engine = new TrackerEngine(Blue);
-        for (var t = 0; t <= 1360; t += 10)
+        var baseline = new TrackerEngine();
+        for (var t = 0; t <= switchAt + 400; t += 10)
         {
             var robot = Read(engine, Frame(t + 100, y: Drift(t, 320)));
-            if (t >= 960) Assert.InRange(Math.Abs(robot.VYMmPerS), 0, 1);
-            if (t >= 160) Queue(engine, t, t < 960 ? 1000 : 0, t < 960 ? 0 : 1000);
+            var observationOnly = Read(baseline, Frame(t + 100, y: Drift(t, 320)));
+            if (t >= switchAt) Assert.InRange(Math.Abs(robot.VYMmPerS - observationOnly.VYMmPerS), 0, 1);
+            if (t >= 160) Queue(engine, t, t < switchAt ? 1000 : 0, t < switchAt ? 0 : 1000);
         }
     }
 

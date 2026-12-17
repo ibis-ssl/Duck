@@ -30,7 +30,7 @@ internal sealed class RobotCommandHistory
 
     // 4 m/s² なら 80 ms で 12.8 mm 動く。同じカメラの実測が 12 mm（主カメラの 3σ）以内なら、
     // 壁に当たった場合などを想定し、同じ指令だけで動き続けていると推定しない。
-    // 有効な移動指令がある間、横や後ろへの移動でこの判定を解除しない。
+    // 有効な移動指令がある間、最近の指令軸上の移動がないとこの判定を解除しない。
     internal void Observe(RobotSample sample)
     {
         if (anchor is { } first && sample.SourceNs - lastSeenNs < ResponseNs)
@@ -80,9 +80,30 @@ internal sealed class RobotCommandHistory
             if (timeNs > sample.SourceNs) continue;
             if (sample.SourceNs - timeNs < LifetimeNs && goal is { IsStop: false } target)
             {
-                // 指令軸上の押し戻しは横ずれではない。起点を長く取り残さない。
-                var distanceOnAxis = Math.Abs(dx * target.Vx + dy * target.Vy) / double.Hypot(target.Vx, target.Vy);
-                return distanceOnAxis >= 40 * seconds;
+                var speed = double.Hypot(target.Vx, target.Vy);
+                var since = timeNs;
+                // 30 度以上の指令方向の変更や指令の途切れをまたがない。
+                for (var j = i - 1; j >= 0 && since > first.SourceNs; j--)
+                {
+                    var (time, previous, _) = commands[j];
+                    if (since - time >= LifetimeNs || previous is not { IsStop: false } prior
+                        || prior.Vx * target.Vx + prior.Vy * target.Vy < Math.Sqrt(.75) * speed * double.Hypot(prior.Vx, prior.Vy))
+                    {
+                        break;
+                    }
+                    since = time;
+                }
+
+                foreach (var seen in recent)
+                {
+                    if (seen.SourceNs < since) continue;
+                    var duration = (sample.SourceNs - seen.SourceNs) * 1e-9;
+                    if (duration < .02) return false;
+                    // 指令軸上の押し戻しは横ずれではない。起点を長く取り残さない。
+                    var along = (sample.Value.X - seen.Value.X) * target.Vx + (sample.Value.Y - seen.Value.Y) * target.Vy;
+                    return Math.Abs(along) / speed >= 40 * duration;
+                }
+                return false;
             }
             break;
         }
