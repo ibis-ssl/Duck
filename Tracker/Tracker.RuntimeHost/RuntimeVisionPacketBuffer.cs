@@ -1,16 +1,23 @@
+using System.Threading.Channels;
+
 namespace Tracker.RuntimeHost;
 
 /// <summary>
-/// RuntimeHost receiver が受信し、operation loop が周期的に取り出す latest SSL-Vision packet buffer。
+/// Vision の未処理分を保持し、受信時に追跡処理を起こす。
 /// </summary>
 public sealed class RuntimeVisionPacketBuffer
 {
     private readonly object gate = new();
+    // 通知は未処理分があるという合図だけ。受信側で追跡を実行せず、連続した通知は一つにまとめる。
+    private readonly Channel<bool> available = Channel.CreateBounded<bool>(1);
     private readonly Dictionary<uint, RuntimeVisionPacket> latestDetectionPacketsByCamera = [];
     private RuntimeVisionPacket? latestNonDetectionPacket;
 
+    internal ValueTask<bool> WaitForPacketAsync(CancellationToken cancellationToken) =>
+        available.Reader.ReadAsync(cancellationToken);
+
     /// <summary>
-    /// 同一周期・同一カメラでは新しい撮影を保存する。撮影時刻が不明・同値の場合や、
+    /// 取り出し前に同じカメラから複数届いた場合は新しい撮影を保存する。撮影時刻が不明・同値の場合や、
     /// 後着側に固有の形状がある場合、先着側と別の形状が混在する場合は後着を優先する。
     /// </summary>
     public void StorePacket(SSL_WrapperPacket packet, DateTimeOffset receivedAt)
@@ -46,6 +53,7 @@ public sealed class RuntimeVisionPacketBuffer
                 latestNonDetectionPacket = runtimePacket;
             }
 
+            available.Writer.TryWrite(true);
             return replacedPacket;
         }
     }
@@ -88,6 +96,8 @@ public sealed class RuntimeVisionPacketBuffer
                 .Concat(latestNonDetectionPacket is null ? [] : [latestNonDetectionPacket])
                 .OrderBy(packet => packet.ReceivedAt)
                 .ToArray();
+            // 通知の受け取りからここまでに届いた分も今回一緒に取り出す。
+            available.Reader.TryRead(out _);
             latestDetectionPacketsByCamera.Clear();
             latestNonDetectionPacket = null;
             return true;

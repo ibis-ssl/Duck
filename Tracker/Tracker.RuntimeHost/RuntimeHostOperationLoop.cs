@@ -4,7 +4,7 @@ using Tracker.Core;
 namespace Tracker.RuntimeHost;
 
 /// <summary>
-/// RuntimeHost の周期 tick ごとに latest SSL-Vision packet を tracker coordinator へ投入する。
+/// 受信済みの SSL-Vision パケットをカメラごとにまとめて追跡へ渡す。
 /// </summary>
 public sealed class RuntimeHostOperationLoop
 {
@@ -108,6 +108,14 @@ public sealed class RuntimeHostOperationLoop
             }
 
             return true;
+        }
+    }
+
+    internal void RefreshSettings()
+    {
+        lock (gate)
+        {
+            ApplyLiveSettings();
         }
     }
 

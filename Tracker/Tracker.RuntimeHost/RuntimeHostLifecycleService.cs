@@ -1,33 +1,32 @@
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 
 using Tracker.Diagnostics.Mcap;
 
 namespace Tracker.RuntimeHost;
 
 /// <summary>
-/// RuntimeHost tracker operation loop を周期 tick ごとに実行する hosted service。
+/// Vision の受信と設定の確認を直列に処理する。
 /// </summary>
 internal sealed class RuntimeHostLifecycleService : BackgroundService
 {
-    private readonly IOptions<RuntimeHostOptions> options;
+    private readonly RuntimeVisionPacketBuffer packetBuffer;
     private readonly IRuntimeHostTickSource tickSource;
     private readonly RuntimeHostOperationLoop operationLoop;
     private readonly ILogger<RuntimeHostLifecycleService> logger;
     private readonly McapHostExecutionFailure executionFailure;
 
     /// <summary>
-    /// RuntimeHost options、tick source、operation loop を受け取って hosted service を作成する。
+    /// Vision の受信先、設定の確認周期、追跡処理と障害の記録先を受け取る。
     /// </summary>
     public RuntimeHostLifecycleService(
-        IOptions<RuntimeHostOptions> options,
+        RuntimeVisionPacketBuffer packetBuffer,
         IRuntimeHostTickSource tickSource,
         RuntimeHostOperationLoop operationLoop,
         ILogger<RuntimeHostLifecycleService> logger,
         McapHostExecutionFailure executionFailure)
     {
-        this.options = options;
+        this.packetBuffer = packetBuffer;
         this.tickSource = tickSource;
         this.operationLoop = operationLoop;
         this.logger = logger;
@@ -35,34 +34,65 @@ internal sealed class RuntimeHostLifecycleService : BackgroundService
     }
 
     /// <summary>
-    /// options validation が起動時に走るように options を materialize し、operation loop を開始する。
+    /// 受信待ちを開始し、ホストの停止時に待ちを解除する。
     /// </summary>
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
         executionFailure.RunServiceAsync(RunAsync, stoppingToken);
 
     private async Task RunAsync(CancellationToken stoppingToken)
     {
-        _ = options.Value.OperationLoopIntervalMilliseconds;
-
-        while (!stoppingToken.IsCancellationRequested)
+        using var waits = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        var packet = packetBuffer.WaitForPacketAsync(waits.Token).AsTask();
+        var settings = tickSource.WaitForNextTickAsync(waits.Token).AsTask();
+        try
         {
-            try
+            while (!stoppingToken.IsCancellationRequested)
             {
-                if (!await tickSource.WaitForNextTickAsync(stoppingToken))
+                // 負けた待機を作り直すと、次の受信通知を未使用の待機が奪ってしまう。
+                await Task.WhenAny(packet, settings);
+                stoppingToken.ThrowIfCancellationRequested();
+                if (settings.IsCompleted)
                 {
-                    break;
+                    if (!await settings)
+                    {
+                        break;
+                    }
+
+                    settings = tickSource.WaitForNextTickAsync(waits.Token).AsTask();
                 }
 
-                _ = operationLoop.ProcessLatestPacket();
+                var received = packet.IsCompleted;
+                try
+                {
+                    if (received)
+                    {
+                        await packet;
+                        operationLoop.ProcessLatestPacket();
+                    }
+                    else
+                    {
+                        operationLoop.RefreshSettings();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    logger.LogError(ex, "RuntimeHost tracker operation loop failed.");
+                }
+                finally
+                {
+                    if (received)
+                    {
+                        packet = packetBuffer.WaitForPacketAsync(waits.Token).AsTask();
+                    }
+                }
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(ex, "RuntimeHost tracker operation loop failed.");
-            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            waits.Cancel();
         }
     }
 }
