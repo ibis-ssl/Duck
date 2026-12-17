@@ -44,6 +44,7 @@ internal sealed class RuntimeHostLifecycleService : BackgroundService
         using var waits = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         var packet = packetBuffer.WaitForPacketAsync(waits.Token).AsTask();
         var settings = tickSource.WaitForNextTickAsync(waits.Token).AsTask();
+        var pendingInput = false;
         try
         {
             while (!stoppingToken.IsCancellationRequested)
@@ -62,12 +63,19 @@ internal sealed class RuntimeHostLifecycleService : BackgroundService
                 }
 
                 var received = packet.IsCompleted;
+                if (received)
+                {
+                    await packet;
+                    pendingInput = true;
+                }
+
                 try
                 {
-                    if (received)
+                    if (pendingInput)
                     {
-                        await packet;
+                        // 設定の反映で取り出し前に失敗したら、次の通知か設定確認で残った入力を再試行する。
                         operationLoop.ProcessLatestPacket();
+                        pendingInput = false;
                     }
                     else
                     {

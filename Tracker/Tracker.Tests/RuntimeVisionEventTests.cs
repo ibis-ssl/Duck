@@ -2,6 +2,7 @@ using System.Threading.Channels;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Tracker.Core;
 using Tracker.RuntimeHost;
 using Tracker.Tests.Contracts;
@@ -89,7 +90,54 @@ public sealed class RuntimeVisionEventTests
         await host.StopAsync(limit.Token);
     }
 
-    private static IHost BuildHost(ObservedEngine engine, ManualTicks ticks)
+    /// <summary>受信時の設定変更が不正でも、設定を直せば新しい受信を待たずに残った撮影を一度だけ処理する。</summary>
+    [Fact]
+    public async Task PendingInputSurvivesRejectedSettingsReload()
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var engine = new ObservedEngine();
+        var ticks = new ManualTicks();
+        var errors = new ReloadErrors();
+        using var host = BuildHost(engine, ticks, errors);
+        var config = (IConfigurationRoot)host.Services.GetRequiredService<IConfiguration>();
+        await host.StartAsync(limit.Token);
+        config["Tracker:RobotTrackingMode"] = "unknown";
+        config.Reload();
+        Store(host.Services.GetRequiredService<RuntimeVisionPacketBuffer>(), 42);
+        Assert.IsType<InvalidOperationException>(await errors.Reported.Task.WaitAsync(limit.Token));
+        Assert.False(engine.HasMore);
+
+        config["Tracker:RobotTrackingMode"] = "ErForce";
+        config.Reload();
+        await ticks.AdvanceTwiceAsync(limit.Token);
+        await host.StopAsync(limit.Token);
+        Assert.True(engine.HasMore);
+        Assert.Equal(42u, await engine.NextAsync(limit.Token));
+        Assert.False(engine.HasMore);
+    }
+
+    private sealed class ReloadErrors : ILogger<RuntimeHostLifecycleService>
+    {
+        internal TaskCompletionSource<Exception?> Reported { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>設定の失敗を検出するだけなのでスコープは使わない。</summary>
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        /// <summary>設定の反映に失敗したときだけテストへ知らせる。</summary>
+        public bool IsEnabled(LogLevel logLevel) => logLevel == LogLevel.Error;
+
+        /// <summary>設定を直す前に最初の失敗を待てるようにする。</summary>
+        public void Log<TState>(LogLevel level, EventId id, TState state, Exception? error,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (IsEnabled(level))
+            {
+                Reported.TrySetResult(error);
+            }
+        }
+    }
+
+    private static IHost BuildHost(ObservedEngine engine, ManualTicks ticks, ReloadErrors? errors = null)
     {
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { DisableDefaults = true });
         builder.Configuration.AddInMemoryCollection();
@@ -99,6 +147,10 @@ public sealed class RuntimeVisionEventTests
         builder.Configuration["Tracker:Profiles:default:Engine:ReorderWindowNs"] = "10000000";
         builder.Configuration["Tracker:Profiles:default:Engine:MergeWindowNs"] = "0";
         builder.Services.AddRuntimeHost(builder.Configuration);
+        if (errors is not null)
+        {
+            builder.Services.AddSingleton<ILogger<RuntimeHostLifecycleService>>(errors);
+        }
         builder.Services.AddSingleton<ITrackerEngine>(engine);
         builder.Services.AddSingleton<IRuntimeHostTickSource>(ticks);
         return builder.Build();
