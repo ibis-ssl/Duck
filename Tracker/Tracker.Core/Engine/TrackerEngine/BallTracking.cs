@@ -441,8 +441,8 @@ public sealed partial class TrackerEngine
         }
 
         // 未確定の二枚の間に、後着した別カメラの観測が差し込まれることがある。
-        // 一台だけの証拠を連続と数えるのは、その撮影の補正期限を過ぎた後に限る。
-        if (next.HasFreshObservation && (replayArrivalOrder is null || next.LastVisibleTimestampNs < replayCutoffNs))
+        // 単独の撮影が期限を過ぎても、同じ組に後着する別カメラがあれば判定は変わり得る。
+        if (replayArrivalOrder is null && next.HasFreshObservation)
         {
             if (next.InternalTrackId == pendingPrimaryBallId)
             {

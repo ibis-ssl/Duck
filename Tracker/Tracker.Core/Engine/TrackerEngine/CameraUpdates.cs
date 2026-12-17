@@ -6,7 +6,6 @@ public sealed partial class TrackerEngine
     private const int CameraObservationLimit = 64;
     private bool cameraUpdates;
     private readonly long? replayArrivalOrder;
-    private readonly long replayCutoffNs;
     private TrackerFrame? lastAnnouncedBallFrame;
     private int? pendingPrimaryBallId;
 
@@ -81,7 +80,7 @@ public sealed partial class TrackerEngine
             pendingDetections.RemoveAll(d => d.EventTimestampNs <= lastCommittedGroupCloseTimestampNs);
         }
 
-        var current = new TrackerEngine(this, arrival.ArrivalOrder, cutoff);
+        var current = new TrackerEngine(this, arrival.ArrivalOrder);
         for (var i = start; i < groups.Count - 1; i++)
         {
             current.CommitGroup(groups[i], settings, frames, events, advanceOnly: true);
@@ -103,12 +102,10 @@ public sealed partial class TrackerEngine
     }
 
     // 未確定分は呼び出し元が再生する。確定済みの球の状態は不変、各機体の追跡履歴は独立させる。
-    private TrackerEngine(TrackerEngine settled, long arrivalOrder, long cutoff)
+    private TrackerEngine(TrackerEngine settled, long arrivalOrder)
     {
         cameraUpdates = true;
         replayArrivalOrder = arrivalOrder;
-        replayCutoffNs = cutoff;
-        pendingPrimaryBallId = settled.pendingPrimaryBallId;
         OnRobotObservation = settled.OnRobotObservation;
         robotSession = settled.robotSession.CopyForReplay();
         cameraBallTrackStates = new(settled.cameraBallTrackStates);

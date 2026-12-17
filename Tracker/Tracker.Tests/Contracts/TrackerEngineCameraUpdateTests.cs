@@ -146,7 +146,7 @@ public sealed class TrackerEngineCameraUpdateTests
     {
         var engine = new TrackerEngine();
         var writer = new TrackerPacketGenerator("ibis", "ibis");
-        for (uint i = 0; i < 10; i++)
+        for (uint i = 0; i < 11; i++)
         {
             var t = 1 + 0.016 * i;
             var a = Output(engine, CreateDetectionPacket(i, 0,
@@ -164,9 +164,40 @@ public sealed class TrackerEngineCameraUpdateTests
             }
             if (i >= 7)
             {
-                var moved = i >= (pair ? 8 : 9);
+                // 単眼では二回目（i = 8）の組に別カメラが加われなくなる 20 ms 超まで待つ。
+                var moved = i >= (pair ? 8 : 10);
                 Assert.Equal(moved ? -3f : 0f, writer.Generate(a).TrackedFrame.Balls[0].Pos.X);
             }
+        }
+    }
+
+    /// <summary>別カメラが後から訂正できる撮影は、単眼での再配置を裏付ける二度目の証拠にしない。</summary>
+    /// <param name="warmup">二台で静止球を観測してから外れ値を与えるまでの組数。</param>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(4)]
+    public void ASecondObservationIsNotEvidenceUntilItsGroupCloses(int warmup)
+    {
+        var engine = new TrackerEngine();
+        var writer = new TrackerPacketGenerator("ibis", "ibis");
+        for (var i = -warmup; i <= 0; i++)
+        {
+            Check(i * 16, 0, 0);
+            Check(i * 16, 1, 0);
+        }
+        Check(16, 0, 3000);
+        Check(32, 0, 3000);
+        Check(48, 0, 0);
+        Check(39, 1, 0); // 9 ms 前の撮影が 32 ms の組を訂正する。
+        Check(64, 0, 0);
+
+        void Check(int timeMs, uint camera, float x)
+        {
+            var packet = CreateDetectionPacket((uint)(timeMs + warmup * 16), camera,
+                balls: [CreateBall(x)], captureTimeSeconds: 1 + timeMs / 1000.0);
+            var frame = Output(engine, packet);
+            Assert.Equal(0f, writer.Generate(frame).TrackedFrame.Balls[0].Pos.X);
+            Assert.Equal(1, frame.PrimaryBallTrackId);
         }
     }
 
