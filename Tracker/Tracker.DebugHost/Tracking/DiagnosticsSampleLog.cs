@@ -92,7 +92,7 @@ public sealed record DiagnosticsSampleRecord(
             Robots: robots);
     }
 
-    private static TrackerPacketSnapshotSemanticSummary CreateTrackedSemanticSummary(TrackerFrame frame)
+    internal static TrackerPacketSnapshotSemanticSummary CreateTrackedSemanticSummary(TrackerFrame frame)
     {
         var balls = frame.Balls
             .Select((ball, index) => new TrackerPacketSnapshotBallSummary(
