@@ -155,17 +155,25 @@ public sealed class PostGameTransportTests
             next with { FrameNumber = 44 }));
     }
 
-    /// <summary>中継側で時計を読む専用の経路では、UDP やシミュレータの操作を要求しない。</summary>
+    /// <summary>中継の時計が異なる場合でも、受信前後の境界と世界モデルは Crane の時計だけで照合する。</summary>
     [Fact]
-    public async Task ClockProbeUsesTheReadOnlyTransferCommand()
+    public async Task BothClockBoundsBelongToCrane()
     {
-        var udp = new ComposeMatchUdp((_, args) =>
+        var readings = new Queue<string>(["time:[123] 1000000\n", "time:[123] 1005001\n"]);
+        Task<string> Compose(CancellationToken _, string[] args)
         {
-            Assert.Equal(["exec", "-T", "development-udp-transfer", "dotnet",
-                "/app/Duck.Testing.DevelopmentUdpTransfer.dll", "--post-game-clock"], args);
-            return Task.FromResult("time:[123] 1000000\n");
-        });
-        Assert.Equal(Lower, await udp.ReadPostGameClockAsync(CancellationToken.None));
+            Assert.Equal(["exec", "-T", "crane"], args[..3]);
+            Assert.Contains("CLOCK_MONOTONIC", args[^1]);
+            return Task.FromResult(readings.Dequeue());
+        }
+
+        var lower = await PostGameTransport.ReadCraneClockAsync(Compose, CancellationToken.None);
+        var receipt = Assert.IsType<PostGameReceipt>(PostGameTransport.ReadReceipt(Sample, new(lower, Teams)));
+        var upper = await PostGameTransport.ReadCraneClockAsync(Compose, CancellationToken.None);
+        var evidence = PostGameTransport.Confirm(VerifiedReferee(), Start, Health(), Ibis, Next, lower, receipt,
+            upper, Start.AddSeconds(4), Health(vision: 5, tracker: 5, frame: 100));
+        Assert.Equal(Lower, evidence.AfterTracker);
+        Assert.Equal(1_005_001, evidence.AfterCrane.MonotonicNs);
     }
 
     /// <summary>時計が不明なときは UTC やネットワーク名前空間で代用しない。</summary>
@@ -269,7 +277,10 @@ public sealed class PostGameTransportTests
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true };
         const string ordinary = "{\"runId\":\"abc\", \"termination\":{\"cause\":1}}";
         Assert.Equal(ordinary, PostGameTransport.WithEvidence(ordinary, null, options));
-        using var json = JsonDocument.Parse(PostGameTransport.WithEvidence(ordinary, Confirm(upper), options));
+        using var json = JsonDocument.Parse(PostGameTransport.WithEvidence(ordinary, Confirm(upper), options,
+            [new("END_GAME", "send_completed_locally", Start)]));
+        var send = Assert.Single(json.RootElement.GetProperty("guardedSends").EnumerateArray());
+        Assert.Equal("END_GAME", send.GetProperty("commandName").GetString());
         Assert.Equal("abc", json.RootElement.GetProperty("runId").GetString());
         Assert.Equal(1, json.RootElement.GetProperty("termination").GetProperty("cause").GetInt32());
         var referee = json.RootElement.GetProperty("postGameTransportEvidence").GetProperty("referee");

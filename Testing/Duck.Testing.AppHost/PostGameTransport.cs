@@ -94,6 +94,16 @@ internal static class PostGameTransport
             throw new InvalidDataException("No advancing ibis frames after the post-game Vision observation.");
     }
 
+    // Docker Desktop ではネットワークを共有していても各コンテナの時計が同じとは限らない。
+    // Crane の受信前後を同じコンテナの CLOCK_MONOTONIC で挟む。時計を読めなければ代用しない。
+    internal static async Task<PostGameClock> ReadCraneClockAsync(
+        Func<CancellationToken, string[], Task<string>> compose, CancellationToken token)
+    {
+        const string probe = """printf "%s %.0f\n", readlink("/proc/self/ns/time"), clock_gettime(CLOCK_MONOTONIC) * 1e9""";
+        return ParseClock(await compose(token, ["exec", "-T", "crane", "/usr/bin/perl",
+            "-MTime::HiRes=clock_gettime,CLOCK_MONOTONIC", "-e", probe]));
+    }
+
     internal static PostGameClock ParseClock(string output)
     {
         var fields = output.Trim().Split(' ');
@@ -109,7 +119,7 @@ internal static class PostGameTransport
         var newline = output.IndexOf('\n');
         var timeNamespace = newline < 0 ? null : output[..newline].TrimEnd('\r');
         if (timeNamespace is null || timeNamespace != boundary.Clock.TimeNamespace)
-            throw new InvalidDataException("Crane and the UDP observer do not share a verified time namespace.");
+            throw new InvalidDataException("The Crane observation does not match the verified Crane time namespace.");
         var message = output[(newline + 1)..].TrimEnd();
         if (message.EndsWith("\n---", StringComparison.Ordinal))
             message = message[..^3];
@@ -167,11 +177,15 @@ internal static class PostGameTransport
         return new(referee, first, vision, trackerBaseline, lower, receipt, upper, last);
     }
 
-    internal static string WithEvidence(string result, PostGameTransportEvidence? evidence, JsonSerializerOptions options)
+    internal static string WithEvidence(string result, PostGameTransportEvidence? evidence, JsonSerializerOptions options,
+        IReadOnlyList<WindowsMatchGuardedSend>? guardedSends = null)
     {
-        if (evidence is null) return result;
+        if (evidence is null && guardedSends is null) return result;
         var document = JsonNode.Parse(result)!.AsObject();
-        document["postGameTransportEvidence"] = JsonSerializer.SerializeToNode(evidence, options);
+        if (evidence is not null)
+            document["postGameTransportEvidence"] = JsonSerializer.SerializeToNode(evidence, options);
+        if (guardedSends is not null)
+            document["guardedSends"] = JsonSerializer.SerializeToNode(guardedSends, options);
         return document.ToJsonString(options);
     }
 
