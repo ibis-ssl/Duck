@@ -308,7 +308,7 @@ public sealed class SslLogRecordReaderTests
         Assert.Equal(sendCompletedUtc.AddSeconds(2), observedFrame.ReceivedAtUtc);
     }
 
-    /// <summary>パケット時刻が欠落またはゼロの審判記録は件数に含めても配置指示との一致とは判定しないことを確認します。</summary>
+    /// <summary>パケット時刻が欠落またはゼロの STOP 指令2件を審判記録に数える一方、黄チームのボール配置指示とは一致しないことを確認します。</summary>
     [Fact]
     public void DoesNotMatchRefereePacketWithoutAPresentPositivePacketTimestamp()
     {
@@ -888,7 +888,7 @@ public sealed class SslLogRecordReaderTests
         Assert.False(report.ActiveWindows.Single().TigersMoved);
     }
 
-    /// <summary>Vision 検出がコンテナ起動前の場合や入力が古くなった場合は、新しい3種類の記録が揃ったとは判定しないことを確認します。</summary>
+    /// <summary>Vision 検出がコンテナ起動の1秒前のため、起動4秒後も全入力の有効期限が切れた40秒後も、新しい3種類の記録が揃ったとは判定しないことを確認します。</summary>
     [Fact]
     public void RequiresAllThreeInputTypesToBeFreshWithinCurrentContainerGeneration()
     {
