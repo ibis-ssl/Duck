@@ -257,6 +257,131 @@ public sealed class RobotCommandPredictionTests(ITestOutputHelper output)
         Assert.Equal(72, added, 3); // 4,000 mm/s² × (1508 − 1490) ms。
     }
 
+    /// <summary>横方向だけが交互にずれる撮影から、静止中の進行方向に大きな速度を足さない。</summary>
+    /// <param name="cameras">撮影に使うカメラの数。</param>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void SidewaysNoiseDoesNotReviveASustainedForwardCommand(int cameras)
+    {
+        var engine = new TrackerEngine(Blue);
+        for (var t = 0; t <= 680; t += 10)
+        {
+            var output = Read(engine, FrameWithLateralNoise(t, cameras, 0));
+            if (t >= 400)
+            {
+                Assert.InRange(Math.Abs(output.VXMmPerS), 0, 80);
+            }
+            if (t >= 100)
+            {
+                QueueForward(engine, 1000 + t);
+            }
+        }
+    }
+
+    /// <summary>全カメラで機体を見失っても、再検出後は撮影で確認できた発進に追従する。</summary>
+    /// <param name="cameras">撮影に使うカメラの数。</param>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void ARealLaunchCatchesUpAfterAllCamerasRegainTheRobot(int cameras)
+    {
+        const int launch = 500;
+        const int missingFor = 60;
+        var engine = new TrackerEngine(Blue);
+        var firstHalf = -1;
+        var error2 = 0d;
+        var count = 0;
+        for (var t = 0; t <= launch + 180; t += 10)
+        {
+            var elapsed = Math.Max(t - launch, 0);
+            var x = 0.002f * elapsed * elapsed;
+            var packet = t > launch && t <= launch + missingFor
+                ? Frame(1000 + t, missing: true)
+                : FrameWithLateralNoise(t, cameras, x);
+            var output = Read(engine, packet);
+            if (elapsed > missingFor)
+            {
+                // 4,000 mm/s² で 1,000 mm/s を指令した場合、500 mm/s に達するのは発進の 125 ms 後。
+                if (firstHalf < 0 && output.VXMmPerS >= 500)
+                {
+                    firstHalf = elapsed;
+                }
+                var error = output.VXMmPerS - 4 * elapsed;
+                error2 += error * error;
+                count++;
+            }
+            if (t >= 100)
+            {
+                QueueForward(engine, 1000 + t);
+            }
+        }
+
+        Assert.InRange(firstHalf, 120, 135);
+        Assert.InRange(Math.Sqrt(error2 / count), 0, 60);
+    }
+
+    /// <summary>欠測の間に一枚だけ前方へずれても、移動指令からの加速を再開しない。</summary>
+    [Fact]
+    public void OneNoisyReacquisitionDoesNotResumeAccelerationDuringTheNextGap()
+    {
+        var engine = new TrackerEngine(Blue);
+        for (var t = 0; t <= 560; t += 10)
+        {
+            Read(engine, Frame(1000 + t, missing: t > 500));
+            if (t >= 100)
+            {
+                QueueForward(engine, 1000 + t);
+            }
+        }
+
+        var isolated = Read(engine, Frame(1570, x: 10));
+        QueueForward(engine, 1570);
+        for (var t = 580; t <= 630; t += 10)
+        {
+            var projection = Read(engine, Frame(1000 + t, missing: true));
+            Assert.Equal(isolated.VXMmPerS, projection.VXMmPerS, 3);
+            QueueForward(engine, 1000 + t);
+        }
+    }
+
+
+    /// <summary>欠測前に座標が変わっても、再検出後に位置が変わらなければ発進としない。</summary>
+    /// <param name="loseAgain">再検出の次から再び見失う場合は真。</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MotionBeforeTheGapDoesNotCountAsMotionAfterIt(bool loseAgain)
+    {
+        var engine = new TrackerEngine(Blue);
+        TrackedRobotState? result = null;
+        for (var t = 0; t <= 610; t += 10)
+        {
+            var missing = (t > 500 && t < 570) || (loseAgain && t > 570);
+            result = Read(engine, Frame(1000 + t, x: t <= 480 ? -12 : 0, missing: missing));
+            if (t >= 100)
+            {
+                QueueForward(engine, 1000 + t);
+            }
+        }
+
+        Assert.NotNull(result);
+        Assert.InRange(Math.Abs(result.VXMmPerS), 0, 80);
+    }
+
+
+    private static SSL_WrapperPacket FrameWithLateralNoise(int relativeMs, int cameras, float xMm)
+    {
+        var frame = relativeMs / 10;
+        var camera = frame % cameras;
+        var y = frame / cameras % 2 == 0 ? -9f : 9f;
+        var packet = Frame(1000 + relativeMs, xMm + 4 * camera, y);
+        packet.Detection.CameraId = (uint)camera;
+        packet.Detection.RobotsBlue[0].Confidence = 1;
+        return packet;
+    }
+
+
     private static TrackerEngine ObserveSidewaysOutlier(
         int cameras, int periodMs = 1, float initialX = 0, float otherX = 0)
     {
