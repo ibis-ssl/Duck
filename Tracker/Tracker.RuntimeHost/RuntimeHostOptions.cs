@@ -11,12 +11,12 @@ public sealed class RuntimeHostOptions
     public const string SectionName = "RuntimeHost";
 
     /// <summary>
-    /// tracker operation loop の既定周期。
+    /// 受信がない間も設定の変更を確認する既定の間隔（ミリ秒）。
     /// </summary>
     public const int DefaultOperationLoopIntervalMilliseconds = 16;
 
     /// <summary>
-    /// tracker operation loop の実行周期。
+    /// 設定の変更を確認する間隔（ミリ秒）。Vision の取り出しはこの周期を待たない。
     /// </summary>
     public int OperationLoopIntervalMilliseconds { get; init; } = DefaultOperationLoopIntervalMilliseconds;
 }

@@ -16,6 +16,32 @@ public sealed partial class DebugCaptureArchiveTests(TrackerContractFixture fixt
 {
     private readonly string folder = Directory.CreateTempSubdirectory("duck-capture-b2-").FullName;
 
+    /// <summary>画面とAPIのどちらで切り替えても、未指定の上書き値は実際に適用した値として録画します。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AcceptedSwitchWithoutExplicitOverridesRecordsConfiguredOverride(bool fromScreen)
+    {
+        var snapshots = new TrackedSnapshotStore();
+        var configured = new TrackerRuntimeOverrides { RobotTracker = new() { Gate = 0.63 } };
+        var (recorder, profiles) = Create(configuredOverrides: configured, snapshots: snapshots);
+        using (recorder)
+        {
+            var accepted = fromScreen
+                ? profiles.RequestScreenProfileSwitch("fast", snapshots.GetSnapshot().ProfileGeneration)
+                : profiles.RequestProfileSwitch("fast");
+            Assert.True(accepted);
+            recorder.SetRecording(true);
+            recorder.SetRecording(false);
+        }
+
+        var path = Assert.Single(Directory.GetFiles(folder, "*.mcap"));
+        var settings = Assert.Single(Read(path), row => row.Kind == "settings").Content.GetProperty("data");
+        Assert.Equal("fast", settings.GetProperty("appliedProfile").GetString());
+        Assert.Equal(0.63, settings.GetProperty("runtimeOverrides").GetProperty("robotTracker").GetProperty("gate").GetDouble());
+        Assert.Equal(0.63, settings.GetProperty("engine").GetProperty("robotTracker").GetProperty("gate").GetDouble());
+    }
+
     /// <summary>切替後の定義・上書き・実効値、壊れた生パケット、標本と外部追跡の対応が一つの録画に残ります。</summary>
     [Fact]
     public void CaptureReadsBackAppliedSettingsRawBytesAndExactSampleReferences()
@@ -96,6 +122,87 @@ public sealed partial class DebugCaptureArchiveTests(TrackerContractFixture fixt
         Assert.Throws<InvalidDataException>(() => recorder.SetRecording(false));
         Assert.EndsWith(".mcap.partial", Assert.Single(Directory.GetFiles(folder)));
     }
+
+    /// <summary>録画の確定中も生視覚と外部追跡の記録経路を止めず、停止した録画と次の録画を混ぜないことを確認します。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CaptureOffDoesNotBlockLiveInputsOrMixRecordings(bool settingsChanged)
+    {
+        var fixturePath = Path.Combine(AppContext.BaseDirectory, "Fixtures", "DebugHostCapture", "portable-v1.mcap");
+        var settings = Assert.Single(Read(fixturePath), row => row.Kind == "settings").Content.GetProperty("data").Clone();
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume = new ManualResetEventSlim();
+        var timeout = TimeSpan.FromSeconds(5);
+        var settingsReads = 0;
+        using var recorder = new DebugCaptureRecorder(folder, "capture", () =>
+        {
+            if (Interlocked.Increment(ref settingsReads) != 2)
+                return (0L, settings);
+
+            checking.SetResult();
+            if (!resume.Wait(TimeSpan.FromSeconds(30)))
+                throw new TimeoutException("確定の再開を受け取れませんでした。");
+            return (settingsChanged ? 1L : 0L, settings);
+        });
+        var capture = new VisionPacketCaptureRuntimeControl(false, changeCapture: recorder.SetRecording);
+        var endpoint = new IPEndPoint(IPAddress.Loopback, 1);
+        Assert.True(capture.SetEnabled(true));
+        recorder.Capture([1], endpoint, DateTimeOffset.UtcNow);
+
+        var stop = Task.Factory.StartNew(() => capture.SetEnabled(false), CancellationToken.None,
+            TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        Task? received = null;
+        try
+        {
+            await checking.Task.WaitAsync(timeout);
+            received = Task.Run(() =>
+            {
+                recorder.Capture([2], endpoint, DateTimeOffset.UtcNow);
+                recorder.CapturePacket(new TrackerWrapperPacket { Uuid = "during-stop" }, DateTimeOffset.UtcNow,
+                    endpoint.ToString(), "external", "during-stop");
+            });
+            await received.WaitAsync(timeout);
+            Assert.False(stop.IsCompleted);
+            Assert.Empty(Directory.GetFiles(folder, "*.mcap"));
+            Assert.Single(Directory.GetFiles(folder, "*.mcap.partial"));
+        }
+        finally
+        {
+            resume.Set();
+            await stop.WaitAsync(timeout);
+            if (received is not null)
+                await received.WaitAsync(timeout);
+        }
+
+        Assert.Equal(!settingsChanged, await stop);
+        Assert.False(capture.Enabled);
+        var previous = Directory.GetFiles(folder, "*.mcap");
+        if (settingsChanged)
+        {
+            Assert.NotNull(capture.LastError);
+            Assert.Empty(previous);
+            Assert.Single(Directory.GetFiles(folder, "*.mcap.partial"));
+        }
+        else
+        {
+            Assert.Null(capture.LastError);
+            var rows = Read(Assert.Single(previous));
+            Assert.DoesNotContain(rows, row => row.Kind == "tracker");
+            Assert.Equal((byte)1, ReadOnlyVisionByte(rows));
+        }
+
+        Assert.True(capture.SetEnabled(true));
+        recorder.Capture([3], endpoint, DateTimeOffset.UtcNow);
+        Assert.True(capture.SetEnabled(false));
+        var nextRows = Read(Assert.Single(Directory.GetFiles(folder, "*.mcap").Except(previous)));
+        Assert.DoesNotContain(nextRows, row => row.Kind == "tracker");
+        Assert.Equal((byte)3, ReadOnlyVisionByte(nextRows));
+    }
+
+    private static byte ReadOnlyVisionByte((string Kind, JsonElement Content)[] rows) =>
+        Assert.Single(Assert.Single(rows, row => row.Kind == "vision").Content.GetProperty("data")
+            .GetProperty("payload").GetBytesFromBase64());
 
     /// <summary>別の録画への切替にまたがった標本を混ぜず、新しい録画の標本だけを保存します。</summary>
     [Fact]
@@ -242,23 +349,26 @@ public sealed partial class DebugCaptureArchiveTests(TrackerContractFixture fixt
 
     /// <summary>通常の制御経路と同じ設定解決器・コーディネーターから録画を構成します。</summary>
     private (DebugCaptureRecorder, TrackerProfileRequestService) Create(TrackerObservationRegion? region = null,
-        IConfiguration? configuration = null)
+        IConfiguration? configuration = null, TrackerRuntimeOverrides? configuredOverrides = null,
+        TrackedSnapshotStore? snapshots = null)
     {
         var options = Options.Create(new TrackerOptions
         {
+            RuntimeOverrides = configuredOverrides ?? new(),
             PublishUdp = false,
             Profiles = new(StringComparer.OrdinalIgnoreCase) { ["default"] = new(), ["fast"] = new()
                 { RobotTracker = new() { Gate = 0.85 }, Publish = new() { Port = 12000 } } }
         });
+        snapshots ??= new TrackedSnapshotStore();
         var initial = TrackerConfigurationResolver.Resolve(options.Value);
         var coordinator = new TrackerCoordinator(fixture.CreateEngine(), fixture.CreatePacketGenerator(),
             new TrackerRuntimeResolvedOptions { Enabled = initial.Enabled, EngineSettings = initial.EngineSettings.WithObservationRegion(region),
-                PublisherOptions = initial.PublisherOptions }, new TrackedSnapshotStore(), new CountingPublisher(), []);
+                PublisherOptions = initial.PublisherOptions }, snapshots, new CountingPublisher(), []);
         var vision = Options.Create(new VisionReceiverOptions { PacketCapture = new() { DirectoryPath = folder } });
         var config = configuration ?? new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>
             { ["TrackerComparison:BallDistanceGateMeters"] = "0.75" }).Build();
         return (new DebugCaptureRecorder(options,vision,coordinator,initial.PublisherOptions,config),
-            new TrackerProfileRequestService(options,coordinator));
+            new TrackerProfileRequestService(options, coordinator, snapshots));
     }
 
     /// <summary>書込み側の内部状態ではなく、完成後のファイルを別の読取り器で検証します。</summary>

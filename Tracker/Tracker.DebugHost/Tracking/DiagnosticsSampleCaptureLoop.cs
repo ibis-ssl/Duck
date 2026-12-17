@@ -14,6 +14,9 @@ public sealed class DiagnosticsSampleCaptureLoop
     /// <summary>
     /// capture toggle、read-side snapshot provider、sample writer を接続する。
     /// </summary>
+    /// <param name="captureControl">採取時点で録画が有効かどうかを確認する先。</param>
+    /// <param name="snapshotProvider">生観測と追跡結果を同じ表示時点で取得する先。</param>
+    /// <param name="writer">採取処理または録画停止中の通知を受け取る記録先。</param>
     public DiagnosticsSampleCaptureLoop(
         VisionPacketCaptureRuntimeControl captureControl,
         VisionLiveDisplaySnapshotProvider snapshotProvider,

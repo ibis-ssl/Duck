@@ -1,5 +1,19 @@
 # B4：実際の DebugHost で録画し、MCAP だけを別設定へ移して再生する
 
+## B2・B3 統合後の親 #366 で確認した範囲
+
+[親ブランチの `58776eb`](https://github.com/ibis-ssl/Duck/commit/58776ebace4abe6b0a9b63e786b2ca2e248d86d9) を Linux x64、.NET SDK 10.0.401 でビルドしました。**この版で再確認したのは次の3点です。** 旧版の正常録画8本をすべて再試験したわけではありません。
+
+| 比較した入力・条件 | 親 `58776eb` で実際に確認した結果 |
+| --- | --- |
+| [正常な固定MCAP](https://github.com/ibis-ssl/Duck/blob/58776ebace4abe6b0a9b63e786b2ca2e248d86d9/Tracker/Tracker.Tests/Fixtures/DebugHostCapture/portable-v1.mcap) だけを別ディレクトリに置いた実DebugHost | `/diagnostics` で録画側の設定 `fast`、全3標本のうち最初の標本、ボール (10, 0) mm とフィールドを表示。起動設定は `default`・ゲート0.39 |
+| 同じMCAPの末尾8バイトだけを除いた対照を、別の実DebugHostで開く | HTTPは正常ファイルと同じ200だが、`MCAP file ended in the middle of a record` を表示。録画設定・標本・フィールドは表示しない |
+| 現行の録画・再生回帰テスト | [保存側](https://github.com/ibis-ssl/Duck/blob/58776ebace4abe6b0a9b63e786b2ca2e248d86d9/Tracker/Tracker.Tests/DebugCaptureArchiveTests.cs)・[再生側](https://github.com/ibis-ssl/Duck/blob/58776ebace4abe6b0a9b63e786b2ca2e248d86d9/Tracker/Tracker.Tests/DebugCaptureReplayTests.cs)の同一クラスを変更せず抽出して実行し、**60/60成功・スキップ0**。新規録画の復元、必須の座標がない観測と任意項目の有無が合わない観測の拒否を含む。全ソリューションのテスト件数ではない |
+
+**再現するには：** 上記コミットのDebugHostを再生専用（`Testing__DebugHost__ReplayOnly=true`）で起動します。`VisionReceiver__PacketCapture__DirectoryPath` には読み取り専用のMCAPを1本だけ置き、診断ログの保存先は別にします。2回目はLinuxの `head -c -8` で同じファイルの末尾を取り除いた対照を使います。どちらも `/health/vision` の受信は0件、再生前後でファイルのSHA-256は不変でした。正常：`ebc726c303145bcad97fa47df75d84524ec3e1d7d8a8f89c89a2b4474396a4c9`、末尾欠落：`7da442a4580c38bf0d06ce69adae4dd18b8300a5b4f07298ca0a7280b7b22c86`。通常のテストプロジェクトでは `--filter FullyQualifiedName~DebugCaptureArchiveTests` で同じクラスを選べます。
+
+**旧版の実測を分ける理由：** 読み取り・検証・生Vision照合の3ファイルは固定B3 `6f006909` と同一ですが、現在の親には録画終了時の処理などに変更があります。以下の190＋37標本・生Vision 420＋80件は下記の固定B2→B3での実測です。今回の末尾欠落は、旧版で使用したCRCの正しい矛盾2本とは異なる対照です。今回、当時の8本・矛盾2本そのものの再試験、実機・共有試合・手動CIは行っていません。
+
 ## 固定版の再受入（2026-12-18 JST）
 
 **B4 の保存・復元は、この固定版で合格です。** 録画は [B2 `dfd771b7`](https://github.com/ibis-ssl/Duck/commit/dfd771b77288d28114fd1fee23ad50d41b825438)、再生は [B3 `6f006909`](https://github.com/ibis-ssl/Duck/commit/6f006909c59f19d6c170dfd83e0e4de3cc19d87b)。以前の正常録画を同じバイト列のまま復元し、以前は正常表示された矛盾 2 本を、今度は設定も座標も表示せずに拒否しました。#370 のブランチにある古い B3 を試した結果ではありません。

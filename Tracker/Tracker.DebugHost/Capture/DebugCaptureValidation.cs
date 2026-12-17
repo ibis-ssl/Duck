@@ -13,7 +13,7 @@ internal static class DebugCaptureValidation
         => Visit(new McapReaderFactory(file), null, id, expected, expectedSettings);
 
     // 受け取った行は検査途中の仮データ。最後の確定記録を検証して戻るまでは画面に渡さない。
-    internal static void Visit(McapReaderFactory reader, Action<string, int, JsonElement>? visit,
+    internal static void Visit(McapReaderFactory reader, Action<string, int, DateTimeOffset, JsonElement>? visit,
         string? id = null, IReadOnlyDictionary<string, int>? expected = null, JsonElement? expectedSettings = null)
     {
         CheckFileIntegrity(reader);
@@ -112,7 +112,7 @@ internal static class DebugCaptureValidation
                     }
                 }
             }
-            visit?.Invoke(kind, n, data);
+            visit?.Invoke(kind, n, utc, data);
         }
         Require(complete && counts["settings"] == 1 && counts["sample"] == counts["render"], "確定記録・設定・描画標本が不足しています。");
     }
@@ -196,9 +196,10 @@ internal static class DebugCaptureValidation
         Require(double.IsFinite(interval) && interval > 0 && double.IsFinite(distance) && distance >= 0);
     }
 
-    internal static T ReadExact<T>(JsonElement row)
+    internal static T ReadExact<T>(JsonElement row, Action<T, JsonElement>? restore = null)
     {
         var value = row.Deserialize<T>(DebugCaptureArchive.Json);
+        if (value is not null) restore?.Invoke(value, row);
         Require(value is not null && JsonElement.DeepEquals(row, JsonSerializer.SerializeToElement(value, DebugCaptureArchive.Json)),
             $"録画の {typeof(T).Name} に欠落、未知の項目、または不正な値があります。");
         return value!;

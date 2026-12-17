@@ -13,6 +13,8 @@ public sealed class TrackerConnectionLibSnapshotRecorder : IDisposable
     /// <summary>
     /// live tracker manager と snapshot writer を接続し、以後の tracker 更新を保存対象にする。
     /// </summary>
+    /// <param name="manager">追跡パケットの更新通知を購読する先。</param>
+    /// <param name="writer">パケットと送信元の情報を渡す記録先。</param>
     public TrackerConnectionLibSnapshotRecorder(
         MultiTrackerManager<TrackerPacketAdapter> manager,
         Tracker.DebugHost.Capture.ITrackerCaptureInput writer)

@@ -104,6 +104,7 @@ internal sealed class DebugCaptureArchive : IDisposable
         return path;
     }
 
+    /// <summary>書き込み先を閉じます。一時ファイルを完成名に変更する処理は行いません。</summary>
     public void Dispose()
     {
         var previous = writer;
