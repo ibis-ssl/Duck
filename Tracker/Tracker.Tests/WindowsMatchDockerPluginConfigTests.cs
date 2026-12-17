@@ -2,8 +2,10 @@ using System.Text.Json.Nodes;
 
 namespace Tracker.Tests;
 
+/// <summary>Windows の試合用に Docker CLI の設定を複製する際の優先順と認証情報の扱いを検証します。</summary>
 public sealed class WindowsMatchDockerPluginConfigTests
 {
+    /// <summary>元の設定を変更せず、認証設定と追加ディレクトリ・ユーザー・システムの順でのプラグイン探索を維持することを確認します。</summary>
     [Theory]
     [InlineData(false, false, true, "system")]
     [InlineData(false, true, true, "source")]
@@ -57,6 +59,7 @@ public sealed class WindowsMatchDockerPluginConfigTests
         finally { trial.Delete(recursive: true); }
     }
 
+    /// <summary>不正な設定は複製せず、エラーに元のパスやテスト用のトークンを含めないことを確認します。</summary>
     [Fact]
     public void InvalidConfigurationDiagnosticOmitsPathsAndContents()
     {

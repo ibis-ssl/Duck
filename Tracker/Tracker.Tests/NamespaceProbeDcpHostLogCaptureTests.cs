@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Tracker.Tests;
 
+/// <summary>名前空間の検証中に収集する DCP ホストログの対象と記録量の制限を確認します。</summary>
 public sealed class NamespaceProbeDcpHostLogCaptureTests
 {
     private const string OwnerLogical = "namespace-probe-owner";
@@ -10,6 +11,7 @@ public sealed class NamespaceProbeDcpHostLogCaptureTests
     private const string FollowerLogical = "namespace-probe-follower";
     private const string FollowerPhysical = "duck-namespace-probe-follower-run_01";
 
+    /// <summary>検証対象について DCP のエラー以上のログと、書き出しのタイムアウト・資源削除を示すデバッグログだけを収集することを確認します。</summary>
     [Fact]
     public void LoggerFactoryCapturesOnlyTargetErrorsAndKnownFlushDebugTemplates()
     {
@@ -42,6 +44,7 @@ public sealed class NamespaceProbeDcpHostLogCaptureTests
         Assert.Contains(entries, entry => entry.Level == LogLevel.Debug && entry.Message.Contains("resource was deleted", StringComparison.Ordinal));
     }
 
+    /// <summary>本文より構造化された資源名を優先し、対象外の名前や複数の候補、部分一致では記録しないことを確認します。</summary>
     [Fact]
     public void StructuredResourceNameTakesPrecedenceAndAmbiguousNamesAreRejected()
     {
@@ -62,6 +65,7 @@ public sealed class NamespaceProbeDcpHostLogCaptureTests
         Assert.Empty(capture.Snapshot());
     }
 
+    /// <summary>論理名と物理名で同じ資源の記録件数を共有し、本文と例外文の合計文字数を制限して超過件数も残すことを確認します。</summary>
     [Fact]
     public void CombinedMessageAndExceptionAreLimitedAndAliasesShareTheResourceQuota()
     {

@@ -57,10 +57,27 @@ internal static class WindowsDevelopmentMatchInputs
             [new ComposeBindMount(directory, "/recording", ReadOnly: false)]);
     }
 
-    internal static IReadOnlyList<ComposeBindMount> PrepareFixture(string directory, string fixtures, string yellowTeam, int halfSeconds = 45,
-        bool reverseInitialSides = false)
+    internal static (int HalfSeconds, int HalfTimeSeconds, TimeSpan MaximumDuration) ReadTiming(Microsoft.Extensions.Configuration.IConfiguration configuration)
     {
-        if (halfSeconds is < 1 or > 148)
+        var half = ReadSeconds("HalfSeconds", configuration["Testing:WindowsMatch:HalfSeconds"], 1, 300);
+        var pause = ReadSeconds("HalfTimeSeconds", configuration["Testing:WindowsMatch:HalfTimeSeconds"] ?? "2", 0, 60);
+        return (half, pause, TimeSpan.FromSeconds(WindowsMatchTiming.MaximumSeconds(half, pause)));
+
+        static int ReadSeconds(string name, string? value, int min, int max)
+        {
+            if (!int.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seconds)
+                || seconds < min || seconds > max)
+                throw new InvalidOperationException($"Testing:WindowsMatch:{name} must be an integer from {min} to {max}.");
+            return seconds;
+        }
+    }
+
+    internal static IReadOnlyList<ComposeBindMount> PrepareFixture(string directory, string fixtures, string yellowTeam, int halfSeconds = 45,
+        bool reverseInitialSides = false, int halfTimeSeconds = 2)
+    {
+        if (halfTimeSeconds is < 0 or > 60)
+            throw new ArgumentOutOfRangeException(nameof(halfTimeSeconds));
+        if (halfSeconds is < 1 or > 300)
             throw new ArgumentOutOfRangeException(nameof(halfSeconds));
         var game = File.ReadAllText(Path.Combine(fixtures, "ssl-game-controller-match.yaml"));
         var lines = game.Split('\n');
@@ -68,10 +85,17 @@ internal static class WindowsDevelopmentMatchInputs
         var overtime = Array.FindIndex(lines, line => line.TrimEnd('\r') == "  overtime:");
         if (normal < 0 || overtime <= normal)
             throw new InvalidDataException("The shared Game Controller fixture has no normal half section.");
-        var halves = Enumerable.Range(normal + 1, overtime - normal - 1)
-            .Where(i => lines[i].StartsWith("    half-duration:", StringComparison.Ordinal)).ToArray();
-        if (halves.Length != 1) throw new InvalidDataException("The normal half duration is missing or ambiguous.");
-        lines[halves[0]] = "    half-duration: " + halfSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) + "s";
+        SetNormalDuration("half-duration", halfSeconds);
+        SetNormalDuration("half-time-duration", halfTimeSeconds);
+
+        void SetNormalDuration(string name, int seconds)
+        {
+            var matches = Enumerable.Range(normal + 1, overtime - normal - 1)
+                .Where(i => lines[i].StartsWith($"    {name}:", StringComparison.Ordinal)).ToArray();
+            if (matches.Length != 1) throw new InvalidDataException($"The normal {name} is missing or ambiguous.");
+            lines[matches[0]] = $"    {name}: {seconds.ToString(System.Globalization.CultureInfo.InvariantCulture)}s";
+        }
+
         var prepare = Array.FindIndex(lines, line => line.StartsWith("  prepare-timeout:", StringComparison.Ordinal));
         if (prepare < 0)
             throw new InvalidDataException("The shared Game Controller fixture has no prepare-timeout.");

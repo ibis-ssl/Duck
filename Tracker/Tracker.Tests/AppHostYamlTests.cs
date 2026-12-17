@@ -7,6 +7,32 @@ namespace Tracker.Tests;
 /// <summary>開発用起動設定を配布された YAML から読み、従来の優先順と異常時の境界を検証します。</summary>
 public sealed class AppHostYamlTests
 {
+    /// <summary>通常戦の試合時計を読み、休憩と Crane の録画を省略した旧設定でも既定値を維持することを確認します。</summary>
+    [Theory]
+    [InlineData(300, "HalfTimeSeconds: 0", 0, false, 30)]
+    [InlineData(300, "", 2, false, 30)]
+    [InlineData(45, "", 2, true, 5)]
+    public async Task WindowsClockUsesYamlWithoutLauncher(int halves, string breakSetting, int expectedPause,
+        bool omitCraneRecording, int expectedMaximumMinutes)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var file = Path.Combine(directory.FullName, "custom.yaml");
+            var yaml = ReadEntry().Replace("HalfSeconds: 45", $"HalfSeconds: {halves}")
+                .Replace("HalfTimeSeconds: 2", breakSetting);
+            File.WriteAllText(file, omitCraneRecording ? yaml.Replace("CraneRecordingEnabled: false", "") : yaml);
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "apphost-simulation.yaml"), Path.Combine(directory.FullName, "apphost-simulation.yaml"));
+            using var configuration = new ConfigurationManager();
+            configuration.AddCommandLine(["--AppHostYaml=" + file]);
+            await AppHostYaml.ConfigureAsync(configuration);
+            Assert.Equal((halves, expectedPause, TimeSpan.FromMinutes(expectedMaximumMinutes)),
+                WindowsDevelopmentMatchInputs.ReadTiming(configuration));
+            Assert.False(WindowsDevelopmentMatchInputs.ReadCraneRecordingEnabled(configuration));
+        }
+        finally { directory.Delete(true); }
+    }
+
     /// <summary>指定なしと各モードで移行前の既定値と採用元が一致することを確認します。</summary>
     [Theory]
     [InlineData(null)]
@@ -37,6 +63,7 @@ public sealed class AppHostYamlTests
             ["Testing:MatchReadinessOnly"] = "false",
             ["Testing:MatchRecording:Enabled"] = "false",
             ["Testing:WindowsMatch:HalfSeconds"] = "45",
+            ["Testing:WindowsMatch:HalfTimeSeconds"] = "2",
             ["Testing:WindowsMatch:CameraCount"] = "2",
             ["Testing:WindowsMatch:VisionNoise"] = "on",
             [AppHostYaml.WindowsMatchCraneRecordingEnabledKey] = "false",
@@ -101,6 +128,8 @@ public sealed class AppHostYamlTests
     /// <summary>不正な型、範囲、条件、構文、上限を資源登録より前に拒否し、値を例外に含めません。</summary>
     [Theory]
     [InlineData("IbisPort: 12346", "IbisPort: \"12346\"")]
+    [InlineData("HalfSeconds: 45", "HalfSeconds: 301")]
+    [InlineData("HalfTimeSeconds: 2", "HalfTimeSeconds: 61")]
     [InlineData("CameraCount: 2", "CameraCount: 3")]
     [InlineData("CraneRecordingEnabled: false", "CraneRecordingEnabled: \"false\"")]
     [InlineData("GoalCenterPlacement: true", "GoalCenterPlacement: \"true\"")]

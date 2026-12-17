@@ -7,11 +7,15 @@ using Google.Protobuf;
 
 namespace Tracker.Tests;
 
+/// <summary>模擬 Docker を使い、コンテナの所有確認、サービスごとの起動判定、復旧と終了処理を検証する。</summary>
 public sealed class DockerContainerWrapperLifecycleTests
 {
     private const string FullContainerId = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
     private const string AbbreviatedContainerId = "abcdef012345";
+    private const string HealthPortLeasePath = "__duck_test_health_port_lease/";
+    private const int HealthPortLeaseAttempts = 4;
 
+    /// <summary>起動完了後に取り消すと、所有を確認したコンテナの完全な ID を指定して停止・削除し、15秒未満に正常終了することを確認する。</summary>
     [Fact]
     public async Task GracefulShutdownStopsAndRemovesOnlyTheVerifiedOwnedContainer()
     {
@@ -22,7 +26,7 @@ public sealed class DockerContainerWrapperLifecycleTests
 
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false);
         using var cancellation = new CancellationTokenSource();
-        var options = fake.Options(FindOpenPort());
+        var options = fake.Options();
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
         var run = DockerContainerWrapper.RunAsync(options, cancellation.Token);
 
@@ -45,6 +49,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.DoesNotContain("rm --force -", commands);
     }
 
+    /// <summary>作成中に取り消しても、実行ラベルでコンテナを探し、所有を確認して削除した後に正常終了することを確認する。</summary>
     [Fact]
     public async Task CancellationDuringCreateDiscoversAndCleansTheExactLabelOwner()
     {
@@ -56,7 +61,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         using var fake = new FakeDockerClient(slowCreate: true, foreignImage: false);
         using var cancellation = new CancellationTokenSource();
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
-        var run = DockerContainerWrapper.RunAsync(fake.Options(FindOpenPort()), cancellation.Token);
+        var run = DockerContainerWrapper.RunAsync(fake.Options(), cancellation.Token);
 
         await WaitUntilAsync(() => File.Exists(fake.TracePath) && File.ReadAllText(fake.TracePath).Contains("run --detach", StringComparison.Ordinal));
         cancellation.Cancel();
@@ -70,6 +75,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.Contains($"rm --force {FullContainerId}", commands);
     }
 
+    /// <summary>作成を取り消した直後に対象が見つからなくても検索を繰り返し、確認した所有コンテナだけを一度削除することを確認する。</summary>
     [Fact]
     public async Task DelayedOwnerDiscoveryRetriesAndCleansOnlyTheExactOwner()
     {
@@ -81,7 +87,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         using var fake = new FakeDockerClient(
             slowCreate: true, foreignImage: false, delayedDiscovery: true);
         using var cancellation = new CancellationTokenSource();
-        var run = DockerContainerWrapper.RunAsync(fake.Options(FindOpenPort()), cancellation.Token);
+        var run = DockerContainerWrapper.RunAsync(fake.Options(), cancellation.Token);
         await WaitUntilAsync(() => File.Exists(fake.TracePath) &&
             File.ReadAllText(fake.TracePath).Contains("run --detach", StringComparison.Ordinal));
         cancellation.Cancel();
@@ -97,6 +103,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.DoesNotContain(commands, command => command.Contains("foreign", StringComparison.Ordinal));
     }
 
+    /// <summary>起動時にコンテナのイメージが想定と違えば、そのコンテナを停止・削除せずに異常終了することを確認する。</summary>
     [Fact]
     public async Task OwnershipMismatchFailsReadinessAndLeavesTheForeignContainerUntouched()
     {
@@ -107,7 +114,7 @@ public sealed class DockerContainerWrapperLifecycleTests
 
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: true);
 
-        var exitCode = await DockerContainerWrapper.RunAsync(fake.Options(FindOpenPort())).WaitAsync(TimeSpan.FromSeconds(10));
+        var exitCode = await DockerContainerWrapper.RunAsync(fake.Options()).WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.NotEqual(0, exitCode);
         var commands = File.ReadAllText(fake.TracePath);
@@ -115,6 +122,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.DoesNotContain("rm --force", commands);
     }
 
+    /// <summary>作成の取り消し後に見つけた候補の所有情報が一致しなければ、停止も削除もせずに終了コード1を返すことを確認する。</summary>
     [Fact]
     public async Task CancellationDuringCreateLeavesDiscoveredOwnershipMismatchUntouched()
     {
@@ -125,7 +133,7 @@ public sealed class DockerContainerWrapperLifecycleTests
 
         using var fake = new FakeDockerClient(slowCreate: true, foreignImage: true);
         using var cancellation = new CancellationTokenSource();
-        var run = DockerContainerWrapper.RunAsync(fake.Options(FindOpenPort()), cancellation.Token);
+        var run = DockerContainerWrapper.RunAsync(fake.Options(), cancellation.Token);
         await WaitUntilAsync(() => File.Exists(fake.TracePath) &&
             File.ReadAllText(fake.TracePath).Contains("run --detach", StringComparison.Ordinal));
         cancellation.Cancel();
@@ -137,6 +145,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.DoesNotContain("rm --force", commands);
     }
 
+    /// <summary>作成の取り消し後に候補を調べる inspect が失敗したら、停止も削除もせずに終了コード1を返すことを確認する。</summary>
     [Fact]
     public async Task CancellationDuringCreateInspectFailureLeavesCandidateUntouched()
     {
@@ -147,7 +156,7 @@ public sealed class DockerContainerWrapperLifecycleTests
 
         using var fake = new FakeDockerClient(slowCreate: true, foreignImage: false, inspectFailure: true);
         using var cancellation = new CancellationTokenSource();
-        var run = DockerContainerWrapper.RunAsync(fake.Options(FindOpenPort()), cancellation.Token);
+        var run = DockerContainerWrapper.RunAsync(fake.Options(), cancellation.Token);
         await WaitUntilAsync(() => File.Exists(fake.TracePath) &&
             File.ReadAllText(fake.TracePath).Contains("run --detach", StringComparison.Ordinal));
         cancellation.Cancel();
@@ -159,6 +168,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.DoesNotContain("rm --force", commands);
     }
 
+    /// <summary>コンテナの停止後に所有者が変わっていたら、削除せずに終了コード1を返すことを確認する。</summary>
     [Fact]
     public async Task OwnershipChangeAfterStopPreventsRemoval()
     {
@@ -170,7 +180,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         using var fake = new FakeDockerClient(
             slowCreate: false, foreignImage: false, changeOwnerOnStop: true);
         using var cancellation = new CancellationTokenSource();
-        var options = fake.Options(FindOpenPort());
+        var options = fake.Options();
         var run = DockerContainerWrapper.RunAsync(options, cancellation.Token);
         await WaitForReadyAsync(options.HealthPort);
         cancellation.Cancel();
@@ -182,6 +192,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.DoesNotContain($"rm --force {FullContainerId}", commands);
     }
 
+    /// <summary>必要なサービスのプロセスが見つからなければ起動完了とせず、所有コンテナを削除して異常終了することを確認する。</summary>
     [Fact]
     public async Task MissingExpectedServiceProcessPreventsReadinessAndTriggersExactCleanup()
     {
@@ -191,7 +202,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         }
 
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false);
-        var options = fake.Options(FindOpenPort()) with
+        var options = fake.Options() with
         {
             ExpectedProcessName = "process-that-is-not-running",
             StartupTimeoutSeconds = 1,
@@ -205,6 +216,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.Contains($"rm --force {FullContainerId}", commands);
     }
 
+    /// <summary>Crane や cm4-sim のプロセスが存在してもサービス固有の確認が通らなければ、起動に失敗しコンテナを削除することを確認する。</summary>
     [Theory]
     [InlineData("crane", "ros2", "ros2 param get /world_model_publisher team_name")]
     [InlineData("cm4-sim", "cm4_sim", "exec " + FullContainerId + " sh -c")]
@@ -219,7 +231,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         }
 
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false, processName: processName);
-        var options = fake.Options(FindOpenPort()) with
+        var options = fake.Options() with
         {
             ReadinessProfile = profile,
             StartupTimeoutSeconds = 1,
@@ -234,6 +246,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.Contains($"rm --force {FullContainerId}", commands);
     }
 
+    /// <summary>コンソールへの出力に失敗しても、秘密情報を伏せた診断ファイルからタイムアウトと再試行の成功を読み取れることを確認する。</summary>
     [Fact]
     public void CraneDiagnosticFileSurvivesLostConsoleAndRoundTrips()
     {
@@ -280,6 +293,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         }
     }
 
+    /// <summary>診断ファイルへ書き込めないとき、保存先を漏らさずに失敗を通知し、元の診断記録も出力することを確認する。</summary>
     [Fact]
     public void CraneDiagnosticWriteFailureDoesNotEscapeOrDiscloseThePath()
     {
@@ -303,6 +317,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         }
     }
 
+    /// <summary>Crane の起動確認には正常終了と正確なノード名 /session_controller が必要で、旧名や部分一致では通らないことを確認する。</summary>
     [Fact]
     public void PinnedCraneCoordinatorUsesSessionControllerGraphName()
     {
@@ -318,6 +333,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.False(DockerServiceReadiness.CraneHasCoordinator("process session_controller is running\n"));
     }
 
+    /// <summary>終了コード137なら強制終了と判定し、準備中と ROS グラフ取得中を区別してどちらも起動未完了とすることを確認する。</summary>
     [Fact]
     public void CraneKilledProbeIsNotReportedAsAnOrdinaryNonzeroExit()
     {
@@ -329,6 +345,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.False(graph.Ready);
     }
 
+    /// <summary>Crane のノード、cm4-sim が所有する待受ポート、トラッカーの送信元、Vision の復号可否で各サービスの準備を判定することを確認する。</summary>
     [Fact]
     public void ServiceReadinessPredicatesRequireTheirServiceEvidence()
     {
@@ -351,6 +368,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.False(DockerServiceReadiness.IsDecodableVisionPacket([]));
     }
 
+    /// <summary>改行を LF に統一した後も、UDP ポート12345のソケットを cm4_sim が所有しているか調べる処理が残ることを確認する。</summary>
     [Fact]
     public void Cm4ListenerProbeNormalizesLineEndingsAndRetainsProcessOwnedSocketChecks()
     {
@@ -372,6 +390,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.EndsWith("exit 1", actualScript, StringComparison.Ordinal);
     }
 
+    /// <summary>Crane の起動確認に10秒の制限とチーム名の照合を設け、診断の抜粋範囲外でも ROS 準備完了後の /session_controller を検出することを確認する。</summary>
     [Fact]
     public void CraneReadinessProbeIsBoundedAndRequiresTeamIdentityAndCoordinator()
     {
@@ -404,6 +423,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.DoesNotContain("session_controller", beyondCapResult.StandardOutputExcerpt);
     }
 
+    /// <summary>共通の検証データどおりに秘密情報を伏せ、長い診断文を切り詰めても秘密鍵の一部が残らないことを確認する。</summary>
     [Fact]
     public void CraneProbeSanitizerMatchesSharedPythonFixturesBeforeApplyingExcerptLimit()
     {
@@ -425,6 +445,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.DoesNotContain("-----BEGIN", result.StandardErrorExcerpt);
     }
 
+    /// <summary>同じ結果の進捗出力を抑えても試行回数はすべて数え、2秒経過時と起動完了への変化時に報告することを確認する。</summary>
     [Fact]
     public void CraneProbeProgressCountsEveryAttemptAndThrottlesUnchangedResults()
     {
@@ -448,6 +469,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.True(transition.Outcome.Ready);
     }
 
+    /// <summary>Crane の確認が2回タイムアウトしても再試行し、起動完了後は秘密情報を伏せた経過を残して取り消し時にコンテナを削除することを確認する。</summary>
     [Fact]
     public async Task CraneReadinessRetriesTimeoutsUntilCoordinatorAppearsThenCleansUp()
     {
@@ -463,7 +485,7 @@ public sealed class DockerContainerWrapperLifecycleTests
             craneProbeTimeoutResponses: 2);
         using var cancellation = new CancellationTokenSource();
         var diagnostics = new List<string>();
-        var options = fake.Options(FindOpenPort()) with
+        var options = fake.Options() with
         {
             ReadinessProfile = "crane",
             ExpectedProcessName = "ros2",
@@ -495,6 +517,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.True(ready.RootElement.GetProperty("Outcome").GetProperty("Ready").GetBoolean());
     }
 
+    /// <summary>Crane の確認が起動期限に間に合わないと、秘密情報を含まない最終診断を出して所有コンテナを削除し、異常終了することを確認する。</summary>
     [Fact]
     public async Task CraneTimeoutFinalDiagnosticRetainsLatestFailureAndCleansOwnedContainer()
     {
@@ -509,7 +532,7 @@ public sealed class DockerContainerWrapperLifecycleTests
             processName: "ros2",
             craneProbeTimeoutResponses: 100);
         var diagnostics = new List<string>();
-        var options = fake.Options(FindOpenPort()) with
+        var options = fake.Options() with
         {
             ReadinessProfile = "crane",
             ExpectedProcessName = "ros2",
@@ -535,6 +558,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         return true;
     }
 
+    /// <summary>シミュレーターのプロセスが動作していても、復号できる Vision パケットが届かなければ起動に失敗することを確認する。</summary>
     [Fact]
     public async Task SimulatorProcessWithoutDecodedVisionDoesNotBecomeReady()
     {
@@ -544,7 +568,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         }
 
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false);
-        var options = fake.Options(FindOpenPort()) with
+        var options = fake.Options() with
         {
             ReadinessProfile = "simulator",
             StartupTimeoutSeconds = 1,
@@ -556,6 +580,91 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.Contains($"top {FullContainerId}", File.ReadAllText(fake.TracePath));
     }
 
+    /// <summary>候補ポートが先に使われても、実際のヘルス応答と終了後の確保解除まで確認する。</summary>
+    [Fact]
+    public async Task OccupiedHealthPortRetriesBeforeTheWrapperStartsAndReleasesTheLease()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var occupied = new TcpListener(IPAddress.Loopback, 0);
+        occupied.Start();
+        var occupiedPort = ((IPEndPoint)occupied.LocalEndpoint).Port;
+        var firstCandidate = true;
+        using var observer = new HttpListener();
+        int healthPort;
+
+        using (var fake = new FakeDockerClient(slowCreate: false, foreignImage: false))
+        {
+            var options = fake.Options(() =>
+            {
+                if (!firstCandidate)
+                {
+                    return ProposeHealthPort();
+                }
+
+                firstCandidate = false;
+                return occupiedPort;
+            });
+            healthPort = options.HealthPort;
+            Assert.NotEqual(occupiedPort, healthPort);
+            using var competitor = new TcpListener(IPAddress.Loopback, healthPort);
+            var bindFailure = Assert.Throws<SocketException>(() => competitor.Start());
+            Assert.Equal(SocketError.AddressAlreadyInUse, bindFailure.SocketErrorCode);
+
+            using var cancellation = new CancellationTokenSource();
+            var run = DockerContainerWrapper.RunAsync(options, cancellation.Token);
+            try
+            {
+                await WaitForReadyAsync(healthPort);
+                using var client = new HttpClient(new HttpClientHandler { UseProxy = false });
+                using var response = await client.GetAsync($"http://127.0.0.1:{healthPort}/health/live").WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            }
+            finally
+            {
+                cancellation.Cancel();
+                Assert.Equal(0, await run.WaitAsync(TimeSpan.FromSeconds(10)));
+            }
+
+            Assert.Contains($"rm --force {FullContainerId}", File.ReadAllText(fake.TracePath));
+            // 検証時のポート再取得で同じ競合を作らないよう、別の接頭辞でポートを保持する。
+            observer.Prefixes.Add($"http://127.0.0.1:{healthPort}/__duck_test_observer/");
+            observer.Start();
+        }
+
+        using var replacement = new HttpListener();
+        replacement.Prefixes.Add($"http://127.0.0.1:{healthPort}/{HealthPortLeasePath}");
+        replacement.Start();
+    }
+
+    /// <summary>候補がすべて使用中なら、回数を制限して元のポート競合を返す。</summary>
+    [Fact]
+    public void OccupiedHealthPortCandidatesStopAtTheRetryLimit()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var occupied = new TcpListener(IPAddress.Loopback, 0);
+        occupied.Start();
+        var occupiedPort = ((IPEndPoint)occupied.LocalEndpoint).Port;
+        var attempts = 0;
+        using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false);
+        var error = Assert.Throws<HttpListenerException>(() => fake.Options(() =>
+        {
+            Assert.InRange(++attempts, 1, HealthPortLeaseAttempts);
+            return occupiedPort;
+        }));
+
+        Assert.Equal(HealthPortLeaseAttempts, attempts);
+        Assert.Equal(AddressAlreadyInUseErrorCode, error.ErrorCode);
+    }
+
+    /// <summary>コンテナの停止が1秒の終了期限を超えたら、DCP の停止上限15秒を待たずに終了コード1を返すことを確認する。</summary>
     [Fact]
     public async Task CleanupTimeoutReturnsFailureBeforeTheDcpStopCapAndReapsDockerChild()
     {
@@ -566,7 +675,7 @@ public sealed class DockerContainerWrapperLifecycleTests
 
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false, slowStop: true);
         using var cancellation = new CancellationTokenSource();
-        var options = fake.Options(FindOpenPort()) with { ShutdownTimeoutSeconds = 1 };
+        var options = fake.Options() with { ShutdownTimeoutSeconds = 1 };
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
         var run = DockerContainerWrapper.RunAsync(options, cancellation.Token);
         await WaitForReadyAsync(options.HealthPort);
@@ -577,6 +686,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.Contains($"stop --time 3 {FullContainerId}", File.ReadAllText(fake.TracePath));
     }
 
+    /// <summary>ログ追跡プロセスの終了待ちが時間切れになっても、コンテナを停止・削除して終了コード1を返すことを確認する。</summary>
     [Fact]
     public async Task LogFollowerReapTimeoutReturnsFailureAndStillCleansContainer()
     {
@@ -587,7 +697,7 @@ public sealed class DockerContainerWrapperLifecycleTests
 
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false);
         using var cancellation = new CancellationTokenSource();
-        var options = fake.Options(FindOpenPort()) with { LogFollowerReapTimeoutMilliseconds = 0 };
+        var options = fake.Options() with { LogFollowerReapTimeoutMilliseconds = 0 };
         var run = DockerContainerWrapper.RunAsync(options, cancellation.Token);
         await WaitForReadyAsync(options.HealthPort);
         cancellation.Cancel();
@@ -598,6 +708,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.Contains($"rm --force {FullContainerId}", commands);
     }
 
+    /// <summary>ログ追跡プロセスの強制停止と終了が競合した場合も、コンテナを停止・削除して終了コード1を返すことを確認する。</summary>
     [Fact]
     public async Task LogFollowerKillExitRaceStillCleansContainerAndReturnsFailure()
     {
@@ -608,7 +719,7 @@ public sealed class DockerContainerWrapperLifecycleTests
 
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false);
         using var cancellation = new CancellationTokenSource();
-        var options = fake.Options(FindOpenPort());
+        var options = fake.Options();
         var run = DockerContainerWrapper.RunAsync(
             options,
             cancellation.Token,
@@ -627,6 +738,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.Contains($"rm --force {FullContainerId}", commands);
     }
 
+    /// <summary>コンテナを削除するコマンドが失敗したら、正常終了とせずに終了コード1を返すことを確認する。</summary>
     [Fact]
     public async Task DockerRemoveFailureReturnsFailure()
     {
@@ -637,7 +749,7 @@ public sealed class DockerContainerWrapperLifecycleTests
 
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false, rejectRemove: true);
         using var cancellation = new CancellationTokenSource();
-        var options = fake.Options(FindOpenPort());
+        var options = fake.Options();
         var run = DockerContainerWrapper.RunAsync(options, cancellation.Token);
         await WaitForReadyAsync(options.HealthPort);
         cancellation.Cancel();
@@ -646,6 +758,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.Contains($"rm --force {FullContainerId}", File.ReadAllText(fake.TracePath));
     }
 
+    /// <summary>作成の取り消し後に対象が見つからない場合、所有未確認のまま削除せず、15秒未満に終了コード1を返すことを確認する。</summary>
     [Fact]
     public async Task UnresolvedCreateCancellationFailsWithoutDeletingAnUnverifiedContainer()
     {
@@ -657,7 +770,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         using var fake = new FakeDockerClient(slowCreate: true, foreignImage: false, emptyDiscovery: true);
         using var cancellation = new CancellationTokenSource();
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
-        var run = DockerContainerWrapper.RunAsync(fake.Options(FindOpenPort()), cancellation.Token);
+        var run = DockerContainerWrapper.RunAsync(fake.Options(), cancellation.Token);
         await WaitUntilAsync(() => File.Exists(fake.TracePath) && File.ReadAllText(fake.TracePath).Contains("run --detach", StringComparison.Ordinal));
         cancellation.Cancel();
 
@@ -669,6 +782,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.DoesNotContain("rm --force", commands);
     }
 
+    /// <summary>黄チーム情報の欠落と名前の不一致が続いても稼働を保ち、正しい名前が届くと準備完了に戻って取り消し時に正常終了することを確認する。</summary>
     [Fact]
     public async Task RealGameControllerMonitorDrivesWrapperThroughMissingMismatchRecoveryAndCancellationCleanup()
     {
@@ -687,7 +801,7 @@ public sealed class DockerContainerWrapperLifecycleTests
             packetTransport,
             controlTransport,
             _ => Task.FromResult(true));
-        var options = fake.Options(FindOpenPort()) with
+        var options = fake.Options() with
         {
             ExpectedProcessName = string.Empty,
             ReadinessProfile = "game-controller",
@@ -739,6 +853,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.Contains($"rm --force {FullContainerId}", commands);
     }
 
+    /// <summary>黄チーム名が一致しないままなら、再設定の送信を3回に抑えつつ9秒時点では復旧を待ち、10秒で失敗してコンテナを削除することを確認する。</summary>
     [Fact]
     public async Task RealGameControllerMonitorKeepsWrapperRecoveringUntilTenSecondDeadline()
     {
@@ -755,7 +870,7 @@ public sealed class DockerContainerWrapperLifecycleTests
             packetTransport,
             controlTransport,
             _ => Task.FromResult(true));
-        var options = fake.Options(FindOpenPort()) with
+        var options = fake.Options() with
         {
             ExpectedProcessName = string.Empty,
             ReadinessProfile = "game-controller",
@@ -809,6 +924,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.Contains($"rm --force {FullContainerId}", commands);
     }
 
+    /// <summary>黄チームの復旧確認が9,999ミリ秒で成功すれば受け入れ、10,000ミリ秒ちょうどとその直後では失敗とすることを確認する。</summary>
     [Theory]
     [InlineData(9999, true)]
     [InlineData(10000, false)]
@@ -873,6 +989,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         }
     }
 
+    /// <summary>試合制御の監視結果が復旧中から正常に戻る状況を模擬し、稼働中のまま準備未完了から準備完了に戻ることを確認する。</summary>
     [Fact]
     public async Task GameControllerRuntimeReadinessRecoversAfterYellowTeamInformationReturns()
     {
@@ -883,7 +1000,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         var monitor = new ScriptedGameControllerReadinessMonitor(
             GameControllerRuntimeReadiness.Recovering,
             GameControllerRuntimeReadiness.Healthy);
-        var options = fake.Options(FindOpenPort()) with
+        var options = fake.Options() with
         {
             ExpectedProcessName = string.Empty,
             ReadinessProfile = "game-controller",
@@ -907,6 +1024,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.Contains($"rm --force {FullContainerId}", commands);
     }
 
+    /// <summary>試合制御の監視が復旧中を3回返した後に失敗する状況を模擬し、復旧を待ってからコンテナを停止・削除し、異常終了することを確認する。</summary>
     [Fact]
     public async Task PersistentGameControllerTeamMismatchFailsOnlyAfterRuntimeRecoveryWindow()
     {
@@ -918,7 +1036,7 @@ public sealed class DockerContainerWrapperLifecycleTests
             GameControllerRuntimeReadiness.Recovering,
             GameControllerRuntimeReadiness.Recovering,
             GameControllerRuntimeReadiness.Failed);
-        var options = fake.Options(FindOpenPort()) with
+        var options = fake.Options() with
         {
             ExpectedProcessName = string.Empty,
             ReadinessProfile = "game-controller",
@@ -936,6 +1054,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.Contains($"rm --force {FullContainerId}", File.ReadAllText(fake.TracePath));
     }
 
+    /// <summary>試合制御の復旧待ちに監視対象のプロセスが終了したら、コンテナを削除して異常終了することを確認する。</summary>
     [Fact]
     public async Task ExpectedProcessExitDuringGameControllerRecoveryStillFailsAndCleansUp()
     {
@@ -943,7 +1062,7 @@ public sealed class DockerContainerWrapperLifecycleTests
 
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false);
         var monitor = new ScriptedGameControllerReadinessMonitor(GameControllerRuntimeReadiness.Recovering);
-        var options = fake.Options(FindOpenPort()) with
+        var options = fake.Options() with
         {
             ReadinessProfile = "game-controller",
             ExpectedCraneTeamName = "crane",
@@ -959,6 +1078,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.Contains($"rm --force {FullContainerId}", File.ReadAllText(fake.TracePath));
     }
 
+    /// <summary>試合制御の復旧待ちに所有者の不一致を検出したら、そのコンテナを停止・削除せずに異常終了することを確認する。</summary>
     [Fact]
     public async Task OwnerMismatchDuringGameControllerRecoveryFailsAndLeavesForeignContainerUntouched()
     {
@@ -966,7 +1086,7 @@ public sealed class DockerContainerWrapperLifecycleTests
 
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false);
         var monitor = new ScriptedGameControllerReadinessMonitor(GameControllerRuntimeReadiness.Recovering);
-        var options = fake.Options(FindOpenPort()) with
+        var options = fake.Options() with
         {
             ExpectedProcessName = string.Empty,
             ReadinessProfile = "game-controller",
@@ -985,6 +1105,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.DoesNotContain("rm --force", commands);
     }
 
+    /// <summary>試合制御の復旧待ちに取り消しを受けたら、所有コンテナを停止・削除して正常終了することを確認する。</summary>
     [Fact]
     public async Task CancellationDuringGameControllerRecoveryCleansTheOwnedContainer()
     {
@@ -993,7 +1114,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false);
         using var cancellation = new CancellationTokenSource();
         var monitor = new ScriptedGameControllerReadinessMonitor(GameControllerRuntimeReadiness.Recovering);
-        var options = fake.Options(FindOpenPort()) with
+        var options = fake.Options() with
         {
             ExpectedProcessName = string.Empty,
             ReadinessProfile = "game-controller",
@@ -1061,11 +1182,40 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.Fail("Condition was not met before its deadline.");
     }
 
-    private static int FindOpenPort()
+    private static readonly int AddressAlreadyInUseErrorCode =
+        new SocketException((int)SocketError.AddressAlreadyInUse).ErrorCode;
+
+    private static int ProposeHealthPort()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
+
+    private static (HttpListener Listener, int Port) AcquireHealthPortLease(Func<int> proposePort)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            var port = proposePort();
+            var lease = new HttpListener();
+            try
+            {
+                // 同一プロセスの Wrapper は同じソケットに / を登録するので、ポートを手放さず起動できる。
+                lease.Prefixes.Add($"http://127.0.0.1:{port}/{HealthPortLeasePath}");
+                lease.Start();
+                return (lease, port);
+            }
+            catch (HttpListenerException error) when (
+                error.ErrorCode == AddressAlreadyInUseErrorCode && attempt < HealthPortLeaseAttempts)
+            {
+                lease.Close();
+            }
+            catch
+            {
+                lease.Close();
+                throw;
+            }
+        }
     }
 
     private sealed class ManualTimeProvider(DateTimeOffset initialTime) : TimeProvider
@@ -1135,6 +1285,7 @@ public sealed class DockerContainerWrapperLifecycleTests
     private sealed class FakeDockerClient : IDisposable
     {
         private readonly string directory = Path.Combine(Path.GetTempPath(), $"duck-wrapper-test-{Guid.NewGuid():N}");
+        private (HttpListener Listener, int Port)? healthPortLease;
 
         public FakeDockerClient(
             bool slowCreate,
@@ -1224,11 +1375,19 @@ public sealed class DockerContainerWrapperLifecycleTests
             File.WriteAllText(InspectionPath, inspection.ToJsonString());
         }
 
-        public DockerWrapperLaunchOptions Options(int port) => new(
-            "simulator", "test/image:tag", ["tini", "--", "simulator"], new(), "stack-17", "run-17", port,
-            ExecutablePath, "simulator-cli");
+        public DockerWrapperLaunchOptions Options(Func<int>? proposePort = null)
+        {
+            var lease = healthPortLease ??= AcquireHealthPortLease(proposePort ?? ProposeHealthPort);
+            return new(
+                "simulator", "test/image:tag", ["tini", "--", "simulator"], new(), "stack-17", "run-17", lease.Port,
+                ExecutablePath, "simulator-cli");
+        }
 
-        public void Dispose() => Directory.Delete(directory, recursive: true);
+        public void Dispose()
+        {
+            healthPortLease?.Listener.Close();
+            Directory.Delete(directory, recursive: true);
+        }
 
         private static DockerContainerSpec CreateSpec() =>
             new("simulator", "test/image:tag", ["tini", "--", "simulator"], new Dictionary<string, string>(), "stack-17", "run-17");
