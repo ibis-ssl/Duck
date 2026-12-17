@@ -989,7 +989,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         }
     }
 
-    /// <summary>黄チーム情報の復旧中は稼働確認に成功しても準備未完了を返し、復旧後は再び準備完了を返すことを確認する。</summary>
+    /// <summary>試合制御の監視結果が復旧中から正常に戻る状況を模擬し、稼働中のまま準備未完了から準備完了に戻ることを確認する。</summary>
     [Fact]
     public async Task GameControllerRuntimeReadinessRecoversAfterYellowTeamInformationReturns()
     {
@@ -1024,7 +1024,7 @@ public sealed class DockerContainerWrapperLifecycleTests
         Assert.Contains($"rm --force {FullContainerId}", commands);
     }
 
-    /// <summary>チーム名の不一致が解消しない場合もすぐには停止せず、復旧待ちを経てコンテナを停止・削除し、異常終了することを確認する。</summary>
+    /// <summary>試合制御の監視が復旧中を3回返した後に失敗する状況を模擬し、復旧を待ってからコンテナを停止・削除し、異常終了することを確認する。</summary>
     [Fact]
     public async Task PersistentGameControllerTeamMismatchFailsOnlyAfterRuntimeRecoveryWindow()
     {
