@@ -254,7 +254,10 @@ public sealed class DiagnosticsSampleLogWriter : IDisposable, Tracker.DebugHost.
         }
     }
 
-    /// <inheritdoc/>
+    /// <summary>標本を採取してから録画が有効か確認し、有効なら診断標本ファイルへの追記を試みます。</summary>
+    /// <param name="acquire">録画の状態を確認する前に呼び出し、診断標本を一組取得する処理。</param>
+    /// <remarks>採取の前後で録画が同じかどうかは照合しません。</remarks>
+    /// <exception cref="InvalidOperationException">新しい記録ファイルを開こうとした時点で録画が無効になっていた場合。</exception>
     void Tracker.DebugHost.Capture.ISampleCaptureInput.CaptureSample(Func<VisionLiveDisplayRenderSnapshot> acquire) =>
         CaptureSample(acquire());
 

@@ -33,8 +33,9 @@ public interface ITrackerCaptureInput
 /// <summary>同一の表示標本に属する追跡結果と比較元を書き込む記録先。</summary>
 public interface ISampleCaptureInput
 {
-    /// <summary>現在の録画が採取の前後で同じときに限り、標本を保存します。</summary>
-    /// <param name="acquire">録画用に、同じ時点の生観測と追跡結果を一組取得する処理。</param>
+    /// <summary>診断標本の採取処理を受け取り、記録先の条件に従って標本を保存します。</summary>
+    /// <param name="acquire">同じ表示時点の生観測と追跡結果を一組取得する処理。</param>
+    /// <remarks>採取の実施条件と、採取中に録画が切り替わった場合の扱いは記録先によって異なります。</remarks>
     void CaptureSample(Func<VisionLiveDisplayRenderSnapshot> acquire);
     /// <summary>録画が無効な期間の通知です。録画全体の確定は行いません。</summary>
     void CaptureOff();
@@ -145,7 +146,9 @@ internal sealed class DebugCaptureRecorder : IVisionCaptureInput, ITrackerCaptur
     public void CapturePacket(TrackerWrapperPacket packet, DateTimeOffset time, string? endpoint, string role, string? label) =>
         Record(a => a.Tracker(TrackerPacketSnapshotRecord.FromPacket(packet, time, endpoint, role, label)));
 
-    /// <inheritdoc/>
+    /// <summary>録画中に限って標本を採取し、採取前に確認した録画に保存します。</summary>
+    /// <param name="acquire">同じ表示時点の生観測と追跡結果を一組取得する処理。</param>
+    /// <remarks>採取後に録画が停止しているか、別の録画に切り替わっていれば保存しません。</remarks>
     public void CaptureSample(Func<VisionLiveDisplayRenderSnapshot> acquire)
     {
         ActiveRecording? startedIn;
