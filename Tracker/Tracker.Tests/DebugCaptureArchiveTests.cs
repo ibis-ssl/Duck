@@ -39,7 +39,7 @@ public sealed class DebugCaptureArchiveTests(TrackerContractFixture fixture) : I
             newer.TrackedFrame.FrameNumber++;
             recorder.CapturePacket(newer, now.AddTicks(1), "127.0.0.1:1", "external", "ER");
             var source = new ExternalTrackerReadSideSnapshot(packet, now, "external", "ER", "ER", "external-one", "127.0.0.1:1");
-            recorder.CaptureSample(VisionLiveDisplayRenderSnapshot.Empty with
+            recorder.CaptureSample(() => VisionLiveDisplayRenderSnapshot.Empty with
             {
                 SampledAt = now, ExternalTrackerSnapshots = [source, source with { RemoteEndpoint = "127.0.0.1:2" }]
             });
@@ -95,6 +95,64 @@ public sealed class DebugCaptureArchiveTests(TrackerContractFixture fixture) : I
         recorder.SetRecording(true); profiles.RequestProfileSwitch("fast"); profiles.RequestProfileSwitch("default");
         Assert.Throws<InvalidDataException>(() => recorder.SetRecording(false));
         Assert.EndsWith(".mcap.partial", Assert.Single(Directory.GetFiles(folder)));
+    }
+
+    /// <summary>別の録画への切替にまたがった標本を混ぜず、新しい録画の標本だけを保存します。</summary>
+    [Fact]
+    public void SampleTakenAcrossOffAndNewOnIsNotAddedToEitherRecording()
+    {
+        var (r, profiles) = Create();
+        using var recorder = r;
+        var capture = new VisionPacketCaptureRuntimeControl(false, changeCapture: recorder.SetRecording);
+        Assert.True(capture.SetEnabled(true));
+        recorder.CaptureSample(() =>
+        {
+            var old = VisionLiveDisplayRenderSnapshot.Empty with { SampledAt = DateTimeOffset.UtcNow, RenderTickId = 1 };
+            Assert.True(capture.SetEnabled(false));
+            profiles.RequestProfileSwitch("fast");
+            Assert.True(capture.SetEnabled(true));
+            return old;
+        });
+        recorder.CaptureSample(() => VisionLiveDisplayRenderSnapshot.Empty with { SampledAt = DateTimeOffset.UtcNow, RenderTickId = 2 });
+        Assert.True(capture.SetEnabled(false));
+
+        var byProfile = Directory.GetFiles(folder).Select(Read).ToDictionary(
+            rows => rows[1].Content.GetProperty("data").GetProperty("appliedProfile").GetString()!);
+        Assert.Equal(2, byProfile.Count);
+        Assert.DoesNotContain(byProfile["default"], row => row.Kind == "sample");
+        var row = Assert.Single(byProfile["fast"], row => row.Kind == "sample");
+        Assert.Equal(2L, row.Content.GetProperty("data").GetProperty("renderTickId").GetInt64());
+    }
+
+    /// <summary>読み込む比較距離を途中で変更して戻した録画は未確定にし、再読込み後の新しい録画は確定します。</summary>
+    [Fact]
+    public void ReloadedComparisonSettingsRemainDetectableAfterValueIsRestored()
+    {
+        var configPath = Path.Combine(folder, "config");
+        Directory.CreateDirectory(configPath);
+        var json = Path.Combine(configPath, "comparison.json");
+        File.WriteAllText(json, """{"TrackerComparison":{"BallDistanceGateMeters":0.5}}""");
+        using var provider = (ConfigurationRoot)new ConfigurationBuilder().AddJsonFile(json).Build();
+        var (r, _) = Create(configuration: provider);
+        using var recorder = r;
+        var capture = new VisionPacketCaptureRuntimeControl(false, changeCapture: recorder.SetRecording);
+        Assert.True(capture.SetEnabled(true));
+
+        File.WriteAllText(json, """{"TrackerComparison":{"BallDistanceGateMeters":0.75}}""");
+        provider.Reload();
+        Assert.Equal(0.75, provider.GetValue<double>("TrackerComparison:BallDistanceGateMeters"));
+        recorder.CaptureSample(() => VisionLiveDisplayRenderSnapshot.Empty with { SampledAt = DateTimeOffset.UtcNow });
+        File.WriteAllText(json, """{"TrackerComparison":{"BallDistanceGateMeters":0.5}}""");
+        provider.Reload();
+        Assert.Equal(0.5, provider.GetValue<double>("TrackerComparison:BallDistanceGateMeters"));
+
+        Assert.False(capture.SetEnabled(false));
+        Assert.NotNull(capture.LastError);
+        Assert.Single(Directory.GetFiles(folder, "*.mcap.partial"));
+        Assert.Empty(Directory.GetFiles(folder, "*.mcap"));
+        Assert.True(capture.SetEnabled(true));
+        Assert.True(capture.SetEnabled(false));
+        Assert.Single(Directory.GetFiles(folder, "*.mcap"));
     }
 
     /// <summary>標準の設定出力では省略される観測矩形も、録画では単位付きの実効値として残ります。</summary>
@@ -183,7 +241,8 @@ public sealed class DebugCaptureArchiveTests(TrackerContractFixture fixture) : I
     }
 
     /// <summary>通常の制御経路と同じ設定解決器・コーディネーターから録画を構成します。</summary>
-    private (DebugCaptureRecorder, TrackerProfileRequestService) Create(TrackerObservationRegion? region = null)
+    private (DebugCaptureRecorder, TrackerProfileRequestService) Create(TrackerObservationRegion? region = null,
+        IConfiguration? configuration = null)
     {
         var options = Options.Create(new TrackerOptions
         {
@@ -196,7 +255,7 @@ public sealed class DebugCaptureArchiveTests(TrackerContractFixture fixture) : I
             new TrackerRuntimeResolvedOptions { Enabled = initial.Enabled, EngineSettings = initial.EngineSettings.WithObservationRegion(region),
                 PublisherOptions = initial.PublisherOptions }, new TrackedSnapshotStore(), new CountingPublisher(), []);
         var vision = Options.Create(new VisionReceiverOptions { PacketCapture = new() { DirectoryPath = folder } });
-        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>
+        var config = configuration ?? new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>
             { ["TrackerComparison:BallDistanceGateMeters"] = "0.75" }).Build();
         return (new DebugCaptureRecorder(options,vision,coordinator,initial.PublisherOptions,config),
             new TrackerProfileRequestService(options,coordinator));

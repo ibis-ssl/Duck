@@ -254,6 +254,9 @@ public sealed class DiagnosticsSampleLogWriter : IDisposable, Tracker.DebugHost.
         }
     }
 
+    void Tracker.DebugHost.Capture.ISampleCaptureInput.CaptureSample(Func<VisionLiveDisplayRenderSnapshot> acquire) =>
+        CaptureSample(acquire());
+
     /// <summary>
     /// fixed read-side snapshot を diagnostics sample sidecar に 1 record 追記する。
     /// </summary>

@@ -35,6 +35,6 @@ public sealed class DiagnosticsSampleCaptureLoop
             return;
         }
 
-        writer.CaptureSample(snapshotProvider.CaptureRenderTickSnapshot());
+        writer.CaptureSample(snapshotProvider.CaptureRenderTickSnapshot);
     }
 }
