@@ -21,6 +21,7 @@ namespace Tracker.Tests;
 /// <summary>明示制御だけを既存Driver・制御adapterへ接続し、既定観測と受信所有を保つ。</summary>
 public sealed class RefereeDriverHostAutoDriveTests
 {
+    /// <summary>試合制御を有効にした構成では、開始専用ではなく試合全体を扱うワーカーを登録することを確認します。</summary>
     [Fact]
     public async Task MatchControllerConfigurationRegistersLifecycleWorkerInsteadOfStartOnlyWorker()
     {
@@ -44,6 +45,7 @@ public sealed class RefereeDriverHostAutoDriveTests
         transports.Dispose();
     }
 
+    /// <summary>青・黄どちらのキックオフでも、明示的な自動進行で受信処理を一つに保ち、停止解除・次の指示・通常開始を順に送ることを確認します。</summary>
     [Theory]
     [InlineData(global::Referee.Types.Command.PrepareKickoffBlue)]
     [InlineData(global::Referee.Types.Command.PrepareKickoffYellow)]
@@ -87,6 +89,7 @@ public sealed class RefereeDriverHostAutoDriveTests
         Assert.All(fixture.Transports.Sockets, socket => Assert.Equal(1, socket.DisposeCalls));
     }
 
+    /// <summary>観測のみの構成や審判ホストを無効にした構成では、試合制御メッセージを送信しないことを確認します。</summary>
     [Theory]
     [InlineData("true", null)]
     [InlineData("true", "false")]
@@ -117,6 +120,7 @@ public sealed class RefereeDriverHostAutoDriveTests
         Assert.Empty(fixture.Transports.Messages);
     }
 
+    /// <summary>制御メッセージの送信中に停止すると送信をキャンセルし、受信処理と各ソケットを1回ずつ破棄することを確認します。</summary>
     [Fact]
     public async Task StopCancelsExplicitControlSendAndRetainsSingleReceiverOwnership()
     {
@@ -136,6 +140,7 @@ public sealed class RefereeDriverHostAutoDriveTests
         Assert.Equal(1, fixture.Transports.Receiver.DisposeCalls);
     }
 
+    /// <summary>自動進行の接続先がローカルホストまたは審判自身なら、接続開始前に構成を拒否することを確認します。</summary>
     [Theory]
     [InlineData("ws://localhost:8082/api/control")]
     [InlineData("ws://referee-driver:39110/api/control")]
@@ -149,6 +154,7 @@ public sealed class RefereeDriverHostAutoDriveTests
         Assert.Empty(transports.Messages);
     }
 
+    /// <summary>初回応答が分割されても最後まで読み取ってから1回だけ送信し、ソケットを破棄することを確認します。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -169,6 +175,7 @@ public sealed class RefereeDriverHostAutoDriveTests
         Assert.Equal(1, socket.DisposeCalls);
     }
 
+    /// <summary>制御メッセージを送らずに、試合開始前の Halt と手動で再開できる操作を読み取ることを確認します。</summary>
     [Fact]
     public async Task HostControlTransportReadsCurrentManualContinuationState()
     {
@@ -190,6 +197,7 @@ public sealed class RefereeDriverHostAutoDriveTests
         Assert.Equal(1, Assert.Single(transports.Sockets).DisposeCalls);
     }
 
+    /// <summary>チーム名を明示的に設定した場合、指定した接続先へ黄チームの名前変更だけを1回送信することを確認します。</summary>
     [Fact]
     public async Task ExistingExplicitTeamNameMessageUsesInjectedUriWithoutImplicitTeamChanges()
     {
@@ -207,6 +215,7 @@ public sealed class RefereeDriverHostAutoDriveTests
         Assert.Equal(1, Assert.Single(transports.Sockets).DisposeCalls);
     }
 
+    /// <summary>初回応答の受信中にキャンセルされたら、メッセージを送信せずにソケットを破棄することを確認します。</summary>
     [Fact]
     public async Task CallerCancellationInterruptsInitialOutputWithoutSendingAndDisposesSocket()
     {
@@ -560,7 +569,7 @@ public sealed class RefereeDriverHostAutoDriveTests
             Yellow = Team("yellow"), Blue = Team("blue"),
         };
         if (command is global::Referee.Types.Command.PrepareKickoffBlue or global::Referee.Types.Command.PrepareKickoffYellow)
-            packet.NextCommand = global::Referee.Types.Command.NormalStart;
+            packet.NextCommand = command;
         return packet.ToByteArray();
     }
     private static global::Referee.Types.TeamInfo Team(string name) => new()

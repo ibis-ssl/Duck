@@ -80,58 +80,11 @@ public sealed partial class TrackerEngine
     }
 
     /// <summary>
-    /// robot camera-local track matching に使う gate 距離を profile / runtime override から解決する。
-    /// </summary>
-    private static double GetRobotMovementGateMm(TrackerEngineSettings settings)
-    {
-        var gatedDistanceMm = settings.RobotTracker.Gate is null
-            ? RobotTrackMovementGateMm
-            : RobotTrackMovementGateMm * settings.RobotTracker.Gate.Value;
-        return settings.RobotTracker.OutlierLimitMm is null
-            ? gatedDistanceMm
-            : Math.Min(settings.RobotTracker.OutlierLimitMm.Value, gatedDistanceMm);
-    }
-
-    /// <summary>
-    /// robot Kalman update に使う measurement noise を下限付きで解決する。
-    /// </summary>
-    private static double GetRobotMeasurementNoise(TrackerEngineSettings settings)
-    {
-        return Math.Max(0.001d, settings.RobotTracker.MeasurementNoise ?? 1d);
-    }
-
-    /// <summary>
-    /// robot Kalman predict に使う process noise を下限付きで解決する。
-    /// </summary>
-    private static double GetRobotProcessNoise(TrackerEngineSettings settings)
-    {
-        return Math.Max(0.001d, settings.RobotTracker.ProcessNoise ?? DefaultBallProcessNoise);
-    }
-
-    /// <summary>
-    /// robot visibility decay に使う half-life 秒数を下限付きで解決する。
-    /// </summary>
-    private static double GetRobotVisibilityHalfLifeSeconds(TrackerEngineSettings settings)
-    {
-        return Math.Max(0.001d, settings.RobotTracker.VisibilityHalfLifeSeconds ?? DefaultVisibilityHalfLifeSeconds);
-    }
-
-    /// <summary>
     /// robot を出力対象に残す visibility threshold を 0 から 1 の範囲で解決する。
     /// </summary>
     private static double GetRobotOutputVisibilityThreshold(TrackerEngineSettings settings)
     {
         return Math.Clamp(settings.RobotTracker.OutputVisibilityThreshold ?? 0d, 0d, 1d);
-    }
-
-    /// <summary>
-    /// sudden robot id switch を疑う既存別 ID track との近接距離を mm 単位で解決する。
-    /// </summary>
-    private static double GetRobotIdentitySwitchDistanceMm(TrackerEngineSettings settings)
-    {
-        return Math.Max(
-            0d,
-            settings.RobotTracker.IdentitySwitchDistanceMm ?? TrackerEngineSettings.DefaultRobotIdentitySwitchDistanceMm);
     }
 
     /// <summary>
@@ -170,79 +123,6 @@ public sealed partial class TrackerEngine
     }
 
     /// <summary>
-    /// raw robot confidence と tracker 設定から観測位置の不確かさを算出する。
-    /// </summary>
-    private static double GetObservedRobotUncertaintyMm(TrackerEngineSettings settings, float confidence)
-    {
-        var measurementNoise = GetRobotMeasurementNoise(settings) / Math.Max(0.001d, confidence);
-        return measurementNoise * measurementNoise * GetMeasurementNoiseVarianceScale(settings);
-    }
-
-    /// <summary>
-    /// raw robot confidence から向き観測の rad 単位の不確かさを算出する。
-    /// </summary>
-    private static double GetObservedRobotOrientationUncertaintyRad(TrackerEngineSettings settings, float confidence)
-    {
-        var measurementNoise = GetRobotOrientationMeasurementNoiseRad(settings) / Math.Max(0.001d, confidence);
-        return measurementNoise * measurementNoise * GetKalmanScaleRatio(
-            GetMeasurementNoiseVarianceScale(settings),
-            TrackerEngineSettings.DefaultMeasurementNoiseVarianceScale);
-    }
-
-    /// <summary>
-    /// robot orientation Kalman predict に使う rad 単位の process variance を返す。
-    /// </summary>
-    private static double GetRobotOrientationProcessVariance(TrackerEngineSettings settings)
-    {
-        return GetRobotOrientationProcessNoise(settings) * GetKalmanScaleRatio(
-            GetKalmanProcessNoiseScale(settings),
-            TrackerEngineSettings.DefaultKalmanProcessNoiseScale);
-    }
-
-    /// <summary>
-    /// robot orientation Kalman state 初期化時の角速度分散を返す。
-    /// </summary>
-    private static double GetRobotInitialAngularVelocityVariance(TrackerEngineSettings settings)
-    {
-        return Math.Max(
-            0.001d,
-            (settings.RobotTracker.InitialAngularVelocityVariance ?? TrackerEngineSettings.DefaultRobotInitialAngularVelocityVariance)
-                * GetKalmanScaleRatio(
-            GetInitialVelocityVariance(settings),
-            TrackerEngineSettings.DefaultKalmanInitialVelocityVariance));
-    }
-
-    /// <summary>
-    /// robot 向き観測 noise を rad 単位で解決する。
-    /// </summary>
-    private static double GetRobotOrientationMeasurementNoiseRad(TrackerEngineSettings settings)
-    {
-        return Math.Max(
-            0.001d,
-            settings.RobotTracker.OrientationMeasurementNoiseRad ?? TrackerEngineSettings.DefaultRobotOrientationMeasurementNoiseRad);
-    }
-
-    /// <summary>
-    /// robot 向き Kalman predict の process noise を解決する。
-    /// </summary>
-    private static double GetRobotOrientationProcessNoise(TrackerEngineSettings settings)
-    {
-        return Math.Max(
-            0.001d,
-            settings.RobotTracker.OrientationProcessNoise ?? TrackerEngineSettings.DefaultRobotOrientationProcessNoise);
-    }
-
-    /// <summary>
-    /// robot 角速度 clamp を rad/s 単位で解決する。
-    /// </summary>
-    private static double GetRobotAngularVelocityLimitRadPerS(TrackerEngineSettings settings)
-    {
-        return Math.Max(
-            0.001d,
-            settings.RobotTracker.AngularVelocityLimitRadPerS ?? TrackerEngineSettings.DefaultRobotAngularVelocityLimitRadPerS);
-    }
-
-    /// <summary>
     /// Kalman state 初期化時の速度分散を下限付きで解決する。
     /// </summary>
     private static double GetInitialVelocityVariance(TrackerEngineSettings settings)
@@ -264,19 +144,6 @@ public sealed partial class TrackerEngine
     private static double GetMeasurementNoiseVarianceScale(TrackerEngineSettings settings)
     {
         return Math.Max(0.001d, settings.MeasurementNoiseVarianceScale);
-    }
-
-    private static double GetKalmanScaleRatio(double scale, double defaultScale)
-    {
-        return scale / Math.Max(0.001d, defaultScale);
-    }
-
-    /// <summary>
-    /// robot merge 時に position uncertainty から重みを算出する。
-    /// </summary>
-    private static double GetRobotMergeWeight(RobotTrackState state)
-    {
-        return 1d / Math.Max(0.001d, state.PositionUncertaintyMm);
     }
 
     /// <summary>

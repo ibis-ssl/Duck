@@ -16,7 +16,9 @@ internal sealed record BallPlacementFixtureEvent(
     long ObservationSequence,
     string? SimulatorContainerId,
     string? RunId,
-    string? Reason);
+    string? Reason,
+    SimulatorPlacementDispatchEvidence? DispatchEvidence = null,
+    bool? RestartProgressionObserved = null);
 
 internal interface ISimulatorBallControlClient
 {
@@ -29,7 +31,10 @@ internal interface ISimulatorBallControlClient
         Task.FromResult<SimulatorResponseObservation?>(null);
 }
 
-internal sealed class SimulatorBallControlClient(IPEndPoint? controlEndpoint = null, TimeSpan? responseObservationTimeout = null) : ISimulatorBallControlClient
+internal sealed class SimulatorBallControlClient(
+    IPEndPoint? controlEndpoint = null,
+    TimeSpan? responseObservationTimeout = null,
+    TimeProvider? timeProvider = null) : ISimulatorBallControlClient
 {
     internal const string SimulatorResourceHost = "simulator";
     internal const int DefaultControlPort = 10300;
@@ -42,60 +47,11 @@ internal sealed class SimulatorBallControlClient(IPEndPoint? controlEndpoint = n
     private string? initialSetupSentDatagramSha256;
     private string? initialSetupRequestId;
 
-    internal static byte[] CreateBallPlacementCommand(float x, float y)
-    {
-        if (!float.IsFinite(x) || !float.IsFinite(y))
-            throw new ArgumentOutOfRangeException(nameof(x), "Ball placement coordinates must be finite.");
-        return new SimulatorCommand
-        {
-            Control = new SimulatorControl
-            {
-                TeleportBall = new TeleportBall
-                {
-                    X = x,
-                    Y = y,
-                    Vx = 0,
-                    Vy = 0,
-                },
-            },
-        }.ToByteArray();
-    }
+    internal static byte[] CreateBallPlacementCommand(float x, float y) =>
+        OfficialBallPlacement.CreateBallPlacementCommand(x, y);
 
-    internal static byte[] CreateInitialOwnHalfSetupCommand(bool blueTeamOnPositiveHalf)
-    {
-        var control = new SimulatorControl
-        {
-            TeleportBall = new TeleportBall { X = 0, Y = 0, Z = 0, Vx = 0, Vy = 0, Vz = 0 },
-        };
-        var yellow = new (uint Id, float X, float Y)[]
-        {
-            (0, 4.2f, 0), (1, 1.2f, -2), (2, 1.2f, -1), (3, 1.2f, 0), (4, 1.2f, 1),
-            (5, 1.2f, 2), (6, 2.6f, -2), (7, 2.6f, -1), (8, 2.6f, 0), (9, 2.6f, 1), (10, 2.6f, 2),
-        };
-        var yellowPositiveHalf = !blueTeamOnPositiveHalf;
-        var yellowSign = yellowPositiveHalf ? 1f : -1f;
-        var blueSign = -yellowSign;
-        var yellowOrientation = yellowPositiveHalf ? MathF.PI : 0f;
-        var blueOrientation = blueSign > 0 ? MathF.PI : 0f;
-        foreach (var (id, x, y) in yellow)
-            control.TeleportRobot.Add(CreateStoppedRobot(id, Team.Yellow, yellowSign * x, y, yellowOrientation));
-        foreach (var (id, x, y) in yellow)
-            control.TeleportRobot.Add(CreateStoppedRobot(id, Team.Blue, blueSign * x, y, blueOrientation));
-        return new SimulatorCommand { Control = control }.ToByteArray();
-    }
-
-    private static TeleportRobot CreateStoppedRobot(uint id, Team team, float x, float y, float orientation) =>
-        new()
-        {
-            Id = new RobotId { Id = id, Team = team },
-            X = x,
-            Y = y,
-            Orientation = orientation,
-            VX = 0,
-            VY = 0,
-            VAngular = 0,
-            ByForce = false,
-        };
+    internal static byte[] CreateInitialOwnHalfSetupCommand(bool blueTeamOnPositiveHalf) =>
+        SimulatorKickoffFixture.CreateOwnHalfSetupCommand(blueTeamOnPositiveHalf);
 
     public async Task SendBallToPositionAsync(float x, float y, CancellationToken cancellationToken)
     {
@@ -118,7 +74,7 @@ internal sealed class SimulatorBallControlClient(IPEndPoint? controlEndpoint = n
         var payload = CreateInitialOwnHalfSetupCommand(blueTeamOnPositiveHalf);
         var sendCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         initialSetupResponse = new(client, endpoint, responseObservationTimeout ?? TimeSpan.FromSeconds(5),
-            observationCancellationToken, sendCompleted.Task);
+            observationCancellationToken, sendCompleted.Task, timeProvider ?? TimeProvider.System);
         try
         {
             try
@@ -384,7 +340,9 @@ internal sealed class SimulatorBallPlacementFixture(
         if (isPenaltySetup)
             handledPenaltySetups.Add((udp.CommandCounter, udp.NextCommand!.Value));
         TraceFixture("placement_send_enter", observation, new { X = placementX, Y = placementY });
+        var sendStartedAtUtc = DateTimeOffset.UtcNow;
         await simulator.SendBallToPositionAsync(placementX, placementY, cancellationToken).ConfigureAwait(false);
+        var sendCompletedAtUtc = DateTimeOffset.UtcNow;
         TraceFixture("placement_send_return", observation, new { X = placementX, Y = placementY });
         if (!await IsCurrentSimulatorAsync(cancellationToken).ConfigureAwait(false))
             throw new InvalidOperationException("Simulator identity changed while sending the official ball-placement fixture.");
@@ -406,7 +364,29 @@ internal sealed class SimulatorBallPlacementFixture(
         var sent = new BallPlacementFixtureEvent("sent_unconfirmed", udp.BlueScore, udp.YellowScore,
             udp.CommandCounter, observation.RequestSequence, expectedSimulator.ContainerId,
             expectedSimulator.RunId,
-            $"Sent ball-only TeleportBall({placementX.ToString(CultureInfo.InvariantCulture)},{placementY.ToString(CultureInfo.InvariantCulture)}) on simulator SSL control port 10300.");
+            $"Sent ball-only TeleportBall({placementX.ToString(CultureInfo.InvariantCulture)},{placementY.ToString(CultureInfo.InvariantCulture)}) on simulator SSL control port 10300.",
+            new SimulatorPlacementDispatchEvidence(
+                expectedSimulator.RunId,
+                observation.RequestSequence,
+                sendStartedAtUtc,
+                sendCompletedAtUtc,
+                udp.Command.ToString(),
+                udp.CommandCounter,
+                udp.PacketTimestamp,
+                udp.Stage?.ToString(),
+                udp.NextCommand?.ToString(),
+                udp.BlueScore,
+                udp.YellowScore,
+                observation.ApiSnapshot!.Command.ToString(),
+                observation.ApiSnapshot.Phase.ToString(),
+                observation.ApiSnapshot.Stage,
+                observation.ApiSnapshot.NextCommand,
+                observation.ApiSnapshot.NextCommandForTeam,
+                observation.ApiSnapshot.CommandForTeam,
+                observation.ApiSnapshot.BlueScore,
+                observation.ApiSnapshot.YellowScore,
+                placementX,
+                placementY));
         Events.Add(sent);
         pending = new(sent, observation.ApiSnapshot, observation.RequestSequence, placementX, placementY,
             isOfficialPlacement ? placementTeam : null,
@@ -521,49 +501,8 @@ internal sealed class SimulatorBallPlacementFixture(
         out float placementY,
         out string? expectedRestartTeam,
         out string reason)
-    {
-        placementX = 0;
-        placementY = 0;
-        expectedRestartTeam = null;
-        if (!TryGetPlacementTeam(udp.Command, out var udpTeam) || udpTeam != expectedTeam ||
-            api is null || api.Command != GameControllerCommandKind.BallPlacement ||
-            api.Phase != GameControllerMatchPhase.BallPlacement || api.CommandForTeam != expectedTeam ||
-            api.PhaseForTeam != expectedTeam ||
-            !GameControllerStateMapping.MatchesUdpCommand(api, udp) ||
-            !GameControllerStateMapping.TryParseStage(api.Stage, out var apiStage) || udp.Stage != apiStage ||
-            api.BlueScore != udp.BlueScore || api.YellowScore != udp.YellowScore ||
-            !((api.NextCommand == "DIRECT" && api.NextCommandForTeam is "BLUE" or "YELLOW" &&
-                udp.NextCommand == (api.NextCommandForTeam == "BLUE"
-                    ? Referee.Types.Command.DirectFreeBlue : Referee.Types.Command.DirectFreeYellow)) ||
-              (api.NextCommand == "FORCE_START" && api.NextCommandForTeam == "UNKNOWN" &&
-                udp.NextCommand == Referee.Types.Command.ForceStart)) ||
-            udp.DesignatedPositionX is not { } udpX || udp.DesignatedPositionY is not { } udpY ||
-            api.PlacementX is not { } apiX || api.PlacementY is not { } apiY ||
-            !float.IsFinite(udpX) || !float.IsFinite(udpY) || !float.IsFinite(apiX) || !float.IsFinite(apiY) ||
-            Math.Abs(apiX - udpX / 1000f) > 0.001f || Math.Abs(apiY - udpY / 1000f) > 0.001f)
-        {
-            reason = "Fresh UDP and Game Controller API do not agree on the official team and designated ball-placement position.";
-            return false;
-        }
-
-        if (continuation is null || continuation.Command != nameof(GameControllerCommandKind.BallPlacement) ||
-            continuation.Phase != nameof(GameControllerMatchPhase.BallPlacement) ||
-            continuation.Stage != api.Stage || continuation.NextCommand != api.NextCommand ||
-            continuation.NextCommandForTeam != api.NextCommandForTeam ||
-            continuation.BlueScore != udp.BlueScore || continuation.YellowScore != udp.YellowScore ||
-            continuation.PlacementX is not { } continuationX || continuation.PlacementY is not { } continuationY ||
-            Math.Abs(continuationX - apiX) > 0.001f || Math.Abs(continuationY - apiY) > 0.001f)
-        {
-            reason = "A fresh control API read did not match the current UDP/API designated placement.";
-            return false;
-        }
-
-        placementX = apiX;
-        placementY = apiY;
-        expectedRestartTeam = api.NextCommandForTeam;
-        reason = $"Fresh official {expectedTeam} BALL_PLACEMENT designated position matches the current GC state.";
-        return true;
-    }
+        => OfficialBallPlacement.IsEligibleOfficialPlacement(udp, api, continuation, expectedTeam,
+            out placementX, out placementY, out expectedRestartTeam, out reason);
 
     internal static bool IsEligiblePenaltySetup(
         RefereeCommandSnapshot udp,
@@ -633,16 +572,8 @@ internal sealed class SimulatorBallPlacementFixture(
         };
         return team is not null;
     }
-    private static bool TryGetPlacementTeam(Referee.Types.Command command, out string? team)
-    {
-        team = command switch
-        {
-            Referee.Types.Command.BallPlacementBlue => "BLUE",
-            Referee.Types.Command.BallPlacementYellow => "YELLOW",
-            _ => null,
-        };
-        return team is not null;
-    }
+    private static bool TryGetPlacementTeam(Referee.Types.Command command, out string? team) =>
+        OfficialBallPlacement.TryGetPlacementTeam(command, out team);
 
     internal static bool IsObservedSecondHalfKickoff(
         RefereeLifecycleObservation previous,
@@ -832,6 +763,7 @@ internal sealed class SimulatorBallPlacementFixture(
                             ? "Fresh matched UDP/API observation advanced from official BALL_PLACEMENT to the captured GC-selected neutral restart after ball-only designated-position placement."
                             : "Fresh matched UDP/API observation advanced from the same-team BALL_PLACEMENT to DIRECT/FREE_KICK after ball-only designated-position placement."
                         : "Fresh matched UDP/API observation progressed through the same scored kickoff after ball-only placement.",
+                RestartProgressionObserved = progressedKickoff || progressedOfficialPlacement || progressedPenaltyPlacement,
             };
         TraceFixture("confirmed", observation);
         pending = null;

@@ -6,6 +6,7 @@ using Duck.Testing.Diagnostics;
 
 namespace Tracker.Tests;
 
+/// <summary>コンテナに識別情報を送る準備・応答・確定メッセージの対応関係を検証します。</summary>
 public sealed class ContainerIdentityControlExecSessionTests
 {
     private const string RunId = "run-session-01";
@@ -14,6 +15,7 @@ public sealed class ContainerIdentityControlExecSessionTests
     private const string BootId = "boot-20261023-01";
     private const string RoleName = "duck";
 
+    /// <summary>先に準備要求を送り、応答に含まれる起動 ID と準備時の識別情報を使って引き渡しを確定することを確認します。</summary>
     [Fact]
     public async Task SendsPrepareBeforeReadingChallengeAndCommitsTheSameBootAndIdentity()
     {
@@ -60,6 +62,7 @@ public sealed class ContainerIdentityControlExecSessionTests
         Assert.Equal(prepare.Generation, commit.Generation);
     }
 
+    /// <summary>起動 ID の変更を検出した場合、確定要求を送らず新しい世代での再試行が必要だと呼び出し側に伝えることを確認します。</summary>
     [Fact]
     public async Task BootChangeReturnsBeforeCommitSoCallerCanRestartWithANewGeneration()
     {

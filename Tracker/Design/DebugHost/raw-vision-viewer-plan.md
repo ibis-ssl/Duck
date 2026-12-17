@@ -1,6 +1,7 @@
 # `SSL_WrapperPacket` raw vision 表示設計
 
 本書で raw vision は SSL-Vision の検出情報を指す。カメラの画像や動画そのものではない。
+
 ## 目的
 
 `Tracker.DebugHost`[^tracker-debug-host] が `SslProto` の生成型を使って SSL-Vision の `SSL_WrapperPacket` を含む UDP パケットを直接受信し、最新の検出情報とフィールド形状を Blazor UI 上で可視化できるようにする。旧プロジェクト名は `Tracker.Server` だが、現行のプロジェクト、名前空間、起動経路は `Tracker.DebugHost` とする。
@@ -26,55 +27,7 @@
 
 DebugHost は RuntimeHost の追跡処理と別の実行体であり、SSL-Vision を直接受けて表示する。比較モードの外部追跡結果は [比較デバッグ設計](../Testing/tracker-comparison-debug-design.md) に従う。
 
-[Duck 全体から DebugHost への案内](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ)を参照する。
-
-### 受信の全体構成
-
-全体図の [**① 受信：比較構成の接続**](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、①-1 受信の全体構成です。視覚・外部追跡の受信と、有効な場合の自前追跡状態の保持を示します。
-
-入口：Simulator の視覚送信と三追跡器の追跡送信 → DebugHost が別々に受信 → 最新の視覚状態・外部追跡状態と、有効な場合の自前追跡状態。
-
-![①-1 受信の全体構成](debughost-overview.dio.svg)
-
-視覚・外部追跡は別の UDP 経路で受ける。自前追跡が有効な場合のみ確定結果を `TrackedSnapshotStore` に保持する。比較構成では自前追跡を無効とし、RuntimeHost の Duck の結果は `ExternalTrackerSnapshotStore` に保持する。処理名と関数の対応は[①-1 受信の全体構成](debug-host-cli-ui-detail-design.md#受信の全体構成)を参照する。これら三つの保存先からの取得は[ライブ表示と比較](#ライブ表示と比較)に示す。
-
-### ライブ表示と比較
-
-全体図の [**② DebugHost：表示と準備判定**](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、②-1 ライブ表示と比較の詳細です。①の保存状態を画面更新のたびに読み、描画と比較可能な場合の数値差へ渡します。
-
-入口：`Home` の画面更新周期 → 保存状態を取得して選択表示元を比較 → 描画と比較可能な場合の数値差。
-
-![②-1 ライブ表示と比較](../Testing/debughost-comparison-overview.dio.svg)
-
-処理名と関数の対応は[②-1 ライブ表示と比較](debug-host-cli-ui-detail-design.md#ライブ表示と比較)を参照する。
-
-三つの保存先から同じ画面更新でそれぞれ取得する。[画面更新の詳細](raw-vision-viewer-plan.md#画面更新の詳細)を参照する。二つの表示元は描画できるが、数値差は追跡結果同士で両方に追跡情報がある場合だけ算出する。HTTP の準備判定は別の情報取得時点を持つ。
-
-### 比較の準備判定
-
-全体図の [**② DebugHost：表示と準備判定**](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、②-2 比較の準備判定の詳細です。①の外部追跡状態を HTTP 要求ごとに判定します。
-
-入口：HTTP の比較準備要求 → 役割・鮮度・受信診断を評価 → HTTP 応答。
-
-画面更新とは独立して要求時点の準備状態を判定する。[②-2 比較の準備判定](../Testing/tracker-comparison-debug-design.md#比較の準備判定)と[②-3 コンテナの受信診断](../Testing/tracker-comparison-debug-design.md#コンテナの受信診断)を参照する。
-
-### CaptureOn の記録
-
-全体図の [**③ CaptureOn 3系統・起動単位 MCAP**](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) の詳細です。視覚の生パケット、追跡更新、独立した診断標本の記録を示します。
-
-入口：視覚受信・追跡更新・独立した診断採取 → それぞれ有効時だけ保存 → 本体・記録情報・追跡記録・診断標本。
-
-記録の3経路の図と関数対応は[③-1 視覚パケットの記録](debug-host-cli-ui-detail-design.md#視覚パケットの記録)、[③-2 追跡器更新の記録](debug-host-cli-ui-detail-design.md#追跡器更新の記録)、[③-3 独立した診断標本の記録](debug-host-cli-ui-detail-design.md#独立した診断標本の記録)を参照する。
-
-### 起動単位の MCAP 記録
-
-全体図の [**③ CaptureOn 3系統・起動単位 MCAP**](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、③-4 起動単位の MCAP 記録の詳細です。各ホストの診断ログを CaptureOn とは独立して記録します。
-
-入口：各ホストの `ILogger` → 起動単位で診断情報を記録 → 正常停止かつ記録確定成功で完成 MCAP、障害時は完成名で公開しない。
-
-![③-4 起動単位の MCAP 記録](debughost-mcap-overview.dio.svg)
-
-起動単位の MCAP の記録だけを示す。CaptureOn の開始・停止とは独立する。処理名と関数の対応は[③-4 起動単位の MCAP 記録](debug-host-cli-ui-detail-design.md#起動単位の-mcap-記録)を参照する。
+[全体図](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ)のうち、この文書では視覚情報の受信と画面更新を扱う。外部追跡との[ライブ表示と比較](debug-host-cli-ui-detail-design.md#ライブ表示と比較)、[CaptureOn の記録](debug-host-cli-ui-detail-design.md#captureon-の記録)は共通の設計を参照する。
 
 ### 視覚受信の詳細
 
@@ -87,15 +40,15 @@ DebugHost は RuntimeHost の追跡処理と別の実行体であり、SSL-Visio
 | 処理名 | 関数名 | 短い説明 |
 | --- | --- | --- |
 | UDP / SSL_WrapperPacket | —（状態・概念） | 視覚パケットの入力。 |
-| 受信 | [`VisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L65) | UDP の受信を待つ。 |
-| 復号結果を判定 | [`DecodeDatagram`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L154) | 復号できた入力を保存処理へ渡す。 |
-| 成功：最新状態を更新 | [`StorePacket`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Vision/VisionPacketStore.cs#L56) | 最新状態を保持する。 |
-| 失敗：エラー数を加算 | [`RecordDecodeError`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Vision/VisionPacketStore.cs#L87) | 以前の正常状態は維持する。 |
-| 自前追跡が有効か | [`VisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/46267b04c0e529921d61adb4798a6321c27a6056/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L65) | `Tracker:Enabled` を確認する。比較構成では無効のため追跡処理を呼ばない。 |
+| 受信 | [`VisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L65) | UDP の受信を待つ。 |
+| 復号結果を判定 | [`DecodeDatagram`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L154) | 復号できた入力を保存処理へ渡す。 |
+| 成功：最新状態を更新 | [`StorePacket`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Vision/VisionPacketStore.cs#L56) | 最新状態を保持する。 |
+| 失敗：エラー数を加算 | [`RecordDecodeError`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Vision/VisionPacketStore.cs#L87) | 以前の正常状態は維持する。 |
+| 自前追跡が有効か | [`VisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L65) | `Tracker:Enabled` を確認する。比較構成では無効のため追跡処理を呼ばない。 |
 | 無効・有効 | —（状態・概念） | 無効なら受信を継続し、有効なら追跡処理へ進む。 |
-| 追跡処理と確定結果の判定 | [`TrackerCoordinator.ProcessPacket`](https://github.com/ibis-ssl/Duck/blob/46267b04c0e529921d61adb4798a6321c27a6056/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L51)、[`DispatchResult`](https://github.com/ibis-ssl/Duck/blob/46267b04c0e529921d61adb4798a6321c27a6056/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11) | 確定結果が通知された場合に最新の追跡結果を更新する。 |
+| 追跡処理と確定結果の判定 | [`TrackerCoordinator.ProcessPacket`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L51)、[`DispatchResult`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11) | 確定結果が通知された場合に最新の追跡結果を更新する。 |
 | 確定結果なし・あり | —（状態・概念） | なしなら新しい追跡結果を保存せず、ありなら保存先を更新する。 |
-| 自前追跡の最新結果を保持 | [`TrackedSnapshotStore.UpdateLatestFrame`](https://github.com/ibis-ssl/Duck/blob/46267b04c0e529921d61adb4798a6321c27a6056/Tracker/Tracker.Core/Runtime/TrackedSnapshotStore.cs#L44) | DebugHost 内の確定結果を保存する。 |
+| 自前追跡の最新結果を保持 | [`TrackedSnapshotStore.UpdateLatestFrame`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.Core/Runtime/TrackedSnapshotStore.cs#L44) | DebugHost 内の確定結果を保存する。 |
 
 各経路は停止や設定変更がなければ受信を継続する。[①-1 受信の全体構成](debug-host-cli-ui-detail-design.md#受信の全体構成)と[②-1 画面更新の詳細](#画面更新の詳細)を参照する。
 
@@ -109,10 +62,10 @@ DebugHost は RuntimeHost の追跡処理と別の実行体であり、SSL-Visio
 
 | 処理名 | 関数名 | 短い説明 |
 | --- | --- | --- |
-| 100 ms の画面更新 | [`RefreshAsync`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Components/Pages/Home.razor#L348) | 一定間隔で最新状態を取得する。 |
-| 採取時刻・更新番号を固定 | [`CaptureRenderTickSnapshot`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Vision/VisionLiveDisplaySnapshotProvider.cs#L36) | 一度の画面更新で使う状態を固定する。 |
-| 各保存先を一度ずつ取得 | [`VisionPacketStore.GetSnapshot`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Vision/VisionPacketStore.cs#L20)、[`TrackedSnapshotStore.GetSnapshot`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.Core/Runtime/TrackedSnapshotStore.cs#L28)、[`ExternalTrackerSnapshotStore.GetSnapshot`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Tracking/ExternalTrackerSnapshotStore.cs#L31) | 未加工・自前追跡・外部追跡を常に取得する。比較構成では自前追跡結果がなく、Duck 本体の結果は外部追跡状態に含まれる。 |
-| 固定済みの状態から表示用に合成 | [`CreateComparisonViewState`](https://github.com/ibis-ssl/Duck/blob/642ac87dd2f817addc9d52457f8ebf66f07a0764/Tracker/Tracker.DebugHost/Vision/VisionLiveDisplaySnapshotProvider.cs#L63) | 選択した表示元と表示方式で比較状態を作る。 |
+| 100 ms の画面更新 | [`RefreshAsync`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Components/Pages/Home.razor#L348) | 一定間隔で最新状態を取得する。 |
+| 採取時刻・更新番号を固定 | [`CaptureRenderTickSnapshot`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Vision/VisionLiveDisplaySnapshotProvider.cs#L36) | 一度の画面更新で使う状態を固定する。 |
+| 各保存先を一度ずつ取得 | [`VisionPacketStore.GetSnapshot`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Vision/VisionPacketStore.cs#L20)、[`TrackedSnapshotStore.GetSnapshot`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.Core/Runtime/TrackedSnapshotStore.cs#L28)、[`ExternalTrackerSnapshotStore.GetSnapshot`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Tracking/ExternalTrackerSnapshotStore.cs#L31) | 未加工・自前追跡・外部追跡を常に取得する。比較構成では自前追跡結果がなく、Duck 本体の結果は外部追跡状態に含まれる。 |
+| 固定済みの状態から表示用に合成 | [`CreateComparisonViewState`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Vision/VisionLiveDisplaySnapshotProvider.cs#L63) | 選択した表示元と表示方式で比較状態を作る。 |
 | `Home` で描画・比較 | —（状態・概念） | 表示結果。 |
 
 ### 受信と表示の条件

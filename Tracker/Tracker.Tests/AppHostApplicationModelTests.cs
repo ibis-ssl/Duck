@@ -13,6 +13,39 @@ namespace Tracker.Tests;
 /// <summary>AppHost のアプリケーションモデルに関する構成と動作を検証するテストを提供します。</summary>
 public sealed class AppHostApplicationModelTests
 {
+    /// <summary>標準試合とその他の構成で Vision の待受と送信先が対応することを確認します。</summary>
+    [Theory]
+    [InlineData(true, "127.0.0.1", "127.0.0.1", 39113)]
+    [InlineData(false, "224.5.23.2", "0.0.0.0", 10020)]
+    public async Task WindowsDevelopmentVisionRegistersMatchingReceiverAndSender(
+        bool standardMatch, string address, string listenAddress, int port)
+    {
+        var builder = DistributedApplication.CreateBuilder([]);
+        var runtime = builder.AddExecutable("duck-host-runtime", "dotnet", ".");
+        var trackerEndpoint = new EndpointAnnotation(System.Net.Sockets.ProtocolType.Udp, "tracker-transport", targetPort: 39111);
+        var hostedServices = new ServiceCollection().AddLogging();
+        WindowsDevelopmentVisionRegistration.Configure(runtime, hostedServices, standardMatch,
+            ("test-tracker-interface", System.Net.IPAddress.Loopback, trackerEndpoint));
+
+        var vision = Assert.Single(runtime.Resource.Annotations.OfType<EndpointAnnotation>(),
+            endpoint => endpoint.Name == "vision-udp");
+        Assert.Equal(System.Net.Sockets.ProtocolType.Udp, vision.Protocol);
+        Assert.Equal(port, vision.Port);
+        Assert.Equal(port, vision.TargetPort);
+        Assert.False(vision.IsProxied);
+        var environment = await GetResourceEnvironmentAsync(runtime.Resource);
+        Assert.Equal(address, environment["VisionReceiver__MulticastAddress"]);
+        Assert.Equal(listenAddress, environment["VisionReceiver__ListenAddress"]);
+        var portReference = Assert.IsType<EndpointReferenceExpression>(environment["VisionReceiver__Port"]);
+        Assert.Equal(port.ToString(System.Globalization.CultureInfo.InvariantCulture), await portReference.GetValueAsync());
+        Assert.Equal(!standardMatch, environment.ContainsKey("VisionReceiver__InterfaceAddress"));
+        Assert.Equal("test-tracker-interface", environment["Tracker__Profiles__sim__Publish__InterfaceName"]);
+
+        using var services = hostedServices.BuildServiceProvider();
+        var transfer = Assert.Single(services.GetServices<IHostedService>().OfType<WindowsDevelopmentUdpTransfer>());
+        Assert.Equal(new System.Net.IPEndPoint(System.Net.IPAddress.Parse(address), port), transfer.VisionDestination);
+    }
+
     /// <summary>Windows で RuntimeHost を起動する構成で、Vision・Tracker に必要な UDP 経路を用意し、Duck のコンテナーを登録しないことを確認します。</summary>
     /// <param name="hostNetworking">Compose の host networking を無指定にするか、明示的に無効化する設定値です。</param>
     /// <returns>非同期の検証処理を表すタスクです。</returns>
@@ -84,6 +117,9 @@ public sealed class AppHostApplicationModelTests
         Assert.Equal("ghcr.io/ibis-ssl/framework-simulatorcli:a52b6bd", simulatorDefinition.Image);
         Assert.Equal("robocupssl/ssl-game-controller:3.20.3", gameControllerDefinition.Image);
         Assert.Equal("ghcr.io/ibis-ssl/crane:scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d", craneDefinition.Image);
+        Assert.Equal($"ghcr.io/ibis-ssl/orion-cm4-sim:{WindowsDevelopmentMatchInputs.Cm4Tag}", cm4Definition.Image);
+        Assert.Equal($"ghcr.io/ibis-ssl/framework-simulatorcli:{WindowsDevelopmentMatchInputs.SimulatorTag}", simulatorDefinition.Image);
+        Assert.Equal($"ghcr.io/ibis-ssl/crane:{WindowsDevelopmentMatchInputs.CraneTag}", craneDefinition.Image);
         Assert.Empty(cm4Definition.Mounts);
         Assert.Equal(usesHostNetworking ? 1 : 0, craneDefinition.Mounts.Count);
         Assert.Contains("--ibis-feedback-addr", simulatorDefinition.Command);
@@ -1589,6 +1625,8 @@ public sealed class AppHostApplicationModelTests
         var duck = Assert.IsType<ContainerResource>(Find(appHost, "duck"));
         var environment = await GetResourceEnvironmentAsync(duck);
         Assert.Equal("match", environment["Testing__Mode"].ToString());
+        Assert.DoesNotContain("RuntimeHost__MatchRecording__DirectoryPath", environment.Keys);
+        Assert.Empty(duck.Annotations.OfType<ContainerMountAnnotation>());
 
         Assert.DoesNotContain(appHost.Resources, resource => resource.Name is "tracker-tigers" or "tracker-erforce");
 
@@ -1643,6 +1681,29 @@ public sealed class AppHostApplicationModelTests
                 $"{DockerContainerSpec.OwnerLabel}={DockerContainerSpec.OwnerValue}",
                 await GetContainerRuntimeArgsAsync(resource));
         }
+    }
+
+    /// <summary>明示した試合録画だけを試行固有のホスト出力先へ保存できるよう Duck に渡すことを確認します。</summary>
+    [Fact]
+    public async Task MatchRecordingOptInMountsTrialDirectoryAndConfiguresRuntimeHost()
+    {
+        var stackId = $"issue177-{Guid.NewGuid():N}";
+        using var appHost = await CreateAppHostAsync(
+            "--Testing:Mode=match",
+            "--Testing:MatchRecording:Enabled=true",
+            $"--Testing:StackOwnership:StackId={stackId}");
+
+        var duck = Assert.IsType<ContainerResource>(Find(appHost, "duck"));
+        var environment = await GetResourceEnvironmentAsync(duck);
+        Assert.Equal("/recordings", environment["RuntimeHost__MatchRecording__DirectoryPath"].ToString());
+
+        var mount = Assert.Single(duck.Annotations.OfType<ContainerMountAnnotation>());
+        var expectedHostDirectory = Path.Combine(
+            Path.GetTempPath(), "duck-aspire-match-results", stackId, "duck-recordings");
+        Assert.Equal(Path.GetFullPath(expectedHostDirectory), Path.GetFullPath(mount.Source!));
+        Assert.Equal("/recordings", mount.Target);
+        Assert.False(mount.IsReadOnly);
+        Assert.True(Directory.Exists(expectedHostDirectory));
     }
 
     /// <summary>CM4 を必要とするプランナーを試合モードで選ぶと、CM4 リソースが追加されることを確認します。</summary>
@@ -1716,12 +1777,15 @@ public sealed class AppHostApplicationModelTests
 
     /// <summary>準備確認だけの試合モードでは参加者を登録し、試合進行ワーカーを登録しないことを確認します。</summary>
     /// <returns>非同期の検証処理を表すタスクです。</returns>
-    [Fact]
-    public async Task MatchReadinessOnlyModeRegistersParticipantsWithoutControlWorker()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MatchReadinessOnlyModeRegistersParticipantsWithoutControlWorker(bool requirePreparedInputs)
     {
         using var appHost = await CreateAppHostAsync(
             "--Testing:Mode=match",
             "--Testing:MatchReadinessOnly=true",
+            $"--Testing:Match:RequirePreparedInputs={requirePreparedInputs}",
             "--Testing:Diagnostics:RunId=issue114-readiness-only-model-test");
 
         Assert.DoesNotContain(appHost.Resources, resource => resource.Name == "match-controller");
@@ -2309,20 +2373,18 @@ public sealed class AppHostApplicationModelTests
         Assert.Equal(WaitType.WaitUntilStarted, wait.WaitType);
     }
 
-    /// <summary>比較モードでは Duck の診断用コンテナーポートと同じ番号をホストで確保する必要がないことを確認します。</summary>
+    /// <summary>比較モードでは Duck の診断用 TCP コンテナーポートだけを固定し、ホストポートは自動割り当てにすることを確認します。</summary>
     /// <returns>非同期の検証処理を表すタスクです。</returns>
     [Fact]
     public async Task ComparisonDuckHealthEndpointDoesNotRequireItsContainerTargetPortOnTheHost()
     {
-        using var occupiedHostPort = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Any, 39108);
-        occupiedHostPort.Start();
-
         using var appHost = await CreateAppHostAsync("--Testing:Mode=comparison");
         var duck = Assert.IsType<ContainerResource>(Find(appHost, "duck"));
         var endpoint = Assert.Single(
             duck.Annotations.OfType<EndpointAnnotation>(),
             annotation => annotation.Name == "vision-health");
 
+        Assert.Equal(System.Net.Sockets.ProtocolType.Tcp, endpoint.Protocol);
         Assert.Equal(39108, endpoint.TargetPort);
         Assert.Null(endpoint.Port);
     }
@@ -2374,6 +2436,171 @@ public sealed class AppHostApplicationModelTests
             Assert.DoesNotContain(environment, entry => entry.Key.Contains("DiagnosticsPath", StringComparison.Ordinal));
             Assert.DoesNotContain(runtimeArgs, argument => argument.Contains(path, StringComparison.Ordinal));
         }
+    }
+
+    /// <summary>試合の外部イメージ取得を明示的に禁止したときだけ取得禁止を設定し、Duck と試合制御のローカルビルドには適用しないことを確認します。</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("false")]
+    [InlineData("true")]
+    public async Task MatchExternalImageNeverPullIsExplicitAndDoesNotAffectLocalBuilds(string? enabled)
+    {
+        using var appHost = await CreateAppHostAsync(enabled is null
+            ? ["--Testing:Mode=match"]
+            : ["--Testing:Mode=match", $"--Testing:Match:NeverPullExternalImages={enabled}"]);
+        var expected = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["autoref-tigers"] = "tigersmannheim/auto-referee@sha256:96dd8417c1fcf4025ee0a20c8210954068440991989587b68ecdea7d27db6b3d",
+            ["cm4-sim"] = $"ghcr.io/ibis-ssl/orion-cm4-sim:{FixedMatchDocker.Cm4Tag}",
+            ["crane"] = "ghcr.io/ibis-ssl/crane@sha256:40435ed83e7a6c4f79a029fe576f1e3c771b38f5606377b4450668ef5dd4392b",
+            ["game-controller"] = "robocupssl/ssl-game-controller@sha256:2c0a03394c37541b6d4df8ec5f97207c70b6ddbe553e04bc4c049ffc58b02ef4",
+            ["simulator"] = "ghcr.io/ibis-ssl/framework-simulatorcli@sha256:9573c7cc1551868010218394147a719a9aefb70469df1a807e85dce0f9aa5554",
+            ["ssl-log-recorder"] = "robocupssl/ssl-log-recorder@sha256:d7ee410736512340602baa88f03762bfc3c5b590a3f91097e5b7e0bb45b7207b",
+            ["tigers-blue"] = "tigersmannheim/sumatra@sha256:0c05451f26aeb21bffde4c3d6858b6f441bd6bfaf8286f0ecd799241cb1fbc6c",
+        };
+        Assert.Equal(9, appHost.Resources.OfType<ContainerResource>().Count());
+        foreach (var (name, reference) in expected)
+        {
+            var resource = Assert.IsType<ContainerResource>(Find(appHost, name));
+            Assert.True(resource.TryGetContainerImageName(out var actualReference));
+            Assert.Equal(reference, actualReference);
+            Assert.Empty(resource.Annotations.OfType<DockerfileBuildAnnotation>());
+            var policies = resource.Annotations.OfType<ContainerImagePullPolicyAnnotation>();
+            if (enabled == "true")
+                Assert.Equal(ImagePullPolicy.Never, Assert.Single(policies).ImagePullPolicy);
+            else
+                Assert.Empty(policies);
+        }
+        foreach (var (name, reference) in new[] { ("duck", "duck-runtime:latest"), ("match-controller", "duck-match-controller:latest") })
+        {
+            var resource = Assert.IsType<ContainerResource>(Find(appHost, name));
+            Assert.True(resource.TryGetContainerImageName(useBuiltImage: false, out var actualReference));
+            Assert.Equal(reference, actualReference);
+            Assert.Single(resource.Annotations.OfType<DockerfileBuildAnnotation>());
+            Assert.Empty(resource.Annotations.OfType<ContainerImagePullPolicyAnnotation>());
+        }
+    }
+
+    /// <summary>試合用の取得禁止と準備済み入力の検査を指定しても、基本モードでは取得方針を追加せず、ホストに応じたシミュレーター構成を保つことを確認します。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MatchExternalImageNeverPullDoesNotChangeBaseProfiles(bool windowsHost)
+    {
+        using var appHost = await CreateAppHostAsync("--Testing:Mode=base", "--Testing:Match:NeverPullExternalImages=true",
+            "--Testing:Match:RequirePreparedInputs=true",
+            $"--Testing:RuntimeHostOnWindows={windowsHost.ToString().ToLowerInvariant()}");
+        Assert.All(appHost.Resources, resource =>
+            Assert.Empty(resource.Annotations.OfType<ContainerImagePullPolicyAnnotation>()));
+        if (windowsHost)
+            Assert.IsType<ComposeServiceResource>(Find(appHost, "simulator"));
+        else
+            Assert.IsType<ContainerResource>(Find(appHost, "simulator"));
+    }
+
+    /// <summary>試合の準備確認で入力検査と取得禁止を指定しても、CM4 の独自タグを保持し、イメージ取得を禁止することを確認します。</summary>
+    [Fact]
+    public async Task DirectMatchPreservesCm4TagWhenCheckingPreparedInputsWithPullsDisabled()
+    {
+        using var appHost = await CreateAppHostAsync(
+            "--Testing:Mode=match",
+            "--Testing:MatchReadinessOnly=true",
+            "--Testing:Cm4Sim:ImageTag=custom-cm4",
+            "--Testing:Match:RequirePreparedInputs=true",
+            "--Testing:Match:NeverPullExternalImages=true");
+        var cm4 = Assert.IsType<ContainerResource>(Find(appHost, "cm4-sim"));
+        Assert.True(cm4.TryGetContainerImageName(out var reference));
+        Assert.Equal("ghcr.io/ibis-ssl/orion-cm4-sim:custom-cm4", reference);
+        Assert.Equal(ImagePullPolicy.Never,
+            Assert.Single(cm4.Annotations.OfType<ContainerImagePullPolicyAnnotation>()).ImagePullPolicy);
+    }
+
+    /// <summary>Docker 試合用の起動引数で、対象プラットフォーム向けに選択した CM4 のイメージ参照を登録することを確認します。</summary>
+    [Fact]
+    public async Task DockerMatchLauncherArgumentsRegisterTheAcquiredCm4PlatformReference()
+    {
+        var options = Launcher.Options.Parse(["--play-docker-match"]);
+        var settings = FixedMatchDocker.ResolveStandardImageSettings(_ => null, standardMatch: options.DockerMatch);
+        using var appHost = await CreateAppHostAsync(
+            [.. settings.CreateAppHostArguments(options.DockerMatch), "--Testing:MatchReadinessOnly=true"]);
+        var cm4 = Assert.IsType<ContainerResource>(Find(appHost, "cm4-sim"));
+        Assert.True(cm4.TryGetContainerImageName(out var reference));
+        var image = FixedMatchDocker.StandardMatchImages.Single(image => image.Service == "cm4-sim");
+        Assert.Equal(FixedMatchDocker.SelectReference(image, requirePlatformReferences: true), reference);
+    }
+
+    /// <summary>準備済み入力がないときは、必要なファイルのパスをまとめてエラーに示し、対象ディレクトリを作らないことを確認します。</summary>
+    [Fact]
+    public void MatchPreparedInputsMissingPathsAreReportedWithoutCreatingInputs()
+    {
+        var absent = Path.Combine(Path.GetTempPath(), "duck-prepared-inputs-" + Guid.NewGuid().ToString("N"));
+        var error = Assert.Throws<InvalidOperationException>(() => MatchPreparedInputs.RequireAvailable(absent, absent));
+        Assert.Contains(Path.Combine(absent, "cm4-transport-control"), error.Message);
+        Assert.Contains(Path.Combine(absent, "autoref-game-log-agent.jar"), error.Message);
+        Assert.Contains(Path.Combine(absent, "crane-launch-overlay"), error.Message);
+        Assert.Contains(Path.GetFullPath(Path.Combine(absent, "Tracker/Tracker.RuntimeHost/bin/Release/net10.0/publish/Tracker.RuntimeHost.dll")), error.Message);
+        Assert.Contains(Path.GetFullPath(Path.Combine(absent, "Tracker/Tracker.RuntimeHost/bin/Release/net10.0/publish/Microsoft.Extensions.Hosting.dll")), error.Message);
+        Assert.Contains(Path.GetFullPath(Path.Combine(absent, "Testing/Duck.Testing.RefereeDriver.Host/bin/Release/net10.0/publish/Duck.Testing.RefereeDriver.Host.dll")), error.Message);
+        Assert.False(Directory.Exists(absent));
+    }
+
+    /// <summary>入力検査を有効にすると、実ファイルがそろえば試合制御を登録し、不足時は対象パスと準備に使うワークフローを示して失敗することを確認します。</summary>
+    [Fact]
+    public async Task MatchPreparedInputsOptInChecksActualBuildInputsBeforeModelRegistration()
+    {
+        var root = FindRepositoryRoot();
+        string[] paths =
+        [
+            Path.Combine(AppContext.BaseDirectory, "cm4-transport-control"),
+            Path.Combine(AppContext.BaseDirectory, "autoref-game-log-agent.jar"),
+            Path.Combine(AppContext.BaseDirectory, "crane-launch-overlay"),
+            Path.Combine(root, "Tracker/Tracker.RuntimeHost/Dockerfile"),
+            Path.Combine(root, "Testing/Duck.Testing.RefereeDriver.Host/Dockerfile"),
+            .. new[] { "Tracker.RuntimeHost.dll", "Tracker.RuntimeHost.deps.json", "Tracker.RuntimeHost.runtimeconfig.json",
+                "appsettings.json", "Tracker.Core.dll", "TrackerConnectionLib.dll", "Duck.Testing.Diagnostics.dll",
+                "SslProto.dll", "Google.Protobuf.dll", "Microsoft.Extensions.Hosting.dll" }.Select(name => Path.Combine(root, "Tracker/Tracker.RuntimeHost/bin/Release/net10.0/publish", name)),
+            .. new[] { "Duck.Testing.RefereeDriver.Host.dll", "Duck.Testing.RefereeDriver.Host.deps.json",
+                "Duck.Testing.RefereeDriver.Host.runtimeconfig.json", "Duck.Testing.RefereeDriver.dll",
+                "Duck.Testing.Diagnostics.dll", "SslProto.dll", "Google.Protobuf.dll" }.Select(name => Path.Combine(root, "Testing/Duck.Testing.RefereeDriver.Host/bin/Release/net10.0/publish", name)),
+        ];
+        string[] args = ["--Testing:Mode=match", "--Testing:MatchReadinessOnly=false",
+            "--Testing:Match:NeverPullExternalImages=true", "--Testing:Match:RequirePreparedInputs=true"];
+        var missing = paths.Where(path => !File.Exists(path) || new FileInfo(path).Length == 0).ToArray();
+        if (missing.Length == 0)
+        {
+            using var appHost = await CreateAppHostAsync(args);
+            Assert.IsType<ContainerResource>(Find(appHost, "match-controller"));
+            return;
+        }
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => CreateAppHostAsync(args));
+        Assert.Contains("Match prepared inputs", error.Message);
+        foreach (var path in missing)
+            Assert.Contains(Path.GetFullPath(path), error.Message);
+        Assert.Contains(".github/workflows/dotnet-test.yml", error.Message);
+    }
+
+    /// <summary>既定と各モードで起動対象外の資源が混入せず、Duck に同じ受信設定が届くことを確認します。</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("base")]
+    [InlineData("comparison")]
+    [InlineData("match")]
+    public async Task AppHostYamlSelectsOnlyExpectedResources(string? mode)
+    {
+        using var appHost = await CreateAppHostAsync(mode == null ? [] : ["--Testing:Mode=" + mode]);
+        var expected = new List<string> { "simulator", "game-controller", "crane", "cm4-sim", "duck" };
+        if (mode == "comparison")
+            expected.AddRange(["tracker-tigers", "tracker-erforce", "debug-host"]);
+        if (mode == "match")
+            expected.AddRange(["tigers-blue", "autoref-tigers", "ssl-log-recorder", "match-controller"]);
+        Assert.Equal(expected.Order(), appHost.Resources.Select(resource => resource.Name).Order());
+
+        var environment = await GetResourceEnvironmentAsync(Assert.IsType<ContainerResource>(Find(appHost, "duck")));
+        Assert.Equal("sim", environment["Tracker__ActiveProfileName"].ToString());
+        Assert.Equal("224.5.23.2", environment["VisionReceiver__MulticastAddress"].ToString());
+        Assert.Equal("10020", environment["VisionReceiver__Port"].ToString());
+        Assert.Equal(mode == "match", environment.ContainsKey("Tracker__Receive__Enabled"));
     }
 
     private static async Task<IDistributedApplicationTestingBuilder> CreateAppHostAsync(params string[] additionalArgs)

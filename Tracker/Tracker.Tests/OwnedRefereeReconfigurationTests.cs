@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Tracker.Tests;
 
+/// <summary>審判用コンテナと試合制御サーバーの所有を確かめ、接続先を安全に切り替える条件を検証します。</summary>
 public sealed class OwnedRefereeReconfigurationTests
 {
     private const string RunId = "owned-reconfiguration-test";
@@ -16,6 +17,7 @@ public sealed class OwnedRefereeReconfigurationTests
     private const string RefOldId = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
     private const string RefNewId = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
 
+    /// <summary>Docker エンジンの ID が異なる場合、コンテナの操作を行わず接続先を初期状態に保つことを確認します。</summary>
     [Fact]
     public async Task ForeignOrWrongEnginePreflightExecutesNoLifecycleCommands()
     {
@@ -32,6 +34,7 @@ public sealed class OwnedRefereeReconfigurationTests
         Assert.Equal(OwnedEndpointPhase.Initial, state.Snapshot().Phase);
     }
 
+    /// <summary>試合制御サーバーが別の所有者に属する場合、コンテナを操作せず接続先も初期状態に保つことを確認します。</summary>
     [Fact]
     public async Task WrongOwnerPreflightExecutesNoLifecycleCommands()
     {
@@ -48,6 +51,7 @@ public sealed class OwnedRefereeReconfigurationTests
         Assert.Equal(OwnedEndpointPhase.Initial, state.Snapshot().Phase);
     }
 
+    /// <summary>審判を停止し、試合制御サーバーを再起動してから審判を起動すると、新しいアドレスが有効になることを確認します。</summary>
     [Fact]
     public async Task SuccessfulReconfigurationStopsRefereeRestartsSourceThenStartsRefereeWithFreshUri()
     {
@@ -68,6 +72,7 @@ public sealed class OwnedRefereeReconfigurationTests
         Assert.Equal(RefNewId, adapter.GetCurrent(referee)!.ContainerId);
     }
 
+    /// <summary>表示名とは異なる Aspire の資源キーで再構成し、予定外のサーバー交代を検出すると接続を保留して審判に停止を要求することを確認します。</summary>
     [Fact]
     public async Task SuccessfulReconfigurationTracksAspireOpaqueResourceIds()
     {
@@ -103,6 +108,7 @@ public sealed class OwnedRefereeReconfigurationTests
         await monitor.StopAsync(CancellationToken.None);
     }
 
+    /// <summary>現在の資源キーを採用した後に旧表示名の稼働通知が届いても、現在のキーとコンテナ ID を保つことを確認します。</summary>
     [Fact]
     public async Task AspireAdapterUsesCurrentOpaqueKeyInsteadOfRetainedDisplayNameSnapshot()
     {
@@ -140,6 +146,7 @@ public sealed class OwnedRefereeReconfigurationTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await staleMove);
     }
 
+    /// <summary>コンテナ ID のない仮の起動通知から稼働時の資源キーへ移り、旧キーの遅着通知を無視することを確認します。</summary>
     [Theory]
     [InlineData("game-controller", null)]
     [InlineData("game-controller", GcNewId)]
@@ -221,6 +228,7 @@ public sealed class OwnedRefereeReconfigurationTests
             : [new ResourcePropertySnapshot("container.id", containerId)],
     };
 
+    /// <summary>所有を確認した審判がすでに停止していれば、重ねて停止せず試合制御サーバーの再起動と審判の起動だけを行うことを確認します。</summary>
     [Fact]
     public async Task OwnedStoppedRefereeCanRetryWithoutAnUnnecessaryStop()
     {
@@ -239,6 +247,7 @@ public sealed class OwnedRefereeReconfigurationTests
         Assert.Equal("ws://10.0.0.21:8082/api/control", state.GetUriForEnvironment());
     }
 
+    /// <summary>事前に所有を確認していれば、停止通知にコンテナ ID がなくても審判を新しい接続先で再構成できることを確認します。</summary>
     [Fact]
     public async Task StopNotificationWithoutContainerIdCanContinueUsingPreviouslyVerifiedOwnership()
     {
@@ -255,6 +264,7 @@ public sealed class OwnedRefereeReconfigurationTests
         Assert.Equal(RefNewId, adapter.GetCurrent(referee)!.ContainerId);
     }
 
+    /// <summary>最初から停止中の審判で完全なコンテナ ID がなければ、再構成の操作に進まないことを確認します。</summary>
     [Fact]
     public async Task InitiallyStoppedRefereeWithoutFullIdIsRejectedBeforeLifecycleCommands()
     {
@@ -271,6 +281,7 @@ public sealed class OwnedRefereeReconfigurationTests
         Assert.Equal(OwnedEndpointPhase.Initial, state.Snapshot().Phase);
     }
 
+    /// <summary>審判の停止要求が完了しても、停止通知が届くまでは試合制御サーバーを再起動しないことを確認します。</summary>
     [Fact]
     public async Task GameControllerRestartWaitsForRefereeStoppedNotificationAfterStopCommandReturns()
     {
@@ -296,6 +307,7 @@ public sealed class OwnedRefereeReconfigurationTests
         Assert.Contains(adapter.LifecycleCommands, command => command == ("game-controller", KnownResourceCommands.RestartCommand));
     }
 
+    /// <summary>停止通知が期限までに届かなければ、再起動や審判の起動に進まず、既定の名前による接続先も返さないことを確認します。</summary>
     [Fact]
     public async Task StopTimeoutSuspendsWithoutRestartingSourceOrRestoringDnsFallback()
     {
@@ -315,6 +327,7 @@ public sealed class OwnedRefereeReconfigurationTests
         Assert.Throws<InvalidOperationException>(() => state.GetUriForEnvironment());
     }
 
+    /// <summary>審判の起動要求が成功しても、稼働通知が届くまで再構成の処理を完了しないことを確認します。</summary>
     [Fact]
     public async Task CommandSuccessDoesNotFinishUntilRefereeRunningNotificationArrives()
     {
@@ -334,6 +347,7 @@ public sealed class OwnedRefereeReconfigurationTests
         Assert.True((await execution).Success);
     }
 
+    /// <summary>再起動後の試合制御サーバーを検査中に世代が変わった場合、接続先を使用不可にして審判を起動しないことを確認します。</summary>
     [Fact]
     public async Task SourceGenerationChangeDuringInspectDoesNotPublishOrStartDependent()
     {
@@ -351,6 +365,7 @@ public sealed class OwnedRefereeReconfigurationTests
         Assert.Throws<InvalidOperationException>(() => state.GetUriForEnvironment());
     }
 
+    /// <summary>再起動前の所有確認中に試合制御サーバーの世代が変わった場合、再起動を送らず接続を保留することを確認します。</summary>
     [Fact]
     public async Task SourceGenerationChangeDuringRestartOwnershipInspectPreventsRestart()
     {
@@ -368,6 +383,7 @@ public sealed class OwnedRefereeReconfigurationTests
         Assert.Throws<InvalidOperationException>(() => state.GetUriForEnvironment());
     }
 
+    /// <summary>審判の起動前に所有を確認している間に試合制御サーバーの世代が変わると、審判を起動せず接続を保留することを確認します。</summary>
     [Fact]
     public async Task SourceGenerationChangeDuringDependentOwnershipInspectPreventsRefereeStart()
     {
@@ -385,6 +401,7 @@ public sealed class OwnedRefereeReconfigurationTests
         Assert.Throws<InvalidOperationException>(() => state.GetUriForEnvironment());
     }
 
+    /// <summary>審判が異なる DCP ネットワークに接続されていれば、接続先を使用不可にし、審判が終了状態になることを確認します。</summary>
     [Fact]
     public async Task RefereeDriverOnDifferentDcpNetworkIsSuspendedAndStopped()
     {
@@ -402,6 +419,7 @@ public sealed class OwnedRefereeReconfigurationTests
         Assert.Throws<InvalidOperationException>(() => state.GetUriForEnvironment());
     }
 
+    /// <summary>古い通知だけでは接続を維持し、現在の試合制御サーバーが予定外の世代に変わると接続を保留して審判を停止することを確認します。</summary>
     [Fact]
     public async Task StaleSourceNotificationIsIgnoredButCurrentUnexpectedGenerationSuspendsAndStopsOwnedReferee()
     {
@@ -426,6 +444,7 @@ public sealed class OwnedRefereeReconfigurationTests
         Assert.Throws<InvalidOperationException>(() => state.GetUriForEnvironment());
     }
 
+    /// <summary>初期の ID 未確定通知と最初の稼働通知では、コンテナを操作せず既定のホスト名による接続先を維持することを確認します。</summary>
     [Fact]
     public async Task InitialMissingIdAndFirstRunningNotificationsKeepDnsFallback()
     {
@@ -443,6 +462,7 @@ public sealed class OwnedRefereeReconfigurationTests
         Assert.Empty(adapter.LifecycleCommands);
     }
 
+    /// <summary>キャンセル後も起動要求が未完了の間は再試行を拒否し、遅れて起動した審判を停止することを確認します。</summary>
     [Fact]
     public async Task LateStartAfterCancellationIsObservedAndStopped()
     {
@@ -476,6 +496,7 @@ public sealed class OwnedRefereeReconfigurationTests
         Assert.Equal(2, adapter.LifecycleCommands.Count(command => command == ("referee-driver", KnownResourceCommands.StopCommand)));
     }
 
+    /// <summary>審判の起動待ちでキャンセルや時間切れになった場合、遅れて起動した審判の停止処理中も再構成を拒否することを確認します。</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -522,6 +543,7 @@ public sealed class OwnedRefereeReconfigurationTests
         adapter.PublishReferee(KnownResourceStates.Finished, RefNewId);
     }
 
+    /// <summary>ネットワーク名が一致する接続先の IPv4 を採用し、名前の不一致、ループバック、不正なアドレス、IPv6 は拒否することを確認します。</summary>
     [Theory]
     [InlineData("duck-net", "duck-net", "10.0.0.21", true)]
     [InlineData("other-net", "duck-net", "10.0.0.21", false)]
@@ -549,6 +571,7 @@ public sealed class OwnedRefereeReconfigurationTests
         Assert.Equal(expected, OwnedContainerInspection.TryReadNetworkEndpoint(json, out _));
     }
 
+    /// <summary>従来の接続先判定では、標準 DCP で使う default やネットワーク ID をネットワーク名として採用しないことを確認します。</summary>
     [Fact]
     public void LegacyNetworkEndpointDoesNotAdoptStandardDcpNetworkModeForms()
     {

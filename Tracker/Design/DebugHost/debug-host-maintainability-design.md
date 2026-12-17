@@ -8,7 +8,7 @@ CaptureOn 比較ログの機能仕様は `debug-host-cli-ui-detail-design.md` �
 
 ## 対象範囲
 
-- `Tracker/Tracker.CaptureReplay/Program.cs`
+- [再生処理の入口](../../Tracker.CaptureReplay/Program.cs) と[コマンドの処理](../../Tracker.CaptureReplay/CaptureReplayCommand.cs)
 - 旧配置（履歴）：`Tracker/Tracker.DebugHost/Tracking/TrackerCoordinator.cs`。現行は [追跡調整処理](../../Tracker.Core/Runtime/TrackerCoordinator.cs) と [結果配信](../../Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs)、[設定切り替え](../../Tracker.Core/Runtime/TrackerCoordinator.ProfileSwitch.cs)。
 - `Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor`
 - `Tracker.DebugHost/Tracking` の診断、render snapshot、設定プロファイルの切り替えに関わる処理
@@ -38,61 +38,13 @@ CaptureOn 比較ログの機能仕様は `debug-host-cli-ui-detail-design.md` �
 
 ## 実装方針
 
-[Duck 全体から DebugHost への案内](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ)を参照する。
-
-### 受信の全体構成
-
-全体図の [**① 受信：比較構成の接続**](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、①-1 受信の全体構成です。視覚・外部追跡の受信と、有効な場合の自前追跡状態の保持を示します。
-
-入口：Simulator の視覚送信と三追跡器の追跡送信 → DebugHost が別々に受信 → 最新の視覚状態・外部追跡状態と、有効な場合の自前追跡状態。
-
-![①-1 受信の全体構成](debughost-overview.dio.svg)
-
-視覚・外部追跡は別の UDP 経路で受ける。自前追跡が有効な場合のみ確定結果を `TrackedSnapshotStore` に保持する。比較構成では自前追跡を無効とし、RuntimeHost の Duck の結果は `ExternalTrackerSnapshotStore` に保持する。処理名と関数の対応は[①-1 受信の全体構成](debug-host-cli-ui-detail-design.md#受信の全体構成)を参照する。これら三つの保存先からの取得は[ライブ表示と比較](#ライブ表示と比較)に示す。
-
-### ライブ表示と比較
-
-全体図の [**② DebugHost：表示と準備判定**](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、②-1 ライブ表示と比較の詳細です。①の保存状態を画面更新のたびに読み、描画と比較可能な場合の数値差へ渡します。
-
-入口：`Home` の画面更新周期 → 保存状態を取得して選択表示元を比較 → 描画と比較可能な場合の数値差。
-
-![②-1 ライブ表示と比較](../Testing/debughost-comparison-overview.dio.svg)
-
-処理名と関数の対応は[②-1 ライブ表示と比較](debug-host-cli-ui-detail-design.md#ライブ表示と比較)を参照する。
-
-三つの保存先から同じ画面更新でそれぞれ取得する。[画面更新の詳細](raw-vision-viewer-plan.md#画面更新の詳細)を参照する。二つの表示元は描画できるが、数値差は追跡結果同士で両方に追跡情報がある場合だけ算出する。HTTP の準備判定は別の情報取得時点を持つ。
-
-### 比較の準備判定
-
-全体図の [**② DebugHost：表示と準備判定**](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、②-2 比較の準備判定の詳細です。①の外部追跡状態を HTTP 要求ごとに判定します。
-
-入口：HTTP の比較準備要求 → 役割・鮮度・受信診断を評価 → HTTP 応答。
-
-画面更新とは独立して要求時点の準備状態を判定する。[②-2 比較の準備判定](../Testing/tracker-comparison-debug-design.md#比較の準備判定)と[②-3 コンテナの受信診断](../Testing/tracker-comparison-debug-design.md#コンテナの受信診断)を参照する。
-
-### CaptureOn の記録
-
-全体図の [**③ CaptureOn 3系統・起動単位 MCAP**](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) の詳細です。視覚の生パケット、追跡更新、独立した診断標本の記録を示します。
-
-入口：視覚受信・追跡更新・独立した診断採取 → それぞれ有効時だけ保存 → 本体・記録情報・追跡記録・診断標本。
-
-記録の3経路の図と関数対応は[③-1 視覚パケットの記録](debug-host-cli-ui-detail-design.md#視覚パケットの記録)、[③-2 追跡器更新の記録](debug-host-cli-ui-detail-design.md#追跡器更新の記録)、[③-3 独立した診断標本の記録](debug-host-cli-ui-detail-design.md#独立した診断標本の記録)を参照する。
-
-### 起動単位の MCAP 記録
-
-全体図の [**③ CaptureOn 3系統・起動単位 MCAP**](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、③-4 起動単位の MCAP 記録の詳細です。各ホストの診断ログを CaptureOn とは独立して記録します。
-
-入口：各ホストの `ILogger` → 起動単位で診断情報を記録 → 正常停止かつ記録確定成功で完成 MCAP、障害時は完成名で公開しない。
-
-![③-4 起動単位の MCAP 記録](debughost-mcap-overview.dio.svg)
-
-起動単位の MCAP の記録だけを示す。CaptureOn の開始・停止とは独立する。処理名と関数の対応は[③-4 起動単位の MCAP 記録](debug-host-cli-ui-detail-design.md#起動単位の-mcap-記録)を参照する。
+受信・表示・記録・閲覧の流れは、[Duck 全体から DebugHost への案内](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ)にまとめる。ここでは分割後も維持する境界を示す。
 
 ### 責務境界
 
-[全体図](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ)の①〜④を通して、各ホストがどこまで担当するかを示します。
+旧 `TrackerCoordinator` の責務分離は履歴として残す。現行の[追跡調整処理](../../Tracker.Core/Runtime/TrackerCoordinator.cs)は両ホストで共用する。比較構成では RuntimeHost が追跡し、DebugHost は[起動処理](../../Tracker.DebugHost/Program.cs)で受信・診断・表示の依存を登録する。
 
-旧 TrackerCoordinator の責務分離は履歴として保持する。現行の型は `Tracker.Core/Runtime/TrackerCoordinator.cs` にあり、両ホストの共通処理である。現行の実時間追跡は RuntimeHost が担当し、DebugHost は [起動処理](../../Tracker.DebugHost/Program.cs) で受信、診断、表示の依存を登録する。設定入力・反映の仕様は #172、録画・再生契約は #151 / #177 の範囲とし、ここでは責務分離による外部契約の維持を扱う。
+設定の入力と反映は[設定の変更履歴](live-tracker-settings-history-design.md)、録画の保存と読み戻しは[試合録画と通常再生の設計](match-recording-design.md)を参照する。
 
 | 境界 | 入力 | 結果 |
 | --- | --- | --- |

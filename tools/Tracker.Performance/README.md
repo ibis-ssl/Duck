@@ -1,6 +1,6 @@
 # Duck の追跡処理を固定入力で計測する
 
-既存の SSL-Vision 記録を使い、変更の前後で同じ入力と設定を再生する。準備するものは .NET SDK 10.0、利用権限のある gzip 圧縮済みの `SSL_LOG_FILE` v1、RuntimeHost の JSON 設定ファイル。記録本体は手元に保管する。
+既存の SSL-Vision 記録を使い、変更の前後で同じ入力と設定を再生する。準備するものは .NET SDK 10.0、利用権限のある gzip 圧縮済みの `SSL_LOG_FILE` v1、計測用の [固定 JSON](runtimehost-baseline.json)。これは YAML 移行前の RuntimeHost 設定で、起動用の YAML や空の上書き用 JSON ではない。記録本体は手元に保管する。
 
 ## 実行手順
 
@@ -8,7 +8,7 @@
 
 ```powershell
 $archive = 'C:\path\to\recording.log.gz'
-$settings = 'Tracker/Tracker.RuntimeHost/appsettings.json'
+$settings = 'tools/Tracker.Performance/runtimehost-baseline.json'
 $revision = (git rev-parse HEAD).Trim()
 $result = Join-Path ([IO.Path]::GetTempPath()) 'duck-tracker-performance-before.json'
 

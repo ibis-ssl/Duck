@@ -1,0 +1,26 @@
+# Build from the Duck repository root. The existing Dockerfile takes published output instead.
+FROM mcr.microsoft.com/dotnet/sdk@sha256:aff8e56307cc2389d1b07d60a2d9512402361d445be6e24630e1edf89ae50bcd AS build
+WORKDIR /src
+COPY . .
+RUN test -n "$(find SslProto/src/external/ssl-game-controller/proto -name '*.proto' -print -quit)" && \
+    test -n "$(find SslProto/src/external/ssl-simulation-protocol/proto -name '*.proto' -print -quit)" || \
+    { echo "Initialize both SslProto submodules before building." >&2; exit 1; }
+RUN dotnet publish Tracker/Tracker.RuntimeHost/Tracker.RuntimeHost.csproj \
+    --configuration Release --output /out --no-self-contained -m:1 /nr:false
+
+FROM mcr.microsoft.com/dotnet/runtime@sha256:0cf09aaccf6a9f68900aed4c73fb28fe25bb59ec85de4dea08ba02240a8635f3
+WORKDIR /app
+COPY --from=build /out/ /app/
+COPY LICENSE /app/licenses/Duck.LICENSE
+COPY SslProto/src/external/ssl-game-controller/LICENSE /app/licenses/ssl-game-controller.LICENSE
+COPY SslProto/src/external/ssl-simulation-protocol/LICENSE /app/licenses/ssl-simulation-protocol.LICENSE
+COPY Tracker/Tracker.RuntimeHost/Google.Protobuf.LICENSE /app/licenses/Google.Protobuf.LICENSE
+COPY Tracker/Tracker.RuntimeHost/Fizzy.McapSharp.LICENSE /app/licenses/Fizzy.McapSharp.LICENSE
+COPY --from=build /root/.nuget/packages/fizzy.mcapsharp/*/THIRD-PARTY-NOTICES.md /app/licenses/
+COPY --from=build /root/.nuget/packages/fizzy.mcapsharp/*/MCAP-LICENSE.txt /app/licenses/
+ARG DUCK_REVISION
+RUN test "${#DUCK_REVISION}" = 40 && ! echo "$DUCK_REVISION" | grep -q '[^0-9a-f]'
+RUN echo "https://github.com/ibis-ssl/Duck/tree/$DUCK_REVISION" > /app/licenses/SOURCE
+LABEL org.opencontainers.image.source="https://github.com/ibis-ssl/Duck" \
+      org.opencontainers.image.revision="$DUCK_REVISION"
+ENTRYPOINT ["dotnet", "Tracker.RuntimeHost.dll"]

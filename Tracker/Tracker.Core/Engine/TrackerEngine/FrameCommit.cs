@@ -87,7 +87,7 @@ public sealed partial class TrackerEngine
         latestBallContactStates.Clear();
         latestBallLeftFieldStates.Clear();
         mergedBallIdentityStates.Clear();
-        cameraRobotTrackStates.Clear();
+        robotSession.Clear();
         activeKickState = null;
         lastCommittedPrimaryBall = null;
         kickBelowStillMovingThresholdFrameCount = 0;
@@ -105,13 +105,14 @@ public sealed partial class TrackerEngine
         List<TrackerEvent> emittedEvents)
     {
         var orderedDetections = group.Detections;
+        var trackingDetections = ApplyObservationRegion(orderedDetections, settings.ObservationRegion);
         var frameTimestampNs = group.AnchorTimestampNs;
         var processedAtNs = GetCurrentUnixTimeNanoseconds();
 
         var balls = new List<TrackedBallState>();
         var robots = new List<TrackedRobotState>();
         var previousPrimaryBall = lastCommittedPrimaryBall;
-        var observedBallTrackIds = UpdateCameraBallTrackStates(settings, orderedDetections, frameTimestampNs);
+        var observedBallTrackIds = UpdateCameraBallTrackStates(settings, trackingDetections, frameTimestampNs);
         var ballCandidates = AssignMergedBallIdentity(settings, CollectMergedBallStates(settings, observedBallTrackIds))
             .Where(ballEntry => PassesOutputVisibility(ballEntry.Visibility, GetBallOutputVisibilityThreshold(settings)))
             .Select(ballEntry => new BallOutputCandidate(ballEntry, CreateTrackedBall(ballEntry)))
@@ -140,18 +141,7 @@ public sealed partial class TrackerEngine
             balls.Add(ballCandidate.TrackedBall);
         }
 
-        var observedCameraRobotKeys = UpdateCameraRobotTrackStates(settings, orderedDetections, frameTimestampNs);
-        foreach (var robotEntry in CollectMergedRobotStates(observedCameraRobotKeys))
-        {
-            var trackedRobot = CreateTrackedRobot(robotEntry.Key, robotEntry.Value);
-            if (!PassesOutputVisibility(trackedRobot.Visibility, GetRobotOutputVisibilityThreshold(settings)))
-            {
-                continue;
-            }
-
-            robots.Add(trackedRobot);
-        }
-
+        var freshRobotKeys = robotSession.Update(this, settings, trackingDetections, frameTimestampNs, robots);
         robots.Sort(TrackedRobotComparer.Instance);
 
         var primaryBall = balls.FirstOrDefault();
@@ -163,9 +153,6 @@ public sealed partial class TrackerEngine
             && latestBallLeftFieldStates.TryGetValue(primaryBall.InternalTrackId, out var currentPrimaryLeftFieldState)
             ? currentPrimaryLeftFieldState
             : null;
-        var freshRobotKeys = observedCameraRobotKeys
-            .Select(key => new RobotKey(key.Team, key.RobotId))
-            .ToHashSet();
         var contactState = CreateBallContactState(settings, primaryBall, robots, freshRobotKeys, frameTimestampNs, previousContactState);
         robots = ApplyBallContactFlags(robots, contactState);
         UpdateLatestBallContactState(primaryBall, contactState);
@@ -235,5 +222,28 @@ public sealed partial class TrackerEngine
         }
 
         lastCommittedGroupCloseTimestampNs = group.CloseTimestampNs;
+    }
+
+    /// <summary>
+    /// 追跡処理に渡す検出だけを領域内へ絞る。元の検出 snapshot は記録用にそのまま保持する。
+    /// </summary>
+    private static IReadOnlyList<BufferedDetection> ApplyObservationRegion(
+        IReadOnlyList<BufferedDetection> detections,
+        TrackerObservationRegion? region)
+    {
+        if (region is null)
+        {
+            return detections;
+        }
+
+        return detections
+            .Select(
+                detection => detection with
+                {
+                    Balls = detection.Balls.Where(ball => region.Contains(ball.X, ball.Y)).ToArray(),
+                    RobotsYellow = detection.RobotsYellow.Where(robot => region.Contains(robot.X, robot.Y)).ToArray(),
+                    RobotsBlue = detection.RobotsBlue.Where(robot => region.Contains(robot.X, robot.Y)).ToArray(),
+                })
+            .ToArray();
     }
 }
