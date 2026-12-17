@@ -1,0 +1,375 @@
+using System.Buffers.Binary;
+using System.Text.Json;
+using Google.Protobuf;
+using Tracker.CaptureReplay;
+using Tracker.Core;
+
+namespace Tracker.Tests;
+
+/// <summary>試合の時刻のずれ、機体ごとの指令、物理位置を含むデータから実際の比較コマンドを実行する。</summary>
+public sealed class Cm4MatchComparisonTests
+{
+    /// <summary>同じ連番の黄2台を別々に扱い、時計を合わせた位置と指令に反して動かない時間を確認する。</summary>
+    [Fact]
+    public void ClockAndRobotIdsAreMatchedBeforeScoring()
+    {
+        var (code, json, error) = Run();
+        Assert.True(code == 0, error + json);
+        using var parsed = JsonDocument.Parse(json);
+        var root = parsed.RootElement;
+        Assert.True(root.GetProperty("comparable").GetBoolean());
+        Assert.Equal(0, root.GetProperty("wireJitterP95Ms").GetDouble());
+        Assert.Equal(2, root.GetProperty("cameras").GetInt32());
+        Assert.Equal(0, root.GetProperty("breaks").GetInt32());
+        Assert.True(root.GetProperty("registered").GetInt32() > root.GetProperty("commandPackets").GetInt32());
+        Assert.True(root.GetProperty("changed").GetInt32() > 0);
+        var result = root.GetProperty("results");
+        Assert.True(result.GetProperty("scoredWithCommandEffect").GetInt32() > 0);
+        Assert.InRange(result.GetProperty("alignedRmsMm").GetDouble(), 0, 0.01);
+        Assert.True(result.GetProperty("unalignedRmsMm").GetDouble() > 20);
+        foreach (var step in new[] { "start", "turn", "brake", "stop", "opposed" })
+        {
+            Assert.True(result.GetProperty(step).GetProperty("count").GetInt32() > 0, step + json);
+        }
+        Assert.Contains("lagMs", json);
+        Assert.DoesNotContain("payload", json);
+    }
+
+    /// <summary>16 ms 間隔の撮影をまとめても、等速で進む機体を 16 mm 先行していると誤判定しない。</summary>
+    [Fact]
+    public void RobotOutputIsScoredAtTheLastCaptureOfTheGroup()
+    {
+        var (code, json, error) = Run("steady");
+        Assert.True(code == 0, error + json);
+        using var parsed = JsonDocument.Parse(json);
+        var root = parsed.RootElement;
+        var baseline = root.GetProperty("results").GetProperty("all").GetProperty("baseline");
+        Assert.InRange(baseline.GetProperty("rmsPositionMm").GetDouble(), 0, 2);
+        Assert.True(root.GetProperty("groupedOutputs").GetInt32() > 50);
+        Assert.Equal(16, root.GetProperty("meanOutputOffsetMs").GetDouble());
+    }
+
+    /// <summary>既知の加速度に対する速度の遅れを符号付きで測り、一度の外れと元の位置への復帰を数える。</summary>
+    [Fact]
+    public void DelayIsComparedToTheIndependentTrajectoryNotProcessingTime()
+    {
+        var scores = new Cm4MatchScores();
+        var robot = new Cm4MatchScores.Robot();
+        for (int ms = 0; ms <= 2400; ms += 8)
+        {
+            var feedback = new byte[128];
+            (feedback[0], feedback[1], feedback[2], feedback[3]) = (0xab, 0xea, 10, (byte)(ms / 8));
+            BinaryPrimitives.WriteSingleLittleEndian(feedback.AsSpan(44), ms * ms / 2_000_000f);
+            robot.Reference.Add(ms * 1_000_000L, feedback);
+        }
+        for (int ms = 800; ms <= 2000; ms += 16)
+        {
+            var x = ms * ms / 2000d;
+            scores.Add(robot, ms * 1_000_000L, null,
+                new TrackedRobotState { XMm = x + (ms == 1200 ? 250 : 0), VXMmPerS = ms - 48 },
+                new TrackedRobotState { XMm = x, VXMmPerS = ms + 16 }, null);
+        }
+        var result = JsonSerializer.SerializeToElement(scores.Result()).GetProperty("all");
+        Assert.Equal(48, result.GetProperty("baseline").GetProperty("lagMs").GetInt32());
+        Assert.Equal(-16, result.GetProperty("controlled").GetProperty("lagMs").GetInt32());
+        Assert.Equal(2, result.GetProperty("baseline").GetProperty("jumps").GetInt32());
+        var steps = JsonSerializer.SerializeToElement(scores.Result()).GetProperty("allOutputSteps");
+        Assert.Equal(2, steps.GetProperty("over100Baseline").GetInt32());
+        Assert.Equal(0, steps.GetProperty("over100Controlled").GetInt32());
+        Assert.Equal(0, result.GetProperty("controlled").GetProperty("jumps").GetInt32());
+    }
+
+    /// <summary>微小な位置の丸めがあっても、等速運動から遅れの符号や大きさを断定しない。</summary>
+    [Theory]
+    [InlineData(0d)]
+    [InlineData(0.0001)]
+    [InlineData(0.0002)]
+    public void ConstantSpeedCannotIdentifyDelay(double offsetMm)
+    {
+        var scores = new Cm4MatchScores();
+        var robot = new Cm4MatchScores.Robot();
+        for (var ms = 0; ms <= 2400; ms += 8)
+        {
+            var feedback = new byte[128];
+            (feedback[0], feedback[1], feedback[2], feedback[3]) = (0xab, 0xea, 10, (byte)(ms / 8));
+            BinaryPrimitives.WriteSingleLittleEndian(feedback.AsSpan(44), (float)((ms + offsetMm) / 1000));
+            robot.Reference.Add(ms * 1_000_000L, feedback);
+        }
+        for (var ms = 800; ms <= 2000; ms += 16)
+        {
+            scores.Add(robot, ms * 1_000_000L, null,
+                new TrackedRobotState { XMm = ms - 48, VXMmPerS = 1000 },
+                new TrackedRobotState { XMm = ms + 16, VXMmPerS = 1000 }, null);
+        }
+        var all = JsonSerializer.SerializeToElement(scores.Result()).GetProperty("all");
+        Assert.Equal(JsonValueKind.Null, all.GetProperty("baseline").GetProperty("lagMs").ValueKind);
+        Assert.Equal(JsonValueKind.Null, all.GetProperty("controlled").GetProperty("lagMs").ValueKind);
+    }
+
+    /// <summary>指令に反して動かない機体の速度誤差は、短い中断をまたいで合算しない。</summary>
+    [Fact]
+    public void FalseMotionEndsWhenTheErrorOrCommandDisappears()
+    {
+        var scores = new Cm4MatchScores();
+        var robot = new Cm4MatchScores.Robot();
+        for (int ms = 0; ms <= 1000; ms += 8)
+        {
+            var feedback = new byte[128];
+            (feedback[0], feedback[1], feedback[2], feedback[3]) = (0xab, 0xea, 10, (byte)(ms / 8));
+            robot.Reference.Add(ms * 1_000_000L, feedback);
+        }
+        for (int ms = 200; ms <= 600; ms += 20)
+        {
+            scores.Add(robot, ms * 1_000_000L, ms == 320 ? null : 500,
+                new TrackedRobotState(), new TrackedRobotState { VXMmPerS = ms == 440 ? 0 : 180 }, null);
+        }
+        var result = JsonSerializer.SerializeToElement(scores.Result());
+        var slow = result.GetProperty("slowDespiteCommand");
+        Assert.Equal(20, slow.GetProperty("samples").GetInt32());
+        Assert.Equal(0, slow.GetProperty("longestBaselineErrorMs").GetDouble());
+        Assert.Equal(140, slow.GetProperty("longestControlledErrorMs").GetDouble());
+        Assert.Equal(8, result.GetProperty("opposed").GetProperty("count").GetInt32());
+    }
+
+    /// <summary>位置通知が一度だけ欠けたときに、その前後をつないで人工的な速度を作らない。</summary>
+    [Fact]
+    public void AFeedbackGapExcludesTheWholeLagWindow()
+    {
+        using var complete = JsonDocument.Parse(Run().Json);
+        using var gapped = JsonDocument.Parse(Run("gap").Json);
+        Assert.Equal(1, gapped.RootElement.GetProperty("breaks").GetInt32());
+        Assert.True(gapped.RootElement.GetProperty("results").GetProperty("scored").GetInt32()
+            < complete.RootElement.GetProperty("results").GetProperty("scored").GetInt32());
+    }
+
+    /// <summary>複数の IPv4 断片に分かれた撮影も、分割前と同一の機体・時刻・採点結果に戻る。</summary>
+    [Fact]
+    public void FragmentedVisionProducesExactlyTheSameComparison()
+    {
+        var whole = Run();
+        var parts = Run("fragmented");
+        Assert.True(parts.Code == 0, parts.Error);
+        Assert.Equal(whole.Json, parts.Json);
+    }
+
+    /// <summary>断片が欠けた、重複した、または別の送信元・識別子を持つ撮影を補完せずに拒否する。</summary>
+    /// <param name="defect">分割した撮影に加える不整合。</param>
+    [Theory]
+    [InlineData("fragmentHeadOnly")]
+    [InlineData("fragmentTailOnly")]
+    [InlineData("fragmentDuplicate")]
+    [InlineData("fragmentOverlap")]
+    [InlineData("fragmentGap")]
+    [InlineData("fragmentOtherSource")]
+    [InlineData("fragmentOtherId")]
+    [InlineData("fragmentWrongPort")]
+    [InlineData("fragmentTimeReverse")]
+    [InlineData("fragmentOverdue")]
+    [InlineData("fragmentLastMissing")]
+    [InlineData("fragmentNonMulticast")]
+    public void BrokenFragmentsFailBeforeScoring(string defect)
+    {
+        var result = Run(defect);
+        Assert.Equal(2, result.Code);
+        Assert.Empty(result.Json);
+        Assert.Contains("断片", result.Error);
+        Assert.DoesNotContain("224.5.", result.Error);
+    }
+
+    /// <summary>採点時刻では失効済みでも、同じ機体の推定状態に残る指令の差は比較できる。</summary>
+    /// <param name="mode">単発指令または撮影の間で失効する間欠指令。</param>
+    [Theory]
+    [InlineData("expiredCommand")]
+    [InlineData("intermittentCommand")]
+    public void ScoredEffectOutlivesCommandFreshness(string mode)
+    {
+        var (code, json, error) = Run(mode);
+        Assert.True(code == 0, error + json);
+        using var parsed = JsonDocument.Parse(json);
+        var root = parsed.RootElement;
+        Assert.True(root.GetProperty("comparable").GetBoolean());
+        var scores = root.GetProperty("results");
+        Assert.Equal(136, scores.GetProperty("scored").GetInt32());
+        Assert.Equal(0, scores.GetProperty("scoredWithCommand").GetInt32());
+        Assert.True(scores.GetProperty("scoredWithCommandEffect").GetInt32() > 0);
+    }
+
+    /// <summary>別の撮影条件、対応しない位置、指令なし、破損したパケットは有効な比較として報告しない。</summary>
+    /// <param name="defect">比較が成立しない条件。</param>
+    [Theory]
+    [InlineData("processing")]
+    [InlineData("wrongClock")]
+    [InlineData("noCommands")]
+    [InlineData("afterVision")]
+    [InlineData("unscoredCommand")]
+    [InlineData("otherRobotCommand")]
+    [InlineData("unmatchedCommand")]
+    [InlineData("incomplete")]
+    [InlineData("wrongTeam")]
+    public void InvalidMatchIsRejected(string defect)
+    {
+        var result = Run(defect);
+        Assert.Equal(2, result.Code);
+        Assert.NotEmpty(result.Error);
+        if (defect is "wrongClock" or "noCommands" or "afterVision" or "unscoredCommand" or "otherRobotCommand" or "unmatchedCommand")
+        {
+            using var diagnostic = JsonDocument.Parse(result.Json);
+            Assert.False(diagnostic.RootElement.GetProperty("comparable").GetBoolean());
+            if (defect is "afterVision" or "unscoredCommand" or "otherRobotCommand")
+            {
+                var root = diagnostic.RootElement;
+                Assert.True(root.GetProperty("registered").GetInt32() > 0);
+                if (defect == "otherRobotCommand") Assert.True(root.GetProperty("changed").GetInt32() > 0);
+                Assert.Equal(0, root.GetProperty("results").GetProperty("scoredWithCommandEffect").GetInt32());
+                Assert.True(root.GetProperty("results").GetProperty("scored").GetInt32() > 0);
+            }
+        }
+    }
+
+    private static (int Code, string Json, string Error) Run(string? defect = null)
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            WriteMatch(path, defect);
+            using var output = new StringWriter();
+            using var errors = new StringWriter();
+            var color = defect == "wrongTeam" ? "B" : "Y";
+            var code = CaptureReplayCommand.Run(["compare-robots", path, "--cm4-match", "--own-team", color], output, errors);
+            return (code, output.ToString(), errors.ToString());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    private static void WriteMatch(string path, string? defect)
+    {
+        using var writer = new BinaryWriter(File.Create(path));
+        writer.Write(0xa1b23c4d);
+        writer.Write((ushort)2);
+        writer.Write((ushort)4);
+        writer.Write(0L);
+        writer.Write(65535);
+        writer.Write(1);
+
+        for (int t = 0; t <= 2400; t++)
+        {
+            if (t % 8 == 0)
+            {
+                foreach (var id in new[] { 2, 7 })
+                {
+                    if ((id == 2 && t == 920 && defect == "gap") || (id == 7 && defect == "otherRobotCommand")) continue;
+                    var (x, y) = Position(t, id);
+                    var data = new byte[128];
+                    (data[0], data[1], data[2], data[3]) = (0xab, 0xea, 10, (byte)(t / 8));
+                    BinaryPrimitives.WriteSingleLittleEndian(data.AsSpan(44), x / 1000f);
+                    BinaryPrimitives.WriteSingleLittleEndian(data.AsSpan(48), y / 1000f);
+                    Write(t, 50100 + id, data);
+                }
+            }
+            if (t % 4 == 0 && (defect switch
+                {
+                    "noCommands" => false,
+                    "afterVision" => t == 2400,
+                    "unscoredCommand" => t == 2300,
+                    "expiredCommand" => t == 628,
+                    "intermittentCommand" => t % 32 == 20,
+                    _ => true,
+                }))
+            {
+                var data = new byte[715];
+                foreach (var id in new[] { 2, 7 })
+                {
+                    var (x, y) = Position(t, id);
+                    if (id == 2 && defect == "otherRobotCommand") continue;
+                    var slot = data.AsSpan(id * 65, 65);
+                    (slot[0], slot[2], slot[23], slot[24]) = ((byte)id, (byte)(t / 4), 1, 3);
+                    Encode(slot[3..], defect == "unmatchedCommand" ? x + 1000 : x);
+                    Encode(slot[5..], y);
+                    Encode(slot[13..], 4000);
+                    Encode(slot[15..], 3000);
+                    Encode(slot[25..], t is >= 400 and < 1500 or >= 1800 ? 1000 : 0);
+                    Encode(slot[27..], t < 1000 ? 0 : 1571);
+                }
+                Write(t, 12346, data);
+            }
+            if (t >= 35 && (t - 35) % 16 == 0)
+            {
+                var source = t - 35;
+                var delayed = defect == "wrongClock" ? 120 : 0;
+                var frame = new SSL_DetectionFrame
+                {
+                    CameraId = (uint)(source / 16 % 2), FrameNumber = (uint)(source / 16),
+                    TCapture = 100 + (source + 30) / 1000d,
+                    TSent = 100 + (t + (defect == "processing" ? 5 : 0)) / 1000d,
+                };
+                foreach (var id in new[] { 2, 7 })
+                {
+                    var (x, y) = Position(source - delayed, id);
+                    frame.RobotsYellow.Add(new SSL_DetectionRobot
+                    {
+                        RobotId = (uint)id, Confidence = 1, Orientation = 0, X = x, Y = y,
+                    });
+                }
+                Write(t, 10020, new SSL_WrapperPacket { Detection = frame }.ToByteArray());
+            }
+        }
+        if (defect == "incomplete") writer.Write(42);
+
+        (int X, int Y) Position(int t, int id) =>
+            defect == "steady" ? (t, id == 7 ? -1000 : 0) :
+            (Math.Clamp(t - 400, 0, 600), (id == 7 ? -1000 : 0) + Math.Clamp(t - 1000, 0, 500));
+        static void Encode(Span<byte> dest, int value) => BinaryPrimitives.WriteUInt16BigEndian(dest, (ushort)(value + 32767));
+
+        void Write(int t, int port, byte[] data)
+        {
+            var datagram = new byte[8 + data.Length];
+            BinaryPrimitives.WriteUInt16BigEndian(datagram.AsSpan(2), (ushort)port);
+            BinaryPrimitives.WriteUInt16BigEndian(datagram.AsSpan(4), (ushort)datagram.Length);
+            data.CopyTo(datagram, 8);
+            if (port != 10020 || defect?.StartsWith("fragment", StringComparison.Ordinal) != true)
+            {
+                WritePart(0, datagram);
+                return;
+            }
+
+            // 後続の IPv4 断片には UDP ヘッダーがない。オフセットは 8 バイト単位。
+            if (defect == "fragmentWrongPort") datagram[3]++;
+            if (defect != "fragmentTailOnly") WritePart(0x2000, datagram.AsSpan(0, 40));
+            if (defect == "fragmentDuplicate") WritePart(0x2000, datagram.AsSpan(0, 40));
+            if (defect == "fragmentHeadOnly") return;
+            WritePart(0x2005, datagram.AsSpan(40, 24));
+            if (defect == "fragmentLastMissing" && t + 16 > 2400) return;
+            WritePart(defect switch { "fragmentOverlap" => 7, "fragmentGap" => 9, _ => 8 }, datagram.AsSpan(64));
+
+            void WritePart(ushort fragment, ReadOnlySpan<byte> part)
+            {
+                writer.Write(1_700_000_000 + t / 1000);
+                var extraNs = (defect, fragment) switch
+                {
+                    ("fragmentTimeReverse", 0x2005) => 1,
+                    ("fragmentOverdue", 8) => 100_000_001,
+                    _ => 0,
+                };
+                writer.Write(t % 1000 * 1_000_000 + extraNs);
+                writer.Write(part.Length + 34);
+                writer.Write(part.Length + 34);
+                var header = new byte[34];
+                (header[12], header[14], header[23]) = (8, 0x45, 17);
+                BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(16), (ushort)(part.Length + 20));
+                BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(18), (ushort)t);
+                BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(20), fragment);
+                if (port == 10020 && defect != "fragmentNonMulticast")
+                {
+                    BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(30), 0xe0051702);
+                }
+                if (fragment == 8 && defect == "fragmentOtherSource") header[29]++;
+                if (fragment == 8 && defect == "fragmentOtherId") header[19]++;
+                writer.Write(header);
+                writer.Write(part);
+            }
+        }
+    }
+}

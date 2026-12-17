@@ -1,0 +1,71 @@
+using System.Buffers.Binary;
+using XY = System.Numerics.Vector2;
+
+namespace Tracker.CaptureReplay;
+
+// 位置制御の入力に戻さず、二つの推定結果を採点するためだけに使う。
+// simulator-cli が物理演算後に送る位置を使う。速度欄は別の更新周期であり使わない。
+internal sealed class SimulatorReference
+{
+    private readonly record struct Point(long TimeNs, XY Position, byte Counter, int Segment);
+
+    private readonly List<Point> path = [];
+    internal int Count => path.Count;
+    internal int Breaks => path.Count == 0 ? 0 : path[^1].Segment;
+
+    internal void Add(long timeNs, ReadOnlySpan<byte> data)
+    {
+        var position = new XY(BinaryPrimitives.ReadSingleLittleEndian(data[44..]),
+            BinaryPrimitives.ReadSingleLittleEndian(data[48..])) * 1000;
+        if (data[0] != 0xab || data[1] != 0xea || data[2] != 10 || !float.IsFinite(position.LengthSquared()))
+        {
+            throw new InvalidDataException("機体からの位置通知が不正です。");
+        }
+        if (path.Count != 0 && timeNs <= path[^1].TimeNs)
+        {
+            throw new InvalidDataException("同一機体の位置通知の時刻が逆転または重複しています。");
+        }
+
+        // 125 Hz の通知の欠測、長い空白、物理的な再配置をまたいで速度を作らない。
+        var segment = Breaks;
+        if (path.Count != 0 && (data[3] != unchecked((byte)(path[^1].Counter + 1))
+            || timeNs - path[^1].TimeNs > 24_000_000
+            || XY.Distance(position, path[^1].Position) > 100))
+        {
+            segment++;
+        }
+        path.Add(new(timeNs, position, data[3], segment));
+    }
+
+    // 4 ms 刻みの同じ区間で全候補の遅れを採点する。端や欠測に近いときは比較から外す。
+    private int cursor;
+    internal bool Fill(long firstNs, Span<XY> positions)
+    {
+        while (cursor + 1 < path.Count && path[cursor + 1].TimeNs <= firstNs)
+        {
+            cursor++;
+        }
+        if (cursor >= path.Count || path[cursor].TimeNs > firstNs)
+        {
+            return false;
+        }
+
+        var index = cursor;
+        for (var i = 0; i < positions.Length; i++)
+        {
+            var ns = firstNs + i * 4_000_000L;
+            while (index + 1 < path.Count && path[index + 1].TimeNs < ns)
+            {
+                index++;
+            }
+            if (index + 1 >= path.Count || path[index + 1].Segment != path[cursor].Segment)
+            {
+                return false;
+            }
+            var a = path[index];
+            var b = path[index + 1];
+            positions[i] = XY.Lerp(a.Position, b.Position, (float)(ns - a.TimeNs) / (b.TimeNs - a.TimeNs));
+        }
+        return true;
+    }
+}
