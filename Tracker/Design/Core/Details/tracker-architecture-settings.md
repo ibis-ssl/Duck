@@ -204,8 +204,9 @@ DebugHost の起動時に選ぶ設定と、実行中の切り替えで追跡・�
 | --- | --- | --- | --- | --- |
 | `Publish:MulticastAddress` | 配信先の通信アドレス | なし | `224.5.23.2` | UDP 送信 |
 | `Publish:Port` | 配信先の通信ポート | なし | `default` `10010`、`sim` `11010` | UDP 送信 |
-| `Engine:ReorderWindowNs` | 確定前に到着順を補正する猶予 | ns | `100000000` | 確定境界 |
-| `Engine:MergeWindowNs` | 同じ組にまとめる観測時間幅 | ns | `20000000` | 観測の組分け |
+| `Engine:PublishOnCameraArrival` | [カメラごとの先行出力](tracker-core-engine-detail-design.md#カメラごとの先行出力) | なし | 省略時 `false`、同梱の `sim` は `true` | 出力時期と後着補正 |
+| `Engine:ReorderWindowNs` | 先行出力時は後着を許す撮影時刻差、従来は確定前の猶予 | ns | `default` は `100000000`、`sim` は `10000000` | 観測の採否 |
+| `Engine:MergeWindowNs` | 従来の組分け幅。先行出力時は値によらず同時刻だけ統合 | ns | `20000000` | 観測の組分け |
 | `Engine:GeometryResetFieldLengthThresholdMm` | 初期化を行う長さの差 | mm | `500` | 形状変更判定 |
 | `Engine:GeometryResetFieldWidthThresholdMm` | 初期化を行う幅の差 | mm | `500` | 形状変更判定 |
 | `Engine:KalmanInitialVelocityVariance` | 初期速度の分散 | (mm/s)² | `10000.0` | 推定の初期化 |

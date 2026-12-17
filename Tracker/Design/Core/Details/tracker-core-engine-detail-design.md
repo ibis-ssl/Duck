@@ -34,6 +34,31 @@
 
 全体の入出力は [トラッカー全体設計のデータの流れ](../tracker-architecture-plan.md#データの流れ) を参照する。本書はそのうち `TrackerEngine.Update`、`TrackerFrame`、`TrackerPacketGenerator` の内部責務を分け、公開境界と挙動を維持する設計である。
 
+### カメラごとの先行出力
+
+同梱の `sim` は `PublishOnCameraArrival=true`。別のカメラが届くまで待たず、採用した撮影ごとに 1 件出力する。**未着側の古い座標を、新しい観測として入力し直すことはない。**
+
+![A が先着したら B のロボットを予測し、B の後着で位置を補正する](../Figures/tracker-camera-updates.dio.svg)
+
+| 到着した撮影 | エンジンが行う処理 |
+| --- | --- |
+| A のみ | 未着側は前回の状態から予測し、通常の可視性判定を通った機体だけ出力する |
+| B が A と同時刻 | A と B を一組にして計算し直す。同じ時間を二度進めない |
+| B が A より古い | 許容範囲内なら B → A の順に計算し直し、最新の時刻だけ出力する |
+| B が A より新しい | A → B の順に進め、B の時刻で出力する |
+
+**補正の範囲。** 最新撮影から `ReorderWindowNs` 以内（同梱の `sim` では 10 ms、境界を含む）を保管する。上限は 64 件。上限を超えると古い撮影時刻の組から確定するため、補正できる範囲が短くなる。確定した時刻以前、範囲外、同じカメラ・同じ撮影時刻の重複は採用しない。
+
+**再計算。** 確定済みの状態を複製して保管中の観測だけを撮影順に反映する。途中の結果は送らない。プロファイルを切り替えたときやフィールド形状が変わって初期化するときは、保管分を次の計算へ持ち越さない。
+
+ロボットの運動推定は従来の ER-Force 方式を使う。先行出力と後着補正は Duck 独自の処理で、指令値は使わない。
+
+[処理の実装](https://github.com/ibis-ssl/Duck/blob/7162ed841d3696ab35f3c6d130e01af524608054/Tracker/Tracker.Core/Engine/TrackerEngine/CameraUpdates.cs) ・ [後着と欠落のテスト](https://github.com/ibis-ssl/Duck/blob/7162ed841d3696ab35f3c6d130e01af524608054/Tracker/Tracker.Tests/Contracts/TrackerEngineCameraUpdateTests.cs) ・ [設定](tracker-architecture-settings.md#状態推定設定)
+
+### 撮影をまとめてから出力する場合
+
+`PublishOnCameraArrival=false`（設定を省略した場合を含む）では、以下のように並べ替えと統合の範囲を使って確定する。
+
 ![検出情報を含む追跡更新の全体](../Figures/tracker-engine-update.dio.svg)
 
 | 処理 | 実装関数 | 責務 |
