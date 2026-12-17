@@ -83,7 +83,7 @@ ASPNETCORE_URLS=http://0.0.0.0:5289 dotnet run --project Tracker/Tracker.DebugHo
 
 #### MCAP の閲覧
 
-`/diagnostics` のファイル一覧から、起動ごとの診断ログ（`.mcap`）を選びます。一覧には `Tracker:Diagnostics:DirectoryPath` 配下の完成した MCAP が表示されます。実在するファイルを直接指定するには `Tracker:Diagnostics:FilePath` を使います。
+`/diagnostics` のファイル一覧から、起動ごとの診断ログ（`.mcap`）を選びます。対象は `Tracker:Diagnostics:DirectoryPath` 配下の完成した MCAP です。実在するファイルを直接指定するには `Tracker:Diagnostics:FilePath` を使います。
 
 行を選ぶと、記録時刻・重要度・発生元・本文を確認できます。画面上部では次の3つの件数を区別しています。
 
