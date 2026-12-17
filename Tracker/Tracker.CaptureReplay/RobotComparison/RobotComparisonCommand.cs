@@ -26,6 +26,10 @@ internal static class RobotComparisonCommand
             {
                 return Cm4MatchComparison.Run(match, output);
             }
+            if (args is [var cameraMatch, "--cm4-match", "--own-team", "Y", "--camera-gaps"])
+            {
+                return Cm4MatchComparison.Run(cameraMatch, output, cameraCoverage: true);
+            }
             if (args is [var relay, "--crane-feedback", "robot" or "sim-legacy" or "sim-common", "--own-team", "B" or "Y"])
             {
                 return CraneFeedbackLog.Run(relay, args[2], args[4], output);

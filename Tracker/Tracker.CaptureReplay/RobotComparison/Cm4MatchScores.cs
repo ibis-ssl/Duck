@@ -4,7 +4,7 @@ using Tracker.Core;
 namespace Tracker.CaptureReplay;
 
 // 推定速度の誤差が一番小さくなる参照時刻のずれを求める。正なら遅れ。CPU 時間ではない。
-internal sealed class Cm4MatchScores
+internal sealed class Cm4MatchScores(bool cameraCoverage = false)
 {
     private const int Zero = 36; // -144 ms ～ +96 ms の 4 ms 刻み
     private const int MinLag = -16;
@@ -15,6 +15,8 @@ internal sealed class Cm4MatchScores
     private readonly Pair turn = new();
     private readonly Pair stopped = new();
     private readonly Pair opposed = new();
+    private readonly CoverageScore[]? byCamera = cameraCoverage
+        ? Enum.GetValues<Cm4MatchCameraGaps.Phase>().Select(_ => new CoverageScore()).ToArray() : null;
     private double alignedError;
     private double earlyError;
     private double unalignedError;
@@ -42,7 +44,8 @@ internal sealed class Cm4MatchScores
         internal long? FalseMotionControlled;
     }
 
-    internal void Add(Robot robot, long at, double? goal, TrackedRobotState baseline, TrackedRobotState controlled, SSL_DetectionRobot? raw)
+    internal void Add(Robot robot, long at, double? goal, TrackedRobotState baseline, TrackedRobotState controlled,
+        SSL_DetectionRobot? raw, Cm4MatchCameraGaps.Evidence evidence = default)
     {
         var consecutive = robot.PreviousNs != 0 && at - robot.PreviousNs is > 0 and <= 40_000_000;
         var a = new Estimate(baseline, consecutive ? robot.PreviousBaseline : null);
@@ -56,6 +59,12 @@ internal sealed class Cm4MatchScores
         }
         (robot.PreviousNs, robot.PreviousBaseline, robot.PreviousControlled) = (at, a.Position, b.Position);
 
+        var camera = byCamera?[(int)evidence.Phase];
+        if (camera is not null)
+        {
+            camera.CountOutput(evidence);
+        }
+
         Span<XY> window = stackalloc XY[61];
         if (!robot.Reference.Fill(at - Zero * 4_000_000L, window))
         {
@@ -67,7 +76,8 @@ internal sealed class Cm4MatchScores
         if (goal.HasValue) scoredWithCommand++;
         // 同一撮影・設定に対し、速度指令だけが異なる対の実出力で判定する。
         // 指令が失効しても、すでに更新された推定状態には差が残る。
-        if (a.Position != b.Position || a.Velocity != b.Velocity) scoredWithCommandEffect++;
+        var commandEffect = a.Position != b.Position || a.Velocity != b.Velocity;
+        if (commandEffect) scoredWithCommandEffect++;
         var before = Velocity(window, Zero - 20);
         var after = Velocity(window, Zero + 20);
         var velocity = Velocity(window, Zero);
@@ -85,6 +95,7 @@ internal sealed class Cm4MatchScores
         var initialSpeed = before.Length();
         var finalSpeed = after.Length();
         all.Add(a, b, window);
+        camera?.Add(a, b, window, initialSpeed < 100 && finalSpeed >= 250, goal, commandEffect);
         if (initialSpeed < 100 && finalSpeed >= 250)
         {
             start.Add(a, b, window);
@@ -134,6 +145,18 @@ internal sealed class Cm4MatchScores
         }
     }
 
+    internal void CountMissingControlled(Cm4MatchCameraGaps.Evidence evidence) =>
+        byCamera?[(int)evidence.Phase].CountMissingControlled(evidence);
+
+    internal void CountMissingBaseline(int count)
+    {
+        if (byCamera is { } entries)
+        {
+            // 基準の出力がなければ、その時点の主カメラは確認できない。
+            entries[(int)Cm4MatchCameraGaps.Phase.Unknown].OnlyControlled += count;
+        }
+    }
+
     internal bool HasScoredCommandEffect => scoredWithCommandEffect > 0;
 
     // 動いている機体で前後 30 ms より今が近く、差が物理演算 1 周期未満であること。
@@ -157,6 +180,83 @@ internal sealed class Cm4MatchScores
         all = all.Summary(), start = start.Summary(), brake = brake.Summary(), turn = turn.Summary(),
         stop = stopped.Summary(), opposed = opposed.Summary(),
     };
+
+    internal object CameraResult()
+    {
+        var entries = byCamera!;
+        return new
+        {
+            unknown = entries[(int)Cm4MatchCameraGaps.Phase.Unknown].Result(),
+            bothFresh = entries[(int)Cm4MatchCameraGaps.Phase.BothFresh].Result(),
+            primaryMissing = entries[(int)Cm4MatchCameraGaps.Phase.PrimaryMissing].Result(),
+            secondaryMissing = entries[(int)Cm4MatchCameraGaps.Phase.SecondaryMissing].Result(),
+            bothMissing = entries[(int)Cm4MatchCameraGaps.Phase.BothMissing].Result(),
+            primaryReturned = entries[(int)Cm4MatchCameraGaps.Phase.PrimaryReturned].Result(),
+        };
+    }
+
+    private sealed class CoverageScore
+    {
+        private readonly Pair all = new();
+        private readonly Pair start = new();
+        private int paired;
+        private int onlyBaseline;
+        internal int OnlyControlled { get; set; }
+        private int otherSelected;
+        private int scoredWithFreshCommand;
+        private int startsWithMovingCommand;
+        private int scoredCommandEffect;
+        private long? maxPrimaryAgeNs;
+        private long? maxCorrectionAgeNs;
+
+        internal void CountOutput(Cm4MatchCameraGaps.Evidence evidence)
+        {
+            paired++;
+            CountSource(evidence);
+        }
+
+        internal void CountMissingControlled(Cm4MatchCameraGaps.Evidence evidence)
+        {
+            onlyBaseline++;
+            CountSource(evidence);
+        }
+
+        private void CountSource(Cm4MatchCameraGaps.Evidence evidence)
+        {
+            if (evidence.OtherSelected)
+            {
+                otherSelected++;
+            }
+            maxPrimaryAgeNs = Max(maxPrimaryAgeNs, evidence.PrimaryAgeNs);
+            maxCorrectionAgeNs = Max(maxCorrectionAgeNs, evidence.CorrectionAgeNs);
+
+            static long? Max(long? previous, long? age) =>
+                age.HasValue && (!previous.HasValue || age.Value > previous.Value) ? age : previous;
+        }
+
+        internal void Add(Estimate a, Estimate b, ReadOnlySpan<XY> window, bool starting, double? goal, bool commandEffect)
+        {
+            if (goal.HasValue) scoredWithFreshCommand++;
+            if (commandEffect) scoredCommandEffect++;
+            if (starting && goal is >= 400) startsWithMovingCommand++;
+            all.Add(a, b, window);
+            if (starting)
+            {
+                start.Add(a, b, window);
+            }
+        }
+
+        internal object Result() => new
+        {
+            paired, onlyBaseline, onlyControlled = OnlyControlled, otherSelected,
+            scoredWithFreshCommand, startsWithMovingCommand, scoredCommandEffect,
+            maxSelectedPrimaryAgeMs = Milliseconds(maxPrimaryAgeNs),
+            maxCorrectionAgeMs = Milliseconds(maxCorrectionAgeNs),
+            all = all.Summary(), start = start.Summary(),
+        };
+
+        private static double? Milliseconds(long? ns) => ns.HasValue ? Math.Round(ns.Value / 1e6, 3) : null;
+    }
 
     private static XY Velocity(ReadOnlySpan<XY> window, int index) =>
         (window[index + 4] - window[index - 4]) / .032f;

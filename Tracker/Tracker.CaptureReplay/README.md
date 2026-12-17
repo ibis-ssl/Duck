@@ -107,6 +107,11 @@ dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots trial.pcap 
 
 [入力の条件と採点方法](../../reports/issue-307-match-command-comparison.md)を確認してください。指令を含む入力ファイルは公開せず、比較には集計値だけを使います。
 
+主カメラ欠測時を比べるなら、末尾に `--camera-gaps` を加えます。
+`cameraCoverage.primaryMissing` に、その間の撮影と物理位置がそろった点の誤差が出ます。
+`start.count` が 0 なら、その試合では欠測中の発進を比べられません。
+[試走への組み込み方と集計の読み方](../../reports/issue-322-match-camera-evidence.md)を確認してください。
+
 ### Crane に届く機体通知を指令と見比べる
 
 **通知が届いた時刻と、車輪が動いた時刻は別です。**

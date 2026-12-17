@@ -10,6 +10,12 @@ public sealed partial class TrackerEngine
     // 比較時だけ、出力候補が今回実際に採用した撮影を通知する。
     internal Action<RobotSample>? OnRobotObservation { get; init; }
 
+    // 試合比較では出力した候補の主カメラを、出力値とは別に受け取る。
+    internal Action<RobotCameraOutput>? OnRobotOutputCamera { get; init; }
+
+    internal readonly record struct RobotCameraOutput(TrackerTeam Team, uint RobotId, long At,
+        int Camera, long PrimaryNs, long CorrectionNs);
+
     /// <summary>ER 方式の観測、予測、補正、出力を本家の雑音設定で使う。</summary>
     public TrackerEngine() : this(RobotTrackingParts.ErForce, alignNoise: false, comparison: false) { }
 
@@ -158,7 +164,7 @@ public sealed partial class TrackerEngine
                     }
                     if (i == detections.Count - 1)
                     {
-                        Publish(key, result, 1, 1);
+                        Publish(key, track, result, 1, 1);
                     }
                 }
 
@@ -196,7 +202,7 @@ public sealed partial class TrackerEngine
             }
             return fresh;
 
-            void Publish(RobotKey key, Kinematics? result, float visibility, double quality)
+            void Publish(RobotKey key, RobotTrackingPipeline track, Kinematics? result, float visibility, double quality)
             {
                 if (result is not { } state || !PassesOutputVisibility(visibility, GetRobotOutputVisibilityThreshold(settings)))
                 {
@@ -215,6 +221,10 @@ public sealed partial class TrackerEngine
                     Visibility = visibility,
                     Quality = quality,
                 });
+                if (engine.OnRobotOutputCamera is { } report && track.OutputCamera is { } origin)
+                {
+                    report(new(key.Team, key.RobotId, lastFrameNs, origin.Camera, origin.PrimaryNs, origin.CorrectionNs));
+                }
             }
         }
 

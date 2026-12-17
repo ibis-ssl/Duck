@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Tracker.Core;
 using static Tracker.CaptureReplay.Cm4MatchTape;
 
@@ -9,9 +10,10 @@ internal sealed class Cm4MatchComparison
 {
     private const TrackerTeam Team = TrackerTeam.Yellow;
     private const long CameraLeadNs = 30_000_000; // t_capture = 物理更新時刻 + (35 - 5) ms
-    private readonly TrackerEngine baseline = new();
+    private readonly TrackerEngine baseline;
+    private readonly Cm4MatchCameraGaps? cameraGaps;
     private readonly TrackerEngine controlled = new(Team);
-    private readonly Cm4MatchScores scores = new();
+    private readonly Cm4MatchScores scores;
     private readonly Player[] players = Enumerable.Range(0, Cm4VelocitySlot.Robots).Select(_ => new Player()).ToArray();
     private long wireMinusCaptureNs;
     private int commandPackets;
@@ -24,9 +26,16 @@ internal sealed class Cm4MatchComparison
     private int groupedOutputs;
     private long totalOffsetNs;
 
-    internal static int Run(string path, TextWriter output)
+    private Cm4MatchComparison(bool cameraCoverage)
     {
-        var match = new Cm4MatchComparison();
+        cameraGaps = cameraCoverage ? new Cm4MatchCameraGaps() : null;
+        scores = new Cm4MatchScores(cameraCoverage);
+        baseline = cameraGaps is { } gaps ? new() { OnRobotOutputCamera = gaps.CaptureOutput } : new();
+    }
+
+    internal static int Run(string path, TextWriter output, bool cameraCoverage = false)
+    {
+        var match = new Cm4MatchComparison(cameraCoverage);
         match.Compare(path, output);
         return 0;
     }
@@ -92,7 +101,7 @@ internal sealed class Cm4MatchComparison
             }
         }
         var comparable = registered > 0 && scores.HasScoredCommandEffect && scores.HasMotion;
-        output.WriteLine(JsonSerializer.Serialize(new
+        var summary = new
         {
             comparable, frames = offsets.Count, cameras = cameras.Count,
             wireJitterP95Ms = Math.Round(p95 / 1e6, 3), cameraLeadMs = CameraLeadNs / 1_000_000,
@@ -102,7 +111,17 @@ internal sealed class Cm4MatchComparison
             feedback = players.Sum(p => p.Scores.Reference.Count),
             breaks = players.Sum(p => p.Scores.Reference.Breaks),
             results = scores.Result(),
-        }));
+        };
+        if (cameraGaps is null)
+        {
+            output.WriteLine(JsonSerializer.Serialize(summary));
+        }
+        else
+        {
+            var withCamera = JsonSerializer.SerializeToNode(summary)!.AsObject();
+            withCamera["cameraCoverage"] = JsonSerializer.SerializeToNode(scores.CameraResult());
+            output.WriteLine(withCamera.ToJsonString());
+        }
         if (!comparable)
         {
             throw new InvalidDataException("採点できた指令の効果、または撮影と物理位置の時刻対応を確認できません。");
@@ -124,6 +143,7 @@ internal sealed class Cm4MatchComparison
                 }
             }
         }
+        cameraGaps?.BeginUpdate();
         var a = baseline.Update(packet, ProductRobotTrace.Settings);
         var b = controlled.Update(packet, ProductRobotTrace.Settings);
         late += a.Diagnostics.LatePacketDropCount;
@@ -139,25 +159,31 @@ internal sealed class Cm4MatchComparison
             {
                 throw new InvalidDataException("比較するフレームの撮影時刻が一致しません。");
             }
+            cameraGaps?.CaptureVision(left.SourceDetections);
             outputs++;
             if (at != left.DataTimestampNs) groupedOutputs++;
             totalOffsetNs += at - left.DataTimestampNs;
             foreach (var x in left.Robots.Where(IsOwn))
             {
+                var evidence = cameraGaps?.Read(x.RobotId, at) ?? default;
                 var y = right.Robots.SingleOrDefault(r => r.Team == Team && r.RobotId == x.RobotId);
                 if (y is null)
                 {
                     onlyBaseline++;
+                    scores.CountMissingControlled(evidence);
                     continue;
                 }
                 if (x.VXMmPerS != y.VXMmPerS || x.VYMmPerS != y.VYMmPerS) changed++;
                 var player = players[x.RobotId];
                 var raw = left.SourceDetections.Where(d => d.EventTimestampNs == at)
                     .SelectMany(d => d.RobotsYellow).FirstOrDefault(r => r.HasRobotId && r.RobotId == x.RobotId);
-                scores.Add(player.Scores, checked(at + wireMinusCaptureNs), player.SpeedAt(at), x, y, raw);
+                scores.Add(player.Scores, checked(at + wireMinusCaptureNs), player.SpeedAt(at), x, y, raw,
+                    evidence);
             }
-            onlyControlled += right.Robots.Count(r => IsOwn(r)
+            var missingBase = right.Robots.Count(r => IsOwn(r)
                 && !left.Robots.Any(p => p.Team == Team && p.RobotId == r.RobotId));
+            onlyControlled += missingBase;
+            scores.CountMissingBaseline(missingBase);
         }
 
         static bool IsOwn(TrackedRobotState robot) => robot.Team == Team && robot.RobotId < Cm4VelocitySlot.Robots;

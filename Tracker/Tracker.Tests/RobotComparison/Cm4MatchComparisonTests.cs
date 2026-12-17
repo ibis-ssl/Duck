@@ -226,7 +226,94 @@ public sealed class Cm4MatchComparisonTests
         }
     }
 
-    private static (int Code, string Json, string Error) Run(string? defect = null)
+    /// <summary>同じ試合の既存採点を変えず、1機体の片側欠測・両側欠測・復帰を別に数える。</summary>
+    [Theory]
+    [InlineData("cameraGap0")]
+    [InlineData("cameraGap1")]
+    public void MatchCameraCoverageSeparatesMissingAndReturnedCameras(string input)
+    {
+        var plain = Run(input);
+        var classified = Run(input, cameraCoverage: true);
+        Assert.Equal(0, plain.Code);
+        Assert.Equal(0, classified.Code);
+        using var before = JsonDocument.Parse(plain.Json);
+        using var after = JsonDocument.Parse(classified.Json);
+        Assert.False(before.RootElement.TryGetProperty("cameraCoverage", out _));
+        Assert.Equal(before.RootElement.GetProperty("results").GetRawText(), after.RootElement.GetProperty("results").GetRawText());
+        var coverage = after.RootElement.GetProperty("cameraCoverage");
+        Assert.True(Count("bothFresh") > 0);
+        Assert.True(Count("primaryMissing") > 0);
+        Assert.True(Count("bothMissing") > 0);
+        Assert.True(Count("primaryReturned") > 0);
+        Assert.True(coverage.GetProperty("primaryMissing").GetProperty("maxSelectedPrimaryAgeMs").GetDouble() >= 42);
+        Assert.True(coverage.GetProperty("primaryMissing").GetProperty("maxCorrectionAgeMs").GetDouble() >= 0);
+        Assert.Equal(after.RootElement.GetProperty("onlyBaseline").GetInt32(),
+            coverage.EnumerateObject().Sum(p => p.Value.GetProperty("onlyBaseline").GetInt32()));
+        Assert.Equal(after.RootElement.GetProperty("onlyControlled").GetInt32(),
+            coverage.EnumerateObject().Sum(p => p.Value.GetProperty("onlyControlled").GetInt32()));
+        Assert.Equal(after.RootElement.GetProperty("results").GetProperty("scored").GetInt32(),
+            coverage.EnumerateObject().Sum(p => p.Value.GetProperty("all").GetProperty("count").GetInt32()));
+
+        int Count(string phase) => coverage.GetProperty(phase).GetProperty("all").GetProperty("count").GetInt32();
+    }
+
+    /// <summary>主カメラ欠測と発進が重なった場合だけ、欠測中の発進として採点する。</summary>
+    [Theory]
+    [InlineData("cameraStart", "primaryMissing")]
+    [InlineData("cameraSecondary", "secondaryMissing")]
+    public void MatchScoresStartsInTheRightMissingCameraCategory(string input, string phase)
+    {
+        var result = Run(input, cameraCoverage: true);
+        Assert.Equal(0, result.Code);
+        using var data = JsonDocument.Parse(result.Json);
+        var coverage = data.RootElement.GetProperty("cameraCoverage");
+        var category = coverage.GetProperty(phase);
+        var missing = category.GetProperty("start");
+        Assert.True(missing.GetProperty("count").GetInt32() > 0);
+        Assert.True(category.GetProperty("startsWithMovingCommand").GetInt32() > 0);
+        Assert.True(double.IsFinite(missing.GetProperty("controlled").GetProperty("rmsVelocityMmS").GetDouble()));
+        var opposite = phase == "primaryMissing" ? "secondaryMissing" : "primaryMissing";
+        Assert.Equal(0, coverage.GetProperty(opposite).GetProperty("start").GetProperty("count").GetInt32());
+    }
+
+    /// <summary>カメラが1台しか見ていない記録には、片側欠測や復帰を作らない。</summary>
+    [Fact]
+    public void OneCameraIsNotMistakenForOneCameraMissing()
+    {
+        var result = Run("oneCamera", cameraCoverage: true);
+        Assert.Equal(0, result.Code);
+        using var data = JsonDocument.Parse(result.Json);
+        var coverage = data.RootElement.GetProperty("cameraCoverage");
+        Assert.Equal(0, coverage.GetProperty("primaryMissing").GetProperty("paired").GetInt32());
+        Assert.Equal(0, coverage.GetProperty("primaryReturned").GetProperty("paired").GetInt32());
+        Assert.True(coverage.GetProperty("unknown").GetProperty("paired").GetInt32() > 0);
+    }
+
+    /// <summary>同じ番号が1枚に重複しても、欠測した側の観測を復活させない。</summary>
+    [Fact]
+    public void AmbiguousRobotDetectionDoesNotRefreshCamera()
+    {
+        var without = Run("cameraGap0", cameraCoverage: true);
+        var duplicates = Run("cameraDuplicate", cameraCoverage: true);
+        Assert.Equal(0, without.Code);
+        Assert.Equal(0, duplicates.Code);
+        using var a = JsonDocument.Parse(without.Json);
+        using var b = JsonDocument.Parse(duplicates.Json);
+        Assert.Equal(a.RootElement.GetProperty("cameraCoverage").GetRawText(),
+            b.RootElement.GetProperty("cameraCoverage").GetRawText());
+    }
+
+    /// <summary>欠測区分を追加しても、撮影と物理位置の時刻が合わない入力を採点済みとしない。</summary>
+    [Fact]
+    public void CameraCoverageDoesNotOverrideTheClockCheck()
+    {
+        var result = Run("wrongClock", cameraCoverage: true);
+        Assert.Equal(2, result.Code);
+        using var data = JsonDocument.Parse(result.Json);
+        Assert.False(data.RootElement.GetProperty("comparable").GetBoolean());
+    }
+
+    private static (int Code, string Json, string Error) Run(string? defect = null, bool cameraCoverage = false)
     {
         var path = Path.GetTempFileName();
         try
@@ -235,7 +322,8 @@ public sealed class Cm4MatchComparisonTests
             using var output = new StringWriter();
             using var errors = new StringWriter();
             var color = defect == "wrongTeam" ? "B" : "Y";
-            var code = CaptureReplayCommand.Run(["compare-robots", path, "--cm4-match", "--own-team", color], output, errors);
+            string[] args = ["compare-robots", path, "--cm4-match", "--own-team", color];
+            var code = CaptureReplayCommand.Run(cameraCoverage ? [.. args, "--camera-gaps"] : args, output, errors);
             return (code, output.ToString(), errors.ToString());
         }
         finally
@@ -301,17 +389,35 @@ public sealed class Cm4MatchComparisonTests
                 var delayed = defect == "wrongClock" ? 120 : 0;
                 var frame = new SSL_DetectionFrame
                 {
-                    CameraId = (uint)(source / 16 % 2), FrameNumber = (uint)(source / 16),
+                    CameraId = defect == "oneCamera" ? 0u : (uint)((source / 16 + (defect == "cameraGap1" ? 1 : 0)) % 2),
+                    FrameNumber = (uint)(source / 16),
                     TCapture = 100 + (source + 30) / 1000d,
                     TSent = 100 + (t + (defect == "processing" ? 5 : 0)) / 1000d,
                 };
                 foreach (var id in new[] { 2, 7 })
                 {
+                    var atStart = id == 2 && source is >= 320 and < 512
+                        && (defect == "cameraStart" && frame.CameraId == 0 || defect == "cameraSecondary" && frame.CameraId == 1);
+                    if (atStart)
+                    {
+                        continue;
+                    }
+                    var gapTest = id == 2 && defect is "cameraGap0" or "cameraGap1" or "cameraDuplicate";
+                    var oneSide = source is >= 608 and < 816 && frame.CameraId == (defect == "cameraGap1" ? 1 : 0);
+                    if (gapTest && (source is >= 880 and < 1040 || oneSide && defect != "cameraDuplicate"))
+                    {
+                        continue;
+                    }
                     var (x, y) = Position(source - delayed, id);
-                    frame.RobotsYellow.Add(new SSL_DetectionRobot
+                    var detection = new SSL_DetectionRobot
                     {
                         RobotId = (uint)id, Confidence = 1, Orientation = 0, X = x, Y = y,
-                    });
+                    };
+                    frame.RobotsYellow.Add(detection);
+                    if (gapTest && oneSide && defect == "cameraDuplicate")
+                    {
+                        frame.RobotsYellow.Add(detection.Clone());
+                    }
                 }
                 Write(t, 10020, new SSL_WrapperPacket { Detection = frame }.ToByteArray());
             }
