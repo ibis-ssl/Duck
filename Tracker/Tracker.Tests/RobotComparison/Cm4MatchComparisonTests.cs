@@ -176,6 +176,24 @@ public sealed class Cm4MatchComparisonTests
         Assert.DoesNotContain("224.5.", result.Error);
     }
 
+    /// <summary>採点時刻では失効済みでも、同じ機体の推定状態に残る指令の差は比較できる。</summary>
+    /// <param name="mode">単発指令または撮影の間で失効する間欠指令。</param>
+    [Theory]
+    [InlineData("expiredCommand")]
+    [InlineData("intermittentCommand")]
+    public void ScoredEffectOutlivesCommandFreshness(string mode)
+    {
+        var (code, json, error) = Run(mode);
+        Assert.True(code == 0, error + json);
+        using var parsed = JsonDocument.Parse(json);
+        var root = parsed.RootElement;
+        Assert.True(root.GetProperty("comparable").GetBoolean());
+        var scores = root.GetProperty("results");
+        Assert.Equal(136, scores.GetProperty("scored").GetInt32());
+        Assert.Equal(0, scores.GetProperty("scoredWithCommand").GetInt32());
+        Assert.True(scores.GetProperty("scoredWithCommandEffect").GetInt32() > 0);
+    }
+
     /// <summary>別の撮影条件、対応しない位置、指令なし、破損したパケットは有効な比較として報告しない。</summary>
     /// <param name="defect">比較が成立しない条件。</param>
     [Theory]
@@ -184,6 +202,8 @@ public sealed class Cm4MatchComparisonTests
     [InlineData("noCommands")]
     [InlineData("afterVision")]
     [InlineData("unscoredCommand")]
+    [InlineData("otherRobotCommand")]
+    [InlineData("unmatchedCommand")]
     [InlineData("incomplete")]
     [InlineData("wrongTeam")]
     public void InvalidMatchIsRejected(string defect)
@@ -191,14 +211,15 @@ public sealed class Cm4MatchComparisonTests
         var result = Run(defect);
         Assert.Equal(2, result.Code);
         Assert.NotEmpty(result.Error);
-        if (defect is "wrongClock" or "noCommands" or "afterVision" or "unscoredCommand")
+        if (defect is "wrongClock" or "noCommands" or "afterVision" or "unscoredCommand" or "otherRobotCommand" or "unmatchedCommand")
         {
             using var diagnostic = JsonDocument.Parse(result.Json);
             Assert.False(diagnostic.RootElement.GetProperty("comparable").GetBoolean());
-            if (defect is "afterVision" or "unscoredCommand")
+            if (defect is "afterVision" or "unscoredCommand" or "otherRobotCommand")
             {
                 var root = diagnostic.RootElement;
                 Assert.True(root.GetProperty("registered").GetInt32() > 0);
+                if (defect == "otherRobotCommand") Assert.True(root.GetProperty("changed").GetInt32() > 0);
                 Assert.Equal(0, root.GetProperty("results").GetProperty("scoredWithCommandEffect").GetInt32());
                 Assert.True(root.GetProperty("results").GetProperty("scored").GetInt32() > 0);
             }
@@ -239,7 +260,7 @@ public sealed class Cm4MatchComparisonTests
             {
                 foreach (var id in new[] { 2, 7 })
                 {
-                    if (id == 2 && t == 920 && defect == "gap") continue;
+                    if ((id == 2 && t == 920 && defect == "gap") || (id == 7 && defect == "otherRobotCommand")) continue;
                     var (x, y) = Position(t, id);
                     var data = new byte[128];
                     (data[0], data[1], data[2], data[3]) = (0xab, 0xea, 10, (byte)(t / 8));
@@ -253,6 +274,8 @@ public sealed class Cm4MatchComparisonTests
                     "noCommands" => false,
                     "afterVision" => t == 2400,
                     "unscoredCommand" => t == 2300,
+                    "expiredCommand" => t == 628,
+                    "intermittentCommand" => t % 32 == 20,
                     _ => true,
                 }))
             {
@@ -260,9 +283,10 @@ public sealed class Cm4MatchComparisonTests
                 foreach (var id in new[] { 2, 7 })
                 {
                     var (x, y) = Position(t, id);
+                    if (id == 2 && defect == "otherRobotCommand") continue;
                     var slot = data.AsSpan(id * 65, 65);
                     (slot[0], slot[2], slot[23], slot[24]) = ((byte)id, (byte)(t / 4), 1, 3);
-                    Encode(slot[3..], x);
+                    Encode(slot[3..], defect == "unmatchedCommand" ? x + 1000 : x);
                     Encode(slot[5..], y);
                     Encode(slot[13..], 4000);
                     Encode(slot[15..], 3000);

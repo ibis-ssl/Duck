@@ -91,7 +91,7 @@ internal sealed class Cm4MatchComparison
                 Track(SSL_WrapperPacket.Parser.ParseFrom(packet.Data.Span));
             }
         }
-        var comparable = scores.HasScoredCommandEffect && scores.HasMotion;
+        var comparable = registered > 0 && scores.HasScoredCommandEffect && scores.HasMotion;
         output.WriteLine(JsonSerializer.Serialize(new
         {
             comparable, frames = offsets.Count, cameras = cameras.Count,

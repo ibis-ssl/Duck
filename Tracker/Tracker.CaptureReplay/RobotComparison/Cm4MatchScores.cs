@@ -64,11 +64,10 @@ internal sealed class Cm4MatchScores
             return;
         }
         scored++;
-        if (goal.HasValue)
-        {
-            scoredWithCommand++;
-            if (a.Position != b.Position || a.Velocity != b.Velocity) scoredWithCommandEffect++;
-        }
+        if (goal.HasValue) scoredWithCommand++;
+        // 同一撮影・設定に対し、速度指令だけが異なる対の実出力で判定する。
+        // 指令が失効しても、すでに更新された推定状態には差が残る。
+        if (a.Position != b.Position || a.Velocity != b.Velocity) scoredWithCommandEffect++;
         var before = Velocity(window, Zero - 20);
         var after = Velocity(window, Zero + 20);
         var velocity = Velocity(window, Zero);
