@@ -48,7 +48,7 @@ Simulator が配信する観測フレームの識別情報と送信元時刻は�
 | コンテナで診断不足 | —（状態・概念） | HTTP 503、不足・競合の一覧は空。 |
 | いずれも `Pairs` を返す | —（状態・概念） | 計算した組を応答に含める。 |
 
-[比較状態の HTTP 応答処理](../../Tracker.DebugHost/Tracking/DebugHostHealthEndpoints.cs)は `Testing:ContainerMode=true` のとき、判定対象の各送信元に対して、同じ `SourceKey` で `IsReady=true` の受信診断を要求します。差分に使う最新の3件だけを確認するわけではありません。
+[比較状態の HTTP 応答処理](../../Tracker.DebugHost/Tracking/DebugHostHealthEndpoints.cs)は `Testing:ContainerMode=true` のとき、判定対象の各送信元に対して、同じ `SourceKey` で `IsReady=true` の受信診断を要求します。[診断キーの生成](../../Tracker.DebugHost/Tracking/DiagnosticTrackerDeserializer.cs)には送信元の識別子と送信元名を使います。UUID と送信元名が同じなら、通信先が異なっても診断を共有します。
 
 下表の A、B、C は送信元の UUID です。特記がなければ残りの役割と診断は条件を満たしています。
 
@@ -56,7 +56,8 @@ Simulator が配信する観測フレームの識別情報と送信元時刻は�
 | --- | --- | --- |
 | 比較モード以外 | 外部追跡状態の取得前に応答 | 200 / `mode=disabled, ready=true` |
 | `ibis=A`、`TIGERs=B`、`ER-FORCE=C`、受信が現在からちょうど5秒前 | 三者が一意。コンテナでは診断も準備済みと仮定 | 200、`IsReady=true`、`Pairs` 3組 |
-| 同じ `ibis=A` を二つの通信先から5秒以内に受信 | 同じ識別子。差分には最新の受信を使う | 200、`Pairs` 3組。コンテナで片方の受信診断が不足すると503、`Pairs` 3組 |
+| 同じ `ibis=A` を二つの通信先から5秒以内に受信 | 同じ識別子。差分には最新の受信を使う | 200、`Pairs` 3組。コンテナでも同じ `SourceKey` の診断1件でよい |
+| UUID のない `ibis` を二つの通信先から5秒以内に受信 | 通信先ごとに別の識別子 | 503、`ConflictingRoles` に Duck、`Pairs=[]` |
 | `ibis=A`、`TIGERs=A` | 識別子の競合 | 503、`ConflictingRoles` に両役割、`Pairs=[]` |
 | `ibis=A` と `ibis=B` が同時に新しい | 一つの役割に複数の識別子 | 503、`ConflictingRoles` に Duck、`Pairs=[]` |
 | `ER-FORCE` の受信が5秒を超過、または現在より未来 | 役割不足 | 503、`MissingRoles` に当該役割、`Pairs=[]` |
@@ -75,4 +76,4 @@ Simulator が配信する観測フレームの識別情報と送信元時刻は�
 | 役割の欠落・競合、古い受信 | 準備不足と判定する | [役割と鮮度の試験](../../Tracker.Tests/TrackerComparisonReadinessTests.cs) |
 | 同一識別子に複数の通信先、または追跡フレームの欠落 | 最新の受信を使い、欠落した組を区別する | [差分の試験](../../Tracker.Tests/TrackerDifferenceSnapshotEvaluatorTests.cs) |
 | 三者の追跡結果と視覚の受信件数 | 3組の差分と視覚の受信件数を混同せずに返す | [HTTP 応答の試験](../../Tracker.Tests/DebugHostHealthEndpointTests.cs) |
-| 5秒ちょうどと超過、未来の受信、診断不足 | 上表の HTTP 応答と組数を返す | 試験計画：各条件で応答と `Pairs` を照合する |
+| 5秒ちょうどと超過、未来の受信、診断の共有と不足 | 上表の HTTP 応答と組数を返す | 試験計画：各条件で応答と `Pairs` を照合する |
