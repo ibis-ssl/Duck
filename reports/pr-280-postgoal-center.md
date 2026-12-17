@@ -1,8 +1,35 @@
 # 得点後のボールを中央へ戻す試験（#280）
 
-対象は [#203](https://github.com/ibis-ssl/Duck/issues/203) の Windows 標準試合です。[旧案 #204](https://github.com/ibis-ssl/Duck/pull/204) の試走記録を参考にし、現行の `main`（`6a44de28`）の配置処理を使います。実装は `78891a6d`、録画の判定は `cf1a68e1` です。
+[#203](https://github.com/ibis-ssl/Duck/issues/203) のうち、Windows 標準試合で得点後に**ボールだけを一度中央へ戻す**補助です。[旧案 #204](https://github.com/ibis-ssl/Duck/pull/204) の試走を参考にしました。審判のキックオフ条件や、正規の配置指令は変えていません。
 
-## 調べたこと
+## 最新の FA780 標準試走（2026-12-18 JST）
+
+候補 `9284bc5f`（main `6416caea` 統合）を使い、前後半各45秒、ハーフ間2秒、カメラ2台・ノイズありで実施しました。標準配布のシミュレーターと審判のまま、青1–黄0で試合時計満了・`POST_GAME`、終了コード0。得点はこの試走だけの GC の通常の Goal 操作で設定し、得点後に続行・開始・機体移動を指示していません。前半に試験由来で出した別の GOAL は提案に留まり、得点にはなりませんでした。
+
+| 青の得点確定から | 同一試合で確認したこと |
+| --- | --- |
+| 直後（後半残り31.859秒） | GC が青1–黄0を確定、`STOP` |
+| 3.140秒 | Duck がボールだけを中央へ1回送信。48.25 ms 後、カメラ0が `(-22.49, 0.48) mm` で観測 |
+| 5.905秒 | GC が黄のキックオフを準備 |
+| 8.201秒 | GC が `NORMAL_START` |
+| 11.215秒 | GC が `RUNNING`。試合残り28.844秒、キックオフのアクション残り **−0.014秒** |
+
+この試行で中央への復帰とその後の試合進行は確認できました。ただし **ロボットのキックで再開したとは判定していません**。`NORMAL_START` から3.014秒で行われた切り替えは、[GC v3.20.3 のキックオフ時間切れ処理](https://github.com/RoboCup-SSL/ssl-game-controller/blob/v3.20.3/internal/app/engine/process_tick.go#L50-L62)と一致します。前回の `b42a91ba` では中央に達した球が再び離れて停止しており、一度の完走を恒久的な解決とは扱いません。
+
+Run ID は `local-20261217T153700Z-9c5f468cf14f42b4b2c3649ff226f838`。録画は177,809,745バイト、SHA-256 は `e1612dc4bfd3300ca66046dfd2501376ffa6014bd04ad0dc74f4da6c5e75c87e`。MCAPの添付 `goal-center-observations.json` は送信・中央の生Vision観測・準備・開始を同じ行で結び、GCの状態履歴（ID 37–43）は時計と開始理由の確認に使いました。標準のイメージは差し替えていません。イメージは削除していないため、空のキャッシュからの取得は未検証です。
+
+## 対象外と残る確認
+
+| 項目 | 状態 |
+| --- | --- |
+| ロボットのキックによる再開 | 未確認。最新試走は試験用に得点を入力し、審判の3秒の制限時間で再開 |
+| 中央に戻した後の再離脱 | 同じ `STOP` では再送しない。再び離れた場合の自動再配置はこのPRに含めない |
+| 中央が空くまで送信を待つ | 下記の閉域試験で比較したが、標準の Windows 試合には未実装。両チームの実測を一度に読む追加試験は、固定依存の取得が HTTP 502 で失敗したため未実施 |
+| 場外配置の独立設定 | #204の別の目的であり、このPRには含めない |
+
+録画の試走証拠は読み戻しましたが、再生画面・音と実機は未確認です。このPRだけで #203 は閉じません。
+
+## 旧案 #204 の得点後の履歴
 
 2026-12-12 の旧試走 `local-20261212T001118Z-0aa15e725e5443faa720dee0e3a6490b` の GC 履歴で、同じ停止中に得点が更新されました。得点した瞬間だけを見ると、その後の中央待ちを見落とします。
 
@@ -18,7 +45,7 @@
 
 [中央戻しの判定](../Testing/Duck.Testing.AppHost/WindowsGoalCenter.cs)は、得点が確定した `HALT` から直後の `STOP` へ進むケースと、最初に `STOP` で得点が見えるケースを扱います。正式配置のための次の指令を先読みせず、通常の観測ループで中央待ちが続いたときだけ送信します。[設定と確認箇所](../Testing/duck-development-udp-design.md#得点後のセンター戻し)
 
-Windows、.NET SDK 10.0.405 で以下の関連試験が **527件成功、失敗・スキップなし** でした。Linux 専用 CLI を実行する1件はフィルターで除外しています。
+初期候補の Windows では関連試験527件が成功し、main `6416caea` 統合後は **563件成功、失敗・スキップなし** でした（.NET SDK 10.0.405）。Windows で実行できない Linux 専用の転送 CLI の試験1件は、下の手順では選択から外しています。
 
 - [審判系列](../Tracker/Tracker.Tests/WindowsDevelopmentMatchTests.cs)：試験用の審判パケットと GC 応答を本番の読み取り処理に通しました。青・黄の得点、得点訂正、中央の座標欠落、指令変更、配置の優先を確認しました。送信内容はボールだけです。中央戻しの有効・無効どちらでも、場外配置、担当交代、両者失敗後の再配置を確認しました。
 - [録画](../Tracker/Tracker.Tests/WindowsMatchMcapArchiveTests.cs)：試験用の Vision と審判パケットを録画処理で変換し、MCAP の添付を読み戻しました。中央を観測せず再開、中央を観測しても再開しない、別指令に切り替わる、時計が進まない場合を区別しました。開始前・開始時刻・開始後の中央観測、正式配置直後の観測、送信前の最新撮影（100秒）より古い撮影（97・98秒）が遅れて届くケースは、行を入れ替えても同じ結果です。古い撮影の後に新しい撮影が2回届けば中央観測を記録し、1回だけなら記録しません。修正前の8件の誤判定を再現し、修正後にこの20ケースが通ることと、元の審判・Vision の行と順序が変わらないことを確認しました。
@@ -30,11 +57,28 @@ Windows、.NET SDK 10.0.405 で以下の関連試験が **527件成功、失敗�
 
 追加の変換試験12件では、正式な配置指令と試合開始を完了の2 ms前、同時、1 ms後、中央観測より後に置き、行順も反転しました。送信判断時の `STOP` より新しい同じ GC の通知は、送信完了前でも確認します。一方、中央観測に使う Vision は送信完了後、開始や別の指令より前に限ります。古いパケット、古い指令番号や指令時刻、別の GC は境界にしません。修正前は12件中6件が失敗し、修正後は正順・逆順ともすべて通りました。試合制御は変更していません。
 
-```text
-dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --no-restore -p:DuckHostRuntimeProfile=true -m:3 --filter "(FullyQualifiedName~WindowsDevelopmentMatchTests&FullyQualifiedName!~LegacyControlOptionStaysSilentWhileEvidenceOptionWritesPlacementReceipt)|FullyQualifiedName~AppHostYamlTests|FullyQualifiedName~WindowsOfficialPlacementHandoffTests|FullyQualifiedName~WindowsMatchMcapArchiveTests|FullyQualifiedName~WindowsMatchRecordingTests|FullyQualifiedName~WindowsMatchVisionSettingsTests|FullyQualifiedName~RefereeDriverFixtureTests|FullyQualifiedName~CraneFixtureSettingsTests|FullyQualifiedName~SimulatorBallPlacementFixtureTests|FullyQualifiedName~MatchTerminationAcceptanceTests"
+```powershell
+$testFilter = @(
+    '(FullyQualifiedName~WindowsDevelopmentMatchTests&FullyQualifiedName!~LegacyControlOptionStaysSilentWhileEvidenceOptionWritesPlacementReceipt)'
+    'FullyQualifiedName~AppHostYamlTests'
+    'FullyQualifiedName~WindowsOfficialPlacementHandoffTests'
+    'FullyQualifiedName~WindowsMatchMcapArchiveTests'
+    'FullyQualifiedName~WindowsMatchRecordingTests'
+    'FullyQualifiedName~WindowsMatchVisionSettingsTests'
+    'FullyQualifiedName~RefereeDriverFixtureTests'
+    'FullyQualifiedName~CraneFixtureSettingsTests'
+    'FullyQualifiedName~SimulatorBallPlacementFixtureTests'
+    'FullyQualifiedName~MatchTerminationAcceptanceTests'
+    'FullyQualifiedName~WindowsGoalCenterSnapshotTests'
+) -join '|'
+
+dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --no-restore -m:3 `
+    -p:DuckHostRuntimeProfile=true -p:WarningsAsErrors=CS0105 --filter $testFilter
 ```
 
-## Windows 標準試走の結果
+統合時に重複した `using Microsoft.Extensions.Configuration;` をテストから1行だけ除きました。上の再確認コマンドは重複 using（CS0105）のみをエラーとし、同じ重複を見逃さないようにします。警告対処では、試合処理もテストの内容も変えていません。
+
+## 旧候補の Windows 標準試走：中央から再び離れて停止
 
 `b42a91ba` で各45秒、ハーフ間2秒の試走を1回行いました。試合専用 GC の通常の Goal 操作を使い、中央から約2.44 m離れていたボールを動かさず、青の得点を確定させました。自然得点ではありません。
 
@@ -94,11 +138,11 @@ dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --no-restore -p:DuckHostR
 - [Crane #1607 の試合構成](https://github.com/ibis-ssl/crane/blob/70e45a6c4f7fbd05faff7b545927c40d7c2fd4f7/docker/match-vs-tigers/docker-compose.yaml#L1-L36)に合わせ、[送信用の直列化](https://github.com/ibis-ssl/crane/blob/70e45a6c4f7fbd05faff7b545927c40d7c2fd4f7/crane_sender/include/crane_sender/robot_packet.h) → ID別65バイト → [CM4 `cb33ccca`](https://github.com/ibis-ssl/Orion_CM4/blob/cb33cccad854efe522dc6496f834dfa8ce8e8b4d/cm4/bridge/cm4_sim.cpp) の受理カウンタ → 715バイトの5番枠（モード3）→ 黄5の CRC 正常な戻りと生 Vision の移動を照合しました。6試走で黄5の送信数と最終受理カウンタの合計はともに1,828、CRCを照合した戻りは14,524件です。機体番号は先頭バイトではなく受信ポートで区別します。`7df3d65` は単一ポート版です。
 - 初回の `RUNNING` 後、ボールを中央から2.44 m離し、黄5に中央を横切る目標 (+0.25, +0.25) m を設定。黄5が中央の500 mm以内に入ると青の Goal 操作を行い、850 ms後に目標を (−1, 0) m に戻しました。両条件とも同じ目標を使い、空き確認の結果は機体への指令に渡さず、得点後の `STOP` は約250 ms間隔で確認しました。目標値は試験用で、Crane の AI ではありません。
 - 閉域 Linux では GC の審判 UDP を受信できず、[公式 CI 接続の Referee](https://github.com/RoboCup-SSL/ssl-game-controller/blob/8050f232c3130323bbd91d1d3d56e9553506c8e4/internal/app/gc/gc.go#L68-L86) を受信処理に渡し、別に WebSocket で状態を照合しました。得点後に続行指令を注入していません。`NORMAL_START` に続く `RUNNING` は準備時間満了によるもので、ロボットのキック成功は検証していません。
-- [読み取りの回帰試験](../Tracker/Tracker.Tests/WindowsGoalCenterSnapshotTests.cs)24件を含む関連551件が成功（失敗・スキップ0）。上の試験コマンドに `|FullyQualifiedName~GoalCenter` を追加し、Linux、SDK 10.0.401、`-m:1` で実行しました。ビルド警告38件（追加2ファイルは0件）、シミュレーターのデータ処理1 ms超の警告32件がありました。
+- [読み取りの回帰試験](../Tracker/Tracker.Tests/WindowsGoalCenterSnapshotTests.cs)24件を含む関連551件が成功（失敗・スキップ0）。Linux、SDK 10.0.401、`-m:1` で、当時の関連試験に中央空き判定の試験を加えて実行しました。ビルド警告38件（追加2ファイルは0件）、シミュレーターのデータ処理1 ms超の警告32件がありました。
 
-### Windows で実施する前に
+### 閉域試験と標準構成の違い
 
-`#280` が指定する [simulator-cli と CM4](../scripts/start-duck-simulation.cs#L3011-L3021) は `a52b6bd` と `d7a2e07c` で、新式の組合せではありません。実試走の代わりにはできません。また、登録変更や別の発信元を排除できない場所で、この固定22台の判定を使うことはできません。
+標準の [simulator-cli と CM4](../scripts/start-duck-simulation.cs#L3038-L3039) は `a52b6bd` と `d7a2e07c` です。閉域試験の `c7a7f7d` と `cb33ccca` とは異なるため、閉域試験の結果を標準構成での確認には使えません。また、登録変更や別の発信元を排除できない場所で、この固定22台の判定を使うことはできません。
 
 試走専用のネットワークと機体の所有範囲を事前に確かめます。以下は占有確認のみで、既存の中継やコンテナを停止しません。
 
@@ -113,24 +157,6 @@ Get-NetTCPConnection -State Listen | Where-Object LocalPort -In $ports | Select-
 
 空きポートだけでは独立性は保証できません。既存の中継・試合の所有者、イメージの版、マルチキャストの混入を確認できない場合は開始しません。
 
-## 残る確認
-
-得点後のキックオフと時計再進行を、同じ標準試走で確認する必要があります。実試合での再生や音は検証していません。場外補助を正式指令の処理から独立させる設定は含みません。#203 はこの変更だけでは閉じません。
+## 録画で区別できる指令の境界
 
 固定版の GC ソースでは、[配置先だけを書き換える処理](https://github.com/RoboCup-SSL/ssl-game-controller/blob/9b0765fe7a07a55124f6ee957d4559348462d227/internal/app/statemachine/change_placementpos.go#L5-L8)があり、同じ `STOP` の指令番号・時刻で座標だけが変わり得ます。録画の添付はこの変更を別指令として扱いません。指令時刻だけが変わる `NORMAL_START` も別指令として扱いませんが、固定版の GC は[番号と時刻を一緒に更新する](https://github.com/RoboCup-SSL/ssl-game-controller/blob/9b0765fe7a07a55124f6ee957d4559348462d227/internal/app/publish/messagegenerator.go#L88-L110)ため、通常の通知で後者が起きる経路は見つかっていません。
-
-## 現行 main に合わせた FA780 標準試走（2026-12-18 JST）
-
-候補 `9284bc5f`（main `6416caea` 統合）で45秒ハーフ、ハーフ間2秒、カメラ2台・ノイズあり。標準配布のシミュレーターと審判のまま、青1–黄0で試合時計満了・`POST_GAME`、終了コード0。得点はこの試走だけの GC の通常の Goal 操作で設定し、得点後に続行・開始・機体移動を指示していません。前半に試験由来で出した別の GOAL は提案に留まり、得点にはなりませんでした。
-
-| 青の得点確定から | 同一試合で確認したこと |
-| --- | --- |
-| 直後（後半残り31.859秒） | GC が青1–黄0を確定、`STOP` |
-| 3.140秒 | Duck がボールだけを中央へ1回送信。48.25 ms 後、カメラ0が `(-22.49, 0.48) mm` で観測 |
-| 5.905秒 | GC が黄のキックオフを準備 |
-| 8.201秒 | GC が `NORMAL_START` |
-| 11.215秒 | GC が `RUNNING`。試合残り28.844秒、キックオフのアクション残り **−0.014秒** |
-
-この試行で中央への復帰とその後の試合進行は確認できました。ただし **ロボットのキックで再開したとは判定していません**。`NORMAL_START` から3.014秒で行われた切り替えは、[GC v3.20.3 のキックオフ時間切れ処理](https://github.com/RoboCup-SSL/ssl-game-controller/blob/v3.20.3/internal/app/engine/process_tick.go#L50-L62)と一致します。前回の `b42a91ba` では中央に達した球が再び離れて停止しており、一度の完走を恒久的な解決とは扱いません。
-
-Run ID は `local-20261217T153700Z-9c5f468cf14f42b4b2c3649ff226f838`。録画は177,809,745バイト、SHA-256 は `e1612dc4bfd3300ca66046dfd2501376ffa6014bd04ad0dc74f4da6c5e75c87e`。MCAPの添付 `goal-center-observations.json` は送信・中央の生Vision観測・準備・開始を同じ行で結び、GCの状態履歴（ID 37–43）は時計と開始理由の確認に使いました。関連Windowsテスト563件成功。標準イメージの実体を任意の観測用イメージと差し替えた試験ではありません。

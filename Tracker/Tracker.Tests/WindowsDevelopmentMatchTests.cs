@@ -13,7 +13,6 @@ using Duck.Testing.RefereeDriver;
 using Google.Protobuf;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Configuration;
 using Tracker.RuntimeHost;
 
 namespace Tracker.Tests;
