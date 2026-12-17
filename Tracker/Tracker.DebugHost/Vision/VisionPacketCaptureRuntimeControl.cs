@@ -1,53 +1,99 @@
+using Tracker.Core;
+using Tracker.DebugHost.Tracking;
+
 namespace Tracker.DebugHost.Vision;
 
-public sealed class VisionPacketCaptureRuntimeControl
+/// <summary>録画の開始・最終書き込みと設定変更を、先に受け付けた操作が終わるまで排他にします。</summary>
+public sealed class VisionPacketCaptureRuntimeControl : ITrackerProfileSwitchAdmission
 {
-    private readonly object gate = new();
+    private readonly Lock gate = new();
     private readonly bool allowEnable;
-    private bool enabled;
+    private Phase phase;
+    private int pendingChanges;
 
-    /// <summary>
-    /// capture の初期状態と実行中に有効化できるかを指定します。
-    /// </summary>
-    /// <param name="initialEnabled">起動時に記録を有効にする場合は <see langword="true"/>。</param>
-    /// <param name="allowEnable">実行中の Capture On を許可する場合は <see langword="true"/>。</param>
+    private enum Phase { Off, Recording, Closing, CloseFailed }
+
+    /// <summary>録画の初期状態と、この環境で開始できるかを指定します。</summary>
     public VisionPacketCaptureRuntimeControl(bool initialEnabled, bool allowEnable = true)
     {
         this.allowEnable = allowEnable;
-        enabled = initialEnabled && allowEnable;
+        phase = initialEnabled && allowEnable ? Phase.Recording : Phase.Off;
     }
 
-    /// <summary>実行中の Capture On を許可するかを取得します。</summary>
+    /// <summary>この環境で録画を開始できるかを取得します。</summary>
     public bool CanEnable => allowEnable;
 
-    /// <summary>現在の capture 状態を取得します。</summary>
-    public bool Enabled
-    {
-        get
-        {
-            lock (gate)
-            {
-                return enabled;
-            }
-        }
-    }
+    /// <summary>書き込み側が新しい記録を受け付ける間だけ真です。</summary>
+    public bool Enabled { get { lock (gate) return phase == Phase.Recording; } }
 
-    /// <summary>
-    /// capture 状態を変更します。ReplayOnly では有効化要求を拒否します。
-    /// </summary>
-    /// <param name="value">有効化する場合は <see langword="true"/>。</param>
-    /// <returns>要求を適用した場合は <see langword="true"/>。</returns>
-    public bool SetEnabled(bool value)
+    /// <summary>最終書き込みに失敗し、停止の再実行が必要かを取得します。</summary>
+    internal bool NeedsStopRetry { get { lock (gate) return phase == Phase.CloseFailed; } }
+
+    /// <summary>設定変更が待機中または反映中なら、待たずに録画開始を拒否します。</summary>
+    public bool TryStart()
     {
         lock (gate)
         {
-            if (value && !allowEnable)
-            {
+            if (!allowEnable || phase != Phase.Off || pendingChanges != 0)
                 return false;
-            }
-
-            enabled = value;
+            phase = Phase.Recording;
             return true;
+        }
+    }
+
+    /// <summary>新規書き込みを止め、すべての最終書き込みが成功した後だけ設定受付を再開します。</summary>
+    public bool TryStop(Action finishWriting)
+    {
+        ArgumentNullException.ThrowIfNull(finishWriting);
+        lock (gate)
+        {
+            if (phase == Phase.Off)
+                return true;
+            if (phase == Phase.Closing)
+                return false;
+            phase = Phase.Closing;
+        }
+
+        try
+        {
+            finishWriting();
+        }
+        catch
+        {
+            lock (gate) phase = Phase.CloseFailed;
+            throw;
+        }
+
+        lock (gate) phase = Phase.Off;
+        return true;
+    }
+
+    /// <summary>録画開始前に受理した設定だけに、適用または破棄まで有効な予約を発行します。</summary>
+    public ITrackerProfileSwitchPermit? TryReserveProfileChange()
+    {
+        lock (gate)
+        {
+            if (phase != Phase.Off)
+                return null;
+            pendingChanges++;
+            return new ProfileChangePermit(this);
+        }
+    }
+
+    private sealed class ProfileChangePermit(VisionPacketCaptureRuntimeControl owner) : ITrackerProfileSwitchPermit
+    {
+        private bool released;
+
+        public bool CanApply { get { lock (owner.gate) return !released && owner.phase == Phase.Off; } }
+
+        public void Dispose()
+        {
+            lock (owner.gate)
+            {
+                if (released) return;
+                released = true;
+                owner.pendingChanges--;
+            }
         }
     }
 }

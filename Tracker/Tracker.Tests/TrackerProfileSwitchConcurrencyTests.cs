@@ -6,6 +6,7 @@ using Microsoft.Extensions.Options;
 using Tracker.Core;
 using Tracker.DebugHost.Components.Vision;
 using Tracker.DebugHost.Tracking;
+using Tracker.DebugHost.Vision;
 
 namespace Tracker.Tests;
 
@@ -21,15 +22,17 @@ public sealed class TrackerProfileSwitchConcurrencyTests
     private readonly PausablePublisher publisher = new();
     private readonly TrackerCoordinatorRecordingTrackerObserver observer;
     private readonly TrackerProfileRequestService requests;
+    private readonly TrackerCoordinator coordinator;
+    private readonly VisionPacketCaptureRuntimeControl capture = new(initialEnabled: false);
 
     /// <summary>通常の追跡エンジンと設定切り替え処理を使い、パケットの送信だけを置き換えます。</summary>
     public TrackerProfileSwitchConcurrencyTests()
     {
         observer = new(snapshots);
-        var coordinator = new TrackerCoordinator(
+        coordinator = new TrackerCoordinator(
             new TrackerEngine(), new TrackerPacketGenerator(options.SourceName, options.Uuid),
             TrackerConfigurationResolver.Resolve(options), snapshots, publisher, [observer]);
-        requests = new(Options.Create(options), coordinator, snapshots);
+        requests = new(Options.Create(options), coordinator, snapshots, capture);
     }
 
     /// <summary>画面と API のどちらが先でも、処理中の後着は待たずに拒否し、自動で再実行しません。</summary>
@@ -130,6 +133,147 @@ public sealed class TrackerProfileSwitchConcurrencyTests
 
         Assert.True(requests.RequestProfileSwitch("fast"));
         Assert.Equal(["profile:fast", "profile:default"], observer.Events);
+    }
+
+    /// <summary>録画開始から停止の最終書き込みまで HTTP は 409、画面は拒否となり、新しく操作するまで何も適用しません。</summary>
+    [Fact]
+    public async Task CaptureStartThroughFinalWrite_RejectsScreenAndHttpWithoutQueuing()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton(requests);
+        await using var app = builder.Build();
+        app.MapTrackerProfileSwitch();
+        await app.StartAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        const string path = "/api/tracker/profile-switch/fast";
+        var button = GetSimButton();
+
+        Assert.True(capture.TryStart());
+        // 未登録名を含め、設定の解決より前に拒否する。
+        using var recording = await client.PostAsync("/api/tracker/profile-switch/missing", null);
+        Assert.Equal(HttpStatusCode.Conflict, recording.StatusCode);
+        Assert.Null(recording.Headers.Location);
+        Assert.False(requests.RequestScreenProfileSwitch(button.Name, button.ProfileGeneration));
+
+        var closing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var stop = Task.Run(() => capture.TryStop(() =>
+        {
+            closing.TrySetResult();
+            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+        }));
+        try
+        {
+            await closing.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            using var finalWrite = await client.PostAsync(path, null);
+            Assert.Equal(HttpStatusCode.Conflict, finalWrite.StatusCode);
+            Assert.False(requests.RequestScreenProfileSwitch(button.Name, button.ProfileGeneration));
+            Assert.False(capture.TryStart());
+        }
+        finally
+        {
+            release.Set();
+        }
+        Assert.True(await stop);
+        Assert.Empty(observer.Events);
+        Assert.Equal("default", snapshots.GetSnapshot().ActiveProfileName);
+        using var accepted = await client.PostAsync(path, null);
+        Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
+        Assert.Equal(path, accepted.Headers.Location?.OriginalString);
+        var fresh = GetSimButton();
+        Assert.True(requests.RequestScreenProfileSwitch(fresh.Name, fresh.ProfileGeneration));
+        Assert.Equal(["profile:fast", "profile:sim"], observer.Events);
+    }
+
+    /// <summary>受付を通っても反映直前の判定が拒否なら、画面と API の即時要求・待ち要求のいずれも反映しません。</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ApplyBoundaryRechecksImmediateAndQueuedRequests(bool fromScreen, bool queueBehindAnother)
+    {
+        var lateDenial = new DenyAtApplication(capture);
+        var service = new TrackerProfileRequestService(Options.Create(options), coordinator, snapshots, lateDenial);
+        bool Request() => fromScreen
+            ? service.RequestScreenProfileSwitch("sim", snapshots.GetSnapshot().ProfileGeneration)
+            : service.RequestProfileSwitch("sim");
+
+        if (queueBehindAnother)
+        {
+            publisher.OnApply = () =>
+            {
+                publisher.OnApply = null;
+                Assert.True(Request());
+                Assert.Equal(0, lateDenial.Checks);
+                // 受付メソッドが返っても、待ち要求が残る間は記録を開始できない。
+                Assert.False(capture.TryStart());
+            };
+            coordinator.RequestProfileSwitch(TrackerConfigurationResolver.Resolve(options, "fast"), DateTimeOffset.UtcNow);
+        }
+        else
+        {
+            Assert.True(Request());
+        }
+
+        Assert.Equal(1, lateDenial.Checks);
+        Assert.Equal(1, lateDenial.Releases);
+        Assert.DoesNotContain("profile:sim", observer.Events);
+        Assert.Equal(queueBehindAnother ? "fast" : "default", snapshots.GetSnapshot().ActiveProfileName);
+        Assert.True(capture.TryStart());
+        Assert.True(capture.TryStop(() => { }));
+        Assert.DoesNotContain("profile:sim", observer.Events);
+        Assert.True(requests.RequestProfileSwitch("sim"));
+        Assert.Equal("sim", snapshots.GetSnapshot().ActiveProfileName);
+    }
+
+    /// <summary>設定の反映中や待ち中は録画を始めず、置換された要求も含め全予約が済めば録画できます。</summary>
+    [Fact]
+    public void PendingAndReplacedSwitches_RejectCaptureUntilLastApplicationCompletes()
+    {
+        publisher.OnApply = () =>
+        {
+            publisher.OnApply = null;
+            Assert.False(capture.TryStart());
+            Assert.True(requests.RequestProfileSwitch("sim"));
+            Assert.True(requests.RequestProfileSwitch("default"));
+            Assert.False(capture.TryStart());
+        };
+        Assert.True(requests.RequestProfileSwitch("fast"));
+        Assert.Equal(["profile:fast", "profile:default"], observer.Events);
+        Assert.True(capture.TryStart());
+    }
+
+    /// <summary>停止処理の失敗後は閉鎖完了を仮定せず、再試行の成功後にのみ新規の要求を受け付けます。</summary>
+    [Fact]
+    public void FailedFinalWrite_OnlySuccessfulRetryReopensSettings()
+    {
+        Assert.True(capture.TryStart());
+        Assert.Throws<IOException>(() => capture.TryStop(() => throw new IOException("final write")));
+        Assert.True(capture.NeedsStopRetry);
+        Assert.False(capture.TryStart());
+        Assert.False(requests.RequestProfileSwitch("fast"));
+        Assert.Empty(observer.Events);
+        Assert.True(capture.TryStop(() => { }));
+        Assert.False(capture.NeedsStopRetry);
+        Assert.True(requests.RequestProfileSwitch("fast"));
+        Assert.Equal(["profile:fast"], observer.Events);
+    }
+
+    private sealed class DenyAtApplication(VisionPacketCaptureRuntimeControl control) : ITrackerProfileSwitchAdmission
+    {
+        internal int Checks { get; private set; }
+        internal int Releases { get; private set; }
+
+        public ITrackerProfileSwitchPermit? TryReserveProfileChange() =>
+            control.TryReserveProfileChange() is { } actual ? new Permit(this, actual) : null;
+
+        private sealed class Permit(DenyAtApplication owner, ITrackerProfileSwitchPermit actual) : ITrackerProfileSwitchPermit
+        {
+            public bool CanApply { get { owner.Checks++; return false; } }
+            public void Dispose() { owner.Releases++; actual.Dispose(); }
+        }
     }
 
     private TrackerProfileOptionViewState GetSimButton() =>

@@ -2,6 +2,7 @@
 @using System.Globalization
 @using System.Text.Json
 @using Google.Protobuf
+@using Microsoft.Extensions.Logging
 @using Microsoft.Extensions.Options
 @using Tracker.Core
 @using Tracker.DebugHost.Tracking
@@ -13,6 +14,10 @@
 @inject VisionPacketCaptureRuntimeControl CaptureControl
 @inject VisionPacketCaptureWriter PacketCaptureWriter
 @inject TrackerRenderSnapshotCaptureWriter RenderSnapshotCaptureWriter
+@inject TrackerPacketSnapshotLogWriter PacketSnapshotLogWriter
+@inject TrackerSnapshotAlignmentLogWriter AlignmentLogWriter
+@inject DiagnosticsSampleLogWriter SampleLogWriter
+@inject ILogger<Home> CaptureLogger
 @implements IAsyncDisposable
 
 <PageTitle>Tracker.DebugHost</PageTitle>
@@ -43,7 +48,7 @@
                     disabled="@(!CaptureControl.CanEnable)"
                     title="@(CaptureControl.CanEnable ? null : "Capture is disabled in replay-only mode.")"
                     @onclick="ToggleCaptureAsync">
-                Capture @(CaptureControl.Enabled ? "On" : "Off")
+                @(CaptureControl.NeedsStopRetry ? "Retry capture stop" : CaptureControl.Enabled ? "Capture On" : "Capture Off")
             </button>
             <div class="vision-mode-toggle" role="tablist" aria-label="Viewer mode selector">
                 <button type="button"
@@ -70,9 +75,14 @@
         <div class="vision-alert">@rawSnapshot.LastError</div>
     }
 
+    @if (captureNotice is not null)
+    {
+        <div class="vision-alert" role="alert">@captureNotice</div>
+    }
+
     @if (viewerMode == ViewerMode.Tracked && profileSwitchConflict)
     {
-        <div class="vision-alert" role="alert">別の操作と重なったため設定を切り替えませんでした。現在の設定を確認して、必要なら選び直してください。</div>
+        <div class="vision-alert" role="alert">録画または別の設定操作と重なったため切り替えませんでした。現在の設定を確認して、必要なら選び直してください。</div>
     }
 
     @{
@@ -334,6 +344,7 @@
     private VisionPacketSnapshot rawSnapshot = VisionPacketSnapshot.Empty;
     private TrackedSnapshot trackedSnapshot = new(null, null, "default", 0, 0);
     private bool profileSwitchConflict;
+    private string? captureNotice;
     private VisionLiveComparisonViewState comparisonViewState = CreateInitialComparisonViewState();
     private Task? refreshTask;
     private string selectedViewKey = AggregateViewKey;
@@ -545,16 +556,30 @@
 
     private Task ToggleCaptureAsync()
     {
-        var nextEnabled = !CaptureControl.Enabled;
-        if (!CaptureControl.SetEnabled(nextEnabled))
+        captureNotice = null;
+        if (!CaptureControl.Enabled && !CaptureControl.NeedsStopRetry)
         {
-            return Task.CompletedTask;
+            if (!CaptureControl.TryStart())
+                captureNotice = "設定の反映または録画の終了処理が終わってから、録画を開始してください。";
         }
-
-        if (!nextEnabled)
+        else
         {
-            PacketCaptureWriter.Stop();
-            RenderSnapshotCaptureWriter.Stop();
+            try
+            {
+                CaptureControl.TryStop(() =>
+                {
+                    PacketCaptureWriter.Stop();
+                    RenderSnapshotCaptureWriter.Stop();
+                    PacketSnapshotLogWriter.Stop();
+                    AlignmentLogWriter.Stop();
+                    SampleLogWriter.Stop();
+                });
+            }
+            catch (Exception ex)
+            {
+                CaptureLogger.LogError(ex, "Failed to finish capture writers.");
+                captureNotice = "録画を終了できませんでした。設定は変更せず、録画の停止を再試行してください。";
+            }
         }
 
         return Task.CompletedTask;

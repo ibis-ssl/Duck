@@ -222,7 +222,7 @@ public class VisionPacketCaptureTests : IClassFixture<TrackerContractFixture>
         loop.CaptureOnce();
         Assert.False(Directory.Exists(captureDirectory));
 
-        runtimeControl.SetEnabled(true);
+        runtimeControl.TryStart();
         rawStore.StorePacket(
             CreateRawPacket(cameraId: 2, frameNumber: 3100),
             new IPEndPoint(IPAddress.Loopback, 10020),
@@ -364,11 +364,11 @@ public class VisionPacketCaptureTests : IClassFixture<TrackerContractFixture>
         writer.Capture([1, 2, 3], remoteEndpoint, new DateTimeOffset(2026, 5, 10, 20, 0, 0, TimeSpan.Zero));
         Assert.False(Directory.Exists(captureDirectory));
 
-        runtimeControl.SetEnabled(true);
+        runtimeControl.TryStart();
         writer.Capture([4, 5, 6], remoteEndpoint, new DateTimeOffset(2026, 5, 10, 20, 0, 1, TimeSpan.Zero));
-        runtimeControl.SetEnabled(false);
+        runtimeControl.TryStop(() => { });
         writer.Stop();
-        runtimeControl.SetEnabled(true);
+        runtimeControl.TryStart();
         writer.Capture([7, 8, 9], remoteEndpoint, new DateTimeOffset(2026, 5, 10, 20, 0, 2, TimeSpan.Zero));
 
         var captureFiles = Directory.GetFiles(captureDirectory, "runtime-vision-*.jsonl.gz", SearchOption.AllDirectories);

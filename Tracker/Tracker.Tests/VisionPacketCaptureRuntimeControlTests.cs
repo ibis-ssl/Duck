@@ -33,9 +33,9 @@ public sealed class VisionPacketCaptureRuntimeControlTests
         var control = new VisionPacketCaptureRuntimeControl(initialEnabled: false, allowEnable: false);
 
         Assert.False(control.CanEnable);
-        Assert.False(control.SetEnabled(true));
+        Assert.False(control.TryStart());
         Assert.False(control.Enabled);
-        Assert.True(control.SetEnabled(false));
+        Assert.True(control.TryStop(() => { }));
     }
 
     [Fact]
@@ -44,9 +44,9 @@ public sealed class VisionPacketCaptureRuntimeControlTests
         var control = new VisionPacketCaptureRuntimeControl(initialEnabled: false);
 
         Assert.True(control.CanEnable);
-        Assert.True(control.SetEnabled(true));
+        Assert.True(control.TryStart());
         Assert.True(control.Enabled);
-        Assert.True(control.SetEnabled(false));
+        Assert.True(control.TryStop(() => { }));
         Assert.False(control.Enabled);
     }
 }
