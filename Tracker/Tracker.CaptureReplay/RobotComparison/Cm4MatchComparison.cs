@@ -41,9 +41,9 @@ internal sealed class Cm4MatchComparison
         {
             if (packet.Port >= FeedbackBase)
             {
-                players[packet.Port - FeedbackBase].Scores.Reference.Add(packet.WireNs, packet.Data);
+                players[packet.Port - FeedbackBase].Scores.Reference.Add(packet.WireNs, packet.Data.Span);
             }
-            else if (packet.Port == VisionPort && SSL_WrapperPacket.Parser.ParseFrom(packet.Data).Detection is { } frame)
+            else if (packet.Port == VisionPort && SSL_WrapperPacket.Parser.ParseFrom(packet.Data.Span).Detection is { } frame)
             {
                 var sent = Nanoseconds(frame.TSent);
                 if (!frame.HasCameraId || Math.Abs(sent - Nanoseconds(frame.TCapture) - 5_000_000) > 1000)
@@ -79,7 +79,7 @@ internal sealed class Cm4MatchComparison
                 {
                     var player = players[id];
                     if (player.LastVision is { } seen && t - player.LastVisionNs is >= 0 and <= 500_000_000
-                        && player.Slot.Queue(controlled, Team, id, t, (seen.X, seen.Y), packet.Data) is { } goal)
+                        && player.Slot.Queue(controlled, Team, id, t, (seen.X, seen.Y), packet.Data.Span) is { } goal)
                     {
                         if (goal.Speed.HasValue) registered++;
                         player.Keep(goal);
@@ -88,7 +88,7 @@ internal sealed class Cm4MatchComparison
             }
             else if (packet.Port == VisionPort)
             {
-                Track(SSL_WrapperPacket.Parser.ParseFrom(packet.Data));
+                Track(SSL_WrapperPacket.Parser.ParseFrom(packet.Data.Span));
             }
         }
         var comparable = registered > 0 && scores.HasMotion;

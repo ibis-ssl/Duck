@@ -114,6 +114,40 @@ public sealed class Cm4MatchComparisonTests
             < complete.RootElement.GetProperty("results").GetProperty("scored").GetInt32());
     }
 
+    /// <summary>複数の IPv4 断片に分かれた撮影も、分割前と同一の機体・時刻・採点結果に戻る。</summary>
+    [Fact]
+    public void FragmentedVisionProducesExactlyTheSameComparison()
+    {
+        var whole = Run();
+        var parts = Run("fragmented");
+        Assert.True(parts.Code == 0, parts.Error);
+        Assert.Equal(whole.Json, parts.Json);
+    }
+
+    /// <summary>断片が欠けた、重複した、または別の送信元・識別子を持つ撮影を補完せずに拒否する。</summary>
+    /// <param name="defect">分割した撮影に加える不整合。</param>
+    [Theory]
+    [InlineData("fragmentHeadOnly")]
+    [InlineData("fragmentTailOnly")]
+    [InlineData("fragmentDuplicate")]
+    [InlineData("fragmentOverlap")]
+    [InlineData("fragmentGap")]
+    [InlineData("fragmentOtherSource")]
+    [InlineData("fragmentOtherId")]
+    [InlineData("fragmentWrongPort")]
+    [InlineData("fragmentTimeReverse")]
+    [InlineData("fragmentOverdue")]
+    [InlineData("fragmentLastMissing")]
+    [InlineData("fragmentNonMulticast")]
+    public void BrokenFragmentsFailBeforeScoring(string defect)
+    {
+        var result = Run(defect);
+        Assert.Equal(2, result.Code);
+        Assert.Empty(result.Json);
+        Assert.Contains("断片", result.Error);
+        Assert.DoesNotContain("224.5.", result.Error);
+    }
+
     /// <summary>別の撮影条件、対応しない位置、指令なし、破損したパケットは有効な比較として報告しない。</summary>
     /// <param name="defect">比較が成立しない条件。</param>
     [Theory]
@@ -224,17 +258,51 @@ public sealed class Cm4MatchComparisonTests
 
         void Write(int t, int port, byte[] data)
         {
-            writer.Write(1_700_000_000 + t / 1000);
-            writer.Write(t % 1000 * 1_000_000);
-            writer.Write(data.Length + 42);
-            writer.Write(data.Length + 42);
-            var header = new byte[42];
-            (header[12], header[14], header[23]) = (8, 0x45, 17);
-            BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(16), (ushort)(data.Length + 28));
-            BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(36), (ushort)port);
-            BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(38), (ushort)(data.Length + 8));
-            writer.Write(header);
-            writer.Write(data);
+            var datagram = new byte[8 + data.Length];
+            BinaryPrimitives.WriteUInt16BigEndian(datagram.AsSpan(2), (ushort)port);
+            BinaryPrimitives.WriteUInt16BigEndian(datagram.AsSpan(4), (ushort)datagram.Length);
+            data.CopyTo(datagram, 8);
+            if (port != 10020 || defect?.StartsWith("fragment", StringComparison.Ordinal) != true)
+            {
+                WritePart(0, datagram);
+                return;
+            }
+
+            // 後続の IPv4 断片には UDP ヘッダーがない。オフセットは 8 バイト単位。
+            if (defect == "fragmentWrongPort") datagram[3]++;
+            if (defect != "fragmentTailOnly") WritePart(0x2000, datagram.AsSpan(0, 40));
+            if (defect == "fragmentDuplicate") WritePart(0x2000, datagram.AsSpan(0, 40));
+            if (defect == "fragmentHeadOnly") return;
+            WritePart(0x2005, datagram.AsSpan(40, 24));
+            if (defect == "fragmentLastMissing" && t + 16 > 2400) return;
+            WritePart(defect switch { "fragmentOverlap" => 7, "fragmentGap" => 9, _ => 8 }, datagram.AsSpan(64));
+
+            void WritePart(ushort fragment, ReadOnlySpan<byte> part)
+            {
+                writer.Write(1_700_000_000 + t / 1000);
+                var extraNs = (defect, fragment) switch
+                {
+                    ("fragmentTimeReverse", 0x2005) => 1,
+                    ("fragmentOverdue", 8) => 100_000_001,
+                    _ => 0,
+                };
+                writer.Write(t % 1000 * 1_000_000 + extraNs);
+                writer.Write(part.Length + 34);
+                writer.Write(part.Length + 34);
+                var header = new byte[34];
+                (header[12], header[14], header[23]) = (8, 0x45, 17);
+                BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(16), (ushort)(part.Length + 20));
+                BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(18), (ushort)t);
+                BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(20), fragment);
+                if (port == 10020 && defect != "fragmentNonMulticast")
+                {
+                    BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(30), 0xe0051702);
+                }
+                if (fragment == 8 && defect == "fragmentOtherSource") header[29]++;
+                if (fragment == 8 && defect == "fragmentOtherId") header[19]++;
+                writer.Write(header);
+                writer.Write(part);
+            }
         }
     }
 }
