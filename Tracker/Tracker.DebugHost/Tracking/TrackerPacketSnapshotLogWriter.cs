@@ -7,7 +7,7 @@ namespace Tracker.DebugHost.Tracking;
 /// <summary>
 /// CaptureOn session folder の tracker packet snapshot sidecar JSONL へ official tracker packet を追記する。
 /// </summary>
-public sealed class TrackerPacketSnapshotLogWriter : IDisposable
+public sealed class TrackerPacketSnapshotLogWriter : IDisposable, Tracker.DebugHost.Capture.ITrackerCaptureInput
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {

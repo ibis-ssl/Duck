@@ -15,6 +15,21 @@ public sealed partial class TrackerCoordinator
     private TrackerPublisherOptions currentPublisherOptions;
     private TrackerRuntimeResolvedOptions appliedOptions;
     private TrackerRuntimeResolvedOptions desiredOptions;
+    private TrackerRuntimeOverrides? appliedRuntimeOverrides;
+    private long appliedRevision;
+    private bool appliedSettingsKnown = true;
+
+    /// <summary>適用済みの設定だけを同一時点で複製します。要求中の設定は含みません。</summary>
+    public (long Revision, TrackerRuntimeResolvedOptions Options, TrackerRuntimeOverrides? Overrides) CaptureAppliedConfiguration()
+    {
+        lock (gate)
+        {
+            if (!appliedSettingsKnown)
+                throw new InvalidOperationException("適用された設定を特定できないため、録画を確定できません。");
+            return (appliedRevision, TrackerRuntimeOptionsCloner.CloneResolvedOptions(appliedOptions),
+                appliedRuntimeOverrides is null ? null : TrackerRuntimeOptionsCloner.CloneRuntimeOverrides(appliedRuntimeOverrides));
+        }
+    }
     private TrackerRuntimeOverrides desiredRuntimeOverrides = new();
     private PendingProfileSwitchRequest? pendingRequest;
     private PendingProfileSwitchRequest? inFlightRequest;

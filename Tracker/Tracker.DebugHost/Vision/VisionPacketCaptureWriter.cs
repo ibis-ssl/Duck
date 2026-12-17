@@ -2,7 +2,7 @@ using System.Net;
 
 namespace Tracker.DebugHost.Vision;
 
-public sealed class VisionPacketCaptureWriter : IDisposable
+public sealed class VisionPacketCaptureWriter : IDisposable, Tracker.DebugHost.Capture.IVisionCaptureInput
 {
     private readonly object gate = new();
     private readonly VisionPacketCaptureSession session;

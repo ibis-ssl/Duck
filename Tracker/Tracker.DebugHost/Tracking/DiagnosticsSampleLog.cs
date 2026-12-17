@@ -198,7 +198,7 @@ public static class DiagnosticsSampleLogReader
 /// <summary>
 /// CaptureOn session folder の diagnostics sample sidecar JSONL へ diagnostics sample tick を追記する。
 /// </summary>
-public sealed class DiagnosticsSampleLogWriter : IDisposable
+public sealed class DiagnosticsSampleLogWriter : IDisposable, Tracker.DebugHost.Capture.ISampleCaptureInput
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -331,6 +331,8 @@ public sealed class DiagnosticsSampleLogWriter : IDisposable
             errorCount = 0;
         }
     }
+
+    void Tracker.DebugHost.Capture.ISampleCaptureInput.CaptureOff() => Stop();
 
     private void EnsureWriter(DateTimeOffset receivedAt)
     {

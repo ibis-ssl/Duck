@@ -10,8 +10,11 @@ public sealed partial class TrackerCoordinator
     /// </summary>
     private void ApplyProfileSwitch(string profileName)
     {
+        appliedRevision++;
+        appliedSettingsKnown = inFlightRequest is not null;
         if (inFlightRequest is not null)
         {
+            appliedRuntimeOverrides = TrackerRuntimeOptionsCloner.CloneRuntimeOverrides(inFlightRequest.RuntimeOverrides);
             appliedOptions = TrackerRuntimeOptionsCloner.CloneResolvedOptions(inFlightRequest.TargetOptions);
             desiredOptions = TrackerRuntimeOptionsCloner.CloneResolvedOptions(inFlightRequest.TargetOptions);
             desiredRuntimeOverrides = TrackerRuntimeOptionsCloner.CloneRuntimeOverrides(inFlightRequest.RuntimeOverrides);

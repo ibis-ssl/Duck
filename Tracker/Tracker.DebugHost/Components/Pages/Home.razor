@@ -11,8 +11,6 @@
 @inject Microsoft.Extensions.Configuration.IConfiguration Configuration
 @inject TrackerProfileRequestService ProfileRequestService
 @inject VisionPacketCaptureRuntimeControl CaptureControl
-@inject VisionPacketCaptureWriter PacketCaptureWriter
-@inject TrackerRenderSnapshotCaptureWriter RenderSnapshotCaptureWriter
 @implements IAsyncDisposable
 
 <PageTitle>Tracker.DebugHost</PageTitle>
@@ -45,6 +43,10 @@
                     @onclick="ToggleCaptureAsync">
                 Capture @(CaptureControl.Enabled ? "On" : "Off")
             </button>
+            @if (CaptureControl.LastError is { } captureError)
+            {
+                <span role="alert">@captureError</span>
+            }
             <div class="vision-mode-toggle" role="tablist" aria-label="Viewer mode selector">
                 <button type="button"
                         class="@ModeButtonClass(ViewerMode.Raw)"
@@ -538,18 +540,7 @@
 
     private Task ToggleCaptureAsync()
     {
-        var nextEnabled = !CaptureControl.Enabled;
-        if (!CaptureControl.SetEnabled(nextEnabled))
-        {
-            return Task.CompletedTask;
-        }
-
-        if (!nextEnabled)
-        {
-            PacketCaptureWriter.Stop();
-            RenderSnapshotCaptureWriter.Stop();
-        }
-
+        CaptureControl.SetEnabled(!CaptureControl.Enabled);
         return Task.CompletedTask;
     }
 

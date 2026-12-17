@@ -22,6 +22,6 @@ public sealed class TrackerProfileRequestService(
         coordinator.RequestProfileSwitch(
             resolved,
             requestedAt ?? DateTimeOffset.UtcNow,
-            runtimeOverrides);
+            runtimeOverrides ?? options.Value.RuntimeOverrides);
     }
 }

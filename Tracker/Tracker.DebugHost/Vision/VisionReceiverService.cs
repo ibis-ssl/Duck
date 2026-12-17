@@ -19,7 +19,7 @@ public sealed class VisionReceiverService(
     IOptions<TrackerOptions> trackerOptions,
     VisionPacketStore store,
     TrackerCoordinator trackerCoordinator,
-    VisionPacketCaptureWriter packetCaptureWriter,
+    Tracker.DebugHost.Capture.IVisionCaptureInput packetCaptureWriter,
     ServiceReceiveDiagnostics diagnostics,
     ILogger<VisionReceiverService> logger,
     McapHostExecutionFailure executionFailure) : BackgroundService
