@@ -16,18 +16,21 @@ internal sealed class RobotCommandHistory
 
     // 速度ゼロ（制動）と、指令が途絶えたときの惰性走行を区別する。
     private readonly List<(long TimeNs, Velocity? Goal, long StartedNs)> commands = [];
+    private readonly Queue<RobotSample> recent = new();
     private RobotSample? anchor;
     private long lastSeenNs;
 
     internal void Clear()
     {
         commands.Clear();
+        recent.Clear();
         anchor = null;
         lastSeenNs = 0;
     }
 
     // 4 m/s² なら 80 ms で 12.8 mm 動く。同じカメラの実測が 12 mm（主カメラの 3σ）以内なら、
     // 壁に当たった場合などを想定し、同じ指令だけで動き続けていると推定しない。
+    // 有効な移動指令がある間、最近の指令軸上の移動がないとこの判定を解除しない。
     internal void Observe(RobotSample sample)
     {
         if (anchor is { } first && sample.SourceNs - lastSeenNs < ResponseNs)
@@ -36,7 +39,9 @@ internal sealed class RobotCommandHistory
             {
                 return;
             }
-            if (double.Hypot(sample.Value.X - first.Value.X, sample.Value.Y - first.Value.Y) > 12)
+            Remember(sample);
+            if (double.Hypot(sample.Value.X - first.Value.X, sample.Value.Y - first.Value.Y) > 12
+                && CanResetStillAnchor(sample))
             {
                 anchor = sample;
             }
@@ -44,8 +49,65 @@ internal sealed class RobotCommandHistory
         else
         {
             anchor = sample;
+            recent.Clear();
+            Remember(sample);
         }
         lastSeenNs = sample.SourceNs;
+    }
+
+    private void Remember(RobotSample sample)
+    {
+        while (recent.TryPeek(out var first) && (sample.SourceNs - first.SourceNs > ResponseNs || recent.Count == 64))
+        {
+            recent.Dequeue();
+        }
+        recent.Enqueue(sample);
+    }
+
+    private bool CanResetStillAnchor(RobotSample sample)
+    {
+        var first = recent.Peek();
+        var seconds = (sample.SourceNs - first.SourceNs) * 1e-9;
+        if (seconds == 0) return true;
+        var dx = sample.Value.X - first.Value.X;
+        var dy = sample.Value.Y - first.Value.Y;
+        if (double.Hypot(dx, dy) >= 200 * seconds) return true;
+
+        // 古い変位や、受信済みでも撮影より先の指令は判定に使わない。
+        for (var i = commands.Count - 1; i >= 0; i--)
+        {
+            var (timeNs, goal, _) = commands[i];
+            if (timeNs > sample.SourceNs) continue;
+            if (sample.SourceNs - timeNs < LifetimeNs && goal is { IsStop: false } target)
+            {
+                var speed = double.Hypot(target.Vx, target.Vy);
+                var since = timeNs;
+                // 30 度以上の指令方向の変更や指令の途切れをまたがない。
+                for (var j = i - 1; j >= 0 && since > first.SourceNs; j--)
+                {
+                    var (time, previous, _) = commands[j];
+                    if (since - time >= LifetimeNs || previous is not { IsStop: false } prior
+                        || prior.Vx * target.Vx + prior.Vy * target.Vy < Math.Sqrt(.75) * speed * double.Hypot(prior.Vx, prior.Vy))
+                    {
+                        break;
+                    }
+                    since = time;
+                }
+
+                foreach (var seen in recent)
+                {
+                    if (seen.SourceNs < since) continue;
+                    var duration = (sample.SourceNs - seen.SourceNs) * 1e-9;
+                    if (duration < .02) return false;
+                    // 指令軸上の押し戻しは横ずれではない。起点を長く取り残さない。
+                    var along = (sample.Value.X - seen.Value.X) * target.Vx + (sample.Value.Y - seen.Value.Y) * target.Vy;
+                    return Math.Abs(along) / speed >= 40 * duration;
+                }
+                return false;
+            }
+            break;
+        }
+        return true;
     }
 
     internal bool TryAdd(long timeNs, Velocity? goal)
