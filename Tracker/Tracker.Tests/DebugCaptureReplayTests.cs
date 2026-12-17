@@ -57,6 +57,8 @@ public sealed partial class DebugCaptureArchiveTests
             Assert.Contains("診断標本 1 / 3", html);
             Assert.Contains("対応ボール 1 個", html);
             Assert.Contains("対応なし", html);
+            Assert.Contains("ER（external / UUID: a / 送信元: 127.0.0.1:1）", html);
+            Assert.Contains("ER（external / UUID: a / 送信元: 127.0.0.1:2）", html);
             Assert.Contains("SSL-Vision field", html);
             Assert.Equal(digest, SHA256.HashData(File.ReadAllBytes(copy)));
             Assert.Equal(copy, Assert.Single(Directory.GetFiles(directory)));
@@ -88,6 +90,16 @@ public sealed partial class DebugCaptureArchiveTests
     [InlineData("bad-reference")]
     [InlineData("missing-coordinates")]
     [InlineData("missing-frame")]
+    [InlineData("missing-x")]
+    [InlineData("missing-geometry-x")]
+    [InlineData("source-payload-disagrees")]
+    [InlineData("sample-render-disagrees")]
+    [InlineData("no-data-crc")]
+    [InlineData("no-summary-crc")]
+    [InlineData("no-crcs")]
+    [InlineData("unknown-mode")]
+    [InlineData("overrides-disagree")]
+    [InlineData("positive-gate-disagrees")]
     [InlineData("missing-completion")]
     [InlineData("partial")]
     [InlineData("crc")]
@@ -171,22 +183,43 @@ public sealed partial class DebugCaptureArchiveTests
         return Assert.Single(Directory.GetFiles(folder, "*.mcap"));
     }
 
-    // 正しい MCAP CRC を付け直し、外側の破損ではなく論理検査によって拒否されたことを確認する。
+    /// <summary>同じ書き直し器で内容を変えずに保存した対照例は、元の録画と同じ 3 標本を復元します。</summary>
+    [Fact]
+    public void ReencodedControlWithBothChecksumsRestoresAllSamples()
+    {
+        var original = RecordFixture(samples: 3);
+        var output = Path.Combine(folder, "control.mcap");
+        WriteInvalidCapture(original, output, "none");
+        var result = CreateReplayReader(folder).ReadFile(output);
+        Assert.Null(result.Error);
+        Assert.Equal(3, result.Capture!.Samples.Count);
+    }
+
+    // CRC の有無以外を試す条件では検査値を付け直し、形式でなく内容の検査を独立に試す。
     private static void WriteInvalidCapture(string original, string output, string fault)
     {
         using var stream = File.Create(output);
         using var writer = new McapWriter(stream, new McapWriterOptions { UseChunks = false, EmitSummaryRecords = true,
-            CalculateDataSectionCrc = true, CalculateSummarySectionCrc = true });
+            CalculateDataSectionCrc = fault is not ("no-data-crc" or "no-crcs"),
+            CalculateSummarySectionCrc = fault is not ("no-summary-crc" or "no-crcs") });
         var kinds = DebugCaptureArchive.DataKinds.Prepend("manifest").ToDictionary(
             k => k, k => writer.RegisterChannel(DebugCaptureArchive.Prefix + k, "json", 0, null));
-        foreach (var (kind, content) in Read(original))
+        foreach (var message in new McapReaderFactory(original).ReadMessages(new McapMessageFilter()))
         {
-            var row = JsonNode.Parse(content.GetRawText())!;
+            var kind = message.Channel.Topic[DebugCaptureArchive.Prefix.Length..];
+            var row = JsonNode.Parse(message.Data)!;
             var data = row["data"]!;
             var seq = (uint)row["sequence"]!;
             var topic = kind;
             if (seq == 0 && fault == "version") data["schemaVersion"] = 2;
             if (seq == 1 && fault == "missing-setting") data["effective"]!.AsObject().Remove("ballVisibilityHalfLifeSeconds");
+            if (kind == "sample" && fault == "missing-x") data["rawSemanticSummary"]!["balls"]![0]!.AsObject().Remove("xMm");
+            if (kind == "render" && fault == "missing-geometry-x") data["geometry"]!["field"]!["fieldLines"]![0]!["p1"]!.AsObject().Remove("x");
+            if (kind == "tracker" && fault == "source-payload-disagrees") data["semanticSummary"]!["balls"]![0]!["xMm"] = 7777;
+            if (kind == "sample" && fault == "sample-render-disagrees") data["trackedSemanticSummary"]!["balls"]![0]!["xMm"] = 7777;
+            if (seq == 1 && fault == "unknown-mode") data["engine"]!["robotTrackingMode"] = 999;
+            if (seq == 1 && fault == "positive-gate-disagrees") data["engine"]!["robotTracker"]!["gate"] = .72;
+            if (seq == 1 && fault == "overrides-disagree") data["engine"]!["robotTracker"]!["gate"] = -1;
             if (seq == 1 && fault == "units") data["units"]!["comparisonDistance"] = "mm";
             if (seq == 2 && fault == "duplicate-settings") topic = "settings";
             if (kind == "sample" && fault == "missing-coordinates") data["rawSemanticSummary"]!["balls"] = null;
@@ -195,7 +228,7 @@ public sealed partial class DebugCaptureArchiveTests
             if (kind == "alignment" && fault == "bad-reference") data["trackerSequence"] = 999;
             if (kind == "manifest" && seq != 0 && fault == "counts") data["counts"]!["sample"] = 55;
             if (kind == "manifest" && seq != 0 && fault == "missing-completion") continue;
-            var header = new McapMessageHeader(kinds[topic], seq, seq, seq);
+            var header = new McapMessageHeader(kinds[topic], message.Sequence, message.LogTime, message.PublishTime);
             writer.WriteToKnownChannel(in header, JsonSerializer.SerializeToUtf8Bytes(row));
         }
         writer.Complete();

@@ -38,13 +38,13 @@
             <select @bind="selectedSource">
                 <option value="vision">Vision</option>
                 <option value="own">Duck</option>
-                @if (selectedSource is not ("own" or "vision") && !current.Sources.Any(s => s.Key == selectedSource))
+                @if (selectedSource is not ("own" or "vision") && !current.Sources.Any(s => s.SelectionKey == selectedSource))
                 {
                     <option value="@selectedSource">前の表示元（この標本には記録なし）</option>
                 }
                 @foreach (var source in current.Sources)
                 {
-                    <option value="@source.Key">@source.Label</option>
+                    <option value="@source.SelectionKey">@source.DisplayName</option>
                 }
             </select>
         </label>
@@ -52,7 +52,7 @@
         {
             "vision" => observation.RawSemanticSummary,
             "own" => observation.TrackedSemanticSummary,
-            _ => current.Sources.FirstOrDefault(s => s.Key == selectedSource)?.Packet?.Summary
+            _ => current.Sources.FirstOrDefault(s => s.SelectionKey == selectedSource)?.Packet?.Summary
         };
         @if (summary is null)
         {
@@ -80,7 +80,7 @@
         @if (current.Sources.Count == 0) { <p>比較元なし</p> }
         @foreach (var source in current.Sources)
         {
-            <p>@source.Label：
+            <p>@source.DisplayName：
                 @if (source.Sequence is not int sequence) { <span>対応なし</span> }
                 else
                 {

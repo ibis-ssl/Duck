@@ -27,7 +27,10 @@ public sealed class DebugCaptureReplay
     }
 
     internal sealed record Packet(TrackerPacketSnapshotSemanticSummary Summary, TrackedFrame? Frame);
-    internal sealed record Source(string Key, string Label, int? Sequence, long? DeltaTicks, Packet? Packet);
+    internal sealed record Source(string Key, string DisplayName, int? Sequence, long? DeltaTicks, Packet? Packet)
+    {
+        internal string SelectionKey => Uri.EscapeDataString(Key);
+    }
 
     internal static DebugCaptureReplay Read(McapReaderFactory reader)
     {
@@ -42,14 +45,19 @@ public sealed class DebugCaptureReplay
                     capture.Settings = data.Clone();
                     break;
                 case "tracker":
-                    var snapshot = data.Deserialize<TrackerPacketSnapshotRecord>(DebugCaptureArchive.Json)!;
+                    var snapshot = DebugCaptureValidation.ReadExact<TrackerPacketSnapshotRecord>(data);
                     if (snapshot.SchemaVersion != 1 || !HasCoordinates(snapshot.SemanticSummary))
                         throw new InvalidDataException("比較元の追跡記録が不正です。");
                     var packet = TrackerWrapperPacket.Parser.ParseFrom(Convert.FromBase64String(snapshot.PayloadBase64));
-                    packets.Add(sequence, new Packet(snapshot.SemanticSummary!, packet.TrackedFrame));
+                    var fromPacket = TrackerPacketSnapshotSemanticSummary.FromPacket(packet, snapshot.SourceRole, snapshot.SourceLabel);
+                    if (snapshot.SourceName != fromPacket.SourceName || snapshot.SourceUuid != fromPacket.SourceUuid ||
+                        snapshot.TrackedFrameNumber != fromPacket.TrackedFrameNumber || snapshot.TrackedFrameTimestampNs != fromPacket.TrackedFrameTimestampNs ||
+                        !JsonElement.DeepEquals(data.GetProperty("semanticSummary"), JsonSerializer.SerializeToElement(fromPacket, DebugCaptureArchive.Json)))
+                        throw new InvalidDataException("外部追跡の生パケットと保存された座標・送信元が一致しません。");
+                    packets.Add(sequence, new Packet(fromPacket, packet.TrackedFrame));
                     break;
                 case "sample":
-                    var obs = data.Deserialize<DiagnosticsSampleRecord>(DebugCaptureArchive.Json)!;
+                    var obs = DebugCaptureValidation.ReadExact<DiagnosticsSampleRecord>(data);
                     if (obs.SchemaVersion != 1 || obs.SampleKind != DiagnosticsSampleRecord.DiagnosticsSampleKind ||
                         !HasCoordinates(obs.RawSemanticSummary) || (obs.TrackedSemanticSummary is not null && !HasCoordinates(obs.TrackedSemanticSummary)) ||
                         obs.WorldFrameCommitted != (obs.TrackedSemanticSummary is not null))
@@ -60,19 +68,34 @@ public sealed class DebugCaptureReplay
                     var sample = samples[data.GetProperty("sampleIndex").GetInt32()];
                     var savedGeometry = data.GetProperty("geometry");
                     sample.Geometry = savedGeometry.Deserialize<SSL_GeometryData>(GeometryJson);
-                    if (sample.Geometry is not null) RestorePresence(sample.Geometry, savedGeometry);
-                    sample.Frame = data.GetProperty("frame").Deserialize<TrackerFrame>(DebugCaptureArchive.Json);
+                    if (sample.Geometry is not null)
+                    {
+                        RestorePresence(sample.Geometry, savedGeometry);
+                        if (!JsonElement.DeepEquals(savedGeometry, JsonSerializer.SerializeToElement(sample.Geometry, DebugCaptureArchive.Json)))
+                            throw new InvalidDataException("録画したフィールド形状の項目が欠落または矛盾しています。");
+                    }
+                    var savedFrame = data.GetProperty("frame");
+                    sample.Frame = savedFrame.ValueKind == JsonValueKind.Null ? null : DebugCaptureValidation.ReadExact<TrackerFrame>(savedFrame);
                     if (sample.Observation.WorldFrameCommitted != (sample.Frame is not null) ||
                         (sample.Frame is { } frame && (frame.Balls is null || frame.Robots is null ||
                             frame.Balls.Any(b => b is null) || frame.Robots.Any(r => r is null))) ||
                         sample.Observation.RenderTickId != data.GetProperty("renderTickId").GetInt64() ||
                         sample.Observation.RenderFrameNumber != sample.Frame?.FrameNumber)
                         throw new InvalidDataException("診断標本と描画フレームが一致しません。");
+                    if (sample.Frame is { } own && !JsonElement.DeepEquals(
+                        JsonSerializer.SerializeToElement(sample.Observation.TrackedSemanticSummary, DebugCaptureArchive.Json),
+                        JsonSerializer.SerializeToElement(DiagnosticsSampleRecord.CreateTrackedSemanticSummary(own), DebugCaptureArchive.Json)))
+                        throw new InvalidDataException("自前の追跡標本の座標と、描画フレームが一致しません。");
                     break;
                 case "alignment":
                     var reference = data.GetProperty("trackerSequence").Deserialize<int?>();
+                    var key = data.GetProperty("sourceKey").GetString()!;
+                    var parts = key.Split(TrackerSourceIdentity.KeySeparator);
+                    if (parts.Length != 4 || parts[0] != data.GetProperty("sourceRole").GetString() || parts[1] != data.GetProperty("sourceLabel").GetString())
+                        throw new InvalidDataException("外部の表示元と対応表の識別子が一致しません。");
+                    var displayName = $"{parts[1]}（{parts[0]} / UUID: {parts[2]} / 送信元: {parts[3]}）";
                     samples[data.GetProperty("sampleIndex").GetInt32()].Sources.Add(new Source(
-                        data.GetProperty("sourceKey").GetString()!, data.GetProperty("sourceLabel").GetString()!,
+                        key, displayName,
                         reference, data.GetProperty("deltaTicks").Deserialize<long?>(),
                         reference is int n ? packets[n] : null));
                     break;

@@ -16,7 +16,7 @@ internal static class DebugCaptureValidation
     internal static void Visit(McapReaderFactory reader, Action<string, int, JsonElement>? visit,
         string? id = null, IReadOnlyDictionary<string, int>? expected = null, JsonElement? expectedSettings = null)
     {
-        _ = reader.Validate(); // 全体走査。データ部と要約部双方の CRC を含む。
+        CheckFileIntegrity(reader);
         var kinds = DebugCaptureArchive.DataKinds;
         var declared = reader.ReadChannels().Select(c => c.Topic).Order(StringComparer.Ordinal).ToArray();
         Require(declared.SequenceEqual(kinds.Prepend("manifest").Select(k => DebugCaptureArchive.Prefix + k).Order(StringComparer.Ordinal)));
@@ -117,6 +117,19 @@ internal static class DebugCaptureValidation
         Require(complete && counts["settings"] == 1 && counts["sample"] == counts["render"], "確定記録・設定・描画標本が不足しています。");
     }
 
+    // 通常の MCAP は CRC=0（検査なし）を許すが、完成した DebugHost 録画の v1 は両方を必須とする。
+    private static void CheckFileIntegrity(McapReaderFactory reader)
+    {
+        using var scan = reader.OpenRecords(McapReaderOptions.Strict);
+        bool dataCrc = false, summaryCrc = false;
+        foreach (var row in scan.ReadRecords())
+        {
+            if (row.Opcode == (byte)McapOpcode.DataEnd) dataCrc = ((McapDataEnd)McapRecords.Parse(row.Opcode, row.Data)).DataSectionCrc != 0;
+            if (row.Opcode == (byte)McapOpcode.Footer) summaryCrc = ((McapFooter)McapRecords.Parse(row.Opcode, row.Data)).SummaryCrc != 0;
+        }
+        Require(scan.IsFullyValidated && dataCrc && summaryCrc, "録画のデータ部または要約部の検査値がありません。");
+    }
+
     internal static void CheckSettings(JsonElement s)
     {
         var profile = s.GetProperty("appliedProfile").GetString();
@@ -143,21 +156,30 @@ internal static class DebugCaptureValidation
                 double.IsFinite(Bounds("minYMm")) && double.IsFinite(Bounds("maxYMm")) && Bounds("minYMm") < Bounds("maxYMm"));
         }
         // version 1 は null も含めて全項目を書き出す。読取側の既定値による補完を認めない。
-        CheckShape<TrackerEngineSettings>(engine);
-        CheckShape<TrackerRuntimeOverrides>(s.GetProperty("runtimeOverrides"));
+        var recordedEngine = ReadExact<TrackerEngineSettings>(engine);
+        var overrides = ReadExact<TrackerRuntimeOverrides>(s.GetProperty("runtimeOverrides"));
+        Require(Enum.IsDefined(recordedEngine.RobotTrackingMode),
+            "録画の追跡方式が不正です。");
         foreach (var p in profiles)
         {
-            CheckShape<TrackerProfileOptions>(p.Value);
             foreach (var key in new[] { "publish", "engine", "robotTracker", "ballTracker", "kickDetector" })
                 Require(p.Value.GetProperty(key).ValueKind == JsonValueKind.Object, $"プロファイル {p.Name} の {key} が不正です。");
         }
+        // 現在の端末設定で埋めず、録画内の定義と上書きだけでエンジン設定の二重記録を照合する。
+        var recordedOptions = new TrackerOptions {
+            Profiles = profiles.ToDictionary(p => p.Name, p => ReadExact<TrackerProfileOptions>(p.Value), StringComparer.OrdinalIgnoreCase),
+            ErForceNearbyIdRejection = recordedEngine.ErForceNearbyIdRejection
+        };
+        var composed = TrackerConfigurationResolver.Resolve(recordedOptions, profile!, overrides).EngineSettings;
+        Require(JsonElement.DeepEquals(engine, JsonSerializer.SerializeToElement(composed, DebugCaptureArchive.Json)),
+            "録画のプロファイル・上書きから得る設定と、記録したエンジン設定が一致しません。");
         foreach (var key in new[] { "publish", "robotTracker", "ballTracker", "kickDetector" })
             Require(s.GetProperty("runtimeOverrides").GetProperty(key).ValueKind == JsonValueKind.Object, $"上書き設定の {key} が不正です。");
         var effective = s.GetProperty("effective");
-        CheckShape<TrackerEffectiveThresholds>(effective);
-        CheckShape<TrackerPublisherOptions>(s.GetProperty("publish"));
-        CheckShape<VisionReceiverResolvedOptions>(s.GetProperty("visionReceive"));
-        CheckShape<TrackerReceiveEndpointOptions>(s.GetProperty("trackerReceive"));
+        ReadExact<TrackerEffectiveThresholds>(effective);
+        ReadExact<TrackerPublisherOptions>(s.GetProperty("publish"));
+        ReadExact<VisionReceiverResolvedOptions>(s.GetProperty("visionReceive"));
+        ReadExact<TrackerReceiveEndpointOptions>(s.GetProperty("trackerReceive"));
         var units = s.GetProperty("units");
         foreach (var (key, unit) in new[] { ("distance", "mm"), ("speed", "mm/s"), ("angle", "rad"),
             ("angularSpeed", "rad/s"), ("timeWindow", "ns"), ("visibilityHalfLife", "s"), ("sampleInterval", "ms"),
@@ -171,11 +193,12 @@ internal static class DebugCaptureValidation
         Require(double.IsFinite(interval) && interval > 0 && double.IsFinite(distance) && distance >= 0);
     }
 
-    private static void CheckShape<T>(JsonElement row)
+    internal static T ReadExact<T>(JsonElement row)
     {
         var value = row.Deserialize<T>(DebugCaptureArchive.Json);
         Require(value is not null && JsonElement.DeepEquals(row, JsonSerializer.SerializeToElement(value, DebugCaptureArchive.Json)),
             $"録画の {typeof(T).Name} に欠落、未知の項目、または不正な値があります。");
+        return value!;
     }
 
     private static void Require(bool condition, string reason = "録画の設定、件数または参照が保存契約に一致しません。")
