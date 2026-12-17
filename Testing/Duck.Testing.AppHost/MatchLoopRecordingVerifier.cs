@@ -213,15 +213,15 @@ internal static class MatchLoopRecordingVerifier
             {
                 if (!messagesById.TryGetValue(pair.Key, out var actual))
                 {
-                    if (pair.Value.State is "unknown" or "unsent")
-                        missingIntermediateRecords.Add($"{pair.Key.LoopName}/{pair.Key.Iteration}");
+                    if (pair.Value.State is "unknown" or "unsent" or "rejected")
+                        missingIntermediateRecords.Add($"{pair.Key.LoopName}/{pair.Key.Iteration} ({pair.Value.State})");
                     else
                         errors.Add($"The MCAP is missing accepted ledger record '{pair.Key.LoopName}/{pair.Key.Iteration}'.");
                 }
                 else
                 {
-                    if (pair.Value.State == "unsent")
-                        errors.Add($"The MCAP contains ledger record '{pair.Key.LoopName}/{pair.Key.Iteration}' marked unsent.");
+                    if (pair.Value.State is "unsent" or "rejected")
+                        errors.Add($"The MCAP contains ledger record '{pair.Key.LoopName}/{pair.Key.Iteration}' marked {pair.Value.State}.");
                     if (!string.Equals(actual.Sha256, pair.Value.PayloadSha256, StringComparison.OrdinalIgnoreCase))
                         errors.Add($"The ledger payload hash differs for '{pair.Key.LoopName}/{pair.Key.Iteration}'.");
                 }
@@ -300,8 +300,10 @@ internal static class MatchLoopRecordingVerifier
                 errors.Add("A delivery-ledger entry has an invalid ID, runId, state, or payload hash.");
                 continue;
             }
-            if ((state is "accepted" or "unknown" or "unsent") &&
-                !expected.TryAdd((loopName!, iteration), (hash, state)))
+            if (state == "rejected" && record.GetProperty("lastHttpStatus") is { ValueKind: JsonValueKind.Number } httpStatus &&
+                httpStatus.GetInt32() == (int)System.Net.HttpStatusCode.Conflict)
+                errors.Add($"The writer reported an ID/payload conflict for '{loopName}/{iteration}'.");
+            if (!expected.TryAdd((loopName!, iteration), (hash, state)))
                 errors.Add($"The delivery ledger repeats loop ID '{loopName}/{iteration}'.");
         }
         return expected;

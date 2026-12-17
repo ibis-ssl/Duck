@@ -296,6 +296,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         Assert.Contains(result.Errors, error => error.Contains("local ID/payload conflict", StringComparison.Ordinal));
     }
 
+    /// <summary>配信台帳と実際の録画の組み合わせから、記録の完全・一部欠落・不整合を判定する。</summary>
     [Theory]
     [InlineData("passed", "accepted", true, "complete", true)]
     [InlineData("passed", "accepted", false, "failed", false)]
@@ -303,12 +304,16 @@ public sealed class RuntimeMatchLoopDiagnosticTests
     [InlineData("passed", "unknown", false, "partial", false)]
     [InlineData("passed", "unsent", true, "failed", false)]
     [InlineData("passed", "unsent", false, "partial", false)]
+    [InlineData("passed", "rejected", true, "failed", false)]
+    [InlineData("passed", "rejected", false, "partial", false)]
     [InlineData("start_failed", "accepted", true, "complete", true)]
     [InlineData("start_failed", "accepted", false, "failed", false)]
     [InlineData("start_failed", "unknown", true, "complete", true)]
     [InlineData("start_failed", "unknown", false, "partial", false)]
     [InlineData("start_failed", "unsent", true, "failed", false)]
     [InlineData("start_failed", "unsent", false, "partial", false)]
+    [InlineData("start_failed", "rejected", true, "failed", false)]
+    [InlineData("start_failed", "rejected", false, "partial", false)]
     public void DeliveryStateAndMcapPresenceHaveConsistentReadbackVerdict(
         string matchStatus, string deliveryState, bool mcapContainsRecord, string expectedStatus, bool expectedPassed)
     {
@@ -320,10 +325,28 @@ public sealed class RuntimeMatchLoopDiagnosticTests
 
         Assert.Equal(expectedPassed, result.Passed);
         Assert.Equal(expectedStatus, result.Status);
-        if (deliveryState == "unsent" && mcapContainsRecord)
-            Assert.Contains(result.Errors, error => error.Contains("marked unsent", StringComparison.Ordinal));
-        if ((deliveryState is "unknown" or "unsent") && !mcapContainsRecord)
-            Assert.Contains(result.Errors, error => error.Contains("intermediate records are missing", StringComparison.Ordinal));
+        if ((deliveryState is "unsent" or "rejected") && mcapContainsRecord)
+            Assert.Contains(result.Errors, error => error.Contains($"marked {deliveryState}", StringComparison.Ordinal));
+        if ((deliveryState is "unknown" or "unsent" or "rejected") && !mcapContainsRecord)
+            Assert.Contains(result.Errors, error => error.Contains("intermediate records are missing", StringComparison.Ordinal)
+                && error.Contains("continuation/6", StringComparison.Ordinal));
+    }
+
+    /// <summary>書き手が同じ周回IDの内容不一致を検出したら、録画の有無にかかわらず失敗とする。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RejectedPayloadConflictIsNotAnOrdinaryGap(bool mcapContainsRecord)
+    {
+        using var fixture = CreateMatchRecordingFixture("passed", writeLoopRecord: true,
+            intermediateDeliveryState: "rejected", writeIntermediateRecord: mcapContainsRecord, rejectedHttpStatus: 409);
+
+        var result = MatchLoopRecordingVerifier.Verify(fixture.DirectoryPath, fixture.Result.RootElement,
+            fixture.RunId, fixture.McapFileName);
+
+        Assert.False(result.Passed);
+        Assert.Equal("failed", result.Status);
+        Assert.Contains(result.Errors, error => error.Contains("ID/payload conflict for 'continuation/6'", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -374,7 +397,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         string? intermediateDeliveryState = null, bool localIdPayloadConflict = false,
         bool writeIntermediateRecord = false,
         bool malformedLedgerRow = false, bool malformedLedgerFieldType = false,
-        bool noLoopAttempts = false)
+        bool noLoopAttempts = false, int rejectedHttpStatus = 507)
     {
         var directory = Directory.CreateTempSubdirectory("duck-loop-verification-");
         var runId = "expected-loop-verification-run";
@@ -447,8 +470,8 @@ public sealed class RuntimeMatchLoopDiagnosticTests
             else
                 ledgerRecords.Add(new { runId, loopName = "continuation", iteration = 6L,
                     payloadSha256 = intermediateHash, state = intermediateState,
-                    attempts = 1, lastHttpStatus = (int?)(intermediateState == "accepted" ? 200 : 503),
-                    resolution = (string?)(intermediateState == "accepted" ? null : "response_unknown") });
+                    attempts = 1, lastHttpStatus = intermediateState switch { "accepted" => 202, "rejected" => rejectedHttpStatus, _ => 503 },
+                    resolution = intermediateState switch { "accepted" => "http_accepted", "rejected" => $"http_{rejectedHttpStatus}", _ => "response_unknown" } });
         }
         if (malformedLedgerRow) ledgerRecords.Add("malformed-ledger-row");
         if (malformedLedgerFieldType) ledgerRecords.Add(new { runId, loopName = "malformed",
