@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Runtime.ExceptionServices;
 using Fizzy.McapSharp;
 using Tracker.Core;
@@ -658,7 +659,14 @@ public sealed record RecordingMcapEffectiveConfiguration(
     string GenerationId,
     JsonElement Configuration,
     DateTimeOffset EffectiveAtUtc,
-    string? InitialGeometryBase64 = null);
+    string? InitialGeometryBase64 = null)
+{
+    /// <summary>領域の実効値を記録した項目が存在するか。未記録は全域を意味しない。</summary>
+    [JsonIgnore]
+    public bool HasRecordedAreaSelection =>
+        Configuration.ValueKind == JsonValueKind.Object
+        && Configuration.EnumerateObject().Any(p => p.Name.Equals("AreaSelection", StringComparison.OrdinalIgnoreCase));
+}
 
 /// <summary>Association between a raw packet and its actual engine processing boundary.</summary>
 public sealed record RecordingMcapPacketContext(
