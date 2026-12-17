@@ -118,3 +118,19 @@ Get-NetTCPConnection -State Listen | Where-Object LocalPort -In $ports | Select-
 得点後のキックオフと時計再進行を、同じ標準試走で確認する必要があります。実試合での再生や音は検証していません。場外補助を正式指令の処理から独立させる設定は含みません。#203 はこの変更だけでは閉じません。
 
 固定版の GC ソースでは、[配置先だけを書き換える処理](https://github.com/RoboCup-SSL/ssl-game-controller/blob/9b0765fe7a07a55124f6ee957d4559348462d227/internal/app/statemachine/change_placementpos.go#L5-L8)があり、同じ `STOP` の指令番号・時刻で座標だけが変わり得ます。録画の添付はこの変更を別指令として扱いません。指令時刻だけが変わる `NORMAL_START` も別指令として扱いませんが、固定版の GC は[番号と時刻を一緒に更新する](https://github.com/RoboCup-SSL/ssl-game-controller/blob/9b0765fe7a07a55124f6ee957d4559348462d227/internal/app/publish/messagegenerator.go#L88-L110)ため、通常の通知で後者が起きる経路は見つかっていません。
+
+## 現行 main に合わせた FA780 標準試走（2026-12-18 JST）
+
+候補 `9284bc5f`（main `6416caea` 統合）で45秒ハーフ、ハーフ間2秒、カメラ2台・ノイズあり。標準配布のシミュレーターと審判のまま、青1–黄0で試合時計満了・`POST_GAME`、終了コード0。得点はこの試走だけの GC の通常の Goal 操作で設定し、得点後に続行・開始・機体移動を指示していません。前半に試験由来で出した別の GOAL は提案に留まり、得点にはなりませんでした。
+
+| 青の得点確定から | 同一試合で確認したこと |
+| --- | --- |
+| 直後（後半残り31.859秒） | GC が青1–黄0を確定、`STOP` |
+| 3.140秒 | Duck がボールだけを中央へ1回送信。48.25 ms 後、カメラ0が `(-22.49, 0.48) mm` で観測 |
+| 5.905秒 | GC が黄のキックオフを準備 |
+| 8.201秒 | GC が `NORMAL_START` |
+| 11.215秒 | GC が `RUNNING`。試合残り28.844秒、キックオフのアクション残り **−0.014秒** |
+
+この試行で中央への復帰とその後の試合進行は確認できました。ただし **ロボットのキックで再開したとは判定していません**。`NORMAL_START` から3.014秒で行われた切り替えは、[GC v3.20.3 のキックオフ時間切れ処理](https://github.com/RoboCup-SSL/ssl-game-controller/blob/v3.20.3/internal/app/engine/process_tick.go#L50-L62)と一致します。前回の `b42a91ba` では中央に達した球が再び離れて停止しており、一度の完走を恒久的な解決とは扱いません。
+
+Run ID は `local-20261217T153700Z-9c5f468cf14f42b4b2c3649ff226f838`。録画は177,809,745バイト、SHA-256 は `e1612dc4bfd3300ca66046dfd2501376ffa6014bd04ad0dc74f4da6c5e75c87e`。MCAPの添付 `goal-center-observations.json` は送信・中央の生Vision観測・準備・開始を同じ行で結び、GCの状態履歴（ID 37–43）は時計と開始理由の確認に使いました。関連Windowsテスト563件成功。標準イメージの実体を任意の観測用イメージと差し替えた試験ではありません。
