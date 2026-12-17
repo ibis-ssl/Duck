@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Net;
 using System.Text.Json;
 
 namespace Tracker.CaptureReplay;
@@ -8,6 +9,7 @@ namespace Tracker.CaptureReplay;
 internal static class CraneFeedbackLog
 {
     private const uint FirstGroup = 0xe0051464; // 224.5.20.100 + 機体 ID
+    private const uint FirstCm4 = 0xc0a81464; // 設計上の実機送信元 192.168.20.100 + 機体 ID（0～10）
     private const int LegacyRelayBase = 50800;
     private readonly record struct Previous(long WireNs, uint Sender, int Port, byte Machine, byte Cycle);
 
@@ -22,11 +24,14 @@ internal static class CraneFeedbackLog
             var id = RobotId(packet.Port);
             var bytes = packet.Data.Span;
             count++;
+            if (hardware && (id > 10 || packet.Source != FirstCm4 + id))
+                throw Invalid("申告した実機と仕様上の CM4 送信元が一致しません。");
             if (bytes[0] != 0xab || !(bytes[1] == 0xea || (hardware && bytes[1] == 0xeb)))
                 throw Invalid("通知の機種が一致しません。");
 
-            // 旧 simulator-cli は末尾の拡張欄を埋めず、CRC 欄が固定。ポートや byte 2 だけで自動判別しない。
-            if (legacy ? bytes[2] != 10 || bytes[60..].ContainsAnyExcept((byte)0) : bytes[2] != Crc8(bytes[3..]))
+            // 旧 simulator-cli の固定値 10 が偶然 CRC と一致しても、共通形式の指令応答や床センサー値にしない。
+            var matchesLegacy = bytes[1] == 0xea && bytes[2] == 10 && !bytes[60..].ContainsAnyExcept((byte)0);
+            if (legacy ? !matchesLegacy : matchesLegacy || bytes[2] != Crc8(bytes[3..]))
                 throw Invalid("指定した通知形式または CRC が一致しません。");
 
             var tx = bytes[legacy ? 14 : 4];
@@ -43,7 +48,9 @@ internal static class CraneFeedbackLog
                 wireNs = packet.WireNs.ToString(CultureInfo.InvariantCulture),
                 sampleNs = (long?)null,
                 wireGapNs = packet.WireNs - prior?.WireNs,
-                source, team, robotId = id,
+                source, sourceBasis = hardware ? "declared+cm4-ip" : "declared",
+                sender = new IPAddress(BinaryPrimitives.ReverseEndianness(packet.Source)).ToString(),
+                team, robotId = id,
                 group = $"224.5.20.{100 + id}", port = packet.Port,
                 machine = !hardware ? null : bytes[1] == 0xea ? "Orion" : "Atlas",
                 txCycle = tx,
