@@ -176,6 +176,64 @@ public sealed class RobotCommandPredictionTests(ITestOutputHelper output)
         }
     }
 
+    /// <summary>停止後の指令方向の変更に、変更前の横ずれを再利用しない。</summary>
+    [Fact]
+    public void ANewDirectionDoesNotReuseOldLateralDrift()
+    {
+        var engine = new TrackerEngine(Blue);
+        for (var t = 0; t <= 1360; t += 10)
+        {
+            var robot = Read(engine, Frame(t + 100, y: Drift(t, 320)));
+            if (t >= 960) Assert.InRange(Math.Abs(robot.VYMmPerS), 0, 1);
+            if (t >= 160) Queue(engine, t, t < 960 ? 1000 : 0, t < 960 ? 0 : 1000);
+        }
+    }
+
+    /// <summary>押し戻された位置から再発進でき、押される前の位置まで待つ必要がない。</summary>
+    [Fact]
+    public void AReleaseAfterBeingPushedBackCanAccelerate()
+    {
+        var engine = new TrackerEngine(Blue);
+        var rms = 0d;
+        var n = 0;
+        var half = -1;
+        for (var t = 0; t <= 3440; t += 10)
+        {
+            var s = Math.Clamp((t - 3040) * .001, 0, .25);
+            var x = -Drift(t, 2400) + 2000 * s * s + Math.Max(0, t - 3290);
+            var robot = Read(engine, Frame(t + 100, (float)x));
+            if (t >= 3040)
+            {
+                var e = robot.VXMmPerS - 4000 * s;
+                rms += e * e;
+                n++;
+                if (half < 0 && robot.VXMmPerS >= 500) half = t - 3040;
+            }
+            if (t >= 160) Queue(engine, t, 1000, 0);
+        }
+        var error = Math.Sqrt(rms / n);
+        output.WriteLine($"Released: RMS={error:F3} mm/s; half={half} ms");
+        Assert.InRange(error, 0, 79);
+        Assert.InRange(half, 0, 180);
+    }
+
+    private static float Drift(int t, int durationMs)
+    {
+        var a = Math.Clamp(t - 240, 0, durationMs) * .001;
+        var d = durationMs * .001;
+        return (float)(80 * (a < .032 ? a * a / .064
+            : a > d - .032 ? d - .032 - (d - a) * (d - a) / .064
+            : a - .016));
+    }
+
+    private static void Queue(TrackerEngine engine, int t, double vx, double vy)
+    {
+        for (var i = 0; i < 10; i++)
+        {
+            Assert.True(engine.TryQueueRobotVelocity(Blue, 0, (t + 100 + i) * 1_000_000L, vx, vy));
+        }
+    }
+
     /// <summary>実測が途切れた後に新しい指令が続いても、加速し続けることはない。</summary>
     [Fact]
     public void MissingObservationsBoundHowLongNewCommandsCanAccelerate()

@@ -16,12 +16,14 @@ internal sealed class RobotCommandHistory
 
     // 速度ゼロ（制動）と、指令が途絶えたときの惰性走行を区別する。
     private readonly List<(long TimeNs, Velocity? Goal, long StartedNs)> commands = [];
+    private readonly Queue<RobotSample> recent = new();
     private RobotSample? anchor;
     private long lastSeenNs;
 
     internal void Clear()
     {
         commands.Clear();
+        recent.Clear();
         anchor = null;
         lastSeenNs = 0;
     }
@@ -37,7 +39,9 @@ internal sealed class RobotCommandHistory
             {
                 return;
             }
-            if (ProgressAlongCommand(first, sample) > 12)
+            Remember(sample);
+            if (double.Hypot(sample.Value.X - first.Value.X, sample.Value.Y - first.Value.Y) > 12
+                && CanResetStillAnchor(sample))
             {
                 anchor = sample;
             }
@@ -45,30 +49,44 @@ internal sealed class RobotCommandHistory
         else
         {
             anchor = sample;
+            recent.Clear();
+            Remember(sample);
         }
         lastSeenNs = sample.SourceNs;
     }
 
-    private double ProgressAlongCommand(RobotSample first, RobotSample sample)
+    private void Remember(RobotSample sample)
     {
+        while (recent.TryPeek(out var first) && (sample.SourceNs - first.SourceNs > ResponseNs || recent.Count == 64))
+        {
+            recent.Dequeue();
+        }
+        recent.Enqueue(sample);
+    }
+
+    private bool CanResetStillAnchor(RobotSample sample)
+    {
+        var first = recent.Peek();
+        var seconds = (sample.SourceNs - first.SourceNs) * 1e-9;
+        if (seconds == 0) return true;
         var dx = sample.Value.X - first.Value.X;
         var dy = sample.Value.Y - first.Value.Y;
-        var distance = double.Hypot(dx, dy);
-        // すでに走行中なら旋回も含め、従来どおり移動量で判定する。
-        if (distance * 1e9 >= (sample.SourceNs - first.SourceNs) * 200d) return distance;
+        if (double.Hypot(dx, dy) >= 200 * seconds) return true;
 
-        // 受信済みでも撮影より先の指令は判定に使わない。
+        // 古い変位や、受信済みでも撮影より先の指令は判定に使わない。
         for (var i = commands.Count - 1; i >= 0; i--)
         {
             var (timeNs, goal, _) = commands[i];
             if (timeNs > sample.SourceNs) continue;
             if (sample.SourceNs - timeNs < LifetimeNs && goal is { IsStop: false } target)
             {
-                return (dx * target.Vx + dy * target.Vy) / double.Hypot(target.Vx, target.Vy);
+                // 指令軸上の押し戻しは横ずれではない。起点を長く取り残さない。
+                var distanceOnAxis = Math.Abs(dx * target.Vx + dy * target.Vy) / double.Hypot(target.Vx, target.Vy);
+                return distanceOnAxis >= 40 * seconds;
             }
             break;
         }
-        return distance;
+        return true;
     }
 
     internal bool TryAdd(long timeNs, Velocity? goal)
