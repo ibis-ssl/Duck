@@ -1,7 +1,7 @@
 # `SSL_WrapperPacket` raw vision 表示設計
 
-
 本書で raw vision は SSL-Vision の検出情報を指す。カメラの画像や動画そのものではない。
+
 ## 目的
 
 `Tracker.DebugHost`[^tracker-debug-host] が `SslProto` の生成型を使って SSL-Vision の `SSL_WrapperPacket` を含む UDP パケットを直接受信し、最新の検出情報とフィールド形状を Blazor UI 上で可視化できるようにする。旧プロジェクト名は `Tracker.Server` だが、現行のプロジェクト、名前空間、起動経路は `Tracker.DebugHost` とする。
@@ -18,17 +18,74 @@
 
 ## 対象外
 
-- `TrackerConnectionLib` は使わない
-- パケットの永続化はしない
+- 未加工入力の復号には `TrackerConnectionLib` を使わない（外部追跡結果の受信は別経路）
+- 表示そのものはパケットの永続化を要求しない。記録契約は[診断設計](debug-host-cli-ui-detail-design.md)に従う。
 - 未加工の検出情報を超える追跡処理、状態推定処理、フィールド全体の状態表現の解釈は入れない
 - 本番寄りのトラッカーの実時間処理と将来の自動レフェリーモードは `Tracker.RuntimeHost` の責務とし、DebugHost の Web UI の描画と診断ログの保存から切り離す
+
+## 実装方針
+
+DebugHost は RuntimeHost の追跡処理と別の実行体であり、SSL-Vision を直接受けて表示する。比較モードの外部追跡結果は [比較デバッグ設計](../Testing/tracker-comparison-debug-design.md) に従う。
+
+[全体図](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ)のうち、この文書では視覚情報の受信と画面更新を扱う。外部追跡との[ライブ表示と比較](debug-host-cli-ui-detail-design.md#ライブ表示と比較)、[CaptureOn の記録](debug-host-cli-ui-detail-design.md#captureon-の記録)は共通の設計を参照する。
+
+### 視覚受信の詳細
+
+全体図の [**① 受信：比較構成の接続**](./debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、①-2 視覚受信の詳細です。視覚データを UDP で受け、自前追跡が有効な場合だけ追跡処理へ渡し、②の画面表示で読める状態にします。
+
+入口：視覚 UDP の受信 → 復号し視覚状態を更新 → 自前追跡が有効なら確定結果も保持。復号失敗時はエラー数を更新する。
+
+![①-2 視覚受信の詳細](raw-vision-receive.dio.svg)
+
+| 処理名 | 関数名 | 短い説明 |
+| --- | --- | --- |
+| UDP / SSL_WrapperPacket | —（状態・概念） | 視覚パケットの入力。 |
+| 受信 | [`VisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L65) | UDP の受信を待つ。 |
+| 復号結果を判定 | [`DecodeDatagram`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L154) | 復号できた入力を保存処理へ渡す。 |
+| 成功：最新状態を更新 | [`StorePacket`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Vision/VisionPacketStore.cs#L56) | 最新状態を保持する。 |
+| 失敗：エラー数を加算 | [`RecordDecodeError`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Vision/VisionPacketStore.cs#L87) | 以前の正常状態は維持する。 |
+| 自前追跡が有効か | [`VisionReceiverService.RunAsync`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L65) | `Tracker:Enabled` を確認する。比較構成では無効のため追跡処理を呼ばない。 |
+| 無効・有効 | —（状態・概念） | 無効なら受信を継続し、有効なら追跡処理へ進む。 |
+| 追跡処理と確定結果の判定 | [`TrackerCoordinator.ProcessPacket`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L51)、[`DispatchResult`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11) | 確定結果が通知された場合に最新の追跡結果を更新する。 |
+| 確定結果なし・あり | —（状態・概念） | なしなら新しい追跡結果を保存せず、ありなら保存先を更新する。 |
+| 自前追跡の最新結果を保持 | [`TrackedSnapshotStore.UpdateLatestFrame`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.Core/Runtime/TrackedSnapshotStore.cs#L44) | DebugHost 内の確定結果を保存する。 |
+
+各経路は停止や設定変更がなければ受信を継続する。[①-1 受信の全体構成](debug-host-cli-ui-detail-design.md#受信の全体構成)と[②-1 画面更新の詳細](#画面更新の詳細)を参照する。
+
+### 画面更新の詳細
+
+全体図の [**② DebugHost：表示と準備判定**](./debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、②-1 の画面更新の詳細です。[①-1 受信の全体構成](debug-host-cli-ui-detail-design.md#受信の全体構成)の三つの保存先を画面更新ごとに読み、描画と比較に渡します。自前追跡が無効の比較構成でも保存先を読み、`TrackedSnapshot.LatestFrame` は `null` となります。RuntimeHost の Duck の結果は外部追跡状態から取得します。
+
+入口：`Home` の100 msの画面更新 → 3系統の最新状態を固定 → 描画と比較結果。
+
+![②-1 画面更新の詳細](raw-vision-display.dio.svg)
+
+| 処理名 | 関数名 | 短い説明 |
+| --- | --- | --- |
+| 100 ms の画面更新 | [`RefreshAsync`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Components/Pages/Home.razor#L348) | 一定間隔で最新状態を取得する。 |
+| 採取時刻・更新番号を固定 | [`CaptureRenderTickSnapshot`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Vision/VisionLiveDisplaySnapshotProvider.cs#L36) | 一度の画面更新で使う状態を固定する。 |
+| 各保存先を一度ずつ取得 | [`VisionPacketStore.GetSnapshot`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Vision/VisionPacketStore.cs#L20)、[`TrackedSnapshotStore.GetSnapshot`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.Core/Runtime/TrackedSnapshotStore.cs#L28)、[`ExternalTrackerSnapshotStore.GetSnapshot`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Tracking/ExternalTrackerSnapshotStore.cs#L31) | 未加工・自前追跡・外部追跡を常に取得する。比較構成では自前追跡結果がなく、Duck 本体の結果は外部追跡状態に含まれる。 |
+| 固定済みの状態から表示用に合成 | [`CreateComparisonViewState`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Vision/VisionLiveDisplaySnapshotProvider.cs#L63) | 選択した表示元と表示方式で比較状態を作る。 |
+| `Home` で描画・比較 | —（状態・概念） | 表示結果。 |
+
+### 受信と表示の条件
+
+| 処理 | 入力・条件の例 | 結果 |
+| --- | --- | --- |
+| 受信 | UDP 10020（同梱設定の解決値） | SSL-Vision を復号 |
+| 復号成功 | カメラ 0、観測フレーム 12 | 最新の検出情報とカメラ別状態を更新 |
+| 復号失敗 | 不正な protobuf | エラー数を加算。直前の正常状態は維持 |
+| 表示更新 | 100 ms ごと | 最新の表示用状態から SVG を描く |
+| 投影 | 形状なし、座標 (0, 0) mm | 12000 × 9000 mm の既定フィールド、SVG (500, 360) |
+
+実装境界は [視覚受信処理](../../Tracker.DebugHost/Vision/VisionReceiverService.cs)、[受信状態の保持](../../Tracker.DebugHost/Vision/VisionPacketStore.cs)、[ライブ表示](../../Tracker.DebugHost/Components/Pages/Home.razor)、[座標変換](../../Tracker.DebugHost/Vision/VisionFieldProjection.cs) とする。
 
 ## 設定
 
 `appsettings.json` の `VisionReceiver` 設定階層を使う。
 
 - `MulticastAddress`: 既定値 `224.5.23.2`
-- `Port`: 受信に使う通信ポート
+- `Port`: 受信に使う通信ポート。型の初期値は 10006。同梱の `appsettings.json` は最上位と `sim` の双方で 10020 を指定するため、同梱設定での解決値は 10020。
 - `InterfaceAddress`: マルチキャストグループへの参加に使う、この端末の IPv4 通信アドレス。未設定時は、この端末で利用可能な IPv4 通信アドレスから候補を自動解決する
 - `Profiles.<name>`: 設定プロファイルごとの受信設定の上書き。`MulticastAddress` / `Port` / `InterfaceAddress` を同名のトラッカーの設定プロファイルに追従させたい場合に使う
 
@@ -55,7 +112,7 @@
 - 少なくとも 1 つ成功すれば受信開始を継続する
 - 一部の通信アドレスでの参加失敗は警告ログに残す
 
-デコード成功時は `VisionPacketStore` を更新し、失敗時はエラー数を増やし、直前の正常状態を保持する。
+デコード成功時は `VisionPacketStore` を更新し、失敗時はエラー数を増やし、直前の正常状態を保持する。どちらも停止要求や設定変更がなければ次の UDP パケットの受信へ進む。
 
 ## 状態の保持
 
@@ -73,6 +130,8 @@
 - 最新の解析エラーメッセージ
 
 UI には変更不能なスナップショットを返し、描画中にロックを保持しない。
+
+[表示状態の取得処理](../../Tracker.DebugHost/Vision/VisionLiveDisplaySnapshotProvider.cs) の `CaptureRenderTickSnapshot` は、採取時刻と更新番号を決め、`VisionPacketStore`、`TrackedSnapshotStore`、`ExternalTrackerSnapshotStore` から各1回取得する。三つの状態を一つの画面更新時点で固定して表示用に合成する。これは受信時刻の完全な同期を保証するものではない。
 
 ## 入力する通信データ
 
@@ -115,7 +174,7 @@ raw vision viewer の主要コンポーネントは次の通り。
 
 - `Home.razor`
   - 画面全体の親
-  - `VisionPacketStore.GetSnapshot()` の結果を定期取得し、小さな画面ヘッダーと左右の表示領域を構成する
+  - `VisionLiveDisplaySnapshotProvider.CaptureRenderTickSnapshot()` の結果を定期取得し、小さな画面ヘッダーと左右の表示領域を構成する
 - `VisionFieldCanvas.razor`
   - フィールドを描く SVG の親コンポーネント
   - 拡大縮小と表示位置の状態、外周の背景、フィールド本体、子マーカーの配置、座標軸とカーソル座標の重ね表示を担当する
@@ -140,8 +199,8 @@ raw vision viewer の主要コンポーネントは次の通り。
 
 ### `Home.razor`
 
-- `VisionPacketSnapshot`
-  - 状態の保存先から取得した UI 用スナップショット
+- `VisionLiveDisplayRenderSnapshot`
+  - 表示状態の取得処理から受け取る固定済みの3系統の状態
 - `selectedViewKey`
   - 集約表示とカメラ別表示の切り替え状態
 - サイドバーを折りたたんだ状態を前提に、フィールドを中心とする主表示を構成する
@@ -301,7 +360,26 @@ diagnostics sample tick の周期は、トラッカーの追跡結果の確定�
 - 再生中は再生ボタンを停止ボタン表示へ切り替え、早送り中は早送りボタンを停止ボタン表示へ切り替える
 - 再生・早送りは最後の記録に到達したら停止して先頭へ戻し、ログの切り替え時や記録が無いときには再生状態を停止状態へ戻す
 
+## 受け入れ条件
+
+- RV-01：正常な検出情報と形状を独立して保持し、復号失敗で直前の正常状態を失わない。
+- RV-02：カメラ別と集約の表示切り替えで、同じ最新状態を参照する。
+- RV-03：形状がない場合も既定寸法と原点で投影できる。
+- RV-04：画面更新ごとに三つの保存先から各1回取得し、固定済みの状態から描画と比較を行う。
+- RV-05：設定型の初期値と同梱設定の解決値を区別する。
+
 ## テスト方針
+
+| 条件 | テスト | 期待結果 |
+| --- | --- | --- |
+| RV-01 | `VisionPacketStoreTests`、`VisionReceiverServiceTests` | 正常入力の保持と異常入力の計数 |
+| RV-02 | `VisionLiveComparisonViewStateTests`、`VisionPacketStoreTests` | 表示元を分けて保持 |
+| RV-03 | `VisionFieldProjectionTests` | 原点の中央への投影、端点が表示領域内、形状なしの既定寸法 |
+| RV-03 | 試験計画：原点以外の座標を投影し逆変換 | 入力座標に戻る |
+| RV-04 | `RuntimeHostDebugHostReadSideSnapshotBoundaryTests` | 三つの保存先を各1回取得 |
+| RV-05 | `VisionReceiverConfigurationResolverTests` と同梱設定の照合 | 初期値 10006、同梱設定 10020 |
+| RV-01 | `HostDiagnosticsCompositionTests.DebugVisionUsesActualParserAndKeepsGeometryOutOfDetectionCount` | 実復号と検出件数を区別 |
+| RV-01 | 試験計画：正常・異常・正常の順に3パケット受信 | 異常後も受信を継続し、正常状態を更新 |
 
 - `VisionPacketStore` が検出情報のみを含むパケットを保持できる
 - `VisionPacketStore` がフィールド形状のみを含むパケットを保持できる
