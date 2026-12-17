@@ -763,7 +763,7 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'match' && inputs.require_full_match && !inputs.record_crane }}
         shell: bash
         env:
-          CANDIDATE: 581fa93d90fe6bf073808c02aadc8ebd4aea1a89
+          CANDIDATE: 64e48e0cdcfb24c50e154f07e5ecd399ab3c30ab
           COMPARISON_BASE: 8c8c710c5c88b4a0fd733b2592ed18f9cf9ad246
         run: |
           set -euo pipefail
