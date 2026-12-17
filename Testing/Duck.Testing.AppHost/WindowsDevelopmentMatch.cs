@@ -55,6 +55,7 @@ internal sealed class WindowsDevelopmentMatch(
         WindowsMatchTrackerSample? firstTracker = null;
         WindowsMatchTrackerSample? finalTracker = null;
         PostGameTransportEvidence? postGameTransport = null;
+        List<WindowsMatchGuardedSend>? guardedSends = null;
         RefereeCommandSnapshot? kickoff = null;
         RefereeMatchTerminationResult? termination = null;
         GameControllerContinuationState? continuationAtFailure = null;
@@ -89,8 +90,12 @@ internal sealed class WindowsDevelopmentMatch(
             if (!endpoint.IsLoopback)
                 throw new InvalidOperationException("The development match only drives the locally published Game Controller.");
 
+            var standardWindowsMatch = stack.WindowsMatchEngineId is not null;
+            var observePostGame = PostGameTransport.Enabled(standardWindowsMatch, Environment.GetEnvironmentVariable("DUCK237_POST_GAME_TRANSPORT"));
+            if (observePostGame)
+                guardedSends = [];
             var wireControl = new GameControllerWebSocketControlClient(endpoint, ConnectAsync, startDiagnostics.RecordSendMilestone);
-            var control = new RecordingGameControllerControlClient(wireControl, startDiagnostics);
+            var control = new RecordingGameControllerControlClient(wireControl, startDiagnostics, guardedSends);
             var udp = CreateMatchUdp(stack, runner);
             using var referee = new UdpRefereeCommandSource(udp, observeOfficialPlacement: stack.WindowsMatchEngineId is not null);
             var recordedReferee = new RecordingRefereeCommandSource(referee, startDiagnostics);
@@ -128,8 +133,6 @@ internal sealed class WindowsDevelopmentMatch(
             await WaitForFirstKickoffOfferAsync(control, initial.Udp.NextCommand, startup.Token);
             logger.LogInformation("Windows match transport passed; starting the initial kickoff.");
 
-            var standardWindowsMatch = stack.WindowsMatchEngineId is not null;
-            var observePostGame = PostGameTransport.Enabled(standardWindowsMatch, Environment.GetEnvironmentVariable("DUCK237_POST_GAME_TRANSPORT"));
             PostGameRefereeIdentity? kickoffIdentity = null;
             RefereeMatchDeadline? matchDeadline = null;
             stage = standardWindowsMatch ? "confirm_kickoff" : "start";
@@ -338,7 +341,7 @@ internal sealed class WindowsDevelopmentMatch(
                     visionBefore = before, visionAfter = after, firstVision, firstTracker, finalTracker, firstWorldModel, finalWorldModel,
                     kickoff, inPlayProgress = progress.Evidence, termination, continuationAtFailure, postDeadlineControllerRead, kickoffSummary = startDiagnostics.Summary,
                     startDiagnostics = startDiagnostics.Snapshot(), lateKickoffActions = startDiagnostics.LateSnapshot(), continuationDiagnostics, simulatorSetup, postSetupVision,
-                }, JsonOptions), postGameTransport, JsonOptions),
+                }, JsonOptions), postGameTransport, JsonOptions, guardedSends),
                 new { actions = startDiagnostics.Snapshot(), lateKickoffActions = startDiagnostics.LateSnapshot(), kickoffSummary = startDiagnostics.Summary, postDeadlineControllerRead, simulatorSetup, postSetupVision },
                 continuationDiagnostics,
                 logger,
@@ -1520,8 +1523,12 @@ internal sealed class WindowsMatchStartDiagnostics(
     }
 }
 
+internal sealed record WindowsMatchGuardedSend(
+    string CommandName, string LocalSendOutcome, DateTimeOffset ResultAtUtc, string? ErrorType = null);
+
 internal sealed class RecordingGameControllerControlClient(
-    IGameControllerControlClient inner, WindowsMatchStartDiagnostics diagnostics) : IGameControllerControlClient
+    IGameControllerControlClient inner, WindowsMatchStartDiagnostics diagnostics,
+    List<WindowsMatchGuardedSend>? guardedSends = null) : IGameControllerControlClient
 {
     public Task<bool?> ReadAutoContinueAsync(CancellationToken cancellationToken) =>
         inner.ReadAutoContinueAsync(cancellationToken);
@@ -1558,13 +1565,36 @@ internal sealed class RecordingGameControllerControlClient(
         }
     }
 
-    // Kickoff diagnostics track startup sends only. The match driver records guarded
-    // continuation sends and can distinguish a rejected recheck from a local send.
     public Task<bool> SendContinueActionAsync(
         GameControllerContinueAction action,
         Func<CancellationToken, Task<bool>> validateAfterInitialOutput,
-        CancellationToken cancellationToken) =>
-        inner.SendContinueActionAsync(action, validateAfterInitialOutput, cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        if (guardedSends is null)
+            return inner.SendContinueActionAsync(action, validateAfterInitialOutput, cancellationToken);
+
+        return ObserveAsync();
+
+        async Task<bool> ObserveAsync()
+        {
+            var command = GameControllerWebSocketControlClient.GetContinueActionName(action);
+            bool sent;
+            try
+            {
+                sent = await inner.SendContinueActionAsync(action, validateAfterInitialOutput, cancellationToken);
+            }
+            catch (Exception error)
+            {
+                var outcome = error is OperationCanceledException
+                    ? "send_canceled_outcome_unknown" : "send_failed_outcome_unknown";
+                guardedSends.Add(new(command, outcome, DateTimeOffset.UtcNow, error.GetType().Name));
+                throw;
+            }
+            guardedSends.Add(new(command, sent ? "send_completed_locally" : "send_skipped_after_socket_recheck",
+                DateTimeOffset.UtcNow));
+            return sent;
+        }
+    }
 }
 
 internal sealed class RecordingRefereeCommandSource(

@@ -167,11 +167,15 @@ internal static class PostGameTransport
         return new(referee, first, vision, trackerBaseline, lower, receipt, upper, last);
     }
 
-    internal static string WithEvidence(string result, PostGameTransportEvidence? evidence, JsonSerializerOptions options)
+    internal static string WithEvidence(string result, PostGameTransportEvidence? evidence, JsonSerializerOptions options,
+        IReadOnlyList<WindowsMatchGuardedSend>? guardedSends = null)
     {
-        if (evidence is null) return result;
+        if (evidence is null && guardedSends is null) return result;
         var document = JsonNode.Parse(result)!.AsObject();
-        document["postGameTransportEvidence"] = JsonSerializer.SerializeToNode(evidence, options);
+        if (evidence is not null)
+            document["postGameTransportEvidence"] = JsonSerializer.SerializeToNode(evidence, options);
+        if (guardedSends is not null)
+            document["guardedSends"] = JsonSerializer.SerializeToNode(guardedSends, options);
         return document.ToJsonString(options);
     }
 

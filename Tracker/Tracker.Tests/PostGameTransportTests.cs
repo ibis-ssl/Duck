@@ -269,7 +269,10 @@ public sealed class PostGameTransportTests
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true };
         const string ordinary = "{\"runId\":\"abc\", \"termination\":{\"cause\":1}}";
         Assert.Equal(ordinary, PostGameTransport.WithEvidence(ordinary, null, options));
-        using var json = JsonDocument.Parse(PostGameTransport.WithEvidence(ordinary, Confirm(upper), options));
+        using var json = JsonDocument.Parse(PostGameTransport.WithEvidence(ordinary, Confirm(upper), options,
+            [new("END_GAME", "send_completed_locally", Start)]));
+        var send = Assert.Single(json.RootElement.GetProperty("guardedSends").EnumerateArray());
+        Assert.Equal("END_GAME", send.GetProperty("commandName").GetString());
         Assert.Equal("abc", json.RootElement.GetProperty("runId").GetString());
         Assert.Equal(1, json.RootElement.GetProperty("termination").GetProperty("cause").GetInt32());
         var referee = json.RootElement.GetProperty("postGameTransportEvidence").GetProperty("referee");
