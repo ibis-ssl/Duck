@@ -41,7 +41,7 @@ public sealed class SimulationLauncherTests
     public void MatchHalfSecondsRejectsInvalidValues(string value) =>
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--half-seconds", value]));
 
-    /// <summary>ハーフの既定時間は45秒で、値の欠落と重複を拒否し、診断モードでは60秒を指定できることを確認します。</summary>
+    /// <summary>ハーフは既定45秒で、値の欠落・重複を拒否し、診断時は60秒指定を受け付けても --helper-free-compose との併用は拒否することを確認します。</summary>
     [Fact]
     public void MatchHalfSecondsDefaultsAndRejectsDuplicateOrMissingValue()
     {
