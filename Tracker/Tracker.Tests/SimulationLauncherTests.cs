@@ -3,6 +3,7 @@ namespace Tracker.Tests;
 /// <summary>起動ランチャーの既定値、引数の組み合わせと永続スタックの停止条件を検証します。</summary>
 public sealed class SimulationLauncherTests
 {
+    /// <summary>試合用の取得コマンドは Linux の amd64 を指定し、構成済みのイメージ、自動審判、診断時と同じ3件の順に並ぶことを確認します。</summary>
     [Fact]
     public void PlayMatchPullsConfiguredInputsBeforeTheObservers()
     {
@@ -40,6 +41,7 @@ public sealed class SimulationLauncherTests
     public void MatchHalfSecondsRejectsInvalidValues(string value) =>
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--half-seconds", value]));
 
+    /// <summary>ハーフは既定45秒で、値の欠落・重複を拒否し、診断時は60秒指定を受け付けても --helper-free-compose との併用は拒否することを確認します。</summary>
     [Fact]
     public void MatchHalfSecondsDefaultsAndRejectsDuplicateOrMissingValue()
     {
@@ -61,6 +63,7 @@ public sealed class SimulationLauncherTests
     public void RejectsInvalidHalfTime(string arguments) =>
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(arguments.Split(' ')));
 
+    /// <summary>試合モードを選ばずにハーフの秒数だけを指定すると引数エラーになることを確認します。</summary>
     [Fact]
     public void HalfSecondsRequiresMatch() =>
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--half-seconds", "60"]));
@@ -104,6 +107,7 @@ public sealed class SimulationLauncherTests
         Assert.True(options.RequiresCleanCheckout);
     }
 
+    /// <summary>Docker 試合の起動記録に自動操作、ソースと固定プロトコルのコミットを含め、ハーフの秒数は含めないことを確認します。</summary>
     [Fact]
     public void DockerMatchStartupRecordIncludesSourceAndFixedProtoCommitsAndAutomaticControl()
     {
@@ -119,6 +123,7 @@ public sealed class SimulationLauncherTests
         Assert.DoesNotContain(lines, line => line.StartsWith("match_half_seconds=", StringComparison.Ordinal));
     }
 
+    /// <summary>Windows の標準試合と診断を起動記録のモードで区別し、どちらも自動操作とハーフ45秒を記録することを確認します。</summary>
     [Fact]
     public void WindowsMatchStartupRecordsDistinguishNormalMatchFromDiagnostic()
     {
@@ -135,6 +140,7 @@ public sealed class SimulationLauncherTests
         Assert.Contains("match_half_seconds=45", diagnostic);
     }
 
+    /// <summary>引数なしでは基本モードと手動操作を記録し、ソースやプロトコルのコミットを含めないことを確認します。</summary>
     [Fact]
     public void NoArgumentsStartupRecordKeepsBaseModeAndManualControlWithoutSourceIdentity()
     {
@@ -195,6 +201,7 @@ public sealed class SimulationLauncherTests
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--host-runtime", option]));
     }
 
+    /// <summary>標準試合・Docker 試合・Windows 診断のどの2つを組み合わせても、指定順を問わず拒否することを確認します。</summary>
     [Theory]
     [InlineData("--play-match", "--play-docker-match")]
     [InlineData("--play-match", "--windows-match-diagnostic")]

@@ -363,13 +363,7 @@ internal sealed class RuntimeMatchRecordingSession(ILogger<RuntimeMatchRecording
         var properties = JsonSerializer.SerializeToElement(settings)
             .EnumerateObject()
             .ToDictionary(property => property.Name, property => property.Value.Clone(), StringComparer.Ordinal);
-        properties["AreaSelection"] = JsonSerializer.SerializeToElement(new
-        {
-            Enabled = false,
-            Scope = "all-field",
-            CoordinateSystem = "ssl-field-center",
-            Units = "mm",
-        });
+        properties["AreaSelection"] = RecordingMcapSettingsValidator.WriteAreaSelection(settings.ObservationRegion);
         return JsonSerializer.SerializeToElement(properties);
     }
 

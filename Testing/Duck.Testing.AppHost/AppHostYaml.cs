@@ -8,10 +8,12 @@ namespace Duck.Testing.AppHost;
 internal sealed class AppHostYaml : ConfigurationProvider, IConfigurationSource
 {
     internal const string WindowsMatchCraneRecordingEnabledKey = "Testing:WindowsMatch:CraneRecordingEnabled";
-    private readonly Dictionary<string, ValueOrigin> origins = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, IReadOnlyList<ValueOrigin>> origins = new(StringComparer.OrdinalIgnoreCase);
 
-    internal static async Task ConfigureAsync(IConfigurationManager configuration)
+    internal static async Task ConfigureAsync(
+        IConfigurationManager configuration, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var mode = configuration["Testing:Mode"];
         var arguments = new Dictionary<string, ScalarValue>();
         if (mode is not (null or "base" or "comparison" or "match"))
@@ -26,7 +28,8 @@ internal sealed class AppHostYaml : ConfigurationProvider, IConfigurationSource
                 ? Path.GetFullPath(file)
                 : Path.Combine(AppContext.BaseDirectory, "apphost.yaml");
             var request = new CompositionRequest(path, arguments, new CompositionLimits(), [Path.GetDirectoryName(path)!]);
-            var result = await new YamlConfigurationComposer().ComposeAsync(request, CancellationToken.None);
+            var result = await new YamlConfigurationComposer().ComposeAsync(request, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             if (!result.IsSuccess || result.Configuration is not { } resolved ||
                 resolved.Instances.Count != 1 || !resolved.Instances.TryGetValue("apphost", out var instance) ||
                 instance.Kind != "duck.apphost")
@@ -45,6 +48,7 @@ internal sealed class AppHostYaml : ConfigurationProvider, IConfigurationSource
         }
 
         // AppHost の既存のプロバイダー順を変えない。明示指定がないときだけ YAML を参照する。
+        cancellationToken.ThrowIfCancellationRequested();
         configuration.Sources.Insert(0, yaml);
     }
 
@@ -66,7 +70,8 @@ internal sealed class AppHostYaml : ConfigurationProvider, IConfigurationSource
                 throw new InvalidDataException();
 
             Data.Add(key, ConvertSetting(key, scalar.Value));
-            origins.Add(key, resolved.Values["/instances/apphost/settings/" + key.Replace(':', '/')].AdoptedFrom);
+            var trace = resolved.Values["/instances/apphost/settings/" + key.Replace(':', '/')];
+            origins.Add(key, trace.Candidates.Select(candidate => candidate.Origin).ToArray());
         }
     }
 
@@ -86,13 +91,13 @@ internal sealed class AppHostYaml : ConfigurationProvider, IConfigurationSource
     {
         ["Testing:Mode"] = v => v.String is "base" or "comparison" or "match",
         ["Testing:ContainerLifetime:Mode"] = v => v.String is "session" or "persistent",
-        ["Testing:Crane:Planner"] = v => v.String is "visibility_graph" or "rvo2",
+        [AppHostEffectiveSettings.PlannerKey] = v => AppHostEffectiveSettings.IsSupportedPlanner(v.String),
         ["Testing:Crane:TeamName"] = IsName,
         ["Testing:Crane:TeamColor"] = v => v.String == "YELLOW",
         ["Testing:Simulator:Geometry"] = IsName,
         ["Testing:Simulator:Realism"] = IsName,
         ["Testing:Simulator:IbisTeamColor"] = v => v.String is "yellow" or "blue",
-        ["Testing:Simulator:IbisPort"] = v => v.Kind == ScalarValueKind.Integer && v.Integer is >= 1 and <= 65535,
+        [AppHostEffectiveSettings.SimulatorPortKey] = v => v.Kind == ScalarValueKind.Integer && v.Integer is >= 1 and <= 65535,
         ["Testing:WindowsMatch:HalfSeconds"] = v => v.Kind == ScalarValueKind.Integer && v.Integer is >= 1 and <= 300,
         ["Testing:WindowsMatch:HalfTimeSeconds"] = v => v.Kind == ScalarValueKind.Integer && v.Integer is >= 0 and <= 60,
         ["Testing:WindowsMatch:CameraCount"] = v => v.Kind == ScalarValueKind.Integer && v.Integer is 1 or 2,
@@ -116,7 +121,9 @@ internal sealed class AppHostYaml : ConfigurationProvider, IConfigurationSource
     private static bool IsDuration(ScalarValue value) =>
         TimeSpan.TryParseExact(value.String, "c", CultureInfo.InvariantCulture, out var duration) && duration > TimeSpan.Zero;
 
-    internal ValueOrigin Origin(string key) => origins[key];
+    internal ValueOrigin Origin(string key) => origins[key][^1];
+
+    internal IReadOnlyList<ValueOrigin> OriginsFor(string key) => origins[key];
 
     IConfigurationProvider IConfigurationSource.Build(IConfigurationBuilder builder) => this;
 }

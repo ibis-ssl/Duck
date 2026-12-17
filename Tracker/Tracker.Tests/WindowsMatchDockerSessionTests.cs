@@ -2,11 +2,13 @@ using System.Text.Json;
 
 namespace Tracker.Tests;
 
+/// <summary>Windows の試合で検証済みの Docker 接続先だけを使う条件を検証します。</summary>
 public sealed class WindowsMatchDockerSessionTests
 {
     private const string Endpoint = "npipe:////./pipe/dockerDesktopLinuxEngine";
     private const string DesktopEngine = "local-id|linux|x86_64|29.1.0|Docker Desktop";
 
+    /// <summary>コンテキスト・接続先・エンジン情報のいずれかが不適切なら、エンジンを変更する操作を一度も行わないことを確認します。</summary>
     [Theory]
     [InlineData("remote", Endpoint, DesktopEngine)]
     [InlineData("desktop-linux", "tcp://other-engine:2375", DesktopEngine)]
@@ -24,6 +26,7 @@ public sealed class WindowsMatchDockerSessionTests
         Assert.Empty(docker.EngineWrites);
     }
 
+    /// <summary>最初のイメージ取得後にエンジン ID が変わると、次の取得とセッションの再検証が失敗することを確認します。</summary>
     [Fact]
     public async Task EngineChangeAfterFirstPullBlocksFurtherPullsAndStartup()
     {
@@ -37,6 +40,7 @@ public sealed class WindowsMatchDockerSessionTests
         Assert.Equal(new[] { "pull" }, docker.EngineWrites);
     }
 
+    /// <summary>確認済みの接続設定を AppHost に渡し、復旧時にエンジンまたは専用の接続先が変わると削除操作を行わないことを確認します。</summary>
     [Theory]
     [InlineData("unchanged")]
     [InlineData("engine-changes-after-ownership-check")]

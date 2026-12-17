@@ -70,6 +70,11 @@ public sealed class TrackerEngineSettings
     [JsonIgnore]
     public TrackerObservationRegion? ObservationRegion { get; init; }
 
+    /// <summary>他の設定は変えず、指定した観測領域を持つ独立した設定を返す。</summary>
+    /// <param name="region">追跡対象の矩形。全域を対象とする場合は null。</param>
+    public TrackerEngineSettings WithObservationRegion(TrackerObservationRegion? region) =>
+        TrackerRuntimeOptionsCloner.CloneSettings(this, region);
+
     /// <summary>
     /// event-time reorder buffer の待機幅。単位は ns。
     /// </summary>
