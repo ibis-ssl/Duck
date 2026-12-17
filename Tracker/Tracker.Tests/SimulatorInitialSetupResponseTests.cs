@@ -6,8 +6,10 @@ using Google.Protobuf;
 
 namespace Tracker.Tests;
 
+/// <summary>シミュレーターへの初期配置命令の送信と、UDP 応答の記録・終了条件を検証します。</summary>
 public sealed class SimulatorInitialSetupResponseTests
 {
+    /// <summary>初期配置の送信は応答前に戻り、命令を改変せず一度だけ送信し、応答が届くと送受信の時刻・サイズ・ハッシュなどの記録を返すことを確認します。</summary>
     [Fact]
     public async Task InitialSetupReturnsBeforeResponseAndSendsExactlyOneUnchangedDatagram()
     {
@@ -44,6 +46,7 @@ public sealed class SimulatorInitialSetupResponseTests
         Assert.Equal(observation, await sender.CompleteInitialSetupObservationAsync());
     }
 
+    /// <summary>応答がない間に観測の完了を要求しても受信を取り消さず、送信時に設定した40ミリ秒の期限で応答未観測になることを確認します。</summary>
     [Fact]
     public async Task CompletingInitialSetupWaitsForBoundedResponseDeadlineInsteadOfCancelingReceive()
     {
@@ -79,6 +82,7 @@ public sealed class SimulatorInitialSetupResponseTests
         }
     }
 
+    /// <summary>観測の完了を要求した後でも期限前のUDP応答を受信でき、応答受信済みとしてサイズとハッシュを記録することを確認します。</summary>
     [Fact]
     public async Task CompletingInitialSetupBeforeDeadlineStillObservesUdpResponse()
     {
@@ -114,6 +118,7 @@ public sealed class SimulatorInitialSetupResponseTests
         }
     }
 
+    /// <summary>途中で観測の完了を要求しても送信時の40ミリ秒の期限が延びず、期限前の応答と期限到達による応答未観測を区別することを確認します。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -239,6 +244,7 @@ public sealed class SimulatorInitialSetupResponseTests
         }
     }
 
+    /// <summary>エラーを含まない応答とシミュレーターのエラーを含む応答をどちらも受信済みとして記録し、受信後にソケットを閉じることを確認します。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -270,6 +276,7 @@ public sealed class SimulatorInitialSetupResponseTests
         Assert.Throws<ObjectDisposedException>(() => socket.Send([1], 1, local));
     }
 
+    /// <summary>復号できない応答を受けると、不正な応答としてサイズとハッシュを記録し、シミュレーターが返したエラーとは区別することを確認します。</summary>
     [Fact]
     public async Task InvalidResponseIsDistinctFromSimulatorErrors()
     {
@@ -290,6 +297,7 @@ public sealed class SimulatorInitialSetupResponseTests
         Assert.Empty(observation.Errors);
     }
 
+    /// <summary>30ミリ秒で応答がなければ、命令が未受信・未適用とは断定せず、応答未観測と記録してソケットを閉じることを確認します。</summary>
     [Fact]
     public async Task DeadlineRecordsNeutralMissingResponseAndClosesTheSocket()
     {
@@ -307,6 +315,7 @@ public sealed class SimulatorInitialSetupResponseTests
         Assert.Throws<ObjectDisposedException>(() => socket.Send([1], 1, local));
     }
 
+    /// <summary>開始用の取り消し通知で観測が終わり、応答未観測の理由に取り消しが記録され、リソース解放を繰り返しても例外にならないことを確認します。</summary>
     [Fact]
     public async Task StartCancellationStopsObservationAndCanBeDisposedRepeatedly()
     {
@@ -325,6 +334,7 @@ public sealed class SimulatorInitialSetupResponseTests
         Assert.Contains("canceled", observation.Reason);
     }
 
+    /// <summary>応答観測を先に取り消しても送信側の処理が完了するまではソケットを閉じず、送信側が利用を終えた後で応答未観測として閉じることを確認します。</summary>
     [Fact]
     public async Task CanceledObserverCannotDisposeSocketWhileSendOwnershipIsPending()
     {
@@ -354,6 +364,7 @@ public sealed class SimulatorInitialSetupResponseTests
         Assert.Equal("no_response_observed", observation.Status);
         Assert.Throws<ObjectDisposedException>(() => socket.Send([1], 1, local));
     }
+    /// <summary>受信待ち中にソケットを閉じると、観測側に例外を伝えず、理由付きの受信エラーとして結果を返すことを確認します。</summary>
     [Fact]
     public async Task ReceiveFailureIsRecordedWithoutThrowingIntoMatchProgression()
     {
