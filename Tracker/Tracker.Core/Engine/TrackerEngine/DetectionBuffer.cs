@@ -14,9 +14,9 @@ public sealed partial class TrackerEngine
             detection.FrameNumber,
             detection.CameraId,
             ConvertSecondsToNanoseconds(SelectEventTimeSeconds(detection)),
-            detection.Balls.ToList(),
-            detection.RobotsYellow.ToList(),
-            detection.RobotsBlue.ToList(),
+            cameraUpdates ? detection.Balls.Clone() : detection.Balls.ToList(),
+            cameraUpdates ? detection.RobotsYellow.Clone() : detection.RobotsYellow.ToList(),
+            cameraUpdates ? detection.RobotsBlue.Clone() : detection.RobotsBlue.ToList(),
             robotSession.NextArrival());
     }
 

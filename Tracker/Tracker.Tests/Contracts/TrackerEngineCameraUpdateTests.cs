@@ -188,6 +188,21 @@ public sealed class TrackerEngineCameraUpdateTests
         Assert.Equal(2u, Assert.Single(Assert.Single(reset.CommittedFrames).Robots).RobotId);
     }
 
+    /// <summary>呼び出し側が受信したデータを再利用しても、補正に使う先着側の観測が書き換わらない。</summary>
+    [Fact]
+    public void LaterPacketReuseCannotRewriteEarlierMeasurements()
+    {
+        var actual = new TrackerEngine();
+        var expected = new TrackerEngine();
+        var first = Packet(0, 0, 200);
+        Output(actual, first);
+        Output(expected, first.Clone());
+        first.Detection.RobotsBlue[0].X = 4000;
+        first.Detection.Balls[0].X = 4000;
+        var second = Packet(0, 1, 202);
+        SamePacket(Output(expected, second), Output(actual, second));
+    }
+
     private static TrackerFrame Output(TrackerEngine engine, SSL_WrapperPacket packet)
     {
         var result = engine.Update(packet, Live);
