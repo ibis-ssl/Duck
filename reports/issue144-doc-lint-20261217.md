@@ -1,10 +1,12 @@
 # Duck #144 の文書検査とルート README の修正
 
-[親課題 #144](https://github.com/ibis-ssl/Duck/issues/144) の5文書を全文で検査した。[子課題 #348](https://github.com/ibis-ssl/Duck/issues/348) では [ルート README の5行](https://github.com/ibis-ssl/Duck/compare/647e3e7407688707822ac74c115d04580213e6d5...e83704dc99f862d65dd2cc0b729013d4385b4e8c) を変更した。読みやすさの警告は合計45件から43件、許可語検査の指摘は1,515件から1,512件に減った。Aspire 試験環境の設計書は変更前から両検査に合格した。
+[親課題 #144](https://github.com/ibis-ssl/Duck/issues/144) の5文書を全文で検査した。[子課題 #348](https://github.com/ibis-ssl/Duck/issues/348) では [ルート README の5行](https://github.com/ibis-ssl/Duck/compare/647e3e7407688707822ac74c115d04580213e6d5...e83704dc99f862d65dd2cc0b729013d4385b4e8c) を変更した。読みやすさの指摘は合計45件から43件（警告41件から39件、参考4件は変化なし）、許可語検査の指摘は1,515件から1,512件に減った。Aspire 試験環境の設計書は変更前から両検査に合格した。
 
 ## 検査結果
 
-比較した版は [課題起票時](https://github.com/ibis-ssl/Duck/tree/985ce8e7eb9357bd08c2b76ebb33a85fd304f59f)、[変更前の main](https://github.com/ibis-ssl/Duck/tree/647e3e7407688707822ac74c115d04580213e6d5)、[README 修正後](https://github.com/ibis-ssl/Duck/tree/e83704dc99f862d65dd2cc0b729013d4385b4e8c)。各欄は「Yomiyasu 厳格モードの警告数 / 許可語検査の指摘数」。**0件は終了値0、1件以上は終了値1** で、検査の実行失敗はない。
+比較した版は [課題起票時](https://github.com/ibis-ssl/Duck/tree/985ce8e7eb9357bd08c2b76ebb33a85fd304f59f)、[変更前の main](https://github.com/ibis-ssl/Duck/tree/647e3e7407688707822ac74c115d04580213e6d5)、[README 修正後](https://github.com/ibis-ssl/Duck/tree/e83704dc99f862d65dd2cc0b729013d4385b4e8c)。各欄は「Yomiyasu 厳格モードの全指摘数（警告 `warn` と参考 `info` の合計） / 許可語検査の指摘数」。各文書で、Yomiyasu は警告かエラーが残ると終了値1、許可語検査は未登録語が残ると終了値1になる。該当しない場合は終了値0だった。
+
+起票時の49件は警告44件、参考5件。参考のうち工程台帳の1件は変更前の main で解消済みで、作業台帳の4件が残る。参考だけでは検査は失敗しない。
 
 | 対象（変更前の行番号） | 起票時 | 変更前 | 修正後 |
 | --- | ---: | ---: | ---: |
@@ -20,7 +22,7 @@
 起票時の文書に今回の main の辞書を適用すると、工程台帳だけが1,447件から1,442件に減った。差は英字の MCAP が1件、形態素の merge が4件。辞書の差と文書の差を混ぜないため、以下は両版を同じ辞書で比較した。
 
 - Git の行差分で変更のない行を対応付け、検査の種類と表記が一致した指摘を重複数まで数えた。変更前の1,515件のうち、工程台帳1,407件と作業台帳7件は起票時と同じ行に残っていた。ほかの101件は追加・編集された行にあり、すべてを新しい問題とは断定できない。
-- Yomiyasu は作業台帳の39件で、変更のない行の警告種別と対象文も一致した。箇条書きの割合は文書全体の判定なので、この39件には含めていない。
+- Yomiyasu は作業台帳の39件で、変更のない行の指摘種別と対象文も一致した。箇条書きの割合は文書全体の判定なので、この39件には含めていない。
 
 ## 直した箇所と残した理由
 
@@ -213,6 +215,8 @@
 $doc = 'README.md'
 python -I -S -B "$yomiyasu/scripts/yomiyasu_lint.py" $doc --json --strict
 python -B tools/lint/scripts/check-markdown-whitelist-sudachi.py --files $doc --list-unknown
+node tools/lint/scripts/run-markdown-targets.js text --files README.md
+node tools/lint/scripts/run-markdown-targets.js spell --files README.md
 ```
 
 `$yomiyasu` は固定版を展開した場所、`python` は指定の依存関係を導入済みの実行環境。工程台帳は標準エラーに最初の200件しか出ないため、件数は `--list-unknown` の4列目を合計した。行番号は検査器を変更せず、デバッガで表示件数を制限する直前の `violations` を読み取った。先頭200件の順番と、全471分類の集計が通常実行と一致した。
