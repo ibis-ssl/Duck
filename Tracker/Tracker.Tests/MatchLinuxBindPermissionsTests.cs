@@ -4,8 +4,10 @@ using Aspire.Hosting.Testing;
 
 namespace Tracker.Tests;
 
+/// <summary>Linux で試合用の共有ファイルやディレクトリをコンテナから使うための権限を検証します。</summary>
 public sealed class MatchLinuxBindPermissionsTests
 {
+    /// <summary>共有元のグループ権限が用途に合い、その他のユーザーには書き込みを、通常ファイルには実行を許していないことを確認します。</summary>
     [Theory]
     [InlineData("game-controller", "/tmp/state-store.json.stream", false, true)]
     [InlineData("game-controller", "/tmp/match-engine.json", false, false)]
@@ -41,6 +43,7 @@ public sealed class MatchLinuxBindPermissionsTests
             Assert.Equal((UnixFileMode)0, mode & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute));
     }
 
+    /// <summary>共有元を使う各コンテナに、ホストのグループ ID を主グループか補助グループとして渡すことを確認します。</summary>
     [Theory]
     [InlineData("game-controller")]
     [InlineData("match-controller")]
@@ -70,6 +73,7 @@ public sealed class MatchLinuxBindPermissionsTests
             $"{resourceName} must receive the host GID for the specific group-writable bind paths.");
     }
 
+    /// <summary>試合用の権限を準備しても、初期データの内容・権限と共用の一時ディレクトリの権限が変わらないことを確認します。</summary>
     [Fact]
     public async Task MatchPermissionPreparationLeavesRepositoryFixturesAndSharedTempModesUnchanged()
     {

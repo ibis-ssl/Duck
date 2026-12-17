@@ -2,11 +2,13 @@ using Duck.Testing.Diagnostics;
 
 namespace Tracker.Tests;
 
+/// <summary>資源の準備判定が、正しい入力の復号進捗と鮮度に従うことを検証します。</summary>
 public sealed class ResourceReadinessStateTests
 {
     private static readonly ResourceDiagnosticIdentity Identity = new("run-a", "duck", new string('a', 64), 1);
     private static readonly TimeSpan Window = TimeSpan.FromSeconds(5);
 
+    /// <summary>観測がない初期状態と、最初の観測を受け取っただけの状態では、準備完了としないことを確認します。</summary>
     [Fact]
     public void InitialStateAndFirstObservationRequireProgress()
     {
@@ -18,6 +20,7 @@ public sealed class ResourceReadinessStateTests
         Assert.Equal(ResourceReadinessReason.AwaitingProgress, state.GetReadiness().Reason);
     }
 
+    /// <summary>同じ資源のサービス入力で復号成功数が増えると、準備完了になることを確認します。</summary>
     [Fact]
     public void MatchingServiceDecodeCountIncreaseBecomesReady()
     {
@@ -26,6 +29,7 @@ public sealed class ResourceReadinessStateTests
         Assert.Equal(ResourceReadinessReason.Ready, state.GetReadiness().Reason);
     }
 
+    /// <summary>実行 ID・資源 ID・コンテナ ID・世代のどれかが違う観測を拒否し、初期状態や準備完了を上書きしないことを確認します。</summary>
     [Theory]
     [InlineData("run-b", "duck", 'a', 1)]
     [InlineData("run-a", "other", 'a', 1)]
@@ -43,6 +47,7 @@ public sealed class ResourceReadinessStateTests
         Assert.True(state.GetReadiness().IsReady);
     }
 
+    /// <summary>Vision を期待する場合に審判入力を受けても、観測なしのままになることを確認します。</summary>
     [Fact]
     public void WrongInputCannotSatisfyTheExpectedInput()
     {
@@ -51,6 +56,7 @@ public sealed class ResourceReadinessStateTests
         Assert.Equal(ResourceReadinessReason.NoObservation, state.GetReadiness().Reason);
     }
 
+    /// <summary>空、短縮、または16進数ではないコンテナ ID で資源の識別情報を作れないことを確認します。</summary>
     [Theory]
     [InlineData("")]
     [InlineData("a")]
@@ -61,6 +67,7 @@ public sealed class ResourceReadinessStateTests
         Assert.Throws<ArgumentException>(() => new ResourceDiagnosticIdentity("run", "resource", containerId, 1));
     }
 
+    /// <summary>識別情報を完全一致で比較し、実行 ID の大小文字を区別して、空白の実行 ID・空の資源 ID・世代ゼロを拒むことを確認します。</summary>
     [Fact]
     public void IdentityValuesCompareExactly()
     {
@@ -71,6 +78,7 @@ public sealed class ResourceReadinessStateTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new ResourceDiagnosticIdentity("run", "duck", new string('a', 64), 0));
     }
 
+    /// <summary>補助観測や未知の種別は、準備完了だった場合でもサービス入力の証拠にならないことを確認します。</summary>
     [Theory]
     [InlineData(DiagnosticEvidenceKind.AuxiliaryObservation)]
     [InlineData(DiagnosticEvidenceKind.Unknown)]
@@ -83,6 +91,7 @@ public sealed class ResourceReadinessStateTests
         Assert.Equal(ResourceReadinessReason.NonServiceEvidence, state.GetReadiness().Reason);
     }
 
+    /// <summary>復号失敗または状態不明の観測で準備完了を取り消し、次に復号成功数が増えると復帰することを確認します。</summary>
     [Theory]
     [InlineData(DiagnosticDecodeStatus.Failed)]
     [InlineData(DiagnosticDecodeStatus.Unknown)]
@@ -97,6 +106,7 @@ public sealed class ResourceReadinessStateTests
         Assert.True(state.GetReadiness().IsReady);
     }
 
+    /// <summary>復号からの経過時間が不明な場合、読み取った時刻で代用せず、準備不可とすることを確認します。</summary>
     [Fact]
     public void UnknownAgeCannotBeReplacedByThePollTime()
     {
@@ -107,6 +117,7 @@ public sealed class ResourceReadinessStateTests
         Assert.Equal(ResourceReadinessReason.UnknownAge, state.GetReadiness().Reason);
     }
 
+    /// <summary>復号からの経過時間が負なら、無効として準備不可とすることを確認します。</summary>
     [Fact]
     public void NegativeAgeIsNotFresh()
     {
@@ -116,6 +127,7 @@ public sealed class ResourceReadinessStateTests
         Assert.False(state.GetReadiness().IsReady);
     }
 
+    /// <summary>復号からの経過2秒と受け取り後の3秒の合計は有効範囲内で、さらに1刻み経つと期限切れになることを確認します。</summary>
     [Fact]
     public void AgeAndLocalElapsedTimeShareOneFiniteWindow()
     {
@@ -129,6 +141,7 @@ public sealed class ResourceReadinessStateTests
         Assert.Equal(ResourceReadinessReason.Expired, state.GetReadiness().Reason);
     }
 
+    /// <summary>到着時点で復号からの経過時間が有効期間を超えている観測では、準備完了を維持できないことを確認します。</summary>
     [Fact]
     public void SnapshotThatIsAlreadyStaleCannotBecomeReady()
     {
@@ -138,6 +151,7 @@ public sealed class ResourceReadinessStateTests
         Assert.Equal(ResourceReadinessReason.Expired, state.GetReadiness().Reason);
     }
 
+    /// <summary>復号成功数が増えない新しい観測では鮮度を延長せず、期限切れからは成功数が増えて初めて復帰することを確認します。</summary>
     [Fact]
     public void RepeatedCountCannotExtendReadinessOrRecoverExpiredProgress()
     {
@@ -152,6 +166,7 @@ public sealed class ResourceReadinessStateTests
         Assert.True(state.GetReadiness().IsReady);
     }
 
+    /// <summary>同じか古い観測番号は、成功数が多くても受け付けず、準備の有効期間を延ばさないことを確認します。</summary>
     [Theory]
     [InlineData(2)]
     [InlineData(1)]
@@ -166,6 +181,7 @@ public sealed class ResourceReadinessStateTests
         Assert.False(state.GetReadiness().IsReady);
     }
 
+    /// <summary>遅れて届いた古い復号失敗を拒み、より新しい有効な観測に基づく準備完了を維持することを確認します。</summary>
     [Fact]
     public void LateFailureCannotOverwriteNewerValidEvidence()
     {
@@ -174,6 +190,7 @@ public sealed class ResourceReadinessStateTests
         Assert.True(state.GetReadiness().IsReady);
     }
 
+    /// <summary>最新の復号失敗より古い観測を拒み、より新しく復号成功数が増えた観測で準備完了に戻ることを確認します。</summary>
     [Fact]
     public void LatestFailureConsumesSequenceAndNeedsNewValidProgress()
     {
@@ -187,6 +204,7 @@ public sealed class ResourceReadinessStateTests
         Assert.True(state.GetReadiness().IsReady);
     }
 
+    /// <summary>復号成功数の減少を世代の切り替わりと見なさず、減少前の成功数を超えるまで準備不可とすることを確認します。</summary>
     [Fact]
     public void CountRegressionIsNotAnImplicitGenerationReset()
     {
@@ -199,6 +217,7 @@ public sealed class ResourceReadinessStateTests
         Assert.True(state.GetReadiness().IsReady);
     }
 
+    /// <summary>負の復号成功数を無効として準備不可とすることを確認します。</summary>
     [Fact]
     public void NegativeCountIsInvalid()
     {
@@ -208,6 +227,7 @@ public sealed class ResourceReadinessStateTests
         Assert.Equal(ResourceReadinessReason.InvalidCount, state.GetReadiness().Reason);
     }
 
+    /// <summary>復号成功数が long 型の上限の一つ手前から上限に増えても、準備完了になることを確認します。</summary>
     [Fact]
     public void LargeCountsAreComparedWithoutAnOverflowingDelta()
     {
@@ -217,6 +237,7 @@ public sealed class ResourceReadinessStateTests
         Assert.True(state.GetReadiness().IsReady);
     }
 
+    /// <summary>コンテナ ID が同じでも異なっていても、世代が進むと古い観測を拒み、新世代で復号成功数が増えるまで待つことを確認します。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -233,6 +254,7 @@ public sealed class ResourceReadinessStateTests
         Assert.True(state.GetReadiness().IsReady);
     }
 
+    /// <summary>同じ世代への更新、別実行や別資源への切り替えを拒み、準備状態を維持することを確認します。</summary>
     [Fact]
     public void GenerationCannotGoBackOrSwitchToAnotherResource()
     {
@@ -243,6 +265,7 @@ public sealed class ResourceReadinessStateTests
         Assert.True(state.GetReadiness().IsReady);
     }
 
+    /// <summary>ローカル時計が逆行すると、観測の鮮度を延ばさず、時計異常として準備不可にすることを確認します。</summary>
     [Fact]
     public void BackwardLocalClockDoesNotMakeEvidenceFresh()
     {
@@ -252,6 +275,7 @@ public sealed class ResourceReadinessStateTests
         Assert.Equal(ResourceReadinessReason.InvalidClock, state.GetReadiness().Reason);
     }
 
+    /// <summary>成功数が変わらない観測の後に時計が逆行すると、時刻だけ戻しても復帰せず、復号成功数の増加を待つことを確認します。</summary>
     [Fact]
     public void BackwardClockAfterUnchangedPollInvalidatesReadiness()
     {
@@ -267,6 +291,7 @@ public sealed class ResourceReadinessStateTests
         Assert.True(state.GetReadiness().IsReady);
     }
 
+    /// <summary>直前の照会時より時計が戻ると、直前の準備状態にかかわらず進捗を無効化し、時刻を戻した後も成功数の増加を待つことを確認します。</summary>
     [Theory]
     [InlineData(4, 3)]
     [InlineData(6, 4)]
@@ -288,6 +313,7 @@ public sealed class ResourceReadinessStateTests
         Assert.True(state.GetReadiness().IsReady);
     }
 
+    /// <summary>前回照会より早い時刻の観測は番号を消費しても準備完了にせず、時刻を戻した後は新しい観測で成功数が増えるまで待つことを確認します。</summary>
     [Theory]
     [InlineData(4, 3)]
     [InlineData(6, 4)]
@@ -311,6 +337,7 @@ public sealed class ResourceReadinessStateTests
         Assert.True(state.GetReadiness().IsReady);
     }
 
+    /// <summary>観測がない状態での照会も時計の基準になるため、その照会時刻より早い観測では準備完了にならないことを確認します。</summary>
     [Fact]
     public void NonReadyReadAdvancesClockHighWaterMark()
     {
@@ -330,6 +357,7 @@ public sealed class ResourceReadinessStateTests
         Assert.True(state.GetReadiness().IsReady);
     }
 
+    /// <summary>世代を切り替えると時計の基準と進捗がリセットされ、旧世代は拒み、新世代の成功数が増えると準備完了になることを確認します。</summary>
     [Fact]
     public void NewGenerationResetsClockHighWaterMarkAndProgress()
     {
@@ -349,6 +377,7 @@ public sealed class ResourceReadinessStateTests
         Assert.True(state.GetReadiness().IsReady);
     }
 
+    /// <summary>照会で期限切れになった後、継続する観測の成功数が同じでは復帰せず、成功数が増えると復帰することを確認します。</summary>
     [Fact]
     public void ExpiredReadNeedsNewCountBeforeReady()
     {
@@ -361,6 +390,7 @@ public sealed class ResourceReadinessStateTests
         Assert.True(state.GetReadiness().IsReady);
     }
 
+    /// <summary>復号からの経過時間が TimeSpan の最大値でも、ローカル経過時間を加味した後に準備完了と誤判定しないことを確認します。</summary>
     [Fact]
     public void FreshnessAdditionDoesNotOverflow()
     {
@@ -372,6 +402,7 @@ public sealed class ResourceReadinessStateTests
         Assert.False(state.GetReadiness().IsReady);
     }
 
+    /// <summary>有効期間がゼロまたは負、入力 ID が空白の設定を拒むことを確認します。</summary>
     [Fact]
     public void ConstructorRejectsNonPositiveWindowOrMissingInput()
     {

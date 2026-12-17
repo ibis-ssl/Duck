@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Runtime.ExceptionServices;
 using Fizzy.McapSharp;
 using Tracker.Core;
@@ -407,6 +408,41 @@ public sealed class RecordingMcapWriter : IDisposable
         }
     }
 
+    /// <summary>
+    /// Retain a failed host run only when its already-written MCAP is structurally complete.
+    /// The original bytes are moved to a non-playback suffix after validation.
+    /// </summary>
+    internal RecordingMcapSnapshot PreserveAsIncomplete()
+    {
+        lock (gate)
+        {
+            writer?.Dispose();
+            writer = null;
+            return PreserveCompletedPartial(completedPath);
+        }
+    }
+
+    internal static RecordingMcapSnapshot PreserveCompletedPartial(string completedPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(completedPath);
+        var fullCompletedPath = Path.GetFullPath(completedPath);
+        if (!Path.GetExtension(fullCompletedPath).Equals(".mcap", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("The interrupted recording destination must end in .mcap.", nameof(completedPath));
+        }
+
+        var partialPath = fullCompletedPath + ".partial";
+        var incompletePath = fullCompletedPath + ".incomplete";
+        _ = RecordingMcapReader.ValidateCompletedPartial(partialPath);
+        if (File.Exists(incompletePath) || File.Exists(fullCompletedPath))
+        {
+            throw new IOException("An archive destination already exists; the partial recording was preserved.");
+        }
+
+        File.Move(partialPath, incompletePath);
+        return RecordingMcapReader.ValidateIncompleteArchive(incompletePath);
+    }
+
     /// <summary>未確定の writer を閉じ、完成名へは公開しない。</summary>
     public void Dispose()
     {
@@ -623,7 +659,14 @@ public sealed record RecordingMcapEffectiveConfiguration(
     string GenerationId,
     JsonElement Configuration,
     DateTimeOffset EffectiveAtUtc,
-    string? InitialGeometryBase64 = null);
+    string? InitialGeometryBase64 = null)
+{
+    /// <summary>領域の実効値を記録した項目が存在するか。未記録は全域を意味しない。</summary>
+    [JsonIgnore]
+    public bool HasRecordedAreaSelection =>
+        Configuration.ValueKind == JsonValueKind.Object
+        && Configuration.EnumerateObject().Any(p => p.Name.Equals("AreaSelection", StringComparison.OrdinalIgnoreCase));
+}
 
 /// <summary>Association between a raw packet and its actual engine processing boundary.</summary>
 public sealed record RecordingMcapPacketContext(

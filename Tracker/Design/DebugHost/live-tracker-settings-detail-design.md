@@ -4,6 +4,18 @@
 
 Tracked 画面で DebugHost 内の自前トラッカーを調整する際、設定ファイルの設計値、起動時解決値、画面の未適用値、適用済み一時値を区別する。設計値へ戻す操作、設定切り替え、記録中の拒否、同時要求の結果も定める。課題 #172 は設計のみとし、親課題 #13 の製品実装は含めない。
 
+## 現行の追跡処理で効く設定
+
+設定ファイルに値があることと、その値で追跡結果が変わることは別である。画面の設計候補は8項目だが、現行の処理で出力に差が出る経路があるのはボールの4項目である。
+
+| 対象 | 現行の処理 | 画面への反映条件 |
+| --- | --- | --- |
+| ボールの予測雑音、観測雑音、可視度の半減期、出力下限 | [設定値を解決](https://github.com/ibis-ssl/Duck/blob/6416caeae7160c7f7f7997a7b899876108bc21ee/Tracker/Tracker.Core/Engine/TrackerEngine/Settings.cs#L49-L80)し、[予測と減衰](https://github.com/ibis-ssl/Duck/blob/6416caeae7160c7f7f7997a7b899876108bc21ee/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs#L151-L184)、[観測の不確かさ](https://github.com/ibis-ssl/Duck/blob/6416caeae7160c7f7f7997a7b899876108bc21ee/Tracker/Tracker.Core/Engine/TrackerEngine/Settings.cs#L116-L124)、[出力判定](https://github.com/ibis-ssl/Duck/blob/6416caeae7160c7f7f7997a7b899876108bc21ee/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L110-L125)に使う。 | 最初に編集を有効にする候補。 |
+| ロボットの予測雑音、観測雑音、可視度の半減期 | [現行方式](https://github.com/ibis-ssl/Duck/blob/6416caeae7160c7f7f7997a7b899876108bc21ee/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTrackingSession.cs#L13-L30)はこの3値を読まない。 | 値が保存されていても編集不可。 |
+| ロボットの出力下限 | [出力時の可視度は常に1](https://github.com/ibis-ssl/Duck/blob/6416caeae7160c7f7f7997a7b899876108bc21ee/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTrackingSession.cs#L103-L109)。[出力判定](https://github.com/ibis-ssl/Duck/blob/6416caeae7160c7f7f7997a7b899876108bc21ee/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTrackingSession.cs#L144-L152)は下限以上を通すため、下限を0から1のどこに変えても結果は変わらない。 | この判定だけでは編集を有効にしない。 |
+
+効かない値だけの変更で追跡を初期化してはならない。ロボットの4項目は、同じ観測を与えて値だけ変えたときに出力の違いを確認できるまで編集対象にしない。対象8項目という記述とロボットの操作例は、その条件を満たした場合の設計であり、現行の機能ではない。追跡方式を変更する場合は親課題 #13 で扱う。この設計だけでは利用時の設定値も出力も変わらない。
+
 ## 実装方針
 
 Tracked 画面で操作者が送る変更と、既存 API で呼び出し元が送る設定名は、**S 設定要求受付**に入る。既存 CaptureOn の記録開始要求は **G 受付判定**で設定変更と順序付ける。変更を認めたときは **A 設定反映**から自前追跡へ、記録開始を認めたときは **R 記録中の排他**を開始し、既存の DebugHost CaptureOn 経路をそのまま使う。
@@ -47,7 +59,7 @@ Tracked 画面で操作者が送る変更と、既存 API で呼び出し元が�
 
 設定ファイルは起動時と設定切り替え時の値解決に使う。現行の CaptureOn は受信データや診断用の表示状態を記録する。[R 記録中の排他](#記録中の排他)は、既存の DebugHost CaptureOn 経路の開始・停止に合わせて設定変更を拒否する。
 
-[Tracked 画面案](live-tracker-settings-screen-mock.png) の 設定切り替え欄 で設定を選び、その下の追跡設定欄で値を編集する。図の半減期は設計値 0.462756 秒、現在の適用値 1.4 秒、編集値 0.8 秒で、[操作例](#設定値操作例)と対応する。適用前の初期化予告と、適用・設計値へ戻す・取消の操作が [S 設定要求受付の画面入口](#操作の入口)に対応する。
+[Tracked 画面案](live-tracker-settings-screen-mock.png) の 設定切り替え欄 で設定を選び、その下の追跡設定欄で値を編集する。図はロボットの項目を将来有効にできた場合の画面案である。現行の動作画面ではない。図の半減期は設計値 0.462756 秒、現在の適用値 1.4 秒、編集値 0.8 秒で、[操作例](#設定値操作例)と対応する。適用前の初期化予告と、適用・設計値へ戻す・取消の操作が [S 設定要求受付の画面入口](#操作の入口)に対応する。
 
 全体では Tracked 画面の要求を既存の `TrackerProfileRequestService` から `TrackerCoordinator.RequestProfileSwitch` へ渡す。今回の設計範囲は画面値の編集・適用・復元と、その要求を受け付ける条件である。追跡アルゴリズム、CaptureOn の記録形式、外部向け API の新設は行わない。既存の設定切り替え API は正常受付時に HTTP 202 を返す。本設計では記録による受付拒否と画面要求との競合による受付拒否に HTTP 409 を追加する。記録外の画面との競合では先に受け付けた要求を保持する。RuntimeHost、外部トラッカー、課題 #27 の領域編集、通信設定の編集、永続保存、変更履歴、前回値復元、記録中の変更再現は対象外。
 
@@ -101,7 +113,7 @@ coordinator.RequestProfileSwitch(
 
 ### 設定値・操作例
 
-初版の対象はロボット・ボールそれぞれ4項目、計8項目である。3設定の値は[実設定](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/appsettings.json#L66-L86)、[`sim`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/appsettings.json#L108-L128)、[`fast`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/appsettings.json#L150-L170) を参照する。
+設計候補はロボット・ボールそれぞれ4項目、計8項目。下表の数値はファイル値で、ロボットへの効果を示すものではない。[現行の追跡処理で効く設定](#現行の追跡処理で効く設定)と区別する。3設定の値は[実設定](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/appsettings.json#L66-L86)、[`sim`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/appsettings.json#L108-L128)、[`fast`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/appsettings.json#L150-L170) を参照する。
 
 | 設定キー | 何を変えるか | ロボット | ボール | 入力条件・実効値 |
 | --- | --- | ---: | ---: | --- |
@@ -110,7 +122,7 @@ coordinator.RequestProfileSwitch(
 | `VisibilityHalfLifeSeconds` | 見失った後、追跡の可視度が半分になるまでの秒数。大きいほど可視度がゆっくり下がる。 | 0.462756 秒 | 1.0 秒 | 有限の正数。画面独自の上限なし。既存処理の下限は 0.001 秒 |
 | `OutputVisibilityThreshold` | 追跡結果を出力するための可視度の下限。これを下回る結果は出力しない。 | 0.05 | 0.0 | 0以上1以下 |
 
-半減期が0.8秒なら、観測が途切れてから0.8秒で可視度が半分、1.6秒で4分の1になる（[可視度の計算](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Engine/TrackerEngine/Settings.cs#L146-L151)）。`Publish.Port` は追跡結果の UDP 送信先ポートで、画面から変更する8項目には含まれない。
+ボールの半減期が0.8秒なら、観測が途切れてから0.8秒で可視度が半分、1.6秒で4分の1になる（[可視度の計算](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Engine/TrackerEngine/Settings.cs#L146-L151)）。`Publish.Port` は追跡結果の UDP 送信先ポートで、画面から変更する8項目には含まれない。
 
 以下の「ファイル値」は `appsettings.json` に定義する値。「適用の例」は、画面で値を変更してから設計値へ戻す順で読む。 `ActiveProfileName` は `sim`、起動時 `RuntimeOverrides` は空である（[固定コミットの選択値と上書き欄](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/appsettings.json#L38-L50)）。
 
@@ -124,7 +136,7 @@ coordinator.RequestProfileSwitch(
 | 適用の例 | 画面でロボット値を適用 | 0.8 秒 | 11010 | 対象項目だけを一時変更 |
 | 適用の例 | 設計値へ戻す | 0.462756 秒 | 11010 | 8項目を戻し、ポートと設定ファイルは変えない |
 
-設定ファイルで対象値が未指定または `null` の場合だけ既存の追跡処理値を使う。ロボット・ボールとも、`ProcessNoise` は50、`MeasurementNoise` は1、`VisibilityHalfLifeSeconds` は1秒、`OutputVisibilityThreshold` は0である（[ボールの値解決処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Engine/TrackerEngine/Settings.cs#L51-L79)、[ロボットの値解決処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Engine/TrackerEngine/Settings.cs#L95-L124)、[既存の未指定値](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L16-L20)）。既存処理はロボット・ボールそれぞれの `ProcessNoise`、`MeasurementNoise`、`VisibilityHalfLifeSeconds` を0.001以上にする。この6項目では入力0.0001の実効値は0.001であり、画面表示・記録・同値判定も実効値に揃える。両方の `OutputVisibilityThreshold` は0から1の範囲に制限するため、0.0001と0.001は異なる実効値である。有限の入力でも後続計算が非有限になる場合は全体を拒否する。画面固有の上限は追加しない。
+設定ファイルで対象値が未指定または `null` の場合だけ既存の追跡処理値を使う。旧方式の設計で、`ProcessNoise` は50、`MeasurementNoise` は1、`VisibilityHalfLifeSeconds` は1秒、`OutputVisibilityThreshold` は0である（[ボールの値解決処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Engine/TrackerEngine/Settings.cs#L51-L79)、[ロボットの値解決処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Engine/TrackerEngine/Settings.cs#L95-L124)、[既存の未指定値](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L16-L20)）。現行ボールと旧方式のロボットはそれぞれの `ProcessNoise`、`MeasurementNoise`、`VisibilityHalfLifeSeconds` を0.001以上にする。この6項目では入力0.0001の実効値は0.001であり、状態取得の応答・画面表示・同値判定では正規化後の実効値に揃える。この実行時状態の保持と応答は、設定値を録画ファイルへ保存する要件を含まない。設定構成や実効値を録画へ保存する方式は別課題 #226 の対象とする。両方の `OutputVisibilityThreshold` は0から1の範囲に制限するため、0.0001と0.001は異なる実効値である。有限の入力でも後続計算が非有限になる場合は全体を拒否する。画面固有の上限は追加しない。数値の具体的な上限を運用に設けるかは親課題 #13 の範囲であり、この設計の確認を止める条件ではない。
 
 ### 画面入力の編集
 
@@ -232,7 +244,7 @@ G の画面受付条件を通った画面要求と、既存の設定名解決・
 
 図の排他と R 記録中の排他は今回の設計上の責務である。CaptureOn の保存形式、設定値の保存や復元は対象外で、別作業とする。現行画面の記録操作は [`ToggleCaptureAsync`](https://github.com/ibis-ssl/Duck/blob/21031003a3a755999760009480e7aaa367f6f51d/Tracker/Tracker.DebugHost/Components/Pages/Home.razor#L539-L554) が受け、停止時は記録状態を変更してから各記録処理を停止する。現行の [`TrackerProfileRequestService.RequestProfileSwitch`](https://github.com/ibis-ssl/Duck/blob/21031003a3a755999760009480e7aaa367f6f51d/Tracker/Tracker.DebugHost/Tracking/TrackerProfileRequestService.cs#L16-L26) は記録状態の照合をせず、解決した設定を追跡制御へ渡す。
 
-記録中は受付時点の適用済み設定構成と実効値を維持し、設定変更を拒否する。既存 CaptureOn の保存形式や設定値の永続化は変更しない。現行の DebugHost の CaptureOn は、設定済みの保存先の記録単位の保存場所にデータと capture metadata を保存し、読み戻しでは記録情報と補助ファイルを使う。[DebugHost の記録と再生](../../Tracker.DebugHost/README.md)を参照する。別経路の [RuntimeHost の試合録画](match-recording-design.md)は試合 MCAP を保存し、`Tracker.CaptureReplay --capture` で読み込む。既存の録画形式、CaptureOn、capture metadata、補助成果物、起動単位の診断 MCAP は変更・統合しない。旧記録の移行も対象外とする。
+記録中は受付時点の適用済み設定構成と実効値を維持し、設定変更を拒否する。既存 CaptureOn の保存形式や設定値の永続化は変更しない。現行の DebugHost の CaptureOn は、設定済みの保存先の記録単位の保存場所にデータと capture metadata を保存し、読み戻しでは記録情報と補助ファイルを使う。保存形式と読み戻しは[単一の録画から設定を復元する設計](capture-on-recording-design.md)、運転中の値を過去値へ戻す操作は[設定変更履歴の設計](live-tracker-settings-history-design.md)を参照する。本書の「設計値へ戻す」は履歴からの復元ではない。別経路の [RuntimeHost の試合録画](match-recording-design.md)は試合 MCAP を保存し、`Tracker.CaptureReplay --capture` で読み込む。既存の録画形式、CaptureOn、capture metadata、補助成果物、起動単位の診断 MCAP は変更・統合しない。旧記録の移行も対象外とする。
 
 ### 想定事象
 
@@ -259,7 +271,9 @@ G の画面受付条件を通った画面要求と、既存の設定名解決・
 
 ## 受け入れ条件
 
-- AC-01: 8項目を一括検証し、すべて妥当な場合だけ全体を適用する。画面独自の上限を追加しない。妥当な0と未指定を区別し、ロボット・ボール各3項目（`ProcessNoise`、`MeasurementNoise`、`VisibilityHalfLifeSeconds`）の0.0001と0.001は実効値0.001として表示・記録・比較する。両方の `OutputVisibilityThreshold` では異値として扱う。
+まず同じ観測を使い、ボールの4項目はそれぞれが効く場面で出力の差を確かめる。ロボットの未対応項目は編集できず、変更要求を送っても世代・追跡状態を変えないことを確認する。以下の8項目の試験は、全項目で効果を確認した段階の条件であり、現行実装での試験合格を示さない。
+
+- AC-01: 8項目を一括検証し、すべて妥当な場合だけ全体を適用する。画面独自の上限を追加しない。妥当な0と未指定を区別し、ロボット・ボール各3項目（`ProcessNoise`、`MeasurementNoise`、`VisibilityHalfLifeSeconds`）の0.0001と0.001は実効値0.001として状態取得の応答・画面表示・比較に使う。録画ファイルへの保存はこの条件に含めず、別課題 #226 で扱う。両方の `OutputVisibilityThreshold` では異値として扱う。
 - AC-02: 同じ設定の同値適用は世代・追跡状態を維持する。値変更は世代を1つ進め、初期化を1回行う。初期化は適用前に予告し、未処理入力・追跡状態・最新結果を消去し、`frame_number` と送信元識別情報を保持する。次の追跡出力に適用値を反映する。
 - AC-03: 異なる設定への切り替えは実効値が同じでも世代を1つ進め、初期化を1回行い、未適用値を破棄する。
 - AC-04: 古い世代は同値より先に拒否する。同世代の別画面要求は既存要求を維持して拒否し、現世代の同画面復帰は保持する。同画面の新規要求は処理中要求があれば維持し、処理中のみなら待ち1件を作り、待ちがあればその1件だけを置き換える。同内容を重複させない。取消は所有者を照合し、自身の未適用の待ち要求だけに適用する。別画面の取消は先行画面の要求を維持して拒否する。
@@ -277,7 +291,7 @@ G の画面受付条件を通った画面要求と、既存の設定名解決・
 | テスト ID・目的 | 対応する受け入れ条件 | 方法 | 期待結果 |
 | --- | --- | --- | --- |
 | T-01: 設定値・復元 | AC-06 | 3設定、`default` の0.462756→1.4→0.8→0.462756、10010→11010の起動時上書き、0.8秒と復元後の0.462756秒で同画面・最新状態の別画面から別項目のみを更新。未指定、明示0、ファイル未指定の復元、2回目の復元 | 対象外の値、ポート11010、ファイル保持。未指定は維持、0は適用、復元はファイル値または既存処理値。2回目は世代・状態不変 |
-| T-02: 入力検証 | AC-01 | 妥当な8項目の一括適用、形式不正、非有限、意味範囲外、ロボット・ボール各3項目と両方の `OutputVisibilityThreshold` の0.0001と0.001、後続計算が非有限となる値を含む複数項目を要求 | 妥当な値は全体適用し、実効値に正規化する。下限のある6項目では0.0001と0.001は実効同値で表示・記録・比較を揃える。両方の `OutputVisibilityThreshold` は異値を保つ。不適合なら全体拒否 |
+| T-02: 入力検証 | AC-01 | 妥当な8項目の一括適用、形式不正、非有限、意味範囲外、ロボット・ボール各3項目と両方の `OutputVisibilityThreshold` の0.0001と0.001、後続計算が非有限となる値を含む複数項目を要求 | 妥当な値は全体適用し、実効値に正規化する。下限のある6項目では0.0001と0.001は実効同値で状態取得の応答・画面表示・比較を揃える。録画ファイルへの保存はこの試験条件に含めない。両方の `OutputVisibilityThreshold` は異値を保つ。不適合なら全体拒否 |
 | T-03: 世代・競合 | AC-04 |別画面が古い世代または同じ世代で送る場合、先行画面からの元の値への復帰・別の値への変更・同内容の再送を処理中のみ、待ちのみ、両方の状態で確認し、両画面からの取消を確認 | 世代を先に照合する。待ち要求は処理中があればその完了を待ち、適用直前に再検証する。新しい要求は処理中があれば維持し、処理中のみなら待ち1件を作り、待ちがあればその1件を置き換える。重複は作らず、待ちの取消は送信元の画面だけに許可する。記録状態の再確認は T-09 で確認する |
 | T-04: 記録制約 | AC-05 | 設定変更が適用待ち、処理中、全要求完了後の場合と記録開始先行を個別に確認。開始・記録中・最終書き込みの各失敗と、書き込み終了と競合解消をすぐ確認できず、後で確認できる場合を確認。停止指示後の最終書き込み中も編集、適用、復元、切り替え、既存 API を確認 | 待ち・処理中だけ記録開始拒否。全要求完了後は通常の記録開始条件に従って許可。記録先行なら最終書き込みまで適用系拒否、編集値保持。既存 API は記録による拒否時409、保留なし。記録外の画面との競合はT-10 で確認。失敗を通知する。確認できない間は排他を維持し、正常終了と扱わない。後で両条件を確認し、別の変更による排他を保ったまま記録分だけを解除し、新規要求を通常どおり判定する。API の入力項目を増やさない |
 | T-05: 同値・実変更・切替 | AC-02、AC-03 | 同設定の同値・値変更、6項目と両方の `OutputVisibilityThreshold` それぞれの0.0001から0.001への要求、2回目の復元、異なる設定で同じ実効値を個別に確認 | 同値および下限のある6項目での0.0001と0.001の実効同値、2回目の復元は世代不変・初期化なし。両方の `OutputVisibilityThreshold` は異値として世代更新・初期化1回。値変更と切替は各1回だけ世代+1・初期化 |

@@ -1,0 +1,41 @@
+version: 1
+parameters:
+  mode: { type: string, default: "base" }
+includes:
+  - file: apphost-simulation.yaml
+    when: 'mode != "match"'
+  - file: apphost-match.yaml
+    when: 'mode == "match"'
+instances:
+  - name: apphost
+    kind: duck.apphost
+    settings:
+      Testing:
+        Mode: { parameter: mode }
+        ContainerLifetime:
+          Mode: "session"
+        Simulator:
+          Geometry: "2020B"
+          Realism: "None"
+          IbisPort: 12346
+          IbisTeamColor: "yellow"
+        Crane:
+          TeamColor: "YELLOW"
+        RuntimeHostOnWindows: false
+        DebugHost:
+          VisionObserverEnabled: false
+        MatchReadinessOnly: false
+        MatchRecording:
+          Enabled: false
+        WindowsMatch:
+          HalfSeconds: 45
+          HalfTimeSeconds: 2
+          CameraCount: 2
+          VisionNoise: "on"
+          CraneRecordingEnabled: false
+      RefereeDriver:
+        Enabled: false
+      MatchController:
+        MaximumDuration: "00:05:00"
+        ReadinessTimeout: "00:02:00"
+        RequireInPlayProgress: false

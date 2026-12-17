@@ -37,6 +37,12 @@ public sealed class TrackerOptions
     /// </summary>
     public string ActiveProfileName { get; init; } = "default";
 
+    /// <summary>新規の追跡には ErForce のみ指定できる。</summary>
+    public string RobotTrackingMode { get; init; } = nameof(Core.RobotTrackingMode.ErForce);
+
+    /// <summary>同じカメラで前回までに出力した別番号の近くにある検出を ER-Force 式で除く。省略時は除かない。</summary>
+    public bool ErForceNearbyIdRejection { get; init; }
+
     /// <summary>
     /// tracker diagnostics と capture sidecar の出力設定。
     /// </summary>

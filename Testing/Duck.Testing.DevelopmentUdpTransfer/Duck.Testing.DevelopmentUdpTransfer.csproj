@@ -6,6 +6,9 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\SslProto\SslProto.csproj" />
+    <InternalsVisibleTo Include="Tracker.Tests" />
+    <InternalsVisibleTo Include="Duck.Testing.AppHost" />
     <None Update="Dockerfile" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

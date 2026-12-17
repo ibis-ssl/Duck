@@ -71,11 +71,13 @@ public sealed class TrackerContractFixture
         double measurementNoiseVarianceScale = DefaultMeasurementNoiseVarianceScale,
         TrackerRobotTrackerOverrides? robotTracker = null,
         TrackerBallTrackerOverrides? ballTracker = null,
-        TrackerKickDetectorOverrides? kickDetector = null)
+        TrackerKickDetectorOverrides? kickDetector = null,
+        TrackerObservationRegion? observationRegion = null)
     {
         return new TrackerEngineSettings
         {
             ProfileName = profileName,
+            ObservationRegion = observationRegion,
             ReorderWindowNs = reorderWindowNs,
             MergeWindowNs = mergeWindowNs,
             GeometryResetFieldLengthThresholdMm = geometryResetFieldLengthThresholdMm,

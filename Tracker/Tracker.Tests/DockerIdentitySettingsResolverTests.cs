@@ -2,8 +2,10 @@ using Duck.Testing.AppHost;
 
 namespace Tracker.Tests;
 
+/// <summary>Docker 実行ファイルの検索順と、接続先のコンテキスト・エンジンを決める処理を検証します。</summary>
 public sealed class DockerIdentitySettingsResolverTests
 {
+    /// <summary>Docker の実行ファイルのディレクトリが、既存の PATH の先頭に追加されることを確認します。</summary>
     [Fact]
     public void PrependExecutableDirectoryToPathAddsDirectoryBeforeExistingEntries()
     {
@@ -16,6 +18,7 @@ public sealed class DockerIdentitySettingsResolverTests
         Assert.Equal(string.Join(Path.PathSeparator, dockerDirectory, existingDirectory), result);
     }
 
+    /// <summary>Docker のディレクトリが既に PATH にある場合、重複を除いて先頭に移し、他の項目の順序は維持することを確認します。</summary>
     [Fact]
     public void PrependExecutableDirectoryToPathMovesExistingDirectoryToFrontAndDeduplicatesIt()
     {
@@ -30,6 +33,7 @@ public sealed class DockerIdentitySettingsResolverTests
         Assert.Equal(string.Join(Path.PathSeparator, dockerDirectory, firstDirectory, lastDirectory), result);
     }
 
+    /// <summary>ディレクトリのない Docker コマンド名を指定した場合、既存の PATH を変更しないことを確認します。</summary>
     [Fact]
     public void PrependExecutableDirectoryToPathLeavesBareCommandResolutionAlone()
     {
@@ -42,6 +46,7 @@ public sealed class DockerIdentitySettingsResolverTests
         Assert.Equal(path, result);
     }
 
+    /// <summary>コンテキストとエンジン ID が未指定なら、現在のコンテキストを調べ、その接続先のエンジン ID を返すことを確認します。</summary>
     [Fact]
     public async Task ResolvesActiveContextAndEngineWhenNeitherIsConfigured()
     {
@@ -67,6 +72,7 @@ public sealed class DockerIdentitySettingsResolverTests
         Assert.Equal(new[] { "--context", "desktop-linux", "info", "--format", "{{.ID}}" }, calls[1]);
     }
 
+    /// <summary>明示したコンテキストで照会したエンジン ID が設定値と一致すると、設定どおりの組を返すことを確認します。</summary>
     [Fact]
     public async Task PreservesExplicitContextAndExpectedEngineWhenTheyMatch()
     {
@@ -86,6 +92,7 @@ public sealed class DockerIdentitySettingsResolverTests
         Assert.Equal(new[] { "--context", "named-context", "info", "--format", "{{.ID}}" }, capturedArguments);
     }
 
+    /// <summary>選んだコンテキストのエンジン ID が設定値と違う場合は例外を返し、そのメッセージに双方の ID を含めないことを確認します。</summary>
     [Fact]
     public async Task RejectsConfiguredEngineThatDoesNotMatchSelectedContext()
     {
@@ -101,6 +108,7 @@ public sealed class DockerIdentitySettingsResolverTests
         Assert.DoesNotContain("current-engine", exception.Message);
     }
 
+    /// <summary>現在のコンテキストを調べるコマンドが終了コード1で失敗すると、コンテキストの照会失敗と終了コードを含む例外を返すことを確認します。</summary>
     [Fact]
     public async Task ReportsContextLookupFailureWithoutReturningPartialIdentity()
     {
@@ -115,6 +123,7 @@ public sealed class DockerIdentitySettingsResolverTests
         Assert.Contains("exited with code 1", exception.Message);
     }
 
+    /// <summary>指定コンテキストのエンジン ID が空白だけなら、有効な ID がない理由と、確認に使える Docker コマンドを例外に含めることを確認します。</summary>
     [Fact]
     public async Task ReportsEmptyEngineIdentityAsActionableFailure()
     {

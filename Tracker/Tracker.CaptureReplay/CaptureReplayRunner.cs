@@ -98,7 +98,7 @@ internal static class CaptureReplayRunner
             latencyAnalyzer?.FormatLines() ?? []);
     }
 
-    /// <summary>Replay only inputs admitted to the engine, in their recorded order and settings generation.</summary>
+    /// <summary>記録時の設定と順序で再計算する。旧方式を含む録画は保存結果の閲覧に限定する。</summary>
     public static ReplaySummary Run(
         RecordingMcapSnapshot recording,
         IReadOnlyList<Condition> detailFilters,
@@ -108,6 +108,10 @@ internal static class CaptureReplayRunner
         ArgumentNullException.ThrowIfNull(recording);
         RecordingMcapReplayContractValidator.Validate(recording);
         var settingsByGeneration = RecordingMcapSettingsValidator.ReadAll(recording);
+        if (settingsByGeneration.Values.Any(settings => settings.RobotTrackingMode != RobotTrackingMode.ErForce))
+        {
+            throw new NotSupportedException("従来方式 Duck の録画は再計算できません。--recalculate を外して保存結果を再生してください。");
+        }
         var initialConfiguration = recording.EffectiveConfigurations[0];
         var initialSettings = settingsByGeneration[initialConfiguration.GenerationId];
         var engine = new TrackerEngine();

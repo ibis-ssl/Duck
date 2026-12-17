@@ -44,12 +44,46 @@ internal static class RuntimeMatchRecordingHostRunner
 
             if (!RecordingMcapHostFailure.WasFatal(failure))
             {
-                recording.Publish(pending);
+                if (!recording.Publish(pending))
+                {
+                    PreserveIncomplete(null, pending?.Writer);
+                }
             }
+            else
+            {
+                PreserveIncomplete(recording.DetachForIncompletePreservation(), pending?.Writer);
+            }
+        }
+        catch
+        {
+            PreserveIncomplete(recording.DetachForIncompletePreservation(), pending?.Writer);
+            throw;
         }
         finally
         {
             recording.Discard(pending);
+        }
+    }
+
+    private static void PreserveIncomplete(
+        Tracker.Diagnostics.Mcap.RecordingMcapWriter? sessionWriter,
+        Tracker.Diagnostics.Mcap.RecordingMcapWriter? pendingWriter)
+    {
+        var writer = pendingWriter ?? sessionWriter;
+        if (writer is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var snapshot = writer.PreserveAsIncomplete();
+            Console.Error.WriteLine(
+                $"Retained structurally validated interrupted RuntimeHost recording {snapshot.Manifest.RecordingId} as .mcap.incomplete; raw packets: {snapshot.RawPackets.Count}.");
+        }
+        catch (Exception exception)
+        {
+            Console.Error.WriteLine($"Could not publish interrupted RuntimeHost recording; the original .mcap.partial is preserved: {exception.Message}");
         }
     }
 }

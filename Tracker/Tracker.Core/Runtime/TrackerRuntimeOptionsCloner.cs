@@ -25,11 +25,17 @@ internal static class TrackerRuntimeOptionsCloner
     /// </summary>
     /// <param name="settings">複製元の engine 設定。</param>
     /// <returns>値を複製した engine 設定。</returns>
-    public static TrackerEngineSettings CloneSettings(TrackerEngineSettings settings)
+    public static TrackerEngineSettings CloneSettings(TrackerEngineSettings settings) =>
+        CloneSettings(settings, settings.ObservationRegion);
+
+    internal static TrackerEngineSettings CloneSettings(TrackerEngineSettings settings, TrackerObservationRegion? region)
     {
         return new TrackerEngineSettings
         {
             ProfileName = settings.ProfileName,
+            RobotTrackingMode = settings.RobotTrackingMode,
+            ErForceNearbyIdRejection = settings.ErForceNearbyIdRejection,
+            ObservationRegion = region,
             ReorderWindowNs = settings.ReorderWindowNs,
             MergeWindowNs = settings.MergeWindowNs,
             GeometryResetFieldLengthThresholdMm = settings.GeometryResetFieldLengthThresholdMm,

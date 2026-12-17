@@ -5,14 +5,17 @@ namespace Tracker.Diagnostics.Mcap;
 /// <summary>Validates replay-required settings and ordered geometry reset events for a recording.</summary>
 public static class RecordingMcapReplayContractValidator
 {
-    /// <summary>Rejects recordings that cannot reproduce their effective settings and geometry reset events.</summary>
-    public static void Validate(RecordingMcapSnapshot recording)
+    /// <summary>録画の実効設定と形状変更イベントが再現可能かを厳格に検査する。</summary>
+    public static void Validate(RecordingMcapSnapshot recording) => Validate(recording, allowMissingAreaSelection: false);
+
+    internal static void Validate(RecordingMcapSnapshot recording, bool allowMissingAreaSelection)
     {
-        var settingsByGeneration = ValidateInputContract(recording);
+        var settingsByGeneration = ValidateInputContract(recording, allowMissingAreaSelection);
         ValidateGeometryResetEvents(recording, settingsByGeneration);
     }
 
-    private static IReadOnlyDictionary<string, TrackerEngineSettings> ValidateInputContract(RecordingMcapSnapshot recording)
+    private static IReadOnlyDictionary<string, TrackerEngineSettings> ValidateInputContract(
+        RecordingMcapSnapshot recording, bool allowMissingAreaSelection)
     {
         ArgumentNullException.ThrowIfNull(recording);
         if (recording.PacketContexts.Any(context =>
@@ -22,7 +25,7 @@ public static class RecordingMcapReplayContractValidator
             throw new InvalidDataException("Recording MCAP late-input context must include its decoded engine update order.");
         }
 
-        var settingsByGeneration = RecordingMcapSettingsValidator.ReadAll(recording);
+        var settingsByGeneration = RecordingMcapSettingsValidator.ReadAll(recording, allowMissingAreaSelection);
         ValidateSettingsGenerationOrder(recording, settingsByGeneration);
         RecordingMcapReader.ValidateAssociatedGeometryUpdates(
             recording.RawPackets, recording.EffectiveConfigurations, recording.PacketContexts, recording.ControlEvents);
@@ -86,7 +89,15 @@ public static class RecordingMcapReplayContractValidator
         IReadOnlyDictionary<string, TrackerEngineSettings> settingsByGeneration)
     {
         var initialConfiguration = recording.EffectiveConfigurations[0];
-        var initialSettings = GetSettings(settingsByGeneration, initialConfiguration.GenerationId);
+        // 旧方式の録画も検証できるように、フィールド変更の判定に必要な設定と入力だけを渡す。
+        // 検出結果をエンジンへ再投入したり、録画の追跡方式を変更したりしない。
+        var geometrySettings = settingsByGeneration.ToDictionary(pair => pair.Key, pair => new TrackerEngineSettings
+        {
+            ProfileName = pair.Value.ProfileName,
+            GeometryResetFieldLengthThresholdMm = pair.Value.GeometryResetFieldLengthThresholdMm,
+            GeometryResetFieldWidthThresholdMm = pair.Value.GeometryResetFieldWidthThresholdMm,
+        });
+        var initialSettings = GetSettings(geometrySettings, initialConfiguration.GenerationId);
         var engine = new TrackerEngine();
         if (initialConfiguration.InitialGeometryBase64 is { } initialGeometryBase64)
         {
@@ -111,7 +122,7 @@ public static class RecordingMcapReplayContractValidator
             var generationId = context?.ConfigurationGenerationId
                 ?? orderEvents.FirstOrDefault()?.ConfigurationGenerationId
                 ?? throw new InvalidDataException($"Recording MCAP update order {order} has no effective settings generation.");
-            var settings = GetSettings(settingsByGeneration, generationId);
+            var settings = GetSettings(geometrySettings, generationId);
 
             SSL_WrapperPacket? packet = null;
             if (context is not null)
@@ -126,6 +137,7 @@ public static class RecordingMcapReplayContractValidator
                 var rawPayload = rawBySequence[context.PacketSequence].Payload;
                 _ = SslVisionGeometryValidator.ExtractWrapperPacketGeometry(rawPayload);
                 packet = SSL_WrapperPacket.Parser.ParseFrom(rawPayload);
+                packet.Detection = null;
             }
             else
             {

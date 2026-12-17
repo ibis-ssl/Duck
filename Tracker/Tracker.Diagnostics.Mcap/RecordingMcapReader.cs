@@ -17,11 +17,11 @@ public static class RecordingMcapReader
         return ReadCore(path, allowPartialPath: false);
     }
 
-    /// <summary>Read saved results after verifying the recording against its recorded inputs.</summary>
+    /// <summary>録画の整合性を検査して保存済み結果を読む。結果がある場合、領域項目そのものの欠落だけを許容する。</summary>
     public static RecordingMcapSnapshot ReadForPlayback(string path) =>
-        ReadCore(path, allowPartialPath: false);
+        ReadCore(path, allowPartialPath: false, allowMissingAreaSelection: true);
 
-    /// <summary>Validate match recordings selected through diagnostics.</summary>
+    /// <summary>診断で選んだ試合録画を、再計算や録画確定と同じ厳格さで検査する。</summary>
     public static void ValidateIfRecording(string path, McapReaderFactory reader)
     {
         if (reader.ReadChannels().Any(channel => channel.Topic == RecordingMcapWriter.ManifestTopic
@@ -29,7 +29,7 @@ public static class RecordingMcapReader
             || channel.Topic == RecordingMcapWriter.PacketContextTopic
             || channel.Topic == RecordingMcapWriter.ResultTopic))
         {
-            _ = ReadForPlayback(path);
+            _ = Read(path);
         }
     }
 
@@ -38,16 +38,36 @@ public static class RecordingMcapReader
         return ReadCore(path, allowPartialPath: true);
     }
 
-    private static RecordingMcapSnapshot ReadCore(string path, bool allowPartialPath)
+    /// <summary>Validate a structurally complete capture retained from an interrupted host run.</summary>
+    internal static RecordingMcapSnapshot ValidateIncompleteArchive(string path)
+    {
+        if (!path.EndsWith(".mcap.incomplete", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException("Interrupted capture archives must use the .mcap.incomplete suffix.");
+        }
+
+        return ReadCore(path, allowPartialPath: false, allowIncompletePath: true);
+    }
+
+    private static RecordingMcapSnapshot ReadCore(
+        string path, bool allowPartialPath, bool allowIncompletePath = false, bool allowMissingAreaSelection = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        var incompletePath = path.EndsWith(".mcap.incomplete", StringComparison.OrdinalIgnoreCase);
+        if (incompletePath && !allowIncompletePath)
+        {
+            throw new InvalidDataException("Interrupted .mcap.incomplete recordings are not accepted for normal playback.");
+        }
+
         if (!allowPartialPath && path.EndsWith(".mcap.partial", StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidDataException("未完成の .mcap.partial 録画は通常再生へ読み込めません。");
         }
 
-        if ((!allowPartialPath || !path.EndsWith(".mcap.partial", StringComparison.OrdinalIgnoreCase))
+        if (!incompletePath
+            && ((!allowPartialPath || !path.EndsWith(".mcap.partial", StringComparison.OrdinalIgnoreCase))
             && !Path.GetExtension(path).Equals(".mcap", StringComparison.OrdinalIgnoreCase))
+        )
         {
             throw new InvalidDataException("録画 MCAP の読取には完成名 .mcap を指定してください。");
         }
@@ -354,7 +374,8 @@ public static class RecordingMcapReader
                 Results = results,
             };
             ValidateResults(snapshot);
-            RecordingMcapReplayContractValidator.Validate(snapshot);
+            RecordingMcapReplayContractValidator.Validate(
+                snapshot, allowMissingAreaSelection: allowMissingAreaSelection && results.Count > 0);
             return snapshot;
         }
         catch (InvalidDataException)

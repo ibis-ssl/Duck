@@ -12,6 +12,7 @@ namespace Tracker.Tests;
 /// </summary>
 public sealed class RuntimeMatchRecordingMissingLateOrderReviewTests
 {
+    /// <summary>構造が正常な MCAP でも、遅着した入力のフィールド情報の記録と更新順序が欠ければ、コマンドラインでの再計算が失敗することを確認します。</summary>
     [Fact]
     public void NR17702_CliRejectsCompleteMcapWithLateGeometryEventsAndOrderOmitted()
     {

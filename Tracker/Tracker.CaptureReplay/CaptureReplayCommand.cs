@@ -5,7 +5,7 @@ using Tracker.Diagnostics.Mcap;
 
 namespace Tracker.CaptureReplay;
 
-/// <summary>The argument entry used by the CaptureReplay executable.</summary>
+/// <summary>録画の再生と比較コマンドの入口。</summary>
 public static class CaptureReplayCommand
 {
     private static readonly JsonSerializerOptions PlaybackJson = new(JsonSerializerDefaults.Web)
@@ -13,15 +13,20 @@ public static class CaptureReplayCommand
         NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals,
     };
 
-    /// <summary>Run CaptureReplay arguments and write the normal command output.</summary>
+    /// <summary>コマンドを実行し、結果と診断を標準出力・標準エラーへ書き出す。</summary>
     public static int Run(string[] args) => Run(args, Console.Out, Console.Error);
 
-    /// <summary>Run CaptureReplay arguments with caller-provided output streams.</summary>
+    /// <summary>コマンドを実行し、結果と診断を指定の出力先に分けて書き出す。</summary>
     public static int Run(string[] args, TextWriter output, TextWriter errorOutput)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(errorOutput);
+
+        if (args is ["compare-robots", ..])
+        {
+            return RobotComparisonCommand.Run(args[1..], output, errorOutput);
+        }
 
         var options = ReplayOptions.Parse(args);
         if (options.ShowHelp)
@@ -37,6 +42,19 @@ public static class CaptureReplayCommand
             return 2;
         }
 
+        try
+        {
+            return Replay(options, output, errorOutput);
+        }
+        catch (NotSupportedException error)
+        {
+            errorOutput.WriteLine(error.Message);
+            return 2;
+        }
+    }
+
+    private static int Replay(ReplayOptions options, TextWriter output, TextWriter errorOutput)
+    {
         var inputPaths = ReplayInputPathResolver.Resolve(options.CapturePath!, options.SettingsPath);
         if (inputPaths.CapturePath.EndsWith(".mcap", StringComparison.OrdinalIgnoreCase)
             || inputPaths.CapturePath.EndsWith(".mcap.partial", StringComparison.OrdinalIgnoreCase))
@@ -61,8 +79,17 @@ public static class CaptureReplayCommand
                 var playback = RecordingMcapReader.ReadForPlayback(inputPaths.CapturePath);
                 if (!playback.HasRecordedResults)
                 {
-                    errorOutput.WriteLine("MCAP に通常再生用の結果がありません。再計算には --recalculate を指定してください。");
+                    var canRecalculate = playback.EffectiveConfigurations.All(config =>
+                        RecordingMcapSettingsValidator.Read(config).RobotTrackingMode == RobotTrackingMode.ErForce);
+                    errorOutput.WriteLine(canRecalculate
+                        ? "MCAP に通常再生用の結果がありません。再計算には --recalculate を指定してください。"
+                        : "MCAP に通常再生用の結果がありません。従来方式 Duck の録画は再計算できません。");
                     return 2;
+                }
+
+                foreach (var configuration in playback.EffectiveConfigurations.Where(config => !config.HasRecordedAreaSelection))
+                {
+                    errorOutput.WriteLine($"観測領域は不明です（設定世代 {JsonSerializer.Serialize(configuration.GenerationId)}）。保存済み結果を表示します。");
                 }
 
                 WritePlayback(output, playback);
@@ -87,6 +114,11 @@ public static class CaptureReplayCommand
         }
 
         var settings = TrackerSettingsFactory.Create(options.ProfileName, inputPaths.SettingsPath, options.SettingsOverrides);
+        if (settings.RobotTrackingMode != RobotTrackingMode.ErForce)
+        {
+            errorOutput.WriteLine("従来方式 Duck の設定では再計算できません。");
+            return 2;
+        }
         var legacySummary = CaptureReplayRunner.Run(
             inputPaths.CapturePath,
             settings,
