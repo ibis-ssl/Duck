@@ -68,7 +68,7 @@ public sealed partial class TrackerEngine
 
         pendingDetections.Clear();
         maxSeenDetectionTimestampNs = null;
-        previousCameraOutput = null;
+        lastAnnouncedBallFrame = null;
         pendingPrimaryBallId = null;
         cameraBallTrackStates.Clear();
         latestBallContactStates.Clear();
@@ -198,14 +198,19 @@ public sealed partial class TrackerEngine
             FrameNumber = committedFrame.FrameNumber,
             ProfileName = activeProfileName,
         });
-        if (arrival is not null)
+        if (arrival is null)
         {
-            // 同じ時刻を再計算しても、通知済みの出来事を繰り返さない。
-            previousContactState = previousCameraOutput?.LatestContact;
-            previousLeftFieldState = previousCameraOutput?.BallLeftField;
-            kickDetected = committedFrame.KickedBall is { } kick
-                && previousCameraOutput?.KickedBall?.StartTimestampNs != kick.StartTimestampNs;
+            NotifyBallChanges(committedFrame, previousContactState, previousLeftFieldState, kickDetected, emittedEvents);
         }
+    }
+
+    private void NotifyBallChanges(
+        TrackerFrame committedFrame,
+        BallContactState? previousContactState,
+        BallLeftFieldState? previousLeftFieldState,
+        bool kickDetected,
+        List<TrackerEvent> emittedEvents)
+    {
         if (kickDetected)
         {
             emittedEvents.Add(new TrackerEvent
@@ -216,7 +221,7 @@ public sealed partial class TrackerEngine
             });
         }
 
-        if (DidBallContactChange(previousContactState, contactState))
+        if (DidBallContactChange(previousContactState, committedFrame.LatestContact))
         {
             emittedEvents.Add(new TrackerEvent
             {
@@ -226,7 +231,7 @@ public sealed partial class TrackerEngine
             });
         }
 
-        if (DidBallLeaveField(previousLeftFieldState, ballLeftFieldState))
+        if (DidBallLeaveField(previousLeftFieldState, committedFrame.BallLeftField))
         {
             emittedEvents.Add(new TrackerEvent
             {

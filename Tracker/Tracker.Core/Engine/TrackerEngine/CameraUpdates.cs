@@ -6,7 +6,7 @@ public sealed partial class TrackerEngine
     private const int CameraObservationLimit = 64;
     private bool cameraUpdates;
     private readonly long? replayArrivalOrder;
-    private TrackerFrame? previousCameraOutput;
+    private TrackerFrame? lastAnnouncedBallFrame;
     private int? pendingPrimaryBallId;
 
     private bool RejectCameraObservation(BufferedDetection arrival, TrackerEngineSettings settings)
@@ -58,7 +58,17 @@ public sealed partial class TrackerEngine
         }
         current.CommitGroup(groups[^1], settings, frames, events, arrival: arrival);
         nextCommittedFrameNumber = current.nextCommittedFrameNumber;
-        previousCameraOutput = frames[0];
+        // 暫定の主球が確定済みの主球と異なる間は、通知も比較元の更新もしない。
+        // 後から同じ場外やキックが再び見えても、別の出来事として扱わない。
+        var frame = frames[0];
+        if (frame.PrimaryBallTrackId == lastCommittedPrimaryBall?.InternalTrackId)
+        {
+            var kickDetected = frame.KickedBall is { } kick
+                && lastAnnouncedBallFrame?.KickedBall?.StartTimestampNs != kick.StartTimestampNs;
+            NotifyBallChanges(frame, lastAnnouncedBallFrame?.LatestContact, lastAnnouncedBallFrame?.BallLeftField,
+                kickDetected, events);
+            lastAnnouncedBallFrame = frame;
+        }
         return frames;
     }
 
@@ -80,6 +90,5 @@ public sealed partial class TrackerEngine
         nextCameraBallTrackId = settled.nextCameraBallTrackId;
         nextMergedBallTrackId = settled.nextMergedBallTrackId;
         nextCommittedFrameNumber = settled.nextCommittedFrameNumber;
-        previousCameraOutput = settled.previousCameraOutput;
     }
 }

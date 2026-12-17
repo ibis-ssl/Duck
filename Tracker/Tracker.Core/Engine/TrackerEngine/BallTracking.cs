@@ -413,13 +413,22 @@ public sealed partial class TrackerEngine
         }
         var previousIndex = candidates.FindIndex(c => c.TrackedBall.InternalTrackId == previous.InternalTrackId);
         var next = candidates[0].MergedBall;
-        if (previousIndex < 0 || next.HasFreshObservation && (previousIndex == 0 || next.SourceCameraIds.Count > 1))
+        if (previousIndex < 0 || (previousIndex == 0 && next.HasFreshObservation))
         {
             pendingPrimaryBallId = null;
             return;
         }
         if (previousIndex == 0)
         {
+            return;
+        }
+
+        // 二台が一致しても、直前まで主球を見ていた別のカメラが未着なら交代を急がない。
+        var retained = candidates[previousIndex];
+        if (next.HasFreshObservation && next.SourceCameraIds.Count > 1
+            && (replayArrivalOrder is null || retained.MergedBall.SourceCameraIds.All(next.SourceCameraIds.Contains)))
+        {
+            pendingPrimaryBallId = null;
             return;
         }
 
@@ -435,7 +444,6 @@ public sealed partial class TrackerEngine
             pendingPrimaryBallId = next.InternalTrackId;
         }
 
-        var retained = candidates[previousIndex];
         candidates.RemoveAt(previousIndex);
         candidates.Insert(0, retained);
     }

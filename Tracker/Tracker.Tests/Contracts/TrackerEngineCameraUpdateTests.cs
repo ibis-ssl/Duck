@@ -302,6 +302,75 @@ public sealed class TrackerEngineCameraUpdateTests
         }
     }
 
+    /// <summary>三台目が暫定の主球交代を取り消したとき、同じ場外と継続中の接触を二度通知しない。</summary>
+    /// <param name="established">三台目が以前から主球を観測していたか。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CorrectingThePreviewBallCannotRepeatAnExitOrContact(bool established)
+    {
+        var engine = new TrackerEngine();
+        engine.Update(CreateGeometryPacket(), Live);
+        var exits = new List<long>();
+        var changes = new List<bool>();
+        for (uint i = 0; i < 8; i++)
+        {
+            var count = established || i >= 4 ? 3 : 2;
+            for (uint camera = 0; camera < count; camera++)
+            {
+                var packet = CreateDetectionPacket(i, camera, balls: [CreateBall(i == 4 && camera < 2 ? 0 : 6010)],
+                    robotsYellow: [CreateRobot(4, 5895)], captureTimeSeconds: 1 + i * 0.016);
+                var update = engine.Update(packet, Live);
+                var frame = Assert.Single(update.CommittedFrames);
+                if (established)
+                {
+                    Assert.Equal(6010, frame.Balls[0].XMm, 6);
+                }
+                foreach (var notification in update.EmittedEvents)
+                {
+                    if (notification.Kind == TrackerEventKind.BallLeftField)
+                    {
+                        exits.Add(frame.BallLeftField!.CrossingTimestampNs);
+                    }
+                    if (notification.Kind == TrackerEventKind.ContactChanged)
+                    {
+                        changes.Add(frame.LatestContact?.IsInContact == true);
+                    }
+                }
+            }
+        }
+
+        Assert.Equal([1_000_000_000L], exits);
+        Assert.Equal([true], changes);
+    }
+
+    /// <summary>主球が一時的に別の球へ移って戻っても、同じキックの通知は一回に限る。</summary>
+    /// <param name="established">三台目が以前から主球を観測していたか。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CorrectingThePreviewBallCannotRepeatAKick(bool established)
+    {
+        var engine = new TrackerEngine();
+        var kicks = new List<long>();
+        for (uint i = 0; i < 18; i++)
+        {
+            var count = established || i >= 14 ? 3 : 2;
+            for (uint camera = 0; camera < count; camera++)
+            {
+                var packet = CreateDetectionPacket(i, camera, balls: [CreateBall(i == 14 && camera < 2 ? 3000 : i * 70)],
+                    robotsYellow: i == 0 ? [CreateRobot(4, 80)] : [], captureTimeSeconds: 1 + i * 0.016);
+                var update = engine.Update(packet, Live);
+                foreach (var notification in update.EmittedEvents.Where(e => e.Kind == TrackerEventKind.KickDetected))
+                {
+                    kicks.Add(Assert.Single(update.CommittedFrames).KickedBall!.StartTimestampNs);
+                }
+            }
+        }
+
+        Assert.Equal([1_000_000_000L], kicks);
+    }
+
     /// <summary>後着を許す時間幅を広く指定しても、保持上限で確定した撮影を再処理しない。</summary>
     [Fact]
     public void RejectsObservationsEvictedByTheReplayBound()
