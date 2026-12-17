@@ -1,5 +1,7 @@
 # 得点後のボールを中央へ戻す試験（#280）
 
+> **この報告の対象は、ボールを一度だけ戻す固定版 [`cb72999e`](https://github.com/ibis-ssl/Duck/commit/cb72999edd7177ccc96ccd5dad82c041998e450b) です。** その後の [子PR #372 の比較結果](https://github.com/ibis-ssl/Duck/pull/372#issuecomment-7817749023) では、審判が同じ停止で距離を理由に待つ場合の再配置を追加しました。以下の Windows 試走はその変更前の記録であり、再配置版を Windows で確認した結果ではありません。
+
 [#203](https://github.com/ibis-ssl/Duck/issues/203) のうち、Windows 標準試合で得点後に**ボールだけを一度中央へ戻す**補助です。[旧案 #204](https://github.com/ibis-ssl/Duck/pull/204) の試走を参考にしました。審判のキックオフ条件や、正規の配置指令は変えていません。
 
 ## 最新の FA780 標準試走（2026-12-18 JST）
