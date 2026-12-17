@@ -6,8 +6,10 @@ using Tracker.RuntimeHost;
 
 namespace Tracker.Tests;
 
+/// <summary>入出力側が停止要求に応じないときに、制御メッセージの中継が戻る条件を確認します。</summary>
 public sealed class RuntimeIdentityControlNonCooperativeLivenessTests
 {
+    /// <summary>行の書き込みやバッファーの書き出しが同期的に止まっても、その解除を待たずに中継が終了することを確認します。</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -38,6 +40,7 @@ public sealed class RuntimeIdentityControlNonCooperativeLivenessTests
         Assert.NotEqual(130, result);
     }
 
+    /// <summary>バッファーの書き出しがキャンセルを無視しても、期限に達すると処理の解放を待たずに中継が終了することを確認します。</summary>
     [Fact]
     public async Task RelayReturnsWhenFlushIgnoresCancellationToken()
     {
@@ -77,6 +80,7 @@ public sealed class RuntimeIdentityControlNonCooperativeLivenessTests
         }
     }
 
+    /// <summary>入力の読み取りがキャンセルを無視しても、期限に達すると中継が終了コード2を返すことを確認します。</summary>
     [Fact]
     public async Task RelayReturnsWhenInputReadIgnoresCancellationToken()
     {

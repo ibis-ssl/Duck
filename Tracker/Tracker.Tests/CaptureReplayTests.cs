@@ -15,6 +15,34 @@ public class CaptureReplayTests : IClassFixture<TrackerContractFixture>
 {
     private readonly TrackerContractFixture fixture;
 
+    /// <summary>旧メタデータの有無や形式が異なっても、従来方式の録画を現行方式で計算しない。</summary>
+    /// <param name="metadata">録画の設定情報。</param>
+    [Theory]
+    [InlineData("""{"ResolvedTrackerOptions":{"EngineSettings":{"RobotTrackingMode":"Duck"}}}""")]
+    [InlineData("""{"ResolvedTrackerOptions":{"EngineSettings":{"ProfileName":"sim"}}}""")]
+    [InlineData("""{"TrackerOptions":{"Profiles":{"sim":{}}}}""")]
+    [InlineData("""{"Tracker":{"RobotTrackingMode":"Duck","Profiles":{"sim":{}}}}""")]
+    public void RejectsLegacyRobotTrackingMetadata(string metadata)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var capture = Path.Combine(directory.FullName, "packets.jsonl.gz");
+            var settings = Path.Combine(directory.FullName, "recorded.json");
+            WriteEmptyCapture(capture);
+            File.WriteAllText(settings, metadata);
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            Assert.Equal(2, CaptureReplayCommand.Run(["--capture", capture, "--settings", settings], output, error));
+            Assert.Contains("再計算できません", error.ToString());
+            Assert.Empty(output.ToString());
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     public CaptureReplayTests(TrackerContractFixture fixture)
     {
         this.fixture = fixture;
@@ -215,11 +243,18 @@ public class CaptureReplayTests : IClassFixture<TrackerContractFixture>
                   "ResolvedTrackerOptions": {
                     "EngineSettings": {
                       "ProfileName": "sim",
+                      "RobotTrackingMode": "ErForce",
                       "ReorderWindowNs": 123,
                       "MergeWindowNs": 456,
                       "KalmanInitialVelocityVariance": 111,
                       "KalmanProcessNoiseScale": 222,
                       "MeasurementNoiseVarianceScale": 333,
+                      "ObservationRegion": {
+                        "MinXMm": -20,
+                        "MaxXMm": 20,
+                        "MinYMm": -20,
+                        "MaxYMm": 20
+                      },
                       "RobotTracker": {
                         "IdentitySwitchDistanceMm": 145,
                         "OrientationMeasurementNoiseRad": 0.07,
@@ -248,6 +283,7 @@ public class CaptureReplayTests : IClassFixture<TrackerContractFixture>
             Assert.Equal(111d, settings.KalmanInitialVelocityVariance);
             Assert.Equal(222d, settings.KalmanProcessNoiseScale);
             Assert.Equal(333d, settings.MeasurementNoiseVarianceScale);
+            Assert.Null(settings.ObservationRegion);
             Assert.Equal(145d, settings.RobotTracker.IdentitySwitchDistanceMm);
             Assert.Equal(0.07d, settings.RobotTracker.OrientationMeasurementNoiseRad);
             Assert.Equal(0.08d, settings.RobotTracker.OrientationProcessNoise);
@@ -294,6 +330,7 @@ public class CaptureReplayTests : IClassFixture<TrackerContractFixture>
             line => line.StartsWith("trackerComparison ", StringComparison.Ordinal));
     }
 
+    /// <summary>再生時もライブ比較と同じ規則で TIGERs の役割を決め、送信元名と接続先から同じ識別キーを得ることを確認します。</summary>
     [Fact]
     public void SnapshotReplayInput_ResolvesComparisonIdentityWithTheLiveSourceContract()
     {

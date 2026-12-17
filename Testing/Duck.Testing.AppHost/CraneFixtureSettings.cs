@@ -31,7 +31,7 @@ public sealed record CraneFixtureSettings(string TeamName, string TeamColor)
         if (teamColor != YellowTeamColor)
         {
             throw new InvalidOperationException(
-                $"This acceptance fixture supports {TeamColorConfigurationKey}={YellowTeamColor} only; received '{teamColor}'.");
+                $"This acceptance fixture supports {TeamColorConfigurationKey}={YellowTeamColor} only.");
         }
 
         return new CraneFixtureSettings(teamName, teamColor);

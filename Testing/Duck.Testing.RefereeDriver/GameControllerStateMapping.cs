@@ -30,6 +30,9 @@ internal static class GameControllerStateMapping
     {
         if (matchState.ValueKind != JsonValueKind.Object)
             return null;
+        if (!TryReadTeamScore(matchState, "BLUE", out var blueScore) ||
+            !TryReadTeamScore(matchState, "YELLOW", out var yellowScore))
+            return null;
         var command = ReadTypeName(matchState, "command") switch
         {
             "HALT" => GameControllerCommandKind.Halt,
@@ -57,10 +60,11 @@ internal static class GameControllerStateMapping
             ? null
             : new(command, phase, ReadStageName(matchState), ReadDuration(matchState),
                 ReadTypeName(matchState, "nextCommand"), ReadTeamName(matchState, "nextCommand"),
-                ReadTeamScore(matchState, "BLUE"), ReadTeamScore(matchState, "YELLOW"),
+                blueScore, yellowScore,
                 ReadPlacementCoordinate(matchState, "x"), ReadPlacementCoordinate(matchState, "y"),
                 ReadTeamName(matchState, "command"), ReadTeamName(matchState, "gameState"),
-                ReadTeamBoolean(matchState, "BLUE", "onPositiveHalf"));
+                ReadTeamBoolean(matchState, "BLUE", "onPositiveHalf"),
+                ReadTeamProperty(matchState, "BLUE", "name"), ReadTeamProperty(matchState, "YELLOW", "name"));
     }
 
     /// <summary>指令と試合状態がともに対応する組だけを一致とし、列挙値の数値を相互変換しない。</summary>
@@ -124,6 +128,26 @@ internal static class GameControllerStateMapping
             : api.PhaseForTeam == expectedTeam;
     }
 
+    internal static bool MatchesPlacementNextCommand(Referee.Types.Command? udp, string? command, string? team) =>
+        (udp, command, team) is (Referee.Types.Command.DirectFreeBlue, "DIRECT", "BLUE")
+            or (Referee.Types.Command.DirectFreeYellow, "DIRECT", "YELLOW")
+            or (Referee.Types.Command.ForceStart, "FORCE_START", "UNKNOWN");
+
+    internal static bool MatchesPostGame(
+        GameControllerMatchSnapshot? api, RefereeCommandSnapshot udp, bool allowMissingScores)
+    {
+        if (udp.Stage != Referee.Types.Stage.PostGame || api?.Stage != "POST_GAME" ||
+            !MatchesUdpCommand(api, udp))
+            return false;
+
+        var blue = udp.HasBlueTeamInfo && udp.HasBlueScore ? udp.BlueScore : (uint?)null;
+        var yellow = udp.HasYellowTeamInfo && udp.HasYellowScore ? udp.YellowScore : (uint?)null;
+        return MatchesScore(blue, api.BlueScore) && MatchesScore(yellow, api.YellowScore);
+
+        bool MatchesScore(uint? udpScore, uint? apiScore) =>
+            udpScore is null || apiScore is null ? allowMissingScores : udpScore == apiScore;
+    }
+
     /// <summary>対象の状態オブジェクトに文字列のtypeが明示された場合だけ名前を読む。</summary>
     private static string? ReadTypeName(JsonElement matchState, string propertyName) =>
         matchState.TryGetProperty(propertyName, out var state) &&
@@ -154,13 +178,30 @@ internal static class GameControllerStateMapping
             : null;
     }
 
-    private static uint? ReadTeamScore(JsonElement matchState, string teamName)
+    private static string? ReadTeamProperty(JsonElement matchState, string teamName, string propertyName) =>
+        matchState.TryGetProperty("teamState", out var teams) && teams.ValueKind == JsonValueKind.Object &&
+        teams.TryGetProperty(teamName, out var team) && team.ValueKind == JsonValueKind.Object &&
+        team.TryGetProperty(propertyName, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+
+    private static bool TryReadTeamScore(JsonElement matchState, string teamName, out uint? score)
     {
-        if (!matchState.TryGetProperty("teamState", out var teams) || teams.ValueKind != JsonValueKind.Object ||
-            !teams.TryGetProperty(teamName, out var team) || team.ValueKind != JsonValueKind.Object ||
-            !team.TryGetProperty("goals", out var score) || !score.TryGetUInt32(out var value))
-            return null;
-        return value;
+        score = null;
+        if (!matchState.TryGetProperty("teamState", out var teams))
+            return true;
+        if (teams.ValueKind != JsonValueKind.Object)
+            return false;
+        if (!teams.TryGetProperty(teamName, out var team))
+            return true;
+        if (team.ValueKind != JsonValueKind.Object)
+            return false;
+        if (!team.TryGetProperty("goals", out var value) || value.ValueKind == JsonValueKind.Null)
+            return true;
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var parsed) || parsed < 0)
+            return false;
+        score = checked((uint)parsed);
+        return true;
     }
 
     private static bool? ReadTeamBoolean(JsonElement matchState, string teamName, string propertyName)

@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Tracker.Tests;
 
+/// <summary>DCP が起動処理を終える前に識別情報を引き渡せることを検証します。</summary>
 public sealed class ContainerIdentityHandoffLifecycleTests
 {
     private const string RunId = "run-lifecycle-order";
@@ -16,6 +17,7 @@ public sealed class ContainerIdentityHandoffLifecycleTests
     private const string ContainerId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     private const string EngineId = "engine-lifecycle-order";
 
+    /// <summary>DCP が資源を待ち、ホストの起動も完了していない段階で、対象の資源キーが実行側に渡ることを確認します。</summary>
     [Fact]
     public async Task HandoffRunsDuringStartingAsyncWhileDcpStartWaitsForResources()
     {

@@ -304,6 +304,7 @@ internal static class ContainerIdentityExecHandoff
 internal sealed class DockerCliCommandRunner : IDockerStdioCommandRunner, IDockerCliForegroundSessionRunner
 {
     private readonly string executablePath;
+    private readonly TimeProvider clock;
     private readonly IDockerCliChildProcessFactory childProcessFactory;
     private readonly object processLock = new();
     private readonly SemaphoreSlim boundedCommandGate = new(1, 1);
@@ -312,8 +313,10 @@ internal sealed class DockerCliCommandRunner : IDockerStdioCommandRunner, IDocke
 
     internal DockerCliCommandRunner(
         string executablePath,
-        IDockerCliChildProcessFactory? childProcessFactory = null)
+        IDockerCliChildProcessFactory? childProcessFactory = null,
+        TimeProvider? timeProvider = null)
     {
+        clock = timeProvider ?? TimeProvider.System;
         this.executablePath = executablePath;
         this.childProcessFactory = childProcessFactory ?? new DockerCliChildProcessFactory();
     }
@@ -349,8 +352,8 @@ internal sealed class DockerCliCommandRunner : IDockerStdioCommandRunner, IDocke
         if (maximumOutputCharacters <= 0) throw new ArgumentOutOfRangeException(nameof(maximumOutputCharacters));
         if (timeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(timeout));
 
-        var timer = Stopwatch.StartNew();
-        using var operationDeadline = new CancellationTokenSource(GetOperationWindow(timeout));
+        var timer = clock.GetTimestamp();
+        using var operationDeadline = new CancellationTokenSource(GetOperationWindow(timeout), clock);
         using var operationSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, operationDeadline.Token);
         using var commandSlot = await AcquireBoundedCommandSlotAsync(
             operationSource.Token, cancellationToken).ConfigureAwait(false);
@@ -422,8 +425,8 @@ internal sealed class DockerCliCommandRunner : IDockerStdioCommandRunner, IDocke
         if (maximumOutputCharacters <= 0) throw new ArgumentOutOfRangeException(nameof(maximumOutputCharacters));
         if (timeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(timeout));
 
-        var timer = Stopwatch.StartNew();
-        using var operationDeadline = new CancellationTokenSource(GetOperationWindow(timeout));
+        var timer = clock.GetTimestamp();
+        using var operationDeadline = new CancellationTokenSource(GetOperationWindow(timeout), clock);
         using var operationSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, operationDeadline.Token);
         using var commandSlot = await AcquireBoundedCommandSlotAsync(
             operationSource.Token, cancellationToken).ConfigureAwait(false);
@@ -581,12 +584,12 @@ internal sealed class DockerCliCommandRunner : IDockerStdioCommandRunner, IDocke
         }
     }
 
-    private static async Task RecoverProcessAsync(
+    private async Task RecoverProcessAsync(
         IDockerCliChildProcess process,
         Task waitTask,
         Task<string> outputTask,
         Task<string> errorTask,
-        Stopwatch timer,
+        long timer,
         TimeSpan timeout,
         Exception cause)
     {
@@ -602,7 +605,7 @@ internal sealed class DockerCliCommandRunner : IDockerStdioCommandRunner, IDocke
             }
         }
 
-        var remaining = timeout - timer.Elapsed;
+        var remaining = timeout - clock.GetElapsedTime(timer);
         if (remaining <= TimeSpan.Zero)
         {
             if (!process.HasExited)
@@ -612,7 +615,7 @@ internal sealed class DockerCliCommandRunner : IDockerStdioCommandRunner, IDocke
         }
         else if (!process.HasExited)
         {
-            using var recoveryDeadline = new CancellationTokenSource(remaining);
+            using var recoveryDeadline = new CancellationTokenSource(remaining, clock);
             try
             {
                 await process.WaitForExitAsync(recoveryDeadline.Token).ConfigureAwait(false);
@@ -644,11 +647,11 @@ internal sealed class DockerCliCommandRunner : IDockerStdioCommandRunner, IDocke
         catch (IOException) { }
     }
 
-    private static async Task DrainTaskWithinDeadlineAsync(Task task, Stopwatch timer, TimeSpan timeout)
+    private async Task DrainTaskWithinDeadlineAsync(Task task, long timer, TimeSpan timeout)
     {
         if (!task.IsCompleted)
         {
-            var remaining = timeout - timer.Elapsed;
+            var remaining = timeout - clock.GetElapsedTime(timer);
             if (remaining <= TimeSpan.Zero)
             {
                 throw new DockerCliProcessRecoveryException("Docker CLI output streams were not drained before the original deadline.",
@@ -657,7 +660,7 @@ internal sealed class DockerCliCommandRunner : IDockerStdioCommandRunner, IDocke
 
             try
             {
-                await task.WaitAsync(remaining).ConfigureAwait(false);
+                await task.WaitAsync(remaining, clock).ConfigureAwait(false);
             }
             catch (TimeoutException exception)
             {

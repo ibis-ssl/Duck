@@ -244,7 +244,9 @@ I81-Gで外部変更・未承認成果物・標準APIの不足を確認した場
 - `ASPIRE-004A` 実装報告書: `reports/pr28-aspire-004a-implementation-20260930.md`
 - 2026-09-30 の `ASPIRE-004A` 完了: `game-controller` を `robocupssl/ssl-game-controller:3.20.3` で追加し、Dockerの `--network host` 指定、固定した `ContainerImageAnnotation.Tag`、`224.5.23.1:11003` の単一送信元をAppHostに設定した。`referee-driver` で11003を受信し、初期 `HALT` と命令番号 `CommandCounter` の変化を確かめる。`ws://127.0.0.1:8082/api/control` に `NEXT_COMMAND` を送り、必要な場合は `FORCE_START` / `NORMAL_START` も送信して、試合進行を示す指令への遷移を確認する。Dockerを使わない関連試験と `AppHostApplicationModelTests` は、親側の最新履歴を取り込んだ後に17件中17件成功した。
 - 2026-09-30 の `ASPIRE-004A` 回帰確認: `Tracker.Tests` 全体は親側の最新履歴取り込み後 346 件中 335 件成功、11 件失敗。失敗 11 件は `ASPIRE-004A` 差分を含まない設計側の `HEAD` `65ff0bc` でも同じ 11 件が失敗し、代表例は `CaptureOn` が `tracker-snapshot-alignment.jsonl` に記録するトラッカー状態の時刻合わせ情報を読み取る際に、別の処理がファイルを使用中だったため、`ASPIRE-004A` 起因の新規回帰とは判定しない。
-- 2026-11-14 の作業開始時点: `ASPIRE-008` (#58) で PR #28 の最終レビュー、進捗同期、提出準備を進める。#55 Linux と #56 Windows は各Issueに記録された範囲で closed/completed、#57 macOS は非対応として `not_planned`、#58 と PR #28 は open。PR #28 の開始時点の HEAD は `6bd1ca6add4b8498153b0d61e5347a663c6ee50e`、一致する CI run `43579056215` は `.NET tests` success、Linux NET-002 / full-stack の2 jobsは skipped だった。最終レビュー結果と後続CIは PR #28 に記録する。
+- 2026-11-14 の `ASPIRE-008`（#58）着手時点で、#55（Linux）と #56（Windows）は各課題に記録した範囲で完了として閉じていた。#57（macOS）は非対応として閉じた（`not_planned`）。#58 と PR #28 は開いたままだった。
+  当時の PR #28 の先頭コミットは `6bd1ca6add4b8498153b0d61e5347a663c6ee50e`。このコミットの CI 実行 `43579056215` では `.NET tests` が成功した。Linux の NET-002（通信経路の確認）と full-stack（構成全体の受け入れ試験）の2件は実行しなかった。
+  この作業では、PR #28 の最終レビュー、進捗の同期、提出準備を進める。最終レビューとその後の CI の結果は PR #28 に記録する。
 - 2026-10-05 時点の直近の実装・検証記録: `ASPIRE-004A` では試合管理用の起動対象、`referee-driver` の状態遷移、UDP 11003を受信する `UdpRefereeCommandSource`、`GameControllerWebSocketControlClient` による制御と対象試験を実装した。当時は `ASPIRE-005` を継続し、準備完了確認と実際の通信による基本構成の一括受入を進めていた。一部の起動確認が通ったが、一括受入は未完了だった。
 
 ## 実装作業の分割（2026-09-29）
@@ -665,3 +667,9 @@ AppHost の資源登録は `base`・`comparison`・`match` から選ぶ。起動
 - `I14-CM4-HELPER-01` のうち受入試験の補助ファイルの整合性検査と片付けを子課題 [#175](https://github.com/ibis-ssl/Duck/issues/175) と下書き [PR #168](https://github.com/ibis-ssl/Duck/pull/168) に関連付けた。実装版 `30b53f7` は通常再レビューの必須指摘0件、終了処理の隔離回帰試験2件成功、自動CI 45962964653 成功。通常記録は[報告書](../../reports/issue14-cm4-helper-preflight-20261127.md)に統合した。独立最終レビューと実機受入は未実施。親課題 #14 は開いたままとする。
 
 - 子課題 #175 の独立最終指摘2件への通常修正を実施。共通一時配置の全4呼出元の例外保持と回収、および個別回収障害時の継続に限定。隔離試験12件成功。独立再確認、公開修正版CI、実機受入は未確認。[修正記録](../../reports/issue14-cm4-helper-preflight-20261127.md)。
+
+### 2026-12-13 #203 通常配置送信の速度対策
+
+- `I203-PLACEMENT-SEND-01`（小、実装・単体検証）：`main` `8451d9d` と既存の通常公式配置を基点に、Docker所有照合を起動時へ移す。起動時の固定接続先・完全転送IDを使い、通常送信に追加照会を入れず、失敗時のみ2秒以内の読み取り診断を行う。接続先とIDの取り直し・再送をしない回帰が完了条件。#246の担当切替・4区間ログ、得点後、`PK`、UDP転送設定は対象外。実測と独立レビューは残件。
+
+追加回帰14件を含む関連196件が成功した。全体は2,140件成功・2件失敗・4件省略で、失敗は今回変更しない子孫プロセス回収の2試験にある。同じ2件の失敗を未変更の`main` `8451d9d`でも再現した。実測時間短縮、球の到達と配置成功認定、独立レビューは未確認。

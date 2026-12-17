@@ -1027,7 +1027,7 @@ public class VisionLiveComparisonViewStateTests
     }
 
     /// <summary>
-    /// Numeric comparison uses the same selected tracker pair and render tick as Split / Overlay.
+    /// 数値比較は分割表示・重ね合わせ表示と同じ描画周期の TIGERs と ER-FORCE を使い、両者の時刻差を示すことを確認します。
     /// </summary>
     [Fact]
     public void VisionLiveComparisonViewState_TrackerDifferenceUsesSelectedSnapshotsAndShowsTimestampDelta()
@@ -1095,6 +1095,7 @@ public class VisionLiveComparisonViewStateTests
         Assert.Single(splitLayers[1].Field.Balls);
     }
 
+    /// <summary>同じ描画時点の Duck と外部トラッカーの時刻差・位置差を求め、片方や両方の欠落と比較対象外の入力を区別することを確認します。</summary>
     [Fact]
     public void VisionLiveComparisonViewState_TrackerDifferenceSupportsFrozenDuckPairsAndMissingSources()
     {

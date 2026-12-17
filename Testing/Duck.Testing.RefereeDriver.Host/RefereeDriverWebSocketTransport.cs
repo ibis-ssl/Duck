@@ -21,6 +21,17 @@ internal sealed class RefereeDriverWebSocketTransport : IGameControllerWebSocket
             connect, endpoint, json, cancellationToken).ConfigureAwait(false);
     }
 
+    public Task<bool> SendJsonAsync(
+        Uri endpoint,
+        string json,
+        Func<CancellationToken, Task<bool>> validateAfterInitialOutput,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return GameControllerWebSocketTransportOperations.SendJsonAsync(
+            connect, endpoint, json, validateAfterInitialOutput, cancellationToken);
+    }
+
     public Task<bool?> ReadAutoContinueAsync(Uri endpoint, CancellationToken cancellationToken) =>
         GameControllerWebSocketTransportOperations.ReadAutoContinueAsync(connect, endpoint, cancellationToken);
 

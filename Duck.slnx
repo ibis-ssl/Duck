@@ -1,5 +1,9 @@
 ﻿<Solution>
+  <Folder Name="/Configuration/">
+    <Project Path="Configuration/Configuration.Composition/Configuration.Composition.csproj" />
+  </Folder>
   <Folder Name="/Testing/">
+    <Project Path="Testing/Configuration.Composition.Tests/Configuration.Composition.Tests.csproj" />
     <Project Path="Testing/Duck.Testing.DevelopmentUdpTransfer/Duck.Testing.DevelopmentUdpTransfer.csproj" />
     <Project Path="Testing/Duck.Testing.RefereeDriver/Duck.Testing.RefereeDriver.csproj" />
     <Project Path="Testing/Duck.Testing.RefereeDriver.Host/Duck.Testing.RefereeDriver.Host.csproj" />

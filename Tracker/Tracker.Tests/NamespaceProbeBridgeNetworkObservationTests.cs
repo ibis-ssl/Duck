@@ -2,8 +2,10 @@ using System.Text.Json;
 
 namespace Tracker.Tests;
 
+/// <summary>ブリッジ接続の検証結果と、障害調査用に記録する情報の範囲を確認します。</summary>
 public sealed class NamespaceProbeBridgeNetworkObservationTests
 {
+    /// <summary>所有側の接続先をネットワーク ID で指定しても、追従側と同じネットワークの名前と ID を確定できることを確認します。</summary>
     [Theory]
     [InlineData("id", "id")]
     [InlineData("id", "name")]
@@ -33,6 +35,7 @@ public sealed class NamespaceProbeBridgeNetworkObservationTests
         Assert.NotNull(followerSummary);
     }
 
+    /// <summary>接続中のネットワークとは無関係な ID を接続モードに指定すると、検証に失敗することを確認します。</summary>
     [Fact]
     public void SharedVerifierConsumerRejectsAnUnrelatedNetworkIdAsMode()
     {
@@ -45,6 +48,7 @@ public sealed class NamespaceProbeBridgeNetworkObservationTests
         Assert.Contains("does not identify", exception.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>追従側の接続が複数で検証に失敗する場合も、接続総数と先頭2件までの概要だけを残し、環境変数などは含めないことを確認します。</summary>
     [Fact]
     public void SharedVerifierConsumerRecordsOnlyBoundedNetworkFieldsBeforeStrictFailure()
     {
@@ -91,6 +95,7 @@ public sealed class NamespaceProbeBridgeNetworkObservationTests
         Assert.InRange(followerSummary.Length, 1, NamespaceProbeBridgeNetworkObservation.MaximumSummaryCharacters);
     }
 
+    /// <summary>検査結果の JSON が壊れていても、入力を概要に漏らさず元の JSON 例外を返すことを確認します。</summary>
     [Fact]
     public void MalformedInspectSummaryDoesNotReplaceTheVerifierExceptionOrEchoInput()
     {
@@ -109,6 +114,7 @@ public sealed class NamespaceProbeBridgeNetworkObservationTests
         Assert.InRange(ownerSummary!.Length, 1, NamespaceProbeBridgeNetworkObservation.MaximumSummaryCharacters);
     }
 
+    /// <summary>検査結果がオブジェクトでなければ、無効を示す概要を記録しつつ検証本来の例外を返すことを確認します。</summary>
     [Fact]
     public void NonObjectInspectSummaryDoesNotReplaceTheVerifierException()
     {
@@ -128,6 +134,7 @@ public sealed class NamespaceProbeBridgeNetworkObservationTests
         Assert.InRange(ownerSummary!.Length, 1, NamespaceProbeBridgeNetworkObservation.MaximumSummaryCharacters);
     }
 
+    /// <summary>検査項目の型が不正なときは入力を出力せず、無効を示す概要と接続モードの検証エラーを残すことを確認します。</summary>
     [Fact]
     public void InvalidFieldTypesProduceFixedSummaryWithoutMaskingVerifierFailure()
     {
@@ -147,6 +154,7 @@ public sealed class NamespaceProbeBridgeNetworkObservationTests
         Assert.DoesNotContain("SENTINEL_SECRET", ownerSummary, StringComparison.Ordinal);
     }
 
+    /// <summary>長い接続モードとネットワーク名はそれぞれ128文字までに切り詰め、概要全体の上限も守ることを確認します。</summary>
     [Fact]
     public void ObservationSummaryCapsLongNetworkStringsAndAttachmentCountDetails()
     {

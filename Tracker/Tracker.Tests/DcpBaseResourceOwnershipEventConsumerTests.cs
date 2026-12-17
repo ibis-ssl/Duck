@@ -5,6 +5,7 @@ using Duck.Testing.Diagnostics;
 
 namespace Tracker.Tests;
 
+/// <summary>DCP の通知と Docker の検査結果を照合し、起動したコンテナの所有を認める条件を検証します。</summary>
 public sealed class DcpBaseResourceOwnershipEventConsumerTests
 {
     private const string EngineId = "expected-engine";
@@ -12,6 +13,7 @@ public sealed class DcpBaseResourceOwnershipEventConsumerTests
     private const string RunId = "base-run";
     private const string NetworkName = "aspire-default-network";
 
+    /// <summary>標準構成の4コンテナが同じブリッジに属すると確認できても、サービスの準備完了とはみなさないことを確認します。</summary>
     [Fact]
     public async Task VerifiesStandardDcpBridgeMembershipWithoutClaimingServiceReadiness()
     {
@@ -44,6 +46,7 @@ public sealed class DcpBaseResourceOwnershipEventConsumerTests
         });
     }
 
+    /// <summary>接続モードが既定値、接続中のネットワーク ID、またはその混在でも、同一の単一ブリッジなら所有を認めることを確認します。</summary>
     [Theory]
     [InlineData("default")]
     [InlineData("network-id")]
@@ -80,6 +83,7 @@ public sealed class DcpBaseResourceOwnershipEventConsumerTests
         });
     }
 
+    /// <summary>ホスト共有、接続なし、別コンテナの名前空間、未確認のネットワークは標準構成として受け入れないことを確認します。</summary>
     [Theory]
     [InlineData("host")]
     [InlineData("none")]
@@ -99,6 +103,7 @@ public sealed class DcpBaseResourceOwnershipEventConsumerTests
         Assert.False(fixture.Registry.Get(first.Resource)!.OwnershipVerified);
     }
 
+    /// <summary>完全な長さのネットワーク ID でも、実際の接続先と異なればネットワークを確認済みにしないことを確認します。</summary>
     [Fact]
     public async Task RejectsAnUnrelatedFullNetworkIdAsNetworkMode()
     {
@@ -113,6 +118,7 @@ public sealed class DcpBaseResourceOwnershipEventConsumerTests
         Assert.False(fixture.Registry.Get(first.Resource)!.NetworkVerified);
     }
 
+    /// <summary>完全なネットワーク ID がない場合、標準構成のネットワーク接続も所有も確認済みにしないことを確認します。</summary>
     [Fact]
     public async Task StandardDcpOwnershipRequiresACompleteNetworkId()
     {
@@ -130,6 +136,7 @@ public sealed class DcpBaseResourceOwnershipEventConsumerTests
         });
     }
 
+    /// <summary>同じコンテナ ID でも起動中に戻ったら、以前の識別・ネットワーク・所有の確認結果を無効にすることを確認します。</summary>
     [Fact]
     public async Task SameIdStartingStateInvalidatesPreviouslyVerifiedOwnership()
     {
@@ -145,6 +152,7 @@ public sealed class DcpBaseResourceOwnershipEventConsumerTests
         Assert.False(candidate.OwnershipVerified);
     }
 
+    /// <summary>同じコンテナ ID が起動中から稼働中に戻ると、エンジンと4コンテナを改めて検査することを確認します。</summary>
     [Fact]
     public async Task SameIdRunningAfterStartingIsInspectedAgain()
     {
@@ -161,6 +169,7 @@ public sealed class DcpBaseResourceOwnershipEventConsumerTests
         Assert.Equal(8, fixture.Runner.InspectReads);
     }
 
+    /// <summary>現在のコンテナ ID が変わった場合、以前の所有確認を再利用せず候補の変更を返すことを確認します。</summary>
     [Fact]
     public async Task CachedOwnershipProofIsNotReturnedForAChangedCurrentFullId()
     {
@@ -177,6 +186,7 @@ public sealed class DcpBaseResourceOwnershipEventConsumerTests
         Assert.False(fixture.Registry.Get(candidate.Resource)!.OwnershipVerified);
     }
 
+    /// <summary>停止済みの候補には以前の所有確認を再利用せず、候補の変更を返すことを確認します。</summary>
     [Fact]
     public async Task CachedOwnershipProofIsNotReturnedWhenCurrentStateIsStopped()
     {
@@ -196,6 +206,7 @@ public sealed class DcpBaseResourceOwnershipEventConsumerTests
         Assert.False(fixture.Registry.Get(candidate.Resource)!.OwnershipVerified);
     }
 
+    /// <summary>Docker エンジンの ID が一致しなければ、個々のコンテナを検査する前に拒否することを確認します。</summary>
     [Fact]
     public async Task RejectsWrongEngineBeforeInspectingAnyContainer()
     {
@@ -211,6 +222,7 @@ public sealed class DcpBaseResourceOwnershipEventConsumerTests
         Assert.All(fixture.Registry.GetCandidates(), candidate => Assert.False(candidate.IdentityVerified));
     }
 
+    /// <summary>所有ラベルの誤りは識別の失敗、ネットワークの不一致は識別後の接続確認の失敗として区別することを確認します。</summary>
     [Fact]
     public async Task RejectsWrongOwnerLabelsAndNetworkDisagreementWithoutPublishingEvidence()
     {
@@ -246,6 +258,7 @@ public sealed class DcpBaseResourceOwnershipEventConsumerTests
         });
     }
 
+    /// <summary>4コンテナを検査し終えても、結果の反映前に候補が変われば識別結果を登録しないことを確認します。</summary>
     [Fact]
     public async Task RejectsInspectResultWhenTheCurrentCandidateChangesBeforeCommit()
     {
@@ -259,6 +272,7 @@ public sealed class DcpBaseResourceOwnershipEventConsumerTests
         Assert.All(fixture.Registry.GetCandidates(), candidate => Assert.False(candidate.IdentityVerified));
     }
 
+    /// <summary>呼び出し元からのキャンセルを伝え、全候補の識別と所有を未確認のままにすることを確認します。</summary>
     [Fact]
     public async Task CallerCancellationLeavesEveryCandidateUnverified()
     {
@@ -279,6 +293,7 @@ public sealed class DcpBaseResourceOwnershipEventConsumerTests
         });
     }
 
+    /// <summary>共通の期限を過ぎたら検査を打ち切り、識別・ネットワーク・所有の確認結果を登録しないことを確認します。</summary>
     [Fact]
     public async Task SharedDeadlineStopsMetadataInspectionWithoutPublishingIdentity()
     {
@@ -301,6 +316,7 @@ public sealed class DcpBaseResourceOwnershipEventConsumerTests
         });
     }
 
+    /// <summary>Docker のコンテキストまたは照合先のエンジン ID がなければ、接続先の読み取りもコンテナ検査も始めないことを確認します。</summary>
     [Fact]
     public async Task DoesNotStartInspectionWhenContextOrExpectedEngineIsMissing()
     {
@@ -317,6 +333,7 @@ public sealed class DcpBaseResourceOwnershipEventConsumerTests
         Assert.Equal(0, missingEngine.Runner.InspectReads);
     }
 
+    /// <summary>起動待ちの候補を除き稼働中のコンテナだけを検査し、所有を確認できても準備完了とはしないことを確認します。</summary>
     [Fact]
     public async Task InspectsCurrentRunningCandidatesWithoutMarkingPendingResourcesReady()
     {
@@ -341,6 +358,7 @@ public sealed class DcpBaseResourceOwnershipEventConsumerTests
         });
     }
 
+    /// <summary>後続のコンテナが起動する前でも、シミュレーターと Duck の所有を先に確認できることを確認します。</summary>
     [Fact]
     public async Task VerifiesSimulatorAndDuckBeforeDownstreamContainersStart()
     {

@@ -46,10 +46,10 @@
 ## 2026-11-08 #54 作業開始
 
 - #53 / PR #121 は `task/issue50-aspire-006g` に統合され、課題 #53 は閉じている。#54 は未着手から開始する次の正式な子課題で、同時に動く作業担当・実行中処理はなかった。
-- 専用 branch `task/issue54-aspire-006g4` は最新の親 HEAD `c9f693e5d32da89e8a986609016bdd088f110dbd` から作成。親 PR #118 の base は `design/issue18-aspire-test-orchestration` のままで、main merge は対象外。
-- 既存 run `42488259296` の artifact では `MaximumTimeReached` / `fullMatchPassed=false`。SSL archive と readiness時の各 resource startup log は保存済みだが、完全な各 resource stdout/stderr と Crane bag は artifact に見当たらない。後処理時点で AppHost/DCP 管理 container は残っていなかった。
-- 対象 scope は `ASPIRE-MATCH-005` の試合完了・結果・SSL記録・Crane記録データ・全起動対象ログを失敗時も保存すること。試合未完了を成功扱いせず、#53で得た証拠や通信試験は重複しない。
-- 着手記録: `reports/issue54-intake-20261108.md`。Docker/full-stack の再実行はまだ行っていない。
+- 専用ブランチ `task/issue54-aspire-006g4` は、当時の親ブランチの先端 `c9f693e5d32da89e8a986609016bdd088f110dbd` から作成した。親 PR #118 の取り込み先は `design/issue18-aspire-test-orchestration` のままとし、main ブランチへの取り込みは対象外とした。
+- 既存の CI 実行 `42488259296` の成果物では、結果は `MaximumTimeReached` / `fullMatchPassed=false` だった。SSL の記録ファイルと、準備確認時の各資源の起動ログは保存されていた。一方、各資源の完全な標準出力・標準エラーと Crane の記録データは、成果物の中に見当たらなかった。後処理の時点で、AppHost と DCP の管理下にあるコンテナは残っていなかった。
+- `ASPIRE-MATCH-005` では試合の完了を確認する。試合結果、SSL の記録、Crane の記録データ、全起動対象のログは、失敗時にも保存する。試合未完了を成功扱いせず、#53 で得た証拠や通信試験と重複させない。
+- 着手記録: `reports/issue54-intake-20261108.md`。Docker での全体試験は、まだ再実行していない。
 ## 課題128の起動手順移行
 
 - `I128-LAUNCH-01` は [変更番号130](https://github.com/ibis-ssl/Duck/pull/130) の通常再レビュー6件通過。該当版の自動検証成功。追跡対象文書の比較で新規指摘なし。独立最終レビューは対象コミット`0eb8f8da3f225c84958833d3bad5be469b705585`で`pass_with_held`（必須指摘0件、任意改善1件、保留あり）。[報告](../../reports/issue-128-pr130-independent-final-review-20261119.md)を参照。今回の統合候補は対象外のため、別の独立レビューが必要。標準構成の起動手順を置き換える段階とし、後続の構成変更とは別に追跡する。[初回の実装・検証記録](../../reports/issue-128-pr130-launcher-implementation-verification-20261118.md)と[通常レビュー指摘の修正・検証記録](../../reports/issue-128-pr130-fix-verification-20261118.md)を参照。常駐起動中の終了は[追加の検証記録](../../reports/issue-128-pr130-persistent-shutdown-verification-20261119.md)を参照。
@@ -529,3 +529,7 @@ Windows上のRuntimeHostは、直接マルチキャスト試験で`0.0.0.0:10020
 下書き PR #168 の実装版 `30b53f7f88f2630b0a6f9304dc7ace5bd6487112` に対する通常再レビューの必須指摘は0件。隔離回帰試験2件と自動CI 45962964653 が成功した。[通常レビュー・修正確認・検証報告](../../reports/issue14-cm4-helper-preflight-20261127.md)と[引継ぎ](../../handoffs/issue175-pr168-pre-freeze-20261127.yaml)を同期する。工程振り返りは既存手順の適用不足であり、スキル変更なし。記録差分の確認後に親へ引き渡す。独立最終レビューの予約・実施、実機受入、マージは未実施。
 
 - 独立最終の必須2件を受けて通常修正へ戻った。予約ID `duck-pr168-issue175-ifr-20261127-v1` は維持し、予約先は未変更。隔離試験12件成功と呼出元4件の確認を報告書に追記した。独立担当による再確認は未実施。
+
+### 2026-12-13 #203 通常配置送信の速度対策
+
+`I203-PLACEMENT-SEND-01` は最新`main`から独立した小差分として実装・単体検証する。通常配置の指令選別と審判再照合を維持し、送信時のDocker再照会を起動時へ移す。固定接続先・完全ID、通常時追加照会なし、失敗時のみ有界診断・再送なしを回帰確認する。#246は変更しない。実測、実機受入、独立レビューとマージは未実施として引き渡す。
