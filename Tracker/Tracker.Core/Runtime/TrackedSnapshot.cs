@@ -13,4 +13,9 @@ public sealed record TrackedSnapshot(
     DateTimeOffset? ReceivedAt,
     string ActiveProfileName,
     long PublishSuccessCount,
-    long PublishFailureCount);
+    long PublishFailureCount)
+{
+    /// <summary>同じ設定名に戻った場合も、画面表示後の切り替えを識別する適用済み世代です。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public long ProfileGeneration { get; init; }
+}

@@ -11,6 +11,7 @@ using Tracker.RuntimeHost;
 
 namespace Tracker.Tests;
 
+/// <summary>シミュレーターの世代と Duck が受け取った Vision の進み具合から、起動完了を判断する条件を確認します。</summary>
 public sealed class DcpBaseSimulatorVisionReadinessProbeTests
 {
     private const string RunId = "base-run";
@@ -22,6 +23,7 @@ public sealed class DcpBaseSimulatorVisionReadinessProbeTests
     private const string NextSimulatorId = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
     private const string DuckId = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+    /// <summary>シミュレーターの世代ごとに新しい Vision の復号が進むまで、初回の観測だけでは準備完了としないことを確認します。</summary>
     [Fact]
     public async Task RequiresFreshDecodedProgressForEachCurrentSimulatorGeneration()
     {
@@ -50,6 +52,7 @@ public sealed class DcpBaseSimulatorVisionReadinessProbeTests
         Assert.True(fixture.Registry.Get(fixture.Simulator)!.IsReady);
     }
 
+    /// <summary>以前の Duck から遅れて届いた Vision の診断結果では、シミュレーターを準備完了としないことを確認します。</summary>
     [Fact]
     public async Task RejectsLateVisionDiagnosticsForAFormerDuckIdentity()
     {
@@ -65,6 +68,7 @@ public sealed class DcpBaseSimulatorVisionReadinessProbeTests
         Assert.Equal(1, fixture.HttpRequests);
     }
 
+    /// <summary>現在のシミュレーターと同じキーの再通知では、世代を更新せず準備完了を保つことを確認します。</summary>
     [Fact]
     public async Task KeepsReadinessWhenTheCurrentSimulatorKeyIsReobserved()
     {
@@ -82,6 +86,7 @@ public sealed class DcpBaseSimulatorVisionReadinessProbeTests
         Assert.Equal(HealthStatus.Healthy, (await fixture.CheckHealthAsync()).Status);
     }
 
+    /// <summary>状態確認の要求中に Duck が入れ替わった場合、その応答を採用せずシミュレーターの準備を未完了とすることを確認します。</summary>
     [Fact]
     public async Task RejectsAResponseWhenDuckChangesDuringTheHealthRequest()
     {
@@ -97,6 +102,7 @@ public sealed class DcpBaseSimulatorVisionReadinessProbeTests
         Assert.False(fixture.Registry.Get(fixture.Duck)!.OwnershipVerified);
     }
 
+    /// <summary>応答の読み取り中に有効期限を過ぎた Vision の情報は、起動判定に使わないことを確認します。</summary>
     [Fact]
     public async Task RejectsVisionEvidenceThatExpiresWhileTheResponseIsRead()
     {
@@ -112,6 +118,7 @@ public sealed class DcpBaseSimulatorVisionReadinessProbeTests
         Assert.False(fixture.Registry.Get(fixture.Simulator)!.IsReady);
     }
 
+    /// <summary>Vision の情報が古くなった場合も HTTP 通信に失敗した場合も、以前の準備完了を取り消すことを確認します。</summary>
     [Fact]
     public async Task StaleVisionAndHttpFailureClearPreviouslyReadyState()
     {
@@ -132,6 +139,7 @@ public sealed class DcpBaseSimulatorVisionReadinessProbeTests
         Assert.False(fixture.Registry.Get(fixture.Simulator)!.IsReady);
     }
 
+    /// <summary>状態確認がキャンセルされた場合、シミュレーターの準備完了を取り消してキャンセルを伝えることを確認します。</summary>
     [Fact]
     public async Task CancellationClearsSimulatorReadinessBeforeItPropagates()
     {
