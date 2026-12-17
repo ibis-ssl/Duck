@@ -87,6 +87,26 @@ dotnet run --no-build --project Tracker/Tracker.CaptureReplay -- compare-robots 
 標準エラーの登録数が 0 件なら、指令は取り込めていません。
 結果の読み方と制約は[指令あり・なしの比較](../../reports/issue-300-command-prediction-experiment.md)を参照してください。
 
+### 短縮試合の物理位置と比べる
+
+黄チームの速度指令と撮影を同じ順序で再生し、指令なし（`baseline`）とあり（`controlled`）を比べます。
+
+```shell
+dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots trial.pcap --cm4-match --own-team Y
+```
+
+試験用の Linux シミュレーター（`None`、黄、等速の時計）専用です。
+同じ機器で同時記録した撮影・CM4 速度指令・物理位置の 3 系統が必要です。通常の試合録画や実機の記録は使えません。
+Ethernet / IPv4 / UDP のリトルエンディアン pcap を使います。撮影が分割された場合、UDP ポートだけで絞ると後続断片が抜けるので、[取得条件](../../reports/issue-307-match-command-comparison.md#欠落を再現して直す)を確認してください。
+
+| 集計結果 | 読み方 |
+|---|---|
+| 終了コード 0 かつ `comparable: true` | 指令を登録でき、動いている機体の撮影と物理位置の時刻が対応した |
+| `results.all` | 位置の誤差（mm）、速度の遅れ（ms、正なら遅れ）、100 mm を超えた移動の数 |
+| `start`、`brake`、`turn`、`stop`、`opposed` | 発進、減速、旋回、停止、指令に反して動かない場面。件数 0 や `null` は判定できない項目 |
+
+[入力の条件と採点方法](../../reports/issue-307-match-command-comparison.md)を確認してください。指令を含む入力ファイルは公開せず、比較には集計値だけを使います。
+
 ### 補正だけを再計算する例
 
 ```bash
