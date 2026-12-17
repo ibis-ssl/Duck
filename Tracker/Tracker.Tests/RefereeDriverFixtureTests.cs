@@ -104,7 +104,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.NextCommand, GameControllerContinueAction.NormalStart], client.Actions);
     }
 
-    /// <summary>観測番号が進まない、パケット時刻が古い、またはキックオフ準備と次指令のチームが違う場合は通常開始を送らずに失敗することを確認します。</summary>
+    /// <summary>観測番号が進まないかパケット時刻が古い場合は拒否し、準備と次指令のチームが異なる場合は追加の観測を求め、いずれも通常開始を送らないことを確認します。</summary>
     [Theory]
     [InlineData("sequence")]
     [InlineData("packet")]
