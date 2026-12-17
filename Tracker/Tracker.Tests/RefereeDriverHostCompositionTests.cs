@@ -72,6 +72,7 @@ public sealed class RefereeDriverHostCompositionTests
         Assert.Null(response.Headers.Location);
     }
 
+    /// <summary>機能の指定がない場合、false または不正な文字列の場合は、審判の稼働確認が 404 になり、受信器の生成や API 接続・送信、制御操作を行わないことを確認します。</summary>
     [Theory]
     [InlineData(null)]
     [InlineData("false")]
@@ -89,6 +90,7 @@ public sealed class RefereeDriverHostCompositionTests
         Assert.Empty(fixture.Control.Actions);
     }
 
+    /// <summary>コンテナで接続先が未指定・不正または自分自身を指す場合は、API に接続せず起動設定を拒否することを確認します。</summary>
     [Theory]
     [InlineData(null)]
     [InlineData("not-a-uri")]
@@ -131,6 +133,7 @@ public sealed class RefereeDriverHostCompositionTests
         }
     }
 
+    /// <summary>コンテナ外で明示したループバックへの接続を許可し、制御指示を送らずに稼働確認が 200 を返すことを確認します。</summary>
     [Fact]
     public async Task NonContainerExplicitLoopbackUriRemainsUsable()
     {
@@ -147,6 +150,7 @@ public sealed class RefereeDriverHostCompositionTests
         Assert.Empty(fixture.Control.Actions);
     }
 
+    /// <summary>コンテナ ID が未設定または短いと、2件を読み取れても受信側の診断にコンテナの識別情報が残らず、準備未完了のまま API に接続しないことを確認します。</summary>
     [Theory]
     [InlineData(null)]
     [InlineData("short-id")]
@@ -167,6 +171,7 @@ public sealed class RefereeDriverHostCompositionTests
         Assert.Equal(0, fixture.Transports.SendCalls);
     }
 
+    /// <summary>停止時に受信待ちと API の応答待ちを取り消し、受信器とソケットを一度ずつ破棄し、停止後は準備未完了になっていることを確認します。</summary>
     [Fact]
     public async Task StopCancelsReceiveAndPendingApiAndDisposesOwnedReceiverOnce()
     {

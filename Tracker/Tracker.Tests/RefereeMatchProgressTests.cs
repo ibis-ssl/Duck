@@ -2,8 +2,10 @@ using Duck.Testing.RefereeDriver;
 
 namespace Tracker.Tests;
 
+/// <summary>初回キックオフの確認後、審判命令と前半の残り時間から試合が進んだかを判断する処理を検証します。</summary>
 public sealed class RefereeMatchProgressTests
 {
+    /// <summary>初回キックオフの後、前半の一致した NORMAL_START または FORCE_START の観測で残り時間が 37 秒から 36 秒になると、両方の観測を進行の証拠にすることを確認します。</summary>
     [Theory]
     [InlineData(Referee.Types.Command.NormalStart, 2u)]
     [InlineData(Referee.Types.Command.ForceStart, 12u)]
@@ -26,6 +28,7 @@ public sealed class RefereeMatchProgressTests
         Assert.Equal(TimeSpan.FromSeconds(36), evidence.Later.StageTimeLeft);
     }
 
+    /// <summary>初回キックオフとして FORCE_START を渡しても記録されず、その後で前半の残り時間が減っても進行の証拠を残さないことを確認します。</summary>
     [Fact]
     public void ForceStartCannotStandInForTheInitialKickoff()
     {
@@ -37,6 +40,7 @@ public sealed class RefereeMatchProgressTests
         Assert.Null(progress.Evidence);
     }
 
+    /// <summary>残り時間の据え置きやゼロ、命令・カウンターの変化、API との不一致、パケットの重複や逆行に対し、個別の拒否理由を返して進行の証拠を残さないことを確認します。</summary>
     [Theory]
     [InlineData("stopped_clock", "clock_did_not_decrease")]
     [InlineData("zero_clock", "clock_missing_or_nonpositive")]
@@ -67,6 +71,7 @@ public sealed class RefereeMatchProgressTests
         Assert.Null(progress.Evidence);
     }
 
+    /// <summary>初回キックオフより後の命令で、直近の適格パケットより新しく残り時間が減った観測だけを、進行の確認に使うことを確認します。</summary>
     [Fact]
     public void SamplesMustFollowTheKickoffAndTheLatestEligiblePacket()
     {

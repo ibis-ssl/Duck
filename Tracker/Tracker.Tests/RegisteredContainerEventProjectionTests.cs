@@ -3,6 +3,7 @@ using Duck.Testing.AppHost;
 
 namespace Tracker.Tests;
 
+/// <summary>登録したコンテナの通知と現在状態を照合し、識別情報の引き渡し先を決める条件を確認します。</summary>
 public sealed class RegisteredContainerEventProjectionTests
 {
     private const string ResourceId = "debug-host";
@@ -10,6 +11,7 @@ public sealed class RegisteredContainerEventProjectionTests
     private const string OldId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     private const string NewId = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+    /// <summary>コンテナの完全な ID、資源キー、役割名を別々の情報として引き渡し先に設定することを確認します。</summary>
     [Fact]
     public void ProjectsFullIdSeparatelyFromResourceKeyAndRole()
     {
@@ -23,6 +25,7 @@ public sealed class RegisteredContainerEventProjectionTests
         Assert.Equal(NewId, target.ContainerId);
     }
 
+    /// <summary>通知と現在状態が一致していても、コンテナ ID がない場合や形式が不正な場合は引き渡し先としないことを確認します。</summary>
     [Theory]
     [InlineData(null)]
     [InlineData("")]
@@ -34,6 +37,7 @@ public sealed class RegisteredContainerEventProjectionTests
         AssertRejected(resource, Event(resource, ResourceId, "Running", id), Event(resource, ResourceId, "Running", id));
     }
 
+    /// <summary>コンテナ ID が同じ値で二重に記録された通知からは、引き渡し先を決めないことを確認します。</summary>
     [Fact]
     public void RejectsDuplicateContainerIdProperties()
     {
@@ -41,6 +45,7 @@ public sealed class RegisteredContainerEventProjectionTests
         AssertRejected(resource, Event(resource, ResourceId, "Running", NewId, NewId), Event(resource, ResourceId, "Running", NewId));
     }
 
+    /// <summary>停止・失敗の通知や、稼働通知に対して現在状態が停止済みの場合は引き渡し先としないことを確認します。</summary>
     [Fact]
     public void RejectsTerminalOrMismatchedCurrentState()
     {
@@ -50,6 +55,7 @@ public sealed class RegisteredContainerEventProjectionTests
         AssertRejected(resource, Event(resource, ResourceId, "Running", NewId), Event(resource, ResourceId, "Stopped", NewId));
     }
 
+    /// <summary>コンテナ ID が一致していても、資源キーや対象の資源オブジェクトが異なる通知は拒否することを確認します。</summary>
     [Fact]
     public void RejectsDifferentResourceKeyOrResourceObject()
     {
@@ -59,6 +65,7 @@ public sealed class RegisteredContainerEventProjectionTests
         AssertRejected(resource, Event(other, ResourceId, "Running", NewId), Event(resource, ResourceId, "Running", NewId));
     }
 
+    /// <summary>旧コンテナ ID は拒否し、新しい ID は通知と現在状態が一致した場合だけ採用することを確認します。</summary>
     [Fact]
     public void RejectsStaleIdAndAcceptsReplacementOnlyWhenCurrentStateAgrees()
     {
@@ -73,6 +80,7 @@ public sealed class RegisteredContainerEventProjectionTests
         Assert.Equal(NewId, target!.ContainerId);
     }
 
+    /// <summary>コンテナ ID の値が文字列ではない場合、引き渡し先を作成しないことを確認します。</summary>
     [Fact]
     public void RejectsNonStringId()
     {

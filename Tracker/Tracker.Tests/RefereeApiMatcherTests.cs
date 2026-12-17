@@ -12,6 +12,7 @@ using Microsoft.Extensions.Http;
 
 namespace Tracker.Tests;
 
+/// <summary>審判情報の照合と、試合の開始時・終了時に必要な各入力の準備状況を検証します。</summary>
 public sealed class RefereeApiMatcherTests
 {
     /// <summary>試合終了時に UDP と API の段階を照合し、既知の得点が異なれば拒否すること。</summary>
@@ -208,6 +209,7 @@ public sealed class RefereeApiMatcherTests
         }
     }
 
+    /// <summary>稼働と健全性だけでは不十分で、識別情報とサービスの動作記録がそろえば準備完了となり、実行 ID が混在すると拒否することを確認します。</summary>
     [Fact]
     public void ParticipantReadinessRequiresPositiveIdentityAndServiceEvidence()
     {
@@ -229,6 +231,7 @@ public sealed class RefereeApiMatcherTests
             expected, now));
     }
 
+    /// <summary>参加状態の JSON に対象サービスの動作記録があれば、その健全性欄が未設定でも初期準備が完了することを確認します。</summary>
     [Fact]
     public async Task InitialReadinessConsumesPositiveAppHostServiceEvidenceFromParticipantStatusJson()
     {
@@ -275,6 +278,7 @@ public sealed class RefereeApiMatcherTests
         }
     }
 
+    /// <summary>現在の指示番号が待機条件に合えば、API の接続1回・送信なしで準備済みの結果を返すことを確認します。</summary>
     [Fact]
     public async Task WaitForCurrentCanRequireTheFinalRefereeCommandWithoutStartingAnotherRead()
     {
@@ -337,6 +341,7 @@ public sealed class RefereeApiMatcherTests
         Assert.Same(fixture.Clock, observation.ObservationClock);
     }
 
+    /// <summary>Vision の確認中に審判の UDP と API の指示が一致しなくなると、照合をやり直して初期準備を未完了とすることを確認します。</summary>
     [Fact]
     public async Task InitialReadinessRechecksRefereeEvidenceAfterVisionProbe()
     {
@@ -362,6 +367,7 @@ public sealed class RefereeApiMatcherTests
         Assert.False(readiness.IsComplete);
     }
 
+    /// <summary>Vision の準備待ちが時間切れになっても、参加者の情報を残したまま初期準備を未完了として返すことを確認します。</summary>
     [Fact]
     public async Task InitialVisionTimeoutReturnsIncompleteReadinessWithParticipantEvidence()
     {
@@ -386,6 +392,7 @@ public sealed class RefereeApiMatcherTests
         Assert.Equal(expected, readiness.ParticipantEvidence!.Resources.Select(resource => resource.ResourceId));
     }
 
+    /// <summary>終了時の Vision 確認中に別の有効な審判情報へ切り替わると、終了時点の情報が変わったことを示して準備未完了とすることを確認します。</summary>
     [Fact]
     public async Task FinalReadinessRejectsAHealthyReplacementCommandDuringVisionProbe()
     {

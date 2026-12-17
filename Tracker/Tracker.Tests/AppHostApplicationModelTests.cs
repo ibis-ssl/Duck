@@ -2458,6 +2458,7 @@ public sealed class AppHostApplicationModelTests
         }
     }
 
+    /// <summary>試合の外部イメージ取得を明示的に禁止したときだけ取得禁止を設定し、Duck と試合制御のローカルビルドには適用しないことを確認します。</summary>
     [Theory]
     [InlineData(null)]
     [InlineData("false")]
@@ -2500,6 +2501,7 @@ public sealed class AppHostApplicationModelTests
         }
     }
 
+    /// <summary>試合用の取得禁止と準備済み入力の検査を指定しても、基本モードでは取得方針を追加せず、ホストに応じたシミュレーター構成を保つことを確認します。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -2516,6 +2518,7 @@ public sealed class AppHostApplicationModelTests
             Assert.IsType<ContainerResource>(Find(appHost, "simulator"));
     }
 
+    /// <summary>試合の準備確認で入力検査と取得禁止を指定しても、CM4 の独自タグを保持し、イメージ取得を禁止することを確認します。</summary>
     [Fact]
     public async Task DirectMatchPreservesCm4TagWhenCheckingPreparedInputsWithPullsDisabled()
     {
@@ -2532,6 +2535,7 @@ public sealed class AppHostApplicationModelTests
             Assert.Single(cm4.Annotations.OfType<ContainerImagePullPolicyAnnotation>()).ImagePullPolicy);
     }
 
+    /// <summary>Docker 試合用の起動引数で、対象プラットフォーム向けに選択した CM4 のイメージ参照を登録することを確認します。</summary>
     [Fact]
     public async Task DockerMatchLauncherArgumentsRegisterTheAcquiredCm4PlatformReference()
     {
@@ -2545,6 +2549,7 @@ public sealed class AppHostApplicationModelTests
         Assert.Equal(FixedMatchDocker.SelectReference(image, requirePlatformReferences: true), reference);
     }
 
+    /// <summary>準備済み入力がないときは、必要なファイルのパスをまとめてエラーに示し、対象ディレクトリを作らないことを確認します。</summary>
     [Fact]
     public void MatchPreparedInputsMissingPathsAreReportedWithoutCreatingInputs()
     {
@@ -2559,6 +2564,7 @@ public sealed class AppHostApplicationModelTests
         Assert.False(Directory.Exists(absent));
     }
 
+    /// <summary>入力検査を有効にすると、実ファイルがそろえば試合制御を登録し、不足時は対象パスと準備に使うワークフローを示して失敗することを確認します。</summary>
     [Fact]
     public async Task MatchPreparedInputsOptInChecksActualBuildInputsBeforeModelRegistration()
     {

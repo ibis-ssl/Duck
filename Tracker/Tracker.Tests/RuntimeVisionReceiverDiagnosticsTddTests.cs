@@ -5,8 +5,10 @@ using Tracker.Tests.Contracts;
 
 namespace Tracker.Tests;
 
+/// <summary>RuntimeHost が Vision を受信したときの蓄積と診断情報の更新を検証します。</summary>
 public sealed class RuntimeVisionReceiverDiagnosticsTddTests
 {
+    /// <summary>正常なパケットは受信件数に加え、カメラ ID と受信時刻を保ってバッファに入れることを確認します。</summary>
     [Fact]
     public void ProcessDatagram_WithValidPacket_StoresPacketAndIncrementsDiagnostics()
     {
@@ -32,6 +34,7 @@ public sealed class RuntimeVisionReceiverDiagnosticsTddTests
         Assert.Equal(receivedAt, buffered.ReceivedAt);
     }
 
+    /// <summary>デコードに失敗すると受信件数を増やさず、パケットを保存せずにエラーの内容を記録することを確認します。</summary>
     [Fact]
     public void ProcessDatagram_WithDecodeFailure_DoesNotIncrementDiagnosticsOrStorePacket()
     {
@@ -54,6 +57,7 @@ public sealed class RuntimeVisionReceiverDiagnosticsTddTests
             message => message.Contains("Failed to decode RuntimeHost SSL-Vision packet.", StringComparison.Ordinal));
     }
 
+    /// <summary>診断ログの1件に受信先、インターフェースのアドレス一覧、累積受信件数を含めることを確認します。</summary>
     [Fact]
     public void LogDiagnostics_IncludesEndpointInterfacesAndCumulativeCount()
     {
