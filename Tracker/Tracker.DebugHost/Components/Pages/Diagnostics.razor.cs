@@ -141,7 +141,6 @@ public partial class Diagnostics : IDisposable
     private void LoadSelectedFile()
     {
         isProfileSettingsModalOpen = false;
-        comparisonUiState = null;
         if (selectedLogPath is null)
         {
             snapshot = null;

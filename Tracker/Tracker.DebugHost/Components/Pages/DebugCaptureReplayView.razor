@@ -38,6 +38,10 @@
             <select @bind="selectedSource">
                 <option value="vision">Vision</option>
                 <option value="own">Duck</option>
+                @if (selectedSource is not ("own" or "vision") && !current.Sources.Any(s => s.Key == selectedSource))
+                {
+                    <option value="@selectedSource">前の表示元（この標本には記録なし）</option>
+                }
                 @foreach (var source in current.Sources)
                 {
                     <option value="@source.Key">@source.Label</option>

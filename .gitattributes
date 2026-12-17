@@ -1,3 +1,6 @@
 # Use LF for repository text. Preserve the recorded bytes of verification evidence.
 * text=auto eol=lf
 /reports/evidence/** -text !eol
+
+# 完成した試験用 MCAP は改行変換の対象外。
+Tracker/Tracker.Tests/Fixtures/DebugHostCapture/*.mcap binary

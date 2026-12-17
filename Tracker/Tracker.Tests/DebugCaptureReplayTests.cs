@@ -1,0 +1,221 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Fizzy.McapSharp;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Microsoft.JSInterop;
+using Tracker.Core;
+using Tracker.DebugHost.Capture;
+using Tracker.DebugHost.Tracking;
+using Tracker.DebugHost.Vision;
+
+namespace Tracker.Tests;
+
+public sealed partial class DebugCaptureArchiveTests
+{
+    /// <summary>完成ファイルだけを移し、記録順・座標・同時刻の対応番号と録画側の比較距離を復元します。</summary>
+    [Fact]
+    public async Task PortableCaptureRestoresRecordedValuesAndExactFramesWithoutWritingBack()
+    {
+        var original = RecordFixture(samples: 3);
+        var directory = Directory.CreateDirectory(Path.Combine(folder, "elsewhere")).FullName;
+        var copy = Path.Combine(directory, "arbitrary-name.mcap");
+        File.Copy(original, copy);
+        File.SetAttributes(copy, FileAttributes.ReadOnly);
+        try
+        {
+            var digest = SHA256.HashData(File.ReadAllBytes(copy));
+            var reader = CreateReplayReader(directory);
+            Assert.Equal(copy, Assert.Single(reader.ListFiles()).FullPath);
+            var result = reader.ReadFile(copy);
+            Assert.Null(result.Error);
+            var replay = Assert.IsType<DebugCaptureReplay>(result.Capture);
+            Assert.Equal("fast", replay.Settings.GetProperty("appliedProfile").GetString());
+            Assert.Equal(.85, replay.Settings.GetProperty("profiles").GetProperty("fast").GetProperty("robotTracker").GetProperty("gate").GetDouble());
+            Assert.Equal(.70, replay.Settings.GetProperty("runtimeOverrides").GetProperty("robotTracker").GetProperty("gate").GetDouble());
+            Assert.Equal(.70, replay.Settings.GetProperty("engine").GetProperty("robotTracker").GetProperty("gate").GetDouble());
+            Assert.Equal(.75, replay.BallGate);
+            Assert.Equal([0, 1, 2], replay.Samples.Select(s => s.Observation.SampleIndex).ToArray());
+            Assert.Equal([10d, 20d, 30d], replay.Samples.Select(s => s.Observation.RawSemanticSummary!.Balls[0].XMm).ToArray());
+            Assert.Equal([0d, 10d, 20d], replay.Samples.Select(s => s.Frame!.Balls[0].XMm).ToArray());
+            Assert.Equal(["first", "first", "first"], replay.Samples.Select(s => Assert.Single(s.Geometry!.Field.FieldLines).Name).ToArray());
+            var sample = replay.Samples[0];
+            Assert.False(sample.Geometry!.Field.HasBoundaryWidthGoalLine);
+            var source = Assert.Single(sample.Sources, s => s.Packet is not null);
+            Assert.NotNull(source.Sequence);
+            Assert.Equal(7u, source.Packet!.Frame!.FrameNumber);
+            Assert.Null(Assert.Single(sample.Sources, s => s.Packet is null).Sequence);
+            Assert.Single(TrackerDifferenceCalculator.Calculate(sample.Frame!, source.Packet.Frame, replay.BallGate).Balls.Matches);
+            Assert.Empty(TrackerDifferenceCalculator.Calculate(sample.Frame!, source.Packet.Frame, .5).Balls.Matches);
+            var html = await RenderDiagnostics(reader);
+            Assert.Contains("Settings：fast", html);
+            Assert.Contains("診断標本 1 / 3", html);
+            Assert.Contains("対応ボール 1 個", html);
+            Assert.Contains("対応なし", html);
+            Assert.Contains("SSL-Vision field", html);
+            Assert.Equal(digest, SHA256.HashData(File.ReadAllBytes(copy)));
+            Assert.Equal(copy, Assert.Single(Directory.GetFiles(directory)));
+        }
+        finally { File.SetAttributes(copy, FileAttributes.Normal); }
+    }
+
+    /// <summary>最初の採取前に終了した録画は、同じ形式で設定と標本なしを表示します。</summary>
+    [Fact]
+    public async Task EmptyCaptureShowsSettingsAndNoSamplesRatherThanAnEmptyDiagnosticsLog()
+    {
+        var path = RecordFixture(samples: 0);
+        var reader = CreateReplayReader(folder);
+        Assert.Empty(reader.ReadFile(path).Capture!.Samples);
+        var html = await RenderDiagnostics(reader);
+        Assert.Contains("Settings：fast", html);
+        Assert.Contains("標本なし", html);
+        Assert.DoesNotContain("Displayed:", html);
+    }
+
+    /// <summary>CRC が正しくても内容に矛盾する録画や、中断名・破損した完成ファイルは部分復元しません。</summary>
+    [Theory]
+    [InlineData("version")]
+    [InlineData("missing-setting")]
+    [InlineData("duplicate-settings")]
+    [InlineData("units")]
+    [InlineData("wrong-id")]
+    [InlineData("counts")]
+    [InlineData("bad-reference")]
+    [InlineData("missing-coordinates")]
+    [InlineData("missing-frame")]
+    [InlineData("missing-completion")]
+    [InlineData("partial")]
+    [InlineData("crc")]
+    public void InvalidCaptureAfterGoodCaptureCannotReturnPriorOrPartialSettings(string fault)
+    {
+        var original = RecordFixture(samples: 1);
+        var reader = CreateReplayReader(folder);
+        Assert.NotNull(reader.ReadFile(original).Capture);
+        var broken = Path.Combine(folder, fault == "partial" ? "bad.mcap.partial" : "bad.mcap");
+        if (fault is "partial" or "crc")
+        {
+            var bytes = File.ReadAllBytes(original);
+            if (fault == "crc") bytes[^9] ^= 1;
+            File.WriteAllBytes(broken, bytes);
+        }
+        else WriteInvalidCapture(original, broken, fault);
+        var result = reader.ReadFile(broken);
+        Assert.False(string.IsNullOrWhiteSpace(result.Error));
+        Assert.Null(result.Capture);
+        Assert.Empty(result.Entries);
+    }
+
+    /// <summary>添付した持ち運び用の実データを、現在の書き手を動かさずに単体で開けます。</summary>
+    [Fact]
+    public void PublishedFixtureReadsWithoutRecordingOrSidecars()
+    {
+        var source = Path.Combine(AppContext.BaseDirectory, "Fixtures", "DebugHostCapture", "portable-v1.mcap");
+        var path = Path.Combine(folder, "moved.mcap");
+        File.Copy(source, path);
+        var result = CreateReplayReader(folder + Path.DirectorySeparatorChar).ReadFile(path);
+        Assert.Null(result.Error);
+        var replay = Assert.IsType<DebugCaptureReplay>(result.Capture);
+        Assert.Equal("fast", replay.Settings.GetProperty("appliedProfile").GetString());
+        Assert.Equal(3, replay.Samples.Count);
+        Assert.Equal(30, replay.Samples[^1].Observation.RawSemanticSummary!.Balls[0].XMm);
+    }
+
+    // 記録側と読み戻し側には異なる保存先・ポートを与え、比較距離と幾何は実際の記録から取得する。
+    private static TrackerDiagnosticsLogReader CreateReplayReader(string directory) => new(
+        Options.Create(new VisionReceiverOptions { Port = 12222, PacketCapture = new() { DirectoryPath = directory } }),
+        new TrackerDiagnosticsOptions { DirectoryPath = Path.Combine(directory, "no-diagnostics") });
+
+    private string RecordFixture(int samples)
+    {
+        var (recorder, profiles) = Create();
+        using (recorder)
+        {
+            profiles.RequestProfileSwitch("fast", runtimeOverrides: new TrackerRuntimeOverrides
+                { RobotTracker = new() { Gate = .70 } });
+            recorder.SetRecording(true);
+            var t = DateTimeOffset.UtcNow;
+            var packet = new TrackerWrapperPacket { SourceName = "ER", Uuid = "a",
+                TrackedFrame = new TrackedFrame { FrameNumber = 7 } };
+            packet.TrackedFrame.Balls.Add(new TrackedBall { Pos = new global::Vector3 { X = .6f }, Visibility = 1 });
+            if (samples > 0)
+            {
+                recorder.CapturePacket(packet, t, "127.0.0.1:1", "external", "ER");
+                var other = packet.Clone();
+                other.TrackedFrame.FrameNumber = 8;
+                other.TrackedFrame.Balls[0].Pos.X = 2;
+                recorder.CapturePacket(other, t, "127.0.0.1:1", "external", "ER");
+            }
+            var source = new ExternalTrackerReadSideSnapshot(packet, t, "external", "ER", "ER", "a", "127.0.0.1:1");
+            var geometry = new SSL_GeometryData { Field = new SSL_GeometryFieldSize { FieldLength = 9000, FieldWidth = 6000 } };
+            geometry.Field.FieldLines.Add(new SSL_FieldLineSegment { Name = "first", P1 = new Vector2f(), P2 = new Vector2f() });
+            var empty = VisionLiveDisplayRenderSnapshot.Empty;
+            for (int i = 0; i < samples; i++)
+            {
+                var time = t.AddMilliseconds(100 * i);
+                recorder.CaptureSample(() => empty with {
+                    SampledAt = time, RenderTickId = i, ExternalTrackerSnapshots = [source, source with { RemoteEndpoint = "127.0.0.1:2" }],
+                    ComparisonSnapshot = empty.ComparisonSnapshot with { Geometry = geometry },
+                    RawSnapshot = empty.RawSnapshot with { AggregateDetection = VisionAggregateDetectionSnapshot.Empty with
+                        { Balls = [new SSL_DetectionBall { X = 10 * (1 + i), Confidence = 1 }] } },
+                    TrackedSnapshot = new TrackedSnapshot(new TrackerFrame { FrameNumber = (uint)i, Balls = [new TrackedBallState { XMm = 10 * i }] },
+                        time, "fast", 0, 0)
+                });
+            }
+            recorder.SetRecording(false);
+        }
+        return Assert.Single(Directory.GetFiles(folder, "*.mcap"));
+    }
+
+    // 正しい MCAP CRC を付け直し、外側の破損ではなく論理検査によって拒否されたことを確認する。
+    private static void WriteInvalidCapture(string original, string output, string fault)
+    {
+        using var stream = File.Create(output);
+        using var writer = new McapWriter(stream, new McapWriterOptions { UseChunks = false, EmitSummaryRecords = true,
+            CalculateDataSectionCrc = true, CalculateSummarySectionCrc = true });
+        var kinds = DebugCaptureArchive.DataKinds.Prepend("manifest").ToDictionary(
+            k => k, k => writer.RegisterChannel(DebugCaptureArchive.Prefix + k, "json", 0, null));
+        foreach (var (kind, content) in Read(original))
+        {
+            var row = JsonNode.Parse(content.GetRawText())!;
+            var data = row["data"]!;
+            var seq = (uint)row["sequence"]!;
+            var topic = kind;
+            if (seq == 0 && fault == "version") data["schemaVersion"] = 2;
+            if (seq == 1 && fault == "missing-setting") data["effective"]!.AsObject().Remove("ballVisibilityHalfLifeSeconds");
+            if (seq == 1 && fault == "units") data["units"]!["comparisonDistance"] = "mm";
+            if (seq == 2 && fault == "duplicate-settings") topic = "settings";
+            if (kind == "sample" && fault == "missing-coordinates") data["rawSemanticSummary"]!["balls"] = null;
+            if (kind == "render" && fault == "missing-frame") data["frame"] = null;
+            if (kind == "sample" && fault == "wrong-id") row["recordingId"] = Guid.Empty.ToString("N");
+            if (kind == "alignment" && fault == "bad-reference") data["trackerSequence"] = 999;
+            if (kind == "manifest" && seq != 0 && fault == "counts") data["counts"]!["sample"] = 55;
+            if (kind == "manifest" && seq != 0 && fault == "missing-completion") continue;
+            var header = new McapMessageHeader(kinds[topic], seq, seq, seq);
+            writer.WriteToKnownChannel(in header, JsonSerializer.SerializeToUtf8Bytes(row));
+        }
+        writer.Complete();
+    }
+
+    private static async Task<string> RenderDiagnostics(TrackerDiagnosticsLogReader reader)
+    {
+        var services = new ServiceCollection().AddLogging().AddSingleton(reader)
+            .AddSingleton<TrackerRenderSnapshotLogReader>().AddSingleton<TrackerDiagnosticsComparisonViewStateReader>()
+            .AddSingleton<IJSRuntime>(new NoScript()).BuildServiceProvider();
+        await using var provider = services;
+        await using var renderer = new HtmlRenderer(provider, provider.GetRequiredService<ILoggerFactory>());
+        var html = await renderer.Dispatcher.InvokeAsync(async () =>
+            (await renderer.RenderComponentAsync<Tracker.DebugHost.Components.Pages.Diagnostics>(ParameterView.Empty)).ToHtmlString());
+        return WebUtility.HtmlDecode(html);
+    }
+
+    private sealed class NoScript : IJSRuntime
+    {
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args) => throw new NotSupportedException();
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken token, object?[]? args) => throw new NotSupportedException();
+    }
+}

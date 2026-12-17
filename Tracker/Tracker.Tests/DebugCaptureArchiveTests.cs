@@ -12,7 +12,7 @@ using Tracker.Tests.Contracts;
 namespace Tracker.Tests;
 
 /// <summary>DebugHost の録画が単独で確定し、中断した回が完成品にならないことを確認します。</summary>
-public sealed class DebugCaptureArchiveTests(TrackerContractFixture fixture) : IClassFixture<TrackerContractFixture>, IDisposable
+public sealed partial class DebugCaptureArchiveTests(TrackerContractFixture fixture) : IClassFixture<TrackerContractFixture>, IDisposable
 {
     private readonly string folder = Directory.CreateTempSubdirectory("duck-capture-b2-").FullName;
 

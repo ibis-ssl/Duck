@@ -111,13 +111,10 @@ public sealed class TrackerDiagnosticsLogReader
 
         if (string.Equals(Path.GetExtension(requestedPath), ".mcap", StringComparison.OrdinalIgnoreCase))
         {
-            if (!IsConfiguredMcapPath(requestedPath) || !File.Exists(requestedPath))
-            {
-                return new TrackerDiagnosticsLogSnapshot(safeFileName, [], $"Log file '{safeFileName}' was not found.");
-            }
-
             try
             {
+                if (!IsConfiguredMcapPath(requestedPath) || !File.Exists(requestedPath))
+                    return new TrackerDiagnosticsLogSnapshot(safeFileName, [], $"Log file '{safeFileName}' was not found.");
                 return ReadMcapFile(requestedPath, safeFileName, maxEntries);
             }
             catch (Exception exception)
@@ -245,7 +242,7 @@ public sealed class TrackerDiagnosticsLogReader
 
     private bool IsConfiguredMcapPath(string requestedPath)
     {
-        var captureDirectory = Path.GetFullPath(ResolveDirectoryPath(packetCaptureOptions.DirectoryPath));
+        var captureDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(ResolveDirectoryPath(packetCaptureOptions.DirectoryPath)));
         if (string.Equals(Path.GetDirectoryName(requestedPath), captureDirectory, PathComparison) &&
             File.Exists(requestedPath) && (File.GetAttributes(requestedPath) & FileAttributes.ReparsePoint) == 0 &&
             (File.GetAttributes(captureDirectory) & FileAttributes.ReparsePoint) == 0) return true;

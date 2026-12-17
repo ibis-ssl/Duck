@@ -2,10 +2,11 @@ using System.Text.Json;
 using Fizzy.McapSharp;
 using Tracker.Core;
 using Tracker.DebugHost.Tracking;
+using Tracker.DebugHost.Vision;
 
 namespace Tracker.DebugHost.Capture;
 
-/// <summary>一時ファイルを閉じた後、保存時点の契約に照らして完成名への変更可否を判定します。</summary>
+/// <summary>保存の確定と再生開始の両方で、録画の内容・件数・参照の整合性を検査します。</summary>
 internal static class DebugCaptureValidation
 {
     internal static void Check(string file, string id, IReadOnlyDictionary<string, int> expected, JsonElement expectedSettings)
@@ -36,9 +37,12 @@ internal static class DebugCaptureValidation
             int n = next++;
             var utc = row.GetProperty("utc").GetDateTimeOffset();
             var recordingId = row.GetProperty("recordingId").GetString();
-            if (n == 0 && id is null) id = recordingId;
-            Require(Guid.TryParseExact(id, "N", out _), "録画識別子が不正です。");
-            Require(!complete && row.GetProperty("recordingId").GetString() == id &&
+            if (n == 0)
+            {
+                id ??= recordingId;
+                Require(Guid.TryParseExact(id, "N", out _), "録画識別子が不正です。");
+            }
+            Require(!complete && recordingId == id &&
                 row.GetProperty("sequence").GetInt32() == n && utc.Offset == TimeSpan.Zero);
             if (n == 0) Require(kind == "manifest");
             if (n == 1) Require(kind == "settings");
@@ -69,7 +73,11 @@ internal static class DebugCaptureValidation
                 if (kind == "settings")
                 {
                     Require(n == 1 && (expectedSettings is null || JsonElement.DeepEquals(data, expectedSettings.Value)), "設定記録が重複または変更されています。");
-                    CheckSettings(data);
+                    try { CheckSettings(data); }
+                    catch (Exception error) when (error is KeyNotFoundException or InvalidOperationException or JsonException or FormatException)
+                    {
+                        throw new InvalidDataException("録画設定の必須項目または型が不正です。", error);
+                    }
                 }
                 if (kind == "sample")
                 {
@@ -112,8 +120,9 @@ internal static class DebugCaptureValidation
     internal static void CheckSettings(JsonElement s)
     {
         var profile = s.GetProperty("appliedProfile").GetString();
-        Require(!string.IsNullOrWhiteSpace(profile) && s.GetProperty("profiles").EnumerateObject()
-            .Any(p => string.Equals(p.Name, profile, StringComparison.OrdinalIgnoreCase)));
+        var profiles = s.GetProperty("profiles").EnumerateObject().ToArray();
+        Require(!string.IsNullOrWhiteSpace(profile) && profiles.Count(p =>
+            string.Equals(p.Name, profile, StringComparison.OrdinalIgnoreCase)) == 1, "適用したプロファイルを一意に特定できません。");
         foreach (var name in new[]{"units", "runtimeOverrides", "engine", "effective", "visionReceive", "trackerReceive", "publish"})
             Require(s.GetProperty(name).ValueKind == JsonValueKind.Object);
         foreach (var name in new[]{"trackingEnabled", "visionReceiveEnabled", "trackerReceiveEnabled"}) _ = s.GetProperty(name).GetBoolean();
@@ -136,10 +145,24 @@ internal static class DebugCaptureValidation
         // version 1 は null も含めて全項目を書き出す。読取側の既定値による補完を認めない。
         CheckShape<TrackerEngineSettings>(engine);
         CheckShape<TrackerRuntimeOverrides>(s.GetProperty("runtimeOverrides"));
-        foreach (var p in s.GetProperty("profiles").EnumerateObject()) CheckShape<TrackerProfileOptions>(p.Value);
+        foreach (var p in profiles)
+        {
+            CheckShape<TrackerProfileOptions>(p.Value);
+            foreach (var key in new[] { "publish", "engine", "robotTracker", "ballTracker", "kickDetector" })
+                Require(p.Value.GetProperty(key).ValueKind == JsonValueKind.Object, $"プロファイル {p.Name} の {key} が不正です。");
+        }
+        foreach (var key in new[] { "publish", "robotTracker", "ballTracker", "kickDetector" })
+            Require(s.GetProperty("runtimeOverrides").GetProperty(key).ValueKind == JsonValueKind.Object, $"上書き設定の {key} が不正です。");
         var effective = s.GetProperty("effective");
         CheckShape<TrackerEffectiveThresholds>(effective);
         CheckShape<TrackerPublisherOptions>(s.GetProperty("publish"));
+        CheckShape<VisionReceiverResolvedOptions>(s.GetProperty("visionReceive"));
+        CheckShape<TrackerReceiveEndpointOptions>(s.GetProperty("trackerReceive"));
+        var units = s.GetProperty("units");
+        foreach (var (key, unit) in new[] { ("distance", "mm"), ("speed", "mm/s"), ("angle", "rad"),
+            ("angularSpeed", "rad/s"), ("timeWindow", "ns"), ("visibilityHalfLife", "s"), ("sampleInterval", "ms"),
+            ("comparisonDistance", "m"), ("gateMultiplier", "ratio"), ("visibility", "ratio") })
+            Require(units.GetProperty(key).GetString() == unit, $"録画の {key} の単位が一致しません。");
         foreach (var p in effective.EnumerateObject())
             Require(p.Name == "ballTrackLifetimeNs" && p.Value.ValueKind == JsonValueKind.Null ||
                 p.Value.TryGetDouble(out double value) && double.IsFinite(value) && value >= 0);
