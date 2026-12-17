@@ -64,6 +64,82 @@ dotnet run --no-build --project Tracker/Tracker.CaptureReplay -- compare-robots 
 標準の RuntimeHost は `er` と同じ処理を使いますが、撮影をまとめてから出力します。
 その挙動を再現する場合は、比較用に 1 台を抽出せず、MCAP を `--recalculate` で読みます。
 
+### 自チームの指令で追従が変わるかを調べる
+
+同じ青 2 番の撮影列を、指令なし・ありで比較します。通常の起動設定は変えません。
+
+```bash
+dotnet run --no-build --project Tracker/Tracker.CaptureReplay -- compare-robots blue2.tsv --parts runtime --parameters sim > vision-only.tsv
+dotnet run --no-build --project Tracker/Tracker.CaptureReplay -- compare-robots blue2.tsv --parts runtime --parameters sim --cm4-commands cm4.tsv --own-team B > with-commands.tsv
+```
+
+`cm4.tsv` は 1 ケース分のタブ区切りです。先頭行を次の列名にし、時刻の昇順に記録します。
+
+| 列名 | 値 |
+|---|---|
+| `case` | 撮影列と同じケース名。録画を `--robot B2` で直接読む場合は `B2` |
+| `effective_ns` | 撮影と同じ時計で、指令が機体に効き始める時刻（ns）。同時刻の重複不可 |
+| `team` | 記録時に確定した宛先の色（`B` / `Y`）。`--own-team` には自チームの色を指定 |
+| `payload_base64` | CM4 からシミュレーターへの 715 バイトを Base64 で表したもの |
+
+速度を予測に使うのは、位置制御後の `mode 3` のみです。Crane の位置指令や機体からの返信ではありません。
+**撮影の記録だけでは、指令の適用時刻や宛先は復元できません。** 別に記録した上の入力が必要です。
+標準エラーの登録数が 0 件なら、指令は取り込めていません。
+結果の読み方と制約は[指令あり・なしの比較](../../reports/issue-300-command-prediction-experiment.md)を参照してください。
+
+### 短縮試合の物理位置と比べる
+
+黄チームの速度指令と撮影を同じ順序で再生し、指令なし（`baseline`）とあり（`controlled`）を比べます。
+
+```shell
+dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots trial.pcap --cm4-match --own-team Y
+```
+
+試験用の Linux シミュレーター（`None`、黄、等速の時計）専用です。
+同じ機器で同時記録した撮影・CM4 速度指令・物理位置の 3 系統が必要です。通常の試合録画や実機の記録は使えません。
+`Ethernet / IPv4 / UDP` の記録には、`pcap`（`little-endian`）を使います。撮影が分割された場合、UDP ポートだけで絞ると後続断片が抜けるので、[取得条件](../../reports/issue-307-match-command-comparison.md#欠落を再現して直す)を確認してください。
+
+| 集計結果 | 読み方 |
+|---|---|
+| 終了コード 0 かつ `comparable: true` | 指令を登録でき、動いている機体の撮影と物理位置の時刻が対応した |
+| `results.all` | 位置の誤差（mm）、速度の遅れ（ms、正なら遅れ）、100 mm を超えた移動の数 |
+| `start`、`brake`、`turn`、`stop`、`opposed` | 発進、減速、旋回、停止、指令に反して動かない場面。件数 0 や `null` は判定できない項目 |
+
+[入力の条件と採点方法](../../reports/issue-307-match-command-comparison.md)を確認してください。指令を含む入力ファイルは公開せず、比較には集計値だけを使います。
+
+### Crane に届く機体通知を指令と見比べる
+
+**通知が届いた時刻と、車輪が動いた時刻は別です。**
+Crane 側で受けた CM4 の通知を、位置の採点とは別のファイルに記録します。
+トラッカーや機体の設定は変えません。
+
+1. 送信元の機体・色と、通知を受けている通信インターフェースを確認します。
+2. 下の例では、黄の実機 0 番だけを記録します。試行後に `Ctrl+C` で終了し、取りこぼしがないか確認します。
+
+```shell
+umask 077
+tcpdump -p -n -i eth0 -s 0 -w feedback.pcap \
+  'ip and udp and src host 192.168.20.100 and dst host 224.5.20.100 and dst port 50100 and udp[4:2] = 136'
+```
+
+3. 記録元を指定し、通知 1 件を 1 行の JSON にします。**正常終了（戻り値 0）のときだけ**出力を使います。
+
+```shell
+dotnet build Tracker/Tracker.CaptureReplay -c Release
+dotnet run --project Tracker/Tracker.CaptureReplay -c Release --no-build -- \
+  compare-robots feedback.pcap --crane-feedback robot --own-team Y > feedback.jsonl
+```
+
+| 記録元の指定 | 抽出するもの |
+|---|---|
+| `robot` | 規定の CM4 送信元と機体番号を照合。指令の応答番号、車輪から推定した速度、床面の変位と品質 |
+| `sim-common` | 共通形式のシミュレータ。自走番号と速度。指令の応答にはしません |
+| `sim-legacy` | 旧形式のシミュレータ。速度の格納位置が共通形式と異なります |
+
+色は `B`（青）か `Y`（黄）を指定します。シミュレータでは同じ試合の CM4 相当プロセスの送信元と
+Crane 側の受信口を確認してください。採点用のユニキャストは使えません。
+記録や出力には送信元が入るため公開せず、[値の読み方と照合の限界](../../reports/issue-307-crane-feedback.md)を確認してください。
+
 ### 補正だけを再計算する例
 
 ```bash

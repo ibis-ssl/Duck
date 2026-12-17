@@ -12,16 +12,19 @@ internal sealed class ProductRobotTrace
 
     private readonly List<RobotSample> accepted = [];
     private readonly TrackerEngine engine;
+    private readonly Cm4CommandReplay? commands;
     private Kinematics? latest;
     private long? clockOriginNs;
 
-    internal ProductRobotTrace()
+    internal ProductRobotTrace(Cm4CommandReplay? commands = null)
     {
-        engine = new TrackerEngine
-        {
-            OnRobotObservation = sample =>
-                accepted.Add(sample with { SourceNs = checked(sample.SourceNs + clockOriginNs!.Value) }),
-        };
+        this.commands = commands;
+        engine = commands is null
+            ? new TrackerEngine { OnRobotObservation = Record }
+            : new TrackerEngine(commands.OwnTeam) { OnRobotObservation = Record };
+
+        void Record(RobotSample sample) =>
+            accepted.Add(sample with { SourceNs = checked(sample.SourceNs + clockOriginNs!.Value) });
     }
 
     internal (Kinematics? Result, IReadOnlyList<RobotSample> Accepted) Step(ComparisonStep step)
@@ -55,6 +58,7 @@ internal sealed class ProductRobotTrace
                 Orientation = (float)sample.Value.Angle,
                 Confidence = 1,
             });
+            commands?.QueueThrough(engine, step, sample, clockOriginNs.Value);
             var update = engine.Update(new SSL_WrapperPacket { Detection = detection }, Settings);
             foreach (var frame in update.CommittedFrames)
             {

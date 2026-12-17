@@ -1,0 +1,242 @@
+using XY = System.Numerics.Vector2;
+using Tracker.Core;
+
+namespace Tracker.CaptureReplay;
+
+// 推定速度の誤差が一番小さくなる参照時刻のずれを求める。正なら遅れ。CPU 時間ではない。
+internal sealed class Cm4MatchScores
+{
+    private const int Zero = 36; // -144 ms ～ +96 ms の 4 ms 刻み
+    private const int MinLag = -16;
+    private const int MaxLag = 32;
+    private readonly Pair all = new();
+    private readonly Pair start = new();
+    private readonly Pair brake = new();
+    private readonly Pair turn = new();
+    private readonly Pair stopped = new();
+    private readonly Pair opposed = new();
+    private double alignedError;
+    private double earlyError;
+    private double unalignedError;
+    private double motionEnergy;
+    private int anchors;
+    private int scored;
+    private int scoredWithCommand;
+    private int scoredWithCommandEffect;
+    private int excluded;
+    private int steps;
+    private int stepsOver100Baseline;
+    private int stepsOver100Controlled;
+    private int slowMotionSamples;
+    private long peakFalseMotionBaseline;
+    private long peakFalseMotionControlled;
+
+    internal sealed class Robot
+    {
+        internal SimulatorReference Reference { get; } = new();
+        internal long PreviousNs;
+        internal XY PreviousBaseline;
+        internal XY PreviousControlled;
+        internal long? StillSince;
+        internal long? FalseMotionBaseline;
+        internal long? FalseMotionControlled;
+    }
+
+    internal void Add(Robot robot, long at, double? goal, TrackedRobotState baseline, TrackedRobotState controlled, SSL_DetectionRobot? raw)
+    {
+        var consecutive = robot.PreviousNs != 0 && at - robot.PreviousNs is > 0 and <= 40_000_000;
+        var a = new Estimate(baseline, consecutive ? robot.PreviousBaseline : null);
+        var b = new Estimate(controlled, consecutive ? robot.PreviousControlled : null);
+        // 物理位置の欠測や実際の再配置で採点できない区間も含め、出力そのものの飛びを別に残す。
+        if (consecutive)
+        {
+            steps++;
+            if (XY.Distance(a.Position, robot.PreviousBaseline) > 100) stepsOver100Baseline++;
+            if (XY.Distance(b.Position, robot.PreviousControlled) > 100) stepsOver100Controlled++;
+        }
+        (robot.PreviousNs, robot.PreviousBaseline, robot.PreviousControlled) = (at, a.Position, b.Position);
+
+        Span<XY> window = stackalloc XY[61];
+        if (!robot.Reference.Fill(at - Zero * 4_000_000L, window))
+        {
+            robot.StillSince = null;
+            excluded++;
+            return;
+        }
+        scored++;
+        if (goal.HasValue) scoredWithCommand++;
+        // 同一撮影・設定に対し、速度指令だけが異なる対の実出力で判定する。
+        // 指令が失効しても、すでに更新された推定状態には差が残る。
+        if (a.Position != b.Position || a.Velocity != b.Velocity) scoredWithCommandEffect++;
+        var before = Velocity(window, Zero - 20);
+        var after = Velocity(window, Zero + 20);
+        var velocity = Velocity(window, Zero);
+        var speed = velocity.Length();
+        if (speed >= 300 && raw is not null)
+        {
+            // 速度推定を使わず、撮影位置と機体位置が同じ時計に載ったかを検査する。
+            var seen = new XY(raw.X, raw.Y);
+            alignedError += XY.DistanceSquared(seen, window[Zero]);
+            earlyError += XY.DistanceSquared(seen, (window[Zero - 7] + window[Zero - 8]) / 2);
+            motionEnergy += speed * speed;
+            unalignedError += XY.DistanceSquared(seen, (window[Zero + 7] + window[Zero + 8]) / 2);
+            anchors++;
+        }
+        var initialSpeed = before.Length();
+        var finalSpeed = after.Length();
+        all.Add(a, b, window);
+        if (initialSpeed < 100 && finalSpeed >= 250)
+        {
+            start.Add(a, b, window);
+        }
+        if (initialSpeed - finalSpeed >= 250)
+        {
+            brake.Add(a, b, window);
+        }
+        if (initialSpeed >= 200 && finalSpeed >= 200 && XY.Dot(before, after) < 0.8660254f * initialSpeed * finalSpeed)
+        {
+            turn.Add(a, b, window);
+        }
+        if (initialSpeed >= 200 && speed <= 60 && finalSpeed <= 60)
+        {
+            stopped.Add(a, b, window);
+        }
+
+        // 速度指令に反して実際に動いていない区間。接触による拘束とは断定しない。
+        if (speed > 80 || goal is not >= 400)
+        {
+            robot.StillSince = null;
+            return;
+        }
+        if (!consecutive || robot.StillSince is null)
+        {
+            robot.StillSince = at;
+            robot.FalseMotionBaseline = robot.FalseMotionControlled = null;
+        }
+        slowMotionSamples++;
+        MeasureError(a, ref robot.FalseMotionBaseline, ref peakFalseMotionBaseline);
+        MeasureError(b, ref robot.FalseMotionControlled, ref peakFalseMotionControlled);
+        if (at - robot.StillSince >= 120_000_000)
+        {
+            opposed.Add(a, b, window);
+        }
+
+        // 120 ms 未満の発進直後も含め、速度誤差が 80 mm/s を超え続けた観測幅（単発は 0）。
+        void MeasureError(Estimate estimate, ref long? since, ref long peak)
+        {
+            if (XY.Distance(estimate.Velocity, velocity) <= 80)
+            {
+                since = null;
+                return;
+            }
+            since ??= at;
+            peak = Math.Max(peak, at - since.Value);
+        }
+    }
+
+    internal bool HasScoredCommandEffect => scoredWithCommandEffect > 0;
+
+    // 動いている機体で前後 30 ms より今が近く、差が物理演算 1 周期未満であること。
+    internal bool HasMotion => anchors >= 20 && alignedError < Math.Min(earlyError, unalignedError)
+        && Math.Sqrt(alignedError / motionEnergy) < 0.008;
+
+    internal object Result() => new
+    {
+        scored, scoredWithCommand, scoredWithCommandEffect, excluded, anchors,
+        allOutputSteps = new { steps, over100Baseline = stepsOver100Baseline, over100Controlled = stepsOver100Controlled },
+        slowDespiteCommand = new
+        {
+            samples = slowMotionSamples,
+            longestBaselineErrorMs = slowMotionSamples == 0 ? (double?)null : Math.Round(peakFalseMotionBaseline / 1e6, 3),
+            longestControlledErrorMs = slowMotionSamples == 0 ? (double?)null : Math.Round(peakFalseMotionControlled / 1e6, 3),
+        },
+        alignedRmsMm = anchors == 0 ? (double?)null : Math.Round(Math.Sqrt(alignedError / anchors), 3),
+        equivalentTimeMs = anchors == 0 ? (double?)null : Math.Round(Math.Sqrt(alignedError / motionEnergy) * 1000, 3),
+        earlyRmsMm = anchors == 0 ? (double?)null : Math.Round(Math.Sqrt(earlyError / anchors), 3),
+        unalignedRmsMm = anchors == 0 ? (double?)null : Math.Round(Math.Sqrt(unalignedError / anchors), 3),
+        all = all.Summary(), start = start.Summary(), brake = brake.Summary(), turn = turn.Summary(),
+        stop = stopped.Summary(), opposed = opposed.Summary(),
+    };
+
+    private static XY Velocity(ReadOnlySpan<XY> window, int index) =>
+        (window[index + 4] - window[index - 4]) / .032f;
+
+    private readonly struct Estimate(TrackedRobotState robot, XY? previous)
+    {
+        internal readonly XY Position = new((float)robot.XMm, (float)robot.YMm);
+        internal readonly XY Velocity = new((float)robot.VXMmPerS, (float)robot.VYMmPerS);
+        internal readonly XY? Last = previous;
+    }
+
+    private sealed class Pair
+    {
+        internal readonly Score Baseline = new();
+        internal readonly Score Controlled = new();
+        private int count;
+
+        internal void Add(Estimate a, Estimate b, ReadOnlySpan<XY> window)
+        {
+            count++;
+            Baseline.MeasureStep(a);
+            Controlled.MeasureStep(b);
+            Baseline.Add(a, window);
+            Controlled.Add(b, window);
+        }
+
+        internal object Summary() => new { count, baseline = Baseline.Summary(count), controlled = Controlled.Summary(count) };
+    }
+
+    private sealed class Score
+    {
+        private readonly double[] error = new double[MaxLag - MinLag + 1];
+        private double positionError;
+        private double peakSpeed;
+        private double peakPositionError;
+        private int jumps;
+        private double maxStep;
+
+        internal void MeasureStep(Estimate estimate)
+        {
+            if (estimate.Last is { } previous)
+            {
+                var step = XY.Distance(estimate.Position, previous);
+                maxStep = Math.Max(maxStep, step);
+                if (step > 100)
+                {
+                    jumps++;
+                }
+            }
+        }
+
+        internal void Add(Estimate estimate, ReadOnlySpan<XY> window)
+        {
+            var diff = XY.DistanceSquared(estimate.Position, window[Zero]);
+            positionError += diff;
+            peakPositionError = Math.Max(peakPositionError, Math.Sqrt(diff));
+            peakSpeed = Math.Max(peakSpeed, estimate.Velocity.Length());
+            for (var lag = MinLag; lag <= MaxLag; lag++)
+            {
+                error[lag - MinLag] += XY.DistanceSquared(estimate.Velocity, Velocity(window, Zero - lag));
+            }
+        }
+
+        internal object? Summary(int n)
+        {
+            if (n == 0) return null;
+            var min = error.Min();
+            var lag = Array.IndexOf(error, min) + MinLag;
+            // 1 mm/s の RMS 差では区別しない。等速時に丸めで最良点が移っても数値を出さない。
+            var indistinguishableRms = Math.Sqrt(min / n) + 1;
+            var limit = n * indistinguishableRms * indistinguishableRms;
+            var distinct = lag != MinLag && lag != MaxLag && error.Count(e => e <= limit) == 1;
+            return new
+            {
+                lagMs = distinct ? 4 * lag : (int?)null,
+                rmsPositionMm = Math.Round(Math.Sqrt(positionError / n), 3),
+                rmsVelocityMmS = Math.Round(Math.Sqrt(error[-MinLag] / n), 2),
+                maxVelocityMmS = Math.Round(peakSpeed, 2), maxPositionMm = Math.Round(peakPositionError, 3),
+                maxStepMm = Math.Round(maxStep, 3), jumps,
+            };
+        }
+    }
+}
