@@ -3,8 +3,10 @@ using Duck.Testing.RefereeDriver.Hosting;
 
 namespace Tracker.Tests;
 
+/// <summary>シミュレーターに初期配置やボールの再配置を指示し、審判の観測から結果を確かめる条件を検証します。</summary>
 public sealed class SimulatorBallPlacementFixtureTests
 {
+    /// <summary>初期配置の送信後に古い稼働情報が届くと、同じシミュレーターの新しい情報を待ち、再送せず未確認として記録することを確認します。</summary>
     [Fact]
     public async Task WaitsForFreshSameSimulatorEvidenceAfterSendingInitialSetupOnlyOnce()
     {
@@ -31,6 +33,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.Equal("initial_setup_sent_unconfirmed", Assert.Single(fixture.Events).Status);
     }
 
+    /// <summary>初期配置を送った後に識別情報・稼働状態・健全性のいずれかが不適切なら、再送もイベント記録もせずに失敗することを確認します。</summary>
     [Theory]
     [InlineData("container")]
     [InlineData("run")]
@@ -71,6 +74,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.Empty(fixture.Events);
     }
 
+    /// <summary>得点後の配置指示を1回だけ送り、次の指示が実行可能になると試合再開の観測とは区別して配置を確認済みにすることを確認します。</summary>
     [Fact]
     public async Task SendsBallOnlyOnceAndRecordsFreshReadyConfirmationForTheSameSimulator()
     {
@@ -105,6 +109,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.Equal("confirmed", Assert.Single(fixture.Events).Status);
     }
 
+    /// <summary>得点が変わらなくてもハーフタイムから後半開始前への遷移を観測すると、配置指示を1回送り、後続の観測で確認済みにすることを確認します。</summary>
     [Fact]
     public async Task SendsBallOnlyForObservedScoreInvariantHalfTimeToSecondHalfKickoff()
     {
@@ -157,6 +162,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.Contains("NORMAL_HALF_TIME to NORMAL_SECOND_HALF_PRE", fixture.Events[0].Reason);
     }
 
+    /// <summary>後半開始前への遷移だけでは配置を認めず、キックオフの指示と対象チームの一致も必要になることを確認します。</summary>
     [Fact]
     public void ScoreInvariantPlacementRequiresObservedHalfTimeTransitionAndNormalSecondHalfKickoff()
     {
@@ -202,6 +208,7 @@ public sealed class SimulatorBallPlacementFixtureTests
             previous, current with { Udp = current.Udp with { PacketTimestamp = 200 } }));
     }
 
+    /// <summary>配置後の次の観測が既に予定チームのキックオフなら、再送せずに配置を確認済みにすることを確認します。</summary>
     [Fact]
     public async Task ConfirmsPlacementWhenFreshMatchedObservationAlreadyAdvancedToExpectedKickoff()
     {
@@ -235,6 +242,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.False(fixture.HasUnconfirmedPlacement);
     }
 
+    /// <summary>通常開始まで進んでも、キックオフの対象チームが試合の段階情報から分かれば配置を確認済みにすることを確認します。</summary>
     [Fact]
     public async Task ConfirmsPlacementWhenFreshMatchedObservationAdvancedToNormalStartForExpectedTeam()
     {
@@ -266,6 +274,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.False(fixture.HasUnconfirmedPlacement);
     }
 
+    /// <summary>通常開始を受けても、どちらのチームのキックオフか分からなければ配置は未確認のままになることを確認します。</summary>
     [Fact]
     public async Task DoesNotConfirmNormalStartWhenKickoffTeamProvenanceIsMissing()
     {
@@ -297,6 +306,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.True(fixture.HasUnconfirmedPlacement);
     }
 
+    /// <summary>シミュレーターのコンテナまたは実行 ID が入れ替わると、配置指示を送らず、識別情報の変更を理由として記録することを確認します。</summary>
     [Theory]
     [InlineData(false, true)]
     [InlineData(true, false)]
@@ -324,6 +334,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.Contains("identity changed", Assert.Single(fixture.Events).Reason, StringComparison.Ordinal);
     }
 
+    /// <summary>得点が増え、センターからの距離を理由に次のキックオフが妨げられている場合に配置を認めることを確認します。</summary>
     [Fact]
     public void OnlyRequestsBallPlacementForAnAcceptedScoreAndDistanceBlockedCenterKickoff()
     {
@@ -355,6 +366,7 @@ public sealed class SimulatorBallPlacementFixtureTests
             udp, api, continuation, previousBlueScore: 0, previousYellowScore: 0, out _));
     }
 
+    /// <summary>停止理由が距離以外、配置先が中央以外、試合段階や指示が不一致、または得点増加なしなら得点後の配置を認めないことを確認します。</summary>
     [Fact]
     public void RejectsPlacementWhenTheBlockedReasonOrOfficialStateDoesNotMatch()
     {
@@ -393,6 +405,7 @@ public sealed class SimulatorBallPlacementFixtureTests
             udp, api, distanceBlock, 1, 0, out _));
     }
 
+    /// <summary>既定の制御ポートは10300で、中央または指定位置にボールだけを水平速度ゼロで移す指示を生成することを確認します。</summary>
     [Fact]
     public void SimulatorControlCommandTeleportsOnlyTheBallToCenterOnOfficialControlPort()
     {
@@ -417,6 +430,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.Empty(designated.Control.TeleportRobot);
     }
 
+    /// <summary>青の陣地がどちらでもボールを中央に静止させ、各チームの ID 0 から10の11台をそれぞれ自陣に置く指示を生成することを確認します。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -455,6 +469,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         }
     }
 
+    /// <summary>公式の指定位置へ1回だけ送り、直接フリーキックに進むと配置の確認と再開の進行を記録することを確認します。</summary>
     [Fact]
     public async Task SendsOfficialBallPlacementToMatchedDesignatedPositionOnceAndConfirmsDirectRestart()
     {
@@ -530,6 +545,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.True(Assert.Single(fixture.Events).RestartProgressionObserved);
     }
 
+    /// <summary>直接フリーキックに配置先の指定がなくても初回を確認済みにし、次の異なる配置先への指示は1回だけ送ることを確認します。</summary>
     [Fact]
     public async Task ConfirmsFirstOfficialPlacementWithNullDirectTargetAndSendsSecondOfficialPlacementOnce()
     {
@@ -593,6 +609,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.Equal(2, sender.SendCalls);
         Assert.Equal(2, fixture.Events.Count);
     }
+    /// <summary>新しい指示の時刻・順序と試合状況・配置先が整合する場合だけ未確認の旧配置を置き換え、同じ新指示を重複送信しないことを確認します。</summary>
     [Theory]
     [InlineData("fresh", true)]
     [InlineData("old_sequence", false)]
@@ -661,6 +678,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         }
     }
 
+    /// <summary>次の指示がチーム未指定の強制開始で一致した場合に公式配置を送り、強制開始に進むと確認済みにすることを確認します。</summary>
     [Theory]
     [InlineData("neutral", true)]
     [InlineData("assigned_team", false)]
@@ -706,6 +724,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.Equal(1, sender.SendCalls);
     }
 
+    /// <summary>審判の UDP と API で配置チームまたは指定位置が異なる場合、公式配置を認めないことを確認します。</summary>
     [Fact]
     public void RejectsOfficialPlacementWhenUdpTeamOrDesignatedPositionDiffers()
     {
@@ -731,6 +750,7 @@ public sealed class SimulatorBallPlacementFixtureTests
             udp, api with { PlacementX = 2.4f }, continuation, "YELLOW", out _, out _, out _, out _));
     }
 
+    /// <summary>ペナルティーの指定位置へ1回だけ送り、新しい観測で次の指示が実行可能になると配置を確認済みにすることを確認します。</summary>
     [Fact]
     public async Task PlacesPenaltyBallAtMatchedOfficialTargetAndConfirmsNativeNextCommandReady()
     {
@@ -765,6 +785,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.Contains("NEXT_COMMAND ready", Assert.Single(fixture.Events).Reason, StringComparison.Ordinal);
     }
 
+    /// <summary>ペナルティーの準備段階を観測できずに通常開始まで進んでも、対象チームが一致すれば配置を確認済みにすることを確認します。</summary>
     [Fact]
     public async Task ConfirmsPenaltyBallWhenAutoContinueAdvancesPastPrepareBeforeObservation()
     {
@@ -806,6 +827,7 @@ public sealed class SimulatorBallPlacementFixtureTests
             StringComparison.Ordinal);
     }
 
+    /// <summary>配置指示の後に新しい UDP を受けても指定位置がなければ、ペナルティーの配置を再送せず未確認に保つことを確認します。</summary>
     [Fact]
     public async Task DoesNotConfirmPenaltyPlacementWhenFreshUdpTargetIsMissing()
     {
@@ -841,6 +863,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.Equal("sent_unconfirmed", Assert.Single(fixture.Events).Status);
     }
 
+    /// <summary>API の配置先が UDP の指定位置と異なると、ペナルティーの配置指示を送らず未送信と記録することを確認します。</summary>
     [Fact]
     public async Task DoesNotPlacePenaltyBallWhenApiTargetDoesNotMatchUdpDesignatedTarget()
     {
@@ -873,6 +896,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.Equal("not_sent", Assert.Single(fixture.Events).Status);
     }
 
+    /// <summary>次の指示を妨げている理由がボールの場外なら、ペナルティーの配置指示を送らず未送信と記録することを確認します。</summary>
     [Fact]
     public async Task DoesNotPlacePenaltyBallWhenNextCommandIsBlockedForAnotherReason()
     {
@@ -905,6 +929,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.Equal("not_sent", Assert.Single(fixture.Events).Status);
     }
 
+    /// <summary>後半の配置指示後にキックオフ準備または通常開始を観測すると配置を確認済みにすることを確認します。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -934,6 +959,7 @@ public sealed class SimulatorBallPlacementFixtureTests
         Assert.Equal("confirmed", Assert.Single(fixture.Events).Status);
     }
 
+    /// <summary>前後半・対象チーム・得点の不一致や、古い指示番号・時刻があれば、後半の配置を未確認に保つことを確認します。</summary>
     [Theory]
     [InlineData("wrong_half")]
     [InlineData("wrong_team")]
