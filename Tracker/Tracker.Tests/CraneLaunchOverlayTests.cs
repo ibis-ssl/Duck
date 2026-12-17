@@ -7,8 +7,10 @@ using CraneOverlayProgram = Duck.Testing.CraneLaunchOverlay.CraneLaunchOverlayPr
 
 namespace Tracker.Tests;
 
+/// <summary>Crane の起動設定の差し替え、指令と設定の中継、Linux でのプロセス終了処理を検証します。</summary>
 public sealed class CraneLaunchOverlayTests
 {
+    /// <summary>RVO2 ではモード4変換を有効にすると指令先が simulator から cm4-sim に変わり、visibility_graph では変換なしでも cm4-sim になることを確認します。</summary>
     [Fact]
     public void Mode4AdapterSelectsCm4TargetWithoutChangingThePlanner()
     {
@@ -17,6 +19,7 @@ public sealed class CraneLaunchOverlayTests
         Assert.Equal("cm4-sim", CraneOverlayProgram.ExpectedTargetResource("visibility_graph", useMode4PacketAdapter: false));
     }
 
+    /// <summary>旧形式の条件付き指定でも現行の無条件指定でも、シミュレーターの宛先とポートだけを書き換え、実機設定やコメントを残すことを確認します。</summary>
     [Theory]
     [InlineData("$(var sim)")]
     [InlineData(null)]
@@ -36,6 +39,7 @@ public sealed class CraneLaunchOverlayTests
         Assert.Contains("name=\"other\" value=\"preserve\"", updated, StringComparison.Ordinal);
     }
 
+    /// <summary>宛先が未指定、重複、シミュレーション対象外、または既定の 127.0.0.1 以外なら、書き換えを拒むことを確認します。</summary>
     [Fact]
     public void PatchRejectsMissingAmbiguousOrConditionallyExcludedTarget()
     {
@@ -51,6 +55,7 @@ public sealed class CraneLaunchOverlayTests
             Assert.Throws<InvalidOperationException>(() => CraneOverlayProgram.PatchSimulatorTarget(Encoding.UTF8.GetBytes(candidate), "192.0.2.31", 12346));
     }
 
+    /// <summary>ポートの指定がない場合や重複する場合、または変更前後のポートが範囲外の場合に、書き換えを拒むことを確認します。</summary>
     [Fact]
     public void PatchRejectsMissingAmbiguousOrInvalidSimulatorPort()
     {
@@ -69,6 +74,7 @@ public sealed class CraneLaunchOverlayTests
             "192.0.2.31", 0));
     }
 
+    /// <summary>置換先が未指定アドレス、マルチキャスト、ブロードキャスト、または不正な IPv4 表記なら拒むことを確認します。</summary>
     [Theory]
     [InlineData("0.0.0.0")]
     [InlineData("224.0.0.1")]
@@ -78,6 +84,7 @@ public sealed class CraneLaunchOverlayTests
         Assert.Throws<InvalidOperationException>(() => CraneOverlayProgram.PatchSimulatorTarget(
             Encoding.UTF8.GetBytes("<launch><let name=\"ibis_target_address\" value=\"127.0.0.1\"/><let name=\"ibis_target_port\" value=\"12345\"/></launch>"), address, 12346));
 
+    /// <summary>宛先に 127.0.0.1 を直接指定でき、外部 IP の直接指定やプランナーの想定と異なるリソース名は拒むことを確認します。</summary>
     [Fact]
     public async Task LiteralTargetIsRestrictedToLoopbackAndResourceMustMatchPlanner()
     {
@@ -88,6 +95,7 @@ public sealed class CraneLaunchOverlayTests
             CraneOverlayProgram.ResolveTargetAddressAsync("simulator", "cm4-sim", CancellationToken.None));
     }
 
+    /// <summary>リソース名が外部のユニキャスト IPv4 一つに解決される場合は採用し、複数候補やループバックなどは拒むことを確認します。</summary>
     [Fact]
     public async Task ResourceTargetRequiresExactlyOneSafeUnicastIpv4()
     {
@@ -110,6 +118,7 @@ public sealed class CraneLaunchOverlayTests
         }
     }
 
+    /// <summary>7番機の指令を11台分のフレームの該当枠にそのまま収め、ほかの枠の先頭を未使用の 0xff にすることを確認します。</summary>
     [Fact]
     public void Mode4PacketAdapterWrapsOneRobotCommandIntoTheExpectedElevenSlotDatagram()
     {
@@ -129,6 +138,7 @@ public sealed class CraneLaunchOverlayTests
         }
     }
 
+    /// <summary>2番機のモード3指令を集約しても、制御モードを含む指令全体が2番機の枠にそのまま残ることを確認します。</summary>
     [Fact]
     public void IbisPacketAdapterWrapsMode3CommandWithoutChangingItsPayload()
     {
@@ -145,6 +155,7 @@ public sealed class CraneLaunchOverlayTests
         Assert.Equal(0x7a, frame[2 * 65 + 25]);
     }
 
+    /// <summary>指令が65バイトでない場合や機体 ID が範囲外の場合に、集約フレームの作成を拒むことを確認します。</summary>
     [Theory]
     [InlineData(64, 0)]
     [InlineData(66, 0)]
@@ -158,6 +169,7 @@ public sealed class CraneLaunchOverlayTests
         Assert.False(CraneIbisPacketAdapter.TryCreateAggregateFrame(command, out _));
     }
 
+    /// <summary>UDP で受けた機体指令は集約し、設定パケットは変更せず、それぞれの転送先ポートへ届けることを確認します。</summary>
     [Fact]
     public async Task Mode4PacketAdapterForwardsAggregatedCommandsAndConfigurationPackets()
     {
@@ -187,6 +199,7 @@ public sealed class CraneLaunchOverlayTests
         Assert.Equal(config, forwardedConfig.Buffer);
     }
 
+    /// <summary>片方の転送でソケット例外が起きると、もう片方に取り消しを要求し、呼び出し元に例外を伝えることを確認します。</summary>
     [Fact]
     public async Task Mode4PacketAdapterSupervisionCancelsTheOtherForwarderAndSurfacesFaults()
     {
@@ -199,6 +212,7 @@ public sealed class CraneLaunchOverlayTests
         Assert.True(stop.IsCancellationRequested);
     }
 
+    /// <summary>Linux で一時コピーの crane.launch.xml だけを差し替え、元のファイルや隣接ファイルを残して一時領域だけを削除することを確認します。</summary>
     [Fact]
     public void OverlayReplacesOnlyCraneLaunchAndCleansItsOwnPrefix()
     {
@@ -224,6 +238,7 @@ public sealed class CraneLaunchOverlayTests
         Assert.True(File.Exists(fixture.SentinelPath));
     }
 
+    /// <summary>Linux で管理対象の親子プロセスだけが終了し、別のプロセスグループは動き続けることを確認します。</summary>
     [Fact]
     public async Task StopAndReapTerminatesOnlyTheOwnedProcessGroup()
     {
@@ -265,6 +280,7 @@ public sealed class CraneLaunchOverlayTests
         }
     }
 
+    /// <summary>Linux でアダプターの待機中に終了シグナルを受けると、ROS に見立てた子プロセスを停止して終了コード143を返すことを確認します。</summary>
     [Fact]
     public async Task AdapterWaitPathReapsRosGroupWhenTerminationSignalArrives()
     {
@@ -301,6 +317,7 @@ public sealed class CraneLaunchOverlayTests
         }
     }
 
+    /// <summary>Linux で終了時の後処理に 0.2 秒かかっても、途中で打ち切らずプロセスの終了を待つことを確認します。</summary>
     [Fact]
     public async Task StopAndReapContinuesAfterGracefulExitTakesLongerThanOnePoll()
     {
@@ -329,6 +346,7 @@ public sealed class CraneLaunchOverlayTests
         }
     }
 
+    /// <summary>Linux で終了要求を無視するプロセスも、停止処理が完了した時点で終了していることを確認します。</summary>
     [Fact]
     public async Task StopAndReapForceKillsGroupThatIgnoresTerminate()
     {
