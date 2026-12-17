@@ -12,7 +12,7 @@
 
 ## 設定
 
-設定例は [DebugHost の同梱設定](https://github.com/ibis-ssl/Duck/blob/71ee042ad92379d6b7d5ff0294a5eee203bc22c4/Tracker/Tracker.DebugHost/appsettings.json#L29-L177) に基づく。 `default` と `sim` は下の表で比較し、`fast` は差分を併記する。実装の既定値は同梱例と区別する。
+特記のない設定例は [DebugHost の同梱設定](https://github.com/ibis-ssl/Duck/blob/71ee042ad92379d6b7d5ff0294a5eee203bc22c4/Tracker/Tracker.DebugHost/appsettings.json#L29-L177) に基づく。 `default` と `sim` は下の表で比較し、`fast` は差分を併記する。実装の既定値は同梱例と区別する。
 
 | 設定名 | 意味 | 単位 | 設定例 | 効く箇所 |
 | --- | --- | --- | --- | --- |
@@ -198,13 +198,16 @@ DebugHost の起動時に選ぶ設定と、実行中の切り替えで追跡・�
 
 ### 状態推定設定
 
-表の名前は `Tracker:Profiles:<profile-name>` に続く。同梱の `default` の値を例として示し、`sim` で値が異なる項目は両方を記す。
+この表は [RuntimeHost の同梱設定](../../../Tracker.RuntimeHost/appsettings.yaml) に基づく。設定名は `Tracker:Profiles:<profile-name>` に続く。
+
+- RuntimeHost の `sim`：先行出力あり。10 ms 以内の後着を補正する。
+- [DebugHost の `sim`](../../../Tracker.DebugHost/appsettings.json)：先行出力なし。従来の順序補正幅は 100 ms。
 
 | 設定名 | 意味 | 単位 | 設定例 | 効く箇所 |
 | --- | --- | --- | --- | --- |
 | `Publish:MulticastAddress` | 配信先の通信アドレス | なし | `224.5.23.2` | UDP 送信 |
 | `Publish:Port` | 配信先の通信ポート | なし | `default` `10010`、`sim` `11010` | UDP 送信 |
-| `Engine:PublishOnCameraArrival` | [カメラごとの先行出力](tracker-core-engine-detail-design.md#カメラごとの先行出力) | なし | 省略時 `false`、同梱の `sim` は `true` | 出力時期と後着補正 |
+| `Engine:PublishOnCameraArrival` | [カメラごとの先行出力](tracker-core-engine-detail-design.md#カメラごとの先行出力) | なし | 省略時 `false`、RuntimeHost の `sim` は `true` | 出力時期と後着補正 |
 | `Engine:ReorderWindowNs` | 先行出力時は後着を許す撮影時刻差、従来は確定前の猶予 | ns | `default` は `100000000`、`sim` は `10000000` | 観測の採否 |
 | `Engine:MergeWindowNs` | 従来の組分け幅。先行出力時は値によらず同時刻だけ統合 | ns | `20000000` | 観測の組分け |
 | `Engine:GeometryResetFieldLengthThresholdMm` | 初期化を行う長さの差 | mm | `500` | 形状変更判定 |

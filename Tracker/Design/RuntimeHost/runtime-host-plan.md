@@ -43,7 +43,7 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profil
 ロボット追跡は [ER-Force 方式](../Core/Details/tracker-robot-comparison.md)に統一した。`settings.Tracker.RobotTrackingMode` は省略するか `ErForce` を指定する。旧方式の `Duck` は指定できない。ボール追跡は変更しない。
 
 ER 方式の予測・補正には本家に合わせた定数を使う。従来のロボット用雑音や外れ値の設定は使わない。
-送信のタイミングとロボットを出力する条件は、選んだプロファイルに従う。
+送信時期とロボットを出力する条件は、選んだプロファイルに従う。
 方式の指定が不正な場合は起動前に終了コード 2 で停止する。
 
 `RuntimeHostCommandLine` は .NET のコマンドライン設定と対応表を使って `--profile <name>` または `--profile=<name>` を `Tracker:ActiveProfileName` に反映する。環境変数・設定ファイルからも設定を受け、`RuntimeTrackerConfigurationResolver` が既存の設定プロファイルを解決し、`TrackerRuntimeResolvedOptions` を生成する。CLI から設定プロファイルの定義は作らない。
