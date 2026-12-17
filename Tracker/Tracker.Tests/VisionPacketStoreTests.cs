@@ -4,6 +4,7 @@ using Tracker.DebugHost.Vision;
 
 namespace Tracker.Tests;
 
+/// <summary>Vision の受信データと、直近の検出情報を保持する条件を検証します。</summary>
 public class VisionPacketStoreTests
 {
     /// <summary>
@@ -46,6 +47,7 @@ public class VisionPacketStoreTests
         Assert.Single(snapshot.Detection.Balls);
     }
 
+    /// <summary>フィールド情報だけを受信するとパケットの総数と最終受信時刻は進み、直前の検出フレームの受信時刻・番号・黄ロボットの X 座標は変わらないことを確認します。</summary>
     [Fact]
     public void StorePacket_GeometryOnlyPacketDoesNotAdvanceRetainedDetectionTimestamp()
     {

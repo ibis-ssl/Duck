@@ -6,8 +6,10 @@ using System.Text.Json;
 
 namespace Tracker.Tests;
 
+/// <summary>試合参加者の状態ファイルの更新と、参加者ごとの準備完了条件を検証します。</summary>
 public sealed class MatchParticipantStatusProjectionTests
 {
+    /// <summary>Windows で読み取り中は旧状態を保ち、ロックが外れると新しい状態に置き換わることを確認します。</summary>
     [WindowsStatusSharingFact]
     public async Task AtomicStatusWriteRecoversAfterBriefWindowsReaderLock()
     {
@@ -33,6 +35,7 @@ public sealed class MatchParticipantStatusProjectionTests
         }
     }
 
+    /// <summary>Windows でロックが続くと書き込みは時間内にアクセス拒否で終わり、旧状態が残ることを確認します。</summary>
     [WindowsStatusSharingFact]
     public async Task AtomicStatusWriteDoesNotWaitForeverForPersistentWindowsReaderLock()
     {
@@ -54,6 +57,7 @@ public sealed class MatchParticipantStatusProjectionTests
         }
     }
 
+    /// <summary>取り消し済みの書き込みはキャンセルされ、旧状態が残ることを確認します。</summary>
     [Fact]
     public async Task AtomicStatusWriteHonorsCancellationWithoutReplacingCurrentSnapshot()
     {
@@ -75,6 +79,7 @@ public sealed class MatchParticipantStatusProjectionTests
         }
     }
 
+    /// <summary>参加状態を JSON から復元しても Duck の送信元と世代情報が残り、試合 ID と資源 ID がともに異なる送信元は採用しないことを確認します。</summary>
     [Fact]
     public void ParticipantStatusSnapshotRetainsDuckTrackerSourcesAndGenerationEvidence()
     {
@@ -172,6 +177,7 @@ public sealed class MatchParticipantStatusProjectionTests
             }], "172.20.0.2", "another-run", "duck-instance", duckContainerId));
     }
 
+    /// <summary>現在の Duck の送信元を選び、アドレスや試合の不一致、重複、古い情報、未来の受信時刻を拒むことを確認します。</summary>
     [Fact]
     public void TigersTrackerOutputRequiresFreshCountedDecodeFromCurrentDuckAndNetworkSource()
     {
@@ -218,6 +224,7 @@ public sealed class MatchParticipantStatusProjectionTests
             TimeSpan.Zero, observedAt, out _, out _));
     }
 
+    /// <summary>コンテナの完全な ID が一致すれば作成時刻を読み取れ、別の ID なら照合に失敗することを確認します。</summary>
     [Fact]
     public void DockerInspectEvidenceRequiresCurrentFullIdLabelsAndNetwork()
     {
@@ -242,6 +249,7 @@ public sealed class MatchParticipantStatusProjectionTests
             out _));
     }
 
+    /// <summary>コンテナ作成後にたまった起動ログは準備の根拠になり、作成前のログは根拠にならないことを確認します。</summary>
     [Fact]
     public void DockerGenerationTimestampAcceptsNewStartupBacklogAndRejectsOldTimestamp()
     {
@@ -263,6 +271,7 @@ public sealed class MatchParticipantStatusProjectionTests
         Assert.False(tracker.GetEvidence(resource).IsReady);
     }
 
+    /// <summary>同一のコンテナ ID でも作成時刻とネットワーク情報が変われば別世代と判定することを確認します。</summary>
     [Fact]
     public void DockerGenerationRevalidationRejectsChangedCreatedOrNetworkIdentity()
     {
@@ -278,6 +287,7 @@ public sealed class MatchParticipantStatusProjectionTests
         Assert.False(before.IsSameGeneration(after));
     }
 
+    /// <summary>コンテナ ID・作成時刻・ネットワークが同じでも、起動時刻と再起動回数が変わると別世代と判定することを確認します。</summary>
     [Fact]
     public void DockerRestartIsANewGenerationEvenWhenIdCreatedAndNetworkAreUnchanged()
     {
@@ -295,6 +305,7 @@ public sealed class MatchParticipantStatusProjectionTests
         Assert.Equal(DateTimeOffset.Parse("2026-11-04T12:01:00Z"), after.StartedAtUtc);
     }
 
+    /// <summary>フィールド情報の受信と追跡結果の配信で準備完了となり、コンテナ交代後の受信だけでは準備完了にならないことを確認します。</summary>
     [Fact]
     public void ServiceReadinessRequiresCurrentIdentityAndAllMarkers()
     {
@@ -317,6 +328,7 @@ public sealed class MatchParticipantStatusProjectionTests
         Assert.False(tracker.GetEvidence(resource).IsReady);
     }
 
+    /// <summary>交代前の時刻の受信ログだけでは準備完了にならず、交代後の受信・配信ログで準備完了になることを確認します。</summary>
     [Fact]
     public void ReplacementGenerationRejectsPriorTimestampedLogs()
     {
@@ -341,6 +353,7 @@ public sealed class MatchParticipantStatusProjectionTests
         Assert.True(tracker.GetEvidence(resource).IsReady);
     }
 
+    /// <summary>正常稼働中でもコンテナ ID が未設定または短い自動審判は準備完了にならないことを確認します。</summary>
     [Theory]
     [InlineData(null)]
     [InlineData("short")]
@@ -353,6 +366,7 @@ public sealed class MatchParticipantStatusProjectionTests
         Assert.False(status.IsReady);
     }
 
+    /// <summary>自動審判はフィールド情報の受信と有効化に加えて登録成功で準備完了となり、時間がたつと再び未完了になることを確認します。</summary>
     [Fact]
     public void AutoRefRequiresEveryObservedPositiveMarker()
     {
@@ -372,6 +386,7 @@ public sealed class MatchParticipantStatusProjectionTests
         Assert.False(tracker.GetEvidence(resource).IsReady);
     }
 
+    /// <summary>Crane は健全性が未指定または異常なら準備未完了で、正常と明示すると準備完了になることを確認します。</summary>
     [Fact]
     public void GenericParticipantRequiresExplicitHealthyStatus()
     {
@@ -384,6 +399,7 @@ public sealed class MatchParticipantStatusProjectionTests
         Assert.True((status with { HealthStatus = "Healthy" }).IsReady);
     }
 
+    /// <summary>記録サービスの準備完了には、直近の稼働記録とアーカイブのサイズ情報・直近の更新時刻が必要なことを確認します。</summary>
     [Fact]
     public void RecorderRequiresFreshDecodedRecordsAndCurrentArchive()
     {

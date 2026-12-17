@@ -26,6 +26,7 @@ internal sealed class WindowsDevelopmentMatch(
     string sourceCommit,
     string yellowTeam,
     WindowsMatchPreflight preflight,
+    TimeSpan maximumDuration,
     WindowsMatchMcapArchiveEvidence mcapArchiveEvidence,
     ResourceNotificationService notifications,
     IHostApplicationLifetime lifetime,
@@ -36,7 +37,6 @@ internal sealed class WindowsDevelopmentMatch(
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan InitialKickoffPreparationTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan NormalStartConfirmationTimeout = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan MaximumDuration = TimeSpan.FromMinutes(5);
     private readonly IComposeCommandRunner runner = new DockerComposeCommandRunner();
     private readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(2) };
 
@@ -150,7 +150,7 @@ internal sealed class WindowsDevelopmentMatch(
                         kickoff = running.Udp;
                         if (observePostGame)
                             kickoffIdentity = PostGameTransport.CaptureKickoff(running, yellowTeam);
-                        matchDeadline = new(TimeProvider.System, running.MatchedAtTimestamp!.Value, MaximumDuration);
+                        matchDeadline = new(TimeProvider.System, running.MatchedAtTimestamp!.Value, maximumDuration);
                         progress.RecordInitialRunning(running);
                         logger.LogInformation("WINDOWS_MATCH_RUNNING_VERIFIED run={RunId} counter={Counter} packet_us={Packet}",
                             stack.RunId, kickoff.CommandCounter, kickoff.PacketTimestamp);
@@ -213,7 +213,7 @@ internal sealed class WindowsDevelopmentMatch(
 
             stage = "match";
             using var match = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            var remainingMatchDuration = matchDeadline?.Remaining ?? MaximumDuration;
+            var remainingMatchDuration = matchDeadline?.Remaining ?? maximumDuration;
             if (remainingMatchDuration <= TimeSpan.Zero)
                 throw new TimeoutException("The match duration elapsed before POST_GAME.");
             match.CancelAfter(remainingMatchDuration);
@@ -230,7 +230,7 @@ internal sealed class WindowsDevelopmentMatch(
             if (officialOutPlacement is not null)
                 mcapArchiveEvidence.MarkOfficialPlacementMonitoringStarted();
             RefereeLifecycleObservation? terminalObservation = null;
-            termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, MaximumDuration, stoppingToken,
+            termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, maximumDuration, stoppingToken,
                 async (sample, token) =>
                 {
                     if (observePostGame && sample.Udp.Stage == Referee.Types.Stage.PostGame)

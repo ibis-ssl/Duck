@@ -51,9 +51,10 @@ public static class RuntimeHostServiceCollectionExtensions
             .AddOptions<RuntimeMatchRecordingOptions>()
             .Bind(configuration.GetSection(RuntimeMatchRecordingOptions.SectionName));
 
+        var startupRegion = RuntimeTrackerConfigurationResolver.ReadStartupRegion(configuration);
         services.AddSingleton(serviceProvider =>
             RuntimeTrackerConfigurationResolver.Resolve(
-                serviceProvider.GetRequiredService<IOptions<RuntimeTrackerOptions>>().Value));
+                serviceProvider.GetRequiredService<IOptions<RuntimeTrackerOptions>>().Value, startupRegion));
         services.AddSingleton(serviceProvider =>
         {
             var resolvedOptions = serviceProvider.GetRequiredService<TrackerRuntimeResolvedOptions>();

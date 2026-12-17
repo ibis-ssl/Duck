@@ -15,8 +15,10 @@ using Tracker.Tests.Contracts;
 
 namespace Tracker.Tests;
 
+/// <summary>試合録画の開始・停止時に記録する範囲と、保存結果の再生および入力からの再計算を検証します。</summary>
 public sealed class RuntimeMatchRecordingTests
 {
+    /// <summary>ホストの実行と停止が成功した場合だけ再生可能な録画を確定し、実行中の致命的エラーや停止失敗では未完了ファイルだけを残すことを確認します。</summary>
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
@@ -83,6 +85,130 @@ public sealed class RuntimeMatchRecordingTests
         }
     }
 
+    /// <summary>起動時の練習領域を再読込で変えず、コピーした MCAP だけで適用範囲と矩形外の元入力を復元する。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StartupRegion_SurvivesReloadAndTravelsWithUnfilteredPackets(bool enabled)
+    {
+        using var copy = new TemporaryDirectory();
+        var file = Path.Combine(copy.Path, "match.mcap");
+        var packets = new List<byte[]>();
+        using (var capture = new TemporaryDirectory())
+        {
+            File.WriteAllText(Path.Combine(capture.Path, "appsettings.yaml"), """
+                version: 1
+                instances:
+                  - name: tracker
+                    kind: duck.runtime
+                    settings:
+                      Tracker:
+                        PublishUdp: false
+                        ObservationRegion: { MinXMm: -20, MaxXMm: 20.5, MinYMm: -30, MaxYMm: 30 }
+                        Profiles:
+                          default:
+                            Engine: { ReorderWindowNs: 0, MergeWindowNs: 0 }
+                """);
+            var json = Path.Combine(capture.Path, "appsettings.json");
+            if (!enabled)
+            {
+                File.WriteAllText(json, """{"Tracker":{"ObservationRegion":null}}""");
+            }
+            var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { ContentRootPath = capture.Path });
+            await RuntimeHostYaml.ConfigureAsync(builder, []);
+            var config = builder.Configuration;
+            config["RuntimeHost:MatchRecording:DirectoryPath"] = capture.Path;
+            var clock = new TestTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+            builder.Services.AddSingleton<TimeProvider>(clock).AddRuntimeHost(config);
+            using var host = builder.Build();
+            var recorder = host.Services.GetServices<IHostedService>().OfType<RuntimeMatchRecordingHostedService>().Single();
+            var session = host.Services.GetRequiredService<RuntimeMatchRecordingSession>();
+            var loop = host.Services.GetRequiredService<RuntimeHostOperationLoop>();
+            var buffer = host.Services.GetRequiredService<RuntimeVisionPacketBuffer>();
+            var diagnostics = host.Services.GetRequiredService<RuntimeVisionReceiverDiagnostics>();
+            await recorder.StartAsync(CancellationToken.None);
+
+            void Submit(uint number)
+            {
+                var packet = TrackerContractTestData.CreateDetectionPacket(number, 3,
+                    robotsYellow: [TrackerContractTestData.CreateRobot(7, x: 10), TrackerContractTestData.CreateRobot(8, x: 200)],
+                    balls: [TrackerContractTestData.CreateBall(x: 200), TrackerContractTestData.CreateBall(x: 10)],
+                    captureTimeSeconds: 1 + number * 0.01, sentTimeSeconds: 1 + number * 0.01);
+                packets.Add(packet.ToByteArray());
+                clock.SetUtcNow(clock.GetUtcNow().AddMilliseconds(10));
+                Assert.True(Receive(packet, clock.GetUtcNow(), buffer, diagnostics, session));
+                Assert.True(loop.ProcessLatestPacket());
+            }
+
+            Submit(1);
+            File.WriteAllText(json, """{"Tracker":{"ObservationRegion":{"MaxXMm":400}}}""");
+            ((IConfigurationRoot)config).Reload();
+            Submit(2);
+            File.WriteAllText(json, """{"Tracker":{"ObservationRegion":{},"ErForceNearbyIdRejection":true}}""");
+            ((IConfigurationRoot)config).Reload();
+            Submit(3);
+            await recorder.StopAsync(CancellationToken.None);
+            File.Copy(Assert.Single(Directory.GetFiles(capture.Path, "*.mcap")), file);
+        }
+
+        Assert.Single(Directory.GetFiles(copy.Path));
+        var snapshot = RecordingMcapReader.Read(file);
+        Assert.Equal(packets.Count, snapshot.RawPackets.Count);
+        for (var i = 0; i < packets.Count; i++)
+        {
+            Assert.Equal(packets[i], snapshot.RawPackets[i].Payload);
+        }
+        var settings = RecordingMcapSettingsValidator.ReadAll(snapshot);
+        Assert.Equal(2, settings.Count);
+        Assert.False(settings[snapshot.EffectiveConfigurations[0].GenerationId].ErForceNearbyIdRejection);
+        Assert.True(settings[snapshot.EffectiveConfigurations[1].GenerationId].ErForceNearbyIdRejection);
+        var expected = enabled ? new TrackerObservationRegion(-20, 20.5, -30, 30) : null;
+        Assert.All(settings.Values, generation => Assert.Equal(expected, generation.ObservationRegion));
+        var frames = snapshot.Results.SelectMany(result => result.Frames).ToArray();
+        Assert.Equal(3, frames.Length);
+        Assert.All(frames, frame =>
+        {
+            Assert.Equal(enabled ? 1 : 2, frame.Robots.Count);
+            if (enabled)
+            {
+                Assert.Equal(10, Assert.Single(frame.Robots).XMm, precision: 3);
+                Assert.Equal(10, Assert.Single(frame.Balls).XMm, precision: 3);
+            }
+            var source = Assert.Single(frame.SourceDetections);
+            Assert.Equal([10f, 200f], source.RobotsYellow.Select(robot => robot.X));
+            Assert.Equal([200f, 10f], source.Balls.Select(ball => ball.X));
+        });
+
+        var otherArea = JsonNode.Parse(snapshot.EffectiveConfigurations[1].Configuration.GetRawText())!.AsObject();
+        otherArea["AreaSelection"] = RecordingMcapSettingsValidator.WriteAreaSelection(
+            new TrackerObservationRegion(0, 10, 0, 10)).Deserialize<JsonNode>();
+        var changed = snapshot.EffectiveConfigurations[1] with { Configuration = JsonSerializer.SerializeToElement(otherArea) };
+        Assert.Throws<InvalidDataException>(() => RecordingMcapSettingsValidator.ReadAll(snapshot with
+        {
+            EffectiveConfigurations = [snapshot.EffectiveConfigurations[0], changed],
+        }));
+    }
+
+    /// <summary>矩形の欠落・不正な座標・重複・無効と有効の矛盾は全域扱いにせず拒否する。</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData(", \"Rectangle\":{\"MaxXMm\":1,\"MinYMm\":0,\"MaxYMm\":1}")]
+    [InlineData(", \"Rectangle\":{\"MinXMm\":2,\"MaxXMm\":1,\"MinYMm\":0,\"MaxYMm\":1}")]
+    [InlineData(", \"Rectangle\":{\"MinXMm\":0,\"MaxXMm\":1,\"MinYMm\":0,\"MaxYMm\":1,\"maxYMm\":2}")]
+    [InlineData(", \"Enabled\":false, \"Rectangle\":{\"MinXMm\":0,\"MaxXMm\":1,\"MinYMm\":0,\"MaxYMm\":1}")]
+    public void InvalidRecordedRegion_IsNotTreatedAsAllField(string suffix)
+    {
+        var settings = JsonNode.Parse(CreateEffectiveConfiguration().GetRawText())!.AsObject();
+        settings.Remove("AreaSelection");
+        var json = settings.ToJsonString()[..^1] + """
+            , "AreaSelection":{"Enabled":true,"Scope":"rectangle","CoordinateSystem":"ssl-field-center","Units":"mm"
+            """ + suffix + "}}";
+        using var document = JsonDocument.Parse(json);
+        Assert.Throws<InvalidDataException>(() => RecordingMcapSettingsValidator.Read(
+            new RecordingMcapEffectiveConfiguration("initial", document.RootElement, DateTimeOffset.UnixEpoch)));
+    }
+
+    /// <summary>設定変更前に受け取った2件目の入力を変更後の設定で処理し、移動した MCAP でも記録した2世代の設定で再計算できることを確認します。</summary>
     [Fact]
     public async Task Recalculation_UsesLiveReloadAtItsRecordedProcessingBoundary()
     {
@@ -140,6 +266,7 @@ public sealed class RuntimeMatchRecordingTests
         Assert.Contains("settingsSource=recording generations=2", output.ToString());
     }
 
+    /// <summary>移動した MCAP だけで保存済みのフレームとキック判定を再生し、ボールの高さの未設定とゼロを区別できることを確認します。</summary>
     [Fact]
     public void NormalPlayback_ReadsSavedFrameAndDecisionFromOnlyTheMovedMcap()
     {
@@ -197,6 +324,7 @@ public sealed class RuntimeMatchRecordingTests
         Assert.Equal(0UL, entry.RootElement.GetProperty("input").GetProperty("sequence").GetUInt64());
     }
 
+    /// <summary>必須の処理結果が欠けている録画は確定を拒否し、完成ファイルを作らないことを確認します。</summary>
     [Fact]
     public void Completion_RejectsMissingRequiredSavedResult()
     {
@@ -211,6 +339,7 @@ public sealed class RuntimeMatchRecordingTests
         Assert.False(File.Exists(path));
     }
 
+    /// <summary>入力の受信順とエンジンの処理順が逆でも、それぞれの順序を区別して保存することを確認します。</summary>
     [Fact]
     public void Writer_SeparatesReceiveSequenceFromEngineProcessingOrder()
     {
@@ -238,6 +367,7 @@ public sealed class RuntimeMatchRecordingTests
             .Select(context => context.EngineUpdateOrder));
     }
 
+    /// <summary>遅れて届いた検出を追跡に使わない場合も、適用したフィールド形状の更新とリセットを記録することを確認します。</summary>
     [Fact]
     public void LateDetection_DoesNotDropAppliedGeometryUpdateOrReset()
     {
@@ -271,6 +401,7 @@ public sealed class RuntimeMatchRecordingTests
             snapshot.EffectiveConfigurations[0].InitialGeometryBase64);
     }
 
+    /// <summary>録画前に適用済みのフィールド形状を初期情報に含め、その入力は録画中の受信データには数えないことを確認します。</summary>
     [Fact]
     public void Start_CapturesGeometryAlreadyAppliedBeforeRecording()
     {
@@ -295,6 +426,7 @@ public sealed class RuntimeMatchRecordingTests
         Assert.Empty(snapshot.RawPackets);
     }
 
+    /// <summary>処理ループが取り出した入力の処理を待って停止し、受信データと追跡が有効な処理情報を一緒に残すことを確認します。</summary>
     [Fact]
     public async Task Stop_WaitsForPacketAlreadyTakenByOperationLoop()
     {
@@ -339,6 +471,7 @@ public sealed class RuntimeMatchRecordingTests
         Assert.True(Assert.Single(snapshot.PacketContexts).TrackingEnabled);
     }
 
+    /// <summary>復号済みの入力に処理結果も処理しなかった理由もない場合、録画の確定と未確定ファイルの検証で同じエラーを返すことを確認します。</summary>
     [Fact]
     public void CompletionAndReader_RejectDecodedInputWithoutProcessingResultOrReason()
     {
@@ -357,6 +490,7 @@ public sealed class RuntimeMatchRecordingTests
         Assert.False(File.Exists(recordingPath));
     }
 
+    /// <summary>適用済みのフィールド形状について更新とリセットの記録が両方欠けている場合は録画の確定を拒否することを確認します。</summary>
     [Fact]
     public void Completion_RejectsAppliedGeometryWhenBothGeometryEventsAreMissing()
     {
@@ -374,6 +508,7 @@ public sealed class RuntimeMatchRecordingTests
         Assert.False(File.Exists(Path.Combine(directory.Path, "missing-geometry-events.mcap")));
     }
 
+    /// <summary>録画開始前から処理待ちの形状情報は先に適用して初期情報に含め、録画開始後の受信データとして扱わないことを確認します。</summary>
     [Fact]
     public async Task Start_DrainsPreexistingPacketBeforeOpeningRecordingBoundary()
     {
@@ -399,6 +534,7 @@ public sealed class RuntimeMatchRecordingTests
             snapshot.EffectiveConfigurations[0].InitialGeometryBase64);
     }
 
+    /// <summary>受信データの記録とバッファーへの格納の間で停止を要求しても、処理情報が揃うまで待って録画を確定することを確認します。</summary>
     [Fact]
     public async Task Stop_WaitsForRawAdmissionAndBufferStoreToShareBoundary()
     {
@@ -439,6 +575,7 @@ public sealed class RuntimeMatchRecordingTests
         Assert.True(Assert.Single(snapshot.PacketContexts).TrackingEnabled);
     }
 
+    /// <summary>再計算でプロファイル切り替えを反映して1フレームを確定し、切り替え後の旧設定世代への参照は拒否することを確認します。</summary>
     [Fact]
     public void Replay_AppliesProfileSwitchAndRejectsOldGenerationReference()
     {
@@ -476,6 +613,7 @@ public sealed class RuntimeMatchRecordingTests
         Assert.Throws<InvalidDataException>(() => CaptureReplayRunner.Run(oldGenerationReference, [], 10, 16));
     }
 
+    /// <summary>トラッカーが無効なら試合録画を開始せず、ファイルを作らないことを確認します。</summary>
     [Fact]
     public async Task DisabledTracker_DoesNotStartMatchRecording()
     {
@@ -633,8 +771,10 @@ public sealed class RuntimeMatchRecordingTests
         var effectiveConfiguration = Assert.Single(recordingSnapshot.EffectiveConfigurations).Configuration;
         Assert.False(effectiveConfiguration.TryGetProperty("ObservationRegion", out _));
         var areaSelection = effectiveConfiguration.GetProperty("AreaSelection");
-        Assert.False(areaSelection.GetProperty("Enabled").GetBoolean());
-        Assert.Equal("all-field", areaSelection.GetProperty("Scope").GetString());
+        Assert.True(areaSelection.GetProperty("Enabled").GetBoolean());
+        Assert.Equal("rectangle", areaSelection.GetProperty("Scope").GetString());
+        Assert.Equal(resolvedOptions.EngineSettings.ObservationRegion,
+            RecordingMcapSettingsValidator.Read(recordingSnapshot.EffectiveConfigurations[0]).ObservationRegion);
         Assert.Equal("ssl-field-center", areaSelection.GetProperty("CoordinateSystem").GetString());
         Assert.Equal("mm", areaSelection.GetProperty("Units").GetString());
 
@@ -697,6 +837,7 @@ public sealed class RuntimeMatchRecordingTests
         Assert.Equal(otherCamera ? 1 : 2, CaptureReplayRunner.Run(snapshot, [], 10, 16).PacketCount);
     }
 
+    /// <summary>同じ処理周期の空パケットで置き換えられた形状も受信記録には残すが、再計算で適用する形状には含めないことを確認します。</summary>
     [Fact]
     public void SameTickGeometryThenEmptyPacket_RetainsRawButDoesNotApplyReplacedGeometry()
     {

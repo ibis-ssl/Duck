@@ -12,12 +12,15 @@ using Duck.Testing.DevelopmentUdpTransfer;
 using Duck.Testing.RefereeDriver;
 using Google.Protobuf;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Configuration;
 using Tracker.RuntimeHost;
 
 namespace Tracker.Tests;
 
+/// <summary>Windows 開発試合の準備と開始条件、審判やトラッカーの観測、配置要求や診断結果の記録を検証します。</summary>
 public sealed class WindowsDevelopmentMatchTests
 {
+    /// <summary>場外や二度触りに対する正式な配置条件が揃ったときだけ指定位置へボールだけを一度送信し、送信完了と失敗を区別して記録することを確認します。</summary>
     [Theory]
     [InlineData("official", true)]
     [InlineData("goal_line_corner", true)]
@@ -260,6 +263,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(sendFails || dockerExecFails ? null : (DateTimeOffset?)sendReturnedAtUtc, recorded.SendCompletedAtUtc);
     }
 
+    /// <summary>ループバックで受け取ったデータが送信内容と一致し、送信バイト数と順序の正しい開始・完了時刻が UTC で記録されることを確認します。</summary>
     [Fact]
     public async Task SimulatorControlSendEvidenceBracketsTheDatagramDeliveredToTheSocket()
     {
@@ -281,6 +285,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Null(evidence.ErrorType);
     }
 
+    /// <summary>大きすぎる UDP データを送ると、ソケットの送信例外が呼び出し側まで伝わることを確認します。</summary>
     [Fact]
     public async Task SimulatorControlDatagramSenderRethrowsSocketSendFailure()
     {
@@ -290,6 +295,7 @@ public sealed class WindowsDevelopmentMatchTests
             oversizedDatagram, new IPEndPoint(IPAddress.Loopback, 10300)));
     }
 
+    /// <summary>Docker が正常終了すれば、補足情報が空または壊れていてもローカル送信完了とし、未確認の時刻や送信量は補わないことを確認します。</summary>
     [Theory]
     [InlineData("")]
     [InlineData("{")]
@@ -306,6 +312,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal("non-authoritative diagnostic", evidence.DockerStandardError);
     }
 
+    /// <summary>Docker の正常終了と矛盾する送信結果や不正な補足情報があっても、完了の判定を維持して時刻と送信量は採用しないことを確認します。</summary>
     [Fact]
     public void SuccessfulDockerExitIgnoresContradictoryOrInvalidEvidence()
     {
@@ -333,6 +340,7 @@ public sealed class WindowsDevelopmentMatchTests
         }
     }
 
+    /// <summary>Docker が正常終了し、送信時間帯が UTC で送信量も一致するときは、補足情報をそのまま読み取ることを確認します。</summary>
     [Fact]
     public void SuccessfulDockerExitAcceptsEvidenceOnlyForUtcWindowAndExactPayloadSize()
     {
@@ -351,6 +359,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(expected, actual);
     }
 
+    /// <summary>Docker の実行が失敗した場合は実際の終了値と標準エラーを残し、UDP 送信を完了扱いしないことを確認します。</summary>
     [Theory]
     [InlineData(23, "")]
     [InlineData(23, "{")]
@@ -371,6 +380,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal($"Docker exec failed ({exitCode}): container disappeared", exception.Message);
     }
 
+    /// <summary>送信記録の書き出しに失敗しても、送信済みの結果を変えずに例外を抑えることを確認します。</summary>
     [Fact]
     public void EvidenceOutputFailureDoesNotChangeTheCompletedSendResult()
     {
@@ -384,6 +394,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal("local_send_completed", evidence.Result);
     }
 
+    /// <summary>他の配信元、送信元の不一致やフレーム欠落を読み飛ばし、ibis の有効なフレームを取得することを確認します。</summary>
     [Fact]
     public async Task TrackerObservationWaitsForDuckAfterOtherSources()
     {
@@ -406,6 +417,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Empty(datagrams);
     }
 
+    /// <summary>別の配信元のフレームを読み飛ばした後も同じ期限で受信を待ち、キャンセルを呼び出し側へ伝えることを確認します。</summary>
     [Fact]
     public async Task TrackerObservationHonorsDeadlineAfterForeignFrame()
     {
@@ -428,6 +440,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(2, reads);
     }
 
+    /// <summary>受信と同時にキャンセルされた場合は、ibis の有効なフレームが返っても採用しないことを確認します。</summary>
     [Fact]
     public async Task TrackerObservationRejectsFrameReturnedDuringCancellation()
     {
@@ -450,6 +463,7 @@ public sealed class WindowsDevelopmentMatchTests
             TrackedFrame = hasFrame ? new TrackedFrame { FrameNumber = 42 } : null,
         }.ToByteArray());
 
+    /// <summary>Vision ビューアーが試合のネットワーク名前空間を共有し、専用のループバック接続先と読み取り専用設定で構成されることを確認します。</summary>
     [Fact]
     public void VisionViewerUsesTheMatchNamespaceAndASeparateLoopbackEndpoint()
     {
@@ -486,6 +500,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.False(config.RootElement.GetProperty("autoCenterAfterGoalEnabled").GetBoolean());
     }
 
+    /// <summary>TIGERs と ER-Force のトラッカーが試合のネットワーク名前空間を共有し、別々の出力先を使い、両チームの AI 起動引数を含めないことを確認します。</summary>
     [Fact]
     public void PassiveMatchTrackersUseSeparateOutputsWithoutTakingOverRefereeing()
     {
@@ -509,6 +524,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.DoesNotContain("--aiYellow", manifest, StringComparison.Ordinal);
     }
 
+    /// <summary>標準試合かどうかで青と黄の開始時の陣地を入れ替え、固定したチーム名を設定しても元の入力を書き換えないことを確認します。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -874,6 +890,73 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.False(control.ValidatedAfterInitialOutput);
     }
 
+    /// <summary>ランチャーの指定を環境変数から読み、Game Controller に渡す通常戦の設定と実時間上限に反映することを確認します。</summary>
+    [Theory]
+    [InlineData("--play-match", 45, 2, 300)]
+    [InlineData("--play-match --half-seconds 148 --half-time-seconds 4", 148, 4, 300)]
+    [InlineData("--play-match --half-seconds 148 --half-time-seconds 5", 148, 5, 1800)]
+    [InlineData("--play-match --half-seconds 149 --half-time-seconds 0", 149, 0, 1800)]
+    [InlineData("--play-match --half-seconds 300 --half-time-seconds 0", 300, 0, 1800)]
+    [InlineData("--windows-match-diagnostic --half-seconds 60", 60, 2, 300)]
+    public async Task WindowsTimingReachesGameController(string args, int half, int pause, int limit)
+    {
+        var options = Launcher.Options.Parse(args.Split(' '));
+        var environment = new Dictionary<string, string?>();
+        options.SetMatchTiming(environment);
+        var prefix = "DUCK_TIMING_" + Guid.NewGuid().ToString("N") + "_";
+        using var configuration = new ConfigurationManager();
+        try
+        {
+            foreach (var (key, value) in environment)
+                Environment.SetEnvironmentVariable(prefix + key, value);
+            configuration.AddEnvironmentVariables(prefix);
+            await AppHostYaml.ConfigureAsync(configuration);
+        }
+        finally
+        {
+            foreach (var key in environment.Keys)
+                Environment.SetEnvironmentVariable(prefix + key, null);
+        }
+        var timing = WindowsDevelopmentMatchInputs.ReadTiming(configuration);
+        Assert.Equal((half, pause, TimeSpan.FromSeconds(limit)), timing);
+        Assert.Equal("00:05:00", configuration["MatchController:MaximumDuration"]);
+        var record = Launcher.BuildStartupModeLines(options, "session", "test", "run", DateTime.UtcNow, "commit");
+        Assert.Contains($"match_half_seconds={half}", record);
+        Assert.Contains($"match_half_time_seconds={pause}", record);
+        Assert.Contains($"match_maximum_duration_seconds={limit}", record);
+
+        var output = Directory.CreateTempSubdirectory();
+        try
+        {
+            var mounts = WindowsDevelopmentMatchInputs.PrepareFixture(output.FullName, Path.Combine(AppContext.BaseDirectory, "Fixtures", "match"),
+                "crane", timing.HalfSeconds, halfTimeSeconds: timing.HalfTimeSeconds);
+            var mount = Assert.Single(mounts, candidate => candidate.Target == "/config/ssl-game-controller.yaml");
+            Assert.True(mount.ReadOnly);
+            var game = File.ReadAllText(mount.Source).ReplaceLineEndings("\n");
+            Assert.Contains($"  normal:\n    half-duration: {half}s\n    half-time-duration: {pause}s", game);
+            Assert.Contains("  overtime:\n    half-duration: 30s\n    half-time-duration: 2s", game);
+        }
+        finally { output.Delete(true); }
+
+        var clock = new ManualDeadlineClock();
+        var running = clock.GetTimestamp();
+        clock.Advance(TimeSpan.FromSeconds(20));
+        var deadline = new RefereeMatchDeadline(clock, running, timing.MaximumDuration);
+        Assert.Equal(TimeSpan.FromSeconds(limit - 20), deadline.Remaining);
+        clock.Advance(TimeSpan.FromSeconds(limit - 20));
+        Assert.Equal(TimeSpan.Zero, deadline.Remaining);
+
+        var calls = new List<string>();
+        var observations = new ComposeRefereeObservation(new QueueRefereeCommandSource(calls),
+            CreateLifecycleClient(calls, new Queue<string>()), "ibis-yellow", requireFreshPacketTimestamp: false);
+        var driver = new RefereeDriverFixture(new NoCommandSource(), new ComposeBoundaryControlClient(EndGameContinuation(null, null)), observations);
+        var result = await driver.ContinueMatchUntilPostGameAsync(new(Referee.Types.Command.NormalStart, 9),
+            timing.MaximumDuration, CancellationToken.None, null, null, deadline);
+        Assert.Equal(RefereeMatchTerminationKind.MaximumTimeReached, result.Kind);
+        Assert.Empty(calls);
+    }
+
+    /// <summary>各半の秒数を通常戦の設定の複製にだけ反映し、延長戦と元ファイルを維持し、上限超過を拒否することを確認します。</summary>
     [Fact]
     public void CustomNormalHalfDurationKeepsOvertimeAndOriginalFixture()
     {
@@ -889,7 +972,7 @@ public sealed class WindowsDevelopmentMatchTests
             Assert.Contains("half-duration: 30s", actual);
             Assert.DoesNotContain("half-duration: 45s", actual);
             Assert.Equal(original, File.ReadAllBytes(originalPath));
-            Assert.Throws<ArgumentOutOfRangeException>(() => WindowsDevelopmentMatchInputs.PrepareFixture(output.FullName, root, "crane", 149));
+            Assert.Throws<ArgumentOutOfRangeException>(() => WindowsDevelopmentMatchInputs.PrepareFixture(output.FullName, root, "crane", 301));
         }
         finally { output.Delete(recursive: true); }
     }
@@ -1426,6 +1509,7 @@ public sealed class WindowsDevelopmentMatchTests
         public override void Dispose() => disposed = true;
     }
 
+    /// <summary>事前確認で既定のイメージ ID と linux/amd64 用の ID を区別して記録し、実行時に既定の ID と一致する場合は受け入れ、無関係な ID は拒否することを確認します。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -1490,6 +1574,7 @@ public sealed class WindowsDevelopmentMatchTests
         }
     }
 
+    /// <summary>準備中に通常開始の送信期限に達すれば送信に進まず、期限内に送信が完了した場合は別の確認期限を設けて応答の照合時点で判定することを確認します。</summary>
     [Theory]
     [InlineData("crosses_original_deadline")]
     [InlineData("send_budget_consumed_by_log")]
@@ -1723,6 +1808,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(deadline + 100_000, time.Microseconds);
     }
 
+    /// <summary>送信する接続で試合状態を再確認し、準備が整った場合だけ通常開始を送り、既に開始済みか別の試合なら送らないことを確認します。</summary>
     [Theory]
     [InlineData("ready", true)]
     [InlineData("already_started", false)]
@@ -1768,6 +1854,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(expected ? "send_completed_locally" : "not_sent", Assert.Single(diagnostics.Snapshot()).LocalSendOutcome);
     }
 
+    /// <summary>チームや配信元が異なる観測を読み飛ばし、同じ試合で API と審判の情報が揃ったパケットでキックオフを確認することを確認します。</summary>
     [Fact]
     public async Task KickoffConfirmationRequiresMatchedGameControllerAndRefereeForTheSameTeams()
     {
@@ -1789,6 +1876,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Empty(frames);
     }
 
+    /// <summary>プレー中の状態を確認する独自の期限について、10秒の直前までは受け入れ、ちょうど10秒では期限切れとすることを確認します。</summary>
     [Theory]
     [InlineData(1_316_000, true)]
     [InlineData(9_999_999, true)]
@@ -1815,6 +1903,7 @@ public sealed class WindowsDevelopmentMatchTests
             await Assert.ThrowsAsync<WindowsDevelopmentMatch.InitialKickoffDeadlineException>(Verify);
     }
 
+    /// <summary>既にプレー中と確認した観測は再取得せずに使い、プレー中と確認できないまま STOP が届いた場合は試合開始を認めないことを確認します。</summary>
     [Fact]
     public async Task ConfirmedRunningIsReusedAndAnUnverifiedStopDoesNotStartTheMatch()
     {
@@ -1830,6 +1919,7 @@ public sealed class WindowsDevelopmentMatchTests
             kickoff.Udp, confirmed, (_, _) => Task.FromResult(stop), diagnostics, CancellationToken.None, new KickoffTestClock()));
     }
 
+    /// <summary>同じ試合の新しい観測2件でプレー中の残り時間が減った場合に進行を認め、古い観測や制御情報・配信元の不一致では認めないことを確認します。</summary>
     [Theory]
     [InlineData("normal", true)]
     [InlineData("opening_out_no_success_stop", true)]
@@ -1866,6 +1956,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(expected, progress.Evidence is not null);
     }
 
+    /// <summary>最初に確認したプレー中の観測を基準とし、同じ指令・同じハーフの新しいパケットで時計が減れば、直後に STOP が届いても進行の記録を保持することを確認します。</summary>
     [Theory]
     [InlineData("fresh_decrease", true)]
     [InlineData("no_initial_clock", false)]
@@ -1916,6 +2007,7 @@ public sealed class WindowsDevelopmentMatchTests
         }
     }
 
+    /// <summary>残り時間がゼロや負数の場合は、先に正の残り時間を観測していれば進行を認め、時刻の欠落はゼロとみなさないことを確認します。</summary>
     [Theory]
     [InlineData(0L, 1_000L, true)]
     [InlineData(-1L, 1_000L, true)]
@@ -1939,6 +2031,7 @@ public sealed class WindowsDevelopmentMatchTests
             Assert.Null(progress.Evidence);
     }
 
+    /// <summary>1秒のハーフで API の残り時間が変わらなくても、審判の時計が1秒から835,125マイクロ秒に減れば進行を認めることを確認します。</summary>
     [Fact]
     public void OneSecondHalfUsesRefereeClockWhenTheMatchedApiClockDoesNotChange()
     {
@@ -1977,6 +2070,7 @@ public sealed class WindowsDevelopmentMatchTests
         };
     }
 
+    /// <summary>準備中・同一パケット・時計の不変・別ハーフでは進行とせず、プレー中の新しいパケットで残り時間が44秒から43秒に減ると進行とすることを確認します。</summary>
     [Fact]
     public void ProgressRequiresRunningAndALaterFreshRefereePacketWithALowerClock()
     {
@@ -1994,6 +2088,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(104ul, progress.Evidence.Later.PacketTimestamp);
     }
 
+    /// <summary>初回キックオフで UDP の次指令がない、対象チームが不明・不一致、または操作が禁止・問題ありの場合は開始候補から外すことを確認します。</summary>
     [Theory]
     [InlineData("YELLOW", "YELLOW", "READY_AUTO", false, Referee.Types.Command.PrepareKickoffBlue)]
     [InlineData("YELLOW", "BLUE", "READY_AUTO", false, Referee.Types.Command.PrepareKickoffYellow)]
@@ -2010,6 +2105,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.False(WindowsDevelopmentMatch.HasFirstKickoffOffer(offer, udpNext));
     }
 
+    /// <summary>初回以降は検出とトラッカー両方の受信件数が増え、情報が古くない場合だけ通信の継続を認めることを確認します。</summary>
     [Fact]
     public void TransportUsesFreshDetectionAndTrackerDeltasRatherThanHostReadiness()
     {
@@ -2021,6 +2117,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.True(WindowsDevelopmentMatch.IsFreshTransport(Health(6, 4), initial));
     }
 
+    /// <summary>Crane でボールの追跡検出と自チームのロボットの追跡利用可が両方とも真の場合にだけ追跡を確認できたとすることを確認します。</summary>
     [Theory]
     [InlineData("ball_info:\n  tracker_detected: true\nrobot_info_ours:\n- id: 0\n  available_tracker: true\n", true)]
     [InlineData("ball_info:\n  tracker_detected: true\nrobot_info_ours:\n- id: 0\n  available_tracker: false\n", false)]
@@ -2028,6 +2125,7 @@ public sealed class WindowsDevelopmentMatchTests
     public void CraneProbeRequiresBothTrackerFlags(string output, bool expected) =>
         Assert.Equal(expected, WindowsDevelopmentMatch.HasCraneTracker(output));
 
+    /// <summary>標準試合のイメージ ID と選択されたマニフェスト、OS・アーキテクチャーを照合し、実行時 ID の欠落と不一致を区別することを確認します。</summary>
     [Theory]
     [InlineData("index", "expected", "linux", "amd64", "captured")]
     [InlineData("manifest", "expected", "linux", "amd64", "captured")]
@@ -2065,6 +2163,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(os is not null && architecture is not null ? $"{os}/{architecture}" : null, result.RuntimePlatform);
     }
 
+    /// <summary>実行中のイメージの検証成功と不一致を区別し、照合に使った値を JSON とログに残すことを確認します。</summary>
     [Fact]
     public void RunningImageEvidencePreservesSuccessAndMismatchValuesInJsonAndLogs()
     {
@@ -2107,6 +2206,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Contains(logger.Entries, entry => entry.Contains("registry/simulator:fixed", StringComparison.Ordinal));
     }
 
+    /// <summary>コンテナの調査に失敗しても事前確認の情報とコンテナ ID は JSON に残し、実行時イメージは補わずに失敗をログに出すことを確認します。</summary>
     [Fact]
     public void PartialRunningImageFailureRetainsPreflightAndContainerEvidenceInJsonAndLogs()
     {
@@ -2134,6 +2234,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Contains(logger.Entries, entry => entry.Contains("sha256:preflight", StringComparison.Ordinal));
     }
 
+    /// <summary>ローカルの UDP 中継で実行時イメージを取得できなければ、対象コンテナ ID を保存してイメージの欠落を失敗として記録することを確認します。</summary>
     [Fact]
     public void MissingRuntimeImageForLocalTransferIsARecordedFailure()
     {
@@ -2159,6 +2260,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Contains(logger.Entries, entry => entry.Contains("runtime_image_missing", StringComparison.Ordinal));
     }
 
+    /// <summary>固定サービスの事前確認でイメージ ID が欠けていると、実行時イメージを記録せずに事前確認の不備を報告することを確認します。</summary>
     [Fact]
     public void MissingPreflightImageIdForFixedServiceIsRejectedBeforeContainerVerification()
     {
@@ -2189,6 +2291,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Contains(logger.Entries, entry => entry.Contains("registry/simulator:fixed", StringComparison.Ordinal));
     }
 
+    /// <summary>診断ログの出力が失敗しても、合格結果と実行 ID を保存して失敗扱いせずにアプリケーションを停止することを確認します。</summary>
     [Fact]
     public async Task DiagnosticLoggerFailureDoesNotPreventResultSaveOrApplicationStop()
     {
@@ -2224,6 +2327,7 @@ public sealed class WindowsDevelopmentMatchTests
         }
     }
 
+    /// <summary>所有者が違うコンテナは所有権の不一致として扱い、そのイメージ情報を読み取らず JSON やログにも含めないことを確認します。</summary>
     [Fact]
     public void OwnershipMismatchTakesPrecedenceAndDoesNotReadOrStoreForeignImageFields()
     {
@@ -2260,6 +2364,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.DoesNotContain("foreign/simulator", Assert.Single(logger.Entries), StringComparison.Ordinal);
     }
 
+    /// <summary>Windows 試合診断ではホスト実行を選び、通常の試合起動と補助なし Compose または常駐指定との併用は拒否することを確認します。</summary>
     [Fact]
     public void WindowsMatchDiagnosticUsesTheExistingOwnedWindowsSession()
     {
@@ -2272,6 +2377,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(["--play-match", "--persistent"]));
     }
 
+    /// <summary>Docker 試合の起動指定ではホスト実行や Windows 診断を選ばず、標準構成に青の TIGERs と TIGERs の自動審判を含めることを確認します。</summary>
     [Fact]
     public void PlayDockerMatchSelectsStandardTigersAndAutoRefMode()
     {
@@ -2324,6 +2430,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.NotNull(sample.ReceivedAtTimestamp);
     }
 
+    /// <summary>審判から届いた残り時間が未指定なら null とし、明示されたゼロとは区別することを確認します。</summary>
     [Fact]
     public async Task RefereeObserverDistinguishesMissingStageTimeFromExplicitZero()
     {
@@ -2343,6 +2450,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(0L, await ObserveStageTimeAsync(explicitZero));
     }
 
+    /// <summary>通常開始のローカル送信完了、試合制御の初期出力、同一試合の審判通知を区別し、送信の効果は未確認と記録することを確認します。</summary>
     [Fact]
     public async Task StartDiagnosticsSeparatesLocalContinueSendFromControllerAndRefereeEvidence()
     {
@@ -2406,6 +2514,7 @@ public sealed class WindowsDevelopmentMatchTests
             line => Assert.Contains("send=send_completed_locally gc=initial_output_received udp=match_consistent_packet_observed effect=unconfirmed", line));
     }
 
+    /// <summary>通常開始の未送信・送信失敗で結果不明・ローカル送信完了を区別し、照合できなかった審判通知は未検証と記録することを確認します。</summary>
     [Theory]
     [InlineData("not_sent", "initial_output_cancelled")]
     [InlineData("send_failed_outcome_unknown", "initial_output_received")]
@@ -2542,6 +2651,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.DoesNotContain(logger.Entries, line => line.Contains("applied", StringComparison.Ordinal));
     }
 
+    /// <summary>キックオフの判定が期限内かどうかと API・UDP の各残り時間を要約に出し、欠けた値は null と表示することを確認します。</summary>
     [Theory]
     [InlineData(9_999_999, 42, 31, true, "within_deadline")]
     [InlineData(10_000_000, 42, null, true, "after_deadline")]
@@ -2572,6 +2682,7 @@ public sealed class WindowsDevelopmentMatchTests
         static string ClockText(int? seconds) => seconds is { } value ? (value * 1_000_000L).ToString() : "(null)";
     }
 
+    /// <summary>接続の終了処理が待たされても、その前に送信完了・失敗・未送信の別を一度だけ報告することを確認します。</summary>
     [Theory]
     [InlineData("send_completed_locally", false, false)]
     [InlineData("send_failed_outcome_unknown", true, false)]
@@ -2618,6 +2729,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(WebSocketState.Closed, socket.State);
     }
 
+    /// <summary>期限後に得た初期出力や送信完了の情報を期限時点の結果に含めず、同じ試行の遅延記録として残すことを確認します。</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -2651,6 +2763,7 @@ public sealed class WindowsDevelopmentMatchTests
             line.Contains("status=send_completed_locally", StringComparison.Ordinal));
     }
 
+    /// <summary>試合制御の初期出力を受けてから書き込み前にキャンセルされると、ソケットで送信せず未送信と記録することを確認します。</summary>
     [Fact]
     public async Task KickoffCancellationAfterInitialOutputDoesNotCallSocketSend()
     {
@@ -2670,6 +2783,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Contains(logger.Entries, line => line.Contains("send=not_sent gc=initial_output_received", StringComparison.Ordinal));
     }
 
+    /// <summary>指令を送る前に期限が切れた場合は操作履歴を残さず、通常開始は未送信、制御側は未要求、審判通知は未観測と要約することを確認します。</summary>
     [Fact]
     public void StartDiagnosticsSummarizesTimeoutBeforeAnyCommand()
     {
@@ -2681,6 +2795,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Empty(diagnostics.Snapshot());
     }
 
+    /// <summary>初期配置の送信を相手の受領とは扱わず、Vision の復号件数の増加、送信完了と受信の前後関係、観測失敗を区別することを確認します。</summary>
     [Fact]
     public void SetupAndPostSetupVisionEvidenceUsesFreshRuntimeDecodeWithoutClaimingRemoteReceipt()
     {
@@ -2732,6 +2847,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal("OperationCanceledException", timeout.ErrorType);
     }
 
+    /// <summary>標準試合の前後半で確認済みの Docker エンジンを使い、入れ替わった時点から配置を送らず、正常時はボールだけを中央に置くことを確認します。</summary>
     [Theory]
     [InlineData("unchanged", "A", 2)]
     [InlineData("before-first-half", "A", 0)]
@@ -2823,6 +2939,7 @@ public sealed class WindowsDevelopmentMatchTests
             throw new NotSupportedException();
     }
 
+    /// <summary>所有する UDP 中継の実行ファイルへシミュレーター制御用の引数と元のデータの Base64 表現を渡すことを確認します。</summary>
     [Fact]
     public async Task SimulatorControlUsesTheOwnedTransferExecutableAndPreservesTheDatagram()
     {
@@ -2839,6 +2956,7 @@ public sealed class WindowsDevelopmentMatchTests
         await udp.SendSimulatorControlAsync(packet, CancellationToken.None);
     }
 
+    /// <summary>正式なボール配置では通常の制御送信とは異なる記録用引数で指定された中継先へデータを渡すことを確認します。</summary>
     [Fact]
     public void OfficialPlacementUsesItsSeparateEvidenceArgument()
     {
@@ -2854,6 +2972,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.NotEqual("--send-simulator-control", SimulatorControlDatagramSender.EvidenceSendOption);
     }
 
+    /// <summary>正式な配置では起動時の送信先を維持し、成功やキャンセルでは診断せず、送信失敗時だけ追加で診断することを確認します。</summary>
     [Theory]
     [InlineData("success", 1)]
     [InlineData("exit_failure", 2)]
@@ -2925,6 +3044,7 @@ public sealed class WindowsDevelopmentMatchTests
             throw new NotSupportedException();
     }
 
+    /// <summary>失敗後の診断が完了しなくても待ち続けず、診断をキャンセルして元の例外または終了値と標準エラーを返すことを確認します。</summary>
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
@@ -2984,6 +3104,7 @@ public sealed class WindowsDevelopmentMatchTests
         }
     }
 
+    /// <summary>起動時に対象試合のコンテナと Docker 接続先を確認し、所有者やイメージ、ネットワーク名前空間、エンジンなどが異なる場合は拒否することを確認します。</summary>
     [Theory]
     [InlineData("valid")]
     [InlineData("short_id")]
@@ -3059,6 +3180,7 @@ public sealed class WindowsDevelopmentMatchTests
         });
     }
 
+    /// <summary>従来の送信方法では標準出力を空に保ち、記録付きの送信方法ではローカル送信完了と送信バイト数を出力することを確認します。</summary>
     [Fact]
     public async Task LegacyControlOptionStaysSilentWhileEvidenceOptionWritesPlacementReceipt()
     {
@@ -3098,6 +3220,7 @@ public sealed class WindowsDevelopmentMatchTests
         return (process.ExitCode, await standardOutput, await standardError);
     }
 
+    /// <summary>短縮試合の入力を出力先に用意し、前後半各45秒・準備の制限時間3秒・黄チーム名 crane・前半開始前の状態を設定することを確認します。</summary>
     [Fact]
     public void WindowsFixtureReusesShortMatchButSetsTheCurrentTeamAndKickoffTimeout()
     {
