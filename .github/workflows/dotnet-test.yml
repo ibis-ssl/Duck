@@ -1739,7 +1739,8 @@ jobs:
                   > "$RUNNER_TEMP/replay.json.partial" ||
                   ! mv "$RUNNER_TEMP/replay.json.partial" "$results_dir/match/replay.json"; then
                   echo "::error::Could not produce a verified short-match replay."
-                  archive_success=false
+                else
+                  echo "replay_exported=true" >> "$GITHUB_OUTPUT"
                 fi
               fi
             fi
@@ -1999,6 +2000,19 @@ jobs:
               printf '\n終了点・証跡：%s / 時計進行を含む完走判定：%s\n' "$EVIDENCE" "$FULL_MATCH"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check the short match replay
+        if: ${{ always() && env.SKIP_CRANE_RECORDING == 'true' && steps.match_evidence.outcome == 'success' }}
+        shell: bash
+        env:
+          REPLAY_EXPORTED: ${{ steps.cleanup_full_stack.outputs.replay_exported }}
+        run: |
+          set -euo pipefail
+          if [[ "$REPLAY_EXPORTED" != true || ! -s "$GITHUB_WORKSPACE/artifacts/aspire-full-stack/match/replay.json" ]]; then
+            echo '再生用 JSON を作成できませんでした。得点・完走判定と診断は別に回収します。' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo '再生用 JSON：`match/replay.json`（SSL ログから抽出）' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload sanitized short match results without recordings
         if: ${{ always() && env.SKIP_CRANE_RECORDING == 'true' && steps.cleanup_full_stack.outputs.sanitization_success == 'true' }}

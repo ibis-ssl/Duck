@@ -80,7 +80,7 @@ Windows の一時フォルダにある `duck-aspire-match-results/<stackId>/matc
 
 ## GitHub Actions で短縮試合を実行する
 
-1. [Actions → .NET tests](https://github.com/ibis-ssl/Duck/actions/workflows/dotnet-test.yml) で **Run workflow** を開き、試すブランチを選びます。
+1. [GitHub Actions の試験ページ](https://github.com/ibis-ssl/Duck/actions/workflows/dotnet-test.yml) で `Run workflow` を開き、試すブランチを選びます。
 2. 次の値を指定して実行します。[試合時間](../../../Testing/Duck.Testing.AppHost/Fixtures/match/ssl-game-controller-match.yaml)は前後半各45秒、休憩2秒です。試合時計が止まっている間も、実行の監視時間は進みます。
 
 | 入力 | 指定値 | 意味 |
@@ -89,20 +89,23 @@ Windows の一時フォルダにある `duck-aspire-match-results/<stackId>/matc
 | `require_full_match` | オン | 開始後の前半時計の進行と `POST_GAME` までの完走を必須にする。オフでは中断しても終了点・記録の検査だけは合格し得る |
 | `record_crane` | オフ（既定） | Crane の別録画を止め、試合の再生用データと得点・診断を回収する。オンでは従来の録画を保存し、圧縮に失敗すると未加工の録画も回収する |
 
-実行の **Summary** には青・黄の得点、終了・中断の理由、記録と完走の判定が出ます。監視上限の15分に達した試合は完走ではありません。得点を確認できなかった場合は 0 点ではなく「未取得」です。
+実行結果の概要には青・黄の得点、終了・中断の理由、記録と完走の判定が出ます。監視上限の15分に達した試合は完走ではありません。得点を確認できなかった場合は 0 点ではなく「未取得」です。
 
-**Artifacts** の `aspire-full-stack-<実行ID>-<試行番号>` をダウンロードします（保存期間14日）。
+成果物の一覧から `aspire-full-stack-<実行ID>-<試行番号>` をダウンロードします（保存期間14日）。
 
-| 知りたいこと | 展開後のファイル |
+| 知りたいこと | 確認する場所 |
 | --- | --- |
-| 試合を再生したい | `match/replay.json`（Crane の別録画がオフのとき）。再生ページに渡すのはこのファイルだけです |
 | 終了・中断時の得点と理由 | `match/match-result.json` の `finalBlueScore`、`finalYellowScore`、`terminationCause`、`failure` |
+| 時計が進み、試合が完走したか | `match/full-match-gate.txt` と概要の「時計進行を含む完走判定」。ファイルだけでは時計進行の検査結果は分かりません |
 | どの場面で止まったか | `match/match-transitions.stdout.log` と `resource-logs/` |
 | 試合終了と記録の確認 | `match/match-005-acceptance.txt`。録画なしで確認が済むと `craneBag=disabled` |
-
-`replay.json` は、確定した SSL ログから審判、カメラ別の観測、追跡結果を受信時刻順にまとめた一試合分の記録です。送信元を特定できない追跡結果は匿名で区別し、追跡結果がなければ観測だけを表示します。完走時に最終得点や `POST_GAME` が一致しなければ再生ファイルを残しません。
+| 試合を再生したい | `match/replay.json`（Crane の別録画がオフのとき）。再生ページに渡すのはこのファイルだけです |
 
 試合が失敗しても、取得済みの結果と診断を回収します。起動前に止まると得点のファイルはありません。機密情報を除去できなかった場合は結果と診断を公開しません。
+
+`replay.json` は、確定した SSL ログの審判情報、カメラ別の観測、追跡結果を受信時刻順にまとめた表示用のデータです。追跡結果は送信元ごとに匿名で区別し、追跡結果がなければ観測だけを表示します。[Duck の試合 MCAP](../DebugHost/match-recording-design.md) とは異なり、記録時の設定を使った再計算には使えません。手動試合から再生ページへの自動登録は行いません。
+
+完走時に最終得点や `POST_GAME` が一致しなければ、再生ファイルを残しません。再生用 JSON の検査（`Check the short match replay`）だけが失敗した場合、ジョブ全体は失敗ですが、得点・完走判定と診断は確認できます。
 
 この試合では Duck のトラッカー出力を UDP 送信しないため、Crane が Duck の出力を使ってプレーしたことの確認には使えません。
 

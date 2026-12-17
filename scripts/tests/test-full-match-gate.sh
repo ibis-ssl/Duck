@@ -22,6 +22,7 @@ extract_run_block() {
 extract_run_block 'MATCH-005の終了点と証跡保存を確認' > "$scratch/produce.sh"
 extract_run_block 'Require a completed match with in-play referee progress' > "$scratch/require.sh"
 extract_run_block 'Summarize the manual match' > "$scratch/summary.sh"
+extract_run_block 'Check the short match replay' > "$scratch/replay.sh"
 
 run_case() {
   local name="$1" expected_producer="$2" expected_gate="$3"
@@ -173,6 +174,26 @@ run_case off_unverified 1 1
 run_case off_unexpected_archive 1 1
 run_case off_missing_resource 1 1
 run_case off_sanitization_failed 1 1
+
+# A missing or incomplete replay fails only its own check, not the referee result.
+(
+  export GITHUB_WORKSPACE="$scratch/off_post_game"
+  export GITHUB_STEP_SUMMARY="$GITHUB_WORKSPACE/summary.md"
+  export REPLAY_EXPORTED=true
+  match="$GITHUB_WORKSPACE/artifacts/aspire-full-stack/match"
+  printf 'incomplete' > "$match/replay.json.partial"
+  if bash "$scratch/replay.sh"; then exit 1; fi
+  grep -Fq '再生用 JSON を作成できませんでした' "$GITHUB_STEP_SUMMARY"
+  : > "$match/replay.json"
+  if bash "$scratch/replay.sh"; then exit 1; fi
+  bash "$scratch/require.sh" > /dev/null
+  grep -Fxq 'status=passed' "$match/match-005-acceptance.txt"
+  grep -Fq '青 2 対 黄 0' "$GITHUB_STEP_SUMMARY"
+  printf '{"observations":[{"kind":"gc_command","stage":"POST_GAME"}]}' > "$match/replay.json"
+  if REPLAY_EXPORTED='' bash "$scratch/replay.sh"; then exit 1; fi
+  bash "$scratch/replay.sh"
+  grep -Fq 'match/replay.json' "$GITHUB_STEP_SUMMARY"
+)
 
 # Exercise the actual upload patterns with diagnostics and raw recordings side by side.
 (
