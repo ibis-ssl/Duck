@@ -156,8 +156,19 @@ public sealed partial class TrackerEngine
                         fresh.Add(key);
                         engine.OnRobotObservation?.Invoke(seen);
                     }
+                    if (incoming.HasValue && key.Team == ownTeam
+                        && controls.TryGetValue(key.RobotId, out var outputHistory))
+                    {
+                        outputHistory.RecordOutputObservation(frame.EventTimestampNs);
+                    }
                     if (i == detections.Count - 1)
                     {
+                        if (result is { } observed && key.Team == ownTeam
+                            && controls.TryGetValue(key.RobotId, out var history)
+                            && history.AssistOutput(frame.EventTimestampNs, observed.Vx, observed.Vy) is { } assist)
+                        {
+                            result = observed with { Vx = observed.Vx + assist.Vx, Vy = observed.Vy + assist.Vy };
+                        }
                         Publish(key, result, 1, 1);
                     }
                 }
@@ -235,18 +246,12 @@ public sealed partial class TrackerEngine
         {
             if (!tracks.TryGetValue(key, out var track))
             {
-                var selected = blocks;
                 if (key.Team == ownTeam)
                 {
                     var commands = new RobotCommandHistory();
                     controls.Add(key.RobotId, commands);
-                    selected = blocks with
-                    {
-                        Prediction = new ErForcePrediction(alignNoise: false, commands),
-                        Output = new ErForceOutput(commands),
-                    };
                 }
-                track = new RobotTrackingPipeline(selected, firstQueryNs: firstQueryNs, keepHistory: false,
+                track = new RobotTrackingPipeline(blocks, firstQueryNs: firstQueryNs, keepHistory: false,
                     preferFreshCamera: !comparison, rememberPublishedPositions: rejectNearbyIds);
                 tracks[key] = track;
             }
