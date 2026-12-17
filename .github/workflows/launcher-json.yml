@@ -20,7 +20,6 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: e991d9ce0a084888b031fb41d927eb4ff4658091 # Temporary negative control: before #212 serialization fix
           persist-credentials: false
           sparse-checkout: |
             scripts
