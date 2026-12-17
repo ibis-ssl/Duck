@@ -45,9 +45,10 @@ sim_net="$(sudo -n readlink "/proc/$pid/ns/net")"
 [[ "$sim_net" == net:* && "$sim_net" != "$(readlink /proc/self/ns/net)" ]]
 
 # シミュレーターの名前空間で、この試合の3系統だけを非プロミスキャスで記録する。
+# 先頭カメラの撮影はフィールド情報込みで MTU を超える。後続断片には UDP ポートがない。
 filter="ip and udp and ((src host $cm4_ip and dst host $sim_ip and dst port 12346 and udp[4:2] = 723) or
   (src host $sim_ip and dst host $cm4_ip and dst portrange 50100-50110 and udp[4:2] = 136) or
-  (src host $sim_ip and dst host 224.5.23.2 and dst port 10020))"
+  (src host $sim_ip and dst host 224.5.23.2 and (dst port 10020 or (ip[6:2] & 0x1fff != 0))))"
 echo "CM4 comparison: owned simulator, yellow team, None, three trial streams."
 timeout --signal=TERM --kill-after=5s 1200s sudo -n nsenter --target "$pid" --net -- \
     tcpdump -p -n -i eth0 -U -B 4096 -s 0 -Z nobody --time-stamp-precision=nano -w - "$filter" \
