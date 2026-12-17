@@ -30,7 +30,7 @@ public sealed class DcpBaseResourceReadinessTests
         Assert.Equal(HealthStatus.Unhealthy, health.Status);
     }
 
-    /// <summary>資源キーやコンテナ ID が変わると世代を更新し、旧世代の準備状態を引き継がないことを確認します。</summary>
+    /// <summary>新しい資源キーの通知時と、旧キー停止後に新しいコンテナを採用した時に、それぞれ世代が進み準備未完了となることを確認します。</summary>
     [Fact]
     public void NewResourceKeyOrContainerIdInvalidatesThePreviousReadinessGeneration()
     {

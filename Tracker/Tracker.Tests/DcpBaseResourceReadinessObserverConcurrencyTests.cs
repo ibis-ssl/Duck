@@ -12,7 +12,7 @@ namespace Tracker.Tests;
 /// <summary>コンテナの検査や終了を待つ間も通知を受け取り、CM4 のセッションを重複させないことを検証します。</summary>
 public sealed class DcpBaseResourceReadinessObserverConcurrencyTests
 {
-    /// <summary>先に登録されたサービスが起動を待たせても、準備状態の監視処理を開始できることを確認します。</summary>
+    /// <summary>先に登録したサービスの StartAsync が呼ばれる時点で、準備状態の監視タスクがすでに始まっていることを確認します。</summary>
     [Fact]
     public async Task StartsReadinessObserverBeforeEarlierBlockingHostedService()
     {
