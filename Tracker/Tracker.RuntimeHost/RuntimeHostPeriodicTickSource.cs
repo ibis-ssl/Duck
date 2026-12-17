@@ -3,12 +3,12 @@ using Microsoft.Extensions.Options;
 namespace Tracker.RuntimeHost;
 
 /// <summary>
-/// RuntimeHost operation loop の周期待機を抽象化する。
+/// 受信がない間も設定変更を確認するための待機を抽象化する。
 /// </summary>
 public interface IRuntimeHostTickSource
 {
     /// <summary>
-    /// 次の operation loop tick まで待機する。
+    /// 次の設定確認まで待機する。
     /// </summary>
     ValueTask<bool> WaitForNextTickAsync(CancellationToken cancellationToken);
 }
@@ -21,7 +21,7 @@ public sealed class RuntimeHostPeriodicTickSource : IRuntimeHostTickSource, IDis
     private readonly PeriodicTimer timer;
 
     /// <summary>
-    /// RuntimeHost options の実行周期から tick source を作成する。
+    /// RuntimeHost の設定確認の周期からタイマーを作成する。
     /// </summary>
     public RuntimeHostPeriodicTickSource(IOptions<RuntimeHostOptions> options)
     {
@@ -32,7 +32,7 @@ public sealed class RuntimeHostPeriodicTickSource : IRuntimeHostTickSource, IDis
     }
 
     /// <summary>
-    /// operation loop の実行周期。
+    /// 設定の確認周期。
     /// </summary>
     public TimeSpan Interval { get; }
 
