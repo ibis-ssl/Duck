@@ -1746,13 +1746,15 @@ public sealed class RefereeDriverFixtureTests
     }
 
     /// <summary>後半の HALT 解除で一瞬の STOP を見逃しても、黄の公式配置から試合終了まで監視を続けることを確認します。</summary>
-    [Fact]
-    public async Task ContinueMatchAcceptsYellowPlacementWhenStopWasMissedAfterResumeFromHalt()
+    [Theory]
+    [InlineData(0u, 0u)]
+    [InlineData(3u, 2u)]
+    public async Task ContinueMatchAcceptsYellowPlacementWhenStopWasMissedAfterResumeFromHalt(uint blueScore, uint yellowScore)
     {
         var control = new LifecycleControlClient(
             ContinueState("Halt", "Halt", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(36), "RESUME_FROM_HALT"));
 
-        var result = await ResumeWithYellowPlacementAsync(control, YellowPlacementAfterHalt());
+        var result = await ResumeWithYellowPlacementAsync(control, YellowPlacementAfterHalt(blueScore, yellowScore));
 
         Assert.Equal(RefereeMatchTerminationKind.PostGame, result.Kind);
         Assert.Equal([GameControllerContinueAction.ResumeFromHalt], control.Actions);
@@ -1769,6 +1771,11 @@ public sealed class RefereeDriverFixtureTests
     [InlineData("apiPhase")]
     [InlineData("commandTeam")]
     [InlineData("phaseTeam")]
+    [InlineData("missingBlueScore")]
+    [InlineData("missingYellowScore")]
+    [InlineData("missingBothScores")]
+    [InlineData("missingApiScore")]
+    [InlineData("differentScore")]
     public async Task ContinueMatchRejectsUnconfirmedYellowPlacementAfterResumeFromHalt(string mismatch)
     {
         var control = new LifecycleControlClient(
@@ -1792,6 +1799,11 @@ public sealed class RefereeDriverFixtureTests
             "apiPhase" => placement with { ApiPhase = "Stop" },
             "commandTeam" => placement with { ApiSnapshot = api with { CommandForTeam = "BLUE" } },
             "phaseTeam" => placement with { ApiSnapshot = api with { PhaseForTeam = "BLUE" } },
+            "missingBlueScore" => placement with { Udp = udp with { HasBlueScore = false } },
+            "missingYellowScore" => placement with { Udp = udp with { HasYellowScore = false } },
+            "missingBothScores" => placement with { Udp = udp with { HasBlueScore = false, HasYellowScore = false } },
+            "missingApiScore" => placement with { ApiSnapshot = api with { BlueScore = null } },
+            "differentScore" => placement with { ApiSnapshot = api with { YellowScore = 1 } },
             _ => throw new ArgumentOutOfRangeException(nameof(mismatch)),
         };
 
@@ -1802,31 +1814,48 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.ResumeFromHalt], control.Actions);
     }
 
-    private static RefereeLifecycleObservation YellowPlacementAfterHalt()
+    /// <summary>黄配置の得点が欠けた後、同じ指令番号で両チームの得点が届けば、再送せずに監視を続けることを確認します。</summary>
+    [Fact]
+    public async Task ContinueMatchWaitsForCompleteYellowPlacementScoresWithoutResending()
+    {
+        var control = new LifecycleControlClient(
+            ContinueState("Halt", "Halt", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(36), "RESUME_FROM_HALT"));
+        var placement = YellowPlacementAfterHalt();
+        var incomplete = placement with { Udp = placement.Udp with { HasBlueScore = false } };
+        var complete = placement with { RequestSequence = 3, Udp = placement.Udp with { PacketTimestamp = 401 } };
+
+        var result = await ResumeWithYellowPlacementAsync(control, incomplete, complete);
+
+        Assert.Equal(RefereeMatchTerminationKind.PostGame, result.Kind);
+        Assert.Equal([GameControllerContinueAction.ResumeFromHalt], control.Actions);
+    }
+
+    private static RefereeLifecycleObservation YellowPlacementAfterHalt(uint blueScore = 0, uint yellowScore = 0)
     {
         var remaining = TimeSpan.FromSeconds(36);
         var placement = Observation(2, Referee.Types.Command.BallPlacementYellow, 40,
             Referee.Types.Stage.NormalSecondHalf, 400, "BallPlacement", "BallPlacement", "NORMAL_SECOND_HALF",
             remaining, Referee.Types.Command.DirectFreeYellow,
             new(GameControllerCommandKind.BallPlacement, GameControllerMatchPhase.BallPlacement,
-                "NORMAL_SECOND_HALF", remaining, "DIRECT", "YELLOW", CommandForTeam: "YELLOW", PhaseForTeam: "YELLOW"));
+                "NORMAL_SECOND_HALF", remaining, "DIRECT", "YELLOW", CommandForTeam: "YELLOW", PhaseForTeam: "YELLOW",
+                BlueScore: blueScore, YellowScore: yellowScore), blueScore, yellowScore);
         return WithEvidenceTimes(placement, new MatchDeadlineClock { Timestamp = 6000 }, 6000, 6000, 6000);
     }
 
     private static Task<RefereeMatchTerminationResult> ResumeWithYellowPlacementAsync(
-        LifecycleControlClient control, RefereeLifecycleObservation placement)
+        LifecycleControlClient control, params RefereeLifecycleObservation[] placements)
     {
         var stage = Referee.Types.Stage.NormalSecondHalf;
         var remaining = TimeSpan.FromSeconds(36);
-        var observations = new ExhaustingLifecycleObservationSource(
+        var observations = new ExhaustingLifecycleObservationSource([
             Observation(1, Referee.Types.Command.Halt, 38, stage, 380,
                 "Halt", "Halt", "NORMAL_SECOND_HALF", remaining, Referee.Types.Command.DirectFreeYellow),
             // STOP (39) passed between observations.
-            placement,
-            Observation(3, Referee.Types.Command.DirectFreeYellow, 41, stage, 410,
+            .. placements,
+            Observation(2 + placements.Length, Referee.Types.Command.DirectFreeYellow, 41, stage, 410,
                 "Direct", "Running", "NORMAL_SECOND_HALF", remaining),
-            Observation(4, Referee.Types.Command.Stop, 42, Referee.Types.Stage.PostGame, 420,
-                "Stop", "Stop", "POST_GAME", null));
+            Observation(3 + placements.Length, Referee.Types.Command.Stop, 42, Referee.Types.Stage.PostGame, 420,
+                "Stop", "Stop", "POST_GAME", null)]);
         var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control, observations);
         return fixture.ContinueMatchUntilPostGameAsync(
             new(Referee.Types.Command.NormalStart, 37, Stage: stage, PacketTimestamp: 370),

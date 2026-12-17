@@ -755,6 +755,14 @@ public sealed class RefereeDriverFixture
             requestSequence = observation.RequestSequence;
             EnsureNonRegressingSnapshot(lastSnapshot, observation.Udp);
 
+            // A missing proto2 score reads as zero. Wait for the next packet without
+            // confirming the yellow placement or issuing RESUME_FROM_HALT a second time.
+            if (pendingAction is { Action: GameControllerContinueAction.ResumeFromHalt } resume &&
+                observation.Udp.Command == Referee.Types.Command.BallPlacementYellow &&
+                !HasMatchingPlacementScores(observation) &&
+                IsExpectedContinueActionEffect(resume.Action, resume.Before, observation))
+                continue;
+
             var isForceStartBoundary = observation.Udp.Command == Referee.Types.Command.Stop &&
                 observation.Udp.NextCommand == Referee.Types.Command.ForceStart;
             if (isForceStartBoundary)
@@ -1233,6 +1241,11 @@ public sealed class RefereeDriverFixture
         IsAlignedLifecycleObservation(observation) &&
         observation.ApiSnapshot?.Stage == observation.ApiStage &&
         GameControllerStateMapping.MatchesUdpCommand(observation.ApiSnapshot, observation.Udp);
+
+    private static bool HasMatchingPlacementScores(RefereeLifecycleObservation observation) =>
+        observation.Udp is { HasBlueTeamInfo: true, HasYellowTeamInfo: true,
+            HasBlueScore: true, HasYellowScore: true } udp && observation.ApiSnapshot is { } api &&
+        api.BlueScore == udp.BlueScore && api.YellowScore == udp.YellowScore;
 
     private static bool IsConfirmedPostGame(
         RefereeCommandSnapshot previous,
