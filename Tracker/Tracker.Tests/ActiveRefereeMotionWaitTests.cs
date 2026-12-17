@@ -17,7 +17,7 @@ public sealed class ActiveRefereeMotionWaitTests
         this.output = output;
     }
 
-    /// <summary>移動中の Stop で失敗したとき、指示と番号に加え、直前の Vision のフレーム番号・ボール位置・青ロボット ID を記録することを確認します。</summary>
+    /// <summary>移動中の Stop で失敗したとき、指示と番号に加え、直前の Vision のフレーム番号・ボールの Y 座標・青ロボット ID を記録することを確認します。</summary>
     [Fact]
     public async Task PersistsVisionFramesAdjacentToActiveStopFailure()
     {

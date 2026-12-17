@@ -462,7 +462,7 @@ public sealed class OwnedRefereeReconfigurationTests
         Assert.Empty(adapter.LifecycleCommands);
     }
 
-    /// <summary>キャンセル後に遅れて審判が起動すると、再試行を保留し、遅れて起動した審判に停止を要求することを確認します。</summary>
+    /// <summary>キャンセル後も起動要求が未完了の間は再試行を拒否し、遅れて起動した審判を停止することを確認します。</summary>
     [Fact]
     public async Task LateStartAfterCancellationIsObservedAndStopped()
     {
