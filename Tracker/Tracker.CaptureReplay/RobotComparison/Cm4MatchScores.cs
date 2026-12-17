@@ -21,6 +21,8 @@ internal sealed class Cm4MatchScores
     private double motionEnergy;
     private int anchors;
     private int scored;
+    private int scoredWithCommand;
+    private int scoredWithCommandEffect;
     private int excluded;
     private int steps;
     private int stepsOver100Baseline;
@@ -62,6 +64,11 @@ internal sealed class Cm4MatchScores
             return;
         }
         scored++;
+        if (goal.HasValue)
+        {
+            scoredWithCommand++;
+            if (a.Position != b.Position || a.Velocity != b.Velocity) scoredWithCommandEffect++;
+        }
         var before = Velocity(window, Zero - 20);
         var after = Velocity(window, Zero + 20);
         var velocity = Velocity(window, Zero);
@@ -128,13 +135,15 @@ internal sealed class Cm4MatchScores
         }
     }
 
+    internal bool HasScoredCommandEffect => scoredWithCommandEffect > 0;
+
     // 動いている機体で前後 30 ms より今が近く、差が物理演算 1 周期未満であること。
     internal bool HasMotion => anchors >= 20 && alignedError < Math.Min(earlyError, unalignedError)
         && Math.Sqrt(alignedError / motionEnergy) < 0.008;
 
     internal object Result() => new
     {
-        scored, excluded, anchors,
+        scored, scoredWithCommand, scoredWithCommandEffect, excluded, anchors,
         allOutputSteps = new { steps, over100Baseline = stepsOver100Baseline, over100Controlled = stepsOver100Controlled },
         slowDespiteCommand = new
         {
@@ -217,9 +226,13 @@ internal sealed class Cm4MatchScores
             if (n == 0) return null;
             var min = error.Min();
             var lag = Array.IndexOf(error, min) + MinLag;
+            // 1 mm/s の RMS 差では区別しない。等速時に丸めで最良点が移っても数値を出さない。
+            var indistinguishableRms = Math.Sqrt(min / n) + 1;
+            var limit = n * indistinguishableRms * indistinguishableRms;
+            var distinct = lag != MinLag && lag != MaxLag && error.Count(e => e <= limit) == 1;
             return new
             {
-                lagMs = lag == MinLag || lag == MaxLag || error.Count(e => e == min) > 1 ? (int?)null : 4 * lag,
+                lagMs = distinct ? 4 * lag : (int?)null,
                 rmsPositionMm = Math.Round(Math.Sqrt(positionError / n), 3),
                 rmsVelocityMmS = Math.Round(Math.Sqrt(error[-MinLag] / n), 2),
                 maxVelocityMmS = Math.Round(peakSpeed, 2), maxPositionMm = Math.Round(peakPositionError, 3),

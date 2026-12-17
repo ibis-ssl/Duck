@@ -24,6 +24,7 @@ public sealed class Cm4MatchComparisonTests
         Assert.True(root.GetProperty("registered").GetInt32() > root.GetProperty("commandPackets").GetInt32());
         Assert.True(root.GetProperty("changed").GetInt32() > 0);
         var result = root.GetProperty("results");
+        Assert.True(result.GetProperty("scoredWithCommandEffect").GetInt32() > 0);
         Assert.InRange(result.GetProperty("alignedRmsMm").GetDouble(), 0, 0.01);
         Assert.True(result.GetProperty("unalignedRmsMm").GetDouble() > 20);
         foreach (var step in new[] { "start", "turn", "brake", "stop", "opposed" })
@@ -76,6 +77,33 @@ public sealed class Cm4MatchComparisonTests
         Assert.Equal(2, steps.GetProperty("over100Baseline").GetInt32());
         Assert.Equal(0, steps.GetProperty("over100Controlled").GetInt32());
         Assert.Equal(0, result.GetProperty("controlled").GetProperty("jumps").GetInt32());
+    }
+
+    /// <summary>微小な位置の丸めがあっても、等速運動から遅れの符号や大きさを断定しない。</summary>
+    [Theory]
+    [InlineData(0d)]
+    [InlineData(0.0001)]
+    [InlineData(0.0002)]
+    public void ConstantSpeedCannotIdentifyDelay(double offsetMm)
+    {
+        var scores = new Cm4MatchScores();
+        var robot = new Cm4MatchScores.Robot();
+        for (var ms = 0; ms <= 2400; ms += 8)
+        {
+            var feedback = new byte[128];
+            (feedback[0], feedback[1], feedback[2], feedback[3]) = (0xab, 0xea, 10, (byte)(ms / 8));
+            BinaryPrimitives.WriteSingleLittleEndian(feedback.AsSpan(44), (float)((ms + offsetMm) / 1000));
+            robot.Reference.Add(ms * 1_000_000L, feedback);
+        }
+        for (var ms = 800; ms <= 2000; ms += 16)
+        {
+            scores.Add(robot, ms * 1_000_000L, null,
+                new TrackedRobotState { XMm = ms - 48, VXMmPerS = 1000 },
+                new TrackedRobotState { XMm = ms + 16, VXMmPerS = 1000 }, null);
+        }
+        var all = JsonSerializer.SerializeToElement(scores.Result()).GetProperty("all");
+        Assert.Equal(JsonValueKind.Null, all.GetProperty("baseline").GetProperty("lagMs").ValueKind);
+        Assert.Equal(JsonValueKind.Null, all.GetProperty("controlled").GetProperty("lagMs").ValueKind);
     }
 
     /// <summary>指令に反して動かない機体の速度誤差は、短い中断をまたいで合算しない。</summary>
@@ -154,6 +182,8 @@ public sealed class Cm4MatchComparisonTests
     [InlineData("processing")]
     [InlineData("wrongClock")]
     [InlineData("noCommands")]
+    [InlineData("afterVision")]
+    [InlineData("unscoredCommand")]
     [InlineData("incomplete")]
     [InlineData("wrongTeam")]
     public void InvalidMatchIsRejected(string defect)
@@ -161,10 +191,17 @@ public sealed class Cm4MatchComparisonTests
         var result = Run(defect);
         Assert.Equal(2, result.Code);
         Assert.NotEmpty(result.Error);
-        if (defect is "wrongClock" or "noCommands")
+        if (defect is "wrongClock" or "noCommands" or "afterVision" or "unscoredCommand")
         {
             using var diagnostic = JsonDocument.Parse(result.Json);
             Assert.False(diagnostic.RootElement.GetProperty("comparable").GetBoolean());
+            if (defect is "afterVision" or "unscoredCommand")
+            {
+                var root = diagnostic.RootElement;
+                Assert.True(root.GetProperty("registered").GetInt32() > 0);
+                Assert.Equal(0, root.GetProperty("results").GetProperty("scoredWithCommandEffect").GetInt32());
+                Assert.True(root.GetProperty("results").GetProperty("scored").GetInt32() > 0);
+            }
         }
     }
 
@@ -211,7 +248,13 @@ public sealed class Cm4MatchComparisonTests
                     Write(t, 50100 + id, data);
                 }
             }
-            if (t % 4 == 0 && defect != "noCommands")
+            if (t % 4 == 0 && (defect switch
+                {
+                    "noCommands" => false,
+                    "afterVision" => t == 2400,
+                    "unscoredCommand" => t == 2300,
+                    _ => true,
+                }))
             {
                 var data = new byte[715];
                 foreach (var id in new[] { 2, 7 })

@@ -91,7 +91,7 @@ internal sealed class Cm4MatchComparison
                 Track(SSL_WrapperPacket.Parser.ParseFrom(packet.Data.Span));
             }
         }
-        var comparable = registered > 0 && scores.HasMotion;
+        var comparable = scores.HasScoredCommandEffect && scores.HasMotion;
         output.WriteLine(JsonSerializer.Serialize(new
         {
             comparable, frames = offsets.Count, cameras = cameras.Count,
@@ -105,7 +105,7 @@ internal sealed class Cm4MatchComparison
         }));
         if (!comparable)
         {
-            throw new InvalidDataException("速度指令または撮影と物理位置の時刻対応を確認できません。");
+            throw new InvalidDataException("採点できた指令の効果、または撮影と物理位置の時刻対応を確認できません。");
         }
     }
 
