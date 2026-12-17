@@ -12,6 +12,7 @@ using Microsoft.Extensions.Http;
 
 namespace Tracker.Tests;
 
+/// <summary>審判情報の照合と、試合の開始時・終了時に必要な各入力の準備状況を検証します。</summary>
 public sealed class RefereeApiMatcherTests
 {
     /// <summary>試合終了時に UDP と API の段階を照合し、既知の得点が異なれば拒否すること。</summary>
@@ -56,12 +57,12 @@ public sealed class RefereeApiMatcherTests
     {
         await using var fixture = await MatchFixture.CreateAsync(Referee.Types.Command.Stop);
         var control = new ClockEndControl();
-        var source = new DrivenLifecycleSource(async (index, token) =>
+        var stops = new Queue<RefereeLifecycleObservation>();
+        var postGameIndex = clockEnd ? 4 : 1;
+        long sequence = 0;
+        for (var index = 1; index <= postGameIndex; index++)
         {
-            var stop = clockEnd && index <= 3;
-            if (!stop && index != (clockEnd ? 4 : 1))
-                await Task.Delay(Timeout.InfiniteTimeSpan, token);
-
+            var stop = index < postGameIndex;
             var packet = CreatePacket((uint)(7 + index), Referee.Types.Command.Stop);
             packet.Stage = stop ? Referee.Types.Stage.NormalSecondHalf : Referee.Types.Stage.PostGame;
             packet.PacketTimestamp = stop ? (ulong)index : timestamp;
@@ -73,8 +74,18 @@ public sealed class RefereeApiMatcherTests
                 continueActions: stop ? ClockEndControl.Continuation.ContinueActions : [],
                 stage: stop ? "NORMAL_SECOND_HALF" : apiStage,
                 blueScore: !stop && missing ? null : stop ? 0u : apiBlue));
-            await fixture.ReadAsync();
-        }, fixture.Matcher);
+            var pair = await fixture.ReadAsync();
+            if (stop)
+            {
+                Assert.True(pair.IsReady, pair.Reason);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                var matched = await fixture.Matcher.WaitForNextAsync(sequence, timeout.Token);
+                stops.Enqueue(matched);
+                sequence = matched.RequestSequence;
+            }
+        }
+
+        var source = new PreparedStopSource(stops, fixture.Matcher);
         var driver = new RefereeDriverFixture(fixture.Service, control, source);
 
         var result = await driver.ContinueMatchUntilPostGameAsync(
@@ -143,6 +154,15 @@ public sealed class RefereeApiMatcherTests
             await continuation.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
+    /// <summary>試合の制限時間に入力の準備を含めず、停止の照合結果を順に返した後は実際の照合器で試合終了を待つ。</summary>
+    private sealed class PreparedStopSource(Queue<RefereeLifecycleObservation> stops, RefereeApiMatcher matcher)
+        : IRefereeLifecycleObservationSource
+    {
+        /// <summary>準備した停止情報を使い切ったら、直前より新しい審判情報を待つ。</summary>
+        public Task<RefereeLifecycleObservation> WaitForNextAsync(long sequence, CancellationToken token) =>
+            stops.TryDequeue(out var stop) ? Task.FromResult(stop) : matcher.WaitForNextAsync(sequence, token);
+    }
+
     private sealed class DrivenLifecycleSource(
         Func<int, CancellationToken, Task> supply, RefereeApiMatcher matcher,
         Func<int, RefereeLifecycleObservation, RefereeLifecycleObservation>? transform = null) : IRefereeLifecycleObservationSource
@@ -189,6 +209,7 @@ public sealed class RefereeApiMatcherTests
         }
     }
 
+    /// <summary>稼働と健全性だけでは不十分で、識別情報とサービスの動作記録がそろえば準備完了となり、実行 ID が混在すると拒否することを確認します。</summary>
     [Fact]
     public void ParticipantReadinessRequiresPositiveIdentityAndServiceEvidence()
     {
@@ -210,6 +231,7 @@ public sealed class RefereeApiMatcherTests
             expected, now));
     }
 
+    /// <summary>参加状態の JSON に対象サービスの動作記録があれば、その健全性欄が未設定でも初期準備が完了することを確認します。</summary>
     [Fact]
     public async Task InitialReadinessConsumesPositiveAppHostServiceEvidenceFromParticipantStatusJson()
     {
@@ -256,6 +278,7 @@ public sealed class RefereeApiMatcherTests
         }
     }
 
+    /// <summary>現在の指示番号が待機条件に合えば、API の接続1回・送信なしで準備済みの結果を返すことを確認します。</summary>
     [Fact]
     public async Task WaitForCurrentCanRequireTheFinalRefereeCommandWithoutStartingAnotherRead()
     {
@@ -318,6 +341,7 @@ public sealed class RefereeApiMatcherTests
         Assert.Same(fixture.Clock, observation.ObservationClock);
     }
 
+    /// <summary>Vision の確認中に審判の UDP と API の指示が一致しなくなると、照合をやり直して初期準備を未完了とすることを確認します。</summary>
     [Fact]
     public async Task InitialReadinessRechecksRefereeEvidenceAfterVisionProbe()
     {
@@ -343,6 +367,7 @@ public sealed class RefereeApiMatcherTests
         Assert.False(readiness.IsComplete);
     }
 
+    /// <summary>Vision の準備待ちが時間切れになっても、参加者の情報を残したまま初期準備を未完了として返すことを確認します。</summary>
     [Fact]
     public async Task InitialVisionTimeoutReturnsIncompleteReadinessWithParticipantEvidence()
     {
@@ -367,6 +392,7 @@ public sealed class RefereeApiMatcherTests
         Assert.Equal(expected, readiness.ParticipantEvidence!.Resources.Select(resource => resource.ResourceId));
     }
 
+    /// <summary>終了時の Vision 確認中に別の有効な審判情報へ切り替わると、終了時点の情報が変わったことを示して準備未完了とすることを確認します。</summary>
     [Fact]
     public async Task FinalReadinessRejectsAHealthyReplacementCommandDuringVisionProbe()
     {

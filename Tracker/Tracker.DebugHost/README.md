@@ -83,10 +83,21 @@ ASPNETCORE_URLS=http://0.0.0.0:5289 dotnet run --project Tracker/Tracker.DebugHo
 
 #### MCAP の閲覧
 
-- `/diagnostics` では `Tracker:Diagnostics:DirectoryPath` 配下の完成した MCAP を読み取ります。`Tracker:Diagnostics:FilePath` は実在するファイルを直接読む指定です。
-- 記録時刻、重要度、発生元、本文と、表示件数、読み飛ばした件数、表示上限で省略した件数を表示します。表示上限は10,000件で、省略した記録は元の MCAP ファイルに残ります。再生位置の変更や追跡結果の比較はできません。
+`/diagnostics` のファイル一覧から、起動ごとの診断ログ（`.mcap`）を選びます。対象は `Tracker:Diagnostics:DirectoryPath` 配下の完成した MCAP です。実在するファイルを直接指定するには `Tracker:Diagnostics:FilePath` を使います。
+
+行を選ぶと、記録時刻・重要度・発生元・本文を確認できます。画面上部では次の3つの件数を区別しています。
+
+| 画面の表示 | 意味 |
+| --- | --- |
+| `Displayed` | 画面に表示した記録の件数（最大10,000件）。 |
+| `Skipped` | 形式や内容を読み取れず、表示できなかった件数。 |
+| `Omitted by display limit` | 読み取れたものの、上限を超えて表示しなかった件数。これらの記録は元の MCAP に残ります。 |
+
+このログは閲覧専用です。再生位置の変更や追跡結果の比較には、次の `CaptureOn` を使います。
 
 #### CaptureOn の再生・比較
+
+[単一の MCAP から録画設定を復元する設計](../Design/DebugHost/capture-on-recording-design.md) は新形式の仕様です。以下は現在の複数ファイルでの操作です。
 
 - 以下の再生位置の変更と比較操作は CaptureOn 用です。過去の `CaptureOn` 記録情報が示す診断ログ本体がなくても、対応する `diagnostics-samples.jsonl` があれば、その内容を表示できます。旧形式へ新しい診断ログは書き込みません。
 - 上部の timeline scrubber をドラッグすると、選択中の再生時点が連続的に切り替わります

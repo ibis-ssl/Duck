@@ -385,11 +385,19 @@ CI停止取消修正は受付待ちの3行だけを変更し、現在の実装�
 
 ## Issue #52 status update (2026-11-07)
 
-At implementation HEAD `ff1ce32b8d9245f3ee0a46b575d035f785839e56`, the offline motion verifier has passed normal review (`pass_with_held`); I52-NR-001/002/003 are closed. Exact-head CI run `42380286902` passed the standard test job; Linux packet-flow and full-stack acceptance were skipped. Issue #52 remains incomplete: live ASPIRE-MATCH-003 was not run because primary evidence that the current Docker version matches #43 is unavailable. PR #119 remains Draft and unmerged. Independent final review is pending.
+試合の記録から両チームの移動を確かめるプログラムの実装 `ff1ce32b8d9245f3ee0a46b575d035f785839e56` は、通常レビューで保留事項付きの合格（`pass_with_held`）となった。指摘 I52-NR-001/002/003 は解消した。
+
+この版の CI `42380286902` では標準テストが成功した。Linux のパケット疎通試験と、全体を接続した受入試験はどちらも実行されなかった。
+
+当時の Docker の版が課題 #43 と同じだと確認できる一次資料がなく、ASPIRE-MATCH-003 の実通信による試験は行わなかった。この時点では課題 #52 は未完了で、PR #119 は下書きのまま未統合だった。独立した最終レビューを待っていた。
 
 ## Issue #52 status update (2026-11-07)
 
-At source HEAD `a95ad91c8e45718c56219110063739a111301034`, the offline verifier has passed normal review (`pass_with_held`); I52-NR-001/002/003 and I52-IFR-001 are closed. Exact-head CI run `42381288692` passed the standard test job; Linux packet-flow and full-stack acceptance were skipped. Issue #52 remains incomplete: live ASPIRE-MATCH-003 was not run because primary evidence that the current Docker version matches #43 is unavailable. PR #119 remains Draft and unmerged. A fresh independent final review is pending.
+試合の記録から両チームの移動を確かめるプログラムの修正版 `a95ad91c8e45718c56219110063739a111301034` は、通常レビューで保留事項付きの合格（`pass_with_held`）となった。指摘 I52-NR-001/002/003 に加え、I52-IFR-001 も解消した。
+
+この版の CI `42381288692` では標準テストが成功した。Linux のパケット疎通試験と、全体を接続した受入試験はどちらも実行されなかった。
+
+引き続き、当時の Docker の版が課題 #43 と同じだと確認できる一次資料がなく、ASPIRE-MATCH-003 の実通信による試験は行わなかった。課題 #52 は未完了で、PR #119 は下書きのまま未統合だった。修正版を対象に、改めて独立した最終レビューを待っていた。
 
 ## 2026年11月8日の#52再開記録
 

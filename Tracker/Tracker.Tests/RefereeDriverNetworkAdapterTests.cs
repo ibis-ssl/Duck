@@ -5,8 +5,10 @@ using System.Text;
 
 namespace Tracker.Tests;
 
+/// <summary>審判の UDP 通知からの指令と配置理由の取得、および試合制御用 WebSocket の送受信を検証します。</summary>
 public sealed class RefereeDriverNetworkAdapterTests
 {
+    /// <summary>衝突や速度違反が後に続いてもタッチライン外の事象を特定し、配置の成否や境界通過、不明・不整合な事象を越えては探さないことを確認します。</summary>
     [Theory]
     [InlineData("unique", "out-1")]
     [InlineData("drawn", "out-1")]
@@ -50,6 +52,7 @@ public sealed class RefereeDriverNetworkAdapterTests
         Assert.Equal(expected, UdpRefereeCommandSource.GetOfficialPlacementEventId(referee));
     }
 
+    /// <summary>黄チームの二度触りを青チームの配置理由に採用するのは、位置と種別が揃い、配置が失敗で終わっておらず、次が青の直接フリーキックの場合に限ることを確認します。</summary>
     [Theory]
     [InlineData("direct_blue", "double-1")]
     [InlineData("direct_yellow", null)]
@@ -85,6 +88,7 @@ public sealed class RefereeDriverNetworkAdapterTests
         Assert.Equal(expected, UdpRefereeCommandSource.GetOfficialPlacementEventId(referee));
     }
 
+    /// <summary>指令番号7の後に届いた6を読み飛ばし、8の強制開始指令と黄チーム名を取得することを確認します。</summary>
     [Fact]
     public async Task UdpSourceSkipsPacketsWithNonAdvancingCommandCounter()
     {
@@ -101,6 +105,7 @@ public sealed class RefereeDriverNetworkAdapterTests
         Assert.Equal(2, receiver.ReceiveCount);
     }
 
+    /// <summary>審判の UDP 通知が示す青チームの陣地を、正側と負側のどちらでもそのまま保持することを確認します。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -124,6 +129,7 @@ public sealed class RefereeDriverNetworkAdapterTests
         Assert.Equal(blueTeamOnPositiveHalf, snapshot.BlueTeamOnPositiveHalf);
     }
 
+    /// <summary>再開・次の指令・強制開始・通常開始の各操作を対象チーム UNKNOWN の Crane 互換 JSON に変換し、既定の接続先へ1回送ることを確認します。</summary>
     [Theory]
     [InlineData(GameControllerContinueAction.ResumeFromHalt, "RESUME_FROM_HALT")]
     [InlineData(GameControllerContinueAction.NextCommand, "NEXT_COMMAND")]
@@ -145,6 +151,7 @@ public sealed class RefereeDriverNetworkAdapterTests
             sent.Json);
     }
 
+    /// <summary>次の指令を求める JSON をそのまま送信し、WebSocket の送信側を1回閉じることを確認します。</summary>
     [Fact]
     public async Task SendJsonCompletesTheWebSocketCloseHandshakeOutput()
     {
@@ -197,6 +204,7 @@ public sealed class RefereeDriverNetworkAdapterTests
         Assert.Equal(1, socket.CloseOutputCount);
     }
 
+    /// <summary>既定の接続先へチーム情報の更新を1回送り、対象を黄チーム、チーム名を crane とすることを確認します。</summary>
     [Fact]
     public async Task ControlClientSetsYellowTeamNameUsingGameControllerUpdateTeamState()
     {
@@ -215,6 +223,7 @@ public sealed class RefereeDriverNetworkAdapterTests
         Assert.Equal("crane", teamChange.GetProperty("team_name").GetString());
     }
 
+    /// <summary>既定の接続先の出力設定から自動続行が無効であることを読み取れることを確認します。</summary>
     [Fact]
     public async Task ControlClientReadsAutoContinueFromGameControllerOutputConfig()
     {
@@ -227,6 +236,7 @@ public sealed class RefereeDriverNetworkAdapterTests
         Assert.Equal(GameControllerWebSocketControlClient.DefaultEndpoint, transport.ReadEndpoint);
     }
 
+    /// <summary>既定の接続先へ自動続行を有効にする設定差分を1回送り、有効化を確認できたときに成功を返すことを確認します。</summary>
     [Fact]
     public async Task ControlClientRestoresAutoContinueThroughConfigDeltaAndAwaitsConfirmation()
     {
@@ -243,6 +253,7 @@ public sealed class RefereeDriverNetworkAdapterTests
         Assert.True(json.RootElement.GetProperty("config_delta").GetProperty("auto_continue").GetBoolean());
     }
 
+    /// <summary>出力設定の autoContinue と auto_continue の両方の表記から真偽値を読み取れることを確認します。</summary>
     [Theory]
     [InlineData("{\"config\":{\"autoContinue\":false}}", false)]
     [InlineData("{\"config\":{\"auto_continue\":true}}", true)]

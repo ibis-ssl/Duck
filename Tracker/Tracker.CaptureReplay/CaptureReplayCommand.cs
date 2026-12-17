@@ -87,6 +87,11 @@ public static class CaptureReplayCommand
                     return 2;
                 }
 
+                foreach (var configuration in playback.EffectiveConfigurations.Where(config => !config.HasRecordedAreaSelection))
+                {
+                    errorOutput.WriteLine($"観測領域は不明です（設定世代 {JsonSerializer.Serialize(configuration.GenerationId)}）。保存済み結果を表示します。");
+                }
+
                 WritePlayback(output, playback);
                 return 0;
             }

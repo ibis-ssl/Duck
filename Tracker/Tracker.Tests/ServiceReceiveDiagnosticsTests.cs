@@ -2,11 +2,13 @@ using Duck.Testing.Diagnostics;
 
 namespace Tracker.Tests;
 
+/// <summary>入力ごとの復号結果と受信時刻から準備状態を判定し、結果を正しい資源にひも付ける処理を検証します。</summary>
 public sealed class ServiceReceiveDiagnosticsTests
 {
     private static ResourceDiagnosticIdentity Identity(long generation = 1) =>
         new("run", "duck", new string('a', 64), generation);
 
+    /// <summary>復号にかかった2秒を受信からの経過時間に含め、照会だけでは鮮度を更新せず準備不可になることを確認します。</summary>
     [Fact]
     public void ActualReceiveStampIncludesParseTimeAndPollingDoesNotRefreshIt()
     {
@@ -25,6 +27,7 @@ public sealed class ServiceReceiveDiagnosticsTests
         Assert.False(Assert.Single(diagnostics.GetSnapshots("vision")).IsReady);
     }
 
+    /// <summary>所有情報がなければ、復号成功数が2件でも所属不明として準備不可になることを確認します。</summary>
     [Fact]
     public void MissingOwnerIdentityNeverMakesSelfReportedCountsReady()
     {
@@ -39,6 +42,7 @@ public sealed class ServiceReceiveDiagnosticsTests
         Assert.Equal("Unattributed", snapshot.Reason);
     }
 
+    /// <summary>受信世代を切り替えると、旧世代から遅れて届いた成功・失敗の報告を拒み、成功数は引き継ぎつつ新世代で2回成功するまで待つことを確認します。</summary>
     [Fact]
     public void EpochRejectsLateCallbacksAndRequiresNewProgressWithoutResettingCounts()
     {
@@ -61,6 +65,7 @@ public sealed class ServiceReceiveDiagnosticsTests
         Assert.True(current.IsReady);
     }
 
+    /// <summary>送信元ごとに準備状態を判定し、送信元不明の復号失敗で全送信元が準備不可になった後は、新たに復号できた送信元だけが復帰することを確認します。</summary>
     [Fact]
     public void SourcesHaveIndependentProgressAndFailureDoesNotInventASource()
     {
@@ -81,6 +86,7 @@ public sealed class ServiceReceiveDiagnosticsTests
         Assert.All(snapshots, s => Assert.Equal(1, s.DecodeFailureCount));
     }
 
+    /// <summary>時計が逆行すると、照会や逆行前の受信処理の完了では鮮度が復帰せず、受信処理の途中で逆行した場合も経過時間は不明のままになることを確認します。</summary>
     [Fact]
     public void ClockRegressionCannotBeRepairedByPollingOrAnOldAttempt()
     {
@@ -104,6 +110,7 @@ public sealed class ServiceReceiveDiagnosticsTests
         Assert.Null(Assert.Single(diagnostics.GetSnapshots("vision")).DecodeAgeUpperBound);
     }
 
+    /// <summary>実行識別情報の欠落、短いコンテナ ID、世代ゼロでは、資源の識別情報を生成しないことを確認します。</summary>
     [Theory]
     [InlineData(null, "duck", null, null)]
     [InlineData("run", "duck", "short", "1")]
@@ -111,6 +118,7 @@ public sealed class ServiceReceiveDiagnosticsTests
     public void InvalidAttributionDoesNotCreateAnIdentity(string? run, string? resource, string? container, string? generation)
         => Assert.Null(ServiceReceiveDiagnostics.ParseIdentity(run, resource, container, generation));
 
+    /// <summary>設定から読み取った資源の識別情報と世代が、受信診断の出力にもそのまま残ることを確認します。</summary>
     [Fact]
     public void ExplicitIdentityAndGenerationArePreserved()
     {

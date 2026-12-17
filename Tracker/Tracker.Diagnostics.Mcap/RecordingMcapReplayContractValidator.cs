@@ -5,14 +5,17 @@ namespace Tracker.Diagnostics.Mcap;
 /// <summary>Validates replay-required settings and ordered geometry reset events for a recording.</summary>
 public static class RecordingMcapReplayContractValidator
 {
-    /// <summary>Rejects recordings that cannot reproduce their effective settings and geometry reset events.</summary>
-    public static void Validate(RecordingMcapSnapshot recording)
+    /// <summary>録画の実効設定と形状変更イベントが再現可能かを厳格に検査する。</summary>
+    public static void Validate(RecordingMcapSnapshot recording) => Validate(recording, allowMissingAreaSelection: false);
+
+    internal static void Validate(RecordingMcapSnapshot recording, bool allowMissingAreaSelection)
     {
-        var settingsByGeneration = ValidateInputContract(recording);
+        var settingsByGeneration = ValidateInputContract(recording, allowMissingAreaSelection);
         ValidateGeometryResetEvents(recording, settingsByGeneration);
     }
 
-    private static IReadOnlyDictionary<string, TrackerEngineSettings> ValidateInputContract(RecordingMcapSnapshot recording)
+    private static IReadOnlyDictionary<string, TrackerEngineSettings> ValidateInputContract(
+        RecordingMcapSnapshot recording, bool allowMissingAreaSelection)
     {
         ArgumentNullException.ThrowIfNull(recording);
         if (recording.PacketContexts.Any(context =>
@@ -22,7 +25,7 @@ public static class RecordingMcapReplayContractValidator
             throw new InvalidDataException("Recording MCAP late-input context must include its decoded engine update order.");
         }
 
-        var settingsByGeneration = RecordingMcapSettingsValidator.ReadAll(recording);
+        var settingsByGeneration = RecordingMcapSettingsValidator.ReadAll(recording, allowMissingAreaSelection);
         ValidateSettingsGenerationOrder(recording, settingsByGeneration);
         RecordingMcapReader.ValidateAssociatedGeometryUpdates(
             recording.RawPackets, recording.EffectiveConfigurations, recording.PacketContexts, recording.ControlEvents);
