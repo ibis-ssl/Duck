@@ -37,12 +37,16 @@ public sealed class DebugCaptureReplay
         var samples = new List<Sample>();
         var capture = new DebugCaptureReplay { Samples = samples };
         var packets = new Dictionary<int, Packet>();
+        var vision = new DebugCaptureVisionEvidence();
         DebugCaptureValidation.Visit(reader, (kind, sequence, data) =>
         {
             switch (kind)
             {
                 case "settings":
                     capture.Settings = data.Clone();
+                    break;
+                case "vision":
+                    vision.Observe(data);
                     break;
                 case "tracker":
                     var snapshot = DebugCaptureValidation.ReadExact<TrackerPacketSnapshotRecord>(data);
@@ -70,7 +74,7 @@ public sealed class DebugCaptureReplay
                     sample.Geometry = savedGeometry.Deserialize<SSL_GeometryData>(GeometryJson);
                     if (sample.Geometry is not null)
                     {
-                        RestorePresence(sample.Geometry, savedGeometry);
+                        RestorePresence(sample.Geometry, savedGeometry, allowMissingRequired: true);
                         if (!JsonElement.DeepEquals(savedGeometry, JsonSerializer.SerializeToElement(sample.Geometry, DebugCaptureArchive.Json)))
                             throw new InvalidDataException("録画したフィールド形状の項目が欠落または矛盾しています。");
                     }
@@ -83,10 +87,14 @@ public sealed class DebugCaptureReplay
                         sample.Observation.RenderTickId != data.GetProperty("renderTickId").GetInt64() ||
                         sample.Observation.RenderFrameNumber != sample.Frame?.FrameNumber)
                         throw new InvalidDataException("診断標本と描画フレームが一致しません。");
-                    if (sample.Frame is { } own && !JsonElement.DeepEquals(
-                        JsonSerializer.SerializeToElement(sample.Observation.TrackedSemanticSummary, DebugCaptureArchive.Json),
-                        JsonSerializer.SerializeToElement(DiagnosticsSampleRecord.CreateTrackedSemanticSummary(own), DebugCaptureArchive.Json)))
-                        throw new InvalidDataException("自前の追跡標本の座標と、描画フレームが一致しません。");
+                    if (sample.Frame is { } own)
+                    {
+                        if (!JsonElement.DeepEquals(
+                            JsonSerializer.SerializeToElement(sample.Observation.TrackedSemanticSummary, DebugCaptureArchive.Json),
+                            JsonSerializer.SerializeToElement(DiagnosticsSampleRecord.CreateTrackedSemanticSummary(own), DebugCaptureArchive.Json)))
+                            throw new InvalidDataException("自前の追跡標本の座標と、描画フレームが一致しません。");
+                        vision.Check(own.SourceDetections);
+                    }
                     break;
                 case "alignment":
                     var reference = data.GetProperty("trackerSequence").Deserialize<int?>();
@@ -113,9 +121,11 @@ public sealed class DebugCaptureReplay
     private static void RestoreFramePresence(TrackerFrame frame, JsonElement saved) =>
         RestoreArray(frame.SourceDetections, saved.GetProperty("sourceDetections"), (source, detection) =>
         {
-            RestoreArray(source.Balls, detection.GetProperty("balls"), RestorePresence);
-            RestoreArray(source.RobotsYellow, detection.GetProperty("robotsYellow"), RestorePresence);
-            RestoreArray(source.RobotsBlue, detection.GetProperty("robotsBlue"), RestorePresence);
+            static void RestoreDetection(IMessage value, JsonElement data) =>
+                RestorePresence(value, data, allowMissingRequired: false);
+            RestoreArray(source.Balls, detection.GetProperty("balls"), RestoreDetection);
+            RestoreArray(source.RobotsYellow, detection.GetProperty("robotsYellow"), RestoreDetection);
+            RestoreArray(source.RobotsBlue, detection.GetProperty("robotsBlue"), RestoreDetection);
         });
 
     private static void RestoreArray<T>(IReadOnlyList<T> values, JsonElement saved, Action<T, JsonElement> restore) where T : class
@@ -130,20 +140,22 @@ public sealed class DebugCaptureReplay
     }
 
     // 記録側は protobuf の値と HasX を併記する。値だけをセットすると「未設定」が「明示的な 0」に変わる。
-    private static void RestorePresence(IMessage message, JsonElement saved)
+    private static void RestorePresence(IMessage message, JsonElement saved, bool allowMissingRequired)
     {
         foreach (var field in message.Descriptor.Fields.InDeclarationOrder())
         {
             if (field.HasPresence && saved.TryGetProperty("has" + field.PropertyName, out var present) && !present.GetBoolean())
             {
+                if (!allowMissingRequired && field.IsRequired)
+                    throw new InvalidDataException($"録画の元観測に必須項目 {field.JsonName} がありません。");
                 field.Accessor.Clear(message);
                 continue;
             }
             if (field.FieldType != FieldType.Message || !saved.TryGetProperty(field.JsonName, out var child)) continue;
             var value = field.Accessor.GetValue(message);
-            if (value is IMessage nested) RestorePresence(nested, child);
+            if (value is IMessage nested) RestorePresence(nested, child, allowMissingRequired);
             else if (value is IList items)
-                for (int i = 0; i < items.Count; i++) RestorePresence((IMessage)items[i]!, child[i]);
+                for (int i = 0; i < items.Count; i++) RestorePresence((IMessage)items[i]!, child[i], allowMissingRequired);
         }
     }
 }
