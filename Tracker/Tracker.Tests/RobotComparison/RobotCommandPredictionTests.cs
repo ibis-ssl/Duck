@@ -149,6 +149,33 @@ public sealed class RobotCommandPredictionTests(ITestOutputHelper output)
         Assert.Equal(40, projected.VXMmPerS - moving.VXMmPerS, 3);
     }
 
+    /// <summary>指令に直交する向きへの低速移動を、指令方向への発進と誤認しない。</summary>
+    /// <param name="sidewaysMmPerS">指令に直交する実測速度（mm/s）。</param>
+    [Theory]
+    [InlineData(40)]
+    [InlineData(60)]
+    [InlineData(80)]
+    public void LateralDriftDoesNotResumeCommandAcceleration(int sidewaysMmPerS)
+    {
+        var engine = new TrackerEngine(Blue);
+        for (var ms = 100; ms <= 2500; ms += 10)
+        {
+            var measured = Read(engine, Frame(ms, y: (ms - 100) * sidewaysMmPerS / 1000f));
+            if (ms >= 500)
+            {
+                Assert.InRange(Math.Abs(measured.VXMmPerS), 0, 1);
+                Assert.InRange(Math.Abs(measured.VYMmPerS - sidewaysMmPerS), 0, 1);
+            }
+            if (ms >= 200)
+            {
+                for (var i = 0; i < 10; i++)
+                {
+                    Assert.True(engine.TryQueueRobotVelocity(Blue, 0, (ms + i) * 1_000_000L, 1000, 0));
+                }
+            }
+        }
+    }
+
     /// <summary>実測が途切れた後に新しい指令が続いても、加速し続けることはない。</summary>
     [Fact]
     public void MissingObservationsBoundHowLongNewCommandsCanAccelerate()

@@ -28,6 +28,7 @@ internal sealed class RobotCommandHistory
 
     // 4 m/s² なら 80 ms で 12.8 mm 動く。同じカメラの実測が 12 mm（主カメラの 3σ）以内なら、
     // 壁に当たった場合などを想定し、同じ指令だけで動き続けていると推定しない。
+    // 有効な移動指令がある間、横や後ろへの移動でこの判定を解除しない。
     internal void Observe(RobotSample sample)
     {
         if (anchor is { } first && sample.SourceNs - lastSeenNs < ResponseNs)
@@ -36,7 +37,7 @@ internal sealed class RobotCommandHistory
             {
                 return;
             }
-            if (double.Hypot(sample.Value.X - first.Value.X, sample.Value.Y - first.Value.Y) > 12)
+            if (ProgressAlongCommand(first, sample) > 12)
             {
                 anchor = sample;
             }
@@ -46,6 +47,28 @@ internal sealed class RobotCommandHistory
             anchor = sample;
         }
         lastSeenNs = sample.SourceNs;
+    }
+
+    private double ProgressAlongCommand(RobotSample first, RobotSample sample)
+    {
+        var dx = sample.Value.X - first.Value.X;
+        var dy = sample.Value.Y - first.Value.Y;
+        var distance = double.Hypot(dx, dy);
+        // すでに走行中なら旋回も含め、従来どおり移動量で判定する。
+        if (distance * 1e9 >= (sample.SourceNs - first.SourceNs) * 200d) return distance;
+
+        // 受信済みでも撮影より先の指令は判定に使わない。
+        for (var i = commands.Count - 1; i >= 0; i--)
+        {
+            var (timeNs, goal, _) = commands[i];
+            if (timeNs > sample.SourceNs) continue;
+            if (sample.SourceNs - timeNs < LifetimeNs && goal is { IsStop: false } target)
+            {
+                return (dx * target.Vx + dy * target.Vy) / double.Hypot(target.Vx, target.Vy);
+            }
+            break;
+        }
+        return distance;
     }
 
     internal bool TryAdd(long timeNs, Velocity? goal)
