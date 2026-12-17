@@ -88,6 +88,8 @@ ASPNETCORE_URLS=http://0.0.0.0:5289 dotnet run --project Tracker/Tracker.DebugHo
 
 #### CaptureOn の再生・比較
 
+[単一の MCAP から録画設定を復元する設計](../Design/DebugHost/capture-on-recording-design.md) は新形式の仕様です。以下は現在の複数ファイルでの操作です。
+
 - 以下の再生位置の変更と比較操作は CaptureOn 用です。過去の `CaptureOn` 記録情報が示す診断ログ本体がなくても、対応する `diagnostics-samples.jsonl` があれば、その内容を表示できます。旧形式へ新しい診断ログは書き込みません。
 - 上部の timeline scrubber をドラッグすると、選択中の再生時点が連続的に切り替わります
 - 左側の replay timeline でログ行を時系列にスクロールできます
