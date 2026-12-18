@@ -48,7 +48,8 @@ public sealed class TrackerProfileRequestService(
 
         var settings = applied.Options.EngineSettings;
         var effective = TrackerEngine.GetEffectiveThresholds(settings);
-        return new(settings.ProfileName, applied.ProfileGeneration, effective.BallOutputVisibilityThreshold, effective.BallVisibilityHalfLifeSeconds);
+        return new(settings.ProfileName, applied.ProfileGeneration, effective.BallOutputVisibilityThreshold,
+            effective.BallVisibilityHalfLifeSeconds, effective.BallProcessNoise, effective.KalmanProcessNoiseScale);
     }
 
     internal bool RequestScreenBallVisibility(BallVisibilitySettings displayed, BallVisibilityChange change)
@@ -102,16 +103,20 @@ public sealed class TrackerProfileRequestService(
                 runtimeOverrides = WithBallVisibility(previous, change);
                 var candidate = TrackerConfigurationResolver.Resolve(configuration, profileName, runtimeOverrides);
                 var effective = TrackerEngine.GetEffectiveThresholds(candidate.EngineSettings);
-                if (!new BallVisibilityChange(effective.BallOutputVisibilityThreshold, effective.BallVisibilityHalfLifeSeconds).IsValid)
+                if (!new BallVisibilityChange(effective.BallOutputVisibilityThreshold, effective.BallVisibilityHalfLifeSeconds).IsValid ||
+                    (change.ProcessNoise.HasValue && !BallVisibilityChange.CanPredict(effective.BallProcessNoise, effective.KalmanProcessNoiseScale)))
                     return false;
+                var processNoiseChanged = change.ProcessNoise.HasValue && old.BallProcessNoise != effective.BallProcessNoise;
                 if (old.BallOutputVisibilityThreshold == effective.BallOutputVisibilityThreshold &&
-                    old.BallVisibilityHalfLifeSeconds == effective.BallVisibilityHalfLifeSeconds)
+                    old.BallVisibilityHalfLifeSeconds == effective.BallVisibilityHalfLifeSeconds &&
+                    !processNoiseChanged)
                     return true;
 
                 // 同値の項目を設定由来から一時上書きに変えない。半減期の下限は追跡本体の実効値を使う。
                 runtimeOverrides = WithBallVisibility(previous, new(
                     old.BallOutputVisibilityThreshold == effective.BallOutputVisibilityThreshold ? null : effective.BallOutputVisibilityThreshold,
-                    old.BallVisibilityHalfLifeSeconds == effective.BallVisibilityHalfLifeSeconds ? null : effective.BallVisibilityHalfLifeSeconds));
+                    old.BallVisibilityHalfLifeSeconds == effective.BallVisibilityHalfLifeSeconds ? null : effective.BallVisibilityHalfLifeSeconds,
+                    processNoiseChanged ? effective.BallProcessNoise : null));
             }
 
             var resolved = TrackerConfigurationResolver.Resolve(configuration, profileName, runtimeOverrides);
@@ -142,7 +147,7 @@ public sealed class TrackerProfileRequestService(
             KickDetector = current.KickDetector,
             BallTracker = new()
             {
-                ProcessNoise = current.BallTracker.ProcessNoise,
+                ProcessNoise = change.ProcessNoise ?? current.BallTracker.ProcessNoise,
                 MeasurementNoise = current.BallTracker.MeasurementNoise,
                 VisibilityHalfLifeSeconds = change.HalfLifeSeconds ?? current.BallTracker.VisibilityHalfLifeSeconds,
                 OutputVisibilityThreshold = change.OutputFloor ?? current.BallTracker.OutputVisibilityThreshold,
@@ -153,12 +158,24 @@ public sealed class TrackerProfileRequestService(
         };
 }
 
-internal sealed record BallVisibilitySettings(string ProfileName, long ProfileGeneration, double OutputFloor, double HalfLifeSeconds);
+internal sealed record BallVisibilitySettings(string ProfileName, long ProfileGeneration, double OutputFloor, double HalfLifeSeconds,
+    double ProcessNoise, double ProcessNoiseScale);
 
 // null はこの項目を変更しない。0 は出力下限として有効なので区別する。
-internal readonly record struct BallVisibilityChange(double? OutputFloor = null, double? HalfLifeSeconds = null)
+internal readonly record struct BallVisibilityChange(double? OutputFloor = null, double? HalfLifeSeconds = null, double? ProcessNoise = null)
 {
     internal bool IsValid =>
         (OutputFloor is not { } floor || double.IsFinite(floor) && floor is >= 0 and <= 1) &&
-        (HalfLifeSeconds is not { } seconds || double.IsFinite(seconds) && seconds > 0);
+        (HalfLifeSeconds is not { } seconds || double.IsFinite(seconds) && seconds > 0) &&
+        (ProcessNoise is not { } noise || double.IsFinite(noise) && noise > 0);
+
+    internal static bool CanPredict(double effectiveNoise, double scale)
+    {
+        // ノイズが速度分散に加わるのは時刻が進んだときだけ（最小1ns）。
+        // 全期間の加算回数と時間差から位置分散への寄与を覆い、後続計算の桁あふれを防ぐ。
+        const double maxSteps = long.MaxValue;
+        const double maxSeconds = maxSteps / 1_000_000_000d;
+        var variance = effectiveNoise * scale;
+        return double.IsFinite(variance * (maxSteps + 1) * maxSeconds * maxSeconds);
+    }
 }
