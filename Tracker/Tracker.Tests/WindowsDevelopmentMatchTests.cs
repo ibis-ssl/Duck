@@ -1574,6 +1574,50 @@ public sealed class WindowsDevelopmentMatchTests
         }
     }
 
+    /// <summary>準備開始のログ出力中に期限へ達しても、送信せず期限切れと記録し、呼出元からの中止とは区別します。</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task InitialKickoffDeadlineInStartLogIsRecordedInMcap(bool timerFired, bool callerCanceled)
+    {
+        const long startMicroseconds = 9L * 60 * 60 * 1_000_000;
+        const long timeoutMicroseconds = 15_000_000;
+        var time = new KickoffDeadlineTestClock { Microseconds = startMicroseconds };
+        using var caller = new CancellationTokenSource();
+        var logger = new RecordingLogger<WindowsDevelopmentMatch>(entry =>
+        {
+            if (!entry.Contains("basis=first_kickoff_offer", StringComparison.Ordinal)) return;
+            time.Microseconds = startMicroseconds + timeoutMicroseconds;
+            if (callerCanceled) caller.Cancel();
+            if (timerFired) time.FireDeadline(TimeSpan.FromSeconds(15));
+        });
+        var diagnostics = new WindowsMatchStartDiagnostics("deadline-during-start-log", logger, time);
+        var offer = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 1,
+            NextCommand: Referee.Types.Command.PrepareKickoffBlue);
+
+        var error = await Record.ExceptionAsync(() => WindowsDevelopmentMatch.SendAndConfirmInitialKickoffAsync(offer,
+            (_, _) => throw new InvalidOperationException("The initial kickoff driver must not start after the deadline."),
+            (_, _) => throw new InvalidOperationException("Confirmation must not start without a send."),
+            diagnostics, caller.Token, time));
+
+        if (timerFired)
+            Assert.IsAssignableFrom<OperationCanceledException>(error);
+        else
+            Assert.IsType<WindowsDevelopmentMatch.InitialKickoffDeadlineException>(error);
+        diagnostics.Finish("fixture_terminated");
+
+        var trace = InitialKickoffMcapTests.RoundTrip(diagnostics.Summary);
+        Assert.NotNull(trace);
+        Assert.Equal(callerCanceled ? "preparation_outcome_unproven" : "expired_without_extension_or_send", trace.Decision);
+        Assert.Equal(callerCanceled ? (double?)null : 15000d, trace.PreparationDeadlineObservedMs);
+        Assert.Equal(15000d, trace.EffectiveLimitMs);
+        Assert.Equal(0, trace.WireAttempts);
+        Assert.Null(trace.FirstFreshWaitingMs);
+        Assert.Null(trace.ReadyMs);
+        Assert.Null(trace.LocalSendCompletedMs);
+    }
+
     /// <summary>準備中に通常開始の送信期限に達すれば送信に進まず、期限内に送信が完了した場合は別の確認期限を設けて応答の照合時点で判定することを確認します。</summary>
     [Theory]
     [InlineData("waiting_ready_after_15")]

@@ -468,6 +468,8 @@ public sealed class RefereeDriverFixtureTests
     [InlineData("changed_prepare", 17, false)]
     [InlineData("changed_prepare", 17, true)]
     [InlineData("deadline", 20)]
+    [InlineData("never_ready", 20)]
+    [InlineData("owner_cancel", 16)]
     [InlineData("unknown", 17)]
     [InlineData("stale_waiting", 17)]
     [InlineData("stale_ready", 19)]
@@ -488,11 +490,14 @@ public sealed class RefereeDriverFixtureTests
         var observations = new ExhaustingLifecycleObservationSource(
             WithEvidenceTimes(KickoffObservation(1, prep with { PacketTimestamp = 201 }), clock, waitingTime, waitingTime, waitingTime),
             WithEvidenceTimes(KickoffObservation(2, prep with { PacketTimestamp = 202 }), clock, readyTime, readyTime, readyTime));
-        var client = new LifecycleControlClient(KickoffContinuation(prep, "WAITING"), KickoffContinuation(prep, "READY_AUTO"))
+        using var ownerCancel = new CancellationTokenSource();
+        var client = new LifecycleControlClient(KickoffContinuation(prep, "WAITING"), KickoffContinuation(prep, scenario == "never_ready" ? "WAITING" : "READY_AUTO"))
         {
-            OnRead = read => clock.Advance(TimeSpan.FromSeconds(read == 1
-                ? scenario == "waiting_at_15" ? 15 : 14
-                : readyAt - 14)),
+            OnRead = read =>
+            {
+                clock.Advance(TimeSpan.FromSeconds(read == 1 ? scenario == "waiting_at_15" ? 15 : 14 : readyAt - 14));
+                if (scenario == "owner_cancel" && read == 2) ownerCancel.Cancel();
+            },
         };
         var driver = new RefereeDriverFixture(new FakeRefereeCommandSource(latestStop, prep), client, observations);
         var attempts = 0;
@@ -516,10 +521,9 @@ public sealed class RefereeDriverFixtureTests
         };
         var api = new GameControllerMatchSnapshot(GameControllerCommandKind.NormalStart, GameControllerMatchPhase.Running,
             Stage: "NORMAL_FIRST_HALF", BlueScore: 0, YellowScore: 0, BlueTeamName: "Blue", YellowTeamName: "Yellow");
-        Task<RefereeLifecycleObservation> Run() => WindowsDevelopmentMatch.SendAndConfirmInitialKickoffAsync(stop,
-            (waiting, token) => driver.SendInitialKickoffAsync(stop, Send, waiting, token),
+        Task<RefereeLifecycleObservation> Run() => WindowsDevelopmentMatch.SendAndConfirmInitialKickoffAsync(stop, driver, Send,
             (_, _) => Task.FromResult(new RefereeLifecycleObservation(3, active, "NormalStart", "Running",
-                api.Stage, null, api) { MatchedAtTimestamp = clock.GetTimestamp() }), diagnostics, CancellationToken.None, clock);
+                api.Stage, null, api) { MatchedAtTimestamp = clock.GetTimestamp() }), diagnostics, ownerCancel.Token, clock);
 
         if (scenario is "changed_stop" or "changed_prepare")
         {
@@ -548,6 +552,32 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal(TimeSpan.FromSeconds(scenario is "stale_waiting" or "waiting_at_15" ? 15 : 20), diagnostics.PreparationBudget);
         Assert.Equal(scenario is "ready" or "unknown" ? 1 : 0, attempts);
         Assert.Equal([GameControllerContinueAction.NextCommand], client.Actions);
+
+        diagnostics.Finish(scenario == "ready" ? "passed" : "fixture_terminated");
+        var trace = InitialKickoffMcapTests.RoundTrip(diagnostics.Summary);
+        var expected = scenario switch
+        {
+            "ready" => "extended_sent_locally",
+            "deadline" or "never_ready" => "extended_expired_without_send",
+            "unknown" => "wire_outcome_unproven",
+            "stale_waiting" or "waiting_at_15" => "expired_without_extension_or_send",
+            _ => "preparation_outcome_unproven",
+        };
+        Assert.Equal(expected, trace!.Decision);
+        Assert.Equal(offered.ToString(), trace.OfferedCommand);
+        Assert.Equal(stop.CommandCounter, trace.OfferCounter);
+        Assert.Equal(15000d, trace.OrdinaryLimitMs);
+        Assert.Equal(scenario is "ready" or "unknown" ? prep.CommandCounter : (uint?)null, trace.PreparationCounter);
+        Assert.Equal(attempts, trace.WireAttempts);
+        Assert.Equal(scenario is "ready" or "unknown" ? 17000d : (double?)null, trace.ReadyMs);
+        Assert.Equal(scenario == "ready" ? 17000d : (double?)null, trace.LocalSendCompletedMs);
+        if (scenario is "ready" or "deadline" or "never_ready")
+        {
+            Assert.Equal(14000d, trace.FirstFreshWaitingMs);
+            Assert.Equal(20000d, trace.EffectiveLimitMs);
+            Assert.Equal(scenario == "ready" ? (double?)null : 20000d, trace.PreparationDeadlineObservedMs);
+        }
+        if (scenario == "owner_cancel") Assert.Null(trace.PreparationDeadlineObservedMs);
     }
 
     /// <summary>通常開始が手動可の間は待ち、2回目の読み取りで自動実行可になってから通常開始を一度送ることを確認します。</summary>
