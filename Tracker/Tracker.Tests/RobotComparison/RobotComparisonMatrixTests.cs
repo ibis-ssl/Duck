@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Tracker.CaptureReplay;
 using Tracker.RuntimeHost;
@@ -21,7 +22,8 @@ public sealed class RobotComparisonMatrixTests
         });
         using var configuration = (IDisposable)builder.Configuration;
         builder.Configuration.Sources.Clear();
-        builder.Configuration.AddJsonFile("appsettings.json", optional: true);
+        // テスト出力先の DebugHost 用 JSON で、配布 YAML の値を上書きしない。
+        builder.Configuration.AddJsonFile(new NullFileProvider(), "appsettings.json", optional: true, reloadOnChange: false);
         await RuntimeHostYaml.ConfigureAsync(builder, []);
         var options = builder.Configuration.GetRequiredSection("Tracker").Get<RuntimeTrackerOptions>()!;
         var shipped = RuntimeTrackerConfigurationResolver.Resolve(options).EngineSettings;
