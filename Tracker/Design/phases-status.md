@@ -437,9 +437,12 @@ CI停止取消修正は受付待ちの3行だけを変更し、現在の実装�
   記録器の保存ファイルで復号できたトラッカー出力は71,835件。UUID は2つで、Duck の識別子は0件だった。各 UUID と送信元の対応はこの記録だけでは分からない。
   合格したのは #51 の MATCH-001/002 だけで、実行した版も当時の #53 とは異なる。この結果を #53 の MATCH-004 の受け入れには数えなかった。
 - 次は既存artifactと読み取り可能なAutoRef diagnosticsで10020 / 11003 input countを取得できる手段があるか、Dockerを起動せず調べる。別のDocker動作確認は明示依頼/実行直前の承認を得てから行う。Crane、planner、image pins、packet protocolは変更しない。
-## 2026年11月8日 現HEAD CI更新
+## 2026年11月8日 #53 のテスト結果
 
-- #53 current HEAD `0b0b3f8c8022a20a9571f8dd979bebfa07bbeb55` のPR run `42460052266` は`dotnet test`でfailure（1 failed / 1,358 passed / 4 skipped）。対象は`DockerCliCommandRunnerProcessTests.TimeoutKillsAndWaitsForTheOwnedCliProcess`で、期待TimeoutExceptionに対してDockerCliProcessRecoveryException。前HEAD `e39aed0`の同実装CIはsuccess。原因未確定でflakyと断定せず、#52側コードは変更せず、CI rerunもしない。Docker/full-stack jobはskip。
+- 当時の版 `0b0b3f8` の [CI](https://github.com/ibis-ssl/Duck/actions/runs/42460052266) では、.NET テストが1,358件成功、1件失敗、4件未実行だった。
+- 失敗したのは [Docker のコマンド終了を確認するテスト](https://github.com/ibis-ssl/Duck/actions/runs/42460052266/job/128667209335)。`DockerCliCommandRunnerProcessTests.TimeoutKillsAndWaitsForTheOwnedCliProcess` は `TimeoutException` を期待したが、期限までに終了を確認できず `DockerCliProcessRecoveryException` が発生した。
+- [前の版 `e39aed0` の CI](https://github.com/ibis-ssl/Duck/actions/runs/42458961757) では .NET テストが成功した。[2つの版の差分](https://github.com/ibis-ssl/Duck/compare/e39aed0a9eaa2cb5880a3a5e3da9ea40bae4c058...0b0b3f8c8022a20a9571f8dd979bebfa07bbeb55) は文書2ファイルだけで、失敗の原因は特定できていない。
+- どちらの CI でも Linux の通信と試合全体の検証は実行していない。当時は #52 の実装を変更せず、CI の再実行もしなかった。
 
 ## 2026-11-09 #54 保存済み run 調査と継続処理の修正
 
