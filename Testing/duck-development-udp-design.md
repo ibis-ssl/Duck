@@ -276,7 +276,18 @@ S-03 は割り当てなしの場合の契約である。古い割り当てや通
 開発用の配置先にUDP転送プログラムと`Dockerfile`を置く。WindowsではAppHost内のサービスが、LinuxではDocker Compose内の専用コンテナが同じ転送処理を担う。現行 Docker Compose は CM4 を共有ネットワーク名前空間の起点として採用済みで、Simulator、Game Controller、Crane がその名前空間を共有する。採用しない方式は[適用範囲と採用しない経路](#適用範囲と採用しない経路)を参照する。起動ツールはWindows用の成果物を発行し、Docker Composeはその成果物から転送イメージを作成する。AppHostは公開されたLinux側UDPポートをWindows側の転送先に設定する。Linux転送コンテナは共有ネットワーク名前空間の従属側として再作成され、変更後の公開ポートはAppHostに反映される。
 
 ## 実機記録と受入状況
-Windows と Docker Desktop の固定構成では、先行版の標準起動で視覚データの復号、追跡結果の転送、Crane の受信を確認した。直接 AppHost の対戦モードでは統合版 `05baca7075f0115a2d126f75414e4efa46a9f4ed` が試合を完走し、録画の位置変化検査にも合格した。これは標準起動の完走や最終版の CI 合格を示すものではない。現行版での CM4 再生成後の宛先更新と、青機体の動きが AI の指令によるものかは未確認である。
+
+Windows 標準起動では、通信成立と試合完走を別々に判定する。Duck が Vision を復号し、追跡結果が Crane に届いても、試合の完走とはしない。同じ試合で時計の減少と `POST_GAME` を確認する。判定手順は[Windows 標準起動での試合確認](#windows-標準起動での試合確認)を参照する。
+
+| 過去の試走 | 確認できたこと | この試走で確認していないこと |
+| --- | --- | --- |
+| Windows 標準起動（先行版） | Duck が Vision を復号し、Tracker を転送。Crane で受信 | 試合完走 |
+| AppHost 直接起動（`05baca70`） | 試合完走、録画内の位置変化 | Windows 標準起動での完走、最終版の CI |
+| [#231](https://github.com/ibis-ssl/Duck/pull/231) の標準起動（`3c0b8b80`） | 対象のイメージ９参照がない状態から取得・構築し、Duck と Crane の通信、試行資源の回収を確認 | 時計の進行。`start_timeout` で終了（終了値 1） |
+| [#241 の標準起動](https://github.com/ibis-ssl/Duck/pull/241#issuecomment-7648322255)（`1aca5389`） | 新規環境で９参照を準備し、0–0 で `POST_GAME`（終了値 0） | 得点後の再開、繰り返し試走での再現性 |
+
+`start_timeout` は #231 の実行 `local-20261211T094903Z-d687c8e966be4cdd971c3b7d40574128` の結果で、他の実行の判定ではない。
+CM4 再生成後の宛先更新と、青機体が AI 指令で動いたかは、記録当時の候補では未確認。先行版との違いは[Windows／Docker の検証記録](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#試合の実機記録と当時の受入状況)を参照する。
 
 ### Windows 標準起動での試合確認
 
@@ -292,7 +303,7 @@ Windows 標準試合は実行ごとの GC 初期状態で青の自陣を +X、�
 
 送信直前に、審判 UDP と Game Controller API で担当・目標位置・再開先を照合します。場外判定、審判の送信元、両チーム、得点も同じであることを確認します。指令番号だけが変わった場合や、送信結果が不明な場合は再送しません。得点後にボールを中央へ戻す処理は、この担当切替とは別です。
 
-[#231 の実測](https://github.com/ibis-ssl/Duck/pull/231) はコミット `3c0b8b8019a1f7fffdd814dc82cb1c3c071e4f0b`、実行 ID `local-20261211T094903Z-d687c8e966be4cdd971c3b7d40574128` に対応する。対象９参照がない状態から取得、構築、Duck の Vision・Tracker と Crane の通信、回収を確認した。時計進行確認は `start_timeout`、終了値 1 だった。環境の成立と試合の進行は別々に記録する。イメージ、通信、回収の確認先は [Windows の試合手順](README.md#設定例と起動)を参照する。#231 の `--on-penalty` は #241 では未提供。`PK` 発生時の停止・続行の切り替えは別工程とする。
+イメージの準備、通信、試行資源の回収の確認方法は[Windows の試合手順](README.md#設定例と起動)を参照する。#231 にあった `--on-penalty` は #241 では提供していない。PK 発生時に停止するか続行するかの切り替えは別工程とする。
 
 `--play-docker-match` の固定入力が不足している場合、`Proto` と Docker の読み取り検査で不足を確定し、実際に取得する固定 URL・コミット・参照・ハッシュ値、配置先と Docker 接続先を一つの計画として提示する。対話端末で明示的に `OK` を入力した場合だけ、その計画を再検査して取得・配置へ進む。拒否、入力終了、非対話端末、承認後の計画変更は取得や AppHost 起動の前に停止し、新しい計画は次回の明示的な起動で確認する。最初から入力が揃っていれば確認を省く。Windows 診断で固定 `Proto` や Docker イメージの不足も明示的に準備するコマンドは `--windows-match-diagnostic --prepare-missing` である。`--prepare-missing` はこの診断用であり、`--play-match` と `--play-docker-match` では受け付けない。
 
