@@ -7,6 +7,7 @@ Tracked 画面で DebugHost 内の自前トラッカーを調整する際、設�
 | 対象の版 | Tracked 画面でできること |
 | --- | --- |
 | [main `2cad0838`](https://github.com/ibis-ssl/Duck/blob/2cad0838f80011d12e50121f830fcb361732557f/Tracker/Tracker.DebugHost/README.md#L75-L84) | 定義済みの設定を切り替える。以下のボール値の編集は含まない。 |
+| [Draft #376 の録画排他](https://github.com/ibis-ssl/Duck/blob/d4ffa021840841998c073fbcc9c3abaeaa5bd880/Tracker/Tracker.DebugHost/Tracking/TrackerProfileRequestService.cs#L39-L51) | 設定切り替えを録画開始受付から最終保存まで拒否する候補。API は既にある HTTP 409 を返す。 |
 | [Draft #379 `0ccfab21`](https://github.com/ibis-ssl/Duck/blob/0ccfab219f72b075c1aa3a114c3e9dc4d3787355/Tracker/Tracker.DebugHost/Components/Vision/BallVisibilityEditor.razor) | 採用すれば、ボールの出力下限と半減期を編集できる。 |
 | [子Draft #384 `4b88e811`](https://github.com/ibis-ssl/Duck/blob/4b88e811cc428ed942961f4634d07cb9d4534176/Tracker/Tracker.DebugHost/README.md#L90-L101) | #379 に加えて予測ノイズと観測ノイズも編集できる候補。ロボットの編集と全項目の復元は含まない。 |
 
@@ -30,11 +31,11 @@ Tracked 画面で操作者が送る変更と、既存 API で呼び出し元が�
 
 ![画面・API の設定変更と録画開始が共通の受付判定で分かれ、追跡・表示または記録へ届く経路](live-tracker-settings-overview.dio.svg)
 
-主図は上段の要求元から下へ読む。設定変更と記録開始が G で分かれ、それぞれの出力へ進む。青は今回の設計が扱う責務、灰は既存の経路。実線の矢印は要求・値・データ、破線の矢印は画面への応答を示す。点線枠は G 受付判定から詳細への参照を示す。主図の各責務は、次の詳細の入力と出力に対応する。
+主図は提案全体を示す。上段の要求元から下へ読む。設定変更と記録開始が G で分かれ、それぞれの出力へ進む。青は今回の設計が扱う責務、灰は既存の経路。実線の矢印は要求・値・データ、破線の矢印は画面への応答を示す。点線枠は G 受付判定から詳細への参照を示す。主図の各責務は、次の詳細の入力と出力に対応する。
 
 | 主図の処理 | 入力 | 次に渡すもの・詳細 |
 | --- | --- | --- |
-| S 設定要求受付 | [画面の操作](#操作の入口)、既存 API の設定名 | 設定要求を G へ渡す。[現行の呼び出し順](#詳細手順) |
+| S 設定要求受付 | [画面の操作](#操作の入口)、既存 API の設定名 | 設定要求を G へ渡す。[main の呼び出し順](#詳細手順) |
 | G 受付判定 | 設定要求または記録開始要求 | [画面の受付条件](#画面要求の受付条件)、[画面間の競合](#待ち処理中の競合判定)、[記録開始の条件](#記録中の排他)を確認する。変更要求は[反映直前にも記録状態を確認](#設定切り替えの判定)する。 |
 | [画面と既存 API の調停](#既存-api-と画面要求の調停) | G 受付判定で記録外の API と画面要求が競合する場合 | 先に受け付けた要求を保持し、後着を拒否する |
 | A 設定反映 | G を通った変更要求 | [選択設定と実効値の比較](#設定切り替えの判定)を経て追跡に反映し、画面への適用結果を返す |
@@ -63,44 +64,32 @@ Tracked 画面で操作者が送る変更と、既存 API で呼び出し元が�
 
 `VisionReceiverService` は受信データを記録処理へ渡し、復号後のデータを保持処理と自前追跡へ別々に渡す。自前追跡は `VisionPacketStore` から読み戻さない（[受信処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L117-L131)、[復号と保持処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L154-L165)）。表示・比較では raw vision、自前と外部の追跡結果を合成する。RuntimeHost は同じ `Tracker.Core` の追跡処理を使うが、DebugHost とは別の実行状態を持つ。審判 UDP は試験の RefereeDriver が受信し、自前追跡には直接入力しない。RuntimeHost と外部トラッカーの比較用受信、再生専用、記録形式は変更対象外である。
 
-設定ファイルは起動時と設定切り替え時の値解決に使う。現行の CaptureOn は受信データや診断用の表示状態を記録する。[R 記録中の排他](#記録中の排他)は、既存の DebugHost CaptureOn 経路の開始・停止に合わせて設定変更を拒否する。
+設定ファイルは起動時と設定切り替え時の値解決に使う。現行の CaptureOn は受信データや診断用の表示状態を記録する。[R 記録中の排他](#記録中の排他)は、既存の DebugHost CaptureOn 経路に設定変更の拒否を加える提案である。
 
 [Tracked 画面案](live-tracker-settings-screen-mock.png) の 設定切り替え欄 で設定を選び、その下の追跡設定欄で値を編集する。図はロボットの項目を将来有効にできた場合の画面案である。現行の動作画面ではない。図の半減期は設計値 0.462756 秒、現在の適用値 1.4 秒、編集値 0.8 秒で、[操作例](#設定値操作例)と対応する。適用前の初期化予告と、適用・設計値へ戻す・取消の操作が [S 設定要求受付の画面入口](#操作の入口)に対応する。
 
-全体では Tracked 画面の要求を既存の `TrackerProfileRequestService` から `TrackerCoordinator.RequestProfileSwitch` へ渡す。今回の設計範囲は画面値の編集・適用・復元と、その要求を受け付ける条件である。追跡アルゴリズム、CaptureOn の記録形式、外部向け API の新設は行わない。既存の設定切り替え API は正常受付時に HTTP 202 を返す。本設計では記録による受付拒否と画面要求との競合による受付拒否に HTTP 409 を追加する。記録外の画面との競合では先に受け付けた要求を保持する。RuntimeHost、外部トラッカー、課題 #27 の領域編集、通信設定の編集、永続保存、変更履歴、前回値復元、記録中の変更再現は対象外。
-
-現行の画面入口は [画面の要求処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Components/Pages/Home.razor#L532-L536) である。既存の設定切り替え処理では、`TrackerProfileRequestService` が値を解決して `TrackerCoordinator.RequestProfileSwitch` に渡す。以下の短い抜粋はその経路を示す（[固定コミットの実装箇所、行21–25](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Tracking/TrackerProfileRequestService.cs#L21-L25)）。
-
-```csharp
-var resolved = TrackerConfigurationResolver.Resolve(options.Value, profileName, runtimeOverrides);
-coordinator.RequestProfileSwitch(
-    resolved,
-    requestedAt ?? DateTimeOffset.UtcNow,
-    runtimeOverrides);
-```
+今回の設計範囲は画面値の編集・適用・復元と、その受付条件である。追跡アルゴリズムと CaptureOn の記録形式は変更せず、外部向け API は新設しない。RuntimeHost、外部トラッカー、課題 #27 の領域編集、通信設定の編集、永続保存、変更履歴、前回値復元、記録中の変更再現は対象外。
 
 ### 詳細手順
 
-[主図の S 設定要求受付](#全体の変更位置)で現在使っている、設定名を指定する経路を示す。画面または API が要求し、設定の解決後に追跡制御へ渡す。次の図は即時に処理できる正常例である。
+上の[主図](#全体の変更位置)は提案全体を示す。ここでは、main（[`2cad0838`](https://github.com/ibis-ssl/Duck/commit/2cad0838f80011d12e50121f830fcb361732557f)）にあるプリセット切り替えだけを説明する。録画による排他や設定値の編集は含まない。
 
-![S 設定要求受付から A 設定反映に対応する現行の呼び出し順](live-tracker-settings-sequence.dio.svg)
-
-| 処理名 | 関数名 | 短い説明 |
+| 入口 | 共通受付に渡すもの | 呼び出し元に返るもの |
 | --- | --- | --- |
-| 画面入口 | [`RequestProfileSwitchAsync`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Components/Pages/Home.razor#L532-L536) | 選択した設定名で設定を切り替える。 |
-| API 入口 | [`MapPost`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Program.cs#L151-L157)（`Program.cs`） | `POST /api/tracker/profile-switch/{profileName}` で同じ設定要求を受け付ける。 |
-| 設定要求 | [`TrackerProfileRequestService.RequestProfileSwitch`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Tracking/TrackerProfileRequestService.cs#L16-L25) | 画面と API の共通入口。 |
-| 値解決 | [`TrackerConfigurationResolver.Resolve`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Tracking/TrackerConfigurationResolver.cs#L29-L42) | 指定した設定と上書き値から解決済み設定を作る。未登録の設定名は例外となる。 |
-| 追跡制御へ要求 | [`TrackerCoordinator.RequestProfileSwitch`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L65-L98) | 同値の要求は処理不要の場合があり、処理中の要求は維持し、その間に受け付けた新規要求を最新の待ち要求1件として保持する。処理可能な要求は追跡処理へ渡す。 |
-| 処理開始時 | [`TrackerEngine.Update`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L40-L63) | [制御処理の呼び出し](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L113-L118) で設定切り替えを処理し、`TrackerUpdateResult` を返す。 |
-| 画面 | [`CaptureLiveDisplaySnapshot`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Components/Pages/Home.razor#L710-L715) | 受付呼び出しの後に表示用の状態を取得する。 |
-| API | [`Results.Accepted`](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Program.cs#L155-L156) | 正常受付時は HTTP 202 を返す。適用完了を保証しない。 |
+| Tracked 画面 | [`RequestProfileSwitchAsync`](https://github.com/ibis-ssl/Duck/blob/2cad0838f80011d12e50121f830fcb361732557f/Tracker/Tracker.DebugHost/Components/Pages/Home.razor#L538-L544) が、設定名と画面に表示した世代を [`RequestScreenProfileSwitch`](https://github.com/ibis-ssl/Duck/blob/2cad0838f80011d12e50121f830fcb361732557f/Tracker/Tracker.DebugHost/Tracking/TrackerProfileRequestService.cs#L27-L29) へ渡す。 | 受付結果にかかわらず、表示用の状態を取り直す。 |
+| 既存 API | [`TrackerProfileEndpoints`](https://github.com/ibis-ssl/Duck/blob/2cad0838f80011d12e50121f830fcb361732557f/Tracker/Tracker.DebugHost/Tracking/TrackerProfileEndpoints.cs#L6-L13) の `POST /api/tracker/profile-switch/{profileName}` が、設定名を [`RequestProfileSwitch`](https://github.com/ibis-ssl/Duck/blob/2cad0838f80011d12e50121f830fcb361732557f/Tracker/Tracker.DebugHost/Tracking/TrackerProfileRequestService.cs#L18-L25) へ渡す。 | 受付なら HTTP 202。先行する画面要求と競合したら HTTP 409。202 は反映完了を保証しない。 |
 
-破線は呼び出し元への戻りを示す。処理中は待ち要求として受付を終える場合もあり、HTTP 202 は受付の成功を表す。画面の編集値を含む要求に追加する条件は次の G で判定する。
+両方の入口は [`TrySwitch`](https://github.com/ibis-ssl/Duck/blob/2cad0838f80011d12e50121f830fcb361732557f/Tracker/Tracker.DebugHost/Tracking/TrackerProfileRequestService.cs#L31-L60) で合流する。画面からの要求は、先行する API がある場合や表示した世代が古い場合も拒否する。受付を通ったら、次の順に進む。
+
+1. [`TrackerConfigurationResolver.Resolve`](https://github.com/ibis-ssl/Duck/blob/2cad0838f80011d12e50121f830fcb361732557f/Tracker/Tracker.DebugHost/Tracking/TrackerConfigurationResolver.cs#L29-L45) が設定名と上書き値から設定を解決する。未登録の設定名は例外になる。
+2. [`TrackerCoordinator.RequestProfileSwitch`](https://github.com/ibis-ssl/Duck/blob/2cad0838f80011d12e50121f830fcb361732557f/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L65-L106) が処理中の要求を保ち、待ち要求は最新の1件を残す。待ち・処理中の要求がなく同値なら処理しない。
+3. [`TrackerEngine.Update`](https://github.com/ibis-ssl/Duck/blob/2cad0838f80011d12e50121f830fcb361732557f/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L37-L63) が切り替えを処理して `TrackerUpdateResult` を返す。
+
+**旧版の参考**：[設定切り替えのシーケンス図](live-tracker-settings-sequence.dio.svg)は、[`6cfdd691`](https://github.com/ibis-ssl/Duck/commit/6cfdd691dd2cd3bbd0a042caf4da173e473313a0)時点の呼び出し順を示す。図中の「現行」は参照当時を指し、上の main の入口や受付判定を示すものではない。
 
 ### 画面要求の受付条件
 
-[主図の G 受付判定](#全体の変更位置)に S から画面の操作・世代・編集値が届く。適用系は適用・設計値へ戻す操作・設定切り替えである。
+次の図は、画面で数値を編集できるようにした場合の受付条件を示す。[主図の G 受付判定](#全体の変更位置)に S から画面の操作・世代・編集値が届く。適用系は適用・設計値へ戻す操作・設定切り替えである。
 
 ![G 受付判定で画面の有効状態、記録中の制約、適用済み世代を順に判定](live-tracker-settings-flow.dio.svg)
 
@@ -158,7 +147,7 @@ coordinator.RequestProfileSwitch(
 
 記録開始受付から排他解除までの経路は[記録中の排他の図](#記録中の排他)を参照する。記録による排他中も、画面の編集欄での編集と未適用値の保持は続けられる。取消は[画面要求の受付条件](#画面要求の受付条件)と[所有者の照合](#待ち処理中の競合判定)に従う。
 
-記録開始受付から記録中、停止後の最終書き込みまで、適用・設計値へ戻す操作・設定切り替えを拒否する。画面で編集中の値は捨てず、編集欄に保持する。既存の共通要求受付で拒否し、要求を保留しない。既存の `POST /api/tracker/profile-switch/{profileName}` は本設計で追加する受付判定により HTTP 409 を返す。設定変更の適用待ち・処理中要求がある間だけ、その要求を理由に記録開始を拒否する。全要求の完了後は通常の記録開始条件に従って記録できる。停止指示だけでは変更を許可しない。新しい遠隔変更 API は作らない。現行の [API 実装](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Program.cs#L151-L157) は設定名のみを受け、既存の設定解決に成功して要求を受け付けた場合に HTTP 202 を返す。未登録の設定名は [既存の設定解決処理](https://github.com/ibis-ssl/Duck/blob/6cfdd691dd2cd3bbd0a042caf4da173e473313a0/Tracker/Tracker.DebugHost/Tracking/TrackerConfigurationResolver.cs#L29-L38) で例外となる。この失敗経路は変更しない。記録との排他は画面・既存 API 共通の要求受付とする。画面の世代・所有者の照合は画面要求に対する設計であり、API に同じ項目を追加しない。記録外の競合時の応答は画面と既存 API の調停で定める。記録開始と設定変更は同じ制御境界で順序付ける。画面と既存 API の変更は、即時反映と待ちのどちらでも、受付時と反映直前に最新の記録状態を確認する。いずれかで記録による排他が有効なら拒否し、保留や自動適用を行わない。受付後の反映直前の拒否は適用結果として扱い、返却済みの HTTP 202 は変更しない。HTTP 202 は受付結果であり、反映の成功を保証しない。
+記録開始受付から記録中、停止後の最終書き込みまで、適用・設計値へ戻す操作・設定切り替えを拒否する。画面で編集中の値は捨てず、編集欄に保持する。既存の共通要求受付で拒否し、要求を保留しない。この排他を採用すると、既存の `POST /api/tracker/profile-switch/{profileName}` も録画を理由に HTTP 409 を返す。設定変更の適用待ち・処理中要求がある間だけ、その要求を理由に記録開始を拒否する。全要求の完了後は通常の記録開始条件に従って記録できる。停止指示だけでは変更を許可しない。新しい遠隔変更 API は作らない。main の [API](#詳細手順) は設定名だけを受ける。受付成功時は従来どおり HTTP 202 を返す。受付で拒否されなかった未登録の設定名は、従来どおり解決時に例外となる。記録との排他は画面・既存 API 共通の要求受付とする。画面の世代・所有者の照合は画面要求に対する設計であり、API に同じ項目を追加しない。記録外の競合時の応答は画面と既存 API の調停で定める。記録開始と設定変更は同じ制御境界で順序付ける。画面と既存 API の変更は、即時反映と待ちのどちらでも、受付時と反映直前に最新の記録状態を確認する。いずれかで記録による排他が有効なら拒否し、保留や自動適用を行わない。受付後の反映直前の拒否は適用結果として扱い、返却済みの HTTP 202 は変更しない。HTTP 202 は受付結果であり、反映の成功を保証しない。
 
 ### 適用済み世代の照合
 
@@ -203,9 +192,9 @@ coordinator.RequestProfileSwitch(
 
 灰は[現行の設定解決と正常受付](#詳細手順)、青は記録との排他など今回の設計で扱う責務、黄は記録外の別経路競合を示す。右列は記録外で画面要求が届いた場合を示し、画面は [G の画面受付条件](#画面要求の受付条件)を通す。API は既存の設定名の解決と受付を通す。両経路とも、反映に進む変更は [A 設定反映](#設定切り替えの判定)で最新の記録状態を再確認する。
 
-既存 API の要求は、画面とは別の経路からの要求として扱う。現行 API は妥当な設定名の正常受付で HTTP 202 を返す。本設計では、記録による排他中と、記録外で先行する画面要求が待ち・処理中の場合に、受付で HTTP 409 を返す。受付後の反映直前に排他が有効なら、反映を拒否し適用結果として扱う。API の入力項目や遠隔変更 API は追加しない。
+[main の API](#詳細手順) は、正常受付では HTTP 202、先行する画面要求との競合では HTTP 409 を返す。本設計では録画による排他も同じ HTTP 409 で通知する。録画で拒否する条件は未マージの #376 が扱う。受付後、反映直前に排他が有効なら反映を拒否し、適用結果として扱う。API の入力項目は変更せず、遠隔変更 API は追加しない。
 
-受付の順序は同じ制御境界で決まり、先に成立した要求の処理を後続の別経路の要求で上書きしない。API 同士は既存全体設計の最新待ち1件・処理中固定の規則に従う。画面と API の競合後、自動再要求は作らず、各要求元が最新状態を確認して明示的に再要求する。
+以下は本設計の採用後の判定である。受付の順序は同じ制御境界で決まり、先に成立した要求の処理を後続の別経路の要求で上書きしない。API 同士は既存全体設計の最新待ち1件・処理中固定の規則に従う。画面と API の競合後、自動再要求は作らず、各要求元が最新状態を確認して明示的に再要求する。
 
 | 受付順・条件 | 結果 |
 | --- | --- |
@@ -252,7 +241,7 @@ G の画面受付条件を通った画面要求と、既存の設定名解決・
 
 記録開始、記録中、最終書き込みのいずれかで失敗した場合は失敗を通知する。R の記録処理側が書き込み終了を確認し、G の受付判定側が他の操作との競合が解消したことを確認する。すぐに確認できない場合は記録による排他を維持し、後で両条件を再確認する。両条件を満たした後、記録による排他だけを解除し、新しい要求を通常どおり判定する。別の変更による排他は維持する。確認できない間は正常終了と扱わない。失敗後の再確認と解除はこの設計上の責務である。
 
-図の排他と R 記録中の排他は今回の設計上の責務である。CaptureOn の保存形式、設定値の保存や復元は対象外で、別作業とする。現行画面の記録操作は [`ToggleCaptureAsync`](https://github.com/ibis-ssl/Duck/blob/21031003a3a755999760009480e7aaa367f6f51d/Tracker/Tracker.DebugHost/Components/Pages/Home.razor#L539-L554) が受け、停止時は記録状態を変更してから各記録処理を停止する。現行の [`TrackerProfileRequestService.RequestProfileSwitch`](https://github.com/ibis-ssl/Duck/blob/21031003a3a755999760009480e7aaa367f6f51d/Tracker/Tracker.DebugHost/Tracking/TrackerProfileRequestService.cs#L16-L26) は記録状態の照合をせず、解決した設定を追跡制御へ渡す。
+図に示す録画中の排他は、この設計が提案する責務である。CaptureOn の保存形式や設定の保存・復元は対象外。main の [`ToggleCaptureAsync`](https://github.com/ibis-ssl/Duck/blob/2cad0838f80011d12e50121f830fcb361732557f/Tracker/Tracker.DebugHost/Components/Pages/Home.razor#L546-L560) は、停止するときに記録状態を変更してから各記録処理を止める。main の [`TrySwitch`](https://github.com/ibis-ssl/Duck/blob/2cad0838f80011d12e50121f830fcb361732557f/Tracker/Tracker.DebugHost/Tracking/TrackerProfileRequestService.cs#L31-L60) には録画状態による拒否がなく、録画による拒否は未マージの #376 の候補である。
 
 記録中は受付時点の適用済み設定構成と実効値を維持し、設定変更を拒否する。既存 CaptureOn の保存形式や設定値の永続化は変更しない。現行の DebugHost の CaptureOn は、設定済みの保存先の記録単位の保存場所にデータと capture metadata を保存し、読み戻しでは記録情報と補助ファイルを使う。保存形式と読み戻しは[単一の録画から設定を復元する設計](capture-on-recording-design.md)、運転中の値を過去値へ戻す操作は[設定変更履歴の設計](live-tracker-settings-history-design.md)を参照する。本書の「設計値へ戻す」は履歴からの復元ではない。別経路の [RuntimeHost の試合録画](match-recording-design.md)は試合 MCAP を保存し、`Tracker.CaptureReplay --capture` で読み込む。既存の録画形式、CaptureOn、capture metadata、補助成果物、起動単位の診断 MCAP は変更・統合しない。旧記録の移行も対象外とする。
 
