@@ -29,11 +29,36 @@ public sealed class TrackerProfileRequestService(
     internal bool RequestScreenProfileSwitch(string profileName, long displayedGeneration)
         => TrySwitch(profileName, displayedGeneration, null, null);
 
+    internal bool CanEditBallOutputThreshold => options.Value.Enabled;
+
+    internal TrackerBallOutputThresholdEdit? ReadBallOutputThreshold()
+    {
+        if (!CanEditBallOutputThreshold)
+            return null;
+
+        // 先着要求がまだ反映中なら、その完了を表示更新で待たない。
+        lock (admission)
+        {
+            if (activeApiRequests != 0 || screenRequestActive)
+                return null;
+        }
+
+        if (coordinator.CapturePublishedProfileConfiguration() is not { } applied)
+            return null;
+
+        var settings = applied.Options.EngineSettings;
+        return new(settings.ProfileName, applied.ProfileGeneration, BallOutputThreshold(settings));
+    }
+
+    internal bool RequestScreenBallOutputThreshold(TrackerBallOutputThresholdEdit edit)
+        => TrySwitch(edit.ProfileName, edit.ProfileGeneration, null, null, edit.Value);
+
     private bool TrySwitch(
         string profileName,
         long? displayedGeneration,
         DateTimeOffset? requestedAt,
-        TrackerRuntimeOverrides? runtimeOverrides)
+        TrackerRuntimeOverrides? runtimeOverrides,
+        double? ballOutputThreshold = null)
     {
         // 受付だけを直列化する。追跡処理のロックを待たせると、競合した後着も順に適用されてしまう。
         ITrackerProfileSwitchPermit? permit;
@@ -62,11 +87,27 @@ public sealed class TrackerProfileRequestService(
 
         try
         {
-            var resolved = TrackerConfigurationResolver.Resolve(options.Value, profileName, runtimeOverrides);
+            var configuration = options.Value;
+            if (ballOutputThreshold is double value)
+            {
+                if (!configuration.Enabled || !double.IsFinite(value) || value is < 0 or > 1 ||
+                    coordinator.CapturePublishedProfileConfiguration(waitForUpdate: true) is not { } applied ||
+                    applied.ProfileGeneration != displayedGeneration ||
+                    !string.Equals(applied.Options.EngineSettings.ProfileName, profileName, StringComparison.OrdinalIgnoreCase))
+                    return false;
+
+                if (BallOutputThreshold(applied.Options.EngineSettings) == value)
+                    return true;
+
+                runtimeOverrides = WithBallOutputThreshold(applied.Overrides ?? configuration.RuntimeOverrides, value);
+            }
+
+            var resolved = TrackerConfigurationResolver.Resolve(configuration, profileName, runtimeOverrides);
             var transferred = permit;
             permit = null;
-            coordinator.RequestProfileSwitchWithResult(resolved, requestedAt ?? DateTimeOffset.UtcNow, runtimeOverrides ?? options.Value.RuntimeOverrides, transferred);
-            return true;
+            var result = coordinator.RequestProfileSwitchWithResult(resolved, requestedAt ?? DateTimeOffset.UtcNow, runtimeOverrides ?? configuration.RuntimeOverrides, transferred);
+            return ballOutputThreshold is null ||
+                result?.EmittedEvents.Any(e => e.Kind == TrackerEventKind.ProfileSwitched) == true;
         }
         finally
         {
@@ -80,4 +121,27 @@ public sealed class TrackerProfileRequestService(
             }
         }
     }
+
+    private static double BallOutputThreshold(TrackerEngineSettings settings)
+        => TrackerEngine.GetEffectiveThresholds(settings).BallOutputVisibilityThreshold;
+
+    private static TrackerRuntimeOverrides WithBallOutputThreshold(TrackerRuntimeOverrides current, double value)
+        => new()
+        {
+            Publish = current.Publish,
+            RobotTracker = current.RobotTracker,
+            KickDetector = current.KickDetector,
+            BallTracker = new()
+            {
+                ProcessNoise = current.BallTracker.ProcessNoise,
+                MeasurementNoise = current.BallTracker.MeasurementNoise,
+                VisibilityHalfLifeSeconds = current.BallTracker.VisibilityHalfLifeSeconds,
+                OutputVisibilityThreshold = value,
+                Gate = current.BallTracker.Gate,
+                OutlierLimitMm = current.BallTracker.OutlierLimitMm,
+                TrackLifetimeNs = current.BallTracker.TrackLifetimeNs,
+            },
+        };
 }
+
+internal sealed record TrackerBallOutputThresholdEdit(string ProfileName, long ProfileGeneration, double Value);

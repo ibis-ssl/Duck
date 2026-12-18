@@ -28,10 +28,44 @@ public sealed partial class TrackerCoordinator
         {
             if (!appliedSettingsKnown)
                 throw new InvalidOperationException("適用された設定を特定できないため、録画を確定できません。");
-            return (appliedRevision, TrackerRuntimeOptionsCloner.CloneResolvedOptions(appliedOptions),
-                appliedRuntimeOverrides is null ? null : TrackerRuntimeOptionsCloner.CloneRuntimeOverrides(appliedRuntimeOverrides));
+            return CloneAppliedConfiguration();
         }
     }
+
+    /// <summary>最新の表示世代と、その世代に反映できた設定を一緒に返します。</summary>
+    /// <param name="waitForUpdate">受付済みの編集で現在の処理完了を待つ場合は真。表示用の読み取りは偽。</param>
+    /// <returns>表示世代と実効設定、上書きの複製。設定が確認できないか、待たない読み取りで処理中の場合は <see langword="null"/> です。</returns>
+    public (long ProfileGeneration, TrackerRuntimeResolvedOptions Options, TrackerRuntimeOverrides? Overrides)? CapturePublishedProfileConfiguration(
+        bool waitForUpdate = false)
+    {
+        if (waitForUpdate)
+            Monitor.Enter(gate);
+        else if (!Monitor.TryEnter(gate))
+            return null;
+
+        try
+        {
+            if (!appliedSettingsKnown || guardedSwitchNeedsRecovery ||
+                isProcessingUpdate || inFlightRequest is not null || pendingRequest is not null)
+                return null;
+
+            var displayed = snapshotStore.GetSnapshot();
+            if (!string.Equals(displayed.ActiveProfileName, appliedOptions.EngineSettings.ProfileName, StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            var (_, options, overrides) = CloneAppliedConfiguration();
+            return (displayed.ProfileGeneration, options, overrides);
+        }
+        finally
+        {
+            Monitor.Exit(gate);
+        }
+    }
+
+    private (long Revision, TrackerRuntimeResolvedOptions Options, TrackerRuntimeOverrides? Overrides) CloneAppliedConfiguration() =>
+        (appliedRevision, TrackerRuntimeOptionsCloner.CloneResolvedOptions(appliedOptions),
+            appliedRuntimeOverrides is null ? null : TrackerRuntimeOptionsCloner.CloneRuntimeOverrides(appliedRuntimeOverrides));
+
     private TrackerRuntimeOverrides desiredRuntimeOverrides = new();
     private PendingProfileSwitchRequest? pendingRequest;
     private PendingProfileSwitchRequest? inFlightRequest;
