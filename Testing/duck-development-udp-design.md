@@ -277,17 +277,18 @@ S-03 は割り当てなしの場合の契約である。古い割り当てや通
 
 ## 実機記録と受入状況
 
-Windows 標準起動では、通信成立と試合完走を別々に判定する。Duck が Vision を復号し、追跡結果が Crane に届いても、試合の完走とはしない。同じ試合で時計の減少と `POST_GAME` を確認する。判定手順は[Windows 標準起動での試合確認](#windows-標準起動での試合確認)を参照する。
+Windows 標準起動では、同じ試行の記録で通信成立と試合完走を別々に判定する。AppHost を直接起動した試合は、標準起動の完走判定には使わない。
 
-| 過去の試走 | 確認できたこと | この試走で確認していないこと |
-| --- | --- | --- |
-| Windows 標準起動（先行版） | Duck が Vision を復号し、Tracker を転送。Crane で受信 | 試合完走 |
-| AppHost 直接起動（`05baca70`） | 試合完走、録画内の位置変化 | Windows 標準起動での完走、最終版の CI |
-| [#231](https://github.com/ibis-ssl/Duck/pull/231) の標準起動（`3c0b8b80`） | 対象のイメージ９参照がない状態から取得・構築し、Duck と Crane の通信、試行資源の回収を確認 | 時計の進行。`start_timeout` で終了（終了値 1） |
-| [#241 の標準起動](https://github.com/ibis-ssl/Duck/pull/241#issuecomment-7648322255)（`1aca5389`） | 新規環境で９参照を準備し、0–0 で `POST_GAME`（終了値 0） | 得点後の再開、繰り返し試走での再現性 |
+| 判定 | 必要な記録 |
+| --- | --- |
+| 通信成立 | Duck が Vision を復号し、Crane が Duck の追跡結果を受信する。 |
+| 試合完走 | 同じハーフの2時点で試合時計が減少し、その試合が `POST_GAME` に達する。 |
 
-`start_timeout` は #231 の実行 `local-20261211T094903Z-d687c8e966be4cdd971c3b7d40574128` の結果で、他の実行の判定ではない。
-CM4 再生成後の宛先更新と、青機体が AI 指令で動いたかは、記録当時の候補では未確認。先行版との違いは[Windows／Docker の検証記録](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#試合の実機記録と当時の受入状況)を参照する。
+手順は[Windows 標準起動での試合確認](#windows-標準起動での試合確認)を参照する。過去の試走は起動経路と版を区別して読む。
+
+- [先行版の標準起動と AppHost 直接起動の記録](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#試合の実機記録と当時の受入状況)
+- Windows 標準起動の実測：[#231 の試走](https://github.com/ibis-ssl/Duck/pull/231#issuecomment-7611884309)、[#241 の試走](https://github.com/ibis-ssl/Duck/pull/241#issuecomment-7648322255)
+- CM4 再作成の検証：[先行版](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#2026-11-18の先行版実測pr-146-の候補の受入とは別)、[#146 の候補](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#pr-146-の候補の受入状況)、[中断した別候補](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#2026-11-19に中断した別候補の実機確認)
 
 ### Windows 標準起動での試合確認
 
@@ -322,21 +323,7 @@ Linux の試合コントローラーは、既存の初回キックオフ手順�
 
 CI は `match-result.json` のキックオフ、時計の二点、`POST_GAME` と、録画・資源ログを確認したゲート結果を照合する。試合時間の上限到達は不合格。既存の `MATCH_TRANSITION` ログに実行 ID と採用した二点を出し、証跡が欠けた場合は重複を除いた棄却理由を出す。
 
-旧採取規則の [run 45506489489](https://github.com/ibis-ssl/Duck/actions/runs/45506489489) では、初回キックオフ、前半の `ForceStart / Running`、黄 1–0 青での `POST_GAME`、証跡保存まで確認した。必須ゲートは `MATCH_IN_PLAY_PROGRESS_MISSING` で失敗した。当時の時計の生値と、`NormalStart / Running` の有効な二点が採れなかった理由は未確認。合成試験では従来の規則が正常キックオフ後の `ForceStart / Running` における時計の減少を採取しないことを再現した。
-
-### 2026-11-18の先行版実測（PR #146 現行候補の受入とは別）
-
-2026-11-18の先行版では、Windows上のRuntimeHostがビジョンデータ643件を復号し、トラッカーデータ315件を送信しました。これは先行版の実測で、PR #146 の現行候補の受入結果ではありません。Game Controllerのログには形状の更新とトラッカー送信元の切替が残っています。Craneはトラッカーを検出し、CM4の応答受信を記録しています。同日のCM4所有側だけを再作成した後、公開UDPポートが変わった状態で通信が復旧しました。これは11月18日の旧版で得た結果です。
-
-### PR #146 現行候補の受入状況
-
-PR #146 の現行候補では本人指示により受入を実施していません。11月18日の実測は先行版で得た結果であり、この候補の受入結果として扱いません。
-
-### 2026-11-19に中断した別候補の実機確認
-
-11月19日の実機確認は候補 `d04be004683775209a319bacccb968677cfe7578` を起動後、CM4の再作成前に`Ctrl+C` で中断しました。製品側でビジョンデータ、トラッカーデータ、CM4の応答を受信した確認、パケット件数、再作成後の通信復旧は採取していません。AppHostの記録値は0、端末の終了値は1で、出力回収は別に記録されています。この候補の実機受入は未完了です。[課題 #128 の旧版記録](https://github.com/ibis-ssl/Duck/issues/128)、[課題 #136 の実機中断記録](https://github.com/ibis-ssl/Duck/issues/136)。
-
-比較資料: [標準構成の既存実機検証](../reports/issue128-standard-dcp-helper-free-20261118.md)、[Windows と Docker 間の既存測定](../reports/issue128-relay-free-direct-path-20261118.md)。
+旧採取規則での試走結果と未確認点は、[Linux CI の検証記録](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#linux-フル試合-ci-の旧採取規則での結果)を参照する。
 
 ## Windows 標準試走の録画と再生
 
