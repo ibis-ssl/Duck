@@ -12,7 +12,7 @@
 | 入力、出力、通信経路 | [入出力と通信経路](Details/tracker-architecture-io.md) |
 | 設定の読み込み、適用、切り替え | [設定とその切り替え](Details/tracker-architecture-settings.md) |
 | ロボット・ボールの追跡とカメラ統合 | [推定処理](Details/tracker-architecture-estimation.md) |
-| ER-Force 方式の動きと、従来方式への切り替え | [ロボット追跡の方式と比較](Details/tracker-robot-comparison.md) |
+| 現行のロボット追跡方式と旧録画の再生・再計算 | [標準起動と録画の扱い](Details/tracker-robot-comparison.md#標準起動と録画の扱い) |
 | イベントの検出と配信順 | [イベントの検出と配信](Details/tracker-architecture-events.md) |
 | 表示、受け入れ条件、テスト | [検証](Details/tracker-architecture-verification.md) |
 | 更新、確定、境界条件の設計 | [追跡処理の詳細](Details/tracker-core-engine-detail-design.md) |
@@ -22,3 +22,5 @@
 ## 別資料
 
 [保守性設計](tracker-test-maintainability-detail-design.md) は別の設計領域です。[履歴](tracker-history-000-038.md)は過去の記録で、現行設計の読み始めには使いません。
+
+[両カメラが黄5を見失った例（旧 Duck 方式）](Figures/tracker-architecture-robot-dropout.dio.svg)の「旧」は [#259](https://github.com/ibis-ssl/Duck/pull/259) の修正前で、カメラ0の古い予測も使います。「新」は修正後で、直前に採用したカメラ1だけで予測します。どちらも [#266](https://github.com/ibis-ssl/Duck/pull/266) で削除した追跡方式の例です。現行の ER-Force 方式との比較ではありません。
