@@ -4,10 +4,15 @@
 set -Eeuo pipefail
 old=10020
 new=41611
+wire_bytes=24
 die() { printf 'runtimehost-yaml: %s\n' "$*" >&2; exit 1; }
 packet() {
   # SSL_WrapperPacket.Detection: frame=7, t_capture=t_sent=1.0, camera=0.
   printf '%b' '\x0a\x16\x08\x07\x11\x00\x00\x00\x00\x00\x00\xf0\x3f\x19\x00\x00\x00\x00\x00\x00\xf0\x3f\x20\x00'
+}
+send_datagram() {
+  # Each socket write is one UDP datagram. Bash printf can write a payload in pieces.
+  dd if="$2" bs="$wire_bytes" count=1 iflag=fullblock status=none >&"$1"
 }
 digest() { sha256sum | cut -d' ' -f1; }
 verify() {
@@ -66,7 +71,7 @@ fi
 # This branch is for a dedicated, empty local Linux Docker runner only.
 [[ "${DUCK_ISOLATED_DOCKER:-}" == confirmed && $(uname -sm) == 'Linux x86_64' ]] ||
   die 'a disposable Linux x86_64 runner must be explicitly confirmed'
-for tool in docker dotnet git ip jq curl awk grep readlink sha256sum; do
+for tool in docker dotnet git ip jq curl awk grep readlink sha256sum dd wc; do
   command -v "$tool" >/dev/null || die "missing $tool"
 done
 [[ ! -v DOCKER_HOST && ! -v DOCKER_CONTEXT && -S /var/run/docker.sock ]] ||
@@ -108,7 +113,10 @@ awk -v port="$new" '
   END { if (n!=1) exit 1 }' "$publish/appsettings.yaml" >"$out/fixture.yaml" || die 'YAML edit did not match exactly once'
 cp -- "$out/fixture.yaml" "$publish/appsettings.yaml"
 yaml_hash=$(digest <"$publish/appsettings.yaml")
-wire_hash=$(packet | digest)
+wire="$out/vision.datagram"
+packet >"$wire"
+[[ $(wc -c <"$wire") -eq $wire_bytes ]] || die 'unexpected Vision fixture size'
+wire_hash=$(digest <"$wire")
 run="duck-yaml-$(cat /proc/sys/kernel/random/uuid)"
 events="$out/evidence.jsonl"
 pid=''
@@ -257,7 +265,7 @@ check_sample() {
   jq -e --argjson epoch "$epoch" '.epoch==$epoch and .input=="vision" and .errors==0' <<<"$1" >/dev/null ||
     die 'receiver generation changed or packet decoding failed'
 }
-packet >&"$wrong_fd"
+send_datagram "$wrong_fd" "$wire" || die 'negative-control datagram was not sent'
 mark_sent send-wrong "$old" "${wrong_peer#*:}"
 for ((i=0; i<4; i++)); do
   sleep .30
@@ -266,7 +274,7 @@ for ((i=0; i<4; i++)); do
   check_sample "$snapshot"
   jq -e '.count==0 and .peer==null' <<<"$snapshot" >/dev/null || die 'packet arrived on wrong port'
 done
-packet >&"$right_fd"
+send_datagram "$right_fd" "$wire" || die 'positive-control datagram was not sent'
 mark_sent send-right "$new" "${right_peer#*:}"
 for ((i=0; i<30; i++)); do
   snapshot=$(observe right) || die 'lost the same receiver during positive control'
