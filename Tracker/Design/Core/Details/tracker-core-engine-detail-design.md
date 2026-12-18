@@ -36,7 +36,7 @@
 
 ### カメラごとの先行出力
 
-[RuntimeHost の `sim`](../../../Tracker.RuntimeHost/appsettings.yaml) は `PublishOnCameraArrival=true`。別のカメラが届くまで待たず、採用した撮影ごとに 1 件出力する。**未着側の古い座標を、新しい観測として入力し直すことはない。**
+[RuntimeHost](../../../Tracker.RuntimeHost/appsettings.yaml) と [DebugHost](../../../Tracker.DebugHost/appsettings.json) の全プロファイルで既定値は `PublishOnCameraArrival=true`。別のカメラが届くまで待たず、採用した撮影ごとに 1 件出力する。**未着側の古い座標を、新しい観測として入力し直すことはない。**
 
 ![A が先着したら B のロボットを予測し、B の後着で位置を補正する](../Figures/tracker-camera-updates.dio.svg)
 
@@ -78,7 +78,7 @@
 
 ### 撮影をまとめてから出力する場合
 
-`PublishOnCameraArrival=false`（設定を省略した場合を含む）では、以下のように並べ替えと統合の範囲を使って確定する。
+`PublishOnCameraArrival=false`では、以下のように並べ替えと統合の範囲を使って確定する。
 
 ![検出情報を含む追跡更新の全体](../Figures/tracker-engine-update.dio.svg)
 

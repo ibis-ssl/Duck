@@ -22,6 +22,7 @@ instances:
               MulticastAddress: "224.5.23.2"
               Port: 10010
             Engine:
+              PublishOnCameraArrival: true  # false で観測の確定を待って配信
               ReorderWindowNs: 100000000
               MergeWindowNs: 20000000
               GeometryResetFieldLengthThresholdMm: 500
@@ -58,7 +59,7 @@ instances:
               MulticastAddress: "224.5.23.2"
               Port: 11010
             Engine:
-              PublishOnCameraArrival: true  # 先着で配信し、未着分は前回の追跡状態から予測する
+              PublishOnCameraArrival: true  # false で観測の確定を待って配信
               ReorderWindowNs: 10000000
               MergeWindowNs: 20000000
               GeometryResetFieldLengthThresholdMm: 500
@@ -95,6 +96,7 @@ instances:
               MulticastAddress: "224.5.23.2"
               Port: 10011
             Engine:
+              PublishOnCameraArrival: true  # false で観測の確定を待って配信
               ReorderWindowNs: 100000000
               MergeWindowNs: 20000000
               GeometryResetFieldLengthThresholdMm: 500

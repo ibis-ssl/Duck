@@ -6,6 +6,7 @@ using Microsoft.Extensions.Configuration.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Tracker.Core;
+using Tracker.DebugHost.Tracking;
 using Tracker.RuntimeHost;
 
 namespace Tracker.Tests;
@@ -15,9 +16,9 @@ public sealed class RuntimeHostYamlTests : IDisposable
 {
     private readonly DirectoryInfo root = Directory.CreateTempSubdirectory("duck-yaml-");
 
-    /// <summary>従来の値を維持し、標準の sim だけがカメラ受信ごとの出力を有効にすることを確認します。</summary>
+    /// <summary>従来の値を維持し、全プロファイルがカメラ受信ごとの出力を有効にすることを確認します。</summary>
     [Fact]
-    public async Task ShippedYamlPreservesLegacyValuesAndEnablesCameraUpdatesOnlyInSimulation()
+    public async Task ShippedYamlPreservesLegacyValuesAndEnablesCameraUpdatesInAllProfiles()
     {
         var repo = new DirectoryInfo(AppContext.BaseDirectory);
         while (repo != null && !File.Exists(Path.Combine(repo.FullName, "Duck.slnx")))
@@ -44,8 +45,6 @@ public sealed class RuntimeHostYamlTests : IDisposable
             Assert.Equal("appsettings.yaml", Path.GetFileName(yaml.Origin(key).File));
         }
 
-        // 性能比較用の固定ファイルは変更しない。新しく追加した値だけを期待値に重ねる。
-        baseline["Tracker:Profiles:sim:Engine:PublishOnCameraArrival"] = "true";
         foreach (var profile in new[] { "sim", "default", "fast" })
         {
             static string Resolve(IConfiguration config, string name)
@@ -59,7 +58,28 @@ public sealed class RuntimeHostYamlTests : IDisposable
                     }));
             }
             Assert.Equal(Resolve(baseline, profile), Resolve(builder.Configuration, profile));
+            var key = $"Tracker:Profiles:{profile}:Engine:PublishOnCameraArrival";
+            Assert.True(builder.Configuration.GetValue<bool>(key));
         }
+    }
+
+    /// <summary>両ホストともカスタム設定での省略時は先行出力し、明示的に無効化できる。</summary>
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("false", false)]
+    public void CameraUpdatesRespectProfileOverrideInBothHosts(string? value, bool expected)
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        config["ActiveProfileName"] = "custom";
+        config["Profiles:custom:Engine:ReorderWindowNs"] = "10000000";
+        if (value != null)
+        {
+            config["Profiles:custom:Engine:PublishOnCameraArrival"] = value;
+        }
+        var runtime = RuntimeTrackerConfigurationResolver.Resolve(config.Get<RuntimeTrackerOptions>()!);
+        var debug = TrackerConfigurationResolver.Resolve(config.Get<TrackerOptions>()!);
+        Assert.Equal(expected, runtime.EngineSettings.PublishOnCameraArrival);
+        Assert.Equal(expected, debug.EngineSettings.PublishOnCameraArrival);
     }
 
     /// <summary>条件付きの子、親、互換 JSON、CLI を重ね、最終値を決めた提供元を検証します。</summary>
