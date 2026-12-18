@@ -887,8 +887,9 @@ var tigersImageTag = builder.Configuration["Testing:Comparison:TigersImageTag"] 
 var erForceImageTag = builder.Configuration["Testing:Comparison:ErForceImageTag"] ?? "2025.1.0";
 var craneTeamName = craneFixtureSettings.TeamName;
 var craneTeamColor = craneFixtureSettings.TeamColor;
-var cm4SimulatorImageTag =
-    builder.Configuration["Testing:Cm4Sim:ImageTag"] ?? windowsImages?.Cm4 ?? FixedMatchDocker.Cm4Tag;
+var cm4SimulatorImageTag = windowsFeedback == WindowsMatchFeedback.Common128 && windowsImages is not null
+    ? builder.Configuration["Testing:Cm4Sim:ImageTag"] ?? windowsImages.Cm4
+    : builder.Configuration["Testing:Cm4Sim:ImageTag"] ?? FixedMatchDocker.Cm4Tag;
 var gameControllerImageTag = testingMode == "match" ? "latest" : FixedMatchDocker.GameControllerTag;
 var prepareWindowsMatchInputs = windowsMatchDirectory is not null &&
     IsEnabled(builder.Configuration["Testing:WindowsMatch:PrepareMissing"]);
