@@ -555,6 +555,31 @@ public sealed class AppHostApplicationModelTests
         AssertWaits(duck, (simulator, WaitType.WaitUntilStarted));
     }
 
+    /// <summary>共通機体フィードバックと別の AppHost 起動モードを同時に指定できないことを確認します。</summary>
+    /// <param name="otherModeKey">標準試合以外のモードを選ぶための設定名です。</param>
+    /// <returns>非同期の検証処理を表すタスクです。</returns>
+    [Theory]
+    [InlineData("Testing:NamespaceProbe:GenerateModel")]
+    [InlineData("Testing:RuntimeHostOnly")]
+    [InlineData("Testing:VisionSimulationOnly")]
+    [InlineData("Testing:GameControllerVisionOnly")]
+    [InlineData("Testing:OwnedReconfiguration:Enabled")]
+    [InlineData("Testing:DebugHost:ReplayOnly")]
+    public async Task Common128RejectsAlternateAppHostMode(string otherModeKey)
+    {
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            using var appHost = await CreateAppHostAsync(
+                "--Testing:WindowsMatch:FeedbackProfile=common128",
+                "--Testing:WindowsMatch:ResultDirectory=unused",
+                "--Testing:RuntimeHostOnWindows=true",
+                $"--{otherModeKey}=true");
+        });
+
+        Assert.Contains("Testing:WindowsMatch:FeedbackProfile", exception.Message, StringComparison.Ordinal);
+        Assert.Contains(otherModeKey, exception.Message, StringComparison.Ordinal);
+    }
+
     /// <summary>Game Controller 付き Vision モードが標準構成と同じ既定の所有ロックを使い、二重起動を防ぐことを確認します。</summary>
     /// <returns>非同期の検証処理を表すタスクです。</returns>
     [Fact]
