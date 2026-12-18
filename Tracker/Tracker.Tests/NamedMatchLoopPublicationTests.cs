@@ -15,6 +15,7 @@ public sealed class NamedMatchLoopPublicationTests
     private const string RunId = "trial-17";
     private const string Canonical = "duck-match-loop-trial-17.mcap";
     private const string OrdinaryLog = "現在の通常診断";
+    private const string LogCategory = "Duck.Test.NamedLoop";
     private const string LoopTopic = "/duck/match/loop_diagnostic";
     private const string Metadata = "duck.match.loop_recording";
 
@@ -420,10 +421,12 @@ public sealed class NamedMatchLoopPublicationTests
 
     private static async Task RunHostAsync(McapDiagnosticsLoggerProvider provider, Func<IHost, ILogger, Task> run)
     {
-        using var host = Host.CreateApplicationBuilder().Build();
+        var builder = Host.CreateApplicationBuilder();
+        builder.Logging.AddFilter(LogCategory, LogLevel.Information);
+        using var host = builder.Build();
         var factory = host.Services.GetRequiredService<ILoggerFactory>();
         await McapDiagnosticsHostRunner.RunAsync(factory, provider,
-            new McapHostExecutionFailure(), () => run(host, factory.CreateLogger("Duck.Test.NamedLoop")));
+            new McapHostExecutionFailure(), () => run(host, factory.CreateLogger(LogCategory)));
     }
 
     private static MatchLoopRecordWriteResult WriteLoop(McapDiagnosticsLoggerProvider provider)
