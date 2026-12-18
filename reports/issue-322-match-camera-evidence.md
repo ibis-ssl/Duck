@@ -51,7 +51,7 @@
 
 [既存の採取スクリプト](https://github.com/ibis-ssl/Duck/blob/6a21126c26ea847777554d96b8d46f1223aad609/scripts/issue-307-match-capture.sh)と[完走後に比較してPCAPを削除する手順](https://github.com/ibis-ssl/Duck/blob/6a21126c26ea847777554d96b8d46f1223aad609/.github/workflows/dotnet-test.yml#L2036-L2067)を利用する。新しい採取口や常設ログは不要。既存の準備、完走、記録、後処理の確認を外さない。
 
-既存Linux試走の `2020B` は[参照構成](https://github.com/ibis-ssl/framework/blob/a52b6bdecd97a277544dd6f275afbf4483781e12/config/simulator/2020B.txt)上は1カメラ。このままでは片側欠測を判定できない。専用試走のAppHostで `Testing:Simulator:Geometry` を[2台の参照構成 `2020`](https://github.com/ibis-ssl/framework/blob/a52b6bdecd97a277544dd6f275afbf4483781e12/config/simulator/2020.txt)に設定し、結果の `cameras` が2以上であることを最初に確認する。通常設定は変えない。
+過去の Linux 試走で使った `2020B` は1台構成で、`2020` は2台でもフィールド寸法が 9.02 × 12.04 m。どちらも36秒試験の再現には使わない。次の専用試走だけに [Duck2020BTwoCameras](../Testing/Duck.Testing.AppHost/Fixtures/match/Duck2020BTwoCameras.txt) を読み取り専用で渡し、配置モードは `None` とする。名前だけで適用済みとみなさない。採点前に Vision のフィールド寸法が 6,000 × 9,000 mm、検出のカメラIDが0と1であることを実データで確認する。異なる場合、その試走の結果は採点に使わない。通常設定は変えない。
 
 その試走の一時領域で、比較器が試走直後のPCAPを読めるうちに以下を実行する。`candidateDll` はこのPRの確認した版からビルドした `Tracker.CaptureReplay.dll`。既存の基準版は同じ入力に対して従来の引数で実行できる。
 
