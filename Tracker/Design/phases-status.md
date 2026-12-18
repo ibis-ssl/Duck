@@ -430,8 +430,12 @@ CI停止取消修正は受付待ちの3行だけを変更し、現在の実装�
 ## 2026年11月8日 #53 継続状況
 
 - #50は親の集約Issue/PR #118、実行中の#53作業とは重複しない。#51と#52は親ブランチに統合済み、#54は別のPOST_GAME・記録条件としてopen。#53はIssue open、PR #121 Draft、base `task/issue50-aspire-006g`、branch HEAD `e39aed0a9eaa2cb5880a3a5e3da9ea40bae4c058`。現HEADのPR CI run `42458961757` はsuccess。親PRをmainへマージしていない。
-- #53のローカルWindows host / Linux Docker run `local-issue53-18dbe56e922c4be1822b2a41a73009e2` では全participant ready、DuckがAutoRef・Sumatraの11010出力をUUID別に継続受信。保存済みRecorder archiveは.NET解析でtracker 86,973件、2 UUIDのみ、Duck `ibis` UUIDは0件。AutoRef自身の10020 / 11003 receive countは未取得のため、Issueの完了条件は保留する。
-- 併せて#52 run `42445437138` の保存済みLinux artifactを読み取り専用で調べた。Linux hostでAutoRef geometry受信/active/GC登録、Sumatra tracker送信のstdout、recorder packet counts、Duck sourceではない2つのvalid tracker UUIDを確認した。ただしrun scopeは#51 / MATCH-001/002、HEADは `a330c4e`、#53 MATCH-004や現HEADの直接受入として数えない。
+- **#53：Windows 上の Linux コンテナでの試走**（`local-issue53-18dbe56e922c4be1822b2a41a73009e2`）。参加した7者の準備が整い、Duck は11010番で AutoRef と Sumatra の出力を継続して受信した。
+  記録器の保存ファイルを .NET で読むと、トラッカー出力は86,973件。送信元の識別子（UUID）はこの2者のものだけで、Duck の `ibis` は0件だった。
+  AutoRef 自身の10020番・11003番の受信件数はどちらも未取得だったため、この時点では #53 の受け入れを保留した。
+- **#52：別の Linux 試走**（`42445437138`、`a330c4e`）。保存済みのログで AutoRef のフィールド形状の受信、稼働状態への移行、Game Controller への登録と、Sumatra の送信先（11010番）を確認した。
+  記録器の保存ファイルで復号できたトラッカー出力は71,835件。UUID は2つで、Duck の識別子は0件だった。各 UUID と送信元の対応はこの記録だけでは分からない。
+  合格したのは #51 の MATCH-001/002 だけで、実行した版も当時の #53 とは異なる。この結果を #53 の MATCH-004 の受け入れには数えなかった。
 - 次は既存artifactと読み取り可能なAutoRef diagnosticsで10020 / 11003 input countを取得できる手段があるか、Dockerを起動せず調べる。別のDocker動作確認は明示依頼/実行直前の承認を得てから行う。Crane、planner、image pins、packet protocolは変更しない。
 ## 2026年11月8日 現HEAD CI更新
 
