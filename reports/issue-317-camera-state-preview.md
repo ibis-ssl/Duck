@@ -6,6 +6,8 @@
 
 **ほぼ同時に届くときは常に速いわけではない。** 中央値は 0.122 ms 増え、出力は揃い待ちの約 2 倍、#311 の標準設定の約 4 倍になった。同期したロボットの後着補正だけで 120 mm 以上動いた例はないが、撮影をまたぐ最大 640.617 mm の飛びは両方式に残る。
 
+**先行位置だけを使うと、Crane の自機指令が一時的に変わる。** [実ROSの再生試験](#crane-で自機の指令まで届くか)では、停止境界で先着順によって 0 または 0.691 m/s の指令となり、後着を反映すると両方とも停止した。
+
 ## 何を変えたか
 
 - [#311](https://github.com/ibis-ssl/Duck/pull/311) は受信に合わせて追跡を始める変更。本件は、その後の **出力をいつ渡すか** を変える。
@@ -182,4 +184,22 @@ dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj -c Release \
 
 ### 受け手の周期を重ねるとどう見えるか
 
-[初回計測版](https://github.com/ibis-ssl/Duck/commit/7162ed841d3696ab35f3c6d130e01af524608054)の到着時刻に基づく参考値。Crane 側は [UDP の取り出しが 10 ms](https://github.com/ibis-ssl/crane/blob/9b372aeaefc999fd8286d05b0cce7ac2de5ba273/crane_world_model_publisher/src/world_model_data_provider.cpp#L137)、[WorldModel の配信が 16 ms](https://github.com/ibis-ssl/crane/blob/9b372aeaefc999fd8286d05b0cce7ac2de5ba273/crane_world_model_publisher/src/world_model_publisher.cpp#L75-L84) 。この 2 周期だけを実測 UDP 到着時刻に重ね、開始位置を各 1 ms 刻みの 160 通りで動かすと、A の出力が B の補正より前の配信に乗る割合は録画どおりで約 2%、5 ms 差で約 31%。B 欠落時、次の撮影より前に乗る割合は約 85% 。実機の値ではなく、ROS の実行待ちや計算・転送時間は加えていない。
+[初回計測版](https://github.com/ibis-ssl/Duck/commit/7162ed841d3696ab35f3c6d130e01af524608054)の到着時刻に基づく参考値。参照した Crane のコード `9b372aea` では [UDP の取り出しが 10 ms](https://github.com/ibis-ssl/crane/blob/9b372aeaefc999fd8286d05b0cce7ac2de5ba273/crane_world_model_publisher/src/world_model_data_provider.cpp#L137)、[WorldModel の配信が 16 ms](https://github.com/ibis-ssl/crane/blob/9b372aeaefc999fd8286d05b0cce7ac2de5ba273/crane_world_model_publisher/src/world_model_publisher.cpp#L75-L84) 。この 2 周期だけを実測 UDP 到着時刻に重ね、開始位置を各 1 ms 刻みの 160 通りで動かすと、A の出力が B の補正より前の配信に乗る割合は録画どおりで約 2%、5 ms 差で約 31%。B 欠落時、次の撮影より前に乗る割合は約 85% 。実機の値ではなく、ROS の実行待ちや計算・転送時間は加えていない。
+
+## Crane で自機の指令まで届くか
+
+実行版は Duck [`40bc7a74`](https://github.com/ibis-ssl/Duck/commit/40bc7a749cedfde597ab410ed8db210253052233) と、既存試走の固定イメージ（`sha256:40435ed83e7a6c4f79a029fe576f1e3c771b38f5606377b4450668ef5dd4392b`）に入っていた Crane [`4267446e`](https://github.com/ibis-ssl/crane/commit/4267446ec9dd3faef41a08c981655a3fcc74d1ee)、`crane_local_planner` 1.0.569。上の周期の試算に参照したコード `9b372aea`（1.0.596）とは別の版である。[追試の記録](https://github.com/ibis-ssl/Duck/pull/318#issuecomment-7829420168)。
+
+- **早くなる区間。** 公開版 RuntimeHost に [#309](https://github.com/ibis-ssl/Duck/issues/309) の二眼試験録画を再生した。A の送信直前から別の UDP 受け手まで、B を約 10 ms 遅らせると中央値は先行なしの 26.88 ms から先行ありの 0.68 ms になった。B の送信前に届いたのは 0/140 組から 140/140 組。録画の間隔を再現した場合、共通の 65 組の中央値は 17.13 ms から 1.61 ms になったが、両方式とも B の送信前には届かなかった。この試験は Crane の指令到着を測っていない。
+- **自機への影響。** 黄 3 番を含む同じ撮影時刻の合成 Vision で、A 先着と B 先着を 3 回ずつ比較した。Duck が配信したバイト列を記録し、変更せずに隔離した Crane の受信・世界モデル・RVO2 プランナーへ再生した。観測先は `/robot_commands`。機体位置を模擬入力で x=1.500 m に固定。目標 x=1.625 m、許容距離 0.220 m の条件では A 先着で停止、B 先着で 0.691 m/s。後着の補正後と次の撮影では、両方とも許容距離内のため停止（`POSITION_TOLERANCE`）。別の対照では、模擬フィードバックを止めると受信器から対象 ID が自然に除外された（9/9 回）。同じ追跡速度を与えたこの対照でも、失効後には逆順で自機の指令が変わり、新しい撮影を渡すと元に戻った。
+
+B 先着時の実 Duck 出力 2 件だけを使い、Crane に渡す間隔を変えた。通常設定の 60 Hz プランナーで、補正前の 0.691 m/s が一度でも出た試行を数えた。
+
+| Crane への再生で加えた間隔 | 一時的な移動指令 |
+| --- | ---: |
+| 追加待ちなし（観測間隔 0.02〜0.48 ms） | 0/24 |
+| 5 ms | 5/24 |
+| 17 ms | 21/24 |
+| 35 ms | 24/24 |
+
+補正を渡した後は全 96 回で停止を確認した。加えた間隔は 2 件の追跡出力の再生条件であり、カメラの撮影時刻差でも実試合での発生率でもない。合成入力を隔離した実ソフトウェアで処理した結果で、実機の移動、撮影から実機までの総遅延、試合での頻度は測っていない。既存録画で自機の追跡出力と制御指令を時刻で照合できれば、どの間隔で指令が変わったかを調べられる。
