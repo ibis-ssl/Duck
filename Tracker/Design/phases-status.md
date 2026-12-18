@@ -485,8 +485,8 @@ CI停止取消修正は受付待ちの3行だけを変更し、現在の実装�
 - 最終Referee状態は `NormalFirstHalf`、counter 25、STOP、next command FORCE_START、stage残り約11秒。9 resourceのlive logs、SSL archive、Crane rosbagを保存。motion verifierは289,456 records、70,166 Vision records、6 active windowsを確認し、各windowで両チームの移動を記録した。これは試合完了の証明ではない。
 - 実測できたのは最後に観測されたSTOP/NEXT FORCE_STARTと、POST_GAME前の時間切れ。Game ControllerがFORCE_STARTを `READY_MANUAL` と提示したか、継続操作が送られ受理されたかは当該runに保存されておらず、停止原因は未確定。Craneログの状態表示だけで原因を断定しない。
 - 現HEAD `6eac18a` に、最大時間終了時だけGame Controller continuation stateを最大5秒で一度読み、結果JSONへ `maximumTimeContinuationState` として保存する診断差分をローカル作成。読取失敗はMaximumTimeReachedを覆さない。match操作、Crane、planner、Simulator、protocol、時間上限は変更しない。テストではFORCE_START / READY_MANUALのJSON保存を確認。
-- ローカルfocused testは1/1 passed、`MatchControllerWorkerTests` は12/12 passed。現在2 tracked files modified。CI・レビュー・commit・pushは未実施で、Linux実受入にも適用されていない。
-- 次は差分レビューとexact-head CIの後、実行中runがないことを確認し、最新HEADの `mode=match` を一度実行して継続状態を切り分ける。POST_GAMEとIssue #54のログ保存条件を実runで満たすまで未完了。PR #122はDraft、未マージ。
+- 対象を絞った手元のテストは1件中1件、`MatchControllerWorkerTests` は12件中12件が成功した。この時点で追跡中のファイル2件に変更が残っていた。CI、レビュー、コミットは行わず、変更を GitHub に送っていない。Linux の受け入れ試験にもこの変更は適用していない。
+- 当時は、差分をレビューし、試走に使うコミットで CI を実行する予定だった。ほかの実行が終わってから、最新のコミットを `mode=match` で一度だけ試し、試合を継続できる状態か調べる計画だった。実際の試走で試合終了状態（POST_GAME）への到達と課題 #54 のログ保存条件を確かめるまでは未完了とした。この時点で PR #122 は下書きで、マージしていなかった。
 
 ## 2026-11-09 #54: run 42601235977 初期配置後の状態
 
