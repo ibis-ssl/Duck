@@ -633,11 +633,18 @@ PR #20 の設計側は、実装修正を開始する前の `868fe673093679639b0c
 
 | ID | 作業 | 段階 | 状態 | 依存関係 | 完了条件 |
 | --- | --- | --- | --- | --- | --- |
-| I128-MATCH-01 | Windows 標準起動で試合を自動検証 | 実装・検証 | 基準版の Windows と Docker Desktop の短時間通信を確認済み。`b413471` の [CI](https://github.com/ibis-ssl/Duck/actions/runs/45500357310) は Linux フル試合が完走し、`test` ジョブが失敗。`c9b96f8` の [CI](https://github.com/ibis-ssl/Duck/actions/runs/45506489489) は `test` と packet-flow が成功し、`POST_GAME` 後の進行証跡ゲートが失敗。採取規則修正後のフル試合 CI と Windows 実機での完走の確認が残る。 | 固定５参照、Proto の起動前検査、既存の開発用 UDP 転送 | 同一実行で Duck と Crane の受信、審判の開始、前半時計の進行、`POST_GAME` と終了時の通信を照合し、所有資源を回収する。同じ候補コミットでフル試合 CI と Windows 実機の結果を記録する。 |
+| I128-MATCH-01 | Windows 標準起動で試合を自動検証 | 実装・検証 | 基準版の Windows と Docker Desktop では短時間の通信を確認した。この時点では、時計の採取規則を直した版の Linux 試合 CI と Windows 実機での完走は未確認。 | 固定５参照、Proto の起動前検査、既存の開発用 UDP 転送 | 同一実行で Duck と Crane の受信、審判の開始、前半時計の進行、`POST_GAME` と終了時の通信を照合し、所有資源を回収する。同じ候補コミットでフル試合 CI と Windows 実機の結果を記録する。 |
+
+Linux の CI では、試合が最後まで進んだかと、必要な記録が揃ったかを分けて読む。
+
+| 実行 | 試合と記録 | ほかの検査 |
+| --- | --- | --- |
+| [`b413471`](https://github.com/ibis-ssl/Duck/actions/runs/45500357310) | 試合は完走し、受け入れ検査も成功。 | 通信経路の検査は成功。`test` は失敗。 |
+| [`c9b96f8`](https://github.com/ibis-ssl/Duck/actions/runs/45506489489) | `POST_GAME` に到達したが、前半の時計が進んだことを示す記録が足りず、受け入れ検査は失敗。 | 通信経路の検査と `test` は成功。 |
 
 比較モードのモデル試験はコンテナー側 TCP 39108 とホスト側の自動割り当てを検証する。Simulator 初期配置の応答試験は送信時に始まる期限までを手動時計で進め、完了要求後の期限内応答と、無応答時の期限到達を検証する。
 
-Linux の時計証跡は、正常キックオフの記録後に前半の一致する `NormalStart / Running` と `ForceStart / Running` を対象とする。旧試行の前半で `ForceStart / Running` を観測したが、その時計の生値と採取失敗のランナー側の経過は未確認。[採取規則と実行記録](../../Testing/duck-development-udp-design.md#linux-フル試合-ci-の進行証跡)
+前半の時計を確かめるには、初回のキックオフ成立後、審判 UDP と試合管理 API の指令が一致した二つの記録を比べる。二つとも `NormalStart / Running`、または二つとも `ForceStart / Running` であることが条件の一つ。古い試行では `ForceStart / Running` を観測したが、当時の時計の生値と、検査の実行中になぜ有効な二点を採れなかったかは分かっていない。[採取規則と実行記録](../../Testing/duck-development-udp-design.md#linux-フル試合-ci-の進行証跡)
 
 2026-11-26 の Windows 固定イメージ照合では、Docker の既定 `image inspect` ID と `--platform linux/amd64` の選択 ID を別々に記録し、実行コンテナ `.Image` は既定 ID と照合する。platform 選択 ID と descriptor は選択条件の証拠として保持する。Windows と Docker Desktop の検証環境で観測された既定 ID `sha256:f505fcb1…` と amd64 選択 ID `sha256:9573c7cc…` の差を扱うもので、タグ／RepoDigest だけでは受け入れず、異なる実行 ID は引き続き失敗とする。変更候補は AppHost のこの事前検査と関連テストに限定し、固定イメージ、起動構成、試合進行・完走ゲートは変更しない。関連検査は 25/25 合格。これは次の Windows 実機検証候補であり、実機試合の再検証・完走や独立最終レビューを示さない。
 
