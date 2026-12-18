@@ -22,6 +22,7 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
     private ushort? matchLoopChannelId;
     private readonly TimeProvider timeProvider;
     private readonly string? matchLoopRunId;
+    private readonly string? namedMatchLoopRunId;
     private readonly string writerGeneration = Guid.NewGuid().ToString("N");
     private readonly bool isFileOutput;
     private ulong sequence;
@@ -32,6 +33,13 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
     private bool completionAttempted;
     private bool ownsPartialPath;
 
+    internal string? MatchLoopPublicationFailedRunId { get; private set; }
+    internal string? MatchLoopRecoveryMcapFileName { get; private set; }
+    internal string? MatchLoopRetainedPartialFileName =>
+        MatchLoopPublicationFailedRunId is not null && ownsPartialPath && File.Exists(partialPath)
+            ? Path.GetFileName(partialPath)
+            : null;
+
     /// <summary>
     /// 起動ごとの一時 MCAP を作成し、正常な Complete 後だけ最終拡張子へ確定する。
     /// </summary>
@@ -40,6 +48,12 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
     {
         this.timeProvider = timeProvider ?? TimeProvider.System;
         this.matchLoopRunId = string.IsNullOrWhiteSpace(matchLoopRunId) ? null : matchLoopRunId;
+        if (this.matchLoopRunId is { } runId &&
+            runId.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_') &&
+            string.Equals(completedFileName, $"duck-match-loop-{runId}.mcap", StringComparison.Ordinal))
+        {
+            namedMatchLoopRunId = runId;
+        }
         var resolvedDirectory = string.IsNullOrWhiteSpace(directoryPath)
             ? Path.Combine(AppContext.BaseDirectory, "diagnostic-logs")
             : Path.IsPathRooted(directoryPath)
@@ -253,8 +267,9 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
     public void Complete() => Complete(hostSucceeded: true);
 
     /// <summary>
-    /// MCAP を閉じる。ホスト正常終了の場合だけ完成名へ移し、失敗時は所有出力を削除する。
+    /// MCAP を閉じる。正常終了の名前付き試合診断は、閉じた後に完成名へ移せなくても破棄しない。
     /// </summary>
+    /// <param name="hostSucceeded">ホストが正常に終了し、診断を確定してよい場合はtrue。</param>
     public void Complete(bool hostSucceeded)
     {
         lock (gate)
@@ -294,11 +309,6 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
                 }
                 currentWriter.Dispose();
                 writer = null;
-                if (isFileOutput)
-                {
-                    File.Move(partialPath, completedPath);
-                    ownsPartialPath = false;
-                }
             }
             catch (Exception exception)
             {
@@ -309,6 +319,12 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
                 ReportSecondaryFailure("最終化後始末", disposeFailure);
                 ReportSecondaryFailure("最終化時の出力削除", cleanupFailure);
                 throw;
+            }
+
+            // 完全な末尾を書き、ディスクへ反映して閉じたファイルを、書込失敗時の削除経路に戻さない。
+            if (isFileOutput)
+            {
+                PublishClosedFile();
             }
         }
     }
@@ -377,6 +393,54 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
                 Console.Error.WriteLine($"Duck 診断 MCAP への書き込みに失敗しました。未完了ファイル: {partialPath}; error: {exceptionDuringWrite}");
             }
         }
+    }
+
+    private void PublishClosedFile()
+    {
+        try
+        {
+            File.Move(partialPath, completedPath);
+            ownsPartialPath = false;
+        }
+        catch (Exception exception)
+        {
+            writeFailure ??= exception;
+            if (namedMatchLoopRunId is { } runId)
+            {
+                MatchLoopPublicationFailedRunId = runId;
+                if (exception is IOException or UnauthorizedAccessException)
+                {
+                    TryRecoverClosedMatchLoopFile();
+                }
+            }
+            else
+            {
+                ReportSecondaryFailure("最終化時の出力削除", TryDeletePartialPath());
+            }
+
+            ReportFailure("完成名への確定", exception);
+            throw;
+        }
+    }
+
+    private void TryRecoverClosedMatchLoopFile()
+    {
+        // すでに作れた一時名より短くし、同じディレクトリの長さ制限を超えない。
+        var recoveryName = $"r-{writerGeneration[..16]}.mcap";
+        var recoveryPath = Path.Combine(Path.GetDirectoryName(completedPath)!, recoveryName);
+        try
+        {
+            File.Move(partialPath, recoveryPath);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            ReportSecondaryFailure("別名での退避", exception);
+            return;
+        }
+
+        ownsPartialPath = false;
+        MatchLoopRecoveryMcapFileName = recoveryName;
+        Console.Error.WriteLine($"標準名を変更せず、今回の試合診断を回復ファイルに残しました: {recoveryPath}");
     }
 
     private Exception? TryDisposeWriter()
