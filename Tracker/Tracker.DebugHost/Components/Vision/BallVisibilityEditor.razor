@@ -12,7 +12,7 @@
     }
     else if (applied is { } latest)
     {
-        <p>@latest.ProfileName の適用値：出力下限 @Format(latest.OutputFloor)、半減期 @Format(latest.HalfLifeSeconds) 秒、予測ノイズ @Format(latest.ProcessNoise)</p>
+        <p>@latest.ProfileName の適用値：出力下限 @Format(latest.OutputFloor)、半減期 @Format(latest.HalfLifeSeconds) 秒、予測ノイズ @Format(latest.ProcessNoise)、観測ノイズ @Format(latest.MeasurementNoise)</p>
     }
     @if (edit is { } current)
     {
@@ -28,6 +28,10 @@
         <label>
             ボール予測ノイズ（正数、実効下限 0.001）
             <input name="process-noise" type="number" step="any" value="@(processNoiseInput ?? Format(current.ProcessNoise))" @oninput="@(args => { if (ReferenceEquals(edit, current)) processNoiseInput = args.Value?.ToString() ?? string.Empty; })" />
+        </label>
+        <label>
+            ボール観測ノイズ（正数、実効下限 0.001）
+            <input name="measurement-noise" type="number" step="any" value="@(measurementNoiseInput ?? Format(current.MeasurementNoise))" @oninput="@(args => { if (ReferenceEquals(edit, current)) measurementNoiseInput = args.Value?.ToString() ?? string.Empty; })" />
         </label>
         @if (!IsWaitingForAppliedValue && hasChanged && applied is { } target)
         {
@@ -60,6 +64,7 @@
     private string halfLifeInput = "";
     // 未入力と、利用者が空欄にした下書きは別扱い。既存の適用値は再検証しない。
     private string? processNoiseInput;
+    private string? measurementNoiseInput;
     private string? message;
 
     /// <summary>親画面から新しい世代が届いた場合は、適用値だけを読み直します。</summary>
@@ -118,6 +123,8 @@
             halfLifeInput = Format(latest.HalfLifeSeconds);
         if (processNoiseInput is { } draft && ParseEffectiveProcessNoise(draft, original.ProcessNoiseScale) == original.ProcessNoise)
             processNoiseInput = null;
+        if (measurementNoiseInput is { } measured && ParseEffectiveMeasurementNoise(measured, original.MeasurementVarianceScale) == original.MeasurementNoise)
+            measurementNoiseInput = null;
         edit = latest;
         message = null;
     }
@@ -127,7 +134,7 @@
         edit = latest;
         floorInput = Format(latest.OutputFloor);
         halfLifeInput = Format(latest.HalfLifeSeconds);
-        processNoiseInput = null;
+        processNoiseInput = measurementNoiseInput = null;
     }
 
     private static bool TryNumber(string text, out double number)
@@ -152,6 +159,27 @@
         return BallVisibilityChange.CanPredict(effective, scale) ? effective : null;
     }
 
+    private static double? ParseEffectiveMeasurementNoise(string text, double scale)
+    {
+        if (!TryNumber(text, out var noise) || !new BallVisibilityChange(MeasurementNoise: noise).IsValid)
+            return null;
+        var draft = new TrackerEngineSettings { BallTracker = new() { MeasurementNoise = noise } };
+        var effective = TrackerEngine.GetEffectiveThresholds(draft).BallMeasurementNoise;
+        return BallVisibilityChange.CanObserve(effective, scale) ? effective : null;
+    }
+
+    private static bool TryNoiseChange(string? input, double current, double scale, Func<string, double, double?> parse, out double? change)
+    {
+        change = null;
+        if (input is null)
+            return true;
+        if (parse(input, scale) is not { } value)
+            return false;
+        if (value != current)
+            change = value;
+        return true;
+    }
+
     private void Apply(BallVisibilitySettings current)
     {
         if (!ReferenceEquals(edit, current))
@@ -170,21 +198,19 @@
             return;
         }
 
-        double? processNoiseChange = null;
-        if (processNoiseInput is { } draft)
+        if (!TryNoiseChange(processNoiseInput, current.ProcessNoise, current.ProcessNoiseScale, ParseEffectiveProcessNoise, out var processNoiseChange))
         {
-            if (ParseEffectiveProcessNoise(draft, current.ProcessNoiseScale) is not { } noise)
-            {
-                message = "予測ノイズは、予測分散を計算できる正の有限値にしてください。いずれも適用していません。";
-                return;
-            }
-
-            if (noise != current.ProcessNoise)
-                processNoiseChange = noise;
+            message = "予測ノイズは、予測分散を計算できる正の有限値にしてください。いずれも適用していません。";
+            return;
+        }
+        if (!TryNoiseChange(measurementNoiseInput, current.MeasurementNoise, current.MeasurementVarianceScale, ParseEffectiveMeasurementNoise, out var measurementNoiseChange))
+        {
+            message = "観測ノイズは、観測分散を計算できる正の有限値にしてください。いずれも適用していません。";
+            return;
         }
 
         var change = new BallVisibilityChange(floor != current.OutputFloor ? floor : null,
-            seconds != current.HalfLifeSeconds ? seconds : null, processNoiseChange);
+            seconds != current.HalfLifeSeconds ? seconds : null, processNoiseChange, measurementNoiseChange);
         if (!Requests.RequestScreenBallVisibility(current, change))
         {
             RefreshApplied();
@@ -208,7 +234,7 @@
 
         edit = null;
         floorInput = halfLifeInput = "";
-        processNoiseInput = null;
+        processNoiseInput = measurementNoiseInput = null;
         message = null;
     }
 

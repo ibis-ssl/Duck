@@ -91,6 +91,7 @@ public sealed partial class TrackerBallOutputThresholdTests
         await view.Enter("0.75");
         await view.Enter("0.2", "half-life");
         await view.Enter("27", "process-noise");
+        await view.Enter("9", "measurement-noise");
         await view.Click("適用");
         Assert.Equal("0.75", await view.Value());
         Assert.Single(fixture.Sample().Balls);
@@ -102,6 +103,8 @@ public sealed partial class TrackerBallOutputThresholdTests
         Assert.Equal(1.25, fixture.Requests.ReadBallVisibility()!.HalfLifeSeconds);
         Assert.Equal(6, fixture.Requests.ReadBallVisibility()!.ProcessNoise);
         Assert.Equal("27", await view.Value("process-noise"));
+        Assert.Equal(3, fixture.Requests.ReadBallVisibility()!.MeasurementNoise);
+        Assert.Equal("9", await view.Value("measurement-noise"));
         fail = false;
         Assert.True(capture.SetEnabled(false));
         Assert.Equal(0, fixture.Snapshots.GetSnapshot().ProfileGeneration);
@@ -111,6 +114,7 @@ public sealed partial class TrackerBallOutputThresholdTests
         Assert.Empty(fixture.Sample().Balls);
         Assert.Equal(.2, fixture.Requests.ReadBallVisibility()!.HalfLifeSeconds);
         Assert.Equal(27, fixture.Requests.ReadBallVisibility()!.ProcessNoise);
+        Assert.Equal(9, fixture.Requests.ReadBallVisibility()!.MeasurementNoise);
     }
 
     /// <summary>表示後に別の設定を適用した場合、古い画面から現在値と同じ変更を送っても拒否します。</summary>
@@ -156,7 +160,7 @@ public sealed partial class TrackerBallOutputThresholdTests
         await view.Show(fixture.Options, fixture.Snapshots.GetSnapshot());
         Assert.False(await view.HasReadButton());
         Assert.Null(fixture.Requests.ReadBallVisibility());
-        Assert.False(fixture.Requests.RequestScreenBallVisibility(new("default", 0, 0, 1, 1, 10_000), new(.75)));
+        Assert.False(fixture.Requests.RequestScreenBallVisibility(new("default", 0, 0, 1, 1, 10_000, 1, 100), new(.75)));
         Assert.Equal(0, fixture.Snapshots.GetSnapshot().ProfileGeneration);
     }
 
@@ -492,7 +496,7 @@ public sealed partial class TrackerBallOutputThresholdTests
         Assert.True(capture.TryStart());
         Assert.True(capture.SetEnabled(false));
         Assert.False(requests.RequestScreenBallVisibility(old, new(.80)));
-        Assert.False(requests.RequestScreenBallVisibility(new("bad", 1, .25, 1, 1, 10_000), new(.80)));
+        Assert.False(requests.RequestScreenBallVisibility(new("bad", 1, .25, 1, 1, 10_000, 1, 100), new(.80)));
 
         await view.Refresh(options, snapshots.GetSnapshot());
         await view.Click("ボールの追跡設定を読み込む");
