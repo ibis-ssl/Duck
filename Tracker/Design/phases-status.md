@@ -4,9 +4,18 @@
 
 ## 2026-11-26 課題128 kickoff `next_command` ローカル修正
 
-公開 HEAD `d9f5d8b3728a7cdf584f64b64037e3f03f89fc61` の通常 CI で `MatchControllerWorkerTests` 9件が失敗した。Linux match image に対応する上流 GC `e267c58abfe351b4051cd28e9380e60de6c028bb` の PREPARE UDP 生成を確認し、Linux wire 形の Yellow 4/2、Blue 5/2 と Windows 3.20.3 形の Yellow 4/4、Blue 5/5 の両方を受け入れる最小修正を作成した。どちらも同じ新鮮な API の KICKOFF/team/stage/score および `NORMAL_START / READY_AUTO` の照合を通す必要があり、開始後の新しい `NORMAL_START` 確認も維持する。
+キックオフ準備中、審判が送る「次の指令」は Linux 版と Windows 版で異なる。当時の公開版 `d9f5d8b3728a7cdf584f64b64037e3f03f89fc61` では、通常の CI で `MatchControllerWorkerTests` の9件が失敗した。当時の Linux 固定版に対応する審判の上流ソース `e267c58abfe351b4051cd28e9380e60de6c028bb` を読み、準備中の「次の指令」がどう決まるかを確かめた。
 
-修正前は Linux wire 形2ケースが失敗し、Windows形2ケースは成功した。修正後の関連フィルターは112/112、`MatchControllerWorkerTests` は17/17、`RuntimeIdentityControlNonCooperativeLivenessTests` は4/4成功した。後者で通常 CI に失敗した relay flush テストの根因は未確認で、コード変更なし。固定 image、Planner、10秒開始期限、full-match gate は変更していない。Windows と Docker Desktop の実機検証、CI再実行、実試合は未実施であり、ローカル検証は #128 完了証拠ではない。
+| 審判の版 | 黄の指令 → 次の指令 | 青の指令 → 次の指令 | 修正前の判定 |
+| --- | --- | --- | --- |
+| Linux 固定版 | 4 → 2 | 5 → 2 | 黄・青とも失敗 |
+| Windows 3.20.3 | 4 → 4 | 5 → 5 | 黄・青とも成功 |
+
+4は黄、5は青への準備指令で、2は開始の指令。手元の修正では両方の形式を受け付ける。どちらも最新の審判情報（API）でキックオフの指示と対象チーム、試合の段階、得点を照合する。開始操作が可能（`NORMAL_START / READY_AUTO`）かを確かめ、開始後にも新しい `NORMAL_START` を確認する。
+
+修正後、手元で関連試験112件がすべて通った。試験群ごとの記録でも `MatchControllerWorkerTests` は17件中17件、`RuntimeIdentityControlNonCooperativeLivenessTests` は4件中4件が成功した。後者には通常の CI で失敗した中継の出力を送り切る試験もある。この失敗の原因は特定しておらず、修正も加えていない。
+
+固定イメージ、作戦を決める Planner、開始期限の10秒、試合全体の合格条件は変えていない。Windows 実機と Docker Desktop での検証、CI の再実行、実試合は行っていない。この手元の結果だけでは課題 #128 の完了とはしない。
 
 ## 2026-11-24 課題158の通常再レビュー完了
 
