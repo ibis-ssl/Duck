@@ -59,6 +59,6 @@ includes:
 dotnet test Testing/Configuration.Composition.Tests/Configuration.Composition.Tests.csproj
 ```
 
-試験では実際の設定ファイルを読み込み、候補 `8000` と `8001` の順序、採用値 `8001` と `enabled: true`、値の行・列・出典を確認します。型の不一致、重複キー、循環、許可範囲外の取り込み、上限超過、取消、不正な `when` では部分結果を返しません。上限の対象は、深さ、ファイル数、バイト数、値の数です。
+試験では実際の設定ファイルを読み込み、候補 `8000` と `8001` の順序、採用値 `8001` と `enabled: true`、値の行・列・出典を確認します。型の不一致、重複キー、循環、許可範囲外の取り込み、上限超過、取消、不正な `when` では部分結果を返しません。深さ、ファイル数、バイト数、値の数に加え、1回の合成で `when` の評価に使う処理量の合計にも上限があります。
 
 [合成規則と上限](../Design/configuration-composition-design.md) ／ [Duck での利用設計案](../Design/duck-configuration-composition-usage.md)
