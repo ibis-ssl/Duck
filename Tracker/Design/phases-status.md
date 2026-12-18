@@ -457,24 +457,30 @@ CI停止取消修正は受付待ちの3行だけを変更し、現在の実装�
 
 - 通常レビューは `6487783bad2df5ca493efc1bf40cbde895ed2e70` に `fail / required changes`、P2所見4件。FORCE_START直前のAPI/continuation next-commandとteam一致、Referee指定座標の有限値化、counter42後のball trace分離、診断コレクション各256件の上限を実装した。上限超過時はtruncatedフラグを出す。
 - 新規テストはAPIとUDP状態不一致時のForceStart待機、非有限座標のJSONシリアライズ、counter42前ballのtrace混入防止、timeline/trace上限と最新証拠保持を含む。
-- focused tests: 41 passed。全テスト: 1,365 passed、2 skipped、8 failed。8件はWindows上で既存Linux native verifier必須テストが失敗したもの。変更対象テストの失敗なし。`git diff --check` passed。
+- 修正箇所のテストを先に実行し、続いて全テストを実行した。初回と追加検証の結果を下表に示す。初回の `git diff --check` でも差分の空白に問題はなかった。
 - ユーザーの頻度基準に照らす本番頻度統計はなく、月1回以上とは断定しない。座標・traceは#54のログ保存/解釈を正しく行うための局所修正。bounded collectionは追加診断分の保存量だけを制限する。Crane・planner・Simulatorの挙動は変更していない。
 - 修正所見の同一通常レビュー担当による確認、レビュー後のexact-HEAD CI、修正HEADの実MATCH/POST_GAME/全ログ保存は未確認。PR #122は完了・マージ条件を満たしていない。
 
-- 修正確認の対応表を実装報告と通常レビュー報告に追記。ForceStart成功→終了の合成テスト、古いSTOPでの重複送信抑止、4所見すべてのnegative/edge coverageを明示した。
-- 追加closure matrixに、ForceStart→POST_GAME、stale STOP二重送信なし、誤effect、protobuf point presence、正負Infinity、256/257/300境界のfocused testsを追加。focused 46件は成功し、全テストの結果を確認中。
+修正後のテスト結果（実行順）。「対象」は #54 の変更に関係するテストで、全テストの内数である。
 
-- 追加テストを含む全体再実行は1,370 passed、2 skipped、8 failed。8件は既存 `MatchLinuxBindPermissionsTests` のWindows/Linux環境差によるもの。focused 46件と変更関連テストは成功。
-- 直前レビューの残った #54 固有の負例と満杯時EOF final append/JSON flagのfixtureを追加。focused 53件成功。全体テストを再実行中。
-- 最終追加後のfocused testは53成功。全体は1,377成功、2 skip、8 fail（既存Windows環境のLinux verifierテストのみ）。該当する新テストはすべて成功。
-- 2cb75a7の通常レビューで残ったNextCommandForTeam null、直前readのnext-command/team null、古い/異なるstageのForceStart effect拒否テストを追加。focused 59件成功、全体テストを再実行中。
-- 最終候補のfocused 59成功、全体1,383成功・2 skip・8 fail。8件は既存Windows/Linux verifierテスト。diff check成功。
+| 検証段階 | 対象の成功 | 全体の成功 | 全体の見送り | 全体の失敗 |
+| --- | ---: | ---: | ---: | ---: |
+| 指摘4件への対応後（記録上限256件を含む） | 41件 | 1,365件 | 2件 | 8件 |
+| 試合終了までの動作などを検証 | 46件 | 1,370件 | 2件 | 8件 |
+| 指令を送らず待つ条件と、記録が満杯のときの最後の観測を検証 | 53件 | 1,377件 | 2件 | 8件 |
+| 指示先の欠落と古い状態を検証 | 59件 | 1,383件 | 2件 | 8件 |
+
+対象テストは毎回すべて成功した。全体で失敗したのは毎回同じ8件で、Linux 用の検証器が必要な既存の `MatchLinuxBindPermissionsTests` を Windows で実行したためである。
+
+- 46件の段階：実装報告と通常レビュー報告の対応表に、4件の指摘ごとの異常時と境界値の検証を記録した。試合の再開指令（`ForceStart`）から終了（`POST_GAME`）までを模した試験、古い停止通知（`STOP`）での二重送信防止、想定外の `NORMAL_START` の拒否を含む。座標の X と Y が両方ある場合と両方ない場合を比較した。正負の無限大と記録件数の境界（256・257・300件）も確認した。
+- 53件の段階：再開指令を送らずに待つ条件のテストを追加した。既存の上限（256件）まで記録が埋まっていても、読み取り終了時に最後のボール観測が残り、JSON に省略の印が出ることも確認した。
+- 59件の段階：`2cb75a7` の通常レビューを受け、指示先（`NextCommandForTeam`）がない場合と、送信直前の読み取りで次の指令や指示先がない場合を追加した。古い状態や別の試合段階の `ForceStart` を、送信した指令が反映された証拠として扱わないことも確認した。最終候補の `git diff --check` でも問題はなかった。
 
 
 ## 2026-11-09 #54 レビュー・CI状況同期
 
-- 対象HEAD `161c672675ce329e76382fa54dc139de65cebe5c` のPR CI run [42541720247](https://github.com/ibis-ssl/Duck/actions/runs/42541720247) はsuccess。PR CIではASPIRE full-stack Linux acceptance jobがskippedで、MATCH受入の証拠ではない。
-- 通常レビューは `pass_with_held`、I54-NR-001〜004は全件closed。focused 59件passed。全体テストは1,383 passed / 2 skipped / 8 failedで、8件はWindows上の既存Linux native verifier依存テスト。
+- 対象コミット `161c672675ce329e76382fa54dc139de65cebe5c` の[自動検査 42541720247](https://github.com/ibis-ssl/Duck/actions/runs/42541720247) は成功した。ただし、Linux で Aspire の構成全体を起動する受け入れ試験は見送られた。この結果だけでは試合の受け入れは確認できない。
+- 通常レビューの判定は `pass_with_held`。指摘 I54-NR-001〜004 はすべて対応済み。変更に関係する59件はすべて成功したが、全体では成功1,383件、見送り2件、失敗8件だった。失敗は上表と同じ既存テストによる。
 - HEAD 161cのLinux MATCH、POST_GAME、失敗時を含む全ログ保存は未実施。旧run 42532919016はMaximumTimeReached / counter43 / POST_GAME未達 / fullMatchPassed=falseであり、現HEADの成功証拠にはしない。PR #122本文を現状に合わせて更新・読み戻し済み。PRはDraft/base task/issue50-aspire-006g、未マージ。
 - ローカルDocker CLIはPATH上で利用不可。既存Linux mode=match workflowはPython 3の既存テストと受入検証スクリプトを実行するため、Pythonを使わない指示と衝突し、起動していない。HEAD 161cの実パケット受入は未完了。
 
