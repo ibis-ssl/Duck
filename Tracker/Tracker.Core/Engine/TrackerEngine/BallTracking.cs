@@ -8,16 +8,15 @@ public sealed partial class TrackerEngine
     /// <summary>
     /// camera ごとの ball observation を既存 track に割り当て、未観測 track は予測または破棄する。
     /// </summary>
-    private HashSet<int> UpdateCameraBallTrackStates(
+    private (HashSet<int> Observed, List<BallTrackState> Predicted) UpdateCameraBallTrackStates(
         TrackerEngineSettings settings,
         IReadOnlyList<BufferedDetection> orderedDetections,
         long frameTimestampNs)
     {
         var observedTrackIds = new HashSet<int>();
 
-        foreach (var cameraGroup in orderedDetections
-                     .GroupBy(detection => detection.CameraId)
-                     .OrderBy(group => group.Key))
+        var byCamera = orderedDetections.ToLookup(detection => detection.CameraId);
+        foreach (var cameraGroup in byCamera.OrderBy(group => group.Key))
         {
             var availableTracks = cameraBallTrackStates.Values
                 .Where(track => track.CameraId == cameraGroup.Key)
@@ -87,6 +86,7 @@ public sealed partial class TrackerEngine
             }
         }
 
+        var predicted = new List<BallTrackState>();
         foreach (var existingEntry in cameraBallTrackStates.ToList())
         {
             if (observedTrackIds.Contains(existingEntry.Key))
@@ -101,10 +101,20 @@ public sealed partial class TrackerEngine
                 continue;
             }
 
-            cameraBallTrackStates[existingEntry.Key] = predictedState;
+            predicted.Add(predictedState);
+            // 出力は組の最終時刻を使うが、未検出のカメラは自分の撮影時刻までしか進めない。
+            var updateTimeNs = cameraUpdates
+                ? byCamera[predictedState.CameraId].FirstOrDefault()?.EventTimestampNs
+                : frameTimestampNs;
+            if (updateTimeNs is long timeNs)
+            {
+                cameraBallTrackStates[existingEntry.Key] = timeNs == frameTimestampNs
+                    ? predictedState
+                    : CreatePredictedBallTrackState(settings, existingEntry.Value, timeNs) ?? existingEntry.Value;
+            }
         }
 
-        return observedTrackIds;
+        return (observedTrackIds, predicted);
     }
 
     /// <summary>
@@ -192,16 +202,17 @@ public sealed partial class TrackerEngine
     /// </summary>
     private List<MergedBallState> CollectMergedBallStates(
         TrackerEngineSettings settings,
-        HashSet<int> observedBallTrackIds)
+        HashSet<int> observedBallTrackIds,
+        List<BallTrackState> staleStates,
+        long frameTimestampNs)
     {
         var freshStates = cameraBallTrackStates.Values
             .Where(state => observedBallTrackIds.Contains(state.LocalTrackId))
+            // 位置をまとめる時刻だけを合わせ、カメラ別の速度計算の基準は実際の撮影時刻に残す。
+            .Select(state => cameraUpdates ? PredictBallTrackState(settings, state, frameTimestampNs) : state)
             .OrderBy(state => state.LocalTrackId)
             .ToList();
-        var staleStates = cameraBallTrackStates.Values
-            .Where(state => !observedBallTrackIds.Contains(state.LocalTrackId))
-            .OrderBy(state => state.LocalTrackId)
-            .ToList();
+        staleStates.Sort((left, right) => left.LocalTrackId.CompareTo(right.LocalTrackId));
         var clusters = BuildBallClusters(settings, freshStates);
         var freshClusterCount = clusters.Count;
 
@@ -308,21 +319,24 @@ public sealed partial class TrackerEngine
     /// </summary>
     private List<MergedBallState> AssignMergedBallIdentity(
         TrackerEngineSettings settings,
-        List<MergedBallState> mergedStates)
+        List<MergedBallState> mergedStates,
+        long frameTimestampNs)
     {
         var assignedStates = new List<MergedBallState>();
         var unmatchedPreviousStates = mergedBallIdentityStates.Values.ToDictionary(state => state.InternalTrackId);
 
         foreach (var mergedState in mergedStates.OrderBy(state => state.XMm).ThenBy(state => state.YMm))
         {
+            // 予測済みの球を二重に進めないよう、位置が表す時刻どうしで照合する。
+            var targetTimestampNs = cameraUpdates ? frameTimestampNs : mergedState.LastVisibleTimestampNs;
             var matchedPreviousState = unmatchedPreviousStates.Values
                 .Select(
                     previousState => new
                     {
                         State = previousState,
                         DistanceMm = GetDistanceMm(
-                            GetPredictedMergedBallXMm(previousState, mergedState.LastVisibleTimestampNs),
-                            GetPredictedMergedBallYMm(previousState, mergedState.LastVisibleTimestampNs),
+                            GetPredictedMergedBallXMm(previousState, targetTimestampNs),
+                            GetPredictedMergedBallYMm(previousState, targetTimestampNs),
                             mergedState.XMm,
                             mergedState.YMm),
                     })
@@ -349,7 +363,7 @@ public sealed partial class TrackerEngine
                 assignedState.YMm,
                 assignedState.VXMmPerS,
                 assignedState.VYMmPerS,
-                assignedState.LastVisibleTimestampNs);
+                cameraUpdates ? frameTimestampNs : assignedState.LastVisibleTimestampNs);
         }
 
         return assignedStates;
@@ -357,12 +371,12 @@ public sealed partial class TrackerEngine
 
     private static double GetPredictedMergedBallXMm(MergedBallIdentityState state, long targetTimestampNs)
     {
-        return state.XMm + (state.VXMmPerS * GetPredictionDeltaSeconds(state.LastVisibleTimestampNs, targetTimestampNs));
+        return state.XMm + (state.VXMmPerS * GetPredictionDeltaSeconds(state.PositionTimestampNs, targetTimestampNs));
     }
 
     private static double GetPredictedMergedBallYMm(MergedBallIdentityState state, long targetTimestampNs)
     {
-        return state.YMm + (state.VYMmPerS * GetPredictionDeltaSeconds(state.LastVisibleTimestampNs, targetTimestampNs));
+        return state.YMm + (state.VYMmPerS * GetPredictionDeltaSeconds(state.PositionTimestampNs, targetTimestampNs));
     }
 
     private static double GetPredictionDeltaSeconds(long sourceTimestampNs, long targetTimestampNs)
@@ -394,6 +408,52 @@ public sealed partial class TrackerEngine
             LastVisibleTimestampNs = state.LastVisibleTimestampNs,
             Quality = state.Quality,
         };
+    }
+
+    // 一台だけが遠方に新しい球を見つけたときは、直前の主球がまだ追跡可能ならそちらを使う。
+    // 別のカメラが同意するか、別の撮影でも同じ候補を確認すれば実際の再配置として採用する。
+    private void SelectCameraPrimaryBall(List<BallOutputCandidate> candidates, TrackedBallState? previous)
+    {
+        if (previous is null || candidates.Count == 0)
+        {
+            pendingPrimaryBallId = null;
+            return;
+        }
+        var previousIndex = candidates.FindIndex(c => c.TrackedBall.InternalTrackId == previous.InternalTrackId);
+        var next = candidates[0].MergedBall;
+        if (previousIndex < 0 || (previousIndex == 0 && next.HasFreshObservation))
+        {
+            pendingPrimaryBallId = null;
+            return;
+        }
+        if (previousIndex == 0)
+        {
+            return;
+        }
+
+        // 二台が一致しても、直前まで主球を見ていた別のカメラが未着なら交代を急がない。
+        var retained = candidates[previousIndex];
+        if (next.HasFreshObservation && next.SourceCameraIds.Count > 1
+            && (replayArrivalOrder is null || retained.MergedBall.SourceCameraIds.All(next.SourceCameraIds.Contains)))
+        {
+            pendingPrimaryBallId = null;
+            return;
+        }
+
+        // 未確定の二枚の間に、後着した別カメラの観測が差し込まれることがある。
+        // 単独の撮影が期限を過ぎても、同じ組に後着する別カメラがあれば判定は変わり得る。
+        if (replayArrivalOrder is null && next.HasFreshObservation)
+        {
+            if (next.InternalTrackId == pendingPrimaryBallId)
+            {
+                pendingPrimaryBallId = null;
+                return;
+            }
+            pendingPrimaryBallId = next.InternalTrackId;
+        }
+
+        candidates.RemoveAt(previousIndex);
+        candidates.Insert(0, retained);
     }
 
     private static bool IsFreshPreviousPrimaryBall(BallOutputCandidate candidate, TrackedBallState? previousPrimaryBall)
@@ -507,5 +567,5 @@ public sealed partial class TrackerEngine
         double YMm,
         double VXMmPerS,
         double VYMmPerS,
-        long LastVisibleTimestampNs);
+        long PositionTimestampNs);
 }

@@ -17,6 +17,26 @@ internal sealed class RobotTrackingPipeline(
     private readonly Dictionary<int, CameraSamples> latestByCamera = [];
     private readonly List<ErForceCandidate> candidates = [];
 
+    internal RobotTrackingPipeline CopyForReplay()
+    {
+        var copy = new RobotTrackingPipeline(blocks, trace, tape, startNs, keepHistory, preferFreshCamera,
+            rememberPublishedPositions)
+        {
+            productStarted = productStarted,
+            handoff = handoff,
+            lastFilterId = lastFilterId,
+        };
+        foreach (var (camera, samples) in latestByCamera)
+        {
+            copy.latestByCamera.Add(camera, samples);
+        }
+        foreach (var candidate in candidates)
+        {
+            copy.candidates.Add(candidate.CopyForReplay());
+        }
+        return copy;
+    }
+
     private static bool InDifferentMotion(ErForceCandidate old, ErForceCandidate fresh, long timeNs)
     {
         var a = old.Peek(timeNs);
