@@ -66,7 +66,8 @@ builder.Services.AddSingleton(serviceProvider =>
 builder.Services.AddSingleton(serviceProvider =>
     new VisionPacketCaptureRuntimeControl(
         serviceProvider.GetRequiredService<IOptions<VisionReceiverOptions>>().Value.PacketCapture.Enabled,
-        allowEnable: !replayOnly, changeCapture: serviceProvider.GetRequiredService<DebugCaptureRecorder>().SetRecording));
+        allowEnable: !replayOnly, changeCapture: serviceProvider.GetRequiredService<DebugCaptureRecorder>().SetRecording,
+        endWithoutSaving: serviceProvider.GetRequiredService<DebugCaptureRecorder>().EndWithoutSaving));
 builder.Services.AddSingleton<DebugCaptureRecorder>();
 builder.Services.AddSingleton<IVisionCaptureInput>(sp => sp.GetRequiredService<DebugCaptureRecorder>());
 builder.Services.AddSingleton<ISampleCaptureInput>(sp => sp.GetRequiredService<DebugCaptureRecorder>());
@@ -92,6 +93,7 @@ builder.Services.AddSingleton<TrackerCoordinator>();
 builder.Services.AddSingleton<TrackerDiagnosticsLogReader>();
 builder.Services.AddSingleton<TrackerRenderSnapshotLogReader>();
 builder.Services.AddSingleton<TrackerDiagnosticsComparisonViewStateReader>();
+builder.Services.AddSingleton<ITrackerProfileSwitchAdmission>(sp => sp.GetRequiredService<VisionPacketCaptureRuntimeControl>());
 builder.Services.AddSingleton<TrackerProfileRequestService>();
 builder.Services.AddSingleton<VisionPacketStore>();
 builder.Services.AddSingleton<VisionLiveComparisonSnapshotComposer>();

@@ -90,7 +90,7 @@ internal sealed class DebugCaptureArchive : IDisposable
 
     internal void RecordFailure(Exception error) => failure ??= error;
 
-    internal string Complete(DateTimeOffset stopped, JsonElement expectedSettings)
+    internal SealedCapture Seal(DateTimeOffset stopped, JsonElement expectedSettings)
     {
         if (failure is not null) throw new InvalidDataException("録画に書き込み失敗があるため確定できません。", failure);
         var zero = DataKinds.ToDictionary(name => name, _ => 0);
@@ -99,9 +99,15 @@ internal sealed class DebugCaptureArchive : IDisposable
         writer!.Complete();
         writer.FlushToDisk();
         Dispose();
-        DebugCaptureValidation.Check(path + ".partial", id, counts, expectedSettings);
-        File.Move(path + ".partial", path, overwrite: false);
-        return path;
+        return new SealedCapture(path, id, new Dictionary<string,int>(counts), expectedSettings.Clone());
+    }
+
+    /// <summary>追記を終えた同じ一時ファイルを、毎回再検査してから上書きせずに公開します。</summary>
+    internal sealed record SealedCapture(string FinalPath, string Id, IReadOnlyDictionary<string,int> Counts, JsonElement Settings)
+    {
+        internal void Verify() => DebugCaptureValidation.Check(FinalPath + ".partial", Id, Counts, Settings);
+
+        internal void Publish() => File.Move(FinalPath + ".partial", FinalPath, overwrite: false);
     }
 
     /// <summary>書き込み先を閉じます。一時ファイルを完成名に変更する処理は行いません。</summary>

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using Fizzy.McapSharp;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Primitives;
 using Tracker.Core;
@@ -51,6 +52,9 @@ internal sealed class DebugCaptureRecorder : IVisionCaptureInput, ITrackerCaptur
     private readonly string prefix;
     private readonly Func<IChangeToken>? getReloadToken;
     private ActiveRecording? active;
+    // 録画の書き込みは再開しない。検証後の同じファイルのみ公開を再試行できる。
+    private DebugCaptureArchive.SealedCapture? pendingPublication;
+    private InvalidDataException? invalidCapture;
 
     private sealed record ActiveRecording(DebugCaptureArchive Archive, long AppliedRevision, IChangeToken? ReloadToken);
 
@@ -107,25 +111,73 @@ internal sealed class DebugCaptureRecorder : IVisionCaptureInput, ITrackerCaptur
                 lock (writerGate)
                 {
                     if (active is not null) return;
+                    if (pendingPublication is not null)
+                        throw new IOException("前回の公開を再試行するか、未保存のまま終了してください。");
                     var token = getReloadToken?.Invoke();
                     var initial = settings();
                     DebugCaptureValidation.CheckSettings(initial.Value);
                     active = new ActiveRecording(new DebugCaptureArchive(directory, prefix, DateTimeOffset.UtcNow, initial.Value),
                         initial.Revision, token);
+                    invalidCapture = null;
                 }
                 return;
             }
 
             // 受け付け済みの書き込みを待って録画を切り離し、確定中は受信側を待たせない。
-            var recording = DetachRecording();
-            if (recording is null) return;
-            using (recording.Archive)
+            if (invalidCapture is not null)
+                throw new InvalidDataException(invalidCapture.Message, invalidCapture);
+            if (pendingPublication is null)
             {
-                var final = settings();
-                if (final.Revision != recording.AppliedRevision || recording.ReloadToken?.HasChanged == true)
-                    throw new InvalidDataException("録画中に設定が変わったか、再読み込みされたため確定しません。");
-                recording.Archive.Complete(DateTimeOffset.UtcNow, final.Value);
+                var recording = DetachRecording()
+                    ?? throw new InvalidOperationException("確定対象の録画はありません。");
+                try
+                {
+                    using (recording.Archive)
+                    {
+                        var final = settings();
+                        if (final.Revision != recording.AppliedRevision || recording.ReloadToken?.HasChanged == true)
+                            throw new InvalidDataException("録画中に設定が変わったか、再読み込みされたため確定しません。");
+                        pendingPublication = recording.Archive.Seal(DateTimeOffset.UtcNow, final.Value);
+                    }
+                }
+                catch(Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    throw MarkInvalid(ex);
+                }
             }
+            // 読み取れないことと、読み取った結果が不正なことを区別する。
+            // 読取り・移動の失敗は封印済みのまま保留し、次回も内容検査からやり直す。
+            try { pendingPublication.Verify(); }
+            catch (Exception ex) when (ex is not OutOfMemoryException && !IsReadAccessFailure(ex)) { throw MarkInvalid(ex); }
+            pendingPublication.Publish();
+            pendingPublication = null;
+        }
+    }
+
+    private static bool IsReadAccessFailure(Exception error) => error switch
+    {
+        McapException mcap => mcap.Kind == McapErrorKind.Io,
+        EndOfStreamException => false,
+        IOException or UnauthorizedAccessException => true,
+        _ => false
+    };
+
+    private InvalidDataException MarkInvalid(Exception cause)
+    {
+        pendingPublication = null;
+        return invalidCapture = cause as InvalidDataException
+            ?? new InvalidDataException("この録画は確定できません。一時ファイルを残して終了できます。", cause);
+    }
+
+    /// <summary>失敗した録画の確定を明示的に断念します。既存ファイルと一時ファイルは削除しません。</summary>
+    internal void EndWithoutSaving()
+    {
+        lock (lifecycleGate)
+        {
+            if (pendingPublication is null && invalidCapture is null)
+                throw new InvalidOperationException("終了する未確定の録画はありません。");
+            pendingPublication = null;
+            invalidCapture = null;
         }
     }
 
@@ -196,6 +248,7 @@ internal sealed class DebugCaptureRecorder : IVisionCaptureInput, ITrackerCaptur
         lock (lifecycleGate)
         {
             DetachRecording()?.Archive.Dispose();
+            pendingPublication = null; invalidCapture = null;
         }
     }
 }

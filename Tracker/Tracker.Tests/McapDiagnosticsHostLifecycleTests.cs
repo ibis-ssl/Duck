@@ -162,7 +162,7 @@ public sealed class McapDiagnosticsHostLifecycleTests
         builder.Services.AddHostedService<DiagnosticsSampleHostedService>();
         using var host = builder.Build();
         using var enableCapture = host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStarted
-            .Register(() => captureControl.SetEnabled(true));
+            .Register(() => captureControl.TryStart());
 
         var (failure, hostReturned) = await RunWithoutPublishingAsync(host);
 

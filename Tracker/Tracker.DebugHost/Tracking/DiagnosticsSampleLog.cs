@@ -264,24 +264,25 @@ public sealed class DiagnosticsSampleLogWriter : IDisposable, Tracker.DebugHost.
     /// <summary>
     /// fixed read-side snapshot を diagnostics sample sidecar に 1 record 追記する。
     /// </summary>
-    public void CaptureSample(VisionLiveDisplayRenderSnapshot snapshot)
+    public void CaptureSample(VisionLiveDisplayRenderSnapshot snapshot) => CaptureSample(() => snapshot);
+
+    /// <summary>取得は停止を待たせず、同じ録画中に完了した標本だけを保存します。</summary>
+    internal void CaptureSample(Func<VisionLiveDisplayRenderSnapshot> acquire)
     {
-        if (!session.Enabled)
-        {
-            Stop();
+        if (session.RecordingEpoch is not long epoch)
             return;
-        }
 
-        if (writeFailed)
-        {
-            return;
-        }
-
+        var snapshot = acquire();
         lock (gate)
         {
+            // Stop もこのロックを使うため、閉鎖済みの録画から持ち越した標本は書き込めない。
+            if (writeFailed || session.RecordingEpoch != epoch)
+                return;
+
             try
             {
-                EnsureWriter(snapshot.SampledAt);
+                if (!TryEnsureWriter(snapshot.SampledAt))
+                    return;
                 var record = DiagnosticsSampleRecord.FromRenderSnapshot(recordCount, snapshot);
                 writer!.WriteLine(JsonSerializer.Serialize(record, JsonOptions));
                 recordCount++;
@@ -294,6 +295,7 @@ public sealed class DiagnosticsSampleLogWriter : IDisposable, Tracker.DebugHost.
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
             {
                 writeFailed = true;
+                session.RecordWriteFailure();
                 skippedRecordCount++;
                 errorCount++;
                 UpdateMetadata();
@@ -339,18 +341,16 @@ public sealed class DiagnosticsSampleLogWriter : IDisposable, Tracker.DebugHost.
         }
     }
 
-    /// <inheritdoc/>
     void Tracker.DebugHost.Capture.ISampleCaptureInput.CaptureOff() => Stop();
 
-    private void EnsureWriter(DateTimeOffset receivedAt)
+    private bool TryEnsureWriter(DateTimeOffset receivedAt)
     {
         if (writer is not null)
-        {
-            return;
-        }
+            return true;
 
-        var sessionState = session.EnsureStarted(receivedAt)
-            ?? throw new InvalidOperationException("Diagnostics sample capture session is disabled.");
+        var sessionState = session.EnsureStarted(receivedAt);
+        if (sessionState is null)
+            return false;
         capturePath = sessionState.DiagnosticsSampleSidecarPath;
         var directory = Path.GetDirectoryName(capturePath);
         if (!string.IsNullOrEmpty(directory))
@@ -360,6 +360,7 @@ public sealed class DiagnosticsSampleLogWriter : IDisposable, Tracker.DebugHost.
 
         writer = new StreamWriter(new FileStream(capturePath, FileMode.CreateNew, FileAccess.Write, FileShare.Read));
         logger.LogInformation("Writing diagnostics samples to {CapturePath}", capturePath);
+        return true;
     }
 
     private void UpdateMetadata()

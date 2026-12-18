@@ -113,13 +113,16 @@ public sealed class TrackerPacketSnapshotLogWriter : IDisposable, Tracker.DebugH
         string sourceRole = "unknown",
         string? sourceLabel = null)
     {
+        if (session.RecordingEpoch is not long epoch)
+            return;
+
         var record = TrackerPacketSnapshotRecord.FromPacket(
             packet,
             receivedAt,
             remoteEndpoint,
             sourceRole,
             sourceLabel);
-        Append(record);
+        Append(record, epoch);
     }
 
     /// <summary>
@@ -132,20 +135,24 @@ public sealed class TrackerPacketSnapshotLogWriter : IDisposable, Tracker.DebugH
         string sourceRole = "unknown",
         string? sourceLabel = null)
     {
+        var epoch = session.RecordingEpoch;
         try
         {
             var packet = TrackerWrapperPacket.Parser.ParseFrom(payload);
-            CapturePacket(packet, receivedAt, remoteEndpoint, sourceRole, sourceLabel);
+            if (epoch is long activeEpoch)
+                Append(TrackerPacketSnapshotRecord.FromPacket(packet, receivedAt, remoteEndpoint, sourceRole, sourceLabel), activeEpoch);
             return true;
         }
         catch (Exception ex) when (ex is InvalidProtocolBufferException or ArgumentException)
         {
             lock (gate)
             {
-                _ = session.EnsureStarted(receivedAt);
-                skippedRecordCount++;
-                errorCount++;
-                UpdateMetadata();
+                if (epoch.HasValue && session.RecordingEpoch == epoch && session.EnsureStarted(receivedAt) is not null)
+                {
+                    skippedRecordCount++;
+                    errorCount++;
+                    UpdateMetadata();
+                }
             }
 
             logger.LogWarning(ex, "Skipped invalid tracker packet snapshot payload from {RemoteEndpoint}", remoteEndpoint);
@@ -158,22 +165,21 @@ public sealed class TrackerPacketSnapshotLogWriter : IDisposable, Tracker.DebugH
     /// </summary>
     public void Append(TrackerPacketSnapshotRecord record)
     {
-        if (!session.Enabled)
-        {
-            Stop();
-            return;
-        }
+        if (session.RecordingEpoch is long epoch)
+            Append(record, epoch);
+    }
 
-        if (writeFailed)
-        {
-            return;
-        }
-
+    private void Append(TrackerPacketSnapshotRecord record, long epoch)
+    {
         lock (gate)
         {
+            if (writeFailed || session.RecordingEpoch != epoch)
+                return;
+
             try
             {
-                EnsureWriter(record.ReceivedAt);
+                if (!TryEnsureWriter(record.ReceivedAt))
+                    return;
                 var normalizedRecord = record.EnsureSemanticSummary();
                 writer!.WriteLine(JsonSerializer.Serialize(normalizedRecord, JsonOptions));
                 var recordIndex = recordCount;
@@ -189,6 +195,7 @@ public sealed class TrackerPacketSnapshotLogWriter : IDisposable, Tracker.DebugH
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or FormatException or InvalidProtocolBufferException)
             {
                 writeFailed = true;
+                session.RecordWriteFailure();
                 skippedRecordCount++;
                 errorCount++;
                 UpdateMetadata();
@@ -235,7 +242,9 @@ public sealed class TrackerPacketSnapshotLogWriter : IDisposable, Tracker.DebugH
     /// <summary>
     /// capture writer と session を停止し、次回 capture 時に新しい file を開始できる状態へ戻す。
     /// </summary>
-    public void Stop()
+    public void Stop() => Stop(closeSession: true);
+
+    internal void Stop(bool closeSession)
     {
         lock (gate)
         {
@@ -248,19 +257,19 @@ public sealed class TrackerPacketSnapshotLogWriter : IDisposable, Tracker.DebugH
             errorCount = 0;
             sources.Clear();
             latestSnapshotsBySource.Clear();
-            session.Stop();
+            if (closeSession)
+                session.Stop();
         }
     }
 
-    private void EnsureWriter(DateTimeOffset receivedAt)
+    private bool TryEnsureWriter(DateTimeOffset receivedAt)
     {
         if (writer is not null)
-        {
-            return;
-        }
+            return true;
 
-        var sessionState = session.EnsureStarted(receivedAt)
-            ?? throw new InvalidOperationException("Tracker packet snapshot capture session is disabled.");
+        var sessionState = session.EnsureStarted(receivedAt);
+        if (sessionState is null)
+            return false;
         capturePath = sessionState.TrackerSnapshotSidecarPath;
         var directory = Path.GetDirectoryName(capturePath);
         if (!string.IsNullOrEmpty(directory))
@@ -270,6 +279,7 @@ public sealed class TrackerPacketSnapshotLogWriter : IDisposable, Tracker.DebugH
 
         writer = new StreamWriter(new FileStream(capturePath, FileMode.CreateNew, FileAccess.Write, FileShare.Read));
         logger.LogInformation("Writing tracker packet snapshots to {CapturePath}", capturePath);
+        return true;
     }
 
     private void UpdateSource(TrackerPacketSnapshotRecord record, int recordIndex)

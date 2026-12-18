@@ -37,6 +37,7 @@ public sealed partial class TrackerCoordinator
     private PendingProfileSwitchRequest? inFlightRequest;
     private int nextRequestVersion = 1;
     private bool isProcessingUpdate;
+    private bool guardedSwitchNeedsRecovery;
 
     /// <summary>
     /// tracker engine と配信先を受け取り、初期 publisher 設定を適用する。
@@ -87,39 +88,57 @@ public sealed partial class TrackerCoordinator
         _ = RequestProfileSwitchWithResult(targetOptions, receivedAt, runtimeOverrides);
     }
 
-    /// <summary>Apply a control-only switch when idle and return its actual engine result.</summary>
+    /// <summary>処理中でなければ設定を直ちに反映し、エンジンの結果を返します。</summary>
     public TrackerUpdateResult? RequestProfileSwitchWithResult(
         TrackerRuntimeResolvedOptions targetOptions,
         DateTimeOffset receivedAt,
         TrackerRuntimeOverrides? runtimeOverrides = null)
+        => RequestProfileSwitchWithResult(targetOptions, receivedAt, runtimeOverrides, null);
+
+    /// <summary>任意の予約を未処理の要求と一緒に保持し、適用・置換・破棄の際に解放します。</summary>
+    public TrackerUpdateResult? RequestProfileSwitchWithResult(
+        TrackerRuntimeResolvedOptions targetOptions,
+        DateTimeOffset receivedAt,
+        TrackerRuntimeOverrides? runtimeOverrides,
+        ITrackerProfileSwitchPermit? permit)
     {
         lock (gate)
         {
-            var normalizedTarget = TrackerRuntimeOptionsCloner.CloneResolvedOptions(targetOptions);
-            var normalizedRuntimeOverrides = runtimeOverrides is null
-                ? new TrackerRuntimeOverrides()
-                : TrackerRuntimeOptionsCloner.CloneRuntimeOverrides(runtimeOverrides);
-            if (TrackerRuntimeResolvedOptionsComparer.AreResolvedOptionsEquivalent(desiredOptions, normalizedTarget) &&
-                TrackerRuntimeResolvedOptionsComparer.AreRuntimeOverridesEquivalent(desiredRuntimeOverrides, normalizedRuntimeOverrides) &&
-                pendingRequest is null &&
-                inFlightRequest is null)
+            try
             {
-                return null;
+                var normalizedTarget = TrackerRuntimeOptionsCloner.CloneResolvedOptions(targetOptions);
+                var normalizedRuntimeOverrides = runtimeOverrides is null
+                    ? new TrackerRuntimeOverrides()
+                    : TrackerRuntimeOptionsCloner.CloneRuntimeOverrides(runtimeOverrides);
+                if (!guardedSwitchNeedsRecovery &&
+                    TrackerRuntimeResolvedOptionsComparer.AreResolvedOptionsEquivalent(desiredOptions, normalizedTarget) &&
+                    TrackerRuntimeResolvedOptionsComparer.AreRuntimeOverridesEquivalent(desiredRuntimeOverrides, normalizedRuntimeOverrides) &&
+                    pendingRequest is null &&
+                    inFlightRequest is null)
+                {
+                    return null;
+                }
+
+                pendingRequest?.Permit?.Dispose();
+                pendingRequest = new PendingProfileSwitchRequest(
+                    nextRequestVersion++,
+                    normalizedTarget,
+                    normalizedRuntimeOverrides,
+                    permit);
+                permit = null;
+
+                if (isProcessingUpdate)
+                {
+                    return null;
+                }
+
+                return ExecuteUpdates(packet: null, receivedAt, explicitProfileSwitchRequest: null);
             }
-
-            desiredOptions = normalizedTarget;
-            desiredRuntimeOverrides = normalizedRuntimeOverrides;
-            pendingRequest = new PendingProfileSwitchRequest(
-                nextRequestVersion++,
-                normalizedTarget,
-                normalizedRuntimeOverrides);
-
-            if (isProcessingUpdate)
+            finally
             {
-                return null;
+                // 同値または検証失敗でキューに所有権を渡さなかった予約だけ戻す。
+                permit?.Dispose();
             }
-
-            return ExecuteUpdates(packet: null, receivedAt, explicitProfileSwitchRequest: null);
         }
     }
 
@@ -160,6 +179,21 @@ public sealed partial class TrackerCoordinator
                     LatePacketDropCount = latePacketDropCount,
                 },
             };
+        }
+        catch
+        {
+            if (inFlightRequest?.Permit is { } activePermit)
+            {
+                inFlightRequest = null;
+                RecordGuardedSwitchResult(activePermit, completed: false);
+                activePermit.Dispose();
+            }
+            if (pendingRequest?.Permit is { } pendingPermit)
+            {
+                pendingRequest = null;
+                pendingPermit.Dispose();
+            }
+            throw;
         }
         finally
         {

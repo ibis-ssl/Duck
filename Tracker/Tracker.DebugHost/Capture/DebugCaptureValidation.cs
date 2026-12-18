@@ -10,16 +10,30 @@ namespace Tracker.DebugHost.Capture;
 internal static class DebugCaptureValidation
 {
     internal static void Check(string file, string id, IReadOnlyDictionary<string, int> expected, JsonElement expectedSettings)
-        => Visit(new McapReaderFactory(file), null, id, expected, expectedSettings);
+    {
+        // ライブラリにパスを渡すと、OS の読取り拒否も非構造化の Binding エラーに変わる。
+        // 開く操作を .NET 側に置き、内容の検査は開いた同じファイルに対して行う。
+        using var stream = File.OpenRead(file);
+        var declared = ReadValidatedChannels(McapReaderFactory.OpenRecords(stream, leaveOpen: true, options: McapReaderOptions.Strict));
+        stream.Position = 0;
+        using var messages = McapReaderFactory.OpenMessages(stream, new McapMessageFilter(), leaveOpen: true);
+        VisitMessages(declared, messages.ReadMessages(), null, id, expected, expectedSettings);
+    }
 
     // 受け取った行は検査途中の仮データ。最後の確定記録を検証して戻るまでは画面に渡さない。
-    internal static void Visit(McapReaderFactory reader, Action<string, int, DateTimeOffset, JsonElement>? visit,
+    internal static void Visit(McapReaderFactory reader, Action<string, int, DateTimeOffset, JsonElement> visit)
+    {
+        var declared = ReadValidatedChannels(reader.OpenRecords(McapReaderOptions.Strict));
+        VisitMessages(declared, reader.ReadMessages(new McapMessageFilter()), visit);
+    }
+
+    private static void VisitMessages(IEnumerable<string> declared, IEnumerable<McapMessage> messages,
+        Action<string, int, DateTimeOffset, JsonElement>? visit,
         string? id = null, IReadOnlyDictionary<string, int>? expected = null, JsonElement? expectedSettings = null)
     {
-        CheckFileIntegrity(reader);
         var kinds = DebugCaptureArchive.DataKinds;
-        var declared = reader.ReadChannels().Select(c => c.Topic).Order(StringComparer.Ordinal).ToArray();
-        Require(declared.SequenceEqual(kinds.Prepend("manifest").Select(k => DebugCaptureArchive.Prefix + k).Order(StringComparer.Ordinal)));
+        Require(declared.Order(StringComparer.Ordinal)
+            .SequenceEqual(kinds.Prepend("manifest").Select(k => DebugCaptureArchive.Prefix + k).Order(StringComparer.Ordinal)));
         var counts = kinds.ToDictionary(name => name, _ => 0);
         int next = 0;
         var samples = new Dictionary<int, (int Index, DateTimeOffset Time)>();
@@ -28,7 +42,7 @@ internal static class DebugCaptureValidation
         var start = default(DateTimeOffset);
         bool complete = false;
         var aligned = new HashSet<(int Sample, string Source)>();
-        foreach (var message in reader.ReadMessages(new McapMessageFilter()))
+        foreach (var message in messages)
         {
             using var json = JsonDocument.Parse(message.Data, new JsonDocumentOptions { AllowDuplicateProperties = false });
             var row = json.RootElement;
@@ -118,16 +132,25 @@ internal static class DebugCaptureValidation
     }
 
     // 通常の MCAP は CRC=0（検査なし）を許すが、完成した DebugHost 録画の v1 は両方を必須とする。
-    private static void CheckFileIntegrity(McapReaderFactory reader)
+    private static string[] ReadValidatedChannels(McapChunkFlattener scan)
     {
-        using var scan = reader.OpenRecords(McapReaderOptions.Strict);
-        bool dataCrc = false, summaryCrc = false;
-        foreach (var row in scan.ReadRecords())
+        using (scan)
         {
-            if (row.Opcode == (byte)McapOpcode.DataEnd) dataCrc = ((McapDataEnd)McapRecords.Parse(row.Opcode, row.Data)).DataSectionCrc != 0;
-            if (row.Opcode == (byte)McapOpcode.Footer) summaryCrc = ((McapFooter)McapRecords.Parse(row.Opcode, row.Data)).SummaryCrc != 0;
+            var channels = new Dictionary<ushort, string>();
+            bool dataCrc = false, summaryCrc = false;
+            foreach (var row in scan.ReadRecords())
+            {
+                if (row.Opcode == (byte)McapOpcode.Channel)
+                {
+                    var channel = (McapChannelRecord)McapRecords.Parse(row.Opcode, row.Data);
+                    channels.TryAdd(channel.Id, channel.Topic);
+                }
+                if (row.Opcode == (byte)McapOpcode.DataEnd) dataCrc = ((McapDataEnd)McapRecords.Parse(row.Opcode, row.Data)).DataSectionCrc != 0;
+                if (row.Opcode == (byte)McapOpcode.Footer) summaryCrc = ((McapFooter)McapRecords.Parse(row.Opcode, row.Data)).SummaryCrc != 0;
+            }
+            Require(scan.IsFullyValidated && dataCrc && summaryCrc, "録画のデータ部または要約部の検査値がありません。");
+            return channels.Values.ToArray();
         }
-        Require(scan.IsFullyValidated && dataCrc && summaryCrc, "録画のデータ部または要約部の検査値がありません。");
     }
 
     internal static void CheckSettings(JsonElement s)

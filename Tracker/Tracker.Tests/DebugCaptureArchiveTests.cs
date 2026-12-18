@@ -192,7 +192,13 @@ public sealed partial class DebugCaptureArchiveTests(TrackerContractFixture fixt
             Assert.Equal((byte)1, ReadOnlyVisionByte(rows));
         }
 
-        Assert.True(capture.SetEnabled(true));
+        if (settingsChanged)
+        {
+            Assert.False(capture.SetEnabled(true));
+            Assert.True(capture.ApplyAction(CaptureAction.StartAfterUnsaved, capture.GetActions().Version));
+        }
+        else
+            Assert.True(capture.SetEnabled(true));
         recorder.Capture([3], endpoint, DateTimeOffset.UtcNow);
         Assert.True(capture.SetEnabled(false));
         var nextRows = Read(Assert.Single(Directory.GetFiles(folder, "*.mcap").Except(previous)));
@@ -257,7 +263,8 @@ public sealed partial class DebugCaptureArchiveTests(TrackerContractFixture fixt
         Assert.NotNull(capture.LastError);
         Assert.Single(Directory.GetFiles(folder, "*.mcap.partial"));
         Assert.Empty(Directory.GetFiles(folder, "*.mcap"));
-        Assert.True(capture.SetEnabled(true));
+        Assert.False(capture.SetEnabled(true));
+        Assert.True(capture.ApplyAction(CaptureAction.StartAfterUnsaved, capture.GetActions().Version));
         Assert.True(capture.SetEnabled(false));
         Assert.Single(Directory.GetFiles(folder, "*.mcap"));
     }
@@ -350,7 +357,7 @@ public sealed partial class DebugCaptureArchiveTests(TrackerContractFixture fixt
     /// <summary>通常の制御経路と同じ設定解決器・コーディネーターから録画を構成します。</summary>
     private (DebugCaptureRecorder, TrackerProfileRequestService) Create(TrackerObservationRegion? region = null,
         IConfiguration? configuration = null, TrackerRuntimeOverrides? configuredOverrides = null,
-        TrackedSnapshotStore? snapshots = null)
+        TrackedSnapshotStore? snapshots = null, Tracker.DebugHost.Tracking.ITrackerProfileSwitchAdmission? captureAdmission = null)
     {
         var options = Options.Create(new TrackerOptions
         {
@@ -368,7 +375,7 @@ public sealed partial class DebugCaptureArchiveTests(TrackerContractFixture fixt
         var config = configuration ?? new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>
             { ["TrackerComparison:BallDistanceGateMeters"] = "0.75" }).Build();
         return (new DebugCaptureRecorder(options,vision,coordinator,initial.PublisherOptions,config),
-            new TrackerProfileRequestService(options, coordinator, snapshots));
+            new TrackerProfileRequestService(options, coordinator, snapshots, captureAdmission ?? new VisionPacketCaptureRuntimeControl(false)));
     }
 
     /// <summary>書込み側の内部状態ではなく、完成後のファイルを別の読取り器で検証します。</summary>
