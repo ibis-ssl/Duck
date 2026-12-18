@@ -113,6 +113,43 @@ dotnet run --file scripts/start-duck-simulation.cs
 
 Linux 内で受信を確認済みの構成は `--helper-free-compose` で選ぶ。`--persistent` も既存の Linux 内構成を選び、同じ構成 ID で再起動と停止を管理する。AppHost を直接起動する場合の構成選択は従来どおりとする。
 
+### Windows 標準試合で機体フィードバックを選ぶ
+
+`--play-match` の既定は `legacy` です。`--feedback-profile legacy` と明記しても同じ構成です。128 バイトの共通形式を試すときだけ、リポジトリの最上位で次を実行します。
+
+```powershell
+dotnet run --file scripts/start-duck-simulation.cs -- --play-match --feedback-profile common128
+```
+
+起動ツールと AppHost は、Simulator、CM4、Crane の対応イメージを一組で選びます。対応する版は [起動ツール](../scripts/start-duck-simulation.cs) の `ResolveWindowsMatchImages` を参照してください。表の通信は Docker 内で完結します。Windows とのビジョン・トラッカー転送の設定は変えません。
+
+| 経路 | `legacy`（既定） | `common128`（明示） |
+| --- | --- | --- |
+| Crane の指令を CM4 が受信 | `12345/UDP` | `12400 + 機体 ID` の UDP ポート |
+| Simulator から CM4 への応答 | `50100 + 機体 ID` | 128 バイトの共通形式を `50100 + 機体 ID` で受信 |
+| CM4 から Crane への帰還 | `50800 + 機体 ID` | 128 バイトの共通形式で `50100 + 機体 ID` へ再配信。`50800` 起点は使わない |
+
+`--feedback-profile` は Windows 標準試合専用です。Docker 内の試合や Windows 診断との併用、値の不足や誤記、重複指定を拒否します。
+
+`common128` は、次の AppHost 設定のいずれかが `true` の場合に起動を拒否します。
+
+| 設定名 | 有効にする処理 |
+| --- | --- |
+| `Testing:NamespaceProbe:GenerateModel` | ネットワーク名前空間の検査モデル生成 |
+| `Testing:RuntimeHostOnly` | RuntimeHost 単体 |
+| `Testing:VisionSimulationOnly` | ビジョン専用 |
+| `Testing:GameControllerVisionOnly` | Game Controller 付きのビジョン専用 |
+| `Testing:OwnedReconfiguration:Enabled` | 所有資源の再構成 |
+| `Testing:DebugHost:ReplayOnly` | DebugHost の再生専用 |
+
+環境変数では設定名の `:` を `__` に置き換えます。例えば `Testing__VisionSimulationOnly=true` が残っていると、AppHost は競合した設定名を表示し、資源を登録する前に停止します。別の構成に切り替えて続行しません。
+
+旧形式の強制指定、対応外のイメージ、予約済み UDP ポートとの重複も拒否します。
+
+共通形式を選んだ実行の `startup-mode-*.txt` には `windows_match_feedback_profile=common128` が残ります。この記録は、実通信の成功を示しません。
+
+クラウドではイメージの選択、資源の登録、競合時の停止を確認しました。**未検証**なのは Windows Docker Desktop の標準試合です。対応する 3 イメージを同時に起動し、同じ機体 ID の Crane 指令、CM4 の受理、Crane の応答受信、生ビジョンで観測する機体の動きを、一つの試合で照合します。上の [Windows 標準試合の確認記録](#windows-標準試合の確認範囲) は、共通形式の検証結果ではありません。
+
 ## 転送の契約
 
 ### 目的と責務
