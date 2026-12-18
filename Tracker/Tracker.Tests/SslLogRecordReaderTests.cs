@@ -7,10 +7,142 @@ using Duck.Testing.RefereeDriver;
 
 namespace Tracker.Tests;
 
+/// <summary>試合ログの読み取り、審判情報と観測の照合、両チームの移動とログの完全性に基づく合否を検証します。</summary>
 public sealed class SslLogRecordReaderTests
 {
     private static readonly DateTimeOffset StartedAt = new(2026, 11, 4, 2, 0, 0, TimeSpan.Zero);
 
+    private const string Commit = "0123456789abcdef0123456789abcdef01234567";
+
+    /// <summary>受信順が前後しても全カメラ・全周期と終了得点を一試合にまとめ、原文や送信元を公開しないことを確認する。</summary>
+    [Fact]
+    public void ExportsAnonymousReplayWithBothCamerasAndFinalScoreInReceiverTimeOrder()
+    {
+        var geometry = new SSL_WrapperPacket
+        {
+            Geometry = new SSL_GeometryData
+            {
+                Field = new SSL_GeometryFieldSize { FieldLength = 12000, FieldWidth = 9000 },
+                Calib = { new SSL_GeometryCameraCalibration
+                    { CameraId = 1, DerivedCameraWorldTx = -3000, DerivedCameraWorldTy = 250, DerivedCameraWorldTz = 4200 } },
+            },
+        };
+        var vision = MotionPacket(1200, -300, 700, 600);
+        vision.Detection.CameraId = 0;
+        vision.Detection.RobotsYellow[0].Orientation = 900;
+        vision.Detection.Balls.Add(new SSL_DetectionBall { X = 2000, Y = -1000 });
+        var tracker = TrackerPacket();
+        tracker.SourceName = "private-name";
+        tracker.TrackedFrame.Robots.Add(new TrackedRobot
+        {
+            RobotId = new RobotId { Id = 5, Team = Team.Blue },
+            Pos = new Vector2 { X = 1.5f, Y = -2 }, Orientation = .5f,
+        });
+        tracker.TrackedFrame.Balls.Add(new TrackedBall { Pos = new Vector3 { X = .5f, Y = .75f } });
+        var second = tracker.Clone();
+        second.TrackedFrame.FrameNumber = 2;
+        second.SourceName = "Duck";
+        var unnamed = tracker.Clone();
+        unnamed.ClearUuid();
+        unnamed.ClearSourceName();
+        var start = RefereePacket(Referee.Types.Command.NormalStart);
+        start.Stage = Referee.Types.Stage.NormalFirstHalf;
+        start.SourceIdentifier = "private-referee";
+        start.Yellow = new Referee.Types.TeamInfo { Name = "private-team", Score = 0 };
+        start.Blue = new Referee.Types.TeamInfo { Score = 0 };
+        var end = start.Clone();
+        end.Stage = Referee.Types.Stage.PostGame;
+        end.Yellow.Score = 1;
+        var archive = CreateArchive(
+            Record(4, StartedAt, geometry.ToByteArray()),
+            Record(3, StartedAt, start.ToByteArray()),
+            Record(4, StartedAt.AddMilliseconds(1), vision.ToByteArray()),
+            Record(5, StartedAt.AddMilliseconds(4), second.ToByteArray()),
+            Record(5, StartedAt.AddMilliseconds(3), tracker.ToByteArray()),
+            Record(4, StartedAt.AddMilliseconds(4), new SSL_WrapperPacket { Detection = new SSL_DetectionFrame { CameraId = 1 } }.ToByteArray()),
+            Record(5, StartedAt.AddMilliseconds(5), unnamed.ToByteArray()),
+            Record(3, StartedAt.AddSeconds(92), end.ToByteArray()));
+        using var replay = ExportReplay(archive);
+        var root = replay.RootElement;
+        Assert.Equal("gha-123-1", root.GetProperty("run_id").GetString());
+        Assert.Equal(Commit, root.GetProperty("source_commit").GetString());
+        Assert.Equal(StartedAt, root.GetProperty("time_origin_utc").GetDateTimeOffset());
+        var settings = root.GetProperty("match_settings");
+        Assert.Equal("[12,9]", settings.GetProperty("vision_field_m").GetRawText());
+        var cameras = settings.GetProperty("vision_camera_layout");
+        Assert.Equal(2, cameras.GetArrayLength());
+        Assert.Equal("[-3,0.25,4.2]", cameras[1].GetProperty("xyz_m").GetRawText());
+        var rows = root.GetProperty("observations");
+        Assert.Equal(7, rows.GetArrayLength());
+        Assert.Equal(0, rows[0].GetProperty("team_stats").GetProperty("yellow").GetProperty("score").GetInt32());
+        Assert.Equal("[[1,1.2,-0.3,null,0]]", rows[1].GetProperty("vision_yellow_robots").GetRawText());
+        Assert.Equal("[[2,-1,0]]", rows[1].GetProperty("vision_balls").GetRawText());
+        Assert.Equal(StartedAt.AddMilliseconds(3), rows[2].GetProperty("utc").GetDateTimeOffset());
+        Assert.Equal("[[5,1.5,-2,0.5]]", rows[2].GetProperty("blue_robot_xy_m").GetRawText());
+        Assert.Equal("[0.5,0.75]", rows[2].GetProperty("ball_xy_m").GetRawText());
+        Assert.Equal(2, rows[3].GetProperty("tracker_frame").GetInt32());
+        Assert.Equal(1, rows[4].GetProperty("vision_camera_id").GetInt32());
+        var source = rows[2].GetProperty("tracker_source").GetString();
+        Assert.Equal(source, rows[3].GetProperty("tracker_source").GetString());
+        Assert.Equal("送信元不明 1", source);
+        Assert.Equal("送信元情報なし", rows[5].GetProperty("tracker_source").GetString());
+        Assert.Equal("POST_GAME", rows[6].GetProperty("stage").GetString());
+        Assert.Equal(1, rows[6].GetProperty("team_stats").GetProperty("yellow").GetProperty("score").GetInt32());
+        foreach (var forbidden in new[] { "private-", "test-source", "payload", "Duck", "ibis", "ER-Force" })
+            Assert.DoesNotContain(forbidden, root.GetRawText());
+    }
+
+    /// <summary>追跡結果がないときも実測した Vision のみを残し、未知の得点をゼロとして補わないことを確認する。</summary>
+    [Fact]
+    public void ExportsVisionWithoutInventingATrackerOrMissingScores()
+    {
+        var vision = VisionPacket(new SSL_DetectionBall { X = 500, Y = 400 }).ToByteArray();
+        using var replay = ExportReplay(CreateArchive(
+            Record(3, StartedAt, RefereePacket().ToByteArray()),
+            Record(4, StartedAt.AddMilliseconds(1), vision),
+            Record(4, StartedAt.AddMilliseconds(2), vision)), """{"fullMatchPassed":false}""");
+        var rows = replay.RootElement.GetProperty("observations");
+        Assert.Equal(3, rows.GetArrayLength());
+        Assert.False(rows[0].GetProperty("team_stats").TryGetProperty("yellow", out _));
+        Assert.Equal("Vision（生座標）", rows[1].GetProperty("tracker_source").GetString());
+        Assert.Equal("Vision（生座標）", rows[2].GetProperty("tracker_source").GetString());
+    }
+
+    /// <summary>終端欠落・得点不一致・欠損アーカイブ・座標なしの記録は完走した再生ファイルとして出力しない。</summary>
+    [Fact]
+    public void RejectsUnverifiableMatchReplays()
+    {
+        var vision = VisionPacket(new SSL_DetectionBall { X = 500, Y = 400 }).ToByteArray();
+        var referee = RefereePacket();
+        referee.Stage = Referee.Types.Stage.NormalFirstHalf;
+        referee.Blue = new Referee.Types.TeamInfo { Score = 0 };
+        referee.Yellow = new Referee.Types.TeamInfo { Score = 1 };
+        byte[] Archive() => CreateArchive(
+            Record(4, StartedAt, vision),
+            Record(4, StartedAt.AddMilliseconds(1), vision),
+            Record(3, StartedAt.AddSeconds(10), referee.ToByteArray()));
+        Assert.Throws<InvalidDataException>(() => ExportReplay(Archive()));
+        referee.Stage = Referee.Types.Stage.PostGame;
+        referee.Yellow.Score = 2;
+        Assert.Throws<InvalidDataException>(() => ExportReplay(Archive()));
+        referee.Yellow.Score = 1;
+        Assert.Throws<InvalidDataException>(() => ExportReplay(CreateArchive(Record(3, StartedAt, referee.ToByteArray()))));
+        Assert.Throws<InvalidDataException>(() => ExportReplay(Archive(), """{"fullMatchPassed":true,"finalBlueScore":null,"finalYellowScore":1}"""));
+        Assert.Throws<InvalidDataException>(() => ExportReplay(CreateArchiveWithTrailingData(
+            [1, 2], Record(4, StartedAt, vision), Record(4, StartedAt.AddSeconds(1), vision), Record(3, StartedAt, referee.ToByteArray()))));
+    }
+
+    private static JsonDocument ExportReplay(byte[] archive,
+        string result = """{"fullMatchPassed":true,"finalBlueScore":0,"finalYellowScore":1}""")
+    {
+        using var source = new MemoryStream(archive);
+        using var replay = new MemoryStream();
+        using var match = JsonDocument.Parse(result);
+        SslLogMatchReplay.Write(source, replay, "gha-123-1", Commit, match.RootElement);
+        return JsonDocument.Parse(replay.ToArray());
+    }
+
+    /// <summary>試合結果の宛先ポートは整数で読み取り、データグラム長が null の場合と項目自体がない場合はどちらも null を返すことを確認します。</summary>
     [Fact]
     public void ReadsNullSimulatorResponseDatagramLengthAsUnavailable()
     {
@@ -21,6 +153,7 @@ public sealed class SslLogRecordReaderTests
         Assert.Null(MatchResultJsonReader.ReadInt32(result.RootElement, "missing"));
     }
 
+    /// <summary>初期配置の応答がなくても、送信完了後の最初のフレームと最初にボールを検出したフレームを区別して記録することを確認します。</summary>
     [Fact]
     public void CorrelatesSimulatorSetupResponseWithFirstVisionBallAfterTheSingleSetupSend()
     {
@@ -65,6 +198,7 @@ public sealed class SslLogRecordReaderTests
         Assert.Equal(0.95f, ball.Confidence);
     }
 
+    /// <summary>ボール配置の送信を一致する審判パケットに対応付け、照合期間内のボールとロボットの観測および再開の進行を記録することを確認します。</summary>
     [Fact]
     public void CorrelatesBallPlacementSendWithExactRefereePacketAndShortVisionRobotWindow()
     {
@@ -119,6 +253,7 @@ public sealed class SslLogRecordReaderTests
         Assert.False(correlation.VisionWindowTruncated);
     }
 
+    /// <summary>試合結果の JSON から配置の状態・指令番号・パケット時刻・再開の進行を読み取り、イベント欄がなければ null を返すことを確認します。</summary>
     [Fact]
     public void ReadsPlacementDispatchEvidenceFromTheSameMatchResultJsonShape()
     {
@@ -141,6 +276,7 @@ public sealed class SslLogRecordReaderTests
         Assert.Null(SslLogMotionAcceptanceVerifier.ReadBallPlacementEvents(absentEvents.RootElement));
     }
 
+    /// <summary>実行 ID や送信時刻の不備、時刻の逆転や範囲外、パケット時刻ゼロの場合は審判や Vision の記録を関連付けないことを確認します。</summary>
     [Fact]
     public void LeavesPlacementEvidenceUnconfirmedForMissingOrUnsafeDispatchIdentity()
     {
@@ -186,6 +322,7 @@ public sealed class SslLogRecordReaderTests
         }
     }
 
+    /// <summary>送信開始時刻を読み取れない場合も、その項目を null として正常な送信完了時刻を保持することを確認します。</summary>
     [Fact]
     public void LeavesOnlyPlacementCorrelationUnconfirmedForUnparseableDispatchTime()
     {
@@ -221,6 +358,7 @@ public sealed class SslLogRecordReaderTests
         }
     }
 
+    /// <summary>照合期間が UTC の下限または上限にちょうど収まる場合、時刻計算に失敗せず審判パケットの不一致を報告することを確認します。</summary>
     [Fact]
     public void AcceptsExactlySafeUtcTimestampLimitsWithoutOverflow()
     {
@@ -255,6 +393,7 @@ public sealed class SslLogRecordReaderTests
         }
     }
 
+    /// <summary>時差付きの送信時刻を UTC で照合し、開始1秒前の審判と完了2秒後の Vision は含め、その直後の観測は除くことを確認します。</summary>
     [Fact]
     public void UsesUtcTicksForOffsetDispatchAndIncludesExactWindowBoundaries()
     {
@@ -300,6 +439,7 @@ public sealed class SslLogRecordReaderTests
         Assert.Equal(sendCompletedUtc.AddSeconds(2), observedFrame.ReceivedAtUtc);
     }
 
+    /// <summary>パケット時刻が欠落またはゼロの STOP 指令2件を審判記録に数える一方、黄チームのボール配置指示とは一致しないことを確認します。</summary>
     [Fact]
     public void DoesNotMatchRefereePacketWithoutAPresentPositivePacketTimestamp()
     {
@@ -328,6 +468,7 @@ public sealed class SslLogRecordReaderTests
         Assert.True(report.RecordStreamComplete);
     }
 
+    /// <summary>指令番号またはパケット時刻が異なる場合、Vision の観測を残しても配置指示との一致や再開の進行を認めないことを確認します。</summary>
     [Theory]
     [InlineData(5u, 444UL)]
     [InlineData(4u, 443UL)]
@@ -366,6 +507,7 @@ public sealed class SslLogRecordReaderTests
         Assert.Equal("restart_progression_not_confirmed", correlation.RestartEvidenceStatus);
     }
 
+    /// <summary>配置指示の送信記録がなければ、ボールが観測されても配置と結び付けず再開の進行も未確認とすることを確認します。</summary>
     [Fact]
     public void LeavesPlacementEvidenceUnconfirmedWhenDispatchEvidenceIsMissing()
     {
@@ -385,6 +527,7 @@ public sealed class SslLogRecordReaderTests
         Assert.Equal("restart_progression_not_confirmed", correlation.RestartEvidenceStatus);
     }
 
+    /// <summary>試合終了時の診断に最後の審判指令とボール観測を残し、指令番号42からの履歴にも反映することを確認します。</summary>
     [Fact]
     public void ReportsLastRefereePacketAndLastVisionBallForEndOfMatchDiagnosis()
     {
@@ -436,6 +579,7 @@ public sealed class SslLogRecordReaderTests
         Assert.Equal(finalVisionAt, report.BallTraceAfterCounter42!.Last().ReceivedAtUtc);
     }
 
+    /// <summary>指定位置の X 座標が有限でないときは X だけを null とし、Y を保持したまま診断結果を JSON に変換できることを確認します。</summary>
     [Fact]
     public void RefereeDiagnosticCoordinatesAreNullWhenNonFiniteAndReportRemainsJsonSerializable()
     {
@@ -469,6 +613,7 @@ public sealed class SslLogRecordReaderTests
             json.RootElement.GetProperty("LastRefereePacket").GetProperty("DesignatedPositionXMillimeters").ValueKind);
     }
 
+    /// <summary>最新の審判指令に空の指定位置が届くと、前回値やゼロで補わず両座標を null とすることを確認します。</summary>
     [Fact]
     public void RefereePointWithMissingRequiredCoordinateIsNotReportedAsZero()
     {
@@ -501,6 +646,7 @@ public sealed class SslLogRecordReaderTests
         JsonDocument.Parse(JsonSerializer.Serialize(report)).Dispose();
     }
 
+    /// <summary>指令番号42以降にボールが見つからなければ、直前の観測を最後の検出として残しつつ指令以降の軌跡には含めないことを確認します。</summary>
     [Fact]
     public void Counter42BallTraceDoesNotReusePreCounterBallWhenNoLaterBallExists()
     {
@@ -517,6 +663,7 @@ public sealed class SslLogRecordReaderTests
         Assert.Empty(report.BallTraceAfterCounter42!);
     }
 
+    /// <summary>指令番号42以降の審判履歴とボール軌跡を各256件までに抑え、最新の記録を残して上限超過時だけ省略を示すことを確認します。</summary>
     [Theory]
     [InlineData(256, false)]
     [InlineData(257, true)]
@@ -556,6 +703,7 @@ public sealed class SslLogRecordReaderTests
             json.RootElement.GetProperty("BallTraceAfterCounter42Truncated").GetBoolean());
     }
 
+    /// <summary>ボール軌跡が256件に達していても、抽出間隔に満たない最後の観測を残し、記録の省略を示すことを確認します。</summary>
     [Fact]
     public void Counter42BallTraceKeepsUnsampledFinalBallWhenAlreadyAtCapacity()
     {
@@ -589,6 +737,7 @@ public sealed class SslLogRecordReaderTests
         Assert.True(json.RootElement.GetProperty("BallTraceAfterCounter42Truncated").GetBoolean());
     }
 
+    /// <summary>新しい審判・Vision 検出・トラッカーの記録を各1件復号し、3種類のうち最も古い時刻を返すことを確認します。</summary>
     [Fact]
     public void ReadsAndDecodesFreshRefereeVisionAndTrackerRecords()
     {
@@ -612,6 +761,7 @@ public sealed class SslLogRecordReaderTests
         Assert.Equal(StartedAt.AddSeconds(1), observedAtUtc);
     }
 
+    /// <summary>フィールド形状だけの入力や復号できない記録は Vision 検出に数えず、新しい入力が揃ったとは判定しないことを確認します。</summary>
     [Fact]
     public void DoesNotCountGeometryOnlyOrUndecodableRecordsAsFreshDetectionEvidence()
     {
@@ -635,6 +785,7 @@ public sealed class SslLogRecordReaderTests
             out _));
     }
 
+    /// <summary>両チームが別々のプレー区間でしか動かなければ、試合ログを最後まで読めても不合格とすることを確認します。</summary>
     [Fact]
     public void MotionAcceptanceRequiresBothTeamsToMoveInTheSameActiveCommandWindow()
     {
@@ -658,6 +809,7 @@ public sealed class SslLogRecordReaderTests
         Assert.True(report.ActiveWindows[1].TigersMoved);
     }
 
+    /// <summary>同じプレー区間で両チームが移動した完全な試合ログを合格とすることを確認します。</summary>
     [Fact]
     public void MotionAcceptancePassesWhenBothTeamsMoveInOneActiveWindow()
     {
@@ -675,6 +827,7 @@ public sealed class SslLogRecordReaderTests
         Assert.True(report.ActiveWindows.Single().TigersMoved);
     }
 
+    /// <summary>分割された複数の検出フィールドを結合して両チームが移動したとは判定せず、不合格とすることを確認します。</summary>
     [Fact]
     public void MotionAcceptanceRejectsSplitDetectionFieldsThatWouldMergeIntoBothTeamsMoving()
     {
@@ -693,6 +846,7 @@ public sealed class SslLogRecordReaderTests
         Assert.False(report.ActiveWindows.Single().TigersMoved);
     }
 
+    /// <summary>指令番号が最大値からゼロに戻ると新たなプレー区間として扱い、停止後に古い開始指令が届いても区間を増やさないことを確認します。</summary>
     [Fact]
     public void MotionAcceptanceAcceptsForwardCounterWrapAndDoesNotReopenStaleCommands()
     {
@@ -718,6 +872,7 @@ public sealed class SslLogRecordReaderTests
         Assert.True(report.ActiveWindows[1].TigersMoved);
     }
 
+    /// <summary>不正な形式の Vision パケットからは両チームとも移動したロボットを数えず、不合格とすることを確認します。</summary>
     [Fact]
     public void MalformedVisionWrapperDoesNotProvideMotionEvidence()
     {
@@ -737,6 +892,7 @@ public sealed class SslLogRecordReaderTests
         Assert.Equal(0, report.ActiveWindows.Single().TigersMovingRobotCount);
     }
 
+    /// <summary>ロボットの座標が欠けた記録を原点への移動とみなさず、両チームとも移動なしとすることを確認します。</summary>
     [Fact]
     public void MissingRobotCoordinatesCannotBeTreatedAsMovementToTheOrigin()
     {
@@ -760,6 +916,7 @@ public sealed class SslLogRecordReaderTests
         Assert.False(report.ActiveWindows.Single().TigersMoved);
     }
 
+    /// <summary>末尾のレコードが途中で切れていると、そこまでの両チームの移動記録を残してもログは不完全として不合格にすることを確認します。</summary>
     [Fact]
     public void PartialRecordTailRetainsMotionEvidenceButCannotPassAcceptance()
     {
@@ -779,6 +936,7 @@ public sealed class SslLogRecordReaderTests
         Assert.True(report.ActiveWindows.Single().TigersMoved);
     }
 
+    /// <summary>gzip の末尾情報が欠けていると、両チームの移動記録が残っていてもログは不完全として不合格にすることを確認します。</summary>
     [Fact]
     public void MissingGzipFooterCannotPassEvenWhenBothTeamsMoved()
     {
@@ -798,6 +956,7 @@ public sealed class SslLogRecordReaderTests
         Assert.True(report.ActiveWindows.Single().TigersMoved);
     }
 
+    /// <summary>完全な gzip の後に余計なデータと複製した末尾情報があれば、両チームが移動してもログを不完全として扱うことを確認します。</summary>
     [Fact]
     public void TrailingBytesAndCopiedFooterCannotPassAsACompleteGzipMember()
     {
@@ -820,6 +979,7 @@ public sealed class SslLogRecordReaderTests
         Assert.True(report.ActiveWindows.Single().TigersMoved);
     }
 
+    /// <summary>審判の指令番号が符号なし32ビットの範囲外ならプレー区間を開始せず、不合格とすることを確認します。</summary>
     [Fact]
     public void RefereeCounterOutsideUInt32RangeCannotOpenAnActiveWindow()
     {
@@ -838,6 +998,7 @@ public sealed class SslLogRecordReaderTests
         Assert.Empty(report.ActiveWindows);
     }
 
+    /// <summary>同じフレーム内でロボット ID が重複しても移動の根拠にせず、両チームとも移動なしとすることを確認します。</summary>
     [Fact]
     public void MotionAcceptanceRejectsDuplicateRobotIdsWithinAFrame()
     {
@@ -858,6 +1019,7 @@ public sealed class SslLogRecordReaderTests
         Assert.False(report.ActiveWindows.Single().TigersMoved);
     }
 
+    /// <summary>Vision 検出がコンテナ起動の1秒前のため、起動4秒後も全入力の有効期限が切れた40秒後も、新しい3種類の記録が揃ったとは判定しないことを確認します。</summary>
     [Fact]
     public void RequiresAllThreeInputTypesToBeFreshWithinCurrentContainerGeneration()
     {
@@ -880,6 +1042,7 @@ public sealed class SslLogRecordReaderTests
             out _));
     }
 
+    /// <summary>末尾の SSL レコードが不完全なら読み取りエラーを報告し、それ以前の完全な3種類の記録で鮮度を判定できることを確認します。</summary>
     [Fact]
     public void KeepsCompleteRecordsBeforeAnIncompleteSslRecordTail()
     {
@@ -903,6 +1066,7 @@ public sealed class SslLogRecordReaderTests
             out _));
     }
 
+    /// <summary>追記で分割されたトラッカーの記録が揃うと1件として読み取り、次の追記を待ち続けてキャンセルで終了することを確認します。</summary>
     [Fact]
     public async Task LiveReaderCompletesSplitRecordAfterAppendAndWaitsForMore()
     {

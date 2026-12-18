@@ -7,6 +7,7 @@ namespace Tracker.Tests;
 /// <summary>起動元の作業木選択、ログ確保、AppHost の終了値とログ回収を検証します。</summary>
 public sealed class LauncherProcessContractTests
 {
+    /// <summary>Proto の準備計画では既存の保管先を使う入力と取得が必要な入力を区別し、ファイル構成や Git のインデックスを変えないことを確認します。</summary>
     [Fact]
     public async Task ProtoPreparationPlanIdentifiesLocalAndRemoteSourcesWithoutWriting()
     {
@@ -33,6 +34,7 @@ public sealed class LauncherProcessContractTests
         Assert.Equal(indexBefore, File.ReadAllBytes(indexPath));
     }
 
+    /// <summary>通常の準備で必要な Proto がなければ、外部から取得せず作業コピーも作らずに失敗することを確認します。</summary>
     [Fact]
     public async Task NormalPreparationNeverFetchesMissingProto()
     {
@@ -175,6 +177,7 @@ public sealed class LauncherProcessContractTests
         Assert.False(Directory.Exists(cleanupAttempts[1]));
     }
 
+    /// <summary>取得中に同じ配置先へ別の保管領域が現れると、その領域を残して一時領域だけを片付け、作業コピーを作らずに中止することを確認します。</summary>
     [Fact]
     public async Task PreparedModePreservesStoreThatAppearsDuringFetch()
     {
@@ -376,6 +379,7 @@ public sealed class LauncherProcessContractTests
         Assert.Equal(0, starts);
     }
 
+    /// <summary>取得後の再確認で Protobuf の対象指定に矛盾が見つかると、一時領域を片付けて保管先にも作業コピーにも配置しないことを確認します。</summary>
     [Fact]
     public async Task PreparedModeDoesNotPlaceStoreWhenPostFetchReinspectionFails()
     {
@@ -410,6 +414,7 @@ public sealed class LauncherProcessContractTests
         await File.WriteAllTextAsync(project, contents);
     }
 
+    /// <summary>取得に失敗すると一時領域を片付け、既存の Git 設定と作業コピーのコミットおよび未変更の状態を保つことを確認します。</summary>
     [Fact]
     public async Task PreparedModeFetchFailureKeepsExistingInputAndRemovesOnlyStaging()
     {
@@ -446,6 +451,7 @@ public sealed class LauncherProcessContractTests
         Assert.Empty(await GitAsync(worktree, "status", "--porcelain=v1"));
     }
 
+    /// <summary>Protobuf の対象指定が事前に矛盾していれば、既存の設定を変えず外部取得や作業コピーの作成を行わないことを確認します。</summary>
     [Fact]
     public async Task PreparedModeDoesNotFetchWhenProtoRulesConflict()
     {
@@ -471,6 +477,7 @@ public sealed class LauncherProcessContractTests
         Assert.False(Directory.Exists(fixture.Worktree("ssl-simulation-protocol")));
     }
 
+    /// <summary>確認後に不足分だけを指定された取得元とコミットから1回取得し、既存分と合わせて2件の作業コピーを作って再実行時には取得しないことを確認します。</summary>
     [Fact]
     public async Task PreparedModeReusesExistingStoreAndPlacesOnlyTheMissingStore()
     {

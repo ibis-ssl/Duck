@@ -4,7 +4,7 @@ using Tracker.Core;
 namespace Tracker.RuntimeHost;
 
 /// <summary>
-/// RuntimeHost の周期 tick ごとに latest SSL-Vision packet を tracker coordinator へ投入する。
+/// 受信済みの SSL-Vision パケットをカメラごとにまとめて追跡へ渡す。
 /// </summary>
 public sealed class RuntimeHostOperationLoop
 {
@@ -111,6 +111,14 @@ public sealed class RuntimeHostOperationLoop
         }
     }
 
+    internal void RefreshSettings()
+    {
+        lock (gate)
+        {
+            ApplyLiveSettings();
+        }
+    }
+
     private void ApplyLiveSettings()
     {
         var observed = liveOptions?.CurrentValue;
@@ -120,7 +128,7 @@ public sealed class RuntimeHostOperationLoop
         }
 
         lastObservedOptions = observed;
-        var target = RuntimeTrackerConfigurationResolver.Resolve(observed);
+        var target = RuntimeTrackerConfigurationResolver.Resolve(observed, resolvedOptions.EngineSettings.ObservationRegion);
         // The tracking enable switch remains a startup constraint.
         target = new TrackerRuntimeResolvedOptions
         {

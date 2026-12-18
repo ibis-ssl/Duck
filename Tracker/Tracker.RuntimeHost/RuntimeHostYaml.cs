@@ -5,6 +5,7 @@ using Configuration.Composition;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Configuration.Json;
 using Microsoft.Extensions.Hosting;
+using Tracker.Core;
 
 namespace Tracker.RuntimeHost;
 
@@ -13,7 +14,10 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
 {
     private readonly Dictionary<string, ValueOrigin> origins = new(StringComparer.OrdinalIgnoreCase);
 
-    internal static async Task ConfigureAsync(HostApplicationBuilder builder, string[] args)
+    internal IReadOnlyList<(int Order, bool IsIncluded)> VisionPortSteps { get; private set; } = [];
+
+    internal static async Task ConfigureAsync(
+        HostApplicationBuilder builder, string[] args, CancellationToken cancellationToken = default)
     {
         var configuration = builder.Configuration;
         RuntimeHostCommandLine.ApplyOverrides(configuration, args);
@@ -24,10 +28,16 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
                 "appsettings.yaml");
         var request = new CompositionRequest(path, new Dictionary<string, ScalarValue>(),
             new CompositionLimits(), [Path.GetDirectoryName(path)!]);
-        var result = await new YamlConfigurationComposer().ComposeAsync(request, CancellationToken.None);
+        var result = await new YamlConfigurationComposer().ComposeAsync(request, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         if (!result.IsSuccess)
         {
-            throw new InvalidDataException(result.Diagnostics[0].Code.ToString());
+            var code = result.Diagnostics[0].Code;
+            if (code is CompositionErrorCode.FileNotFound or CompositionErrorCode.IoError)
+            {
+                throw new IOException(code.ToString());
+            }
+            throw new InvalidDataException(code.ToString());
         }
 
         var resolved = result.Configuration!;
@@ -44,6 +54,10 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
         var sources = configuration.Sources;
         var json = sources.OfType<JsonConfigurationSource>().First(source => source.Path == "appsettings.json");
         sources.Insert(sources.IndexOf(json), yaml);
+        foreach (var source in sources.OfType<JsonConfigurationSource>().ToArray())
+        {
+            sources[sources.IndexOf(source)] = new RuntimeHostJsonSource(source);
+        }
         Validate(configuration);
     }
 
@@ -53,7 +67,8 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
         var receive = configuration.GetSection(RuntimeTrackerReceiveOptions.SectionName).Get<RuntimeTrackerReceiveOptions>() ?? new();
         var host = configuration.GetSection(RuntimeHostOptions.SectionName).Get<RuntimeHostOptions>() ?? new();
         var tracker = RuntimeTrackerConfigurationResolver.Resolve(
-            configuration.GetSection(RuntimeTrackerOptions.SectionName).Get<RuntimeTrackerOptions>() ?? new());
+            configuration.GetSection(RuntimeTrackerOptions.SectionName).Get<RuntimeTrackerOptions>() ?? new(),
+            RuntimeTrackerConfigurationResolver.ReadStartupRegion(configuration));
         static bool IsIPv4(string? address) =>
             IPAddress.TryParse(address, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork;
         static bool IsOptionalIPv4(string? address) => string.IsNullOrWhiteSpace(address) || IsIPv4(address);
@@ -87,6 +102,7 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
             {
                 "VisionReceiver" => typeof(RuntimeVisionReceiverOptions),
                 "Tracker" => typeof(RuntimeTrackerOptions),
+                RuntimeTrackerConfigurationResolver.ObservationRegionKey => typeof(TrackerObservationRegion),
                 "Tracker:Receive" => typeof(RuntimeTrackerReceiveOptions),
                 "Tracker:Diagnostics" => typeof(Dictionary<string, string>),
                 "RuntimeHost" => typeof(RuntimeHostOptions),
@@ -99,6 +115,10 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
             expected = Nullable.GetUnderlyingType(expected) ?? expected;
             if (node is ConfigValue.Mapping child && expected.IsClass && expected != typeof(string))
             {
+                if (expected == typeof(TrackerObservationRegion) && child.Values.Count == 0)
+                {
+                    throw new InvalidDataException("Tracker:ObservationRegion が空です。");
+                }
                 AddMapping(child, resolved, path, key + ":", expected);
                 continue;
             }
@@ -113,12 +133,19 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
             {
                 ScalarValueKind.Boolean when expected == typeof(bool) => value.Boolean.ToString(),
                 ScalarValueKind.Integer when expected == typeof(long) || expected == typeof(int)
+                    || (parent == typeof(TrackerObservationRegion) && expected == typeof(double))
                     => value.Integer.ToString(CultureInfo.InvariantCulture),
                 ScalarValueKind.Double when expected == typeof(double) => value.Double.ToString("R", CultureInfo.InvariantCulture),
                 ScalarValueKind.String when expected == typeof(string) => value.String,
                 _ => throw new InvalidDataException()
             });
-            origins.Add(key, resolved.Values[path].AdoptedFrom);
+            var trace = resolved.Values[path];
+            origins.Add(key, trace.AdoptedFrom);
+            if (key == RuntimeHostConfigurationInspection.VisionPortKey)
+            {
+                VisionPortSteps = trace.Candidates.Select(candidate =>
+                    (candidate.Origin.ApplicationOrder, candidate.Origin.IncludePath.Count > 1)).ToArray();
+            }
         }
     }
 

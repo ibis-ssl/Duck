@@ -1,7 +1,9 @@
 namespace Tracker.Tests;
 
+/// <summary>黄チームのロボットの移動を認める観測条件と距離の境界を検証します。</summary>
 public sealed class RobotMotionAcceptanceVerifierTests
 {
+    /// <summary>基準フレームの後にロボットを検出できなくても、移動とは判定しないことを確認します。</summary>
     [Fact]
     public void FindMovement_DoesNotTreatAFrameWithoutYellowDetectionsAsMovement()
     {
@@ -13,6 +15,7 @@ public sealed class RobotMotionAcceptanceVerifierTests
         Assert.Null(movement);
     }
 
+    /// <summary>黄の別 ID と青の同じ ID を観測しても、基準にした黄のロボットの移動とは判定しないことを確認します。</summary>
     [Fact]
     public void FindMovement_RequiresTheSameTeamAndRobotIdentity()
     {
@@ -26,6 +29,7 @@ public sealed class RobotMotionAcceptanceVerifierTests
         Assert.Null(movement);
     }
 
+    /// <summary>100 mm 未満の変位は除外し、ちょうど 100 mm ならチーム・ロボット ID・移動距離を返すことを確認します。</summary>
     [Fact]
     public void FindMovement_RequiresTheMinimumDistanceAndReportsObservedMovement()
     {

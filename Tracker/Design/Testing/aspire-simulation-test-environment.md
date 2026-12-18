@@ -14,12 +14,14 @@
 
 | 経路 | AppHost／RuntimeHost の場所 | 主な資源 | 使いどころ |
 | --- | --- | --- | --- |
-| Windows `base`（引数なし） | AppHost と `Tracker.RuntimeHost` は Windows | Docker Desktop の Simulator、Game Controller、Crane、CM4 シミュレーター、UDP 転送 | 試合は手動で操作します。青の対戦 AI と自動審判は起動しません。 |
+| Windows `base`（引数なし） | AppHost と `Tracker.RuntimeHost` は Windows | Docker Desktop の Simulator、Game Controller、Crane、CM4 シミュレータ、UDP 転送 | 試合は手動で操作します。青の対戦 AI と自動審判は起動しません。 |
 | Windows `--play-match` | AppHost と `Tracker.RuntimeHost` は Windows | Docker Desktop の試合資源。対戦 AI と受動観測器は別サービス | Windows 標準試合の起動・通信・時計・終了記録。実行手順は [試験の起動手順](../../../Testing/README.md)、条件は [Windows 試合設計](../../../Testing/duck-development-udp-design.md)。 |
 | DCP `comparison` / `match` | AppHost は Windows、RuntimeHost と試験資源は Linux コンテナ | 同じ DCP 管理のブリッジに所属するコンテナ | 比較、準備確認、統合試合。登録と役割は[資源設計](aspire-apphost-resources.md)、通信は[転送設計](aspire-apphost-transport.md)。 |
 | Windows `--play-docker-match` | AppHost は Windows、RuntimeHost と標準 DCP `match` 資源は Linux コンテナ | 固定入力を確認してから DCP が起動する試合資源 | [試合前に入力と接続先を確認](aspire-apphost-match.md#起動前の確認)。 |
 
-DCP は Developer Control Plane の略で、Aspire が資源の作成・状態通知・停止を管理する起動管理機構です。DCP 自体は UDP 転送をしません。Docker Engine がコンテナを実行し、資源間通信は同じ DCP 管理ネットワーク内で行います。コンテナ内で通信を完結させる標準 DCP 経路では、Windows ホストへの UDP 公開、中継、`--network host` は設計経路に含めません。Docker Desktop の Linux 仮想環境や WSL 2 の構成変更も求めません。
+Aspire の DCP（Developer Control Plane）は、資源の作成と停止を管理し、状態を通知します。コンテナを実行するのは Docker Engine です。DCP は UDP を転送しません。
+
+標準 DCP 経路では、DCP が管理する同じネットワーク内でコンテナ同士が通信します。Windows ホストへの UDP 公開や中継は行わず、`--network host` も使いません。Docker Desktop の Linux 仮想環境や WSL 2 の設定変更も不要です。
 
 AppHost が読む [設定の入口と上書き順](aspire-apphost-yaml.md)は経路ごとの起動手順と分けています。たとえば `--play-match` は起動ツールが `base` の設定を上書きして Windows で試合を進めます。
 

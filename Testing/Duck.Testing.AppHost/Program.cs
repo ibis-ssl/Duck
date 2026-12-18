@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -51,6 +52,28 @@ if (args.Length > 0 && args[0] == "--preserve-crane-recording")
     catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or InvalidDataException)
     {
         Console.Error.WriteLine($"Could not preserve Crane recording bytes: {exception.Message}");
+        return 1;
+    }
+}
+
+if (args.Length > 0 && args[0] == "--export-match-replay")
+{
+    if (args.Length != 5)
+    {
+        Console.Error.WriteLine("Usage: Duck.Testing.AppHost --export-match-replay <archive> <result> <run-id> <commit>");
+        return 2;
+    }
+
+    try
+    {
+        using var archive = File.OpenRead(args[1]);
+        using var result = JsonDocument.Parse(File.ReadAllBytes(args[2]));
+        SslLogMatchReplay.Write(archive, Console.OpenStandardOutput(), args[3], args[4], result.RootElement);
+        return 0;
+    }
+    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+    {
+        Console.Error.WriteLine("Could not verify the match replay.");
         return 1;
     }
 }
@@ -178,6 +201,9 @@ if (args.Length > 0 && args[0] == "--summarize-autoref-input-archive")
     return summary.ReachedDecompressedEof && summary.ReadFailure is null &&
         summary.RefereeRecords > 0 && summary.VisionDetectionRecords > 0 ? 0 : 1;
 }
+
+if (AppHostConfigurationInspection.Parse(args) is { } inspection)
+    return await inspection.RunFromConsoleAsync();
 
 LauncherLogHandles.PreventChildInheritance();
 AppHostTerminationState.Reset();
@@ -727,7 +753,7 @@ if (matchRecordingEnabled && testingMode != "match")
     throw new InvalidOperationException($"{matchRecordingEnabledKey} can only be used with Testing:Mode=match.");
 }
 var simulatorIbisPort =
-    builder.Configuration["Testing:Simulator:IbisPort"]!;
+    builder.Configuration[AppHostEffectiveSettings.SimulatorPortKey]!;
 var hostRuntimeDockerPeripherals = IsEnabled(builder.Configuration["Testing:RuntimeHostOnWindows"]);
 if (hostRuntimeDockerPeripherals &&
     (IsEnabled(builder.Configuration["RefereeDriver:Enabled"]) ||
@@ -743,18 +769,9 @@ if (hostRuntimeDockerPeripherals && usePersistentContainerLifetime)
 }
 var duckVisionInterfaceAddress = builder.Configuration["Testing:Duck:VisionInterfaceAddress"];
 var refereeDriverInterfaceAddress = builder.Configuration["Testing:RefereeDriver:InterfaceAddress"];
-var cranePlanner = builder.Configuration["Testing:Crane:Planner"]!;
-if (hostRuntimeDockerPeripherals && testingMode != "base")
-{
-    throw new InvalidOperationException(
-        "Testing:RuntimeHostOnWindows is currently supported only with Testing:Mode=base.");
-}
-
-if (hostRuntimeDockerPeripherals && !BaseSimulationResourceRegistration.UsesCm4Simulator(cranePlanner))
-{
-    throw new InvalidOperationException(
-        "Testing:RuntimeHostOnWindows currently requires the CM4 simulator profile (visibility_graph).");
-}
+var cranePlanner = builder.Configuration[AppHostEffectiveSettings.PlannerKey]!;
+if (hostRuntimeDockerPeripherals)
+    AppHostEffectiveSettings.ValidateWindowsProfile(testingMode, cranePlanner);
 
 const string developmentUdpTransferKey = "Testing:Compose:DevelopmentUdpTransfer";
 var useDevelopmentUdpTransfer = IsEnabled(builder.Configuration[developmentUdpTransferKey]);
@@ -809,11 +826,7 @@ var craneTargetAddressSettings = CraneTargetAddressSettings.FromConfiguration(
     useStandardBase: true,
     useMode4PacketAdapter: useMode4PacketAdapter,
     useComposeProfile: hostRuntimeDockerPeripherals || useHelperFreeStandardCompose);
-if (!int.TryParse(simulatorIbisPort, out var simulatorIbisPortNumber) ||
-    simulatorIbisPortNumber is < 1 or > 65535)
-{
-    throw new InvalidOperationException("Testing:Simulator:IbisPort must be a valid UDP port number.");
-}
+var simulatorIbisPortNumber = AppHostEffectiveSettings.ReadSimulatorPort(simulatorIbisPort);
 if (useComposeHostNetworking &&
     simulatorIbisPortNumber is 10020 or 11003 or 11010 or 12345 or >= 10300 and <= 10302 or >= 50100 and <= 50110)
 {
@@ -865,6 +878,7 @@ var fixtureManifestPath =
 var duckRunId = builder.Configuration["Testing:Diagnostics:RunId"] ?? Guid.NewGuid().ToString("N");
 IReadOnlyList<ComposeBindMount>? windowsMatchMounts = null;
 WindowsMatchVisionSettings? windowsMatchVision = null;
+TimeSpan windowsMatchMaximumDuration = default;
 if (windowsMatchDirectory is not null)
 {
     if (!OperatingSystem.IsWindows() || !useDevelopmentUdpTransfer ||
@@ -878,9 +892,8 @@ if (windowsMatchDirectory is not null)
     if (Path.GetFullPath(windowsMatchDirectory) != Path.Combine(repositoryRoot, "artifacts", "duck-simulation", stackId) ||
         stackId != duckRunId || !Directory.Exists(windowsMatchDirectory))
         throw new InvalidOperationException("The Windows development match requires the current launcher result directory.");
-    var halfSecondsText = builder.Configuration["Testing:WindowsMatch:HalfSeconds"]!;
-    if (!int.TryParse(halfSecondsText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var halfSeconds) || halfSeconds is < 1 or > 148)
-        throw new InvalidOperationException("Testing:WindowsMatch:HalfSeconds must be an integer from 1 to 148.");
+    var timing = WindowsDevelopmentMatchInputs.ReadTiming(builder.Configuration);
+    windowsMatchMaximumDuration = timing.MaximumDuration;
     if (standardWindowsMatch)
     {
         windowsMatchVision = WindowsMatchVisionSettings.Create(
@@ -892,8 +905,8 @@ if (windowsMatchDirectory is not null)
         windowsMatchVision.WriteMetadata(windowsMatchDirectory);
     }
     windowsMatchMounts = WindowsDevelopmentMatchInputs.PrepareFixture(windowsMatchDirectory,
-        Path.Combine(AppContext.BaseDirectory, "Fixtures", "match"), craneTeamName, halfSeconds,
-        reverseInitialSides: standardWindowsMatch);
+        Path.Combine(AppContext.BaseDirectory, "Fixtures", "match"), craneTeamName, timing.HalfSeconds,
+        reverseInitialSides: standardWindowsMatch, halfTimeSeconds: timing.HalfTimeSeconds);
 }
 var desktopBridgeSetting = builder.Configuration["Testing:IdentityControl:DesktopBridgeEnabled"];
 var enableStandardBaseDuckIdentityBridge =
@@ -940,7 +953,9 @@ var baseResources = BaseSimulationResourceRegistration.Add(
         WindowsMatchSimulatorMounts: windowsMatchVision?.Mounts,
         WindowsMatchGameControllerTag: prepareWindowsMatchInputs ? gameControllerImageTag : null,
         WindowsMatchLegacyFeedback: standardWindowsMatch,
-        WindowsMatchCraneRecordingEnabled: windowsMatchCraneRecordingEnabled),
+        WindowsMatchCraneRecordingEnabled: windowsMatchCraneRecordingEnabled,
+        DcpMatchCraneRecordingEnabled: testingMode != "match" ||
+            builder.Configuration.GetValue("Testing:Match:CraneRecordingEnabled", true)),
     simulatorResource =>
     {
         if (hostRuntimeDockerPeripherals)
@@ -1115,7 +1130,7 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         var healthEndpoint = ((IResourceWithEndpoints)duck.Resource).GetEndpoint("vision-health");
         builder.Services.AddHostedService(services => new WindowsDevelopmentMatch(
             stack, gameControllerEndpoint, duck.Resource.Name, healthEndpoint,
-            windowsMatchDirectory, windowsMatchSourceCommit!, craneTeamName, preflight,
+            windowsMatchDirectory, windowsMatchSourceCommit!, craneTeamName, preflight, windowsMatchMaximumDuration,
             windowsMatchMcapArchiveEvidence,
             services.GetRequiredService<ResourceNotificationService>(),
             services.GetRequiredService<IHostApplicationLifetime>(),

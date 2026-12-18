@@ -170,6 +170,7 @@ public class TrackerReplayIntegrationTddTests : IClassFixture<TrackerContractFix
         Assert.Equal(12_198_000_000, GetLongProperty(summary, "NearestSnapshotTimestampNs"));
     }
 
+    /// <summary>保存済みの対応先が未来なら、比較時刻より前で最新のスナップショットを選び、採用した照合規則を示すことを確認します。</summary>
     [Fact]
     public void ReadSession_FutureSavedAlignmentFallsBackToLatestBeforeSnapshot()
     {
