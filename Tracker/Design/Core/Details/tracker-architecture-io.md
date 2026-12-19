@@ -138,16 +138,11 @@
 1. 追跡時のフィールド内外判定
 2. UI の表示と、自動レフェリー向けの付随情報の計算
 
-フィールド形状は受信するたびに保存する。追跡状態を初期化するかどうかは、[前回の形状との差](https://github.com/ibis-ssl/Duck/blob/6416caeae7160c7f7f7997a7b899876108bc21ee/Tracker/Tracker.Core/Engine/TrackerEngine/Geometry.cs#L11-L25)で判断する。
+初回は受信した形状を保存し、追跡状態を維持する。2回目以降は、保存済みの形状と比較し、[設定設計の初期化条件](https://github.com/ibis-ssl/Duck/blob/main/Tracker/Design/Core/Details/tracker-architecture-settings.md#フィールド寸法による初期化)を満たすときだけ追跡状態を初期化する。フィールドとゴールの寸法がすべて同じなら、しきい値が 0 mm でも初期化しない。
 
-| 受信した形状 | 形状変更による初期化 |
-| --- | --- |
-| 初回で比較対象がない | しない |
-| フィールドの長さまたは幅について、前回との差の絶対値がその項目のしきい値以上 | する |
-| ゴールの幅か奥行きが前回と異なる | 差の大きさにかかわらず初期化する |
-| 上記の初期化条件をどちらも満たさない | しない |
+判定の後、初期化の有無にかかわらず、今回の形状を保存する。
 
-[契約テストの例](https://github.com/ibis-ssl/Duck/blob/6416caeae7160c7f7f7997a7b899876108bc21ee/Tracker/Tracker.Tests/Contracts/TrackerEngineGeometryProfileContractTests.cs#L133-L177)では、フィールドを 9000 × 6000 mm のまま、ゴール幅を 1800 → 2000 mm、奥行きを 180 → 240 mm に変更する。フィールドの長さ・幅のしきい値がどちらも 500 mm でも、この更新で初期化する。
+[契約テストの例](https://github.com/ibis-ssl/Duck/blob/62240b0342d57f5dcf18dec338b1ed98c3675589/Tracker/Tracker.Tests/Contracts/TrackerEngineGeometryProfileContractTests.cs#L133-L177)では、フィールドを 9000 × 6000 mm のまま、ゴール幅を 1800 → 2000 mm、奥行きを 180 → 240 mm に変更する。フィールドの長さ・幅のしきい値がどちらも 500 mm でも、この更新で初期化する。
 
 初期化時の扱いは次のとおり。
 
