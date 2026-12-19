@@ -1232,6 +1232,23 @@ public sealed class LauncherProcessContractTests
         Assert.Equal($"AppHost exited with code {exitCode}; stdout and stderr drained.", lines[^1]);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(23)]
+    public async Task MatchRecordingVerifierStartFailurePreservesResultAndAppHostExit(int appHostExitCode)
+    {
+        using var directory = new TemporaryDirectory();
+        var resultPath = Path.Combine(directory.Path, "windows-match-result.json");
+        const string result = "{\"status\":\"start_failed\",\"runId\":\"same-run\"}";
+        await File.WriteAllTextAsync(resultPath, result);
+
+        var exit = await Launcher.VerifyLoopRecordingWithoutChangingMatchExitAsync(appHostExitCode,
+            () => throw new System.ComponentModel.Win32Exception("simulated verifier process start failure"));
+
+        Assert.Equal(appHostExitCode, exit);
+        Assert.Equal(result, await File.ReadAllTextAsync(resultPath));
+    }
+
     /// <summary>ログ書き込み失敗時に AppHost と子孫を停止し、全プロセスを回収することを確認します。</summary>
     [Fact]
     public async Task LogWriteFailureTerminatesTheChildAndDescendant()

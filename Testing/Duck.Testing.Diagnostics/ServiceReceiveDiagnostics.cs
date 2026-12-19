@@ -248,6 +248,7 @@ public sealed class ServiceReceiveDiagnostics(
         internal ReceiveEpoch Epoch { get; }
         internal long Timestamp { get; }
         internal DateTimeOffset ReceivedAt { get; }
+        public DateTimeOffset ReceivedAtUtc => ReceivedAt;
         internal bool ClockWasValid { get; }
         internal long ClockVersion { get; }
     }

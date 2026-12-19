@@ -6,11 +6,25 @@ using Duck.Testing.AppHost;
 using Duck.Testing.DevelopmentUdpTransfer;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 if (args.Length > 0 && args[0] == "--docker-wrapper")
 {
     return await DockerContainerWrapper.RunEntryPointAsync(args[1..]);
+}
+
+if (args.Length > 0 && args[0] == "--verify-match-loop-recording")
+{
+    if (args.Length != 5)
+    {
+        Console.Error.WriteLine("Usage: Duck.Testing.AppHost --verify-match-loop-recording <mcap-directory> <match-result.json> <run-id> <expected-mcap-file>");
+        return 2;
+    }
+
+    var report = await MatchLoopRecordingVerifier.VerifyAndPersistAsync(args[1], args[2], args[3], args[4]);
+    Console.WriteLine(JsonSerializer.Serialize(report, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+    return report.Passed ? 0 : 1;
 }
 
 if (args.Length > 0 && args[0] == "--preserve-ssl-archives")
@@ -826,6 +840,13 @@ var fixtureManifestPath =
     CraneFixtureManifest.GetDefaultPath(stackId);
 
 var duckRunId = builder.Configuration["Testing:Diagnostics:RunId"] ?? Guid.NewGuid().ToString("N");
+var expectedLoopDiagnosticMcapFile = windowsMatchDirectory is null
+    ? null
+    : builder.Configuration["Testing:WindowsMatch:ExpectedLoopDiagnosticMcapFile"] ??
+      MatchLoopRecordingVerifier.ExpectedMcapFileName(duckRunId);
+if (windowsMatchDirectory is not null && !string.Equals(expectedLoopDiagnosticMcapFile,
+        MatchLoopRecordingVerifier.ExpectedMcapFileName(duckRunId), StringComparison.Ordinal))
+    throw new InvalidOperationException("The launcher expected loop-diagnostic MCAP file name does not match this runId.");
 IReadOnlyList<ComposeBindMount>? windowsMatchMounts = null;
 if (windowsMatchDirectory is not null)
 {
@@ -859,6 +880,10 @@ var composeStack = hostRuntimeDockerPeripherals || useHelperFreeStandardCompose 
         retainOnAppHostStop: usePersistentContainerLifetime,
         pullMissingImages: IsEnabled(builder.Configuration["Testing:Compose:PullMissingImages"]))
     : null;
+// Keep the per-run credential inside this AppHost process and its RuntimeHost child only.
+var loopDiagnosticToken = windowsMatchDirectory is null
+    ? string.Empty
+    : Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
 var baseResources = BaseSimulationResourceRegistration.Add(
     builder,
     new BaseSimulationRegistrationOptions(
@@ -917,6 +942,9 @@ var baseResources = BaseSimulationResourceRegistration.Add(
                 .WithEnvironment("Testing__Mode", "base")
                 .WithEnvironment("Testing__ContainerMode", "false")
                 .WithEnvironment("Testing__Diagnostics__Http__Enabled", "true")
+                .WithEnvironment("Testing__Diagnostics__MatchLoop__Enabled", (loopDiagnosticToken.Length > 0).ToString())
+                .WithEnvironment("Testing__Diagnostics__MatchLoop__Token", loopDiagnosticToken)
+                .WithEnvironment("Testing__Diagnostics__MatchLoop__RunId", duckRunId)
                 .WithEnvironment("Tracker__ActiveProfileName", "sim")
                 .WithEnvironment("Tracker__Profiles__sim__Publish__MulticastAddress",
                     "224.5.23.2")
@@ -925,6 +953,12 @@ var baseResources = BaseSimulationResourceRegistration.Add(
                 .WithEnvironment("VisionReceiver__MulticastAddress", "224.5.23.2")
                 .WithEnvironment("VisionReceiver__ListenAddress", "0.0.0.0")
                 .WithHttpEndpoint(port: hostHealthPort, targetPort: hostHealthPort, name: "vision-health", isProxied: false);
+            if (windowsMatchDirectory is not null)
+            {
+                hostRuntime.WithEnvironment("Tracker__Diagnostics__DirectoryPath",
+                        Path.Combine(windowsMatchDirectory, "loop-diagnostics"))
+                    .WithEnvironment("Tracker__Diagnostics__CompletedFileName", expectedLoopDiagnosticMcapFile);
+            }
             hostRuntime.WithEndpoint(
                 port: 10020,
                 targetPort: 10020,
@@ -1080,7 +1114,9 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
             windowsMatchDirectory, windowsMatchSourceCommit!, craneTeamName, preflight,
             services.GetRequiredService<ResourceNotificationService>(),
             services.GetRequiredService<IHostApplicationLifetime>(),
-            services.GetRequiredService<ILogger<WindowsDevelopmentMatch>>()));
+            services.GetRequiredService<ILogger<WindowsDevelopmentMatch>>(),
+            loopDiagnosticToken,
+            expectedLoopDiagnosticMcapFile!));
     }
 }
 var simulatorDependency = builder.CreateResourceBuilder<IResource>(simulator.Resource);

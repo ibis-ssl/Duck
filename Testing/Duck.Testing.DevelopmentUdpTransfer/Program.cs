@@ -51,7 +51,10 @@ if (probeEndpoint is not null)
     try
     {
         var datagram = await observer.ReceiveAsync(timeout.Token);
-        Console.WriteLine(Convert.ToBase64String(datagram.Buffer));
+        var receivedAtUtc = DateTimeOffset.UtcNow;
+        Console.WriteLine(args[1] == "referee"
+            ? $"{receivedAtUtc.UtcDateTime.Ticks}:{Convert.ToBase64String(datagram.Buffer)}"
+            : Convert.ToBase64String(datagram.Buffer));
         return 0;
     }
     catch (OperationCanceledException) when (timeout.IsCancellationRequested)

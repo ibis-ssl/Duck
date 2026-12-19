@@ -143,7 +143,8 @@ internal sealed class RefereeReceiveService : IRefereeCommandSource, IAsyncDispo
                             packet.HasNextCommand ? packet.NextCommand : null,
                             packet.DesignatedPosition is not null ? packet.DesignatedPosition.X : null,
                             packet.DesignatedPosition is not null ? packet.DesignatedPosition.Y : null,
-                            packet.HasBlueTeamOnPositiveHalf ? packet.BlueTeamOnPositiveHalf : null),
+                            packet.HasBlueTeamOnPositiveHalf ? packet.BlueTeamOnPositiveHalf : null,
+                            ReceivedAtUtc: datagram.ReceiveAttempt.ReceivedAtUtc),
                         endpoint, receiveEpoch.Number, acceptedCount);
                 }
             }

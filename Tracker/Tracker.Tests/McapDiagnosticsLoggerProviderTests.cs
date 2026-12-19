@@ -69,6 +69,39 @@ public sealed class McapDiagnosticsLoggerProviderTests
         }
     }
 
+    [Fact]
+    public void MatchLoopWriteFailureDoesNotCommitTheRecordIdAsAccepted()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"duck-mcap-loop-failure-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        var partialPath = Path.Combine(directory, "run.mcap.partial");
+        var completedPath = Path.Combine(directory, "run.mcap");
+        var originalExitCode = Environment.ExitCode;
+
+        try
+        {
+            using var file = new FileStream(partialPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+            var failingStream = new FailingWriteStream(file);
+            using var provider = new McapDiagnosticsLoggerProvider(partialPath, completedPath, failingStream);
+            failingStream.FailWrites = true;
+            var id = new MatchLoopRecordId("run-1", "continuation", 7);
+            var payload = System.Text.Encoding.UTF8.GetBytes("{\"record\":7}");
+
+            Assert.Equal(MatchLoopRecordWriteResult.Failed,
+                provider.TryWriteMatchLoopRecord(id, payload, DateTimeOffset.UtcNow));
+            Assert.Equal(MatchLoopRecordWriteResult.Failed,
+                provider.TryWriteMatchLoopRecord(id, payload, DateTimeOffset.UtcNow));
+            Assert.Throws<InvalidOperationException>(() => provider.Complete());
+            Assert.False(File.Exists(partialPath));
+            Assert.False(File.Exists(completedPath));
+        }
+        finally
+        {
+            Environment.ExitCode = originalExitCode;
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     /// <summary>
     /// 何を確認しているか: ホスト停止が異常なら writer を閉じても MCAP を完成名で公開しないこと。
     /// </summary>

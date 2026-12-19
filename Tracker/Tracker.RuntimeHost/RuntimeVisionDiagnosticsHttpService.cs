@@ -1,5 +1,7 @@
 ﻿using System.Net;
 using System.Text.Json;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json.Serialization;
 using Duck.Testing.Diagnostics;
 using Microsoft.Extensions.Configuration;
@@ -22,8 +24,16 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
     TrackedSnapshotStore trackerSnapshotStore,
     IConfiguration configuration,
     ILogger<RuntimeVisionDiagnosticsHttpService> logger,
-    McapHostExecutionFailure executionFailure) : BackgroundService
+    McapHostExecutionFailure executionFailure,
+    IMatchLoopDiagnosticWriter matchLoopDiagnosticWriter) : BackgroundService
 {
+    private const string MatchLoopPath = "/diagnostics/match-loop";
+    private const string MatchLoopSessionPath = "/diagnostics/match-loop/session";
+    private const string MatchLoopReceiptPath = "/diagnostics/match-loop/receipt";
+    internal const int MaximumMatchLoopPayloadBytes = 8 * 1024;
+    private int matchLoopRequestActive;
+    private int matchLoopReadRequestActive;
+
     /// <summary>コンテナー、比較モード、または汎用診断 HTTP 設定により診断サービスを有効にするか返す。</summary>
     /// <param name="configuration">テスト実行モードを含む構成。</param>
     /// <returns>診断エンドポイントを公開する場合は <see langword="true"/>。</returns>
@@ -90,6 +100,33 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
                 var context = await listener.GetContextAsync().WaitAsync(stoppingToken);
                 try
                 {
+                    if (context.Request.HttpMethod == "GET" &&
+                        context.Request.Url?.AbsolutePath is MatchLoopSessionPath or MatchLoopReceiptPath)
+                    {
+                        if (Interlocked.CompareExchange(ref matchLoopReadRequestActive, 1, 0) != 0)
+                        {
+                            context.Response.StatusCode = (int)HttpStatusCode.ServiceUnavailable;
+                            context.Response.Close();
+                            continue;
+                        }
+
+                        _ = Task.Run(() => ProcessMatchLoopReadAsync(context), CancellationToken.None);
+                        continue;
+                    }
+
+                    if (context.Request.HttpMethod == "POST" && context.Request.Url?.AbsolutePath == MatchLoopPath)
+                    {
+                        if (Interlocked.CompareExchange(ref matchLoopRequestActive, 1, 0) != 0)
+                        {
+                            context.Response.StatusCode = (int)HttpStatusCode.ServiceUnavailable;
+                            context.Response.Close();
+                            continue;
+                        }
+
+                        _ = Task.Run(() => ProcessMatchLoopPostAsync(context, stoppingToken), CancellationToken.None);
+                        continue;
+                    }
+
                     if (context.Request.HttpMethod != "GET" || context.Request.Url?.AbsolutePath != "/health/vision")
                     {
                         context.Response.StatusCode = (int)HttpStatusCode.NotFound;
@@ -110,6 +147,311 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
         finally { listener.Close(); }
+    }
+
+    private async Task ProcessMatchLoopPostAsync(HttpListenerContext context, CancellationToken stoppingToken)
+    {
+        try { await HandleMatchLoopPostAsync(context, stoppingToken).ConfigureAwait(false); }
+        catch (Exception exception)
+        {
+            try { context.Response.Abort(); } catch (ObjectDisposedException) { }
+            logger.LogDebug(exception, "Match loop diagnostic request failed.");
+        }
+        finally { Volatile.Write(ref matchLoopRequestActive, 0); }
+    }
+
+    private async Task ProcessMatchLoopReadAsync(HttpListenerContext context)
+    {
+        try { await HandleMatchLoopReadAsync(context).ConfigureAwait(false); }
+        catch (Exception exception)
+        {
+            try { context.Response.Abort(); } catch (ObjectDisposedException) { }
+            logger.LogDebug(exception, "Match loop receipt query failed.");
+        }
+        finally { Volatile.Write(ref matchLoopReadRequestActive, 0); }
+    }
+
+    private async Task HandleMatchLoopReadAsync(HttpListenerContext context)
+    {
+        if (!IsAuthorizedMatchLoopRequest(context))
+        {
+            context.Response.StatusCode = (int)HttpStatusCode.NotFound;
+            context.Response.Close();
+            return;
+        }
+
+        var suppliedGeneration = context.Request.Headers["X-Duck-Writer-Generation"];
+        if (context.Request.Url?.AbsolutePath == MatchLoopSessionPath)
+        {
+            context.Response.ContentType = "application/json";
+            await JsonSerializer.SerializeAsync(context.Response.OutputStream, new
+            {
+                runId = configuration["Testing:Diagnostics:MatchLoop:RunId"],
+                writerGeneration = matchLoopDiagnosticWriter.WriterGeneration,
+            }).ConfigureAwait(false);
+            context.Response.Close();
+            return;
+        }
+
+        if (!string.Equals(suppliedGeneration, matchLoopDiagnosticWriter.WriterGeneration, StringComparison.Ordinal))
+        {
+            context.Response.StatusCode = (int)HttpStatusCode.PreconditionFailed;
+            context.Response.Close();
+            return;
+        }
+
+        var query = context.Request.QueryString;
+        if (!long.TryParse(query["iteration"], out var iteration) || iteration < 1 ||
+            string.IsNullOrWhiteSpace(query["loopName"]) ||
+            !IsSha256Hex(query["payloadSha256"]))
+        {
+            context.Response.StatusCode = (int)HttpStatusCode.BadRequest;
+            context.Response.Close();
+            return;
+        }
+
+        var id = new MatchLoopRecordId(configuration["Testing:Diagnostics:MatchLoop:RunId"]!,
+            query["loopName"]!, iteration);
+        // Serialize receipt inspection with POST admission. A 404 must mean that no
+        // earlier accepted write is still in flight, and no later write can race it.
+        if (Interlocked.CompareExchange(ref matchLoopRequestActive, 1, 0) != 0)
+        {
+            context.Response.StatusCode = (int)HttpStatusCode.ServiceUnavailable;
+            context.Response.Close();
+            return;
+        }
+
+        try
+        {
+            if (!matchLoopDiagnosticWriter.TryGetMatchLoopRecordReceipt(id, out var payloadSha256))
+            {
+                context.Response.StatusCode = (int)HttpStatusCode.NotFound;
+                context.Response.Close();
+                return;
+            }
+
+            context.Response.ContentType = "application/json";
+            await JsonSerializer.SerializeAsync(context.Response.OutputStream, new
+            {
+                writerGeneration = matchLoopDiagnosticWriter.WriterGeneration,
+                payloadSha256,
+            }).ConfigureAwait(false);
+            context.Response.Close();
+        }
+        finally { Volatile.Write(ref matchLoopRequestActive, 0); }
+    }
+
+    private async Task HandleMatchLoopPostAsync(HttpListenerContext context, CancellationToken stoppingToken)
+    {
+        var configuredRunId = configuration["Testing:Diagnostics:MatchLoop:RunId"];
+        if (!IsAuthorizedMatchLoopRequest(context))
+        {
+            context.Response.StatusCode = (int)HttpStatusCode.NotFound;
+            context.Response.Close();
+            return;
+        }
+
+        if (!string.Equals(context.Request.Headers["X-Duck-Writer-Generation"],
+                matchLoopDiagnosticWriter.WriterGeneration, StringComparison.Ordinal))
+        {
+            context.Response.StatusCode = (int)HttpStatusCode.PreconditionFailed;
+            context.Response.Close();
+            return;
+        }
+
+        if (context.Request.ContentLength64 > MaximumMatchLoopPayloadBytes)
+        {
+            context.Response.StatusCode = (int)HttpStatusCode.RequestEntityTooLarge;
+            context.Response.Close();
+            return;
+        }
+
+        if (context.Request.ContentType?.StartsWith("application/json", StringComparison.OrdinalIgnoreCase) != true)
+        {
+            context.Response.StatusCode = (int)HttpStatusCode.UnsupportedMediaType;
+            context.Response.Close();
+            return;
+        }
+
+        try
+        {
+            using var requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            requestTimeout.CancelAfter(TimeSpan.FromSeconds(2));
+            var writeResult = await ReadAndWriteMatchLoopEventAsync(context.Request.InputStream,
+                MaximumMatchLoopPayloadBytes, requestTimeout.Token, configuredRunId,
+                matchLoopDiagnosticWriter).ConfigureAwait(false);
+            if (writeResult == MatchLoopWriteResult.Invalid)
+            {
+                context.Response.StatusCode = (int)HttpStatusCode.BadRequest;
+                context.Response.Close();
+                return;
+            }
+
+            context.Response.StatusCode = (int)MatchLoopHttpStatusCode(writeResult);
+            context.Response.Close();
+        }
+        catch (JsonException)
+        {
+            context.Response.StatusCode = (int)HttpStatusCode.BadRequest;
+            context.Response.Close();
+        }
+        catch (InvalidDataException)
+        {
+            context.Response.StatusCode = (int)HttpStatusCode.RequestEntityTooLarge;
+            context.Response.Close();
+        }
+        catch (Exception exception) when (exception is HttpListenerException or IOException or OperationCanceledException)
+        {
+            try { context.Response.Abort(); } catch (ObjectDisposedException) { }
+            if (!stoppingToken.IsCancellationRequested)
+                logger.LogDebug(exception, "Match loop diagnostic request ended before completion.");
+        }
+    }
+
+    internal static bool IsMatchLoopEndpointEnabled(IConfiguration settings, bool isWindows) =>
+        isWindows && settings.GetValue<bool>("Testing:Diagnostics:Http:Enabled") &&
+        settings.GetValue<bool>("Testing:Diagnostics:MatchLoop:Enabled") &&
+        string.Equals(settings["Testing:Mode"], "base", StringComparison.Ordinal) &&
+        !settings.GetValue<bool>("Testing:ContainerMode") &&
+        !string.IsNullOrWhiteSpace(settings["Testing:Diagnostics:MatchLoop:Token"]) &&
+        !string.IsNullOrWhiteSpace(settings["Testing:Diagnostics:MatchLoop:RunId"]) &&
+        settings.GetValue<int?>("Testing:Diagnostics:Http:Port") is > 0 and <= 65535;
+
+    internal enum MatchLoopWriteResult { Invalid, WriterUnavailable, CapacityExceeded, Written, Duplicate, Conflict }
+
+    internal static HttpStatusCode MatchLoopHttpStatusCode(MatchLoopWriteResult result) => result switch
+    {
+        MatchLoopWriteResult.Written or MatchLoopWriteResult.Duplicate => HttpStatusCode.Accepted,
+        MatchLoopWriteResult.Conflict => HttpStatusCode.Conflict,
+        MatchLoopWriteResult.Invalid => HttpStatusCode.BadRequest,
+        MatchLoopWriteResult.CapacityExceeded => HttpStatusCode.InsufficientStorage,
+        _ => HttpStatusCode.ServiceUnavailable,
+    };
+
+    private bool IsAuthorizedMatchLoopRequest(HttpListenerContext context)
+    {
+        var configuredToken = configuration["Testing:Diagnostics:MatchLoop:Token"];
+        var configuredRunId = configuration["Testing:Diagnostics:MatchLoop:RunId"];
+        var expectedAuthorization = string.IsNullOrEmpty(configuredToken) ? string.Empty : $"Bearer {configuredToken}";
+        var suppliedAuthorization = context.Request.Headers["Authorization"] ?? string.Empty;
+        var authorizationMatches = expectedAuthorization.Length > 0 &&
+            CryptographicOperations.FixedTimeEquals(
+                Encoding.UTF8.GetBytes(expectedAuthorization), Encoding.UTF8.GetBytes(suppliedAuthorization));
+        var remoteAddress = context.Request.RemoteEndPoint?.Address;
+        return IsMatchLoopEndpointEnabled(configuration, OperatingSystem.IsWindows()) &&
+            remoteAddress is not null && IPAddress.IsLoopback(remoteAddress) && authorizationMatches &&
+            string.Equals(context.Request.Headers["X-Duck-RunId"], configuredRunId, StringComparison.Ordinal);
+    }
+
+    private static bool IsSha256Hex(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
+
+    internal static async Task<MatchLoopWriteResult> ReadAndWriteMatchLoopEventAsync(Stream input, int maximumBytes,
+        CancellationToken cancellationToken, string? expectedRunId, IMatchLoopDiagnosticWriter writer)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var payload = await ReadRequestBodyAsync(input, maximumBytes, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        using var document = JsonDocument.Parse(payload);
+        cancellationToken.ThrowIfCancellationRequested();
+        return WriteMatchLoopEvent(document.RootElement, expectedRunId, payload, writer, out _);
+    }
+
+    internal static MatchLoopWriteResult WriteMatchLoopEvent(JsonElement root, string? expectedRunId,
+        ReadOnlyMemory<byte> payload, IMatchLoopDiagnosticWriter writer, out DateTimeOffset observedAtUtc)
+    {
+        if (!IsValidMatchLoopEvent(root, expectedRunId, out observedAtUtc))
+            return MatchLoopWriteResult.Invalid;
+        if (root.GetProperty("kind").GetString() == "match_outcome")
+            return writer.TryWriteMatchLoopDiagnostic(payload, observedAtUtc)
+                ? MatchLoopWriteResult.Written
+                : MatchLoopWriteResult.WriterUnavailable;
+
+        var id = new MatchLoopRecordId(expectedRunId!, root.GetProperty("loopName").GetString()!,
+            root.GetProperty("iteration").GetInt64());
+        return writer.TryWriteMatchLoopRecord(id, payload, observedAtUtc) switch
+        {
+            MatchLoopRecordWriteResult.Written => MatchLoopWriteResult.Written,
+            MatchLoopRecordWriteResult.Duplicate => MatchLoopWriteResult.Duplicate,
+            MatchLoopRecordWriteResult.Conflict => MatchLoopWriteResult.Conflict,
+            MatchLoopRecordWriteResult.CapacityExceeded => MatchLoopWriteResult.CapacityExceeded,
+            _ => MatchLoopWriteResult.WriterUnavailable,
+        };
+    }
+
+    internal static bool IsValidMatchLoopEvent(JsonElement root, string? expectedRunId,
+        out DateTimeOffset observedAtUtc)
+    {
+        observedAtUtc = default;
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("schemaVersion", out var schemaVersion) ||
+            schemaVersion.ValueKind != JsonValueKind.Number ||
+            !schemaVersion.TryGetInt32(out var schemaVersionNumber) || schemaVersionNumber != 1 ||
+            !root.TryGetProperty("runId", out var runId) || runId.ValueKind != JsonValueKind.String ||
+            !string.Equals(runId.GetString(), expectedRunId, StringComparison.Ordinal) ||
+            !root.TryGetProperty("observedAtUtc", out var observedAt) ||
+            observedAt.ValueKind != JsonValueKind.String || !observedAt.TryGetDateTimeOffset(out observedAtUtc) ||
+            observedAtUtc < DateTimeOffset.UnixEpoch ||
+            !root.TryGetProperty("kind", out var kind) || kind.ValueKind != JsonValueKind.String ||
+            !root.TryGetProperty("matchOutcome", out var outcome) || outcome.ValueKind != JsonValueKind.String ||
+            !root.TryGetProperty("record", out var record) ||
+            !root.TryGetProperty("loopName", out var loopName) ||
+            !root.TryGetProperty("iteration", out var iteration))
+            return false;
+
+        if (kind.GetString() == "loop")
+        {
+            if (loopName.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(loopName.GetString()) ||
+                iteration.ValueKind != JsonValueKind.Number || !iteration.TryGetInt64(out var iterationNumber) || iterationNumber < 1 ||
+                outcome.GetString() != "in_progress" || record.ValueKind != JsonValueKind.Object ||
+                !record.TryGetProperty("loopName", out var recordLoopName) ||
+                recordLoopName.ValueKind != JsonValueKind.String || recordLoopName.GetString() != loopName.GetString() ||
+                !record.TryGetProperty("iteration", out var recordIteration) ||
+                recordIteration.ValueKind != JsonValueKind.Number ||
+                !recordIteration.TryGetInt64(out var recordIterationNumber))
+                return false;
+
+            return recordIterationNumber == iterationNumber;
+        }
+
+        return kind.GetString() == "match_outcome" && loopName.ValueKind == JsonValueKind.Null &&
+            iteration.ValueKind == JsonValueKind.Null && record.ValueKind == JsonValueKind.Null &&
+            outcome.GetString() is "match_completed" or "match_start_failed" or "match_failed" or "match_canceled";
+    }
+
+    internal static async Task<byte[]> ReadRequestBodyAsync(Stream input, int maximumBytes,
+        CancellationToken cancellationToken)
+    {
+        using var buffer = new MemoryStream();
+        var chunk = new byte[4096];
+        var cancellationSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancellationRegistration = cancellationToken.Register(
+            () => cancellationSignal.TrySetResult());
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var readTask = input.ReadAsync(chunk.AsMemory(), CancellationToken.None).AsTask();
+            if (await Task.WhenAny(readTask, cancellationSignal.Task).ConfigureAwait(false) != readTask)
+            {
+                try { input.Dispose(); }
+                catch (Exception exception) when (exception is IOException or ObjectDisposedException) { }
+                _ = readTask.ContinueWith(static task => _ = task.Exception,
+                    CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+                cancellationToken.ThrowIfCancellationRequested();
+                throw new OperationCanceledException(cancellationToken);
+            }
+
+            var read = await readTask.ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (read == 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return buffer.ToArray();
+            }
+            if (read > maximumBytes - buffer.Length)
+                throw new InvalidDataException("Match loop diagnostic body exceeded its size limit.");
+            await buffer.WriteAsync(chunk.AsMemory(0, read), CancellationToken.None).ConfigureAwait(false);
+        }
     }
 }
 
