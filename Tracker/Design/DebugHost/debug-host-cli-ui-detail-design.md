@@ -12,6 +12,9 @@
 
 ## 対象範囲
 
+Tracked 画面の追跡設定調整は[別課題の詳細設計](live-tracker-settings-detail-design.md)を参照する。
+
+
 - `Tracker.DebugHost` の CaptureOn の記録単位と比較ログの関連付け
 - `TrackerConnectionLib` を使った official tracker packet のキャプチャー
 - CaptureOn の1回の記録保存先に、本体、記録情報、トラッカーパケットの状態記録、診断標本を別ファイルとして保存する契約。旧診断ログ、描画状態、対応記録は既存の読み取り契約であり、現行ホストでの生成は要件としない

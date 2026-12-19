@@ -147,20 +147,22 @@ DebugHost の起動時に選ぶ設定と、実行中の切り替えで追跡・�
 - 同名の `VisionReceiver` 設定プロファイルが存在する場合、起動時と設定プロファイルの切り替え完了後にその受信元設定へ追従できる
 - 個別値の微調整は選択中の設定プロファイルに対する上書きとして扱えるようにする
 - 設定プロファイルは将来的に追加できる前提にする
-- `TrackerCoordinator` はユーザーが最終的に求める設定のスナップショットを保持し、設定プロファイルの選択や上書き設定の適用操作のたびに、その内容を最新の意図に合わせて置き換える
-- 未適用の切り替え要求がある間に別の設定プロファイルの選択が来た場合、`TrackerCoordinator` は適用待ちの要求を最新の要求で上書きし、要求を列として蓄積しない
+- `TrackerCoordinator` はユーザーが最終的に求める設定のスナップショットを保持し、利用側で受け付けた設定プロファイルの選択や上書き設定の適用操作に応じて、その内容を最新の受理済みの意図に合わせて置き換える
+- 未適用の切り替え要求がある間も、`TrackerCoordinator` が適用待ち要求を置き換えるのは、利用側で新たに受け付けた要求に限る。後着でも利用側に受け付けられていない要求は、先に受け付けた適用待ち要求を置き換えない。受け付け済み要求は適用待ち1件にまとめ、要求を列として蓄積しない
 - `ProfileSwitched` は追跡エンジンへ実際に渡されて適用された `RequestVersion` に対してのみ 1 回通知される
-- 上書き設定の明示適用要求も初期版では同じ設定変更要求経路で扱い、設定プロファイルの名前と編集段階の上書き設定のスナップショットを組にして適用待ちの要求を置き換える
+- 上書き設定の明示適用要求も初期版では同じ設定変更要求経路で扱う。利用側で受け付けた要求に限り、設定プロファイルの名前と編集段階の上書き設定のスナップショットを組にして適用待ちの要求を置き換える
 - 処理中の要求がある間に上書き設定を編集しても、その要求は書き換えず、次の適用待ちの要求候補だけを更新する
 - 新しいユーザー操作で求める設定が、保持している最終的に求める設定と同値の場合だけ、重複とみなして新たな要求を作らない
 - 最終的に求める設定が適用済みの設定と同値でも、適用待ちまたは処理中の要求が別の設定を指している場合は、その差分を打ち消す要求を残す
 
 切替責務の境界:
 
+以下の待ち更新規則は、利用側で受け付けられた要求にだけ適用する。入口間の受付順と後着要求の拒否は各利用側が調停する。DebugHost の画面・既存 API では、[G 受付判定](../../DebugHost/live-tracker-settings-detail-design.md#既存-api-と画面要求の調停)を通った要求だけを対象とし、異なる入口からの後着要求は既存の待ちを置き換えない。
+
 - `TrackerCoordinator`
   - UI や設定保存領域から新しい設定プロファイルの選択を受け取る
-  - 最終的に求める設定のスナップショットを保持し、後続の設定プロファイルの選択や上書き設定の適用操作が来たら、最新の意図で置き換える
-  - 適用待ちの要求を 1 件だけ保持し、後続の設定プロファイルの選択や上書き設定の適用操作が来たら、最終的に求める設定へ収束する内容に上書きする
+  - 最終的に求める設定のスナップショットを保持し、利用側で受け付けた後続の設定プロファイルの選択や上書き設定の適用操作に応じて、最新の受理済みの意図で置き換える
+  - 利用側で受け付けた要求の適用待ちを 1 件だけ保持し、受け付け済みの後続要求に応じて最終的に求める設定へ収束する内容に上書きする。利用側で受け付けられていない後着要求は既存の待ちを置き換えない
   - 新しいユーザー操作で求める設定が、保持している最終的に求める設定と同値の場合だけ、変更不要として破棄する
   - `Update` の呼び出し直前に適用待ちの要求を処理中の要求へ移し、結果の処理が完了するまで内容を固定する
   - `ProfileSwitched` を受けるまでは、送信先や適用中の設定名の表示を切り替えない
@@ -215,10 +217,10 @@ DebugHost の起動時に選ぶ設定と、実行中の切り替えで追跡・�
 | `Engine:KalmanInitialVelocityVariance` | 初期速度の分散 | (mm/s)² | `10000.0` | 推定の初期化 |
 | `Engine:KalmanProcessNoiseScale` | 予測時の雑音に掛ける係数 | なし | `10000.0` | 状態予測 |
 | `Engine:MeasurementNoiseVarianceScale` | 観測の分散に掛ける係数 | なし | `100.0` | 観測補正 |
-| `RobotTracker:ProcessNoise` | 予測時の雑音の設定値 | 実装内の係数 | `0.1` | 位置・速度推定 |
-| `RobotTracker:MeasurementNoise` | 位置観測の雑音 | mm | `20.0` | 観測補正 |
-| `RobotTracker:VisibilityHalfLifeSeconds` | 可視性が半分になる時間 | s | `0.462756` | 観測欠落時の可視性 |
-| `RobotTracker:OutputVisibilityThreshold` | 出力する可視性の下限 | なし | `0.05` | 統合結果の選別 |
+| `RobotTracker:ProcessNoise` | 予測時の雑音の設定値 | 実装内の係数 | `0.1` | 旧方式で使用。現行方式では未使用 |
+| `RobotTracker:MeasurementNoise` | 位置観測の雑音 | mm | `20.0` | 旧方式で使用。現行方式では未使用 |
+| `RobotTracker:VisibilityHalfLifeSeconds` | 可視性が半分になる時間 | s | `0.462756` | 旧方式で使用。現行方式では未使用 |
+| `RobotTracker:OutputVisibilityThreshold` | 出力する可視性の下限 | なし | `0.05` | 現行方式の出力可視度は常に1。0以上1以下の設定で出力差はない |
 | `RobotTracker:Gate` | 観測との対応距離を決める係数 | なし | `1.0` | 観測と追跡状態の対応付け |
 | `RobotTracker:OutlierLimitMm` | 外れ値の距離上限 | mm | `120.0` | 観測の選別 |
 | `RobotTracker:IdentitySwitchDistanceMm` | 旧方式の設定。ER-Force 式の判定距離は 135 mm 固定 | mm | `135.0` | 現行の判定では未使用 |
@@ -237,4 +239,4 @@ DebugHost の起動時に選ぶ設定と、実行中の切り替えで追跡・�
 | `KickDetector:ChipHeightThresholdMm` | 浮き球判定の高さ閾値 | mm | `120.0` | キックの種別判定 |
 | `KickDetector:ContactMarginMm` | 接触判定に加える距離 | mm | `25.0` | ボールとロボットの接触判定 |
 
-実装の既定値は [`TrackerEngineSettings`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Configuration/TrackerEngineSettings.cs#L7-L113) と [設定を読む処理](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/Settings.cs#L19-L304) を参照する。例えばキック速度は 800 mm/s、浮き球判定の高さは 120 mm、接触の余裕は 25 mm が実装の既定値である。ロボットとボールの可視性や距離は、解決済みの設定を各追跡処理が使う。
+実装の既定値は [`TrackerEngineSettings`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Configuration/TrackerEngineSettings.cs#L7-L113) と [設定を読む処理](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/Settings.cs#L19-L304) を参照する。例えばキック速度は 800 mm/s、浮き球判定の高さは 120 mm、接触の余裕は 25 mm が実装の既定値である。設定ファイルが値を読み取っても、現行の追跡処理がその値を使うとは限らない。[画面で調整する対象と出力への効果](../../DebugHost/live-tracker-settings-detail-design.md#現行の追跡処理で効く設定)を参照する。
