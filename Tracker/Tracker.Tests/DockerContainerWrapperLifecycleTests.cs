@@ -698,14 +698,128 @@ public sealed class DockerContainerWrapperLifecycleTests
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false);
         using var cancellation = new CancellationTokenSource();
         var options = fake.Options() with { LogFollowerReapTimeoutMilliseconds = 0 };
-        var run = DockerContainerWrapper.RunAsync(options, cancellation.Token);
+        var reapedTimeouts = new List<TimeSpan>();
+        var run = DockerContainerWrapper.RunAsync(
+            options, cancellation.Token,
+            async (process, wait) =>
+            {
+                // 子プロセスは毎回回収し、タイムアウトの報告だけを固定する。
+                await StopTestChildProcessAsync(process, wait);
+                reapedTimeouts.Add(wait);
+                return false;
+            });
         await WaitForReadyAsync(options.HealthPort);
         cancellation.Cancel();
 
         Assert.Equal(1, await run.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(TimeSpan.Zero, Assert.Single(reapedTimeouts));
         var commands = File.ReadAllText(fake.TracePath);
         Assert.Contains($"stop --time 3 {FullContainerId}", commands);
         Assert.Contains($"rm --force {FullContainerId}", commands);
+    }
+
+    /// <summary>ログの読み切りを待っている間に期限を迎えた場合、実際の回収処理は失敗を返す。</summary>
+    [Fact]
+    public async Task LogFollowerReapDeadlineReportsFailureWhileOutputIsBlocked()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var start = new System.Diagnostics.ProcessStartInfo("/bin/sh")
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+        };
+        start.ArgumentList.Add("-c");
+        start.ArgumentList.Add("printf 'ready\\n'; exec sleep 120");
+        using var process = System.Diagnostics.Process.Start(start)!;
+        using var observer = System.Diagnostics.Process.GetProcessById(process.Id);
+        var outputArrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseOutput = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        process.OutputDataReceived += (_, output) =>
+        {
+            if (output.Data != "ready")
+                return;
+            outputArrived.TrySetResult();
+            releaseOutput.Task.GetAwaiter().GetResult();
+        };
+
+        try
+        {
+            process.BeginOutputReadLine();
+            await outputArrived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(process.HasExited);
+            var reap = typeof(DockerContainerWrapper).GetMethod("StopChildProcessAsync",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            Assert.NotNull(reap);
+            var result = Assert.IsAssignableFrom<Task<bool>>(
+                reap.Invoke(null, [process, TimeSpan.FromMilliseconds(20)]));
+            Assert.False(await result.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        finally
+        {
+            releaseOutput.TrySetResult();
+            if (!observer.HasExited)
+                observer.Kill(entireProcessTree: true);
+            await observer.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    // この呼出しは通常の公開経路を使う。Console を共有するため、呼出し側のテストは非並列。
+    internal static async Task VerifyPublicLogFollowerReapAsync()
+    {
+        using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false, recordLogFollowerPid: true);
+        using var cancellation = new CancellationTokenSource();
+        using var diagnostics = new StringWriter();
+        var options = fake.Options() with { LogFollowerReapTimeoutMilliseconds = 0 };
+        var previousError = Console.Error;
+        Task<int>? run = null;
+        System.Diagnostics.Process? follower = null;
+        try
+        {
+            Console.SetError(TextWriter.Synchronized(diagnostics));
+            run = DockerContainerWrapper.RunAsync(options, cancellation.Token);
+            await WaitForReadyAsync(options.HealthPort);
+            var pid = 0;
+            await WaitUntilAsync(() => File.Exists(fake.LogFollowerPidPath) &&
+                int.TryParse(File.ReadAllText(fake.LogFollowerPidPath), out pid) && pid > 0);
+            follower = System.Diagnostics.Process.GetProcessById(pid);
+
+            cancellation.Cancel();
+            var exitCode = await run.WaitAsync(TimeSpan.FromSeconds(5));
+            var reportedDeadline = diagnostics.ToString().Contains(
+                "Docker log follower exceeded its reap deadline.", StringComparison.Ordinal);
+            // 0ms でも、先に回収できた子は失敗ではない。
+            Assert.Equal(reportedDeadline ? 1 : 0, exitCode);
+            var commands = File.ReadAllLines(fake.TracePath);
+            Assert.Single(commands, line => line == $"stop --time 3 {FullContainerId}");
+            Assert.Single(commands, line => line == $"rm --force {FullContainerId}");
+            await follower.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            try
+            {
+                cancellation.Cancel();
+                if (run is not null)
+                    await run.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally
+            {
+                Console.SetError(previousError);
+                if (follower is not null)
+                {
+                    using (follower)
+                    {
+                        if (!follower.HasExited)
+                            follower.Kill(entireProcessTree: true);
+                        await follower.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                    }
+                }
+            }
+        }
     }
 
     /// <summary>ログ追跡プロセスの強制停止と終了が競合した場合も、コンテナを停止・削除して終了コード1を返すことを確認する。</summary>
@@ -1297,9 +1411,11 @@ public sealed class DockerContainerWrapperLifecycleTests
             bool delayedDiscovery = false,
             int craneProbeTimeoutResponses = 0,
             bool inspectFailure = false,
-            bool changeOwnerOnStop = false)
+            bool changeOwnerOnStop = false,
+            bool recordLogFollowerPid = false)
         {
             Directory.CreateDirectory(directory);
+            LogFollowerPidPath = Path.Combine(directory, "log-follower.pid");
             TracePath = Path.Combine(directory, "docker-trace.log");
             var spec = CreateSpec();
             var inspection = new
@@ -1343,7 +1459,9 @@ public sealed class DockerContainerWrapperLifecycleTests
                 $"  inspect) {(inspectFailure ? "echo inspect rejected >&2; exit 9" : $"cat '{InspectionPath}'")} ;;",
                 $"  top) echo 'PID USER COMMAND'; if [ -f '{ExpectedProcessExitedPath}' ]; then echo '1 root exited-process'; else echo '1 root {processName}'; fi ;;",
                 craneProbeCommand,
-                "  logs) exec sleep 120 ;;",
+                recordLogFollowerPid
+                    ? $"  logs) printf '%s\\n' \"$$\" > '{LogFollowerPidPath}'; exec sleep 120 ;;"
+                    : "  logs) exec sleep 120 ;;",
                 $"  stop) {(slowStop ? "sleep 20" : ":")}; {(changeOwnerOnStop ? $"sed 's/run-17/foreign-run/' '{InspectionPath}' > '{InspectionPath}.tmp' && mv '{InspectionPath}.tmp' '{InspectionPath}'" : ":")}; exit 0 ;;",
                 $"  rm) {(rejectRemove ? "echo remove rejected >&2; exit 7" : "exit 0")} ;;",
                 "  *) exit 9 ;;",
@@ -1358,6 +1476,8 @@ public sealed class DockerContainerWrapperLifecycleTests
         public string ExecutablePath { get; }
 
         public string TracePath { get; }
+
+        public string LogFollowerPidPath { get; }
 
         private string InspectionPath { get; }
 
@@ -1392,4 +1512,14 @@ public sealed class DockerContainerWrapperLifecycleTests
         private static DockerContainerSpec CreateSpec() =>
             new("simulator", "test/image:tag", ["tini", "--", "simulator"], new Dictionary<string, string>(), "stack-17", "run-17");
     }
+}
+
+/// <summary>AppHost の通常の停止操作と後始末を検証する。</summary>
+[Collection("Process environment")]
+public sealed class DockerContainerWrapperPublicShutdownTests
+{
+    /// <summary>通常の終了処理はログ回収の時間切れを終了値に反映し、所有コンテナとログ子を後始末する。</summary>
+    [Fact]
+    public Task PublicShutdownReportsObservedReapDeadlineAndCleansOwnedResources() =>
+        OperatingSystem.IsWindows() ? Task.CompletedTask : DockerContainerWrapperLifecycleTests.VerifyPublicLogFollowerReapAsync();
 }
