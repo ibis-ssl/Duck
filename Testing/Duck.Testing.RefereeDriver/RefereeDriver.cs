@@ -690,7 +690,8 @@ public sealed class RefereeDriverFixture
         long requestSequence = 0;
         RefereeLifecycleObservation? lastForceStartObservation = null;
         RefereeMatchTerminationCause? pendingEndGameCause = null;
-        (GameControllerContinueAction Action, RefereeCommandSnapshot Before, string? Stage)? pendingAction = null;
+        (GameControllerContinueAction Action, RefereeCommandSnapshot Before, string? Stage,
+            RefereeCommandSnapshot? UnconfirmedYellowPlacement)? pendingAction = null;
 
         void Report(
             string eventName,
@@ -753,6 +754,14 @@ public sealed class RefereeDriverFixture
             if (observation.RequestSequence <= requestSequence)
                 throw new InvalidOperationException("Game Controller lifecycle observation sequence did not advance.");
             requestSequence = observation.RequestSequence;
+
+            // Unconfirmed placement still establishes packet order. An older UDP delivery must not
+            // confirm the pending resume, but a later complete packet for the same command can.
+            if (pendingAction is { UnconfirmedYellowPlacement: { } unconfirmedPlacement } &&
+                (observation.Udp.CommandCounter < unconfirmedPlacement.CommandCounter ||
+                 !IsNewerSnapshot(unconfirmedPlacement, observation.Udp)))
+                continue;
+
             EnsureNonRegressingSnapshot(lastSnapshot, observation.Udp);
 
             // A missing proto2 score reads as zero. Wait for the next packet without
@@ -761,7 +770,10 @@ public sealed class RefereeDriverFixture
                 observation.Udp.Command == Referee.Types.Command.BallPlacementYellow &&
                 !HasMatchingPlacementScores(observation) &&
                 IsExpectedContinueActionEffect(resume.Action, resume.Before, observation))
+            {
+                pendingAction = (resume.Action, resume.Before, resume.Stage, observation.Udp);
                 continue;
+            }
 
             var isForceStartBoundary = observation.Udp.Command == Referee.Types.Command.Stop &&
                 observation.Udp.NextCommand == Referee.Types.Command.ForceStart;
@@ -1149,7 +1161,7 @@ public sealed class RefereeDriverFixture
                         actionContext, candidate, observation.Udp.CommandCounter, exception.GetType().Name);
                 throw;
             }
-                pendingAction = (candidate.Value, observation.Udp, observation.ApiStage);
+                pendingAction = (candidate.Value, observation.Udp, observation.ApiStage, null);
             }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)

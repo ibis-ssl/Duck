@@ -1830,6 +1830,51 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.ResumeFromHalt], control.Actions);
     }
 
+    /// <summary>得点未確認の黄配置より古いパケットでは解除を確定せず、新しい完全な黄配置だけで監視を続けることを確認します。</summary>
+    [Theory]
+    [InlineData(40u, 399ul, false)]
+    [InlineData(39u, 401ul, false)]
+    [InlineData(40u, 400ul, false)]
+    [InlineData(40u, 399ul, true)]
+    [InlineData(39u, 401ul, true)]
+    [InlineData(40u, 400ul, true)]
+    public async Task ContinueMatchIgnoresReorderedYellowPlacementWhileWaitingForScores(
+        uint commandCounter, ulong packetTimestamp, bool hasFreshReplacement)
+    {
+        var control = new LifecycleControlClient(
+            ContinueState("Halt", "Halt", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(36), "RESUME_FROM_HALT"));
+        var placement = YellowPlacementAfterHalt();
+        var incomplete = placement with { Udp = placement.Udp with { HasBlueScore = false } };
+        var reordered = placement with
+        {
+            RequestSequence = 3,
+            Udp = placement.Udp with { CommandCounter = commandCounter, PacketTimestamp = packetTimestamp },
+        };
+        var complete = placement with { RequestSequence = 4, Udp = placement.Udp with { PacketTimestamp = 401 } };
+        var observed = new List<RefereeCommandSnapshot>();
+        Task Observe(RefereeLifecycleObservation observation, CancellationToken cancellationToken)
+        {
+            observed.Add(observation.Udp);
+            return Task.CompletedTask;
+        }
+
+        if (hasFreshReplacement)
+        {
+            var result = await ResumeWithYellowPlacementAsync(control, Observe, incomplete, reordered, complete);
+            Assert.Equal(RefereeMatchTerminationKind.PostGame, result.Kind);
+            Assert.Equal(complete.Udp, Assert.Single(observed, item => item.Command == Referee.Types.Command.BallPlacementYellow));
+        }
+        else
+        {
+            // The next real state is a direct free kick. It cannot confirm this resume without the placement.
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                ResumeWithYellowPlacementAsync(control, Observe, incomplete, reordered));
+            Assert.DoesNotContain(observed, item => item.Command == Referee.Types.Command.BallPlacementYellow);
+        }
+
+        Assert.Equal([GameControllerContinueAction.ResumeFromHalt], control.Actions);
+    }
+
     private static RefereeLifecycleObservation YellowPlacementAfterHalt(uint blueScore = 0, uint yellowScore = 0)
     {
         var remaining = TimeSpan.FromSeconds(36);
@@ -1843,7 +1888,12 @@ public sealed class RefereeDriverFixtureTests
     }
 
     private static Task<RefereeMatchTerminationResult> ResumeWithYellowPlacementAsync(
-        LifecycleControlClient control, params RefereeLifecycleObservation[] placements)
+        LifecycleControlClient control, params RefereeLifecycleObservation[] placements) =>
+        ResumeWithYellowPlacementAsync(control, null, placements);
+
+    private static Task<RefereeMatchTerminationResult> ResumeWithYellowPlacementAsync(
+        LifecycleControlClient control, Func<RefereeLifecycleObservation, CancellationToken, Task>? onObservation,
+        params RefereeLifecycleObservation[] placements)
     {
         var stage = Referee.Types.Stage.NormalSecondHalf;
         var remaining = TimeSpan.FromSeconds(36);
@@ -1859,7 +1909,7 @@ public sealed class RefereeDriverFixtureTests
         var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control, observations);
         return fixture.ContinueMatchUntilPostGameAsync(
             new(Referee.Types.Command.NormalStart, 37, Stage: stage, PacketTimestamp: 370),
-            TimeSpan.FromSeconds(1), CancellationToken.None);
+            TimeSpan.FromSeconds(1), CancellationToken.None, onObservation);
     }
 
     /// <summary>HALT の解除後に青の配置指示が届いても、指令番号が進んでいなければ再開後の状態として認めないことを確認します。</summary>
