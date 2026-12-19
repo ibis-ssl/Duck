@@ -67,6 +67,7 @@ public sealed class AppHostYamlTests
             ["Testing:WindowsMatch:CameraCount"] = "2",
             ["Testing:WindowsMatch:VisionNoise"] = "on",
             [AppHostYaml.WindowsMatchCraneRecordingEnabledKey] = "false",
+            [AppHostYaml.GoalCenterPlacementKey] = "true",
             ["RefereeDriver:Enabled"] = "false",
             ["MatchController:MaximumDuration"] = "00:05:00",
             ["MatchController:ReadinessTimeout"] = "00:02:00",
@@ -131,6 +132,7 @@ public sealed class AppHostYamlTests
     [InlineData("HalfTimeSeconds: 2", "HalfTimeSeconds: 61")]
     [InlineData("CameraCount: 2", "CameraCount: 3")]
     [InlineData("CraneRecordingEnabled: false", "CraneRecordingEnabled: \"false\"")]
+    [InlineData("GoalCenterPlacement: true", "GoalCenterPlacement: \"true\"")]
     [InlineData("Enabled: false", "Enabled: 1")]
     [InlineData("VisionNoise: \"on\"", "Other: true")]
     [InlineData("mode !=", "missing ==")]
@@ -201,7 +203,7 @@ public sealed class AppHostYamlTests
         }
     }
 
-    /// <summary>以前の YAML で Crane の別録画の項目がなくても、無効の既定値で読み込めることを確認します。</summary>
+    /// <summary>以前の YAML で試走の追加項目がなくても、配置補助は有効、Crane の別録画は無効になります。</summary>
     [Fact]
     public async Task MissingCraneRecordingSettingKeepsRecordingOffInWindowsMatch()
     {
@@ -209,13 +211,16 @@ public sealed class AppHostYamlTests
         try
         {
             var entry = Path.Combine(directory.FullName, "custom.yaml");
-            File.WriteAllText(entry, ReadEntry().Replace("CraneRecordingEnabled: false", ""));
+            File.WriteAllText(entry, ReadEntry().Replace("CraneRecordingEnabled: false", "")
+                .Replace("GoalCenterPlacement: true", ""));
             File.Copy(Path.Combine(AppContext.BaseDirectory, "apphost-simulation.yaml"),
                 Path.Combine(directory.FullName, "apphost-simulation.yaml"));
             using var configuration = new ConfigurationManager();
             configuration.AddCommandLine([$"--AppHostYaml={entry}"]);
             await AppHostYaml.ConfigureAsync(configuration);
             Assert.False(WindowsDevelopmentMatchInputs.ReadCraneRecordingEnabled(configuration));
+            Assert.True(WindowsDevelopmentMatchInputs.ReadGoalCenterPlacement(configuration, true));
+            Assert.False(WindowsDevelopmentMatchInputs.ReadGoalCenterPlacement(configuration, false));
         }
         finally
         {
@@ -233,6 +238,19 @@ public sealed class AppHostYamlTests
         var error = Assert.Throws<InvalidOperationException>(() =>
             WindowsDevelopmentMatchInputs.ReadCraneRecordingEnabled(configuration));
         Assert.Contains(AppHostYaml.WindowsMatchCraneRecordingEnabledKey, error.Message);
+        Assert.DoesNotContain("private-marker", error.ToString());
+    }
+
+    /// <summary>得点後の補助に対する不正な上書きを拒否します。</summary>
+    [Fact]
+    public async Task GoalCenterRejectsNonBooleanOverride()
+    {
+        using var configuration = new ConfigurationManager();
+        configuration.AddCommandLine([$"--{AppHostYaml.GoalCenterPlacementKey}=private-marker"]);
+        await AppHostYaml.ConfigureAsync(configuration);
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            WindowsDevelopmentMatchInputs.ReadGoalCenterPlacement(configuration, true));
+        Assert.Contains(AppHostYaml.GoalCenterPlacementKey, error.Message);
         Assert.DoesNotContain("private-marker", error.ToString());
     }
 

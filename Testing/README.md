@@ -44,6 +44,8 @@ git submodule update --init -- SslProto/src/external/ssl-game-controller SslProt
 
 ## 設定例と起動
 
+`--play-match` では、得点後に審判が中央への配置を待っていると、Duck がボールだけを戻します。この補助を切るには環境変数 `Testing__WindowsMatch__GoalCenterPlacement` を `false` にします。審判からの正式な配置指令には引き続き従います。[判定条件と録画の見方](duck-development-udp-design.md#得点後のセンター戻し)
+
 前後半を各5分、休憩なしにする例です。既定は各45秒、休憩2秒です。各半は1〜300秒、休憩は0〜60秒で指定できます。
 
 ```powershell

@@ -28,6 +28,7 @@ internal sealed class WindowsDevelopmentMatch(
     WindowsMatchPreflight preflight,
     TimeSpan maximumDuration,
     WindowsMatchMcapArchiveEvidence mcapArchiveEvidence,
+    bool goalCenterPlacement,
     ResourceNotificationService notifications,
     IHostApplicationLifetime lifetime,
     ILogger<WindowsDevelopmentMatch> logger) : BackgroundService
@@ -220,7 +221,7 @@ internal sealed class WindowsDevelopmentMatch(
                     _ => Task.FromResult(officialPlacementTransferId),
                     token => gcState.ReadContinuationStateAsync(token), observation.WaitForNextAsync,
                     (id, data, token) => SendOfficialPlacementAsync(stack, runner, id, data, logger, token),
-                    stack.RunId, logger, mcapArchiveEvidence)
+                    stack.RunId, logger, mcapArchiveEvidence, goalCenterPlacement ? new WindowsGoalCenter(kickoff) : null)
                 : null;
             if (officialOutPlacement is not null)
                 mcapArchiveEvidence.MarkOfficialPlacementMonitoringStarted();
@@ -285,7 +286,7 @@ internal sealed class WindowsDevelopmentMatch(
                 () => JsonSerializer.Serialize(new
                 {
                     status = outcome, stage, failure, sourceCommit, stack.RunId, stack.ProjectName, preflight,
-                    runningImages = imageEvidence, trackerTransport,
+                    runningImages = imageEvidence, trackerTransport, goalCenterPlacement,
                     visionBefore = before, visionAfter = after, firstVision, firstTracker, finalTracker, firstWorldModel, finalWorldModel,
                     kickoff, inPlayProgress = progress.Evidence, termination, continuationAtFailure, postDeadlineControllerRead, kickoffSummary = startDiagnostics.Summary,
                     startDiagnostics = startDiagnostics.Snapshot(), lateKickoffActions = startDiagnostics.LateSnapshot(), continuationDiagnostics, simulatorSetup, postSetupVision,
@@ -782,7 +783,7 @@ internal sealed class WindowsDevelopmentMatch(
         };
     }
 
-    private static bool IsValidSimulatorControlSendEvidence(
+    internal static bool IsValidSimulatorControlSendEvidence(
         SimulatorControlSendEvidence? evidence, int expectedPayloadBytes)
     {
         if (evidence is null || evidence.Result != "local_send_completed" ||
@@ -1527,7 +1528,8 @@ internal sealed class WindowsOfficialOutPlacement(
     Func<string, byte[], CancellationToken, Task<SimulatorControlSendEvidence>> send,
     string runId,
     ILogger logger,
-    WindowsMatchMcapArchiveEvidence mcapArchiveEvidence)
+    WindowsMatchMcapArchiveEvidence mcapArchiveEvidence,
+    WindowsGoalCenter? goalCenter = null)
 {
     private readonly Dictionary<string, PlacementEpisode> observedEpisodes = new(StringComparer.Ordinal);
     private readonly HashSet<string> initialDispatchAttempts = new(StringComparer.Ordinal);
@@ -1537,6 +1539,15 @@ internal sealed class WindowsOfficialOutPlacement(
     internal async Task ObserveAsync(RefereeLifecycleObservation observation, CancellationToken token)
     {
         var udp = observation.Udp;
+        if (goalCenter?.TakeCenterRequest(observation) == true)
+        {
+            var centerTransferId = await verifyTarget(token);
+            token.ThrowIfCancellationRequested();
+            if (await DispatchAsync(centerTransferId, $"goal:{udp.SourceIdentifier}:{udp.CommandCounter}:{udp.CommandTimestamp}",
+                    udp, "GOAL_CENTER", 0, 0, token))
+                goalCenter.ConfirmSend(observation.ObservationClock!);
+            return;
+        }
         if (udp.Command == Referee.Types.Command.Stop)
         {
             if (ManualBallPlacement.FromObservation(observation) is { } request)
@@ -1679,7 +1690,7 @@ internal sealed class WindowsOfficialOutPlacement(
                 fresh, "MANUAL", request.X, request.Y, token);
     }
 
-    private async Task DispatchAsync(string transferId, string eventId, RefereeCommandSnapshot freshUdp,
+    private async Task<bool> DispatchAsync(string transferId, string eventId, RefereeCommandSnapshot freshUdp,
         string placementTeam, float x, float y, CancellationToken token)
     {
         SimulatorControlSendEvidence? sendEvidence = null;
@@ -1687,7 +1698,8 @@ internal sealed class WindowsOfficialOutPlacement(
         var evidenceSource = "none";
         try
         {
-            sendEvidence = await send(transferId, OfficialBallPlacement.CreateBallPlacementCommand(x, y), token);
+            var command = OfficialBallPlacement.CreateBallPlacementCommand(x, y);
+            sendEvidence = await send(transferId, command, token);
             result = sendEvidence.Result;
             if (sendEvidence.SendStartedAtUtc is not null && sendEvidence.SendReturnedAtUtc is not null &&
                 sendEvidence.SentBytes is not null)
@@ -1695,13 +1707,17 @@ internal sealed class WindowsOfficialOutPlacement(
             if (result != "local_send_completed")
                 throw WindowsDevelopmentMatchInputs.CreateDockerFailureException("exec",
                     sendEvidence.DockerExitCode ?? 1, sendEvidence.DockerStandardError ?? "");
+            return WindowsDevelopmentMatch.IsValidSimulatorControlSendEvidence(sendEvidence, command.Length);
         }
         finally
         {
             WindowsDevelopmentMatch.TryLog(() => mcapArchiveEvidence.RecordPlacementSend(new WindowsMatchPlacementSendRecord(
                 eventId, freshUdp.CommandCounter, placementTeam!, x, y, result,
                 sendEvidence?.Result == "local_send_completed" ? sendEvidence.SendReturnedAtUtc : null,
-                sendEvidence?.SentBytes, sendEvidence?.DockerExitCode)));
+                sendEvidence?.SentBytes, sendEvidence?.DockerExitCode)
+            {
+                GoalStop = placementTeam == "GOAL_CENTER" ? freshUdp : null,
+            }));
             WindowsDevelopmentMatch.TryLog(() => logger.LogInformation(
                 "WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run={RunId} episode={Episode} counter={Counter} team={Team} x_m={X} y_m={Y} send_started_at_utc={SendStartedAtUtc:O} send_returned_at_utc={SendReturnedAtUtc:O} sent_bytes={SentBytes} docker_exit={DockerExitCode} stderr_present={StderrPresent} result={Result} evidence={EvidenceSource} effect=unconfirmed",
                 runId, eventId, freshUdp.CommandCounter, placementTeam, x, y,
