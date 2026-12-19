@@ -150,6 +150,8 @@ RuntimeHost はホスト停止を受け、既存 listener の HTTP 受付停止�
 
 ランチャーは完成 MCAP のメタデータで runId・世代を検証し、型付きトピックで各 ID の出現回数、生成範囲に対する欠番、両末尾 ID・該当する時刻、スキーマと payload の SHA-256 を確認する。受理済み ID の欠落や重複、他の runId、想定外 ID、内容不一致、末尾欠落は診断失敗。結果不明だった ID は有無と内容を読み戻して解決し、両末尾が正しく中間だけが欠けた場合は部分記録とする。結果は既存 JSON の診断欄だけに反映し、保存不能時は既存ランチャー出力に報告する。試合の結果・終了コードは診断とは独立させる。
 
+診断報告の `status` は MCAP と当該試合結果を照合した読み戻し状態を表し、結果の書き戻しの成否は含まない。書き戻しを含む診断全体の合否は `passed` と検証コマンドの終了コードで判断する。試合の終了コード 0 は診断成功を意味しない。
+
 ## コード出典（固定基点）
 
 - [AppHost の match runtime 登録 / endpoint binding](https://github.com/ibis-ssl/Duck/blob/af7e78b39197bf30495327f46b28668e2cc11fda/Testing/Duck.Testing.AppHost/Program.cs)

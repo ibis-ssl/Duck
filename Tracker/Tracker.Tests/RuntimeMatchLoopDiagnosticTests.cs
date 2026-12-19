@@ -390,6 +390,28 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         Assert.True(saved.RootElement.GetProperty("loopDiagnosticRecording").GetProperty("passed").GetBoolean());
     }
 
+    /// <summary>
+    /// 検証結果を保存できない場合は失敗として返し、既存の試合結果 JSON は書き換えないことを確認する。
+    /// </summary>
+    [Fact]
+    public async Task LauncherReadbackPreservesExistingResultWhenVerdictCannotBeSaved()
+    {
+        using var fixture = CreateMatchRecordingFixture("passed", writeLoopRecord: true);
+        var resultPath = Path.Combine(fixture.DirectoryPath, "windows-match-result.json");
+        var originalResult = JsonSerializer.SerializeToUtf8Bytes(fixture.Result.RootElement);
+        await File.WriteAllBytesAsync(resultPath, originalResult);
+        Directory.CreateDirectory($"{resultPath}.loop-diagnostic.tmp");
+
+        var report = await MatchLoopRecordingVerifier.VerifyAndPersistAsync(
+            fixture.DirectoryPath, resultPath, fixture.RunId, fixture.McapFileName);
+
+        Assert.False(report.Passed);
+        Assert.Equal("complete", report.Status);
+        Assert.Contains(report.Errors,
+            error => error.Contains("could not be added to the existing match result", StringComparison.Ordinal));
+        Assert.Equal(originalResult, await File.ReadAllBytesAsync(resultPath));
+    }
+
     private static MatchRecordingFixture CreateMatchRecordingFixture(string status, bool writeLoopRecord,
         string? mcapRunId = null, bool writeOutcomeRecord = true, string? deliveryWriterGeneration = null,
         bool includeLatestAttemptTail = true, bool hasLatestAttempt = true,
