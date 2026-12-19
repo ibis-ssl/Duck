@@ -2559,6 +2559,8 @@ public sealed class AppHostApplicationModelTests
         Assert.Contains(Path.Combine(absent, "autoref-game-log-agent.jar"), error.Message);
         Assert.Contains(Path.Combine(absent, "crane-launch-overlay"), error.Message);
         Assert.Contains(Path.GetFullPath(Path.Combine(absent, "Tracker/Tracker.RuntimeHost/bin/Release/net10.0/publish/Tracker.RuntimeHost.dll")), error.Message);
+        Assert.Contains(Path.GetFullPath(Path.Combine(absent, "Tracker/Tracker.RuntimeHost/bin/Release/net10.0/publish/appsettings.yaml")), error.Message);
+        Assert.DoesNotContain("appsettings.json", error.Message);
         Assert.Contains(Path.GetFullPath(Path.Combine(absent, "Tracker/Tracker.RuntimeHost/bin/Release/net10.0/publish/Microsoft.Extensions.Hosting.dll")), error.Message);
         Assert.Contains(Path.GetFullPath(Path.Combine(absent, "Testing/Duck.Testing.RefereeDriver.Host/bin/Release/net10.0/publish/Duck.Testing.RefereeDriver.Host.dll")), error.Message);
         Assert.False(Directory.Exists(absent));
@@ -2577,7 +2579,7 @@ public sealed class AppHostApplicationModelTests
             Path.Combine(root, "Tracker/Tracker.RuntimeHost/Dockerfile"),
             Path.Combine(root, "Testing/Duck.Testing.RefereeDriver.Host/Dockerfile"),
             .. new[] { "Tracker.RuntimeHost.dll", "Tracker.RuntimeHost.deps.json", "Tracker.RuntimeHost.runtimeconfig.json",
-                "appsettings.json", "Tracker.Core.dll", "TrackerConnectionLib.dll", "Duck.Testing.Diagnostics.dll",
+                "appsettings.yaml", "Tracker.Core.dll", "TrackerConnectionLib.dll", "Duck.Testing.Diagnostics.dll",
                 "SslProto.dll", "Google.Protobuf.dll", "Microsoft.Extensions.Hosting.dll" }.Select(name => Path.Combine(root, "Tracker/Tracker.RuntimeHost/bin/Release/net10.0/publish", name)),
             .. new[] { "Duck.Testing.RefereeDriver.Host.dll", "Duck.Testing.RefereeDriver.Host.deps.json",
                 "Duck.Testing.RefereeDriver.Host.runtimeconfig.json", "Duck.Testing.RefereeDriver.dll",
