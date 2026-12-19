@@ -12,6 +12,7 @@
     <ProjectReference Include="..\Tracker.Diagnostics.Mcap\Tracker.Diagnostics.Mcap.csproj" />
     <ProjectReference Include="..\Tracker.DebugHost\Tracker.DebugHost.csproj" />
     <ProjectReference Include="..\..\SslProto\SslProto.csproj" />
+    <ProjectReference Include="..\..\SslGameLog\SslGameLog.csproj" />
   </ItemGroup>
 
   <ItemGroup>

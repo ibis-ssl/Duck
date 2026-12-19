@@ -22,6 +22,18 @@ dotnet run --project Tracker/Tracker.CaptureReplay/Tracker.CaptureReplay.csproj 
   --profile sim
 ```
 
+## SSL公式ゲームログを再計算する
+
+```sh
+dotnet run -c Release --project Tracker/Tracker.CaptureReplay -- --capture match.log.gz
+```
+
+`.log` と `.log.gz` に対応します。外側がZIPの場合は、対象のログを取り出して指定します。
+受信時刻とファイル順を使い、生Vision（種別4、検出とフィールド形状）のみをDuckに入力します。
+審判情報や既存トラッカー出力は再計算の入力にしません。
+ログにはDuckの設定がないため、比較に使う設定は `--settings` または `--profile` で指定します。
+試合録画MCAPと違い、`--recalculate` は付けません。
+
 ## 試合録画の通常再生と再計算
 
 試合録画の MCAP ファイルを指定すると、通常再生で保存時の追跡状態と判定イベントを処理順に出力する。記録時に適用した設定で再計算するには `--recalculate` を追加する。

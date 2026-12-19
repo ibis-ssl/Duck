@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Tracker.Core;
+using SslGameLog;
 
 namespace Tracker.CaptureReplay;
 
@@ -19,6 +20,19 @@ internal static class VisionPacketCaptureReader
     public static IEnumerable<VisionPacketCaptureRecord> ReadRecords(string path)
     {
         using var fileStream = File.OpenRead(path);
+        var compressedLog = path.EndsWith(".log.gz", StringComparison.OrdinalIgnoreCase);
+        if (compressedLog || path.EndsWith(".log", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var record in SslGameLogReader.ReadRecords(fileStream, compressedLog, SslGameLogReader.Vision2014))
+            {
+                yield return new VisionPacketCaptureRecord(
+                    DateTimeOffset.UnixEpoch.AddTicks(record.ReceiverTimestampNs / 100),
+                    null,
+                    record.Payload);
+            }
+            yield break;
+        }
+
         using var gzipStream = new GZipStream(fileStream, CompressionMode.Decompress);
         using var reader = new StreamReader(gzipStream);
 
