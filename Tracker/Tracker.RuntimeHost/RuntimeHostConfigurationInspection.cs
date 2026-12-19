@@ -1,7 +1,6 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Configuration.CommandLine;
 using Microsoft.Extensions.Configuration.EnvironmentVariables;
-using Microsoft.Extensions.Configuration.Json;
 using Microsoft.Extensions.Hosting;
 
 namespace Tracker.RuntimeHost;
@@ -160,6 +159,9 @@ internal static class RuntimeHostConfigurationInspection
         }
     }
 
+    internal static void ValidateVisionPort(IConfigurationRoot configuration) =>
+        ValidatePortShape(configuration, VisionPortKey);
+
     internal static void ValidateDiagnosticsPort(IConfigurationRoot configuration)
     {
         // コンテナーではこの項目を使わず、常に決まったポートで待ち受ける。
@@ -175,10 +177,8 @@ internal static class RuntimeHostConfigurationInspection
         }
     }
 
-    internal static void WriteResult(ConfigInspectionKind kind, HostApplicationBuilder builder, TextWriter output)
+    internal static void WriteResult(ConfigInspectionKind kind, IConfigurationRoot configuration, TextWriter output)
     {
-        var configuration = (IConfigurationRoot)builder.Configuration;
-        ValidatePortShape(configuration, VisionPortKey);
         if (kind == ConfigInspectionKind.Check)
         {
             output.WriteLine("RuntimeHost: 設定は有効です。トラッカーは起動していません。");
@@ -186,7 +186,6 @@ internal static class RuntimeHostConfigurationInspection
         }
 
         var vision = configuration.GetSection(RuntimeVisionReceiverOptions.SectionName).Get<RuntimeVisionReceiverOptions>() ?? new();
-        var environmentJson = $"appsettings.{builder.Environment.EnvironmentName}.json";
         var sources = new List<string>();
         var hasValue = false;
         foreach (var provider in configuration.Providers)
@@ -209,8 +208,6 @@ internal static class RuntimeHostConfigurationInspection
             // ソースを表示名へ変換し、値・ファイル名・環境変数名を出さない。
             var source = provider switch
             {
-                JsonConfigurationProvider json when json.Source.Path == "appsettings.json" => "JSON",
-                JsonConfigurationProvider json when json.Source.Path == environmentJson => "環境別 JSON",
                 EnvironmentVariablesConfigurationProvider => "環境変数",
                 CommandLineConfigurationProvider => "起動引数",
                 _ => "その他の設定",

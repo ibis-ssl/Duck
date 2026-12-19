@@ -96,7 +96,8 @@ public sealed class RuntimeMatchRecordingTests
         var packets = new List<byte[]>();
         using (var capture = new TemporaryDirectory())
         {
-            File.WriteAllText(Path.Combine(capture.Path, "appsettings.yaml"), """
+            var region = enabled ? "ObservationRegion: { MinXMm: -20, MaxXMm: 20.5, MinYMm: -30, MaxYMm: 30 }" : "";
+            File.WriteAllText(Path.Combine(capture.Path, "appsettings.yaml"), $$"""
                 version: 1
                 instances:
                   - name: tracker
@@ -104,18 +105,12 @@ public sealed class RuntimeMatchRecordingTests
                     settings:
                       Tracker:
                         PublishUdp: false
-                        ObservationRegion: { MinXMm: -20, MaxXMm: 20.5, MinYMm: -30, MaxYMm: 30 }
+                        {{region}}
                         Profiles:
                           default:
                             Engine: { ReorderWindowNs: 0, MergeWindowNs: 0 }
                 """);
-            var json = Path.Combine(capture.Path, "appsettings.json");
-            if (!enabled)
-            {
-                File.WriteAllText(json, """{"Tracker":{"ObservationRegion":null}}""");
-            }
-            var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { ContentRootPath = capture.Path });
-            await RuntimeHostYaml.ConfigureAsync(builder, []);
+            var builder = await RuntimeHostYaml.CreateBuilderAsync([$"--contentRoot={capture.Path}"]);
             var config = builder.Configuration;
             config["RuntimeHost:MatchRecording:DirectoryPath"] = capture.Path;
             var clock = new TestTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
@@ -141,10 +136,10 @@ public sealed class RuntimeMatchRecordingTests
             }
 
             Submit(1);
-            File.WriteAllText(json, """{"Tracker":{"ObservationRegion":{"MaxXMm":400}}}""");
+            config["Tracker:ObservationRegion:MaxXMm"] = "400";
             ((IConfigurationRoot)config).Reload();
             Submit(2);
-            File.WriteAllText(json, """{"Tracker":{"ObservationRegion":{},"ErForceNearbyIdRejection":true}}""");
+            config["Tracker:ErForceNearbyIdRejection"] = "true";
             ((IConfigurationRoot)config).Reload();
             Submit(3);
             await recorder.StopAsync(CancellationToken.None);

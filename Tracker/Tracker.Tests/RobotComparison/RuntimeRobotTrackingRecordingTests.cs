@@ -35,11 +35,11 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
             args.Add("--Tracker:RobotTrackingMode=ErForce");
             args.Add("--Tracker:ErForceNearbyIdRejection=true");
         }
-        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
-        {
-            ContentRootPath = directory.FullName, EnvironmentName = "Testing", Args = [.. args],
-        });
-        await RuntimeHostYaml.ConfigureAsync(builder, [.. args]);
+        // 旧ファイルの破損や無効値があっても、通常起動で配布 YAML の設定を使う。
+        File.WriteAllText(Path.Combine(directory.FullName, "appsettings.json"), "{");
+        File.WriteAllText(Path.Combine(directory.FullName, "appsettings.Testing.json"), """{"Tracker":{"RobotTrackingMode":"Duck"}}""");
+        var builder = await RuntimeHostYaml.CreateBuilderAsync(
+            [$"--contentRoot={directory.FullName}", "--environment=Testing", .. args]);
         builder.Services.AddRuntimeHost(builder.Configuration);
         using var host = builder.Build();
         await host.StartAsync();
@@ -107,11 +107,8 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
             "--RuntimeHost:OperationLoopIntervalMilliseconds=600000",
             $"--RuntimeHost:MatchRecording:DirectoryPath={directory.FullName}",
         ];
-        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
-        {
-            ContentRootPath = directory.FullName, EnvironmentName = "Testing", Args = args,
-        });
-        await RuntimeHostYaml.ConfigureAsync(builder, args);
+        var builder = await RuntimeHostYaml.CreateBuilderAsync(
+            [$"--contentRoot={directory.FullName}", "--environment=Testing", .. args]);
         builder.Services.AddRuntimeHost(builder.Configuration);
         using var host = builder.Build();
         await host.StartAsync();
