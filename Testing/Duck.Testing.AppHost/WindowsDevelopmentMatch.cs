@@ -690,7 +690,7 @@ internal sealed class WindowsDevelopmentMatch(
 
     internal static async Task<SimulatorControlSendEvidence> SendOfficialPlacementAsync(
         ComposeSimulationStack stack, IComposeCommandRunner runner, string transferId, byte[] datagram,
-        ILogger logger, CancellationToken token)
+        ILogger logger, CancellationToken token, TimeProvider? timeProvider = null)
     {
         token.ThrowIfCancellationRequested();
         var command = CreateOfficialPlacementCommand(transferId, datagram);
@@ -713,8 +713,8 @@ internal sealed class WindowsDevelopmentMatch(
 
         async Task DiagnoseFailureAsync()
         {
-            using var diagnostic = CancellationTokenSource.CreateLinkedTokenSource(token);
-            diagnostic.CancelAfter(TimeSpan.FromSeconds(2));
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2), timeProvider ?? TimeProvider.System);
+            using var diagnostic = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
             var status = "unavailable";
             try
             {
