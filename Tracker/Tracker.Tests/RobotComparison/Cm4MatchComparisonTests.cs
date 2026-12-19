@@ -538,6 +538,34 @@ public sealed class Cm4MatchComparisonTests
         Assert.Equal(expected, coverage.GetProperty("primaryReturned").GetProperty("all").GetProperty("count").GetInt32());
     }
 
+    /// <summary>寸法の不足や混在、想定外のカメラを採点より先に検出する。</summary>
+    [Theory]
+    [InlineData("trialProfile", 0, "verified_profile")]
+    [InlineData("fragmentTrialProfile", 0, "verified_profile")]
+    [InlineData("trialWrong", 5, "wrong_field_geometry")]
+    [InlineData("trialMixed", 5, "wrong_field_geometry")]
+    [InlineData("trialPartial", 5, "unknown_field_geometry")]
+    [InlineData(null, 5, "unknown_field_geometry")]
+    [InlineData("trialOneCamera", 4, "wrong_camera_profile")]
+    [InlineData("trialUnknownCamera", 4, "wrong_camera_profile")]
+    public void ChecksFieldAndCamerasBeforeScoring(string? fixture, int code, string reason)
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            WriteMatch(path, fixture);
+            using var output = new StringWriter();
+            using var errors = new StringWriter();
+            Assert.Equal(code, CaptureReplayCommand.Run(["compare-robots", path, "--cm4-trial-profile"], output, errors));
+            using var report = JsonDocument.Parse(output.ToString());
+            Assert.Equal(reason, report.RootElement.GetProperty("result").GetString());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     private static (int Code, string Json, string Error) Run(string? defect = null, bool cameraCoverage = false, string? scoreRobot = null)
     {
         var path = Path.GetTempFileName();
@@ -629,7 +657,8 @@ public sealed class Cm4MatchComparisonTests
                 var delayed = defect == "wrongClock" ? 120 : 0;
                 var frame = new SSL_DetectionFrame
                 {
-                    CameraId = defect == "oneCamera" || insideReturn ? 0u : (uint)((source / 16 + (defect == "cameraGap1" ? 1 : 0)) % 2),
+                    CameraId = defect == "trialUnknownCamera" && source == 0 ? 2u
+                        : defect is "oneCamera" or "trialOneCamera" || insideReturn ? 0u : (uint)((source / 16 + (defect == "cameraGap1" ? 1 : 0)) % 2),
                     FrameNumber = (uint)(source / 16),
                     TCapture = 100 + (source + 30) / 1000d,
                     TSent = 100 + (t + (defect == "processing" ? 5 : 0)) / 1000d,
@@ -679,7 +708,16 @@ public sealed class Cm4MatchComparisonTests
                         frame.RobotsYellow.Add(detection.Clone());
                     }
                 }
-                Write(t, 10020, new SSL_WrapperPacket { Detection = frame }.ToByteArray());
+                var wrapper = new SSL_WrapperPacket { Detection = frame };
+                if (t == 35 && (defect?.StartsWith("trial", StringComparison.Ordinal) == true || defect == "fragmentTrialProfile")
+                    || t == 51 && defect == "trialMixed")
+                {
+                    var wrong = defect == "trialWrong" || t == 51;
+                    var field = new SSL_GeometryFieldSize { FieldLength = wrong ? 12040 : 9000 };
+                    if (defect != "trialPartial") field.FieldWidth = wrong ? 9020 : 6000;
+                    wrapper.Geometry = new SSL_GeometryData { Field = field };
+                }
+                Write(t, 10020, wrapper.ToByteArray());
             }
         }
         if (defect == "incomplete") writer.Write(42);

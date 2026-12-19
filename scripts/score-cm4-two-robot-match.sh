@@ -10,6 +10,16 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 fingerprint() { sha256sum -- "$pcap" | cut -d' ' -f1; }
 before=$(fingerprint)
+profile_code=0
+"${DOTNET:-dotnet}" "$dll" compare-robots "$pcap" --cm4-trial-profile > "$scratch/profile.json" || profile_code=$?
+case $profile_code in
+  0) jq -e '.result == "verified_profile"' "$scratch/profile.json" > /dev/null || exit 2;;
+  4|5)
+    [[ $(fingerprint) == "$before" ]] || { echo '採点中に入力が変わりました。' >&2; exit 2; }
+    jq -e --arg sha "$before" '. + {inputSha256: $sha, scorableRobotIds: [], robots: []}' "$scratch/profile.json" || exit 2
+    exit "$profile_code";;
+  *) exit 2;;
+esac
 for id in {0..10}; do
   code=0
   "${DOTNET:-dotnet}" "$dll" compare-robots "$pcap" --cm4-match --own-team Y --camera-gaps --score-robot "$id" > "$scratch/score.json" 2>"$scratch/score.err" || code=$?

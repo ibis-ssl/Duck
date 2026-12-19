@@ -22,6 +22,10 @@ internal static class RobotComparisonCommand
     {
         try
         {
+            if (args is [var trial, "--cm4-trial-profile"])
+            {
+                return Cm4MatchTrialProfile.Run(trial, output);
+            }
             if (args is [var match, "--cm4-match", "--own-team", "Y"])
             {
                 return Cm4MatchComparison.Run(match, output);
@@ -87,6 +91,7 @@ internal static class RobotComparisonCommand
                 errors.WriteLine("compare-robots 録画.mcap|録画.jsonl.gz --robot B0|Y0 --export-input または --parts 以下を指定");
                 errors.WriteLine("compare-robots 入力.tsv --parts runtime --parameters sim [--cm4-commands 指令.tsv --own-team B|Y]");
                 errors.WriteLine("compare-robots 短縮試合.pcap --cm4-match --own-team Y [--camera-gaps [--score-robot 0..10]] （Linux・None 専用）");
+                errors.WriteLine("compare-robots 短縮試合.pcap --cm4-trial-profile");
                 errors.WriteLine("compare-robots 通知.pcap --crane-feedback robot|sim-legacy|sim-common --own-team B|Y");
                 errors.WriteLine("compare-robots 記録.jsonl --block all|observation|prediction|correction|output [--parts 処理,...]");
                 return 2;
