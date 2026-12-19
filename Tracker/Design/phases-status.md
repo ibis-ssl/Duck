@@ -65,16 +65,46 @@
 
 ## 2026-11-08 #53 最新状態
 
-- #53 の条件は ASPIRE-MATCH-004。Sumatra の 11010 出力、AutoRef の 10020 / 11003 入力と 11010 出力、Duck の 11010 非送信を run に紐づく件数・記録で確認する。raw packet capture は Issue 条件に追加しない。#54 の POST_GAME は別課題。
-- ローカル / PR branch `task/issue53-aspire-006g3` の HEAD は `078a3225871dcf05ecdaff2cd759f28906db1d56`。PR #121 は Draft、base `task/issue50-aspire-006g`。c0d4fb2の実装修正とこの進捗同期を push 済み。run `42487979593` と `42488259296` はこの exact HEAD を実行した。
-- 通常レビューは `eafb5ef` で medium finding `I53-NR-EAFB-001` を検出。割当済み Duck ResourceId を診断と同一証跡に保持して使う修正を `f667050` に記録し、同じ reviewer が finding 限定で `pass_with_held` とした。severity の変更なし。
-- 修正後の `MatchParticipantStatusProjectionTests` は16成功、0失敗、0 skip。JAR検査位置のfocused testは1/1成功。exact-HEAD pull_request CI `42487979593` は成功し、.NET tests・desktop policy・Linux publishを確認。workflow_dispatch `42488259296` は .NET tests、ASPIRE-NET-002、Linux publish、full-stack jobの全てがsuccess。
-- run `42488259296` はUbuntu 24.04.5、Docker 28.0.4、AutoRef `tigersmannheim/auto-referee:latest` のlinux/amd64 digest `sha256:96dd8417c1fcf4025ee0a20c8210954068440991989587b68ecdea7d27db6b3d` で実行。取得したDocker Hub latest tagも同digestを指す。AutoRef native archiveはEOF到達・読取失敗なしで、RefereeRecords=16,207（11003入力）、VisionDetectionRecords=25,899（10020入力）。Duck observerは `tigers-blue` の11010 source `172.18.0.6:42499` / UUID `3fd4f1df-96b1-4240-909f-0553fab02252` を32,287件、`autoref-tigers` の11010 source `172.18.0.7:54745` / UUID `d9f5439a-f850-4f2e-a8e2-614a3b3d80bd` を32,288件復号し、双方failure 0。Duck allocated ID `duck-azgmtjtt` / address `172.18.0.8` の `duckSelfDecodedTrackerSources=[]`。MATCH設定は `Tracker__PublishUdp=false`。11003外部captureは12,061件・単一tupleだがプロセス帰属フラグはfalseのため、これを帰属証拠に使わない。
-- normal fix verification reportは日本語で保存済み。JAR指摘 `I53-IF-BDB6-001` は通常reviewerが `pass_with_held`、同じ独立reviewerが `c0d4fb2` と現HEAD `078a322` でclosureした。独立判定は `pass_with_held`、#53受入完了、必須所見・受入証拠ギャップなし。最終レビュー予約レポートは所定pathにまだ未作成。`match-acceptance.json` のpassed scopeはMATCH-001/002だが、上記個別の#53証拠を別途照合済み。試合自体は `MaximumTimeReached` / `fullMatchPassed=false` で終了し、`POST_GAME` 未達は#54条件なので#53へ加えない。
-- `I53-IF-BDB6-001` 修正: AutoRef game-log JAR検査をモデル構築からresource environment callbackへ移動し、実AutoRef起動前の明瞭な欠落例外を維持。コミット `c0d4fb2` は実装3ファイルと日本語実装報告だけを含む。
-- Skill gap: 必要な work-context / task-manager / review-worker / report workflow は利用可能で、今回のユーザー指示に合わせ起動引数へ gpt-6.1-sol high を指定した。実適用は未観測。現時点で一般ルールの Skill 更新は行わない。
-- Feedback classification: CodexSkill main の active FP-20260511-001（manager-only-coding-delegation）は今回の親による source edit に該当する既存項目。親が実装を始める前に ledger を照合できず、source fix を親自身で書いた手順逸脱があった。追加の重複 feedback row / Skill 修正は作らず、その後の bounded implementation follow-up は worker に委任した。
-- 全体ゲート: README の全体dotnet testを `bdb6be1` で実行した旧ローカル結果は15 failed / 1346 passed / 2 skippedで、全15件の詳細ログは未保存。これは履歴として保持する。最新 exact-HEAD CI `42487979593` および workflow_dispatch `42488259296` では同全体dotnet testがsuccessし、Linux publishもsuccess。新HEADでの結果を旧ローカル失敗へ付け替えたり、旧失敗を解決した理由を全て個別確定したりはしない。
+**判定:** #53 の通信条件 `ASPIRE-MATCH-004` は満たした。試合は時間上限で終了した（`MaximumTimeReached`、`fullMatchPassed=false`）。試合終了状態 `POST_GAME` は #54 の条件であり、#53 の判定には含まない。
+
+### 入出力をどこで確認したか
+
+下表は[手動試験 42488259296](https://github.com/ibis-ssl/Duck/actions/runs/42488259296) の記録。AutoRef の入力は自身の記録で、各トラッカーの出力は Duck が復号した記録で確かめた。
+
+| 確認対象 | ポートと方向 | 件数・根拠 |
+| --- | --- | --- |
+| AutoRef のビジョン | 10020 入力 | `VisionDetectionRecords` 25,899 件。 |
+| AutoRef の審判信号 | 11003 入力 | `RefereeRecords` 16,207 件。入力記録は末尾まで読み取れ、読み取り失敗はなかった。 |
+| Sumatra の追跡結果 | 11010 出力 | 全送信元の集計で 32,287 件、復号失敗 0 件。`tigers-blue`、`172.18.0.6:42499`、識別子 `3fd4f1df-96b1-4240-909f-0553fab02252`。 |
+| AutoRef の追跡結果 | 11010 出力 | 32,288 件、復号失敗 0 件。`autoref-tigers`、`172.18.0.7:54745`、識別子 `d9f5439a-f850-4f2e-a8e2-614a3b3d80bd`。 |
+| Duck の追跡結果 | 11010 非送信 | 試合設定は `Tracker__PublishUdp=false`。割当先 `duck-azgmtjtt`（`172.18.0.8`）から復号した送信元の一覧は空（`duckSelfDecodedTrackerSources=[]`）。 |
+
+11003 を外部から記録した 12,061 件は、送信元の組が一つでも、送信したプロセスまでは特定できない。帰属の根拠には使わず、生の通信記録の取得も必須にしなかった。`match-acceptance.json` が合格としたのは `MATCH-001/002` のみで、#53 は上表を個別に照合して判定した。
+
+試験環境は Ubuntu 24.04.5 と Docker 28.0.4。AutoRef は `tigersmannheim/auto-referee:latest`（`linux/amd64`、`sha256:96dd8417c1fcf4025ee0a20c8210954068440991989587b68ecdea7d27db6b3d`）で、当時 Docker Hub から取得した同じタグの値も一致した。
+
+### 修正と検証の記録
+
+当時 [#121](https://github.com/ibis-ssl/Duck/pull/121) は下書きで、取り込み先は `task/issue50-aspire-006g`。実装修正 `c0d4fb2` と進捗記録を反映した `task/issue53-aspire-006g3` は、手元と公開先で同じ `078a3225871dcf05ecdaff2cd759f28906db1d56` を指していた。
+
+| 指摘 | 修正と確認 |
+| --- | --- |
+| `I53-NR-EAFB-001`（`eafb5ef`、重要度は中のまま） | `f667050` で、Duck に割り当てた `ResourceId` を診断と同じ記録に保持して使うようにした。`MatchParticipantStatusProjectionTests` は 16 件成功、失敗・除外ともに 0 件。同じ通常レビュー担当がこの指摘に限り `pass_with_held` と判定した。 |
+| `I53-IF-BDB6-001`（AutoRef の JAR 検査） | `c0d4fb2` で、検査をモデル構築時から起動対象の環境設定時に移した。JAR がない場合は実際の起動前に例外で知らせる。変更は実装 3 ファイルと日本語の実装報告のみ。検査位置の試験は 1/1 件成功。[日本語の修正確認報告](../../reports/issue53-normal-fix-verification-I53-IF-BDB6-001-c0d4fb2.md)で通常担当は `pass_with_held` とし、同じ独立レビュー担当が `c0d4fb2` と `078a322` で対応完了を確認した。 |
+
+独立判定も `pass_with_held`。#53 の受け入れに必須の指摘・証拠の不足は残っていない。この時点では予定した最終報告はまだ保存していなかった。[後日の独立照合記録](../../reports/issue53-independent-final-review-bdb6be1.md)を参照。
+
+| 対象版と実行 | 全体試験で分かったこと |
+| --- | --- |
+| `bdb6be1`、手元 | README の全体試験は 1,346 件成功、15 件失敗、2 件除外。失敗 15 件すべての詳細ログはなく、個々の原因は確定していない。 |
+| `078a322`、[変更時の自動試験 42487979593](https://github.com/ibis-ssl/Duck/actions/runs/42487979593) | .NET の全体試験、デスクトップの方針検査、Linux 向け発行が成功した。別の版での成功なので、手元の失敗記録は置き換えない。 |
+| `078a322`、手動試験 42488259296 | .NET の全体試験、`ASPIRE-NET-002`、Linux 向け発行、全構成の結合試験はいずれも成功した。 |
+
+### 作業手順の記録
+
+作業状況の確認、タスク管理、レビュー、報告に必要な手順は利用できた。本人指定どおり起動引数に `gpt-6.1-sol high` を指定したが、実際の適用までは確認していない。
+
+親担当が既存の台帳を照合せず自ら実装した点は、CodexSkill の `main` にある有効な `FP-20260511-001`（`manager-only-coding-delegation`）に該当する。その後の限定修正は実装担当に委ねた。重複する指摘は追加せず、共通の作業手順も変更していない。
 
 ## 2026-11-08 #53 initial source-attribution status
 # 工程の状況
