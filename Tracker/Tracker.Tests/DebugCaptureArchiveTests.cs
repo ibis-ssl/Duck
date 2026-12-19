@@ -357,14 +357,16 @@ public sealed partial class DebugCaptureArchiveTests(TrackerContractFixture fixt
     /// <summary>通常の制御経路と同じ設定解決器・コーディネーターから録画を構成します。</summary>
     private (DebugCaptureRecorder, TrackerProfileRequestService) Create(TrackerObservationRegion? region = null,
         IConfiguration? configuration = null, TrackerRuntimeOverrides? configuredOverrides = null,
-        TrackedSnapshotStore? snapshots = null, Tracker.DebugHost.Tracking.ITrackerProfileSwitchAdmission? captureAdmission = null)
+        TrackedSnapshotStore? snapshots = null, Tracker.DebugHost.Tracking.ITrackerProfileSwitchAdmission? captureAdmission = null,
+        bool publishOnCameraArrival = true)
     {
         var options = Options.Create(new TrackerOptions
         {
             RuntimeOverrides = configuredOverrides ?? new(),
             PublishUdp = false,
             Profiles = new(StringComparer.OrdinalIgnoreCase) { ["default"] = new(), ["fast"] = new()
-                { RobotTracker = new() { Gate = 0.85 }, Publish = new() { Port = 12000 } } }
+                { Engine = new() { PublishOnCameraArrival = publishOnCameraArrival },
+                    RobotTracker = new() { Gate = 0.85 }, Publish = new() { Port = 12000 } } }
         });
         snapshots ??= new TrackedSnapshotStore();
         var initial = TrackerConfigurationResolver.Resolve(options.Value);

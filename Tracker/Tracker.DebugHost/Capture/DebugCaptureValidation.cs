@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Fizzy.McapSharp;
 using Tracker.Core;
 using Tracker.DebugHost.Tracking;
@@ -155,6 +156,7 @@ internal static class DebugCaptureValidation
 
     internal static void CheckSettings(JsonElement s)
     {
+        s = WithLegacyCameraArrival(s);
         var profile = s.GetProperty("appliedProfile").GetString();
         var profiles = s.GetProperty("profiles").EnumerateObject().ToArray();
         Require(!string.IsNullOrWhiteSpace(profile) && profiles.Count(p =>
@@ -178,7 +180,7 @@ internal static class DebugCaptureValidation
             Require(double.IsFinite(Bounds("minXMm")) && double.IsFinite(Bounds("maxXMm")) && Bounds("minXMm") < Bounds("maxXMm") &&
                 double.IsFinite(Bounds("minYMm")) && double.IsFinite(Bounds("maxYMm")) && Bounds("minYMm") < Bounds("maxYMm"));
         }
-        // version 1 は null も含めて全項目を書き出す。読取側の既定値による補完を認めない。
+        // 旧形式の先行配信フラグを除き、null を含む全項目を録画から検証する。
         var recordedEngine = ReadExact<TrackerEngineSettings>(engine);
         var overrides = ReadExact<TrackerRuntimeOverrides>(s.GetProperty("runtimeOverrides"));
         Require(Enum.IsDefined(recordedEngine.RobotTrackingMode),
@@ -217,6 +219,23 @@ internal static class DebugCaptureValidation
         var interval = s.GetProperty("sampleIntervalMilliseconds").GetDouble();
         var distance = s.GetProperty("ballDistanceGateMeters").GetDouble();
         Require(double.IsFinite(interval) && interval > 0 && double.IsFinite(distance) && distance >= 0);
+    }
+
+    private static JsonElement WithLegacyCameraArrival(JsonElement settings)
+    {
+        const string name = "publishOnCameraArrival";
+        var recorded = settings.GetProperty("engine").TryGetProperty(name, out _);
+        Require(settings.GetProperty("profiles").EnumerateObject().All(profile =>
+            profile.Value.GetProperty("engine").TryGetProperty(name, out _) == recorded),
+            "録画の先行配信の設定が一部にしかありません。");
+        if (recorded) return settings;
+
+        // 先行配信の導入前は常に確定後に配信した。照合用のコピーだけを補い、表示とファイルは変えない。
+        var legacy = JsonNode.Parse(settings.GetRawText())!.AsObject();
+        legacy["engine"]![name] = false;
+        foreach (var profile in legacy["profiles"]!.AsObject())
+            profile.Value!["engine"]![name] = false;
+        return JsonSerializer.SerializeToElement(legacy, DebugCaptureArchive.Json);
     }
 
     internal static T ReadExact<T>(JsonElement row, Action<T, JsonElement>? restore = null)

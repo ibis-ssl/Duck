@@ -36,6 +36,7 @@ internal static class TrackerRuntimeOptionsCloner
             RobotTrackingMode = settings.RobotTrackingMode,
             ErForceNearbyIdRejection = settings.ErForceNearbyIdRejection,
             ObservationRegion = region,
+            PublishOnCameraArrival = settings.PublishOnCameraArrival,
             ReorderWindowNs = settings.ReorderWindowNs,
             MergeWindowNs = settings.MergeWindowNs,
             GeometryResetFieldLengthThresholdMm = settings.GeometryResetFieldLengthThresholdMm,

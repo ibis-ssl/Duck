@@ -38,6 +38,21 @@ public sealed partial class TrackerEngine
         private long firstQueryNs;
         private long arrivals;
 
+        internal RobotTrackingSession CopyForReplay()
+        {
+            var copy = new RobotTrackingSession(blocks, comparison)
+            {
+                rejectNearbyIds = rejectNearbyIds,
+                firstQueryNs = firstQueryNs,
+                arrivals = arrivals,
+            };
+            foreach (var (key, track) in tracks)
+            {
+                copy.tracks.Add(key, track.CopyForReplay());
+            }
+            return copy;
+        }
+
         internal long NextArrival() => ++arrivals;
 
         internal void Clear()
@@ -47,7 +62,7 @@ public sealed partial class TrackerEngine
             tracks.Clear();
         }
 
-        internal HashSet<RobotKey> Update(TrackerEngine engine, TrackerEngineSettings settings,
+        internal Dictionary<RobotKey, uint> Update(TrackerEngine engine, TrackerEngineSettings settings,
             IReadOnlyList<BufferedDetection> detections, long timestampNs, List<TrackedRobotState> robots)
         {
             if (rejectNearbyIds != settings.ErForceNearbyIdRejection)
@@ -62,7 +77,7 @@ public sealed partial class TrackerEngine
                 firstQueryNs = timestampNs;
             }
 
-            var fresh = new HashSet<RobotKey>();
+            var fresh = new Dictionary<RobotKey, uint>();
             // 同じ撮影時刻のカメラは先に届いたものが主になる。球と保存用のカメラ順には手を触れない。
             detections = detections.OrderBy(d => d.EventTimestampNs).ThenBy(d => d.ArrivalOrder).ToArray();
             // ER 方式では、1 枚の撮影を 1 照会とする。グループ末尾に見えている機体だけを出力する。
@@ -100,8 +115,12 @@ public sealed partial class TrackerEngine
                     if (incoming is { } seen && updates.Any(update => update.Observation.SourceNs == seen.SourceNs
                         && update.Observation.Camera == seen.Camera))
                     {
-                        fresh.Add(key);
-                        engine.OnRobotObservation?.Invoke(seen);
+                        fresh[key] = frame.CameraId;
+                        // 先行出力では、履歴の確定・再計算時に既に伝えた観測を重ねて通知しない。
+                        if (!engine.cameraUpdates || frame.ArrivalOrder == engine.replayArrivalOrder)
+                        {
+                            engine.OnRobotObservation?.Invoke(seen);
+                        }
                     }
                     if (i == detections.Count - 1)
                     {

@@ -26,7 +26,7 @@ internal static class MatchPreparedInputs
         Require(Path.Combine(appHostOutput, "autoref-game-log-agent.jar"));
         Require(Path.Combine(appHostOutput, "crane-launch-overlay"));
         RequirePublish("Tracker/Tracker.RuntimeHost", "Tracker.RuntimeHost",
-            "appsettings.json", "Tracker.Core.dll", "TrackerConnectionLib.dll",
+            "appsettings.yaml", "Tracker.Core.dll", "TrackerConnectionLib.dll",
             "Duck.Testing.Diagnostics.dll", "SslProto.dll", "Google.Protobuf.dll", "Microsoft.Extensions.Hosting.dll");
         RequirePublish("Testing/Duck.Testing.RefereeDriver.Host", "Duck.Testing.RefereeDriver.Host",
             "Duck.Testing.RefereeDriver.dll", "Duck.Testing.Diagnostics.dll", "SslProto.dll", "Google.Protobuf.dll");

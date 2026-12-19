@@ -22,7 +22,7 @@
 
 | `Dockerfile` | 基底 | 起動する `DLL` | 追加の入力 |
 | --- | --- | --- | --- |
-| [RuntimeHost](../../Tracker.RuntimeHost/Dockerfile) | `dotnet/runtime` | `Tracker.RuntimeHost.dll` | `appsettings.yaml`（実際に読み込む設定）、`appsettings.json`（起動前の存在確認用） |
+| [RuntimeHost](../../Tracker.RuntimeHost/Dockerfile) | `dotnet/runtime` | `Tracker.RuntimeHost.dll` | `appsettings.yaml`（起動前にファイルの存在と中身が空でないことを確認） |
 | [DebugHost](../../Tracker.DebugHost/Dockerfile) | `dotnet/aspnet` | `Tracker.DebugHost.dll` | `appsettings.json`、`wwwroot/app.css`、`wwwroot/favicon.png` |
 | [RefereeDriver](../../../Testing/Duck.Testing.RefereeDriver.Host/Dockerfile) | `dotnet/aspnet` | `Duck.Testing.RefereeDriver.Host.dll` | 環境変数で設定 |
 

@@ -1,0 +1,245 @@
+@using System.Globalization
+@using Tracker.Core
+@using Tracker.DebugHost.Tracking
+@inject TrackerProfileRequestService Requests
+
+@if (Requests.CanEditBallVisibility)
+{
+    <button type="button" @onclick="ReadCurrent">ボールの追跡設定を読み込む</button>
+    @if (IsWaitingForAppliedValue)
+    {
+        <p role="status">@ProfileControl.ActiveProfileName の適用値を確認しています。</p>
+    }
+    else if (applied is { } latest)
+    {
+        <p>@latest.ProfileName の適用値：出力下限 @Format(latest.OutputFloor)、半減期 @Format(latest.HalfLifeSeconds) 秒、予測ノイズ @Format(latest.ProcessNoise)、観測ノイズ @Format(latest.MeasurementNoise)</p>
+    }
+    @if (edit is { } current)
+    {
+        var hasChanged = applied is { } known && !SameGeneration(current, known);
+        <label>
+            ボールの出力下限の下書き（0〜1）
+            <input name="floor" type="number" min="0" max="1" step="any" value="@floorInput" @oninput="@(args => { if (ReferenceEquals(edit, current)) floorInput = args.Value?.ToString() ?? string.Empty; })" />
+        </label>
+        <label>
+            欠測時に可視度が半分になるまでの秒数（正数、実効下限 0.001 秒）
+            <input name="half-life" type="number" step="any" value="@halfLifeInput" @oninput="@(args => { if (ReferenceEquals(edit, current)) halfLifeInput = args.Value?.ToString() ?? string.Empty; })" />
+        </label>
+        <label>
+            ボール予測ノイズ（正数、実効下限 0.001）
+            <input name="process-noise" type="number" step="any" value="@(processNoiseInput ?? Format(current.ProcessNoise))" @oninput="@(args => { if (ReferenceEquals(edit, current)) processNoiseInput = args.Value?.ToString() ?? string.Empty; })" />
+        </label>
+        <label>
+            ボール観測ノイズ（正数、実効下限 0.001）
+            <input name="measurement-noise" type="number" step="any" value="@(measurementNoiseInput ?? Format(current.MeasurementNoise))" @oninput="@(args => { if (ReferenceEquals(edit, current)) measurementNoiseInput = args.Value?.ToString() ?? string.Empty; })" />
+        </label>
+        @if (!IsWaitingForAppliedValue && hasChanged && applied is { } target)
+        {
+            <p>@current.ProfileName の下書きです。現在の設定には適用していません。</p>
+            <button type="button" @onclick="@(() => ContinueEditing(current, target))">現在の設定で編集を続ける</button>
+        }
+        <p>値が変わると追跡状態が初期化されます。</p>
+        <button type="button" disabled="@(IsWaitingForAppliedValue || hasChanged)" @onclick="@(() => Apply(current))">適用</button>
+        <button type="button" @onclick="@(() => Cancel(current))">取消</button>
+    }
+
+    @if (message is not null)
+    {
+        <p role="status">@message</p>
+    }
+}
+
+@code {
+    /// <summary>追跡画面の各表示更新で受け取る設定名と世代です。</summary>
+    /// <value>同じ世代の表示更新も受け取り、読み取れなかった適用値を再確認します。</value>
+    [Parameter, EditorRequired]
+    public TrackerProfileControlViewState ProfileControl { get; set; } = default!;
+
+    private long? ObservedGeneration => ProfileControl.Profiles.FirstOrDefault()?.ProfileGeneration;
+    private bool IsWaitingForAppliedValue => applied is { } latest && ObservedGeneration > latest.ProfileGeneration;
+
+    private BallVisibilitySettings? applied;
+    private BallVisibilitySettings? edit;
+    private string floorInput = "";
+    private string halfLifeInput = "";
+    // 未入力と、利用者が空欄にした下書きは別扱い。既存の適用値は再検証しない。
+    private string? processNoiseInput;
+    private string? measurementNoiseInput;
+    private string? message;
+
+    /// <summary>親画面から新しい世代が届いた場合は、適用値だけを読み直します。</summary>
+    protected override void OnParametersSet()
+    {
+        if (IsWaitingForAppliedValue)
+            RefreshApplied();
+    }
+
+    private BallVisibilitySettings? RefreshApplied()
+    {
+        if (Requests.ReadBallVisibility() is not { } latest || ObservedGeneration > latest.ProfileGeneration)
+            return null;
+
+        applied = latest;
+        return latest;
+    }
+
+    private void ReadCurrent()
+    {
+        if (RefreshApplied() is not { } latest)
+        {
+            message = "現在の設定を取得できません。下書きは変更していません。";
+            return;
+        }
+
+        if (edit is { } current)
+            edit = current with { };
+        else
+        {
+            SetDraft(latest);
+        }
+        message = null;
+    }
+
+    private void ContinueEditing(BallVisibilitySettings original, BallVisibilitySettings shown)
+    {
+        if (!ReferenceEquals(edit, original))
+            return;
+
+        if (RefreshApplied() is not { } latest)
+        {
+            message = "現在の設定を確認できません。適用値を読み直してください。";
+            return;
+        }
+
+        if (!SameGeneration(shown, latest))
+        {
+            message = "表示後に設定が変わりました。最新の適用値を確認してください。";
+            return;
+        }
+
+        if (TryNumber(floorInput, out var floor) && floor == original.OutputFloor)
+            floorInput = Format(latest.OutputFloor);
+        if (ParseEffectiveHalfLife(halfLifeInput) == original.HalfLifeSeconds)
+            halfLifeInput = Format(latest.HalfLifeSeconds);
+        if (processNoiseInput is { } draft && ParseEffectiveProcessNoise(draft, original.ProcessNoiseScale) == original.ProcessNoise)
+            processNoiseInput = null;
+        if (measurementNoiseInput is { } measured && ParseEffectiveMeasurementNoise(measured, original.MeasurementVarianceScale) == original.MeasurementNoise)
+            measurementNoiseInput = null;
+        edit = latest;
+        message = null;
+    }
+
+    private void SetDraft(BallVisibilitySettings latest)
+    {
+        edit = latest;
+        floorInput = Format(latest.OutputFloor);
+        halfLifeInput = Format(latest.HalfLifeSeconds);
+        processNoiseInput = measurementNoiseInput = null;
+    }
+
+    private static bool TryNumber(string text, out double number)
+        => double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out number);
+
+    private static double? ParseEffectiveHalfLife(string text)
+    {
+        if (!TryNumber(text, out var seconds) || !new BallVisibilityChange(HalfLifeSeconds: seconds).IsValid)
+            return null;
+
+        // 下限は追跡本体と共有し、不正な入力は同値とみなさない。
+        var draft = new TrackerEngineSettings { BallTracker = new() { VisibilityHalfLifeSeconds = seconds } };
+        return TrackerEngine.GetEffectiveThresholds(draft).BallVisibilityHalfLifeSeconds;
+    }
+
+    private static double? ParseEffectiveProcessNoise(string text, double scale)
+    {
+        if (!TryNumber(text, out var noise) || !new BallVisibilityChange(ProcessNoise: noise).IsValid)
+            return null;
+        var draft = new TrackerEngineSettings { BallTracker = new() { ProcessNoise = noise } };
+        var effective = TrackerEngine.GetEffectiveThresholds(draft).BallProcessNoise;
+        return BallVisibilityChange.CanPredict(effective, scale) ? effective : null;
+    }
+
+    private static double? ParseEffectiveMeasurementNoise(string text, double scale)
+    {
+        if (!TryNumber(text, out var noise) || !new BallVisibilityChange(MeasurementNoise: noise).IsValid)
+            return null;
+        var draft = new TrackerEngineSettings { BallTracker = new() { MeasurementNoise = noise } };
+        var effective = TrackerEngine.GetEffectiveThresholds(draft).BallMeasurementNoise;
+        return BallVisibilityChange.CanObserve(effective, scale) ? effective : null;
+    }
+
+    private static bool TryNoiseChange(string? input, double current, double scale, Func<string, double, double?> parse, out double? change)
+    {
+        change = null;
+        if (input is null)
+            return true;
+        if (parse(input, scale) is not { } value)
+            return false;
+        if (value != current)
+            change = value;
+        return true;
+    }
+
+    private void Apply(BallVisibilitySettings current)
+    {
+        if (!ReferenceEquals(edit, current))
+            return;
+
+        if (IsWaitingForAppliedValue || (applied is { } latest && !SameGeneration(current, latest)))
+        {
+            RefreshApplied();
+            return;
+        }
+
+        if (!TryNumber(floorInput, out var floor) || !new BallVisibilityChange(OutputFloor: floor).IsValid ||
+            ParseEffectiveHalfLife(halfLifeInput) is not { } seconds)
+        {
+            message = "出力下限は0から1、半減期は秒単位の正の有限値を入力してください。いずれも適用していません。";
+            return;
+        }
+
+        if (!TryNoiseChange(processNoiseInput, current.ProcessNoise, current.ProcessNoiseScale, ParseEffectiveProcessNoise, out var processNoiseChange))
+        {
+            message = "予測ノイズは、予測分散を計算できる正の有限値にしてください。いずれも適用していません。";
+            return;
+        }
+        if (!TryNoiseChange(measurementNoiseInput, current.MeasurementNoise, current.MeasurementVarianceScale, ParseEffectiveMeasurementNoise, out var measurementNoiseChange))
+        {
+            message = "観測ノイズは、観測分散を計算できる正の有限値にしてください。いずれも適用していません。";
+            return;
+        }
+
+        var change = new BallVisibilityChange(floor != current.OutputFloor ? floor : null,
+            seconds != current.HalfLifeSeconds ? seconds : null, processNoiseChange, measurementNoiseChange);
+        if (!Requests.RequestScreenBallVisibility(current, change))
+        {
+            RefreshApplied();
+            message = "適用できませんでした。録画中は保存完了まで待ってください。下書きは残しています。";
+            return;
+        }
+
+        if (RefreshApplied() is { } updated)
+        {
+            SetDraft(updated);
+            message = null;
+        }
+        else
+            message = "適用値を確認できません。現在の設定を読み直してください。";
+    }
+
+    private void Cancel(BallVisibilitySettings current)
+    {
+        if (!ReferenceEquals(edit, current))
+            return;
+
+        edit = null;
+        floorInput = halfLifeInput = "";
+        processNoiseInput = measurementNoiseInput = null;
+        message = null;
+    }
+
+    private static bool SameGeneration(BallVisibilitySettings left, BallVisibilitySettings right)
+        => left.ProfileGeneration == right.ProfileGeneration && left.ProfileName == right.ProfileName;
+
+    private static string Format(double value) => value.ToString("R", CultureInfo.InvariantCulture);
+}

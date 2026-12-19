@@ -174,6 +174,12 @@ public sealed partial class DebugCaptureArchiveTests
     [InlineData("no-data-crc")]
     [InlineData("no-summary-crc")]
     [InlineData("no-crcs")]
+    [InlineData("camera-arrival-missing-engine")]
+    [InlineData("camera-arrival-missing-profile")]
+    [InlineData("camera-arrival-wrong-type")]
+    [InlineData("camera-arrival-disagreement")]
+    [InlineData("unknown-engine-field")]
+    [InlineData("missing-engine-required")]
     [InlineData("unknown-mode")]
     [InlineData("overrides-disagree")]
     [InlineData("positive-gate-disagrees")]
@@ -218,6 +224,26 @@ public sealed partial class DebugCaptureArchiveTests
         Assert.Equal("fast", replay.Settings.GetProperty("appliedProfile").GetString());
         Assert.Equal(3, replay.Samples.Count);
         Assert.Equal(30, replay.Samples[^1].Observation.RawSemanticSummary!.Balls[0].XMm);
+        Assert.False(replay.Settings.GetProperty("engine").TryGetProperty("publishOnCameraArrival", out _));
+        Assert.All(replay.Settings.GetProperty("profiles").EnumerateObject(), profile =>
+            Assert.False(profile.Value.GetProperty("engine").TryGetProperty("publishOnCameraArrival", out _)));
+        Assert.Equal(File.ReadAllBytes(source), File.ReadAllBytes(path));
+    }
+
+    /// <summary>新規録画では先行配信の有効・無効を明示値として読み戻します。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void NewRecordingPreservesExplicitCameraArrivalMode(bool publishOnCameraArrival)
+    {
+        var path = RecordFixture(samples: 1, publishOnCameraArrival: publishOnCameraArrival);
+        var result = CreateReplayReader(folder).ReadFile(path);
+        Assert.Null(result.Error);
+        var replay = Assert.IsType<DebugCaptureReplay>(result.Capture);
+        Assert.Single(replay.Samples);
+        Assert.Equal(publishOnCameraArrival, replay.Settings.GetProperty("engine").GetProperty("publishOnCameraArrival").GetBoolean());
+        Assert.Equal(publishOnCameraArrival, replay.Settings.GetProperty("profiles").GetProperty("fast")
+            .GetProperty("engine").GetProperty("publishOnCameraArrival").GetBoolean());
     }
 
     // 記録側と読み戻し側には異なる保存先・ポートを与え、比較距離と幾何は実際の記録から取得する。
@@ -260,9 +286,10 @@ public sealed partial class DebugCaptureArchiveTests
         return new SSL_WrapperPacket { Detection = frame }.ToByteArray();
     }
 
-    private string RecordFixture(int samples, TrackerSourceDetectionFrame? detection = null, byte[][]? vision = null, int processingOffsetMs = 2)
+    private string RecordFixture(int samples, TrackerSourceDetectionFrame? detection = null, byte[][]? vision = null,
+        int processingOffsetMs = 2, bool publishOnCameraArrival = true)
     {
-        var (recorder, profiles) = Create();
+        var (recorder, profiles) = Create(publishOnCameraArrival: publishOnCameraArrival);
         using (recorder)
         {
             profiles.RequestProfileSwitch("fast", runtimeOverrides: new TrackerRuntimeOverrides
@@ -356,6 +383,12 @@ public sealed partial class DebugCaptureArchiveTests
             if (kind == "vision" && fault == "vision-non-base64") data["payload"] = "!";
             if (kind == "tracker" && fault == "source-payload-disagrees") data["semanticSummary"]!["balls"]![0]!["xMm"] = 7777;
             if (kind == "sample" && fault == "sample-render-disagrees") data["trackedSemanticSummary"]!["balls"]![0]!["xMm"] = 7777;
+            if (seq == 1 && fault == "camera-arrival-missing-engine") data["engine"]!.AsObject().Remove("publishOnCameraArrival");
+            if (seq == 1 && fault == "camera-arrival-missing-profile") data["profiles"]!["fast"]!["engine"]!.AsObject().Remove("publishOnCameraArrival");
+            if (seq == 1 && fault == "camera-arrival-wrong-type") data["engine"]!["publishOnCameraArrival"] = "true";
+            if (seq == 1 && fault == "camera-arrival-disagreement") data["engine"]!["publishOnCameraArrival"] = false;
+            if (seq == 1 && fault == "unknown-engine-field") data["engine"]!["unknownFlag"] = false;
+            if (seq == 1 && fault == "missing-engine-required") data["engine"]!.AsObject().Remove("mergeWindowNs");
             if (seq == 1 && fault == "unknown-mode") data["engine"]!["robotTrackingMode"] = 999;
             if (seq == 1 && fault == "effective-visibility-outside-range") data["effective"]!["ballOutputVisibilityThreshold"] = 1.5;
             if (seq == 1 && fault == "effective-half-life-disagrees") data["effective"]!["ballVisibilityHalfLifeSeconds"] = 123;
