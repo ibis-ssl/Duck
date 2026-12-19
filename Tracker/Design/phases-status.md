@@ -61,7 +61,26 @@
 - 着手記録: `reports/issue54-intake-20261108.md`。Docker での全体試験は、まだ再実行していない。
 ## 課題128の起動手順移行
 
-- `I128-LAUNCH-01` は [変更番号130](https://github.com/ibis-ssl/Duck/pull/130) の通常再レビュー6件通過。該当版の自動検証成功。追跡対象文書の比較で新規指摘なし。独立最終レビューは対象コミット`0eb8f8da3f225c84958833d3bad5be469b705585`で`pass_with_held`（必須指摘0件、任意改善1件、保留あり）。[報告](../../reports/issue-128-pr130-independent-final-review-20261119.md)を参照。今回の統合候補は対象外のため、別の独立レビューが必要。標準構成の起動手順を置き換える段階とし、後続の構成変更とは別に追跡する。[初回の実装・検証記録](../../reports/issue-128-pr130-launcher-implementation-verification-20261118.md)と[通常レビュー指摘の修正・検証記録](../../reports/issue-128-pr130-fix-verification-20261118.md)を参照。常駐起動中の終了は[追加の検証記録](../../reports/issue-128-pr130-persistent-shutdown-verification-20261119.md)を参照。
+[変更番号130](https://github.com/ibis-ssl/Duck/pull/130) の `I128-LAUNCH-01` で置き換えたのは、標準構成の起動手順。後続の構成変更は別に追跡する。
+
+**公開版 `a9a3a8f` の結果**
+
+- [通常再レビュー](https://github.com/ibis-ssl/Duck/pull/130#issuecomment-6997772871)では、前回の指摘6件がすべて通過した。
+- [Linux の自動検証](https://github.com/ibis-ssl/Duck/actions/runs/44443697638)は1,457件合格、0件失敗、4件除外。通信経路と全体受入の検証は実行していない。
+- 追跡文書4件の差分に新しい指摘はなかった。全文の用語・つづりの指摘は残っている。
+
+**独立レビューの対象と限界**
+
+旧実装 `0eb8f8da3f225c84958833d3bad5be469b705585` の判定は `pass_with_held`（必須指摘0件、任意改善1件、保留あり）。
+[当時の報告](https://github.com/ibis-ssl/Duck/blob/0c9f479c9d5093a23d3043b5e6fae303686741b7/reports/issue-128-pr130-independent-final-review-20261119.md)では、実通信と全体受入は未確認。上の自動検証は、この旧実装で実行したものではない。
+
+[後続版 `47b9f198` の報告](../../reports/issue-128-pr130-independent-final-review-20261119.md)で追加確認したのは文書4行だけ。今回の統合候補には別の独立レビューが必要。
+
+**起動と停止の検証記録**
+
+- [初回の実装・検証](../../reports/issue-128-pr130-launcher-implementation-verification-20261118.md)
+- [通常レビュー指摘の修正・検証](../../reports/issue-128-pr130-fix-verification-20261118.md)
+- [常駐起動の中断と明示停止](../../reports/issue-128-pr130-persistent-shutdown-verification-20261119.md)
 
 ## 2026-11-08 #53 最新状態
 
