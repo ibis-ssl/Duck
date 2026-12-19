@@ -412,6 +412,40 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         Assert.Equal(originalResult, await File.ReadAllBytesAsync(resultPath));
     }
 
+    /// <summary>
+    /// 結果 JSON の観測参照が欠落した場合、検証理由が保存エラーで失われないことを確認する。
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LauncherReadbackPreservesMissingObservationReference(bool blockPersistence)
+    {
+        using var fixture = CreateMatchRecordingFixture("passed", writeLoopRecord: true,
+            includeLatestValidObservationTail: false, hasLatestValidObservation: true);
+        var resultPath = Path.Combine(fixture.DirectoryPath, "windows-match-result.json");
+        var originalResult = JsonSerializer.SerializeToUtf8Bytes(fixture.Result.RootElement);
+        await File.WriteAllBytesAsync(resultPath, originalResult);
+        if (blockPersistence)
+            Directory.CreateDirectory(resultPath + ".loop-diagnostic.tmp");
+
+        var report = await MatchLoopRecordingVerifier.VerifyAndPersistAsync(
+            fixture.DirectoryPath, resultPath, fixture.RunId, fixture.McapFileName);
+
+        Assert.False(report.Passed);
+        Assert.Contains("latestValidObservation", report.Errors[0], StringComparison.Ordinal);
+        if (blockPersistence)
+        {
+            Assert.Contains("could not be added", report.Errors[^1], StringComparison.Ordinal);
+            Assert.Equal(originalResult, await File.ReadAllBytesAsync(resultPath));
+        }
+        else
+        {
+            using var saved = JsonDocument.Parse(await File.ReadAllBytesAsync(resultPath));
+            var savedErrors = saved.RootElement.GetProperty("loopDiagnosticRecording").GetProperty("errors");
+            Assert.Equal(report.Errors.ToArray(), savedErrors.EnumerateArray().Select(error => error.GetString()).ToArray());
+        }
+    }
+
     private static MatchRecordingFixture CreateMatchRecordingFixture(string status, bool writeLoopRecord,
         string? mcapRunId = null, bool writeOutcomeRecord = true, string? deliveryWriterGeneration = null,
         bool includeLatestAttemptTail = true, bool hasLatestAttempt = true,

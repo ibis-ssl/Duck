@@ -59,9 +59,11 @@ internal static class MatchLoopRecordingVerifier
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
-            report = Failure(report.McapFile,
-                $"Loop-recording verdict could not be added to the existing match result: {exception.Message}",
-                report.VerifiedLoopRecords, report.VerifiedOutcomeRecords, report.Status);
+            report = report with
+            {
+                Passed = false,
+                Errors = [.. report.Errors, $"Loop-recording verdict could not be added to the existing match result: {exception.Message}"],
+            };
         }
 
         return report;
