@@ -366,6 +366,220 @@ public sealed class RefereeDriverFixtureTests
             client.Actions);
     }
 
+    /// <summary>同じ試合の準備待ちだけを通知し、開始可能になるまで指令を再送しないこと。</summary>
+    [Theory]
+    [InlineData("WAITING", "BLUE", 1)]
+    [InlineData("WAITING", "YELLOW", 0)]
+    [InlineData("BLOCKED", "BLUE", 0)]
+    [InlineData("READY_MANUAL", "BLUE", 0)]
+    public async Task InitialKickoffOnlyExtendsForMatchingWaitingAction(string state, string team, int expected)
+    {
+        var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 1, YellowTeamName: "ibis",
+            Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 100, NextCommand: Referee.Types.Command.PrepareKickoffBlue);
+        var preparation = new RefereeCommandSnapshot(Referee.Types.Command.PrepareKickoffBlue, 2,
+            YellowTeamName: "ibis", Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 200,
+            BlueScore: 0, YellowScore: 0, NextCommand: Referee.Types.Command.PrepareKickoffBlue);
+        var observations = new SequenceLifecycleObservationSource(
+            KickoffObservation(1, preparation with { PacketTimestamp = 201 }),
+            KickoffObservation(2, preparation with { PacketTimestamp = 202 }));
+        var client = new LifecycleControlClient(
+            KickoffContinuation(preparation, state) with
+            {
+                NextCommandForTeam = team,
+                ContinueActions = [new("NORMAL_START", "UNKNOWN", state, true, ["2 s left for preparation"])],
+            },
+            KickoffContinuation(preparation, "READY_AUTO"));
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(stop, preparation), client, observations);
+        var waits = 0;
+        var ready = await fixture.SendInitialKickoffAsync(stop,
+            (_, token) => client.SendContinueActionAsync(GameControllerContinueAction.NormalStart, token),
+            () => waits++, CancellationToken.None);
+
+        Assert.Equal(expected, waits);
+        Assert.Equal(202ul, ready?.PacketTimestamp);
+        Assert.Equal([GameControllerContinueAction.NextCommand, GameControllerContinueAction.NormalStart], client.Actions);
+    }
+
+    /// <summary>準備待ちの途中で審判が変わった場合は別の審判に開始指令を送らないこと。</summary>
+    [Fact]
+    public async Task InitialKickoffRejectsChangedRefereeAfterWaiting()
+    {
+        var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 1,
+            Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 100, SourceIdentifier: "gc",
+            NextCommand: Referee.Types.Command.PrepareKickoffBlue);
+        var preparation = stop with
+        {
+            Command = Referee.Types.Command.PrepareKickoffBlue, CommandCounter = 2,
+            PacketTimestamp = 200, NextCommand = Referee.Types.Command.PrepareKickoffBlue,
+            BlueScore = 0, YellowScore = 0,
+        };
+        var observations = new SequenceLifecycleObservationSource(
+            KickoffObservation(1, preparation with { PacketTimestamp = 201 }),
+            KickoffObservation(2, preparation with { PacketTimestamp = 202, SourceIdentifier = "other" }));
+        var client = new LifecycleControlClient(
+            KickoffContinuation(preparation, "WAITING"), KickoffContinuation(preparation, "READY_AUTO"));
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(stop, preparation), client, observations);
+        var waits = 0;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.SendInitialKickoffAsync(stop,
+            (_, token) => client.SendContinueActionAsync(GameControllerContinueAction.NormalStart, token),
+            () => waits++, CancellationToken.None));
+
+        Assert.Equal(1, waits);
+        Assert.Equal([GameControllerContinueAction.NextCommand], client.Actions);
+    }
+
+    /// <summary>準備から観測まで一貫していても、開始前と違う審判・チーム・得点なら待機も送信もしないこと。</summary>
+    [Theory]
+    [InlineData("source")]
+    [InlineData("blue")]
+    [InlineData("yellow")]
+    [InlineData("score")]
+    public async Task InitialKickoffRejectsForeignPreparation(string mismatch)
+    {
+        var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 1, Stage: Referee.Types.Stage.NormalFirstHalfPre,
+            PacketTimestamp: 100, BlueTeamName: "Blue", YellowTeamName: "Yellow", SourceIdentifier: "gc",
+            NextCommand: Referee.Types.Command.PrepareKickoffBlue);
+        var preparation = stop with
+        {
+            Command = Referee.Types.Command.PrepareKickoffBlue, CommandCounter = 2,
+            PacketTimestamp = 200, NextCommand = Referee.Types.Command.PrepareKickoffBlue,
+            SourceIdentifier = mismatch == "source" ? "other" : stop.SourceIdentifier,
+            BlueTeamName = mismatch == "blue" ? "other" : stop.BlueTeamName,
+            YellowTeamName = mismatch == "yellow" ? "other" : stop.YellowTeamName,
+            BlueScore = mismatch == "score" ? 1u : 0u,
+        };
+        var client = new LifecycleControlClient(
+            KickoffContinuation(preparation, "WAITING"), KickoffContinuation(preparation, "READY_AUTO"));
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(stop, preparation), client,
+            new ExhaustingLifecycleObservationSource(KickoffObservation(1, preparation), KickoffObservation(2, preparation)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.SendInitialKickoffAsync(stop,
+            (_, _) => throw new Xunit.Sdk.XunitException("Unexpected NORMAL_START"),
+            () => Assert.Fail("Unexpected extension"), CancellationToken.None));
+        Assert.Equal(0, client.ReadCount);
+        Assert.Equal([GameControllerContinueAction.NextCommand], client.Actions);
+    }
+
+    /// <summary>実際の期限タイマーを進め、同一試合の準備待ちだけが15秒を越え、20秒以降や結果不明時は再送しないこと。</summary>
+    [Theory]
+    [InlineData("ready", 17)]
+    [InlineData("ready", 17, true)]
+    [InlineData("changed_stop", 17, false)]
+    [InlineData("changed_stop", 17, true)]
+    [InlineData("changed_prepare", 17, false)]
+    [InlineData("changed_prepare", 17, true)]
+    [InlineData("deadline", 20)]
+    [InlineData("never_ready", 20)]
+    [InlineData("owner_cancel", 16)]
+    [InlineData("unknown", 17)]
+    [InlineData("stale_waiting", 17)]
+    [InlineData("stale_ready", 19)]
+    [InlineData("waiting_at_15", 17)]
+    public async Task InitialKickoffObservesOneBoundedWindow(string scenario, int readyAt, bool yellow = false)
+    {
+        var clock = new ManualDeadlineClock();
+        var diagnostics = new WindowsMatchStartDiagnostics(timeProvider: clock);
+        var offered = yellow ? Referee.Types.Command.PrepareKickoffYellow : Referee.Types.Command.PrepareKickoffBlue;
+        var opposite = yellow ? Referee.Types.Command.PrepareKickoffBlue : Referee.Types.Command.PrepareKickoffYellow;
+        var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 1, Stage: Referee.Types.Stage.NormalFirstHalfPre,
+            PacketTimestamp: 100, BlueTeamName: "Blue", YellowTeamName: "Yellow", SourceIdentifier: "gc", NextCommand: offered);
+        var latestStop = scenario == "changed_stop" ? stop with { NextCommand = opposite } : stop;
+        var prepared = scenario == "changed_prepare" ? opposite : offered;
+        var prep = stop with { Command = prepared, CommandCounter = 2, PacketTimestamp = 200, NextCommand = prepared };
+        var waitingTime = TimeSpan.FromSeconds(scenario == "stale_waiting" ? 8 : 13).Ticks;
+        var readyTime = TimeSpan.FromSeconds(scenario == "stale_ready" ? 13 : 14).Ticks;
+        var observations = new ExhaustingLifecycleObservationSource(
+            WithEvidenceTimes(KickoffObservation(1, prep with { PacketTimestamp = 201 }), clock, waitingTime, waitingTime, waitingTime),
+            WithEvidenceTimes(KickoffObservation(2, prep with { PacketTimestamp = 202 }), clock, readyTime, readyTime, readyTime));
+        using var ownerCancel = new CancellationTokenSource();
+        var client = new LifecycleControlClient(KickoffContinuation(prep, "WAITING"), KickoffContinuation(prep, scenario == "never_ready" ? "WAITING" : "READY_AUTO"))
+        {
+            OnRead = read =>
+            {
+                clock.Advance(TimeSpan.FromSeconds(read == 1 ? scenario == "waiting_at_15" ? 15 : 14 : readyAt - 14));
+                if (scenario == "owner_cancel" && read == 2) ownerCancel.Cancel();
+            },
+        };
+        var driver = new RefereeDriverFixture(new FakeRefereeCommandSource(latestStop, prep), client, observations);
+        var attempts = 0;
+        Task Send(RefereeCommandSnapshot snapshot, CancellationToken token)
+        {
+            attempts++;
+            Assert.Equal(202ul, snapshot.PacketTimestamp);
+            Assert.True(diagnostics.BeginAction(GameControllerContinueAction.NormalStart));
+            diagnostics.RecordSendMilestone(GameControllerSendMilestone.SendStarted, null);
+            IOException? error = scenario == "unknown" ? new IOException("socket closed") : null;
+            diagnostics.RecordSendMilestone(GameControllerSendMilestone.SendFinished, error);
+            if (error is not null)
+                throw error;
+            return Task.CompletedTask;
+        }
+
+        var active = stop with
+        {
+            Command = Referee.Types.Command.NormalStart, CommandCounter = 3, Stage = Referee.Types.Stage.NormalFirstHalf,
+            PacketTimestamp = 300, CommandTimestamp = 250,
+        };
+        var api = new GameControllerMatchSnapshot(GameControllerCommandKind.NormalStart, GameControllerMatchPhase.Running,
+            Stage: "NORMAL_FIRST_HALF", BlueScore: 0, YellowScore: 0, BlueTeamName: "Blue", YellowTeamName: "Yellow");
+        Task<RefereeLifecycleObservation> Run() => WindowsDevelopmentMatch.SendAndConfirmInitialKickoffAsync(stop, driver, Send,
+            (_, _) => Task.FromResult(new RefereeLifecycleObservation(3, active, "NormalStart", "Running",
+                api.Stage, null, api) { MatchedAtTimestamp = clock.GetTimestamp() }), diagnostics, ownerCancel.Token, clock);
+
+        if (scenario is "changed_stop" or "changed_prepare")
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(Run);
+            Assert.Equal(0, client.ReadCount);
+            Assert.Equal(TimeSpan.FromSeconds(15), diagnostics.PreparationBudget);
+            Assert.Equal(0, attempts);
+            if (scenario == "changed_stop")
+                Assert.Empty(client.Actions);
+            else
+                Assert.Equal([GameControllerContinueAction.NextCommand], client.Actions);
+            return;
+        }
+
+        if (scenario == "ready")
+            Assert.Equal(active, (await Run()).Udp);
+        else if (scenario == "unknown")
+        {
+            await Assert.ThrowsAsync<IOException>(Run);
+            Assert.Equal("send_failed_outcome_unknown", Assert.Single(diagnostics.Snapshot()).LocalSendOutcome);
+        }
+        else if (scenario == "stale_ready")
+            Assert.Contains("additional lifecycle", (await Assert.ThrowsAsync<InvalidOperationException>(Run)).Message);
+        else
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(Run);
+        Assert.Equal(TimeSpan.FromSeconds(scenario is "stale_waiting" or "waiting_at_15" ? 15 : 20), diagnostics.PreparationBudget);
+        Assert.Equal(scenario is "ready" or "unknown" ? 1 : 0, attempts);
+        Assert.Equal([GameControllerContinueAction.NextCommand], client.Actions);
+
+        diagnostics.Finish(scenario == "ready" ? "passed" : "fixture_terminated");
+        var trace = InitialKickoffMcapTests.RoundTrip(diagnostics.Summary);
+        var expected = scenario switch
+        {
+            "ready" => "extended_sent_locally",
+            "deadline" or "never_ready" => "extended_expired_without_send",
+            "unknown" => "wire_outcome_unproven",
+            "stale_waiting" or "waiting_at_15" => "expired_without_extension_or_send",
+            _ => "preparation_outcome_unproven",
+        };
+        Assert.Equal(expected, trace!.Decision);
+        Assert.Equal(offered.ToString(), trace.OfferedCommand);
+        Assert.Equal(stop.CommandCounter, trace.OfferCounter);
+        Assert.Equal(15000d, trace.OrdinaryLimitMs);
+        Assert.Equal(scenario is "ready" or "unknown" ? prep.CommandCounter : (uint?)null, trace.PreparationCounter);
+        Assert.Equal(attempts, trace.WireAttempts);
+        Assert.Equal(scenario is "ready" or "unknown" ? 17000d : (double?)null, trace.ReadyMs);
+        Assert.Equal(scenario == "ready" ? 17000d : (double?)null, trace.LocalSendCompletedMs);
+        if (scenario is "ready" or "deadline" or "never_ready")
+        {
+            Assert.Equal(14000d, trace.FirstFreshWaitingMs);
+            Assert.Equal(20000d, trace.EffectiveLimitMs);
+            Assert.Equal(scenario == "ready" ? (double?)null : 20000d, trace.PreparationDeadlineObservedMs);
+        }
+        if (scenario == "owner_cancel") Assert.Null(trace.PreparationDeadlineObservedMs);
+    }
+
     /// <summary>通常開始が手動可の間は待ち、2回目の読み取りで自動実行可になってから通常開始を一度送ることを確認します。</summary>
     [Fact]
     public async Task DriveToActiveAsyncWaitsForCurrentNormalStartReadyAutoAction()
@@ -2570,11 +2784,13 @@ public sealed class RefereeDriverFixtureTests
         public List<GameControllerContinueAction> Actions { get; } = [];
         public int ReadCount { get; private set; }
         public Exception? SendException { get; init; }
+        internal Action<int>? OnRead { get; init; }
 
         public Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             ReadCount++;
+            OnRead?.Invoke(ReadCount);
             return Task.FromResult<GameControllerContinuationState?>(
                 remaining.TryDequeue(out var state) ? state : null);
         }
