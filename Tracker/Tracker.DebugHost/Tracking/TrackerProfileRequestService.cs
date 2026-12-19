@@ -9,14 +9,15 @@ namespace Tracker.DebugHost.Tracking;
 public sealed class TrackerProfileRequestService(
     IOptions<TrackerOptions> options,
     TrackerCoordinator coordinator,
-    TrackedSnapshotStore snapshots)
+    TrackedSnapshotStore snapshots,
+    ITrackerProfileSwitchAdmission capture)
 {
     private readonly Lock admission = new();
     private int activeApiRequests;
     private bool screenRequestActive;
 
     /// <summary>
-    /// API からの設定切り替えを要求します。画面の切り替え中は待たずに偽を返します。
+    /// API からの設定切り替えを要求します。録画中や画面の切り替え中は待たずに偽を返します。
     /// </summary>
     public bool RequestProfileSwitch(
         string profileName,
@@ -35,15 +36,21 @@ public sealed class TrackerProfileRequestService(
         TrackerRuntimeOverrides? runtimeOverrides)
     {
         // 受付だけを直列化する。追跡処理のロックを待たせると、競合した後着も順に適用されてしまう。
+        ITrackerProfileSwitchPermit? permit;
         lock (admission)
         {
             if (screenRequestActive)
                 return false;
 
-            if (displayedGeneration is long generation)
+            if (displayedGeneration is long generation &&
+                (activeApiRequests != 0 || snapshots.GetSnapshot().ProfileGeneration != generation))
+                return false;
+
+            permit = capture.TryReserveProfileChange();
+            if (permit is null) return false;
+
+            if (displayedGeneration.HasValue)
             {
-                if (activeApiRequests != 0 || snapshots.GetSnapshot().ProfileGeneration != generation)
-                    return false;
                 screenRequestActive = true;
             }
             else
@@ -56,11 +63,14 @@ public sealed class TrackerProfileRequestService(
         try
         {
             var resolved = TrackerConfigurationResolver.Resolve(options.Value, profileName, runtimeOverrides);
-            coordinator.RequestProfileSwitch(resolved, requestedAt ?? DateTimeOffset.UtcNow, runtimeOverrides);
+            var transferred = permit;
+            permit = null;
+            coordinator.RequestProfileSwitchWithResult(resolved, requestedAt ?? DateTimeOffset.UtcNow, runtimeOverrides ?? options.Value.RuntimeOverrides, transferred);
             return true;
         }
         finally
         {
+            permit?.Dispose();
             lock (admission)
             {
                 if (displayedGeneration.HasValue)

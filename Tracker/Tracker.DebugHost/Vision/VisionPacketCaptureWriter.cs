@@ -2,7 +2,8 @@ using System.Net;
 
 namespace Tracker.DebugHost.Vision;
 
-public sealed class VisionPacketCaptureWriter : IDisposable
+/// <summary>録画が有効な間に受信した視覚パケットを、セッションの記録先に追記します。</summary>
+public sealed class VisionPacketCaptureWriter : IDisposable, Tracker.DebugHost.Capture.IVisionCaptureInput
 {
     private readonly object gate = new();
     private readonly VisionPacketCaptureSession session;
@@ -30,24 +31,21 @@ public sealed class VisionPacketCaptureWriter : IDisposable
         }
     }
 
+    /// <inheritdoc/>
     public void Capture(ReadOnlySpan<byte> payload, EndPoint remoteEndpoint, DateTimeOffset receivedAt)
     {
-        if (!session.Enabled)
-        {
-            Stop();
+        if (session.RecordingEpoch is not long epoch)
             return;
-        }
-
-        if (writeFailed)
-        {
-            return;
-        }
 
         lock (gate)
         {
+            if (writeFailed || session.RecordingEpoch != epoch)
+                return;
+
             try
             {
-                EnsureWriter(receivedAt);
+                if (!TryEnsureWriter(receivedAt))
+                    return;
                 VisionPacketCaptureFile.WriteRecord(writer!, receivedAt, remoteEndpoint, payload);
                 if (session.FlushEachPacket)
                 {
@@ -57,6 +55,7 @@ public sealed class VisionPacketCaptureWriter : IDisposable
             catch (Exception ex)
             {
                 writeFailed = true;
+                session.RecordWriteFailure();
                 logger.LogWarning(ex, "Failed to write SSL-Vision packet capture {CapturePath}", capturePath);
             }
         }
@@ -67,7 +66,9 @@ public sealed class VisionPacketCaptureWriter : IDisposable
         Stop();
     }
 
-    public void Stop()
+    public void Stop() => Stop(closeSession: true);
+
+    internal void Stop(bool closeSession)
     {
         lock (gate)
         {
@@ -75,25 +76,26 @@ public sealed class VisionPacketCaptureWriter : IDisposable
             writer = null;
             capturePath = null;
             writeFailed = false;
-            session.Stop();
+            if (closeSession)
+                session.Stop();
         }
     }
 
-    private void EnsureWriter(DateTimeOffset receivedAt)
+    private bool TryEnsureWriter(DateTimeOffset receivedAt)
     {
         if (writer is not null)
-        {
-            return;
-        }
+            return true;
 
-        var sessionState = session.EnsureStarted(receivedAt)
-            ?? throw new InvalidOperationException("SSL-Vision packet capture session is disabled.");
+        var sessionState = session.EnsureStarted(receivedAt);
+        if (sessionState is null)
+            return false;
         capturePath = sessionState.PacketPath;
         writer = VisionPacketCaptureFile.CreateWriter(capturePath);
         logger.LogInformation(
             "Writing SSL-Vision packet capture to {CapturePath} with metadata {MetadataPath}",
             capturePath,
             sessionState.MetadataPath);
+        return true;
     }
 
 }

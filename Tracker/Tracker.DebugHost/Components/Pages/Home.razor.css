@@ -92,6 +92,11 @@
     color: #fff6d8;
 }
 
+.vision-capture-toggle:disabled {
+    cursor: default;
+    opacity: 0.55;
+}
+
 .vision-grid {
     display: grid;
     grid-template-columns: minmax(0, 1.45fr) minmax(21rem, 24rem);

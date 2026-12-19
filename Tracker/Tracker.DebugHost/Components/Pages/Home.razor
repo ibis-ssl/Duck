@@ -11,8 +11,6 @@
 @inject Microsoft.Extensions.Configuration.IConfiguration Configuration
 @inject TrackerProfileRequestService ProfileRequestService
 @inject VisionPacketCaptureRuntimeControl CaptureControl
-@inject VisionPacketCaptureWriter PacketCaptureWriter
-@inject TrackerRenderSnapshotCaptureWriter RenderSnapshotCaptureWriter
 @implements IAsyncDisposable
 
 <PageTitle>Tracker.DebugHost</PageTitle>
@@ -38,13 +36,41 @@
             </div>
         </div>
         <div class="vision-toolbar">
-            <button type="button"
-                    class="@CaptureButtonClass()"
-                    disabled="@(!CaptureControl.CanEnable)"
-                    title="@(CaptureControl.CanEnable ? null : "Capture is disabled in replay-only mode.")"
-                    @onclick="ToggleCaptureAsync">
-                Capture @(CaptureControl.Enabled ? "On" : "Off")
+            @{ var capture = CaptureControl.GetActions(); }
+            <button @key="(CaptureAction.Start, capture.Version)" type="button"
+                    class="vision-capture-toggle" disabled="@(capture.Primary != CaptureAction.Start)"
+                    title="@(CaptureControl.CanEnable ? null : "再生専用モードでは録画できません。")"
+                    @onclick="@(() => CaptureControl.ApplyAction(CaptureAction.Start, capture.Version))">
+                録画を開始
             </button>
+            <button @key="(CaptureAction.Stop, capture.Version)" type="button"
+                    class="vision-capture-toggle is-active" disabled="@(capture.Primary != CaptureAction.Stop)"
+                    @onclick="@(() => CaptureControl.ApplyAction(CaptureAction.Stop, capture.Version))">
+                録画を停止して保存
+            </button>
+            @if (capture.Primary == CaptureAction.RetrySave)
+            {
+                <button @key="(CaptureAction.RetrySave, capture.Version)" type="button" class="vision-capture-toggle"
+                        @onclick="@(() => CaptureControl.ApplyAction(CaptureAction.RetrySave, capture.Version))">同じ録画の保存を再試行</button>
+            }
+            @if (capture.CanEndWithoutSaving)
+            {
+                <button @key="(CaptureAction.EndWithoutSaving, capture.Version)" type="button" class="vision-capture-toggle"
+                        @onclick="@(() => CaptureControl.ApplyAction(CaptureAction.EndWithoutSaving, capture.Version))">未保存のまま終了</button>
+            }
+            @if (capture.Primary == CaptureAction.StartAfterUnsaved)
+            {
+                <button @key="(CaptureAction.StartAfterUnsaved, capture.Version)" type="button" class="vision-capture-toggle"
+                        @onclick="@(() => CaptureControl.ApplyAction(CaptureAction.StartAfterUnsaved, capture.Version))">前回は未保存のまま新規録画</button>
+            }
+            @if (CaptureControl.LastStopOutcome == CaptureStopOutcome.EndedWithoutSaving)
+            {
+                <span role="status">前の録画は保存されませんでした。一時ファイルはそのままです。</span>
+            }
+            @if (CaptureControl.LastError is { } captureError)
+            {
+                <span role="alert">@captureError</span>
+            }
             <div class="vision-mode-toggle" role="tablist" aria-label="Viewer mode selector">
                 <button type="button"
                         class="@ModeButtonClass(ViewerMode.Raw)"
@@ -543,23 +569,6 @@
         return Task.CompletedTask;
     }
 
-    private Task ToggleCaptureAsync()
-    {
-        var nextEnabled = !CaptureControl.Enabled;
-        if (!CaptureControl.SetEnabled(nextEnabled))
-        {
-            return Task.CompletedTask;
-        }
-
-        if (!nextEnabled)
-        {
-            PacketCaptureWriter.Stop();
-            RenderSnapshotCaptureWriter.Stop();
-        }
-
-        return Task.CompletedTask;
-    }
-
     private void EnsureSelectedViewExists(VisionPacketSnapshot currentSnapshot)
     {
         if (selectedViewKey == AggregateViewKey)
@@ -748,11 +757,6 @@
             [rawAggregate],
             new VisionLiveComparisonLayerSelection(rawAggregate, IsVisible: true),
             new VisionLiveComparisonLayerSelection(rawAggregate, IsVisible: true));
-    }
-
-    private string CaptureButtonClass()
-    {
-        return CaptureControl.Enabled ? "vision-capture-toggle is-active" : "vision-capture-toggle";
     }
 
     private enum ViewerMode
