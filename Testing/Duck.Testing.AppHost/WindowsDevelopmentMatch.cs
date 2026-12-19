@@ -124,7 +124,8 @@ internal sealed class WindowsDevelopmentMatch(
                     exception.GetType().Name);
                 throw;
             }
-            await WaitForFirstKickoffOfferAsync(control, initial.Udp.NextCommand, startup.Token);
+            await WaitForFirstKickoffOfferAsync(gcState.ReadLifecycleStateAsync, initial.Udp, startDiagnostics,
+                mcapArchiveEvidence, startup.Token);
             logger.LogInformation("Windows match transport passed; starting the initial kickoff.");
 
             var standardWindowsMatch = stack.WindowsMatchEngineId is not null;
@@ -273,6 +274,7 @@ internal sealed class WindowsDevelopmentMatch(
         }
         finally
         {
+            TryLog(() => mcapArchiveEvidence.RecordOutcome(outcome, stage, DateTimeOffset.UtcNow));
             startDiagnostics.Finish(outcome);
             if (simulatorSetup is not null && postSetupVisionTask is null && postSetupVision is null)
                 (postSetupVisionTask, postSetupVision) = SchedulePostSetupVisionObservation(after,
@@ -511,15 +513,48 @@ internal sealed class WindowsDevelopmentMatch(
         }
     }
 
-    private static async Task WaitForFirstKickoffOfferAsync(IGameControllerControlClient control,
-        Referee.Types.Command? nextRefereeCommand, CancellationToken token)
+    // ReadContinuationStateAsync と同じ読取りを使い、接続終了前の API 取得時刻も残す。
+    internal static async Task WaitForFirstKickoffOfferAsync(
+        Func<CancellationToken, Action<string>, Task<GameControllerLifecycleApiState?>> read,
+        RefereeCommandSnapshot initial, WindowsMatchStartDiagnostics diagnostics,
+        WindowsMatchMcapArchiveEvidence evidence, CancellationToken token)
     {
-        while (true)
+        for (long iteration = 1; ; iteration++)
         {
-            var state = await control.ReadContinuationStateAsync(token);
-            if (HasFirstKickoffOffer(state, nextRefereeCommand))
-                return;
-            await Task.Delay(250, token);
+            var startedAtUtc = DateTimeOffset.UtcNow;
+            var operation = "read_continuation_state";
+            string? readStatus = null, decision = null, firstRejectionReason = null, errorType = null;
+            DateTimeOffset? readEndedAtUtc = null;
+            GameControllerLifecycleApiState? sample = null;
+            try
+            {
+                sample = await read(token, status => readStatus = status);
+                readEndedAtUtc = DateTimeOffset.UtcNow;
+                var state = sample?.Continuation;
+                operation = "evaluate_offer";
+                diagnostics.RecordControllerState(state);
+                firstRejectionReason = FirstKickoffOfferRejection(state, initial.NextCommand);
+                if (firstRejectionReason is null)
+                {
+                    decision = "offer_ready";
+                    return;
+                }
+
+                decision = "continue_offer_not_ready";
+                operation = "wait_before_retry";
+                await Task.Delay(250, token);
+            }
+            catch (Exception error)
+            {
+                errorType = error.GetType().Name;
+                throw;
+            }
+            finally
+            {
+                var failedAtUtc = errorType is null ? (DateTimeOffset?)null : DateTimeOffset.UtcNow;
+                TryLog(() => evidence.RecordKickoffOffer(iteration, startedAtUtc, initial, sample, readEndedAtUtc, readStatus,
+                    decision, firstRejectionReason, errorType is null ? null : operation, errorType, failedAtUtc));
+            }
         }
     }
 
@@ -612,7 +647,11 @@ internal sealed class WindowsDevelopmentMatch(
         startedAtUtc, DateTimeOffset.UtcNow, outcome, "unconfirmed_timing", setupSendCompletedAtUtc,
         previous?.Diagnostics.SuccessfullyDecodedCount, null, null, null, errorType);
 
-    internal static bool HasFirstKickoffOffer(GameControllerContinuationState? state, Referee.Types.Command? nextRefereeCommand)
+    internal static bool HasFirstKickoffOffer(GameControllerContinuationState? state, Referee.Types.Command? nextRefereeCommand) =>
+        FirstKickoffOfferRejection(state, nextRefereeCommand) is null;
+
+    private static string? FirstKickoffOfferRejection(GameControllerContinuationState? state,
+        Referee.Types.Command? nextRefereeCommand)
     {
         var nextTeam = nextRefereeCommand switch
         {
@@ -620,13 +659,18 @@ internal sealed class WindowsDevelopmentMatch(
             Referee.Types.Command.PrepareKickoffYellow => "YELLOW",
             _ => null,
         };
-        return nextTeam is not null &&
-            state is { Command: nameof(GameControllerCommandKind.Stop), Phase: nameof(GameControllerMatchPhase.Stop),
-                Stage: "NORMAL_FIRST_HALF_PRE", NextCommand: "KICKOFF" } &&
-            state.NextCommandForTeam == nextTeam &&
-            state.ContinueActions.Any(action =>
+        if (nextTeam is null) return "referee_next_command_not_kickoff";
+        if (state is null) return "controller_state_unavailable";
+        if (state.Command != nameof(GameControllerCommandKind.Stop)) return "controller_command_not_stop";
+        if (state.Phase != nameof(GameControllerMatchPhase.Stop)) return "controller_phase_not_stop";
+        if (state.Stage != "NORMAL_FIRST_HALF_PRE") return "controller_stage_not_first_half_pre";
+        if (state.NextCommand != "KICKOFF") return "controller_next_command_not_kickoff";
+        if (state.NextCommandForTeam != nextTeam) return "controller_next_team_mismatch";
+        if (!state.ContinueActions.Any(action =>
                 action is { Type: "NEXT_COMMAND", State: "READY_AUTO", HasContinuationIssues: false } &&
-                action.ForTeam == nextTeam);
+                action.ForTeam == nextTeam))
+            return "matching_next_command_action_not_ready_auto_or_has_issues";
+        return null;
     }
 
     internal static async Task<WindowsMatchTrackerSample> ReadLinuxTrackerAsync(ComposeMatchUdp udp, CancellationToken token)
