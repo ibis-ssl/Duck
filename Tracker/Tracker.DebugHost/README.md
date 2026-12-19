@@ -1,6 +1,6 @@
 # Tracker.DebugHost
 
-`Tracker.DebugHost` は SSL-Vision の UDP パケットを受信し、ブラウザで未加工入力と追跡結果の表示を確認しながら、必要に応じて公式形式の `TrackerWrapperPacket` を UDP で配信する ASP.NET Core アプリケーションです。
+`Tracker.DebugHost` は SSL-Vision の UDP パケットを受信する ASP.NET Core アプリケーションです。ブラウザで未加工入力と追跡結果の表示を確認しながら、必要に応じて公式形式の `TrackerWrapperPacket` を UDP で配信します。
 
 本書で raw vision は SSL-Vision の検出情報を指す。カメラの画像や動画そのものではない。
 
@@ -127,7 +127,7 @@ curl -k -X POST https://localhost:7042/api/tracker/profile-switch/fast
 
 - URL 内のパラメータ `{profileName}` は `Tracker:Profiles` に定義した名前です
 - 既定の起動設定の通常系では `202 Accepted` が返ります
-- 画面からの切り替え中は `409 Conflict` が返ります。切り替えが済んでから届く POST は、新しい要求として扱います
+- 画面からの切り替え中は `409 Conflict` が返ります。切り替えが済んでから届く `POST` 要求は、新しい要求として扱います
 - 存在しない設定プロファイルの名前を指定すると `Tracker:Profiles` の解決に失敗し、現状実装では 4xx ではなくサーバーエラーになります
 
 ## 設定ファイル
