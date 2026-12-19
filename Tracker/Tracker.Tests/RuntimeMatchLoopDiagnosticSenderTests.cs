@@ -237,7 +237,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
                 sender.DeliverySnapshot);
             var outcome = await WindowsDevelopmentMatch.PersistResultAndStopAsync(resultPath,
                 matchResult, () => JsonSerializer.Serialize(new { status = matchResult }),
-                new { }, new { }, NullLogger<WindowsDevelopmentMatch>.Instance,
+                new { }, NullLogger<WindowsDevelopmentMatch>.Instance,
                 markFailed: () => { }, stopApplication: () => stopRequested = true);
 
             Assert.Equal(matchResult, outcome);
@@ -478,7 +478,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
 
             var persisted = await WindowsDevelopmentMatch.PersistResultAndStopAsync(resultPath, outcome,
                 () => JsonSerializer.Serialize(new { status = outcome, loopDiagnosticDelivery = snapshot }),
-                new { }, new { }, NullLogger<WindowsDevelopmentMatch>.Instance,
+                new { }, NullLogger<WindowsDevelopmentMatch>.Instance,
                 markFailed: () => { }, stopApplication: () => stopRequested = true);
 
             Assert.Null(snapshot);

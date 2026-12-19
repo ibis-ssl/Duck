@@ -59,6 +59,9 @@ MCAP の書き手は RuntimeHost の既存 McapDiagnosticsLoggerProvider に限�
 
 既存の本文診断は一部の境界で発行され、状態によって重複排除も行う。周回記録はその出力ではなく判断ループが所有する。最初のスナップショットが既に POST_GAME の場合はループ前の終了であり、周回番号を発行しない。期限による終了では当該周回に待機・読取・送信の取消箇所を残し、外側の既存処理が MaximumTimeReached を返す。外部取消は従来どおり伝播する。
 
+継続時の境界診断は、既存の `windows-match-result.json` の `continuationDiagnostics` に保存する。試合終了時に同じ一覧をコンソールへ複写しない。
+周回ごとの判断は MCAP に残す。開始診断のコンソール出力は変更しない。
+
 ### 例
 
 - 提示待ちの周回 7 と 8 で同じ STOP が続き READY_AUTO がなければ、それぞれの API 取得 UTC を持つ2件の continue を残す。周回9で提示成立なら return を1件残す。

@@ -255,7 +255,6 @@ internal sealed class WindowsDevelopmentMatch(
                     actions = startDiagnostics.Snapshot(),
                     simulatorSetup, postSetupVision,
                 },
-                continuationDiagnostics,
                 logger,
                 AppHostTerminationState.MarkFailed,
                 lifetime.StopApplication);
@@ -326,7 +325,6 @@ internal sealed class WindowsDevelopmentMatch(
         string outcome,
         Func<string> serializeResult,
         object startDiagnostics,
-        object continuationDiagnostics,
         ILogger<WindowsDevelopmentMatch> logger,
         Action markFailed,
         Action stopApplication)
@@ -335,8 +333,6 @@ internal sealed class WindowsDevelopmentMatch(
         {
             TryLog(() => logger.LogInformation("WINDOWS_MATCH_START_DIAGNOSTICS {Evidence}",
                 JsonSerializer.Serialize(startDiagnostics, JsonOptions)));
-            TryLog(() => logger.LogInformation("WINDOWS_MATCH_CONTINUATION_DIAGNOSTICS {Evidence}",
-                JsonSerializer.Serialize(continuationDiagnostics, JsonOptions)));
             await File.WriteAllTextAsync(resultPath, serializeResult()).ConfigureAwait(false);
         }
         catch (Exception exception)

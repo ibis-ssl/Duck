@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
@@ -6,8 +7,10 @@ using Aspire.Hosting;
 using Duck.Testing.AppHost;
 using Duck.Testing.Diagnostics;
 using Duck.Testing.RefereeDriver;
+using Fizzy.McapSharp;
 using Google.Protobuf;
 using Microsoft.Extensions.Logging;
+using Tracker.Diagnostics.Mcap;
 using Tracker.RuntimeHost;
 
 namespace Tracker.Tests;
@@ -134,7 +137,6 @@ public sealed class WindowsDevelopmentMatchTests
                 resultPath,
                 resolvedResult,
                 () => JsonSerializer.Serialize(new { status = resolvedResult }),
-                new { },
                 new { },
                 new RecordingLogger<WindowsDevelopmentMatch>(),
                 markFailed: () => { },
@@ -542,7 +544,6 @@ public sealed class WindowsDevelopmentMatchTests
                 "passed",
                 () => JsonSerializer.Serialize(new { status = "passed", runId = "run-128" }),
                 new { actions = Array.Empty<object>() },
-                Array.Empty<object>(),
                 logger,
                 () => markedFailed = true,
                 () => stopped = true);
@@ -586,7 +587,7 @@ public sealed class WindowsDevelopmentMatchTests
             var outcome = await WindowsDevelopmentMatch.PersistResultAndStopAsync(resultPath, "passed",
                 () => JsonSerializer.Serialize(new { status = "passed", stage = "match", exitCode = 0 }),
                 new { actions = diagnostics.Snapshot() },
-                Array.Empty<object>(), logger, () => Assert.Fail("Successful result must not mark failure."), () => { });
+                logger, () => Assert.Fail("Successful result must not mark failure."), () => { });
 
             Assert.Equal("passed", outcome);
             using var result = JsonDocument.Parse(await File.ReadAllTextAsync(resultPath));
@@ -594,12 +595,81 @@ public sealed class WindowsDevelopmentMatchTests
             Assert.Equal(0, result.RootElement.GetProperty("exitCode").GetInt32());
             Assert.Equal(1, writerAttempts);
             Assert.False(result.RootElement.TryGetProperty("loopDecisions", out _));
-            Assert.Equal(2, logger.Entries.Count);
+            Assert.Contains(logger.Entries, entry => entry.StartsWith("WINDOWS_MATCH_START_DIAGNOSTICS ", StringComparison.Ordinal));
             Assert.All(logger.Entries, entry => Assert.DoesNotContain("loopDecisions", entry, StringComparison.Ordinal));
             Assert.All(logger.Entries, entry => Assert.DoesNotContain("NaN", entry, StringComparison.Ordinal));
-            Assert.DoesNotContain(logger.Entries, entry => entry.Contains("NaN", StringComparison.Ordinal));
         }
         finally { temporary.Delete(recursive: true); }
+    }
+
+    /// <summary>同じ継続不一致の各周回を MCAP に、境界診断を結果 JSON に保存し、コンソールには複写しないことを確認する。</summary>
+    [Fact]
+    public async Task RepeatedContinuationMismatchKeepsMcapAndResultWithoutCopyingTheBoundaryToLauncherLogs()
+    {
+        var directory = Directory.CreateTempSubdirectory("duck-continuation-diagnostics-");
+        const string runId = "repeat-mismatch";
+        const string mismatchReason = "udp_api_lifecycle_mismatch";
+        const string mismatchDecision = "continue_lifecycle_alignment_mismatch";
+        try
+        {
+            var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+            var mcapName = MatchLoopRecordingVerifier.ExpectedMcapFileName(runId);
+            var resultPath = Path.Combine(directory.FullName, "windows-match-result.json");
+            using var mcap = new McapDiagnosticsLoggerProvider(directory.FullName,
+                matchLoopRunId: runId, completedFileName: mcapName);
+            using var client = new HttpClient(new MatchLoopMcapHandler(runId, mcap));
+            await using var sender = new RuntimeMatchLoopDiagnosticSender(
+                new Uri("http://127.0.0.1"), runId, "test-token", client);
+            var startDiagnostics = new WindowsMatchStartDiagnostics(sender.TryEnqueue);
+            var continuationDiagnostics = new List<RefereeContinuationDiagnostic>();
+            var kickoff = new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 1,
+                Stage: Referee.Types.Stage.NormalSecondHalf, PacketTimestamp: 1);
+            var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 2,
+                Stage: Referee.Types.Stage.NormalSecondHalf, PacketTimestamp: 2,
+                NextCommand: Referee.Types.Command.ForceStart);
+            var mismatch = new RefereeLifecycleObservation(1, stop, "Stop", "Stop", "POST_GAME", null);
+            var postGame = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 3,
+                Stage: Referee.Types.Stage.PostGame, PacketTimestamp: 4);
+            var observations = new LocalLifecycleObservationSource(
+                mismatch,
+                mismatch with { RequestSequence = 2, Udp = stop with { PacketTimestamp = 3 } },
+                new(3, postGame, "Stop", "PostGame", "POST_GAME", null));
+            var driver = new RefereeDriverFixture(new SingleRefereeCommandSource(kickoff),
+                new NoopGameControllerClient(), observations);
+            var termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, TimeSpan.FromSeconds(5),
+                CancellationToken.None,
+                onDiagnostic: diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = runId }),
+                onLoopDecision: startDiagnostics.RecordLoopDecision);
+            Assert.Equal(RefereeMatchTerminationKind.PostGame, termination.Kind);
+            await sender.CompleteAsync(TimeSpan.FromSeconds(15), "match_completed");
+
+            var logger = new RecordingLogger<WindowsDevelopmentMatch>();
+            var outcome = await WindowsDevelopmentMatch.PersistResultAndStopAsync(resultPath, "passed",
+                () => JsonSerializer.Serialize(new { runId, status = "passed", continuationDiagnostics }, options),
+                new { actions = startDiagnostics.Snapshot() },
+                logger, () => Assert.Fail("Successful result must not mark failure."), () => { });
+            Assert.Equal("passed", outcome);
+            mcap.Complete(hostSucceeded: true);
+
+            using var result = JsonDocument.Parse(await File.ReadAllTextAsync(resultPath));
+            var boundary = Assert.Single(result.RootElement.GetProperty("continuationDiagnostics").EnumerateArray());
+            Assert.Equal(mismatchReason, boundary.GetProperty("reason").GetString());
+            Assert.Equal(runId, boundary.GetProperty("runId").GetString());
+            Assert.Equal(1L, boundary.GetProperty("requestSequence").GetInt64());
+
+            var reader = new McapReaderFactory(Path.Combine(directory.FullName, mcapName));
+            var records = reader.ReadMessages(new McapMessageFilter { Topic = "/duck/match/loop_diagnostic" })
+                .Select(message => JsonSerializer.Deserialize<JsonElement>(message.Data)).ToArray();
+            var loops = records.Where(record => record.GetProperty("kind").GetString() == "loop")
+                .OrderBy(record => record.GetProperty("iteration").GetInt64()).ToArray();
+            Assert.Equal(new[] { 1L, 2L, 3L }, loops.Select(record => record.GetProperty("iteration").GetInt64()));
+            Assert.Equal(new[] { mismatchDecision, mismatchDecision, "post_game_termination" },
+                loops.Select(record => record.GetProperty("record").GetProperty("decision").GetString()));
+            var terminal = Assert.Single(records, record => record.GetProperty("kind").GetString() == "match_outcome");
+            Assert.Equal("match_completed", terminal.GetProperty("matchOutcome").GetString());
+            Assert.DoesNotContain(logger.Entries, entry => entry.Contains(mismatchReason, StringComparison.Ordinal));
+        }
+        finally { directory.Delete(recursive: true); }
     }
 
     [Fact]
@@ -635,7 +705,7 @@ public sealed class WindowsDevelopmentMatchTests
                 termination.Kind == RefereeMatchTerminationKind.PostGame ? "passed" : "failed",
                 () => JsonSerializer.Serialize(new { status = "passed", exitCode = 0 }),
                 new { actions = diagnostics.Snapshot() },
-                Array.Empty<object>(), logger, () => { }, () => { });
+                logger, () => { }, () => { });
 
             Assert.Equal("passed", outcome);
             using var result = JsonDocument.Parse(await File.ReadAllTextAsync(resultPath));
@@ -1040,6 +1110,26 @@ public sealed class WindowsDevelopmentMatchTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             return Task.FromResult(remaining.Dequeue());
+        }
+    }
+
+    private sealed class MatchLoopMcapHandler(string runId, McapDiagnosticsLoggerProvider writer) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method == HttpMethod.Get &&
+                request.RequestUri?.AbsolutePath.EndsWith("/session", StringComparison.Ordinal) == true)
+                return new(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(new { runId, writerGeneration = writer.WriterGeneration })),
+                };
+
+            Assert.Equal(HttpMethod.Post, request.Method);
+            using var body = await request.Content!.ReadAsStreamAsync(cancellationToken);
+            var result = await RuntimeVisionDiagnosticsHttpService.ReadAndWriteMatchLoopEventAsync(body,
+                RuntimeVisionDiagnosticsHttpService.MaximumMatchLoopPayloadBytes, cancellationToken, runId, writer);
+            return new(RuntimeVisionDiagnosticsHttpService.MatchLoopHttpStatusCode(result));
         }
     }
 
