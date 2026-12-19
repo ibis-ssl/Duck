@@ -4,9 +4,18 @@
 
 ## 2026-11-26 課題128 kickoff `next_command` ローカル修正
 
-公開 HEAD `d9f5d8b3728a7cdf584f64b64037e3f03f89fc61` の通常 CI で `MatchControllerWorkerTests` 9件が失敗した。Linux match image に対応する上流 GC `e267c58abfe351b4051cd28e9380e60de6c028bb` の PREPARE UDP 生成を確認し、Linux wire 形の Yellow 4/2、Blue 5/2 と Windows 3.20.3 形の Yellow 4/4、Blue 5/5 の両方を受け入れる最小修正を作成した。どちらも同じ新鮮な API の KICKOFF/team/stage/score および `NORMAL_START / READY_AUTO` の照合を通す必要があり、開始後の新しい `NORMAL_START` 確認も維持する。
+キックオフ準備中、審判が送る「次の指令」は Linux 版と Windows 版で異なる。当時の公開版 `d9f5d8b3728a7cdf584f64b64037e3f03f89fc61` では、通常の CI で `MatchControllerWorkerTests` の9件が失敗した。当時の Linux 固定版に対応する審判の上流ソース `e267c58abfe351b4051cd28e9380e60de6c028bb` を読み、準備中の「次の指令」がどう決まるかを確かめた。
 
-修正前は Linux wire 形2ケースが失敗し、Windows形2ケースは成功した。修正後の関連フィルターは112/112、`MatchControllerWorkerTests` は17/17、`RuntimeIdentityControlNonCooperativeLivenessTests` は4/4成功した。後者で通常 CI に失敗した relay flush テストの根因は未確認で、コード変更なし。固定 image、Planner、10秒開始期限、full-match gate は変更していない。Windows と Docker Desktop の実機検証、CI再実行、実試合は未実施であり、ローカル検証は #128 完了証拠ではない。
+| 審判の版 | 黄の指令 → 次の指令 | 青の指令 → 次の指令 | 修正前の判定 |
+| --- | --- | --- | --- |
+| Linux 固定版 | 4 → 2 | 5 → 2 | 黄・青とも失敗 |
+| Windows 3.20.3 | 4 → 4 | 5 → 5 | 黄・青とも成功 |
+
+4は黄、5は青への準備指令で、2は開始の指令。手元の修正では両方の形式を受け付ける。どちらも最新の審判情報（API）でキックオフの指示と対象チーム、試合の段階、得点を照合する。開始操作が可能（`NORMAL_START / READY_AUTO`）かを確かめ、開始後にも新しい `NORMAL_START` を確認する。
+
+修正後、手元で関連試験112件がすべて通った。試験群ごとの記録でも `MatchControllerWorkerTests` は17件中17件、`RuntimeIdentityControlNonCooperativeLivenessTests` は4件中4件が成功した。後者には通常の CI で失敗した中継の出力を送り切る試験もある。この失敗の原因は特定しておらず、修正も加えていない。
+
+固定イメージ、作戦を決める Planner、開始期限の10秒、試合全体の合格条件は変えていない。Windows 実機と Docker Desktop での検証、CI の再実行、実試合は行っていない。この手元の結果だけでは課題 #128 の完了とはしない。
 
 ## 2026-11-24 課題158の通常再レビュー完了
 
@@ -375,7 +384,7 @@ CI停止取消修正は受付待ちの3行だけを変更し、現在の実装�
 
 ## 課題 #78 実行工程（2026-10-28）
 
-開発統括手順と作業内容の整合確認手順により、PR #96 の既存計画を #97〜#103 の順次工程へ対応付ける。詳細範囲・依存・完了条件は、作業状況文書の同名節と正式課題本文を正本とする。
+開発統括手順と作業内容の整合確認手順により、PR #96 の既存計画を #97〜#103 の順次工程へ対応付ける。詳細範囲・依存・完了条件は、作業状況文書の同名節と正式課題本文の記載に従う。
 
 - 調査: #97 の一次資料調査を記録済み。調査・通常レビュー・独立レビュー済み（実機は後続課題）。試合管理機能 3.20.3 の一次資料・候補と安全な手順を確定する。
 - 環境実証: #98 は抑止・対照・復元・後処理と通常/独立判定・公開を完了。#97 の確認済み方法だけを使う。
@@ -404,17 +413,17 @@ CI停止取消修正は受付待ちの3行だけを変更し、現在の実装�
 - FA780 再接続後、作業主体 `fa780\donabe`、ブランチ `task/issue52-aspire-006g2`、HEAD `0a711049464f5fb73403bce7c35ca85c8a60edcd` を確認した。既存の未コミット8ファイルを保持。CodexSkill main は `8ee6e9f80a0362a4d066c4ea39fd3e87002fc829` で、origin/main と一致。作業中プロセスはなし。
 - `ASPIRE-006G2` の受入は継続中。Match の既定 Planner を明示上書きしない差分と起動モデルテストを追加。明示 Planner と CM4 adapter の条件は保持。
 - `git diff --check` 成功。対象 .NET テスト17件成功。最初の実行で旧コマンド表現を期待する1件が失敗したが、環境変数参照を保持する形に直した後の再実行は17/17成功。Python は実行していない。
-- 最新成功 CI `42425293153` は差分追加前の HEAD に対するもの。full-stack run `42421208991` は失敗し、CM4/Simulator/Crane等が起動せず、Vision記録0件。CM4 helper 追加後および Planner 既定経路の最新 full-stack 受入は未実施。
+- 最後に成功した CI `42425293153` は、変更前の版の結果だった。全体を接続した試験 `42421208991` は失敗した。CM4、Simulator、Crane などは起動せず、Vision の記録は0件だった。CM4 の補助処理を追加した後と、Planner の既定経路については、全体を接続した受け入れ試験を実施していなかった。
 - 今回の差分の通常レビュー・独立レビューは未実施。PR #119 は Draft、未統合。全チーム動作、試合完了、11003送信元一意性、最新実受入は未確認。Issue #52 は未完了。
 - 次は実装差分のレビューと exact-head CI を経て、必要な場合だけ最新 HEAD の実受入を行う。CM4 起動、審判遷移、両チームの動作、送信元一意性、記録完了を証跡ごとに判定する。
 
 - 続報: 実装担当が Match の `rvo2` 既定時に Planner 上書きがなく、明示 `visibility_graph` と CM4 adapter 条件が維持されることを確認し、対象テスト17件と `git diff --check` の成功を報告した。これは通常レビュー・独立レビューではない。今回の未コミット差分に対するCI、Linux実受入、両レビューは未実施。
 
-- 全 .NET テストも1回実行した。結果は1,343 passed、8 failed、2 skipped。失敗8件は Windows では native Linux verifier が必要とする動的 skip 要求で、Linux検証の成功に読み替えない。したがって Linux CI と実対戦受入は引き続き必要。
+- 全 .NET テストを1回実行した。表示は成功1,343件、失敗8件、見送り2件。失敗と表示された8件では、Linux 専用の検証プログラムを使う試験が Windows 上で実行の見送りを要求した。この結果は、次節で実行者の確認後に無効とした。Linux の CI と実対戦での受け入れ確認は引き続き必要だった。
 
 ## 2026年11月8日: 実行主体訂正とI52-NR-010修正
 
-- 訂正: 直前の親によるfocused test 17/17および全テスト1,343/8/2、`git diff --check`は、`require_escalated`を指定しない実行でGitが`CodexSandboxOffline`を報告したため無効。これらを成功・失敗の受入証拠として使わない。実装担当からの以前の17/17も実行主体を一次確認できないため無効とする。
+- 訂正：親が実行した対象テスト17件中17件の成功、上記の全テストの結果、`git diff --check` の結果は、いずれも受け入れの根拠にしない。`require_escalated` を指定せずに実行し、Git が実行者を `CodexSandboxOffline` と報告したためである。実装担当が先に報告した17件中17件の成功も、実行者を一次資料で確認できず無効とした。
 - 通常レビューはHEAD `351b95242ae00db7740a9e710b7110fcd1c17a0e`でfail。`I52-NR-010 / P2 / medium`は、Vision wrapper内で分割された複数detection fieldを.NET protobuf parserがmergeしてfalse passを作る問題。`I52-IFR-001`で追加された保護の回帰として関係を記録。発生頻度はunknownで月1回/1,000人の実測根拠なし。誤ったpassは#52の実packet受入を直接損なう。
 - 実装担当が未コミット修正を追加。wrapper wire fieldを走査し、2回目以降のdetectionをmotion evidenceとして採用しない。malformed suffix拒否と未知field受容を維持。`SslLogRecordReaderTests`は`require_escalated`下の`fa780\donabe`で16/16 passed、`git diff --check`も成功。通常レビューのfix verificationは未実施。
 - 現在HEADは351b952のまま。修正は未コミット・未push。PR #119はDraft。CI 42425293153は旧HEAD 0a71104のみ。現HEADのCI、Linux full-stack受入、独立レビュー、統合は未実施。
@@ -430,12 +439,19 @@ CI停止取消修正は受付待ちの3行だけを変更し、現在の実装�
 ## 2026年11月8日 #53 継続状況
 
 - #50は親の集約Issue/PR #118、実行中の#53作業とは重複しない。#51と#52は親ブランチに統合済み、#54は別のPOST_GAME・記録条件としてopen。#53はIssue open、PR #121 Draft、base `task/issue50-aspire-006g`、branch HEAD `e39aed0a9eaa2cb5880a3a5e3da9ea40bae4c058`。現HEADのPR CI run `42458961757` はsuccess。親PRをmainへマージしていない。
-- #53のローカルWindows host / Linux Docker run `local-issue53-18dbe56e922c4be1822b2a41a73009e2` では全participant ready、DuckがAutoRef・Sumatraの11010出力をUUID別に継続受信。保存済みRecorder archiveは.NET解析でtracker 86,973件、2 UUIDのみ、Duck `ibis` UUIDは0件。AutoRef自身の10020 / 11003 receive countは未取得のため、Issueの完了条件は保留する。
-- 併せて#52 run `42445437138` の保存済みLinux artifactを読み取り専用で調べた。Linux hostでAutoRef geometry受信/active/GC登録、Sumatra tracker送信のstdout、recorder packet counts、Duck sourceではない2つのvalid tracker UUIDを確認した。ただしrun scopeは#51 / MATCH-001/002、HEADは `a330c4e`、#53 MATCH-004や現HEADの直接受入として数えない。
+- **#53：Windows 上の Linux コンテナでの試走**（`local-issue53-18dbe56e922c4be1822b2a41a73009e2`）。参加した7者の準備が整い、Duck は11010番で AutoRef と Sumatra の出力を継続して受信した。
+  記録器の保存ファイルを .NET で読むと、トラッカー出力は86,973件。送信元の識別子（UUID）はこの2者のものだけで、Duck の `ibis` は0件だった。
+  AutoRef 自身の10020番・11003番の受信件数はどちらも未取得だったため、この時点では #53 の受け入れを保留した。
+- **#52：別の Linux 試走**（`42445437138`、`a330c4e`）。保存済みのログで AutoRef のフィールド形状の受信、稼働状態への移行、Game Controller への登録と、Sumatra の送信先（11010番）を確認した。
+  記録器の保存ファイルで復号できたトラッカー出力は71,835件。UUID は2つで、Duck の識別子は0件だった。各 UUID と送信元の対応はこの記録だけでは分からない。
+  合格したのは #51 の MATCH-001/002 だけで、実行した版も当時の #53 とは異なる。この結果を #53 の MATCH-004 の受け入れには数えなかった。
 - 次は既存artifactと読み取り可能なAutoRef diagnosticsで10020 / 11003 input countを取得できる手段があるか、Dockerを起動せず調べる。別のDocker動作確認は明示依頼/実行直前の承認を得てから行う。Crane、planner、image pins、packet protocolは変更しない。
-## 2026年11月8日 現HEAD CI更新
+## 2026年11月8日 #53 のテスト結果
 
-- #53 current HEAD `0b0b3f8c8022a20a9571f8dd979bebfa07bbeb55` のPR run `42460052266` は`dotnet test`でfailure（1 failed / 1,358 passed / 4 skipped）。対象は`DockerCliCommandRunnerProcessTests.TimeoutKillsAndWaitsForTheOwnedCliProcess`で、期待TimeoutExceptionに対してDockerCliProcessRecoveryException。前HEAD `e39aed0`の同実装CIはsuccess。原因未確定でflakyと断定せず、#52側コードは変更せず、CI rerunもしない。Docker/full-stack jobはskip。
+- 当時の版 `0b0b3f8` の [CI](https://github.com/ibis-ssl/Duck/actions/runs/42460052266) では、.NET テストが1,358件成功、1件失敗、4件未実行だった。
+- 失敗したのは [Docker のコマンド終了を確認するテスト](https://github.com/ibis-ssl/Duck/actions/runs/42460052266/job/128667209335)。`DockerCliCommandRunnerProcessTests.TimeoutKillsAndWaitsForTheOwnedCliProcess` は `TimeoutException` を期待したが、期限までに終了を確認できず `DockerCliProcessRecoveryException` が発生した。
+- [前の版 `e39aed0` の CI](https://github.com/ibis-ssl/Duck/actions/runs/42458961757) では .NET テストが成功した。[2つの版の差分](https://github.com/ibis-ssl/Duck/compare/e39aed0a9eaa2cb5880a3a5e3da9ea40bae4c058...0b0b3f8c8022a20a9571f8dd979bebfa07bbeb55) は文書2ファイルだけで、失敗の原因は特定できていない。
+- どちらの CI でも Linux の通信と試合全体の検証は実行していない。当時は #52 の実装を変更せず、CI の再実行もしなかった。
 
 ## 2026-11-09 #54 保存済み run 調査と継続処理の修正
 
@@ -450,24 +466,30 @@ CI停止取消修正は受付待ちの3行だけを変更し、現在の実装�
 
 - 通常レビューは `6487783bad2df5ca493efc1bf40cbde895ed2e70` に `fail / required changes`、P2所見4件。FORCE_START直前のAPI/continuation next-commandとteam一致、Referee指定座標の有限値化、counter42後のball trace分離、診断コレクション各256件の上限を実装した。上限超過時はtruncatedフラグを出す。
 - 新規テストはAPIとUDP状態不一致時のForceStart待機、非有限座標のJSONシリアライズ、counter42前ballのtrace混入防止、timeline/trace上限と最新証拠保持を含む。
-- focused tests: 41 passed。全テスト: 1,365 passed、2 skipped、8 failed。8件はWindows上で既存Linux native verifier必須テストが失敗したもの。変更対象テストの失敗なし。`git diff --check` passed。
+- 修正箇所のテストを先に実行し、続いて全テストを実行した。初回と追加検証の結果を下表に示す。初回の `git diff --check` でも差分の空白に問題はなかった。
 - ユーザーの頻度基準に照らす本番頻度統計はなく、月1回以上とは断定しない。座標・traceは#54のログ保存/解釈を正しく行うための局所修正。bounded collectionは追加診断分の保存量だけを制限する。Crane・planner・Simulatorの挙動は変更していない。
 - 修正所見の同一通常レビュー担当による確認、レビュー後のexact-HEAD CI、修正HEADの実MATCH/POST_GAME/全ログ保存は未確認。PR #122は完了・マージ条件を満たしていない。
 
-- 修正確認の対応表を実装報告と通常レビュー報告に追記。ForceStart成功→終了の合成テスト、古いSTOPでの重複送信抑止、4所見すべてのnegative/edge coverageを明示した。
-- 追加closure matrixに、ForceStart→POST_GAME、stale STOP二重送信なし、誤effect、protobuf point presence、正負Infinity、256/257/300境界のfocused testsを追加。focused 46件は成功し、全テストの結果を確認中。
+修正後のテスト結果（実行順）。「対象」は #54 の変更に関係するテストで、全テストの内数である。
 
-- 追加テストを含む全体再実行は1,370 passed、2 skipped、8 failed。8件は既存 `MatchLinuxBindPermissionsTests` のWindows/Linux環境差によるもの。focused 46件と変更関連テストは成功。
-- 直前レビューの残った #54 固有の負例と満杯時EOF final append/JSON flagのfixtureを追加。focused 53件成功。全体テストを再実行中。
-- 最終追加後のfocused testは53成功。全体は1,377成功、2 skip、8 fail（既存Windows環境のLinux verifierテストのみ）。該当する新テストはすべて成功。
-- 2cb75a7の通常レビューで残ったNextCommandForTeam null、直前readのnext-command/team null、古い/異なるstageのForceStart effect拒否テストを追加。focused 59件成功、全体テストを再実行中。
-- 最終候補のfocused 59成功、全体1,383成功・2 skip・8 fail。8件は既存Windows/Linux verifierテスト。diff check成功。
+| 検証段階 | 対象の成功 | 全体の成功 | 全体の見送り | 全体の失敗 |
+| --- | ---: | ---: | ---: | ---: |
+| 指摘4件への対応後（記録上限256件を含む） | 41件 | 1,365件 | 2件 | 8件 |
+| 試合終了までの動作などを検証 | 46件 | 1,370件 | 2件 | 8件 |
+| 指令を送らず待つ条件と、記録が満杯のときの最後の観測を検証 | 53件 | 1,377件 | 2件 | 8件 |
+| 指示先の欠落と古い状態を検証 | 59件 | 1,383件 | 2件 | 8件 |
+
+対象テストは毎回すべて成功した。全体で失敗したのは毎回同じ8件で、Linux 用の検証器が必要な既存の `MatchLinuxBindPermissionsTests` を Windows で実行したためである。
+
+- 46件の段階：実装報告と通常レビュー報告の対応表に、4件の指摘ごとの異常時と境界値の検証を記録した。試合の再開指令（`ForceStart`）から終了（`POST_GAME`）までを模した試験、古い停止通知（`STOP`）での二重送信防止、想定外の `NORMAL_START` の拒否を含む。座標の X と Y が両方ある場合と両方ない場合を比較した。正負の無限大と記録件数の境界（256・257・300件）も確認した。
+- 53件の段階：再開指令を送らずに待つ条件のテストを追加した。既存の上限（256件）まで記録が埋まっていても、読み取り終了時に最後のボール観測が残り、JSON に省略の印が出ることも確認した。
+- 59件の段階：`2cb75a7` の通常レビューを受け、指示先（`NextCommandForTeam`）がない場合と、送信直前の読み取りで次の指令や指示先がない場合を追加した。古い状態や別の試合段階の `ForceStart` を、送信した指令が反映された証拠として扱わないことも確認した。最終候補の `git diff --check` でも問題はなかった。
 
 
 ## 2026-11-09 #54 レビュー・CI状況同期
 
-- 対象HEAD `161c672675ce329e76382fa54dc139de65cebe5c` のPR CI run [42541720247](https://github.com/ibis-ssl/Duck/actions/runs/42541720247) はsuccess。PR CIではASPIRE full-stack Linux acceptance jobがskippedで、MATCH受入の証拠ではない。
-- 通常レビューは `pass_with_held`、I54-NR-001〜004は全件closed。focused 59件passed。全体テストは1,383 passed / 2 skipped / 8 failedで、8件はWindows上の既存Linux native verifier依存テスト。
+- 対象コミット `161c672675ce329e76382fa54dc139de65cebe5c` の[自動検査 42541720247](https://github.com/ibis-ssl/Duck/actions/runs/42541720247) は成功した。ただし、Linux で Aspire の構成全体を起動する受け入れ試験は見送られた。この結果だけでは試合の受け入れは確認できない。
+- 通常レビューの判定は `pass_with_held`。指摘 I54-NR-001〜004 はすべて対応済み。変更に関係する59件はすべて成功したが、全体では成功1,383件、見送り2件、失敗8件だった。失敗は上表と同じ既存テストによる。
 - HEAD 161cのLinux MATCH、POST_GAME、失敗時を含む全ログ保存は未実施。旧run 42532919016はMaximumTimeReached / counter43 / POST_GAME未達 / fullMatchPassed=falseであり、現HEADの成功証拠にはしない。PR #122本文を現状に合わせて更新・読み戻し済み。PRはDraft/base task/issue50-aspire-006g、未マージ。
 - ローカルDocker CLIはPATH上で利用不可。既存Linux mode=match workflowはPython 3の既存テストと受入検証スクリプトを実行するため、Pythonを使わない指示と衝突し、起動していない。HEAD 161cの実パケット受入は未完了。
 
@@ -485,8 +507,8 @@ CI停止取消修正は受付待ちの3行だけを変更し、現在の実装�
 - 最終Referee状態は `NormalFirstHalf`、counter 25、STOP、next command FORCE_START、stage残り約11秒。9 resourceのlive logs、SSL archive、Crane rosbagを保存。motion verifierは289,456 records、70,166 Vision records、6 active windowsを確認し、各windowで両チームの移動を記録した。これは試合完了の証明ではない。
 - 実測できたのは最後に観測されたSTOP/NEXT FORCE_STARTと、POST_GAME前の時間切れ。Game ControllerがFORCE_STARTを `READY_MANUAL` と提示したか、継続操作が送られ受理されたかは当該runに保存されておらず、停止原因は未確定。Craneログの状態表示だけで原因を断定しない。
 - 現HEAD `6eac18a` に、最大時間終了時だけGame Controller continuation stateを最大5秒で一度読み、結果JSONへ `maximumTimeContinuationState` として保存する診断差分をローカル作成。読取失敗はMaximumTimeReachedを覆さない。match操作、Crane、planner、Simulator、protocol、時間上限は変更しない。テストではFORCE_START / READY_MANUALのJSON保存を確認。
-- ローカルfocused testは1/1 passed、`MatchControllerWorkerTests` は12/12 passed。現在2 tracked files modified。CI・レビュー・commit・pushは未実施で、Linux実受入にも適用されていない。
-- 次は差分レビューとexact-head CIの後、実行中runがないことを確認し、最新HEADの `mode=match` を一度実行して継続状態を切り分ける。POST_GAMEとIssue #54のログ保存条件を実runで満たすまで未完了。PR #122はDraft、未マージ。
+- 対象を絞った手元のテストは1件中1件、`MatchControllerWorkerTests` は12件中12件が成功した。この時点で追跡中のファイル2件に変更が残っていた。CI、レビュー、コミットは行わず、変更を GitHub に送っていない。Linux の受け入れ試験にもこの変更は適用していない。
+- 当時は、差分をレビューし、試走に使うコミットで CI を実行する予定だった。ほかの実行が終わってから、最新のコミットを `mode=match` で一度だけ試し、試合を継続できる状態か調べる計画だった。実際の試走で試合終了状態（POST_GAME）への到達と課題 #54 のログ保存条件を確かめるまでは未完了とした。この時点で PR #122 は下書きで、マージしていなかった。
 
 ## 2026-11-09 #54: run 42601235977 初期配置後の状態
 
@@ -497,14 +519,26 @@ CI停止取消修正は受付待ちの3行だけを変更し、現在の実装�
 
 ### #54 / run 42601235977 Crane rosbagの読み取り
 
-- 当時のCrane image digestを固定し、Docker Desktop 29.9.1上のROS 2 Jazzy標準 `ros2 bag info` / `topic echo` で保存済みMCAPを読んだ。追加ソフト・依存はなし。原本は読み取り専用のまま、展開・再生用コピーは一時コンテナ内tmpfsのみ。
-- 149.246秒、113,379 messages。Craneの `/robot_commands` は9,296件、`/sent_robot_commands` は9,318件。10:35:28.661923799 UTCのYellow指令でRobot 4の目標が(0.0131,-0.4998)m。採取した同フレームではkick/dribble powerは0。10:35:29.095312595 UTCでもkick/dribble powerは0。
-- CraneがPREPARE中に位置目標を出していた事実は確認したが、当該ロボットがボールを蹴った証拠ではない。Blue #3はTigers担当だが、そのBlue指令列はartifactに含まれない。越境主体・ボール移動主体は未確定。未変更・再送なし・新しいMATCH runなし。
+キックオフの準備中、黄チームの Crane が出した指令が `/robot_commands` に残っていた。10:35:28.661923799 UTC の記録では、黄4番の目標は (0.0131, -0.4998) m だった。黄4番への送信や到達は照合していない。この時刻と 10:35:29.095312595 UTC に採った指令では、キックとドリブルの強さはいずれも0だった。この2時点の記録だけでは、どのロボットがボールを動かしたかは分からない。
+
+試走時と同じ Crane のイメージを識別値で固定し、Docker Desktop 29.9.1 上で、ROS 2 Jazzy に付属の `ros2 bag info` と `ros2 topic echo` で MCAP を読んだ。追加の導入はしていない。原本は読み取り専用とし、一時コンテナのメモリ上（tmpfs）に作った複製だけを展開・再生した。記録は149.246秒間で113,379件。そのうち `/robot_commands` は9,296件、`/sent_robot_commands` は9,318件だった。
+
 ### #54 / run 42601235977 Simulator–Yellow command同期
 
-- Simulator `startup.log` は10:35:28.044 UTCにYellow robot 0〜10の11 commandを全てdrop。送信Vision座標とSimulator robot位置との差0.538〜3.920mが0.50m閾値を超えており、Simulatorは一致までcoast-to-stopと記録する。
-- この記録はPREPARE_KICKOFF_YELLOW後、Visionで22台のsetup一致が見える.059193より前であるため、Yellow側commandとSimulator側teleport適用の時間raceを直接示す。ただしdropが後続のBlue #3越境やball movementを起こした証拠ではない。dropは停止させたと記録される。
-- 同logでは他の位置不一致dropとBlue dropは見つからず、TigersのPrepareState/InterceptState loop warningは10:35:32.170以後（違反より後）。Blue command sequenceはartifactにない。受入timeoutの直接理由はGame Controllerのball 4.3m off-center / Blue #3 own-half violationのまま。Crane/planner変更・再runなし。
+黄の指令を捨てたのは、審判がキックオフの準備を指示した後、全22台の初期配置をカメラで確認する前だった。
+
+| 時刻（UTC） | 記録で分かったこと |
+| --- | --- |
+| 10:35:28.042 | 審判が黄のキックオフ準備（`PREPARE_KICKOFF_YELLOW`）を指示した。 |
+| 10:35:28.044 | Simulator は黄0〜10番への全11件の指令を捨てた。指令が示した配置後の位置と Simulator 内の位置の差は0.538〜3.920 m。いずれも許容差0.50 mを超えていた。 |
+| 10:35:28.059193 | Vision の記録で、22台すべての位置が初期配置の指定と一致した。 |
+
+黄の指令は、Simulator が位置を更新する前に更新後の座標を使っていた。起動ログ（`simulator.startup.log`）には、位置が一致するまでは該当するロボットが惰性で減速して停止する、と記録されていた。同じログに、位置のずれによるほかの指令破棄や、青の指令を捨てた記録はなかった。
+
+試合開始の待ち時間が切れたとき、Game Controller が示した理由はボールが中央から4.3 m離れていたことと、青3番が自陣外にいたことだった。黄の指令を捨てたことが、ボール移動や青3番の越境の原因だとは確認できない。青を担当した Tigers の指令列は保存されていない。Tigers の `PrepareState` と `InterceptState` の繰り返しを知らせる警告は、違反を観測した後の 10:35:32.170 UTC 以降に出た。
+
+当時は[保存した記録の照合](../../reports/issue54-implementation-20261108.md)にとどめ、Crane や経路計画は変えず、指令の再送も試合の再実行もしていない。
+
 ## 現行工程（課題 #128、2026-11-24）
 
 過去の Windows UDP エラー 10051 と先行試行の Crane タイムアウトの原因追跡は終了した。以下の試合確認は、開発用 UDP 転送付きの標準構成を対象とする。直接経路や旧構成は履歴に記録する。

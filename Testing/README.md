@@ -30,7 +30,7 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-docker-match
 
 試合を自分で操作する場合は、引数なしで起動した後、Aspire Dashboard に表示されるゲームコントローラーの接続先を開きます。試合の通信だけを診断するなら `--windows-match-diagnostic` を使います。この診断は試合の受入結果には含めません。
 
-設定の入口は [apphost.yaml](Duck.Testing.AppHost/apphost.yaml) です。初期値は YAML にあり、起動ツールが経路に合わせて値を上書きします。たとえば `--play-match` は AppHost の `base` に対戦用資源を追加する経路で、`match` ではありません。直接起動のモード、別の YAML の使い方、上書きの順序は [AppHost の設定](../Tracker/Design/Testing/aspire-apphost-yaml.md)を参照してください。Duck 単体の `appsettings.yaml` とは別です。
+起動ツールは、[AppHost の設定ファイル](Duck.Testing.AppHost/apphost.yaml)にある初期値を、選んだ起動経路に合わせて上書きします。たとえば `--play-match` は AppHost の `base` に対戦用資源を追加する経路で、`match` ではありません。直接起動のモード、別の設定ファイルの指定方法、上書きの順序は [AppHost の設定](../Tracker/Design/Testing/aspire-apphost-yaml.md)を参照してください。Duck 単体の `appsettings.yaml` とは別です。
 
 ## 準備
 
@@ -52,7 +52,7 @@ git submodule update --init -- SslProto/src/external/ssl-game-controller SslProt
 dotnet run --file scripts/start-duck-simulation.cs -- --play-match --half-seconds 300 --half-time-seconds 0
 ```
 
-Windows 標準試走では Duck が試合を録画します。Crane が別に行う ROS の録画は既定で無効です。Crane の録画が必要な試走だけ、起動時の環境変数 `Testing__WindowsMatch__CraneRecordingEnabled` を `true` にしてください。AppHost YAML の項目は `Testing:WindowsMatch:CraneRecordingEnabled` です。Windows 診断や他の起動経路には適用しません。
+Windows 標準試走では Duck が試合を録画します。Crane が別に行う ROS の録画は既定で無効です。Crane の録画が必要な試走だけ、起動時の環境変数 `Testing__WindowsMatch__CraneRecordingEnabled` を `true` にしてください。AppHost の設定ファイルで対応する項目は `Testing:WindowsMatch:CraneRecordingEnabled` です。Windows 診断や他の起動経路には適用しません。
 
 Windows 標準試合は `PREPARE_KICKOFF` から `NORMAL_START` の送信まで15秒、送信完了後の審判 UDP と Game Controller API の照合まで5秒、その後 `RUNNING` の確認まで10秒です。`RUNNING` から `POST_GAME` までの上限は各半148秒以下で休憩を含む合計が300秒以下なら5分、それ以外は30分です。停止中も時間が経過するため完走は保証されません。`PK` 戦と `PK` 中の停止・続行切替には対応しません。各段階と失敗条件は[試合の設計・制限](duck-development-udp-design.md#実機記録と受入状況)を参照してください。
 
