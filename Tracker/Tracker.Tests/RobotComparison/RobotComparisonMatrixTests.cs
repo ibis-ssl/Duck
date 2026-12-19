@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Tracker.CaptureReplay;
 using Tracker.RuntimeHost;
@@ -21,7 +22,8 @@ public sealed class RobotComparisonMatrixTests
         });
         using var configuration = (IDisposable)builder.Configuration;
         builder.Configuration.Sources.Clear();
-        builder.Configuration.AddJsonFile("appsettings.json", optional: true);
+        // テスト出力先の DebugHost 用 JSON で、配布 YAML の値を上書きしない。
+        builder.Configuration.AddJsonFile(new NullFileProvider(), "appsettings.json", optional: true, reloadOnChange: false);
         await RuntimeHostYaml.ConfigureAsync(builder, []);
         var options = builder.Configuration.GetRequiredSection("Tracker").Get<RuntimeTrackerOptions>()!;
         var shipped = RuntimeTrackerConfigurationResolver.Resolve(options).EngineSettings;
@@ -48,7 +50,7 @@ public sealed class RobotComparisonMatrixTests
         }
     }
 
-    /// <summary>製品が確定した撮影を対照側に渡し、観測切替時には全撮影を待たずに取り込む。</summary>
+    /// <summary>製品が先着から採用した撮影を対照側にも渡し、補正用の再計算を重複して数えない。</summary>
     [Fact]
     public void ObservationSwitchUsesActualProductDecisions()
     {
@@ -56,9 +58,9 @@ public sealed class RobotComparisonMatrixTests
         string[] Times(string name) => rows.Where(r => r[0] == name && r[2] == "brake" && r[9] == "obs")
             .Select(r => r[4]).ToArray();
 
-        var captures = Enumerable.Range(0, 10).Select(i => (100_000_000 + i * 16_000_000).ToString(CultureInfo.InvariantCulture));
+        var captures = Enumerable.Range(0, 12).Select(i => (100_000_000 + i * 16_000_000).ToString(CultureInfo.InvariantCulture));
         Assert.Equal(captures, Times("runtime"));
-        Assert.Equal("3", rows.First(r => r[0] == "runtime" && r[2] == "brake" && r[9] == "obs")[3]);
+        Assert.Equal("1", rows.First(r => r[0] == "runtime" && r[2] == "brake" && r[9] == "obs")[3]);
         Assert.Equal(Times("runtime"), Times("control"));
         Assert.Equal(Times("runtime"), Times("prediction,velocity,variance,output,position"));
         Assert.Equal(12, Times("observation").Length);

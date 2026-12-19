@@ -7,6 +7,7 @@ Duck はロボットサッカー（SSL）のトラッカーです。SSL-Vision �
 | やりたいこと | 使うもの |
 | --- | --- |
 | シミュレータで試合を動かし、Duck の出力が Crane に届くか確かめる | [Windows の開発用試合](#windows-の開発用試合) |
+| Linux で Crane と Duck を両方ソースから開発し、シミュレーションや実機で確認する | [Linux で Crane と Duck を開発する](https://github.com/ibis-ssl/crane/blob/develop/docs/linux-crane-duck-development.md) |
 | 検出位置と追跡結果をブラウザーで見比べる | [Tracker.DebugHost](#trackerdebughost) |
 | 画面を開かずに追跡結果を送る | [Tracker.RuntimeHost](#trackerruntimehost) |
 | 録画した試合をコマンドで分析する | [Tracker.CaptureReplay](#trackercapturereplay) |

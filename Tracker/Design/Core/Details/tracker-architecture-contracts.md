@@ -60,6 +60,8 @@
 
 `TrackerPacketGenerator` は `TrackerFrame.data_timestamp_ns` を `TrackedFrame.timestamp` に変換する。
 
+[先行出力](tracker-core-engine-detail-design.md#カメラごとの先行出力)では、後着補正で `timestamp` が同じまま `frame_number` が進むことがある。受け手は同じ時刻の更新も扱う。UDP に補正専用の区分は追加しない。内部の `SourceDetections` には今回の更新を起こした撮影だけを記録する。
+
 ### `TrackedBallState`
 
 最低限の内容:
@@ -183,12 +185,12 @@
 - 現在の設定プロファイル
 - 現在有効なキック・接触・場外退出に関する情報
 
-`ITrackerEngine` は、パケットごとに直ちに 1 件の追跡結果を出すのではなく、検出情報をバッファに蓄積し、確定可能な観測時刻群を順に確定する。
+`ITrackerEngine` は、先行出力が有効なら採用した検出情報ごとに 1 件を返す。無効なら検出情報を蓄積し、確定できる観測時刻群を順に確定する。
 
 `TrackerUpdateResult` の返却規則:
 
 - 検出情報を含まない入力では `CommittedFrames` が 0 件でもよい
-- `ReorderWindow` をまたいで複数の集合が確定した入力では `CommittedFrames` が複数件でもよい
+- 先行出力が無効で `ReorderWindow` をまたいで複数の集合が確定した入力では `CommittedFrames` が複数件でもよい
 - `TrackerCoordinator` は `CommittedFrames` を先頭から順に処理し、中間の追跡フレームを捨てない
 - `TrackerCoordinator` は `CommittedFrames` が 0 件で `ProfileSwitched` / `GeometryReset` も無い入力ではパケット配信、追跡結果の表示更新、`WorldFrameCommitted` 通知を行わない
 - `ProfileSwitched` / `GeometryReset` があり、確定済みの追跡フレームが 0 件の場合は、対応する状態の消去と UI・保存状態の更新だけを行ってよい
