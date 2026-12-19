@@ -118,7 +118,7 @@ dotnet run --project Tracker/Tracker.CaptureReplay/Tracker.CaptureReplay.csproj 
 
 | コマンドラインオプション | 用途 |
 | --- | --- |
-| `--capture <path>` | `*.jsonl.gz` のキャプチャーファイル、または session folder。 |
+| `--capture <path>` | `*.jsonl.gz` のキャプチャーファイル、公式の `*.log` / `*.log.gz`、試合録画 `*.mcap`、または session folder。 |
 | `--settings <file>` | `Tracker.DebugHost/appsettings.json` 形式の設定、または capture metadata。session folder を入力する場合は省略できます。 |
 | `--profile <name>` | 設定から選ぶトラッカーの設定プロファイル。既定は `sim`。 |
 | `--analyze-latency` | raw vision の受信周期と、トラッカーの確定遅延を出力します。 |

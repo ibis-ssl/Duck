@@ -54,7 +54,7 @@ public sealed class OfficialSslGameLogTests
         source.Position = 0;
 
         Assert.Throws<EndOfStreamException>(() =>
-            SslGameLogReader.ReadRecords(source, false, SslGameLogReader.Vision2014).ToArray());
+            SslGameLogReader.ReadVisionRecords(source, false).ToArray());
         Assert.True(source.CanRead);
     }
 
@@ -63,7 +63,7 @@ public sealed class OfficialSslGameLogTests
     public void UnsupportedVersionIsRejected()
     {
         using var source = new MemoryStream([.. "SSL_LOG_FILE"u8, 0, 0, 0, 2]);
-        Assert.Throws<InvalidDataException>(() => SslGameLogReader.ReadRecords(source, false).ToArray());
+        Assert.Throws<InvalidDataException>(() => SslGameLogReader.ReadVisionRecords(source, false).ToArray());
     }
 
     private static void WriteRecord(Stream output, long time, int type, ReadOnlySpan<byte> payload)
