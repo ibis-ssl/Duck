@@ -18,9 +18,9 @@ public sealed partial class TrackerEngine
         }
 
         return Math.Abs(updatedGeometrySnapshot.FieldLengthMm - geometrySnapshot.FieldLengthMm)
-                >= settings.GeometryResetFieldLengthThresholdMm
+                >= Math.Max(1, settings.GeometryResetFieldLengthThresholdMm)
             || Math.Abs(updatedGeometrySnapshot.FieldWidthMm - geometrySnapshot.FieldWidthMm)
-                >= settings.GeometryResetFieldWidthThresholdMm
+                >= Math.Max(1, settings.GeometryResetFieldWidthThresholdMm)
             || updatedGeometrySnapshot.GoalWidthMm != geometrySnapshot.GoalWidthMm
             || updatedGeometrySnapshot.GoalDepthMm != geometrySnapshot.GoalDepthMm;
     }
