@@ -27,6 +27,9 @@ internal sealed class RobotTrackingPipeline(
 
     internal bool HasCandidates => candidates.Count != 0;
 
+    internal (int Camera, long PrimaryNs, long CorrectionNs)? OutputCamera => candidates.Count == 0 ? null
+        : (candidates[0].Camera, candidates[0].LastPrimaryNs, candidates[0].LastNs);
+
     internal bool IsNearPublishedPosition(RobotSample sample)
     {
         foreach (var candidate in candidates)

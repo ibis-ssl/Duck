@@ -10,6 +10,57 @@ internal sealed class SimulatorReference
     private readonly record struct Point(long TimeNs, XY Position, byte Counter, int Segment);
 
     private readonly List<Point> path = [];
+
+    internal readonly record struct Onset(long FromNs, long ToNs);
+
+    internal IEnumerable<Onset> FindOnsets()
+    {
+        const long restNs = 24_000_000;
+        const long confirmationNs = 120_000_000;
+        // 位置の丸めより十分大きく、少しずつ動いた区間も発進の手前に取り込む。
+        const double restSpeedMmPerS = 5;
+        long? restingSince = null;
+        Onset? departure = null;
+        var armed = false;
+        for (var i = 1; i < path.Count; i++)
+        {
+            var from = path[i - 1];
+            var to = path[i];
+            if (from.Segment != to.Segment)
+            {
+                (restingSince, departure, armed) = (null, null, false);
+                continue;
+            }
+
+            var speed = XY.Distance(from.Position, to.Position) * 1e9 / (to.TimeNs - from.TimeNs);
+            if (speed <= restSpeedMmPerS)
+            {
+                restingSince ??= from.TimeNs;
+                if (to.TimeNs - restingSince.Value >= restNs)
+                {
+                    (departure, armed) = (null, true);
+                }
+                continue;
+            }
+            restingSince = null;
+            if (!armed)
+            {
+                continue;
+            }
+
+            // 発進は物理位置が初めて低速域を離れた測定区間。前後の採点点とは別にする。
+            departure ??= new Onset(from.TimeNs, to.TimeNs);
+            if (to.TimeNs - departure.Value.FromNs > confirmationNs)
+            {
+                (departure, armed) = (null, false);
+            }
+            else if (speed >= 250)
+            {
+                yield return departure.Value;
+                (departure, armed) = (null, false);
+            }
+        }
+    }
     internal int Count => path.Count;
     internal int Breaks => path.Count == 0 ? 0 : path[^1].Segment;
 
