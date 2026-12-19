@@ -215,6 +215,7 @@ public sealed class RuntimeMatchRecordingTests
             new Dictionary<string, string?>
             {
                 ["Tracker:PublishUdp"] = "false",
+                ["Tracker:Profiles:default:Engine:PublishOnCameraArrival"] = "false",
                 ["Tracker:Profiles:default:Engine:ReorderWindowNs"] = "0",
                 ["Tracker:Profiles:default:Engine:MergeWindowNs"] = "0",
                 ["RuntimeHost:MatchRecording:DirectoryPath"] = capture.Path,
@@ -570,15 +571,17 @@ public sealed class RuntimeMatchRecordingTests
         Assert.True(Assert.Single(snapshot.PacketContexts).TrackingEnabled);
     }
 
-    /// <summary>再計算でプロファイル切り替えを反映して1フレームを確定し、切り替え後の旧設定世代への参照は拒否することを確認します。</summary>
-    [Fact]
-    public void Replay_AppliesProfileSwitchAndRejectsOldGenerationReference()
+    /// <summary>再計算でプロファイル切り替えを両方の出力方式で反映し、切り替え後の旧設定世代への参照は拒否することを確認します。</summary>
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 3)]
+    public void Replay_AppliesProfileSwitchAndRejectsOldGenerationReference(bool publishOnArrival, int expectedFrames)
     {
         using var directory = new TemporaryDirectory();
         var startedAt = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
-        var fastConfiguration = CreateConfiguration("fast");
+        var fastConfiguration = CreateConfiguration("fast", publishOnArrival);
         using var writer = new RecordingMcapWriter(Path.Combine(directory.Path, "profile-switch.mcap"), "profile-switch",
-            startedAt, CreateEffectiveConfiguration(), "runtime-initial");
+            startedAt, CreateConfiguration("default", publishOnArrival), "runtime-initial");
         writer.WriteEffectiveConfiguration("runtime-fast", fastConfiguration, startedAt.AddMilliseconds(1));
         var first = TrackerContractTestData.CreateDetectionPacket(frameNumber: 90, cameraId: 0,
             balls: [TrackerContractTestData.CreateBall(x: 100)], captureTimeSeconds: 1.0);
@@ -597,7 +600,7 @@ public sealed class RuntimeMatchRecordingTests
         writer.Complete(startedAt.AddSeconds(1));
         var snapshot = RecordingMcapReader.Read(Path.Combine(directory.Path, "profile-switch.mcap"));
 
-        Assert.Equal(1, CaptureReplayRunner.Run(snapshot, [], 10, 16).CommittedFrameCount);
+        Assert.Equal(expectedFrames, CaptureReplayRunner.Run(snapshot, [], 10, 16).CommittedFrameCount);
 
         var oldGenerationReference = snapshot with
         {
@@ -978,11 +981,12 @@ public sealed class RuntimeMatchRecordingTests
         return document.RootElement.Clone();
     }
 
-    private static JsonElement CreateConfiguration(string profileName)
+    private static JsonElement CreateConfiguration(string profileName, bool publishOnArrival)
     {
         var settings = RuntimeTrackerConfigurationResolver.Resolve(new RuntimeTrackerOptions()).EngineSettings;
         var configuration = JsonNode.Parse(JsonSerializer.Serialize(settings))!.AsObject();
         configuration["ProfileName"] = profileName;
+        configuration["PublishOnCameraArrival"] = publishOnArrival;
         configuration["AreaSelection"] = new JsonObject
         {
             ["Enabled"] = false,
