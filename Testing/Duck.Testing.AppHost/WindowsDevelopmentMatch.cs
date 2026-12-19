@@ -54,6 +54,8 @@ internal sealed class WindowsDevelopmentMatch(
         string? finalWorldModel = null;
         WindowsMatchTrackerSample? firstTracker = null;
         WindowsMatchTrackerSample? finalTracker = null;
+        PostGameTransportEvidence? postGameTransport = null;
+        List<WindowsMatchGuardedSend>? guardedSends = null;
         RefereeCommandSnapshot? kickoff = null;
         RefereeMatchTerminationResult? termination = null;
         GameControllerContinuationState? continuationAtFailure = null;
@@ -88,8 +90,12 @@ internal sealed class WindowsDevelopmentMatch(
             if (!endpoint.IsLoopback)
                 throw new InvalidOperationException("The development match only drives the locally published Game Controller.");
 
+            var standardWindowsMatch = stack.WindowsMatchEngineId is not null;
+            var observePostGame = PostGameTransport.Enabled(standardWindowsMatch, Environment.GetEnvironmentVariable("DUCK237_POST_GAME_TRANSPORT"));
+            if (observePostGame)
+                guardedSends = [];
             var wireControl = new GameControllerWebSocketControlClient(endpoint, ConnectAsync, startDiagnostics.RecordSendMilestone);
-            var control = new RecordingGameControllerControlClient(wireControl, startDiagnostics);
+            var control = new RecordingGameControllerControlClient(wireControl, startDiagnostics, guardedSends);
             var udp = CreateMatchUdp(stack, runner);
             using var referee = new UdpRefereeCommandSource(udp, observeOfficialPlacement: stack.WindowsMatchEngineId is not null);
             var recordedReferee = new RecordingRefereeCommandSource(referee, startDiagnostics);
@@ -127,7 +133,7 @@ internal sealed class WindowsDevelopmentMatch(
             await WaitForFirstKickoffOfferAsync(control, initial.Udp.NextCommand, startup.Token);
             logger.LogInformation("Windows match transport passed; starting the initial kickoff.");
 
-            var standardWindowsMatch = stack.WindowsMatchEngineId is not null;
+            PostGameRefereeIdentity? kickoffIdentity = null;
             RefereeMatchDeadline? matchDeadline = null;
             stage = standardWindowsMatch ? "confirm_kickoff" : "start";
             using (var start = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken))
@@ -145,6 +151,8 @@ internal sealed class WindowsDevelopmentMatch(
                         var running = await WaitForVerifiedRunningAsync(initial.Udp, confirmed, observation.WaitForNextAsync,
                             startDiagnostics, stoppingToken);
                         kickoff = running.Udp;
+                        if (observePostGame)
+                            kickoffIdentity = PostGameTransport.CaptureKickoff(running, yellowTeam);
                         matchDeadline = new(TimeProvider.System, running.MatchedAtTimestamp!.Value, maximumDuration);
                         progress.RecordInitialRunning(running);
                         logger.LogInformation("WINDOWS_MATCH_RUNNING_VERIFIED run={RunId} counter={Counter} packet_us={Packet}",
@@ -224,9 +232,12 @@ internal sealed class WindowsDevelopmentMatch(
                 : null;
             if (officialOutPlacement is not null)
                 mcapArchiveEvidence.MarkOfficialPlacementMonitoringStarted();
+            RefereeLifecycleObservation? terminalObservation = null;
             termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, maximumDuration, stoppingToken,
                 async (sample, token) =>
                 {
+                    if (observePostGame && sample.Udp.Stage == Referee.Types.Stage.PostGame)
+                        terminalObservation = sample;
                     if (matchDeadline is not null && progress.Evidence is null &&
                         ObserveContinuedClock(kickoff, progress, sample, startDiagnostics))
                     {
@@ -242,14 +253,55 @@ internal sealed class WindowsDevelopmentMatch(
 
             stage = "final_transport";
             using var final = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            final.CancelAfter(TimeSpan.FromSeconds(15));
-            var finalBaseline = await WaitForVisionAsync(after, final.Token);
-            finalTracker = await ReadLinuxTrackerAsync(udp, final.Token);
-            if (finalTracker.FrameNumber <= firstTracker.FrameNumber || finalTracker.Timestamp <= firstTracker.Timestamp)
-                throw new InvalidDataException("The Linux Tracker sample did not advance across the match.");
-            finalWorldModel = await WaitForCraneTrackerAsync(final.Token);
-            after = await WaitForVisionAsync(finalBaseline, final.Token);
+            if (observePostGame)
+            {
+                stage = "post_game_transport";
+                final.CancelAfter(TimeSpan.FromSeconds(25));
+                var refereeEvidence = PostGameTransport.RequirePostGame(termination, kickoffIdentity, terminalObservation);
+                await RequireOriginalReceiversAsync();
+
+                var visionBoundary = DateTimeOffset.UtcNow;
+                var vision = await WaitForVisionAsync(after, final.Token, visionBoundary);
+                var trackerBaseline = await ReadLinuxTrackerAsync(udp, final.Token);
+                finalTracker = await ReadFinalTrackerAsync();
+
+                var lower = await PostGameTransport.ReadCraneClockAsync(ComposeAsync, final.Token);
+                var crane = await WaitForCraneTrackerAsync(final.Token, new PostGameCraneBoundary(lower, refereeEvidence.Teams));
+                var upper = await PostGameTransport.ReadCraneClockAsync(ComposeAsync, final.Token);
+                finalWorldModel = crane.Message;
+                var subsequentBoundary = DateTimeOffset.UtcNow;
+                after = await WaitForVisionAsync(vision, final.Token, subsequentBoundary);
+                await RequireOriginalReceiversAsync();
+                postGameTransport = PostGameTransport.Confirm(refereeEvidence, visionBoundary, vision, trackerBaseline, finalTracker, lower,
+                    crane.Receipt ?? throw new InvalidDataException("Missing Crane checkpoints."), upper, subsequentBoundary, after);
+            }
+            else
+            {
+                final.CancelAfter(TimeSpan.FromSeconds(15));
+                var finalBaseline = await WaitForVisionAsync(after, final.Token);
+                finalTracker = await ReadFinalTrackerAsync();
+                finalWorldModel = await WaitForCraneTrackerAsync(final.Token);
+                after = await WaitForVisionAsync(finalBaseline, final.Token);
+            }
             outcome = "passed";
+
+            async Task<WindowsMatchTrackerSample> ReadFinalTrackerAsync()
+            {
+                var sample = await ReadLinuxTrackerAsync(udp, final.Token);
+                if (sample.FrameNumber <= firstTracker.FrameNumber || sample.Timestamp <= firstTracker.Timestamp)
+                    throw new InvalidDataException("The Linux Tracker sample did not advance across the match.");
+                return sample;
+            }
+
+            async Task RequireOriginalReceiversAsync()
+            {
+                foreach (var service in new[] { "development-udp-transfer", "crane" })
+                {
+                    var expected = imageEvidence.Single(item => item.Service == service && item.VerificationStatus == "verified");
+                    if (expected.ContainerId is null || await ComposeAsync(final.Token, "ps", "--quiet", service) != expected.ContainerId)
+                        throw new InvalidDataException($"The verified {service} container changed during post-game observation.");
+                }
+            }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
@@ -282,14 +334,14 @@ internal sealed class WindowsDevelopmentMatch(
             outcome = await PersistResultAndStopAsync(
                 Path.Combine(resultDirectory, "windows-match-result.json"),
                 outcome,
-                () => JsonSerializer.Serialize(new
+                () => PostGameTransport.WithEvidence(JsonSerializer.Serialize(new
                 {
                     status = outcome, stage, failure, sourceCommit, stack.RunId, stack.ProjectName, preflight,
                     runningImages = imageEvidence, trackerTransport,
                     visionBefore = before, visionAfter = after, firstVision, firstTracker, finalTracker, firstWorldModel, finalWorldModel,
                     kickoff, inPlayProgress = progress.Evidence, termination, continuationAtFailure, postDeadlineControllerRead, kickoffSummary = startDiagnostics.Summary,
                     startDiagnostics = startDiagnostics.Snapshot(), lateKickoffActions = startDiagnostics.LateSnapshot(), continuationDiagnostics, simulatorSetup, postSetupVision,
-                }, JsonOptions),
+                }, JsonOptions), postGameTransport, JsonOptions, guardedSends),
                 new { actions = startDiagnostics.Snapshot(), lateKickoffActions = startDiagnostics.LateSnapshot(), kickoffSummary = startDiagnostics.Summary, postDeadlineControllerRead, simulatorSetup, postSetupVision },
                 continuationDiagnostics,
                 logger,
@@ -936,7 +988,7 @@ internal sealed class WindowsDevelopmentMatch(
     }
 
     private async Task<RuntimeVisionHealthResponse> WaitForVisionAsync(RuntimeVisionHealthResponse? previous,
-        CancellationToken token)
+        CancellationToken token, DateTimeOffset? receivedAfter = null)
     {
         var uri = new UriBuilder(await visionHealth.GetValueAsync(token)
             ?? throw new InvalidOperationException("The RuntimeHost diagnostic endpoint has not been allocated."))
@@ -954,7 +1006,8 @@ internal sealed class WindowsDevelopmentMatch(
                 {
                     await using var body = await response.Content.ReadAsStreamAsync(token);
                     var current = await JsonSerializer.DeserializeAsync<RuntimeVisionHealthResponse>(body, JsonOptions, token);
-                    if (current is not null && IsFreshTransport(current, previous))
+                    if (current is not null && IsFreshTransport(current, previous) &&
+                        (receivedAfter is null || PostGameTransport.IsNewVision(current, receivedAfter.Value, DateTimeOffset.UtcNow)))
                         return current;
                 }
             }
@@ -975,15 +1028,25 @@ internal sealed class WindowsDevelopmentMatch(
         tracker.PublishSuccessCount > (previous?.TrackerOutput?.PublishSuccessCount ?? 0) &&
         tracker.PublishFailureCount == (previous?.TrackerOutput?.PublishFailureCount ?? 0);
 
-    private async Task<string> WaitForCraneTrackerAsync(CancellationToken token)
+    private async Task<string> WaitForCraneTrackerAsync(CancellationToken token) =>
+        (await WaitForCraneTrackerAsync(token, null)).Message;
+
+    private async Task<(string Message, PostGameReceipt? Receipt)> WaitForCraneTrackerAsync(
+        CancellationToken token, PostGameCraneBoundary? boundary)
     {
+        const string echo = "source /root/ibis_ws/install/setup.bash && exec ros2 topic echo --qos-durability volatile --once /world_model";
         while (true)
         {
             var result = await stack.RunComposeAsync(runner, token,
                 "exec", "-T", "crane", "timeout", "8s", "bash", "-lc",
-                "source /root/ibis_ws/install/setup.bash && exec ros2 topic echo --qos-durability volatile --once /world_model");
+                boundary is null ? echo : "readlink /proc/self/ns/time && " + echo);
             if (result.ExitCode == 0 && HasCraneTracker(result.StandardOutput))
-                return result.StandardOutput;
+            {
+                if (boundary is null)
+                    return (result.StandardOutput, null);
+                if (PostGameTransport.ReadReceipt(result.StandardOutput, boundary) is { } receipt)
+                    return (result.StandardOutput[(result.StandardOutput.IndexOf('\n') + 1)..], receipt);
+            }
             await Task.Delay(250, token);
         }
     }
@@ -1460,8 +1523,12 @@ internal sealed class WindowsMatchStartDiagnostics(
     }
 }
 
+internal sealed record WindowsMatchGuardedSend(
+    string CommandName, string LocalSendOutcome, DateTimeOffset ResultAtUtc, string? ErrorType = null);
+
 internal sealed class RecordingGameControllerControlClient(
-    IGameControllerControlClient inner, WindowsMatchStartDiagnostics diagnostics) : IGameControllerControlClient
+    IGameControllerControlClient inner, WindowsMatchStartDiagnostics diagnostics,
+    List<WindowsMatchGuardedSend>? guardedSends = null) : IGameControllerControlClient
 {
     public Task<bool?> ReadAutoContinueAsync(CancellationToken cancellationToken) =>
         inner.ReadAutoContinueAsync(cancellationToken);
@@ -1498,13 +1565,36 @@ internal sealed class RecordingGameControllerControlClient(
         }
     }
 
-    // Kickoff diagnostics track startup sends only. The match driver records guarded
-    // continuation sends and can distinguish a rejected recheck from a local send.
     public Task<bool> SendContinueActionAsync(
         GameControllerContinueAction action,
         Func<CancellationToken, Task<bool>> validateAfterInitialOutput,
-        CancellationToken cancellationToken) =>
-        inner.SendContinueActionAsync(action, validateAfterInitialOutput, cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        if (guardedSends is null)
+            return inner.SendContinueActionAsync(action, validateAfterInitialOutput, cancellationToken);
+
+        return ObserveAsync();
+
+        async Task<bool> ObserveAsync()
+        {
+            var command = GameControllerWebSocketControlClient.GetContinueActionName(action);
+            bool sent;
+            try
+            {
+                sent = await inner.SendContinueActionAsync(action, validateAfterInitialOutput, cancellationToken);
+            }
+            catch (Exception error)
+            {
+                var outcome = error is OperationCanceledException
+                    ? "send_canceled_outcome_unknown" : "send_failed_outcome_unknown";
+                guardedSends.Add(new(command, outcome, DateTimeOffset.UtcNow, error.GetType().Name));
+                throw;
+            }
+            guardedSends.Add(new(command, sent ? "send_completed_locally" : "send_skipped_after_socket_recheck",
+                DateTimeOffset.UtcNow));
+            return sent;
+        }
+    }
 }
 
 internal sealed class RecordingRefereeCommandSource(
