@@ -10,23 +10,49 @@ public sealed partial class TrackerCoordinator
     /// </summary>
     private void ApplyProfileSwitch(string profileName)
     {
-        if (inFlightRequest is not null)
+        var applying = inFlightRequest;
+        try
         {
-            appliedOptions = TrackerRuntimeOptionsCloner.CloneResolvedOptions(inFlightRequest.TargetOptions);
-            desiredOptions = TrackerRuntimeOptionsCloner.CloneResolvedOptions(inFlightRequest.TargetOptions);
-            desiredRuntimeOverrides = TrackerRuntimeOptionsCloner.CloneRuntimeOverrides(inFlightRequest.RuntimeOverrides);
-            currentSettings = TrackerRuntimeOptionsCloner.CloneSettings(inFlightRequest.TargetOptions.EngineSettings);
-            currentPublisherOptions = TrackerRuntimeOptionsCloner.ClonePublisherOptions(inFlightRequest.TargetOptions.PublisherOptions);
-            publisher.ApplyConfiguration(currentPublisherOptions);
-            snapshotStore.SwitchActiveProfile(profileName);
-            inFlightRequest = null;
-        }
-        else
-        {
-            snapshotStore.SwitchActiveProfile(profileName);
-        }
+            if (inFlightRequest is not null)
+            {
+                appliedOptions = TrackerRuntimeOptionsCloner.CloneResolvedOptions(inFlightRequest.TargetOptions);
+                desiredOptions = TrackerRuntimeOptionsCloner.CloneResolvedOptions(inFlightRequest.TargetOptions);
+                desiredRuntimeOverrides = TrackerRuntimeOptionsCloner.CloneRuntimeOverrides(inFlightRequest.RuntimeOverrides);
+                currentSettings = TrackerRuntimeOptionsCloner.CloneSettings(inFlightRequest.TargetOptions.EngineSettings);
+                currentPublisherOptions = TrackerRuntimeOptionsCloner.ClonePublisherOptions(inFlightRequest.TargetOptions.PublisherOptions);
+                publisher.ApplyConfiguration(currentPublisherOptions);
+                snapshotStore.SwitchActiveProfile(profileName);
+                inFlightRequest = null;
+            }
+            else
+            {
+                snapshotStore.SwitchActiveProfile(profileName);
+            }
 
-        NotifyObservers(observer => observer.OnProfileSwitched(profileName));
+            NotifyObservers(observer => observer.OnProfileSwitched(profileName));
+            RecordGuardedSwitchResult(applying?.Permit, completed: true);
+        }
+        catch
+        {
+            RecordGuardedSwitchResult(applying?.Permit, completed: false);
+            throw;
+        }
+        finally
+        {
+            if (applying?.Permit is { } permit)
+            {
+                if (ReferenceEquals(inFlightRequest, applying)) inFlightRequest = null;
+                permit.Dispose();
+            }
+        }
+    }
+
+    private void RecordGuardedSwitchResult(ITrackerProfileSwitchPermit? permit, bool completed)
+    {
+        if (permit is null) return;
+
+        guardedSwitchNeedsRecovery = !completed;
+        permit.RecordApplicationResult(completed);
     }
 
     /// <summary>
@@ -36,6 +62,14 @@ public sealed partial class TrackerCoordinator
     {
         if (inFlightRequest is not null || pendingRequest is null)
         {
+            return null;
+        }
+
+        // 待機中に前提が変わった要求はエンジンに渡さず、後から再実行もしない。
+        if (pendingRequest.Permit is { CanApply: false } denied)
+        {
+            pendingRequest = null;
+            denied.Dispose();
             return null;
         }
 
@@ -56,5 +90,6 @@ public sealed partial class TrackerCoordinator
     private sealed record PendingProfileSwitchRequest(
         int RequestVersion,
         TrackerRuntimeResolvedOptions TargetOptions,
-        TrackerRuntimeOverrides RuntimeOverrides);
+        TrackerRuntimeOverrides RuntimeOverrides,
+        ITrackerProfileSwitchPermit? Permit);
 }

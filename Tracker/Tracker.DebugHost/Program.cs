@@ -87,6 +87,7 @@ builder.Services.AddSingleton<TrackerCoordinator>();
 builder.Services.AddSingleton<TrackerDiagnosticsLogReader>();
 builder.Services.AddSingleton<TrackerRenderSnapshotLogReader>();
 builder.Services.AddSingleton<TrackerDiagnosticsComparisonViewStateReader>();
+builder.Services.AddSingleton<ITrackerProfileSwitchAdmission>(sp => sp.GetRequiredService<VisionPacketCaptureRuntimeControl>());
 builder.Services.AddSingleton<TrackerProfileRequestService>();
 builder.Services.AddSingleton<VisionPacketStore>();
 builder.Services.AddSingleton<VisionLiveComparisonSnapshotComposer>();

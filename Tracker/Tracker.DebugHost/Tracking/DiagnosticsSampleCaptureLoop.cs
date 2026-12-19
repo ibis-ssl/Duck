@@ -25,16 +25,11 @@ public sealed class DiagnosticsSampleCaptureLoop
     }
 
     /// <summary>
-    /// CaptureOn の場合だけ 1 sample を sidecar に追記し、CaptureOff では writer handle を解放する。
+    /// 録画中だけ標本を取得し、停止後の取得結果は書き込まない。
     /// </summary>
     public void CaptureOnce()
     {
-        if (!captureControl.Enabled)
-        {
-            writer.Stop();
-            return;
-        }
-
-        writer.CaptureSample(snapshotProvider.CaptureRenderTickSnapshot());
+        if (captureControl.Enabled)
+            writer.CaptureSample(snapshotProvider.CaptureRenderTickSnapshot);
     }
 }
