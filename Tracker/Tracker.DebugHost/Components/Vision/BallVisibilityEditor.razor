@@ -5,14 +5,14 @@
 
 @if (Requests.CanEditBallVisibility)
 {
-    <button type="button" @onclick="ReadCurrent">ボールの可視度設定を読み込む</button>
+    <button type="button" @onclick="ReadCurrent">ボールの追跡設定を読み込む</button>
     @if (IsWaitingForAppliedValue)
     {
         <p role="status">@ProfileControl.ActiveProfileName の適用値を確認しています。</p>
     }
     else if (applied is { } latest)
     {
-        <p>@latest.ProfileName の適用値：出力下限 @Format(latest.OutputFloor)、半減期 @Format(latest.HalfLifeSeconds) 秒</p>
+        <p>@latest.ProfileName の適用値：出力下限 @Format(latest.OutputFloor)、半減期 @Format(latest.HalfLifeSeconds) 秒、予測ノイズ @Format(latest.ProcessNoise)、観測ノイズ @Format(latest.MeasurementNoise)</p>
     }
     @if (edit is { } current)
     {
@@ -24,6 +24,14 @@
         <label>
             欠測時に可視度が半分になるまでの秒数（正数、実効下限 0.001 秒）
             <input name="half-life" type="number" step="any" value="@halfLifeInput" @oninput="@(args => { if (ReferenceEquals(edit, current)) halfLifeInput = args.Value?.ToString() ?? string.Empty; })" />
+        </label>
+        <label>
+            ボール予測ノイズ（正数、実効下限 0.001）
+            <input name="process-noise" type="number" step="any" value="@(processNoiseInput ?? Format(current.ProcessNoise))" @oninput="@(args => { if (ReferenceEquals(edit, current)) processNoiseInput = args.Value?.ToString() ?? string.Empty; })" />
+        </label>
+        <label>
+            ボール観測ノイズ（正数、実効下限 0.001）
+            <input name="measurement-noise" type="number" step="any" value="@(measurementNoiseInput ?? Format(current.MeasurementNoise))" @oninput="@(args => { if (ReferenceEquals(edit, current)) measurementNoiseInput = args.Value?.ToString() ?? string.Empty; })" />
         </label>
         @if (!IsWaitingForAppliedValue && hasChanged && applied is { } target)
         {
@@ -54,6 +62,9 @@
     private BallVisibilitySettings? edit;
     private string floorInput = "";
     private string halfLifeInput = "";
+    // 未入力と、利用者が空欄にした下書きは別扱い。既存の適用値は再検証しない。
+    private string? processNoiseInput;
+    private string? measurementNoiseInput;
     private string? message;
 
     /// <summary>親画面から新しい世代が届いた場合は、適用値だけを読み直します。</summary>
@@ -110,6 +121,10 @@
             floorInput = Format(latest.OutputFloor);
         if (ParseEffectiveHalfLife(halfLifeInput) == original.HalfLifeSeconds)
             halfLifeInput = Format(latest.HalfLifeSeconds);
+        if (processNoiseInput is { } draft && ParseEffectiveProcessNoise(draft, original.ProcessNoiseScale) == original.ProcessNoise)
+            processNoiseInput = null;
+        if (measurementNoiseInput is { } measured && ParseEffectiveMeasurementNoise(measured, original.MeasurementVarianceScale) == original.MeasurementNoise)
+            measurementNoiseInput = null;
         edit = latest;
         message = null;
     }
@@ -119,6 +134,7 @@
         edit = latest;
         floorInput = Format(latest.OutputFloor);
         halfLifeInput = Format(latest.HalfLifeSeconds);
+        processNoiseInput = measurementNoiseInput = null;
     }
 
     private static bool TryNumber(string text, out double number)
@@ -132,6 +148,36 @@
         // 下限は追跡本体と共有し、不正な入力は同値とみなさない。
         var draft = new TrackerEngineSettings { BallTracker = new() { VisibilityHalfLifeSeconds = seconds } };
         return TrackerEngine.GetEffectiveThresholds(draft).BallVisibilityHalfLifeSeconds;
+    }
+
+    private static double? ParseEffectiveProcessNoise(string text, double scale)
+    {
+        if (!TryNumber(text, out var noise) || !new BallVisibilityChange(ProcessNoise: noise).IsValid)
+            return null;
+        var draft = new TrackerEngineSettings { BallTracker = new() { ProcessNoise = noise } };
+        var effective = TrackerEngine.GetEffectiveThresholds(draft).BallProcessNoise;
+        return BallVisibilityChange.CanPredict(effective, scale) ? effective : null;
+    }
+
+    private static double? ParseEffectiveMeasurementNoise(string text, double scale)
+    {
+        if (!TryNumber(text, out var noise) || !new BallVisibilityChange(MeasurementNoise: noise).IsValid)
+            return null;
+        var draft = new TrackerEngineSettings { BallTracker = new() { MeasurementNoise = noise } };
+        var effective = TrackerEngine.GetEffectiveThresholds(draft).BallMeasurementNoise;
+        return BallVisibilityChange.CanObserve(effective, scale) ? effective : null;
+    }
+
+    private static bool TryNoiseChange(string? input, double current, double scale, Func<string, double, double?> parse, out double? change)
+    {
+        change = null;
+        if (input is null)
+            return true;
+        if (parse(input, scale) is not { } value)
+            return false;
+        if (value != current)
+            change = value;
+        return true;
     }
 
     private void Apply(BallVisibilitySettings current)
@@ -148,12 +194,23 @@
         if (!TryNumber(floorInput, out var floor) || !new BallVisibilityChange(OutputFloor: floor).IsValid ||
             ParseEffectiveHalfLife(halfLifeInput) is not { } seconds)
         {
-            message = "出力下限は0から1、半減期は秒単位の正の有限値を入力してください。どちらも適用していません。";
+            message = "出力下限は0から1、半減期は秒単位の正の有限値を入力してください。いずれも適用していません。";
+            return;
+        }
+
+        if (!TryNoiseChange(processNoiseInput, current.ProcessNoise, current.ProcessNoiseScale, ParseEffectiveProcessNoise, out var processNoiseChange))
+        {
+            message = "予測ノイズは、予測分散を計算できる正の有限値にしてください。いずれも適用していません。";
+            return;
+        }
+        if (!TryNoiseChange(measurementNoiseInput, current.MeasurementNoise, current.MeasurementVarianceScale, ParseEffectiveMeasurementNoise, out var measurementNoiseChange))
+        {
+            message = "観測ノイズは、観測分散を計算できる正の有限値にしてください。いずれも適用していません。";
             return;
         }
 
         var change = new BallVisibilityChange(floor != current.OutputFloor ? floor : null,
-            seconds != current.HalfLifeSeconds ? seconds : null);
+            seconds != current.HalfLifeSeconds ? seconds : null, processNoiseChange, measurementNoiseChange);
         if (!Requests.RequestScreenBallVisibility(current, change))
         {
             RefreshApplied();
@@ -177,6 +234,7 @@
 
         edit = null;
         floorInput = halfLifeInput = "";
+        processNoiseInput = measurementNoiseInput = null;
         message = null;
     }
 

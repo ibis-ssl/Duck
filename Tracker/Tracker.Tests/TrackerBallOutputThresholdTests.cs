@@ -14,7 +14,7 @@ using Tracker.DebugHost.Vision;
 namespace Tracker.Tests;
 
 /// <summary>球を出力する下限が、画面の操作から実際の追跡と配信結果に届くことを確認します。</summary>
-public sealed class TrackerBallOutputThresholdTests
+public sealed partial class TrackerBallOutputThresholdTests
 {
     /// <summary>実際の入力イベントでしきい値を上げると次の同じ球が出なくなり、取消では変更しません。</summary>
     [Fact]
@@ -27,13 +27,13 @@ public sealed class TrackerBallOutputThresholdTests
         await using var services = CreateServices(fixture.Requests);
         await using var view = new PanelRenderer(services);
         await view.Show(fixture.Options, fixture.Snapshots.GetSnapshot());
-        await view.Click("ボールの可視度設定を読み込む");
+        await view.Click("ボールの追跡設定を読み込む");
         await view.Enter("0.75");
         await view.Click("取消");
         Assert.Equal(0, fixture.Snapshots.GetSnapshot().ProfileGeneration);
         Assert.Same(first, fixture.Snapshots.GetSnapshot().LatestFrame);
 
-        await view.Click("ボールの可視度設定を読み込む");
+        await view.Click("ボールの追跡設定を読み込む");
         await view.Enter("0.75");
         await view.Click("適用");
 
@@ -87,9 +87,11 @@ public sealed class TrackerBallOutputThresholdTests
         await using var view = new PanelRenderer(services);
         await view.Show(fixture.Options, fixture.Snapshots.GetSnapshot());
         Assert.True(capture.SetEnabled(true));
-        await view.Click("ボールの可視度設定を読み込む");
+        await view.Click("ボールの追跡設定を読み込む");
         await view.Enter("0.75");
         await view.Enter("0.2", "half-life");
+        await view.Enter("27", "process-noise");
+        await view.Enter("9", "measurement-noise");
         await view.Click("適用");
         Assert.Equal("0.75", await view.Value());
         Assert.Single(fixture.Sample().Balls);
@@ -99,6 +101,10 @@ public sealed class TrackerBallOutputThresholdTests
         Assert.Equal("0.75", await view.Value());
         Assert.Equal(0, fixture.Snapshots.GetSnapshot().ProfileGeneration);
         Assert.Equal(1.25, fixture.Requests.ReadBallVisibility()!.HalfLifeSeconds);
+        Assert.Equal(6, fixture.Requests.ReadBallVisibility()!.ProcessNoise);
+        Assert.Equal("27", await view.Value("process-noise"));
+        Assert.Equal(3, fixture.Requests.ReadBallVisibility()!.MeasurementNoise);
+        Assert.Equal("9", await view.Value("measurement-noise"));
         fail = false;
         Assert.True(capture.SetEnabled(false));
         Assert.Equal(0, fixture.Snapshots.GetSnapshot().ProfileGeneration);
@@ -107,6 +113,8 @@ public sealed class TrackerBallOutputThresholdTests
         Assert.Equal(1, fixture.Snapshots.GetSnapshot().ProfileGeneration);
         Assert.Empty(fixture.Sample().Balls);
         Assert.Equal(.2, fixture.Requests.ReadBallVisibility()!.HalfLifeSeconds);
+        Assert.Equal(27, fixture.Requests.ReadBallVisibility()!.ProcessNoise);
+        Assert.Equal(9, fixture.Requests.ReadBallVisibility()!.MeasurementNoise);
     }
 
     /// <summary>表示後に別の設定を適用した場合、古い画面から現在値と同じ変更を送っても拒否します。</summary>
@@ -152,7 +160,7 @@ public sealed class TrackerBallOutputThresholdTests
         await view.Show(fixture.Options, fixture.Snapshots.GetSnapshot());
         Assert.False(await view.HasReadButton());
         Assert.Null(fixture.Requests.ReadBallVisibility());
-        Assert.False(fixture.Requests.RequestScreenBallVisibility(new("default", 0, 0, 1), new(.75)));
+        Assert.False(fixture.Requests.RequestScreenBallVisibility(new("default", 0, 0, 1, 1, 10_000, 1, 100), new(.75)));
         Assert.Equal(0, fixture.Snapshots.GetSnapshot().ProfileGeneration);
     }
 
@@ -206,10 +214,10 @@ public sealed class TrackerBallOutputThresholdTests
         await using var services = CreateServices(fixture.Requests);
         await using var view = new PanelRenderer(services, delayDisplayAcknowledgement: true);
         await view.Show(fixture.Options, fixture.Snapshots.GetSnapshot());
-        await view.Click("ボールの可視度設定を読み込む");
+        await view.Click("ボールの追跡設定を読み込む");
         var apply = await view.FindClick("適用");
         var input = await view.FindInput();
-        await view.Click("ボールの可視度設定を読み込む");
+        await view.Click("ボールの追跡設定を読み込む");
         await view.Enter("0.75");
         await view.SendInput(input, "0.90");
         await view.SendClick(apply);
@@ -235,7 +243,7 @@ public sealed class TrackerBallOutputThresholdTests
         using var client = new HttpClient { BaseAddress = new Uri(host.Urls.Single()) };
         await using var view = new PanelRenderer(host.Services);
         await view.Show(fixture.Options, fixture.Snapshots.GetSnapshot());
-        await view.Click("ボールの可視度設定を読み込む");
+        await view.Click("ボールの追跡設定を読み込む");
         await view.Enter("0.80");
         Assert.Contains("default の適用値：出力下限 0.25", await view.Text());
 
@@ -247,7 +255,7 @@ public sealed class TrackerBallOutputThresholdTests
         Assert.Equal(1, fixture.Snapshots.GetSnapshot().ProfileGeneration);
         Assert.Single(fixture.Sample(.7f).Balls);
 
-        await view.Click("ボールの可視度設定を読み込む");
+        await view.Click("ボールの追跡設定を読み込む");
         Assert.Contains("fast の適用値：出力下限 0.6", await view.Text());
         Assert.Equal("0.80", await view.Value());
         await view.Click("適用");
@@ -273,7 +281,7 @@ public sealed class TrackerBallOutputThresholdTests
         await using var services = CreateServices(fixture.Requests);
         await using var view = new PanelRenderer(services);
         await view.Show(fixture.Options, fixture.Snapshots.GetSnapshot());
-        await view.Click("ボールの可視度設定を読み込む");
+        await view.Click("ボールの追跡設定を読み込む");
         await view.Enter("0.80");
 
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -313,7 +321,7 @@ public sealed class TrackerBallOutputThresholdTests
         await using var services = CreateServices(fixture.Requests);
         await using var view = new PanelRenderer(services);
         await view.Show(fixture.Options, fixture.Snapshots.GetSnapshot());
-        await view.Click("ボールの可視度設定を読み込む");
+        await view.Click("ボールの追跡設定を読み込む");
         await view.Enter("0.80");
         Assert.True(fixture.Requests.RequestProfileSwitch("fast"));
         await view.Refresh(fixture.Options, fixture.Snapshots.GetSnapshot());
@@ -352,7 +360,7 @@ public sealed class TrackerBallOutputThresholdTests
         using var client = new HttpClient { BaseAddress = new Uri(host.Urls.Single()) };
         await using var view = new PanelRenderer(host.Services);
         await view.Show(fixture.Options, fixture.Snapshots.GetSnapshot());
-        await view.Click("ボールの可視度設定を読み込む");
+        await view.Click("ボールの追跡設定を読み込む");
         await view.Enter("0.80");
 
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -468,7 +476,7 @@ public sealed class TrackerBallOutputThresholdTests
         using var client = new HttpClient { BaseAddress = new Uri(host.Urls.Single()) };
         await using var view = new PanelRenderer(host.Services);
         await view.Show(options, snapshots.GetSnapshot());
-        await view.Click("ボールの可視度設定を読み込む");
+        await view.Click("ボールの追跡設定を読み込む");
         await view.Enter("0.80");
         var old = requests.ReadBallVisibility()!;
 
@@ -488,10 +496,10 @@ public sealed class TrackerBallOutputThresholdTests
         Assert.True(capture.TryStart());
         Assert.True(capture.SetEnabled(false));
         Assert.False(requests.RequestScreenBallVisibility(old, new(.80)));
-        Assert.False(requests.RequestScreenBallVisibility(new("bad", 1, .25, 1), new(.80)));
+        Assert.False(requests.RequestScreenBallVisibility(new("bad", 1, .25, 1, 1, 10_000, 1, 100), new(.80)));
 
         await view.Refresh(options, snapshots.GetSnapshot());
-        await view.Click("ボールの可視度設定を読み込む");
+        await view.Click("ボールの追跡設定を読み込む");
         Assert.Equal("0.80", await view.Value());
         await view.Click("現在の設定で編集を続ける");
         Assert.Equal(.25, requests.ReadBallVisibility()!.OutputFloor);
@@ -526,7 +534,7 @@ public sealed class TrackerBallOutputThresholdTests
         await using var services = CreateServices(edited.Requests);
         await using var view = new PanelRenderer(services);
         await view.Show(edited.Options, edited.Snapshots.GetSnapshot());
-        await view.Click("ボールの可視度設定を読み込む");
+        await view.Click("ボールの追跡設定を読み込む");
         await view.Enter("0.2", "half-life");
         await view.Click("適用");
         Assert.Equal(1, edited.Snapshots.GetSnapshot().ProfileGeneration);
@@ -566,11 +574,11 @@ public sealed class TrackerBallOutputThresholdTests
         await using var services = CreateServices(fixture.Requests);
         await using var view = new PanelRenderer(services);
         await view.Show(fixture.Options, fixture.Snapshots.GetSnapshot());
-        await view.Click("ボールの可視度設定を読み込む");
+        await view.Click("ボールの追跡設定を読み込む");
         await view.Enter("0.75");
         await view.Enter("", "half-life");
         await view.Click("適用");
-        Assert.Contains("どちらも適用していません", await view.Text());
+        Assert.Contains("いずれも適用していません", await view.Text());
         Assert.Equal("0.75", await view.Value());
         Assert.Equal("", await view.Value("half-life"));
         await view.Click("取消");
@@ -625,7 +633,7 @@ public sealed class TrackerBallOutputThresholdTests
         await using var services = CreateServices(fixture.Requests);
         await using var view = new PanelRenderer(services);
         await view.Show(fixture.Options, fixture.Snapshots.GetSnapshot());
-        await view.Click("ボールの可視度設定を読み込む");
+        await view.Click("ボールの追跡設定を読み込む");
         await view.Enter(".2", "half-life");
         Assert.True(fixture.Requests.RequestProfileSwitch("fast"));
         await view.Refresh(fixture.Options, fixture.Snapshots.GetSnapshot());
@@ -654,7 +662,7 @@ public sealed class TrackerBallOutputThresholdTests
         await using var services = CreateServices(fixture.Requests);
         await using var view = new PanelRenderer(services);
         await view.Show(fixture.Options, fixture.Snapshots.GetSnapshot());
-        await view.Click("ボールの可視度設定を読み込む");
+        await view.Click("ボールの追跡設定を読み込む");
         await view.Enter("0.8");
         await view.Enter(halfLifeDraft, "half-life");
         Assert.True(fixture.Requests.RequestProfileSwitch("fast",
@@ -682,7 +690,7 @@ public sealed class TrackerBallOutputThresholdTests
         await using var services = CreateServices(fixture.Requests);
         await using var view = new PanelRenderer(services);
         await view.Show(fixture.Options, fixture.Snapshots.GetSnapshot());
-        await view.Click("ボールの可視度設定を読み込む");
+        await view.Click("ボールの追跡設定を読み込む");
         await view.Enter("0.8");
         await view.Enter(halfLifeDraft, "half-life");
         Assert.True(fixture.Requests.RequestProfileSwitch("fast",
@@ -695,7 +703,7 @@ public sealed class TrackerBallOutputThresholdTests
 
         Assert.Equal(halfLifeDraft, await view.Value("half-life"));
         Assert.Equal("0.8", await view.Value());
-        Assert.Contains("どちらも適用していません", await view.Text());
+        Assert.Contains("いずれも適用していません", await view.Text());
         Assert.Equal(switched, fixture.Requests.ReadBallVisibility());
         Assert.Same(frame, fixture.Snapshots.GetSnapshot().LatestFrame);
     }
@@ -839,7 +847,7 @@ public sealed class TrackerBallOutputThresholdTests
             }));
         });
 
-        internal Task<bool> HasReadButton() => Dispatcher.InvokeAsync(() => FindButtons("ボールの可視度設定を読み込む").Any());
+        internal Task<bool> HasReadButton() => Dispatcher.InvokeAsync(() => FindButtons("ボールの追跡設定を読み込む").Any());
 
         internal Task<bool> IsApplyDisabled() => Dispatcher.InvokeAsync(() => AttributesFor("button", "disabled", "適用").Any());
 
