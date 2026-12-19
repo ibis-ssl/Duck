@@ -42,19 +42,7 @@ public sealed partial class DebugCaptureArchiveTests
         using var cleanup = allocated;
         recorder = allocated;
 
-        var builder = WebApplication.CreateBuilder();
-        builder.WebHost.UseUrls("http://127.0.0.1:0");
-        builder.Services.AddSingleton(profiles);
-        builder.Services.AddSingleton<IConfiguration>(config);
-        builder.Services.AddSingleton(control);
-        builder.Services.AddSingleton(snapshots);
-        builder.Services.AddSingleton<VisionPacketStore>();
-        builder.Services.AddSingleton<VisionLiveComparisonSnapshotComposer>();
-        builder.Services.AddSingleton<ExternalTrackerSnapshotStore>();
-        builder.Services.AddSingleton<MultiTrackerManager<TrackerPacketAdapter>>();
-        builder.Services.AddSingleton<VisionLiveDisplaySnapshotProvider>();
-        builder.Services.AddSingleton<IJSRuntime, UnavailableScriptRuntime>();
-        await using var app = builder.Build();
+        await using var app = CreateToolbarHost(profiles, config, control, snapshots);
         app.MapTrackerProfileSwitch();
         await app.StartAsync();
 
@@ -168,6 +156,75 @@ public sealed partial class DebugCaptureArchiveTests
         Assert.Equal(previousPartialCount, Directory.GetFiles(folder, "*.partial").Length);
     }
 
+    /// <summary>設定反映中または再適用が必要なときは開始理由と次の操作を示し、解消すると録画を開始できます。</summary>
+    [Theory]
+    [InlineData(false, "反映中", "反映が終わってから")]
+    [InlineData(true, "確認できません", "設定を選び直して")]
+    public async Task BlockedStartExplainsHowToRecoverBeforeEnablingRecording(bool failed, string reason, string nextAction)
+    {
+        using var config = (ConfigurationRoot)new ConfigurationBuilder().AddInMemoryCollection().Build();
+        DebugCaptureRecorder? recorder = null;
+        var control = new VisionPacketCaptureRuntimeControl(false, changeCapture: on => recorder!.SetRecording(on));
+        var snapshots = new TrackedSnapshotStore();
+        var (allocated, profiles) = Create(configuration: config, snapshots: snapshots, captureAdmission: control);
+        using var cleanup = allocated;
+        recorder = allocated;
+        await using var app = CreateToolbarHost(profiles, config, control, snapshots);
+        await using var view = new ToolbarRenderer(app.Services, app.Services.GetRequiredService<ILoggerFactory>());
+        await view.Show();
+        var previousStart = await view.Button(StartLabel);
+
+        using var change = Assert.IsAssignableFrom<ITrackerProfileSwitchPermit>(control.TryReserveProfileChange());
+        if (failed)
+        {
+            change.RecordApplicationResult(false);
+            change.Dispose();
+        }
+
+        // 設定変更の直前に取得した有効なボタンを押しても、録画を始めずに現在の理由を表示します。
+        await view.Click(previousStart);
+        Assert.False(control.Enabled);
+        Assert.Empty(Directory.GetFiles(folder, "*.partial"));
+        Assert.True((await view.ReadButton(StartLabel)).Disabled);
+        var message = await view.StartNotice();
+        Assert.Contains(reason, message);
+        Assert.Contains(nextAction, message);
+
+        if (failed)
+        {
+            using var recovery = Assert.IsAssignableFrom<ITrackerProfileSwitchPermit>(control.TryReserveProfileChange());
+            await view.Refresh();
+            Assert.Contains("反映が終わってから", await view.StartNotice());
+            recovery.RecordApplicationResult(true);
+        }
+        change.Dispose();
+        await view.Refresh();
+        Assert.Null(await view.StartNotice());
+        await view.Click(await view.Button(StartLabel));
+        Assert.True(control.Enabled);
+        Assert.Single(Directory.GetFiles(folder, "*.partial"));
+        await view.Click(await view.Button(StopLabel));
+        Assert.Single(Directory.GetFiles(folder, "*.mcap"));
+    }
+
+    private static WebApplication CreateToolbarHost(TrackerProfileRequestService profiles, IConfiguration config,
+        VisionPacketCaptureRuntimeControl control, TrackedSnapshotStore snapshots)
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton(profiles);
+        builder.Services.AddSingleton<IConfiguration>(config);
+        builder.Services.AddSingleton(control);
+        builder.Services.AddSingleton(snapshots);
+        builder.Services.AddSingleton<VisionPacketStore>();
+        builder.Services.AddSingleton<VisionLiveComparisonSnapshotComposer>();
+        builder.Services.AddSingleton<ExternalTrackerSnapshotStore>();
+        builder.Services.AddSingleton<MultiTrackerManager<TrackerPacketAdapter>>();
+        builder.Services.AddSingleton<VisionLiveDisplaySnapshotProvider>();
+        builder.Services.AddSingleton<IJSRuntime, UnavailableScriptRuntime>();
+        return builder.Build();
+    }
+
     // 描画の受領確認を遅らせ、利用者端末の古いハンドラー ID がサーバーにまだ残る状態を再現します。
     #pragma warning disable BL0006
     private sealed class ToolbarRenderer(IServiceProvider services, ILoggerFactory logger) : Renderer(services, logger)
@@ -185,7 +242,34 @@ public sealed partial class DebugCaptureArchiveTests
         public Task Click(ulong handler) => Dispatcher.InvokeAsync(() =>
             DispatchEventAsync(handler, null, new MouseEventArgs()));
 
-        public Task<ulong> Button(string label) => Dispatcher.InvokeAsync(() =>
+        public Task Refresh() => Dispatcher.InvokeAsync(() => RenderRootComponentAsync(root));
+
+        public Task<string?> StartNotice() => Dispatcher.InvokeAsync(() =>
+        {
+            var frames = GetCurrentRenderTreeFrames(root);
+            for (int index = 0; index < frames.Count; index++)
+            {
+                var element = frames.Array[index];
+                if (element.FrameType != RenderTreeFrameType.Element || element.ElementName != "span")
+                    continue;
+                var children = new ArraySegment<RenderTreeFrame>(frames.Array, index + 1, element.ElementSubtreeLength - 1);
+                if (!children.Any(x => x.FrameType == RenderTreeFrameType.Attribute &&
+                    x.AttributeName == "id" && Equals(x.AttributeValue, "capture-start-block"))) continue;
+                Assert.Contains(children, x => x.FrameType == RenderTreeFrameType.Attribute &&
+                    x.AttributeName == "role" && Equals(x.AttributeValue, "status"));
+                return string.Concat(children.Where(x => x.FrameType == RenderTreeFrameType.Text).Select(x => x.TextContent));
+            }
+            return null;
+        });
+
+        public async Task<ulong> Button(string label)
+        {
+            var (handler, disabled) = await ReadButton(label);
+            Assert.False(disabled, $"録画ボタン「{label}」が押せません。");
+            return handler;
+        }
+
+        public Task<(ulong Handler, bool Disabled)> ReadButton(string label) => Dispatcher.InvokeAsync(() =>
         {
             var frames = GetCurrentRenderTreeFrames(root);
             for (int index = 0; index < frames.Count; index++)
@@ -206,8 +290,7 @@ public sealed partial class DebugCaptureArchiveTests
                         (item.FrameType == RenderTreeFrameType.Markup && item.MarkupContent.Trim() == label))
                     {
                         Assert.NotEqual(0UL, handler);
-                        Assert.False(disabled, $"録画ボタン「{label}」が押せません。");
-                        return handler;
+                        return (handler, disabled);
                     }
                 }
             }
