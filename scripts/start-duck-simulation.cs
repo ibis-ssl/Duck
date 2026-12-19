@@ -1017,13 +1017,40 @@ static class Launcher
             {
                 if (cleanup is null)
                 {
-                    Directory.Delete(path, recursive: true);
+                    DeleteOwnedProtoStagingArea(path);
                 }
                 else cleanup(path);
             }
             catch (Exception ex) { failures.Add($"'{path}' ({ex.Message})"); }
         }
         return failures.ToArray();
+    }
+
+    /// <summary>この取得で作った一時領域だけを削除し、Windows の読み取り専用 Git オブジェクトを取り残しません。</summary>
+    /// <param name="path">今回の取得が確保した一時領域のパスです。</param>
+    private static void DeleteOwnedProtoStagingArea(string path)
+    {
+        try
+        {
+            Directory.Delete(path, recursive: true);
+        }
+        catch (Exception ex) when (OperatingSystem.IsWindows() && ex is IOException or UnauthorizedAccessException)
+        {
+            var area = new DirectoryInfo(path);
+            if (!area.Exists || area.Attributes.HasFlag(FileAttributes.ReparsePoint)) throw;
+
+            var changed = false;
+            var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = false, AttributesToSkip = FileAttributes.ReparsePoint };
+            foreach (var file in area.EnumerateFiles("*", options))
+            {
+                var attributes = file.Attributes;
+                if (!attributes.HasFlag(FileAttributes.ReadOnly)) continue;
+                file.Attributes = attributes & ~FileAttributes.ReadOnly;
+                changed = true;
+            }
+            if (!changed) throw;
+            Directory.Delete(path, recursive: true);
+        }
     }
 
     private static InvalidOperationException CreateStagingFailure(string message, IReadOnlyCollection<string> placedStores,
