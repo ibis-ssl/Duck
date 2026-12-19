@@ -83,19 +83,14 @@ public sealed class DcpBaseCraneReadinessProbeTests
         var fixture = new Fixture();
         Assert.Equal(HealthStatus.Healthy, (await fixture.CheckAsync()).Status);
 
-        var response = new TaskCompletionSource<DockerStdioCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        fixture.Runner.ResponseTask = response.Task;
         using var cancellation = new CancellationTokenSource();
-        var check = fixture.CheckAsync(cancellation.Token);
-        await fixture.Runner.CaptureStarted.Task.WaitAsync(TimeSpan.FromSeconds(1));
-
-        response.SetResult(new(
+        fixture.Runner.ResponseTask = Task.FromResult(new DockerStdioCommandResult(
             0,
             "DUCK_CRANE_ROS_SETUP_OK\n/session_controller\n",
             string.Empty));
-        cancellation.Cancel();
+        fixture.Runner.BeforeResponse = cancellation.Cancel;
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => check);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.CheckAsync(cancellation.Token));
         Assert.False(fixture.Registry.Get(fixture.Crane)!.IsReady);
     }
 
