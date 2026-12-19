@@ -519,14 +519,26 @@ CI停止取消修正は受付待ちの3行だけを変更し、現在の実装�
 
 ### #54 / run 42601235977 Crane rosbagの読み取り
 
-- 当時のCrane image digestを固定し、Docker Desktop 29.9.1上のROS 2 Jazzy標準 `ros2 bag info` / `topic echo` で保存済みMCAPを読んだ。追加ソフト・依存はなし。原本は読み取り専用のまま、展開・再生用コピーは一時コンテナ内tmpfsのみ。
-- 149.246秒、113,379 messages。Craneの `/robot_commands` は9,296件、`/sent_robot_commands` は9,318件。10:35:28.661923799 UTCのYellow指令でRobot 4の目標が(0.0131,-0.4998)m。採取した同フレームではkick/dribble powerは0。10:35:29.095312595 UTCでもkick/dribble powerは0。
-- CraneがPREPARE中に位置目標を出していた事実は確認したが、当該ロボットがボールを蹴った証拠ではない。Blue #3はTigers担当だが、そのBlue指令列はartifactに含まれない。越境主体・ボール移動主体は未確定。未変更・再送なし・新しいMATCH runなし。
+キックオフの準備中、黄チームの Crane が出した指令が `/robot_commands` に残っていた。10:35:28.661923799 UTC の記録では、黄4番の目標は (0.0131, -0.4998) m だった。黄4番への送信や到達は照合していない。この時刻と 10:35:29.095312595 UTC に採った指令では、キックとドリブルの強さはいずれも0だった。この2時点の記録だけでは、どのロボットがボールを動かしたかは分からない。
+
+試走時と同じ Crane のイメージを識別値で固定し、Docker Desktop 29.9.1 上で、ROS 2 Jazzy に付属の `ros2 bag info` と `ros2 topic echo` で MCAP を読んだ。追加の導入はしていない。原本は読み取り専用とし、一時コンテナのメモリ上（tmpfs）に作った複製だけを展開・再生した。記録は149.246秒間で113,379件。そのうち `/robot_commands` は9,296件、`/sent_robot_commands` は9,318件だった。
+
 ### #54 / run 42601235977 Simulator–Yellow command同期
 
-- Simulator `startup.log` は10:35:28.044 UTCにYellow robot 0〜10の11 commandを全てdrop。送信Vision座標とSimulator robot位置との差0.538〜3.920mが0.50m閾値を超えており、Simulatorは一致までcoast-to-stopと記録する。
-- この記録はPREPARE_KICKOFF_YELLOW後、Visionで22台のsetup一致が見える.059193より前であるため、Yellow側commandとSimulator側teleport適用の時間raceを直接示す。ただしdropが後続のBlue #3越境やball movementを起こした証拠ではない。dropは停止させたと記録される。
-- 同logでは他の位置不一致dropとBlue dropは見つからず、TigersのPrepareState/InterceptState loop warningは10:35:32.170以後（違反より後）。Blue command sequenceはartifactにない。受入timeoutの直接理由はGame Controllerのball 4.3m off-center / Blue #3 own-half violationのまま。Crane/planner変更・再runなし。
+黄の指令を捨てたのは、審判がキックオフの準備を指示した後、全22台の初期配置をカメラで確認する前だった。
+
+| 時刻（UTC） | 記録で分かったこと |
+| --- | --- |
+| 10:35:28.042 | 審判が黄のキックオフ準備（`PREPARE_KICKOFF_YELLOW`）を指示した。 |
+| 10:35:28.044 | Simulator は黄0〜10番への全11件の指令を捨てた。指令が示した配置後の位置と Simulator 内の位置の差は0.538〜3.920 m。いずれも許容差0.50 mを超えていた。 |
+| 10:35:28.059193 | Vision の記録で、22台すべての位置が初期配置の指定と一致した。 |
+
+黄の指令は、Simulator が位置を更新する前に更新後の座標を使っていた。起動ログ（`simulator.startup.log`）には、位置が一致するまでは該当するロボットが惰性で減速して停止する、と記録されていた。同じログに、位置のずれによるほかの指令破棄や、青の指令を捨てた記録はなかった。
+
+試合開始の待ち時間が切れたとき、Game Controller が示した理由はボールが中央から4.3 m離れていたことと、青3番が自陣外にいたことだった。黄の指令を捨てたことが、ボール移動や青3番の越境の原因だとは確認できない。青を担当した Tigers の指令列は保存されていない。Tigers の `PrepareState` と `InterceptState` の繰り返しを知らせる警告は、違反を観測した後の 10:35:32.170 UTC 以降に出た。
+
+当時は[保存した記録の照合](../../reports/issue54-implementation-20261108.md)にとどめ、Crane や経路計画は変えず、指令の再送も試合の再実行もしていない。
+
 ## 現行工程（課題 #128、2026-11-24）
 
 過去の Windows UDP エラー 10051 と先行試行の Crane タイムアウトの原因追跡は終了した。以下の試合確認は、開発用 UDP 転送付きの標準構成を対象とする。直接経路や旧構成は履歴に記録する。
