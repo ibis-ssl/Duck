@@ -7,7 +7,7 @@ namespace Tracker.DebugHost.Tracking;
 /// <summary>
 /// CaptureOn session folder の tracker packet snapshot sidecar JSONL へ official tracker packet を追記する。
 /// </summary>
-public sealed class TrackerPacketSnapshotLogWriter : IDisposable
+public sealed class TrackerPacketSnapshotLogWriter : IDisposable, Tracker.DebugHost.Capture.ITrackerCaptureInput
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -101,6 +101,11 @@ public sealed class TrackerPacketSnapshotLogWriter : IDisposable
     /// <summary>
     /// official tracker packet を raw payload 付き snapshot record として追記する。
     /// </summary>
+    /// <param name="packet">記録する追跡パケット。</param>
+    /// <param name="receivedAt">パケットを受信した時刻。</param>
+    /// <param name="remoteEndpoint">送信元のアドレスとポート。不明なら <see langword="null"/>。</param>
+    /// <param name="sourceRole">自チームや外部などの比較元の区分。省略時は不明として扱います。</param>
+    /// <param name="sourceLabel">比較元を識別する表示名。未指定ならパケットの情報などから補います。</param>
     public void CapturePacket(
         TrackerWrapperPacket packet,
         DateTimeOffset receivedAt,

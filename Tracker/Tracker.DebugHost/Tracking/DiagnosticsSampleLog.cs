@@ -92,7 +92,7 @@ public sealed record DiagnosticsSampleRecord(
             Robots: robots);
     }
 
-    private static TrackerPacketSnapshotSemanticSummary CreateTrackedSemanticSummary(TrackerFrame frame)
+    internal static TrackerPacketSnapshotSemanticSummary CreateTrackedSemanticSummary(TrackerFrame frame)
     {
         var balls = frame.Balls
             .Select((ball, index) => new TrackerPacketSnapshotBallSummary(
@@ -198,7 +198,7 @@ public static class DiagnosticsSampleLogReader
 /// <summary>
 /// CaptureOn session folder の diagnostics sample sidecar JSONL へ diagnostics sample tick を追記する。
 /// </summary>
-public sealed class DiagnosticsSampleLogWriter : IDisposable
+public sealed class DiagnosticsSampleLogWriter : IDisposable, Tracker.DebugHost.Capture.ISampleCaptureInput
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -253,6 +253,13 @@ public sealed class DiagnosticsSampleLogWriter : IDisposable
             }
         }
     }
+
+    /// <summary>標本を採取してから録画が有効か確認し、有効なら診断標本ファイルへの追記を試みます。</summary>
+    /// <param name="acquire">録画の状態を確認する前に呼び出し、診断標本を一組取得する処理。</param>
+    /// <remarks>採取の前後で録画が同じかどうかは照合しません。</remarks>
+    /// <exception cref="InvalidOperationException">新しい記録ファイルを開こうとした時点で録画が無効になっていた場合。</exception>
+    void Tracker.DebugHost.Capture.ISampleCaptureInput.CaptureSample(Func<VisionLiveDisplayRenderSnapshot> acquire) =>
+        CaptureSample(acquire());
 
     /// <summary>
     /// fixed read-side snapshot を diagnostics sample sidecar に 1 record 追記する。
@@ -331,6 +338,9 @@ public sealed class DiagnosticsSampleLogWriter : IDisposable
             errorCount = 0;
         }
     }
+
+    /// <inheritdoc/>
+    void Tracker.DebugHost.Capture.ISampleCaptureInput.CaptureOff() => Stop();
 
     private void EnsureWriter(DateTimeOffset receivedAt)
     {

@@ -14,12 +14,20 @@ namespace Tracker.DebugHost.Vision;
 /// <summary>
 /// SSL-Vision UDP packet を受信し、raw store、capture writer、tracker coordinator へ順に渡す background service。
 /// </summary>
+/// <param name="receiverOptionsStore">現在の受信先とその変更通知を取得する先。</param>
+/// <param name="trackerOptions">受信パケットを追跡処理に渡すかを決める設定。</param>
+/// <param name="store">正常な観測と復号エラーを記録する先。</param>
+/// <param name="trackerCoordinator">追跡が有効なときに復号済みのパケットを渡す先。</param>
+/// <param name="packetCaptureWriter">復号前のデータグラムと受信時刻を渡す録画先。</param>
+/// <param name="diagnostics">受信の成否と送信元を記録する診断先。</param>
+/// <param name="logger">受信、再設定、通信エラーを記録するログ出力先。</param>
+/// <param name="executionFailure">受信サービスで処理できなかった失敗をホストに伝える先。</param>
 public sealed class VisionReceiverService(
     VisionReceiverRuntimeOptionsStore receiverOptionsStore,
     IOptions<TrackerOptions> trackerOptions,
     VisionPacketStore store,
     TrackerCoordinator trackerCoordinator,
-    VisionPacketCaptureWriter packetCaptureWriter,
+    Tracker.DebugHost.Capture.IVisionCaptureInput packetCaptureWriter,
     ServiceReceiveDiagnostics diagnostics,
     ILogger<VisionReceiverService> logger,
     McapHostExecutionFailure executionFailure) : BackgroundService
