@@ -49,15 +49,12 @@ else
     IHost host;
     try
     {
-        builder = Host.CreateApplicationBuilder(hostArguments);
-        await RuntimeHostYaml.ConfigureAsync(builder, hostArguments, inspectionCancellation?.Token ?? CancellationToken.None);
+        builder = await RuntimeHostYaml.CreateBuilderAsync(
+            hostArguments, inspectionCancellation?.Token ?? CancellationToken.None);
         builder.Services.AddRuntimeHost(builder.Configuration);
         if (RuntimeVisionDiagnosticsHttpService.IsEnabled(builder.Configuration))
         {
-            if (inspection != ConfigInspectionKind.None)
-            {
-                RuntimeHostConfigurationInspection.ValidateDiagnosticsPort(builder.Configuration);
-            }
+            RuntimeHostConfigurationInspection.ValidateDiagnosticsPort(builder.Configuration);
             builder.Services.AddHostedService<RuntimeVisionDiagnosticsHttpService>();
         }
 
@@ -68,7 +65,7 @@ else
             using (host)
             {
                 inspectionCancellation.Token.ThrowIfCancellationRequested();
-                RuntimeHostConfigurationInspection.WriteResult(inspection, builder, Console.Out);
+                RuntimeHostConfigurationInspection.WriteResult(inspection, builder.Configuration, Console.Out);
             }
             return;
         }

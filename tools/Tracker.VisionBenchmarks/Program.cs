@@ -32,6 +32,10 @@ public class VisionBenchmarks
     private CancellationTokenSource timeout = null!;
     private byte[]? lastOutput;
 
+    /// <summary>同じ単眼入力で、順序補正を待たずに確定する方式と標準の sim の先行出力を比べる。</summary>
+    [Params(false, true)]
+    public bool PublishOnCameraArrival { get; set; }
+
     /// <summary>受信に使うバイト列を計測前に固定する。</summary>
     [GlobalSetup]
     public void Prepare() => datagrams = packets.Select(packet => packet.ToByteArray()).ToArray();
@@ -49,8 +53,9 @@ public class VisionBenchmarks
         builder.Configuration["Tracker:PublishUdp"] = "true";
         builder.Configuration["Tracker:Profiles:default:Publish:MulticastAddress"] = "127.0.0.1";
         builder.Configuration["Tracker:Profiles:default:Publish:Port"] = port.ToString(CultureInfo.InvariantCulture);
-        builder.Configuration["Tracker:Profiles:default:Engine:ReorderWindowNs"] = "0";
-        builder.Configuration["Tracker:Profiles:default:Engine:MergeWindowNs"] = "0";
+        builder.Configuration["Tracker:Profiles:default:Engine:PublishOnCameraArrival"] = PublishOnCameraArrival.ToString();
+        builder.Configuration["Tracker:Profiles:default:Engine:ReorderWindowNs"] = PublishOnCameraArrival ? "10000000" : "0";
+        builder.Configuration["Tracker:Profiles:default:Engine:MergeWindowNs"] = PublishOnCameraArrival ? "20000000" : "0";
         builder.Services.AddRuntimeHost(builder.Configuration);
         host = builder.Build();
         settings = host.Services.GetRequiredService<TrackerRuntimeResolvedOptions>().EngineSettings;

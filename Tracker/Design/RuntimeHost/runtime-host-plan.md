@@ -2,7 +2,7 @@
 
 ## 目的
 
-SSL-Vision の受信をきっかけに追跡し、結果が確定したら送信する。この処理を画面表示や診断データの再生から分離する。単体でも開発環境でも同じ実行体を使い、実時間処理に専念できる構造にする。
+SSL-Vision の受信をきっかけに追跡し、結果を送信する。この処理を画面表示や診断データの再生から分離する。単体でも開発環境でも同じ実行体を使い、実時間処理に専念できる構造にする。
 
 ## 実装方針
 
@@ -43,7 +43,7 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profil
 ロボット追跡は [ER-Force 方式](../Core/Details/tracker-robot-comparison.md)に統一した。`settings.Tracker.RobotTrackingMode` は省略するか `ErForce` を指定する。旧方式の `Duck` は指定できない。ボール追跡は変更しない。
 
 ER 方式の予測・補正には本家に合わせた定数を使う。従来のロボット用雑音や外れ値の設定は使わない。
-プロファイルの並べ替え待ち・統合幅とロボットの出力可視性の基準は使う。
+送信時期とロボットを出力する条件は、選んだプロファイルに従う。
 方式の指定が不正な場合は起動前に終了コード 2 で停止する。
 
 `RuntimeHostCommandLine` は .NET のコマンドライン設定と対応表を使って `--profile <name>` または `--profile=<name>` を `Tracker:ActiveProfileName` に反映する。環境変数・設定ファイルからも設定を受け、`RuntimeTrackerConfigurationResolver` が既存の設定プロファイルを解決し、`TrackerRuntimeResolvedOptions` を生成する。CLI から設定プロファイルの定義は作らない。
@@ -55,7 +55,6 @@ ER 方式の予測・補正には本家に合わせた定数を使う。従来�
 | 適用順（後が優先） | 処理 |
 | --- | --- |
 | YAML | [合成ライブラリ](../../../Configuration/Configuration.Composition/README.md)が `when` を評価し、子を記述順に取り込んでから親の値を重ねる |
-| JSON | 既存利用者の `appsettings.json`、次に `appsettings.{環境名}.json` を適用。配布時の標準 JSON は空のオブジェクト |
 | 環境変数 | AppHost の `Tracker__ActiveProfileName=sim` などを反映する |
 | 起動引数 | `--profile fast` など、今回の起動に限った変更を反映する |
 
@@ -71,8 +70,7 @@ ER 方式の予測・補正には本家に合わせた定数を使う。従来�
 ログレベルなど、ホスト構築時に初めて判明する設定エラーも、受信・録画を開始せず終了コード 2 で停止する。
 いずれも設定値や例外の原文は表示しない。起動後の実行障害はこの設定エラーに含めない。
 
-YAML の変更は再起動で反映し、既存 JSON は従来の再読込を維持する。
-再読込後も追跡の有効・無効は起動時の値を維持し、すべての設定が動的に変わるわけではない。
+YAML の変更は次回起動時に反映する。実行中の自動再読込は行わない。
 
 | 入力・操作 | 条件 | 採用値・結果 |
 | --- | --- | --- |
@@ -84,9 +82,27 @@ YAML の変更は再起動で反映し、既存 JSON は従来の再読込を維
 | 設定の `ActiveProfileName` が空 | CLI の空指定とは別 | `default` が存在すれば採用、なければ失敗 |
 | `RuntimeHost:OperationLoopIntervalMilliseconds` | 既定値 16 ms | 受信がない間にも設定変更を確認する間隔。0 以下は起動時に拒否 |
 
-Vision の取り出しは、設定変更を確認する時刻まで待たない。`sim` の順序補正 10 ms（`ReorderWindowNs=10000000`）は、前後して届く撮影を待つための別の設定である。
+Vision の取り出しは、設定変更を確認する時刻まで待たない。`sim` の 10 ms（`ReorderWindowNs=10000000`）は先行出力の後で補正できる撮影時刻の差であり、配信までの待ち時間ではない。
 
 運用時に調整する値は設定に出す。通信形式の項目名など、固定すべき契約は設定化しない。
+
+### 旧 JSON から移行する
+
+**古いファイルを残しても設定は反映されない。** RuntimeHost は `appsettings.json` と
+`appsettings.{環境名}.json` を開かない。内容が壊れていても起動を妨げず、YAML の代わりにも使わない。
+
+1. [配布 YAML](../../Tracker.RuntimeHost/appsettings.yaml) をコピーする。旧ファイルが空の `{}` だけなら移行は不要。
+2. `kind: duck.runtime` の `settings` の中で、変更していた項目を置き換える。
+3. [設定を確認](#起動せずに設定を確認する)してから、同じ `--RuntimeYaml` と引数で起動し直す。
+
+| 旧ファイルの使い方 | 移行先 |
+| --- | --- |
+| 受信ポートを変更 | `settings` → `VisionReceiver` の `Port: 12020`。数値は引用符で囲まない。 |
+| 環境名ごとに設定を変更 | 環境ごとの YAML を `--RuntimeYaml=/config/field.yaml` で選ぶ。環境名からは自動選択しない。 |
+| その場だけプロファイルを変更 | 環境変数 `Tracker__ActiveProfileName=fast` または起動引数 `--profile fast`。 |
+| `ObservationRegion: null` で全域に戻す | 取り込み先を含めて [観測領域](../Core/Details/tracker-architecture-observation-region.md) の指定を省く。 |
+
+AppHost 経由でも、RuntimeHost が読む設定ファイルは YAML のみ。AppHost 自体の設定や録画形式は変わらない。
 
 ### 起動せずに設定を確認する
 
@@ -140,7 +156,7 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- config e
 
 | 項目 | 条件 |
 | --- | --- |
-| `VisionReceiver:Port` | `1` ～ `65535` の整数を一つだけ指定する。JSON の `"Port": [11456]` は配列なので、優先度の高い設定で整数を指定しなければエラーになる。 |
+| `VisionReceiver:Port` | `1` ～ `65535` の整数を一つだけ指定する。YAML で `Port: [11456]` と書くと配列になるため、`Port: 11456` と書く。 |
 | `Testing:Diagnostics:Http:Port` | コンテナ外で診断を有効にした場合だけ、同じ範囲の整数を一つ指定する。省略時は `39108`。 |
 
 等号を含む値は `--Tracker:SourceName=x=y` や `--RuntimeYaml=run=qa.yaml` のように一つの引数にまとめる。
@@ -148,7 +164,26 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- config e
 
 ### 単体起動時の受信から送信まで
 
-**受信時に追跡を始め、確定時に送信する。** カメラの撮影時刻を基にまとめるため、入力 1 件に対して出力が 0 件のことも、複数件のこともある。
+**全プロファイルで既定では、先に届いたカメラの検出情報だけで位置を配信する。** 別のカメラが後から届けば、同じ撮影時刻の結果も更新する。接触、キック、場外は、後から同じ組に加わる撮影を受け付けなくなってから判定する。
+
+| `Tracker:Profiles:<profile-name>:Engine:PublishOnCameraArrival` | 採用した検出情報 1 件あたりの出力 |
+| --- | --- |
+| `true`（省略時も有効） | 1 件。未着側のロボットは前回の追跡状態から予測 |
+| `false` | 0 件以上。従来どおり撮影時刻でまとめ、確定した分を順に送信 |
+
+[先着と後着の図・補正の条件](../Core/Details/tracker-core-engine-detail-design.md#カメラごとの先行出力)を参照。
+
+#### 先行出力の採用理由と既知の欠点
+
+カメラの遅延や欠落時にも最新位置を早く届けるため、実機・シミュレーションともに先行出力を既定で有効にする。[比較試験](../../../reports/issue-317-camera-state-preview.md)では次の欠点も確認した。
+
+- **停止中の移動指令**。[Crane の再生試験](../../../reports/issue-317-camera-state-preview.md#crane-で自機の指令まで届くか)では、停止境界でカメラの到着順によって一時的に 0.691 m/s の移動指令が出た。補正後は全 96 回で停止に戻った。実機の移動距離、振動の有無、試合中の発生頻度は未計測。
+- **処理と通信の負荷**。後着時の再計算が増え、2 台のカメラの録画では従来設定の約 4 倍の出力があった。受け手にも同じ撮影時刻の更新が届く。
+- **球の判定の遅れ**。接触・キック・場外の通知は観測の確定まで待つ。単眼で遠くへの再配置を検出した合成試験では、撮影間隔 16 ms で主球の交代まで 48 ms かかった。
+
+従来の配信に戻すには、対象プロファイルの `Engine` で `PublishOnCameraArrival: false` を指定する。
+
+#### 両方式に共通する受信・送信経路
 
 ![単体起動の代表的な処理](runtime-host-standalone.dio.svg)
 
@@ -186,7 +221,7 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- config e
 - 時刻が同じか、どちらかが正の有限値でない場合は、後から届いた方を残す。
 - 形状の更新順を保つため、後から届いた方だけに形状がある場合や、両者の形状が異なる場合も後から届いた方を残す。先に届いた方に形状があり、別枠や別のカメラに異なる形状が残っている場合も同様。
 
-取り出す前に同じカメラから、新しい撮影（1.00 秒）、古い撮影（0.99 秒）の順で届くと、到着順だけで上書きする方式では古い方が追跡に渡る。形状の差がなければ、現在は受信時に新しい方を残す。すでに追跡処理へ渡した撮影は巻き戻さない。
+取り出す前に同じカメラから、新しい撮影（1.00 秒）、古い撮影（0.99 秒）の順で届くと、到着順だけで上書きする方式では古い方が追跡に渡る。形状の差がなければ、現在は受信時に新しい方を残す。受信バッファは取り出した撮影を保持しない。先行出力後の補正は追跡エンジンが担当する。
 
 これは、[受信待ちの各撮影を順に処理する ER-Force](https://github.com/ibis-ssl/framework/blob/38563d11879b4b8dd4ee8009b1d49cc88fae8abf/src/amun/processor/tracking/tracker.cpp#L94-L152) の移植ではなく、カメラごとに 1 件に絞る Duck 独自の選択規則である。
 

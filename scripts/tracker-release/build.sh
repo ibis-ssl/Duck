@@ -25,7 +25,7 @@ docker run --rm --network none --entrypoint sh "$tag" -ec '
     ! -name "Tracker.RuntimeHost" ! -name "libfizzy_mcap_native.so" \
     ! -name "Tracker.RuntimeHost.deps.json" ! -name "Tracker.RuntimeHost.runtimeconfig.json" \
     ! -name "appsettings.yaml" ! -name "Configuration.Composition.xml" \
-    ! -name "appsettings.json" ! -path "/app/licenses/*" -print)"
+    ! -path "/app/licenses/*" -print)"
   cat /usr/share/duck/source.tar.gz
 ' | cmp - source.tar.gz
 docker run --rm --network none --entrypoint cat "$tag" /app/licenses/SOURCE | cmp - dist/SOURCE
