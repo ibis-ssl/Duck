@@ -5,6 +5,16 @@ namespace Tracker.Core;
 /// </summary>
 public sealed partial class TrackerEngine
 {
+    /// <summary>録画の値を既定値に再依存させないため、エンジンが使用する下限・倍率適用後の値を返します。</summary>
+    /// <param name="value">選択したプロファイルと実行時の上書きを解決した設定。</param>
+    /// <returns>既定値、下限、倍率を反映した録画用の閾値です。</returns>
+    public static TrackerEffectiveThresholds GetEffectiveThresholds(TrackerEngineSettings value) =>
+        new(GetInitialVelocityVariance(value), GetKalmanProcessNoiseScale(value), GetMeasurementNoiseVarianceScale(value),
+            GetRobotOutputVisibilityThreshold(value), GetBallProcessNoise(value), GetBallMeasurementNoise(value),
+            GetBallVisibilityHalfLifeSeconds(value), GetBallOutputVisibilityThreshold(value),
+            GetBallTrackMatchDistanceMm(value), GetBallMergeDistanceMm(value), GetBallTrackLifetimeNs(value),
+            GetContactMarginMm(value), GetKickDetectionSpeedThresholdMmPerS(value), GetChipHeightThresholdMm(value));
+
     /// <summary>
     /// 2 点間の平面距離を mm 単位で求める。
     /// </summary>
@@ -186,3 +196,25 @@ public sealed partial class TrackerEngine
         return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1_000_000L;
     }
 }
+
+
+/// <summary>追跡エンジンが適用する距離・時間・閾値。ボール保持時間が未指定なら無期限です。</summary>
+/// <param name="InitialVelocityVariance">追跡開始時に速度へ与える初期分散。</param>
+/// <param name="KalmanProcessNoiseScale">予測時に使うプロセスノイズの倍率。</param>
+/// <param name="MeasurementNoiseVarianceScale">観測ノイズの分散に掛ける倍率。</param>
+/// <param name="RobotOutputVisibilityThreshold">ロボットの位置を出力に残す可視度の下限（0～1）。</param>
+/// <param name="BallProcessNoise">ボールの動きの予測に用いるプロセスノイズ。</param>
+/// <param name="BallMeasurementNoise">ボールの観測位置の不確かさを求める基準値。</param>
+/// <param name="BallVisibilityHalfLifeSeconds">観測のないボールの可視度が半分になるまでの秒数。</param>
+/// <param name="BallOutputVisibilityThreshold">ボールを出力に残す可視度の下限（0～1）。</param>
+/// <param name="BallTrackMatchDistanceMm">同じカメラの観測を既存のボール軌跡に対応付ける距離の上限（mm）。</param>
+/// <param name="BallMergeDistanceMm">複数カメラのボール軌跡を統合する距離の上限（mm）。</param>
+/// <param name="BallTrackLifetimeNs">欠測した軌跡の保持時間（ns）。<see langword="null"/> なら無期限です。</param>
+/// <param name="ContactMarginMm">ボールとロボットの接触を判定する距離の余裕（mm）。</param>
+/// <param name="KickSpeedThresholdMmPerS">キックを検出するためのボール速度の閾値（mm/s）。</param>
+/// <param name="ChipHeightThresholdMm">浮き球のキックと判定する高さの閾値（mm）。</param>
+public sealed record TrackerEffectiveThresholds(double InitialVelocityVariance, double KalmanProcessNoiseScale,
+    double MeasurementNoiseVarianceScale, double RobotOutputVisibilityThreshold, double BallProcessNoise,
+    double BallMeasurementNoise, double BallVisibilityHalfLifeSeconds, double BallOutputVisibilityThreshold,
+    double BallTrackMatchDistanceMm, double BallMergeDistanceMm, long? BallTrackLifetimeNs,
+    double ContactMarginMm, double KickSpeedThresholdMmPerS, double ChipHeightThresholdMm);

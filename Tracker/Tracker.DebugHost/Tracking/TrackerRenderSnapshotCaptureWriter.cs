@@ -47,26 +47,22 @@ public sealed class TrackerRenderSnapshotCaptureWriter : IDisposable
     }
 
     /// <summary>
-    /// 指定 frame を render snapshot record として追記し、capture 無効時は session を停止する。
+    /// 録画中の frame を render snapshot record として追記する。録画の終了は停止操作で行う。
     /// </summary>
     public void CaptureFrame(TrackerFrame frame, DateTimeOffset receivedAt)
     {
-        if (!session.Enabled)
-        {
-            Stop();
+        if (session.RecordingEpoch is not long epoch)
             return;
-        }
-
-        if (writeFailed)
-        {
-            return;
-        }
 
         lock (gate)
         {
+            if (writeFailed || session.RecordingEpoch != epoch)
+                return;
+
             try
             {
-                EnsureWriter(receivedAt);
+                if (!TryEnsureWriter(receivedAt))
+                    return;
                 var record = new TrackerRenderSnapshotRecord(
                     SchemaVersion: 1,
                     ReceivedAt: receivedAt.ToUniversalTime(),
@@ -80,6 +76,7 @@ public sealed class TrackerRenderSnapshotCaptureWriter : IDisposable
             catch (Exception ex)
             {
                 writeFailed = true;
+                session.RecordWriteFailure();
                 logger.LogWarning(ex, "Failed to write tracker render snapshot capture {CapturePath}", capturePath);
             }
         }
@@ -96,7 +93,9 @@ public sealed class TrackerRenderSnapshotCaptureWriter : IDisposable
     /// <summary>
     /// capture writer と session を停止し、次回 capture 時に新しい file を開始できる状態へ戻す。
     /// </summary>
-    public void Stop()
+    public void Stop() => Stop(closeSession: true);
+
+    internal void Stop(bool closeSession)
     {
         lock (gate)
         {
@@ -104,22 +103,23 @@ public sealed class TrackerRenderSnapshotCaptureWriter : IDisposable
             writer = null;
             capturePath = null;
             writeFailed = false;
-            session.Stop();
+            if (closeSession)
+                session.Stop();
         }
     }
 
-    private void EnsureWriter(DateTimeOffset receivedAt)
+    private bool TryEnsureWriter(DateTimeOffset receivedAt)
     {
         if (writer is not null)
-        {
-            return;
-        }
+            return true;
 
-        var sessionState = session.EnsureStarted(receivedAt)
-            ?? throw new InvalidOperationException("Tracker render snapshot capture session is disabled.");
+        var sessionState = session.EnsureStarted(receivedAt);
+        if (sessionState is null)
+            return false;
         capturePath = sessionState.RenderSnapshotPath;
         writer = VisionPacketCaptureFile.CreateWriter(capturePath);
         logger.LogInformation("Writing tracker render snapshots to {CapturePath}", capturePath);
+        return true;
     }
 
 }

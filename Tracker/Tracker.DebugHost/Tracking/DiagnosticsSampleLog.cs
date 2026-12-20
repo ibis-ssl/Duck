@@ -92,7 +92,7 @@ public sealed record DiagnosticsSampleRecord(
             Robots: robots);
     }
 
-    private static TrackerPacketSnapshotSemanticSummary CreateTrackedSemanticSummary(TrackerFrame frame)
+    internal static TrackerPacketSnapshotSemanticSummary CreateTrackedSemanticSummary(TrackerFrame frame)
     {
         var balls = frame.Balls
             .Select((ball, index) => new TrackerPacketSnapshotBallSummary(
@@ -198,7 +198,7 @@ public static class DiagnosticsSampleLogReader
 /// <summary>
 /// CaptureOn session folder の diagnostics sample sidecar JSONL へ diagnostics sample tick を追記する。
 /// </summary>
-public sealed class DiagnosticsSampleLogWriter : IDisposable
+public sealed class DiagnosticsSampleLogWriter : IDisposable, Tracker.DebugHost.Capture.ISampleCaptureInput
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -254,27 +254,35 @@ public sealed class DiagnosticsSampleLogWriter : IDisposable
         }
     }
 
+    /// <summary>標本を採取してから録画が有効か確認し、有効なら診断標本ファイルへの追記を試みます。</summary>
+    /// <param name="acquire">録画の状態を確認する前に呼び出し、診断標本を一組取得する処理。</param>
+    /// <remarks>採取の前後で録画が同じかどうかは照合しません。</remarks>
+    /// <exception cref="InvalidOperationException">新しい記録ファイルを開こうとした時点で録画が無効になっていた場合。</exception>
+    void Tracker.DebugHost.Capture.ISampleCaptureInput.CaptureSample(Func<VisionLiveDisplayRenderSnapshot> acquire) =>
+        CaptureSample(acquire());
+
     /// <summary>
     /// fixed read-side snapshot を diagnostics sample sidecar に 1 record 追記する。
     /// </summary>
-    public void CaptureSample(VisionLiveDisplayRenderSnapshot snapshot)
+    public void CaptureSample(VisionLiveDisplayRenderSnapshot snapshot) => CaptureSample(() => snapshot);
+
+    /// <summary>取得は停止を待たせず、同じ録画中に完了した標本だけを保存します。</summary>
+    internal void CaptureSample(Func<VisionLiveDisplayRenderSnapshot> acquire)
     {
-        if (!session.Enabled)
-        {
-            Stop();
+        if (session.RecordingEpoch is not long epoch)
             return;
-        }
 
-        if (writeFailed)
-        {
-            return;
-        }
-
+        var snapshot = acquire();
         lock (gate)
         {
+            // Stop もこのロックを使うため、閉鎖済みの録画から持ち越した標本は書き込めない。
+            if (writeFailed || session.RecordingEpoch != epoch)
+                return;
+
             try
             {
-                EnsureWriter(snapshot.SampledAt);
+                if (!TryEnsureWriter(snapshot.SampledAt))
+                    return;
                 var record = DiagnosticsSampleRecord.FromRenderSnapshot(recordCount, snapshot);
                 writer!.WriteLine(JsonSerializer.Serialize(record, JsonOptions));
                 recordCount++;
@@ -287,6 +295,7 @@ public sealed class DiagnosticsSampleLogWriter : IDisposable
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
             {
                 writeFailed = true;
+                session.RecordWriteFailure();
                 skippedRecordCount++;
                 errorCount++;
                 UpdateMetadata();
@@ -332,15 +341,16 @@ public sealed class DiagnosticsSampleLogWriter : IDisposable
         }
     }
 
-    private void EnsureWriter(DateTimeOffset receivedAt)
+    void Tracker.DebugHost.Capture.ISampleCaptureInput.CaptureOff() => Stop();
+
+    private bool TryEnsureWriter(DateTimeOffset receivedAt)
     {
         if (writer is not null)
-        {
-            return;
-        }
+            return true;
 
-        var sessionState = session.EnsureStarted(receivedAt)
-            ?? throw new InvalidOperationException("Diagnostics sample capture session is disabled.");
+        var sessionState = session.EnsureStarted(receivedAt);
+        if (sessionState is null)
+            return false;
         capturePath = sessionState.DiagnosticsSampleSidecarPath;
         var directory = Path.GetDirectoryName(capturePath);
         if (!string.IsNullOrEmpty(directory))
@@ -350,6 +360,7 @@ public sealed class DiagnosticsSampleLogWriter : IDisposable
 
         writer = new StreamWriter(new FileStream(capturePath, FileMode.CreateNew, FileAccess.Write, FileShare.Read));
         logger.LogInformation("Writing diagnostics samples to {CapturePath}", capturePath);
+        return true;
     }
 
     private void UpdateMetadata()

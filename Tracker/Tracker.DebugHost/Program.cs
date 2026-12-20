@@ -1,3 +1,4 @@
+using Tracker.DebugHost.Capture;
 using Tracker.Core;
 using Tracker.DebugHost;
 using Duck.Testing.Diagnostics;
@@ -65,7 +66,12 @@ builder.Services.AddSingleton(serviceProvider =>
 builder.Services.AddSingleton(serviceProvider =>
     new VisionPacketCaptureRuntimeControl(
         serviceProvider.GetRequiredService<IOptions<VisionReceiverOptions>>().Value.PacketCapture.Enabled,
-        allowEnable: !replayOnly));
+        allowEnable: !replayOnly, changeCapture: serviceProvider.GetRequiredService<DebugCaptureRecorder>().SetRecording,
+        endWithoutSaving: serviceProvider.GetRequiredService<DebugCaptureRecorder>().EndWithoutSaving));
+builder.Services.AddSingleton<DebugCaptureRecorder>();
+builder.Services.AddSingleton<IVisionCaptureInput>(sp => sp.GetRequiredService<DebugCaptureRecorder>());
+builder.Services.AddSingleton<ISampleCaptureInput>(sp => sp.GetRequiredService<DebugCaptureRecorder>());
+builder.Services.AddSingleton<ITrackerCaptureInput>(sp => sp.GetRequiredService<DebugCaptureRecorder>());
 builder.Services.AddSingleton(resolvedTrackerOptions);
 builder.Services.AddSingleton<TrackerRuntimeResolvedOptions>(serviceProvider =>
     serviceProvider.GetRequiredService<TrackerResolvedOptions>());
@@ -87,17 +93,12 @@ builder.Services.AddSingleton<TrackerCoordinator>();
 builder.Services.AddSingleton<TrackerDiagnosticsLogReader>();
 builder.Services.AddSingleton<TrackerRenderSnapshotLogReader>();
 builder.Services.AddSingleton<TrackerDiagnosticsComparisonViewStateReader>();
+builder.Services.AddSingleton<ITrackerProfileSwitchAdmission>(sp => sp.GetRequiredService<VisionPacketCaptureRuntimeControl>());
 builder.Services.AddSingleton<TrackerProfileRequestService>();
 builder.Services.AddSingleton<VisionPacketStore>();
 builder.Services.AddSingleton<VisionLiveComparisonSnapshotComposer>();
 builder.Services.AddSingleton<ExternalTrackerSnapshotStore>();
 builder.Services.AddSingleton<VisionLiveDisplaySnapshotProvider>();
-builder.Services.AddSingleton<VisionPacketCaptureSession>();
-builder.Services.AddSingleton<VisionPacketCaptureWriter>();
-builder.Services.AddSingleton<TrackerRenderSnapshotCaptureWriter>();
-builder.Services.AddSingleton<TrackerPacketSnapshotLogWriter>();
-builder.Services.AddSingleton<TrackerSnapshotAlignmentLogWriter>();
-builder.Services.AddSingleton<DiagnosticsSampleLogWriter>();
 builder.Services.AddSingleton<DiagnosticsSampleCaptureLoop>();
 builder.Services.AddHostedService<DiagnosticsSampleHostedService>();
 builder.Services.AddSingleton(serviceProvider =>
