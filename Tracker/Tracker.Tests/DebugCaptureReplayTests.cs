@@ -262,11 +262,11 @@ public sealed partial class DebugCaptureArchiveTests
         });
     }
 
-    /// <summary>末尾を失った録画を拒否した同じ画面で、別の履歴の再生を先頭から再開できることを確認します。</summary>
+    /// <summary>末尾を失った録画を拒否し、別の録画を選ぶと先頭の標本とその録画時の実効設定を表示します。</summary>
     [Fact]
     public async Task DiagnosticsOpensDifferentCaptureAfterTruncatedRecording()
     {
-        var first = RecordFixture(samples: 19, rawBallOffsetMm: 1000);
+        var first = RecordFixture(samples: 19, robotGate: .61, rawBallOffsetMm: 1000);
         var broken = Path.Combine(folder, "truncated.mcap");
         File.Copy(first, broken);
         using (var truncated = File.OpenWrite(broken))
@@ -287,6 +287,7 @@ public sealed partial class DebugCaptureArchiveTests
             await page.Next();
             var initial = page.Read();
             Assert.Contains("診断標本 2 / 19", initial.Text);
+            Assert.Equal(.61, page.ReadAppliedRobotGate());
             Assert.True(initial.Field);
             Assert.Equal(["1020", "0"], Assert.Single(initial.BallRows)[1..]);
 
@@ -294,6 +295,7 @@ public sealed partial class DebugCaptureArchiveTests
             var stopped = page.Read();
             Assert.Contains(rejected.Error!, stopped.Text);
             Assert.DoesNotContain("Settings：", stopped.Text);
+            Assert.DoesNotContain("適用したエンジン設定", stopped.Text);
             Assert.DoesNotContain("診断標本", stopped.Text);
             Assert.False(stopped.Field);
             Assert.False(stopped.Slider);
@@ -301,6 +303,7 @@ public sealed partial class DebugCaptureArchiveTests
 
             await page.Select(other);
             Assert.Contains("診断標本 1 / 3", page.Read().Text);
+            Assert.Equal(.70, page.ReadAppliedRobotGate());
             await page.Next();
             var recovered = page.Read();
             Assert.Contains("診断標本 2 / 3", recovered.Text);
@@ -386,13 +389,13 @@ public sealed partial class DebugCaptureArchiveTests
     }
 
     private string RecordFixture(int samples, TrackerSourceDetectionFrame? detection = null, byte[][]? vision = null,
-        int processingOffsetMs = 2, bool publishOnCameraArrival = true, int rawBallOffsetMm = 0)
+        int processingOffsetMs = 2, bool publishOnCameraArrival = true, double robotGate = .70, int rawBallOffsetMm = 0)
     {
         var (recorder, profiles) = Create(publishOnCameraArrival: publishOnCameraArrival);
         using (recorder)
         {
             profiles.RequestProfileSwitch("fast", runtimeOverrides: new TrackerRuntimeOverrides
-                { RobotTracker = new() { Gate = .70 } });
+                { RobotTracker = new() { Gate = robotGate } });
             recorder.SetRecording(true);
             var t = DateTimeOffset.UtcNow;
             foreach (var datagram in vision ?? (detection is null ? [] : [VisionDatagram(detection)]))
@@ -546,6 +549,16 @@ public sealed partial class DebugCaptureArchiveTests
                 .ToArray();
             return (string.Concat(frames.Select(Text)), frames.Any(f => HasAttribute(f, "type", "range")),
                 frames.Any(f => HasAttribute(f, "aria-label", "SSL-Vision field")), ballRows);
+        }
+
+        public double ReadAppliedRobotGate()
+        {
+            var section = Elements(Frames(root), "details").Single(details =>
+                Elements(details.ToArray(), "summary").Take(1)
+                    .Any(summary => summary.Any(frame => Text(frame) == "適用したエンジン設定")));
+            var json = Assert.Single(Elements(section.ToArray(), "pre"));
+            using var settings = JsonDocument.Parse(string.Concat(json.Select(Text)));
+            return settings.RootElement.GetProperty("robotTracker").GetProperty("gate").GetDouble();
         }
 
         private RenderTreeFrame[] Frames(int component)
