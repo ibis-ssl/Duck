@@ -10,6 +10,13 @@ GCの中間 `STOP` から黄配置までは26.938 ms。Duckはこの `STOP` で�
 
 [公開版のWindows試走記録（実行ID・結果のSHA-256・分岐の確認方法）](https://kero-todo-sync-pilot.ableisle37.chatgpt.site/todo?view=board#work-todo-8ca207cf-28b3-45a3-a53e-9bfc9f0b48a0)。末尾の「試合全体は完走していません」は、診断を追加した**別の先行試走**を指します。今回も自然発生の無効ゴール、通常尺の試合、親課題 #128 の正式受入は確認対象外です。
 
+## 公開候補 `cadc57ea` の短縮後半と別の Crane 試合
+
+- **隔離 Linux の短縮後半（8秒）**：Duck は中間の `STOP #5` を照合せず、黄配置 `#6` で `HALT` 解除を確認しました。試験器が球を指定位置に直接置き、配置指令から **3.929秒**後に公式 GC が AutoRef の配置成功を採用しました。その後、黄の直接フリーキックを経て時計満了の `POST_GAME` まで監視が続きました（青0–黄1、終了コード0）。[この試行の審判・追跡記録](https://kero-todo-sync-pilot.ableisle37.chatgpt.site/todo?view=board#work-todo-8ca207cf-28b3-45a3-a53e-9bfc9f0b48a0)
+- **別の Crane 試合（黄 ibis、青 TIGERs）**：[試合ログ](https://github.com/ibis-ssl/crane/actions/runs/50505445452/artifacts/17318400175)では、黄の配置指令 **8件すべて**で、[試験器](https://github.com/ibis-ssl/crane/blob/a5c7acbda94922cd28ee30d90195ee6a2084ed78/docker/match-vs-tigers/scripts/match_controller_pb.py#L150-L191)が球を指定位置に直接置いた後に、GC が配置成功を記録して `STOP` を配信しました。
+
+黄配置の受理は `HALT` の解除確認であり、配置成功やプレー再開の判定ではありません。上の2つの記録はいずれも試験器が球を置いた結果で、黄 Crane の自律配置を示すものではありません。
+
 ## 得点の欠落と明示0点を分ける追試（12月18日）
 
 無効ゴール後、UDP で得点を省略すると読み取り値は 0 になります。旧版 `0385fd9` は API の明示0点と区別できず、黄配置で解除を確認していました。修正は **試合中の HALT 解除を黄配置で確認する場面だけ**です。ほかの条件が正しくても、青・黄両方の得点を UDP と API で照合できるまでは確認しません。
