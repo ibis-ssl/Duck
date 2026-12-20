@@ -661,12 +661,25 @@ CI停止取消修正は受付待ちの3行だけを変更し、現在の実装�
 
 ## 2026-11-09 #54 run 42595415674 の STOP / FORCE_START 調査
 
-- run [42595415674](https://github.com/ibis-ssl/Duck/actions/runs/42595415674) は終了済み。対象HEAD `6eac18a4e6f22f741ad107633c49aab6191910b2` の Linux `mode=match`。`.NET tests`、ASPIRE-NET-002、Linux publish、AppHost起動、全resource readiness、Vision入力capture、artifact uploadは成功。最終gateは `MaximumTimeReached` / `POST_GAME` 未達で失敗し、`fullMatchPassed=false`。受入成功ではない。
-- 最終Referee状態は `NormalFirstHalf`、counter 25、STOP、next command FORCE_START、stage残り約11秒。9 resourceのlive logs、SSL archive、Crane rosbagを保存。motion verifierは289,456 records、70,166 Vision records、6 active windowsを確認し、各windowで両チームの移動を記録した。これは試合完了の証明ではない。
-- 実測できたのは最後に観測されたSTOP/NEXT FORCE_STARTと、POST_GAME前の時間切れ。Game ControllerがFORCE_STARTを `READY_MANUAL` と提示したか、継続操作が送られ受理されたかは当該runに保存されておらず、停止原因は未確定。Craneログの状態表示だけで原因を断定しない。
-- 現HEAD `6eac18a` に、最大時間終了時だけGame Controller continuation stateを最大5秒で一度読み、結果JSONへ `maximumTimeContinuationState` として保存する診断差分をローカル作成。読取失敗はMaximumTimeReachedを覆さない。match操作、Crane、planner、Simulator、protocol、時間上限は変更しない。テストではFORCE_START / READY_MANUALのJSON保存を確認。
-- 対象を絞った手元のテストは1件中1件、`MatchControllerWorkerTests` は12件中12件が成功した。この時点で追跡中のファイル2件に変更が残っていた。CI、レビュー、コミットは行わず、変更を GitHub に送っていない。Linux の受け入れ試験にもこの変更は適用していない。
-- 当時は、差分をレビューし、試走に使うコミットで CI を実行する予定だった。ほかの実行が終わってから、最新のコミットを `mode=match` で一度だけ試し、試合を継続できる状態か調べる計画だった。実際の試走で試合終了状態（POST_GAME）への到達と課題 #54 のログ保存条件を確かめるまでは未完了とした。この時点で PR #122 は下書きで、マージしていなかった。
+[Linux での試合試験 42595415674](https://github.com/ibis-ssl/Duck/actions/runs/42595415674) は、試合終了を確認できず不合格だった。対象のコミットは `6eac18a4e6f22f741ad107633c49aab6191910b2`、起動モードは `mode=match`。
+
+| CI のジョブ | 判定 | 確認したこと |
+| --- | --- | --- |
+| `test` | 成功 | .NET テストと Linux 向け成果物の作成を確認した。 |
+| `ASPIRE-NET-002 Linux packet flow` | 成功 | 通信経路を確認した。 |
+| `ASPIRE full-stack Linux acceptance` | 不合格 | AppHost と全サービスの準備、追跡器へのカメラ入力の収集、成果物の保存には成功。試合は上限時間 `MaximumTimeReached` に達し、`POST_GAME` は未達だった（`fullMatchPassed=false`）。 |
+
+9サービスの動作記録、SSL 試合記録、Crane の ROS 記録を保存した。SSL 試合記録は289,456件、そのうちカメラ入力は70,166件。判定できた6区間すべてで両チームが動いた。
+
+最後に観測した審判の状態は、前半 `NormalFirstHalf`、指令番号25、現在の指令 `STOP`、次の指令 `FORCE_START`、残り約11秒だった。
+
+試合管理側が `FORCE_START` を手動で実行可能（`READY_MANUAL`）と返したか、継続操作を送ったか、結果が審判の状態に反映されたかは、保存した記録では確認できない。Crane の状態表示だけでは停止の原因を特定できない。記録を保存できたことと、試合の受け入れに合格したことは別である。
+
+このため手元の `6eac18a` に、待機上限に達したときだけ、試合管理側の継続可否を最大5秒で一度取得し、結果 JSON の `maximumTimeContinuationState` に残す処理を追加した。取得に失敗しても、試合の不合格は変えない。試合操作、Crane、経路計画、シミュレータ、通信形式、時間上限は変更しなかった。
+
+対象を絞ったテストは1件中1件、`MatchControllerWorkerTests` は12件中12件が成功し、`FORCE_START` と `READY_MANUAL` を結果 JSON に保存できた。この時点では2ファイルが変更されたままで、コミットも GitHub への送信もしていなかった。レビュー、CI、変更後の Linux 受け入れ試験も未実施だった。
+
+当時の次の手順は、差分のレビューと試走候補の CI を終え、他の試験が終わってから最新のコミットを `mode=match` で一度だけ動かすことだった。試走で `POST_GAME` への到達と課題 #54 の記録保存条件を確かめるまでは、未完了とした。当時の PR #122 は下書きで、まだマージされていなかった。[当時の実装報告](../../reports/issue54-implementation-20261108.md#2026-11-09-run-42595415674-と次の切り分け)
 
 ## 2026-11-09 #54: run 42601235977 初期配置後の状態
 
