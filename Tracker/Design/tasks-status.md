@@ -294,7 +294,7 @@ PR #28 の設計にある `ASPIRE-002` から `ASPIRE-005`、`ASPIRE-006A` か�
 | `ASPIRE-006G3` | AutoRefと追跡器の通信経路の受入 | 小 | `ASPIRE-006G2` | `ASPIRE-MATCH-004` を実行し、Sumatraが11010へ出力し、AutoRefが10020 / 11003を受信して11010へ追跡情報を出力し、Duckが11010へ送信しないことを受信件数と記録で確かめる。 |
 | `ASPIRE-006G4` | 試合完了と記録の受入 | 小 | `ASPIRE-006G3` | `ASPIRE-MATCH-005` を実行し、試合終了、結果、SSL記録、Craneの記録データ、全起動対象の標準出力・標準エラーを失敗時にも保存する。 |
 | `ASPIRE-007A` | Linux実機ネットワーク受入 | 小 | `ASPIRE-006E`, `ASPIRE-006G` | LinuxのDocker環境で `ASPIRE-NET-001`〜`ASPIRE-NET-009` と対戦用の `ASPIRE-MATCH-001`〜`ASPIRE-MATCH-005` を実際の通信で確かめ、指定されたログ、通信件数、送信元の識別を保存する。 |
-| `ASPIRE-007B` | Windows Docker Desktop の実機ネットワーク受入 | 小 | `ASPIRE-006E`, `ASPIRE-006G` | Windows AppHost と利用者ごとの Docker Desktop を使い、対象資源を同じ DCP 管理のブリッジ内に配置する。適用する `ASPIRE-NET-001`〜`ASPIRE-NET-009` を確かめ、対戦対応を表明する場合は `ASPIRE-MATCH-001`〜`ASPIRE-MATCH-005` も確認する。ホストネットワークやWindowsホスト上のUDP受信は現行方式に含めない。失敗時にLinuxの結果や単一送信先への代替通信で済ませない。完了状態と証拠の限界は [Issue #56](https://github.com/ibis-ssl/Duck/issues/56) に記録する。 |
+| `ASPIRE-007B` | Windows Docker Desktop の実機ネットワーク受入 | 小 | `ASPIRE-006E`, `ASPIRE-006G` | Windows AppHost と利用者ごとの Docker Desktop を使い、対象資源を同じ DCP 管理のブリッジ内に配置する。適用する `ASPIRE-NET-001`〜`ASPIRE-NET-009` を確かめ、対戦対応を表明する場合は `ASPIRE-MATCH-001`〜`ASPIRE-MATCH-005` も確認する。ホストネットワークやWindowsホスト上のUDP受信は現行方式に含めない。失敗時にLinuxの結果や単一送信先への代替通信で済ませない。完了状態と証拠の限界は [課題 #56](https://github.com/ibis-ssl/Duck/issues/56) に記録する。 |
 | `ASPIRE-007C` | macOS実機ネットワーク受入（非対応） | 対象外 | — | macOSとmacOS Docker Desktopは非対応とし、実機受入は行わない。Linux／Windowsの受入結果でmacOS対応を主張しない。 |
 | `ASPIRE-008` | 最終レビュー、進捗同期、PR提出準備 | 小 | `ASPIRE-007A`, `ASPIRE-007B` | 独立レビュー、阻害指摘の修正、詳細報告書、台帳同期、PRコメント、PRの先頭コミットと一致するCI結果の確認を完了する。 |
 | `ASPIRE-009` | Windows上のRuntimeHostとDocker周辺構成の実装・検証 | 中 | `ASPIRE-007B` | [#128](https://github.com/ibis-ssl/Duck/issues/128)の調査を基礎に、現在のユーザー指示で追加されたWindows上のRuntimeHost構成を既存PR #129内で試作する。既存Dockerイメージを変更せず、Duckのプログラム一式をコンテナに含めず、既存CM4補助プログラムを読み取り専用で配置する。CM4のループバック中継とWindows・Docker間の双方向UDP通信を別々に扱う。FA780のWindows Docker Desktopで実パケットを検証できない場合は未完了と記録し、別OSの結果で代替しない。 |
@@ -649,7 +649,9 @@ Linux の CI では、試合が最後まで進んだかと、必要な記録が�
 | [`b413471`](https://github.com/ibis-ssl/Duck/actions/runs/45500357310) | 試合は完走し、受け入れ検査も成功。 | 通信経路の検査は成功。`test` は失敗。 |
 | [`c9b96f8`](https://github.com/ibis-ssl/Duck/actions/runs/45506489489) | `POST_GAME` に到達したが、前半の時計が進んだことを示す記録が足りず、受け入れ検査は失敗。 | 通信経路の検査と `test` は成功。 |
 
-比較モードのモデル試験はコンテナー側 TCP 39108 とホスト側の自動割り当てを検証する。Simulator 初期配置の応答試験は送信時に始まる期限までを手動時計で進め、完了要求後の期限内応答と、無応答時の期限到達を検証する。
+比較モードでは、Duck の診断用 TCP ポートをコンテナ側で 39108 に固定し、ホスト側では自動で割り当てる。試験はこの起動設定を確かめる。
+
+Simulator 初期配置の応答試験は送信時に始まる期限までを手動時計で進め、完了要求後の期限内応答と、無応答時の期限到達を検証する。
 
 前半の時計を確かめるには、初回のキックオフ成立後、審判 UDP と試合管理 API の指令が一致した二つの記録を比べる。二つとも `NormalStart / Running`、または二つとも `ForceStart / Running` であることが条件の一つ。古い試行では `ForceStart / Running` を観測したが、当時の時計の生値と、検査の実行中になぜ有効な二点を採れなかったかは分かっていない。[採取規則と実行記録](../../Testing/duck-development-udp-design.md#linux-フル試合-ci-の進行証跡)
 
@@ -684,7 +686,11 @@ AppHost の資源登録は `base`・`comparison`・`match` から選ぶ。起動
 
 ### 課題 #14 の比較構成の起動前準備
 
-- `I14-CM4-HELPER-01`：旧 DCP の CM4 補助実行ファイルと生成時の入力を照合する。固定ソースから既存ツールで生成する手順と CI の成果物を共通化し、必要な構成に限り AppHost の資源起動前に欠落・不一致を拒否する。初期配置、競技動作、比較値は対象外。実機受入と課題 #14 全体の完了は別とする。
+- `I14-CM4-HELPER-01`：旧 DCP の CM4 補助実行ファイルと生成時の入力を照合する。手元で生成できるのは、既存の C ビルド環境がある Linux x64。CI と Linux での手元生成では、版を固定した同じ入力ファイルと共通の生成手順を使う。
+
+  Windows の標準起動（Docker Compose）では補助実行ファイルは不要。Windows で旧 DCP の比較構成を使う場合は正規の CI 成果物を用意する。入手できなければ比較構成は準備できない。
+
+  CI の成果物には照合に必要な入力ファイルの情報も含める。補助実行ファイルが必要な構成で欠落や不一致を検出したら、AppHost の資源を起動する前に停止する。初期配置、競技動作、比較値は対象外。実機受入と課題 #14 全体の完了は別とする。
 
 - `I14-CM4-HELPER-01` のうち受入試験の補助ファイルの整合性検査と片付けを子課題 [#175](https://github.com/ibis-ssl/Duck/issues/175) と下書き [PR #168](https://github.com/ibis-ssl/Duck/pull/168) に関連付けた。実装版 `30b53f7` は通常再レビューの必須指摘0件、終了処理の隔離回帰試験2件成功、自動CI 45962964653 成功。通常記録は[報告書](../../reports/issue14-cm4-helper-preflight-20261127.md)に統合した。独立最終レビューと実機受入は未実施。親課題 #14 は開いたままとする。
 
