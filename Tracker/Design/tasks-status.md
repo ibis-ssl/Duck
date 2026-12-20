@@ -345,10 +345,11 @@ PR #28 の設計にある `ASPIRE-002` から `ASPIRE-005`、`ASPIRE-006A` か�
 
 - ID: `CAPTURE-REPLAY-001`
 - 題名: `Tracker.CaptureReplay` に SSL-Vision検出データと `ibis tracker` の遅延分析結果を出力する
-- 段階: PR
-- 状態: 当時は PR #19 公開中
-- 規模: 中
-- 依存関係: `RUNTIME-HOST-011` の完了。
+
+| 当時の段階 | 規模 | 先に完了する作業 |
+| --- | --- | --- |
+| PR #19 公開中 | 中 | `RUNTIME-HOST-011` |
+
 - 完了条件
   - `Tracker.CaptureReplay` がキャプチャーの保存先を入力として、SSL-Vision検出パケットの受信周期と、`ibis tracker` の出力周期および時刻差を同じ出力で比較できる。
   - 出力は今回のキャプチャー固有ではなく、次回以降の遅延、古い状態が残る問題、周期の調査に再利用できる操作名と概要 / 詳細の形式にする。
@@ -366,10 +367,11 @@ PR #28 の設計にある `ASPIRE-002` から `ASPIRE-005`、`ASPIRE-006A` か�
 
 - ID: `RUNTIME-HOST-012`
 - 題名: `Tracker.RuntimeHost` 起動時に CLI 引数で適用する設定プロファイルを指定できるようにする
-- 段階: PR
-- 状態: 当時は PR #19 公開中
-- 規模: 小
-- 依存関係: `RUNTIME-HOST-011` の完了。
+
+| 当時の段階 | 規模 | 先に完了する作業 |
+| --- | --- | --- |
+| PR #19 公開中 | 小 | `RUNTIME-HOST-011` |
+
 - 完了条件
   - `Tracker.RuntimeHost` が `--profile <name>` と `--profile=<name>` を受け取り、`Tracker:ActiveProfileName` より優先して設定プロファイルを選択できる。
   - `--profile` 引数が未指定の場合は、既存の `appsettings.json` の `Tracker:ActiveProfileName` による動作を維持する。
