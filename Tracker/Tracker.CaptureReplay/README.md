@@ -107,6 +107,34 @@ dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots trial.pcap 
 
 [入力の条件と採点方法](../../reports/issue-307-match-command-comparison.md)を確認してください。指令を含む入力ファイルは公開せず、比較には集計値だけを使います。
 
+主カメラ欠測時を比べるなら、末尾に `--camera-gaps` を加えます。
+`cameraCoverage.primaryMissing` に、その間の撮影と物理位置がそろった点の誤差が出ます。
+`start.count` は発進前後の採点点数で、発進の回数ではありません。
+`onsets.confirmed` が 0 なら、その試合で主欠測中に始まった発進は確認できていません。
+指令の有無を比べるときは、指令があり採点もできた同じ組を集める `onsets.firstOutputWithMovingCommand` を見ます。
+そこの `count` が 0 なら、試合全体を比較できても主欠測中の発進に対する指令の効果は判定できません。
+[試走への組み込み方と集計の読み方](../../reports/issue-322-match-camera-evidence.md)を確認してください。
+
+同一試合を機体別に比較する場合は [2機の採点手順・判定・対照結果](../../reports/issue-322-match-camera-evidence.md#自チームの2機を同じ入力で比べる) を参照。採点対象を指定しても、推定器に入れるほかの機体の撮影や指令は取り除かない。
+
+記録が完了した短縮試合の PCAP を、次のコマンドで採点する。入力 PCAP は書き換えない。
+
+```bash
+scripts/score-cm4-two-robot-match.sh ./artifacts/Tracker.CaptureReplay.dll ./records/trial.pcap
+```
+
+DLL と PCAP のパスは手元のファイルに合わせて置き換える。
+
+採点を始める前に、撮影を記録したカメラが ID 0 と 1 の2台だけで、記録のコート寸法がすべて 9,000 × 6,000 mm と一致することを確認する。
+
+| 終了コード | 意味 |
+| --- | --- |
+| 0 | 主カメラ欠測中の指令付き発進を採点できた機体が2台以上 |
+| 2 | 入力を読めない・結果が不正、または対象の11台がすべて比較不能 |
+| 3 | 比較可能な機体はあるが、主カメラ欠測中の指令付き発進を採点できた機体が2台未満 |
+| 4 | カメラの構成が異なるか、ID を確認できない |
+| 5 | コート寸法が異なるか、寸法を確認できない |
+
 ### Crane に届く機体通知を指令と見比べる
 
 **通知が届いた時刻と、車輪が動いた時刻は別です。**
