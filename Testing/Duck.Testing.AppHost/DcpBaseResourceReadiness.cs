@@ -145,7 +145,10 @@ internal sealed class DcpBaseResourceReadinessRegistry
         }
     }
 
-    internal void ObserveCurrent(RegisteredContainerRuntimeTarget target, string state)
+    internal void ObserveCurrent(
+        RegisteredContainerRuntimeTarget target,
+        string state,
+        Func<bool>? isCurrentSnapshot = null)
     {
         ArgumentNullException.ThrowIfNull(target);
         ArgumentException.ThrowIfNullOrWhiteSpace(state);
@@ -153,6 +156,7 @@ internal sealed class DcpBaseResourceReadinessRegistry
         {
             var entry = FindEntry(target.RoleName);
             if (entry is null ||
+                isCurrentSnapshot?.Invoke() == false ||
                 !OwnedContainerInspection.IsFullId(target.ContainerId) ||
                 state is not ("Running" or "Starting") ||
                 entry.RetiredResourceIds.Contains(target.ResourceId))
@@ -245,14 +249,18 @@ internal sealed class DcpBaseResourceReadinessRegistry
         }
     }
 
-    internal string? ObserveUnavailable(IResource resource, string resourceId, string state)
+    internal string? ObserveUnavailable(
+        IResource resource,
+        string resourceId,
+        string state,
+        Func<bool>? isCurrentSnapshot = null)
     {
         ArgumentNullException.ThrowIfNull(resource);
         ArgumentException.ThrowIfNullOrWhiteSpace(resourceId);
         ArgumentException.ThrowIfNullOrWhiteSpace(state);
         lock (sync)
         {
-            if (!entries.TryGetValue(resource, out var entry))
+            if (!entries.TryGetValue(resource, out var entry) || isCurrentSnapshot?.Invoke() == false)
             {
                 return null;
             }
@@ -641,10 +649,15 @@ internal sealed class DcpBaseResourceReadinessEventConsumer(DcpBaseResourceReadi
             return;
         }
 
+        bool IsCurrentSnapshot() =>
+            getCurrentByResourceId(current.ResourceId) is { } latest &&
+            ReferenceEquals(latest.Resource, current.Resource) && latest.ResourceId == current.ResourceId &&
+            ReferenceEquals(latest.Snapshot, current.Snapshot);
+
         var state = current.Snapshot.State?.Text;
         if (string.IsNullOrWhiteSpace(state))
         {
-            registry.ObserveUnavailable(current.Resource, current.ResourceId, "Unknown");
+            registry.ObserveUnavailable(current.Resource, current.ResourceId, "Unknown", IsCurrentSnapshot);
             return;
         }
 
@@ -660,7 +673,7 @@ internal sealed class DcpBaseResourceReadinessEventConsumer(DcpBaseResourceReadi
                 return;
             }
 
-            var pendingId = registry.ObserveUnavailable(current.Resource, current.ResourceId, state);
+            var pendingId = registry.ObserveUnavailable(current.Resource, current.ResourceId, state, IsCurrentSnapshot);
             if (pendingId is not null)
             {
                 var pending = getCurrentByResourceId(pendingId);
@@ -672,19 +685,18 @@ internal sealed class DcpBaseResourceReadinessEventConsumer(DcpBaseResourceReadi
             return;
         }
 
+        // 稼働中の候補は現況から取得します。ID や状態が変われば以前の所有確認を破棄し、
+        // 現況が登録済みの候補と一致する場合は所有確認を維持します。
         if (!RegisteredContainerEventProjection.TryProject(
-                current.Resource,
-                observation.ResourceId,
-                role,
-                observation,
-                current,
-                out var target) || target is null)
+                current.Resource, current.ResourceId, role, current, current, out var target) || target is null)
         {
-            registry.ObserveUnavailable(current.Resource, observation.ResourceId, state);
+            registry.ObserveUnavailable(current.Resource, current.ResourceId, state, IsCurrentSnapshot);
             return;
         }
 
-        registry.ObserveCurrent(target, state);
+        // 現況が変わった間に別の購読者が登録した候補を上書きしないよう、
+        // レジストリが更新ロックを保持してから取得済みスナップショットを照合します。
+        registry.ObserveCurrent(target, state, IsCurrentSnapshot);
     }
 }
 
