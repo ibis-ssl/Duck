@@ -606,12 +606,19 @@ CI停止取消修正は受付待ちの3行だけを変更し、現在の実装�
 
 ## 2026-11-09 #54 保存済み run 調査と継続処理の修正
 
-- 対象: `task/issue54-aspire-006g4` / base `task/issue50-aspire-006g` / 調査開始 HEAD `770626396f2fb2c0b4ff8bb09f9dc72c7a1949ab`。変更対象は MatchController の通常継続判定、SSL archive verifier の bounded diagnostic、各回帰テストと日本語実装報告。
-- 保存済み run `42532919016` の MatchController log は counter42 の ball-only setup 送信時刻、GC continuation を STOP/FORCE_START と残り17秒で返したこと、counter43へ移行後も同じ状態だったことを記録する。SSL archive replay は counter42/43、最終 STOP/NORMAL_SECOND_HALF/FORCE_START と Vision ball の時系列を追加出力し、完全読取と既存 motion acceptance を維持した。
-- コード上の直接原因候補は、通常試合終端の `SelectNormalMatchContinueAction` が STOP/NEXT FORCE_START を扱わず、時間残りが0以下になるまで END_GAME を選ばないこと。これは同 run の「STOP、残り17秒が変化しない、最大12分待って MaximumTimeReached」と一致する。Crane が ball_sensor_active を出した事実は記録したが、AutoRef／Game Controller 側の因果は未確定。以前の1.6m開始ブロックと同一原因とは扱わない。
-- 修正では Referee UDP と API STOP の一致、NextCommand FORCE_START、Game Controller continuation state の FORCE_START=READY_MANUAL、continuation issuesなしを全て満たす場合に FORCE_START を要求し、新しい Referee FORCE_START を確認する。Crane、planner、packet protocol は変更していない。
-- ローカル検証: SSL reader と Referee driver の関連テスト34/34成功。全 .NET suite は1,358成功、2 skip、8失敗。8件全て既存 MatchLinuxBindPermissionsTests が Windows では native Linux verifier を要求して dynamic-skip し、xUnit が failure 扱いするケース。変更したテストの失敗ではない。保存済み archive replayでは272,953 records、RecordStreamComplete=true、motion Passed=true。
-- 修正後 HEAD の Linux full-stack MATCH / POST_GAME は未実行。実装差分は未commit・未pushで、正常レビュー・独立レビュー・CI待ちは未実施。次は差分をレビューしてから、Docker実試合検証の承認境界を確かめる。
+作業ブランチは `task/issue54-aspire-006g4`、取り込み先は `task/issue50-aspire-006g`。調査開始時のコミットは `770626396f2fb2c0b4ff8bb09f9dc72c7a1949ab`。対象は `MatchController` の通常試合の継続判定、SSL 保存記録を検査する処理の診断出力への上限設定、回帰テスト、日本語の実装報告。
+
+[保存済み試合 42532919016](https://github.com/ibis-ssl/Duck/actions/runs/42532919016) では、審判指令番号42で黄チームの配置を示す `BALL_PLACEMENT_YELLOW` を観測し、ボールだけを配置する指令の送信時刻を記録した。番号43へ移ると、審判 UDP と試合管理 API の両方が、現在の指令 `STOP`、次の指令 `FORCE_START` を示した。API の残り時間は引き続き17秒だった。
+
+保存記録の再生には指令番号42と43の遷移、最後の指令 `STOP`、後半の段階 `NORMAL_SECOND_HALF`、次の指令 `FORCE_START`、カメラが検出したボールの位置の推移を出力するようにした。記録を最後まで読めたかと、両チームが動いたかを判定する既存処理は変えていない。
+
+原因の候補は、通常試合の終了処理 `SelectNormalMatchContinueAction` が、停止中に次の指令が `FORCE_START` になる場合を扱わず、残り時間が0秒以下になるまで `END_GAME` を選ばないことだった。停止したまま残り17秒が変わらず、約12分後に上限に達し `MaximumTimeReached` で終了した記録とは一致する。Crane が `ball_sensor_active` を出したことは記録したが、AutoRef や試合管理側が停止を引き起こしたかは分かっていない。以前に1.6mの条件で開始できなかった問題とは、同じ原因と判断しない。
+
+修正後は、審判 UDP と管理 API の現在の指令がともに `STOP`、次の指令 `NextCommand` が `FORCE_START`、試合管理側が `FORCE_START=READY_MANUAL` と報告し継続を妨げる問題もない場合に限り、`FORCE_START` を要求する。要求後は、新たに届いた審判指令 `FORCE_START` で再開を確認する。Crane、経路計画、通信形式は変更しなかった。
+
+手元では SSL 記録の読み取りと審判連携のテスト34件がすべて成功した。全 .NET テストは1,358件成功、2件見送り、8件失敗。失敗8件は既存の `MatchLinuxBindPermissionsTests` で、Windows では Linux 用の検査プログラムを必要とするため実行時に見送ったものを、xUnit が失敗として記録した。今回変更したテストの失敗はなかった。保存済み試合の再生では272,953件を読み、全件の読み取り `RecordStreamComplete=true` と、両チームの動作判定 `Passed=true` を確認した。
+
+この時点では、修正後の版で Linux の試合全体を動かしておらず、`POST_GAME` への到達も未確認。実装差分はまだコミットせず、GitHub に送っていなかった。通常レビュー、独立レビュー、CI は未実施だった。次に差分をレビューし、Docker で試合を検証できる範囲を確認する予定だった。[当時の実装報告](../../reports/issue54-implementation-20261108.md#2026-11-09-run-42532919016-counter-42-から終了まで)
 
 ## 2026-11-09 #54 通常レビュー所見への対応
 
