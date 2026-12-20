@@ -253,8 +253,8 @@ public sealed class CraneLaunchOverlayTests
         var unrelatedStopped = Path.Combine(fixture.Path, "unrelated-stopped");
         var owned = StartSession(
             "trap 'printf stopped > \"$1\"; exit 0' TERM; " +
-            "(trap 'printf child > \"$2\"; exit 0' TERM; while :; do sleep 0.1; done) & " +
-            "printf ready > \"$3\"; wait",
+            "(trap 'printf child > \"$2\"; exit 0' TERM; printf ready > \"$3\"; while :; do sleep 0.1; done) & " +
+            "wait",
             ownedStopped, childStopped, ownedReady);
         var unrelated = StartSession(
             "trap 'printf stopped > \"$1\"; exit 0' TERM; printf ready > \"$2\"; while :; do sleep 0.1; done",
