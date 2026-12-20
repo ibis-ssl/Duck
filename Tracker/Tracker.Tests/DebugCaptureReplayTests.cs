@@ -213,15 +213,16 @@ public sealed partial class DebugCaptureArchiveTests
         Assert.Empty(result.Entries);
     }
 
-    /// <summary>標本数が合わない録画では前の表示を消し、正常な録画を選び直すと先頭から再生できます。</summary>
-    [Fact]
-    public async Task DiagnosticsRestartsReplayAfterRejectingInconsistentSampleCount()
+    /// <summary>件数不一致や未対応の版は前の表示を残さず拒否し、正常な録画は先頭から再生できます。</summary>
+    [Theory]
+    [InlineData("counts", "sample の記録件数・省略数・失敗数が一致しません。")]
+    [InlineData("version-both", "未対応の録画形式です。")]
+    public async Task DiagnosticsRestartsReplayAfterRejectingInvalidCapture(string fault, string error)
     {
         const int samples = 19;
-        const string error = "sample の記録件数・省略数・失敗数が一致しません。";
         var original = RecordFixture(samples);
-        var broken = Path.Combine(folder, "bad-counts.mcap");
-        WriteInvalidCapture(original, broken, "counts");
+        var broken = Path.Combine(folder, $"bad-{fault}.mcap");
+        WriteInvalidCapture(original, broken, fault);
 
         await using var services = CreateDiagnosticsServices(CreateReplayReader(folder), new FieldCanvasScript());
         await using var page = new ReplayPageRenderer(services);
@@ -413,6 +414,7 @@ public sealed partial class DebugCaptureArchiveTests
             var seq = (uint)row["sequence"]!;
             var topic = kind;
             if (seq == 0 && fault == "version") data["schemaVersion"] = 2;
+            if (kind == "manifest" && fault == "version-both") data["schemaVersion"] = 2;
             if (seq == 1 && fault == "missing-setting") data["effective"]!.AsObject().Remove("ballVisibilityHalfLifeSeconds");
             if (kind == "sample" && fault == "missing-x") data["rawSemanticSummary"]!["balls"]![0]!.AsObject().Remove("xMm");
             if (kind == "render" && fault == "missing-geometry-x") data["geometry"]!["field"]!["fieldLines"]![0]!["p1"]!.AsObject().Remove("x");
