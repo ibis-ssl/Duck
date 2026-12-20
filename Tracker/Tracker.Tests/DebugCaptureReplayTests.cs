@@ -262,6 +262,54 @@ public sealed partial class DebugCaptureArchiveTests
         });
     }
 
+    /// <summary>末尾を失った録画を拒否した同じ画面で、別の履歴の再生を先頭から再開できることを確認します。</summary>
+    [Fact]
+    public async Task DiagnosticsOpensDifferentCaptureAfterTruncatedRecording()
+    {
+        var first = RecordFixture(samples: 19, rawBallOffsetMm: 1000);
+        var broken = Path.Combine(folder, "truncated.mcap");
+        File.Copy(first, broken);
+        using (var truncated = File.OpenWrite(broken))
+            truncated.SetLength(truncated.Length - 16);
+        var other = Path.Combine(folder, "portable-v1.mcap");
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "DebugHostCapture", "portable-v1.mcap"), other);
+
+        var reader = CreateReplayReader(folder);
+        var rejected = reader.ReadFile(broken);
+        Assert.Contains("middle of a record", rejected.Error!);
+        Assert.Null(rejected.Capture);
+        await using var services = CreateDiagnosticsServices(reader, new FieldCanvasScript());
+        await using var page = new ReplayPageRenderer(services);
+        await page.Dispatcher.InvokeAsync(async () =>
+        {
+            await page.Show();
+            await page.Select(first);
+            await page.Next();
+            var initial = page.Read();
+            Assert.Contains("診断標本 2 / 19", initial.Text);
+            Assert.True(initial.Field);
+            Assert.Equal(["1020", "0"], Assert.Single(initial.BallRows)[1..]);
+
+            await page.Select(broken);
+            var stopped = page.Read();
+            Assert.Contains(rejected.Error!, stopped.Text);
+            Assert.DoesNotContain("Settings：", stopped.Text);
+            Assert.DoesNotContain("診断標本", stopped.Text);
+            Assert.False(stopped.Field);
+            Assert.False(stopped.Slider);
+            Assert.Empty(stopped.BallRows);
+
+            await page.Select(other);
+            Assert.Contains("診断標本 1 / 3", page.Read().Text);
+            await page.Next();
+            var recovered = page.Read();
+            Assert.Contains("診断標本 2 / 3", recovered.Text);
+            Assert.DoesNotContain(rejected.Error!, recovered.Text);
+            Assert.True(recovered.Field);
+            Assert.Equal(["20", "0"], Assert.Single(recovered.BallRows)[1..]);
+        });
+    }
+
     /// <summary>添付した持ち運び用の実データを、現在の書き手を動かさずに単体で開けます。</summary>
     [Fact]
     public void PublishedFixtureReadsWithoutRecordingOrSidecars()
@@ -338,7 +386,7 @@ public sealed partial class DebugCaptureArchiveTests
     }
 
     private string RecordFixture(int samples, TrackerSourceDetectionFrame? detection = null, byte[][]? vision = null,
-        int processingOffsetMs = 2, bool publishOnCameraArrival = true)
+        int processingOffsetMs = 2, bool publishOnCameraArrival = true, int rawBallOffsetMm = 0)
     {
         var (recorder, profiles) = Create(publishOnCameraArrival: publishOnCameraArrival);
         using (recorder)
@@ -371,7 +419,7 @@ public sealed partial class DebugCaptureArchiveTests
                     SampledAt = time, RenderTickId = i, ExternalTrackerSnapshots = [source, source with { RemoteEndpoint = "127.0.0.1:2" }],
                     ComparisonSnapshot = empty.ComparisonSnapshot with { Geometry = geometry },
                     RawSnapshot = empty.RawSnapshot with { AggregateDetection = VisionAggregateDetectionSnapshot.Empty with
-                        { Balls = [new SSL_DetectionBall { X = 10 * (1 + i), Confidence = 1 }] } },
+                        { Balls = [new SSL_DetectionBall { X = rawBallOffsetMm + 10 * (1 + i), Confidence = 1 }] } },
                     TrackedSnapshot = new TrackedSnapshot(new TrackerFrame
                     {
                         FrameNumber = (uint)i, Balls = [new TrackedBallState { XMm = 10 * i }],
