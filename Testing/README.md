@@ -6,6 +6,10 @@ Duck を Windows と Docker のどちらで動かすかによって、試合の�
 
 [構成図を原寸で開く](../Tracker/Design/Testing/aspire-apphost-match-hosts.dio.svg)
 
+手元で環境を起動せずに得点や完走を確認したい場合は、[GitHub Actions で短縮試合を実行する](../Tracker/Design/Testing/aspire-apphost-match.md#github-actions-で短縮試合を実行する)を参照してください。
+
+Ubuntu 24.04 で Crane と Duck の両方をソースから開発する場合は、[Linux で Crane と Duck を開発する](https://github.com/ibis-ssl/crane/blob/develop/docs/linux-crane-duck-development.md)を参照してください。ローカルビルドでの結合確認、実機への切り替え、シミュレーションへの復帰を扱います。以下は Duck の付属起動ツールを使った手順です。
+
 ## 起動経路を選ぶ
 
 3経路とも、シミュレータ、ゲームコントローラー、Crane、CM4 シミュレータ、Duck を使います。違うのは Duck の実行場所と、試合を自動で進めるサービスです。
