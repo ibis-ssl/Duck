@@ -28,7 +28,8 @@ internal static class WindowsMatchMcapArchive
         string capturePath,
         string outputPath,
         WindowsMatchMcapArchiveEvidence evidence,
-        bool incompleteCapture = false, string? interruptionReason = null, bool requireAllFeeds = false, string? segmentId = null, bool captureRestarted = false)
+        bool incompleteCapture = false, string? interruptionReason = null, bool requireAllFeeds = false,
+        string? segmentId = null, bool captureRestarted = false, bool recordErForceRefereeEvents = false)
     {
         using var rows = File.ReadLines(capturePath).GetEnumerator();
         if (!rows.MoveNext()) throw new InvalidDataException("試合録画が空です。");
@@ -202,6 +203,8 @@ internal static class WindowsMatchMcapArchive
             foreach (var message in verifiedLoops)
                 encoder.RuntimeMessage(runtimeId, message.Sequence, message.LogTime, message.PublishTime, message.Payload.Span);
         }
+        if (recordErForceRefereeEvents)
+            WriteGameControllerTimeline(matchDirectory, encoder, start, last);
         var settings = ReadSettings(matchDirectory, encoder, last, evidence);
         if (settings.Count > 0)
             encoder.Attachment("match-settings.json", "application/json", last, JsonSerializer.SerializeToUtf8Bytes(settings));
@@ -222,6 +225,175 @@ internal static class WindowsMatchMcapArchive
         dst.BaseStream.Flush();
     }
 
+    private static void WriteGameControllerTimeline(string directory, Encoder encoder, DateTimeOffset start, DateTimeOffset end)
+    {
+        var path = Path.Combine(directory, "state-store.json.stream");
+        if (!File.Exists(path)) return;
+        // 開始待ちと RuntimeHost 周回のチャネル番号は維持する。
+        var channelId = checked((ushort)(Channels.Length + 3));
+        var channelWritten = false;
+        foreach (var line in ReadOptionalGcTimeline(path))
+        {
+            JsonDocument entry;
+            try
+            {
+                if (!HasReadableGcStrings(line)) continue;
+                entry = JsonDocument.Parse(line);
+            }
+            catch (JsonException) { continue; } // A partial GC line cannot supply a trustworthy event.
+            using (entry)
+            {
+                var row = entry.RootElement;
+                if (row.ValueKind != JsonValueKind.Object ||
+                    !row.TryGetProperty("timestamp", out var stamp) || stamp.ValueKind != JsonValueKind.String ||
+                    !stamp.TryGetDateTimeOffset(out var at) || at < start || at > end ||
+                    !row.TryGetProperty("change", out var change) || change.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                JsonElement gameEvent;
+                string decision;
+                string? groupId = null;
+                string? acceptedBy = null;
+                if (change.TryGetProperty("addPassiveGameEventChange", out var passive) &&
+                    TryGetObject(passive, "gameEvent", out gameEvent))
+                {
+                    decision = "logged";
+                }
+                else if (change.TryGetProperty("addProposalChange", out var addition) &&
+                    TryGetObject(addition, "proposal", out var proposal) &&
+                    TryGetObject(proposal, "gameEvent", out gameEvent))
+                {
+                    decision = "proposed";
+                    if (row.TryGetProperty("state", out var current))
+                        groupId = FindProposalGroup(current, gameEvent);
+                }
+                else if (change.TryGetProperty("acceptProposalGroupChange", out var accepted) &&
+                    GetString(accepted, "groupId") is { } acceptedGroupId)
+                {
+                    acceptedBy = GetString(accepted, "acceptedBy");
+                    if (!row.TryGetProperty("statePre", out var before)) continue;
+                    foreach (var group in GetArray(before, "proposalGroups"))
+                    {
+                        if (!StringComparer.Ordinal.Equals(GetString(group, "id"), acceptedGroupId)) continue;
+                        var members = new List<JsonElement>();
+                        foreach (var member in GetArray(group, "proposals"))
+                            if (TryGetObject(member, "gameEvent", out var memberEvent)) members.Add(memberEvent);
+                        var origins = members.SelectMany(EventOrigins).Distinct(StringComparer.Ordinal).ToArray();
+                        var types = members.Select(member => GetString(member, "type"))
+                            .Where(type => !string.IsNullOrWhiteSpace(type)).Distinct(StringComparer.Ordinal).ToArray();
+                        if (origins.Length > 0 && types.Length > 0)
+                            WriteRecord("accepted", origins, types[0]!, acceptedGroupId, acceptedBy, null);
+                        break;
+                    }
+                    continue;
+                }
+                else continue;
+
+                Write(gameEvent, decision, groupId, acceptedBy);
+
+                void Write(JsonElement observed, string observedDecision, string? observedGroupId, string? acceptedBySource)
+                {
+                    var origins = EventOrigins(observed).ToArray();
+                    if (origins.Length == 0 || GetString(observed, "type") is not { } eventType) return;
+                    WriteRecord(observedDecision, origins, eventType, observedGroupId, acceptedBySource, observed);
+                }
+
+                void WriteRecord(string observedDecision, string[] origins, string eventType, string? observedGroupId,
+                    string? acceptedBySource, JsonElement? eventPayload)
+                {
+                    if (!channelWritten)
+                    {
+                        encoder.Record(4, b =>
+                        {
+                            b.Write(channelId);
+                            b.Write((ushort)0);
+                            Text(b, "/match/gc/autoref-event");
+                            Text(b, "json");
+                            b.Write(0u);
+                        });
+                        channelWritten = true;
+                    }
+                    encoder.Message(channelId, at, JsonSerializer.SerializeToUtf8Bytes(new
+                    {
+                        kind = "gc_autoref_event",
+                        utc = at,
+                        gcTimestamp = stamp.GetString(),
+                        decision = observedDecision,
+                        origins,
+                        eventType,
+                        groupId = observedGroupId,
+                        acceptedBy = acceptedBySource,
+                        gameEvent = eventPayload,
+                    }));
+                }
+            }
+        }
+    }
+
+    private static IEnumerable<string> ReadOptionalGcTimeline(string path)
+    {
+        StreamReader reader;
+        try { reader = File.OpenText(path); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { yield break; }
+        using (reader)
+        {
+            while (true)
+            {
+                string? line;
+                try { line = reader.ReadLine(); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { yield break; }
+                if (line is null) yield break;
+                yield return line;
+            }
+        }
+    }
+
+    private static bool HasReadableGcStrings(string line)
+    {
+        // JsonDocument はエスケープされた文字列の復号を参照時まで遅らせる。
+        // 判定を書き始める前に、この行の Unicode エスケープだけを確かめる。
+        if (!line.Contains("\\u", StringComparison.Ordinal)) return true;
+        var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(line));
+        while (reader.Read())
+        {
+            if (reader.TokenType is not (JsonTokenType.String or JsonTokenType.PropertyName) || !reader.ValueIsEscaped)
+                continue;
+            try { _ = reader.GetString(); }
+            catch (InvalidOperationException) { return false; }
+        }
+        return true;
+    }
+
+    private static IEnumerable<string> EventOrigins(JsonElement gameEvent) =>
+        GetArray(gameEvent, "origin").Where(value => value.ValueKind == JsonValueKind.String)
+            .Select(value => value.GetString()).OfType<string>().Where(value => !string.IsNullOrWhiteSpace(value));
+
+    private static string? FindProposalGroup(JsonElement state, JsonElement observed)
+    {
+        if (GetString(observed, "id") is not { } id) return null;
+        foreach (var group in GetArray(state, "proposalGroups"))
+        foreach (var proposal in GetArray(group, "proposals"))
+            if (TryGetObject(proposal, "gameEvent", out var member) &&
+                StringComparer.Ordinal.Equals(GetString(member, "id"), id))
+                return GetString(group, "id");
+        return null;
+    }
+
+    private static bool TryGetObject(JsonElement value, string name, out JsonElement property)
+    {
+        property = default;
+        return value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out property) &&
+            property.ValueKind == JsonValueKind.Object;
+    }
+
+    private static IEnumerable<JsonElement> GetArray(JsonElement value, string name) =>
+        value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var items) &&
+        items.ValueKind == JsonValueKind.Array ? items.EnumerateArray() : [];
+
+    private static string? GetString(JsonElement value, string name) =>
+        value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var item) &&
+        item.ValueKind == JsonValueKind.String ? item.GetString() : null;
+
     private static bool HasUnterminatedTail(string path)
     {
         using var source = File.OpenRead(path);
@@ -231,7 +403,7 @@ internal static class WindowsMatchMcapArchive
     }
 
     internal static bool FinalizeRequiredCapture(string matchDirectory, WindowsMatchMcapArchiveEvidence evidence,
-        string? runtimeRunId = null)
+        string? runtimeRunId = null, bool recordErForceRefereeEvents = false)
     {
         var archives = new List<string>();
         var segmentResults = new List<object>();
@@ -302,7 +474,7 @@ internal static class WindowsMatchMcapArchive
             string? archive = null;
             try
             {
-                archive = FinalizeJsonlCapture(matchDirectory, assigned[index], segment, restarted);
+                archive = FinalizeJsonlCapture(matchDirectory, assigned[index], segment, restarted, recordErForceRefereeEvents);
                 if (archive is not null) archives.Add(Path.GetRelativePath(matchDirectory, archive));
             }
             catch (Exception exception)
@@ -384,7 +556,7 @@ internal static class WindowsMatchMcapArchive
 
     internal static string? FinalizeJsonlCapture(
         string matchDirectory, WindowsMatchMcapArchiveEvidence evidence,
-        string? segment = null, bool separateSegmentArchive = false)
+        string? segment = null, bool separateSegmentArchive = false, bool recordErForceRefereeEvents = false)
     {
         var directory = segment ?? Path.Combine(matchDirectory, "recording");
         var completedCapture = Path.Combine(directory, "match-capture.jsonl");
@@ -397,7 +569,7 @@ internal static class WindowsMatchMcapArchive
             complete ? "match-capture.mcap" : "match-capture.incomplete.mcap");
         Write(matchDirectory, source, output + ".partial", evidence, incompleteCapture: !complete,
             requireAllFeeds: true, segmentId: segment is null ? null : Path.GetFileName(segment),
-            captureRestarted: separateSegmentArchive);
+            captureRestarted: separateSegmentArchive, recordErForceRefereeEvents: recordErForceRefereeEvents);
         File.Move(output + ".partial", output);
         return output;
     }
