@@ -653,7 +653,11 @@ Linux の CI では、試合が最後まで進んだかと、必要な記録が�
 
 前半の時計を確かめるには、初回のキックオフ成立後、審判 UDP と試合管理 API の指令が一致した二つの記録を比べる。二つとも `NormalStart / Running`、または二つとも `ForceStart / Running` であることが条件の一つ。古い試行では `ForceStart / Running` を観測したが、当時の時計の生値と、検査の実行中になぜ有効な二点を採れなかったかは分かっていない。[採取規則と実行記録](../../Testing/duck-development-udp-design.md#linux-フル試合-ci-の進行証跡)
 
-2026-11-26 の Windows 固定イメージ照合では、Docker の既定 `image inspect` ID と `--platform linux/amd64` の選択 ID を別々に記録し、実行コンテナ `.Image` は既定 ID と照合する。platform 選択 ID と descriptor は選択条件の証拠として保持する。Windows と Docker Desktop の検証環境で観測された既定 ID `sha256:f505fcb1…` と amd64 選択 ID `sha256:9573c7cc…` の差を扱うもので、タグ／RepoDigest だけでは受け入れず、異なる実行 ID は引き続き失敗とする。変更候補は AppHost のこの事前検査と関連テストに限定し、固定イメージ、起動構成、試合進行・完走ゲートは変更しない。関連検査は 25/25 合格。これは次の Windows 実機検証候補であり、実機試合の再検証・完走や独立最終レビューを示さない。
+2026-11-26 の Windows 固定イメージ照合では、実行コンテナの `.Image` と、Docker の既定の `image inspect` で得た ID を比べる。一致しなければ検査は失敗する。タグや RepoDigest が一致するだけでは合格にしない。
+
+`--platform linux/amd64` で選んだイメージの ID と記述子の値（`Descriptor.digest`）は、どのイメージを選んだかを示す証拠として別に残す。Windows と Docker Desktop の検証環境では、既定の ID は `sha256:f505fcb1…`、amd64 を指定したときの ID は `sha256:9573c7cc…` だった。
+
+変更候補は AppHost のこの事前検査と関連テストに限る。固定イメージ、起動構成、試合進行と完走の判定条件は変えない。関連検査は 25/25 合格した。Windows 実機での試合の再検証・完走や独立最終レビューは、この結果に含まれない。
 
 ## 過去の作業記録（課題 #128、2026-11-15 以降）
 
