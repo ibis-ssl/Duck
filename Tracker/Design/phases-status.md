@@ -662,8 +662,8 @@ CI停止取消修正は受付待ちの3行だけを変更し、現在の実装�
 
 - 対象コミット `161c672675ce329e76382fa54dc139de65cebe5c` の[自動検査 42541720247](https://github.com/ibis-ssl/Duck/actions/runs/42541720247) は成功した。ただし、Linux で Aspire の構成全体を起動する受け入れ試験は見送られた。この結果だけでは試合の受け入れは確認できない。
 - 通常レビューの判定は `pass_with_held`。指摘 I54-NR-001〜004 はすべて対応済み。変更に関係する59件はすべて成功したが、全体では成功1,383件、見送り2件、失敗8件だった。失敗は上表と同じ既存テストによる。
-- HEAD 161cのLinux MATCH、POST_GAME、失敗時を含む全ログ保存は未実施。旧run 42532919016はMaximumTimeReached / counter43 / POST_GAME未達 / fullMatchPassed=falseであり、現HEADの成功証拠にはしない。PR #122本文を現状に合わせて更新・読み戻し済み。PRはDraft/base task/issue50-aspire-006g、未マージ。
-- ローカルDocker CLIはPATH上で利用不可。既存Linux mode=match workflowはPython 3の既存テストと受入検証スクリプトを実行するため、Pythonを使わない指示と衝突し、起動していない。HEAD 161cの実パケット受入は未完了。
+- 旧版 `f7b0724` の[手動試走 42532919016](https://github.com/ibis-ssl/Duck/actions/runs/42532919016)は時間上限に達して終了した（`MaximumTimeReached`）。最終の審判指令番号は43。試合終了段階（`POST_GAME`）には達せず、`fullMatchPassed=false` だった。[当時の試走報告](https://github.com/ibis-ssl/Duck/blob/414662694a8796fb3765370a1412fcc2e9d6502d/reports/issue54-implementation-20261108.md#L91-L95)は旧版の結果であり、対象版 `161c` の成否は示さない。
+- 対象版 `161c` の[当時の記録](https://github.com/ibis-ssl/Duck/blob/e42b51e6a2fdd59e15e4cc81f8c48a3032a23267/Tracker/Design/phases-status.md#L407-L408)では、Linux の試走は未実施で、実パケットによる受け入れは未完了だった。`POST_GAME` への到達と、失敗時を含む全ログの保存も未確認だった。手元の `PATH` では `docker` を呼び出せなかった。`mode=match` は `Python 3` で既存テストと受け入れ検証を動かすため、Python を使わない当時の指示に従い手動で起動しなかった。[PR #122](https://github.com/ibis-ssl/Duck/pull/122)の本文は当時の状況に合わせて更新し、読み戻した。取り込み先は `task/issue50-aspire-006g` で、当時は下書き・未マージだった。
 
 
 ## 2026-11-09 #54 独立レビュー指摘の修正
