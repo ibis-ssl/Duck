@@ -1468,7 +1468,7 @@ finally
     {
         try
         {
-            if (!WindowsMatchMcapArchive.FinalizeRequiredCapture(windowsMatchDirectory, windowsMatchMcapArchiveEvidence))
+            if (!WindowsMatchMcapArchive.FinalizeRequiredCapture(windowsMatchDirectory, windowsMatchMcapArchiveEvidence, duckRunId))
                 AppHostTerminationState.MarkFailed();
         }
         catch (Exception exception)

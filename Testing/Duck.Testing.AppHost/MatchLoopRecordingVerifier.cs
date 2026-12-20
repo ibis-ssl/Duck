@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -7,6 +8,8 @@ namespace Duck.Testing.AppHost;
 
 internal sealed record MatchLoopRecordingVerification(bool Passed, string Status, string? McapFile,
     int VerifiedLoopRecords, int VerifiedOutcomeRecords, IReadOnlyList<string> Errors);
+
+internal readonly record struct VerifiedRuntimeLoopRecord(uint Sequence, ulong LogTime, ulong PublishTime, ReadOnlyMemory<byte> Payload);
 
 /// <summary>Verifies the one completed RuntimeHost MCAP selected by a per-trial output directory.</summary>
 internal static class MatchLoopRecordingVerifier
@@ -70,7 +73,18 @@ internal static class MatchLoopRecordingVerifier
     }
 
     internal static MatchLoopRecordingVerification Verify(string mcapDirectory, JsonElement result,
+        string expectedRunId, string expectedMcapFileName) =>
+        Verify(mcapDirectory, result, expectedRunId, expectedMcapFileName, snapshot: null);
+
+    internal static IReadOnlyList<VerifiedRuntimeLoopRecord>? ReadVerifiedRecords(string mcapDirectory, JsonElement result,
         string expectedRunId, string expectedMcapFileName)
+    {
+        var snapshot = new List<VerifiedRuntimeLoopRecord>();
+        return Verify(mcapDirectory, result, expectedRunId, expectedMcapFileName, snapshot).Passed ? snapshot : null;
+    }
+
+    private static MatchLoopRecordingVerification Verify(string mcapDirectory, JsonElement result,
+        string expectedRunId, string expectedMcapFileName, List<VerifiedRuntimeLoopRecord>? snapshot)
     {
         var errors = new List<string>();
         string? mcapPath = null;
@@ -107,35 +121,40 @@ internal static class MatchLoopRecordingVerifier
             if (string.IsNullOrWhiteSpace(generation)) errors.Add("The saved writer generation is missing.");
             if (string.IsNullOrWhiteSpace(expectedRunId)) errors.Add("The expected runId is empty.");
 
-            var reader = new McapReaderFactory(mcapPath);
-            var metadata = reader.ReadMetadata().Where(item => item.Name == MetadataName).ToArray();
-            if (metadata.Length != 1)
-                errors.Add($"Expected one '{MetadataName}' MCAP metadata record; found {metadata.Length}.");
-            else
-            {
-                var values = metadata[0].Values;
-                if (!values.TryGetValue("runId", out var mcapRunId) ||
-                    !string.Equals(mcapRunId, expectedRunId, StringComparison.Ordinal))
-                    errors.Add("The MCAP metadata runId does not match the launch runId.");
-                if (!values.TryGetValue("writerGeneration", out var mcapGeneration) ||
-                    !string.Equals(mcapGeneration, generation, StringComparison.Ordinal))
-                    errors.Add("The MCAP metadata writer generation does not match the saved delivery ledger.");
-            }
-
+            // メタデータとメッセージを同じ入力で照合し、照合後は再びファイルを開かない。
+            using var source = File.OpenRead(mcapPath);
+            using var reader = McapReaderFactory.OpenRecords(source, leaveOpen: true);
+            McapMetadata? metadata = null;
+            var metadataCount = 0;
             var expectedRecords = ReadExpectedRecords(delivery, expectedRunId, errors);
             var messagesById = new Dictionary<(string LoopName, long Iteration), (string Sha256, ulong LogTime)>();
             var outcomes = new List<(string MatchOutcome, string RunId)>();
-            foreach (var message in reader.ReadMessages(new McapMessageFilter { Topic = Topic }))
+            foreach (var record in reader.ReadRecords())
             {
-                if (!string.Equals(message.Channel.Schema?.Name, "duck.match.LoopDiagnostic", StringComparison.Ordinal))
+                if (record.Opcode == (byte)McapOpcode.Metadata)
+                {
+                    if (McapRecords.Parse(record.Opcode, record.Data) is McapMetadata { Name: MetadataName } item)
+                    {
+                        metadata ??= item;
+                        metadataCount++;
+                    }
+                    continue;
+                }
+
+                if (record.Opcode != (byte)McapOpcode.Message) continue;
+                var channel = reader.GetChannelDescription(BinaryPrimitives.ReadUInt16LittleEndian(record.Data));
+                if (channel is null || !string.Equals(channel.Topic, Topic, StringComparison.Ordinal)) continue;
+                if (!string.Equals(channel.Schema?.Name, "duck.match.LoopDiagnostic", StringComparison.Ordinal))
                 {
                     errors.Add("A typed loop message has an unexpected MCAP schema.");
                     continue;
                 }
 
+                var decoded = (McapMessageRecord)McapRecords.Parse(record.Opcode, record.Data);
+                var message = decoded.Header;
                 try
                 {
-                    using var payload = JsonDocument.Parse(message.Data);
+                    using var payload = JsonDocument.Parse(decoded.Data);
                     var root = payload.RootElement;
                     if (root.ValueKind != JsonValueKind.Object)
                     {
@@ -168,6 +187,7 @@ internal static class MatchLoopRecordingVerifier
                             errors.Add("The MCAP terminal outcome publishTime precedes logTime.");
                         outcomes.Add((ReadString(root, "matchOutcome") ?? "", runId!));
                         verifiedOutcomes++;
+                        snapshot?.Add(new(message.Sequence, message.LogTime, message.PublishTime, decoded.Data));
                         continue;
                     }
                     if (kind != "loop")
@@ -191,7 +211,7 @@ internal static class MatchLoopRecordingVerifier
                         errors.Add($"The MCAP contains an unexpected loop ID '{loopName}/{iteration}'.");
                         continue;
                     }
-                    var sha256 = Convert.ToHexStringLower(SHA256.HashData(message.Data));
+                    var sha256 = Convert.ToHexStringLower(SHA256.HashData(decoded.Data));
                     if (!string.Equals(sha256, expectedHash.PayloadSha256, StringComparison.OrdinalIgnoreCase))
                         errors.Add($"The MCAP payload for '{loopName}/{iteration}' differs from its saved ledger hash.");
                     if (!root.TryGetProperty("observedAtUtc", out var observedValue) ||
@@ -204,11 +224,25 @@ internal static class MatchLoopRecordingVerifier
                     if (!messagesById.TryAdd(key, (sha256, message.LogTime)))
                         errors.Add($"The MCAP contains a duplicate loop ID '{loopName}/{iteration}'.");
                     verifiedLoops++;
+                    snapshot?.Add(new(message.Sequence, message.LogTime, message.PublishTime, decoded.Data));
                 }
                 catch (Exception exception) when (exception is JsonException or InvalidOperationException or FormatException)
                 {
                     errors.Add($"A typed loop message could not be parsed: {exception.Message}");
                 }
+            }
+
+            if (metadataCount != 1 || metadata is null)
+                errors.Add($"Expected one '{MetadataName}' MCAP metadata record; found {metadataCount}.");
+            else
+            {
+                var values = metadata.Values;
+                if (!values.TryGetValue("runId", out var mcapRunId) ||
+                    !string.Equals(mcapRunId, expectedRunId, StringComparison.Ordinal))
+                    errors.Add("The MCAP metadata runId does not match the launch runId.");
+                if (!values.TryGetValue("writerGeneration", out var mcapGeneration) ||
+                    !string.Equals(mcapGeneration, generation, StringComparison.Ordinal))
+                    errors.Add("The MCAP metadata writer generation does not match the saved delivery ledger.");
             }
 
             foreach (var pair in expectedRecords)

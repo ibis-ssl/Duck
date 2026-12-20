@@ -132,8 +132,8 @@ internal sealed class WindowsDevelopmentMatch(
                     exception.GetType().Name);
                 throw;
             }
-            await WaitForFirstKickoffOfferAsync(control, initial.Udp, startup.Token,
-                startDiagnostics.RecordLoopDecision);
+            await WaitForFirstKickoffOfferAsync(gcState.ReadLifecycleStateAsync, initial.Udp, startDiagnostics,
+                mcapArchiveEvidence, startup.Token);
             logger.LogInformation("Windows match transport passed; starting the initial kickoff.");
 
             var standardWindowsMatch = stack.WindowsMatchEngineId is not null;
@@ -277,6 +277,7 @@ internal sealed class WindowsDevelopmentMatch(
         }
         finally
         {
+            TryLog(() => mcapArchiveEvidence.RecordOutcome(outcome, stage, DateTimeOffset.UtcNow));
             startDiagnostics.Finish(outcome);
             if (simulatorSetup is not null && postSetupVisionTask is null && postSetupVision is null)
                 (postSetupVisionTask, postSetupVision) = SchedulePostSetupVisionObservation(after,
@@ -632,45 +633,68 @@ internal sealed class WindowsDevelopmentMatch(
         }
     }
 
-    internal static async Task WaitForFirstKickoffOfferAsync(IGameControllerControlClient control,
+    internal static Task WaitForFirstKickoffOfferAsync(IGameControllerControlClient control,
         RefereeCommandSnapshot initialReferee, CancellationToken token,
-        Action<RefereeLoopDecisionRecord>? onLoopDecision = null)
-    {
-        long iteration = 0;
-        while (true)
+        Action<RefereeLoopDecisionRecord>? onLoopDecision = null) =>
+        WaitForFirstKickoffOfferCoreAsync(async (ct, _) => control is ITimedGameControllerControlClient timed
+            ? await timed.ReadContinuationStateWithTimingAsync(ct).ConfigureAwait(false)
+            : new GameControllerContinuationStateReadResult(
+                await control.ReadContinuationStateAsync(ct).ConfigureAwait(false), DateTimeOffset.UtcNow),
+            initialReferee, token, onLoopDecision, null);
+
+    internal static Task WaitForFirstKickoffOfferAsync(
+        Func<CancellationToken, Action<string>?, Action<GameControllerStateReadDiagnostic>?, Task<GameControllerLifecycleApiState?>> read,
+        RefereeCommandSnapshot initialReferee, WindowsMatchStartDiagnostics diagnostics,
+        WindowsMatchMcapArchiveEvidence archive, CancellationToken token) =>
+        WaitForFirstKickoffOfferCoreAsync(async (ct, reportStatus) =>
         {
-            iteration++;
+            GameControllerStateReadDiagnostic? failure = null;
+            var sample = await read(ct, reportStatus, item => failure = item).ConfigureAwait(false);
+            diagnostics.RecordControllerState(sample?.Continuation);
+            return new(sample?.Continuation, sample?.ParsedAtUtc, failure?.Kind, failure?.ObservedAtUtc);
+        }, initialReferee, token, diagnostics.RecordLoopDecision, archive);
+
+    private static async Task WaitForFirstKickoffOfferCoreAsync(
+        Func<CancellationToken, Action<string>, Task<GameControllerContinuationStateReadResult>> readState,
+        RefereeCommandSnapshot initialReferee, CancellationToken token,
+        Action<RefereeLoopDecisionRecord>? onLoopDecision, WindowsMatchMcapArchiveEvidence? archive)
+    {
+        for (long iteration = 1; ; iteration++)
+        {
             var capture = new RefereeLoopDecisionCapture("first_kickoff_offer", iteration, null, initialReferee);
+            GameControllerContinuationStateReadResult? read = null;
+            DateTimeOffset? readEnded = null, failedAt = null;
+            string? readStatus = null, archiveDecision = null, failureStage = null, errorType = null;
+            var start = DateTimeOffset.UtcNow;
             try
             {
                 capture.SetOperation("read_continuation_state");
-                var read = control is ITimedGameControllerControlClient timed
-                    ? await timed.ReadContinuationStateWithTimingAsync(token).ConfigureAwait(false)
-                    : new GameControllerContinuationStateReadResult(
-                        await control.ReadContinuationStateAsync(token).ConfigureAwait(false), DateTimeOffset.UtcNow);
-                var state = read.State;
+                read = await readState(token, status => readStatus = status).ConfigureAwait(false);
+                readEnded = DateTimeOffset.UtcNow;
                 capture.ContinuationRead(read);
                 capture.SetOperation(null);
-                var evaluation = EvaluateFirstKickoffOffer(state, initialReferee.NextCommand);
+                var evaluation = EvaluateFirstKickoffOffer(read.State, initialReferee.NextCommand);
                 capture.FirstRejectionReason = evaluation.FirstRejectionReason;
-                if (evaluation.IsReady)
-                {
-                    capture.Decision = "offer_ready";
-                    return;
-                }
-                capture.Decision = "continue_offer_not_ready";
+                capture.Decision = archiveDecision = evaluation.IsReady ? "offer_ready" : "continue_offer_not_ready";
+                if (evaluation.IsReady) return;
                 capture.SetOperation("wait_before_retry");
                 await Task.Delay(250, token);
                 capture.SetOperation(null);
             }
             catch (Exception exception)
             {
+                failedAt = DateTimeOffset.UtcNow;
+                failureStage = capture.OperationName ?? "evaluate_offer";
+                errorType = exception.GetType().Name;
                 capture.Failure(exception);
                 throw;
             }
             finally
             {
                 capture.Emit(onLoopDecision);
+                if (archive is not null)
+                    TryLog(() => archive.RecordKickoffOffer(iteration, start, initialReferee, read,
+                        readEnded, readStatus, archiveDecision, capture.FirstRejectionReason, failureStage, errorType, failedAt));
             }
         }
     }

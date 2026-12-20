@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using Duck.Testing.RefereeDriver;
 using Duck.Testing.AppHost;
 using Fizzy.McapSharp;
+using Google.Protobuf;
 using Microsoft.Extensions.Logging;
 using Tracker.Diagnostics.Mcap;
 using Tracker.RuntimeHost;
@@ -443,6 +444,161 @@ public sealed class RuntimeMatchLoopDiagnosticTests
             using var saved = JsonDocument.Parse(await File.ReadAllBytesAsync(resultPath));
             var savedErrors = saved.RootElement.GetProperty("loopDiagnosticRecording").GetProperty("errors");
             Assert.Equal(report.Errors.ToArray(), savedErrors.EnumerateArray().Select(error => error.GetString()).ToArray());
+        }
+    }
+
+    /// <summary>同一試合の二つの診断を標準の試合録画で読み、別試合・別世代や分断した録画を混ぜない。</summary>
+    [Theory]
+    [InlineData("passed")]
+    [InlineData("kickoff_preparation_failed")]
+    [InlineData("foreign_run")]
+    [InlineData("foreign_generation")]
+    [InlineData("missing_runtime")]
+    [InlineData("locked_runtime")]
+    [InlineData("corrupt_runtime")]
+    [InlineData("disappears_while_writing")]
+    [InlineData("replaced_while_writing")]
+    [InlineData("invalid_capture")]
+    [InlineData("restart")]
+    public async Task StandardMatchCaptureJoinsOnlyVerifiedRuntimeLoopsWithItsKickoffEvidence(string scenario)
+    {
+        var status = scenario == "kickoff_preparation_failed" ? scenario : "passed";
+        using var runtime = CreateMatchRecordingFixture(status, true,
+            mcapRunId: scenario == "foreign_run" ? "other-run" : null,
+            deliveryWriterGeneration: scenario == "foreign_generation" ? "other-writer" : null);
+        var match = Directory.CreateTempSubdirectory("duck-combined-match-");
+        try
+        {
+            var runtimeDir = Directory.CreateDirectory(Path.Combine(match.FullName, "loop-diagnostics"));
+            var originalPath = Path.Combine(runtimeDir.FullName, runtime.McapFileName);
+            File.Copy(Path.Combine(runtime.DirectoryPath, runtime.McapFileName), originalPath);
+            var original = new McapReaderFactory(originalPath).ReadMessages(new McapMessageFilter { Topic = "/duck/match/loop_diagnostic" }).ToArray();
+            var matchResultPath = Path.Combine(match.FullName, "windows-match-result.json");
+            var matchResult = runtime.Result.RootElement.GetRawText();
+            File.WriteAllText(matchResultPath, matchResult);
+            if (scenario == "missing_runtime") File.Delete(originalPath);
+            if (scenario == "corrupt_runtime") File.WriteAllBytes(originalPath, [0, 1, 2, 3]);
+            using var runtimeLock = scenario == "locked_runtime"
+                ? new FileStream(originalPath, FileMode.Open, FileAccess.Read, FileShare.None) : null;
+            var evidence = new WindowsMatchMcapArchiveEvidence();
+            var now = DateTimeOffset.UtcNow;
+            var first = now.AddSeconds(-3);
+            var calls = 0;
+            var visionPayload = new SSL_WrapperPacket { Detection = new SSL_DetectionFrame
+                { FrameNumber = 73, CameraId = 1, TCapture = 12.5, TSent = 12.6 } }.ToByteArray();
+            var refereePayload = new Referee { Command = Referee.Types.Command.Stop, CommandCounter = 7,
+                PacketTimestamp = 1234, NextCommand = Referee.Types.Command.PrepareKickoffYellow }.ToByteArray();
+            var refs = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 7, PacketTimestamp: 1234,
+                NextCommand: Referee.Types.Command.PrepareKickoffYellow) { ReceivedAtTimestamp = 4567 };
+            var decisions = new List<RefereeLoopDecisionRecord>();
+            var diagnostics = new WindowsMatchStartDiagnostics();
+            diagnostics.SetLoopDecisionSink(row => { decisions.Add(row); return true; });
+            var error = await Record.ExceptionAsync(() => WindowsDevelopmentMatch.WaitForFirstKickoffOfferAsync(
+                (ct, report, _) =>
+                {
+                    if (++calls == 2 && status != "passed") throw new IOException("read fixture");
+                    var state = new GameControllerContinuationState("Stop", "Stop", "NORMAL_FIRST_HALF_PRE", null,
+                        [new("NEXT_COMMAND", "YELLOW", calls == 2 ? "READY_AUTO" : "BLOCKED", false)], "KICKOFF", "YELLOW");
+                    report!("received");
+                    return Task.FromResult<GameControllerLifecycleApiState?>(new(
+                        new(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop), state)
+                        { ParsedAtUtc = first.AddMilliseconds(calls) });
+                }, refs, diagnostics, evidence, CancellationToken.None));
+            Assert.Equal(2, calls);
+            Assert.Equal(2, decisions.Count);
+            if (status == "passed") Assert.Null(error); else Assert.IsType<IOException>(error);
+            evidence.RecordOutcome(status, "prepare_kickoff", DateTimeOffset.UtcNow);
+            using var replacement = scenario == "replaced_while_writing"
+                ? CreateMatchRecordingFixture("kickoff_preparation_failed", true) : null;
+            var changedWhileWriting = scenario is "disappears_while_writing" or "replaced_while_writing";
+            var changed = false;
+            if (changedWhileWriting)
+            {
+                evidence.AddKickoffOffer(new(3, now, null, new SourceChangeDuringCapture(() =>
+                {
+                    if (replacement is null) File.Delete(originalPath);
+                    else File.Copy(Path.Combine(replacement.DirectoryPath, replacement.McapFileName), originalPath, overwrite: true);
+                    changed = true;
+                }), false));
+            }
+            for (var i = 0; i < (scenario == "restart" ? 2 : 1); i++)
+            {
+                var dir = Directory.CreateDirectory(Path.Combine(match.FullName, "recording", $"segment-{i}"));
+                var rows = new List<string> { JsonSerializer.Serialize(new { kind = "observer_started", utc = first }) };
+                foreach (var (kind, source) in new[] { ("vision", "ssl-vision"), ("tracker_unparsed", "ibis"),
+                    ("tracker_unparsed", "tigers"), ("tracker_unparsed", "er-force"), ("referee", "game-controller") })
+                    rows.Add(JsonSerializer.Serialize(new { kind, source, receivedUtc = first.AddMilliseconds(1),
+                        payloadBase64 = Convert.ToBase64String(kind == "vision" ? visionPayload : kind == "referee" ? refereePayload : new byte[]{1,2,3}) }));
+                if (scenario != "invalid_capture")
+                    rows.Add(JsonSerializer.Serialize(new { kind = "observer_stopped", utc = now, allReceived = true }));
+                File.WriteAllLines(Path.Combine(dir.FullName, "match-capture.jsonl"), rows);
+            }
+            Assert.Equal(scenario is not ("restart" or "invalid_capture"),
+                WindowsMatchMcapArchive.FinalizeRequiredCapture(match.FullName, evidence, runtime.RunId));
+            Assert.Equal(changedWhileWriting, changed);
+            Assert.Equal(matchResult, File.ReadAllText(matchResultPath));
+            using var result = JsonDocument.Parse(File.ReadAllText(Path.Combine(match.FullName, "windows-match-recording-result.json")));
+            var joined = (scenario is "passed" or "kickoff_preparation_failed") || changedWhileWriting;
+            Assert.Equal(runtime.RunId, result.RootElement.GetProperty("runId").GetString());
+            var archives = Directory.GetFiles(Path.Combine(match.FullName, "recording"), "*.mcap", SearchOption.AllDirectories);
+            if (scenario == "invalid_capture")
+            {
+                Assert.Equal("finalization_failed", result.RootElement.GetProperty("status").GetString());
+                Assert.Equal("not_archived", result.RootElement.GetProperty("runtimeLoopJoin").GetString());
+                Assert.Empty(archives);
+                return;
+            }
+            Assert.Equal(joined ? "verified" : scenario == "restart" ? "capture_restarted" : "not_verified",
+                result.RootElement.GetProperty("runtimeLoopJoin").GetString());
+            Assert.Equal(scenario == "restart" ? 2 : 1, archives.Length);
+            foreach (var path in archives)
+            {
+                var messages = new McapReaderFactory(path).ReadMessages().ToArray();
+                byte[] Packet(string topic)
+                {
+                    var packet = Assert.Single(messages, item => item.Channel.Topic == topic);
+                    Assert.Equal(first.AddMilliseconds(1), FromMcapTime(packet.LogTime));
+                    return JsonSerializer.Deserialize<JsonElement>(packet.Data.ToArray()).GetProperty("payloadBase64").GetBytesFromBase64();
+                }
+                var vision = SSL_WrapperPacket.Parser.ParseFrom(Packet("/match/vision"));
+                Assert.Equal((73u, 1u), (vision.Detection.FrameNumber, vision.Detection.CameraId));
+                var referee = Referee.Parser.ParseFrom(Packet("/match/referee"));
+                Assert.Equal((7u, 1234UL, Referee.Types.Command.PrepareKickoffYellow),
+                    (referee.CommandCounter, referee.PacketTimestamp, referee.NextCommand));
+                var copy = messages.Where(m => m.Channel.Topic == WindowsMatchMcapArchive.RuntimeLoopTopic).ToArray();
+                if (joined)
+                {
+                    Assert.Equal(2, original.Length);
+                    Assert.Equal(original.Length, copy.Length);
+                    for (var i = 0; i < original.Length; i++)
+                    {
+                        Assert.Equal(original[i].Sequence, copy[i].Sequence);
+                        Assert.Equal(original[i].LogTime, copy[i].LogTime);
+                        Assert.Equal(original[i].PublishTime, copy[i].PublishTime);
+                        Assert.Equal(original[i].Data.ToArray(), copy[i].Data.ToArray());
+                    }
+                }
+                else Assert.Empty(copy);
+                if (scenario == "restart") continue;
+                var kickoff = messages.Where(m => m.Channel.Topic == "/duck/match/loop_diagnostic")
+                    .Select(m => JsonSerializer.Deserialize<JsonElement>(m.Data.ToArray())).ToArray();
+                Assert.Equal(changedWhileWriting ? 4 : 3, kickoff.Length);
+                Assert.All(kickoff, m => Assert.Equal(runtime.RunId, m.GetProperty("runId").GetString()));
+                Assert.Equal("continue_offer_not_ready", kickoff[0].GetProperty("record").GetProperty("decision").GetString());
+                var last = kickoff[1].GetProperty("record");
+                if (status == "passed") Assert.Equal("offer_ready", last.GetProperty("decision").GetString());
+                else Assert.Equal("read_continuation_state", last.GetProperty("failureStage").GetString());
+                Assert.Equal(status, kickoff[^1].GetProperty("matchOutcome").GetString());
+            }
+        }
+        finally { match.Delete(recursive: true); }
+    }
+
+    private sealed class SourceChangeDuringCapture(Action change)
+    {
+        public bool Changed
+        {
+            get { change(); return true; }
         }
     }
 

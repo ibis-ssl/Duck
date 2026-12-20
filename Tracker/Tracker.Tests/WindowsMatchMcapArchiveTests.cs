@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using Duck.Testing.AppHost;
+using Duck.Testing.RefereeDriver;
 using Tracker.Diagnostics.Mcap;
 
 namespace Tracker.Tests;
@@ -8,6 +9,133 @@ namespace Tracker.Tests;
 /// <summary>Windows での試合録画の確定、再生用データと設定の保存、不完全な録画の扱いを検証します。</summary>
 public sealed class WindowsMatchMcapArchiveTests
 {
+    /// <summary>同じ提示の反復、読取失敗と待機取消を区別し、試合用MCAPの時刻と最後の判断を検証する。</summary>
+    [Theory]
+    [InlineData("ready")]
+    [InlineData("read_failure")]
+    [InlineData("first_failure")]
+    [InlineData("cancel_delay")]
+    [InlineData("no_response")]
+    [InlineData("oversize")]
+    public async Task KickoffOfferRetainsEveryDecisionAndTheActualLastObservation(string scenario)
+    {
+        var evidence = new WindowsMatchMcapArchiveEvidence();
+        var initial = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 7,
+            PacketTimestamp: 1234, NextCommand: Referee.Types.Command.PrepareKickoffYellow) { ReceivedAtTimestamp = 4567 };
+        var start = DateTimeOffset.Parse("2026-12-12T00:00:00Z");
+        using var cancel = new CancellationTokenSource();
+        var calls = 0;
+        var readFailure = new IOException("fixture");
+        Task<GameControllerLifecycleApiState?> Read(CancellationToken token, Action<string> status)
+        {
+            calls++;
+            if (calls > 3) throw new InvalidOperationException("想定外の再読取り");
+            if (scenario == "first_failure" || (calls == 3 && scenario == "read_failure")) throw readFailure;
+            if (calls == 3 && scenario is "cancel_delay" or "no_response") cancel.Cancel();
+            if (calls == 3 && scenario == "no_response")
+            {
+                status("timeout");
+                return Task.FromResult<GameControllerLifecycleApiState?>(null);
+            }
+            status("received");
+            List<GameControllerContinueActionStatus> actions = [new("NEXT_COMMAND", "YELLOW",
+                calls == 3 && scenario != "cancel_delay" ? "READY_AUTO" : "BLOCKED", false)];
+            if (calls == 3 && scenario == "oversize") actions.Add(new("OTHER", new string('a', 9000), "BLOCKED", false));
+            var continuation = new GameControllerContinuationState("Stop", "Stop", "NORMAL_FIRST_HALF_PRE", null,
+                actions, "KICKOFF", "YELLOW");
+            return Task.FromResult<GameControllerLifecycleApiState?>(new GameControllerLifecycleApiState(
+                new(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop), continuation)
+                { ParsedAtUtc = start.AddMilliseconds(calls * 100) });
+        }
+
+        var error = await Record.ExceptionAsync(() => WindowsDevelopmentMatch.WaitForFirstKickoffOfferAsync(
+            (ct, status, _) => Read(ct, status!), initial, new WindowsMatchStartDiagnostics(), evidence, cancel.Token));
+        var attempts = scenario == "first_failure" ? 1 : 3;
+        Assert.Equal(attempts, calls);
+        if (scenario is "read_failure" or "first_failure") Assert.Same(readFailure, error);
+        else if (scenario is "cancel_delay" or "no_response")
+            Assert.Equal(cancel.Token, Assert.IsAssignableFrom<OperationCanceledException>(error).CancellationToken);
+        else Assert.Null(error);
+
+        var outcome = error is null ? "passed" : "kickoff_preparation_failed";
+        evidence.RecordOutcome(outcome, "prepare_kickoff", DateTimeOffset.UtcNow);
+        var root = Directory.CreateTempSubdirectory("duck-offer-mcap");
+        try
+        {
+            var path = Directory.CreateDirectory(Path.Combine(root.FullName, "recording", "segment-1")).FullName;
+            var rows = new List<string> { """{"kind":"observer_started","utc":"2026-12-12T00:00:00Z"}""" };
+            foreach (var (kind, feed) in new[] { ("vision", "ssl-vision"), ("tracker_unparsed", "ibis"),
+                         ("tracker_unparsed", "tigers"), ("tracker_unparsed", "er-force"), ("referee", "game-controller") })
+                rows.Add(JsonSerializer.Serialize(new { kind, source = feed, receivedUtc = start.AddSeconds(1), payloadBase64 = "AQID" }));
+            var partial = scenario == "read_failure";
+            if (!partial) rows.Add("""{"kind":"observer_stopped","utc":"2026-12-12T00:00:02Z","allReceived":true}""");
+            File.WriteAllLines(Path.Combine(path, partial ? "match-capture.jsonl.partial" : "match-capture.jsonl"), rows);
+            Assert.Equal(!partial, WindowsMatchMcapArchive.FinalizeRequiredCapture(root.FullName, evidence));
+            var bytes = File.ReadAllBytes(Assert.Single(Directory.GetFiles(root.FullName, "*.mcap", SearchOption.AllDirectories)));
+            var topic = ReadTopics(bytes)["/duck/match/loop_diagnostic"];
+            var messages = ReadMessages(bytes).Where(m => m.Channel == topic).ToArray();
+            Assert.Equal(attempts + 1, messages.Length);
+            var observed = scenario switch { "first_failure" => 0, "read_failure" or "no_response" => 2, _ => 3 };
+            for (var i = 1; i <= attempts; i++)
+            {
+                var message = messages[i - 1];
+                var row = JsonSerializer.Deserialize<JsonElement>(message.Payload);
+                Assert.Equal("first_kickoff_offer", row.GetProperty("loopName").GetString());
+                Assert.Equal(root.Name, row.GetProperty("runId").GetString());
+                Assert.Equal(i, row.GetProperty("iteration").GetInt32());
+                Assert.Equal(JsonValueKind.Null, row.GetProperty("requestSequence").ValueKind);
+                var body = row.GetProperty("record");
+                Assert.Equal(1234UL, body.GetProperty("udpPacketTimestampUs").GetUInt64());
+                Assert.Equal(4567L, body.GetProperty("udpReceivedAtTimestamp").GetInt64());
+                if (i <= observed)
+                {
+                    var at = start.AddMilliseconds(i * 100);
+                    Assert.Equal(at, body.GetProperty("apiAcquiredAtUtc").GetDateTimeOffset());
+                    Assert.Equal(McapTimestamp(at), message.LogTime);
+                    Assert.True(message.PublishTime > message.LogTime);
+                    if (i == 3 && scenario == "oversize")
+                        Assert.Equal("size_limit", body.GetProperty("omission").GetString());
+                    else
+                        Assert.Equal("Stop", body.GetProperty("controller").GetProperty("command").GetString());
+                }
+                else
+                {
+                    Assert.Equal(JsonValueKind.Null, row.GetProperty("observedAtUtc").ValueKind);
+                    Assert.Equal(JsonValueKind.Null, body.GetProperty("controller").ValueKind);
+                }
+                if (i < attempts)
+                {
+                    Assert.Equal("continue_offer_not_ready", body.GetProperty("decision").GetString());
+                    Assert.Equal("matching_next_command_action_not_ready_auto_or_has_issues",
+                        body.GetProperty("firstRejectionReason").GetString());
+                }
+                else if (error is null)
+                {
+                    Assert.Equal("offer_ready", body.GetProperty("decision").GetString());
+                    Assert.Equal(JsonValueKind.Null, body.GetProperty("firstRejectionReason").ValueKind);
+                }
+                else
+                {
+                    Assert.Equal(error.GetType().Name, body.GetProperty("errorType").GetString());
+                    Assert.Equal(error == readFailure ? "read_continuation_state" : "wait_before_retry",
+                        body.GetProperty("failureStage").GetString());
+                    if (scenario == "no_response")
+                    {
+                        Assert.Equal("timeout", body.GetProperty("readStatus").GetString());
+                        Assert.Equal("controller_state_unavailable", body.GetProperty("firstRejectionReason").GetString());
+                    }
+                }
+            }
+            var end = JsonSerializer.Deserialize<JsonElement>(messages[^1].Payload);
+            Assert.Equal(outcome, end.GetProperty("matchOutcome").GetString());
+            Assert.Equal(attempts, end.GetProperty("lastAttempt").GetInt32());
+            Assert.Equal(scenario == "oversize" ? 1 : 0, end.GetProperty("incompleteKickoffOffers").GetInt32());
+            if (observed == 0) Assert.Equal(JsonValueKind.Null, end.GetProperty("lastObservation").ValueKind);
+            else Assert.Equal(observed, end.GetProperty("lastObservation").GetInt32());
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     /// <summary>再生用の記録と試合設定を MCAP に保存し、配置指示の送信を観測しても配置の効果は未確認として区別することを確認します。</summary>
     [Fact]
     public void ArchiveIncludesReplayChannelsAndTheRecordedSettings()
@@ -45,7 +173,7 @@ public sealed class WindowsMatchMcapArchiveTests
             var bytes = File.ReadAllBytes(mcap);
             Assert.Equal(new byte[] { 0x89, 77, 67, 65, 80, 48, 13, 10 }, bytes[..8]);
             Assert.Equal(bytes[..8], bytes[^8..]);
-            var topics = ReadTopics(bytes);
+            var topics = ReadTopics(bytes).Keys;
             Assert.Contains(WindowsMatchMcapArchive.ManifestTopic, topics);
             Assert.DoesNotContain("/recording/manifest", topics);
             using var stream = new MemoryStream(bytes);
@@ -305,12 +433,12 @@ public sealed class WindowsMatchMcapArchiveTests
     }
 
     private static string ReadText(BinaryReader reader) => Encoding.UTF8.GetString(reader.ReadBytes((int)reader.ReadUInt32()));
-    private static HashSet<string> ReadTopics(byte[] bytes)
+    private static Dictionary<string, ushort> ReadTopics(byte[] bytes)
     {
         using var stream = new MemoryStream(bytes);
         using var reader = new BinaryReader(stream);
         stream.Position = 8;
-        var topics = new HashSet<string>(StringComparer.Ordinal);
+        var topics = new Dictionary<string, ushort>(StringComparer.Ordinal);
         while (stream.Position < bytes.Length - 8)
         {
             var opcode = reader.ReadByte();
@@ -318,21 +446,21 @@ public sealed class WindowsMatchMcapArchiveTests
             var next = stream.Position + length;
             if (opcode == 4)
             {
+                var channel = reader.ReadUInt16();
                 _ = reader.ReadUInt16();
-                _ = reader.ReadUInt16();
-                topics.Add(ReadText(reader));
+                topics.Add(ReadText(reader), channel);
             }
             stream.Position = next;
         }
         return topics;
     }
 
-    private static List<(ushort Channel, byte[] Payload)> ReadMessages(byte[] bytes)
+    private static List<(ushort Channel, ulong LogTime, ulong PublishTime, byte[] Payload)> ReadMessages(byte[] bytes)
     {
         using var stream = new MemoryStream(bytes);
         using var reader = new BinaryReader(stream);
         stream.Position = 8;
-        var messages = new List<(ushort Channel, byte[] Payload)>();
+        var messages = new List<(ushort Channel, ulong LogTime, ulong PublishTime, byte[] Payload)>();
         while (stream.Position < bytes.Length - 8)
         {
             var opcode = reader.ReadByte();
@@ -342,9 +470,9 @@ public sealed class WindowsMatchMcapArchiveTests
             {
                 var channel = reader.ReadUInt16();
                 _ = reader.ReadUInt32();
-                _ = reader.ReadUInt64();
-                _ = reader.ReadUInt64();
-                messages.Add((channel, reader.ReadBytes(checked((int)length - 22))));
+                var logTime = reader.ReadUInt64();
+                var publishTime = reader.ReadUInt64();
+                messages.Add((channel, logTime, publishTime, reader.ReadBytes(checked((int)length - 22))));
             }
             stream.Position = next;
         }
