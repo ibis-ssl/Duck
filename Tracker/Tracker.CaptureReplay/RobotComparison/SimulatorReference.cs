@@ -10,6 +10,7 @@ internal sealed class SimulatorReference
     private readonly record struct Point(long TimeNs, XY Position, byte Counter, int Segment);
 
     private readonly List<Point> path = [];
+    private Cm4FeedbackLayout? pathLayout;
 
     internal readonly record struct Onset(long FromNs, long ToNs);
 
@@ -66,9 +67,15 @@ internal sealed class SimulatorReference
 
     internal void Add(long timeNs, ReadOnlySpan<byte> data)
     {
-        var position = new XY(BinaryPrimitives.ReadSingleLittleEndian(data[44..]),
-            BinaryPrimitives.ReadSingleLittleEndian(data[48..])) * 1000;
-        if (data[0] != 0xab || data[1] != 0xea || data[2] != 10 || !float.IsFinite(position.LengthSquared()))
+        if (Cm4FeedbackWire.Identify(data) is not { } layout || data[1] != 0xea)
+            throw new InvalidDataException("シミュレーターの位置通知の形式または CRC が不正です。");
+        if (pathLayout.HasValue && pathLayout != layout)
+            throw new InvalidDataException("同一機体の位置通知の形式が途中で変わりました。");
+
+        var xOffset = layout == Cm4FeedbackLayout.LegacySimulator ? 44 : 112;
+        var position = new XY(BinaryPrimitives.ReadSingleLittleEndian(data[xOffset..]),
+            BinaryPrimitives.ReadSingleLittleEndian(data[(xOffset + sizeof(float))..])) * 1000;
+        if (!float.IsFinite(position.LengthSquared()))
         {
             throw new InvalidDataException("機体からの位置通知が不正です。");
         }
@@ -86,6 +93,7 @@ internal sealed class SimulatorReference
             segment++;
         }
         path.Add(new(timeNs, position, data[3], segment));
+        pathLayout = layout;
     }
 
     // 4 ms 刻みの同じ区間で全候補の遅れを採点する。端や欠測に近いときは比較から外す。

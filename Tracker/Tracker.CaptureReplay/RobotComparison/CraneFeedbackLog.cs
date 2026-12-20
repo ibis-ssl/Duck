@@ -30,8 +30,8 @@ internal static class CraneFeedbackLog
                 throw Invalid("通知の機種が一致しません。");
 
             // 旧 simulator-cli の固定値 10 が偶然 CRC と一致しても、共通形式の指令応答や床センサー値にしない。
-            var matchesLegacy = bytes[1] == 0xea && bytes[2] == 10 && !bytes[60..].ContainsAnyExcept((byte)0);
-            if (legacy ? !matchesLegacy : matchesLegacy || bytes[2] != Crc8(bytes[3..]))
+            var expected = legacy ? Cm4FeedbackLayout.LegacySimulator : Cm4FeedbackLayout.Common;
+            if (Cm4FeedbackWire.Identify(bytes) != expected)
                 throw Invalid("指定した通知形式または CRC が一致しません。");
 
             var tx = bytes[legacy ? 14 : 4];
@@ -82,18 +82,5 @@ internal static class CraneFeedbackLog
     {
         var value = BinaryPrimitives.ReadSingleLittleEndian(bytes);
         return float.IsFinite(value) ? value : null;
-    }
-
-    // 共通仕様の CRC-8/ATM。同期・機種・CRC 自身を除く byte 3..127 が対象。
-    private static byte Crc8(ReadOnlySpan<byte> payload)
-    {
-        byte crc = 0;
-        foreach (var value in payload)
-        {
-            crc ^= value;
-            for (var i = 0; i < 8; i++)
-                crc = unchecked((byte)((crc << 1) ^ ((crc & 0x80) == 0 ? 0 : 7)));
-        }
-        return crc;
     }
 }
