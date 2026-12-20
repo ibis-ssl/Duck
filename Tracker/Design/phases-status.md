@@ -310,11 +310,17 @@ I81-07の通常構成では、外部サービスの宛先と再作成契約を�
 | 準備 | 完了 | 旧 `Tracker.Core/Design` と `Tracker.Server/Design` の設計資料を確認し、`Tracker/Design/Archive/` に旧進捗文書を保存した。 |
 | 設計 | 完了、下書き PR #17 | `Tracker/Design/` を設計資料の正本の保存先とし、`Tracker.Core` / `Tracker.DebugHost` / `Tracker.RuntimeHost` の設計範囲をフォルダで分けた。RuntimeHost はトラッカーと将来の自動レフェリーを持つ本番寄りの画面なし実行用、DebugHost は Web UI / 診断 / 再生 / キャプチャー確認用とした。処理周期は分ける。旧ログとの完全な互換性は求めない。`reports/runtime-host-001-design-review-r2-20260514160734.md` で阻害指摘なしを確認した。 |
 | 検証 | 完了、下書き PR #17 | `RUNTIME-HOST-002` / `RUNTIME-HOST-003` で、依存境界、読み取り側の責務、diagnostics sample tick の境界、旧形式の機能制限について、実装に先行する失敗テストを追加した。前者は2回目のレビュー、後者は `reports/runtime-host-003-review-20260514170652.md` で阻害指摘なしを確認した。各3件失敗 / 0件成功という当時の結果は、作業状況の各本文に保持している。 |
-| 実装 | 完了、下書き PR #17 | `RUNTIME-HOST-004` から `RUNTIME-HOST-009` で、DebugHost への名称変更、共通の周期処理の責務分離、ライブ表示の読み取り側への分離、diagnostics sample sidecar の高速な読み書き、RuntimeHost の最小構成と正常経路を実装し、対象テスト、ビルド、作業ごとのレビューを行った。各作業のレビュー結果は `reports/runtime-host-004-review-20260514172921.md`、`reports/runtime-host-005-review-20260514180308.md`、`reports/runtime-host-006-review-20260514182549.md`、`reports/runtime-host-007-review-r4-20260514192425.md`、`reports/runtime-host-008-review-r2-20260514194042.md`、`reports/runtime-host-009-review-r2-20260514200945.md` で指摘なし。作業008・009で広い範囲のテストに各1件失敗が残った条件と保留理由は、作業状況の各本文に保持している。 |
+| 実装 | 完了、下書き PR #17 | `RUNTIME-HOST-004` から `RUNTIME-HOST-009` までの実装を終えた。当時の試験とレビューの結果は表の下に記す。 |
 | 確認 | 完了、PR #17 提出可能 | `RUNTIME-HOST-010` で両プロジェクトのビルド、diagnostics sample sidecar と旧形式の機能制限の証跡、DebugHost の UI と RuntimeHost の画面なしの正常動作を検証し、作業ごとのレビューを完了した。`RUNTIME-HOST-011` では最終レビューの阻害指摘を受け、リポジトリに残る失敗した契約テストを当時の設計へ修正した。`reports/runtime-host-011-final-review-r2-20260514204526.md` で阻害指摘なしとなり、PR を提出できると確認した。 |
 | キャプチャー再生の調査 | 当時は PR #19 公開中 | `CAPTURE-REPLAY-001` で raw vision と `ibis tracker` の周期、`ReceivedAt` を基準とする遅延を比較する汎用出力を追加した。指定キャプチャーの原因は `reports/capture-replay-001-latency-investigation-20260516185833.md` に記録した。対象テスト11件成功、CaptureReplay のビルド成功。専用レビューは `reports/pr19-review-capturereplay-20260516200807.md`、文書と進捗のレビューは `reports/pr19-review-docs-tracking-20260516200807.md` で阻害指摘なし。 |
 | 起動時の設定選択 | 当時は PR #19 公開中 | `RUNTIME-HOST-012` で、起動時に `--profile <name>` / `--profile=<name>` から適用する設定プロファイルを指定できるようにした。`Microsoft.Extensions.Configuration.CommandLine` の設定読込機能と、引数名から設定キーへの対応表を使う。初回レビューの重大指摘を修正した後の対象テスト17件成功、RuntimeHost のビルド成功。`reports/pr19-review-runtimehost-profile-r2-20260516201757.md` で指摘なし。 |
 | 文書検査整備 | 独立最終レビュー完了（`pass_with_held`）、PR #20 公開中 | `DOC-LINT-001` でリポジトリの最上位に文書用の `textlint` / `cspell` を導入し、利用者の編集対象である `*.md` 全般を品質検査の対象にした。英単語と片仮名語の許可一覧は`tools/lint/markdown-whitelist.yaml` の1ファイルを正本とする。`DOC-LINT-002` で SudachiPy による語彙抽出と許可一覧検査を追加した。`DOC-LINT-003` は検査器の長文入力、脚注、語境界、日本語に隣接する英語、対象列挙の欠陥を修正し、未承認語の一括許可や検査除外への退避をせずに説明文を整理する。全対象の `npm run lint:md` の終了値0と、PRの最新の `HEAD`に一致する `head_sha` のCI成功、および検証証跡の記録を完了条件とする。本文の照合と全体完了は区別し、独立最終レビューの代わりに自己点検を使わない。 |
+
+**実装工程の試験とレビュー（当時）**
+
+- DebugHost に改名し、共通の周期処理の責務を分けた。実行中の表示は読み取り側に分離した。診断で採取したデータを保存する補助ファイルは、読み書きを高速化した。RuntimeHost では最小構成と正常時の処理を実装した。
+- 対象のテストとビルドを行った。広い範囲のテストでは、作業008と009で、今回の作業の対象外だった既存の DebugHost の責務を確認するテストが各1件失敗した。試験条件と残した理由は、各作業の記録を参照する。
+- 各作業の最終レビューで、次の作業に進めない理由となる指摘は残らなかった。作業009では、実機での処理間隔と受信の取りこぼしへの対応を、作業010の手動試験の記録を見て必要なら判断することとした。[作業004](../../reports/runtime-host-004-review-20260514172921.md)、[作業005](../../reports/runtime-host-005-review-20260514180308.md)、[作業006](../../reports/runtime-host-006-review-20260514182549.md)、[作業007](../../reports/runtime-host-007-review-r4-20260514192425.md)、[作業008](../../reports/runtime-host-008-review-r2-20260514194042.md)、[作業009](../../reports/runtime-host-009-review-r2-20260514200945.md)。
 
 ## 文書検査の補足（2026-09-17）
 
