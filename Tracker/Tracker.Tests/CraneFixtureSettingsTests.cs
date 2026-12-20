@@ -3,14 +3,17 @@ using Microsoft.Extensions.Configuration;
 
 namespace Tracker.Tests;
 
+/// <summary>環境変数を変更するテストが他のテストと並行して動かないようにするコレクションです。</summary>
 [CollectionDefinition("Process environment", DisableParallelization = true)]
 public sealed class ProcessEnvironmentTestCollection
 {
 }
 
+/// <summary>Crane のチーム名とチーム色の設定が受け入れ試験にどう反映されるかを検証します。</summary>
 [Collection("Process environment")]
 public sealed class CraneFixtureSettingsTests
 {
+    /// <summary>設定を省略すると、黄チームの名前に <c>crane</c> が使われ、別の名前は一致しないことを確認します。</summary>
     [Fact]
     public void DefaultsToCraneAndYellow()
     {
@@ -22,6 +25,7 @@ public sealed class CraneFixtureSettingsTests
         Assert.False(settings.MatchesExpectedYellowTeamName("custom-team"));
     }
 
+    /// <summary>チーム名を変更すると、黄チームの照合に指定した名前を使い、既定の <c>crane</c> は受け付けないことを確認します。</summary>
     [Fact]
     public void UsesTheConfiguredCustomTeamNameForAcceptanceChecks()
     {
@@ -38,6 +42,7 @@ public sealed class CraneFixtureSettingsTests
         Assert.False(settings.MatchesExpectedYellowTeamName("crane"));
     }
 
+    /// <summary>JSON の <c>Testing:Crane:TeamName</c> に指定した名前が既定値に代わって使われることを確認します。</summary>
     [Fact]
     public void ResolvesNondefaultTeamNameFromJsonConfiguration()
     {
@@ -48,6 +53,7 @@ public sealed class CraneFixtureSettingsTests
         Assert.Equal("json_crane", CraneFixtureSettings.FromConfiguration(configuration).TeamName);
     }
 
+    /// <summary>環境変数 <c>Testing__Crane__TeamName</c> に指定した名前が既定値に代わって使われることを確認します。</summary>
     [Fact]
     public void ResolvesNondefaultTeamNameFromEnvironmentConfiguration()
     {
@@ -65,6 +71,7 @@ public sealed class CraneFixtureSettingsTests
         }
     }
 
+    /// <summary>青を指定すると、設定の読み込み時に黄チームだけが対象だと示すエラーになることを確認します。</summary>
     [Fact]
     public void RejectsBlueBeforeTheAppHostCreatesResources()
     {

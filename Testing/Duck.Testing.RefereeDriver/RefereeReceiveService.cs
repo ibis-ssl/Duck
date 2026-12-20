@@ -26,6 +26,7 @@ internal sealed class RefereeReceiveService : IRefereeCommandSource, IAsyncDispo
 
     /// <summary>競合試験が既存処理の境界を観測する。未指定時は処理へ介入しない。</summary>
     internal Action<RefereeReceiveBoundary>? BoundaryObserver { get; init; }
+    internal TimeProvider Clock => diagnostics.Clock;
 
     internal RefereeReceiveService(
         IRefereeDatagramReceiver receiver,
@@ -144,7 +145,13 @@ internal sealed class RefereeReceiveService : IRefereeCommandSource, IAsyncDispo
                             packet.DesignatedPosition is not null ? packet.DesignatedPosition.X : null,
                             packet.DesignatedPosition is not null ? packet.DesignatedPosition.Y : null,
                             packet.HasBlueTeamOnPositiveHalf ? packet.BlueTeamOnPositiveHalf : null,
-                            ReceivedAtUtc: datagram.ReceiveAttempt.ReceivedAtUtc),
+                            HasBlueTeamInfo: packet.Blue is not null,
+                            HasYellowTeamInfo: packet.Yellow is not null,
+                            HasBlueScore: packet.Blue?.HasScore == true,
+                            HasYellowScore: packet.Yellow?.HasScore == true,
+                            StageTimeLeftMicroseconds: packet.HasStageTimeLeft ? packet.StageTimeLeft : null,
+ReceivedAtUtc: datagram.ReceiveAttempt.ReceivedAtUtc),
+
                         endpoint, receiveEpoch.Number, acceptedCount);
                 }
             }

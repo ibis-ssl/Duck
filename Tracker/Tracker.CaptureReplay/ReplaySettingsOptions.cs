@@ -27,6 +27,12 @@ internal sealed class ReplaySettingsFile
     /// </summary>
     public TrackerRuntimeOverrides? RuntimeOverrides { get; set; }
 
+    /// <summary>設定ファイルのロボット追跡方式。省略時は現行の ErForce を使う。</summary>
+    public RobotTrackingMode? RobotTrackingMode { get; set; }
+
+    /// <summary>同じカメラで前回までに出力した別番号の近くにある検出を ER-Force 式で除く。省略時は除かない。</summary>
+    public bool ErForceNearbyIdRejection { get; init; }
+
     /// <summary>
     /// profile 名から profile 設定への対応を表す。
     /// </summary>
@@ -41,7 +47,7 @@ internal sealed class ReplayResolvedOptions
     /// <summary>
     /// replay にそのまま使う engine settings。
     /// </summary>
-    public TrackerEngineSettings? EngineSettings { get; set; }
+    public System.Text.Json.JsonElement? EngineSettings { get; set; }
 }
 
 /// <summary>
@@ -75,6 +81,9 @@ internal sealed class TrackerProfileOptions
 /// </summary>
 internal sealed class TrackerEngineOptions
 {
+    /// <summary>カメラごとの受信で位置を配信し、順序補正の範囲内で届いた観測も反映する。省略時は統合の確定を待つ。</summary>
+    public bool PublishOnCameraArrival { get; set; }
+
     /// <summary>
     /// reorder buffer の待機幅を ns 単位で表す。
     /// </summary>
@@ -213,4 +222,5 @@ internal sealed record TrackerSettingOverrides(
     double? BallOutputVisibility,
     long? BallTrackLifetimeNs,
     long? MergeWindowNs,
-    long? ReorderWindowNs);
+    long? ReorderWindowNs,
+    bool? PublishOnCameraArrival = null);

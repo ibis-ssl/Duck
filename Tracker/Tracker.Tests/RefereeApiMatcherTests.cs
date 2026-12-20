@@ -12,8 +12,204 @@ using Microsoft.Extensions.Http;
 
 namespace Tracker.Tests;
 
+/// <summary>審判情報の照合と、試合の開始時・終了時に必要な各入力の準備状況を検証します。</summary>
 public sealed class RefereeApiMatcherTests
 {
+    /// <summary>試合終了時に UDP と API の段階を照合し、既知の得点が異なれば拒否すること。</summary>
+    [Theory]
+    [InlineData("POST_GAME", null, null, true)]
+    [InlineData("POST_GAME", 0u, 0u, true)]
+    [InlineData("NORMAL_SECOND_HALF", null, null, false)]
+    [InlineData("POST_GAME", 10u, 9u, false)]
+    public async Task LinuxMatcherRequiresAlignedPostGameAndRejectsKnownScoreConflicts(
+        string apiStage, uint? udpBlue, uint? apiBlue, bool matched)
+    {
+        await using var fixture = await MatchFixture.CreateAsync(Referee.Types.Command.Stop);
+        var packet = CreatePacket(8, Referee.Types.Command.Stop);
+        packet.Stage = Referee.Types.Stage.PostGame;
+        packet.PacketTimestamp = 2;
+        if (udpBlue is { } score)
+            packet.Blue.Score = score;
+        else
+            packet.Blue.ClearScore();
+        await fixture.SupplyBytesAsync(packet.ToByteArray());
+        fixture.Api.Queue(new ApiSocket("STOP", "STOP", stage: apiStage, blueScore: apiBlue));
+
+        var result = await fixture.ReadAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(matched, result.IsReady);
+        Assert.Equal(matched ? "Matched" : "PostGameMismatch", result.Reason);
+    }
+
+    /// <summary>Linux で新しく届いた一致する試合終了だけを確定すること。</summary>
+    [Theory]
+    [InlineData(false, false, "POST_GAME", 4u, true)]
+    [InlineData(false, true, "POST_GAME", 4u, false)]
+    [InlineData(false, true, "NORMAL_SECOND_HALF", 4u, false)]
+    [InlineData(true, false, "POST_GAME", 4u, true)]
+    [InlineData(true, true, "POST_GAME", 4u, true)]
+    [InlineData(true, true, "POST_GAME", 3u, false)]
+    [InlineData(true, true, "NORMAL_SECOND_HALF", 4u, false)]
+    [InlineData(true, false, "POST_GAME", 3u, false)]
+    [InlineData(true, false, "POST_GAME", 4u, false, 1u)]
+    public async Task LinuxDriverConfirmsOnlyFreshMatchingPostGame(
+        bool clockEnd, bool missing, string apiStage, uint timestamp, bool success, uint apiBlue = 0)
+    {
+        await using var fixture = await MatchFixture.CreateAsync(Referee.Types.Command.Stop);
+        var control = new ClockEndControl();
+        var stops = new Queue<RefereeLifecycleObservation>();
+        var postGameIndex = clockEnd ? 4 : 1;
+        long sequence = 0;
+        for (var index = 1; index <= postGameIndex; index++)
+        {
+            var stop = index < postGameIndex;
+            var packet = CreatePacket((uint)(7 + index), Referee.Types.Command.Stop);
+            packet.Stage = stop ? Referee.Types.Stage.NormalSecondHalf : Referee.Types.Stage.PostGame;
+            packet.PacketTimestamp = stop ? (ulong)index : timestamp;
+            packet.StageTimeLeft = 0;
+            if (!stop && missing)
+                packet.Blue.ClearScore();
+            await fixture.SupplyBytesAsync(packet.ToByteArray());
+            fixture.Api.Queue(new ApiSocket("STOP", "STOP",
+                continueActions: stop ? ClockEndControl.Continuation.ContinueActions : [],
+                stage: stop ? "NORMAL_SECOND_HALF" : apiStage,
+                blueScore: !stop && missing ? null : stop ? 0u : apiBlue));
+            var pair = await fixture.ReadAsync();
+            if (stop)
+            {
+                Assert.True(pair.IsReady, pair.Reason);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                var matched = await fixture.Matcher.WaitForNextAsync(sequence, timeout.Token);
+                stops.Enqueue(matched);
+                sequence = matched.RequestSequence;
+            }
+        }
+
+        var source = new PreparedStopSource(stops, fixture.Matcher);
+        var driver = new RefereeDriverFixture(fixture.Service, control, source);
+
+        var result = await driver.ContinueMatchUntilPostGameAsync(
+            new(Referee.Types.Command.NormalStart, 7, YellowTeamName: "yellow",
+                Stage: Referee.Types.Stage.NormalSecondHalf, PacketTimestamp: 0),
+            TimeSpan.FromSeconds(1), CancellationToken.None);
+
+        Assert.Equal(clockEnd ? 1 : 0, control.SendCount);
+        Assert.Equal(success, result.IsSuccess);
+        Assert.Equal(success
+            ? clockEnd ? RefereeMatchTerminationCause.ClockExpiry : RefereeMatchTerminationCause.Unknown
+            : RefereeMatchTerminationCause.MaximumDuration, result.Cause);
+    }
+
+    /// <summary>Linux で UDP、試合状態、続行候補の一つでも期限切れなら送信しないこと。</summary>
+    [Theory]
+    [InlineData("udp")]
+    [InlineData("matchState")]
+    [InlineData("continuation")]
+    public async Task LinuxDriverDoesNotSendWhenOneMatchedEvidenceTimestampExpires(string expiredEvidence)
+    {
+        await using var fixture = await MatchFixture.CreateAsync(Referee.Types.Command.Stop);
+        var control = new ClockEndControl();
+        var source = new DrivenLifecycleSource(async (index, token) =>
+        {
+            var stop = index <= 3;
+            if (!stop && index != 4)
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+
+            var packet = CreatePacket((uint)(7 + index), Referee.Types.Command.Stop);
+            packet.Stage = stop ? Referee.Types.Stage.NormalSecondHalf : Referee.Types.Stage.PostGame;
+            packet.PacketTimestamp = (ulong)index;
+            packet.StageTimeLeft = 0;
+            await fixture.SupplyBytesAsync(packet.ToByteArray());
+            fixture.Api.Queue(new ApiSocket("STOP", "STOP",
+                continueActions: stop ? ClockEndControl.Continuation.ContinueActions : [],
+                stage: stop ? "NORMAL_SECOND_HALF" : "POST_GAME"));
+            await fixture.ReadAsync();
+        }, fixture.Matcher, (index, observation) => index == 3 ? expiredEvidence switch
+        {
+            "udp" => observation with { UdpReceivedAtTimestamp = -TimeSpan.FromSeconds(6).Ticks },
+            "matchState" => observation with { ApiMatchStateParsedAtTimestamp = -TimeSpan.FromSeconds(6).Ticks },
+            _ => observation with { ApiContinuationParsedAtTimestamp = -TimeSpan.FromSeconds(6).Ticks },
+        } : observation);
+        var driver = new RefereeDriverFixture(fixture.Service, control, source);
+        using var cancellation = new CancellationTokenSource();
+        var continuation = driver.ContinueMatchUntilPostGameAsync(
+            new(Referee.Types.Command.NormalStart, 7, YellowTeamName: "yellow",
+                Stage: Referee.Types.Stage.NormalSecondHalf, PacketTimestamp: 0),
+            TimeSpan.FromSeconds(10), cancellation.Token);
+
+        try
+        {
+            var completed = await Task.WhenAny(control.SocketGuardValidation.Task, continuation)
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Same(control.SocketGuardValidation.Task, completed);
+            Assert.False(await control.SocketGuardValidation.Task);
+            Assert.Equal(0, control.SendCount);
+        }
+        finally
+        {
+            await cancellation.CancelAsync();
+        }
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await continuation.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    /// <summary>試合の制限時間に入力の準備を含めず、停止の照合結果を順に返した後は実際の照合器で試合終了を待つ。</summary>
+    private sealed class PreparedStopSource(Queue<RefereeLifecycleObservation> stops, RefereeApiMatcher matcher)
+        : IRefereeLifecycleObservationSource
+    {
+        /// <summary>準備した停止情報を使い切ったら、直前より新しい審判情報を待つ。</summary>
+        public Task<RefereeLifecycleObservation> WaitForNextAsync(long sequence, CancellationToken token) =>
+            stops.TryDequeue(out var stop) ? Task.FromResult(stop) : matcher.WaitForNextAsync(sequence, token);
+    }
+
+    private sealed class DrivenLifecycleSource(
+        Func<int, CancellationToken, Task> supply, RefereeApiMatcher matcher,
+        Func<int, RefereeLifecycleObservation, RefereeLifecycleObservation>? transform = null) : IRefereeLifecycleObservationSource
+    {
+        private int index;
+
+        public async Task<RefereeLifecycleObservation> WaitForNextAsync(long sequence, CancellationToken token)
+        {
+            await supply(++index, token);
+            var observation = await matcher.WaitForNextAsync(sequence, token);
+            return transform?.Invoke(index, observation) ?? observation;
+        }
+    }
+
+    private sealed class ClockEndControl : IGameControllerControlClient
+    {
+        internal static readonly GameControllerContinuationState Continuation =
+            new("Stop", "Stop", "NORMAL_SECOND_HALF", TimeSpan.Zero,
+                [new("END_GAME", "UNKNOWN", "READY_MANUAL", HasContinuationIssues: false)]);
+
+        public int SendCount { get; private set; }
+        public TaskCompletionSource<bool> SocketGuardValidation { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken token) =>
+            Task.FromResult<GameControllerContinuationState?>(Continuation);
+
+        public Task SendContinueActionAsync(GameControllerContinueAction action, CancellationToken token)
+        {
+            Assert.Equal(GameControllerContinueAction.EndGame, action);
+            SendCount++;
+            return Task.CompletedTask;
+        }
+
+        public async Task<bool> SendContinueActionAsync(GameControllerContinueAction action,
+            Func<CancellationToken, Task<bool>> validateAfterInitialOutput, CancellationToken token)
+        {
+            var isValid = await validateAfterInitialOutput(token);
+            SocketGuardValidation.TrySetResult(isValid);
+            if (!isValid)
+                return false;
+            await SendContinueActionAsync(action, token);
+            return true;
+        }
+    }
+
+    /// <summary>稼働と健全性だけでは不十分で、識別情報とサービスの動作記録がそろえば準備完了となり、実行 ID が混在すると拒否することを確認します。</summary>
     [Fact]
     public void ParticipantReadinessRequiresPositiveIdentityAndServiceEvidence()
     {
@@ -35,6 +231,7 @@ public sealed class RefereeApiMatcherTests
             expected, now));
     }
 
+    /// <summary>参加状態の JSON に対象サービスの動作記録があれば、その健全性欄が未設定でも初期準備が完了することを確認します。</summary>
     [Fact]
     public async Task InitialReadinessConsumesPositiveAppHostServiceEvidenceFromParticipantStatusJson()
     {
@@ -81,6 +278,7 @@ public sealed class RefereeApiMatcherTests
         }
     }
 
+    /// <summary>現在の指示番号が待機条件に合えば、API の接続1回・送信なしで準備済みの結果を返すことを確認します。</summary>
     [Fact]
     public async Task WaitForCurrentCanRequireTheFinalRefereeCommandWithoutStartingAnotherRead()
     {
@@ -98,6 +296,52 @@ public sealed class RefereeApiMatcherTests
         Assert.Equal(0, fixture.Api.SendCalls);
     }
 
+    /// <summary>照合した試合状態と同じ API 読み取りから続行候補を受け取ること。</summary>
+    [Fact]
+    public async Task MatchedLifecycleObservationCarriesContinueActionsFromTheSameApiRead()
+    {
+        await using var fixture = await MatchFixture.CreateAsync(global::Referee.Types.Command.Stop);
+        fixture.Api.Queue(new ApiSocket("STOP", "STOP", continueActions:
+        [
+            new("END_GAME", "UNKNOWN", "READY_MANUAL", HasContinuationIssues: false),
+        ]));
+
+        var result = await fixture.ReadAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        var observation = await fixture.Matcher.WaitForNextAsync(0, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(result.IsReady);
+        Assert.Equal(1, fixture.Api.ConnectCalls);
+        Assert.Equal(result.Api!.Continuation, observation.ApiContinuation);
+        Assert.Equal(fixture.Clock.GetTimestamp(), observation.ObservationClock!.GetTimestamp());
+        Assert.NotNull(observation.UdpReceivedAtTimestamp);
+        Assert.NotNull(observation.ApiMatchStateParsedAtTimestamp);
+        Assert.NotNull(observation.ApiContinuationParsedAtTimestamp);
+        Assert.InRange(observation.UdpReceivedAtTimestamp!.Value, 0, fixture.Clock.GetTimestamp());
+        Assert.InRange(observation.ApiMatchStateParsedAtTimestamp!.Value, 0, fixture.Clock.GetTimestamp());
+        Assert.Equal("END_GAME", Assert.Single(observation.ApiContinuation!.ContinueActions).Type);
+    }
+
+    /// <summary>Linux で試合状態と続行候補の受信フレームごとに解析時刻を保持すること。</summary>
+    [Fact]
+    public async Task LinuxMatcherCarriesSeparateMatchAndContinuationFrameTimestamps()
+    {
+        await using var fixture = await MatchFixture.CreateAsync(Referee.Types.Command.Stop);
+        fixture.Api.Queue(new ApiSocket("STOP", "STOP", clock: fixture.Clock,
+            advance: TimeSpan.FromSeconds(2), stage: "NORMAL_FIRST_HALF", separateFrames: true,
+            continueActions: [new("END_GAME", "UNKNOWN", "READY_MANUAL", HasContinuationIssues: false)]));
+
+        var result = await fixture.ReadAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        var observation = await fixture.Matcher.WaitForNextAsync(0, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(result.IsReady);
+        Assert.NotNull(observation.ApiContinuationParsedAtTimestamp);
+        Assert.True(observation.ApiContinuationParsedAtTimestamp < observation.ApiMatchStateParsedAtTimestamp);
+        Assert.Same(fixture.Clock, observation.ObservationClock);
+    }
+
+    /// <summary>Vision の確認中に審判の UDP と API の指示が一致しなくなると、照合をやり直して初期準備を未完了とすることを確認します。</summary>
     [Fact]
     public async Task InitialReadinessRechecksRefereeEvidenceAfterVisionProbe()
     {
@@ -123,6 +367,7 @@ public sealed class RefereeApiMatcherTests
         Assert.False(readiness.IsComplete);
     }
 
+    /// <summary>Vision の準備待ちが時間切れになっても、参加者の情報を残したまま初期準備を未完了として返すことを確認します。</summary>
     [Fact]
     public async Task InitialVisionTimeoutReturnsIncompleteReadinessWithParticipantEvidence()
     {
@@ -147,6 +392,7 @@ public sealed class RefereeApiMatcherTests
         Assert.Equal(expected, readiness.ParticipantEvidence!.Resources.Select(resource => resource.ResourceId));
     }
 
+    /// <summary>終了時の Vision 確認中に別の有効な審判情報へ切り替わると、終了時点の情報が変わったことを示して準備未完了とすることを確認します。</summary>
     [Fact]
     public async Task FinalReadinessRejectsAHealthyReplacementCommandDuringVisionProbe()
     {
@@ -444,7 +690,7 @@ public sealed class RefereeApiMatcherTests
             Diagnostics = new(withOwner ? Identity : null, Clock);
             Service = new(Receiver, Diagnostics) { BoundaryObserver = boundary => PublicationHook?.Invoke(boundary) };
             Observer = new(Endpoint, (uri, token) =>
-                new GameControllerStateClient(uri, Api.ConnectAsync, timeProvider: Clock).ReadMatchStateAsync(token),
+                new GameControllerStateClient(uri, Api.ConnectAsync, timeProvider: Clock).ReadLifecycleStateAsync(token),
                 ApiWindow, Clock);
             Matcher = new(Service, Observer);
             run = Service.RunAsync(runCancellation.Token);
@@ -541,22 +787,56 @@ public sealed class RefereeApiMatcherTests
 
     private sealed class ApiSocket : WebSocket
     {
-        private readonly byte[] payload;
+        private readonly byte[][] payloads;
         private readonly bool close;
+        private readonly bool separateFrames;
         private readonly MatchClock? clock;
         private readonly TimeSpan advance;
+        private int payloadIndex;
         private bool disposed;
         public TaskCompletionSource Entered { get; } = NewSignal();
         public TaskCompletionSource Release { get; } = NewSignal();
         public int SendCalls { get; private set; }
         public int DisposeCalls { get; private set; }
         public ApiSocket(string command, string phase, bool pending = false, bool close = false,
-            MatchClock? clock = null, TimeSpan advance = default)
+            MatchClock? clock = null, TimeSpan advance = default,
+            IReadOnlyList<GameControllerContinueActionStatus>? continueActions = null,
+            string? stage = null, uint? blueScore = null, bool separateFrames = false)
         {
-            payload = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+            var matchState = new
             {
-                matchState = new { command = new { type = command, forTeam = "UNKNOWN" }, gameState = new { type = phase } },
-            });
+                matchState = new
+                {
+                    command = new { type = command, forTeam = "UNKNOWN" },
+                    gameState = new { type = phase },
+                    stage,
+                    teamState = new Dictionary<string, object>
+                    {
+                        ["BLUE"] = new { goals = blueScore },
+                        ["YELLOW"] = new { goals = 0u },
+                    },
+                }
+            };
+            var gcState = new
+            {
+                gcState = new
+                {
+                    continueActions = (continueActions ?? Array.Empty<GameControllerContinueActionStatus>())
+                        .Select(action => new
+                        {
+                            type = action.Type,
+                            forTeam = action.ForTeam,
+                            state = action.State,
+                            continuationIssues = action.ContinuationIssues ?? Array.Empty<string>(),
+                        }).ToArray(),
+                },
+            };
+            var options = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+            payloads = separateFrames
+                ? [System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(gcState, options),
+                    System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(matchState, options)]
+                : [System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { matchState = matchState.matchState, gcState = gcState.gcState }, options)];
+            this.separateFrames = separateFrames;
             this.close = close;
             this.clock = clock;
             this.advance = advance;
@@ -571,9 +851,11 @@ public sealed class RefereeApiMatcherTests
             token.ThrowIfCancellationRequested();
             Entered.TrySetResult();
             await Release.Task.WaitAsync(token);
-            clock?.Advance(advance);
+            if (!separateFrames || payloadIndex > 0)
+                clock?.Advance(advance);
             token.ThrowIfCancellationRequested();
             if (close) return new(0, WebSocketMessageType.Close, true);
+            var payload = payloads[payloadIndex++];
             payload.AsSpan().CopyTo(buffer.AsSpan());
             return new(payload.Length, WebSocketMessageType.Text, true);
         }

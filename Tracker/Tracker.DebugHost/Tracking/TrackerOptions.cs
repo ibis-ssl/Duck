@@ -37,6 +37,12 @@ public sealed class TrackerOptions
     /// </summary>
     public string ActiveProfileName { get; init; } = "default";
 
+    /// <summary>新規の追跡には ErForce のみ指定できる。</summary>
+    public string RobotTrackingMode { get; init; } = nameof(Core.RobotTrackingMode.ErForce);
+
+    /// <summary>同じカメラで前回までに出力した別番号の近くにある検出を ER-Force 式で除く。省略時は除かない。</summary>
+    public bool ErForceNearbyIdRejection { get; init; }
+
     /// <summary>
     /// tracker diagnostics と capture sidecar の出力設定。
     /// </summary>
@@ -154,6 +160,9 @@ public sealed class TrackerPublishProfileOptions
 /// </summary>
 public sealed class TrackerEngineProfileOptions
 {
+    /// <summary>カメラごとの受信で位置を配信し、順序補正の範囲内で届いた観測も反映する。省略時も先行出力する。</summary>
+    public bool PublishOnCameraArrival { get; init; } = true;
+
     /// <summary>
     /// event-time reorder buffer が遅延 packet を待つ幅。単位は ns。
     /// </summary>

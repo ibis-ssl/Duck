@@ -3,10 +3,12 @@ using Duck.Testing.AppHost;
 
 namespace Tracker.Tests;
 
+/// <summary>試合の記録を復旧用に保存するときに元データが保たれるかを検証します。</summary>
 public sealed class MatchRecordingEvidencePreserverTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"match-recording-preserver-{Guid.NewGuid():N}");
 
+    /// <summary>正常な圧縮データでなくても、見つかった2つの SSL ログを内容が変わらないまま複製することを確認します。</summary>
     [Fact]
     public void CopySslArchivesPreservesEveryAvailableFileWithoutValidatingIt()
     {
@@ -25,6 +27,7 @@ public sealed class MatchRecordingEvidencePreserverTests : IDisposable
         Assert.Equal(second, File.ReadAllBytes(Path.Combine(destination, "two.log.gz")));
     }
 
+    /// <summary>階層内の Crane の記録とメタデータが元と同じバイト列でアーカイブに入り、元のディレクトリも残ることを確認します。</summary>
     [Fact]
     public void WriteCraneRecoveryArchivePreservesNestedBinaryRecordingBytes()
     {

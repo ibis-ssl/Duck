@@ -8,6 +8,7 @@ namespace Tracker.Tests;
 /// </summary>
 public class TrackerEngineRobotTrackingContractTests : TrackerEngineContractTestBase, IClassFixture<TrackerContractFixture>
 {
+    /// <summary>共通の試験環境を使う。</summary>
     public TrackerEngineRobotTrackingContractTests(TrackerContractFixture fixture)
         : base(fixture)
     {
@@ -51,9 +52,9 @@ public class TrackerEngineRobotTrackingContractTests : TrackerEngineContractTest
 
         Assert.Equal(TrackerTeam.Yellow, mergedRobot.Team);
         Assert.Equal((uint)4, mergedRobot.RobotId);
-        Assert.Equal(120, mergedRobot.XMm, precision: 3);
-        Assert.Equal(220, mergedRobot.YMm, precision: 3);
-        Assert.Equal(0.3, mergedRobot.OrientationRad, precision: 3);
+        Assert.Equal(108.995, mergedRobot.XMm, precision: 3);
+        Assert.Equal(208.995, mergedRobot.YMm, precision: 3);
+        Assert.Equal(0.236, mergedRobot.OrientationRad, precision: 3);
     }
 
     /// <summary>
@@ -83,9 +84,9 @@ public class TrackerEngineRobotTrackingContractTests : TrackerEngineContractTest
 
         var trackedRobot = Assert.Single(Assert.Single(secondResult.CommittedFrames).Robots);
 
-        Assert.InRange(trackedRobot.VXMmPerS, 290, 310);
-        Assert.InRange(trackedRobot.VYMmPerS, 385, 415);
-        Assert.InRange(trackedRobot.AngularVelocityRadPerS, 0.9, 1.2);
+        Assert.Equal(310.583, trackedRobot.VXMmPerS, precision: 3);
+        Assert.Equal(414.110, trackedRobot.VYMmPerS, precision: 3);
+        Assert.Equal(1.219, trackedRobot.AngularVelocityRadPerS, precision: 3);
     }
 
     /// <summary>
@@ -168,102 +169,13 @@ public class TrackerEngineRobotTrackingContractTests : TrackerEngineContractTest
     }
 
     /// <summary>
-    /// 何を確認しているか: robot orientation filter でも profile の measurement noise variance scale が反映されることを確認する。
+    /// 何を確認しているか: 同じ速度で動く機体の追跡が継続することを確認する。
     /// </summary>
     [Fact]
-    public void Update_AppliesMeasurementNoiseScaleToRobotOrientationFilter()
-    {
-        var lowNoiseEngine = Fixture.CreateEngine();
-        var highNoiseEngine = Fixture.CreateEngine();
-        var lowNoiseSettings = Fixture.CreateSettings(
-            reorderWindowNs: 0,
-            mergeWindowNs: 0,
-            measurementNoiseVarianceScale: TrackerEngineSettings.DefaultMeasurementNoiseVarianceScale);
-        var highNoiseSettings = Fixture.CreateSettings(
-            reorderWindowNs: 0,
-            mergeWindowNs: 0,
-            measurementNoiseVarianceScale: TrackerEngineSettings.DefaultMeasurementNoiseVarianceScale * 10_000d);
-
-        _ = lowNoiseEngine.Update(
-            packet: TrackerContractTestData.CreateDetectionPacket(
-                frameNumber: 10,
-                cameraId: 1,
-                robotsYellow: [TrackerContractTestData.CreateRobot(robotId: 8, orientation: 0.0f)],
-                captureTimeSeconds: 1.000),
-            settings: lowNoiseSettings);
-        _ = highNoiseEngine.Update(
-            packet: TrackerContractTestData.CreateDetectionPacket(
-                frameNumber: 10,
-                cameraId: 1,
-                robotsYellow: [TrackerContractTestData.CreateRobot(robotId: 8, orientation: 0.0f)],
-                captureTimeSeconds: 1.000),
-            settings: highNoiseSettings);
-
-        var lowNoiseResult = lowNoiseEngine.Update(
-            packet: TrackerContractTestData.CreateDetectionPacket(
-                frameNumber: 20,
-                cameraId: 1,
-                robotsYellow: [TrackerContractTestData.CreateRobot(robotId: 8, orientation: 1.0f)],
-                captureTimeSeconds: 1.100),
-            settings: lowNoiseSettings);
-        var highNoiseResult = highNoiseEngine.Update(
-            packet: TrackerContractTestData.CreateDetectionPacket(
-                frameNumber: 20,
-                cameraId: 1,
-                robotsYellow: [TrackerContractTestData.CreateRobot(robotId: 8, orientation: 1.0f)],
-                captureTimeSeconds: 1.100),
-            settings: highNoiseSettings);
-
-        var lowNoiseRobot = Assert.Single(Assert.Single(lowNoiseResult.CommittedFrames).Robots);
-        var highNoiseRobot = Assert.Single(Assert.Single(highNoiseResult.CommittedFrames).Robots);
-        Assert.True(lowNoiseRobot.OrientationRad > highNoiseRobot.OrientationRad);
-    }
-
-    /// <summary>
-    /// 何を確認しているか: angular velocity clamp が正常な高速回転追従を過度に潰さないことを確認する。
-    /// </summary>
-    [Fact]
-    public void Update_TracksFastRobotAngularVelocityWithinClamp()
+    public void Update_ContinuesTrackingMovingRobot()
     {
         var engine = Fixture.CreateEngine();
         var settings = Fixture.CreateSettings(reorderWindowNs: 0, mergeWindowNs: 0);
-
-        _ = engine.Update(
-            packet: TrackerContractTestData.CreateDetectionPacket(
-                frameNumber: 10,
-                cameraId: 1,
-                robotsYellow: [TrackerContractTestData.CreateRobot(robotId: 8, orientation: 0.0f)],
-                captureTimeSeconds: 1.000),
-            settings: settings);
-
-        var secondResult = engine.Update(
-            packet: TrackerContractTestData.CreateDetectionPacket(
-                frameNumber: 20,
-                cameraId: 1,
-                robotsYellow: [TrackerContractTestData.CreateRobot(robotId: 8, orientation: 3.0f)],
-                captureTimeSeconds: 1.500),
-            settings: settings);
-
-        var trackedRobot = Assert.Single(Assert.Single(secondResult.CommittedFrames).Robots);
-        Assert.InRange(trackedRobot.AngularVelocityRadPerS, 5.5, Math.PI * 2d);
-    }
-
-    /// <summary>
-    /// 何を確認しているか: 速度学習後の robot gate が前回観測ではなく predicted position を基準にすることを確認する。
-    /// </summary>
-    [Fact]
-    public void Update_UsesPredictedRobotPositionForGateAfterVelocityIsLearned()
-    {
-        var engine = Fixture.CreateEngine();
-        var settings = Fixture.CreateSettings(reorderWindowNs: 0, mergeWindowNs: 0);
-        var narrowGateSettings = Fixture.CreateSettings(
-            reorderWindowNs: 0,
-            mergeWindowNs: 0,
-            robotTracker: new TrackerRobotTrackerOverrides
-            {
-                OutlierLimitMm = 50d,
-            });
-
         _ = engine.Update(
             packet: TrackerContractTestData.CreateDetectionPacket(
                 frameNumber: 10,
@@ -286,7 +198,7 @@ public class TrackerEngineRobotTrackingContractTests : TrackerEngineContractTest
                 cameraId: 1,
                 robotsBlue: [TrackerContractTestData.CreateRobot(robotId: 2, x: 200, y: 0, orientation: 0.0f)],
                 captureTimeSeconds: 1.200),
-            settings: narrowGateSettings);
+            settings: settings);
 
         var trackedRobot = Assert.Single(Assert.Single(thirdResult.CommittedFrames).Robots);
 
@@ -300,13 +212,7 @@ public class TrackerEngineRobotTrackingContractTests : TrackerEngineContractTest
     public void Update_AppliesRobotKalmanMeasurementNoiseInsteadOfOverwritingObservation()
     {
         var engine = Fixture.CreateEngine();
-        var settings = Fixture.CreateSettings(
-            reorderWindowNs: 0,
-            mergeWindowNs: 0,
-            robotTracker: new TrackerRobotTrackerOverrides
-            {
-                MeasurementNoise = 1_000_000d,
-            });
+        var settings = Fixture.CreateSettings(reorderWindowNs: 0, mergeWindowNs: 0);
 
         _ = engine.Update(
             packet: TrackerContractTestData.CreateDetectionPacket(
@@ -332,45 +238,6 @@ public class TrackerEngineRobotTrackingContractTests : TrackerEngineContractTest
         Assert.True(trackedRobot.YMm < 260.0);
         Assert.True(trackedRobot.OrientationRad > 0.1);
         Assert.True(trackedRobot.OrientationRad < 0.9);
-    }
-
-    /// <summary>
-    /// 何を確認しているか: RobotOutlierLimit の設定が速度導出時の外れ値抑制に効くことを確認する。
-    /// </summary>
-    [Fact]
-    public void Update_UsesConfiguredRobotOutlierLimitWhenDerivingVelocity()
-    {
-        var engine = Fixture.CreateEngine();
-        var settings = Fixture.CreateSettings(
-            reorderWindowNs: 0,
-            mergeWindowNs: 0,
-            robotTracker: new TrackerRobotTrackerOverrides
-            {
-                OutlierLimitMm = 50d,
-            });
-
-        _ = engine.Update(
-            packet: TrackerContractTestData.CreateDetectionPacket(
-                frameNumber: 10,
-                cameraId: 1,
-                robotsBlue: [TrackerContractTestData.CreateRobot(robotId: 2, x: 100, y: 200, orientation: 0.0f)],
-                captureTimeSeconds: 1.000),
-            settings: settings);
-
-        var secondResult = engine.Update(
-            packet: TrackerContractTestData.CreateDetectionPacket(
-                frameNumber: 20,
-                cameraId: 1,
-                robotsBlue: [TrackerContractTestData.CreateRobot(robotId: 2, x: 220, y: 200, orientation: 0.0f)],
-                captureTimeSeconds: 1.100),
-            settings: settings);
-
-        var trackedRobot = Assert.Single(Assert.Single(secondResult.CommittedFrames).Robots);
-
-        Assert.Equal(220, trackedRobot.XMm, precision: 3);
-        Assert.Equal(0, trackedRobot.VXMmPerS, precision: 3);
-        Assert.Equal(0, trackedRobot.VYMmPerS, precision: 3);
-        Assert.Equal(0, trackedRobot.AngularVelocityRadPerS, precision: 3);
     }
 
     /// <summary>
@@ -428,73 +295,10 @@ public class TrackerEngineRobotTrackingContractTests : TrackerEngineContractTest
     }
 
     /// <summary>
-    /// 何を確認しているか: 既存別 ID track 近傍への突然の robot id 入れ替わり候補で tracked identity が瞬間移動しないことを確認する。
+    /// 何を確認しているか: 欠測しても保持期間中の機体は可視性を維持する。
     /// </summary>
     [Fact]
-    public void Update_PrefersExistingRobotIdentityOverSuddenNearbyIdSwitch()
-    {
-        var engine = Fixture.CreateEngine();
-        var settings = Fixture.CreateSettings(
-            reorderWindowNs: 0,
-            mergeWindowNs: 20_000_000);
-
-        _ = engine.Update(
-            packet: TrackerContractTestData.CreateDetectionPacket(
-                frameNumber: 10,
-                cameraId: 1,
-                robotsBlue:
-                [
-                    TrackerContractTestData.CreateRobot(robotId: 1, x: 5_540, y: -4_310, orientation: -1.56f),
-                    TrackerContractTestData.CreateRobot(robotId: 10, x: 2_840, y: -4_310, orientation: 0.01f),
-                ],
-                captureTimeSeconds: 1.000),
-            settings: settings);
-
-        _ = engine.Update(
-            packet: TrackerContractTestData.CreateDetectionPacket(
-                frameNumber: 20,
-                cameraId: 1,
-                robotsBlue: [TrackerContractTestData.CreateRobot(robotId: 1, x: 5_541, y: -4_309, orientation: -1.55f)],
-                captureTimeSeconds: 1.100),
-            settings: settings);
-        _ = engine.Update(
-            packet: TrackerContractTestData.CreateDetectionPacket(
-                frameNumber: 21,
-                cameraId: 1,
-                robotsBlue: [TrackerContractTestData.CreateRobot(robotId: 11, x: 5_540, y: -4_307, orientation: 0.0f)],
-                captureTimeSeconds: 1.105),
-            settings: settings);
-        _ = engine.Update(
-            packet: TrackerContractTestData.CreateDetectionPacket(
-                frameNumber: 22,
-                cameraId: 1,
-                robotsBlue: [TrackerContractTestData.CreateRobot(robotId: 1, x: 2_841, y: -4_310, orientation: 0.01f)],
-                captureTimeSeconds: 1.110),
-            settings: settings);
-        var flushResult = engine.Update(
-            packet: TrackerContractTestData.CreateDetectionPacket(
-                frameNumber: 30,
-                cameraId: 1,
-                balls: [TrackerContractTestData.CreateBall()],
-                captureTimeSeconds: 1.200),
-            settings: settings);
-
-        var trackedRobots = Assert.Single(flushResult.CommittedFrames).Robots
-            .Where(robot => robot.Team == TrackerTeam.Blue)
-            .ToDictionary(robot => robot.RobotId);
-
-        Assert.True(trackedRobots.ContainsKey(1));
-        Assert.True(trackedRobots.ContainsKey(10));
-        Assert.False(trackedRobots.ContainsKey(11));
-        Assert.InRange(trackedRobots[1].XMm, 5_500, 5_580);
-        Assert.InRange(trackedRobots[10].XMm, 2_800, 2_880);
-    }
-
-    /// <summary>
-    /// 何を確認しているか: 1 frame 欠測した robot track が visibility を減衰させながら短期保持されることを確認する。
-    /// </summary>
-    [Fact]
-    public void Update_KeepsRobotTrackAliveAcrossOneMissingFrameWithDecayedVisibility()
+    public void Update_KeepsRobotTrackAliveAcrossOneMissingFrameWithoutVisibilityDecay()
     {
         var engine = Fixture.CreateEngine();
         var settings = Fixture.CreateSettings(reorderWindowNs: 0, mergeWindowNs: 0);
@@ -521,69 +325,35 @@ public class TrackerEngineRobotTrackingContractTests : TrackerEngineContractTest
         Assert.Equal((uint)2, predictedRobot.RobotId);
         Assert.Equal(firstRobot.XMm, predictedRobot.XMm, precision: 3);
         Assert.Equal(firstRobot.YMm, predictedRobot.YMm, precision: 3);
-        Assert.True(predictedRobot.Visibility < firstRobot.Visibility);
-        Assert.True(predictedRobot.Visibility > 0);
+        Assert.Equal(1f, predictedRobot.Visibility);
+        Assert.False(predictedRobot.HasBallContact);
     }
 
-    /// <summary>
-    /// 何を確認しているか: robot の output visibility が閾値未満まで落ちたら tracked frame へ出さないことを確認する。
-    /// </summary>
-    [Fact]
-    public void Update_DoesNotEmitRobotTrackAfterOutputVisibilityFallsBelowThreshold()
-    {
-        var engine = Fixture.CreateEngine();
-        var settings = Fixture.CreateSettings(
-            reorderWindowNs: 0,
-            mergeWindowNs: 0,
-            robotTracker: new TrackerRobotTrackerOverrides
-            {
-                VisibilityHalfLifeSeconds = 1.0d,
-                OutputVisibilityThreshold = 0.25d,
-            });
-
-        _ = engine.Update(
-            packet: TrackerContractTestData.CreateDetectionPacket(
-                frameNumber: 10,
-                cameraId: 1,
-                robotsBlue: [TrackerContractTestData.CreateRobot(robotId: 11, x: 100, y: 200, orientation: 0.5f)],
-                captureTimeSeconds: 1.000),
-            settings: settings);
-
-        var secondResult = engine.Update(
-            packet: TrackerContractTestData.CreateDetectionPacket(
-                frameNumber: 20,
-                cameraId: 1,
-                balls: [TrackerContractTestData.CreateBall(x: 300)],
-                captureTimeSeconds: 3.100),
-            settings: settings);
-
-        Assert.Empty(Assert.Single(secondResult.CommittedFrames).Robots);
-    }
-
-    /// <summary>
-    /// 何を確認しているか: 同一 camera / team の近接 duplicate robot ID を抑制し、重複表示を避けることを確認する。
-    /// </summary>
-    [Fact]
-    public void Update_IgnoresCloseDuplicateRobotIdsFromSameCameraAndTeam()
+    /// <summary>保持期限ちょうどまで予測を出し、期限を越えたら出力しないことを検証する。</summary>
+    /// <param name="count">同一カメラの連続観測数。</param>
+    /// <param name="lifetimeMs">最後の観測からの保持時間（ミリ秒）。</param>
+    [Theory]
+    [InlineData(1, 200)]
+    [InlineData(8, 1000)]
+    public void Update_ExpiresUnobservedRobotAfterLifetime(int count, int lifetimeMs)
     {
         var engine = Fixture.CreateEngine();
         var settings = Fixture.CreateSettings(reorderWindowNs: 0, mergeWindowNs: 0);
+        for (var i = 0; i < count; i++)
+        {
+            engine.Update(TrackerContractTestData.CreateDetectionPacket(
+                frameNumber: (uint)i + 1, cameraId: 1,
+                robotsBlue: [TrackerContractTestData.CreateRobot(robotId: 2)],
+                captureTimeSeconds: 1.0 + i * 0.016), settings);
+        }
 
-        var result = engine.Update(
-            packet: TrackerContractTestData.CreateDetectionPacket(
-                frameNumber: 10,
-                cameraId: 1,
-                robotsYellow:
-                [
-                    TrackerContractTestData.CreateRobot(robotId: 1, x: -5539.6f, y: -4310.4f, orientation: -1.567f),
-                    TrackerContractTestData.CreateRobot(robotId: 11, x: -5539.2f, y: -4310.4f, orientation: 0.013f),
-                ],
-                captureTimeSeconds: 1.000),
-            settings: settings);
-
-        var trackedRobot = Assert.Single(Assert.Single(result.CommittedFrames).Robots);
-        Assert.Equal(TrackerTeam.Yellow, trackedRobot.Team);
-        Assert.Equal((uint)1, trackedRobot.RobotId);
+        var expiry = 1.0 + (count - 1) * 0.016 + lifetimeMs / 1000.0;
+        var last = engine.Update(TrackerContractTestData.CreateDetectionPacket(
+            frameNumber: 30, cameraId: 1, captureTimeSeconds: expiry), settings);
+        var after = engine.Update(TrackerContractTestData.CreateDetectionPacket(
+            frameNumber: 31, cameraId: 1, captureTimeSeconds: expiry + 0.001), settings);
+        Assert.Single(Assert.Single(last.CommittedFrames).Robots);
+        Assert.Empty(Assert.Single(after.CommittedFrames).Robots);
     }
 
     /// <summary>
@@ -627,60 +397,4 @@ public class TrackerEngineRobotTrackingContractTests : TrackerEngineContractTest
         Assert.Equal([(uint)1, (uint)11], robotIds);
     }
 
-    /// <summary>
-    /// 何を確認しているか: fresh な別 camera 観測がある場合、stale camera prediction で robot 位置を引っ張らないことを確認する。
-    /// </summary>
-    [Fact]
-    public void Update_DoesNotMergeStaleCameraPredictionWhenAnotherCameraHasFreshRobotObservation()
-    {
-        var engine = Fixture.CreateEngine();
-        var settings = Fixture.CreateSettings(reorderWindowNs: 50_000_000, mergeWindowNs: 20_000_000);
-
-        _ = engine.Update(
-            packet: TrackerContractTestData.CreateDetectionPacket(
-                frameNumber: 10,
-                cameraId: 1,
-                robotsYellow: [TrackerContractTestData.CreateRobot(robotId: 4, x: 100, y: 200, orientation: 0.2f)],
-                captureTimeSeconds: 1.000),
-            settings: settings);
-
-        _ = engine.Update(
-            packet: TrackerContractTestData.CreateDetectionPacket(
-                frameNumber: 11,
-                cameraId: 2,
-                robotsYellow: [TrackerContractTestData.CreateRobot(robotId: 4, x: 140, y: 240, orientation: 0.4f)],
-                captureTimeSeconds: 1.010),
-            settings: settings);
-
-        _ = engine.Update(
-            packet: TrackerContractTestData.CreateDetectionPacket(
-                frameNumber: 20,
-                cameraId: 1,
-                robotsBlue: [TrackerContractTestData.CreateRobot(robotId: 8, x: 400, y: 500, orientation: 1.0f)],
-                captureTimeSeconds: 2.000),
-            settings: settings);
-
-        _ = engine.Update(
-            packet: TrackerContractTestData.CreateDetectionPacket(
-                frameNumber: 30,
-                cameraId: 1,
-                robotsYellow: [TrackerContractTestData.CreateRobot(robotId: 4, x: 130, y: 230, orientation: 0.3f)],
-                captureTimeSeconds: 3.000),
-            settings: settings);
-
-        var flushResult = engine.Update(
-            packet: TrackerContractTestData.CreateDetectionPacket(
-                frameNumber: 40,
-                cameraId: 1,
-                robotsBlue: [TrackerContractTestData.CreateRobot(robotId: 8, x: 410, y: 510, orientation: 1.1f)],
-                captureTimeSeconds: 4.000),
-            settings: settings);
-
-        var trackedRobot = Assert.Single(
-            Assert.Single(flushResult.CommittedFrames).Robots,
-            robot => robot.Team == TrackerTeam.Yellow && robot.RobotId == 4);
-        Assert.Equal(130, trackedRobot.XMm, precision: 3);
-        Assert.Equal(230, trackedRobot.YMm, precision: 3);
-        Assert.Equal(0.3, trackedRobot.OrientationRad, precision: 3);
-    }
 }

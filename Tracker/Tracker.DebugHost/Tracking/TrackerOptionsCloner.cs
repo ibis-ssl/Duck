@@ -33,6 +33,9 @@ internal static class TrackerOptionsCloner
         return new TrackerEngineSettings
         {
             ProfileName = settings.ProfileName,
+            RobotTrackingMode = settings.RobotTrackingMode,
+            ErForceNearbyIdRejection = settings.ErForceNearbyIdRejection,
+            PublishOnCameraArrival = settings.PublishOnCameraArrival,
             ReorderWindowNs = settings.ReorderWindowNs,
             MergeWindowNs = settings.MergeWindowNs,
             GeometryResetFieldLengthThresholdMm = settings.GeometryResetFieldLengthThresholdMm,

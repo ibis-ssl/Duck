@@ -1,0 +1,9 @@
+version: 1
+instances:
+  - name: apphost
+    kind: duck.apphost
+    settings:
+      Testing:
+        Crane:
+          Planner: "rvo2"
+          TeamName: "ibis"

@@ -32,6 +32,12 @@ public sealed class RuntimeTrackerOptions
     /// </summary>
     public string Uuid { get; init; } = "ibisduck-tracker";
 
+    /// <summary>ロボットの追跡方式。ErForce のみ使用できる。</summary>
+    public string RobotTrackingMode { get; init; } = nameof(Core.RobotTrackingMode.ErForce);
+
+    /// <summary>同じカメラで前回までに出力した別番号の近くにある検出を ER-Force 式で除く。省略時は除かない。</summary>
+    public bool ErForceNearbyIdRejection { get; init; }
+
     /// <summary>
     /// 起動時に選択する profile 名。
     /// </summary>
@@ -107,6 +113,9 @@ public sealed class RuntimeTrackerPublishOptions
 /// </summary>
 public sealed class RuntimeTrackerEngineOptions
 {
+    /// <summary>カメラごとの受信で位置を配信し、順序補正の範囲内で届いた観測も反映する。省略時も先行出力する。</summary>
+    public bool PublishOnCameraArrival { get; init; } = true;
+
     /// <summary>
     /// event-time reorder buffer が遅延 packet を待つ幅。単位は ns。
     /// </summary>

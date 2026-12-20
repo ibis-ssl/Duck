@@ -534,16 +534,21 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         : new MatchLoopDeliveryTail(tail.Id.RunId, tail.Id.LoopName, tail.Id.Iteration,
             Convert.ToHexStringLower(SHA256.HashData(tail.Payload)));
 
-    internal static DateTimeOffset GetObservedAtUtc(RefereeLoopDecisionRecord record) =>
-        record.ObservedTimestamps?.UdpReceivedAtUtc ??
-        record.ObservedTimestamps?.ApiAcquiredAtUtc ??
-        record.LifecycleTimestamps?.UdpReceivedAtUtc ??
-        record.LifecycleTimestamps?.ApiAcquiredAtUtc ??
-        record.ContinuationReadAtUtc ??
-        record.ContinuationReadFailureAtUtc ??
-        record.Operations?.LastOrDefault()?.CompletedAtUtc ??
-        record.ActionEvidence?.LastOrDefault()?.AtUtc ??
-        record.CompletedAtUtc;
+    internal static DateTimeOffset GetObservedAtUtc(RefereeLoopDecisionRecord record)
+    {
+        if ((record.SocketBoundary ?? record.PreSendBoundary) is { } boundary)
+            return boundary.Timestamps.UdpReceivedAtUtc ?? boundary.Timestamps.ApiAcquiredAtUtc ?? record.CompletedAtUtc;
+
+        return record.ObservedTimestamps?.UdpReceivedAtUtc ??
+            record.ObservedTimestamps?.ApiAcquiredAtUtc ??
+            record.LifecycleTimestamps?.UdpReceivedAtUtc ??
+            record.LifecycleTimestamps?.ApiAcquiredAtUtc ??
+            record.ContinuationReadAtUtc ??
+            record.ContinuationReadFailureAtUtc ??
+            record.Operations?.LastOrDefault()?.CompletedAtUtc ??
+            record.ActionEvidence?.LastOrDefault()?.AtUtc ??
+            record.CompletedAtUtc;
+    }
 
     private sealed record RuntimeMatchLoopDiagnosticEvent(
         int SchemaVersion,

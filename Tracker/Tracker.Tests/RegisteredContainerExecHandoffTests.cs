@@ -7,6 +7,7 @@ using Microsoft.Extensions.Hosting;
 
 namespace Tracker.Tests;
 
+/// <summary>登録済みコンテナの所有確認、識別情報の引き渡し、診断用の記録範囲を検証します。</summary>
 public sealed class RegisteredContainerExecHandoffTests
 {
     private const string ResourceId = "duck-event-key-opaque";
@@ -59,6 +60,7 @@ public sealed class RegisteredContainerExecHandoffTests
         Assert.Null(target);
     }
 
+    /// <summary>指定した Docker エンジンと対象の完全なコンテナ ID を照合し、RuntimeHost の制御コマンドで識別情報を渡すことを確認します。</summary>
     [Fact]
     public async Task ChecksExplicitEngineAndOwnedFullIdBeforeStructuredExec()
     {
@@ -83,6 +85,7 @@ public sealed class RegisteredContainerExecHandoffTests
             runner.RelayArguments);
     }
 
+    /// <summary>所有を確認したコンテナで DebugHost の制御コマンドを呼び、起動 ID を受け取ることを確認します。</summary>
     [Fact]
     public async Task DebugHostRelayIsAllowedOnlyThroughTheExistingOwnedIdentityExec()
     {
@@ -100,6 +103,7 @@ public sealed class RegisteredContainerExecHandoffTests
             runner.RelayArguments);
     }
 
+    /// <summary>経過の記録を有効にしても、時刻・処理段階・結果だけを残し、識別子やコマンド名を含めないことを確認します。</summary>
     [Fact]
     public async Task SafeTraceRecordsOnlyHandoffStagesAndOutcomesWhenEnabled()
     {
@@ -172,6 +176,7 @@ public sealed class RegisteredContainerExecHandoffTests
         }
     }
 
+    /// <summary>RuntimeHost の起動 ID が変わると、検出した起動 ID と次の世代で引き渡しを再試行することを確認します。</summary>
     [Fact]
     public async Task RuntimeHostBootChangeRetriesWithTheNextGeneration()
     {
@@ -192,6 +197,7 @@ public sealed class RegisteredContainerExecHandoffTests
         Assert.Equal(new string?[] { "boot-old", "boot-new" }, runner.ExpectedBootIds);
     }
 
+    /// <summary>所有者が一致しないコンテナでは、中継コマンドを実行せず引き渡し結果を返さないことを確認します。</summary>
     [Fact]
     public async Task RejectsOwnerMismatchWithoutStartingExec()
     {
@@ -205,6 +211,7 @@ public sealed class RegisteredContainerExecHandoffTests
         Assert.Empty(runner.RelayArguments);
     }
 
+    /// <summary>RuntimeHost 単独の指定だけでは、所有ラベルを付けずデスクトップ用の引き渡しサービスも登録しないことを確認します。</summary>
     [Fact]
     public async Task RuntimeHostOnlyDoesNotImplyDesktopBridgeOptIn()
     {
@@ -221,6 +228,7 @@ public sealed class RegisteredContainerExecHandoffTests
         Assert.Empty(serviceProvider.GetServices<IHostedService>().OfType<ContainerIdentityHandoffService>());
     }
 
+    /// <summary>デスクトップ用の中継を明示的に有効にすると、実行 ID と役割のラベルを付けて引き渡しサービスを登録することを確認します。</summary>
     [Fact]
     public async Task ExplicitDesktopBridgeOptInEmitsOwnerLabelsAndRegistersProductionHandoffService()
     {
@@ -242,6 +250,7 @@ public sealed class RegisteredContainerExecHandoffTests
         Assert.Single(serviceProvider.GetServices<IHostedService>().OfType<ContainerIdentityHandoffService>());
     }
 
+    /// <summary>記録先を指定すると、通知が届く前のサービス開始とその後の停止を順に記録することを確認します。</summary>
     [Fact]
     public async Task SafeTracePathFromConfigurationRecordsServiceStartBeforeNotificationsAndStop()
     {

@@ -4,10 +4,36 @@ using Duck.Testing.RefereeDriver;
 
 namespace Tracker.Tests;
 
+/// <summary>試合制御の状態を WebSocket から読み取る際の分割受信、制限と接続の後片付けを検証します。</summary>
 public sealed class GameControllerStateTransportTests
 {
     private const string HaltJson =
         """{"matchState":{"command":{"type":"HALT","forTeam":"UNKNOWN"},"gameState":{"type":"HALT"}}}""";
+
+    /// <summary>継続状態は取得時刻の有無にかかわらず、指定した接続で同じ審判状態を読む。</summary>
+    [Fact]
+    public async Task ControlClientUsesConfiguredConnectionForBothContinuationReads()
+    {
+        var endpoint = new Uri("ws://127.0.0.1:0/api/control");
+        var calls = new List<Uri>();
+        var client = new GameControllerWebSocketControlClient(endpoint, (uri, token) =>
+        {
+            token.ThrowIfCancellationRequested();
+            calls.Add(uri);
+            return Task.FromResult<WebSocket>(new ScriptedSocket(Text(HaltJson),
+                Text("""{"gcState":{"continueActions":[]}}""")));
+        }, (_, _) => { });
+
+        var untimed = await client.ReadContinuationStateAsync(CancellationToken.None);
+        var timed = await client.ReadContinuationStateWithTimingAsync(CancellationToken.None);
+
+        Assert.Equal(new[] { endpoint, endpoint }, calls);
+        Assert.NotNull(untimed);
+        Assert.Equal("Halt", untimed.Command);
+        Assert.Equal(untimed.Command, timed.State?.Command);
+        Assert.Equal(untimed.Phase, timed.State?.Phase);
+        Assert.NotNull(timed.AcquiredAtUtc);
+    }
 
     /// <summary>UTF8文字の途中で分かれたTextも、完成messageを組み立ててから正規化する。</summary>
     [Fact]
@@ -262,7 +288,8 @@ public sealed class GameControllerStateTransportTests
         var clock = new ManualReadClock();
         var release = NewSignal();
         using var cancellation = new CancellationTokenSource();
-        using var socket = new ScriptedSocket(new Frame(Encoding.UTF8.GetBytes(HaltJson), Release: release.Task));
+        using var socket = new ScriptedSocket(new Frame(Encoding.UTF8.GetBytes(HaltJson), Release: release.Task,
+            IgnoreCancellationUntilRelease: true));
         var timeout = TimeSpan.FromSeconds(2);
         var events = new List<GameControllerStateReadDiagnostic>();
         var read = StartTimedRead(CreateClient(socket,
@@ -273,6 +300,8 @@ public sealed class GameControllerStateTransportTests
             await socket.ReceiveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             clock.Advance(timeout);
             await cancellation.CancelAsync();
+            Assert.False(read.IsCompleted);
+            release.TrySetResult();
 
             var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);
             var diagnostic = Assert.Single(events);
@@ -514,6 +543,7 @@ public sealed class GameControllerStateTransportTests
         Assert.True(diagnostic.ObservedAtUtc < socket.CloseCompletedAtUtc);
     }
 
+    /// <summary>32 KiB の注記を含む試合履歴を分割受信しても、既定の制限内で試合状態と続行状態のどちらからも HALT 指令を読み取り、何も送信せず接続を閉じることを確認します。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

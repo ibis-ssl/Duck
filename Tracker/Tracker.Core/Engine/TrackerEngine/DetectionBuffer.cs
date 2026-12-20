@@ -8,15 +8,16 @@ public sealed partial class TrackerEngine
     /// <summary>
     /// SSL_DetectionFrame を event-time buffer 用の immutable snapshot に変換する。
     /// </summary>
-    private static BufferedDetection CreateBufferedDetection(SSL_DetectionFrame detection)
+    private BufferedDetection CreateBufferedDetection(SSL_DetectionFrame detection)
     {
         return new BufferedDetection(
             detection.FrameNumber,
             detection.CameraId,
             ConvertSecondsToNanoseconds(SelectEventTimeSeconds(detection)),
-            detection.Balls.ToList(),
-            detection.RobotsYellow.ToList(),
-            detection.RobotsBlue.ToList());
+            cameraUpdates ? detection.Balls.Clone() : detection.Balls.ToList(),
+            cameraUpdates ? detection.RobotsYellow.Clone() : detection.RobotsYellow.ToList(),
+            cameraUpdates ? detection.RobotsBlue.Clone() : detection.RobotsBlue.ToList(),
+            robotSession.NextArrival());
     }
 
     /// <summary>
@@ -45,6 +46,14 @@ public sealed partial class TrackerEngine
     {
         return detection.TCapture > 0 ? detection.TCapture : detection.TSent;
     }
+
+    private IOrderedEnumerable<BufferedDetection> OrderedDetections() =>
+        pendingDetections.OrderBy(detection => detection.EventTimestampNs)
+            .ThenBy(detection => detection.CameraId)
+            .ThenBy(detection => detection.SourceFrameNumber);
+
+    private List<BufferedDetectionGroup> OrderedGroups(long mergeWindowNs) =>
+        BuildDetectionGroups(OrderedDetections().ToList(), mergeWindowNs);
 
     /// <summary>
     /// event time 順の detection を merge window 単位の committed frame 候補へまとめる。
@@ -100,7 +109,8 @@ public sealed partial class TrackerEngine
         long EventTimestampNs,
         IReadOnlyList<SSL_DetectionBall> Balls,
         IReadOnlyList<SSL_DetectionRobot> RobotsYellow,
-        IReadOnlyList<SSL_DetectionRobot> RobotsBlue);
+        IReadOnlyList<SSL_DetectionRobot> RobotsBlue,
+        long ArrivalOrder);
 
     /// <summary>
     /// merge window 内で同じ world frame に統合する detection group。

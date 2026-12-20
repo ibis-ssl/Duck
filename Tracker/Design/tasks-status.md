@@ -4,6 +4,14 @@
 
 ## 現在の作業
 
+### 試合録画と通常再生（課題 #177）
+
+| 対象・規模 | 前提 | 終了条件 |
+| --- | --- | --- |
+| 試合録画、通常再生、記録時の条件での再計算（中） | [課題 #177](https://github.com/ibis-ssl/Duck/issues/177)、[下書き PR #178](https://github.com/ibis-ssl/Duck/pull/178)、固定起点 `f1d8ead6509e8abef7302b2e920b46fb5e2b336a`。 | [試合録画と通常再生の設計](DebugHost/match-recording-design.md)の受け入れ条件 AC-01 から AC-04 を検証する。 |
+
+下書きの対象コミットを固定し、録画と記録時条件での再計算に必要な実装・テストを取り込んだ。保存した追跡状態・判定結果の通常再生、録画中の実効設定変更と再計算、ホスト障害時の確定防止を候補に追加した。起動診断（課題 #151）、判断領域の指定機能（課題 #27）、過去形式の変換は対象外。
+
 ### 試合制御中継サービスの終了処理（課題 #181 / 下書き PR #182）
 
 | 対象・規模 | 前提 | 終了条件 |
@@ -52,6 +60,13 @@
 | `I147-OPTIMIZE` | 近接重複判定の割り当て削減（小） | 先行PRの作業ブランチを統合先とする別ブランチと下書きPRを、製品変更前に課題へ紐付ける。 | 境界と順序の回帰試験、同じ入力・設定での出力一致と実測前後、通常・独立レビューを確認する。通信構成は対象外。 |
 
 分割範囲と未検証は[作業計画](../../reports/issue147-measurement-plan-20261119.md)を参照。先行の[下書きPR148](https://github.com/ibis-ssl/Duck/pull/148)は `main` を統合先とし、課題を閉じない参照であることを確認した。後続の[下書きPR149](https://github.com/ibis-ssl/Duck/pull/149)は先行の作業ブランチを統合先とする。計測ツールの `-c Release` でのビルド、局所24件、実記録の件数と出力ハッシュの照合が成功した。通常レビューの必須3件に加え、独立レビューで見つかった受信順の問題を修正した。以後の検証と判定は各PRと報告書に記録する。課題の統合・完了判定は別途行う。
+
+### 設定合成の設計（課題150）
+
+| 作業番号 | 対象・規模 | 前提 | 終了条件 |
+| --- | --- | --- | --- |
+| `I150-DESIGN` | 独立ライブラリと単体・開発の設定合成設計（中） | [課題150](https://github.com/ibis-ssl/Duck/issues/150)。性能改善の課題147と独立。基準は `d215ec0c3b9daef978bf889c15addbe97623da59`。 | [設計案](../../Configuration/Design/configuration-composition-design.md)を設計専用の下書きPRで本人に提示する。後勝ちの値合成、型付き引数、条件、出典、確認表示と起動前検証を記載。製品実装・依存導入・統合は行わず、課題は継続する。 |
+| `I150-CONTRACT-TEST` | 設計と対応する最小限の契約試験（小） | `I150-DESIGN` の案を基準に別の変更範囲で作成する。 | 複数・入れ子の取り込み、型付き引数と明示値の優先、条件、未知キー、循環、後勝ちと出典、型不整合、Aspire 不要の境界を表す。製品未実装で実行不能の項目と試験側で実行可能な項目を区別し、自動検証へ意図的な失敗を加えない。設計案の承認や課題完了とは扱わない。 |
 
 ### 起動手順の移行（課題128）
 
@@ -192,7 +207,7 @@ I81-Gで外部変更・未承認成果物・標準APIの不足を確認した場
 - 状態: 設計更新済み。シミュレータとCraneは配布済みのDockerイメージを使い、Duckは開発用計算機上の `Tracker.RuntimeHost` としてAspireから一括起動する。TIGERs / ER-Forceの追跡器と `Tracker.DebugHost` を加えた比較用の起動構成に加え、TIGERsのAIとCraneを対戦させる構成も設計した。PR #28 の既存独立最終レビューは対戦機能を加える前の版が対象だった。2026-11-02に今回の設計追補を同じレビュー担当が確認し、`HALT`時の遷移指摘を修正した後、設計差分は合格した。試合開始の実装と実通信受入は後続課題に残る。`ASPIRE-002` は実装済みで、AppHostの骨格と `duck` = `Tracker.RuntimeHost` という起動時の構成要件を、試験を先に作る手法で定めた。`ASPIRE-005` は基本構成の実装と準備確認を継続中。
 - 規模: 中
 - 依存関係: 課題 #18、課題 #14、既存の `Tracker.RuntimeHost` と `sim` 設定。
-- 完了条件:
+- 完了条件
   - シミュレータ、Crane、`cm4-sim`、Duckの実行方法と役割を定める。
   - Craneは `ghcr.io/ibis-ssl/crane:scenario-<commit SHA>` の版を固定して使い、Duck側ではビルドしない。
   - ER-ForceのSSL-VisionからCraneまでの制御指令の経路を定める。
@@ -229,7 +244,9 @@ I81-Gで外部変更・未承認成果物・標準APIの不足を確認した場
 - `ASPIRE-004A` 実装報告書: `reports/pr28-aspire-004a-implementation-20260930.md`
 - 2026-09-30 の `ASPIRE-004A` 完了: `game-controller` を `robocupssl/ssl-game-controller:3.20.3` で追加し、Dockerの `--network host` 指定、固定した `ContainerImageAnnotation.Tag`、`224.5.23.1:11003` の単一送信元をAppHostに設定した。`referee-driver` で11003を受信し、初期 `HALT` と命令番号 `CommandCounter` の変化を確かめる。`ws://127.0.0.1:8082/api/control` に `NEXT_COMMAND` を送り、必要な場合は `FORCE_START` / `NORMAL_START` も送信して、試合進行を示す指令への遷移を確認する。Dockerを使わない関連試験と `AppHostApplicationModelTests` は、親側の最新履歴を取り込んだ後に17件中17件成功した。
 - 2026-09-30 の `ASPIRE-004A` 回帰確認: `Tracker.Tests` 全体は親側の最新履歴取り込み後 346 件中 335 件成功、11 件失敗。失敗 11 件は `ASPIRE-004A` 差分を含まない設計側の `HEAD` `65ff0bc` でも同じ 11 件が失敗し、代表例は `CaptureOn` が `tracker-snapshot-alignment.jsonl` に記録するトラッカー状態の時刻合わせ情報を読み取る際に、別の処理がファイルを使用中だったため、`ASPIRE-004A` 起因の新規回帰とは判定しない。
-- 2026-11-14 の作業開始時点: `ASPIRE-008` (#58) で PR #28 の最終レビュー、進捗同期、提出準備を進める。#55 Linux と #56 Windows は各Issueに記録された範囲で closed/completed、#57 macOS は非対応として `not_planned`、#58 と PR #28 は open。PR #28 の開始時点の HEAD は `6bd1ca6add4b8498153b0d61e5347a663c6ee50e`、一致する CI run `43579056215` は `.NET tests` success、Linux NET-002 / full-stack の2 jobsは skipped だった。最終レビュー結果と後続CIは PR #28 に記録する。
+- 2026-11-14 の `ASPIRE-008`（#58）着手時点で、#55（Linux）と #56（Windows）は各課題に記録した範囲で完了として閉じていた。#57（macOS）は非対応として閉じた（`not_planned`）。#58 と PR #28 は開いたままだった。
+  当時の PR #28 の先頭コミットは `6bd1ca6add4b8498153b0d61e5347a663c6ee50e`。このコミットの CI 実行 `43579056215` では `.NET tests` が成功した。Linux の NET-002（通信経路の確認）と full-stack（構成全体の受け入れ試験）の2件は実行しなかった。
+  この作業では、PR #28 の最終レビュー、進捗の同期、提出準備を進める。最終レビューとその後の CI の結果は PR #28 に記録する。
 - 2026-10-05 時点の直近の実装・検証記録: `ASPIRE-004A` では試合管理用の起動対象、`referee-driver` の状態遷移、UDP 11003を受信する `UdpRefereeCommandSource`、`GameControllerWebSocketControlClient` による制御と対象試験を実装した。当時は `ASPIRE-005` を継続し、準備完了確認と実際の通信による基本構成の一括受入を進めていた。一部の起動確認が通ったが、一括受入は未完了だった。
 
 ## 実装作業の分割（2026-09-29）
@@ -277,7 +294,7 @@ PR #28 の設計にある `ASPIRE-002` から `ASPIRE-005`、`ASPIRE-006A` か�
 - 状態: PR #20 の文書範囲は独立最終レビュー完了（`pass_with_held`）。5設計書は2,142 / 2,142件、3 READMEは528 / 528件を対応済みで、文書範囲の阻害指摘は0。保留は`#25`の製品実装課題だけで、`fix/pr20-diagnostics-sample-runtime` に分離済み。
 - 規模: 中
 - 依存関係: `DOC-LINT-002`、承認済み許可語、共有文書検査器の修正。
-- 完了条件:
+- 完了条件
   - ソースコードに現れる名称、実際の表示名、設定名など英語で保持すべき表記と、通常の説明文を区別し、説明文の不要な英語を読みやすい日本語へ直す。
   - 長文入力、脚注、許可語の境界、日本語に隣接する英語、検査対象列挙の不整合を修正し、文書検査器が対象全文を途中停止や見逃しなく検査できるようにする。
   - 一般的な漢字語を許可一覧へ大量登録して通す方法、未承認語の一括許可、本文の検査除外への退避は行わない。
@@ -321,17 +338,17 @@ PR #28 の設計にある `ASPIRE-002` から `ASPIRE-005`、`ASPIRE-006A` か�
 - 状態: 当時は PR #19 公開中
 - 規模: 中
 - 依存関係: `RUNTIME-HOST-011` の完了。
-- 完了条件:
+- 完了条件
   - `Tracker.CaptureReplay` がキャプチャーの保存先を入力として、SSL-Vision検出パケットの受信周期と、`ibis tracker` の出力周期および時刻差を同じ出力で比較できる。
   - 出力は今回のキャプチャー固有ではなく、次回以降の遅延、古い状態が残る問題、周期の調査に再利用できる操作名と概要 / 詳細の形式にする。
   - 指定キャプチャー `/home/ibis/ssl/IbisDuck/Tracker/Tracker.DebugHost/bin/Debug/net10.0/packet-captures/ssl-vision-packets-20260514T132706328Z-4a19e61b92c443929f91eccdff3512c9` で、SSL-Vision検出パケットの受信時刻よりも `ibis tracker` の出力が遅れて見える原因を報告書に記録する。
   - 対象を絞ったテスト、`Tracker.CaptureReplay` のビルド、専用のレビューを通し、進捗文書を同期する。
-  - 実装証跡:
+  - 実装証跡
     - `reports/capture-replay-001-latency-investigation-20260516185833.md`
     - `dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --filter FullyQualifiedName~CaptureReplayTests -m:1 /nr:false` は 11 件成功。
     - `dotnet build Tracker/Tracker.CaptureReplay/Tracker.CaptureReplay.csproj -m:1 /nr:false` は警告 0 件 / エラー 0 件。
     - 指定キャプチャーでは通常設定 `ReorderWindowNs=100ms` で `avgCommitLagMs=111.813` / `maxCommitLagMs=117.302`。`--reorder-window-ns 0` の対照実行では `avgCommitLagMs=15.812` / `maxCommitLagMs=20.842` まで下がることを確認した。
-  - レビュー証跡:
+  - レビュー証跡
     - `reports/pr19-review-capturereplay-20260516200807.md`
     - `reports/pr19-review-docs-tracking-20260516200807.md`
     - `Tracker.CaptureReplay` の範囲には、完了を妨げる指摘はなかった。`ReceivedAt` を基準とする遅延の説明には、完了を妨げない懸念があり、READMEと調査報告の文言を修正した。
@@ -342,18 +359,18 @@ PR #28 の設計にある `ASPIRE-002` から `ASPIRE-005`、`ASPIRE-006A` か�
 - 状態: 当時は PR #19 公開中
 - 規模: 小
 - 依存関係: `RUNTIME-HOST-011` の完了。
-- 完了条件:
+- 完了条件
   - `Tracker.RuntimeHost` が `--profile <name>` と `--profile=<name>` を受け取り、`Tracker:ActiveProfileName` より優先して設定プロファイルを選択できる。
   - `--profile` 引数が未指定の場合は、既存の `appsettings.json` の `Tracker:ActiveProfileName` による動作を維持する。
   - 不正な `--profile` 指定は起動時に明示失敗する。
   - 対象を絞ったテスト、`Tracker.RuntimeHost` のビルド、専用のレビューを通し、進捗文書を同期する。
-  - 実装証跡:
+  - 実装証跡
     - `reports/runtime-host-012-cli-profile-20260516195943.md`
     - `dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --filter "FullyQualifiedName~RuntimeHostOperationLoopTests|FullyQualifiedName~RuntimeHostScaffoldContractTests" -m:1 /nr:false` はレビュー指摘の修正後に 17 件成功。
     - `dotnet build Tracker/Tracker.RuntimeHost/Tracker.RuntimeHost.csproj -m:1 /nr:false` は警告 0 件 / エラー 0 件。
     - コマンドラインの解析は、`Microsoft.Extensions.Configuration.CommandLine` の設定読込機能と、引数名から設定キーへの対応表で実装した。
     - `--profile` / `--profile=` に値がない場合は、リポジトリ内の `appsettings.json` を読み込む実際の起動経路でも `ArgumentException` で即終了することを確認した。
-  - レビュー証跡:
+  - レビュー証跡
     - `reports/pr19-review-runtimehost-profile-20260516200807.md`
     - `reports/pr19-review-runtimehost-profile-r2-20260516201757.md`
     - 初回レビューの重大指摘は修正済み。2回目のレビューで指摘がなく、完了としてよいことを確認した。
@@ -364,7 +381,7 @@ PR #28 の設計にある `ASPIRE-002` から `ASPIRE-005`、`ASPIRE-006A` か�
 - 状態: PR #20 公開中、追加整備は `DOC-LINT-003` で追跡
 - 規模: 小
 - 依存関係: なし
-- 完了条件:
+- 完了条件
   - リポジトリの最上位ディレクトリから文書検査を実行できる `npm` の実行コマンドを追加する。
   - `textlint` が利用者編集対象の `*.md` 全般に実行され、文書の表記揺れや文章規則を検出できる。
   - `cspell` が利用者の編集対象である `*.md` 全般を検査し、専用の許可一覧にない英単語がある場合は失敗する。
@@ -373,11 +390,11 @@ PR #28 の設計にある `ASPIRE-002` から `ASPIRE-005`、`ASPIRE-006A` か�
   - 生成物、外部からの取り込み資料、ビルド出力など、利用者の編集対象ではない文書は明示的に除外する。
   - 文書検査の導入意図、環境構築、実行方法、許可一覧の更新手順、対象と除外を、リポジトリ内の手順書に残す。
   - 委任した担当者による実装、検証、専用のレビューを通し、進捗文書を同期する。
-  - 実装証跡:
+  - 実装証跡
     - `reports/doc-lint-001-implementation-20260516221628.md`
     - `reports/doc-lint-001-prh-integration-20260517104319.md`
     - `textlint-rule-prh` を `textlint` に追加し、表記揺れ辞書 `tools/lint/prh.yml` を文書検査に組み込んだ。初期辞書では具体的な表記統一規則を登録しない。
-  - レビュー証跡:
+  - レビュー証跡
     - `reports/doc-lint-001-review-20260516233048.md`
     - 当時の全範囲の文書検査は、既存文書の未登録語を大量に許可して勝手に通さないため、意図的に失敗のままとした。専用の許可一覧の内容変更には、利用者の明示的な確認が必要。
 
@@ -387,18 +404,18 @@ PR #28 の設計にある `ASPIRE-002` から `ASPIRE-005`、`ASPIRE-006A` か�
 - 状態: PR #20 公開中、追加整備は `DOC-LINT-003` で追跡
 - 規模: 中
 - 依存関係: `DOC-LINT-001` の文書検査対象列挙と許可一覧設定。
-- 完了条件:
+- 完了条件
   - SudachiPy と辞書の Python 依存物を、リポジトリ内の環境構築手順に残す。
   - 利用者編集対象の文書から、英字語、片仮名語、漢字を含む日本語語彙を抽出し、頻度と出現元を集計できる。
   - SudachiPy の正規形、読み、品詞を語彙再構築の候補情報として出力できる。
   - 許可一覧検査が、日本語語彙を文字種正規表現だけではなく SudachiPy の形態素単位で扱える。
   - 対象文書の直接指定と変更分指定を維持する。
   - `namespace` / `ネームスペース` / `名前空間` のような意味対応は自動確定せず、候補として提示し、最終的な許可一覧更新は利用者の明示確認に委ねる。
-- 実装証跡:
+- 実装証跡
   - `reports/doc-lint-002-sudachipy-vocabulary-20260517104319.md`
   - `lint:md:vocab` は `tools/lint/README.md` 直接指定で頻度降順の語彙一覧を出力した。
   - `lint:md:whitelist` は SudachiPy 版へ切り替えた。当時は漢字語の検出により、許可一覧の内容では意図的に失敗していた。
-- レビュー証跡:
+- レビュー証跡
   - `reports/doc-lint-002-review-20260517104319.md`
   - `reports/doc-lint-002-review-r2-20260517104319.md`
   - 初回レビューでは、`--stdin` で対象を絞った検査の互換性に、完了を妨げる指摘があった。修正後の2回目のレビューでは指摘なし。
@@ -406,101 +423,101 @@ PR #28 の設計にある `ASPIRE-002` から `ASPIRE-005`、`ASPIRE-006A` か�
 ## 完了済み作業
 
 - `RUNTIME-HOST-001`: `Tracker.RuntimeHost` / `Tracker.DebugHost` の分離方針と設計資料の統合を完了した。設計資料と進行中の作業を管理する文書を `Tracker/Design/` へ統合し、両者の命名、責務境界、将来の自動レフェリーの組み込み、処理周期の分離、旧ログとの互換性を必須としないこと、`BreakingChanges` が不要であることを設計に固定した。`gpt-5.5 high` による初回レビューの阻害指摘2件を修正し、2回目には指摘なしを確認した。下書き PR #17 を作成した。
-  - レビュー証跡:
+  - レビュー証跡
     - `reports/runtime-host-001-design-review-20260514155548.md`
     - `reports/runtime-host-001-design-fix-20260514160144.md`
     - `reports/runtime-host-001-design-review-r2-20260514160734.md`
 - `RUNTIME-HOST-002`: 両プロジェクトの依存境界を検査する契約テストを追加した。`Tracker.RuntimeHost` が `Tracker.DebugHost` / `Tracker.Server` / Web UI / 診断再生 UI のプロジェクトを参照しないこと、そのソースコードが診断ログ / 再生 / Blazor UI の名前空間を直接参照しないこと、`Tracker.DebugHost` が読み取りを担当することを、実装に先行する失敗テストで固定した。
-  - 実装証跡:
+  - 実装証跡
     - `reports/runtime-host-002-implementation-20260514163841.md`
     - `reports/runtime-host-002-boundary-context-20260514164124.md`
     - `dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --filter FullyQualifiedName~RuntimeHostDependencyBoundaryContractTests -m:1 /nr:false` は3件失敗 / 0件成功。当時は `Tracker.RuntimeHost` のプロジェクトとソースコードのディレクトリ、および `Tracker.DebugHost` のディレクトリが存在せず、意図した契約テストの検証失敗になっていた。
-  - レビュー証跡:
+  - レビュー証跡
     - `reports/runtime-host-002-review-20260514164528.md`
     - `reports/runtime-host-002-review-fix-20260514164850.md`
     - `reports/runtime-host-002-review-r2-20260514165133.md`
     - 2回目のレビューで阻害指摘なし。`Tracker.DebugHost` が追跡処理の周期を担当するかの検査に使う目印については、将来の誤検出の可能性を保留事項として記録した。
 - `RUNTIME-HOST-003`: 診断情報の採取周期に関する境界条件と、旧形式では機能が制限される条件を追加した。診断情報の採取周期が追跡フレームの確定周期や `WorldFrameCommitted` に依存しないこと、診断画面の `Vision Input` が診断記録ファイルから復元されること、旧形式の描画用スナップショットを保存する補助ファイルは非対応または機能制限付きで扱うことを、実装に先行する失敗テストで固定した。設計文書の作業参照も固定一覧へ同期した。
-  - 実装証跡:
+  - 実装証跡
     - `reports/runtime-host-003-implementation-20260514165750.md`
     - `reports/runtime-host-003-boundary-context-20260514165750.md`
     - `dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --filter FullyQualifiedName~RuntimeHostDiagnosticsSampleBoundaryContractTests -m:1 /nr:false` は3件失敗 / 0件成功。`RuntimeHostDiagnosticsSampleBoundaryContractTests` はビルド済みで、診断記録ファイルと旧形式の機能制限表示が未実装であることを、検証の失敗として固定している。
-  - レビュー証跡:
+  - レビュー証跡
     - `reports/runtime-host-003-review-20260514170652.md`
     - レビューで阻害指摘なし。診断記録ファイルの保存形式と、SSL-Vision検出データを表すDTO の詳細は、`RUNTIME-HOST-007`の実装時に確認する保留事項として記録した。
 - `RUNTIME-HOST-004`: `Tracker.Server` を `Tracker.DebugHost` というプロジェクト名、名前空間、起動経路へ変更した。使用中のプロジェクト、名前空間、起動経路、README、`Duck.slnx` とプロジェクトの参照、`Tracker.CaptureReplay` とテストからの参照を `Tracker.DebugHost` に揃え、既存の診断用機能の正常動作を維持した。
-  - 実装証跡:
+  - 実装証跡
     - `reports/runtime-host-004-implementation-20260514171550.md`
     - `reports/runtime-host-004-rename-impact-20260514171550.md`
     - `reports/runtime-host-004-verification-20260514172634.md`
     - 実装前: `dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --filter FullyQualifiedName~RuntimeHostDebugHostRenameContractTests -m:1 /nr:false` は3件失敗 / 0件成功。`Tracker.DebugHost` のフォルダとプロジェクトが存在せず、使用中の参照も未更新であることを、検証の失敗として確認した。
     - 実装後: 同じ対象のテストは 3 件成功。`dotnet build Tracker/Tracker.DebugHost/Tracker.DebugHost.csproj -m:1 /nr:false`、`dotnet build Tracker/Tracker.CaptureReplay/Tracker.CaptureReplay.csproj -m:1 /nr:false`、`dotnet build Duck.slnx -m:1 /nr:false` は成功した。
-  - レビュー証跡:
+  - レビュー証跡
     - `reports/runtime-host-004-review-20260514172921.md`
     - レビューで阻害指摘なし。`Tracker.Tests` 全体は、`RUNTIME-HOST-002` / `RUNTIME-HOST-003` の既存の失敗テストがあるため、当時は未実行とした。
 - `RUNTIME-HOST-005`: トラッカーの周期処理で共有する実行時の責務を `Tracker.Core/Runtime` へ抽出した。`TrackerCoordinator`、`ITrackerPacketPublisher`、`TrackerPublisherOptions`、`TrackedSnapshot`、`TrackedSnapshotStore`、`UdpTrackerPacketPublisher` を UI に依存しない `Tracker.Core` の実行時処理へ移し、`Tracker.DebugHost` は UDP のデコード、未加工入力の保存、キャプチャーの後に `TrackerCoordinator` を呼ぶ接続部分とした。旧診断ログと描画用スナップショットを保存する補助ファイルの生成は共通の周期処理から外し、性能を優先して `Tracker.RuntimeHost` から再利用できる責務境界を固定した。
-  - 実装証跡:
+  - 実装証跡
     - `reports/runtime-host-005-implementation-20260514180031.md`
     - `reports/runtime-host-005-verification-20260514180308.md`
     - `dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --filter "FullyQualifiedName~RuntimeHostSharedOperationLoopBoundaryTests|FullyQualifiedName~TrackerCoordinatorFrameFlowTests|FullyQualifiedName~TrackerCoordinatorResetAndProfileTests|FullyQualifiedName~TrackerProfileRequestServiceTests|FullyQualifiedName~TrackerCoordinatorDiagnosticsCaptureTests" -m:1 /nr:false` は 15 件成功。
     - `dotnet build Tracker/Tracker.Tests/Tracker.Tests.csproj -m:1 /nr:false` は成功し、`git diff --check` も成功した。
-  - レビュー証跡:
+  - レビュー証跡
     - `reports/runtime-host-005-review-20260514180308.md`
     - レビューで阻害指摘なし。`Tracker.DebugHost` の UI を読み取り側へ分離すること、診断記録ファイル、`Tracker.RuntimeHost` の起動に必要な最小構成は、`RUNTIME-HOST-006` 以降へ残す。
 - `RUNTIME-HOST-006`: `Tracker.DebugHost` のライブ表示を、スナップショットを読む側の責務へ分離した。`VisionLiveDisplaySnapshotProvider` が1回の描画更新で SSL-Vision検出データ、自前トラッカー、外部トラッカーそれぞれのスナップショットを固定する。`Home.razor` は未加工入力と追跡結果の保存先を直接受け取らず、同じ合成スナップショットから `Raw` / `Tracked` / `Compare` を作る。`ExternalTrackerSnapshotStore` は `MultiTrackerManager` の更新通知からパケットと付随情報を複製した DTO を保持し、描画処理が管理処理の変更可能な状態を直接読まない構造にした。
-  - 実装証跡:
+  - 実装証跡
     - `reports/runtime-host-006-boundary-context-20260514181333.md`
     - `reports/runtime-host-006-implementation-20260514182342.md`
     - `reports/runtime-host-006-verification-20260514182549.md`
     - `dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj --filter "FullyQualifiedName~RuntimeHostDebugHostReadSideSnapshotBoundaryTests|FullyQualifiedName~VisionLiveComparisonViewStateTests|FullyQualifiedName~TrackedVisionViewStateTests" -m:1 /nr:false` は 18 件成功。
     - `dotnet build Tracker/Tracker.DebugHost/Tracker.DebugHost.csproj -m:1 /nr:false` と `dotnet build Tracker/Tracker.Tests/Tracker.Tests.csproj -m:1 /nr:false` は成功し、`git diff --check` も成功した。
-  - レビュー証跡:
+  - レビュー証跡
     - `reports/runtime-host-006-review-20260514182549.md`
     - レビューで阻害指摘なし。診断記録ファイルと `Tracker.RuntimeHost` の起動に必要な最小構成は、`RUNTIME-HOST-007` 以降へ残す。
 - `RUNTIME-HOST-007`: `Tracker.DebugHost`に診断記録ファイルを高速に読み書きする経路を実装した。UI に依存しない `DiagnosticsSampleHostedService` が `VisionReceiver:PacketCapture:DiagnosticsSampleIntervalMilliseconds` に従って、最新の未加工入力と追跡結果のスナップショットを `diagnostics-samples.jsonl` へ保存する。診断再生と `Field` では、診断記録ファイルを参照する際に対象件数を制限し、パケット内容の要約を主に使う。旧形式の描画用スナップショットを保存する補助ファイルしか持たないキャプチャーは非対応または機能制限付きで扱い、高負荷な互換経路は復活させない。
-  - 実装証跡:
+  - 実装証跡
     - `reports/runtime-host-007-implementation-20260514184219.md`
     - `reports/runtime-host-007-review-fix-20260514185807.md`
     - `reports/runtime-host-007-configurable-sample-interval-20260514191628.md`
     - `reports/runtime-host-007-verification-20260514184527.md`
     - 対象と影響範囲を絞ったテスト、`Tracker.DebugHost` と `Tracker.Tests` のビルド、`git diff --check` は、委任した担当者の報告で成功を確認した。
-  - レビュー証跡:
+  - レビュー証跡
     - `reports/runtime-host-007-review-20260514184501.md`
     - `reports/runtime-host-007-review-r2-20260514190459.md`
     - `reports/runtime-host-007-review-r3-20260514191820.md`
     - `reports/runtime-host-007-review-r4-20260514192425.md`
     - 初回レビューの阻害指摘2件を修正し、2回目・3回目・4回目のレビューでは指摘なしを確認した。
 - `RUNTIME-HOST-008`: `Tracker.RuntimeHost` が画面なしで起動するための最小構成と設定を追加した。プロジェクト、`Program`、設定と DI の初期化処理、`Duck.slnx` への登録を追加し、Web UI / 診断再生 / キャプチャー確認画面を持たずに起動できる構成を作った。`RuntimeHost:OperationLoopIntervalMilliseconds` を設定として公開し、0以下では起動時の設定検証が失敗する契約を追加した。
-  - 実装証跡:
+  - 実装証跡
     - `reports/runtime-host-008-implementation-20260514192917.md`
     - `RUNTIME-HOST-008` に対象を調整したテストは7件成功。広い範囲のテストは23件成功 / 1件失敗で、失敗した1件は、この作業の範囲外にある既存の `Tracker.DebugHost` の周期処理の責務に関する検証だと、レビューで確認した。
     - `dotnet build Tracker/Tracker.RuntimeHost/Tracker.RuntimeHost.csproj -m:1 /nr:false`、`dotnet build Tracker/Tracker.Tests/Tracker.Tests.csproj -m:1 /nr:false`、`git diff --check` は、委任した担当者の報告で成功を確認した。
-  - レビュー証跡:
+  - レビュー証跡
     - `reports/runtime-host-008-review-20260514193633.md`
     - `reports/runtime-host-008-review-fix-20260514194021.md`
     - `reports/runtime-host-008-review-r2-20260514194042.md`
     - 初回レビューで完了を妨げていた XML の概要コメントを修正し、2回目のレビューで指摘なしを確認した。
 - `RUNTIME-HOST-009`: `Tracker.RuntimeHost` の周期処理と公式パケット送信の正常経路を実装した。画面なしで動く SSL-Vision 受信処理、最新パケットを保持するバッファ、`RuntimeHost:OperationLoopIntervalMilliseconds` に従う周期処理、`Tracker.Core` の `TrackerCoordinator` / `TrackedSnapshotStore` / `UdpTrackerPacketPublisher` を DI で組み合わせた。テスト用の SSL-Vision 入力が調停処理、送信処理、最新スナップショットの保存先に届く正常経路を固定した。指定された設定プロファイルが存在しない場合は、`Tracker.DebugHost` と同じく明示的に失敗する。
-  - 実装証跡:
+  - 実装証跡
     - `reports/runtime-host-009-implementation-20260514194405.md`
     - `reports/runtime-host-009-review-fix-20260514200105.md`
     - `RUNTIME-HOST-009` の対象テストは3件成功。レビュー指摘の修正後、`RuntimeHostOperationLoopTests` は5件成功。広い範囲では26件成功 / 1件失敗で、失敗した1件は、この作業の範囲外にある既存の `Tracker.DebugHost` の責務に関する検証だと、レビューで確認した。対象を調整したテストでは26件成功。
     - `dotnet build Tracker/Tracker.RuntimeHost/Tracker.RuntimeHost.csproj -m:1 /nr:false`、`dotnet build Tracker/Tracker.Tests/Tracker.Tests.csproj -m:1 /nr:false`、`git diff --check` は、委任した担当者の報告で成功を確認した。
-  - レビュー証跡:
+  - レビュー証跡
     - `reports/runtime-host-009-review-20260514195653.md`
     - `reports/runtime-host-009-review-r2-20260514200945.md`
     - 初回レビューで、指定された設定プロファイルが存在しない場合の代用処理に阻害指摘があり、修正後の2回目には指摘なしを確認した。最新パケットを保持するバッファは最新優先のままとし、`RUNTIME-HOST-010` の手動証跡を得てから判断する保留事項とした。
 - `RUNTIME-HOST-010`: `Tracker.RuntimeHost` / `Tracker.DebugHost` の分離について、対象を絞った検証と手動証跡を揃えた。両者のテストとビルド、診断記録ファイルの証跡、旧形式での機能制限の証跡、`Tracker.DebugHost` の UI の正常動作、`Tracker.RuntimeHost` の画面なしの正常動作を、委任した担当者の報告に残した。`.gitignore` に実行時と診断用キャプチャーの生成物を追加し、手元の生成物が通常の差分へ混入しないことを確認した。
-  - 検証証跡:
+  - 検証証跡
     - `reports/runtime-host-010-validation-20260514201701.md`
     - `Tracker.RuntimeHost` の対象テストは10件成功。境界の確認対象を調整したテストは10件成功。診断機能の対象テストは15件成功。
     - `Tracker.RuntimeHost` / `Tracker.DebugHost` / `Tracker.Tests` のビルド、画面なしでの短時間起動、`Tracker.DebugHost` の HTTP 200 応答、`git diff --check`、`.gitignore` の生成物除外は、委任した担当者の報告で成功を確認した。
     - 広い範囲のテストでは、既知の `RuntimeHostDependencyBoundaryContractTests.DebugHost_ReadsLatestImmutableSnapshotOrPublishedOutputInsteadOfOwningTrackerOperationLoop` の1件だけが失敗した。当時の設計は `Tracker.DebugHost` から `Tracker.Core` の周期処理への接続部分を残すことを許容していたため、この作業の完了を妨げるものではなく、`RUNTIME-HOST-011` の最終レビューで扱う保留事項とした。
-  - レビュー証跡:
+  - レビュー証跡
     - `reports/runtime-host-010-review-20260514202428.md`
     - レビューで阻害指摘なし。既知の `Tracker.DebugHost` の責務に関する検証失敗は、保留を続けることが妥当と確認した。
 - `RUNTIME-HOST-011`: `Tracker.RuntimeHost` / `Tracker.DebugHost` 分離の最終レビュー、進捗同期、PR の提出準備を完了した。最終レビューで、リポジトリに残る失敗した契約テストが完了を妨げると判定されたため、`RuntimeHostDependencyBoundaryContractTests` を当時の設計へ合わせた。`Tracker.DebugHost` 全体から `Tracker.Core` の周期処理への接続を禁止する契約ではなく、UI / 診断再生 / 描画元のソースコードが周期処理を直接駆動しない契約に限定した。2回目のレビューで阻害指摘なしとなり、PR を提出できると確認した。
-  - レビュー証跡:
+  - レビュー証跡
     - `reports/runtime-host-011-final-review-20260514203109.md`
     - `reports/runtime-host-011-review-fix-20260514203809.md`
     - `reports/runtime-host-011-final-review-r2-20260514204526.md`
@@ -650,3 +667,9 @@ AppHost の資源登録は `base`・`comparison`・`match` から選ぶ。起動
 - `I14-CM4-HELPER-01` のうち受入試験の補助ファイルの整合性検査と片付けを子課題 [#175](https://github.com/ibis-ssl/Duck/issues/175) と下書き [PR #168](https://github.com/ibis-ssl/Duck/pull/168) に関連付けた。実装版 `30b53f7` は通常再レビューの必須指摘0件、終了処理の隔離回帰試験2件成功、自動CI 45962964653 成功。通常記録は[報告書](../../reports/issue14-cm4-helper-preflight-20261127.md)に統合した。独立最終レビューと実機受入は未実施。親課題 #14 は開いたままとする。
 
 - 子課題 #175 の独立最終指摘2件への通常修正を実施。共通一時配置の全4呼出元の例外保持と回収、および個別回収障害時の継続に限定。隔離試験12件成功。独立再確認、公開修正版CI、実機受入は未確認。[修正記録](../../reports/issue14-cm4-helper-preflight-20261127.md)。
+
+### 2026-12-13 #203 通常配置送信の速度対策
+
+- `I203-PLACEMENT-SEND-01`（小、実装・単体検証）：`main` `8451d9d` と既存の通常公式配置を基点に、Docker所有照合を起動時へ移す。起動時の固定接続先・完全転送IDを使い、通常送信に追加照会を入れず、失敗時のみ2秒以内の読み取り診断を行う。接続先とIDの取り直し・再送をしない回帰が完了条件。#246の担当切替・4区間ログ、得点後、`PK`、UDP転送設定は対象外。実測と独立レビューは残件。
+
+追加回帰14件を含む関連196件が成功した。全体は2,140件成功・2件失敗・4件省略で、失敗は今回変更しない子孫プロセス回収の2試験にある。同じ2件の失敗を未変更の`main` `8451d9d`でも再現した。実測時間短縮、球の到達と配置成功認定、独立レビューは未確認。

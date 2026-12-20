@@ -19,6 +19,7 @@ public sealed class ServiceReceiveDiagnostics(
     {
         get { lock (gate) return currentIdentity; }
     }
+    internal TimeProvider Clock => clock;
     public static readonly TimeSpan FreshnessWindow = TimeSpan.FromSeconds(5);
 
     public static ResourceDiagnosticIdentity? ParseIdentity(
@@ -184,7 +185,10 @@ public sealed class ServiceReceiveDiagnostics(
                 return new ServiceReceiveSnapshot(Identity, inputId, input.EpochNumber, source.Key, source.Name,
                     source.Uuid, source.RemoteEndpoint, source.Count, input.ErrorCount,
                     source.LastReceivedAt, age, source.Status, ready,
-                    Identity is null ? "Unattributed" : age is null ? "UnknownAge" : result?.Reason.ToString() ?? "NoObservation");
+                    Identity is null ? "Unattributed" : age is null ? "UnknownAge" : result?.Reason.ToString() ?? "NoObservation")
+                {
+                    ReceivedAtTimestamp = source.Stamp,
+                };
             }).ToArray();
         }
     }
@@ -290,4 +294,7 @@ public sealed record ServiceReceiveSnapshot(
     ResourceDiagnosticIdentity? Identity, string InputId, long ReceiverEpoch, string SourceKey, string? SourceName,
     string? SourceUuid, string? RemoteEndpoint, long SuccessfullyDecodedCount, long DecodeFailureCount,
     DateTimeOffset? LastReceivedAt, TimeSpan? DecodeAgeUpperBound,
-    DiagnosticDecodeStatus DecodeStatus, bool IsReady, string Reason);
+    DiagnosticDecodeStatus DecodeStatus, bool IsReady, string Reason)
+{
+    internal long? ReceivedAtTimestamp { get; init; }
+}

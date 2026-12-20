@@ -59,14 +59,17 @@ try
         var post = stop with
         {
             CommandCounter = 3, Stage = Referee.Types.Stage.PostGame, PacketTimestamp = 4,
-            ReceivedAtUtc = at.AddMilliseconds(30)
+            ReceivedAtUtc = at.AddMilliseconds(30),
+            HasBlueTeamInfo = true, HasYellowTeamInfo = true, HasBlueScore = true, HasYellowScore = true
         };
         var second = stop with { PacketTimestamp = 3, ReceivedAtUtc = at.AddMilliseconds(20) };
         expectedObservationTimes = [stop.ReceivedAtUtc!.Value, second.ReceivedAtUtc!.Value, post.ReceivedAtUtc!.Value];
         var observations = new Observations(
             new(1, stop, "Stop", "Stop", "POST_GAME", null, ApiAcquiredAtUtc: at.AddMilliseconds(11)),
             new(2, second, "Stop", "Stop", "POST_GAME", null, ApiAcquiredAtUtc: at.AddMilliseconds(21)),
-            new(3, post, "Stop", "PostGame", "POST_GAME", null, ApiAcquiredAtUtc: at.AddMilliseconds(31)));
+            new(3, post, "Stop", "Stop", "POST_GAME", null,
+                new(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop, "POST_GAME",
+                    BlueScore: 0, YellowScore: 0), ApiAcquiredAtUtc: at.AddMilliseconds(31)));
         using var senderHttp = new HttpClient(new SocketsHttpHandler { UseProxy = false });
         var sender = new RuntimeMatchLoopDiagnosticSender(address, runId, token, senderHttp);
         var sink = new WindowsMatchStartDiagnostics();

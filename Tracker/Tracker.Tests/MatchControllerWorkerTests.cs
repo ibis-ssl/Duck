@@ -6,8 +6,10 @@ using Microsoft.Extensions.Logging;
 
 namespace Tracker.Tests;
 
+/// <summary>試合の開始条件と、完走や中断の判定が実行結果にどう残るかを検証します。</summary>
 public sealed class MatchControllerWorkerTests
 {
+    /// <summary>参加者の状態がそろえば準備完了となり、情報の欠落・古い記録・健全性の異常・コンテナ ID の欠落があれば未完了になることを確認します。</summary>
     [Fact]
     public void ParticipantReadinessRequiresFreshCurrentRunningEvidenceForEveryExpectedResource()
     {
@@ -57,6 +59,7 @@ public sealed class MatchControllerWorkerTests
             }, expected, now));
     }
 
+    /// <summary>青チームの TIGERs で健全性が不明で動作を示す記録もない場合、準備完了としないことを確認します。</summary>
     [Fact]
     public void UnknownHealthWithoutPositiveServiceEvidenceDoesNotPassForTargetContainers()
     {
@@ -82,6 +85,7 @@ public sealed class MatchControllerWorkerTests
         }
     }
 
+    /// <summary>青チームの TIGERs の受信診断が利用できないと準備未完了になり、JSON から復元しても理由が残ることを確認します。</summary>
     [Fact]
     public void UnsupportedTargetSignalFailsClosedAndPreservesItsReason()
     {
@@ -109,6 +113,7 @@ public sealed class MatchControllerWorkerTests
             Assert.Single(restored!.Resources, resource => resource.ResourceId == "tigers-blue").ServiceEvidenceReason);
     }
 
+    /// <summary>Vision の稼働確認では IsReady が真の応答を受け入れ、小文字の isReady や偽の値は拒否することを確認します。</summary>
     [Fact]
     public void VisionReadinessUsesTheRuntimeHealthResponseContract()
     {
@@ -121,6 +126,27 @@ public sealed class MatchControllerWorkerTests
         Assert.False(MatchControllerReadinessProbe.IsVisionResponseReady(notReady.RootElement));
     }
 
+    /// <summary>終了指令を送る前に得点不明の試合終了を受信しても、成功とせず時間上限に達すること。</summary>
+    [Fact]
+    public async Task RunMatchDoesNotPersistUnsentPostGameWithMissingScores()
+    {
+        using var artifacts = new TemporaryDirectory();
+        var source = new SequenceRefereeCommandSource(
+            Snapshot(Referee.Types.Command.Stop, 1, Referee.Types.Stage.NormalFirstHalf),
+            Snapshot(Referee.Types.Command.PrepareKickoffBlue, 2, Referee.Types.Stage.NormalFirstHalf),
+            Snapshot(Referee.Types.Command.NormalStart, 3, Referee.Types.Stage.NormalFirstHalf),
+            Snapshot(Referee.Types.Command.Stop, 4, Referee.Types.Stage.PostGame, hasScores: false));
+        var ready = new RecordingReadinessProbe(CompleteReadiness(), CompleteReadiness());
+        var worker = CreateWorker(source, new RecordingControlClient(), ready,
+            Path.Combine(artifacts.Path, "match-result.json"), TimeSpan.FromMilliseconds(300));
+
+        var result = await worker.RunMatchAsync(CancellationToken.None);
+
+        Assert.Equal("failed", result.Status);
+        Assert.Equal("MaximumTimeReached", result.TerminationKind);
+    }
+
+    /// <summary>試合終了時の両チームの得点を保存し、特定できない終了理由を Unknown として記録すること。</summary>
     [Fact]
     public async Task RunMatchPersistsCompletePostGameResultAfterInitialStop()
     {
@@ -130,7 +156,7 @@ public sealed class MatchControllerWorkerTests
             Snapshot(Referee.Types.Command.Stop, 1, Referee.Types.Stage.NormalFirstHalf),
             Snapshot(Referee.Types.Command.PrepareKickoffBlue, 2, Referee.Types.Stage.NormalFirstHalf),
             Snapshot(Referee.Types.Command.NormalStart, 3, Referee.Types.Stage.NormalFirstHalf),
-            Snapshot(Referee.Types.Command.Stop, 4, Referee.Types.Stage.PostGame));
+            Snapshot(Referee.Types.Command.Stop, 4, Referee.Types.Stage.PostGame) with { BlueScore = 2 });
         var control = new RecordingControlClient();
         var readiness = new RecordingReadinessProbe(CompleteReadiness(), CompleteReadiness());
         var simulator = new RecordingSimulatorBallControlClient();
@@ -142,6 +168,7 @@ public sealed class MatchControllerWorkerTests
         Assert.Equal("passed", result.Status);
         Assert.Equal("post_game", result.StageReached);
         Assert.Equal("PostGame", result.TerminationKind);
+        Assert.Equal("Unknown", result.TerminationCause);
         Assert.True(result.Match005EndpointReached);
         Assert.Equal("post_game", result.Match005EndpointKind);
         Assert.True(result.FullMatchPassed);
@@ -161,10 +188,14 @@ public sealed class MatchControllerWorkerTests
         Assert.Contains(logger.Messages, message => message.Contains("normal_start_observed", StringComparison.Ordinal));
         Assert.Contains(logger.Messages, message => message.Contains("match_terminated", StringComparison.Ordinal) &&
             message.Contains("\"status\":\"passed\"", StringComparison.Ordinal) &&
-            message.Contains("\"terminationKind\":\"PostGame\"", StringComparison.Ordinal));
+            message.Contains("\"terminationKind\":\"PostGame\"", StringComparison.Ordinal) &&
+            message.Contains("\"terminationCause\":\"Unknown\"", StringComparison.Ordinal));
         using var json = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(resultPath));
         Assert.Equal("passed", json.RootElement.GetProperty("status").GetString());
         Assert.Equal("post_game", json.RootElement.GetProperty("stageReached").GetString());
+        Assert.Equal("Unknown", json.RootElement.GetProperty("terminationCause").GetString());
+        Assert.Equal(2u, json.RootElement.GetProperty("finalBlueScore").GetUInt32());
+        Assert.Equal(0u, json.RootElement.GetProperty("finalYellowScore").GetUInt32());
         Assert.True(json.RootElement.GetProperty("match005EndpointReached").GetBoolean());
         Assert.Equal("post_game", json.RootElement.GetProperty("match005EndpointKind").GetString());
         Assert.True(json.RootElement.GetProperty("fullMatchPassed").GetBoolean());
@@ -184,6 +215,7 @@ public sealed class MatchControllerWorkerTests
         Assert.Equal("STOP", json.RootElement.GetProperty("initialStopCommand").GetString());
     }
 
+    /// <summary>厳密な完走判定では、最初のキックオフ後に残り時間が減り、試合終了まで進んだ場合に完走とすることを確認します。</summary>
     [Theory]
     [InlineData(Referee.Types.Command.NormalStart, true, true, true)]
     [InlineData(Referee.Types.Command.ForceStart, true, true, true)]
@@ -261,6 +293,7 @@ public sealed class MatchControllerWorkerTests
         }
     }
 
+    /// <summary>審判が青チームの陣地を示さない場合、初期配置も制御操作もせずに試合開始が失敗することを確認します。</summary>
     [Fact]
     public async Task RunMatchFailsBeforeInitialSetupWhenRefereeOmitsBlueHalf()
     {
@@ -286,6 +319,7 @@ public sealed class MatchControllerWorkerTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>自動続行を無効にしていないと、制御操作を行わずに開始段階で失敗し、必要な設定を示すことを確認します。</summary>
     [Fact]
     public async Task RunMatchFailsClosedWhenAutoContinueWasNotDisabledBeforeStart()
     {
@@ -307,6 +341,7 @@ public sealed class MatchControllerWorkerTests
         Assert.Contains("autoContinue=false", result.Failure, StringComparison.Ordinal);
     }
 
+    /// <summary>試合参加に必要な準備が整わない場合は制御操作を送らずに失敗とし、初期の準備状況を保存して認証情報をログに出さないことを確認します。両チームの得点は 0 点ではなく未取得として保存します。</summary>
     [Fact]
     public async Task RunMatchPersistsInitialReadinessEvidenceAndDoesNotStartWhenIncomplete()
     {
@@ -336,12 +371,15 @@ public sealed class MatchControllerWorkerTests
         Assert.DoesNotContain(logger.Messages, message => message.Contains("AUTH_TOKEN", StringComparison.Ordinal));
         using var json = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(resultPath));
         Assert.False(json.RootElement.GetProperty("initialReadiness").GetProperty("participantResourcesReady").GetBoolean());
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, json.RootElement.GetProperty("finalBlueScore").ValueKind);
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, json.RootElement.GetProperty("finalYellowScore").ValueKind);
         Assert.Contains(json.RootElement.GetProperty("initialReadiness").GetProperty("participantEvidence")
             .GetProperty("resources").EnumerateArray(), resource => resource.GetProperty("resourceId").GetString() == "simulator");
         Assert.DoesNotContain(json.RootElement.GetProperty("initialReadiness").GetProperty("participantEvidence")
             .GetProperty("resources").EnumerateArray(), resource => resource.GetProperty("resourceId").GetString() == "tigers-blue");
     }
 
+    /// <summary>監視の時間上限に達した場合は完走ではなく失敗とし、設定した上限時間と中断時の続行操作の候補を保存することを確認します。結果には最後に確認した両チームの得点が残ります。</summary>
     [Fact]
     public async Task RunMatchPersistsMaximumTimeAsFailure()
     {
@@ -367,6 +405,8 @@ public sealed class MatchControllerWorkerTests
 
         Assert.Equal("failed", result.Status);
         Assert.Equal("maximum_time", result.StageReached);
+        Assert.Equal(0u, result.FinalBlueScore);
+        Assert.Equal(0u, result.FinalYellowScore);
         Assert.Equal("MaximumTimeReached", result.TerminationKind);
         Assert.True(result.Match005EndpointReached);
         Assert.Equal("maximum_duration_watchdog", result.Match005EndpointKind);
@@ -389,6 +429,7 @@ public sealed class MatchControllerWorkerTests
             .GetProperty("continueActions")[0].GetProperty("type").GetString());
     }
 
+    /// <summary>試合中に最初の停止指示を受けた後でも、監視上限に達すれば失敗と判定し、終了種別と継続状態の項目を残すことを確認します。</summary>
     [Fact]
     public async Task RunMatchPersistsMaximumTimeFailureAfterFirstInMatchStop()
     {
@@ -422,6 +463,7 @@ public sealed class MatchControllerWorkerTests
         Assert.True(json.RootElement.TryGetProperty("maximumTimeContinuationState", out _));
     }
 
+    /// <summary>最初の通常開始を待つ時間が準備の制限を超えると、開始段階で失敗し、キックオフと通常開始の待機状態を記録することを確認します。</summary>
     [Fact]
     public async Task RunMatchUsesOneConfiguredReadinessBudgetForInitialNormalStart()
     {
@@ -455,6 +497,7 @@ public sealed class MatchControllerWorkerTests
             .GetProperty("command").GetString());
     }
 
+    /// <summary>試合終了時に Vision が未準備なら、終了段階の失敗と Vision の未準備状態を結果に保存することを確認します。</summary>
     [Fact]
     public async Task RunMatchPersistsPostGameFailureWhenFinalInputsAreIncomplete()
     {
@@ -480,6 +523,7 @@ public sealed class MatchControllerWorkerTests
         Assert.False(json.RootElement.GetProperty("finalReadiness").GetProperty("visionReady").GetBoolean());
     }
 
+    /// <summary>試合終了時に青チームの TIGERs の記録が欠けると、失敗と判定し、欠けた情報を補わずに参加者の記録を保存することを確認します。</summary>
     [Fact]
     public async Task RunMatchPersistsPartialResultWhenFinalParticipantEvidenceIsMissing()
     {
@@ -560,7 +604,7 @@ public sealed class MatchControllerWorkerTests
     }
 
     private static RefereeCommandSnapshot Snapshot(
-        Referee.Types.Command command, uint counter, Referee.Types.Stage stage)
+        Referee.Types.Command command, uint counter, Referee.Types.Stage stage, bool hasScores = true)
     {
         if ((command is Referee.Types.Command.PrepareKickoffBlue or Referee.Types.Command.PrepareKickoffYellow) &&
             stage == Referee.Types.Stage.NormalFirstHalf)
@@ -572,7 +616,9 @@ public sealed class MatchControllerWorkerTests
             _ => (Referee.Types.Command?)null,
         };
         return new(command, counter, YellowTeamName: "ibis", Stage: stage, PacketTimestamp: counter,
-            NextCommand: nextCommand, BlueTeamOnPositiveHalf: false);
+            NextCommand: nextCommand, BlueTeamOnPositiveHalf: false,
+            HasBlueTeamInfo: hasScores, HasYellowTeamInfo: hasScores,
+            HasBlueScore: hasScores, HasYellowScore: hasScores);
     }
 
     private sealed class RecordingReadinessProbe(params MatchControllerReadiness[] results)
@@ -764,8 +810,8 @@ public sealed class MatchControllerWorkerTests
                 null,
                 expectedTeam == "UNKNOWN" ? null : "KICKOFF",
                 expectedTeam == "UNKNOWN" ? null : expectedTeam,
-                snapshot.BlueScore,
-                snapshot.YellowScore,
+                snapshot.HasBlueScore ? snapshot.BlueScore : null,
+                snapshot.HasYellowScore ? snapshot.YellowScore : null,
                 CommandForTeam: expectedTeam,
                 PhaseForTeam: expectedTeam);
             var observation = new RefereeLifecycleObservation(sequence, snapshot, command, phase, stage, null, api);

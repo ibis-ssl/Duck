@@ -7,8 +7,10 @@ using Google.Protobuf;
 
 namespace Tracker.Tests;
 
+/// <summary>審判パケットから取り出した情報を購読側へ渡す受信処理を検証します。</summary>
 public sealed class RefereeReceiveSubscriberRegressionTests
 {
+    /// <summary>青チームが正方向の陣地を使うかどうかを、未指定も含む3通りのまま受信結果に引き継ぐことを確認します。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

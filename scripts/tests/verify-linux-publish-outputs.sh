@@ -64,6 +64,11 @@ publish_project() {
       printf '1\n' > "$check_exit"
       return 1
     fi
+    if [[ "$required_path" == "appsettings.yaml" && ! -s "$publish_dir/$required_path" ]]; then
+      printf 'Required published file is empty: %s\n' "$publish_dir/$required_path" | tee -a "$check_stderr" >&2
+      printf '1\n' > "$check_exit"
+      return 1
+    fi
   done
   if [[ -e "$publish_dir/$output_name" ]]; then
     printf 'Unexpected native apphost is present: %s\n' "$publish_dir/$output_name" | tee -a "$check_stderr" >&2
@@ -116,7 +121,7 @@ publish_project \
   "Tracker.RuntimeHost.dll" \
   "Tracker.RuntimeHost.deps.json" \
   "Tracker.RuntimeHost.runtimeconfig.json" \
-  "appsettings.json"
+  "appsettings.yaml"
 
 publish_project \
   "Tracker/Tracker.DebugHost" \
