@@ -575,9 +575,9 @@ CI停止取消修正は受付待ちの3行だけを変更し、現在の実装�
 ## 2026年11月8日: 実行主体訂正とI52-NR-010修正
 
 - 訂正：親が実行した対象テスト17件中17件の成功、上記の全テストの結果、`git diff --check` の結果は、いずれも受け入れの根拠にしない。`require_escalated` を指定せずに実行し、Git が実行者を `CodexSandboxOffline` と報告したためである。実装担当が先に報告した17件中17件の成功も、実行者を一次資料で確認できず無効とした。
-- 通常レビューはHEAD `351b95242ae00db7740a9e710b7110fcd1c17a0e`でfail。`I52-NR-010 / P2 / medium`は、Vision wrapper内で分割された複数detection fieldを.NET protobuf parserがmergeしてfalse passを作る問題。`I52-IFR-001`で追加された保護の回帰として関係を記録。発生頻度はunknownで月1回/1,000人の実測根拠なし。誤ったpassは#52の実packet受入を直接損なう。
-- 実装担当が未コミット修正を追加。wrapper wire fieldを走査し、2回目以降のdetectionをmotion evidenceとして採用しない。malformed suffix拒否と未知field受容を維持。`SslLogRecordReaderTests`は`require_escalated`下の`fa780\donabe`で16/16 passed、`git diff --check`も成功。通常レビューのfix verificationは未実施。
-- 現在HEADは351b952のまま。修正は未コミット・未push。PR #119はDraft。CI 42425293153は旧HEAD 0a71104のみ。現HEADのCI、Linux full-stack受入、独立レビュー、統合は未実施。
+- 初回の通常レビューは、コミット `351b95242ae00db7740a9e710b7110fcd1c17a0e` を不合格とした。I52-NR-010（`P2 / medium`）は、.NET で Protocol Buffers を読み取る際に、同じビジョンパケット内の複数の `detection` が結合される問題だった。再現用の入力では、拒否すべきパケットが両チームのロボットの移動を示す証拠として扱われ、`Passed=true` になった。これは #52 の実パケットによる受け入れ判定を損なう。`I52-IFR-001` の解消時に追加した重複拒否の仕組みが失われていた。実運用での発生頻度は不明で、利用者1,000人規模でおおむね月1回という基準と比べられる実測値はなかった。
+- 実装担当は未コミットの修正でビジョンパケットのフィールドを先に調べ、`detection` が2件以上なら、そのパケットを移動の証拠に使わないようにした。不正な末尾を拒否し、形式が正しい未知のフィールドを読み飛ばす従来の扱いは維持した。実装担当は `require_escalated` を指定し、`whoami` で実行者が `fa780\donabe` だと確認した。この実行では `SslLogRecordReaderTests` が16件すべて成功し、`git diff --check` も成功した。通常レビューでの修正確認はまだ行っていなかった。
+- この時点の `HEAD` は `351b952` のままだった。修正は未コミットで、GitHub にも送っていなかった。PR #119 は下書きだった。CI `42425293153` の成功は旧コミット `0a71104` の結果で、`351b952` や未コミットの修正の検証には使えなかった。`351b952` での CI、Linux で全構成を動かす受け入れ試験、独立レビュー、親ブランチへの統合は未実施だった。
 
 ## 2026年11月8日: I52-NR-010修正確認
 
