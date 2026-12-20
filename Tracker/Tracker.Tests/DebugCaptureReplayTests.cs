@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using Fizzy.McapSharp;
 using Google.Protobuf;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.RenderTree;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -14,6 +15,7 @@ using Tracker.Core;
 using Tracker.DebugHost.Capture;
 using Tracker.DebugHost.Tracking;
 using Tracker.DebugHost.Vision;
+using DiagnosticsPage = Tracker.DebugHost.Components.Pages.Diagnostics;
 
 namespace Tracker.Tests;
 
@@ -209,6 +211,54 @@ public sealed partial class DebugCaptureArchiveTests
         Assert.False(string.IsNullOrWhiteSpace(result.Error));
         Assert.Null(result.Capture);
         Assert.Empty(result.Entries);
+    }
+
+    /// <summary>標本数が合わない録画では前の表示を消し、正常な録画を選び直すと先頭から再生できます。</summary>
+    [Fact]
+    public async Task DiagnosticsRestartsReplayAfterRejectingInconsistentSampleCount()
+    {
+        const int samples = 19;
+        const string error = "sample の記録件数・省略数・失敗数が一致しません。";
+        var original = RecordFixture(samples);
+        var broken = Path.Combine(folder, "bad-counts.mcap");
+        WriteInvalidCapture(original, broken, "counts");
+
+        await using var services = CreateDiagnosticsServices(CreateReplayReader(folder), new FieldCanvasScript());
+        await using var page = new ReplayPageRenderer(services);
+        await page.Dispatcher.InvokeAsync(async () =>
+        {
+            void AssertSample(int index, string ballX)
+            {
+                var (text, slider, field, ballRows) = page.Read();
+                Assert.Contains("Settings：fast", text);
+                Assert.Contains($"診断標本 {index} / {samples}", text);
+                Assert.Contains($"標本 #{index - 1} ·", text);
+                Assert.Equal([ballX, "0"], Assert.Single(ballRows)[1..]);
+                Assert.DoesNotContain(error, text);
+                Assert.True(slider);
+                Assert.True(field);
+            }
+
+            await page.Show();
+            await page.Select(original);
+            AssertSample(1, "10");
+            await page.Next();
+            AssertSample(2, "20");
+
+            await page.Select(broken);
+            var (text, slider, field, ballRows) = page.Read();
+            Assert.Contains(error, text);
+            foreach (var previous in new[] { "Settings：", "診断標本", "標本 #", "フレーム #", "座標（mm）", "次へ", "前へ", "再生" })
+                Assert.DoesNotContain(previous, text);
+            Assert.Empty(ballRows);
+            Assert.False(field);
+            Assert.False(slider);
+
+            await page.Select(original);
+            AssertSample(1, "10");
+            await page.Next();
+            AssertSample(2, "20");
+        });
     }
 
     /// <summary>添付した持ち運び用の実データを、現在の書き手を動かさずに単体で開けます。</summary>
@@ -408,12 +458,106 @@ public sealed partial class DebugCaptureArchiveTests
         writer.Complete();
     }
 
+    // 静的HTMLでは使えない選択・標本移動のイベントを、製品コンポーネントの描画から取得する。
+    #pragma warning disable BL0006
+    private sealed class ReplayPageRenderer(IServiceProvider services)
+        : Renderer(services, services.GetRequiredService<ILoggerFactory>())
+    {
+        private int root;
+        public override Dispatcher Dispatcher { get; } = Dispatcher.CreateDefault();
+
+        public Task Show()
+        {
+            root = AssignRootComponentId(InstantiateComponent(typeof(DiagnosticsPage)));
+            return RenderRootComponentAsync(root);
+        }
+
+        public Task Select(string path)
+        {
+            var picker = Elements(Frames(root), "select")
+                .Single(e => e.Any(f => HasAttribute(f, "aria-label", "Diagnostics log file")));
+            Assert.Contains(picker, f => HasAttribute(f, "value", path));
+            return DispatchEventAsync(Handler(picker, "onchange"), null, new ChangeEventArgs { Value = path });
+        }
+
+        public Task Next()
+        {
+            var button = Elements(Frames(root), "button").Single(e => e.Any(f => Text(f).Trim() == "次へ"));
+            Assert.DoesNotContain(button, f => HasAttribute(f, "disabled", true));
+            return DispatchEventAsync(Handler(button, "onclick"), null, new MouseEventArgs());
+        }
+
+        public (string Text, bool Slider, bool Field, string[][] BallRows) Read()
+        {
+            var frames = Frames(root);
+            var ballRows = Elements(frames, "tr")
+                .Select(row => Elements(row.ToArray(), "td").Select(cell => string.Concat(cell.Select(Text)).Trim()).ToArray())
+                .Where(cells => cells.Length > 0 && cells[0].StartsWith("ボール #", StringComparison.Ordinal))
+                .ToArray();
+            return (string.Concat(frames.Select(Text)), frames.Any(f => HasAttribute(f, "type", "range")),
+                frames.Any(f => HasAttribute(f, "aria-label", "SSL-Vision field")), ballRows);
+        }
+
+        private RenderTreeFrame[] Frames(int component)
+        {
+            var tree = GetCurrentRenderTreeFrames(component);
+            var frames = tree.Array.Take(tree.Count).ToArray();
+            return frames.Concat(frames.Where(f => f.FrameType == RenderTreeFrameType.Component)
+                .SelectMany(f => Frames(f.ComponentId))).ToArray();
+        }
+
+        private static IEnumerable<ArraySegment<RenderTreeFrame>> Elements(RenderTreeFrame[] frames, string tag)
+        {
+            for (int i = 0; i < frames.Length; i++)
+                if (frames[i].FrameType == RenderTreeFrameType.Element && frames[i].ElementName == tag)
+                    yield return new(frames, i + 1, frames[i].ElementSubtreeLength - 1);
+        }
+
+        private static ulong Handler(IEnumerable<RenderTreeFrame> frames, string name) =>
+            Assert.Single(frames, f => f.FrameType == RenderTreeFrameType.Attribute && f.AttributeName == name)
+                .AttributeEventHandlerId;
+
+        private static bool HasAttribute(RenderTreeFrame frame, string name, object value) =>
+            frame.FrameType == RenderTreeFrameType.Attribute && frame.AttributeName == name && Equals(frame.AttributeValue, value);
+
+        private static string Text(RenderTreeFrame frame) => frame.FrameType switch
+        {
+            RenderTreeFrameType.Text => frame.TextContent,
+            RenderTreeFrameType.Markup => frame.MarkupContent,
+            _ => string.Empty,
+        };
+
+        protected override Task UpdateDisplayAsync(in RenderBatch renderBatch) => Task.CompletedTask;
+        protected override void HandleException(Exception exception) =>
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(exception);
+    }
+    #pragma warning restore BL0006
+
+    // 描画完了後のライフサイクルは実行し、ブラウザーでのサイズ監視だけを置き換える。
+    private sealed class FieldCanvasScript : IJSRuntime, IJSObjectReference
+    {
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args) => identifier switch
+        {
+            "import" when args is ["./Components/Vision/VisionFieldCanvas.razor.js"] =>
+                ValueTask.FromResult((TValue)(object)new FieldCanvasScript()),
+            "observeSize" or "unobserveSize" => ValueTask.FromResult(default(TValue)!),
+            _ => throw new NotSupportedException(identifier),
+        };
+
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken token, object?[]? args) =>
+            token.IsCancellationRequested ? ValueTask.FromCanceled<TValue>(token) : InvokeAsync<TValue>(identifier, args);
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private static ServiceProvider CreateDiagnosticsServices(TrackerDiagnosticsLogReader reader, IJSRuntime? script = null) =>
+        new ServiceCollection().AddLogging().AddSingleton(reader)
+            .AddSingleton<TrackerRenderSnapshotLogReader>().AddSingleton<TrackerDiagnosticsComparisonViewStateReader>()
+            .AddSingleton(script ?? new NoScript()).BuildServiceProvider();
+
     private static async Task<string> RenderDiagnostics(TrackerDiagnosticsLogReader reader)
     {
-        var services = new ServiceCollection().AddLogging().AddSingleton(reader)
-            .AddSingleton<TrackerRenderSnapshotLogReader>().AddSingleton<TrackerDiagnosticsComparisonViewStateReader>()
-            .AddSingleton<IJSRuntime>(new NoScript()).BuildServiceProvider();
-        await using var provider = services;
+        await using var provider = CreateDiagnosticsServices(reader);
         await using var renderer = new HtmlRenderer(provider, provider.GetRequiredService<ILoggerFactory>());
         var html = await renderer.Dispatcher.InvokeAsync(async () =>
             (await renderer.RenderComponentAsync<Tracker.DebugHost.Components.Pages.Diagnostics>(ParameterView.Empty)).ToHtmlString());
