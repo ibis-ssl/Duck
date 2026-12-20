@@ -85,7 +85,7 @@ Tracked 画面で操作者が送る変更と、既存 API で呼び出し元が�
 2. [`TrackerCoordinator.RequestProfileSwitch`](https://github.com/ibis-ssl/Duck/blob/2cad0838f80011d12e50121f830fcb361732557f/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L65-L106) が処理中の要求を保ち、待ち要求は最新の1件を残す。待ち・処理中の要求がなく同値なら処理しない。
 3. [`TrackerEngine.Update`](https://github.com/ibis-ssl/Duck/blob/2cad0838f80011d12e50121f830fcb361732557f/Tracker/Tracker.Core/Engine/TrackerEngine/TrackerEngine.cs#L37-L63) が切り替えを処理して `TrackerUpdateResult` を返す。
 
-**旧版の参考**：[設定切り替えのシーケンス図](live-tracker-settings-sequence.dio.svg)は、[`6cfdd691`](https://github.com/ibis-ssl/Duck/commit/6cfdd691dd2cd3bbd0a042caf4da173e473313a0)時点の呼び出し順を示す。図中の「現行」は参照当時を指し、上の main の入口や受付判定を示すものではない。
+[設定切り替えのシーケンス図（旧版参考）](live-tracker-settings-sequence.dio.svg)は、[`6cfdd691`](https://github.com/ibis-ssl/Duck/commit/6cfdd691dd2cd3bbd0a042caf4da173e473313a0)時点の呼び出し順を示す。main の入口と受付判定は上の表と手順を参照する。
 
 ### 画面要求の受付条件
 
