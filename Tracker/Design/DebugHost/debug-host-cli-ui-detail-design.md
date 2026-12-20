@@ -2,6 +2,8 @@
 
 本書で raw vision は SSL-Vision の検出情報を指す。カメラの画像や動画そのものではない。
 
+現行の DebugHost の「録画を開始」「録画を停止して保存」は、[単一 MCAP の録画・復元設計](capture-on-recording-design.md)に従います。以下の session folder、JSONL、補助ファイルは旧形式の読み取り仕様です。起動ごとの診断ログは現行でも使う別種の MCAP で、手動録画の一部ではありません。
+
 ## 目的
 
 `TRACKER-040` 以降では、CaptureOn 中に見えている公式形式の `TrackerWrapperPacket` をすべて保存し、キャプチャー後に自前トラッカーの出力、自前トラッカー自身の公式形式のパケット、外部トラッカーのパケットを再生・比較できるようにする。
