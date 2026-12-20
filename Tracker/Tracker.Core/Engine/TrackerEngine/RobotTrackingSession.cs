@@ -6,6 +6,8 @@ public sealed partial class TrackerEngine
 {
     private sealed record RobotKey(TrackerTeam Team, uint RobotId);
     private readonly RobotTrackingSession robotSession;
+    private RobotTrackingSession? lastCameraRobots;
+    private CameraRobotCommands? cameraCommands;
 
     // 比較時だけ、出力候補が今回実際に採用した撮影を通知する。
     internal Action<RobotSample>? OnRobotObservation { get; init; }
@@ -48,11 +50,25 @@ public sealed partial class TrackerEngine
     /// <returns>対象が有効で、未確定の時間帯に新しい指令として登録できた場合だけ真。</returns>
     public bool TryQueueRobotVelocity(TrackerTeam team, uint robotId, long effectiveNs, double vxMmPerS, double vyMmPerS,
         double accelerationLimitMmPerS2 = 0)
-        => robotSession.TryQueue(team, robotId, effectiveNs, new(vxMmPerS, vyMmPerS, accelerationLimitMmPerS2));
+        => QueueRobotGoal(team, robotId, effectiveNs, new(vxMmPerS, vyMmPerS, accelerationLimitMmPerS2));
 
     // シミュレーターの非常停止時は速度目標をゼロとみなさず、直前の指令の適用区間だけを閉じる。
     internal void EndRobotVelocity(TrackerTeam team, uint robotId, long effectiveNs)
-        => robotSession.TryQueue(team, robotId, effectiveNs, null);
+        => QueueRobotGoal(team, robotId, effectiveNs, null);
+
+    private bool QueueRobotGoal(TrackerTeam team, uint id, long effectiveNs, RobotCommandHistory.Velocity? goal)
+    {
+        var visible = cameraUpdates ? lastCameraRobots : robotSession;
+        if (visible is null || !visible.TryQueue(team, id, effectiveNs, goal))
+        {
+            return false;
+        }
+        if (lastCameraRobots is not null)
+        {
+            (cameraCommands ??= new()).Remember(visible.LastFrameNs, id, visible.LatestInput(id));
+        }
+        return true;
+    }
 
     /// <summary>
     /// ロボットの処理を部分ごとに選んで比較するエンジンを作る。
@@ -76,7 +92,43 @@ public sealed partial class TrackerEngine
         private long firstQueryNs;
         private long arrivals;
 
+        internal RobotTrackingSession CopyForReplay()
+        {
+            var copy = new RobotTrackingSession(blocks, comparison, ownTeam)
+            {
+                rejectNearbyIds = rejectNearbyIds,
+                lastFrameNs = lastFrameNs,
+                firstQueryNs = firstQueryNs,
+                arrivals = arrivals,
+            };
+            foreach (var (key, track) in tracks)
+            {
+                if (key.Team == ownTeam)
+                {
+                    var history = controls[key.RobotId].CopyForReplay();
+                    copy.controls.Add(key.RobotId, history);
+                    copy.tracks.Add(key, track.CopyForReplay(WithCommands(history)));
+                }
+                else
+                {
+                    copy.tracks.Add(key, track.CopyForReplay());
+                }
+            }
+            return copy;
+        }
+
         internal long NextArrival() => ++arrivals;
+        internal long LastFrameNs => lastFrameNs;
+        internal bool UsesCommands => ownTeam != TrackerTeam.Unknown;
+        internal bool RejectsNearbyIds => rejectNearbyIds;
+        internal RobotCommandHistory.Input LatestInput(uint id) => controls[id].LatestInput;
+        internal void RestoreInputs(uint id, List<RobotCommandHistory.Input> inputs)
+        {
+            if (controls.TryGetValue(id, out var history))
+            {
+                foreach (var input in inputs) history.RestoreInput(input);
+            }
+        }
 
         internal bool TryQueue(TrackerTeam team, uint robotId, long effectiveNs, RobotCommandHistory.Velocity? goal) =>
             team == ownTeam && effectiveNs >= lastFrameNs && effectiveNs - lastFrameNs <= 1_000_000_000
@@ -91,8 +143,8 @@ public sealed partial class TrackerEngine
             lastFrameNs = 0;
         }
 
-        internal HashSet<RobotKey> Update(TrackerEngine engine, TrackerEngineSettings settings,
-            IReadOnlyList<BufferedDetection> detections, long timestampNs, List<TrackedRobotState> robots)
+        internal Dictionary<RobotKey, uint> Update(TrackerEngine engine, TrackerEngineSettings settings,
+            IReadOnlyList<BufferedDetection> detections, long timestampNs, List<TrackedRobotState> robots, bool announceOutput)
         {
             if (rejectNearbyIds != settings.ErForceNearbyIdRejection)
             {
@@ -107,7 +159,7 @@ public sealed partial class TrackerEngine
                 firstQueryNs = timestampNs;
             }
 
-            var fresh = new HashSet<RobotKey>();
+            var fresh = new Dictionary<RobotKey, uint>();
             // 同じ撮影時刻のカメラは先に届いたものが主になる。球と保存用のカメラ順には手を触れない。
             detections = detections.OrderBy(d => d.EventTimestampNs).ThenBy(d => d.ArrivalOrder).ToArray();
             // ER 方式では、1 枚の撮影を 1 照会とする。グループ末尾に見えている機体だけを出力する。
@@ -159,14 +211,21 @@ public sealed partial class TrackerEngine
                         {
                             controls[key.RobotId].Observe(seen);
                         }
-                        fresh.Add(key);
-                        engine.OnRobotObservation?.Invoke(seen);
+                        fresh[key] = frame.CameraId;
+                        // 先行出力では、履歴の確定・再計算時に既に伝えた観測を重ねて通知しない。
+                        if (!engine.cameraUpdates || frame.ArrivalOrder == engine.replayArrivalOrder)
+                        {
+                            engine.OnRobotObservation?.Invoke(seen);
+                        }
                     }
                     if (i == detections.Count - 1)
                     {
                         Publish(key, track, result, 1, 1);
                     }
                 }
+
+                // 指令受付時に既に表示していた撮影までは、指令を後付けしない。
+                engine.cameraCommands?.RestoreAfter(frame.EventTimestampNs, this);
 
                 void Read(IReadOnlyList<SSL_DetectionRobot> robotsInFrame, TrackerTeam team)
                 {
@@ -221,7 +280,7 @@ public sealed partial class TrackerEngine
                     Visibility = visibility,
                     Quality = quality,
                 });
-                if (engine.OnRobotOutputCamera is { } report && track.OutputCamera is { } origin)
+                if (announceOutput && engine.OnRobotOutputCamera is { } report && track.OutputCamera is { } origin)
                 {
                     report(new(key.Team, key.RobotId, lastFrameNs, origin.Camera, origin.PrimaryNs, origin.CorrectionNs));
                 }
@@ -241,6 +300,12 @@ public sealed partial class TrackerEngine
             return false;
         }
 
+        private RobotTrackingBlocks WithCommands(RobotCommandHistory commands) => blocks with
+        {
+            Prediction = new ErForcePrediction(alignNoise: false, commands),
+            Output = new ErForceOutput(commands),
+        };
+
         private RobotTrackingPipeline Track(RobotKey key)
         {
             if (!tracks.TryGetValue(key, out var track))
@@ -250,11 +315,7 @@ public sealed partial class TrackerEngine
                 {
                     var commands = new RobotCommandHistory();
                     controls.Add(key.RobotId, commands);
-                    selected = blocks with
-                    {
-                        Prediction = new ErForcePrediction(alignNoise: false, commands),
-                        Output = new ErForceOutput(commands),
-                    };
+                    selected = WithCommands(commands);
                 }
                 track = new RobotTrackingPipeline(selected, firstQueryNs: firstQueryNs, keepHistory: false,
                     preferFreshCamera: !comparison, rememberPublishedPositions: rejectNearbyIds);

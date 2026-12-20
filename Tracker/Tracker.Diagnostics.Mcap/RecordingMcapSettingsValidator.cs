@@ -27,8 +27,12 @@ public static class RecordingMcapSettingsValidator
         JsonSerializer.SerializeToElement(new AreaSelection(region is not null,
             region is null ? "all-field" : "rectangle", "ssl-field-center", "mm", region), AreaOptions);
 
-    /// <summary>Validate and parse one recorded settings generation using the replay contract.</summary>
-    public static TrackerEngineSettings Read(RecordingMcapEffectiveConfiguration configuration)
+    /// <summary>領域を含む実効設定の一世代を厳格に検査して読み戻す。</summary>
+    public static TrackerEngineSettings Read(RecordingMcapEffectiveConfiguration configuration) =>
+        Read(configuration, allowMissingAreaSelection: false).Settings;
+
+    private static (TrackerEngineSettings Settings, bool HasAreaSelection) Read(
+        RecordingMcapEffectiveConfiguration configuration, bool allowMissingAreaSelection)
     {
         ArgumentNullException.ThrowIfNull(configuration);
         var json = configuration.Configuration;
@@ -45,8 +49,11 @@ public static class RecordingMcapSettingsValidator
             "RobotTracker",
             "BallTracker",
             "KickDetector",
-            "AreaSelection",
         ]);
+        if (!allowMissingAreaSelection)
+        {
+            RequireProperties(json, [nameof(AreaSelection)]);
+        }
         RequireProperties(GetRequiredProperty(json, "RobotTracker"),
         [
             "ProcessNoise", "MeasurementNoise", "VisibilityHalfLifeSeconds", "OutputVisibilityThreshold",
@@ -61,7 +68,7 @@ public static class RecordingMcapSettingsValidator
         RequireProperties(GetRequiredProperty(json, "KickDetector"),
             ["KickSpeedThresholdMmPerS", "ChipHeightThresholdMm", "ContactMarginMm"]);
 
-        var region = ReadAreaSelection(json);
+        var area = ReadAreaSelection(json);
 
         // 旧録画ではこの欄がない。未知の方式を従来方式に読み替えて再計算しない。
         var modes = json.EnumerateObject()
@@ -88,27 +95,35 @@ public static class RecordingMcapSettingsValidator
             throw new InvalidDataException("Recording MCAP effective configuration has no profile name.");
         }
 
-        return region is null ? settings : settings.WithObservationRegion(region);
+        return (area?.Rectangle is { } region ? settings.WithObservationRegion(region) : settings, area is not null);
     }
 
-    private static TrackerObservationRegion? ReadAreaSelection(JsonElement json)
+    private static AreaSelection? ReadAreaSelection(JsonElement json)
     {
-        if (json.EnumerateObject().Count(p => p.Name.Equals("AreaSelection", StringComparison.OrdinalIgnoreCase)) != 1
-            || json.EnumerateObject().Any(p => p.Name.Equals("ObservationRegion", StringComparison.OrdinalIgnoreCase)))
+        var recorded = json.EnumerateObject()
+            .Where(p => p.Name.Equals(nameof(AreaSelection), StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        if (recorded.Length > 1
+            || json.EnumerateObject().Any(p => p.Name.Equals(nameof(TrackerEngineSettings.ObservationRegion), StringComparison.OrdinalIgnoreCase)))
         {
             throw new InvalidDataException("録画の観測領域が一意に決まりません。");
         }
 
+        if (recorded.Length == 0)
+        {
+            return null;
+        }
+
         try
         {
-            var area = GetRequiredProperty(json, "AreaSelection").Deserialize<AreaSelection>(AreaOptions);
+            var area = recorded[0].Value.Deserialize<AreaSelection>(AreaOptions);
             if (area is not { CoordinateSystem: "ssl-field-center", Units: "mm" }
                 || area.Enabled != (area.Rectangle is not null)
                 || area.Scope != (area.Enabled ? "rectangle" : "all-field"))
             {
                 throw new InvalidDataException("録画の観測領域と有効状態が一致しません。");
             }
-            return area.Rectangle;
+            return area;
         }
         catch (Exception ex) when (ex is JsonException or ArgumentException)
         {
@@ -136,22 +151,29 @@ public static class RecordingMcapSettingsValidator
     /// <summary>Validate that all effective generations in a recording satisfy the replay contract.</summary>
     public static void Validate(RecordingMcapSnapshot recording) => _ = ReadAll(recording);
 
-    /// <summary>Validate and parse all effective generations in a recording.</summary>
-    public static IReadOnlyDictionary<string, TrackerEngineSettings> ReadAll(RecordingMcapSnapshot recording)
+    /// <summary>領域を含む全世代の実効設定を厳格に検査して読み戻す。</summary>
+    public static IReadOnlyDictionary<string, TrackerEngineSettings> ReadAll(RecordingMcapSnapshot recording) =>
+        ReadAll(recording, allowMissingAreaSelection: false);
+
+    internal static IReadOnlyDictionary<string, TrackerEngineSettings> ReadAll(
+        RecordingMcapSnapshot recording, bool allowMissingAreaSelection)
     {
         ArgumentNullException.ThrowIfNull(recording);
         var settingsByGeneration = new Dictionary<string, TrackerEngineSettings>(StringComparer.Ordinal);
-        TrackerObservationRegion? initialRegion = null;
+        var hasRecordedRegion = false;
+        TrackerObservationRegion? recordedRegion = null;
         foreach (var configuration in recording.EffectiveConfigurations)
         {
-            var settings = Read(configuration);
-            if (settingsByGeneration.Count == 0)
+            var (settings, hasAreaSelection) = Read(configuration, allowMissingAreaSelection);
+            if (hasAreaSelection)
             {
-                initialRegion = settings.ObservationRegion;
-            }
-            else if (settings.ObservationRegion != initialRegion)
-            {
-                throw new InvalidDataException("録画の途中で観測領域が変更されています。");
+                if (hasRecordedRegion && settings.ObservationRegion != recordedRegion)
+                {
+                    throw new InvalidDataException("録画の途中で観測領域が変更されています。");
+                }
+
+                recordedRegion = settings.ObservationRegion;
+                hasRecordedRegion = true;
             }
             if (!settingsByGeneration.TryAdd(configuration.GenerationId, settings))
             {

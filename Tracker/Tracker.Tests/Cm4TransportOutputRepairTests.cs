@@ -5,8 +5,10 @@ using Duck.Testing.AppHost;
 
 namespace Tracker.Tests;
 
+/// <summary>CM4 の補助実行ファイルと照合情報を対にして修復するビルド処理を検証します。</summary>
 public sealed class Cm4TransportOutputRepairTests
 {
+    /// <summary>検証済みの中間出力と一致しない場合だけ出力を修復し、正常時は更新日時を保ち、失敗時は元の2ファイルを残すことを確認します。</summary>
     [Theory]
     [InlineData("newer-mismatch")]
     [InlineData("missing-manifest")]

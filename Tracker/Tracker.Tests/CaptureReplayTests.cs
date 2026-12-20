@@ -330,6 +330,7 @@ public class CaptureReplayTests : IClassFixture<TrackerContractFixture>
             line => line.StartsWith("trackerComparison ", StringComparison.Ordinal));
     }
 
+    /// <summary>再生時もライブ比較と同じ規則で TIGERs の役割を決め、送信元名と接続先から同じ識別キーを得ることを確認します。</summary>
     [Fact]
     public void SnapshotReplayInput_ResolvesComparisonIdentityWithTheLiveSourceContract()
     {

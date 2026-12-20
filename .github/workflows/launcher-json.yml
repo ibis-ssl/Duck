@@ -1,0 +1,70 @@
+name: Launcher JSON smoke test
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/launcher-json.yml'
+      - 'scripts/start-duck-simulation.cs'
+      - '**/Directory.Build.props'
+      - '**/Directory.Build.targets'
+      - '**/global.json'
+
+permissions:
+  contents: read
+
+jobs:
+  first-acquisition-log:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            Testing/Duck.Testing.AppHost
+            SslProto/src/external
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Read the first acquisition record from the file-based launcher
+        id: journal
+        continue-on-error: true
+        shell: pwsh
+        env:
+          # The first inspection rejects this override before invoking Docker or acquiring anything.
+          CONTENTROOT: stop-after-first-log
+        run: |
+          # FindDocker only checks for a path. No Docker installation or daemon is required.
+          $bin = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/launcher-smoke"
+          New-Item -ItemType File -Path "$bin/docker.exe" | Out-Null
+          $env:PATH = "$bin;$env:PATH"
+          if (Test-Path 'artifacts/duck-simulation') { throw 'Expected a fresh checkout without prior journals.' }
+
+          $PSNativeCommandUseErrorActionPreference = $false
+          $output = dotnet run --file scripts/start-duck-simulation.cs -- --windows-match-diagnostic --prepare-missing 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $output
+          if ($code -ne 1 -or $output -notmatch "Configuration 'CONTENTROOT' overrides the AppHost content root") {
+            throw "Launcher did not reach the expected pre-Docker stop (exit $code)."
+          }
+
+          $journals = @(Get-ChildItem 'artifacts/duck-simulation/*/fixed-input-acquisition-*.jsonl' -File)
+          if ($journals.Count -ne 1) { throw "Expected one new acquisition journal; found $($journals.Count)." }
+          $file = $journals[0]
+          $row = Get-Content -LiteralPath $file.FullName -TotalCount 1 -Encoding utf8 | ConvertFrom-Json -AsHashtable
+          if ($row -isnot [System.Collections.IDictionary] -or $row.Stage -cne 'Attempt' -or
+              $row.Outcome -cne 'Started' -or $row.ReasonCode -cne 'None' -or
+              [guid]$row.AttemptId -eq [guid]::Empty -or $row.StackId -cne $file.Directory.Name -or
+              "fixed-input-acquisition-$($row.LaunchId).jsonl" -cne $file.Name) {
+            throw 'The first acquisition record is missing, invalid, or belongs to another run.'
+          }
+          Write-Host "PASS: first JSONL record is Attempt/Started (attempt $($row.AttemptId))."
+          exit 0
+
+      - name: Flag the advisory check without failing CI
+        if: failure() || steps.journal.outcome == 'failure'
+        run: echo "::warning::File-based launcher's first JSONL record was not verified. See the launcher smoke test log."

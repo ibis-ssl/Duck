@@ -5,6 +5,7 @@ using System.Text.Json;
 
 namespace Tracker.Tests;
 
+/// <summary>所有する Crane の診断結果を起動判定に使う条件と、判定を取り消す条件を確認します。</summary>
 public sealed class DcpBaseCraneReadinessProbeTests
 {
     private const string RunId = "crane-run";
@@ -13,6 +14,7 @@ public sealed class DcpBaseCraneReadinessProbeTests
     private const string ContainerId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     private const string NextContainerId = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+    /// <summary>所有を確認した Crane で既存の診断が成功すると、準備完了となり、診断の開始と終了が記録されることを確認します。</summary>
     [Fact]
     public async Task RegisteredConsumerRequiresOwnershipAndUsesTheExistingCraneDiagnostic()
     {
@@ -37,6 +39,7 @@ public sealed class DcpBaseCraneReadinessProbeTests
         Assert.True(terminal.RootElement.GetProperty("identity_unchanged").GetBoolean());
     }
 
+    /// <summary>Crane の診断が失敗またはキャンセルされたら、以前の準備完了を取り消すことを確認します。</summary>
     [Fact]
     public async Task ProbeFailureAndCancellationClearPreviouslyReadyState()
     {
@@ -61,6 +64,7 @@ public sealed class DcpBaseCraneReadinessProbeTests
         Assert.False(fixture.Registry.Get(fixture.Crane)!.IsReady);
     }
 
+    /// <summary>入れ替え前の Crane で診断が遅れて成功しても、新しい世代を準備完了としないことを確認します。</summary>
     [Fact]
     public async Task LateSuccessfulProbeCannotReadyAReplacementGeneration()
     {
@@ -77,6 +81,7 @@ public sealed class DcpBaseCraneReadinessProbeTests
         Assert.Null(snapshot.ContainerId);
     }
 
+    /// <summary>診断コマンドの完了後にキャンセルされた場合でも、準備完了を取り消すことを確認します。</summary>
     [Fact]
     public async Task CancellationAfterCommandCompletionCannotPublishReady()
     {
@@ -94,6 +99,7 @@ public sealed class DcpBaseCraneReadinessProbeTests
         Assert.False(fixture.Registry.Get(fixture.Crane)!.IsReady);
     }
 
+    /// <summary>診断コマンドが成功しても制限時間を過ぎていれば、Crane を準備完了としないことを確認します。</summary>
     [Fact]
     public async Task SuccessfulCommandCompletedAfterProbeBudgetCannotPublishReady()
     {
@@ -115,6 +121,7 @@ public sealed class DcpBaseCraneReadinessProbeTests
         Assert.False(fixture.Registry.Get(fixture.Crane)!.IsReady);
     }
 
+    /// <summary>Crane の所有を確認できない場合、コンテナ内で診断を実行せず準備未完了とすることを確認します。</summary>
     [Fact]
     public async Task MissingOwnershipDoesNotInvokeCraneExec()
     {

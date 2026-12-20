@@ -40,6 +40,34 @@ chmod +x "$fake_bin"/*
 PATH="$fake_bin:$PATH"
 source "$repo_root/scripts/match-recording-preservation.sh"
 
+(
+  docker() {
+    case "$1" in
+      inspect) printf '["bash","-c","exec /duck/overlay record:=%s"]\n' "$record" ;;
+      exec) bash -c "${@: -1}" ;;
+      *) return 1 ;;
+    esac
+  }
+  pgrep() { return "$process_status"; }
+  find() { printf '%s' "$bag"; return "$search_status"; }
+  export -f pgrep find
+  export process_status=1 bag='' search_status=0
+  record=false
+  [[ "$(verify_crane_recording_disabled owned)" == status=disabled ]]
+  for scenario in wrong_command running process_error recorded search_error; do
+    (
+      case "$scenario" in
+        wrong_command) record=true ;;
+        running) process_status=0 ;;
+        process_error) process_status=2 ;;
+        recorded) bag=/root/rosbag2_1/data.mcap ;;
+        search_error) search_status=1 ;;
+      esac
+      [[ "$(verify_crane_recording_disabled owned)" == status=disable-not-verified ]]
+    )
+  done
+)
+
 # Compose docker copy, archive failure, recovery failure, and artifact-boundary retention.
 crane_results="$scratch/artifacts/aspire-full-stack/match/crane-recording"
 crane_raw="$scratch/artifacts/aspire-full-stack-raw/crane-recording"

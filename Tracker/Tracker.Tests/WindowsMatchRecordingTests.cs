@@ -8,8 +8,10 @@ using Google.Protobuf;
 
 namespace Tracker.Tests;
 
+/// <summary>Windows の試合に必要な記録先、受信データの保存内容、失敗時の処理を検証します。</summary>
 public sealed class WindowsMatchRecordingTests
 {
+    /// <summary>記録中断時は受信済みの Vision と審判のデータを未完了ファイルに保存し、完成版を作らずに未受信の入力を示して失敗することを確認します。</summary>
     [Fact]
     public async Task InterruptedRecordingFlushesReceivedPacketsAndFailsForMissingFeeds()
     {
@@ -85,6 +87,7 @@ public sealed class WindowsMatchRecordingTests
         }
     }
 
+    /// <summary>必須の記録に失敗すると UDP 転送をキャンセルし、記録に失敗した元の原因を保持して通知することを確認します。</summary>
     [Fact]
     public async Task RequiredRecordingFailureStopsUdpTransferAndFailsTheProcessPath()
     {
@@ -114,6 +117,7 @@ public sealed class WindowsMatchRecordingTests
             recordingError.InnerException == primaryRecordingFailure);
     }
 
+    /// <summary>記録先のディレクトリを作成し、環境変数と書き込み可能なマウントの両方で同じ記録先を指定することを確認します。</summary>
     [Fact]
     public void StandardWindowsMatchRecordingSetupCreatesRequiredBindAndEnvironment()
     {
@@ -135,6 +139,7 @@ public sealed class WindowsMatchRecordingTests
         finally { directory.Delete(recursive: true); }
     }
 
+    /// <summary>記録先の作成に失敗すると、入出力エラーを原因として残し、記録が必須であると示して準備を中止することを確認します。</summary>
     [Fact]
     public void StandardWindowsMatchRecordingDirectoryFailureStopsPreparationAndKeepsCause()
     {
@@ -153,6 +158,7 @@ public sealed class WindowsMatchRecordingTests
         finally { directory.Delete(recursive: true); }
     }
 
+    /// <summary>既定の記録対象が Vision・3つのトラッカー・審判の5系統で、種別・送信元・ポートが対応することを確認します。</summary>
     [Fact]
     public void DefaultWindowsRecordingListIncludesAllFiveFeedEndpoints()
     {
@@ -166,6 +172,7 @@ public sealed class WindowsMatchRecordingTests
         }, WindowsMatchRecording.Feeds.Select(feed => (feed.Kind, feed.Source, feed.Endpoint.Port)));
     }
 
+    /// <summary>各トラッカーで同じ青チームのロボットを記録しても、送信元、受信時刻、元のデータ、チームと向きを保持することを確認します。</summary>
     [Theory]
     [InlineData("ibis")]
     [InlineData("tigers")]
@@ -192,6 +199,7 @@ public sealed class WindowsMatchRecordingTests
         Assert.Equal(-1.25f, pose.GetProperty("orientation").GetSingle());
     }
 
+    /// <summary>解析できないデータは元のバイト列を保持し、ロボットの一覧を作らずに未解析として記録することを確認します。</summary>
     [Fact]
     public void InvalidDatagramIsPreservedWithoutCreatingAReplayFrame()
     {

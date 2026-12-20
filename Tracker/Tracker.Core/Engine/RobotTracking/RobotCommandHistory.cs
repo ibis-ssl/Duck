@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+
 namespace Tracker.Core.Robots;
 
 // 同じ機体の複数カメラ候補が読み取る。照会では指令を消費せず、観測で確定した状態から計算し直す。
@@ -22,7 +24,27 @@ internal sealed class RobotCommandHistory
     }
 
     // 速度ゼロ（制動）と、指令が途絶えたときの惰性走行を区別する。
-    private readonly List<(long TimeNs, Velocity? Goal, long StartedNs)> commands = [];
+    internal readonly record struct Input(long TimeNs, Velocity? Goal, long StartedNs);
+    private ImmutableList<Input> commands = [];
+    internal Input LatestInput => commands[^1];
+
+    // 観測から得た状態は値で複製し、後着分の指令追加・失効を確定履歴に漏らさない。
+    internal RobotCommandHistory CopyForReplay() => (RobotCommandHistory)MemberwiseClone();
+
+    internal static void AppendBounded(List<Input> buffer, Input input)
+    {
+        if (buffer.Count == 2048) buffer.RemoveRange(0, 1024);
+        buffer.Add(input);
+    }
+
+    internal void RestoreInput(Input input)
+    {
+        if (commands.Count == 0 || commands[^1].TimeNs < input.TimeNs)
+        {
+            if (commands.Count == 2048) commands = commands.RemoveRange(0, 1024);
+            commands = commands.Add(input);
+        }
+    }
     private RobotSample? anchor;
     private long lastSeenNs;
     private Excursion? excursion;
@@ -32,7 +54,7 @@ internal sealed class RobotCommandHistory
 
     internal void Clear()
     {
-        commands.Clear();
+        commands = [];
         anchor = null;
         excursion = null;
         lastSeenNs = 0;
@@ -233,10 +255,6 @@ internal sealed class RobotCommandHistory
         }
 
         // 安定候補の最長保持時間は 1 秒。1 kHz の CM4 出力を残しつつ、撮影停止中も上限を設ける。
-        if (commands.Count == 2048)
-        {
-            commands.RemoveRange(0, 1024);
-        }
         // 連続した移動指令は、向きが変わっても同じ発進とみなす。
         var started = timeNs;
         if (commands.Count > 0 && timeNs - commands[^1].TimeNs < LifetimeNs
@@ -244,7 +262,7 @@ internal sealed class RobotCommandHistory
         {
             started = commands[^1].StartedNs;
         }
-        commands.Add((timeNs, goal, started));
+        RestoreInput(new(timeNs, goal, started));
         return true;
     }
 

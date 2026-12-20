@@ -21,8 +21,9 @@ public sealed class Cm4CommandReplayTests
             Convert.ToHexString(SHA256.HashData(datagram)));
         var original = Run();
         var controlled = Run(Row(160));
-        Assert.Equal(original.Take(12), controlled.Take(12));
-        var parts = controlled[12].Split('\t');
+        Assert.Equal(original.TakeWhile(BeforeEffect), controlled.TakeWhile(BeforeEffect));
+        static bool BeforeEffect(string row) => long.Parse(row.Split('\t')[3], CultureInfo.InvariantCulture) <= Origin + 160_000_000;
+        var parts = AtCapture(controlled, 176);
         var vx = double.Parse(parts[10], CultureInfo.InvariantCulture);
         var vy = double.Parse(parts[11], CultureInfo.InvariantCulture);
         Assert.InRange(vx, 34, 36);
@@ -39,7 +40,7 @@ public sealed class Cm4CommandReplayTests
     public void QuantizedHalfTurnStillPointsBackwards(int milliradians)
     {
         BinaryPrimitives.WriteUInt16BigEndian(datagram.AsSpan(Offset + 27), (ushort)(32767 + milliradians));
-        var parts = Run(Row(160))[12].Split('\t');
+        var parts = AtCapture(Run(Row(160)), 176);
         Assert.True(double.Parse(parts[10], CultureInfo.InvariantCulture) < -55);
         Assert.InRange(Math.Abs(double.Parse(parts[11], CultureInfo.InvariantCulture)), 0, 0.03);
         BinaryPrimitives.WriteUInt16BigEndian(datagram.AsSpan(Offset + 27), 32767 + 3143);
@@ -56,7 +57,7 @@ public sealed class Cm4CommandReplayTests
         datagram[Offset + 2]++;
         datagram[Offset + 23] |= 8;
         var coast = Run(first + "\n" + Row(164));
-        var vx = double.Parse(coast[12].Split('\t')[10], CultureInfo.InvariantCulture);
+        var vx = double.Parse(AtCapture(coast, 176)[10], CultureInfo.InvariantCulture);
         Assert.InRange(vx, 0.01, 10);
     }
 
@@ -103,11 +104,15 @@ public sealed class Cm4CommandReplayTests
 
         double Speed()
         {
-            var parts = Run(Row(160))[12].Split('\t');
+            var parts = AtCapture(Run(Row(160)), 176);
             return double.Hypot(double.Parse(parts[10], CultureInfo.InvariantCulture),
                 double.Parse(parts[11], CultureInfo.InvariantCulture));
         }
     }
+
+    // 行番号ではなく、指令から 16 ms 後に実際に採用された撮影の出力を比較する。
+    private static string[] AtCapture(string[] rows, int ms) => rows.Select(row => row.Split('\t'))
+        .Single(values => long.Parse(values[2], CultureInfo.InvariantCulture) == Origin + ms * 1_000_000L);
 
     private string Row(int ms, string team = "B") =>
         $"A\t{Origin + ms * 1_000_000L}\t{team}\t{Convert.ToBase64String(datagram)}";

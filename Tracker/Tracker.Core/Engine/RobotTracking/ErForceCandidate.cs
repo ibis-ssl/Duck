@@ -27,9 +27,9 @@ internal sealed class ErForceCandidate(int id, int camera, long timeNs, MotionEs
 
     private static FieldPoint Metres(Kinematics value) => new((float)(value.X / 1000), (float)(value.Y / 1000));
 
-    internal ErForceCandidate Duplicate(int newId)
+    internal ErForceCandidate Duplicate(int newId, RobotTrackingBlocks? replayBlocks = null)
     {
-        var child = new ErForceCandidate(newId, Camera, LastNs, current.Estimate, blocks, trace, tape, keepHistory,
+        var child = new ErForceCandidate(newId, Camera, LastNs, current.Estimate, replayBlocks ?? blocks, trace, tape, keepHistory,
             rememberPublishedPositions)
         {
             AssociationOriginId = AssociationOriginId,
@@ -50,6 +50,14 @@ internal sealed class ErForceCandidate(int id, int camera, long timeNs, MotionEs
             }
         }
         return child;
+    }
+
+    // 別候補の新規作成と違い、同じ候補を再計算するため分散などの補正結果も引き継ぐ。
+    internal ErForceCandidate CopyForReplay(RobotTrackingBlocks? replayBlocks)
+    {
+        var copy = Duplicate(Id, replayBlocks);
+        copy.current = current;
+        return copy;
     }
 
     internal void Enqueue(RobotSample sample, bool switched)

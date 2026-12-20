@@ -1,18 +1,22 @@
 # Duck で設定合成を利用する設計案
 
-この文書は構想時点の提案です。現在使える機能は[設定合成ライブラリ](../Configuration.Composition/README.md)、[RuntimeHost の単体起動](../../Tracker/Design/RuntimeHost/runtime-host-plan.md#単体起動と設定)、[開発用 AppHost の既定値](../../Tracker/Design/Testing/aspire-apphost-yaml.md)を参照してください。ビルド前の起動計画や以下の `--config`・`--instance` は未実装です。設定合成の共通契約と、架空キーを使った完全な合成例は[設定合成ライブラリの設計案](configuration-composition-design.md#構造と設定値の例)を参照してください。この文書は実際の Duck 設定項目と、Duck 固有の構成・起動経路・運用上の表示例をまとめます。
+Duck 単体と開発用 AppHost は、どちらも[設定合成ライブラリ](../Configuration.Composition/README.md)を使います。現在の起動手順は[RuntimeHost の単体起動](../../Tracker/Design/RuntimeHost/runtime-host-plan.md#単体起動と設定)と[開発用 AppHost の設定](../../Tracker/Design/Testing/aspire-apphost-yaml.md)、起動せずに調べる手順は[設定の採用元を確認する方法](#設定の採用元を確認する方法)を参照してください。
 
-![Duckの起動経路と設定合成](duck-configuration-composition-startup.dio.svg)
+以下の起動順と設定例は構想時点の提案です。ビルド前の共通の起動計画や `--config`、`--instance` は未実装です。[設定合成ライブラリの設計案](configuration-composition-design.md#構造と設定値の例)には、合成規則と架空キーを使った一通りの合成例を載せています。
 
-図は未実装の設計案です。本番単体と開発用 AppHost は、それぞれの入口から共通の設定合成を呼びます。合成に成功すると、確定設定を Duck 固有の変換・検証へ渡します。合成または検証に失敗すると、ホストや資源の起動を中止します。既存の入口・呼出点と、未決定の追加処理を次のとおり分けます。
+![起動順の設計案。単体と開発は設定の合成・検証までを共有し、成功時だけ選んだ側を起動する](duck-configuration-composition-startup.dio.svg)
 
-| 経路・処理 | 現在の実装で確認できる位置 | この文書の設計案 |
+左は Duck 単体、右は開発用 AppHost です。どちらか一方を選び、上から下へたどります。
+[起動順の比較](#duck-単体と-apphost-の起動順)では、検証後に何を起動するかを説明します。
+
+| 図の処理 | 構想時点の実装 | この設計案で変わる点 |
 | --- | --- | --- |
-| 本番の単体入口 | [`Tracker.RuntimeHost/Program.cs` の起動処理](https://github.com/ibis-ssl/Duck/blob/c332c2d9d40d9dcd03e47b6d5ea42ef75f2eaa8c/Tracker/Tracker.RuntimeHost/Program.cs#L26-L35)で `Host.CreateApplicationBuilder(args)` を呼び、`host.RunAsync()` で起動する。 | `Host.CreateApplicationBuilder(args)` より前に設定合成と Duck 固有の変換・検証を置く。追加する関数名は未決定。 |
-| 開発用起動入口 | [`Launcher.RunAsync(args)`](https://github.com/ibis-ssl/Duck/blob/c332c2d9d40d9dcd03e47b6d5ea42ef75f2eaa8c/scripts/start-duck-simulation.cs#L10-L24) が既存の起動手順。現状は[配布物の作成・AppHost のビルド](https://github.com/ibis-ssl/Duck/blob/c332c2d9d40d9dcd03e47b6d5ea42ef75f2eaa8c/scripts/start-duck-simulation.cs#L90-L122)後に AppHost を起動する。 | 配布物作成・ビルド前に、副作用のない設定確認コマンドを通す案。呼出し形式と関数名は未決定。 |
-| 共通の設定合成 | 汎用ライブラリは未実装。公開 API 案は [`IConfigurationComposer.ComposeAsync`](configuration-composition-design.md#c-の構造案)。 | 本番単体と開発用の確認コマンドの双方が、同じ設定合成を使う。 |
-| Duck 固有の変換・検証 | 未実装。 | 提案型は `DuckConfigurationValidator`。本番では RuntimeHost の構築前、開発では計画と AppHost 資源登録の前に行う。関数名と AppHost への設定受渡し方式は未決定。 |
-| AppHost の資源登録・起動 | [`Testing/Duck.Testing.AppHost/Program.cs` の資源登録部分](https://github.com/ibis-ssl/Duck/blob/c332c2d9d40d9dcd03e47b6d5ea42ef75f2eaa8c/Testing/Duck.Testing.AppHost/Program.cs#L229-L240)に資源登録用の `AddPublishedContainer(...)` があり、[既存の起動点](https://github.com/ibis-ssl/Duck/blob/c332c2d9d40d9dcd03e47b6d5ea42ef75f2eaa8c/Testing/Duck.Testing.AppHost/Program.cs#L1295)は `builder.Build().Run()`。 | 検証済み設定を使って資源を登録する案。設定の受渡し処理と呼出関数は未実装・未決定。 |
+| 設定を合成 | [`YamlConfigurationComposer.ComposeAsync`](https://github.com/ibis-ssl/Duck/blob/f0666ccf290690ae800d312cdabe5b740429447d/Configuration/Configuration.Composition/YamlConfigurationComposer.cs#L15) が設定をまとめる。 | 単体でも開発でも、準備の前に呼ぶ。 |
+| Duck の設定は有効？ | 単体では [`RuntimeHostYaml.ConfigureAsync`](https://github.com/ibis-ssl/Duck/blob/f0666ccf290690ae800d312cdabe5b740429447d/Tracker/Tracker.RuntimeHost/RuntimeHostYaml.cs#L18-L57) が値を確かめる。 | 共通の検証処理 `DuckConfigurationValidator` を設ける。失敗時は準備に進まない。 |
+| RuntimeHost を構築 | [`Host.CreateApplicationBuilder`](https://github.com/ibis-ssl/Duck/blob/f0666ccf290690ae800d312cdabe5b740429447d/Tracker/Tracker.RuntimeHost/Program.cs#L52-L54) の後で設定を読む。 | この呼び出しの前に設定を確定する。 |
+| Duck だけを起動 | [`ValidateOnStart`](https://github.com/ibis-ssl/Duck/blob/f0666ccf290690ae800d312cdabe5b740429447d/Tracker/Tracker.RuntimeHost/RuntimeHostServiceCollectionExtensions.cs#L27-L49) で起動時にも検証する。 | 事前確認を加えても、起動時の検証を残す。 |
+| 配布物と AppHost を準備 | [`Launcher.RunAsync`](https://github.com/ibis-ssl/Duck/blob/f0666ccf290690ae800d312cdabe5b740429447d/scripts/start-duck-simulation.cs#L35) が[配布物の作成とビルド](https://github.com/ibis-ssl/Duck/blob/f0666ccf290690ae800d312cdabe5b740429447d/scripts/start-duck-simulation.cs#L239-L263)を行う。 | 先にサービスの組み合わせを確かめる。 |
+| Duck と外部サービスを起動 | [`AddPublishedContainer`](https://github.com/ibis-ssl/Duck/blob/f0666ccf290690ae800d312cdabe5b740429447d/Testing/Duck.Testing.AppHost/Program.cs#L232) などで登録し、[`builder.Build().Run()`](https://github.com/ibis-ssl/Duck/blob/f0666ccf290690ae800d312cdabe5b740429447d/Testing/Duck.Testing.AppHost/Program.cs#L1409) で起動する。 | AppHost が計画を再検証してから登録する。 |
 
 ## 既存構成との接続
 
@@ -20,7 +24,7 @@
 
 ## Duck 側の責務境界と依存の向き
 
-同じリポジトリ内に、独立したクラスライブラリ `Configuration/Configuration.Composition/Configuration.Composition.csproj` を一つ追加する案とする。名前空間は `Configuration.Composition`。Duck、Aspire、ホストの設定型への参照を持たず、将来このプロジェクトだけを分離できるようにする。対象の .NET 版は依存の実証後に決める。
+現行の[設定合成プロジェクト](../Configuration.Composition/Configuration.Composition.csproj)は .NET 10 を対象とする。名前空間は `Configuration.Composition`。Duck、Aspire、ホストの設定型を参照しない。起動計画の検証と準備の分担は、以下の表と図のとおり提案する。
 
 | 担当 | 責務 |
 | --- | --- |
@@ -41,7 +45,7 @@ Duck 側の変換・検証と起動計画の型は、既に AppHost から参照
 
 ## Duck／Aspire の設定例
 
-以下は採用を提案する `YAML` の記述例であり、現在実行できる設定やコマンドではない。`version`、`parameters`、`includes`、`instances` と `kind` は提案中の合成形式で、現在の Duck 設定形式ではない。`duck.runtime` の `settings` 配下にある Duck 項目は、提案時の [RuntimeHost 設定](../../tools/Tracker.Performance/runtimehost-baseline.json)に基づく。`parts` と `profiles` の共通ファイルは配布側が用意し、利用者は入口のファイルだけを編集できるようにする。読み取り器自体は未採用であり、先に C# の責務と動作を決める。
+`version`、`parameters`、`includes`、`instances` と `kind` は、現在の読み取り器が扱う構文です。一方、以下の例にある起動手順、開発資源用の種別、`parts` と `profiles` の配布構成は提案であり、そのままでは起動できません。`duck.runtime` の `settings` にある項目は、提案時の [RuntimeHost 設定](../../tools/Tracker.Performance/runtimehost-baseline.json)に基づきます。
 
 ### 本番で Duck 単体を使う最短例
 
@@ -210,93 +214,106 @@ Duck 固有の変換・検証では `ResolvedConfiguration` を提案型 `DuckCo
 
 ## Duck 単体と AppHost の起動順
 
-冒頭の図はこの節の起動順を全体像として示します。以下では、本番単体と開発用 AppHost の順序を詳しく説明します。
+**設計案**：どちらの入口でも、設定に誤りがあれば起動せずにエラーを返します。
+開発時は、配布物の作成や AppHost のビルドより先に設定を確かめます。
 
-### 本番の単体
+| 順番 | Duck 単体 | 開発用 AppHost |
+| --- | --- | --- |
+| 入口 | `--config config/field.yaml` を指定し、`--instance duck` で一つ選ぶ。 | 起動手順に `--config config/local.yaml` を渡す。 |
+| 合成 | 共通部品に現場の設定を重ねる。 | Duck と外部サービスの設定をまとめる。 |
+| 検証 | 型、値、識別名を確認する。外部サービスを含む設定は拒否する。 | 型、値、識別名に加え、サービスごとの参照先と通信先を確認する。 |
+| 準備 | 選んだ一つの設定から RuntimeHost を作る。 | 計画に必要な配布物だけを作り、AppHost をビルドする。 |
+| 起動 | `ValidateOnStart` を通して Duck だけを起動する。 | AppHost が計画を再検証し、Duck と外部サービスを登録して起動する。 |
 
-1. `--config`、`--instance`、入口引数だけを先に解析する。
-2. 独立ライブラリで合成し、単体用として外部サービスの有無、全 Duck 設定の未知キー・型・有効値・識別の整合を検証する。
-3. 指定した一つの設定を型へ変換する。確定済みの設定を使ってホストを作り、既存 `ValidateOnStart` も通す。
-4. すべて成功してからサービスを開始する。設定エラー時は非0で終了し、サービスを一つも開始しない。
+開発時の準備確認、停止、後片付けは、引き続き AppHost が担当します。
 
-### 開発用起動手順と AppHost
+### 検証した設定をそのまま使うには
 
-1. 起動手順が共通の確認コマンドで開発用計画を解決し、全資源の設定と関係を検証する。AppHost の作成、Docker の操作、サービスの登録・起動はまだ行わない。
-2. 検証済みの計画から必要な配布物の作成対象、AppHost の構築条件、資源と設定の対応を決める。既存の許可済み対象に照合し、任意のコマンド文字列は実行しない。
-3. 必要な配布物作成と構築を行う。失敗したら AppHost を起動しない。
-4. 検証済みの非機密設定を、一時的なプロセス間入力として AppHost に渡す案とする。設定原文や計画の JSON を保存しない。具体的な受け渡し方式は未実装で、既存の起動経路を確認して選ぶ。AppHost は対象名と非機密設定を再検証してから資源を登録する。
-5. 起動後の所有、準備確認、終了、後片付けは既存 AppHost の責務とする。
+| 場面 | 設計案 |
+| --- | --- |
+| ビルド中に設定ファイルが変わった | 起動直前にハッシュ値を照合する。不一致なら起動せず、設定を確認し直す。 |
+| AppHost に計画を渡す | 検証済みの非機密項目だけを一時的に渡す。子プロセスは元のファイルを読み直さない。 |
+| 実行ごとに識別子が変わる | 設定とは別の型で渡す。環境変数や引数で確定値を上書きしない。 |
 
-確認コマンドは既存の `Tracker.RuntimeHost` に副作用のない `config` 呼出し形式を設ける案とする。これにより起動手順と AppHost が同じ Duck 側の型と検証を使える。開発環境で確認コマンドがまだ配布されていない場合は、確認用の RuntimeHost と独立ライブラリを先にコンパイルする必要がある。選択資源の配布物作成と AppHost の構築・実行は計画検証後とする。AppHost を構築しないと設定検証できない依存は作らない。
+### 開発用の事前確認で守ること
 
-設定ファイルの読込後は同じバイト列を使って解析・合成する。配布物の作成や構築の途中で元ファイルが変わった場合は、開始前のハッシュ値照合で失敗させ、再確認を求める。AppHost や子プロセスが入口を別に読み直して異なる条件分岐を選ぶことはない。実行ごとの識別子など動的な運用情報は別の型付き入力にし、利用者の設定値を暗黙に上書きしない。
+- 確認に使う RuntimeHost と合成ライブラリが未配布なら、この二つだけ先にビルドする。
+- 確認中は AppHost を作らず、Docker の操作やサービスの登録もしない。ビルド対象は許可済みのものに限り、任意のコマンドは実行しない。
+- 読み込んだ内容をそのまま解析・合成する。設定への引数は `--arg` で指定した値に限る。
+- 計画は実行中だけ保持する。設定原文や計画を JSON として保存しない。
 
-既存の環境変数やコマンドラインの一般的な設定供給で、確定した `IOptions<T>` を後から変えない。入口の引数は明示された `--arg` だけで渡す。現在、設定合成から起動までの秘密値経路は追加しない。秘密値が起動に必要と判明した場合は既存の別経路があるかを先に確認し、その読み手と保存期間を設計課題として決めるまで起動対象に含めない。従来形式の移行は別作業とし、通信内容と運用上の契約を変える理由にはしない。
+## 設定の採用元を確認する方法
 
-## 出典、確認コマンド、表示境界
+### 現在使える確認コマンド
 
-機密分類や表示制御など呼出側の責務は、Duck 側の設定型と確認コマンドに対応付ける。機密項目は処理に必要な間だけメモリ上で扱い、採用値と候補値を説明、ログ、エラー、保存計画に含めない。Duck の型の既定値を補った場合は、設定型と項目名を既定値の出典として付ける。表示対象の出典は安全な情報として分類されていることを確認する。共通の出典・診断契約は設計書を参照する。
+`config check` は設定を検査します。`config explain` は同じ検査に通った場合に、指定した項目の採用値、採用元、適用順を表示します。どちらも通常起動には進みません。
+開発用 AppHost で採用元が「その他の設定」（秘密保存場所など）の場合、値だけが `(非表示)` になります。
 
-確認コマンド案は次のとおり。いずれもサービスを開始しない。`check` は合成だけでなく Duck 側の検証も必須とし、成功0、設定・検証エラー2、読込などの実行エラー1を返す。
+| 入口と実行手順 | `config explain --key` で確認できる項目 |
+| --- | --- |
+| [Duck 単体](../../Tracker/Design/RuntimeHost/runtime-host-plan.md#起動せずに設定を確認する) | 受信ポート `VisionReceiver:Port` |
+| [開発用 AppHost](../../Tracker/Design/Testing/aspire-apphost-yaml.md#起動せずに設定を確認する) | 模擬環境のポート `Testing:Simulator:IbisPort`、移動経路を決める方式 `Testing:Crane:Planner` |
 
-```powershell
-# 本番単体の検証
+### 現在の確認コマンドでポートを上書きする場合
 
-Tracker.RuntimeHost config check --config config/field.yaml --target standalone
+設定ファイル（`.yaml`）の受信ポートに範囲外の整数 `65536` を書き、有効な値 `22222` を起動引数で指定した場合の結果です。
 
-# 開発の選択条件を変えて全体検証
+| 確認する入口 | 起動引数 | 結果と検査順 |
+| --- | --- | --- |
+| [Duck 単体](../../Tracker/Design/RuntimeHost/runtime-host-plan.md#起動せずに設定を確認する) | `--VisionReceiver:Port=22222` | 上書き後の値を範囲検査するので、`22222` を採用し、`0` で終了する。 |
+| [開発用 AppHost](../../Tracker/Design/Testing/aspire-apphost-yaml.md#起動せずに設定を確認する) | `--Testing:Simulator:IbisPort=22222` | 設定ファイルの値を上書き前に範囲検査するので、`65536` を拒否し、`2` で終了する。 |
 
-Tracker.RuntimeHost config check --config config/comparison.yaml --target development --arg cameraCount=4 --arg mode=comparison
+上書きしなければ、どちらも `65536` を拒否します。整数を引用符で囲み文字列にした場合も、どちらも起動引数で補正できません。
 
-# 確定値と出典を確認
+### 起動時に採用元を記録する案
 
-Tracker.RuntimeHost config explain --config config/field.yaml --target standalone
-```
+通常はログを増やしません。`Logging:LogLevel` で対象の分類を `Debug` にした場合だけ、採用値と出典を項目ごとに一度記録します。
 
-開発用起動手順は内部 API で計画を解決・検証し、永続ファイルに保存しない。
+| 起動方法 | 記録する担当 | 記録する時点 |
+| --- | --- | --- |
+| Duck 単体 | `Tracker.RuntimeHost` | 検証後、サービスを開始する前 |
+| 開発 | `Duck.Testing.AppHost` | 計画の再検証後、サービスを登録する前 |
 
-`config explain` は起動せずに全非機密項目の採用値、候補、適用順、出典を確認できる。条件式、式に含まれる文字列値、条件へ束縛した値、評価結果は成功時も表示しない。出典のファイル名と位置は安全な表示情報として明示的に分類された場合だけ表示し、未分類のファイル名と位置は表示しない。Duck 側で機密指定した項目は値と候補を表示しない。秘密値を含むエラーも、値を出さずキーと位置だけを示す。通常の保存計画は作らず、設定原文も計画・診断に複製しない。
+事前確認中は記録しません。開発時も、子の RuntimeHost では記録しません。
 
-`check` と `explain` は同じ検証経路を使う。型・形・種別の不一致や Duck の有効値エラーがあるときに、不完全な設定を成功出力しない。通常の起動ログは既存と同程度に保ち、全項目や途中の候補を自動列挙しない。採用値と出典は構造化結果に保持し、必要な場合だけ起動側が既存の構造化ログ経路へ渡す。汎用ライブラリは `Console` やログ出力先を呼ばず、独自の記録処理も設けない。診断表示とログでは秘密値を伏せる。機密項目の分類前に失敗した場合はエラー種別と安全な行・列番号だけを示し、ファイル名、キー、設定原文、条件式の文字列値を診断に含めない。行・列番号を安全に取得できない場合はエラー種別だけを示す。
+#### ログの設定例と表示範囲
 
-### 選択値を一度だけ残す既存の構造化ログ
-
-通常起動のログ量は ROS 2 と同程度に保ち、全候補を自動列挙しない。既存の `Logging:LogLevel` で `Debug` を選んだ場合だけ、採用済みの非機密値と出典を設定項目ごとに一度記録する。単体起動では RuntimeHost が既存の `Tracker.RuntimeHost` 分類へ記録する。開発起動では AppHost が既存の `Duck.Testing.AppHost` 分類へ一度だけ記録し、子の RuntimeHost は同じ合成結果を記録しない。起動前の `config check` では記録しない。独自の記録処理は追加しない。
-
-既存のログ分類だけで出力を絞る設定例を示す。通常のログは `Warning` を保ち、確認したいホストの分類だけ `Debug` にする。
+通常は `Warning` のまま、調べる側の分類だけを `Debug` にします。次は単体起動の例です。
 
 ```json
 {
   "Logging": {
     "LogLevel": {
       "Default": "Warning",
-      "Tracker.RuntimeHost": "Debug",
-      "Duck.Testing.AppHost": "Debug"
+      "Tracker.RuntimeHost": "Debug"
     }
   }
 }
 ```
 
-- RuntimeHost 単体では、合成と Duck 側の検証が成功した後、`Tracker.RuntimeHost/Program.cs` で `host.RunAsync()` に入る前に出す。事前確認用の `config check` では出さない。
-- 開発起動では、AppHost が受け取った計画を検証した後、資源を登録・開始する前に AppHost の既存 `ILogger` へ一度だけ渡す。起動手順の事前確認と AppHost の両方から同じ項目を記録せず、子の RuntimeHost も重ねて記録しない。
+| 情報 | 扱い |
+| --- | --- |
+| 採用値と出典 | 安全を確認した項目だけを既存のログに渡す。型の既定値なら型名と項目名を示す。 |
+| ファイル名や位置 | 安全と分類した場合だけログに載せる。単体の確認コマンドではファイル名を表示しない。 |
+| 機密値、候補値、設定原文、条件式とその引数 | 説明、ログ、エラーに出さない。機密値は処理に必要な間だけメモリに置く。 |
+| 分類前に起きたエラー | 種類と安全な行・列番号だけを示す。位置も不明なら種類だけを示す。 |
 
-出力は有効値と採用元だけを含み、中間候補・設定原文・機密項目の値や出典候補は含めない。出典のファイル名と位置は安全な表示情報として明示的に分類された場合だけ出力し、それ以外は省略する。機密項目は Duck 側の型情報で分類し、ログ・説明・候補一覧・エラーから値を除く。現在、起動に必要な秘密値の新しい経路は作らない。
-
-`計画` は利用者向けの保存コマンドにせず、検証済みの非機密計画を実行中だけ保持する内部処理とする。原文や機密値を含む永続 JSON は作らない。将来秘密値が起動に必要なら、既存の別経路、その読み手、保存期間を確認して別途設計するまで未対応とする。
+合成ライブラリは[出典と診断の情報](configuration-composition-design.md#結果と出典の例)を呼び出し側に返します。直接の画面出力や記録は行いません。
 
 ## Duck／Aspire の統合確認
 
-本変更では製品実装やテストを追加しない。実装時は対象プロジェクトの手順に従い、次の動作を仕様から先に固定する。
+実装後は、次の場面で両方の起動方法を試します。通信は別に試験します。
 
-| 対象 | 必須の確認 |
+| 場面 | 確認する結果 |
 | --- | --- |
-| 型への変換 | 合成済みの結果を Duck 固有型へ変換し、未知キー、有効値、引数間の関係、既存設定型との整合を検証する。 |
-| 起動しない失敗 | 読込失敗、条件エラー、循環、型・形・種別の不一致、Duck の未知キー・有効値・資源参照の不正で、ホストの開始・外部プロセス開始・Docker 操作・資源登録をすべて0回にする。偽の起動先を数えて確認する。 |
-| 起動手順 | 計画が不正なら対象資源の配布物作成・構築も0回。正常な計画でだけ必要な配布物を選ぶ。準備の構築失敗や設定変更後に AppHost を起動しない。 |
-| 経路の一致 | 同じ部品と引数から単体と開発計画の Duck の有効値・型・出典が一致する。開発固有の配置情報だけを外側で付加する。 |
-| 境界 | 独立ライブラリが Duck と Aspire を参照しないこと、RuntimeHost のプロジェクト・推移的な参照・配布ファイルに Aspire が含まれないことを確認する。単体の確認・起動試験は AppHost や Docker を使わず行う。 |
-| 既存の意味 | 通信形式、出力先、パケット内の識別、所有、準備確認、終了処理の既存回帰試験を維持する。実サービスでの通信成立は後続の受入検証で扱う。 |
+| 同じ部品と引数で起動する | Duck の値、型、出典が一致する。開発用の配置情報だけが異なる。 |
+| 読み込み、条件の評価、取り込みに失敗する | 循環を含めて検出し、ホストや外部サービスを開始しない。 |
+| 型、構造、種別、値、参照先が不正、または未知の項目がある | 検証で拒否する。Docker 操作、資源登録、起動の呼び出しはすべて 0 回。 |
+| 開発の準備に失敗する | 不正な計画ならビルドしない。ビルド失敗や設定変更があれば AppHost を起動しない。 |
+| 単体で確認・起動する | AppHost と Docker がなくても動く。RuntimeHost の依存先と配布物に Aspire が入らない。 |
+| 共通部分を切り出す | 合成ライブラリは Duck と Aspire に依存しない。通信形式、送信先、識別、準備確認、所有、停止の規則を変えない。 |
 
 ## 未実装の範囲
 
-この文書の利用例と起動案は未実装であり、動作可能な設定形式やコマンドではない。Duck 固有の型変換、RuntimeHost と AppHost の間の計画受け渡し、運用値の扱いは後続の設計・実装で確定する。ログ出力の担当は前節のとおり確定しており、後続ではこの分担に沿った出力経路を実装する。ライブラリの依存候補と共通契約は[設定合成ライブラリの設計案](configuration-composition-design.md)に集約する。
+この設計案の `--config` と `--instance`、開発用の起動手順がビルド前に行う共通計画の検査、AppHost への計画の受け渡し、通常起動時の採用値の記録は未実装です。[現在の確認コマンド](#現在使える確認コマンド)は共通の起動計画を作らず、それぞれの設定を検査します。
+機密値の新しい受け渡し方法は、読み手と保存期間が決まるまで追加しません。

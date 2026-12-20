@@ -67,6 +67,12 @@ internal static class SslLogRecordReader
     internal static SslLogDecodedInputSummary ReadMotionEvidence(
         Stream compressedArchive,
         Action<DateTimeOffset, int, global::Referee?, global::SSL_DetectionFrame?, ReadOnlyMemory<byte>> observeRecord) =>
+        ReadPackets(compressedArchive, (at, type, packet, payload) =>
+            observeRecord(at, type, packet as global::Referee, (packet as global::SSL_WrapperPacket)?.Detection, payload));
+
+    internal static SslLogDecodedInputSummary ReadPackets(
+        Stream compressedArchive,
+        Action<DateTimeOffset, int, Google.Protobuf.IMessage?, ReadOnlyMemory<byte>> observeRecord) =>
         ReadCore(compressedArchive, null, observeRecord, CancellationToken.None);
 
     internal static SslLogDecodedInputSummary ReadAppending(
@@ -78,7 +84,7 @@ internal static class SslLogRecordReader
     private static SslLogDecodedInputSummary ReadCore(
         Stream compressedArchive,
         Action<SslLogDecodedInputSummary>? publishProgress,
-        Action<DateTimeOffset, int, global::Referee?, global::SSL_DetectionFrame?, ReadOnlyMemory<byte>>? observeRecord,
+        Action<DateTimeOffset, int, Google.Protobuf.IMessage?, ReadOnlyMemory<byte>>? observeRecord,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(compressedArchive);
@@ -134,8 +140,7 @@ internal static class SslLogRecordReader
 
                 payloadBytes += payloadLength;
                 var evidenceChanged = false;
-                global::Referee? refereeForObservation = null;
-                global::SSL_DetectionFrame? detectionForObservation = null;
+                Google.Protobuf.IMessage? decoded = null;
                 try
                 {
                     switch (messageType)
@@ -143,7 +148,7 @@ internal static class SslLogRecordReader
                         case RefereeMessageType:
                         {
                             var packet = global::Referee.Parser.ParseFrom(payload);
-                            refereeForObservation = packet;
+                            decoded = packet;
                             if (!packet.HasCommand || !packet.HasCommandCounter)
                                 break;
                             refereeCount++;
@@ -159,7 +164,7 @@ internal static class SslLogRecordReader
                             }
 
                             var packet = global::SSL_WrapperPacket.Parser.ParseFrom(payload);
-                            detectionForObservation = packet.Detection;
+                            decoded = packet;
                             if (packet.Detection is null)
                                 break;
                             visionCount++;
@@ -170,6 +175,7 @@ internal static class SslLogRecordReader
                         case VisionTrackerMessageType:
                         {
                             var packet = global::TrackerWrapperPacket.Parser.ParseFrom(payload);
+                            decoded = packet;
                             if (packet.TrackedFrame is null)
                                 break;
                             trackerCount++;
@@ -184,7 +190,7 @@ internal static class SslLogRecordReader
                     // Invalid payloads do not count as positive evidence; continue with later records.
                 }
 
-                observeRecord?.Invoke(recordAtUtc.Value, messageType, refereeForObservation, detectionForObservation, payload);
+                observeRecord?.Invoke(recordAtUtc.Value, messageType, decoded, payload);
 
                 if (evidenceChanged)
                     publishProgress?.Invoke(BuildSummary(readFailure));

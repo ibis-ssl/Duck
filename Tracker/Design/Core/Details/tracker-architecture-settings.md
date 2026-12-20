@@ -12,7 +12,7 @@
 
 ## 設定
 
-設定例は [DebugHost の同梱設定](https://github.com/ibis-ssl/Duck/blob/71ee042ad92379d6b7d5ff0294a5eee203bc22c4/Tracker/Tracker.DebugHost/appsettings.json#L29-L177) に基づく。 `default` と `sim` は下の表で比較し、`fast` は差分を併記する。実装の既定値は同梱例と区別する。
+特記のない設定例は [DebugHost の同梱設定](https://github.com/ibis-ssl/Duck/blob/71ee042ad92379d6b7d5ff0294a5eee203bc22c4/Tracker/Tracker.DebugHost/appsettings.json#L29-L177) に基づく。 `default` と `sim` は下の表で比較し、`fast` は差分を併記する。実装の既定値は同梱例と区別する。
 
 | 設定名 | 意味 | 単位 | 設定例 | 効く箇所 |
 | --- | --- | --- | --- | --- |
@@ -198,14 +198,18 @@ DebugHost の起動時に選ぶ設定と、実行中の切り替えで追跡・�
 
 ### 状態推定設定
 
-表の名前は `Tracker:Profiles:<profile-name>` に続く。同梱の `default` の値を例として示し、`sim` で値が異なる項目は両方を記す。
+この表は [RuntimeHost の同梱設定](../../../Tracker.RuntimeHost/appsettings.yaml) に基づく。設定名は `Tracker:Profiles:<profile-name>` に続く。
+
+- RuntimeHost の `sim`：先行出力あり。10 ms 以内の後着を補正する。
+- [DebugHost の `sim`](../../../Tracker.DebugHost/appsettings.json)：先行出力あり。100 ms 以内の後着を補正する。
 
 | 設定名 | 意味 | 単位 | 設定例 | 効く箇所 |
 | --- | --- | --- | --- | --- |
 | `Publish:MulticastAddress` | 配信先の通信アドレス | なし | `224.5.23.2` | UDP 送信 |
 | `Publish:Port` | 配信先の通信ポート | なし | `default` `10010`、`sim` `11010` | UDP 送信 |
-| `Engine:ReorderWindowNs` | 確定前に到着順を補正する猶予 | ns | `100000000` | 確定境界 |
-| `Engine:MergeWindowNs` | 同じ組にまとめる観測時間幅 | ns | `20000000` | 観測の組分け |
+| `Engine:PublishOnCameraArrival` | [カメラごとの先行出力](tracker-core-engine-detail-design.md#カメラごとの先行出力) | なし | 両ホストの全プロファイルで省略時も `true`。個別に `false` で無効化 | 出力時期と後着補正 |
+| `Engine:ReorderWindowNs` | 先行出力時は後着を許す撮影時刻差、従来は確定前の猶予 | ns | `default` は `100000000`、`sim` は `10000000` | 観測の採否 |
+| `Engine:MergeWindowNs` | 撮影を一組にまとめる幅。先行時は `ReorderWindowNs` 以下に制限し、一台につき一枚まで | ns | `20000000` | 観測の組分け |
 | `Engine:GeometryResetFieldLengthThresholdMm` | 初期化を行う長さの差 | mm | `500` | 形状変更判定 |
 | `Engine:GeometryResetFieldWidthThresholdMm` | 初期化を行う幅の差 | mm | `500` | 形状変更判定 |
 | `Engine:KalmanInitialVelocityVariance` | 初期速度の分散 | (mm/s)² | `10000.0` | 推定の初期化 |
@@ -234,3 +238,18 @@ DebugHost の起動時に選ぶ設定と、実行中の切り替えで追跡・�
 | `KickDetector:ContactMarginMm` | 接触判定に加える距離 | mm | `25.0` | ボールとロボットの接触判定 |
 
 実装の既定値は [`TrackerEngineSettings`](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Configuration/TrackerEngineSettings.cs#L7-L113) と [設定を読む処理](https://github.com/ibis-ssl/Duck/blob/09aaaa70eee4301965bf09d15d09876dd0a1aea3/Tracker/Tracker.Core/Engine/TrackerEngine/Settings.cs#L19-L304) を参照する。例えばキック速度は 800 mm/s、浮き球判定の高さは 120 mm、接触の余裕は 25 mm が実装の既定値である。ロボットとボールの可視性や距離は、解決済みの設定を各追跡処理が使う。
+
+### フィールド寸法による初期化
+
+フィールド形状を受信すると、スナップショットを更新する。同じ寸法を受信しただけでは、しきい値が 0 mm でも追跡状態を初期化しない。
+
+| 前回の形状との違い | 形状を理由とした初期化 |
+| --- | --- |
+| 初回、またはフィールドの長さ・幅とゴールの幅・奥行きがすべて前回と同じ | しない。スナップショットだけを保存する。 |
+| フィールドの長さか幅の差が 1 mm 以上で、その項目のしきい値以上 | する。差の絶対値を長さ・幅ごとに比較する。 |
+| ゴールの幅か奥行きが変わった | する。フィールドの長さ・幅のしきい値は使わない。 |
+| 以上の初期化条件を満たさない | しない。確定済みの追跡と処理待ちの観測を維持する。 |
+
+しきい値 0 mm では、長さ・幅のどちらかが 1 mm 変われば初期化する。500 mm では 499 mm の差なら維持し、500 mm の差で初期化する。スナップショットを更新する順序と、初期化時に消す状態は [入出力設計](tracker-architecture-io.md#フィールド形状の扱い) を参照する。
+
+旧比較ログの生成器は、[Core の設定](../../../Tracker.Core/Configuration/TrackerEngineSettings.cs)を直接作り、寸法しきい値を指定しない。この場合は長さ・幅とも 0 mm。同梱の [RuntimeHost の設定](../../../Tracker.RuntimeHost/appsettings.yaml) と [DebugHost の設定](../../../Tracker.DebugHost/appsettings.json) では、どちらも 500 mm を指定する。この変更は設定値を変えない。[回帰試験と同一録画の比較](tracker-architecture-verification.md#同じ寸法を再送する録画での比較)で、両者を分けて示す。

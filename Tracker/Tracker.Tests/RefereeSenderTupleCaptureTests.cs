@@ -5,8 +5,10 @@ using Duck.Testing.RefereeDriver;
 
 namespace Tracker.Tests;
 
+/// <summary>UDP で受け取った審判パケットの送信元を識別できることを確認します。</summary>
 public sealed class RefereeSenderTupleCaptureTests
 {
+    /// <summary>同じアドレスからの繰り返し受信でも、実際の送信元ポートの違いによって2つの送信元を区別できることを確認します。</summary>
     [Fact]
     public async Task RealUdpReceiveRetainsSourcePortAndDistinguishesSendersOnTheSameAddress()
     {

@@ -14,9 +14,9 @@ public sealed partial class TrackerEngine
             detection.FrameNumber,
             detection.CameraId,
             ConvertSecondsToNanoseconds(SelectEventTimeSeconds(detection)),
-            detection.Balls.ToList(),
-            detection.RobotsYellow.ToList(),
-            detection.RobotsBlue.ToList(),
+            cameraUpdates ? detection.Balls.Clone() : detection.Balls.ToList(),
+            cameraUpdates ? detection.RobotsYellow.Clone() : detection.RobotsYellow.ToList(),
+            cameraUpdates ? detection.RobotsBlue.Clone() : detection.RobotsBlue.ToList(),
             robotSession.NextArrival());
     }
 
@@ -46,6 +46,14 @@ public sealed partial class TrackerEngine
     {
         return detection.TCapture > 0 ? detection.TCapture : detection.TSent;
     }
+
+    private IOrderedEnumerable<BufferedDetection> OrderedDetections() =>
+        pendingDetections.OrderBy(detection => detection.EventTimestampNs)
+            .ThenBy(detection => detection.CameraId)
+            .ThenBy(detection => detection.SourceFrameNumber);
+
+    private List<BufferedDetectionGroup> OrderedGroups(long mergeWindowNs) =>
+        BuildDetectionGroups(OrderedDetections().ToList(), mergeWindowNs);
 
     /// <summary>
     /// event time 順の detection を merge window 単位の committed frame 候補へまとめる。

@@ -1,0 +1,49 @@
+name: RuntimeHost YAML through Linux AppHost
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/runtimehost-apphost-yaml.yml'
+      - 'scripts/tests/runtimehost-apphost-yaml.sh'
+      - 'Testing/Duck.Testing.AppHost/**'
+      - 'Testing/Duck.Testing.Diagnostics/**'
+      - 'Tracker/Tracker.RuntimeHost/**'
+      - 'Configuration/Configuration.Composition/**'
+
+permissions:
+  contents: read
+
+jobs:
+  linux-runtimehost:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        # Do not select a newer SDK already installed in the runner's shared dotnet root.
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/duck-yaml-dotnet-10
+        with:
+          dotnet-version: 10.0.x
+      - name: Exercise the DCP-launched child on its YAML-selected UDP port
+        shell: bash
+        env:
+          DUCK_ISOLATED_DOCKER: confirmed
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bash scripts/tests/runtimehost-apphost-yaml.sh --run "$GITHUB_WORKSPACE" "$RUNNER_TEMP/duck-yaml-proof" "$PR_HEAD"
+      - name: Keep only the transport measurements and cleanup result
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: runtimehost-yaml-${{ github.event.pull_request.head.sha }}
+          path: |
+            ${{ runner.temp }}/duck-yaml-proof/evidence.jsonl
+            ${{ runner.temp }}/duck-yaml-proof/cleanup.txt
+          retention-days: 7
+          if-no-files-found: warn

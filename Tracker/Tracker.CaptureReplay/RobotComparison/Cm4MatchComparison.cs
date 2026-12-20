@@ -9,6 +9,8 @@ namespace Tracker.CaptureReplay;
 internal sealed class Cm4MatchComparison
 {
     private const TrackerTeam Team = TrackerTeam.Yellow;
+    // 指令の採点は同じ撮影組・時刻の二系統を比べる。製品のカメラ先行配信とは独立した固定条件。
+    private static readonly TrackerEngineSettings MatchSettings = ProductRobotTrace.CreateSettings(publishOnArrival: false);
     private const long CameraLeadNs = 30_000_000; // t_capture = 物理更新時刻 + (35 - 5) ms
     private readonly uint? scoredRobot;
     private readonly TrackerEngine baseline;
@@ -163,8 +165,8 @@ internal sealed class Cm4MatchComparison
             }
         }
         cameraGaps?.BeginUpdate();
-        var a = baseline.Update(packet, ProductRobotTrace.Settings);
-        var b = controlled.Update(packet, ProductRobotTrace.Settings);
+        var a = baseline.Update(packet, MatchSettings);
+        var b = controlled.Update(packet, MatchSettings);
         late += a.Diagnostics.LatePacketDropCount;
         if (a.CommittedFrames.Count != b.CommittedFrames.Count)
         {

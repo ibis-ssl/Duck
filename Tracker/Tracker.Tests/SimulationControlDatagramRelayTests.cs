@@ -9,10 +9,12 @@ using Xunit;
 
 namespace Tracker.Tests;
 
+/// <summary>シミュレーターとの双方向の中継と、複数の呼び出し元が共有する停止処理を検証します。</summary>
 public sealed class SimulationControlDatagramRelayTests
 {
     private static readonly TimeSpan ShutdownTimeout = TimeSpan.FromSeconds(10);
 
+    /// <summary>起動した中継がホストサービスと同一のインスタンスで、サービスプロバイダーの非同期破棄が時間内に終わることを確認します。</summary>
     [Fact]
     public async Task SharedHostedServiceRegistrationCanBeStoppedAndDisposedByProvider()
     {
@@ -54,6 +56,7 @@ public sealed class SimulationControlDatagramRelayTests
         }
     }
 
+    /// <summary>1つの停止待ちを取り消しても、他の待機は継続し、停止処理の本体は繰り返し呼んでも1回だけ実行されることを確認します。</summary>
     [Fact]
     public async Task CancelledWaiterDoesNotCancelSharedShutdownOrOtherWaiters()
     {
@@ -175,6 +178,7 @@ public sealed class SimulationControlDatagramRelayTests
         }
     }
 
+    /// <summary>ホストサービスを停止してサービスプロバイダーを破棄した後も、中継の停止と破棄を繰り返せることを確認します。</summary>
     [Fact]
     public async Task HostedStopThenServiceProviderDisposalOfBothRegistrationsIsSafe()
     {
@@ -193,6 +197,7 @@ public sealed class SimulationControlDatagramRelayTests
         await relay.DisposeAsync();
     }
 
+    /// <summary>転送中に発生した例外が停止・破棄・再度の停止でいずれも同じ例外として伝わることを確認します。</summary>
     [Fact]
     public async Task RepeatedStopAndDisposePreserveUnexpectedForwardingFailure()
     {
@@ -230,6 +235,7 @@ public sealed class SimulationControlDatagramRelayTests
         }
     }
 
+    /// <summary>青チームの指令と応答がどちらも元のバイト列のまま転送され、応答は青用の待受ポートから戻ることを確認します。</summary>
     [Fact]
     public async Task BlueCommandAndSimulatorResponseAreForwardedByteForByte()
     {
@@ -255,6 +261,7 @@ public sealed class SimulationControlDatagramRelayTests
         Assert.Equal(relay.BlueListenPort, returned.RemoteEndPoint.Port);
     }
 
+    /// <summary>シミュレーターの制御指令と応答が元のバイト列のまま転送され、応答は制御用の待受ポートから戻ることを確認します。</summary>
     [Fact]
     public async Task SimulatorControlPacketIsForwardedByteForByte()
     {

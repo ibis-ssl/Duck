@@ -50,6 +50,10 @@ public sealed partial class TrackerEngine : ITrackerEngine
         var latePacketDropCount = 0;
         var forceFlushBufferedGroups = false;
 
+        if (profileSwitchRequest is null && cameraUpdates != effectiveSettings.PublishOnCameraArrival)
+        {
+            ClearPendingStateAndAdvanceLateCutoff(settings.MergeWindowNs);
+        }
         if (profileSwitchRequest is not null)
         {
             activeProfileName = profileSwitchRequest.ProfileName;
@@ -66,6 +70,12 @@ public sealed partial class TrackerEngine : ITrackerEngine
             activeProfileName = settings.ProfileName;
         }
 
+        if (lastCameraRobots is { } previous && previous.RejectsNearbyIds != effectiveSettings.ErForceNearbyIdRejection)
+        {
+            lastCameraRobots = null;
+            cameraCommands = null;
+        }
+        cameraUpdates = effectiveSettings.PublishOnCameraArrival;
         if (packet?.Geometry is not null)
         {
             var updatedGeometrySnapshot = CreateGeometrySnapshot(packet.Geometry);
@@ -84,17 +94,19 @@ public sealed partial class TrackerEngine : ITrackerEngine
             geometrySnapshot = updatedGeometrySnapshot;
         }
 
+        BufferedDetection? arrival = null;
         if (packet?.Detection is not null)
         {
             var bufferedDetection = CreateBufferedDetection(packet.Detection);
 
-            if (lastCommittedGroupCloseTimestampNs is not null
-                && bufferedDetection.EventTimestampNs <= lastCommittedGroupCloseTimestampNs.Value)
+            if (lastCommittedGroupCloseTimestampNs is long closed && bufferedDetection.EventTimestampNs <= closed
+                || cameraUpdates && RejectCameraObservation(bufferedDetection, effectiveSettings))
             {
                 latePacketDropCount++;
             }
             else
             {
+                arrival = bufferedDetection;
                 pendingDetections.Add(bufferedDetection);
                 maxSeenDetectionTimestampNs = maxSeenDetectionTimestampNs is null
                     ? bufferedDetection.EventTimestampNs
@@ -102,7 +114,9 @@ public sealed partial class TrackerEngine : ITrackerEngine
             }
         }
 
-        var committedFrames = FlushCommittedFrames(effectiveSettings, emittedEvents, forceFlushBufferedGroups);
+        var committedFrames = cameraUpdates
+            ? PublishCameraUpdate(arrival, effectiveSettings, emittedEvents)
+            : FlushCommittedFrames(effectiveSettings, emittedEvents, forceFlushBufferedGroups);
 
         return new TrackerUpdateResult
         {

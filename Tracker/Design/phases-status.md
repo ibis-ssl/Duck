@@ -46,10 +46,10 @@
 ## 2026-11-08 #54 作業開始
 
 - #53 / PR #121 は `task/issue50-aspire-006g` に統合され、課題 #53 は閉じている。#54 は未着手から開始する次の正式な子課題で、同時に動く作業担当・実行中処理はなかった。
-- 専用 branch `task/issue54-aspire-006g4` は最新の親 HEAD `c9f693e5d32da89e8a986609016bdd088f110dbd` から作成。親 PR #118 の base は `design/issue18-aspire-test-orchestration` のままで、main merge は対象外。
-- 既存 run `42488259296` の artifact では `MaximumTimeReached` / `fullMatchPassed=false`。SSL archive と readiness時の各 resource startup log は保存済みだが、完全な各 resource stdout/stderr と Crane bag は artifact に見当たらない。後処理時点で AppHost/DCP 管理 container は残っていなかった。
-- 対象 scope は `ASPIRE-MATCH-005` の試合完了・結果・SSL記録・Crane記録データ・全起動対象ログを失敗時も保存すること。試合未完了を成功扱いせず、#53で得た証拠や通信試験は重複しない。
-- 着手記録: `reports/issue54-intake-20261108.md`。Docker/full-stack の再実行はまだ行っていない。
+- 専用ブランチ `task/issue54-aspire-006g4` は、当時の親ブランチの先端 `c9f693e5d32da89e8a986609016bdd088f110dbd` から作成した。親 PR #118 の取り込み先は `design/issue18-aspire-test-orchestration` のままとし、main ブランチへの取り込みは対象外とした。
+- 既存の CI 実行 `42488259296` の成果物では、結果は `MaximumTimeReached` / `fullMatchPassed=false` だった。SSL の記録ファイルと、準備確認時の各資源の起動ログは保存されていた。一方、各資源の完全な標準出力・標準エラーと Crane の記録データは、成果物の中に見当たらなかった。後処理の時点で、AppHost と DCP の管理下にあるコンテナは残っていなかった。
+- `ASPIRE-MATCH-005` では試合の完了を確認する。試合結果、SSL の記録、Crane の記録データ、全起動対象のログは、失敗時にも保存する。試合未完了を成功扱いせず、#53 で得た証拠や通信試験と重複させない。
+- 着手記録: `reports/issue54-intake-20261108.md`。Docker での全体試験は、まだ再実行していない。
 ## 課題128の起動手順移行
 
 - `I128-LAUNCH-01` は [変更番号130](https://github.com/ibis-ssl/Duck/pull/130) の通常再レビュー6件通過。該当版の自動検証成功。追跡対象文書の比較で新規指摘なし。独立最終レビューは対象コミット`0eb8f8da3f225c84958833d3bad5be469b705585`で`pass_with_held`（必須指摘0件、任意改善1件、保留あり）。[報告](../../reports/issue-128-pr130-independent-final-review-20261119.md)を参照。今回の統合候補は対象外のため、別の独立レビューが必要。標準構成の起動手順を置き換える段階とし、後続の構成変更とは別に追跡する。[初回の実装・検証記録](../../reports/issue-128-pr130-launcher-implementation-verification-20261118.md)と[通常レビュー指摘の修正・検証記録](../../reports/issue-128-pr130-fix-verification-20261118.md)を参照。常駐起動中の終了は[追加の検証記録](../../reports/issue-128-pr130-persistent-shutdown-verification-20261119.md)を参照。
@@ -385,11 +385,19 @@ CI停止取消修正は受付待ちの3行だけを変更し、現在の実装�
 
 ## Issue #52 status update (2026-11-07)
 
-At implementation HEAD `ff1ce32b8d9245f3ee0a46b575d035f785839e56`, the offline motion verifier has passed normal review (`pass_with_held`); I52-NR-001/002/003 are closed. Exact-head CI run `42380286902` passed the standard test job; Linux packet-flow and full-stack acceptance were skipped. Issue #52 remains incomplete: live ASPIRE-MATCH-003 was not run because primary evidence that the current Docker version matches #43 is unavailable. PR #119 remains Draft and unmerged. Independent final review is pending.
+試合の記録から両チームの移動を確かめるプログラムの実装 `ff1ce32b8d9245f3ee0a46b575d035f785839e56` は、通常レビューで保留事項付きの合格（`pass_with_held`）となった。指摘 I52-NR-001/002/003 は解消した。
+
+この版の CI `42380286902` では標準テストが成功した。Linux のパケット疎通試験と、全体を接続した受入試験はどちらも実行されなかった。
+
+当時の Docker の版が課題 #43 と同じだと確認できる一次資料がなく、ASPIRE-MATCH-003 の実通信による試験は行わなかった。この時点では課題 #52 は未完了で、PR #119 は下書きのまま未統合だった。独立した最終レビューを待っていた。
 
 ## Issue #52 status update (2026-11-07)
 
-At source HEAD `a95ad91c8e45718c56219110063739a111301034`, the offline verifier has passed normal review (`pass_with_held`); I52-NR-001/002/003 and I52-IFR-001 are closed. Exact-head CI run `42381288692` passed the standard test job; Linux packet-flow and full-stack acceptance were skipped. Issue #52 remains incomplete: live ASPIRE-MATCH-003 was not run because primary evidence that the current Docker version matches #43 is unavailable. PR #119 remains Draft and unmerged. A fresh independent final review is pending.
+試合の記録から両チームの移動を確かめるプログラムの修正版 `a95ad91c8e45718c56219110063739a111301034` は、通常レビューで保留事項付きの合格（`pass_with_held`）となった。指摘 I52-NR-001/002/003 に加え、I52-IFR-001 も解消した。
+
+この版の CI `42381288692` では標準テストが成功した。Linux のパケット疎通試験と、全体を接続した受入試験はどちらも実行されなかった。
+
+引き続き、当時の Docker の版が課題 #43 と同じだと確認できる一次資料がなく、ASPIRE-MATCH-003 の実通信による試験は行わなかった。課題 #52 は未完了で、PR #119 は下書きのまま未統合だった。修正版を対象に、改めて独立した最終レビューを待っていた。
 
 ## 2026年11月8日の#52再開記録
 

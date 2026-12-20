@@ -22,6 +22,18 @@ dotnet run --project Tracker/Tracker.CaptureReplay/Tracker.CaptureReplay.csproj 
   --profile sim
 ```
 
+## SSL公式ゲームログを再計算する
+
+```sh
+dotnet run -c Release --project Tracker/Tracker.CaptureReplay -- --capture match.log.gz
+```
+
+`.log` と `.log.gz` に対応します。外側がZIPの場合は、対象のログを取り出して指定します。
+受信時刻とファイル順を使い、生Vision（種別4、検出とフィールド形状）のみをDuckに入力します。
+審判情報や既存トラッカー出力は再計算の入力にしません。
+ログにはDuckの設定がないため、比較に使う設定は `--settings` または `--profile` で指定します。
+試合録画MCAPと違い、`--recalculate` は付けません。
+
 ## 試合録画の通常再生と再計算
 
 試合録画の MCAP ファイルを指定すると、通常再生で保存時の追跡状態と判定イベントを処理順に出力する。記録時に適用した設定で再計算するには `--recalculate` を追加する。
@@ -90,6 +102,7 @@ dotnet run --no-build --project Tracker/Tracker.CaptureReplay -- compare-robots 
 ### 短縮試合の物理位置と比べる
 
 黄チームの速度指令と撮影を同じ順序で再生し、指令なし（`baseline`）とあり（`controlled`）を比べます。
+過去の試合と同じ条件で採点するため、このコマンドは両方とも撮影をまとめてから計算します。通常のトラッカーの配信設定は変わりません。
 
 ```shell
 dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots trial.pcap --cm4-match --own-team Y
@@ -212,7 +225,7 @@ dotnet run --project Tracker/Tracker.CaptureReplay/Tracker.CaptureReplay.csproj 
 
 | コマンドラインオプション | 用途 |
 | --- | --- |
-| `--capture <path>` | `*.jsonl.gz` のキャプチャーファイル、または session folder。 |
+| `--capture <path>` | `*.jsonl.gz` のキャプチャーファイル、公式の `*.log` / `*.log.gz`、試合録画 `*.mcap`、または session folder。 |
 | `--settings <file>` | `Tracker.DebugHost/appsettings.json` 形式の設定、または capture metadata。session folder を入力する場合は省略できます。 |
 | `--profile <name>` | 設定から選ぶトラッカーの設定プロファイル。既定は `sim`。 |
 | `--analyze-latency` | raw vision の受信周期と、トラッカーの確定遅延を出力します。 |

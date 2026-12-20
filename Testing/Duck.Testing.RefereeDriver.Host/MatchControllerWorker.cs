@@ -274,7 +274,9 @@ internal sealed record MatchControllerResult(
     TimeSpan? ConfiguredMaximumDuration = null,
     RefereeMatchProgressEvidence? InPlayProgress = null,
     RefereeInitialKickoff? InitialKickoff = null,
-    string? TerminationCause = null)
+    string? TerminationCause = null,
+    uint? FinalBlueScore = null,
+    uint? FinalYellowScore = null)
 {
     public string? InitialStopCommand => InitialStopSnapshot?.Command.ToString().ToUpperInvariant();
 
@@ -431,7 +433,7 @@ internal sealed class MatchControllerWorker(
                 StartTimeoutContinuationState: startTimeoutContinuationState,
                 MaximumTimeContinuationState: maximumTimeContinuationState,
                 ConfiguredMaximumDuration: maximumMatchDuration, InPlayProgress: inPlayProgress.Evidence,
-                InitialKickoff: inPlayProgress.InitialKickoff, TerminationCause: terminationCause)).ConfigureAwait(false);
+                InitialKickoff: inPlayProgress.InitialKickoff, TerminationCause: terminationCause), finalSnapshot).ConfigureAwait(false);
             WriteTerminalTransition(result, runId, progressRejections);
             return result;
         }
@@ -444,7 +446,7 @@ internal sealed class MatchControllerWorker(
                 failure, ballPlacementEvents, initialStopSnapshot,
                 StartTimeoutContinuationState: startTimeoutContinuationState,
                 ConfiguredMaximumDuration: maximumMatchDuration, InPlayProgress: inPlayProgress.Evidence,
-                InitialKickoff: inPlayProgress.InitialKickoff, TerminationCause: terminationCause)).ConfigureAwait(false);
+                InitialKickoff: inPlayProgress.InitialKickoff, TerminationCause: terminationCause), finalSnapshot).ConfigureAwait(false);
             WriteTerminalTransition(result, runId, progressRejections);
             return result;
         }
@@ -573,11 +575,14 @@ internal sealed class MatchControllerWorker(
         }
     }
 
-    private async Task<MatchControllerResult> PersistAsync(MatchControllerResult result)
+    private async Task<MatchControllerResult> PersistAsync(MatchControllerResult result, RefereeCommandSnapshot? snapshot)
     {
+        var terminal = result.TerminationKind is null ? null : snapshot;
         // Cancel any pending diagnostic receive instead of waiting for its network deadline.
         result = result with
         {
+            FinalBlueScore = terminal is { HasBlueTeamInfo: true, HasBlueScore: true } ? terminal.BlueScore : null,
+            FinalYellowScore = terminal is { HasYellowTeamInfo: true, HasYellowScore: true } ? terminal.YellowScore : null,
             InitialSetupSimulatorResponse = await simulatorBallControl.CompleteInitialSetupObservationAsync()
                 .ConfigureAwait(false),
         };

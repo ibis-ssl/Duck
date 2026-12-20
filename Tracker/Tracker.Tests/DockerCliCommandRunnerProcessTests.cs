@@ -3,8 +3,10 @@ using Duck.Testing.AppHost;
 
 namespace Tracker.Tests;
 
+/// <summary>Docker CLI の子プロセスの終了待ち、異常時の回収、出力上限を検証します。</summary>
 public sealed class DockerCliCommandRunnerProcessTests
 {
+    /// <summary>指定された引数で前面セッションを起動し、子プロセスが終了するまで完了を返さず、正常終了後は終了コード0を返して子プロセスを強制終了しないことを確認します。</summary>
     [Fact]
     public async Task ForegroundSessionKeepsItsOwnedCliProcessUntilTheRemoteCommandExits()
     {
@@ -34,6 +36,7 @@ public sealed class DockerCliCommandRunnerProcessTests
         Assert.Equal(0, child.KillCalls);
     }
 
+    /// <summary>標準出力の待機中に処理を取り消すと、所有する子プロセスを一度だけ強制終了して終了を待ち、取り消しの例外を返すことを確認します。</summary>
     [Fact]
     public async Task CancellationKillsAndWaitsForTheOwnedCliProcess()
     {
@@ -81,6 +84,7 @@ public sealed class DockerCliCommandRunnerProcessTests
         Assert.True(child.HasExited);
     }
 
+    /// <summary>標準出力が読み取り上限を超えると、入出力の例外を返し、所有する子プロセスを一度だけ強制終了して終了を確認することを検証します。</summary>
     [Fact]
     public async Task OutputOverflowKillsAndWaitsForTheOwnedCliProcess()
     {
@@ -99,6 +103,7 @@ public sealed class DockerCliCommandRunnerProcessTests
         Assert.True(child.HasExited);
     }
 
+    /// <summary>出力超過で子プロセスを強制終了しても終了を確認できなければ、回収失敗の例外を返し、子プロセスを終了済みとは扱わないことを確認します。</summary>
     [Fact]
     public async Task FailureToReapIsReportedWithoutRestartingTheDeadline()
     {
@@ -141,6 +146,7 @@ public sealed class DockerCliCommandRunnerProcessTests
         Assert.False(child.HasExited);
     }
 
+    /// <summary>前の子プロセスが回収できていない間は次の命令を起動せず、前の子プロセスの終了後に再び命令を実行して結果を取得できることを確認します。</summary>
     [Fact]
     public async Task UnreapedOwnedCliProcessBlocksTheNextCommand()
     {
@@ -181,6 +187,7 @@ public sealed class DockerCliCommandRunnerProcessTests
         Assert.Equal(2, factory.StartCalls);
     }
 
+    /// <summary>子プロセスを回収中は並行する命令の期限が切れても新しいプロセスを起動せず、回収できなかった場合は以前のプロセスの終了を確認するまで次の命令を拒むことを確認します。</summary>
     [Fact]
     public async Task ConcurrentRecoveryPreventsStartingAnotherChildUntilReaped()
     {
@@ -240,6 +247,7 @@ public sealed class DockerCliCommandRunnerProcessTests
         Assert.Equal(2, factory.StartCalls);
     }
 
+    /// <summary>標準出力か標準エラーのいずれかが16文字の上限を超えたとき、上限超過の検出に必要な17文字以内で読み込みを止め、入出力の例外を返すことを確認します。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

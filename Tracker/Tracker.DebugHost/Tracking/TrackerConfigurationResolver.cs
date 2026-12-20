@@ -51,6 +51,7 @@ public static class TrackerConfigurationResolver
             {
                 ProfileName = profileName,
                 ErForceNearbyIdRejection = options.ErForceNearbyIdRejection,
+                PublishOnCameraArrival = activeProfile.Engine.PublishOnCameraArrival,
                 ReorderWindowNs = activeProfile.Engine.ReorderWindowNs,
                 MergeWindowNs = activeProfile.Engine.MergeWindowNs,
                 GeometryResetFieldLengthThresholdMm = activeProfile.Engine.GeometryResetFieldLengthThresholdMm,
