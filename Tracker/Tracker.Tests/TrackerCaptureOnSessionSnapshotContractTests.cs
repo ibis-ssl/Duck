@@ -97,9 +97,9 @@ public class TrackerCaptureOnSessionSnapshotContractTests : IClassFixture<Tracke
         var remoteEndpoint = Endpoint(10020);
 
         packetWriter.Capture([1], remoteEndpoint, new DateTimeOffset(2026, 5, 12, 12, 5, 0, TimeSpan.Zero));
-        runtimeControl.TryStop(() => { });
+        runtimeControl.SetEnabled(false);
         packetWriter.Stop();
-        runtimeControl.TryStart();
+        runtimeControl.SetEnabled(true);
         packetWriter.Capture([2], remoteEndpoint, new DateTimeOffset(2026, 5, 12, 12, 6, 0, TimeSpan.Zero));
         packetWriter.Dispose();
 

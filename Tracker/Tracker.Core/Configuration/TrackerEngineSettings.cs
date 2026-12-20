@@ -75,6 +75,9 @@ public sealed class TrackerEngineSettings
     public TrackerEngineSettings WithObservationRegion(TrackerObservationRegion? region) =>
         TrackerRuntimeOptionsCloner.CloneSettings(this, region);
 
+    /// <summary>カメラごとの受信で位置を配信し、順序補正の範囲内で届いた観測も反映する。省略時は統合の確定を待つ。</summary>
+    public bool PublishOnCameraArrival { get; init; }
+
     /// <summary>
     /// event-time reorder buffer の待機幅。単位は ns。
     /// </summary>

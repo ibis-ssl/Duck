@@ -132,14 +132,14 @@ public class TrackerLiveExternalTrackerReceiverTddTests : IClassFixture<TrackerC
             new DateTimeOffset(2026, 5, 12, 12, 53, 0, TimeSpan.Zero));
         writer.Flush();
 
-        runtimeControl.TryStop(() => { });
+        runtimeControl.SetEnabled(false);
         writer.Stop();
         manager.ProcessPacket(
             CreateAdapter("thirdparty-off-gap-uuid", "thirdparty-off-gap-source", 5402),
             Endpoint(12007),
             new DateTimeOffset(2026, 5, 12, 12, 53, 30, TimeSpan.Zero));
 
-        runtimeControl.TryStart();
+        runtimeControl.SetEnabled(true);
         manager.ProcessPacket(
             CreateAdapter("thirdparty-second-uuid", "thirdparty-second-source", 5403),
             Endpoint(12008),

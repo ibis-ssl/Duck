@@ -49,10 +49,6 @@ public sealed class VisionPacketCaptureSession
 
     public bool Enabled => runtimeControl.Enabled;
 
-    internal long? RecordingEpoch => runtimeControl.RecordingEpoch;
-
-    internal void RecordWriteFailure() => runtimeControl.RecordWriteFailure();
-
     public bool FlushEachPacket => options.FlushEachPacket;
 
     public string DirectoryPath => VisionPacketCaptureFile.ResolveDirectoryPath(options.DirectoryPath);
@@ -238,7 +234,6 @@ public sealed class VisionPacketCaptureSession
         catch (Exception ex)
         {
             metadataWriteFailed = true;
-            RecordWriteFailure();
             logger.LogWarning(ex, "Failed to write SSL-Vision packet capture metadata {MetadataPath}", sessionState.MetadataPath);
         }
     }

@@ -10,6 +10,6 @@ internal static class TrackerProfileEndpoints
             (string profileName, TrackerProfileRequestService service) =>
                 service.RequestProfileSwitch(profileName)
                     ? Results.Accepted($"/api/tracker/profile-switch/{profileName}")
-                    : Results.Conflict("録画または別の設定操作と重なったため受け付けませんでした。終了後に再度要求してください。"));
+                    : Results.Conflict("画面から設定を切り替えています。現在の設定を確認してから再度要求してください。"));
     }
 }

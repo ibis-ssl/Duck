@@ -3,21 +3,19 @@ using TrackerConnectionLib;
 namespace Tracker.DebugHost.Tracking;
 
 /// <summary>
-/// 外部トラッカーから届いたパケットの更新を録画の記録先へ渡します。
+/// TrackerConnectionLib の live tracker packet 更新を CaptureOn session の snapshot sidecar へ記録する。
 /// </summary>
 public sealed class TrackerConnectionLibSnapshotRecorder : IDisposable
 {
     private readonly MultiTrackerManager<TrackerPacketAdapter> manager;
-    private readonly Tracker.DebugHost.Capture.ITrackerCaptureInput writer;
+    private readonly TrackerPacketSnapshotLogWriter writer;
 
     /// <summary>
     /// live tracker manager と snapshot writer を接続し、以後の tracker 更新を保存対象にする。
     /// </summary>
-    /// <param name="manager">追跡パケットの更新通知を購読する先。</param>
-    /// <param name="writer">パケットと送信元の情報を渡す記録先。</param>
     public TrackerConnectionLibSnapshotRecorder(
         MultiTrackerManager<TrackerPacketAdapter> manager,
-        Tracker.DebugHost.Capture.ITrackerCaptureInput writer)
+        TrackerPacketSnapshotLogWriter writer)
     {
         this.manager = manager;
         this.writer = writer;

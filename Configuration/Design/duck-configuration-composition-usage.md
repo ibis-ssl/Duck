@@ -1,13 +1,15 @@
 # Duck で設定合成を利用する設計案
 
-この文書は構想時点の提案です。現在使える機能は[設定合成ライブラリ](../Configuration.Composition/README.md)、[RuntimeHost の単体起動](../../Tracker/Design/RuntimeHost/runtime-host-plan.md#単体起動と設定)、[開発用 AppHost の既定値](../../Tracker/Design/Testing/aspire-apphost-yaml.md)を参照してください。ビルド前の起動計画や以下の `--config`・`--instance` は未実装です。設定合成の共通契約と、架空キーを使った完全な合成例は[設定合成ライブラリの設計案](configuration-composition-design.md#構造と設定値の例)を参照してください。この文書は実際の Duck 設定項目と、Duck 固有の構成・起動経路・運用上の表示例をまとめます。
+Duck 単体と開発用 AppHost は、どちらも[設定合成ライブラリ](../Configuration.Composition/README.md)を使います。現在の起動手順は[RuntimeHost の単体起動](../../Tracker/Design/RuntimeHost/runtime-host-plan.md#単体起動と設定)と[開発用 AppHost の設定](../../Tracker/Design/Testing/aspire-apphost-yaml.md)、起動せずに調べる手順は[設定の採用元を確認する方法](#設定の採用元を確認する方法)を参照してください。
+
+以下の起動順と設定例は構想時点の提案です。ビルド前の共通の起動計画や `--config`、`--instance` は未実装です。[設定合成ライブラリの設計案](configuration-composition-design.md#構造と設定値の例)には、合成規則と架空キーを使った一通りの合成例を載せています。
 
 ![起動順の設計案。単体と開発は設定の合成・検証までを共有し、成功時だけ選んだ側を起動する](duck-configuration-composition-startup.dio.svg)
 
 左は Duck 単体、右は開発用 AppHost です。どちらか一方を選び、上から下へたどります。
 [起動順の比較](#duck-単体と-apphost-の起動順)では、検証後に何を起動するかを説明します。
 
-| 図の処理 | 現在の実装 | この設計案で変わる点 |
+| 図の処理 | 構想時点の実装 | この設計案で変わる点 |
 | --- | --- | --- |
 | 設定を合成 | [`YamlConfigurationComposer.ComposeAsync`](https://github.com/ibis-ssl/Duck/blob/f0666ccf290690ae800d312cdabe5b740429447d/Configuration/Configuration.Composition/YamlConfigurationComposer.cs#L15) が設定をまとめる。 | 単体でも開発でも、準備の前に呼ぶ。 |
 | Duck の設定は有効？ | 単体では [`RuntimeHostYaml.ConfigureAsync`](https://github.com/ibis-ssl/Duck/blob/f0666ccf290690ae800d312cdabe5b740429447d/Tracker/Tracker.RuntimeHost/RuntimeHostYaml.cs#L18-L57) が値を確かめる。 | 共通の検証処理 `DuckConfigurationValidator` を設ける。失敗時は準備に進まない。 |
@@ -22,7 +24,7 @@
 
 ## Duck 側の責務境界と依存の向き
 
-同じリポジトリ内に、独立したクラスライブラリ `Configuration/Configuration.Composition/Configuration.Composition.csproj` を一つ追加する案とする。名前空間は `Configuration.Composition`。Duck、Aspire、ホストの設定型への参照を持たず、将来このプロジェクトだけを分離できるようにする。対象の .NET 版は依存の実証後に決める。
+現行の[設定合成プロジェクト](../Configuration.Composition/Configuration.Composition.csproj)は .NET 10 を対象とする。名前空間は `Configuration.Composition`。Duck、Aspire、ホストの設定型を参照しない。起動計画の検証と準備の分担は、以下の表と図のとおり提案する。
 
 | 担当 | 責務 |
 | --- | --- |
@@ -43,7 +45,7 @@ Duck 側の変換・検証と起動計画の型は、既に AppHost から参照
 
 ## Duck／Aspire の設定例
 
-以下は採用を提案する `YAML` の記述例であり、現在実行できる設定やコマンドではない。`version`、`parameters`、`includes`、`instances` と `kind` は提案中の合成形式で、現在の Duck 設定形式ではない。`duck.runtime` の `settings` 配下にある Duck 項目は、提案時の [RuntimeHost 設定](../../tools/Tracker.Performance/runtimehost-baseline.json)に基づく。`parts` と `profiles` の共通ファイルは配布側が用意し、利用者は入口のファイルだけを編集できるようにする。読み取り器自体は未採用であり、先に C# の責務と動作を決める。
+`version`、`parameters`、`includes`、`instances` と `kind` は、現在の読み取り器が扱う構文です。一方、以下の例にある起動手順、開発資源用の種別、`parts` と `profiles` の配布構成は提案であり、そのままでは起動できません。`duck.runtime` の `settings` にある項目は、提案時の [RuntimeHost 設定](../../tools/Tracker.Performance/runtimehost-baseline.json)に基づきます。
 
 ### 本番で Duck 単体を使う最短例
 
@@ -242,11 +244,15 @@ Duck 固有の変換・検証では `ResolvedConfiguration` を提案型 `DuckCo
 
 ## 設定の採用元を確認する方法
 
-### 現在の単体起動で使えるコマンド
+### 現在使える確認コマンド
 
-[起動せずに設定を確認する](../../Tracker/Design/RuntimeHost/runtime-host-plan.md#起動せずに設定を確認する)を参照してください。
-`config check` で設定を検査し、`config explain` で受信ポートの採用元を確認できます。
-エラーがあれば採用値は表示しません。どちらも開発用のサービス構成は対象外です。
+`config check` は設定を検査します。`config explain` は同じ検査に通った場合に、指定した項目の採用値、採用元、適用順を表示します。どちらも通常起動には進みません。
+開発用 AppHost で採用元が「その他の設定」（秘密保存場所など）の場合、値だけが `(非表示)` になります。
+
+| 入口と実行手順 | `config explain --key` で確認できる項目 |
+| --- | --- |
+| [Duck 単体](../../Tracker/Design/RuntimeHost/runtime-host-plan.md#起動せずに設定を確認する) | 受信ポート `VisionReceiver:Port` |
+| [開発用 AppHost](../../Tracker/Design/Testing/aspire-apphost-yaml.md#起動せずに設定を確認する) | 模擬環境のポート `Testing:Simulator:IbisPort`、移動経路を決める方式 `Testing:Crane:Planner` |
 
 ### 現在の確認コマンドでポートを上書きする場合
 
@@ -309,5 +315,5 @@ Duck 固有の変換・検証では `ResolvedConfiguration` を提案型 `DuckCo
 
 ## 未実装の範囲
 
-この設計案の `--config` と `--instance`、開発用の事前確認、AppHost への計画の受け渡し、起動時の採用値の記録は未実装です。
+この設計案の `--config` と `--instance`、開発用の起動手順がビルド前に行う共通計画の検査、AppHost への計画の受け渡し、通常起動時の採用値の記録は未実装です。[現在の確認コマンド](#現在使える確認コマンド)は共通の起動計画を作らず、それぞれの設定を検査します。
 機密値の新しい受け渡し方法は、読み手と保存期間が決まるまで追加しません。

@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Hosting;
 using Tracker.Core;
 using Tracker.RuntimeHost;
 
@@ -33,13 +32,8 @@ public sealed class RuntimeRobotTrackingSettingsTests
     [InlineData("")]
     public async Task UnknownModeFailsBeforeStartingServices(string mode)
     {
-        string[] args = [$"--Tracker:RobotTrackingMode={mode}"];
-        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
-        {
-            ContentRootPath = AppContext.BaseDirectory, EnvironmentName = "Testing", Args = args,
-        });
-        using var configuration = (IDisposable)builder.Configuration;
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => RuntimeHostYaml.ConfigureAsync(builder, args));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => RuntimeHostYaml.CreateBuilderAsync(
+            [$"--contentRoot={AppContext.BaseDirectory}", "--environment=Testing", $"--Tracker:RobotTrackingMode={mode}"]));
         Assert.Contains("Tracker:RobotTrackingMode", error.Message);
     }
 }

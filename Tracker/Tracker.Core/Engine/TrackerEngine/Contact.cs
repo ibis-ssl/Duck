@@ -5,14 +5,17 @@ namespace Tracker.Core;
 /// </summary>
 public sealed partial class TrackerEngine
 {
+    private uint? contactCamera;
+
     /// <summary>
     /// primary ball と fresh robot 観測から contact 状態を作る。
     /// </summary>
-    private static BallContactState? CreateBallContactState(
+    private BallContactState? CreateBallContactState(
         TrackerEngineSettings settings,
         TrackedBallState? primaryBall,
         IReadOnlyList<TrackedRobotState> robots,
-        ISet<RobotKey> freshRobotKeys,
+        IReadOnlyDictionary<RobotKey, uint> observingCameras,
+        IReadOnlyList<BufferedDetection> detections,
         long frameTimestampNs,
         BallContactState? previousContactState)
     {
@@ -20,7 +23,7 @@ public sealed partial class TrackerEngine
         var currentContact = primaryBall is null
             ? null
             : robots
-                .Where(robot => freshRobotKeys.Contains(new RobotKey(robot.Team, robot.RobotId)))
+                .Where(robot => observingCameras.ContainsKey(new RobotKey(robot.Team, robot.RobotId)))
                 .Select(
                     robot => new
                     {
@@ -34,6 +37,7 @@ public sealed partial class TrackerEngine
                 .FirstOrDefault();
         if (currentContact is not null)
         {
+            contactCamera = observingCameras[new RobotKey(currentContact.Robot.Team, currentContact.Robot.RobotId)];
             return new BallContactState
             {
                 IsInContact = true,
@@ -45,6 +49,20 @@ public sealed partial class TrackerEngine
             };
         }
 
+        // 接触を見ていた側が未着なら、予測位置が離れるか再観測できるまで直近の判定を保つ。
+        // 予測から新しい接触は作らず、最後に確認した時刻も延ばさない。
+        if (cameraUpdates && previousContactState is { IsInContact: true, ContactingRobotId: uint id }
+            && primaryBall is not null && contactCamera is uint camera
+            && frameTimestampNs - previousContactState.LastContactTimestampNs <= RecentContactWindowNs
+            && !observingCameras.ContainsKey(new RobotKey(previousContactState.ContactingTeam, id))
+            && !detections.Any(d => d.CameraId == camera)
+            && robots.Any(r => r.Team == previousContactState.ContactingTeam && r.RobotId == id
+                && GetDistanceMm(r.XMm, r.YMm, primaryBall.XMm, primaryBall.YMm) <= RobotRadiusMm + BallRadiusMm + contactMarginMm))
+        {
+            return previousContactState;
+        }
+
+        contactCamera = null;
         if (previousContactState is null)
         {
             return null;

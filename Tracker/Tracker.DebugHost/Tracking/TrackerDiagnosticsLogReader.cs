@@ -3,7 +3,6 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Fizzy.McapSharp;
 using Microsoft.Extensions.Options;
-using Tracker.DebugHost.Capture;
 using Tracker.DebugHost.Vision;
 using Tracker.Diagnostics.Mcap;
 
@@ -69,8 +68,6 @@ public sealed class TrackerDiagnosticsLogReader
         var captureDirectoryPath = ResolveDirectoryPath(packetCaptureOptions.DirectoryPath);
         var diagnosticsDirectoryPath = ResolveDiagnosticsDirectoryPath();
         TryAddMcapFiles(files, diagnosticsDirectoryPath, warnings);
-        if (!string.Equals(Path.GetFullPath(captureDirectoryPath), Path.GetFullPath(diagnosticsDirectoryPath), PathComparison))
-            TryAddFiles(files, captureDirectoryPath, "*.mcap", "CaptureOn の録画", warnings, topOnly: true);
         TryAddFiles(files, captureDirectoryPath, $"*{DiagnosticsLogSuffix}", "CaptureOn の診断ログ", warnings);
         TryAddFiles(files, captureDirectoryPath, "tracker-diagnostics-*.log", "CaptureOn の診断ログ", warnings);
         try
@@ -111,10 +108,13 @@ public sealed class TrackerDiagnosticsLogReader
 
         if (string.Equals(Path.GetExtension(requestedPath), ".mcap", StringComparison.OrdinalIgnoreCase))
         {
+            if (!IsConfiguredMcapPath(requestedPath) || !File.Exists(requestedPath))
+            {
+                return new TrackerDiagnosticsLogSnapshot(safeFileName, [], $"Log file '{safeFileName}' was not found.");
+            }
+
             try
             {
-                if (!IsConfiguredMcapPath(requestedPath) || !File.Exists(requestedPath))
-                    return new TrackerDiagnosticsLogSnapshot(safeFileName, [], $"Log file '{safeFileName}' was not found.");
                 return ReadMcapFile(requestedPath, safeFileName, maxEntries);
             }
             catch (Exception exception)
@@ -242,10 +242,6 @@ public sealed class TrackerDiagnosticsLogReader
 
     private bool IsConfiguredMcapPath(string requestedPath)
     {
-        var captureDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(ResolveDirectoryPath(packetCaptureOptions.DirectoryPath)));
-        if (string.Equals(Path.GetDirectoryName(requestedPath), captureDirectory, PathComparison) &&
-            File.Exists(requestedPath) && (File.GetAttributes(requestedPath) & FileAttributes.ReparsePoint) == 0 &&
-            (File.GetAttributes(captureDirectory) & FileAttributes.ReparsePoint) == 0) return true;
         var diagnosticsDirectory = Path.GetFullPath(ResolveDiagnosticsDirectoryPath());
         var relativePath = Path.GetRelativePath(diagnosticsDirectory, requestedPath);
         if (!Path.IsPathRooted(relativePath) &&
@@ -266,19 +262,17 @@ public sealed class TrackerDiagnosticsLogReader
         return string.Equals(requestedPath, explicitPath, comparison);
     }
 
-    private static StringComparison PathComparison => OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-
     private void AddFiles(
         IDictionary<string, TrackerDiagnosticsLogFile> files,
         string directoryPath,
-        string searchPattern, bool topOnly = false)
+        string searchPattern)
     {
         if (!TryGetDirectoryAttributes(directoryPath, out _))
         {
             return;
         }
 
-        foreach (var path in enumerateFiles(directoryPath, searchPattern, topOnly ? SearchOption.TopDirectoryOnly : SearchOption.AllDirectories))
+        foreach (var path in enumerateFiles(directoryPath, searchPattern, SearchOption.AllDirectories))
         {
             if (!IsIncompleteFile(path))
             {
@@ -406,11 +400,11 @@ public sealed class TrackerDiagnosticsLogReader
         string directoryPath,
         string searchPattern,
         string sourceName,
-        ICollection<string> warnings, bool topOnly = false)
+        ICollection<string> warnings)
     {
         try
         {
-            AddFiles(files, directoryPath, searchPattern, topOnly);
+            AddFiles(files, directoryPath, searchPattern);
         }
         catch (Exception exception) when (IsMissingPathException(exception))
         {
@@ -559,8 +553,6 @@ public sealed class TrackerDiagnosticsLogReader
         var skippedMessageCount = 0;
         var messageNumber = 0;
         var reader = new McapReaderFactory(path);
-        if (reader.ReadChannels().Any(c => c.Topic.StartsWith(DebugCaptureArchive.Prefix, StringComparison.Ordinal)))
-            return new TrackerDiagnosticsLogSnapshot(safeFileName, [], null) { Capture = DebugCaptureReplay.Read(reader) };
         RecordingMcapReader.ValidateIfRecording(path, reader);
         foreach (var message in reader.ReadMessages(new McapMessageFilter { Topic = "/diagnostics" }))
         {
@@ -842,10 +834,7 @@ public sealed record TrackerDiagnosticsLogSnapshot(
     IReadOnlyList<TrackerDiagnosticsLogEntry> Entries,
     string? Error,
     int SkippedLineCount = 0,
-    int OmittedEntryCount = 0)
-{
-    internal DebugCaptureReplay? Capture { get; init; }
-}
+    int OmittedEntryCount = 0);
 
 /// <summary>
 /// 診断ログ1行から読み取った元の検出情報と追跡出力の比較情報。

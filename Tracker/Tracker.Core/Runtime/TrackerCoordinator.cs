@@ -15,63 +15,11 @@ public sealed partial class TrackerCoordinator
     private TrackerPublisherOptions currentPublisherOptions;
     private TrackerRuntimeResolvedOptions appliedOptions;
     private TrackerRuntimeResolvedOptions desiredOptions;
-    private TrackerRuntimeOverrides? appliedRuntimeOverrides;
-    private long appliedRevision;
-    private bool appliedSettingsKnown = true;
-
-    /// <summary>適用済みの設定だけを同一時点で複製します。要求中の設定は含みません。</summary>
-    /// <returns>適用世代、解決済み設定の複製、適用済み上書きの複製。上書きがないときは3番目が <see langword="null"/> です。</returns>
-    /// <exception cref="InvalidOperationException">適用済みの設定を特定できない場合。</exception>
-    public (long Revision, TrackerRuntimeResolvedOptions Options, TrackerRuntimeOverrides? Overrides) CaptureAppliedConfiguration()
-    {
-        lock (gate)
-        {
-            if (!appliedSettingsKnown)
-                throw new InvalidOperationException("適用された設定を特定できないため、録画を確定できません。");
-            return CloneAppliedConfiguration();
-        }
-    }
-
-    /// <summary>最新の表示世代と、その世代に反映できた設定を一緒に返します。</summary>
-    /// <param name="waitForUpdate">受付済みの編集で現在の処理完了を待つ場合は真。表示用の読み取りは偽。</param>
-    /// <returns>表示世代と実効設定、上書きの複製。設定が確認できないか、待たない読み取りで処理中の場合は <see langword="null"/> です。</returns>
-    public (long ProfileGeneration, TrackerRuntimeResolvedOptions Options, TrackerRuntimeOverrides? Overrides)? CapturePublishedProfileConfiguration(
-        bool waitForUpdate = false)
-    {
-        if (waitForUpdate)
-            Monitor.Enter(gate);
-        else if (!Monitor.TryEnter(gate))
-            return null;
-
-        try
-        {
-            if (!appliedSettingsKnown || guardedSwitchNeedsRecovery ||
-                isProcessingUpdate || inFlightRequest is not null || pendingRequest is not null)
-                return null;
-
-            var displayed = snapshotStore.GetSnapshot();
-            if (!string.Equals(displayed.ActiveProfileName, appliedOptions.EngineSettings.ProfileName, StringComparison.OrdinalIgnoreCase))
-                return null;
-
-            var (_, options, overrides) = CloneAppliedConfiguration();
-            return (displayed.ProfileGeneration, options, overrides);
-        }
-        finally
-        {
-            Monitor.Exit(gate);
-        }
-    }
-
-    private (long Revision, TrackerRuntimeResolvedOptions Options, TrackerRuntimeOverrides? Overrides) CloneAppliedConfiguration() =>
-        (appliedRevision, TrackerRuntimeOptionsCloner.CloneResolvedOptions(appliedOptions),
-            appliedRuntimeOverrides is null ? null : TrackerRuntimeOptionsCloner.CloneRuntimeOverrides(appliedRuntimeOverrides));
-
     private TrackerRuntimeOverrides desiredRuntimeOverrides = new();
     private PendingProfileSwitchRequest? pendingRequest;
     private PendingProfileSwitchRequest? inFlightRequest;
     private int nextRequestVersion = 1;
     private bool isProcessingUpdate;
-    private bool guardedSwitchNeedsRecovery;
 
     /// <summary>
     /// tracker engine と配信先を受け取り、初期 publisher 設定を適用する。
@@ -122,57 +70,39 @@ public sealed partial class TrackerCoordinator
         _ = RequestProfileSwitchWithResult(targetOptions, receivedAt, runtimeOverrides);
     }
 
-    /// <summary>処理中でなければ設定を直ちに反映し、エンジンの結果を返します。</summary>
+    /// <summary>Apply a control-only switch when idle and return its actual engine result.</summary>
     public TrackerUpdateResult? RequestProfileSwitchWithResult(
         TrackerRuntimeResolvedOptions targetOptions,
         DateTimeOffset receivedAt,
         TrackerRuntimeOverrides? runtimeOverrides = null)
-        => RequestProfileSwitchWithResult(targetOptions, receivedAt, runtimeOverrides, null);
-
-    /// <summary>任意の予約を未処理の要求と一緒に保持し、適用・置換・破棄の際に解放します。</summary>
-    public TrackerUpdateResult? RequestProfileSwitchWithResult(
-        TrackerRuntimeResolvedOptions targetOptions,
-        DateTimeOffset receivedAt,
-        TrackerRuntimeOverrides? runtimeOverrides,
-        ITrackerProfileSwitchPermit? permit)
     {
         lock (gate)
         {
-            try
+            var normalizedTarget = TrackerRuntimeOptionsCloner.CloneResolvedOptions(targetOptions);
+            var normalizedRuntimeOverrides = runtimeOverrides is null
+                ? new TrackerRuntimeOverrides()
+                : TrackerRuntimeOptionsCloner.CloneRuntimeOverrides(runtimeOverrides);
+            if (TrackerRuntimeResolvedOptionsComparer.AreResolvedOptionsEquivalent(desiredOptions, normalizedTarget) &&
+                TrackerRuntimeResolvedOptionsComparer.AreRuntimeOverridesEquivalent(desiredRuntimeOverrides, normalizedRuntimeOverrides) &&
+                pendingRequest is null &&
+                inFlightRequest is null)
             {
-                var normalizedTarget = TrackerRuntimeOptionsCloner.CloneResolvedOptions(targetOptions);
-                var normalizedRuntimeOverrides = runtimeOverrides is null
-                    ? new TrackerRuntimeOverrides()
-                    : TrackerRuntimeOptionsCloner.CloneRuntimeOverrides(runtimeOverrides);
-                if (!guardedSwitchNeedsRecovery &&
-                    TrackerRuntimeResolvedOptionsComparer.AreResolvedOptionsEquivalent(desiredOptions, normalizedTarget) &&
-                    TrackerRuntimeResolvedOptionsComparer.AreRuntimeOverridesEquivalent(desiredRuntimeOverrides, normalizedRuntimeOverrides) &&
-                    pendingRequest is null &&
-                    inFlightRequest is null)
-                {
-                    return null;
-                }
-
-                pendingRequest?.Permit?.Dispose();
-                pendingRequest = new PendingProfileSwitchRequest(
-                    nextRequestVersion++,
-                    normalizedTarget,
-                    normalizedRuntimeOverrides,
-                    permit);
-                permit = null;
-
-                if (isProcessingUpdate)
-                {
-                    return null;
-                }
-
-                return ExecuteUpdates(packet: null, receivedAt, explicitProfileSwitchRequest: null);
+                return null;
             }
-            finally
+
+            desiredOptions = normalizedTarget;
+            desiredRuntimeOverrides = normalizedRuntimeOverrides;
+            pendingRequest = new PendingProfileSwitchRequest(
+                nextRequestVersion++,
+                normalizedTarget,
+                normalizedRuntimeOverrides);
+
+            if (isProcessingUpdate)
             {
-                // 同値または検証失敗でキューに所有権を渡さなかった予約だけ戻す。
-                permit?.Dispose();
+                return null;
             }
+
+            return ExecuteUpdates(packet: null, receivedAt, explicitProfileSwitchRequest: null);
         }
     }
 
@@ -213,21 +143,6 @@ public sealed partial class TrackerCoordinator
                     LatePacketDropCount = latePacketDropCount,
                 },
             };
-        }
-        catch
-        {
-            if (inFlightRequest?.Permit is { } activePermit)
-            {
-                inFlightRequest = null;
-                RecordGuardedSwitchResult(activePermit, completed: false);
-                activePermit.Dispose();
-            }
-            if (pendingRequest?.Permit is { } pendingPermit)
-            {
-                pendingRequest = null;
-                pendingPermit.Dispose();
-            }
-            throw;
         }
         finally
         {

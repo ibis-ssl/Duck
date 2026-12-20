@@ -2,7 +2,6 @@
 using Microsoft.Extensions.Options;
 using Tracker.Core;
 using Tracker.DebugHost.Tracking;
-using Tracker.DebugHost.Vision;
 using Tracker.Tests.Contracts;
 
 namespace Tracker.Tests;
@@ -64,8 +63,7 @@ public class TrackerProfileRequestServiceTests : IClassFixture<TrackerContractFi
                 },
             }),
             coordinator,
-            snapshotStore,
-            new VisionPacketCaptureRuntimeControl(initialEnabled: false));
+            snapshotStore);
 
         Assert.True(service.RequestProfileSwitch("fast", new DateTimeOffset(2026, 5, 10, 9, 10, 0, TimeSpan.Zero)));
 
@@ -99,8 +97,7 @@ public class TrackerProfileRequestServiceTests : IClassFixture<TrackerContractFi
         var service = new TrackerProfileRequestService(
             Options.Create(new TrackerOptions()),
             coordinator,
-            snapshotStore,
-            new VisionPacketCaptureRuntimeControl(initialEnabled: false));
+            snapshotStore);
 
         var ex = Assert.Throws<InvalidOperationException>(() => service.RequestProfileSwitch("missing"));
 
