@@ -29,6 +29,7 @@ internal sealed class WindowsDevelopmentMatch(
     TimeSpan maximumDuration,
     WindowsMatchMcapArchiveEvidence mcapArchiveEvidence,
     bool goalCenterPlacement,
+    bool officialBallPlacement,
     ResourceNotificationService notifications,
     IHostApplicationLifetime lifetime,
     ILogger<WindowsDevelopmentMatch> logger) : BackgroundService
@@ -221,7 +222,8 @@ internal sealed class WindowsDevelopmentMatch(
                     _ => Task.FromResult(officialPlacementTransferId),
                     token => gcState.ReadContinuationStateAsync(token), observation.WaitForNextAsync,
                     (id, data, token) => SendOfficialPlacementAsync(stack, runner, id, data, logger, token),
-                    stack.RunId, logger, mcapArchiveEvidence, goalCenterPlacement ? new WindowsGoalCenter(kickoff) : null)
+                    stack.RunId, logger, mcapArchiveEvidence, goalCenterPlacement ? new WindowsGoalCenter(kickoff) : null,
+                    officialBallPlacement)
                 : null;
             if (officialOutPlacement is not null)
                 mcapArchiveEvidence.MarkOfficialPlacementMonitoringStarted();
@@ -286,7 +288,7 @@ internal sealed class WindowsDevelopmentMatch(
                 () => JsonSerializer.Serialize(new
                 {
                     status = outcome, stage, failure, sourceCommit, stack.RunId, stack.ProjectName, preflight,
-                    runningImages = imageEvidence, trackerTransport, goalCenterPlacement,
+                    runningImages = imageEvidence, trackerTransport, goalCenterPlacement, officialBallPlacement,
                     visionBefore = before, visionAfter = after, firstVision, firstTracker, finalTracker, firstWorldModel, finalWorldModel,
                     kickoff, inPlayProgress = progress.Evidence, termination, continuationAtFailure, postDeadlineControllerRead, kickoffSummary = startDiagnostics.Summary,
                     startDiagnostics = startDiagnostics.Snapshot(), lateKickoffActions = startDiagnostics.LateSnapshot(), continuationDiagnostics, simulatorSetup, postSetupVision,
@@ -1529,7 +1531,8 @@ internal sealed class WindowsOfficialOutPlacement(
     string runId,
     ILogger logger,
     WindowsMatchMcapArchiveEvidence mcapArchiveEvidence,
-    WindowsGoalCenter? goalCenter = null)
+    WindowsGoalCenter? goalCenter = null,
+    bool officialBallPlacement = true)
 {
     private readonly Dictionary<string, PlacementEpisode> observedEpisodes = new(StringComparer.Ordinal);
     private readonly HashSet<string> initialDispatchAttempts = new(StringComparer.Ordinal);
@@ -1554,7 +1557,7 @@ internal sealed class WindowsOfficialOutPlacement(
                 await PlaceManuallyAsync(observation, request, token);
             return;
         }
-        if (udp.OfficialPlacementEventId is not { } eventId ||
+        if (!officialBallPlacement || udp.OfficialPlacementEventId is not { } eventId ||
             udp.Stage is not (Referee.Types.Stage.NormalFirstHalf or Referee.Types.Stage.NormalSecondHalf) ||
             !OfficialBallPlacement.TryGetPlacementTeam(udp.Command, out var placementTeam) ||
             observation.ApiSnapshot is not { NextCommand: "DIRECT" } api ||

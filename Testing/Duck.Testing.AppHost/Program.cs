@@ -782,6 +782,7 @@ var standardWindowsMatch = windowsMatchDirectory is not null &&
 var windowsMatchCraneRecordingEnabled = standardWindowsMatch &&
     WindowsDevelopmentMatchInputs.ReadCraneRecordingEnabled(builder.Configuration);
 var goalCenterPlacement = WindowsDevelopmentMatchInputs.ReadGoalCenterPlacement(builder.Configuration, standardWindowsMatch);
+var officialBallPlacement = WindowsDevelopmentMatchInputs.ReadOfficialBallPlacement(builder.Configuration, standardWindowsMatch);
 var windowsMatchMcapArchiveEvidence = new WindowsMatchMcapArchiveEvidence();
 if (useDevelopmentUdpTransfer &&
     (!hostRuntimeDockerPeripherals || testingMode != "base" ||
@@ -1132,7 +1133,7 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         builder.Services.AddHostedService(services => new WindowsDevelopmentMatch(
             stack, gameControllerEndpoint, duck.Resource.Name, healthEndpoint,
             windowsMatchDirectory, windowsMatchSourceCommit!, craneTeamName, preflight, windowsMatchMaximumDuration,
-            windowsMatchMcapArchiveEvidence, goalCenterPlacement,
+            windowsMatchMcapArchiveEvidence, goalCenterPlacement, officialBallPlacement,
             services.GetRequiredService<ResourceNotificationService>(),
             services.GetRequiredService<IHostApplicationLifetime>(),
             services.GetRequiredService<ILogger<WindowsDevelopmentMatch>>()));

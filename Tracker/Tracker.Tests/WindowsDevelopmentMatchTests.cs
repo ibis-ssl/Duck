@@ -1129,6 +1129,10 @@ public sealed class WindowsDevelopmentMatchTests
     [Theory]
     [InlineData("blue_halt", true, true)]
     [InlineData("blue_halt", false, false)]
+    [InlineData("blue_halt", true, true, false)]
+    [InlineData("blue_halt", false, false, false)]
+    [InlineData("second_half", true, true)]
+    [InlineData("second_half", false, false, false)]
     [InlineData("yellow_stop", true, true)]
     [InlineData("official_instead", true, false)]
     [InlineData("no_score", true, false)]
@@ -1144,15 +1148,18 @@ public sealed class WindowsDevelopmentMatchTests
     [InlineData("score_edit", true, true)]
     [InlineData("offered_placement", true, false)]
     [InlineData("end_game", true, false)]
-    public async Task GoalCenterDoesNotOverrideOfficialPlacement(string scenario, bool center, bool expectCenter)
+    public async Task GoalCenterDoesNotOverrideOfficialPlacement(string scenario, bool center, bool expectCenter, bool official = true)
     {
         using var configuration = new ConfigurationManager();
-        configuration.AddCommandLine([$"--Testing:WindowsMatch:GoalCenterPlacement={center}"]);
+        configuration.AddCommandLine(
+            [$"--{AppHostYaml.GoalCenterPlacementKey}={center}", $"--{AppHostYaml.OfficialBallPlacementKey}={official}"]);
         await AppHostYaml.ConfigureAsync(configuration);
+        var secondHalf = scenario == "second_half";
         var clock = new KickoffTestClock { Microseconds = 10_000_000 };
         var packet = new Referee
         {
-            Stage = Referee.Types.Stage.NormalFirstHalf, StageTimeLeft = 5_000_000,
+            Stage = secondHalf ? Referee.Types.Stage.NormalSecondHalf : Referee.Types.Stage.NormalFirstHalf,
+            StageTimeLeft = 5_000_000,
             SourceIdentifier = "gc", Command = Referee.Types.Command.NormalStart, CommandCounter = 4,
             PacketTimestamp = 9_000_000, CommandTimestamp = 8_000_000,
             Blue = new() { Name = "Blue", Score = 0 }, Yellow = new() { Name = "Crane", Score = 0 },
@@ -1176,7 +1183,8 @@ public sealed class WindowsDevelopmentMatchTests
                 sent.Add(SimulatorCommand.Parser.ParseFrom(bytes));
                 return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed", clock.GetUtcNow(), clock.GetUtcNow(), bytes.Length, null));
             }, "test", new RecordingLogger<WindowsOfficialOutPlacement>(), archive,
-            WindowsDevelopmentMatchInputs.ReadGoalCenterPlacement(configuration, true) ? new WindowsGoalCenter(initial) : null);
+            WindowsDevelopmentMatchInputs.ReadGoalCenterPlacement(configuration, true) ? new WindowsGoalCenter(initial) : null,
+            WindowsDevelopmentMatchInputs.ReadOfficialBallPlacement(configuration, true));
 
         // 既存試走の GC 履歴では無得点の HALT の途中で得点が確定し、次の STOP で中央待ちになった。
         if (scenario == "blue_halt")
@@ -1216,7 +1224,7 @@ public sealed class WindowsDevelopmentMatchTests
 
         var expected = new List<(string Team, float X, float Y)>();
         if (expectCenter) expected.Add(("GOAL_CENTER", 0, 0));
-        expected.Add(("BLUE", -4.3f, -2.8f));
+        if (official) expected.Add(("BLUE", -4.3f, -2.8f));
         Assert.Equal(expected, archive.Snapshot().PlacementSends.Select(r => (r.Team, (float)r.XMetres, (float)r.YMetres)));
         Assert.Equal(expectCenter ? 1 : 0, archive.Snapshot().PlacementSends.Count(r => r.GoalStop is { Command: Referee.Types.Command.Stop }));
         Assert.Equal(expected.Select(e => (e.X, e.Y)), sent.Select(s => (s.Control.TeleportBall.X, s.Control.TeleportBall.Y)));
@@ -1241,8 +1249,8 @@ public sealed class WindowsDevelopmentMatchTests
             {
                 matchState = new
                 {
-                    command = state, gameState = state, stage = "NORMAL_FIRST_HALF", stageTimeLeft = "5s",
-                    teamState = new { BLUE = new { goals = packet.Blue.Score, name = "Blue" }, YELLOW = new { goals = packet.Yellow.Score, name = "Crane" } },
+                    command = state, gameState = state, stage = secondHalf ? "NORMAL_SECOND_HALF" : "NORMAL_FIRST_HALF",
+                    stageTimeLeft = "5s", teamState = new { BLUE = new { goals = packet.Blue.Score, name = "Blue" }, YELLOW = new { goals = packet.Yellow.Score, name = "Crane" } },
                     nextCommand = new { type = ballPlacement ? "DIRECT" : "KICKOFF", forTeam = ballPlacement ? "BLUE" : restart },
                     placementPos = new { x = ballPlacement ? -4.3f : scenario == "other_position" ? 1f : 0f, y = ballPlacement ? -2.8f : 0f },
                 },
@@ -1433,13 +1441,15 @@ public sealed class WindowsDevelopmentMatchTests
     [Theory]
     [InlineData("field_out", true)]
     [InlineData("field_out", true, false)]
+    [InlineData("field_out", true, false, false)]
     [InlineData("field_out_wrong_restart", false)]
     [InlineData("double_touch", true)]
     [InlineData("double_touch_with_field_out", true)]
     [InlineData("double_touch_wrong_restart", false)]
     [InlineData("double_touch_api_mismatch", false)]
     [InlineData("double_touch_stale_failure", false)]
-    public async Task SendsEachOfficialAssignmentAndThenManualRecoveryOnce(string scenario, bool expectHandoff, bool center = true)
+    public async Task SendsEachOfficialAssignmentAndThenManualRecoveryOnce(
+        string scenario, bool expectHandoff, bool center = true, bool official = true)
     {
         var doubleTouch = scenario.StartsWith("double_touch", StringComparison.Ordinal);
         var priorFieldOut = scenario == "double_touch_with_field_out";
@@ -1503,7 +1513,7 @@ public sealed class WindowsDevelopmentMatchTests
                     "local_send_completed", clock.GetUtcNow(), clock.GetUtcNow(), bytes.Length, null));
             },
             "official-and-manual-placement", new RecordingLogger<WindowsOfficialOutPlacement>(), archive,
-            center ? new WindowsGoalCenter(first.Udp) : null);
+            center ? new WindowsGoalCenter(first.Udp) : null, official);
 
         await placement.ObserveAsync(first, token);
         RecordFailure(Team.Blue, scenario == "double_touch_stale_failure" ? 8_999_000UL : 9_005_000UL);
@@ -1522,17 +1532,21 @@ public sealed class WindowsDevelopmentMatchTests
         await placement.ObserveAsync(stop, token);
         await placement.ObserveAsync(await reader.WaitForNextAsync(stop.RequestSequence, token), token);
 
-        Assert.Equal(expectHandoff ? 3 : 2, sent.Count);
         Assert.All(sent, command =>
         {
             Assert.Empty(command.Control.TeleportRobot);
             Assert.Equal(targetX, command.Control.TeleportBall.X);
             Assert.Equal(targetY, command.Control.TeleportBall.Y);
         });
-        var expectedSends = new List<(string Episode, uint Counter, string Team)> { (eventId, 8, "BLUE") };
-        if (expectHandoff)
-            expectedSends.Add((eventId, 10, "YELLOW"));
+        var expectedSends = new List<(string Episode, uint Counter, string Team)>();
+        if (official)
+        {
+            expectedSends.Add((eventId, 8, "BLUE"));
+            if (expectHandoff)
+                expectedSends.Add((eventId, 10, "YELLOW"));
+        }
         expectedSends.Add(("manual:gc:11:9020000", 11, "MANUAL"));
+        Assert.Equal(expectedSends.Count, sent.Count);
         Assert.Equal(expectedSends, archive.Snapshot().PlacementSends.Select(record => (record.Episode, record.Counter, record.Team)));
 
         void SetCommand(Referee.Types.Command command, uint counter, ulong timestamp, Referee.Types.Command restart)

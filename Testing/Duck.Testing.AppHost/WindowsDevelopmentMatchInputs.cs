@@ -30,6 +30,10 @@ internal static class WindowsDevelopmentMatchInputs
     internal static bool ReadGoalCenterPlacement(IConfiguration configuration, bool standardWindowsMatch) =>
         standardWindowsMatch && ReadSwitch(configuration, AppHostYaml.GoalCenterPlacementKey, true);
 
+    /// <summary>Windows 標準試合の正式配置補助を切り替えます。未指定時と診断起動では従来どおり有効です。</summary>
+    internal static bool ReadOfficialBallPlacement(IConfiguration configuration, bool standardWindowsMatch) =>
+        !standardWindowsMatch || ReadSwitch(configuration, AppHostYaml.OfficialBallPlacementKey, true);
+
     private static bool ReadSwitch(IConfiguration configuration, string key, bool defaultValue)
     {
         var value = configuration[key];

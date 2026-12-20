@@ -9,6 +9,7 @@ internal sealed class AppHostYaml : ConfigurationProvider, IConfigurationSource
 {
     internal const string WindowsMatchCraneRecordingEnabledKey = "Testing:WindowsMatch:CraneRecordingEnabled";
     internal const string GoalCenterPlacementKey = "Testing:WindowsMatch:GoalCenterPlacement";
+    internal const string OfficialBallPlacementKey = "Testing:WindowsMatch:OfficialBallPlacement";
     private readonly Dictionary<string, IReadOnlyList<ValueOrigin>> origins = new(StringComparer.OrdinalIgnoreCase);
 
     internal static async Task ConfigureAsync(
@@ -37,8 +38,8 @@ internal sealed class AppHostYaml : ConfigurationProvider, IConfigurationSource
                 throw new InvalidDataException();
 
             yaml.AddSettings(instance.Settings, resolved, "");
-            if (Schema.Keys.Any(key => key is not ("Testing:WindowsMatch:HalfTimeSeconds" or WindowsMatchCraneRecordingEnabledKey or GoalCenterPlacementKey)
-                    && !yaml.Data.ContainsKey(key))
+            if (Schema.Keys.Any(key => key is not ("Testing:WindowsMatch:HalfTimeSeconds" or WindowsMatchCraneRecordingEnabledKey
+                    or GoalCenterPlacementKey or OfficialBallPlacementKey) && !yaml.Data.ContainsKey(key))
                 || mode != null && yaml.Data["Testing:Mode"] != mode)
                 throw new InvalidDataException();
         }
@@ -105,6 +106,7 @@ internal sealed class AppHostYaml : ConfigurationProvider, IConfigurationSource
         ["Testing:WindowsMatch:VisionNoise"] = v => v.String is "on" or "coordinates" or "off",
         [WindowsMatchCraneRecordingEnabledKey] = IsBoolean,
         [GoalCenterPlacementKey] = IsBoolean,
+        [OfficialBallPlacementKey] = IsBoolean,
         ["Testing:RuntimeHostOnWindows"] = IsBoolean,
         ["Testing:DebugHost:VisionObserverEnabled"] = IsBoolean,
         ["Testing:MatchReadinessOnly"] = IsBoolean,
