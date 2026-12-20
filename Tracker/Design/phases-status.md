@@ -582,7 +582,7 @@ CI停止取消修正は受付待ちの3行だけを変更し、現在の実装�
 ## 2026年11月8日: I52-NR-010修正確認
 
 - 修正 commit `da493b8897e5221af7becc4ef4b4d79d5d7f71d2` は `351b95242ae00db7740a9e710b7110fcd1c17a0e` の子。Readerでwrapper内の複数detectionをmotion evidenceから除外し、既存malformed suffix拒否・unknown field受容を維持した。
-- 通常レビューの同じレビュアーがI52-NR-010（P2/medium）をclosedとし、ソース範囲を`pass_with_held`と判定。単一detection/duplicate/正常unknown/malformedの対照.NET probeはtrue/false/true/false。実装担当のfocused reader suiteは、権限付き実行主体 `fa780\donabe` で16/16 passed、`git diff --check`も成功。
+- 初回の通常レビュー担当者は、指摘 I52-NR-010（`P2 / medium`）を解消済みとし、ソースコードの範囲に限り `pass_with_held` と判定した。同じ担当者が .NET 10 で試した4入力の `Passed` は、単一検出が `true`、重複検出が `false`、形式が正しい未知の可変長整数フィールド付きが `true`、不正な末尾付きが `false` だった。実装担当は `require_escalated` を指定し、実行者が `fa780\donabe` であることを確認した。この実行では `SslLogRecordReaderTests` が16件すべて成功し、`git diff --check` も成功した。
 - 過去の親テスト17/17と全体1,343/8/2はCodexSandboxOfflineでの実行と判明したため無効。直前の実装担当17/17も主体記録なしのため無効。通常レビュー報告はこれらを証拠から除外した。
 - da493b8のCIとLinux実対戦受入は未実施。CI `42425293153` は旧HEAD `0a71104`。full-stack run `42421208991` は旧HEAD `c6a2beb`で、CM4/Simulator/Crane/Duck/Match Controllerが起動しなかった。最新helper修正後の実受入ではない。
 - 通常レビュー報告と修正後の進捗を記録。PR #119はDraft、まだpushせず。Linux CI、CM4起動、実パケット受入、両チーム動作、source uniqueness、独立最終レビューは未完了。
