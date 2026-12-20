@@ -8,7 +8,7 @@ REQUIRED_OUTPUTS = {
         "Tracker.RuntimeHost.dll",
         "Tracker.RuntimeHost.deps.json",
         "Tracker.RuntimeHost.runtimeconfig.json",
-        "appsettings.json",
+        "appsettings.yaml",
         "Dockerfile",
     ),
     "Testing/Duck.Testing.RefereeDriver.Host": (

@@ -1610,6 +1610,26 @@ public sealed class AppHostApplicationModelTests
         Assert.Equal(missingAgentPath, exception.FileName);
     }
 
+    /// <summary>DCP の試合で明示的に無効にしたときだけ、Crane に録画停止を指定することを確認します。</summary>
+    /// <param name="enabled">未指定、録画あり、または録画なしの指定です。</param>
+    /// <returns>非同期の検証処理を表すタスクです。</returns>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("true")]
+    [InlineData("false")]
+    public async Task MatchModeOptsOutOfCraneRecordingOnlyWhenRequested(string? enabled)
+    {
+        using var appHost = enabled is null
+            ? await CreateAppHostAsync("--Testing:Mode=match")
+            : await CreateAppHostAsync("--Testing:Mode=match", $"--Testing:Match:CraneRecordingEnabled={enabled}");
+        var crane = Assert.IsType<ContainerResource>(Find(appHost, "crane"));
+        var command = (await GetArgumentsAsync(crane))[^1];
+        if (enabled == "false")
+            Assert.EndsWith(" record:=false", command, StringComparison.Ordinal);
+        else
+            Assert.DoesNotContain(" record:=", command, StringComparison.Ordinal);
+    }
+
     /// <summary>試合モードの Crane が Simulator 用パケット変換を使わず、CM4 を経由することを確認します。</summary>
     /// <returns>非同期の検証処理を表すタスクです。</returns>
     [Fact]
@@ -2539,6 +2559,8 @@ public sealed class AppHostApplicationModelTests
         Assert.Contains(Path.Combine(absent, "autoref-game-log-agent.jar"), error.Message);
         Assert.Contains(Path.Combine(absent, "crane-launch-overlay"), error.Message);
         Assert.Contains(Path.GetFullPath(Path.Combine(absent, "Tracker/Tracker.RuntimeHost/bin/Release/net10.0/publish/Tracker.RuntimeHost.dll")), error.Message);
+        Assert.Contains(Path.GetFullPath(Path.Combine(absent, "Tracker/Tracker.RuntimeHost/bin/Release/net10.0/publish/appsettings.yaml")), error.Message);
+        Assert.DoesNotContain("appsettings.json", error.Message);
         Assert.Contains(Path.GetFullPath(Path.Combine(absent, "Tracker/Tracker.RuntimeHost/bin/Release/net10.0/publish/Microsoft.Extensions.Hosting.dll")), error.Message);
         Assert.Contains(Path.GetFullPath(Path.Combine(absent, "Testing/Duck.Testing.RefereeDriver.Host/bin/Release/net10.0/publish/Duck.Testing.RefereeDriver.Host.dll")), error.Message);
         Assert.False(Directory.Exists(absent));
@@ -2557,7 +2579,7 @@ public sealed class AppHostApplicationModelTests
             Path.Combine(root, "Tracker/Tracker.RuntimeHost/Dockerfile"),
             Path.Combine(root, "Testing/Duck.Testing.RefereeDriver.Host/Dockerfile"),
             .. new[] { "Tracker.RuntimeHost.dll", "Tracker.RuntimeHost.deps.json", "Tracker.RuntimeHost.runtimeconfig.json",
-                "appsettings.json", "Tracker.Core.dll", "TrackerConnectionLib.dll", "Duck.Testing.Diagnostics.dll",
+                "appsettings.yaml", "Tracker.Core.dll", "TrackerConnectionLib.dll", "Duck.Testing.Diagnostics.dll",
                 "SslProto.dll", "Google.Protobuf.dll", "Microsoft.Extensions.Hosting.dll" }.Select(name => Path.Combine(root, "Tracker/Tracker.RuntimeHost/bin/Release/net10.0/publish", name)),
             .. new[] { "Duck.Testing.RefereeDriver.Host.dll", "Duck.Testing.RefereeDriver.Host.deps.json",
                 "Duck.Testing.RefereeDriver.Host.runtimeconfig.json", "Duck.Testing.RefereeDriver.dll",
