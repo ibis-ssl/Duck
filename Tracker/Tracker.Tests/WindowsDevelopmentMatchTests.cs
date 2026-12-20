@@ -23,6 +23,7 @@ public sealed class WindowsDevelopmentMatchTests
     /// <summary>場外や二度触りに対する正式な配置条件が揃ったときだけ指定位置へボールだけを一度送信し、送信完了と失敗を区別して記録することを確認します。</summary>
     [Theory]
     [InlineData("official", true)]
+    [InlineData("official_nonzero_score", true)]
     [InlineData("goal_line_corner", true)]
     [InlineData("goal_line_goal_kick", true)]
     [InlineData("goal_line_other_assigned_team", true)]
@@ -58,8 +59,12 @@ public sealed class WindowsDevelopmentMatchTests
     public async Task StandardWindowsOutPlacementSendsOnlyOneBallToTheOfficialPosition(string scenario, bool expected)
     {
         const string half = "NORMAL_FIRST_HALF";
+        var blueScore = scenario == "official_nonzero_score" ? 3u : 0u;
+        var yellowScore = scenario == "official_nonzero_score" ? 2u : 0u;
         var initial = new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 2,
-            "Crane", Referee.Types.Stage.NormalFirstHalf, 200, BlueTeamName: "TIGERs", SourceIdentifier: "gc");
+            "Crane", Referee.Types.Stage.NormalFirstHalf, 200, BlueScore: blueScore, YellowScore: yellowScore,
+            BlueTeamName: "TIGERs", SourceIdentifier: "gc",
+            HasBlueTeamInfo: true, HasYellowTeamInfo: true, HasBlueScore: true, HasYellowScore: true);
         var udp = initial with
         {
             Command = Referee.Types.Command.BallPlacementYellow, CommandCounter = 3, PacketTimestamp = 210,
@@ -67,11 +72,11 @@ public sealed class WindowsDevelopmentMatchTests
             OfficialPlacementEventId = "out-1",
         };
         var api = new GameControllerMatchSnapshot(GameControllerCommandKind.BallPlacement, GameControllerMatchPhase.BallPlacement,
-            Stage: half, NextCommand: "DIRECT", NextCommandForTeam: "YELLOW", BlueScore: 0, YellowScore: 0,
+            Stage: half, NextCommand: "DIRECT", NextCommandForTeam: "YELLOW", BlueScore: blueScore, YellowScore: yellowScore,
             PlacementX: 1, PlacementY: 2, CommandForTeam: "YELLOW", PhaseForTeam: "YELLOW",
             BlueTeamName: "TIGERs", YellowTeamName: "Crane");
         var current = new GameControllerContinuationState("BallPlacement", "BallPlacement", half, null, [],
-            "DIRECT", "YELLOW", 0, 0, 1, 2);
+            "DIRECT", "YELLOW", blueScore, yellowScore, 1, 2);
         if (scenario is "interference_appended" or "earlier_episode_with_interference" or
             "too_fast_in_stop_appended" or "earlier_episode_with_too_fast_in_stop" or "mismatched_touch_line_type")
         {
@@ -1295,7 +1300,8 @@ public sealed class WindowsDevelopmentMatchTests
         var clock = new KickoffTestClock { Microseconds = 10_000_000 };
         var start = new RefereeCommandSnapshot(Referee.Types.Command.BallPlacementBlue, 8,
             "Crane", Referee.Types.Stage.NormalFirstHalf, 400, NextCommand: Referee.Types.Command.DirectFreeBlue,
-            DesignatedPositionX: -4300, DesignatedPositionY: -2800, BlueTeamName: "Blue", SourceIdentifier: "gc")
+            DesignatedPositionX: -4300, DesignatedPositionY: -2800, BlueTeamName: "Blue", SourceIdentifier: "gc",
+            HasBlueTeamInfo: true, HasYellowTeamInfo: true, HasBlueScore: true, HasYellowScore: true)
             { OfficialPlacementEventId = "out" };
         var api = new GameControllerMatchSnapshot(GameControllerCommandKind.BallPlacement, GameControllerMatchPhase.BallPlacement,
             half, null, "DIRECT", "BLUE", 0, 0, -4.3f, -2.8f, "BLUE", "BLUE", null, "Blue", "Crane");
@@ -1437,9 +1443,12 @@ public sealed class WindowsDevelopmentMatchTests
         }
     }
 
-    /// <summary>固定版GCの場外とダブルタッチの交代を検証し、不正な交代を拒否しても手動配置は一度だけ送る。</summary>
+    /// <summary>正式な配置と交代を検証し、送出直前の得点欠落や不正な交代では送信せず、手動配置は一度だけ送る。</summary>
     [Theory]
     [InlineData("field_out", true)]
+    [InlineData("field_out_missing_blue_score_on_refresh", true)]
+    [InlineData("field_out_missing_yellow_score_on_refresh", true)]
+    [InlineData("field_out_initial_score_restored_on_refresh", true)]
     [InlineData("field_out", true, false)]
     [InlineData("field_out", true, false, false)]
     [InlineData("field_out_wrong_restart", false)]
@@ -1501,7 +1510,15 @@ public sealed class WindowsDevelopmentMatchTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var token = timeout.Token;
         SetCommand(Referee.Types.Command.BallPlacementBlue, 8, 9_000_000, Referee.Types.Command.DirectFreeBlue);
+        var scoreRestoredByRefresh = scenario == "field_out_initial_score_restored_on_refresh";
+        if (scoreRestoredByRefresh)
+            packet.Blue.ClearScore();
         var first = await reader.WaitForNextAsync(0, token);
+        if (scoreRestoredByRefresh)
+        {
+            Assert.False(first.Udp.HasBlueScore);
+            packet.Blue.Score = 0;
+        }
         var archive = new WindowsMatchMcapArchiveEvidence();
         var sent = new List<SimulatorCommand>();
         var placement = new WindowsOfficialOutPlacement(first.Udp, _ => Task.FromResult("owned"),
@@ -1514,6 +1531,21 @@ public sealed class WindowsDevelopmentMatchTests
             },
             "official-and-manual-placement", new RecordingLogger<WindowsOfficialOutPlacement>(), archive,
             center ? new WindowsGoalCenter(first.Udp) : null, official);
+
+        var missingScoreTeam = scenario switch
+        {
+            "field_out_missing_blue_score_on_refresh" => packet.Blue,
+            "field_out_missing_yellow_score_on_refresh" => packet.Yellow,
+            _ => null,
+        };
+        if (missingScoreTeam is not null)
+        {
+            missingScoreTeam.ClearScore();
+            await placement.ObserveAsync(first, token);
+            Assert.Empty(sent);
+            Assert.Empty(archive.Snapshot().PlacementSends);
+            missingScoreTeam.Score = 0;
+        }
 
         await placement.ObserveAsync(first, token);
         RecordFailure(Team.Blue, scenario == "double_touch_stale_failure" ? 8_999_000UL : 9_005_000UL);

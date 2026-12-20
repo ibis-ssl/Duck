@@ -690,7 +690,8 @@ public sealed class RefereeDriverFixture
         long requestSequence = 0;
         RefereeLifecycleObservation? lastForceStartObservation = null;
         RefereeMatchTerminationCause? pendingEndGameCause = null;
-        (GameControllerContinueAction Action, RefereeCommandSnapshot Before, string? Stage)? pendingAction = null;
+        (GameControllerContinueAction Action, RefereeCommandSnapshot Before, string? Stage,
+            RefereeCommandSnapshot? UnconfirmedYellowPlacement)? pendingAction = null;
 
         void Report(
             string eventName,
@@ -753,7 +754,26 @@ public sealed class RefereeDriverFixture
             if (observation.RequestSequence <= requestSequence)
                 throw new InvalidOperationException("Game Controller lifecycle observation sequence did not advance.");
             requestSequence = observation.RequestSequence;
+
+            // Unconfirmed placement still establishes packet order. An older UDP delivery must not
+            // confirm the pending resume, but a later complete packet for the same command can.
+            if (pendingAction is { UnconfirmedYellowPlacement: { } unconfirmedPlacement } &&
+                (observation.Udp.CommandCounter < unconfirmedPlacement.CommandCounter ||
+                 !IsNewerSnapshot(unconfirmedPlacement, observation.Udp)))
+                continue;
+
             EnsureNonRegressingSnapshot(lastSnapshot, observation.Udp);
+
+            // A missing proto2 score reads as zero. Wait for the next packet without
+            // confirming the yellow placement or issuing RESUME_FROM_HALT a second time.
+            if (pendingAction is { Action: GameControllerContinueAction.ResumeFromHalt } resume &&
+                observation.Udp.Command == Referee.Types.Command.BallPlacementYellow &&
+                !HasMatchingPlacementScores(observation) &&
+                IsExpectedContinueActionEffect(resume.Action, resume.Before, observation))
+            {
+                pendingAction = (resume.Action, resume.Before, resume.Stage, observation.Udp);
+                continue;
+            }
 
             var isForceStartBoundary = observation.Udp.Command == Referee.Types.Command.Stop &&
                 observation.Udp.NextCommand == Referee.Types.Command.ForceStart;
@@ -773,7 +793,7 @@ public sealed class RefereeDriverFixture
 
             if (pendingAction is { } pending)
             {
-                if (IsExpectedContinueActionEffect(pending.Action, pending.Before, observation.Udp))
+                if (IsExpectedContinueActionEffect(pending.Action, pending.Before, observation))
                 {
                     if (pending.Action == GameControllerContinueAction.ForceStart)
                         Report("force_start_observed", "fresh_referee_force_start_received", observation,
@@ -1141,7 +1161,7 @@ public sealed class RefereeDriverFixture
                         actionContext, candidate, observation.Udp.CommandCounter, exception.GetType().Name);
                 throw;
             }
-                pendingAction = (candidate.Value, observation.Udp, observation.ApiStage);
+                pendingAction = (candidate.Value, observation.Udp, observation.ApiStage, null);
             }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -1224,6 +1244,20 @@ public sealed class RefereeDriverFixture
             return age >= TimeSpan.Zero && age <= ServiceReceiveDiagnostics.FreshnessWindow;
         }
     }
+
+    // The controller can pass through STOP between observations. Only a matching
+    // placement command and game state confirm that the yellow team is placing.
+    private static bool IsConfirmedYellowPlacement(RefereeLifecycleObservation observation) =>
+        observation.Udp.Command == Referee.Types.Command.BallPlacementYellow &&
+        IsFreshLifecycleEvidence(observation) &&
+        IsAlignedLifecycleObservation(observation) &&
+        observation.ApiSnapshot?.Stage == observation.ApiStage &&
+        GameControllerStateMapping.MatchesUdpCommand(observation.ApiSnapshot, observation.Udp);
+
+    private static bool HasMatchingPlacementScores(RefereeLifecycleObservation observation) =>
+        observation.Udp is { HasBlueTeamInfo: true, HasYellowTeamInfo: true,
+            HasBlueScore: true, HasYellowScore: true } udp && observation.ApiSnapshot is { } api &&
+        api.BlueScore == udp.BlueScore && api.YellowScore == udp.YellowScore;
 
     private static bool IsConfirmedPostGame(
         RefereeCommandSnapshot previous,
@@ -1454,8 +1488,9 @@ public sealed class RefereeDriverFixture
     private static bool IsExpectedContinueActionEffect(
         GameControllerContinueAction action,
         RefereeCommandSnapshot previous,
-        RefereeCommandSnapshot current)
+        RefereeLifecycleObservation observation)
     {
+        var current = observation.Udp;
         try { EnsureNewerSnapshot(previous, current, action.ToString()); }
         catch (InvalidOperationException) { return false; }
         return action switch
@@ -1463,8 +1498,9 @@ public sealed class RefereeDriverFixture
             GameControllerContinueAction.ResumeFromHalt =>
                 previous.Command == Referee.Types.Command.Halt &&
                 current.CommandCounter > previous.CommandCounter &&
-                (current.Command is Referee.Types.Command.Stop or Referee.Types.Command.BallPlacementBlue) &&
-                current.Stage == previous.Stage,
+                current.Stage == previous.Stage &&
+                (current.Command is Referee.Types.Command.Stop or Referee.Types.Command.BallPlacementBlue ||
+                    IsConfirmedYellowPlacement(observation)),
             GameControllerContinueAction.ForceStart =>
                 current.Command == Referee.Types.Command.ForceStart && current.Stage == previous.Stage,
             GameControllerContinueAction.StopGame =>
