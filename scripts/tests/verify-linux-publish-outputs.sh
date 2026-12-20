@@ -135,6 +135,10 @@ publish_project \
   "wwwroot/app.css" \
   "wwwroot/favicon.png"
 
+bash "$repo_root/scripts/tests/verify-debughost-publish-http.sh" \
+  "$publish_root/Tracker.DebugHost" "$evidence_root/Tracker.DebugHost.http.host.log" \
+  2>&1 | tee "$evidence_root/Tracker.DebugHost.http.check.log"
+
 publish_project \
   "Testing/Duck.Testing.RefereeDriver.Host" \
   "LinuxContainer" \
