@@ -295,9 +295,10 @@ public sealed class RefereeDriverFixture
     }
 
     internal async Task<RefereeCommandSnapshot?> SendInitialKickoffAsync(
-        Func<RefereeCommandSnapshot, CancellationToken, Task> sendNormalStart, CancellationToken cancellationToken)
+        RefereeCommandSnapshot initialMatch,
+        Func<RefereeCommandSnapshot, CancellationToken, Task> sendNormalStart, Action onWaiting, CancellationToken cancellationToken)
     {
-        var (_, sentAfter) = await PrepareAndSendNormalStartAsync(cancellationToken, null, null, sendNormalStart);
+        var (_, sentAfter) = await PrepareAndSendNormalStartAsync(cancellationToken, null, null, sendNormalStart, onWaiting, initialMatch);
         return sentAfter;
     }
 
@@ -305,9 +306,13 @@ public sealed class RefereeDriverFixture
         CancellationToken cancellationToken,
         Func<RefereeCommandSnapshot, CancellationToken, Task>? beforeNextCommand,
         Func<RefereeLifecycleObservation, CancellationToken, Task>? observeLifecycle,
-        Func<RefereeCommandSnapshot, CancellationToken, Task>? sendNormalStart = null)
+        Func<RefereeCommandSnapshot, CancellationToken, Task>? sendNormalStart = null,
+        Action? onWaiting = null,
+        RefereeCommandSnapshot? initialMatch = null)
     {
         var initial = await commandSource.WaitForChangeAsync(null, cancellationToken);
+        if (initialMatch is not null)
+            EnsureSameKickoffMatch(initialMatch, initial);
         var stop = initial;
         if (initial.Command == Referee.Types.Command.Halt)
         {
@@ -331,6 +336,13 @@ public sealed class RefereeDriverFixture
                 $"Expected initial referee command HALT or STOP, but observed {initial.Command}.");
         }
 
+        if (initialMatch is not null)
+        {
+            EnsureSameKickoffMatch(initialMatch, stop);
+            if (initialMatch.NextCommand is not (Referee.Types.Command.PrepareKickoffBlue or Referee.Types.Command.PrepareKickoffYellow) ||
+                stop.NextCommand != initialMatch.NextCommand)
+                throw new InvalidOperationException("The initial kickoff team changed before NEXT_COMMAND.");
+        }
         if (beforeNextCommand is not null)
             await beforeNextCommand(stop, cancellationToken).ConfigureAwait(false);
 
@@ -348,6 +360,12 @@ public sealed class RefereeDriverFixture
             EnsureNewerSnapshot(previous, next, "NEXT_COMMAND");
             if (IsPreparation(next.Command))
             {
+                if (initialMatch is not null)
+                {
+                    EnsureSameKickoffMatch(initialMatch, next);
+                    if (next.Command != initialMatch.NextCommand)
+                        throw new InvalidOperationException("The prepared kickoff team does not match the initial offer.");
+                }
                 preparation = next;
                 break;
             }
@@ -374,7 +392,7 @@ public sealed class RefereeDriverFixture
         }
 
         var ready = await WaitForNormalStartReadinessAsync(
-            preparation, lifecycleRequestSequence, cancellationToken).ConfigureAwait(false);
+            preparation, lifecycleRequestSequence, onWaiting, cancellationToken).ConfigureAwait(false);
 
         if (ready is not null)
         {
@@ -443,9 +461,18 @@ public sealed class RefereeDriverFixture
         }
     }
 
+    private static void EnsureSameKickoffMatch(RefereeCommandSnapshot expected, RefereeCommandSnapshot current)
+    {
+        if (current.SourceIdentifier != expected.SourceIdentifier || current.Stage != expected.Stage ||
+            current.BlueTeamName != expected.BlueTeamName || current.YellowTeamName != expected.YellowTeamName ||
+            current.BlueScore != expected.BlueScore || current.YellowScore != expected.YellowScore)
+            throw new InvalidOperationException("The referee or initial kickoff match changed before NORMAL_START.");
+    }
+
     private async Task<RefereeCommandSnapshot?> WaitForNormalStartReadinessAsync(
         RefereeCommandSnapshot preparation,
         long previousRequestSequence,
+        Action? onWaiting,
         CancellationToken cancellationToken)
     {
         if (lifecycleObservations is null)
@@ -466,12 +493,16 @@ public sealed class RefereeDriverFixture
                 return null;
 
             EnsurePreparationContext(preparation, observation.Udp);
+            if (onWaiting is not null)
+                EnsureSameKickoffMatch(preparation, observation.Udp);
             if (!IsAlignedLifecycleObservation(observation) ||
                 !IsKickoffLifecycleContext(preparation, observation))
                 continue;
 
             var current = await controlClient.ReadContinuationStateAsync(cancellationToken).ConfigureAwait(false);
-            if (!IsCurrentKickoffContinuationContext(preparation, observation, current))
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!IsFreshLifecycleEvidence(observation) ||
+                !IsCurrentKickoffContinuationContext(preparation, observation, current))
                 continue;
 
             if (current!.ContinueActions.Any(action =>
@@ -480,6 +511,10 @@ public sealed class RefereeDriverFixture
                     string.Equals(action.State, "READY_AUTO", StringComparison.Ordinal) &&
                     !action.HasContinuationIssues))
                 return observation.Udp;
+
+            if (onWaiting is not null && current.ContinueActions.Any(action =>
+                    action is { Type: "NORMAL_START", ForTeam: "UNKNOWN", State: "WAITING" }))
+                onWaiting();
         }
     }
 

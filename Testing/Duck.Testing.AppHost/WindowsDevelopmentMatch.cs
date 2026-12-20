@@ -36,6 +36,7 @@ internal sealed class WindowsDevelopmentMatch(
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan InitialKickoffPreparationTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan WaitingKickoffLimit = InitialKickoffPreparationTimeout + TimeSpan.FromSeconds(5);
     private static readonly TimeSpan NormalStartConfirmationTimeout = TimeSpan.FromSeconds(5);
     private readonly IComposeCommandRunner runner = new DockerComposeCommandRunner();
     private readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(2) };
@@ -136,10 +137,9 @@ internal sealed class WindowsDevelopmentMatch(
                 {
                     if (standardWindowsMatch)
                     {
-                        var confirmed = await SendAndConfirmInitialKickoffAsync(initial.Udp,
-                            token => driver.SendInitialKickoffAsync((prepared, sendToken) =>
-                                control.RecordActionAsync(GameControllerContinueAction.NormalStart,
-                                    () => wireControl.SendInitialNormalStartAsync(prepared, sendToken)), token),
+                        var confirmed = await SendAndConfirmInitialKickoffAsync(initial.Udp, driver,
+                            (prepared, sendToken) => control.RecordActionAsync(GameControllerContinueAction.NormalStart,
+                                () => wireControl.SendInitialNormalStartAsync(prepared, sendToken)),
                             observation.WaitForNextAsync, startDiagnostics, stoppingToken);
                         stage = "start";
                         var running = await WaitForVerifiedRunningAsync(initial.Udp, confirmed, observation.WaitForNextAsync,
@@ -171,7 +171,7 @@ internal sealed class WindowsDevelopmentMatch(
                             (confirmationTimeout ? startDiagnostics.KickoffDeadlineBasis switch
                             {
                                 "normal_start_local_send" => NormalStartConfirmationTimeout,
-                                "first_kickoff_offer" => InitialKickoffPreparationTimeout,
+                                "first_kickoff_offer" => startDiagnostics.PreparationBudget,
                                 _ => StartTimeout,
                             } : StartTimeout).TotalSeconds));
                     using var diagnostics = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -194,7 +194,7 @@ internal sealed class WindowsDevelopmentMatch(
                     throw new TimeoutException(confirmationTimeout
                         ? startDiagnostics.KickoffDeadlineBasis == "normal_start_local_send"
                             ? "The referee and Game Controller did not confirm NORMAL_START within five seconds of local send completion."
-                            : "The initial kickoff did not send NORMAL_START within fifteen seconds of the kickoff offer."
+                            : $"The initial kickoff did not send NORMAL_START within {startDiagnostics.PreparationBudget.TotalSeconds} seconds of the kickoff offer."
                         : standardWindowsMatch
                             ? "The Game Controller did not confirm RUNNING within ten seconds of observing referee NORMAL_START."
                             : "Initial kickoff did not reach RUNNING with a decreasing stage clock within ten seconds.", exception);
@@ -300,22 +300,68 @@ internal sealed class WindowsDevelopmentMatch(
 
     internal sealed class InitialKickoffDeadlineException : TimeoutException;
 
+    internal static Task<RefereeLifecycleObservation> SendAndConfirmInitialKickoffAsync(
+        RefereeCommandSnapshot initial, RefereeDriverFixture driver,
+        Func<RefereeCommandSnapshot, CancellationToken, Task> sendNormalStart,
+        Func<long, CancellationToken, Task<RefereeLifecycleObservation>> waitForNext,
+        WindowsMatchStartDiagnostics diagnostics, CancellationToken cancellationToken, TimeProvider? timeProvider = null) =>
+        SendAndConfirmInitialKickoffAsync(initial, (waiting, token) => driver.SendInitialKickoffAsync(initial,
+            (ready, sendToken) =>
+            {
+                diagnostics.RecordInitialReady(ready);
+                return sendNormalStart(ready, sendToken);
+            }, waiting, token), waitForNext, diagnostics, cancellationToken, timeProvider);
+
     internal static async Task<RefereeLifecycleObservation> SendAndConfirmInitialKickoffAsync(
-        RefereeCommandSnapshot initial, Func<CancellationToken, Task<RefereeCommandSnapshot?>> sendInitialKickoff,
+        RefereeCommandSnapshot initial, Func<Action, CancellationToken, Task<RefereeCommandSnapshot?>> sendInitialKickoff,
         Func<long, CancellationToken, Task<RefereeLifecycleObservation>> waitForNext,
         WindowsMatchStartDiagnostics diagnostics, CancellationToken cancellationToken, TimeProvider? timeProvider = null)
     {
         var time = timeProvider ?? TimeProvider.System;
         var began = time.GetTimestamp();
         RefereeCommandSnapshot? preparation;
-        using (var sendDeadline = new CancellationTokenSource(InitialKickoffPreparationTimeout, time))
+        using (var sendDeadline = new CancellationTokenSource(WaitingKickoffLimit, time))
+        using (var ordinaryDeadline = new CancellationTokenSource(InitialKickoffPreparationTimeout, time))
+        using (var expireAtFifteen = ordinaryDeadline.Token.Register(sendDeadline.Cancel))
         using (var send = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, sendDeadline.Token))
         {
+            diagnostics.BeginInitialPreparation(initial, began, InitialKickoffPreparationTimeout);
             diagnostics.StartWindow(InitialKickoffPreparationTimeout, enforceSendDeadline: true, startedAt: began);
-            send.Token.ThrowIfCancellationRequested();
-            if (time.GetElapsedTime(began) >= InitialKickoffPreparationTimeout)
-                throw new InitialKickoffDeadlineException();
-            preparation = await sendInitialKickoff(send.Token);
+            // Extend the current observation loop once, never repeat a command or restart the clock.
+            void OnWaiting()
+            {
+                var observedAt = time.GetTimestamp();
+                if (diagnostics.PreparationBudget == WaitingKickoffLimit)
+                {
+                    if (time.GetElapsedTime(began, observedAt) < WaitingKickoffLimit)
+                        diagnostics.RecordFreshWaiting(observedAt);
+                    return;
+                }
+                if (time.GetElapsedTime(began, observedAt) >= InitialKickoffPreparationTimeout)
+                    return;
+
+                // Dispose waits for a racing timeout callback. Never announce extra time if it won.
+                expireAtFifteen.Dispose();
+                send.Token.ThrowIfCancellationRequested();
+                diagnostics.StartWindow(WaitingKickoffLimit, enforceSendDeadline: true, startedAt: began);
+                diagnostics.RecordFreshWaiting(observedAt);
+            }
+
+            try
+            {
+                send.Token.ThrowIfCancellationRequested();
+                if (time.GetElapsedTime(began) >= InitialKickoffPreparationTimeout)
+                    throw new InitialKickoffDeadlineException();
+                preparation = await sendInitialKickoff(OnWaiting, send.Token);
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or InitialKickoffDeadlineException)
+            {
+                if (!cancellationToken.IsCancellationRequested &&
+                    (ex is InitialKickoffDeadlineException || sendDeadline.IsCancellationRequested) &&
+                    time.GetElapsedTime(began) >= diagnostics.PreparationBudget)
+                    diagnostics.RecordPreparationDeadline();
+                throw;
+            }
         }
         cancellationToken.ThrowIfCancellationRequested();
         if (preparation is null)
@@ -1158,7 +1204,10 @@ internal sealed record WindowsMatchKickoffSummary(
     string Outcome, string NormalStartSend, string GcResponse, string Udp, int? Attempt,
     string? LastAction, string? LastActionSend, bool ClockVerified, string? LastPhase,
     long? LastApiClockMicroseconds, long? LastUdpClockMicroseconds, string? ClockCheckWindow,
-    DateTimeOffset? LastClockCheckAtUtc, DateTimeOffset? ClockVerifiedAtUtc);
+    DateTimeOffset? LastClockCheckAtUtc, DateTimeOffset? ClockVerifiedAtUtc)
+{
+    public InitialKickoffTrace? Preparation { get; init; }
+}
 
 internal sealed class WindowsMatchStartDiagnostics(
     string runId = "", ILogger? logger = null, TimeProvider? timeProvider = null)
@@ -1178,6 +1227,44 @@ internal sealed class WindowsMatchStartDiagnostics(
 
     private bool enforceSendDeadline;
     private long? initialNormalStartSentAt;
+    private long firstOfferTimestamp;
+    private InitialKickoffTrace? preparation;
+    private double PreparationMs(long instant) => time.GetElapsedTime(firstOfferTimestamp, instant).TotalMilliseconds;
+    internal void BeginInitialPreparation(RefereeCommandSnapshot initial, long timestamp, TimeSpan budget)
+    {
+        lock (gate)
+        {
+            firstOfferTimestamp = timestamp;
+            preparation = new(initial.NextCommand?.ToString(), initial.CommandCounter, budget.TotalMilliseconds, budget.TotalMilliseconds);
+        }
+    }
+
+    internal void RecordFreshWaiting(long observedAt)
+    {
+        lock (gate)
+        {
+            if (preparation is not { } prior) return;
+            var ms = PreparationMs(observedAt);
+            preparation = prior with { FirstFreshWaitingMs = prior.FirstFreshWaitingMs ?? ms, LastFreshWaitingMs = ms,
+                EffectiveLimitMs = PreparationBudget.TotalMilliseconds };
+        }
+    }
+
+    internal void RecordInitialReady(RefereeCommandSnapshot ready)
+    {
+        lock (gate)
+            if (preparation is { } prior)
+                preparation = prior with { ReadyMs = PreparationMs(time.GetTimestamp()), PreparationCounter = ready.CommandCounter };
+    }
+
+    internal void RecordPreparationDeadline()
+    {
+        lock (gate)
+            if (preparation is { } prior)
+                preparation = prior with { PreparationDeadlineObservedMs = PreparationMs(time.GetTimestamp()) };
+    }
+
+    internal TimeSpan PreparationBudget { get; private set; }
     internal string KickoffDeadlineBasis { get; private set; } = "first_kickoff_offer";
 
     internal void StartWindow(TimeSpan budget, bool enforceSendDeadline = false, long? startedAt = null)
@@ -1186,7 +1273,10 @@ internal sealed class WindowsMatchStartDiagnostics(
         window = budget;
         this.enforceSendDeadline = enforceSendDeadline;
         if (enforceSendDeadline)
+        {
+            PreparationBudget = budget;
             EmitDeadline(KickoffDeadlineBasis, budget);
+        }
     }
 
     internal long? StartNormalStartConfirmation(TimeSpan budget)
@@ -1317,7 +1407,11 @@ internal sealed class WindowsMatchStartDiagnostics(
             {
                 if (enforceSendDeadline && error is null && IsWithinWindow(instant) &&
                     inFlight is { CommandName: "NORMAL_START", WireSendStartedAtUtc: not null })
+                {
                     initialNormalStartSentAt = instant;
+                    if (preparation is { } prior)
+                        preparation = prior with { LocalSendCompletedMs = PreparationMs(instant) };
+                }
             }
             CompleteAction(error, instant, now);
             return;
@@ -1328,6 +1422,9 @@ internal sealed class WindowsMatchStartDiagnostics(
             if (isFrozen || inFlight is null) return;
             if (enforceSendDeadline && milestone == GameControllerSendMilestone.SendStarted && !IsWithinWindow(instant))
                 throw new WindowsDevelopmentMatch.InitialKickoffDeadlineException();
+            if (enforceSendDeadline && milestone == GameControllerSendMilestone.SendStarted &&
+                inFlight.CommandName == "NORMAL_START" && preparation is { } prior)
+                preparation = prior with { WireAttempts = prior.WireAttempts + 1, WireStartedMs = prior.WireStartedMs ?? PreparationMs(instant) };
             if (!IsWithinWindow(instant))
                 actionAtDeadline ??= AtDeadline(inFlight);
             inFlight = milestone switch
@@ -1406,7 +1503,8 @@ internal sealed class WindowsMatchStartDiagnostics(
                     normalStart?.LatestRefereeAfterSend is not null ? "unverified_packet_observed" : "not_observed",
                 normalStart?.Attempt, lastAction?.CommandName, lastAction?.LocalSendOutcome, clockVerifiedAtUtc is not null,
                 lastClockSample?.ApiPhase, lastClockSample?.ApiStageTimeLeft?.Ticks / 10,
-                lastClockSample?.Udp.StageTimeLeftMicroseconds, clockCheckWindow, lastClockCheckAtUtc, clockVerifiedAtUtc);
+                lastClockSample?.Udp.StageTimeLeftMicroseconds, clockCheckWindow, lastClockCheckAtUtc, clockVerifiedAtUtc)
+                { Preparation = preparation };
             if (logger is not null)
                 WindowsDevelopmentMatch.TryLog(() => logger.LogInformation(
                     "WINDOWS_MATCH_KICKOFF_SUMMARY run={RunId} outcome={Outcome} command=NORMAL_START attempt={Attempt} send={Send} gc={GcResponse} udp={Udp} effect=unconfirmed last={LastAction}/{LastSend} clock_verified={ClockVerified} phase={Phase} clock_window={ClockWindow} clock_checked_at={ClockCheckedAt:O} api_clock_us={ApiClockUs} udp_clock_us={UdpClockUs}",
