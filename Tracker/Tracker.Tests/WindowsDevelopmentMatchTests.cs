@@ -268,6 +268,82 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(sendFails || dockerExecFails ? null : (DateTimeOffset?)sendReturnedAtUtc, recorded.SendCompletedAtUtc);
     }
 
+    /// <summary>後半の独立した二つの場外で同じチームが指定されても、それぞれの位置へボールだけを一度ずつ送ることを確認します。</summary>
+    [Fact]
+    public async Task StandardWindowsOutPlacementSendsOnceForEachSeparateOutAssignedToSameTeam()
+    {
+        // 旧版 1b0e84c6 の同一試行から正式な青配置 #34・#38 を抜粋する。
+        // WebSocket の応答は保存されていないため、GC の状態履歴を使って模擬する。
+        var cases = new[]
+        {
+            (Counter: 34u, IssuedAt: 1_797_541_050_479_548UL, LeftUs: 8_785_457, Left: "8.785457s",
+                XMillimetres: 2814.802f, YMillimetres: 2800f, XMetres: 2.814802f, YMetres: 2.8f),
+            (Counter: 38u, IssuedAt: 1_797_541_062_756_683UL, LeftUs: 870_099, Left: "0.870099s",
+                XMillimetres: -1479.9814f, YMillimetres: -2800f, XMetres: -1.4799814f, YMetres: -2.8f),
+        };
+        var packet = new Referee
+        {
+            Command = Referee.Types.Command.BallPlacementBlue, NextCommand = Referee.Types.Command.DirectFreeBlue,
+            Stage = Referee.Types.Stage.NormalSecondHalf, SourceIdentifier = "same-gc",
+            Blue = new() { Name = "Blue", Score = 1 }, Yellow = new() { Name = "crane", Score = 0 },
+        };
+        var clock = new KickoffTestClock { Microseconds = 10_000_000 };
+        var apiSeed = string.Empty;
+        const string noActions = """{"gcState":{"continueActions":[]}}""";
+        using var source = new UdpRefereeCommandSource(new PlacementPackets(packet), true, clock);
+        var api = new GameControllerStateClient(new Uri("ws://gc/api/control"),
+            (_, _) => Task.FromResult<WebSocket>(new LifecycleFramesWebSocket([apiSeed, noActions])), timeProvider: clock);
+        var reader = new ComposeRefereeObservation(source, api, "crane", timeProvider: clock);
+        var archive = new WindowsMatchMcapArchiveEvidence();
+        var sent = new List<SimulatorCommand>();
+        WindowsOfficialOutPlacement? placement = null;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var bluePlacement = new { type = "BALL_PLACEMENT", forTeam = "BLUE" };
+
+        foreach (var row in cases)
+        {
+            packet.CommandCounter = row.Counter;
+            packet.CommandTimestamp = packet.PacketTimestamp = row.IssuedAt;
+            packet.StageTimeLeft = row.LeftUs;
+            packet.DesignatedPosition = new() { X = row.XMillimetres, Y = row.YMillimetres };
+            packet.GameEvents.Clear();
+            packet.GameEvents.Add(new GameEvent
+            {
+                Id = $"out-{row.Counter}", Type = GameEvent.Types.Type.BallLeftFieldTouchLine,
+                BallLeftFieldTouchLine = new() { ByTeam = Team.Yellow },
+            });
+            apiSeed = JsonSerializer.Serialize(new
+            {
+                matchState = new
+                {
+                    command = bluePlacement, gameState = bluePlacement, stage = "NORMAL_SECOND_HALF",
+                    stageTimeLeft = row.Left, teamState = new
+                    {
+                        BLUE = new { name = "Blue", goals = 1 }, YELLOW = new { name = "crane", goals = 0 },
+                    },
+                    nextCommand = new { type = "DIRECT", forTeam = "BLUE" },
+                    placementPos = new { x = row.XMetres, y = row.YMetres },
+                },
+            });
+            var observation = await reader.WaitForNextAsync(0, timeout.Token);
+            placement ??= new WindowsOfficialOutPlacement(observation.Udp, _ => Task.FromResult("owned"),
+                ct => api.ReadContinuationStateAsync(ct), reader.WaitForNextAsync,
+                (_, bytes, _) =>
+                {
+                    sent.Add(SimulatorCommand.Parser.ParseFrom(bytes));
+                    var now = clock.GetUtcNow();
+                    return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed", now, now, bytes.Length, null));
+                }, "historical-separate-outs", new RecordingLogger<WindowsOfficialOutPlacement>(), archive);
+            await placement.ObserveAsync(observation, timeout.Token);
+        }
+
+        Assert.All(sent, command => Assert.Empty(command.Control.TeleportRobot));
+        Assert.Equal(cases.Select(row => (row.XMetres, row.YMetres)),
+            sent.Select(command => (command.Control.TeleportBall.X, command.Control.TeleportBall.Y)));
+        Assert.Equal(new[] { ("out-34", 34u, "BLUE"), ("out-38", 38u, "BLUE") },
+            archive.Snapshot().PlacementSends.Select(record => (record.Episode, record.Counter, record.Team)));
+    }
+
     /// <summary>ループバックで受け取ったデータが送信内容と一致し、送信バイト数と順序の正しい開始・完了時刻が UTC で記録されることを確認します。</summary>
     [Fact]
     public async Task SimulatorControlSendEvidenceBracketsTheDatagramDeliveredToTheSocket()
