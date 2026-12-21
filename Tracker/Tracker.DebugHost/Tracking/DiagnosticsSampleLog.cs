@@ -264,6 +264,8 @@ public sealed class DiagnosticsSampleLogWriter : IDisposable, Tracker.DebugHost.
     /// <summary>
     /// fixed read-side snapshot を diagnostics sample sidecar に 1 record 追記する。
     /// </summary>
+    /// <param name="snapshot">同じ表示時点の生観測と追跡結果を含む診断標本。</param>
+    /// <remarks>録画を受け付けている間だけ書き込みます。録画の停止や確定は行いません。</remarks>
     public void CaptureSample(VisionLiveDisplayRenderSnapshot snapshot) => CaptureSample(() => snapshot);
 
     /// <summary>取得は停止を待たせず、同じ録画中に完了した標本だけを保存します。</summary>

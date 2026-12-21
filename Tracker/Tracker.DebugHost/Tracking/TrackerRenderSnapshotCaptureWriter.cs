@@ -49,6 +49,8 @@ public sealed class TrackerRenderSnapshotCaptureWriter : IDisposable
     /// <summary>
     /// 録画中の frame を render snapshot record として追記する。録画の終了は停止操作で行う。
     /// </summary>
+    /// <param name="frame">描画に使う追跡結果のフレーム。</param>
+    /// <param name="receivedAt">描画フレームを受け取った時刻。UTCに変換して記録します。</param>
     public void CaptureFrame(TrackerFrame frame, DateTimeOffset receivedAt)
     {
         if (session.RecordingEpoch is not long epoch)

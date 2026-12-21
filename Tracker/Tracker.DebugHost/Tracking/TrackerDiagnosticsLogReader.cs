@@ -57,6 +57,7 @@ public sealed class TrackerDiagnosticsLogReader
     /// <summary>
     /// キャプチャー sidecar と明示パスから、表示できる診断ログファイルを更新日時の新しい順に返す。
     /// </summary>
+    /// <returns>更新日時の新しい順に並べたログ。録画先直下のMCAPも含みます。一覧ではファイルの内容を検証しません。</returns>
     public IReadOnlyList<TrackerDiagnosticsLogFile> ListFiles()
     {
         return ListFilesIsolated().Files;
@@ -100,6 +101,9 @@ public sealed class TrackerDiagnosticsLogReader
     /// <summary>
     /// 許可された診断ログファイルを読み、末尾側の最大件数をスナップショットとして返す。
     /// </summary>
+    /// <param name="fileName">許可されたログファイルのパス。相対パスはアプリの配置フォルダーを基準にします。</param>
+    /// <param name="maxEntries">従来の診断ログから返す末尾の最大件数。録画全体を再生するMCAPには適用しません。</param>
+    /// <returns>診断ログの項目、録画の再生情報、または読めなかった理由を含む結果。</returns>
     public TrackerDiagnosticsLogSnapshot ReadFile(string fileName, int maxEntries = 10_000)
     {
         var requestedPath = Path.GetFullPath(ResolveFilePath(fileName));
@@ -837,6 +841,11 @@ internal sealed record TrackerDiagnosticsLogListing(
 /// <summary>
 /// 診断ログファイルの読み取り結果と、読み飛ばし・省略件数。
 /// </summary>
+/// <param name="FileName">読み取り結果に表示するファイル名。ディレクトリは含みません。</param>
+/// <param name="Entries">取得した診断項目。録画の再生情報を読み込んだ場合は空です。</param>
+/// <param name="Error">読み取りに失敗した理由。失敗がなければ <see langword="null"/>。</param>
+/// <param name="SkippedLineCount">読み取れなかった診断項目の件数。</param>
+/// <param name="OmittedEntryCount">読み取りに成功した項目のうち、表示件数の上限により省いた件数。</param>
 public sealed record TrackerDiagnosticsLogSnapshot(
     string FileName,
     IReadOnlyList<TrackerDiagnosticsLogEntry> Entries,

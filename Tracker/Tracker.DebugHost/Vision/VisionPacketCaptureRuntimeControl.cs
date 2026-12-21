@@ -33,6 +33,7 @@ public sealed class VisionPacketCaptureRuntimeControl : ITrackerProfileSwitchAdm
     private readonly Action<bool>? changeCapture;
     private readonly Action? endWithoutSaving;
     /// <summary>未保存または操作失敗の理由を表示します。</summary>
+    /// <value>直近の録画操作や保存に失敗した理由。理由を保持していない場合は <see langword="null"/>。</value>
     public string? LastError { get; private set; }
     /// <summary>保存完了と、ファイルを未確定のまま残した操作を区別します。</summary>
     /// <value>正常保存は Saved のみです。</value>
@@ -96,9 +97,11 @@ public sealed class VisionPacketCaptureRuntimeControl : ITrackerProfileSwitchAdm
     }
 
     /// <summary>この環境で録画を開始できるかを取得します。</summary>
+    /// <value>録画を許可する環境なら <see langword="true"/>。設定変更との競合や未保存の録画の有無は含みません。</value>
     public bool CanEnable => allowEnable;
 
     /// <summary>書き込み側が新しい記録を受け付ける間だけ真です。</summary>
+    /// <value>録画中だけ <see langword="true"/>。開始・停止の途中や保存失敗時は <see langword="false"/>。</value>
     public bool Enabled { get { lock (gate) return phase == Phase.Recording; } }
 
     /// <summary>現在受け付けている録画を識別し、録画外では null を返します。</summary>
@@ -154,6 +157,7 @@ public sealed class VisionPacketCaptureRuntimeControl : ITrackerProfileSwitchAdm
     };
 
     /// <summary>設定変更が待機中または反映中なら、待たずに録画開始を拒否します。</summary>
+    /// <returns>新しい録画を開始した場合は <see langword="true"/>。既に録画中、開始できない状態、または開始処理に失敗した場合は <see langword="false"/>。</returns>
     public bool TryStart() => Start(replacing: false, acceptAlreadyRecording: false);
 
     private bool Start(bool replacing, bool acceptAlreadyRecording, long? expectedVersion = null)
@@ -246,6 +250,7 @@ public sealed class VisionPacketCaptureRuntimeControl : ITrackerProfileSwitchAdm
     }
 
     /// <summary>録画開始前に受理した設定だけに、適用または破棄まで有効な予約を発行します。</summary>
+    /// <returns>録画していない状態で発行した予約。開始中・録画中・保存処理中や保存失敗時は <see langword="null"/>。</returns>
     public ITrackerProfileSwitchPermit? TryReserveProfileChange()
     {
         lock (gate)

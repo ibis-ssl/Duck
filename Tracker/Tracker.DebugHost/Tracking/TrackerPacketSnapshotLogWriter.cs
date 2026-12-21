@@ -128,6 +128,12 @@ public sealed class TrackerPacketSnapshotLogWriter : IDisposable, Tracker.DebugH
     /// <summary>
     /// raw payload を official tracker packet として decode できる場合だけ snapshot record として追記する。
     /// </summary>
+    /// <param name="payload">追跡パケットを含む受信データグラム。</param>
+    /// <param name="receivedAt">データグラムを受信した時刻。</param>
+    /// <param name="remoteEndpoint">送信元のアドレスとポート。不明なら <see langword="null"/>。</param>
+    /// <param name="sourceRole">自チームや外部などの比較元の区分。</param>
+    /// <param name="sourceLabel">比較元を識別する表示名。未指定ならパケットの情報などから補います。</param>
+    /// <returns>解釈や後続処理から伝わった <see cref="InvalidProtocolBufferException"/> または <see cref="ArgumentException"/> をこのメソッドが捕捉した場合は <see langword="false"/>。それ以外で処理を終えた場合は <see langword="true"/>。保存の成否は示しません。</returns>
     public bool TryCapturePayload(
         ReadOnlySpan<byte> payload,
         DateTimeOffset receivedAt,
@@ -163,6 +169,8 @@ public sealed class TrackerPacketSnapshotLogWriter : IDisposable, Tracker.DebugH
     /// <summary>
     /// 既に構築済みの snapshot record を sidecar に追記する。
     /// </summary>
+    /// <param name="record">受信時刻と送信元を含む、構築済みの追跡パケットの記録。</param>
+    /// <remarks>録画を受け付けている間だけ書き込みます。録画の停止や確定は行いません。</remarks>
     public void Append(TrackerPacketSnapshotRecord record)
     {
         if (session.RecordingEpoch is long epoch)

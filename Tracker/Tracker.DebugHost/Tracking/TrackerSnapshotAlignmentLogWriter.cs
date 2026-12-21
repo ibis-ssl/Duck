@@ -61,6 +61,8 @@ public sealed class TrackerSnapshotAlignmentLogWriter : IDisposable
     /// <summary>
     /// render snapshot tick に対する保存済み alignment record を source ごとに追記する。
     /// </summary>
+    /// <param name="frame">比較元を対応付ける描画フレーム。</param>
+    /// <param name="receivedAt">描画フレームを受け取った時刻。</param>
     public void CaptureRenderSnapshot(TrackerFrame frame, DateTimeOffset receivedAt)
     {
         if (session.RecordingEpoch is not long epoch)
@@ -83,6 +85,8 @@ public sealed class TrackerSnapshotAlignmentLogWriter : IDisposable
     /// <summary>
     /// diagnostics entry に対する保存済み alignment record を source ごとに追記する。
     /// </summary>
+    /// <param name="frame">診断項目に対応する追跡フレーム。</param>
+    /// <param name="receivedAt">追跡フレームを受け取った時刻。</param>
     public void CaptureDiagnosticsEntry(TrackerFrame frame, DateTimeOffset receivedAt)
     {
         if (session.RecordingEpoch is not long epoch)

@@ -6,6 +6,10 @@ namespace Tracker.DebugHost.Tracking;
 /// <summary>
 /// 画面と API からの設定切り替えを同じ入口で受け付け、先行する別経路の要求を守ります。
 /// </summary>
+/// <param name="options">利用できるプロファイルと既定の上書きを取得する先。</param>
+/// <param name="coordinator">設定変更を要求し、適用済みの設定を取得する先。</param>
+/// <param name="snapshots">画面に表示したプロファイルの世代を照合する先。</param>
+/// <param name="capture">録画状態と競合しない設定変更の予約を取得する先。</param>
 public sealed class TrackerProfileRequestService(
     IOptions<TrackerOptions> options,
     TrackerCoordinator coordinator,
@@ -19,6 +23,11 @@ public sealed class TrackerProfileRequestService(
     /// <summary>
     /// API からの設定切り替えを要求します。録画中や画面の切り替え中は待たずに偽を返します。
     /// </summary>
+    /// <param name="profileName">切り替えるプロファイル名。</param>
+    /// <param name="requestedAt">要求を受け付けた時刻。未指定なら現在のUTC時刻。</param>
+    /// <param name="runtimeOverrides">適用する上書き。未指定なら構成の既定値を使用します。</param>
+    /// <returns>要求を受け付けた場合は <see langword="true"/>。録画などと競合して拒否した場合は <see langword="false"/>。受け付けは反映完了を保証しません。</returns>
+    /// <exception cref="InvalidOperationException">追跡方式の設定が無効か、指定したプロファイルが存在しない場合。</exception>
     public bool RequestProfileSwitch(
         string profileName,
         DateTimeOffset? requestedAt = null,

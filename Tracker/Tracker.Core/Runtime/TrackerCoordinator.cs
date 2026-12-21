@@ -123,6 +123,10 @@ public sealed partial class TrackerCoordinator
     }
 
     /// <summary>処理中でなければ設定を直ちに反映し、エンジンの結果を返します。</summary>
+    /// <param name="targetOptions">切り替え先の解決済み追跡設定と配信設定。</param>
+    /// <param name="receivedAt">要求を受け取った時刻。直ちに更新する場合、出力の受信時刻として使います。</param>
+    /// <param name="runtimeOverrides">保持する実行時の上書き。未指定なら空の上書きとして扱います。</param>
+    /// <returns>直ちに処理した場合は出力とイベント。待機キューに入れた場合や、同じ設定で更新不要の場合は <see langword="null"/>。</returns>
     public TrackerUpdateResult? RequestProfileSwitchWithResult(
         TrackerRuntimeResolvedOptions targetOptions,
         DateTimeOffset receivedAt,
@@ -130,6 +134,11 @@ public sealed partial class TrackerCoordinator
         => RequestProfileSwitchWithResult(targetOptions, receivedAt, runtimeOverrides, null);
 
     /// <summary>任意の予約を未処理の要求と一緒に保持し、適用・置換・破棄の際に解放します。</summary>
+    /// <param name="targetOptions">切り替え先の解決済み追跡設定と配信設定。</param>
+    /// <param name="receivedAt">要求を受け取った時刻。直ちに更新する場合、出力の受信時刻として使います。</param>
+    /// <param name="runtimeOverrides">保持する実行時の上書き。<see langword="null"/> なら空の上書きとして扱います。</param>
+    /// <param name="permit">反映直前の許可を確認する予約。<see langword="null"/> なら予約なし。指定した予約は追跡側が解放します。</param>
+    /// <returns>直ちに処理した場合は出力とイベント。待機キューに入れた場合や、同じ設定で更新不要の場合は <see langword="null"/>。結果の有無だけでは反映の成否を示しません。</returns>
     public TrackerUpdateResult? RequestProfileSwitchWithResult(
         TrackerRuntimeResolvedOptions targetOptions,
         DateTimeOffset receivedAt,
