@@ -256,7 +256,7 @@ I81-Gで外部変更・未承認成果物・標準APIの不足を確認した場
 - 2026-09-30 の `ASPIRE-004A` 完了: `game-controller` を `robocupssl/ssl-game-controller:3.20.3` で追加し、Dockerの `--network host` 指定、固定した `ContainerImageAnnotation.Tag`、`224.5.23.1:11003` の単一送信元をAppHostに設定した。`referee-driver` で11003を受信し、初期 `HALT` と命令番号 `CommandCounter` の変化を確かめる。`ws://127.0.0.1:8082/api/control` に `NEXT_COMMAND` を送り、必要な場合は `FORCE_START` / `NORMAL_START` も送信して、試合進行を示す指令への遷移を確認する。Dockerを使わない関連試験と `AppHostApplicationModelTests` は、親側の最新履歴を取り込んだ後に17件中17件成功した。
 - 2026-09-30 の `ASPIRE-004A` 回帰確認: `Tracker.Tests` 全体は親側の最新履歴取り込み後 346 件中 335 件成功、11 件失敗。失敗 11 件は `ASPIRE-004A` 差分を含まない設計側の `HEAD` `65ff0bc` でも同じ 11 件が失敗し、代表例は `CaptureOn` が `tracker-snapshot-alignment.jsonl` に記録するトラッカー状態の時刻合わせ情報を読み取る際に、別の処理がファイルを使用中だったため、`ASPIRE-004A` 起因の新規回帰とは判定しない。
 - 2026-11-14 の `ASPIRE-008`（#58）着手時点で、#55（Linux）と #56（Windows）は各課題に記録した範囲で完了として閉じていた。#57（macOS）は非対応として閉じた（`not_planned`）。#58 と PR #28 は開いたままだった。
-  当時の PR #28 の先頭コミットは `6bd1ca6add4b8498153b0d61e5347a663c6ee50e`。このコミットの CI 実行 `43579056215` では `.NET tests` が成功した。Linux の NET-002（通信経路の確認）と full-stack（構成全体の受け入れ試験）の2件は実行しなかった。
+  当時の PR #28 の先頭コミットは `6bd1ca6add4b8498153b0d61e5347a663c6ee50e`。このコミットの CI 実行 `43579056215` では `.NET tests` が成功した。Linux の NET-002（通信経路の確認）と構成全体の受け入れ試験の2件は実行しなかった。
   この作業では、PR #28 の最終レビュー、進捗の同期、提出準備を進める。最終レビューとその後の CI の結果は PR #28 に記録する。
 - 2026-10-05 時点の直近の実装・検証記録: `ASPIRE-004A` では試合管理用の起動対象、`referee-driver` の状態遷移、UDP 11003を受信する `UdpRefereeCommandSource`、`GameControllerWebSocketControlClient` による制御と対象試験を実装した。当時は `ASPIRE-005` を継続し、準備完了確認と実際の通信による基本構成の一括受入を進めていた。一部の起動確認が通ったが、一括受入は未完了だった。
 
