@@ -1,5 +1,25 @@
 # B4：実際の DebugHost で録画し、MCAP だけを別設定へ移して再生する
 
+## 製品版 `ae311557`：Windows で単一 MCAP を保存し、別プロセスで復元
+
+[PR #376 の公開コミット `ae311557`](https://github.com/ibis-ssl/Duck/commit/ae311557b1add31b0f0d671e3392323dcf4a38f0) の DebugHost を Windows 上で Release ビルドしました（.NET SDK 10.0.405）。
+検証器はホーム画面の録画ボタンと同じ `VisionPacketCaptureRuntimeControl.ApplyAction` を呼び、録画を開始しました。
+ループバック UDP（`127.0.0.1`）で受け取った合成 Vision を製品のデコード・追跡・標本採取に渡し、同じハンドラーで録画を停止して MCAP を 1 本保存しました。
+
+各回の MCAP だけを名前を変えて空のフォルダーにコピーし、別プロセスで製品の `TrackerDiagnosticsLogReader` を使って開きました。
+2 回とも録画時のプロファイル `fast` とロボット追跡ゲートを復元しました。再生側の起動設定はどちらも `0.42` です。
+
+| 試行 | 生 Vision（復元 / 送信） | 診断標本 | 復元したゲート（上書き値 / 実効値） | MCAP のサイズ |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 18 / 18 件 | 18 件（追跡ボールあり 18 件） | 0.63 / 0.63 | 51,845 バイト |
+| 2 | 18 / 18 件 | 18 件（追跡ボールあり 18 件） | 0.78 / 0.78 | 51,705 バイト |
+
+生 Vision のフレーム番号は、両方とも送信順に 70001 から 70018 でした。停止後に `.partial` は残らず、コピーと再生の前後で MCAP のハッシュは変わりませんでした。
+
+確認したのは、製品コンポーネントでの録画・保存・復元です。Web ホストの起動、実ブラウザーでのボタンクリック、本番マルチキャスト、物理カメラ、実機・試合は未検証です。
+旧版 `4b957360` の試験結果や CI の Windows 向け RuntimeHost 配布物は、この確認には使っていません。
+[試行の原記録（2026-12-21 11:55 JST）](https://kero-todo-sync-pilot.ableisle37.chatgpt.site/todo?view=board#work-todo-48405111-02c1-4c90-b3f6-0a94a9dd2551)。
+
 ## 製品版 `fc74f0e2`：件数が合わない録画を拒否し、元の録画に戻る
 
 [#376 の公開コミット `fc74f0e2`](https://github.com/ibis-ssl/Duck/commit/fc74f0e21d8a95308664bce55359e617bd1863d6) で、[設計 S4/T4](https://github.com/ibis-ssl/Duck/blob/fc74f0e21d8a95308664bce55359e617bd1863d6/Tracker/Design/DebugHost/capture-on-recording-design.md#L112) の件数不一致を 1 例確認しました。製品ソース 253 ファイルと固定した外部の `.proto` 31 ファイルを照合し、Linux、.NET SDK 10.0.401、Release でビルドしました。
