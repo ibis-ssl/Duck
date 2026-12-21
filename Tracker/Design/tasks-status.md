@@ -352,7 +352,7 @@ PR #28 の設計にある `ASPIRE-002` から `ASPIRE-005`、`ASPIRE-006A` か�
 
 - 完了条件
   - `Tracker.CaptureReplay` がキャプチャーの保存先を入力として、SSL-Vision検出パケットの受信周期と、`ibis tracker` の出力周期および時刻差を同じ出力で比較できる。
-  - 出力は今回のキャプチャー固有ではなく、次回以降の遅延、古い状態が残る問題、周期の調査に再利用できる操作名と概要 / 詳細の形式にする。
+  - 次回以降の記録でも、同じ操作名で遅延・古い状態が残る問題・周期を調べられるようにする。出力は概要と詳細に分ける。
   - 指定キャプチャー `/home/ibis/ssl/IbisDuck/Tracker/Tracker.DebugHost/bin/Debug/net10.0/packet-captures/ssl-vision-packets-20260514T132706328Z-4a19e61b92c443929f91eccdff3512c9` で、SSL-Vision検出パケットの受信時刻よりも `ibis tracker` の出力が遅れて見える原因を報告書に記録する。
   - 対象を絞ったテスト、`Tracker.CaptureReplay` のビルド、専用のレビューを通し、進捗文書を同期する。
   - 実装証跡
