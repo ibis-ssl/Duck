@@ -42,6 +42,7 @@ public static class RuntimeTrackerConfigurationResolver
                     nameof(RobotTrackingMode.ErForce) => RobotTrackingMode.ErForce,
                     _ => throw new InvalidOperationException("Tracker:RobotTrackingMode には ErForce を指定してください。"),
                 },
+                PublishOnCameraArrival = profile.Engine.PublishOnCameraArrival,
                 ReorderWindowNs = profile.Engine.ReorderWindowNs,
                 MergeWindowNs = profile.Engine.MergeWindowNs,
                 GeometryResetFieldLengthThresholdMm = profile.Engine.GeometryResetFieldLengthThresholdMm,
@@ -70,25 +71,12 @@ public static class RuntimeTrackerConfigurationResolver
     {
         const string key = ObservationRegionKey;
         var section = configuration.GetSection(key);
-        var root = configuration as IConfigurationRoot;
-        if (section.Value is not null || root?.Providers.OfType<RuntimeHostJsonSource.Provider>()
-            .Any(provider => provider.HasInvalidObservationRegion) == true)
+        if (section.Value is not null)
         {
             throw new InvalidDataException($"{key} には矩形を指定してください。");
         }
 
-        // JSON の null は下位の四辺をすべて解除する。その後に一辺だけ指定しても残り三辺を復活させない。
-        var fields = section.GetChildren();
-        if (root is not null)
-        {
-            var activeNames = root.Providers.Reverse()
-                .TakeWhile(provider => !provider.TryGet(key, out _))
-                .SelectMany(provider => provider.GetChildKeys([], key))
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            fields = fields.Where(field => activeNames.Contains(field.Key));
-        }
-
-        var bounds = fields.ToDictionary(field => field.Key, StringComparer.OrdinalIgnoreCase);
+        var bounds = section.GetChildren().ToDictionary(field => field.Key, StringComparer.OrdinalIgnoreCase);
         if (bounds.Count == 0)
         {
             return null;
