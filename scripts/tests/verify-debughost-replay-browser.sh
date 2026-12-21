@@ -94,9 +94,15 @@ profile="document.querySelector('$section > details > summary')?.textContent.inc
 selector='//select[@aria-label="Diagnostics log file"]'
 selected='document.querySelector(`select[aria-label="Diagnostics log file"]`)?.selectedOptions[0]?.textContent.trim()'
 error="document.body.textContent.includes('MCAP file ended in the middle of a record')"
+interval="document.querySelector('$section > details > dl dd:nth-of-type(2)')?.textContent.trim()"
+ball_gate="document.querySelector('$section > details > dl dd:nth-of-type(3)')?.textContent.trim()"
+source="document.querySelector('$section select')?.value"
+first_ball_x="document.querySelector('$section details[open] tbody td:nth-child(2)')?.textContent.trim()"
+coordinates='//section[@aria-label="録画の再生"]//summary[normalize-space(.)="座標（mm）"]'
 
 wait_for 'valid recording loads with its fast profile at sample 1/3' \
-  "return $selected === 'valid.mcap' && $profile && $header?.includes('1 / 3');"
+  "return $selected === 'valid.mcap' && $profile && $header?.includes('1 / 3') &&
+          $interval === '100 ms' && $ball_gate === '0.75 m';"
 # 接続前に入力イベントが消えても、同じ標本を指定し直すだけなので先へ飛び過ぎない。
 wait_for 'changing the sample reaches 2/3' "
   if ($header?.includes('2 / 3')) return true;
@@ -105,13 +111,33 @@ wait_for 'changing the sample reaches 2/3' "
   slider.dispatchEvent(new Event('input', {bubbles:true}));
   return false;"
 
+click "$coordinates"
+wait_for 'the first recording shows the Vision ball at 20 mm for sample 2/3' \
+  "return $source === 'vision' && $header?.includes('2 / 3') && $first_ball_x === '20';"
+click '//section[@aria-label="録画の再生"]//select/option[@value="own"]'
+wait_for 'the first recording shows the Duck ball at 10 mm for sample 2/3' \
+  "return $source === 'own' && $header?.includes('2 / 3') && $first_ball_x === '10';"
+
 click "$selector/option[normalize-space(.)='truncated.mcap']"
 wait_for 'truncated recording reports an error and clears the replay controls' \
   "return $selected === 'truncated.mcap' && $error && !document.querySelector('$section');"
 
+click "$selector/option[normalize-space(.)='other.mcap']"
+wait_for 'the other recording opens with its own settings and first Vision sample' \
+  "return $selected === 'other.mcap' && !$error && $header?.includes('1 / 2') &&
+          $interval === '175 ms' && $ball_gate === '0.35 m' && $source === 'vision' &&
+          document.querySelector('$section')?.textContent.includes('フィールド形状の記録なし');"
+click "$coordinates"
+wait_for 'the first ball position is from the other recording' \
+  "return $first_ball_x === '1010';"
+click '//section[@aria-label="録画の再生"]//button[normalize-space(.)="次へ"]'
+wait_for 'the other recording advances to its own last sample and position' \
+  "return $header?.includes('2 / 2') && $first_ball_x === '1020';"
+
 click "$selector/option[normalize-space(.)='valid.mcap']"
 wait_for 'reopening the valid recording clears the error and resets to sample 1/3' \
-  "return $selected === 'valid.mcap' && !$error && $profile && $header?.includes('1 / 3');"
+  "return $selected === 'valid.mcap' && !$error && $profile && $header?.includes('1 / 3') &&
+          $interval === '100 ms' && $ball_gate === '0.75 m' && $source === 'vision';"
 
 click '//section[@aria-label="録画の再生"]//button[normalize-space(.)="再生"]'
 wait_for 'playback of the reopened recording reaches sample 3/3' \

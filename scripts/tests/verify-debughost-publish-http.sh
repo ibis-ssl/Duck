@@ -57,6 +57,9 @@ if [[ $# == 3 ]]; then
   mkdir -- "$scratch/captures"
   cp -- "$fixture" "$scratch/captures/valid.mcap"
   head -c "$((size - 8))" -- "$fixture" > "$scratch/captures/truncated.mcap"
+  # 175 ms・比較距離 0.35 m・標本2件の固定録画を展開する。
+  base64 --decode -- "$(dirname -- "$0")/fixtures/debughost-replay-b.mcap.gz.b64" |
+    gzip -dc > "$scratch/captures/other.mcap"
   touch -r "$scratch/captures/truncated.mcap" -d "+1 minute" -- "$scratch/captures/valid.mcap"
   sha256sum -- "$scratch/captures/"*.mcap > "$scratch/replay.sha256"
 fi
