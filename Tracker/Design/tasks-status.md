@@ -421,7 +421,7 @@ PR #28 の設計にある `ASPIRE-002` から `ASPIRE-005`、`ASPIRE-006A` か�
   - SudachiPy と辞書の Python 依存物を、リポジトリ内の環境構築手順に残す。
   - 利用者編集対象の文書から、英字語、片仮名語、漢字を含む日本語語彙を抽出し、頻度と出現元を集計できる。
   - SudachiPy の正規形、読み、品詞を語彙再構築の候補情報として出力できる。
-  - 許可一覧検査が、日本語語彙を文字種正規表現だけではなく SudachiPy の形態素単位で扱える。
+  - 許可一覧検査では、日本語の語を SudachiPy で形態素に分けて扱える。文字種だけで区切る正規表現に頼らない。
   - 対象文書の直接指定と変更分指定を維持する。
   - `namespace` / `ネームスペース` / `名前空間` のような意味対応は自動確定せず、候補として提示し、最終的な許可一覧更新は利用者の明示確認に委ねる。
 - 実装証跡
@@ -525,11 +525,11 @@ PR #28 の設計にある `ASPIRE-002` から `ASPIRE-005`、`ASPIRE-006A` か�
     - `reports/runtime-host-010-validation-20260514201701.md`
     - `Tracker.RuntimeHost` の対象テストは10件成功。境界の確認対象を調整したテストは10件成功。診断機能の対象テストは15件成功。
     - `Tracker.RuntimeHost` / `Tracker.DebugHost` / `Tracker.Tests` のビルド、画面なしでの短時間起動、`Tracker.DebugHost` の HTTP 200 応答、`git diff --check`、`.gitignore` の生成物除外は、委任した担当者の報告で成功を確認した。
-    - 広い範囲のテストでは、既知の `RuntimeHostDependencyBoundaryContractTests.DebugHost_ReadsLatestImmutableSnapshotOrPublishedOutputInsteadOfOwningTrackerOperationLoop` の1件だけが失敗した。当時の設計は `Tracker.DebugHost` から `Tracker.Core` の周期処理への接続部分を残すことを許容していたため、この作業の完了を妨げるものではなく、`RUNTIME-HOST-011` の最終レビューで扱う保留事項とした。
+    - 広い範囲のテストでは、既知の `RuntimeHostDependencyBoundaryContractTests.DebugHost_ReadsLatestImmutableSnapshotOrPublishedOutputInsteadOfOwningTrackerOperationLoop` の1件だけが失敗した。当時の設計は `Tracker.DebugHost` から `Tracker.Core` の周期処理への接続部分を残すことを許容していたため、この作業は完了とした。既知の失敗は `RUNTIME-HOST-011` の最終レビューに持ち越した。
   - レビュー証跡
     - `reports/runtime-host-010-review-20260514202428.md`
     - レビューで阻害指摘なし。既知の `Tracker.DebugHost` の責務に関する検証失敗は、保留を続けることが妥当と確認した。
-- `RUNTIME-HOST-011`: `Tracker.RuntimeHost` / `Tracker.DebugHost` 分離の最終レビュー、進捗同期、PR の提出準備を完了した。最終レビューで、リポジトリに残る失敗した契約テストが完了を妨げると判定されたため、`RuntimeHostDependencyBoundaryContractTests` を当時の設計へ合わせた。`Tracker.DebugHost` 全体から `Tracker.Core` の周期処理への接続を禁止する契約ではなく、UI / 診断再生 / 描画元のソースコードが周期処理を直接駆動しない契約に限定した。2回目のレビューで阻害指摘なしとなり、PR を提出できると確認した。
+- `RUNTIME-HOST-011`: `Tracker.RuntimeHost` / `Tracker.DebugHost` 分離の最終レビュー、進捗同期、PR の提出準備を完了した。最終レビューで、リポジトリに残る失敗した契約テストが完了を妨げると判定されたため、`RuntimeHostDependencyBoundaryContractTests` を当時の設計へ合わせた。周期処理を直接駆動しないことを確認する契約の対象は、UI / 診断再生 / 描画元のソースコードに限った。`Tracker.DebugHost` 全体から `Tracker.Core` の周期処理への接続は禁止しない。2回目のレビューで阻害指摘なしとなり、PR を提出できると確認した。
   - レビュー証跡
     - `reports/runtime-host-011-final-review-20260514203109.md`
     - `reports/runtime-host-011-review-fix-20260514203809.md`
