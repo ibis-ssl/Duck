@@ -135,8 +135,15 @@ publish_project \
   "wwwroot/app.css" \
   "wwwroot/favicon.png"
 
+# GitHub の Ubuntu ランナーでは、配布版を使ったブラウザー試験も必ず行う。
+debughost_replay_fixture=()
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+  debughost_replay_fixture=("$repo_root/Tracker/Tracker.Tests/Fixtures/DebugHostCapture/portable-v1.mcap")
+fi
+
 bash "$repo_root/scripts/tests/verify-debughost-publish-http.sh" \
   "$publish_root/Tracker.DebugHost" "$evidence_root/Tracker.DebugHost.http.host.log" \
+  "${debughost_replay_fixture[@]}" \
   2>&1 | tee "$evidence_root/Tracker.DebugHost.http.check.log"
 
 publish_project \

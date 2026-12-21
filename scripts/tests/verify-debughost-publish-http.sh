@@ -2,7 +2,7 @@
 set -euo pipefail
 
 fail() { printf 'DebugHost HTTP: %s\n' "$*" >&2; exit 1; }
-[[ $# == 2 ]] || fail 'usage: verify-debughost-publish-http.sh PUBLISH_DIRECTORY HOST_LOG'
+[[ $# == 2 || $# == 3 ]] || fail 'usage: verify-debughost-publish-http.sh PUBLISH_DIRECTORY HOST_LOG [REPLAY_FIXTURE]'
 publish_dir=$(realpath -- "$1")
 [[ -f $publish_dir/Tracker.DebugHost.dll ]] || fail 'missing published Tracker.DebugHost.dll'
 host_log=$2
@@ -48,6 +48,18 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+if [[ $# == 3 ]]; then
+  fixture=$3
+  [[ -f $fixture ]] || fail "missing replay fixture: $fixture"
+  size=$(wc -c < "$fixture")
+  (( size > 8 )) || fail "replay fixture is too short: $fixture"
+  mkdir -- "$scratch/captures"
+  cp -- "$fixture" "$scratch/captures/valid.mcap"
+  head -c "$((size - 8))" -- "$fixture" > "$scratch/captures/truncated.mcap"
+  touch -r "$scratch/captures/truncated.mcap" -d "+1 minute" -- "$scratch/captures/valid.mcap"
+  sha256sum -- "$scratch/captures/"*.mcap > "$scratch/replay.sha256"
+fi
 
 # 配布ディレクトリから起動し、リプレイ専用設定で外部への通信を行わない。
 : > "$host_log"
@@ -143,3 +155,8 @@ PERL
 mapfile -t routes <<<"$references"
 fetch "${routes[0]}" 'text/css' "$scratch/app.css"
 fetch "${routes[1]}" 'text/javascript|application/javascript' "$scratch/blazor.js"
+
+if [[ $# == 3 ]]; then
+  bash "$(dirname -- "$0")/verify-debughost-replay-browser.sh" "$origin" "$scratch" "$host_log.chromedriver.log"
+  sha256sum --check --quiet "$scratch/replay.sha256" || fail 'the browser replay modified a capture file'
+fi
