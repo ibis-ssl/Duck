@@ -1,5 +1,20 @@
 # B4：実際の DebugHost で録画し、MCAP だけを別設定へ移して再生する
 
+## 製品版 `0b98b745`：Windows の Edge で破損した録画から復帰
+
+GitHub Actions の Windows Server 2025 で、製品版 [`0b98b745`](https://github.com/ibis-ssl/Duck/commit/0b98b745163d534a4ba54828ca3f01917f01da7e) の DebugHost を起動しました。Edge と EdgeDriver（ともに `159.0.4402.55`）で保存済みの録画を順に開き、[画面の確認項目](https://github.com/ibis-ssl/Duck/blob/7f207126525c371c1ee29473af80587e8db6c8bc/scripts/tests/windows-edge-replay/cases.json)は10件すべて成功しました。
+
+| 開いた録画（操作順） | 画面で確認した結果 |
+| --- | --- |
+| 正常な A | `fast` 設定の標本 1 / 3 を表示。標本 2 / 3 でボールの座標表示を切り替えると、Vision は 20 mm、Duck は 10 mm。 |
+| A の末尾 8 バイトを除いたコピー | `MCAP file ended in the middle of a record` を表示し、A の設定・標本・再生操作の欄が消えた。 |
+| 正常な B | エラーが消え、B の設定（175 ms、0.35 m）と標本 1 / 2 を表示。「次へ」でボールの座標が 1010 mm から 1020 mm に進んだ。 |
+| A を開き直す | A の設定（100 ms、0.75 m）と標本 1 / 3 に戻り、「再生」で 3 / 3 に到達した。 |
+
+入力3ファイルは再生前後で変わらず、終了時に DebugHost と EdgeDriver の両ポートは閉じ、試験用の Edge プロセスも残りませんでした。[試走結果](https://github.com/ibis-ssl/Duck/actions/runs/50856052838)・[結果ファイル（`receipt.json`）](https://github.com/ibis-ssl/Duck/actions/runs/50856052838/artifacts/17460962989)・[PR の記録](https://github.com/ibis-ssl/Duck/pull/376#issuecomment-7920532590)。
+
+試験用の4ファイルは `7f207126` で追加し、[`b7121e51` で取り除きました](https://github.com/ibis-ssl/Duck/commit/b7121e5142e9644746bbf2c28ae4a1b8df46fa9b)。復元後のファイルは試走した製品版と同一です。この試験は保存済み録画の再生を対象とし、新規録画、FA780、実機試合、手動操作は対象外です。
+
 ## 製品版 `ae311557`：Windows で単一 MCAP を保存し、別プロセスで復元
 
 [PR #376 の公開コミット `ae311557`](https://github.com/ibis-ssl/Duck/commit/ae311557b1add31b0f0d671e3392323dcf4a38f0) の DebugHost を Windows 上で Release ビルドしました（.NET SDK 10.0.405）。
