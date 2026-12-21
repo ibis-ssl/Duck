@@ -1,0 +1,96 @@
+name: Duck 376 Windows Edge replay verification
+
+on:
+  pull_request:
+    types: [synchronize]
+    branches: [main]
+    paths:
+      - '.github/workflows/debughost-windows-edge-pilot.yml'
+      - 'scripts/tests/windows-edge-replay/**'
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    # paths filters the complete PR diff. The prior head check skips
+    # later updates before assigning a Windows runner.
+    if: >-
+      github.repository == 'ibis-ssl/Duck' &&
+      github.event.pull_request.number == 376 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.before == '0b98b745163d534a4ba54828ca3f01917f01da7e' &&
+      github.event.after != '' &&
+      github.event.after == github.event.pull_request.head.sha
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      TARGET_DUCK_HEAD: 0b98b745163d534a4ba54828ca3f01917f01da7e
+    steps:
+      - name: Check out this same-repository PR head (verification files)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: kit-source
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Assert the PR changed verification files only
+        shell: pwsh
+        working-directory: kit-source
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $parent = git rev-parse HEAD^
+          if ($LASTEXITCODE -ne 0 -or $parent -cne $env:TARGET_DUCK_HEAD) {
+            throw 'Pilot must be a verification-only child of the fixed Duck HEAD.'
+          }
+          $actual = @(git diff-tree --no-commit-id --name-status --no-renames -r "$parent" HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Could not verify pilot scope.' }
+          $expected = @(
+            'A\t.github/workflows/debughost-windows-edge-pilot.yml'
+            'A\tscripts/tests/windows-edge-replay/OwnedEdgeJob.cs'
+            'A\tscripts/tests/windows-edge-replay/cases.json'
+            'A\tscripts/tests/windows-edge-replay/verify-edge.ps1'
+          ) | ForEach-Object { $_.Replace('\t', [string][char]9) }
+          $sorted = [string[]]$actual
+          [Array]::Sort($sorted, [StringComparer]::Ordinal)
+          if (![string]::Equals(($expected -join [char]10), ($sorted -join [char]10), [StringComparison]::Ordinal)) {
+            throw "Expected four verification-file additions only. Received: $actual"
+          }
+
+      - name: Check out the exact product under test
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: 0b98b745163d534a4ba54828ca3f01917f01da7e
+          path: tested
+          persist-credentials: false
+
+      - name: Check out the two pinned public protobuf dependencies
+        shell: pwsh
+        working-directory: tested
+        run: |
+          git submodule update --init --recursive -- SslProto/src/external/ssl-game-controller SslProto/src/external/ssl-simulation-protocol
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.405
+
+      - name: Verify replay in real Windows DebugHost and Edge
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./kit-source/scripts/tests/windows-edge-replay/verify-edge.ps1 -Source ./tested -Output (Join-Path $env:RUNNER_TEMP 'duck-edge-replay')
+
+      - name: Upload replay receipts and process logs only
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-edge-replay-receipt
+          path: |
+            ${{ runner.temp }}/duck-edge-replay/receipt.json
+            ${{ runner.temp }}/duck-edge-replay/*.out
+            ${{ runner.temp }}/duck-edge-replay/*.err
+            ${{ runner.temp }}/duck-edge-replay/publish.log
+          if-no-files-found: warn
+          retention-days: 7

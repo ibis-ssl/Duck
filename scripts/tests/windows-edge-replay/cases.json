@@ -1,0 +1,87 @@
+{
+  "sourceGitBlob": "237aad1737281ef8f4af69ef84bb82ca3dfd412e",
+  "cases": [
+    {
+      "op": "wait",
+      "js": "return document.querySelector(`select[aria-label=\"Diagnostics log file\"]`)?.selectedOptions[0]?.textContent.trim() === 'valid.mcap' && document.querySelector('section[aria-label=\"録画の再生\"] > details > summary')?.textContent.includes('fast') && document.querySelector('section[aria-label=\"録画の再生\"] h3')?.textContent?.trim() === '診断標本 1 / 3' &&\n          document.querySelector('section[aria-label=\"録画の再生\"] > details > dl dd:nth-of-type(2)')?.textContent.trim() === '100 ms' && document.querySelector('section[aria-label=\"録画の再生\"] > details > dl dd:nth-of-type(3)')?.textContent.trim() === '0.75 m';",
+      "label": "valid recording loads with its fast profile at sample 1/3"
+    },
+    {
+      "op": "wait",
+      "js": "\n  if (document.querySelector('section[aria-label=\"録画の再生\"] h3')?.textContent?.trim() === '診断標本 2 / 3') return true;\n  const slider = document.querySelector('section[aria-label=\"録画の再生\"] input[aria-label=\"診断標本\"]');\n  slider.value = '1';\n  slider.dispatchEvent(new Event('input', {bubbles:true}));\n  return false;",
+      "label": "changing the sample reaches 2/3"
+    },
+    {
+      "op": "click",
+      "xpath": "//section[@aria-label=\"録画の再生\"]//summary[normalize-space(.)=\"座標（mm）\"]"
+    },
+    {
+      "op": "wait",
+      "js": "return document.querySelector('section[aria-label=\"録画の再生\"] select')?.value === 'vision' && document.querySelector('section[aria-label=\"録画の再生\"] h3')?.textContent?.trim() === '診断標本 2 / 3' && document.querySelector('section[aria-label=\"録画の再生\"] details[open] tbody td:nth-child(2)')?.textContent.trim() === '20';",
+      "label": "the first recording shows the Vision ball at 20 mm for sample 2/3"
+    },
+    {
+      "op": "click",
+      "xpath": "//section[@aria-label=\"録画の再生\"]//select/option[@value=\"own\"]"
+    },
+    {
+      "op": "wait",
+      "js": "return document.querySelector('section[aria-label=\"録画の再生\"] select')?.value === 'own' && document.querySelector('section[aria-label=\"録画の再生\"] h3')?.textContent?.trim() === '診断標本 2 / 3' && document.querySelector('section[aria-label=\"録画の再生\"] details[open] tbody td:nth-child(2)')?.textContent.trim() === '10';",
+      "label": "the first recording shows the Duck ball at 10 mm for sample 2/3"
+    },
+    {
+      "op": "click",
+      "xpath": "//select[@aria-label=\"Diagnostics log file\"]/option[normalize-space(.)='truncated.mcap']"
+    },
+    {
+      "op": "wait",
+      "js": "return document.querySelector(`select[aria-label=\"Diagnostics log file\"]`)?.selectedOptions[0]?.textContent.trim() === 'truncated.mcap' && document.body.textContent.includes('MCAP file ended in the middle of a record') && !document.querySelector('section[aria-label=\"録画の再生\"]');",
+      "label": "truncated recording reports an error and clears the replay controls"
+    },
+    {
+      "op": "click",
+      "xpath": "//select[@aria-label=\"Diagnostics log file\"]/option[normalize-space(.)='other.mcap']"
+    },
+    {
+      "op": "wait",
+      "js": "return document.querySelector(`select[aria-label=\"Diagnostics log file\"]`)?.selectedOptions[0]?.textContent.trim() === 'other.mcap' && !document.body.textContent.includes('MCAP file ended in the middle of a record') && document.querySelector('section[aria-label=\"録画の再生\"] h3')?.textContent?.trim() === '診断標本 1 / 2' &&\n          document.querySelector('section[aria-label=\"録画の再生\"] > details > dl dd:nth-of-type(2)')?.textContent.trim() === '175 ms' && document.querySelector('section[aria-label=\"録画の再生\"] > details > dl dd:nth-of-type(3)')?.textContent.trim() === '0.35 m' && document.querySelector('section[aria-label=\"録画の再生\"] select')?.value === 'vision' &&\n          document.querySelector('section[aria-label=\"録画の再生\"]')?.textContent.includes('フィールド形状の記録なし');",
+      "label": "the other recording opens with its own settings and first Vision sample"
+    },
+    {
+      "op": "click",
+      "xpath": "//section[@aria-label=\"録画の再生\"]//summary[normalize-space(.)=\"座標（mm）\"]"
+    },
+    {
+      "op": "wait",
+      "js": "return document.querySelector('section[aria-label=\"録画の再生\"] details[open] tbody td:nth-child(2)')?.textContent.trim() === '1010';",
+      "label": "the first ball position is from the other recording"
+    },
+    {
+      "op": "click",
+      "xpath": "//section[@aria-label=\"録画の再生\"]//button[normalize-space(.)=\"次へ\"]"
+    },
+    {
+      "op": "wait",
+      "js": "return document.querySelector('section[aria-label=\"録画の再生\"] h3')?.textContent?.trim() === '診断標本 2 / 2' && document.querySelector('section[aria-label=\"録画の再生\"] details[open] tbody td:nth-child(2)')?.textContent.trim() === '1020';",
+      "label": "the other recording advances to its own last sample and position"
+    },
+    {
+      "op": "click",
+      "xpath": "//select[@aria-label=\"Diagnostics log file\"]/option[normalize-space(.)='valid.mcap']"
+    },
+    {
+      "op": "wait",
+      "js": "return document.querySelector(`select[aria-label=\"Diagnostics log file\"]`)?.selectedOptions[0]?.textContent.trim() === 'valid.mcap' && !document.body.textContent.includes('MCAP file ended in the middle of a record') && document.querySelector('section[aria-label=\"録画の再生\"] > details > summary')?.textContent.includes('fast') && document.querySelector('section[aria-label=\"録画の再生\"] h3')?.textContent?.trim() === '診断標本 1 / 3' &&\n          document.querySelector('section[aria-label=\"録画の再生\"] > details > dl dd:nth-of-type(2)')?.textContent.trim() === '100 ms' && document.querySelector('section[aria-label=\"録画の再生\"] > details > dl dd:nth-of-type(3)')?.textContent.trim() === '0.75 m' && document.querySelector('section[aria-label=\"録画の再生\"] select')?.value === 'vision';",
+      "label": "reopening the valid recording clears the error and resets to sample 1/3"
+    },
+    {
+      "op": "click",
+      "xpath": "//section[@aria-label=\"録画の再生\"]//button[normalize-space(.)=\"再生\"]"
+    },
+    {
+      "op": "wait",
+      "js": "return document.querySelector('section[aria-label=\"録画の再生\"] h3')?.textContent?.trim() === '診断標本 3 / 3';",
+      "label": "playback of the reopened recording reaches sample 3/3"
+    }
+  ]
+}
