@@ -20,6 +20,8 @@ Windows AppHost は `duck-host-runtime` の既存 `vision-health` 接続先を�
 
 ## 現行の処理の流れ
 
+この図は構成要素の役割と通信の流れを示す概念図で、実装で使う関数は[現行コードの参照先](#現行コードの参照先)で確認できます。
+
 ![現行の Windows 開発試合の診断記録と読み戻し](issue-208-match-loop-diagnostics.dio.svg)
 
 | 図の担当 | 配置と責務 |
@@ -51,10 +53,10 @@ Windows AppHost は `duck-host-runtime` の既存 `vision-health` 接続先を�
 | `start_preparation` の NEXT_COMMAND 後の while 各周 | 直前 UDP（初回は STOP）と現 UDP の counter / packet timestamp / command。既存の追加観測では cursor、現 UDP と lifecycle の command・counter、API/UDP 整合判定の入力。 | PREPARE_KICKOFF 到達で break、既存の途中状態対応で continue、鮮度・整合不成立または取得失敗で throw。 |
 | `normal_start_readiness` の while 各周 | PREPARE_KICKOFF の基準スナップショットと現 UDP の command / counter / timestamp / stage / 黄チーム名 / 両得点 / next command、前回 cursor と現 sequence。API の command・phase・stage・各チームと得点、期待チーム、次指令と次チーム。既存の再読込値は別時刻で記録し、command / phase / stage / next command / team / 両得点と NORMAL_START / UNKNOWN / READY_AUTO / 問題なしを照合。 | 新しい NORMAL_START と整合 API なら既開始で return true。準備が変われば throw、API 不整合や未準備なら continue、準備成立なら return false で既存の送信へ。再読込未到達と読取失敗を区別する。 |
 | `initial_clock_progress` の AppHost while 各周と RefereeMatchProgress.Observe | 確認済み kickoff counter と現 UDP counter、cursor と requestSequence、現 UDP/API の stage・command、API phase、正の残り時計、packet timestamp。既存の first があれば、その counter / command / packet timestamp / 残り時計と元時刻を現値と並べる。 | kickoff counter 不一致は失敗。対象外・時計なし・鮮度不足は待機継続。最初の適格サンプルを基準に保持し、同じ指令で packet timestamp が増え、時計が基準より厳密に減った周に Evidence が成立。等値は待機継続。 |
-| 継続ループの WaitForNextAsync 直後から onObservation まで | 渡した cursor、返った RequestSequence、前回 UDP と今回 UDP の counter と packet timestamp、今回の command / stage / next command。AppHost の既存コールバックが使う secondHalfSetup、BlueTeamOnPositiveHalf、stage と command。 | 待機失敗、sequence 非増加、状態後退、ForceStart 境界、既存の後半準備コールバックの該当有無と送信結果。コールバックから同じ枠へ追記する。 |
+| 継続ループの WaitForNextAsync 直後から `onLoopObservation` まで | 渡した cursor、返った RequestSequence、前回 UDP と今回 UDP の counter と packet timestamp、今回の command / stage / next command。AppHost の既存コールバックが使う secondHalfSetup、BlueTeamOnPositiveHalf、stage と command。 | 待機失敗、sequence 非増加、状態後退、ForceStart 境界、既存の後半準備コールバックの該当有無と送信結果。コールバックから同じ枠へ追記する。 |
 | pendingAction 判定から UDP POST_GAME 判定まで | pending の action / Before / Stage、今回 UDP と比較に使う前回 UDP。新鮮さ判定の counter / packet timestamp、効果判定の command / stage。 | 効果確認済みで pending 解除、状態変化なしで continue、期待効果不一致で失敗。続いて POST_GAME の新鮮さ判定と終了または失敗。 |
 | UDP/API 整合確認と初回の SelectNormalMatchContinueAction | UDP stage / command / next command、観測時点の API command / phase / stage / stage clock、API snapshot の有無と next command / team。 | 整合しない場合の continue、初回候補なしの continue、または最初の候補。 |
-| 候補あり時の既存 ReadContinuationStateAsync と各再判定 | 2回目の判断入力として、再取得した state の有無、取得時刻、command / phase / stage / stage clock / next command / team、ContinueActions。観測時 API と別に保存する。 | 読取失敗、文脈不一致、初回 ForceStart の文脈不一致による continue。再取得の時計で候補を選び直した結果、候補なし、候補変更、ForceStart の再確認結果（ログだけで進む箇所を含む）。 |
+| 候補あり時の既存 `ReadContinuationStateWithTimingAsync` と各再判定 | 2回目の判断入力として、再取得した state の有無、取得時刻、command / phase / stage / stage clock / next command / team、ContinueActions。観測時 API と別に保存する。 | 読取失敗、文脈不一致、初回 ForceStart の文脈不一致による continue。再取得の時計で候補を選び直した結果、候補なし、候補変更、ForceStart の再確認結果（ログだけで進む箇所を含む）。 |
 | READY_MANUAL と送信の判定 | 選び直した action の API 名、リスト内の Type / ForTeam / State / HasContinuationIssues、attemptKey の candidate / UDP counter / API stage と HashSet.Add の既存戻り値。 | UNKNOWN 対象で READY_MANUAL かつ問題なしの候補有無、試行済みによる continue、ローカル送信完了と pending 設定、または送信例外で結果不明。後続周回の効果確認で送信結果を上書きしない。 |
 
 既存の本文診断は一部の境界で発行され、状態によって重複排除も行う。周回記録はその出力ではなく判断ループが所有する。最初のスナップショットが既に POST_GAME の場合はループ前の終了であり、周回番号を発行しない。期限による終了では当該周回に待機・読取・送信の取消箇所を残し、外側の既存処理が MaximumTimeReached を返す。外部取消は従来どおり伝播する。
