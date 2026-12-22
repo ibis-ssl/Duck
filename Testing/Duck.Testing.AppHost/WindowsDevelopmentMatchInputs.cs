@@ -151,6 +151,9 @@ internal static class WindowsDevelopmentMatchInputs
 
     internal const string TigersTrackerService = "tracker-tigers";
     internal const string ErForceTrackerService = "tracker-erforce";
+    internal const int AutoRefTrackerPort = 10010;
+    internal const int BlueTrackerPort = 10011;
+    internal const int PassiveRefereePort = 11033;
     internal const int TigersTrackerPort = 11011;
     internal const int ErForceTrackerPort = 11012;
 
@@ -170,7 +173,8 @@ internal static class WindowsDevelopmentMatchInputs
         // A separate referee input keeps this tracking-only service out of match officiating.
         stack.AddService(builder, ErForceTrackerService, ErForceTrackerService, FixedMatchDocker.ErForceTrackerReference,
             command: ["--vision-port", "10020", "--tracker-port",
-                ErForceTrackerPort.ToString(System.Globalization.CultureInfo.InvariantCulture), "--gc-port", "11033"]);
+                ErForceTrackerPort.ToString(System.Globalization.CultureInfo.InvariantCulture), "--gc-port",
+                PassiveRefereePort.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
     }
 
     private static bool IsObserverImage(string service) =>
