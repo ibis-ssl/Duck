@@ -69,6 +69,38 @@ public sealed partial class DebugCaptureArchiveTests
         finally { File.SetAttributes(copy, FileAttributes.Normal); }
     }
 
+    /// <summary>複数の正常録画が同じ名前で入れ替わっても、各読取はその回に開いた録画だけを返します。</summary>
+    [Fact]
+    public void ReplayUsesTheOpenedRecordingUntilTheNextRead()
+    {
+        var directory = Directory.CreateDirectory(Path.Combine(folder, "replay")).FullName;
+        var path = Path.Combine(directory, "selected.mcap");
+        File.Move(RecordFixture(samples: 2, robotGate: .63), path);
+        var replacement = RecordFixture(samples: 3, robotGate: .78, rawBallOffsetMm: 1000);
+        bool replaced = false;
+        var reader = CreateReplayReader(directory, selected =>
+        {
+            var opened = File.ReadAllBytes(selected);
+            if (!replaced)
+            {
+                File.Move(replacement, selected, overwrite: true);
+                replaced = true;
+            }
+            return new MemoryStream(opened, writable: false);
+        });
+
+        var first = reader.ReadFile(path);
+        Assert.Null(first.Error);
+        var a = Assert.IsType<DebugCaptureReplay>(first.Capture);
+        Assert.Equal(.63, a.Settings.GetProperty("engine").GetProperty("robotTracker").GetProperty("gate").GetDouble());
+        Assert.Equal([10d, 20d], a.Samples.Select(s => s.Observation.RawSemanticSummary!.Balls[0].XMm).ToArray());
+        var second = reader.ReadFile(path);
+        Assert.Null(second.Error);
+        var b = Assert.IsType<DebugCaptureReplay>(second.Capture);
+        Assert.Equal(.78, b.Settings.GetProperty("engine").GetProperty("robotTracker").GetProperty("gate").GetDouble());
+        Assert.Equal([1010d, 1020d, 1030d], b.Samples.Select(s => s.Observation.RawSemanticSummary!.Balls[0].XMm).ToArray());
+    }
+
     /// <summary>同じ送信元・受信時刻・パケットを復元し、記録順や似た別パケットを対応の根拠にしません。</summary>
     [Theory]
     [InlineData("before")]
@@ -514,9 +546,10 @@ public sealed partial class DebugCaptureArchiveTests
     }
 
     // 記録側と読み戻し側には異なる保存先・ポートを与え、比較距離と幾何は実際の記録から取得する。
-    private static TrackerDiagnosticsLogReader CreateReplayReader(string directory) => new(
+    private static TrackerDiagnosticsLogReader CreateReplayReader(string directory, Func<string, Stream>? openMcap = null) => new(
         Options.Create(new VisionReceiverOptions { Port = 12222, PacketCapture = new() { DirectoryPath = directory } }),
-        new TrackerDiagnosticsOptions { DirectoryPath = Path.Combine(directory, "no-diagnostics") });
+        new TrackerDiagnosticsOptions { DirectoryPath = Path.Combine(directory, "no-diagnostics") },
+        Directory.EnumerateFiles, openMcap: openMcap);
 
     private static TrackerSourceDetectionFrame CreateSourceDetection(string presence)
     {

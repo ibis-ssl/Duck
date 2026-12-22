@@ -1,7 +1,6 @@
 using System.Collections;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Fizzy.McapSharp;
 using Google.Protobuf;
 using Google.Protobuf.Reflection;
 using Tracker.Core;
@@ -33,10 +32,10 @@ public sealed class DebugCaptureReplay
         internal string SelectionKey => Uri.EscapeDataString(Key);
     }
 
-    internal static DebugCaptureReplay Read(McapReaderFactory reader)
+    internal static DebugCaptureReplay Read(Stream input)
     {
         var capture = new DebugCaptureReplay();
-        DebugCaptureValidation.Visit(reader, CreateVisitor(capture));
+        DebugCaptureValidation.Visit(input, CreateVisitor(capture));
         return capture;
     }
 

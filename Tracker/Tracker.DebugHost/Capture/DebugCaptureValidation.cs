@@ -15,26 +15,23 @@ internal static class DebugCaptureValidation
         // ライブラリにパスを渡すと、OS の読取り拒否も非構造化の Binding エラーに変わる。
         // 開く操作を .NET 側に置き、内容の検査は開いた同じファイルに対して行う。
         using var stream = File.OpenRead(file);
-        var declared = ReadValidatedChannels(McapReaderFactory.OpenRecords(stream, leaveOpen: true, options: McapReaderOptions.Strict));
+        CheckChannels(ReadValidatedChannels(McapReaderFactory.OpenRecords(stream, leaveOpen: true, options: McapReaderOptions.Strict)));
         stream.Position = 0;
         using var messages = McapReaderFactory.OpenMessages(stream, new McapMessageFilter(), leaveOpen: true);
-        VisitMessages(declared, messages.ReadMessages(), DebugCaptureReplay.CreateValidator(), id, expected, expectedSettings);
+        VisitMessages(messages.ReadMessages().Select(message => (message.Channel.Topic, message.Data)),
+            DebugCaptureReplay.CreateValidator(), id, expected, expectedSettings);
     }
 
     // 受け取った行は検査途中の仮データ。最後の確定記録を検証して戻るまでは画面に渡さない。
-    internal static void Visit(McapReaderFactory reader, Action<string, int, DateTimeOffset, JsonElement> visit)
-    {
-        var declared = ReadValidatedChannels(reader.OpenRecords(McapReaderOptions.Strict));
-        VisitMessages(declared, reader.ReadMessages(new McapMessageFilter()), visit);
-    }
+    internal static void Visit(Stream input, Action<string, int, DateTimeOffset, JsonElement> visit) =>
+        VisitMessages(ReadValidatedMessages(McapReaderFactory.OpenRecords(input, leaveOpen: true,
+            options: McapReaderOptions.Strict)), visit);
 
-    private static void VisitMessages(IEnumerable<string> declared, IEnumerable<McapMessage> messages,
+    private static void VisitMessages(IEnumerable<(string Topic, byte[] Data)> messages,
         Action<string, int, DateTimeOffset, JsonElement> visit,
         string? id = null, IReadOnlyDictionary<string, int>? expected = null, JsonElement? expectedSettings = null)
     {
         var kinds = DebugCaptureArchive.DataKinds;
-        Require(declared.Order(StringComparer.Ordinal)
-            .SequenceEqual(kinds.Prepend("manifest").Select(k => DebugCaptureArchive.Prefix + k).Order(StringComparer.Ordinal)));
         var counts = kinds.ToDictionary(name => name, _ => 0);
         int next = 0;
         var samples = new Dictionary<int, (int Index, DateTimeOffset Time)>();
@@ -47,7 +44,7 @@ internal static class DebugCaptureValidation
         {
             using var json = JsonDocument.Parse(message.Data, new JsonDocumentOptions { AllowDuplicateProperties = false });
             var row = json.RootElement;
-            var kind = message.Channel.Topic[DebugCaptureArchive.Prefix.Length..];
+            var kind = message.Topic[DebugCaptureArchive.Prefix.Length..];
             var data = row.GetProperty("data");
             int n = next++;
             var utc = row.GetProperty("utc").GetDateTimeOffset();
@@ -132,25 +129,57 @@ internal static class DebugCaptureValidation
         Require(complete && counts["settings"] == 1 && counts["sample"] == counts["render"], "確定記録・設定・描画標本が不足しています。");
     }
 
+    private static void CheckChannels(IEnumerable<string> declared) => Require(declared.Order(StringComparer.Ordinal)
+        .SequenceEqual(DebugCaptureArchive.DataKinds.Prepend("manifest").Select(k => DebugCaptureArchive.Prefix + k).Order(StringComparer.Ordinal)));
+
+    private static IEnumerable<string> ReadValidatedChannels(McapChunkFlattener scan)
+    {
+        var channels = new Dictionary<ushort, string>();
+        foreach (var row in ReadCompletedRecords(scan))
+        {
+            if (row.Opcode != (byte)McapOpcode.Channel) continue;
+            var channel = (McapChannelRecord)McapRecords.Parse(row.Opcode, row.Data);
+            channels.TryAdd(channel.Id, channel.Topic);
+        }
+        return channels.Values;
+    }
+
+    // 再生する行は厳密に検査した走査から取り出し、別の読取結果に差し替えない。
+    private static IEnumerable<(string Topic, byte[] Data)> ReadValidatedMessages(McapChunkFlattener scan)
+    {
+        var channels = new Dictionary<ushort, string>();
+        foreach (var row in ReadCompletedRecords(scan))
+        {
+            if (row.Opcode == (byte)McapOpcode.Channel)
+            {
+                var channel = (McapChannelRecord)McapRecords.Parse(row.Opcode, row.Data);
+                channels.TryAdd(channel.Id, channel.Topic);
+            }
+            else if (row.Opcode == (byte)McapOpcode.Message)
+            {
+                var message = (McapMessageRecord)McapRecords.Parse(row.Opcode, row.Data);
+                if (!channels.TryGetValue(message.Header.ChannelId, out var topic) ||
+                    !topic.StartsWith(DebugCaptureArchive.Prefix, StringComparison.Ordinal))
+                    throw new InvalidDataException("録画のチャンネル構成が一致しません。");
+                yield return (topic, message.Data);
+            }
+        }
+        CheckChannels(channels.Values);
+    }
+
     // 通常の MCAP は CRC=0（検査なし）を許すが、完成した DebugHost 録画の v1 は両方を必須とする。
-    private static string[] ReadValidatedChannels(McapChunkFlattener scan)
+    private static IEnumerable<(byte Opcode, byte[] Data)> ReadCompletedRecords(McapChunkFlattener scan)
     {
         using (scan)
         {
-            var channels = new Dictionary<ushort, string>();
             bool dataCrc = false, summaryCrc = false;
             foreach (var row in scan.ReadRecords())
             {
-                if (row.Opcode == (byte)McapOpcode.Channel)
-                {
-                    var channel = (McapChannelRecord)McapRecords.Parse(row.Opcode, row.Data);
-                    channels.TryAdd(channel.Id, channel.Topic);
-                }
                 if (row.Opcode == (byte)McapOpcode.DataEnd) dataCrc = ((McapDataEnd)McapRecords.Parse(row.Opcode, row.Data)).DataSectionCrc != 0;
                 if (row.Opcode == (byte)McapOpcode.Footer) summaryCrc = ((McapFooter)McapRecords.Parse(row.Opcode, row.Data)).SummaryCrc != 0;
+                yield return (row.Opcode, row.Data);
             }
             Require(scan.IsFullyValidated && dataCrc && summaryCrc, "録画のデータ部または要約部の検査値がありません。");
-            return channels.Values.ToArray();
         }
     }
 

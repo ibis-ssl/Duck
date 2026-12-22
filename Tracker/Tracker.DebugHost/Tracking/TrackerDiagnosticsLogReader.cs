@@ -27,6 +27,7 @@ public sealed class TrackerDiagnosticsLogReader
     private readonly Func<string, string, SearchOption, IEnumerable<string>> enumerateFiles;
     private readonly Func<string, FileAttributes> getFileAttributes;
     private readonly Func<string, IEnumerable<string>> enumerateDirectories;
+    private readonly Func<string, Stream> openMcap;
 
     /// <summary>
     /// キャプチャー sidecar の保存先と明示された診断ファイルのパスを使う reader を作る。
@@ -38,17 +39,19 @@ public sealed class TrackerDiagnosticsLogReader
     {
     }
 
-    /// <summary>列挙障害と MCAP 直接読取の独立性を確認する reader 境界。</summary>
+    /// <summary>診断ファイルの列挙と、選んだ MCAP を開く処理の境界。</summary>
     internal TrackerDiagnosticsLogReader(
         IOptions<VisionReceiverOptions> visionReceiverOptions,
         TrackerDiagnosticsOptions diagnosticsOptions,
         Func<string, string, SearchOption, IEnumerable<string>> enumerateFiles,
         Func<string, FileAttributes>? getFileAttributes = null,
-        Func<string, IEnumerable<string>>? enumerateDirectories = null)
+        Func<string, IEnumerable<string>>? enumerateDirectories = null,
+        Func<string, Stream>? openMcap = null)
     {
         packetCaptureOptions = visionReceiverOptions.Value.PacketCapture;
         this.diagnosticsOptions = diagnosticsOptions;
         this.enumerateFiles = enumerateFiles;
+        this.openMcap = openMcap ?? File.OpenRead;
         this.getFileAttributes = getFileAttributes ?? File.GetAttributes;
         this.enumerateDirectories = enumerateDirectories ??
             (directoryPath => Directory.EnumerateDirectories(directoryPath, "*", SearchOption.TopDirectoryOnly));
@@ -557,14 +560,23 @@ public sealed class TrackerDiagnosticsLogReader
         }
     }
 
-    private static TrackerDiagnosticsLogSnapshot ReadMcapFile(string path, string safeFileName, int maxEntries)
+    private TrackerDiagnosticsLogSnapshot ReadMcapFile(string path, string safeFileName, int maxEntries)
     {
+        using (var input = openMcap(path))
+        {
+            // ここでは経路だけを選び、再生する内容のチャンネル構成は厳密走査で確かめる。
+            if (McapReaderFactory.ReadChannels(input, leaveOpen: true)
+                .Any(c => c.Topic.StartsWith(DebugCaptureArchive.Prefix, StringComparison.Ordinal)))
+            {
+                input.Position = 0;
+                return new TrackerDiagnosticsLogSnapshot(safeFileName, [], null) { Capture = DebugCaptureReplay.Read(input) };
+            }
+        }
+
         var entries = new List<TrackerDiagnosticsLogEntry>();
         var skippedMessageCount = 0;
         var messageNumber = 0;
         var reader = new McapReaderFactory(path);
-        if (reader.ReadChannels().Any(c => c.Topic.StartsWith(DebugCaptureArchive.Prefix, StringComparison.Ordinal)))
-            return new TrackerDiagnosticsLogSnapshot(safeFileName, [], null) { Capture = DebugCaptureReplay.Read(reader) };
         RecordingMcapReader.ValidateIfRecording(path, reader);
         foreach (var message in reader.ReadMessages(new McapMessageFilter { Topic = "/diagnostics" }))
         {
