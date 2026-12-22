@@ -9,6 +9,7 @@ namespace Duck.Testing.AppHost;
 internal static class WindowsMatchMcapArchive
 {
     internal const string ManifestTopic = "/match/manifest";
+    /// <summary>照合済みの RuntimeHost 診断を、試合用 MCAP に重ねる系列です。</summary>
     internal const string RuntimeLoopTopic = "/duck/match/runtime_loop_diagnostic";
     private static readonly byte[] Magic = [0x89, 0x4d, 0x43, 0x41, 0x50, 0x30, 13, 10];
     private static readonly (string Kind, string Source, string Topic)[] Channels =
@@ -204,7 +205,7 @@ internal static class WindowsMatchMcapArchive
                 }), DateTimeOffset.UtcNow);
         }
         // RuntimeHost が確定し台帳と一致した周回だけを、元の時計・順序・JSONのまま試合に重ねる。
-        if (evidence.VerifiedRuntimeLoops is { Count: > 0 } verifiedLoops)
+        if (!incompleteCapture && !captureRestarted && evidence.VerifiedRuntimeLoops is { Count: > 0 } verifiedLoops)
         {
             var runtimeId = checked((ushort)(Channels.Length + 2));
             encoder.Record(4, b => { b.Write(runtimeId); b.Write((ushort)0); Text(b, RuntimeLoopTopic); Text(b, "json"); b.Write(0u); });
@@ -413,6 +414,12 @@ internal static class WindowsMatchMcapArchive
         return source.ReadByte() != '\n';
     }
 
+    /// <summary>元の受信記録を回収して試合用 MCAP を確定し、完了した単一録画だけに補助診断を結合します。</summary>
+    /// <param name="matchDirectory">試合結果と受信記録がある試行専用ディレクトリ。</param>
+    /// <param name="evidence">試合進行中に得た配置と開始待ちの記録。</param>
+    /// <param name="runtimeRunId">補助診断を照合する試合 ID。指定しない場合は補助診断を結合しません。</param>
+    /// <param name="recordErForceRefereeEvents">Game Controller に残る ER-Force 判定も保存する場合は true。</param>
+    /// <returns>分断のない試合用録画を完成できた場合は true。回収した未完了録画があっても false。</returns>
     internal static bool FinalizeRequiredCapture(string matchDirectory, WindowsMatchMcapArchiveEvidence evidence,
         string? runtimeRunId = null, bool recordErForceRefereeEvents = false)
     {
@@ -430,7 +437,7 @@ internal static class WindowsMatchMcapArchive
         if (runtimeRunId is not null)
         {
             runtimeLoopJoin = restarted ? "capture_restarted" : "not_verified";
-            if (!restarted)
+            if (!restarted && sources[0]?.EndsWith(".jsonl", StringComparison.Ordinal) == true)
             {
                 try
                 {
@@ -511,7 +518,7 @@ internal static class WindowsMatchMcapArchive
         File.WriteAllText(Path.Combine(matchDirectory, "windows-match-recording-result.json"),
             JsonSerializer.Serialize(new { status, runId = runtimeRunId ?? Path.GetFileName(matchDirectory), archives,
                 interruptionReason = restarted ? "capture_restarted" : null, segments = segmentResults,
-                runtimeLoopJoin = runtimeLoopJoin == "verified" && archives.Count == 0 ? "not_archived" : runtimeLoopJoin,
+                runtimeLoopJoin = runtimeLoopJoin == "verified" && status != "complete" ? "not_archived" : runtimeLoopJoin,
                 kickoffOfferIterations = loops.Count, unarchivedKickoffOffers = loops.Count - archivedLoops,
                 incompleteKickoffOffers = loops.Count(l => l.Omitted),
                 lastObservation = loops.LastOrDefault(l => l.ApiAcquiredAtUtc.HasValue)?.Iteration,
@@ -715,11 +722,22 @@ internal sealed record WindowsMatchPlacementSendRecord(
     int? SentBytes,
     int? DockerExitCode)
 {
+    /// <summary>得点後の中央戻しを判断した時点の STOP です。その他の配置送信では null。</summary>
     internal RefereeCommandSnapshot? GoalStop { get; init; }
 }
 
+/// <summary>試合用録画で表示する、初回キックオフの提示待ち一周回の記録です。</summary>
+/// <param name="Iteration">待ち始めてから 1 始まりの周回番号。</param>
+/// <param name="AtUtc">録画へ記す観測または処理の UTC 時刻。</param>
+/// <param name="ApiAcquiredAtUtc">管理 API の状態を取得した UTC 時刻。未取得なら null。</param>
+/// <param name="Record">周回に使った値と判定を含む表示用の記録。</param>
+/// <param name="Omitted">サイズ上限などにより取得値の詳細を省いたか。</param>
 internal sealed record WindowsKickoffOfferRecord(
     long Iteration, DateTimeOffset AtUtc, DateTimeOffset? ApiAcquiredAtUtc, object Record, bool Omitted);
+/// <summary>試合進行の終了判定と、その発生時刻です。</summary>
+/// <param name="Status">試合の終了結果。</param>
+/// <param name="Stage">結果が確定した試合進行の段階。</param>
+/// <param name="AtUtc">結果を確定した UTC 時刻。</param>
 internal sealed record WindowsMatchOutcome(string Status, string Stage, DateTimeOffset AtUtc);
 
 internal sealed class WindowsMatchMcapArchiveEvidence
@@ -729,13 +747,32 @@ internal sealed class WindowsMatchMcapArchiveEvidence
     private bool officialPlacementMonitoringStarted;
     private readonly List<WindowsKickoffOfferRecord> kickoffOffers = [];
 
+    /// <summary>主録画に保存する試合 ID です。指定がなければ試行ディレクトリの名前を使います。</summary>
     internal string? RunId { get; init; }
+    /// <summary>原本と台帳を照合し、完成した主録画へ元の順序で写せる補助診断です。</summary>
     internal IReadOnlyList<VerifiedRuntimeLoopRecord>? VerifiedRuntimeLoops { get; set; }
+    /// <summary>主録画にも保存する終了判定です。まだ確定していない場合は null。</summary>
     internal WindowsMatchOutcome? Outcome { get; private set; }
 
+    /// <summary>試合用録画に書く終了判定を記録します。</summary>
+    /// <param name="status">試合の終了結果。</param>
+    /// <param name="stage">結果が確定した段階。</param>
+    /// <param name="atUtc">結果を確定した UTC 時刻。</param>
     internal void RecordOutcome(string status, string stage, DateTimeOffset atUtc) =>
         Outcome = new(status, stage, atUtc);
 
+    /// <summary>初回キックオフの提示を待つ一周回から、録画の表示に使う入力と判定を取り出します。</summary>
+    /// <param name="iteration">待ち始めてから 1 始まりの周回番号。</param>
+    /// <param name="startedAtUtc">周回を始めた UTC 時刻。</param>
+    /// <param name="initial">初回キックオフの予告を確認した審判パケット。</param>
+    /// <param name="sample">今回の管理 API の取得結果。未取得なら null。</param>
+    /// <param name="readEndedAtUtc">管理 API の読み取りが戻った UTC 時刻。</param>
+    /// <param name="readStatus">読み取りで報告された状態。</param>
+    /// <param name="decision">この周回で決まった結果。</param>
+    /// <param name="firstRejectionReason">提示が成立しなかった最初の条件。</param>
+    /// <param name="failureStage">失敗した処理の段階。</param>
+    /// <param name="errorType">失敗した場合の例外型名。</param>
+    /// <param name="failedAtUtc">失敗を確認した UTC 時刻。</param>
     internal void RecordKickoffOffer(long iteration, DateTimeOffset startedAtUtc, RefereeCommandSnapshot initial,
         GameControllerContinuationStateReadResult? sample, DateTimeOffset? readEndedAtUtc, string? readStatus,
         string? decision, string? firstRejectionReason, string? failureStage, string? errorType, DateTimeOffset? failedAtUtc)
@@ -773,11 +810,15 @@ internal sealed class WindowsMatchMcapArchiveEvidence
         }, omission is not null));
     }
 
+    /// <summary>表示用の初回キックオフ待ちの記録を、試合用録画の確定まで保持します。</summary>
+    /// <param name="row">追加する一周回分の表示用記録。</param>
     internal void AddKickoffOffer(WindowsKickoffOfferRecord row)
     {
         lock (sync) kickoffOffers.Add(row);
     }
 
+    /// <summary>録画の確定に使うため、保持した初回キックオフ待ちを取り出します。</summary>
+    /// <returns>取得時点までに追加した周回記録の複製。</returns>
     internal IReadOnlyList<WindowsKickoffOfferRecord> KickoffOffers()
     {
         lock (sync) return kickoffOffers.ToArray();

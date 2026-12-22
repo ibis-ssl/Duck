@@ -33,8 +33,11 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
     private bool completionAttempted;
     private bool ownsPartialPath;
 
+    /// <summary>補助診断を予定した完成名に移せなかった試合の ID です。</summary>
     internal string? MatchLoopPublicationFailedRunId { get; private set; }
+    /// <summary>予定した完成名に移せず、別名へ退避した補助診断のファイル名です。</summary>
     internal string? MatchLoopRecoveryMcapFileName { get; private set; }
+    /// <summary>完成名と退避名のどちらにも移動できず、元の一時名に残した補助診断のファイル名です。</summary>
     internal string? MatchLoopRetainedPartialFileName =>
         MatchLoopPublicationFailedRunId is not null && ownsPartialPath && File.Exists(partialPath)
             ? Path.GetFileName(partialPath)
@@ -43,6 +46,13 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
     /// <summary>
     /// 起動ごとの一時 MCAP を作成し、正常な Complete 後だけ最終拡張子へ確定する。
     /// </summary>
+    /// <param name="directoryPath">診断の保存先。相対パスはアプリの位置を基準にし、省略時は既定の診断用ディレクトリを使います。</param>
+    /// <param name="timeProvider">記録時刻に使う時計。省略時はシステムの時計。</param>
+    /// <param name="matchLoopRunId">型付き診断の帰属を識別する試合 ID。通常の診断だけでは未指定。</param>
+    /// <param name="completedFileName">完成名。省略時は起動ごとの診断名を作ります。</param>
+    /// <exception cref="ArgumentException">完成名にディレクトリを含むか、拡張子が .mcap でないとき。</exception>
+    /// <exception cref="IOException">保存先に一時ファイルを確保できないとき。</exception>
+    /// <exception cref="UnauthorizedAccessException">保存先を開く権限がないとき。</exception>
     public McapDiagnosticsLoggerProvider(string? directoryPath = null, TimeProvider? timeProvider = null,
         string? matchLoopRunId = null, string? completedFileName = null)
     {
@@ -71,6 +81,7 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
         InitializeFileWriter(resolvedDirectory);
     }
 
+    /// <inheritdoc/>
     public string WriterGeneration => writerGeneration;
 
     /// <summary>所有権境界の試験で明示パスへ排他的に出力する writer 境界。</summary>
@@ -160,7 +171,7 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
     /// </summary>
     public ILogger CreateLogger(string categoryName) => new McapDiagnosticsLogger(this, categoryName);
 
-    /// <summary>型付き試合ループ診断を専用 topic に同期書き込みする。</summary>
+    /// <inheritdoc/>
     public bool TryWriteMatchLoopDiagnostic(ReadOnlyMemory<byte> payload, DateTimeOffset observedAtUtc)
     {
         if (payload.IsEmpty) return false;
@@ -171,7 +182,7 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
         }
     }
 
-    /// <summary>同一 writer 起動世代で、ID と完全な UTF-8 payload を照合して一度だけ書く。</summary>
+    /// <inheritdoc/>
     public MatchLoopRecordWriteResult TryWriteMatchLoopRecord(MatchLoopRecordId recordId,
         ReadOnlyMemory<byte> payload, DateTimeOffset observedAtUtc)
     {
@@ -214,6 +225,7 @@ public sealed class McapDiagnosticsLoggerProvider : ILoggerProvider, IMatchLoopD
         }
     }
 
+    /// <inheritdoc/>
     public bool TryGetMatchLoopRecordReceipt(MatchLoopRecordId recordId, out string payloadSha256)
     {
         lock (gate)

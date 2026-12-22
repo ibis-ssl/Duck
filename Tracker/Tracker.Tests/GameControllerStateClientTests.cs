@@ -6,6 +6,7 @@ namespace Tracker.Tests;
 
 public sealed class GameControllerStateClientTests
 {
+    /// <summary>状態の取得時刻に WebSocket を閉じる待ち時間を含めないことを確認します。</summary>
     [Fact]
     public async Task ReadTimingIsCapturedBeforeWebSocketCloseCompletes()
     {
@@ -23,6 +24,7 @@ public sealed class GameControllerStateClientTests
         Assert.True(result.AcquiredAtUtc < socket.CloseCompletedAtUtc);
     }
 
+    /// <summary>試合状態と継続操作を取得し終えた時刻を、接続を閉じる前に記録することを確認します。</summary>
     [Fact]
     public async Task ContinuationTimestampIsCapturedAfterMatchAndActionsBeforeCloseCompletes()
     {
@@ -41,6 +43,7 @@ public sealed class GameControllerStateClientTests
         Assert.True(result.AcquiredAtUtc < socket.CloseCompletedAtUtc);
     }
 
+    /// <summary>継続状態の読み取り失敗時刻を、遅延する接続終了より前の時刻で記録することを確認します。</summary>
     [Fact]
     public async Task ContinuationFailureDiagnosticIsCapturedBeforeDelayedClose()
     {
@@ -60,6 +63,7 @@ public sealed class GameControllerStateClientTests
         Assert.True(failure.ObservedAtUtc < socket.CloseCompletedAtUtc);
     }
 
+    /// <summary>解釈できない試合状態を取得済みとみなさず、取得時刻を付けないことを確認します。</summary>
     [Fact]
     public async Task UnknownMatchStateHasNoAcquisitionTimestamp()
     {

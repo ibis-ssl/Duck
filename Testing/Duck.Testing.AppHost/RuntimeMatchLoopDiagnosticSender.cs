@@ -8,7 +8,7 @@ using Tracker.Diagnostics.Mcap;
 
 namespace Duck.Testing.AppHost;
 
-/// <summary>Queues loop diagnostics without waiting on HTTP or file I/O on the match thread.</summary>
+/// <summary>試合の判断を内部 HTTP で送り、応答を試合進行側では待たない送信器です。</summary>
 internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -44,6 +44,12 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
     private bool latestValidObservationUnsendable;
     private string? writerGeneration;
 
+    /// <summary>一つの試合の診断送信と書き込み世代の確認を開始します。</summary>
+    /// <param name="endpoint">同じホスト内の RuntimeHost 診断接続先。</param>
+    /// <param name="runId">今回の試合 ID。</param>
+    /// <param name="token">今回の試合専用の認証値。</param>
+    /// <param name="httpClient">指定時は使い回す HTTP クライアント。省略時はこの送信器で作成します。</param>
+    /// <exception cref="ArgumentException">診断接続先がループバックでないとき。</exception>
     internal RuntimeMatchLoopDiagnosticSender(Uri endpoint, string runId, string token, HttpClient? httpClient = null)
     {
         if (!endpoint.IsLoopback) throw new ArgumentException("RuntimeHost diagnostics must use loopback.", nameof(endpoint));
@@ -57,6 +63,9 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         pump = PumpAsync();
     }
 
+    /// <summary>試合進行を待たせず周回の診断を受け取り、通常の送信枠に入れます。</summary>
+    /// <param name="record">一周回分の、確定した審判の判断と入力。</param>
+    /// <returns>送信待ちに入ったか、同じ ID と本文が登録済みの場合は true。HTTP の受理は示しません。</returns>
     internal bool TryEnqueue(RefereeLoopDecisionRecord record)
     {
         lock (tailGate)
@@ -91,6 +100,10 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         }
     }
 
+    /// <summary>新しい周回の受け付けを閉じ、期限内に末尾と試合結果を優先して送ります。</summary>
+    /// <param name="drainTimeout">通常キューの排出、末尾の送信、受理の照合に使う共通の期限。</param>
+    /// <param name="matchOutcome">送る試合の最終結果。</param>
+    /// <returns>終了時の診断送信と照合が終わるタスク。</returns>
     internal async Task CompleteAsync(TimeSpan drainTimeout, string matchOutcome)
     {
         using var completionDeadline = new CancellationTokenSource(drainTimeout);
@@ -151,9 +164,12 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         await ReconcileUnknownEntriesAsync(completionDeadline.Token).ConfigureAwait(false);
     }
 
+    /// <summary>診断送信で現在までに数えた件数を読み取ります。</summary>
+    /// <returns>送信待ちに入れた件数、受け付けなかった件数、送信処理の失敗件数の順。</returns>
     internal (long Enqueued, long Rejected, long DeliveryFailures) Snapshot() =>
         (Interlocked.Read(ref enqueued), Interlocked.Read(ref rejected), Interlocked.Read(ref deliveryFailures));
 
+    /// <summary>通常送信待ちの受け付けを閉じ、残っている通常の診断送信を取り消します。</summary>
     internal void CancelPendingDiagnostics()
     {
         lock (tailGate)
@@ -165,6 +181,8 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         catch { }
     }
 
+    /// <summary>試合結果に残すために、送信台帳と末尾の状態を取り出します。</summary>
+    /// <returns>書き込み世代、ID ごとの送信結果、照合に使う末尾の情報。</returns>
     internal MatchLoopDeliverySnapshot DeliverySnapshot()
     {
         lock (tailGate)
@@ -183,6 +201,8 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         }
     }
 
+    /// <summary>未終了なら取り消しとして送信を終え、送信器が所有する通信資源を解放します。</summary>
+    /// <returns>診断の終了と資源の解放を待つ処理。</returns>
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
@@ -402,6 +422,9 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         return DeliveryRegistration.New;
     }
 
+    /// <summary>結果が不明の送信を、同じ書き込み世代の受理記録と照合します。</summary>
+    /// <param name="cancellationToken">受理記録を確認できる残りの期限を通知するトークン。</param>
+    /// <returns>照合が終わるタスク。期限内に分からない記録は結果不明のままです。</returns>
     internal async Task ReconcileUnknownEntriesAsync(CancellationToken cancellationToken)
     {
         UnknownDeliveryCandidate[] unknown;
@@ -565,6 +588,9 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         : new MatchLoopDeliveryTail(tail.Id.RunId, tail.Id.LoopName, tail.Id.Iteration,
             Convert.ToHexStringLower(SHA256.HashData(tail.Payload)));
 
+    /// <summary>現在の判断に使った観測時刻を優先し、なければ失敗や処理の時刻を使います。</summary>
+    /// <param name="record">MCAP の観測時刻を決める対象の周回。</param>
+    /// <returns>型付き診断に記録する元の UTC 時刻。</returns>
     internal static DateTimeOffset GetObservedAtUtc(RefereeLoopDecisionRecord record)
     {
         if ((record.SocketBoundary ?? record.PreSendBoundary) is { } boundary)
@@ -609,9 +635,31 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         public string? Resolution { get; set; }
     }
 
+    /// <summary>一つの周回を送信した経過と、最後に確認した状態です。</summary>
+    /// <param name="RunId">診断が属する試合 ID。</param>
+    /// <param name="LoopName">判断するループの名前。</param>
+    /// <param name="Iteration">同じループ内の 1 始まりの周回番号。</param>
+    /// <param name="PayloadSha256">送信対象の UTF-8 本文の SHA-256。本文を作れなかった場合は null。</param>
+    /// <param name="State">未送信、受理、拒否、結果不明のいずれか。</param>
+    /// <param name="Attempts">POST を試みた回数。</param>
+    /// <param name="LastHttpStatus">直近の POST の HTTP 状態コード。応答を得られなければ null。</param>
+    /// <param name="Resolution">最後の送信または照会で判定した理由。</param>
     internal sealed record MatchLoopDeliveryRecord(string RunId, string LoopName, long Iteration,
         string? PayloadSha256, string State, int Attempts, int? LastHttpStatus, string? Resolution);
 
+    /// <summary>試合結果に添える診断の送信台帳と末尾の情報です。</summary>
+    /// <param name="WriterGeneration">送信先として固定した書き込み世代。取得できていなければ null。</param>
+    /// <param name="Enqueued">通常の送信待ちに入れた件数。</param>
+    /// <param name="Rejected">送信待ちへの登録を受け付けなかった件数。</param>
+    /// <param name="DeliveryFailures">送信処理で失敗と数えた件数。</param>
+    /// <param name="Records">周回 ID ごとの送信結果。</param>
+    /// <param name="Conflicts">同じ周回 ID で内容が異なった記録。</param>
+    /// <param name="LatestAttempt">終端の照合に使う最終試行。</param>
+    /// <param name="LatestValidObservation">終端の照合に使う最終有効観測。</param>
+    /// <param name="HasLatestAttempt">周回の試行が一度でもあったか。</param>
+    /// <param name="HasLatestValidObservation">有効な現在値を観測した周回が一度でもあったか。</param>
+    /// <param name="LatestAttemptUnsendable">最終試行の本文を作れなかったか、送信サイズの上限を超えたか。</param>
+    /// <param name="LatestValidObservationUnsendable">最終有効観測の本文を作れなかったか、送信サイズの上限を超えたか。</param>
     internal sealed record MatchLoopDeliverySnapshot(string? WriterGeneration, long Enqueued, long Rejected,
         long DeliveryFailures, IReadOnlyList<MatchLoopDeliveryRecord> Records,
         IReadOnlyCollection<MatchLoopDeliveryConflict> Conflicts,
@@ -619,8 +667,20 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         bool HasLatestAttempt, bool HasLatestValidObservation,
         bool LatestAttemptUnsendable, bool LatestValidObservationUnsendable);
 
+    /// <summary>最終試行または最終有効観測を完成 MCAP と照合する情報です。</summary>
+    /// <param name="RunId">診断が属する試合 ID。</param>
+    /// <param name="LoopName">判断するループの名前。</param>
+    /// <param name="Iteration">同じループ内の 1 始まりの周回番号。</param>
+    /// <param name="PayloadSha256">読み戻した本文と照合する SHA-256。</param>
     internal sealed record MatchLoopDeliveryTail(string RunId, string LoopName, long Iteration, string PayloadSha256);
 
+    /// <summary>同じ周回 ID への異なる内容を送信せず、競合として別に記録した結果です。</summary>
+    /// <param name="RunId">診断が属する試合 ID。</param>
+    /// <param name="LoopName">判断するループの名前。</param>
+    /// <param name="Iteration">同じループ内の 1 始まりの周回番号。</param>
+    /// <param name="PayloadSha256">送信対象の UTF-8 本文の SHA-256。本文を作れなかった場合は null。</param>
+    /// <param name="State">競合した本文の送信状態。</param>
+    /// <param name="Resolution">競合として記録した理由。</param>
     internal sealed record MatchLoopDeliveryConflict(string RunId, string LoopName, long Iteration,
         string? PayloadSha256, string State, string Resolution);
 

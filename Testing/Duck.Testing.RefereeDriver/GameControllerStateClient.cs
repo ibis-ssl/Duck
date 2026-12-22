@@ -5,21 +5,34 @@ using System.Text.RegularExpressions;
 
 namespace Duck.Testing.RefereeDriver;
 
+/// <summary>Game Controller の状態を取得できなかった理由を表します。</summary>
 public enum GameControllerStateReadDiagnosticKind
 {
+    /// <summary>接続と読み取りを合わせた内部期限を超えました。</summary>
     InternalDeadlineExceeded,
+    /// <summary>応答の JSON を状態として解釈できませんでした。</summary>
     MalformedJson,
+    /// <summary>呼び出し元が処理を取り消しました。</summary>
     ExternalCancellation,
 }
 
+/// <summary>状態取得に失敗した理由と判定時刻です。</summary>
+/// <param name="Kind">取得できなかった理由。</param>
+/// <param name="ObservedAtUtc">失敗を検出した UTC 時刻。</param>
 internal sealed record GameControllerStateReadDiagnostic(GameControllerStateReadDiagnosticKind Kind,
     DateTimeOffset ObservedAtUtc);
 
+/// <summary>試合状態を取得した時刻、または取得できなかった理由を保持します。</summary>
+/// <param name="Snapshot">取得した試合状態。取得できなければ null。</param>
+/// <param name="AcquiredAtUtc">状態を取得した UTC 時刻。失敗時は null。</param>
+/// <param name="DiagnosticKind">診断できた失敗の理由。</param>
+/// <param name="FailureObservedAtUtc">失敗を検出した UTC 時刻。</param>
 internal sealed record GameControllerMatchStateReadResult(
     GameControllerMatchSnapshot? Snapshot, DateTimeOffset? AcquiredAtUtc,
     GameControllerStateReadDiagnosticKind? DiagnosticKind = null,
     DateTimeOffset? FailureObservedAtUtc = null)
 {
+    /// <summary>試合状態を解釈した時点の単調時計の値です。</summary>
     internal long? ParsedAtTimestamp { get; init; }
 }
 
@@ -36,6 +49,13 @@ internal sealed class GameControllerStateClient
     private readonly TimeProvider clock;
     private readonly Action<GameControllerStateReadDiagnostic>? onReadDiagnostic;
 
+    /// <summary>試合状態を観測する読み取り専用のクライアントを作成します。</summary>
+    /// <param name="endpoint">Game Controller の WebSocket 接続先。</param>
+    /// <param name="connect">接続を開始する処理。</param>
+    /// <param name="options">読み取り期限と受信サイズの設定。省略時は既定値。</param>
+    /// <param name="timeProvider">観測時刻に使う時計。省略時はシステムの時計。</param>
+    /// <param name="onReadDiagnostic">状態を取得できなかった理由と時刻を受け取る処理。</param>
+    /// <exception cref="ArgumentNullException">接続先または接続処理が null のとき。</exception>
     internal GameControllerStateClient(
         Uri endpoint,
         Func<Uri, CancellationToken, Task<WebSocket>> connect,
@@ -56,6 +76,10 @@ internal sealed class GameControllerStateClient
     internal async Task<GameControllerMatchSnapshot?> ReadMatchStateAsync(CancellationToken cancellationToken) =>
         (await ReadTimedMatchStateAsync(cancellationToken).ConfigureAwait(false))?.Snapshot;
 
+    /// <summary>取得できた試合状態を UTC と単調時計の時刻付きで返します。</summary>
+    /// <param name="cancellationToken">呼び出し元の取り消しを通知するトークン。</param>
+    /// <returns>状態と時刻を取得できた場合はその値、取得できなければ null。</returns>
+    /// <exception cref="OperationCanceledException">呼び出し元が処理を取り消したとき。</exception>
     internal async Task<GameControllerMatchStateRead?> ReadTimedMatchStateAsync(CancellationToken cancellationToken)
     {
         var read = await ReadMatchStateWithTimingAsync(cancellationToken).ConfigureAwait(false);
@@ -63,7 +87,10 @@ internal sealed class GameControllerStateClient
             ? new(snapshot, timestamp, utc) : null;
     }
 
-    /// <summary>公開状態の取得確定時刻を記録し、WebSocket close 待ちの前に呼出元へ引き渡す。</summary>
+    /// <summary>一つの接続から試合状態を取得し、接続の終了を待つ前に取得時刻を確定します。</summary>
+    /// <param name="cancellationToken">呼び出し元の取り消しを通知するトークン。</param>
+    /// <returns>値がある場合は取得時刻、失敗した場合は取得できなかった理由と時刻を含む結果。</returns>
+    /// <exception cref="OperationCanceledException">呼び出し元が処理を取り消したとき。</exception>
     internal async Task<GameControllerMatchStateReadResult> ReadMatchStateWithTimingAsync(CancellationToken cancellationToken)
     {
         ThrowIfAlreadyCancelled(cancellationToken);
@@ -194,6 +221,10 @@ internal sealed class GameControllerStateClient
         return diagnostic;
     }
 
+    /// <summary>読み取りの例外に保存された発生時刻と診断理由を取り出します。</summary>
+    /// <param name="exception">読み取りで発生した例外。</param>
+    /// <param name="diagnostic">診断が見つかればその値、なければ null。</param>
+    /// <returns>診断が見つかった場合は true。</returns>
     internal static bool TryGetReadDiagnostic(Exception exception, out GameControllerStateReadDiagnostic? diagnostic)
     {
         diagnostic = exception.Data[ReadDiagnosticExceptionDataKey] as GameControllerStateReadDiagnostic;
@@ -225,8 +256,12 @@ internal sealed class GameControllerStateClient
         }
     }
 
-    /// <summary>読取開始からの単調経過で期限到達と時計逆行を拒否し、遅い正常応答も成功にしない。</summary>
-    /// <summary>Reads match state and offered continue actions from one controller connection.</summary>
+    /// <summary>一つの接続から試合状態と提示された継続操作を読み取ります。</summary>
+    /// <param name="cancellationToken">呼び出し元の取り消しを通知するトークン。</param>
+    /// <param name="reportStatus">読み取りの進行や失敗を通知する処理。</param>
+    /// <param name="capture">理由と時刻を持つ失敗診断を受け取る処理。</param>
+    /// <returns>有効な試合状態と継続操作。読み取れなければ null。</returns>
+    /// <exception cref="OperationCanceledException">呼び出し元が処理を取り消したとき。</exception>
     internal async Task<GameControllerLifecycleApiState?> ReadLifecycleStateAsync(
         CancellationToken cancellationToken, Action<string>? reportStatus = null,
         Action<GameControllerStateReadDiagnostic>? capture = null)
@@ -372,6 +407,10 @@ internal sealed class GameControllerStateClient
         CancellationToken cancellationToken, Action<string>? reportStatus = null) =>
         (await ReadLifecycleStateAsync(cancellationToken, reportStatus).ConfigureAwait(false))?.Continuation;
 
+    /// <summary>継続操作を含む試合状態の取得時刻を、接続を閉じる前に確定します。</summary>
+    /// <param name="cancellationToken">呼び出し元の取り消しを通知するトークン。</param>
+    /// <returns>値がある場合は取得時刻、失敗した場合は取得できなかった理由と時刻を含む結果。</returns>
+    /// <exception cref="OperationCanceledException">呼び出し元が処理を取り消したとき。</exception>
     internal async Task<GameControllerContinuationStateReadResult> ReadContinuationStateWithTimingAsync(CancellationToken cancellationToken)
     {
         GameControllerStateReadDiagnostic? failure = null;

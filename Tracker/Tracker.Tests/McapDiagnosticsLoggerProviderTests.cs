@@ -69,6 +69,7 @@ public sealed class McapDiagnosticsLoggerProviderTests
         }
     }
 
+    /// <summary>MCAP の書き込みに失敗した記録 ID を受理済みにしないことを確認します。</summary>
     [Fact]
     public void MatchLoopWriteFailureDoesNotCommitTheRecordIdAsAccepted()
     {

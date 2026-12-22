@@ -119,15 +119,19 @@ else
 // The runner completes MCAP after host disposal; DI must not dispose the owning provider first.
 file sealed class HostOwnedMatchLoopWriter(Lazy<McapDiagnosticsLoggerProvider> provider) : IMatchLoopDiagnosticWriter
 {
+    /// <inheritdoc/>
     public string WriterGeneration => provider.Value.WriterGeneration;
 
+    /// <inheritdoc/>
     public bool TryWriteMatchLoopDiagnostic(ReadOnlyMemory<byte> payload, DateTimeOffset observedAtUtc) =>
         provider.Value.TryWriteMatchLoopDiagnostic(payload, observedAtUtc);
 
+    /// <inheritdoc/>
     public MatchLoopRecordWriteResult TryWriteMatchLoopRecord(MatchLoopRecordId recordId,
         ReadOnlyMemory<byte> payload, DateTimeOffset observedAtUtc) =>
         provider.Value.TryWriteMatchLoopRecord(recordId, payload, observedAtUtc);
 
+    /// <inheritdoc/>
     public bool TryGetMatchLoopRecordReceipt(MatchLoopRecordId recordId, out string payloadSha256) =>
         provider.Value.TryGetMatchLoopRecordReceipt(recordId, out payloadSha256);
 }

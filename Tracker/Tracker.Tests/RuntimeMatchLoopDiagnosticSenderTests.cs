@@ -135,6 +135,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
         }
     }
 
+    /// <summary>送信待ちが満杯でも最後の有効観測と最後の試行が両方残ることを確認します。</summary>
     [Theory]
     [InlineData("match_completed")]
     [InlineData("match_start_failed")]
@@ -187,6 +188,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
         }
     }
 
+    /// <summary>通常送信が止まっても、共通の期限内に末尾と試合終了の記録を送ることを確認します。</summary>
     [Theory]
     [InlineData("match_completed")]
     [InlineData("match_start_failed")]
@@ -228,6 +230,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
         }
     }
 
+    /// <summary>一時的な 503 の場合だけ、期限内に同じ本文を再送することを確認します。</summary>
     [Theory]
     [InlineData("match_completed", RetryScenario.RecoverFromServiceUnavailable)]
     [InlineData("match_start_failed", RetryScenario.RecoverFromServiceUnavailable)]
@@ -312,6 +315,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
         }
     }
 
+    /// <summary>送信結果が不明な記録を、固定した書き込み世代の受理記録で照合することを確認します。</summary>
     [Theory]
     [InlineData("match_completed")]
     [InlineData("match_start_failed")]
@@ -341,6 +345,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
         Assert.Equal(outcome, handler.MatchOutcome);
     }
 
+    /// <summary>書き込み世代が取得できず期限が過ぎても、試合結果を保存して終了することを確認します。</summary>
     [Theory]
     [InlineData("start_timeout", "match_start_failed")]
     [InlineData("passed", "match_completed")]
@@ -378,6 +383,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
         }
     }
 
+    /// <summary>同じ ID に異なる値が来たとき、最初の受理を残して競合を別に記録することを確認します。</summary>
     [Fact]
     public async Task ConflictingLocalIdKeepsFirstAcceptedReceiptAndIsRecordedSeparately()
     {
@@ -405,6 +411,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
         Assert.Single(handler.LoopBodies);
     }
 
+    /// <summary>受理記録に見つからない送信結果は、完成 MCAP を読み戻すまで不明のままにすることを確認します。</summary>
     [Fact]
     public async Task MissingReceiptKeepsUnknownDeliveryPendingFinalMcapReadback()
     {
@@ -426,6 +433,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
         Assert.Equal("match_start_failed", handler.MatchOutcome);
     }
 
+    /// <summary>通常送信で 503 となった最新記録を、同じ本文と書き込み世代で再送することを確認します。</summary>
     [Fact]
     public async Task Queued503RecordRetriesAtTailWithSamePayloadAndWriterGeneration()
     {
@@ -454,6 +462,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
         Assert.Equal("match_completed", handler.MatchOutcome);
     }
 
+    /// <summary>受理を確認した後に届いた古い未登録応答で、受理済みの判定が戻らないことを確認します。</summary>
     [Theory]
     [InlineData("match_completed")]
     [InlineData("match_start_failed")]
@@ -483,6 +492,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
         Assert.Equal(outcome, handler.MatchOutcome);
     }
 
+    /// <summary>照合中に一時的な 503 を確認した末尾は、期限内に同じ本文で再送することを確認します。</summary>
     [Theory]
     [InlineData("match_completed")]
     [InlineData("match_start_failed")]
@@ -516,6 +526,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
         Assert.Equal(outcome, handler.MatchOutcome);
     }
 
+    /// <summary>受理記録の照会が一時的に失敗しても、復旧後は共通の期限内に末尾を再送できることを確認します。</summary>
     [Theory]
     [InlineData("match_completed")]
     [InlineData("match_start_failed")]
@@ -548,6 +559,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
         Assert.Equal(outcome, handler.MatchOutcome);
     }
 
+    /// <summary>書き込み世代の不一致や恒久的な照会拒否では、末尾を再送しないことを確認します。</summary>
     [Theory]
     [InlineData(HttpStatusCode.PreconditionFailed)]
     [InlineData(HttpStatusCode.BadRequest)]
@@ -582,6 +594,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
         }
     }
 
+    /// <summary>診断台帳を取得できなくても、試合結果を保存して終了することを確認します。</summary>
     [Theory]
     [InlineData("passed")]
     [InlineData("start_timeout")]

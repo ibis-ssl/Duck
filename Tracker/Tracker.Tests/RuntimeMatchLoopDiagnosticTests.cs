@@ -13,6 +13,7 @@ namespace Tracker.Tests;
 
 public sealed class RuntimeMatchLoopDiagnosticTests
 {
+    /// <summary>MCAP で表せない診断時刻だけを拒み、通常の診断は保存できることを確認します。</summary>
     [Fact]
     public void UnrepresentableTypedTimesAreRejectedWithoutBlockingOrdinaryMcapCompletion()
     {
@@ -40,6 +41,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         }
     }
 
+    /// <summary>型付き周回と試合結果を、同じ MCAP から読み戻せることを確認します。</summary>
     [Theory]
     [InlineData("match_completed")]
     [InlineData("match_start_failed")]
@@ -158,6 +160,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         }
     }
 
+    /// <summary>完成した MCAP の試合終了と送信台帳を照合できることを確認します。</summary>
     [Theory]
     [InlineData("passed", "match_completed")]
     [InlineData("start_failed", "match_start_failed")]
@@ -173,6 +176,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         Assert.Equal(expectedOutcome, fixture.ExpectedOutcome);
     }
 
+    /// <summary>別の試合 ID の MCAP を、今の試合の証拠として採用しないことを確認します。</summary>
     [Fact]
     public void CompletedMcapFromDifferentRunIsNotAcceptedAsEvidence()
     {
@@ -186,6 +190,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         Assert.Contains(result.Errors, error => error.Contains("runId", StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>別の書き込み世代の MCAP を、今の試合の証拠として採用しないことを確認します。</summary>
     [Fact]
     public void CompletedMcapFromDifferentWriterGenerationIsNotAcceptedAsEvidence()
     {
@@ -199,6 +204,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         Assert.Contains(result.Errors, error => error.Contains("writer generation", StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>必要な末尾が欠けた完成 MCAP を、診断成功として採用しないことを確認します。</summary>
     [Fact]
     public void CompletedMcapMissingRequiredTailIsNotAcceptedAsEvidence()
     {
@@ -212,6 +218,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         Assert.Contains(result.Errors, error => error.Contains("latestAttempt", StringComparison.Ordinal));
     }
 
+    /// <summary>有効観測が一度もない場合と、あるはずの有効観測が欠けている場合を区別します。</summary>
     [Fact]
     public void NoValidObservationIsDistinctFromMissingDeclaredObservationTail()
     {
@@ -229,6 +236,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         Assert.Contains(missingTailResult.Errors, error => error.Contains("latestValidObservation", StringComparison.Ordinal));
     }
 
+    /// <summary>周回の試行がない場合と、あるはずの最終試行が欠けている場合を区別します。</summary>
     [Fact]
     public void NoLoopAttemptIsDistinctFromMissingLatestAttemptTail()
     {
@@ -246,6 +254,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         Assert.Contains(missingTailResult.Errors, error => error.Contains("latestAttempt", StringComparison.Ordinal));
     }
 
+    /// <summary>周回が存在するのに最終試行なしとする不整合を拒否することを確認します。</summary>
     [Fact]
     public void NullLatestAttemptWithFalsePresenceIsRejectedWhenLoopRecordExists()
     {
@@ -259,6 +268,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         Assert.Contains(result.Errors, error => error.Contains("latestAttempt tail is null", StringComparison.Ordinal));
     }
 
+    /// <summary>形の違う送信台帳の行を、例外でなく診断失敗として返すことを確認します。</summary>
     [Fact]
     public void MalformedLedgerRowsReturnDiagnosticFailureInsteadOfThrowing()
     {
@@ -271,6 +281,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         Assert.Contains(result.Errors, error => error.Contains("delivery-ledger row", StringComparison.Ordinal));
     }
 
+    /// <summary>送信台帳の項目の型が不正なら、例外でなく診断失敗として返すことを確認します。</summary>
     [Fact]
     public void MalformedLedgerFieldTypeReturnsDiagnosticFailureInsteadOfThrowing()
     {
@@ -284,6 +295,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         Assert.Contains(result.Errors, error => error.Contains("invalid ID, runId, state, or payload hash", StringComparison.Ordinal));
     }
 
+    /// <summary>送信元で同じ ID の内容が競合した場合は、録画の照合を失敗にすることを確認します。</summary>
     [Fact]
     public void LocalIdPayloadConflictFailsRecordingVerification()
     {
@@ -350,6 +362,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         Assert.Contains(result.Errors, error => error.Contains("ID/payload conflict for 'continuation/6'", StringComparison.Ordinal));
     }
 
+    /// <summary>読み戻す完成ファイルを、起動時に決めた名前だけで特定することを確認します。</summary>
     [Fact]
     public void ReadbackUsesTheLaunchTimeCompletedFileName()
     {
@@ -362,6 +375,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         Assert.Contains(result.Errors, error => error.Contains("expected completed MCAP file", StringComparison.Ordinal));
     }
 
+    /// <summary>試合結果の終了記録が欠けた完成 MCAP を、診断成功として採用しないことを確認します。</summary>
     [Fact]
     public void CompletedMcapMissingTerminalOutcomeIsNotAcceptedAsEvidence()
     {
@@ -375,6 +389,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         Assert.Contains(result.Errors, error => error.Contains("terminal outcome", StringComparison.Ordinal));
     }
 
+    /// <summary>読み戻し結果を専用欄に追加し、既存の試合結果を維持することを確認します。</summary>
     [Fact]
     public async Task LauncherReadbackAddsSeparateVerdictAndPreservesMatchStatus()
     {
@@ -447,7 +462,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         }
     }
 
-    /// <summary>既存の診断を同じ録画から読み戻し、標準試合だけに自動審判を収録する。別試合・別世代や分断した録画は混ぜない。</summary>
+    /// <summary>既存の診断を同じ録画から読み戻し、標準試合だけに自動審判を収録する。別試合・別世代や未確定・分断した録画は混ぜない。</summary>
     [Theory]
     [InlineData("passed")]
     [InlineData("kickoff_preparation_failed")]
@@ -462,6 +477,8 @@ public sealed class RuntimeMatchLoopDiagnosticTests
     [InlineData("autoref_locked")]
     [InlineData("autoref_diagnostic")]
     [InlineData("invalid_capture")]
+    [InlineData("partial_capture")]
+    [InlineData("partial_capture_with_stop")]
     [InlineData("restart")]
     public async Task StandardMatchCaptureJoinsOnlyVerifiedRuntimeLoopsWithItsKickoffEvidence(string scenario)
     {
@@ -540,6 +557,10 @@ public sealed class RuntimeMatchLoopDiagnosticTests
                     changed = true;
                 }), false));
             }
+            var partial = scenario is "partial_capture" or "partial_capture_with_stop";
+            string? partialPath = null;
+            byte[]? partialBytes = null;
+            var runtimeBytes = partial ? File.ReadAllBytes(originalPath) : null;
             for (var i = 0; i < (scenario == "restart" ? 2 : 1); i++)
             {
                 var dir = Directory.CreateDirectory(Path.Combine(match.FullName, "recording", $"segment-{i}"));
@@ -548,15 +569,22 @@ public sealed class RuntimeMatchLoopDiagnosticTests
                     ("tracker_unparsed", "tigers"), ("tracker_unparsed", "er-force"), ("referee", "game-controller") })
                     rows.Add(JsonSerializer.Serialize(new { kind, source, receivedUtc = first.AddMilliseconds(1),
                         payloadBase64 = Convert.ToBase64String(kind == "vision" ? visionPayload : kind == "referee" ? refereePayload : new byte[]{1,2,3}) }));
-                if (scenario != "invalid_capture")
+                if (scenario is not ("invalid_capture" or "partial_capture"))
                     rows.Add(JsonSerializer.Serialize(new { kind = "observer_stopped", utc = now, allReceived = true }));
-                File.WriteAllLines(Path.Combine(dir.FullName, "match-capture.jsonl"), rows);
+                var sourcePath = Path.Combine(dir.FullName, partial ? "match-capture.jsonl.partial" : "match-capture.jsonl");
+                File.WriteAllLines(sourcePath, rows);
+                if (partial)
+                {
+                    if (scenario == "partial_capture") File.AppendAllText(sourcePath, "{");
+                    partialPath = sourcePath;
+                    partialBytes = File.ReadAllBytes(sourcePath);
+                }
             }
             var completed = scenario is "autoref" or "autoref_locked"
                 ? WindowsMatchMcapArchive.FinalizeRequiredCapture(match.FullName, evidence, runtime.RunId,
                     recordErForceRefereeEvents: true)
                 : WindowsMatchMcapArchive.FinalizeRequiredCapture(match.FullName, evidence, runtime.RunId);
-            Assert.Equal(scenario is not ("restart" or "invalid_capture"), completed);
+            Assert.Equal(!partial && scenario is not ("restart" or "invalid_capture"), completed);
             Assert.Equal(changedWhileWriting, changed);
             Assert.Equal(matchResult, File.ReadAllText(matchResultPath));
             using var result = JsonDocument.Parse(File.ReadAllText(Path.Combine(match.FullName, "windows-match-recording-result.json")));
@@ -574,9 +602,22 @@ public sealed class RuntimeMatchLoopDiagnosticTests
             Assert.Equal(joined ? "verified" : scenario == "restart" ? "capture_restarted" : "not_verified",
                 result.RootElement.GetProperty("runtimeLoopJoin").GetString());
             Assert.Equal(scenario == "restart" ? 2 : 1, archives.Length);
+            if (partial)
+            {
+                Assert.Equal("incomplete", result.RootElement.GetProperty("status").GetString());
+                Assert.Equal("match-capture.incomplete.mcap", Path.GetFileName(Assert.Single(archives)));
+                Assert.Equal(partialBytes, File.ReadAllBytes(partialPath!));
+                Assert.Equal(runtimeBytes, File.ReadAllBytes(originalPath));
+            }
             foreach (var path in archives)
             {
                 var messages = new McapReaderFactory(path).ReadMessages().ToArray();
+                if (partial || scenario == "restart")
+                {
+                    var message = Assert.Single(messages, item => item.Channel.Topic == "/match/manifest");
+                    using var manifest = JsonDocument.Parse(message.Data);
+                    Assert.Equal("incomplete", manifest.RootElement.GetProperty("completionStatus").GetString());
+                }
                 byte[] Packet(string topic)
                 {
                     var packet = Assert.Single(messages, item => item.Channel.Topic == topic);
@@ -770,6 +811,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         }
     }
 
+    /// <summary>台帳の上限を超える型付き記録だけを拒み、通常の診断は保存できることを確認します。</summary>
     [Fact]
     public void LedgerCapacityRefusesTheTypedRecordButKeepsOrdinaryDiagnosticsWritable()
     {

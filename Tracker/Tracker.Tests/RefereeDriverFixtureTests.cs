@@ -435,6 +435,7 @@ public sealed class RefereeDriverFixtureTests
             record.ContinuationState!.ContinueActions.Single().State));
     }
 
+    /// <summary>キックオフ準備で継続状態の読み取りに失敗した周回に、取得時刻を付けないことを確認します。</summary>
     [Fact]
     public async Task DriveToActiveAsyncDoesNotRecordAcquisitionTimeForFailedKickoffContinuationRead()
     {
@@ -477,6 +478,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal(readAt, successfulRead.ContinuationReadAtUtc);
     }
 
+    /// <summary>継続状態の取得に失敗した箇所と時刻が、キックオフの周回記録に残ることを確認します。</summary>
     [Fact]
     public async Task DriveToActiveAsyncCarriesContinuationApiFailureBoundaryIntoKickoffLoopRecord()
     {
@@ -521,6 +523,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.True(successfulRead.ContinuationReadAtUtc < readySocket.CloseCompletedAtUtc);
     }
 
+    /// <summary>試合開始指令の送信が失敗したとき、適用結果を不明のまま記録することを確認します。</summary>
     [Fact]
     public async Task DriveToActiveAsyncRecordsNormalStartSendFailureAsUnknownOutcome()
     {
@@ -549,6 +552,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal(nameof(GameControllerContinueAction.NormalStart), send.CandidateAction);
     }
 
+    /// <summary>指令番号 41 の UDP 待ちに、未取得の API 観測番号を付けないことを確認します。</summary>
     [Fact]
     public async Task DriveToActiveAsyncRecordsUdpWaitAtCounter41WithoutLifecycleSequence()
     {
@@ -573,6 +577,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal(41u, udpWait.PreviousCommandCounter);
     }
 
+    /// <summary>指令番号 71 の UDP 待ちに、未取得の API 観測番号を付けないことを確認します。</summary>
     [Fact]
     public async Task DriveToActiveAsyncRecordsUdpWaitAtCounter71WithoutLifecycleSequence()
     {
@@ -595,6 +600,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal(71u, udpWait.PreviousCommandCounter);
     }
 
+    /// <summary>次の指令の送信が失敗したとき、適用結果を不明のまま記録することを確認します。</summary>
     [Fact]
     public async Task DriveToActiveAsyncRecordsNextCommandSendFailureAsUnknownOutcome()
     {
@@ -614,6 +620,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.NextCommand], control.Actions);
     }
 
+    /// <summary>停止解除の送信が失敗したとき、適用結果を不明のまま記録することを確認します。</summary>
     [Fact]
     public async Task DriveToActiveAsyncRecordsResumeFromHaltSendFailureAsUnknownOutcome()
     {
@@ -2457,6 +2464,7 @@ public sealed class RefereeDriverFixtureTests
         Assert.Contains(failedLoop.ActionEvidence!, evidence => evidence.EventName == "send_result" && evidence.Outcome == "outcome_unknown");
     }
 
+    /// <summary>同じ観測に対する呼び出し元の処理と API 再読み取りで生じた入出力エラーを区別することを確認します。</summary>
     [Fact]
     public async Task ContinueMatchDistinguishesCallbackAndApiRereadIoExceptionsOnTheSameObservation()
     {

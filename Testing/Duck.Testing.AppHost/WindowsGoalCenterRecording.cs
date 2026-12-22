@@ -30,6 +30,10 @@ internal sealed class WindowsGoalCenterRecording(string episode, RefereeCommandS
         private readonly List<VisionSample> vision = [];
         private readonly List<RefereeSample> referee = [];
 
+        /// <summary>中央戻しと再開を確認するための元パケットを、試合用の受信行から取り込みます。</summary>
+        /// <param name="kind">受信行の種別。Vision または審判。</param>
+        /// <param name="received">このパケットが届いた UTC 時刻。</param>
+        /// <param name="row">元パケットを含む JSON の受信行。</param>
         internal void Record(string kind, DateTimeOffset received, JsonElement row)
         {
             if (!row.TryGetProperty("payloadBase64", out var raw) || raw.ValueKind != JsonValueKind.String ||
@@ -62,6 +66,8 @@ internal sealed class WindowsGoalCenterRecording(string episode, RefereeCommandS
             }
         }
 
+        /// <summary>受信時刻順に観測を読み、同じ得点後の中央・再開・時計の進みを独立に判定します。</summary>
+        /// <returns>中央戻しの一連の送信ごとにまとめた観測。確認できなかった時刻は設定しません。</returns>
         internal object[] Summarize()
         {
             referee.Sort(static (a, b) => (a.Received, a.PacketTimestamp).CompareTo((b.Received, b.PacketTimestamp)));

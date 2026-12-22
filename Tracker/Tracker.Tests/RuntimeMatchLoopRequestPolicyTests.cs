@@ -10,6 +10,7 @@ namespace Tracker.Tests;
 
 public sealed class RuntimeMatchLoopRequestPolicyTests
 {
+    /// <summary>書き込みの一時停止と台帳の容量不足に異なる HTTP 応答を返すことを確認します。</summary>
     [Theory]
     [InlineData("WriterUnavailable", HttpStatusCode.ServiceUnavailable)]
     [InlineData("CapacityExceeded", HttpStatusCode.InsufficientStorage)]
@@ -19,6 +20,7 @@ public sealed class RuntimeMatchLoopRequestPolicyTests
         Assert.Equal(expected, RuntimeVisionDiagnosticsHttpService.MatchLoopHttpStatusCode(result));
     }
 
+    /// <summary>本文の読み取り前に要求を取り消した場合、MCAP の書き込みを呼ばないことを確認します。</summary>
     [Fact]
     public async Task CancellationBeforeTheFirstBodyReadDoesNotCallTheTypedWriter()
     {
@@ -36,6 +38,7 @@ public sealed class RuntimeMatchLoopRequestPolicyTests
         Assert.Equal(0, writer.WriteCount);
     }
 
+    /// <summary>本文の終端に達した直後の取り消しでも、MCAP を書き始めないことを確認します。</summary>
     [Fact]
     public async Task CancellationImmediatelyAfterBodyEofDoesNotCallTheTypedWriter()
     {
@@ -52,6 +55,7 @@ public sealed class RuntimeMatchLoopRequestPolicyTests
         Assert.Equal(0, writer.WriteCount);
     }
 
+    /// <summary>取り消しを無視する本文の読み取りを待たず、期限で入力を閉じることを確認します。</summary>
     [Fact]
     public async Task BodyDeadlineDisposesAStreamThatIgnoresCancellationWithoutWaitingForItsRead()
     {
@@ -68,6 +72,7 @@ public sealed class RuntimeMatchLoopRequestPolicyTests
         Assert.True(timer.Elapsed < TimeSpan.FromSeconds(1));
     }
 
+    /// <summary>Windows の開発試合と空でない認証設定がそろう場合だけ、診断を書き込めることを確認します。</summary>
     [Fact]
     public void MatchLoopPostPolicyRequiresWindowsDevelopmentMatchAndNonemptyCredentials()
     {
@@ -87,6 +92,7 @@ public sealed class RuntimeMatchLoopRequestPolicyTests
             With(settings, "Testing:Diagnostics:Http:Port", "0"), isWindows: true));
     }
 
+    /// <summary>周回番号が不正な要求を、MCAP の書き込み前に拒否することを確認します。</summary>
     [Theory]
     [InlineData("\"9\"")]
     [InlineData("[]")]

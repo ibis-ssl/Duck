@@ -179,6 +179,7 @@ internal static class WindowsDevelopmentMatchInputs
     internal const string ErForceTrackerService = "tracker-erforce";
     internal const int TigersTrackerPort = 11011;
     internal const int ErForceTrackerPort = 11012;
+    /// <summary>Game Controller の設定で ER-Force の自動審判を指定する識別名です。</summary>
     internal const string ErForceAutoRefIdentifier = "ER-Force";
     private const string RefereeUdpPort = "11003";
     private const string IsolatedErForceRefereePort = "11033";

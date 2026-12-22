@@ -19,6 +19,7 @@ namespace Tracker.RuntimeHost;
 /// <param name="configuration">サービスの公開範囲と readiness を決める構成。</param>
 /// <param name="logger">サービスのログ出力先。</param>
 /// <param name="executionFailure">実行中の障害原因をホストと共有する状態。</param>
+/// <param name="matchLoopDiagnosticWriter">試合の型付き診断を受け取り、書き込み世代と受理記録を提供する境界。</param>
 public sealed class RuntimeVisionDiagnosticsHttpService(
     RuntimeVisionReceiverDiagnostics diagnostics,
     TrackedSnapshotStore trackerSnapshotStore,
@@ -30,6 +31,7 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
     private const string MatchLoopPath = "/diagnostics/match-loop";
     private const string MatchLoopSessionPath = "/diagnostics/match-loop/session";
     private const string MatchLoopReceiptPath = "/diagnostics/match-loop/receipt";
+    /// <summary>型付き診断の単件 POST で受け付ける JSON 本文の上限です。</summary>
     internal const int MaximumMatchLoopPayloadBytes = 8 * 1024;
     private int matchLoopRequestActive;
     private int matchLoopReadRequestActive;
@@ -313,6 +315,10 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
         }
     }
 
+    /// <summary>構成が Windows 開発試合の内部診断を許しているかを確認します。</summary>
+    /// <param name="settings">操作モード、診断接続先と試合専用の認証設定。</param>
+    /// <param name="isWindows">RuntimeHost が Windows 上で動作しているか。</param>
+    /// <returns>型付き診断の操作を有効にする場合は true。</returns>
     internal static bool IsMatchLoopEndpointEnabled(IConfiguration settings, bool isWindows) =>
         isWindows && settings.GetValue<bool>("Testing:Diagnostics:Http:Enabled") &&
         settings.GetValue<bool>("Testing:Diagnostics:MatchLoop:Enabled") &&
@@ -322,8 +328,26 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
         !string.IsNullOrWhiteSpace(settings["Testing:Diagnostics:MatchLoop:RunId"]) &&
         settings.GetValue<int?>("Testing:Diagnostics:Http:Port") is > 0 and <= 65535;
 
-    internal enum MatchLoopWriteResult { Invalid, WriterUnavailable, CapacityExceeded, Written, Duplicate, Conflict }
+    /// <summary>単件の型付き診断を検査して書き込んだ結果です。</summary>
+    internal enum MatchLoopWriteResult
+    {
+        /// <summary>本文が単件の診断の形式または試合 ID と一致しません。</summary>
+        Invalid,
+        /// <summary>書き込み先が利用できません。</summary>
+        WriterUnavailable,
+        /// <summary>受理台帳に新しい周回の空きがありません。</summary>
+        CapacityExceeded,
+        /// <summary>新しい記録を書き込みました。</summary>
+        Written,
+        /// <summary>同じ周回と本文は既に受理済みです。</summary>
+        Duplicate,
+        /// <summary>同じ周回が異なる本文で受理済みです。</summary>
+        Conflict
+    }
 
+    /// <summary>診断の検査と書き込みの結果を単件 POST の応答に変換します。</summary>
+    /// <param name="result">検証または書き込みの結果。</param>
+    /// <returns>単件の受理、拒否、一時的な失敗を区別する HTTP 状態コード。</returns>
     internal static HttpStatusCode MatchLoopHttpStatusCode(MatchLoopWriteResult result) => result switch
     {
         MatchLoopWriteResult.Written or MatchLoopWriteResult.Duplicate => HttpStatusCode.Accepted,
@@ -350,6 +374,16 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
 
     private static bool IsSha256Hex(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
 
+    /// <summary>単件の診断本文を上限まで読み、検証後に書き込みます。</summary>
+    /// <param name="input">要求本文の入力。</param>
+    /// <param name="maximumBytes">一要求で読み取る JSON 本文の最大バイト数。</param>
+    /// <param name="cancellationToken">要求の打ち切りを通知するトークン。</param>
+    /// <param name="expectedRunId">要求が属するべき試合 ID。</param>
+    /// <param name="writer">検証に通った診断を保存する書き込み境界。</param>
+    /// <returns>不正、書き込み、既受理または書き込み失敗の結果。</returns>
+    /// <exception cref="JsonException">要求本文が正しい JSON でないとき。</exception>
+    /// <exception cref="InvalidDataException">本文が指定した上限を超えたとき。</exception>
+    /// <exception cref="OperationCanceledException">書き込み前に要求を取り消したとき。</exception>
     internal static async Task<MatchLoopWriteResult> ReadAndWriteMatchLoopEventAsync(Stream input, int maximumBytes,
         CancellationToken cancellationToken, string? expectedRunId, IMatchLoopDiagnosticWriter writer)
     {
@@ -361,6 +395,13 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
         return WriteMatchLoopEvent(document.RootElement, expectedRunId, payload, writer, out _);
     }
 
+    /// <summary>試合 ID と単件の診断の形式を検証してから、記録種別に応じて書き込みます。</summary>
+    /// <param name="root">UTF-8 本文を読み取った JSON のルート。</param>
+    /// <param name="expectedRunId">要求が属するべき試合 ID。</param>
+    /// <param name="payload">保存と照合に使う元の UTF-8 本文。</param>
+    /// <param name="writer">検証に通った診断を保存する書き込み境界。</param>
+    /// <param name="observedAtUtc">診断が保持する観測 UTC。成功時に記録の時刻に使います。</param>
+    /// <returns>入力検証または書き込みの結果。</returns>
     internal static MatchLoopWriteResult WriteMatchLoopEvent(JsonElement root, string? expectedRunId,
         ReadOnlyMemory<byte> payload, IMatchLoopDiagnosticWriter writer, out DateTimeOffset observedAtUtc)
     {
@@ -383,6 +424,11 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
         };
     }
 
+    /// <summary>一件の周回または終了の診断が、形式と試合 ID の要件を満たすかを確認します。</summary>
+    /// <param name="root">本文の JSON ルート。</param>
+    /// <param name="expectedRunId">要求が属するべき試合 ID。</param>
+    /// <param name="observedAtUtc">有効な本文に含まれていた観測 UTC。</param>
+    /// <returns>記録として扱える場合は true。</returns>
     internal static bool IsValidMatchLoopEvent(JsonElement root, string? expectedRunId,
         out DateTimeOffset observedAtUtc)
     {
@@ -423,6 +469,13 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
             outcome.GetString() is "match_completed" or "match_start_failed" or "match_failed" or "match_canceled";
     }
 
+    /// <summary>指定のサイズと期限内で単件の要求本文を読み取ります。</summary>
+    /// <param name="input">要求本文の入力。</param>
+    /// <param name="maximumBytes">一要求で読み取る JSON 本文の最大バイト数。</param>
+    /// <param name="cancellationToken">要求の打ち切りを通知するトークン。</param>
+    /// <returns>読み取った UTF-8 本文のバイト列。</returns>
+    /// <exception cref="InvalidDataException">実際に読んだ本文が上限を超えたとき。</exception>
+    /// <exception cref="OperationCanceledException">本文の読み取りを取り消したとき。</exception>
     internal static async Task<byte[]> ReadRequestBodyAsync(Stream input, int maximumBytes,
         CancellationToken cancellationToken)
     {

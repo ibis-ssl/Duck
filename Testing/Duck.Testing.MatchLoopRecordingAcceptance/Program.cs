@@ -246,23 +246,33 @@ sealed class RuntimeLifetime : IDisposable, IObserver<DiagnosticListener>, IObse
     private IDisposable? events;
     private IHostApplicationLifetime? lifetime;
 
+    /// <summary>受け入れ試験で RuntimeHost の起動を観測するため、ホストの診断通知を購読します。</summary>
     public RuntimeLifetime() => listeners = DiagnosticListener.AllListeners.Subscribe(this);
 
+    /// <summary>ホストの診断通知だけを購読します。</summary>
+    /// <param name="listener">登録された診断通知の発行元。</param>
     public void OnNext(DiagnosticListener listener)
     {
         if (listener.Name == "Microsoft.Extensions.Hosting") events = listener.Subscribe(this);
     }
 
+    /// <summary>ホストの構築を観測し、停止の操作を記憶します。</summary>
+    /// <param name="item">ホストから通知された診断イベント。</param>
     public void OnNext(KeyValuePair<string, object?> item)
     {
         if (item.Key == "HostBuilt" && item.Value is IHost host)
             lifetime = host.Services.GetRequiredService<IHostApplicationLifetime>();
     }
 
+    /// <summary>受け入れ試験で起動した RuntimeHost に停止を要求します。</summary>
     public void Stop() => lifetime?.StopApplication();
+    /// <summary>起動を観測する購読がエラーで終わったときに呼ばれます。</summary>
+    /// <param name="error">診断通知の発行元の例外。</param>
     public void OnError(Exception error) { }
+    /// <summary>起動を観測する購読が完了したときに呼ばれます。</summary>
     public void OnCompleted() { }
 
+    /// <summary>ホストの起動と診断の購読を解除します。</summary>
     public void Dispose()
     {
         events?.Dispose();
@@ -272,6 +282,10 @@ sealed class RuntimeLifetime : IDisposable, IObserver<DiagnosticListener>, IObse
 
 sealed class Kickoff(RefereeCommandSnapshot snapshot) : IRefereeCommandSource
 {
+    /// <summary>受け入れ試験用に固定した開始の審判状態を返します。</summary>
+    /// <param name="previous">呼び出し元が持つ前回の指令番号。固定入力では照合しません。</param>
+    /// <param name="token">取り消しトークン。固定入力は待機しません。</param>
+    /// <returns>受け入れ試験の開始用審判パケット。</returns>
     public ValueTask<RefereeCommandSnapshot> WaitForChangeAsync(uint? previous, CancellationToken token) =>
         ValueTask.FromResult(snapshot);
 }
@@ -280,6 +294,12 @@ sealed class Observations(params RefereeLifecycleObservation[] items) : IReferee
 {
     private readonly Queue<RefereeLifecycleObservation> queue = new(items);
 
+    /// <summary>受け入れ試験で用意した次の審判と管理 API の観測を返します。</summary>
+    /// <param name="previous">前回の観測要求番号。順番は用意した観測の並びに従います。</param>
+    /// <param name="token">取り消しを通知するトークン。</param>
+    /// <returns>次の審判パケットと API の観測。</returns>
+    /// <exception cref="OperationCanceledException">呼び出し元が取り消したとき。</exception>
+    /// <exception cref="InvalidOperationException">次の観測が用意されていないとき。</exception>
     public Task<RefereeLifecycleObservation> WaitForNextAsync(long previous, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -289,9 +309,17 @@ sealed class Observations(params RefereeLifecycleObservation[] items) : IReferee
 
 sealed class NoControl : IGameControllerControlClient
 {
+    /// <summary>継続操作の提示を行わない試験用クライアントの読み取りです。</summary>
+    /// <param name="token">呼び出し元の取り消しトークン。読み取りは待機しません。</param>
+    /// <returns>継続操作がないことを示す null。</returns>
     public Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken token) =>
         Task.FromResult<GameControllerContinuationState?>(null);
 
+    /// <summary>受け入れ試験で審判操作が要求された場合に失敗させます。</summary>
+    /// <param name="action">要求された審判操作。</param>
+    /// <param name="token">呼び出し元の取り消しトークン。送信は始めません。</param>
+    /// <returns>値は返りません。</returns>
+    /// <exception cref="InvalidOperationException">この境界に操作の送信が要求されたとき。</exception>
     public Task SendContinueActionAsync(GameControllerContinueAction action, CancellationToken token) =>
         throw new InvalidOperationException("This fixture must never send control commands");
 }

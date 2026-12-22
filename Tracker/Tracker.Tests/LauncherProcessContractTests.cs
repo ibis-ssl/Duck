@@ -1745,6 +1745,7 @@ public sealed class LauncherProcessContractTests
         Assert.Equal($"AppHost exited with code {exitCode}; stdout and stderr drained.", lines[^1]);
     }
 
+    /// <summary>診断の検証を起動できなくても試合結果と AppHost の終了コードを変更しないことを確認します。</summary>
     [Theory]
     [InlineData(0)]
     [InlineData(23)]

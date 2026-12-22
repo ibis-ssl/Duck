@@ -400,12 +400,23 @@ RuntimeHostの既存録画設定と通常運用は変更しません。RuntimeHo
 
 Game Controller が最初のキックオフを提示するまで、Windows の AppHost は受信済みの審判指令と、管理 API が返す次の操作を照合します。たとえば `STOP` が2回続いてから操作が可能になった場合、同じ状態をまとめず、待ち2件と成立1件を残します。
 
-試合中は周回の結果をメモリに保持し、終了時に AppHost が既存の試合用 MCAP の `/duck/match/loop_diagnostic` に追加します。試合中のディスク書き込みや RuntimeHost への送信は増やしません。診断のために審判への再読取りや操作の再送も行いません。
+AppHost は各周回を診断送信器に渡すと同時に、開始待ちの表示用記録をメモリに保持します。送信器は既存の診断 HTTP 経由で RuntimeHost に送り、RuntimeHost が補助 MCAP に記録します。AppHost は試合進行の途中で HTTP の応答やディスクの書き込みを待たず、診断のために Game Controller の再読取りや操作の再送は行いません。録画を確定するとき、開始待ちの表示用記録は試合用 MCAP の `/duck/match/loop_diagnostic` に保存します。
 
 周回番号、管理 API の取得時刻、判定結果を記録します。読取りに失敗した周回では時刻や状態を過去の観測で埋めません。終了記録では最終試行と最終有効観測の周回番号を区別します。録画が分断された場合は時刻が一意に属する区間だけに記録し、保存できなかった周回数を `windows-match-recording-result.json` の `unarchivedKickoffOffers` で確認できます。
 
 `matchOutcome` は試合進行の判定結果です。`windows-match-result.json` の保存に失敗すると実行は `evidence_failed` になり得るため、MCAP の `passed` だけでは結果ファイルの保存成功や正常な終了コードを確認できません。
 
-録画確定前に AppHost 自身が異常終了すると、メモリに保持した周回の診断は回収できません。
+録画確定前に AppHost 自身が異常終了すると、メモリだけに残る表示用記録は回収できません。RuntimeHost 側で確定した補助ファイルは別に扱い、試合用録画の完成を意味しません。
 
-分断のない録画では、同じ MCAP の `/duck/match/runtime_loop_diagnostic` に RuntimeHost が保存した試合全体の判断も収録します。照合には起動時の試合 ID、保存済みの試合結果、書き込み世代と送信台帳を使います。元の JSON と観測時刻・発行時刻・順序番号を保持し、試合中の送信や API 呼び出しは増やしません。照合に使ったレコードだけを保存し、補助 MCAP を開き直しません。補助 MCAP が読めない場合や、異なる試合・世代、未確定・分断された録画は結合せず、元の Vision・審判の録画や試合成否には影響しません。結合できたかは `windows-match-recording-result.json` の `runtimeLoopJoin` で確認できます。`verified` 以外は試合診断を結合したことを示しません。元の RuntimeHost 診断 MCAP はそのまま残ります。
+### 試合用録画と RuntimeHost の補助診断
+
+| ファイル | 系列と役割 |
+| --- | --- |
+| `recording/match-capture.mcap` | 試合用の主録画です。Vision・追跡・審判に加え、`/duck/match/loop_diagnostic` に AppHost の初回キックオフ提示待ちと試合結果を保存します。`/duck/match/runtime_loop_diagnostic` は補助 MCAP と照合できた周回と終了記録だけを収録します。 |
+| `loop-diagnostics/duck-match-loop-<runId>.mcap` | RuntimeHost が既存の診断書き込み処理で作る補助原本です。本文ログとは別の `/duck/match/loop_diagnostic` に、初回キックオフの提示待ちを含む試合全体の型付き診断を保存します。結合後も原本を残します。 |
+
+初回キックオフの提示待ちは二つの系列に現れます。同じ判断の表示用記録と型付き原本なので、主録画で周回数を集計するときは目的に応じて片方の系列を使い、合算しません。
+
+補助診断は、試合用録画が未確定でも分断でもない一つのファイルとして確定するときだけ結合します。起動時の試合 ID、保存済みの試合結果、書き込み世代、送信台帳を使って補助 MCAP を照合し、開き直さずに一致した JSON と観測時刻・発行時刻・順序番号をそのまま保存します。補助 MCAP がない、読めない、試合・世代が異なる場合は、元の Vision・審判の録画と試合成否を変えません。未完了・分断の録画には補助診断を加えず、回収できた元の記録だけを残します。結合済みかどうかは `windows-match-recording-result.json` の `runtimeLoopJoin: verified` で判定します。
+
+送信と照合の詳細は [試合ループ診断の設計](issue-208-match-loop-diagnostics-design.md) を参照してください。

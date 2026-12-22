@@ -23,6 +23,8 @@ namespace Duck.Testing.RefereeDriver;
 /// <param name="HasYellowTeamInfo">黄のチーム情報が含まれていた場合は true。</param>
 /// <param name="HasBlueScore">青の得点が明示されていた場合は true。</param>
 /// <param name="HasYellowScore">黄の得点が明示されていた場合は true。</param>
+/// <param name="ReceivedAtUtc">パケットが受信された UTC 時刻。分からない場合は null。</param>
+/// <param name="ReceivedAtUtcDiagnostic">受信時刻が不明な理由。理由を記録していなければ null。</param>
 public sealed record RefereeCommandSnapshot(
     Referee.Types.Command Command,
     uint CommandCounter,
@@ -96,6 +98,16 @@ public interface IRefereeCommandSource
         CancellationToken cancellationToken);
 }
 
+/// <summary>一回の周回で比較に使う審判パケットと管理 API の観測です。</summary>
+/// <param name="RequestSequence">観測要求を識別する通し番号。</param>
+/// <param name="Udp">同じ周回で参照した審判パケット。</param>
+/// <param name="ApiCommand">API で観測した現在の指令。</param>
+/// <param name="ApiPhase">API で観測した試合の状態。</param>
+/// <param name="ApiStage">API で観測した試合の進行段階。</param>
+/// <param name="ApiStageTimeLeft">API で観測した段階の残り時間。</param>
+/// <param name="ApiSnapshot">取得できた場合の公開試合状態。</param>
+/// <param name="ApiContinuation">取得できた場合の継続操作と試合の文脈。</param>
+/// <param name="ApiAcquiredAtUtc">API の状態を取得した UTC 時刻。取得時刻が分からなければ null。</param>
 public sealed record RefereeLifecycleObservation(
     long RequestSequence,
     RefereeCommandSnapshot Udp,
@@ -116,21 +128,92 @@ public sealed record RefereeLifecycleObservation(
     internal bool RequiresFreshPacketTimestamp { get; init; }
 }
 
+/// <summary>審判パケットを受信した時刻と、管理 API の値を取得した時刻を区別します。</summary>
+/// <param name="UdpReceivedAtUtc">審判パケットの受信 UTC。未取得または不明なら null。</param>
+/// <param name="ApiAcquiredAtUtc">API の値を取得した UTC。未取得なら null。</param>
+/// <param name="UdpTimestampStatus">審判パケットの受信時刻が不明な理由。</param>
 public sealed record RefereeLoopTimeEvidence(DateTimeOffset? UdpReceivedAtUtc, DateTimeOffset? ApiAcquiredAtUtc,
     string? UdpTimestampStatus = null);
+/// <summary>周回の中で行った一つの読み取り・送信・待機の記録です。</summary>
+/// <param name="Name">行った処理。</param>
+/// <param name="StartedAtUtc">処理を始めた UTC 時刻。</param>
+/// <param name="CompletedAtUtc">処理が終わった UTC 時刻。未完了なら null。</param>
+/// <param name="Outcome">完了、失敗、取り消しなどの処理結果。</param>
 public sealed record RefereeLoopOperationEvidence(string Name, DateTimeOffset StartedAtUtc,
     DateTimeOffset? CompletedAtUtc, string? Outcome);
+/// <summary>周回の中で操作を選ぶか送るかを判断した時点の記録です。</summary>
+/// <param name="EventName">判断または送信の段階。</param>
+/// <param name="Action">候補または送信した操作。対象がなければ null。</param>
+/// <param name="AtUtc">記録対象の UTC 時刻。</param>
+/// <param name="Outcome">判断または送信の結果。</param>
 public sealed record RefereeLoopActionEvidence(string EventName, string? Action, DateTimeOffset AtUtc, string? Outcome);
 
-/// <summary>One fresh UDP/API read at a continuation send boundary, kept separately from the initial loop sample.</summary>
+/// <summary>継続操作の送信直前または接続先の初回応答後に取り直した観測です。</summary>
+/// <param name="RequestSequence">境界での観測要求番号。</param>
+/// <param name="Command">審判パケットの指令。</param>
+/// <param name="CommandCounter">審判パケットの指令番号。</param>
+/// <param name="PacketTimestamp">審判パケットの送信時刻（マイクロ秒）。</param>
+/// <param name="Stage">審判パケットの進行段階。</param>
+/// <param name="UdpStageTimeLeftMicroseconds">審判パケットの残り時間（マイクロ秒）。</param>
+/// <param name="UdpBlueScore">審判パケットで確認した青の得点。</param>
+/// <param name="UdpYellowScore">審判パケットで確認した黄の得点。</param>
+/// <param name="ApiCommand">API の指令。</param>
+/// <param name="ApiPhase">API の試合状態。</param>
+/// <param name="ApiStage">API の進行段階。</param>
+/// <param name="ApiStageTimeLeft">API による残り時間。</param>
+/// <param name="ApiBlueScore">API で確認した青の得点。</param>
+/// <param name="ApiYellowScore">API で確認した黄の得点。</param>
+/// <param name="Timestamps">この境界での UDP と API の時刻。</param>
+/// <param name="Reason">境界で得た値を使った判断の理由。</param>
 public sealed record RefereeLoopBoundaryEvidence(long RequestSequence, string Command, uint CommandCounter,
     ulong? PacketTimestamp, string? Stage, long? UdpStageTimeLeftMicroseconds, uint? UdpBlueScore,
     uint? UdpYellowScore, string ApiCommand, string ApiPhase, string? ApiStage, TimeSpan? ApiStageTimeLeft,
     uint? ApiBlueScore, uint? ApiYellowScore, RefereeLoopTimeEvidence Timestamps, string Reason);
 
-internal enum RefereeLoopReadBoundary { PreSend, Socket }
+/// <summary>継続操作の再判定に使う観測の取得箇所です。</summary>
+internal enum RefereeLoopReadBoundary
+{
+    /// <summary>接続を開く前に送信可否を再判定した箇所です。</summary>
+    PreSend,
+    /// <summary>接続先の初回応答を受けた後で送信可否を再判定した箇所です。</summary>
+    Socket
+}
 
-/// <summary>Inputs and outcome captured for one existing decision-loop iteration.</summary>
+/// <summary>既存の審判判断を一周回分だけ、使った入力と判断結果を合わせて保存します。</summary>
+/// <param name="LoopName">判断するループの名前。</param>
+/// <param name="Iteration">同じループ内の 1 始まりの周回番号。</param>
+/// <param name="StartedAtUtc">周回を始めた UTC 時刻。</param>
+/// <param name="CompletedAtUtc">周回の記録を確定した UTC 時刻。</param>
+/// <param name="PreviousRequestSequence">比較元の観測要求番号。</param>
+/// <param name="ComparisonSnapshot">鮮度や変更の比較に使った以前の審判状態。</param>
+/// <param name="ObservedSnapshot">今回の審判パケット。</param>
+/// <param name="ComparisonRunningSample">時計進行の比較元。</param>
+/// <param name="LifecycleObservation">今回の審判パケットと API の組。</param>
+/// <param name="ContinuationState">再読み取りで得た継続状態。</param>
+/// <param name="ContinuationReadAtUtc">継続状態を取得した UTC 時刻。</param>
+/// <param name="PendingAction">前に送って効果の確認を待つ操作。</param>
+/// <param name="PendingActionBeforeSnapshot">効果を確かめるための送信前の審判状態。</param>
+/// <param name="PendingActionStage">送信前の進行段階。</param>
+/// <param name="Decision">今回の周回の判定。</param>
+/// <param name="FailureType">処理に失敗した場合の例外型名。</param>
+/// <param name="PreviousCommandCounter">以前の審判指令番号。</param>
+/// <param name="OperationName">判定の対象となった処理名。</param>
+/// <param name="CandidateAction">審判に要求する候補の操作。</param>
+/// <param name="FixturePreparation">シミュレーション準備の種類。</param>
+/// <param name="FixturePreparationPerformed">準備を行ったか。該当しなければ null。</param>
+/// <param name="FixturePreparationSendOutcome">準備指令の送信結果。</param>
+/// <param name="ComparisonTimestamps">比較元の入力時刻。</param>
+/// <param name="ObservedTimestamps">今回受けた審判パケットの時刻。</param>
+/// <param name="LifecycleTimestamps">今回の審判パケットと API の時刻。</param>
+/// <param name="RunningSampleTimestamps">時計進行の比較元を観測した時刻。</param>
+/// <param name="Operations">周回中に実行した処理と時刻。</param>
+/// <param name="ActionEvidence">操作の選択・送信に関する判断の記録。</param>
+/// <param name="FirstRejectionReason">成立しなかった最初の条件。</param>
+/// <param name="PendingActionBeforeTimestamps">効果確認の比較元を観測した時刻。</param>
+/// <param name="ContinuationReadFailureAtUtc">継続状態の取得失敗を検出した UTC 時刻。</param>
+/// <param name="ContinuationReadDiagnosticKind">継続状態を取得できなかった理由。</param>
+/// <param name="PreSendBoundary">接続前の再判定で取り直した観測。</param>
+/// <param name="SocketBoundary">接続先の初回応答後に取り直した観測。</param>
 public sealed record RefereeLoopDecisionRecord(
     string LoopName,
     long Iteration,
@@ -167,6 +250,14 @@ public sealed record RefereeLoopDecisionRecord(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RefereeLoopBoundaryEvidence? PreSendBoundary = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RefereeLoopBoundaryEvidence? SocketBoundary = null);
 
+/// <summary>審判の判断に使った入力と結果を一周回分だけ集めます。</summary>
+/// <param name="loopName">判断するループの名前。</param>
+/// <param name="iteration">同じループ内の 1 始まりの周回番号。</param>
+/// <param name="previousRequestSequence">比較元の観測要求番号。</param>
+/// <param name="comparisonSnapshot">今回と比較する以前の審判状態。</param>
+/// <param name="pendingAction">送信済みで効果の確認を待つ操作。</param>
+/// <param name="pendingActionBeforeSnapshot">効果確認に使う送信前の状態。</param>
+/// <param name="pendingActionStage">送信前の進行段階。</param>
 public sealed class RefereeLoopDecisionCapture(
     string loopName, long iteration, long? previousRequestSequence,
     RefereeCommandSnapshot? comparisonSnapshot = null,
@@ -189,16 +280,30 @@ public sealed class RefereeLoopDecisionCapture(
     private readonly List<RefereeLoopOperationEvidence> operations = [];
     private readonly List<RefereeLoopActionEvidence> actionEvidence = [];
     private int? activeOperationIndex;
+    /// <summary>今回の周回の判定です。</summary>
     public string? Decision { get; set; }
+    /// <summary>現在または最後に開始した処理の名前です。</summary>
     public string? OperationName { get; private set; }
+    /// <summary>直近に選んだ操作の候補です。</summary>
     public string? CandidateAction { get; private set; }
+    /// <summary>試行したシミュレーション準備の種類です。</summary>
     public string? FixturePreparation { get; private set; }
+    /// <summary>シミュレーション準備を行ったかを表します。</summary>
     public bool? FixturePreparationPerformed { get; private set; }
+    /// <summary>シミュレーション準備の送信結果です。</summary>
     public string? FixturePreparationSendOutcome { get; private set; }
+    /// <summary>成立しなかった最初の条件です。</summary>
     public string? FirstRejectionReason { get; set; }
 
+    /// <summary>今回の審判パケットと対応する API の観測を記録します。</summary>
+    /// <param name="observation">実際に判断に使った同じ周回の観測。</param>
     public void Observed(RefereeLifecycleObservation observation) => lifecycleObservation = observation;
+    /// <summary>今回の審判パケットを記録します。</summary>
+    /// <param name="snapshot">実際に判断に使った審判の状態。</param>
     public void Observed(RefereeCommandSnapshot snapshot) => observedSnapshot = snapshot;
+    /// <summary>継続操作の再判定で取り直した観測を、最初の観測と別に記録します。</summary>
+    /// <param name="boundary">どの再判定で取得したかを示す境界。</param>
+    /// <param name="sample">再判定で使った審判パケットと API の観測。</param>
     internal void ObserveBoundary(RefereeLoopReadBoundary boundary, RefereeLifecycleObservation sample)
     {
         var udp = sample.Udp;
@@ -213,6 +318,9 @@ public sealed class RefereeLoopDecisionCapture(
         else socketBoundary = evidence;
     }
 
+    /// <summary>指定した境界の観測に再判定の理由を付けます。</summary>
+    /// <param name="boundary">理由を付ける境界。</param>
+    /// <param name="reason">その観測を使った再判定の理由。</param>
     internal void ResolveBoundary(RefereeLoopReadBoundary boundary, string reason)
     {
         if (boundary == RefereeLoopReadBoundary.PreSend && preSendBoundary is { } preSend)
@@ -220,7 +328,12 @@ public sealed class RefereeLoopDecisionCapture(
         else if (boundary == RefereeLoopReadBoundary.Socket && socketBoundary is { } socket)
             socketBoundary = socket with { Reason = reason };
     }
+    /// <summary>時計の進行を照合した比較元を記録します。</summary>
+    /// <param name="sample">比較に使った以前の観測。なければ null。</param>
     public void ComparedRunningSample(RefereeRunningSample? sample) => comparisonRunningSample = sample;
+    /// <summary>追加で取得した継続状態と、その取得時刻を記録します。</summary>
+    /// <param name="state">実際に読み取れた継続状態。</param>
+    /// <param name="acquiredAtUtc">状態を取得した UTC 時刻。分からなければ null。</param>
     public void ContinuationRead(GameControllerContinuationState? state, DateTimeOffset? acquiredAtUtc = null)
     {
         continuationState = state;
@@ -228,6 +341,8 @@ public sealed class RefereeLoopDecisionCapture(
         continuationReadFailureAtUtc = null;
         continuationReadDiagnosticKind = null;
     }
+    /// <summary>継続状態の取得結果を、失敗時の理由と時刻も含めて記録します。</summary>
+    /// <param name="read">継続状態の読み取り結果。</param>
     public void ContinuationRead(GameControllerContinuationStateReadResult read)
     {
         continuationState = read.State;
@@ -235,6 +350,8 @@ public sealed class RefereeLoopDecisionCapture(
         continuationReadFailureAtUtc = read.State is null ? read.FailureObservedAtUtc : null;
         continuationReadDiagnosticKind = read.State is null ? read.DiagnosticKind : null;
     }
+    /// <summary>先行処理を閉じ、次の処理が指定されていれば開始時刻を記録します。</summary>
+    /// <param name="operationName">次の処理名。null の場合は先行処理を閉じるだけ。</param>
     public void SetOperation(string? operationName)
     {
         if (operationName is null)
@@ -247,14 +364,27 @@ public sealed class RefereeLoopDecisionCapture(
         operations.Add(new(operationName, DateTimeOffset.UtcNow, null, null));
         activeOperationIndex = operations.Count - 1;
     }
+    /// <summary>比較元の観測要求番号を記録します。</summary>
+    /// <param name="requestSequence">比較元の番号。比較元がなければ null。</param>
     public void SetPreviousRequestSequence(long? requestSequence) => priorRequestSequence = requestSequence;
+    /// <summary>継続操作の候補を選んだ時点を記録します。</summary>
+    /// <param name="action">選んだ候補。未選択なら null。</param>
+    /// <param name="eventName">候補を選んだ判断の名前。</param>
     public void SetCandidateAction(GameControllerContinueAction? action, string eventName = "candidate_selected")
     {
         CandidateAction = action?.ToString();
         actionEvidence.Add(new(eventName, CandidateAction, DateTimeOffset.UtcNow, null));
     }
+    /// <summary>操作を選択または送信した経過を記録します。</summary>
+    /// <param name="eventName">判断または送信の段階。</param>
+    /// <param name="action">対象の操作。該当しなければ null。</param>
+    /// <param name="outcome">その段階で分かった結果。</param>
     public void RecordActionEvent(string eventName, GameControllerContinueAction? action, string? outcome = null) =>
         actionEvidence.Add(new(eventName, action?.ToString(), DateTimeOffset.UtcNow, outcome));
+    /// <summary>シミュレーション準備の有無と送信結果を記録します。</summary>
+    /// <param name="name">準備の種類。</param>
+    /// <param name="performed">準備を行ったか。該当しなければ null。</param>
+    /// <param name="sendOutcome">準備の送信結果。</param>
     public void SetFixturePreparation(string name, bool? performed, string? sendOutcome)
     {
         FixturePreparation = name;
@@ -262,6 +392,8 @@ public sealed class RefereeLoopDecisionCapture(
         FixturePreparationSendOutcome = sendOutcome;
         actionEvidence.Add(new("fixture_preparation", name, DateTimeOffset.UtcNow, sendOutcome));
     }
+    /// <summary>周回で失敗した処理と例外の種類を記録します。</summary>
+    /// <param name="exception">周回で発生した例外。</param>
     public void Failure(Exception exception)
     {
         if (GameControllerStateClient.TryGetReadDiagnostic(exception, out var readDiagnostic))
@@ -280,6 +412,8 @@ public sealed class RefereeLoopDecisionCapture(
         operations[index] = operations[index] with { CompletedAtUtc = DateTimeOffset.UtcNow, Outcome = outcome };
         activeOperationIndex = null;
     }
+    /// <summary>判断の記録を確定して通知します。通知先の例外は試合進行に戻しません。</summary>
+    /// <param name="observer">確定した記録を受け取る処理。省略時は通知しません。</param>
     public void Emit(Action<RefereeLoopDecisionRecord>? observer)
     {
         if (observer is null) return;
@@ -445,17 +579,28 @@ public interface IGameControllerControlClient
     }
 }
 
+/// <summary>継続状態の読み取り結果と、取得または失敗を観測した時刻です。</summary>
+/// <param name="State">読み取った継続状態。取得できなければ null。</param>
+/// <param name="AcquiredAtUtc">継続状態を取得した UTC 時刻。</param>
+/// <param name="DiagnosticKind">取得できなかった理由。区別できない場合は null。</param>
+/// <param name="FailureObservedAtUtc">失敗を検出した UTC 時刻。</param>
 public sealed record GameControllerContinuationStateReadResult(
     GameControllerContinuationState? State, DateTimeOffset? AcquiredAtUtc,
     GameControllerStateReadDiagnosticKind? DiagnosticKind = null,
     DateTimeOffset? FailureObservedAtUtc = null);
 
+/// <summary>継続状態を、その状態を取得した時刻とともに読めるクライアントです。</summary>
 public interface ITimedGameControllerControlClient
 {
+    /// <summary>次の操作を検討するための状態を時刻付きで読み取ります。</summary>
+    /// <param name="cancellationToken">呼び出し元の取り消しを通知するトークン。</param>
+    /// <returns>値がある場合は取得時刻、失敗した場合は取得できなかった理由と時刻を含む結果。</returns>
+    /// <exception cref="OperationCanceledException">呼び出し元が処理を取り消したとき。</exception>
     Task<GameControllerContinuationStateReadResult> ReadContinuationStateWithTimingAsync(
         CancellationToken cancellationToken);
 }
 
+/// <summary>開発試合の開始と再開を、審判からの観測で確認しながら進めます。</summary>
 public sealed class RefereeDriverFixture
 {
     private readonly IRefereeCommandSource commandSource;
@@ -481,6 +626,14 @@ public sealed class RefereeDriverFixture
     public Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken cancellationToken) =>
         controlClient.ReadContinuationStateAsync(cancellationToken);
 
+    /// <summary>キックオフを準備し、新しい試合開始指令を観測するまで待ちます。</summary>
+    /// <param name="cancellationToken">呼び出し元の取り消しを通知するトークン。</param>
+    /// <param name="beforeNextCommand">次の指令を要求する前に実行する任意の処理。</param>
+    /// <param name="observeLifecycle">取得した途中の試合状態を受け取る処理。</param>
+    /// <param name="onLoopDecision">周回ごとの判断を診断目的で受け取る処理。</param>
+    /// <returns>開始を確認した審判パケット。</returns>
+    /// <exception cref="InvalidOperationException">必要な新しい指令を確認できないとき。</exception>
+    /// <exception cref="OperationCanceledException">呼び出し元が処理を取り消したとき。</exception>
     public async Task<RefereeCommandSnapshot> DriveToActiveAsync(
         CancellationToken cancellationToken,
         Func<RefereeCommandSnapshot, CancellationToken, Task>? beforeNextCommand = null,
@@ -725,6 +878,15 @@ public sealed class RefereeDriverFixture
         return (preparation, ready, initial.Command == Referee.Types.Command.Halt ? 4 : 2);
     }
 
+    /// <summary>新しい STOP の後で、審判が予告した直接フリーキックを実際に指令するまで待ちます。</summary>
+    /// <param name="stop">次の指令が直接フリーキックである STOP の観測。</param>
+    /// <param name="cancellationToken">呼び出し元の取り消しを通知するトークン。</param>
+    /// <param name="observeLifecycle">途中の状態を受け取る任意の処理。</param>
+    /// <returns>再開を確認した審判パケット。</returns>
+    /// <exception cref="ArgumentNullException">STOP の観測が null のとき。</exception>
+    /// <exception cref="ArgumentException">STOP でないか、次の指令が直接フリーキックでないとき。</exception>
+    /// <exception cref="InvalidOperationException">状態の観測元がない、観測が後退した、または再開前に試合が終了したとき。</exception>
+    /// <exception cref="OperationCanceledException">呼び出し元が処理を取り消したとき。</exception>
     public async Task<RefereeCommandSnapshot> WaitForDirectFreeAfterStopAsync(
         RefereeCommandSnapshot stop,
         CancellationToken cancellationToken,
@@ -1029,10 +1191,19 @@ public sealed class RefereeDriverFixture
         }
     }
 
-    /// <summary>
-    /// Continues only the READY_MANUAL actions required by a normal two-half match, using updates from the
-    /// existing referee observation worker and the match's existing maximum-duration budget.
-    /// </summary>
+    /// <summary>前後半の通常試合を進め、試合終了か規定時間の到達を観測します。</summary>
+    /// <param name="latestSnapshot">比較に使う最後に確認した審判の状態。</param>
+    /// <param name="maximumDuration">試合を進める最大時間。</param>
+    /// <param name="cancellationToken">呼び出し元の取り消しを通知するトークン。</param>
+    /// <param name="onObservation">各周回の審判パケットと API の観測を受け取る処理。</param>
+    /// <param name="onDiagnostic">継続操作の診断を受け取る処理。</param>
+    /// <param name="onLoopDecision">確定した各周回の判断を受け取る処理。</param>
+    /// <param name="onLoopObservation">観測を扱い、その判断材料を同じ周回に追加する処理。</param>
+    /// <returns>終了理由と最後に確認した審判の状態。</returns>
+    /// <exception cref="ArgumentNullException">比較元の状態が null のとき。</exception>
+    /// <exception cref="ArgumentOutOfRangeException">最大時間が正の有限値ではないとき。</exception>
+    /// <exception cref="InvalidOperationException">観測元がない、または審判の状態が進行の前提に反するとき。</exception>
+    /// <exception cref="OperationCanceledException">呼び出し元が処理を取り消したとき。</exception>
     public Task<RefereeMatchTerminationResult> ContinueMatchUntilPostGameAsync(
         RefereeCommandSnapshot latestSnapshot,
         TimeSpan maximumDuration,

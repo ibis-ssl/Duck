@@ -505,6 +505,10 @@ internal sealed class WindowsDevelopmentMatch(
         return progress.Evidence is not null;
     }
 
+    /// <summary>試合進行で失敗した段階と例外の種類から、保存する結果を分類します。</summary>
+    /// <param name="stage">試合進行のどの段階で失敗したか。</param>
+    /// <param name="exception">試合進行で発生した例外。</param>
+    /// <returns>試合結果に保存する失敗の分類名。</returns>
     internal static string ClassifyFailureOutcome(string stage, Exception exception) => stage switch
     {
         "confirm_kickoff" when exception is TimeoutException => "kickoff_confirmation_timeout",
@@ -517,6 +521,10 @@ internal sealed class WindowsDevelopmentMatch(
         _ => "transport_failed",
     };
 
+    /// <summary>保存する試合結果を型付き診断の終了区分に変換します。</summary>
+    /// <param name="resolvedMatchOutcome">試合の確定結果。</param>
+    /// <param name="kickoffObtained">初回キックオフを観測できたか。</param>
+    /// <returns>完走、開始失敗、試合中の失敗、または取り消しを示す区分名。</returns>
     internal static string ClassifyLoopMatchOutcome(string resolvedMatchOutcome, bool kickoffObtained)
     {
         if (resolvedMatchOutcome == "passed") return "match_completed";
@@ -526,6 +534,13 @@ internal sealed class WindowsDevelopmentMatch(
         return "match_failed";
     }
 
+    /// <summary>試合結果の保存を妨げずに診断送信を終え、残せる送信台帳を用意します。</summary>
+    /// <param name="sender">試合中の診断を送った送信器。</param>
+    /// <param name="timeout">診断の残り送信と照合に使う期限。</param>
+    /// <param name="matchOutcome">型付き診断の終了区分。</param>
+    /// <param name="logger">診断送信や台帳の取得が失敗した場合の通知先。</param>
+    /// <param name="captureDeliverySnapshot">結果に残す送信台帳を取り出す処理。</param>
+    /// <returns>保存用の送信台帳。取得または符号化に失敗した場合は null。</returns>
     internal static async Task<JsonElement?> CompleteLoopDiagnosticsBestEffortAsync(
         RuntimeMatchLoopDiagnosticSender sender,
         TimeSpan timeout,
@@ -602,6 +617,11 @@ internal sealed class WindowsDevelopmentMatch(
         return outcome;
     }
 
+    /// <summary>初回キックオフの指令が、時計の進みを確認する前に変わっていないかを確かめます。</summary>
+    /// <param name="kickoff">確認済みの初回キックオフの審判パケット。</param>
+    /// <param name="observation">時計の進みを判定する最新の観測。</param>
+    /// <param name="capture">指令番号が変わった理由を残す周回の記録。</param>
+    /// <exception cref="InvalidOperationException">初回キックオフと現在の指令番号が異なるとき。</exception>
     internal static void EnsureKickoffCounterUnchanged(
         RefereeCommandSnapshot kickoff,
         RefereeLifecycleObservation observation,
@@ -636,6 +656,13 @@ internal sealed class WindowsDevelopmentMatch(
         }
     }
 
+    /// <summary>審判の初回キックオフに対応する操作が、Game Controller に提示されるまで待ちます。読み取りだけを行います。</summary>
+    /// <param name="control">操作の提示状態を読み取るクライアント。</param>
+    /// <param name="initialReferee">初回キックオフの予告を含む審判パケット。</param>
+    /// <param name="token">呼び出し元の取り消しを通知するトークン。</param>
+    /// <param name="onLoopDecision">各周回の確定した判断を受け取る処理。</param>
+    /// <returns>初回キックオフを提示できるまで待つタスク。</returns>
+    /// <exception cref="OperationCanceledException">呼び出し元が待機または送信を取り消したとき。</exception>
     internal static Task WaitForFirstKickoffOfferAsync(IGameControllerControlClient control,
         RefereeCommandSnapshot initialReferee, CancellationToken token,
         Action<RefereeLoopDecisionRecord>? onLoopDecision = null) =>
@@ -645,6 +672,14 @@ internal sealed class WindowsDevelopmentMatch(
                 await control.ReadContinuationStateAsync(ct).ConfigureAwait(false), DateTimeOffset.UtcNow),
             initialReferee, token, onLoopDecision, null);
 
+    /// <summary>初回キックオフの提示待ちを行い、判断と開始待ちの表示用記録を残します。</summary>
+    /// <param name="read">Game Controller の最新の試合状態と操作の提示を時刻付きで読む処理。</param>
+    /// <param name="initialReferee">初回キックオフの予告を含む審判パケット。</param>
+    /// <param name="diagnostics">判断および管理 API の試行結果を受け取る診断。</param>
+    /// <param name="archive">主録画に残す開始待ちの表示用記録の保存先。</param>
+    /// <param name="token">呼び出し元の取り消しを通知するトークン。</param>
+    /// <returns>初回キックオフを提示できるまで待つタスク。</returns>
+    /// <exception cref="OperationCanceledException">呼び出し元が待機または送信を取り消したとき。</exception>
     internal static Task WaitForFirstKickoffOfferAsync(
         Func<CancellationToken, Action<string>?, Action<GameControllerStateReadDiagnostic>?, Task<GameControllerLifecycleApiState?>> read,
         RefereeCommandSnapshot initialReferee, WindowsMatchStartDiagnostics diagnostics,
@@ -794,8 +829,15 @@ internal sealed class WindowsDevelopmentMatch(
     internal static bool HasFirstKickoffOffer(GameControllerContinuationState? state, Referee.Types.Command? nextRefereeCommand)
         => EvaluateFirstKickoffOffer(state, nextRefereeCommand).IsReady;
 
+    /// <summary>初回キックオフの操作が提示されたかを示す判定です。</summary>
+    /// <param name="IsReady">必要な操作を実行できる場合は true。</param>
+    /// <param name="FirstRejectionReason">最初に成立しなかった条件。提示成立なら null。</param>
     internal sealed record FirstKickoffOfferEvaluation(bool IsReady, string? FirstRejectionReason);
 
+    /// <summary>審判の予告と管理 API の前半準備状態を照合し、初回キックオフに必要な操作を選べるかを判定します。</summary>
+    /// <param name="state">管理 API の試合状態と実行できる操作。取得できなければ null。</param>
+    /// <param name="nextRefereeCommand">審判が予告した次の指令。</param>
+    /// <returns>操作を実行できるかと、成立しなかった場合の最初の理由。</returns>
     internal static FirstKickoffOfferEvaluation EvaluateFirstKickoffOffer(
         GameControllerContinuationState? state, Referee.Types.Command? nextRefereeCommand)
     {
@@ -972,6 +1014,10 @@ internal sealed class WindowsDevelopmentMatch(
         };
     }
 
+    /// <summary>時刻の順序と送信サイズがそろった、シミュレーターへの送信完了記録かを確かめます。</summary>
+    /// <param name="evidence">ローカル送信の結果と観測時刻。</param>
+    /// <param name="expectedPayloadBytes">送る予定だった本文のバイト数。</param>
+    /// <returns>観測がローカルの送信完了を示す場合は true。シミュレーターでの適用は確認しません。</returns>
     internal static bool IsValidSimulatorControlSendEvidence(
         SimulatorControlSendEvidence? evidence, int expectedPayloadBytes)
     {
@@ -1461,12 +1507,16 @@ internal sealed class WindowsMatchStartDiagnostics(
         }
     }
 
+    /// <summary>周回の判断を診断送信先へ渡します。通知の失敗は試合進行に反映しません。</summary>
+    /// <param name="decision">審判の入力と判断を含む一周回分の確定記録。</param>
     internal void RecordLoopDecision(RefereeLoopDecisionRecord decision)
     {
         try { diagnosticSink?.Invoke(decision); }
         catch { /* A diagnostic sink cannot change match progression. */ }
     }
 
+    /// <summary>試合の各周回で確定した判断の通知先を設定します。</summary>
+    /// <param name="sink">周回記録を受け取る処理。返した受け付け結果は試合進行に使いません。</param>
     internal void SetLoopDecisionSink(Func<RefereeLoopDecisionRecord, bool> sink) => diagnosticSink = sink;
 
     internal void RecordMatchConsistentReferee(RefereeCommandSnapshot snapshot, GameControllerMatchSnapshot target) =>
@@ -1677,6 +1727,7 @@ internal sealed class RecordingGameControllerControlClient(
         return state;
     }
 
+    /// <inheritdoc/>
     public async Task<GameControllerContinuationStateReadResult> ReadContinuationStateWithTimingAsync(
         CancellationToken cancellationToken)
     {
@@ -2014,6 +2065,12 @@ internal sealed class ComposeMatchUdp(Func<CancellationToken, string[], Task<str
         ? SimulatorKickoffFixture.CreateBallOnlySetupCommand()
         : SimulatorKickoffFixture.CreateOwnHalfSetupCommand(blueTeamOnPositiveHalf);
 
+    /// <summary>後半準備の条件がそろった最初の観測で、シミュレーターのキックオフ配置を一度準備します。</summary>
+    /// <param name="sample">審判の指令、進行段階、チームのサイドを含む観測。</param>
+    /// <param name="token">呼び出し元の取り消しを通知するトークン。</param>
+    /// <param name="capture">後半準備の判断と送信結果を残す任意の周回記録。</param>
+    /// <returns>必要な準備の送信または不要との判定が終わるタスク。</returns>
+    /// <exception cref="OperationCanceledException">呼び出し元が待機または送信を取り消したとき。</exception>
     internal async Task PrepareSecondHalfAsync(RefereeCommandSnapshot sample, CancellationToken token,
         RefereeLoopDecisionCapture? capture = null)
     {
@@ -2039,9 +2096,18 @@ internal sealed class ComposeMatchUdp(Func<CancellationToken, string[], Task<str
         }
     }
 
+    /// <summary>試走の UDP 転送から審判パケットの本文を受け取ります。</summary>
+    /// <param name="cancellationToken">呼び出し元の取り消しを通知するトークン。</param>
+    /// <returns>審判パケットの本文。</returns>
+    /// <exception cref="OperationCanceledException">呼び出し元が処理を取り消したとき。</exception>
     public async ValueTask<ReadOnlyMemory<byte>> ReceiveAsync(CancellationToken cancellationToken) =>
         (await ReceiveWithTimestampAsync(cancellationToken).ConfigureAwait(false)).Payload;
 
+    /// <summary>試走の UDP 転送から審判パケットと元の受信時刻を読み取ります。</summary>
+    /// <param name="cancellationToken">呼び出し元の取り消しを通知するトークン。</param>
+    /// <returns>審判パケットと受信 UTC。時刻を復元できない場合も、パケットを理由付きで返します。</returns>
+    /// <exception cref="OperationCanceledException">呼び出し元が処理を取り消したとき。</exception>
+    /// <exception cref="FormatException">パケットの本文を復号できない形式で受け取ったとき。</exception>
     public async ValueTask<RefereePacketReceiveResult> ReceiveWithTimestampAsync(CancellationToken cancellationToken)
     {
         var response = await compose(cancellationToken, [.. TransferExecutable, "--observe", "referee"])
@@ -2087,6 +2153,11 @@ internal sealed class ComposeRefereeObservation(
     private ulong? previousPacketTimestamp;
     private TimeProvider Clock { get; } = timeProvider ?? api.TimeProvider;
 
+    /// <summary>新しい審判パケットと、それに整合する管理 API の試合状態を読み取ります。</summary>
+    /// <param name="previousRequestSequence">前回までの観測要求番号。</param>
+    /// <param name="cancellationToken">呼び出し元の取り消しを通知するトークン。</param>
+    /// <returns>同じ周回で扱える新しい審判パケットと管理 API の状態。</returns>
+    /// <exception cref="OperationCanceledException">呼び出し元が処理を取り消したとき。</exception>
     public async Task<RefereeLifecycleObservation> WaitForNextAsync(
         long previousRequestSequence, CancellationToken cancellationToken)
     {

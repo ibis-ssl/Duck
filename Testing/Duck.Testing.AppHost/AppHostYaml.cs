@@ -8,7 +8,9 @@ namespace Duck.Testing.AppHost;
 internal sealed class AppHostYaml : ConfigurationProvider, IConfigurationSource
 {
     internal const string WindowsMatchCraneRecordingEnabledKey = "Testing:WindowsMatch:CraneRecordingEnabled";
+    /// <summary>Windows の標準試合で得点後の中央戻しを有効にする設定キーです。</summary>
     internal const string GoalCenterPlacementKey = "Testing:WindowsMatch:GoalCenterPlacement";
+    /// <summary>Windows の標準試合で審判の正式な配置指令に従うかを指定する設定キーです。</summary>
     internal const string OfficialBallPlacementKey = "Testing:WindowsMatch:OfficialBallPlacement";
     private readonly Dictionary<string, IReadOnlyList<ValueOrigin>> origins = new(StringComparer.OrdinalIgnoreCase);
 

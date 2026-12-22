@@ -29,6 +29,7 @@ static class Launcher
 
     /// <summary>引数を解釈し、ローカル Duck シミュレーションの起動または停止を実行します。</summary>
     /// <param name="args">起動モードやスタック ID を指定するコマンドライン引数です。</param>
+    /// <param name="sourceFile">リポジトリの位置を特定するランチャーのソースファイル。</param>
     /// <returns>処理の終了コードです。</returns>
     /// <exception cref="ArgumentException">引数の組み合わせまたは値が無効です。</exception>
     /// <exception cref="InvalidOperationException">必要な実行環境やリポジトリを確認できません。</exception>
@@ -2228,6 +2229,10 @@ static class Launcher
 
     private static Task<(int ExitCode, string Stdout, string Stderr)> CaptureAsync(string exe, params string[] args) => CaptureAsync(exe, args, Environment.CurrentDirectory, null);
 
+    /// <summary>試合の診断録画を別に検証し、結果を出力しても試合の終了コードは変更しません。</summary>
+    /// <param name="matchExitCode">AppHost が終了したときのコード。</param>
+    /// <param name="startVerification">診断の検証を起動し、終了コードと出力を受け取る処理。</param>
+    /// <returns>診断の起動や検証結果にかかわらず、AppHost の元の終了コード。</returns>
     internal static async Task<int> VerifyLoopRecordingWithoutChangingMatchExitAsync(int matchExitCode,
         Func<Task<(int ExitCode, string Stdout, string Stderr)>> startVerification)
     {

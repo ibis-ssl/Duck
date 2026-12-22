@@ -16,6 +16,9 @@ internal sealed class WindowsGoalCenter(RefereeCommandSnapshot baseline)
     private string? kickoffTeam;
     private bool blocked;
 
+    /// <summary>新しい観測を取り込み、得点直後の同じ停止が続く間に中央戻しを送るか判定します。</summary>
+    /// <param name="sample">審判の得点・指令と、その時点の管理 API の観測。</param>
+    /// <returns>中央戻しの送信に進む条件がそろった場合は true。</returns>
     internal bool TakeCenterRequest(RefereeLifecycleObservation sample)
     {
         var udp = sample.Udp;
@@ -92,6 +95,8 @@ internal sealed class WindowsGoalCenter(RefereeCommandSnapshot baseline)
         return true;
     }
 
+    /// <summary>中央戻しのローカル送信完了を記録し、同じ停止で再送を検討できる時刻の基準にします。</summary>
+    /// <param name="clock">観測時刻と同じ基準の単調時計。</param>
     internal void ConfirmSend(TimeProvider clock) => confirmedAt = clock.GetTimestamp();
 
     private bool CanRetry(RefereeLifecycleObservation sample)

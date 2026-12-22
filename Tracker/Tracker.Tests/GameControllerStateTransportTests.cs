@@ -226,6 +226,7 @@ public sealed class GameControllerStateTransportTests
         }
     }
 
+    /// <summary>状態読み取りの内部期限切れと JSON の不正を異なる診断として残すことを確認します。</summary>
     [Fact]
     public async Task ReadDiagnosticDistinguishesInternalDeadlineFromMalformedJson()
     {
@@ -255,6 +256,7 @@ public sealed class GameControllerStateTransportTests
         AssertClosedWithoutWrites(malformedSocket);
     }
 
+    /// <summary>呼び出し元の取り消しを内部期限切れと区別して記録することを確認します。</summary>
     [Fact]
     public async Task ReadDiagnosticDistinguishesExternalCancellation()
     {
@@ -280,6 +282,7 @@ public sealed class GameControllerStateTransportTests
         }
     }
 
+    /// <summary>時刻付きの読み取りで失敗したとき、期限と呼び出し元の取り消しの区別が再送出する例外に残ることを確認します。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -319,6 +322,7 @@ public sealed class GameControllerStateTransportTests
         }
     }
 
+    /// <summary>内部期限より先に呼び出し元が取り消した場合は、外部取り消しを記録することを確認します。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -358,6 +362,7 @@ public sealed class GameControllerStateTransportTests
         }
     }
 
+    /// <summary>失敗時刻の取得中に取り消しが届く場合、外部取り消しを一度だけ診断することを確認します。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -394,6 +399,7 @@ public sealed class GameControllerStateTransportTests
         }
     }
 
+    /// <summary>WebSocket の初回読み取りと取り消しが重なっても、外部取り消しの診断が例外に残ることを確認します。</summary>
     [Fact]
     public async Task InitialReadCallerCancellationAtWebSocketFailurePreservesDiagnostic()
     {
@@ -415,6 +421,7 @@ public sealed class GameControllerStateTransportTests
         Assert.Equal(diagnostic, attached);
     }
 
+    /// <summary>継続状態を期限までに読み取れない場合、取得時刻ではなく内部期限切れを返すことを確認します。</summary>
     [Fact]
     public async Task ContinuationReadDiagnosticDistinguishesInternalDeadline()
     {
@@ -435,6 +442,7 @@ public sealed class GameControllerStateTransportTests
         AssertClosedWithoutWrites(deadlineSocket);
     }
 
+    /// <summary>継続状態の壊れた JSON を正常受信とみなさず、不正データの診断を返すことを確認します。</summary>
     [Fact]
     public async Task ContinuationReadDiagnosticDistinguishesMalformedJson()
     {
@@ -451,6 +459,7 @@ public sealed class GameControllerStateTransportTests
         AssertClosedWithoutWrites(malformedSocket);
     }
 
+    /// <summary>継続状態の読み取り中に呼び出し元が取り消した場合、外部取り消しを伝えることを確認します。</summary>
     [Fact]
     public async Task ContinuationReadDiagnosticDistinguishesExternalCancellation()
     {
@@ -479,6 +488,7 @@ public sealed class GameControllerStateTransportTests
         }
     }
 
+    /// <summary>読み取り開始前の取り消しも外部取り消しとして、その時点の診断を残すことを確認します。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -511,6 +521,7 @@ public sealed class GameControllerStateTransportTests
         Assert.Equal(diagnostic, attached);
     }
 
+    /// <summary>構文が正しくても必要な試合状態の構造が不正なら、読み取り境界で不正データとして報告することを確認します。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

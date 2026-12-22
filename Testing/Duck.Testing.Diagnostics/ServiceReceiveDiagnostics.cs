@@ -4,6 +4,8 @@ namespace Duck.Testing.Diagnostics;
 /// このプロセス自身の正常な復号の証跡を保持する。識別子は外部から明示的に渡されるもので、
 /// ここでは探索・認証しない。UTC は診断表示用とし、新鮮度はローカルの単調時計で判定する。
 /// </summary>
+/// <param name="identity">受信状態を帰属させる実行環境の識別子。始動時に分からなければ null。</param>
+/// <param name="timeProvider">受信時刻と経過時間を計る時計。省略時はシステムの時計。</param>
 public sealed class ServiceReceiveDiagnostics(
     ResourceDiagnosticIdentity? identity = null,
     TimeProvider? timeProvider = null)
@@ -245,6 +247,7 @@ public sealed class ServiceReceiveDiagnostics(
         internal string InputId { get; }
     }
 
+    /// <summary>入力を一回受信した時点の診断です。</summary>
     public sealed class ReceiveAttempt
     {
         internal ReceiveAttempt(ReceiveEpoch epoch, long timestamp, DateTimeOffset receivedAt, bool clockWasValid, long clockVersion)
@@ -252,6 +255,7 @@ public sealed class ServiceReceiveDiagnostics(
         internal ReceiveEpoch Epoch { get; }
         internal long Timestamp { get; }
         internal DateTimeOffset ReceivedAt { get; }
+        /// <summary>入力が届いた UTC 時刻です。</summary>
         public DateTimeOffset ReceivedAtUtc => ReceivedAt;
         internal bool ClockWasValid { get; }
         internal long ClockVersion { get; }

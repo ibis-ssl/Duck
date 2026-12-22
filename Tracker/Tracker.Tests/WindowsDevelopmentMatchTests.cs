@@ -2377,6 +2377,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(104ul, progress.Evidence.Later.PacketTimestamp);
     }
 
+    /// <summary>開始後の時計が期限内に進まない場合、型付き診断でも開始失敗として扱うことを確認します。</summary>
     [Fact]
     public void InitialClockProgressStartTimeoutIsClassifiedAsAStartFailureOnTheMatchLoopPath()
     {
@@ -2391,6 +2392,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal("match_start_failed", typedOutcome);
     }
 
+    /// <summary>終了直前に停止通知が届いても、保存する試合結果に従って型付き終了記録を判定することを確認します。</summary>
     [Theory]
     [InlineData("start_timeout", "match_start_failed")]
     [InlineData("cancelled", "match_canceled")]
@@ -2423,6 +2425,7 @@ public sealed class WindowsDevelopmentMatchTests
         finally { directory.Delete(recursive: true); }
     }
 
+    /// <summary>周回の時刻には比較元でなく、今回の観測時刻または失敗時刻を使うことを確認します。</summary>
     [Fact]
     public void LoopDiagnosticTimeUsesCurrentObservationOrFailureTimeInsteadOfComparisonBaseline()
     {
@@ -2482,6 +2485,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal("controller_command_not_stop", evaluation.FirstRejectionReason);
     }
 
+    /// <summary>初回キックオフの提示待ちで、API 読み取り失敗と再試行待ちの取り消しを区別することを確認します。</summary>
     [Fact]
     public async Task KickoffOfferLoopDistinguishesApiReadFailureFromRetryWaitCancellation()
     {
@@ -2507,6 +2511,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal("cancelled", waitFailure.Operations[1].Outcome);
     }
 
+    /// <summary>キックオフ周回に、接続終了時刻でなく状態を取得した時刻を残すことを確認します。</summary>
     [Fact]
     public async Task KickoffLoopKeepsAdapterAcquisitionTimeInsteadOfRecordingAfterClose()
     {
@@ -2525,6 +2530,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal("offer_ready", record.Decision);
     }
 
+    /// <summary>初回キックオフ待ちの周回に、WebSocket 読み取りの失敗種別と時刻を残すことを確認します。</summary>
     [Theory]
     [InlineData("internal_deadline", GameControllerStateReadDiagnosticKind.InternalDeadlineExceeded)]
     [InlineData("malformed_json", GameControllerStateReadDiagnosticKind.MalformedJson)]
@@ -2575,6 +2581,7 @@ public sealed class WindowsDevelopmentMatchTests
         finally { release.TrySetResult(); }
     }
 
+    /// <summary>接続終了が遅れても、初回キックオフ待ちの外部取り消しの時刻が変わらないことを確認します。</summary>
     [Fact]
     public async Task FirstKickoffOfferLoopPreservesExternalCancellationDiagnosticBeforeDelayedClose()
     {
@@ -2617,6 +2624,7 @@ public sealed class WindowsDevelopmentMatchTests
         }
     }
 
+    /// <summary>診断で計測した時刻を、従来の結果オブジェクトに混ぜないことを確認します。</summary>
     [Fact]
     public void MeasuredTimestampsStayOutOfExistingResultObjects()
     {
@@ -2635,6 +2643,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.DoesNotContain("apiAcquiredAtUtc", serialized, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>送信後の比較に使った時刻を、前周回の UDP 時刻と分けて JSON に残すことを確認します。</summary>
     [Fact]
     public void PendingActionComparisonTimeSurvivesSerializationSeparatelyFromPriorLoopUdpTime()
     {
@@ -2991,6 +3000,7 @@ public sealed class WindowsDevelopmentMatchTests
         finally { directory.Delete(recursive: true); }
     }
 
+    /// <summary>配置の観測に NaN があっても、試合終了に達して成功結果を保存することを確認します。</summary>
     [Fact]
     public async Task NaNPlacementObservationStillReachesPostGameAndSavesPassedResult()
     {
@@ -3041,6 +3051,7 @@ public sealed class WindowsDevelopmentMatchTests
         finally { temporary.Delete(recursive: true); }
     }
 
+    /// <summary>UDP の受信時刻と、それより遅い API の取得時刻を分けて観測することを確認します。</summary>
     [Fact]
     public async Task LifecycleObservationSeparatesUdpReceiveAndDelayedApiAcquisitionTimes()
     {
@@ -3075,6 +3086,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.NotEqual((long)observation.Udp.CommandCounter, observation.RequestSequence);
     }
 
+    /// <summary>後半の準備を繰り返し観測しても送信は一度で、判定は各周回に残ることを確認します。</summary>
     [Fact]
     public async Task RepeatedSecondHalfPreparationObservationRecordsOneSendAndPerLoopResult()
     {
@@ -3104,6 +3116,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Contains(records[1].ActionEvidence!, evidence => evidence.EventName == "fixture_preparation" && evidence.Outcome == "already_completed");
     }
 
+    /// <summary>初回キックオフの指令番号が違う場合、汎用の失敗ではなく固有の理由を残すことを確認します。</summary>
     [Fact]
     public void InitialKickoffCounterMismatchKeepsItsSpecificDecisionReason()
     {
@@ -3254,6 +3267,7 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(0L, await ObserveStageTimeAsync(explicitZero));
     }
 
+    /// <summary>受信時刻が不明でも、正しい審判パケットを破棄しないことを確認します。</summary>
     [Theory]
     [InlineData(null, "timestamp_missing")]
     [InlineData("not-a-tick-count", "timestamp_invalid")]

@@ -6,17 +6,33 @@ using Fizzy.McapSharp;
 
 namespace Duck.Testing.AppHost;
 
+/// <summary>完成した診断録画と試合結果の照合結果です。</summary>
+/// <param name="Passed">照合に成功し、書き戻した場合はその保存にも成功したか。</param>
+/// <param name="Status">読み戻した診断の状態。</param>
+/// <param name="McapFile">検証対象の MCAP ファイル名。特定できなければ null。</param>
+/// <param name="VerifiedLoopRecords">読み取って照合した周回記録の件数。</param>
+/// <param name="VerifiedOutcomeRecords">読み取った終了記録の件数。</param>
+/// <param name="Errors">診断の失敗または保存できなかった理由。</param>
 internal sealed record MatchLoopRecordingVerification(bool Passed, string Status, string? McapFile,
     int VerifiedLoopRecords, int VerifiedOutcomeRecords, IReadOnlyList<string> Errors);
 
+/// <summary>照合済みの補助 MCAP の一メッセージです。</summary>
+/// <param name="Sequence">原本のメッセージ順序番号。</param>
+/// <param name="LogTime">原本の観測時刻（Unix 時刻のナノ秒）。</param>
+/// <param name="PublishTime">原本の書き込み時刻（Unix 時刻のナノ秒）。</param>
+/// <param name="Payload">原本の JSON 本文のバイト列。</param>
 internal readonly record struct VerifiedRuntimeLoopRecord(uint Sequence, ulong LogTime, ulong PublishTime, ReadOnlyMemory<byte> Payload);
 
-/// <summary>Verifies the one completed RuntimeHost MCAP selected by a per-trial output directory.</summary>
+/// <summary>試行専用ディレクトリの完成 MCAP と、保存された試合結果を照合します。</summary>
 internal static class MatchLoopRecordingVerifier
 {
     private const string MetadataName = "duck.match.loop_recording";
     private const string Topic = "/duck/match/loop_diagnostic";
 
+    /// <summary>試合 ID から補助診断の完成ファイル名を決めます。</summary>
+    /// <param name="runId">ファイル名に使える試合 ID。</param>
+    /// <returns>ディレクトリ部分を含まない完成 MCAP の名前。</returns>
+    /// <exception cref="ArgumentException">試合 ID が空か、英数字・ハイフン・下線以外を含むとき。</exception>
     internal static string ExpectedMcapFileName(string runId)
     {
         if (string.IsNullOrWhiteSpace(runId) || runId.Any(character =>
@@ -25,6 +41,12 @@ internal static class MatchLoopRecordingVerifier
         return $"duck-match-loop-{runId}.mcap";
     }
 
+    /// <summary>完成した補助診断を照合し、元の試合結果とは別の欄に判定を追記します。</summary>
+    /// <param name="mcapDirectory">照合対象の MCAP を格納する試行専用ディレクトリ。</param>
+    /// <param name="resultPath">保存済みの試合結果を読み、診断の結果を追記する JSON のパス。</param>
+    /// <param name="expectedRunId">起動時に確定した試合 ID。</param>
+    /// <param name="expectedMcapFileName">起動時に確定した補助 MCAP の完成名。</param>
+    /// <returns>照合結果。結果を書き戻せなかった場合はその理由も含みます。</returns>
     internal static async Task<MatchLoopRecordingVerification> VerifyAndPersistAsync(
         string mcapDirectory, string resultPath, string expectedRunId, string expectedMcapFileName)
     {
@@ -72,10 +94,22 @@ internal static class MatchLoopRecordingVerifier
         return report;
     }
 
+    /// <summary>ファイルを変更せず、完成した補助 MCAP を保存済みの送信台帳と照合します。</summary>
+    /// <param name="mcapDirectory">照合対象の MCAP を格納する試行専用ディレクトリ。</param>
+    /// <param name="result">保存済みの試合結果と送信台帳。</param>
+    /// <param name="expectedRunId">起動時に確定した試合 ID。</param>
+    /// <param name="expectedMcapFileName">起動時に確定した補助 MCAP の完成名。</param>
+    /// <returns>同一試合、書き込み世代、本文と時刻、欠落の照合結果。</returns>
     internal static MatchLoopRecordingVerification Verify(string mcapDirectory, JsonElement result,
         string expectedRunId, string expectedMcapFileName) =>
         Verify(mcapDirectory, result, expectedRunId, expectedMcapFileName, snapshot: null);
 
+    /// <summary>補助 MCAP を一度だけ読み、照合したメッセージを元の順序で取り出します。</summary>
+    /// <param name="mcapDirectory">照合対象の MCAP を格納する試行専用ディレクトリ。</param>
+    /// <param name="result">保存済みの試合結果と送信台帳。</param>
+    /// <param name="expectedRunId">起動時に確定した試合 ID。</param>
+    /// <param name="expectedMcapFileName">起動時に確定した補助 MCAP の完成名。</param>
+    /// <returns>試合用録画に写せる記録。検証に失敗した場合は null。</returns>
     internal static IReadOnlyList<VerifiedRuntimeLoopRecord>? ReadVerifiedRecords(string mcapDirectory, JsonElement result,
         string expectedRunId, string expectedMcapFileName)
     {
