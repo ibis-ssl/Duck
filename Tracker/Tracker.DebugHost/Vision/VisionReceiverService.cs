@@ -125,7 +125,7 @@ public sealed class VisionReceiverService(
                         var result = await udpClient.ReceiveAsync(configurationScope.Token);
                         var attempt = BeginDiagnosticReceive();
                         var receivedAt = DateTimeOffset.UtcNow;
-                        packetCaptureWriter.Capture(result.Buffer, result.RemoteEndPoint, receivedAt);
+                        packetCaptureWriter.Capture(result.Buffer, result.RemoteEndPoint, receivedAt, snapshot.ChangeToken);
                         var packet = DecodeDatagram(result.Buffer, result.RemoteEndPoint, receivedAt,
                             store, diagnostics, attempt);
                         if (packet is null)

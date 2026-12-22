@@ -100,6 +100,9 @@
         message = null;
     }
 
+    /// <summary>表示した設定世代を確認し、編集していない項目だけを新しい適用値に合わせます。</summary>
+    /// <param name="original">現在の下書きの基準。</param>
+    /// <param name="shown">継続操作を表示した時点の設定。</param>
     private void ContinueEditing(BallVisibilitySettings original, BallVisibilitySettings shown)
     {
         if (!ReferenceEquals(edit, original))
@@ -180,6 +183,8 @@
         return true;
     }
 
+    /// <summary>表示世代が変わっていなければ下書き全体を検査し、変更した項目だけを一度に反映します。</summary>
+    /// <param name="current">編集中の世代と変更前の実効値。</param>
     private void Apply(BallVisibilitySettings current)
     {
         if (!ReferenceEquals(edit, current))

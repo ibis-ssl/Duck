@@ -252,6 +252,8 @@ public sealed class TrackerPacketSnapshotLogWriter : IDisposable, Tracker.DebugH
     /// </summary>
     public void Stop() => Stop(closeSession: true);
 
+    /// <summary>書き込みを終了し、この記録先のハンドルを閉じます。</summary>
+    /// <param name="closeSession">この記録先と共に共通の録画セッションも停止する場合は真。</param>
     internal void Stop(bool closeSession)
     {
         lock (gate)

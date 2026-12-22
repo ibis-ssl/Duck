@@ -92,6 +92,9 @@ public sealed record DiagnosticsSampleRecord(
             Robots: robots);
     }
 
+    /// <summary>描画フレームを診断標本の座標・単位に変換し、録画と再生で同じ基準を使います。</summary>
+    /// <param name="frame">比較する自前の確定済み追跡フレーム。</param>
+    /// <returns>診断標本に保存する意味情報。</returns>
     internal static TrackerPacketSnapshotSemanticSummary CreateTrackedSemanticSummary(TrackerFrame frame)
     {
         var balls = frame.Balls
@@ -269,6 +272,7 @@ public sealed class DiagnosticsSampleLogWriter : IDisposable, Tracker.DebugHost.
     public void CaptureSample(VisionLiveDisplayRenderSnapshot snapshot) => CaptureSample(() => snapshot);
 
     /// <summary>取得は停止を待たせず、同じ録画中に完了した標本だけを保存します。</summary>
+    /// <param name="acquire">同じ表示時点の標本を取得する処理。</param>
     internal void CaptureSample(Func<VisionLiveDisplayRenderSnapshot> acquire)
     {
         if (session.RecordingEpoch is not long epoch)

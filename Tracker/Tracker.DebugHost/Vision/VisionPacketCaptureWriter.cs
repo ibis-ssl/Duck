@@ -32,14 +32,14 @@ public sealed class VisionPacketCaptureWriter : IDisposable, Tracker.DebugHost.C
     }
 
     /// <inheritdoc/>
-    public void Capture(ReadOnlySpan<byte> payload, EndPoint remoteEndpoint, DateTimeOffset receivedAt)
+    public void Capture(ReadOnlySpan<byte> payload, EndPoint remoteEndpoint, DateTimeOffset receivedAt, CancellationToken receiverChanged = default)
     {
         if (session.RecordingEpoch is not long epoch)
             return;
 
         lock (gate)
         {
-            if (writeFailed || session.RecordingEpoch != epoch)
+            if (receiverChanged.IsCancellationRequested || writeFailed || session.RecordingEpoch != epoch)
                 return;
 
             try
@@ -68,6 +68,8 @@ public sealed class VisionPacketCaptureWriter : IDisposable, Tracker.DebugHost.C
 
     public void Stop() => Stop(closeSession: true);
 
+    /// <summary>書き込みを終了し、この記録先のハンドルを閉じます。</summary>
+    /// <param name="closeSession">この記録先と共に共通の録画セッションも停止する場合は真。</param>
     internal void Stop(bool closeSession)
     {
         lock (gate)

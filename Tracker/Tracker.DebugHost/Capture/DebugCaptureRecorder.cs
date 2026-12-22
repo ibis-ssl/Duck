@@ -16,7 +16,8 @@ public interface IVisionCaptureInput
     /// <param name="payload">解析前のUDPデータグラム全体。</param>
     /// <param name="remoteEndpoint">このデータグラムの送信元。</param>
     /// <param name="receivedAt">データグラムを受信した時刻。</param>
-    void Capture(ReadOnlySpan<byte> payload, EndPoint remoteEndpoint, DateTimeOffset receivedAt);
+    /// <param name="receiverChanged">このデータグラムを受けたソケットの設定変更通知。旧設定の入力は記録しません。</param>
+    void Capture(ReadOnlySpan<byte> payload, EndPoint remoteEndpoint, DateTimeOffset receivedAt, CancellationToken receiverChanged);
 }
 
 /// <summary>比較用の追跡パケットを書き込む記録先。</summary>
@@ -93,6 +94,11 @@ internal sealed class DebugCaptureRecorder : IVisionCaptureInput, ITrackerCaptur
                 return (version, value);
             }, configuration.GetReloadToken) { }
 
+    /// <summary>録画ごとに適用済み設定を採取する記録先を構成します。</summary>
+    /// <param name="directory">録画を保存するディレクトリ。</param>
+    /// <param name="prefix">録画名の接頭辞。</param>
+    /// <param name="settings">適用済み設定の世代と保存値を取得する処理。</param>
+    /// <param name="getReloadToken">構成の再読込みを監視する通知の取得先。未指定なら設定世代のみ照合します。</param>
     internal DebugCaptureRecorder(string directory, string prefix, Func<(long Revision, JsonElement Value)> settings,
         Func<IChangeToken>? getReloadToken = null)
     {
@@ -102,6 +108,19 @@ internal sealed class DebugCaptureRecorder : IVisionCaptureInput, ITrackerCaptur
         this.getReloadToken = getReloadToken;
     }
 
+    /// <summary>設定を固定して録画を開始するか、入力を締め切り、検査済みのファイルを公開します。</summary>
+    /// <param name="on">開始は真、停止または保留中の公開の再試行は偽。</param>
+    /// <remarks>
+    /// 封印後に一時ファイル（<c>.partial</c>）を入出力エラーやアクセス拒否で読めない場合や、完成名へ移動できない場合は、
+    /// 偽を指定すると同じ一時ファイルを再検査してから公開を再試行します。録画への追記は再開しません。
+    /// 書き込みの失敗、録画中の設定変更、または記録内容の不整合がある場合は、その録画を再試行できません。
+    /// これらの録画の失敗では <see cref="EndWithoutSaving"/> で未保存のまま終了できます。
+    /// </remarks>
+    /// <exception cref="InvalidDataException">開始時の設定が不正か、録画の書き込み・設定・内容を確定できません。</exception>
+    /// <exception cref="IOException">開始時にファイルを作成できないか前回の公開が保留中、または封印後の読み取り・移動に失敗しました。</exception>
+    /// <exception cref="UnauthorizedAccessException">開始時のファイル作成か、封印後の読み取り・移動に必要なアクセス権がありません。</exception>
+    /// <exception cref="McapException">封印後、録画の検査中に読み取りの入出力エラーが発生しました。</exception>
+    /// <exception cref="InvalidOperationException">停止する録画がありません。</exception>
     internal void SetRecording(bool on)
     {
         lock (lifecycleGate)
@@ -170,6 +189,7 @@ internal sealed class DebugCaptureRecorder : IVisionCaptureInput, ITrackerCaptur
     }
 
     /// <summary>失敗した録画の確定を明示的に断念します。既存ファイルと一時ファイルは削除しません。</summary>
+    /// <exception cref="InvalidOperationException">終了を選べる失敗状態ではありません。</exception>
     internal void EndWithoutSaving()
     {
         lock (lifecycleGate)
@@ -181,15 +201,16 @@ internal sealed class DebugCaptureRecorder : IVisionCaptureInput, ITrackerCaptur
         }
     }
 
-    /// <summary>録画中に受信した視覚パケットを、解析せずに保存します。</summary>
+    /// <summary>現在の受信設定に属するデータグラムだけを、復号前のまま録画に追記します。</summary>
     /// <param name="payload">受信したままのUDPデータグラム。</param>
     /// <param name="endpoint">データグラムの送信元。</param>
     /// <param name="time">受信した時刻。</param>
-    public void Capture(ReadOnlySpan<byte> payload, EndPoint endpoint, DateTimeOffset time)
+    /// <param name="receiverChanged">受信設定が切り替わったことを示す通知。書き込み時に確認します。</param>
+    public void Capture(ReadOnlySpan<byte> payload, EndPoint endpoint, DateTimeOffset time, CancellationToken receiverChanged = default)
     {
         lock (writerGate)
         {
-            if (active?.Archive is not { } archive) return;
+            if (receiverChanged.IsCancellationRequested || active?.Archive is not { } archive) return;
             try { archive.Vision(payload.ToArray(), endpoint.ToString(), time); }
             catch (Exception e) when (e is not OutOfMemoryException) { archive.RecordFailure(e); }
         }

@@ -63,7 +63,7 @@ public sealed partial class TrackerCoordinator
     }
 
     private (long Revision, TrackerRuntimeResolvedOptions Options, TrackerRuntimeOverrides? Overrides) CloneAppliedConfiguration() =>
-        (appliedRevision, TrackerRuntimeOptionsCloner.CloneResolvedOptions(appliedOptions),
+        (appliedRevision, TrackerRuntimeOptionsCloner.CloneResolvedOptions(appliedOptions, packetGenerator),
             appliedRuntimeOverrides is null ? null : TrackerRuntimeOptionsCloner.CloneRuntimeOverrides(appliedRuntimeOverrides));
 
     private TrackerRuntimeOverrides desiredRuntimeOverrides = new();

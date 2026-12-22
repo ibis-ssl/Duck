@@ -10,8 +10,11 @@ namespace Tracker.DebugHost.Capture;
 /// <summary>CaptureOn の一回分を記録する。検査を通るまでは一時名以外から開けない。</summary>
 internal sealed class DebugCaptureArchive : IDisposable
 {
+    /// <summary>手動録画が使用するトピックの共通接頭辞。</summary>
     internal const string Prefix = "/duck/debughost/capture/";
+    /// <summary>終了時に件数を照合する記録種別。開始・完了の管理記録は別に扱います。</summary>
     internal static readonly string[] DataKinds = ["settings", "vision", "sample", "render", "tracker", "alignment"];
+    /// <summary>記録と再生が共用する JSON の項目名・値の表現。</summary>
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly Dictionary<string, ushort> channels = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> counts = DataKinds.ToDictionary(name => name, _ => 0);
@@ -30,6 +33,11 @@ internal sealed class DebugCaptureArchive : IDisposable
     private ulong lastLogTime;
     private Exception? failure;
 
+    /// <summary>一時ファイルを新規作成し、開始時刻と適用済み設定を先頭に書き込みます。</summary>
+    /// <param name="directory">保存先のディレクトリ。</param>
+    /// <param name="prefix">録画名の接頭辞。</param>
+    /// <param name="start">録画の開始時刻。</param>
+    /// <param name="settings">開始時の適用済み設定。</param>
     internal DebugCaptureArchive(string directory, string prefix, DateTimeOffset start, JsonElement settings)
     {
         started = start.ToUniversalTime();
@@ -54,9 +62,15 @@ internal sealed class DebugCaptureArchive : IDisposable
         }
     }
 
+    /// <summary>復号に失敗したものも含め、受信したデータグラムをそのまま記録します。</summary>
+    /// <param name="bytes">データグラムの全バイト。</param>
+    /// <param name="source">送信元。取得できなければ null。</param>
+    /// <param name="received">受信時刻。</param>
     internal void Vision(byte[] bytes, string? source, DateTimeOffset received) =>
         Write("vision", received, new { remoteEndpoint = source, payload = bytes });
 
+    /// <summary>追跡パケットと表示標本から参照するための通し番号を記録します。</summary>
+    /// <param name="packet">受信時刻・送信元・元のデータを含む追跡パケット。</param>
     internal void Tracker(TrackerPacketSnapshotRecord packet)
     {
         var seq = Write("tracker", packet.ReceivedAt, packet);
@@ -64,6 +78,8 @@ internal sealed class DebugCaptureArchive : IDisposable
         trackerSequences[Identify(source, packet.ReceivedAt, Convert.FromBase64String(packet.PayloadBase64))] = seq;
     }
 
+    /// <summary>採取時点の観測・描画・比較元の対応を記録します。</summary>
+    /// <param name="snapshot">同一の表示時点で採取した標本。</param>
     internal void Sample(VisionLiveDisplayRenderSnapshot snapshot)
     {
         int index = counts["sample"];
@@ -93,8 +109,15 @@ internal sealed class DebugCaptureArchive : IDisposable
         }
     }
 
+    /// <summary>最初の書き込み失敗を保持し、録画の確定を禁止します。</summary>
+    /// <param name="error">書き込み時に発生した例外。</param>
     internal void RecordFailure(Exception error) => failure ??= error;
 
+    /// <summary>追記を終えて件数と完了時刻を確定します。ファイル名は一時名のままです。</summary>
+    /// <param name="stopped">録画を停止した時刻。</param>
+    /// <param name="expectedSettings">検査時に照合する適用済み設定。</param>
+    /// <returns>検査と公開に使う封印済み録画。</returns>
+    /// <exception cref="InvalidDataException">書き込み失敗または未確定の対応表に不整合があります。</exception>
     internal SealedCapture Seal(DateTimeOffset stopped, JsonElement expectedSettings)
     {
         if (failure is not null) throw new InvalidDataException("録画に書き込み失敗があるため確定できません。", failure);
@@ -113,10 +136,19 @@ internal sealed class DebugCaptureArchive : IDisposable
     }
 
     /// <summary>追記を終えた同じ一時ファイルを、毎回再検査してから上書きせずに公開します。</summary>
+    /// <param name="FinalPath">公開先の完成名。一時名には .partial を付けます。</param>
+    /// <param name="Id">録画識別子。</param>
+    /// <param name="Counts">記録種別ごとの件数。</param>
+    /// <param name="Settings">照合対象の設定。</param>
     internal sealed record SealedCapture(string FinalPath, string Id, IReadOnlyDictionary<string,int> Counts, JsonElement Settings)
     {
+        /// <summary>公開前に一時ファイルの実体を開き、識別子・件数・設定・内容を照合します。</summary>
+        /// <exception cref="IOException">一時ファイルを読み取れません。</exception>
+        /// <exception cref="InvalidDataException">内容が録画契約と一致しません。</exception>
         internal void Verify() => DebugCaptureValidation.Check(FinalPath + ".partial", Id, Counts, Settings);
 
+        /// <summary>検査済み一時ファイルを既存録画に上書きせず公開します。</summary>
+        /// <exception cref="IOException">完成名が使用中か、移動できません。</exception>
         internal void Publish() => File.Move(FinalPath + ".partial", FinalPath, overwrite: false);
     }
 
@@ -131,6 +163,12 @@ internal sealed class DebugCaptureArchive : IDisposable
         finally { spool?.Dispose(); }
     }
 
+    /// <summary>記録順を通し番号と非減少のログ時刻に反映し、元の受信時刻を別に保存します。</summary>
+    /// <typeparam name="T">行のデータ型。</typeparam>
+    /// <param name="kind">トピックの種別。</param>
+    /// <param name="received">元のイベントの時刻。</param>
+    /// <param name="data">保存する行の値。</param>
+    /// <returns>採番した通し番号。</returns>
     private uint Write<T>(string kind, DateTimeOffset received, T data)
     {
         uint sequence = next;
@@ -148,6 +186,9 @@ internal sealed class DebugCaptureArchive : IDisposable
     private uint? FindTrackerSequence(SourcePacketId? packet) =>
         packet is { } id && trackerSequences.TryGetValue(id, out uint sequence) ? sequence : null;
 
+    /// <summary>画面採取時の比較元に完全一致するパケットのみ参照として保存します。</summary>
+    /// <param name="row">画面標本と比較元の識別情報。</param>
+    /// <param name="trackerSequence">対応する追跡パケットの通し番号。対応なしは null。</param>
     private void WriteAlignment(Alignment row, uint? trackerSequence) =>
         Write("alignment", row.SampledAt, new
         {
@@ -159,12 +200,15 @@ internal sealed class DebugCaptureArchive : IDisposable
 
     private readonly record struct DeferredAlignment(Alignment Row, uint? KnownSequence);
 
-    // 未確定の行だけを一時ファイルに順次退避する。完成 MCAP 以外には依存しない。
+    /// <summary>録画終了まで確定できない対応を、順序を変えず一時保存します。</summary>
+    /// <param name="filePath">この録画専用の一時ファイルのパス。</param>
     private sealed class AlignmentSpool(string filePath) : IDisposable
     {
         private readonly FileStream stream = Open(filePath);
         private readonly IncrementalHash digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
 
+        /// <summary>表示時には確定していない対応を、採取順のまま一時保存します。</summary>
+        /// <param name="alignment">停止時に追跡パケットの番号を解決する対応。</param>
         internal void Append(DeferredAlignment alignment)
         {
             var bytes = JsonSerializer.SerializeToUtf8Bytes(alignment, Json);
@@ -174,6 +218,9 @@ internal sealed class DebugCaptureArchive : IDisposable
             digest.AppendData("\n"u8);
         }
 
+        /// <summary>退避後の改変がないことを照合し、採取順で読み戻します。</summary>
+        /// <returns>照合済みの対応。</returns>
+        /// <exception cref="InvalidDataException">退避時の内容と一致しません。</exception>
         internal IEnumerable<DeferredAlignment> ReadVerified()
         {
             stream.Position = 0;
@@ -203,6 +250,7 @@ internal sealed class DebugCaptureArchive : IDisposable
             return file;
         }
 
+        /// <summary>未確定の対応行の退避先を閉じます。完成録画は退避先に依存しません。</summary>
         public void Dispose()
         {
             try { stream.Dispose(); }
@@ -213,6 +261,13 @@ internal sealed class DebugCaptureArchive : IDisposable
     private static SourcePacketId Identify(string source, DateTimeOffset time, ReadOnlySpan<byte> bytes) =>
         new(source, time.UtcTicks, Convert.ToHexString(SHA256.HashData(bytes)));
 
+    /// <summary>表示標本と追跡パケットを同じ送信元として照合するキーを作ります。</summary>
+    /// <param name="role">送信元の区分。</param>
+    /// <param name="uuid">パケットの送信元識別子。</param>
+    /// <param name="label">表示用の識別名。</param>
+    /// <param name="name">配信元の名前。</param>
+    /// <param name="endpoint">受信したパケットの送信元。</param>
+    /// <returns>区分・表示名・識別子・送信元を正規化した比較キー。</returns>
     internal static string Key(string role, string uuid, string label, string name, string endpoint) =>
         TrackerSnapshotAlignmentRecord.CreateSourceKey(TrackerPacketSnapshotRecord.NormalizeSourceRole(role),
             TrackerPacketSnapshotRecord.NormalizeSourceLabel(label, name, uuid, endpoint, role), uuid, endpoint);

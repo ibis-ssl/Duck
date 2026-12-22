@@ -18,6 +18,10 @@ internal sealed class DebugCaptureVisionEvidence
     private readonly Dictionary<DetectionKey, Receipt> first = [];
     private readonly Dictionary<DetectionKey, List<Receipt>> alternatives = [];
 
+    /// <summary>復号できる検出情報を蓄積し、後で元観測と照合できるようにします。</summary>
+    /// <param name="data">受信時のデータグラムを含む記録行。</param>
+    /// <param name="receivedAt">記録された受信時刻。</param>
+    /// <exception cref="InvalidDataException">データグラムが欠落しているか、バイト列に戻せません。</exception>
     internal void Observe(JsonElement data, DateTimeOffset receivedAt)
     {
         if (!data.TryGetProperty("payload", out var payload) || payload.ValueKind != JsonValueKind.String ||
@@ -43,6 +47,9 @@ internal sealed class DebugCaptureVisionEvidence
         other.Add(receipt);
     }
 
+    /// <summary>追跡フレームが使った元観測を、処理時刻以前に記録された同じ観測と照合します。</summary>
+    /// <param name="frame">描画記録から復元した追跡フレーム。</param>
+    /// <exception cref="InvalidDataException">比較可能な記録があり、どの入力とも一致しません。</exception>
     internal void Check(TrackerFrame frame)
     {
         // 確定時刻はミリ秒精度。後着は元入力でなく、同じミリ秒だけでは前後を断定できない。

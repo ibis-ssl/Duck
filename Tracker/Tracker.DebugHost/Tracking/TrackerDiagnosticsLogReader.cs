@@ -865,6 +865,8 @@ public sealed record TrackerDiagnosticsLogSnapshot(
     int SkippedLineCount = 0,
     int OmittedEntryCount = 0)
 {
+    /// <summary>終端まで検証した単一の手動録画。</summary>
+    /// <value>ホスト診断または読取失敗の場合は null。</value>
     internal DebugCaptureReplay? Capture { get; init; }
 }
 

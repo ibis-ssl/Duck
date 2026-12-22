@@ -49,8 +49,10 @@ public sealed class VisionPacketCaptureSession
 
     public bool Enabled => runtimeControl.Enabled;
 
+    /// <summary>このセッションが受け付ける録画の世代。録画中でなければ null。</summary>
     internal long? RecordingEpoch => runtimeControl.RecordingEpoch;
 
+    /// <summary>停止時に正常保存としないよう、現在の録画の書き込み失敗を通知します。</summary>
     internal void RecordWriteFailure() => runtimeControl.RecordWriteFailure();
 
     public bool FlushEachPacket => options.FlushEachPacket;

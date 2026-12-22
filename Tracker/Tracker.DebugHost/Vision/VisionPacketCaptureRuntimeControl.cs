@@ -18,10 +18,17 @@ public enum CaptureStopOutcome
     EndedWithoutSaving
 }
 
+/// <summary>表示時の世代に対して受け付ける録画操作。</summary>
 internal enum CaptureAction { Start, Stop, RetrySave, EndWithoutSaving, StartAfterUnsaved }
 
+/// <summary>設定変更または設定の回復待ちで録画を開始できない理由。</summary>
 internal enum CaptureStartBlock { None, SettingsPending, SettingsNeedRecovery }
 
+/// <summary>一つの表示時点に対する録画の操作候補。</summary>
+/// <param name="Version">表示時点の世代。古い操作の再送を拒否します。</param>
+/// <param name="Primary">主要な操作。操作できなければ null。</param>
+/// <param name="CanEndWithoutSaving">未保存のまま前回の操作を終了できるか。</param>
+/// <param name="StartBlock">開始できない場合の設定側の理由。</param>
 internal readonly record struct CaptureActions(long Version, CaptureAction? Primary, bool CanEndWithoutSaving,
     CaptureStartBlock StartBlock);
 
@@ -127,6 +134,7 @@ public sealed class VisionPacketCaptureRuntimeControl : ITrackerProfileSwitchAdm
     internal bool NeedsStopRetry { get { lock (gate) return phase == Phase.CloseFailed; } }
 
     /// <summary>表示する操作と、その操作が属する時点を同時に取得します。</summary>
+    /// <returns>その表示時点で選べる操作と世代。</returns>
     internal CaptureActions GetActions()
     {
         lock (gate)
@@ -146,6 +154,9 @@ public sealed class VisionPacketCaptureRuntimeControl : ITrackerProfileSwitchAdm
     }
 
     /// <summary>画面で選んだ操作を、その表示がまだ有効な場合だけ受け付けます。</summary>
+    /// <param name="action">表示された操作。</param>
+    /// <param name="version">操作を表示した時点の世代。</param>
+    /// <returns>同じ表示世代で操作が成功した場合は真。</returns>
     internal bool ApplyAction(CaptureAction action, long version) => action switch
     {
         CaptureAction.Start => Start(replacing: false, acceptAlreadyRecording: false, expectedVersion: version),
@@ -189,6 +200,8 @@ public sealed class VisionPacketCaptureRuntimeControl : ITrackerProfileSwitchAdm
     }
 
     /// <summary>新規書き込みを止め、すべての最終書き込みが成功した後だけ設定受付を再開します。</summary>
+    /// <param name="finishWriting">確定処理の直前に最終書き込みを行う処理。</param>
+    /// <returns>すでに停止済みか、今回の保存が完了した場合は真。</returns>
     internal bool TryStop(Action finishWriting) => Stop(() =>
     {
         finishWriting();
@@ -266,13 +279,16 @@ public sealed class VisionPacketCaptureRuntimeControl : ITrackerProfileSwitchAdm
     {
         private bool released;
 
+        /// <inheritdoc/>
         public bool CanApply { get { lock (owner.gate) return !released && owner.phase == Phase.Off; } }
 
+        /// <inheritdoc/>
         public void RecordApplicationResult(bool completed)
         {
             lock (owner.gate) owner.settingsNeedRecovery = !completed;
         }
 
+        /// <summary>設定変更の予約を解放します。二度目以降は件数を変更しません。</summary>
         public void Dispose()
         {
             lock (owner.gate)

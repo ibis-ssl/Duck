@@ -6,7 +6,7 @@
 
 ## 目的
 
-`TRACKER-040` 以降では、CaptureOn 中に見えている公式形式の `TrackerWrapperPacket` をすべて保存し、キャプチャー後に自前トラッカーの出力、自前トラッカー自身の公式形式のパケット、外部トラッカーのパケットを再生・比較できるようにする。
+DebugHost の手動録画では、生の視覚入力、追跡パケット、画面比較用の標本を一つの MCAP に保存します。従来の複数ファイル形式（旧 CaptureOn）は過去の録画を読み戻すために扱います。
 
 この文書は CaptureOn 比較ログの DebugHost / CLI / UI 側の機能設計を定める。旧 `TRACKER-034` の巨大ファイル分割やコメント追加などの保守性改善は機能仕様に含めない。保守性改善の履歴と運用設計は `debug-host-maintainability-design.md` と `../Core/tracker-history-000-038.md` を参照する。
 
@@ -17,10 +17,9 @@
 Tracked 画面の追跡設定調整は[別課題の詳細設計](live-tracker-settings-detail-design.md)を参照する。
 
 
-- `Tracker.DebugHost` の CaptureOn の記録単位と比較ログの関連付け
-- `TrackerConnectionLib` を使った official tracker packet のキャプチャー
-- CaptureOn の1回の記録保存先に、本体、記録情報、トラッカーパケットの状態記録、診断標本を別ファイルとして保存する契約。旧診断ログ、描画状態、対応記録は既存の読み取り契約であり、現行ホストでの生成は要件としない
-- CaptureOn の比較に使う診断標本、状態記録、対応付けの読み取り契約。起動単位 MCAP のホスト診断ログは後述の課題 #151 節で定め、記録情報から参照しない
+- 手動録画：復号前の視覚パケット、追跡パケット、標本・描画・対応、適用済み設定を一つの MCAP に保存する。
+- 旧 CaptureOn：本体、記録情報、診断標本、追跡状態などに分かれた過去のファイルを読み戻す。
+- 起動単位の診断：各ホストのログを別の MCAP に記録する。手動録画の開始・停止や再生とは独立する。
 - `/diagnostics` または `Tracker.CaptureReplay` で、後から外部トラッカーのスナップショットを再生・比較表示するための入力契約
 
 対象外:
@@ -43,7 +42,7 @@ Tracked 画面の追跡設定調整は[別課題の詳細設計](live-tracker-se
 | --- | --- | --- |
 | ① 受信：比較構成の接続 | 視覚 UDP と外部追跡 UDP を別々に受信する。自前追跡が有効で確定結果があれば自前追跡状態も保持する。比較構成では自前追跡を無効とし、Duck 本体の結果は外部追跡状態として保持する。最新状態を②・③へ、受信パケット・更新を③へ渡す。 | [①-1 受信の全体構成](#受信の全体構成)、[①-2 視覚受信の詳細](raw-vision-viewer-plan.md#視覚受信の詳細) |
 | ② DebugHost：表示と準備判定 | ①の状態から画面を描画する。数値差は両方が追跡元で双方に追跡情報がある場合だけ算出する。HTTP の準備判定は別経路で、3役割が一意ならコンテナでは受信診断も確認する。 | [②-1 ライブ表示と比較](#ライブ表示と比較)、[画面更新の詳細](raw-vision-viewer-plan.md#画面更新の詳細)、[②-2 比較の準備判定](#比較の準備判定)、[②-3 コンテナの受信診断](../Testing/tracker-comparison-debug-design.md#コンテナの受信診断) |
-| ③ CaptureOn 3系統・起動単位 MCAP | ①の視覚受信パケット（復号前）、パケットのある追跡更新、独立した周期の診断標本を CaptureOn で保存する。起動単位 MCAP は CaptureOn と独立し、各ホストの正常停止と記録確定の成功後に完成名で公開する。 | [③-1 視覚パケットの記録](#視覚パケットの記録)、[③-2 追跡器更新の記録](#追跡器更新の記録)、[③-3 独立した診断標本の記録](#独立した診断標本の記録)、[③-4 起動単位の MCAP 記録](#起動単位の-mcap-記録) |
+| ③ 記録 | 現行の手動録画は視覚・追跡更新・診断標本を一つの MCAP に保存する。図の「旧 CaptureOn」は従来形式の生成経路、起動単位 MCAP はホストごとの診断経路。 | [現行の手動録画](capture-on-recording-design.md)、旧形式の[③-1 視覚](#視覚パケットの記録)・[③-2 追跡](#追跡器更新の記録)・[③-3 標本](#独立した診断標本の記録)、[③-4 起動単位の診断](#起動単位の-mcap-記録) |
 | ④ DebugHost：閲覧・比較再生 | 起動ごとの診断 MCAP はログを閲覧する。手動録画の MCAP は保存した標本を再生する。旧形式の複数ファイルは補助情報から比較再生する。 | [④-1 記録一覧の取得](#記録一覧の取得)、[④-2 選択した記録の読み取り](#選択した記録の読み取り)、[④-3 比較再生の対応付け](#比較再生の対応付け) |
 
 [全体図を開く（編集可能な SVG）](debughost-guide.dio.svg)。黄は外部の送信元、緑は Duck 本体、青は DebugHost、灰は保存した記録、白は説明・共通処理を示す。②の詳細図では淡い青を入口、淡い灰を処理の背景にも使う。主体は箱の名称でも区別する。
@@ -112,15 +111,15 @@ Tracked 画面の追跡設定調整は[別課題の詳細設計](live-tracker-se
 
 画面更新とは独立して要求時点の準備状態を判定する。[②-3 コンテナの受信診断](../Testing/tracker-comparison-debug-design.md#コンテナの受信診断)を参照する。
 
-### CaptureOn の記録
+### 手動録画と旧 CaptureOn
 
-全体図の [**③ CaptureOn 3系統・起動単位 MCAP**](#duck-全体から-debughost-へ) の詳細です。①から届く視覚・追跡更新と、保存状態を読む診断採取の3経路を保存します。
+現行の手動録画では、三つの入力を同じ MCAP に追記します。視覚入力は録画の受信設定に一致するソケットからのものを保存します。設定の配信名・識別子は実際に生成されるパケットの値で、要求値は上書き設定として別に残します。[設定・停止・再生の契約](capture-on-recording-design.md)を参照してください。
 
-入口：視覚受信・追跡更新・独立した診断採取 → それぞれ有効時だけ保存 → 本体・記録情報・追跡記録・診断標本。
+以下の③-1～③-3の図・表は、旧 CaptureOn の各ファイルが何を表すか示すために生成当時の処理を記載したものです。現行の書き込み先ではありません。③-4 は現行のホスト診断です。
 
 #### 視覚パケットの記録
 
-全体図の [**③ CaptureOn 3系統・起動単位 MCAP**](#duck-全体から-debughost-へ) のうち、③-1 視覚パケットの記録の詳細です。①で受信した視覚パケットを復号前に記録し、④で利用する本体と記録情報を作ります。
+旧 CaptureOn の記録経路（③-1）。①で受信した視覚パケットを復号前に記録し、④で利用する本体と記録情報を作ります。
 
 入口：視覚受信処理が UDP パケットを渡す → 復号前に CaptureOn の状態を確認 → 本体と記録情報。
 
@@ -138,7 +137,7 @@ Tracked 画面の追跡設定調整は[別課題の詳細設計](live-tracker-se
 
 #### 追跡器更新の記録
 
-全体図の [**③ CaptureOn 3系統・起動単位 MCAP**](#duck-全体から-debughost-へ) のうち、③-2 追跡器更新の記録の詳細です。①で受信した追跡器更新からパケットがある場合だけ追跡記録を作り、④の比較再生に渡します。
+旧 CaptureOn の記録経路（③-2）。①で受信した追跡器更新からパケットがある場合だけ追跡記録を作り、④の比較再生に渡します。
 
 入口：`MultiTrackerManager` の受信更新 → パケットなしなら終了、ありなら記録状態を確認 → 有効時に追跡記録と記録情報。
 
@@ -159,7 +158,7 @@ Tracked 画面の追跡設定調整は[別課題の詳細設計](live-tracker-se
 
 #### 独立した診断標本の記録
 
-全体図の [**③ CaptureOn 3系統・起動単位 MCAP**](#duck-全体から-debughost-へ) のうち、③-3 独立した診断標本の記録の詳細です。①の保存状態を独立した診断周期で採取し、④の比較再生の採取時点を作ります。
+旧 CaptureOn の記録経路（③-3）。①の保存状態を独立した診断周期で採取し、④の比較再生の採取時点を作ります。
 
 入口：診断採取の常駐処理が周期ごとに呼ぶ → 最新状態を固定し有効時に保存 → 診断標本と記録情報。
 
@@ -179,7 +178,7 @@ Tracked 画面の追跡設定調整は[別課題の詳細設計](live-tracker-se
 
 ### 起動単位の MCAP 記録
 
-全体図の [**③ CaptureOn 3系統・起動単位 MCAP**](#duck-全体から-debughost-へ) のうち、③-4 起動単位の MCAP 記録の詳細です。各ホストの診断ログを CaptureOn とは独立して記録し、正常停止と記録確定に成功した完成 MCAP を④のログ閲覧へ渡します。
+現行のホスト診断（③-4）です。各ホストの診断ログを CaptureOn とは独立して記録し、正常停止と記録確定に成功した完成 MCAP を④のログ閲覧へ渡します。
 
 入口：各ホストの `ILogger` → 起動単位で診断情報を記録 → 正常停止かつ記録確定成功で完成 MCAP、障害時は完成名で公開しない。
 
@@ -354,7 +353,7 @@ Tracked 画面の追跡設定調整は[別課題の詳細設計](live-tracker-se
 - official tracker packet はマルチキャストの受信先へ届く前提とし、受信処理は設定済みのマルチキャスト用の通信アドレスと通信ポートを使ってマルチキャストグループに参加する。同じ端末内へのユニキャスト受信だけでは、CaptureOn 比較ログの実行時の正常系証跡として扱わない。
 - トラッカーの受信処理の通信アドレスと通信ポートは起動時に解決する。`Tracker:Receive:MulticastAddress` / `Port` を明示した場合は受信処理独自の受信先を監視し、未指定項目は、起動時に有効な設定プロファイルと `Tracker:RuntimeOverrides:Publish` から解決した自前トラッカーの送信先の値で代用する。`Tracker:Receive:InterfaceAddress` は従来どおり、この端末でマルチキャストグループへの参加に使う NIC の通信アドレスを指定する設定であり、受信先の代用規則とは独立して扱う。
 - 実行中の設定プロファイルの切り替え後にトラッカーの受信処理のソケットを再構成することは、`TRACKER-054` の対象外とする。切り替え後も受信処理は起動時に解決した受信先を監視し続けるため、運用手順と README では起動時固定であることを明記する。
-- `Tracker.DebugHost` は1回の CaptureOn 記録の保存先に、本体、記録情報、診断標本、受信した追跡パケットの状態記録を集める。現行の生成経路と旧形式への参照は「保存形式」に従う。起動単位 MCAP は別のホスト診断記録であり、この保存先や再生用の記録情報へ結び付けない。新規 CaptureOn の再生では診断標本を `Vision Input` / `ibis tracker` の入力にする。
+- 旧 CaptureOn を使用していた当時のホストでは、1回の記録の保存先に本体、記録情報、診断標本、受信した追跡パケットの状態記録を集めていた。現行ホストでは旧形式の診断標本を読み戻し、`Vision Input` / `ibis tracker` の再生入力にする。新規の手動録画は[単一 MCAP](capture-on-recording-design.md)に保存する。起動単位の診断 MCAP は別の記録であり、手動録画や旧形式の記録情報に結び付けない。
 - `Tracker.Core` には、official tracker packet のキャプチャー、snapshot sidecar への保存、自前トラッカーと他のトラッカーの後処理での比較を入れない。`Tracker.Core` は自前トラッカーの内部の追跡フレームと公式形式のパケット生成だけを担当する。
 
 ## 保存形式
@@ -365,7 +364,7 @@ tracker packet snapshot の主記録は、既存の `.tracker-diagnostics.log` �
 
 session folder は `VisionReceiver:PacketCapture:DirectoryPath` 配下に作成し、名前には既存の `<prefix>-<timestamp>-<guid>` 形式の共通名を使う。フォルダ内のファイル名も同じ共通名を含めるか、または `packets.jsonl.gz` のような用途名を使う。どちらの場合も capture metadata から相対パスで辿れるようにし、既存の共通名を揃える考え方は、session folder 名またはフォルダ内のファイル名で維持する。
 
-現行の [ホスト登録](../../Tracker.DebugHost/Program.cs) と各保存処理に基づく記録の生成経路を示す。CaptureOn が有効な場合に、入力や採取に応じて次の成果物を同じ記録単位へ保存する。
+以下は旧形式の記録が生成されたときの経路である。CaptureOn が有効な場合に、入力や採取に応じて次の成果物を同じ記録単位へ保存する。
 
 | 成果物 | 生成経路 |
 | --- | --- |
@@ -374,7 +373,7 @@ session folder は `VisionReceiver:PacketCapture:DirectoryPath` 配下に作成�
 | `diagnostics-samples.jsonl` | `DiagnosticsSampleHostedService` が [診断標本の採取処理](../../Tracker.DebugHost/Tracking/DiagnosticsSampleCaptureLoop.cs) を呼ぶ。表示画面の有無に依存しない |
 | `tracker-packet-snapshots.jsonl` | 追跡受信が有効な場合に `TrackerConnectionLibSnapshotRecorder` が受信した追跡パケットを保存する |
 
-[記録情報の生成処理](../../Tracker.DebugHost/Vision/VisionPacketCaptureSession.cs) が示す旧診断ログ、描画記録、対応記録への相対パスは、ファイルの生成を意味しない。描画・対応記録の書き込み処理は依存登録されているが、現行ホストには `CaptureFrame`、`CaptureRenderSnapshot`、`CaptureDiagnosticsEntry` を呼ぶ生成経路がない。診断標本の採取処理もこれらを呼ばない。旧形式・部品試験の契約として以下に残る説明は、このホスト生成経路と区別する。
+旧形式の[記録情報の生成処理](../../Tracker.DebugHost/Vision/VisionPacketCaptureSession.cs) にある旧診断ログ、描画記録、対応記録への相対パスは、ファイルの生成を意味しない。当時のホストは描画・対応記録の書き込み処理を登録していたが、`CaptureFrame`、`CaptureRenderSnapshot`、`CaptureDiagnosticsEntry` を呼ぶ生成経路はなく、診断標本の採取処理もこれらを呼ばなかった。以下は旧形式の読み戻しと部品試験のために残す契約であり、現行の単一 MCAP の生成経路を示すものではない。
 
 記録情報には保存先と、キャプチャー本体、診断標本、画面表示用の補助ファイル、追跡結果・時刻の対応付け記録の補助ファイルへの相対パスを記録する。過去の記録情報に `DiagnosticsLogPath` がある場合は、旧形式の診断ログを既存の読み取り処理で読むために使う。新規 CaptureOn の `DiagnosticsLogPath` は既存の診断標本表示との対応付けに使う値であり、旧形式のログや起動単位の MCAP を生成する設定ではない。起動ごとの MCAP は記録情報から参照しない。`DiagnosticsSampleLog`、`TrackerSnapshotLog`、`TrackerSnapshotAlignmentLog` は、それぞれ作成状態・記録数・省略数・エラー数を個別に保持する。一つの補助ファイルの成否を他の成否に当てはめない。
 
@@ -623,7 +622,7 @@ Field source の選択肢は次の通りとする。
 
 - DC-01：CaptureOn 中に見えている追跡パケットを、自前のパケットも除外せず補助 JSONL ファイルに保存できる。
 - DC-02：トラッカーの受信処理は起動時に解決した自前トラッカーの送信先を既定で監視し、`Tracker:Receive:MulticastAddress` / `Port` の指定時は受信処理独自の受信先を監視できる。
-- DC-03：現行ホストで生成するキャプチャー本体、記録情報、診断標本、受信した追跡パケットの状態記録が一つの記録単位の保存先にまとまる。異なる CaptureOn の開始時点に属する記録は別フォルダに分かれる。旧診断ログ、描画記録、対応記録の同時生成は要件としない。
+- DC-03：旧 CaptureOn を使用していた当時のホストでは、キャプチャー本体、記録情報、診断標本、受信した追跡パケットの状態記録が、一つの記録単位の保存先にまとまる。録画を開始し直すと別フォルダに分かれる。旧診断ログ、描画記録、対応記録の同時生成は、この旧経路でも要件としない。
 - DC-04：記録情報から保存先と各記録への相対パスを辿れる。参照情報と実ファイルの存在を区別し、旧形式の参照があっても生成済みとは扱わない。
 - DC-05：Capture Off から再度記録を開始するときに、session folder とスナップショットの書き込み処理が切り替わり、前のフォルダへ追記しない。
 - DC-06：他のトラッカーが存在しない新規記録でも diagnostics sample sidecar を作成でき、`Vision Input` / `ibis tracker` を同じ diagnostics sample tick から再生できる。旧 render snapshot だけの記録は機能制限付きの旧形式として扱う。
@@ -635,7 +634,7 @@ Field source の選択肢は次の通りとする。
 - DC-12：外部トラッカーが diagnostics sample tick より高頻度でも、診断標本を含む複数ファイルの再生位置は diagnostics sample tick で進む。外部トラッカーは選択中の diagnostics sample tick に対応する alignment sidecar、または選択時点以前の latest-before snapshot として表示・比較する。
 - DC-13：等倍速の `Play` は毎秒30回相当の表示更新で、wall-clock の経過時間に対応する最新の replay timeline tick へ追従し、高頻度な更新を全件逐次描画して遅れ続けない。
 - DC-14：再生 UI は再生・早送り・停止の従来のボタン配置を持ち、速度選択側に `等倍速`、`4x`、`16x`、`64x` の小さなタブを表示する。
-- DC-15：従来形式の診断標本と追跡パケットの状態記録から、選択時点以前の同じ表示元の最新状態を選べる。既存の対応記録がある場合の読み取りと、対応記録を直接書く部品の契約は別であり、現行ホストへの生成の組み込みを要件としない。
+- DC-15：従来形式の診断標本と追跡パケットの状態記録から、選択時点以前の同じ表示元の最新状態を選べる。既存の対応記録がある場合の読み取りと、対応記録を直接書く旧形式用部品の契約は別であり、当時のホストへの生成の組み込みを要件としない。
 - DC-16：再生位置のドラッグ、再生更新、表示元変更で、追跡パケットや対応付けの補助 JSONL ファイル全体を再読込しない。
 
 ## テスト内容
@@ -657,8 +656,8 @@ Field source の選択肢は次の通りとする。
 | DC-02 | 試験計画：送信先を変えずに受信先の上書き有無を比較 | 既定と指定受信先で受信 |
 | DC-03、DC-04 | `TrackerCaptureOnSessionSnapshotContractTests.CaptureOnSession_MetadataListsRelativePathsUnderOneSessionFolder` | 生パケット、記録情報、診断記録、描画記録の存在と相対パスを検査。ただし後二者は `TrackerCoordinatorTestFactory.CaptureArtifactObserver` が試験用に生成。追跡記録と対応記録は相対パスと記録情報上の未作成・記録数0を検査するだけ |
 | DC-03、DC-04 | `VisionPacketCaptureTests.Capture_WhenEnabled_WritesDiagnosticsSampleSidecarMetadataAndRecords` | 診断標本の保存、記録情報の相対パス、作成状態、記録数2を検査 |
-| DC-03、DC-04、DC-15 | `TrackerCaptureOnSessionSnapshotContractTests.TrackerSnapshotAlignmentWriter_WritesSeparateSidecarAndMetadata` | 部品への直接入力で追跡記録と対応記録の存在と相対パスを検査し、対応記録の件数と外部追跡との対応を確認。現行ホストでの生成は検査しない |
-| DC-03、DC-04 | 未実施の試験計画：現行ホストの記録を有効にして視覚と追跡の入力を与える | 本体、記録情報、診断標本、追跡パケットの状態記録が同じ保存先に生成され、記録情報から辿れる。旧診断ログ、描画記録、対応記録の生成は対象外 |
+| DC-03、DC-04、DC-15 | `TrackerCaptureOnSessionSnapshotContractTests.TrackerSnapshotAlignmentWriter_WritesSeparateSidecarAndMetadata` | 部品への直接入力で追跡記録と対応記録の存在と相対パスを検査し、対応記録の件数と外部追跡との対応を確認。当時のホストでの生成を確認する試験ではない |
+| DC-03、DC-04 | 旧形式の未実施試験計画：当時のホストで CaptureOn を有効にして視覚と追跡の入力を与える | 本体、記録情報、診断標本、追跡パケットの状態記録が同じ保存先に生成され、記録情報から辿れる。旧診断ログ、描画記録、対応記録の生成は対象外 |
 | DC-05 | `TrackerCaptureOnSessionSnapshotContractTests.CaptureOnSession_ReenabledCaptureCreatesDifferentSessionFolder` | 生パケットの記録を停止・再開すると、異なる二つの保存先が作られる |
 | DC-05 | `TrackerLiveExternalTrackerReceiverTddTests.CaptureOnOffReOn_LiveTrackerConnection_WritesDifferentSessionsToDifferentFolders` | 外部追跡の記録を停止・再開すると別の保存先へ切り替わり、停止中の5402は保存せず5401と5403を別々に保存 |
 | DC-06、DC-07 | `VisionPacketCaptureTests`、`RuntimeHostDiagnosticsSampleBoundaryContractTests` | 採取時点で復元し、旧描画記録のみでは代用しない |
@@ -672,5 +671,5 @@ Field source の選択肢は次の通りとする。
 | DC-15 | `TrackerDiagnosticsComparisonViewStateTests.LoadFieldSourceFrame_WithSavedAlignment_UsesExternalSnapshotWhenDataTimestampRangesDoNotOverlap` | 保存済み対応を持つ記録の読み取り |
 | DC-15 | `TrackerDiagnosticsComparisonViewStateTests.LoadFieldSourceFrame_WithSelectedReplayTimelineWithoutAlignment_UsesLatestBeforeSnapshotByReceivedAt` | 対応記録なし。選択時点40 ms、同じ表示元の受信0 msと20 msから20 msの状態3101を選ぶ |
 | DC-15 | `TrackerDiagnosticsComparisonViewStateTests.Load_WithSelectedReplayTimeline_WhenOnlyFutureSourceSnapshotExists_ReturnsMissingWithoutFutureFallback` | 対応記録あり。選択時点40 ms、指定表示元の受信は60 msのみ。未来の候補を使わず `NoCandidateSnapshot` / `CandidateMissing` を返す |
-| DC-15 | 未実施の試験計画：現行ホストが生成した診断標本と追跡パケットの状態記録を読み戻す | 同じ表示元の選択時点以前の最新状態を選ぶ。対応記録は生成しない |
+| DC-15 | 旧形式の未実施試験計画：当時のホストが生成した診断標本と追跡パケットの状態記録を読み戻す | 同じ表示元の選択時点以前の最新状態を選ぶ。対応記録は生成しない |
 | DC-16 | `TrackerDiagnosticsComparisonViewStateTests` | 同じ記録を選択中は索引を再利用 |

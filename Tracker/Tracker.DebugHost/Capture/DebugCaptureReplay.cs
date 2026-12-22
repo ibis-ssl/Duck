@@ -13,25 +13,54 @@ public sealed class DebugCaptureReplay
 {
     private static readonly JsonSerializerOptions GeometryJson = new(DebugCaptureArchive.Json)
         { PreferredObjectCreationHandling = JsonObjectCreationHandling.Populate };
+    /// <summary>録画開始時に保存された設定。</summary>
+    /// <value>稼働中の設定を書き換えることなく、録画された値を表示します。</value>
     internal JsonElement Settings { get; private set; }
     private readonly List<Sample> samples = [];
+    /// <summary>録画時の表示標本。</summary>
+    /// <value>採取順。採取されなかった録画では空です。</value>
     internal IReadOnlyList<Sample> Samples => samples;
+    /// <summary>録画時に使ったボールの比較距離。</summary>
+    /// <value>単位はメートルです。</value>
     internal double BallGate => Settings.GetProperty("ballDistanceGateMeters").GetDouble();
 
+    /// <summary>一回の表示採取に属する観測・描画・比較元をまとめます。</summary>
+    /// <param name="observation">復元した診断標本。</param>
     internal sealed class Sample(DiagnosticsSampleRecord observation)
     {
+        /// <summary>表示時刻と観測値を持つ診断標本。</summary>
         internal DiagnosticsSampleRecord Observation { get; } = observation;
+        /// <summary>採取時のフィールド形状。</summary>
+        /// <value>未取得なら null。</value>
         internal SSL_GeometryData? Geometry { get; set; }
+        /// <summary>採取時の追跡フレーム。</summary>
+        /// <value>確定フレームがなければ null。</value>
         internal TrackerFrame? Frame { get; set; }
+        /// <summary>復元した比較元。</summary>
+        /// <value>採取時の表示順。比較元が記録されなければ空です。</value>
         internal List<Source> Sources { get; } = [];
     }
 
+    /// <summary>同じパケットから復元した意味情報と追跡フレーム。</summary>
+    /// <param name="Summary">パケットから読み直した座標・送信元情報。</param>
+    /// <param name="Frame">公式形式の追跡フレーム。含まない場合は null。</param>
     internal sealed record Packet(TrackerPacketSnapshotSemanticSummary Summary, TrackedFrame? Frame);
+    /// <summary>比較元ごとの表示内容と根拠になったパケットとの対応。</summary>
+    /// <param name="Key">記録中の送信元キー。</param>
+    /// <param name="DisplayName">表示する配信名。</param>
+    /// <param name="Sequence">対応パケットの通し番号。対応なしは null。</param>
+    /// <param name="DeltaTicks">採取時刻から受信時刻を引いた差（100ナノ秒単位）。対応なしは null。</param>
+    /// <param name="Packet">採取時に選ばれた記録済みパケット。対応なしは null。</param>
     internal sealed record Source(string Key, string DisplayName, int? Sequence, long? DeltaTicks, Packet? Packet)
     {
+        /// <summary>画面で比較元を選択するためにエスケープしたキー。</summary>
         internal string SelectionKey => Uri.EscapeDataString(Key);
     }
 
+    /// <summary>同じ入力を一回読み、全記録を検証してから再生結果を返します。</summary>
+    /// <param name="input">呼び出し元が所有する MCAP 入力。</param>
+    /// <returns>部分的な結果を含まない、検査済みの録画。</returns>
+    /// <exception cref="InvalidDataException">記録の整合性が成立しません。</exception>
     internal static DebugCaptureReplay Read(Stream input)
     {
         var capture = new DebugCaptureReplay();
@@ -39,8 +68,13 @@ public sealed class DebugCaptureReplay
         return capture;
     }
 
+    /// <summary>再生データを公開せず、録画一回分の意味情報を検査します。</summary>
+    /// <returns>順番に受け取った行を照合する処理。録画間で共有しません。</returns>
     internal static Action<string, int, DateTimeOffset, JsonElement> CreateValidator() => CreateVisitor(null);
 
+    /// <summary>一つの録画の表示標本・比較元・視覚入力を順番に関連付けて検査します。</summary>
+    /// <param name="capture">再生表示用の格納先。null なら検査のみ行います。</param>
+    /// <returns>他の録画と共有しない行処理。</returns>
     private static Action<string, int, DateTimeOffset, JsonElement> CreateVisitor(DebugCaptureReplay? capture)
     {
         var awaitingRender = new Dictionary<int, DiagnosticsSampleRecord>();

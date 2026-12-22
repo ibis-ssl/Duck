@@ -35,11 +35,18 @@ public sealed class TrackerProfileRequestService(
         => TrySwitch(profileName, null, requestedAt, runtimeOverrides);
 
     /// <summary>描画時点の設定がまだ有効な場合だけ画面の選択を受け付けます。</summary>
+    /// <param name="profileName">選択されたプロファイル名。</param>
+    /// <param name="displayedGeneration">画面が表示しているプロファイル世代。</param>
+    /// <returns>操作を受け付けた場合は真。</returns>
     internal bool RequestScreenProfileSwitch(string profileName, long displayedGeneration)
         => TrySwitch(profileName, displayedGeneration, null, null);
 
+    /// <summary>画面にボール設定の編集機能を出せるかを示します。</summary>
+    /// <value>追跡が有効なら真。録画中など個別操作の可否は要求受付時に判定します。</value>
     internal bool CanEditBallVisibility => options.Value.Enabled;
 
+    /// <summary>画面に表示する適用済み設定を、切り替えを待たずに取得します。</summary>
+    /// <returns>世代付きの設定値。追跡無効または切り替え中は null。</returns>
     internal BallVisibilitySettings? ReadBallVisibility()
     {
         if (!CanEditBallVisibility)
@@ -62,6 +69,10 @@ public sealed class TrackerProfileRequestService(
             effective.BallMeasurementNoise, effective.MeasurementNoiseVarianceScale);
     }
 
+    /// <summary>表示時と同じ世代であれば、入力のあった項目だけを切り替えます。</summary>
+    /// <param name="displayed">利用者が編集した画面の設定と世代。</param>
+    /// <param name="change">項目ごとの変更値。</param>
+    /// <returns>変更を適用したか、すべて既に同じ有効値なら真。</returns>
     internal bool RequestScreenBallVisibility(BallVisibilitySettings displayed, BallVisibilityChange change)
         => TrySwitch(displayed.ProfileName, displayed.ProfileGeneration, null, null, change);
 
@@ -171,19 +182,37 @@ public sealed class TrackerProfileRequestService(
         };
 }
 
+/// <summary>画面が参照する適用済みプロファイルとボール追跡の実効値。</summary>
+/// <param name="ProfileName">プロファイル名。</param>
+/// <param name="ProfileGeneration">表示元の世代。</param>
+/// <param name="OutputFloor">出力する可視度の下限（0～1）。</param>
+/// <param name="HalfLifeSeconds">可視度の半減期（秒）。</param>
+/// <param name="ProcessNoise">予測に用いるプロセスノイズ。</param>
+/// <param name="ProcessNoiseScale">予測ノイズの倍率。</param>
+/// <param name="MeasurementNoise">観測位置のノイズ。</param>
+/// <param name="MeasurementVarianceScale">観測分散の倍率。</param>
 internal sealed record BallVisibilitySettings(string ProfileName, long ProfileGeneration, double OutputFloor, double HalfLifeSeconds,
     double ProcessNoise, double ProcessNoiseScale, double MeasurementNoise, double MeasurementVarianceScale);
 
-// null はこの項目を変更しない。0 は出力下限として有効なので区別する。
+/// <summary>指定項目だけを変更する要求。null は変更なしを意味します。</summary>
+/// <param name="OutputFloor">可視度の下限（0～1）。0 は有効値です。</param>
+/// <param name="HalfLifeSeconds">正の有限値で表す半減期（秒）。</param>
+/// <param name="ProcessNoise">予測に用いる正の有限なノイズ。</param>
+/// <param name="MeasurementNoise">観測に用いる正の有限なノイズ。</param>
 internal readonly record struct BallVisibilityChange(double? OutputFloor = null, double? HalfLifeSeconds = null, double? ProcessNoise = null,
     double? MeasurementNoise = null)
 {
+    /// <summary>各指定値が有限であり、項目の許容範囲内かを示します。</summary>
     internal bool IsValid =>
         (OutputFloor is not { } floor || double.IsFinite(floor) && floor is >= 0 and <= 1) &&
         (HalfLifeSeconds is not { } seconds || double.IsFinite(seconds) && seconds > 0) &&
         (ProcessNoise is not { } noise || double.IsFinite(noise) && noise > 0) &&
         (MeasurementNoise is not { } measurement || double.IsFinite(measurement) && measurement > 0);
 
+    /// <summary>最小信頼度で観測分散を合成しても有限か調べます。</summary>
+    /// <param name="effectiveNoise">適用後の観測ノイズ。</param>
+    /// <param name="scale">観測分散の倍率。</param>
+    /// <returns>合成後の分散が有限なら真。</returns>
     internal static bool CanObserve(double effectiveNoise, double scale)
     {
         // 本体が用いる信頼度の下限で検査する。補正とカメラ間の合成では、2つの位置分散を足す。
@@ -192,6 +221,10 @@ internal readonly record struct BallVisibilityChange(double? OutputFloor = null,
         return double.IsFinite(variance + variance);
     }
 
+    /// <summary>最大の経過時間を見込んで予測分散が有限か調べます。</summary>
+    /// <param name="effectiveNoise">適用後のプロセスノイズ。</param>
+    /// <param name="scale">予測ノイズの倍率。</param>
+    /// <returns>予測で扱う分散が有限なら真。</returns>
     internal static bool CanPredict(double effectiveNoise, double scale)
     {
         // ノイズが速度分散に加わるのは時刻が進んだときだけ（最小1ns）。

@@ -10,6 +10,13 @@ namespace Tracker.DebugHost.Capture;
 /// <summary>保存の確定と再生開始の両方で、録画の内容・件数・参照の整合性を検査します。</summary>
 internal static class DebugCaptureValidation
 {
+    /// <summary>封印済み録画を開いて、書き手の識別子・件数・設定と実体を照合します。</summary>
+    /// <param name="file">封印済み一時ファイルのパス。</param>
+    /// <param name="id">期待する録画識別子。</param>
+    /// <param name="expected">種別ごとの確定件数。</param>
+    /// <param name="expectedSettings">録画時に固定した設定。</param>
+    /// <exception cref="IOException">ファイルを開けないか、読み取れません。</exception>
+    /// <exception cref="InvalidDataException">読み取った内容が録画契約に適合しません。</exception>
     internal static void Check(string file, string id, IReadOnlyDictionary<string, int> expected, JsonElement expectedSettings)
     {
         // ライブラリにパスを渡すと、OS の読取り拒否も非構造化の Binding エラーに変わる。
@@ -22,11 +29,20 @@ internal static class DebugCaptureValidation
             DebugCaptureReplay.CreateValidator(), id, expected, expectedSettings);
     }
 
-    // 受け取った行は検査途中の仮データ。最後の確定記録を検証して戻るまでは画面に渡さない。
+    /// <summary>入力を順番に一度読み、受理できる録画かを判定します。</summary>
+    /// <param name="input">呼び出し元が所有する MCAP 入力。</param>
+    /// <param name="visit">途中の行を受け取る処理。メソッドが正常終了するまで公開できません。</param>
+    /// <exception cref="InvalidDataException">確定記録・件数・参照などが一致しません。</exception>
     internal static void Visit(Stream input, Action<string, int, DateTimeOffset, JsonElement> visit) =>
         VisitMessages(ReadValidatedMessages(McapReaderFactory.OpenRecords(input, leaveOpen: true,
             options: McapReaderOptions.Strict)), visit);
 
+    /// <summary>全行を通し番号順に検査し、終了記録が一致するまで録画を確定しません。</summary>
+    /// <param name="messages">ファイルから読む順序付きの行。</param>
+    /// <param name="visit">検証途中の行を受け取る処理。</param>
+    /// <param name="id">公開前検査で照合する録画識別子。</param>
+    /// <param name="expected">公開前検査で照合する件数。</param>
+    /// <param name="expectedSettings">公開前検査で照合する設定。</param>
     private static void VisitMessages(IEnumerable<(string Topic, byte[] Data)> messages,
         Action<string, int, DateTimeOffset, JsonElement> visit,
         string? id = null, IReadOnlyDictionary<string, int>? expected = null, JsonElement? expectedSettings = null)
@@ -145,6 +161,9 @@ internal static class DebugCaptureValidation
     }
 
     // 再生する行は厳密に検査した走査から取り出し、別の読取結果に差し替えない。
+    /// <summary>同じ読み取りで構造とチャンネルを検査し、メッセージを列挙します。</summary>
+    /// <param name="scan">単一の入力から読む記録列。</param>
+    /// <returns>トピックと行の内容。終端まで列挙して初めて検査が完了します。</returns>
     private static IEnumerable<(string Topic, byte[] Data)> ReadValidatedMessages(McapChunkFlattener scan)
     {
         var channels = new Dictionary<ushort, string>();
@@ -183,6 +202,9 @@ internal static class DebugCaptureValidation
         }
     }
 
+    /// <summary>録画形式の必須設定と実効値の整合性を検査します。</summary>
+    /// <param name="s">録画中の設定行。</param>
+    /// <exception cref="InvalidDataException">設定値が録画の契約と一致しません。</exception>
     internal static void CheckSettings(JsonElement s)
     {
         s = WithLegacyCameraArrival(s);
@@ -250,6 +272,9 @@ internal static class DebugCaptureValidation
         Require(double.IsFinite(interval) && interval > 0 && double.IsFinite(distance) && distance >= 0);
     }
 
+    /// <summary>全プロファイルで先行配信項目を持たない旧録画だけを旧既定値で解釈します。</summary>
+    /// <param name="settings">保存された設定。</param>
+    /// <returns>検査に用いる設定。元の録画は変更しません。</returns>
     private static JsonElement WithLegacyCameraArrival(JsonElement settings)
     {
         const string name = "publishOnCameraArrival";
@@ -267,6 +292,12 @@ internal static class DebugCaptureValidation
         return JsonSerializer.SerializeToElement(legacy, DebugCaptureArchive.Json);
     }
 
+    /// <summary>記録行を復元し、再び同じ表現になることを照合します。</summary>
+    /// <typeparam name="T">復元対象の型。</typeparam>
+    /// <param name="row">保存された値。</param>
+    /// <param name="restore">欠落と既定値を区別するなど、照合前に補う処理。</param>
+    /// <returns>保存内容と照合できた値。</returns>
+    /// <exception cref="InvalidDataException">復元結果と元の行が一致しません。</exception>
     internal static T ReadExact<T>(JsonElement row, Action<T, JsonElement>? restore = null)
     {
         var value = row.Deserialize<T>(DebugCaptureArchive.Json);
