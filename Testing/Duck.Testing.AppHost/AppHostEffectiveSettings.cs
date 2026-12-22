@@ -21,8 +21,9 @@ internal static class AppHostEffectiveSettings
     {
         bool common = feedback == WindowsMatchFeedback.Common128;
         if (!hostNetwork && !common) return false;
-        // 従来のホストネットワーク検査は変更しない。
-        if (port is 10020 or 11003 or 11010 or 12345 or (>= 10300 and <= 10302) or (>= 50100 and <= 50110))
+        // 従来のホスト構成だけが固定指令ポートを使う。共通形式の指令は機体別。
+        if (port == 12345) return hostNetwork;
+        if (port is 10020 or 11003 or 11010 or (>= 10300 and <= 10302) or (>= 50100 and <= 50110))
             return true;
         if (!common) return false;
 

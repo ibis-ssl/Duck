@@ -584,6 +584,7 @@ public sealed class AppHostApplicationModelTests
     /// <param name="port">Simulator の入口として指定する UDP ポートです。</param>
     /// <returns>非同期の検証処理を表すタスクです。</returns>
     [Theory]
+    [InlineData(12400)]
     [InlineData(12350)]
     [InlineData(39111)]
     [InlineData(10010)]
@@ -619,7 +620,8 @@ public sealed class AppHostApplicationModelTests
     {
         var previousHost = new HashSet<int> { 10020, 11003, 11010, 12345, 10300, 10301, 10302 };
         previousHost.UnionWith(Enumerable.Range(50100, 11));
-        var common = new HashSet<int>(previousHost) { 10010, 10011, 11011, 11012, 11033, 12350, 39111 };
+        var common = new HashSet<int> { 10010, 10011, 10020, 10300, 10301, 10302, 11003, 11010, 11011, 11012, 11033, 12350, 39111 };
+        common.UnionWith(Enumerable.Range(50100, 11));
         common.UnionWith(Enumerable.Range(12400, 11));
         foreach (var first in new[] { 12360, 50200, 50300, 50400, 50900 })
             common.UnionWith(Enumerable.Range(first, 12));

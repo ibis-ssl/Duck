@@ -39,3 +39,16 @@ legacy:12350 Unhandled exception. System.InvalidOperationException: Could not re
 [VSTest counters, 5869d44]
 implementation: <Counters total="70" executed="70" passed="70" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
 normal fix verification: <Counters total="70" executed="70" passed="70" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+
+[IF-382-01 implementation, expected set corrected before product change]
+<Counters total="1" executed="1" passed="0" failed="1" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+[after product change]
+<Counters total="71" executed="71" passed="71" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+common128:12345:pass: Unhandled exception. System.InvalidOperationException: Could not read Docker Engine identity for context 'desktop-linux'. Ensure Docker Desktop is running and `docker --context desktop-linux info` succeeds. Docker CLI exited with code 1.
+common128:12400:reject: Unhandled exception. System.InvalidOperationException: Testing:Simulator:IbisPort overlaps a reserved UDP port (12400) in the shared simulation network.
+common128:12346:pass: Unhandled exception. System.InvalidOperationException: Could not read Docker Engine identity for context 'desktop-linux'. Ensure Docker Desktop is running and `docker --context desktop-linux info` succeeds. Docker CLI exited with code 1.
+legacy:12345:pass: Unhandled exception. System.InvalidOperationException: Could not read Docker Engine identity for context 'desktop-linux'. Ensure Docker Desktop is running and `docker --context desktop-linux info` succeeds. Docker CLI exited with code 1.
+common128:12350:reject: Unhandled exception. System.InvalidOperationException: Testing:Simulator:IbisPort overlaps a reserved UDP port (12350) in the shared simulation network.
+common128:39111:reject: Unhandled exception. System.InvalidOperationException: Testing:Simulator:IbisPort overlaps a reserved UDP port (39111) in the shared simulation network.
+common128:11012:reject: Unhandled exception. System.InvalidOperationException: Testing:Simulator:IbisPort overlaps a reserved UDP port (11012) in the shared simulation network.
+common128:50401:reject: Unhandled exception. System.InvalidOperationException: Testing:Simulator:IbisPort overlaps a reserved UDP port (50401) in the shared simulation network.
