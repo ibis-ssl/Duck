@@ -18,7 +18,10 @@ internal sealed class DebugCaptureArchive : IDisposable
     // 表示標本を採取してから同じ送信元の次パケットが届いても、採取時に選ばれた方を失わない。
     // パケット本体はファイルにだけ保存し、対応表には識別に必要な情報と通し番号だけ残す。
     private readonly Dictionary<SourcePacketId, uint> trackerSequences = new();
+    private AlignmentSpool? deferredAlignments;
     private readonly record struct SourcePacketId(string Source, long UtcTicks, string Digest);
+    private readonly record struct Alignment(uint SampleSequence, int SampleIndex, DateTimeOffset SampledAt,
+        string SourceKey, string SourceRole, string SourceLabel, SourcePacketId? ExpectedPacket);
     private readonly string id = Guid.NewGuid().ToString("N");
     private readonly DateTimeOffset started;
     private readonly string path;
@@ -71,20 +74,22 @@ internal sealed class DebugCaptureArchive : IDisposable
             geometry = snapshot.ComparisonSnapshot.Geometry,
             frame = snapshot.TrackedSnapshot.LatestFrame
         });
+        bool deferRemainingSources = false;
         foreach (var source in snapshot.ExternalTrackerSnapshots)
         {
             var key = Key(source.SourceRole, source.SourceUuid, source.SourceLabel, source.SourceName, source.RemoteEndpoint);
-            var expected = source.ReceivedAt?.ToUniversalTime();
-            uint trackerSequence = 0;
-            bool matched = expected is { } received && trackerSequences.TryGetValue(
-                Identify(key, received, source.Packet.ToByteArray()), out trackerSequence);
-            Write("alignment", snapshot.SampledAt, new
+            var expected = source.ReceivedAt is { } received
+                ? Identify(key, received, source.Packet.ToByteArray()) : (SourcePacketId?)null;
+            var alignment = new Alignment(sample, index, snapshot.SampledAt, key, source.SourceRole, source.SourceLabel, expected);
+            var sequence = FindTrackerSequence(expected);
+            // 未確定の表示元より後ろも遅らせ、同じ標本内では採取時の表示元の順を保つ。
+            if (deferRemainingSources || (expected is not null && sequence is null))
             {
-                sampleSequence = sample, sampleIndex = index, sourceKey = key, source.SourceRole, source.SourceLabel,
-                trackerSequence = matched ? (uint?)trackerSequence : null,
-                rule = matched ? "exact-render-source-packet" : "no-recorded-match",
-                deltaTicks = matched ? (snapshot.SampledAt - expected!.Value).Ticks : (long?)null
-            });
+                deferRemainingSources = true;
+                deferredAlignments ??= new AlignmentSpool(Path.Combine(Path.GetDirectoryName(path)!, $".duck-align-{id}.tmp"));
+                deferredAlignments.Append(new DeferredAlignment(alignment, sequence));
+            }
+            else WriteAlignment(alignment, sequence);
         }
     }
 
@@ -93,6 +98,11 @@ internal sealed class DebugCaptureArchive : IDisposable
     internal SealedCapture Seal(DateTimeOffset stopped, JsonElement expectedSettings)
     {
         if (failure is not null) throw new InvalidDataException("録画に書き込み失敗があるため確定できません。", failure);
+        // 録画の受付終了後なら、同じファイルに保存されたパケットだけで確定できる。
+        if (deferredAlignments is { } spool)
+            foreach (var (row, known) in spool.ReadVerified())
+                WriteAlignment(row, known ?? FindTrackerSequence(row.ExpectedPacket));
+
         var zero = DataKinds.ToDictionary(name => name, _ => 0);
         Write("manifest", stopped, new { schemaVersion = 1, phase = "complete", startedAt = started,
             stoppedAt = stopped.ToUniversalTime(), counts, skipped = zero, errors = zero, result = "complete" });
@@ -115,7 +125,10 @@ internal sealed class DebugCaptureArchive : IDisposable
     {
         var previous = writer;
         writer = null;
-        previous?.Dispose();
+        var spool = deferredAlignments;
+        deferredAlignments = null;
+        try { previous?.Dispose(); }
+        finally { spool?.Dispose(); }
     }
 
     private uint Write<T>(string kind, DateTimeOffset received, T data)
@@ -130,6 +143,71 @@ internal sealed class DebugCaptureArchive : IDisposable
         next = checked(next + 1);
         if (counts.ContainsKey(kind)) counts[kind] = checked(counts[kind] + 1);
         return sequence;
+    }
+
+    private uint? FindTrackerSequence(SourcePacketId? packet) =>
+        packet is { } id && trackerSequences.TryGetValue(id, out uint sequence) ? sequence : null;
+
+    private void WriteAlignment(Alignment row, uint? trackerSequence) =>
+        Write("alignment", row.SampledAt, new
+        {
+            row.SampleSequence, row.SampleIndex, row.SourceKey, row.SourceRole, row.SourceLabel, trackerSequence,
+            rule = trackerSequence is not null ? "exact-render-source-packet" : "no-recorded-match",
+            deltaTicks = trackerSequence is not null && row.ExpectedPacket is { } expected
+                ? row.SampledAt.UtcTicks - expected.UtcTicks : (long?)null
+        });
+
+    private readonly record struct DeferredAlignment(Alignment Row, uint? KnownSequence);
+
+    // 未確定の行だけを一時ファイルに順次退避する。完成 MCAP 以外には依存しない。
+    private sealed class AlignmentSpool(string filePath) : IDisposable
+    {
+        private readonly FileStream stream = Open(filePath);
+        private readonly IncrementalHash digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+
+        internal void Append(DeferredAlignment alignment)
+        {
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(alignment, Json);
+            stream.Write(bytes);
+            stream.Write("\n"u8);
+            digest.AppendData(bytes);
+            digest.AppendData("\n"u8);
+        }
+
+        internal IEnumerable<DeferredAlignment> ReadVerified()
+        {
+            stream.Position = 0;
+            if (!SHA256.HashData(stream).AsSpan().SequenceEqual(digest.GetHashAndReset()))
+                throw new InvalidDataException("未確定の対応表が書き込んだ内容と一致しません。");
+
+            stream.Position = 0;
+            using var reader = new StreamReader(stream, leaveOpen: true);
+            while (reader.ReadLine() is { } line)
+                yield return JsonSerializer.Deserialize<DeferredAlignment>(line, Json);
+        }
+
+        private static FileStream Open(string filePath)
+        {
+            var options = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew, Access = FileAccess.ReadWrite, Share = FileShare.None,
+                Options = FileOptions.SequentialScan | (OperatingSystem.IsWindows() ? FileOptions.DeleteOnClose : FileOptions.None)
+            };
+            if (!OperatingSystem.IsWindows())
+                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            var file = new FileStream(filePath, options);
+            if (OperatingSystem.IsWindows()) return file;
+            // Unix は開いたまま名前を消せる。異常終了後も一時データを録画先に残さない。
+            try { File.Delete(filePath); }
+            catch { file.Dispose(); throw; }
+            return file;
+        }
+
+        public void Dispose()
+        {
+            try { stream.Dispose(); }
+            finally { digest.Dispose(); }
+        }
     }
 
     private static SourcePacketId Identify(string source, DateTimeOffset time, ReadOnlySpan<byte> bytes) =>

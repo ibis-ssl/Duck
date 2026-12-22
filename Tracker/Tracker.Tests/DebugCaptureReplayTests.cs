@@ -69,6 +69,98 @@ public sealed partial class DebugCaptureArchiveTests
         finally { File.SetAttributes(copy, FileAttributes.Normal); }
     }
 
+    /// <summary>同じ送信元・受信時刻・パケットを復元し、記録順や似た別パケットを対応の根拠にしません。</summary>
+    [Theory]
+    [InlineData("before")]
+    [InlineData("after")]
+    [InlineData("missing")]
+    [InlineData("other-time")]
+    [InlineData("other-source")]
+    [InlineData("other-payload")]
+    public void ReplayMatchesOnlyTheExactExternalFrameRecordedBeforeOrAfterTheSample(string order)
+    {
+        var (recorder, _) = Create();
+        using (recorder)
+        {
+            recorder.SetRecording(true);
+            var t = DateTimeOffset.UtcNow;
+            const string endpoint = "127.0.0.1:1";
+            var packet = new TrackerWrapperPacket
+                { SourceName = "ER", Uuid = "a", TrackedFrame = new TrackedFrame { FrameNumber = 5 } };
+            packet.TrackedFrame.Balls.Add(new TrackedBall { Pos = new global::Vector3 { X = .6f }, Visibility = 1 });
+            var source = new ExternalTrackerReadSideSnapshot(packet, t, "external", "ER", "ER", "a", endpoint);
+            var other = packet.Clone();
+            other.Uuid = "b";
+            other.TrackedFrame.FrameNumber = 6;
+            const string otherEndpoint = "127.0.0.1:3";
+            recorder.CapturePacket(other, t, otherEndpoint, "external", "ER");
+            if (order == "before") recorder.CapturePacket(packet, t, endpoint, "external", "ER");
+
+            foreach (int tick in new[] { 1, 2 })
+                recorder.CaptureSample(() => VisionLiveDisplayRenderSnapshot.Empty with
+                {
+                    SampledAt = t.AddMilliseconds(tick), RenderTickId = tick,
+                    ExternalTrackerSnapshots = [source, source with { Packet = other, SourceUuid = "b", RemoteEndpoint = otherEndpoint }]
+                });
+
+            if (order == "after") recorder.CapturePacket(packet, t, endpoint, "external", "ER");
+            if (order == "other-time") recorder.CapturePacket(packet, t.AddTicks(1), endpoint, "external", "ER");
+            if (order == "other-source") recorder.CapturePacket(packet, t, "127.0.0.1:2", "external", "ER");
+            if (order == "other-payload")
+            {
+                var changed = packet.Clone();
+                changed.TrackedFrame.Balls[0].Pos.X = 2f;
+                recorder.CapturePacket(changed, t, endpoint, "external", "ER");
+            }
+            recorder.SetRecording(false);
+        }
+
+        var reader = CreateReplayReader(folder);
+        var capturePath = Assert.Single(Directory.GetFiles(folder));
+        Assert.EndsWith(".mcap", capturePath);
+        var result = reader.ReadFile(capturePath);
+        Assert.Null(result.Error);
+        var replay = Assert.IsType<DebugCaptureReplay>(result.Capture);
+        Assert.Equal(2, replay.Samples.Count);
+        foreach (var sample in replay.Samples)
+            Assert.Collection(sample.Sources, frame =>
+            {
+                if (order is "before" or "after")
+                {
+                    Assert.NotNull(frame.Sequence);
+                    Assert.Equal(TimeSpan.FromMilliseconds(sample.Observation.SampleIndex + 1).Ticks, frame.DeltaTicks);
+                    Assert.Equal(5u, frame.Packet!.Frame!.FrameNumber);
+                    Assert.Equal(.6f, Assert.Single(frame.Packet.Frame.Balls).Pos.X);
+                }
+                else
+                {
+                    Assert.Null(frame.Sequence);
+                    Assert.Null(frame.DeltaTicks);
+                    Assert.Null(frame.Packet);
+                }
+            }, known => Assert.Equal(6u, known.Packet!.Frame!.FrameNumber));
+    }
+
+    /// <summary>対応待ちの比較元がある録画を確定せずに閉じても、一時の対応表を残しません。</summary>
+    [Fact]
+    public void AbandonedCaptureWithDeferredAlignmentLeavesOnlyItsPartialRecording()
+    {
+        var (recorder, _) = Create();
+        using (recorder)
+        {
+            recorder.SetRecording(true);
+            var received = DateTimeOffset.UtcNow;
+            var packet = new TrackerWrapperPacket { SourceName = "ER", Uuid = "a", TrackedFrame = new TrackedFrame { FrameNumber = 5 } };
+            recorder.CaptureSample(() => VisionLiveDisplayRenderSnapshot.Empty with
+            {
+                SampledAt = received.AddTicks(1),
+                ExternalTrackerSnapshots = [new ExternalTrackerReadSideSnapshot(packet, received, "external", "ER", "ER", "a", "127.0.0.1:1")]
+            });
+        }
+
+        Assert.EndsWith(".mcap.partial", Assert.Single(Directory.GetFiles(folder)));
+    }
+
     /// <summary>追跡フレームの元観測を、任意項目の未設定と明示 0 を区別して復元します。</summary>
     [Theory]
     [InlineData("absent")]
