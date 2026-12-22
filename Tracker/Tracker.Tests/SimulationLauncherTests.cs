@@ -30,8 +30,8 @@ public sealed class SimulationLauncherTests
         var common = Plan(["--play-match", "--feedback-profile", "common128"]);
         Assert.Equal(new[] {
             "ghcr.io/ibis-ssl/framework-simulatorcli:c7a7f7d",
-            "ghcr.io/ibis-ssl/orion-cm4-sim:cb33cccad854efe522dc6496f834dfa8ce8e8b4d",
-            "ghcr.io/ibis-ssl/crane:match-70e45a6c4f7fbd05faff7b545927c40d7c2fd4f7",
+            "ghcr.io/ibis-ssl/orion-cm4-sim:5bd75c01a3bdb1aeacdf6a7e76524c623d841ba6",
+            "ghcr.io/ibis-ssl/crane:match-20ea45aa78a973d7e7accabe59296f800bfa986c",
         }, common.Except(baseline));
         Assert.Equal(3, common.Zip(baseline).Count(pair => pair.First != pair.Second));
         Assert.Equal(baseline.Length, common.Length);

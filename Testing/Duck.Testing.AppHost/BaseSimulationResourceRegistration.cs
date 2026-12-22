@@ -542,6 +542,8 @@ internal static class BaseSimulationResourceRegistration
         {
             ["CRANE_TARGET_PORT"] = commonFeedback ? "12400" : useCm4Simulator ? "12345" : options.SimulatorIbisPort,
         };
+        // 現行 Crane の既定は ER-FORCE 指定。標準試合の 11010 には Duck だけが送る。
+        if (commonFeedback) craneEnvironment["CRANE_TRACKER_SOURCE"] = "port";
         if (cranePlannerArgument.Length > 0)
         {
             craneEnvironment["PLANNER"] = options.CranePlanner;

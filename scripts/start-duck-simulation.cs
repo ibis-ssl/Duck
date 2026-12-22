@@ -3062,12 +3062,12 @@ internal static class FixedMatchDocker
     /// <summary>標準試合の取得処理と実際の起動で同じイメージを選びます。共通通信の三つの版は分離しません。</summary>
     internal static ImageSettings ResolveWindowsMatchImages(WindowsMatchFeedback feedback, string? configuredCraneTag)
     {
-        const string commonCrane = "match-70e45a6c4f7fbd05faff7b545927c40d7c2fd4f7";
+        const string commonCrane = "match-20ea45aa78a973d7e7accabe59296f800bfa986c";
         return feedback switch
         {
             WindowsMatchFeedback.Legacy => new(SimulatorTag, Cm4Tag, ResolveWindowsMatchCraneTag(configuredCraneTag), GameControllerTag),
             WindowsMatchFeedback.Common128 when configuredCraneTag is null or commonCrane =>
-                new("c7a7f7d", "cb33cccad854efe522dc6496f834dfa8ce8e8b4d", commonCrane, GameControllerTag),
+                new("c7a7f7d", "5bd75c01a3bdb1aeacdf6a7e76524c623d841ba6", commonCrane, GameControllerTag),
             _ => throw new InvalidDataException("The common128 feedback profile requires its matching Crane image."),
         };
     }

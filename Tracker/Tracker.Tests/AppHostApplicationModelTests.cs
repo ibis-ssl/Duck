@@ -580,6 +580,25 @@ public sealed class AppHostApplicationModelTests
         Assert.Contains(otherModeKey, exception.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>共通形式で購読・返信に使うポートと Simulator の入口の重複を起動前に拒否します。</summary>
+    /// <param name="port">Simulator の入口として指定する UDP ポートです。</param>
+    /// <returns>非同期の検証処理を表すタスクです。</returns>
+    [Theory]
+    [InlineData(12360)]
+    [InlineData(12371)]
+    [InlineData(50900)]
+    [InlineData(50911)]
+    public async Task Common128RejectsSubscriptionPortOverlap(int port)
+    {
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => CreateAppHostAsync(
+            "--Testing:WindowsMatch:FeedbackProfile=common128",
+            "--Testing:WindowsMatch:ResultDirectory=unused",
+            "--Testing:RuntimeHostOnWindows=true",
+            "--Testing:Crane:Planner=visibility_graph",
+            $"--Testing:Simulator:IbisPort={port}"));
+        Assert.Contains("Testing:Simulator:IbisPort overlaps", error.Message);
+    }
+
     /// <summary>Game Controller 付き Vision モードが標準構成と同じ既定の所有ロックを使い、二重起動を防ぐことを確認します。</summary>
     /// <returns>非同期の検証処理を表すタスクです。</returns>
     [Fact]

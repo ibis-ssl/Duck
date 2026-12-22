@@ -750,7 +750,7 @@ public sealed class BaseSimulationResourceRegistrationTests
                 Assert.Equal("tigersmannheim/sumatra:latest", services["tigers-blue"].Image);
                 Assert.Equal("tigersmannheim/auto-referee:latest", services["autoref-tigers"].Image);
                 var yaml = compose.RenderYaml();
-                var craneReference = common ? "ghcr.io/ibis-ssl/crane:match-70e45a6c4f7fbd05faff7b545927c40d7c2fd4f7" : "ghcr.io/ibis-ssl/crane:scenario-develop";
+                var craneReference = common ? "ghcr.io/ibis-ssl/crane:match-20ea45aa78a973d7e7accabe59296f800bfa986c" : "ghcr.io/ibis-ssl/crane:scenario-develop";
                 Assert.Equal(craneReference, services["crane"].Image);
                 Assert.Contains(services["crane"].Command,
                     command => command.EndsWith($" {expectedCraneRecordingArgument}", StringComparison.Ordinal));
@@ -794,6 +794,10 @@ public sealed class BaseSimulationResourceRegistrationTests
                     Assert.DoesNotContain("--in-port", cm4);
                     Assert.DoesNotContain("--feedback-relay-port-base", cm4);
                     Assert.DoesNotContain("feedback_format:=", yaml);
+                    Assert.Equal("port", services["crane"].Environment["CRANE_TRACKER_SOURCE"]);
+                    Assert.True(services["crane"].SharesOwnerNamespace);
+                    Assert.True(services["simulator"].SharesOwnerNamespace);
+                    Assert.False(services["cm4-sim"].SharesOwnerNamespace);
                     var simulator = services["simulator"].Command;
                     Assert.Contains(simulator.Zip(simulator.Skip(1)), pair => pair == ("--ibis-feedback-format", "common"));
                 }
@@ -801,6 +805,7 @@ public sealed class BaseSimulationResourceRegistrationTests
                 {
                     Assert.Contains(cm4.Zip(cm4.Skip(1)), pair => pair == ("--in-port", "12345"));
                     Assert.Contains("feedback_format:=legacy", yaml);
+                    Assert.DoesNotContain("CRANE_TRACKER_SOURCE", services["crane"].Environment.Keys);
                     Assert.Contains("--feedback-relay-port-base", yaml);
                     Assert.Contains("50800", yaml);
                     Assert.DoesNotContain("--ibis-feedback-format", services["simulator"].Command);

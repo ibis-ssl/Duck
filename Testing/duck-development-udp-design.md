@@ -127,7 +127,10 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-match --feedback-pr
 | --- | --- | --- |
 | Crane の指令を CM4 が受信 | `12345/UDP` | `12400 + 機体 ID` の UDP ポート |
 | Simulator から CM4 への応答 | `50100 + 機体 ID` | 128 バイトの共通形式を `50100 + 機体 ID` で受信 |
-| CM4 から Crane への帰還 | `50800 + 機体 ID` | 128 バイトの共通形式で `50100 + 機体 ID` へ再配信。`50800` 起点は使わない |
+| Crane から CM4 への購読 | なし | Crane の受信ソケットから `127.0.0.1:(12360 + 機体 ID)` に送信 |
+| CM4 から Crane への帰還 | `50800 + 機体 ID` へ再配信 | 購読元のソケット（`50900 + 機体 ID`）へ 128 バイトをユニキャスト |
+
+`common128` の Crane は `CRANE_TRACKER_SOURCE=port` を使います。標準試合では `11010` に Duck だけが送り、TIGERs の追跡結果は別ポートです。購読には既存の共有ネットワーク名前空間を使い、Windows 側のポート追加は不要です。
 
 `--feedback-profile` は Windows 標準試合専用です。Docker 内の試合や Windows 診断との併用、値の不足や誤記、重複指定を拒否します。
 
