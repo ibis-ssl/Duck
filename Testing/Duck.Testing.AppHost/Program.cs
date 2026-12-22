@@ -854,15 +854,9 @@ var craneTargetAddressSettings = CraneTargetAddressSettings.FromConfiguration(
     useMode4PacketAdapter: useMode4PacketAdapter,
     useComposeProfile: hostRuntimeDockerPeripherals || useHelperFreeStandardCompose);
 var simulatorIbisPortNumber = AppHostEffectiveSettings.ReadSimulatorPort(simulatorIbisPort);
-if ((useComposeHostNetworking || windowsFeedback == WindowsMatchFeedback.Common128) &&
-    (simulatorIbisPortNumber is 10020 or 11003 or 11010 or 12345 or >= 10300 and <= 10302 or >= 50100 and <= 50110 ||
-     // CM4 は ID 0～10、Crane は max_robot_id=11 を含む範囲で購読・受信する。
-     windowsFeedback == WindowsMatchFeedback.Common128 && simulatorIbisPortNumber is
-         (>= 12360 and <= 12371) or (>= 12400 and <= 12410) or (>= 50900 and <= 50911)))
-{
+if (AppHostEffectiveSettings.IsReservedSimulatorPort(simulatorIbisPortNumber, useComposeHostNetworking, windowsFeedback))
     throw new InvalidOperationException(
-        "Testing:Simulator:IbisPort overlaps a Vision, Tracker, referee, simulator-control, CM4-command or robot-feedback UDP port in the shared host network.");
-}
+        $"Testing:Simulator:IbisPort overlaps a reserved UDP port ({simulatorIbisPortNumber}) in the shared simulation network.");
 var craneFixtureSettings = CraneFixtureSettings.FromConfiguration(builder.Configuration);
 // Resolve the active engine before registering DCP ownership/readiness observers.
 // This is read-only Docker metadata access; it does not change the selected context.

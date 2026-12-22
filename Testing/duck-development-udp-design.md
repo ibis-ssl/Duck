@@ -147,7 +147,17 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-match --feedback-pr
 
 環境変数では設定名の `:` を `__` に置き換えます。例えば `Testing__VisionSimulationOnly=true` が残っていると、AppHost は競合した設定名を表示し、資源を登録する前に停止します。別の構成に切り替えて続行しません。
 
-旧形式の強制指定、対応外のイメージ、予約済み UDP ポートとの重複も拒否します。
+旧形式の強制指定、対応外のイメージも拒否します。
+
+**Simulator 指令入力のポート**（`Testing:Simulator:IbisPort`、既定 `12346`）は、`common128` の共有ネットワークで次の固定 UDP と重複すると Docker の起動前に拒否します。
+
+| 用途 | 予約ポート |
+| --- | --- |
+| Vision、審判、追跡、録画、Linux 側の転送 | `10010`、`10011`、`10020`、`11003`、`11010–11012`、`11033`、`39111` |
+| Simulator 制御、CM4 指令・設定・購読 | `10300–10302`、`12345`、`12350`、`12360–12371`、`12400–12410` |
+| Simulator の帰還、Crane の機体状態・診断・駆動状態・購読返信 | `50100–50110`、`50200–50211`、`50300–50311`、`50400–50411`、`50900–50911` |
+
+範囲の末尾は、[CM4 の担当 ID（0～10）](https://github.com/ibis-ssl/crane/blob/20ea45aa/docker/scenario/docker-compose.yaml#L46-L53) と [Crane の受信 ID（11 を含む）](https://github.com/ibis-ssl/crane/blob/20ea45aa/crane_robot_receiver/src/robot_receiver_node.cpp#L443-L477) に合わせています。Windows 側だけの `39109` や `39113`、TCP 専用ポートはこの UDP 検査の対象外です。`legacy` の起動条件は変えません。外部プロセスによる占有や OS が動的に選ぶポートの空きは保証しません。
 
 共通形式を選んだ実行の `startup-mode-*.txt` には `windows_match_feedback_profile=common128` が残ります。この記録は、実通信の成功を示しません。
 
