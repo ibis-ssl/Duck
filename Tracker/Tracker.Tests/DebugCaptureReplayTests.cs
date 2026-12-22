@@ -137,6 +137,79 @@ public sealed partial class DebugCaptureArchiveTests
         Assert.False(ball.HasArea);
     }
 
+    /// <summary>再生できない内容は完成名にせず、失敗した録画を終了した後に新規録画できます。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void UnreplayableSampleCannotBePublished(bool missingCoordinate)
+    {
+        var (r, _) = Create();
+        using var recorder = r;
+        recorder.SetRecording(true);
+        var path = Assert.Single(Directory.GetFiles(folder, "*.mcap.partial"));
+        var t = DateTimeOffset.UtcNow;
+        var detection = CreateSourceDetection("absent");
+        if (missingCoordinate)
+        {
+            detection.Balls[0].ClearX();
+        }
+        else
+        {
+            var other = CreateSourceDetection("absent");
+            other.Balls[0].X += 1;
+            recorder.Capture(VisionDatagram(other), new IPEndPoint(IPAddress.Loopback, 10006), t);
+        }
+
+        var snapshot = VisionLiveDisplayRenderSnapshot.Empty;
+        recorder.CaptureSample(() => snapshot with
+        {
+            SampledAt = t,
+            TrackedSnapshot = new TrackedSnapshot(new TrackerFrame
+            {
+                FrameNumber = 1,
+                SourceDetections = [detection],
+                ProcessedAtNs = t.AddMilliseconds(2).ToUnixTimeMilliseconds() * 1_000_000L
+            }, t, "default", 0, 0)
+        });
+
+        Assert.Throws<InvalidDataException>(() => recorder.SetRecording(false));
+        Assert.Empty(Directory.GetFiles(folder, "*.mcap"));
+        Assert.Equal(path, Assert.Single(Directory.GetFiles(folder, "*.mcap.partial")));
+        var failed = File.ReadAllBytes(path);
+        Assert.Throws<InvalidDataException>(() => recorder.SetRecording(false));
+        recorder.EndWithoutSaving();
+        recorder.SetRecording(true);
+        recorder.SetRecording(false);
+
+        Assert.Equal(failed, File.ReadAllBytes(path));
+        var complete = Assert.Single(Directory.GetFiles(folder, "*.mcap"));
+        Assert.NotNull(CreateReplayReader(folder).ReadFile(complete).Capture);
+    }
+
+    /// <summary>同じ表示で前後のボタンを続けて押しても、標本番号は先頭と末尾の範囲内に保たれます。</summary>
+    [Fact]
+    public async Task RepeatedStepFromSameRenderStaysWithinSamples()
+    {
+        var path = RecordFixture(samples: 2);
+        await using var services = CreateDiagnosticsServices(CreateReplayReader(folder), new FieldCanvasScript());
+        await using var page = new ReplayPageRenderer(services);
+        await page.Dispatcher.InvokeAsync(async () =>
+        {
+            await page.Show();
+            await page.Select(path);
+
+            await page.RepeatStepFromSameRender("次へ");
+            var last = page.Read();
+            Assert.Contains("診断標本 2 / 2", last.Text);
+            Assert.Equal(["20", "0"], Assert.Single(last.BallRows)[1..]);
+
+            await page.RepeatStepFromSameRender("前へ");
+            var first = page.Read();
+            Assert.Contains("診断標本 1 / 2", first.Text);
+            Assert.Equal(["10", "0"], Assert.Single(first.BallRows)[1..]);
+        });
+    }
+
     /// <summary>最初の採取前に終了した録画は、同じ形式で設定と標本なしを表示します。</summary>
     [Fact]
     public async Task EmptyCaptureShowsSettingsAndNoSamplesRatherThanAnEmptyDiagnosticsLog()
@@ -538,6 +611,15 @@ public sealed partial class DebugCaptureArchiveTests
             var button = Elements(Frames(root), "button").Single(e => e.Any(f => Text(f).Trim() == "次へ"));
             Assert.DoesNotContain(button, f => HasAttribute(f, "disabled", true));
             return DispatchEventAsync(Handler(button, "onclick"), null, new MouseEventArgs());
+        }
+
+        public async Task RepeatStepFromSameRender(string label)
+        {
+            var button = Elements(Frames(root), "button").Single(e => e.Any(f => Text(f).Trim() == label));
+            Assert.DoesNotContain(button, f => HasAttribute(f, "disabled", true));
+            var handler = Handler(button, "onclick");
+            await DispatchEventAsync(handler, null, new MouseEventArgs());
+            await DispatchEventAsync(handler, null, new MouseEventArgs());
         }
 
         public (string Text, bool Slider, bool Field, string[][] BallRows) Read()

@@ -15,7 +15,8 @@ public sealed class DebugCaptureReplay
     private static readonly JsonSerializerOptions GeometryJson = new(DebugCaptureArchive.Json)
         { PreferredObjectCreationHandling = JsonObjectCreationHandling.Populate };
     internal JsonElement Settings { get; private set; }
-    internal IReadOnlyList<Sample> Samples { get; private init; } = [];
+    private readonly List<Sample> samples = [];
+    internal IReadOnlyList<Sample> Samples => samples;
     internal double BallGate => Settings.GetProperty("ballDistanceGateMeters").GetDouble();
 
     internal sealed class Sample(DiagnosticsSampleRecord observation)
@@ -34,16 +35,24 @@ public sealed class DebugCaptureReplay
 
     internal static DebugCaptureReplay Read(McapReaderFactory reader)
     {
-        var samples = new List<Sample>();
-        var capture = new DebugCaptureReplay { Samples = samples };
+        var capture = new DebugCaptureReplay();
+        DebugCaptureValidation.Visit(reader, CreateVisitor(capture));
+        return capture;
+    }
+
+    internal static Action<string, int, DateTimeOffset, JsonElement> CreateValidator() => CreateVisitor(null);
+
+    private static Action<string, int, DateTimeOffset, JsonElement> CreateVisitor(DebugCaptureReplay? capture)
+    {
+        var awaitingRender = new Dictionary<int, DiagnosticsSampleRecord>();
         var packets = new Dictionary<int, Packet>();
         var vision = new DebugCaptureVisionEvidence();
-        DebugCaptureValidation.Visit(reader, (kind, sequence, utc, data) =>
+        return (kind, sequence, utc, data) =>
         {
             switch (kind)
             {
                 case "settings":
-                    capture.Settings = data.Clone();
+                    if (capture is not null) capture.Settings = data.Clone();
                     break;
                 case "vision":
                     vision.Observe(data, utc);
@@ -58,7 +67,7 @@ public sealed class DebugCaptureReplay
                         snapshot.TrackedFrameNumber != fromPacket.TrackedFrameNumber || snapshot.TrackedFrameTimestampNs != fromPacket.TrackedFrameTimestampNs ||
                         !JsonElement.DeepEquals(data.GetProperty("semanticSummary"), JsonSerializer.SerializeToElement(fromPacket, DebugCaptureArchive.Json)))
                         throw new InvalidDataException("外部追跡の生パケットと保存された座標・送信元が一致しません。");
-                    packets.Add(sequence, new Packet(fromPacket, packet.TrackedFrame));
+                    if (capture is not null) packets.Add(sequence, new Packet(fromPacket, packet.TrackedFrame));
                     break;
                 case "sample":
                     var obs = DebugCaptureValidation.ReadExact<DiagnosticsSampleRecord>(data);
@@ -66,34 +75,44 @@ public sealed class DebugCaptureReplay
                         !HasCoordinates(obs.RawSemanticSummary) || (obs.TrackedSemanticSummary is not null && !HasCoordinates(obs.TrackedSemanticSummary)) ||
                         obs.WorldFrameCommitted != (obs.TrackedSemanticSummary is not null))
                         throw new InvalidDataException("未対応の診断標本です。");
-                    samples.Add(new Sample(obs));
+                    if (capture is null) awaitingRender.Add(obs.SampleIndex, obs);
+                    else capture.samples.Add(new Sample(obs));
                     break;
                 case "render":
-                    var sample = samples[data.GetProperty("sampleIndex").GetInt32()];
+                    var index = data.GetProperty("sampleIndex").GetInt32();
+                    var sample = capture?.samples[index];
+                    var observation = sample?.Observation ?? awaitingRender[index];
+                    if (sample is null) awaitingRender.Remove(index);
                     var savedGeometry = data.GetProperty("geometry");
-                    sample.Geometry = savedGeometry.Deserialize<SSL_GeometryData>(GeometryJson);
-                    if (sample.Geometry is not null)
+                    var geometry = savedGeometry.Deserialize<SSL_GeometryData>(GeometryJson);
+                    if (geometry is not null)
                     {
-                        RestorePresence(sample.Geometry, savedGeometry, allowMissingRequired: true);
-                        if (!JsonElement.DeepEquals(savedGeometry, JsonSerializer.SerializeToElement(sample.Geometry, DebugCaptureArchive.Json)))
+                        RestorePresence(geometry, savedGeometry, allowMissingRequired: true);
+                        if (!JsonElement.DeepEquals(savedGeometry, JsonSerializer.SerializeToElement(geometry, DebugCaptureArchive.Json)))
                             throw new InvalidDataException("録画したフィールド形状の項目が欠落または矛盾しています。");
                     }
                     var savedFrame = data.GetProperty("frame");
-                    sample.Frame = savedFrame.ValueKind == JsonValueKind.Null ? null :
+                    var frame = savedFrame.ValueKind == JsonValueKind.Null ? null :
                         DebugCaptureValidation.ReadExact<TrackerFrame>(savedFrame, RestoreFramePresence);
-                    if (sample.Observation.WorldFrameCommitted != (sample.Frame is not null) ||
-                        (sample.Frame is { } frame && (frame.Balls is null || frame.Robots is null ||
+                    if (observation.WorldFrameCommitted != (frame is not null) ||
+                        (frame is not null && (frame.Balls is null || frame.Robots is null ||
                             frame.Balls.Any(b => b is null) || frame.Robots.Any(r => r is null))) ||
-                        sample.Observation.RenderTickId != data.GetProperty("renderTickId").GetInt64() ||
-                        sample.Observation.RenderFrameNumber != sample.Frame?.FrameNumber)
+                        observation.RenderTickId != data.GetProperty("renderTickId").GetInt64() ||
+                        observation.RenderFrameNumber != frame?.FrameNumber)
                         throw new InvalidDataException("診断標本と描画フレームが一致しません。");
-                    if (sample.Frame is { } own)
+                    if (frame is not null)
                     {
                         if (!JsonElement.DeepEquals(
-                            JsonSerializer.SerializeToElement(sample.Observation.TrackedSemanticSummary, DebugCaptureArchive.Json),
-                            JsonSerializer.SerializeToElement(DiagnosticsSampleRecord.CreateTrackedSemanticSummary(own), DebugCaptureArchive.Json)))
+                            JsonSerializer.SerializeToElement(observation.TrackedSemanticSummary, DebugCaptureArchive.Json),
+                            JsonSerializer.SerializeToElement(DiagnosticsSampleRecord.CreateTrackedSemanticSummary(frame), DebugCaptureArchive.Json)))
                             throw new InvalidDataException("自前の追跡標本の座標と、描画フレームが一致しません。");
-                        vision.Check(own);
+                        vision.Check(frame);
+                    }
+
+                    if (sample is not null)
+                    {
+                        sample.Geometry = geometry;
+                        sample.Frame = frame;
                     }
                     break;
                 case "alignment":
@@ -102,15 +121,17 @@ public sealed class DebugCaptureReplay
                     var parts = key.Split(TrackerSourceIdentity.KeySeparator);
                     if (parts.Length != 4 || parts[0] != data.GetProperty("sourceRole").GetString() || parts[1] != data.GetProperty("sourceLabel").GetString())
                         throw new InvalidDataException("外部の表示元と対応表の識別子が一致しません。");
-                    var displayName = $"{parts[1]}（{parts[0]} / UUID: {parts[2]} / 送信元: {parts[3]}）";
-                    samples[data.GetProperty("sampleIndex").GetInt32()].Sources.Add(new Source(
-                        key, displayName,
-                        reference, data.GetProperty("deltaTicks").Deserialize<long?>(),
-                        reference is int n ? packets[n] : null));
+                    if (capture is not null)
+                    {
+                        var displayName = $"{parts[1]}（{parts[0]} / UUID: {parts[2]} / 送信元: {parts[3]}）";
+                        capture.samples[data.GetProperty("sampleIndex").GetInt32()].Sources.Add(new Source(
+                            key, displayName,
+                            reference, data.GetProperty("deltaTicks").Deserialize<long?>(),
+                            reference is int n ? packets[n] : null));
+                    }
                     break;
             }
-        });
-        return capture;
+        };
     }
 
     private static bool HasCoordinates(TrackerPacketSnapshotSemanticSummary? s) =>

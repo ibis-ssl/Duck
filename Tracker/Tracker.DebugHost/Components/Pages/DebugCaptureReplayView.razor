@@ -113,8 +113,19 @@
     private int index;
     private CancellationTokenSource? playback;
 
-    private void Previous() { Stop(); index--; }
-    private void Next() { Stop(); index++; }
+    private void Previous()
+    {
+        if (index <= 0) return;
+        Stop();
+        index--;
+    }
+
+    private void Next()
+    {
+        if (index >= Recording.Samples.Count - 1) return;
+        Stop();
+        index++;
+    }
     private void Seek(ChangeEventArgs e)
     {
         Stop();

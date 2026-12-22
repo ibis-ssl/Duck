@@ -18,7 +18,7 @@ internal static class DebugCaptureValidation
         var declared = ReadValidatedChannels(McapReaderFactory.OpenRecords(stream, leaveOpen: true, options: McapReaderOptions.Strict));
         stream.Position = 0;
         using var messages = McapReaderFactory.OpenMessages(stream, new McapMessageFilter(), leaveOpen: true);
-        VisitMessages(declared, messages.ReadMessages(), null, id, expected, expectedSettings);
+        VisitMessages(declared, messages.ReadMessages(), DebugCaptureReplay.CreateValidator(), id, expected, expectedSettings);
     }
 
     // 受け取った行は検査途中の仮データ。最後の確定記録を検証して戻るまでは画面に渡さない。
@@ -29,7 +29,7 @@ internal static class DebugCaptureValidation
     }
 
     private static void VisitMessages(IEnumerable<string> declared, IEnumerable<McapMessage> messages,
-        Action<string, int, DateTimeOffset, JsonElement>? visit,
+        Action<string, int, DateTimeOffset, JsonElement> visit,
         string? id = null, IReadOnlyDictionary<string, int>? expected = null, JsonElement? expectedSettings = null)
     {
         var kinds = DebugCaptureArchive.DataKinds;
@@ -127,7 +127,7 @@ internal static class DebugCaptureValidation
                     }
                 }
             }
-            visit?.Invoke(kind, n, utc, data);
+            visit(kind, n, utc, data);
         }
         Require(complete && counts["settings"] == 1 && counts["sample"] == counts["render"], "確定記録・設定・描画標本が不足しています。");
     }
