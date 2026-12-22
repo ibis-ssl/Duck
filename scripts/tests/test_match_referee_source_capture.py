@@ -85,7 +85,7 @@ class MatchPublishContextGateTests(unittest.TestCase):
         from verify_aspire_match_publish_contexts import verify_contexts, REQUIRED_OUTPUTS
         for project, relative in (
             ("Tracker/Tracker.RuntimeHost", "Tracker.RuntimeHost.deps.json"),
-            ("Tracker/Tracker.RuntimeHost", "appsettings.json"),
+            ("Tracker/Tracker.RuntimeHost", "appsettings.yaml"),
             ("Tracker/Tracker.RuntimeHost", "Dockerfile"),
             ("Testing/Duck.Testing.RefereeDriver.Host", "Duck.Testing.RefereeDriver.Host.dll"),
             ("Testing/Duck.Testing.RefereeDriver.Host", "Duck.Testing.RefereeDriver.Host.deps.json"),
@@ -311,7 +311,7 @@ class MatchRefereeSourceCaptureTests(unittest.TestCase):
         context_checker = (repository / "scripts" / "verify_aspire_match_publish_contexts.py").read_text(encoding="utf-8")
         self.assertIn("Tracker.RuntimeHost.deps.json", context_checker)
         self.assertIn("Tracker.RuntimeHost.runtimeconfig.json", context_checker)
-        self.assertIn("appsettings.json", context_checker)
+        self.assertIn("appsettings.yaml", context_checker)
         self.assertIn("Duck.Testing.RefereeDriver.Host.deps.json", context_checker)
         self.assertIn("Duck.Testing.RefereeDriver.Host.runtimeconfig.json", context_checker)
 
