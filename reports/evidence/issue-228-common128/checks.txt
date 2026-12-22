@@ -1,0 +1,41 @@
+[implementation, 5869d44, 17 AppHost launches]
+common128:12350 rejected before Docker identity
+common128:39111 rejected before Docker identity
+common128:11012 rejected before Docker identity
+common128:50401 rejected before Docker identity
+common128:50211 rejected before Docker identity
+common128:50311 rejected before Docker identity
+common128:11033 rejected before Docker identity
+common128:10010 rejected before Docker identity
+common128:10011 rejected before Docker identity
+common128:50911 rejected before Docker identity
+common128:12346 passed port validation
+common128:12347 passed port validation
+common128:39109 passed port validation
+common128:39113 passed port validation
+common128:8082 passed port validation
+common128:50412 passed port validation
+legacy:12350 passed port validation
+
+[normal review, bee10440, exception excerpts]
+12346 Unhandled exception. System.InvalidOperationException: Could not read Docker Engine identity for context 'desktop-linux'. Ensure Docker Desktop is running and `docker --context desktop-linux info` succeeds. Docker CLI exited with code 1.
+12350 Unhandled exception. System.InvalidOperationException: Could not read Docker Engine identity for context 'desktop-linux'. Ensure Docker Desktop is running and `docker --context desktop-linux info` succeeds. Docker CLI exited with code 1.
+39111 Unhandled exception. System.InvalidOperationException: Could not read Docker Engine identity for context 'desktop-linux'. Ensure Docker Desktop is running and `docker --context desktop-linux info` succeeds. Docker CLI exited with code 1.
+50911 Unhandled exception. System.InvalidOperationException: Testing:Simulator:IbisPort overlaps a Vision, Tracker, referee, simulator-control, CM4-command or robot-feedback UDP port in the shared host network.
+11012 Unhandled exception. System.InvalidOperationException: Could not read Docker Engine identity for context 'desktop-linux'. Ensure Docker Desktop is running and `docker --context desktop-linux info` succeeds. Docker CLI exited with code 1.
+50401 Unhandled exception. System.InvalidOperationException: Could not read Docker Engine identity for context 'desktop-linux'. Ensure Docker Desktop is running and `docker --context desktop-linux info` succeeds. Docker CLI exited with code 1.
+
+[normal fix verification, 5869d44, exception excerpts]
+common128:12350 Unhandled exception. System.InvalidOperationException: Testing:Simulator:IbisPort overlaps a reserved UDP port (12350) in the shared simulation network.
+common128:39111 Unhandled exception. System.InvalidOperationException: Testing:Simulator:IbisPort overlaps a reserved UDP port (39111) in the shared simulation network.
+common128:11012 Unhandled exception. System.InvalidOperationException: Testing:Simulator:IbisPort overlaps a reserved UDP port (11012) in the shared simulation network.
+common128:50401 Unhandled exception. System.InvalidOperationException: Testing:Simulator:IbisPort overlaps a reserved UDP port (50401) in the shared simulation network.
+common128:50911 Unhandled exception. System.InvalidOperationException: Testing:Simulator:IbisPort overlaps a reserved UDP port (50911) in the shared simulation network.
+common128:12346 Unhandled exception. System.InvalidOperationException: Could not read Docker Engine identity for context 'desktop-linux'. Ensure Docker Desktop is running and `docker --context desktop-linux info` succeeds. Docker CLI exited with code 1.
+common128:39109 Unhandled exception. System.InvalidOperationException: Could not read Docker Engine identity for context 'desktop-linux'. Ensure Docker Desktop is running and `docker --context desktop-linux info` succeeds. Docker CLI exited with code 1.
+common128:50412 Unhandled exception. System.InvalidOperationException: Could not read Docker Engine identity for context 'desktop-linux'. Ensure Docker Desktop is running and `docker --context desktop-linux info` succeeds. Docker CLI exited with code 1.
+legacy:12350 Unhandled exception. System.InvalidOperationException: Could not read Docker Engine identity for context 'desktop-linux'. Ensure Docker Desktop is running and `docker --context desktop-linux info` succeeds. Docker CLI exited with code 1.
+
+[VSTest counters, 5869d44]
+implementation: <Counters total="70" executed="70" passed="70" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+normal fix verification: <Counters total="70" executed="70" passed="70" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
