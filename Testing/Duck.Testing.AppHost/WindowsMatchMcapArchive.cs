@@ -49,6 +49,12 @@ internal static class WindowsMatchMcapArchive
             encoder.Record(4, b => { b.Write(id); b.Write((ushort)0); Text(b, channel.Topic); Text(b, "json"); b.Write(0u); });
         }
         encoder.Message(7, start, Encoding.UTF8.GetBytes(rows.Current));
+        var centers = evidence.Snapshot().PlacementSends
+            .Where(s => s.GoalStop is not null && s.SendCompletedAtUtc.HasValue && s.Result == "local_send_completed")
+            .GroupBy(s => s.Episode)
+            .Select(sends => new WindowsGoalCenterRecording(sends.Key, sends.First().GoalStop!,
+                sends.Select(s => s.SendCompletedAtUtc!.Value).ToArray())).ToArray();
+        var centerTimeline = centers.Length == 0 ? null : new WindowsGoalCenterRecording.Timeline(centers);
         DateTimeOffset last = start;
         bool finalizedCapture = false;
         bool? feedsComplete = null;
@@ -100,6 +106,8 @@ internal static class WindowsMatchMcapArchive
                 encoder.Message(7, at, Encoding.UTF8.GetBytes(rows.Current));
                 continue;
             }
+            if (kind is "vision" or "referee")
+                centerTimeline?.Record(kind, at, row);
             if (kind == "tracker")
             {
                 var frame = new
@@ -208,6 +216,9 @@ internal static class WindowsMatchMcapArchive
         var settings = ReadSettings(matchDirectory, encoder, last, evidence);
         if (settings.Count > 0)
             encoder.Attachment("match-settings.json", "application/json", last, JsonSerializer.SerializeToUtf8Bytes(settings));
+        if (centerTimeline is not null)
+            encoder.Attachment("goal-center-observations.json", "application/json", last,
+                JsonSerializer.SerializeToUtf8Bytes(centerTimeline.Summarize()));
         foreach (var (name, mime) in new[]
         {
             ("ssl-game-controller.yaml","application/yaml"), ("ibis-vision-viewer.json","application/json"),
@@ -702,7 +713,10 @@ internal sealed record WindowsMatchPlacementSendRecord(
     string Result,
     DateTimeOffset? SendCompletedAtUtc,
     int? SentBytes,
-    int? DockerExitCode);
+    int? DockerExitCode)
+{
+    internal RefereeCommandSnapshot? GoalStop { get; init; }
+}
 
 internal sealed record WindowsKickoffOfferRecord(
     long Iteration, DateTimeOffset AtUtc, DateTimeOffset? ApiAcquiredAtUtc, object Record, bool Omitted);

@@ -5,8 +5,6 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 using Aspire.Hosting;
 using Duck.Testing.AppHost;
 using Duck.Testing.Diagnostics;
@@ -14,8 +12,8 @@ using Duck.Testing.DevelopmentUdpTransfer;
 using Duck.Testing.RefereeDriver;
 using Fizzy.McapSharp;
 using Google.Protobuf;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Tracker.Diagnostics.Mcap;
 using Tracker.RuntimeHost;
 
@@ -27,6 +25,7 @@ public sealed class WindowsDevelopmentMatchTests
     /// <summary>場外や二度触りに対する正式な配置条件が揃ったときだけ指定位置へボールだけを一度送信し、送信完了と失敗を区別して記録することを確認します。</summary>
     [Theory]
     [InlineData("official", true)]
+    [InlineData("official_nonzero_score", true)]
     [InlineData("goal_line_corner", true)]
     [InlineData("goal_line_goal_kick", true)]
     [InlineData("goal_line_other_assigned_team", true)]
@@ -62,8 +61,12 @@ public sealed class WindowsDevelopmentMatchTests
     public async Task StandardWindowsOutPlacementSendsOnlyOneBallToTheOfficialPosition(string scenario, bool expected)
     {
         const string half = "NORMAL_FIRST_HALF";
+        var blueScore = scenario == "official_nonzero_score" ? 3u : 0u;
+        var yellowScore = scenario == "official_nonzero_score" ? 2u : 0u;
         var initial = new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 2,
-            "Crane", Referee.Types.Stage.NormalFirstHalf, 200, BlueTeamName: "TIGERs", SourceIdentifier: "gc");
+            "Crane", Referee.Types.Stage.NormalFirstHalf, 200, BlueScore: blueScore, YellowScore: yellowScore,
+            BlueTeamName: "TIGERs", SourceIdentifier: "gc",
+            HasBlueTeamInfo: true, HasYellowTeamInfo: true, HasBlueScore: true, HasYellowScore: true);
         var udp = initial with
         {
             Command = Referee.Types.Command.BallPlacementYellow, CommandCounter = 3, PacketTimestamp = 210,
@@ -71,11 +74,11 @@ public sealed class WindowsDevelopmentMatchTests
             OfficialPlacementEventId = "out-1",
         };
         var api = new GameControllerMatchSnapshot(GameControllerCommandKind.BallPlacement, GameControllerMatchPhase.BallPlacement,
-            Stage: half, NextCommand: "DIRECT", NextCommandForTeam: "YELLOW", BlueScore: 0, YellowScore: 0,
+            Stage: half, NextCommand: "DIRECT", NextCommandForTeam: "YELLOW", BlueScore: blueScore, YellowScore: yellowScore,
             PlacementX: 1, PlacementY: 2, CommandForTeam: "YELLOW", PhaseForTeam: "YELLOW",
             BlueTeamName: "TIGERs", YellowTeamName: "Crane");
         var current = new GameControllerContinuationState("BallPlacement", "BallPlacement", half, null, [],
-            "DIRECT", "YELLOW", 0, 0, 1, 2);
+            "DIRECT", "YELLOW", blueScore, yellowScore, 1, 2);
         if (scenario is "interference_appended" or "earlier_episode_with_interference" or
             "too_fast_in_stop_appended" or "earlier_episode_with_too_fast_in_stop" or "mismatched_touch_line_type")
         {
@@ -265,6 +268,82 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Equal(expectedPosition.Item2, recorded.YMetres);
         Assert.Equal(sendFails || dockerExecFails ? "local_send_not_confirmed" : "local_send_completed", recorded.Result);
         Assert.Equal(sendFails || dockerExecFails ? null : (DateTimeOffset?)sendReturnedAtUtc, recorded.SendCompletedAtUtc);
+    }
+
+    /// <summary>後半の独立した二つの場外で同じチームが指定されても、それぞれの位置へボールだけを一度ずつ送ることを確認します。</summary>
+    [Fact]
+    public async Task StandardWindowsOutPlacementSendsOnceForEachSeparateOutAssignedToSameTeam()
+    {
+        // 旧版 1b0e84c6 の同一試行から正式な青配置 #34・#38 を抜粋する。
+        // WebSocket の応答は保存されていないため、GC の状態履歴を使って模擬する。
+        var cases = new[]
+        {
+            (Counter: 34u, IssuedAt: 1_797_541_050_479_548UL, LeftUs: 8_785_457, Left: "8.785457s",
+                XMillimetres: 2814.802f, YMillimetres: 2800f, XMetres: 2.814802f, YMetres: 2.8f),
+            (Counter: 38u, IssuedAt: 1_797_541_062_756_683UL, LeftUs: 870_099, Left: "0.870099s",
+                XMillimetres: -1479.9814f, YMillimetres: -2800f, XMetres: -1.4799814f, YMetres: -2.8f),
+        };
+        var packet = new Referee
+        {
+            Command = Referee.Types.Command.BallPlacementBlue, NextCommand = Referee.Types.Command.DirectFreeBlue,
+            Stage = Referee.Types.Stage.NormalSecondHalf, SourceIdentifier = "same-gc",
+            Blue = new() { Name = "Blue", Score = 1 }, Yellow = new() { Name = "crane", Score = 0 },
+        };
+        var clock = new KickoffTestClock { Microseconds = 10_000_000 };
+        var apiSeed = string.Empty;
+        const string noActions = """{"gcState":{"continueActions":[]}}""";
+        using var source = new UdpRefereeCommandSource(new PlacementPackets(packet), true, clock);
+        var api = new GameControllerStateClient(new Uri("ws://gc/api/control"),
+            (_, _) => Task.FromResult<WebSocket>(new LifecycleFramesWebSocket([apiSeed, noActions])), timeProvider: clock);
+        var reader = new ComposeRefereeObservation(source, api, "crane", timeProvider: clock);
+        var archive = new WindowsMatchMcapArchiveEvidence();
+        var sent = new List<SimulatorCommand>();
+        WindowsOfficialOutPlacement? placement = null;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var bluePlacement = new { type = "BALL_PLACEMENT", forTeam = "BLUE" };
+
+        foreach (var row in cases)
+        {
+            packet.CommandCounter = row.Counter;
+            packet.CommandTimestamp = packet.PacketTimestamp = row.IssuedAt;
+            packet.StageTimeLeft = row.LeftUs;
+            packet.DesignatedPosition = new() { X = row.XMillimetres, Y = row.YMillimetres };
+            packet.GameEvents.Clear();
+            packet.GameEvents.Add(new GameEvent
+            {
+                Id = $"out-{row.Counter}", Type = GameEvent.Types.Type.BallLeftFieldTouchLine,
+                BallLeftFieldTouchLine = new() { ByTeam = Team.Yellow },
+            });
+            apiSeed = JsonSerializer.Serialize(new
+            {
+                matchState = new
+                {
+                    command = bluePlacement, gameState = bluePlacement, stage = "NORMAL_SECOND_HALF",
+                    stageTimeLeft = row.Left, teamState = new
+                    {
+                        BLUE = new { name = "Blue", goals = 1 }, YELLOW = new { name = "crane", goals = 0 },
+                    },
+                    nextCommand = new { type = "DIRECT", forTeam = "BLUE" },
+                    placementPos = new { x = row.XMetres, y = row.YMetres },
+                },
+            });
+            var observation = await reader.WaitForNextAsync(0, timeout.Token);
+            placement ??= new WindowsOfficialOutPlacement(observation.Udp, _ => Task.FromResult("owned"),
+                ct => api.ReadContinuationStateAsync(ct), reader.WaitForNextAsync,
+                (_, bytes, _) =>
+                {
+                    sent.Add(SimulatorCommand.Parser.ParseFrom(bytes));
+                    var now = clock.GetUtcNow();
+                    return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed", now, now, bytes.Length, null));
+                }, "historical-separate-outs", new RecordingLogger<WindowsOfficialOutPlacement>(), archive);
+            await placement.ObserveAsync(observation, timeout.Token);
+        }
+
+        Assert.All(sent, command => Assert.Empty(command.Control.TeleportRobot));
+        Assert.Equal(cases.Select(row => (row.XMetres, row.YMetres)),
+            sent.Select(command => (command.Control.TeleportBall.X, command.Control.TeleportBall.Y)));
+        Assert.Equal(new[] { ("out-34", 34u, "BLUE"), ("out-38", 38u, "BLUE") },
+            archive.Snapshot().PlacementSends.Select(record => (record.Episode, record.Counter, record.Team)));
     }
 
     /// <summary>ループバックで受け取ったデータが送信内容と一致し、送信バイト数と順序の正しい開始・完了時刻が UTC で記録されることを確認します。</summary>
@@ -1163,6 +1242,143 @@ public sealed class WindowsDevelopmentMatchTests
         }
     }
 
+    /// <summary>得点確定後の中央戻しと次の正式な場外配置を、UDP と GC 応答を使って独立に検証します。</summary>
+    [Theory]
+    [InlineData("blue_halt", true, true)]
+    [InlineData("blue_halt", false, false)]
+    [InlineData("blue_halt", true, true, false)]
+    [InlineData("blue_halt", false, false, false)]
+    [InlineData("second_half", true, true)]
+    [InlineData("second_half", false, false, false)]
+    [InlineData("yellow_stop", true, true)]
+    [InlineData("official_instead", true, false)]
+    [InlineData("no_score", true, false)]
+    [InlineData("wrong_restart", true, false)]
+    [InlineData("missing_x", true, false)]
+    [InlineData("other_position", true, false)]
+    [InlineData("different_source", true, false)]
+    [InlineData("counter_changed", true, false)]
+    [InlineData("ready", true, false)]
+    [InlineData("not_distance", true, false)]
+    [InlineData("no_time", true, false)]
+    [InlineData("multiple_goals", true, false)]
+    [InlineData("score_edit", true, true)]
+    [InlineData("offered_placement", true, false)]
+    [InlineData("end_game", true, false)]
+    public async Task GoalCenterDoesNotOverrideOfficialPlacement(string scenario, bool center, bool expectCenter, bool official = true)
+    {
+        using var configuration = new ConfigurationManager();
+        configuration.AddCommandLine(
+            [$"--{AppHostYaml.GoalCenterPlacementKey}={center}", $"--{AppHostYaml.OfficialBallPlacementKey}={official}"]);
+        await AppHostYaml.ConfigureAsync(configuration);
+        var secondHalf = scenario == "second_half";
+        var clock = new KickoffTestClock { Microseconds = 10_000_000 };
+        var packet = new Referee
+        {
+            Stage = secondHalf ? Referee.Types.Stage.NormalSecondHalf : Referee.Types.Stage.NormalFirstHalf,
+            StageTimeLeft = 5_000_000,
+            SourceIdentifier = "gc", Command = Referee.Types.Command.NormalStart, CommandCounter = 4,
+            PacketTimestamp = 9_000_000, CommandTimestamp = 8_000_000,
+            Blue = new() { Name = "Blue", Score = 0 }, Yellow = new() { Name = "Crane", Score = 0 },
+        };
+        using var source = new UdpRefereeCommandSource(new PlacementPackets(packet), true, clock);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var token = timeout.Token;
+        var initial = await source.WaitForChangeAsync(null, token);
+        var restart = scenario is "yellow_stop" or "wrong_restart" ? "BLUE" : "YELLOW";
+        const string blocked = "Ball is 4.5 m (>1.00 m) away from placement pos";
+        var actionState = "BLOCKED";
+        var api = new GameControllerStateClient(new Uri("ws://gc/api/control"),
+            (_, _) => Task.FromResult<WebSocket>(new LifecycleWebSocket(State())), timeProvider: clock);
+        var reader = new ComposeRefereeObservation(source, api, "Crane", timeProvider: clock);
+        var archive = new WindowsMatchMcapArchiveEvidence();
+        var sent = new List<SimulatorCommand>();
+        var placement = new WindowsOfficialOutPlacement(initial, _ => Task.FromResult("startup-transfer-id"),
+            ct => api.ReadContinuationStateAsync(ct), reader.WaitForNextAsync, (id, bytes, _) =>
+            {
+                Assert.Equal("startup-transfer-id", id);
+                sent.Add(SimulatorCommand.Parser.ParseFrom(bytes));
+                return Task.FromResult(new SimulatorControlSendEvidence("local_send_completed", clock.GetUtcNow(), clock.GetUtcNow(), bytes.Length, null));
+            }, "test", new RecordingLogger<WindowsOfficialOutPlacement>(), archive,
+            WindowsDevelopmentMatchInputs.ReadGoalCenterPlacement(configuration, true) ? new WindowsGoalCenter(initial) : null,
+            WindowsDevelopmentMatchInputs.ReadOfficialBallPlacement(configuration, true));
+
+        // 既存試走の GC 履歴では無得点の HALT の途中で得点が確定し、次の STOP で中央待ちになった。
+        if (scenario == "blue_halt")
+            await Observe(Referee.Types.Command.Halt, 5);
+        if (scenario == "yellow_stop") packet.Yellow.Score++;
+        else if (scenario != "no_score") packet.Blue.Score++;
+        if (scenario == "multiple_goals") packet.Blue.Score++;
+        if (scenario == "no_time") packet.StageTimeLeft = 0;
+        packet.DesignatedPosition = new() { X = 0, Y = 0 };
+        packet.NextCommand = restart == "BLUE" ? Referee.Types.Command.PrepareKickoffBlue : Referee.Types.Command.PrepareKickoffYellow;
+        if (scenario == "blue_halt")
+            await Observe(Referee.Types.Command.Halt, 5);
+        await Observe(Referee.Types.Command.Stop, 6);
+        Assert.Empty(sent);
+        if (scenario == "missing_x") packet.DesignatedPosition.ClearX();
+        if (scenario == "different_source") packet.SourceIdentifier = "other";
+        if (scenario == "ready") actionState = "READY_AUTO";
+        if (scenario != "official_instead")
+        {
+            await Observe(Referee.Types.Command.Stop, scenario == "counter_changed" ? 7u : 6u);
+            await Observe(Referee.Types.Command.Stop, scenario == "counter_changed" ? 7u : 6u);
+        }
+        if (scenario == "score_edit")
+        {
+            packet.Blue.Score++;
+            await Observe(Referee.Types.Command.Stop, 6);
+            await Observe(Referee.Types.Command.Stop, 6);
+        }
+        packet.SourceIdentifier = "gc";
+        packet.StageTimeLeft = 5_000_000;
+        packet.DesignatedPosition = new() { X = -4300, Y = -2800 };
+        packet.NextCommand = Referee.Types.Command.DirectFreeBlue;
+        packet.GameEvents.Add(new GameEvent { Id = "next-out", Type = GameEvent.Types.Type.BallLeftFieldGoalLine,
+            BallLeftFieldGoalLine = new() { ByTeam = Team.Yellow, Location = new() { X = -4500, Y = -2800 } } });
+        await Observe(Referee.Types.Command.BallPlacementBlue, 8);
+        await Observe(Referee.Types.Command.BallPlacementBlue, 8);
+
+        var expected = new List<(string Team, float X, float Y)>();
+        if (expectCenter) expected.Add(("GOAL_CENTER", 0, 0));
+        if (official) expected.Add(("BLUE", -4.3f, -2.8f));
+        Assert.Equal(expected, archive.Snapshot().PlacementSends.Select(r => (r.Team, (float)r.XMetres, (float)r.YMetres)));
+        Assert.Equal(expectCenter ? 1 : 0, archive.Snapshot().PlacementSends.Count(r => r.GoalStop is { Command: Referee.Types.Command.Stop }));
+        Assert.Equal(expected.Select(e => (e.X, e.Y)), sent.Select(s => (s.Control.TeleportBall.X, s.Control.TeleportBall.Y)));
+        Assert.All(sent, command => Assert.Empty(command.Control.TeleportRobot));
+
+        async Task Observe(Referee.Types.Command command, uint counter)
+        {
+            packet.Command = command;
+            packet.CommandCounter = counter;
+            packet.CommandTimestamp = 8_000_000 + counter;
+            await placement.ObserveAsync(await reader.WaitForNextAsync(0, token), token);
+        }
+
+        string State()
+        {
+            var ballPlacement = packet.Command == Referee.Types.Command.BallPlacementBlue;
+            var type = ballPlacement ? "BALL_PLACEMENT" : packet.Command == Referee.Types.Command.Halt ? "HALT" : "STOP";
+            var state = new { type, forTeam = ballPlacement ? "BLUE" : "UNKNOWN" };
+            var action = new { type = "NEXT_COMMAND", forTeam = restart, state = actionState,
+                continuationIssues = new[] { scenario == "not_distance" ? "Robot too close" : blocked } };
+            return JsonSerializer.Serialize(new
+            {
+                matchState = new
+                {
+                    command = state, gameState = state, stage = secondHalf ? "NORMAL_SECOND_HALF" : "NORMAL_FIRST_HALF",
+                    stageTimeLeft = "5s", teamState = new { BLUE = new { goals = packet.Blue.Score, name = "Blue" }, YELLOW = new { goals = packet.Yellow.Score, name = "Crane" } },
+                    nextCommand = new { type = ballPlacement ? "DIRECT" : "KICKOFF", forTeam = ballPlacement ? "BLUE" : restart },
+                    placementPos = new { x = ballPlacement ? -4.3f : scenario == "other_position" ? 1f : 0f, y = ballPlacement ? -2.8f : 0f },
+                },
+                gcState = new { continueActions = scenario is "end_game" or "offered_placement"
+                    ? new[] { action, new { type = scenario == "end_game" ? "END_GAME" : "BALL_PLACEMENT_START",
+                        forTeam = "UNKNOWN", state = "READY_MANUAL", continuationIssues = Array.Empty<string>() } }
+                    : new[] { action } },
+            });
+        }
+    }
+
     /// <summary>GCの現行手動配置要求を再照合し、直前の経緯や初回送信に関係なく同じ指令で一度だけボールを送る。</summary>
     [Theory]
     [InlineData("both", 2)]
@@ -1196,7 +1412,8 @@ public sealed class WindowsDevelopmentMatchTests
         var clock = new KickoffTestClock { Microseconds = 10_000_000 };
         var start = new RefereeCommandSnapshot(Referee.Types.Command.BallPlacementBlue, 8,
             "Crane", Referee.Types.Stage.NormalFirstHalf, 400, NextCommand: Referee.Types.Command.DirectFreeBlue,
-            DesignatedPositionX: -4300, DesignatedPositionY: -2800, BlueTeamName: "Blue", SourceIdentifier: "gc")
+            DesignatedPositionX: -4300, DesignatedPositionY: -2800, BlueTeamName: "Blue", SourceIdentifier: "gc",
+            HasBlueTeamInfo: true, HasYellowTeamInfo: true, HasBlueScore: true, HasYellowScore: true)
             { OfficialPlacementEventId = "out" };
         var api = new GameControllerMatchSnapshot(GameControllerCommandKind.BallPlacement, GameControllerMatchPhase.BallPlacement,
             half, null, "DIRECT", "BLUE", 0, 0, -4.3f, -2.8f, "BLUE", "BLUE", null, "Blue", "Crane");
@@ -1338,16 +1555,22 @@ public sealed class WindowsDevelopmentMatchTests
         }
     }
 
-    /// <summary>固定版GCの場外とダブルタッチの交代を検証し、不正な交代を拒否しても手動配置は一度だけ送る。</summary>
+    /// <summary>正式な配置と交代を検証し、送出直前の得点欠落や不正な交代では送信せず、手動配置は一度だけ送る。</summary>
     [Theory]
     [InlineData("field_out", true)]
+    [InlineData("field_out_missing_blue_score_on_refresh", true)]
+    [InlineData("field_out_missing_yellow_score_on_refresh", true)]
+    [InlineData("field_out_initial_score_restored_on_refresh", true)]
+    [InlineData("field_out", true, false)]
+    [InlineData("field_out", true, false, false)]
     [InlineData("field_out_wrong_restart", false)]
     [InlineData("double_touch", true)]
     [InlineData("double_touch_with_field_out", true)]
     [InlineData("double_touch_wrong_restart", false)]
     [InlineData("double_touch_api_mismatch", false)]
     [InlineData("double_touch_stale_failure", false)]
-    public async Task SendsEachOfficialAssignmentAndThenManualRecoveryOnce(string scenario, bool expectHandoff)
+    public async Task SendsEachOfficialAssignmentAndThenManualRecoveryOnce(
+        string scenario, bool expectHandoff, bool center = true, bool official = true)
     {
         var doubleTouch = scenario.StartsWith("double_touch", StringComparison.Ordinal);
         var priorFieldOut = scenario == "double_touch_with_field_out";
@@ -1399,7 +1622,15 @@ public sealed class WindowsDevelopmentMatchTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var token = timeout.Token;
         SetCommand(Referee.Types.Command.BallPlacementBlue, 8, 9_000_000, Referee.Types.Command.DirectFreeBlue);
+        var scoreRestoredByRefresh = scenario == "field_out_initial_score_restored_on_refresh";
+        if (scoreRestoredByRefresh)
+            packet.Blue.ClearScore();
         var first = await reader.WaitForNextAsync(0, token);
+        if (scoreRestoredByRefresh)
+        {
+            Assert.False(first.Udp.HasBlueScore);
+            packet.Blue.Score = 0;
+        }
         var archive = new WindowsMatchMcapArchiveEvidence();
         var sent = new List<SimulatorCommand>();
         var placement = new WindowsOfficialOutPlacement(first.Udp, _ => Task.FromResult("owned"),
@@ -1410,7 +1641,23 @@ public sealed class WindowsDevelopmentMatchTests
                 return Task.FromResult(new SimulatorControlSendEvidence(
                     "local_send_completed", clock.GetUtcNow(), clock.GetUtcNow(), bytes.Length, null));
             },
-            "official-and-manual-placement", new RecordingLogger<WindowsOfficialOutPlacement>(), archive);
+            "official-and-manual-placement", new RecordingLogger<WindowsOfficialOutPlacement>(), archive,
+            center ? new WindowsGoalCenter(first.Udp) : null, official);
+
+        var missingScoreTeam = scenario switch
+        {
+            "field_out_missing_blue_score_on_refresh" => packet.Blue,
+            "field_out_missing_yellow_score_on_refresh" => packet.Yellow,
+            _ => null,
+        };
+        if (missingScoreTeam is not null)
+        {
+            missingScoreTeam.ClearScore();
+            await placement.ObserveAsync(first, token);
+            Assert.Empty(sent);
+            Assert.Empty(archive.Snapshot().PlacementSends);
+            missingScoreTeam.Score = 0;
+        }
 
         await placement.ObserveAsync(first, token);
         RecordFailure(Team.Blue, scenario == "double_touch_stale_failure" ? 8_999_000UL : 9_005_000UL);
@@ -1429,17 +1676,21 @@ public sealed class WindowsDevelopmentMatchTests
         await placement.ObserveAsync(stop, token);
         await placement.ObserveAsync(await reader.WaitForNextAsync(stop.RequestSequence, token), token);
 
-        Assert.Equal(expectHandoff ? 3 : 2, sent.Count);
         Assert.All(sent, command =>
         {
             Assert.Empty(command.Control.TeleportRobot);
             Assert.Equal(targetX, command.Control.TeleportBall.X);
             Assert.Equal(targetY, command.Control.TeleportBall.Y);
         });
-        var expectedSends = new List<(string Episode, uint Counter, string Team)> { (eventId, 8, "BLUE") };
-        if (expectHandoff)
-            expectedSends.Add((eventId, 10, "YELLOW"));
+        var expectedSends = new List<(string Episode, uint Counter, string Team)>();
+        if (official)
+        {
+            expectedSends.Add((eventId, 8, "BLUE"));
+            if (expectHandoff)
+                expectedSends.Add((eventId, 10, "YELLOW"));
+        }
         expectedSends.Add(("manual:gc:11:9020000", 11, "MANUAL"));
+        Assert.Equal(expectedSends.Count, sent.Count);
         Assert.Equal(expectedSends, archive.Snapshot().PlacementSends.Select(record => (record.Episode, record.Counter, record.Team)));
 
         void SetCommand(Referee.Types.Command command, uint counter, ulong timestamp, Referee.Types.Command restart)
@@ -3637,15 +3888,17 @@ public sealed class WindowsDevelopmentMatchTests
         var transferId = new string('a', 64);
         var diagnosticStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
         var delayedDiagnostic = new TaskCompletionSource<ComposeCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var matchDeadline = new CancellationTokenSource();
-        if (shortMatchDeadline)
-            matchDeadline.CancelAfter(TimeSpan.FromMilliseconds(150));
+        var clock = new ManualDeadlineClock();
+        var matchTimeout = shortMatchDeadline ? TimeSpan.FromMilliseconds(150) : Timeout.InfiniteTimeSpan;
+        using var matchDeadline = new CancellationTokenSource(matchTimeout, clock);
+        var sendFailure = new IOException("original send exception");
+        var watchdog = TimeSpan.FromSeconds(10);
         var runner = new OfficialPlacementRunner(async (_, arguments, token) =>
         {
             if (arguments[2] == "exec")
             {
                 if (sendThrows)
-                    throw new IOException("original send exception");
+                    throw sendFailure;
                 return new ComposeCommandResult(23, "send output", "send stderr");
             }
 
@@ -3653,29 +3906,35 @@ public sealed class WindowsDevelopmentMatchTests
             diagnosticStarted.TrySetResult(token);
             return await delayedDiagnostic.Task;
         });
-        var stopwatch = Stopwatch.StartNew();
 
         var send = WindowsDevelopmentMatch.SendOfficialPlacementAsync(stack, runner, transferId,
-            [9, 8, 7], new RecordingLogger<WindowsOfficialOutPlacement>(), matchDeadline.Token);
+            [9, 8, 7], new RecordingLogger<WindowsOfficialOutPlacement>(), matchDeadline.Token, clock);
         try
         {
+            var diagnosticToken = await diagnosticStarted.Task.WaitAsync(watchdog);
+            var deadline = shortMatchDeadline ? matchTimeout : TimeSpan.FromSeconds(2);
+            var tick = TimeSpan.FromTicks(1);
+            clock.Advance(deadline - tick);
+            Assert.False(diagnosticToken.IsCancellationRequested);
+            Assert.False(send.IsCompleted);
+
+            clock.Advance(tick);
+            Assert.True(diagnosticToken.IsCancellationRequested);
+            Assert.False(delayedDiagnostic.Task.IsCompleted);
+
             if (sendThrows)
             {
-                var exception = await Assert.ThrowsAsync<IOException>(() => send.WaitAsync(
-                    TimeSpan.FromSeconds(shortMatchDeadline ? 1.5 : 3)));
-                Assert.Equal("original send exception", exception.Message);
+                var exception = await Assert.ThrowsAsync<IOException>(() => send.WaitAsync(watchdog));
+                Assert.Same(sendFailure, exception);
             }
             else
             {
-                var result = await send.WaitAsync(TimeSpan.FromSeconds(shortMatchDeadline ? 1.5 : 3));
+                var result = await send.WaitAsync(watchdog);
                 Assert.Equal("local_send_not_confirmed", result.Result);
                 Assert.Equal(23, result.DockerExitCode);
                 Assert.Equal("send stderr", result.DockerStandardError);
             }
             Assert.Equal(2, runner.Calls);
-            var diagnosticToken = await diagnosticStarted.Task.WaitAsync(TimeSpan.FromSeconds(1));
-            Assert.True(diagnosticToken.IsCancellationRequested);
-            Assert.True(stopwatch.Elapsed < (shortMatchDeadline ? TimeSpan.FromSeconds(1.5) : TimeSpan.FromSeconds(3)));
         }
         finally
         {

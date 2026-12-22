@@ -23,11 +23,21 @@ internal static class WindowsDevelopmentMatchInputs
         digest is not null && Regex.IsMatch(digest, @"\Asha256:[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
 
     /// <summary>Windows 標準試走に限る Crane の別録画を読み、旧設定で未指定なら無効にします。</summary>
-    internal static bool ReadCraneRecordingEnabled(IConfiguration configuration)
+    internal static bool ReadCraneRecordingEnabled(IConfiguration configuration) =>
+        ReadSwitch(configuration, AppHostYaml.WindowsMatchCraneRecordingEnabledKey, false);
+
+    /// <summary>Windows 標準試合で得点後にボールを中央へ戻すかを読み、旧設定で未指定なら有効にします。</summary>
+    internal static bool ReadGoalCenterPlacement(IConfiguration configuration, bool standardWindowsMatch) =>
+        standardWindowsMatch && ReadSwitch(configuration, AppHostYaml.GoalCenterPlacementKey, true);
+
+    /// <summary>Windows 標準試合の正式配置補助を切り替えます。未指定時と診断起動では従来どおり有効です。</summary>
+    internal static bool ReadOfficialBallPlacement(IConfiguration configuration, bool standardWindowsMatch) =>
+        !standardWindowsMatch || ReadSwitch(configuration, AppHostYaml.OfficialBallPlacementKey, true);
+
+    private static bool ReadSwitch(IConfiguration configuration, string key, bool defaultValue)
     {
-        const string key = AppHostYaml.WindowsMatchCraneRecordingEnabledKey;
         var value = configuration[key];
-        if (value is null) return false;
+        if (value is null) return defaultValue;
         if (!bool.TryParse(value, out var enabled))
             throw new InvalidOperationException($"{key} must be true or false.");
         return enabled;

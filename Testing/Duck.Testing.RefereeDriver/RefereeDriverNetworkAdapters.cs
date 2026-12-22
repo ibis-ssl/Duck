@@ -77,6 +77,10 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
                 referee.Stage == Referee.Types.Stage.PostGame)
             {
                 var identity = observeOfficialPlacement ? GetOfficialPlacementIdentity(referee) : null;
+                // 未設定の座標は protobuf の既定値 0（センター）と区別する。
+                var target = referee.DesignatedPosition;
+                if (observeOfficialPlacement && target is not { HasX: true, HasY: true })
+                    target = null;
                 return new RefereeCommandSnapshot(
                     referee.Command,
                     referee.CommandCounter,
@@ -86,8 +90,8 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
                     referee.Blue?.Score ?? 0,
                     referee.Yellow?.Score ?? 0,
                     referee.HasNextCommand ? referee.NextCommand : null,
-                    referee.DesignatedPosition is not null ? referee.DesignatedPosition.X : null,
-                    referee.DesignatedPosition is not null ? referee.DesignatedPosition.Y : null,
+                    target?.X,
+                    target?.Y,
                     referee.HasBlueTeamOnPositiveHalf ? referee.BlueTeamOnPositiveHalf : null,
                     referee.HasStageTimeLeft ? referee.StageTimeLeft : null,
                     referee.HasCommandTimestamp ? referee.CommandTimestamp : null,

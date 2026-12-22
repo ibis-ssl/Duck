@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -9,6 +10,131 @@ namespace Tracker.Tests;
 
 public sealed class RuntimeMatchLoopDiagnosticSenderTests
 {
+    /// <summary>初回の世代取得に失敗しても、末尾だけでなく先に入れた診断も同じ試行・世代へ送ることを確認します。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InitialSessionReadFailureDoesNotDiscardQueuedDiagnostics(bool transportFailure)
+    {
+        var handler = new SessionBoundaryHandler((attempt, _) => attempt != 1
+            ? Task.FromResult(MatchLoopSession())
+            : transportFailure
+                ? Task.FromException<HttpResponseMessage>(new HttpRequestException("listener not ready"))
+                : Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)));
+        using var client = new HttpClient(handler);
+        await using var sender = new RuntimeMatchLoopDiagnosticSender(
+            new Uri("http://127.0.0.1:5000"), "tail-run", "test-token", client);
+
+        Assert.True(sender.TryEnqueue(CreateRecord("ordinary", 1)));
+        Assert.True(sender.TryEnqueue(CreateRecord("tail", 2, observed: true)));
+        Assert.True(sender.TryEnqueue(CreateRecord("tail", 3)));
+        await sender.CompleteAsync(TimeSpan.FromSeconds(10), "match_completed");
+
+        Assert.Equal(new long?[] { 1, 2, 3, null }, handler.Posts.Select(post => post.Iteration));
+        Assert.All(handler.Posts, post => Assert.Equal(("tail-run", "test-generation", HttpStatusCode.Accepted),
+            (post.RunId, post.Generation, post.Status)));
+        Assert.All(sender.DeliverySnapshot().Records, row => Assert.Equal(("accepted", 1), (row.State, row.Attempts)));
+    }
+
+    /// <summary>通常送信を打ち切った後も、終了期限内に世代を取得できれば末尾と終了を同じ先へ送ることを確認します。</summary>
+    [Fact]
+    public async Task TerminalTailSurvivesOneUnavailableSessionReadAfterPumpCancellation()
+    {
+        var handler = new SessionBoundaryHandler(async (attempt, ct) =>
+        {
+            if (attempt == 1) await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return attempt == 2 ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) : MatchLoopSession();
+        });
+        using var client = new HttpClient(handler);
+        await using var sender = new RuntimeMatchLoopDiagnosticSender(
+            new Uri("http://127.0.0.1:5000"), "tail-run", "test-token", client);
+
+        await handler.FirstSessionRequestEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(sender.TryEnqueue(CreateRecord("tail", 1, observed: true)));
+        await sender.CompleteAsync(TimeSpan.FromSeconds(2), "match_completed");
+
+        Assert.Equal(new long?[] { 1, null }, handler.Posts.Select(post => post.Iteration));
+        Assert.All(handler.Posts, post => Assert.Equal(("tail-run", "test-generation", HttpStatusCode.Accepted),
+            (post.RunId, post.Generation, post.Status)));
+        var tail = Assert.Single(sender.DeliverySnapshot().Records);
+        Assert.Equal(("accepted", 1), (tail.State, tail.Attempts));
+    }
+
+    /// <summary>同じ試行の世代を確認できない間は送信せず、待ち時間が尽きても受理済みにしないことを確認します。</summary>
+    [Theory]
+    [InlineData("different-run", "test-generation")]
+    [InlineData(null, "test-generation")]
+    [InlineData("tail-run", null)]
+    public async Task UnmatchedSessionDoesNotReceiveDiagnosticPosts(string? runId, string? generation)
+    {
+        var handler = new SessionBoundaryHandler((_, _) => Task.FromResult(MatchLoopSession(runId, generation)));
+        using var client = new HttpClient(handler);
+        await using var sender = new RuntimeMatchLoopDiagnosticSender(
+            new Uri("http://127.0.0.1:5000"), "tail-run", "test-token", client);
+
+        Assert.True(sender.TryEnqueue(CreateRecord("tail", 1, observed: true)));
+        await sender.CompleteAsync(TimeSpan.FromMilliseconds(350), "match_completed")
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Empty(handler.Posts);
+        var snapshot = sender.DeliverySnapshot();
+        Assert.Null(snapshot.WriterGeneration);
+        var tail = Assert.Single(snapshot.Records);
+        Assert.Equal(("unsent", 0), (tail.State, tail.Attempts));
+    }
+
+    /// <summary>取得後に書込世代が切り替わっても、同じ試行の記録を新しい世代へ送り直さないことを確認します。</summary>
+    [Fact]
+    public async Task ReplacedWriterDoesNotReceiveRecordsFromThePinnedGeneration()
+    {
+        var handler = new SessionBoundaryHandler((_, _) => Task.FromResult(MatchLoopSession()),
+            replaceWriterAfterFirstLoop: true);
+        using var client = new HttpClient(handler);
+        await using var sender = new RuntimeMatchLoopDiagnosticSender(
+            new Uri("http://127.0.0.1:5000"), "tail-run", "test-token", client);
+
+        Assert.True(sender.TryEnqueue(CreateRecord("ordinary", 1)));
+        Assert.True(sender.TryEnqueue(CreateRecord("tail", 2, observed: true)));
+        await sender.CompleteAsync(TimeSpan.FromSeconds(10), "match_completed");
+
+        var accepted = Assert.Single(handler.Posts, post => post.Status == HttpStatusCode.Accepted);
+        Assert.Equal(1L, accepted.Iteration);
+        Assert.All(handler.Posts, post => Assert.Equal("test-generation", post.Generation));
+        Assert.Single(handler.Posts, post => post.Iteration == 2 && post.Status == HttpStatusCode.PreconditionFailed);
+        var snapshot = sender.DeliverySnapshot();
+        Assert.Equal("test-generation", snapshot.WriterGeneration);
+        Assert.Equal("unknown", Assert.Single(snapshot.Records, row => row.Iteration == 2).State);
+    }
+
+    /// <summary>送信処理が取り消しから戻る前でも、送信器を二度破棄できることを確認します。</summary>
+    [Fact]
+    public async Task DisposeAsyncCanBeCalledAgainWhileCancellationUnwinds()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new SessionBoundaryHandler(async (_, _) =>
+        {
+            await release.Task;
+            return MatchLoopSession();
+        });
+        using var client = new HttpClient(handler);
+        await using var sender = new RuntimeMatchLoopDiagnosticSender(
+            new Uri("http://127.0.0.1:5000"), "tail-run", "test-token", client);
+
+        try
+        {
+            Assert.True(sender.TryEnqueue(CreateRecord("tail", 1, observed: true)));
+            await handler.FirstSessionRequestEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            sender.CancelPendingDiagnostics();
+            await sender.DisposeAsync();
+            await sender.DisposeAsync();
+            Assert.Empty(handler.Posts);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
     [Theory]
     [InlineData("match_completed")]
     [InlineData("match_start_failed")]
@@ -539,6 +665,45 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
         return Assert.IsType<RefereeLoopDecisionRecord>(record);
     }
 
+    private static HttpResponseMessage MatchLoopSession(string? runId = "tail-run", string? writerGeneration = "test-generation") =>
+        new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { runId, writerGeneration })) };
+
+    private sealed class SessionBoundaryHandler(Func<int, CancellationToken, Task<HttpResponseMessage>> session,
+        bool replaceWriterAfterFirstLoop = false) : HttpMessageHandler
+    {
+        private int sessions;
+        private string activeGeneration = "test-generation";
+        public TaskCompletionSource FirstSessionRequestEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ConcurrentQueue<(long? Iteration, string? RunId, string Generation, HttpStatusCode Status)> Posts { get; } = new();
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Assert.Equal("tail-run", request.Headers.GetValues("X-Duck-RunId").Single());
+            if (request.Method == HttpMethod.Get &&
+                request.RequestUri?.AbsolutePath == "/diagnostics/match-loop/session")
+            {
+                var attempt = Interlocked.Increment(ref sessions);
+                FirstSessionRequestEntered.TrySetResult();
+                return await session(attempt, cancellationToken);
+            }
+
+            var generation = request.Headers.GetValues("X-Duck-Writer-Generation").Single();
+            var matches = generation == Volatile.Read(ref activeGeneration);
+            if (request.Method == HttpMethod.Get)
+                return new HttpResponseMessage(matches ? HttpStatusCode.NotFound : HttpStatusCode.PreconditionFailed);
+
+            using var json = JsonDocument.Parse(await request.Content!.ReadAsByteArrayAsync(cancellationToken));
+            var runId = json.RootElement.GetProperty("runId").GetString();
+            var iteration = json.RootElement.GetProperty("iteration");
+            long? number = iteration.ValueKind == JsonValueKind.Number ? iteration.GetInt64() : null;
+            var status = matches && runId == "tail-run" ? HttpStatusCode.Accepted : HttpStatusCode.PreconditionFailed;
+            Posts.Enqueue((number, runId, generation, status));
+            if (replaceWriterAfterFirstLoop && status == HttpStatusCode.Accepted && number is not null)
+                Volatile.Write(ref activeGeneration, "replacement-generation");
+            return new HttpResponseMessage(status);
+        }
+    }
+
     private sealed class BlockingFirstRequestHandler : HttpMessageHandler
     {
         private int requestNumber;
@@ -556,7 +721,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
             if (request.Method == HttpMethod.Get)
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new StringContent("{\"writerGeneration\":\"test-generation\"}"),
+                    Content = new StringContent("{\"runId\":\"tail-run\",\"writerGeneration\":\"test-generation\"}"),
                 };
             var body = await request.Content!.ReadAsByteArrayAsync(cancellationToken);
             var number = Interlocked.Increment(ref requestNumber);
@@ -588,7 +753,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
                 if (request.RequestUri?.AbsolutePath.EndsWith("/session", StringComparison.Ordinal) == true)
                     return new HttpResponseMessage(HttpStatusCode.OK)
                     {
-                        Content = new StringContent("{\"writerGeneration\":\"test-generation\"}"),
+                        Content = new StringContent("{\"runId\":\"tail-run\",\"writerGeneration\":\"test-generation\"}"),
                     };
                 return new HttpResponseMessage(HttpStatusCode.NotFound);
             }
@@ -635,7 +800,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
                 if (request.RequestUri?.AbsolutePath.EndsWith("/session", StringComparison.Ordinal) == true)
                     return new HttpResponseMessage(HttpStatusCode.OK)
                     {
-                        Content = new StringContent("{\"writerGeneration\":\"test-generation\"}"),
+                        Content = new StringContent("{\"runId\":\"tail-run\",\"writerGeneration\":\"test-generation\"}"),
                     };
                 return new HttpResponseMessage(HttpStatusCode.NotFound);
             }
@@ -701,7 +866,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
                 if (request.RequestUri?.AbsolutePath.EndsWith("/session", StringComparison.Ordinal) == true)
                     return new HttpResponseMessage(HttpStatusCode.OK)
                     {
-                        Content = new StringContent("{\"writerGeneration\":\"test-generation\"}"),
+                        Content = new StringContent("{\"runId\":\"tail-run\",\"writerGeneration\":\"test-generation\"}"),
                     };
 
                 lock (gate) receiptRequestGeneration = request.Headers.GetValues("X-Duck-Writer-Generation").Single();
@@ -761,7 +926,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
                 await ReleaseSessionRequests.Task.WaitAsync(cancellationToken);
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new StringContent("{\"writerGeneration\":\"test-generation\"}"),
+                    Content = new StringContent("{\"runId\":\"tail-run\",\"writerGeneration\":\"test-generation\"}"),
                 };
             }
 
@@ -781,7 +946,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
             if (request.Method == HttpMethod.Get)
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new StringContent("{\"writerGeneration\":\"test-generation\"}"),
+                    Content = new StringContent("{\"runId\":\"tail-run\",\"writerGeneration\":\"test-generation\"}"),
                 };
 
             var body = await request.Content!.ReadAsByteArrayAsync(cancellationToken);
@@ -815,7 +980,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
             if (request.Method == HttpMethod.Get)
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new StringContent("{\"writerGeneration\":\"test-generation\"}"),
+                    Content = new StringContent("{\"runId\":\"tail-run\",\"writerGeneration\":\"test-generation\"}"),
                 };
 
             var body = await request.Content!.ReadAsByteArrayAsync(cancellationToken);
@@ -868,7 +1033,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
                 if (request.RequestUri?.AbsolutePath.EndsWith("/session", StringComparison.Ordinal) == true)
                     return new HttpResponseMessage(HttpStatusCode.OK)
                     {
-                        Content = new StringContent("{\"writerGeneration\":\"test-generation\"}"),
+                        Content = new StringContent("{\"runId\":\"tail-run\",\"writerGeneration\":\"test-generation\"}"),
                     };
                 ReceiptQueryEntered.TrySetResult();
                 await ReleaseReceiptQuery.Task.WaitAsync(cancellationToken);
@@ -919,7 +1084,7 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
                 if (request.RequestUri?.AbsolutePath.EndsWith("/session", StringComparison.Ordinal) == true)
                     return new HttpResponseMessage(HttpStatusCode.OK)
                     {
-                        Content = new StringContent("{\"writerGeneration\":\"test-generation\"}"),
+                        Content = new StringContent("{\"runId\":\"tail-run\",\"writerGeneration\":\"test-generation\"}"),
                     };
                 return new HttpResponseMessage(receiptStatus);
             }

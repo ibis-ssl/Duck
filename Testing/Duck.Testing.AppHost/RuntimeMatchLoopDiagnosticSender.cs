@@ -35,6 +35,7 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
     private long rejected;
     private long deliveryFailures;
     private int completed;
+    private int disposed;
     private bool hasLatestAttempt;
     private TailRecord? latestAttempt;
     private bool latestAttemptUnsendable;
@@ -184,30 +185,42 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (Volatile.Read(ref completed) == 0)
-            await CompleteAsync(TimeSpan.FromSeconds(15), "match_canceled").ConfigureAwait(false);
-        else if (!pump.IsCompleted)
-            deliveryCancellation.Cancel();
-        deliveryCancellation.Dispose();
-        if (ownsHttpClient) httpClient.Dispose();
+        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+        try
+        {
+            if (Volatile.Read(ref completed) == 0)
+                await CompleteAsync(TimeSpan.FromSeconds(15), "match_canceled").ConfigureAwait(false);
+            else if (!pump.IsCompleted)
+                deliveryCancellation.Cancel();
+        }
+        finally
+        {
+            deliveryCancellation.Dispose();
+            if (ownsHttpClient) httpClient.Dispose();
+        }
     }
 
     private async Task PumpAsync()
     {
+        var cancellationToken = deliveryCancellation.Token;
         try
         {
-            var generation = await EnsureWriterGenerationAsync(deliveryCancellation.Token).ConfigureAwait(false);
+            var generation = await EnsureWriterGenerationAsync(cancellationToken).ConfigureAwait(false);
+            // Process startup does not guarantee that the diagnostics endpoint can identify its writer yet.
+            if (generation is null && await queue.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+                generation = await WaitForWriterGenerationAsync(cancellationToken).ConfigureAwait(false);
             if (generation is null) return;
 
-            await foreach (var pending in queue.Reader.ReadAllAsync().ConfigureAwait(false))
+            await foreach (var pending in queue.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
             {
+                if (cancellationToken.IsCancellationRequested) break;
                 try
                 {
                     if (pending.Id is { } id)
-                        await SendRecordAsync(pending.Payload, id, deliveryCancellation.Token).ConfigureAwait(false);
+                        await SendRecordAsync(pending.Payload, id, cancellationToken).ConfigureAwait(false);
                     else
                     {
-                        var statusCode = await SendPayloadAsync(pending.Payload, generation, deliveryCancellation.Token)
+                        var statusCode = await SendPayloadAsync(pending.Payload, generation, cancellationToken)
                             .ConfigureAwait(false);
                         if (!IsSuccessStatusCode(statusCode)) Interlocked.Increment(ref deliveryFailures);
                     }
@@ -218,6 +231,7 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
                 catch { Interlocked.Increment(ref deliveryFailures); }
             }
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
         catch { Interlocked.Increment(ref deliveryFailures); }
     }
 
@@ -280,6 +294,21 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         return statusCode;
     }
 
+    private async Task<string?> WaitForWriterGenerationAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                if (await EnsureWriterGenerationAsync(cancellationToken).ConfigureAwait(false) is { } generation)
+                    return generation;
+                await Task.Delay(RetryDelay, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        return null;
+    }
+
     private async Task<string?> EnsureWriterGenerationAsync(CancellationToken cancellationToken)
     {
         lock (tailGate)
@@ -305,6 +334,8 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
                 using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
                 using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken)
                     .ConfigureAwait(false);
+                if (!string.Equals(document.RootElement.GetProperty("runId").GetString(), runId, StringComparison.Ordinal))
+                    return null;
                 var value = document.RootElement.GetProperty("writerGeneration").GetString();
                 if (string.IsNullOrWhiteSpace(value)) return null;
                 lock (tailGate) writerGeneration = value;
@@ -469,7 +500,7 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
     private async Task<bool> SendTailPayloadAsync(byte[] payload, MatchLoopRecordId? id,
         CancellationToken deadlineToken)
     {
-        var generation = await EnsureWriterGenerationAsync(deadlineToken).ConfigureAwait(false);
+        var generation = await WaitForWriterGenerationAsync(deadlineToken).ConfigureAwait(false);
         if (generation is null) return false;
 
         if (id is { } recordId)

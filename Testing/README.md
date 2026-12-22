@@ -46,6 +46,15 @@ git submodule update --init -- SslProto/src/external/ssl-game-controller SslProt
 
 ## 設定例と起動
 
+Windows 標準の `--play-match` では、Duck が行う次の配置補助を個別に切り替えられます。どちらも既定は `true` です。切りたい方の環境変数だけを `false` にしてください。[判定条件と録画の見方](duck-development-udp-design.md#得点後のセンター戻し)
+
+| 補助 | 環境変数 |
+| --- | --- |
+| 得点後、審判が待っている間にボールを中央へ戻す | `Testing__WindowsMatch__GoalCenterPlacement` |
+| 通常ハーフで審判が正式に指定した位置へボールを置く（担当交代も含む） | `Testing__WindowsMatch__OfficialBallPlacement` |
+
+どちらを無効にしても、審判による再開の判定と、`STOP` 中に審判が明示した手動配置への対応は変わりません。
+
 前後半を各5分、休憩なしにする例です。既定は各45秒、休憩2秒です。各半は1〜300秒、休憩は0〜60秒で指定できます。
 
 ```powershell

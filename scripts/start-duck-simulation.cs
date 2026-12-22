@@ -2438,6 +2438,10 @@ static class Launcher
                               --half-time-seconds N          Windows half-time break (0-60, default 2)
                               --persistent [--stack-id ID]   Keep the Docker RuntimeHost stack after exit
                               --stop-persistent --stack-id ID
+
+                            Windows --play-match settings (both default to true):
+                              Testing__WindowsMatch__GoalCenterPlacement=false   Disable the post-goal center assist
+                              Testing__WindowsMatch__OfficialBallPlacement=false Disable official placement assistance
                             """);
                         Environment.Exit(0);
                         break;
