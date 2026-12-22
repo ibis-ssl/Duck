@@ -1686,7 +1686,7 @@ public sealed class RefereeDriverFixtureTests
     private static async Task AssertBoundaryRoundTripAsync(RefereeLoopDecisionRecord record)
     {
         const string runId = "boundary-regression";
-        using var handler = new BoundaryCaptureHandler();
+        using var handler = new BoundaryCaptureHandler(runId);
         using var client = new HttpClient(handler);
         await using var sender = new RuntimeMatchLoopDiagnosticSender(
             new Uri("http://127.0.0.1:5000"), runId, "test-token", client);
@@ -1719,13 +1719,16 @@ public sealed class RefereeDriverFixtureTests
         finally { directory.Delete(recursive: true); }
     }
 
-    private sealed class BoundaryCaptureHandler : HttpMessageHandler
+    private sealed class BoundaryCaptureHandler(string runId) : HttpMessageHandler
     {
         public byte[]? LoopPayload { get; private set; }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             if (request.Method == HttpMethod.Get)
-                return new(HttpStatusCode.OK) { Content = new StringContent("{\"writerGeneration\":\"test-generation\"}") };
+                return new(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(new { runId, writerGeneration = "test-generation" })),
+                };
             var data = await request.Content!.ReadAsByteArrayAsync(token);
             using var payload = JsonDocument.Parse(data);
             if (payload.RootElement.GetProperty("kind").GetString() == "loop") LoopPayload = data;
