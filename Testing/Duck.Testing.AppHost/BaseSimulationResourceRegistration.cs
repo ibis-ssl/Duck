@@ -580,9 +580,13 @@ internal static class BaseSimulationResourceRegistration
             ];
         }
         if (windowsLegacyFeedback)
+        {
+            // Windows 標準試合では 11010 は Duck (ibis/ibis) 専用で、比較トラッカーは別ポートを使う。
+            craneEnvironment["CRANE_TRACKER_SOURCE"] = "port";
             craneCommand += options.WindowsMatchCraneRecordingEnabled
                 ? " feedback_format:=legacy record:=true"
                 : " feedback_format:=legacy record:=false";
+        }
         else if (options.MatchMode && options.ComposeStack is null && !options.DcpMatchCraneRecordingEnabled)
             craneCommand += " record:=false";
         if (!useCm4Simulator)
