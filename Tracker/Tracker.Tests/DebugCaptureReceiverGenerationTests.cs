@@ -14,6 +14,7 @@ using Tracker.Diagnostics.Mcap;
 
 namespace Tracker.Tests;
 
+/// <summary>録画に保存される配信元と、受信設定の切り替え時に保存される視覚入力を検証します。</summary>
 public sealed partial class TrackerBallOutputThresholdTests
 {
     /// <summary>上書きされた配信先と、実際のパケットに載る起動時の名前・識別子を録画から区別して読み戻します。</summary>

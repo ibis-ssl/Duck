@@ -618,7 +618,9 @@ Field source の選択肢は次の通りとする。
 
 実装対象は `TrackerDiagnosticsComparisonUiState`、`TrackerDiagnosticsComparisonViewStateReader`、`Diagnostics.razor` / `.cs` / `.css`、診断用の重ね表示コンポーネント、`DiagnosticsFieldViewFactory`、関連する対象を絞ったテスト、必要なら `Tracker.DebugHost/README.md` に限定する。対象外は、受信処理、スナップショットの書き込み、capture metadata のデータ構造、`Tracker.Core` の追跡アルゴリズム、`Tracker.CaptureReplay` の出力変更、任意個数の表示元の重ね合わせ、設定の永続化とする。
 
-## 受け入れ条件
+## 受け入れ条件：旧 CaptureOn の複数ファイル形式
+
+以下は本体と複数の補助ファイルに分ける旧 CaptureOn の条件である。現行の手動録画は[単一 MCAP の録画・復元設計](capture-on-recording-design.md)を参照する。
 
 - DC-01：CaptureOn 中に見えている追跡パケットを、自前のパケットも除外せず補助 JSONL ファイルに保存できる。
 - DC-02：トラッカーの受信処理は起動時に解決した自前トラッカーの送信先を既定で監視し、`Tracker:Receive:MulticastAddress` / `Port` の指定時は受信処理独自の受信先を監視できる。
@@ -637,7 +639,9 @@ Field source の選択肢は次の通りとする。
 - DC-15：従来形式の診断標本と追跡パケットの状態記録から、選択時点以前の同じ表示元の最新状態を選べる。既存の対応記録がある場合の読み取りと、対応記録を直接書く旧形式用部品の契約は別であり、当時のホストへの生成の組み込みを要件としない。
 - DC-16：再生位置のドラッグ、再生更新、表示元変更で、追跡パケットや対応付けの補助 JSONL ファイル全体を再読込しない。
 
-## テスト内容
+## テスト内容：旧 CaptureOn の複数ファイル形式
+
+以下の表は旧 CaptureOn の補助ファイルを使う経路と、当時の診断 MCAP 閲覧の試験・計画を示す。現行の手動録画は[単一 MCAP の録画・復元設計](capture-on-recording-design.md)を参照する。
 
 | 条件 | テスト | 期待結果 |
 | --- | --- | --- |
