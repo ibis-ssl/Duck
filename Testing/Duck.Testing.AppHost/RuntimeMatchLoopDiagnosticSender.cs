@@ -23,6 +23,7 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
     private readonly object tailGate = new();
     private readonly SemaphoreSlim writerGenerationGate = new(1, 1);
     private readonly Dictionary<MatchLoopRecordId, DeliveryEntry> deliveryLedger = new();
+    private readonly Dictionary<string, long> generatedLastIterations = new(StringComparer.Ordinal);
     private readonly Dictionary<DeliveryConflictKey, MatchLoopDeliveryConflict> deliveryConflicts = new();
     private readonly Channel<PendingPayload> queue = Channel.CreateBounded<PendingPayload>(new BoundedChannelOptions(64)
     {
@@ -70,6 +71,8 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
     {
         lock (tailGate)
         {
+            generatedLastIterations[record.LoopName] = Math.Max(record.Iteration,
+                generatedLastIterations.GetValueOrDefault(record.LoopName));
             if (completed != 0) return Reject();
 
             var currentObservation = HasCurrentObservation(record);
@@ -188,7 +191,8 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
         lock (tailGate)
         {
             return new(writerGeneration, Interlocked.Read(ref enqueued), Interlocked.Read(ref rejected),
-                Interlocked.Read(ref deliveryFailures), deliveryLedger.Values
+                Interlocked.Read(ref deliveryFailures), new Dictionary<string, long>(generatedLastIterations, StringComparer.Ordinal),
+                deliveryLedger.Values
                     .OrderBy(entry => entry.Id.LoopName, StringComparer.Ordinal)
                     .ThenBy(entry => entry.Id.Iteration)
                     .Select(entry => new MatchLoopDeliveryRecord(entry.Id.RunId, entry.Id.LoopName,
@@ -652,6 +656,7 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
     /// <param name="Enqueued">通常の送信待ちに入れた件数。</param>
     /// <param name="Rejected">送信待ちへの登録を受け付けなかった件数。</param>
     /// <param name="DeliveryFailures">送信処理で失敗と数えた件数。</param>
+    /// <param name="GeneratedLastIterations">送信可否とは別に記録した、ループ名ごとの最後の生成番号。</param>
     /// <param name="Records">周回 ID ごとの送信結果。</param>
     /// <param name="Conflicts">同じ周回 ID で内容が異なった記録。</param>
     /// <param name="LatestAttempt">終端の照合に使う最終試行。</param>
@@ -661,7 +666,8 @@ internal sealed class RuntimeMatchLoopDiagnosticSender : IAsyncDisposable
     /// <param name="LatestAttemptUnsendable">最終試行の本文を作れなかったか、送信サイズの上限を超えたか。</param>
     /// <param name="LatestValidObservationUnsendable">最終有効観測の本文を作れなかったか、送信サイズの上限を超えたか。</param>
     internal sealed record MatchLoopDeliverySnapshot(string? WriterGeneration, long Enqueued, long Rejected,
-        long DeliveryFailures, IReadOnlyList<MatchLoopDeliveryRecord> Records,
+        long DeliveryFailures, IReadOnlyDictionary<string, long> GeneratedLastIterations,
+        IReadOnlyList<MatchLoopDeliveryRecord> Records,
         IReadOnlyCollection<MatchLoopDeliveryConflict> Conflicts,
         MatchLoopDeliveryTail? LatestAttempt, MatchLoopDeliveryTail? LatestValidObservation,
         bool HasLatestAttempt, bool HasLatestValidObservation,

@@ -33,8 +33,9 @@
 | 初回時計 | 同じ counter で最初の適格値、等しい時計、古い packet timestamp、進んだ timestamp と減った時計を与え、最後の周だけで Evidence が成立することを照合する。 |
 | 二つの末尾 | 通常枠を飽和させて有効 N、現値取得前の失敗 N+1、始動失敗後の送信復帰を再現する。確定 MCAP で両 ID と元時刻または試行時刻を照合する。片方の欠落と同一 ID の重複を別々に注入し、診断失敗と試合結果が独立していることを確認する。 |
 
-## Ctrl+C と図の再確認
+## 当時の Ctrl+C 案と図の確認
 
 - 固定基点の [ランチャーの共有コンソール処理](https://github.com/ibis-ssl/Duck/blob/af7e78b39197bf30495327f46b28668e2cc11fda/scripts/start-duck-simulation.cs#L1368-L1430)、[AppHost の結果保存と StopApplication](https://github.com/ibis-ssl/Duck/blob/af7e78b39197bf30495327f46b28668e2cc11fda/Testing/Duck.Testing.AppHost/WindowsDevelopmentMatch.cs#L209-L265)、[RuntimeHost runner の確定順](https://github.com/ibis-ssl/Duck/blob/af7e78b39197bf30495327f46b28668e2cc11fda/Tracker/Tracker.Diagnostics.Mcap/McapDiagnosticsHostRunner.cs#L32-L58) を照合した。
-- 実装後は初回中断で試合判断の取消だけが先行し、送信復帰時と15秒期限時の両方で、排出後に初めてホスト停止が始まることを確認する。二度目・強制中断では完成ファイルの有無にかかわらず診断成功にしない。
+- 旧案では、初回の Ctrl+C で試合判断だけを取り消して診断送信を待ち、二回目で強制終了する想定だった。この方式は実装・検証していない。
+- 現行は共有コンソールの Ctrl+C を使う。ランチャーは AppHost の終了と出力を待つが、AppHost や RuntimeHost の早期停止を防がない。診断送信と補助録画の確定は保証されない。[現行の停止順](../Testing/issue-208-match-loop-diagnostics-design.md#ctrlc-の受け渡し)を参照。
 - 静的 SVG は Inkscape、埋め込みモデルは XML の座標から Pillow で別々に再描画した。公式 Draw.io CLI での再描画は未確認。

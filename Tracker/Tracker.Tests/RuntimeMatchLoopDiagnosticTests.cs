@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Security.Cryptography;
 using Duck.Testing.RefereeDriver;
 using Duck.Testing.AppHost;
@@ -166,12 +168,14 @@ public sealed class RuntimeMatchLoopDiagnosticTests
     [InlineData("start_failed", "match_start_failed")]
     public void CompletedMatchMcapReadbackVerifiesOutcomeAndLedger(string status, string expectedOutcome)
     {
-        using var fixture = CreateMatchRecordingFixture(status, writeLoopRecord: true);
+        using var fixture = CreateMatchRecordingFixture(status, writeLoopRecord: true, finalIteration: 1,
+            intermediateDeliveryState: "accepted", writeIntermediateRecord: true, earlierLoopLastIteration: 1,
+            intermediateLoopName: "first_kickoff_offer");
         var result = MatchLoopRecordingVerifier.Verify(fixture.DirectoryPath, fixture.Result.RootElement,
             fixture.RunId, fixture.McapFileName);
 
         Assert.True(result.Passed, string.Join("; ", result.Errors));
-        Assert.Equal(1, result.VerifiedLoopRecords);
+        Assert.Equal(2, result.VerifiedLoopRecords);
         Assert.Equal(1, result.VerifiedOutcomeRecords);
         Assert.Equal(expectedOutcome, fixture.ExpectedOutcome);
     }
@@ -342,7 +346,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
             Assert.Contains(result.Errors, error => error.Contains($"marked {deliveryState}", StringComparison.Ordinal));
         if ((deliveryState is "unknown" or "unsent" or "rejected") && !mcapContainsRecord)
             Assert.Contains(result.Errors, error => error.Contains("intermediate records are missing", StringComparison.Ordinal)
-                && error.Contains("continuation/6", StringComparison.Ordinal));
+                && error.Contains("continuation/1", StringComparison.Ordinal));
     }
 
     /// <summary>書き手が同じ周回IDの内容不一致を検出したら、録画の有無にかかわらず失敗とする。</summary>
@@ -359,7 +363,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
 
         Assert.False(result.Passed);
         Assert.Equal("failed", result.Status);
-        Assert.Contains(result.Errors, error => error.Contains("ID/payload conflict for 'continuation/6'", StringComparison.Ordinal));
+        Assert.Contains(result.Errors, error => error.Contains("ID/payload conflict for 'continuation/1'", StringComparison.Ordinal));
     }
 
     /// <summary>読み戻す完成ファイルを、起動時に決めた名前だけで特定することを確認します。</summary>
@@ -387,6 +391,98 @@ public sealed class RuntimeMatchLoopDiagnosticTests
 
         Assert.False(result.Passed);
         Assert.Contains(result.Errors, error => error.Contains("terminal outcome", StringComparison.Ordinal));
+    }
+
+    /// <summary>二つの記録で同じ周回が欠けても、生成された各ループの範囲と一致しなければ失敗とします。</summary>
+    [Theory]
+    [InlineData("prefix")]
+    [InlineData("middle")]
+    [InlineData("suffix")]
+    [InlineData("whole_loop")]
+    public void ReadbackRejectsUnexplainedGapsInGeneratedRanges(string absent)
+    {
+        var hasEarlierRow = absent is "middle" or "suffix";
+        var finalIteration = absent switch { "prefix" => 7L, "middle" => 3L, _ => 1L };
+        using var fixture = CreateMatchRecordingFixture("passed", writeLoopRecord: true,
+            finalIteration: finalIteration,
+            intermediateDeliveryState: hasEarlierRow ? "accepted" : null,
+            writeIntermediateRecord: hasEarlierRow,
+            earlierLoopLastIteration: absent == "suffix" ? 2 : absent == "whole_loop" ? 1 : null,
+            intermediateLoopName: absent == "suffix" ? "first_kickoff_offer" : "continuation");
+
+        var result = MatchLoopRecordingVerifier.Verify(fixture.DirectoryPath, fixture.Result.RootElement,
+            fixture.RunId, fixture.McapFileName);
+        Assert.False(result.Passed);
+        Assert.Equal("failed", result.Status);
+        Assert.Contains(result.Errors, error => error.Contains(absent is "prefix" or "middle"
+            ? "Generated loop range 'continuation'" : "Generated loop range 'first_kickoff_offer'", StringComparison.Ordinal));
+    }
+
+    /// <summary>実際の検証コマンドが未確定の補助録画を拒否し、元の試合結果は保つことを確認します。</summary>
+    [Theory]
+    [InlineData("complete", 0)]
+    [InlineData("missing_prefix", 1)]
+    [InlineData("skip", 1)]
+    [InlineData("missing_record", 1)]
+    [InlineData("malformed_record", 1)]
+    [InlineData("malformed_loop_name", 1)]
+    [InlineData("malformed_iteration", 1)]
+    [InlineData("trailing_bytes", 1)]
+    [InlineData("interrupted_file", 1)]
+    public async Task ReadbackCommandRequiresCompleteRecordingAndPreservesMatchResult(string example, int expectedExit)
+    {
+        using var fixture = CreateMatchRecordingFixture("passed", writeLoopRecord: true,
+            finalIteration: example == "missing_prefix" ? 7 : null,
+            intermediateDeliveryState: example == "skip" ? "unsent" : null,
+            editOutcome: example switch
+            {
+                "missing_record" => outcome => outcome.Remove("record"),
+                "malformed_record" => outcome => outcome["record"] = new JsonObject(),
+                "malformed_loop_name" => outcome => outcome["loopName"] = "continuation",
+                "malformed_iteration" => outcome => outcome["iteration"] = 1,
+                _ => null,
+            });
+        var mcapPath = Path.Combine(fixture.DirectoryPath, fixture.McapFileName);
+        if (example is "trailing_bytes" or "interrupted_file") RewriteCompletedTail(mcapPath, example);
+        var originalMcap = File.ReadAllBytes(mcapPath);
+        var resultPath = Path.Combine(fixture.DirectoryPath, "windows-match-result.json");
+        await File.WriteAllTextAsync(resultPath, fixture.Result.RootElement.GetRawText());
+        var testAssembly = typeof(RuntimeMatchLoopDiagnosticTests).Assembly.Location;
+        var appHost = typeof(WindowsDevelopmentMatch).Assembly.Location;
+        var command = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+        };
+        foreach (var argument in new[] { "exec", "--runtimeconfig", Path.ChangeExtension(testAssembly, ".runtimeconfig.json"),
+                "--depsfile", Path.ChangeExtension(testAssembly, ".deps.json"),
+                appHost, "--verify-match-loop-recording", fixture.DirectoryPath, resultPath, fixture.RunId, fixture.McapFileName })
+            command.ArgumentList.Add(argument);
+        using var process = Process.Start(command)!;
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30)); }
+        finally { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+        var diagnostic = await stdout;
+        Assert.True(process.ExitCode == expectedExit, $"Expected exit {expectedExit}; actual {process.ExitCode}: {diagnostic} {await stderr}");
+        using var report = JsonDocument.Parse(diagnostic);
+        var saved = JsonNode.Parse(await File.ReadAllTextAsync(resultPath))!.AsObject();
+        Assert.True(JsonNode.DeepEquals(saved["loopDiagnosticRecording"], JsonNode.Parse(diagnostic)));
+        Assert.Equal(example == "complete" ? "complete" : example == "skip" ? "partial" : "failed",
+            report.RootElement.GetProperty("status").GetString());
+        saved.Remove("loopDiagnosticRecording");
+        Assert.True(JsonNode.DeepEquals(saved, JsonNode.Parse(fixture.Result.RootElement.GetRawText())));
+        Assert.Equal(originalMcap, File.ReadAllBytes(mcapPath));
+    }
+
+    private static void RewriteCompletedTail(string mcapPath, string example)
+    {
+        using var stream = File.Open(mcapPath, FileMode.Open, FileAccess.Write);
+        if (example == "trailing_bytes")
+        {
+            stream.Seek(0, SeekOrigin.End);
+            stream.Write("stale bytes"u8);
+        }
+        else stream.SetLength(stream.Length - 8);
     }
 
     /// <summary>読み戻し結果を専用欄に追加し、既存の試合結果を維持することを確認します。</summary>
@@ -471,6 +567,10 @@ public sealed class RuntimeMatchLoopDiagnosticTests
     [InlineData("missing_runtime")]
     [InlineData("locked_runtime")]
     [InlineData("corrupt_runtime")]
+    [InlineData("missing_prefix")]
+    [InlineData("terminal_missing_record")]
+    [InlineData("trailing_bytes")]
+    [InlineData("interrupted_file")]
     [InlineData("disappears_while_writing")]
     [InlineData("replaced_while_writing")]
     [InlineData("autoref")]
@@ -485,7 +585,9 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         var status = scenario == "kickoff_preparation_failed" ? scenario : "passed";
         using var runtime = CreateMatchRecordingFixture(status, true,
             mcapRunId: scenario == "foreign_run" ? "other-run" : null,
-            deliveryWriterGeneration: scenario == "foreign_generation" ? "other-writer" : null);
+            deliveryWriterGeneration: scenario == "foreign_generation" ? "other-writer" : null,
+            finalIteration: scenario == "missing_prefix" ? 7 : null,
+            editOutcome: scenario == "terminal_missing_record" ? outcome => outcome.Remove("record") : null);
         var match = Directory.CreateTempSubdirectory("duck-combined-match-");
         try
         {
@@ -498,6 +600,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
             File.WriteAllText(matchResultPath, matchResult);
             if (scenario == "missing_runtime") File.Delete(originalPath);
             if (scenario == "corrupt_runtime") File.WriteAllBytes(originalPath, [0, 1, 2, 3]);
+            if (scenario is "trailing_bytes" or "interrupted_file") RewriteCompletedTail(originalPath, scenario);
             using var runtimeLock = scenario == "locked_runtime"
                 ? new FileStream(originalPath, FileMode.Open, FileAccess.Read, FileShare.None) : null;
             var evidence = new WindowsMatchMcapArchiveEvidence();
@@ -686,7 +789,9 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         string? intermediateDeliveryState = null, bool localIdPayloadConflict = false,
         bool writeIntermediateRecord = false,
         bool malformedLedgerRow = false, bool malformedLedgerFieldType = false,
-        bool noLoopAttempts = false, int rejectedHttpStatus = 507)
+        bool noLoopAttempts = false, int rejectedHttpStatus = 507, long? finalIteration = null,
+        long? earlierLoopLastIteration = null, Action<JsonObject>? editOutcome = null,
+        string intermediateLoopName = "continuation")
     {
         var directory = Directory.CreateTempSubdirectory("duck-loop-verification-");
         var runId = "expected-loop-verification-run";
@@ -695,16 +800,17 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         var provider = new McapDiagnosticsLoggerProvider(directory.FullName, matchLoopRunId: writerRunId,
             completedFileName: mcapFileName);
         var observedAt = DateTimeOffset.UtcNow.AddSeconds(-2);
+        var iteration = finalIteration ?? (intermediateDeliveryState is null ? 1L : 2L);
         var payload = JsonSerializer.SerializeToUtf8Bytes(new
         {
             schemaVersion = 1,
             kind = "loop",
             runId = writerRunId,
             loopName = "continuation",
-            iteration = 7,
+            iteration,
             matchOutcome = "in_progress",
             observedAtUtc = observedAt,
-            record = new { decision = "continue_no_action_selected" },
+            record = new { loopName = "continuation", iteration, decision = "continue_no_action_selected" },
         }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
         if (writeLoopRecord)
             Assert.True(provider.TryWriteMatchLoopDiagnostic(payload, observedAt));
@@ -717,11 +823,11 @@ public sealed class RuntimeMatchLoopDiagnosticTests
                 schemaVersion = 1,
                 kind = "loop",
                 runId = writerRunId,
-                loopName = "continuation",
-                iteration = 6,
+                loopName = intermediateLoopName,
+                iteration = 1,
                 matchOutcome = "in_progress",
                 observedAtUtc = intermediateObservedAt,
-                record = new { decision = "unconfirmed_intermediate" },
+                record = new { loopName = intermediateLoopName, iteration = 1, decision = "unconfirmed_intermediate" },
             }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
             if (writeIntermediateRecord)
                 Assert.True(provider.TryWriteMatchLoopDiagnostic(intermediatePayload, intermediateObservedAt));
@@ -739,6 +845,12 @@ public sealed class RuntimeMatchLoopDiagnosticTests
             observedAtUtc = outcomeObservedAt,
             record = (object?)null,
         }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        if (editOutcome is not null)
+        {
+            var outcome = JsonNode.Parse(outcomeBytes)!.AsObject();
+            editOutcome(outcome);
+            outcomeBytes = JsonSerializer.SerializeToUtf8Bytes(outcome);
+        }
         if (writeOutcomeRecord)
             Assert.True(provider.TryWriteMatchLoopDiagnostic(outcomeBytes, outcomeObservedAt));
         provider.Complete(hostSucceeded: true);
@@ -746,18 +858,18 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         var recordHash = Convert.ToHexStringLower(SHA256.HashData(payload));
         var ledgerRecords = new List<object>();
         if (!noLoopAttempts)
-            ledgerRecords.Add(new { runId, loopName = "continuation", iteration = 7L,
+            ledgerRecords.Add(new { runId, loopName = "continuation", iteration,
                 payloadSha256 = recordHash, state = "accepted", attempts = 1,
-                lastHttpStatus = 200, resolution = (string?)null });
+                lastHttpStatus = 202, resolution = (string?)null });
         if (intermediateDeliveryState is { } intermediateState)
         {
             var intermediateHash = Convert.ToHexStringLower(SHA256.HashData(intermediatePayload!));
             if (intermediateState == "unsent")
-                ledgerRecords.Add(new { runId, loopName = "continuation", iteration = 6L,
+                ledgerRecords.Add(new { runId, loopName = intermediateLoopName, iteration = 1L,
                     payloadSha256 = intermediateHash, state = intermediateState,
                     attempts = 0, lastHttpStatus = (int?)null, resolution = (string?)null });
             else
-                ledgerRecords.Add(new { runId, loopName = "continuation", iteration = 6L,
+                ledgerRecords.Add(new { runId, loopName = intermediateLoopName, iteration = 1L,
                     payloadSha256 = intermediateHash, state = intermediateState,
                     attempts = 1, lastHttpStatus = intermediateState switch { "accepted" => 202, "rejected" => rejectedHttpStatus, _ => 503 },
                     resolution = intermediateState switch { "accepted" => "http_accepted", "rejected" => $"http_{rejectedHttpStatus}", _ => "response_unknown" } });
@@ -766,7 +878,11 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         if (malformedLedgerFieldType) ledgerRecords.Add(new { runId, loopName = "malformed",
             iteration = "not-an-integer", payloadSha256 = new string('a', 64), state = "unknown",
             attempts = 1, lastHttpStatus = 503, resolution = "response_unknown" });
-        var tail = new { runId, loopName = "continuation", iteration = 7L, payloadSha256 = recordHash };
+        var tail = new { runId, loopName = "continuation", iteration, payloadSha256 = recordHash };
+        var generatedLastIterations = new Dictionary<string, long>(StringComparer.Ordinal);
+        if (!noLoopAttempts) generatedLastIterations.Add("continuation", iteration);
+        if (earlierLoopLastIteration is { } earlier)
+            generatedLastIterations.Add("first_kickoff_offer", earlier);
         var resultJson = JsonSerializer.SerializeToUtf8Bytes(new
         {
             status,
@@ -779,9 +895,10 @@ public sealed class RuntimeMatchLoopDiagnosticTests
                 enqueued = 1,
                 rejected = 0,
                 deliveryFailures = 0,
+                generatedLastIterations,
                 records = ledgerRecords,
                 conflicts = localIdPayloadConflict
-                    ? new object[] { new { runId, loopName = "continuation", iteration = 7L,
+                    ? new object[] { new { runId, loopName = "continuation", iteration,
                         payloadSha256 = new string('a', 64), state = "rejected", resolution = "local_id_payload_conflict" } }
                     : Array.Empty<object>(),
                 latestAttempt = !noLoopAttempts && includeLatestAttemptTail ? tail : null,

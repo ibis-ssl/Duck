@@ -174,6 +174,10 @@ public sealed class RuntimeMatchLoopDiagnosticSenderTests
             Assert.Equal("match_outcome", events[^1].RootElement.GetProperty("kind").GetString());
             Assert.Equal(outcome, events[^1].RootElement.GetProperty("matchOutcome").GetString());
             Assert.Equal((65, 3, 0), sender.Snapshot());
+            var generated = sender.DeliverySnapshot().GeneratedLastIterations;
+            Assert.Equal(2, generated.Count);
+            Assert.Equal(66L, generated["ordinary"]);
+            Assert.Equal(101L, generated["tail"]);
             var duplicate = Assert.Single(sender.DeliverySnapshot().Records,
                 record => record.Iteration == 1);
             Assert.Equal("accepted", duplicate.State);

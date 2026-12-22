@@ -157,12 +157,13 @@ internal static class MatchLoopRecordingVerifier
 
             // メタデータとメッセージを同じ入力で照合し、照合後は再びファイルを開かない。
             using var source = File.OpenRead(mcapPath);
-            using var reader = McapReaderFactory.OpenRecords(source, leaveOpen: true);
+            using var reader = McapReaderFactory.OpenRecords(source, leaveOpen: true, options: McapReaderOptions.Strict);
             McapMetadata? metadata = null;
             var metadataCount = 0;
             var expectedRecords = ReadExpectedRecords(delivery, expectedRunId, errors);
+            VerifyGeneratedRanges(delivery, expectedRecords.Keys, errors);
             var messagesById = new Dictionary<(string LoopName, long Iteration), (string Sha256, ulong LogTime)>();
-            var outcomes = new List<(string MatchOutcome, string RunId)>();
+            var outcomes = new List<string>();
             foreach (var record in reader.ReadRecords())
             {
                 if (record.Opcode == (byte)McapOpcode.Metadata)
@@ -211,6 +212,13 @@ internal static class MatchLoopRecordingVerifier
                     var kind = ReadString(root, "kind");
                     if (kind == "match_outcome")
                     {
+                        if (root.GetPropertyCount() != 8 || !IsNullProperty(root, "loopName") ||
+                            !IsNullProperty(root, "iteration") || !IsNullProperty(root, "record") ||
+                            ReadString(root, "matchOutcome") is not { } matchOutcome)
+                        {
+                            errors.Add("The MCAP terminal outcome does not match the diagnostic schema.");
+                            continue;
+                        }
                         if (!root.TryGetProperty("observedAtUtc", out var outcomeObservedValue) ||
                             !outcomeObservedValue.TryGetDateTimeOffset(out var outcomeObservedAt))
                             errors.Add("The MCAP terminal outcome has no valid observation time.");
@@ -219,7 +227,7 @@ internal static class MatchLoopRecordingVerifier
                             errors.Add("The MCAP terminal outcome logTime does not match observedAtUtc.");
                         if (message.PublishTime < message.LogTime)
                             errors.Add("The MCAP terminal outcome publishTime precedes logTime.");
-                        outcomes.Add((ReadString(root, "matchOutcome") ?? "", runId!));
+                        outcomes.Add(matchOutcome);
                         verifiedOutcomes++;
                         snapshot?.Add(new(message.Sequence, message.LogTime, message.PublishTime, decoded.Data));
                         continue;
@@ -265,6 +273,9 @@ internal static class MatchLoopRecordingVerifier
                     errors.Add($"A typed loop message could not be parsed: {exception.Message}");
                 }
             }
+
+            if (!reader.IsFullyValidated)
+                errors.Add("The MCAP did not validate through the completed file end.");
 
             if (metadataCount != 1 || metadata is null)
                 errors.Add($"Expected one '{MetadataName}' MCAP metadata record; found {metadataCount}.");
@@ -315,7 +326,7 @@ internal static class MatchLoopRecordingVerifier
             var status = ReadString(result, "status") ?? "";
             var kickoffObtained = result.TryGetProperty("kickoff", out var kickoff) && kickoff.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined);
             var expectedOutcome = WindowsDevelopmentMatch.ClassifyLoopMatchOutcome(status, kickoffObtained);
-            if (outcomes.Count != 1 || !string.Equals(outcomes[0].MatchOutcome, expectedOutcome, StringComparison.Ordinal))
+            if (outcomes.Count != 1 || !string.Equals(outcomes[0], expectedOutcome, StringComparison.Ordinal))
                 errors.Add($"Expected exactly one MCAP terminal outcome '{expectedOutcome}', found {outcomes.Count}.");
 
             if (missingIntermediateRecords.Count > 0 && latestAttemptVerified && latestValidObservationVerified && errors.Count == 0)
@@ -324,7 +335,8 @@ internal static class MatchLoopRecordingVerifier
             foreach (var id in missingIntermediateRecords)
                 errors.Add($"The MCAP is missing unresolved ledger record '{id}'.");
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or ArgumentException or InvalidOperationException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or JsonException
+            or ArgumentException or InvalidOperationException or McapException)
         {
             errors.Add($"The completed MCAP could not be verified: {exception.Message}");
         }
@@ -377,6 +389,43 @@ internal static class MatchLoopRecordingVerifier
                 errors.Add($"The delivery ledger repeats loop ID '{loopName}/{iteration}'.");
         }
         return expected;
+    }
+
+    private static void VerifyGeneratedRanges(JsonElement delivery,
+        IEnumerable<(string LoopName, long Iteration)> ledgerIds, List<string> errors)
+    {
+        if (!delivery.TryGetProperty("generatedLastIterations", out var recordedRanges) ||
+            recordedRanges.ValueKind != JsonValueKind.Object)
+        {
+            errors.Add("The saved delivery ledger has no generated loop ranges.");
+            return;
+        }
+
+        var ranges = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var range in recordedRanges.EnumerateObject())
+        {
+            if (string.IsNullOrWhiteSpace(range.Name) || range.Value.ValueKind != JsonValueKind.Number ||
+                !range.Value.TryGetInt64(out var last) || last < 1 || !ranges.TryAdd(range.Name, last))
+                errors.Add("A generated loop range has an invalid or repeated name or last iteration.");
+        }
+
+        foreach (var loop in ledgerIds.GroupBy(id => id.LoopName, StringComparer.Ordinal))
+        {
+            if (!ranges.Remove(loop.Key, out var last))
+            {
+                errors.Add($"The delivery ledger contains loop '{loop.Key}' without a generated range.");
+                continue;
+            }
+
+            // 正の連番のうち台帳で一意な番号を数える。上限と件数が両方一致すれば 1..last に欠番はない。
+            var count = loop.Count();
+            var largest = loop.Max(id => id.Iteration);
+            if (largest != last || count != last)
+                errors.Add($"Generated loop range '{loop.Key}' (1..{last}) has {count} ledger IDs, ending at {largest}.");
+        }
+
+        foreach (var range in ranges)
+            errors.Add($"Generated loop range '{range.Key}' (1..{range.Value}) has no ledger IDs.");
     }
 
     private static bool VerifyTail(JsonElement delivery, string tailName, string hasTailName, string unsendableName,
@@ -498,6 +547,9 @@ internal static class MatchLoopRecordingVerifier
         nanoseconds = (ulong)ticks * 100;
         return true;
     }
+
+    private static bool IsNullProperty(JsonElement parent, string name) =>
+        parent.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Null;
 
     private static string? ReadString(JsonElement parent, string name) =>
         parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(name, out var value) &&
