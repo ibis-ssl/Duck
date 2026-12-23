@@ -59,7 +59,8 @@ public static class CaptureReplayCommand
         if (inputPaths.CapturePath.EndsWith(".mcap", StringComparison.OrdinalIgnoreCase)
             || inputPaths.CapturePath.EndsWith(".mcap.partial", StringComparison.OrdinalIgnoreCase))
         {
-            if (options.SettingsPath is not null
+            if (options.FeedbackPath is not null
+                || options.SettingsPath is not null
                 || options.ProfileWasSpecified
                 || HasSettingsOverrides(options.SettingsOverrides)
                 || options.AnalyzeLatency)
@@ -119,6 +120,17 @@ public static class CaptureReplayCommand
             errorOutput.WriteLine("従来方式 Duck の設定では再計算できません。");
             return 2;
         }
+        FeedbackReplayComparison? feedbackComparison;
+        try
+        {
+            feedbackComparison = FeedbackReplayComparison.Open(inputPaths.CapturePath, options.FeedbackPath);
+        }
+        catch (Exception error) when (error is IOException || error is InvalidDataException || error is UnauthorizedAccessException)
+        {
+            errorOutput.WriteLine($"帰還ログを同期できません: {error.Message}");
+            if (options.FeedbackPath is not null) return 2;
+            feedbackComparison = null;
+        }
         var legacySummary = CaptureReplayRunner.Run(
             inputPaths.CapturePath,
             settings,
@@ -128,8 +140,10 @@ public static class CaptureReplayCommand
             inputPaths.MetadataPath,
             options.AnalyzeLatency,
             options.MaxLatencyFrames,
-            !options.SkipTrackerSnapshots);
+            !options.SkipTrackerSnapshots,
+            feedbackComparison);
         WriteExistingSummary(output, inputPaths.CapturePath, inputPaths.SettingsPath, options.ProfileName, settings, legacySummary);
+        feedbackComparison?.WriteSummary(output);
         return WriteExpectations(output, options.Expectations, legacySummary);
     }
 
