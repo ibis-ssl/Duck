@@ -47,6 +47,35 @@ foreach (var (name, horizon) in policies)
         Console.WriteLine($"    retained {kept.Length}/{rows.Length}, last age {lastAge:F2}ms, max raw-to-output distance {maxTravel:F1}mm, next observation after last kept {(end-start)/1e6-lastAge:F1}ms");
     }
 }
+
+var vision = Csv(evidence, "gap-window-022512/vision.csv")
+    .Where(f => Int(f,"camera") == 0 && Int(f,"yellow8") == 1)
+    .OrderBy(f => Long(f,"capture_ns")).ToArray();
+var byTime = series.ToDictionary(f => Long(f,"capture_ns"));
+var masks = new List<(double Age, double Speed, double Error)>();
+for (var i = 0; i < vision.Length; i++)
+{
+    var t0 = Long(vision[i],"capture_ns");
+    if (!byTime.TryGetValue(t0, out var seed) || Num(seed,"speed_mps") < 1) continue;
+    for (var j = i + 1; j < vision.Length; j++)
+    {
+        var t = Long(vision[j],"capture_ns");
+        var age = (t - t0) / 1e6;
+        if (age > 200 || t - Long(vision[j-1],"capture_ns") > 50_000_000) break;
+        if (age < 50) continue;
+        var ex = Num(seed,"x_mm") + Num(seed,"vx_mps")*age - Num(vision[j],"x_mm");
+        var ey = Num(seed,"y_mm") + Num(seed,"vy_mps")*age - Num(vision[j],"y_mm");
+        masks.Add((age,Num(seed,"speed_mps"),double.Hypot(ex,ey)));
+    }
+}
+foreach (var (name,horizon) in policies)
+{
+    var kept = masks.Where(m => m.Age <= horizon(m.Speed)).Select(m => m.Error).Order().ToArray();
+    var dropped = masks.Where(m => m.Age > horizon(m.Speed)).ToArray();
+    if (kept.Length == 0) throw new InvalidDataException("No retained masked targets");
+    Console.WriteLine($"masked {name}: output {kept.Length}/{masks.Count}, mean error {kept.Average():F1}mm, max {kept[^1]:F1}mm; omitted with <=100mm error {dropped.Count(m=>m.Error<=100)}/{dropped.Length}");
+}
+
 return 0;
 
 // These private exports use numeric columns and unquoted source bag identifiers.
