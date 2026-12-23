@@ -177,12 +177,14 @@ internal static class WindowsDevelopmentMatchInputs
 
     internal const string TigersTrackerService = "tracker-tigers";
     internal const string ErForceTrackerService = "tracker-erforce";
+    internal const int AutoRefTrackerPort = 10010;
+    internal const int BlueTrackerPort = 10011;
+    internal const int PassiveRefereePort = 11033;
     internal const int TigersTrackerPort = 11011;
     internal const int ErForceTrackerPort = 11012;
     /// <summary>Game Controller の設定で ER-Force の自動審判を指定する識別名です。</summary>
     internal const string ErForceAutoRefIdentifier = "ER-Force";
     private const string RefereeUdpPort = "11003";
-    private const string IsolatedErForceRefereePort = "11033";
 
     internal static void AddPassiveTrackers(ComposeSimulationStack stack, IDistributedApplicationBuilder builder,
         string appHostDirectory, bool recordErForceRefereeEvents = false)
@@ -201,7 +203,7 @@ internal static class WindowsDevelopmentMatchInputs
         stack.AddService(builder, ErForceTrackerService, ErForceTrackerService, FixedMatchDocker.ErForceTrackerReference,
             command: ["--vision-port", "10020", "--tracker-port",
                 ErForceTrackerPort.ToString(System.Globalization.CultureInfo.InvariantCulture), "--gc-port",
-                recordErForceRefereeEvents ? RefereeUdpPort : IsolatedErForceRefereePort]);
+                recordErForceRefereeEvents ? RefereeUdpPort : PassiveRefereePort.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
     }
 
     private static bool IsObserverImage(string service) =>

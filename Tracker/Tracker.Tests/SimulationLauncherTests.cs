@@ -19,6 +19,37 @@ public sealed class SimulationLauncherTests
             Launcher.BuildWindowsMatchPullCommands(Launcher.Options.Parse(["--windows-match-diagnostic"])).Select(command => command[^1]));
     }
 
+    /// <summary>従来経路の取得計画は従来どおりで、明示選択した共通通信だけが三つのイメージを一緒に変更します。</summary>
+    [Fact]
+    public void FeedbackProfileChangesExactlyThreePullReferencesAndRejectsMixedCrane()
+    {
+        static string[] Plan(string[] args, string? crane = null) =>
+            Launcher.BuildWindowsMatchPullCommands(Launcher.Options.Parse(args), crane).Select(command => command[^1]).ToArray();
+        var baseline = Plan(["--play-match"]);
+        Assert.Equal(baseline, Plan(["--play-match", "--feedback-profile", "legacy"]));
+        var common = Plan(["--play-match", "--feedback-profile", "common128"]);
+        Assert.Equal(new[] {
+            "ghcr.io/ibis-ssl/framework-simulatorcli:c7a7f7d",
+            "ghcr.io/ibis-ssl/orion-cm4-sim:5bd75c01a3bdb1aeacdf6a7e76524c623d841ba6",
+            "ghcr.io/ibis-ssl/crane:match-20ea45aa78a973d7e7accabe59296f800bfa986c",
+        }, common.Except(baseline));
+        Assert.Equal(3, common.Zip(baseline).Count(pair => pair.First != pair.Second));
+        Assert.Equal(baseline.Length, common.Length);
+        Assert.Contains("ghcr.io/ibis-ssl/crane:local-legacy", Plan(["--play-match"], "local-legacy"));
+        Assert.Throws<InvalidDataException>(() => Plan(["--play-match", "--feedback-profile", "common128"], "local-legacy"));
+    }
+
+    /// <summary>対象外の起動、形式の誤記、値なしと重複指定では共通通信へ切り替えません。</summary>
+    [Theory]
+    [InlineData("--play-docker-match --feedback-profile common128")]
+    [InlineData("--windows-match-diagnostic --feedback-profile common128")]
+    [InlineData("--feedback-profile common128")]
+    [InlineData("--play-match --feedback-profile")]
+    [InlineData("--play-match --feedback-profile typo")]
+    [InlineData("--play-match --feedback-profile common128 --feedback-profile legacy")]
+    public void FeedbackProfileRejectsInvalidSelection(string args) =>
+        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(args.Split(' ')));
+
     /// <summary>各半の秒数を1秒から300秒まで指定でき、Windows標準試合の起動モードが変わらないことを確認します。</summary>
     [Theory]
     [InlineData("1")]
