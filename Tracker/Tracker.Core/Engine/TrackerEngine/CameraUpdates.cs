@@ -78,6 +78,7 @@ public sealed partial class TrackerEngine
         if (start > 0)
         {
             pendingDetections.RemoveAll(d => d.EventTimestampNs <= lastCommittedGroupCloseTimestampNs);
+            cameraCommands?.ForgetThrough(lastCommittedGroupCloseTimestampNs!.Value);
         }
 
         var current = new TrackerEngine(this, arrival.ArrivalOrder);
@@ -86,6 +87,7 @@ public sealed partial class TrackerEngine
             current.CommitGroup(groups[i], settings, frames, events, advanceOnly: true);
         }
         current.CommitGroup(groups[^1], settings, frames, events, arrival: arrival);
+        if (robotSession.UsesCommands) lastCameraRobots = current.robotSession;
         nextCommittedFrameNumber = current.nextCommittedFrameNumber;
         // 暫定の主球が確定済みの主球と異なる間は、通知も比較元の更新もしない。
         // 後から同じ場外やキックが再び見えても、別の出来事として扱わない。
@@ -107,6 +109,8 @@ public sealed partial class TrackerEngine
         cameraUpdates = true;
         replayArrivalOrder = arrivalOrder;
         OnRobotObservation = settled.OnRobotObservation;
+        OnRobotOutputCamera = settled.OnRobotOutputCamera;
+        cameraCommands = settled.cameraCommands;
         robotSession = settled.robotSession.CopyForReplay();
         cameraBallTrackStates = new(settled.cameraBallTrackStates);
         latestBallContactStates = settled.latestBallContactStates;

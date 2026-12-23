@@ -7,22 +7,27 @@ namespace Tracker.CaptureReplay;
 // フィルター内部の比較とは別に保持し、制御実験を製品そのものと誤認させない。
 internal sealed class ProductRobotTrace
 {
-    internal static readonly TrackerEngineSettings Settings = TrackerSettingsFactory.Create(
+    internal static readonly TrackerEngineSettings Settings = CreateSettings(publishOnArrival: true);
+
+    internal static TrackerEngineSettings CreateSettings(bool publishOnArrival) => TrackerSettingsFactory.Create(
         "sim", null, new TrackerSettingOverrides(null, null, null, null, null,
-            ReorderWindowNs: 10_000_000, PublishOnCameraArrival: true));
+            ReorderWindowNs: 10_000_000, PublishOnCameraArrival: publishOnArrival));
 
     private readonly List<RobotSample> accepted = [];
     private readonly TrackerEngine engine;
+    private readonly Cm4CommandReplay? commands;
     private Kinematics? latest;
     private long? clockOriginNs;
 
-    internal ProductRobotTrace()
+    internal ProductRobotTrace(Cm4CommandReplay? commands = null)
     {
-        engine = new TrackerEngine
-        {
-            OnRobotObservation = sample =>
-                accepted.Add(sample with { SourceNs = checked(sample.SourceNs + clockOriginNs!.Value) }),
-        };
+        this.commands = commands;
+        engine = commands is null
+            ? new TrackerEngine { OnRobotObservation = Record }
+            : new TrackerEngine(commands.OwnTeam) { OnRobotObservation = Record };
+
+        void Record(RobotSample sample) =>
+            accepted.Add(sample with { SourceNs = checked(sample.SourceNs + clockOriginNs!.Value) });
     }
 
     internal (Kinematics? Result, IReadOnlyList<RobotSample> Accepted) Step(ComparisonStep step)
@@ -56,6 +61,7 @@ internal sealed class ProductRobotTrace
                 Orientation = (float)sample.Value.Angle,
                 Confidence = 1,
             });
+            commands?.QueueThrough(engine, step, sample, clockOriginNs.Value);
             var update = engine.Update(new SSL_WrapperPacket { Detection = detection }, Settings);
             foreach (var frame in update.CommittedFrames)
             {

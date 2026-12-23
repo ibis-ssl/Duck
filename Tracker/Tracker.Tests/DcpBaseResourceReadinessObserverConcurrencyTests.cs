@@ -764,6 +764,100 @@ public sealed class DcpBaseResourceReadinessObserverConcurrencyTests
         }
     }
 
+    /// <summary>古い通知を処理しても、新しいコンテナの検査前には旧所有を返さず、検査後には新しい所有を維持します。</summary>
+    [Theory]
+    [InlineData("cm4-sim", "Running", false)]
+    [InlineData("cm4-sim", "Running", true)]
+    [InlineData("cm4-sim", "Stopped", false)]
+    [InlineData("cm4-sim", "Stopped", true)]
+    [InlineData("simulator", "Running", false)]
+    [InlineData("simulator", "Running", true)]
+    [InlineData("simulator", "Stopped", false)]
+    [InlineData("simulator", "Stopped", true)]
+    public async Task DelayedNotificationExposesOnlyVerifiedReplacementOwnership(
+        string role,
+        string delayedState,
+        bool replacementVerified)
+    {
+        using var lifetime = new TestApplicationLifetime();
+        using var notifications = new ResourceNotificationService(
+            NullLogger<ResourceNotificationService>.Instance,
+            lifetime);
+        const string runId = "observer-current-ownership-run";
+        const string stackId = "observer-current-ownership-stack";
+        const string engineId = "expected-engine";
+        var simulator = new ContainerResource("simulator", "example/simulator:fixed");
+        var cm4 = new ContainerResource("cm4-sim", "example/cm4:fixed");
+        var registry = new DcpBaseResourceReadinessRegistry(
+            [(simulator, simulator.Name, runId), (cm4, cm4.Name, runId)],
+            stackId);
+        var runner = new ObserverDockerRunner(runId, stackId);
+        runner.ReleaseFirstInspect.TrySetResult();
+        var consumer = new DcpBaseResourceReadinessEventConsumer(registry);
+        var ownership = new DcpBaseResourceOwnershipEventConsumer(registry, runner, "desktop-linux", engineId);
+        var adapter = new DcpOwnedCm4SimulatorReconfigurationAdapter(
+            registry, ownership, consumer, notifications, simulator, cm4, engineId);
+        var replacedResource = role == cm4.Name ? cm4 : simulator;
+        var oldId = ContainerId(role);
+        var replacementId = role == cm4.Name ? new string('5', 64) : new string('1', 63) + "2";
+
+        var simulatorRunning = await PublishAsync(simulator, "Running", ContainerId(simulator.Name));
+        Consume(simulatorRunning);
+        var cm4Running = await PublishAsync(cm4, "Running", ContainerId(cm4.Name));
+        Consume(cm4Running);
+        await ConfirmOwnershipAsync(oldId);
+
+        // 新通知を登録する前に古い通知だけが届く順序と、新しい所有を先に確認した順序を分けます。
+        var delayed = role == cm4.Name ? cm4Running : simulatorRunning;
+        if (delayedState == "Stopped")
+        {
+            delayed = await PublishAsync(replacedResource, delayedState, oldId);
+        }
+
+        var replacement = await PublishAsync(replacedResource, "Running", replacementId);
+        if (replacementVerified)
+        {
+            Consume(replacement);
+            await ConfirmOwnershipAsync(replacementId);
+        }
+
+        Consume(delayed);
+
+        var pair = adapter.GetCurrentOwnedPair();
+        if (replacementVerified)
+        {
+            Assert.Equal(replacementId, ContainerForRole(Assert.IsType<OwnedCm4TransportIdentityPair>(pair)));
+        }
+        else
+        {
+            Assert.Null(pair);
+        }
+
+        async Task<ResourceEvent> PublishAsync(IResource resource, string state, string containerId)
+        {
+            var key = resource.Name + "-key-a";
+            await notifications.PublishUpdateAsync(resource, key, _ => Snapshot(state, containerId));
+            return Assert.IsType<ResourceEvent>(GetCurrent(key));
+        }
+
+        ResourceEvent? GetCurrent(string key) =>
+            notifications.TryGetCurrentState(key, out var current) ? current : null;
+
+        void Consume(ResourceEvent observation) =>
+            consumer.Observe(observation, Assert.IsType<ResourceEvent>(GetCurrent(observation.ResourceId)),
+                observation.Resource.Name, GetCurrent);
+
+        async Task ConfirmOwnershipAsync(string expectedId)
+        {
+            var result = await ownership.VerifyCurrentAsync(GetCurrent, CancellationToken.None);
+            Assert.Equal(DcpBaseResourceOwnershipDisposition.OwnershipVerifiedServiceReadinessUnknown, result.Disposition);
+            Assert.Equal(expectedId, ContainerForRole(Assert.IsType<OwnedCm4TransportIdentityPair>(adapter.GetCurrentOwnedPair())));
+        }
+
+        string ContainerForRole(OwnedCm4TransportIdentityPair pair) =>
+            role == cm4.Name ? pair.Cm4.ContainerId : pair.Simulator.ContainerId;
+    }
+
     private static string ContainerId(string role) => role switch
     {
         "simulator" => new string('1', 64),

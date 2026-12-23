@@ -70,6 +70,11 @@ public sealed partial class TrackerEngine : ITrackerEngine
             activeProfileName = settings.ProfileName;
         }
 
+        if (lastCameraRobots is { } previous && previous.RejectsNearbyIds != effectiveSettings.ErForceNearbyIdRejection)
+        {
+            lastCameraRobots = null;
+            cameraCommands = null;
+        }
         cameraUpdates = effectiveSettings.PublishOnCameraArrival;
         if (packet?.Geometry is not null)
         {

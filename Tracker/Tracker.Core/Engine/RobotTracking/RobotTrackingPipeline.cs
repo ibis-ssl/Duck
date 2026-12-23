@@ -17,9 +17,9 @@ internal sealed class RobotTrackingPipeline(
     private readonly Dictionary<int, CameraSamples> latestByCamera = [];
     private readonly List<ErForceCandidate> candidates = [];
 
-    internal RobotTrackingPipeline CopyForReplay()
+    internal RobotTrackingPipeline CopyForReplay(RobotTrackingBlocks? replayBlocks = null)
     {
-        var copy = new RobotTrackingPipeline(blocks, trace, tape, startNs, keepHistory, preferFreshCamera,
+        var copy = new RobotTrackingPipeline(replayBlocks ?? blocks, trace, tape, startNs, keepHistory, preferFreshCamera,
             rememberPublishedPositions)
         {
             productStarted = productStarted,
@@ -32,7 +32,7 @@ internal sealed class RobotTrackingPipeline(
         }
         foreach (var candidate in candidates)
         {
-            copy.candidates.Add(candidate.CopyForReplay());
+            copy.candidates.Add(candidate.CopyForReplay(replayBlocks));
         }
         return copy;
     }
@@ -46,6 +46,9 @@ internal sealed class RobotTrackingPipeline(
     }
 
     internal bool HasCandidates => candidates.Count != 0;
+
+    internal (int Camera, long PrimaryNs, long CorrectionNs)? OutputCamera => candidates.Count == 0 ? null
+        : (candidates[0].Camera, candidates[0].LastPrimaryNs, candidates[0].LastNs);
 
     internal bool IsNearPublishedPosition(RobotSample sample)
     {
