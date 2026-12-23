@@ -61,7 +61,6 @@ static async Task Run(string[] args, string commit, CancellationToken discoveryT
         new[] { gc, transfer, owner }.Any(id => !System.Text.RegularExpressions.Regex.IsMatch(id, @"\A[a-f0-9]{64}\z")))
         throw new ArgumentException("Expected Run ID, GC ID, transfer ID, CM4 ID, mapped port and Run directory.");
     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(discoveryToken);
-    timeout.CancelAfter(TimeSpan.FromSeconds(25));
     var token = timeout.Token;
     JsonElement? pinned = null;
     string? trackerBinding = null;
@@ -133,6 +132,7 @@ static async Task Run(string[] args, string commit, CancellationToken discoveryT
             "READY control binding mismatch");
         trackerBinding = metadata.RootElement.GetProperty("trackerBinding").GetString();
         pinned = metadata.RootElement.GetProperty("containers").Clone();
+        timeout.CancelAfter(TimeSpan.FromSeconds(25));
         return ready;
     }, Path.Combine(directory, "score-preparation-complete.json"), token, connectWriter);
 }
