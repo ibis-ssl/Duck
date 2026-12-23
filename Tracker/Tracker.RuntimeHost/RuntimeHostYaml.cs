@@ -3,8 +3,11 @@ using System.Net;
 using System.Net.Sockets;
 using Configuration.Composition;
 using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Configuration.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.Metrics;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.EventLog;
 using Tracker.Core;
 
 namespace Tracker.RuntimeHost;
@@ -14,9 +17,28 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
 {
     private readonly Dictionary<string, ValueOrigin> origins = new(StringComparer.OrdinalIgnoreCase);
 
-    internal static async Task ConfigureAsync(HostApplicationBuilder builder, string[] args)
+    internal IReadOnlyList<(int Order, bool IsIncluded)> VisionPortSteps { get; private set; } = [];
+
+    internal static async Task<HostApplicationBuilder> CreateBuilderAsync(
+        string[] args, CancellationToken cancellationToken = default)
     {
-        var configuration = builder.Configuration;
+        // 標準ビルダーは生成中に JSON を開く。後から提供元を削除しても、壊れた旧ファイルを避けられない。
+        var configuration = new ConfigurationManager();
+        if (!OperatingSystem.IsWindows()
+            || !string.Equals(Environment.CurrentDirectory, Environment.SystemDirectory, StringComparison.OrdinalIgnoreCase))
+        {
+            configuration[HostDefaults.ContentRootKey] = Environment.CurrentDirectory;
+        }
+        configuration.AddEnvironmentVariables("DOTNET_");
+        var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings
+        {
+            Configuration = configuration,
+            Args = args,
+        });
+
+        // 入口は環境変数・引数から決める。合成結果の優先度はその両方より低くする。
+        var yamlIndex = configuration.Sources.Count;
+        configuration.AddEnvironmentVariables();
         RuntimeHostCommandLine.ApplyOverrides(configuration, args);
         var root = builder.Environment.ContentRootPath;
         var path = configuration["RuntimeYaml"] is { } file
@@ -25,10 +47,16 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
                 "appsettings.yaml");
         var request = new CompositionRequest(path, new Dictionary<string, ScalarValue>(),
             new CompositionLimits(), [Path.GetDirectoryName(path)!]);
-        var result = await new YamlConfigurationComposer().ComposeAsync(request, CancellationToken.None);
+        var result = await new YamlConfigurationComposer().ComposeAsync(request, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         if (!result.IsSuccess)
         {
-            throw new InvalidDataException(result.Diagnostics[0].Code.ToString());
+            var code = result.Diagnostics[0].Code;
+            if (code is CompositionErrorCode.FileNotFound or CompositionErrorCode.IoError)
+            {
+                throw new IOException(code.ToString());
+            }
+            throw new InvalidDataException(code.ToString());
         }
 
         var resolved = result.Configuration!;
@@ -41,15 +69,34 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
         var yaml = new RuntimeHostYaml();
         yaml.AddMapping(instance.Settings, resolved, $"/instances/{Escape(instance.Name)}/settings", "", null);
 
-        // 従来の JSON 上書き、環境別 JSON、環境変数、CLI の優先順と再読込を維持します。
-        var sources = configuration.Sources;
-        var json = sources.OfType<JsonConfigurationSource>().First(source => source.Path == "appsettings.json");
-        sources.Insert(sources.IndexOf(json), yaml);
-        foreach (var source in sources.OfType<JsonConfigurationSource>().ToArray())
-        {
-            sources[sources.IndexOf(source)] = new RuntimeHostJsonSource(source);
-        }
+        configuration.Sources.Insert(yamlIndex, yaml);
+        RuntimeHostConfigurationInspection.ValidateVisionPort(configuration);
         Validate(configuration);
+        ConfigureHostServices(builder);
+        return builder;
+    }
+
+    // 空のホストでもログの設定・出力先、計測、開発時のサービス検証は標準起動とそろえる。
+    private static void ConfigureHostServices(HostApplicationBuilder builder)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            builder.Logging.AddFilter<EventLogLoggerProvider>(level => level >= LogLevel.Warning);
+            builder.Logging.AddEventLog();
+        }
+        builder.Logging.AddConfiguration(builder.Configuration.GetSection("Logging"))
+            .AddConsole().AddDebug().AddEventSourceLogger()
+            .Configure(options => options.ActivityTrackingOptions =
+                ActivityTrackingOptions.SpanId | ActivityTrackingOptions.TraceId | ActivityTrackingOptions.ParentId);
+        builder.Metrics.AddConfiguration(builder.Configuration.GetSection("Metrics"));
+        if (builder.Environment.IsDevelopment())
+        {
+            builder.ConfigureContainer(new DefaultServiceProviderFactory(new ServiceProviderOptions
+            {
+                ValidateScopes = true,
+                ValidateOnBuild = true,
+            }));
+        }
     }
 
     private static void Validate(IConfiguration configuration)
@@ -130,7 +177,13 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
                 ScalarValueKind.String when expected == typeof(string) => value.String,
                 _ => throw new InvalidDataException()
             });
-            origins.Add(key, resolved.Values[path].AdoptedFrom);
+            var trace = resolved.Values[path];
+            origins.Add(key, trace.AdoptedFrom);
+            if (key == RuntimeHostConfigurationInspection.VisionPortKey)
+            {
+                VisionPortSteps = trace.Candidates.Select(candidate =>
+                    (candidate.Origin.ApplicationOrder, candidate.Origin.IncludePath.Count > 1)).ToArray();
+            }
         }
     }
 

@@ -9,6 +9,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Tracker.Tests" />
+    <InternalsVisibleTo Include="Tracker.VisionBenchmarks" />
     <InternalsVisibleTo Include="Duck.Testing.AppHost" />
   </ItemGroup>
 
@@ -24,7 +25,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Update="appsettings*.json;appsettings.yaml;config/**/*.yaml">
+    <None Update="appsettings.yaml;config/**/*.yaml">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
   </ItemGroup>

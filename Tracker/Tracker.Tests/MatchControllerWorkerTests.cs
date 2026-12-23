@@ -146,7 +146,7 @@ public sealed class MatchControllerWorkerTests
         Assert.Equal("MaximumTimeReached", result.TerminationKind);
     }
 
-    /// <summary>最初の停止から試合終了まで進むと、特定できない終了理由を Unknown として記録すること。</summary>
+    /// <summary>試合終了時の両チームの得点を保存し、特定できない終了理由を Unknown として記録すること。</summary>
     [Fact]
     public async Task RunMatchPersistsCompletePostGameResultAfterInitialStop()
     {
@@ -156,7 +156,7 @@ public sealed class MatchControllerWorkerTests
             Snapshot(Referee.Types.Command.Stop, 1, Referee.Types.Stage.NormalFirstHalf),
             Snapshot(Referee.Types.Command.PrepareKickoffBlue, 2, Referee.Types.Stage.NormalFirstHalf),
             Snapshot(Referee.Types.Command.NormalStart, 3, Referee.Types.Stage.NormalFirstHalf),
-            Snapshot(Referee.Types.Command.Stop, 4, Referee.Types.Stage.PostGame));
+            Snapshot(Referee.Types.Command.Stop, 4, Referee.Types.Stage.PostGame) with { BlueScore = 2 });
         var control = new RecordingControlClient();
         var readiness = new RecordingReadinessProbe(CompleteReadiness(), CompleteReadiness());
         var simulator = new RecordingSimulatorBallControlClient();
@@ -194,6 +194,8 @@ public sealed class MatchControllerWorkerTests
         Assert.Equal("passed", json.RootElement.GetProperty("status").GetString());
         Assert.Equal("post_game", json.RootElement.GetProperty("stageReached").GetString());
         Assert.Equal("Unknown", json.RootElement.GetProperty("terminationCause").GetString());
+        Assert.Equal(2u, json.RootElement.GetProperty("finalBlueScore").GetUInt32());
+        Assert.Equal(0u, json.RootElement.GetProperty("finalYellowScore").GetUInt32());
         Assert.True(json.RootElement.GetProperty("match005EndpointReached").GetBoolean());
         Assert.Equal("post_game", json.RootElement.GetProperty("match005EndpointKind").GetString());
         Assert.True(json.RootElement.GetProperty("fullMatchPassed").GetBoolean());
@@ -339,7 +341,7 @@ public sealed class MatchControllerWorkerTests
         Assert.Contains("autoContinue=false", result.Failure, StringComparison.Ordinal);
     }
 
-    /// <summary>試合参加に必要な準備が整わない場合は制御操作を送らずに失敗とし、初期の準備状況を保存して認証情報をログに出さないことを確認します。</summary>
+    /// <summary>試合参加に必要な準備が整わない場合は制御操作を送らずに失敗とし、初期の準備状況を保存して認証情報をログに出さないことを確認します。両チームの得点は 0 点ではなく未取得として保存します。</summary>
     [Fact]
     public async Task RunMatchPersistsInitialReadinessEvidenceAndDoesNotStartWhenIncomplete()
     {
@@ -369,13 +371,15 @@ public sealed class MatchControllerWorkerTests
         Assert.DoesNotContain(logger.Messages, message => message.Contains("AUTH_TOKEN", StringComparison.Ordinal));
         using var json = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(resultPath));
         Assert.False(json.RootElement.GetProperty("initialReadiness").GetProperty("participantResourcesReady").GetBoolean());
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, json.RootElement.GetProperty("finalBlueScore").ValueKind);
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, json.RootElement.GetProperty("finalYellowScore").ValueKind);
         Assert.Contains(json.RootElement.GetProperty("initialReadiness").GetProperty("participantEvidence")
             .GetProperty("resources").EnumerateArray(), resource => resource.GetProperty("resourceId").GetString() == "simulator");
         Assert.DoesNotContain(json.RootElement.GetProperty("initialReadiness").GetProperty("participantEvidence")
             .GetProperty("resources").EnumerateArray(), resource => resource.GetProperty("resourceId").GetString() == "tigers-blue");
     }
 
-    /// <summary>監視の時間上限に達した場合は完走ではなく失敗とし、設定した上限時間と中断時の続行操作の候補を保存することを確認します。</summary>
+    /// <summary>監視の時間上限に達した場合は完走ではなく失敗とし、設定した上限時間と中断時の続行操作の候補を保存することを確認します。結果には最後に確認した両チームの得点が残ります。</summary>
     [Fact]
     public async Task RunMatchPersistsMaximumTimeAsFailure()
     {
@@ -401,6 +405,8 @@ public sealed class MatchControllerWorkerTests
 
         Assert.Equal("failed", result.Status);
         Assert.Equal("maximum_time", result.StageReached);
+        Assert.Equal(0u, result.FinalBlueScore);
+        Assert.Equal(0u, result.FinalYellowScore);
         Assert.Equal("MaximumTimeReached", result.TerminationKind);
         Assert.True(result.Match005EndpointReached);
         Assert.Equal("maximum_duration_watchdog", result.Match005EndpointKind);

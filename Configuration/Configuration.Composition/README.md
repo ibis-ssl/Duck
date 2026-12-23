@@ -1,6 +1,6 @@
 # 設定合成ライブラリ
 
-`Configuration.Composition` は Duck や Aspire に依存せず、YamlDotNet で YAML `version: 1` を読み込み、型付き引数、相対ファイル取り込み、値の合成と出典記録を行います。
+`Configuration.Composition` は Duck や Aspire に依存しない設定合成ライブラリです。`version: 1` の設定ファイルを読み込み、型付き引数の解決、相対指定によるファイルの取り込み、値の合成と出典の記録を行います。
 
 ## 呼び出し
 
@@ -32,7 +32,9 @@ ResolvedValueTrace port = configuration.Values["/instances/worker/settings/port"
 
 成功結果は `Instances` に採用済みの設定、`Values` に採用値・全候補・出典・適用順、`Includes` に取り込みの採否、`Sources` に入力ファイルの SHA-256 を持ちます。失敗と取消では `Configuration` を返しません。
 
-YAML 文書は `version`、`parameters`、`includes`、`instances` の構造に限ります。引数は `bool`、`int`（符号付き64ビット整数）、有限の `double`、`string` で、暗黙の型変換をしません。子の引数は直近の親が `{ parameter: name }` で明示して渡します。取り込み先は記述元 YAML からの相対パスで解決し、入口とすべての取り込み先が `AllowedRoots` に収まる必要があります。
+設定ファイルの最上位に書けるのは `version`、`parameters`、`includes`、`instances` です。引数の型は真偽値 `bool`、C# の `long` と同じ範囲の `int`、有限の実数 `double`、文字列 `string` に限り、暗黙には変換しません。子が親の引数を使うには、直近の親が `{ parameter: name }` で明示します。
+
+取り込み先は、その参照を書いたファイルのある場所からの相対指定です。入口とすべての取り込み先は `AllowedRoots` の範囲内に限ります。
 
 ## 条件付き取り込み
 
@@ -57,6 +59,6 @@ includes:
 dotnet test Testing/Configuration.Composition.Tests/Configuration.Composition.Tests.csproj
 ```
 
-実 YAML fixture で `8000` → `8001` の候補、最終値 `8001` と `enabled: true`、値の行・列・出典を確認します。型不一致、重複キー、循環、許可ルート外、深さ・ファイル数・バイト数・値数の上限、取消、不正な `when` では部分結果を返さないことも確認します。
+試験では実際の設定ファイルを読み込み、候補 `8000` と `8001` の順序、採用値 `8001` と `enabled: true`、値の行・列・出典を確認します。型の不一致、重複キー、循環、許可範囲外の取り込み、上限超過、取消、不正な `when` では部分結果を返しません。深さ、ファイル数、バイト数、値の数に加え、1回の合成で `when` の評価に使う処理量の合計にも上限があります。
 
 [合成規則と上限](../Design/configuration-composition-design.md) ／ [Duck での利用設計案](../Design/duck-configuration-composition-usage.md)

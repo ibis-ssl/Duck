@@ -35,11 +35,11 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
             args.Add("--Tracker:RobotTrackingMode=ErForce");
             args.Add("--Tracker:ErForceNearbyIdRejection=true");
         }
-        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
-        {
-            ContentRootPath = directory.FullName, EnvironmentName = "Testing", Args = [.. args],
-        });
-        await RuntimeHostYaml.ConfigureAsync(builder, [.. args]);
+        // 旧ファイルの破損や無効値があっても、通常起動で配布 YAML の設定を使う。
+        File.WriteAllText(Path.Combine(directory.FullName, "appsettings.json"), "{");
+        File.WriteAllText(Path.Combine(directory.FullName, "appsettings.Testing.json"), """{"Tracker":{"RobotTrackingMode":"Duck"}}""");
+        var builder = await RuntimeHostYaml.CreateBuilderAsync(
+            [$"--contentRoot={directory.FullName}", "--environment=Testing", .. args]);
         builder.Services.AddRuntimeHost(builder.Configuration);
         using var host = builder.Build();
         await host.StartAsync();
@@ -54,6 +54,7 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
         var reference = File.ReadLines(Path.Combine(AppContext.BaseDirectory, "RobotComparison", "expected.tsv"))
             .Select(line => line.Split('\t')).Where(row => row[0] == "brake" && row[7] == "out").ToArray();
         Assert.Equal(12, reference.Length);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         for (var i = 0; i < reference.Length; i++)
         {
             var packet = RuntimeRobotTrackingTests.Packet(i);
@@ -65,7 +66,13 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
             }
             Assert.True(RuntimeVisionReceiverService.ProcessDatagram(packet.ToByteArray(), DateTimeOffset.UtcNow,
                 buffer, diagnostics, NullLogger.Instance, remoteEndpoint: "127.0.0.1:10020", recordingSession: session));
-            Assert.True(loop.ProcessLatestPacket());
+            // 10 分の設定確認周期を待たず、実際の受信通知で各フレームが確定する。
+            while (store.GetSnapshot().PublishSuccessCount < i + 1)
+            {
+                await Task.Delay(1, timeout.Token);
+            }
+
+            Assert.Equal(i + 1, store.GetSnapshot().PublishSuccessCount);
             var frame = Assert.IsType<TrackerFrame>(store.GetSnapshot().LatestFrame);
             Assert.Single(frame.Balls);
             var robot = Assert.Single(frame.Robots);
@@ -90,6 +97,61 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
         Assert.Equal(string.Empty, error.ToString());
     }
 
+    /// <summary>標準の sim 設定で先着、同時刻の後着、撮影順の逆転を順に記録し、同じ出力数を再計算する。</summary>
+    [Fact]
+    public async Task RecordingRetainsPerCameraCorrectionsAndTheirTrigger()
+    {
+        string[] args =
+        [
+            "--VisionReceiver:Enabled=false", "--Tracker:Receive:Enabled=false", "--Tracker:PublishUdp=false",
+            "--RuntimeHost:OperationLoopIntervalMilliseconds=600000",
+            $"--RuntimeHost:MatchRecording:DirectoryPath={directory.FullName}",
+        ];
+        var builder = await RuntimeHostYaml.CreateBuilderAsync(
+            [$"--contentRoot={directory.FullName}", "--environment=Testing", .. args]);
+        builder.Services.AddRuntimeHost(builder.Configuration);
+        using var host = builder.Build();
+        await host.StartAsync();
+        var session = host.Services.GetRequiredService<RuntimeMatchRecordingSession>();
+        var buffer = host.Services.GetRequiredService<RuntimeVisionPacketBuffer>();
+        var diagnostics = host.Services.GetRequiredService<RuntimeVisionReceiverDiagnostics>();
+        var store = host.Services.GetRequiredService<TrackedSnapshotStore>();
+        Assert.True(host.Services.GetRequiredService<RuntimeHostOperationLoop>().AppliedOptions.EngineSettings.PublishOnCameraArrival);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        for (var i = 0; i < 4; i++)
+        {
+            var packet = RuntimeRobotTrackingTests.Packet(i / 2);
+            packet.Detection.CameraId = (uint)(i % 2);
+            packet.Detection.FrameNumber = (uint)i + 1;
+            if (i == 3)
+            {
+                packet.Detection.TCapture -= 0.005;
+            }
+            Assert.True(RuntimeVisionReceiverService.ProcessDatagram(packet.ToByteArray(), DateTimeOffset.UtcNow,
+                buffer, diagnostics, NullLogger.Instance, remoteEndpoint: "127.0.0.1:10020", recordingSession: session));
+            while (store.GetSnapshot().PublishSuccessCount < i + 1)
+            {
+                await Task.Delay(1, timeout.Token);
+            }
+        }
+        await host.StopAsync();
+
+        var path = Assert.Single(directory.GetFiles("*.mcap")).FullName;
+        var recording = RecordingMcapReader.Read(path);
+        var recorded = RecordingMcapSettingsValidator.Read(Assert.Single(recording.EffectiveConfigurations));
+        Assert.True(recorded.PublishOnCameraArrival);
+        var frames = recording.Results.SelectMany(result => result.Frames).ToArray();
+        Assert.Equal(new long[] { 100_000_000, 100_000_000, 116_000_000, 116_000_000 },
+            frames.Select(frame => frame.DataTimestampNs));
+        Assert.Equal(new uint[] { 1, 2, 3, 4 },
+            frames.Select(frame => Assert.Single(frame.SourceDetections).SourceFrameNumber));
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        Assert.Equal(0, CaptureReplayCommand.Run(
+            ["--capture", path, "--recalculate", "--expect", "committed-frames==4"], output, error));
+        Assert.Equal(string.Empty, error.ToString());
+    }
+
     /// <summary>方式記録の導入前後の旧録画を保存結果のまま再生し、再計算だけを拒否する。</summary>
     /// <param name="explicitMode">旧方式を明記した録画か。</param>
     [Theory]
@@ -98,6 +160,7 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
     public void LegacyPlaybackKeepsSavedValuesAndRejectsRecalculation(bool explicitMode)
     {
         var settings = JsonSerializer.SerializeToNode(new TrackerEngineSettings())!.AsObject();
+        settings.Remove("PublishOnCameraArrival");
         settings["AreaSelection"] = JsonSerializer.SerializeToNode(new
         {
             Enabled = false, Scope = "all-field", CoordinateSystem = "ssl-field-center", Units = "mm",
@@ -126,6 +189,7 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
         var recording = RecordingMcapReader.ReadForPlayback(file);
         var config = Assert.Single(recording.EffectiveConfigurations);
         Assert.Equal(RobotTrackingMode.Duck, RecordingMcapSettingsValidator.Read(config).RobotTrackingMode);
+        Assert.False(RecordingMcapSettingsValidator.Read(config).PublishOnCameraArrival);
         Assert.Equal(explicitMode, config.Configuration.TryGetProperty("RobotTrackingMode", out _));
         using var output = new StringWriter();
         using var error = new StringWriter();

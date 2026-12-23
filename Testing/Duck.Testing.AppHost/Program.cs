@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -51,6 +52,28 @@ if (args.Length > 0 && args[0] == "--preserve-crane-recording")
     catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or InvalidDataException)
     {
         Console.Error.WriteLine($"Could not preserve Crane recording bytes: {exception.Message}");
+        return 1;
+    }
+}
+
+if (args.Length > 0 && args[0] == "--export-match-replay")
+{
+    if (args.Length != 5)
+    {
+        Console.Error.WriteLine("Usage: Duck.Testing.AppHost --export-match-replay <archive> <result> <run-id> <commit>");
+        return 2;
+    }
+
+    try
+    {
+        using var archive = File.OpenRead(args[1]);
+        using var result = JsonDocument.Parse(File.ReadAllBytes(args[2]));
+        SslLogMatchReplay.Write(archive, Console.OpenStandardOutput(), args[3], args[4], result.RootElement);
+        return 0;
+    }
+    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+    {
+        Console.Error.WriteLine("Could not verify the match replay.");
         return 1;
     }
 }
@@ -186,6 +209,32 @@ LauncherLogHandles.PreventChildInheritance();
 AppHostTerminationState.Reset();
 var builder = DistributedApplication.CreateBuilder(args);
 await AppHostYaml.ConfigureAsync(builder.Configuration);
+var testingMode = builder.Configuration["Testing:Mode"]!;
+var hostRuntimeDockerPeripherals = IsEnabled(builder.Configuration["Testing:RuntimeHostOnWindows"]);
+var windowsMatchDirectory = builder.Configuration["Testing:WindowsMatch:ResultDirectory"];
+const string namespaceProbeSelectionKey = "Testing:NamespaceProbe:GenerateModel";
+var standardWindowsMatch = builder.Configuration.GetValue<bool>("Testing:WindowsMatch:StandardMatch");
+if (standardWindowsMatch)
+{
+    if (windowsMatchDirectory is null || !hostRuntimeDockerPeripherals || testingMode != "base" ||
+        IsEnabled(builder.Configuration["Testing:WindowsMatch:PrepareMissing"]))
+        throw new InvalidOperationException("The Windows standard match requires the --play-match launcher session.");
+
+    string[] alternateModeKeys =
+    [
+        namespaceProbeSelectionKey,
+        "Testing:RuntimeHostOnly",
+        "Testing:VisionSimulationOnly",
+        "Testing:GameControllerVisionOnly",
+        "Testing:OwnedReconfiguration:Enabled",
+        "Testing:DebugHost:ReplayOnly",
+    ];
+    var alternateMode = Array.Find(alternateModeKeys, key => IsEnabled(builder.Configuration[key]));
+    if (alternateMode is not null)
+        throw new InvalidOperationException(
+            $"--play-match cannot be combined with {alternateMode}.");
+}
+
 var repositoryRoot = FindRepositoryRoot();
 const string containerLifetimeModeKey = "Testing:ContainerLifetime:Mode";
 var configuredContainerLifetimeMode = builder.Configuration[containerLifetimeModeKey];
@@ -268,7 +317,6 @@ if (useComposeHostNetworking)
         $"{composeHostNetworkingKey} is disabled because its Vision path required an application-level relay. Use the relay-free standard Compose profile while Windows-Docker direct ingress remains unverified.");
 }
 
-const string namespaceProbeSelectionKey = "Testing:NamespaceProbe:GenerateModel";
 var namespaceProbeSelection = builder.Configuration[namespaceProbeSelectionKey];
 if (namespaceProbeSelection is not null &&
     !bool.TryParse(namespaceProbeSelection, out _))
@@ -702,7 +750,6 @@ if (IsEnabled(builder.Configuration["Testing:GameControllerVisionOnly"]))
     return 0;
 }
 
-var testingMode = builder.Configuration["Testing:Mode"]!;
 if (testingMode is not "base" and not "comparison" and not "match")
 {
     throw new InvalidOperationException($"Unsupported Testing:Mode '{testingMode}'. Supported modes are 'base', 'comparison', and 'match'.");
@@ -731,7 +778,6 @@ if (matchRecordingEnabled && testingMode != "match")
 }
 var simulatorIbisPort =
     builder.Configuration[AppHostEffectiveSettings.SimulatorPortKey]!;
-var hostRuntimeDockerPeripherals = IsEnabled(builder.Configuration["Testing:RuntimeHostOnWindows"]);
 if (hostRuntimeDockerPeripherals &&
     (IsEnabled(builder.Configuration["RefereeDriver:Enabled"]) ||
      IsEnabled(builder.Configuration["Testing:DebugHost:VisionObserverEnabled"])))
@@ -752,10 +798,9 @@ if (hostRuntimeDockerPeripherals)
 
 const string developmentUdpTransferKey = "Testing:Compose:DevelopmentUdpTransfer";
 var useDevelopmentUdpTransfer = IsEnabled(builder.Configuration[developmentUdpTransferKey]);
-var windowsMatchDirectory = builder.Configuration["Testing:WindowsMatch:ResultDirectory"];
 var windowsMatchSourceCommit = builder.Configuration["Testing:WindowsMatch:SourceCommit"];
-var standardWindowsMatch = windowsMatchDirectory is not null &&
-    IsEnabled(builder.Configuration["Testing:WindowsMatch:LegacyFeedbackEnabled"]);
+var windowsImages = standardWindowsMatch
+    ? FixedMatchDocker.ResolveWindowsMatchImages(builder.Configuration["Testing:Crane:ImageTag"]) : null;
 var windowsMatchCraneRecordingEnabled = standardWindowsMatch &&
     WindowsDevelopmentMatchInputs.ReadCraneRecordingEnabled(builder.Configuration);
 var windowsMatchMcapArchiveEvidence = new WindowsMatchMcapArchiveEvidence();
@@ -804,12 +849,9 @@ var craneTargetAddressSettings = CraneTargetAddressSettings.FromConfiguration(
     useMode4PacketAdapter: useMode4PacketAdapter,
     useComposeProfile: hostRuntimeDockerPeripherals || useHelperFreeStandardCompose);
 var simulatorIbisPortNumber = AppHostEffectiveSettings.ReadSimulatorPort(simulatorIbisPort);
-if (useComposeHostNetworking &&
-    simulatorIbisPortNumber is 10020 or 11003 or 11010 or 12345 or >= 10300 and <= 10302 or >= 50100 and <= 50110)
-{
+if (AppHostEffectiveSettings.IsReservedSimulatorPort(simulatorIbisPortNumber, useComposeHostNetworking, standardWindowsMatch))
     throw new InvalidOperationException(
-        "Testing:Simulator:IbisPort overlaps a Vision, Tracker, referee, simulator-control, CM4-command or robot-feedback UDP port in the shared host network.");
-}
+        $"Testing:Simulator:IbisPort overlaps a reserved UDP port ({simulatorIbisPortNumber}) in the shared simulation network.");
 var craneFixtureSettings = CraneFixtureSettings.FromConfiguration(builder.Configuration);
 // Resolve the active engine before registering DCP ownership/readiness observers.
 // This is read-only Docker metadata access; it does not change the selected context.
@@ -820,7 +862,7 @@ var ownershipLockPath =
     Path.Combine(Path.GetTempPath(), "duck-aspire-stack.lock");
 using var stackOwnershipLease = StackOwnershipLease.Acquire(ownershipLockPath);
 var simulatorImageTag =
-    builder.Configuration["Testing:Simulator:ImageTag"] ?? (testingMode == "match" ? "latest" : FixedMatchDocker.SimulatorTag);
+    builder.Configuration["Testing:Simulator:ImageTag"] ?? windowsImages?.Simulator ?? (testingMode == "match" ? "latest" : FixedMatchDocker.SimulatorTag);
 var simulatorGeometry =
     builder.Configuration["Testing:Simulator:Geometry"]!;
 var simulatorRealism =
@@ -830,14 +872,13 @@ var simulatorIbisTeamColor =
 var craneImageTag =
     builder.Configuration["Testing:Crane:ImageTag"] ??
     (testingMode == "match" ? "scenario-develop" : FixedMatchDocker.CraneTag);
-if (standardWindowsMatch)
-    craneImageTag = FixedMatchDocker.ResolveWindowsMatchCraneTag(builder.Configuration["Testing:Crane:ImageTag"]);
+if (windowsImages is not null)
+    craneImageTag = windowsImages.Crane;
 var tigersImageTag = builder.Configuration["Testing:Comparison:TigersImageTag"] ?? (testingMode == "match" ? "latest" : "2025");
 var erForceImageTag = builder.Configuration["Testing:Comparison:ErForceImageTag"] ?? "2025.1.0";
 var craneTeamName = craneFixtureSettings.TeamName;
 var craneTeamColor = craneFixtureSettings.TeamColor;
-var cm4SimulatorImageTag =
-    builder.Configuration["Testing:Cm4Sim:ImageTag"] ?? FixedMatchDocker.Cm4Tag;
+var cm4SimulatorImageTag = builder.Configuration["Testing:Cm4Sim:ImageTag"] ?? windowsImages?.Cm4 ?? FixedMatchDocker.Cm4Tag;
 var gameControllerImageTag = testingMode == "match" ? "latest" : FixedMatchDocker.GameControllerTag;
 var prepareWindowsMatchInputs = windowsMatchDirectory is not null &&
     IsEnabled(builder.Configuration["Testing:WindowsMatch:PrepareMissing"]);
@@ -860,8 +901,8 @@ if (windowsMatchDirectory is not null)
 {
     if (!OperatingSystem.IsWindows() || !useDevelopmentUdpTransfer ||
         IsEnabled(builder.Configuration["Testing:Compose:PullMissingImages"]) ||
-        (!prepareWindowsMatchInputs && (simulatorImageTag != WindowsDevelopmentMatchInputs.SimulatorTag ||
-        cm4SimulatorImageTag != WindowsDevelopmentMatchInputs.Cm4Tag ||
+        (!prepareWindowsMatchInputs && (simulatorImageTag != (windowsImages?.Simulator ?? WindowsDevelopmentMatchInputs.SimulatorTag) ||
+        cm4SimulatorImageTag != (windowsImages?.Cm4 ?? WindowsDevelopmentMatchInputs.Cm4Tag) ||
         (!standardWindowsMatch && craneImageTag != WindowsDevelopmentMatchInputs.CraneTag))) ||
         identityDockerContext != WindowsDevelopmentMatchInputs.DockerContext ||
         windowsMatchSourceCommit is not { Length: 40 } || !windowsMatchSourceCommit.All(Uri.IsHexDigit))
@@ -929,8 +970,10 @@ var baseResources = BaseSimulationResourceRegistration.Add(
         WindowsMatchGameControllerMounts: windowsMatchMounts,
         WindowsMatchSimulatorMounts: windowsMatchVision?.Mounts,
         WindowsMatchGameControllerTag: prepareWindowsMatchInputs ? gameControllerImageTag : null,
-        WindowsMatchLegacyFeedback: standardWindowsMatch,
-        WindowsMatchCraneRecordingEnabled: windowsMatchCraneRecordingEnabled),
+        StandardWindowsMatch: standardWindowsMatch,
+        WindowsMatchCraneRecordingEnabled: windowsMatchCraneRecordingEnabled,
+        DcpMatchCraneRecordingEnabled: testingMode != "match" ||
+            builder.Configuration.GetValue("Testing:Match:CraneRecordingEnabled", true)),
     simulatorResource =>
     {
         if (hostRuntimeDockerPeripherals)

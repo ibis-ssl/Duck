@@ -86,7 +86,7 @@ Testing:Crane:Planner = rvo2
 | 終了コード | `0` 成功、`1` 確認処理の失敗、`2` 引数や設定の誤り、`130` `Ctrl+C` による中止。 |
 
 Docker への照会、イメージや通信の確認、ロックや試走用ファイルの作成、資源の登録、試走は行いません。
-Windows の起動ツールや [RuntimeHost 単体の確認](../RuntimeHost/runtime-host-plan.md#単体起動と設定)とは別のコマンドです。
+Windows の起動ツールや [RuntimeHost 単体の確認](../RuntimeHost/runtime-host-plan.md#起動せずに設定を確認する)とは別のコマンドです。
 
 ## 配布と制限
 

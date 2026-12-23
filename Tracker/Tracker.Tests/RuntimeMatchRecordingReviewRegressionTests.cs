@@ -309,6 +309,170 @@ public sealed class RuntimeMatchRecordingReviewRegressionTests
             $"Live engine committedFrames={liveFrames}; CLI output: {output}");
     }
 
+    /// <summary>記録領域の有無にかかわらず結果を絞り直さず、不明な世代だけを通知する。</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("G0")]
+    [InlineData("G1")]
+    [InlineData("G0,G1,G2")]
+    public void SavedPlayback_PreservesResultsWhenAreaSelectionIsAbsent(string missingGenerations)
+    {
+        using var fixture = new RuntimeFixture();
+        var original = CaptureWithRegion(fixture.DirectoryPath);
+        var missing = missingGenerations.Split(',', StringSplitOptions.RemoveEmptyEntries);
+        var configurations = original.EffectiveConfigurations.Select(config =>
+            missing.Contains(config.GenerationId, StringComparer.Ordinal)
+                ? EditConfiguration(config, json => json.Remove("AreaSelection"))
+                : config).ToArray();
+        var file = Path.Combine(fixture.DirectoryPath, "playback.mcap");
+        WriteUncheckedMcap(file, original with { EffectiveConfigurations = configurations }, omitLateGeometryEvents: false);
+        var originalBytes = File.ReadAllBytes(file);
+
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        Assert.Equal(0, CaptureReplayCommand.Run(["--capture", file], output, error));
+        Assert.Equal(missing.Select(id => $"観測領域は不明です（設定世代 \"{id}\"）。保存済み結果を表示します。"),
+            error.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries));
+
+        var lines = output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(4, lines.Length);
+        using var header = JsonDocument.Parse(lines[0]);
+        Assert.Equal("playback", header.RootElement.GetProperty("mode").GetString());
+        for (var index = 0; index < configurations.Length; index++)
+        {
+            using var line = JsonDocument.Parse(lines[index + 1]);
+            var result = line.RootElement.GetProperty("result");
+            Assert.Equal(index + 1, result.GetProperty("engineUpdateOrder").GetInt64());
+            var robot = result.GetProperty("frames")[0].GetProperty("robots")[0];
+            Assert.Equal(9u, robot.GetProperty("robotId").GetUInt32());
+            Assert.Equal(765, robot.GetProperty("xMm").GetDouble());
+            var settings = line.RootElement.GetProperty("settings").GetProperty("configuration");
+            Assert.Equal(configurations[index].Configuration.GetRawText(), settings.GetRawText());
+        }
+
+        if (missing.Length > 0)
+        {
+            Assert.Throws<InvalidDataException>(() => CaptureReplayCommand.Run(
+                ["--capture", file, "--recalculate"], TextWriter.Null, TextWriter.Null));
+            var partial = Path.Combine(fixture.DirectoryPath, "recovery.mcap.partial");
+            File.Copy(file, partial);
+            Assert.Throws<InvalidDataException>(() => RecordingMcapReader.ValidateCompletedPartial(partial));
+            var diagnostics = new TrackerDiagnosticsLogReader(Options.Create(new VisionReceiverOptions()),
+                new TrackerDiagnosticsOptions { DirectoryPath = fixture.DirectoryPath });
+            Assert.Contains("AreaSelection", diagnostics.ReadFile(file).Error);
+        }
+        else
+        {
+            Assert.Equal(0, CaptureReplayCommand.Run(
+                ["--capture", file, "--recalculate", "--expect", "max-robots==1", "--expect", "max-raw-yellow==2"],
+                TextWriter.Null, TextWriter.Null));
+        }
+
+        Assert.Equal(originalBytes, File.ReadAllBytes(file));
+    }
+
+    /// <summary>領域の未記録を許容しても、ほかの必須項目・不正な領域・保存結果の欠落は拒否する。</summary>
+    [Theory]
+    [InlineData("setting", "ReorderWindowNs")]
+    [InlineData("rectangle", "観測領域と有効状態が一致しません")]
+    [InlineData("units", "観測領域と有効状態が一致しません")]
+    [InlineData("changed-region", "録画の途中で観測領域が変更されています")]
+    [InlineData("result", "missing or invalid saved results")]
+    [InlineData("no-results", "AreaSelection")]
+    public void SavedPlayback_RejectsDamageEvenWhenAnAreaSelectionIsAbsent(string damage, string expectedError)
+    {
+        using var fixture = new RuntimeFixture();
+        var original = CaptureWithRegion(fixture.DirectoryPath);
+        var configurations = original.EffectiveConfigurations.ToArray();
+        configurations[1] = EditConfiguration(configurations[1], json => json.Remove("AreaSelection"));
+        configurations[2] = EditConfiguration(configurations[2], json =>
+        {
+            switch (damage)
+            {
+                case "setting": json.Remove("ReorderWindowNs"); break;
+                case "rectangle": json["AreaSelection"]!.AsObject().Remove("Rectangle"); break;
+                case "units": json["AreaSelection"]!["Units"] = "m"; break;
+                case "changed-region": json["AreaSelection"]!["Rectangle"]!["MaxXMm"] = 100; break;
+            }
+        });
+
+        var input = original with { EffectiveConfigurations = configurations };
+        if (damage == "result")
+        {
+            input = input with { Results = original.Results.SkipLast(1).ToArray() };
+        }
+        else if (damage == "no-results")
+        {
+            input = input with
+            {
+                Manifest = original.Manifest with
+                {
+                    RequiredChannels = original.Manifest.RequiredChannels.Where(topic => topic != RecordingMcapWriter.ResultTopic).ToArray(),
+                },
+                Results = [],
+            };
+        }
+
+        var file = Path.Combine(fixture.DirectoryPath, "damaged.mcap");
+        WriteUncheckedMcap(file, input, omitLateGeometryEvents: false);
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var exception = Assert.Throws<InvalidDataException>(() => CaptureReplayCommand.Run(["--capture", file], output, error));
+        Assert.Contains(expectedError, exception.Message);
+        Assert.Empty(output.ToString());
+        Assert.Empty(error.ToString());
+    }
+
+    private static RecordingMcapSnapshot CaptureWithRegion(string directory)
+    {
+        var path = Path.Combine(directory, "with-region.mcap");
+        var region = new TrackerObservationRegion(-20, 20, -30, 30);
+        var settings = new TrackerEngineSettings { ProfileName = "initial", ReorderWindowNs = 0, MergeWindowNs = 0 };
+        using var writer = new RecordingMcapWriter(path, "with-region", StartTime, Configuration(settings, region), "G0",
+            recordResults: true);
+        for (var index = 0; index < 3; index++)
+        {
+            var at = StartTime.AddMilliseconds(index + 1);
+            var order = index + 1;
+            var generation = $"G{index}";
+            var packet = TrackerContractTestData.CreateDetectionPacket((uint)order, 3,
+                robotsYellow: [TrackerContractTestData.CreateRobot(7, x: 10), TrackerContractTestData.CreateRobot(8, x: 200)],
+                captureTimeSeconds: 1 + order * 0.01, sentTimeSeconds: 1 + order * 0.01);
+            writer.WriteRawPacket(packet.ToByteArray(), at, "test-camera", (ulong)index);
+            if (index != 0)
+            {
+                var profile = $"profile-{index}";
+                writer.WriteEffectiveConfiguration(generation, Configuration(new TrackerEngineSettings
+                {
+                    ProfileName = profile, ReorderWindowNs = 0, MergeWindowNs = 0,
+                }, region), at);
+                writer.WriteControlEvent(new RecordingMcapControlEvent(order, "profile-switch-applied", (ulong)index, generation,
+                    JsonSerializer.SerializeToElement(new { profileName = profile })), at);
+            }
+
+            writer.WritePacketContext(new RecordingMcapPacketContext((ulong)index, order, generation, true, true, null), at);
+            writer.WriteResult(new RecordingMcapResult(order, at,
+            [
+                new TrackerFrame
+                {
+                    FrameNumber = (uint)order,
+                    Robots = [new TrackedRobotState { Team = TrackerTeam.Yellow, RobotId = 9, XMm = 765 }],
+                },
+            ], []));
+        }
+
+        writer.Complete(StartTime.AddSeconds(1));
+        return RecordingMcapReader.Read(path);
+    }
+
+    private static RecordingMcapEffectiveConfiguration EditConfiguration(
+        RecordingMcapEffectiveConfiguration configuration, Action<JsonObject> edit)
+    {
+        var json = JsonNode.Parse(configuration.Configuration.GetRawText())!.AsObject();
+        edit(json);
+        return configuration with { Configuration = JsonSerializer.SerializeToElement(json) };
+    }
+
     private static async Task<RecordingMcapSnapshot> CaptureActualLateGeometry(RuntimeFixture fixture)
     {
         await fixture.Host.StartAsync(CancellationToken.None);
@@ -386,13 +550,10 @@ public sealed class RuntimeMatchRecordingReviewRegressionTests
         writer.Complete();
     }
 
-    private static JsonElement Configuration(TrackerEngineSettings settings)
+    private static JsonElement Configuration(TrackerEngineSettings settings, TrackerObservationRegion? region = null)
     {
         var configuration = JsonNode.Parse(JsonSerializer.Serialize(settings))!.AsObject();
-        configuration["AreaSelection"] = JsonSerializer.SerializeToNode(new
-        {
-            Enabled = false, Scope = "all-field", CoordinateSystem = "ssl-field-center", Units = "mm",
-        });
+        configuration["AreaSelection"] = RecordingMcapSettingsValidator.WriteAreaSelection(region).Deserialize<JsonNode>();
         return JsonSerializer.SerializeToElement(configuration);
     }
 

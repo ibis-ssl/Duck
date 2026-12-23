@@ -52,6 +52,14 @@ internal sealed class ErForceCandidate(int id, int camera, long timeNs, MotionEs
         return child;
     }
 
+    // 別候補の新規作成と違い、同じ候補を再計算するため分散などの補正結果も引き継ぐ。
+    internal ErForceCandidate CopyForReplay()
+    {
+        var copy = Duplicate(Id);
+        copy.current = current;
+        return copy;
+    }
+
     internal void Enqueue(RobotSample sample, bool switched)
     {
         if (!switched && sample.Camera == Camera)

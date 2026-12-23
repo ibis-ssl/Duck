@@ -8,7 +8,7 @@ CaptureOn 比較ログの機能仕様は `debug-host-cli-ui-detail-design.md` �
 
 ## 対象範囲
 
-- `Tracker/Tracker.CaptureReplay/Program.cs`
+- [再生処理の入口](../../Tracker.CaptureReplay/Program.cs) と[コマンドの処理](../../Tracker.CaptureReplay/CaptureReplayCommand.cs)
 - 旧配置（履歴）：`Tracker/Tracker.DebugHost/Tracking/TrackerCoordinator.cs`。現行は [追跡調整処理](../../Tracker.Core/Runtime/TrackerCoordinator.cs) と [結果配信](../../Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs)、[設定切り替え](../../Tracker.Core/Runtime/TrackerCoordinator.ProfileSwitch.cs)。
 - `Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor`
 - `Tracker.DebugHost/Tracking` の診断、render snapshot、設定プロファイルの切り替えに関わる処理
@@ -29,12 +29,28 @@ CaptureOn 比較ログの機能仕様は `debug-host-cli-ui-detail-design.md` �
 
 詳細な実装証跡とレビューは次を正とする。
 
-- `reports/tracker-034-server-worker-20260511074000.md`
-- `reports/tracker-034-comment-followup-worker-20260511082000.md`
-- `reports/tracker-034-review-20260511081000.md`
-- `reports/tracker-034-review-r2-20260511083000.md`
+- [責務分離の実装記録](../../../reports/tracker-034-server-worker-20260511074000.md)
+- [コメント追加の実装記録](../../../reports/tracker-034-comment-followup-worker-20260511082000.md)
+- [初回レビュー記録](../../../reports/tracker-034-review-20260511081000.md)
+- [再レビュー記録](../../../reports/tracker-034-review-r2-20260511083000.md)
 
-旧作業一覧上の位置づけは、`tracker-history-000-038.md` の `TRACKER-034` と「保守」の段階に記録している。
+旧作業一覧上の位置づけは、[追跡機能の設計履歴](../Core/tracker-history-000-038.md) の `TRACKER-034` と「保守」の段階に記録している。
+
+## 実装方針
+
+受信・表示・記録・閲覧の流れは、[Duck 全体から DebugHost への案内](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ)にまとめる。ここでは分割後も維持する境界を示す。
+
+### 責務境界
+
+旧 `TrackerCoordinator` の責務分離は履歴として残す。現行の[追跡調整処理](../../Tracker.Core/Runtime/TrackerCoordinator.cs)は両ホストで共用する。比較構成では RuntimeHost が追跡し、DebugHost は[起動処理](../../Tracker.DebugHost/Program.cs)で受信・診断・表示の依存を登録する。
+
+設定の入力と反映は[設定の変更履歴](live-tracker-settings-history-design.md)、録画の保存と読み戻しは[試合録画と通常再生の設計](match-recording-design.md)を参照する。
+
+| 境界 | 入力 | 結果 |
+| --- | --- | --- |
+| 起動処理 | 再生専用が有効 | 視覚受信の登録を省き、追跡受信・送信・記録開始を無効化 |
+| ライブ表示 | 100 ms の表示更新 | 最新状態を表示 |
+| 診断画面 | 記録一覧と選択 | 記録形式に応じてログまたは比較を表示 |
 
 ## 分割方針
 
@@ -75,7 +91,7 @@ CaptureReplay:
 - `--detail-filter` と `--max-details` による詳細行数と省略件数が変わらない。
 - `--settings` で `appsettings.json` 形式の設定と capture metadata の両方を読める。
 
-TrackerCoordinator:
+旧作業の追跡調整処理（履歴）：
 
 - 1 入力に複数の `CommittedFrames` がある場合、すべての追跡結果をイベント順に処理する。
 - 確定済みの追跡結果が 0 件の通常入力では、送信、保存状態の更新、通知先への通知をしない。
@@ -102,8 +118,19 @@ TrackerCoordinator:
 - 診断画面は画面構造の記述と状態更新が結びついているため、partial class に分割する際に `selectedEntry`、`profileMetadata`、`selectedRenderSnapshot` の同期順序を崩しやすい。
 - コメント追加時に設計意図を広げすぎると、実装契約と異なる将来仕様を書いてしまう。
 
-## 完了状態
+## 受け入れ条件
 
-- `Program.cs`、`TrackerCoordinator.cs`、`Diagnostics.razor` は責務別ファイルへ分割済み。
-- `public` / `internal` の主要なクラス、プロパティ、メソッドに日本語コメントを追加済み。
-- CaptureReplay、TrackerCoordinator、診断画面の既存挙動の維持に関する検証観点は、`TRACKER-034` の報告書に記録済み。
+- MH-01：起動、受信、状態保持と表示の責務を混同しない。
+- MH-02：再生専用では UDP 受信と記録開始を禁止する。
+- MH-03：診断画面の記録選択と比較結果の対応を維持する。
+
+## テスト内容
+
+| 条件 | テスト | 期待結果 |
+| --- | --- | --- |
+| MH-01 | `RuntimeHostDebugHostReadSideSnapshotBoundaryTests` | 実時間処理と表示の境界を維持 |
+| MH-02 | `VisionPacketCaptureRuntimeControlTests` | 記録開始を拒否 |
+| MH-03 | `TrackerDiagnosticsComparisonViewStateTests` | 選択時点に対応する比較 |
+| MH-03 | `RuntimeHostDiagnosticsSampleBoundaryContractTests` | 採取時点と追跡結果の確定を分離 |
+| MH-01 | `HostDiagnosticsCompositionTests` | 実復号と診断情報の HTTP 応答を接続 |
+| MH-02 | 試験計画：再生専用の実行体を起動 | UDP 受信・送信と記録開始が無効 |

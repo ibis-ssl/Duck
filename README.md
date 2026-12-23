@@ -6,7 +6,8 @@ Duck はロボットサッカー（SSL）のトラッカーです。SSL-Vision �
 
 | やりたいこと | 使うもの |
 | --- | --- |
-| シミュレーターで試合を動かし、Duck の出力が Crane に届くか確かめる | [Windows の開発用試合](#windows-の開発用試合) |
+| シミュレータで試合を動かし、Duck の出力が Crane に届くか確かめる | [Windows の開発用試合](#windows-の開発用試合) |
+| Linux で Crane と Duck を両方ソースから開発し、シミュレーションや実機で確認する | [Linux で Crane と Duck を開発する](https://github.com/ibis-ssl/crane/blob/develop/docs/linux-crane-duck-development.md) |
 | 検出位置と追跡結果をブラウザーで見比べる | [Tracker.DebugHost](#trackerdebughost) |
 | 画面を開かずに追跡結果を送る | [Tracker.RuntimeHost](#trackerruntimehost) |
 | 録画した試合をコマンドで分析する | [Tracker.CaptureReplay](#trackercapturereplay) |
@@ -19,7 +20,7 @@ Duck はロボットサッカー（SSL）のトラッカーです。SSL-Vision �
 Git と WSL を用意し、Docker Desktop を Linux コンテナで起動します。
 接続先は `desktop-linux` です。初回は [Docker Desktop の要件](Testing/README.md#準備)を確認してください。
 
-変更のない作業コピーで次を実行します。起動ツールが不足している通信定義とイメージを取得し、Windows 上の Duck と Docker 内のシミュレーターや Crane を接続します。
+変更のない作業コピーで次を実行します。起動ツールが不足している通信定義とイメージを取得し、Windows 上の Duck と Docker 内のシミュレータや Crane を接続します。
 
 ```powershell
 dotnet run --file scripts/start-duck-simulation.cs -- --play-match
@@ -53,10 +54,11 @@ dotnet run --project Tracker/Tracker.DebugHost --launch-profile http -- --Tracke
 dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profile sim
 ```
 
-ロボットは [ER-Force 方式](Tracker/Design/Core/Details/tracker-robot-comparison.md)で追跡します。ボールは従来どおり Duck が追跡します。旧方式で記録した試合も [保存結果を再生](Tracker/Tracker.CaptureReplay/README.md#試合録画の通常再生と再計算)できます。
+ロボットの追跡には [ER-Force 方式](Tracker/Design/Core/Details/tracker-robot-comparison.md)を使います。ボールの追跡は従来どおり Duck の方式です。旧方式で記録した試合も [保存結果を再生](Tracker/Tracker.CaptureReplay/README.md#試合録画の通常再生と再計算)できます。
 
 同梱の `sim` 設定では、検出情報を `224.5.23.2:10020` で受信し、追跡結果を `TrackerWrapperPacket` として `224.5.23.2:11010` に送ります。
-`--profile` を省略すると、[設定ファイル](Tracker/Tracker.RuntimeHost/appsettings.yaml)の `Tracker:ActiveProfileName` を使います。別の YAML で起動するには `--RuntimeYaml=/path/to/field.yaml` を渡します。上書きの順番と再読込については[単体起動と設定](Tracker/Design/RuntimeHost/runtime-host-plan.md#単体起動と設定)を参照してください。
+[設定ファイル](Tracker/Tracker.RuntimeHost/appsettings.yaml)の `Tracker:ActiveProfileName` は既定の名前です。環境変数 `Tracker__ActiveProfileName` で変更でき、起動引数 `--profile` も指定した場合は後者を優先します。別の YAML で起動するには `--RuntimeYaml=/path/to/field.yaml` を渡します。
+起動時の設定ファイルは YAML のみです。[上書きの順番と再読込](Tracker/Design/RuntimeHost/runtime-host-plan.md#単体起動と設定)と[旧 JSON からの移行手順](Tracker/Design/RuntimeHost/runtime-host-plan.md#旧-json-から移行する)を参照してください。
 
 ### Tracker.CaptureReplay
 
@@ -64,7 +66,7 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profil
 dotnet run --project Tracker/Tracker.CaptureReplay -- --capture match.mcap
 ```
 
-`match.mcap` は録画ファイルのパスに置き換えます。保存時の追跡状態と判定イベントを処理順に表示します。
+`match.mcap` を録画のファイルパスに置き換えてください。保存時の追跡状態と判定イベントを処理順に表示します。
 MCAP の再計算と JSONL キャプチャーの遅延分析は [CaptureReplay の利用手順](Tracker/Tracker.CaptureReplay/README.md)を参照してください。
 
 ## 開発とテスト

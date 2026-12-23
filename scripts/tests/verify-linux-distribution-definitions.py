@@ -9,7 +9,7 @@ class ContractError(Exception):
 RUNTIME = "mcr.microsoft.com/dotnet/runtime@sha256:0cf09aaccf6a9f68900aed4c73fb28fe25bb59ec85de4dea08ba02240a8635f3"
 ASPNET = "mcr.microsoft.com/dotnet/aspnet@sha256:8af87eba5e7cdafb1514d7388be287365da97c132509e84dfe252ffd552398ca"
 APPS = {
- "RuntimeHost": {"dockerfile":"Tracker/Tracker.RuntimeHost/Dockerfile","output":"Tracker.RuntimeHost","assembly":"Tracker.RuntimeHost.dll","framework":"Microsoft.NETCore.App","base":RUNTIME,"static":["appsettings.json"]},
+ "RuntimeHost": {"dockerfile":"Tracker/Tracker.RuntimeHost/Dockerfile","output":"Tracker.RuntimeHost","assembly":"Tracker.RuntimeHost.dll","framework":"Microsoft.NETCore.App","base":RUNTIME,"static":["appsettings.yaml"]},
  "DebugHost": {"dockerfile":"Tracker/Tracker.DebugHost/Dockerfile","output":"Tracker.DebugHost","assembly":"Tracker.DebugHost.dll","framework":"Microsoft.AspNetCore.App","base":ASPNET,"static":["appsettings.json","wwwroot/app.css","wwwroot/favicon.png"]},
  "RefereeDriver.Host": {"dockerfile":"Testing/Duck.Testing.RefereeDriver.Host/Dockerfile","output":"Duck.Testing.RefereeDriver.Host","assembly":"Duck.Testing.RefereeDriver.Host.dll","framework":"Microsoft.AspNetCore.App","base":ASPNET,"static":[]},
 }
@@ -267,7 +267,7 @@ def _check_apphost_definitions(repo_root: pathlib.Path, errors: list[str]) -> No
 
     expected_program = [
         'builder.Configuration["Testing:Crane:ImageTag"]??(testingMode=="match"?"scenario-develop":FixedMatchDocker.CraneTag)',
-        'builder.Configuration["Testing:Cm4Sim:ImageTag"]??FixedMatchDocker.Cm4Tag;',
+        'varcm4SimulatorImageTag=builder.Configuration["Testing:Cm4Sim:ImageTag"]??windowsImages?.Cm4??FixedMatchDocker.Cm4Tag;',
     ]
     for expression in expected_program:
         if expression not in compact_program:
