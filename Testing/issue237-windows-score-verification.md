@@ -9,6 +9,8 @@
 - GC の公式 API で中立の前半開始前 STOP・0–0 から後半へ移し、新しい後半 HALT を確認して中立 STOP を要求する。新しい後半 STOP と正の残り時間を確認してから黄8、青10の順に設定する。各操作直前に所有と実効設定を確認し、鮮度1秒以内の審判 UDP と新しく読んだ API の段階・指令・カウンター・得点・時計の整合を再確認する。次段階を確定できない場合は停止する。
 - 準備側の書き込みを終了してから、同じ Run の新しい後半 STOP・10–8・正の時計と有効な中立 END_GAME 候補を製品側で再確認し、既存の [ContinueMatchUntilPostGameAsync](Duck.Testing.RefereeDriver/RefereeDriver.cs) に引き渡す。引き渡しの通知は Run を識別するために使い、GC の実状態は API と UDP で確かめる。準備側で許可する書き込みは後半移行、中立 STOP、2件の得点更新に限定する。製品側では既存の時計満了優先、送信直前の再確認、重複防止を使う。
 
+AppHost は、得点検証時だけ、同じ Docker Engine と所有確認済みの中継コンテナの完全 ID に結び付けた[審判 UDP の読み取り専用セッション](Duck.Testing.AppHost/WindowsScoreRefereeSession.cs)を一度開く。要求ごとに新しく受信したパケットを使い、GC の API と照合する。切断や要求 ID の不一致が起きたセッションは再利用しない。準備クライアントの操作と通常試合の起動手順は従来どおり。
+
 ## 受入条件
 
 1. オフライン回帰で、別 Run・異なる所有・古い UDP・API 不一致では管理操作や終了要求が発生しないことを確認する。10–9 または候補なしでは終了要求0回、有効な10–8では製品の送信境界で成功した END_GAME 1回と新しい POST_GAME を確認する。時計満了時は既存の時計終了が優先される。
@@ -64,6 +66,8 @@ dotnet $dll --discover 'artifacts/duck-simulation' $startedUtc $commit
 準備クライアントの全体期限は、コンテナ探索の開始から100秒。3資源を発見した後もこの期限内で同じ Run の READY を待つ。READY の Run・コミット・鮮度・接続先を照合してから、得点準備に最大25秒を割り当てる。全体期限の残りが短い場合はそちらが先に適用される。期限、所有違い、未確認の状態、閉鎖失敗や競合で停止した場合は、その Run の状態を書き換え直さず証拠を保存する。成功を評価する際は同じ Run の READY、完了マーカー、AppHost の結果 JSON、GC の終了観測を照合する。第2端末では第1端末の値を転記し、`$dll` も上記と同じパスで定義する。合格には `ScoreDifference`、新しい `POST_GAME`、END_GAME の `send_completed_locally` が1件かつ結果不明が0件、`verificationScope` と `postGameTransport` を確認する。第1端末の `DUCK237_SCORE_VERIFICATION` は試行終了後に `Remove-Item Env:DUCK237_SCORE_VERIFICATION` で解除する。両プロセスの終了後、当該 Run のラベルを照合し、試行が作成した資源のみ片付ける。
 
 結果 JSON の `$.guardedSends` は再照合付き送信の結果。各要素の `commandName` が `END_GAME` のものを抽出し、`localSendOutcome` が `send_completed_locally` の件数を1、`_outcome_unknown` で終わる値の件数を0と照合する。ローカルの送信結果を記録した時刻は `resultAtUtc`。終了理由と POST_GAME は同じ結果の `termination` で照合する。
+
+送信見送りの詳細が記録されたときは、検証結果の `scoreGuardRejection` で最初に見送った `stage`（段階）と `reason`（理由）を確認する。`windowElapsedMs` は該当する500ミリ秒の照合区間の開始から判定までの実測時間。例えば `score_sample / deadline` は、期限内に得点の照合が完了しなかったことを示す。観測値が空欄なら UDP の欠落や API の不一致までは特定できない。実際の送信回数は `guardedSends` で確認する。
 
 終了後の照合と片付けは FA780 の `desktop-linux` コンテキストで行う。同じ Run の結果 JSON にある `preflight.engineId` を、`docker --context desktop-linux info --format '{{.ID}}'` の Engine ID と完全一致で照合する。照合時刻、コンテキスト、両方の ID、コマンドの終了コードを試行の証拠に記録する。結果 JSON や ID が読めない、値が空、コマンドが失敗、または ID が不一致の場合は中断し、片付けや「残存なし」の判定を行わない。片付け直前と残存の再確認前にも同じ照合を行う。
 
