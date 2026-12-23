@@ -115,6 +115,67 @@ public sealed class WindowsDevelopmentMatchTests
         Assert.Empty(inner.Actions);
     }
 
+    /// <summary>得点終了の見送り段階を実際の送信数と照合し、通常結果と次の試行に影響しないことを確認します。</summary>
+    [Theory]
+    [InlineData("automatic", "initial_manual", "automatic", null)]
+    [InlineData("stale", "score_sample", "udp_timestamp", 17)]
+    [InlineData("counter", "score_sample", "udp_counter", 17)]
+    [InlineData("api", "score_sample", "api_state", 17)]
+    [InlineData("continuation", "score_sample", "continuation_state", 17)]
+    [InlineData("offer_missing", "score_sample", "end_game_not_ready", 17)]
+    [InlineData("observation_timeout", "score_sample", "deadline", null)]
+    [InlineData("product_rejected", "product_recheck", "selected_score_changed", 18)]
+    [InlineData("product_timeout", "product_recheck", "deadline", null)]
+    [InlineData("final_unknown", "final_manual", "manual_unknown", 18)]
+    [InlineData("pass", null, null, null)]
+    public async Task ScoreGuardReportsOnlyTheRejectedBoundary(string scenario, string? stage, string? reason,
+        int? sequence)
+    {
+        var stamp = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000;
+        if (scenario == "stale") stamp -= 2_000_000;
+        var remaining = TimeSpan.FromSeconds(45);
+        var udp = NormalSecondHalfStop(3, 10, 8, 45_000_000) with { PacketTimestamp = stamp };
+        var offers = EndGameContinuation(10, 8) with { StageTimeLeft = remaining };
+        var api = new GameControllerMatchSnapshot(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop,
+            "NORMAL_SECOND_HALF", remaining, BlueScore: 10, YellowScore: 8);
+        var sample = new RefereeLifecycleObservation(17, udp, "Stop", "Stop", "NORMAL_SECOND_HALF", remaining, api,
+            scenario == "offer_missing" ? offers with { ContinueActions = [] } : offers);
+        if (scenario == "api") sample = sample with { ApiSnapshot = api with { BlueScore = 9 } };
+        if (scenario == "continuation") sample = sample with { ApiContinuation = offers with { StageTimeLeft = null } };
+        var inner = new ComposeBoundaryControlClient(offers);
+        var trace = new WindowsScoreGuardTrace();
+        var control = new WindowsScoreVerificationControl(inner, token => WindowsScoreVerification.RecheckAsync(
+            "run", "commit", stamp - 1, new("run", "commit", stamp - 1, stamp, scenario == "counter" ? 4u : udp.CommandCounter),
+            _ => Task.FromResult<bool?>(scenario == "automatic"), async ct =>
+            {
+                if (scenario == "observation_timeout") await Task.Delay(Timeout.Infinite, ct);
+                return sample;
+            }, token, trace), _ => Task.FromResult<bool?>(scenario == "final_unknown" ? null : false), trace);
+        var sent = await control.SendContinueActionAsync(GameControllerContinueAction.EndGame, async ct =>
+        {
+            if (scenario == "product_timeout") await Task.Delay(Timeout.Infinite, ct);
+            trace.ObserveProduct(scenario == "product_rejected" ? "selected_score_changed" : null, sample with { RequestSequence = 18 });
+            return scenario != "product_rejected";
+        }, CancellationToken.None);
+        Assert.Equal(scenario == "pass", sent);
+        Assert.Equal(sent ? 1 : 0, inner.Actions.Count);
+        Assert.Throws<InvalidOperationException>(() => { _ = control.SendContinueActionAsync(
+            GameControllerContinueAction.EndGame, _ => Task.FromResult(true), CancellationToken.None); });
+        Assert.Equal(stage, trace.Rejection?.Stage);
+        Assert.Equal(reason, trace.Rejection?.Reason);
+        Assert.Equal((long?)sequence, trace.Rejection?.RequestSequence);
+        if (trace.Rejection is { } rejection)
+        {
+            Assert.True(rejection.WindowElapsedMs >= 0);
+            Assert.Equal(sequence.HasValue ? stamp : (ulong?)null, rejection.UdpTimestamp);
+            Assert.Equal(sequence.HasValue ? scenario != "offer_missing" : (bool?)null, rejection.ReadyManualEndGame);
+        }
+        var result = WindowsDevelopmentMatch.SerializeMatchResult("{}", true, rejection: trace.Rejection);
+        using var document = JsonDocument.Parse(result);
+        Assert.Equal(!sent, document.RootElement.TryGetProperty("scoreGuardRejection", out _));
+        Assert.Equal("{}", WindowsDevelopmentMatch.SerializeMatchResult("{}", false, rejection: trace.Rejection));
+    }
+
     /// <summary>Engine ID が不一致または取得不能なら Compose を停止しないことを確認します。</summary>
     [Theory]
     [InlineData(0, "engine-id", true)]

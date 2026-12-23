@@ -1430,6 +1430,59 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal(expectSend ? [GameControllerContinueAction.EndGame] : [], control.Actions);
     }
 
+    /// <summary>得点確認の実際の製品ガードから拒否分岐と採用サンプルが届き、送信数と一致することを確認します。</summary>
+    [Theory]
+    [InlineData("stale", "lifecycle_stale")]
+    [InlineData("same_packet", "snapshot_not_newer")]
+    [InlineData("api_stage", "lifecycle_misaligned")]
+    [InlineData("no_continuation", "continuation_missing")]
+    [InlineData("phase", "continuation_misaligned")]
+    [InlineData("score_changed", "selected_score_changed")]
+    [InlineData("reported_score", "score_conflict")]
+    [InlineData("continuation_score", "continuation_score_conflict")]
+    [InlineData("missing_offer", "action_changed")]
+    [InlineData("pass", null)]
+    public async Task VerificationCapturesActualProductEndGameDecision(string scenario, string? reason)
+    {
+        var latest = ScoreDifferenceObservation(10, 8, 103, requestSequence: 3);
+        latest = scenario switch
+        {
+            "stale" => latest with { ObservationClock = TimeProvider.System },
+            "same_packet" => latest with { Udp = latest.Udp with { PacketTimestamp = 102 } },
+            "api_stage" => latest with { ApiStage = "NORMAL_FIRST_HALF" },
+            "no_continuation" => latest with { ApiContinuation = null },
+            "phase" => latest with { ApiContinuation = latest.ApiContinuation! with { Phase = "Halt" } },
+            "score_changed" => ScoreDifferenceObservation(11, 8, 103, requestSequence: 3),
+            "reported_score" => latest with { Udp = latest.Udp with { StageTimeLeftMicroseconds = 0 },
+                ApiSnapshot = latest.ApiSnapshot! with { BlueScore = 9 } },
+            "continuation_score" => latest with { ApiContinuation = latest.ApiContinuation! with { BlueScore = 9 } },
+            "missing_offer" => latest with { ApiContinuation = latest.ApiContinuation! with { ContinueActions = [] } },
+            _ => latest
+        };
+        var inner = new SocketBoundaryControlClient();
+        var trace = new WindowsScoreGuardTrace();
+        var control = new WindowsScoreVerificationControl(inner, _ => Task.FromResult(true),
+            _ => Task.FromResult<bool?>(false), trace);
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control,
+            new SequenceLifecycleObservationSource(ScoreDifferenceObservation(10, 8, 101, requestSequence: 1),
+                ScoreDifferenceObservation(10, 8, 102, requestSequence: 2), latest,
+                Observation(4, Referee.Types.Command.Stop, 14, Referee.Types.Stage.PostGame, 104,
+                    "Stop", "Stop", "POST_GAME", null, blueScore: latest.Udp.BlueScore, yellowScore: 8)));
+        await fixture.ContinueMatchUntilPostGameAsync(ScoreMatchInitial(), TimeSpan.FromSeconds(5),
+            CancellationToken.None, null, null, null, trace.ObserveProduct);
+
+        Assert.Equal(reason is null ? 1 : 0, inner.Actions.Count);
+        Assert.Equal(reason, trace.Rejection?.Reason);
+        Assert.Same(latest, trace.ProductSample);
+        if (reason is not null)
+        {
+            Assert.Equal("product_recheck", trace.Rejection!.Stage);
+            Assert.Equal(latest.Udp.PacketTimestamp, trace.Rejection.UdpTimestamp);
+            Assert.Equal(latest.Udp.BlueScore, trace.Rejection.UdpBlue);
+            Assert.Equal(latest.ApiSnapshot?.BlueScore, trace.Rejection.ApiBlue);
+        }
+    }
+
     /// <summary>送信直前に新しい試合終了を確認したら、重ねて終了指令を送らないこと。</summary>
     [Fact]
     public async Task ContinueMatchReturnsFreshPostGameObservedAtSocketBoundaryWithoutSendingAgain()

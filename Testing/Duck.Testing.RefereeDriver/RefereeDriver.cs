@@ -665,7 +665,8 @@ public sealed class RefereeDriverFixture
         CancellationToken cancellationToken,
         Func<RefereeLifecycleObservation, CancellationToken, Task>? onObservation,
         Action<RefereeContinuationDiagnostic>? onDiagnostic,
-        RefereeMatchDeadline? absoluteDeadline)
+        RefereeMatchDeadline? absoluteDeadline,
+        Action<string?, RefereeLifecycleObservation>? onEndGameDecision = null)
     {
         ArgumentNullException.ThrowIfNull(latestSnapshot);
         if (lifecycleObservations is null)
@@ -1012,8 +1013,21 @@ public sealed class RefereeDriverFixture
 
                 var latest = await lifecycleObservations.WaitForNextAsync(observation.RequestSequence, token)
                     .ConfigureAwait(false);
+                bool Decision(string? reason)
+                {
+                    if (candidate == GameControllerContinueAction.EndGame)
+                        onEndGameDecision?.Invoke(reason, latest);
+                    return reason is null;
+                }
+
+                bool RejectLatest(string reason)
+                {
+                    lastSnapshot = latest.Udp;
+                    return Decision(reason);
+                }
+
                 if (absoluteDeadline?.Remaining <= TimeSpan.Zero)
-                    return false;
+                    return Decision("match_deadline_after_read");
                 if (latest.RequestSequence <= observation.RequestSequence)
                     throw new InvalidOperationException("Game Controller socket-boundary observation sequence did not advance.");
                 requestSequence = latest.RequestSequence;
@@ -1021,30 +1035,31 @@ public sealed class RefereeDriverFixture
                 if (onObservation is not null)
                     await onObservation(latest, token).ConfigureAwait(false);
                 if (absoluteDeadline?.Remaining <= TimeSpan.Zero)
-                    return false;
+                    return Decision("match_deadline_after_observer");
                 if (!IsFreshLifecycleEvidence(latest))
                 {
                     lastSnapshot = latest.Udp;
-                    return false;
+                    return Decision("lifecycle_stale");
                 }
                 if (latest.Udp.Stage == Referee.Types.Stage.PostGame)
                 {
                     if (!IsConfirmedPostGame(observation.Udp, latest, allowMissingScores: false))
-                        return false;
+                        return Decision("post_game_unconfirmed");
                     socketBoundaryTerminal = new(RefereeMatchTerminationKind.PostGame, latest.Udp,
                         pendingEndGameCause ?? RefereeMatchTerminationCause.Unknown);
                     lastSnapshot = latest.Udp;
-                    return false;
+                    return Decision("post_game_confirmed");
                 }
 
                 var latestContinuation = latest.ApiContinuation;
-                if (!IsNewerSnapshot(observation.Udp, latest.Udp) ||
-                    !IsAlignedLifecycleObservation(latest) || latestContinuation is null ||
-                    !IsCurrentContinuationContext(latestContinuation, latest))
-                {
-                    lastSnapshot = latest.Udp;
-                    return false;
-                }
+                if (!IsNewerSnapshot(observation.Udp, latest.Udp))
+                    return RejectLatest("snapshot_not_newer");
+                if (!IsAlignedLifecycleObservation(latest))
+                    return RejectLatest("lifecycle_misaligned");
+                if (latestContinuation is null)
+                    return RejectLatest("continuation_missing");
+                if (!IsCurrentContinuationContext(latestContinuation, latest))
+                    return RejectLatest("continuation_misaligned");
 
                 var latestDecision = latest with { ApiStageTimeLeft = latestContinuation.StageTimeLeft };
                 var latestAction = SelectNormalMatchContinueAction(latestDecision);
@@ -1052,27 +1067,21 @@ public sealed class RefereeDriverFixture
                 {
                     if (latestAction != GameControllerContinueAction.EndGame)
                     {
-                        lastSnapshot = latest.Udp;
-                        return false;
+                        return RejectLatest("action_changed");
                     }
                     if (HasReportedScoreConflict(latest.Udp, latest.ApiSnapshot))
                     {
-                        lastSnapshot = latest.Udp;
-                        return false;
+                        return RejectLatest("score_conflict");
                     }
                     var latestIsScoreEnd = IsScoreDifferenceEndGameCandidate(latestDecision);
-                    if (latestIsScoreEnd &&
-                        (!ContinuationScoreContextMatches(latestContinuation, latestDecision) ||
-                         scoreDifferenceCandidate && !SelectedScoreContextMatches(
-                             observation, actionContext!, latestDecision, latestContinuation)))
-                    {
-                        lastSnapshot = latest.Udp;
-                        return false;
-                    }
+                    if (latestIsScoreEnd && !ContinuationScoreContextMatches(latestContinuation, latestDecision))
+                        return RejectLatest("continuation_score_conflict");
+                    if (latestIsScoreEnd && scoreDifferenceCandidate &&
+                        !SelectedScoreContextMatches(observation, actionContext!, latestDecision, latestContinuation))
+                        return RejectLatest("selected_score_changed");
                     if (!ContinuationActionContextMatches(latestContinuation, latestDecision))
                     {
-                        lastSnapshot = latest.Udp;
-                        return false;
+                        return RejectLatest("continuation_action_misaligned");
                     }
                     scoreDifferenceCandidate = latestIsScoreEnd;
                 }
@@ -1088,8 +1097,7 @@ public sealed class RefereeDriverFixture
                         action.Type == latestActionName && action.ForTeam == "UNKNOWN" &&
                         action.State == "READY_MANUAL" && !action.HasContinuationIssues))
                 {
-                    lastSnapshot = latest.Udp;
-                    return false;
+                    return RejectLatest("action_not_ready_manual");
                 }
 
                 observation = latestDecision;
@@ -1097,8 +1105,8 @@ public sealed class RefereeDriverFixture
                 lastSnapshot = latest.Udp;
                 var attemptKey = $"{candidate}:{observation.Udp.CommandCounter}:{observation.ApiStage}";
                 if (!attemptedActions.Add(attemptKey))
-                    return false;
-                return true;
+                    return Decision("duplicate_attempt");
+                return Decision(null);
             }
 
             if (candidate is not GameControllerContinueAction.EndGame && !isForceStartAction)

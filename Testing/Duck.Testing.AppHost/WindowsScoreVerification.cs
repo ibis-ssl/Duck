@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Duck.Testing.RefereeDriver;
 
 namespace Duck.Testing.AppHost;
@@ -23,42 +24,69 @@ internal static class WindowsScoreVerification
     /// <summary>準備記録と最新の UDP・審判 API が同じ後半 STOP と得点を示すかを判定します。</summary>
     internal static bool CanContinue(string runId, string sourceCommit, ulong baseline,
         WindowsScoreVerificationHandoff handoff, RefereeLifecycleObservation current, DateTimeOffset now) =>
-        handoff.RunId == runId && handoff.SourceCommit == sourceCommit &&
-        handoff.ReadyPacketTimestamp == baseline && handoff.PreparedPacketTimestamp > baseline &&
-        current.Udp is { Stage: Referee.Types.Stage.NormalSecondHalf, Command: Referee.Types.Command.Stop,
+        RejectionReason(runId, sourceCommit, baseline, handoff, current, now) is null;
+
+    /// <summary>従来の送信条件を順に評価し、最初に成立しなかった条件を返します。</summary>
+    private static string? RejectionReason(string runId, string sourceCommit, ulong baseline,
+        WindowsScoreVerificationHandoff handoff, RefereeLifecycleObservation current, DateTimeOffset now)
+    {
+        if (handoff.RunId != runId || handoff.SourceCommit != sourceCommit ||
+            handoff.ReadyPacketTimestamp != baseline || handoff.PreparedPacketTimestamp <= baseline)
+            return "handoff";
+        if (current.Udp is not { Stage: Referee.Types.Stage.NormalSecondHalf, Command: Referee.Types.Command.Stop,
             HasBlueTeamInfo: true, HasYellowTeamInfo: true, HasBlueScore: true, HasYellowScore: true,
-            BlueScore: 10, YellowScore: 8, StageTimeLeftMicroseconds: > 0, PacketTimestamp: { } stamp } &&
-        stamp >= handoff.PreparedPacketTimestamp && IsFresh(stamp, now) &&
-        current.Udp.CommandCounter == handoff.CommandCounter &&
-        current is { ApiStage: "NORMAL_SECOND_HALF", ApiCommand: "Stop", ApiPhase: "Stop" } &&
-        current.ApiStageTimeLeft > TimeSpan.Zero &&
-        current.ApiSnapshot is { Stage: "NORMAL_SECOND_HALF", Command: GameControllerCommandKind.Stop,
-            Phase: GameControllerMatchPhase.Stop, BlueScore: 10, YellowScore: 8 } &&
-        current.ApiContinuation is { Stage: "NORMAL_SECOND_HALF", Command: "Stop", Phase: "Stop",
-            BlueScore: 10, YellowScore: 8 } continuation &&
-        continuation.StageTimeLeft > TimeSpan.Zero &&
-        continuation.ContinueActions.Any(action => action is
+            BlueScore: 10, YellowScore: 8, StageTimeLeftMicroseconds: > 0, PacketTimestamp: { } stamp })
+            return "udp_state";
+        if (stamp < handoff.PreparedPacketTimestamp || !IsFresh(stamp, now))
+            return "udp_timestamp";
+        if (current.Udp.CommandCounter != handoff.CommandCounter)
+            return "udp_counter";
+        if (current is not { ApiStage: "NORMAL_SECOND_HALF", ApiCommand: "Stop", ApiPhase: "Stop",
+                ApiStageTimeLeft: { } apiTime } || apiTime <= TimeSpan.Zero ||
+            current.ApiSnapshot is not { Stage: "NORMAL_SECOND_HALF", Command: GameControllerCommandKind.Stop,
+                Phase: GameControllerMatchPhase.Stop, BlueScore: 10, YellowScore: 8 })
+            return "api_state";
+        if (current.ApiContinuation is not { Stage: "NORMAL_SECOND_HALF", Command: "Stop", Phase: "Stop",
+                BlueScore: 10, YellowScore: 8, StageTimeLeft: { } remaining } continuation || remaining <= TimeSpan.Zero)
+            return "continuation_state";
+        return HasReadyEndGame(continuation) ? null : "end_game_not_ready";
+    }
+
+    /// <summary>対象チーム未指定で手動実行できる END_GAME 候補があるかを返します。</summary>
+    internal static bool HasReadyEndGame(GameControllerContinuationState state) =>
+        state.ContinueActions.Any(action => action is
             { Type: "END_GAME", ForTeam: "UNKNOWN", State: "READY_MANUAL", HasContinuationIssues: false });
 
     /// <summary>送信直前に手動進行と審判状態を制限時間付きで再照合します。</summary>
     internal static async Task<bool> RecheckAsync(string runId, string sourceCommit, ulong baseline,
         WindowsScoreVerificationHandoff handoff, Func<CancellationToken, Task<bool?>> readAutoContinue,
-        Func<CancellationToken, Task<RefereeLifecycleObservation>> readObservation, CancellationToken token)
+        Func<CancellationToken, Task<RefereeLifecycleObservation>> readObservation, CancellationToken token,
+        WindowsScoreGuardTrace? trace = null)
     {
-        var startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+        var startedAt = Stopwatch.GetTimestamp();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromMilliseconds(500));
+        var stage = "initial_manual";
         try
         {
-            if (await readAutoContinue(deadline.Token) != false)
-                return false;
+            var automatic = await readAutoContinue(deadline.Token);
+            if (automatic != false)
+                return Reject(automatic is null ? "manual_unknown" : "automatic");
+            stage = "score_sample";
             var current = await readObservation(deadline.Token);
-            return !deadline.IsCancellationRequested &&
-                System.Diagnostics.Stopwatch.GetElapsedTime(startedAt) <= TimeSpan.FromMilliseconds(500) &&
-                CanContinue(runId, sourceCommit, baseline, handoff, current, DateTimeOffset.UtcNow);
+            if (deadline.IsCancellationRequested || Stopwatch.GetElapsedTime(startedAt) > TimeSpan.FromMilliseconds(500))
+                return Reject(token.IsCancellationRequested ? "caller_canceled" : "deadline", current);
+            return RejectionReason(runId, sourceCommit, baseline, handoff, current, DateTimeOffset.UtcNow) is not { } reason ||
+                Reject(reason, current);
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested && !token.IsCancellationRequested)
         {
+            return Reject("deadline");
+        }
+
+        bool Reject(string reason, RefereeLifecycleObservation? sample = null)
+        {
+            trace?.Record(stage, reason, startedAt, sample);
             return false;
         }
     }
@@ -81,13 +109,48 @@ internal static class WindowsScoreVerification
     }
 }
 
+/// <summary>得点検証で最初に送信を見送った段階と、その段階が実際に受け取った観測だけを保存します。</summary>
+internal sealed class WindowsScoreGuardTrace
+{
+    /// <summary>最初に確定した見送りだけを保持します。</summary>
+    internal WindowsScoreGuardRejection? Rejection { get; private set; }
+    /// <summary>製品ガードの観測通知で受け取ったサンプルです。</summary>
+    internal RefereeLifecycleObservation? ProductSample { get; private set; }
+    /// <summary>製品側の実際の拒否分岐が通知した理由です。</summary>
+    internal string? ProductReason { get; private set; }
+
+    /// <summary>製品判定が使用したサンプルとその判定理由を保持します。</summary>
+    internal void ObserveProduct(string? reason, RefereeLifecycleObservation sample)
+    {
+        ProductReason = reason;
+        ProductSample = sample;
+    }
+
+    /// <summary>ガードが判定した瞬間の時刻と既存の観測を記録します。</summary>
+    internal void Record(string stage, string reason, long start, RefereeLifecycleObservation? sample)
+    {
+        Rejection ??= new(stage, reason, DateTimeOffset.UtcNow, Stopwatch.GetElapsedTime(start).TotalMilliseconds, sample?.RequestSequence,
+            sample?.Udp.PacketTimestamp, sample?.Udp.CommandCounter,
+            sample?.Udp is { HasBlueScore: true } uBlue ? uBlue.BlueScore : null,
+            sample?.Udp is { HasYellowScore: true } uYellow ? uYellow.YellowScore : null,
+            sample?.ApiSnapshot?.BlueScore, sample?.ApiSnapshot?.YellowScore, sample?.ApiContinuation is { } state
+                ? WindowsScoreVerification.HasReadyEndGame(state) : null);
+    }
+}
+
+/// <summary>経過時間は該当する500msの窓の開始から計測し、観測前の見送りではサンプル欄を空にします。</summary>
+internal sealed record WindowsScoreGuardRejection(string Stage, string Reason, DateTimeOffset DecisionAtUtc, double WindowElapsedMs,
+    long? RequestSequence, ulong? UdpTimestamp, uint? CommandCounter, uint? UdpBlue, uint? UdpYellow,
+    uint? ApiBlue, uint? ApiYellow, bool? ReadyManualEndGame);
+
 /// <summary>得点検証では照合を経た END_GAME 一回だけを審判クライアントへ渡します。</summary>
 /// <param name="inner">審判 API を操作する実際のクライアントです。</param>
 /// <param name="verify">送信境界で得点状態と所有を再確認する処理です。</param>
 /// <param name="readFinalAutoContinue">送信直前に手動進行を再確認する処理です。</param>
+/// <param name="trace">検証結果へ見送りの根拠を渡す記録先です。</param>
 internal sealed class WindowsScoreVerificationControl(IGameControllerControlClient inner,
     Func<CancellationToken, Task<bool>>? verify = null,
-    Func<CancellationToken, Task<bool?>>? readFinalAutoContinue = null)
+    Func<CancellationToken, Task<bool?>>? readFinalAutoContinue = null, WindowsScoreGuardTrace? trace = null)
     : IGameControllerControlClient
 {
     /// <summary>このインスタンスで終了操作を試みたかを保持します。</summary>
@@ -126,15 +189,30 @@ internal sealed class WindowsScoreVerificationControl(IGameControllerControlClie
             using var freshness = CancellationTokenSource.CreateLinkedTokenSource(token);
             if (!await verify(token))
                 return false;
+            var startedAt = Stopwatch.GetTimestamp();
             freshness.CancelAfter(TimeSpan.FromMilliseconds(500));
+            var stage = "product_recheck";
             try
             {
-                return await validateAfterInitialOutput(freshness.Token) &&
-                    (readFinalAutoContinue is null || await readFinalAutoContinue(freshness.Token) == false) &&
-                    !freshness.IsCancellationRequested;
+                if (!await validateAfterInitialOutput(freshness.Token))
+                    return Reject(trace?.ProductReason ?? "product_decision_unreported");
+                stage = "final_manual";
+                if (readFinalAutoContinue is not null)
+                {
+                    var automatic = await readFinalAutoContinue(freshness.Token);
+                    if (automatic != false)
+                        return Reject(automatic is null ? "manual_unknown" : "automatic");
+                }
+                return !freshness.IsCancellationRequested || Reject(token.IsCancellationRequested ? "caller_canceled" : "deadline");
             }
             catch (OperationCanceledException) when (!token.IsCancellationRequested)
             {
+                return Reject(freshness.IsCancellationRequested ? "deadline" : "operation_canceled");
+            }
+
+            bool Reject(string reason)
+            {
+                trace?.Record(stage, reason, startedAt, trace.ProductSample);
                 return false;
             }
         }, cancellationToken);

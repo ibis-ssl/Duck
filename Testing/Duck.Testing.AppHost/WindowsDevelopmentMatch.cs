@@ -46,6 +46,7 @@ internal sealed class WindowsDevelopmentMatch(
         var verifyScore = PostGameTransport.Enabled(standardWindowsMatch, Environment.GetEnvironmentVariable("DUCK237_SCORE_VERIFICATION"));
         var observePostGame = PostGameTransport.Enabled(standardWindowsMatch, Environment.GetEnvironmentVariable("DUCK237_POST_GAME_TRANSPORT"));
         ulong? scoreVerificationBaselinePacketTimestamp = null;
+        var scoreGuardTrace = verifyScore ? new WindowsScoreGuardTrace() : null;
         var progress = new RefereeMatchProgress();
         var stage = "transport";
         var outcome = "transport_failed";
@@ -156,11 +157,12 @@ internal sealed class WindowsDevelopmentMatch(
                     {
                         await VerifyVerificationOwnershipAsync(token);
                         return await WindowsScoreVerification.RecheckAsync(stack.RunId, sourceCommit, baseline,
-                            handoff, driver.ReadAutoContinueAsync, ct => observation.WaitForNextAsync(0, ct), token);
-                    }, driver.ReadAutoContinueAsync), observation);
+                            handoff, driver.ReadAutoContinueAsync, ct => observation.WaitForNextAsync(0, ct), token, scoreGuardTrace);
+                    }, driver.ReadAutoContinueAsync, scoreGuardTrace), observation);
                 termination = await verificationDriver.ContinueMatchUntilPostGameAsync(scoredStop.Udp, maximumDuration, startup.Token,
                     (sample, _) => { if (sample.Udp.Stage == Referee.Types.Stage.PostGame) terminalObservation = sample; return Task.CompletedTask; },
-                    onDiagnostic: diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = stack.RunId }));
+                    onDiagnostic: diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = stack.RunId }),
+                    absoluteDeadline: null, onEndGameDecision: scoreGuardTrace!.ObserveProduct);
                 WindowsScoreVerification.RequireTermination(scoredStop.Udp, termination, guardedSends!,
                     DateTimeOffset.UtcNow);
                 if (observePostGame)
@@ -434,7 +436,7 @@ internal sealed class WindowsDevelopmentMatch(
                     kickoff, inPlayProgress = progress.Evidence, termination, continuationAtFailure, postDeadlineControllerRead, kickoffSummary = startDiagnostics.Summary,
                     startDiagnostics = startDiagnostics.Snapshot(), lateKickoffActions = startDiagnostics.LateSnapshot(), continuationDiagnostics, simulatorSetup, postSetupVision,
                 }, JsonOptions), postGameTransport, JsonOptions, guardedSends), verifyScore, scoreVerificationBaselinePacketTimestamp,
-                    observePostGame, outcome == "passed" && postGameTransport is not null),
+                    observePostGame, outcome == "passed" && postGameTransport is not null, scoreGuardTrace?.Rejection),
                 new { actions = startDiagnostics.Snapshot(), lateKickoffActions = startDiagnostics.LateSnapshot(), kickoffSummary = startDiagnostics.Summary, postDeadlineControllerRead, simulatorSetup, postSetupVision },
                 continuationDiagnostics,
                 logger,
@@ -451,7 +453,7 @@ internal sealed class WindowsDevelopmentMatch(
 
     /// <summary>標準試合の結果を保ち、得点検証では検証範囲と別途必要な片付け証拠を記録します。</summary>
     internal static string SerializeMatchResult(string result, bool verifyScore, ulong? baselinePacketTimestamp = null,
-        bool verifyPostGameTransport = false, bool passed = false)
+        bool verifyPostGameTransport = false, bool passed = false, WindowsScoreGuardRejection? rejection = null)
     {
         if (!verifyScore)
             return result;
@@ -463,6 +465,8 @@ internal sealed class WindowsDevelopmentMatch(
         if (json["postGameTransportEvidence"]?["referee"] is System.Text.Json.Nodes.JsonObject referee &&
             referee.Remove("kickoffPacketTimestamp", out var preparedStamp))
             referee["preparedStopPacketTimestamp"] = preparedStamp;
+        if (rejection is not null)
+            json["scoreGuardRejection"] = JsonSerializer.SerializeToNode(rejection, JsonOptions);
         json["cleanupEvidenceRequired"] = true;
         json["scoreVerificationBaselinePacketTimestamp"] = baselinePacketTimestamp;
         return json.ToJsonString(JsonOptions);
