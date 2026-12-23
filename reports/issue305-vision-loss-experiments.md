@@ -18,6 +18,16 @@
 - [ER-Force 周期出力（固定版）](https://github.com/robotics-erlangen/framework/blob/9814d05763a426f24e5bb134ad7ae2607c64b71e/src/amun/processor/processor.cpp)
 - [Crane 採用・欠測時の扱い（当日近傍のdevelop）](https://github.com/ibis-ssl/crane/blob/0018d4df0b862b9a1e69957ee70503e8b1a85484/crane_world_model_publisher/src/world_model_data_provider.cpp)
 
+## ER-Force相当の記録とDuckの乖離を先に確認する
+
+採否を決める前に、ROS bag 78本に記録されたCraneのVision位置とDuck録画出力を比較した。Craneに採用された配信元の識別子は記録から確認できていないため、ER-Forceそのものの実出力としては扱わない。
+
+- ROS 32,422点（11 ID）、Duck 1,635,539フレームから対象機体出力1,192,244点。
+- 撮影時刻・記録時刻・既知の時刻補正を独立に比較し、前後120ms以内で補間可能な31,370点。各時刻軸に共通して生じる位置差の中央値1.03mm、95百分位39.9mm、最大183mm。100mm以上は34点（32区間）。
+- 最大2件ではDuckの位置が前後の生Visionと1mm以内で一致した。時刻または配信経路の差を候補とする。
+- 欠測時に最後のDuck出力を保持する仮定では最大約2.9mの差。この区間は同時刻の補間ができず、推定精度の差とは分けて扱う。
+- 現在、乖離区間と出力空白を調査中。生Vision・Duck・Crane側の記録の比較図を用意する。
+
 ## 検討方針
 
 | 候補 | 想定メリット | 想定デメリット・確認事項 |
@@ -43,6 +53,9 @@
 
 | 子PR | 方式 | 結果 | メリット | デメリット | 採否 |
 |---|---|---|---|---|---|
-| 未作成 | 検討中 | - | - | - | 未判断 |
+| [#396](https://github.com/ibis-ssl/Duck/pull/396) | [鮮度による予測打切り](issue305-loss-freshness.md) | Aの最大外挿1538→228/108mm | 長時間の外挿を抑制 | 出力空白495→1214/1280ms・短い欠測で有用な予測も失う | 未判断 |
+| [#398](https://github.com/ibis-ssl/Duck/pull/398) | [欠測中の運動モデル比較](issue305-loss-motion.md) | 500msの人工欠測で中央値338→147mm | 長い外挿の逸脱低減 | 250msの90百分位213→233mmへ悪化 | 未判断 |
+| [#399](https://github.com/ibis-ssl/Duck/pull/399) | [帰還利用の比較](issue305-loss-feedback.md) | 人工111窓で95百分位118.5→137.0mm | 一部の長い欠測で等速より改善 | 位置保持より悪い例・短い欠測の悪化 | 未判断 |
+| [#397](https://github.com/ibis-ssl/Duck/pull/397) | [Vision遅着・時刻解析](issue305-loss-timing.md) | 3区間2361検出中、200ms超は1枚 | 507.72msの送信時点で古い画像を分離 | 先行20回の外挿を解決しない。閾値未選定 | 未判断 |
 
 関連：[#305](https://github.com/ibis-ssl/Duck/issues/305)。比較検討の親PRであり、Issue全体を閉じるものではない。
