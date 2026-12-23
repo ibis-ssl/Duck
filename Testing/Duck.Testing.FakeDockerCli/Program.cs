@@ -1,3 +1,24 @@
+// 読取専用プロトコルを、Docker やネットワークを使わずに試験します。
+if (args is ["score-session", var behavior])
+{
+    Console.Write("ready\n");
+    var index = 0;
+    while (Console.ReadLine() is { } request)
+    {
+        ++index;
+        if (behavior == "disconnect") return 0;
+        if (behavior == "timeout") continue;
+        var reply = behavior switch
+        {
+            "foreign" => "other AQ==",
+            "invalid" => request + " ##",
+            "oversize" => request + " " + new string('A', 88000),
+            _ => request + " " + Convert.ToBase64String([(byte)index]),
+        };
+        Console.Write(reply + "\n");
+    }
+    return 0;
+}
 // 照会されない契約を調べる試験では、呼び出しを記録して直ちに失敗させます。
 if (Environment.GetEnvironmentVariable("DUCK_TEST_FAIL_DOCKER_ON_CALL") is { } marker)
 {

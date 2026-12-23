@@ -100,7 +100,9 @@ internal sealed class WindowsDevelopmentMatch(
             var wireControl = new GameControllerWebSocketControlClient(endpoint, ConnectAsync, startDiagnostics.RecordSendMilestone);
             var control = new RecordingGameControllerControlClient(wireControl, startDiagnostics, guardedSends);
             var udp = CreateMatchUdp(stack, runner);
-            using var referee = new UdpRefereeCommandSource(udp, observeOfficialPlacement: stack.WindowsMatchEngineId is not null);
+            await using var scoreReader = verifyScore
+                ? await WindowsScoreRefereeSession.OpenAsync(stack, runner, officialPlacementTransferId!, startup.Token) : null;
+            using var referee = new UdpRefereeCommandSource((IRefereePacketReceiver?)scoreReader ?? udp, observeOfficialPlacement: stack.WindowsMatchEngineId is not null);
             var recordedReferee = new RecordingRefereeCommandSource(referee, startDiagnostics);
             var gcState = new GameControllerStateClient(endpoint, ConnectAsync,
                 verifyScore ? new GameControllerStateReadOptions { Timeout = TimeSpan.FromSeconds(1) } : null);
