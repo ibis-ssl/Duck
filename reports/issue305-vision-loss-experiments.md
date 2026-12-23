@@ -67,3 +67,5 @@
 次の候補は、入力の時刻整合と出力時刻を分離し、個体の失効・再検出・周期公開の扱いを組み合わせて検討する。単なる出力抑制と、過去値保持の影響を区別する。物理真値と実機制御結果はまだ確定していない。
 
 関連：[#305](https://github.com/ibis-ssl/Duck/issues/305)。比較検討の親PRであり、Issue全体を閉じるものではない。
+
+比較図: [DuckとCraneの記録比較](issue305-recorded-crane-comparison.html) / [公式ER-Forceの直接再生比較](issue305-erforce-direct-comparison.html)。
