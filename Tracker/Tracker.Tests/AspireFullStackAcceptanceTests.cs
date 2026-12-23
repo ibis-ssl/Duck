@@ -562,64 +562,72 @@ public sealed class AspireFullStackAcceptanceTests(ITestOutputHelper output)
             resultWriter.RecordInitialSetupBlueTeamOnPositiveHalf(setupBlueTeamOnPositiveHalf);
             var simulatorEndpoint = mappedEndpoints["simulator-control-relay"];
             simulatorControl = new SimulatorControlRelayClient(simulatorEndpoint, simulatorControlHttpClient);
-            resultWriter.RecordInitialSetupVisionBeforeSend(
-                await CaptureLatestVisionEvidenceAsync(comparisonClient, "immediately_before_setup_request", timeout.Token));
+            var beforeSetup = await CaptureLatestVisionEvidenceAsync(comparisonClient, "immediately_before_setup_request", timeout.Token);
+            resultWriter.RecordInitialSetupVisionBeforeSend(beforeSetup.Evidence);
             var setupDispatchReceipt = await simulatorControl.SendInitialOwnHalfSetupAsync(
                 setupBlueTeamOnPositiveHalf, timeout.Token, timeout.Token);
             initialSetupDispatchReceipt = setupDispatchReceipt;
             resultWriter.RecordInitialSetupDispatchReceipt(setupDispatchReceipt);
+            SetupVisionCapture? firstCapture;
             try
             {
-                resultWriter.RecordInitialSetupVisionAfterSend(
-                    await CaptureLatestVisionEvidenceAsync(comparisonClient, "immediately_after_setup_datagram_send", timeout.Token));
+                var first = await CaptureLatestVisionEvidenceAsync(comparisonClient, "immediately_after_setup_datagram_send", timeout.Token);
+                resultWriter.RecordInitialSetupVisionAfterSend(first.Evidence);
+                firstCapture = first.Vision is null ? null : first;
             }
             catch (Exception exception)
             {
                 resultWriter.RecordInitialSetupVisionAfterSendError(exception);
                 throw;
             }
-            try
+            async Task RecordResponseObservationAsync()
             {
-                initialSetupSimulatorResponse = await simulatorControl
-                    .CompleteInitialSetupObservationAsync(timeout.Token).ConfigureAwait(false);
-                initialSetupObservationRetrievalCompleted = true;
+                try
+                {
+                    initialSetupSimulatorResponse = await simulatorControl
+                        .CompleteInitialSetupObservationAsync(timeout.Token).ConfigureAwait(false);
+                    initialSetupObservationRetrievalCompleted = true;
+                }
+                catch (Exception exception)
+                {
+                    resultWriter.RecordInitialSetupObservationRetrievalError(exception);
+                    throw;
+                }
+                resultWriter.RecordInitialSetupVisionAfterObservationWindow(
+                    (await CaptureLatestVisionEvidenceAsync(comparisonClient, "after_simulator_response_observation", timeout.Token)).Evidence);
             }
-            catch (Exception exception)
-            {
-                resultWriter.RecordInitialSetupObservationRetrievalError(exception);
-                throw;
-            }
-            resultWriter.RecordInitialSetupVisionAfterObservationWindow(
-                await CaptureLatestVisionEvidenceAsync(comparisonClient, "after_simulator_response_observation", timeout.Token));
             var initialSetupSentAt = setupDispatchReceipt.SendCompletedAtUtc;
-            output.WriteLine(
-                $"initial simulator setup sent once through the Simulator control relay to " +
-                $"{initialSetupSimulatorResponse?.DestinationIp}:{initialSetupSimulatorResponse?.DestinationPort}; " +
-                $"response={initialSetupSimulatorResponse?.Status}; blueTeamOnPositiveHalf={setupBlueTeamOnPositiveHalf}");
-
             LatestVisionHealthSnapshot initialVision;
             stageReached = "initial_setup_vision_confirmation";
+            var responseObservation = RecordResponseObservationAsync();
+            if (beforeSetup.Vision is null)
+            {
+                // Without a pre-send frame number, keep the original post-observation confirmation path.
+                await responseObservation;
+                firstCapture = null;
+            }
+            var confirmation = WaitForInitialSetupVisionAsync(comparisonClient, initialSetupSentAt,
+                setupBlueTeamOnPositiveHalf, resultWriter.RecordInitialSetupVision, output.WriteLine, timeout.Token,
+                firstCapture, beforeSetup.Vision?.FrameNumber);
             try
             {
-                initialVision = await WaitForInitialSetupVisionAsync(
-                    comparisonClient,
-                    initialSetupSentAt,
-                    setupBlueTeamOnPositiveHalf,
-                    evidence => resultWriter.RecordInitialSetupVision(evidence),
-                    output.WriteLine,
-                    timeout.Token);
+                await Task.WhenAll(confirmation, responseObservation);
+                initialVision = await confirmation;
             }
-            catch (OperationCanceledException exception)
+            catch (OperationCanceledException exception) when (confirmation.IsCanceled)
             {
                 throw new InvalidOperationException(
                     "SIMULATOR_SETUP_VISION_FAILURE: DebugHost did not expose a fresh SSL-Vision frame confirming the one-time simulator setup before the deadline.",
                     exception);
             }
-            stageReached = "active_referee_transition";
-            var motionVerifier = new RobotMotionAcceptanceVerifier(minimumDistanceMm: 100);
-            motionVerifier.CaptureBaseline(initialVision.Detection);
             output.WriteLine(
-                $"baseline referee={initial.Command} counter={initial.CommandCounter}; " +
+                $"initial simulator setup sent once through the Simulator control relay to " +
+                $"{initialSetupSimulatorResponse?.DestinationIp}:{initialSetupSimulatorResponse?.DestinationPort}; " +
+                $"response={initialSetupSimulatorResponse?.Status}; blueTeamOnPositiveHalf={setupBlueTeamOnPositiveHalf}");
+
+            stageReached = "active_referee_transition";
+            output.WriteLine(
+                $"initial setup confirmed: referee={initial.Command} counter={initial.CommandCounter}; " +
                 $"visionFrame={initialVision.FrameNumber}; " +
                 $"yellowRobots={initialVision.Detection.RobotsYellow.Count}");
 
@@ -694,6 +702,7 @@ public sealed class AspireFullStackAcceptanceTests(ITestOutputHelper output)
                         exception);
                 }
 
+                var motionVerifier = new RobotMotionAcceptanceVerifier(minimumDistanceMm: 100);
                 motionVerifier.CaptureBaseline(activeVision.Detection);
                 recentActiveVision.Clear();
                 recentActiveVision.Enqueue(activeVision);
@@ -1219,6 +1228,118 @@ public sealed class AspireFullStackAcceptanceTests(ITestOutputHelper output)
         Assert.Contains(result.MismatchedRobots, robot => robot.RobotId == 5);
     }
 
+    /// <summary>配置送信後に一度だけ一致したフレームを保存し、古い一致や未到達を区別します。</summary>
+    /// <param name="firstFrame">最初の応答に含めるフレーム番号です（送信前は15323）。</param>
+    /// <param name="firstAgeMs">送信完了から最初のフレーム受信までのミリ秒です。</param>
+    /// <param name="firstOffsetMm">最初のフレームにおける黄0番の配置差です。</param>
+    /// <param name="nextOffsetMm">次のフレームにおける黄0番の配置差です。</param>
+    /// <param name="expectedFrame">配置が成立したフレーム番号です。0は未成立です。</param>
+    [Theory]
+    [InlineData(15344, 53, 0, 2299, 15344)]
+    [InlineData(15323, 53, 0, 2299, 0)]
+    [InlineData(15322, 53, 0, 2299, 0)]
+    [InlineData(15344, -1, 0, 2299, 0)]
+    [InlineData(15344, 0, 0, 2299, 0)]
+    [InlineData(15344, 53, 2299, 2299, 0)]
+    [InlineData(15344, 53, 2299, 0, 15656)]
+    public async Task SetupUsesFreshMatchingFrameEvenWhenNextReadFindsMovement(
+        uint firstFrame, int firstAgeMs, int firstOffsetMm, int nextOffsetMm, uint expectedFrame)
+    {
+        var sent = DateTimeOffset.UnixEpoch;
+        var first = CreateVisionSnapshotEvidence("after_send", sent.AddMilliseconds(60), 200, "OK",
+            SetupHealth(sent, firstFrame, firstAgeMs, firstOffsetMm));
+        using var http = new HttpClient(new StaticResponseHandler(SetupHealth(sent, 15656, 5044, nextOffsetMm)))
+            { BaseAddress = new Uri("http://localhost/") };
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var lastFrame = 0u;
+        var result = WaitForInitialSetupVisionAsync(http, sent, false, evidence =>
+        {
+            var item = System.Text.Json.JsonSerializer.SerializeToElement(evidence);
+            if (item.TryGetProperty("visionFrame", out var frame))
+                lastFrame = frame.GetUInt32();
+            if (lastFrame == 15656 && nextOffsetMm != 0)
+                budget.Cancel();
+        }, _ => { }, budget.Token, first, 15323);
+        if (expectedFrame > 0)
+            Assert.Equal(expectedFrame, (await result).FrameNumber);
+        else
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => result);
+            Assert.Equal(15656u, lastFrame);
+        }
+    }
+
+    /// <summary>追跡元未準備の503に含まれる生Visionを使用し、後着の重複・逆順を飛ばします。</summary>
+    /// <param name="firstOffsetMm">送信直後の黄0番の配置差です。</param>
+    /// <param name="laterFrame">直後の観測に続く一致フレームの番号です。</param>
+    /// <param name="expectedFrame">初期配置が成立した最初の番号です。</param>
+    [Theory]
+    [InlineData(0, 102, 103)]
+    [InlineData(600, 102, 104)]
+    [InlineData(600, 103, 104)]
+    public async Task SetupKeepsValid503VisionAndRequiresForwardObservation(
+        int firstOffsetMm, uint laterFrame, uint expectedFrame)
+    {
+        var sent = DateTimeOffset.UnixEpoch;
+        var handler = new QueueResponseHandler(
+            (HttpStatusCode.ServiceUnavailable, SetupHealth(sent, 100, -1, 600)),
+            (HttpStatusCode.ServiceUnavailable, SetupHealth(sent, 103, 5, firstOffsetMm)),
+            (HttpStatusCode.ServiceUnavailable, SetupHealth(sent, laterFrame, 10, 0)),
+            (HttpStatusCode.OK, SetupHealth(sent, 104, 15, 0)));
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var before = await CaptureLatestVisionEvidenceAsync(http, "before_send", budget.Token);
+        var first = await CaptureLatestVisionEvidenceAsync(http, "after_send", budget.Token);
+        Assert.Equal(100u, before.Vision?.FrameNumber);
+        var diagnostic = System.Text.Json.JsonSerializer.SerializeToElement(first.Evidence);
+        Assert.Equal(503, diagnostic.GetProperty("httpStatusCode").GetInt32());
+        Assert.Equal("http_error", diagnostic.GetProperty("status").GetString());
+        var vision = await WaitForInitialSetupVisionAsync(http, sent, false, _ => { }, _ => { },
+            budget.Token, first, before.Vision?.FrameNumber);
+        Assert.Equal(expectedFrame, vision.FrameNumber);
+        Assert.Equal(expectedFrame == 103 ? 2 : 4, handler.RequestCount);
+    }
+
+    /// <summary>再取得で配置が一致した503の診断を、終端200と区別して同じ配置証跡に残します。</summary>
+    [Fact]
+    public async Task ConfirmedPlacementRetainsPolling503EvenWhenFinalHealthIs200()
+    {
+        var sent = DateTimeOffset.UnixEpoch;
+        var handler = new QueueResponseHandler(
+            (HttpStatusCode.OK, SetupHealth(sent, 100, -1, 600)),
+            (HttpStatusCode.OK, SetupHealth(sent, 101, 5, 600)),
+            (HttpStatusCode.ServiceUnavailable, SetupHealth(sent, 102, 10, 0)),
+            (HttpStatusCode.OK, SetupHealth(sent, 103, 15, 600)));
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var before = await CaptureLatestVisionEvidenceAsync(http, "before_send", budget.Token);
+        var first = await CaptureLatestVisionEvidenceAsync(http, "after_send", budget.Token);
+        object? recorded = null;
+        await WaitForInitialSetupVisionAsync(http, sent, false, item => recorded = item, _ => { },
+            budget.Token, first, before.Vision!.FrameNumber);
+        var end = await CaptureLatestVisionEvidenceAsync(http, "after_observation", budget.Token);
+        Assert.Equal(4, handler.RequestCount);
+        Assert.Equal(200, end.HttpStatusCode);
+        var evidence = System.Text.Json.JsonSerializer.SerializeToElement(recorded);
+        Assert.Equal("confirmed", evidence.GetProperty("status").GetString());
+        Assert.Equal(102u, evidence.GetProperty("visionFrame").GetUInt32());
+        Assert.Equal(503, evidence.GetProperty("httpStatusCode").GetInt32());
+        Assert.Equal("http_error", evidence.GetProperty("diagnosticStatus").GetString());
+    }
+
+    private static string SetupHealth(DateTimeOffset sent, uint frame, int ageMs, int offsetMm)
+    {
+        var setup = SimulatorCommand.Parser.ParseFrom(
+            SimulatorBallControlClient.CreateInitialOwnHalfSetupCommand(blueTeamOnPositiveHalf: false));
+        var robots = setup.Control.TeleportRobot.Where(r => r.Id.Team == Team.Yellow).Select(r =>
+            new { robotId = r.Id.Id, x = r.X * 1000 + (r.Id.Id == 0 ? offsetMm : 0), y = r.Y * 1000 });
+        return System.Text.Json.JsonSerializer.Serialize(new
+        {
+            latestVision = new { packetCount = 1, detectionReceivedAt = sent.AddMilliseconds(ageMs),
+                frameNumber = frame, yellowRobots = robots },
+        });
+    }
+
     /// <summary>有効化前に届いた古いフレームで、有効化後の移動成功を誤判定しないことを確認します。</summary>
     [Fact]
     public void PreActiveCachedYellowFrameCannotSatisfyMotionAfterActiveBaseline()
@@ -1226,7 +1347,7 @@ public sealed class AspireFullStackAcceptanceTests(ITestOutputHelper output)
         var activeObservedAt = DateTimeOffset.Parse("2026-11-01T00:00:01Z");
         var intermediatePreActiveFrame = CreateYellowVision(11, activeObservedAt.AddMilliseconds(-1), 150);
         var postActiveBaseline = CreateYellowVision(12, activeObservedAt.AddMilliseconds(1), 150);
-        var freshPostActiveMovement = CreateYellowVision(13, activeObservedAt.AddSeconds(1), 260);
+        var freshPostActiveMovement = CreateYellowVision(14, activeObservedAt.AddSeconds(1), 260);
         var verifier = new RobotMotionAcceptanceVerifier(minimumDistanceMm: 100);
         var selectedBaseline = SelectPostActiveYellowVision(
             [intermediatePreActiveFrame, postActiveBaseline], activeObservedAt);
@@ -1235,6 +1356,8 @@ public sealed class AspireFullStackAcceptanceTests(ITestOutputHelper output)
 
         Assert.Null(FindMovementFromFreshVision(verifier, intermediatePreActiveFrame, activeObservedAt));
         Assert.Null(FindMovementFromFreshVision(verifier, postActiveBaseline, activeObservedAt));
+        var stillAfterActivation = CreateYellowVision(13, activeObservedAt.AddMilliseconds(100), 150);
+        Assert.Null(FindMovementFromFreshVision(verifier, stillAfterActivation, activeObservedAt));
         var freshMovement = FindMovementFromFreshVision(verifier, freshPostActiveMovement, activeObservedAt);
         Assert.NotNull(freshMovement);
         Assert.Equal(2u, freshMovement.RobotId);
@@ -1590,7 +1713,9 @@ public sealed class AspireFullStackAcceptanceTests(ITestOutputHelper output)
         bool blueTeamOnPositiveHalf,
         Action<object> recordEvidence,
         Action<string> writeLine,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        SetupVisionCapture? firstCapture,
+        uint? newestFrameNumber)
     {
         object lastEvidence = new
         {
@@ -1604,10 +1729,19 @@ public sealed class AspireFullStackAcceptanceTests(ITestOutputHelper output)
         {
             while (true)
             {
-                using var document = await ReadComparisonHealthAsync(client, cancellationToken);
-                var vision = ParseLatestVisionHealth(document.RootElement);
-                if (vision is { Detection.RobotsYellow.Count: > 0 } &&
-                    vision.DetectionReceivedAt > setupSentAt)
+                var capture = firstCapture ?? await CaptureLatestVisionEvidenceAsync(client, "poll_after_setup", cancellationToken);
+                firstCapture = null;
+                var vision = capture.Vision;
+                if (vision is not null &&
+                    (newestFrameNumber is not { } previous || unchecked((int)(vision.FrameNumber - previous)) > 0))
+                {
+                    newestFrameNumber = vision.FrameNumber;
+                }
+                else
+                {
+                    vision = null;
+                }
+                if (vision is { Detection.RobotsYellow.Count: > 0 } && vision.DetectionReceivedAt > setupSentAt)
                 {
                     var match = SimulatorSetupVisionMatch.Compare(vision.Detection, blueTeamOnPositiveHalf);
                     lastEvidence = new
@@ -1616,6 +1750,8 @@ public sealed class AspireFullStackAcceptanceTests(ITestOutputHelper output)
                         setupSentAt,
                         visionReceivedAt = vision.DetectionReceivedAt,
                         visionFrame = vision.FrameNumber,
+                        httpStatusCode = capture.HttpStatusCode,
+                        diagnosticStatus = capture.DiagnosticStatus,
                         yellowRobotsObserved = vision.Detection.RobotsYellow.Count,
                         expectedYellowRobotCount = match.ExpectedRobotCount,
                         positionToleranceMm = SimulatorSetupVisionMatch.PositionToleranceMm,
@@ -1872,7 +2008,9 @@ public sealed class AspireFullStackAcceptanceTests(ITestOutputHelper output)
             .Select(robot => new { robot.RobotId, robot.X, robot.Y }).ToArray(),
     };
 
-    private static async Task<object> CaptureLatestVisionEvidenceAsync(
+    private sealed record SetupVisionCapture(object Evidence, LatestVisionHealthSnapshot? Vision, int HttpStatusCode, string DiagnosticStatus);
+
+    private static async Task<SetupVisionCapture> CaptureLatestVisionEvidenceAsync(
         HttpClient client,
         string captureStage,
         CancellationToken cancellationToken)
@@ -1884,7 +2022,7 @@ public sealed class AspireFullStackAcceptanceTests(ITestOutputHelper output)
             captureStage, DateTimeOffset.UtcNow, (int)response.StatusCode, response.ReasonPhrase, responseBody);
     }
 
-    internal static object CreateVisionSnapshotEvidence(
+    private static SetupVisionCapture CreateVisionSnapshotEvidence(
         string captureStage,
         DateTimeOffset capturedAtUtc,
         int httpStatusCode,
@@ -1913,7 +2051,7 @@ public sealed class AspireFullStackAcceptanceTests(ITestOutputHelper output)
                 : snapshotParseError is not null
                     ? "invalid_snapshot"
                 : snapshot is null ? "no_detection_frame" : "snapshot";
-        return new
+        return new(new
         {
             captureStage,
             capturedAtUtc,
@@ -1924,7 +2062,7 @@ public sealed class AspireFullStackAcceptanceTests(ITestOutputHelper output)
             rawResponseBody = responseBody,
             detectionReceivedAtUtc = snapshot?.DetectionReceivedAt,
             parsedCoordinateSummary = snapshot is null ? null : CreateVisionFrameEvidence(snapshot),
-        };
+        }, httpStatusCode is (>= 200 and < 300) or 503 ? snapshot : null, httpStatusCode, snapshotStatus);
     }
 
     /// <summary>応答形状が不完全な場合も生本文を残し、失敗原因を後から診断できることを確認します。</summary>
@@ -1932,7 +2070,7 @@ public sealed class AspireFullStackAcceptanceTests(ITestOutputHelper output)
     public void VisionEvidenceRetainsRawBodyWhenLatestVisionShapeIsIncomplete()
     {
         const string responseBody = "{\"latestVision\":{}}";
-        var evidence = CreateVisionSnapshotEvidence("test_stage", DateTimeOffset.UtcNow, 200, "OK", responseBody);
+        var evidence = CreateVisionSnapshotEvidence("test_stage", DateTimeOffset.UtcNow, 200, "OK", responseBody).Evidence;
         using var document = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(evidence));
 
         Assert.Equal(200, document.RootElement.GetProperty("httpStatusCode").GetInt32());
@@ -1940,6 +2078,16 @@ public sealed class AspireFullStackAcceptanceTests(ITestOutputHelper output)
         Assert.Equal("invalid_snapshot", document.RootElement.GetProperty("status").GetString());
         Assert.Equal(responseBody, document.RootElement.GetProperty("rawResponseBody").GetString());
         Assert.False(string.IsNullOrWhiteSpace(document.RootElement.GetProperty("snapshotParseError").GetString()));
+    }
+
+    /// <summary>503の不完全な本文や無関係なHTTPエラーを初期配置の判定に使いません。</summary>
+    [Fact]
+    public void SetupRejectsInvalid503BodyAndUnrelatedHttpError()
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        Assert.Null(CreateVisionSnapshotEvidence("test", now, 503, null, "{").Vision);
+        Assert.Null(CreateVisionSnapshotEvidence("test", now, 503, null, """{"latestVision":{}}""").Vision);
+        Assert.Null(CreateVisionSnapshotEvidence("test", now, 500, null, SetupHealth(now, 1, 0, 0)).Vision);
     }
 
     private static TrackerDifferencePairStatus ParseTrackerDifferencePairStatus(System.Text.Json.JsonElement value)
