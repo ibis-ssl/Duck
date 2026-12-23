@@ -157,7 +157,7 @@ static class Launcher
             else
                 await PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment);
 
-            var windowsMatchCraneTag = options.PlayMatch ? FixedMatchDocker.ResolveWindowsMatchImages(options.Feedback,
+            var windowsMatchCraneTag = options.PlayMatch ? FixedMatchDocker.ResolveWindowsMatchImages(
                 Environment.GetEnvironmentVariable("Testing__Crane__ImageTag") ??
                 Environment.GetEnvironmentVariable("Testing:Crane:ImageTag")).Crane : null;
             WindowsMatchDockerSession? windowsMatchDocker = null;
@@ -195,6 +195,7 @@ static class Launcher
             await File.WriteAllLinesAsync(Path.Combine(artifactDirectory, $"startup-mode-{launchId}.txt"), startupLines, new UTF8Encoding(false));
 
             var appHostProject = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "Duck.Testing.AppHost.csproj");
+            appHostArguments = [.. appHostArguments, $"--Testing:WindowsMatch:StandardMatch={(options.PlayMatch ? "true" : "false")}"];
             if (windowsMatchCraneTag is not null)
                 appHostArguments = [.. appHostArguments, $"--Testing:Crane:ImageTag={windowsMatchCraneTag}"];
             var appHostExe = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0", "Duck.Testing.AppHost.exe");
@@ -212,8 +213,6 @@ static class Launcher
                 ["Testing__WindowsMatch__SourceCommit"] = options.PlayMatch || options.WindowsMatchDiagnostic ? sourceCommit : null,
                 ["Testing__WindowsMatch__CameraCount"] = options.PlayMatch ? options.CameraCount.ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
                 ["Testing__WindowsMatch__VisionNoise"] = options.PlayMatch ? options.VisionNoiseProfile : null,
-                ["Testing__WindowsMatch__LegacyFeedbackEnabled"] = options.PlayMatch && options.Feedback == WindowsMatchFeedback.Legacy ? "true" : null,
-                ["Testing__WindowsMatch__FeedbackProfile"] = options.PlayMatch && options.Feedback == WindowsMatchFeedback.Common128 ? "common128" : null,
                 ["Testing__Compose__StandardBaseEnabled"] = options.DockerMatch || options.HostRuntime ? null : "true",
                 ["Testing__Crane__Planner"] = options.DockerMatch ? "rvo2" : "visibility_graph",
                 ["Testing__WindowsMatch__ExpectedLoopDiagnosticMcapFile"] = options.PlayMatch ? expectedLoopDiagnosticMcapFile : null,
@@ -1029,13 +1028,40 @@ static class Launcher
             {
                 if (cleanup is null)
                 {
-                    Directory.Delete(path, recursive: true);
+                    DeleteOwnedProtoStagingArea(path);
                 }
                 else cleanup(path);
             }
             catch (Exception ex) { failures.Add($"'{path}' ({ex.Message})"); }
         }
         return failures.ToArray();
+    }
+
+    /// <summary>この取得で作った一時領域だけを削除し、Windows の読み取り専用 Git オブジェクトを取り残しません。</summary>
+    /// <param name="path">今回の取得が確保した一時領域のパスです。</param>
+    private static void DeleteOwnedProtoStagingArea(string path)
+    {
+        try
+        {
+            Directory.Delete(path, recursive: true);
+        }
+        catch (Exception ex) when (OperatingSystem.IsWindows() && ex is IOException or UnauthorizedAccessException)
+        {
+            var area = new DirectoryInfo(path);
+            if (!area.Exists || area.Attributes.HasFlag(FileAttributes.ReparsePoint)) throw;
+
+            var changed = false;
+            var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = false, AttributesToSkip = FileAttributes.ReparsePoint };
+            foreach (var file in area.EnumerateFiles("*", options))
+            {
+                var attributes = file.Attributes;
+                if (!attributes.HasFlag(FileAttributes.ReadOnly)) continue;
+                file.Attributes = attributes & ~FileAttributes.ReadOnly;
+                changed = true;
+            }
+            if (!changed) throw;
+            Directory.Delete(path, recursive: true);
+        }
     }
 
     private static InvalidOperationException CreateStagingFailure(string message, IReadOnlyCollection<string> placedStores,
@@ -2326,7 +2352,7 @@ static class Launcher
                 lines.AddRange([$"match_half_seconds={options.HalfSeconds}",
                     $"match_half_time_seconds={options.HalfTimeSeconds}",
                     $"match_maximum_duration_seconds={WindowsMatchTiming.MaximumSeconds(options.HalfSeconds, options.HalfTimeSeconds)}"]);
-            if (options.PlayMatch && options.Feedback == WindowsMatchFeedback.Common128)
+            if (options.PlayMatch)
                 lines.Add("windows_match_feedback_profile=common128");
             lines.AddRange(RequiredProtoSubmodules.Select(submodule => $"proto_{submodule.Name}={submodule.Commit}"));
         }
@@ -2342,7 +2368,7 @@ static class Launcher
     {
         if (options.PlayMatch)
         {
-            var settings = FixedMatchDocker.ResolveWindowsMatchImages(options.Feedback, craneTag);
+            var settings = FixedMatchDocker.ResolveWindowsMatchImages(craneTag);
             foreach (var image in FixedMatchDocker.CreateConfiguredTagImages(settings))
                 yield return ["pull", "--platform", FixedMatchDocker.WindowsMatchPlatform, image.Reference];
         }
@@ -2355,7 +2381,7 @@ static class Launcher
             yield return ["pull", "--platform", FixedMatchDocker.WindowsMatchPlatform, observer];
     }
 
-    internal sealed record Options(bool Persistent, bool StopPersistent, bool HostRuntime, string StackId, bool PlayMatch = false, int HalfSeconds = 45, bool PrepareMissing = false, bool DockerMatch = false, bool WindowsMatchDiagnostic = false, bool AutoPrepareMissing = false, int CameraCount = 2, string VisionNoiseProfile = "on", int HalfTimeSeconds = 2, WindowsMatchFeedback Feedback = WindowsMatchFeedback.Legacy)
+    internal sealed record Options(bool Persistent, bool StopPersistent, bool HostRuntime, string StackId, bool PlayMatch = false, int HalfSeconds = 45, bool PrepareMissing = false, bool DockerMatch = false, bool WindowsMatchDiagnostic = false, bool AutoPrepareMissing = false, int CameraCount = 2, string VisionNoiseProfile = "on", int HalfTimeSeconds = 2)
     {
         internal void SetMatchTiming(IDictionary<string, string?> environment)
         {
@@ -2390,7 +2416,6 @@ static class Launcher
             int? halfSeconds = null;
             int? halfTimeSeconds = null;
             int? cameraCount = null;
-            WindowsMatchFeedback? feedback = null;
             string? visionNoise = null;
             string? id = null;
             for (var i = 0; i < args.Length; i++)
@@ -2406,11 +2431,6 @@ static class Launcher
                     case "--windows-match-diagnostic": windowsMatchDiagnostic = true; break;
                     case "--prepare-missing": prepareMissing = true; break;
                     case "--auto-prepare-missing": autoPrepareMissing = true; break;
-                    case "--feedback-profile":
-                        if (feedback is not null || ++i >= args.Length || args[i] is not ("legacy" or "common128"))
-                            throw new ArgumentException("--feedback-profile requires one value: legacy or common128.");
-                        feedback = args[i] == "common128" ? WindowsMatchFeedback.Common128 : WindowsMatchFeedback.Legacy;
-                        break;
                     case "--camera-count":
                         if (cameraCount is not null || ++i >= args.Length || args[i] is not ("1" or "2"))
                             throw new ArgumentException("--camera-count requires one value: 1 or 2.");
@@ -2446,7 +2466,6 @@ static class Launcher
                               --windows-match-diagnostic     Diagnose one Windows RuntimeHost match
                               --prepare-missing              Acquire missing configured image tags with the Windows match diagnostic
                               --auto-prepare-missing         Opt in to acquire and start with missing configured tags without a prompt (Windows match diagnostic only)
-                              --feedback-profile legacy|common128   Windows standard match feedback (default legacy)
                               --camera-count 1|2            Windows standard match camera count (default 2)
                               --vision-noise on|coordinates|off   Vision profile: Realistic (default), coordinates only, or off
                               --half-seconds N               Windows match half seconds (1-300, default 45)
@@ -2478,11 +2497,10 @@ static class Launcher
             if (autoPrepareMissing) prepareMissing = true;
             if (halfTimeSeconds is not null && !playMatch && !windowsMatchDiagnostic) throw new ArgumentException("--half-time-seconds requires --play-match or --windows-match-diagnostic.");
             if (halfSeconds is not null && !playMatch && !windowsMatchDiagnostic) throw new ArgumentException("--half-seconds requires --play-match or --windows-match-diagnostic.");
-            if (feedback is not null && !playMatch) throw new ArgumentException("--feedback-profile requires --play-match.");
             if ((cameraCount is not null || visionNoise is not null) && !playMatch)
                 throw new ArgumentException("--camera-count and --vision-noise require --play-match.");
             return new Options(persistent, stop, hostRuntime, id ?? "duck-local-development", playMatch, halfSeconds ?? 45,
-                prepareMissing, dockerMatch, windowsMatchDiagnostic, autoPrepareMissing, cameraCount ?? 2, visionNoise ?? "on", halfTimeSeconds ?? 2, feedback ?? WindowsMatchFeedback.Legacy);
+                prepareMissing, dockerMatch, windowsMatchDiagnostic, autoPrepareMissing, cameraCount ?? 2, visionNoise ?? "on", halfTimeSeconds ?? 2);
         }
     }
 
@@ -3081,33 +3099,18 @@ internal static class WindowsMatchTiming
         halfSeconds <= 148 && 2 * halfSeconds + halfTimeSeconds <= 300 ? 300 : 1800;
 }
 
-/// <summary>Windows 標準試合で三つの機体通信イメージと経路を揃えて切り替えます。</summary>
-internal enum WindowsMatchFeedback { Legacy, Common128 }
-
 /// <summary>Read-only inspection and fixed Docker references shared by the launcher and AppHost.</summary>
 internal static class FixedMatchDocker
 {
     internal const string SimulatorTag = "a52b6bd";
     internal const string Cm4Tag = "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a";
-    internal static string ResolveWindowsMatchCraneTag(string? configured)
-    {
-        var tag = configured ?? "scenario-develop";
-        if (!Regex.IsMatch(tag, @"\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\z", RegexOptions.CultureInvariant))
-            throw new InvalidDataException("Testing:Crane:ImageTag must be an image tag.");
-        return tag;
-    }
-
-    /// <summary>標準試合の取得処理と実際の起動で同じイメージを選びます。共通通信の三つの版は分離しません。</summary>
-    internal static ImageSettings ResolveWindowsMatchImages(WindowsMatchFeedback feedback, string? configuredCraneTag)
+    /// <summary>Windows 標準試合で共通形式の通信に対応したイメージを一組に揃えます。</summary>
+    internal static ImageSettings ResolveWindowsMatchImages(string? configuredCraneTag)
     {
         const string commonCrane = "match-20ea45aa78a973d7e7accabe59296f800bfa986c";
-        return feedback switch
-        {
-            WindowsMatchFeedback.Legacy => new(SimulatorTag, Cm4Tag, ResolveWindowsMatchCraneTag(configuredCraneTag), GameControllerTag),
-            WindowsMatchFeedback.Common128 when configuredCraneTag is null or commonCrane =>
-                new("c7a7f7d", "5bd75c01a3bdb1aeacdf6a7e76524c623d841ba6", commonCrane, GameControllerTag),
-            _ => throw new InvalidDataException("The common128 feedback profile requires its matching Crane image."),
-        };
+        if (configuredCraneTag is not (null or commonCrane))
+            throw new InvalidDataException("The Windows standard match requires the Crane image that supports common feedback.");
+        return new("c7a7f7d", "5bd75c01a3bdb1aeacdf6a7e76524c623d841ba6", commonCrane, GameControllerTag);
     }
 
     internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d";

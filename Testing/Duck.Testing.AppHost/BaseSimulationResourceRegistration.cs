@@ -28,7 +28,7 @@ namespace Duck.Testing.AppHost;
 /// <param name="MatchMode">試合モードの資源を登録するかどうかを示します。</param>
 /// <param name="HostRuntimeProfile">ホスト RuntimeHost プロファイルを使用するかどうかを示します。</param>
 /// <param name="ComposeStack">資源を追加する既存の Compose スタックです。</param>
-/// <param name="WindowsFeedback">Windows 標準試合だけで使用する機体通信方式です。</param>
+/// <param name="StandardWindowsMatch">Windows 標準試合として実行するかを表す値です。</param>
 /// <param name="WindowsMatchCraneRecordingEnabled">Windows 標準試走で Crane の別録画を有効にするかどうかです。</param>
 /// <param name="DcpMatchCraneRecordingEnabled">DCP の試合で Crane の別録画を有効にするかどうかです。未指定なら従来どおり録画します。</param>
 internal sealed record BaseSimulationRegistrationOptions(
@@ -57,7 +57,7 @@ internal sealed record BaseSimulationRegistrationOptions(
     ComposeSimulationStack? ComposeStack = null,
     IReadOnlyList<ComposeBindMount>? WindowsMatchGameControllerMounts = null,
     string? WindowsMatchGameControllerTag = null,
-    WindowsMatchFeedback? WindowsFeedback = null,
+    bool StandardWindowsMatch = false,
     bool PreparedDockerMatch = false,
     IReadOnlyList<DockerContainerMount>? WindowsMatchSimulatorMounts = null,
     bool WindowsMatchCraneRecordingEnabled = false,
@@ -153,10 +153,8 @@ internal static class BaseSimulationResourceRegistration
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(addDuck);
         ArgumentNullException.ThrowIfNull(addGameControllerDependentResource);
-        var windowsParticipants = options.WindowsFeedback.HasValue && !options.MatchMode && options.WindowsMatchGameControllerMounts is not null
+        var windowsParticipants = options.StandardWindowsMatch && !options.MatchMode && options.WindowsMatchGameControllerMounts is not null
             ? options.ComposeStack : null;
-        var commonFeedback = windowsParticipants is not null && options.WindowsFeedback == WindowsMatchFeedback.Common128;
-        var windowsLegacyFeedback = windowsParticipants is not null && !commonFeedback;
         var useCm4Simulator = options.IncludeCm4Simulator &&
             (options.MatchMode || UsesCm4Simulator(options.CranePlanner));
 
@@ -175,7 +173,7 @@ internal static class BaseSimulationResourceRegistration
             if (options.HostRuntimeProfile && options.ComposeStack.UseHostNetworking)
                 simulatorArguments.Add("--localhost");
             simulatorArguments.AddRange(["--ibis-feedback-addr", "127.0.0.1"]);
-            if (commonFeedback) simulatorArguments.AddRange(["--ibis-feedback-format", "common"]);
+            if (windowsParticipants is not null) simulatorArguments.AddRange(["--ibis-feedback-format", "common"]);
             simulator = AddComposeContainer(builder, options.ComposeStack, new DockerContainerSpec(
                 "simulator",
                 $"ghcr.io/ibis-ssl/framework-simulatorcli:{options.SimulatorImageTag}",
@@ -470,18 +468,14 @@ internal static class BaseSimulationResourceRegistration
             var cm4Arguments = new List<string>
             {
                 "tini", "--", "cm4_sim", "--robot-ids", "0,1,2,3,4,5,6,7,8,9,10",
-                commonFeedback ? "--in-port-base" : "--in-port", commonFeedback ? "12400" : "12345",
+                windowsParticipants is not null ? "--in-port-base" : "--in-port",
+                windowsParticipants is not null ? "12400" : "12345",
                 "--out-addr", "127.0.0.1", "--out-port", options.SimulatorIbisPort,
                 "--feedback-port-base", "50100", "--multicast-if",
                 windowsParticipants is not null ? "127.0.0.1" : options.UseStandardDcpResources ? "0.0.0.0" : "127.0.0.1",
                 "--rate-hz", "1000",
                 "--rx-delay-ms", "0", "--rx-jitter-ms", "0", "--rx-loss-rate", "0.0", "--seed", "0",
             };
-            if (windowsLegacyFeedback)
-            {
-                cm4Arguments.Add("--feedback-relay-port-base");
-                cm4Arguments.Add("50800");
-            }
             var cm4Spec = new DockerContainerSpec(
                 "cm4-sim",
                 $"ghcr.io/ibis-ssl/orion-cm4-sim:{options.Cm4SimulatorImageTag}",
@@ -542,7 +536,7 @@ internal static class BaseSimulationResourceRegistration
             : " planner:=${PLANNER}";
         var craneEnvironment = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["CRANE_TARGET_PORT"] = commonFeedback ? "12400" : useCm4Simulator ? "12345" : options.SimulatorIbisPort,
+            ["CRANE_TARGET_PORT"] = windowsParticipants is not null ? "12400" : useCm4Simulator ? "12345" : options.SimulatorIbisPort,
         };
         // 現行 Crane の既定は ER-FORCE 指定。標準試合の 11010 には Duck だけが送る。
         if (windowsParticipants is not null) craneEnvironment["CRANE_TRACKER_SOURCE"] = "port";
@@ -588,10 +582,7 @@ internal static class BaseSimulationResourceRegistration
             ];
         }
         if (windowsParticipants is not null)
-        {
-            if (windowsLegacyFeedback) craneCommand += " feedback_format:=legacy";
             craneCommand += options.WindowsMatchCraneRecordingEnabled ? " record:=true" : " record:=false";
-        }
         else if (options.MatchMode && options.ComposeStack is null && !options.DcpMatchCraneRecordingEnabled)
             craneCommand += " record:=false";
         if (!useCm4Simulator)

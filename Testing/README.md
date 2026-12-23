@@ -46,6 +46,8 @@ git submodule update --init -- SslProto/src/external/ssl-game-controller SslProt
 
 ## 設定例と起動
 
+Windows 標準試合の機体帰還には、[128 バイトの共通形式](duck-development-udp-design.md#windows-標準試合の機体帰還)を使います。
+
 ### 配置補助と Crane の録画を選ぶ
 
 Windows 標準試合（`--play-match`）では、[apphost.yaml](Duck.Testing.AppHost/apphost.yaml) の `instances` にある `name: apphost` の `settings.Testing.WindowsMatch` に、次の設定があります。

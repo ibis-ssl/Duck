@@ -227,17 +227,13 @@ var testingMode = builder.Configuration["Testing:Mode"]!;
 var hostRuntimeDockerPeripherals = IsEnabled(builder.Configuration["Testing:RuntimeHostOnWindows"]);
 var windowsMatchDirectory = builder.Configuration["Testing:WindowsMatch:ResultDirectory"];
 const string namespaceProbeSelectionKey = "Testing:NamespaceProbe:GenerateModel";
-const string windowsMatchFeedbackProfileKey = "Testing:WindowsMatch:FeedbackProfile";
-var legacyMatch = IsEnabled(builder.Configuration["Testing:WindowsMatch:LegacyFeedbackEnabled"]);
-WindowsMatchFeedback? windowsFeedback = builder.Configuration[windowsMatchFeedbackProfileKey] switch
+var standardWindowsMatch = builder.Configuration.GetValue<bool>("Testing:WindowsMatch:StandardMatch");
+if (standardWindowsMatch)
 {
-    null => windowsMatchDirectory is not null && legacyMatch ? WindowsMatchFeedback.Legacy : null,
-    "common128" when windowsMatchDirectory is not null && !legacyMatch && hostRuntimeDockerPeripherals &&
-        testingMode == "base" && !IsEnabled(builder.Configuration["Testing:WindowsMatch:PrepareMissing"]) => WindowsMatchFeedback.Common128,
-    _ => throw new InvalidOperationException("Use --play-match --feedback-profile common128 for common feedback."),
-};
-if (windowsFeedback == WindowsMatchFeedback.Common128)
-{
+    if (windowsMatchDirectory is null || !hostRuntimeDockerPeripherals || testingMode != "base" ||
+        IsEnabled(builder.Configuration["Testing:WindowsMatch:PrepareMissing"]))
+        throw new InvalidOperationException("The Windows standard match requires the --play-match launcher session.");
+
     string[] alternateModeKeys =
     [
         namespaceProbeSelectionKey,
@@ -250,7 +246,7 @@ if (windowsFeedback == WindowsMatchFeedback.Common128)
     var alternateMode = Array.Find(alternateModeKeys, key => IsEnabled(builder.Configuration[key]));
     if (alternateMode is not null)
         throw new InvalidOperationException(
-            $"{windowsMatchFeedbackProfileKey} cannot be combined with {alternateMode}. Use --play-match --feedback-profile common128 without the alternate mode.");
+            $"--play-match cannot be combined with {alternateMode}.");
 }
 
 var repositoryRoot = FindRepositoryRoot();
@@ -817,9 +813,8 @@ if (hostRuntimeDockerPeripherals)
 const string developmentUdpTransferKey = "Testing:Compose:DevelopmentUdpTransfer";
 var useDevelopmentUdpTransfer = IsEnabled(builder.Configuration[developmentUdpTransferKey]);
 var windowsMatchSourceCommit = builder.Configuration["Testing:WindowsMatch:SourceCommit"];
-var standardWindowsMatch = windowsFeedback.HasValue;
-var windowsImages = windowsFeedback is { } profile
-    ? FixedMatchDocker.ResolveWindowsMatchImages(profile, builder.Configuration["Testing:Crane:ImageTag"]) : null;
+var windowsImages = standardWindowsMatch
+    ? FixedMatchDocker.ResolveWindowsMatchImages(builder.Configuration["Testing:Crane:ImageTag"]) : null;
 var windowsMatchCraneRecordingEnabled = standardWindowsMatch &&
     WindowsDevelopmentMatchInputs.ReadCraneRecordingEnabled(builder.Configuration);
 var goalCenterPlacement = WindowsDevelopmentMatchInputs.ReadGoalCenterPlacement(builder.Configuration, standardWindowsMatch);
@@ -870,7 +865,7 @@ var craneTargetAddressSettings = CraneTargetAddressSettings.FromConfiguration(
     useMode4PacketAdapter: useMode4PacketAdapter,
     useComposeProfile: hostRuntimeDockerPeripherals || useHelperFreeStandardCompose);
 var simulatorIbisPortNumber = AppHostEffectiveSettings.ReadSimulatorPort(simulatorIbisPort);
-if (AppHostEffectiveSettings.IsReservedSimulatorPort(simulatorIbisPortNumber, useComposeHostNetworking, windowsFeedback))
+if (AppHostEffectiveSettings.IsReservedSimulatorPort(simulatorIbisPortNumber, useComposeHostNetworking, standardWindowsMatch))
     throw new InvalidOperationException(
         $"Testing:Simulator:IbisPort overlaps a reserved UDP port ({simulatorIbisPortNumber}) in the shared simulation network.");
 var craneFixtureSettings = CraneFixtureSettings.FromConfiguration(builder.Configuration);
@@ -899,9 +894,7 @@ var tigersImageTag = builder.Configuration["Testing:Comparison:TigersImageTag"] 
 var erForceImageTag = builder.Configuration["Testing:Comparison:ErForceImageTag"] ?? "2025.1.0";
 var craneTeamName = craneFixtureSettings.TeamName;
 var craneTeamColor = craneFixtureSettings.TeamColor;
-var cm4SimulatorImageTag = windowsFeedback == WindowsMatchFeedback.Common128 && windowsImages is not null
-    ? builder.Configuration["Testing:Cm4Sim:ImageTag"] ?? windowsImages.Cm4
-    : builder.Configuration["Testing:Cm4Sim:ImageTag"] ?? FixedMatchDocker.Cm4Tag;
+var cm4SimulatorImageTag = builder.Configuration["Testing:Cm4Sim:ImageTag"] ?? windowsImages?.Cm4 ?? FixedMatchDocker.Cm4Tag;
 var gameControllerImageTag = testingMode == "match" ? "latest" : FixedMatchDocker.GameControllerTag;
 var prepareWindowsMatchInputs = windowsMatchDirectory is not null &&
     IsEnabled(builder.Configuration["Testing:WindowsMatch:PrepareMissing"]);
@@ -1005,7 +998,7 @@ var baseResources = BaseSimulationResourceRegistration.Add(
         WindowsMatchGameControllerMounts: windowsMatchMounts,
         WindowsMatchSimulatorMounts: windowsMatchVision?.Mounts,
         WindowsMatchGameControllerTag: prepareWindowsMatchInputs ? gameControllerImageTag : null,
-        WindowsFeedback: windowsFeedback,
+        StandardWindowsMatch: standardWindowsMatch,
         WindowsMatchCraneRecordingEnabled: windowsMatchCraneRecordingEnabled,
         DcpMatchCraneRecordingEnabled: testingMode != "match" ||
             builder.Configuration.GetValue("Testing:Match:CraneRecordingEnabled", true)),
