@@ -555,7 +555,7 @@ public sealed class AppHostApplicationModelTests
         AssertWaits(duck, (simulator, WaitType.WaitUntilStarted));
     }
 
-    /// <summary>共通機体フィードバックと別の AppHost 起動モードを同時に指定できないことを確認します。</summary>
+    /// <summary>Windows 標準試合と別の AppHost 起動モードを同時に指定できないことを確認します。</summary>
     /// <param name="otherModeKey">標準試合以外のモードを選ぶための設定名です。</param>
     /// <returns>非同期の検証処理を表すタスクです。</returns>
     [Theory]
@@ -565,18 +565,18 @@ public sealed class AppHostApplicationModelTests
     [InlineData("Testing:GameControllerVisionOnly")]
     [InlineData("Testing:OwnedReconfiguration:Enabled")]
     [InlineData("Testing:DebugHost:ReplayOnly")]
-    public async Task Common128RejectsAlternateAppHostMode(string otherModeKey)
+    public async Task WindowsStandardMatchRejectsAlternateAppHostMode(string otherModeKey)
     {
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
         {
             using var appHost = await CreateAppHostAsync(
-                "--Testing:WindowsMatch:FeedbackProfile=common128",
+                "--Testing:WindowsMatch:StandardMatch=true",
                 "--Testing:WindowsMatch:ResultDirectory=unused",
                 "--Testing:RuntimeHostOnWindows=true",
                 $"--{otherModeKey}=true");
         });
 
-        Assert.Contains("Testing:WindowsMatch:FeedbackProfile", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("--play-match", exception.Message, StringComparison.Ordinal);
         Assert.Contains(otherModeKey, exception.Message, StringComparison.Ordinal);
     }
 
@@ -606,7 +606,7 @@ public sealed class AppHostApplicationModelTests
     public async Task Common128RejectsMatchPortOverlap(int port)
     {
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => CreateAppHostAsync(
-            "--Testing:WindowsMatch:FeedbackProfile=common128",
+            "--Testing:WindowsMatch:StandardMatch=true",
             "--Testing:WindowsMatch:ResultDirectory=unused",
             "--Testing:RuntimeHostOnWindows=true",
             "--Testing:Crane:Planner=visibility_graph",
@@ -628,9 +628,9 @@ public sealed class AppHostApplicationModelTests
 
         foreach (var port in Enumerable.Range(1, 65535))
         {
-            Assert.Equal(common.Contains(port), AppHostEffectiveSettings.IsReservedSimulatorPort(port, false, Duck.Testing.AppHost.WindowsMatchFeedback.Common128));
-            Assert.False(AppHostEffectiveSettings.IsReservedSimulatorPort(port, false, Duck.Testing.AppHost.WindowsMatchFeedback.Legacy));
-            Assert.Equal(previousHost.Contains(port), AppHostEffectiveSettings.IsReservedSimulatorPort(port, true, null));
+            Assert.Equal(common.Contains(port), AppHostEffectiveSettings.IsReservedSimulatorPort(port, hostNetwork: false, standardWindowsMatch: true));
+            Assert.False(AppHostEffectiveSettings.IsReservedSimulatorPort(port, hostNetwork: false, standardWindowsMatch: false));
+            Assert.Equal(previousHost.Contains(port), AppHostEffectiveSettings.IsReservedSimulatorPort(port, hostNetwork: true, standardWindowsMatch: false));
         }
     }
 

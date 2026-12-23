@@ -52,6 +52,8 @@ git submodule update --init -- SslProto/src/external/ssl-game-controller SslProt
 dotnet run --file scripts/start-duck-simulation.cs -- --play-match --half-seconds 300 --half-time-seconds 0
 ```
 
+Windows 標準試合の機体帰還には、[128 バイトの共通形式](duck-development-udp-design.md#windows-標準試合の機体帰還)を使います。
+
 Windows 標準試走では Duck が試合を録画します。Crane が別に行う ROS の録画は既定で無効です。Crane の録画が必要な試走だけ、起動時の環境変数 `Testing__WindowsMatch__CraneRecordingEnabled` を `true` にしてください。AppHost YAML の項目は `Testing:WindowsMatch:CraneRecordingEnabled` です。Windows 診断や他の起動経路には適用しません。
 
 Windows 標準試合は `PREPARE_KICKOFF` から `NORMAL_START` の送信まで15秒、送信完了後の審判 UDP と Game Controller API の照合まで5秒、その後 `RUNNING` の確認まで10秒です。`RUNNING` から `POST_GAME` までの上限は各半148秒以下で休憩を含む合計が300秒以下なら5分、それ以外は30分です。停止中も時間が経過するため完走は保証されません。`PK` 戦と `PK` 中の停止・続行切替には対応しません。各段階と失敗条件は[試合の設計・制限](duck-development-udp-design.md#実機記録と受入状況)を参照してください。
