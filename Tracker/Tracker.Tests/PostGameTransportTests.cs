@@ -49,6 +49,22 @@ public sealed class PostGameTransportTests
         ---
         """;
 
+    /// <summary>準備済みの後半 STOP と終了後の観測を、キックオフと取り違えず同じ審判・チームで照合します。</summary>
+    [Fact]
+    public void PreparedScoreAnchorsTheSameRefereeAndTeamsWithoutAKickoff()
+    {
+        var start = Match(false);
+        var scored = start with { Udp = start.Udp with { Stage = Referee.Types.Stage.NormalSecondHalf, Command = Referee.Types.Command.Stop, BlueScore = 10, YellowScore = 8 },
+            ApiSnapshot = start.ApiSnapshot! with { Stage = "NORMAL_SECOND_HALF", Phase = GameControllerMatchPhase.Stop, Command = GameControllerCommandKind.Stop, BlueScore = 10, YellowScore = 8 } };
+        var anchor = PostGameTransport.CapturePreparedScore(scored, Teams.Yellow);
+        Assert.NotNull(anchor);
+        var end = Match(true);
+        Assert.Equal(Teams, PostGameTransport.RequirePostGame(Termination(end), anchor, end).Teams);
+        Assert.Null(PostGameTransport.CapturePreparedScore(scored with { Udp = scored.Udp with { YellowScore = 9 } }, Teams.Yellow));
+        Assert.Null(PostGameTransport.CapturePreparedScore(scored, "other"));
+        Assert.Null(PostGameTransport.CapturePreparedScore(start, Teams.Yellow));
+    }
+
     /// <summary>標準 Windows 試合で明示的に指定したときだけ、追加観測を行う。</summary>
     [Theory]
     [InlineData(true, null, false)]

@@ -42,6 +42,10 @@ internal sealed class WindowsDevelopmentMatch(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        var standardWindowsMatch = stack.WindowsMatchEngineId is not null;
+        var verifyScore = PostGameTransport.Enabled(standardWindowsMatch, Environment.GetEnvironmentVariable("DUCK237_SCORE_VERIFICATION"));
+        var observePostGame = PostGameTransport.Enabled(standardWindowsMatch, Environment.GetEnvironmentVariable("DUCK237_POST_GAME_TRANSPORT"));
+        ulong? scoreVerificationBaselinePacketTimestamp = null;
         var progress = new RefereeMatchProgress();
         var stage = "transport";
         var outcome = "transport_failed";
@@ -90,19 +94,100 @@ internal sealed class WindowsDevelopmentMatch(
             if (!endpoint.IsLoopback)
                 throw new InvalidOperationException("The development match only drives the locally published Game Controller.");
 
-            var standardWindowsMatch = stack.WindowsMatchEngineId is not null;
-            var observePostGame = PostGameTransport.Enabled(standardWindowsMatch, Environment.GetEnvironmentVariable("DUCK237_POST_GAME_TRANSPORT"));
-            if (observePostGame)
+            if (verifyScore || observePostGame)
                 guardedSends = [];
             var wireControl = new GameControllerWebSocketControlClient(endpoint, ConnectAsync, startDiagnostics.RecordSendMilestone);
             var control = new RecordingGameControllerControlClient(wireControl, startDiagnostics, guardedSends);
             var udp = CreateMatchUdp(stack, runner);
             using var referee = new UdpRefereeCommandSource(udp, observeOfficialPlacement: stack.WindowsMatchEngineId is not null);
             var recordedReferee = new RecordingRefereeCommandSource(referee, startDiagnostics);
-            var gcState = new GameControllerStateClient(endpoint, ConnectAsync);
+            var gcState = new GameControllerStateClient(endpoint, ConnectAsync,
+                verifyScore ? new GameControllerStateReadOptions { Timeout = TimeSpan.FromSeconds(1) } : null);
             var observation = new ComposeRefereeObservation(recordedReferee, gcState, yellowTeam,
                 startDiagnostics.RecordMatchConsistentReferee, requireFreshPacketTimestamp: true);
             var driver = new RefereeDriverFixture(recordedReferee, control, observation);
+            RefereeLifecycleObservation? terminalObservation = null;
+            if (verifyScore)
+            {
+                stage = "verification_handoff";
+                var controlBinding = await ComposeAsync(startup.Token, "port", "--protocol", "tcp",
+                    ComposeSimulationStack.OwnerServiceName, "8082");
+                if (controlBinding != $"127.0.0.1:{endpoint.Port}")
+                    throw new InvalidDataException("The referee API does not match the owned loopback binding.");
+
+                var initialVerification = await observation.WaitForNextAsync(0, startup.Token);
+                if (initialVerification.Udp is not { Stage: Referee.Types.Stage.NormalFirstHalfPre,
+                    Command: Referee.Types.Command.Stop, HasBlueScore: true, HasYellowScore: true,
+                    BlueScore: 0, YellowScore: 0, PacketTimestamp: { } baseline } ||
+                    !WindowsScoreVerification.IsFresh(baseline, DateTimeOffset.UtcNow) ||
+                    await driver.ReadAutoContinueAsync(startup.Token) != false)
+                    throw new InvalidDataException("Expected a fresh owned PRE/STOP with manual continuation.");
+
+                var containers = VerificationContainers(imageEvidence);
+                if (containers.Length != 3 || containers.Any(item => item.ContainerId is null || item.RuntimeImage is null))
+                    throw new InvalidDataException("The verification requires three pinned containers.");
+                var ready = Path.Combine(resultDirectory, "final-transport-ready.json");
+                await File.WriteAllTextAsync(ready + ".tmp", JsonSerializer.Serialize(new
+                {
+                    stack.RunId, sourceCommit, packetTimestamp = baseline, controlBinding, trackerBinding = trackerTransport, containers
+                }, JsonOptions), startup.Token);
+                File.Move(ready + ".tmp", ready);
+                var handoffPath = Path.Combine(resultDirectory, "score-preparation-complete.json");
+                while (!File.Exists(handoffPath))
+                    await Task.Delay(50, startup.Token);
+                var handoff = JsonSerializer.Deserialize<WindowsScoreVerificationHandoff>(
+                    await File.ReadAllTextAsync(handoffPath, startup.Token), JsonOptions)
+                    ?? throw new InvalidDataException("Missing score preparation handoff.");
+                await VerifyVerificationOwnershipAsync(startup.Token);
+                if (await driver.ReadAutoContinueAsync(startup.Token) != false)
+                    throw new InvalidDataException("The owned Game Controller is not in manual mode.");
+                var scoredStop = await observation.WaitForNextAsync(initialVerification.RequestSequence, startup.Token);
+                scoreVerificationBaselinePacketTimestamp = scoredStop.Udp.PacketTimestamp;
+                if (!WindowsScoreVerification.CanContinue(stack.RunId, sourceCommit, baseline, handoff, scoredStop,
+                    DateTimeOffset.UtcNow))
+                    throw new InvalidDataException("The score preparation handoff or live referee state does not match.");
+
+                var preparedIdentity = observePostGame
+                    ? PostGameTransport.CapturePreparedScore(scoredStop, yellowTeam) ?? throw new InvalidDataException("The prepared score lacks a fresh referee identity.")
+                    : null;
+                stage = "verification_score_termination";
+                var verificationDriver = new RefereeDriverFixture(recordedReferee,
+                    new WindowsScoreVerificationControl(control, async token =>
+                    {
+                        await VerifyVerificationOwnershipAsync(token);
+                        return await WindowsScoreVerification.RecheckAsync(stack.RunId, sourceCommit, baseline,
+                            handoff, driver.ReadAutoContinueAsync, ct => observation.WaitForNextAsync(0, ct), token);
+                    }, driver.ReadAutoContinueAsync), observation);
+                termination = await verificationDriver.ContinueMatchUntilPostGameAsync(scoredStop.Udp, maximumDuration, startup.Token,
+                    (sample, _) => { if (sample.Udp.Stage == Referee.Types.Stage.PostGame) terminalObservation = sample; return Task.CompletedTask; },
+                    onDiagnostic: diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = stack.RunId }));
+                WindowsScoreVerification.RequireTermination(scoredStop.Udp, termination, guardedSends!,
+                    DateTimeOffset.UtcNow);
+                if (observePostGame)
+                {
+                    var refereeEvidence = PostGameTransport.RequirePostGame(termination, preparedIdentity, terminalObservation);
+                    await VerifyVerificationOwnershipAsync(startup.Token);
+                    using var verifiedTransport = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                    verifiedTransport.CancelAfter(TimeSpan.FromSeconds(25));
+                    await ReadPostGameAsync(refereeEvidence, verifiedTransport.Token);
+                }
+                outcome = "passed";
+                return;
+
+                /// <summary>準備完了後も対象コンテナとループバックのポート公開先が変わっていないことを確認します。</summary>
+                async Task VerifyVerificationOwnershipAsync(CancellationToken token)
+                {
+                    var current = new List<WindowsMatchRunningImageEvidence>();
+                    await VerifyRunningImagesAsync(current, token);
+                    if (!containers.SequenceEqual(VerificationContainers(current)) ||
+                        controlBinding != await ComposeAsync(token, "port", "--protocol", "tcp",
+                            ComposeSimulationStack.OwnerServiceName, "8082") ||
+                        trackerTransport != await ComposeAsync(token, "port", "--protocol", "udp",
+                            ComposeSimulationStack.OwnerServiceName, UdpTransfer.LinuxTrackerTransportPort.ToString(CultureInfo.InvariantCulture)))
+                        throw new InvalidDataException("The verification containers or loopback bindings changed.");
+                }
+            }
+
             before = await WaitForVisionAsync(null, startup.Token);
             firstVision = await ReadLinuxVisionAsync(udp, startup.Token);
             firstTracker = await ReadLinuxTrackerAsync(udp, startup.Token);
@@ -232,7 +317,6 @@ internal sealed class WindowsDevelopmentMatch(
                 : null;
             if (officialOutPlacement is not null)
                 mcapArchiveEvidence.MarkOfficialPlacementMonitoringStarted();
-            RefereeLifecycleObservation? terminalObservation = null;
             termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, maximumDuration, stoppingToken,
                 async (sample, token) =>
                 {
@@ -257,23 +341,7 @@ internal sealed class WindowsDevelopmentMatch(
             {
                 stage = "post_game_transport";
                 final.CancelAfter(TimeSpan.FromSeconds(25));
-                var refereeEvidence = PostGameTransport.RequirePostGame(termination, kickoffIdentity, terminalObservation);
-                await RequireOriginalReceiversAsync();
-
-                var visionBoundary = DateTimeOffset.UtcNow;
-                var vision = await WaitForVisionAsync(after, final.Token, visionBoundary);
-                var trackerBaseline = await ReadLinuxTrackerAsync(udp, final.Token);
-                finalTracker = await ReadFinalTrackerAsync();
-
-                var lower = await PostGameTransport.ReadCraneClockAsync(ComposeAsync, final.Token);
-                var crane = await WaitForCraneTrackerAsync(final.Token, new PostGameCraneBoundary(lower, refereeEvidence.Teams));
-                var upper = await PostGameTransport.ReadCraneClockAsync(ComposeAsync, final.Token);
-                finalWorldModel = crane.Message;
-                var subsequentBoundary = DateTimeOffset.UtcNow;
-                after = await WaitForVisionAsync(vision, final.Token, subsequentBoundary);
-                await RequireOriginalReceiversAsync();
-                postGameTransport = PostGameTransport.Confirm(refereeEvidence, visionBoundary, vision, trackerBaseline, finalTracker, lower,
-                    crane.Receipt ?? throw new InvalidDataException("Missing Crane checkpoints."), upper, subsequentBoundary, after);
+                await ReadPostGameAsync(PostGameTransport.RequirePostGame(termination, kickoffIdentity, terminalObservation), final.Token);
             }
             else
             {
@@ -293,12 +361,36 @@ internal sealed class WindowsDevelopmentMatch(
                 return sample;
             }
 
-            async Task RequireOriginalReceiversAsync()
+            /// <summary>終了後に Vision、Tracker、Crane が同じ試行のデータを更新し続けることを照合します。</summary>
+            async Task ReadPostGameAsync(PostGameRefereeEvidence refereeEvidence, CancellationToken token)
+            {
+                await RequireOriginalReceiversAsync(token);
+
+                var visionBoundary = DateTimeOffset.UtcNow;
+                var vision = await WaitForVisionAsync(after, token, visionBoundary);
+                var trackerBaseline = await ReadLinuxTrackerAsync(udp, token);
+                finalTracker = await ReadLinuxTrackerAsync(udp, token);
+                if (firstTracker is not null && (finalTracker.FrameNumber <= firstTracker.FrameNumber || finalTracker.Timestamp <= firstTracker.Timestamp))
+                    throw new InvalidDataException("The Linux Tracker sample did not advance across the match.");
+
+                var lower = await PostGameTransport.ReadCraneClockAsync(ComposeAsync, token);
+                var crane = await WaitForCraneTrackerAsync(token, new PostGameCraneBoundary(lower, refereeEvidence.Teams));
+                var upper = await PostGameTransport.ReadCraneClockAsync(ComposeAsync, token);
+                finalWorldModel = crane.Message;
+                var subsequentBoundary = DateTimeOffset.UtcNow;
+                after = await WaitForVisionAsync(vision, token, subsequentBoundary);
+                await RequireOriginalReceiversAsync(token);
+                postGameTransport = PostGameTransport.Confirm(refereeEvidence, visionBoundary, vision, trackerBaseline, finalTracker, lower,
+                    crane.Receipt ?? throw new InvalidDataException("Missing Crane checkpoints."), upper, subsequentBoundary, after);
+            }
+
+            /// <summary>終了後の受信先が終了前と同じ Compose コンテナであることを確認します。</summary>
+            async Task RequireOriginalReceiversAsync(CancellationToken token)
             {
                 foreach (var service in new[] { "development-udp-transfer", "crane" })
                 {
                     var expected = imageEvidence.Single(item => item.Service == service && item.VerificationStatus == "verified");
-                    if (expected.ContainerId is null || await ComposeAsync(final.Token, "ps", "--quiet", service) != expected.ContainerId)
+                    if (expected.ContainerId is null || await ComposeAsync(token, "ps", "--quiet", service) != expected.ContainerId)
                         throw new InvalidDataException($"The verified {service} container changed during post-game observation.");
                 }
             }
@@ -332,22 +424,48 @@ internal sealed class WindowsDevelopmentMatch(
             if (postSetupVisionTask is not null)
                 postSetupVision = await postSetupVisionTask;
             outcome = await PersistResultAndStopAsync(
-                Path.Combine(resultDirectory, "windows-match-result.json"),
+                Path.Combine(resultDirectory, verifyScore ? "windows-score-verification-result.json" : "windows-match-result.json"),
                 outcome,
-                () => PostGameTransport.WithEvidence(JsonSerializer.Serialize(new
+                () => SerializeMatchResult(PostGameTransport.WithEvidence(JsonSerializer.Serialize(new
                 {
                     status = outcome, stage, failure, sourceCommit, stack.RunId, stack.ProjectName, preflight,
                     runningImages = imageEvidence, trackerTransport,
                     visionBefore = before, visionAfter = after, firstVision, firstTracker, finalTracker, firstWorldModel, finalWorldModel,
                     kickoff, inPlayProgress = progress.Evidence, termination, continuationAtFailure, postDeadlineControllerRead, kickoffSummary = startDiagnostics.Summary,
                     startDiagnostics = startDiagnostics.Snapshot(), lateKickoffActions = startDiagnostics.LateSnapshot(), continuationDiagnostics, simulatorSetup, postSetupVision,
-                }, JsonOptions), postGameTransport, JsonOptions, guardedSends),
+                }, JsonOptions), postGameTransport, JsonOptions, guardedSends), verifyScore, scoreVerificationBaselinePacketTimestamp,
+                    observePostGame, outcome == "passed" && postGameTransport is not null),
                 new { actions = startDiagnostics.Snapshot(), lateKickoffActions = startDiagnostics.LateSnapshot(), kickoffSummary = startDiagnostics.Summary, postDeadlineControllerRead, simulatorSetup, postSetupVision },
                 continuationDiagnostics,
                 logger,
                 AppHostTerminationState.MarkFailed,
                 lifetime.StopApplication);
         }
+    }
+
+    /// <summary>得点検証に必要な三つのコンテナの ID と実行イメージをサービス順に取り出します。</summary>
+    private static WindowsVerificationContainer[] VerificationContainers(IEnumerable<WindowsMatchRunningImageEvidence> images) =>
+        images.Where(item => item.Service is "game-controller" or "development-udp-transfer" or "cm4-sim")
+            .Select(item => new WindowsVerificationContainer(item.Service, item.ContainerId, item.RuntimeImage))
+            .OrderBy(item => item.Service, StringComparer.Ordinal).ToArray();
+
+    /// <summary>標準試合の結果を保ち、得点検証では検証範囲と別途必要な片付け証拠を記録します。</summary>
+    internal static string SerializeMatchResult(string result, bool verifyScore, ulong? baselinePacketTimestamp = null,
+        bool verifyPostGameTransport = false, bool passed = false)
+    {
+        if (!verifyScore)
+            return result;
+
+        var json = System.Text.Json.Nodes.JsonNode.Parse(result)!.AsObject();
+        json.Remove("finalTransport");
+        json["verificationScope"] = verifyPostGameTransport ? "score_and_post_game_transport" : "score_only";
+        json["postGameTransport"] = verifyPostGameTransport && passed ? "verified" : "not_verified";
+        if (json["postGameTransportEvidence"]?["referee"] is System.Text.Json.Nodes.JsonObject referee &&
+            referee.Remove("kickoffPacketTimestamp", out var preparedStamp))
+            referee["preparedStopPacketTimestamp"] = preparedStamp;
+        json["cleanupEvidenceRequired"] = true;
+        json["scoreVerificationBaselinePacketTimestamp"] = baselinePacketTimestamp;
+        return json.ToJsonString(JsonOptions);
     }
 
     internal sealed class InitialKickoffDeadlineException : TimeoutException;

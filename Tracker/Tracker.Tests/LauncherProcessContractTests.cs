@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Text;
 
@@ -518,6 +518,187 @@ public sealed class LauncherProcessContractTests
         Assert.True(Directory.Exists(fixture.Worktree("ssl-simulation-protocol")));
         await Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, prepareMissing: true,
             fetchMissing: (_, _, _) => throw new InvalidOperationException("prepared input must not be fetched"));
+    }
+
+    /// <summary>生成セッションは記録と環境変数がなくても通常停止に切り替えず拒否します。</summary>
+    [Theory]
+    [InlineData("local-20261223T074800Z-0123456789abcdef0123456789abcdef")]
+    [InlineData("LOCAL-20261223t074800z-0123456789ABCDEF0123456789ABCDEF")]
+    public async Task VerificationExplicitCleanupRefusesUnrecordedGeneratedSession(string run)
+    {
+        using var directory = new TemporaryDirectory();
+        var lockPath = Path.Combine(directory.Path, "stack.lock");
+        var calls = 0;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Launcher.StopSelectedStackAsync(
+            run, directory.Path, lockPath, verifyScore: false, _ =>
+            {
+                calls++;
+                return Task.FromResult((0, "", ""));
+            }));
+        Assert.Contains("expected Docker Engine ID missing", error.Message);
+        Assert.Equal(0, calls);
+        Assert.False(File.Exists(lockPath));
+    }
+
+    /// <summary>生成セッションと同じ形式だけを永続スタック名から除外します。</summary>
+    [Theory]
+    [InlineData("local-20261223T074800Z-0123456789abcdef0123456789abcdef", true)]
+    [InlineData("LOCAL-20261223t074800z-0123456789ABCDEF0123456789ABCDEF", true)]
+    [InlineData("local-practice-r2", false)]
+    [InlineData("local-20261223T074800Z-0123456789abcdef0123456789abcdeg", false)]
+    [InlineData("duck-local-development", false)]
+    public void PersistentStackNameCannotCollideWithGeneratedSession(string name, bool reserved)
+    {
+        string[] args = ["--persistent", "--stack-id", name];
+        if (reserved)
+        {
+            var error = Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(args));
+            Assert.Contains("reserved for generated session IDs", error.Message);
+        }
+        else
+            Assert.Equal(name, Launcher.Options.Parse(args).StackId);
+        Assert.Equal(name, Launcher.Options.Parse(["--stop-persistent", "--stack-id", name]).StackId);
+    }
+
+    /// <summary>明示停止は残存マニフェストを使わず、所有・Engine を確認した完全 ID だけを片付けます。</summary>
+    [Theory]
+    [InlineData("owned", true)]
+    [InlineData("without-manifest", true)]
+    [InlineData("missing-engine", false)]
+    [InlineData("initial-engine-changed", false)]
+    [InlineData("final-engine-changed", false)]
+    [InlineData("foreign-endpoint", false)]
+    [InlineData("other-run", false)]
+    [InlineData("wrong-role", false)]
+    [InlineData("project-only-network", false)]
+    [InlineData("foreign-network-client", false)]
+    [InlineData("short-id", false)]
+    [InlineData("inspect-error", false)]
+    public async Task VerificationExplicitCleanupUsesOnlyProvenResourceIds(string scenario, bool succeeds)
+    {
+        using var directory = new TemporaryDirectory();
+        var run = $"local-verification-{Guid.NewGuid():N}";
+        var project = "duck-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes($"{run}\0{run}"))).ToLowerInvariant()[..20];
+        var networkName = $"{project}_duck-simulation";
+        var manifest = Path.Combine(Path.GetTempPath(), $"{project}.compose.yaml");
+        var manifestPresent = scenario != "without-manifest";
+        if (manifestPresent) await File.WriteAllTextAsync(manifest, "unused fixture manifest");
+        var container = new string('a', 64);
+        var network = new string('b', 64);
+        var hasContainer = true;
+        var hasNetwork = true;
+        var edits = new List<string>();
+        var engineReads = 0;
+        try
+        {
+            var cleanup = () => Launcher.StopVerificationAsync(run, Path.Combine(directory.Path, "stack.lock"),
+                scenario == "missing-engine" ? null : "engine", Docker);
+            if (succeeds)
+                await cleanup();
+            else
+                await Assert.ThrowsAsync<InvalidOperationException>(cleanup);
+
+            if (succeeds)
+            {
+                Assert.Equal(new[] { "container:" + container, "network:" + network }, edits);
+                Assert.False(hasContainer);
+                Assert.False(hasNetwork);
+                Assert.Equal(4, engineReads);
+            }
+            else
+            {
+                Assert.Empty(edits);
+                Assert.True(hasContainer);
+                Assert.True(hasNetwork);
+            }
+            Assert.Equal(manifestPresent, File.Exists(manifest));
+        }
+        finally
+        {
+            File.Delete(manifest);
+        }
+
+        Task<(int ExitCode, string Stdout, string Stderr)> Docker(string[] args)
+        {
+            Assert.Equal(new[] { "--context", "desktop-linux" }, args[..2]);
+            var result = args[2..] switch
+            {
+                ["context", "inspect", ..] => Ok(scenario == "foreign-endpoint"
+                    ? "tcp://other:2375" : "npipe:////./pipe/dockerDesktopLinuxEngine"),
+                ["info", ..] => Ok(++engineReads == 1 && scenario == "initial-engine-changed" ||
+                    engineReads == 2 && scenario == "final-engine-changed" ? "other" : "engine"),
+                ["ps", "-aq", "--no-trunc", ..] => Ok(hasContainer ? scenario == "short-id" ? container[..12] : container : ""),
+                ["network", "ls", "--quiet", "--no-trunc", ..] => Ok(hasNetwork ? network : ""),
+                ["container", "inspect", .., var id] when id == container => scenario == "inspect-error"
+                    ? (7, "", "unavailable") : Ok(System.Text.Json.JsonSerializer.Serialize(ContainerLabels())),
+                ["network", "inspect", .., var id] when id == network => Ok(System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    Name = networkName,
+                    Labels = scenario == "project-only-network"
+                        ? new Dictionary<string, string> { ["com.docker.compose.project"] = project }
+                        : NetworkLabels(),
+                    Containers = new Dictionary<string, object>
+                    {
+                        [scenario == "foreign-network-client" ? new string('c', 64) : container] = new { },
+                    },
+                })),
+                ["container", "rm", "--force", var id] when id == container => RemoveContainer(id),
+                ["network", "rm", var id] when id == network => RemoveNetwork(id),
+                _ => throw new ArgumentException($"Unexpected Docker command: {string.Join(' ', args)}"),
+            };
+            return Task.FromResult(result);
+
+            static (int, string, string) Ok(string output) => (0, output, "");
+            (int, string, string) RemoveContainer(string id)
+            {
+                hasContainer = false;
+                edits.Add("container:" + id);
+                return Ok("");
+            }
+            (int, string, string) RemoveNetwork(string id)
+            {
+                hasNetwork = false;
+                edits.Add("network:" + id);
+                return Ok("");
+            }
+        }
+
+        Dictionary<string, string> ContainerLabels() => new()
+        {
+            ["duck.aspire.owner"] = "duck-apphost",
+            ["duck.aspire.stack"] = run,
+            ["duck.aspire.run"] = scenario == "other-run" ? "other" : run,
+            ["duck.aspire.resource"] = scenario == "wrong-role" ? "compose-other" : "compose-cm4-sim",
+            ["com.docker.compose.project"] = project,
+            ["com.docker.compose.service"] = "cm4-sim",
+        };
+
+        Dictionary<string, string> NetworkLabels() => new()
+        {
+            ["duck.aspire.owner"] = "duck-apphost",
+            ["duck.aspire.stack"] = run,
+            ["duck.aspire.run"] = run,
+            ["com.docker.compose.project"] = project,
+            ["com.docker.compose.network"] = "duck-simulation",
+        };
+    }
+
+    /// <summary>検証 AppHost の異常終了では、自動回収を起動しないことを確認します。</summary>
+    [Theory]
+    [InlineData(17, true, 0)]
+    [InlineData(42, true, 0)]
+    [InlineData(17, false, 1)]
+    public async Task VerificationFailureCleanupDefersToExplicitStop(int exitCode, bool verification, int expectedCalls)
+    {
+        using var directory = new TemporaryDirectory();
+        var calls = 0;
+        var (exe, args) = Child($"exit {exitCode}", $"exit {exitCode}");
+        using var log = new StringWriter();
+        Assert.Equal(exitCode, await Launcher.RunAppHostAsync(exe, args, directory.Path,
+            new Dictionary<string, string?>(), log, () => { calls++; return Task.CompletedTask; },
+            deferVerificationEngineRefusal: verification));
+        Assert.Equal(expectedCalls, calls);
     }
 
     /// <summary>両サブモジュールの配置前に、追跡ファイルを assume-unchanged にして隠した変更を検出し、他方も配置しないことを確認します。</summary>
@@ -1745,9 +1926,48 @@ public sealed class LauncherProcessContractTests
         Assert.Equal($"AppHost exited with code {exitCode}; stdout and stderr drained.", lines[^1]);
     }
 
-    /// <summary>ログ書き込み失敗時に AppHost と子孫を停止し、全プロセスを回収することを確認します。</summary>
+    /// <summary>AppHost が外部から停止された検証 Run は、出力回収後も自動で片付けないことを確認します。</summary>
     [Fact]
-    public async Task LogWriteFailureTerminatesTheChildAndDescendant()
+    public async Task VerificationExternalKillWithCleanOutputDoesNotRecover()
+    {
+        using var directory = new TemporaryDirectory();
+        var (exe, args) = Child("Write-Output $PID; Start-Sleep -Seconds 18", "echo $$; sleep 18");
+        using var log = new ExternalKillWriter();
+        var calls = 0;
+        var exit = await Launcher.RunAppHostAsync(exe, args, directory.Path, new Dictionary<string, string?>(),
+            log, () => { calls++; return Task.CompletedTask; }, deferVerificationEngineRefusal: true)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(log.Killed);
+        Assert.NotEqual(0, exit);
+        Assert.Equal(0, calls);
+        Assert.Contains("automatic cleanup skipped", log.ToString());
+    }
+
+    /// <summary>出力から PID を受け取り、子プロセスの外部停止を再現します。</summary>
+    private sealed class ExternalKillWriter : StringWriter
+    {
+        /// <summary>テストが外部停止を行ったかを示します。</summary>
+        internal bool Killed { get; private set; }
+
+        /// <summary>ログを記録し、最初の PID を読んだ時点で子プロセスを外部停止します。</summary>
+        /// <param name="value">子プロセスから受信したログの一行です。</param>
+        public override void WriteLine(string? value)
+        {
+            base.WriteLine(value);
+            if (!Killed && int.TryParse(value, out var pid))
+            {
+                using var process = Process.GetProcessById(pid);
+                process.Kill(entireProcessTree: true);
+                Killed = true;
+            }
+        }
+    }
+
+    /// <summary>ログ書き込み失敗時に AppHost と子孫を停止し、全プロセスを回収することを確認します。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LogWriteFailureTerminatesTheChildAndDescendant(bool verification)
     {
         using var directory = new TemporaryDirectory();
         var writer = new FailingWriter();
@@ -1758,13 +1978,17 @@ public sealed class LauncherProcessContractTests
         try
         {
             var action = Launcher.RunAppHostAsync(exe, args, directory.Path,
-                new Dictionary<string, string?>(), writer, () =>
+                new Dictionary<string, string?>
+                {
+                    ["Testing__Diagnostics__RunId"] = "log-failure-run",
+                    ["Testing__StackOwnership__StackId"] = "log-failure-run",
+                }, writer, () =>
                 {
                     cleanupCalled = true;
                     return Task.CompletedTask;
-                });
+                }, deferVerificationEngineRefusal: verification);
             await Assert.ThrowsAsync<IOException>(() => action.WaitAsync(TimeSpan.FromSeconds(10)));
-            Assert.True(cleanupCalled);
+            Assert.Equal(!verification, cleanupCalled);
             Assert.Equal(2, writer.ProcessIds.Count);
             foreach (var processId in writer.ProcessIds)
                 await AssertProcessExitedAsync(processId);

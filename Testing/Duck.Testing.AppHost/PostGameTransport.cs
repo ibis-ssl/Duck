@@ -37,6 +37,16 @@ internal static class PostGameTransport
         return identity?.Teams.Yellow == expectedYellowTeam ? identity : null;
     }
 
+    /// <summary>後半の得点準備が確定した STOP から、終了後観測で照合する審判と両チームを確定します。</summary>
+    internal static PostGameRefereeIdentity? CapturePreparedScore(RefereeLifecycleObservation scoredStop, string expectedYellowTeam)
+    {
+        if (scoredStop is not { Udp: { Stage: Referee.Types.Stage.NormalSecondHalf, Command: Referee.Types.Command.Stop, BlueScore: 10, YellowScore: 8 },
+                ApiSnapshot: { Stage: "NORMAL_SECOND_HALF", Command: GameControllerCommandKind.Stop, Phase: GameControllerMatchPhase.Stop, BlueScore: 10, YellowScore: 8 } } ||
+            !IsFreshMatchEvidence(scoredStop)) return null;
+        var identity = ReadIdentity(scoredStop);
+        return identity?.Teams.Yellow == expectedYellowTeam ? identity : null;
+    }
+
     internal static PostGameRefereeEvidence RequirePostGame(RefereeMatchTerminationResult result,
         PostGameRefereeIdentity? kickoff, RefereeLifecycleObservation? terminal)
     {
