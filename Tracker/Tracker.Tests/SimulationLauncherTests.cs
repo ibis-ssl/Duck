@@ -3,52 +3,45 @@ namespace Tracker.Tests;
 /// <summary>起動ランチャーの既定値、引数の組み合わせと永続スタックの停止条件を検証します。</summary>
 public sealed class SimulationLauncherTests
 {
-    /// <summary>試合用の取得コマンドは Linux の amd64 を指定し、構成済みのイメージ、自動審判、診断時と同じ3件の順に並ぶことを確認します。</summary>
+    /// <summary>追加引数のない標準試合が共通形式の固定イメージ、自動審判、観測器の順に取得することを確認します。</summary>
     [Fact]
     public void PlayMatchPullsConfiguredInputsBeforeTheObservers()
     {
         var options = Launcher.Options.Parse(["--play-match"]);
         var commands = Launcher.BuildWindowsMatchPullCommands(options).ToArray();
-        var expected = FixedMatchDocker.CreateConfiguredTagImages(
-            FixedMatchDocker.ResolveStandardImageSettings(_ => null) with { Crane = "scenario-develop" });
-        Assert.Equal(expected.Select(image => image.Reference), commands.Take(expected.Count).Select(command => command[^1]));
+        string[] expected =
+        [
+            "ghcr.io/ibis-ssl/framework-simulatorcli:c7a7f7d",
+            "ghcr.io/ibis-ssl/orion-cm4-sim:5bd75c01a3bdb1aeacdf6a7e76524c623d841ba6",
+            "robocupssl/ssl-game-controller:3.20.3",
+            "ghcr.io/ibis-ssl/crane:match-20ea45aa78a973d7e7accabe59296f800bfa986c",
+            FixedMatchDocker.FixedImages.Single(image => image.Service == "transfer-base").Reference,
+            FixedMatchDocker.ActiveAutoRefReference,
+        ];
+        Assert.Equal(expected, commands.Take(expected.Length).Select(command => command[^1]));
         Assert.All(commands, command => Assert.Equal(new[] { "pull", "--platform", "linux/amd64" }, command[..^1]));
-        Assert.Equal(FixedMatchDocker.ActiveAutoRefReference, commands[expected.Count][^1]);
-        Assert.Equal(4, commands.Length - expected.Count);
-        Assert.Equal(commands.Skip(expected.Count + 1).Select(command => command[^1]),
+        Assert.Equal(3, commands.Length - expected.Length);
+        Assert.Equal(commands.Skip(expected.Length).Select(command => command[^1]),
             Launcher.BuildWindowsMatchPullCommands(Launcher.Options.Parse(["--windows-match-diagnostic"])).Select(command => command[^1]));
     }
 
-    /// <summary>従来経路の取得計画は従来どおりで、明示選択した共通通信だけが三つのイメージを一緒に変更します。</summary>
+    /// <summary>標準試合の取得が共通形式と組み合わせられない Crane イメージを拒否することを確認します。</summary>
     [Fact]
-    public void FeedbackProfileChangesExactlyThreePullReferencesAndRejectsMixedCrane()
-    {
-        static string[] Plan(string[] args, string? crane = null) =>
-            Launcher.BuildWindowsMatchPullCommands(Launcher.Options.Parse(args), crane).Select(command => command[^1]).ToArray();
-        var baseline = Plan(["--play-match"]);
-        Assert.Equal(baseline, Plan(["--play-match", "--feedback-profile", "legacy"]));
-        var common = Plan(["--play-match", "--feedback-profile", "common128"]);
-        Assert.Equal(new[] {
-            "ghcr.io/ibis-ssl/framework-simulatorcli:c7a7f7d",
-            "ghcr.io/ibis-ssl/orion-cm4-sim:5bd75c01a3bdb1aeacdf6a7e76524c623d841ba6",
-            "ghcr.io/ibis-ssl/crane:match-20ea45aa78a973d7e7accabe59296f800bfa986c",
-        }, common.Except(baseline));
-        Assert.Equal(3, common.Zip(baseline).Count(pair => pair.First != pair.Second));
-        Assert.Equal(baseline.Length, common.Length);
-        Assert.Contains("ghcr.io/ibis-ssl/crane:local-legacy", Plan(["--play-match"], "local-legacy"));
-        Assert.Throws<InvalidDataException>(() => Plan(["--play-match", "--feedback-profile", "common128"], "local-legacy"));
-    }
+    public void PlayMatchRejectsAnUnmatchedCraneImage() =>
+        Assert.Throws<InvalidDataException>(() =>
+            Launcher.BuildWindowsMatchPullCommands(Launcher.Options.Parse(["--play-match"]), "scenario-develop").ToArray());
 
-    /// <summary>対象外の起動、形式の誤記、値なしと重複指定では共通通信へ切り替えません。</summary>
+    /// <summary>標準試合の廃止済みの形式指定が引数エラーになることを確認します。</summary>
+    /// <param name="format">以前の形式指定に使えた値です。</param>
     [Theory]
-    [InlineData("--play-docker-match --feedback-profile common128")]
-    [InlineData("--windows-match-diagnostic --feedback-profile common128")]
-    [InlineData("--feedback-profile common128")]
-    [InlineData("--play-match --feedback-profile")]
-    [InlineData("--play-match --feedback-profile typo")]
-    [InlineData("--play-match --feedback-profile common128 --feedback-profile legacy")]
-    public void FeedbackProfileRejectsInvalidSelection(string args) =>
-        Assert.Throws<ArgumentException>(() => Launcher.Options.Parse(args.Split(' ')));
+    [InlineData("legacy")]
+    [InlineData("common128")]
+    public void PlayMatchRejectsRemovedFeedbackOption(string format)
+    {
+        var exception = Assert.Throws<ArgumentException>(() =>
+            Launcher.Options.Parse(["--play-match", "--feedback-profile", format]));
+        Assert.Contains("Unknown argument '--feedback-profile'", exception.Message);
+    }
 
     /// <summary>各半の秒数を1秒から300秒まで指定でき、Windows標準試合の起動モードが変わらないことを確認します。</summary>
     [Theory]
@@ -169,6 +162,8 @@ public sealed class SimulationLauncherTests
         Assert.Contains("game_controller_ui=automated", diagnostic);
         Assert.Contains("match_half_seconds=45", normal);
         Assert.Contains("match_half_seconds=45", diagnostic);
+        Assert.Contains("windows_match_feedback_profile=common128", normal);
+        Assert.DoesNotContain(diagnostic, line => line.StartsWith("windows_match_feedback_profile=", StringComparison.Ordinal));
     }
 
     /// <summary>引数なしでは基本モードと手動操作を記録し、ソースやプロトコルのコミットを含めないことを確認します。</summary>
