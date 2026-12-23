@@ -12,6 +12,9 @@ internal sealed record ReplayOptions
     /// </summary>
     public string? CapturePath { get; private init; }
 
+    /// <summary>改名・移動した SSL ログと組み合わせる帰還ログのパス。</summary>
+    public string? FeedbackPath { get; private init; }
+
     /// <summary>
     /// settings file から選択する tracker profile 名。
     /// </summary>
@@ -108,6 +111,11 @@ internal sealed record ReplayOptions
                     }
 
                     options = options with { CapturePath = capturePath };
+                    break;
+                case "--feedback":
+                    if (!TryReadValue(args, ref i, out var feedbackPath))
+                        return options with { Error = "--feedback requires a file path." };
+                    options = options with { FeedbackPath = feedbackPath };
                     break;
                 case "--recalculate":
                     options = options with { Recalculate = true };
@@ -271,6 +279,8 @@ internal sealed record ReplayOptions
               dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots <input.tsv> --parts er --parameters native [--trace internal|blocks]
               dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots <recording.mcap> --robot B0 --export-input
               dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots <blocks.jsonl> --block all|observation|prediction|correction|output [--parts <selection>]
+
+            --feedback <file>  Explicit feedback sidecar for SSL logs.
 
             Robot selections:
               er, control, or a comma-separated list of observation,prediction,position,velocity,variance,output.
