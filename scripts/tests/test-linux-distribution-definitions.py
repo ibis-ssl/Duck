@@ -20,7 +20,11 @@ class PublishContractTests(unittest.TestCase):
  def setUp(self):
   self.tmp=tempfile.TemporaryDirectory(); self.root=pathlib.Path(self.tmp.name); self.pub=self.root/"publish"; self.pub.mkdir()
   apphost=self.root/"Testing/Duck.Testing.AppHost"; apphost.mkdir(parents=True)
-  apphost.joinpath("Program.cs").write_text("\n".join(m.APPHOST_PROGRAM_FRAGMENTS+[m.APPHOST_REGISTRATION_CALL, 'builder.Configuration["Testing:Crane:ImageTag"] ?? (testingMode == "match" ? "scenario-develop" : FixedMatchDocker.CraneTag)', 'builder.Configuration["Testing:Cm4Sim:ImageTag"] ?? FixedMatchDocker.Cm4Tag;']),encoding="utf-8")
+  apphost.joinpath("Program.cs").write_text("\n".join(m.APPHOST_PROGRAM_FRAGMENTS+[
+   m.APPHOST_REGISTRATION_CALL,
+   'builder.Configuration["Testing:Crane:ImageTag"] ?? (testingMode == "match" ? "scenario-develop" : FixedMatchDocker.CraneTag)',
+   'var cm4SimulatorImageTag = builder.Configuration["Testing:Cm4Sim:ImageTag"] ?? windowsImages?.Cm4 ?? FixedMatchDocker.Cm4Tag;',
+  ]),encoding="utf-8")
   shared=self.root/"scripts"; shared.mkdir()
   shared.joinpath("start-duck-simulation.cs").write_text('internal static class FixedMatchDocker { internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d"; internal const string Cm4Tag = "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a"; internal const string GameControllerReference = "robocupssl/ssl-game-controller:3.20.3"; }',encoding="utf-8")
   launcher_images=[
@@ -94,6 +98,13 @@ class PublishContractTests(unittest.TestCase):
   errors=[]
   m._check_apphost_definitions(self.root,errors)
   self.assertTrue(any("Testing:Simulator:ImageTag" in error for error in errors))
+ def test_rejects_nonfixed_cm4_fallback_with_valid_windows_image(self):
+  actual=self.root/"Testing/Duck.Testing.AppHost/Program.cs"
+  source=actual.read_text(encoding="utf-8")
+  actual.write_text(source.replace('windowsImages?.Cm4 ?? FixedMatchDocker.Cm4Tag;', 'windowsImages?.Cm4 ?? "latest";'),encoding="utf-8")
+  errors=[]
+  m._check_apphost_definitions(self.root,errors)
+  self.assertTrue(any("Testing:Cm4Sim:ImageTag" in error for error in errors), errors)
  def test_rejects_registration_image_mutation(self):
   actual=self.root/"Testing/Duck.Testing.AppHost/BaseSimulationResourceRegistration.cs"
   source=actual.read_text(encoding="utf-8")
