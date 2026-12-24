@@ -45,7 +45,7 @@ git submodule update --init -- SslProto/src/external/ssl-game-controller SslProt
 dotnet run --project Tracker/Tracker.DebugHost --launch-profile http -- --Tracker:Enabled=true --Tracker:PublishUdp=false
 ```
 
-起動後に `http://localhost:5289` を開きます。この例では追跡結果を画面に表示し、UDP では送信しません。
+起動後に `http://localhost:5289` を開きます。この例では UDP 送信を無効にして、追跡結果を画面に表示します。
 画面操作と設定の変更は [DebugHost の利用手順](Tracker/Tracker.DebugHost/README.md)を参照してください。
 
 ### Tracker.RuntimeHost
