@@ -67,12 +67,12 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
             Assert.True(RuntimeVisionReceiverService.ProcessDatagram(packet.ToByteArray(), DateTimeOffset.UtcNow,
                 buffer, diagnostics, NullLogger.Instance, remoteEndpoint: "127.0.0.1:10020", recordingSession: session));
             // 10 分の設定確認周期を待たず、実際の受信通知で各フレームが確定する。
-            while (store.GetSnapshot().PublishSuccessCount < i + 1)
+            while (store.GetSnapshot().LatestFrame?.FrameNumber != (uint)(i + 1))
             {
                 await Task.Delay(1, timeout.Token);
             }
 
-            Assert.Equal(i + 1, store.GetSnapshot().PublishSuccessCount);
+            Assert.Equal(0, store.GetSnapshot().PublishSuccessCount);
             var frame = Assert.IsType<TrackerFrame>(store.GetSnapshot().LatestFrame);
             Assert.Single(frame.Balls);
             var robot = Assert.Single(frame.Robots);
@@ -129,7 +129,7 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
             }
             Assert.True(RuntimeVisionReceiverService.ProcessDatagram(packet.ToByteArray(), DateTimeOffset.UtcNow,
                 buffer, diagnostics, NullLogger.Instance, remoteEndpoint: "127.0.0.1:10020", recordingSession: session));
-            while (store.GetSnapshot().PublishSuccessCount < i + 1)
+            while (store.GetSnapshot().LatestFrame?.FrameNumber != (uint)(i + 1))
             {
                 await Task.Delay(1, timeout.Token);
             }

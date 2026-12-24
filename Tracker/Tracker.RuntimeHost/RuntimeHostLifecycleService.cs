@@ -52,7 +52,8 @@ internal sealed class RuntimeHostLifecycleService : BackgroundService
                 // 負けた待機を作り直すと、次の受信通知を未使用の待機が奪ってしまう。
                 await Task.WhenAny(packet, settings);
                 stoppingToken.ThrowIfCancellationRequested();
-                if (settings.IsCompleted)
+                var tick = settings.IsCompleted;
+                if (tick)
                 {
                     if (!await settings)
                     {
@@ -81,6 +82,7 @@ internal sealed class RuntimeHostLifecycleService : BackgroundService
                     {
                         operationLoop.RefreshSettings();
                     }
+                    if (tick) operationLoop.PublishPeriodic();
                 }
                 catch (Exception ex)
                 {

@@ -45,6 +45,21 @@ internal sealed class RobotTrackingPipeline(
             || double.Hypot(a.X - b.X, a.Y - b.Y) > PositionDisagreementMm;
     }
 
+    private const long StableLifetimeNs = 1_000_000_000;
+    private const long InitialLifetimeNs = 200_000_000;
+
+    internal Kinematics? Project(long nowNs)
+    {
+        if (blocks.UsesCandidates && candidates.Count == 1 && handoff is null &&
+            candidates[0] is { Count: >= 5 } c && !c.View.HasFuture && nowNs >= c.LastNs)
+            return nowNs - c.LastNs <= StableLifetimeNs ? c.Peek(nowNs) : null;
+
+        // 複数候補・未処理観測・カメラ移行は通常の選別を使うが、次の観測に予測結果を戻さない。
+        var copy = CopyForReplay();
+        copy.Expire(nowNs);
+        return copy.Step(nowNs, null, []).Result;
+    }
+
     internal bool HasCandidates => candidates.Count != 0;
 
     internal bool IsNearPublishedPosition(RobotSample sample)
@@ -65,7 +80,7 @@ internal sealed class RobotTrackingPipeline(
         for (var i = 0; blocks.UsesCandidates && i < candidates.Count;)
         {
             var candidate = candidates[i];
-            var lifetimeNs = candidates.Count == 1 && candidate.Count >= 5 ? 1_000_000_000 : 200_000_000;
+            var lifetimeNs = candidates.Count == 1 && candidate.Count >= 5 ? StableLifetimeNs : InitialLifetimeNs;
             if (nowNs - candidate.LastNs > lifetimeNs)
             {
                 candidates.RemoveAt(i);

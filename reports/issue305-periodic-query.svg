@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="345" viewBox="0 0 660 345" role="img" aria-label="周期予測でER-Forceとの位置差が減った3例とケースAの個体有無">
+<rect width="660" height="345" fill="white"/><g font-family="sans-serif" fill="#1d2e3d">
+<text x="20" y="30" font-size="20" font-weight="bold">受信待ちと現在時刻照会</text><text x="20" y="53" font-size="14">両方式とERが機体を持つ同じ点での位置差95百分位（mm）</text>
+<g fill="#66798c"><rect x="80" y="75" width="116" height="14"/><rect x="80" y="115" width="93" height="14"/><rect x="80" y="155" width="465" height="14"/></g>
+<g fill="#148578"><rect x="80" y="90" width="31" height="12"/><rect x="80" y="130" width="26" height="12"/><rect x="80" y="170" width="30" height="12"/></g>
+<g font-size="14"><text x="20" y="92">D</text><text x="20" y="132">E</text><text x="20" y="172">G</text><text x="202" y="87">241</text><text x="177" y="127">193</text><text x="552" y="167">968</text><text x="116" y="101">64</text><text x="111" y="141">55</text><text x="115" y="181">63</text></g>
+<g font-size="13"><rect x="400" y="77" width="15" height="11" fill="#66798c"/><text x="420" y="87">最後の座標を保持</text><rect x="400" y="96" width="15" height="11" fill="#148578"/><text x="420" y="106">周期照会</text></g>
+<text x="20" y="220" font-size="16" font-weight="bold">A：個体がいなくなる時刻（欠測開始から）</text>
+<g stroke="#d6e0e5" stroke-width="1"><path d="M153 232v88M599 232v88"/></g>
+<g font-size="14"><text x="20" y="254">受信時出力</text><text x="20" y="280">周期照会</text><text x="20" y="306">ER-Force</text></g>
+<g stroke-width="9" stroke-linecap="round"><path d="M153 250h428" stroke="#66798c"/><path d="M153 276h304" stroke="#148578"/><path d="M153 302h316" stroke="#ca8a30"/></g>
+<g font-size="13"><text x="581" y="243" text-anchor="end">1,414 ms</text><text x="466" y="280">1,004 ms</text><text x="478" y="306">1,044 ms</text><text x="153" y="335">0</text><text x="599" y="335" text-anchor="end">復帰 1,474 ms</text></g></g></svg>

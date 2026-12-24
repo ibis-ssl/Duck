@@ -141,6 +141,7 @@ public sealed class RuntimeVisionEventTests
     {
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { DisableDefaults = true });
         builder.Configuration.AddInMemoryCollection();
+        builder.Configuration["RuntimeHost:PublicationMode"] = "CameraArrival";
         builder.Configuration["VisionReceiver:Enabled"] = "false";
         builder.Configuration["Tracker:Receive:Enabled"] = "false";
         builder.Configuration["Tracker:PublishUdp"] = "false";

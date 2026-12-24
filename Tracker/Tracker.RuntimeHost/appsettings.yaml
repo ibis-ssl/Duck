@@ -22,7 +22,7 @@ instances:
               MulticastAddress: "224.5.23.2"
               Port: 10010
             Engine:
-              PublishOnCameraArrival: true  # false で観測の確定を待って配信
+              PublishOnCameraArrival: true  # false でカメラの観測をまとめてから追跡状態を更新
               ReorderWindowNs: 100000000
               MergeWindowNs: 20000000
               GeometryResetFieldLengthThresholdMm: 500
@@ -59,7 +59,7 @@ instances:
               MulticastAddress: "224.5.23.2"
               Port: 11010
             Engine:
-              PublishOnCameraArrival: true  # false で観測の確定を待って配信
+              PublishOnCameraArrival: true  # false でカメラの観測をまとめてから追跡状態を更新
               ReorderWindowNs: 10000000
               MergeWindowNs: 20000000
               GeometryResetFieldLengthThresholdMm: 500
@@ -96,7 +96,7 @@ instances:
               MulticastAddress: "224.5.23.2"
               Port: 10011
             Engine:
-              PublishOnCameraArrival: true  # false で観測の確定を待って配信
+              PublishOnCameraArrival: true  # false でカメラの観測をまとめてから追跡状態を更新
               ReorderWindowNs: 100000000
               MergeWindowNs: 20000000
               GeometryResetFieldLengthThresholdMm: 500
@@ -129,7 +129,8 @@ instances:
               ChipHeightThresholdMm: 120.0
               ContactMarginMm: 25.0
       RuntimeHost:
-        OperationLoopIntervalMilliseconds: 16
+        PublicationMode: "Periodic"  # CameraArrival で到着時配信
+        OperationLoopIntervalMilliseconds: 10
         MatchRecording:
           DirectoryPath: ""
       Logging:
