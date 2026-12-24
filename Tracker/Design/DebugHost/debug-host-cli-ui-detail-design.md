@@ -2,7 +2,7 @@
 
 本書で raw vision は SSL-Vision の検出情報を指す。カメラの画像や動画そのものではない。
 
-現行の DebugHost の「録画を開始」「録画を停止して保存」は、[単一 MCAP の録画・復元設計](capture-on-recording-design.md)に従います。以下の session folder、JSONL、補助ファイルは旧形式の読み取り仕様です。起動ごとの診断ログは現行でも使う別種の MCAP で、手動録画の一部ではありません。本書で説明する「選択時点以前の最新候補」の検索は、旧形式の複数ファイルを読む場合に限ります。
+現行の DebugHost の「録画を開始」「録画を停止して保存」は、[単一 MCAP の録画・復元設計](capture-on-recording-design.md)に従います。以下の session folder、JSONL、補助ファイルは旧形式の読み取り仕様です。起動ごとの診断ログは、手動録画と独立した現行の MCAP です。本書で説明する「選択時点以前の最新候補」の検索は、旧形式の複数ファイルを読む場合に限ります。
 
 ## 目的
 
@@ -115,7 +115,7 @@ Tracked 画面の追跡設定調整は[別課題の詳細設計](live-tracker-se
 
 現行の手動録画では、三つの入力を同じ MCAP に追記します。視覚入力は録画の受信設定に一致するソケットからのものを保存します。設定の配信名・識別子は実際に生成されるパケットの値で、要求値は上書き設定として別に残します。[設定・停止・再生の契約](capture-on-recording-design.md)を参照してください。
 
-以下の③-1～③-3の図・表は、旧 CaptureOn の各ファイルが何を表すか示すために生成当時の処理を記載したものです。現行の書き込み先ではありません。③-4 は現行のホスト診断です。
+以下の③-1～③-3の図・表は、旧 CaptureOn の各ファイルの意味を説明するため、当時の生成処理と保存先を示します。③-4 は現行のホスト診断です。
 
 #### 視覚パケットの記録
 
@@ -224,8 +224,8 @@ Tracked 画面の追跡設定調整は[別課題の詳細設計](live-tracker-se
 | 記録の選択 | 次に行うこと |
 | --- | --- |
 | 選択なし | 状態を空にし、比較状態を同期して終了する。 |
-| 起動ごとの診断 MCAP | ログを最大 10,000 件表示する。再生は行わない。 |
-| 手動録画の MCAP | 録画の種類と内容を検査し、保存した設定と診断標本を[再生画面に復元する](capture-on-recording-design.md#再生用に復元)。稼働中の設定は変えない。 |
+| 起動ごとの診断 MCAP | ログを最大 10,000 件表示する閲覧専用の機能。 |
+| 手動録画の MCAP | 録画の種類と内容を検査し、保存した設定と診断標本を[再生画面に復元する](capture-on-recording-design.md#再生用に復元)。稼働中の設定は維持する。 |
 | 非 MCAP | 記録の補助情報から設定・視覚形状・描画・再生時系列の索引を読み込む。採取時点があれば先頭を選んで[④-3 比較再生の対応付け](#比較再生の対応付け)へ進む。なければ描画・比較状態を同期する。 |
 
 [読み取りの詳細図（編集可能な SVG）](diagnostics-read.dio.svg)の「MCAP：ログ閲覧」は起動ごとの診断ログの経路です。手動録画の再生経路は[単一 MCAP の図](capture-on-recording-flow.dio.svg)を参照してください。
@@ -239,7 +239,7 @@ Tracked 画面の追跡設定調整は[別課題の詳細設計](live-tracker-se
 | 記録を読み取る | [`ReadFile`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Tracking/TrackerDiagnosticsLogReader.cs#L100)、[`IsIncompleteFile`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Tracking/TrackerDiagnosticsLogReader.cs#L235)、[`ReadMcapFile`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Tracking/TrackerDiagnosticsLogReader.cs#L550)、[`ReadMetadataBackedFile`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Tracking/TrackerDiagnosticsLogReader.cs#L505) | `.partial`、不存在、読み取り障害を判定して読み取る。 |
 | 読み取り結果を保持 | —（状態・概念） | エラー情報があれば画面に通知するが、エラー情報だけで読み取り後の処理を終了しない。 |
 | MCAP の選択か | —（状態・概念） | 読み取り結果に関係なく選択形式で分岐する。 |
-| 診断 MCAP：ログ閲覧 | —（状態・概念） | 起動ごとの診断ログを閲覧する。旧索引は読み込まない。 |
+| 診断 MCAP：ログ閲覧 | —（状態・概念） | 起動ごとの診断ログを直接閲覧する。 |
 | 非 MCAP | —（状態・概念） | 記録の補助情報を使う経路へ進む。 |
 | 設定情報・形状を取得 | [`LoadProfileMetadataIndex`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs#L970)、[`LoadRawGeometryIndex`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs#L978)、[`UpdateProfileMetadataForSelectedEntry`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs#L984) | 記録情報と視覚形状の索引を取得し、選択行の設定情報を更新する。 |
 | 描画・再生時系列の索引を取得 | [`LoadRenderSnapshotIndex`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs#L1021)、[`LoadReplayTimelineIndex`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs#L1041) | 描画記録と診断採取時点の索引を取得する。 |
@@ -248,7 +248,7 @@ Tracked 画面の追跡設定調整は[別課題の詳細設計](live-tracker-se
 | 採取時点を選択 | [`SelectReplayTimelineTick`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs#L248) | 採取時点と選択行を更新し、設定情報を更新してから、内部で `LoadSelectedRenderSnapshot` と `SyncComparisonState` を呼び、そのまま読み取り処理を終了する。 |
 | 描画状態・比較状態を直接同期 | [`LoadSelectedRenderSnapshot`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs#L925)、[`SyncComparisonState`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs#L667) | 採取時点なしの場合だけ読み取り処理から直接呼ぶ。採取時点ありの場合は選択処理内部で呼ぶ。 |
 
-外部の追跡結果との対応は録画の種類で決まる。手動録画の MCAP は、標本に保存された対応だけを使う。保存された参照がなければ「対応なし」と表示し、過去のパケットを探し直さない。旧形式の複数ファイルの読み取りだけが[④-3の経路](#比較再生の対応付け)を使う。
+外部の追跡結果との対応は録画の種類で決まる。手動録画の MCAP は、標本に保存された対応だけを使う。保存された参照がなければ「対応なし」と表示する。旧形式の複数ファイルの読み取りだけが[④-3の経路](#比較再生の対応付け)を使う。
 
 ### 比較再生の対応付け
 
@@ -262,7 +262,7 @@ Tracked 画面の追跡設定調整は[別課題の詳細設計](live-tracker-se
 | --- | --- | --- |
 | 比較と表示元の状態を決定 | [`CreateSelectedEntryComparison`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Tracking/TrackerDiagnosticsComparisonViewStateReader.cs#L662)、[`CreateFieldSourceFrame`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Tracking/TrackerDiagnosticsComparisonViewStateReader.cs#L755) | 選択時点と表示元から比較・描画の状態を決める。 |
 | 診断標本の採取時点か | —（状態・概念） | 旧形式の複数ファイルに選択できる標本があるかで分岐する。 |
-| 診断標本なし | —（状態・概念） | この経路では対応を決めない。 |
+| 診断標本なし | —（状態・概念） | 対応の決定は診断標本がある場合に限る。 |
 | 診断標本あり | —（状態・概念） | 保存済みの対応を参照する。 |
 | 選択時点の対応を検索 | [`FindAlignedTimelineCandidate`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Tracking/TrackerDiagnosticsComparisonViewStateReader.cs#L1459)、[`FindAlignedTimelineFieldSourceCandidate`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.DebugHost/Tracking/TrackerDiagnosticsComparisonViewStateReader.cs#L1505) | 保存された対応を探す。描画では同じ索引を使う。 |
 | 対応あり | —（状態・概念） | 対応する状態を表示する。 |
@@ -288,7 +288,7 @@ Tracked 画面の追跡設定調整は[別課題の詳細設計](live-tracker-se
 | 旧形式のみ | 現行の比較再生の適用外 | 新規経路では復元しない |
 | 候補なし | 代替候補もない | 比較不可または制限を表示 |
 
-④-3の図が示す候補検索は旧形式の複数ファイルの読み取りに限る。手動録画の MCAP はこの検索を使わない。旧診断行だけでは比較を推定しない。既存の推定経路も記録情報、追跡記録、自前の比較基準が揃わなければ推定できない。起動単位の MCAP はこの比較再生に入れない。
+④-3の図が示す候補検索は旧形式の複数ファイルの読み取りに限る。手動録画の MCAP は保存済みの対応を使う。既存の推定経路は、記録情報、追跡記録、自前の比較基準がすべて揃う場合に限り比較を推定する。起動単位の MCAP は独立したログ閲覧で扱う。
 
 [診断画面](../../Tracker.DebugHost/Components/Pages/Diagnostics.razor.cs)は、[読み取り処理](../../Tracker.DebugHost/Tracking/TrackerDiagnosticsLogReader.cs)が返したエラー情報を表示する。補助情報の索引を読み込むかどうかは、エラーの有無ではなく選んだ記録の形式で決まる。MCAP では索引を作らない。
 
@@ -353,12 +353,12 @@ Tracked 画面の追跡設定調整は[別課題の詳細設計](live-tracker-se
 - official tracker packet はマルチキャストの受信先へ届く前提とし、受信処理は設定済みのマルチキャスト用の通信アドレスと通信ポートを使ってマルチキャストグループに参加する。同じ端末内へのユニキャスト受信だけでは、CaptureOn 比較ログの実行時の正常系証跡として扱わない。
 - トラッカーの受信処理の通信アドレスと通信ポートは起動時に解決する。`Tracker:Receive:MulticastAddress` / `Port` を明示した場合は受信処理独自の受信先を監視し、未指定項目は、起動時に有効な設定プロファイルと `Tracker:RuntimeOverrides:Publish` から解決した自前トラッカーの送信先の値で代用する。`Tracker:Receive:InterfaceAddress` は従来どおり、この端末でマルチキャストグループへの参加に使う NIC の通信アドレスを指定する設定であり、受信先の代用規則とは独立して扱う。
 - 実行中の設定プロファイルの切り替え後にトラッカーの受信処理のソケットを再構成することは、`TRACKER-054` の対象外とする。切り替え後も受信処理は起動時に解決した受信先を監視し続けるため、運用手順と README では起動時固定であることを明記する。
-- 旧 CaptureOn を使用していた当時のホストでは、1回の記録の保存先に本体、記録情報、診断標本、受信した追跡パケットの状態記録を集めていた。現行ホストでは旧形式の診断標本を読み戻し、`Vision Input` / `ibis tracker` の再生入力にする。新規の手動録画は[単一 MCAP](capture-on-recording-design.md)に保存する。起動単位の診断 MCAP は別の記録であり、手動録画や旧形式の記録情報に結び付けない。
+- 旧 CaptureOn を使用していた当時のホストでは、1回の記録の保存先に本体、記録情報、診断標本、受信した追跡パケットの状態記録を集めていた。現行ホストでは旧形式の診断標本を読み戻し、`Vision Input` / `ibis tracker` の再生入力にする。新規の手動録画は[単一 MCAP](capture-on-recording-design.md)に保存する。起動単位の診断 MCAP は、手動録画や旧形式の記録情報とは独立した記録として扱う。
 - `Tracker.Core` には、official tracker packet のキャプチャー、snapshot sidecar への保存、自前トラッカーと他のトラッカーの後処理での比較を入れない。`Tracker.Core` は自前トラッカーの内部の追跡フレームと公式形式のパケット生成だけを担当する。
 
 ## 保存形式
 
-ここから末尾の受け入れ条件・テストまでの CaptureOn は、従来の複数ファイル形式の記録と表示を指す。その形式の変更履歴でいう「新規」は当時の区分であり、[手動録画の単一 MCAP](capture-on-recording-design.md#再生用に復元)を指さない。
+ここから末尾の受け入れ条件・テストまでの CaptureOn は、従来の複数ファイル形式の記録と表示を指す。その形式の変更履歴でいう「新規」は当時の区分を指す。現行の録画は[手動録画の単一 MCAP](capture-on-recording-design.md#再生用に復元)を参照する。
 
 tracker packet snapshot の主記録は、既存の `.tracker-diagnostics.log` の破壊的拡張ではなく、CaptureOn の session folder 配下の sidecar JSONL とする。異なる CaptureOn の開始時点に属するログは別フォルダへ分け、同じ階層に多数のログファイルを横並びにしない。
 
@@ -373,7 +373,7 @@ session folder は `VisionReceiver:PacketCapture:DirectoryPath` 配下に作成�
 | `diagnostics-samples.jsonl` | `DiagnosticsSampleHostedService` が [診断標本の採取処理](../../Tracker.DebugHost/Tracking/DiagnosticsSampleCaptureLoop.cs) を呼ぶ。表示画面の有無に依存しない |
 | `tracker-packet-snapshots.jsonl` | 追跡受信が有効な場合に `TrackerConnectionLibSnapshotRecorder` が受信した追跡パケットを保存する |
 
-旧形式の[記録情報の生成処理](../../Tracker.DebugHost/Vision/VisionPacketCaptureSession.cs) にある旧診断ログ、描画記録、対応記録への相対パスは、ファイルの生成を意味しない。当時のホストは描画・対応記録の書き込み処理を登録していたが、`CaptureFrame`、`CaptureRenderSnapshot`、`CaptureDiagnosticsEntry` を呼ぶ生成経路はなく、診断標本の採取処理もこれらを呼ばなかった。以下は旧形式の読み戻しと部品試験のために残す契約であり、現行の単一 MCAP の生成経路を示すものではない。
+旧形式の[記録情報の生成処理](../../Tracker.DebugHost/Vision/VisionPacketCaptureSession.cs) にある旧診断ログ、描画記録、対応記録への相対パスは、各ファイルを読み取るための参照先を示す。当時のホストは描画・対応記録の書き込み処理を登録していたが、`CaptureFrame`、`CaptureRenderSnapshot`、`CaptureDiagnosticsEntry` を呼ぶ生成経路はなく、診断標本の採取処理もこれらを呼ばなかった。以下は旧形式の読み戻しと部品試験のための契約とする。現行の生成経路は単一 MCAP の設計を参照する。
 
 記録情報には保存先と、キャプチャー本体、診断標本、画面表示用の補助ファイル、追跡結果・時刻の対応付け記録の補助ファイルへの相対パスを記録する。過去の記録情報に `DiagnosticsLogPath` がある場合は、旧形式の診断ログを既存の読み取り処理で読むために使う。新規 CaptureOn の `DiagnosticsLogPath` は既存の診断標本表示との対応付けに使う値であり、旧形式のログや起動単位の MCAP を生成する設定ではない。起動ごとの MCAP は記録情報から参照しない。`DiagnosticsSampleLog`、`TrackerSnapshotLog`、`TrackerSnapshotAlignmentLog` は、それぞれ作成状態・記録数・省略数・エラー数を個別に保持する。一つの補助ファイルの成否を他の成否に当てはめない。
 
@@ -424,7 +424,7 @@ ER-FORCE のように同じ source label と UUID が複数の送信元の通信
 
 ## 時刻による比較
 
-この節は従来の複数ファイルを対象とする。手動録画の MCAP は、保存された対応に参照がなければ「対応なし」とし、以下の検索を行わない。
+この節は従来の複数ファイルを対象とする。手動録画の MCAP は保存された対応だけを使い、参照がなければ「対応なし」とする。
 
 自前トラッカーの確定済みの追跡フレームと tracker packet snapshot は、同じ tracked frame number や送信頻度を持つとは限らない。従来の複数ファイルの診断再生では診断標本の採取時点を共通の選択時点にする。
 
@@ -432,7 +432,7 @@ ER-FORCE のように同じ source label と UUID が複数の送信元の通信
 
 `TrackedFrame.timestamp` はトラッカー実装ごとの時刻系であり、自前と外部のトラッカーが同じ起点や単調増加する時計を使うとは限らない。新規キャプチャーの diagnostics replay と Field source は diagnostics sample tick を選択時点とし、`Vision Input` / `ibis tracker` は diagnostics sample sidecar から復元する。外部トラッカーの比較には `receivedAt` を使い、外部のデータ時刻の近さを選択基準にしない。
 
-従来の複数ファイル記録では対応記録のファイルがなくても `latest-before` で比較できる。これは、それ以前の旧診断行だけを用いる推定とは異なる。同じ表示元の選択時点以前の候補がなければ比較不可とし、未来の候補で代用しない。旧診断行を基準にする近傍時刻の選択は既存の読み取り経路に限り、現行経路へ代用しない。
+従来の複数ファイル記録では対応記録のファイルがなくても `latest-before` で比較できる。これは、それ以前の旧診断行だけを用いる推定とは異なる。同じ表示元の選択時点以前の候補だけを比較に使い、その範囲に候補がなければ比較不可とする。旧診断行を基準にする近傍時刻の選択は既存の読み取り経路に限る。
 
 ## CaptureOn の開始・停止と記録の切り替え
 
@@ -450,13 +450,13 @@ CaptureOn に切り替えた後、最初の保存対象の視覚パケット、�
 
 ## 診断ログ・再生の最新経路と旧形式の表示
 
-この節の再生・速度選択・異なる更新周期の手順は、従来の複数ファイル形式における変更履歴である。手動録画の MCAP に適用しない。
+この節の再生・速度選択・異なる更新周期の手順は、従来の複数ファイル形式だけを対象とする変更履歴である。
 
-CaptureOn 比較ログの読み取り処理、`Tracker.CaptureReplay`、再生画面は、記録情報にある相対パスから必要な記録を取得する。従来の複数ファイルの診断再生は診断標本と追跡パケットの状態記録を基準にする。旧形式の読み取りは別の既存経路である。課題 #151 の起動単位 `MCAP` は独立したログ表示機能で読み、CaptureOn の再生経路には入れない。
+CaptureOn 比較ログの読み取り処理、`Tracker.CaptureReplay`、再生画面は、記録情報にある相対パスから必要な記録を取得する。従来の複数ファイルの診断再生は診断標本と追跡パケットの状態記録を基準にする。旧形式の読み取りは別の既存経路である。課題 #151 の起動単位 `MCAP` は、CaptureOn の再生とは独立したログ表示機能で読む。
 
-`Tracker.CaptureReplay` は、保存済みの追跡パケットを読み戻して `trackerSnapshot` 行として出力する。既存の診断行と比較に必要な記録がある場合は `trackerComparison` 行も出力する。現行ホストは旧診断行を生成しないため、従来の複数ファイル記録から後者を常に出力する契約ではない。診断画面の採取時点による比較と区別する。
+`Tracker.CaptureReplay` は、保存済みの追跡パケットを読み戻して `trackerSnapshot` 行として出力する。既存の診断行と比較に必要な記録がある場合は `trackerComparison` 行も出力する。現行ホストが生成するのは現行形式の記録であり、後者の出力は入力に旧診断行と比較用記録が揃う場合に限る。診断画面の採取時点による比較と区別する。
 
-`/diagnostics` の再生は選択中の replay timeline tick に合わせて tracker snapshot の比較を更新し、source identity、source role、source label で対象を切り替えられる `Tracker Comparison` 領域を持つ。従来の複数ファイル記録では診断標本を選択軸とし、外部トラッカーの状態は「時刻による比較」の規則に従って選ぶ。旧形式の近傍選択は現行の比較再生の要件ではない。
+`/diagnostics` の再生は選択中の replay timeline tick に合わせて tracker snapshot の比較を更新し、source identity、source role、source label で対象を切り替えられる `Tracker Comparison` 領域を持つ。従来の複数ファイル記録では診断標本を選択軸とし、外部トラッカーの状態は「時刻による比較」の規則に従って選ぶ。近傍時刻の選択は旧形式の読み取りに限る。
 
 新規記録の比較と Field source は、capture metadata から解決する diagnostics sample sidecar と tracker packet snapshot を使う。既存の対応記録があれば採用し、なければ `latest-before` を使う。対応記録の不在だけで旧形式や非対応と判定しない。追跡記録が破損している場合や、読み取る対応記録が破損している場合は読み取りエラーを示す。旧診断ログや旧 render snapshot を現行経路へ代用しない。
 
@@ -494,7 +494,7 @@ tracker snapshot の比較は、timeline scrubber の操作や playback tick の
 
 ### 異なる更新周期の保持と対応記録
 
-診断標本を含む複数ファイルの再生位置は diagnostics sample tick で進む。`Vision Input` と `ibis tracker` は各 diagnostics sample tick に保存された未加工入力・追跡結果の概要を使い、ER-FORCE のように外部トラッカーがより高頻度でも、外部側の受信時点だけを replay timeline へ追加しない。外部トラッカーは選択中の diagnostics sample tick に対応する保存済みの alignment sidecar、またはその時点以前の latest-before snapshot を描画・比較へ使う。
+診断標本を含む複数ファイルの再生位置は diagnostics sample tick で進む。`Vision Input` と `ibis tracker` は各 diagnostics sample tick に保存された未加工入力・追跡結果の概要を使い、ER-FORCE のように外部トラッカーがより高頻度でも、replay timeline の選択軸は diagnostics sample tick を維持する。外部トラッカーは選択中の diagnostics sample tick に対応する保存済みの alignment sidecar、またはその時点以前の latest-before snapshot を描画・比較へ使う。
 
 既存の alignment sidecar がある場合は、外部トラッカーを含む tracker source snapshot を診断側の選択時点へ対応付ける補助索引として読む。現行ホストで新たに生成する契約ではない。高頻度な外部トラッカーの各 tracker snapshot は失わず保存するが、新規記録の replay timeline の選択軸は diagnostics sample sidecar とし、`Vision Input` / `ibis tracker` を render snapshot から復元するためには使わない。
 
@@ -595,7 +595,7 @@ Field source の選択肢は次の通りとする。
 
 重ね表示の切り替えは、フィールド表示領域の見出し行へ置く。左右の表示元選択は維持し、表示方式は、`Split` / `Overlay` を選ぶ操作部または同等の二択操作で、フィールド表示領域全体を切り替える。`Split` は現行どおり左右のフィールドを並べ、`Overlay` は同じ左右の選択結果を `Layer A` / `Layer B` として 1 枚のフィールドに重ねる。`Tracker Comparison` 領域の折りたたみ状態とは独立させ、折りたたみ中も表示方式の切り替え、左右の選択欄、重ね表示の凡例と表示・非表示操作を使えるようにする。
 
-重ねる対象は追加の複数選択ではなく、現在の左右のフィールド表示の 2 つの表示元に限定する。既定は左 `Vision Input`、右が自前トラッカーの出力であるため、初期の重ね表示は両者の重ね合わせになる。`External`、`Unknown`、source label は `TRACKER-056` の `TrackerDiagnosticsFieldSourceFrame` を使い、従来の複数ファイル記録では選択時点以前の最新の受信を使い、既存の対応記録があれば優先する。`All` は引き続き使わない。左右が同じ表示元なら 1 層として扱い、凡例に同一の表示元であることを示す。
+重ねる対象は現在の左右のフィールド表示の 2 つの表示元に限定する。既定は左 `Vision Input`、右が自前トラッカーの出力であるため、初期の重ね表示は両者の重ね合わせになる。`External`、`Unknown`、source label は `TRACKER-056` の `TrackerDiagnosticsFieldSourceFrame` を使い、従来の複数ファイル記録では選択時点以前の最新の受信を使い、既存の対応記録があれば優先する。`All` は引き続き使わない。左右が同じ表示元なら 1 層として扱い、凡例に同一の表示元であることを示す。
 
 色分けは表示層の識別用であり、黄色・青色チームの意味を置き換えない。最小仕様では、`Layer A` をシアン系の線と表示名、`Layer B` をマゼンタ系の線と表示名とし、ロボット本体の黄色・青色の塗りは維持する。ボールは層の色の円形の目印または線で区別する。重なりを読めるように、`Layer B` は破線または半透明の線を使う。凡例は重ねたフィールドの近くへ置き、各層の表示名、source role / source label、状態、対応付けの時刻差または推定比較の時刻差、記録件数または描画対象数を最小限表示する。
 
@@ -624,19 +624,19 @@ Field source の選択肢は次の通りとする。
 
 - DC-01：CaptureOn 中に見えている追跡パケットを、自前のパケットも除外せず補助 JSONL ファイルに保存できる。
 - DC-02：トラッカーの受信処理は起動時に解決した自前トラッカーの送信先を既定で監視し、`Tracker:Receive:MulticastAddress` / `Port` の指定時は受信処理独自の受信先を監視できる。
-- DC-03：旧 CaptureOn を使用していた当時のホストでは、キャプチャー本体、記録情報、診断標本、受信した追跡パケットの状態記録が、一つの記録単位の保存先にまとまる。録画を開始し直すと別フォルダに分かれる。旧診断ログ、描画記録、対応記録の同時生成は、この旧経路でも要件としない。
+- DC-03：旧 CaptureOn を使用していた当時のホストでは、キャプチャー本体、記録情報、診断標本、受信した追跡パケットの状態記録が、一つの記録単位の保存先にまとまる。録画を開始し直すと別フォルダに分かれる。この旧経路の必須生成物は前述の記録に限る。
 - DC-04：記録情報から保存先と各記録への相対パスを辿れる。参照情報と実ファイルの存在を区別し、旧形式の参照があっても生成済みとは扱わない。
 - DC-05：Capture Off から再度記録を開始するときに、session folder とスナップショットの書き込み処理が切り替わり、前のフォルダへ追記しない。
 - DC-06：他のトラッカーが存在しない新規記録でも diagnostics sample sidecar を作成でき、`Vision Input` / `ibis tracker` を同じ diagnostics sample tick から再生できる。旧 render snapshot だけの記録は機能制限付きの旧形式として扱う。
 - DC-07：旧診断ログ・旧 render snapshot の補助ファイルは現行の比較再生へ代用しない。diagnostics sample sidecar がある最新経路では `Vision Input` / `ibis tracker` を diagnostics sample tick の採取記録から復元し、tracker snapshot の記録がある場合は外部トラッカーの比較情報を追加する。既存の alignment sidecar があれば優先するが、新規生成を必須としない。
-- DC-08：外部トラッカーの状態記録を `Tracker.CaptureReplay` の CLI 出力で読み戻し、`/diagnostics` の `Tracker Comparison` 領域と再生機能で選択時点の比較を表示できる。CLI の旧診断行を基準とする比較は従来の複数ファイル記録の要件ではない。
+- DC-08：外部トラッカーの状態記録を `Tracker.CaptureReplay` の CLI 出力で読み戻し、`/diagnostics` の `Tracker Comparison` 領域と再生機能で選択時点の比較を表示できる。CLI の旧診断行を基準とする比較は、従来の複数ファイル記録の要件外とする。
 - DC-09：`/diagnostics` の左右のフィールド表示で `Vision Input`、`ibis tracker`、`External`、`Unknown`、source label を選択でき、既定は左 `Vision Input`、右 `ibis tracker` とする。新規記録の既定2表示元は diagnostics sample sidecar の同一 diagnostics sample tick から復元される。
 - DC-10：`Tracker Comparison` 領域を折りたたんでも、Field source selector とフィールド描画を使える。
 - DC-11：`/diagnostics` の重ね表示方式で、左右の選択欄の2つの表示元を同じフィールドへ重ね、層ごとの色分け、凡例、表示・非表示を確認できる。
 - DC-12：外部トラッカーが diagnostics sample tick より高頻度でも、診断標本を含む複数ファイルの再生位置は diagnostics sample tick で進む。外部トラッカーは選択中の diagnostics sample tick に対応する alignment sidecar、または選択時点以前の latest-before snapshot として表示・比較する。
 - DC-13：等倍速の `Play` は毎秒30回相当の表示更新で、wall-clock の経過時間に対応する最新の replay timeline tick へ追従し、高頻度な更新を全件逐次描画して遅れ続けない。
 - DC-14：再生 UI は再生・早送り・停止の従来のボタン配置を持ち、速度選択側に `等倍速`、`4x`、`16x`、`64x` の小さなタブを表示する。
-- DC-15：従来形式の診断標本と追跡パケットの状態記録から、選択時点以前の同じ表示元の最新状態を選べる。既存の対応記録がある場合の読み取りと、対応記録を直接書く旧形式用部品の契約は別であり、当時のホストへの生成の組み込みを要件としない。
+- DC-15：従来形式の診断標本と追跡パケットの状態記録から、選択時点以前の同じ表示元の最新状態を選べる。既存の対応記録がある場合の読み取りと、対応記録を直接書く旧形式用部品の契約は別であり、この受け入れ条件は既存記録の読み取りと旧形式用部品の契約を対象とする。
 - DC-16：再生位置のドラッグ、再生更新、表示元変更で、追跡パケットや対応付けの補助 JSONL ファイル全体を再読込しない。
 
 ## テスト内容：旧 CaptureOn の複数ファイル形式
