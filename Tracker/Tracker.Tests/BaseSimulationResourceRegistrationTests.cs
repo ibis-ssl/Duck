@@ -683,14 +683,11 @@ public sealed class BaseSimulationResourceRegistrationTests
     [InlineData(true, null, "record:=false")]
     [InlineData(true, "false", "record:=false")]
     [InlineData(true, "true", "record:=true")]
-    [InlineData(true, null, "record:=false", true)]
-    [InlineData(true, "true", "record:=true", true)]
     public async Task BaseRegistrationUsesDcpOwnedContainerResourcesForTheSelectedSimulationServices(
-        bool windowsCompose, string? craneRecordingOverride, string? expectedCraneRecordingArgument, bool common = false)
+        bool windowsCompose, string? craneRecordingOverride, string? expectedCraneRecordingArgument)
     {
         var builder = DistributedApplication.CreateBuilder([]);
-        var feedback = common ? Duck.Testing.AppHost.WindowsMatchFeedback.Common128 : Duck.Testing.AppHost.WindowsMatchFeedback.Legacy;
-        var images = Duck.Testing.AppHost.FixedMatchDocker.ResolveWindowsMatchImages(feedback, null);
+        var images = Duck.Testing.AppHost.FixedMatchDocker.ResolveWindowsMatchImages(null);
         using var matchConfiguration = new ConfigurationManager();
         if (craneRecordingOverride is not null)
             matchConfiguration.AddCommandLine([$"--{AppHostYaml.WindowsMatchCraneRecordingEnabledKey}={craneRecordingOverride}"]);
@@ -714,12 +711,12 @@ public sealed class BaseSimulationResourceRegistrationTests
                 builder,
                 new BaseSimulationRegistrationOptions(
                     "12346",
-                    images.Simulator,
+                    windowsCompose ? images.Simulator : FixedMatchDocker.SimulatorTag,
                     "2020B",
                     "None",
                     "yellow",
                     windowsCompose ? images.Crane : FixedMatchDocker.CraneTag,
-                    images.Cm4,
+                    windowsCompose ? images.Cm4 : FixedMatchDocker.Cm4Tag,
                     "visibility_graph",
                     "base-test-" + Guid.NewGuid().ToString("N"),
                     "crane",
@@ -736,7 +733,7 @@ public sealed class BaseSimulationResourceRegistrationTests
                     ComposeStack: compose,
                     WindowsMatchGameControllerMounts: mounts,
                     HostRuntimeProfile: windowsCompose,
-                    WindowsFeedback: feedback,
+                    StandardWindowsMatch: windowsCompose,
                     WindowsMatchCraneRecordingEnabled: WindowsDevelopmentMatchInputs.ReadCraneRecordingEnabled(matchConfiguration)),
                 _ => AddDuck(builder),
                 _ => { },
@@ -750,12 +747,12 @@ public sealed class BaseSimulationResourceRegistrationTests
                 Assert.Equal("tigersmannheim/sumatra:latest", services["tigers-blue"].Image);
                 Assert.Equal("tigersmannheim/auto-referee:latest", services["autoref-tigers"].Image);
                 var yaml = compose.RenderYaml();
-                var craneReference = common ? "ghcr.io/ibis-ssl/crane:match-20ea45aa78a973d7e7accabe59296f800bfa986c" : "ghcr.io/ibis-ssl/crane:scenario-develop";
+                const string craneReference = "ghcr.io/ibis-ssl/crane:match-20ea45aa78a973d7e7accabe59296f800bfa986c";
                 Assert.Equal(craneReference, services["crane"].Image);
                 Assert.Contains(services["crane"].Command,
                     command => command.EndsWith($" {expectedCraneRecordingArgument}", StringComparison.Ordinal));
                 Assert.Contains(craneReference, yaml);
-                var options = Launcher.Options.Parse(common ? ["--play-match", "--feedback-profile", "common128"] : ["--play-match"]);
+                var options = Launcher.Options.Parse(["--play-match"]);
                 var pulled = Launcher.BuildWindowsMatchPullCommands(options).Select(cmd => cmd[^1]).ToArray();
                 foreach (var service in new[] { "simulator", "cm4-sim", "crane" }) Assert.Contains(services[service].Image!, pulled);
                 Assert.Contains("--aiBlue", yaml);
@@ -784,32 +781,20 @@ public sealed class BaseSimulationResourceRegistrationTests
                 Assert.Contains("/Sumatra/config/moduli/simulation_protocol.xml", yaml);
                 Assert.Contains("/config/moduli/autoreferee.xml", yaml);
                 Assert.Contains("224.5.23.2:11010", yaml);
-                Assert.Equal(common ? "12400" : "12345", services["crane"].Environment["CRANE_TARGET_PORT"]);
+                Assert.Equal("12400", services["crane"].Environment["CRANE_TARGET_PORT"]);
                 var cm4 = services["cm4-sim"].Command;
                 Assert.Contains(cm4.Zip(cm4.Skip(1)), pair => pair == ("--multicast-if", "127.0.0.1"));
                 Assert.Contains(cm4.Zip(cm4.Skip(1)), pair => pair == ("--feedback-port-base", "50100"));
-                if (common)
-                {
-                    Assert.Contains(cm4.Zip(cm4.Skip(1)), pair => pair == ("--in-port-base", "12400"));
-                    Assert.DoesNotContain("--in-port", cm4);
-                    Assert.DoesNotContain("--feedback-relay-port-base", cm4);
-                    Assert.DoesNotContain("feedback_format:=", yaml);
-                    Assert.Equal("port", services["crane"].Environment["CRANE_TRACKER_SOURCE"]);
-                    Assert.True(services["crane"].SharesOwnerNamespace);
-                    Assert.True(services["simulator"].SharesOwnerNamespace);
-                    Assert.False(services["cm4-sim"].SharesOwnerNamespace);
-                    var simulator = services["simulator"].Command;
-                    Assert.Contains(simulator.Zip(simulator.Skip(1)), pair => pair == ("--ibis-feedback-format", "common"));
-                }
-                else
-                {
-                    Assert.Contains(cm4.Zip(cm4.Skip(1)), pair => pair == ("--in-port", "12345"));
-                    Assert.Contains("feedback_format:=legacy", yaml);
-                    Assert.DoesNotContain("CRANE_TRACKER_SOURCE", services["crane"].Environment.Keys);
-                    Assert.Contains("--feedback-relay-port-base", yaml);
-                    Assert.Contains("50800", yaml);
-                    Assert.DoesNotContain("--ibis-feedback-format", services["simulator"].Command);
-                }
+                Assert.Contains(cm4.Zip(cm4.Skip(1)), pair => pair == ("--in-port-base", "12400"));
+                Assert.DoesNotContain("--in-port", cm4);
+                Assert.DoesNotContain("--feedback-relay-port-base", cm4);
+                Assert.DoesNotContain("feedback_format:=", yaml);
+                Assert.Equal("port", services["crane"].Environment["CRANE_TRACKER_SOURCE"]);
+                Assert.True(services["crane"].SharesOwnerNamespace);
+                Assert.True(services["simulator"].SharesOwnerNamespace);
+                Assert.False(services["cm4-sim"].SharesOwnerNamespace);
+                var simulator = services["simulator"].Command;
+                Assert.Contains(simulator.Zip(simulator.Skip(1)), pair => pair == ("--ibis-feedback-format", "common"));
                 Assert.Contains("<staticHostname>127.0.0.1</staticHostname>", File.ReadAllText(Path.Combine(fixtureRoot, "sumatra-user.xml")));
                 foreach (var role in new[] { "tigers-blue", "autoref-tigers" })
                 {

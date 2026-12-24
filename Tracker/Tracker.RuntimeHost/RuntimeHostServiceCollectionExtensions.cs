@@ -29,6 +29,7 @@ public static class RuntimeHostServiceCollectionExtensions
             .Validate(
                 options => options.OperationLoopIntervalMilliseconds > 0,
                 "RuntimeHost:OperationLoopIntervalMilliseconds must be greater than 0.")
+            .Validate(options => Enum.IsDefined(options.PublicationMode), "Unknown RuntimeHost:PublicationMode.")
             .ValidateOnStart();
         services
             .AddOptions<RuntimeVisionReceiverOptions>()
@@ -73,7 +74,12 @@ public static class RuntimeHostServiceCollectionExtensions
             var resolvedOptions = serviceProvider.GetRequiredService<TrackerRuntimeResolvedOptions>();
             return new UdpTrackerPacketPublisher(resolvedOptions.PublisherOptions);
         });
-        services.AddSingleton<TrackerCoordinator>();
+        services.AddSingleton(sp => new TrackerCoordinator(
+            sp.GetRequiredService<ITrackerEngine>(), sp.GetRequiredService<TrackerPacketGenerator>(),
+            sp.GetRequiredService<TrackerRuntimeResolvedOptions>(), sp.GetRequiredService<TrackedSnapshotStore>(),
+            sp.GetRequiredService<ITrackerPacketPublisher>(), sp.GetServices<ITrackerObserver>(),
+            periodicPublication: sp.GetRequiredService<IOptions<RuntimeHostOptions>>().Value.PublicationMode == TrackerPublicationMode.Periodic,
+            clock: sp.GetRequiredService<TimeProvider>()));
         services.TryAddSingleton<TimeProvider>(TimeProvider.System);
         services.AddSingleton(serviceProvider => new ServiceReceiveDiagnostics(
             ServiceReceiveDiagnostics.ParseIdentity(

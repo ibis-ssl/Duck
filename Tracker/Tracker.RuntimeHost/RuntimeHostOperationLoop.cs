@@ -91,7 +91,8 @@ public sealed class RuntimeHostOperationLoop
             {
                 try
                 {
-                    var result = trackerCoordinator.ProcessPacket(packet.Packet, packet.ReceivedAt);
+                    var result = trackerCoordinator.ProcessPacket(packet.Packet, packet.ReceivedAt,
+                        monotonicReceivedTimestamp: packet.MonotonicReceivedTimestamp);
                     if (packet.Packet.Geometry is { } geometry)
                     {
                         lastAppliedGeometry = geometry.Clone();
@@ -108,6 +109,15 @@ public sealed class RuntimeHostOperationLoop
             }
 
             return true;
+        }
+    }
+
+    internal void PublishPeriodic()
+    {
+        lock (gate)
+        {
+            if (resolvedOptions.Enabled)
+                trackerCoordinator.PublishPeriodic();
         }
     }
 

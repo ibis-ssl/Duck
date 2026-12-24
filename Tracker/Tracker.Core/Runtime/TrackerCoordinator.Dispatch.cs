@@ -17,9 +17,11 @@ public sealed partial class TrackerCoordinator
             switch (emittedEvent.Kind)
             {
                 case TrackerEventKind.ProfileSwitched:
+                    elapsedMinusVisionNs = null;
                     ApplyProfileSwitch(emittedEvent.ProfileName ?? currentSettings.ProfileName);
                     break;
                 case TrackerEventKind.GeometryReset:
+                    elapsedMinusVisionNs = null;
                     snapshotStore.ClearLatestFrame();
                     NotifyObservers(observer => observer.OnGeometryReset());
                     break;
@@ -27,7 +29,7 @@ public sealed partial class TrackerCoordinator
                     if (TryGetFrame(framesByNumber, emittedEvent.FrameNumber, out var committedFrame))
                     {
                         snapshotStore.UpdateLatestFrame(committedFrame, receivedAt);
-                        PublishFrame(committedFrame);
+                        if (!periodicPublication) PublishFrame(committedFrame);
                         NotifyObservers(observer => observer.OnWorldFrameCommitted(committedFrame));
                     }
 

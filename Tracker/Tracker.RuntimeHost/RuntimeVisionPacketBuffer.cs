@@ -5,8 +5,9 @@ namespace Tracker.RuntimeHost;
 /// <summary>
 /// Vision の未処理分を保持し、受信時に追跡処理を起こす。
 /// </summary>
-public sealed class RuntimeVisionPacketBuffer
+public sealed class RuntimeVisionPacketBuffer(TimeProvider? timeProvider = null)
 {
+    private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
     private readonly object gate = new();
     // 通知は未処理分があるという合図だけ。受信側で追跡を実行せず、連続した通知は一つにまとめる。
     private readonly Channel<bool> available = Channel.CreateBounded<bool>(1);
@@ -34,7 +35,10 @@ public sealed class RuntimeVisionPacketBuffer
 
         lock (gate)
         {
-            var runtimePacket = new RuntimeVisionPacket(packet.Clone(), receivedAt, recordingPacket);
+            var runtimePacket = new RuntimeVisionPacket(packet.Clone(), receivedAt, recordingPacket)
+            {
+                MonotonicReceivedTimestamp = clock.GetTimestamp(),
+            };
             RuntimeVisionPacket? replacedPacket;
             if (packet.Detection is not null)
             {
@@ -137,6 +141,9 @@ public sealed class RuntimeVisionPacket
     /// RuntimeHost receiver が packet を受信した時刻。
     /// </summary>
     public DateTimeOffset ReceivedAt { get; }
+
+    // UTC は録画用。周期予測には受信から取り出しまでの待ちを含む単調時計を使う。
+    internal long? MonotonicReceivedTimestamp { get; init; }
 
     internal RuntimeMatchRecordingPacket? RecordingPacket { get; }
 }

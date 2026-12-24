@@ -5,18 +5,30 @@ namespace Tracker.RuntimeHost;
 /// </summary>
 public sealed class RuntimeHostOptions
 {
+    /// <summary>追跡状態の送信契機。起動時に選ぶ。</summary>
+    public TrackerPublicationMode PublicationMode { get; init; } = TrackerPublicationMode.Periodic;
+
     /// <summary>
     /// RuntimeHost 設定 section 名。
     /// </summary>
     public const string SectionName = "RuntimeHost";
 
     /// <summary>
-    /// 受信がない間も設定の変更を確認する既定の間隔（ミリ秒）。
+    /// 定期配信と設定確認の既定の間隔（ミリ秒）。
     /// </summary>
-    public const int DefaultOperationLoopIntervalMilliseconds = 16;
+    public const int DefaultOperationLoopIntervalMilliseconds = 10;
 
     /// <summary>
-    /// 設定の変更を確認する間隔（ミリ秒）。Vision の取り出しはこの周期を待たない。
+    /// 定期配信と設定確認の間隔（ミリ秒）。Vision の取り出しはこの周期を待たない。
     /// </summary>
     public int OperationLoopIntervalMilliseconds { get; init; } = DefaultOperationLoopIntervalMilliseconds;
+}
+
+/// <summary>RuntimeHost から公式トラッカーパケットを送信する契機。</summary>
+public enum TrackerPublicationMode
+{
+    /// <summary>受信済みの状態をタイマーの時刻に予測して配信する。</summary>
+    Periodic,
+    /// <summary>撮影から追跡結果が確定した時点で、そのまま配信する。</summary>
+    CameraArrival
 }

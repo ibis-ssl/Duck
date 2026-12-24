@@ -113,28 +113,24 @@ dotnet run --file scripts/start-duck-simulation.cs
 
 Linux 内で受信を確認済みの構成は `--helper-free-compose` で選ぶ。`--persistent` も既存の Linux 内構成を選び、同じ構成 ID で再起動と停止を管理する。AppHost を直接起動する場合の構成選択は従来どおりとする。
 
-### Windows 標準試合で機体フィードバックを選ぶ
+### Windows 標準試合の機体帰還
 
-`--play-match` の既定は `legacy` です。`--feedback-profile legacy` と明記しても同じ構成です。128 バイトの共通形式を試すときだけ、リポジトリの最上位で次を実行します。
-
-```powershell
-dotnet run --file scripts/start-duck-simulation.cs -- --play-match --feedback-profile common128
-```
+`--play-match` は 128 バイトの共通形式を使います。通信の形式と経路は、仕様書の[共通帰還のパケット仕様](https://github.com/ibis-ssl/specs/blob/7ddd276b7c3287ea506cda1faeb7ad1241aaef00/common/feedback_packet.md)、[購読](https://github.com/ibis-ssl/specs/blob/7ddd276b7c3287ea506cda1faeb7ad1241aaef00/common/feedback_subscription.md)、[シミュレーション](https://github.com/ibis-ssl/specs/blob/7ddd276b7c3287ea506cda1faeb7ad1241aaef00/pc/simulation.md#ポート)に従います。
 
 起動ツールと AppHost は、Simulator、CM4、Crane の対応イメージを一組で選びます。対応する版は [起動ツール](../scripts/start-duck-simulation.cs) の `ResolveWindowsMatchImages` を参照してください。表の通信は Docker 内で完結します。Windows とのビジョン・トラッカー転送の設定は変えません。
 
-| 経路 | `legacy`（既定） | `common128`（明示） |
-| --- | --- | --- |
-| Crane の指令を CM4 が受信 | `12345/UDP` | `12400 + 機体 ID` の UDP ポート |
-| Simulator から CM4 への応答 | `50100 + 機体 ID` | 128 バイトの共通形式を `50100 + 機体 ID` で受信 |
-| Crane から CM4 への購読 | なし | Crane の受信ソケットから `127.0.0.1:(12360 + 機体 ID)` に送信 |
-| CM4 から Crane への帰還 | `50800 + 機体 ID` へ再配信 | 購読元のソケット（`50900 + 機体 ID`）へ 128 バイトをユニキャスト |
+| 経路 | Docker 内の通信 |
+| --- | --- |
+| Crane の指令を CM4 が受信 | `12400 + 機体 ID` の UDP ポート |
+| Simulator から CM4 への応答 | 128 バイトの共通形式を `50100 + 機体 ID` で受信 |
+| Crane から CM4 への購読 | Crane の受信ソケットから `127.0.0.1:(12360 + 機体 ID)` に送信 |
+| CM4 から Crane への帰還 | 購読元のソケット（`50900 + 機体 ID`）へ 128 バイトをユニキャスト |
 
-`common128` の Crane は `CRANE_TRACKER_SOURCE=port` を使います。標準試合では `11010` に Duck だけが送り、TIGERs の追跡結果は別ポートです。購読には既存の共有ネットワーク名前空間を使い、Windows 側のポート追加は不要です。
+Crane は `CRANE_TRACKER_SOURCE=port` を使います。標準試合では `11010` に Duck だけが送り、TIGERs の追跡結果は別ポートです。購読には既存の共有ネットワーク名前空間を使い、Windows 側のポート追加は不要です。
 
-`--feedback-profile` は Windows 標準試合専用です。Docker 内の試合や Windows 診断との併用、値の不足や誤記、重複指定を拒否します。
+#### 起動条件
 
-`common128` は、次の AppHost 設定のいずれかが `true` の場合に起動を拒否します。
+Windows 標準試合は、次の AppHost 設定のいずれかが `true` の場合に起動を拒否します。
 
 | 設定名 | 有効にする処理 |
 | --- | --- |
@@ -147,9 +143,9 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-match --feedback-pr
 
 環境変数では設定名の `:` を `__` に置き換えます。例えば `Testing__VisionSimulationOnly=true` が残っていると、AppHost は競合した設定名を表示し、資源を登録する前に停止します。別の構成に切り替えて続行しません。
 
-旧形式の強制指定、対応外のイメージも拒否します。
+対応している Simulator、CM4、Crane のイメージの組み合わせのみを使います。
 
-**Simulator 指令入力のポート**（`Testing:Simulator:IbisPort`、既定 `12346`）は、`common128` の共有ネットワークで次の固定 UDP と重複すると Docker の起動前に拒否します。
+**Simulator 指令入力のポート**（`Testing:Simulator:IbisPort`、既定 `12346`）は、共有ネットワークで次の固定 UDP と重複すると Docker の起動前に拒否します。
 
 | 用途 | 予約ポート |
 | --- | --- |
@@ -157,11 +153,9 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-match --feedback-pr
 | Simulator 制御、CM4 指令・設定・購読 | `10300–10302`、`12350`、`12360–12371`、`12400–12410` |
 | Simulator の帰還、Crane の機体状態・診断・駆動状態・購読返信 | `50100–50110`、`50200–50211`、`50300–50311`、`50400–50411`、`50900–50911` |
 
-範囲の末尾は、[CM4 の担当 ID（0～10）](https://github.com/ibis-ssl/crane/blob/20ea45aa/docker/scenario/docker-compose.yaml#L46-L53) と [Crane の受信 ID（11 を含む）](https://github.com/ibis-ssl/crane/blob/20ea45aa/crane_robot_receiver/src/robot_receiver_node.cpp#L443-L477) に合わせています。共通形式の CM4 指令は `12400 + ID` なので、従来の指令ポート `12345` は Simulator 入力に指定できます。Windows 側だけの `39109` や `39113`、TCP 専用ポートはこの UDP 検査の対象外です。`legacy` の起動条件は変えません。外部プロセスによる占有や OS が動的に選ぶポートの空きは保証しません。
+範囲の末尾は、[CM4 の担当 ID（0～10）](https://github.com/ibis-ssl/crane/blob/20ea45aa/docker/scenario/docker-compose.yaml#L46-L53) と [Crane の受信 ID（11 を含む）](https://github.com/ibis-ssl/crane/blob/20ea45aa/crane_robot_receiver/src/robot_receiver_node.cpp#L443-L477) に合わせています。共通形式の CM4 指令は `12400 + ID` なので、従来の指令ポート `12345` は Simulator 入力に指定できます。Windows 側だけの `39109` や `39113`、TCP 専用ポートはこの UDP 検査の対象外です。外部プロセスによる占有や OS が動的に選ぶポートの空きは保証しません。
 
-共通形式を選んだ実行の `startup-mode-*.txt` には `windows_match_feedback_profile=common128` が残ります。この記録は、実通信の成功を示しません。
-
-クラウドではイメージの選択、資源の登録、競合時の停止を確認しました。**未検証**なのは Windows Docker Desktop の標準試合です。対応する 3 イメージを同時に起動し、同じ機体 ID の Crane 指令、CM4 の受理、Crane の応答受信、生ビジョンで観測する機体の動きを、一つの試合で照合します。上の [Windows 標準試合の確認記録](#windows-標準試合の確認範囲) は、共通形式の検証結果ではありません。
+標準試合の `startup-mode-*.txt` には接続に使う形式（`windows_match_feedback_profile=common128`）が残ります。実通信は、同じ機体 ID の Crane 指令、CM4 の受理、Crane の応答受信、生ビジョンで観測する機体の動きを照合して確認します。
 
 ## 転送の契約
 
