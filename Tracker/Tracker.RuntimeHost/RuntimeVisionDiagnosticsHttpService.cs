@@ -77,7 +77,11 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
         snapshot.LatestFrame?.FrameNumber,
         snapshot.LatestFrame?.Robots.Count ?? 0,
         snapshot.LatestFrame?.Balls.Count ?? 0,
-        snapshot.ReceivedAt);
+        snapshot.ReceivedAt)
+    {
+        LatestPublishedFrameNumber = snapshot.LatestPublishedFrameNumber,
+        LastPublishedAt = snapshot.LastPublishedAt,
+    };
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
         executionFailure.RunServiceAsync(RunAsync, stoppingToken);
@@ -141,12 +145,12 @@ public sealed record RuntimeVisionHealthResponse(
 
 /// <summary>Tracker の出力件数と最新フレーム情報。</summary>
 /// <param name="ActiveProfileName">現在有効なプロファイル名。</param>
-/// <param name="PublishSuccessCount">送信に成功した累積件数。</param>
+/// <param name="PublishSuccessCount">publisher 呼出しの正常完了の累積件数。UDP 無効時も含む。</param>
 /// <param name="PublishFailureCount">送信に失敗した累積件数。</param>
-/// <param name="LatestFrameNumber">最新フレーム番号。</param>
+/// <param name="LatestFrameNumber">最新の観測確定フレーム番号。</param>
 /// <param name="LatestRobotCount">最新フレームに含まれるロボット数。</param>
 /// <param name="LatestBallCount">最新フレームに含まれるボール数。</param>
-/// <param name="LastFrameReceivedAt">最新フレームの受信時刻。</param>
+/// <param name="LastFrameReceivedAt">最新の観測確定フレームの受信時刻。</param>
 public sealed record RuntimeTrackerOutputHealth(
     string ActiveProfileName,
     long PublishSuccessCount,
@@ -154,4 +158,11 @@ public sealed record RuntimeTrackerOutputHealth(
     uint? LatestFrameNumber,
     int LatestRobotCount,
     int LatestBallCount,
-    DateTimeOffset? LastFrameReceivedAt);
+    DateTimeOffset? LastFrameReceivedAt)
+{
+    /// <summary>送信に成功した公式 Tracker パケットの最新フレーム番号。</summary>
+    public uint? LatestPublishedFrameNumber { get; init; }
+
+    /// <summary>最新 Tracker パケットの送信成功時刻。</summary>
+    public DateTimeOffset? LastPublishedAt { get; init; }
+}

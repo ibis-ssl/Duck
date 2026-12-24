@@ -70,6 +70,7 @@ public sealed partial class TrackerEngine
         maxSeenDetectionTimestampNs = null;
         lastAnnouncedBallFrame = null;
         pendingPrimaryBallId = null;
+        periodicRobots = null;
         cameraBallTrackStates.Clear();
         latestBallContactStates.Clear();
         contactCamera = null;

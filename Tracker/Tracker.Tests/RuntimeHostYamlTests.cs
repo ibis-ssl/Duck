@@ -39,7 +39,8 @@ public sealed class RuntimeHostYamlTests : IDisposable
             Assert.True(yaml.TryGet(key, out var actual), key);
             if (double.TryParse(expected, NumberStyles.Float, CultureInfo.InvariantCulture, out var number))
             {
-                Assert.Equal(number, double.Parse(actual!, CultureInfo.InvariantCulture));
+                Assert.Equal(key == "RuntimeHost:OperationLoopIntervalMilliseconds" ? 10d : number,
+                    double.Parse(actual!, CultureInfo.InvariantCulture));
             }
             else
             {
@@ -48,6 +49,7 @@ public sealed class RuntimeHostYamlTests : IDisposable
             Assert.Equal("appsettings.yaml", Path.GetFileName(yaml.Origin(key).File));
         }
 
+        Assert.Equal("Periodic", builder.Configuration["RuntimeHost:PublicationMode"]);
         foreach (var profile in new[] { "sim", "default", "fast" })
         {
             static string Resolve(IConfiguration config, string name)

@@ -91,7 +91,8 @@ internal static class PostGameTransport
     // Windows の時刻どうしだけを比較する。Linux で記録する Crane の時刻とは引き算しない。
     internal static bool IsNewVision(RuntimeVisionHealthResponse sample, DateTimeOffset boundary, DateTimeOffset now) =>
         sample.Diagnostics.LastReceivedAt > boundary && sample.Diagnostics.LastReceivedAt <= now &&
-        sample.TrackerOutput?.LastFrameReceivedAt > boundary && sample.TrackerOutput.LastFrameReceivedAt <= now;
+        sample.TrackerOutput?.LastFrameReceivedAt > boundary && sample.TrackerOutput.LastFrameReceivedAt <= now &&
+        sample.TrackerOutput.LastPublishedAt > boundary && sample.TrackerOutput.LastPublishedAt <= now;
 
     internal static void RequireAdvance(RuntimeVisionHealthResponse vision, WindowsMatchTrackerSample previous,
         WindowsMatchTrackerSample current)
@@ -100,7 +101,7 @@ internal static class PostGameTransport
             current is not { SourceName: "ibis", Uuid: "ibis" } ||
             !double.IsFinite(current.Timestamp) || current.Timestamp <= previous.Timestamp ||
             current.FrameNumber <= previous.FrameNumber ||
-            vision.TrackerOutput?.LatestFrameNumber is not { } sent || previous.FrameNumber < sent)
+            vision.TrackerOutput?.LatestPublishedFrameNumber is not { } sent || previous.FrameNumber < sent)
             throw new InvalidDataException("No advancing ibis frames after the post-game Vision observation.");
     }
 
@@ -175,8 +176,8 @@ internal static class PostGameTransport
         PostGameReceipt receipt, PostGameClock upper, DateTimeOffset last, RuntimeVisionHealthResponse visionAfter)
     {
         RequireAdvance(vision, trackerBaseline, finalTracker);
-        // RuntimeHost は送信前に同じ連番を保存する。後から読んだ番号より先の受信を根拠にしない。
-        if (visionAfter.TrackerOutput?.LatestFrameNumber is not { } latest || finalTracker.FrameNumber > latest)
+        // 周期配信でも、観測確定番号ではなく送信成功した公式パケットの連番と比較する。
+        if (visionAfter.TrackerOutput?.LatestPublishedFrameNumber is not { } latest || finalTracker.FrameNumber > latest)
             throw new InvalidDataException("The latest RuntimeHost frame does not cover the observed ibis frames.");
 
         if (lower.TimeNamespace != receipt.TimeNamespace || receipt.TimeNamespace != upper.TimeNamespace ||

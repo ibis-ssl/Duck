@@ -21,7 +21,8 @@ internal static class CaptureReplayRunner
         string? metadataPath = null,
         bool analyzeLatency = false,
         int maxLatencyFrames = 40,
-        bool includeTrackerSnapshots = true)
+        bool includeTrackerSnapshots = true,
+        FeedbackReplayComparison? feedbackComparison = null)
     {
         var engine = new TrackerEngine();
         var latencyAnalyzer = analyzeLatency ? new ReplayLatencyAnalyzer(settings, maxLatencyFrames) : null;
@@ -42,6 +43,7 @@ internal static class CaptureReplayRunner
             packetCount++;
             var packet = record.ParsePacket();
             latencyAnalyzer?.RecordInput(packetCount, record, packet);
+            feedbackComparison?.RecordInput(record, packet);
 
             if (packet.Detection is not null)
             {
@@ -57,6 +59,7 @@ internal static class CaptureReplayRunner
             foreach (var frame in result.CommittedFrames)
             {
                 latencyAnalyzer?.RecordCommittedFrame(packetCount, record.ReceivedAt, frame);
+                feedbackComparison?.Observe(frame);
                 var rawBallCount = ReplayFrameFormatter.CountRawBalls(frame);
                 var rawYellowCount = ReplayFrameFormatter.CountRawYellowRobots(frame);
                 var rawBlueCount = ReplayFrameFormatter.CountRawBlueRobots(frame);

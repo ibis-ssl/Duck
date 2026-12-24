@@ -171,6 +171,46 @@ public sealed class PostGameTransportTests
             next with { FrameNumber = 44 }));
     }
 
+    /// <summary>周期配信の観測確定番号と公式パケット番号が別系列でも、新しい送信だけを照合する。</summary>
+    [Fact]
+    public void PeriodicPublicationUsesOnlySuccessfulWireSequence()
+    {
+        var first = Health(frame: 6200, published: 3304);
+        var after = Health(vision: 5, tracker: 5, frame: 6523, published: 3609);
+        var baseline = Ibis with { FrameNumber = 3305 };
+        var final = Next with { FrameNumber = 3306 };
+        var receipt = Assert.IsType<PostGameReceipt>(PostGameTransport.ReadReceipt(Sample, Boundary));
+        var upper = Lower with { MonotonicNs = 3_000_000 };
+        PostGameTransportEvidence Confirm(RuntimeVisionHealthResponse start, RuntimeVisionHealthResponse end,
+            WindowsMatchTrackerSample a, WindowsMatchTrackerSample b) =>
+            PostGameTransport.Confirm(VerifiedReferee(), Start, start, a, b, Lower, receipt, upper, Start.AddSeconds(4), end);
+
+        Assert.Equal(3305u, Confirm(first, after, baseline, final).TrackerBaseline.FrameNumber);
+        Assert.Throws<InvalidDataException>(() => Confirm(first, after, baseline with { FrameNumber = 3303 }, final));
+        Assert.Throws<InvalidDataException>(() => Confirm(first, after, baseline, final with { FrameNumber = 360_000 }));
+        Assert.Throws<InvalidDataException>(() => Confirm(first, after, baseline, final with { FrameNumber = 3305 }));
+        Assert.Throws<InvalidDataException>(() => Confirm(first with { TrackerOutput = first.TrackerOutput! with { LatestPublishedFrameNumber = null } }, after, baseline, final));
+        Assert.Throws<InvalidDataException>(() => Confirm(first, after with { TrackerOutput = after.TrackerOutput! with { LatestPublishedFrameNumber = null } }, baseline, final));
+    }
+
+    /// <summary>生 Vision、観測確定時刻、送信成功時刻のいずれかが古い場合は終了後の新着に数えない。</summary>
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(3, false)]
+    public void PublishSuccessMustAlsoBeWithinWindowsBoundary(int seconds, bool accepted)
+    {
+        var health = Health();
+        Assert.Equal(accepted, PostGameTransport.IsNewVision(health with
+        {
+            TrackerOutput = health.TrackerOutput! with { LastPublishedAt = Start.AddSeconds(seconds) },
+        }, Start, Start.AddSeconds(2)));
+        Assert.False(PostGameTransport.IsNewVision(health with
+        {
+            TrackerOutput = health.TrackerOutput! with { LastPublishedAt = null },
+        }, Start, Start.AddSeconds(2)));
+    }
+
     /// <summary>中継の時計が異なる場合でも、受信前後の境界と世界モデルは Crane の時計だけで照合する。</summary>
     [Fact]
     public async Task BothClockBoundsBelongToCrane()
@@ -345,8 +385,9 @@ public sealed class PostGameTransportTests
         public override long GetTimestamp() => 100_000;
     }
 
-    private static RuntimeVisionHealthResponse Health(int vision = 1, int tracker = 1, uint frame = 41) =>
+    private static RuntimeVisionHealthResponse Health(int vision = 1, int tracker = 1, uint frame = 41, uint? published = null) =>
         new(17, true, new(null, "vision", 1, "", null, null, "127.0.0.1:1234", 17, 0,
             Start.AddSeconds(vision), TimeSpan.Zero, DiagnosticDecodeStatus.Succeeded, true, "Ready"), [])
-        { TrackerOutput = new("sim", 14, 0, frame, 1, 1, Start.AddSeconds(tracker)) };
+        { TrackerOutput = new("sim", 14, 0, frame, 1, 1, Start.AddSeconds(tracker))
+            { LatestPublishedFrameNumber = published ?? frame, LastPublishedAt = Start.AddSeconds(tracker) } };
 }

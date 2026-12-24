@@ -112,7 +112,7 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
         static bool IsOptionalIPv4(string? address) => string.IsNullOrWhiteSpace(address) || IsIPv4(address);
 
         if (vision.Port is < 1 or > 65535 || (receive.Enabled && receive.Port is < 1 or > 65535)
-            || host.OperationLoopIntervalMilliseconds <= 0
+            || host.OperationLoopIntervalMilliseconds <= 0 || !Enum.IsDefined(host.PublicationMode)
             || tracker.PublisherOptions.Port is < 1 or > 65535
             || !IsIPv4(tracker.PublisherOptions.MulticastAddress)
             || (vision.Enabled && (!IsIPv4(vision.MulticastAddress) || !IsIPv4(vision.ListenAddress)
@@ -174,7 +174,7 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
                     || (parent == typeof(TrackerObservationRegion) && expected == typeof(double))
                     => value.Integer.ToString(CultureInfo.InvariantCulture),
                 ScalarValueKind.Double when expected == typeof(double) => value.Double.ToString("R", CultureInfo.InvariantCulture),
-                ScalarValueKind.String when expected == typeof(string) => value.String,
+                ScalarValueKind.String when expected == typeof(string) || expected == typeof(TrackerPublicationMode) => value.String,
                 _ => throw new InvalidDataException()
             });
             var trace = resolved.Values[path];

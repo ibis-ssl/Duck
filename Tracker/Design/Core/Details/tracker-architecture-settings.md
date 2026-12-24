@@ -200,6 +200,8 @@ DebugHost の起動時に選ぶ設定と、実行中の切り替えで追跡・�
 
 ### 状態推定設定
 
+Vision 到着時と定期周期の選び方、および欠測時の位置差は [RuntimeHost の配信方式](../../RuntimeHost/tracker-publication-modes.md)にまとめる。下記の `Engine:PublishOnCameraArrival` はカメラ観測から追跡状態を作る時点を指定する。
+
 この表は [RuntimeHost の同梱設定](../../../Tracker.RuntimeHost/appsettings.yaml) に基づく。設定名は `Tracker:Profiles:<profile-name>` に続く。
 
 - RuntimeHost の `sim`：先行出力あり。10 ms 以内の後着を補正する。

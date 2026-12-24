@@ -22,7 +22,7 @@ AppHost は、得点検証時だけ、同じ Docker Engine と所有確認済み
 
 ## 同じ試行で終了後通信まで確認する
 
-下記の第1端末で、起動前に `$env:DUCK237_POST_GAME_TRANSPORT = "1"` も指定する。得点確定時の STOP と新しい POST_GAME のチーム・審判送信元を照合し、同じ所有コンテナで終了後の Vision → ibis Tracker → Crane → 次の Vision を観測する。結果の `verificationScope` は `score_and_post_game_transport`。通信まで成功したときだけ `postGameTransport` が `verified` になり、`postGameTransportEvidence` に時系列と配信元を保存する。試行後は第1端末で `Remove-Item Env:DUCK237_POST_GAME_TRANSPORT` を実行する。
+下記の第1端末で、起動前に `$env:DUCK237_POST_GAME_TRANSPORT = "1"` も指定する。得点確定時の STOP と新しい POST_GAME のチーム・審判送信元を照合し、同じ所有コンテナで終了後の Vision → ibis Tracker → Crane → 次の Vision を観測する。Vision の新着と観測確定時刻、Tracker の送信成功時刻 `trackerOutput.LastPublishedAt` を別々に確認し、Linux 側で受信した公式パケット番号は HTTP 診断の `trackerOutput.LatestPublishedFrameNumber`（成功した送信番号）と照合する。周期配信時に観測確定番号 `trackerOutput.LatestFrameNumber` と送信番号は別系列となる。従来の `PublishSuccessCount` は UDP 無効時の呼出し完了を含むため、実送信の証拠には送信番号・時刻を用いる。結果の `verificationScope` は `score_and_post_game_transport`。通信まで成功したときだけ `postGameTransport` が `verified` になり、`postGameTransportEvidence` に時系列と配信元を保存する。試行後は第1端末で `Remove-Item Env:DUCK237_POST_GAME_TRANSPORT` を実行する。
 
 ## AppHost の引き渡し契約
 

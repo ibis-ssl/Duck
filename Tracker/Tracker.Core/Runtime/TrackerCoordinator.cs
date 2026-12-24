@@ -6,6 +6,18 @@ namespace Tracker.Core;
 public sealed partial class TrackerCoordinator
 {
     private readonly object gate = new();
+    private readonly bool periodicPublication;
+    private readonly TimeProvider clock;
+    private readonly long clockOrigin;
+    private long? elapsedMinusVisionNs;
+    private const long ClockChangeThresholdNs = 100_000_000;
+    private const long ClockConfirmationNs = 250_000_000;
+    private long? pendingClockOffsetNs;
+    private long pendingClockSinceNs;
+    private long pendingClockLatestNs;
+    private int pendingClockSamples;
+    private long? lastQueryNs;
+    private uint periodicFrameNumber;
     private readonly ITrackerEngine engine;
     private readonly TrackerPacketGenerator packetGenerator;
     private readonly TrackedSnapshotStore snapshotStore;
@@ -30,9 +42,20 @@ public sealed partial class TrackerCoordinator
         TrackerRuntimeResolvedOptions resolvedOptions,
         TrackedSnapshotStore snapshotStore,
         ITrackerPacketPublisher publisher,
-        IEnumerable<ITrackerObserver> observers)
+        IEnumerable<ITrackerObserver> observers,
+        bool periodicPublication = false,
+        TimeProvider? clock = null)
     {
+        this.clock = clock ?? TimeProvider.System;
+        clockOrigin = this.clock.GetTimestamp();
+        this.periodicPublication = periodicPublication;
         this.engine = engine;
+        if (periodicPublication)
+        {
+            if (engine is not TrackerEngine tracker)
+                throw new ArgumentException("周期配信には現在時刻の照会に対応した TrackerEngine が必要です。", nameof(engine));
+            tracker.KeepPeriodicView = true;
+        }
         this.packetGenerator = packetGenerator;
         currentSettings = TrackerRuntimeOptionsCloner.CloneSettings(resolvedOptions.EngineSettings);
         currentPublisherOptions = TrackerRuntimeOptionsCloner.ClonePublisherOptions(resolvedOptions.PublisherOptions);
@@ -48,14 +71,37 @@ public sealed partial class TrackerCoordinator
     /// <summary>
     /// 受信 packet と任意の明示的 profile switch 要求を同じ lock 上で処理する。
     /// </summary>
+    /// <param name="packet">追跡に使う Vision パケット。</param>
+    /// <param name="receivedAt">記録と診断に残す受信 UTC。</param>
+    /// <param name="profileSwitchRequest">同じ更新で反映するプロファイル変更。</param>
+    /// <param name="monotonicReceivedTimestamp">同じ TimeProvider を使って受信時に採取した単調時刻。省略時は処理開始時刻。</param>
+    /// <returns>観測で確定したフレームと通知。</returns>
     public TrackerUpdateResult ProcessPacket(
         SSL_WrapperPacket? packet,
         DateTimeOffset receivedAt,
-        TrackerProfileSwitchRequest? profileSwitchRequest = null)
+        TrackerProfileSwitchRequest? profileSwitchRequest = null,
+        long? monotonicReceivedTimestamp = null)
     {
         lock (gate)
         {
-            return ExecuteUpdates(packet, receivedAt, profileSwitchRequest);
+            return ExecuteUpdates(packet, receivedAt, profileSwitchRequest, monotonicReceivedTimestamp);
+        }
+    }
+
+    private long ElapsedNs(long timestamp) => checked(clock.GetElapsedTime(clockOrigin, timestamp).Ticks * 100);
+
+    /// <summary>最後の観測を変更せず、送信時計と受信時計の対応から現在の予測を一件だけ配信する。</summary>
+    public void PublishPeriodic()
+    {
+        lock (gate)
+        {
+            if (!periodicPublication || elapsedMinusVisionNs is not long offset || engine is not TrackerEngine tracker ||
+                snapshotStore.GetSnapshot().LatestFrame is not { } observation) return;
+            var query = checked(ElapsedNs(clock.GetTimestamp()) - offset);
+            if (query < observation.DataTimestampNs || query <= lastQueryNs) return;
+            var frame = tracker.ProjectFrame(observation, query, ++periodicFrameNumber, currentSettings);
+            lastQueryNs = query;
+            PublishFrame(frame);
         }
     }
 
@@ -106,11 +152,49 @@ public sealed partial class TrackerCoordinator
         }
     }
 
+    private void ObserveVisionClock(SSL_DetectionFrame detection, long receptionNs, bool committed)
+    {
+        var sent = detection.TSent >= detection.TCapture && detection.TSent > 0 && double.IsFinite(detection.TSent)
+            ? detection.TSent : detection.TCapture;
+        if (!double.IsFinite(sent) || sent <= 0 || sent >= long.MaxValue / 1e9) return;
+        var offset = receptionNs - (long)Math.Round(sent * 1e9, MidpointRounding.AwayFromZero);
+        if (elapsedMinusVisionNs is not long current || offset - current < ClockChangeThresholdNs)
+        {
+            if (committed) elapsedMinusVisionNs = Math.Min(elapsedMinusVisionNs ?? offset, offset);
+            pendingClockOffsetNs = null;
+            return;
+        }
+
+        // 送信時計が戻った期間は Core が後着と判定する。時計差だけを独立に観測する。
+        // 一枚の遅着や別カメラの正常な時計によって旧対応を捨てない。
+        if (pendingClockOffsetNs is not long candidate ||
+            Math.Abs(offset - candidate) >= ClockChangeThresholdNs ||
+            receptionNs - pendingClockLatestNs > ClockConfirmationNs)
+        {
+            pendingClockOffsetNs = offset;
+            pendingClockSinceNs = receptionNs;
+            pendingClockLatestNs = receptionNs;
+            pendingClockSamples = 1;
+            return;
+        }
+
+        pendingClockOffsetNs = Math.Min(candidate, offset);
+        pendingClockLatestNs = receptionNs;
+        pendingClockSamples++;
+        if (pendingClockSamples >= 3 && receptionNs - pendingClockSinceNs >= ClockConfirmationNs)
+        {
+            elapsedMinusVisionNs = pendingClockOffsetNs;
+            pendingClockOffsetNs = null;
+        }
+    }
+
     private TrackerUpdateResult ExecuteUpdates(
         SSL_WrapperPacket? packet,
         DateTimeOffset receivedAt,
-        TrackerProfileSwitchRequest? explicitProfileSwitchRequest)
+        TrackerProfileSwitchRequest? explicitProfileSwitchRequest,
+        long? monotonicReceivedTimestamp = null)
     {
+        var reception = periodicPublication ? monotonicReceivedTimestamp ?? clock.GetTimestamp() : 0;
         isProcessingUpdate = true;
         try
         {
@@ -125,6 +209,8 @@ public sealed partial class TrackerCoordinator
                 var switchRequest = explicitProfileSwitchRequest ?? PromotePendingRequest();
                 var result = engine.Update(updatePacket, currentSettings, switchRequest);
                 DispatchResult(result, receivedAt);
+                if (periodicPublication && updatePacket?.Detection is { } detection)
+                    ObserveVisionClock(detection, ElapsedNs(reception), result.CommittedFrames.Count > 0);
 
                 committedFrames.AddRange(result.CommittedFrames);
                 emittedEvents.AddRange(result.EmittedEvents);
