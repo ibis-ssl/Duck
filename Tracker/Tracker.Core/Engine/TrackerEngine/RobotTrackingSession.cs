@@ -53,6 +53,16 @@ public sealed partial class TrackerEngine
             return copy;
         }
 
+        internal List<TrackedRobotState> Project(long timeNs, TrackerEngineSettings settings)
+        {
+            var robots = new List<TrackedRobotState>(tracks.Count);
+            if (PassesOutputVisibility(1, GetRobotOutputVisibilityThreshold(settings)))
+                foreach (var (key, track) in tracks)
+                    if (track.Project(timeNs) is { } state) robots.Add(ToRobot(key, state, 1, 1));
+            robots.Sort(TrackedRobotComparer.Instance);
+            return robots;
+        }
+
         internal long NextArrival() => ++arrivals;
 
         internal void Clear()
@@ -168,21 +178,16 @@ public sealed partial class TrackerEngine
                 {
                     return;
                 }
-                robots.Add(new TrackedRobotState
-                {
-                    Team = key.Team,
-                    RobotId = key.RobotId,
-                    XMm = state.X,
-                    YMm = state.Y,
-                    OrientationRad = state.Angle,
-                    VXMmPerS = state.Vx,
-                    VYMmPerS = state.Vy,
-                    AngularVelocityRadPerS = state.Omega,
-                    Visibility = visibility,
-                    Quality = quality,
-                });
+                robots.Add(ToRobot(key, state, visibility, quality));
             }
         }
+
+        private static TrackedRobotState ToRobot(RobotKey key, Kinematics state, float visibility, double quality) => new()
+        {
+            Team = key.Team, RobotId = key.RobotId, XMm = state.X, YMm = state.Y,
+            OrientationRad = state.Angle, VXMmPerS = state.Vx, VYMmPerS = state.Vy,
+            AngularVelocityRadPerS = state.Omega, Visibility = visibility, Quality = quality
+        };
 
         private bool IsNearAnotherNumber(uint number, RobotSample sample)
         {
