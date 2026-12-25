@@ -5,12 +5,10 @@ public sealed partial class TrackerEngine
     private readonly Dictionary<uint, long> periodicCameraTimes = [];
     private long? robotClockOriginNs;
     private RobotTrackingSession? periodicRobots;
+    private int? periodicDesiredRobotCamera;
 
     internal TrackerFrame ProjectFrame(TrackerFrame observed, long queryNs, long elapsedNs, uint number, TrackerEngineSettings settings)
     {
-        var robots = cameraUpdates
-            ? periodicRobots?.Project(checked(elapsedNs + robotClockOriginNs!.Value), settings) ?? []
-            : robotSession.Project(queryNs, settings);
         var balls = new List<TrackedBallState>(observed.Balls.Count);
         var dt = GetPredictionDeltaSeconds(observed.DataTimestampNs, queryNs);
         var halfLife = GetBallVisibilityHalfLifeSeconds(settings);
@@ -30,7 +28,14 @@ public sealed partial class TrackerEngine
                 IsFlying = ball.IsFlying
             });
         }
-        var primary = balls.FirstOrDefault()?.InternalTrackId;
+        var primaryBall = balls.FirstOrDefault();
+        // 主球に寄与するカメラが一意なら希望先を更新。無球や複数カメラの場合は直前の希望先を保持する。
+        if (cameraUpdates && primaryBall?.SourceCameraIds is { Count: 1 } cameras && cameras[0] <= int.MaxValue)
+            periodicDesiredRobotCamera = (int)cameras[0];
+        var robots = cameraUpdates
+            ? periodicRobots?.Project(checked(elapsedNs + robotClockOriginNs!.Value), settings, periodicDesiredRobotCamera) ?? []
+            : robotSession.Project(queryNs, settings);
+        var primary = primaryBall?.InternalTrackId;
         var retained = primary.HasValue && primary == observed.PrimaryBallTrackId;
         var contact = retained ? observed.LatestContact : null;
         if (contact is { IsInContact: true } && (queryNs - contact.LastContactTimestampNs > RecentContactWindowNs ||
