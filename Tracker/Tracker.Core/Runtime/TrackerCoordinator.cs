@@ -50,12 +50,8 @@ public sealed partial class TrackerCoordinator
         clockOrigin = this.clock.GetTimestamp();
         this.periodicPublication = periodicPublication;
         this.engine = engine;
-        if (periodicPublication)
-        {
-            if (engine is not TrackerEngine tracker)
-                throw new ArgumentException("周期配信には現在時刻の照会に対応した TrackerEngine が必要です。", nameof(engine));
-            tracker.KeepPeriodicView = true;
-        }
+        if (periodicPublication && engine is not TrackerEngine)
+            throw new ArgumentException("周期配信には現在時刻の照会に対応した TrackerEngine が必要です。", nameof(engine));
         this.packetGenerator = packetGenerator;
         currentSettings = TrackerRuntimeOptionsCloner.CloneSettings(resolvedOptions.EngineSettings);
         currentPublisherOptions = TrackerRuntimeOptionsCloner.ClonePublisherOptions(resolvedOptions.PublisherOptions);
@@ -97,9 +93,10 @@ public sealed partial class TrackerCoordinator
         {
             if (!periodicPublication || elapsedMinusVisionNs is not long offset || engine is not TrackerEngine tracker ||
                 snapshotStore.GetSnapshot().LatestFrame is not { } observation) return;
-            var query = checked(ElapsedNs(clock.GetTimestamp()) - offset);
+            var elapsed = ElapsedNs(clock.GetTimestamp());
+            var query = checked(elapsed - offset);
             if (query < observation.DataTimestampNs || query <= lastQueryNs) return;
-            var frame = tracker.ProjectFrame(observation, query, ++periodicFrameNumber, currentSettings);
+            var frame = tracker.ProjectFrame(observation, query, elapsed, ++periodicFrameNumber, currentSettings);
             lastQueryNs = query;
             PublishFrame(frame);
         }
@@ -210,7 +207,12 @@ public sealed partial class TrackerCoordinator
                 var result = engine.Update(updatePacket, currentSettings, switchRequest);
                 DispatchResult(result, receivedAt);
                 if (periodicPublication && updatePacket?.Detection is { } detection)
-                    ObserveVisionClock(detection, ElapsedNs(reception), result.CommittedFrames.Count > 0);
+                {
+                    var elapsed = ElapsedNs(reception);
+                    ObserveVisionClock(detection, elapsed, result.CommittedFrames.Count > 0);
+                    ((TrackerEngine)engine).ObservePeriodicRobots(detection, elapsed,
+                        switchRequest?.ResolvedBaseSettings ?? currentSettings);
+                }
 
                 committedFrames.AddRange(result.CommittedFrames);
                 emittedEvents.AddRange(result.EmittedEvents);

@@ -2,12 +2,15 @@ namespace Tracker.Core;
 
 public sealed partial class TrackerEngine
 {
-    internal bool KeepPeriodicView { get; set; }
+    private readonly Dictionary<uint, long> periodicCameraTimes = [];
+    private long? robotClockOriginNs;
     private RobotTrackingSession? periodicRobots;
 
-    internal TrackerFrame ProjectFrame(TrackerFrame observed, long queryNs, uint number, TrackerEngineSettings settings)
+    internal TrackerFrame ProjectFrame(TrackerFrame observed, long queryNs, long elapsedNs, uint number, TrackerEngineSettings settings)
     {
-        var robots = (periodicRobots ?? robotSession).Project(queryNs, settings);
+        var robots = cameraUpdates
+            ? periodicRobots?.Project(checked(elapsedNs + robotClockOriginNs!.Value), settings) ?? []
+            : robotSession.Project(queryNs, settings);
         var balls = new List<TrackedBallState>(observed.Balls.Count);
         var dt = GetPredictionDeltaSeconds(observed.DataTimestampNs, queryNs);
         var halfLife = GetBallVisibilityHalfLifeSeconds(settings);
