@@ -8,10 +8,11 @@ public static class RecordingMcapReplayContractValidator
     /// <summary>録画の実効設定と形状変更イベントが再現可能かを厳格に検査する。</summary>
     public static void Validate(RecordingMcapSnapshot recording) => Validate(recording, allowMissingAreaSelection: false);
 
+    /// <summary>録画形式に合う入力・設定・形状リセットの契約を検査する。</summary>
     internal static void Validate(RecordingMcapSnapshot recording, bool allowMissingAreaSelection)
     {
         var settingsByGeneration = ValidateInputContract(recording, allowMissingAreaSelection);
-        ValidateGeometryResetEvents(recording, settingsByGeneration);
+        if (!recording.IsSelectedWorld) ValidateGeometryResetEvents(recording, settingsByGeneration);
     }
 
     private static IReadOnlyDictionary<string, TrackerEngineSettings> ValidateInputContract(

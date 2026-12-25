@@ -8,7 +8,7 @@
 
 ![全体図上の担当範囲（入力・出力と通信経路）](../Figures/tracker-architecture-io-scope.dio.svg)
 
-両ホストから追跡へ入力を渡します。確定結果の保持、公式形式の配信、通知はそれぞれ別の宛先に届きます。
+現在の製品では RuntimeHost がビジョンを受信し、[ER-Force 方式で機体・球を追跡して周期配信](../../RuntimeHost/tracker-publication-modes.md#受信から公開まで)します。DebugHost は受信したビジョンと公式の追跡結果を表示・収録します。本書の入力バッファ、確定通知、DebugHost 内での追跡の図は、旧経路の設計記録です。
 
 ## 実装詳細
 
@@ -63,7 +63,7 @@
 
 `Tracker.Core` は `SSL_WrapperPacket` を入力として追跡し、内部状態から公式形式の `TrackerWrapperPacket` を生成して、注入された publisher に渡す。入力の UDP 受信やファイル記録、比較ログの保存・再生はホスト側の責務である。
 
-`Tracker.DebugHost` の受信パケット収録と CaptureOn 比較ログは [DebugHost / CLI / UI 詳細設計](../../DebugHost/debug-host-cli-ui-detail-design.md) を参照する。`Tracker.RuntimeHost` の試合録画は、1 試合を 1 本の MCAP に記録する契約であり、保存・通常再生・再計算の詳細は [試合録画と通常再生の設計](https://github.com/ibis-ssl/Duck/blob/e4b1ab13e615b5b35738c12f52a04e79fe454597/Tracker/Design/DebugHost/match-recording-design.md) を参照する。AppHost から起動する比較試験の設計は [トラッカー比較デバッグ設計](../../Testing/tracker-comparison-debug-design.md) を参照する。ホストごとの記録形式や再生規則は本書で重複定義しない。
+`Tracker.DebugHost` の受信パケット収録と CaptureOn 比較ログは [DebugHost / CLI / UI 詳細設計](../../DebugHost/debug-host-cli-ui-detail-design.md) を参照する。`Tracker.RuntimeHost` の試合録画は、1 試合を 1 本の MCAP に記録する契約であり、保存・通常再生・再計算の詳細は [試合録画と通常再生の設計](../../DebugHost/match-recording-design.md#通常再生と再計算) を参照する。AppHost から起動する比較試験の設計は [トラッカー比較デバッグ設計](../../Testing/tracker-comparison-debug-design.md) を参照する。ホストごとの記録形式や再生規則は本書で重複定義しない。
 
 ### 内部出力
 
@@ -144,7 +144,7 @@
 
 [契約テストの例](https://github.com/ibis-ssl/Duck/blob/62240b0342d57f5dcf18dec338b1ed98c3675589/Tracker/Tracker.Tests/Contracts/TrackerEngineGeometryProfileContractTests.cs#L133-L177)では、フィールドを 9000 × 6000 mm のまま、ゴール幅を 1800 → 2000 mm、奥行きを 180 → 240 mm に変更する。フィールドの長さ・幅のしきい値がどちらも 500 mm でも、この更新で初期化する。
 
-初期化時の扱いは次のとおり。
+現行の周期配信では、寸法変化で候補・未適用の観測・校正を初期化し、後続の受信入力を新しい世代に登録する。[形状更新時の処理](../../RuntimeHost/tracker-publication-modes.md#時計欠測geometry)を参照。以下は旧経路の初期化時の扱い。
 
 - `ClearPendingStateAndAdvanceLateCutoff` は各カメラのボール・ロボットの追跡状態、ボールの接触・場外退出・統合後の識別状態、継続中のキック、直前の主対象のボールを消去する。ボール追跡 ID の採番とキック停止判定の回数も初期化する
 - `TrackerCoordinator` は `GeometryReset` を受け、保存中の最新の `TrackerFrame` と受信時刻を消去する
@@ -155,7 +155,7 @@
 
 ### 入力から公開までの経路
 
-全体設計の受信から公開までのうち、DebugHost を例に、受信・記録と確定結果の公開の境界を示す。
+この図と対応表は、DebugHost が受信から追跡・公開まで担っていた時点の実装を示す。現行の追跡・公開は RuntimeHost が担う。
 
 ![入力の受信、制御要求、確定結果の公開](../Figures/tracker-architecture-io.dio.svg)
 

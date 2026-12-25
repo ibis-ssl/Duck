@@ -11,12 +11,12 @@ public sealed class RuntimeHostOptions
     public const string SectionName = "RuntimeHost";
 
     /// <summary>
-    /// 受信がない間も設定の変更を確認する既定の間隔（ミリ秒）。
+    /// 定期配信と設定確認の既定の間隔（ミリ秒）。
     /// </summary>
-    public const int DefaultOperationLoopIntervalMilliseconds = 16;
+    public const int DefaultOperationLoopIntervalMilliseconds = 10;
 
     /// <summary>
-    /// 設定の変更を確認する間隔（ミリ秒）。Vision の取り出しはこの周期を待たない。
+    /// 定期配信と設定確認の間隔（ミリ秒）。Vision は受信順に保持し、この周期で追跡する。
     /// </summary>
     public int OperationLoopIntervalMilliseconds { get; init; } = DefaultOperationLoopIntervalMilliseconds;
 }

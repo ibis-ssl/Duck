@@ -155,9 +155,9 @@ static class Launcher
             else
                 await PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment);
 
-            var windowsMatchCraneTag = options.PlayMatch ? FixedMatchDocker.ResolveWindowsMatchCraneTag(
+            var windowsMatchCraneTag = options.PlayMatch ? FixedMatchDocker.ResolveWindowsMatchImages(
                 Environment.GetEnvironmentVariable("Testing__Crane__ImageTag") ??
-                Environment.GetEnvironmentVariable("Testing:Crane:ImageTag")) : null;
+                Environment.GetEnvironmentVariable("Testing:Crane:ImageTag")).Crane : null;
             WindowsMatchDockerSession? windowsMatchDocker = null;
             if (options.PlayMatch)
             {
@@ -193,6 +193,7 @@ static class Launcher
             await File.WriteAllLinesAsync(Path.Combine(artifactDirectory, $"startup-mode-{launchId}.txt"), startupLines, new UTF8Encoding(false));
 
             var appHostProject = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "Duck.Testing.AppHost.csproj");
+            appHostArguments = [.. appHostArguments, $"--Testing:WindowsMatch:StandardMatch={(options.PlayMatch ? "true" : "false")}"];
             if (windowsMatchCraneTag is not null)
                 appHostArguments = [.. appHostArguments, $"--Testing:Crane:ImageTag={windowsMatchCraneTag}"];
             var appHostExe = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0", "Duck.Testing.AppHost.exe");
@@ -210,7 +211,6 @@ static class Launcher
                 ["Testing__WindowsMatch__SourceCommit"] = options.PlayMatch || options.WindowsMatchDiagnostic ? sourceCommit : null,
                 ["Testing__WindowsMatch__CameraCount"] = options.PlayMatch ? options.CameraCount.ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
                 ["Testing__WindowsMatch__VisionNoise"] = options.PlayMatch ? options.VisionNoiseProfile : null,
-                ["Testing__WindowsMatch__LegacyFeedbackEnabled"] = options.PlayMatch ? "true" : null,
                 ["Testing__Compose__StandardBaseEnabled"] = options.DockerMatch || options.HostRuntime ? null : "true",
                 ["Testing__Crane__Planner"] = options.DockerMatch ? "rvo2" : "visibility_graph",
                 ["Testing__ContainerMode"] = "true",
@@ -2291,6 +2291,8 @@ static class Launcher
                 lines.AddRange([$"match_half_seconds={options.HalfSeconds}",
                     $"match_half_time_seconds={options.HalfTimeSeconds}",
                     $"match_maximum_duration_seconds={WindowsMatchTiming.MaximumSeconds(options.HalfSeconds, options.HalfTimeSeconds)}"]);
+            if (options.PlayMatch)
+                lines.Add("windows_match_feedback_profile=common128");
             lines.AddRange(RequiredProtoSubmodules.Select(submodule => $"proto_{submodule.Name}={submodule.Commit}"));
         }
         return [.. lines];
@@ -2305,7 +2307,7 @@ static class Launcher
     {
         if (options.PlayMatch)
         {
-            var settings = FixedMatchDocker.ResolveStandardImageSettings(_ => null) with { Crane = FixedMatchDocker.ResolveWindowsMatchCraneTag(craneTag) };
+            var settings = FixedMatchDocker.ResolveWindowsMatchImages(craneTag);
             foreach (var image in FixedMatchDocker.CreateConfiguredTagImages(settings))
                 yield return ["pull", "--platform", FixedMatchDocker.WindowsMatchPlatform, image.Reference];
         }
@@ -3037,12 +3039,13 @@ internal static class FixedMatchDocker
 {
     internal const string SimulatorTag = "a52b6bd";
     internal const string Cm4Tag = "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a";
-    internal static string ResolveWindowsMatchCraneTag(string? configured)
+    /// <summary>Windows 標準試合で共通形式の通信に対応したイメージを一組に揃えます。</summary>
+    internal static ImageSettings ResolveWindowsMatchImages(string? configuredCraneTag)
     {
-        var tag = configured ?? "scenario-develop";
-        if (!Regex.IsMatch(tag, @"\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\z", RegexOptions.CultureInvariant))
-            throw new InvalidDataException("Testing:Crane:ImageTag must be an image tag.");
-        return tag;
+        const string commonCrane = "match-20ea45aa78a973d7e7accabe59296f800bfa986c";
+        if (configuredCraneTag is not (null or commonCrane))
+            throw new InvalidDataException("The Windows standard match requires the Crane image that supports common feedback.");
+        return new("c7a7f7d", "5bd75c01a3bdb1aeacdf6a7e76524c623d841ba6", commonCrane, GameControllerTag);
     }
 
     internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d";

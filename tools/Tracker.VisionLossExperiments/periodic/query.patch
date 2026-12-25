@@ -1,0 +1,61 @@
+--- a/Tracker/Tracker.Core/Engine/TrackerEngine/CameraUpdates.cs
++++ b/Tracker/Tracker.Core/Engine/TrackerEngine/CameraUpdates.cs
+@@ -86,6 +86,7 @@
+             current.CommitGroup(groups[i], settings, frames, events, advanceOnly: true);
+         }
+         current.CommitGroup(groups[^1], settings, frames, events, arrival: arrival);
++        periodicSnapshot = current.robotSession;
+         nextCommittedFrameNumber = current.nextCommittedFrameNumber;
+         // 暫定の主球が確定済みの主球と異なる間は、通知も比較元の更新もしない。
+         // 後から同じ場外やキックが再び見えても、別の出来事として扱わない。
+--- a/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs
++++ b/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs
+@@ -76,6 +76,7 @@
+         latestBallLeftFieldStates.Clear();
+         mergedBallIdentityStates.Clear();
+         robotSession.Clear();
++        periodicSnapshot = null;
+         activeKickState = null;
+         lastCommittedPrimaryBall = null;
+         kickBelowStillMovingThresholdFrameCount = 0;
+--- a/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTrackingSession.cs
++++ b/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTrackingSession.cs
+@@ -6,6 +6,11 @@
+ {
+     private sealed record RobotKey(TrackerTeam Team, uint RobotId);
+     private readonly RobotTrackingSession robotSession;
++    private RobotTrackingSession? periodicSnapshot;
++
++    // Experimental query, only in the isolated patched build.
++    public (double X, double Y, double Speed, long ObservationNs)? QueryPeriodicRobot(TrackerTeam team, uint id, long nowNs)
++        => periodicSnapshot?.QueryPeriodicRobot(new RobotKey(team, id), nowNs);
+ 
+     // 比較時だけ、出力候補が今回実際に採用した撮影を通知する。
+     internal Action<RobotSample>? OnRobotObservation { get; init; }
+@@ -38,6 +43,16 @@
+         private long firstQueryNs;
+         private long arrivals;
+ 
++        internal (double X, double Y, double Speed, long ObservationNs)? QueryPeriodicRobot(RobotKey key, long nowNs)
++        {
++            if (!tracks.TryGetValue(key, out var current)) return null;
++            var copy = current.CopyForReplay();
++            copy.Expire(nowNs);
++            var (result, _) = copy.Step(nowNs, null, []);
++            if (result is not { } value) return null;
++            return (value.X, value.Y, double.Hypot(value.Vx, value.Vy), copy.OutputObservationNs);
++        }
++
+         internal RobotTrackingSession CopyForReplay()
+         {
+             var copy = new RobotTrackingSession(blocks, comparison)
+--- a/Tracker/Tracker.Core/Engine/RobotTracking/RobotTrackingPipeline.cs
++++ b/Tracker/Tracker.Core/Engine/RobotTracking/RobotTrackingPipeline.cs
+@@ -46,6 +46,7 @@
+     }
+ 
+     internal bool HasCandidates => candidates.Count != 0;
++    internal long OutputObservationNs => candidates[0].LastNs;
+ 
+     internal bool IsNearPublishedPosition(RobotSample sample)
+     {

@@ -147,7 +147,7 @@ public sealed class RuntimeVisionEventTests
         builder.Configuration["Tracker:Profiles:default:Engine:PublishOnCameraArrival"] = publishOnArrival.ToString();
         builder.Configuration["Tracker:Profiles:default:Engine:ReorderWindowNs"] = "10000000";
         builder.Configuration["Tracker:Profiles:default:Engine:MergeWindowNs"] = "0";
-        builder.Services.AddRuntimeHost(builder.Configuration);
+        builder.Services.AddHistoricalRuntimeHost(builder.Configuration, periodicPublication: false);
         if (errors is not null)
         {
             builder.Services.AddSingleton<ILogger<RuntimeHostLifecycleService>>(errors);

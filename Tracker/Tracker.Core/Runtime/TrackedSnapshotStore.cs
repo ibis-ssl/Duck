@@ -12,6 +12,7 @@ public sealed class TrackedSnapshotStore
     private long profileGeneration;
     private long publishSuccessCount;
     private long publishFailureCount;
+    private PublishedTrackerOutput? latestSelectedOutput;
 
     /// <summary>
     /// 初期 active profile 名を指定して snapshot store を作成する。
@@ -38,6 +39,7 @@ public sealed class TrackedSnapshotStore
                 publishFailureCount)
             {
                 ProfileGeneration = profileGeneration,
+                LatestSelectedOutput = latestSelectedOutput,
             };
         }
     }
@@ -103,9 +105,20 @@ public sealed class TrackedSnapshotStore
         }
     }
 
-    /// <summary>
-    /// tracker packet publish 失敗回数を 1 増やす。
-    /// </summary>
+    /// <summary>選択世界の周期結果を確定し、旧観測frameを混在させない。</summary>
+    internal void UpdateSelectedOutput(PublishedTrackerOutput? output, DateTimeOffset receivedAtUtc)
+    {
+        lock (gate)
+        {
+            latestSelectedOutput = output;
+            latestFrame = null;
+            receivedAt = output?.Payload is null ? null : receivedAtUtc;
+            if (output?.Outcome == SelectedPublicationOutcome.Sent) publishSuccessCount++;
+            if (output?.Outcome == SelectedPublicationOutcome.SendFailed) publishFailureCount++;
+        }
+    }
+
+    /// <summary>tracker packet publish 失敗回数を 1 増やす。</summary>
     public void RecordPublishFailure()
     {
         lock (gate)

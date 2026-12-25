@@ -73,7 +73,7 @@ public sealed class RuntimeMatchRecordingReviewRegressionTests
         Assert.Throws<InvalidDataException>(() => RecordingMcapReader.Read(badPath));
     }
 
-    /// <summary>再計算コマンドが正常な録画では成功し、遅れた入力の形状更新とリセットがともに欠けていれば例外または非ゼロの終了値で失敗することを確認します。</summary>
+    /// <summary>保存再生コマンドが正常な録画では成功し、遅れた入力の形状更新とリセットがともに欠けていれば失敗することを確認します。</summary>
     [Fact]
     public async Task NR17702_CliRejectsCompleteMcapWithBothLateGeometryEventsOmitted()
     {
@@ -86,13 +86,13 @@ public sealed class RuntimeMatchRecordingReviewRegressionTests
 
         using var output = new StringWriter();
         using var error = new StringWriter();
-        Assert.Equal(0, CaptureReplayCommand.Run(["--capture", intactPath, "--recalculate"], output, error));
+        Assert.Equal(0, CaptureReplayCommand.Run(["--capture", intactPath], output, error));
         output.GetStringBuilder().Clear();
         error.GetStringBuilder().Clear();
         int? exitCode = null;
         var failure = Record.Exception(() =>
         {
-            exitCode = CaptureReplayCommand.Run(["--capture", badPath, "--recalculate"], output, error);
+            exitCode = CaptureReplayCommand.Run(["--capture", badPath], output, error);
         });
         // The command may reject via InvalidDataException or a nonzero exit status,
         // but must not report a successful recomputation of the incomplete recording.
@@ -301,12 +301,9 @@ public sealed class RuntimeMatchRecordingReviewRegressionTests
             writer.Complete(StartTime.AddSeconds(1));
         }
 
-        using var output = new StringWriter();
-        using var error = new StringWriter();
-        Assert.Equal(0, CaptureReplayCommand.Run(["--capture", path, "--recalculate"], output, error));
-        Assert.Contains("settingsSource=recording generations=2", output.ToString(), StringComparison.Ordinal);
-        Assert.True(output.ToString().Contains($"committedFrames={liveFrames}", StringComparison.Ordinal),
-            $"Live engine committedFrames={liveFrames}; CLI output: {output}");
+        var oldRecording = RecordingMcapReader.Read(path);
+        Assert.Equal(2, oldRecording.EffectiveConfigurations.Count);
+        Assert.Equal(liveFrames, CaptureReplayRunner.Run(oldRecording, [], 0, 0).CommittedFrameCount);
     }
 
     /// <summary>記録領域の有無にかかわらず結果を絞り直さず、不明な世代だけを通知する。</summary>
@@ -352,8 +349,7 @@ public sealed class RuntimeMatchRecordingReviewRegressionTests
 
         if (missing.Length > 0)
         {
-            Assert.Throws<InvalidDataException>(() => CaptureReplayCommand.Run(
-                ["--capture", file, "--recalculate"], TextWriter.Null, TextWriter.Null));
+            Assert.Throws<InvalidDataException>(() => CaptureReplayRunner.Run(RecordingMcapReader.Read(file), [], 0, 0));
             var partial = Path.Combine(fixture.DirectoryPath, "recovery.mcap.partial");
             File.Copy(file, partial);
             Assert.Throws<InvalidDataException>(() => RecordingMcapReader.ValidateCompletedPartial(partial));
@@ -363,9 +359,9 @@ public sealed class RuntimeMatchRecordingReviewRegressionTests
         }
         else
         {
-            Assert.Equal(0, CaptureReplayCommand.Run(
-                ["--capture", file, "--recalculate", "--expect", "max-robots==1", "--expect", "max-raw-yellow==2"],
-                TextWriter.Null, TextWriter.Null));
+            var replay = CaptureReplayRunner.Run(RecordingMcapReader.Read(file), [], 0, 0);
+            Assert.Equal(1, replay.MaxRobotCount);
+            Assert.Equal(2, replay.MaxRawYellowCount);
         }
 
         Assert.Equal(originalBytes, File.ReadAllBytes(file));
@@ -572,7 +568,7 @@ public sealed class RuntimeMatchRecordingReviewRegressionTests
         {
             DirectoryPath = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),
                 $"duck177-review-{Guid.NewGuid():N}")).FullName;
-            var resolved = RuntimeTrackerConfigurationResolver.Resolve(new RuntimeTrackerOptions
+            var resolved = RuntimeTrackerConfigurationResolver.ResolveHistorical(new RuntimeTrackerOptions
             {
                 Profiles = new()
                 {

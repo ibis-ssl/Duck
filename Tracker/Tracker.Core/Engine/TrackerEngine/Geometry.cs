@@ -8,21 +8,22 @@ public sealed partial class TrackerEngine
     /// <summary>
     /// geometry snapshot の field size 差分から tracking state reset が必要か判定する。
     /// </summary>
-    private bool ShouldResetForGeometryChange(
+    private static bool ShouldResetForGeometryChange(
+        TrackerGeometrySnapshot? previousGeometrySnapshot,
         TrackerGeometrySnapshot updatedGeometrySnapshot,
         TrackerEngineSettings settings)
     {
-        if (geometrySnapshot is null)
+        if (previousGeometrySnapshot is null)
         {
             return false;
         }
 
-        return Math.Abs(updatedGeometrySnapshot.FieldLengthMm - geometrySnapshot.FieldLengthMm)
+        return Math.Abs(updatedGeometrySnapshot.FieldLengthMm - previousGeometrySnapshot.FieldLengthMm)
                 >= Math.Max(1, settings.GeometryResetFieldLengthThresholdMm)
-            || Math.Abs(updatedGeometrySnapshot.FieldWidthMm - geometrySnapshot.FieldWidthMm)
+            || Math.Abs(updatedGeometrySnapshot.FieldWidthMm - previousGeometrySnapshot.FieldWidthMm)
                 >= Math.Max(1, settings.GeometryResetFieldWidthThresholdMm)
-            || updatedGeometrySnapshot.GoalWidthMm != geometrySnapshot.GoalWidthMm
-            || updatedGeometrySnapshot.GoalDepthMm != geometrySnapshot.GoalDepthMm;
+            || updatedGeometrySnapshot.GoalWidthMm != previousGeometrySnapshot.GoalWidthMm
+            || updatedGeometrySnapshot.GoalDepthMm != previousGeometrySnapshot.GoalDepthMm;
     }
 
     /// <summary>
