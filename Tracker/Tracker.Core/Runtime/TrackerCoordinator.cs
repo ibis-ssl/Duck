@@ -211,7 +211,7 @@ public sealed partial class TrackerCoordinator
                 {
                     var elapsed = ElapsedNs(reception);
                     ObserveVisionClock(detection, elapsed, result.CommittedFrames.Count > 0);
-                    ((TrackerEngine)engine).ObservePeriodicRobots(detection, elapsed,
+                    ((TrackerEngine)engine).ObservePeriodicRobots(updatePacket, elapsed,
                         switchRequest?.ResolvedBaseSettings ?? currentSettings);
                 }
 

@@ -101,8 +101,9 @@ internal readonly record struct BallDetection(float RawXmm, float RawYmm, uint A
 /// <param name="CaptureNs">Vision の元撮影時刻（ns）。不明時は null。</param>
 /// <param name="ProcessingDelayNs">Vision 内の処理遅延（ns）。</param>
 /// <param name="Detections">受信時に複製した球検出列。</param>
+/// <param name="Region">受信時の観測領域。null は全領域。</param>
 internal sealed record BallPacket(int CameraId, uint FrameNumber, long SourceNs, long? CaptureNs,
-    long ProcessingDelayNs, IReadOnlyList<BallDetection> Detections);
+    long ProcessingDelayNs, IReadOnlyList<BallDetection> Detections, TrackerObservationRegion? Region = null);
 
 /// <summary>関連付け可能な球検出と、その観測時刻の近傍機体状態。</summary>
 /// <param name="SourceNs">復元した観測時刻（ns）。</param>
