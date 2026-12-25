@@ -147,9 +147,14 @@ internal static class DebugCaptureValidation
         Require(complete && counts["settings"] == 1 && counts["sample"] == counts["render"], "確定記録・設定・描画標本が不足しています。");
     }
 
+    /// <summary>保存形式で必要な記録トピックの構成を照合します。</summary>
+    /// <param name="declared">入力に宣言されたチャンネルのトピック。</param>
     private static void CheckChannels(IEnumerable<string> declared) => Require(declared.Order(StringComparer.Ordinal)
         .SequenceEqual(DebugCaptureArchive.DataKinds.Prepend("manifest").Select(k => DebugCaptureArchive.Prefix + k).Order(StringComparer.Ordinal)));
 
+    /// <summary>完成記録を検査し、宣言済みチャンネルを取得します。</summary>
+    /// <param name="scan">入力の記録を走査する読み取り元。</param>
+    /// <returns>チャンネルのトピック一覧。</returns>
     private static IEnumerable<string> ReadValidatedChannels(McapChunkFlattener scan)
     {
         var channels = new Dictionary<ushort, string>();
@@ -189,6 +194,9 @@ internal static class DebugCaptureValidation
     }
 
     // 通常の MCAP は CRC=0（検査なし）を許すが、完成した DebugHost 録画の v1 は両方を必須とする。
+    /// <summary>データ部と要約部の検査値がそろった完成記録を列挙します。</summary>
+    /// <param name="scan">MCAPの構造と検査値を確認する読み取り元。</param>
+    /// <returns>記録の種別番号と内容。終端まで列挙すると検査が完了します。</returns>
     private static IEnumerable<(byte Opcode, byte[] Data)> ReadCompletedRecords(McapChunkFlattener scan)
     {
         using (scan)
@@ -306,6 +314,9 @@ internal static class DebugCaptureValidation
         return value!;
     }
 
+    /// <summary>保存契約の条件を検査し、不成立なら録画の検査を中断します。</summary>
+    /// <param name="condition">成立すべき検査条件。</param>
+    /// <param name="reason">条件不成立時の理由。</param>
     private static void Require(bool condition, string reason = "録画の設定、件数または参照が保存契約に一致しません。")
     {
         if (!condition) throw new InvalidDataException(reason);

@@ -22,7 +22,19 @@ internal sealed class DebugCaptureArchive : IDisposable
     // パケット本体はファイルにだけ保存し、対応表には識別に必要な情報と通し番号だけ残す。
     private readonly Dictionary<SourcePacketId, uint> trackerSequences = new();
     private AlignmentSpool? deferredAlignments;
+    /// <summary>追跡パケットの完全一致を照合する識別情報。</summary>
+    /// <param name="Source">送信元を識別するキー。</param>
+    /// <param name="UtcTicks">受信時刻のUTCティック。</param>
+    /// <param name="Digest">パケット内容のハッシュ。</param>
     private readonly record struct SourcePacketId(string Source, long UtcTicks, string Digest);
+    /// <summary>表示標本と配信元パケットとの対応情報。</summary>
+    /// <param name="SampleSequence">表示標本の通し番号。</param>
+    /// <param name="SampleIndex">採取順の標本番号。</param>
+    /// <param name="SampledAt">標本の採取時刻。</param>
+    /// <param name="SourceKey">配信元を識別するキー。</param>
+    /// <param name="SourceRole">配信元の区分。</param>
+    /// <param name="SourceLabel">比較元の表示名。</param>
+    /// <param name="ExpectedPacket">標本が参照したパケットの識別子。</param>
     private readonly record struct Alignment(uint SampleSequence, int SampleIndex, DateTimeOffset SampledAt,
         string SourceKey, string SourceRole, string SourceLabel, SourcePacketId? ExpectedPacket);
     private readonly string id = Guid.NewGuid().ToString("N");

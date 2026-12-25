@@ -273,8 +273,15 @@ public sealed class TrackerDiagnosticsLogReader
         return string.Equals(requestedPath, explicitPath, comparison);
     }
 
+    /// <summary>実行環境のパス比較規則を取得します。</summary>
+    /// <value>Windowsでは大文字と小文字を区別せず、それ以外では区別します。</value>
     private static StringComparison PathComparison => OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
+    /// <summary>指定した場所から未確定ファイルを除いて診断ファイルを列挙します。</summary>
+    /// <param name="files">ファイル情報を格納する一覧。</param>
+    /// <param name="directoryPath">列挙するディレクトリ。</param>
+    /// <param name="searchPattern">対象ファイルの検索パターン。</param>
+    /// <param name="topOnly">直下のファイルに限定する場合は真。</param>
     private void AddFiles(
         IDictionary<string, TrackerDiagnosticsLogFile> files,
         string directoryPath,
@@ -408,6 +415,13 @@ public sealed class TrackerDiagnosticsLogReader
         }
     }
 
+    /// <summary>任意の保存先を列挙し、アクセス障害は警告として残します。</summary>
+    /// <param name="files">取得したファイル情報の格納先。</param>
+    /// <param name="directoryPath">列挙するディレクトリ。</param>
+    /// <param name="searchPattern">対象ファイルの検索パターン。</param>
+    /// <param name="sourceName">警告に表示する保存先の種別。</param>
+    /// <param name="warnings">列挙時の警告を保持する先。</param>
+    /// <param name="topOnly">直下だけを確認する場合は真。</param>
     private void TryAddFiles(
         IDictionary<string, TrackerDiagnosticsLogFile> files,
         string directoryPath,
@@ -560,6 +574,11 @@ public sealed class TrackerDiagnosticsLogReader
         }
     }
 
+    /// <summary>手動録画と通常診断のMCAPを区別して読み込みます。</summary>
+    /// <param name="path">検査対象のファイルパス。</param>
+    /// <param name="safeFileName">結果に表示するファイル名。</param>
+    /// <param name="maxEntries">通常診断で返す最大行数。</param>
+    /// <returns>検査した手動録画または診断行。</returns>
     private TrackerDiagnosticsLogSnapshot ReadMcapFile(string path, string safeFileName, int maxEntries)
     {
         using (var input = openMcap(path))

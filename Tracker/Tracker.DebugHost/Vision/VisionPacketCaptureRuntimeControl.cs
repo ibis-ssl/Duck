@@ -44,6 +44,7 @@ public sealed class VisionPacketCaptureRuntimeControl
     private Phase phase;
     private long actionVersion;
 
+    /// <summary>録画の開始、記録、確定、失敗を排他的に扱う状態。</summary>
     private enum Phase { Off, Starting, Recording, Closing, CloseFailed, CannotSave }
 
     /// <summary>録画の初期状態と、書き込み先の開始・確定・未保存終了を接続します。</summary>
@@ -70,6 +71,9 @@ public sealed class VisionPacketCaptureRuntimeControl
     /// <returns>未確定のまま終了した場合は真。正常保存を意味しません。</returns>
     public bool EndWithoutSaving() => EndWithoutSaving(expectedVersion: null);
 
+    /// <summary>許可された操作世代の失敗録画を未保存で終了します。</summary>
+    /// <param name="expectedVersion">操作を表示した世代。指定がなければ世代照合を省略。</param>
+    /// <returns>未保存の終了に成功した場合は真。</returns>
     private bool EndWithoutSaving(long? expectedVersion)
     {
         Phase failed;
@@ -140,6 +144,11 @@ public sealed class VisionPacketCaptureRuntimeControl
     /// <returns>新しい録画を開始した場合は <see langword="true"/>。既に録画中、開始できない状態、または開始処理に失敗した場合は <see langword="false"/>。</returns>
     public bool TryStart() => Start(replacing: false, acceptAlreadyRecording: false);
 
+    /// <summary>操作世代と現在の状態を確認して録画を開始します。</summary>
+    /// <param name="replacing">確定不能の前回録画から新しい録画を始める場合は真。</param>
+    /// <param name="acceptAlreadyRecording">録画中の同じ要求を成功とみなす場合は真。</param>
+    /// <param name="expectedVersion">操作を表示した世代。指定がなければ世代照合を省略。</param>
+    /// <returns>開始操作が成功した場合は真。</returns>
     private bool Start(bool replacing, bool acceptAlreadyRecording, long? expectedVersion = null)
     {
         lock (gate)
@@ -174,12 +183,22 @@ public sealed class VisionPacketCaptureRuntimeControl
         changeCapture?.Invoke(false);
     }, acceptIdle: true);
 
+    /// <summary>確定を要求し、結果を操作の成否として返します。</summary>
+    /// <param name="expectedPhase">確定を許可する状態。未指定なら状態を限定しません。</param>
+    /// <param name="expectedVersion">操作を表示した世代。未指定なら世代照合を省略。</param>
+    /// <returns>録画を保存できた場合は真。</returns>
     private bool RequestSave(Phase? expectedPhase = null, long? expectedVersion = null)
     {
         try { return Stop(() => changeCapture?.Invoke(false), false, expectedPhase, expectedVersion); }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return false; }
     }
 
+    /// <summary>書き込みを締め切り、確定結果に合わせて録画状態を更新します。</summary>
+    /// <param name="finishWriting">最終書き込みと確定を行う処理。</param>
+    /// <param name="acceptIdle">停止済みの要求を成功とみなす場合は真。</param>
+    /// <param name="expectedPhase">操作を許可する状態。未指定なら状態を限定しません。</param>
+    /// <param name="expectedVersion">操作を表示した世代。未指定なら世代照合を省略。</param>
+    /// <returns>保存または許可された停止済み要求が成功した場合は真。</returns>
     private bool Stop(Action finishWriting, bool acceptIdle, Phase? expectedPhase = null, long? expectedVersion = null)
     {
         ArgumentNullException.ThrowIfNull(finishWriting);
@@ -215,8 +234,13 @@ public sealed class VisionPacketCaptureRuntimeControl
     }
 
     // gate の下で世代を照合・更新する。状態名が同じでも前回の操作を再適用しない。
+    /// <summary>現在の操作世代と照合します。</summary>
+    /// <param name="expected">表示時点の操作世代。未指定なら照合を省略。</param>
+    /// <returns>現在の世代と一致するか、照合が不要なら真。</returns>
     private bool MatchesVersion(long? expected) => expected is null || actionVersion == expected;
 
+    /// <summary>排他区間で録画状態を変更し、旧操作を無効にします。</summary>
+    /// <param name="next">変更先の録画状態。</param>
     private void ChangePhase(Phase next)
     {
         phase = next;

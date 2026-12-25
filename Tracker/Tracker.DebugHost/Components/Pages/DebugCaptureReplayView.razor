@@ -123,11 +123,15 @@
         ("visionReceive", "録画時の Vision 受信先"), ("trackerReceiveEnabled", "外部追跡受信の有効状態"),
         ("trackerReceive", "録画時の外部追跡受信先"), ("publish", "録画時の配信設定")
     ];
+    /// <summary>録画内の設定値を取得します。</summary>
+    /// <param name="key">録画設定の項目名。</param>
+    /// <returns>記録された設定値。</returns>
     private JsonElement Value(string key) => Recording.Settings.GetProperty(key);
     private string selectedSource = "vision";
     private int index;
     private CancellationTokenSource? playback;
 
+    /// <summary>再生を止めて直前の標本へ移ります。</summary>
     private void Previous()
     {
         if (index <= 0) return;
@@ -135,18 +139,23 @@
         index--;
     }
 
+    /// <summary>再生を止めて直後の標本へ移ります。</summary>
     private void Next()
     {
         if (index >= Recording.Samples.Count - 1) return;
         Stop();
         index++;
     }
+    /// <summary>スライダーで指定した標本へ移ります。</summary>
+    /// <param name="e">変更された標本番号を含むイベント。</param>
     private void Seek(ChangeEventArgs e)
     {
         Stop();
         if (int.TryParse(e.Value?.ToString(), out var n)) index = Math.Clamp(n, 0, Recording.Samples.Count - 1);
     }
 
+    /// <summary>記録した標本の時刻差で再生を進め、再度選ぶと一時停止します。</summary>
+    /// <returns>再生が停止または完了するまで待機する処理。</returns>
     private async Task PlayOrPauseAsync()
     {
         if (playback is not null) { Stop(); return; }
@@ -168,6 +177,7 @@
         finally { if (playback == playing) playback = null; }
     }
 
+    /// <summary>現在の標本再生を停止し、再生中の状態を解除します。</summary>
     private void Stop() { playback?.Cancel(); playback = null; }
     /// <summary>録画切り替え時に、前の録画の再生を停止します。</summary>
     public void Dispose() => Stop();

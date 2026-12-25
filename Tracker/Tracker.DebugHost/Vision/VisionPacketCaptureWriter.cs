@@ -30,6 +30,11 @@ public sealed class VisionPacketCaptureWriter : IDisposable, Tracker.DebugHost.C
         }
     }
 
+    /// <summary>現在の受信世代に属する生Visionを旧形式の記録先へ渡します。</summary>
+    /// <param name="payload">受信したUDPデータグラム。</param>
+    /// <param name="remoteEndpoint">送信元のアドレスとポート。</param>
+    /// <param name="receivedAt">パケットを受信した時刻。</param>
+    /// <param name="changed">受信世代の終了を通知するトークン。</param>
     void Tracker.DebugHost.Capture.IVisionCaptureInput.Capture(ReadOnlySpan<byte> payload, EndPoint remoteEndpoint, DateTimeOffset receivedAt, CancellationToken changed)
     {
         if (!changed.IsCancellationRequested) Capture(payload, remoteEndpoint, receivedAt);

@@ -57,6 +57,10 @@ internal sealed class DebugCaptureRecorder : IVisionCaptureInput, ITrackerCaptur
     private DebugCaptureArchive.SealedCapture? pendingPublication;
     private InvalidDataException? invalidCapture;
 
+    /// <summary>現在の録画と開始時点の設定を保持します。</summary>
+    /// <param name="Archive">記録先。</param>
+    /// <param name="AppliedRevision">開始時に取得した設定世代。</param>
+    /// <param name="ReloadToken">録画中の設定変更を検知する通知。</param>
     private sealed record ActiveRecording(DebugCaptureArchive Archive, long AppliedRevision, IChangeToken? ReloadToken);
 
     /// <summary>Viewer が実際に使用する受信・標本採取・表示の設定を記録します。</summary>
@@ -162,6 +166,9 @@ internal sealed class DebugCaptureRecorder : IVisionCaptureInput, ITrackerCaptur
         }
     }
 
+    /// <summary>録画ファイルの確認を再試行できる読み取り・アクセス障害かを判定します。</summary>
+    /// <param name="error">検査で発生した例外。</param>
+    /// <returns>再試行できる入出力障害なら真。</returns>
     private static bool IsReadAccessFailure(Exception error) => error switch
     {
         McapException mcap => mcap.Kind == McapErrorKind.Io,
@@ -170,6 +177,9 @@ internal sealed class DebugCaptureRecorder : IVisionCaptureInput, ITrackerCaptur
         _ => false
     };
 
+    /// <summary>録画の公開を中止し、確定できない理由を保持します。</summary>
+    /// <param name="cause">録画を確定できない原因。</param>
+    /// <returns>操作側に通知する確定失敗。</returns>
     private InvalidDataException MarkInvalid(Exception cause)
     {
         pendingPublication = null;
@@ -232,6 +242,9 @@ internal sealed class DebugCaptureRecorder : IVisionCaptureInput, ITrackerCaptur
     /// <inheritdoc/>
     public void CaptureOff() { }
 
+    /// <summary>現在受け付けている録画に追記し、書き込み障害を記録します。</summary>
+    /// <param name="append">記録先へ追記する処理。</param>
+    /// <param name="expected">採取を開始した録画。指定時は同じ録画への追記だけを許可します。</param>
     private void Record(Action<DebugCaptureArchive> append, ActiveRecording? expected = null)
     {
         lock (writerGate)
@@ -242,6 +255,8 @@ internal sealed class DebugCaptureRecorder : IVisionCaptureInput, ITrackerCaptur
         }
     }
 
+    /// <summary>新規の書き込みを締め切り、確定対象の録画を取り出します。</summary>
+    /// <returns>締め切った録画。録画外では null。</returns>
     private ActiveRecording? DetachRecording()
     {
         lock (writerGate)

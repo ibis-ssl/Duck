@@ -9,7 +9,14 @@ namespace Tracker.DebugHost.Capture;
 /// <summary>描画した追跡フレームの元観測を、先に保存された同じ生 Vision がある場合に照合します。</summary>
 internal sealed class DebugCaptureVisionEvidence
 {
+    /// <summary>旧録画の元観測を識別する情報。</summary>
+    /// <param name="CameraId">観測したカメラ番号。</param>
+    /// <param name="FrameNumber">観測フレーム番号。</param>
+    /// <param name="EventTimeNs">観測イベント時刻（ナノ秒）。</param>
     private readonly record struct DetectionKey(uint CameraId, uint FrameNumber, long EventTimeNs);
+    /// <summary>入力の内容と受信時刻を照合する情報。</summary>
+    /// <param name="Fingerprint">既知の検出情報のハッシュ。</param>
+    /// <param name="ReceivedAtMs">受信時刻（Unix時刻のミリ秒）。</param>
     private readonly record struct Receipt(string Fingerprint, long ReceivedAtMs);
 
     private static readonly JsonSerializerOptions ObservationJson = new(DebugCaptureArchive.Json)
@@ -74,6 +81,11 @@ internal sealed class DebugCaptureVisionEvidence
     }
 
     // 生パケット固有の未知フィールドは追跡フレームの JSON に載らないため、保存が契約する既知の値・存在フラグだけを照合する。
+    /// <summary>検出対象の既知の値と設定有無から照合用のハッシュを作ります。</summary>
+    /// <param name="balls">検出したボール。</param>
+    /// <param name="robotsYellow">検出した黄チームのロボット。</param>
+    /// <param name="robotsBlue">検出した青チームのロボット。</param>
+    /// <returns>検出情報のハッシュの16進表記。</returns>
     private static string Fingerprint(IEnumerable<SSL_DetectionBall> balls, IEnumerable<SSL_DetectionRobot> robotsYellow,
         IEnumerable<SSL_DetectionRobot> robotsBlue) => Convert.ToHexString(SHA256.HashData(
             JsonSerializer.SerializeToUtf8Bytes(new { balls, robotsYellow, robotsBlue }, ObservationJson)));
