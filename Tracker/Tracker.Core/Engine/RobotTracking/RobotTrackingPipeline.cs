@@ -8,6 +8,17 @@ namespace Tracker.Core.Robots;
 /// <param name="LastNs">最後に適用した観測時刻（ns）。</param>
 internal readonly record struct RobotPoseQuery(Kinematics Past, Kinematics Future, int CameraId, int ObservationCount, long LastNs);
 
+/// <summary>比較専用の機体観測受付と時刻診断を区別する。</summary>
+internal enum WorldRobotObservationAcceptance
+{
+    /// <summary>同じカメラの受理時計に対して古い、または別パケットの同時刻である。</summary>
+    RejectedCameraClock,
+    /// <summary>候補に未来の観測がない状態で受理する。</summary>
+    Accepted,
+    /// <summary>候補に新しい確定・待機観測がある状態でも、固定元の到着順に従って受理する。</summary>
+    AcceptedReferenceReversal,
+}
+
 /// <summary>一機体ごとのカメラ別候補、観測関連付けと出力選択を管理する。</summary>
 internal sealed class RobotTrackingPipeline(
     RobotTrackingBlocks blocks, Action<FilterTrace>? trace = null, IRobotBlockTrace? tape = null, long firstQueryNs = 0,
@@ -211,13 +222,17 @@ internal sealed class RobotTrackingPipeline(
         return (cameraSamples, previousNs);
     }
 
-    /// <summary>比較用の観測だけを関連付ける。候補への逆行時刻は適用せず、呼び出し元に返す。</summary>
-    internal bool ObserveForWorld(RobotSample sample, bool samePacketRepeat = false)
+    /// <summary>比較専用の機体観測をカメラ別受理時計で検査し、固定元の到着順を保って関連付ける。</summary>
+    internal WorldRobotObservationAcceptance ObserveForWorld(RobotSample sample, bool samePacketRepeat = false)
     {
-        if (candidates.Any(candidate => candidate.HasObservationAfter(sample.SourceNs))) return false;
-        if (!samePacketRepeat && sample.SourceNs <= latestByCamera.GetValueOrDefault(sample.Camera).Latest.SourceNs) return false;
+        var previousNs = latestByCamera.GetValueOrDefault(sample.Camera).Latest.SourceNs;
+        if (sample.SourceNs < previousNs || !samePacketRepeat && sample.SourceNs == previousNs)
+            return WorldRobotObservationAcceptance.RejectedCameraClock;
+
+        var reversesCandidateClock = candidates.Any(candidate => candidate.HasObservationAfter(sample.SourceNs));
         Associate(sample.SourceNs, sample, [], samePacketRepeat);
-        return true;
+        return reversesCandidateClock ? WorldRobotObservationAcceptance.AcceptedReferenceReversal
+            : WorldRobotObservationAcceptance.Accepted;
     }
 
     /// <summary>希望カメラを優先して成熟候補を選び、本体の候補順へ反映し、同一候補の過去と現在を取得する。</summary>

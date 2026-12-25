@@ -126,7 +126,7 @@ internal sealed class ErForceCandidate(int id, int camera, long timeNs, MotionEs
     }
 
     /// <summary>候補が指定時刻より新しい確定または待機中の観測を持つかを確認する。</summary>
-    internal bool HasObservationAfter(long timeNs) => LastNs > timeNs || waiting.Count > 0 && waiting.Last().Sample.SourceNs > timeNs;
+    internal bool HasObservationAfter(long timeNs) => LastNs > timeNs || waiting.Any(entry => entry.Sample.SourceNs > timeNs);
 
     /// <summary>比較世界用の過去観測予測と現在予測を同じ候補から取得する。世界出力時のみ生観測履歴を確定する。</summary>
     internal RobotPoseQuery QueryRobotPose(long timeNs, bool publish)

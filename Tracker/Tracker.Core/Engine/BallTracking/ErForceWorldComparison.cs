@@ -15,17 +15,18 @@ internal sealed record WorldObservationQuery(long SourceNs, int CameraId, IReadO
 /// <param name="Packets">今周期に取り込んだパケット数。</param>
 /// <param name="RobotObservations">今周期に関連付けた機体検出数。</param>
 /// <param name="UncalibratedPackets">カメラ校正がなく、球側の機体照会を省いた数。</param>
-/// <param name="BackwardsRobotObservations">候補の観測時計が逆行するため比較から分離した機体検出数。</param>
+/// <param name="BackwardsRobotObservations">同カメラ受理時計が逆行または別パケットと同時刻のため比較から棄却した機体検出数。</param>
 /// <param name="BackwardsRobotQueries">候補の確定時計より古い照会のため比較から分離した機体数。</param>
 /// <param name="BackwardsBallPackets">候補の時計境界により一部を比較から分離した球パケット数。</param>
 /// <param name="InvalidRobotObservations">必要な識別・姿勢がないため比較から分離した機体検出数。</param>
 /// <param name="RejectedWrappers">比較世界で必須項目不足により棄却したwrapperの累計数。</param>
 /// <param name="BackwardsBallCandidates">逆行のため関連付けの比較外となった球候補数。</param>
 /// <param name="SuppressedClockObservations">部分比較のため候補生成・継承を保留した生球観測数。</param>
+/// <param name="AcceptedReferenceBackwardsRobotObservations">候補の確定・待機観測より古くても固定元の到着順に従って受理した機体検出数。</param>
 internal sealed record BallWorldComparisonSnapshot(long QueryNs, GroundBallWorldSnapshot Ball, IReadOnlyList<WorldRobotObservation> Robots, IReadOnlyList<WorldObservationQuery> ObservationQueries,
     int Packets, int RobotObservations, int UncalibratedPackets, int BackwardsRobotObservations,
     int BackwardsRobotQueries, int BackwardsBallPackets, int InvalidRobotObservations, int RejectedWrappers = 0,
-    int BackwardsBallCandidates = 0, int SuppressedClockObservations = 0);
+    int BackwardsBallCandidates = 0, int SuppressedClockObservations = 0, int AcceptedReferenceBackwardsRobotObservations = 0);
 
 /// <summary>比較主球の外部境界における状態分類。</summary>
 internal enum ComparisonBallOutputKind
@@ -189,7 +190,7 @@ internal sealed class ErForceWorldComparison(float rollingDeceleration, float xy
     internal void Advance(long queryNs, long clockOriginNs)
     {
         if (Failure is not null || Latest?.QueryNs == queryNs) return;
-        int packetCount = 0, robotObservations = 0, uncalibrated = 0, backwardsObservations = 0, backwardsQueries = 0, invalid = 0;
+        int packetCount = 0, robotObservations = 0, uncalibrated = 0, backwardsObservations = 0, backwardsQueries = 0, invalid = 0, acceptedReferenceBackwards = 0;
         IReadOnlyList<WorldRobotObservation> world = [];
         var observationQueries = new List<WorldObservationQuery>();
         try
@@ -197,7 +198,7 @@ internal sealed class ErForceWorldComparison(float rollingDeceleration, float xy
             robots.BeginCycle(queryNs, firstCycleElapsedNs is { } initialElapsed ? checked(clockOriginNs + initialElapsed) : queryNs);
             var result = balls.Advance(queryNs, Observe, QueryWorld, guardCrossCameraClock: true);
             Latest = new BallWorldComparisonSnapshot(queryNs, result, world, Array.AsReadOnly(observationQueries.ToArray()), packetCount, robotObservations,
-                uncalibrated, backwardsObservations, backwardsQueries, balls.SkippedBackwardsPackets, invalid, RejectedWrappers, balls.SkippedBackwardsCandidates, balls.SuppressedClockObservations);
+                uncalibrated, backwardsObservations, backwardsQueries, balls.SkippedBackwardsPackets, invalid, RejectedWrappers, balls.SkippedBackwardsCandidates, balls.SuppressedClockObservations, acceptedReferenceBackwards);
         }
         catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or ArithmeticException or KeyNotFoundException)
         {
@@ -213,6 +214,7 @@ internal sealed class ErForceWorldComparison(float rollingDeceleration, float xy
             var count = robots.Observe(raw, packet.SourceNs, packet.Region);
             robotObservations += count.Accepted;
             backwardsObservations += count.Reversed;
+            acceptedReferenceBackwards += count.ReferenceReversed;
             invalid += count.Invalid;
             // 校正なしでも機体は取り込む。校正済みカメラだけが球側の機体候補選択を行う。
             if (!balls.IsCalibrated(packet.CameraId))
