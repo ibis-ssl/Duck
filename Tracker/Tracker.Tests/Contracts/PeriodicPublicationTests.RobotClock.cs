@@ -100,4 +100,76 @@ public sealed partial class PeriodicPublicationTests
             }
         }
     }
+
+    /// <summary>失効時刻を過ぎてから届いた観測は以前の候補を再使用せず、5回の再検出で再公開する。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PeriodicRobotDoesNotReuseExpiredCandidate(bool publishDuringGap)
+    {
+        var (tracker, output, _, clock) = Create(true);
+        for (var i = 0; i < 36; i++) Send(10_000 + i * 20, 10_010 + i * 20);
+
+        if (publishDuringGap)
+        {
+            clock.At(DateTimeOffset.UnixEpoch.AddMilliseconds(11_709));
+            tracker.PublishPeriodic();
+            Assert.Empty(output.Frames[^1].Robots);
+        }
+        Send(11_610, 11_719);
+        Assert.Empty(output.Frames[^1].Robots);
+        for (var i = 1; i <= 4; i++)
+        {
+            Send(11_709 + 20 * i, 11_719 + 20 * i);
+            if (i < 4) Assert.Empty(output.Frames[^1].Robots);
+        }
+        Assert.Single(output.Frames[^1].Robots);
+
+        void Send(int captureMs, int receiveMs)
+        {
+            clock.At(DateTimeOffset.UnixEpoch.AddMilliseconds(receiveMs));
+            tracker.ProcessPacket(CreateDetectionPacket((uint)receiveMs, robotsYellow:
+                [CreateRobot(8, (captureMs - 10_000) * .15f)], captureTimeSeconds: captureMs / 1000d,
+                sentTimeSeconds: receiveMs / 1000d), clock.GetUtcNow());
+            tracker.PublishPeriodic();
+        }
+    }
+
+    /// <summary>受信後に同じパケットや検出を使い回しても、周期側は受信時の両チームの観測を使う。</summary>
+    [Fact]
+    public void PeriodicQueuedRobotsOwnTheirReceivedDetections()
+    {
+        var live = Create(true);
+        var reference = Create(true);
+        var packet = CreateDetectionPacket(0);
+        for (var i = 0; i < 25; i++)
+        {
+            var capture = 10 + i * .02;
+            packet.Detection.FrameNumber = (uint)i;
+            packet.Detection.TCapture = capture;
+            packet.Detection.TSent = capture + .01;
+            packet.Detection.RobotsYellow.Clear();
+            packet.Detection.RobotsBlue.Clear();
+            packet.Detection.RobotsYellow.Add(CreateRobot(8, 3 * i));
+            packet.Detection.RobotsBlue.Add(CreateRobot(3, 1000 - 5 * i));
+            var time = Receive(capture);
+            live.Clock.At(time);
+            reference.Clock.At(time);
+            live.Coordinator.ProcessPacket(packet, time);
+            reference.Coordinator.ProcessPacket(packet.Clone(), time);
+
+            packet.Detection.RobotsYellow[0].X = 9999;
+            packet.Detection.RobotsBlue[0].Orientation = 3;
+            if (i % 2 == 1)
+            {
+                packet.Detection.RobotsYellow.Clear();
+                packet.Detection.RobotsBlue.Clear();
+            }
+
+            live.Coordinator.PublishPeriodic();
+            reference.Coordinator.PublishPeriodic();
+            Assert.Equal(2, live.Output.Frames[^1].Robots.Count);
+            Assert.Equal(reference.Output.Frames[^1], live.Output.Frames[^1]);
+        }
+    }
 }

@@ -2,6 +2,8 @@ namespace Tracker.Core;
 
 public sealed partial class TrackerEngine
 {
+    private readonly List<BufferedDetection> periodicDetections = [];
+
     // ER-Force tracker.cpp::process: 受信時計で撮影時刻を復元する。
     // 公式の伝送遅延の既定値は 0。Vision 時計から借りるのは最初の時刻原点だけ。
     internal void ObservePeriodicRobots(SSL_DetectionFrame frame, long elapsedNs, TrackerEngineSettings settings)
@@ -20,7 +22,17 @@ public sealed partial class TrackerEngine
 
         periodicRobots ??= robotSession.ForReceivedFrames();
         var input = new BufferedDetection(frame.FrameNumber, frame.CameraId, sourceNs, [],
-            frame.RobotsYellow, frame.RobotsBlue, periodicRobots.NextArrival());
-        periodicRobots.Update(null, settings, ApplyObservationRegion([input], settings.ObservationRegion), sourceNs, null);
+            frame.RobotsYellow.Clone(), frame.RobotsBlue.Clone(), periodicRobots.NextArrival());
+        periodicDetections.AddRange(ApplyObservationRegion([input], settings.ObservationRegion));
+    }
+
+    internal void AdvancePeriodicRobots(long elapsedNs, TrackerEngineSettings settings)
+    {
+        if (periodicRobots is null) return;
+        var queryNs = checked(elapsedNs + robotClockOriginNs!.Value);
+        periodicRobots.Expire(queryNs);
+        foreach (var input in periodicDetections)
+            periodicRobots.Update(null, settings, [input], input.EventTimestampNs, null);
+        periodicDetections.Clear();
     }
 }
