@@ -20,9 +20,9 @@ public sealed class RuntimeHostYamlTests : IDisposable
 {
     private readonly DirectoryInfo root = Directory.CreateTempSubdirectory("duck-yaml-");
 
-    /// <summary>従来の値を維持し、全プロファイルがカメラ受信ごとの出力を有効にすることを確認します。</summary>
+    /// <summary>配信先・識別子・寸法条件を維持し、全プロファイルのER-Force球モデルを確認します。</summary>
     [Fact]
-    public async Task ShippedYamlPreservesLegacyValuesAndEnablesCameraUpdatesInAllProfiles()
+    public async Task ShippedYamlPreservesNetworkAndGeometryAndDefinesPhysicalModels()
     {
         var repo = new DirectoryInfo(AppContext.BaseDirectory);
         while (repo != null && !File.Exists(Path.Combine(repo.FullName, "Duck.slnx")))
@@ -34,7 +34,10 @@ public sealed class RuntimeHostYamlTests : IDisposable
             Path.Combine(repo.FullName, "tools", "Tracker.Performance", "runtimehost-baseline.json")).Build();
         var builder = await CreateBuilderAsync([]);
         var yaml = Assert.Single(((IConfigurationRoot)builder.Configuration).Providers.OfType<RuntimeHostYaml>());
-        foreach (var (key, expected) in baseline.AsEnumerable().Where(pair => pair.Value != null))
+        foreach (var (key, expected) in baseline.AsEnumerable().Where(pair => pair.Value != null
+            && (!pair.Key.StartsWith("Tracker:Profiles:", StringComparison.Ordinal)
+                || pair.Key.Contains(":Publish:", StringComparison.Ordinal)
+                || pair.Key.Contains(":Engine:GeometryReset", StringComparison.Ordinal))))
         {
             Assert.True(yaml.TryGet(key, out var actual), key);
             if (double.TryParse(expected, NumberStyles.Float, CultureInfo.InvariantCulture, out var number))
@@ -53,19 +56,12 @@ public sealed class RuntimeHostYamlTests : IDisposable
         Assert.Null(builder.Configuration["RuntimeHost:TrackingWorld"]);
         foreach (var profile in new[] { "sim", "default", "fast" })
         {
-            static string Resolve(IConfiguration config, string name)
-            {
-                var options = config.GetSection("Tracker").Get<RuntimeTrackerOptions>()!;
-                return JsonSerializer.Serialize(RuntimeTrackerConfigurationResolver.ResolveHistorical(
-                    new RuntimeTrackerOptions
-                    {
-                        ActiveProfileName = name, Profiles = options.Profiles, SourceName = options.SourceName,
-                        Uuid = options.Uuid, Enabled = options.Enabled, PublishUdp = options.PublishUdp
-                    }));
-            }
-            Assert.Equal(Resolve(baseline, profile), Resolve(builder.Configuration, profile));
-            var key = $"Tracker:Profiles:{profile}:Engine:PublishOnCameraArrival";
-            Assert.True(builder.Configuration.GetValue<bool>(key));
+            builder.Configuration["Tracker:ActiveProfileName"] = profile;
+            var options = builder.Configuration.GetSection("Tracker").Get<RuntimeTrackerOptions>()!;
+            var resolved = RuntimeTrackerConfigurationResolver.Resolve(options);
+            Assert.Equal(profile == "sim" ? new ErForceBallModel(.35,.71,.57) : new ErForceBallModel(.26,.69,.43), resolved.SelectedWorld);
+            Assert.Null(builder.Configuration[$"Tracker:Profiles:{profile}:Engine:PublishOnCameraArrival"]);
+            Assert.Empty(builder.Configuration.GetSection($"Tracker:Profiles:{profile}:BallTracker").GetChildren());
         }
     }
 
@@ -156,7 +152,7 @@ public sealed class RuntimeHostYamlTests : IDisposable
             var config = (IConfigurationRoot)builder.Configuration;
             var tracker = RuntimeTrackerConfigurationResolver.Resolve(config.GetSection("Tracker").Get<RuntimeTrackerOptions>()!);
             Assert.Equal("sim", tracker.EngineSettings.ProfileName);
-            Assert.Equal(10_000_000, tracker.EngineSettings.ReorderWindowNs);
+            Assert.Equal(new ErForceBallModel(.35,.71,.57), tracker.SelectedWorld);
             Assert.Equal(11010, tracker.PublisherOptions.Port);
             Assert.False(tracker.PublisherOptions.PublishUdp);
             var receive = config.GetSection("Tracker:Receive").Get<RuntimeTrackerReceiveOptions>()!;

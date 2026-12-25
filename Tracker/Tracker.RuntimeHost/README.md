@@ -56,15 +56,23 @@ Duck 本体は MIT です。再配布時は各部品の条件を確認してく�
 コミット別のタグは上書きしません。`:main` は更新直前に Git の `main` と一致した場合だけ更新します。
 PR のテストや手動実行では公開しません。
 
-## 追跡世界を起動時に選ぶ
+## ER-Force方式による定期配信
 
-定期配信の既定は従来どおりです。追加でER-Force周期世界を選ぶときは、設定YAMLの対象インスタンスで以下の項目を指定します（使用中のプロファイルを対象にしてください）。
+機体と球の追跡をER-Force式に統一しました。方式の指定は不要です。既定の配信周期は10 ms、設定を変えた場合は再起動して適用します。以前のYAML・引数・環境変数から `RuntimeHost:TrackingWorld` と `RuntimeHost:PublicationMode` を削除してください。これらが残る場合は移行メッセージを表示し、起動を停止します。
+
+配布YAMLの有効プロファイルは `sim` です。実機用は `--profile default` で起動してください。送信先とsource名・UUIDは既存のプロファイル設定を使います。
+
+| プロファイル | 地上減速度 (m/s²) | 水平速度倍率 | 垂直速度倍率 |
+|---|---:|---:|---:|
+| default / fast | 0.26 | 0.69 | 0.43 |
+| sim | 0.35 | 0.71 | 0.57 |
+
+default/fastは固定AutoRefの配布値、simは固定Frameworkのシミュレータ配布値です。個別指定が必要な場合は対象プロファイルに三係数すべてを記載します。
 
 ```yaml
 settings:
   RuntimeHost:
-    TrackingWorld: "ErForce"
-    PublicationMode: "Periodic"
+    OperationLoopIntervalMilliseconds: 10
   Tracker:
     ActiveProfileName: "default"
     Profiles:
@@ -75,6 +83,6 @@ settings:
           ZDamping: 0.43
 ```
 
-係数はAutoRefの配布設定値を示す例で、実行中のER-Forceの実効値と同じかは未測定です。選択世界・プロファイル・係数は起動時に決まり、設定変更は再起動後に適用されます。省略時の `TrackingWorld: "Current"` は従来方式を使用します。送信先と配信元の名前・UUIDは既存設定を使います。
+上記は物理モデル設定です。過去の実機ログや実行中のAutoRefでの実効係数は未測定です。旧方式のカルマン雑音、可視性閾値、観測のまとめ方、キック判定等の設定は履歴読取用として扱い、ER-Force式には重ねて適用しません。同梱YAMLでは使用する設定だけを記載しています。
 
-詳しくは[追跡世界の選択仕様](../Design/RuntimeHost/tracker-publication-modes.md#追跡世界の選択)と[選択録画の再生](../CaptureReplay/README.md#試合録画の通常再生と再計算)を参照してください。
+詳しくは[ER-Force周期世界の仕様](../Design/RuntimeHost/tracker-publication-modes.md#追跡世界の選択)と[保存結果の再生](../CaptureReplay/README.md#試合録画の通常再生と再計算)を参照してください。
