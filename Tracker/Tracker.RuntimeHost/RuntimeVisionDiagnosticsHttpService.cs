@@ -17,6 +17,8 @@ namespace Tracker.RuntimeHost;
 /// <param name="configuration">サービスの公開範囲と readiness を決める構成。</param>
 /// <param name="logger">サービスのログ出力先。</param>
 /// <param name="executionFailure">実行中の障害原因をホストと共有する状態。</param>
+/// <param name="packetBuffer">選択受信待ち行列の診断。未接続ならnull。</param>
+/// <param name="operationLoop">選択世界の入力受付診断。未接続ならnull。</param>
 public sealed class RuntimeVisionDiagnosticsHttpService(
     RuntimeVisionReceiverDiagnostics diagnostics,
     TrackedSnapshotStore trackerSnapshotStore,
@@ -49,6 +51,8 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
     /// <param name="diagnostics">Vision および Tracker の受信診断。</param>
     /// <param name="configuration">readiness の判定に使う構成。</param>
     /// <param name="trackerSnapshotStore">Tracker 出力状態の取得元。未指定なら出力診断を応答に含めない。</param>
+    /// <param name="selectedBuffer">選択受信待ち行列の診断。未接続ならnull。</param>
+    /// <param name="operationLoop">選択世界の入力と構成診断。未接続ならnull。</param>
     /// <returns>HTTP ステータスコードと応答本文。</returns>
     public static (int StatusCode, RuntimeVisionHealthResponse Response) GetHealth(
         RuntimeVisionReceiverDiagnostics diagnostics,

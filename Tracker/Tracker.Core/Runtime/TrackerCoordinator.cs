@@ -131,7 +131,11 @@ public sealed partial class TrackerCoordinator
         _ = RequestProfileSwitchWithResult(targetOptions, receivedAt, runtimeOverrides);
     }
 
-    /// <summary>Apply a control-only switch when idle and return its actual engine result.</summary>
+    /// <summary>通常世界の待機時にプロファイル切替を適用し実際の結果を返す。追跡世界の変更は再起動が必要。</summary>
+    /// <param name="targetOptions">切替先の実効設定。</param>
+    /// <param name="receivedAt">制御の受信時刻。</param>
+    /// <param name="runtimeOverrides">実行時の上書き設定。未指定なら既定。</param>
+    /// <returns>適用結果。未適用ならnull。</returns>
     public TrackerUpdateResult? RequestProfileSwitchWithResult(
         TrackerRuntimeResolvedOptions targetOptions,
         DateTimeOffset receivedAt,

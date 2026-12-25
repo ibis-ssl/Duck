@@ -44,6 +44,13 @@ internal sealed partial class RuntimeMatchRecordingSession(ILogger<RuntimeMatchR
     }
 
     /// <summary>録画を開始し、実効設定と選択時の開始世代を記録する。</summary>
+    /// <param name="directoryPath">録画先。</param>
+    /// <param name="resolvedOptions">起動時の実効設定。</param>
+    /// <param name="startedAtUtc">録画開始時のUTC。</param>
+    /// <param name="initialGeometry">開始時の有効形状。未知ならnull。</param>
+    /// <param name="worldGeneration">選択世界の開始世代。</param>
+    /// <param name="receiveGeneration">選択受信開始世代。</param>
+    /// <param name="processOriginTimestamp">選択時に必須の単調時計プロセス起点。</param>
     public void Start(
         string directoryPath,
         TrackerRuntimeResolvedOptions resolvedOptions,

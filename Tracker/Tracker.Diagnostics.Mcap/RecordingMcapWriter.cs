@@ -67,6 +67,14 @@ public sealed class RecordingMcapWriter : IDisposable
     /// <summary>
     /// 新しい録画用 writer を開始し、開始時の有効設定を記録する。
     /// </summary>
+    /// <param name="completedPath">完了時の録画ファイル。</param>
+    /// <param name="recordingId">録画識別子。</param>
+    /// <param name="startedAtUtc">開始時の連続録画時刻。</param>
+    /// <param name="initialEffectiveConfiguration">開始時の実効設定。</param>
+    /// <param name="configurationGenerationId">実効設定識別子。</param>
+    /// <param name="initialGeometryPayload">開始時の有効形状。未知ならnull。</param>
+    /// <param name="recordResults">処理結果channelを記録するか。</param>
+    /// <param name="selectedWorld">選択周期拡張を記録するか。</param>
     public RecordingMcapWriter(
         string completedPath,
         string recordingId,
@@ -188,6 +196,12 @@ public sealed class RecordingMcapWriter : IDisposable
     }
 
     /// <summary>復号前の受信 payload 全体を、時刻・送信元・連番と一緒に記録する。</summary>
+    /// <param name="payload">復号前の原入力。</param>
+    /// <param name="receivedAtUtc">観測した原UTC。</param>
+    /// <param name="source">送信元識別。</param>
+    /// <param name="sequence">録画内の原入力連番。</param>
+    /// <param name="receivedMonotonicNs">録画開始からの単調受信経過（ns）。通常録画はnull。</param>
+    /// <param name="recordedAtUtc">選択録画の連続受付時刻。通常録画はnull。</param>
     public void WriteRawPacket(byte[] payload, DateTimeOffset receivedAtUtc, string source, ulong sequence,
         long? receivedMonotonicNs = null, DateTimeOffset? recordedAtUtc = null)
     {
@@ -359,6 +373,7 @@ public sealed class RecordingMcapWriter : IDisposable
     }
 
     /// <summary>選択世界の確定した周期出力と送信結果を記録する。</summary>
+    /// <param name="output">確定した選択周期の公式payload・世代・送信結果。</param>
     public void WritePeriodicOutput(RecordingMcapPeriodicOutput output)
     {
         lock (gate)
@@ -760,6 +775,20 @@ public sealed record RecordingMcapResult(
     IReadOnlyList<TrackerEvent> Events);
 
 /// <summary>選択周期の公式payloadと実際の送信成否を保持する録画レコード。</summary>
+/// <param name="RecordedAtUtc">連続録画時刻。</param>
+/// <param name="ConfigurationGenerationId">実効設定識別子。</param>
+/// <param name="PeriodSequence">選択周期連番。</param>
+/// <param name="MonotonicNs">プロセス単調照会経過（ns）。</param>
+/// <param name="InternalQueryNs">内部照会時刻（ns）。未確定ならnull。</param>
+/// <param name="PublicQueryNs">公開照会時刻（ns）。未確定ならnull。</param>
+/// <param name="WorldGeneration">追跡世代。</param>
+/// <param name="ReceiveGeneration">受信世代。</param>
+/// <param name="FrameNumber">公式公開番号。出力無しならnull。</param>
+/// <param name="ProfileName">適用プロファイル名。</param>
+/// <param name="Payload">凍結公式protobuf。未確定・抑止ならnull。</param>
+/// <param name="Outcome">周期確定と送信結果。</param>
+/// <param name="Reason">未確定・抑止・障害理由。成功時null。</param>
+/// <param name="Resets">同周期に対応する初期化。</param>
 public sealed record RecordingMcapPeriodicOutput(DateTimeOffset RecordedAtUtc, string ConfigurationGenerationId,
     long PeriodSequence, long MonotonicNs, long? InternalQueryNs, long? PublicQueryNs,
     long WorldGeneration, long ReceiveGeneration, uint? FrameNumber, string ProfileName,

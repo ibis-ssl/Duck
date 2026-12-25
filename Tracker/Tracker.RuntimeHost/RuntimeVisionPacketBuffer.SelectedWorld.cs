@@ -106,4 +106,9 @@ internal sealed record SelectedInputBatch(RuntimeVisionPacket[] Packets, Runtime
     string[] ResetReasons, long Generation, long QueryTimestamp);
 
 /// <summary>選択受信キューの世代・件数・破棄累計・最長待機ns。</summary>
+/// <param name="ReceiveGeneration">過負荷切替後の受信世代。</param>
+/// <param name="Depth">現在の待ち件数。</param>
+/// <param name="PeakDepth">起動後の最大待ち件数。</param>
+/// <param name="DiscardedCount">受信過負荷・待機超過の累計破棄件数。</param>
+/// <param name="MaxWaitNs">最大の待機経過（ns）。</param>
 public sealed record SelectedQueueHealth(long ReceiveGeneration, int Depth, int PeakDepth, long DiscardedCount, long MaxWaitNs);

@@ -53,6 +53,7 @@ public sealed partial class RuntimeHostOperationLoop
     {
     }
 
+    /// <summary>起動設定、受信・調停、録画と実行中設定の監視を関連付ける。</summary>
     internal RuntimeHostOperationLoop(
         RuntimeVisionPacketBuffer packetBuffer,
         TrackerCoordinator trackerCoordinator,

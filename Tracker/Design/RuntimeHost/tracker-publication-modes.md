@@ -116,7 +116,7 @@ settings:
 | `PublicationMode` | 既存の配信契機。ER-Forceでは定期周期のみ利用できる。周期の既定は従来の10ms。 |
 | `ErForceBallModel` | 有効なプロファイルに3係数すべてを明示する。減速度はm/s²の非負値、速度倍率は無次元で0～1、Coreの単精度に変換可能な有限値とする。省略、非有限、範囲外を拒否する。3係数0も明示した診断プロファイルでは利用可能で、通常・ER-Force双方で暗黙の既定値には使わない。 |
 
-ER-Force世界の選択・適用プロファイル・モデルは初版では起動時に固定する。実行中の設定変更要求は反映せず、現在の適用設定を保持して再起動が必要であることを診断に表示する。通常世界の実行中設定変更は従来どおり。YAMLと直接設定のどちらも同じ起動時検査を通す。モデルの数値には整数表記（0等）と小数表記の両方を許容する。観測領域、Geometry寸法によるリセット条件、UDP送信先と送信有効設定、source名・UUIDの既存起動設定を使用する。通常方式のカルマン調整・可視性閾値・候補merge・キック検出設定をER-Force世界へ重ねて適用しない。現行設定をそのまま読み込めるようにし、ER-Force世界で使わない既存設定は診断・取説で明示する。
+ER-Force世界の選択・適用プロファイル・モデルは初版では起動時に固定する。実行中の設定変更要求や監視値の読取・妥当性検査障害では、起動時の適用設定を保持し、再起動が必要であることを診断に表示する。定期処理は継続する。通常世界の実行中設定変更は従来どおり。YAMLと直接設定のどちらも同じ起動時検査を通す。モデルの数値には整数表記（0等）と小数表記の両方を許容する。観測領域、Geometry寸法によるリセット条件、UDP送信先と送信有効設定、source名・UUIDの既存起動設定を使用する。通常方式のカルマン調整・可視性閾値・候補merge・キック検出設定をER-Force世界へ重ねて適用しない。現行設定をそのまま読み込めるようにし、ER-Force世界で使わない既存設定は診断・取説で明示する。
 
 ### 受信から公開まで
 
@@ -126,21 +126,21 @@ ER-Force世界の選択・適用プロファイル・モデルは初版では起
 |---|---|
 | 設定検査 | `RuntimeHostYaml.Validate`、`RuntimeTrackerConfigurationResolver.Resolve`、`RuntimeHostServiceCollectionExtensions.AddRuntimeHost`（既存を拡張）。 |
 | 通常世界 | `RuntimeVisionPacketBuffer.StorePacket`、`TrackerCoordinator.ProcessPacket`／`PublishPeriodic`（既存契約を保持）。 |
-| 選択FIFO・原時刻 | `RuntimeVisionReceiverService.RunAsync`／`ProcessDatagram`、`RuntimeVisionPacketBuffer.StorePacket`（既存に選択FIFO・受信直後の時刻情報を追加）。 |
-| 定期処理・束確定 | `RuntimeHostLifecycleService.RunAsync`（周期通知に分岐追加）、`RuntimeHostOperationLoop` の選択周期入口とバッファの束確定（新設）。 |
-| RESET／復帰 | `ErForceWorldComparison.Reset`（既存を拡張）、`TrackerCoordinator.ObserveVisionClock` の候補判定資産と同じ状態規則（選択専用状態を新設）、バッファ世代の超過記録／切替（新設）。 |
-| 定期世界確定 | `ErForceWorldComparison.EnqueueReceived`／`AdvanceReceivedCycle`（既存を再利用）。専用の調停入口・確定値の返却は今回追加する。 |
-| 世代確認・同じ確定値 | `ErForceBallComparisonOutput.CreatePacket`（既存を再利用）、`TrackerCoordinator.PublishPeriodic`（選択出力を分岐）、選択周期公開結果の返却口（新設）。 |
+| 選択FIFO・原時刻[^fifo] | `RuntimeVisionReceiverService.ProcessDatagramCore` → `RuntimeVisionPacketBuffer.StoreSelectedPacket`（選択受信を新設）。 |
+| 定期処理・束確定 | `RuntimeHostLifecycleService.RunAsync`（周期通知を拡張）→ `RuntimeHostOperationLoop.PublishSelectedPeriodic`／`RuntimeVisionPacketBuffer.TakeSelectedBatch`（新設）。 |
+| RESET／復帰 | `TrackerCoordinator.ResetSelectedWorld`／`ErForceWorldComparison.Reset`（選択調停・比較状態の初期化）。 |
+| 定期世界確定 | `ErForceWorldComparison.EnqueueReceived`（入力登録）→ `TrackerCoordinator.PrepareSelectedPeriodic`（新設）／`ErForceWorldComparison.AdvanceReceivedCycle`（既存を再利用）。 |
+| 世代確認・同じ確定値 | `RuntimeVisionPacketBuffer.CommitSelected` → `TrackerCoordinator.CommitSelectedPeriodic`（新設、世代検査と同期送信を直列化）。`ErForceBallComparisonOutput.CreatePacket` は先行する確定処理で再利用する。 |
 | 既存UDP送信先 | `ITrackerPacketPublisher.Publish`（既存契約を維持）。 |
 | 状態・診断 | `TrackedSnapshotStore`／`RuntimeVisionDiagnosticsHttpService.GetHealth`（選択された周期結果の取得を追加）。 |
-| 周期録画 | `RuntimeMatchRecordingSession`（選択周期結果を記録する入口を新設）。 |
+| 周期録画 | `RuntimeMatchRecordingSession.WriteSelectedPeriodic`（選択周期結果の記録を新設）。 |
 | 送信成否 | 選択周期公開結果の確定時の送信成否（新設）。payloadの有無と送信結果を別に扱う。 |
 
 選択世界は正常wrapperを受信順に保持する。受信直後に `TimeProvider.GetTimestamp()` とUTC受信時刻を採取し、復号・録画・バッファ待ちの間に作り直さない。同じ単調時計を調停役・受信側で使う。到着連番は同時刻でも一意とし、撮影時刻・受信UTC順で並べ替えない。Geometry単独の入力を同一枠へ上書きせず、同カメラ2着も保存する。通常世界は既存のカメラ別最新集約・非検出一枠・UTC順取り出しを維持する。
 
-選択世界では `RuntimeHostLifecycleService.RunAsync` の受信通知は通知待ちを更新するだけとし、受信・設定通知だけで比較候補・時刻・Geometryを進めない。定期通知で `RuntimeHostOperationLoop` の選択周期入口に進む。受信バッファの同じロック内でFIFOの束を一度取り出し（atomic detach）、到着連番と世代を確定し、その取り出し後に同じロック内で単調照会時刻を一度採取する。次の受信は次周期の束に収まる。取り出した順で入力登録・校正・時計判定を行い、その照会時刻で一回世界を確定する。新しい受信を後からその周期へ混ぜない。通常の受信通知、設定処理、定期投影は従来どおり。
+選択世界では `RuntimeHostLifecycleService.RunAsync` の受信通知は通知待ちを更新するだけとし、受信・設定通知だけで比較候補・時刻・Geometryを進めない。定期通知で `RuntimeHostOperationLoop` の選択周期入口に進む。受信バッファの同じロック内でFIFOの束を一度取り出し[^detach]、到着連番と世代を確定し、その取り出し後に同じロック内で単調照会時刻を一度採取する。次の受信は次周期の束に収まる。取り出した順で入力登録・校正・時計判定を行い、その照会時刻で一回世界を確定する。新しい受信を後からその周期へ混ぜない。通常の受信通知、設定処理、定期投影は従来どおり。
 
-録画開始・終了は `RuntimeMatchRecordingHostedService` の既存admission境界を利用する。選択時は通常の `ProcessLatestPacket` と周期確定を呼ぶ代わりに、同調停ロック内でその制御境界までの入力だけ登録し、真の採否・制御結果を確定する（比較の観測適用・世界照会は次の定期処理のみ）。録画開始時は先行登録分を新録画の観測結果に偽装せず、終了時は登録結果と未確定の入力を区別して残す。開始／終了・設定通知に周期出力を作らない。Geometryの受理に伴う制御は入力登録の一部であり、次周期への候補観測の適用と区別する。開始／終了は録画切替まで同じ調停ロックで直列化する。
+録画開始・終了は `RuntimeMatchRecordingHostedService` の既存の録画受付境界[^admission]を利用する。選択時は通常の `ProcessLatestPacket` と周期確定を呼ぶ代わりに、同調停ロック内でその制御境界までの入力だけ登録し、真の採否・制御結果を確定する（比較の観測適用・世界照会は次の定期処理のみ）。録画開始時は先行登録分を新録画の観測結果に偽装せず、終了時は登録結果と未確定の入力を区別して残す。開始／終了・設定通知に周期出力を作らない。Geometryの受理に伴う制御は入力登録の一部であり、次周期への候補観測の適用と区別する。開始／終了は録画切替まで同じ調停ロックで直列化する。
 
 #### 過負荷と復帰
 
@@ -167,3 +167,9 @@ Vision時計の持続的な断絶は、通常の `TrackerCoordinator.ObserveVisi
 同寸法のGeometry校正更新では候補を保持し、完全な新校正を適用する。従来の長さ・幅閾値、ゴール幅・奥行き変化でリセットする場合だけ旧候補・比較世界の未適用観測・校正を初期化し、新しいGeometryを適用する。まだ登録していないFIFO後続入力はその新世代に受信順で登録する。欠測中も同じ周期で失効・予測を進め、全対象失効時は空フレームを送る。正常な初回の受信以前、リセット直後で確定した比較状態が未取得、計算停止時の周期は未出力の状態として明示する。正常世界に旧モードの結果を混在させない。
 
 公開状態の意味は[内部状態と公開契約のER-Force選択](../Core/Details/tracker-architecture-contracts.md#er-force周期世界を選択した場合)、録画は[選択周期世界の録画](../DebugHost/match-recording-design.md#er-force周期世界を選択した録画)に定める。
+
+選択入力の非採用と実初期化は録画状態に依存せず、理由別累計・直近理由を状態診断に保持する。不正寸法や復元時刻の範囲外はその入力境界で隔離し、別の正常入力を登録する。有効Geometryと不正検出時刻が同じ受信にある場合はGeometryの受理と検出棄却を分ける。実計算障害で追跡を停止した場合は同束の後続入力も個別に非採用として保存する。登録成功後の通知障害では確定したGeometry初期化制御を保存し、選択世界の障害と旧結果の無効化を明示する。
+
+[^fifo]: 先入れ先出しの待ち行列。
+[^detach]: 受信バッファの同一同期境界で取り出す束と次の受信を分離すること。
+[^admission]: 録画開始と終了の間に原入力を受け付け、録画識別子・入力連番を割り当てる境界。

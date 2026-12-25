@@ -72,7 +72,7 @@ internal static class ErForceBallComparisonOutput
                      .ThenBy(r => r.Pose.Identity!.Value.RobotId))
         {
             var pose = robot.Pose;
-                if (pose.Identity is not { } identity || (selectedWorld && identity.RobotId >= 16) || !Finite(pose.Position) || !Finite(pose.Velocity) ||
+            if (pose.Identity is not { } identity || (selectedWorld && identity.RobotId >= 16) || !Finite(pose.Position) || !Finite(pose.Velocity) ||
                 !float.IsFinite(robot.Orientation) || !float.IsFinite(pose.AngularVelocity)) continue;
             frame.Robots.Add(new TrackedRobot
             {
