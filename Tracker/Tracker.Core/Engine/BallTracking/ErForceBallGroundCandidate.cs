@@ -78,8 +78,8 @@ internal sealed class ErForceBallGroundCandidate
     internal int PendingCount => pending.Count;
     /// <summary>受理頻度を平滑化した候補選択用の信頼度。</summary>
     internal double Confidence { get; private set; }
-    /// <summary>順位更新時に保存するカメラ平面距離または飛行開始位置差（m）。</summary>
-    internal float CameraDistance { get; private set; }
+    /// <summary>順位更新時のカメラ平面距離または飛行開始位置差（m）。位置が未確定なら null。</summary>
+    internal float? CameraDistance { get; private set; }
     /// <summary>地上球が主カメラで遮られ得るという判定。飛行区間があるときは偽。</summary>
     internal bool FeasiblyInvisible => !flight.Active && groundInvisible;
     private bool groundInvisible;
@@ -190,7 +190,10 @@ internal sealed class ErForceBallGroundCandidate
             return;
         }
         if (LastAppliedPosition is not { } position)
-            throw new NotSupportedException("未適用球のカメラ距離順は元実装でも確定していません。");
+        {
+            CameraDistance = null;
+            return;
+        }
         var camera = cameras.Get(PrimaryCamera);
         CameraDistance = (position - new BallVector(camera.X, camera.Y)).Length();
     }
