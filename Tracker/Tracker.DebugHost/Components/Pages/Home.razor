@@ -7,9 +7,7 @@
 @using Tracker.DebugHost.Tracking
 @using Tracker.DebugHost.Vision
 @inject VisionLiveDisplaySnapshotProvider LiveDisplaySnapshotProvider
-@inject IOptions<TrackerOptions> TrackerOptionsAccessor
 @inject Microsoft.Extensions.Configuration.IConfiguration Configuration
-@inject TrackerProfileRequestService ProfileRequestService
 @inject VisionPacketCaptureRuntimeControl CaptureControl
 @inject VisionPacketCaptureWriter PacketCaptureWriter
 @inject TrackerRenderSnapshotCaptureWriter RenderSnapshotCaptureWriter
@@ -70,15 +68,9 @@
         <div class="vision-alert">@rawSnapshot.LastError</div>
     }
 
-    @if (viewerMode == ViewerMode.Tracked && profileSwitchConflict)
-    {
-        <div class="vision-alert" role="alert">別の操作と重なったため設定を切り替えませんでした。現在の設定を確認して、必要なら選び直してください。</div>
-    }
-
     @{
         var selectedView = ResolveSelectedView(rawSnapshot);
-        var trackedView = TrackedVisionViewState.FromSnapshot(trackedSnapshot);
-        var profileControl = TrackerProfileControlViewState.FromOptions(TrackerOptionsAccessor.Value, trackedSnapshot);
+        var trackedView = SelectedTrackedSource;
         var comparisonLayers = comparisonViewState.Mode == VisionLiveComparisonMode.Overlay
             ? comparisonViewState.CreateOverlayLayers()
             : comparisonViewState.CreateSplitLayers();
@@ -108,14 +100,39 @@
         }
         else if (viewerMode == ViewerMode.Tracked)
         {
-            <VisionFieldCanvas Geometry="ResolveTrackedGeometry(rawSnapshot, trackedView)"
-                               Balls="trackedView.Balls"
-                               RobotsYellow="trackedView.RobotsYellow"
-                               RobotsBlue="trackedView.RobotsBlue" />
+            <VisionFieldCanvas Geometry="rawSnapshot.Geometry"
+                               Balls="@(trackedView?.Balls ?? [])"
+                               RobotsYellow="@(trackedView?.RobotsYellow ?? [])"
+                               RobotsBlue="@(trackedView?.RobotsBlue ?? [])" />
 
-            <TrackedDetailsPanel ViewState="trackedView"
-                                 ProfileControl="profileControl"
-                                 OnRequestProfileSwitch="RequestProfileSwitchAsync" />
+            <aside class="details-panel">
+                <h2>Tracked</h2>
+                <label>
+                    Source
+                    <select value="@trackedSourceKey" @onchange="SelectTrackedSource">
+                        @foreach (var source in liveDisplaySnapshot.ComparisonSnapshot.ThirdPartyTrackerSnapshots)
+                        {
+                            <option value="@source.Key">@source.Label</option>
+                        }
+                    </select>
+                </label>
+                @if (trackedView?.Packet.TrackedFrame is { } frame)
+                {
+                    <dl>
+                        <dt>Frame</dt><dd>@frame.FrameNumber</dd>
+                        <dt>Timestamp (ns)</dt><dd>@trackedView.TimestampNs</dd>
+                        <dt>Received</dt><dd>@FormatTimestamp(trackedView.ReceivedAt)</dd>
+                        <dt>Balls</dt><dd>@frame.Balls.Count</dd>
+                        <dt>Robots</dt><dd>@frame.Robots.Count</dd>
+                    </dl>
+                    <pre>@Google.Protobuf.JsonFormatter.Default.Format(trackedView.Packet)</pre>
+                }
+                else
+                {
+                    <p>No tracked frame</p>
+                }
+                <p>追跡設定は RuntimeHost で変更して再起動します。配信元の内部送信統計・接触情報は公式パケットの提供範囲外です。</p>
+            </aside>
         }
         else
         {
@@ -136,7 +153,7 @@
                     <label>
                         Layer A
                         <select value="@layerASourceKey" @onchange='@((ChangeEventArgs args) => SelectLayerSource("A", args))'>
-                            @foreach (var option in comparisonViewState.SourceOptions)
+                            @foreach (var option in comparisonViewState.SourceOptions.Where(option => option.Kind != VisionLiveComparisonSourceKind.Tracked))
                             {
                                 <option value="@option.Key">@ComparisonOptionLabel(option)</option>
                             }
@@ -151,7 +168,7 @@
                     <label>
                         Layer B
                         <select value="@layerBSourceKey" @onchange='@((ChangeEventArgs args) => SelectLayerSource("B", args))'>
-                            @foreach (var option in comparisonViewState.SourceOptions)
+                            @foreach (var option in comparisonViewState.SourceOptions.Where(option => option.Kind != VisionLiveComparisonSourceKind.Tracked))
                             {
                                 <option value="@option.Key">@ComparisonOptionLabel(option)</option>
                             }
@@ -332,15 +349,16 @@
     private readonly CancellationTokenSource disposalTokenSource = new();
     private VisionLiveDisplayRenderSnapshot liveDisplaySnapshot = VisionLiveDisplayRenderSnapshot.Empty;
     private VisionPacketSnapshot rawSnapshot = VisionPacketSnapshot.Empty;
-    private TrackedSnapshot trackedSnapshot = new(null, null, "default", 0, 0);
-    private bool profileSwitchConflict;
+    private string? trackedSourceKey;
+    private VisionLiveComparisonThirdPartyTrackerSnapshot? SelectedTrackedSource =>
+        liveDisplaySnapshot.ComparisonSnapshot.ThirdPartyTrackerSnapshots.FirstOrDefault(source => source.Key == trackedSourceKey);
     private VisionLiveComparisonViewState comparisonViewState = CreateInitialComparisonViewState();
     private Task? refreshTask;
     private string selectedViewKey = AggregateViewKey;
     private ViewerMode viewerMode = ViewerMode.Raw;
     private VisionLiveComparisonMode comparisonMode = VisionLiveComparisonMode.Split;
     private string layerASourceKey = "raw:aggregate";
-    private string layerBSourceKey = "tracked:ibis";
+    private string layerBSourceKey = "third-party:default";
     private bool layerAVisible = true;
     private bool layerBVisible = true;
 
@@ -368,7 +386,7 @@
         : comparisonViewState.CreateSplitLayers();
 
     private DateTimeOffset? CurrentReceivedAt => viewerMode == ViewerMode.Tracked
-        ? trackedSnapshot.ReceivedAt
+        ? SelectedTrackedSource?.ReceivedAt
         : rawSnapshot.ReceivedAt;
 
     private static string FormatTimestamp(DateTimeOffset? timestamp)
@@ -535,12 +553,9 @@
         return Task.CompletedTask;
     }
 
-    private Task RequestProfileSwitchAsync(TrackerProfileOptionViewState selection)
+    private void SelectTrackedSource(ChangeEventArgs args)
     {
-        profileSwitchConflict = !ProfileRequestService.RequestScreenProfileSwitch(
-            selection.Name, selection.ProfileGeneration);
-        CaptureLiveDisplaySnapshot();
-        return Task.CompletedTask;
+        trackedSourceKey = args.Value?.ToString();
     }
 
     private Task ToggleCaptureAsync()
@@ -718,7 +733,11 @@
     {
         liveDisplaySnapshot = LiveDisplaySnapshotProvider.CaptureRenderTickSnapshot();
         rawSnapshot = liveDisplaySnapshot.RawSnapshot;
-        trackedSnapshot = liveDisplaySnapshot.TrackedSnapshot;
+        var sources = liveDisplaySnapshot.ComparisonSnapshot.ThirdPartyTrackerSnapshots;
+        if (trackedSourceKey is null && sources.Count > 0)
+            trackedSourceKey = (sources.FirstOrDefault(source => source.SourceRole == "own") ?? sources[0]).Key;
+        if (layerBSourceKey == "third-party:default" && trackedSourceKey is not null)
+            layerBSourceKey = trackedSourceKey;
         RefreshComparisonViewState();
     }
 
