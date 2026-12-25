@@ -194,11 +194,17 @@ public sealed class DebugCaptureReplay
         };
     }
 
+    /// <summary>意味情報に有限な平面座標を持つ全対象が揃っているかを検査します。</summary>
+    /// <param name="s">記録した座標と対象数。</param>
+    /// <returns>対象数と座標に欠落や矛盾がなければ真。</returns>
     private static bool HasCoordinates(TrackerPacketSnapshotSemanticSummary? s) =>
         s is { Balls: not null, Robots: not null } && s.Balls.Count == s.BallCount && s.Robots.Count == s.RobotCount &&
         s.Balls.All(b => b is not null && double.IsFinite(b.XMm) && double.IsFinite(b.YMm)) &&
         s.Robots.All(r => r is not null && double.IsFinite(r.XMm) && double.IsFinite(r.YMm));
 
+    /// <summary>旧録画の追跡フレームに記録された元観測の設定有無を復元します。</summary>
+    /// <param name="frame">読み込んだ追跡フレーム。</param>
+    /// <param name="saved">設定有無を含む記録値。</param>
     private static void RestoreFramePresence(TrackerFrame frame, JsonElement saved) =>
         RestoreArray(frame.SourceDetections, saved.GetProperty("sourceDetections"), (source, detection) =>
         {
@@ -209,6 +215,11 @@ public sealed class DebugCaptureReplay
             RestoreArray(source.RobotsBlue, detection.GetProperty("robotsBlue"), RestoreDetection);
         });
 
+    /// <summary>観測一覧の要素数を照合し、各要素に記録された設定有無を復元します。</summary>
+    /// <typeparam name="T">観測一覧の要素型。</typeparam>
+    /// <param name="values">読み込んだ一覧。</param>
+    /// <param name="saved">記録した一覧。</param>
+    /// <param name="restore">対応する要素を復元する処理。</param>
     private static void RestoreArray<T>(IReadOnlyList<T> values, JsonElement saved, Action<T, JsonElement> restore) where T : class
     {
         if (values is null || saved.ValueKind != JsonValueKind.Array || values.Count != saved.GetArrayLength())
@@ -220,7 +231,10 @@ public sealed class DebugCaptureReplay
         }
     }
 
-    // 記録側は protobuf の値と HasX を併記する。値だけをセットすると「未設定」が「明示的な 0」に変わる。
+    /// <summary>protobuf の値と HasX の組から、未設定と明示的な0を区別して復元します。</summary>
+    /// <param name="message">復元するprotobufメッセージ。</param>
+    /// <param name="saved">録画時の値と設定有無。</param>
+    /// <param name="allowMissingRequired">必須項目が未設定の記録を許容する場合は真。</param>
     private static void RestorePresence(IMessage message, JsonElement saved, bool allowMissingRequired)
     {
         foreach (var field in message.Descriptor.Fields.InDeclarationOrder())

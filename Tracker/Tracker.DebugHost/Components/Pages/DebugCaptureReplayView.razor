@@ -38,9 +38,17 @@
                value="@index" @oninput="Seek" />
         <p>標本 #@observation.SampleIndex · @observation.SampleReceivedAt.ToString("O")</p>
         <label>表示元
-            <select @bind="selectedSource">
+            <select aria-label="表示元" @bind="selectedSource">
                 <option value="vision">Vision</option>
                 @if (!Recording.Settings.TryGetProperty("settingsScope", out _)) { <option value="own">録画内の旧ローカル追跡</option> }
+                else if (observation.TrackedSemanticSummary is { } tracked)
+                {
+                    <option value="own">自チーム表示標本：@tracked.SourceName（@tracked.SourceLabel / UUID: @tracked.SourceUuid）</option>
+                }
+                else if (selectedSource == "own")
+                {
+                    <option value="own">自チーム表示標本（この標本には記録なし）</option>
+                }
                 @if (selectedSource is not ("own" or "vision") && !current.Sources.Any(s => s.SelectionKey == selectedSource))
                 {
                     <option value="@selectedSource">前の表示元（この標本には記録なし）</option>

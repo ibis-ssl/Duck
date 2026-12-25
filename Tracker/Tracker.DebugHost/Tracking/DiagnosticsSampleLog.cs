@@ -98,6 +98,9 @@ public sealed record DiagnosticsSampleRecord(
             Robots: robots);
     }
 
+    /// <summary>旧録画のローカル追跡フレームの座標と表示情報を復元します。</summary>
+    /// <param name="frame">v1録画の追跡フレーム。</param>
+    /// <returns>ボールとロボットの座標・識別情報。</returns>
     internal static TrackerPacketSnapshotSemanticSummary CreateTrackedSemanticSummary(TrackerFrame frame)
     {
         var balls = frame.Balls
@@ -260,13 +263,15 @@ public sealed class DiagnosticsSampleLogWriter : IDisposable, Tracker.DebugHost.
         }
     }
 
-    /// <summary>
-    /// fixed read-side snapshot を diagnostics sample sidecar に 1 record 追記する。
-    /// </summary>
+    /// <summary>旧形式の標本記録を停止します。</summary>
     void Tracker.DebugHost.Capture.ISampleCaptureInput.CaptureOff() => Stop();
 
+    /// <summary>採取した画面標本を旧形式の記録へ渡します。</summary>
+    /// <param name="acquire">同じ描画時点の標本を取得する処理。</param>
     void Tracker.DebugHost.Capture.ISampleCaptureInput.CaptureSample(Func<VisionLiveDisplayRenderSnapshot> acquire) => CaptureSample(acquire());
 
+    /// <summary>診断標本を旧形式の標本ファイルに1件追記します。</summary>
+    /// <param name="snapshot">採取時の表示標本。</param>
     public void CaptureSample(VisionLiveDisplayRenderSnapshot snapshot)
     {
         if (!session.Enabled)

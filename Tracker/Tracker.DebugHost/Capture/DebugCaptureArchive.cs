@@ -183,6 +183,9 @@ internal sealed class DebugCaptureArchive : IDisposable
         return sequence;
     }
 
+    /// <summary>この録画に完全一致する追跡パケットを探します。</summary>
+    /// <param name="packet">採取時の送信元・時刻・内容の識別子。</param>
+    /// <returns>対応パケットの通し番号。未収録なら null。</returns>
     private uint? FindTrackerSequence(SourcePacketId? packet) =>
         packet is { } id && trackerSequences.TryGetValue(id, out uint sequence) ? sequence : null;
 
@@ -198,6 +201,9 @@ internal sealed class DebugCaptureArchive : IDisposable
                 ? row.SampledAt.UtcTicks - expected.UtcTicks : (long?)null
         });
 
+    /// <summary>確定が必要な表示元の対応を保持します。</summary>
+    /// <param name="Row">採取した標本と比較元の対応情報。</param>
+    /// <param name="KnownSequence">採取時点で既に分かっている通し番号。</param>
     private readonly record struct DeferredAlignment(Alignment Row, uint? KnownSequence);
 
     /// <summary>録画終了まで確定できない対応を、順序を変えず一時保存します。</summary>
@@ -233,6 +239,9 @@ internal sealed class DebugCaptureArchive : IDisposable
                 yield return JsonSerializer.Deserialize<DeferredAlignment>(line, Json);
         }
 
+        /// <summary>終了時に消去される録画専用の一時ファイルを開きます。</summary>
+        /// <param name="filePath">退避先のパス。</param>
+        /// <returns>読み書き専用の退避ストリーム。</returns>
         private static FileStream Open(string filePath)
         {
             var options = new FileStreamOptions
@@ -258,6 +267,11 @@ internal sealed class DebugCaptureArchive : IDisposable
         }
     }
 
+    /// <summary>送信元・受信時刻・内容で追跡パケットの照合用識別子を構成します。</summary>
+    /// <param name="source">送信元の照合キー。</param>
+    /// <param name="time">元の受信時刻。</param>
+    /// <param name="bytes">追跡パケットのバイト列。</param>
+    /// <returns>内容のハッシュを含む照合キー。</returns>
     private static SourcePacketId Identify(string source, DateTimeOffset time, ReadOnlySpan<byte> bytes) =>
         new(source, time.UtcTicks, Convert.ToHexString(SHA256.HashData(bytes)));
 
