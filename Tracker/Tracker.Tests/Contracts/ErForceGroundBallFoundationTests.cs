@@ -115,6 +115,31 @@ public sealed class ErForceGroundBallFoundationTests
         Assert.Equal(1, snapshot.DesiredRobotCamera);
     }
 
+    /// <summary>未適用の候補は受信順の位置に残り、観測を適用した周期から距離順に参加する。</summary>
+    [Fact]
+    public void NewCandidatesKeepSlotsUntilTheirFirstObservationIsApplied()
+    {
+        var session = Session();
+        GroundBallWorldSnapshot Observe(uint camera, long ms, params int[] positions)
+        {
+            var packet = Detect(camera, ms);
+            foreach (int x in positions)
+                packet.Detection.Balls.Add(new SSL_DetectionBall { X = 0, Y = -x, Confidence = 1 });
+            session.Enqueue(packet, Ns(ms), 0);
+            return Advance(session, ms + 1);
+        }
+        Observe(0, 1000, 0);     // 候補1。カメラ0まで2 m
+        Observe(1, 1010, -1300); // 候補2。カメラ1まで0 m
+        var mixed = Observe(1, 1020, 4000, 5000, 0, -1300);
+        // 新規3・4の後ろに、候補1から位置を継承した5（カメラ1まで1.3 m）が生じる。
+        Assert.Equal(new[] { 2, 5, 3, 4, 1 }, mixed.Candidates.Select(c => c.Id));
+        Assert.All(mixed.Candidates.Where(c => c.Id is 3 or 4),
+            c => { Assert.Equal(0, c.LastAppliedNs); Assert.Equal(1, c.PendingCount); });
+        var applied = Observe(1, 1030, 4000, 5000, 0, -1300);
+        Assert.Equal(new[] { 2, 5, 1, 3, 4 }, applied.Candidates.Select(c => c.Id));
+        Assert.All(applied.Candidates.TakeLast(2), c => Assert.Equal(Ns(1020), c.LastAppliedNs));
+    }
+
     /// <summary>同じ観測を受理した同一カメラの二つの既存候補が更新されることを確認する。</summary>
     [Fact]
     public void OneRawObservationCanUpdateTwoExistingCandidates()
