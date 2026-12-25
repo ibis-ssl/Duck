@@ -7,7 +7,7 @@ namespace Tracker.Diagnostics.Mcap;
 /// <summary>
 /// 完成済みの録画 MCAP から manifest、raw datagram、実効設定を読み戻す。
 /// </summary>
-public static class RecordingMcapReader
+public static partial class RecordingMcapReader
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -49,6 +49,7 @@ public static class RecordingMcapReader
         return ReadCore(path, allowPartialPath: false, allowIncompletePath: true);
     }
 
+    /// <summary>録画のchannelと関連記録を読み取り、通常と選択拡張の契約を検査する。</summary>
     private static RecordingMcapSnapshot ReadCore(
         string path, bool allowPartialPath, bool allowIncompletePath = false, bool allowMissingAreaSelection = false)
     {
@@ -90,6 +91,7 @@ public static class RecordingMcapReader
             var configurations = new List<RecordingMcapEffectiveConfiguration>();
             var packetContexts = new List<RecordingMcapPacketContext>();
             var controlEvents = new List<RecordingMcapControlEvent>();
+            var periodicOutputs = new List<RecordingMcapPeriodicOutput>();
 
             var results = new List<RecordingMcapResult>();
 
@@ -109,12 +111,12 @@ public static class RecordingMcapReader
                         RequireJsonProperties(message.Data, "payload", "receivedAtUtc", "source", "sequence");
                         var raw = JsonSerializer.Deserialize<RecordingMcapRawPacket>(message.Data, JsonOptions)
                             ?? throw new InvalidDataException("録画 MCAP の raw packet が空です。");
-                        if (raw.Payload is null || raw.Source is null
-                            || raw.ReceivedAtUtc < DateTimeOffset.UnixEpoch)
+                        if (raw.Payload is null || raw.Source is null)
                         {
                             throw new InvalidDataException("録画 MCAP の raw packet に必須項目がありません。");
                         }
 
+                        if (raw.RecordedAtUtc is { } recordedTime) ValidateMessageRecordedTime(recordedTime, message.LogTime, message.PublishTime);
                         rawPackets.Add(raw);
                         break;
                     case RecordingMcapWriter.EffectiveConfigurationTopic:
@@ -138,6 +140,14 @@ public static class RecordingMcapReader
                             ?? throw new InvalidDataException("録画 MCAP の control event が空です。");
                         controlEvents.Add(controlEvent);
                         break;
+                    case RecordingMcapWriter.PeriodicOutputTopic:
+                        RequireJsonProperties(message.Data, "recordedAtUtc", "configurationGenerationId", "periodSequence", "monotonicNs",
+                            "internalQueryNs", "publicQueryNs", "worldGeneration", "receiveGeneration", "frameNumber", "profileName", "payload", "outcome", "reason", "resets");
+                        var period = JsonSerializer.Deserialize<RecordingMcapPeriodicOutput>(message.Data, JsonOptions)
+                            ?? throw new InvalidDataException("選択周期結果が空です。");
+                        ValidateMessageRecordedTime(period.RecordedAtUtc, message.LogTime, message.PublishTime);
+                        periodicOutputs.Add(period);
+                        break;
                     case RecordingMcapWriter.ResultTopic:
                         RequireJsonProperties(message.Data, "engineUpdateOrder", "recordedAtUtc", "frames", "events");
                         var result = JsonSerializer.Deserialize<RecordingMcapResult>(message.Data, RecordingMcapResultJson.Options)
@@ -154,6 +164,9 @@ public static class RecordingMcapReader
 
             var startManifest = manifestRecords[0];
             var finalManifest = manifestRecords[1];
+            var selected = startManifest.RecordingClock == RecordingMcapWriter.SelectedRecordingClock;
+            if (startManifest.RecordingClock != finalManifest.RecordingClock || (!selected && startManifest.RecordingClock is not null))
+                throw new InvalidDataException("録画時計の方式が不整合です。");
             if (!string.Equals(startManifest.ArtifactKind, "recording", StringComparison.Ordinal)
                 || !string.Equals(finalManifest.ArtifactKind, "recording", StringComparison.Ordinal))
             {
@@ -235,8 +248,8 @@ public static class RecordingMcapReader
                 priorConfigurationTime = configuration.EffectiveAtUtc;
             }
 
-            if (rawPackets.Any(packet => packet.ReceivedAtUtc < startManifest.StartedAtUtc
-                || packet.ReceivedAtUtc > finalManifest.StoppedAtUtc))
+            if (!selected && rawPackets.Any(packet => packet.ReceivedAtUtc < startManifest.StartedAtUtc
+                || packet.ReceivedAtUtc > finalManifest.StoppedAtUtc || packet.ReceivedMonotonicNs is not null || packet.RecordedAtUtc is not null))
             {
                 throw new InvalidDataException("録画 MCAP の raw packet 時刻が録画境界の外にあります。");
             }
@@ -307,7 +320,8 @@ public static class RecordingMcapReader
                         }
                     }
 
-                    if (controlEvent.EventKind is not ("profile-switch-applied" or "geometry-updated" or "geometry-reset"))
+                    if (controlEvent.EventKind is not ("profile-switch-applied" or "geometry-updated" or "geometry-reset")
+                        && !(selected && controlEvent.EventKind is ("periodic-output-selected" or "selected-world-reset")))
                     {
                         throw new InvalidDataException($"録画 MCAP に未対応の control event '{controlEvent.EventKind}' があります。");
                     }
@@ -372,8 +386,10 @@ public static class RecordingMcapReader
             var snapshot = new RecordingMcapSnapshot(finalManifest, rawPackets, configurations, packetContexts, controlEvents)
             {
                 Results = results,
+                PeriodicOutputs = periodicOutputs,
             };
             ValidateResults(snapshot);
+            ValidateSelectedRecording(snapshot, channelTopics.Contains(RecordingMcapWriter.PeriodicOutputTopic));
             RecordingMcapReplayContractValidator.Validate(
                 snapshot, allowMissingAreaSelection: allowMissingAreaSelection && results.Count > 0);
             return snapshot;

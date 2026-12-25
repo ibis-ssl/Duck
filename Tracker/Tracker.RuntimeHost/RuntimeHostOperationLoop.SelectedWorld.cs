@@ -1,0 +1,74 @@
+using Tracker.Core;
+
+namespace Tracker.RuntimeHost;
+
+/// <summary>選択世界の入力登録、定期世界確定、録画制御を分離する。</summary>
+public sealed partial class RuntimeHostOperationLoop
+{
+    private volatile bool selectedSettingsReloadRequiresRestart;
+
+    /// <summary>選択済み設定が再起動を必要とするか示す。</summary>
+    internal bool SelectedSettingsReloadRequiresRestart => selectedSettingsReloadRequiresRestart;
+
+    /// <summary>録画開始印に使う選択世界の現在世代。</summary>
+    internal long SelectedWorldGeneration => trackerCoordinator.SelectedWorldGeneration;
+
+    /// <summary>録画開始／終了境界に残った選択制御結果を消費する。</summary>
+    internal void FlushSelectedRecordingResets()
+    {
+        if (trackerCoordinator.UsesSelectedWorld) recordingSession?.WriteSelectedControlResets(trackerCoordinator.TakeSelectedResets());
+    }
+
+    /// <summary>受信側で確定した過負荷世代。</summary>
+    internal long SelectedReceiveGeneration => packetBuffer.ReceiveGeneration;
+
+    /// <summary>録画の制御境界と定期処理を同じ調停ロックで直列化する。</summary>
+    internal void RunRecordingBoundary(Action action)
+    {
+        if (trackerCoordinator.UsesSelectedWorld) { lock (gate) action(); }
+        else action();
+    }
+
+    /// <summary>取り出した束を順番に登録し、途中の世代変更では未開始入力を破棄する。</summary>
+    private bool RegisterSelectedBatch(SelectedInputBatch batch)
+    {
+        foreach (var reason in batch.ResetReasons)
+        {
+            trackerCoordinator.ResetSelectedWorld(reason);
+            lastAppliedGeometry = null;
+        }
+        foreach (var item in batch.Dropped)
+            recordingSession?.WriteUntracked(item.RecordingPacket, true, "erforce-queue-age-exceeded", item.ReceivedAt);
+        foreach (var item in batch.Packets)
+        {
+            if (!packetBuffer.TryBeginSelectedInput(batch.Generation))
+            {
+                recordingSession?.WriteUntracked(item.RecordingPacket, true, "erforce-receive-generation-changed", item.ReceivedAt);
+                continue;
+            }
+            var result = trackerCoordinator.ProcessPacket(item.Packet, item.ReceivedAt,
+                monotonicReceivedTimestamp: item.MonotonicReceivedTimestamp);
+            var registered = result.Diagnostics.SelectedInput!;
+            if (registered.Resets.Count > 0) lastAppliedGeometry = null;
+            if (registered.Registered && item.Packet.Geometry is { } geometry) lastAppliedGeometry = geometry.Clone();
+            if (!registered.Registered)
+                recordingSession?.WriteUntracked(item.RecordingPacket, true, registered.Reason!, item.ReceivedAt);
+            else
+                recordingSession?.WriteProcessed(item.RecordingPacket, item.Packet, result, item.ReceivedAt,
+                    timeProvider?.GetUtcNow());
+        }
+        return batch.Packets.Length > 0 || batch.Dropped.Length > 0 || batch.ResetReasons.Length > 0;
+    }
+
+    /// <summary>定期通知一回に対し選択世界を進め、送信を受信世代と直列化する。</summary>
+    private void PublishSelectedPeriodic()
+    {
+        var batch = packetBuffer.TakeSelectedBatch();
+        RegisterSelectedBatch(batch);
+        if (trackerCoordinator.PrepareSelectedPeriodic(batch.QueryTimestamp, batch.Generation) is not { } prepared) return;
+        var utc = packetBuffer.Clock.GetUtcNow();
+        var output = packetBuffer.CommitSelected(batch.Generation,
+            current => trackerCoordinator.CommitSelectedPeriodic(prepared, current, utc));
+        recordingSession?.WriteSelectedPeriodic(output);
+    }
+}

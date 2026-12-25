@@ -55,3 +55,26 @@ Duck 本体は MIT です。再配布時は各部品の条件を確認してく�
 有効化後は `main` への push でテストと配布物の検査に合格した版だけを公開します。
 コミット別のタグは上書きしません。`:main` は更新直前に Git の `main` と一致した場合だけ更新します。
 PR のテストや手動実行では公開しません。
+
+## 追跡世界を起動時に選ぶ
+
+定期配信の既定は従来どおりです。追加でER-Force周期世界を選ぶときは、設定YAMLの対象インスタンスで以下の項目を指定します（使用中のプロファイルを対象にしてください）。
+
+```yaml
+settings:
+  RuntimeHost:
+    TrackingWorld: "ErForce"
+    PublicationMode: "Periodic"
+  Tracker:
+    ActiveProfileName: "default"
+    Profiles:
+      default:
+        ErForceBallModel:
+          RollingDeceleration: 0.26
+          XyDamping: 0.69
+          ZDamping: 0.43
+```
+
+係数はAutoRefの配布設定値を示す例で、実行中のER-Forceの実効値と同じかは未測定です。選択世界・プロファイル・係数は起動時に決まり、設定変更は再起動後に適用されます。省略時の `TrackingWorld: "Current"` は従来方式を使用します。送信先と配信元の名前・UUIDは既存設定を使います。
+
+詳しくは[追跡世界の選択仕様](../Design/RuntimeHost/tracker-publication-modes.md#追跡世界の選択)と[選択録画の再生](../CaptureReplay/README.md#試合録画の通常再生と再計算)を参照してください。

@@ -109,6 +109,7 @@ internal static class CaptureReplayRunner
         int maxDetailRobots)
     {
         ArgumentNullException.ThrowIfNull(recording);
+        if (recording.IsSelectedWorld) throw new InvalidDataException("選択世界の録画は保存済み周期結果の再生を使用してください。");
         RecordingMcapReplayContractValidator.Validate(recording);
         var settingsByGeneration = RecordingMcapSettingsValidator.ReadAll(recording);
         if (settingsByGeneration.Values.Any(settings => settings.RobotTrackingMode != RobotTrackingMode.ErForce))

@@ -61,6 +61,12 @@ public sealed partial class TrackerCoordinator
         appliedOptions = TrackerRuntimeOptionsCloner.CloneResolvedOptions(resolvedOptions);
         desiredOptions = TrackerRuntimeOptionsCloner.CloneResolvedOptions(appliedOptions);
         desiredRuntimeOverrides = new TrackerRuntimeOverrides();
+        if (resolvedOptions.SelectedWorld is { } model)
+        {
+            if (!periodicPublication || engine is not TrackerEngine selectedTracker)
+                throw new ArgumentException("ER-Force世界は定期周期のTrackerEngineを必要とします。", nameof(resolvedOptions));
+            selectedTracker.EnableSelectedWorld(model);
+        }
         publisher.ApplyConfiguration(currentPublisherOptions);
     }
 
@@ -80,18 +86,29 @@ public sealed partial class TrackerCoordinator
     {
         lock (gate)
         {
+            if (UsesSelectedWorld)
+            {
+                if (profileSwitchRequest is not null) throw new InvalidOperationException("選択世界の設定変更には再起動が必要です。");
+                return ProcessSelectedPacket(packet, receivedAt, monotonicReceivedTimestamp ?? clock.GetTimestamp());
+            }
             return ExecuteUpdates(packet, receivedAt, profileSwitchRequest, monotonicReceivedTimestamp);
         }
     }
 
     private long ElapsedNs(long timestamp) => checked(clock.GetElapsedTime(clockOrigin, timestamp).Ticks * 100);
 
-    /// <summary>最後の観測を変更せず、送信時計と受信時計の対応から現在の予測を一件だけ配信する。</summary>
+    /// <summary>起動時選択の追跡世界を定期周期で一回確定して配信する。</summary>
     public void PublishPeriodic()
     {
         lock (gate)
         {
             if (!periodicPublication || engine is not TrackerEngine tracker) return;
+            if (UsesSelectedWorld)
+            {
+                if (PrepareSelectedPeriodic(clock.GetTimestamp(), 0) is { } prepared)
+                    CommitSelectedPeriodic(prepared, true, clock.GetUtcNow());
+                return;
+            }
             var elapsed = ElapsedNs(clock.GetTimestamp());
             tracker.AdvancePeriodicRobots(elapsed, currentSettings);
             if (elapsedMinusVisionNs is not long offset || snapshotStore.GetSnapshot().LatestFrame is not { } observation) return;
@@ -122,6 +139,8 @@ public sealed partial class TrackerCoordinator
     {
         lock (gate)
         {
+            if (UsesSelectedWorld || targetOptions.SelectedWorld is not null)
+                throw new InvalidOperationException("追跡世界の設定変更には再起動が必要です。");
             var normalizedTarget = TrackerRuntimeOptionsCloner.CloneResolvedOptions(targetOptions);
             var normalizedRuntimeOverrides = runtimeOverrides is null
                 ? new TrackerRuntimeOverrides()

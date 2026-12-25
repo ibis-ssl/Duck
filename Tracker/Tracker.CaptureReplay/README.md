@@ -37,12 +37,14 @@ dotnet run -c Release --project Tracker/Tracker.CaptureReplay -- --capture match
 ## 試合録画の通常再生と再計算
 
 試合録画の MCAP ファイルを指定すると、通常再生で保存時の追跡状態と判定イベントを処理順に出力する。記録時に適用した設定で再計算するには `--recalculate` を追加する。
-再計算できるのは全期間の `RobotTrackingMode` が `ErForce` の録画です。`Duck` または方式を記録していない旧 MCAP は `--recalculate` を外して保存結果を見てください。旧方式の計算を ER 方式で代用しません。
+通常世界の録画は、全期間の `RobotTrackingMode` が `ErForce` の場合に再計算できます。`Duck` または方式を記録していない旧 MCAP は `--recalculate` を外して保存結果を見てください。旧方式の計算を ER 方式で代用しません。
 
 ```bash
 dotnet run --project Tracker/Tracker.CaptureReplay -- --capture match.mcap
 dotnet run --project Tracker/Tracker.CaptureReplay -- --capture match.mcap --recalculate
 ```
+
+起動時にER-Force周期世界を選択した録画は、同じ通常再生命令で保存した公式周期結果（payloadと送信成否）を出力します。選択拡張v2を読むには対応版が必要です。原Visionも同じ録画に保持されます。完全な選択世界の再計算には録画開始以前の候補履歴等が必要なため、初版の選択録画は保存済み結果の再生を利用してください。
 
 試合録画の取り扱いは[試合録画と通常再生の設計](../Design/DebugHost/match-recording-design.md)を参照する。
 

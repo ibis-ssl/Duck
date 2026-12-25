@@ -48,7 +48,7 @@ internal enum ComparisonBallOutputKind
 /// <param name="Ball">有限・非負高さの変換結果。隔離または主球なしはnull。</param>
 internal sealed record ComparisonBallOutput(ComparisonBallOutputKind Kind, TrackedBall? Ball);
 
-/// <summary>比較主球だけを原版のSSL座標へ変換する。現行公開ジェネレーターには接続しない。</summary>
+/// <summary>比較主球を原版のSSL座標へ変換する。</summary>
 internal static class ErForceBallComparisonOutput
 {
     /// <summary>主球の状態を分類し、外部で比較可能な単球データを値として生成する。</summary>
@@ -62,7 +62,7 @@ internal static class ErForceBallComparisonOutput
         return new(ComparisonBallOutputKind.Absent, null);
     }
 
-    /// <summary>孤立した比較プロトコルを作る。元版の単球・青黄順・可視性欠落と飛行検知能力を維持し、現行配信へ渡さない。</summary>
+    /// <summary>元版の単球・青黄順・可視性欠落と飛行検知能力を保つ公式パケットを作る。</summary>
     internal static TrackerWrapperPacket CreatePacket(BallWorldComparisonSnapshot snapshot, uint frameNumber, string sourceName, string uuid)
     {
         var frame = new TrackedFrame { FrameNumber = frameNumber, Timestamp = snapshot.QueryNs / 1e9 };
@@ -125,19 +125,20 @@ internal sealed class ErForceWorldComparison(float rollingDeceleration, float xy
     /// <summary>比較世界の受信境界で必須フィールドが不足したwrapperを記録する。</summary>
     internal void RejectWrapper() => RejectedWrappers++;
 
-    /// <summary>正常wrapperのみを使って独立時計の原点を決め、復元時刻の観測を受理する。</summary>
-    internal void EnqueueReceived(SSL_DetectionFrame frame, long elapsedNs, long visionNs, long processingNs, TrackerObservationRegion? region)
+    /// <summary>正常wrapperから独立時計の原点を決め、復元時刻で受理したか返す。</summary>
+    internal bool EnqueueReceived(SSL_DetectionFrame frame, long elapsedNs, long visionNs, long processingNs, TrackerObservationRegion? region)
     {
-        if (Failure is not null) return;
+        if (Failure is not null) return false;
         try
         {
             clockOriginNs ??= checked(visionNs - elapsedNs);
             var sourceNs = checked(elapsedNs + clockOriginNs.Value - processingNs);
-            Enqueue(frame, sourceNs, processingNs, region);
+            return Enqueue(frame, sourceNs, processingNs, region);
         }
         catch (OverflowException ex)
         {
             Failure = ex.Message;
+            return false;
         }
     }
 
@@ -160,22 +161,23 @@ internal sealed class ErForceWorldComparison(float rollingDeceleration, float xy
     internal void UpdateGeometry(SSL_GeometryData geometry) => balls.UpdateGeometry(geometry);
 
     /// <summary>比較のカメラ別受理時刻を進め、原球・機体観測を受信順で値として保存する。</summary>
-    internal void Enqueue(SSL_DetectionFrame frame, long sourceNs, long processingNs, TrackerObservationRegion? region)
+    internal bool Enqueue(SSL_DetectionFrame frame, long sourceNs, long processingNs, TrackerObservationRegion? region)
     {
-        if (Failure is not null) return;
+        if (Failure is not null) return false;
         var camera = checked((int)frame.CameraId);
-        if (sourceNs <= acceptedCameraTimes.GetValueOrDefault(camera)) return;
+        if (sourceNs <= acceptedCameraTimes.GetValueOrDefault(camera)) return false;
         acceptedCameraTimes[camera] = sourceNs;
         var clone = frame.Clone();
         packets.Add((checked((int)frame.CameraId), sourceNs), clone);
         balls.Enqueue(new SSL_WrapperPacket { Detection = clone }, sourceNs, processingNs, region);
+        return true;
     }
 
     /// <summary>最初の周期時計を保存する。Vision時計原点がまだ不明でも初回周期を記憶する。</summary>
     internal void RememberCycle(long elapsedNs) => firstCycleElapsedNs ??= elapsedNs;
 
-    /// <summary>独立した候補・校正・カメラ時計・待ち行列・比較結果を初期化し、受信時計原点と棄却累計を維持する。</summary>
-    internal void Reset()
+    /// <summary>独立候補・校正・待ち行列・比較結果を初期化する。原点初期化は明示指定し、棄却累計を保持する。</summary>
+    internal void Reset(bool resetClockOrigin = false)
     {
         balls.Reset();
         robots = new ErForceWorldRobotTracking();
@@ -184,6 +186,7 @@ internal sealed class ErForceWorldComparison(float rollingDeceleration, float xy
         Latest = null;
         Failure = null;
         firstCycleElapsedNs = null;
+        if (resetClockOrigin) clockOriginNs = null;
     }
 
     /// <summary>同一周期の機体・球を一度だけ進め、世界結果を保存する。比較エラーは診断に残して公開世界を維持する。</summary>

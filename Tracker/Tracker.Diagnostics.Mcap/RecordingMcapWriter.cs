@@ -17,6 +17,8 @@ public sealed class RecordingMcapWriter : IDisposable
     internal const string PacketContextTopic = "/recording/packet_context";
     internal const string ControlEventTopic = "/tracker/control_event";
     internal const string ResultTopic = "/tracker/update_result";
+    internal const string PeriodicOutputTopic = "/tracker/periodic_output";
+    internal const string SelectedRecordingClock = "monotonic-admission";
     internal const int CurrentSchemaVersion = 2;
 
     private static readonly string[] RequiredTopics =
@@ -43,6 +45,8 @@ public sealed class RecordingMcapWriter : IDisposable
     private readonly ushort packetContextChannel;
     private readonly ushort controlEventChannel;
     private readonly ushort? resultChannel;
+    private readonly ushort? periodicOutputChannel;
+    private readonly bool selectedWorld;
     private readonly string[] requiredTopics;
     private readonly Action<McapWriter> flushToDisk;
     private readonly Action<McapWriter> closeWriter;
@@ -70,10 +74,10 @@ public sealed class RecordingMcapWriter : IDisposable
         JsonElement initialEffectiveConfiguration,
         string configurationGenerationId,
         byte[]? initialGeometryPayload = null,
-        bool recordResults = false)
+        bool recordResults = false, bool selectedWorld = false)
         : this(completedPath, recordingId, startedAtUtc, initialEffectiveConfiguration, configurationGenerationId,
             path => new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read),
-            initialGeometryPayload, recordResults: recordResults)
+            initialGeometryPayload, recordResults: recordResults, selectedWorld: selectedWorld)
     {
     }
 
@@ -87,7 +91,7 @@ public sealed class RecordingMcapWriter : IDisposable
         byte[]? initialGeometryPayload = null,
         Action<McapWriter>? flushToDisk = null,
         Action<McapWriter>? closeWriter = null,
-        bool recordResults = false)
+        bool recordResults = false, bool selectedWorld = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(completedPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(recordingId);
@@ -106,7 +110,10 @@ public sealed class RecordingMcapWriter : IDisposable
             throw new ArgumentException("録画の完成先は .mcap ファイルである必要があります。", nameof(completedPath));
         }
 
-        requiredTopics = recordResults ? [.. RequiredTopics, ResultTopic] : RequiredTopics;
+        this.selectedWorld = selectedWorld;
+        if (selectedWorld && !recordResults) throw new ArgumentException("選択世界の録画には結果channelが必要です。");
+        requiredTopics = selectedWorld ? [.. RequiredTopics, ResultTopic, PeriodicOutputTopic]
+            : recordResults ? [.. RequiredTopics, ResultTopic] : RequiredTopics;
         this.completedPath = Path.GetFullPath(completedPath);
         partialPath = this.completedPath + ".partial";
         this.recordingId = recordingId;
@@ -141,6 +148,7 @@ public sealed class RecordingMcapWriter : IDisposable
             {
                 resultChannel = writer.RegisterChannel(ResultTopic, "json", 0, null);
             }
+            if (selectedWorld) periodicOutputChannel = writer.RegisterChannel(PeriodicOutputTopic, "json", 0, null);
             WriteManifest(stoppedAtUtc: null);
             WriteEffectiveConfigurationCore(
                 configurationGenerationId,
@@ -180,7 +188,8 @@ public sealed class RecordingMcapWriter : IDisposable
     }
 
     /// <summary>復号前の受信 payload 全体を、時刻・送信元・連番と一緒に記録する。</summary>
-    public void WriteRawPacket(byte[] payload, DateTimeOffset receivedAtUtc, string source, ulong sequence)
+    public void WriteRawPacket(byte[] payload, DateTimeOffset receivedAtUtc, string source, ulong sequence,
+        long? receivedMonotonicNs = null, DateTimeOffset? recordedAtUtc = null)
     {
         ArgumentNullException.ThrowIfNull(payload);
         ArgumentNullException.ThrowIfNull(source);
@@ -195,8 +204,11 @@ public sealed class RecordingMcapWriter : IDisposable
                 }
 
                 var rawPacket = new RecordingMcapRawPacket(
-                    payload.ToArray(), receivedAtUtc.ToUniversalTime(), source, sequence);
-                WriteJson(rawVisionChannel, receivedAtUtc, rawPacket);
+                    payload.ToArray(), receivedAtUtc.ToUniversalTime(), source, sequence)
+                { ReceivedMonotonicNs = receivedMonotonicNs, RecordedAtUtc = recordedAtUtc };
+                if (selectedWorld ? receivedMonotonicNs is null || recordedAtUtc is null : receivedMonotonicNs is not null || recordedAtUtc is not null)
+                    throw new InvalidDataException("録画時刻の方式が一致しません。");
+                WriteJson(rawVisionChannel, recordedAtUtc ?? receivedAtUtc, rawPacket);
                 rawPackets.Add(rawPacket);
             }
             catch (Exception exception)
@@ -346,9 +358,26 @@ public sealed class RecordingMcapWriter : IDisposable
         }
     }
 
-    /// <summary>
-    /// MCAP を完了・disk flush・close した後、既存ファイルを上書きせず完成名へ移す。
-    /// </summary>
+    /// <summary>選択世界の確定した周期出力と送信結果を記録する。</summary>
+    public void WritePeriodicOutput(RecordingMcapPeriodicOutput output)
+    {
+        lock (gate)
+        {
+            try
+            {
+                EnsureWritable();
+                if (periodicOutputChannel is not { } channel) throw new InvalidDataException("選択周期channelがありません。");
+                WriteJson(channel, output.RecordedAtUtc, output);
+            }
+            catch (Exception exception)
+            {
+                writeFailure ??= exception;
+                throw;
+            }
+        }
+    }
+
+    /// <summary>録画を確定する。</summary>
     public void Complete(DateTimeOffset? stoppedAtUtc = null)
     {
         lock (gate)
@@ -381,7 +410,7 @@ public sealed class RecordingMcapWriter : IDisposable
 
                 var pendingSnapshot = new RecordingMcapSnapshot(
                     new RecordingMcapManifest("recording", recordingId, CurrentSchemaVersion, startedAtUtc,
-                        finalTime, requiredTopics, []),
+                        finalTime, requiredTopics, []) { RecordingClock = selectedWorld ? SelectedRecordingClock : null },
                     rawPackets.ToArray(),
                     configurationRecords.ToArray(),
                     packetContexts.Values.OrderBy(item => item.PacketSequence).ToArray(),
@@ -453,6 +482,7 @@ public sealed class RecordingMcapWriter : IDisposable
         }
     }
 
+    /// <summary>開始・終了時の録画形式、時刻と必須channelを記録する。</summary>
     private void WriteManifest(DateTimeOffset? stoppedAtUtc)
     {
         WriteJson(manifestChannel, stoppedAtUtc ?? startedAtUtc, new RecordingMcapManifest(
@@ -462,7 +492,7 @@ public sealed class RecordingMcapWriter : IDisposable
             startedAtUtc,
             stoppedAtUtc,
             requiredTopics,
-            []));
+            []) { RecordingClock = selectedWorld ? SelectedRecordingClock : null });
     }
 
     private void WriteEffectiveConfigurationCore(
@@ -476,6 +506,7 @@ public sealed class RecordingMcapWriter : IDisposable
             effectiveAtUtc,
             initialGeometryBase64));
 
+    /// <summary>各rawと制御・設定世代の関連および録画形式の制御種別を検査する。</summary>
     private void ValidateRecordedAssociations()
     {
         if (packetContexts.Count != rawPacketSequences.Count)
@@ -540,7 +571,8 @@ public sealed class RecordingMcapWriter : IDisposable
         }
 
         if (controlEvents.Any(controlEvent => controlEvent.EventKind is not
-                ("profile-switch-applied" or "geometry-updated" or "geometry-reset")))
+                ("profile-switch-applied" or "geometry-updated" or "geometry-reset")
+                && !(selectedWorld && controlEvent.EventKind is ("periodic-output-selected" or "selected-world-reset"))))
         {
             throw new InvalidDataException("Recording MCAP contains an unsupported control event kind.");
         }
@@ -645,14 +677,27 @@ public sealed record RecordingMcapManifest(
     DateTimeOffset StartedAtUtc,
     DateTimeOffset? StoppedAtUtc,
     IReadOnlyList<string> RequiredChannels,
-    IReadOnlyList<string> OptionalChannels);
+    IReadOnlyList<string> OptionalChannels)
+{
+    /// <summary>選択拡張の連続録画時計。通常録画では省略。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RecordingClock { get; init; }
+}
 
 /// <summary>復号前の SSL-Vision datagram。</summary>
 public sealed record RecordingMcapRawPacket(
     byte[] Payload,
     DateTimeOffset ReceivedAtUtc,
     string Source,
-    ulong Sequence);
+    ulong Sequence)
+{
+    /// <summary>録画開始から原受信までの単調経過ns。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? ReceivedMonotonicNs { get; init; }
+    /// <summary>単調admission時計に写像した記録時刻。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? RecordedAtUtc { get; init; }
+}
 
 /// <summary>実効 tracker 設定の一世代。</summary>
 public sealed record RecordingMcapEffectiveConfiguration(
@@ -696,6 +741,12 @@ public sealed record RecordingMcapSnapshot(
     /// <summary>Saved tracking and decision outputs in actual processing order.</summary>
     public IReadOnlyList<RecordingMcapResult> Results { get; init; } = [];
 
+    /// <summary>選択世界の保存済み周期出力。</summary>
+    public IReadOnlyList<RecordingMcapPeriodicOutput> PeriodicOutputs { get; init; } = [];
+
+    /// <summary>選択拡張の録画かを示す。</summary>
+    public bool IsSelectedWorld => Manifest.RecordingClock == RecordingMcapWriter.SelectedRecordingClock;
+
     /// <summary>Whether the manifest requires a result for each recorded update.</summary>
     public bool HasRecordedResults =>
         Manifest.RequiredChannels.Contains(RecordingMcapWriter.ResultTopic, StringComparer.Ordinal);
@@ -707,3 +758,9 @@ public sealed record RecordingMcapResult(
     DateTimeOffset RecordedAtUtc,
     IReadOnlyList<TrackerFrame> Frames,
     IReadOnlyList<TrackerEvent> Events);
+
+/// <summary>選択周期の公式payloadと実際の送信成否を保持する録画レコード。</summary>
+public sealed record RecordingMcapPeriodicOutput(DateTimeOffset RecordedAtUtc, string ConfigurationGenerationId,
+    long PeriodSequence, long MonotonicNs, long? InternalQueryNs, long? PublicQueryNs,
+    long WorldGeneration, long ReceiveGeneration, uint? FrameNumber, string ProfileName,
+    byte[]? Payload, SelectedPublicationOutcome Outcome, string? Reason, IReadOnlyList<SelectedWorldReset> Resets);

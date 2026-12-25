@@ -53,6 +53,7 @@ public static class CaptureReplayCommand
         }
     }
 
+    /// <summary>入力形式と保存結果・再計算の経路を選んで実行する。</summary>
     private static int Replay(ReplayOptions options, TextWriter output, TextWriter errorOutput)
     {
         var inputPaths = ReplayInputPathResolver.Resolve(options.CapturePath!, options.SettingsPath);
@@ -98,6 +99,11 @@ public static class CaptureReplayCommand
             }
 
             var recording = RecordingMcapReader.Read(inputPaths.CapturePath);
+            if (recording.IsSelectedWorld)
+            {
+                errorOutput.WriteLine("選択世界の録画は保存済み周期結果を再生できます。録画開始前の候補履歴等が不足するため完全な再計算は対象外です。--recalculateを外してください。");
+                return 2;
+            }
             var settingsByGeneration = RecordingMcapSettingsValidator.ReadAll(recording);
             var summary = CaptureReplayRunner.Run(
                 recording,
@@ -147,8 +153,19 @@ public static class CaptureReplayCommand
         return WriteExpectations(output, options.Expectations, legacySummary);
     }
 
+    /// <summary>録画した通常追跡結果または選択周期の公式結果を読み出す。</summary>
     private static void WritePlayback(TextWriter output, RecordingMcapSnapshot recording)
     {
+        if (recording.IsSelectedWorld)
+        {
+            output.WriteLine(JsonSerializer.Serialize(new { mode = "selected-periodic-playback", manifest = recording.Manifest, initialConfiguration = recording.EffectiveConfigurations[0] }, PlaybackJson));
+            foreach (var period in recording.PeriodicOutputs)
+            {
+                JsonElement? official = period.Payload is null ? null : JsonSerializer.Deserialize<JsonElement>(Google.Protobuf.JsonFormatter.Default.Format(TrackerWrapperPacket.Parser.ParseFrom(period.Payload)));
+                output.WriteLine(JsonSerializer.Serialize(new { period, official }, PlaybackJson));
+            }
+            return;
+        }
         var contexts = recording.PacketContexts.Where(context => context.EngineUpdateOrder.HasValue)
             .ToDictionary(context => context.EngineUpdateOrder!.Value);
         var raw = recording.RawPackets.ToDictionary(packet => packet.Sequence);

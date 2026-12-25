@@ -22,7 +22,7 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
     TrackedSnapshotStore trackerSnapshotStore,
     IConfiguration configuration,
     ILogger<RuntimeVisionDiagnosticsHttpService> logger,
-    McapHostExecutionFailure executionFailure) : BackgroundService
+    McapHostExecutionFailure executionFailure, RuntimeVisionPacketBuffer? packetBuffer = null, RuntimeHostOperationLoop? operationLoop = null) : BackgroundService
 {
     /// <summary>コンテナー、比較モード、または汎用診断 HTTP 設定により診断サービスを有効にするか返す。</summary>
     /// <param name="configuration">テスト実行モードを含む構成。</param>
@@ -53,7 +53,7 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
     public static (int StatusCode, RuntimeVisionHealthResponse Response) GetHealth(
         RuntimeVisionReceiverDiagnostics diagnostics,
         IConfiguration configuration,
-        TrackedSnapshotStore? trackerSnapshotStore = null)
+        TrackedSnapshotStore? trackerSnapshotStore = null, RuntimeVisionPacketBuffer? selectedBuffer = null, RuntimeHostOperationLoop? operationLoop = null)
     {
         var snapshot = diagnostics.Snapshot;
         // 既存の比較用 HTTP は件数を 200 で返す。この応答を厳密な準備完了の証拠にはしない。
@@ -66,18 +66,30 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
             new(count, responseReady, snapshot, diagnostics.TrackerSnapshots)
             {
                 TrackerReceiverEnabled = configuration.GetValue<bool>("Tracker:Receive:Enabled"),
-                TrackerOutput = trackerSnapshotStore is null ? null : ToTrackerOutput(trackerSnapshotStore.GetSnapshot()),
+                TrackerOutput = trackerSnapshotStore is null ? null : ToTrackerOutput(trackerSnapshotStore.GetSnapshot(), selectedBuffer, operationLoop),
             });
     }
 
-    private static RuntimeTrackerOutputHealth ToTrackerOutput(TrackedSnapshot snapshot) => new(
-        snapshot.ActiveProfileName,
-        snapshot.PublishSuccessCount,
-        snapshot.PublishFailureCount,
-        snapshot.LatestFrame?.FrameNumber,
-        snapshot.LatestFrame?.Robots.Count ?? 0,
-        snapshot.LatestFrame?.Balls.Count ?? 0,
-        snapshot.ReceivedAt);
+    /// <summary>選択世界を既存healthの件数と独立した状態へ反映する。</summary>
+    private static RuntimeTrackerOutputHealth ToTrackerOutput(TrackedSnapshot snapshot, RuntimeVisionPacketBuffer? selectedBuffer, RuntimeHostOperationLoop? operationLoop)
+    {
+        if (selectedBuffer?.SelectedWorld == true || snapshot.LatestSelectedOutput is not null)
+        {
+            var selected = snapshot.LatestSelectedOutput;
+            var queue = selectedBuffer?.GetSelectedQueueHealth();
+            var current = selected is not null && (queue is null || queue.ReceiveGeneration == selected.ReceiveGeneration);
+            var frame = current ? selected!.ReadPacket()?.TrackedFrame : null;
+            return new(snapshot.ActiveProfileName, snapshot.PublishSuccessCount, snapshot.PublishFailureCount, frame?.FrameNumber,
+                frame?.Robots.Count ?? 0, frame?.Balls.Count ?? 0, frame is null ? null : snapshot.ReceivedAt)
+            { TrackingWorld = "ErForce", SelectedOutcome = current ? selected!.Outcome.ToString() : SelectedPublicationOutcome.Waiting.ToString(),
+                SelectedReason = current ? selected!.Reason : "erforce-waiting-for-current-generation",
+                SelectedWorldGeneration = current ? selected!.WorldGeneration : null, Queue = queue,
+                RestartRequired = operationLoop?.SelectedSettingsReloadRequiresRestart ?? false };
+        }
+        return new(snapshot.ActiveProfileName, snapshot.PublishSuccessCount, snapshot.PublishFailureCount, snapshot.LatestFrame?.FrameNumber,
+            snapshot.LatestFrame?.Robots.Count ?? 0, snapshot.LatestFrame?.Balls.Count ?? 0, snapshot.ReceivedAt)
+            { RestartRequired = operationLoop?.SelectedSettingsReloadRequiresRestart == true ? true : null };
+    }
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
         executionFailure.RunServiceAsync(RunAsync, stoppingToken);
@@ -102,7 +114,7 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
                         continue;
                     }
 
-                    var health = GetHealth(diagnostics, configuration, trackerSnapshotStore);
+                    var health = GetHealth(diagnostics, configuration, trackerSnapshotStore, packetBuffer, operationLoop);
                     context.Response.StatusCode = health.StatusCode;
                     context.Response.ContentType = "application/json";
                     await JsonSerializer.SerializeAsync(context.Response.OutputStream, health.Response,
@@ -154,4 +166,24 @@ public sealed record RuntimeTrackerOutputHealth(
     uint? LatestFrameNumber,
     int LatestRobotCount,
     int LatestBallCount,
-    DateTimeOffset? LastFrameReceivedAt);
+    DateTimeOffset? LastFrameReceivedAt)
+{
+    /// <summary>選択追跡世界の識別。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TrackingWorld { get; init; }
+    /// <summary>選択周期の状態と送信成否。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SelectedOutcome { get; init; }
+    /// <summary>未確定・抑止・送信障害の理由。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SelectedReason { get; init; }
+    /// <summary>確定した選択世界の世代。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? SelectedWorldGeneration { get; init; }
+    /// <summary>選択FIFOの測定値。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SelectedQueueHealth? Queue { get; init; }
+    /// <summary>起動設定変更に再起動が必要か。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? RestartRequired { get; init; }
+}

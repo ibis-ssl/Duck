@@ -99,6 +99,7 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
         }
     }
 
+    /// <summary>通常と選択世界の構成・受信送信の値を起動前に検査する。</summary>
     private static void Validate(IConfiguration configuration)
     {
         var vision = configuration.GetSection(RuntimeVisionReceiverOptions.SectionName).Get<RuntimeVisionReceiverOptions>() ?? new();
@@ -106,7 +107,7 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
         var host = configuration.GetSection(RuntimeHostOptions.SectionName).Get<RuntimeHostOptions>() ?? new();
         var tracker = RuntimeTrackerConfigurationResolver.Resolve(
             configuration.GetSection(RuntimeTrackerOptions.SectionName).Get<RuntimeTrackerOptions>() ?? new(),
-            RuntimeTrackerConfigurationResolver.ReadStartupRegion(configuration));
+            RuntimeTrackerConfigurationResolver.ReadStartupRegion(configuration), host);
         static bool IsIPv4(string? address) =>
             IPAddress.TryParse(address, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork;
         static bool IsOptionalIPv4(string? address) => string.IsNullOrWhiteSpace(address) || IsIPv4(address);
@@ -123,6 +124,7 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
         }
     }
 
+    /// <summary>YAML合成結果を型に応じた構成値と来歴へ変換する。</summary>
     private void AddMapping(ConfigValue.Mapping map, ResolvedConfiguration resolved, string pointer,
         string prefix, Type? parent)
     {
@@ -171,10 +173,10 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
             {
                 ScalarValueKind.Boolean when expected == typeof(bool) => value.Boolean.ToString(),
                 ScalarValueKind.Integer when expected == typeof(long) || expected == typeof(int)
-                    || (parent == typeof(TrackerObservationRegion) && expected == typeof(double))
+                    || ((parent == typeof(TrackerObservationRegion) || parent == typeof(RuntimeErForceBallModelOptions)) && expected == typeof(double))
                     => value.Integer.ToString(CultureInfo.InvariantCulture),
                 ScalarValueKind.Double when expected == typeof(double) => value.Double.ToString("R", CultureInfo.InvariantCulture),
-                ScalarValueKind.String when expected == typeof(string) || expected == typeof(TrackerPublicationMode) => value.String,
+                ScalarValueKind.String when expected == typeof(string) || expected == typeof(TrackerPublicationMode) || expected == typeof(TrackerWorldMode) => value.String,
                 _ => throw new InvalidDataException()
             });
             var trace = resolved.Values[path];

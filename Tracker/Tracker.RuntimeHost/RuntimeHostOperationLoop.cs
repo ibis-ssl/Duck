@@ -6,7 +6,7 @@ namespace Tracker.RuntimeHost;
 /// <summary>
 /// 受信済みの SSL-Vision パケットをカメラごとにまとめて追跡へ渡す。
 /// </summary>
-public sealed class RuntimeHostOperationLoop
+public sealed partial class RuntimeHostOperationLoop
 {
     private readonly RuntimeVisionPacketBuffer packetBuffer;
     private readonly TrackerCoordinator trackerCoordinator;
@@ -15,6 +15,7 @@ public sealed class RuntimeHostOperationLoop
     private readonly object gate = new();
     private SSL_GeometryData? lastAppliedGeometry;
     private readonly IOptionsMonitor<RuntimeTrackerOptions>? liveOptions;
+    private readonly IOptionsMonitor<RuntimeHostOptions>? liveHostOptions;
     private readonly TimeProvider? timeProvider;
     private RuntimeTrackerOptions? lastObservedOptions;
     private TrackerRuntimeResolvedOptions appliedOptions;
@@ -58,7 +59,7 @@ public sealed class RuntimeHostOperationLoop
         TrackerRuntimeResolvedOptions resolvedOptions,
         RuntimeMatchRecordingSession? recordingSession,
         IOptionsMonitor<RuntimeTrackerOptions>? liveOptions = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null, IOptionsMonitor<RuntimeHostOptions>? liveHostOptions = null)
     {
         this.packetBuffer = packetBuffer;
         this.trackerCoordinator = trackerCoordinator;
@@ -67,6 +68,7 @@ public sealed class RuntimeHostOperationLoop
         this.recordingSession = recordingSession;
         this.liveOptions = liveOptions;
         this.timeProvider = timeProvider;
+        this.liveHostOptions = liveHostOptions;
     }
 
     /// <summary>
@@ -82,6 +84,7 @@ public sealed class RuntimeHostOperationLoop
                 return false;
             }
 
+            if (trackerCoordinator.UsesSelectedWorld) return RegisterSelectedBatch(packetBuffer.TakeSelectedBatch());
             if (!packetBuffer.TryTakeLatestBatch(out var packets))
             {
                 return false;
@@ -112,12 +115,16 @@ public sealed class RuntimeHostOperationLoop
         }
     }
 
+    /// <summary>有効な追跡世界の定期配信を実行する。</summary>
     internal void PublishPeriodic()
     {
         lock (gate)
         {
             if (resolvedOptions.Enabled)
-                trackerCoordinator.PublishPeriodic();
+            {
+                if (trackerCoordinator.UsesSelectedWorld) PublishSelectedPeriodic();
+                else trackerCoordinator.PublishPeriodic();
+            }
         }
     }
 
@@ -129,8 +136,19 @@ public sealed class RuntimeHostOperationLoop
         }
     }
 
+    /// <summary>実行中の設定を確認し、起動時選択の変更は再起動の必要性を記録する。</summary>
     private void ApplyLiveSettings()
     {
+        if (liveHostOptions is not null)
+        {
+            try
+            {
+                var host = liveHostOptions.CurrentValue;
+                if ((host.TrackingWorld == TrackerWorldMode.ErForce) != trackerCoordinator.UsesSelectedWorld)
+                    selectedSettingsReloadRequiresRestart = true;
+            }
+            catch (OptionsValidationException) { selectedSettingsReloadRequiresRestart = true; }
+        }
         var observed = liveOptions?.CurrentValue;
         if (observed is null || ReferenceEquals(observed, lastObservedOptions))
         {
@@ -138,6 +156,17 @@ public sealed class RuntimeHostOperationLoop
         }
 
         lastObservedOptions = observed;
+        if (trackerCoordinator.UsesSelectedWorld)
+        {
+            try
+            {
+                var selectedTarget = RuntimeTrackerConfigurationResolver.Resolve(observed, resolvedOptions.EngineSettings.ObservationRegion,
+                    new RuntimeHostOptions { TrackingWorld = TrackerWorldMode.ErForce });
+                selectedSettingsReloadRequiresRestart |= !TrackerRuntimeResolvedOptionsComparer.AreResolvedOptionsEquivalent(appliedOptions, selectedTarget);
+            }
+            catch (Exception) { selectedSettingsReloadRequiresRestart = true; }
+            return;
+        }
         var target = RuntimeTrackerConfigurationResolver.Resolve(observed, resolvedOptions.EngineSettings.ObservationRegion);
         // The tracking enable switch remains a startup constraint.
         target = new TrackerRuntimeResolvedOptions
