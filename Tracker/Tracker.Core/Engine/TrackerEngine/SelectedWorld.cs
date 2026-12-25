@@ -110,7 +110,7 @@ public sealed partial class TrackerEngine
             return Missing(SelectedPublicationOutcome.Fault, selectedFault = "erforce-public-clock-overflow");
         var publicQueryNs = checked(elapsed + publicOrigin);
         var packet = ErForceBallComparisonOutput.CreatePacket(snapshot with { QueryNs = publicQueryNs },
-            frameNumber, publisher.SourceName, publisher.Uuid);
+            frameNumber, publisher.SourceName, publisher.Uuid, selectedWorld: true);
         return new PublishedTrackerOutput(sequence, elapsed, snapshot.QueryNs, publicQueryNs, selectedGeneration, receiveGeneration,
             frameNumber, settings.ProfileName, packet.ToByteString(), SelectedPublicationOutcome.Waiting, null, resets);
 

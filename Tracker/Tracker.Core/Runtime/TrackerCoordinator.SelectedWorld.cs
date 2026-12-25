@@ -10,6 +10,9 @@ public sealed partial class TrackerCoordinator
     /// <summary>起動設定がER-Force世界かを示す。</summary>
     internal bool UsesSelectedWorld => appliedOptions.SelectedWorld is not null;
 
+    /// <summary>単調時計のプロセス起点timestamp。録画開始の相対時刻に使う。</summary>
+    internal long SelectedProcessOriginTimestamp => clockOrigin;
+
     /// <summary>録画開始時の選択世界世代。</summary>
     internal long SelectedWorldGeneration { get { lock (gate) return UsesSelectedWorld ? ((TrackerEngine)engine).SelectedGeneration : 0; } }
 

@@ -19,12 +19,12 @@ internal sealed partial class RuntimeMatchRecordingSession
         startedAtUtc + RecordingClock.GetElapsedTime(recordingStartTimestamp, RecordingClock.GetTimestamp());
 
     /// <summary>録画時の選択・実効モデルと初期世代を真正な制御として一度記録する。</summary>
-    private void WriteSelectedStart(TrackerRuntimeResolvedOptions settings, long generation, long receiveGeneration)
+    private void WriteSelectedStart(TrackerRuntimeResolvedOptions settings, long generation, long receiveGeneration, long processOriginTimestamp)
     {
         var order = checked(++engineUpdateOrder);
         writer!.WriteControlEvent(new RecordingMcapControlEvent(order, "periodic-output-selected", null, configurationGenerationId,
             JsonSerializer.SerializeToElement(new { trackingWorld = "ErForce", model = settings.SelectedWorld,
-                worldGeneration = generation, receiveGeneration })), startedAtUtc);
+                worldGeneration = generation, receiveGeneration, processElapsedNsAtStart = SelectedMonotonicClock.ElapsedNs(RecordingClock, processOriginTimestamp, recordingStartTimestamp) })), startedAtUtc);
         writer.WriteResult(new RecordingMcapResult(order, startedAtUtc, [], []));
     }
 
@@ -42,6 +42,28 @@ internal sealed partial class RuntimeMatchRecordingSession
                     configurationGenerationId, JsonSerializer.SerializeToElement(new { resets })), timestamp);
                 writer.WriteResult(new RecordingMcapResult(order, timestamp, [], []));
                 lastResultAtUtc = timestamp;
+            }
+            catch (Exception ex) { Fail(ex); }
+        }
+    }
+
+    /// <summary>録画開始前のrawが遅れて登録された場合も実際のGeometry初期化制御を保存する。</summary>
+    internal void WriteSelectedControlGeometry(SSL_GeometryData geometry, TrackerUpdateResult result)
+    {
+        lock (gate)
+        {
+            if (!selectedRecording || writer is null || failed) return;
+            try
+            {
+                var reset = result.Diagnostics.SelectedInput!.Resets.Single(x => x.Reason == "erforce-geometry-dimensions");
+                var order = checked(++engineUpdateOrder);
+                var at = SelectedRecordingTime();
+                writer.WriteControlEvent(new RecordingMcapControlEvent(order, "geometry-updated", null, configurationGenerationId,
+                    JsonSerializer.SerializeToElement(new { protobufBase64 = Convert.ToBase64String(geometry.ToByteArray()) })), at);
+                writer.WriteControlEvent(new RecordingMcapControlEvent(order, "geometry-reset", null, configurationGenerationId,
+                    JsonSerializer.SerializeToElement(new { worldGeneration = reset.Generation, previousWorldGeneration = reset.PreviousGeneration })), at);
+                writer.WriteResult(new RecordingMcapResult(order, at, [], result.EmittedEvents));
+                lastResultAtUtc = at;
             }
             catch (Exception ex) { Fail(ex); }
         }

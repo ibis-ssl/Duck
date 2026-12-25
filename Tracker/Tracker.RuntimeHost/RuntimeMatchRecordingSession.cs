@@ -48,7 +48,7 @@ internal sealed partial class RuntimeMatchRecordingSession(ILogger<RuntimeMatchR
         string directoryPath,
         TrackerRuntimeResolvedOptions resolvedOptions,
         DateTimeOffset startedAtUtc,
-        SSL_GeometryData? initialGeometry = null, long worldGeneration = 0, long receiveGeneration = 0)
+        SSL_GeometryData? initialGeometry = null, long worldGeneration = 0, long receiveGeneration = 0, long? processOriginTimestamp = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directoryPath);
         ArgumentNullException.ThrowIfNull(resolvedOptions);
@@ -66,6 +66,7 @@ internal sealed partial class RuntimeMatchRecordingSession(ILogger<RuntimeMatchR
 
             var started = startedAtUtc.ToUniversalTime();
             selectedRecording = resolvedOptions.SelectedWorld is not null;
+            if (selectedRecording && processOriginTimestamp is null) throw new ArgumentException("選択録画にはプロセス単調時計起点が必要です。", nameof(processOriginTimestamp));
             recordingStartTimestamp = RecordingClock.GetTimestamp();
             this.startedAtUtc = started;
             lastResultAtUtc = started;
@@ -86,7 +87,7 @@ internal sealed partial class RuntimeMatchRecordingSession(ILogger<RuntimeMatchR
                     CreateEffectiveConfiguration(resolvedOptions.EngineSettings, resolvedOptions),
                     InitialGenerationId,
                     initialGeometry?.ToByteArray(), recordResults: true, selectedWorld: selectedRecording);
-                if (selectedRecording) WriteSelectedStart(resolvedOptions, worldGeneration, receiveGeneration);
+                if (selectedRecording) WriteSelectedStart(resolvedOptions, worldGeneration, receiveGeneration, processOriginTimestamp!.Value);
             }
             catch (Exception exception)
             {
@@ -227,15 +228,18 @@ internal sealed partial class RuntimeMatchRecordingSession(ILogger<RuntimeMatchR
 
                 if (updateResult.EmittedEvents.Any(item => item.Kind == TrackerEventKind.GeometryReset))
                 {
+                    var selectedReset = selectedRecording ? updateResult.Diagnostics.SelectedInput?.Resets.Single(x => x.Reason == "erforce-geometry-dimensions") : null;
                     writer.WriteControlEvent(
                         new RecordingMcapControlEvent(
                             order,
                             "geometry-reset",
                             controlPacketSequence,
                             configurationGenerationId,
-                            wasLateDropped
-                                ? JsonSerializer.SerializeToElement(new { sourcePacketSequence = packetStamp.Sequence })
-                                : JsonSerializer.SerializeToElement(new { })),
+                            selectedReset is not null
+                                ? JsonSerializer.SerializeToElement(new { worldGeneration = selectedReset.Generation, previousWorldGeneration = selectedReset.PreviousGeneration })
+                                : wasLateDropped
+                                    ? JsonSerializer.SerializeToElement(new { sourcePacketSequence = packetStamp.Sequence })
+                                    : JsonSerializer.SerializeToElement(new { })),
                         selectedRecording ? SelectedRecordingTime() : inputRecordTime);
                 }
             }

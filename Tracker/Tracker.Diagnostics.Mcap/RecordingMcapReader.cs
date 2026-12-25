@@ -94,9 +94,12 @@ public static partial class RecordingMcapReader
             var periodicOutputs = new List<RecordingMcapPeriodicOutput>();
 
             var results = new List<RecordingMcapResult>();
+            var selectedMessageOrder = new List<SelectedMessageStamp>();
+            var selectedChannel = channelTopics.Contains(RecordingMcapWriter.PeriodicOutputTopic);
 
             foreach (var message in factory.ReadMessages(new McapMessageFilter()))
             {
+                object? stampValue = null;
                 switch (message.Channel.Topic)
                 {
                     case RecordingMcapWriter.ManifestTopic:
@@ -105,7 +108,7 @@ public static partial class RecordingMcapReader
                             "requiredChannels", "optionalChannels");
                         var manifest = JsonSerializer.Deserialize<RecordingMcapManifest>(message.Data, JsonOptions)
                             ?? throw new InvalidDataException("録画 MCAP の manifest が空です。");
-                        manifestRecords.Add(manifest);
+                        manifestRecords.Add(manifest); stampValue = manifest;
                         break;
                     case RecordingMcapWriter.RawVisionTopic:
                         RequireJsonProperties(message.Data, "payload", "receivedAtUtc", "source", "sequence");
@@ -117,13 +120,13 @@ public static partial class RecordingMcapReader
                         }
 
                         if (raw.RecordedAtUtc is { } recordedTime) ValidateMessageRecordedTime(recordedTime, message.LogTime, message.PublishTime);
-                        rawPackets.Add(raw);
+                        rawPackets.Add(raw); stampValue = raw;
                         break;
                     case RecordingMcapWriter.EffectiveConfigurationTopic:
                         RequireJsonProperties(message.Data, "generationId", "configuration", "effectiveAtUtc");
                         var configuration = JsonSerializer.Deserialize<RecordingMcapEffectiveConfiguration>(message.Data, JsonOptions)
                             ?? throw new InvalidDataException("録画 MCAP の effective configuration が空です。");
-                        configurations.Add(configuration);
+                        configurations.Add(configuration); stampValue = configuration;
                         break;
                     case RecordingMcapWriter.PacketContextTopic:
                         RequireJsonProperties(message.Data,
@@ -131,14 +134,14 @@ public static partial class RecordingMcapReader
                             "decodeSucceeded", "trackingEnabled", "reason");
                         var packetContext = JsonSerializer.Deserialize<RecordingMcapPacketContext>(message.Data, JsonOptions)
                             ?? throw new InvalidDataException("録画 MCAP の packet context が空です。");
-                        packetContexts.Add(packetContext);
+                        packetContexts.Add(packetContext); stampValue = packetContext;
                         break;
                     case RecordingMcapWriter.ControlEventTopic:
                         RequireJsonProperties(message.Data,
                             "engineUpdateOrder", "eventKind", "packetSequence", "configurationGenerationId", "payload");
                         var controlEvent = JsonSerializer.Deserialize<RecordingMcapControlEvent>(message.Data, JsonOptions)
                             ?? throw new InvalidDataException("録画 MCAP の control event が空です。");
-                        controlEvents.Add(controlEvent);
+                        controlEvents.Add(controlEvent); stampValue = controlEvent;
                         break;
                     case RecordingMcapWriter.PeriodicOutputTopic:
                         RequireJsonProperties(message.Data, "recordedAtUtc", "configurationGenerationId", "periodSequence", "monotonicNs",
@@ -146,15 +149,16 @@ public static partial class RecordingMcapReader
                         var period = JsonSerializer.Deserialize<RecordingMcapPeriodicOutput>(message.Data, JsonOptions)
                             ?? throw new InvalidDataException("選択周期結果が空です。");
                         ValidateMessageRecordedTime(period.RecordedAtUtc, message.LogTime, message.PublishTime);
-                        periodicOutputs.Add(period);
+                        periodicOutputs.Add(period); stampValue = period;
                         break;
                     case RecordingMcapWriter.ResultTopic:
                         RequireJsonProperties(message.Data, "engineUpdateOrder", "recordedAtUtc", "frames", "events");
                         var result = JsonSerializer.Deserialize<RecordingMcapResult>(message.Data, RecordingMcapResultJson.Options)
                             ?? throw new InvalidDataException("Recording MCAP has an empty engine result.");
-                        results.Add(result);
+                        results.Add(result); stampValue = result;
                         break;
                 }
+                if (selectedChannel) selectedMessageOrder.Add(new SelectedMessageStamp(message.Sequence, message.LogTime, message.PublishTime, stampValue));
             }
 
             if (manifestRecords.Count != 2)
@@ -389,7 +393,7 @@ public static partial class RecordingMcapReader
                 PeriodicOutputs = periodicOutputs,
             };
             ValidateResults(snapshot);
-            ValidateSelectedRecording(snapshot, channelTopics.Contains(RecordingMcapWriter.PeriodicOutputTopic));
+            ValidateSelectedRecording(snapshot, selectedChannel, selectedMessageOrder);
             RecordingMcapReplayContractValidator.Validate(
                 snapshot, allowMissingAreaSelection: allowMissingAreaSelection && results.Count > 0);
             return snapshot;

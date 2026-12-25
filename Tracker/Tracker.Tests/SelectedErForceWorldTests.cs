@@ -153,7 +153,7 @@ public sealed partial class SelectedErForceWorldTests
             using var loggerFactory = LoggerFactory.Create(builder => builder.AddSimpleConsole());
             using var session = new RuntimeMatchRecordingSession(loggerFactory.CreateLogger<RuntimeMatchRecordingSession>(), clock);
             var loop = new RuntimeHostOperationLoop(buffer, coordinator, options, session, timeProvider: clock);
-            session.Start(dir, options, clock.GetUtcNow());
+            session.Start(dir, options, clock.GetUtcNow(), processOriginTimestamp: coordinator.SelectedProcessOriginTimestamp);
             var diagnostics = new RuntimeVisionReceiverDiagnostics();
             var originals = new List<(byte[] Raw, DateTimeOffset Utc)>();
             void Observe(SSL_WrapperPacket packet)
@@ -259,7 +259,7 @@ public sealed partial class SelectedErForceWorldTests
             var buffer = new RuntimeVisionPacketBuffer(clock, true, 10);
             using var session = new RuntimeMatchRecordingSession(NullLogger<RuntimeMatchRecordingSession>.Instance, clock);
             var loop = new RuntimeHostOperationLoop(buffer, coordinator, options, session, timeProvider:clock);
-            session.Start(dir, options, clock.GetUtcNow());
+            session.Start(dir, options, clock.GetUtcNow(), processOriginTimestamp: coordinator.SelectedProcessOriginTimestamp);
             var diagnostics = new RuntimeVisionReceiverDiagnostics();
             void Observe(SSL_WrapperPacket p) => Assert.True(RuntimeVisionReceiverService.ProcessDatagram(
                 p.ToByteArray(), clock.GetUtcNow(), buffer, diagnostics, NullLogger.Instance,

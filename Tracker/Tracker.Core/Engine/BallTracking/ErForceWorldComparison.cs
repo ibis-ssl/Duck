@@ -63,7 +63,7 @@ internal static class ErForceBallComparisonOutput
     }
 
     /// <summary>元版の単球・青黄順・可視性欠落と飛行検知能力を保つ公式パケットを作る。</summary>
-    internal static TrackerWrapperPacket CreatePacket(BallWorldComparisonSnapshot snapshot, uint frameNumber, string sourceName, string uuid)
+    internal static TrackerWrapperPacket CreatePacket(BallWorldComparisonSnapshot snapshot, uint frameNumber, string sourceName, string uuid, bool selectedWorld = false)
     {
         var frame = new TrackedFrame { FrameNumber = frameNumber, Timestamp = snapshot.QueryNs / 1e9 };
         var ball = Convert(snapshot.Ball);
@@ -72,7 +72,7 @@ internal static class ErForceBallComparisonOutput
                      .ThenBy(r => r.Pose.Identity!.Value.RobotId))
         {
             var pose = robot.Pose;
-            if (pose.Identity is not { } identity || !Finite(pose.Position) || !Finite(pose.Velocity) ||
+                if (pose.Identity is not { } identity || (selectedWorld && identity.RobotId >= 16) || !Finite(pose.Position) || !Finite(pose.Velocity) ||
                 !float.IsFinite(robot.Orientation) || !float.IsFinite(pose.AngularVelocity)) continue;
             frame.Robots.Add(new TrackedRobot
             {

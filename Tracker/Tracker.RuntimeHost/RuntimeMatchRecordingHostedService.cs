@@ -31,7 +31,8 @@ internal sealed class RuntimeMatchRecordingHostedService(
                 if (resolvedOptions.Enabled)
                 {
                     session.Start(directoryPath, operationLoop.AppliedOptions, timeProvider.GetUtcNow(),
-                        operationLoop.LastAppliedGeometry, operationLoop.SelectedWorldGeneration, operationLoop.SelectedReceiveGeneration);
+                        operationLoop.LastAppliedGeometry, operationLoop.SelectedWorldGeneration, operationLoop.SelectedReceiveGeneration,
+                        operationLoop.SelectedProcessOriginTimestamp);
                 }
             }));
         }

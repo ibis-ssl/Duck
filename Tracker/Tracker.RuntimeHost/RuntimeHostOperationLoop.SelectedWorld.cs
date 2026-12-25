@@ -68,6 +68,9 @@ public sealed partial class RuntimeHostOperationLoop
         lastSelectedReset = reason;
     }
 
+    /// <summary>選択時計のプロセス開始timestamp。</summary>
+    internal long SelectedProcessOriginTimestamp => trackerCoordinator.SelectedProcessOriginTimestamp;
+
     /// <summary>録画の制御境界と定期処理を同じ調停ロックで直列化する。</summary>
     internal void RunRecordingBoundary(Action action)
     {
@@ -116,6 +119,9 @@ public sealed partial class RuntimeHostOperationLoop
             foreach (var reset in registered.Resets) NoteReset(reset.Reason);
             if (registered.Resets.Count > 0) lastAppliedGeometry = null;
             if (registered.Registered && item.Packet.Geometry is { } geometry) lastAppliedGeometry = geometry.Clone();
+            if (registered.Registered && item.RecordingPacket is null && item.Packet.Geometry is { } unrecordedGeometry
+                && result.EmittedEvents.Any(x => x.Kind == TrackerEventKind.GeometryReset))
+                recordingSession?.WriteSelectedControlGeometry(unrecordedGeometry, result);
             if (!registered.Registered)
                 recordingSession?.WriteUntracked(item.RecordingPacket, true, registered.Reason!, item.ReceivedAt);
             else
