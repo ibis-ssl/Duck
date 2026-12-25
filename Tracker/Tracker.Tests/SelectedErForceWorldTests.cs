@@ -132,6 +132,49 @@ public sealed partial class SelectedErForceWorldTests
         Assert.Equal(result, store.GetSnapshot().LatestSelectedOutput);
     }
 
+    /// <summary>同じフレームに新しい球が混じっても、機体と主球を同一世代で毎周期配信する。</summary>
+    [Fact]
+    public void NewBallAlongsideTrackedBallKeepsPublishingRobotsAndPrimary()
+    {
+        var clock = new Clock();
+        var store = new TrackedSnapshotStore();
+        var sink = new Sink(false);
+        var options = SelectedOptions(true);
+        var coordinator = CreateCoordinator(options, clock, store, sink);
+        var buffer = new RuntimeVisionPacketBuffer(clock, true, 10);
+        var loop = new RuntimeHostOperationLoop(buffer, coordinator, options, recordingSession: null, timeProvider: clock);
+        buffer.StorePacket(Geometry(), clock.GetUtcNow());
+        var generation = coordinator.SelectedWorldGeneration;
+        for (uint i = 0; i < 9; i++)
+        {
+            var packet = Packet(i, 100 + i * .01);
+            if (i == 4)
+            {
+                var extraBall = packet.Detection.Balls[0].Clone();
+                extraBall.X = 1500;
+                packet.Detection.Balls.Add(extraBall);
+            }
+            buffer.StorePacket(packet, clock.GetUtcNow());
+            clock.Advance(10_000_000);
+            loop.PublishPeriodic();
+
+            var result = Assert.IsType<PublishedTrackerOutput>(store.GetSnapshot().LatestSelectedOutput);
+            Assert.Equal(SelectedPublicationOutcome.Sent, result.Outcome);
+            Assert.Equal(generation, result.WorldGeneration);
+            Assert.Equal((int)i + 1, sink.Attempts);
+            if (i >= 4)
+            {
+                var frame = result.ReadPacket()!.TrackedFrame;
+                var ball = Assert.Single(frame.Balls);
+                Assert.Equal(0, ball.Pos.X);
+                Assert.Equal(0, ball.Pos.Y);
+                Assert.Equal(8u, Assert.Single(frame.Robots).RobotId.Id);
+            }
+        }
+        Assert.Empty(loop.GetSelectedInputHealth().Rejections);
+        Assert.Empty(loop.GetSelectedInputHealth().Resets);
+    }
+
     /// <summary>実UDPループバックの公式payload、原Vision、UTC逆行と選択録画を1fixtureで確かめる。</summary>
     [Fact]
     public async Task SelectedUdpRecordingRoundtripsOriginalRawAcrossUtcRegression()

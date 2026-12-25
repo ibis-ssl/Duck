@@ -63,3 +63,39 @@ DebugHostの外部購読・旧MCAPの保存再生・生Visionの新規ER周期�
 球モデルの明示空YAMLが、構成値への展開時に消えて省略と同じ扱いになっていた。また、合成後の設定ではモデル節のスカラー値・未知係数・係数の子階層が無視される場合があった。空YAMLを展開前に拒否し、合成後に明示モデルが三つのスカラー係数だけを持つことを検査する。省略時の既定、全三係数の正規入力、0の明示を維持する。
 
 実RuntimeHost CLIの設定確認14件はすべて想定終了値と一致。省略・完全指定・0指定・正常CLI上書き（既存値への上書き、全三係数追加）・正常環境変数上書きは終了0、空・部分・未知係数YAML、モデル節の空スカラー/文字列、未知係数/子階層CLI、モデル節の不正環境変数は終了2。関連直接実行406件成功、失敗・スキップ0（旧385件、モデル入力11件、研究マトリクス10件）。正式CI run 51818317413 のA担当3件も新しいReplay DLLで通過した。旧MCAPの再計算拒否は現行の移行案内と終了2を確認し、研究マトリクスの追跡設定は保存済み `runtimehost-baseline.json` の旧sim条件と照合する。現在の実配布simはER-Force球モデル .35/.71/.57 と別検証し、比較を通すために製品設定を戻さない。
+
+## #413：新規球候補が同時に現れたときの配信継続
+
+**結果:** 模擬試合の同じ生Visionを旧版と修正版に与えた。旧版は開始2.42秒で主球と機体の配信が止まった。修正版は最後まで3,081周期すべてで追跡パケットを出力した。
+
+| 同じ3,081周期の内訳 | 修正前（main `8b351edb`） | 修正後（`f6c6afe8`） |
+|---|---:|---:|
+| 送信先に渡した追跡パケット | 241 | 3,081 |
+| 機体あり／球ありの周期 | 241／238 | 3,081／3,078 |
+| 世界の障害（Fault）を報告した周期 | 2,840 | 0 |
+| 世界の障害で棄却した後続入力 | 3,528 | 0 |
+| 世代リセット／キュー破棄 | 0／0 | 0／0 |
+
+旧版は既存球と新規球が同じフレームに現れると、最初の観測をまだ適用していない球でも距離順位を計算しようとして停止した。修正版はその候補の並び位置を保ち、距離のある候補を並べる。位置が決まった次の処理から通常の順位に参加する。[設計と固定元の参照](../Tracker/Design/Core/Details/tracker-architecture-estimation.md)。
+
+**入力・条件:** `duck413-transport-fault-27a6df2a-vision-only.jsonl.gz`（920,761 bytes、SHA-256 `fee4409bf134cad877d39c4ef4564caa101f519d21adef3ece36d5436e382fc2`）。#213 の模擬試合（`27a6df2a`）で別ソケットから受けた3,828件（うちGeometry付き1,914件）。受信順とpayloadを維持し、先頭の受信UTCを0秒とする相対時刻で製品の受信バッファと周期ループに投入した。周期10 ms、sim係数0.35／0.71／0.57、送信先はメモリー上の収集器。先頭3周期は球の成熟前。FA780の試走では55出力の6 ms後に二球のframe 793が観測された。この再生での初回Faultはframe 164までを投入した直後である。受信ソケット・開始時点・周期位相が異なるため、両者の停止フレームを同じ事象の時刻として扱わない。比較で確認できたのは**同じ入力・時計での旧版と修正版の配信継続性**である。
+
+**再現:** .NET 10 SDKとサブモジュールのあるDuck作業木で、元ログを取得して以下を実行する。`probe` は[手動再生用の検証コード](evidence/issue413-ball-distance/Replay413.cs)の絶対パス。修正前を調べる際も同じ検証コードを指定する。通常のテストと製品にはこのファイルを組み込まない。
+
+```bash
+set -e
+probe="$(realpath reports/evidence/issue413-ball-distance/Replay413.cs)"
+export DUCK413_REPLAY_LOG="/absolute/path/duck413-transport-fault-27a6df2a-vision-only.jsonl.gz"
+printf '%s  %s\n' fee4409bf134cad877d39c4ef4564caa101f519d21adef3ece36d5436e382fc2 "$DUCK413_REPLAY_LOG" | sha256sum -c -
+tmp="$(mktemp -d)"
+export DUCK413_REPLAY_RESULT="$tmp/result.json"
+cat >"$tmp/probe.targets" <<'XML'
+<Project><ItemGroup Condition="'$(MSBuildProjectName)' == 'Tracker.Tests'"><Compile Include="$(Issue413Probe)" /></ItemGroup></Project>
+XML
+dotnet test Tracker/Tracker.Tests/Tracker.Tests.csproj -c Release \
+  -p:CustomAfterMicrosoftCommonTargets="$tmp/probe.targets" -p:Issue413Probe="$probe" \
+  --filter 'FullyQualifiedName~ReplayIssue413ReceivedVision'
+cat "$DUCK413_REPLAY_RESULT"
+```
+
+入力不要の回帰3件（製品の周期配信、比較世界、未適用から適用後の順位）でも修正前は3件失敗、修正後は3件成功。飛行・逆行・多候補などを含む関連156件はすべて成功（スキップ0）。配布準備スクリプトは実装コミットで完走し、固定依存のチェックサム20件すべてが一致した。

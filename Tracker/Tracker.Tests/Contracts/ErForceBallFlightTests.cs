@@ -209,7 +209,7 @@ public sealed class ErForceBallFlightTests
         Assert.False(clone.IsFlying);
         Assert.NotEqual(candidate.Flight.ShotCount, clone.Flight.ShotCount);
         candidate.CacheCameraDistance(primaryFlying: true);
-        Near(candidate.Flight.StartDistance, candidate.CameraDistance);
+        Near(candidate.Flight.StartDistance, Assert.IsType<float>(candidate.CameraDistance));
     }
 
     /// <summary>実セッションで飛行主球は地上空更新を進めず、厳密一秒の寿命を持つ。</summary>

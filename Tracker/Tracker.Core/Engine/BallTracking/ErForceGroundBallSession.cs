@@ -202,12 +202,28 @@ internal sealed class ErForceGroundBallSession(float rollingDeceleration, float 
             candidates.Add(added);
         }
 
-        if (localAccepted)
+        if (localAccepted) SortByCameraDistance();
+    }
+
+    /// <summary>距離が確定した候補だけを、その候補が占める位置の間で距離順に並べる。</summary>
+    private void SortByCameraDistance()
+    {
+        var primaryFlying = current is { IsFlying: true } && candidates.Contains(current);
+        bool allRanked = true;
+        foreach (var candidate in candidates)
         {
-            var primaryFlying = current is { IsFlying: true } && candidates.Contains(current);
-            foreach (var candidate in candidates) candidate.CacheCameraDistance(primaryFlying);
-            candidates.Sort((left, right) => left.CameraDistance.CompareTo(right.CameraDistance));
+            candidate.CacheCameraDistance(primaryFlying);
+            allRanked &= candidate.CameraDistance.HasValue;
         }
+
+        var ranked = allRanked ? candidates : candidates.FindAll(c => c.CameraDistance.HasValue);
+        ranked.Sort(static (a, b) => Nullable.Compare(a.CameraDistance, b.CameraDistance));
+        if (allRanked) return;
+
+        // 初回観測が未適用の候補の位置はそのまま。次の適用後から通常の距離順に参加する。
+        int next = 0;
+        for (int i = 0; i < candidates.Count; i++)
+            if (candidates[i].CameraDistance.HasValue) candidates[i] = ranked[next++];
     }
 
     /// <summary>成熟した候補を生成時刻と信頼度で比較して主球を選ぶ。</summary>
