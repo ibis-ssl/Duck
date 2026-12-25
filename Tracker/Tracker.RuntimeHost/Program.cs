@@ -85,6 +85,12 @@ else
         Environment.ExitCode = 130;
         return;
     }
+    catch (InvalidDataException ex) when (ex.Message == RuntimeHostYaml.MovedModeMessage)
+    {
+        Console.Error.WriteLine(RuntimeHostYaml.MovedModeMessage);
+        Environment.ExitCode = 2;
+        return;
+    }
     catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException or ArgumentException
         or FormatException or IOException or UnauthorizedAccessException)
     {

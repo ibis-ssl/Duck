@@ -55,7 +55,9 @@ public sealed partial class TrackerEngine
     /// <summary>
     /// profile switch や geometry reset 時に pending state を clear し、late packet cutoff を前へ進める。
     /// </summary>
-    private void ClearPendingStateAndAdvanceLateCutoff(long mergeWindowNs)
+    /// <param name="mergeWindowNs">既存のフレーム確定境界を更新する期間（ns）。</param>
+    /// <param name="resetComparison">設定変更時に比較も初期化する。通常の幾何リセットとは分ける。</param>
+    private void ClearPendingStateAndAdvanceLateCutoff(long mergeWindowNs, bool resetComparison = true)
     {
         if (pendingDetections.Count > 0)
         {
@@ -70,6 +72,10 @@ public sealed partial class TrackerEngine
         maxSeenDetectionTimestampNs = null;
         lastAnnouncedBallFrame = null;
         pendingPrimaryBallId = null;
+        periodicRobots = null;
+        periodicDetections.Clear();
+        periodicCameraTimes.Clear();
+        if (resetComparison) worldComparison?.Reset();
         cameraBallTrackStates.Clear();
         latestBallContactStates.Clear();
         contactCamera = null;

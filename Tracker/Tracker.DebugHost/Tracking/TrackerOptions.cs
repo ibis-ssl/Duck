@@ -8,9 +8,9 @@ namespace Tracker.DebugHost.Tracking;
 public sealed class TrackerOptions
 {
     /// <summary>
-    /// tracker pipeline を有効化するかどうか。
+    /// 旧ローカル追跡の指定。true は製品起動時に移行エラーとなる。
     /// </summary>
-    public bool Enabled { get; init; } = true;
+    public bool Enabled { get; init; }
 
     /// <summary>
     /// tracker wrapper packet を UDP publish するかどうか。

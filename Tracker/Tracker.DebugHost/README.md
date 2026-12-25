@@ -1,6 +1,6 @@
 # Tracker.DebugHost
 
-`Tracker.DebugHost` は SSL-Vision の UDP パケットを受信し、ブラウザで未加工入力と追跡結果の表示を確認しながら、必要に応じて公式形式の `TrackerWrapperPacket` を UDP で配信する ASP.NET Core アプリケーションです。
+`Tracker.DebugHost` は SSL-Vision と RuntimeHost などから公式 UDP パケットを受信し、ブラウザーで未加工入力・追跡結果・比較と保存結果を閲覧する ASP.NET Core アプリケーションです。追跡計算は RuntimeHost が担当します。
 
 本書で raw vision は SSL-Vision の検出情報を指す。カメラの画像や動画そのものではない。
 
@@ -8,10 +8,8 @@
 
 - `VisionReceiver` 設定に従って SSL-Vision パケットを受信する
 - `Raw` 表示でカメラごとの検出結果と集約表示を確認する
-- `Tracked` 表示でトラッカーの統合結果、キック・接触・フィールドの状態、送信関連カウンタを確認する
-- 複数の設定プロファイルを定義し、UI または API から実行中の設定プロファイルを切り替える
-- `Tracker:PublishUdp` が有効なら公式形式の `TrackerWrapperPacket` を UDP のマルチキャストまたはユニキャストで送信する
-- CaptureOn 中に受信した公式形式の `TrackerWrapperPacket` を同じ session folder へ保存し、後から自前トラッカー出力と比較する
+- `Tracked` 表示で公式パケットの位置、機体、時刻と配信元を確認する
+- CaptureOn で生 Vision と受信した公式 `TrackerWrapperPacket` を保存し、後から比較する
 
 ## 前提
 
@@ -38,6 +36,15 @@ dotnet run --project Tracker/Tracker.DebugHost --launch-profile https
 ```bash
 ASPNETCORE_URLS=http://0.0.0.0:5289 dotnet run --project Tracker/Tracker.DebugHost --no-launch-profile
 ```
+RuntimeHost を起動し、専用ポート（例: 11012）に公式結果をユニキャスト配信します。RuntimeHost 側の配信先を `127.0.0.1:11012` に指定してください。DebugHost は次のように受信します。
+
+```bash
+dotnet run --project Tracker/Tracker.DebugHost --no-launch-profile -- \
+  --Tracker:Enabled=false --Tracker:Receive:Enabled=true \
+  --Tracker:Receive:MulticastAddress=127.0.0.1 --Tracker:Receive:Port=11012
+```
+
+旧設定の `Tracker:Enabled=true` は起動時に移行エラーになります。
 
 ## 画面の使い方
 
@@ -59,29 +66,11 @@ ASPNETCORE_URLS=http://0.0.0.0:5289 dotnet run --project Tracker/Tracker.DebugHo
 
 ### `Tracked` モード
 
-- トラッカーが確定した追跡フレームを描画します
-- 右側の表示領域で次を確認できます
-- 有効な設定プロファイルの名前
-- 送信成功数 / 失敗数
-- 入力の観測を基準とするデータ時刻 / 追跡フレームの確定処理中に取得した時刻
-- キック / 接触 / フィールドの状態
-- primary ball（主対象のボール）/ secondary ball（主対象以外で追跡を続けるボール）
-- 黄色 / 青色チームのロボット
-
-トラッカー側で追跡フレームがまだ確定していない場合は `No tracked frame` が表示されます。
-
-`Publish OK` / `Publish Fail` は現在実装の内部カウンタです。`PublishUdp=false` のときも追跡フレームの処理自体は成功扱いになり、`Publish OK` が増えることがあります。実送信の有無は `Tracker:PublishUdp` と送信先設定を合わせて判断してください。
-
-### 実行時の設定プロファイルの切り替え
-
-- `Tracked` モードの `Profile Control` から定義済みの設定プロファイルを選べます
-- 切り替えを要求すると有効な設定プロファイルが切り替わり、古い追跡フレームは一度消去されます
-- `VisionReceiver:Profiles` に同名の設定プロファイルがある場合は、受信処理のマルチキャスト用の通信アドレス、通信ポート、使用する IPv4 の通信アドレスもその設定プロファイルに追従します
-- 新しい入力から追跡フレームが確定すると、新しい設定プロファイルに基づく追跡結果が再表示されます
-
-画面と API の操作が重なったときは、DebugHost が先に受け付けた操作を優先します。
-例えば、画面を開いた後に API で `fast` へ切り替わると、変更前のボタンを押しても設定は上書きされません。
-画面にお知らせが出たら、現在の設定を確認して、必要なら選び直してください。拒否した操作は自動では再実行しません。
+- 受信した公式追跡結果を配信元ごとに選び、フィールドとパケット詳細を表示します。
+- フィールド形状は生 Vision の Geometry を使用します。
+- 内部追跡設定・送信統計・接触情報は公式パケットで提供される項目ではないため、配信元の内部状態は RuntimeHost 側で確認します。
+- 設定を変更するときは RuntimeHost の設定を編集し、再起動します。
+- DebugHost の旧設定切り替え API は HTTP 409 と移行案内を返します。
 
 ### `Diagnostics` ページ
 
@@ -126,9 +115,7 @@ curl -k -X POST https://localhost:7042/api/tracker/profile-switch/fast
 ```
 
 - URL 内のパラメータ `{profileName}` は `Tracker:Profiles` に定義した名前です
-- 既定の起動設定の通常系では `202 Accepted` が返ります
-- 画面からの切り替え中は `409 Conflict` が返ります。切り替えが済んでから届く POST は、新しい要求として扱います
-- 存在しない設定プロファイルの名前を指定すると `Tracker:Profiles` の解決に失敗し、現状実装では 4xx ではなくサーバーエラーになります
+- HTTP 409 と RuntimeHost の移行案内を返します。
 
 ## 設定ファイル
 
@@ -144,7 +131,7 @@ curl -k -X POST https://localhost:7042/api/tracker/profile-switch/fast
 | `Port` | SSL-Vision パケットの受信に使う通信ポートです。 |
 | `InterfaceAddress` | マルチキャスト参加に使う、この端末の IPv4 の通信アドレスです。`null` の場合はこの端末で利用可能な IPv4 の通信アドレスを自動探索します。ネットワーク接続が複数ある環境や参加に失敗する場合は、明示指定すると安定します。 |
 | `PacketCapture` | 受信した UDP パケットを後で再生できるように圧縮保存する設定です。 |
-| `Profiles` | 設定プロファイルごとの受信処理の上書き設定です。`Tracker` 側の有効な設定プロファイルの名前と同名の項目があれば、起動時と実行中の設定プロファイルの切り替え後にその受信設定へ追従します。 |
+| `Profiles` | 設定プロファイルごとの受信処理の上書き設定です。`Tracker` 側の有効な設定プロファイルの名前と同名の項目があれば、起動時にその受信設定を適用します。 |
 
 ### `VisionReceiver:PacketCapture`
 
@@ -165,7 +152,7 @@ SSL-Vision から受信した UDP パケットを、protobuf デコード前の�
 - `tracker-snapshot-alignment.jsonl`: CaptureOn 中の診断側の選択時点と tracker source snapshot を対応付ける補助ファイルです。新規キャプチャーでは replay timeline 自体は diagnostics sample tick を使い、最速の source cadence を再生位置の選択軸にはしません。alignment sidecar は外部トラッカーの tracker snapshot を選択時点へ対応付けるために使い、対応記録がない場合は選択時点以前の同じ表示元の latest-before snapshot を使います。render snapshot は新規記録の `Vision Input` / `ibis tracker` の復元元にはしません。
 - `diagnostics-samples.jsonl`: CaptureOn 中に `VisionReceiver:PacketCapture:DiagnosticsSampleIntervalMilliseconds` の周期で最新の未加工入力と追跡結果のスナップショットを同じ採取記録として固定する、diagnostics sample sidecar です。
 
-`metadata.json` には有効な設定プロファイルの名前だけではなく、`Tracker:Profiles` 配下の設定プロファイルの値と、実行時の上書き適用後に解決した設定も保存します。CaptureOn の記録では、`SessionFolder`、`PacketPath`、`DiagnosticsLogPath`、`RenderSnapshotPath`、`DiagnosticsSampleSidecarPath`、`TrackerSnapshotSidecarPath`、`TrackerSnapshotAlignmentPath` と、`DiagnosticsSampleLog`、`TrackerSnapshotLog`、`TrackerSnapshotAlignmentLog`、`TrackerSnapshotSources` をここから辿ります。
+`metadata.json` に保存するのは DebugHost の受信・表示側設定です。外部 RuntimeHost の実効追跡モデルを示す情報ではありません。CaptureOn の記録では、`SessionFolder`、`PacketPath`、`DiagnosticsLogPath`、`RenderSnapshotPath`、`DiagnosticsSampleSidecarPath`、`TrackerSnapshotSidecarPath`、`TrackerSnapshotAlignmentPath` と、`DiagnosticsSampleLog`、`TrackerSnapshotLog`、`TrackerSnapshotAlignmentLog`、`TrackerSnapshotSources` をここから辿ります。
 
 新規 CaptureOn の `DiagnosticsLogPath` は既存の診断標本表示との対応付けに使う値です。旧形式のログも起動単位の MCAP も生成する設定ではありません。
 
@@ -212,9 +199,9 @@ dotnet run --project Tracker/Tracker.CaptureReplay/Tracker.CaptureReplay.csproj 
   --profile sim
 ```
 
-CaptureOn 比較ログを CLI で検証する場合は、`--capture` に session folder またはその中の `*.jsonl.gz` を渡します。フォルダを渡した場合、CLI は同じフォルダの `*.metadata.json` からキャプチャーと解決済みのトラッカー設定を読み取ります。再生には記録時点で解決済みのトラッカー設定を使い、capture metadata に記録された相対パスから `tracker-packet-snapshots.jsonl` と `tracker-snapshot-alignment.jsonl` も解決します。出力に `trackerSnapshot ... rawPayloadRestored=True` と `trackerComparison ... rule=saved-session-alignment ...` が出れば、保存時対応表に基づく比較まで読み取れています。対応付けがない既存キャプチャーでは `legacy-nearest-timestamp` または非対応状態を確認してください。
+CaptureOn 比較ログを CLI で検証する場合は、`--capture` に session folder またはその中の `*.jsonl.gz` を渡します。フォルダを渡した場合、CLI は同じフォルダの `*.metadata.json` からキャプチャーと受信・表示側の設定を読み取ります。保存結果の閲覧は公式パケットの値を使い、生 Vision の新規周期計算には必要に応じて `--settings` を指定します。外部 RuntimeHost の実効モデルは viewer metadata から確定できません。capture metadata に記録された相対パスから `tracker-packet-snapshots.jsonl` と `tracker-snapshot-alignment.jsonl` も解決します。出力に `trackerSnapshot ... rawPayloadRestored=True` と `trackerComparison ... rule=saved-session-alignment ...` が出れば、保存時対応表に基づく比較まで読み取れています。対応付けがない既存キャプチャーでは `legacy-nearest-timestamp` または非対応状態を確認してください。
 
-raw vision に対して自前トラッカーが遅れて見える場合は、キャプチャーファイルを手作業で読む代わりに `--analyze-latency` を使います。これは未加工の検出結果の受信周期と、再生後に自前トラッカーの追跡フレームが確定されるまでのキャプチャー上の遅れを出力します。capture metadata 由来のスナップショット行が多いキャプチャーでは `--skip-tracker-snapshots` と `--max-latency-frames` で出力量を絞れます。
+`--analyze-latency` は生 Vision の受信間隔と ER-Force の周期照会時刻を出力します。特定観測から確定結果への遅延は非提供です。出力量は `--skip-tracker-snapshots` と `--max-latency-frames` で絞れます。
 
 ```bash
 dotnet run --project Tracker/Tracker.CaptureReplay/Tracker.CaptureReplay.csproj --no-restore -- \
@@ -314,7 +301,7 @@ CaptureOn 比較ログを手動で確認する場合は、次の順に証跡を�
 | `Diagnostics` | トラッカーの未加工入力 / 追跡結果の診断ログ出力設定です。 |
 | `Receive` | CaptureOn 比較ログ用に公式形式の `TrackerWrapperPacket` を受信する設定です。既定は無効です。 |
 | `RuntimeOverrides` | 起動時に有効な設定プロファイルへ上書きする任意の設定群です。設定プロファイルの定義を変えずに、一時的な送信設定 / トラッカー調整値を差し込む用途です。 |
-| `Profiles` | 設定プロファイルごとの送信 / 追跡エンジン / 調整値の設定です。UI と API の設定プロファイルの切り替え対象にもなります。 |
+| `Profiles` | 設定プロファイルごとの送信 / 追跡エンジン / 調整値の設定です。受信設定の初期値と過去形式の設定の表示に使用します。 |
 
 ### `Tracker:Receive`
 
@@ -463,8 +450,8 @@ CaptureOn 比較ログ用のトラッカーパケット受信設定です。`Ena
 ## 設定プロファイルの考え方
 
 - `default` と `fast` のように複数の設定プロファイルを置けます
-- 設定プロファイルの切り替えでは、送信先の通信ポートだけでなく、追跡エンジン、ロボット追跡、ボール追跡、キック判定の調整値もまとめて切り替えます
-- 同一の設定プロファイルの名前でも実行時の上書き設定が違えば別設定として適用されます
+- 起動時の設定プロファイルで生 Vision の受信先と、公式追跡結果を受信する既定接続先を解決します
+- 追跡側の調整値は RuntimeHost の設定を使います
 
 ## 典型的な変更例
 
@@ -502,12 +489,12 @@ CaptureOn 比較ログ用のトラッカーパケット受信設定です。`Ena
 }
 ```
 
-### 追跡結果パケットの送信を止めて表示画面だけ使う
+### 生 Vision だけを表示する
 
 ```json
 {
   "Tracker": {
-    "Enabled": true,
+    "Enabled": false,
     "PublishUdp": false
   }
 }
@@ -527,5 +514,4 @@ CaptureOn 比較ログ用のトラッカーパケット受信設定です。`Ena
 
 - `Tracker:ActiveProfileName` や設定プロファイルの切り替え先は、必ず `Tracker:Profiles` に定義した名前にしてください
 - マルチキャスト受信に失敗する場合は `VisionReceiver:InterfaceAddress` の明示指定を優先してください
-- 設定プロファイルの切り替え API は未知の設定プロファイルの名前に対して 4xx を返さずサーバーエラーになるため、呼び出し側で事前に設定プロファイルの一覧を一致させてください
 - この手順を確認した実行環境では、`Duck.slnx` 全体のビルドに `-m:1 -p:BuildInParallel=false` が必要なことがありますが、`Tracker.DebugHost` の実行方法自体は上記のとおりです

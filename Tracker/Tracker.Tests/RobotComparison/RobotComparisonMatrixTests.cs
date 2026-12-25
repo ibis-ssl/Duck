@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.Extensions.Configuration;
 using Tracker.CaptureReplay;
+using Tracker.Core;
 using Tracker.RuntimeHost;
 
 namespace Tracker.Tests;
@@ -10,17 +11,29 @@ public sealed class RobotComparisonMatrixTests
 {
     private static readonly string Input = Path.Combine(AppContext.BaseDirectory, "RobotComparison", "input.tsv");
 
-    /// <summary>比較の製品列が配布 YAML の sim と同じ設定で追跡し、独自の待ち時間を加えないことを確認する。</summary>
+    /// <summary>歴史的比較の追跡設定を保存済み旧sim設定と照合し、製品にER-Force周期世界のsimモデルが適用されることを確認する。</summary>
     [Fact]
-    public async Task ProductComparisonUsesShippedSimulationSettings()
+    public async Task HistoricalComparisonUsesFrozenSimulationSettings()
     {
         var builder = await RuntimeHostYaml.CreateBuilderAsync(
             [$"--contentRoot={AppContext.BaseDirectory}", "--environment=Testing"]);
         using var configuration = (IDisposable)builder.Configuration;
         var options = builder.Configuration.GetRequiredSection("Tracker").Get<RuntimeTrackerOptions>()!;
-        var shipped = RuntimeTrackerConfigurationResolver.Resolve(options).EngineSettings;
-        Assert.Equal("sim", shipped.ProfileName);
-        Assert.Equivalent(shipped, ProductRobotTrace.Settings, strict: true);
+        var production = RuntimeTrackerConfigurationResolver.Resolve(options);
+        Assert.Equal("sim", production.EngineSettings.ProfileName);
+        Assert.Equal(new ErForceBallModel(.35, .71, .57), production.SelectedWorld);
+
+        var repo = new DirectoryInfo(AppContext.BaseDirectory);
+        while (repo is not null && !File.Exists(Path.Combine(repo.FullName, "Duck.slnx")))
+            repo = repo.Parent;
+        Assert.NotNull(repo);
+        var baseline = new ConfigurationBuilder().AddJsonFile(
+            Path.Combine(repo.FullName, "tools", "Tracker.Performance", "runtimehost-baseline.json")).Build();
+        var historicalOptions = baseline.GetRequiredSection("Tracker").Get<RuntimeTrackerOptions>()!;
+        var historical = RuntimeTrackerConfigurationResolver.ResolveHistorical(historicalOptions);
+        Assert.Null(historical.SelectedWorld);
+        Assert.Equal("sim", historical.EngineSettings.ProfileName);
+        Assert.Equivalent(historical.EngineSettings, ProductRobotTrace.Settings, strict: true);
     }
 
     /// <summary>全組合せで、製品と各構成を個別実行した場合の採用・補正・出力の並びが再現する。</summary>

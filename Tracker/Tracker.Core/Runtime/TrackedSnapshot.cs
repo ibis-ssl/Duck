@@ -18,4 +18,8 @@ public sealed record TrackedSnapshot(
     /// <summary>同じ設定名に戻った場合も、画面表示後の切り替えを識別する適用済み世代です。</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public long ProfileGeneration { get; init; }
+
+    /// <summary>選択世界の最新周期公開状態。通常世界のframeとは別の値。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public PublishedTrackerOutput? LatestSelectedOutput { get; init; }
 }

@@ -20,13 +20,17 @@ namespace Tracker.RuntimeHost;
 /// <param name="logger">サービスのログ出力先。</param>
 /// <param name="executionFailure">実行中の障害原因をホストと共有する状態。</param>
 /// <param name="matchLoopDiagnosticWriter">試合の型付き診断を受け取り、書き込み世代と受理記録を提供する境界。</param>
+/// <param name="packetBuffer">選択受信待ち行列の診断。未接続ならnull。</param>
+/// <param name="operationLoop">選択世界の入力受付診断。未接続ならnull。</param>
 public sealed class RuntimeVisionDiagnosticsHttpService(
     RuntimeVisionReceiverDiagnostics diagnostics,
     TrackedSnapshotStore trackerSnapshotStore,
     IConfiguration configuration,
     ILogger<RuntimeVisionDiagnosticsHttpService> logger,
     McapHostExecutionFailure executionFailure,
-    IMatchLoopDiagnosticWriter matchLoopDiagnosticWriter) : BackgroundService
+    IMatchLoopDiagnosticWriter matchLoopDiagnosticWriter,
+    RuntimeVisionPacketBuffer? packetBuffer = null,
+    RuntimeHostOperationLoop? operationLoop = null) : BackgroundService
 {
     private const string MatchLoopPath = "/diagnostics/match-loop";
     private const string MatchLoopSessionPath = "/diagnostics/match-loop/session";
@@ -61,11 +65,13 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
     /// <param name="diagnostics">Vision および Tracker の受信診断。</param>
     /// <param name="configuration">readiness の判定に使う構成。</param>
     /// <param name="trackerSnapshotStore">Tracker 出力状態の取得元。未指定なら出力診断を応答に含めない。</param>
+    /// <param name="selectedBuffer">選択受信待ち行列の診断。未接続ならnull。</param>
+    /// <param name="operationLoop">選択世界の入力と構成診断。未接続ならnull。</param>
     /// <returns>HTTP ステータスコードと応答本文。</returns>
     public static (int StatusCode, RuntimeVisionHealthResponse Response) GetHealth(
         RuntimeVisionReceiverDiagnostics diagnostics,
         IConfiguration configuration,
-        TrackedSnapshotStore? trackerSnapshotStore = null)
+        TrackedSnapshotStore? trackerSnapshotStore = null, RuntimeVisionPacketBuffer? selectedBuffer = null, RuntimeHostOperationLoop? operationLoop = null)
     {
         var snapshot = diagnostics.Snapshot;
         // 既存の比較用 HTTP は件数を 200 で返す。この応答を厳密な準備完了の証拠にはしない。
@@ -78,18 +84,32 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
             new(count, responseReady, snapshot, diagnostics.TrackerSnapshots)
             {
                 TrackerReceiverEnabled = configuration.GetValue<bool>("Tracker:Receive:Enabled"),
-                TrackerOutput = trackerSnapshotStore is null ? null : ToTrackerOutput(trackerSnapshotStore.GetSnapshot()),
+                TrackerOutput = trackerSnapshotStore is null ? null : ToTrackerOutput(trackerSnapshotStore.GetSnapshot(), selectedBuffer, operationLoop),
             });
     }
 
-    private static RuntimeTrackerOutputHealth ToTrackerOutput(TrackedSnapshot snapshot) => new(
-        snapshot.ActiveProfileName,
-        snapshot.PublishSuccessCount,
-        snapshot.PublishFailureCount,
-        snapshot.LatestFrame?.FrameNumber,
-        snapshot.LatestFrame?.Robots.Count ?? 0,
-        snapshot.LatestFrame?.Balls.Count ?? 0,
-        snapshot.ReceivedAt);
+    /// <summary>選択世界を既存healthの件数と独立した状態へ反映する。</summary>
+    private static RuntimeTrackerOutputHealth ToTrackerOutput(TrackedSnapshot snapshot, RuntimeVisionPacketBuffer? selectedBuffer, RuntimeHostOperationLoop? operationLoop)
+    {
+        if (selectedBuffer?.SelectedWorld == true || snapshot.LatestSelectedOutput is not null)
+        {
+            var selected = snapshot.LatestSelectedOutput;
+            var queue = selectedBuffer?.GetSelectedQueueHealth();
+            var current = selected is not null && (queue is null || queue.ReceiveGeneration == selected.ReceiveGeneration);
+            var frame = current ? selected!.ReadPacket()?.TrackedFrame : null;
+            var suppressed = selected is not null && !current;
+            return new(snapshot.ActiveProfileName, snapshot.PublishSuccessCount, snapshot.PublishFailureCount, frame?.FrameNumber,
+                frame?.Robots.Count ?? 0, frame?.Balls.Count ?? 0, frame is null ? null : snapshot.ReceivedAt)
+            { TrackingWorld = "ErForce", SelectedOutcome = current ? selected!.Outcome.ToString() : suppressed ? SelectedPublicationOutcome.SuppressedByReset.ToString() : SelectedPublicationOutcome.Waiting.ToString(),
+                SelectedReason = current ? selected!.Reason : suppressed ? "erforce-receive-generation-changed" : "erforce-awaiting-valid-input",
+                SelectedWorldGeneration = current ? selected!.WorldGeneration : null, Queue = queue,
+                SelectedInput = operationLoop?.GetSelectedInputHealth(),
+                RestartRequired = operationLoop?.SelectedSettingsReloadRequiresRestart ?? false };
+        }
+        return new(snapshot.ActiveProfileName, snapshot.PublishSuccessCount, snapshot.PublishFailureCount, snapshot.LatestFrame?.FrameNumber,
+            snapshot.LatestFrame?.Robots.Count ?? 0, snapshot.LatestFrame?.Balls.Count ?? 0, snapshot.ReceivedAt)
+            { RestartRequired = operationLoop?.SelectedSettingsReloadRequiresRestart == true ? true : null };
+    }
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
         executionFailure.RunServiceAsync(RunAsync, stoppingToken);
@@ -141,7 +161,7 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
                         continue;
                     }
 
-                    var health = GetHealth(diagnostics, configuration, trackerSnapshotStore);
+                    var health = GetHealth(diagnostics, configuration, trackerSnapshotStore, packetBuffer, operationLoop);
                     context.Response.StatusCode = health.StatusCode;
                     context.Response.ContentType = "application/json";
                     await JsonSerializer.SerializeAsync(context.Response.OutputStream, health.Response,
@@ -549,4 +569,35 @@ public sealed record RuntimeTrackerOutputHealth(
     uint? LatestFrameNumber,
     int LatestRobotCount,
     int LatestBallCount,
-    DateTimeOffset? LastFrameReceivedAt);
+    DateTimeOffset? LastFrameReceivedAt)
+{
+    /// <summary>選択追跡世界の識別。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TrackingWorld { get; init; }
+    /// <summary>選択周期の状態と送信成否。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SelectedOutcome { get; init; }
+    /// <summary>未確定・抑止・送信障害の理由。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SelectedReason { get; init; }
+    /// <summary>確定した選択世界の世代。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? SelectedWorldGeneration { get; init; }
+    /// <summary>選択FIFOの測定値。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SelectedQueueHealth? Queue { get; init; }
+    /// <summary>選択入力の不採用・初期化の診断。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SelectedInputHealth? SelectedInput { get; init; }
+    /// <summary>起動設定変更に再起動が必要か。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? RestartRequired { get; init; }
+}
+
+/// <summary>録画状態と独立した選択入力の理由別累計と直近の理由。</summary>
+/// <param name="Rejections">非採用理由別件数。部分登録の検出拒否も含む。</param>
+/// <param name="Resets">実際の初期化理由別件数。</param>
+/// <param name="LastRejection">最後の非採用理由。未発生はnull。</param>
+/// <param name="LastReset">最後の初期化理由。未発生はnull。</param>
+public sealed record SelectedInputHealth(IReadOnlyDictionary<string, long> Rejections,
+    IReadOnlyDictionary<string, long> Resets, string? LastRejection, string? LastReset);

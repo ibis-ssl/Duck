@@ -700,8 +700,16 @@ public sealed class WindowsDevelopmentMatchTests
         var time = new ManualDeadlineClock();
         time.Advance(TimeSpan.FromSeconds(6));
         var first = NormalSecondHalfStop(100, 10, 8, 500_000) with { ReceivedAtTimestamp = 0 };
-        var second = NormalSecondHalfStop(101, 10, 8, 400_000) with { ReceivedAtTimestamp = 0 };
-        var referee = new QueueRefereeCommandSource(calls, first, second);
+        var second = NormalSecondHalfStop(101, 10, 8, 400_000) with
+        {
+            ReceivedAtTimestamp = TimeSpan.FromMilliseconds(500).Ticks,
+        };
+        Assert.True(second.ReceivedAtTimestamp > first.ReceivedAtTimestamp);
+        Assert.All(new[] { first, second }, packet =>
+            Assert.True(time.GetElapsedTime(packet.ReceivedAtTimestamp!.Value) >
+                ServiceReceiveDiagnostics.FreshnessWindow));
+        using var completion = new CancellationTokenSource();
+        var referee = new QueueRefereeCommandSource(calls, first, second) { CancelOnDrain = completion };
         var client = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"),
             (_, token) =>
             {
@@ -712,12 +720,17 @@ public sealed class WindowsDevelopmentMatchTests
             }, timeProvider: time);
         var source = new ComposeRefereeObservation(referee, client, "ibis-yellow", timeProvider: time,
             requireFreshPacketTimestamp: false);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
-
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => source.WaitForNextAsync(0, timeout.Token));
-
-        Assert.Equal(["udp:100", "udp:101"], calls);
+        try
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => source.WaitForNextAsync(0, completion.Token).WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.True(completion.IsCancellationRequested);
+            Assert.Equal(["udp:100", "udp:101"], calls);
+        }
+        finally
+        {
+            completion.Cancel();
+        }
     }
 
     /// <summary>試合状態と続行候補の解析時刻をフレーム別に保持すること。</summary>
@@ -867,10 +880,11 @@ public sealed class WindowsDevelopmentMatchTests
     public async Task ComposeObservationRequiresScoresForPostGameBeforeSendingEndGame(bool hasScores)
     {
         var calls = new List<string>();
+        using var completion = new CancellationTokenSource();
         var referee = new QueueRefereeCommandSource(calls,
             NormalSecondHalfStop(100, null, null, 400_000), NormalSecondHalfStop(101, null, null, 400_000),
             hasScores ? PostGamePacket(102, 10, 8) : PostGameWithoutScores(102),
-            hasScores ? PostGamePacket(103, 10, 8) : PostGameWithoutScores(103));
+            hasScores ? PostGamePacket(103, 10, 8) : PostGameWithoutScores(103)) { CancelOnDrain = completion };
         var apiResponses = new Queue<string>([
             LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
             LifecycleApiJson("POST_GAME", "0s", hasScores ? 10u : null, hasScores ? 8u : null),
@@ -880,15 +894,34 @@ public sealed class WindowsDevelopmentMatchTests
         var control = new ComposeBoundaryControlClient(EndGameContinuation(null, null));
         var fixture = new RefereeDriverFixture(new NoCommandSource(), control, observations);
 
-        var result = await fixture.ContinueMatchUntilPostGameAsync(
-            new(Referee.Types.Command.NormalStart, 9, YellowTeamName: "ibis-yellow", Stage: Referee.Types.Stage.NormalSecondHalf,
-                PacketTimestamp: 99), TimeSpan.FromMilliseconds(300), CancellationToken.None);
+        try
+        {
+            var termination = fixture.ContinueMatchUntilPostGameAsync(
+                new(Referee.Types.Command.NormalStart, 9, YellowTeamName: "ibis-yellow", Stage: Referee.Types.Stage.NormalSecondHalf,
+                    PacketTimestamp: 99), TimeSpan.FromMinutes(1), completion.Token);
+            if (hasScores)
+            {
+                var result = await termination.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.True(result.IsSuccess);
+                Assert.Equal(RefereeMatchTerminationCause.Unknown, result.Cause);
+                Assert.Equal(103ul, result.LastSnapshot.PacketTimestamp);
+                Assert.False(completion.IsCancellationRequested);
+            }
+            else
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                    () => termination.WaitAsync(TimeSpan.FromSeconds(5)));
+                Assert.True(completion.IsCancellationRequested);
+            }
 
-        Assert.Equal(hasScores, result.IsSuccess);
-        Assert.Equal(hasScores ? RefereeMatchTerminationCause.Unknown : RefereeMatchTerminationCause.MaximumDuration,
-            result.Cause);
-        Assert.Empty(control.Actions);
-        Assert.False(control.ValidatedAfterInitialOutput);
+            Assert.Equal(["udp:100", "api", "udp:101", "api", "udp:102", "api", "udp:103", "api"], calls);
+            Assert.Empty(control.Actions);
+            Assert.False(control.ValidatedAfterInitialOutput);
+        }
+        finally
+        {
+            completion.Cancel();
+        }
     }
 
     /// <summary>送信直前の再判定で得点のない試合終了を受理しないこと。</summary>
@@ -1098,17 +1131,24 @@ public sealed class WindowsDevelopmentMatchTests
     private const string SimulatorDefaultImageId = "sha256:f505fcb144ca5fcadcbfa828c814df0262e3112f6038fdbccf4da10bae580f79";
     private const string SimulatorPlatformImageId = "sha256:9573c7cc1551868010218394147a719a9aefb70469df1a807e85dce0f9aa5554";
 
+    /// <summary>指定した観測を順に返し、全件を返した後の次の要求で待機する試験用の入力。</summary>
     private sealed class QueueRefereeCommandSource(List<string> calls, params RefereeCommandSnapshot[] snapshots)
         : IRefereeCommandSource
     {
         private readonly Queue<RefereeCommandSnapshot> remaining = new(snapshots);
+        /// <summary>全件を返した後の次の要求で取り消す対象。既定値の null では外部からの取り消しを待つ。</summary>
+        public CancellationTokenSource? CancelOnDrain { get; init; }
 
+        /// <summary>次の観測を返す。残りがなければ設定された対象を取り消し、要求の取り消しを待つ。</summary>
         public async ValueTask<RefereeCommandSnapshot> WaitForChangeAsync(
             uint? previousCommandCounter, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (remaining.Count == 0)
+            {
+                CancelOnDrain?.Cancel();
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
             var snapshot = remaining.Dequeue();
             calls.Add($"udp:{snapshot.PacketTimestamp}");
             return snapshot;

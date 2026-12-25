@@ -39,7 +39,7 @@ internal sealed record ReplayConfiguration(
             throw new InvalidDataException("RuntimeHost の周期には正のミリ秒を指定してください。");
         }
 
-        var resolved = RuntimeTrackerConfigurationResolver.Resolve(trackerOptions);
+        var resolved = RuntimeTrackerConfigurationResolver.ResolveHistorical(trackerOptions);
         if (!resolved.Enabled)
         {
             throw new InvalidDataException("有効な追跡処理を計測するために Tracker:Enabled を有効にしてください。");
