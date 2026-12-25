@@ -59,12 +59,12 @@ public sealed partial class TrackerEngine
             return copy;
         }
 
-        internal List<TrackedRobotState> Project(long timeNs, TrackerEngineSettings settings)
+        internal List<TrackedRobotState> Project(long timeNs, TrackerEngineSettings settings, int? desiredCamera = null)
         {
             var robots = new List<TrackedRobotState>(tracks.Count);
             if (PassesOutputVisibility(1, GetRobotOutputVisibilityThreshold(settings)))
                 foreach (var (key, track) in tracks)
-                    if (track.Project(timeNs) is { } state) robots.Add(ToRobot(key, state, 1, 1));
+                    if (track.Project(timeNs, desiredCamera) is { } state) robots.Add(ToRobot(key, state, 1, 1));
             robots.Sort(TrackedRobotComparer.Instance);
             return robots;
         }

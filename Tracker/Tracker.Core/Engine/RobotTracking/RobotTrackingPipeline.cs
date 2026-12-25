@@ -48,7 +48,7 @@ internal sealed class RobotTrackingPipeline(
     private const long StableLifetimeNs = 1_000_000_000;
     private const long InitialLifetimeNs = 200_000_000;
 
-    internal Kinematics? Project(long nowNs)
+    internal Kinematics? Project(long nowNs, int? desiredCamera = null)
     {
         if (blocks.UsesCandidates && candidates.Count == 1 && handoff is null &&
             candidates[0] is { Count: >= 5 } c && !c.View.HasFuture && nowNs >= c.LastNs)
@@ -57,6 +57,14 @@ internal sealed class RobotTrackingPipeline(
         // 複数候補・未処理観測・カメラ移行は通常の選別を使うが、次の観測に予測結果を戻さない。
         var copy = CopyForReplay();
         copy.Expire(nowNs);
+        // 周期出力では希望カメラの候補を読んでも、受信側の候補順序は変更しない。
+        if (desiredCamera is int camera)
+        {
+            var preferred = copy.candidates.Find(c => c.Camera == camera &&
+                (nowNs - copy.startNs <= 500_000_000 || c.Count >= 5));
+            if (preferred is not null)
+                return preferred.Drain(nowNs).Item1;
+        }
         return copy.Step(nowNs, null, []).Result;
     }
 
