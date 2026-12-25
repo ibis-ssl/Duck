@@ -40,7 +40,7 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
         File.WriteAllText(Path.Combine(directory.FullName, "appsettings.Testing.json"), """{"Tracker":{"RobotTrackingMode":"Duck"}}""");
         var builder = await RuntimeHostYaml.CreateBuilderAsync(
             [$"--contentRoot={directory.FullName}", "--environment=Testing", .. args]);
-        builder.Services.AddRuntimeHost(builder.Configuration);
+        builder.Services.AddHistoricalRuntimeHost(builder.Configuration);
         using var host = builder.Build();
         await host.StartAsync();
         var session = host.Services.GetRequiredService<RuntimeMatchRecordingSession>();
@@ -92,8 +92,7 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
         Assert.Equal(explicitMode, recorded.ErForceNearbyIdRejection);
         using var output = new StringWriter();
         using var error = new StringWriter();
-        Assert.Equal(0, CaptureReplayCommand.Run(
-            ["--capture", file, "--recalculate", "--expect", "committed-frames==12"], output, error));
+        Assert.Equal(0, CaptureReplayCommand.Run(["--capture", file], output, error));
         Assert.Equal(string.Empty, error.ToString());
     }
 
@@ -109,7 +108,7 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
         ];
         var builder = await RuntimeHostYaml.CreateBuilderAsync(
             [$"--contentRoot={directory.FullName}", "--environment=Testing", .. args]);
-        builder.Services.AddRuntimeHost(builder.Configuration);
+        builder.Services.AddHistoricalRuntimeHost(builder.Configuration);
         using var host = builder.Build();
         await host.StartAsync();
         var session = host.Services.GetRequiredService<RuntimeMatchRecordingSession>();
@@ -147,8 +146,7 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
             frames.Select(frame => Assert.Single(frame.SourceDetections).SourceFrameNumber));
         using var output = new StringWriter();
         using var error = new StringWriter();
-        Assert.Equal(0, CaptureReplayCommand.Run(
-            ["--capture", path, "--recalculate", "--expect", "committed-frames==4"], output, error));
+        Assert.Equal(0, CaptureReplayCommand.Run(["--capture", path], output, error));
         Assert.Equal(string.Empty, error.ToString());
     }
 
@@ -196,7 +194,7 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
         Assert.Equal(0, CaptureReplayCommand.Run(["--capture", file], output, error));
         Assert.Contains("1234.5", output.ToString());
         Assert.Equal(2, CaptureReplayCommand.Run(["--capture", file, "--recalculate"], output, error));
-        Assert.Contains("Duck", error.ToString());
+        Assert.Contains("--recalculate を外してください", error.ToString());
     }
 
     /// <summary>この検証用に作った録画だけを削除する。</summary>

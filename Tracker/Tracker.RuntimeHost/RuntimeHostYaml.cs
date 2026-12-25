@@ -99,8 +99,11 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
         }
     }
 
+    /// <summary>ER-Force単一周期世界の構成・受信送信の値を起動前に検査する。</summary>
     private static void Validate(IConfiguration configuration)
     {
+        ValidateRemovedModeSettings(configuration);
+        ValidateBallModelShape(configuration);
         var vision = configuration.GetSection(RuntimeVisionReceiverOptions.SectionName).Get<RuntimeVisionReceiverOptions>() ?? new();
         var receive = configuration.GetSection(RuntimeTrackerReceiveOptions.SectionName).Get<RuntimeTrackerReceiveOptions>() ?? new();
         var host = configuration.GetSection(RuntimeHostOptions.SectionName).Get<RuntimeHostOptions>() ?? new();
@@ -112,7 +115,7 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
         static bool IsOptionalIPv4(string? address) => string.IsNullOrWhiteSpace(address) || IsIPv4(address);
 
         if (vision.Port is < 1 or > 65535 || (receive.Enabled && receive.Port is < 1 or > 65535)
-            || host.OperationLoopIntervalMilliseconds <= 0 || !Enum.IsDefined(host.PublicationMode)
+            || host.OperationLoopIntervalMilliseconds <= 0
             || tracker.PublisherOptions.Port is < 1 or > 65535
             || !IsIPv4(tracker.PublisherOptions.MulticastAddress)
             || (vision.Enabled && (!IsIPv4(vision.MulticastAddress) || !IsIPv4(vision.ListenAddress)
@@ -123,6 +126,7 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
         }
     }
 
+    /// <summary>YAML合成結果を型に応じた構成値と来歴へ変換する。</summary>
     private void AddMapping(ConfigValue.Mapping map, ResolvedConfiguration resolved, string pointer,
         string prefix, Type? parent)
     {
@@ -135,6 +139,8 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
             }
 
             var key = prefix + name;
+            if (IsRemovedModeKey(key))
+                throw new InvalidDataException(MovedModeMessage);
             var path = $"{pointer}/{Escape(name)}";
             var expected = key switch
             {
@@ -157,6 +163,10 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
                 {
                     throw new InvalidDataException("Tracker:ObservationRegion が空です。");
                 }
+                if (expected == typeof(RuntimeErForceBallModelOptions) && child.Values.Count == 0)
+                {
+                    throw new InvalidDataException("ErForceBallModel は空の設定にせず、3係数を指定してください。");
+                }
                 AddMapping(child, resolved, path, key + ":", expected);
                 continue;
             }
@@ -171,10 +181,10 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
             {
                 ScalarValueKind.Boolean when expected == typeof(bool) => value.Boolean.ToString(),
                 ScalarValueKind.Integer when expected == typeof(long) || expected == typeof(int)
-                    || (parent == typeof(TrackerObservationRegion) && expected == typeof(double))
+                    || ((parent == typeof(TrackerObservationRegion) || parent == typeof(RuntimeErForceBallModelOptions)) && expected == typeof(double))
                     => value.Integer.ToString(CultureInfo.InvariantCulture),
                 ScalarValueKind.Double when expected == typeof(double) => value.Double.ToString("R", CultureInfo.InvariantCulture),
-                ScalarValueKind.String when expected == typeof(string) || expected == typeof(TrackerPublicationMode) => value.String,
+                ScalarValueKind.String when expected == typeof(string) => value.String,
                 _ => throw new InvalidDataException()
             });
             var trace = resolved.Values[path];
@@ -186,6 +196,35 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
             }
         }
     }
+
+    internal const string MovedModeMessage = "RuntimeHost:TrackingWorld と RuntimeHost:PublicationMode は廃止されました。ER-Forceの定期配信を使用します。設定から削除してください。";
+
+    /// <summary>YAML、環境変数、引数などに残る旧方式の切替設定を起動前に拒否する。</summary>
+    internal static void ValidateRemovedModeSettings(IConfiguration configuration)
+    {
+        if (configuration.GetSection("RuntimeHost").GetChildren().Any(section => IsRemovedModeKey(section.Path)))
+            throw new InvalidDataException(MovedModeMessage);
+    }
+
+    /// <summary>明示した球モデルには3つのスカラー係数が必要。YAML、引数、環境変数の合成後に検査する。</summary>
+    internal static void ValidateBallModelShape(IConfiguration configuration)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { nameof(RuntimeErForceBallModelOptions.RollingDeceleration), nameof(RuntimeErForceBallModelOptions.XyDamping), nameof(RuntimeErForceBallModelOptions.ZDamping) };
+        foreach (var profile in configuration.GetSection("Tracker:Profiles").GetChildren())
+        foreach (var model in profile.GetChildren().Where(section => string.Equals(section.Key, nameof(RuntimeTrackerProfileOptions.ErForceBallModel), StringComparison.OrdinalIgnoreCase)))
+        {
+            var coefficients = model.GetChildren().ToArray();
+            if (model.Value is not null || coefficients.Length != names.Count
+                || coefficients.Any(coefficient => !names.Contains(coefficient.Key) || coefficient.Value is null || coefficient.GetChildren().Any()))
+                throw new InvalidDataException("ErForceBallModel には地上減速度・水平・垂直速度倍率の3係数を指定してください。");
+        }
+    }
+
+    /// <summary>旧方式の切替キーかどうかを設定名の大文字小文字によらず判定する。</summary>
+    private static bool IsRemovedModeKey(string key) =>
+        string.Equals(key, "RuntimeHost:TrackingWorld", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(key, "RuntimeHost:PublicationMode", StringComparison.OrdinalIgnoreCase);
 
     internal ValueOrigin Origin(string key) => origins[key];
 

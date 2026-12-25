@@ -39,6 +39,7 @@ internal sealed class RuntimeHostLifecycleService : BackgroundService
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
         executionFailure.RunServiceAsync(RunAsync, stoppingToken);
 
+    /// <summary>受信通知と定期通知を待ち、選択世界では定期通知でのみ世界を確定する。</summary>
     private async Task RunAsync(CancellationToken stoppingToken)
     {
         using var waits = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -72,7 +73,7 @@ internal sealed class RuntimeHostLifecycleService : BackgroundService
 
                 try
                 {
-                    if (pendingInput)
+                    if (pendingInput && !packetBuffer.SelectedWorld)
                     {
                         // 設定の反映で取り出し前に失敗したら、次の通知か設定確認で残った入力を再試行する。
                         operationLoop.ProcessLatestPacket();
@@ -81,6 +82,7 @@ internal sealed class RuntimeHostLifecycleService : BackgroundService
                     else
                     {
                         operationLoop.RefreshSettings();
+                        pendingInput = false;
                     }
                     if (tick) operationLoop.PublishPeriodic();
                 }

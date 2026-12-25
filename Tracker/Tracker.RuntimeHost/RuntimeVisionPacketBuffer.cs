@@ -5,7 +5,7 @@ namespace Tracker.RuntimeHost;
 /// <summary>
 /// Vision の未処理分を保持し、受信時に追跡処理を起こす。
 /// </summary>
-public sealed class RuntimeVisionPacketBuffer(TimeProvider? timeProvider = null)
+public sealed partial class RuntimeVisionPacketBuffer(TimeProvider? timeProvider = null, bool selectedWorld = false, int operationIntervalMilliseconds = 10)
 {
     private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
     private readonly object gate = new();
@@ -23,7 +23,8 @@ public sealed class RuntimeVisionPacketBuffer(TimeProvider? timeProvider = null)
     /// </summary>
     public void StorePacket(SSL_WrapperPacket packet, DateTimeOffset receivedAt)
     {
-        _ = StorePacket(packet, receivedAt, recordingPacket: null);
+        if (SelectedWorld) StoreSelectedPacket(packet, receivedAt, null, clock.GetTimestamp());
+        else _ = StorePacket(packet, receivedAt, recordingPacket: null);
     }
 
     internal RuntimeVisionPacket? StorePacket(

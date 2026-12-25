@@ -1,6 +1,25 @@
 namespace Tracker.Core.Robots;
 
-// 1 機体ごとに独立した状態を持つ。別カメラを主にした候補を並走させ、出力される候補の履歴だけを返す。
+/// <summary>世界照会で選ばれた機体候補の過去観測予測と現在予測（SSL座標・mm・rad）。</summary>
+/// <param name="Past">最後の観測直前の予測キャッシュ。</param>
+/// <param name="Future">補正基点から照会時刻へ進めた非永久予測。</param>
+/// <param name="CameraId">選択候補の主カメラ。</param>
+/// <param name="ObservationCount">主カメラで受理した観測数。</param>
+/// <param name="LastNs">最後に適用した観測時刻（ns）。</param>
+internal readonly record struct RobotPoseQuery(Kinematics Past, Kinematics Future, int CameraId, int ObservationCount, long LastNs);
+
+/// <summary>比較専用の機体観測受付と時刻診断を区別する。</summary>
+internal enum WorldRobotObservationAcceptance
+{
+    /// <summary>同じカメラの受理時計に対して古い、または別パケットの同時刻である。</summary>
+    RejectedCameraClock,
+    /// <summary>候補に未来の観測がない状態で受理する。</summary>
+    Accepted,
+    /// <summary>候補に新しい確定・待機観測がある状態でも、固定元の到着順に従って受理する。</summary>
+    AcceptedReferenceReversal,
+}
+
+/// <summary>一機体ごとのカメラ別候補、観測関連付けと出力選択を管理する。</summary>
 internal sealed class RobotTrackingPipeline(
     RobotTrackingBlocks blocks, Action<FilterTrace>? trace = null, IRobotBlockTrace? tape = null, long firstQueryNs = 0,
     bool keepHistory = true, bool preferFreshCamera = false, bool rememberPublishedPositions = false)
@@ -100,46 +119,12 @@ internal sealed class RobotTrackingPipeline(
         }
     }
 
+    /// <summary>通常の観測関連付け、候補選択、出力照会を一度進める。</summary>
     internal (Kinematics? Result, IReadOnlyList<Correction> Updates) Step(
         long nowNs, RobotSample? sample, IReadOnlyList<RobotSample> duckObservations)
     {
         var useEr = blocks.UsesCandidates;
-        if (startNs == 0)
-        {
-            startNs = nowNs;
-        }
-
-        var cameraSamples = sample is { } packet ? latestByCamera.GetValueOrDefault(packet.Camera) : default;
-        var previousNs = cameraSamples.Latest.SourceNs;
-        if (useEr && sample is { } incoming && incoming.SourceNs > previousNs)
-        {
-            latestByCamera[incoming.Camera] = new CameraSamples(incoming, cameraSamples.Latest);
-            foreach (var candidate in candidates)
-            {
-                candidate.AdvanceTo(incoming.SourceNs);
-            }
-        }
-
-        var input = new ObservationInput(sample, previousNs, lastFilterId + 1, productStarted,
-            useEr ? candidates.Select(c => c.View).ToArray() : null, duckObservations);
-        var assignments = blocks.Observation.Run(input);
-        tape?.Write("observation", input, assignments);
-        productStarted |= duckObservations.Count > 0;
-        // 先に複製してから、割当順に今回の撮影を加える。複製先へ今回分を二重に引き継がない。
-        foreach (var assignment in assignments)
-        {
-            if (assignment.Create)
-            {
-                CreateCandidate(assignment);
-            }
-        }
-
-        foreach (var assignment in assignments)
-        {
-            var target = candidates.First(c => c.Id == assignment.Filter);
-            target.Enqueue(assignment.Sample, assignment.Parent.HasValue);
-        }
-
+        var (cameraSamples, previousNs) = Associate(nowNs, sample, duckObservations);
         var visible = candidates.Find(c => !useEr || nowNs - startNs <= 500_000_000 || c.Count >= 5);
         // Duck 独自: 先着カメラだけが古く、同じ観測の関連付けから分かれた別候補との予測が大きく違う場合に切替を早める。
         ErForceCandidate? source = null;
@@ -191,6 +176,79 @@ internal sealed class RobotTrackingPipeline(
             handoff = null;
         }
         return (result, updates);
+    }
+
+    /// <summary>観測候補の関連付けと待ち行列への追加を、出力候補の選択から分離する。</summary>
+    private (CameraSamples Previous, long PreviousNs) Associate(long nowNs, RobotSample? sample, IReadOnlyList<RobotSample> duckObservations, bool samePacketRepeat = false)
+    {
+        var useEr = blocks.UsesCandidates;
+        if (startNs == 0)
+        {
+            startNs = nowNs;
+        }
+
+        var cameraSamples = sample is { } packet ? latestByCamera.GetValueOrDefault(packet.Camera) : default;
+        var previousNs = cameraSamples.Latest.SourceNs;
+        if (useEr && sample is { } incoming && (incoming.SourceNs > previousNs || samePacketRepeat && incoming.SourceNs == previousNs))
+        {
+            latestByCamera[incoming.Camera] = new CameraSamples(incoming, cameraSamples.Latest);
+            foreach (var candidate in candidates)
+            {
+                candidate.AdvanceTo(incoming.SourceNs);
+            }
+        }
+
+        var input = new ObservationInput(sample, previousNs, lastFilterId + 1, productStarted,
+            useEr ? candidates.Select(c => c.View).ToArray() : null, duckObservations);
+        var assignments = samePacketRepeat && blocks.Observation is ErForceObservation er
+            ? er.Run(input, true) : blocks.Observation.Run(input);
+        tape?.Write("observation", input, assignments);
+        productStarted |= duckObservations.Count > 0;
+        // 先に複製してから、割当順に今回の撮影を加える。複製先へ今回分を二重に引き継がない。
+        foreach (var assignment in assignments)
+        {
+            if (assignment.Create)
+            {
+                CreateCandidate(assignment);
+            }
+        }
+
+        foreach (var assignment in assignments)
+        {
+            var target = candidates.First(c => c.Id == assignment.Filter);
+            target.Enqueue(assignment.Sample, assignment.Parent.HasValue);
+        }
+
+        return (cameraSamples, previousNs);
+    }
+
+    /// <summary>比較専用の機体観測をカメラ別受理時計で検査し、固定元の到着順を保って関連付ける。</summary>
+    internal WorldRobotObservationAcceptance ObserveForWorld(RobotSample sample, bool samePacketRepeat = false)
+    {
+        var previousNs = latestByCamera.GetValueOrDefault(sample.Camera).Latest.SourceNs;
+        if (sample.SourceNs < previousNs || !samePacketRepeat && sample.SourceNs == previousNs)
+            return WorldRobotObservationAcceptance.RejectedCameraClock;
+
+        var reversesCandidateClock = candidates.Any(candidate => candidate.HasObservationAfter(sample.SourceNs));
+        Associate(sample.SourceNs, sample, [], samePacketRepeat);
+        return reversesCandidateClock ? WorldRobotObservationAcceptance.AcceptedReferenceReversal
+            : WorldRobotObservationAcceptance.Accepted;
+    }
+
+    /// <summary>希望カメラを優先して成熟候補を選び、本体の候補順へ反映し、同一候補の過去と現在を取得する。</summary>
+    internal (RobotPoseQuery? Pose, bool Reversed) QueryForWorld(long queryNs, int? preferredCamera, int minimumObservations, bool publish)
+    {
+        var eligible = candidates.Where(candidate => candidate.Count >= minimumObservations);
+        var candidate = preferredCamera is int camera ? eligible.FirstOrDefault(c => c.Camera == camera) : null;
+        candidate ??= eligible.FirstOrDefault();
+        if (candidate is null) return (null, false);
+        if (candidate.LastNs > queryNs) return (null, true);
+        if (candidates[0] != candidate)
+        {
+            candidates.Remove(candidate);
+            candidates.Insert(0, candidate);
+        }
+        return (candidate.QueryRobotPose(queryNs, publish), false);
     }
 
     private static bool CanTrustHandoff(ErForceCandidate current, ErForceCandidate next,
