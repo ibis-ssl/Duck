@@ -74,3 +74,9 @@ Linux / .NET 10 Release で `Stopwatch` とスレッドの割当量カウンタ�
 - [時計の合わせ方、時計差に対する感度](../../../reports/issue305-loss-clock-alignment.md)
 - [照会の性能・割当と測定手順](../../../reports/issue305-periodic-performance.md)
 - [実際の公式形式に変換したときの照合](../../../reports/issue305-periodic-wire-candidate.md)
+
+### 周期配信する機体の時計
+
+既定の `Periodic` + `Engine.PublishOnCameraArrival: true` では、機体の観測間隔を受信側の単調時計で計算する。受信時刻から Vision の撮影〜送信の処理時間を引き、同じ時計で周期ごとの位置を照会する（ER-Force の伝送遅延の既定値は 0）。観測時刻が同じカメラの直前以下なら、その機体観測を飛ばす。時計の原点を揃えるときに最初の有効な Vision 時刻を一度使う。送信・撮影の片方だけが有効なら処理時間を 0 とし、両方が欠ける観測や送信が撮影より前の観測は機体の周期履歴から除く。
+
+公式フレームの時刻、球・キック、試合録画の受信ごとの結果は従来の Vision 時計を使う。到着時配信と、入力をまとめて確定する設定でも従来の観測結果を使える。二つの時計にそれぞれ必要な機体状態を保持するため、既定モードでは機体の観測更新が一系統増える。[変更理由と実機ログ 5 区間の数値](../../../reports/issue413-erforce-observation-clock.md)。

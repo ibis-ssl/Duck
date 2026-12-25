@@ -38,6 +38,8 @@ public sealed partial class TrackerEngine
         private long firstQueryNs;
         private long arrivals;
 
+        internal RobotTrackingSession Empty() => new(blocks, comparison);
+
         internal RobotTrackingSession CopyForReplay()
         {
             var copy = new RobotTrackingSession(blocks, comparison)
@@ -72,8 +74,8 @@ public sealed partial class TrackerEngine
             tracks.Clear();
         }
 
-        internal Dictionary<RobotKey, uint> Update(TrackerEngine engine, TrackerEngineSettings settings,
-            IReadOnlyList<BufferedDetection> detections, long timestampNs, List<TrackedRobotState> robots)
+        internal Dictionary<RobotKey, uint> Update(TrackerEngine? engine, TrackerEngineSettings settings,
+            IReadOnlyList<BufferedDetection> detections, long timestampNs, List<TrackedRobotState>? robots)
         {
             if (rejectNearbyIds != settings.ErForceNearbyIdRejection)
             {
@@ -122,7 +124,7 @@ public sealed partial class TrackerEngine
                     {
                         tracks.Remove(key);
                     }
-                    if (incoming is { } seen && updates.Any(update => update.Observation.SourceNs == seen.SourceNs
+                    if (engine is not null && incoming is { } seen && updates.Any(update => update.Observation.SourceNs == seen.SourceNs
                         && update.Observation.Camera == seen.Camera))
                     {
                         fresh[key] = frame.CameraId;
@@ -132,7 +134,7 @@ public sealed partial class TrackerEngine
                             engine.OnRobotObservation?.Invoke(seen);
                         }
                     }
-                    if (i == detections.Count - 1)
+                    if (robots is not null && i == detections.Count - 1)
                     {
                         Publish(key, result, 1, 1);
                     }
@@ -178,7 +180,7 @@ public sealed partial class TrackerEngine
                 {
                     return;
                 }
-                robots.Add(ToRobot(key, state, visibility, quality));
+                robots!.Add(ToRobot(key, state, visibility, quality));
             }
         }
 
