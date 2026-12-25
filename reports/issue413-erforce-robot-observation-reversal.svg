@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="800" viewBox="0 0 1080 800"><title>Blue11 observation-order comparison</title><rect width="1080" height="800" fill="#fff"/><g font-family="Noto Sans CJK JP, sans-serif">
+<text x="28" y="38" font-size="23" fill="#0f172a" font-weight="bold">Blue11：カメラをまたぐ復元観測時刻の逆行が最初の差</text>
+<text x="28" y="66" font-size="15" fill="#1e293b" >公式の受信・処理順に比較用入力を揃えた場合の、固定元版との対応</text>
+<rect x="28" y="87" width="1024" height="322" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+<text x="48" y="118" font-size="19" fill="#0f172a" font-weight="bold">最初の差（p10、実Status 2435、評価開始から 3.907314 秒）</text>
+<rect x="48" y="141" width="270" height="94" rx="8" fill="#eff6ff" stroke="#93c5fd"/>
+<text x="63" y="165" font-size="17" fill="#1d4ed8" font-weight="bold">先に受信：カメラ1</text>
+<text x="63" y="188" font-size="13" fill="#1e293b" >復元観測時刻 3899.293375 ms</text>
+<text x="63" y="211" font-size="13" fill="#1e293b" >Vision内の処理遅延 6.478071 ms</text>
+<rect x="352" y="141" width="290" height="94" rx="8" fill="#fff7ed" stroke="#fdba74"/>
+<text x="366" y="165" font-size="17" fill="#c2410c" font-weight="bold">後に受信：カメラ0</text>
+<text x="366" y="188" font-size="13" fill="#1e293b" >復元観測時刻 3894.972617 ms</text>
+<text x="366" y="211" font-size="13" fill="#1e293b" >Vision内の処理遅延 11.224985 ms</text>
+<line x1="319.00" y1="188.00" x2="347.00" y2="188.00" stroke="#475569" stroke-width="2"/>
+<path d="M347 188 l-8 -5 l0 10 z" fill="#475569"/>
+<text x="667" y="166" font-size="15" fill="#0f172a" font-weight="bold">受信順は正常</text>
+<text x="667" y="190" font-size="14" fill="#1e293b" >候補の確定時計に対して</text>
+<text x="667" y="216" font-size="20" fill="#c2410c" font-weight="bold">−4.320758 ms</text>
+<rect x="48" y="257" width="464" height="120" rx="8" fill="#fff1f2" stroke="#fda4af"/>
+<text x="63" y="282" font-size="17" fill="#be123c" font-weight="bold">現行比較</text>
+<text x="63" y="308" font-size="14" fill="#1e293b" >確定未来候補1・待機未来候補1</text>
+<text x="63" y="331" font-size="14" fill="#1e293b" >機体観測全体を拒否 → 両候補への追加なし</text>
+<text x="63" y="356" font-size="16" fill="#be123c" font-weight="bold">世界位置差 1.083411 mm（最初）</text>
+<rect x="532" y="257" width="493" height="120" rx="8" fill="#ecfdf5" stroke="#86efac"/>
+<text x="547" y="282" font-size="17" fill="#047857" font-weight="bold">固定公式・観測受付対照</text>
+<text x="547" y="308" font-size="14" fill="#1e293b" >カメラ1→0の受信順で候補を更新</text>
+<text x="547" y="331" font-size="14" fill="#1e293b" >C++原関数：公式rawの両時刻・順一致</text>
+<text x="547" y="356" font-size="16" fill="#047857" font-weight="bold">世界位置差 0.000000451 mm</text>
+<text x="48" y="396" font-size="13" fill="#475569" >観測の順序を並べ替える操作、時刻の丸め、配信設定の変更は加えていない。</text>
+<rect x="28" y="426" width="1024" height="346" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+<text x="48" y="457" font-size="19" fill="#0f172a" font-weight="bold">最大差付近（p10 14.50～14.80秒）</text>
+<text x="48" y="482" font-size="14" fill="#1e293b" >同じ公式実StatusのBlue11平面位置差（mm）</text>
+<line x1="106.00" y1="679.00" x2="714.00" y2="679.00" stroke="#cbd5e1" />
+<text x="98" y="683" font-size="12" fill="#64748b" text-anchor="end">0</text>
+<line x1="106.00" y1="638.00" x2="714.00" y2="638.00" stroke="#cbd5e1" />
+<text x="98" y="642" font-size="12" fill="#64748b" text-anchor="end">5</text>
+<line x1="106.00" y1="597.00" x2="714.00" y2="597.00" stroke="#cbd5e1" />
+<text x="98" y="601" font-size="12" fill="#64748b" text-anchor="end">10</text>
+<line x1="106.00" y1="556.00" x2="714.00" y2="556.00" stroke="#cbd5e1" />
+<text x="98" y="560" font-size="12" fill="#64748b" text-anchor="end">15</text>
+<line x1="106.00" y1="515.00" x2="714.00" y2="515.00" stroke="#cbd5e1" />
+<text x="98" y="519" font-size="12" fill="#64748b" text-anchor="end">20</text>
+<line x1="106.00" y1="515.00" x2="106.00" y2="679.00" stroke="#cbd5e1" />
+<text x="106" y="700" font-size="12" fill="#64748b" text-anchor="middle">14.50</text>
+<line x1="207.33" y1="515.00" x2="207.33" y2="679.00" stroke="#cbd5e1" />
+<text x="207.33333333333331" y="700" font-size="12" fill="#64748b" text-anchor="middle">14.55</text>
+<line x1="308.67" y1="515.00" x2="308.67" y2="679.00" stroke="#cbd5e1" />
+<text x="308.66666666666663" y="700" font-size="12" fill="#64748b" text-anchor="middle">14.60</text>
+<line x1="410.00" y1="515.00" x2="410.00" y2="679.00" stroke="#cbd5e1" />
+<text x="410" y="700" font-size="12" fill="#64748b" text-anchor="middle">14.65</text>
+<line x1="511.33" y1="515.00" x2="511.33" y2="679.00" stroke="#cbd5e1" />
+<text x="511.3333333333333" y="700" font-size="12" fill="#64748b" text-anchor="middle">14.70</text>
+<line x1="612.67" y1="515.00" x2="612.67" y2="679.00" stroke="#cbd5e1" />
+<text x="612.6666666666667" y="700" font-size="12" fill="#64748b" text-anchor="middle">14.75</text>
+<line x1="714.00" y1="515.00" x2="714.00" y2="679.00" stroke="#cbd5e1" />
+<text x="714" y="700" font-size="12" fill="#64748b" text-anchor="middle">14.80</text>
+<polyline points="122.04,647.62 141.75,647.04 162.44,644.70 182.83,639.73 203.32,636.30 221.94,633.67 243.60,631.84 264.04,628.91 282.70,626.36 303.53,624.91 323.72,628.73 344.91,618.79 365.19,615.21 384.01,618.49 404.73,608.58 425.43,609.44 446.11,538.55 465.75,529.43 485.85,539.81 506.45,540.55 525.93,543.61 547.18,543.71 567.87,544.77 587.76,550.27 607.16,674.32 627.85,674.80 648.70,668.20 667.57,667.99 688.24,668.06 709.98,665.99" stroke="#dc2626" stroke-width="2.5" fill="none" />
+<polyline points="122.04,679.00 141.75,679.00 162.44,679.00 182.83,679.00 203.32,679.00 221.94,679.00 243.60,679.00 264.04,679.00 282.70,679.00 303.53,679.00 323.72,679.00 344.91,679.00 365.19,679.00 384.01,679.00 404.73,679.00 425.43,679.00 446.11,679.00 465.75,679.00 485.85,679.00 506.45,679.00 525.93,679.00 547.18,679.00 567.87,679.00 587.76,679.00 607.16,679.00 627.85,679.00 648.70,679.00 667.57,679.00 688.24,679.00 709.98,679.00" stroke="#059669" stroke-width="2.5" fill="none" stroke-dasharray="5,3"/>
+<line x1="446.11" y1="507.00" x2="446.11" y2="679.00" stroke="#64748b" stroke-dasharray="5,3"/>
+<circle cx="465.75" cy="529.43" r="4" fill="#dc2626"/>
+<text x="748" y="522" font-size="15" fill="#0f172a" font-weight="bold">14.667817 秒</text>
+<text x="748" y="545" font-size="14" fill="#1e293b" >現行比較の選択cam0→cam1</text>
+<text x="748" y="566" font-size="14" fill="#1e293b" >固定元照合はcam0を維持</text>
+<text x="748" y="594" font-size="15" fill="#0f172a" font-weight="bold">14.677510 秒：最大差</text>
+<text x="748" y="619" font-size="15" fill="#be123c" font-weight="bold">18.240 mm → 0.000000500 mm</text>
+<text x="748" y="646" font-size="13" fill="#1e293b" >主因の観測受付だけを変更した</text>
+<text x="748" y="666" font-size="13" fill="#1e293b" >隔離対照。照会ガードは維持。</text>
+<text x="48" y="732" font-size="14" fill="#1e293b" >赤：現行比較　緑破線：観測受付のみ固定元と同じにした隔離対照</text>
+<text x="48" y="754" font-size="14" fill="#047857" font-weight="bold">全4000実worldでは位置差1mm超374→0、選択cam差30→0。</text>
+</g></svg>
