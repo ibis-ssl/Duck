@@ -48,6 +48,36 @@ public class CaptureReplayTests : IClassFixture<TrackerContractFixture>
         this.fixture = fixture;
     }
 
+    /// <summary>生 Vision の製品 CLI は受信時刻の間隔を周期として再生し、RuntimeHost と同じ既定球モデルを使う。</summary>
+    [Theory]
+    [InlineData("sim", "0.35/0.71/0.57")]
+    [InlineData("default", "0.26/0.69/0.43")]
+    public void CliReplaysRawVisionThroughErForcePeriods(string profile, string model)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(directory.FullName, "packets.jsonl.gz");
+            var start = DateTimeOffset.UnixEpoch.AddSeconds(10);
+            WriteCapture(path, Enumerable.Range(0, 5).Select(index =>
+                (start.AddMilliseconds(index * 10), TrackerContractTestData.CreateDetectionPacket(
+                    frameNumber: (uint)index + 100,
+                    cameraId: 0, balls: [new SSL_DetectionBall
+                    { Confidence = 1, X = 100 + index, Y = 0, PixelX = 0, PixelY = 0 }],
+                    captureTimeSeconds: 1 + index * .01, sentTimeSeconds: 1 + index * .01))).ToArray());
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            Assert.Equal(0, CaptureReplayCommand.Run(["--capture", path, "--profile", profile,
+                "--analyze-latency", "--detail-filter", "frame>=1"], output, error));
+            Assert.Contains("mode=erforce-periodic intervalNs=10000000 ballModel=" + model, output.ToString());
+            Assert.Contains("packets=5 detections=5 geometries=0 committedFrames=4", output.ToString());
+            Assert.Contains("official=", output.ToString());
+            Assert.Contains("sourceCommitLag=unavailable", output.ToString());
+            Assert.Empty(error.ToString());
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     /// <summary>
     /// 何を確認しているか: detail filter が committed frame number で対象 frame を絞り込めることを確認する。
     /// </summary>

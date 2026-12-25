@@ -29,19 +29,21 @@ dotnet run -c Release --project Tracker/Tracker.CaptureReplay -- --capture match
 ```
 
 `.log` と `.log.gz` に対応します。外側がZIPの場合は、対象のログを取り出して指定します。
-受信時刻とファイル順を使い、生Vision（種別4、検出とフィールド形状）のみをDuckに入力します。
+受信時刻とファイル順を使い、生 Vision（種別4、検出とフィールド形状）をRuntimeHostと同じER-Force周期世界に入力します。10msごとに公式結果を一度確定し、受信時間軸の末尾を次の周期まで進めます。
 審判情報や既存トラッカー出力は再計算の入力にしません。
-ログにはDuckの設定がないため、比較に使う設定は `--settings` または `--profile` で指定します。
+比較条件の球モデルは `--profile sim` の既定 0.35/0.71/0.57、他のプロファイルは 0.26/0.69/0.43 です。JSON設定のプロファイルで `ErForceBallModel` の三係数を明示できます。
 試合録画MCAPと違い、`--recalculate` は付けません。
+`committedFrames` は公式周期結果の件数です。raw の最大値は周期内の受信検出数で、特定の候補を生成した原観測の帰属を意味しません。
+`--analyze-latency` は受信間隔と周期時刻を出力します。原観測から確定結果への正確な対応付けを持たないため、旧方式の commit lag は非提供です。
+帰還ログの比較時刻は周期の受信時計です。帰還を追跡の補正には使用しません。従来方式の gate・reorder・merge などの調整引数は新規周期再計算では移行エラーになります。
 
 ## 試合録画の通常再生と再計算
 
-試合録画の MCAP ファイルを指定すると、通常再生で保存時の追跡状態と判定イベントを処理順に出力する。記録時に適用した設定で再計算するには `--recalculate` を追加する。
-通常世界の録画は、全期間の `RobotTrackingMode` が `ErForce` の場合に再計算できます。`Duck` または方式を記録していない旧 MCAP は `--recalculate` を外して保存結果を見てください。旧方式の計算を ER 方式で代用しません。
+試合録画の MCAP ファイルを指定すると、保存時の追跡状態と判定イベントを処理順に出力します。
+通常世界の旧録画は保存結果の再生を使用します。生 Vision を取り出して新規に計算する場合は ER-Force 周期世界の入力にします。記録当時の旧方式の計算は研究用の比較入口に限定されます。
 
 ```bash
 dotnet run --project Tracker/Tracker.CaptureReplay -- --capture match.mcap
-dotnet run --project Tracker/Tracker.CaptureReplay -- --capture match.mcap --recalculate
 ```
 
 起動時にER-Force周期世界を選択した録画は、同じ通常再生命令で保存した公式周期結果（payloadと送信成否）を出力します。選択拡張v2を読むには対応版が必要です。原Visionも同じ録画に保持されます。完全な選択世界の再計算には録画開始以前の候補履歴等が必要なため、初版の選択録画は保存済み結果の再生を利用してください。
@@ -76,7 +78,7 @@ dotnet run --no-build --project Tracker/Tracker.CaptureReplay -- compare-robots 
 同じ `step` でも、出力が表す時刻まで同じとは限りません。
 旧比較コマンドの `--parts duck` は廃止し、指定すると終了コード 2 を返します。
 標準の RuntimeHost は `er` と同じ処理を使いますが、撮影をまとめてから出力します。
-その挙動を再現する場合は、比較用に 1 台を抽出せず、MCAP を `--recalculate` で読みます。
+製品経路は、生 Vision のログを通常の `--capture` で指定して再計算します。MCAP の保存済み結果は通常再生で閲覧します。
 
 ### 補正だけを再計算する例
 

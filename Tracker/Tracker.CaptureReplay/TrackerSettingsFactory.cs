@@ -8,6 +8,30 @@ namespace Tracker.CaptureReplay;
 /// </summary>
 internal static class TrackerSettingsFactory
 {
+    /// <summary>RuntimeHost と同じプロファイル既定係数を使い、明示値は三つ揃った場合だけ適用する。</summary>
+    internal static ErForceBallModel ResolvePeriodicBallModel(string profileName, string? settingsPath)
+    {
+        ReplayErForceBallModel? configured = null;
+        if (settingsPath is not null)
+        {
+            using var stream = File.OpenRead(settingsPath);
+            var document = JsonSerializer.Deserialize<ReplaySettingsFile>(stream,
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+            var tracker = document.Tracker ?? document.TrackerOptions ?? document;
+            configured = document.ResolvedTrackerOptions?.SelectedWorld;
+            if (configured is null && tracker.Profiles?.TryGetValue(profileName, out var profile) == true)
+                configured = profile.ErForceBallModel;
+        }
+        if (configured is null)
+            return string.Equals(profileName, "sim", StringComparison.OrdinalIgnoreCase)
+                ? new(.35, .71, .57) : new(.26, .69, .43);
+        if (configured is not { RollingDeceleration: double rolling, XyDamping: double xy, ZDamping: double z })
+            throw new NotSupportedException("ErForceBallModel の三係数を指定してください。");
+        var model = new ErForceBallModel(rolling, xy, z);
+        model.Validate();
+        return model;
+    }
+
     /// <summary>
     /// profile と任意の settings file、CLI override を統合して engine settings を作る。
     /// </summary>
@@ -99,6 +123,7 @@ internal static class TrackerSettingsFactory
         var profileSettings = new TrackerEngineSettings
         {
             ProfileName = profileName,
+            ObservationRegion = ResolveObservationRegion(tracker.ObservationRegion),
             RobotTrackingMode = tracker.RobotTrackingMode ?? RobotTrackingMode.ErForce,
             ErForceNearbyIdRejection = tracker.ErForceNearbyIdRejection,
             PublishOnCameraArrival = profile.Engine?.PublishOnCameraArrival ?? defaults.PublishOnCameraArrival,
@@ -131,6 +156,7 @@ internal static class TrackerSettingsFactory
         return new TrackerEngineSettings
         {
             ProfileName = settings.ProfileName,
+            ObservationRegion = settings.ObservationRegion,
             RobotTrackingMode = settings.RobotTrackingMode,
             ErForceNearbyIdRejection = settings.ErForceNearbyIdRejection,
             PublishOnCameraArrival = overrides.PublishOnCameraArrival ?? settings.PublishOnCameraArrival,
@@ -164,6 +190,7 @@ internal static class TrackerSettingsFactory
         return new TrackerEngineSettings
         {
             ProfileName = settings.ProfileName,
+            ObservationRegion = settings.ObservationRegion,
             RobotTrackingMode = settings.RobotTrackingMode,
             ErForceNearbyIdRejection = settings.ErForceNearbyIdRejection,
             PublishOnCameraArrival = settings.PublishOnCameraArrival,
@@ -178,6 +205,15 @@ internal static class TrackerSettingsFactory
             BallTracker = MergeBallTracker(settings.BallTracker, overrides.BallTracker),
             KickDetector = MergeKickDetector(settings.KickDetector, overrides.KickDetector),
         };
+    }
+
+    /// <summary>RuntimeHost と同じ四境界の矩形を解決する。</summary>
+    private static TrackerObservationRegion? ResolveObservationRegion(ReplayObservationRegion? region)
+    {
+        if (region is null) return null;
+        if (region is not { MinXMm: double minX, MaxXMm: double maxX, MinYMm: double minY, MaxYMm: double maxY })
+            throw new NotSupportedException("ObservationRegion に X・Y の上下限を指定してください。");
+        return new TrackerObservationRegion(minX, maxX, minY, maxY);
     }
 
     private static TrackerRobotTrackerOverrides MergeRobotTracker(

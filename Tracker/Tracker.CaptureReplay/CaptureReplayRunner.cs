@@ -101,7 +101,7 @@ internal static class CaptureReplayRunner
             latencyAnalyzer?.FormatLines() ?? []);
     }
 
-    /// <summary>通常録画を記録時の設定と順序で再計算する。選択周期録画と旧方式を含む録画は保存結果の閲覧に限定する。</summary>
+    /// <summary>過去の固定研究・互換試験を記録時の設定と順序で再計算する。製品 CLI は保存結果の閲覧に限定する。</summary>
     public static ReplaySummary Run(
         RecordingMcapSnapshot recording,
         IReadOnlyList<Condition> detailFilters,
