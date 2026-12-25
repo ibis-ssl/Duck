@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="424" viewBox="0 0 740 424" role="img" aria-labelledby="title desc">
+<title id="title">欠測後に復帰したVisionまでの位置差</title><desc id="desc">AではDuck 286、ER 309、保持96ミリ。Eでは211、198、75。Gでは149、158、741で、保持が大きく悪化する。</desc>
+<rect width="740" height="424" rx="12" fill="#fff"/>
+<g font-family="system-ui,sans-serif" fill="#172536">
+<text x="24" y="36" font-size="23" font-weight="700">復帰したVisionまでの位置差</text><text x="24" y="62" font-size="14">各切片の復帰受信時刻。棒が短いほど実測に近い（mm）。</text>
+<rect x="27" y="80" width="14" height="14" fill="#00796b"/><text x="48" y="92" font-size="14">Duck</text>
+<rect x="116" y="80" width="14" height="14" fill="#3765a4"/><text x="137" y="92" font-size="14">ER-Force</text>
+<rect x="245" y="80" width="14" height="14" fill="#9b600b"/><text x="266" y="92" font-size="14">欠測前の位置を保持</text>
+<path d="M151 106v265m112-265v265m112-265v265m112-265v265m112-265v265" stroke="#e0e4ea"/>
+<g font-size="14" font-weight="700"><text x="24" y="139">A +3.425秒</text><text x="24" y="226">E +0.607秒</text><text x="24" y="313">G +0.121秒</text></g>
+<g fill="#00796b"><rect x="151" y="117" width="160" height="12"/><rect x="151" y="204" width="118" height="12"/><rect x="151" y="291" width="83" height="12"/></g>
+<g fill="#3765a4"><rect x="151" y="138" width="173" height="12"/><rect x="151" y="225" width="111" height="12"/><rect x="151" y="312" width="89" height="12"/></g>
+<g fill="#9b600b"><rect x="151" y="159" width="54" height="12"/><rect x="151" y="246" width="42" height="12"/><rect x="151" y="333" width="415" height="12"/></g>
+<g font-size="13"><text x="318" y="128">285.6</text><text x="331" y="149">308.7</text><text x="212" y="170">96.3</text><text x="276" y="215">210.7</text><text x="269" y="236">198.1</text><text x="200" y="257">74.6</text><text x="241" y="302">148.7</text><text x="247" y="323">158.4</text><text x="573" y="344">740.6</text></g>
+<g text-anchor="middle" fill="#485665" font-size="12"><text x="151" y="386">0</text><text x="263" y="386">200</text><text x="375" y="386">400</text><text x="487" y="386">600</text><text x="599" y="386">800 mm</text></g>
+</g></svg>
