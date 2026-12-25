@@ -61,19 +61,22 @@ public sealed class TrackerSnapshotAlignmentLogWriter : IDisposable
     /// <summary>
     /// render snapshot tick に対する保存済み alignment record を source ごとに追記する。
     /// </summary>
-    /// <param name="frame">比較元を対応付ける描画フレーム。</param>
-    /// <param name="receivedAt">描画フレームを受け取った時刻。</param>
     public void CaptureRenderSnapshot(TrackerFrame frame, DateTimeOffset receivedAt)
     {
-        if (session.RecordingEpoch is not long epoch)
+        if (!session.Enabled)
+        {
+            Stop();
             return;
+        }
+
+        if (writeFailed)
+        {
+            return;
+        }
 
         var candidates = snapshotWriter.GetLatestSnapshotsBySource();
         lock (gate)
         {
-            if (writeFailed || session.RecordingEpoch != epoch)
-                return;
-
             latestRenderSnapshot = new TrackerRenderSnapshotRecord(1, receivedAt.ToUniversalTime(), frame);
             WriteTimelineRecords(
                 TrackerSnapshotAlignmentRecord.RenderSnapshotTimelineKind,
@@ -85,19 +88,22 @@ public sealed class TrackerSnapshotAlignmentLogWriter : IDisposable
     /// <summary>
     /// diagnostics entry に対する保存済み alignment record を source ごとに追記する。
     /// </summary>
-    /// <param name="frame">診断項目に対応する追跡フレーム。</param>
-    /// <param name="receivedAt">追跡フレームを受け取った時刻。</param>
     public void CaptureDiagnosticsEntry(TrackerFrame frame, DateTimeOffset receivedAt)
     {
-        if (session.RecordingEpoch is not long epoch)
+        if (!session.Enabled)
+        {
+            Stop();
             return;
+        }
+
+        if (writeFailed)
+        {
+            return;
+        }
 
         var candidates = snapshotWriter.GetLatestSnapshotsBySource();
         lock (gate)
         {
-            if (writeFailed || session.RecordingEpoch != epoch)
-                return;
-
             try
             {
                 diagnosticsLineNumber++;
@@ -111,7 +117,6 @@ public sealed class TrackerSnapshotAlignmentLogWriter : IDisposable
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
             {
                 writeFailed = true;
-                session.RecordWriteFailure();
                 skippedRecordCount++;
                 errorCount++;
                 UpdateMetadata();
@@ -144,11 +149,7 @@ public sealed class TrackerSnapshotAlignmentLogWriter : IDisposable
     /// <summary>
     /// alignment writer と session を停止し、次回 capture 時に新しい file を開始できる状態へ戻す。
     /// </summary>
-    public void Stop() => Stop(closeSession: true);
-
-    /// <summary>書き込みを終了し、この記録先のハンドルを閉じます。</summary>
-    /// <param name="closeSession">この記録先と共に共通の録画セッションも停止する場合は真。</param>
-    internal void Stop(bool closeSession)
+    public void Stop()
     {
         lock (gate)
         {
@@ -164,22 +165,20 @@ public sealed class TrackerSnapshotAlignmentLogWriter : IDisposable
             latestRenderSnapshot = null;
             latestDiagnosticsFrame = null;
             latestDiagnosticsReceivedAt = null;
-            if (closeSession)
-                session.Stop();
+            session.Stop();
         }
     }
 
     private void CaptureTrackerSnapshot(TrackerPacketSnapshotIndexedRecord snapshot)
     {
-        if (session.RecordingEpoch is not long epoch)
+        if (!session.Enabled || writeFailed)
+        {
             return;
+        }
 
         var candidates = snapshotWriter.GetLatestSnapshotsBySource();
         lock (gate)
         {
-            if (writeFailed || session.RecordingEpoch != epoch)
-                return;
-
             WriteTimelineRecords(
                 TrackerSnapshotAlignmentRecord.TrackerSnapshotTimelineKind,
                 snapshot.Record.ReceivedAt,
@@ -199,8 +198,7 @@ public sealed class TrackerSnapshotAlignmentLogWriter : IDisposable
 
         try
         {
-            if (!TryEnsureWriter(replayTimelineReceivedAt))
-                return;
+            _ = EnsureWriter(replayTimelineReceivedAt);
             var timelineIndex = replayTimelineIndex++;
             foreach (var candidate in candidates)
             {
@@ -251,7 +249,6 @@ public sealed class TrackerSnapshotAlignmentLogWriter : IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
             writeFailed = true;
-            session.RecordWriteFailure();
             skippedRecordCount++;
             errorCount++;
             UpdateMetadata();
@@ -276,14 +273,14 @@ public sealed class TrackerSnapshotAlignmentLogWriter : IDisposable
             : "nearest-after";
     }
 
-    private bool TryEnsureWriter(DateTimeOffset receivedAt)
+    private VisionPacketCaptureSessionState EnsureWriter(DateTimeOffset receivedAt)
     {
+        var sessionState = session.EnsureStarted(receivedAt)
+            ?? throw new InvalidOperationException("Tracker snapshot alignment capture session is disabled.");
         if (writer is not null)
-            return true;
-
-        var sessionState = session.EnsureStarted(receivedAt);
-        if (sessionState is null)
-            return false;
+        {
+            return sessionState;
+        }
 
         capturePath = sessionState.TrackerSnapshotAlignmentSidecarPath;
         var directory = Path.GetDirectoryName(capturePath);
@@ -294,7 +291,7 @@ public sealed class TrackerSnapshotAlignmentLogWriter : IDisposable
 
         writer = new StreamWriter(new FileStream(capturePath, FileMode.CreateNew, FileAccess.Write, FileShare.Read));
         logger.LogInformation("Writing tracker snapshot alignment to {CapturePath}", capturePath);
-        return true;
+        return sessionState;
     }
 
     private void UpdateMetadata()

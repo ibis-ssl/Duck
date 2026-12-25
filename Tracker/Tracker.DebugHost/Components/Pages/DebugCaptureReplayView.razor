@@ -15,7 +15,10 @@
         </dl>
         @foreach (var (name, label) in SettingsSections.Where(s => Recording.Settings.TryGetProperty(s.Key, out _)))
         {
-            <details><summary>@label</summary><pre>@JsonSerializer.Serialize(Value(name), Pretty)</pre></details>
+            <details><summary>@label</summary>
+                @if (name == "externalTrackerSettings" && Value(name).ValueKind == JsonValueKind.Null) { <p>配信元から未提供</p> }
+                else { <pre>@JsonSerializer.Serialize(Value(name), Pretty)</pre> }
+            </details>
         }
     </details>
 
@@ -76,6 +79,8 @@
                 </tbody></table>
             </details>
         }
+        var ownFrames = current.Sources.Where(s => s.Packet?.Frame is not null && s.Packet.Summary.SourceRole == "own").Take(2).ToArray();
+        var ownFrame = ownFrames.Length == 1 ? ownFrames[0].Packet!.Frame : null;
         <h4>外部の追跡結果との対応</h4>
         @if (current.Sources.Count == 0) { <p>比較元なし</p> }
         @foreach (var source in current.Sources)
@@ -85,9 +90,11 @@
                 else
                 {
                     <span>記録 #@sequence、時刻差 @TimeSpan.FromTicks(source.DeltaTicks!.Value).TotalMilliseconds ms</span>
-                    @if (current.Frame is { } frame && source.Packet?.Frame is { } external)
+                    @if (source.Packet?.Frame is { } external && source.Packet.Summary.SourceRole != "own" && (current.Frame is not null || ownFrame is not null))
                     {
-                        var difference = TrackerDifferenceCalculator.Calculate(frame, external, Recording.BallGate);
+                        var difference = current.Frame is { } legacy
+                            ? TrackerDifferenceCalculator.Calculate(legacy, external, Recording.BallGate)
+                            : TrackerDifferenceCalculator.Calculate(ownFrame!, external, Recording.BallGate);
                         <span> · 対応ボール @difference.Balls.Matches.Count 個（@Recording.BallGate m 以内）</span>
                     }
                 }
@@ -102,7 +109,7 @@
     [Parameter, EditorRequired] public DebugCaptureReplay Recording { get; set; } = null!;
     private static readonly JsonSerializerOptions Pretty = new() { WriteIndented = true };
     private static readonly (string Key, string Label)[] SettingsSections = [
-        ("externalTrackerSettings", "外部計算設定（null：配信元から未提供）"), ("ownSource", "自チーム配信元の識別"), ("filePrefix", "録画名の接頭辞"), ("profiles", "旧録画のプロファイル定義"), ("runtimeOverrides", "適用した上書き"), ("engine", "適用したエンジン設定"),
+        ("externalTrackerSettings", "外部トラッカーの計算設定"), ("ownSource", "自チーム配信元の識別"), ("filePrefix", "録画名の接頭辞"), ("profiles", "旧録画のプロファイル定義"), ("runtimeOverrides", "適用した上書き"), ("engine", "適用したエンジン設定"),
         ("effective", "実効しきい値"), ("observationRegion", "観測領域（null は全域）"), ("units", "単位"),
         ("trackingEnabled", "追跡の有効状態"), ("visionReceiveEnabled", "Vision 受信の有効状態"),
         ("visionReceive", "録画時の Vision 受信先"), ("trackerReceiveEnabled", "外部追跡受信の有効状態"),

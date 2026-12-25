@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Google.Protobuf;
@@ -80,6 +81,11 @@ public sealed class DebugCaptureReplay
         bool viewer = false;
         var awaitingRender = new Dictionary<int, DiagnosticsSampleRecord>();
         var packets = new Dictionary<int, Packet>();
+        // 厳密検査ではパケット本体を保持せず、自チーム表示と対応元の座標を照合する。
+        var ownPackets = new Dictionary<int, (DateTimeOffset Time, byte[] Summary)>();
+        var ownSamples = new Dictionary<int, (DateTimeOffset? Received, byte[] Summary)>();
+        static byte[] Fingerprint(TrackerPacketSnapshotSemanticSummary summary) =>
+            SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(summary, DebugCaptureArchive.Json));
         var vision = new DebugCaptureVisionEvidence();
         return (kind, sequence, utc, data) =>
         {
@@ -107,6 +113,7 @@ public sealed class DebugCaptureReplay
                         snapshot.TrackedFrameNumber != fromPacket.TrackedFrameNumber || snapshot.TrackedFrameTimestampNs != fromPacket.TrackedFrameTimestampNs ||
                         !JsonElement.DeepEquals(data.GetProperty("semanticSummary"), JsonSerializer.SerializeToElement(fromPacket, DebugCaptureArchive.Json)))
                         throw new InvalidDataException("外部追跡の生パケットと保存された座標・送信元が一致しません。");
+                    if (viewer && snapshot.SourceRole == "own" && packet.TrackedFrame is not null) ownPackets.Add(sequence, (utc, Fingerprint(fromPacket)));
                     if (capture is not null) packets.Add(sequence, new Packet(fromPacket, packet.TrackedFrame));
                     break;
                 case "sample":
@@ -115,6 +122,14 @@ public sealed class DebugCaptureReplay
                         !HasCoordinates(obs.RawSemanticSummary) || (obs.TrackedSemanticSummary is not null && !HasCoordinates(obs.TrackedSemanticSummary)) ||
                         obs.WorldFrameCommitted != (obs.TrackedSemanticSummary is not null))
                         throw new InvalidDataException("未対応の診断標本です。");
+                    if (viewer)
+                    {
+                        var tracked = obs.TrackedSemanticSummary;
+                        if (obs.TrackedFrameNumber != tracked?.TrackedFrameNumber || obs.TrackedFrameTimestampNs != tracked?.TrackedFrameTimestampNs ||
+                            (tracked is not null && (tracked.SourceRole != "own" || obs.TrackedReceivedAt is null)))
+                            throw new InvalidDataException("標本の追跡元・フレーム番号・時刻が一致しません。");
+                        if (tracked is not null) ownSamples.Add(obs.SampleIndex, (obs.TrackedReceivedAt, Fingerprint(tracked)));
+                    }
                     if (capture is null) awaitingRender.Add(obs.SampleIndex, obs);
                     else capture.samples.Add(new Sample(obs));
                     break;
@@ -161,6 +176,11 @@ public sealed class DebugCaptureReplay
                     var parts = key.Split(TrackerSourceIdentity.KeySeparator);
                     if (parts.Length != 4 || parts[0] != data.GetProperty("sourceRole").GetString() || parts[1] != data.GetProperty("sourceLabel").GetString())
                         throw new InvalidDataException("外部の表示元と対応表の識別子が一致しません。");
+                    if (viewer && parts[0] == "own" && reference is int seq &&
+                        ownSamples.TryGetValue(data.GetProperty("sampleIndex").GetInt32(), out var trackedSample) &&
+                        ownPackets.TryGetValue(seq, out var sourcePacket) && (sourcePacket.Time != trackedSample.Received ||
+                            !sourcePacket.Summary.AsSpan().SequenceEqual(trackedSample.Summary)))
+                        throw new InvalidDataException("自チームの表示標本と対応する公式パケットの座標・受信時刻が一致しません。");
                     if (capture is not null)
                     {
                         var displayName = $"{parts[1]}（{parts[0]} / UUID: {parts[2]} / 送信元: {parts[3]}）";

@@ -244,6 +244,7 @@ public sealed partial class DebugCaptureArchiveTests
     [InlineData("vision-missing-payload")]
     [InlineData("vision-non-base64")]
     [InlineData("source-payload-disagrees")]
+    [InlineData("owned-sample-disagrees")]
     [InlineData("no-data-crc")]
     [InlineData("no-summary-crc")]
     [InlineData("no-crcs")]
@@ -252,7 +253,7 @@ public sealed partial class DebugCaptureArchiveTests
     [InlineData("crc")]
     public void InvalidCaptureAfterGoodCaptureCannotReturnPriorOrPartialSettings(string fault)
     {
-        var original = RecordFixture(samples: 1, includeVision: fault.StartsWith("vision-", StringComparison.Ordinal));
+        var original = RecordFixture(samples: 1, includeVision: fault.StartsWith("vision-", StringComparison.Ordinal), owned: fault == "owned-sample-disagrees");
         var reader = CreateReplayReader(folder);
         Assert.NotNull(reader.ReadFile(original).Capture);
         var broken = Path.Combine(folder, fault == "partial" ? "bad.mcap.partial" : "bad.mcap");
@@ -394,7 +395,7 @@ public sealed partial class DebugCaptureArchiveTests
         new TrackerDiagnosticsOptions { DirectoryPath = Path.Combine(directory, "no-diagnostics") },
         Directory.EnumerateFiles, openMcap: openMcap);
 
-    private string RecordFixture(int samples, bool includeVision = false, double ballGate = .75, int rawBallOffsetMm = 0)
+    private string RecordFixture(int samples, bool includeVision = false, bool owned = false, double ballGate = .75, int rawBallOffsetMm = 0)
     {
         var recorder = Create(ballGate: ballGate);
         using (recorder)
@@ -405,15 +406,16 @@ public sealed partial class DebugCaptureArchiveTests
             var packet = new TrackerWrapperPacket { SourceName = "ER", Uuid = "a",
                 TrackedFrame = new TrackedFrame { FrameNumber = 7 } };
             packet.TrackedFrame.Balls.Add(new TrackedBall { Pos = new global::Vector3 { X = .6f }, Visibility = 1 });
+            var role = owned ? "own" : "external";
             if (samples > 0)
             {
-                recorder.CapturePacket(packet, t, "127.0.0.1:1", "external", "ER");
+                recorder.CapturePacket(packet, t, "127.0.0.1:1", role, "ER");
                 var other = packet.Clone();
                 other.TrackedFrame.FrameNumber = 8;
                 other.TrackedFrame.Balls[0].Pos.X = 2;
-                recorder.CapturePacket(other, t, "127.0.0.1:1", "external", "ER");
+                recorder.CapturePacket(other, t, "127.0.0.1:1", role, "ER");
             }
-            var source = new ExternalTrackerReadSideSnapshot(packet, t, "external", "ER", "ER", "a", "127.0.0.1:1");
+            var source = new ExternalTrackerReadSideSnapshot(packet, t, role, "ER", "ER", "a", "127.0.0.1:1");
             var geometry = new SSL_GeometryData { Field = new SSL_GeometryFieldSize { FieldLength = 9000, FieldWidth = 6000 } };
             geometry.Field.FieldLines.Add(new SSL_FieldLineSegment { Name = "first", P1 = new Vector2f(), P2 = new Vector2f() });
             var empty = VisionLiveDisplayRenderSnapshot.Empty;
@@ -421,7 +423,7 @@ public sealed partial class DebugCaptureArchiveTests
             {
                 var time = t.AddMilliseconds(100 * i);
                 recorder.CaptureSample(() => empty with {
-                    SampledAt = time, RenderTickId = i, ExternalTrackerSnapshots = [source, source with { RemoteEndpoint = "127.0.0.1:2" }],
+                    SampledAt = time, RenderTickId = i, ExternalTrackerSnapshots = owned ? [source] : [source, source with { RemoteEndpoint = "127.0.0.1:2" }],
                     ComparisonSnapshot = empty.ComparisonSnapshot with { Geometry = geometry },
                     RawSnapshot = empty.RawSnapshot with { AggregateDetection = VisionAggregateDetectionSnapshot.Empty with
                         { Balls = [new SSL_DetectionBall { X = rawBallOffsetMm + 10 * (1 + i), Confidence = 1 }] } }
@@ -468,6 +470,7 @@ public sealed partial class DebugCaptureArchiveTests
             if (kind == "vision" && fault == "vision-missing-payload") data.AsObject().Remove("payload");
             if (kind == "vision" && fault == "vision-non-base64") data["payload"] = "!";
             if (kind == "tracker" && fault == "source-payload-disagrees") data["semanticSummary"]!["balls"]![0]!["xMm"] = 7777;
+            if (kind == "sample" && fault == "owned-sample-disagrees") data["trackedSemanticSummary"]!["balls"]![0]!["xMm"] = 8888;
             if (seq == 2 && fault == "duplicate-settings") topic = "settings";
             if (kind == "sample" && fault == "missing-coordinates") data["rawSemanticSummary"]!["balls"] = null;
             if (kind == "settings" && fault == "receive-port") data["trackerReceive"]!["port"] = 0;
