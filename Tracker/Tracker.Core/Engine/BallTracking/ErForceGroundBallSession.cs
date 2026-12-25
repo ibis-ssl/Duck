@@ -11,33 +11,37 @@ namespace Tracker.Core.Balls;
 /// <param name="ObservationCount">受理済み観測数。</param>
 /// <param name="PendingCount">未適用の観測数。</param>
 /// <param name="Confidence">候補信頼度。</param>
-/// <param name="FeasiblyInvisible">主カメラで不可視の可能性。</param>
+/// <param name="FeasiblyInvisible">地上候補の主カメラで不可視の可能性。飛行区間があるときは偽。</param>
 /// <param name="EmptyUpdates">連続空更新回数。</param>
 /// <param name="ObservationDeviation">観測標準偏差（m）。</param>
 /// <param name="Estimate">地上予測キャッシュ。</param>
 /// <param name="Contact">接触と最高速度の診断状態。</param>
+/// <param name="Flight">飛行再構成の診断状態。</param>
 internal sealed record BallCandidateSnapshot(int Id, int LineageId, int CameraId, long InitialNs, long LastNs,
     long LastAppliedNs, long LastQueryNs, int ObservationCount, int PendingCount, double Confidence,
-    bool FeasiblyInvisible, int EmptyUpdates, float ObservationDeviation, BallGroundEstimate Estimate, GroundContactSnapshot Contact);
+    bool FeasiblyInvisible, int EmptyUpdates, float ObservationDeviation, BallGroundEstimate Estimate, GroundContactSnapshot Contact, FlightSnapshot Flight);
 
 /// <summary>一周期の主球選択と個別候補を保持する比較結果。</summary>
 /// <param name="QueryNs">世界照会時刻（ns）。</param>
 /// <param name="PrimaryId">選択された主候補識別子。選択なしは null。</param>
 /// <param name="DesiredRobotCamera">機体照会の希望カメラ番号。初回選択前は null。</param>
-/// <param name="Primary">主球の地上予測。主球なしは null。</param>
+/// <param name="Primary">主球の地上予測。飛行中または主球なしは null。</param>
 /// <param name="Candidates">候補ごとの確定スナップショット。</param>
+/// <param name="PrimaryFlight">主球の飛行予測。地上または主球なしは null。</param>
 internal sealed record GroundBallWorldSnapshot(long QueryNs, int? PrimaryId, int? DesiredRobotCamera,
-    BallGroundEstimate? Primary, IReadOnlyList<BallCandidateSnapshot> Candidates);
+    BallGroundEstimate? Primary, IReadOnlyList<BallCandidateSnapshot> Candidates, BallFlightEstimate? PrimaryFlight);
 
 /// <summary>
-/// ER-Force の地上球比較専用セッション。現行 TrackerEngine の公開経路からは未接続。
-/// 地上接触を含み、飛行と実製品の世界照会は後続の比較範囲とする。
+/// ER-Force の地上・飛行球比較専用セッション。現行 TrackerEngine の公開経路からは未接続。
+/// 地上接触と飛行を含み、実製品の世界照会は後続の比較範囲とする。
 /// </summary>
 /// <param name="rollingDeceleration">共有する転がり減速度の大きさ（m/s²）。</param>
-internal sealed class ErForceGroundBallSession(float rollingDeceleration)
+/// <param name="xyDamping">跳ね返り後の平面速度倍率（比較既定0.60）。</param>
+/// <param name="zDamping">跳ね返り後の垂直速度倍率（比較既定0.70）。</param>
+internal sealed class ErForceGroundBallSession(float rollingDeceleration, float xyDamping = .60f, float zDamping = .70f)
 {
     private readonly BallCameraRegistry cameras = new();
-    private readonly BallMotionModel model = new(rollingDeceleration);
+    private readonly BallMotionModel model = new(rollingDeceleration) { XyDamping = xyDamping, ZDamping = zDamping };
     private readonly Queue<BallPacket> received = new();
     private readonly Dictionary<int, long> lastCameraTimes = [];
     private readonly List<ErForceBallGroundCandidate> candidates = [];
@@ -109,17 +113,20 @@ internal sealed class ErForceGroundBallSession(float rollingDeceleration)
         var world = worldRobots(desiredRobotCamera);
         best = Select();
         BallGroundEstimate? primary = null;
+        BallFlightEstimate? primaryFlight = null;
         if (best is not null)
         {
             best.Apply(queryNs);
-            primary = best.QueryWorld(queryNs, lastCameraTimes.GetValueOrDefault(best.PrimaryCamera), world);
+            primaryFlight = best.QueryFlight(queryNs);
+            if (primaryFlight is null)
+                primary = best.QueryWorld(queryNs, lastCameraTimes.GetValueOrDefault(best.PrimaryCamera), world);
         }
         lastWorld = new GroundBallWorldSnapshot(queryNs, best?.Id, desiredRobotCamera, primary,
             Array.AsReadOnly(candidates.Select(candidate => new BallCandidateSnapshot(candidate.Id,
                 candidate.LineageId, candidate.PrimaryCamera, candidate.InitialNs, candidate.LastNs,
                 candidate.LastAppliedNs, candidate.LastQueryNs, candidate.ObservationCount, candidate.PendingCount,
                 candidate.Confidence, candidate.FeasiblyInvisible, candidate.EmptyUpdates,
-                candidate.ObservationDeviation, candidate.Estimate, candidate.Contact)).ToArray()));
+                candidate.ObservationDeviation, candidate.Estimate, candidate.Contact, candidate.Flight)).ToArray()), primaryFlight);
         return lastWorld;
     }
 
@@ -133,7 +140,7 @@ internal sealed class ErForceGroundBallSession(float rollingDeceleration)
         foreach (var candidate in candidates)
         {
             candidate.Apply(packet.SourceNs);
-            var observation = candidate.ChooseGroundObservation(raw);
+            var observation = candidate.ChooseObservation(raw);
             if (observation >= 0)
                 (matched[observation] ??= []).Add(candidate);
         }
@@ -160,7 +167,8 @@ internal sealed class ErForceGroundBallSession(float rollingDeceleration)
 
         if (localAccepted)
         {
-            foreach (var candidate in candidates) candidate.CacheCameraDistance();
+            var primaryFlying = current is { IsFlying: true } && candidates.Contains(current);
+            foreach (var candidate in candidates) candidate.CacheCameraDistance(primaryFlying);
             candidates.Sort((left, right) => left.CameraDistance.CompareTo(right.CameraDistance));
         }
     }

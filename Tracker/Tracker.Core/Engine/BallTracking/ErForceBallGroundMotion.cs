@@ -1,11 +1,15 @@
 namespace Tracker.Core.Balls;
 
-/// <summary>地上運動の複製候補が共有する転がり減速度モデル。</summary>
+/// <summary>複製候補が共有する転がり減速度と跳ね返りの減衰モデル。</summary>
 /// <param name="rollingDeceleration">転がり減速度の大きさ（m/s²）。</param>
 internal sealed class BallMotionModel(float rollingDeceleration)
 {
     /// <summary>地上球の転がり減速度の大きさ（m/s²）。</summary>
     internal float RollingDeceleration { get; set; } = rollingDeceleration;
+    /// <summary>飛行の跳ね返り後の平面速度倍率。</summary>
+    internal float XyDamping { get; set; } = .60f;
+    /// <summary>飛行の跳ね返り後の垂直速度倍率。</summary>
+    internal float ZDamping { get; set; } = .70f;
 }
 
 /// <summary>地上運動の予測結果。</summary>
