@@ -21,19 +21,15 @@ public enum CaptureStopOutcome
 /// <summary>表示時の世代に対して受け付ける録画操作。</summary>
 internal enum CaptureAction { Start, Stop, RetrySave, EndWithoutSaving, StartAfterUnsaved }
 
-/// <summary>設定変更または設定の回復待ちで録画を開始できない理由。</summary>
-internal enum CaptureStartBlock { None, SettingsPending, SettingsNeedRecovery }
 
 /// <summary>一つの表示時点に対する録画の操作候補。</summary>
 /// <param name="Version">表示時点の世代。古い操作の再送を拒否します。</param>
 /// <param name="Primary">主要な操作。操作できなければ null。</param>
 /// <param name="CanEndWithoutSaving">未保存のまま前回の操作を終了できるか。</param>
-/// <param name="StartBlock">開始できない場合の設定側の理由。</param>
-internal readonly record struct CaptureActions(long Version, CaptureAction? Primary, bool CanEndWithoutSaving,
-    CaptureStartBlock StartBlock);
+internal readonly record struct CaptureActions(long Version, CaptureAction? Primary, bool CanEndWithoutSaving);
 
 /// <summary>録画の開始・最終書き込みと設定変更を、先に受け付けた操作が終わるまで排他にします。</summary>
-public sealed class VisionPacketCaptureRuntimeControl : ITrackerProfileSwitchAdmission
+public sealed class VisionPacketCaptureRuntimeControl
 {
     private readonly Lock gate = new();
     private readonly bool allowEnable;
@@ -46,8 +42,6 @@ public sealed class VisionPacketCaptureRuntimeControl : ITrackerProfileSwitchAdm
     /// <value>正常保存は Saved のみです。</value>
     public CaptureStopOutcome LastStopOutcome { get; private set; }
     private Phase phase;
-    private int pendingChanges;
-    private bool settingsNeedRecovery;
     private bool writeFailed;
     private long recordingEpoch;
     private long actionVersion;
@@ -114,9 +108,6 @@ public sealed class VisionPacketCaptureRuntimeControl : ITrackerProfileSwitchAdm
     /// <summary>現在受け付けている録画を識別し、録画外では null を返します。</summary>
     internal long? RecordingEpoch { get { lock (gate) return phase == Phase.Recording ? recordingEpoch : null; } }
 
-    /// <summary>設定変更の途中で失敗し、再適用を確認するまで録画を始められない状態です。</summary>
-    internal bool SettingsNeedRecovery { get { lock (gate) return settingsNeedRecovery; } }
-
     /// <summary>最終書き込みでハンドルを閉じられても、記録内容に失敗があったことは次回開始まで保持します。</summary>
     internal bool HasWriteFailure { get { lock (gate) return writeFailed; } }
 
@@ -139,17 +130,16 @@ public sealed class VisionPacketCaptureRuntimeControl : ITrackerProfileSwitchAdm
     {
         lock (gate)
         {
-            var startBlock = allowEnable && phase == Phase.Off ? SettingsBlockUnderLock : CaptureStartBlock.None;
             CaptureAction? primary = phase switch
             {
-                Phase.Off when allowEnable && startBlock == CaptureStartBlock.None => CaptureAction.Start,
+                Phase.Off when allowEnable => CaptureAction.Start,
                 Phase.Recording => CaptureAction.Stop,
                 Phase.CloseFailed => CaptureAction.RetrySave,
                 Phase.CannotSave when allowEnable => CaptureAction.StartAfterUnsaved,
                 _ => null
             };
             return new(actionVersion, primary,
-                endWithoutSaving is not null && phase is (Phase.CloseFailed or Phase.CannotSave), startBlock);
+                endWithoutSaving is not null && phase is (Phase.CloseFailed or Phase.CannotSave));
         }
     }
 
@@ -177,8 +167,7 @@ public sealed class VisionPacketCaptureRuntimeControl : ITrackerProfileSwitchAdm
         {
             if (!MatchesVersion(expectedVersion)) return false;
             if (!replacing && phase == Phase.Recording) return acceptAlreadyRecording;
-            if (!allowEnable || phase != (replacing ? Phase.CannotSave : Phase.Off) ||
-                SettingsBlockUnderLock != CaptureStartBlock.None)
+            if (!allowEnable || phase != (replacing ? Phase.CannotSave : Phase.Off))
                 return false;
             ChangePhase(Phase.Starting);
         }
@@ -249,10 +238,6 @@ public sealed class VisionPacketCaptureRuntimeControl : ITrackerProfileSwitchAdm
         return true;
     }
 
-    // 画面の表示と実際の開始判定は、同じロック下で同じ設定状態を使う。
-    private CaptureStartBlock SettingsBlockUnderLock => pendingChanges != 0 ? CaptureStartBlock.SettingsPending
-        : settingsNeedRecovery ? CaptureStartBlock.SettingsNeedRecovery : CaptureStartBlock.None;
-
     // gate の下で世代を照合・更新する。状態名が同じでも前回の操作を再適用しない。
     private bool MatchesVersion(long? expected) => expected is null || actionVersion == expected;
 
@@ -262,41 +247,4 @@ public sealed class VisionPacketCaptureRuntimeControl : ITrackerProfileSwitchAdm
         actionVersion++;
     }
 
-    /// <summary>録画開始前に受理した設定だけに、適用または破棄まで有効な予約を発行します。</summary>
-    /// <returns>録画していない状態で発行した予約。開始中・録画中・保存処理中や保存失敗時は <see langword="null"/>。</returns>
-    public ITrackerProfileSwitchPermit? TryReserveProfileChange()
-    {
-        lock (gate)
-        {
-            if (phase != Phase.Off)
-                return null;
-            pendingChanges++;
-            return new ProfileChangePermit(this);
-        }
-    }
-
-    private sealed class ProfileChangePermit(VisionPacketCaptureRuntimeControl owner) : ITrackerProfileSwitchPermit
-    {
-        private bool released;
-
-        /// <inheritdoc/>
-        public bool CanApply { get { lock (owner.gate) return !released && owner.phase == Phase.Off; } }
-
-        /// <inheritdoc/>
-        public void RecordApplicationResult(bool completed)
-        {
-            lock (owner.gate) owner.settingsNeedRecovery = !completed;
-        }
-
-        /// <summary>設定変更の予約を解放します。二度目以降は件数を変更しません。</summary>
-        public void Dispose()
-        {
-            lock (owner.gate)
-            {
-                if (released) return;
-                released = true;
-                owner.pendingChanges--;
-            }
-        }
-    }
 }

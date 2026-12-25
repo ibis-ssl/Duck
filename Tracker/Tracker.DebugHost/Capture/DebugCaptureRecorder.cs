@@ -59,40 +59,29 @@ internal sealed class DebugCaptureRecorder : IVisionCaptureInput, ITrackerCaptur
 
     private sealed record ActiveRecording(DebugCaptureArchive Archive, long AppliedRevision, IChangeToken? ReloadToken);
 
-    /// <summary>適用済みの設定と受信・配信条件を記録する録画先を準備します。</summary>
-    /// <param name="tracker">プロファイル定義、既定の上書き、外部トラッカーの受信設定。</param>
-    /// <param name="vision">録画先、視覚受信設定、標本の採取間隔。</param>
-    /// <param name="coordinator">現在適用されているプロファイルと設定を取得する先。</param>
-    /// <param name="initialPublisher">外部トラッカーの受信先を解決するための起動時の配信設定。</param>
-    /// <param name="configuration">ボールの比較距離と、録画中の設定再読込みを確認するための構成。</param>
+    /// <summary>Viewer が実際に使用する受信・標本採取・表示の設定を記録します。</summary>
+    /// <param name="tracker">外部トラッカーの起動時受信設定。</param>
+    /// <param name="vision">録画名と標本採取間隔の起動時設定。</param>
+    /// <param name="receiver">現在の Vision 受信先。</param>
+    /// <param name="initialPublisher">受信先の既定値と自チーム配信元の識別情報。</param>
+    /// <param name="configuration">表示側のボール比較距離。</param>
     public DebugCaptureRecorder(IOptions<TrackerOptions> tracker, IOptions<VisionReceiverOptions> vision,
-        TrackerCoordinator coordinator, TrackerPublisherOptions initialPublisher, IConfiguration configuration)
+        VisionReceiverRuntimeOptionsStore receiver, TrackerPublisherOptions initialPublisher, IConfiguration configuration)
         : this(VisionPacketCaptureFile.ResolveDirectoryPath(vision.Value.PacketCapture.DirectoryPath),
-            vision.Value.PacketCapture.FilePrefix, () =>
+            vision.Value.PacketCapture.FilePrefix, () => (0, JsonSerializer.SerializeToElement(new
             {
-                var (version, options, overrides) = coordinator.CaptureAppliedConfiguration();
-                var profile = options.EngineSettings.ProfileName;
-                if (!tracker.Value.Profiles.ContainsKey(profile))
-                    throw new InvalidDataException($"適用済みのプロファイル {profile} の定義が見つかりません。");
-                // 外部追跡の受信ポートは起動時に固定され、視覚受信と配信先のみが切り替わる。
-                var trackerReceive = TrackerReceiveEndpointResolver.Resolve(tracker.Value.Receive, initialPublisher);
-                var values = new
-                {
-                    profiles = tracker.Value.Profiles, appliedProfile = profile,
-                    runtimeOverrides = overrides ?? tracker.Value.RuntimeOverrides, trackingEnabled = options.Enabled,
-                    units = new { distance = "mm", speed = "mm/s", angle = "rad", angularSpeed = "rad/s",
-                        timeWindow = "ns", visibilityHalfLife = "s", sampleInterval = "ms", comparisonDistance = "m",
-                        gateMultiplier = "ratio", visibility = "ratio" },
-                    engine = options.EngineSettings, observationRegion = options.EngineSettings.ObservationRegion,
-                    effective = TrackerEngine.GetEffectiveThresholds(options.EngineSettings),
-                    visionReceive = VisionReceiverConfigurationResolver.Resolve(vision.Value, profile), visionReceiveEnabled = true,
-                    trackerReceive, trackerReceiveEnabled = tracker.Value.Receive.Enabled, publish = options.PublisherOptions,
-                    sampleIntervalMilliseconds = DiagnosticsSampleHostedService.ResolveSampleInterval(vision.Value.PacketCapture).TotalMilliseconds,
-                    ballDistanceGateMeters = configuration.GetValue<double>("TrackerComparison:BallDistanceGateMeters", 0.5)
-                };
-                var value = JsonSerializer.SerializeToElement(values, DebugCaptureArchive.Json);
-                return (version, value);
-            }, configuration.GetReloadToken) { }
+                settingsScope = "viewer",
+                appliedProfile = tracker.Value.ActiveProfileName,
+                visionReceive = receiver.GetSnapshot().Options,
+                trackerReceive = TrackerReceiveEndpointResolver.Resolve(tracker.Value.Receive, initialPublisher),
+                trackerReceiveEnabled = tracker.Value.Receive.Enabled,
+                ownSource = new { uuid = initialPublisher.Uuid, sourceName = initialPublisher.SourceName },
+                filePrefix = vision.Value.PacketCapture.FilePrefix,
+                sampleIntervalMilliseconds = DiagnosticsSampleHostedService.ResolveSampleInterval(vision.Value.PacketCapture).TotalMilliseconds,
+                ballDistanceGateMeters = configuration.GetValue<double>("TrackerComparison:BallDistanceGateMeters", 0.5),
+                externalTrackerSettings = (object?)null
+            }, DebugCaptureArchive.Json)), () => new CompositeChangeToken([
+                configuration.GetReloadToken(), new CancellationChangeToken(receiver.GetSnapshot().ChangeToken)])) { }
 
     /// <summary>録画ごとに適用済み設定を採取する記録先を構成します。</summary>
     /// <param name="directory">録画を保存するディレクトリ。</param>

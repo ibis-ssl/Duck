@@ -9,11 +9,11 @@
         <summary>Settings：@Value("appliedProfile")（録画時）</summary>
         <p>この録画の再生にだけ使います。再生先の設定や通信先は変わりません。</p>
         <dl>
-            <dt>適用プロファイル</dt><dd>@Value("appliedProfile")</dd>
+            <dt>受信プロファイル</dt><dd>@Value("appliedProfile")</dd>
             <dt>採取間隔</dt><dd>@Value("sampleIntervalMilliseconds") ms</dd>
             <dt>ボール比較の上限</dt><dd>@Recording.BallGate m</dd>
         </dl>
-        @foreach (var (name, label) in SettingsSections)
+        @foreach (var (name, label) in SettingsSections.Where(s => Recording.Settings.TryGetProperty(s.Key, out _)))
         {
             <details><summary>@label</summary><pre>@JsonSerializer.Serialize(Value(name), Pretty)</pre></details>
         }
@@ -37,7 +37,7 @@
         <label>表示元
             <select @bind="selectedSource">
                 <option value="vision">Vision</option>
-                <option value="own">Duck</option>
+                @if (!Recording.Settings.TryGetProperty("settingsScope", out _)) { <option value="own">録画内の旧ローカル追跡</option> }
                 @if (selectedSource is not ("own" or "vision") && !current.Sources.Any(s => s.SelectionKey == selectedSource))
                 {
                     <option value="@selectedSource">前の表示元（この標本には記録なし）</option>
@@ -102,7 +102,7 @@
     [Parameter, EditorRequired] public DebugCaptureReplay Recording { get; set; } = null!;
     private static readonly JsonSerializerOptions Pretty = new() { WriteIndented = true };
     private static readonly (string Key, string Label)[] SettingsSections = [
-        ("profiles", "プロファイルの全定義"), ("runtimeOverrides", "適用した上書き"), ("engine", "適用したエンジン設定"),
+        ("externalTrackerSettings", "外部計算設定（null：配信元から未提供）"), ("ownSource", "自チーム配信元の識別"), ("filePrefix", "録画名の接頭辞"), ("profiles", "旧録画のプロファイル定義"), ("runtimeOverrides", "適用した上書き"), ("engine", "適用したエンジン設定"),
         ("effective", "実効しきい値"), ("observationRegion", "観測領域（null は全域）"), ("units", "単位"),
         ("trackingEnabled", "追跡の有効状態"), ("visionReceiveEnabled", "Vision 受信の有効状態"),
         ("visionReceive", "録画時の Vision 受信先"), ("trackerReceiveEnabled", "外部追跡受信の有効状態"),

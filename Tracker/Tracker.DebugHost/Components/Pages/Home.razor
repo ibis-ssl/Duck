@@ -37,17 +37,10 @@
             @{ var capture = CaptureControl.GetActions(); }
             <button @key="(CaptureAction.Start, capture.Version)" type="button"
                     class="vision-capture-toggle" disabled="@(capture.Primary != CaptureAction.Start)"
-                    aria-describedby="@(capture.StartBlock == CaptureStartBlock.None ? null : "capture-start-block")"
                     title="@(CaptureControl.CanEnable ? null : "再生専用モードでは録画できません。")"
                     @onclick="@(() => CaptureControl.ApplyAction(CaptureAction.Start, capture.Version))">
                 録画を開始
             </button>
-            @if (capture.StartBlock != CaptureStartBlock.None)
-            {
-                <span id="capture-start-block" role="status">@(capture.StartBlock == CaptureStartBlock.SettingsNeedRecovery
-                    ? "前回の設定変更を確認できませんでした。設定を選び直してから録画を開始してください。"
-                    : "設定を反映中です。反映が終わってから録画を開始してください。")</span>
-            }
             <button @key="(CaptureAction.Stop, capture.Version)" type="button"
                     class="vision-capture-toggle is-active" disabled="@(capture.Primary != CaptureAction.Stop)"
                     @onclick="@(() => CaptureControl.ApplyAction(CaptureAction.Stop, capture.Version))">

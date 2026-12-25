@@ -52,7 +52,7 @@ internal sealed class DebugCaptureArchive : IDisposable
             });
             foreach (var kind in DataKinds.Prepend("manifest"))
                 channels.Add(kind, writer.RegisterChannel(Prefix + kind, "json", 0, null));
-            Write("manifest", started, new { schemaVersion = 1, phase = "start", startedAt = started });
+            Write("manifest", started, new { schemaVersion = 2, phase = "start", startedAt = started });
             Write("settings", started, settings);
         }
         catch
@@ -127,7 +127,7 @@ internal sealed class DebugCaptureArchive : IDisposable
                 WriteAlignment(row, known ?? FindTrackerSequence(row.ExpectedPacket));
 
         var zero = DataKinds.ToDictionary(name => name, _ => 0);
-        Write("manifest", stopped, new { schemaVersion = 1, phase = "complete", startedAt = started,
+        Write("manifest", stopped, new { schemaVersion = 2, phase = "complete", startedAt = started,
             stoppedAt = stopped.ToUniversalTime(), counts, skipped = zero, errors = zero, result = "complete" });
         writer!.Complete();
         writer.FlushToDisk();

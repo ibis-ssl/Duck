@@ -77,6 +77,7 @@ public sealed class DebugCaptureReplay
     /// <returns>他の録画と共有しない行処理。</returns>
     private static Action<string, int, DateTimeOffset, JsonElement> CreateVisitor(DebugCaptureReplay? capture)
     {
+        bool viewer = false;
         var awaitingRender = new Dictionary<int, DiagnosticsSampleRecord>();
         var packets = new Dictionary<int, Packet>();
         var vision = new DebugCaptureVisionEvidence();
@@ -85,6 +86,7 @@ public sealed class DebugCaptureReplay
             switch (kind)
             {
                 case "settings":
+                    viewer = data.TryGetProperty("settingsScope", out _);
                     if (capture is not null) capture.Settings = data.Clone();
                     break;
                 case "vision":
@@ -127,11 +129,11 @@ public sealed class DebugCaptureReplay
                     var savedFrame = data.GetProperty("frame");
                     var frame = savedFrame.ValueKind == JsonValueKind.Null ? null :
                         DebugCaptureValidation.ReadExact<TrackerFrame>(savedFrame, RestoreFramePresence);
-                    if (observation.WorldFrameCommitted != (frame is not null) ||
+                    if ((viewer ? frame is not null : observation.WorldFrameCommitted != (frame is not null)) ||
                         (frame is not null && (frame.Balls is null || frame.Robots is null ||
                             frame.Balls.Any(b => b is null) || frame.Robots.Any(r => r is null))) ||
                         observation.RenderTickId != data.GetProperty("renderTickId").GetInt64() ||
-                        observation.RenderFrameNumber != frame?.FrameNumber)
+                        (!viewer && observation.RenderFrameNumber != frame?.FrameNumber))
                         throw new InvalidDataException("診断標本と描画フレームが一致しません。");
                     if (frame is not null)
                     {

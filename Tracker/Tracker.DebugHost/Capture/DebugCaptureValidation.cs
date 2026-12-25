@@ -54,6 +54,7 @@ internal static class DebugCaptureValidation
         var rendered = new HashSet<int>();
         var trackers = new Dictionary<int, (string Key, DateTimeOffset Time)>();
         var start = default(DateTimeOffset);
+        int version = 0;
         bool complete = false;
         var aligned = new HashSet<(int Sample, string Source)>();
         foreach (var message in messages)
@@ -76,7 +77,8 @@ internal static class DebugCaptureValidation
             if (n == 1) Require(kind == "settings");
             if (kind == "manifest")
             {
-                Require(data.GetProperty("schemaVersion").GetInt32() == 1, "未対応の録画形式です。");
+                if (n == 0) version = data.GetProperty("schemaVersion").GetInt32();
+                Require(version is 1 or 2 && data.GetProperty("schemaVersion").GetInt32() == version, "未対応の録画形式です。");
                 if (n == 0)
                 {
                     Require(data.GetProperty("phase").GetString() == "start");
@@ -101,7 +103,7 @@ internal static class DebugCaptureValidation
                 if (kind == "settings")
                 {
                     Require(n == 1 && (expectedSettings is null || JsonElement.DeepEquals(data, expectedSettings.Value)), "設定記録が重複または変更されています。");
-                    try { CheckSettings(data); }
+                    try { CheckSettings(data, version); }
                     catch (Exception error) when (error is KeyNotFoundException or InvalidOperationException or JsonException or FormatException)
                     {
                         throw new InvalidDataException("録画設定の必須項目または型が不正です。", error);
@@ -205,8 +207,25 @@ internal static class DebugCaptureValidation
     /// <summary>録画形式の必須設定と実効値の整合性を検査します。</summary>
     /// <param name="s">録画中の設定行。</param>
     /// <exception cref="InvalidDataException">設定値が録画の契約と一致しません。</exception>
-    internal static void CheckSettings(JsonElement s)
+    internal static void CheckSettings(JsonElement s, int version = 2)
     {
+        if (version == 2)
+        {
+            Require(s.GetProperty("settingsScope").GetString() == "viewer");
+            Require(!string.IsNullOrWhiteSpace(s.GetProperty("appliedProfile").GetString()));
+            ReadExact<VisionReceiverResolvedOptions>(s.GetProperty("visionReceive"));
+            ReadExact<TrackerReceiveEndpointOptions>(s.GetProperty("trackerReceive"));
+            foreach (var endpoint in new[] { "visionReceive", "trackerReceive" })
+                Require(s.GetProperty(endpoint).GetProperty("port").GetInt32() is > 0 and <= 65535);
+            _ = s.GetProperty("trackerReceiveEnabled").GetBoolean();
+            _ = s.GetProperty("ownSource").GetProperty("uuid").GetString();
+            _ = s.GetProperty("ownSource").GetProperty("sourceName").GetString();
+            _ = s.GetProperty("filePrefix").GetString();
+            Require(s.GetProperty("externalTrackerSettings").ValueKind == JsonValueKind.Null);
+            Require(double.IsFinite(s.GetProperty("ballDistanceGateMeters").GetDouble()) && s.GetProperty("ballDistanceGateMeters").GetDouble() >= 0);
+            Require(double.IsFinite(s.GetProperty("sampleIntervalMilliseconds").GetDouble()) && s.GetProperty("sampleIntervalMilliseconds").GetDouble() > 0);
+            return;
+        }
         s = WithLegacyCameraArrival(s);
         var profile = s.GetProperty("appliedProfile").GetString();
         var profiles = s.GetProperty("profiles").EnumerateObject().ToArray();
@@ -231,31 +250,10 @@ internal static class DebugCaptureValidation
             Require(double.IsFinite(Bounds("minXMm")) && double.IsFinite(Bounds("maxXMm")) && Bounds("minXMm") < Bounds("maxXMm") &&
                 double.IsFinite(Bounds("minYMm")) && double.IsFinite(Bounds("maxYMm")) && Bounds("minYMm") < Bounds("maxYMm"));
         }
-        // 旧形式の先行配信フラグを除き、null を含む全項目を録画から検証する。
-        var recordedEngine = ReadExact<TrackerEngineSettings>(engine);
-        var overrides = ReadExact<TrackerRuntimeOverrides>(s.GetProperty("runtimeOverrides"));
-        Require(Enum.IsDefined(recordedEngine.RobotTrackingMode),
-            "録画の追跡方式が不正です。");
-        foreach (var p in profiles)
-        {
-            foreach (var key in new[] { "publish", "engine", "robotTracker", "ballTracker", "kickDetector" })
-                Require(p.Value.GetProperty(key).ValueKind == JsonValueKind.Object, $"プロファイル {p.Name} の {key} が不正です。");
-        }
-        // 現在の端末設定で埋めず、録画内の定義と上書きだけでエンジン設定の二重記録を照合する。
-        var recordedOptions = new TrackerOptions {
-            Profiles = profiles.ToDictionary(p => p.Name, p => ReadExact<TrackerProfileOptions>(p.Value), StringComparer.OrdinalIgnoreCase),
-            ErForceNearbyIdRejection = recordedEngine.ErForceNearbyIdRejection
-        };
-        var composed = TrackerConfigurationResolver.Resolve(recordedOptions, profile!, overrides).EngineSettings;
-        Require(JsonElement.DeepEquals(engine, JsonSerializer.SerializeToElement(composed, DebugCaptureArchive.Json)),
-            "録画のプロファイル・上書きから得る設定と、記録したエンジン設定が一致しません。");
-        foreach (var key in new[] { "publish", "robotTracker", "ballTracker", "kickDetector" })
-            Require(s.GetProperty("runtimeOverrides").GetProperty(key).ValueKind == JsonValueKind.Object, $"上書き設定の {key} が不正です。");
+        // 旧エンジンの値は当時の記録として読み、現在の RuntimeHost の計算設定から再生成しない。
         var effective = s.GetProperty("effective");
-        // v1 の書き手と同じ換算・上限処理で、保存した全実効値を照合する。表示には録画内の値を使う。
-        Require(JsonElement.DeepEquals(effective, JsonSerializer.SerializeToElement(
-            TrackerEngine.GetEffectiveThresholds(recordedEngine), DebugCaptureArchive.Json)),
-            "実効しきい値が録画内のエンジン設定から得られる値と一致しません。");
+        foreach (var key in new[] { "publish", "robotTracker", "ballTracker", "kickDetector" })
+            Require(s.GetProperty("runtimeOverrides").GetProperty(key).ValueKind == JsonValueKind.Object);
         ReadExact<TrackerPublisherOptions>(s.GetProperty("publish"));
         ReadExact<VisionReceiverResolvedOptions>(s.GetProperty("visionReceive"));
         ReadExact<TrackerReceiveEndpointOptions>(s.GetProperty("trackerReceive"));

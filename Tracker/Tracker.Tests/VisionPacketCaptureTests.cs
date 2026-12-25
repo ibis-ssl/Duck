@@ -222,7 +222,7 @@ public class VisionPacketCaptureTests : IClassFixture<TrackerContractFixture>
         loop.CaptureOnce();
         Assert.False(Directory.Exists(captureDirectory));
 
-        runtimeControl.TryStart();
+        runtimeControl.SetEnabled(true);
         rawStore.StorePacket(
             CreateRawPacket(cameraId: 2, frameNumber: 3100),
             new IPEndPoint(IPAddress.Loopback, 10020),
@@ -244,121 +244,6 @@ public class VisionPacketCaptureTests : IClassFixture<TrackerContractFixture>
         Assert.Equal((uint)4100, record.TrackedFrameNumber);
         Assert.Equal(1, record.RawSemanticSummary?.BallCount);
         Assert.Equal(1, record.TrackedSemanticSummary?.BallCount);
-    }
-
-    /// <summary>以前の録画で取得を始めた標本は、停止・設定変更・再録画の後も新しいファイルには入りません。</summary>
-    [Fact]
-    public async Task DiagnosticsSampleFinishingAfterProfileChange_DoesNotCrossRecordingBoundary()
-    {
-        var directory = Directory.CreateTempSubdirectory("duck-a2-epoch-");
-        try
-        {
-            var control = new VisionPacketCaptureRuntimeControl(initialEnabled: true);
-            var session = CreateCaptureSession(directory.FullName, "epoch", enabled: true, runtimeControl: control);
-            using var writer = new DiagnosticsSampleLogWriter(session, NullLogger<DiagnosticsSampleLogWriter>.Instance);
-            var opts = new TrackerOptions
-            {
-                PublishUdp = false,
-                Profiles = new() { ["default"] = new(), ["sim"] = new() },
-            };
-            var resolved = TrackerConfigurationResolver.Resolve(opts);
-            var raw = new VisionPacketStore();
-            var tracked = new TrackedSnapshotStore();
-            var provider = CreateSnapshotProvider(raw, tracked);
-            using var udp = new UdpTrackerPacketPublisher(resolved.PublisherOptions);
-            var coordinator = new TrackerCoordinator(fixture.CreateEngine(), fixture.CreatePacketGenerator(), resolved, tracked, udp, []);
-            var requests = new TrackerProfileRequestService(Options.Create(opts), coordinator, tracked, control);
-
-            void RecordInput(uint frameNumber)
-            {
-                var time = DateTimeOffset.UtcNow;
-                raw.StorePacket(CreateRawPacket(1, frameNumber), new IPEndPoint(IPAddress.Loopback, 10020), time);
-                tracked.UpdateLatestFrame(fixture.CreateFrame(frameNumber: frameNumber, dataTimestampNs: frameNumber), time);
-            }
-
-            RecordInput(111);
-            writer.CaptureSample(provider.CaptureRenderTickSnapshot);
-            var oldPath = Assert.IsType<string>(writer.CapturePath);
-            var acquired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var release = new ManualResetEventSlim();
-            var pending = Task.Run(() => writer.CaptureSample(() =>
-            {
-                var oldSample = provider.CaptureRenderTickSnapshot();
-                acquired.TrySetResult();
-                if (!release.Wait(TimeSpan.FromSeconds(10)))
-                    throw new TimeoutException("旧録画の標本を再開できませんでした。");
-                return oldSample;
-            }));
-
-            try
-            {
-                await acquired.Task.WaitAsync(TimeSpan.FromSeconds(10));
-                Assert.False(requests.RequestProfileSwitch("sim"));
-                Assert.True(control.TryStop(() =>
-                {
-                    writer.Stop();
-                    session.Stop();
-                }));
-                Assert.True(requests.RequestProfileSwitch("sim"));
-                Assert.True(control.TryStart());
-                RecordInput(222);
-            }
-            finally
-            {
-                release.Set();
-                await pending.WaitAsync(TimeSpan.FromSeconds(10));
-            }
-
-            writer.CaptureSample(provider.CaptureRenderTickSnapshot);
-            var newPath = Assert.IsType<string>(writer.CapturePath);
-            Assert.NotEqual(oldPath, newPath);
-            Assert.True(control.TryStop(() =>
-            {
-                writer.Stop();
-                session.Stop();
-            }));
-            Assert.Equal((uint)111, Assert.Single(DiagnosticsSampleLogReader.ReadRecords(oldPath)).TrackedFrameNumber);
-            Assert.Equal((uint)222, Assert.Single(DiagnosticsSampleLogReader.ReadRecords(newPath)).TrackedFrameNumber);
-        }
-        finally
-        {
-            directory.Delete(recursive: true);
-        }
-    }
-
-    /// <summary>保存先を開けない録画を正常保存と表示せず、閉鎖を確認した後だけ設定受付を再開します。</summary>
-    [Fact]
-    public void CaptureDirectoryIsAFile_ReportsWriteFailureEvenAfterWritersClose()
-    {
-        var directory = Directory.CreateTempSubdirectory("duck-a2-output-");
-        try
-        {
-            var destination = Path.Combine(directory.FullName, "not-a-directory");
-            File.WriteAllText(destination, "preserve");
-            var control = new VisionPacketCaptureRuntimeControl(initialEnabled: false);
-            var session = CreateCaptureSession(destination, "capture", enabled: false, runtimeControl: control);
-            using var writer = new VisionPacketCaptureWriter(session, NullLogger<VisionPacketCaptureWriter>.Instance);
-
-            Assert.True(control.TryStart());
-            writer.Capture([1, 2, 3], new IPEndPoint(IPAddress.Loopback, 10020), DateTimeOffset.UtcNow);
-            Assert.True(control.HasWriteFailure);
-            Assert.Null(control.TryReserveProfileChange());
-            Assert.True(control.TryStop(writer.Stop));
-            // 停止の成功はファイルの保存成功ではない。既存ファイルを上書きもしない。
-            Assert.True(control.HasWriteFailure);
-            Assert.Equal("preserve", File.ReadAllText(destination));
-            using (var permit = control.TryReserveProfileChange())
-            {
-                Assert.NotNull(permit);
-            }
-            Assert.True(control.TryStart());
-            Assert.False(control.HasWriteFailure);
-            Assert.True(control.TryStop(writer.Stop));
-        }
-        finally
-        {
-            directory.Delete(recursive: true);
-        }
     }
 
     /// <summary>
@@ -479,11 +364,11 @@ public class VisionPacketCaptureTests : IClassFixture<TrackerContractFixture>
         writer.Capture([1, 2, 3], remoteEndpoint, new DateTimeOffset(2026, 5, 10, 20, 0, 0, TimeSpan.Zero));
         Assert.False(Directory.Exists(captureDirectory));
 
-        runtimeControl.TryStart();
+        runtimeControl.SetEnabled(true);
         writer.Capture([4, 5, 6], remoteEndpoint, new DateTimeOffset(2026, 5, 10, 20, 0, 1, TimeSpan.Zero));
-        runtimeControl.TryStop(() => { });
+        runtimeControl.SetEnabled(false);
         writer.Stop();
-        runtimeControl.TryStart();
+        runtimeControl.SetEnabled(true);
         writer.Capture([7, 8, 9], remoteEndpoint, new DateTimeOffset(2026, 5, 10, 20, 0, 2, TimeSpan.Zero));
 
         var captureFiles = Directory.GetFiles(captureDirectory, "runtime-vision-*.jsonl.gz", SearchOption.AllDirectories);
