@@ -55,13 +55,49 @@ public sealed partial class PeriodicPublicationTests
         tracker.PublishPeriodic();
         var ids = output.Frames[^1].Robots.Select(r => r.RobotId.Id).Order().ToArray();
         Assert.Equal(new uint[] { 1, 3 }, ids);
+        if (processingMs == 30)
+            Assert.Equal(0f, output.Frames[^1].Robots.Single(r => r.RobotId.Id == 1).Pos.X);
 
         void Send(uint camera, uint robot, int captureMs, int receptionMs, int delayMs)
         {
             var capture = 4 + captureMs / 1000d;
             clock.At(DateTimeOffset.UnixEpoch.AddMilliseconds(receptionMs));
-            tracker.ProcessPacket(CreateDetectionPacket(robot, camera, robotsYellow: [CreateRobot(robot)],
+            tracker.ProcessPacket(CreateDetectionPacket(robot, camera,
+                robotsYellow: camera == 1 ? [CreateRobot(robot), CreateRobot(1, 200)] : [CreateRobot(robot)],
                 captureTimeSeconds: capture, sentTimeSeconds: capture + delayMs / 1000d), clock.GetUtcNow());
+        }
+    }
+
+    /// <summary>別カメラから遅れて届いた同じ機体の観測で、先行カメラの軌道を巻き戻さない。</summary>
+    [Theory]
+    [InlineData(250)]
+    [InlineData(650)]
+    public void DelayedCameraDoesNotEraseMovingRobot(int delayMs)
+    {
+        var live = Create(true);
+        var control = Create(true);
+        for (var i = 0; i < 36; i++)
+            Send(0, 10_000 + i * 20, 10_010 + i * 20);
+
+        Send(1, 10_719 - delayMs, 10_719, late: true);
+        Send(0, 10_720, 10_730);
+        var expected = Assert.Single(control.Output.Frames[^1].Robots);
+        var actual = Assert.Single(live.Output.Frames[^1].Robots);
+        Assert.Equal(expected.Pos.X, actual.Pos.X);
+        Assert.Equal(expected.Vel.X, actual.Vel.X);
+
+        void Send(uint camera, int captureMs, int receiveMs, bool late = false)
+        {
+            var packet = CreateDetectionPacket((uint)receiveMs, camera,
+                robotsYellow: [CreateRobot(8, (captureMs - 10_000) * .15f)],
+                captureTimeSeconds: captureMs / 1000d, sentTimeSeconds: receiveMs / 1000d);
+            foreach (var run in new[] { live, control })
+            {
+                run.Clock.At(DateTimeOffset.UnixEpoch.AddMilliseconds(receiveMs));
+                if (!late || ReferenceEquals(run.Coordinator, live.Coordinator))
+                    run.Coordinator.ProcessPacket(packet, run.Clock.GetUtcNow());
+                run.Coordinator.PublishPeriodic();
+            }
         }
     }
 }

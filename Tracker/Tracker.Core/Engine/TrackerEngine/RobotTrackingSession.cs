@@ -31,23 +31,27 @@ public sealed partial class TrackerEngine
     }
 
     // 記録の直接照合と違い、TrackerEngine では通常の領域指定・並べ替え・フレーム確定を先に適用する。
-    private sealed class RobotTrackingSession(RobotTrackingBlocks blocks, bool comparison)
+    private sealed class RobotTrackingSession(RobotTrackingBlocks blocks, bool comparison, bool receiveOrdered = false)
     {
         private readonly Dictionary<RobotKey, RobotTrackingPipeline> tracks = [];
+        private readonly Dictionary<RobotKey, long>? observedAt = receiveOrdered ? [] : null;
         private bool rejectNearbyIds;
         private long firstQueryNs;
         private long arrivals;
 
-        internal RobotTrackingSession Empty() => new(blocks, comparison);
+        internal RobotTrackingSession ForReceivedFrames() => new(blocks, comparison, receiveOrdered: true);
 
         internal RobotTrackingSession CopyForReplay()
         {
-            var copy = new RobotTrackingSession(blocks, comparison)
+            var copy = new RobotTrackingSession(blocks, comparison, receiveOrdered)
             {
                 rejectNearbyIds = rejectNearbyIds,
                 firstQueryNs = firstQueryNs,
                 arrivals = arrivals,
             };
+            if (observedAt is not null)
+                foreach (var (key, ns) in observedAt)
+                    copy.observedAt!.Add(key, ns);
             foreach (var (key, track) in tracks)
             {
                 copy.tracks.Add(key, track.CopyForReplay());
@@ -72,6 +76,7 @@ public sealed partial class TrackerEngine
             firstQueryNs = 0;
             arrivals = 0;
             tracks.Clear();
+            observedAt?.Clear();
         }
 
         internal Dictionary<RobotKey, uint> Update(TrackerEngine? engine, TrackerEngineSettings settings,
@@ -81,6 +86,7 @@ public sealed partial class TrackerEngine
             {
                 // 切替前の出力履歴を新しい方式の判定に流用しない。
                 tracks.Clear();
+                observedAt?.Clear();
                 firstQueryNs = 0;
                 rejectNearbyIds = settings.ErForceNearbyIdRejection;
             }
@@ -117,12 +123,20 @@ public sealed partial class TrackerEngine
                 foreach (var (key, track) in tracks.ToArray())
                 {
                     var incoming = samples.GetValueOrDefault(key);
+                    // 同一機体の別カメラで処理時間が長いと、復元した時刻が逆行する。
+                    // 確定履歴を巻き戻さず、同じフレームの別機体はそれぞれ判定する。
+                    if (observedAt is not null)
+                    {
+                        if (frame.EventTimestampNs < observedAt.GetValueOrDefault(key)) continue;
+                        if (incoming.HasValue) observedAt[key] = frame.EventTimestampNs;
+                    }
                     // 比較用の単一候補に渡すのは、確定した撮影で検出した機体だけ。
                     var (result, updates) = track.Step(frame.EventTimestampNs, incoming,
                         !blocks.UsesCandidates && incoming is { } detected ? [detected] : []);
                     if (!track.HasCandidates)
                     {
                         tracks.Remove(key);
+                        observedAt?.Remove(key);
                     }
                     if (engine is not null && incoming is { } seen && updates.Any(update => update.Observation.SourceNs == seen.SourceNs
                         && update.Observation.Camera == seen.Camera))

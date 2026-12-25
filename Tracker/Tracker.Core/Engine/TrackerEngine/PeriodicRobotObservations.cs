@@ -18,7 +18,7 @@ public sealed partial class TrackerEngine
         if (sourceNs <= periodicCameraTimes.GetValueOrDefault(frame.CameraId)) return;
         periodicCameraTimes[frame.CameraId] = sourceNs;
 
-        periodicRobots ??= robotSession.Empty();
+        periodicRobots ??= robotSession.ForReceivedFrames();
         var input = new BufferedDetection(frame.FrameNumber, frame.CameraId, sourceNs, [],
             frame.RobotsYellow, frame.RobotsBlue, periodicRobots.NextArrival());
         periodicRobots.Update(null, settings, ApplyObservationRegion([input], settings.ObservationRegion), sourceNs, null);
