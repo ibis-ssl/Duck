@@ -247,6 +247,9 @@ public sealed class TrackerDiagnosticsLogReader
             ? Path.Combine(AppContext.BaseDirectory, DefaultDiagnosticsDirectoryName)
             : ResolveDirectoryPath(diagnosticsOptions.DirectoryPath);
 
+    /// <summary>指定のファイルが設定済みのMCAP読み取り範囲にあるかを確認します。</summary>
+    /// <param name="requestedPath">要求された完全パス。</param>
+    /// <returns>設定で認められた読み取り範囲内なら真。</returns>
     private bool IsConfiguredMcapPath(string requestedPath)
     {
         var captureDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(ResolveDirectoryPath(packetCaptureOptions.DirectoryPath)));

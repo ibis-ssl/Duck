@@ -84,6 +84,7 @@ public sealed class DebugCaptureReplay
         // 厳密検査ではパケット本体を保持せず、自チーム表示と対応元の座標を照合する。
         var ownPackets = new Dictionary<int, (DateTimeOffset Time, byte[] Summary)>();
         var ownSamples = new Dictionary<int, (DateTimeOffset? Received, byte[] Summary)>();
+        // 表示標本と公式パケットの意味情報を同じ表現でハッシュ化する。
         static byte[] Fingerprint(TrackerPacketSnapshotSemanticSummary summary) =>
             SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(summary, DebugCaptureArchive.Json));
         var vision = new DebugCaptureVisionEvidence();
@@ -208,6 +209,7 @@ public sealed class DebugCaptureReplay
     private static void RestoreFramePresence(TrackerFrame frame, JsonElement saved) =>
         RestoreArray(frame.SourceDetections, saved.GetProperty("sourceDetections"), (source, detection) =>
         {
+            // 元観測の復元では、必須項目の欠落を許可しない。
             static void RestoreDetection(IMessage value, JsonElement data) =>
                 RestorePresence(value, data, allowMissingRequired: false);
             RestoreArray(source.Balls, detection.GetProperty("balls"), RestoreDetection);

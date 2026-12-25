@@ -2,6 +2,7 @@ using System.Net;
 
 namespace Tracker.DebugHost.Vision;
 
+/// <summary>旧形式の生Vision記録先。正常・復号失敗の受信データを保存します。</summary>
 public sealed class VisionPacketCaptureWriter : IDisposable, Tracker.DebugHost.Capture.IVisionCaptureInput
 {
     private readonly object gate = new();

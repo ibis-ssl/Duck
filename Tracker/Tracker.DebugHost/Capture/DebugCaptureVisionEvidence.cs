@@ -66,6 +66,7 @@ internal sealed class DebugCaptureVisionEvidence
             var key = new DetectionKey(source.CameraId, source.SourceFrameNumber, source.EventTimestampNs);
             if (!first.TryGetValue(key, out var recorded)) continue;
             var fingerprint = Fingerprint(source.Balls, source.RobotsYellow, source.RobotsBlue);
+            // 処理時点までに受信した同一内容だけを元観測として認める。
             bool Matches(Receipt r) => r.ReceivedAtMs <= processedAtMs && r.Fingerprint == fingerprint;
             var hasEarlier = recorded.ReceivedAtMs < processedAtMs;
             if (Matches(recorded)) continue;
