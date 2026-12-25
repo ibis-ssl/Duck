@@ -50,8 +50,12 @@ internal sealed class ErForceGroundBallSession(float rollingDeceleration, float 
     private int? desiredRobotCamera;
     private GroundBallWorldSnapshot? lastWorld;
 
-    /// <summary>今周期に候補の観測時計が逆行するため比較対象外とした球パケット数。</summary>
+    /// <summary>今周期に候補の時計境界で一部関連付けを比較対象外とした球パケット数。</summary>
     internal int SkippedBackwardsPackets { get; private set; }
+    /// <summary>今周期に確定・生成時刻の逆行または同カメラへの逆行追記のため比較外とした候補数。</summary>
+    internal int SkippedBackwardsCandidates { get; private set; }
+    /// <summary>候補の一部が比較外のため、新規候補・継承を保留した生球観測数。</summary>
+    internal int SuppressedClockObservations { get; private set; }
 
     /// <summary>観測時の球処理に必要なカメラ校正が登録済みかを返す。</summary>
     internal bool IsCalibrated(int cameraId) => cameras.TryGet(cameraId, out _);
@@ -84,6 +88,8 @@ internal sealed class ErForceGroundBallSession(float rollingDeceleration, float 
         desiredRobotCamera = null;
         lastWorld = null;
         SkippedBackwardsPackets = 0;
+        SkippedBackwardsCandidates = 0;
+        SuppressedClockObservations = 0;
     }
 
     /// <summary>
@@ -93,7 +99,7 @@ internal sealed class ErForceGroundBallSession(float rollingDeceleration, float 
     /// <param name="observationRobots">受信パケットの観測時に対応する機体列を返す関数。</param>
     /// <param name="worldRobots">希望カメラに対応する世界照会時の機体列を返す関数。</param>
     /// <param name="inRegion">観測領域の条件。null は全領域。</param>
-    /// <param name="guardCrossCameraClock">候補観測時計の逆行が起こる球パケットを分離して計数する比較世界の境界。</param>
+    /// <param name="guardCrossCameraClock">候補の逆行を比較外として部分関連付けを診断する比較世界の境界。</param>
     /// <returns>同一周期で一度確定した主球と候補の比較結果。</returns>
     internal GroundBallWorldSnapshot Advance(long queryNs,
         Func<BallPacket, IReadOnlyList<BallRobotPose>> observationRobots,
@@ -107,6 +113,8 @@ internal sealed class ErForceGroundBallSession(float rollingDeceleration, float 
             throw new InvalidOperationException("比較周期より未来の観測は別途受信時刻を確認します。");
 
         SkippedBackwardsPackets = 0;
+        SkippedBackwardsCandidates = 0;
+        SuppressedClockObservations = 0;
         Expire(queryNs);
         while (received.TryDequeue(out var packet))
         {
@@ -116,10 +124,7 @@ internal sealed class ErForceGroundBallSession(float rollingDeceleration, float 
             {
                 var observations = BallInput.Observations(packet, robots, detection =>
                     (packet.Region?.Contains(detection.RawXmm, detection.RawYmm) ?? true) && (inRegion?.Invoke(detection) ?? true));
-                if (guardCrossCameraClock && observations.Length > 0 && candidates.Any(candidate => candidate.HasObservationAfter(packet.SourceNs)))
-                    SkippedBackwardsPackets++;
-                else
-                    Associate(packet, observations);
+                Associate(packet, observations, guardCrossCameraClock);
             }
             foreach (var candidate in candidates) candidate.RefreshConfidence();
             lastCameraTimes[packet.CameraId] = packet.SourceNs;
@@ -148,20 +153,28 @@ internal sealed class ErForceGroundBallSession(float rollingDeceleration, float 
     }
 
     /// <summary>既存候補の受理選択を観測ごとに分類し、同一カメラの更新または他カメラからの継承を決める。</summary>
-    private void Associate(BallPacket packet, BallObservation[] raw)
+    private void Associate(BallPacket packet, BallObservation[] raw, bool guardCrossCameraClock)
     {
         if (raw.Length == 0) return;
 
         // 既存候補は観測一件にだけ対応する。観測側から同じカメラの受理と継承元を選ぶ。
         var matched = new List<ErForceBallGroundCandidate>?[raw.Length];
+        var partial = false;
         foreach (var candidate in candidates)
         {
+            if (guardCrossCameraClock && candidate.BlocksClockAssociation(packet.SourceNs, packet.CameraId))
+            {
+                partial = true;
+                SkippedBackwardsCandidates++;
+                continue;
+            }
             candidate.Apply(packet.SourceNs);
             var observation = candidate.ChooseObservation(raw);
             if (observation >= 0)
                 (matched[observation] ??= []).Add(candidate);
         }
 
+        if (partial) SkippedBackwardsPackets++;
         var localAccepted = false;
         for (var i = 0; i < raw.Length; i++)
         {
@@ -171,6 +184,13 @@ internal sealed class ErForceGroundBallSession(float rollingDeceleration, float 
             {
                 foreach (var candidate in local) candidate.Enqueue(raw[i]);
                 localAccepted = true;
+                continue;
+            }
+
+            // 比較外の候補が本来受理したかは不明。正常な同カメラ更新以外の生成と継承は保留する。
+            if (partial)
+            {
+                SuppressedClockObservations++;
                 continue;
             }
 

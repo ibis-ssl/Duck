@@ -17,12 +17,15 @@ internal sealed record WorldObservationQuery(long SourceNs, int CameraId, IReadO
 /// <param name="UncalibratedPackets">カメラ校正がなく、球側の機体照会を省いた数。</param>
 /// <param name="BackwardsRobotObservations">候補の観測時計が逆行するため比較から分離した機体検出数。</param>
 /// <param name="BackwardsRobotQueries">候補の確定時計より古い照会のため比較から分離した機体数。</param>
-/// <param name="BackwardsBallPackets">候補の観測時計が逆行するため比較から分離した球パケット数。</param>
+/// <param name="BackwardsBallPackets">候補の時計境界により一部を比較から分離した球パケット数。</param>
 /// <param name="InvalidRobotObservations">必要な識別・姿勢がないため比較から分離した機体検出数。</param>
 /// <param name="RejectedWrappers">比較世界で必須項目不足により棄却したwrapperの累計数。</param>
+/// <param name="BackwardsBallCandidates">逆行のため関連付けの比較外となった球候補数。</param>
+/// <param name="SuppressedClockObservations">部分比較のため候補生成・継承を保留した生球観測数。</param>
 internal sealed record BallWorldComparisonSnapshot(long QueryNs, GroundBallWorldSnapshot Ball, IReadOnlyList<WorldRobotObservation> Robots, IReadOnlyList<WorldObservationQuery> ObservationQueries,
     int Packets, int RobotObservations, int UncalibratedPackets, int BackwardsRobotObservations,
-    int BackwardsRobotQueries, int BackwardsBallPackets, int InvalidRobotObservations, int RejectedWrappers = 0);
+    int BackwardsRobotQueries, int BackwardsBallPackets, int InvalidRobotObservations, int RejectedWrappers = 0,
+    int BackwardsBallCandidates = 0, int SuppressedClockObservations = 0);
 
 /// <summary>比較主球の外部境界における状態分類。</summary>
 internal enum ComparisonBallOutputKind
@@ -194,7 +197,7 @@ internal sealed class ErForceWorldComparison(float rollingDeceleration, float xy
             robots.BeginCycle(queryNs, firstCycleElapsedNs is { } initialElapsed ? checked(clockOriginNs + initialElapsed) : queryNs);
             var result = balls.Advance(queryNs, Observe, QueryWorld, guardCrossCameraClock: true);
             Latest = new BallWorldComparisonSnapshot(queryNs, result, world, Array.AsReadOnly(observationQueries.ToArray()), packetCount, robotObservations,
-                uncalibrated, backwardsObservations, backwardsQueries, balls.SkippedBackwardsPackets, invalid, RejectedWrappers);
+                uncalibrated, backwardsObservations, backwardsQueries, balls.SkippedBackwardsPackets, invalid, RejectedWrappers, balls.SkippedBackwardsCandidates, balls.SuppressedClockObservations);
         }
         catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or ArithmeticException or KeyNotFoundException)
         {
