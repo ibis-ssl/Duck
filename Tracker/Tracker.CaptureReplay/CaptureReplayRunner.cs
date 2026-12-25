@@ -101,7 +101,7 @@ internal static class CaptureReplayRunner
             latencyAnalyzer?.FormatLines() ?? []);
     }
 
-    /// <summary>記録時の設定と順序で再計算する。旧方式を含む録画は保存結果の閲覧に限定する。</summary>
+    /// <summary>通常録画を記録時の設定と順序で再計算する。選択周期録画と旧方式を含む録画は保存結果の閲覧に限定する。</summary>
     public static ReplaySummary Run(
         RecordingMcapSnapshot recording,
         IReadOnlyList<Condition> detailFilters,
@@ -109,6 +109,7 @@ internal static class CaptureReplayRunner
         int maxDetailRobots)
     {
         ArgumentNullException.ThrowIfNull(recording);
+        if (recording.IsSelectedWorld) throw new InvalidDataException("選択世界の録画は保存済み周期結果の再生を使用してください。");
         RecordingMcapReplayContractValidator.Validate(recording);
         var settingsByGeneration = RecordingMcapSettingsValidator.ReadAll(recording);
         if (settingsByGeneration.Values.Any(settings => settings.RobotTrackingMode != RobotTrackingMode.ErForce))

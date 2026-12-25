@@ -20,7 +20,8 @@ public static class RuntimeTrackerConfigurationResolver
     /// <exception cref="InvalidOperationException">プロファイルまたはロボット追跡方式が不正な場合。</exception>
     public static TrackerRuntimeResolvedOptions Resolve(RuntimeTrackerOptions options) => Resolve(options, null);
 
-    internal static TrackerRuntimeResolvedOptions Resolve(RuntimeTrackerOptions options, TrackerObservationRegion? region)
+    /// <summary>有効プロファイルと起動時の追跡世界をCoreの解決済み設定へ変換する。</summary>
+    internal static TrackerRuntimeResolvedOptions Resolve(RuntimeTrackerOptions options, TrackerObservationRegion? region, RuntimeHostOptions? host = null)
     {
         ArgumentNullException.ThrowIfNull(options);
 
@@ -28,10 +29,12 @@ public static class RuntimeTrackerConfigurationResolver
             ? "default"
             : options.ActiveProfileName;
         var profile = ResolveProfile(options, profileName);
+        var selectedModel = ResolveSelectedModel(host, profile);
 
         return new TrackerRuntimeResolvedOptions
         {
             Enabled = options.Enabled,
+            SelectedWorld = selectedModel,
             EngineSettings = new TrackerEngineSettings
             {
                 ProfileName = profileName,
@@ -64,6 +67,19 @@ public static class RuntimeTrackerConfigurationResolver
                 Uuid = options.Uuid,
             },
         };
+    }
+
+    /// <summary>起動時の追跡世界と明示モデルを解決し、不正な組み合わせを拒否する。</summary>
+    private static ErForceBallModel? ResolveSelectedModel(RuntimeHostOptions? host, RuntimeTrackerProfileOptions profile)
+    {
+        if (host is null || host.TrackingWorld == TrackerWorldMode.Current) return null;
+        if (host.TrackingWorld != TrackerWorldMode.ErForce || host.PublicationMode != TrackerPublicationMode.Periodic)
+            throw new InvalidOperationException("ER-Force世界は定期周期で選択してください。");
+        if (profile.ErForceBallModel is not { RollingDeceleration: double rolling, XyDamping: double xy, ZDamping: double z })
+            throw new InvalidOperationException("ER-Force世界は有効プロファイルの3係数を明示してください。");
+        var model = new ErForceBallModel(rolling, xy, z);
+        model.Validate();
+        return model;
     }
 
     // 再読込対象の RuntimeTrackerOptions とは分け、起動時の矩形だけを全プロファイルで使う。

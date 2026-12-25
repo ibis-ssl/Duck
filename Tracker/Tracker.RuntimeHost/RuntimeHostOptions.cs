@@ -1,3 +1,5 @@
+using Tracker.Core;
+
 namespace Tracker.RuntimeHost;
 
 /// <summary>
@@ -7,6 +9,9 @@ public sealed class RuntimeHostOptions
 {
     /// <summary>追跡状態の送信契機。起動時に選ぶ。</summary>
     public TrackerPublicationMode PublicationMode { get; init; } = TrackerPublicationMode.Periodic;
+
+    /// <summary>起動時の追跡世界。省略時は従来方式。</summary>
+    public TrackerWorldMode TrackingWorld { get; init; } = TrackerWorldMode.Current;
 
     /// <summary>
     /// RuntimeHost 設定 section 名。

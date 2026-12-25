@@ -30,6 +30,7 @@ public static class RuntimeHostServiceCollectionExtensions
                 options => options.OperationLoopIntervalMilliseconds > 0,
                 "RuntimeHost:OperationLoopIntervalMilliseconds must be greater than 0.")
             .Validate(options => Enum.IsDefined(options.PublicationMode), "Unknown RuntimeHost:PublicationMode.")
+            .Validate(options => Enum.IsDefined(options.TrackingWorld) && (options.TrackingWorld != TrackerWorldMode.ErForce || options.PublicationMode == TrackerPublicationMode.Periodic), "ER-Force世界には定期周期が必要です。")
             .ValidateOnStart();
         services
             .AddOptions<RuntimeVisionReceiverOptions>()
@@ -55,7 +56,8 @@ public static class RuntimeHostServiceCollectionExtensions
         var startupRegion = RuntimeTrackerConfigurationResolver.ReadStartupRegion(configuration);
         services.AddSingleton(serviceProvider =>
             RuntimeTrackerConfigurationResolver.Resolve(
-                serviceProvider.GetRequiredService<IOptions<RuntimeTrackerOptions>>().Value, startupRegion));
+                serviceProvider.GetRequiredService<IOptions<RuntimeTrackerOptions>>().Value, startupRegion,
+                serviceProvider.GetRequiredService<IOptions<RuntimeHostOptions>>().Value));
         services.AddSingleton(serviceProvider =>
         {
             var resolvedOptions = serviceProvider.GetRequiredService<TrackerRuntimeResolvedOptions>();
@@ -87,14 +89,17 @@ public static class RuntimeHostServiceCollectionExtensions
                 configuration["Testing:Diagnostics:ContainerId"], configuration["Testing:Diagnostics:Generation"]),
             serviceProvider.GetRequiredService<TimeProvider>()));
         services.AddSingleton<RuntimeVisionReceiverDiagnostics>();
-        services.AddSingleton<RuntimeVisionPacketBuffer>();
+        services.AddSingleton(sp => new RuntimeVisionPacketBuffer(sp.GetRequiredService<TimeProvider>(),
+            sp.GetRequiredService<TrackerRuntimeResolvedOptions>().SelectedWorld is not null,
+            sp.GetRequiredService<IOptions<RuntimeHostOptions>>().Value.OperationLoopIntervalMilliseconds));
         services.AddSingleton(serviceProvider => new RuntimeHostOperationLoop(
             serviceProvider.GetRequiredService<RuntimeVisionPacketBuffer>(),
             serviceProvider.GetRequiredService<TrackerCoordinator>(),
             serviceProvider.GetRequiredService<TrackerRuntimeResolvedOptions>(),
             serviceProvider.GetRequiredService<RuntimeMatchRecordingSession>(),
             serviceProvider.GetRequiredService<IOptionsMonitor<RuntimeTrackerOptions>>(),
-            serviceProvider.GetRequiredService<TimeProvider>()));
+            serviceProvider.GetRequiredService<TimeProvider>(),
+            serviceProvider.GetRequiredService<IOptionsMonitor<RuntimeHostOptions>>()));
         services.AddSingleton<IRuntimeHostTickSource, RuntimeHostPeriodicTickSource>();
         services.AddSingleton<McapHostExecutionFailure>();
         services.AddSingleton<RuntimeMatchRecordingSession>();
