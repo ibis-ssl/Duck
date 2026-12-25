@@ -27,7 +27,7 @@ public sealed partial class SelectedErForceWorldTests
         var store = new TrackedSnapshotStore();
         var coordinator = CreateCoordinator(options, clock, store, new Sink(false));
         var buffer = new RuntimeVisionPacketBuffer(clock, true, 10);
-        var validHost = new RuntimeHostOptions { TrackingWorld = TrackerWorldMode.ErForce };
+        var validHost = new RuntimeHostOptions();
         var validTracker = new RuntimeTrackerOptions
         {
             PublishUdp = false, SourceName = "duck", Uuid = "selected-test",
@@ -44,7 +44,7 @@ public sealed partial class SelectedErForceWorldTests
             "tracker-validation" => Validation<RuntimeTrackerOptions>(),
             _ => null
         });
-        var host = new ReviewMonitor<RuntimeHostOptions>(kind == "changed" ? new RuntimeHostOptions { TrackingWorld = TrackerWorldMode.ErForce, OperationLoopIntervalMilliseconds = 20 } : validHost,
+        var host = new ReviewMonitor<RuntimeHostOptions>(kind == "changed" ? new RuntimeHostOptions { OperationLoopIntervalMilliseconds = 20 } : validHost,
             kind switch
             {
                 "host-bind" => new InvalidOperationException("invalid binding"),

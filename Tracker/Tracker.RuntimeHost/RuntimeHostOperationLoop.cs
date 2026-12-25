@@ -149,7 +149,7 @@ public sealed partial class RuntimeHostOperationLoop
         {
             try
             {
-                if (liveHostOptions.CurrentValue.TrackingWorld == TrackerWorldMode.ErForce)
+                if (liveHostOptions.CurrentValue.OperationLoopIntervalMilliseconds != packetBuffer.SelectedIntervalMilliseconds)
                     selectedSettingsReloadRequiresRestart = true;
             }
             catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or FormatException or OverflowException or OptionsValidationException)
@@ -164,7 +164,7 @@ public sealed partial class RuntimeHostOperationLoop
         }
 
         lastObservedOptions = observed;
-        var target = RuntimeTrackerConfigurationResolver.Resolve(observed, resolvedOptions.EngineSettings.ObservationRegion);
+        var target = RuntimeTrackerConfigurationResolver.ResolveHistorical(observed, resolvedOptions.EngineSettings.ObservationRegion);
         // The tracking enable switch remains a startup constraint.
         target = new TrackerRuntimeResolvedOptions
         {

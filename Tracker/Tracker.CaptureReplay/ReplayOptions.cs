@@ -293,16 +293,16 @@ internal sealed record ReplayOptions
               --detail-filter <condition>  Print committed frames matching all detail filters. Can be repeated.
               --max-details <count>        Maximum matching frame details to print. default: 40
               --max-detail-robots <count>  Maximum tracked robots per detail frame. default: 16
-              --analyze-latency            Print raw vision cadence and tracker commit lag analysis.
+              --analyze-latency            Print raw vision cadence and ER-Force period timestamps.
               --max-latency-frames <count> Maximum latency frame details to print. default: 40
               --skip-tracker-snapshots     Suppress trackerSnapshot/trackerComparison metadata lines.
-              --ball-gate <value>          Override BallTracker.Gate for replay.
-              --ball-outlier-limit-mm <v>  Override BallTracker.OutlierLimitMm for replay.
-              --ball-output-visibility <v> Override BallTracker.OutputVisibilityThreshold for replay.
-              --ball-track-lifetime-ns <v> Override BallTracker.TrackLifetimeNs for replay.
-              --merge-window-ns <value>    Override Engine.MergeWindowNs for replay.
-              --reorder-window-ns <value>  Override Engine.ReorderWindowNs for replay.
-              --recalculate               Recompute an ErForce match MCAP with its recorded settings and processing order.
+              --ball-gate <value>          Historical option; unavailable in periodic replay.
+              --ball-outlier-limit-mm <v>  Historical option; unavailable in periodic replay.
+              --ball-output-visibility <v> Historical option; unavailable in periodic replay.
+              --ball-track-lifetime-ns <v> Historical option; unavailable in periodic replay.
+              --merge-window-ns <value>    Historical option; unavailable in periodic replay.
+              --reorder-window-ns <value>  Historical option; unavailable in periodic replay.
+              --recalculate               Historical option; MCAP now uses saved results. Recompute raw Vision without this option.
               Match MCAP playback displays saved results by default.
               -h, --help                   Show help.
 

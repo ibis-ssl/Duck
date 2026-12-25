@@ -23,14 +23,14 @@ public static class RuntimeHostServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
 
+        RuntimeHostYaml.ValidateRemovedModeSettings(configuration);
+        RuntimeHostYaml.ValidateBallModelShape(configuration);
         services
             .AddOptions<RuntimeHostOptions>()
             .Bind(configuration.GetSection(RuntimeHostOptions.SectionName))
             .Validate(
                 options => options.OperationLoopIntervalMilliseconds > 0,
                 "RuntimeHost:OperationLoopIntervalMilliseconds must be greater than 0.")
-            .Validate(options => Enum.IsDefined(options.PublicationMode), "Unknown RuntimeHost:PublicationMode.")
-            .Validate(options => Enum.IsDefined(options.TrackingWorld) && (options.TrackingWorld != TrackerWorldMode.ErForce || options.PublicationMode == TrackerPublicationMode.Periodic), "ER-Force世界には定期周期が必要です。")
             .ValidateOnStart();
         services
             .AddOptions<RuntimeVisionReceiverOptions>()
@@ -56,8 +56,7 @@ public static class RuntimeHostServiceCollectionExtensions
         var startupRegion = RuntimeTrackerConfigurationResolver.ReadStartupRegion(configuration);
         services.AddSingleton(serviceProvider =>
             RuntimeTrackerConfigurationResolver.Resolve(
-                serviceProvider.GetRequiredService<IOptions<RuntimeTrackerOptions>>().Value, startupRegion,
-                serviceProvider.GetRequiredService<IOptions<RuntimeHostOptions>>().Value));
+                serviceProvider.GetRequiredService<IOptions<RuntimeTrackerOptions>>().Value, startupRegion));
         services.AddSingleton(serviceProvider =>
         {
             var resolvedOptions = serviceProvider.GetRequiredService<TrackerRuntimeResolvedOptions>();
@@ -80,7 +79,7 @@ public static class RuntimeHostServiceCollectionExtensions
             sp.GetRequiredService<ITrackerEngine>(), sp.GetRequiredService<TrackerPacketGenerator>(),
             sp.GetRequiredService<TrackerRuntimeResolvedOptions>(), sp.GetRequiredService<TrackedSnapshotStore>(),
             sp.GetRequiredService<ITrackerPacketPublisher>(), sp.GetServices<ITrackerObserver>(),
-            periodicPublication: sp.GetRequiredService<IOptions<RuntimeHostOptions>>().Value.PublicationMode == TrackerPublicationMode.Periodic,
+            periodicPublication: true,
             clock: sp.GetRequiredService<TimeProvider>()));
         services.TryAddSingleton<TimeProvider>(TimeProvider.System);
         services.AddSingleton(serviceProvider => new ServiceReceiveDiagnostics(
@@ -90,7 +89,7 @@ public static class RuntimeHostServiceCollectionExtensions
             serviceProvider.GetRequiredService<TimeProvider>()));
         services.AddSingleton<RuntimeVisionReceiverDiagnostics>();
         services.AddSingleton(sp => new RuntimeVisionPacketBuffer(sp.GetRequiredService<TimeProvider>(),
-            sp.GetRequiredService<TrackerRuntimeResolvedOptions>().SelectedWorld is not null,
+            true,
             sp.GetRequiredService<IOptions<RuntimeHostOptions>>().Value.OperationLoopIntervalMilliseconds));
         services.AddSingleton(serviceProvider => new RuntimeHostOperationLoop(
             serviceProvider.GetRequiredService<RuntimeVisionPacketBuffer>(),

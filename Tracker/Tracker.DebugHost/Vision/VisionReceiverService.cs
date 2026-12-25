@@ -3,8 +3,6 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using Google.Protobuf;
 using Duck.Testing.Diagnostics;
-using Microsoft.Extensions.Options;
-using Tracker.Core;
 using Tracker.DebugHost.Tracking;
 
 using Tracker.Diagnostics.Mcap;
@@ -12,13 +10,11 @@ using Tracker.Diagnostics.Mcap;
 namespace Tracker.DebugHost.Vision;
 
 /// <summary>
-/// SSL-Vision UDP packet を受信し、raw store、capture writer、tracker coordinator へ順に渡す background service。
+/// SSL-Vision UDP packet を受信し、raw store と capture writer へ渡す background service。
 /// </summary>
 public sealed class VisionReceiverService(
     VisionReceiverRuntimeOptionsStore receiverOptionsStore,
-    IOptions<TrackerOptions> trackerOptions,
     VisionPacketStore store,
-    TrackerCoordinator trackerCoordinator,
     VisionPacketCaptureWriter packetCaptureWriter,
     ServiceReceiveDiagnostics diagnostics,
     ILogger<VisionReceiverService> logger,
@@ -124,10 +120,6 @@ public sealed class VisionReceiverService(
                         {
                             logger.LogWarning("Failed to decode SSL-Vision packet");
                             continue;
-                        }
-                        if (trackerOptions.Value.Enabled)
-                        {
-                            trackerCoordinator.ProcessPacket(packet, receivedAt);
                         }
                     }
                     catch (OperationCanceledException) when (snapshot.ChangeToken.IsCancellationRequested && !stoppingToken.IsCancellationRequested)

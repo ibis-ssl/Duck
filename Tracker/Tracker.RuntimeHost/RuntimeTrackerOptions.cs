@@ -58,7 +58,7 @@ public sealed class RuntimeTrackerOptions
 /// </summary>
 public sealed class RuntimeTrackerProfileOptions
 {
-    /// <summary>ER-Force世界を選択した場合に明示する物理モデル。</summary>
+    /// <summary>球の物理モデル。省略時はプロファイルの既定係数を使う。</summary>
     public RuntimeErForceBallModelOptions? ErForceBallModel { get; init; }
 
     /// <summary>
@@ -158,7 +158,7 @@ public sealed class RuntimeTrackerEngineOptions
         TrackerEngineSettings.DefaultMeasurementNoiseVarianceScale;
 }
 
-/// <summary>選択プロファイルの全係数を省略なしで読み込む設定。</summary>
+/// <summary>全係数を明示する球モデルの設定。</summary>
 public sealed class RuntimeErForceBallModelOptions
 {
     /// <summary>地上球の減速度（m/s²）。</summary>
