@@ -215,3 +215,38 @@ TIGERs 由来で重視する点:
 - 統合順序で結果がぶれないよう、安定した並び順を持つ
 - 統合前に候補を、カメラ ID、カメラ内の追跡 ID の順で安定して並べ替える
 - 不確かさが同じ場合の候補選択は、カメラ ID とカメラ内の追跡 ID で決める
+
+### ER-Force 地上球比較の内部基礎
+
+ER-Force の動作と照合するための地上球候補を `Tracker.Core.Balls` に置く。
+現行の球追跡・周期配信・公開パケット生成は上記の方式を継続する。この内部基礎の入口は比較テストだけが使用する。
+
+| 部品 | 担当 |
+| --- | --- |
+| `BallInput`、`BallCameraRegistry` | 受信時に生観測を複製し、完全な三次元カメラ校正を反映する。入力時刻と撮影時刻を区別し、元カメラの観測順を保持する。 |
+| `ErForceBallGroundMotion` | 地上球の二次元運動と補正済み状態・照会時の予測を分離する。摩擦係数は比較条件として与える。 |
+| `ErForceBallGeometry` | 円弧とドリブラー面の幾何、カメラ位置に応じた遮蔽・観測偏差を評価する。 |
+| `ErForceBallGroundCandidate` | 観測数、カメラ別の候補、継承関係、信頼度、不可視状態、候補時刻と地上運動を保持する。 |
+| `ErForceGroundBallSession` | 周期開始で失効を評価し、各受信パケットの機体状態を得てから球を更新する。主球の候補カメラを機体照会へ渡し、同一周期には確定した比較スナップショットを返す。 |
+
+比較セッションの入力は、受信境界で復元済みのナノ秒時刻、球の生の XY・画像上の面積、観測時刻と世界照会時刻の機体姿勢である。
+未校正カメラは球を生成しない。近傍球数は観測領域の内外を含む生検出から数え、同じカメラの候補と他カメラからの複製を区別する。
+関連付け距離は厳密な 450 mm 未満とし、成熟した最古候補と信頼度によって比較用主球を選ぶ。
+候補の空フレーム進行には主カメラの最終時刻を使用する。観測キュー・候補時計・世界照会時計を分離し、同一周期の再照会による更新の重複を防ぐ。
+
+比較の制約:
+
+- 地上・無接触の入力条件をテスト側で確定する。XY のみから飛行の有無を断定できないため、飛行状態と接触生成は後続の独立実装・照合を要する。一部の接触分岐と未確定の候補距離は例外で示す。例外となったセッションは破棄する。
+- 世界照会の逆行と周期より未来の観測は比較外とする。カメラ内の同一・逆行観測は除外する。カメラをまたいだ候補の時刻逆行は今回の比較範囲外とし、実受信境界との統合時に扱う。
+- 校正が退化する場合や完全同値の複数候補の並び順は、元実装の数値挙動と物理妥当性を区別して評価する。
+- 候補識別子と内部座標は比較用であり、公開トラック ID、イベント、可視性、設定値、配信元名への変換は後続の統合段階で定義する。
+
+参照した ER-Force はコミット [9814d057](https://github.com/robotics-erlangen/framework/tree/9814d05763a426f24e5bb134ad7ae2607c64b71e)。
+球候補の受信・失効・選択は [tracker.cpp](https://github.com/robotics-erlangen/framework/blob/9814d05763a426f24e5bb134ad7ae2607c64b71e/src/amun/processor/tracking/tracker.cpp)、
+候補の状態とカメラ別の関連付けは [balltracker.cpp](https://github.com/robotics-erlangen/framework/blob/9814d05763a426f24e5bb134ad7ae2607c64b71e/src/amun/processor/tracking/balltracker.cpp)、
+地上運動と観測補正は [ballgroundfilter.cpp](https://github.com/robotics-erlangen/framework/blob/9814d05763a426f24e5bb134ad7ae2607c64b71e/src/amun/processor/tracking/ballgroundfilter.cpp) と [kalmanfilter.h](https://github.com/robotics-erlangen/framework/blob/9814d05763a426f24e5bb134ad7ae2607c64b71e/src/amun/processor/tracking/kalmanfilter.h)、
+遮蔽と接触の幾何条件は [ballgroundcollisionfilter.cpp](https://github.com/robotics-erlangen/framework/blob/9814d05763a426f24e5bb134ad7ae2607c64b71e/src/amun/processor/tracking/ballgroundcollisionfilter.cpp) を参照した。
+
+この比較基礎は、固定版の実行結果と数式・状態契約から C# の部品として記述し、元の C++ ファイル、コメント、元のテストファイル、原本ログ、外部依存を追加せずに比較する。
+元ソースの GPL-3.0-or-later と Duck の MIT は別に扱う。元原文を使用した内部オラクルは製品のソース配布に含めない。
+照合結果は同じ入力条件での動作の根拠であり、全機能の同等性やライセンスの適合性を保証するものではない。
