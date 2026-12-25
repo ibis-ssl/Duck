@@ -47,11 +47,12 @@ internal static class ErForceBallGeometry
     /// <param name="ball">球の平面位置（m）。</param>
     /// <param name="robot">評価対象の機体。</param>
     /// <param name="camera">カメラ校正。</param>
+    /// <param name="visibilityScale">機体の可視性評価寸法の倍率。</param>
     /// <returns>球中心が機体に遮られず見える場合は真。</returns>
-    internal static bool VisibleUnderRobot(BallVector ball, BallRobotPose robot, BallCamera camera)
+    internal static bool VisibleUnderRobot(BallVector ball, BallRobotPose robot, BallCamera camera, float visibilityScale = VisibilityScale)
     {
-        var radius = RobotRadius * VisibilityScale;
-        var projected = ProjectAtHeight(ball, camera, RobotHeight * VisibilityScale);
+        var radius = RobotRadius * visibilityScale;
+        var projected = ProjectAtHeight(ball, camera, RobotHeight * visibilityScale);
         var radiusCovered = (robot.Position - projected).Length() <= radius;
         var ahead = (projected - robot.Dribbler).Dot(robot.Dribbler - robot.Position) > 0;
         return (!radiusCovered || ahead) && !RobotCrossing(ball, projected, robot, radius, 0.98f).HasValue;
