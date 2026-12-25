@@ -1,0 +1,62 @@
+diff --git a/Tracker/Tracker.Core/Engine/RobotTracking/ErForceCandidate.cs b/Tracker/Tracker.Core/Engine/RobotTracking/ErForceCandidate.cs
+index 82d624e..7481e9a 100644
+--- a/Tracker/Tracker.Core/Engine/RobotTracking/ErForceCandidate.cs
++++ b/Tracker/Tracker.Core/Engine/RobotTracking/ErForceCandidate.cs
+@@ -14,2 +14,5 @@ internal sealed class ErForceCandidate(int id, int camera, long timeNs, MotionEs
+     private Corrected current = new(id, camera, timeNs, estimate, 0, 0);
++    private RobotSample? lastObservation;
++    private RobotSample? recoveryStart;
++    private int confirmations;
+     private Kinematics associationPoint = estimate.Read();
+@@ -59,2 +62,5 @@ internal sealed class ErForceCandidate(int id, int camera, long timeNs, MotionEs
+         copy.current = current;
++        copy.lastObservation = lastObservation;
++        copy.recoveryStart = recoveryStart;
++        copy.confirmations = confirmations;
+         return copy;
+@@ -99,2 +105,3 @@ internal sealed class ErForceCandidate(int id, int camera, long timeNs, MotionEs
+         current = blocks.Correction.Run(prediction);
++        CorrectRecoveryVelocity(sample, switched);
+         tape?.Write("correction", prediction, current);
+@@ -127,2 +134,41 @@ internal sealed class ErForceCandidate(int id, int camera, long timeNs, MotionEs
+
++    // 実験専用。時刻・位置・分散は通常の更新結果を使い、同じ候補の速度だけを一度補正する。
++    private void CorrectRecoveryVelocity(RobotSample sample, bool switched)
++    {
++        var previous = lastObservation;
++        lastObservation = sample;
++        if (previous is not { } prev || switched || prev.Camera != sample.Camera)
++        {
++            recoveryStart = null;
++            return;
++        }
++        long ns = sample.SourceNs - prev.SourceNs;
++        if (ns >= 100_000_000)
++        {
++            recoveryStart = sample;
++            confirmations = 0;
++            return;
++        }
++        if (ns is < 10_000_000 or > 40_000_000)
++            recoveryStart = null;
++        if (recoveryStart is not { } first || ++confirmations < 2)
++            return;
++        recoveryStart = null;
++
++        // 2本の観測速度が現在の速度に対して同じ向きの修正を支持するときだけ混ぜる。
++        var e = current.Estimate;
++        double a = 1e9 / (prev.SourceNs - first.SourceNs), b = 1e9 / ns;
++        double ax = (prev.Value.X - first.Value.X) * a - e.X.Velocity;
++        double ay = (prev.Value.Y - first.Value.Y) * a - e.Y.Velocity;
++        double bx = (sample.Value.X - prev.Value.X) * b - e.X.Velocity;
++        double by = (sample.Value.Y - prev.Value.Y) * b - e.Y.Velocity;
++        if (ax * bx + ay * by <= 0) return;
++
++        double rate = 1e9 / (sample.SourceNs - first.SourceNs);
++        current = current with { Estimate = e with {
++            X = e.X with { Velocity = (e.X.Velocity + (sample.Value.X - first.Value.X) * rate) / 2 },
++            Y = e.Y with { Velocity = (e.Y.Velocity + (sample.Value.Y - first.Value.Y) * rate) / 2 }
++        } };
++    }
++
+     // 確定済みの状態から照会時刻の出力を読む。保留中の観測や履歴を消費しない。
