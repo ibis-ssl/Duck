@@ -191,6 +191,67 @@ public sealed partial class DebugCaptureArchiveTests
         Assert.EndsWith(".mcap.partial", Assert.Single(Directory.GetFiles(folder)));
     }
 
+    /// <summary>録画開始より前の自チームの受信値が標本に残り、パケットの対応番号と混同されないことを確認します。</summary>
+    [Fact]
+    public async Task ViewerOwnSampleCanBeSelectedWithoutACapturedOwnPacket()
+    {
+        using (var recorder = Create())
+        {
+            var received = DateTimeOffset.UtcNow.AddSeconds(-1);
+            var own = new TrackerWrapperPacket { SourceName = "ER", Uuid = "own-A", TrackedFrame = new TrackedFrame { FrameNumber = 5 } };
+            own.TrackedFrame.Balls.Add(new TrackedBall { Pos = new global::Vector3 { X = 1.5f, Y = 2.25f }, Visibility = 1 });
+            recorder.SetRecording(true);
+            var now = DateTimeOffset.UtcNow;
+            var external = own.Clone();
+            external.Uuid = "other-B";
+            external.TrackedFrame.Balls[0].Pos.X = 3;
+            const string endpoint = "127.0.0.1:1";
+            recorder.CapturePacket(external, now, endpoint, "external", "ER");
+            var otherSource = new ExternalTrackerReadSideSnapshot(external, now, "external", "ER", "ER", "other-B", endpoint);
+            recorder.CaptureSample(() => VisionLiveDisplayRenderSnapshot.Empty with
+            {
+                SampledAt = now.AddTicks(1),
+                ExternalTrackerSnapshots = [new ExternalTrackerReadSideSnapshot(own, received, "own", "ER", "ER", "own-A", endpoint), otherSource]
+            });
+            recorder.CaptureSample(() => VisionLiveDisplayRenderSnapshot.Empty with
+            {
+                SampledAt = now.AddTicks(2),
+                ExternalTrackerSnapshots = [otherSource]
+            });
+            recorder.SetRecording(false);
+        }
+
+        var path = Assert.Single(Directory.GetFiles(folder));
+        var reader = CreateReplayReader(folder);
+        var capture = Assert.IsType<DebugCaptureReplay>(reader.ReadFile(path).Capture);
+        var sample = capture.Samples[0];
+        var ownMatch = Assert.Single(sample.Sources, source => source.DisplayName.Contains("UUID: own-A"));
+        Assert.Null(ownMatch.Sequence);
+        Assert.Null(ownMatch.Packet);
+        Assert.Equal(1500, sample.Observation.TrackedSemanticSummary!.Balls[0].XMm);
+        var externalMatch = Assert.Single(sample.Sources, source => source.DisplayName.Contains("UUID: other-B"));
+        Assert.NotNull(externalMatch.Sequence);
+
+        await using var services = CreateDiagnosticsServices(reader, new FieldCanvasScript());
+        await using var page = new ReplayPageRenderer(services);
+        await page.Dispatcher.InvokeAsync(async () =>
+        {
+            await page.Show();
+            await page.Select(path);
+            await page.SelectSource("own");
+            var displayed = page.Read();
+            Assert.Contains("自チーム表示標本：ER（ER / UUID: own-A）", displayed.Text);
+            Assert.Contains("ER（own / UUID: own-A / 送信元: 127.0.0.1:1）：対応なし", displayed.Text);
+            Assert.Equal(["1500", "2250"], Assert.Single(displayed.BallRows)[1..]);
+            await page.SelectSource(externalMatch.SelectionKey);
+            Assert.Equal(["3000", "2250"], Assert.Single(page.Read().BallRows)[1..]);
+            await page.SelectSource("own");
+            await page.Next();
+            Assert.Contains("自チーム表示標本（この標本には記録なし）", page.Read().Text);
+            Assert.Empty(page.Read().BallRows);
+        });
+    }
+
     /// <summary>同じ表示で前後のボタンを続けて押しても、標本番号は先頭と末尾の範囲内に保たれます。</summary>
     [Fact]
     public async Task RepeatedStepFromSameRenderStaysWithinSamples()
@@ -507,6 +568,14 @@ public sealed partial class DebugCaptureArchiveTests
                 .Single(e => e.Any(f => HasAttribute(f, "aria-label", "Diagnostics log file")));
             Assert.Contains(picker, f => HasAttribute(f, "value", path));
             return DispatchEventAsync(Handler(picker, "onchange"), null, new ChangeEventArgs { Value = path });
+        }
+
+        public Task SelectSource(string source)
+        {
+            var picker = Elements(Frames(root), "select")
+                .Single(e => e.Any(f => HasAttribute(f, "aria-label", "表示元")));
+            Assert.Contains(picker, f => HasAttribute(f, "value", source));
+            return DispatchEventAsync(Handler(picker, "onchange"), null, new ChangeEventArgs { Value = source });
         }
 
         public Task Next()
