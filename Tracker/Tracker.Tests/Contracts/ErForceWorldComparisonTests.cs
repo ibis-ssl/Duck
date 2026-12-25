@@ -188,7 +188,7 @@ public sealed class ErForceWorldComparisonTests
         Assert.Equal(plain.Sink.Bytes.Select(Convert.ToHexString),shadow.Sink.Bytes.Select(Convert.ToHexString));
     }
 
-    /// <summary>未適用候補の距離が不明な比較例外でも、既存公開配信を停止させない。</summary>
+    /// <summary>未適用候補が加わった後も比較世界を更新し、比較有無で既存配信が一致する。</summary>
     [Fact]
     public void UndefinedCandidateDistanceCannotStopPublication()
     {
@@ -208,7 +208,9 @@ public sealed class ErForceWorldComparisonTests
                 input.Coordinator.PublishPeriodic();
             }
         }
-        Assert.Contains("未適用球",shadow.Engine.BallWorldComparisonFailure);
+        Assert.Null(shadow.Engine.BallWorldComparisonFailure);
+        var snapshot = Assert.IsType<BallWorldComparisonSnapshot>(shadow.Engine.LatestBallWorldComparison);
+        Assert.Equal(6, snapshot.Ball.Candidates.Single(c => c.Id == snapshot.Ball.PrimaryId).ObservationCount);
         Assert.Equal(plain.Sink.Bytes.Select(Convert.ToHexString),shadow.Sink.Bytes.Select(Convert.ToHexString));
         Assert.NotEmpty(shadow.Sink.Bytes);
     }
