@@ -1,0 +1,87 @@
+# Duck #305 / #413：ER-Force球追跡 C#移植の接続設計レビュー
+
+対象：Duck main `8b23f6396c985183dcaa8544466a5adfe1c83fef`（#416統合後）／ ER-Force framework `9814d05763a426f24e5bb134ad7ae2607c64b71e`。以下は設計レビューの結論と検証計画であり、製品への変更・統合の実績ではない。
+
+## 1. 方針と接続順
+
+初版はER-ForceのC++実装と同等のC#移植を目標とする。独立照合済みの候補寿命・選択、地上運動、動的CameraInfo、不可視幾何、時刻・自カメラ空フレームを再利用する。地上の低速リセットまで一体照合済み。接触を伴う状態更新、飛行・着地、実際のworld連携は残件。定期周期方式を既定とした現在の公開設定と実装経路は保持し、未完成の移植は別の内部状態で検証する。単独の地上フィルターへの差し替えは、飛行が関連付けを決める原実装と異なる。
+
+```mermaid
+flowchart TD
+    IN["生Vision・Geometry／記録受信時刻"] --> OLD["現行TrackerEngine／現行出力を維持"]
+    IN --> Q["受信順キュー・共通観測時計"]
+    G["動的CameraInfo・BallModel"] --> W
+    Q --> W["周期World Session：失効後、パケット順に処理"]
+    W --> R["ロボット状態（観測時刻・候補別）"]
+    R --> B["球候補：地上＋接触＋飛行を一体化"]
+    B --> S["周期選択：球→優先カメラ→ロボット→球"]
+    R --> S
+    S --> SNAP["同一tickの確定snapshot"]
+    SNAP --> COMP["シャドー照合／独立検証"]
+    OLD --> COMP
+    COMP -. "全機能検証・採用判断後" .-> OUT["既存DTO／公開プロトコル"]
+```
+
+- 周期開始時に失効処理し、同じ受信順のパケットごとにロボット更新→球更新→信頼度更新を行う。二つの時刻を混同せず、#414の受信時計と#415の周期失効を共用する。球のないパケットも処理する。
+- 候補毎の過去／現在のロボット状態を内部から照会できる境界を設ける。公開用に選ばれたロボットDTOだけでは、観測時刻での近傍ドリブラーや接触の照会を再現できない。
+- Geometryの寸法・線のみでなくカメラ校正情報、球モデル（飛行・跳ね返り係数）を保持する。寸法が同じ更新も反映する。プロファイル切替・Geometryリセット時は内部状態を現行契約に沿って独立に破棄する。
+- 原実装のworld照会には状態更新が含まれる。一周期に一度だけ状態を進め、同一tickの参照は確定snapshotから返す。球を後置で更新するだけの接続や、現行のコピー上での純粋な投影とは区別する。
+
+## 2. 実装の差と依存
+
+| 論点 | 現在のDuck | ER-Forceと移植に必要な境界 |
+|---|---|---|
+| 受信・周期 | [Coordinator](https://github.com/ibis-ssl/Duck/blob/8b23f6396c985183dcaa8544466a5adfe1c83fef/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L90-L103)／[更新](https://github.com/ibis-ssl/Duck/blob/8b23f6396c985183dcaa8544466a5adfe1c83fef/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L205-L216)、[周期ロボット入力](https://github.com/ibis-ssl/Duck/blob/8b23f6396c985183dcaa8544466a5adfe1c83fef/Tracker/Tracker.Core/Engine/TrackerEngine/PeriodicRobotObservations.cs#L9-L36) は球を空にしたロボット専用キュー。 | [tracker::process](https://github.com/robotics-erlangen/framework/blob/9814d05763a426f24e5bb134ad7ae2607c64b71e/src/amun/processor/tracking/tracker.cpp#L84-L159) は失効後に受信順でロボットと球を更新。球専用に後からまとめ処理する構成を避ける。 |
+| カメラと候補 | [周期投影](https://github.com/ibis-ssl/Duck/blob/8b23f6396c985183dcaa8544466a5adfe1c83fef/Tracker/Tracker.Core/Engine/TrackerEngine/PeriodicProjection.cs#L12-L37)、[ロボット選択](https://github.com/ibis-ssl/Duck/blob/8b23f6396c985183dcaa8544466a5adfe1c83fef/Tracker/Tracker.Core/Engine/RobotTracking/RobotTrackingPipeline.cs#L51-L68) は現行球のSourceCameraIdsから優先カメラを選択しコピー投影。 | [worldState](https://github.com/robotics-erlangen/framework/blob/9814d05763a426f24e5bb134ad7ae2607c64b71e/src/amun/processor/tracking/tracker.cpp#L238-L282) は最良球→カメラ→ロボット→球の順、[bestBallFilter](https://github.com/robotics-erlangen/framework/blob/9814d05763a426f24e5bb134ad7ae2607c64b71e/src/amun/processor/tracking/tracker.cpp#L188-L236) は候補を並べ替え、履歴・ヒステリシスを持つ。 |
+| Geometry | [Geometry](https://github.com/ibis-ssl/Duck/blob/8b23f6396c985183dcaa8544466a5adfe1c83fef/Tracker/Tracker.Core/Engine/TrackerEngine/Geometry.cs#L31-L52) は公開用寸法・線・弧を構成。 | [updateCamera](https://github.com/robotics-erlangen/framework/blob/9814d05763a426f24e5bb134ad7ae2607c64b71e/src/amun/processor/tracking/tracker.cpp#L332-L345) は校正座標・焦点距離を保持し座標系と単位を変換。[共有モデル](https://github.com/robotics-erlangen/framework/blob/9814d05763a426f24e5bb134ad7ae2607c64b71e/src/amun/processor/tracking/abstractballfilter.h#L88-L108) に動的CameraInfoとBallModel。 |
+| 観測と寿命 | [球更新](https://github.com/ibis-ssl/Duck/blob/8b23f6396c985183dcaa8544466a5adfe1c83fef/Tracker/Tracker.Core/Engine/TrackerEngine/BallTracking.cs) と[フレーム確定](https://github.com/ibis-ssl/Duck/blob/8b23f6396c985183dcaa8544466a5adfe1c83fef/Tracker/Tracker.Core/Engine/TrackerEngine/FrameCommit.cs#L105-L195) はカメラ毎カルマン、クラスタ、識別・イベントを運用。 | [trackBallDetections](https://github.com/robotics-erlangen/framework/blob/9814d05763a426f24e5bb134ad7ae2607c64b71e/src/amun/processor/tracking/tracker.cpp#L486-L565) は校正、過密検出、近傍ロボット、候補移動と空観測を処理。[候補失効](https://github.com/robotics-erlangen/framework/blob/9814d05763a426f24e5bb134ad7ae2607c64b71e/src/amun/processor/tracking/tracker.cpp#L365-L424) は未成熟・複数0.1秒、安定1秒、不可視可否で10秒。 |
+| 接触・飛行 | [Contact](https://github.com/ibis-ssl/Duck/blob/8b23f6396c985183dcaa8544466a5adfe1c83fef/Tracker/Tracker.Core/Engine/TrackerEngine/Contact.cs)・[Kick](https://github.com/ibis-ssl/Duck/blob/8b23f6396c985183dcaa8544466a5adfe1c83fef/Tracker/Tracker.Core/Engine/TrackerEngine/Kick.cs)・[BallLeftField](https://github.com/ibis-ssl/Duck/blob/8b23f6396c985183dcaa8544466a5adfe1c83fef/Tracker/Tracker.Core/Engine/TrackerEngine/BallLeftField.cs) は公開用派生イベント。 | [BallTracker](https://github.com/robotics-erlangen/framework/blob/9814d05763a426f24e5bb134ad7ae2607c64b71e/src/amun/processor/tracking/balltracker.cpp#L25-L174) は地上と飛行の両候補に入力し飛行優先で関連付け、出力を選ぶ。[VisionFrame](https://github.com/robotics-erlangen/framework/blob/9814d05763a426f24e5bb134ad7ae2607c64b71e/src/amun/processor/tracking/abstractballfilter.h#L35-L56) は面積・時刻・カメラ・最寄りRobotInfoを保持。[ロボット状態](https://github.com/robotics-erlangen/framework/blob/9814d05763a426f24e5bb134ad7ae2607c64b71e/src/amun/processor/tracking/robotfilter.cpp#L403-L429) には中心・ドリブラー・速度・角速度等が含まれる。 |
+| 不可視・復帰 | 現行周期投影は速度維持と可視性減衰。 | [地上接触](https://github.com/robotics-erlangen/framework/blob/9814d05763a426f24e5bb134ad7ae2607c64b71e/src/amun/processor/tracking/ballgroundcollisionfilter.cpp#L337-L370) の交差・ドリブル復帰と観測誤差、[空フレーム／出力](https://github.com/robotics-erlangen/framework/blob/9814d05763a426f24e5bb134ad7ae2607c64b71e/src/amun/processor/tracking/ballgroundcollisionfilter.cpp#L545-L663) の低速・影・3回目リセット・衝突を含む。飛行中も地上側入力を維持し、[飛行推定](https://github.com/robotics-erlangen/framework/blob/9814d05763a426f24e5bb134ad7ae2607c64b71e/src/amun/processor/tracking/ballflyfilter.cpp#L515-L632) と[跳ね返り](https://github.com/robotics-erlangen/framework/blob/9814d05763a426f24e5bb134ad7ae2607c64b71e/src/amun/processor/tracking/ballflyfilter.cpp#L639-L803) を揃える。 |
+| 出力契約 | [TrackedBallState](https://github.com/ibis-ssl/Duck/blob/8b23f6396c985183dcaa8544466a5adfe1c83fef/Tracker/Tracker.Core/Model/TrackedBallState.cs)／[TrackerFrame](https://github.com/ibis-ssl/Duck/blob/8b23f6396c985183dcaa8544466a5adfe1c83fef/Tracker/Tracker.Core/Model/TrackerFrame.cs) はID、可視性、品質、主球・イベント等を持つ。[PacketGenerator](https://github.com/ibis-ssl/Duck/blob/8b23f6396c985183dcaa8544466a5adfe1c83fef/Tracker/Tracker.Core/Proto/TrackerPacketGenerator.cs) は単位や公開契約を変換する。 | [SSL出力](https://github.com/robotics-erlangen/framework/blob/9814d05763a426f24e5bb134ad7ae2607c64b71e/src/amun/gamecontroller/sslvisiontracked.cpp#L61-L77) はworldに球が存在する場合に出力し、通常球でもvisibilityはTODOで欠落する。欠落を0・無効と扱う根拠はない。現行可視性失効とクローン候補寿命を二重適用しない。 |
+
+現行設計の根拠：[エンジン詳細](https://github.com/ibis-ssl/Duck/blob/8b23f6396c985183dcaa8544466a5adfe1c83fef/Tracker/Design/Core/Details/tracker-core-engine-detail-design.md#L37-L75)／[派生イベント等](https://github.com/ibis-ssl/Duck/blob/8b23f6396c985183dcaa8544466a5adfe1c83fef/Tracker/Design/Core/Details/tracker-core-engine-detail-design.md#L421-L443)、[公開方式](https://github.com/ibis-ssl/Duck/blob/8b23f6396c985183dcaa8544466a5adfe1c83fef/Tracker/Design/RuntimeHost/tracker-publication-modes.md)、[ロボット比較](https://github.com/ibis-ssl/Duck/blob/8b23f6396c985183dcaa8544466a5adfe1c83fef/Tracker/Design/Core/Details/tracker-robot-comparison.md)。現行の集約・主球・履歴・イベントの契約を維持し、移植の採用時に必要なID・品質・可視性の対応は仕様に明記する。旧球イベントを新候補にそのまま付け替えることは避ける。
+
+## 3. 最少のPR構成と検証条件
+
+Issue #413に紐づく親PRで管理し、次の3段を小さな子PRにまとめて統合する。第1・2段は互いの純粋部品を検証しながら並行できる。第3段の既定切替は全機能の独立照合完了と親の採用判断まで待つ。
+
+| 段階 | 成果物／合格条件 |
+|---|---|
+| 1. 基礎部品・入力境界 | 独立照合済み部品と観測/校正アダプターを隔離実装。現行設定、既定出力、公開DTOに変化0。 |
+| 2. 残機能 | 接触、低速リセット、飛行・着地を原実装と比較。C++対C#の候補系列／成熟・失効／カメラ／地上・飛行選択／状態を同一入力・事前設定した許容値で比較する。関連付けと出力を両方確認する。 |
+| 3. 周期Worldへの接続 | 受信順での一体更新と出力アダプターをシャドー接続。後述の固定窓・既存試験と公開契約を満たし、残差を原因別に記録。既定変更はこの段階の最後に判断する。 |
+
+### 検証順序
+
+1. C++基準の純粋単体照合：100/200/1000/10000msの境界、校正変更・未校正・重複、カメラ切替、一眼／両眼欠測、影の3空フレームと低速リセット、接触／回転／ドリブル、飛行／跳ね返り／着地。候補ID系列、選択、時刻、存在、XY/Z・速度を照合し、tickの二重更新と未来観測を0とする。指令の無いログは指令無しで照合し、指令ありを推定して補完しない。
+2. 現行経路の回帰：A–L、10分実機記録、2024二眼固定ログ、JO2026固定5窓の現行出力をシャドー追加前後で同一に保つ。GeometryReset、プロファイル切替、ID/イベント重複、BallTracking、Kick/Contact、BallLeftField、PacketGenerator、PeriodicPublicationの契約を再確認する。10分ログにも少数の球検出があるため、無球条件の評価は該当区間を抽出する。
+3. 新旧・ER比較：JO2026の全記録長10/30/50/70/90%固定窓、各4秒助走＋40秒評価、元Geometry前置は評価外とする。type4の原受信順とtype5の記録ER-FORCE出力を使用。±15ms受信時刻最近傍と、同一入力が確認できる公式再生の1/3ms範囲を分離する。球の存在不一致、XY/Z、速度、飛び、カメラ、空観測を区間ごとに評価し、集約値だけで採否を決めない。保存済みのA–Lと10分・2024二眼の同じ条件も再評価する。
+4. 記録ERの原点出力を真値と見なさない。2024二眼の既知4格子、+77.694176〜77.724176秒ではDuckと生Visionの近傍、ER原点の差が6m超。連続5追跡フレームの球位置・速度が0、次フレームで復帰し、visibility欠落は通常球と共通。原点の意味と同一球性は未確認。採用判断には公式の同一入力照合と現行出力契約の検証を要求する。
+
+### 現時点で未検証
+
+接触／低速リセット／飛行を含む全系列のC#同等性、実worldへの統合、既定変更後の公開DTO互換性、実機での動作、2024原点の意味。既報の独立照合を基礎とするが、本レビューでは新規実装・再生・PR更新は行っていない。固定原実装にないDuck独自の公開仕様を意図的に残す場合、差の意味と合格条件を実装差として明記する。
+
+
+## 4. 基礎部品の照合結果（2026-12-25）
+
+固定 ER-Force `9814d057` の元関数とC#試作の比較。実Eigenによる独立確認まで実施した範囲を示す。
+
+| 調査 | 比較件数 | 結果 |
+|---|---:|---|
+| 地上運動／候補状態 | 316,011数値・1,518状態 | スケール誤差1e-10以下、状態一致 |
+| 動的CameraInfo・距離順位 | 2,824出力＋独自11境界 | 一致 |
+| 不可視幾何 | 9,644出力＋独自17境界 | 一致 |
+| 空フレーム・時刻・候補寿命 | 4,345出力＋独自19境界 | 一致（地上出力を注入） |
+| 地上運動・幾何・時刻の接続 | 82,916数値・4,352状態 | 最大スケール誤差1.84182e-13、状態一致。追加11状態・342数値も一致 |
+
+候補と関連付けの一体実験、接触・飛行、製品接続は後続の結果を追記する。上記は製品の変更前に行った調査／試作であり、現行の既定動作は変えていない。スケール誤差は `abs(ER-C#)/(1+abs(ER))`。
+
+### 子PR一覧（試作・実装）
+
+親PR作成時点では未登録。子PRを作成したら、採用・見送り・理由をここに記録する。
+
+### 調査記録
+
+- [#416：実機・JOログ比較および実Eigenでの地上運動の照合](https://github.com/ibis-ssl/Duck/pull/416#issuecomment-8057519869)
+- この文書の第1〜4節：製品接続の設計と、独立照合済みの基礎試作。
