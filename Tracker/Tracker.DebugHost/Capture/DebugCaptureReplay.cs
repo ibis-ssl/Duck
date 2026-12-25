@@ -90,7 +90,12 @@ public sealed class DebugCaptureReplay
                     if (capture is not null) capture.Settings = data.Clone();
                     break;
                 case "vision":
-                    vision.Observe(data, utc);
+                    if (viewer)
+                    {
+                        if (!data.TryGetProperty("payload", out var payload) || payload.ValueKind != JsonValueKind.String ||
+                            !payload.TryGetBytesFromBase64(out _)) throw new InvalidDataException("生 Vision のバイト列が不正です。");
+                    }
+                    else vision.Observe(data, utc);
                     break;
                 case "tracker":
                     var snapshot = DebugCaptureValidation.ReadExact<TrackerPacketSnapshotRecord>(data);
@@ -133,7 +138,7 @@ public sealed class DebugCaptureReplay
                         (frame is not null && (frame.Balls is null || frame.Robots is null ||
                             frame.Balls.Any(b => b is null) || frame.Robots.Any(r => r is null))) ||
                         observation.RenderTickId != data.GetProperty("renderTickId").GetInt64() ||
-                        (!viewer && observation.RenderFrameNumber != frame?.FrameNumber))
+                        (viewer ? observation.RenderFrameNumber != observation.TrackedSemanticSummary?.TrackedFrameNumber : observation.RenderFrameNumber != frame?.FrameNumber))
                         throw new InvalidDataException("診断標本と描画フレームが一致しません。");
                     if (frame is not null)
                     {

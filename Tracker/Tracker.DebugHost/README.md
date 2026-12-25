@@ -90,21 +90,9 @@ dotnet run --project Tracker/Tracker.DebugHost --no-launch-profile -- \
 
 #### CaptureOn の再生・比較
 
-[単一の MCAP から録画設定を復元する設計](../Design/DebugHost/capture-on-recording-design.md) は新形式の仕様です。以下は現在の複数ファイルでの操作です。
+ライブ画面で「録画を開始」、終了時に「録画を停止して保存」を押します。完成した `<prefix>-<UTC時刻>-<ID>.mcap` を別端末の録画フォルダにコピーし、`/diagnostics` で選びます。この1本から受信設定、時刻付きの標本、Vision と公式 Tracker の座標を確認できます。配信元は名前・UUID・送信元で区別します。外部 Tracker 内部の計算設定は「未提供」として表示します。
 
-- 以下の再生位置の変更と比較操作は CaptureOn 用です。過去の `CaptureOn` 記録情報が示す診断ログ本体がなくても、対応する `diagnostics-samples.jsonl` があれば、その内容を表示できます。旧形式へ新しい診断ログは書き込みません。
-- 上部の timeline scrubber をドラッグすると、選択中の再生時点が連続的に切り替わります
-- 左側の replay timeline でログ行を時系列にスクロールできます
-- 新規キャプチャーでは `diagnostics-samples.jsonl` の選択中の採取記録から `Vision Input` と `ibis tracker` のボール・ロボットを描画します。`*.render-snapshots.jsonl.gz` は旧形式の表示やフィールド形状などの補助情報として扱い、新規記録の物体表示の代わりには使いません。
-- 左右の `Field` 見出し行で `Field source` を `Vision Input`、`ibis tracker`、`External`、`Unknown`、source label から選択できます。`Field source` には曖昧な `All` は含めず、ログ変更時は左 `Vision Input` / 右 `ibis tracker` に戻ります。
-- 新規キャプチャーの `External` / `Unknown` / source label の `Field source` は、`tracker-snapshot-alignment.jsonl` の保存時対応表を優先し、選択中の diagnostics sample tick に対応する tracker snapshot、またはその時点以前の latest-before snapshot を描画します。対応付けがない旧形式では、外部トラッカーの時刻対応は非対応または「正確な対応を保証しない推定」として表示します。
-- 右側で選択行の未加工入力と追跡結果について、ボール、ロボット、観測フレーム / 追跡フレームの情報を比較できます
-- キャプチャーの診断ログを選ぶと、`Settings` から capture metadata に保存された定義済みの設定プロファイルと解決済みの設定を確認できます
-- キャプチャーの診断ログとトラッカーパケットの snapshot sidecar が揃っている場合は、折り畳み可能な `Tracker Comparison` 表示領域で自前トラッカーと外部トラッカーの差分を確認できます
-- `Tracker Comparison` 表示領域の表示元の絞り込みは `All`、`External`、`Own`、`Unknown`、source label ごとで切り替えられます。通常確認では `External` または対象の表示元名を選び、新規キャプチャーでは保存済みの alignment sidecar に対応する外部トラッカーのスナップショットと比較します。対応付けがない既存キャプチャーで最も近い時刻を使う場合は「正確な対応を保証しない推定」として表示されます。
-- 新規キャプチャーの replay timeline は `diagnostics-samples.jsonl` の採取時系列を使います。`Tracker Comparison` は tracker packet snapshot と alignment sidecar を外部トラッカーの比較用に索引化し、選択中の diagnostics sample tick に対応する tracker snapshot を参照します。再生位置や再生時点を変更しても外部トラッカーの補助ファイルを全件再読込せず、100MB を超える補助ファイルでも再生位置の変更ごとの I/O と解析量がファイルサイズに比例しない構成を維持します。
-- 再生操作部は従来どおり `Play`、`Fast Forward`、`Stop` のアイコンボタン配置です。速度選択側には `等倍速` と可変の `早送り倍率` 操作部を小さく表示します。`4x` / `16x` / `64x` は固定上限ではなくあらかじめ決めた倍率を数値入力へ入れる補助ボタンです。`等倍速` は全再生時点を逐次描画せず、毎秒 30 回相当の表示更新で実時間の経過に対応する最新の再生時点へ追従します。早送り倍率の選択中に `Play` を押した場合は `等倍速` へ戻さず、選択中倍率の `Fast Forward` として開始します。`Fast Forward` は再生時点を間引かず収録時の受信時刻差と倍率で進み、64x 超の倍率も正規化やタイマーの下限によって 64x 相当に制限しないことを動作条件にします。
-- 表示領域には、diagnostics sample sidecar、`tracker-packet-snapshots.jsonl`、alignment sidecar の状態と記録 / 省略 / エラー件数、選択中の replay timeline の位置番号 / 時刻、diagnostics sample tick の番号、比較状態、対応規則、source role / source label、source key / 送信元の通信アドレスと通信ポート、スナップショット側の追跡フレームの番号、自前 / 対応付け済みスナップショットの時刻と時刻差、ボール / ロボット、受信データの元のバイト列を復元できるかが表示されます。
+旧形式は従来どおりセッションフォルダ一式から読み込めます。形式と保存失敗時の扱いは[手動録画の仕様](../Design/DebugHost/capture-on-recording-design.md)を参照してください。
 
 ## API
 
@@ -143,7 +131,7 @@ Aspire の比較構成では AppHost が `VisionReceiver:PacketCapture:Directory
 
 SSL-Vision から受信した UDP パケットを、protobuf デコード前のバイト列として `jsonl.gz` に保存します。各行には `receivedAt`、送信元の通信アドレスと通信ポート、受信データを Base64 で符号化した文字列が入るため、後から同じ順序で `SSL_WrapperPacket` に戻してトラッカーへ再投入できます。デコードに失敗したパケットも保存対象です。
 
-キャプチャーを開始すると、`<prefix>-<timestamp>-<guid>` という CaptureOn の session folder を作り、その中に共通のファイル名部分を使い、次の補助ファイルも作成します。
+以下は旧セッションを読み戻すためのファイル構成です。現在の手動録画は同じ受信結果を専用 MCAP に収録します。
 
 - `<prefix>-<timestamp>-<guid>.jsonl.gz`: パケットキャプチャーの本体
 - `<prefix>-<timestamp>-<guid>.metadata.json`: キャプチャー時の `Tracker` 設定と解決済みの設定プロファイル
@@ -252,7 +240,7 @@ dotnet run --project Tracker/Tracker.CaptureReplay/Tracker.CaptureReplay.csproj 
 
 テスト用のソースコードから直接扱う場合は `VisionPacketCaptureFile.ReadRecords(path)` で読み戻し、各記録の `ParsePacket()` を `TrackerCoordinator.ProcessPacket(packet, record.ReceivedAt)` または `TrackerEngine.Update(...)` へ順番に渡すことで再生できます。
 
-### CaptureOn 比較ログの手動検証
+### 旧形式の CaptureOn 比較ログの手動検証
 
 CaptureOn 比較ログを手動で確認する場合は、次の順に証跡を残します。
 

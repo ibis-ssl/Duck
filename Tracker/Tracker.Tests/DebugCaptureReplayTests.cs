@@ -39,13 +39,11 @@ public sealed partial class DebugCaptureArchiveTests
             Assert.Null(result.Error);
             var replay = Assert.IsType<DebugCaptureReplay>(result.Capture);
             Assert.Equal("fast", replay.Settings.GetProperty("appliedProfile").GetString());
-            Assert.Equal(.85, replay.Settings.GetProperty("profiles").GetProperty("fast").GetProperty("robotTracker").GetProperty("gate").GetDouble());
-            Assert.Equal(.70, replay.Settings.GetProperty("runtimeOverrides").GetProperty("robotTracker").GetProperty("gate").GetDouble());
-            Assert.Equal(.70, replay.Settings.GetProperty("engine").GetProperty("robotTracker").GetProperty("gate").GetDouble());
+            Assert.Equal(JsonValueKind.Null, replay.Settings.GetProperty("externalTrackerSettings").ValueKind);
             Assert.Equal(.75, replay.BallGate);
             Assert.Equal([0, 1, 2], replay.Samples.Select(s => s.Observation.SampleIndex).ToArray());
             Assert.Equal([10d, 20d, 30d], replay.Samples.Select(s => s.Observation.RawSemanticSummary!.Balls[0].XMm).ToArray());
-            Assert.Equal([0d, 10d, 20d], replay.Samples.Select(s => s.Frame!.Balls[0].XMm).ToArray());
+            Assert.All(replay.Samples, s => Assert.Null(s.Frame));
             Assert.Equal(["first", "first", "first"], replay.Samples.Select(s => Assert.Single(s.Geometry!.Field.FieldLines).Name).ToArray());
             var sample = replay.Samples[0];
             Assert.False(sample.Geometry!.Field.HasBoundaryWidthGoalLine);
@@ -53,12 +51,11 @@ public sealed partial class DebugCaptureArchiveTests
             Assert.NotNull(source.Sequence);
             Assert.Equal(7u, source.Packet!.Frame!.FrameNumber);
             Assert.Null(Assert.Single(sample.Sources, s => s.Packet is null).Sequence);
-            Assert.Single(TrackerDifferenceCalculator.Calculate(sample.Frame!, source.Packet.Frame, replay.BallGate).Balls.Matches);
-            Assert.Empty(TrackerDifferenceCalculator.Calculate(sample.Frame!, source.Packet.Frame, .5).Balls.Matches);
+            Assert.Equal(.6f, Assert.Single(source.Packet.Frame.Balls).Pos.X);
             var html = await RenderDiagnostics(reader);
             Assert.Contains("Settings：fast", html);
             Assert.Contains("診断標本 1 / 3", html);
-            Assert.Contains("対応ボール 1 個", html);
+            Assert.Contains("外部計算設定", html);
             Assert.Contains("対応なし", html);
             Assert.Contains("ER（external / UUID: a / 送信元: 127.0.0.1:1）", html);
             Assert.Contains("ER（external / UUID: a / 送信元: 127.0.0.1:2）", html);
@@ -92,12 +89,12 @@ public sealed partial class DebugCaptureArchiveTests
         var first = reader.ReadFile(path);
         Assert.Null(first.Error);
         var a = Assert.IsType<DebugCaptureReplay>(first.Capture);
-        Assert.Equal(.63, a.Settings.GetProperty("engine").GetProperty("robotTracker").GetProperty("gate").GetDouble());
+        Assert.Equal(.63, a.BallGate);
         Assert.Equal([10d, 20d], a.Samples.Select(s => s.Observation.RawSemanticSummary!.Balls[0].XMm).ToArray());
         var second = reader.ReadFile(path);
         Assert.Null(second.Error);
         var b = Assert.IsType<DebugCaptureReplay>(second.Capture);
-        Assert.Equal(.78, b.Settings.GetProperty("engine").GetProperty("robotTracker").GetProperty("gate").GetDouble());
+        Assert.Equal(.78, b.BallGate);
         Assert.Equal([1010d, 1020d, 1030d], b.Samples.Select(s => s.Observation.RawSemanticSummary!.Balls[0].XMm).ToArray());
     }
 
@@ -111,7 +108,7 @@ public sealed partial class DebugCaptureArchiveTests
     [InlineData("other-payload")]
     public void ReplayMatchesOnlyTheExactExternalFrameRecordedBeforeOrAfterTheSample(string order)
     {
-        var (recorder, _) = Create();
+        var recorder = Create();
         using (recorder)
         {
             recorder.SetRecording(true);
@@ -177,7 +174,7 @@ public sealed partial class DebugCaptureArchiveTests
     [Fact]
     public void AbandonedCaptureWithDeferredAlignmentLeavesOnlyItsPartialRecording()
     {
-        var (recorder, _) = Create();
+        var recorder = Create();
         using (recorder)
         {
             recorder.SetRecording(true);
@@ -191,123 +188,6 @@ public sealed partial class DebugCaptureArchiveTests
         }
 
         Assert.EndsWith(".mcap.partial", Assert.Single(Directory.GetFiles(folder)));
-    }
-
-    /// <summary>追跡フレームの元観測を、任意項目の未設定と明示 0 を区別して復元します。</summary>
-    [Theory]
-    [InlineData("absent")]
-    [InlineData("only-area-absent")]
-    [InlineData("explicit-zero")]
-    public void PortableCapturePreservesSourceDetectionPresence(string presence)
-    {
-        var expected = CreateSourceDetection(presence);
-        var original = RecordFixture(samples: 1, detection: expected);
-        var directory = Directory.CreateDirectory(Path.Combine(folder, "elsewhere")).FullName;
-        var copy = Path.Combine(directory, "moved.mcap");
-        File.Copy(original, copy);
-
-        var result = CreateReplayReader(directory).ReadFile(copy);
-
-        Assert.Null(result.Error);
-        Assert.Equal(copy, Assert.Single(Directory.GetFiles(directory)));
-        var actual = Assert.Single(Assert.Single(result.Capture!.Samples).Frame!.SourceDetections);
-        Assert.Equal(expected.SourceFrameNumber, actual.SourceFrameNumber);
-        Assert.Equal(expected.Balls.Select(b => b.ToByteString()).ToArray(), actual.Balls.Select(b => b.ToByteString()).ToArray());
-        Assert.Equal(expected.RobotsYellow.Select(r => r.ToByteString()).ToArray(), actual.RobotsYellow.Select(r => r.ToByteString()).ToArray());
-        Assert.Equal(expected.RobotsBlue.Select(r => r.ToByteString()).ToArray(), actual.RobotsBlue.Select(r => r.ToByteString()).ToArray());
-    }
-
-    /// <summary>カメラ・時刻が別の生パケットや復号不能な受信は、保存済み元観測の代用にしません。</summary>
-    [Theory]
-    [InlineData("other-identity")]
-    [InlineData("duplicate-first")]
-    [InlineData("duplicate-last")]
-    public void ReplayMatchesSourceDetectionOnlyAgainstItsOwnVisionIdentity(string variant)
-    {
-        var source = CreateSourceDetection("absent");
-        var different = CreateSourceDetection("explicit-zero");
-        byte[][] vision = variant switch
-        {
-            "duplicate-first" => [VisionDatagram(source), VisionDatagram(different)],
-            "duplicate-last" => [VisionDatagram(different), VisionDatagram(source)],
-            _ => [VisionDatagram(different, cameraId: 4),
-                VisionDatagram(different, eventTimestampNs: 7_010_000_000), [0]]
-        };
-        var path = RecordFixture(samples: 1, detection: source, vision: vision);
-
-        var result = CreateReplayReader(folder).ReadFile(path);
-
-        Assert.Null(result.Error);
-        var restored = Assert.Single(Assert.Single(result.Capture!.Samples).Frame!.SourceDetections);
-        Assert.False(Assert.Single(restored.Balls).HasArea);
-    }
-
-    /// <summary>確定後または確定と同じミリ秒の生 Vision は、元観測を否定する根拠にしません。</summary>
-    [Theory]
-    [InlineData(-2)]
-    [InlineData(0)]
-    public void LaterOrAmbiguousVisionDoesNotReplaceCommittedSource(int processingOffsetMs)
-    {
-        var source = CreateSourceDetection("absent");
-        var later = CreateSourceDetection("explicit-zero");
-        later.Balls[0].X = 28;
-        var path = RecordFixture(samples: 1, detection: source, vision: [VisionDatagram(later)], processingOffsetMs: processingOffsetMs);
-
-        var result = CreateReplayReader(folder).ReadFile(path);
-
-        Assert.Null(result.Error);
-        var ball = Assert.Single(Assert.Single(Assert.Single(result.Capture!.Samples).Frame!.SourceDetections).Balls);
-        Assert.Equal(15, ball.X);
-        Assert.False(ball.HasArea);
-    }
-
-    /// <summary>再生できない内容は完成名にせず、失敗した録画を終了した後に新規録画できます。</summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void UnreplayableSampleCannotBePublished(bool missingCoordinate)
-    {
-        var (r, _) = Create();
-        using var recorder = r;
-        recorder.SetRecording(true);
-        var path = Assert.Single(Directory.GetFiles(folder, "*.mcap.partial"));
-        var t = DateTimeOffset.UtcNow;
-        var detection = CreateSourceDetection("absent");
-        if (missingCoordinate)
-        {
-            detection.Balls[0].ClearX();
-        }
-        else
-        {
-            var other = CreateSourceDetection("absent");
-            other.Balls[0].X += 1;
-            recorder.Capture(VisionDatagram(other), new IPEndPoint(IPAddress.Loopback, 10006), t);
-        }
-
-        var snapshot = VisionLiveDisplayRenderSnapshot.Empty;
-        recorder.CaptureSample(() => snapshot with
-        {
-            SampledAt = t,
-            TrackedSnapshot = new TrackedSnapshot(new TrackerFrame
-            {
-                FrameNumber = 1,
-                SourceDetections = [detection],
-                ProcessedAtNs = t.AddMilliseconds(2).ToUnixTimeMilliseconds() * 1_000_000L
-            }, t, "default", 0, 0)
-        });
-
-        Assert.Throws<InvalidDataException>(() => recorder.SetRecording(false));
-        Assert.Empty(Directory.GetFiles(folder, "*.mcap"));
-        Assert.Equal(path, Assert.Single(Directory.GetFiles(folder, "*.mcap.partial")));
-        var failed = File.ReadAllBytes(path);
-        Assert.Throws<InvalidDataException>(() => recorder.SetRecording(false));
-        recorder.EndWithoutSaving();
-        recorder.SetRecording(true);
-        recorder.SetRecording(false);
-
-        Assert.Equal(failed, File.ReadAllBytes(path));
-        var complete = Assert.Single(Directory.GetFiles(folder, "*.mcap"));
-        Assert.NotNull(CreateReplayReader(folder).ReadFile(complete).Capture);
     }
 
     /// <summary>同じ表示で前後のボタンを続けて押しても、標本番号は先頭と末尾の範囲内に保たれます。</summary>
@@ -352,38 +232,18 @@ public sealed partial class DebugCaptureArchiveTests
     [InlineData("version")]
     [InlineData("missing-setting")]
     [InlineData("duplicate-settings")]
-    [InlineData("units")]
     [InlineData("wrong-id")]
     [InlineData("counts")]
     [InlineData("bad-reference")]
     [InlineData("missing-coordinates")]
-    [InlineData("missing-frame")]
     [InlineData("missing-x")]
     [InlineData("missing-geometry-x")]
-    [InlineData("detection-missing-coordinate")]
-    [InlineData("detection-missing-presence")]
-    [InlineData("detection-contradictory-presence")]
-    [InlineData("detection-required-absent")]
-    [InlineData("detection-optional-flip")]
-    [InlineData("detection-optional-flip-sent")]
     [InlineData("vision-missing-payload")]
     [InlineData("vision-non-base64")]
     [InlineData("source-payload-disagrees")]
-    [InlineData("sample-render-disagrees")]
     [InlineData("no-data-crc")]
     [InlineData("no-summary-crc")]
     [InlineData("no-crcs")]
-    [InlineData("camera-arrival-missing-engine")]
-    [InlineData("camera-arrival-missing-profile")]
-    [InlineData("camera-arrival-wrong-type")]
-    [InlineData("camera-arrival-disagreement")]
-    [InlineData("unknown-engine-field")]
-    [InlineData("missing-engine-required")]
-    [InlineData("unknown-mode")]
-    [InlineData("overrides-disagree")]
-    [InlineData("positive-gate-disagrees")]
-    [InlineData("effective-visibility-outside-range")]
-    [InlineData("effective-half-life-disagrees")]
     [InlineData("missing-completion")]
     [InlineData("partial")]
     [InlineData("crc")]
@@ -484,7 +344,7 @@ public sealed partial class DebugCaptureArchiveTests
             await page.Next();
             var initial = page.Read();
             Assert.Contains("診断標本 2 / 19", initial.Text);
-            Assert.Equal(.61, page.ReadAppliedRobotGate());
+            Assert.Contains("0.61 m", initial.Text);
             Assert.True(initial.Field);
             Assert.Equal(["1020", "0"], Assert.Single(initial.BallRows)[1..]);
 
@@ -529,22 +389,6 @@ public sealed partial class DebugCaptureArchiveTests
         Assert.Equal(File.ReadAllBytes(source), File.ReadAllBytes(path));
     }
 
-    /// <summary>新規録画では先行配信の有効・無効を明示値として読み戻します。</summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void NewRecordingPreservesExplicitCameraArrivalMode(bool publishOnCameraArrival)
-    {
-        var path = RecordFixture(samples: 1, publishOnCameraArrival: publishOnCameraArrival);
-        var result = CreateReplayReader(folder).ReadFile(path);
-        Assert.Null(result.Error);
-        var replay = Assert.IsType<DebugCaptureReplay>(result.Capture);
-        Assert.Single(replay.Samples);
-        Assert.Equal(publishOnCameraArrival, replay.Settings.GetProperty("engine").GetProperty("publishOnCameraArrival").GetBoolean());
-        Assert.Equal(publishOnCameraArrival, replay.Settings.GetProperty("profiles").GetProperty("fast")
-            .GetProperty("engine").GetProperty("publishOnCameraArrival").GetBoolean());
-    }
-
     // 記録側と読み戻し側には異なる保存先・ポートを与え、比較距離と幾何は実際の記録から取得する。
     private static TrackerDiagnosticsLogReader CreateReplayReader(string directory, Func<string, Stream>? openMcap = null) => new(
         Options.Create(new VisionReceiverOptions { Port = 12222, PacketCapture = new() { DirectoryPath = directory } }),
@@ -587,13 +431,11 @@ public sealed partial class DebugCaptureArchiveTests
     }
 
     private string RecordFixture(int samples, TrackerSourceDetectionFrame? detection = null, byte[][]? vision = null,
-        int processingOffsetMs = 2, bool publishOnCameraArrival = true, double robotGate = .70, int rawBallOffsetMm = 0)
+        int processingOffsetMs = 2, bool publishOnCameraArrival = true, double robotGate = .75, int rawBallOffsetMm = 0)
     {
-        var (recorder, profiles) = Create(publishOnCameraArrival: publishOnCameraArrival);
+        var recorder = Create(ballGate: robotGate);
         using (recorder)
         {
-            profiles.RequestProfileSwitch("fast", runtimeOverrides: new TrackerRuntimeOverrides
-                { RobotTracker = new() { Gate = robotGate } });
             recorder.SetRecording(true);
             var t = DateTimeOffset.UtcNow;
             foreach (var datagram in vision ?? (detection is null ? [] : [VisionDatagram(detection)]))
@@ -620,13 +462,7 @@ public sealed partial class DebugCaptureArchiveTests
                     SampledAt = time, RenderTickId = i, ExternalTrackerSnapshots = [source, source with { RemoteEndpoint = "127.0.0.1:2" }],
                     ComparisonSnapshot = empty.ComparisonSnapshot with { Geometry = geometry },
                     RawSnapshot = empty.RawSnapshot with { AggregateDetection = VisionAggregateDetectionSnapshot.Empty with
-                        { Balls = [new SSL_DetectionBall { X = rawBallOffsetMm + 10 * (1 + i), Confidence = 1 }] } },
-                    TrackedSnapshot = new TrackedSnapshot(new TrackerFrame
-                    {
-                        FrameNumber = (uint)i, Balls = [new TrackedBallState { XMm = 10 * i }],
-                        ProcessedAtNs = t.AddMilliseconds(processingOffsetMs).ToUnixTimeMilliseconds() * 1_000_000L,
-                        SourceDetections = detection is null ? [] : [detection]
-                    }, time, "fast", 0, 0)
+                        { Balls = [new SSL_DetectionBall { X = rawBallOffsetMm + 10 * (1 + i), Confidence = 1 }] } }
                 });
             }
             recorder.SetRecording(false);
@@ -662,9 +498,9 @@ public sealed partial class DebugCaptureArchiveTests
             var data = row["data"]!;
             var seq = (uint)row["sequence"]!;
             var topic = kind;
-            if (seq == 0 && fault == "version") data["schemaVersion"] = 2;
-            if (kind == "manifest" && fault == "version-both") data["schemaVersion"] = 2;
-            if (seq == 1 && fault == "missing-setting") data["effective"]!.AsObject().Remove("ballVisibilityHalfLifeSeconds");
+            if (seq == 0 && fault == "version") data["schemaVersion"] = 99;
+            if (kind == "manifest" && fault == "version-both") data["schemaVersion"] = 99;
+            if (seq == 1 && fault == "missing-setting") data.AsObject().Remove("settingsScope");
             if (kind == "sample" && fault == "missing-x") data["rawSemanticSummary"]!["balls"]![0]!.AsObject().Remove("xMm");
             if (kind == "render" && fault == "missing-geometry-x") data["geometry"]!["field"]!["fieldLines"]![0]!["p1"]!.AsObject().Remove("x");
             if (kind == "render" && fault.StartsWith("detection-", StringComparison.Ordinal))

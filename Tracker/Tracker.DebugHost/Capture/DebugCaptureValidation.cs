@@ -206,6 +206,7 @@ internal static class DebugCaptureValidation
 
     /// <summary>録画形式の必須設定と実効値の整合性を検査します。</summary>
     /// <param name="s">録画中の設定行。</param>
+    /// <param name="version">設定を記録した形式の版。</param>
     /// <exception cref="InvalidDataException">設定値が録画の契約と一致しません。</exception>
     internal static void CheckSettings(JsonElement s, int version = 2)
     {
