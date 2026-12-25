@@ -33,7 +33,7 @@ internal sealed record GroundBallWorldSnapshot(long QueryNs, int? PrimaryId, int
 
 /// <summary>
 /// ER-Force の地上・飛行球比較専用セッション。現行 TrackerEngine の公開経路からは未接続。
-/// 地上接触と飛行を含み、実製品の世界照会は後続の比較範囲とする。
+/// 地上接触と飛行を含み、比較Worldからも呼び出す。
 /// </summary>
 /// <param name="rollingDeceleration">共有する転がり減速度の大きさ（m/s²）。</param>
 /// <param name="xyDamping">跳ね返り後の平面速度倍率（比較既定0.60）。</param>
@@ -50,6 +50,12 @@ internal sealed class ErForceGroundBallSession(float rollingDeceleration, float 
     private int? desiredRobotCamera;
     private GroundBallWorldSnapshot? lastWorld;
 
+    /// <summary>今周期に候補の観測時計が逆行するため比較対象外とした球パケット数。</summary>
+    internal int SkippedBackwardsPackets { get; private set; }
+
+    /// <summary>観測時の球処理に必要なカメラ校正が登録済みかを返す。</summary>
+    internal bool IsCalibrated(int cameraId) => cameras.TryGet(cameraId, out _);
+
     /// <summary>受信した完全なカメラ校正を比較状態へ反映する。</summary>
     /// <param name="geometry">Vision の Geometry。</param>
     internal void UpdateGeometry(SSL_GeometryData geometry) => cameras.Update(geometry);
@@ -58,11 +64,12 @@ internal sealed class ErForceGroundBallSession(float rollingDeceleration, float 
     /// <param name="packet">受信した Vision パケット。</param>
     /// <param name="sourceNs">復元観測時刻（ns）。</param>
     /// <param name="processingDelayNs">Vision 内の処理遅延（ns）。</param>
-    internal void Enqueue(SSL_WrapperPacket packet, long sourceNs, long processingDelayNs)
+    /// <param name="region">受信時の観測領域。null は全領域。</param>
+    internal void Enqueue(SSL_WrapperPacket packet, long sourceNs, long processingDelayNs, TrackerObservationRegion? region = null)
     {
         if (packet.Geometry is { } geometry) UpdateGeometry(geometry);
         if (packet.Detection is { } frame)
-            received.Enqueue(BallInput.Capture(frame, sourceNs, processingDelayNs));
+            received.Enqueue(BallInput.Capture(frame, sourceNs, processingDelayNs) with { Region = region });
     }
 
     /// <summary>比較候補、校正、待ち行列、カメラ時計と確定結果を初期化する。</summary>
@@ -76,6 +83,7 @@ internal sealed class ErForceGroundBallSession(float rollingDeceleration, float 
         current = null;
         desiredRobotCamera = null;
         lastWorld = null;
+        SkippedBackwardsPackets = 0;
     }
 
     /// <summary>
@@ -85,11 +93,12 @@ internal sealed class ErForceGroundBallSession(float rollingDeceleration, float 
     /// <param name="observationRobots">受信パケットの観測時に対応する機体列を返す関数。</param>
     /// <param name="worldRobots">希望カメラに対応する世界照会時の機体列を返す関数。</param>
     /// <param name="inRegion">観測領域の条件。null は全領域。</param>
+    /// <param name="guardCrossCameraClock">候補観測時計の逆行が起こる球パケットを分離して計数する比較世界の境界。</param>
     /// <returns>同一周期で一度確定した主球と候補の比較結果。</returns>
     internal GroundBallWorldSnapshot Advance(long queryNs,
         Func<BallPacket, IReadOnlyList<BallRobotPose>> observationRobots,
         Func<int?, IReadOnlyList<BallRobotPose>> worldRobots,
-        Predicate<BallDetection>? inRegion = null)
+        Predicate<BallDetection>? inRegion = null, bool guardCrossCameraClock = false)
     {
         if (lastWorld?.QueryNs == queryNs) return lastWorld;
         if (lastWorld is { } previous && queryNs < previous.QueryNs)
@@ -97,13 +106,21 @@ internal sealed class ErForceGroundBallSession(float rollingDeceleration, float 
         if (received.Any(packet => packet.SourceNs > queryNs))
             throw new InvalidOperationException("比較周期より未来の観測は別途受信時刻を確認します。");
 
+        SkippedBackwardsPackets = 0;
         Expire(queryNs);
         while (received.TryDequeue(out var packet))
         {
             if (packet.SourceNs <= lastCameraTimes.GetValueOrDefault(packet.CameraId)) continue;
             var robots = observationRobots(packet);
             if (cameras.TryGet(packet.CameraId, out _))
-                Associate(packet, BallInput.Observations(packet, robots, inRegion));
+            {
+                var observations = BallInput.Observations(packet, robots, detection =>
+                    (packet.Region?.Contains(detection.RawXmm, detection.RawYmm) ?? true) && (inRegion?.Invoke(detection) ?? true));
+                if (guardCrossCameraClock && observations.Length > 0 && candidates.Any(candidate => candidate.HasObservationAfter(packet.SourceNs)))
+                    SkippedBackwardsPackets++;
+                else
+                    Associate(packet, observations);
+            }
             foreach (var candidate in candidates) candidate.RefreshConfidence();
             lastCameraTimes[packet.CameraId] = packet.SourceNs;
         }
