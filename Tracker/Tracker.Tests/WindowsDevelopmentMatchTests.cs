@@ -794,10 +794,11 @@ public sealed class WindowsDevelopmentMatchTests
     public async Task ComposeObservationRequiresScoresForPostGameBeforeSendingEndGame(bool hasScores)
     {
         var calls = new List<string>();
+        using var completion = new CancellationTokenSource();
         var referee = new QueueRefereeCommandSource(calls,
             NormalSecondHalfStop(100, null, null, 400_000), NormalSecondHalfStop(101, null, null, 400_000),
             hasScores ? PostGamePacket(102, 10, 8) : PostGameWithoutScores(102),
-            hasScores ? PostGamePacket(103, 10, 8) : PostGameWithoutScores(103));
+            hasScores ? PostGamePacket(103, 10, 8) : PostGameWithoutScores(103)) { CancelOnDrain = completion };
         var apiResponses = new Queue<string>([
             LifecycleApiJson("NORMAL_SECOND_HALF", "0s", null, null),
             LifecycleApiJson("POST_GAME", "0s", hasScores ? 10u : null, hasScores ? 8u : null),
@@ -807,15 +808,34 @@ public sealed class WindowsDevelopmentMatchTests
         var control = new ComposeBoundaryControlClient(EndGameContinuation(null, null));
         var fixture = new RefereeDriverFixture(new NoCommandSource(), control, observations);
 
-        var result = await fixture.ContinueMatchUntilPostGameAsync(
-            new(Referee.Types.Command.NormalStart, 9, YellowTeamName: "ibis-yellow", Stage: Referee.Types.Stage.NormalSecondHalf,
-                PacketTimestamp: 99), TimeSpan.FromMilliseconds(300), CancellationToken.None);
+        try
+        {
+            var termination = fixture.ContinueMatchUntilPostGameAsync(
+                new(Referee.Types.Command.NormalStart, 9, YellowTeamName: "ibis-yellow", Stage: Referee.Types.Stage.NormalSecondHalf,
+                    PacketTimestamp: 99), TimeSpan.FromMinutes(1), completion.Token);
+            if (hasScores)
+            {
+                var result = await termination.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.True(result.IsSuccess);
+                Assert.Equal(RefereeMatchTerminationCause.Unknown, result.Cause);
+                Assert.Equal(103ul, result.LastSnapshot.PacketTimestamp);
+                Assert.False(completion.IsCancellationRequested);
+            }
+            else
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                    () => termination.WaitAsync(TimeSpan.FromSeconds(5)));
+                Assert.True(completion.IsCancellationRequested);
+            }
 
-        Assert.Equal(hasScores, result.IsSuccess);
-        Assert.Equal(hasScores ? RefereeMatchTerminationCause.Unknown : RefereeMatchTerminationCause.MaximumDuration,
-            result.Cause);
-        Assert.Empty(control.Actions);
-        Assert.False(control.ValidatedAfterInitialOutput);
+            Assert.Equal(["udp:100", "api", "udp:101", "api", "udp:102", "api", "udp:103", "api"], calls);
+            Assert.Empty(control.Actions);
+            Assert.False(control.ValidatedAfterInitialOutput);
+        }
+        finally
+        {
+            completion.Cancel();
+        }
     }
 
     /// <summary>送信直前の再判定で得点のない試合終了を受理しないこと。</summary>
