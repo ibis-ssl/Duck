@@ -41,7 +41,7 @@ git submodule update --init -- SslProto/src/external/ssl-game-controller SslProt
 
 ### Tracker.DebugHost
 
-外部への送信を避けて推定結果を画面で確認する場合は、専用のループバック宛先でRuntimeHostを起動し、別の端末でDebugHostを起動します。
+外部への送信を避けて推定結果を画面で確認する場合は、専用のループバック宛先でRuntimeHostを起動し、別のターミナルでDebugHostを起動します。
 
 ```bash
 dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profile sim --Tracker:Profiles:sim:Publish:MulticastAddress=127.0.0.1 --Tracker:Profiles:sim:Publish:Port=11012
