@@ -241,7 +241,7 @@ public sealed partial class DebugCaptureArchiveTests
             await page.SelectSource("own");
             var displayed = page.Read();
             Assert.Contains("自チーム表示標本：ER（ER / UUID: own-A）", displayed.Text);
-            Assert.Contains("ER（own / UUID: own-A / 送信元: 127.0.0.1:1）：対応なし", displayed.Text);
+            Assert.Contains("対応なし", page.ReadAlignment("ER（own / UUID: own-A / 送信元: 127.0.0.1:1）"));
             Assert.Equal(["1500", "2250"], Assert.Single(displayed.BallRows)[1..]);
             await page.SelectSource(externalMatch.SelectionKey);
             Assert.Equal(["3000", "2250"], Assert.Single(page.Read().BallRows)[1..]);
@@ -570,6 +570,9 @@ public sealed partial class DebugCaptureArchiveTests
             return DispatchEventAsync(Handler(picker, "onchange"), null, new ChangeEventArgs { Value = path });
         }
 
+        /// <summary>再生画面で表示元を選び、変更イベントを送ります。</summary>
+        /// <param name="source">表示元の選択キー。</param>
+        /// <returns>描画更新を待機する処理。</returns>
         public Task SelectSource(string source)
         {
             var picker = Elements(Frames(root), "select")
@@ -604,6 +607,12 @@ public sealed partial class DebugCaptureArchiveTests
             return (string.Concat(frames.Select(Text)), frames.Any(f => HasAttribute(f, "type", "range")),
                 frames.Any(f => HasAttribute(f, "aria-label", "SSL-Vision field")), ballRows);
         }
+
+        /// <summary>指定した配信元の対応行を取得します。</summary>
+        /// <param name="name">対応表の配信元表示名。</param>
+        /// <returns>配信元と対応状態を含む行の文字列。</returns>
+        public string ReadAlignment(string name) => Assert.Single(Elements(Frames(root), "p")
+            .Select(p => string.Concat(p.Select(Text))), text => text.Contains(name, StringComparison.Ordinal));
 
         public double ReadAppliedRobotGate()
         {
