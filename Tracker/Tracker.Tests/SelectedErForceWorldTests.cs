@@ -14,7 +14,7 @@ using Tracker.RuntimeHost;
 namespace Tracker.Tests;
 
 /// <summary>起動時選択の受信・時計・周期公開・録画の契約を実データ型で検証する。</summary>
-public sealed class SelectedErForceWorldTests
+public sealed partial class SelectedErForceWorldTests
 {
     /// <summary>通常は追加設定なしで動き、選択モデルは明示値を要求する。</summary>
     [Fact]

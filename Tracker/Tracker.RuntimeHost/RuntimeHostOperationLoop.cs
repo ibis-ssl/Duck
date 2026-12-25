@@ -139,15 +139,10 @@ public sealed partial class RuntimeHostOperationLoop
     /// <summary>実行中の設定を確認し、起動時選択の変更は再起動の必要性を記録する。</summary>
     private void ApplyLiveSettings()
     {
-        if (liveHostOptions is not null)
+        if (trackerCoordinator.UsesSelectedWorld)
         {
-            try
-            {
-                var host = liveHostOptions.CurrentValue;
-                if ((host.TrackingWorld == TrackerWorldMode.ErForce) != trackerCoordinator.UsesSelectedWorld)
-                    selectedSettingsReloadRequiresRestart = true;
-            }
-            catch (OptionsValidationException) { selectedSettingsReloadRequiresRestart = true; }
+            CheckSelectedLiveSettings();
+            return;
         }
         var observed = liveOptions?.CurrentValue;
         if (observed is null || ReferenceEquals(observed, lastObservedOptions))
@@ -156,17 +151,6 @@ public sealed partial class RuntimeHostOperationLoop
         }
 
         lastObservedOptions = observed;
-        if (trackerCoordinator.UsesSelectedWorld)
-        {
-            try
-            {
-                var selectedTarget = RuntimeTrackerConfigurationResolver.Resolve(observed, resolvedOptions.EngineSettings.ObservationRegion,
-                    new RuntimeHostOptions { TrackingWorld = TrackerWorldMode.ErForce });
-                selectedSettingsReloadRequiresRestart |= !TrackerRuntimeResolvedOptionsComparer.AreResolvedOptionsEquivalent(appliedOptions, selectedTarget);
-            }
-            catch (Exception) { selectedSettingsReloadRequiresRestart = true; }
-            return;
-        }
         var target = RuntimeTrackerConfigurationResolver.Resolve(observed, resolvedOptions.EngineSettings.ObservationRegion);
         // The tracking enable switch remains a startup constraint.
         target = new TrackerRuntimeResolvedOptions

@@ -10,6 +10,28 @@ public sealed partial class RuntimeHostOperationLoop
     /// <summary>選択済み設定が再起動を必要とするか示す。</summary>
     internal bool SelectedSettingsReloadRequiresRestart => selectedSettingsReloadRequiresRestart;
 
+    /// <summary>選択設定の読取と解決を検査し、読取障害や変更時も起動設定を保持する。</summary>
+    private void CheckSelectedLiveSettings()
+    {
+        try
+        {
+            var host = liveHostOptions?.CurrentValue;
+            if (host is not null && (host.TrackingWorld != TrackerWorldMode.ErForce || host.PublicationMode != TrackerPublicationMode.Periodic
+                || host.OperationLoopIntervalMilliseconds != packetBuffer.SelectedIntervalMilliseconds))
+                selectedSettingsReloadRequiresRestart = true;
+            var tracker = liveOptions?.CurrentValue;
+            if (tracker is null || ReferenceEquals(tracker, lastObservedOptions)) return;
+            var target = RuntimeTrackerConfigurationResolver.Resolve(tracker, resolvedOptions.EngineSettings.ObservationRegion,
+                new RuntimeHostOptions { TrackingWorld = TrackerWorldMode.ErForce });
+            selectedSettingsReloadRequiresRestart |= !TrackerRuntimeResolvedOptionsComparer.AreResolvedOptionsEquivalent(appliedOptions, target);
+            lastObservedOptions = tracker;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or FormatException or OverflowException or Microsoft.Extensions.Options.OptionsValidationException)
+        {
+            selectedSettingsReloadRequiresRestart = true;
+        }
+    }
+
     /// <summary>録画開始印に使う選択世界の現在世代。</summary>
     internal long SelectedWorldGeneration => trackerCoordinator.SelectedWorldGeneration;
 

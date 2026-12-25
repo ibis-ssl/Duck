@@ -16,6 +16,9 @@ public sealed partial class RuntimeVisionPacketBuffer
     /// <summary>選択FIFOを用いる起動設定。</summary>
     internal bool SelectedWorld => selectedWorld;
 
+    /// <summary>起動時に固定した選択周期（ms）。</summary>
+    internal int SelectedIntervalMilliseconds => operationIntervalMilliseconds;
+
     /// <summary>受信直後に採取する、調停と共通の単調時計。</summary>
     internal TimeProvider Clock => clock;
 
