@@ -71,6 +71,17 @@ public sealed partial class TrackerEngine
 
         internal long NextArrival() => ++arrivals;
 
+        internal void Expire(long currentNs)
+        {
+            foreach (var (key, track) in tracks.ToArray())
+            {
+                track.Expire(currentNs);
+                if (track.HasCandidates) continue;
+                tracks.Remove(key);
+                observedAt?.Remove(key);
+            }
+        }
+
         internal void Clear()
         {
             firstQueryNs = 0;
@@ -106,10 +117,9 @@ public sealed partial class TrackerEngine
                 Read(frame.RobotsBlue, TrackerTeam.Blue);
                 Read(frame.RobotsYellow, TrackerTeam.Yellow);
                 // 今回の出力で位置を更新する前に、全機体の判定を終える。列挙順で結果を変えない。
-                foreach (var track in tracks.Values)
-                {
-                    track.Expire(frame.EventTimestampNs);
-                }
+                if (!receiveOrdered)
+                    foreach (var track in tracks.Values)
+                        track.Expire(frame.EventTimestampNs);
                 if (rejectNearbyIds)
                 {
                     foreach (var (key, sample) in samples)

@@ -91,9 +91,10 @@ public sealed partial class TrackerCoordinator
     {
         lock (gate)
         {
-            if (!periodicPublication || elapsedMinusVisionNs is not long offset || engine is not TrackerEngine tracker ||
-                snapshotStore.GetSnapshot().LatestFrame is not { } observation) return;
+            if (!periodicPublication || engine is not TrackerEngine tracker) return;
             var elapsed = ElapsedNs(clock.GetTimestamp());
+            tracker.AdvancePeriodicRobots(elapsed, currentSettings);
+            if (elapsedMinusVisionNs is not long offset || snapshotStore.GetSnapshot().LatestFrame is not { } observation) return;
             var query = checked(elapsed - offset);
             if (query < observation.DataTimestampNs || query <= lastQueryNs) return;
             var frame = tracker.ProjectFrame(observation, query, elapsed, ++periodicFrameNumber, currentSettings);

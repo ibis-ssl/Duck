@@ -71,6 +71,7 @@ public sealed partial class TrackerEngine
         lastAnnouncedBallFrame = null;
         pendingPrimaryBallId = null;
         periodicRobots = null;
+        periodicDetections.Clear();
         periodicCameraTimes.Clear();
         cameraBallTrackStates.Clear();
         latestBallContactStates.Clear();
