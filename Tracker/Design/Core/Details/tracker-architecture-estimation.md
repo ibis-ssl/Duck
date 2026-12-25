@@ -337,3 +337,9 @@ ER-Force の動作と照合するための地上・飛行球候補を `Tracker.C
 4. 今回の比較用観測だけの変更によりBlue11の世界出力は固定元と一致した一方、局所観測時照会の29候補イベントの時計・待ち行列・状態差は残り、照会逆行診断30件が残る。したがって世界出力の照合結果を全内部状態・全実機条件の同等性と同一視しない。照会側の変更は別途必要性を確認する。
 
 固定根拠：[機体の関連付け](https://github.com/robotics-erlangen/framework/blob/9814d05763a426f24e5bb134ad7ae2607c64b71e/src/amun/processor/tracking/tracker.cpp#L567-L630)、[候補の観測適用・将来予測](https://github.com/robotics-erlangen/framework/blob/9814d05763a426f24e5bb134ad7ae2607c64b71e/src/amun/processor/tracking/robotfilter.cpp#L64-L118)、[時間差と共分散](https://github.com/robotics-erlangen/framework/blob/9814d05763a426f24e5bb134ad7ae2607c64b71e/src/amun/processor/tracking/robotfilter.cpp#L132-L250)、[観測追加](https://github.com/robotics-erlangen/framework/blob/9814d05763a426f24e5bb134ad7ae2607c64b71e/src/amun/processor/tracking/robotfilter.cpp#L389-L396)。参照コードやログは製品に含めず、既存の独立C#の数学・状態遷移を利用する。
+
+### 比較世界を選択公開する場合
+
+[選択の起動・受信・時計契約](../../RuntimeHost/tracker-publication-modes.md#追跡世界の選択)に従い、独立比較世界と同じ候補・機体・接触・飛行処理を選択時の唯一の追跡状態として用いる。通常世界の球・ロボット追跡や `ProjectFrame` は選択時に計算しない。通常世界を変更することなく選択用の受信・周期入口から既存 `ErForceWorldComparison` を進める。受信は初期化済みwrapperを順次検査し、既存のGeometry寸法判定、校正、カメラ受理時計、復元時刻とFIFOの責務を共有する。同一周期に一度だけ確定し、複数の公開参照は値スナップショットから返す。比較用の受理済み逆行、分離、照会逆行、死活診断も維持する。ER-Forceで未実装の指令・帰還補正を旧方式で混ぜることは今回の選択範囲に含めない。
+
+既存比較APIのシャドー検証は従来どおり使える。選択公開は内部比較の既定値を使う経路ではなく、明示プロファイルの物理モデルで初期化する。既知の非有限・負高さを比較内部の数値状態として保存し、[選択公開境界](tracker-architecture-contracts.md#er-force周期世界を選択した場合)で区別する。リセット時に入力待機列・旧世界・校正・候補状態を更新する条件は[受信と時計の仕様](../../RuntimeHost/tracker-publication-modes.md#追跡世界の選択)を使う。通常の既定と比較試験の構成を変更することは今回の範囲外である。
