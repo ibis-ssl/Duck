@@ -238,6 +238,51 @@ public sealed class ErForceBallFlightTests
         Assert.Empty(afterLimit.Candidates);
     }
 
+    /// <summary>有効飛行時も未来の別カメラ待機を子に継承せず、飛行選択と原時刻の観測順を維持する。</summary>
+    [Fact]
+    public void PendingFutureOtherCameraRetainsFlightAssociation()
+    {
+        var session=new ErForceGroundBallSession(.33f);
+        session.UpdateGeometry(Geometry());
+        var direct=new ErForceBallGroundCandidate(1,Sample(0),Cameras(),new(.33f));
+        GroundBallWorldSnapshot snapshot=null!;
+        for(var i=0;i<=34;i++)
+        {
+            var sample=Sample(i);
+            snapshot=Tick(session,sample);
+            direct.Enqueue(sample);
+            direct.Apply(sample.SourceNs+1_000_000);
+            if(direct.IsFlying) _=direct.QueryFlight(sample.SourceNs+1_000_000);
+        }
+        Assert.NotNull(snapshot.PrimaryFlight);
+        var before=Assert.Single(snapshot.Candidates);
+        var future=Sample(36,0);
+        var earlier=Sample(35,1);
+        direct.Enqueue(future);
+        Assert.False(direct.BlocksClockAssociation(earlier.SourceNs,earlier.CameraId));
+        direct.Apply(earlier.SourceNs);
+        Assert.Equal(-1,direct.ChooseGroundObservation([earlier]));
+        Assert.Equal(0,direct.ChooseObservation([earlier]));
+        foreach(var sample in new[]{future,earlier})
+        {
+            var frame=new SSL_DetectionFrame{CameraId=(uint)sample.CameraId,TCapture=sample.CaptureNs!.Value*1e-9,TSent=sample.CaptureNs.Value*1e-9};
+            frame.Balls.Add(new SSL_DetectionBall{X=sample.Position.Y*1000,Y=-sample.Position.X*1000,Confidence=1,PixelX=0,PixelY=0});
+            session.Enqueue(new SSL_WrapperPacket{Detection=frame},sample.SourceNs,0);
+        }
+        snapshot=session.Advance(future.SourceNs+1_000_000,_=>[Robot],_=>[Robot],guardCrossCameraClock:true);
+        Assert.Equal(0,session.SkippedBackwardsPackets);
+        Assert.NotNull(snapshot.PrimaryFlight);
+        var parent=snapshot.Candidates.Single(c=>c.CameraId==0);
+        var child=snapshot.Candidates.Single(c=>c.CameraId==1);
+        Assert.Equal(parent.LineageId,child.LineageId);
+        Assert.Equal(1,child.ObservationCount);
+        Assert.Equal(1,child.PendingCount);
+        Assert.Equal(before.LastAppliedNs,child.LastAppliedNs);
+        Assert.Equal(before.Flight.ShotCount,child.Flight.ShotCount);
+        Assert.Equal(future.SourceNs,parent.LastAppliedNs);
+        Assert.True(child.Flight.Arcs.Count>0);
+    }
+
     /// <summary>軌道の着地時刻と跳ね後の係数は観測済み状態を変えずに計算する。</summary>
     [Fact]
     public void ArcBounceUsesStrictTimeAndModelCoefficients()

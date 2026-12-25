@@ -122,6 +122,10 @@ internal sealed class ErForceBallGroundCandidate
 
     /// <summary>確定済みまたは待機中の観測に指定時刻より新しいものがあるかを確認する。</summary>
     internal bool HasObservationAfter(long timeNs) => LastAppliedNs > timeNs || pending.Count > 0 && pending.Last().SourceNs > timeNs;
+    /// <summary>確定・生成時刻が未来、または自カメラ待ち行列への逆行追記になる関連付けを識別する。</summary>
+    internal bool BlocksClockAssociation(long timeNs, int incomingCamera) =>
+        InitialNs > timeNs || LastAppliedNs > timeNs || motion.LastObservationNs > timeNs ||
+        PrimaryCamera == incomingCamera && HasObservationAfter(timeNs);
 
     /// <summary>照会時刻までの受理観測を順に適用する。</summary>
     /// <param name="queryNs">候補の更新時刻（ns）。</param>
