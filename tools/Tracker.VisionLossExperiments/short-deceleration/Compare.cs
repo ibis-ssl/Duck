@@ -32,6 +32,7 @@ var settings = document.RootElement.GetProperty("ResolvedTrackerOptions").GetPro
 var options = new TrackerRuntimeResolvedOptions { Enabled = true, EngineSettings = settings,
     PublisherOptions = new TrackerPublisherOptions { PublishUdp = false } };
 var scores = new List<Result>();
+var continuity = new List<Continuity>();
 int excluded = 0;
 for (int arg = 1; arg < args.Length; arg += 3)
 {
@@ -84,16 +85,20 @@ for (int arg = 1; arg < args.Length; arg += 3)
         var output = Find(frame);
         if (output == null) {excluded++;continue;}
         var candidate = Brake.Apply(output, h, frame.Timestamp);
+        var smooth = Brake.ApplySmooth(output, h, frame.Timestamp);
         // 実際のprotobufを往復し、対象以外の全フィールドと非発動時のバイト列も比較する。
-        var changed = frame.Clone();
-        int index = frame.Robots.IndexOf(output);
-        changed.Robots[index] = candidate;
-        var wire = TrackedFrame.Parser.ParseFrom(changed.ToByteArray());
-        if (!wire.Robots[index].Equals(candidate)) throw new InvalidDataException("changed robot");
-        if (ReferenceEquals(candidate, output) && !wire.ToByteArray().SequenceEqual(frame.ToByteArray()))
-            throw new InvalidDataException("inactive wire changed");
-        wire.Robots[index]=output;
-        if (!wire.Equals(frame)) throw new InvalidDataException("unrelated wire changed");
+        foreach (var variant in new[] { candidate, smooth })
+        {
+            var changed = frame.Clone();
+            int index = frame.Robots.IndexOf(output);
+            changed.Robots[index] = variant;
+            var wire = TrackedFrame.Parser.ParseFrom(changed.ToByteArray());
+            if (!wire.Robots[index].Equals(variant)) throw new InvalidDataException("changed robot");
+            if (ReferenceEquals(variant, output) && !wire.ToByteArray().SequenceEqual(frame.ToByteArray()))
+                throw new InvalidDataException("inactive wire changed");
+            wire.Robots[index]=output;
+            if (!wire.Equals(frame)) throw new InvalidDataException("unrelated wire changed");
+        }
         var baseline = Pos(output);
         var trial = Pos(candidate);
         var speed = Vel(output);
@@ -107,8 +112,9 @@ for (int arg = 1; arg < args.Length; arg += 3)
         var resumedHistory = new List<Point>();
         if (truth.T-at.T <= .050) resumedHistory.AddRange(history);
         resumedHistory.Add(truth);
-        var resumedTrial = recovered != null && Brake.Intervals(resumedHistory,out var resumed)
-            ? Brake.Apply(recovered,resumed,recoveryFrame!.Timestamp) : recovered;
+        var hasResumed = Brake.Intervals(resumedHistory,out var resumed);
+        var resumedTrial = recovered != null && hasResumed ? Brake.Apply(recovered,resumed,recoveryFrame!.Timestamp) : recovered;
+        var resumedSmooth = recovered != null && hasResumed ? Brake.ApplySmooth(recovered,resumed,recoveryFrame!.Timestamp) : recovered;
         double? jump = recovered == null ? null : Vec.Distance(baseline,Pos(recovered))*1000;
         double? trialJump = resumedTrial == null ? null : Vec.Distance(trial,Pos(resumedTrial))*1000;
         var observed = (truth.P-at.P)/(float)(truth.T-at.T);
@@ -116,6 +122,43 @@ for (int arg = 1; arg < args.Length; arg += 3)
             observed.Length()>h.Now.Length() ? "accelerate" : "decelerate";
         scores.Add(new Result(active,motion,Vec.Distance(baseline,truth.P)*1000,Vec.Distance(trial,truth.P)*1000,
             jump,trialJump,Vec.Distance(speed,candidateSpeed),(restoredAt-packets[target].Rx)/1e6));
+        if (recovered != null && resumedTrial != null && resumedSmooth != null)
+        {
+            // 80ms境界を同じ受信済み履歴から別に再現する。通常の復帰試験を変更しない。
+            double[]? boundary = active ? Boundary() : null;
+            continuity.Add(new Continuity(active,
+                Vec.Distance(baseline,truth.P)*1000,Vec.Distance(trial,truth.P)*1000,Vec.Distance(Pos(smooth),truth.P)*1000,
+                jump!.Value,trialJump!.Value,Vec.Distance(Pos(smooth),Pos(resumedSmooth))*1000,
+                Vec.Distance(speed,Vel(recovered)),Vec.Distance(candidateSpeed,Vel(resumedTrial)),Vec.Distance(Vel(smooth),Vel(resumedSmooth)),
+                Vel(smooth).Length()-speed.Length(), boundary));
+        }
+        double[]? Boundary()
+        {
+            var boundaryClock = new Clock();
+            var boundarySink = new Sink();
+            var boundaryTracker = new TrackerCoordinator(new TrackerEngine(),new("boundary","same-input"),options,new(),boundarySink,[],true,boundaryClock);
+            for(int j=0;j<=anchor;j++)
+            {
+                long rx=packets[j].Rx;
+                boundaryClock.T=(rx-first)/100;
+                boundaryTracker.ProcessPacket(packets[j].Packet,DateTimeOffset.UnixEpoch.AddTicks(rx/100),monotonicReceivedTimestamp:boundaryClock.T);
+            }
+            TrackedFrame? Project(double offset)
+            {
+                long rx=checked(packets[anchor].Rx+(long)Math.Round((h.Last+offset-initial.Timestamp)*1e9));
+                if(rx<packets[anchor].Rx) return null;
+                boundaryClock.T=(rx-first)/100; boundarySink.Frame=null; boundaryTracker.PublishPeriodic();
+                return boundarySink.Frame;
+            }
+            var left=Project(.079); var right=Project(.081);
+            var l=Find(left); var r=Find(right);
+            if(l==null || r==null || Math.Abs(left!.Timestamp-h.Last-.079)>1e-6 || Math.Abs(right!.Timestamp-h.Last-.081)>1e-6)
+                return null;
+            var b1=Brake.Apply(l,h,left.Timestamp); var b2=Brake.Apply(r,h,right.Timestamp);
+            var s1=Brake.ApplySmooth(l,h,left.Timestamp); var s2=Brake.ApplySmooth(r,h,right.Timestamp);
+            return [Vec.Distance(Pos(l),Pos(r))*1000, Vec.Distance(Pos(b1),Pos(b2))*1000,Vec.Distance(Pos(s1),Pos(s2))*1000,
+                Vec.Distance(Vel(l),Vel(r)),Vec.Distance(Vel(b1),Vel(b2)),Vec.Distance(Vel(s1),Vel(s2))];
+        }
         void Feed(int index,long rx)
         {
             clock.T=(rx-first)/100;
@@ -134,6 +177,26 @@ foreach(var motion in new[]{"stop","reverse","accelerate","decelerate"})
     Print("active_"+motion,scores.Where(s=>s.Active && s.Motion==motion));
 }
 Console.WriteLine($"clock_or_visibility_excluded={excluded}");
+var activeContinuity=continuity.Where(x=>x.Active).ToArray();
+Show("smooth_all",continuity);
+Show("smooth_active",activeContinuity);
+static void Show(string label,IEnumerable<Continuity> source)
+{
+    var items=source.ToArray();
+    if(items.Length==0) return;
+    double P95(IEnumerable<double> values){var x=values.Order().ToArray();return x.Length==0?double.NaN:x[(int)Math.Round((x.Length-1)*.95)];}
+    string Three(Func<Continuity,double> b,Func<Continuity,double> t,Func<Continuity,double> s)
+        =>$"{P95(items.Select(b)):F3}/{P95(items.Select(t)):F3}/{P95(items.Select(s)):F3}";
+    Console.WriteLine($"{label} n={items.Length} improved={items.Count(x=>x.SmoothError<x.BaseError)} worse={items.Count(x=>x.SmoothError>x.BaseError)} "+
+        $"error_p95_mm={Three(x=>x.BaseError,x=>x.TrialError,x=>x.SmoothError)} "+
+        $"recovery_position_p95_mm={Three(x=>x.BaseJump,x=>x.TrialJump,x=>x.SmoothJump)} "+
+        $"recovery_speed_vector_p95_mps={Three(x=>x.BaseVelocityJump,x=>x.TrialVelocityJump,x=>x.SmoothVelocityJump)} "+
+        $"max_speed_increase_mps={items.Max(x=>x.SpeedIncrease):F3}");
+    var boundary=items.Where(x=>x.Boundary!=null).Select(x=>x.Boundary!).ToArray();
+    if(boundary.Length>0)
+        Console.WriteLine($"boundary n={boundary.Length} position_step_p95_mm={string.Join("/",Enumerable.Range(0,3).Select(i=>P95(boundary.Select(v=>v[i])).ToString("F3")))} "+
+            $"velocity_step_p95_mps={string.Join("/",Enumerable.Range(3,3).Select(i=>P95(boundary.Select(v=>v[i])).ToString("F3")))}");
+}
 static Vec Pos(TrackedRobot r)=>new(r.Pos.X,r.Pos.Y);
 static Vec Vel(TrackedRobot r)=>new(r.Vel.X,r.Vel.Y);
 static void Print(string name,IEnumerable<Result> source)
@@ -151,6 +214,8 @@ static void Print(string name,IEnumerable<Result> source)
 record RecordedPacket(long Rx, SSL_WrapperPacket Packet);
 record struct Point(double T,Vec P);
 record struct Intervals(double Oldest,double Last,Vec Old,Vec Previous,Vec Now,double RecentDt,double PreviousDt);
+record Continuity(bool Active,double BaseError,double TrialError,double SmoothError,double BaseJump,double TrialJump,double SmoothJump,
+    double BaseVelocityJump,double TrialVelocityJump,double SmoothVelocityJump,double SpeedIncrease,double[]? Boundary);
 record Result(bool Active,string Motion,double Base,double Trial,double? Jump,double? TrialJump,double SpeedChange,double Delay);
 sealed class Clock : TimeProvider
 {
@@ -200,6 +265,28 @@ static class Brake
         trial.Vel.Y=direction.Y*(float)Math.Max(0,speed-decel*dt);
         return trial;
     }
+    // 40–80 msで補正量を滑らかにゼロへ戻す。速度の補正は位置補正の時間微分を用いる。
+    internal static TrackedRobot ApplySmooth(TrackedRobot robot,Intervals h,double query)
+    {
+        double dt=query-h.Last;
+        if(dt>=.080) return robot;
+        var original=Apply(robot,h,query);
+        if(ReferenceEquals(robot,original) || dt<=.040) return original;
+        double x=(dt-.040)/.040;
+        double weight=1-x*x*(3-2*x), derivative=-6*x*(1-x)/.040;
+        double speed=new Vec(robot.Vel.X,robot.Vel.Y).Length();
+        double decel=2*(h.Previous.Length()-h.Now.Length())/(h.RecentDt+h.PreviousDt);
+        double braking=Math.Min(dt,speed/decel);
+        double removed=decel*braking*(dt-.5*braking);
+        double speedCorrection=weight*Math.Min(speed,decel*dt)+derivative*removed;
+        var direction=Vec.Normalize(new Vec(robot.Vel.X,robot.Vel.Y));
+        var result=robot.Clone();
+        result.Pos.X-=(float)(weight*removed)*direction.X;
+        result.Pos.Y-=(float)(weight*removed)*direction.Y;
+        result.Vel.X-=(float)speedCorrection*direction.X;
+        result.Vel.Y-=(float)speedCorrection*direction.Y;
+        return result;
+    }
     internal static void SelfTest()
     {
         var robot=new TrackedRobot { Pos=new(){X=1,Y=2},Vel=new(){X=1,Y=0},Orientation=.3f };
@@ -221,7 +308,14 @@ static class Brake
         Check(Math.Abs(trial-.96f)<Math.Abs(baseline-.96f), "future stops");
         Check(Math.Abs(trial-.93f)<Math.Abs(baseline-.93f), "future reverses");
         Check(Math.Abs(trial-1.03f)>Math.Abs(baseline-1.03f), "future accelerates");
-        Console.WriteLine("self-test: 12/12");
+        Check(ApplySmooth(robot,h,.18).Equals(Apply(robot,h,.18)),"same in first 40ms");
+        Check(ReferenceEquals(robot,ApplySmooth(robot,h,.231)),"unchanged after 80ms");
+        var atBoundary=ApplySmooth(robot,h,.22999999);
+        Check(Math.Abs(atBoundary.Pos.X-robot.Pos.X)<1e-6 && Math.Abs(atBoundary.Vel.X-robot.Vel.X)<1e-5,"smooth boundary");
+        var p0=ApplySmooth(robot,h,.20999); var p1=ApplySmooth(robot,h,.21001); var v=ApplySmooth(robot,h,.21);
+        Check(Math.Abs((p1.Pos.X-p0.Pos.X)/.00002+robot.Vel.X-v.Vel.X)<.005,"position correction derivative");
+        Check(ReferenceEquals(robot,ApplySmooth(robot,h with { Old=h.Previous },.21)),"smooth inactive");
+        Console.WriteLine("self-test: 17/17");
         static void Check(bool ok,string label){if(!ok)throw new InvalidOperationException(label);}
     }
 }
