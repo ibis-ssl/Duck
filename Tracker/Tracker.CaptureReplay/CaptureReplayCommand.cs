@@ -147,18 +147,27 @@ public static class CaptureReplayCommand
             feedbackComparison = null;
         }
         var (model, modelSource) = TrackerSettingsFactory.ResolvePeriodicBallModel(settings.ProfileName, inputPaths.SettingsPath);
-        var periodicSummary = PeriodicCaptureReplayRunner.Run(
-            inputPaths.CapturePath,
-            settings,
-            model,
-            options.DetailFilters,
-            options.MaxDetails,
-            options.MaxDetailRobots,
-            inputPaths.MetadataPath,
-            options.AnalyzeLatency,
-            options.MaxLatencyFrames,
-            !options.SkipTrackerSnapshots,
-            feedbackComparison);
+        ReplaySummary periodicSummary;
+        try
+        {
+            periodicSummary = PeriodicCaptureReplayRunner.Run(
+                inputPaths.CapturePath,
+                settings,
+                model,
+                options.DetailFilters,
+                options.MaxDetails,
+                options.MaxDetailRobots,
+                inputPaths.MetadataPath,
+                options.AnalyzeLatency,
+                options.MaxLatencyFrames,
+                !options.SkipTrackerSnapshots,
+                feedbackComparison);
+        }
+        catch (InvalidDataException error)
+        {
+            errorOutput.WriteLine(error.Message);
+            return 2;
+        }
         output.WriteLine(FormattableString.Invariant($"mode=erforce-periodic intervalNs=10000000 ballModel={model.RollingDeceleration}/{model.XyDamping}/{model.ZDamping} ballModelSource={modelSource} runtimeQueueLoss=not-modeled"));
         WriteExistingSummary(output, inputPaths.CapturePath, inputPaths.SettingsPath, settings.ProfileName, settings, periodicSummary);
         feedbackComparison?.WriteSummary(output);

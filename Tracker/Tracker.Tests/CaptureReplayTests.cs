@@ -130,6 +130,31 @@ public class CaptureReplayTests : IClassFixture<TrackerContractFixture>
         finally { directory.Delete(recursive: true); }
     }
 
+    /// <summary>受信時計が逆行した入力を並べ替えず、明示的な終了コードと理由を返す。</summary>
+    [Fact]
+    public void CliRejectsRegressingReceiveClockWithoutAborting()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var capture = Path.Combine(directory.FullName, "packets.jsonl.gz");
+            var start = DateTimeOffset.UnixEpoch.AddSeconds(10);
+            var records = Enumerable.Range(0, 5).Select(index =>
+                (start.AddMilliseconds(index * 10), TrackerContractTestData.CreateDetectionPacket(
+                    frameNumber: (uint)index + 100, cameraId: 0,
+                    balls: [new SSL_DetectionBall { Confidence = 1, X = 100 + index, Y = 0, PixelX = 0, PixelY = 0 }],
+                    captureTimeSeconds: 1 + index * .01, sentTimeSeconds: 1 + index * .01))).ToArray();
+            (records[1], records[2]) = (records[2], records[1]);
+            WriteCapture(capture, records);
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            Assert.Equal(2, CaptureReplayCommand.Run(["--capture", capture], output, error));
+            Assert.Contains("受信時刻が逆行", error.ToString());
+            Assert.Empty(output.ToString());
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     /// <summary>
     /// 何を確認しているか: detail filter が committed frame number で対象 frame を絞り込めることを確認する。
     /// </summary>
