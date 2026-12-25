@@ -42,8 +42,6 @@ public sealed class VisionPacketCaptureRuntimeControl
     /// <value>正常保存は Saved のみです。</value>
     public CaptureStopOutcome LastStopOutcome { get; private set; }
     private Phase phase;
-    private bool writeFailed;
-    private long recordingEpoch;
     private long actionVersion;
 
     private enum Phase { Off, Starting, Recording, Closing, CloseFailed, CannotSave }
@@ -105,25 +103,6 @@ public sealed class VisionPacketCaptureRuntimeControl
     /// <value>録画中だけ <see langword="true"/>。開始・停止の途中や保存失敗時は <see langword="false"/>。</value>
     public bool Enabled { get { lock (gate) return phase == Phase.Recording; } }
 
-    /// <summary>現在受け付けている録画を識別し、録画外では null を返します。</summary>
-    internal long? RecordingEpoch { get { lock (gate) return phase == Phase.Recording ? recordingEpoch : null; } }
-
-    /// <summary>最終書き込みでハンドルを閉じられても、記録内容に失敗があったことは次回開始まで保持します。</summary>
-    internal bool HasWriteFailure { get { lock (gate) return writeFailed; } }
-
-    /// <summary>各ライターで発生した保存失敗を、録画の排他状態とは別に記録します。</summary>
-    internal void RecordWriteFailure()
-    {
-        lock (gate)
-        {
-            if (phase != Phase.Off)
-                writeFailed = true;
-        }
-    }
-
-    /// <summary>最終書き込みに失敗し、停止の再実行が必要かを取得します。</summary>
-    internal bool NeedsStopRetry { get { lock (gate) return phase == Phase.CloseFailed; } }
-
     /// <summary>表示する操作と、その操作が属する時点を同時に取得します。</summary>
     /// <returns>その表示時点で選べる操作と世代。</returns>
     internal CaptureActions GetActions()
@@ -181,8 +160,6 @@ public sealed class VisionPacketCaptureRuntimeControl
         {
             if (replacing) LastStopOutcome = CaptureStopOutcome.EndedWithoutSaving;
             LastError = null;
-            recordingEpoch++;
-            writeFailed = false;
             ChangePhase(Phase.Recording);
         }
         return true;
@@ -229,7 +206,6 @@ public sealed class VisionPacketCaptureRuntimeControl
                 ChangePhase(terminal ? Phase.CannotSave : Phase.CloseFailed);
                 LastError = ex.Message;
                 LastStopOutcome = terminal ? CaptureStopOutcome.CannotSave : CaptureStopOutcome.RetryPossible;
-                writeFailed = true;
             }
             throw;
         }

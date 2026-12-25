@@ -16,7 +16,7 @@ public sealed partial class DebugCaptureArchiveTests: IDisposable
 {
     private readonly string folder = Directory.CreateTempSubdirectory("duck-capture-b2-").FullName;
 
-    /// <summary>切替後の定義・上書き・実効値、壊れた生パケット、標本と外部追跡の対応が一つの録画に残ります。</summary>
+    /// <summary>Viewerの実効値、壊れた生パケット、標本と外部追跡の対応が一つの録画に残ります。</summary>
     [Fact]
     public void CaptureReadsBackAppliedSettingsRawBytesAndExactSampleReferences()
     {
@@ -28,6 +28,8 @@ public sealed partial class DebugCaptureArchiveTests: IDisposable
             Assert.EndsWith(".mcap.partial", Assert.Single(Directory.GetFiles(folder)));
             var now = DateTimeOffset.UtcNow;
             byte[] badVision = [255, 0, 255];
+            // 切り替え済みの旧受信口から遅着したパケットは、現世代の録画に混ぜない。
+            recorder.Capture([9], new IPEndPoint(IPAddress.Loopback, 9010), now, new CancellationToken(canceled: true));
             recorder.Capture(badVision, new IPEndPoint(IPAddress.Loopback, 9010), now);
             var packet = new TrackerWrapperPacket { SourceName = "ER", Uuid = "external-one",
                 TrackedFrame = new TrackedFrame { FrameNumber = 5, Timestamp = 3 } };

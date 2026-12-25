@@ -55,7 +55,8 @@ public sealed partial class DebugCaptureArchiveTests
             var html = await RenderDiagnostics(reader);
             Assert.Contains("Settings：fast", html);
             Assert.Contains("診断標本 1 / 3", html);
-            Assert.Contains("外部計算設定", html);
+            Assert.Contains("外部トラッカーの計算設定", html);
+            Assert.Contains("配信元から未提供", html);
             Assert.Contains("対応なし", html);
             Assert.Contains("ER（external / UUID: a / 送信元: 127.0.0.1:1）", html);
             Assert.Contains("ER（external / UUID: a / 送信元: 127.0.0.1:2）", html);
