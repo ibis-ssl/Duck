@@ -121,6 +121,11 @@ public static class CaptureReplayCommand
             errorOutput.WriteLine("従来方式 Duck の設定では再計算できません。");
             return 2;
         }
+        if (options.ProfileWasSpecified && !string.Equals(settings.ProfileName, options.ProfileName, StringComparison.OrdinalIgnoreCase))
+        {
+            errorOutput.WriteLine($"記録済みの有効プロファイルは {settings.ProfileName} です。別のプロファイルを使うには --settings でその設定を指定してください。");
+            return 2;
+        }
         FeedbackReplayComparison? feedbackComparison;
         try
         {
@@ -132,7 +137,7 @@ public static class CaptureReplayCommand
             if (options.FeedbackPath is not null) return 2;
             feedbackComparison = null;
         }
-        var model = TrackerSettingsFactory.ResolvePeriodicBallModel(options.ProfileName, inputPaths.SettingsPath);
+        var model = TrackerSettingsFactory.ResolvePeriodicBallModel(settings.ProfileName, inputPaths.SettingsPath);
         var periodicSummary = PeriodicCaptureReplayRunner.Run(
             inputPaths.CapturePath,
             settings,

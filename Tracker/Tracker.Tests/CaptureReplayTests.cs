@@ -78,6 +78,35 @@ public class CaptureReplayTests : IClassFixture<TrackerContractFixture>
         finally { directory.Delete(recursive: true); }
     }
 
+    /// <summary>記録プロファイルと明示球モデルの優先順で、実効値と異なる係数による再計算を防ぐ。</summary>
+    [Theory]
+    [InlineData("""{"ResolvedTrackerOptions":{"EngineSettings":{"RobotTrackingMode":"ErForce","ProfileName":"default"}}}""", "0.26/0.69/0.43")]
+    [InlineData("""{"ResolvedTrackerOptions":{"EngineSettings":{"RobotTrackingMode":"ErForce","ProfileName":"default"},"SelectedWorld":{"RollingDeceleration":0.33,"XyDamping":0.6,"ZDamping":0.7}}}""", "0.33/0.6/0.7")]
+    [InlineData("""{"Tracker":{"Profiles":{"sim":{"ErForceBallModel":{"RollingDeceleration":0.33,"XyDamping":0.6,"ZDamping":0.7}}}}}""", "0.33/0.6/0.7")]
+    public void CliUsesResolvedPeriodicBallModel(string metadata, string expected)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var capture = Path.Combine(directory.FullName, "packets.jsonl.gz");
+            WriteEmptyCapture(capture);
+            var settings = Path.Combine(directory.FullName, "settings.json");
+            File.WriteAllText(settings, metadata);
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            Assert.Equal(0, CaptureReplayCommand.Run(["--capture", capture, "--settings", settings], output, error));
+            Assert.Contains("ballModel=" + expected, output.ToString());
+            if (metadata.Contains("ProfileName"))
+            {
+                output.GetStringBuilder().Clear();
+                Assert.Equal(2, CaptureReplayCommand.Run(["--capture", capture, "--settings", settings, "--profile", "sim"], output, error));
+                Assert.Contains("記録済みの有効プロファイルは default", error.ToString());
+                Assert.Empty(output.ToString());
+            }
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     /// <summary>
     /// 何を確認しているか: detail filter が committed frame number で対象 frame を絞り込めることを確認する。
     /// </summary>

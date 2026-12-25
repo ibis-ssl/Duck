@@ -32,6 +32,7 @@ dotnet run -c Release --project Tracker/Tracker.CaptureReplay -- --capture match
 受信時刻とファイル順を使い、生 Vision（種別4、検出とフィールド形状）をRuntimeHostと同じER-Force周期世界に入力します。10msごとに公式結果を一度確定し、受信時間軸の末尾を次の周期まで進めます。
 審判情報や既存トラッカー出力は再計算の入力にしません。
 比較条件の球モデルは `--profile sim` の既定 0.35/0.71/0.57、他のプロファイルは 0.26/0.69/0.43 です。JSON設定のプロファイルで `ErForceBallModel` の三係数を明示できます。
+生 Vision の再計算時、記録された有効プロファイルを優先し、同じ設定内の記録済み球モデル、明示したプロファイルの三係数、実効プロファイルの既定値の順でモデルを解決します。別設定で試す場合は `--settings` でその設定を指定します。記録済みプロファイルと異なる `--profile` は移行案内を返します。
 試合録画MCAPと違い、`--recalculate` は付けません。
 `committedFrames` は公式周期結果の件数です。raw の最大値は周期内の受信検出数で、特定の候補を生成した原観測の帰属を意味しません。
 `--analyze-latency` は受信間隔と周期時刻を出力します。原観測から確定結果への正確な対応付けを持たないため、旧方式の commit lag は非提供です。
@@ -97,7 +98,7 @@ dotnet run --no-build --project Tracker/Tracker.CaptureReplay -- compare-robots 
 
 ## 遅延分析
 
-raw vision に対して自前トラッカーが遅れて見える場合は、キャプチャーファイルを直接読む代わりに `--analyze-latency` を使います。未加工の検出情報の受信周期と、再生後に追跡フレームが確定するまでの `ReceivedAt` 基準の遅延を同じ出力で確認できます。
+`--analyze-latency` は生 Vision の平均受信間隔と ER-Force の周期照会時刻を確認するために使います。原観測の帰属を持たないため、旧方式の確定遅延には換算しません。
 
 ```bash
 dotnet run --project Tracker/Tracker.CaptureReplay/Tracker.CaptureReplay.csproj -- \
@@ -107,17 +108,6 @@ dotnet run --project Tracker/Tracker.CaptureReplay/Tracker.CaptureReplay.csproj 
   --max-latency-frames 8
 ```
 
-`--reorder-window-ns 0` のように追跡エンジンの設定を一時的に上書きして対照実行すると、reorder window が遅延に与える影響を切り分けられます。
-
-```bash
-dotnet run --project Tracker/Tracker.CaptureReplay/Tracker.CaptureReplay.csproj -- \
-  --capture <session-folder> \
-  --analyze-latency \
-  --skip-tracker-snapshots \
-  --max-latency-frames 8 \
-  --reorder-window-ns 0
-```
-
 ## よく使うコマンドラインオプション
 
 | コマンドラインオプション | 用途 |
@@ -125,13 +115,11 @@ dotnet run --project Tracker/Tracker.CaptureReplay/Tracker.CaptureReplay.csproj 
 | `--capture <path>` | `*.jsonl.gz` のキャプチャーファイル、公式の `*.log` / `*.log.gz`、試合録画 `*.mcap`、または session folder。 |
 | `--settings <file>` | `Tracker.DebugHost/appsettings.json` 形式の設定、または capture metadata。session folder を入力する場合は省略できます。 |
 | `--profile <name>` | 設定から選ぶトラッカーの設定プロファイル。既定は `sim`。 |
-| `--analyze-latency` | raw vision の受信周期と、トラッカーの確定遅延を出力します。 |
-| `--max-latency-frames <count>` | 追跡フレームごとの遅延詳細の最大出力数。 |
+| `--analyze-latency` | 生 Vision の受信間隔と周期照会時刻を出力します。 |
+| `--max-latency-frames <count>` | 周期照会詳細の最大出力数。 |
 | `--skip-tracker-snapshots` | capture metadata に基づく `trackerSnapshot` / `trackerComparison` 行を出力しません。 |
 | `--detail-filter <condition>` | 条件に合う確定済みの追跡フレームの詳細を出力します。複数指定できます。 |
 | `--expect <condition>` | 集計指標を検証し、失敗時は exit code を 1 にします。 |
-| `--merge-window-ns <value>` | 再生中だけ `Engine.MergeWindowNs` を上書きします。 |
-| `--reorder-window-ns <value>` | 再生中だけ `Engine.ReorderWindowNs` を上書きします。 |
 
 ## 出力の見方
 
@@ -140,10 +128,10 @@ dotnet run --project Tracker/Tracker.CaptureReplay/Tracker.CaptureReplay.csproj 
 - `settings=...`: 再生に適用した主なトラッカー設定。
 - `packets=... committedFrames=...`: 再生結果の概要。
 - `trackerSnapshot ...` / `trackerComparison ...`: capture metadata が参照する補助ファイルから復元した、保存時の tracker snapshot と比較結果。
-- `latencySummary ...`: 未加工入力の受信周期とトラッカーの確定遅延の概要。
-- `latencyFrame ...`: 出力数を制限した追跡フレームごとの遅延詳細。
+- `latencySummary ...`: 生 Vision の受信間隔と周期出力件数。
+- `latencyPeriod ...`: 周期の内部・公開照会時刻。
 
-`latencySummary` の確定遅延はキャプチャーの `ReceivedAt` と、追跡フレームが確定したパケットの `ReceivedAt` の差です。イベント時刻の差ではなく、保存記録の再生上で「raw vision が見えた時刻」と「トラッカーの確定結果が出た時刻」の差を見る指標です。`--reorder-window-ns` や `--merge-window-ns` を変えた対照実行で遅延が下がる場合、その対象時間幅の設定が見かけの遅れに寄与しています。
+原観測からの確定遅延は `sourceCommitLag=unavailable` と表示します。物理的な遅延の評価には実際の受信・公開時刻の計測が必要です。
 
 ## 自動検証
 
