@@ -1,19 +1,20 @@
 namespace Tracker.Core.Balls;
 
-/// <summary>地上球と接触状態を保持する比較用のカメラ別候補。</summary>
+/// <summary>地上球・接触・飛行状態を保持する比較用のカメラ別候補。</summary>
 internal sealed class ErForceBallGroundCandidate
 {
     private readonly BallCameraRegistry cameras;
     private readonly Queue<BallObservation> pending = new();
     private readonly ErForceBallGroundMotion motion;
     private readonly ErForceBallContact contact = new();
+    private readonly ErForceBallFlight flight;
     private BallObservation lastObservation;
     private BallGroundEstimate pastBall;
     private long lastCameraUpdateNs;
     private int emptyUpdates;
     private int confidenceUpdates;
 
-    /// <summary>初回観測を基点として地上運動と候補時計を作る。</summary>
+    /// <summary>初回観測を基点として地上・飛行運動と候補時計を作る。</summary>
     /// <param name="id">新しい候補識別子。</param>
     /// <param name="first">候補の初回観測。</param>
     /// <param name="cameras">共有するカメラ校正。</param>
@@ -25,6 +26,7 @@ internal sealed class ErForceBallGroundCandidate
         InitialNs = LastNs = LastQueryNs = first.SourceNs;
         this.cameras = cameras;
         motion = new ErForceBallGroundMotion(first.SourceNs, first.Position, model);
+        flight = new ErForceBallFlight(first.SourceNs, cameras, model);
         lastObservation = first;
     }
 
@@ -42,13 +44,14 @@ internal sealed class ErForceBallGroundCandidate
         cameras = previous.cameras;
         motion = previous.motion.Duplicate();
         contact = previous.contact.Duplicate();
+        flight = previous.flight.Duplicate();
         lastObservation = previous.lastObservation;
         pastBall = previous.pastBall;
         lastCameraUpdateNs = previous.lastCameraUpdateNs;
         emptyUpdates = previous.emptyUpdates;
         LastReported = previous.LastReported;
         ObservationDeviation = previous.ObservationDeviation;
-        FeasiblyInvisible = previous.FeasiblyInvisible;
+        groundInvisible = previous.groundInvisible;
         Confidence = previous.Confidence;
         confidenceUpdates = previous.confidenceUpdates;
     }
@@ -75,13 +78,18 @@ internal sealed class ErForceBallGroundCandidate
     internal int PendingCount => pending.Count;
     /// <summary>受理頻度を平滑化した候補選択用の信頼度。</summary>
     internal double Confidence { get; private set; }
-    /// <summary>順位更新時に保存した最終適用位置と主カメラの平面距離（m）。</summary>
+    /// <summary>順位更新時に保存するカメラ平面距離または飛行開始位置差（m）。</summary>
     internal float CameraDistance { get; private set; }
-    /// <summary>主カメラから球が遮られ得るという最新の判定。</summary>
-    internal bool FeasiblyInvisible { get; private set; }
+    /// <summary>地上球が主カメラで遮られ得るという判定。飛行区間があるときは偽。</summary>
+    internal bool FeasiblyInvisible => !flight.Active && groundInvisible;
+    private bool groundInvisible;
+    /// <summary>再構成済みの飛行区間の有無を取得する。</summary>
+    internal bool IsFlying => flight.Active;
+    /// <summary>飛行履歴の確定診断値。</summary>
+    internal FlightSnapshot Flight => flight.Snapshot;
     /// <summary>観測補正の標準偏差（m）。通常は 3 mm、影近傍では 20 mm。</summary>
     internal float ObservationDeviation { get; private set; } = 0.003f;
-    /// <summary>最後に照会結果として報告した球位置（m）。未報告時は遠方の番兵値。</summary>
+    /// <summary>最後に地上照会結果として報告した球位置（m）。未報告時は遠方の番兵値。</summary>
     internal BallVector LastReported { get; private set; } = new(10_000_000, 0);
     /// <summary>最後の実観測適用後に進めた主カメラ空更新の回数。</summary>
     internal int EmptyUpdates => emptyUpdates;
@@ -119,6 +127,7 @@ internal sealed class ErForceBallGroundCandidate
         while (pending.TryPeek(out var raw) && raw.SourceNs <= queryNs)
         {
             pending.Dequeue();
+            flight.Observe(raw);
             ApplyObservation(raw);
             LastNs = queryNs;
             LastAppliedPosition = raw.Position;
@@ -154,9 +163,25 @@ internal sealed class ErForceBallGroundCandidate
         return best;
     }
 
-    /// <summary>最終適用位置と主カメラとの距離を順位更新用に保存する。</summary>
-    internal void CacheCameraDistance()
+    /// <summary>飛行優先の受理選択を行い、飛行で受理できない観測は地上側へ委ねる。</summary>
+    internal int ChooseObservation(IReadOnlyList<BallObservation> observations)
     {
+        var airborne = flight.Choose(observations);
+        return airborne >= 0 ? airborne : ChooseGroundObservation(observations);
+    }
+
+    /// <summary>飛行区間がある場合に照会し、地上空更新には進まない。</summary>
+    internal BallFlightEstimate? QueryFlight(long queryNs) => flight.Active ? flight.Query(queryNs) : null;
+
+    /// <summary>主球が飛行中なら飛行初期位置の残差、それ以外は最終適用位置と主カメラとの距離を順位用に保存する。</summary>
+    /// <param name="primaryFlying">現在の主球の飛行状態。</param>
+    internal void CacheCameraDistance(bool primaryFlying = false)
+    {
+        if (primaryFlying && flight.Active)
+        {
+            CameraDistance = flight.StartDistance;
+            return;
+        }
         if (LastAppliedPosition is not { } position)
             throw new NotSupportedException("未適用球のカメラ距離順は元実装でも確定していません。");
         var camera = cameras.Get(PrimaryCamera);
@@ -173,7 +198,7 @@ internal sealed class ErForceBallGroundCandidate
         if (lastCameraUpdateNs > 0 && lastCameraNs > lastCameraUpdateNs)
         {
             AdvanceEmpty(lastCameraNs, robots);
-            FeasiblyInvisible = contact.FeasiblyInvisible(pastBall.Position, robots, cameras.Get(PrimaryCamera));
+            groundInvisible = contact.FeasiblyInvisible(pastBall.Position, robots, cameras.Get(PrimaryCamera));
         }
         motion.Query(queryNs);
         var result = contact.CorrectWorld(motion.Estimate, pastBall, queryNs - lastObservation.SourceNs,
@@ -188,7 +213,7 @@ internal sealed class ErForceBallGroundCandidate
         contact.BeginObservation(raw, emptyUpdates, motion);
         var robot = raw.NearestRobot ?? BallRobotPose.NoNearestRobot;
         var shadow = ErForceBallGeometry.NearShadow(raw.Position, robot, cameras.Get(PrimaryCamera));
-        FeasiblyInvisible = false;
+        groundInvisible = false;
         lastCameraUpdateNs = raw.SourceNs;
         lastObservation = raw;
         emptyUpdates = 0;
