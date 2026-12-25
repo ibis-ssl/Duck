@@ -24,6 +24,7 @@ public static class RuntimeHostServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(configuration);
 
         RuntimeHostYaml.ValidateRemovedModeSettings(configuration);
+        RuntimeHostYaml.ValidateBallModelShape(configuration);
         services
             .AddOptions<RuntimeHostOptions>()
             .Bind(configuration.GetSection(RuntimeHostOptions.SectionName))

@@ -103,6 +103,7 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
     private static void Validate(IConfiguration configuration)
     {
         ValidateRemovedModeSettings(configuration);
+        ValidateBallModelShape(configuration);
         var vision = configuration.GetSection(RuntimeVisionReceiverOptions.SectionName).Get<RuntimeVisionReceiverOptions>() ?? new();
         var receive = configuration.GetSection(RuntimeTrackerReceiveOptions.SectionName).Get<RuntimeTrackerReceiveOptions>() ?? new();
         var host = configuration.GetSection(RuntimeHostOptions.SectionName).Get<RuntimeHostOptions>() ?? new();
@@ -162,6 +163,10 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
                 {
                     throw new InvalidDataException("Tracker:ObservationRegion が空です。");
                 }
+                if (expected == typeof(RuntimeErForceBallModelOptions) && child.Values.Count == 0)
+                {
+                    throw new InvalidDataException("ErForceBallModel は空の設定にせず、3係数を指定してください。");
+                }
                 AddMapping(child, resolved, path, key + ":", expected);
                 continue;
             }
@@ -199,6 +204,21 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
     {
         if (configuration.GetSection("RuntimeHost").GetChildren().Any(section => IsRemovedModeKey(section.Path)))
             throw new InvalidDataException(MovedModeMessage);
+    }
+
+    /// <summary>明示した球モデルには3つのスカラー係数が必要。YAML、引数、環境変数の合成後に検査する。</summary>
+    internal static void ValidateBallModelShape(IConfiguration configuration)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { nameof(RuntimeErForceBallModelOptions.RollingDeceleration), nameof(RuntimeErForceBallModelOptions.XyDamping), nameof(RuntimeErForceBallModelOptions.ZDamping) };
+        foreach (var profile in configuration.GetSection("Tracker:Profiles").GetChildren())
+        foreach (var model in profile.GetChildren().Where(section => string.Equals(section.Key, nameof(RuntimeTrackerProfileOptions.ErForceBallModel), StringComparison.OrdinalIgnoreCase)))
+        {
+            var coefficients = model.GetChildren().ToArray();
+            if (model.Value is not null || coefficients.Length != names.Count
+                || coefficients.Any(coefficient => !names.Contains(coefficient.Key) || coefficient.Value is null || coefficient.GetChildren().Any()))
+                throw new InvalidDataException("ErForceBallModel には地上減速度・水平・垂直速度倍率の3係数を指定してください。");
+        }
     }
 
     /// <summary>旧方式の切替キーかどうかを設定名の大文字小文字によらず判定する。</summary>

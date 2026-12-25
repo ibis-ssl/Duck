@@ -194,7 +194,7 @@ public sealed class RuntimeRobotTrackingRecordingTests : IDisposable
         Assert.Equal(0, CaptureReplayCommand.Run(["--capture", file], output, error));
         Assert.Contains("1234.5", output.ToString());
         Assert.Equal(2, CaptureReplayCommand.Run(["--capture", file, "--recalculate"], output, error));
-        Assert.Contains("Duck", error.ToString());
+        Assert.Contains("--recalculate を外してください", error.ToString());
     }
 
     /// <summary>この検証用に作った録画だけを削除する。</summary>

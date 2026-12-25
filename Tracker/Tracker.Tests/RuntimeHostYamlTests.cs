@@ -210,6 +210,77 @@ public sealed class RuntimeHostYamlTests : IDisposable
         }
     }
 
+    /// <summary>モデル未指定と、明示したモデルの空・不足・正常入力を区別する。</summary>
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("{}", false)]
+    [InlineData("{ RollingDeceleration: 0.26 }", false)]
+    [InlineData("{ RollingDeceleration: 0.26, XyDamping: 0.69, ZDamping: 0.43 }", true)]
+    [InlineData("{ RollingDeceleration: 0, XyDamping: 0, ZDamping: 0 }", true)]
+    [InlineData("{ RollingDeceleration: 0.26, XyDamping: 0.69, ZDamping: 0.43, Unknown: 1 }", false)]
+    public async Task ExplicitBallModelRequiresAllThreeScalarCoefficients(string? model, bool valid)
+    {
+        var profile = model is null ? "{}" : $"{{ ErForceBallModel: {model} }}";
+        Write("appsettings.yaml", $$"""
+            version: 1
+            instances:
+              - name: tracker
+                kind: duck.runtime
+                settings:
+                  Tracker:
+                    PublishUdp: false
+                    Profiles:
+                      default: {{profile}}
+            """);
+        if (!valid)
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() => CreateBuilderAsync([]));
+            return;
+        }
+
+        var builder = await CreateBuilderAsync([]);
+        builder.Services.AddRuntimeHost(builder.Configuration);
+        using var provider = builder.Services.BuildServiceProvider();
+        var expected = model?.Contains("ZDamping: 0 }", StringComparison.Ordinal) == true
+            ? new ErForceBallModel(0, 0, 0) : new ErForceBallModel(.26, .69, .43);
+        Assert.Equal(expected, provider.GetRequiredService<TrackerRuntimeResolvedOptions>().SelectedWorld);
+    }
+
+    /// <summary>合成後のモデル形状を検査して無視される引数や枝を拒否する。</summary>
+    [Theory]
+    [InlineData("=", false)]
+    [InlineData("=foo", false)]
+    [InlineData(":Unknown=1", false)]
+    [InlineData(":XyDamping:Nested=1", false)]
+    [InlineData(":XyDamping=0.5", true)]
+    public async Task ExplicitModelOverrideRequiresScalarCoefficient(string suffix, bool valid)
+    {
+        Write("appsettings.yaml", """
+            version: 1
+            instances:
+              - name: tracker
+                kind: duck.runtime
+                settings:
+                  Tracker:
+                    PublishUdp: false
+                    Profiles:
+                      default:
+                        ErForceBallModel: { RollingDeceleration: 0.26, XyDamping: 0.69, ZDamping: 0.43 }
+            """);
+        string[] args = ["--Tracker:Profiles:default:ErForceBallModel" + suffix];
+        if (!valid)
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() => CreateBuilderAsync(args));
+            return;
+        }
+
+        var builder = await CreateBuilderAsync(args);
+        builder.Services.AddRuntimeHost(builder.Configuration);
+        using var provider = builder.Services.BuildServiceProvider();
+        Assert.Equal(new ErForceBallModel(.26, .5, .43),
+            provider.GetRequiredService<TrackerRuntimeResolvedOptions>().SelectedWorld);
+    }
+
     /// <summary>観測領域に欠落、余分な座標、型違い、非有限値、逆転があれば起動の前に拒否する。</summary>
     [Theory]
     [InlineData("{}")]
