@@ -28,7 +28,7 @@ internal static class VisionPacketCaptureReader
                 yield return new VisionPacketCaptureRecord(
                     DateTimeOffset.UnixEpoch.AddTicks(record.ReceiverTimestampNs / 100),
                     null,
-                    record.Payload);
+                    record.Payload, record.ReceiverTimestampNs);
             }
             yield break;
         }
@@ -81,7 +81,7 @@ internal static class VisionPacketCaptureReader
 internal sealed record VisionPacketCaptureRecord(
     DateTimeOffset ReceivedAt,
     string? RemoteEndpoint,
-    byte[] Payload)
+    byte[] Payload, long? ReceiverTimestampNs = null)
 {
     /// <summary>
     /// 保存された binary payload を SSL_WrapperPacket として parse する。

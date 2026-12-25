@@ -3,8 +3,6 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using Google.Protobuf;
 using Duck.Testing.Diagnostics;
-using Microsoft.Extensions.Options;
-using Tracker.Core;
 using Tracker.DebugHost.Tracking;
 
 using Tracker.Diagnostics.Mcap;
@@ -12,7 +10,7 @@ using Tracker.Diagnostics.Mcap;
 namespace Tracker.DebugHost.Vision;
 
 /// <summary>
-/// SSL-Vision UDP packet を受信し、raw store、capture writer、tracker coordinator へ順に渡す background service。
+/// SSL-Vision UDP packet を受信し、raw store と capture writer へ渡す background service。
 /// </summary>
 /// <param name="receiverOptionsStore">現在の受信先とその変更通知を取得する先。</param>
 /// <param name="trackerOptions">受信パケットを追跡処理に渡すかを決める設定。</param>
@@ -24,9 +22,7 @@ namespace Tracker.DebugHost.Vision;
 /// <param name="executionFailure">受信サービスで処理できなかった失敗をホストに伝える先。</param>
 public sealed class VisionReceiverService(
     VisionReceiverRuntimeOptionsStore receiverOptionsStore,
-    IOptions<TrackerOptions> trackerOptions,
     VisionPacketStore store,
-    TrackerCoordinator trackerCoordinator,
     Tracker.DebugHost.Capture.IVisionCaptureInput packetCaptureWriter,
     ServiceReceiveDiagnostics diagnostics,
     ILogger<VisionReceiverService> logger,
@@ -132,10 +128,6 @@ public sealed class VisionReceiverService(
                         {
                             logger.LogWarning("Failed to decode SSL-Vision packet");
                             continue;
-                        }
-                        if (trackerOptions.Value.Enabled)
-                        {
-                            trackerCoordinator.ProcessPacket(packet, receivedAt);
                         }
                     }
                     catch (OperationCanceledException) when (snapshot.ChangeToken.IsCancellationRequested && !stoppingToken.IsCancellationRequested)

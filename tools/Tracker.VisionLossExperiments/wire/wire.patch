@@ -1,0 +1,156 @@
+--- a/Tracker/Tracker.Core/Engine/RobotTracking/RobotTrackingPipeline.cs
++++ b/Tracker/Tracker.Core/Engine/RobotTracking/RobotTrackingPipeline.cs
+@@ -45,6 +45,20 @@
+             || double.Hypot(a.X - b.X, a.Y - b.Y) > PositionDisagreementMm;
+     }
+ 
++    // 安定した単一候補は観測待ちがなく、今回の照会で状態更新が不要なときに限り読み取る。
++    internal bool TryPeekPeriodic(long nowNs, out Kinematics? value, out long observationNs)
++    {
++        value = null;
++        observationNs = 0;
++        if (!blocks.UsesCandidates || candidates.Count != 1 || handoff.HasValue) return false;
++        var candidate = candidates[0];
++        if (candidate.Count < 5 || candidate.View.HasFuture || nowNs < candidate.LastNs) return false;
++        observationNs = candidate.LastNs;
++        if (nowNs - observationNs <= 1_000_000_000)
++            value = candidate.Peek(nowNs);
++        return true;
++    }
++
+     internal bool HasCandidates => candidates.Count != 0;
+     internal long OutputObservationNs => candidates[0].LastNs;
+ 
+--- a/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTrackingSession.cs
++++ b/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTrackingSession.cs
+@@ -12,6 +12,16 @@
+     public (double X, double Y, double Speed, long ObservationNs)? QueryPeriodicRobot(TrackerTeam team, uint id, long nowNs)
+         => periodicSnapshot?.QueryPeriodicRobot(new RobotKey(team, id), nowNs);
+ 
++    /// <summary>隔離実験用のロボット出力と、その元になった観測の時刻。</summary>
++    public sealed record ExperimentalRobotQuery(TrackedRobotState Robot, long ObservationNs, bool UsedPeek);
++
++    /// <summary>観測や採用履歴を更新せず、複製または読み取り経路から全機体を照会する。</summary>
++    public IReadOnlyList<ExperimentalRobotQuery> QueryExperimentalRobots(long nowNs, TrackerEngineSettings settings, bool verifyPeek)
++    {
++        if (!PassesOutputVisibility(1, GetRobotOutputVisibilityThreshold(settings))) return [];
++        return periodicSnapshot?.QueryExperimentalRobots(nowNs, verifyPeek) ?? [];
++    }
++
+     // 比較時だけ、出力候補が今回実際に採用した撮影を通知する。
+     internal Action<RobotSample>? OnRobotObservation { get; init; }
+ 
+@@ -53,6 +63,37 @@
+             return (value.X, value.Y, double.Hypot(value.Vx, value.Vy), copy.OutputObservationNs);
+         }
+ 
++        internal IReadOnlyList<ExperimentalRobotQuery> QueryExperimentalRobots(long nowNs, bool verifyPeek)
++        {
++            var results = new List<ExperimentalRobotQuery>();
++            foreach (var (key, current) in tracks)
++            {
++                bool usedPeek = current.TryPeekPeriodic(nowNs, out var result, out var observationNs);
++                if (!usedPeek || verifyPeek)
++                {
++                    var copy = current.CopyForReplay();
++                    copy.Expire(nowNs);
++                    var (reference, _) = copy.Step(nowNs, null, []);
++                    var referenceNs = reference.HasValue ? copy.OutputObservationNs : 0;
++                    if (usedPeek && (result != reference || (result.HasValue && observationNs != referenceNs)))
++                        throw new InvalidOperationException("Read-only periodic query differs from copied query.");
++                    if (!usedPeek)
++                    {
++                        result = reference;
++                        observationNs = referenceNs;
++                    }
++                }
++                if (result is not { } value) continue;
++                results.Add(new ExperimentalRobotQuery(new TrackedRobotState
++                {
++                    Team = key.Team, RobotId = key.RobotId, XMm = value.X, YMm = value.Y,
++                    OrientationRad = value.Angle, VXMmPerS = value.Vx, VYMmPerS = value.Vy,
++                    AngularVelocityRadPerS = value.Omega, Visibility = 1, Quality = 1,
++                }, observationNs, usedPeek));
++            }
++            return results;
++        }
++
+         internal RobotTrackingSession CopyForReplay()
+         {
+             var copy = new RobotTrackingSession(blocks, comparison)
+--- a/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs
++++ b/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs
+@@ -6,6 +6,9 @@
+ public sealed partial class TrackerCoordinator
+ {
+     private readonly object gate = new();
++    private readonly bool experimentalRobotOnly;
++    private uint experimentalFrameNumber;
++    private long experimentalLastWireNs;
+     private readonly ITrackerEngine engine;
+     private readonly TrackerPacketGenerator packetGenerator;
+     private readonly TrackedSnapshotStore snapshotStore;
+@@ -30,8 +33,12 @@
+         TrackerRuntimeResolvedOptions resolvedOptions,
+         TrackedSnapshotStore snapshotStore,
+         ITrackerPacketPublisher publisher,
+-        IEnumerable<ITrackerObserver> observers)
++        IEnumerable<ITrackerObserver> observers,
++        bool experimentalRobotOnly = false)
+     {
++        if (experimentalRobotOnly && (publisher is not IRobotOnlyExperimentSink || engine is not TrackerEngine))
++            throw new ArgumentException("Robot-only experiment requires an explicit offline experiment sink.");
++        this.experimentalRobotOnly = experimentalRobotOnly;
+         this.engine = engine;
+         this.packetGenerator = packetGenerator;
+         currentSettings = TrackerRuntimeOptionsCloner.CloneSettings(resolvedOptions.EngineSettings);
+@@ -59,6 +66,28 @@
+         }
+     }
+ 
++    /// <summary>ロボット専用の隔離実験。公式配信器を使うが、通常のsnapshotとobserverには混ぜない。</summary>
++    public IReadOnlyList<TrackerEngine.ExperimentalRobotQuery>? PublishExperimentalRobotFrame(
++        long queryNs, long wireNs, bool verifyPeek)
++    {
++        lock (gate)
++        {
++            if (!experimentalRobotOnly) throw new InvalidOperationException("Experiment not enabled.");
++            var snapshot = snapshotStore.GetSnapshot().LatestFrame;
++            if (!currentSettings.PublishOnCameraArrival || snapshot is null ||
++                queryNs < snapshot.DataTimestampNs || wireNs <= experimentalLastWireNs)
++                return null;
++            var robots = ((TrackerEngine)engine).QueryExperimentalRobots(queryNs, currentSettings, verifyPeek);
++            PublishFrame(new TrackerFrame
++            {
++                FrameNumber = ++experimentalFrameNumber, DataTimestampNs = wireNs,
++                Robots = robots.Select(r => r.Robot).ToArray(),
++            });
++            experimentalLastWireNs = wireNs;
++            return robots;
++        }
++    }
++
+     /// <summary>
+     /// UI などから要求された profile switch を pending に積み、処理中でなければ control-only update を即時 drain する。
+     /// </summary>
+--- a/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs
++++ b/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs
+@@ -27,7 +27,7 @@
+                     if (TryGetFrame(framesByNumber, emittedEvent.FrameNumber, out var committedFrame))
+                     {
+                         snapshotStore.UpdateLatestFrame(committedFrame, receivedAt);
+-                        PublishFrame(committedFrame);
++                        if (!experimentalRobotOnly) PublishFrame(committedFrame);
+                         NotifyObservers(observer => observer.OnWorldFrameCommitted(committedFrame));
+                     }
+ 
+--- /dev/null
++++ b/Tracker/Tracker.Core/Runtime/IRobotOnlyExperimentSink.cs
+@@ -0,0 +1,7 @@
++namespace Tracker.Core;
++
++/// <summary>ロボット専用の実験出力だけを受け取る隔離された記録先。通常のUDP配信器は実装しない。</summary>
++public interface IRobotOnlyExperimentSink : ITrackerPacketPublisher
++{
++}
++

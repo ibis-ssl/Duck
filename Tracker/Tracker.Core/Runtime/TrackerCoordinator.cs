@@ -6,6 +6,18 @@ namespace Tracker.Core;
 public sealed partial class TrackerCoordinator
 {
     private readonly object gate = new();
+    private readonly bool periodicPublication;
+    private readonly TimeProvider clock;
+    private readonly long clockOrigin;
+    private long? elapsedMinusVisionNs;
+    private const long ClockChangeThresholdNs = 100_000_000;
+    private const long ClockConfirmationNs = 250_000_000;
+    private long? pendingClockOffsetNs;
+    private long pendingClockSinceNs;
+    private long pendingClockLatestNs;
+    private int pendingClockSamples;
+    private long? lastQueryNs;
+    private uint periodicFrameNumber;
     private readonly ITrackerEngine engine;
     private readonly TrackerPacketGenerator packetGenerator;
     private readonly TrackedSnapshotStore snapshotStore;
@@ -15,63 +27,11 @@ public sealed partial class TrackerCoordinator
     private TrackerPublisherOptions currentPublisherOptions;
     private TrackerRuntimeResolvedOptions appliedOptions;
     private TrackerRuntimeResolvedOptions desiredOptions;
-    private TrackerRuntimeOverrides? appliedRuntimeOverrides;
-    private long appliedRevision;
-    private bool appliedSettingsKnown = true;
-
-    /// <summary>適用済みの設定だけを同一時点で複製します。要求中の設定は含みません。</summary>
-    /// <returns>適用世代、解決済み設定の複製、適用済み上書きの複製。上書きがないときは3番目が <see langword="null"/> です。</returns>
-    /// <exception cref="InvalidOperationException">適用済みの設定を特定できない場合。</exception>
-    public (long Revision, TrackerRuntimeResolvedOptions Options, TrackerRuntimeOverrides? Overrides) CaptureAppliedConfiguration()
-    {
-        lock (gate)
-        {
-            if (!appliedSettingsKnown)
-                throw new InvalidOperationException("適用された設定を特定できないため、録画を確定できません。");
-            return CloneAppliedConfiguration();
-        }
-    }
-
-    /// <summary>最新の表示世代と、その世代に反映できた設定を一緒に返します。</summary>
-    /// <param name="waitForUpdate">受付済みの編集で現在の処理完了を待つ場合は真。表示用の読み取りは偽。</param>
-    /// <returns>表示世代と実効設定、上書きの複製。設定が確認できないか、待たない読み取りで処理中の場合は <see langword="null"/> です。</returns>
-    public (long ProfileGeneration, TrackerRuntimeResolvedOptions Options, TrackerRuntimeOverrides? Overrides)? CapturePublishedProfileConfiguration(
-        bool waitForUpdate = false)
-    {
-        if (waitForUpdate)
-            Monitor.Enter(gate);
-        else if (!Monitor.TryEnter(gate))
-            return null;
-
-        try
-        {
-            if (!appliedSettingsKnown || guardedSwitchNeedsRecovery ||
-                isProcessingUpdate || inFlightRequest is not null || pendingRequest is not null)
-                return null;
-
-            var displayed = snapshotStore.GetSnapshot();
-            if (!string.Equals(displayed.ActiveProfileName, appliedOptions.EngineSettings.ProfileName, StringComparison.OrdinalIgnoreCase))
-                return null;
-
-            var (_, options, overrides) = CloneAppliedConfiguration();
-            return (displayed.ProfileGeneration, options, overrides);
-        }
-        finally
-        {
-            Monitor.Exit(gate);
-        }
-    }
-
-    private (long Revision, TrackerRuntimeResolvedOptions Options, TrackerRuntimeOverrides? Overrides) CloneAppliedConfiguration() =>
-        (appliedRevision, TrackerRuntimeOptionsCloner.CloneResolvedOptions(appliedOptions, packetGenerator),
-            appliedRuntimeOverrides is null ? null : TrackerRuntimeOptionsCloner.CloneRuntimeOverrides(appliedRuntimeOverrides));
-
     private TrackerRuntimeOverrides desiredRuntimeOverrides = new();
     private PendingProfileSwitchRequest? pendingRequest;
     private PendingProfileSwitchRequest? inFlightRequest;
     private int nextRequestVersion = 1;
     private bool isProcessingUpdate;
-    private bool guardedSwitchNeedsRecovery;
 
     /// <summary>
     /// tracker engine と配信先を受け取り、初期 publisher 設定を適用する。
@@ -82,9 +42,16 @@ public sealed partial class TrackerCoordinator
         TrackerRuntimeResolvedOptions resolvedOptions,
         TrackedSnapshotStore snapshotStore,
         ITrackerPacketPublisher publisher,
-        IEnumerable<ITrackerObserver> observers)
+        IEnumerable<ITrackerObserver> observers,
+        bool periodicPublication = false,
+        TimeProvider? clock = null)
     {
+        this.clock = clock ?? TimeProvider.System;
+        clockOrigin = this.clock.GetTimestamp();
+        this.periodicPublication = periodicPublication;
         this.engine = engine;
+        if (periodicPublication && engine is not TrackerEngine)
+            throw new ArgumentException("周期配信には現在時刻の照会に対応した TrackerEngine が必要です。", nameof(engine));
         this.packetGenerator = packetGenerator;
         currentSettings = TrackerRuntimeOptionsCloner.CloneSettings(resolvedOptions.EngineSettings);
         currentPublisherOptions = TrackerRuntimeOptionsCloner.ClonePublisherOptions(resolvedOptions.PublisherOptions);
@@ -94,20 +61,62 @@ public sealed partial class TrackerCoordinator
         appliedOptions = TrackerRuntimeOptionsCloner.CloneResolvedOptions(resolvedOptions);
         desiredOptions = TrackerRuntimeOptionsCloner.CloneResolvedOptions(appliedOptions);
         desiredRuntimeOverrides = new TrackerRuntimeOverrides();
+        if (resolvedOptions.SelectedWorld is { } model)
+        {
+            if (!periodicPublication || engine is not TrackerEngine selectedTracker)
+                throw new ArgumentException("ER-Force世界は定期周期のTrackerEngineを必要とします。", nameof(resolvedOptions));
+            selectedTracker.EnableSelectedWorld(model);
+        }
         publisher.ApplyConfiguration(currentPublisherOptions);
     }
 
     /// <summary>
     /// 受信 packet と任意の明示的 profile switch 要求を同じ lock 上で処理する。
     /// </summary>
+    /// <param name="packet">追跡に使う Vision パケット。</param>
+    /// <param name="receivedAt">記録と診断に残す受信 UTC。</param>
+    /// <param name="profileSwitchRequest">同じ更新で反映するプロファイル変更。</param>
+    /// <param name="monotonicReceivedTimestamp">同じ TimeProvider を使って受信時に採取した単調時刻。省略時は処理開始時刻。</param>
+    /// <returns>観測で確定したフレームと通知。</returns>
     public TrackerUpdateResult ProcessPacket(
         SSL_WrapperPacket? packet,
         DateTimeOffset receivedAt,
-        TrackerProfileSwitchRequest? profileSwitchRequest = null)
+        TrackerProfileSwitchRequest? profileSwitchRequest = null,
+        long? monotonicReceivedTimestamp = null)
     {
         lock (gate)
         {
-            return ExecuteUpdates(packet, receivedAt, profileSwitchRequest);
+            if (UsesSelectedWorld)
+            {
+                if (profileSwitchRequest is not null) throw new InvalidOperationException("選択世界の設定変更には再起動が必要です。");
+                return ProcessSelectedPacket(packet, receivedAt, monotonicReceivedTimestamp ?? clock.GetTimestamp());
+            }
+            return ExecuteUpdates(packet, receivedAt, profileSwitchRequest, monotonicReceivedTimestamp);
+        }
+    }
+
+    private long ElapsedNs(long timestamp) => checked(clock.GetElapsedTime(clockOrigin, timestamp).Ticks * 100);
+
+    /// <summary>起動時選択の追跡世界を定期周期で一回確定して配信する。</summary>
+    public void PublishPeriodic()
+    {
+        lock (gate)
+        {
+            if (!periodicPublication || engine is not TrackerEngine tracker) return;
+            if (UsesSelectedWorld)
+            {
+                if (PrepareSelectedPeriodic(clock.GetTimestamp(), 0) is { } prepared)
+                    CommitSelectedPeriodic(prepared, true, clock.GetUtcNow());
+                return;
+            }
+            var elapsed = ElapsedNs(clock.GetTimestamp());
+            tracker.AdvancePeriodicRobots(elapsed, currentSettings);
+            if (elapsedMinusVisionNs is not long offset || snapshotStore.GetSnapshot().LatestFrame is not { } observation) return;
+            var query = checked(elapsed - offset);
+            if (query < observation.DataTimestampNs || query <= lastQueryNs) return;
+            var frame = tracker.ProjectFrame(observation, query, elapsed, ++periodicFrameNumber, currentSettings);
+            lastQueryNs = query;
+            PublishFrame(frame);
         }
     }
 
@@ -122,74 +131,91 @@ public sealed partial class TrackerCoordinator
         _ = RequestProfileSwitchWithResult(targetOptions, receivedAt, runtimeOverrides);
     }
 
-    /// <summary>処理中でなければ設定を直ちに反映し、エンジンの結果を返します。</summary>
-    /// <param name="targetOptions">切り替え先の解決済み追跡設定と配信設定。</param>
-    /// <param name="receivedAt">要求を受け取った時刻。直ちに更新する場合、出力の受信時刻として使います。</param>
-    /// <param name="runtimeOverrides">保持する実行時の上書き。未指定なら空の上書きとして扱います。</param>
-    /// <returns>直ちに処理した場合は出力とイベント。待機キューに入れた場合や、同じ設定で更新不要の場合は <see langword="null"/>。</returns>
+    /// <summary>通常世界の待機時にプロファイル切替を適用し実際の結果を返す。追跡世界の変更は再起動が必要。</summary>
+    /// <param name="targetOptions">切替先の実効設定。</param>
+    /// <param name="receivedAt">制御の受信時刻。</param>
+    /// <param name="runtimeOverrides">実行時の上書き設定。未指定なら既定。</param>
+    /// <returns>適用結果。未適用ならnull。</returns>
     public TrackerUpdateResult? RequestProfileSwitchWithResult(
         TrackerRuntimeResolvedOptions targetOptions,
         DateTimeOffset receivedAt,
         TrackerRuntimeOverrides? runtimeOverrides = null)
-        => RequestProfileSwitchWithResult(targetOptions, receivedAt, runtimeOverrides, null);
-
-    /// <summary>任意の予約を未処理の要求と一緒に保持し、適用・置換・破棄の際に解放します。</summary>
-    /// <param name="targetOptions">切り替え先の解決済み追跡設定と配信設定。</param>
-    /// <param name="receivedAt">要求を受け取った時刻。直ちに更新する場合、出力の受信時刻として使います。</param>
-    /// <param name="runtimeOverrides">保持する実行時の上書き。<see langword="null"/> なら空の上書きとして扱います。</param>
-    /// <param name="permit">反映直前の許可を確認する予約。<see langword="null"/> なら予約なし。指定した予約は追跡側が解放します。</param>
-    /// <returns>直ちに処理した場合は出力とイベント。待機キューに入れた場合や、同じ設定で更新不要の場合は <see langword="null"/>。結果の有無だけでは反映の成否を示しません。</returns>
-    public TrackerUpdateResult? RequestProfileSwitchWithResult(
-        TrackerRuntimeResolvedOptions targetOptions,
-        DateTimeOffset receivedAt,
-        TrackerRuntimeOverrides? runtimeOverrides,
-        ITrackerProfileSwitchPermit? permit)
     {
         lock (gate)
         {
-            try
+            if (UsesSelectedWorld || targetOptions.SelectedWorld is not null)
+                throw new InvalidOperationException("追跡世界の設定変更には再起動が必要です。");
+            var normalizedTarget = TrackerRuntimeOptionsCloner.CloneResolvedOptions(targetOptions);
+            var normalizedRuntimeOverrides = runtimeOverrides is null
+                ? new TrackerRuntimeOverrides()
+                : TrackerRuntimeOptionsCloner.CloneRuntimeOverrides(runtimeOverrides);
+            if (TrackerRuntimeResolvedOptionsComparer.AreResolvedOptionsEquivalent(desiredOptions, normalizedTarget) &&
+                TrackerRuntimeResolvedOptionsComparer.AreRuntimeOverridesEquivalent(desiredRuntimeOverrides, normalizedRuntimeOverrides) &&
+                pendingRequest is null &&
+                inFlightRequest is null)
             {
-                var normalizedTarget = TrackerRuntimeOptionsCloner.CloneResolvedOptions(targetOptions);
-                var normalizedRuntimeOverrides = runtimeOverrides is null
-                    ? new TrackerRuntimeOverrides()
-                    : TrackerRuntimeOptionsCloner.CloneRuntimeOverrides(runtimeOverrides);
-                if (!guardedSwitchNeedsRecovery &&
-                    TrackerRuntimeResolvedOptionsComparer.AreResolvedOptionsEquivalent(desiredOptions, normalizedTarget) &&
-                    TrackerRuntimeResolvedOptionsComparer.AreRuntimeOverridesEquivalent(desiredRuntimeOverrides, normalizedRuntimeOverrides) &&
-                    pendingRequest is null &&
-                    inFlightRequest is null)
-                {
-                    return null;
-                }
-
-                pendingRequest?.Permit?.Dispose();
-                pendingRequest = new PendingProfileSwitchRequest(
-                    nextRequestVersion++,
-                    normalizedTarget,
-                    normalizedRuntimeOverrides,
-                    permit);
-                permit = null;
-
-                if (isProcessingUpdate)
-                {
-                    return null;
-                }
-
-                return ExecuteUpdates(packet: null, receivedAt, explicitProfileSwitchRequest: null);
+                return null;
             }
-            finally
+
+            desiredOptions = normalizedTarget;
+            desiredRuntimeOverrides = normalizedRuntimeOverrides;
+            pendingRequest = new PendingProfileSwitchRequest(
+                nextRequestVersion++,
+                normalizedTarget,
+                normalizedRuntimeOverrides);
+
+            if (isProcessingUpdate)
             {
-                // 同値または検証失敗でキューに所有権を渡さなかった予約だけ戻す。
-                permit?.Dispose();
+                return null;
             }
+
+            return ExecuteUpdates(packet: null, receivedAt, explicitProfileSwitchRequest: null);
+        }
+    }
+
+    private void ObserveVisionClock(SSL_DetectionFrame detection, long receptionNs, bool committed)
+    {
+        var sent = detection.TSent >= detection.TCapture && detection.TSent > 0 && double.IsFinite(detection.TSent)
+            ? detection.TSent : detection.TCapture;
+        if (!double.IsFinite(sent) || sent <= 0 || sent >= long.MaxValue / 1e9) return;
+        var offset = receptionNs - (long)Math.Round(sent * 1e9, MidpointRounding.AwayFromZero);
+        if (elapsedMinusVisionNs is not long current || offset - current < ClockChangeThresholdNs)
+        {
+            if (committed) elapsedMinusVisionNs = Math.Min(elapsedMinusVisionNs ?? offset, offset);
+            pendingClockOffsetNs = null;
+            return;
+        }
+
+        // 送信時計が戻った期間は Core が後着と判定する。時計差だけを独立に観測する。
+        // 一枚の遅着や別カメラの正常な時計によって旧対応を捨てない。
+        if (pendingClockOffsetNs is not long candidate ||
+            Math.Abs(offset - candidate) >= ClockChangeThresholdNs ||
+            receptionNs - pendingClockLatestNs > ClockConfirmationNs)
+        {
+            pendingClockOffsetNs = offset;
+            pendingClockSinceNs = receptionNs;
+            pendingClockLatestNs = receptionNs;
+            pendingClockSamples = 1;
+            return;
+        }
+
+        pendingClockOffsetNs = Math.Min(candidate, offset);
+        pendingClockLatestNs = receptionNs;
+        pendingClockSamples++;
+        if (pendingClockSamples >= 3 && receptionNs - pendingClockSinceNs >= ClockConfirmationNs)
+        {
+            elapsedMinusVisionNs = pendingClockOffsetNs;
+            pendingClockOffsetNs = null;
         }
     }
 
     private TrackerUpdateResult ExecuteUpdates(
         SSL_WrapperPacket? packet,
         DateTimeOffset receivedAt,
-        TrackerProfileSwitchRequest? explicitProfileSwitchRequest)
+        TrackerProfileSwitchRequest? explicitProfileSwitchRequest,
+        long? monotonicReceivedTimestamp = null)
     {
+        var reception = periodicPublication ? monotonicReceivedTimestamp ?? clock.GetTimestamp() : 0;
         isProcessingUpdate = true;
         try
         {
@@ -204,6 +230,13 @@ public sealed partial class TrackerCoordinator
                 var switchRequest = explicitProfileSwitchRequest ?? PromotePendingRequest();
                 var result = engine.Update(updatePacket, currentSettings, switchRequest);
                 DispatchResult(result, receivedAt);
+                if (periodicPublication && updatePacket?.Detection is { } detection)
+                {
+                    var elapsed = ElapsedNs(reception);
+                    ObserveVisionClock(detection, elapsed, result.CommittedFrames.Count > 0);
+                    ((TrackerEngine)engine).ObservePeriodicRobots(updatePacket, elapsed,
+                        switchRequest?.ResolvedBaseSettings ?? currentSettings);
+                }
 
                 committedFrames.AddRange(result.CommittedFrames);
                 emittedEvents.AddRange(result.EmittedEvents);
@@ -222,21 +255,6 @@ public sealed partial class TrackerCoordinator
                     LatePacketDropCount = latePacketDropCount,
                 },
             };
-        }
-        catch
-        {
-            if (inFlightRequest?.Permit is { } activePermit)
-            {
-                inFlightRequest = null;
-                RecordGuardedSwitchResult(activePermit, completed: false);
-                activePermit.Dispose();
-            }
-            if (pendingRequest?.Permit is { } pendingPermit)
-            {
-                pendingRequest = null;
-                pendingPermit.Dispose();
-            }
-            throw;
         }
         finally
         {

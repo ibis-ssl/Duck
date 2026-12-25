@@ -12,6 +12,9 @@ internal sealed record ReplayOptions
     /// </summary>
     public string? CapturePath { get; private init; }
 
+    /// <summary>改名・移動した SSL ログと組み合わせる帰還ログのパス。</summary>
+    public string? FeedbackPath { get; private init; }
+
     /// <summary>
     /// settings file から選択する tracker profile 名。
     /// </summary>
@@ -108,6 +111,11 @@ internal sealed record ReplayOptions
                     }
 
                     options = options with { CapturePath = capturePath };
+                    break;
+                case "--feedback":
+                    if (!TryReadValue(args, ref i, out var feedbackPath))
+                        return options with { Error = "--feedback requires a file path." };
+                    options = options with { FeedbackPath = feedbackPath };
                     break;
                 case "--recalculate":
                     options = options with { Recalculate = true };
@@ -272,6 +280,8 @@ internal sealed record ReplayOptions
               dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots <recording.mcap> --robot B0 --export-input
               dotnet run --project Tracker/Tracker.CaptureReplay -- compare-robots <blocks.jsonl> --block all|observation|prediction|correction|output [--parts <selection>]
 
+            --feedback <file>  Explicit feedback sidecar for SSL logs.
+
             Robot selections:
               er, control, or a comma-separated list of observation,prediction,position,velocity,variance,output.
               Use --parameters native or aligned. Use --parts runtime --parameters sim for the production baseline.
@@ -283,16 +293,16 @@ internal sealed record ReplayOptions
               --detail-filter <condition>  Print committed frames matching all detail filters. Can be repeated.
               --max-details <count>        Maximum matching frame details to print. default: 40
               --max-detail-robots <count>  Maximum tracked robots per detail frame. default: 16
-              --analyze-latency            Print raw vision cadence and tracker commit lag analysis.
+              --analyze-latency            Print raw vision cadence and ER-Force period timestamps.
               --max-latency-frames <count> Maximum latency frame details to print. default: 40
               --skip-tracker-snapshots     Suppress trackerSnapshot/trackerComparison metadata lines.
-              --ball-gate <value>          Override BallTracker.Gate for replay.
-              --ball-outlier-limit-mm <v>  Override BallTracker.OutlierLimitMm for replay.
-              --ball-output-visibility <v> Override BallTracker.OutputVisibilityThreshold for replay.
-              --ball-track-lifetime-ns <v> Override BallTracker.TrackLifetimeNs for replay.
-              --merge-window-ns <value>    Override Engine.MergeWindowNs for replay.
-              --reorder-window-ns <value>  Override Engine.ReorderWindowNs for replay.
-              --recalculate               Recompute an ErForce match MCAP with its recorded settings and processing order.
+              --ball-gate <value>          Historical option; unavailable in periodic replay.
+              --ball-outlier-limit-mm <v>  Historical option; unavailable in periodic replay.
+              --ball-output-visibility <v> Historical option; unavailable in periodic replay.
+              --ball-track-lifetime-ns <v> Historical option; unavailable in periodic replay.
+              --merge-window-ns <value>    Historical option; unavailable in periodic replay.
+              --reorder-window-ns <value>  Historical option; unavailable in periodic replay.
+              --recalculate               Historical option; MCAP now uses saved results. Recompute raw Vision without this option.
               Match MCAP playback displays saved results by default.
               -h, --help                   Show help.
 

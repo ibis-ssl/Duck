@@ -45,6 +45,7 @@ builder.Services.AddRazorComponents()
 builder.Services.Configure<VisionReceiverOptions>(builder.Configuration.GetSection("VisionReceiver"));
 builder.Services.Configure<TrackerOptions>(builder.Configuration.GetSection("Tracker"));
 var replayOnly = builder.Configuration.GetValue<bool>("Testing:DebugHost:ReplayOnly");
+DebugHostReplayOnlyConfiguration.RequireViewerMode(builder.Configuration);
 if (replayOnly)
 {
     DebugHostReplayOnlyConfiguration.Apply(builder.Configuration);
@@ -78,23 +79,12 @@ builder.Services.AddSingleton<TrackerRuntimeResolvedOptions>(serviceProvider =>
 builder.Services.AddSingleton(serviceProvider => serviceProvider.GetRequiredService<TrackerResolvedOptions>().EngineSettings);
 builder.Services.AddSingleton(serviceProvider => serviceProvider.GetRequiredService<TrackerResolvedOptions>().PublisherOptions);
 builder.Services.AddSingleton(serviceProvider => serviceProvider.GetRequiredService<TrackerResolvedOptions>().Diagnostics);
-builder.Services.AddSingleton<ITrackerEngine, TrackerEngine>();
 builder.Services.AddSingleton(serviceProvider =>
     new TrackedSnapshotStore(
         serviceProvider.GetRequiredService<IOptions<TrackerOptions>>().Value.ActiveProfileName));
-builder.Services.AddSingleton<ITrackerPacketPublisher, UdpTrackerPacketPublisher>();
-builder.Services.AddSingleton<ITrackerObserver, VisionReceiverProfileSwitchObserver>();
-builder.Services.AddSingleton<TrackerPacketGenerator>(serviceProvider =>
-{
-    var resolved = serviceProvider.GetRequiredService<TrackerResolvedOptions>();
-    return new TrackerPacketGenerator(resolved.PublisherOptions.SourceName, resolved.PublisherOptions.Uuid);
-});
-builder.Services.AddSingleton<TrackerCoordinator>();
 builder.Services.AddSingleton<TrackerDiagnosticsLogReader>();
 builder.Services.AddSingleton<TrackerRenderSnapshotLogReader>();
 builder.Services.AddSingleton<TrackerDiagnosticsComparisonViewStateReader>();
-builder.Services.AddSingleton<ITrackerProfileSwitchAdmission>(sp => sp.GetRequiredService<VisionPacketCaptureRuntimeControl>());
-builder.Services.AddSingleton<TrackerProfileRequestService>();
 builder.Services.AddSingleton<VisionPacketStore>();
 builder.Services.AddSingleton<VisionLiveComparisonSnapshotComposer>();
 builder.Services.AddSingleton<ExternalTrackerSnapshotStore>();

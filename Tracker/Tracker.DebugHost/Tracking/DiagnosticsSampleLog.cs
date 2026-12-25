@@ -45,6 +45,12 @@ public sealed record DiagnosticsSampleRecord(
         var rawCameraId = snapshot.RawSnapshot.Detection?.CameraId;
         var trackedFrame = snapshot.TrackedSnapshot.LatestFrame;
         var trackedReceivedAt = snapshot.TrackedSnapshot.ReceivedAt?.ToUniversalTime();
+        // Viewer の tracked 値は同じ render tick の公式受信結果を使う。
+        var ownSources = snapshot.ExternalTrackerSnapshots
+            .Where(source => source.SourceRole == "own" && source.Packet.TrackedFrame is not null).ToArray();
+        var own = trackedFrame is null && ownSources.Length == 1 ? ownSources[0] : null;
+        var ownFrame = own?.Packet.TrackedFrame;
+        var ownSummary = own is null ? null : TrackerPacketSnapshotSemanticSummary.FromPacket(own.Packet, own.SourceRole, own.SourceLabel);
         return new DiagnosticsSampleRecord(
             SchemaVersion: CurrentSchemaVersion,
             SampleIndex: sampleIndex,
@@ -52,15 +58,15 @@ public sealed record DiagnosticsSampleRecord(
             SampleKind: DiagnosticsSampleKind,
             RawFrameNumber: rawFrameNumber,
             RawCameraId: rawCameraId,
-            WorldFrameCommitted: trackedFrame is not null,
-            RenderFrameNumber: trackedFrame?.FrameNumber,
+            WorldFrameCommitted: trackedFrame is not null || ownFrame is not null,
+            RenderFrameNumber: trackedFrame?.FrameNumber ?? ownFrame?.FrameNumber,
             RenderTickId: snapshot.RenderTickId,
             RawReceivedAt: snapshot.RawSnapshot.ReceivedAt?.ToUniversalTime(),
-            TrackedReceivedAt: trackedReceivedAt,
-            TrackedFrameNumber: trackedFrame?.FrameNumber,
-            TrackedFrameTimestampNs: trackedFrame?.DataTimestampNs,
+            TrackedReceivedAt: trackedReceivedAt ?? own?.ReceivedAt?.ToUniversalTime(),
+            TrackedFrameNumber: trackedFrame?.FrameNumber ?? ownFrame?.FrameNumber,
+            TrackedFrameTimestampNs: trackedFrame?.DataTimestampNs ?? ownSummary?.TrackedFrameTimestampNs,
             RawSemanticSummary: CreateRawSemanticSummary(snapshot.RawSnapshot),
-            TrackedSemanticSummary: trackedFrame is null ? null : CreateTrackedSemanticSummary(trackedFrame));
+            TrackedSemanticSummary: trackedFrame is null ? ownSummary : CreateTrackedSemanticSummary(trackedFrame));
     }
 
     private static TrackerPacketSnapshotSemanticSummary CreateRawSemanticSummary(VisionPacketSnapshot snapshot)

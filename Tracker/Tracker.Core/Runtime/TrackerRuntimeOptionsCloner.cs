@@ -9,15 +9,15 @@ internal static class TrackerRuntimeOptionsCloner
     /// 解決済み tracker runtime options を coordinator 内部保持用に複製する。
     /// </summary>
     /// <param name="options">複製元の解決済み設定。</param>
-    /// <param name="generator">配信実績を表す場合のパケット生成元。省略時は指定された設定をそのまま複製します。</param>
     /// <returns>値を複製した解決済み設定。</returns>
-    public static TrackerRuntimeResolvedOptions CloneResolvedOptions(TrackerRuntimeResolvedOptions options, TrackerPacketGenerator? generator = null)
+    public static TrackerRuntimeResolvedOptions CloneResolvedOptions(TrackerRuntimeResolvedOptions options)
     {
         return new TrackerRuntimeResolvedOptions
         {
             Enabled = options.Enabled,
+            SelectedWorld = options.SelectedWorld,
             EngineSettings = CloneSettings(options.EngineSettings),
-            PublisherOptions = ClonePublisherOptions(options.PublisherOptions, generator),
+            PublisherOptions = ClonePublisherOptions(options.PublisherOptions),
         };
     }
 
@@ -55,9 +55,8 @@ internal static class TrackerRuntimeOptionsCloner
     /// publisher options を publisher 適用時の独立した値として複製する。
     /// </summary>
     /// <param name="options">複製元の publisher 設定。</param>
-    /// <param name="generator">実際のパケットに書き込む名前と識別子の取得先。省略時は配信設定の値を使用します。</param>
     /// <returns>値を複製した publisher 設定。</returns>
-    public static TrackerPublisherOptions ClonePublisherOptions(TrackerPublisherOptions options, TrackerPacketGenerator? generator = null)
+    public static TrackerPublisherOptions ClonePublisherOptions(TrackerPublisherOptions options)
     {
         return new TrackerPublisherOptions
         {
@@ -65,8 +64,8 @@ internal static class TrackerRuntimeOptionsCloner
             MulticastAddress = options.MulticastAddress,
             Port = options.Port,
             InterfaceName = options.InterfaceName,
-            SourceName = generator?.SourceName ?? options.SourceName,
-            Uuid = generator?.Uuid ?? options.Uuid,
+            SourceName = options.SourceName,
+            Uuid = options.Uuid,
         };
     }
 
