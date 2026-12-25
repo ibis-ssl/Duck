@@ -72,8 +72,8 @@ public sealed partial class DebugCaptureArchiveTests
     {
         var directory = Directory.CreateDirectory(Path.Combine(folder, "replay")).FullName;
         var path = Path.Combine(directory, "selected.mcap");
-        File.Move(RecordFixture(samples: 2, robotGate: .63), path);
-        var replacement = RecordFixture(samples: 3, robotGate: .78, rawBallOffsetMm: 1000);
+        File.Move(RecordFixture(samples: 2, ballGate: .63), path);
+        var replacement = RecordFixture(samples: 3, ballGate: .78, rawBallOffsetMm: 1000);
         bool replaced = false;
         var reader = CreateReplayReader(directory, selected =>
         {
@@ -231,6 +231,9 @@ public sealed partial class DebugCaptureArchiveTests
     [Theory]
     [InlineData("version")]
     [InlineData("missing-setting")]
+    [InlineData("receive-port")]
+    [InlineData("mixed-versions")]
+    [InlineData("unknown-external-settings")]
     [InlineData("duplicate-settings")]
     [InlineData("wrong-id")]
     [InlineData("counts")]
@@ -249,11 +252,7 @@ public sealed partial class DebugCaptureArchiveTests
     [InlineData("crc")]
     public void InvalidCaptureAfterGoodCaptureCannotReturnPriorOrPartialSettings(string fault)
     {
-        var detection = fault.StartsWith("detection-", StringComparison.Ordinal) || fault.StartsWith("vision-", StringComparison.Ordinal)
-            ? CreateSourceDetection("explicit-zero") : null;
-        if (fault == "detection-contradictory-presence") detection!.Balls[0].Area = 10;
-        var vision = fault == "detection-optional-flip-sent" ? new[] { VisionDatagram(detection!, sentOnly: true) } : null;
-        var original = RecordFixture(samples: 1, detection: detection, vision: vision);
+        var original = RecordFixture(samples: 1, includeVision: fault.StartsWith("vision-", StringComparison.Ordinal));
         var reader = CreateReplayReader(folder);
         Assert.NotNull(reader.ReadFile(original).Capture);
         var broken = Path.Combine(folder, fault == "partial" ? "bad.mcap.partial" : "bad.mcap");
@@ -323,7 +322,7 @@ public sealed partial class DebugCaptureArchiveTests
     [Fact]
     public async Task DiagnosticsOpensDifferentCaptureAfterTruncatedRecording()
     {
-        var first = RecordFixture(samples: 19, robotGate: .61, rawBallOffsetMm: 1000);
+        var first = RecordFixture(samples: 19, ballGate: .61, rawBallOffsetMm: 1000);
         var broken = Path.Combine(folder, "truncated.mcap");
         File.Copy(first, broken);
         using (var truncated = File.OpenWrite(broken))
@@ -395,51 +394,14 @@ public sealed partial class DebugCaptureArchiveTests
         new TrackerDiagnosticsOptions { DirectoryPath = Path.Combine(directory, "no-diagnostics") },
         Directory.EnumerateFiles, openMcap: openMcap);
 
-    private static TrackerSourceDetectionFrame CreateSourceDetection(string presence)
+    private string RecordFixture(int samples, bool includeVision = false, double ballGate = .75, int rawBallOffsetMm = 0)
     {
-        var ball = new SSL_DetectionBall { Confidence = 1, X = 15, Y = 20, PixelX = 40, PixelY = 50 };
-        var yellow = new SSL_DetectionRobot { Confidence = 1, X = 50, Y = 70, PixelX = 90, PixelY = 100 };
-        if (presence != "absent")
-        {
-            ball.Z = 0;
-            yellow.RobotId = 0;
-            yellow.Orientation = 0;
-            yellow.Height = 0;
-        }
-        if (presence == "explicit-zero") ball.Area = 0;
-        var blue = yellow.Clone();
-        blue.Y = 60;
-        return new TrackerSourceDetectionFrame
-        {
-            SourceFrameNumber = 23, CameraId = 3, EventTimestampNs = 7_000_000_000,
-            Balls = [ball], RobotsYellow = [yellow], RobotsBlue = [blue]
-        };
-    }
-
-    private static byte[] VisionDatagram(TrackerSourceDetectionFrame source, uint? cameraId = null, long? eventTimestampNs = null, bool sentOnly = false)
-    {
-        var seconds = (eventTimestampNs ?? source.EventTimestampNs) / 1_000_000_000d;
-        var frame = new SSL_DetectionFrame
-        {
-            CameraId = cameraId ?? source.CameraId, FrameNumber = source.SourceFrameNumber,
-            TCapture = sentOnly ? 0 : seconds, TSent = sentOnly ? seconds : seconds + .1
-        };
-        frame.Balls.AddRange(source.Balls);
-        frame.RobotsYellow.AddRange(source.RobotsYellow);
-        frame.RobotsBlue.AddRange(source.RobotsBlue);
-        return new SSL_WrapperPacket { Detection = frame }.ToByteArray();
-    }
-
-    private string RecordFixture(int samples, TrackerSourceDetectionFrame? detection = null, byte[][]? vision = null,
-        int processingOffsetMs = 2, bool publishOnCameraArrival = true, double robotGate = .75, int rawBallOffsetMm = 0)
-    {
-        var recorder = Create(ballGate: robotGate);
+        var recorder = Create(ballGate: ballGate);
         using (recorder)
         {
             recorder.SetRecording(true);
             var t = DateTimeOffset.UtcNow;
-            foreach (var datagram in vision ?? (detection is null ? [] : [VisionDatagram(detection)]))
-                recorder.Capture(datagram, new IPEndPoint(IPAddress.Loopback, 10006), t);
+            if (includeVision) recorder.Capture(new SSL_WrapperPacket { Detection = new SSL_DetectionFrame { FrameNumber = 9, TCapture = 1.5, TSent = 1.5, CameraId = 0 } }.ToByteArray(), new IPEndPoint(IPAddress.Loopback, 10006), t);
             var packet = new TrackerWrapperPacket { SourceName = "ER", Uuid = "a",
                 TrackedFrame = new TrackedFrame { FrameNumber = 7 } };
             packet.TrackedFrame.Balls.Add(new TrackedBall { Pos = new global::Vector3 { X = .6f }, Visibility = 1 });
@@ -503,38 +465,14 @@ public sealed partial class DebugCaptureArchiveTests
             if (seq == 1 && fault == "missing-setting") data.AsObject().Remove("settingsScope");
             if (kind == "sample" && fault == "missing-x") data["rawSemanticSummary"]!["balls"]![0]!.AsObject().Remove("xMm");
             if (kind == "render" && fault == "missing-geometry-x") data["geometry"]!["field"]!["fieldLines"]![0]!["p1"]!.AsObject().Remove("x");
-            if (kind == "render" && fault.StartsWith("detection-", StringComparison.Ordinal))
-            {
-                var source = data["frame"]!["sourceDetections"]![0]!;
-                if (fault == "detection-missing-coordinate") source["balls"]![0]!.AsObject().Remove("x");
-                if (fault == "detection-missing-presence") source["robotsBlue"]![0]!.AsObject().Remove("hasHeight");
-                if (fault is "detection-contradictory-presence" or "detection-optional-flip" or "detection-optional-flip-sent")
-                    source["balls"]![0]!["hasArea"] = false;
-                if (fault == "detection-required-absent")
-                {
-                    source["balls"]![0]!["x"] = 0;
-                    source["balls"]![0]!["hasX"] = false;
-                }
-            }
             if (kind == "vision" && fault == "vision-missing-payload") data.AsObject().Remove("payload");
             if (kind == "vision" && fault == "vision-non-base64") data["payload"] = "!";
             if (kind == "tracker" && fault == "source-payload-disagrees") data["semanticSummary"]!["balls"]![0]!["xMm"] = 7777;
-            if (kind == "sample" && fault == "sample-render-disagrees") data["trackedSemanticSummary"]!["balls"]![0]!["xMm"] = 7777;
-            if (seq == 1 && fault == "camera-arrival-missing-engine") data["engine"]!.AsObject().Remove("publishOnCameraArrival");
-            if (seq == 1 && fault == "camera-arrival-missing-profile") data["profiles"]!["fast"]!["engine"]!.AsObject().Remove("publishOnCameraArrival");
-            if (seq == 1 && fault == "camera-arrival-wrong-type") data["engine"]!["publishOnCameraArrival"] = "true";
-            if (seq == 1 && fault == "camera-arrival-disagreement") data["engine"]!["publishOnCameraArrival"] = false;
-            if (seq == 1 && fault == "unknown-engine-field") data["engine"]!["unknownFlag"] = false;
-            if (seq == 1 && fault == "missing-engine-required") data["engine"]!.AsObject().Remove("mergeWindowNs");
-            if (seq == 1 && fault == "unknown-mode") data["engine"]!["robotTrackingMode"] = 999;
-            if (seq == 1 && fault == "effective-visibility-outside-range") data["effective"]!["ballOutputVisibilityThreshold"] = 1.5;
-            if (seq == 1 && fault == "effective-half-life-disagrees") data["effective"]!["ballVisibilityHalfLifeSeconds"] = 123;
-            if (seq == 1 && fault == "positive-gate-disagrees") data["engine"]!["robotTracker"]!["gate"] = .72;
-            if (seq == 1 && fault == "overrides-disagree") data["engine"]!["robotTracker"]!["gate"] = -1;
-            if (seq == 1 && fault == "units") data["units"]!["comparisonDistance"] = "mm";
             if (seq == 2 && fault == "duplicate-settings") topic = "settings";
             if (kind == "sample" && fault == "missing-coordinates") data["rawSemanticSummary"]!["balls"] = null;
-            if (kind == "render" && fault == "missing-frame") data["frame"] = null;
+            if (kind == "settings" && fault == "receive-port") data["trackerReceive"]!["port"] = 0;
+            if (kind == "manifest" && seq != 0 && fault == "mixed-versions") data["schemaVersion"] = 1;
+            if (kind == "settings" && fault == "unknown-external-settings") data["externalTrackerSettings"] = new JsonObject();
             if (kind == "sample" && fault == "wrong-id") row["recordingId"] = Guid.Empty.ToString("N");
             if (kind == "alignment" && fault == "bad-reference") data["trackerSequence"] = 999;
             if (kind == "manifest" && seq != 0 && fault == "counts") data["counts"]!["sample"] = 55;

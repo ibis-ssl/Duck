@@ -28,7 +28,7 @@ internal enum CaptureAction { Start, Stop, RetrySave, EndWithoutSaving, StartAft
 /// <param name="CanEndWithoutSaving">未保存のまま前回の操作を終了できるか。</param>
 internal readonly record struct CaptureActions(long Version, CaptureAction? Primary, bool CanEndWithoutSaving);
 
-/// <summary>録画の開始・最終書き込みと設定変更を、先に受け付けた操作が終わるまで排他にします。</summary>
+/// <summary>録画の開始、停止、確定失敗からの再試行を順序付けます。</summary>
 public sealed class VisionPacketCaptureRuntimeControl
 {
     private readonly Lock gate = new();
@@ -68,7 +68,7 @@ public sealed class VisionPacketCaptureRuntimeControl
         ? Start(replacing: false, acceptAlreadyRecording: true)
         : RequestSave();
 
-    /// <summary>失敗した録画を保存済みにせずに終了し、設定変更を再開します。</summary>
+    /// <summary>失敗した録画を未保存のまま終了し、次の録画を開始できる状態に戻します。</summary>
     /// <returns>未確定のまま終了した場合は真。正常保存を意味しません。</returns>
     public bool EndWithoutSaving() => EndWithoutSaving(expectedVersion: null);
 
@@ -98,7 +98,7 @@ public sealed class VisionPacketCaptureRuntimeControl
     }
 
     /// <summary>この環境で録画を開始できるかを取得します。</summary>
-    /// <value>録画を許可する環境なら <see langword="true"/>。設定変更との競合や未保存の録画の有無は含みません。</value>
+    /// <value>録画を許可する環境なら <see langword="true"/>。進行中の録画の状態は別途参照します。</value>
     public bool CanEnable => allowEnable;
 
     /// <summary>書き込み側が新しい記録を受け付ける間だけ真です。</summary>
@@ -157,7 +157,7 @@ public sealed class VisionPacketCaptureRuntimeControl
         _ => false
     };
 
-    /// <summary>設定変更が待機中または反映中なら、待たずに録画開始を拒否します。</summary>
+    /// <summary>録画を開始できる場合に新しい記録を開きます。</summary>
     /// <returns>新しい録画を開始した場合は <see langword="true"/>。既に録画中、開始できない状態、または開始処理に失敗した場合は <see langword="false"/>。</returns>
     public bool TryStart() => Start(replacing: false, acceptAlreadyRecording: false);
 
@@ -188,7 +188,7 @@ public sealed class VisionPacketCaptureRuntimeControl
         return true;
     }
 
-    /// <summary>新規書き込みを止め、すべての最終書き込みが成功した後だけ設定受付を再開します。</summary>
+    /// <summary>新規書き込みを止め、記録した内容を検査して完成名で保存します。</summary>
     /// <param name="finishWriting">確定処理の直前に最終書き込みを行う処理。</param>
     /// <returns>すでに停止済みか、今回の保存が完了した場合は真。</returns>
     internal bool TryStop(Action finishWriting) => Stop(() =>
