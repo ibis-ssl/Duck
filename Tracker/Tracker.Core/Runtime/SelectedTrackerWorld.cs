@@ -2,15 +2,6 @@ using Google.Protobuf;
 
 namespace Tracker.Core;
 
-/// <summary>起動時に選択する追跡世界。</summary>
-public enum TrackerWorldMode
-{
-    /// <summary>従来の追跡世界。</summary>
-    Current,
-    /// <summary>ER-Forceを基準とする独立周期世界。</summary>
-    ErForce,
-}
-
 /// <summary>選択世界に明示する地上減速度（m/s²）と跳ね返り速度倍率（無次元）。</summary>
 /// <param name="RollingDeceleration">地上減速度（m/s²）。</param>
 /// <param name="XyDamping">跳ね返り後の水平速度倍率（無次元）。</param>

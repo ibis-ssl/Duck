@@ -82,7 +82,7 @@ public sealed class RuntimeHostYamlTests : IDisposable
         {
             config["Profiles:custom:Engine:PublishOnCameraArrival"] = value;
         }
-        var runtime = RuntimeTrackerConfigurationResolver.Resolve(config.Get<RuntimeTrackerOptions>()!);
+        var runtime = RuntimeTrackerConfigurationResolver.ResolveHistorical(config.Get<RuntimeTrackerOptions>()!);
         var debug = TrackerConfigurationResolver.Resolve(config.Get<TrackerOptions>()!);
         Assert.Equal(expected, runtime.EngineSettings.PublishOnCameraArrival);
         Assert.Equal(expected, debug.EngineSettings.PublishOnCameraArrival);

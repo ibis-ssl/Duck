@@ -192,7 +192,7 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
         }
     }
 
-    private const string MovedModeMessage = "RuntimeHost:TrackingWorld と RuntimeHost:PublicationMode は廃止されました。ER-Forceの定期配信を使用します。設定から削除してください。";
+    internal const string MovedModeMessage = "RuntimeHost:TrackingWorld と RuntimeHost:PublicationMode は廃止されました。ER-Forceの定期配信を使用します。設定から削除してください。";
 
     /// <summary>YAML、環境変数、引数などに残る旧方式の切替設定を起動前に拒否する。</summary>
     internal static void ValidateRemovedModeSettings(IConfiguration configuration)

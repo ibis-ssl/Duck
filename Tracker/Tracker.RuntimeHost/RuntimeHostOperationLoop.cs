@@ -145,6 +145,18 @@ public sealed partial class RuntimeHostOperationLoop
             CheckSelectedLiveSettings();
             return;
         }
+        if (liveHostOptions is not null)
+        {
+            try
+            {
+                if (liveHostOptions.CurrentValue.OperationLoopIntervalMilliseconds != packetBuffer.SelectedIntervalMilliseconds)
+                    selectedSettingsReloadRequiresRestart = true;
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or FormatException or OverflowException or OptionsValidationException)
+            {
+                selectedSettingsReloadRequiresRestart = true;
+            }
+        }
         var observed = liveOptions?.CurrentValue;
         if (observed is null || ReferenceEquals(observed, lastObservedOptions))
         {

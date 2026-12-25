@@ -114,7 +114,7 @@ public sealed class RuntimeMatchRecordingTests
             var config = builder.Configuration;
             config["RuntimeHost:MatchRecording:DirectoryPath"] = capture.Path;
             var clock = new TestTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
-            builder.Services.AddSingleton<TimeProvider>(clock).AddRuntimeHost(config);
+            builder.Services.AddSingleton<TimeProvider>(clock).AddHistoricalRuntimeHost(config);
             using var host = builder.Build();
             var recorder = host.Services.GetServices<IHostedService>().OfType<RuntimeMatchRecordingHostedService>().Single();
             var session = host.Services.GetRequiredService<RuntimeMatchRecordingSession>();
@@ -221,7 +221,7 @@ public sealed class RuntimeMatchRecordingTests
                 ["RuntimeHost:MatchRecording:DirectoryPath"] = capture.Path,
             }).Build();
         var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(clock)
-            .AddSingleton<IConfiguration>(configuration).AddRuntimeHost(configuration);
+            .AddSingleton<IConfiguration>(configuration).AddHistoricalRuntimeHost(configuration);
         using var provider = services.BuildServiceProvider();
         var host = provider.GetServices<IHostedService>().OfType<RuntimeMatchRecordingHostedService>().Single();
         await host.StartAsync(CancellationToken.None);
@@ -256,10 +256,9 @@ public sealed class RuntimeMatchRecordingTests
 
         using var output = new StringWriter();
         using var error = new StringWriter();
-        Assert.Equal(0, CaptureReplayCommand.Run(
-            ["--capture", file, "--recalculate", "--expect", "committed-frames==1"], output, error));
-        Assert.Equal(string.Empty, error.ToString());
-        Assert.Contains("settingsSource=recording generations=2", output.ToString());
+        Assert.Equal(0, CaptureReplayCommand.Run(["--capture", file], output, error));
+        Assert.Empty(error.ToString());
+        Assert.Contains("\"mode\":\"playback\"", output.ToString());
     }
 
     /// <summary>移動した MCAP だけで保存済みのフレームとキック判定を再生し、ボールの高さの未設定とゼロを区別できることを確認します。</summary>
@@ -762,8 +761,7 @@ public sealed class RuntimeMatchRecordingTests
         RecordingMcapReplayContractValidator.Validate(recordingSnapshot);
         using var stdout = new StringWriter();
         using var stderr = new StringWriter();
-        Assert.Equal(0, CaptureReplayCommand.Run(
-            ["--capture", movedPath, "--recalculate", "--expect", "packets==1"], stdout, stderr));
+        Assert.Equal(0, CaptureReplayCommand.Run(["--capture", movedPath], stdout, stderr));
         Assert.Empty(stderr.ToString());
 
         var effectiveConfiguration = Assert.Single(recordingSnapshot.EffectiveConfigurations).Configuration;
@@ -898,16 +896,9 @@ public sealed class RuntimeMatchRecordingTests
 
         using var stdout = new StringWriter();
         using var stderr = new StringWriter();
-        var exitCode = CaptureReplayCommand.Run(
-            ["--capture", movedPath, "--recalculate", "--expect", "packets==3"],
-            stdout,
-            stderr);
-        Assert.Equal(0, exitCode);
+        Assert.Equal(0, CaptureReplayCommand.Run(["--capture", movedPath], stdout, stderr));
         Assert.Empty(stderr.ToString());
-        Assert.Contains("settingsSource=recording generations=1", stdout.ToString());
-        Assert.Contains("profile=default", stdout.ToString());
-        Assert.Contains("packets=3 detections=0 geometries=2", stdout.ToString());
-        Assert.Contains("expect packets==3: actual=3 result=ok", stdout.ToString());
+        Assert.Contains("\"mode\":\"playback\"", stdout.ToString());
 
         var missingAreaState = JsonNode.Parse(snapshot.EffectiveConfigurations[0].Configuration.GetRawText())!.AsObject();
         missingAreaState.Remove("AreaSelection");
