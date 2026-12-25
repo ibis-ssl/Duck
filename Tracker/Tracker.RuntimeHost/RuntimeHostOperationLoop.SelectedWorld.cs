@@ -48,7 +48,7 @@ public sealed partial class RuntimeHostOperationLoop
     /// <summary>受信側で確定した過負荷世代。</summary>
     internal long SelectedReceiveGeneration => packetBuffer.ReceiveGeneration;
 
-    /// <summary>録画の有無に依存せず、不採用理由と初期化の累計・直近理由を取得する。</summary>
+    /// <summary>録画の有無によらず、不採用理由と初期化の累計・直近理由を取得する。未取出の容量超過も含める。</summary>
     internal SelectedInputHealth GetSelectedInputHealth()
     {
         lock (gate)
@@ -61,7 +61,7 @@ public sealed partial class RuntimeHostOperationLoop
         }
     }
 
-    /// <summary>選択入力の非採用理由を記録する。</summary>
+    /// <summary>選択入力の非採用理由と件数を記録する。0件は直近理由を変更しない。</summary>
     private void NoteRejection(string reason, long count = 1)
     {
         if (count <= 0) return;

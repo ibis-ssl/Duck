@@ -109,6 +109,7 @@ public sealed partial class RuntimeVisionPacketBuffer
 }
 
 /// <summary>一周期の分離済みFIFO、欠落入力、リセット理由と時計。</summary>
+/// <param name="CapacityDiscards">この束に一度引き渡す容量超過非採用件数。受信の累計破棄に含まれる。</param>
 internal sealed record SelectedInputBatch(RuntimeVisionPacket[] Packets, RuntimeVisionPacket[] Dropped,
     string[] ResetReasons, long Generation, long QueryTimestamp, long CapacityDiscards);
 
