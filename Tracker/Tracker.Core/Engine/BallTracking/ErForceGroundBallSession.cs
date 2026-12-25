@@ -15,9 +15,10 @@ namespace Tracker.Core.Balls;
 /// <param name="EmptyUpdates">連続空更新回数。</param>
 /// <param name="ObservationDeviation">観測標準偏差（m）。</param>
 /// <param name="Estimate">地上予測キャッシュ。</param>
+/// <param name="Contact">接触と最高速度の診断状態。</param>
 internal sealed record BallCandidateSnapshot(int Id, int LineageId, int CameraId, long InitialNs, long LastNs,
     long LastAppliedNs, long LastQueryNs, int ObservationCount, int PendingCount, double Confidence,
-    bool FeasiblyInvisible, int EmptyUpdates, float ObservationDeviation, BallGroundEstimate Estimate);
+    bool FeasiblyInvisible, int EmptyUpdates, float ObservationDeviation, BallGroundEstimate Estimate, GroundContactSnapshot Contact);
 
 /// <summary>一周期の主球選択と個別候補を保持する比較結果。</summary>
 /// <param name="QueryNs">世界照会時刻（ns）。</param>
@@ -30,7 +31,7 @@ internal sealed record GroundBallWorldSnapshot(long QueryNs, int? PrimaryId, int
 
 /// <summary>
 /// ER-Force の地上球比較専用セッション。現行 TrackerEngine の公開経路からは未接続。
-/// 接触・飛行が必要な入力を既定球出力へ置き換える用途には使わない。
+/// 地上接触を含み、飛行と実製品の世界照会は後続の比較範囲とする。
 /// </summary>
 /// <param name="rollingDeceleration">共有する転がり減速度の大きさ（m/s²）。</param>
 internal sealed class ErForceGroundBallSession(float rollingDeceleration)
@@ -118,7 +119,7 @@ internal sealed class ErForceGroundBallSession(float rollingDeceleration)
                 candidate.LineageId, candidate.PrimaryCamera, candidate.InitialNs, candidate.LastNs,
                 candidate.LastAppliedNs, candidate.LastQueryNs, candidate.ObservationCount, candidate.PendingCount,
                 candidate.Confidence, candidate.FeasiblyInvisible, candidate.EmptyUpdates,
-                candidate.ObservationDeviation, candidate.Estimate)).ToArray()));
+                candidate.ObservationDeviation, candidate.Estimate, candidate.Contact)).ToArray()));
         return lastWorld;
     }
 

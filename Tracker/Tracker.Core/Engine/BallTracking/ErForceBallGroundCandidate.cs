@@ -1,11 +1,12 @@
 namespace Tracker.Core.Balls;
 
-/// <summary>接触と飛行を含まない比較用の地上球候補。</summary>
+/// <summary>地上球と接触状態を保持する比較用のカメラ別候補。</summary>
 internal sealed class ErForceBallGroundCandidate
 {
     private readonly BallCameraRegistry cameras;
     private readonly Queue<BallObservation> pending = new();
     private readonly ErForceBallGroundMotion motion;
+    private readonly ErForceBallContact contact = new();
     private BallObservation lastObservation;
     private BallGroundEstimate pastBall;
     private long lastCameraUpdateNs;
@@ -40,6 +41,7 @@ internal sealed class ErForceBallGroundCandidate
         LastAppliedNs = previous.LastAppliedNs;
         cameras = previous.cameras;
         motion = previous.motion.Duplicate();
+        contact = previous.contact.Duplicate();
         lastObservation = previous.lastObservation;
         pastBall = previous.pastBall;
         lastCameraUpdateNs = previous.lastCameraUpdateNs;
@@ -87,6 +89,10 @@ internal sealed class ErForceBallGroundCandidate
     internal long LastCameraUpdateNs => lastCameraUpdateNs;
     /// <summary>地上運動の最後の予測キャッシュ。</summary>
     internal BallGroundEstimate Estimate => motion.Estimate;
+    /// <summary>最後に更新した過去球の地上状態。</summary>
+    internal BallGroundEstimate PastBall => pastBall;
+    /// <summary>接触と最高速度の診断状態。</summary>
+    internal GroundContactSnapshot Contact => contact.Snapshot;
     /// <summary>補正と予測を区別した X・Y・Z 軸の診断状態。</summary>
     internal (BallAxisState X, BallAxisState Y, BallAxisState Z) MotionState => motion.State;
 
@@ -128,7 +134,7 @@ internal sealed class ErForceBallGroundCandidate
         confidenceUpdates = 0;
     }
 
-    /// <summary>候補予測との距離が 450 mm 未満の最も近い観測を選ぶ。</summary>
+    /// <summary>地上予測と接触中の直前報告位置から 450 mm 未満の最も近い観測を選ぶ。</summary>
     /// <param name="observations">パケット内の候補観測列。</param>
     /// <returns>選択した観測の添字。受理なしは -1。</returns>
     internal int ChooseGroundObservation(IReadOnlyList<BallObservation> observations)
@@ -137,7 +143,10 @@ internal sealed class ErForceBallGroundCandidate
         var best = -1;
         for (var i = 0; i < observations.Count; i++)
         {
-            var distance = motion.DistanceTo(observations[i].Position);
+            var observed = observations[i].Position;
+            var fromGround = motion.DistanceTo(observed);
+            var fromReport = contact.UsesReportedPosition ? (LastReported - observed).Length() : float.MaxValue;
+            var distance = fromGround < fromReport ? fromGround : fromReport;
             if (!(distance < minimum)) continue;
             best = i;
             minimum = distance;
@@ -158,22 +167,17 @@ internal sealed class ErForceBallGroundCandidate
     /// <param name="queryNs">世界の照会時刻（ns）。</param>
     /// <param name="lastCameraNs">主カメラの最後のフレーム時刻（ns）。</param>
     /// <param name="robots">世界照会時の機体列。</param>
-    /// <returns>地上無接触モデルの照会結果。</returns>
+    /// <returns>地上運動と接触位置を反映した比較結果。</returns>
     internal BallGroundEstimate QueryWorld(long queryNs, long lastCameraNs, IReadOnlyList<BallRobotPose> robots)
     {
         if (lastCameraUpdateNs > 0 && lastCameraNs > lastCameraUpdateNs)
         {
             AdvanceEmpty(lastCameraNs, robots);
-            FeasiblyInvisible = ErForceBallGeometry.FeasiblyInvisible(pastBall.Position, robots, cameras.Get(PrimaryCamera));
+            FeasiblyInvisible = contact.FeasiblyInvisible(pastBall.Position, robots, cameras.Get(PrimaryCamera));
         }
         motion.Query(queryNs);
-        var result = motion.Estimate;
-        // 衝突で公開位置を補正する元処理は次の子作業で追加する。比較範囲を曖昧にしない。
-        foreach (var robot in robots)
-        {
-            if (OutputCrossesRobot(pastBall.Position, result.Position, robot))
-                throw new NotSupportedException("接触中の球出力は地上基礎比較の範囲外です。");
-        }
+        var result = contact.CorrectWorld(motion.Estimate, pastBall, queryNs - lastObservation.SourceNs,
+            robots, cameras.Get(PrimaryCamera));
         LastReported = result.Position;
         return result;
     }
@@ -181,6 +185,7 @@ internal sealed class ErForceBallGroundCandidate
     /// <summary>実観測を地上運動に適用し、影による観測偏差と過去球状態を更新する。</summary>
     private void ApplyObservation(BallObservation raw)
     {
+        contact.BeginObservation(raw, emptyUpdates, motion);
         var robot = raw.NearestRobot ?? BallRobotPose.NoNearestRobot;
         var shadow = ErForceBallGeometry.NearShadow(raw.Position, robot, cameras.Get(PrimaryCamera));
         FeasiblyInvisible = false;
@@ -191,11 +196,8 @@ internal sealed class ErForceBallGroundCandidate
         motion.SetObservationDeviation(ObservationDeviation);
         motion.Observe(raw.SourceNs, raw.Position);
         motion.Query(checked(raw.SourceNs + 1));
-        pastBall = motion.Estimate;
-        if (raw.NearestRobot is { } nearest && ErForceBallGeometry.RobotCrossing(pastBall.Position,
-            pastBall.Position + pastBall.Velocity * (50 * 0.001f), nearest,
-            ErForceBallGeometry.RobotRadius, 1.05f).HasValue)
-            throw new NotSupportedException("接触・ボレーの候補は地上基礎比較の範囲外です。");
+        pastBall = contact.CompleteObservation(raw, pastBall, motion, out var reset);
+        if (reset) ObservationDeviation = 0.003f;
     }
 
     /// <summary>主カメラの新しい空フレームから不可視時の地上予測を進める。</summary>
@@ -205,32 +207,17 @@ internal sealed class ErForceBallGroundCandidate
         lastCameraUpdateNs = cameraNs;
         var oldSpeed = pastBall.Velocity.Length();
         var nearest = lastObservation.NearestRobot ?? BallRobotPose.NoNearestRobot;
-        if (emptyUpdates == 3 && oldSpeed < 0.05f &&
+        if (emptyUpdates == 3 && oldSpeed < 0.05f && !contact.UsesReportedPosition &&
             ErForceBallGeometry.NearShadow(lastObservation.Position, nearest, cameras.Get(PrimaryCamera)))
         {
-            motion.Reset(lastObservation.SourceNs, pastBall.Position);
+            contact.ResetMotion(motion, lastObservation.SourceNs, pastBall.Position);
             ObservationDeviation = 0.003f;
             motion.Query(checked(lastObservation.SourceNs + 1));
             pastBall = motion.Estimate;
-            oldSpeed = pastBall.Velocity.Length();
         }
+        var previous = pastBall;
         motion.Query(cameraNs);
         pastBall = motion.Estimate;
-        foreach (var robotNow in robots)
-        {
-            var robot = robotNow.AtPast();
-            var delta = pastBall.Position - robot.Position;
-            var inFront = (robot.Dribbler - robot.Position).Dot(delta) > 0;
-            if (ErForceBallGeometry.InsideRobot(pastBall.Position, robot) ||
-                delta.Length() < ErForceBallGeometry.RobotRadius + ErForceBallGeometry.BallRadius && inFront && oldSpeed < 0.1f)
-                throw new NotSupportedException("非可視中に生成する接触状態は地上基礎比較の範囲外です。");
-        }
-    }
-
-    /// <summary>球の地上予測区間が機体境界を横切るかを判定する。</summary>
-    private static bool OutputCrossesRobot(BallVector start, BallVector end, BallRobotPose robot)
-    {
-        var origin = ErForceBallGeometry.ContactTestOrigin(start, robot);
-        return ErForceBallGeometry.RobotCrossing(origin, end, robot).HasValue;
+        contact.AdvanceEmpty(previous, pastBall, robots, cameras.Get(PrimaryCamera));
     }
 }
