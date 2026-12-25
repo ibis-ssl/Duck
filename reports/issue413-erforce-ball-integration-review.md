@@ -1,6 +1,6 @@
 # Duck #305 / #413：ER-Force球追跡 C#移植の接続設計レビュー
 
-対象：Duck main `8b23f6396c985183dcaa8544466a5adfe1c83fef`（#416統合後）／ ER-Force framework `9814d05763a426f24e5bb134ad7ae2607c64b71e`。第1〜3節は当初の接続設計・検証計画、第4節は試作・実装の採用と調査結果、第5節は現在の検証結果と親の採用判断を示す。既定の通常世界（Current）と定期周期は維持し、#425から起動時にER-Force周期世界を明示選択できる。
+対象：Duck main `8b23f6396c985183dcaa8544466a5adfe1c83fef`（#416統合後）／ ER-Force framework `9814d05763a426f24e5bb134ad7ae2607c64b71e`。第1〜3節は当初の接続設計・検証計画、第4節は試作・実装の採用と調査結果、第5節は #425・#426 の選択式公開版の検証履歴。2026-12-26の本人指示により初版の製品追跡方式をER-Force式のみに変更し、現行の採用判断と検証を第6節に記録する。
 
 ## 1. 方針と接続順
 
@@ -92,6 +92,7 @@ Issue #413に紐づく親PRで管理し、次の3段を小さな子PRにまと�
 | [#424 期限切れUDP観測の試験](https://github.com/ibis-ssl/Duck/pull/424) | 親に採用（統合 `9e09bd71`） | 入力の消費に基づいて試験の取消時点を決定し、時間競合を解消。抽出6/6、期限内を受理する対照も確認。製品コードの変更は0。[調査・試験の根拠](issue413-expired-udp-test-determinism.md)。 | 親の正式CIを確認する。 |
 | [#425 ER-Force周期世界の選択・公開](https://github.com/ibis-ssl/Duck/pull/425) | 親に採用（統合 `aa381216`） | 既定Current・Periodicを維持し、起動時に明示した3係数でER-Force世界を利用可能。受信順FIFO、一周期の確定値を公式UDP・状態・録画に共用。通常・独立レビュー必須0、285/285、通常12系列50,209パケット一致、[技術版CI](https://github.com/ibis-ssl/Duck/actions/runs/51800163988)・[最終報告版CI](https://github.com/ibis-ssl/Duck/actions/runs/51801013160)成功。 [実装・検証](issue413-erforce-selected-world-design-review.md)／[独立レビュー](issue413-erforce-selected-world-independent-review.md)。 | 長時間の実負荷、実Crane・実機、実効係数と既定切替は別検証。 |
 | [#426 配布用チェックサム追従](https://github.com/ibis-ssl/Duck/pull/426) | 親に採用（統合 `292e7aaa`） | #425のInternalsVisibleTo追加でCore.csprojの配布固定SHAが不一致。配布pin 1行を更新し、旧15/16→新16/16、通常・独立レビュー必須0、[子CI成功](https://github.com/ibis-ssl/Duck/actions/runs/51802517877)。親の[イメージCI](https://github.com/ibis-ssl/Duck/actions/runs/51803143857)も成功。 | 親報告更新版の最終CIを確認する。 |
+| [#427 ER-Force式のみの初版](https://github.com/ibis-ssl/Duck/pull/427) | 親に採用（02:25 JST、統合 `22115d56`） | 本人指示に基づく単一製品方式・Viewer/Replay移行。A406/B42独立対象試験・設定CLI14/14・実UDP/録画・旧ログ保存閲覧。通常指摘3と独立指摘4は閉鎖。最終[正式CI](https://github.com/ibis-ssl/Duck/actions/runs/51819536506) 2948成功/0失敗/4skip。公開56変更blob一致。[設計](issue413-erforce-only-design.md)・[検証](issue413-erforce-only-verification.md)。 | 親統合版の正式CI。実機・長時間・実効係数の確認は別。 |
 
 地上・接触・飛行の部品、周期世界接続、球候補別の時刻処理、機体観測順、明示選択時の実公開を親に採用した。試験用修正も親へ集約し、試作・調査の数値と製品として採用した変更を区別する。各行の残件は統合時点の状態であり、現在の確認状況は第5節を参照する。
 
@@ -113,7 +114,7 @@ Issue #413に紐づく親PRで管理し、次の3段を小さな子PRにまと�
 
 [Craneの固定受信処理](https://github.com/ibis-ssl/crane/blob/5388b95785be4fd935b2350b0b74511905e1245b/crane_world_model_publisher/src/world_model_data_provider.cpp#L1184-L1196) は通常は球リストの先頭、練習モードで複数候補があれば自陣ゴール最寄りを採用する。[状態更新](https://github.com/ibis-ssl/crane/blob/5388b95785be4fd935b2350b0b74511905e1245b/crane_world_model_publisher/src/world_model_data_provider.cpp#L1360-L1455) は有限座標なら可視性の有無にかかわらず時刻を更新し、空リストは更新しない。当初は次の4条件を出力アダプターの隔離試験で区別する方針とした：同じ主球＋自陣寄り副球、実観測された中央の球、空リスト＋新鮮なVisionと期限、意味未確定の原点球。内部ER同等性と公開互換性を別評価し、原点一律除外やCraneの変更で適合としない。固定ソースから得た条件であり、実機での発生・因果は未証明。
 
-## 5. 現在の確認結果と採用判断
+## 5. 選択式公開版の確認結果と採用判断（#425・#426の統合時点）
 
 第4節の採用済み子PRは #418〜#426 の9件。選択世界を利用するための実装と独立レビューは #425 までに完了し、配布チェックサムは #426 で追従した。親の製品統合版 `292e7aaa62cdfd45a45f95e03cd8618f47c30b7f` は [.NET](https://github.com/ibis-ssl/Duck/actions/runs/51803143872)、[イメージ](https://github.com/ibis-ssl/Duck/actions/runs/51803143857)、[Linux AppHost YAML](https://github.com/ibis-ssl/Duck/actions/runs/51803143864) の3正式CIすべて成功。
 
@@ -129,3 +130,22 @@ Issue #413に紐づく親PRで管理し、次の3段を小さな子PRにまと�
 同一実Statusでの数値の近さは固定ER-Forceに対する一致度であり、真の物理精度とは区別する。実公開は既存の送信先・配信元設定を利用し、単一主球、有限の真原点、空球リスト、可視性の未提供をそれぞれ区別する。通常世界の複球や派生通知は従来どおり。選択式の設計・試験の詳細は [#425の設計・検証](issue413-erforce-selected-world-design-review.md) と [独立レビュー](issue413-erforce-selected-world-independent-review.md) を参照。
 
 今回の親PRは、既定を保った選択可能なER-Force移植初版としての統合を判断する。実機での運用・既定方式の切替・実効係数の決定は、上の未確認事項を対象に別途判断する。
+
+
+## 6. ER-Force式のみの初版（2026-12-26）
+
+本人の追加指示により #427 を採用し、製品で旧Current方式とER-Force式を切り替える構成を整理した。第1〜5節は選択式公開までの採否・実験履歴として保持する。現在の設定・構成は [単一方式の設計](issue413-erforce-only-design.md)、[編集可能なフロー図](../Tracker/Design/RuntimeHost/tracker-erforce-world-flow.dio.svg)、[RuntimeHost検証](issue413-erforce-only-verification.md)を参照する。
+
+| 現行契約 | 採用内容・検証 | 未確認・制約 |
+|---|---|---|
+| 追跡・公開 | RuntimeHostのER-Force周期世界（既定10ms）を唯一の製品追跡方式とする。既存配信元・UDP・状態・録画を同一確定値に接続。旧切替設定は起動境界で明示拒否。 | 実機・実Craneでの制御受理と長時間動作。 |
+| 物理モデル | AutoRef配布field .26 m/s²・水平倍率 .69・垂直倍率 .43。Framework simulator配布 .35/.71/.57をsim用とし、指定時は3係数完備。実CLI14/14で省略・正常・不正を検証。 | 記録時の実効モデルは未測定。3係数0の実Status診断は既定動作と区別。 |
+| 同一係数の回帰 | JO2026固定5窓、旧#425と新周期世界を同一入力・.33/.60/.70で実行し、21,995確定wireの窓別バイト列SHAが全一致。 | 論理時計・同係数の回帰。物理真値・実時間配信間隔とは区別。 |
+| p10球存在 | 記録ER-FORCE type5受信時計の最近傍±15ms、対応なし0。fieldでは共通あり3,488・双方空512、片側0（4,000/4,000）。比較標準およびsimはDuckのみ169格子。 | 試合の記録と比較時の内部時刻・実効係数の一致は未証明。 |
+| 実UDP/録画 | p10冒頭4秒の実RuntimeHost、録画なし/あり各525入力、出力404/408、欠番・重複0。初回出力220.161/207.585ms、公開後p95間隔12.796/12.536ms、100ms超間隔0。録画raw525/525、UDP408/408保存バイト一致。 | 短時間各1回。長時間の性能・原因推定は別。 |
+| DebugHost・CaptureReplay | 公式UDPとrawの閲覧・収録を保持し、外部RuntimeHostとのループバック接続で旧ローカル表示を代替。独立の実Cloud起動でVision500/500・記録公式ER573/573、旧profile known/unknown HTTP409。生Visionの新規計算はER周期方式、旧MCAPは保存値とrawの閲覧を保持。 | オフライン再計算は実時間FIFO容量・待機超過による廃棄や内部遅延解析を再現する経路ではない。 |
+| レビュー・正式試験 | 通常EFO01〜03、独立EFO04〜07を全閉鎖、独立でA406/406・B42/42と実CLI/Cloudの再確認。子固定e2b1dfa9の正式CIは最終2948成功・0失敗・4skip。子squash `22115d567ecda5fb85ef6253443282ba557b6f7f`、56変更パス全て子最終版とblob一致。 | 親統合版の最終正式CI、実機採用の長期評価。 |
+
+通常指摘は記録プロファイルとモデルの不一致、不正係数の異常終了、再生・旧方式の説明不整合。独立指摘は明示空・誤形状モデルの黙示受理、受信時刻逆行の異常終了、旧Cloud起動指定、録画設計の旧再計算記載。それぞれ最小修正と反証の再実行で閉鎖した。旧CI3件の表現・研究設定の期待と旧profile競合テストは現契約に合わせた。既存Docker lifecycle試験と試合試験の不安定さは旧新対象ソース同一・隔離計380/380および50/50で自然失敗再現なし。後者の同一HEAD失敗ジョブ再実行は成功し、製品・試験閾値の変更は行わなかった。
+
+今回の初版には本人が指示した単一方式を採用する。物理係数の追加調整、長時間の実負荷、Craneとの実試合制御は既存の調査課題として分ける。
