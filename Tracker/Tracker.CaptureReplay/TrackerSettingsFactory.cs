@@ -9,9 +9,10 @@ namespace Tracker.CaptureReplay;
 internal static class TrackerSettingsFactory
 {
     /// <summary>RuntimeHost と同じプロファイル既定係数を使い、明示値は三つ揃った場合だけ適用する。</summary>
-    internal static ErForceBallModel ResolvePeriodicBallModel(string profileName, string? settingsPath)
+    internal static (ErForceBallModel Model, string Source) ResolvePeriodicBallModel(string profileName, string? settingsPath)
     {
         ReplayErForceBallModel? configured = null;
+        var source = "profile-default";
         if (settingsPath is not null)
         {
             using var stream = File.OpenRead(settingsPath);
@@ -19,17 +20,29 @@ internal static class TrackerSettingsFactory
                 new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
             var tracker = document.Tracker ?? document.TrackerOptions ?? document;
             configured = document.ResolvedTrackerOptions?.SelectedWorld;
+            if (configured is not null)
+                source = "recorded-effective";
             if (configured is null && tracker.Profiles?.TryGetValue(profileName, out var profile) == true)
+            {
                 configured = profile.ErForceBallModel;
+                if (configured is not null) source = "profile-explicit";
+            }
         }
         if (configured is null)
-            return string.Equals(profileName, "sim", StringComparison.OrdinalIgnoreCase)
-                ? new(.35, .71, .57) : new(.26, .69, .43);
+            return (string.Equals(profileName, "sim", StringComparison.OrdinalIgnoreCase)
+                ? new ErForceBallModel(.35, .71, .57) : new ErForceBallModel(.26, .69, .43), source);
         if (configured is not { RollingDeceleration: double rolling, XyDamping: double xy, ZDamping: double z })
             throw new NotSupportedException("ErForceBallModel の三係数を指定してください。");
         var model = new ErForceBallModel(rolling, xy, z);
-        model.Validate();
-        return model;
+        try
+        {
+            model.Validate();
+        }
+        catch (ArgumentException error)
+        {
+            throw new NotSupportedException($"ErForceBallModel の係数が不正です: {error.Message}", error);
+        }
+        return (model, source);
     }
 
     /// <summary>

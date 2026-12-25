@@ -80,10 +80,10 @@ public class CaptureReplayTests : IClassFixture<TrackerContractFixture>
 
     /// <summary>記録プロファイルと明示球モデルの優先順で、実効値と異なる係数による再計算を防ぐ。</summary>
     [Theory]
-    [InlineData("""{"ResolvedTrackerOptions":{"EngineSettings":{"RobotTrackingMode":"ErForce","ProfileName":"default"}}}""", "0.26/0.69/0.43")]
-    [InlineData("""{"ResolvedTrackerOptions":{"EngineSettings":{"RobotTrackingMode":"ErForce","ProfileName":"default"},"SelectedWorld":{"RollingDeceleration":0.33,"XyDamping":0.6,"ZDamping":0.7}}}""", "0.33/0.6/0.7")]
-    [InlineData("""{"Tracker":{"Profiles":{"sim":{"ErForceBallModel":{"RollingDeceleration":0.33,"XyDamping":0.6,"ZDamping":0.7}}}}}""", "0.33/0.6/0.7")]
-    public void CliUsesResolvedPeriodicBallModel(string metadata, string expected)
+    [InlineData("""{"ResolvedTrackerOptions":{"EngineSettings":{"RobotTrackingMode":"ErForce","ProfileName":"default"}}}""", "0.26/0.69/0.43", "profile-default")]
+    [InlineData("""{"ResolvedTrackerOptions":{"EngineSettings":{"RobotTrackingMode":"ErForce","ProfileName":"default"},"SelectedWorld":{"RollingDeceleration":0.33,"XyDamping":0.6,"ZDamping":0.7}}}""", "0.33/0.6/0.7", "recorded-effective")]
+    [InlineData("""{"Tracker":{"Profiles":{"sim":{"ErForceBallModel":{"RollingDeceleration":0.33,"XyDamping":0.6,"ZDamping":0.7}}}}}""", "0.33/0.6/0.7", "profile-explicit")]
+    public void CliUsesResolvedPeriodicBallModel(string metadata, string expected, string source)
     {
         var directory = Directory.CreateTempSubdirectory();
         try
@@ -96,6 +96,7 @@ public class CaptureReplayTests : IClassFixture<TrackerContractFixture>
             using var error = new StringWriter();
             Assert.Equal(0, CaptureReplayCommand.Run(["--capture", capture, "--settings", settings], output, error));
             Assert.Contains("ballModel=" + expected, output.ToString());
+            Assert.Contains("ballModelSource=" + source, output.ToString());
             if (metadata.Contains("ProfileName"))
             {
                 output.GetStringBuilder().Clear();
@@ -103,6 +104,28 @@ public class CaptureReplayTests : IClassFixture<TrackerContractFixture>
                 Assert.Contains("記録済みの有効プロファイルは default", error.ToString());
                 Assert.Empty(output.ToString());
             }
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    /// <summary>不正係数・不足係数の再計算は中断コード2と移行診断を返す。</summary>
+    [Theory]
+    [InlineData("""{"RollingDeceleration":0.33,"XyDamping":1.1,"ZDamping":0.7}""")]
+    [InlineData("""{"RollingDeceleration":0.33,"XyDamping":0.6}""")]
+    public void CliRejectsInvalidPeriodicBallModel(string model)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var capture = Path.Combine(directory.FullName, "packets.jsonl.gz");
+            WriteEmptyCapture(capture);
+            var settings = Path.Combine(directory.FullName, "settings.json");
+            File.WriteAllText(settings, "{\"Tracker\":{\"Profiles\":{\"sim\":{\"ErForceBallModel\":" + model + "}}}}");
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            Assert.Equal(2, CaptureReplayCommand.Run(["--capture", capture, "--settings", settings], output, error));
+            Assert.Contains("ErForceBallModel", error.ToString());
+            Assert.Empty(output.ToString());
         }
         finally { directory.Delete(recursive: true); }
     }

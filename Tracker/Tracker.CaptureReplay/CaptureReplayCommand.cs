@@ -115,7 +115,16 @@ public static class CaptureReplayCommand
             return 2;
         }
 
-        var settings = TrackerSettingsFactory.Create(options.ProfileName, inputPaths.SettingsPath, options.SettingsOverrides);
+        TrackerEngineSettings settings;
+        try
+        {
+            settings = TrackerSettingsFactory.Create(options.ProfileName, inputPaths.SettingsPath, options.SettingsOverrides);
+        }
+        catch (Exception error) when (error is JsonException or ArgumentException)
+        {
+            errorOutput.WriteLine($"再計算用の設定が不正です: {error.Message}");
+            return 2;
+        }
         if (settings.RobotTrackingMode != RobotTrackingMode.ErForce)
         {
             errorOutput.WriteLine("従来方式 Duck の設定では再計算できません。");
@@ -137,7 +146,7 @@ public static class CaptureReplayCommand
             if (options.FeedbackPath is not null) return 2;
             feedbackComparison = null;
         }
-        var model = TrackerSettingsFactory.ResolvePeriodicBallModel(settings.ProfileName, inputPaths.SettingsPath);
+        var (model, modelSource) = TrackerSettingsFactory.ResolvePeriodicBallModel(settings.ProfileName, inputPaths.SettingsPath);
         var periodicSummary = PeriodicCaptureReplayRunner.Run(
             inputPaths.CapturePath,
             settings,
@@ -150,7 +159,7 @@ public static class CaptureReplayCommand
             options.MaxLatencyFrames,
             !options.SkipTrackerSnapshots,
             feedbackComparison);
-        output.WriteLine(FormattableString.Invariant($"mode=erforce-periodic intervalNs=10000000 ballModel={model.RollingDeceleration}/{model.XyDamping}/{model.ZDamping}"));
+        output.WriteLine(FormattableString.Invariant($"mode=erforce-periodic intervalNs=10000000 ballModel={model.RollingDeceleration}/{model.XyDamping}/{model.ZDamping} ballModelSource={modelSource} runtimeQueueLoss=not-modeled"));
         WriteExistingSummary(output, inputPaths.CapturePath, inputPaths.SettingsPath, settings.ProfileName, settings, periodicSummary);
         feedbackComparison?.WriteSummary(output);
         return WriteExpectations(output, options.Expectations, periodicSummary);

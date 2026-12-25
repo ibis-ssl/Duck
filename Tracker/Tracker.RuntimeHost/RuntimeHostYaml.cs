@@ -99,7 +99,7 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
         }
     }
 
-    /// <summary>通常と選択世界の構成・受信送信の値を起動前に検査する。</summary>
+    /// <summary>ER-Force単一周期世界の構成・受信送信の値を起動前に検査する。</summary>
     private static void Validate(IConfiguration configuration)
     {
         ValidateRemovedModeSettings(configuration);

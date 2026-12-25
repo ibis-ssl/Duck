@@ -219,7 +219,7 @@
 
 ### `TrackerCoordinator`
 
-`Tracker.Core` 側の実行時の責務境界として置く。RuntimeHost は `RuntimeHostOperationLoop` から、DebugHost は `VisionReceiverService` から `TrackerCoordinator.ProcessPacket` を呼び、UI に依存しない共通の追跡処理を利用する。
+`Tracker.Core` 側の実行時の責務境界として置く。製品の追跡は [RuntimeHost の ER-Force 周期世界](../../RuntimeHost/tracker-publication-modes.md#追跡世界の選択) に統一する。DebugHost は公式追跡パケットと生 Vision の受信・表示に用いる。下記の通常世界の役割と処理規則は過去形式の互換性と研究用の契約である。
 
 役割:
 
@@ -235,7 +235,7 @@
 - `UdpTrackerPacketPublisher` は、UI に依存しない送信処理として `Tracker.Core` に置いてよい
 - `Tracker.Core` の実行時処理のソースコードは `Tracker.DebugHost`、Blazor、診断処理やキャプチャーの書き込み・読み取り処理、`VisionPacketCaptureSession`、`TrackerRenderSnapshot`、`TrackerPacketSnapshotLog`、`TrackerSnapshotAlignmentLog` を参照しない
 - 診断ファイルの保存、render snapshot の記録、対応付けの記録、キャプチャーに属する補助ファイルのファイルパスへの依存は、DebugHost 側の別処理として扱う。これらを `Tracker.Core` の周期処理へ入れない
-- DebugHost の `VisionReceiverService` は、UDP のデコード、未加工入力の状態保存、キャプチャーの後に、`Tracker.Core` の `TrackerCoordinator.ProcessPacket` を呼ぶ接続用の処理とする
+- DebugHost の `VisionReceiverService` は UDP のデコード、未加工入力の状態保存、キャプチャーを担当する。製品では RuntimeHost を追跡計算の入口とする。
 - DebugHost の診断設定の解決結果は `TrackerResolvedOptions` に残せるが、`Tracker.Core` の周期処理が必要とする設定は `TrackerRuntimeResolvedOptions` として、`Tracker.Core` に置ける構造に分離する
 
 処理規則:
@@ -259,7 +259,7 @@
 
 ### `TrackedSnapshotStore`
 
-`Tracker.Core` 側の実行時の状態を読み取るための保存先とする。DebugHost の UI と RuntimeHost の診断処理は、この保存先を介して最新の追跡フレーム、適用中の設定プロファイル、送信統計を読む。
+`Tracker.Core` 側の実行時の状態を読み取るための保存先とする。従来は DebugHost の UI と RuntimeHost の診断処理が参照した。現在の RuntimeHost は公式周期結果を保存し、DebugHost は受信した公式パケットと生 Vision の状態を参照する。
 
 最低限の内容:
 
@@ -269,7 +269,7 @@
 - 送信成功回数 / 失敗回数
 - 設定プロファイルの切り替え直後に追跡結果が未確定であることを表す空の状態
 
-実行時の設定プロファイルの選択操作の UI 規則:
+過去のローカル追跡 UI の契約（互換試験・研究用）:
 
 - 追跡結果の詳細表示領域は、適用中の設定名の表示と、設定プロファイルの切り替えを要求する操作部を持つ
 - 適用中の設定プロファイルの表示には、`TrackedSnapshotStore.ActiveProfileName` の値を使う

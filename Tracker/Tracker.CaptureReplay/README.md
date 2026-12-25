@@ -33,8 +33,10 @@ dotnet run -c Release --project Tracker/Tracker.CaptureReplay -- --capture match
 審判情報や既存トラッカー出力は再計算の入力にしません。
 比較条件の球モデルは `--profile sim` の既定 0.35/0.71/0.57、他のプロファイルは 0.26/0.69/0.43 です。JSON設定のプロファイルで `ErForceBallModel` の三係数を明示できます。
 生 Vision の再計算時、記録された有効プロファイルを優先し、同じ設定内の記録済み球モデル、明示したプロファイルの三係数、実効プロファイルの既定値の順でモデルを解決します。別設定で試す場合は `--settings` でその設定を指定します。記録済みプロファイルと異なる `--profile` は移行案内を返します。
+`ballModelSource` はモデルの出所（`recorded-effective`、`profile-explicit`、`profile-default`）を示します。DebugHostのCaptureOn metadataは受信・表示側の設定であり、外部RuntimeHostの実効係数を記録したものではありません。
 試合録画MCAPと違い、`--recalculate` は付けません。
 `committedFrames` は公式周期結果の件数です。raw の最大値は周期内の受信検出数で、特定の候補を生成した原観測の帰属を意味しません。
+保存済み入力を時刻順に処理するオフライン計算です。RuntimeHost の実時間待ち行列で起きる容量超過・受信待ち時間超過による入力破棄は再現しません（`runtimeQueueLoss=not-modeled`）。その条件の確認には RuntimeHost 実行時の記録を使います。
 `--analyze-latency` は受信間隔と周期時刻を出力します。原観測から確定結果への正確な対応付けを持たないため、旧方式の commit lag は非提供です。
 帰還ログの比較時刻は周期の受信時計です。帰還を追跡の補正には使用しません。従来方式の gate・reorder・merge などの調整引数は新規周期再計算では移行エラーになります。
 
