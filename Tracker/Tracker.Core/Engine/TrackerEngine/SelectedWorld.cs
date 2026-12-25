@@ -36,6 +36,9 @@ public sealed partial class TrackerEngine
             return CreateResult(false, "erforce-invalid-wrapper");
         }
         if (world.Failure is not null || selectedFault is not null) return CreateResult(false, "erforce-world-fault");
+        if (packet.Geometry is { Field: { } field } && (field.FieldLength <= 0 || field.FieldWidth <= 0
+            || field.GoalWidth < 0 || field.GoalDepth < 0 || field.BoundaryWidth < 0))
+            return CreateResult(false, "erforce-invalid-geometry");
         long sent = 0, processing = 0;
         bool reset = false;
         var validDetection = packet.Detection is { } detection
@@ -56,7 +59,7 @@ public sealed partial class TrackerEngine
         var registered = validDetection && world.EnqueueReceived(packet.Detection!, elapsed, sent, processing, settings.ObservationRegion);
         string? reason = packet.Detection is null ? null
             : !validDetection ? clock.RejectionReason
-            : !registered ? "erforce-camera-time-rejected" : null;
+            : !registered ? world.Failure is null ? "erforce-camera-time-rejected" : "erforce-world-fault" : null;
         return CreateResult(registered || packet.Geometry is not null, reason, geometryReset);
 
         TrackerUpdateResult CreateResult(bool registered, string? reason, bool geometryReset = false) => new()
@@ -69,6 +72,9 @@ public sealed partial class TrackerEngine
             }
         };
     }
+
+    /// <summary>選択世界の実計算障害を再起動まで保持する。</summary>
+    internal void FaultSelectedWorld(string reason) => selectedFault ??= reason;
 
     /// <summary>世代を更新し、候補・校正・未適用観測を初期化する。</summary>
     internal void ResetSelectedWorld(string reason, bool resetOrigin, bool resetClock = true)
@@ -99,7 +105,7 @@ public sealed partial class TrackerEngine
         var resets = TakeSelectedResets();
         if (world.Failure is { } failure) return Missing(SelectedPublicationOutcome.Fault, failure);
         if (world.Latest is not { } snapshot || selectedClock!.PublicOriginNs is not long publicOrigin)
-            return Missing(SelectedPublicationOutcome.Waiting, null);
+            return Missing(SelectedPublicationOutcome.Waiting, "erforce-awaiting-valid-input");
         if ((Int128)elapsed + publicOrigin < long.MinValue || (Int128)elapsed + publicOrigin > long.MaxValue)
             return Missing(SelectedPublicationOutcome.Fault, selectedFault = "erforce-public-clock-overflow");
         var publicQueryNs = checked(elapsed + publicOrigin);

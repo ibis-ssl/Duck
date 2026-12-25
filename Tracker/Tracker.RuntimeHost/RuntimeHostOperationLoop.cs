@@ -144,6 +144,15 @@ public sealed partial class RuntimeHostOperationLoop
             CheckSelectedLiveSettings();
             return;
         }
+        if (liveHostOptions is not null)
+        {
+            try
+            {
+                if (liveHostOptions.CurrentValue.TrackingWorld == TrackerWorldMode.ErForce)
+                    selectedSettingsReloadRequiresRestart = true;
+            }
+            catch (OptionsValidationException) { selectedSettingsReloadRequiresRestart = true; }
+        }
         var observed = liveOptions?.CurrentValue;
         if (observed is null || ReferenceEquals(observed, lastObservedOptions))
         {

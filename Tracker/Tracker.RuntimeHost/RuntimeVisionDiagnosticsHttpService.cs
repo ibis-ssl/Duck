@@ -79,11 +79,13 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
             var queue = selectedBuffer?.GetSelectedQueueHealth();
             var current = selected is not null && (queue is null || queue.ReceiveGeneration == selected.ReceiveGeneration);
             var frame = current ? selected!.ReadPacket()?.TrackedFrame : null;
+            var suppressed = selected is not null && !current;
             return new(snapshot.ActiveProfileName, snapshot.PublishSuccessCount, snapshot.PublishFailureCount, frame?.FrameNumber,
                 frame?.Robots.Count ?? 0, frame?.Balls.Count ?? 0, frame is null ? null : snapshot.ReceivedAt)
-            { TrackingWorld = "ErForce", SelectedOutcome = current ? selected!.Outcome.ToString() : SelectedPublicationOutcome.Waiting.ToString(),
-                SelectedReason = current ? selected!.Reason : "erforce-waiting-for-current-generation",
+            { TrackingWorld = "ErForce", SelectedOutcome = current ? selected!.Outcome.ToString() : suppressed ? SelectedPublicationOutcome.SuppressedByReset.ToString() : SelectedPublicationOutcome.Waiting.ToString(),
+                SelectedReason = current ? selected!.Reason : suppressed ? "erforce-receive-generation-changed" : "erforce-awaiting-valid-input",
                 SelectedWorldGeneration = current ? selected!.WorldGeneration : null, Queue = queue,
+                SelectedInput = operationLoop?.GetSelectedInputHealth(),
                 RestartRequired = operationLoop?.SelectedSettingsReloadRequiresRestart ?? false };
         }
         return new(snapshot.ActiveProfileName, snapshot.PublishSuccessCount, snapshot.PublishFailureCount, snapshot.LatestFrame?.FrameNumber,
@@ -183,7 +185,18 @@ public sealed record RuntimeTrackerOutputHealth(
     /// <summary>選択FIFOの測定値。</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public SelectedQueueHealth? Queue { get; init; }
+    /// <summary>選択入力の不採用・初期化の診断。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SelectedInputHealth? SelectedInput { get; init; }
     /// <summary>起動設定変更に再起動が必要か。</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? RestartRequired { get; init; }
 }
+
+/// <summary>録画状態と独立した選択入力の理由別累計と直近の理由。</summary>
+/// <param name="Rejections">非採用理由別件数。部分登録の検出拒否も含む。</param>
+/// <param name="Resets">実際の初期化理由別件数。</param>
+/// <param name="LastRejection">最後の非採用理由。未発生はnull。</param>
+/// <param name="LastReset">最後の初期化理由。未発生はnull。</param>
+public sealed record SelectedInputHealth(IReadOnlyDictionary<string, long> Rejections,
+    IReadOnlyDictionary<string, long> Resets, string? LastRejection, string? LastReset);

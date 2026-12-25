@@ -13,6 +13,16 @@ public sealed partial class TrackerCoordinator
     /// <summary>録画開始時の選択世界世代。</summary>
     internal long SelectedWorldGeneration { get { lock (gate) return UsesSelectedWorld ? ((TrackerEngine)engine).SelectedGeneration : 0; } }
 
+    /// <summary>選択計算障害を保持し、旧公開値を無効化する。</summary>
+    internal void FaultSelectedWorld(string reason)
+    {
+        lock (gate)
+        {
+            ((TrackerEngine)engine).FaultSelectedWorld(reason);
+            snapshotStore.UpdateSelectedOutput(null, clock.GetUtcNow());
+        }
+    }
+
     /// <summary>選択世界の世代を初期化し、旧公開値を無効にする。</summary>
     internal void ResetSelectedWorld(string reason)
     {
@@ -38,7 +48,23 @@ public sealed partial class TrackerCoordinator
         var generation = tracker.SelectedGeneration;
         var result = tracker.ReceiveSelectedWorld(packet, SelectedMonotonicClock.ElapsedNs(clock, clockOrigin, receiveTimestamp), currentSettings);
         if (generation != tracker.SelectedGeneration) snapshotStore.UpdateSelectedOutput(null, receivedAt);
-        DispatchResult(result, receivedAt);
+        try
+        {
+            DispatchResult(result, receivedAt);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArithmeticException or NotSupportedException or ArgumentException or KeyNotFoundException)
+        {
+            // 登録済みGeometryと初期化通知の記録は、後段の通知障害でも保持する。
+            FaultSelectedWorld("erforce-world-fault: " + ex.GetType().Name);
+            return new TrackerUpdateResult
+            {
+                EmittedEvents = result.EmittedEvents,
+                Diagnostics = new TrackerEngineDiagnostics
+                {
+                    SelectedInput = result.Diagnostics.SelectedInput! with { Reason = "erforce-world-fault" }
+                }
+            };
+        }
         return result;
     }
 

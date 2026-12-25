@@ -46,7 +46,11 @@ internal sealed class SelectedWorldClock
         if (Int128.Abs(diff) < ThresholdNs)
         {
             ClearPending();
-            if (!FitsSource(elapsed, current, processing)) return false;
+            if (!FitsSource(elapsed, current, processing))
+            {
+                RejectionReason = "erforce-restored-source-out-of-range";
+                return false;
+            }
             RejectionReason = null;
             return true;
         }

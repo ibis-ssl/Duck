@@ -6,6 +6,10 @@ namespace Tracker.RuntimeHost;
 public sealed partial class RuntimeHostOperationLoop
 {
     private volatile bool selectedSettingsReloadRequiresRestart;
+    private readonly Dictionary<string, long> selectedRejections = [];
+    private readonly Dictionary<string, long> selectedResetCounts = [];
+    private string? lastSelectedRejection;
+    private string? lastSelectedReset;
 
     /// <summary>選択済み設定が再起動を必要とするか示す。</summary>
     internal bool SelectedSettingsReloadRequiresRestart => selectedSettingsReloadRequiresRestart;
@@ -44,6 +48,26 @@ public sealed partial class RuntimeHostOperationLoop
     /// <summary>受信側で確定した過負荷世代。</summary>
     internal long SelectedReceiveGeneration => packetBuffer.ReceiveGeneration;
 
+    /// <summary>録画の有無に依存せず、不採用理由と初期化の累計・直近理由を取得する。</summary>
+    internal SelectedInputHealth GetSelectedInputHealth()
+    {
+        lock (gate) return new(new Dictionary<string, long>(selectedRejections), new Dictionary<string, long>(selectedResetCounts), lastSelectedRejection, lastSelectedReset);
+    }
+
+    /// <summary>選択入力の非採用理由を記録する。</summary>
+    private void NoteRejection(string reason)
+    {
+        selectedRejections[reason] = selectedRejections.GetValueOrDefault(reason) + 1;
+        lastSelectedRejection = reason;
+    }
+
+    /// <summary>追跡状態の実初期化理由を記録する。</summary>
+    private void NoteReset(string reason)
+    {
+        selectedResetCounts[reason] = selectedResetCounts.GetValueOrDefault(reason) + 1;
+        lastSelectedReset = reason;
+    }
+
     /// <summary>録画の制御境界と定期処理を同じ調停ロックで直列化する。</summary>
     internal void RunRecordingBoundary(Action action)
     {
@@ -56,21 +80,40 @@ public sealed partial class RuntimeHostOperationLoop
     {
         foreach (var reason in batch.ResetReasons)
         {
+            var generation = trackerCoordinator.SelectedWorldGeneration;
             trackerCoordinator.ResetSelectedWorld(reason);
+            if (trackerCoordinator.SelectedWorldGeneration != generation) NoteReset(reason);
             lastAppliedGeometry = null;
         }
         foreach (var item in batch.Dropped)
+        {
+            NoteRejection("erforce-queue-age-exceeded");
             recordingSession?.WriteUntracked(item.RecordingPacket, true, "erforce-queue-age-exceeded", item.ReceivedAt);
+        }
         foreach (var item in batch.Packets)
         {
             if (!packetBuffer.TryBeginSelectedInput(batch.Generation))
             {
+                NoteRejection("erforce-receive-generation-changed");
                 recordingSession?.WriteUntracked(item.RecordingPacket, true, "erforce-receive-generation-changed", item.ReceivedAt);
                 continue;
             }
-            var result = trackerCoordinator.ProcessPacket(item.Packet, item.ReceivedAt,
-                monotonicReceivedTimestamp: item.MonotonicReceivedTimestamp);
+            TrackerUpdateResult result;
+            try
+            {
+                result = trackerCoordinator.ProcessPacket(item.Packet, item.ReceivedAt, monotonicReceivedTimestamp: item.MonotonicReceivedTimestamp);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ArithmeticException or NotSupportedException or ArgumentException or KeyNotFoundException)
+            {
+                trackerCoordinator.FaultSelectedWorld("erforce-world-fault: " + ex.GetType().Name);
+                lastAppliedGeometry = null;
+                NoteRejection("erforce-world-fault");
+                recordingSession?.WriteUntracked(item.RecordingPacket, true, "erforce-world-fault", item.ReceivedAt);
+                continue;
+            }
             var registered = result.Diagnostics.SelectedInput!;
+            if (registered.Reason is { } rejection) NoteRejection(rejection);
+            foreach (var reset in registered.Resets) NoteReset(reset.Reason);
             if (registered.Resets.Count > 0) lastAppliedGeometry = null;
             if (registered.Registered && item.Packet.Geometry is { } geometry) lastAppliedGeometry = geometry.Clone();
             if (!registered.Registered)
