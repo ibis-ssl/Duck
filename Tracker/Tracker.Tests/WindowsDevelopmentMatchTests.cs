@@ -994,12 +994,15 @@ public sealed class WindowsDevelopmentMatchTests
     private const string SimulatorDefaultImageId = "sha256:f505fcb144ca5fcadcbfa828c814df0262e3112f6038fdbccf4da10bae580f79";
     private const string SimulatorPlatformImageId = "sha256:9573c7cc1551868010218394147a719a9aefb70469df1a807e85dce0f9aa5554";
 
+    /// <summary>指定した観測を順に返し、全件を返した後の次の要求で待機する試験用の入力。</summary>
     private sealed class QueueRefereeCommandSource(List<string> calls, params RefereeCommandSnapshot[] snapshots)
         : IRefereeCommandSource
     {
         private readonly Queue<RefereeCommandSnapshot> remaining = new(snapshots);
+        /// <summary>全件を返した後の次の要求で取り消す対象。既定値の null では外部からの取り消しを待つ。</summary>
         public CancellationTokenSource? CancelOnDrain { get; init; }
 
+        /// <summary>次の観測を返す。残りがなければ設定された対象を取り消し、要求の取り消しを待つ。</summary>
         public async ValueTask<RefereeCommandSnapshot> WaitForChangeAsync(
             uint? previousCommandCounter, CancellationToken cancellationToken)
         {
