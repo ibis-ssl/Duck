@@ -152,7 +152,10 @@ public sealed partial class RuntimeHostOperationLoop
                 if (liveHostOptions.CurrentValue.TrackingWorld == TrackerWorldMode.ErForce)
                     selectedSettingsReloadRequiresRestart = true;
             }
-            catch (OptionsValidationException) { selectedSettingsReloadRequiresRestart = true; }
+            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or FormatException or OverflowException or OptionsValidationException)
+            {
+                selectedSettingsReloadRequiresRestart = true;
+            }
         }
         var observed = liveOptions?.CurrentValue;
         if (observed is null || ReferenceEquals(observed, lastObservedOptions))

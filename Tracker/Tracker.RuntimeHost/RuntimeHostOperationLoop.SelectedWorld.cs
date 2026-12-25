@@ -51,13 +51,21 @@ public sealed partial class RuntimeHostOperationLoop
     /// <summary>録画の有無に依存せず、不採用理由と初期化の累計・直近理由を取得する。</summary>
     internal SelectedInputHealth GetSelectedInputHealth()
     {
-        lock (gate) return new(new Dictionary<string, long>(selectedRejections), new Dictionary<string, long>(selectedResetCounts), lastSelectedRejection, lastSelectedReset);
+        lock (gate)
+        {
+            var rejections = new Dictionary<string, long>(selectedRejections);
+            var pending = packetBuffer.PendingCapacityDiscards;
+            const string capacityReason = "erforce-queue-capacity-exceeded";
+            if (pending > 0) rejections[capacityReason] = rejections.GetValueOrDefault(capacityReason) + pending;
+            return new(rejections, new Dictionary<string, long>(selectedResetCounts), pending > 0 ? capacityReason : lastSelectedRejection, lastSelectedReset);
+        }
     }
 
     /// <summary>選択入力の非採用理由を記録する。</summary>
-    private void NoteRejection(string reason)
+    private void NoteRejection(string reason, long count = 1)
     {
-        selectedRejections[reason] = selectedRejections.GetValueOrDefault(reason) + 1;
+        if (count <= 0) return;
+        selectedRejections[reason] = selectedRejections.GetValueOrDefault(reason) + count;
         lastSelectedRejection = reason;
     }
 
@@ -81,6 +89,7 @@ public sealed partial class RuntimeHostOperationLoop
     /// <summary>取り出した束を順番に登録し、途中の世代変更では未開始入力を破棄する。</summary>
     private bool RegisterSelectedBatch(SelectedInputBatch batch)
     {
+        NoteRejection("erforce-queue-capacity-exceeded", batch.CapacityDiscards);
         foreach (var reason in batch.ResetReasons)
         {
             var generation = trackerCoordinator.SelectedWorldGeneration;

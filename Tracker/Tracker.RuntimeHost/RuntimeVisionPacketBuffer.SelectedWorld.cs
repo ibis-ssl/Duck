@@ -10,6 +10,7 @@ public sealed partial class RuntimeVisionPacketBuffer
     private readonly List<string> resetReasons = [];
     private long receiveGeneration;
     private long discardedCount;
+    private long pendingCapacityDiscards;
     private int peakDepth;
     private long maxWaitNs;
 
@@ -43,6 +44,7 @@ public sealed partial class RuntimeVisionPacketBuffer
             {
                 var dropped = selectedPackets.Append(entry).ToArray();
                 discardedCount += dropped.Length;
+                pendingCapacityDiscards += dropped.Length;
                 selectedPackets.Clear();
                 receiveGeneration++;
                 resetReasons.Add("erforce-queue-capacity-exceeded");
@@ -77,8 +79,10 @@ public sealed partial class RuntimeVisionPacketBuffer
             }
             var reasons = resetReasons.ToArray();
             resetReasons.Clear();
+            var capacityDiscards = pendingCapacityDiscards;
+            pendingCapacityDiscards = 0;
             available.Reader.TryRead(out _);
-            return new(packets, dropped, reasons, receiveGeneration, queryTimestamp);
+            return new(packets, dropped, reasons, receiveGeneration, queryTimestamp, capacityDiscards);
         }
     }
 
@@ -87,6 +91,9 @@ public sealed partial class RuntimeVisionPacketBuffer
     {
         lock (gate) { if (generation == receiveGeneration) return true; discardedCount++; return false; }
     }
+
+    /// <summary>次の束へ引き渡す容量超過の非採用件数。</summary>
+    internal long PendingCapacityDiscards { get { lock (gate) return pendingCapacityDiscards; } }
 
     /// <summary>選択受信キューの測定値を一貫して取得する。</summary>
     internal SelectedQueueHealth GetSelectedQueueHealth()
@@ -103,7 +110,7 @@ public sealed partial class RuntimeVisionPacketBuffer
 
 /// <summary>一周期の分離済みFIFO、欠落入力、リセット理由と時計。</summary>
 internal sealed record SelectedInputBatch(RuntimeVisionPacket[] Packets, RuntimeVisionPacket[] Dropped,
-    string[] ResetReasons, long Generation, long QueryTimestamp);
+    string[] ResetReasons, long Generation, long QueryTimestamp, long CapacityDiscards);
 
 /// <summary>選択受信キューの世代・件数・破棄累計・最長待機ns。</summary>
 /// <param name="ReceiveGeneration">過負荷切替後の受信世代。</param>

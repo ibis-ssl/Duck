@@ -111,6 +111,8 @@ public static partial class RecordingMcapReader
                 case RecordingMcapPeriodicOutput output:
                     if (!markerSeen) throw new InvalidDataException("選択開始前の周期出力です。");
                     ApplyResets(output.Resets);
+                    if (geometryReferences.Count != 0)
+                        throw new InvalidDataException("選択周期より前のGeometry初期化参照に対応する世代がありません。");
                     ValidateOutput(output);
                     break;
                 default:

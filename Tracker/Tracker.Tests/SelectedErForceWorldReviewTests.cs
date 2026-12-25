@@ -116,6 +116,7 @@ public sealed partial class SelectedErForceWorldTests
     [InlineData("raw-future")]
     [InlineData("period-future")]
     [InlineData("geometry-reference")]
+    [InlineData("geometry-late-reset")]
     public void SelectedRecordingRejectsContradictoryMetadata(string kind)
     {
         var dir = Path.Combine(Path.GetTempPath(), "duck-review-" + Guid.NewGuid().ToString("N"));
@@ -165,13 +166,19 @@ public sealed partial class SelectedErForceWorldTests
                     break;
                 case "period-future":
                     wr.WritePeriodicOutput(a with { MonotonicNs = a.MonotonicNs + 100_000_000 }); break;
-                case "geometry-reference":
+                case "geometry-reference": case "geometry-late-reset":
                     wr.WriteControlEvent(new RecordingMcapControlEvent(2,"geometry-updated",null,cfg.GenerationId,
                         JsonSerializer.SerializeToElement(new {protobufBase64=Convert.ToBase64String(Geometry().Geometry.ToByteArray())})),start);
                     wr.WriteControlEvent(new RecordingMcapControlEvent(2,"geometry-reset",null,cfg.GenerationId,
-                        JsonSerializer.SerializeToElement(new {previousWorldGeneration=1,worldGeneration=2})),start);
+                        JsonSerializer.SerializeToElement(new { previousWorldGeneration = kind == "geometry-reference" ? 1 : 0, worldGeneration = kind == "geometry-reference" ? 2 : 1 })),start);
                     wr.WriteResult(new RecordingMcapResult(2,start,[],[new TrackerEvent{Kind=TrackerEventKind.GeometryReset}]));
-                    wr.WritePeriodicOutput(a with {WorldGeneration=1,Resets=[new SelectedWorldReset(0,1,"erforce-geometry-dimensions")]}); break;
+                    if (kind == "geometry-late-reset")
+                    {
+                        wr.WritePeriodicOutput(a);
+                        wr.WritePeriodicOutput(b with { WorldGeneration=1, Resets=[new SelectedWorldReset(0,1,"erforce-geometry-dimensions")] });
+                    }
+                    else wr.WritePeriodicOutput(a with {WorldGeneration=1,Resets=[new SelectedWorldReset(0,1,"erforce-geometry-dimensions")]});
+                    break;
             }
             Assert.Throws<InvalidDataException>(() => wr.Complete(start.AddSeconds(1)));
             Assert.False(File.Exists(Path.Combine(dir,"bad.mcap")));
