@@ -20,13 +20,11 @@ public sealed partial class RuntimeHostOperationLoop
         try
         {
             var host = liveHostOptions?.CurrentValue;
-            if (host is not null && (host.TrackingWorld != TrackerWorldMode.ErForce || host.PublicationMode != TrackerPublicationMode.Periodic
-                || host.OperationLoopIntervalMilliseconds != packetBuffer.SelectedIntervalMilliseconds))
+            if (host is not null && host.OperationLoopIntervalMilliseconds != packetBuffer.SelectedIntervalMilliseconds)
                 selectedSettingsReloadRequiresRestart = true;
             var tracker = liveOptions?.CurrentValue;
             if (tracker is null || ReferenceEquals(tracker, lastObservedOptions)) return;
-            var target = RuntimeTrackerConfigurationResolver.Resolve(tracker, resolvedOptions.EngineSettings.ObservationRegion,
-                new RuntimeHostOptions { TrackingWorld = TrackerWorldMode.ErForce });
+            var target = RuntimeTrackerConfigurationResolver.Resolve(tracker, resolvedOptions.EngineSettings.ObservationRegion);
             selectedSettingsReloadRequiresRestart |= !TrackerRuntimeResolvedOptionsComparer.AreResolvedOptionsEquivalent(appliedOptions, target);
             lastObservedOptions = tracker;
         }

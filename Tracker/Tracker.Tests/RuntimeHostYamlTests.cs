@@ -49,13 +49,14 @@ public sealed class RuntimeHostYamlTests : IDisposable
             Assert.Equal("appsettings.yaml", Path.GetFileName(yaml.Origin(key).File));
         }
 
-        Assert.Equal("Periodic", builder.Configuration["RuntimeHost:PublicationMode"]);
+        Assert.Null(builder.Configuration["RuntimeHost:PublicationMode"]);
+        Assert.Null(builder.Configuration["RuntimeHost:TrackingWorld"]);
         foreach (var profile in new[] { "sim", "default", "fast" })
         {
             static string Resolve(IConfiguration config, string name)
             {
                 var options = config.GetSection("Tracker").Get<RuntimeTrackerOptions>()!;
-                return JsonSerializer.Serialize(RuntimeTrackerConfigurationResolver.Resolve(
+                return JsonSerializer.Serialize(RuntimeTrackerConfigurationResolver.ResolveHistorical(
                     new RuntimeTrackerOptions
                     {
                         ActiveProfileName = name, Profiles = options.Profiles, SourceName = options.SourceName,

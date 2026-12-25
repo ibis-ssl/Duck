@@ -572,7 +572,7 @@ public sealed class RuntimeMatchRecordingReviewRegressionTests
         {
             DirectoryPath = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),
                 $"duck177-review-{Guid.NewGuid():N}")).FullName;
-            var resolved = RuntimeTrackerConfigurationResolver.Resolve(new RuntimeTrackerOptions
+            var resolved = RuntimeTrackerConfigurationResolver.ResolveHistorical(new RuntimeTrackerOptions
             {
                 Profiles = new()
                 {

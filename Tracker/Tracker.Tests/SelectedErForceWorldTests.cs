@@ -16,21 +16,19 @@ namespace Tracker.Tests;
 /// <summary>起動時選択の受信・時計・周期公開・録画の契約を実データ型で検証する。</summary>
 public sealed partial class SelectedErForceWorldTests
 {
-    /// <summary>通常は追加設定なしで動き、選択モデルは明示値を要求する。</summary>
+    /// <summary>省略時もER-Force世界を使い、明示モデルは三係数すべてを要求する。</summary>
     [Fact]
-    public void SelectedSettingsRequireExplicitModel()
+    public void ErForceSettingsUsePhysicalDefaultsAndRequireCompleteOverrides()
     {
-        var ordinary = RuntimeTrackerConfigurationResolver.Resolve(new());
-        Assert.Null(ordinary.SelectedWorld);
-        var host = new RuntimeHostOptions { TrackingWorld = TrackerWorldMode.ErForce };
-        Assert.Throws<InvalidOperationException>(() => RuntimeTrackerConfigurationResolver.Resolve(new(), null, host));
+        var optionsDefault = RuntimeTrackerConfigurationResolver.Resolve(new());
+        Assert.Equal(new ErForceBallModel(.26,.69,.43), optionsDefault.SelectedWorld);
+        Assert.Equal(new ErForceBallModel(.35,.71,.57), RuntimeTrackerConfigurationResolver.Resolve(new RuntimeTrackerOptions { ActiveProfileName = "sim", Profiles = new() { ["sim"] = new() } }).SelectedWorld);
+        Assert.Throws<InvalidOperationException>(() => RuntimeTrackerConfigurationResolver.Resolve(new RuntimeTrackerOptions { Profiles = new() { ["default"] = new() { ErForceBallModel = new() { RollingDeceleration = .26 } } } }));
         var options = new RuntimeTrackerOptions
         {
             Profiles = new() { ["default"] = new() { ErForceBallModel = new() { RollingDeceleration = 0, XyDamping = 0, ZDamping = 0 } } }
         };
-        Assert.Equal(new ErForceBallModel(0, 0, 0), RuntimeTrackerConfigurationResolver.Resolve(options, null, host).SelectedWorld);
-        Assert.Throws<InvalidOperationException>(() => RuntimeTrackerConfigurationResolver.Resolve(options, null,
-            new RuntimeHostOptions { TrackingWorld = TrackerWorldMode.ErForce, PublicationMode = TrackerPublicationMode.CameraArrival }));
+        Assert.Equal(new ErForceBallModel(0, 0, 0), RuntimeTrackerConfigurationResolver.Resolve(options).SelectedWorld);
         foreach (var model in new[] { new ErForceBallModel(-1, 0, 0), new(double.NaN, 0, 0), new(0, 1.1, 0), new(0, 0, double.PositiveInfinity), new(double.MaxValue, 0, 0) })
             Assert.Throws<ArgumentException>(model.Validate);
     }
@@ -350,9 +348,6 @@ public sealed partial class SelectedErForceWorldTests
                   - name: tracker
                     kind: duck.runtime
                     settings:
-                      RuntimeHost:
-                        TrackingWorld: ErForce
-                        PublicationMode: Periodic
                       Tracker:
                         Profiles:
                           default:
@@ -380,7 +375,7 @@ public sealed partial class SelectedErForceWorldTests
         try
         {
             var clock=new Clock();
-            var options=RuntimeTrackerConfigurationResolver.Resolve(new RuntimeTrackerOptions { PublishUdp=false });
+            var options=RuntimeTrackerConfigurationResolver.ResolveHistorical(new RuntimeTrackerOptions { PublishUdp=false });
             using var session=new RuntimeMatchRecordingSession(NullLogger<RuntimeMatchRecordingSession>.Instance,clock);
             session.Start(dir,options,clock.GetUtcNow());
             var buffer=new RuntimeVisionPacketBuffer(clock);

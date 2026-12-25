@@ -145,18 +145,6 @@ public sealed partial class RuntimeHostOperationLoop
             CheckSelectedLiveSettings();
             return;
         }
-        if (liveHostOptions is not null)
-        {
-            try
-            {
-                if (liveHostOptions.CurrentValue.TrackingWorld == TrackerWorldMode.ErForce)
-                    selectedSettingsReloadRequiresRestart = true;
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or FormatException or OverflowException or OptionsValidationException)
-            {
-                selectedSettingsReloadRequiresRestart = true;
-            }
-        }
         var observed = liveOptions?.CurrentValue;
         if (observed is null || ReferenceEquals(observed, lastObservedOptions))
         {
@@ -164,7 +152,7 @@ public sealed partial class RuntimeHostOperationLoop
         }
 
         lastObservedOptions = observed;
-        var target = RuntimeTrackerConfigurationResolver.Resolve(observed, resolvedOptions.EngineSettings.ObservationRegion);
+        var target = RuntimeTrackerConfigurationResolver.ResolveHistorical(observed, resolvedOptions.EngineSettings.ObservationRegion);
         // The tracking enable switch remains a startup constraint.
         target = new TrackerRuntimeResolvedOptions
         {

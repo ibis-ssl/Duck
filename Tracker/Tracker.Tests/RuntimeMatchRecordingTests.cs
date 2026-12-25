@@ -28,7 +28,7 @@ public sealed class RuntimeMatchRecordingTests
     {
         using var directory = new TemporaryDirectory();
         var clock = new TestTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
-        var resolved = RuntimeTrackerConfigurationResolver.Resolve(new RuntimeTrackerOptions());
+        var resolved = RuntimeTrackerConfigurationResolver.ResolveHistorical(new RuntimeTrackerOptions());
         var host = new HostBuilder()
             .ConfigureServices(services =>
             {
@@ -270,7 +270,7 @@ public sealed class RuntimeMatchRecordingTests
         using var playback = new TemporaryDirectory();
         var startedAt = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
         using var recording = new RuntimeMatchRecordingSession(NullLogger<RuntimeMatchRecordingSession>.Instance);
-        recording.Start(capture.Path, RuntimeTrackerConfigurationResolver.Resolve(new RuntimeTrackerOptions()), startedAt);
+        recording.Start(capture.Path, RuntimeTrackerConfigurationResolver.ResolveHistorical(new RuntimeTrackerOptions()), startedAt);
         var packet = new SSL_WrapperPacket();
         var stamp = recording.WriteRaw(packet.ToByteArray(), startedAt, "camera");
         recording.WriteProcessed(stamp, packet, new TrackerUpdateResult
@@ -374,7 +374,7 @@ public sealed class RuntimeMatchRecordingTests
         var packet = TrackerContractTestData.CreateDetectionPacket(frameNumber: 30, cameraId: 0);
         packet.Geometry = geometryAppliedWithLatePacket;
         using var recording = new RuntimeMatchRecordingSession(NullLogger<RuntimeMatchRecordingSession>.Instance);
-        recording.Start(directory.Path, RuntimeTrackerConfigurationResolver.Resolve(new RuntimeTrackerOptions()), startedAt, geometryBeforeRecording);
+        recording.Start(directory.Path, RuntimeTrackerConfigurationResolver.ResolveHistorical(new RuntimeTrackerOptions()), startedAt, geometryBeforeRecording);
         var stamp = recording.WriteRaw(packet.ToByteArray(), startedAt.AddMilliseconds(1), "camera-zero");
 
         recording.WriteProcessed(
@@ -403,7 +403,7 @@ public sealed class RuntimeMatchRecordingTests
     {
         using var directory = new TemporaryDirectory();
         var startedAt = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
-        var resolvedOptions = RuntimeTrackerConfigurationResolver.Resolve(new RuntimeTrackerOptions());
+        var resolvedOptions = RuntimeTrackerConfigurationResolver.ResolveHistorical(new RuntimeTrackerOptions());
         using var recording = new RuntimeMatchRecordingSession(NullLogger<RuntimeMatchRecordingSession>.Instance);
         var packetBuffer = new RuntimeVisionPacketBuffer();
         var operationLoop = new RuntimeHostOperationLoop(packetBuffer, CreateCoordinator(new TrackerEngine(), resolvedOptions), resolvedOptions, recording);
@@ -428,7 +428,7 @@ public sealed class RuntimeMatchRecordingTests
     {
         using var directory = new TemporaryDirectory();
         var startedAt = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
-        var resolvedOptions = RuntimeTrackerConfigurationResolver.Resolve(new RuntimeTrackerOptions());
+        var resolvedOptions = RuntimeTrackerConfigurationResolver.ResolveHistorical(new RuntimeTrackerOptions());
         using var recording = new RuntimeMatchRecordingSession(NullLogger<RuntimeMatchRecordingSession>.Instance);
         var blockingEngine = new BlockingEngine();
         var packetBuffer = new RuntimeVisionPacketBuffer();
@@ -510,7 +510,7 @@ public sealed class RuntimeMatchRecordingTests
     {
         using var directory = new TemporaryDirectory();
         var startedAt = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
-        var resolvedOptions = RuntimeTrackerConfigurationResolver.Resolve(new RuntimeTrackerOptions());
+        var resolvedOptions = RuntimeTrackerConfigurationResolver.ResolveHistorical(new RuntimeTrackerOptions());
         using var recording = new RuntimeMatchRecordingSession(NullLogger<RuntimeMatchRecordingSession>.Instance);
         var buffer = new RuntimeVisionPacketBuffer();
         var operationLoop = new RuntimeHostOperationLoop(buffer, CreateCoordinator(new TrackerEngine(), resolvedOptions), resolvedOptions, recording);
@@ -536,7 +536,7 @@ public sealed class RuntimeMatchRecordingTests
     {
         using var directory = new TemporaryDirectory();
         var startedAt = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
-        var resolvedOptions = RuntimeTrackerConfigurationResolver.Resolve(new RuntimeTrackerOptions());
+        var resolvedOptions = RuntimeTrackerConfigurationResolver.ResolveHistorical(new RuntimeTrackerOptions());
         using var recording = new RuntimeMatchRecordingSession(NullLogger<RuntimeMatchRecordingSession>.Instance);
         var buffer = new RuntimeVisionPacketBuffer();
         var operationLoop = new RuntimeHostOperationLoop(buffer, CreateCoordinator(new RecordingEngine(), resolvedOptions), resolvedOptions, recording);
@@ -616,7 +616,7 @@ public sealed class RuntimeMatchRecordingTests
     public async Task DisabledTracker_DoesNotStartMatchRecording()
     {
         using var directory = new TemporaryDirectory();
-        var resolvedOptions = RuntimeTrackerConfigurationResolver.Resolve(new RuntimeTrackerOptions { Enabled = false });
+        var resolvedOptions = RuntimeTrackerConfigurationResolver.ResolveHistorical(new RuntimeTrackerOptions { Enabled = false });
         using var recording = new RuntimeMatchRecordingSession(NullLogger<RuntimeMatchRecordingSession>.Instance);
         var coordinator = new TrackerCoordinator(
             new TrackerEngine(),
@@ -697,7 +697,7 @@ public sealed class RuntimeMatchRecordingTests
         using var directory = new TemporaryDirectory();
         var captureDirectory = Directory.CreateDirectory(Path.Combine(directory.Path, "recording")).FullName;
         var startedAt = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
-        var defaults = RuntimeTrackerConfigurationResolver.Resolve(new RuntimeTrackerOptions());
+        var defaults = RuntimeTrackerConfigurationResolver.ResolveHistorical(new RuntimeTrackerOptions());
         var resolvedOptions = new TrackerRuntimeResolvedOptions
         {
             Enabled = defaults.Enabled,
@@ -794,7 +794,7 @@ public sealed class RuntimeMatchRecordingTests
     {
         using var directory = new TemporaryDirectory();
         var start = DateTimeOffset.UnixEpoch.AddDays(1);
-        var options = RuntimeTrackerConfigurationResolver.Resolve(new RuntimeTrackerOptions());
+        var options = RuntimeTrackerConfigurationResolver.ResolveHistorical(new RuntimeTrackerOptions());
         using var recording = new RuntimeMatchRecordingSession(NullLogger<RuntimeMatchRecordingSession>.Instance);
         recording.Start(directory.Path, options, start);
         var buffer = new RuntimeVisionPacketBuffer();
@@ -841,7 +841,7 @@ public sealed class RuntimeMatchRecordingTests
     {
         using var directory = new TemporaryDirectory();
         var startedAt = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
-        var resolvedOptions = RuntimeTrackerConfigurationResolver.Resolve(new RuntimeTrackerOptions());
+        var resolvedOptions = RuntimeTrackerConfigurationResolver.ResolveHistorical(new RuntimeTrackerOptions());
         using var recording = new RuntimeMatchRecordingSession(NullLogger<RuntimeMatchRecordingSession>.Instance);
         recording.Start(directory.Path, resolvedOptions, startedAt);
 
@@ -968,7 +968,7 @@ public sealed class RuntimeMatchRecordingTests
 
     private static JsonElement CreateEffectiveConfiguration()
     {
-        var settings = RuntimeTrackerConfigurationResolver.Resolve(new RuntimeTrackerOptions()).EngineSettings;
+        var settings = RuntimeTrackerConfigurationResolver.ResolveHistorical(new RuntimeTrackerOptions()).EngineSettings;
         var configuration = JsonNode.Parse(JsonSerializer.Serialize(settings))!.AsObject();
         configuration["AreaSelection"] = new JsonObject
         {
@@ -983,7 +983,7 @@ public sealed class RuntimeMatchRecordingTests
 
     private static JsonElement CreateConfiguration(string profileName, bool publishOnArrival)
     {
-        var settings = RuntimeTrackerConfigurationResolver.Resolve(new RuntimeTrackerOptions()).EngineSettings;
+        var settings = RuntimeTrackerConfigurationResolver.ResolveHistorical(new RuntimeTrackerOptions()).EngineSettings;
         var configuration = JsonNode.Parse(JsonSerializer.Serialize(settings))!.AsObject();
         configuration["ProfileName"] = profileName;
         configuration["PublishOnCameraArrival"] = publishOnArrival;
