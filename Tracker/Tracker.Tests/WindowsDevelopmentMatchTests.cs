@@ -614,8 +614,16 @@ public sealed class WindowsDevelopmentMatchTests
         var time = new ManualDeadlineClock();
         time.Advance(TimeSpan.FromSeconds(6));
         var first = NormalSecondHalfStop(100, 10, 8, 500_000) with { ReceivedAtTimestamp = 0 };
-        var second = NormalSecondHalfStop(101, 10, 8, 400_000) with { ReceivedAtTimestamp = 0 };
-        var referee = new QueueRefereeCommandSource(calls, first, second);
+        var second = NormalSecondHalfStop(101, 10, 8, 400_000) with
+        {
+            ReceivedAtTimestamp = TimeSpan.FromMilliseconds(500).Ticks,
+        };
+        Assert.True(second.ReceivedAtTimestamp > first.ReceivedAtTimestamp);
+        Assert.All(new[] { first, second }, packet =>
+            Assert.True(time.GetElapsedTime(packet.ReceivedAtTimestamp!.Value) >
+                ServiceReceiveDiagnostics.FreshnessWindow));
+        using var completion = new CancellationTokenSource();
+        var referee = new QueueRefereeCommandSource(calls, first, second) { CancelOnDrain = completion };
         var client = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"),
             (_, token) =>
             {
@@ -626,12 +634,17 @@ public sealed class WindowsDevelopmentMatchTests
             }, timeProvider: time);
         var source = new ComposeRefereeObservation(referee, client, "ibis-yellow", timeProvider: time,
             requireFreshPacketTimestamp: false);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
-
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => source.WaitForNextAsync(0, timeout.Token));
-
-        Assert.Equal(["udp:100", "udp:101"], calls);
+        try
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => source.WaitForNextAsync(0, completion.Token).WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.True(completion.IsCancellationRequested);
+            Assert.Equal(["udp:100", "udp:101"], calls);
+        }
+        finally
+        {
+            completion.Cancel();
+        }
     }
 
     /// <summary>試合状態と続行候補の解析時刻をフレーム別に保持すること。</summary>
@@ -985,13 +998,17 @@ public sealed class WindowsDevelopmentMatchTests
         : IRefereeCommandSource
     {
         private readonly Queue<RefereeCommandSnapshot> remaining = new(snapshots);
+        public CancellationTokenSource? CancelOnDrain { get; init; }
 
         public async ValueTask<RefereeCommandSnapshot> WaitForChangeAsync(
             uint? previousCommandCounter, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (remaining.Count == 0)
+            {
+                CancelOnDrain?.Cancel();
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
             var snapshot = remaining.Dequeue();
             calls.Add($"udp:{snapshot.PacketTimestamp}");
             return snapshot;
