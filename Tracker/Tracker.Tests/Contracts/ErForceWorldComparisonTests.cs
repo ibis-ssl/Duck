@@ -20,27 +20,27 @@ public sealed class ErForceWorldComparisonTests
         world.BeginCycle(Start, Start);
         var p = CreateDetectionPacket(1, 0, robotsYellow: [CreateRobot(8,100),CreateRobot(8,110)],
             robotsBlue: [CreateRobot(8,100)]).Detection;
-        Assert.Equal((3,0,0), world.Observe(p,Start+10*Ms,null));
+        Assert.Equal((3,0,0,0), world.Observe(p,Start+10*Ms,null));
         var refs = world.Query(Start+100*Ms,0,false).Robots;
         Assert.Equal(2,refs.Count);
         Assert.Equal(TrackerTeam.Yellow,refs[0].Pose.Identity!.Value.Team);
         Assert.Equal(TrackerTeam.Blue,refs[1].Pose.Identity!.Value.Team);
         Assert.Equal(2,refs[0].ObservationCount);
         Assert.Equal(1,refs[1].ObservationCount);
-        Assert.Equal((0,3,0),world.Observe(p,Start+10*Ms,null));
+        Assert.Equal((0,3,0,0),world.Observe(p,Start+10*Ms,null));
         Assert.Empty(world.Query(Start+100*Ms+1,0,false).Robots);
         Assert.Equal(2,world.Query(Start+500*Ms,null,true).Robots.Count);
         Assert.Empty(world.Query(Start+500*Ms+1,null,true).Robots);
     }
 
-    /// <summary>新しい候補観測の後ろへ逆行時刻を加えず、別番号の独立候補は受理する。</summary>
+    /// <summary>待機中の未来観測を持つ候補にも到着順で比較観測を受理し、別番号の独立候補と診断を区別する。</summary>
     [Fact]
     public void CrossCameraQueuedReverseIsDiagnostic()
     {
         var world = new ErForceWorldRobotTracking();
         world.BeginCycle(Start,Start);
-        Assert.Equal((1,0,0),world.Observe(CreateDetectionPacket(1,0,robotsYellow:[CreateRobot(8)]).Detection,Start+20*Ms,null));
-        Assert.Equal((1,1,0),world.Observe(CreateDetectionPacket(2,1,robotsYellow:[CreateRobot(8),CreateRobot(9)]).Detection,Start+10*Ms,null));
+        Assert.Equal((1,0,0,0),world.Observe(CreateDetectionPacket(1,0,robotsYellow:[CreateRobot(8)]).Detection,Start+20*Ms,null));
+        Assert.Equal((2,0,0,1),world.Observe(CreateDetectionPacket(2,1,robotsYellow:[CreateRobot(8),CreateRobot(9)]).Detection,Start+10*Ms,null));
         Assert.Equal(2,world.Query(Start+30*Ms,null,true).Robots.Count);
     }
 

@@ -28,14 +28,15 @@ internal sealed class ErForceWorldRobotTracking
     }
 
     /// <summary>受信パケットの黄、青の順で機体観測を適用し、出力選択は行わない。</summary>
-    internal (int Accepted, int Reversed, int Invalid) Observe(SSL_DetectionFrame frame, long sourceNs, TrackerObservationRegion? region)
+    internal (int Accepted, int Reversed, int Invalid, int ReferenceReversed) Observe(SSL_DetectionFrame frame, long sourceNs, TrackerObservationRegion? region)
     {
         var accepted = 0;
         var reversed = 0;
         var invalid = 0;
+        var referenceReversed = 0;
         Read(frame.RobotsYellow, TrackerTeam.Yellow);
         Read(frame.RobotsBlue, TrackerTeam.Blue);
-        return (accepted, reversed, invalid);
+        return (accepted, reversed, invalid, referenceReversed);
 
         void Read(IReadOnlyList<SSL_DetectionRobot> detections, TrackerTeam team)
         {
@@ -57,10 +58,12 @@ internal sealed class ErForceWorldRobotTracking
                 }
                 var sample = new RobotSample(sourceNs, checked((int)frame.CameraId), new Kinematics(raw.X, raw.Y, 0, 0, raw.Orientation, 0));
                 var repeated = seen.Contains(raw.RobotId);
-                if (track.ObserveForWorld(sample, repeated))
+                var result = track.ObserveForWorld(sample, repeated);
+                if (result != WorldRobotObservationAcceptance.RejectedCameraClock)
                 {
                     seen.Add(raw.RobotId);
                     accepted++;
+                    if (result == WorldRobotObservationAcceptance.AcceptedReferenceReversal) referenceReversed++;
                 }
                 else reversed++;
             }
