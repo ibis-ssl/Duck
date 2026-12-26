@@ -9,7 +9,7 @@
 - `VisionReceiver` 設定に従って SSL-Vision パケットを受信する
 - `Raw` 表示でカメラごとの検出結果と集約表示を確認する
 - `Tracked` 表示で公式パケットの位置、機体、時刻と配信元を確認する
-- CaptureOn で生 Vision と受信した公式 `TrackerWrapperPacket` を保存し、後から比較する
+- CaptureOn で SSL-Vision の未加工パケットと受信した公式 `TrackerWrapperPacket` を保存し、後から比較する
 
 ## 前提
 
@@ -67,7 +67,7 @@ dotnet run --project Tracker/Tracker.DebugHost --no-launch-profile -- \
 ### `Tracked` モード
 
 - 受信した公式追跡結果を配信元ごとに選び、フィールドとパケット詳細を表示します。
-- フィールド形状は生 Vision の Geometry を使用します。
+- フィールドの描画には、SSL-Vision が配信するフィールド形状を使います。
 - 内部追跡設定・送信統計・接触情報は公式パケットで提供される項目ではないため、配信元の内部状態は RuntimeHost 側で確認します。
 - 設定を変更するときは RuntimeHost の設定を編集し、再起動します。
 - DebugHost の旧設定切り替え API は HTTP 409 と移行案内を返します。
@@ -90,9 +90,9 @@ dotnet run --project Tracker/Tracker.DebugHost --no-launch-profile -- \
 
 #### CaptureOn の再生・比較
 
-ライブ画面で「録画を開始」、終了時に「録画を停止して保存」を押します。完成した `<prefix>-<UTC時刻>-<ID>.mcap` を別端末の録画フォルダにコピーし、`/diagnostics` で選びます。この1本から受信設定、時刻付きの標本、Vision と公式 Tracker の座標を確認できます。配信元は名前・UUID・送信元で区別します。外部 Tracker 内部の計算設定は「未提供」として表示します。
+受信中の画面で「録画を開始」、終了時に「録画を停止して保存」を押します。完成した `<prefix>-<UTC時刻>-<ID>.mcap` を別端末の録画フォルダにコピーし、`/diagnostics` で選びます。この1本から受信設定、時刻付きの標本、SSL-Vision の検出座標と公式追跡結果の座標を確認できます。配信元は名前・UUID・送信元で区別します。外部トラッカーの計算設定は「未提供」と表示します。
 
-旧形式は従来どおりセッションフォルダ一式から読み込めます。形式と保存失敗時の扱いは[手動録画の仕様](../Design/DebugHost/capture-on-recording-design.md)を参照してください。
+旧形式の録画を開くには、録画1回分のフォルダ一式を読み込みます。形式と保存失敗時の扱いは[手動録画の仕様](../Design/DebugHost/capture-on-recording-design.md)を参照してください。
 
 ## API
 
@@ -122,14 +122,14 @@ AppHost の比較構成では、`Testing:DebugHost:CaptureRootPath` を任意の
 
 Aspire の比較構成では AppHost が `VisionReceiver:PacketCapture:DirectoryPath` をコンテナ内の `/data/captures` に設定し、Windows 側の実行別保存先を割り当てる構成です。後日の再生専用起動では既存の保存先を `/data/replay` に読み取り専用で割り当て、記録の有効化とUDP 受信・送信を無効化します。保存元は変更・削除しません。
 
-生 Vision、公式 Tracker、表示標本を一つの MCAP に保存します。復号できなかった生 Vision も、その受信時刻とデータグラムを記録します。
+SSL-Vision の未加工パケット、公式追跡結果、画面に表示する標本を1本の MCAP に保存します。SSL-Vision のパケットは、復号に失敗した場合も受信時刻と受信した内容をそのまま記録します。
 
 | キー | 意味 |
 | --- | --- |
 | `Enabled` | 起動時のパケットキャプチャーの初期値です。起動後は画面の `Capture On/Off` ボタンで切り替えできます。 |
 | `DirectoryPath` | キャプチャーファイルの出力ディレクトリです。相対パスは実行ファイルのディレクトリから解決します。 |
 | `FilePrefix` | キャプチャーファイル名の接頭辞です。実際のファイル名は `<prefix>-<timestamp>-<guid>.mcap` になります。 |
-| `DiagnosticsSampleIntervalMilliseconds` | 手動録画に生 Vision と公式 Tracker の表示標本を記録する周期です。0 以下の場合は既定値 `100` ms を使います。 |
+| `DiagnosticsSampleIntervalMilliseconds` | 手動録画で、SSL-Vision の検出結果と公式追跡結果の表示標本を記録する周期です。0 以下の場合は既定値 `100` ms を使います。 |
 
 同梱設定では、画面で「録画を開始」を押すと記録が始まります。
 
@@ -166,9 +166,11 @@ dotnet run --project Tracker/Tracker.CaptureReplay/Tracker.CaptureReplay.csproj 
   --profile sim
 ```
 
-CaptureOn 比較ログを CLI で検証する場合は、`--capture` に session folder またはその中の `*.jsonl.gz` を渡します。フォルダを渡した場合、CLI は同じフォルダの `*.metadata.json` からキャプチャーと受信・表示側の設定を読み取ります。保存結果の閲覧は公式パケットの値を使い、生 Vision の新規周期計算には必要に応じて `--settings` を指定します。外部 RuntimeHost の実効モデルは viewer metadata から確定できません。capture metadata に記録された相対パスから `tracker-packet-snapshots.jsonl` と `tracker-snapshot-alignment.jsonl` も解決します。出力に `trackerSnapshot ... rawPayloadRestored=True` と `trackerComparison ... rule=saved-session-alignment ...` が出れば、保存時対応表に基づく比較まで読み取れています。対応付けがない既存キャプチャーでは `legacy-nearest-timestamp` または非対応状態を確認してください。
+CaptureOn 比較ログの検証では、`--capture` に録画1回分のフォルダか、その中の `*.jsonl.gz` を指定します。フォルダを指定すると、CLI は同じフォルダの `*.metadata.json` から録画・受信・表示の設定を読み取ります。記録された相対パスから `tracker-packet-snapshots.jsonl` と `tracker-snapshot-alignment.jsonl` も特定します。
 
-`--analyze-latency` は生 Vision の受信間隔と ER-Force の周期照会時刻を出力します。特定観測から確定結果への遅延は非提供です。出力量は `--skip-tracker-snapshots` と `--max-latency-frames` で絞れます。
+保存結果の閲覧には公式パケットの値を使います。SSL-Vision の入力から周期ごとに計算し直す場合は、必要に応じて `--settings` を指定します。出力に `trackerSnapshot ... rawPayloadRestored=True` と `trackerComparison ... rule=saved-session-alignment ...` があれば、保存時の対応表を使って比較できています。対応表がない旧録画では、`legacy-nearest-timestamp` または非対応を示す出力を確認してください。
+
+`--analyze-latency` は SSL-Vision のパケットの受信間隔と ER-Force の周期照会時刻を出力します。出力量は `--skip-tracker-snapshots` と `--max-latency-frames` で絞れます。
 
 ```bash
 dotnet run --project Tracker/Tracker.CaptureReplay/Tracker.CaptureReplay.csproj --no-restore -- \
@@ -219,6 +221,11 @@ dotnet run --project Tracker/Tracker.CaptureReplay/Tracker.CaptureReplay.csproj 
 
 テスト用のソースコードから直接扱う場合は `VisionPacketCaptureFile.ReadRecords(path)` で読み戻し、各記録の `ParsePacket()` を `TrackerCoordinator.ProcessPacket(packet, record.ReceivedAt)` または `TrackerEngine.Update(...)` へ順番に渡すことで再生できます。
 
+#### 旧形式の録画を使う際の制約
+
+- 録画には受信・表示側の設定が残ります。外部 RuntimeHost が実際に使った計算方式は、配信元で確認してください。
+- 遅延の出力は受信間隔と照会時刻までです。個々の観測から結果が確定するまでの所要時間は対象外です。
+
 ### 旧形式の CaptureOn 比較ログの手動検証
 
 CaptureOn 比較ログを手動で確認する場合は、次の順に証跡を残します。
@@ -260,8 +267,8 @@ CaptureOn 比較ログを手動で確認する場合は、次の順に証跡を�
 
 | キー | 意味 |
 | --- | --- |
-| `Enabled` | Viewer は `false` で起動します。`true` を指定すると、外部 RuntimeHost への移行を案内して起動を終了します。 |
-| `PublishUdp` | 旧ローカル配信用の設定。公式パケットの送信は外部 RuntimeHost が担当します。 |
+| `Enabled` | 受信・閲覧用の DebugHost は `false` で起動します。`true` を指定すると、外部 RuntimeHost への移行を案内して起動を終了します。 |
+| `PublishUdp` | 以前の DebugHost が追跡結果を配信するときに使った設定です。現在は外部 RuntimeHost が公式パケットを送信します。 |
 | `SourceName` | `Uuid` と組み合わせて、受信した公式パケットの自チーム配信元を識別します。 |
 | `Uuid` | トラッカーパケットの UUID です。受信側で表示元の識別に使う値です。 |
 | `ActiveProfileName` | 起動時に使う設定プロファイルの名前です。`Tracker:Profiles` に存在する必要があります。 |
@@ -272,7 +279,7 @@ CaptureOn 比較ログを手動で確認する場合は、次の順に証跡を�
 
 ### `Tracker:Receive`
 
-`Enabled=true` で公式 UDP を受信し、録画中はそのパケットを手動 MCAP に追加します。アドレスとポートを省略すると、起動時のプロファイルから受信先を解決します。パケットが届かないときは配信元の宛先、通信ポート、受信インターフェイスを確認してください。
+`Enabled=true` で公式 UDP パケットを受信します。録画中は受信したパケットを手動録画の MCAP に追加します。アドレスとポートを省略すると、起動時の設定プロファイルから受信先を決めます。パケットが届かないときは、配信元の宛先とポート、および受信端末が使うネットワーク接続を確認してください。
 
 | キー | 意味 |
 | --- | --- |
@@ -415,7 +422,7 @@ CaptureOn 比較ログを手動で確認する場合は、次の順に証跡を�
 ## 設定プロファイルの考え方
 
 - `default` と `fast` のように複数の設定プロファイルを置けます
-- 起動時の設定プロファイルで生 Vision の受信先と、公式追跡結果を受信する既定接続先を解決します
+- 起動時の設定プロファイルから、SSL-Vision の受信先と公式追跡結果の既定の受信先を決めます
 - 追跡側の調整値は RuntimeHost の設定を使います
 
 ## 典型的な変更例
