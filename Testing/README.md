@@ -8,11 +8,11 @@ Duck を Windows と Docker のどちらで動かすかによって、試合の�
 
 手元で環境を起動せずに得点や完走を確認したい場合は、[GitHub Actions で短縮試合を実行する](../Tracker/Design/Testing/aspire-apphost-match.md#github-actions-で短縮試合を実行する)を参照してください。
 
-Ubuntu 24.04 で Crane と Duck の両方をソースから開発する場合は、[Linux で Crane と Duck を開発する](https://github.com/ibis-ssl/crane/blob/develop/docs/linux-crane-duck-development.md)を参照してください。ローカルビルドでの結合確認、実機への切り替え、シミュレーションへの復帰を扱います。以下は Duck の付属起動ツールを使った手順です。
+Ubuntu 24.04 で Crane と Duck のリポジトリを取得して開発するには、[Linux で Crane と Duck を開発する](https://github.com/ibis-ssl/crane/blob/develop/docs/linux-crane-duck-development.md)を参照してください。両方を手元でビルドして接続を確かめ、実機に切り替えたり、模擬試合に戻したりする手順です。以下は Duck の付属起動ツールを使った手順です。
 
 ## 起動経路を選ぶ
 
-3経路とも、シミュレータ、ゲームコントローラー、Crane、CM4 シミュレータ、Duck を使います。違うのは Duck の実行場所と、試合を自動で進めるサービスです。
+3経路とも、シミュレータ、審判情報を送信する Game Controller、Crane、CM4 シミュレータ、Duck を使います。違うのは Duck の実行場所と、試合を自動で進めるサービスです。
 
 | 目的 | 起動方法 | 共通の5つに加えて動くもの | 動かないもの |
 | --- | --- | --- | --- |
@@ -28,9 +28,9 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 dotnet run --file scripts/start-duck-simulation.cs -- --play-docker-match
 ```
 
-試合を自分で操作する場合は、引数なしで起動した後、Aspire Dashboard に表示されるゲームコントローラーの接続先を開きます。試合の通信だけを診断するなら `--windows-match-diagnostic` を使います。この診断は試合の受入結果には含めません。
+試合を自分で操作するには、引数なしで起動し、Aspire Dashboard の `game-controller` に表示された接続先を開きます。試合の通信だけを診断するなら `--windows-match-diagnostic` を使います。受入判定に使うのは自動試合の結果です。
 
-設定の入口は [apphost.yaml](Duck.Testing.AppHost/apphost.yaml) です。初期値は YAML にあり、起動ツールが経路に合わせて値を上書きします。たとえば `--play-match` は AppHost の `base` に対戦用資源を追加し、Windows 上で Duck を起動します。直接起動のモード、別の YAML の使い方、上書きの順序は [AppHost の設定](../Tracker/Design/Testing/aspire-apphost-yaml.md)を参照してください。Duck 単体の `appsettings.yaml` とは別です。
+起動ツールは、[AppHost の設定ファイル](Duck.Testing.AppHost/apphost.yaml)の初期値を、選んだ起動経路に合わせて上書きします。たとえば `--play-match` は AppHost の `base` に対戦用資源を追加し、Windows 上で Duck を起動します。直接起動のモード、別の設定ファイルの指定方法、上書きの順序は [AppHost の設定](../Tracker/Design/Testing/aspire-apphost-yaml.md)を参照してください。Duck 単体の設定は `appsettings.yaml` で指定します。
 
 ## 準備
 
@@ -105,7 +105,7 @@ Aspire Dashboard と起動端末で起動状況を確認します。AppHost の�
 
 ### Windows で自動試合（`--play-match`）
 
-**録画が完成していても、試合が完走したとは限りません。** 同じ試行の `artifacts/duck-simulation/<run-id>/` で次の二つを確認します。
+**試合の完走と録画の完成は個別に判定します。** 同じ試行の `artifacts/duck-simulation/<run-id>/` で次の二つを確認します。
 
 **試合：`windows-match-result.json`**
 
@@ -115,7 +115,7 @@ Aspire Dashboard と起動端末で起動状況を確認します。AppHost の�
 
 `status` が `complete` なら、録画は `recording/match-capture.mcap` にあります。`archives` は試行フォルダからの相対パスで保存先を示します。[録画と再生](duck-development-udp-design.md#windows-標準試走の録画と再生)
 
-[#241 のキャッシュなし受入記録](https://github.com/ibis-ssl/Duck/pull/241#issuecomment-7648322255)は実装版 `1aca53890f49738d902223b5b92b09a799ae43a2` の `--play-match` 実測です。#218 の候補コミット自体の実機結果ではありません。`--play-match` の15秒期限と配置確認の詳細は [Windows 試合設計](duck-development-udp-design.md)を参照してください。
+[#241 のキャッシュなし受入記録](https://github.com/ibis-ssl/Duck/pull/241#issuecomment-7648322255)は実装版 `1aca53890f49738d902223b5b92b09a799ae43a2` の `--play-match` 実測です。#218 の候補コミットの実機結果とは区別してください。`--play-match` の15秒期限と配置確認の詳細は [Windows 試合設計](duck-development-udp-design.md)を参照してください。
 
 ### Docker 内で自動試合（`--play-docker-match`）
 
