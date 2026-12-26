@@ -90,32 +90,13 @@ dotnet run --project Tracker/Tracker.DebugHost --no-launch-profile -- \
 
 #### CaptureOn の再生・比較
 
-[単一の MCAP から録画設定を復元する設計](../Design/DebugHost/capture-on-recording-design.md) は新形式の仕様です。以下は現在の複数ファイルでの操作です。
+ライブ画面で「録画を開始」、終了時に「録画を停止して保存」を押します。完成した `<prefix>-<UTC時刻>-<ID>.mcap` を別端末の録画フォルダにコピーし、`/diagnostics` で選びます。この1本から受信設定、時刻付きの標本、Vision と公式 Tracker の座標を確認できます。配信元は名前・UUID・送信元で区別します。外部 Tracker 内部の計算設定は「未提供」として表示します。
 
-- 以下の再生位置の変更と比較操作は CaptureOn 用です。過去の `CaptureOn` 記録情報が示す診断ログ本体がなくても、対応する `diagnostics-samples.jsonl` があれば、その内容を表示できます。旧形式へ新しい診断ログは書き込みません。
-- 上部の timeline scrubber をドラッグすると、選択中の再生時点が連続的に切り替わります
-- 左側の replay timeline でログ行を時系列にスクロールできます
-- 新規キャプチャーでは `diagnostics-samples.jsonl` の選択中の採取記録から `Vision Input` と `ibis tracker` のボール・ロボットを描画します。`*.render-snapshots.jsonl.gz` は旧形式の表示やフィールド形状などの補助情報として扱い、新規記録の物体表示の代わりには使いません。
-- 左右の `Field` 見出し行で `Field source` を `Vision Input`、`ibis tracker`、`External`、`Unknown`、source label から選択できます。`Field source` には曖昧な `All` は含めず、ログ変更時は左 `Vision Input` / 右 `ibis tracker` に戻ります。
-- 新規キャプチャーの `External` / `Unknown` / source label の `Field source` は、`tracker-snapshot-alignment.jsonl` の保存時対応表を優先し、選択中の diagnostics sample tick に対応する tracker snapshot、またはその時点以前の latest-before snapshot を描画します。対応付けがない旧形式では、外部トラッカーの時刻対応は非対応または「正確な対応を保証しない推定」として表示します。
-- 右側で選択行の未加工入力と追跡結果について、ボール、ロボット、観測フレーム / 追跡フレームの情報を比較できます
-- キャプチャーの診断ログを選ぶと、`Settings` から capture metadata に保存された定義済みの設定プロファイルと解決済みの設定を確認できます
-- キャプチャーの診断ログとトラッカーパケットの snapshot sidecar が揃っている場合は、折り畳み可能な `Tracker Comparison` 表示領域で自前トラッカーと外部トラッカーの差分を確認できます
-- `Tracker Comparison` 表示領域の表示元の絞り込みは `All`、`External`、`Own`、`Unknown`、source label ごとで切り替えられます。通常確認では `External` または対象の表示元名を選び、新規キャプチャーでは保存済みの alignment sidecar に対応する外部トラッカーのスナップショットと比較します。対応付けがない既存キャプチャーで最も近い時刻を使う場合は「正確な対応を保証しない推定」として表示されます。
-- 新規キャプチャーの replay timeline は `diagnostics-samples.jsonl` の採取時系列を使います。`Tracker Comparison` は tracker packet snapshot と alignment sidecar を外部トラッカーの比較用に索引化し、選択中の diagnostics sample tick に対応する tracker snapshot を参照します。再生位置や再生時点を変更しても外部トラッカーの補助ファイルを全件再読込せず、100MB を超える補助ファイルでも再生位置の変更ごとの I/O と解析量がファイルサイズに比例しない構成を維持します。
-- 再生操作部は従来どおり `Play`、`Fast Forward`、`Stop` のアイコンボタン配置です。速度選択側には `等倍速` と可変の `早送り倍率` 操作部を小さく表示します。`4x` / `16x` / `64x` は固定上限ではなくあらかじめ決めた倍率を数値入力へ入れる補助ボタンです。`等倍速` は全再生時点を逐次描画せず、毎秒 30 回相当の表示更新で実時間の経過に対応する最新の再生時点へ追従します。早送り倍率の選択中に `Play` を押した場合は `等倍速` へ戻さず、選択中倍率の `Fast Forward` として開始します。`Fast Forward` は再生時点を間引かず収録時の受信時刻差と倍率で進み、64x 超の倍率も正規化やタイマーの下限によって 64x 相当に制限しないことを動作条件にします。
-- 表示領域には、diagnostics sample sidecar、`tracker-packet-snapshots.jsonl`、alignment sidecar の状態と記録 / 省略 / エラー件数、選択中の replay timeline の位置番号 / 時刻、diagnostics sample tick の番号、比較状態、対応規則、source role / source label、source key / 送信元の通信アドレスと通信ポート、スナップショット側の追跡フレームの番号、自前 / 対応付け済みスナップショットの時刻と時刻差、ボール / ロボット、受信データの元のバイト列を復元できるかが表示されます。
+旧形式は従来どおりセッションフォルダ一式から読み込めます。形式と保存失敗時の扱いは[手動録画の仕様](../Design/DebugHost/capture-on-recording-design.md)を参照してください。
 
 ## API
 
-設定プロファイルの切り替えは HTTP API からも要求できます。既定の起動設定では `UseHttpsRedirection()` が有効なため、通常は HTTPS の接続先を使ってください。
-
-```bash
-curl -k -X POST https://localhost:7042/api/tracker/profile-switch/fast
-```
-
-- URL 内のパラメータ `{profileName}` は `Tracker:Profiles` に定義した名前です
-- HTTP 409 と RuntimeHost の移行案内を返します。
+旧 API `POST /api/tracker/profile-switch/{profileName}` は HTTP 409 と移行手順を返します。追跡設定は計算元の RuntimeHost で変更します。
 
 ## 設定ファイル
 
@@ -130,7 +111,7 @@ curl -k -X POST https://localhost:7042/api/tracker/profile-switch/fast
 | `MulticastAddress` | 受信対象のマルチキャスト宛先です。値がマルチキャスト範囲ならその宛先へ参加します。通常は SSL-Vision 側のマルチキャスト宛先を指定します。 |
 | `Port` | SSL-Vision パケットの受信に使う通信ポートです。 |
 | `InterfaceAddress` | マルチキャスト参加に使う、この端末の IPv4 の通信アドレスです。`null` の場合はこの端末で利用可能な IPv4 の通信アドレスを自動探索します。ネットワーク接続が複数ある環境や参加に失敗する場合は、明示指定すると安定します。 |
-| `PacketCapture` | 受信した UDP パケットを後で再生できるように圧縮保存する設定です。 |
+| `PacketCapture` | 手動録画の出力先・標本間隔などの設定です。 |
 | `Profiles` | 設定プロファイルごとの受信処理の上書き設定です。`Tracker` 側の有効な設定プロファイルの名前と同名の項目があれば、起動時にその受信設定を適用します。 |
 
 ### `VisionReceiver:PacketCapture`
@@ -141,37 +122,22 @@ AppHost の比較構成では、`Testing:DebugHost:CaptureRootPath` を任意の
 
 Aspire の比較構成では AppHost が `VisionReceiver:PacketCapture:DirectoryPath` をコンテナ内の `/data/captures` に設定し、Windows 側の実行別保存先を割り当てる構成です。後日の再生専用起動では既存の保存先を `/data/replay` に読み取り専用で割り当て、記録の有効化とUDP 受信・送信を無効化します。保存元は変更・削除しません。
 
-SSL-Vision から受信した UDP パケットを、protobuf デコード前のバイト列として `jsonl.gz` に保存します。各行には `receivedAt`、送信元の通信アドレスと通信ポート、受信データを Base64 で符号化した文字列が入るため、後から同じ順序で `SSL_WrapperPacket` に戻してトラッカーへ再投入できます。デコードに失敗したパケットも保存対象です。
-
-キャプチャーを開始すると、`<prefix>-<timestamp>-<guid>` という CaptureOn の session folder を作り、その中に共通のファイル名部分を使い、次の補助ファイルも作成します。
-
-- `<prefix>-<timestamp>-<guid>.jsonl.gz`: パケットキャプチャーの本体
-- `<prefix>-<timestamp>-<guid>.metadata.json`: キャプチャー時の `Tracker` 設定と解決済みの設定プロファイル
-- `<prefix>-<timestamp>-<guid>.render-snapshots.jsonl.gz`: 旧形式の診断表示やフィールド形状などの補助に使う render snapshot。新規キャプチャーの `Vision Input` / `ibis tracker` の物体表示や replay timeline の主な入力には使いません。
-- `tracker-packet-snapshots.jsonl`: CaptureOn 中に `Tracker:Receive:Enabled=true` の受信処理が受信した公式形式の `TrackerWrapperPacket` の snapshot sidecar です。
-- `tracker-snapshot-alignment.jsonl`: CaptureOn 中の診断側の選択時点と tracker source snapshot を対応付ける補助ファイルです。新規キャプチャーでは replay timeline 自体は diagnostics sample tick を使い、最速の source cadence を再生位置の選択軸にはしません。alignment sidecar は外部トラッカーの tracker snapshot を選択時点へ対応付けるために使い、対応記録がない場合は選択時点以前の同じ表示元の latest-before snapshot を使います。render snapshot は新規記録の `Vision Input` / `ibis tracker` の復元元にはしません。
-- `diagnostics-samples.jsonl`: CaptureOn 中に `VisionReceiver:PacketCapture:DiagnosticsSampleIntervalMilliseconds` の周期で最新の未加工入力と追跡結果のスナップショットを同じ採取記録として固定する、diagnostics sample sidecar です。
-
-`metadata.json` に保存するのは DebugHost の受信・表示側設定です。外部 RuntimeHost の実効追跡モデルを示す情報ではありません。CaptureOn の記録では、`SessionFolder`、`PacketPath`、`DiagnosticsLogPath`、`RenderSnapshotPath`、`DiagnosticsSampleSidecarPath`、`TrackerSnapshotSidecarPath`、`TrackerSnapshotAlignmentPath` と、`DiagnosticsSampleLog`、`TrackerSnapshotLog`、`TrackerSnapshotAlignmentLog`、`TrackerSnapshotSources` をここから辿ります。
-
-新規 CaptureOn の `DiagnosticsLogPath` は既存の診断標本表示との対応付けに使う値です。旧形式のログも起動単位の MCAP も生成する設定ではありません。
+生 Vision、公式 Tracker、表示標本を一つの MCAP に保存します。復号できなかった生 Vision も、その受信時刻とデータグラムを記録します。
 
 | キー | 意味 |
 | --- | --- |
 | `Enabled` | 起動時のパケットキャプチャーの初期値です。起動後は画面の `Capture On/Off` ボタンで切り替えできます。 |
 | `DirectoryPath` | キャプチャーファイルの出力ディレクトリです。相対パスは実行ファイルのディレクトリから解決します。 |
-| `FilePrefix` | キャプチャーファイル名の接頭辞です。実際のファイル名は `<prefix>-<timestamp>-<guid>.jsonl.gz` になります。 |
-| `FlushEachPacket` | `true` ならパケットごとに、バッファに残っているデータを書き出します。異常終了時の欠落は減りますが、入出力負荷は上がります。 |
-| `DiagnosticsSampleIntervalMilliseconds` | CaptureOn 中に `diagnostics-samples.jsonl` へ最新の未加工入力と追跡結果のスナップショットを固定保存する周期です。0 以下の場合は既定値 `100` ms を使います。 |
+| `FilePrefix` | キャプチャーファイル名の接頭辞です。実際のファイル名は `<prefix>-<timestamp>-<guid>.mcap` になります。 |
+| `DiagnosticsSampleIntervalMilliseconds` | 手動録画に生 Vision と公式 Tracker の表示標本を記録する周期です。0 以下の場合は既定値 `100` ms を使います。 |
 
-現在の `appsettings.json` では起動時のキャプチャーは無効ですが、画面で `Capture On` にした後はパケットごとに、バッファに残っているデータを書き出します。
+同梱設定では、画面で「録画を開始」を押すと記録が始まります。
 
 ```json
 "PacketCapture": {
   "Enabled": false,
   "DirectoryPath": "packet-captures",
   "FilePrefix": "ssl-vision-packets",
-  "FlushEachPacket": true,
   "DiagnosticsSampleIntervalMilliseconds": 100
 }
 ```
@@ -183,12 +149,13 @@ SSL-Vision から受信した UDP パケットを、protobuf デコード前の�
   "Enabled": true,
   "DirectoryPath": "packet-captures",
   "FilePrefix": "ssl-vision-packets",
-  "FlushEachPacket": true,
   "DiagnosticsSampleIntervalMilliseconds": 100
 }
 ```
 
-保存されたキャプチャーは `Tracker.CaptureReplay` で再生・分析できます。通常のユーザー確認は `/diagnostics` の `Tracker Comparison` 表示領域を主経路にし、この CLI はエージェント / 自動検証 / 回帰調査で同じキャプチャーを再現するために残します。詳細は [CaptureReplay の利用手順](../Tracker.CaptureReplay/README.md) を参照してください。
+### 旧 JSONL 録画の CLI 読み込み
+
+以下の CLI は旧 `.jsonl.gz` キャプチャーを再生・分析します。今回の単一 MCAP は上記の `/diagnostics` から開きます。通常のユーザー確認は `/diagnostics` の `Tracker Comparison` 表示領域を主経路にし、この CLI はエージェント / 自動検証 / 回帰調査で同じキャプチャーを再現するために残します。詳細は [CaptureReplay の利用手順](../Tracker.CaptureReplay/README.md) を参照してください。
 
 ```bash
 DOTNET_CLI_HOME="$PWD/.codex-dotnet-home" \
@@ -252,7 +219,7 @@ dotnet run --project Tracker/Tracker.CaptureReplay/Tracker.CaptureReplay.csproj 
 
 テスト用のソースコードから直接扱う場合は `VisionPacketCaptureFile.ReadRecords(path)` で読み戻し、各記録の `ParsePacket()` を `TrackerCoordinator.ProcessPacket(packet, record.ReceivedAt)` または `TrackerEngine.Update(...)` へ順番に渡すことで再生できます。
 
-### CaptureOn 比較ログの手動検証
+### 旧形式の CaptureOn 比較ログの手動検証
 
 CaptureOn 比較ログを手動で確認する場合は、次の順に証跡を残します。
 
@@ -283,9 +250,9 @@ CaptureOn 比較ログを手動で確認する場合は、次の順に証跡を�
 
 | キー | 意味 |
 | --- | --- |
-| `MulticastAddress` | 設定プロファイルの切り替え後に参加するマルチキャストグループの通信アドレスです。 |
-| `Port` | 設定プロファイルの切り替え後にソケットを割り当て、受信に使う UDP の通信ポートです。 |
-| `InterfaceAddress` | 設定プロファイルの切り替え後にマルチキャスト参加へ使う、この端末の IPv4 の通信アドレスです。 |
+| `MulticastAddress` | 起動時に参加するマルチキャストグループの通信アドレスです。 |
+| `Port` | 起動時にソケットを割り当て、受信に使う UDP の通信ポートです。 |
+| `InterfaceAddress` | 起動時にマルチキャスト参加へ使う、この端末の IPv4 の通信アドレスです。 |
 
 ### `Tracker`
 
@@ -293,9 +260,9 @@ CaptureOn 比較ログを手動で確認する場合は、次の順に証跡を�
 
 | キー | 意味 |
 | --- | --- |
-| `Enabled` | `true` なら受信パケットを追跡エンジンに流します。`false` なら未加工入力の表示画面だけ動き、追跡結果の更新は行いません。 |
-| `PublishUdp` | `true` ならトラッカーパケットの送信処理が UDP 送信します。`false` なら追跡結果の計算は続けますが UDP 送信は行いません。なお UI の `Publish OK` は送信保証カウンタではなく、無送信でも増えることがあります。 |
-| `SourceName` | トラッカーパケットの表示元名です。設定プロファイルごとの送信設定と合わせてパケット生成処理に渡されます。 |
+| `Enabled` | Viewer は `false` で起動します。`true` を指定すると、外部 RuntimeHost への移行を案内して起動を終了します。 |
+| `PublishUdp` | 旧ローカル配信用の設定。公式パケットの送信は外部 RuntimeHost が担当します。 |
+| `SourceName` | `Uuid` と組み合わせて、受信した公式パケットの自チーム配信元を識別します。 |
 | `Uuid` | トラッカーパケットの UUID です。受信側で表示元の識別に使う値です。 |
 | `ActiveProfileName` | 起動時に使う設定プロファイルの名前です。`Tracker:Profiles` に存在する必要があります。 |
 | `Diagnostics` | トラッカーの未加工入力 / 追跡結果の診断ログ出力設定です。 |
@@ -305,9 +272,7 @@ CaptureOn 比較ログを手動で確認する場合は、次の順に証跡を�
 
 ### `Tracker:Receive`
 
-CaptureOn 比較ログ用のトラッカーパケット受信設定です。`Enabled=true` のときだけ `TrackerConnectionLib` の受信処理が起動します。`MulticastAddress` / `Port` が未指定なら、起動時に有効な設定プロファイルと `Tracker:RuntimeOverrides:Publish` から解決した自前トラッカーの送信先を監視します。`MulticastAddress` / `Port` を明示した場合は、受信処理独自の接続先を監視します。接続先の解決は起動時固定で、実行時の設定プロファイルの切り替え後に受信ソケットは再構成されません。受信した `TrackerWrapperPacket` は CaptureOn 中だけ `tracker-packet-snapshots.jsonl` へ保存され、Capture Off 中は追記しません。
-
-`Enabled=false` のままでは受信処理が起動しないため、外部トラッカーパケットは記録されません。補助ファイルが空の場合は、監視接続先、`InterfaceAddress`、OS のマルチキャスト経路、外部トラッカーの送信先が一致しているか確認してください。
+`Enabled=true` で公式 UDP を受信し、録画中はそのパケットを手動 MCAP に追加します。アドレスとポートを省略すると、起動時のプロファイルから受信先を解決します。パケットが届かないときは配信元の宛先、通信ポート、受信インターフェイスを確認してください。
 
 | キー | 意味 |
 | --- | --- |

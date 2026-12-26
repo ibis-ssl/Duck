@@ -2,7 +2,8 @@ using System.Net;
 
 namespace Tracker.DebugHost.Vision;
 
-public sealed class VisionPacketCaptureWriter : IDisposable
+/// <summary>旧形式の生Vision記録先。正常・復号失敗の受信データを保存します。</summary>
+public sealed class VisionPacketCaptureWriter : IDisposable, Tracker.DebugHost.Capture.IVisionCaptureInput
 {
     private readonly object gate = new();
     private readonly VisionPacketCaptureSession session;
@@ -28,6 +29,16 @@ public sealed class VisionPacketCaptureWriter : IDisposable
                 return capturePath;
             }
         }
+    }
+
+    /// <summary>現在の受信世代に属する生Visionを旧形式の記録先へ渡します。</summary>
+    /// <param name="payload">受信したUDPデータグラム。</param>
+    /// <param name="remoteEndpoint">送信元のアドレスとポート。</param>
+    /// <param name="receivedAt">パケットを受信した時刻。</param>
+    /// <param name="changed">受信世代の終了を通知するトークン。</param>
+    void Tracker.DebugHost.Capture.IVisionCaptureInput.Capture(ReadOnlySpan<byte> payload, EndPoint remoteEndpoint, DateTimeOffset receivedAt, CancellationToken changed)
+    {
+        if (!changed.IsCancellationRequested) Capture(payload, remoteEndpoint, receivedAt);
     }
 
     public void Capture(ReadOnlySpan<byte> payload, EndPoint remoteEndpoint, DateTimeOffset receivedAt)

@@ -55,9 +55,9 @@ public sealed class VisionPacketCaptureRuntimeControlTests
         var control = new VisionPacketCaptureRuntimeControl(initialEnabled: false, allowEnable: false);
 
         Assert.False(control.CanEnable);
-        Assert.False(control.SetEnabled(true));
+        Assert.False(control.TryStart());
         Assert.False(control.Enabled);
-        Assert.True(control.SetEnabled(false));
+        Assert.True(control.TryStop(() => { }));
     }
 
     /// <summary>通常の構成では記録の有効化と無効化の両方が設定どおりに反映されることを確認します。</summary>
@@ -67,9 +67,9 @@ public sealed class VisionPacketCaptureRuntimeControlTests
         var control = new VisionPacketCaptureRuntimeControl(initialEnabled: false);
 
         Assert.True(control.CanEnable);
-        Assert.True(control.SetEnabled(true));
+        Assert.True(control.TryStart());
         Assert.True(control.Enabled);
-        Assert.True(control.SetEnabled(false));
+        Assert.True(control.TryStop(() => { }));
         Assert.False(control.Enabled);
     }
 }

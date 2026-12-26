@@ -10,12 +10,18 @@ using Tracker.Diagnostics.Mcap;
 namespace Tracker.DebugHost.Vision;
 
 /// <summary>
-/// SSL-Vision UDP packet を受信し、raw store と capture writer へ渡す background service。
+/// SSL-Vision のUDPパケットを受信し、生観測の保管先と録画先へ渡すバックグラウンドサービス。
 /// </summary>
+/// <param name="receiverOptionsStore">現在の受信先とその変更通知を取得する先。</param>
+/// <param name="store">正常な観測と復号エラーを記録する先。</param>
+/// <param name="packetCaptureWriter">復号前のデータグラムと受信時刻を渡す録画先。</param>
+/// <param name="diagnostics">受信の成否と送信元を記録する診断先。</param>
+/// <param name="logger">受信、再設定、通信エラーを記録するログ出力先。</param>
+/// <param name="executionFailure">受信サービスで処理できなかった失敗をホストに伝える先。</param>
 public sealed class VisionReceiverService(
     VisionReceiverRuntimeOptionsStore receiverOptionsStore,
     VisionPacketStore store,
-    VisionPacketCaptureWriter packetCaptureWriter,
+    Tracker.DebugHost.Capture.IVisionCaptureInput packetCaptureWriter,
     ServiceReceiveDiagnostics diagnostics,
     ILogger<VisionReceiverService> logger,
     McapHostExecutionFailure executionFailure) : BackgroundService
@@ -113,7 +119,7 @@ public sealed class VisionReceiverService(
                         var result = await udpClient.ReceiveAsync(configurationScope.Token);
                         var attempt = BeginDiagnosticReceive();
                         var receivedAt = DateTimeOffset.UtcNow;
-                        packetCaptureWriter.Capture(result.Buffer, result.RemoteEndPoint, receivedAt);
+                        packetCaptureWriter.Capture(result.Buffer, result.RemoteEndPoint, receivedAt, snapshot.ChangeToken);
                         var packet = DecodeDatagram(result.Buffer, result.RemoteEndPoint, receivedAt,
                             store, diagnostics, attempt);
                         if (packet is null)
