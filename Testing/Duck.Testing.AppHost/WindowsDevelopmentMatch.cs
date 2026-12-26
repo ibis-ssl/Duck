@@ -28,9 +28,13 @@ internal sealed class WindowsDevelopmentMatch(
     WindowsMatchPreflight preflight,
     TimeSpan maximumDuration,
     WindowsMatchMcapArchiveEvidence mcapArchiveEvidence,
+    bool goalCenterPlacement,
+    bool officialBallPlacement,
     ResourceNotificationService notifications,
     IHostApplicationLifetime lifetime,
-    ILogger<WindowsDevelopmentMatch> logger) : BackgroundService
+    ILogger<WindowsDevelopmentMatch> logger,
+    string loopDiagnosticToken,
+    string expectedLoopDiagnosticMcapFile) : BackgroundService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromMinutes(2);
@@ -60,6 +64,7 @@ internal sealed class WindowsDevelopmentMatch(
         var startDiagnostics = new WindowsMatchStartDiagnostics(stack.RunId, logger);
         string? postDeadlineControllerRead = null;
         var continuationDiagnostics = new List<RefereeContinuationDiagnostic>();
+        RuntimeMatchLoopDiagnosticSender? loopDiagnosticSender = null;
         WindowsMatchSimulatorSetupEvidence? simulatorSetup = null;
         Task<WindowsMatchVisionObservationEvidence>? postSetupVisionTask = null;
         WindowsMatchVisionObservationEvidence? postSetupVision = null;
@@ -69,6 +74,11 @@ internal sealed class WindowsDevelopmentMatch(
             using var startup = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
             startup.CancelAfter(StartupTimeout);
             await notifications.WaitForResourceAsync(runtimeResourceName, KnownResourceStates.Running, startup.Token);
+            var diagnosticsEndpoint = await visionHealth.GetValueAsync(startup.Token)
+                ?? throw new InvalidOperationException("The RuntimeHost diagnostic endpoint has not been allocated.");
+            var diagnosticsUri = new Uri(diagnosticsEndpoint);
+            loopDiagnosticSender = new RuntimeMatchLoopDiagnosticSender(diagnosticsUri, stack.RunId, loopDiagnosticToken);
+            startDiagnostics.SetLoopDecisionSink(loopDiagnosticSender.TryEnqueue);
             await VerifyRunningImagesAsync(imageEvidence, startup.Token);
             var officialPlacementTransferId = stack.WindowsMatchEngineId is not null
                 ? await VerifyOfficialPlacementTargetAsync(stack, runner, imageEvidence, startup.Token)
@@ -124,7 +134,8 @@ internal sealed class WindowsDevelopmentMatch(
                     exception.GetType().Name);
                 throw;
             }
-            await WaitForFirstKickoffOfferAsync(control, initial.Udp.NextCommand, startup.Token);
+            await WaitForFirstKickoffOfferAsync(gcState.ReadLifecycleStateAsync, initial.Udp, startDiagnostics,
+                mcapArchiveEvidence, startup.Token);
             logger.LogInformation("Windows match transport passed; starting the initial kickoff.");
 
             var standardWindowsMatch = stack.WindowsMatchEngineId is not null;
@@ -139,7 +150,8 @@ internal sealed class WindowsDevelopmentMatch(
                         var confirmed = await SendAndConfirmInitialKickoffAsync(initial.Udp,
                             token => driver.SendInitialKickoffAsync((prepared, sendToken) =>
                                 control.RecordActionAsync(GameControllerContinueAction.NormalStart,
-                                    () => wireControl.SendInitialNormalStartAsync(prepared, sendToken)), token),
+                                    () => wireControl.SendInitialNormalStartAsync(prepared, sendToken)), token,
+                                startDiagnostics.RecordLoopDecision),
                             observation.WaitForNextAsync, startDiagnostics, stoppingToken);
                         stage = "start";
                         var running = await WaitForVerifiedRunningAsync(initial.Udp, confirmed, observation.WaitForNextAsync,
@@ -154,7 +166,7 @@ internal sealed class WindowsDevelopmentMatch(
                     {
                         startDiagnostics.StartWindow(StartTimeout);
                         start.CancelAfter(StartTimeout);
-                        kickoff = await driver.DriveToActiveAsync(start.Token);
+                        kickoff = await driver.DriveToActiveAsync(start.Token, onLoopDecision: startDiagnostics.RecordLoopDecision);
                         start.Token.ThrowIfCancellationRequested();
                         await WaitForInitialClockAsync(kickoff, progress, observation.WaitForNextAsync, startDiagnostics, start.Token);
                         startDiagnostics.Finish("clock_verified");
@@ -220,12 +232,17 @@ internal sealed class WindowsDevelopmentMatch(
                     _ => Task.FromResult(officialPlacementTransferId),
                     token => gcState.ReadContinuationStateAsync(token), observation.WaitForNextAsync,
                     (id, data, token) => SendOfficialPlacementAsync(stack, runner, id, data, logger, token),
-                    stack.RunId, logger, mcapArchiveEvidence)
+                    stack.RunId, logger, mcapArchiveEvidence, goalCenterPlacement ? new WindowsGoalCenter(kickoff) : null,
+                    officialBallPlacement)
                 : null;
             if (officialOutPlacement is not null)
                 mcapArchiveEvidence.MarkOfficialPlacementMonitoringStarted();
             termination = await driver.ContinueMatchUntilPostGameAsync(kickoff, maximumDuration, stoppingToken,
-                async (sample, token) =>
+                onObservation: null,
+                onDiagnostic: diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = stack.RunId }),
+                absoluteDeadline: matchDeadline,
+                onLoopDecision: startDiagnostics.RecordLoopDecision,
+                onLoopObservation: async (sample, capture, token) =>
                 {
                     if (matchDeadline is not null && progress.Evidence is null &&
                         ObserveContinuedClock(kickoff, progress, sample, startDiagnostics))
@@ -236,8 +253,8 @@ internal sealed class WindowsDevelopmentMatch(
                     }
                     if (officialOutPlacement is not null)
                         await officialOutPlacement.ObserveAsync(sample, token);
-                    await udp.PrepareSecondHalfAsync(sample.Udp, token);
-                }, diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = stack.RunId }), matchDeadline);
+                    await udp.PrepareSecondHalfAsync(sample.Udp, token, capture);
+                });
             EnsureMatchCompleted(termination, progress);
 
             stage = "final_transport";
@@ -258,40 +275,41 @@ internal sealed class WindowsDevelopmentMatch(
         catch (Exception exception)
         {
             failure = exception.Message;
-            outcome = stage switch
-            {
-                "confirm_kickoff" when exception is TimeoutException => "kickoff_confirmation_timeout",
-                "confirm_kickoff" => "kickoff_confirmation_failed",
-                "start" when exception is TimeoutException => "start_timeout",
-                "start" => "start_failed",
-                "prepare_kickoff" => "kickoff_preparation_failed",
-                "match" when exception is TimeoutException or OperationCanceledException => "maximum_duration",
-                "match" => "match_failed",
-                _ => "transport_failed",
-            };
+            outcome = ClassifyFailureOutcome(stage, exception);
             logger.LogError(exception, "Windows development match failed during {Stage}.", stage);
         }
         finally
         {
+            TryLog(() => mcapArchiveEvidence.RecordOutcome(outcome, stage, DateTimeOffset.UtcNow));
             startDiagnostics.Finish(outcome);
             if (simulatorSetup is not null && postSetupVisionTask is null && postSetupVision is null)
                 (postSetupVisionTask, postSetupVision) = SchedulePostSetupVisionObservation(after,
                     simulatorSetup?.SendCompletedAtUtc);
             if (postSetupVisionTask is not null)
                 postSetupVision = await postSetupVisionTask;
+            JsonElement? loopDiagnosticDelivery = null;
+            if (loopDiagnosticSender is not null)
+            {
+                // `outcome` is the match result that will be persisted below. A later shutdown signal
+                // must not rewrite a confirmed start failure as a cancellation in the MCAP terminal record.
+                var loopMatchOutcome = ClassifyLoopMatchOutcome(outcome, kickoff is not null);
+                loopDiagnosticDelivery = await CompleteLoopDiagnosticsBestEffortAsync(loopDiagnosticSender,
+                    TimeSpan.FromSeconds(15), loopMatchOutcome, logger, loopDiagnosticSender.DeliverySnapshot);
+            }
             outcome = await PersistResultAndStopAsync(
                 Path.Combine(resultDirectory, "windows-match-result.json"),
                 outcome,
                 () => JsonSerializer.Serialize(new
                 {
                     status = outcome, stage, failure, sourceCommit, stack.RunId, stack.ProjectName, preflight,
-                    runningImages = imageEvidence, trackerTransport,
+                    runningImages = imageEvidence, trackerTransport, goalCenterPlacement, officialBallPlacement,
                     visionBefore = before, visionAfter = after, firstVision, firstTracker, finalTracker, firstWorldModel, finalWorldModel,
                     kickoff, inPlayProgress = progress.Evidence, termination, continuationAtFailure, postDeadlineControllerRead, kickoffSummary = startDiagnostics.Summary,
                     startDiagnostics = startDiagnostics.Snapshot(), lateKickoffActions = startDiagnostics.LateSnapshot(), continuationDiagnostics, simulatorSetup, postSetupVision,
+                    expectedLoopDiagnosticMcapFile,
+                    loopDiagnosticDelivery,
                 }, JsonOptions),
                 new { actions = startDiagnostics.Snapshot(), lateKickoffActions = startDiagnostics.LateSnapshot(), kickoffSummary = startDiagnostics.Summary, postDeadlineControllerRead, simulatorSetup, postSetupVision },
-                continuationDiagnostics,
                 logger,
                 AppHostTerminationState.MarkFailed,
                 lifetime.StopApplication);
@@ -324,13 +342,14 @@ internal sealed class WindowsDevelopmentMatch(
         var sentAt = diagnostics.StartNormalStartConfirmation(NormalStartConfirmationTimeout)
             ?? throw new InitialKickoffDeadlineException();
         return await WaitForKickoffObservationAsync(initial, preparation, waitForNext, sentAt,
-            NormalStartConfirmationTimeout, time, cancellationToken);
+            NormalStartConfirmationTimeout, time, cancellationToken, onLoopDecision: diagnostics.RecordLoopDecision);
     }
 
     private static async Task<RefereeLifecycleObservation> WaitForKickoffObservationAsync(
         RefereeCommandSnapshot initial, RefereeCommandSnapshot rawKickoff,
         Func<long, CancellationToken, Task<RefereeLifecycleObservation>> waitForNext, long began, TimeSpan budget,
-        TimeProvider time, CancellationToken cancellationToken, RefereeLifecycleObservation? confirmedKickoff = null)
+        TimeProvider time, CancellationToken cancellationToken, RefereeLifecycleObservation? confirmedKickoff = null,
+        Action<RefereeLoopDecisionRecord>? onLoopDecision = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var remaining = budget - time.GetElapsedTime(began);
@@ -339,7 +358,7 @@ internal sealed class WindowsDevelopmentMatch(
 
         using var deadline = new CancellationTokenSource(remaining, time);
         using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
-        var confirmed = await ConfirmInitialKickoffAsync(initial, rawKickoff, waitForNext, wait.Token, confirmedKickoff);
+        var confirmed = await ConfirmInitialKickoffAsync(initial, rawKickoff, waitForNext, wait.Token, confirmedKickoff, onLoopDecision);
         cancellationToken.ThrowIfCancellationRequested();
         if (confirmed.MatchedAtTimestamp is not { } matchedAt || matchedAt < began ||
             time.GetElapsedTime(began, matchedAt) >= budget)
@@ -350,15 +369,21 @@ internal sealed class WindowsDevelopmentMatch(
     internal static async Task<RefereeLifecycleObservation> ConfirmInitialKickoffAsync(
         RefereeCommandSnapshot initial, RefereeCommandSnapshot rawKickoff,
         Func<long, CancellationToken, Task<RefereeLifecycleObservation>> waitForNext, CancellationToken token,
-        RefereeLifecycleObservation? confirmedKickoff = null)
+        RefereeLifecycleObservation? confirmedKickoff = null,
+        Action<RefereeLoopDecisionRecord>? onLoopDecision = null)
     {
         var cursor = confirmedKickoff?.RequestSequence ?? 0L;
         var afterPreparation = rawKickoff.Command != Referee.Types.Command.NormalStart;
         var counter = afterPreparation ? unchecked(rawKickoff.CommandCounter + 1) : rawKickoff.CommandCounter;
+        long iteration = 0;
         while (true)
         {
-            token.ThrowIfCancellationRequested();
-            var sample = await waitForNext(cursor, token);
+            var capture = new RefereeLoopDecisionCapture(confirmedKickoff is null ? "confirm_normal_start" : "confirm_running", ++iteration, cursor, rawKickoff);
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                var sample = await waitForNext(cursor, token);
+                capture.Observed(sample);
             if (sample.RequestSequence <= cursor)
                 throw new InvalidOperationException("The referee lifecycle observation sequence did not advance.");
             cursor = sample.RequestSequence;
@@ -386,7 +411,21 @@ internal sealed class WindowsDevelopmentMatch(
                 GameControllerStateMapping.TryParseStage(api.Stage, out var apiStage) && apiStage == udp.Stage &&
                 (confirmedKickoff is null || api.Phase == GameControllerMatchPhase.Running &&
                     udp.Stage == Referee.Types.Stage.NormalFirstHalf))
+            {
+                capture.Decision = "kickoff_confirmation_matched";
                 return sample;
+            }
+            }
+            catch (Exception exception)
+            {
+                capture.Failure(exception);
+                throw;
+            }
+            finally
+            {
+                capture.Decision ??= "continue_kickoff_evidence_not_matched";
+                capture.Emit(onLoopDecision);
+            }
         }
     }
 
@@ -403,7 +442,7 @@ internal sealed class WindowsDevelopmentMatch(
 
         diagnostics.StartClockWindow(StartTimeout, confirmed.Udp);
         return await WaitForKickoffObservationAsync(initial, confirmed.Udp, waitForNext, confirmedAt,
-            StartTimeout, timeProvider ?? TimeProvider.System, cancellationToken, confirmed);
+            StartTimeout, timeProvider ?? TimeProvider.System, cancellationToken, confirmed, diagnostics.RecordLoopDecision);
     }
 
     private static async Task WaitForInitialClockAsync(
@@ -412,16 +451,32 @@ internal sealed class WindowsDevelopmentMatch(
         WindowsMatchStartDiagnostics diagnostics, CancellationToken cancellationToken)
     {
         var cursor = 0L;
+        long iteration = 0;
         while (progress.Evidence is null)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var sample = await waitForNext(cursor, cancellationToken);
-            cancellationToken.ThrowIfCancellationRequested();
-            cursor = sample.RequestSequence;
-            if (sample.Udp.CommandCounter != kickoff.CommandCounter)
-                throw new InvalidOperationException("The initial kickoff ended before in-play clock progress was verified.");
-            progress.Observe(sample);
-            diagnostics.RecordClockSample(sample, progress.Evidence is not null);
+            var capture = new RefereeLoopDecisionCapture("initial_clock_progress", ++iteration, cursor, kickoff);
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var sample = await waitForNext(cursor, cancellationToken);
+                capture.Observed(sample);
+                cancellationToken.ThrowIfCancellationRequested();
+                cursor = sample.RequestSequence;
+                EnsureKickoffCounterUnchanged(kickoff, sample, capture);
+                capture.ComparedRunningSample(progress.FirstSample);
+                var rejection = progress.Observe(sample);
+                diagnostics.RecordClockSample(sample, progress.Evidence is not null);
+                capture.Decision = progress.Evidence is null ? $"continue_{rejection ?? "clock_progress_not_confirmed"}" : "clock_decreased_progress_confirmed";
+            }
+            catch (Exception exception)
+            {
+                capture.Failure(exception);
+                throw;
+            }
+            finally
+            {
+                capture.Emit(diagnostics.RecordLoopDecision);
+            }
         }
     }
 
@@ -450,12 +505,87 @@ internal sealed class WindowsDevelopmentMatch(
         return progress.Evidence is not null;
     }
 
+    /// <summary>試合進行で失敗した段階と例外の種類から、保存する結果を分類します。</summary>
+    /// <param name="stage">試合進行のどの段階で失敗したか。</param>
+    /// <param name="exception">試合進行で発生した例外。</param>
+    /// <returns>試合結果に保存する失敗の分類名。</returns>
+    internal static string ClassifyFailureOutcome(string stage, Exception exception) => stage switch
+    {
+        "confirm_kickoff" when exception is TimeoutException => "kickoff_confirmation_timeout",
+        "confirm_kickoff" => "kickoff_confirmation_failed",
+        "start" when exception is TimeoutException => "start_timeout",
+        "start" => "start_failed",
+        "prepare_kickoff" => "kickoff_preparation_failed",
+        "match" when exception is TimeoutException or OperationCanceledException => "maximum_duration",
+        "match" => "match_failed",
+        _ => "transport_failed",
+    };
+
+    /// <summary>保存する試合結果を型付き診断の終了区分に変換します。</summary>
+    /// <param name="resolvedMatchOutcome">試合の確定結果。</param>
+    /// <param name="kickoffObtained">初回キックオフを観測できたか。</param>
+    /// <returns>完走、開始失敗、試合中の失敗、または取り消しを示す区分名。</returns>
+    internal static string ClassifyLoopMatchOutcome(string resolvedMatchOutcome, bool kickoffObtained)
+    {
+        if (resolvedMatchOutcome == "passed") return "match_completed";
+        if (resolvedMatchOutcome == "cancelled") return "match_canceled";
+        if (resolvedMatchOutcome is "start_timeout" or "start_failed" || !kickoffObtained)
+            return "match_start_failed";
+        return "match_failed";
+    }
+
+    /// <summary>試合結果の保存を妨げずに診断送信を終え、残せる送信台帳を用意します。</summary>
+    /// <param name="sender">試合中の診断を送った送信器。</param>
+    /// <param name="timeout">診断の残り送信と照合に使う期限。</param>
+    /// <param name="matchOutcome">型付き診断の終了区分。</param>
+    /// <param name="logger">診断送信や台帳の取得が失敗した場合の通知先。</param>
+    /// <param name="captureDeliverySnapshot">結果に残す送信台帳を取り出す処理。</param>
+    /// <returns>保存用の送信台帳。取得または符号化に失敗した場合は null。</returns>
+    internal static async Task<JsonElement?> CompleteLoopDiagnosticsBestEffortAsync(
+        RuntimeMatchLoopDiagnosticSender sender,
+        TimeSpan timeout,
+        string matchOutcome,
+        ILogger logger,
+        Func<RuntimeMatchLoopDiagnosticSender.MatchLoopDeliverySnapshot?> captureDeliverySnapshot)
+    {
+        try { await sender.CompleteAsync(timeout, matchOutcome).ConfigureAwait(false); }
+        catch (Exception exception)
+        {
+            try { sender.CancelPendingDiagnostics(); }
+            catch { }
+            TryLogDiagnosticFailure(logger, exception,
+                "Match loop diagnostics did not complete before result persistence.");
+        }
+
+        try { await sender.DisposeAsync().ConfigureAwait(false); }
+        catch (Exception exception)
+        {
+            TryLogDiagnosticFailure(logger, exception, "Match loop diagnostic sender disposal failed.");
+        }
+
+        try
+        {
+            var snapshot = captureDeliverySnapshot();
+            return snapshot is null ? null : JsonSerializer.SerializeToElement(snapshot, JsonOptions);
+        }
+        catch (Exception exception)
+        {
+            TryLogDiagnosticFailure(logger, exception, "Match loop delivery snapshot could not be captured.");
+            return null;
+        }
+    }
+
+    private static void TryLogDiagnosticFailure(ILogger logger, Exception exception, string message)
+    {
+        try { logger.LogDebug(exception, message); }
+        catch { }
+    }
+
     internal static async Task<string> PersistResultAndStopAsync(
         string resultPath,
         string outcome,
         Func<string> serializeResult,
         object startDiagnostics,
-        object continuationDiagnostics,
         ILogger<WindowsDevelopmentMatch> logger,
         Action markFailed,
         Action stopApplication)
@@ -464,8 +594,6 @@ internal sealed class WindowsDevelopmentMatch(
         {
             TryLog(() => logger.LogInformation("WINDOWS_MATCH_START_DIAGNOSTICS {Evidence}",
                 JsonSerializer.Serialize(startDiagnostics, JsonOptions)));
-            TryLog(() => logger.LogInformation("WINDOWS_MATCH_CONTINUATION_DIAGNOSTICS {Evidence}",
-                JsonSerializer.Serialize(continuationDiagnostics, JsonOptions)));
             await File.WriteAllTextAsync(resultPath, serializeResult()).ConfigureAwait(false);
         }
         catch (Exception exception)
@@ -487,6 +615,23 @@ internal sealed class WindowsDevelopmentMatch(
         }
 
         return outcome;
+    }
+
+    /// <summary>初回キックオフの指令が、時計の進みを確認する前に変わっていないかを確かめます。</summary>
+    /// <param name="kickoff">確認済みの初回キックオフの審判パケット。</param>
+    /// <param name="observation">時計の進みを判定する最新の観測。</param>
+    /// <param name="capture">指令番号が変わった理由を残す周回の記録。</param>
+    /// <exception cref="InvalidOperationException">初回キックオフと現在の指令番号が異なるとき。</exception>
+    internal static void EnsureKickoffCounterUnchanged(
+        RefereeCommandSnapshot kickoff,
+        RefereeLifecycleObservation observation,
+        RefereeLoopDecisionCapture capture)
+    {
+        if (observation.Udp.CommandCounter == kickoff.CommandCounter)
+            return;
+
+        capture.Decision = "kickoff_command_counter_changed";
+        throw new InvalidOperationException("The initial kickoff ended before in-play clock progress was verified.");
     }
 
     internal static void TryLog(Action writeLog)
@@ -511,15 +656,84 @@ internal sealed class WindowsDevelopmentMatch(
         }
     }
 
-    private static async Task WaitForFirstKickoffOfferAsync(IGameControllerControlClient control,
-        Referee.Types.Command? nextRefereeCommand, CancellationToken token)
-    {
-        while (true)
+    /// <summary>審判の初回キックオフに対応する操作が、Game Controller に提示されるまで待ちます。読み取りだけを行います。</summary>
+    /// <param name="control">操作の提示状態を読み取るクライアント。</param>
+    /// <param name="initialReferee">初回キックオフの予告を含む審判パケット。</param>
+    /// <param name="token">呼び出し元の取り消しを通知するトークン。</param>
+    /// <param name="onLoopDecision">各周回の確定した判断を受け取る処理。</param>
+    /// <returns>初回キックオフを提示できるまで待つタスク。</returns>
+    /// <exception cref="OperationCanceledException">呼び出し元が待機または送信を取り消したとき。</exception>
+    internal static Task WaitForFirstKickoffOfferAsync(IGameControllerControlClient control,
+        RefereeCommandSnapshot initialReferee, CancellationToken token,
+        Action<RefereeLoopDecisionRecord>? onLoopDecision = null) =>
+        WaitForFirstKickoffOfferCoreAsync(async (ct, _) => control is ITimedGameControllerControlClient timed
+            ? await timed.ReadContinuationStateWithTimingAsync(ct).ConfigureAwait(false)
+            : new GameControllerContinuationStateReadResult(
+                await control.ReadContinuationStateAsync(ct).ConfigureAwait(false), DateTimeOffset.UtcNow),
+            initialReferee, token, onLoopDecision, null);
+
+    /// <summary>初回キックオフの提示待ちを行い、判断と開始待ちの表示用記録を残します。</summary>
+    /// <param name="read">Game Controller の最新の試合状態と操作の提示を時刻付きで読む処理。</param>
+    /// <param name="initialReferee">初回キックオフの予告を含む審判パケット。</param>
+    /// <param name="diagnostics">判断および管理 API の試行結果を受け取る診断。</param>
+    /// <param name="archive">主録画に残す開始待ちの表示用記録の保存先。</param>
+    /// <param name="token">呼び出し元の取り消しを通知するトークン。</param>
+    /// <returns>初回キックオフを提示できるまで待つタスク。</returns>
+    /// <exception cref="OperationCanceledException">呼び出し元が待機または送信を取り消したとき。</exception>
+    internal static Task WaitForFirstKickoffOfferAsync(
+        Func<CancellationToken, Action<string>?, Action<GameControllerStateReadDiagnostic>?, Task<GameControllerLifecycleApiState?>> read,
+        RefereeCommandSnapshot initialReferee, WindowsMatchStartDiagnostics diagnostics,
+        WindowsMatchMcapArchiveEvidence archive, CancellationToken token) =>
+        WaitForFirstKickoffOfferCoreAsync(async (ct, reportStatus) =>
         {
-            var state = await control.ReadContinuationStateAsync(token);
-            if (HasFirstKickoffOffer(state, nextRefereeCommand))
-                return;
-            await Task.Delay(250, token);
+            GameControllerStateReadDiagnostic? failure = null;
+            var sample = await read(ct, reportStatus, item => failure = item).ConfigureAwait(false);
+            diagnostics.RecordControllerState(sample?.Continuation);
+            return new(sample?.Continuation, sample?.ParsedAtUtc, failure?.Kind, failure?.ObservedAtUtc);
+        }, initialReferee, token, diagnostics.RecordLoopDecision, archive);
+
+    private static async Task WaitForFirstKickoffOfferCoreAsync(
+        Func<CancellationToken, Action<string>, Task<GameControllerContinuationStateReadResult>> readState,
+        RefereeCommandSnapshot initialReferee, CancellationToken token,
+        Action<RefereeLoopDecisionRecord>? onLoopDecision, WindowsMatchMcapArchiveEvidence? archive)
+    {
+        for (long iteration = 1; ; iteration++)
+        {
+            var capture = new RefereeLoopDecisionCapture("first_kickoff_offer", iteration, null, initialReferee);
+            GameControllerContinuationStateReadResult? read = null;
+            DateTimeOffset? readEnded = null, failedAt = null;
+            string? readStatus = null, archiveDecision = null, failureStage = null, errorType = null;
+            var start = DateTimeOffset.UtcNow;
+            try
+            {
+                capture.SetOperation("read_continuation_state");
+                read = await readState(token, status => readStatus = status).ConfigureAwait(false);
+                readEnded = DateTimeOffset.UtcNow;
+                capture.ContinuationRead(read);
+                capture.SetOperation(null);
+                var evaluation = EvaluateFirstKickoffOffer(read.State, initialReferee.NextCommand);
+                capture.FirstRejectionReason = evaluation.FirstRejectionReason;
+                capture.Decision = archiveDecision = evaluation.IsReady ? "offer_ready" : "continue_offer_not_ready";
+                if (evaluation.IsReady) return;
+                capture.SetOperation("wait_before_retry");
+                await Task.Delay(250, token);
+                capture.SetOperation(null);
+            }
+            catch (Exception exception)
+            {
+                failedAt = DateTimeOffset.UtcNow;
+                failureStage = capture.OperationName ?? "evaluate_offer";
+                errorType = exception.GetType().Name;
+                capture.Failure(exception);
+                throw;
+            }
+            finally
+            {
+                capture.Emit(onLoopDecision);
+                if (archive is not null)
+                    TryLog(() => archive.RecordKickoffOffer(iteration, start, initialReferee, read,
+                        readEnded, readStatus, archiveDecision, capture.FirstRejectionReason, failureStage, errorType, failedAt));
+            }
         }
     }
 
@@ -613,6 +827,19 @@ internal sealed class WindowsDevelopmentMatch(
         previous?.Diagnostics.SuccessfullyDecodedCount, null, null, null, errorType);
 
     internal static bool HasFirstKickoffOffer(GameControllerContinuationState? state, Referee.Types.Command? nextRefereeCommand)
+        => EvaluateFirstKickoffOffer(state, nextRefereeCommand).IsReady;
+
+    /// <summary>初回キックオフの操作が提示されたかを示す判定です。</summary>
+    /// <param name="IsReady">必要な操作を実行できる場合は true。</param>
+    /// <param name="FirstRejectionReason">最初に成立しなかった条件。提示成立なら null。</param>
+    internal sealed record FirstKickoffOfferEvaluation(bool IsReady, string? FirstRejectionReason);
+
+    /// <summary>審判の予告と管理 API の前半準備状態を照合し、初回キックオフに必要な操作を選べるかを判定します。</summary>
+    /// <param name="state">管理 API の試合状態と実行できる操作。取得できなければ null。</param>
+    /// <param name="nextRefereeCommand">審判が予告した次の指令。</param>
+    /// <returns>操作を実行できるかと、成立しなかった場合の最初の理由。</returns>
+    internal static FirstKickoffOfferEvaluation EvaluateFirstKickoffOffer(
+        GameControllerContinuationState? state, Referee.Types.Command? nextRefereeCommand)
     {
         var nextTeam = nextRefereeCommand switch
         {
@@ -620,13 +847,18 @@ internal sealed class WindowsDevelopmentMatch(
             Referee.Types.Command.PrepareKickoffYellow => "YELLOW",
             _ => null,
         };
-        return nextTeam is not null &&
-            state is { Command: nameof(GameControllerCommandKind.Stop), Phase: nameof(GameControllerMatchPhase.Stop),
-                Stage: "NORMAL_FIRST_HALF_PRE", NextCommand: "KICKOFF" } &&
-            state.NextCommandForTeam == nextTeam &&
-            state.ContinueActions.Any(action =>
+        if (nextTeam is null) return new(false, "referee_next_command_not_kickoff");
+        if (state is null) return new(false, "controller_state_unavailable");
+        if (state.Command != nameof(GameControllerCommandKind.Stop)) return new(false, "controller_command_not_stop");
+        if (state.Phase != nameof(GameControllerMatchPhase.Stop)) return new(false, "controller_phase_not_stop");
+        if (state.Stage != "NORMAL_FIRST_HALF_PRE") return new(false, "controller_stage_not_first_half_pre");
+        if (state.NextCommand != "KICKOFF") return new(false, "controller_next_command_not_kickoff");
+        if (state.NextCommandForTeam != nextTeam) return new(false, "controller_next_team_mismatch");
+        if (!state.ContinueActions.Any(action =>
                 action is { Type: "NEXT_COMMAND", State: "READY_AUTO", HasContinuationIssues: false } &&
-                action.ForTeam == nextTeam);
+                action.ForTeam == nextTeam))
+            return new(false, "matching_next_command_action_not_ready_auto_or_has_issues");
+        return new(true, null);
     }
 
     internal static async Task<WindowsMatchTrackerSample> ReadLinuxTrackerAsync(ComposeMatchUdp udp, CancellationToken token)
@@ -689,7 +921,7 @@ internal sealed class WindowsDevelopmentMatch(
 
     internal static async Task<SimulatorControlSendEvidence> SendOfficialPlacementAsync(
         ComposeSimulationStack stack, IComposeCommandRunner runner, string transferId, byte[] datagram,
-        ILogger logger, CancellationToken token)
+        ILogger logger, CancellationToken token, TimeProvider? timeProvider = null)
     {
         token.ThrowIfCancellationRequested();
         var command = CreateOfficialPlacementCommand(transferId, datagram);
@@ -712,8 +944,8 @@ internal sealed class WindowsDevelopmentMatch(
 
         async Task DiagnoseFailureAsync()
         {
-            using var diagnostic = CancellationTokenSource.CreateLinkedTokenSource(token);
-            diagnostic.CancelAfter(TimeSpan.FromSeconds(2));
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2), timeProvider ?? TimeProvider.System);
+            using var diagnostic = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
             var status = "unavailable";
             try
             {
@@ -782,7 +1014,11 @@ internal sealed class WindowsDevelopmentMatch(
         };
     }
 
-    private static bool IsValidSimulatorControlSendEvidence(
+    /// <summary>時刻の順序と送信サイズがそろった、シミュレーターへの送信完了記録かを確かめます。</summary>
+    /// <param name="evidence">ローカル送信の結果と観測時刻。</param>
+    /// <param name="expectedPayloadBytes">送る予定だった本文のバイト数。</param>
+    /// <returns>観測がローカルの送信完了を示す場合は true。シミュレーターでの適用は確認しません。</returns>
+    internal static bool IsValidSimulatorControlSendEvidence(
         SimulatorControlSendEvidence? evidence, int expectedPayloadBytes)
     {
         if (evidence is null || evidence.Result != "local_send_completed" ||
@@ -1161,7 +1397,8 @@ internal sealed record WindowsMatchKickoffSummary(
     DateTimeOffset? LastClockCheckAtUtc, DateTimeOffset? ClockVerifiedAtUtc);
 
 internal sealed class WindowsMatchStartDiagnostics(
-    string runId = "", ILogger? logger = null, TimeProvider? timeProvider = null)
+    string runId = "", ILogger? logger = null, TimeProvider? timeProvider = null,
+    Func<RefereeLoopDecisionRecord, bool>? loopDecisionSink = null)
 {
     private readonly TimeProvider time = timeProvider ?? TimeProvider.System;
     private TimeSpan? window;
@@ -1224,6 +1461,7 @@ internal sealed class WindowsMatchStartDiagnostics(
 
     private bool IsWithinWindow(long instant) =>
         window is null || time.GetElapsedTime(windowStarted, instant) < window;
+    private Func<RefereeLoopDecisionRecord, bool>? diagnosticSink = loopDecisionSink;
     private readonly object gate = new();
     private readonly List<WindowsMatchControlActionEvidence> actions = [];
     private readonly List<WindowsMatchControlActionEvidence> lateActions = [];
@@ -1268,6 +1506,18 @@ internal sealed class WindowsMatchStartDiagnostics(
                 actions[^1] = actions[^1] with { LatestRefereeAfterSend = latestReferee };
         }
     }
+
+    /// <summary>周回の判断を診断送信先へ渡します。通知の失敗は試合進行に反映しません。</summary>
+    /// <param name="decision">審判の入力と判断を含む一周回分の確定記録。</param>
+    internal void RecordLoopDecision(RefereeLoopDecisionRecord decision)
+    {
+        try { diagnosticSink?.Invoke(decision); }
+        catch { /* A diagnostic sink cannot change match progression. */ }
+    }
+
+    /// <summary>試合の各周回で確定した判断の通知先を設定します。</summary>
+    /// <param name="sink">周回記録を受け取る処理。返した受け付け結果は試合進行に使いません。</param>
+    internal void SetLoopDecisionSink(Func<RefereeLoopDecisionRecord, bool> sink) => diagnosticSink = sink;
 
     internal void RecordMatchConsistentReferee(RefereeCommandSnapshot snapshot, GameControllerMatchSnapshot target) =>
         RecordMatchConsistentReferee(snapshot, target, time.GetTimestamp(), time.GetUtcNow());
@@ -1461,7 +1711,8 @@ internal sealed class WindowsMatchStartDiagnostics(
 }
 
 internal sealed class RecordingGameControllerControlClient(
-    IGameControllerControlClient inner, WindowsMatchStartDiagnostics diagnostics) : IGameControllerControlClient
+    IGameControllerControlClient inner, WindowsMatchStartDiagnostics diagnostics)
+    : IGameControllerControlClient, ITimedGameControllerControlClient
 {
     public Task<bool?> ReadAutoContinueAsync(CancellationToken cancellationToken) =>
         inner.ReadAutoContinueAsync(cancellationToken);
@@ -1474,6 +1725,18 @@ internal sealed class RecordingGameControllerControlClient(
         var state = await inner.ReadContinuationStateAsync(cancellationToken);
         diagnostics.RecordControllerState(state);
         return state;
+    }
+
+    /// <inheritdoc/>
+    public async Task<GameControllerContinuationStateReadResult> ReadContinuationStateWithTimingAsync(
+        CancellationToken cancellationToken)
+    {
+        var read = inner is ITimedGameControllerControlClient timed
+            ? await timed.ReadContinuationStateWithTimingAsync(cancellationToken).ConfigureAwait(false)
+            : new GameControllerContinuationStateReadResult(
+                await inner.ReadContinuationStateAsync(cancellationToken).ConfigureAwait(false), DateTimeOffset.UtcNow);
+        diagnostics.RecordControllerState(read.State);
+        return read;
     }
 
     public Task SendContinueActionAsync(GameControllerContinueAction action, CancellationToken cancellationToken) =>
@@ -1527,7 +1790,9 @@ internal sealed class WindowsOfficialOutPlacement(
     Func<string, byte[], CancellationToken, Task<SimulatorControlSendEvidence>> send,
     string runId,
     ILogger logger,
-    WindowsMatchMcapArchiveEvidence mcapArchiveEvidence)
+    WindowsMatchMcapArchiveEvidence mcapArchiveEvidence,
+    WindowsGoalCenter? goalCenter = null,
+    bool officialBallPlacement = true)
 {
     private readonly Dictionary<string, PlacementEpisode> observedEpisodes = new(StringComparer.Ordinal);
     private readonly HashSet<string> initialDispatchAttempts = new(StringComparer.Ordinal);
@@ -1537,13 +1802,22 @@ internal sealed class WindowsOfficialOutPlacement(
     internal async Task ObserveAsync(RefereeLifecycleObservation observation, CancellationToken token)
     {
         var udp = observation.Udp;
+        if (goalCenter?.TakeCenterRequest(observation) == true)
+        {
+            var centerTransferId = await verifyTarget(token);
+            token.ThrowIfCancellationRequested();
+            if (await DispatchAsync(centerTransferId, $"goal:{udp.SourceIdentifier}:{udp.CommandCounter}:{udp.CommandTimestamp}",
+                    udp, "GOAL_CENTER", 0, 0, token))
+                goalCenter.ConfirmSend(observation.ObservationClock!);
+            return;
+        }
         if (udp.Command == Referee.Types.Command.Stop)
         {
             if (ManualBallPlacement.FromObservation(observation) is { } request)
                 await PlaceManuallyAsync(observation, request, token);
             return;
         }
-        if (udp.OfficialPlacementEventId is not { } eventId ||
+        if (!officialBallPlacement || udp.OfficialPlacementEventId is not { } eventId ||
             udp.Stage is not (Referee.Types.Stage.NormalFirstHalf or Referee.Types.Stage.NormalSecondHalf) ||
             !OfficialBallPlacement.TryGetPlacementTeam(udp.Command, out var placementTeam) ||
             observation.ApiSnapshot is not { NextCommand: "DIRECT" } api ||
@@ -1679,7 +1953,7 @@ internal sealed class WindowsOfficialOutPlacement(
                 fresh, "MANUAL", request.X, request.Y, token);
     }
 
-    private async Task DispatchAsync(string transferId, string eventId, RefereeCommandSnapshot freshUdp,
+    private async Task<bool> DispatchAsync(string transferId, string eventId, RefereeCommandSnapshot freshUdp,
         string placementTeam, float x, float y, CancellationToken token)
     {
         SimulatorControlSendEvidence? sendEvidence = null;
@@ -1687,7 +1961,8 @@ internal sealed class WindowsOfficialOutPlacement(
         var evidenceSource = "none";
         try
         {
-            sendEvidence = await send(transferId, OfficialBallPlacement.CreateBallPlacementCommand(x, y), token);
+            var command = OfficialBallPlacement.CreateBallPlacementCommand(x, y);
+            sendEvidence = await send(transferId, command, token);
             result = sendEvidence.Result;
             if (sendEvidence.SendStartedAtUtc is not null && sendEvidence.SendReturnedAtUtc is not null &&
                 sendEvidence.SentBytes is not null)
@@ -1695,13 +1970,17 @@ internal sealed class WindowsOfficialOutPlacement(
             if (result != "local_send_completed")
                 throw WindowsDevelopmentMatchInputs.CreateDockerFailureException("exec",
                     sendEvidence.DockerExitCode ?? 1, sendEvidence.DockerStandardError ?? "");
+            return WindowsDevelopmentMatch.IsValidSimulatorControlSendEvidence(sendEvidence, command.Length);
         }
         finally
         {
             WindowsDevelopmentMatch.TryLog(() => mcapArchiveEvidence.RecordPlacementSend(new WindowsMatchPlacementSendRecord(
                 eventId, freshUdp.CommandCounter, placementTeam!, x, y, result,
                 sendEvidence?.Result == "local_send_completed" ? sendEvidence.SendReturnedAtUtc : null,
-                sendEvidence?.SentBytes, sendEvidence?.DockerExitCode)));
+                sendEvidence?.SentBytes, sendEvidence?.DockerExitCode)
+            {
+                GoalStop = placementTeam == "GOAL_CENTER" ? freshUdp : null,
+            }));
             WindowsDevelopmentMatch.TryLog(() => logger.LogInformation(
                 "WINDOWS_MATCH_OFFICIAL_PLACEMENT_SEND run={RunId} episode={Episode} counter={Counter} team={Team} x_m={X} y_m={Y} send_started_at_utc={SendStartedAtUtc:O} send_returned_at_utc={SendReturnedAtUtc:O} sent_bytes={SentBytes} docker_exit={DockerExitCode} stderr_present={StderrPresent} result={Result} evidence={EvidenceSource} effect=unconfirmed",
                 runId, eventId, freshUdp.CommandCounter, placementTeam, x, y,
@@ -1775,7 +2054,7 @@ internal sealed class WindowsOfficialOutPlacement(
 }
 
 internal sealed class ComposeMatchUdp(Func<CancellationToken, string[], Task<string>> compose, bool ballOnlyKickoff = false)
-    : IRefereePacketReceiver
+    : IRefereePacketReceiver, IRefereeTimestampedPacketReceiver
 {
     private static readonly string[] TransferExecutable =
         ["exec", "-T", "development-udp-transfer", "dotnet", "/app/Duck.Testing.DevelopmentUdpTransfer.dll"];
@@ -1786,20 +2065,73 @@ internal sealed class ComposeMatchUdp(Func<CancellationToken, string[], Task<str
         ? SimulatorKickoffFixture.CreateBallOnlySetupCommand()
         : SimulatorKickoffFixture.CreateOwnHalfSetupCommand(blueTeamOnPositiveHalf);
 
-    internal async Task PrepareSecondHalfAsync(RefereeCommandSnapshot sample, CancellationToken token)
+    /// <summary>後半準備の条件がそろった最初の観測で、シミュレーターのキックオフ配置を一度準備します。</summary>
+    /// <param name="sample">審判の指令、進行段階、チームのサイドを含む観測。</param>
+    /// <param name="token">呼び出し元の取り消しを通知するトークン。</param>
+    /// <param name="capture">後半準備の判断と送信結果を残す任意の周回記録。</param>
+    /// <returns>必要な準備の送信または不要との判定が終わるタスク。</returns>
+    /// <exception cref="OperationCanceledException">呼び出し元が待機または送信を取り消したとき。</exception>
+    internal async Task PrepareSecondHalfAsync(RefereeCommandSnapshot sample, CancellationToken token,
+        RefereeLoopDecisionCapture? capture = null)
     {
+        capture?.SetFixturePreparation("second_half_setup", secondHalfSetup,
+            secondHalfSetup ? "already_completed" : "not_required");
         // Apply the same kickoff setup policy once during second-half preparation.
         if (sample.Stage == Referee.Types.Stage.NormalSecondHalfPre &&
             sample.Command is Referee.Types.Command.Stop or Referee.Types.Command.PrepareKickoffBlue or Referee.Types.Command.PrepareKickoffYellow &&
             !secondHalfSetup && sample.BlueTeamOnPositiveHalf is { } bluePositive)
         {
-            await SendSimulatorControlAsync(CreateKickoffSetupCommand(bluePositive), token);
-            secondHalfSetup = true;
+            capture?.SetFixturePreparation("second_half_setup", false, "send_in_progress");
+            try
+            {
+                await SendSimulatorControlAsync(CreateKickoffSetupCommand(bluePositive), token);
+                secondHalfSetup = true;
+                capture?.SetFixturePreparation("second_half_setup", true, "send_completed_locally");
+            }
+            catch
+            {
+                capture?.SetFixturePreparation("second_half_setup", false, "send_outcome_unknown");
+                throw;
+            }
         }
     }
 
+    /// <summary>試走の UDP 転送から審判パケットの本文を受け取ります。</summary>
+    /// <param name="cancellationToken">呼び出し元の取り消しを通知するトークン。</param>
+    /// <returns>審判パケットの本文。</returns>
+    /// <exception cref="OperationCanceledException">呼び出し元が処理を取り消したとき。</exception>
     public async ValueTask<ReadOnlyMemory<byte>> ReceiveAsync(CancellationToken cancellationToken) =>
-        await ObserveAsync("referee", cancellationToken);
+        (await ReceiveWithTimestampAsync(cancellationToken).ConfigureAwait(false)).Payload;
+
+    /// <summary>試走の UDP 転送から審判パケットと元の受信時刻を読み取ります。</summary>
+    /// <param name="cancellationToken">呼び出し元の取り消しを通知するトークン。</param>
+    /// <returns>審判パケットと受信 UTC。時刻を復元できない場合も、パケットを理由付きで返します。</returns>
+    /// <exception cref="OperationCanceledException">呼び出し元が処理を取り消したとき。</exception>
+    /// <exception cref="FormatException">パケットの本文を復号できない形式で受け取ったとき。</exception>
+    public async ValueTask<RefereePacketReceiveResult> ReceiveWithTimestampAsync(CancellationToken cancellationToken)
+    {
+        var response = await compose(cancellationToken, [.. TransferExecutable, "--observe", "referee"])
+            .ConfigureAwait(false);
+        var separator = response.IndexOf(':');
+        var payloadText = separator < 0 ? response.Trim() : response[(separator + 1)..].Trim();
+        DateTimeOffset? receivedAtUtc = null;
+        string? timestampDiagnostic = null;
+        if (separator < 0)
+            timestampDiagnostic = "timestamp_missing";
+        else if (long.TryParse(response.AsSpan(0, separator), NumberStyles.None,
+                     CultureInfo.InvariantCulture, out var utcTicks) &&
+                 utcTicks >= DateTime.MinValue.Ticks && utcTicks <= DateTime.MaxValue.Ticks)
+            receivedAtUtc = new DateTimeOffset(utcTicks, TimeSpan.Zero);
+        else
+            timestampDiagnostic = "timestamp_invalid";
+        byte[] payload;
+        try { payload = Convert.FromBase64String(payloadText); }
+        catch (FormatException exception)
+        {
+            throw new InvalidDataException("The Linux referee observer returned an invalid datagram.", exception);
+        }
+        return new(payload, receivedAtUtc, timestampDiagnostic);
+    }
 
     internal async Task<byte[]> ObserveAsync(string stream, CancellationToken token) =>
         Convert.FromBase64String(await compose(token, [.. TransferExecutable, "--observe", stream]));
@@ -1821,6 +2153,11 @@ internal sealed class ComposeRefereeObservation(
     private ulong? previousPacketTimestamp;
     private TimeProvider Clock { get; } = timeProvider ?? api.TimeProvider;
 
+    /// <summary>新しい審判パケットと、それに整合する管理 API の試合状態を読み取ります。</summary>
+    /// <param name="previousRequestSequence">前回までの観測要求番号。</param>
+    /// <param name="cancellationToken">呼び出し元の取り消しを通知するトークン。</param>
+    /// <returns>同じ周回で扱える新しい審判パケットと管理 API の状態。</returns>
+    /// <exception cref="OperationCanceledException">呼び出し元が処理を取り消したとき。</exception>
     public async Task<RefereeLifecycleObservation> WaitForNextAsync(
         long previousRequestSequence, CancellationToken cancellationToken)
     {
@@ -1914,7 +2251,8 @@ internal sealed class ComposeRefereeObservation(
                 previousPacketTimestamp = timestamp;
                 sequence = checked(Math.Max(sequence, previousRequestSequence) + 1);
                 return new(sequence, udp, state.Command.ToString(), state.Phase.ToString(), state.Stage,
-                    state.StageTimeLeft, state, lifecycle?.Continuation)
+                    state.StageTimeLeft, state, lifecycle?.Continuation,
+                    lifecycle?.ParsedAtUtc ?? matchedAtUtc)
                 {
                     MatchedAtTimestamp = matchedAtTimestamp,
                     UdpReceivedAtTimestamp = udpReceivedAtTimestamp,

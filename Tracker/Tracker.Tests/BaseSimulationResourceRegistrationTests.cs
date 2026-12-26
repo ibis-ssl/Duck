@@ -676,7 +676,7 @@ public sealed class BaseSimulationResourceRegistrationTests
         }
     }
 
-    /// <summary>選んだ試験経路に資源を登録し、Windows 標準試走でだけ Crane の録画を切り替えることを確認します。</summary>
+    /// <summary>Windows 標準試合でだけ Crane が Duck 専用ポートを選び、録画設定が反映されることを確認します。</summary>
     /// <returns>非同期試験の完了を表します。</returns>
     [Theory]
     [InlineData(false, "true", null)]
@@ -888,6 +888,7 @@ public sealed class BaseSimulationResourceRegistrationTests
             Assert.Equal(CraneTargetAddressSettings.ScriptMountTarget, craneMount.Target);
             Assert.True(craneMount.IsReadOnly);
             var craneEnvironment = await GetResourceEnvironmentAsync(Assert.IsAssignableFrom<IResourceWithEnvironment>(resources.Crane.Resource));
+            Assert.DoesNotContain("CRANE_TRACKER_SOURCE", craneEnvironment.Keys);
             Assert.Equal("cm4-sim", craneEnvironment[CraneTargetAddressSettings.TargetAddressEnvironmentKey]);
             Assert.Equal("cm4-sim", craneEnvironment[CraneTargetAddressSettings.ExpectedResourceEnvironmentKey]);
         }

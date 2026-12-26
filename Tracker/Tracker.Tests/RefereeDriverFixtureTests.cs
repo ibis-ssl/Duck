@@ -1,5 +1,10 @@
 using Duck.Testing.AppHost;
 using Duck.Testing.Diagnostics;
+using System.Net;
+using System.Net.WebSockets;
+using System.Text.Json;
+using Fizzy.McapSharp;
+using Tracker.Diagnostics.Mcap;
 using Duck.Testing.RefereeDriver;
 
 namespace Tracker.Tests;
@@ -199,16 +204,23 @@ public sealed class RefereeDriverFixtureTests
             new LifecycleControlClient(KickoffContinuation(preparation, "READY_AUTO")),
             new SequenceLifecycleObservationSource(placementObservation, KickoffObservation(2, preparation)));
         var observed = new List<RefereeCommandSnapshot>();
+        var loopRecords = new List<RefereeLoopDecisionRecord>();
 
         var result = await fixture.DriveToActiveAsync(CancellationToken.None,
             observeLifecycle: (observation, _) =>
             {
                 observed.Add(observation.Udp);
                 return Task.CompletedTask;
-            });
+            }, onLoopDecision: loopRecords.Add);
 
         Assert.Equal(Referee.Types.Command.NormalStart, result.Command);
         Assert.Equal([placement], observed);
+        var lifecycleWait = Assert.Single(loopRecords, record => record.LoopName == "start_preparation" && record.Iteration == 1);
+        Assert.Equal(0, lifecycleWait.PreviousRequestSequence);
+        Assert.Equal(1u, lifecycleWait.PreviousCommandCounter);
+        var udpWait = Assert.Single(loopRecords, record => record.LoopName == "start_preparation" && record.Iteration == 2);
+        Assert.Null(udpWait.PreviousRequestSequence);
+        Assert.Equal(2u, udpWait.PreviousCommandCounter);
     }
 
     /// <summary>UDP の黄チームの配置指示に対し API が青チームを示すと、配置を通知せず次指令の要求だけで失敗することを確認します。</summary>
@@ -322,6 +334,7 @@ public sealed class RefereeDriverFixtureTests
         var client = new LifecycleControlClient(KickoffContinuation(preparation, "READY_AUTO"));
         var fixture = new RefereeDriverFixture(source, client,
             new SequenceLifecycleObservationSource(KickoffObservation(1, preparation)));
+        var loopRecords = new List<RefereeLoopDecisionRecord>();
 
         RefereeCommandSnapshot? stoppedAtCallback = null;
         await fixture.DriveToActiveAsync(CancellationToken.None, (stop, _) =>
@@ -329,13 +342,23 @@ public sealed class RefereeDriverFixtureTests
             stoppedAtCallback = stop;
             Assert.Equal([GameControllerContinueAction.ResumeFromHalt], client.Actions);
             return Task.CompletedTask;
-        });
+        }, onLoopDecision: loopRecords.Add);
 
         Assert.Equal(11u, stoppedAtCallback?.CommandCounter);
         Assert.Equal(Referee.Types.Command.Stop, stoppedAtCallback?.Command);
         Assert.Equal(
             ["ResumeFromHalt", "NextCommand", "NormalStart"],
             client.Actions.Select(action => action.ToString()));
+        Assert.Equal("completed", Assert.Single(Assert.Single(loopRecords,
+            record => record.LoopName == "start_initial" && record.Iteration == 2).Operations!).Outcome);
+        Assert.Equal("completed", Assert.Single(Assert.Single(loopRecords,
+            record => record.LoopName == "next_command_send").Operations!).Outcome);
+        Assert.Equal("completed", Assert.Single(Assert.Single(loopRecords,
+            record => record.LoopName == "start_initial" && record.Iteration == 3).Operations!).Outcome);
+        Assert.Equal("completed", Assert.Single(Assert.Single(loopRecords,
+            record => record.LoopName == "normal_start_send").Operations!).Outcome);
+        Assert.All(loopRecords.SelectMany(record => record.Operations ?? []),
+            operation => Assert.Equal("completed", operation.Outcome));
     }
 
     /// <summary>HALT の解除と次指令の要求に続き、黄のキックオフ準備後には通常開始を送ることを確認します。</summary>
@@ -384,18 +407,237 @@ public sealed class RefereeDriverFixtureTests
         var source = new FakeRefereeCommandSource(stop, preparation, active);
         var observations = new SequenceLifecycleObservationSource(
             KickoffObservation(1, preparation with { PacketTimestamp = 201 }),
-            KickoffObservation(2, preparation with { PacketTimestamp = 202 }));
+            KickoffObservation(2, preparation with { PacketTimestamp = 202 }),
+            KickoffObservation(3, preparation with { PacketTimestamp = 203 }));
         var client = new LifecycleControlClient(
+            KickoffContinuation(preparation, "READY_MANUAL"),
             KickoffContinuation(preparation, "READY_MANUAL"),
             KickoffContinuation(preparation, "READY_AUTO"));
         var fixture = new RefereeDriverFixture(source, client, observations);
+        var loopRecords = new List<RefereeLoopDecisionRecord>();
 
-        var result = await fixture.DriveToActiveAsync(CancellationToken.None);
+        var result = await fixture.DriveToActiveAsync(CancellationToken.None, onLoopDecision: loopRecords.Add);
 
         Assert.Equal(Referee.Types.Command.NormalStart, result.Command);
-        Assert.Equal(2, client.ReadCount);
+        Assert.Equal(3, client.ReadCount);
         Assert.Equal([GameControllerContinueAction.NextCommand, GameControllerContinueAction.NormalStart],
             client.Actions);
+        Assert.Equal(["initial_stop_received", "preparation_received", "normal_start_received"],
+            loopRecords.Where(record => record.LoopName is "start_initial" or "start_preparation")
+                .Select(record => record.Decision));
+        var readinessRecords = loopRecords.Where(record => record.LoopName == "normal_start_readiness").ToArray();
+        Assert.Equal(3, readinessRecords.Length);
+        Assert.Equal(["continue_normal_start_not_ready", "continue_normal_start_not_ready", "normal_start_ready_auto"],
+            readinessRecords.Select(record => record.Decision));
+        Assert.All(readinessRecords, record => Assert.Equal(preparation, record.ComparisonSnapshot));
+        Assert.Equal([1L, 2L, 3L], readinessRecords.Select(record => record.LifecycleObservation!.RequestSequence));
+        Assert.Equal(["READY_MANUAL", "READY_MANUAL", "READY_AUTO"], readinessRecords.Select(record =>
+            record.ContinuationState!.ContinueActions.Single().State));
+    }
+
+    /// <summary>キックオフ準備で継続状態の読み取りに失敗した周回に、取得時刻を付けないことを確認します。</summary>
+    [Fact]
+    public async Task DriveToActiveAsyncDoesNotRecordAcquisitionTimeForFailedKickoffContinuationRead()
+    {
+        var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 1,
+            Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 100);
+        var preparation = new RefereeCommandSnapshot(Referee.Types.Command.PrepareKickoffBlue, 2,
+            YellowTeamName: "ibis", Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 200,
+            BlueScore: 0, YellowScore: 0, NextCommand: Referee.Types.Command.PrepareKickoffBlue);
+        var active = preparation with
+        {
+            Command = Referee.Types.Command.NormalStart,
+            CommandCounter = 3,
+            PacketTimestamp = 300,
+        };
+        var readAt = DateTimeOffset.Parse("2026-12-02T12:00:00Z");
+        var control = new LifecycleControlClient(null, KickoffContinuation(preparation, "READY_AUTO"))
+        {
+            ReadAcquiredAtUtc = readAt,
+            ReadFailureAtUtc = readAt.AddMilliseconds(-5),
+            ReadDiagnosticKind = GameControllerStateReadDiagnosticKind.MalformedJson,
+        };
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(stop, preparation, active), control,
+            new SequenceLifecycleObservationSource(
+                KickoffObservation(1, preparation with { PacketTimestamp = 201 }),
+                KickoffObservation(2, preparation with { PacketTimestamp = 202 })));
+        var records = new List<RefereeLoopDecisionRecord>();
+
+        var result = await fixture.DriveToActiveAsync(CancellationToken.None, onLoopDecision: records.Add);
+
+        Assert.Equal(Referee.Types.Command.NormalStart, result.Command);
+        var failedRead = Assert.Single(records, record => record.LoopName == "normal_start_readiness" &&
+            record.Iteration == 1);
+        Assert.Null(failedRead.ContinuationState);
+        Assert.Null(failedRead.ContinuationReadAtUtc);
+        Assert.Equal(readAt.AddMilliseconds(-5), failedRead.ContinuationReadFailureAtUtc);
+        Assert.Equal(GameControllerStateReadDiagnosticKind.MalformedJson,
+            failedRead.ContinuationReadDiagnosticKind);
+        var successfulRead = Assert.Single(records, record => record.LoopName == "normal_start_readiness" &&
+            record.Iteration == 2);
+        Assert.Equal(readAt, successfulRead.ContinuationReadAtUtc);
+    }
+
+    /// <summary>継続状態の取得に失敗した箇所と時刻が、キックオフの周回記録に残ることを確認します。</summary>
+    [Fact]
+    public async Task DriveToActiveAsyncCarriesContinuationApiFailureBoundaryIntoKickoffLoopRecord()
+    {
+        var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 1,
+            Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 100);
+        var preparation = new RefereeCommandSnapshot(Referee.Types.Command.PrepareKickoffBlue, 2,
+            YellowTeamName: "ibis", Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 200,
+            BlueScore: 0, YellowScore: 0, NextCommand: Referee.Types.Command.PrepareKickoffBlue);
+        var active = preparation with
+        {
+            Command = Referee.Types.Command.NormalStart,
+            CommandCounter = 3,
+            PacketTimestamp = 300,
+        };
+        const string readyKickoff =
+            """{"matchState":{"command":{"type":"KICKOFF","forTeam":"YELLOW"},"gameState":{"type":"KICKOFF"},"stage":"NORMAL_FIRST_HALF_PRE","teamState":{"BLUE":{"goals":0},"YELLOW":{"goals":0}},"nextCommand":{"type":"KICKOFF","forTeam":"BLUE"}},"gcState":{"continueActions":[{"type":"NORMAL_START","forTeam":"UNKNOWN","state":"READY_AUTO","continuationIssues":[]}]}}""";
+        var clock = new GameControllerStateClientTests.ReadDiagnosticClock();
+        using var failedSocket = new GameControllerStateClientTests.RecordingWebSocket(clock.AdvanceOnClose, "{");
+        using var readySocket = new GameControllerStateClientTests.RecordingWebSocket(clock.AdvanceOnClose, readyKickoff);
+        var control = new WebSocketSequenceControlClient(clock, failedSocket, readySocket);
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(stop, preparation, active), control,
+            new SequenceLifecycleObservationSource(
+                KickoffObservation(1, preparation with { PacketTimestamp = 201 }),
+                KickoffObservation(2, preparation with { PacketTimestamp = 202 })));
+        var records = new List<RefereeLoopDecisionRecord>();
+
+        var result = await fixture.DriveToActiveAsync(CancellationToken.None, onLoopDecision: records.Add);
+
+        Assert.Equal(Referee.Types.Command.NormalStart, result.Command);
+        var failedRead = Assert.Single(records, record => record.LoopName == "normal_start_readiness" &&
+            record.Iteration == 1);
+        Assert.Equal(GameControllerStateReadDiagnosticKind.MalformedJson,
+            failedRead.ContinuationReadDiagnosticKind);
+        Assert.Null(failedRead.ContinuationReadAtUtc);
+        Assert.NotNull(failedRead.ContinuationReadFailureAtUtc);
+        Assert.NotNull(failedSocket.CloseCompletedAtUtc);
+        Assert.True(failedRead.ContinuationReadFailureAtUtc < failedSocket.CloseCompletedAtUtc);
+        var successfulRead = Assert.Single(records, record => record.LoopName == "normal_start_readiness" &&
+            record.Iteration == 2);
+        Assert.NotNull(successfulRead.ContinuationReadAtUtc);
+        Assert.NotNull(readySocket.CloseCompletedAtUtc);
+        Assert.True(successfulRead.ContinuationReadAtUtc < readySocket.CloseCompletedAtUtc);
+    }
+
+    /// <summary>試合開始指令の送信が失敗したとき、適用結果を不明のまま記録することを確認します。</summary>
+    [Fact]
+    public async Task DriveToActiveAsyncRecordsNormalStartSendFailureAsUnknownOutcome()
+    {
+        var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 1,
+            Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 100);
+        var preparation = new RefereeCommandSnapshot(Referee.Types.Command.PrepareKickoffBlue, 2,
+            YellowTeamName: "ibis", Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 200,
+            BlueScore: 0, YellowScore: 0, NextCommand: Referee.Types.Command.PrepareKickoffBlue);
+        var source = new FakeRefereeCommandSource(stop, preparation);
+        var client = new LifecycleControlClient(KickoffContinuation(preparation, "READY_AUTO"))
+        {
+            SendException = new IOException("synthetic NORMAL_START send failure"),
+            FailAction = GameControllerContinueAction.NormalStart,
+        };
+        var fixture = new RefereeDriverFixture(source, client,
+            new SequenceLifecycleObservationSource(KickoffObservation(1, preparation)));
+        var records = new List<RefereeLoopDecisionRecord>();
+
+        await Assert.ThrowsAsync<IOException>(() => fixture.DriveToActiveAsync(
+            CancellationToken.None, onLoopDecision: records.Add));
+
+        var send = Assert.Single(records, record => record.LoopName == "normal_start_send");
+        Assert.Equal("send_outcome_unknown", send.Decision);
+        Assert.Equal(nameof(IOException), send.FailureType);
+        Assert.Equal("send_continue_action", send.OperationName);
+        Assert.Equal(nameof(GameControllerContinueAction.NormalStart), send.CandidateAction);
+    }
+
+    /// <summary>指令番号 41 の UDP 待ちに、未取得の API 観測番号を付けないことを確認します。</summary>
+    [Fact]
+    public async Task DriveToActiveAsyncRecordsUdpWaitAtCounter41WithoutLifecycleSequence()
+    {
+        var initial = new RefereeCommandSnapshot(Referee.Types.Command.Halt, 41,
+            Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 100);
+        var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 42,
+            YellowTeamName: "ibis", Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 200);
+        var preparation = new RefereeCommandSnapshot(Referee.Types.Command.PrepareKickoffBlue, 43,
+            YellowTeamName: "ibis", Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 300,
+            NextCommand: Referee.Types.Command.PrepareKickoffBlue);
+        var active = new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 44,
+            YellowTeamName: "ibis", Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 400);
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(initial, stop, preparation, active),
+            new LifecycleControlClient(KickoffContinuation(preparation, "READY_AUTO")),
+            new SequenceLifecycleObservationSource(KickoffObservation(1, preparation)));
+        var records = new List<RefereeLoopDecisionRecord>();
+
+        await fixture.DriveToActiveAsync(CancellationToken.None, onLoopDecision: records.Add);
+
+        var udpWait = Assert.Single(records, record => record.LoopName == "start_initial" && record.Iteration == 3);
+        Assert.Null(udpWait.PreviousRequestSequence);
+        Assert.Equal(41u, udpWait.PreviousCommandCounter);
+    }
+
+    /// <summary>指令番号 71 の UDP 待ちに、未取得の API 観測番号を付けないことを確認します。</summary>
+    [Fact]
+    public async Task DriveToActiveAsyncRecordsUdpWaitAtCounter71WithoutLifecycleSequence()
+    {
+        var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 71,
+            Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 710);
+        var preparation = new RefereeCommandSnapshot(Referee.Types.Command.PrepareKickoffBlue, 72,
+            YellowTeamName: "ibis", Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 720,
+            NextCommand: Referee.Types.Command.PrepareKickoffBlue);
+        var active = new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 73,
+            YellowTeamName: "ibis", Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 730);
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(stop, preparation, active),
+            new LifecycleControlClient(KickoffContinuation(preparation, "READY_AUTO")),
+            new SequenceLifecycleObservationSource(KickoffObservation(1, preparation)));
+        var records = new List<RefereeLoopDecisionRecord>();
+
+        await fixture.DriveToActiveAsync(CancellationToken.None, onLoopDecision: records.Add);
+
+        var udpWait = Assert.Single(records, record => record.LoopName == "start_preparation");
+        Assert.Null(udpWait.PreviousRequestSequence);
+        Assert.Equal(71u, udpWait.PreviousCommandCounter);
+    }
+
+    /// <summary>次の指令の送信が失敗したとき、適用結果を不明のまま記録することを確認します。</summary>
+    [Fact]
+    public async Task DriveToActiveAsyncRecordsNextCommandSendFailureAsUnknownOutcome()
+    {
+        var stop = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 71,
+            Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 710);
+        var control = new LifecycleControlClient { SendException = new IOException("NEXT_COMMAND send failed") };
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(stop), control);
+        var records = new List<RefereeLoopDecisionRecord>();
+
+        await Assert.ThrowsAsync<IOException>(() => fixture.DriveToActiveAsync(
+            CancellationToken.None, onLoopDecision: records.Add));
+
+        var send = Assert.Single(records, record => record.LoopName == "next_command_send");
+        Assert.Equal("send_continue_action", send.OperationName);
+        Assert.Equal(nameof(GameControllerContinueAction.NextCommand), send.CandidateAction);
+        Assert.Equal("send_outcome_unknown", send.Decision);
+        Assert.Equal([GameControllerContinueAction.NextCommand], control.Actions);
+    }
+
+    /// <summary>停止解除の送信が失敗したとき、適用結果を不明のまま記録することを確認します。</summary>
+    [Fact]
+    public async Task DriveToActiveAsyncRecordsResumeFromHaltSendFailureAsUnknownOutcome()
+    {
+        var halt = new RefereeCommandSnapshot(Referee.Types.Command.Halt, 41,
+            Stage: Referee.Types.Stage.NormalFirstHalfPre, PacketTimestamp: 410);
+        var control = new LifecycleControlClient { SendException = new IOException("RESUME_FROM_HALT send failed") };
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(halt), control);
+        var records = new List<RefereeLoopDecisionRecord>();
+
+        await Assert.ThrowsAsync<IOException>(() => fixture.DriveToActiveAsync(
+            CancellationToken.None, onLoopDecision: records.Add));
+
+        var send = Assert.Single(records, record => record.LoopName == "start_initial" && record.Iteration == 2);
+        Assert.Equal("send_continue_action", send.OperationName);
+        Assert.Equal(nameof(GameControllerContinueAction.ResumeFromHalt), send.CandidateAction);
+        Assert.Equal("send_outcome_unknown", send.Decision);
+        Assert.Equal([GameControllerContinueAction.ResumeFromHalt], control.Actions);
     }
 
     /// <summary>キックオフ準備を観測せずに強制開始が届くと、準備指令が必要なことを示して試合開始を拒否することを確認します。</summary>
@@ -529,11 +771,38 @@ public sealed class RefereeDriverFixtureTests
         var observations = new DeadlineObservationSource(postGame, () => time.Timestamp = observedAt);
         var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), new LifecycleControlClient(), observations);
 
+        var decisions = new List<RefereeLoopDecisionRecord>();
         var result = await fixture.ContinueMatchUntilPostGameAsync(
-            initial, TimeSpan.FromMinutes(5), CancellationToken.None, null, null, deadline);
+            initial, TimeSpan.FromMinutes(5), CancellationToken.None, null, null, deadline, decisions.Add);
 
+        Assert.Equal(expected ? "post_game_termination" : "maximum_duration_reached", Assert.Single(decisions).Decision);
         Assert.Equal(expected, result.IsSuccess);
         Assert.Equal(expected ? Referee.Types.Stage.PostGame : initial.Stage, result.LastSnapshot.Stage);
+    }
+
+    /// <summary>終了表示だけの観測を待ち、得点付きの終了が届いたときだけ受理し、両方の理由を記録する。</summary>
+    [Fact]
+    public async Task UnconfirmedPostGameAndLaterConfirmedPostGameHaveSeparateRecordedDecisions()
+    {
+        var initial = new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 10,
+            Stage: Referee.Types.Stage.NormalSecondHalf, PacketTimestamp: 100);
+        var unconfirmed = Observation(1, Referee.Types.Command.Stop, 11, Referee.Types.Stage.PostGame, 101,
+            "Stop", "Stop", "POST_GAME", null) with { ApiSnapshot = null };
+        var confirmed = Observation(2, Referee.Types.Command.Stop, 12, Referee.Types.Stage.PostGame, 102,
+            "Stop", "Stop", "POST_GAME", null);
+        var control = new LifecycleControlClient();
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control,
+            new SequenceLifecycleObservationSource(unconfirmed, confirmed));
+        var decisions = new List<RefereeLoopDecisionRecord>();
+
+        var result = await fixture.ContinueMatchUntilPostGameAsync(initial, TimeSpan.FromSeconds(5),
+            CancellationToken.None, onLoopDecision: decisions.Add);
+
+        Assert.Equal(RefereeMatchTerminationKind.PostGame, result.Kind);
+        Assert.Equal(102ul, result.LastSnapshot.PacketTimestamp);
+        Assert.Empty(control.Actions);
+        Assert.Equal(new[] { "continue_post_game_not_confirmed", "post_game_termination" },
+            decisions.Select(record => record.Decision));
     }
 
     /// <summary>期限内に試合終了を観測しても、通知処理中に期限を過ぎたら時間上限とすること。</summary>
@@ -1344,19 +1613,41 @@ public sealed class RefereeDriverFixtureTests
         var postGame = Observation(3, Referee.Types.Command.Stop, 13, Referee.Types.Stage.PostGame, 103,
             "Stop", "Stop", "POST_GAME", null);
         var control = new SocketBoundaryControlClient();
+        var records = new List<RefereeLoopDecisionRecord>();
         var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control,
             new SequenceLifecycleObservationSource(
-                ScoreDifferenceObservation(10, 8, 101, requestSequence: 1),
-                ScoreDifferenceObservation(10, 8, 102, requestSequence: 2), postGame));
+                WithBoundaryTestTimes(ScoreDifferenceObservation(10, 8, 101, requestSequence: 1)),
+                WithBoundaryTestTimes(ScoreDifferenceObservation(10, 8, 102, requestSequence: 2)),
+                WithBoundaryTestTimes(postGame)));
 
         var result = await fixture.ContinueMatchUntilPostGameAsync(ScoreMatchInitial(),
-            TimeSpan.FromSeconds(1), CancellationToken.None);
+            TimeSpan.FromSeconds(1), CancellationToken.None, onLoopDecision: records.Add);
 
         Assert.True(result.IsSuccess);
         Assert.Equal(Referee.Types.Stage.PostGame, result.LastSnapshot.Stage);
         Assert.Equal(RefereeMatchTerminationCause.Unknown, result.Cause);
         Assert.True(control.InitialOutputWasReceived);
         Assert.Empty(control.Actions);
+        var record = Assert.Single(records);
+        Assert.Equal("socket_post_game_confirmed_no_send", record.Decision);
+        Assert.Equal(1, record.LifecycleObservation?.RequestSequence);
+        Assert.Equal(Referee.Types.Stage.NormalSecondHalf, record.LifecycleObservation?.Udp.Stage);
+        Assert.Equal(BoundaryTestEpoch.AddSeconds(1), record.LifecycleTimestamps?.UdpReceivedAtUtc);
+        var preSend = Assert.IsType<RefereeLoopBoundaryEvidence>(record.PreSendBoundary);
+        Assert.Equal("validated", preSend.Reason);
+        Assert.Equal(2, preSend.RequestSequence);
+        Assert.Equal(BoundaryTestEpoch.AddSeconds(2), preSend.Timestamps.UdpReceivedAtUtc);
+        Assert.Equal(BoundaryTestEpoch.AddSeconds(2).AddMilliseconds(10), preSend.Timestamps.ApiAcquiredAtUtc);
+        var boundary = Assert.IsType<RefereeLoopBoundaryEvidence>(record.SocketBoundary);
+        Assert.Equal("post_game_confirmed_no_send", boundary.Reason);
+        Assert.Equal(3, boundary.RequestSequence);
+        Assert.Equal(103ul, boundary.PacketTimestamp);
+        Assert.Equal("PostGame", boundary.Stage);
+        Assert.Equal("POST_GAME", boundary.ApiStage);
+        Assert.Equal(BoundaryTestEpoch.AddSeconds(3), boundary.Timestamps.UdpReceivedAtUtc);
+        Assert.Equal(BoundaryTestEpoch.AddSeconds(3).AddMilliseconds(10), boundary.Timestamps.ApiAcquiredAtUtc);
+        Assert.DoesNotContain(record.ActionEvidence!, x => x.EventName == "send_result" && x.Outcome == "completed_locally");
+        await AssertBoundaryRoundTripAsync(record);
     }
 
     /// <summary>接続前に試合終了を受け取った場合、終了理由を推測しないこと。</summary>
@@ -1367,15 +1658,89 @@ public sealed class RefereeDriverFixtureTests
             "Stop", "Stop", "POST_GAME", null);
         var control = new LifecycleControlClient(
             ContinueState("Stop", "Stop", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(20), "END_GAME", 10, 8));
+        var records = new List<RefereeLoopDecisionRecord>();
         var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control,
-            new SequenceLifecycleObservationSource(ScoreDifferenceObservation(10, 8, 101), postGame));
+            new SequenceLifecycleObservationSource(WithBoundaryTestTimes(ScoreDifferenceObservation(10, 8, 101)),
+                WithBoundaryTestTimes(postGame)));
 
         var result = await fixture.ContinueMatchUntilPostGameAsync(ScoreMatchInitial(),
-            TimeSpan.FromSeconds(1), CancellationToken.None);
+            TimeSpan.FromSeconds(1), CancellationToken.None, onLoopDecision: records.Add);
 
         Assert.True(result.IsSuccess);
         Assert.Equal(RefereeMatchTerminationCause.Unknown, result.Cause);
         Assert.Empty(control.Actions);
+        var record = Assert.Single(records);
+        Assert.Equal("pre_send_post_game_confirmed_no_send", record.Decision);
+        Assert.Equal(1, record.LifecycleObservation?.RequestSequence);
+        Assert.Equal(BoundaryTestEpoch.AddSeconds(1), record.LifecycleTimestamps?.UdpReceivedAtUtc);
+        var boundary = Assert.IsType<RefereeLoopBoundaryEvidence>(record.PreSendBoundary);
+        Assert.Equal("post_game_confirmed_no_send", boundary.Reason);
+        Assert.Equal(2, boundary.RequestSequence);
+        Assert.Equal("PostGame", boundary.Stage);
+        Assert.Equal(BoundaryTestEpoch.AddSeconds(2), boundary.Timestamps.UdpReceivedAtUtc);
+        Assert.Null(record.SocketBoundary);
+        Assert.Equal(BoundaryTestEpoch.AddSeconds(2), RuntimeMatchLoopDiagnosticSender.GetObservedAtUtc(record));
+    }
+
+    private static readonly DateTimeOffset BoundaryTestEpoch = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+
+    private static RefereeLifecycleObservation WithBoundaryTestTimes(RefereeLifecycleObservation sample) => sample with
+    {
+        Udp = sample.Udp with { ReceivedAtUtc = BoundaryTestEpoch.AddSeconds(sample.RequestSequence) },
+        ApiAcquiredAtUtc = BoundaryTestEpoch.AddSeconds(sample.RequestSequence).AddMilliseconds(10),
+    };
+
+    private static async Task AssertBoundaryRoundTripAsync(RefereeLoopDecisionRecord record)
+    {
+        const string runId = "boundary-regression";
+        using var handler = new BoundaryCaptureHandler(runId);
+        using var client = new HttpClient(handler);
+        await using var sender = new RuntimeMatchLoopDiagnosticSender(
+            new Uri("http://127.0.0.1:5000"), runId, "test-token", client);
+        Assert.True(sender.TryEnqueue(record));
+        await sender.CompleteAsync(TimeSpan.FromSeconds(3), "match_completed");
+        var bytes = Assert.IsType<byte[]>(handler.LoopPayload);
+        Assert.InRange(bytes.Length, 1, 8 * 1024);
+        using var envelope = JsonDocument.Parse(bytes);
+        var timestamp = envelope.RootElement.GetProperty("observedAtUtc").GetDateTimeOffset();
+        Assert.Equal(BoundaryTestEpoch.AddSeconds(3), timestamp);
+        var directory = Directory.CreateTempSubdirectory("duck-match-boundary-");
+        try
+        {
+            using var writer = new McapDiagnosticsLoggerProvider(directory.FullName, matchLoopRunId: runId);
+            Assert.Equal(MatchLoopRecordWriteResult.Written, writer.TryWriteMatchLoopRecord(
+                new(runId, record.LoopName, record.Iteration), bytes, timestamp));
+            writer.Complete();
+            var path = Assert.Single(directory.GetFiles("*.mcap")).FullName;
+            var saved = Assert.Single(new McapReaderFactory(path).ReadMessages(
+                new McapMessageFilter { Topic = "/duck/match/loop_diagnostic" }));
+            Assert.Equal((ulong)(timestamp.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks) * 100, saved.LogTime);
+            using var decoded = JsonDocument.Parse(System.Text.Encoding.UTF8.GetString(saved.Data));
+            var savedRecord = decoded.RootElement.GetProperty("record");
+            Assert.Equal(1, savedRecord.GetProperty("lifecycleObservation").GetProperty("requestSequence").GetInt64());
+            Assert.Equal(2, savedRecord.GetProperty("preSendBoundary").GetProperty("requestSequence").GetInt64());
+            var decisionBoundary = savedRecord.GetProperty("socketBoundary");
+            Assert.Equal(3, decisionBoundary.GetProperty("requestSequence").GetInt64());
+            Assert.Equal("post_game_confirmed_no_send", decisionBoundary.GetProperty("reason").GetString());
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    private sealed class BoundaryCaptureHandler(string runId) : HttpMessageHandler
+    {
+        public byte[]? LoopPayload { get; private set; }
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            if (request.Method == HttpMethod.Get)
+                return new(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(new { runId, writerGeneration = "test-generation" })),
+                };
+            var data = await request.Content!.ReadAsByteArrayAsync(token);
+            using var payload = JsonDocument.Parse(data);
+            if (payload.RootElement.GetProperty("kind").GetString() == "loop") LoopPayload = data;
+            return new(HttpStatusCode.Accepted);
+        }
     }
 
     /// <summary>送信直前に新しい UDP を取得できなければ得点差による終了指令を送らないこと。</summary>
@@ -1719,9 +2084,12 @@ public sealed class RefereeDriverFixtureTests
         Assert.Equal([GameControllerContinueAction.ResumeFromHalt], control.Actions);
     }
 
-    /// <summary>HALT の解除後に番号が進んだ黄の配置指示が届いても、必要な再開後の状態を確認できずに失敗することを確認します。</summary>
-    [Fact]
-    public async Task ContinueMatchRejectsUnrelatedFreshStateAfterResumeFromHalt()
+    /// <summary>HALT の解除後に API の配置先チームが不明な黄配置や、配置ではない直接フリーキックを受け入れないことを確認します。</summary>
+    [Theory]
+    [InlineData(Referee.Types.Command.BallPlacementYellow, "BallPlacement", "BallPlacement")]
+    [InlineData(Referee.Types.Command.DirectFreeYellow, "Direct", "FreeKick")]
+    public async Task ContinueMatchRejectsUnrelatedFreshStateAfterResumeFromHalt(
+        Referee.Types.Command command, string apiCommand, string apiPhase)
     {
         var stage = Referee.Types.Stage.NormalFirstHalf;
         var initial = new RefereeCommandSnapshot(
@@ -1729,8 +2097,8 @@ public sealed class RefereeDriverFixtureTests
         var observations = new SequenceLifecycleObservationSource(
             Observation(1, Referee.Types.Command.Halt, 31, stage, 301,
                 "Halt", "Halt", "NORMAL_FIRST_HALF", TimeSpan.FromSeconds(25)),
-            Observation(2, Referee.Types.Command.BallPlacementYellow, 32, stage, 302,
-                "BallPlacement", "BallPlacement", "NORMAL_FIRST_HALF", TimeSpan.FromSeconds(25)));
+            Observation(2, command, 32, stage, 302,
+                apiCommand, apiPhase, "NORMAL_FIRST_HALF", TimeSpan.FromSeconds(25)));
         var control = new LifecycleControlClient(
             ContinueState("Halt", "Halt", "NORMAL_FIRST_HALF", TimeSpan.FromSeconds(25), "RESUME_FROM_HALT"));
         var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control, observations);
@@ -1740,6 +2108,185 @@ public sealed class RefereeDriverFixtureTests
 
         Assert.Contains("did not produce its required fresh state", failure.Message, StringComparison.Ordinal);
         Assert.Equal([GameControllerContinueAction.ResumeFromHalt], control.Actions);
+    }
+
+    /// <summary>後半の HALT 解除で一瞬の STOP を見逃しても、黄の公式配置から試合終了まで監視を続けることを確認します。</summary>
+    [Theory]
+    [InlineData(0u, 0u)]
+    [InlineData(3u, 2u)]
+    public async Task ContinueMatchAcceptsYellowPlacementWhenStopWasMissedAfterResumeFromHalt(uint blueScore, uint yellowScore)
+    {
+        var control = new LifecycleControlClient(
+            ContinueState("Halt", "Halt", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(36), "RESUME_FROM_HALT"));
+
+        var result = await ResumeWithYellowPlacementAsync(control, YellowPlacementAfterHalt(blueScore, yellowScore));
+
+        Assert.Equal(RefereeMatchTerminationKind.PostGame, result.Kind);
+        Assert.Equal([GameControllerContinueAction.ResumeFromHalt], control.Actions);
+    }
+
+    /// <summary>古い黄配置、別のハーフ、指令番号の据え置き、UDP と API の不一致を再開の根拠に使わないことを確認します。</summary>
+    [Theory]
+    [InlineData("counter")]
+    [InlineData("packet")]
+    [InlineData("udpAge")]
+    [InlineData("apiAge")]
+    [InlineData("half")]
+    [InlineData("apiStage")]
+    [InlineData("apiPhase")]
+    [InlineData("commandTeam")]
+    [InlineData("phaseTeam")]
+    [InlineData("missingBlueScore")]
+    [InlineData("missingYellowScore")]
+    [InlineData("missingBothScores")]
+    [InlineData("missingApiScore")]
+    [InlineData("differentScore")]
+    public async Task ContinueMatchRejectsUnconfirmedYellowPlacementAfterResumeFromHalt(string mismatch)
+    {
+        var control = new LifecycleControlClient(
+            ContinueState("Halt", "Halt", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(36), "RESUME_FROM_HALT"));
+        var placement = YellowPlacementAfterHalt();
+        var udp = placement.Udp;
+        var api = placement.ApiSnapshot!;
+        var invalid = mismatch switch
+        {
+            "counter" => placement with { Udp = udp with { CommandCounter = 38 } },
+            "packet" => placement with { Udp = udp with { PacketTimestamp = 380 } },
+            "udpAge" => placement with { UdpReceivedAtTimestamp = 0 },
+            "apiAge" => placement with { ApiMatchStateParsedAtTimestamp = 0 },
+            "half" => placement with
+            {
+                Udp = udp with { Stage = Referee.Types.Stage.NormalFirstHalf },
+                ApiStage = "NORMAL_FIRST_HALF",
+                ApiSnapshot = api with { Stage = "NORMAL_FIRST_HALF" },
+            },
+            "apiStage" => placement with { ApiSnapshot = api with { Stage = "NORMAL_FIRST_HALF" } },
+            "apiPhase" => placement with { ApiPhase = "Stop" },
+            "commandTeam" => placement with { ApiSnapshot = api with { CommandForTeam = "BLUE" } },
+            "phaseTeam" => placement with { ApiSnapshot = api with { PhaseForTeam = "BLUE" } },
+            "missingBlueScore" => placement with { Udp = udp with { HasBlueScore = false } },
+            "missingYellowScore" => placement with { Udp = udp with { HasYellowScore = false } },
+            "missingBothScores" => placement with { Udp = udp with { HasBlueScore = false, HasYellowScore = false } },
+            "missingApiScore" => placement with { ApiSnapshot = api with { BlueScore = null } },
+            "differentScore" => placement with { ApiSnapshot = api with { YellowScore = 1 } },
+            _ => throw new ArgumentOutOfRangeException(nameof(mismatch)),
+        };
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            ResumeWithYellowPlacementAsync(control, invalid));
+
+        Assert.Contains("did not produce its required fresh state", failure.Message, StringComparison.Ordinal);
+        Assert.Equal([GameControllerContinueAction.ResumeFromHalt], control.Actions);
+    }
+
+    /// <summary>黄配置の得点が欠けたか一致しない間は得点待ちを記録し、完全な得点が届けば再送せずに監視を続けることを確認します。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ContinueMatchWaitsForCompleteYellowPlacementScoresWithoutResending(bool scoresDiffer)
+    {
+        var control = new LifecycleControlClient(
+            ContinueState("Halt", "Halt", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(36), "RESUME_FROM_HALT"));
+        var placement = YellowPlacementAfterHalt();
+        var unconfirmed = scoresDiffer
+            ? placement with { ApiSnapshot = placement.ApiSnapshot! with { YellowScore = 1 } }
+            : placement with { Udp = placement.Udp with { HasBlueScore = false } };
+        var complete = placement with { RequestSequence = 3, Udp = placement.Udp with { PacketTimestamp = 401 } };
+        var decisions = new List<RefereeLoopDecisionRecord>();
+
+        var result = await ResumeWithYellowPlacementAsync(control, null, decisions.Add, unconfirmed, complete);
+
+        Assert.Equal(RefereeMatchTerminationKind.PostGame, result.Kind);
+        Assert.Equal([GameControllerContinueAction.ResumeFromHalt], control.Actions);
+        var waiting = Assert.Single(decisions, item => item.LifecycleObservation?.RequestSequence == unconfirmed.RequestSequence);
+        Assert.Equal("continue_yellow_placement_scores_not_confirmed", waiting.Decision);
+        Assert.Null(waiting.FailureType);
+    }
+
+    /// <summary>得点未確認の黄配置より新しくないパケットは無視したと記録し、新しい完全な黄配置だけで監視を続けることを確認します。</summary>
+    [Theory]
+    [InlineData(40u, 399ul, false)]
+    [InlineData(39u, 401ul, false)]
+    [InlineData(40u, 400ul, false)]
+    [InlineData(40u, 399ul, true)]
+    [InlineData(39u, 401ul, true)]
+    [InlineData(40u, 400ul, true)]
+    public async Task ContinueMatchIgnoresReorderedYellowPlacementWhileWaitingForScores(
+        uint commandCounter, ulong packetTimestamp, bool hasFreshReplacement)
+    {
+        var control = new LifecycleControlClient(
+            ContinueState("Halt", "Halt", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(36), "RESUME_FROM_HALT"));
+        var placement = YellowPlacementAfterHalt();
+        var incomplete = placement with { Udp = placement.Udp with { HasBlueScore = false } };
+        var reordered = placement with
+        {
+            RequestSequence = 3,
+            Udp = placement.Udp with { CommandCounter = commandCounter, PacketTimestamp = packetTimestamp },
+        };
+        var complete = placement with { RequestSequence = 4, Udp = placement.Udp with { PacketTimestamp = 401 } };
+        var observed = new List<RefereeCommandSnapshot>();
+        var decisions = new List<RefereeLoopDecisionRecord>();
+        Task Observe(RefereeLifecycleObservation observation, CancellationToken cancellationToken)
+        {
+            observed.Add(observation.Udp);
+            return Task.CompletedTask;
+        }
+
+        if (hasFreshReplacement)
+        {
+            var result = await ResumeWithYellowPlacementAsync(control, Observe, decisions.Add, incomplete, reordered, complete);
+            Assert.Equal(RefereeMatchTerminationKind.PostGame, result.Kind);
+            Assert.Equal(complete.Udp, Assert.Single(observed, item => item.Command == Referee.Types.Command.BallPlacementYellow));
+        }
+        else
+        {
+            // The next real state is a direct free kick. It cannot confirm this resume without the placement.
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                ResumeWithYellowPlacementAsync(control, Observe, decisions.Add, incomplete, reordered));
+            Assert.DoesNotContain(observed, item => item.Command == Referee.Types.Command.BallPlacementYellow);
+        }
+
+        Assert.Equal([GameControllerContinueAction.ResumeFromHalt], control.Actions);
+        var ignored = Assert.Single(decisions, item => item.LifecycleObservation?.RequestSequence == reordered.RequestSequence);
+        Assert.Equal("continue_yellow_placement_observation_not_newer", ignored.Decision);
+        Assert.Null(ignored.FailureType);
+    }
+
+    private static RefereeLifecycleObservation YellowPlacementAfterHalt(uint blueScore = 0, uint yellowScore = 0)
+    {
+        var remaining = TimeSpan.FromSeconds(36);
+        var placement = Observation(2, Referee.Types.Command.BallPlacementYellow, 40,
+            Referee.Types.Stage.NormalSecondHalf, 400, "BallPlacement", "BallPlacement", "NORMAL_SECOND_HALF",
+            remaining, Referee.Types.Command.DirectFreeYellow,
+            new(GameControllerCommandKind.BallPlacement, GameControllerMatchPhase.BallPlacement,
+                "NORMAL_SECOND_HALF", remaining, "DIRECT", "YELLOW", CommandForTeam: "YELLOW", PhaseForTeam: "YELLOW",
+                BlueScore: blueScore, YellowScore: yellowScore), blueScore, yellowScore);
+        return WithEvidenceTimes(placement, new MatchDeadlineClock { Timestamp = 6000 }, 6000, 6000, 6000);
+    }
+
+    private static Task<RefereeMatchTerminationResult> ResumeWithYellowPlacementAsync(
+        LifecycleControlClient control, params RefereeLifecycleObservation[] placements) =>
+        ResumeWithYellowPlacementAsync(control, null, null, placements);
+
+    private static Task<RefereeMatchTerminationResult> ResumeWithYellowPlacementAsync(
+        LifecycleControlClient control, Func<RefereeLifecycleObservation, CancellationToken, Task>? onObservation,
+        Action<RefereeLoopDecisionRecord>? onLoopDecision, params RefereeLifecycleObservation[] placements)
+    {
+        var stage = Referee.Types.Stage.NormalSecondHalf;
+        var remaining = TimeSpan.FromSeconds(36);
+        var observations = new ExhaustingLifecycleObservationSource([
+            Observation(1, Referee.Types.Command.Halt, 38, stage, 380,
+                "Halt", "Halt", "NORMAL_SECOND_HALF", remaining, Referee.Types.Command.DirectFreeYellow),
+            // STOP (39) passed between observations.
+            .. placements,
+            Observation(2 + placements.Length, Referee.Types.Command.DirectFreeYellow, 41, stage, 410,
+                "Direct", "Running", "NORMAL_SECOND_HALF", remaining),
+            Observation(3 + placements.Length, Referee.Types.Command.Stop, 42, Referee.Types.Stage.PostGame, 420,
+                "Stop", "Stop", "POST_GAME", null)]);
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control, observations);
+        return fixture.ContinueMatchUntilPostGameAsync(
+            new(Referee.Types.Command.NormalStart, 37, Stage: stage, PacketTimestamp: 370),
+            TimeSpan.FromSeconds(1), CancellationToken.None, onObservation, onLoopDecision: onLoopDecision);
     }
 
     /// <summary>HALT の解除後に青の配置指示が届いても、指令番号が進んでいなければ再開後の状態として認めないことを確認します。</summary>
@@ -1803,13 +2350,17 @@ public sealed class RefereeDriverFixtureTests
         var control = new LifecycleControlClient(
             new GameControllerContinuationState("Stop", "Stop", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(17),
                 [new("FORCE_START", "UNKNOWN", "READY_MANUAL", HasContinuationIssues: false)],
-                "FORCE_START", "UNKNOWN"));
+                "FORCE_START", "UNKNOWN"))
+        {
+            ReadAcquiredAtUtc = DateTimeOffset.Parse("2026-12-01T00:00:00Z"),
+        };
         var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control, observations);
         var diagnostics = new List<RefereeContinuationDiagnostic>();
+        var loopRecords = new List<RefereeLoopDecisionRecord>();
 
         var result = await fixture.ContinueMatchUntilPostGameAsync(
             initial, TimeSpan.FromMilliseconds(75), CancellationToken.None,
-            onDiagnostic: diagnostics.Add);
+            onDiagnostic: diagnostics.Add, onLoopDecision: loopRecords.Add);
 
         Assert.Equal(RefereeMatchTerminationKind.MaximumTimeReached, result.Kind);
         Assert.Equal([GameControllerContinueAction.ForceStart], control.Actions);
@@ -1820,6 +2371,15 @@ public sealed class RefereeDriverFixtureTests
             item.Reason == "local_send_completed_no_gc_ack");
         Assert.Contains(diagnostics, item => item.EventName == "force_start_observed" &&
             item.Reason == "fresh_referee_force_start_received" && item.Udp.Command == Referee.Types.Command.ForceStart);
+        var sent = Assert.Single(loopRecords, record => record.Decision == "continue_action_sent");
+        Assert.Equal(1, sent.LifecycleObservation?.RequestSequence);
+        Assert.Contains(sent.ActionEvidence!, evidence => evidence.EventName == "socket_boundary_validation" &&
+            evidence.Action == nameof(GameControllerContinueAction.ForceStart) && evidence.Outcome == "approved");
+        // The main path consumes observation 2 before sending. Only observation 3 can be an observed effect.
+        var effect = Assert.Single(loopRecords, record => record.ActionEvidence!.Any(evidence =>
+            evidence.EventName == "pending_effect" && evidence.Outcome == "observed"));
+        Assert.Equal(3, effect.LifecycleObservation?.RequestSequence);
+        Assert.Equal(DateTimeOffset.Parse("2026-12-01T00:00:00Z"), sent.ContinuationReadAtUtc);
     }
 
     /// <summary>実行可能な手動候補が強制開始だけなら通常どおり強制開始すること。</summary>
@@ -1877,14 +2437,68 @@ public sealed class RefereeDriverFixtureTests
             new SequenceLifecycleObservationSource(observation,
                 ReadyForceStartGuardObservation(2, 51, 502, Referee.Types.Stage.NormalSecondHalf)));
         var diagnostics = new List<RefereeContinuationDiagnostic>();
+        var loopRecords = new List<RefereeLoopDecisionRecord>();
 
         await Assert.ThrowsAsync<IOException>(() => fixture.ContinueMatchUntilPostGameAsync(
-            initial, TimeSpan.FromSeconds(1), CancellationToken.None, onDiagnostic: diagnostics.Add));
+            initial, TimeSpan.FromSeconds(1), CancellationToken.None, onDiagnostic: diagnostics.Add,
+            onLoopDecision: loopRecords.Add));
 
         Assert.Contains(diagnostics, item => item.EventName == "force_start_send_started");
         Assert.Contains(diagnostics, item => item.EventName == "force_start_send_exception" &&
             item.Reason == "local_send_outcome_unknown" && item.ErrorType == nameof(IOException));
         Assert.DoesNotContain(diagnostics, item => item.EventName == "force_start_observed");
+        var failedLoop = Assert.Single(loopRecords);
+        Assert.Equal("send_outcome_unknown", failedLoop.Decision);
+        Assert.Equal(nameof(IOException), failedLoop.FailureType);
+        Assert.Equal(observation, failedLoop.LifecycleObservation);
+        Assert.Equal("FORCE_START", failedLoop.ContinuationState!.ContinueActions.Single().Type);
+        Assert.Equal("send_continue_action", failedLoop.OperationName);
+        Assert.Equal(nameof(GameControllerContinueAction.ForceStart), failedLoop.CandidateAction);
+        Assert.Equal("send_outcome_unknown", failedLoop.Decision);
+        Assert.Contains(failedLoop.ActionEvidence!, evidence => evidence.EventName == "initial_candidate_selected" &&
+            evidence.Action == nameof(GameControllerContinueAction.ForceStart));
+        Assert.Contains(failedLoop.ActionEvidence!, evidence => evidence.EventName == "api_reselected_candidate" &&
+            evidence.Action == nameof(GameControllerContinueAction.ForceStart));
+        Assert.Contains(failedLoop.ActionEvidence!, evidence => evidence.EventName == "force_start_recheck" &&
+            evidence.Outcome == "context_confirmed_after_api_reselection");
+        Assert.Contains(failedLoop.ActionEvidence!, evidence => evidence.EventName == "send_result" && evidence.Outcome == "outcome_unknown");
+    }
+
+    /// <summary>同じ観測に対する呼び出し元の処理と API 再読み取りで生じた入出力エラーを区別することを確認します。</summary>
+    [Fact]
+    public async Task ContinueMatchDistinguishesCallbackAndApiRereadIoExceptionsOnTheSameObservation()
+    {
+        var initial = new RefereeCommandSnapshot(Referee.Types.Command.Stop, 50,
+            Stage: Referee.Types.Stage.NormalSecondHalf, PacketTimestamp: 500);
+        var observation = Observation(1, Referee.Types.Command.Stop, 51, Referee.Types.Stage.NormalSecondHalf, 501,
+            "Stop", "Stop", "NORMAL_SECOND_HALF", TimeSpan.FromSeconds(17),
+            Referee.Types.Command.ForceStart, ForceStartApiSnapshot());
+
+        var callbackRecords = new List<RefereeLoopDecisionRecord>();
+        var callbackFixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), new LifecycleControlClient(),
+            new SequenceLifecycleObservationSource(observation));
+        await Assert.ThrowsAsync<IOException>(() => callbackFixture.ContinueMatchUntilPostGameAsync(
+            initial, TimeSpan.FromSeconds(1), CancellationToken.None,
+            onLoopObservation: (_, _, _) => Task.FromException(new IOException("callback failed")),
+            onLoopDecision: callbackRecords.Add));
+
+        var callbackFailure = Assert.Single(callbackRecords);
+        Assert.Equal(nameof(IOException), callbackFailure.FailureType);
+        Assert.Equal("invoke_loop_observation_callback", callbackFailure.OperationName);
+        Assert.Null(callbackFailure.CandidateAction);
+
+        var apiRecords = new List<RefereeLoopDecisionRecord>();
+        var apiClient = new LifecycleControlClient { ReadException = new IOException("API reread failed") };
+        var apiFixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), apiClient,
+            new SequenceLifecycleObservationSource(observation));
+        await Assert.ThrowsAsync<IOException>(() => apiFixture.ContinueMatchUntilPostGameAsync(
+            initial, TimeSpan.FromSeconds(1), CancellationToken.None, onLoopDecision: apiRecords.Add));
+
+        var apiFailure = Assert.Single(apiRecords);
+        Assert.Equal(nameof(IOException), apiFailure.FailureType);
+        Assert.Equal("read_continuation_state", apiFailure.OperationName);
+        Assert.Equal(nameof(GameControllerContinueAction.ForceStart), apiFailure.CandidateAction);
+        Assert.Equal(observation, apiFailure.LifecycleObservation);
     }
 
     /// <summary>強制開始を送信できても新たな指令を受信しなければ反映未確認と記録すること。</summary>
@@ -2081,13 +2695,21 @@ public sealed class RefereeDriverFixtureTests
                 "FORCE_START", "UNKNOWN"),
             ContinueState("Stop", "Stop", "NORMAL_SECOND_HALF", TimeSpan.Zero, "END_GAME", 0, 0));
         var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control, observations);
+        var loopRecords = new List<RefereeLoopDecisionRecord>();
 
         var result = await fixture.ContinueMatchUntilPostGameAsync(
-            initial, TimeSpan.FromSeconds(1), CancellationToken.None);
+            initial, TimeSpan.FromSeconds(1), CancellationToken.None, onLoopDecision: loopRecords.Add);
 
         Assert.True(result.IsSuccess);
         Assert.Equal(Referee.Types.Stage.PostGame, result.LastSnapshot.Stage);
         Assert.Equal([GameControllerContinueAction.ForceStart, GameControllerContinueAction.EndGame], control.Actions);
+        Assert.Equal(4, loopRecords.Count);
+        Assert.Equal(4, loopRecords.Select(record => record.Iteration).Distinct().Count());
+        Assert.Equal("post_game_termination", loopRecords[^1].Decision);
+        Assert.Equal(Referee.Types.Stage.PostGame, loopRecords[^1].LifecycleObservation!.Udp.Stage);
+        Assert.Equal(Referee.Types.Command.Stop, loopRecords[0].ComparisonSnapshot!.Command);
+        Assert.Equal(GameControllerContinueAction.ForceStart.ToString(), loopRecords[1].PendingAction);
+        Assert.Equal("continue_action_sent", loopRecords[0].Decision);
     }
 
     /// <summary>強制開始に対して想定外の審判指令が返った場合に失敗とすること。</summary>
@@ -2563,27 +3185,43 @@ public sealed class RefereeDriverFixtureTests
         }
     }
 
-    private sealed class LifecycleControlClient(params GameControllerContinuationState[] states)
-        : IGameControllerControlClient
+    private sealed class LifecycleControlClient(params GameControllerContinuationState?[] states)
+        : IGameControllerControlClient, ITimedGameControllerControlClient
     {
-        private readonly Queue<GameControllerContinuationState> remaining = new(states);
+        private readonly Queue<GameControllerContinuationState?> remaining = new(states);
         public List<GameControllerContinueAction> Actions { get; } = [];
         public int ReadCount { get; private set; }
         public Exception? SendException { get; init; }
+        public Exception? ReadException { get; init; }
+        public GameControllerContinueAction? FailAction { get; init; }
+        public DateTimeOffset? ReadAcquiredAtUtc { get; init; }
+        public DateTimeOffset? ReadFailureAtUtc { get; init; }
+        public GameControllerStateReadDiagnosticKind? ReadDiagnosticKind { get; init; }
 
         public Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             ReadCount++;
+            if (ReadException is { } exception)
+                return Task.FromException<GameControllerContinuationState?>(exception);
             return Task.FromResult<GameControllerContinuationState?>(
                 remaining.TryDequeue(out var state) ? state : null);
+        }
+
+        public async Task<GameControllerContinuationStateReadResult> ReadContinuationStateWithTimingAsync(
+            CancellationToken cancellationToken)
+        {
+            var state = await ReadContinuationStateAsync(cancellationToken);
+            return state is null
+                ? new(null, null, ReadDiagnosticKind, ReadFailureAtUtc)
+                : new(state, ReadAcquiredAtUtc ?? DateTimeOffset.UtcNow);
         }
 
         public Task SendContinueActionAsync(GameControllerContinueAction action, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             Actions.Add(action);
-            if (SendException is { } exception)
+            if (SendException is { } exception && (FailAction is null || FailAction == action))
                 return Task.FromException(exception);
             return Task.CompletedTask;
         }
@@ -2674,6 +3312,38 @@ public sealed class RefereeDriverFixtureTests
                 return false;
             Actions.Add(action);
             return true;
+        }
+    }
+
+    private sealed class WebSocketSequenceControlClient(TimeProvider clock, params WebSocket[] sockets)
+        : IGameControllerControlClient, ITimedGameControllerControlClient
+    {
+        private readonly Queue<WebSocket> remaining = new(sockets);
+        private static readonly Uri Endpoint = new("ws://game-controller:8082/api/control");
+        public List<GameControllerContinueAction> Actions { get; } = [];
+
+        public async Task<GameControllerContinuationState?> ReadContinuationStateAsync(
+            CancellationToken cancellationToken) =>
+            (await ReadContinuationStateWithTimingAsync(cancellationToken)).State;
+
+        public Task<GameControllerContinuationStateReadResult> ReadContinuationStateWithTimingAsync(
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!remaining.TryDequeue(out var socket))
+                throw new InvalidOperationException("No fake continuation WebSocket remains.");
+            return new GameControllerStateClient(Endpoint, (_, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                return Task.FromResult(socket);
+            }, timeProvider: clock).ReadContinuationStateWithTimingAsync(cancellationToken);
+        }
+
+        public Task SendContinueActionAsync(GameControllerContinueAction action, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Actions.Add(action);
+            return Task.CompletedTask;
         }
     }
 

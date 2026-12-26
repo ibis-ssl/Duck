@@ -47,6 +47,7 @@ else
 
     HostApplicationBuilder builder;
     IHost host;
+    Lazy<McapDiagnosticsLoggerProvider> diagnosticsLogProvider;
     try
     {
         builder = await RuntimeHostYaml.CreateBuilderAsync(
@@ -57,6 +58,14 @@ else
             RuntimeHostConfigurationInspection.ValidateDiagnosticsPort(builder.Configuration);
             builder.Services.AddHostedService<RuntimeVisionDiagnosticsHttpService>();
         }
+
+        var diagnosticsDirectory = builder.Configuration["Tracker:Diagnostics:DirectoryPath"];
+        var matchLoopRunId = builder.Configuration["Testing:Diagnostics:MatchLoop:RunId"];
+        var completedFileName = builder.Configuration["Tracker:Diagnostics:CompletedFileName"];
+        diagnosticsLogProvider = new(() =>
+            new McapDiagnosticsLoggerProvider(diagnosticsDirectory, matchLoopRunId: matchLoopRunId,
+                completedFileName: completedFileName));
+        builder.Services.AddSingleton<IMatchLoopDiagnosticWriter>(new HostOwnedMatchLoopWriter(diagnosticsLogProvider));
 
         // ログレベルなどの設定は Build 時に初めて検証されます。
         host = builder.Build();
@@ -106,10 +115,29 @@ else
         }
     }
 
-    var diagnosticsLogProvider = new McapDiagnosticsLoggerProvider(builder.Configuration["Tracker:Diagnostics:DirectoryPath"]);
     await McapDiagnosticsHostRunner.RunAsync(
         host.Services.GetRequiredService<ILoggerFactory>(),
-        diagnosticsLogProvider,
+        diagnosticsLogProvider.Value,
         host.Services.GetRequiredService<McapHostExecutionFailure>(),
         () => RuntimeMatchRecordingHostRunner.RunAsync(host));
+}
+
+// The runner completes MCAP after host disposal; DI must not dispose the owning provider first.
+file sealed class HostOwnedMatchLoopWriter(Lazy<McapDiagnosticsLoggerProvider> provider) : IMatchLoopDiagnosticWriter
+{
+    /// <inheritdoc/>
+    public string WriterGeneration => provider.Value.WriterGeneration;
+
+    /// <inheritdoc/>
+    public bool TryWriteMatchLoopDiagnostic(ReadOnlyMemory<byte> payload, DateTimeOffset observedAtUtc) =>
+        provider.Value.TryWriteMatchLoopDiagnostic(payload, observedAtUtc);
+
+    /// <inheritdoc/>
+    public MatchLoopRecordWriteResult TryWriteMatchLoopRecord(MatchLoopRecordId recordId,
+        ReadOnlyMemory<byte> payload, DateTimeOffset observedAtUtc) =>
+        provider.Value.TryWriteMatchLoopRecord(recordId, payload, observedAtUtc);
+
+    /// <inheritdoc/>
+    public bool TryGetMatchLoopRecordReceipt(MatchLoopRecordId recordId, out string payloadSha256) =>
+        provider.Value.TryGetMatchLoopRecordReceipt(recordId, out payloadSha256);
 }
