@@ -50,6 +50,7 @@ internal sealed class WindowsDevelopmentMatch(
         var verifyScore = PostGameTransport.Enabled(standardWindowsMatch, Environment.GetEnvironmentVariable("DUCK237_SCORE_VERIFICATION"));
         var observePostGame = PostGameTransport.Enabled(standardWindowsMatch, Environment.GetEnvironmentVariable("DUCK237_POST_GAME_TRANSPORT"));
         ulong? scoreVerificationBaselinePacketTimestamp = null;
+        var scoreHandoffAccepted = false;
         var scoreGuardTrace = verifyScore ? new WindowsScoreGuardTrace() : null;
         var progress = new RefereeMatchProgress();
         var stage = "transport";
@@ -171,6 +172,7 @@ internal sealed class WindowsDevelopmentMatch(
                         return await WindowsScoreVerification.RecheckAsync(stack.RunId, sourceCommit, baseline,
                             handoff, driver.ReadAutoContinueAsync, ct => observation.WaitForNextAsync(0, ct), token, scoreGuardTrace);
                     }, driver.ReadAutoContinueAsync, scoreGuardTrace), observation);
+                scoreHandoffAccepted = true;
                 termination = await verificationDriver.ContinueMatchUntilPostGameAsync(scoredStop.Udp, maximumDuration, startup.Token,
                     (sample, _) => { if (sample.Udp.Stage == Referee.Types.Stage.PostGame) terminalObservation = sample; return Task.CompletedTask; },
                     onDiagnostic: diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = stack.RunId }),
@@ -441,7 +443,7 @@ internal sealed class WindowsDevelopmentMatch(
             {
                 // `outcome` is the match result that will be persisted below. A later shutdown signal
                 // must not rewrite a confirmed start failure as a cancellation in the MCAP terminal record.
-                var loopMatchOutcome = ClassifyLoopMatchOutcome(outcome, kickoff is not null);
+                var loopMatchOutcome = ClassifyLoopMatchOutcome(outcome, kickoff is not null, scoreHandoffAccepted);
                 loopDiagnosticDelivery = await CompleteLoopDiagnosticsBestEffortAsync(loopDiagnosticSender,
                     TimeSpan.FromSeconds(15), loopMatchOutcome, logger, loopDiagnosticSender.DeliverySnapshot);
             }
@@ -458,7 +460,7 @@ internal sealed class WindowsDevelopmentMatch(
                     expectedLoopDiagnosticMcapFile,
                     loopDiagnosticDelivery,
                 }, JsonOptions), postGameTransport, JsonOptions, guardedSends), verifyScore, scoreVerificationBaselinePacketTimestamp,
-                    observePostGame, outcome == "passed" && postGameTransport is not null, scoreGuardTrace?.Rejection),
+                    observePostGame, outcome == "passed" && postGameTransport is not null, scoreGuardTrace?.Rejection, scoreHandoffAccepted),
                 new { actions = startDiagnostics.Snapshot(), lateKickoffActions = startDiagnostics.LateSnapshot(), kickoffSummary = startDiagnostics.Summary, postDeadlineControllerRead, simulatorSetup, postSetupVision },
                 logger,
                 AppHostTerminationState.MarkFailed,
@@ -474,7 +476,8 @@ internal sealed class WindowsDevelopmentMatch(
 
     /// <summary>標準試合の結果を保ち、得点検証では検証範囲と別途必要な片付け証拠を記録します。</summary>
     internal static string SerializeMatchResult(string result, bool verifyScore, ulong? baselinePacketTimestamp = null,
-        bool verifyPostGameTransport = false, bool passed = false, WindowsScoreGuardRejection? rejection = null)
+        bool verifyPostGameTransport = false, bool passed = false, WindowsScoreGuardRejection? rejection = null,
+        bool scoreHandoffAccepted = false)
     {
         if (!verifyScore)
             return result;
@@ -490,6 +493,7 @@ internal sealed class WindowsDevelopmentMatch(
             json["scoreGuardRejection"] = JsonSerializer.SerializeToNode(rejection, JsonOptions);
         json["cleanupEvidenceRequired"] = true;
         json["scoreVerificationBaselinePacketTimestamp"] = baselinePacketTimestamp;
+        json["scoreHandoffAccepted"] = scoreHandoffAccepted;
         return json.ToJsonString(JsonOptions);
     }
 
@@ -701,12 +705,13 @@ internal sealed class WindowsDevelopmentMatch(
     /// <summary>保存する試合結果を型付き診断の終了区分に変換します。</summary>
     /// <param name="resolvedMatchOutcome">試合の確定結果。</param>
     /// <param name="kickoffObtained">初回キックオフを観測できたか。</param>
+    /// <param name="scoreHandoffAccepted">得点検証で確認済みの後半 STOP を試合継続処理へ渡したか。</param>
     /// <returns>完走、開始失敗、試合中の失敗、または取り消しを示す区分名。</returns>
-    internal static string ClassifyLoopMatchOutcome(string resolvedMatchOutcome, bool kickoffObtained)
+    internal static string ClassifyLoopMatchOutcome(string resolvedMatchOutcome, bool kickoffObtained, bool scoreHandoffAccepted = false)
     {
         if (resolvedMatchOutcome == "passed") return "match_completed";
         if (resolvedMatchOutcome == "cancelled") return "match_canceled";
-        if (resolvedMatchOutcome is "start_timeout" or "start_failed" || !kickoffObtained)
+        if (resolvedMatchOutcome is "start_timeout" or "start_failed" || !(kickoffObtained || scoreHandoffAccepted))
             return "match_start_failed";
         return "match_failed";
     }

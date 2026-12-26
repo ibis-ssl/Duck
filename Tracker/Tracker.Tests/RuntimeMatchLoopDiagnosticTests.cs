@@ -180,6 +180,26 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         Assert.Equal(expectedOutcome, fixture.ExpectedOutcome);
     }
 
+    /// <summary>後半 STOP の引渡しを境に開始失敗と試合中の失敗を分け、MCAP と保存結果を相互に照合する。</summary>
+    [Theory]
+    [InlineData(false, "match_start_failed", "score_only")]
+    [InlineData(true, "match_failed", "score_only")]
+    [InlineData(true, "match_failed", "score_and_post_game_transport")]
+    public void ScoreVerificationOutcomeUsesAcceptedHandoff(bool accepted, string expected, string scope)
+    {
+        const string status = "transport_failed";
+        Assert.Equal(expected, WindowsDevelopmentMatch.ClassifyLoopMatchOutcome(status, kickoffObtained: false, scoreHandoffAccepted: accepted));
+        using var fixture = CreateMatchRecordingFixture(status, writeLoopRecord: true, terminalOutcome: expected);
+        var json = WindowsDevelopmentMatch.SerializeMatchResult(fixture.Result.RootElement.GetRawText(), true,
+            baselinePacketTimestamp: 42, verifyPostGameTransport: scope == "score_and_post_game_transport", scoreHandoffAccepted: accepted);
+        using var result = JsonDocument.Parse(json);
+        Assert.True(MatchLoopRecordingVerifier.Verify(fixture.DirectoryPath, result.RootElement, fixture.RunId, fixture.McapFileName).Passed);
+        var swapped = JsonNode.Parse(json)!.AsObject();
+        swapped["scoreHandoffAccepted"] = !accepted;
+        using var wrong = JsonDocument.Parse(swapped.ToJsonString());
+        Assert.False(MatchLoopRecordingVerifier.Verify(fixture.DirectoryPath, wrong.RootElement, fixture.RunId, fixture.McapFileName).Passed);
+    }
+
     /// <summary>別の試合 ID の MCAP を、今の試合の証拠として採用しないことを確認します。</summary>
     [Fact]
     public void CompletedMcapFromDifferentRunIsNotAcceptedAsEvidence()
@@ -794,7 +814,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
         bool malformedLedgerRow = false, bool malformedLedgerFieldType = false,
         bool noLoopAttempts = false, int rejectedHttpStatus = 507, long? finalIteration = null,
         long? earlierLoopLastIteration = null, Action<JsonObject>? editOutcome = null,
-        string intermediateLoopName = "continuation")
+        string intermediateLoopName = "continuation", string? terminalOutcome = null)
     {
         var directory = Directory.CreateTempSubdirectory("duck-loop-verification-");
         var runId = "expected-loop-verification-run";
@@ -835,7 +855,7 @@ public sealed class RuntimeMatchLoopDiagnosticTests
             if (writeIntermediateRecord)
                 Assert.True(provider.TryWriteMatchLoopDiagnostic(intermediatePayload, intermediateObservedAt));
         }
-        var expectedOutcome = status == "passed" ? "match_completed" : "match_start_failed";
+        var expectedOutcome = terminalOutcome ?? (status == "passed" ? "match_completed" : "match_start_failed");
         var outcomeObservedAt = DateTimeOffset.UtcNow;
         var outcomeBytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
