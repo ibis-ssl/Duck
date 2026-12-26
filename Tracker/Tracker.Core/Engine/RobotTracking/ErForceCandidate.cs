@@ -2,7 +2,7 @@ using FieldPoint = System.Numerics.Vector2;
 
 namespace Tracker.Core.Robots;
 
-// 候補を複製するときは未処理の撮影と、まだ表示していない補正の履歴も引き継ぐ。
+/// <summary>機体候補の観測待ち行列・予測補正状態・表示履歴を管理する。</summary>
 internal sealed class ErForceCandidate(int id, int camera, long timeNs, MotionEstimate estimate,
     RobotTrackingBlocks blocks, Action<FilterTrace>? trace, IRobotBlockTrace? tape, bool keepHistory,
     bool rememberPublishedPositions)
@@ -50,6 +50,14 @@ internal sealed class ErForceCandidate(int id, int camera, long timeNs, MotionEs
             }
         }
         return child;
+    }
+
+    // 別候補の新規作成と違い、同じ候補を再計算するため分散などの補正結果も引き継ぐ。
+    internal ErForceCandidate CopyForReplay()
+    {
+        var copy = Duplicate(Id);
+        copy.current = current;
+        return copy;
     }
 
     internal void Enqueue(RobotSample sample, bool switched)
@@ -117,6 +125,18 @@ internal sealed class ErForceCandidate(int id, int camera, long timeNs, MotionEs
         trace?.Invoke(new FilterTrace(Id, Camera, switched, current.Variance, prediction.Noise, correction));
     }
 
+    /// <summary>候補が指定時刻より新しい確定または待機中の観測を持つかを確認する。</summary>
+    internal bool HasObservationAfter(long timeNs) => LastNs > timeNs || waiting.Any(entry => entry.Sample.SourceNs > timeNs);
+
+    /// <summary>比較世界用の過去観測予測と現在予測を同じ候補から取得する。世界出力時のみ生観測履歴を確定する。</summary>
+    internal RobotPoseQuery QueryRobotPose(long timeNs, bool publish)
+    {
+        AdvanceTo(timeNs);
+        var future = ErForcePrediction.Advance(current.Estimate, (timeNs - current.UpdatedNs) * 1e-9,
+            default, false, timeNs).Read();
+        if (publish) Drain(timeNs);
+        return new RobotPoseQuery(associationPoint, future, Camera, Count, LastNs);
+    }
     // 確定済みの状態から照会時刻の出力を読む。保留中の観測や履歴を消費しない。
     internal Kinematics Peek(long nowNs) => blocks.Output.Run(new OutputInput(nowNs, current, []))!.Value;
 

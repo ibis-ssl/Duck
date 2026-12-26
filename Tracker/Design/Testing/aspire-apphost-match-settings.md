@@ -22,7 +22,7 @@
 
 | `Dockerfile` | 基底 | 起動する `DLL` | 追加の入力 |
 | --- | --- | --- | --- |
-| [RuntimeHost](../../Tracker.RuntimeHost/Dockerfile) | `dotnet/runtime` | `Tracker.RuntimeHost.dll` | `appsettings.yaml`（実際に読み込む設定）、`appsettings.json`（起動前の存在確認用） |
+| [RuntimeHost](../../Tracker.RuntimeHost/Dockerfile) | `dotnet/runtime` | `Tracker.RuntimeHost.dll` | `appsettings.yaml`（起動前にファイルの存在と中身が空でないことを確認） |
 | [DebugHost](../../Tracker.DebugHost/Dockerfile) | `dotnet/aspnet` | `Tracker.DebugHost.dll` | `appsettings.json`、`wwwroot/app.css`、`wwwroot/favicon.png` |
 | [RefereeDriver](../../../Testing/Duck.Testing.RefereeDriver.Host/Dockerfile) | `dotnet/aspnet` | `Duck.Testing.RefereeDriver.Host.dll` | 環境変数で設定 |
 
@@ -51,6 +51,24 @@
 
 前後半の残り時間が負で競技中なら `STOP_GAME`、時間切れで停止中なら前半終了・休憩終了で `NEXT_STAGE`、後半終了で `END_GAME` を使います。
 試合制御がこれらを送るのは、UDP と API が一致し、対象操作が `ForTeam=UNKNOWN`、`READY_MANUAL` で阻害理由がない場合です。送信後は新しい状態で遷移を確認します。
+
+## 試合中に `HALT` を解除した後
+
+Windows の `--play-match` では、`RESUME_FROM_HALT` 後の短い `STOP` を監視が見逃すことがあります。その後に Game Controller が黄のボール配置を指示した場合は、下の条件すべてを確認して `HALT` 解除後の監視を続けます。
+
+| 確認すること | 黄の配置を受け入れる条件 |
+| --- | --- |
+| 審判 UDP の指令 | 解除前と同じハーフで、`BALL_PLACEMENT_YELLOW` の指令番号とパケット時刻がどちらも進んでいる |
+| 審判 UDP の黄チーム名 | 今回の試合に設定した黄チーム名と一致する |
+| UDP と API の一致 | API の指令と試合状態がともに黄の配置を示し、試合段階も UDP と一致する |
+| 得点 | UDP と API が青・黄両方の得点を明示し、それぞれ一致する（0対0も可） |
+| 観測の鮮度 | UDP の受信、API の読み取り、UDP の送信が、いずれも判定時点の過去5秒以内 |
+
+得点が欠けている間は、新しい審判パケットを待ちます。同じ指令番号でも、両チームの得点が明示され、UDP と API が一致すれば解除を確認できます。無効ゴールの履歴や配置先の座標にかかわらず、上の条件で判定します。
+
+この判定で分かるのは `HALT` が解除されたことです。`RESUME_FROM_HALT` の送信は初回の一度とし、配置の完了とプレーの再開は後続の監視で確認します。試合中の `STOP` と青配置、試合開始前の新しい `STOP` は従来の条件で確認します。
+
+[再現条件と未確認事項](../../../reports/issue232-halt-resume-yellow-placement.md)
 
 ## 実際の通信で別に確認すること
 

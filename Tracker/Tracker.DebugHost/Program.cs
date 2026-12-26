@@ -1,3 +1,4 @@
+using Tracker.DebugHost.Capture;
 using Tracker.Core;
 using Tracker.DebugHost;
 using Duck.Testing.Diagnostics;
@@ -44,6 +45,7 @@ builder.Services.AddRazorComponents()
 builder.Services.Configure<VisionReceiverOptions>(builder.Configuration.GetSection("VisionReceiver"));
 builder.Services.Configure<TrackerOptions>(builder.Configuration.GetSection("Tracker"));
 var replayOnly = builder.Configuration.GetValue<bool>("Testing:DebugHost:ReplayOnly");
+DebugHostReplayOnlyConfiguration.RequireViewerMode(builder.Configuration);
 if (replayOnly)
 {
     DebugHostReplayOnlyConfiguration.Apply(builder.Configuration);
@@ -65,39 +67,28 @@ builder.Services.AddSingleton(serviceProvider =>
 builder.Services.AddSingleton(serviceProvider =>
     new VisionPacketCaptureRuntimeControl(
         serviceProvider.GetRequiredService<IOptions<VisionReceiverOptions>>().Value.PacketCapture.Enabled,
-        allowEnable: !replayOnly));
+        allowEnable: !replayOnly, changeCapture: serviceProvider.GetRequiredService<DebugCaptureRecorder>().SetRecording,
+        endWithoutSaving: serviceProvider.GetRequiredService<DebugCaptureRecorder>().EndWithoutSaving));
+builder.Services.AddSingleton<DebugCaptureRecorder>();
+builder.Services.AddSingleton<IVisionCaptureInput>(sp => sp.GetRequiredService<DebugCaptureRecorder>());
+builder.Services.AddSingleton<ISampleCaptureInput>(sp => sp.GetRequiredService<DebugCaptureRecorder>());
+builder.Services.AddSingleton<ITrackerCaptureInput>(sp => sp.GetRequiredService<DebugCaptureRecorder>());
 builder.Services.AddSingleton(resolvedTrackerOptions);
 builder.Services.AddSingleton<TrackerRuntimeResolvedOptions>(serviceProvider =>
     serviceProvider.GetRequiredService<TrackerResolvedOptions>());
 builder.Services.AddSingleton(serviceProvider => serviceProvider.GetRequiredService<TrackerResolvedOptions>().EngineSettings);
 builder.Services.AddSingleton(serviceProvider => serviceProvider.GetRequiredService<TrackerResolvedOptions>().PublisherOptions);
 builder.Services.AddSingleton(serviceProvider => serviceProvider.GetRequiredService<TrackerResolvedOptions>().Diagnostics);
-builder.Services.AddSingleton<ITrackerEngine, TrackerEngine>();
 builder.Services.AddSingleton(serviceProvider =>
     new TrackedSnapshotStore(
         serviceProvider.GetRequiredService<IOptions<TrackerOptions>>().Value.ActiveProfileName));
-builder.Services.AddSingleton<ITrackerPacketPublisher, UdpTrackerPacketPublisher>();
-builder.Services.AddSingleton<ITrackerObserver, VisionReceiverProfileSwitchObserver>();
-builder.Services.AddSingleton<TrackerPacketGenerator>(serviceProvider =>
-{
-    var resolved = serviceProvider.GetRequiredService<TrackerResolvedOptions>();
-    return new TrackerPacketGenerator(resolved.PublisherOptions.SourceName, resolved.PublisherOptions.Uuid);
-});
-builder.Services.AddSingleton<TrackerCoordinator>();
 builder.Services.AddSingleton<TrackerDiagnosticsLogReader>();
 builder.Services.AddSingleton<TrackerRenderSnapshotLogReader>();
 builder.Services.AddSingleton<TrackerDiagnosticsComparisonViewStateReader>();
-builder.Services.AddSingleton<TrackerProfileRequestService>();
 builder.Services.AddSingleton<VisionPacketStore>();
 builder.Services.AddSingleton<VisionLiveComparisonSnapshotComposer>();
 builder.Services.AddSingleton<ExternalTrackerSnapshotStore>();
 builder.Services.AddSingleton<VisionLiveDisplaySnapshotProvider>();
-builder.Services.AddSingleton<VisionPacketCaptureSession>();
-builder.Services.AddSingleton<VisionPacketCaptureWriter>();
-builder.Services.AddSingleton<TrackerRenderSnapshotCaptureWriter>();
-builder.Services.AddSingleton<TrackerPacketSnapshotLogWriter>();
-builder.Services.AddSingleton<TrackerSnapshotAlignmentLogWriter>();
-builder.Services.AddSingleton<DiagnosticsSampleLogWriter>();
 builder.Services.AddSingleton<DiagnosticsSampleCaptureLoop>();
 builder.Services.AddHostedService<DiagnosticsSampleHostedService>();
 builder.Services.AddSingleton(serviceProvider =>

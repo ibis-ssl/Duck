@@ -7,7 +7,7 @@ using Tracker.Diagnostics.Mcap;
 namespace Tracker.RuntimeHost;
 
 /// <summary>RuntimeHost の一回分の試合録画を所有し、記録失敗を追跡処理から隔離する。</summary>
-internal sealed class RuntimeMatchRecordingSession(ILogger<RuntimeMatchRecordingSession> logger) : IDisposable
+internal sealed partial class RuntimeMatchRecordingSession(ILogger<RuntimeMatchRecordingSession> logger, TimeProvider? timeProvider = null) : IDisposable
 {
     private const string InitialGenerationId = "runtime-initial";
     private readonly object gate = new();
@@ -43,11 +43,19 @@ internal sealed class RuntimeMatchRecordingSession(ILogger<RuntimeMatchRecording
         }
     }
 
+    /// <summary>録画を開始し、実効設定と選択時の開始世代を記録する。</summary>
+    /// <param name="directoryPath">録画先。</param>
+    /// <param name="resolvedOptions">起動時の実効設定。</param>
+    /// <param name="startedAtUtc">録画開始時のUTC。</param>
+    /// <param name="initialGeometry">開始時の有効形状。未知ならnull。</param>
+    /// <param name="worldGeneration">選択世界の開始世代。</param>
+    /// <param name="receiveGeneration">選択受信開始世代。</param>
+    /// <param name="processOriginTimestamp">選択時に必須の単調時計プロセス起点。</param>
     public void Start(
         string directoryPath,
         TrackerRuntimeResolvedOptions resolvedOptions,
         DateTimeOffset startedAtUtc,
-        SSL_GeometryData? initialGeometry = null)
+        SSL_GeometryData? initialGeometry = null, long worldGeneration = 0, long receiveGeneration = 0, long? processOriginTimestamp = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directoryPath);
         ArgumentNullException.ThrowIfNull(resolvedOptions);
@@ -64,6 +72,9 @@ internal sealed class RuntimeMatchRecordingSession(ILogger<RuntimeMatchRecording
             }
 
             var started = startedAtUtc.ToUniversalTime();
+            selectedRecording = resolvedOptions.SelectedWorld is not null;
+            if (selectedRecording && processOriginTimestamp is null) throw new ArgumentException("選択録画にはプロセス単調時計起点が必要です。", nameof(processOriginTimestamp));
+            recordingStartTimestamp = RecordingClock.GetTimestamp();
             this.startedAtUtc = started;
             lastResultAtUtc = started;
             configurationGenerationId = InitialGenerationId;
@@ -80,19 +91,22 @@ internal sealed class RuntimeMatchRecordingSession(ILogger<RuntimeMatchRecording
                     completedPath,
                     recordingId,
                     started,
-                    CreateEffectiveConfiguration(resolvedOptions.EngineSettings),
+                    CreateEffectiveConfiguration(resolvedOptions.EngineSettings, resolvedOptions),
                     InitialGenerationId,
-                    initialGeometry?.ToByteArray(), recordResults: true);
+                    initialGeometry?.ToByteArray(), recordResults: true, selectedWorld: selectedRecording);
+                if (selectedRecording) WriteSelectedStart(resolvedOptions, worldGeneration, receiveGeneration, processOriginTimestamp!.Value);
             }
             catch (Exception exception)
             {
                 recordingId = null;
+                if (writer is not null) { Fail(exception); writer = null; }
                 logger.LogError(exception, "Could not start RuntimeHost match recording; tracking will continue without recording.");
             }
         }
     }
 
-    public RuntimeMatchRecordingPacket? WriteRaw(byte[] payload, DateTimeOffset receivedAtUtc, string source)
+    /// <summary>受信原payloadと元UTC、選択時の単調受信・記録時刻を保存する。</summary>
+    public RuntimeMatchRecordingPacket? WriteRaw(byte[] payload, DateTimeOffset receivedAtUtc, string source, long? receivedTimestamp = null)
     {
         lock (gate)
         {
@@ -104,7 +118,7 @@ internal sealed class RuntimeMatchRecordingSession(ILogger<RuntimeMatchRecording
             // A datagram observed before the recording start boundary can wait on
             // admission while startup drains an older buffered packet. It remains
             // live input, but belongs outside this recording's timestamp interval.
-            if (receivedAtUtc.ToUniversalTime() < startedAtUtc)
+            if (selectedRecording ? receivedTimestamp is null || receivedTimestamp < recordingStartTimestamp : receivedAtUtc.ToUniversalTime() < startedAtUtc)
             {
                 return null;
             }
@@ -112,7 +126,9 @@ internal sealed class RuntimeMatchRecordingSession(ILogger<RuntimeMatchRecording
             var packetSequence = nextSequence++;
             try
             {
-                writer.WriteRawPacket(payload, receivedAtUtc, source, packetSequence);
+                if (selectedRecording) writer.WriteRawPacket(payload, receivedAtUtc, source, packetSequence,
+                    SelectedMonotonicClock.ElapsedNs(RecordingClock, recordingStartTimestamp, receivedTimestamp!.Value), SelectedRecordingTime());
+                else writer.WriteRawPacket(payload, receivedAtUtc, source, packetSequence);
                 return new RuntimeMatchRecordingPacket(recordingId!, packetSequence, configurationGenerationId);
             }
             catch (Exception exception)
@@ -123,6 +139,7 @@ internal sealed class RuntimeMatchRecordingSession(ILogger<RuntimeMatchRecording
         }
     }
 
+    /// <summary>不採用原入力の採否と理由を一回記録する。</summary>
     public void WriteUntracked(
         RuntimeMatchRecordingPacket? packet,
         bool decodeSucceeded,
@@ -151,7 +168,7 @@ internal sealed class RuntimeMatchRecordingSession(ILogger<RuntimeMatchRecording
                         decodeSucceeded,
                         false,
                         reason),
-                    timestampUtc);
+                    selectedRecording ? SelectedRecordingTime() : timestampUtc);
             }
             catch (Exception exception)
             {
@@ -160,6 +177,7 @@ internal sealed class RuntimeMatchRecordingSession(ILogger<RuntimeMatchRecording
         }
     }
 
+    /// <summary>原入力の登録結果、採否・制御・処理順を記録する。</summary>
     public void WriteProcessed(
         RuntimeMatchRecordingPacket? packetStamp,
         SSL_WrapperPacket packet,
@@ -183,6 +201,7 @@ internal sealed class RuntimeMatchRecordingSession(ILogger<RuntimeMatchRecording
 
                 var order = checked(++engineUpdateOrder);
                 var wasLateDropped = updateResult.Diagnostics.LatePacketDropCount > 0;
+                var inputRecordTime = selectedRecording ? SelectedRecordingTime() : receivedAtUtc;
                 ulong? controlPacketSequence = wasLateDropped ? null : packetStamp.Sequence;
                 writer.WritePacketContext(
                     new RecordingMcapPacketContext(
@@ -191,8 +210,8 @@ internal sealed class RuntimeMatchRecordingSession(ILogger<RuntimeMatchRecording
                         configurationGenerationId,
                         true,
                         !wasLateDropped,
-                        wasLateDropped ? "tracker-late-input-dropped" : null),
-                    receivedAtUtc);
+                        wasLateDropped ? "tracker-late-input-dropped" : updateResult.Diagnostics.SelectedInput?.Reason),
+                    inputRecordTime);
 
                 if (packet.Geometry is { } geometry)
                 {
@@ -209,23 +228,26 @@ internal sealed class RuntimeMatchRecordingSession(ILogger<RuntimeMatchRecording
                                     sourcePacketSequence = packetStamp.Sequence,
                                 })
                                 : JsonSerializer.SerializeToElement(new { protobufBase64 = Convert.ToBase64String(geometry.ToByteArray()) })),
-                        receivedAtUtc);
+                        inputRecordTime);
                 }
 
                 WriteResult(order, updateResult, processedAtUtc ?? receivedAtUtc);
 
                 if (updateResult.EmittedEvents.Any(item => item.Kind == TrackerEventKind.GeometryReset))
                 {
+                    var selectedReset = selectedRecording ? updateResult.Diagnostics.SelectedInput?.Resets.Single(x => x.Reason == "erforce-geometry-dimensions") : null;
                     writer.WriteControlEvent(
                         new RecordingMcapControlEvent(
                             order,
                             "geometry-reset",
                             controlPacketSequence,
                             configurationGenerationId,
-                            wasLateDropped
-                                ? JsonSerializer.SerializeToElement(new { sourcePacketSequence = packetStamp.Sequence })
-                                : JsonSerializer.SerializeToElement(new { })),
-                        receivedAtUtc);
+                            selectedReset is not null
+                                ? JsonSerializer.SerializeToElement(new { worldGeneration = selectedReset.Generation, previousWorldGeneration = selectedReset.PreviousGeneration })
+                                : wasLateDropped
+                                    ? JsonSerializer.SerializeToElement(new { sourcePacketSequence = packetStamp.Sequence })
+                                    : JsonSerializer.SerializeToElement(new { })),
+                        selectedRecording ? SelectedRecordingTime() : inputRecordTime);
                 }
             }
             catch (Exception exception)
@@ -263,8 +285,9 @@ internal sealed class RuntimeMatchRecordingSession(ILogger<RuntimeMatchRecording
         }
     }
 
+    /// <summary>通常の記録結果時刻または選択の連続単調録画時計を返す。</summary>
     private DateTimeOffset RecordingTime(DateTimeOffset timestamp) =>
-        timestamp >= lastResultAtUtc ? timestamp.ToUniversalTime() : lastResultAtUtc;
+        selectedRecording ? SelectedRecordingTime() : timestamp >= lastResultAtUtc ? timestamp.ToUniversalTime() : lastResultAtUtc;
 
     private void WriteResult(long order, TrackerUpdateResult result, DateTimeOffset timestamp)
     {
@@ -358,12 +381,20 @@ internal sealed class RuntimeMatchRecordingSession(ILogger<RuntimeMatchRecording
 
     internal sealed record PendingCompletion(RecordingMcapWriter Writer, DateTimeOffset StoppedAtUtc);
 
-    private static JsonElement CreateEffectiveConfiguration(TrackerEngineSettings settings)
+    /// <summary>実効追跡設定と選択時の明示モデル・配信identityを保存値に変換する。</summary>
+    private static JsonElement CreateEffectiveConfiguration(TrackerEngineSettings settings, TrackerRuntimeResolvedOptions? resolvedOptions = null)
     {
         var properties = JsonSerializer.SerializeToElement(settings)
             .EnumerateObject()
             .ToDictionary(property => property.Name, property => property.Value.Clone(), StringComparer.Ordinal);
         properties["AreaSelection"] = RecordingMcapSettingsValidator.WriteAreaSelection(settings.ObservationRegion);
+        if (resolvedOptions?.SelectedWorld is { } model)
+        {
+            properties["TrackingWorld"] = JsonSerializer.SerializeToElement("ErForce");
+            properties["ErForceBallModel"] = JsonSerializer.SerializeToElement(model);
+            properties["PublisherSourceName"] = JsonSerializer.SerializeToElement(resolvedOptions.PublisherOptions.SourceName);
+            properties["PublisherUuid"] = JsonSerializer.SerializeToElement(resolvedOptions.PublisherOptions.Uuid);
+        }
         return JsonSerializer.SerializeToElement(properties);
     }
 

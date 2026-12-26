@@ -1,7 +1,7 @@
 using System.Globalization;
 using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Hosting;
 using Tracker.CaptureReplay;
+using Tracker.Core;
 using Tracker.RuntimeHost;
 
 namespace Tracker.Tests;
@@ -11,22 +11,29 @@ public sealed class RobotComparisonMatrixTests
 {
     private static readonly string Input = Path.Combine(AppContext.BaseDirectory, "RobotComparison", "input.tsv");
 
-    /// <summary>比較の製品列が配布 YAML の sim と同じ設定で追跡し、独自の待ち時間を加えないことを確認する。</summary>
+    /// <summary>歴史的比較の追跡設定を保存済み旧sim設定と照合し、製品にER-Force周期世界のsimモデルが適用されることを確認する。</summary>
     [Fact]
-    public async Task ProductComparisonUsesShippedSimulationSettings()
+    public async Task HistoricalComparisonUsesFrozenSimulationSettings()
     {
-        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
-        {
-            ContentRootPath = AppContext.BaseDirectory, EnvironmentName = "Testing", Args = [],
-        });
+        var builder = await RuntimeHostYaml.CreateBuilderAsync(
+            [$"--contentRoot={AppContext.BaseDirectory}", "--environment=Testing"]);
         using var configuration = (IDisposable)builder.Configuration;
-        builder.Configuration.Sources.Clear();
-        builder.Configuration.AddJsonFile("appsettings.json", optional: true);
-        await RuntimeHostYaml.ConfigureAsync(builder, []);
         var options = builder.Configuration.GetRequiredSection("Tracker").Get<RuntimeTrackerOptions>()!;
-        var shipped = RuntimeTrackerConfigurationResolver.Resolve(options).EngineSettings;
-        Assert.Equal("sim", shipped.ProfileName);
-        Assert.Equivalent(shipped, ProductRobotTrace.Settings, strict: true);
+        var production = RuntimeTrackerConfigurationResolver.Resolve(options);
+        Assert.Equal("sim", production.EngineSettings.ProfileName);
+        Assert.Equal(new ErForceBallModel(.35, .71, .57), production.SelectedWorld);
+
+        var repo = new DirectoryInfo(AppContext.BaseDirectory);
+        while (repo is not null && !File.Exists(Path.Combine(repo.FullName, "Duck.slnx")))
+            repo = repo.Parent;
+        Assert.NotNull(repo);
+        var baseline = new ConfigurationBuilder().AddJsonFile(
+            Path.Combine(repo.FullName, "tools", "Tracker.Performance", "runtimehost-baseline.json")).Build();
+        var historicalOptions = baseline.GetRequiredSection("Tracker").Get<RuntimeTrackerOptions>()!;
+        var historical = RuntimeTrackerConfigurationResolver.ResolveHistorical(historicalOptions);
+        Assert.Null(historical.SelectedWorld);
+        Assert.Equal("sim", historical.EngineSettings.ProfileName);
+        Assert.Equivalent(historical.EngineSettings, ProductRobotTrace.Settings, strict: true);
     }
 
     /// <summary>全組合せで、製品と各構成を個別実行した場合の採用・補正・出力の並びが再現する。</summary>
@@ -48,7 +55,7 @@ public sealed class RobotComparisonMatrixTests
         }
     }
 
-    /// <summary>製品が確定した撮影を対照側に渡し、観測切替時には全撮影を待たずに取り込む。</summary>
+    /// <summary>製品が先着から採用した撮影を対照側にも渡し、補正用の再計算を重複して数えない。</summary>
     [Fact]
     public void ObservationSwitchUsesActualProductDecisions()
     {
@@ -56,9 +63,9 @@ public sealed class RobotComparisonMatrixTests
         string[] Times(string name) => rows.Where(r => r[0] == name && r[2] == "brake" && r[9] == "obs")
             .Select(r => r[4]).ToArray();
 
-        var captures = Enumerable.Range(0, 10).Select(i => (100_000_000 + i * 16_000_000).ToString(CultureInfo.InvariantCulture));
+        var captures = Enumerable.Range(0, 12).Select(i => (100_000_000 + i * 16_000_000).ToString(CultureInfo.InvariantCulture));
         Assert.Equal(captures, Times("runtime"));
-        Assert.Equal("3", rows.First(r => r[0] == "runtime" && r[2] == "brake" && r[9] == "obs")[3]);
+        Assert.Equal("1", rows.First(r => r[0] == "runtime" && r[2] == "brake" && r[9] == "obs")[3]);
         Assert.Equal(Times("runtime"), Times("control"));
         Assert.Equal(Times("runtime"), Times("prediction,velocity,variance,output,position"));
         Assert.Equal(12, Times("observation").Length);

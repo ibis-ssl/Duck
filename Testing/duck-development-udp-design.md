@@ -113,6 +113,50 @@ dotnet run --file scripts/start-duck-simulation.cs
 
 Linux 内で受信を確認済みの構成は `--helper-free-compose` で選ぶ。`--persistent` も既存の Linux 内構成を選び、同じ構成 ID で再起動と停止を管理する。AppHost を直接起動する場合の構成選択は従来どおりとする。
 
+### Windows 標準試合の機体帰還
+
+`--play-match` は 128 バイトの共通形式を使います。通信の形式と経路は、仕様書の[共通帰還のパケット仕様](https://github.com/ibis-ssl/specs/blob/7ddd276b7c3287ea506cda1faeb7ad1241aaef00/common/feedback_packet.md)、[購読](https://github.com/ibis-ssl/specs/blob/7ddd276b7c3287ea506cda1faeb7ad1241aaef00/common/feedback_subscription.md)、[シミュレーション](https://github.com/ibis-ssl/specs/blob/7ddd276b7c3287ea506cda1faeb7ad1241aaef00/pc/simulation.md#ポート)に従います。
+
+起動ツールと AppHost は、Simulator、CM4、Crane の対応イメージを一組で選びます。対応する版は [起動ツール](../scripts/start-duck-simulation.cs) の `ResolveWindowsMatchImages` を参照してください。表の通信は Docker 内で完結します。Windows とのビジョン・トラッカー転送の設定は変えません。
+
+| 経路 | Docker 内の通信 |
+| --- | --- |
+| Crane の指令を CM4 が受信 | `12400 + 機体 ID` の UDP ポート |
+| Simulator から CM4 への応答 | 128 バイトの共通形式を `50100 + 機体 ID` で受信 |
+| Crane から CM4 への購読 | Crane の受信ソケットから `127.0.0.1:(12360 + 機体 ID)` に送信 |
+| CM4 から Crane への帰還 | 購読元のソケット（`50900 + 機体 ID`）へ 128 バイトをユニキャスト |
+
+Crane は `CRANE_TRACKER_SOURCE=port` を使います。標準試合では `11010` に Duck だけが送り、TIGERs の追跡結果は別ポートです。購読には既存の共有ネットワーク名前空間を使い、Windows 側のポート追加は不要です。
+
+#### 起動条件
+
+Windows 標準試合は、次の AppHost 設定のいずれかが `true` の場合に起動を拒否します。
+
+| 設定名 | 有効にする処理 |
+| --- | --- |
+| `Testing:NamespaceProbe:GenerateModel` | ネットワーク名前空間の検査モデル生成 |
+| `Testing:RuntimeHostOnly` | RuntimeHost 単体 |
+| `Testing:VisionSimulationOnly` | ビジョン専用 |
+| `Testing:GameControllerVisionOnly` | Game Controller 付きのビジョン専用 |
+| `Testing:OwnedReconfiguration:Enabled` | 所有資源の再構成 |
+| `Testing:DebugHost:ReplayOnly` | DebugHost の再生専用 |
+
+環境変数では設定名の `:` を `__` に置き換えます。例えば `Testing__VisionSimulationOnly=true` が残っていると、AppHost は競合した設定名を表示し、資源を登録する前に停止します。別の構成に切り替えて続行しません。
+
+対応している Simulator、CM4、Crane のイメージの組み合わせのみを使います。
+
+**Simulator 指令入力のポート**（`Testing:Simulator:IbisPort`、既定 `12346`）は、共有ネットワークで次の固定 UDP と重複すると Docker の起動前に拒否します。
+
+| 用途 | 予約ポート |
+| --- | --- |
+| Vision、審判、追跡、録画、Linux 側の転送 | `10010`、`10011`、`10020`、`11003`、`11010–11012`、`11033`、`39111` |
+| Simulator 制御、CM4 指令・設定・購読 | `10300–10302`、`12350`、`12360–12371`、`12400–12410` |
+| Simulator の帰還、Crane の機体状態・診断・駆動状態・購読返信 | `50100–50110`、`50200–50211`、`50300–50311`、`50400–50411`、`50900–50911` |
+
+範囲の末尾は、[CM4 の担当 ID（0～10）](https://github.com/ibis-ssl/crane/blob/20ea45aa/docker/scenario/docker-compose.yaml#L46-L53) と [Crane の受信 ID（11 を含む）](https://github.com/ibis-ssl/crane/blob/20ea45aa/crane_robot_receiver/src/robot_receiver_node.cpp#L443-L477) に合わせています。共通形式の CM4 指令は `12400 + ID` なので、従来の指令ポート `12345` は Simulator 入力に指定できます。Windows 側だけの `39109` や `39113`、TCP 専用ポートはこの UDP 検査の対象外です。外部プロセスによる占有や OS が動的に選ぶポートの空きは保証しません。
+
+標準試合の `startup-mode-*.txt` には接続に使う形式（`windows_match_feedback_profile=common128`）が残ります。実通信は、同じ機体 ID の Crane 指令、CM4 の受理、Crane の応答受信、生ビジョンで観測する機体の動きを照合して確認します。
+
 ## 転送の契約
 
 ### 目的と責務
@@ -276,7 +320,19 @@ S-03 は割り当てなしの場合の契約である。古い割り当てや通
 開発用の配置先にUDP転送プログラムと`Dockerfile`を置く。WindowsではAppHost内のサービスが、LinuxではDocker Compose内の専用コンテナが同じ転送処理を担う。現行 Docker Compose は CM4 を共有ネットワーク名前空間の起点として採用済みで、Simulator、Game Controller、Crane がその名前空間を共有する。採用しない方式は[適用範囲と採用しない経路](#適用範囲と採用しない経路)を参照する。起動ツールはWindows用の成果物を発行し、Docker Composeはその成果物から転送イメージを作成する。AppHostは公開されたLinux側UDPポートをWindows側の転送先に設定する。Linux転送コンテナは共有ネットワーク名前空間の従属側として再作成され、変更後の公開ポートはAppHostに反映される。
 
 ## 実機記録と受入状況
-Windows と Docker Desktop の固定構成では、先行版の標準起動で視覚データの復号、追跡結果の転送、Crane の受信を確認した。直接 AppHost の対戦モードでは統合版 `05baca7075f0115a2d126f75414e4efa46a9f4ed` が試合を完走し、録画の位置変化検査にも合格した。これは標準起動の完走や最終版の CI 合格を示すものではない。現行版での CM4 再生成後の宛先更新と、青機体の動きが AI の指令によるものかは未確認である。
+
+Windows 標準起動では、同じ試行の記録で通信成立と試合完走を別々に判定する。AppHost を直接起動した試合は、標準起動の完走判定には使わない。
+
+| 判定 | 必要な記録 |
+| --- | --- |
+| 通信成立 | Duck がビジョンを復号し、Crane が Duck の追跡結果を受信する。 |
+| 試合完走 | 同じハーフの2時点で試合時計が減少し、その試合が `POST_GAME` に達する。 |
+
+手順は[Windows 標準起動での試合確認](#windows-標準起動での試合確認)を参照する。過去の試走は起動経路と版を区別して読む。
+
+- [先行版の標準起動と AppHost 直接起動の記録](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#試合の実機記録と当時の受入状況)
+- Windows 標準起動の実測：[#231 の試走](https://github.com/ibis-ssl/Duck/pull/231#issuecomment-7611884309)、[#241 の試走](https://github.com/ibis-ssl/Duck/pull/241#issuecomment-7648322255)
+- CM4 再作成の検証：[先行版](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#2026-11-18の先行版実測pr-146-の候補の受入とは別)、[#146 の候補](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#pr-146-の候補の受入状況)、[中断した別候補](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#2026-11-19に中断した別候補の実機確認)
 
 ### Windows 標準起動での試合確認
 
@@ -292,7 +348,7 @@ Windows 標準試合は実行ごとの GC 初期状態で青の自陣を +X、�
 
 送信直前に、審判 UDP と Game Controller API で担当・目標位置・再開先を照合します。場外判定、審判の送信元、両チーム、得点も同じであることを確認します。指令番号だけが変わった場合や、送信結果が不明な場合は再送しません。得点後にボールを中央へ戻す処理は、この担当切替とは別です。
 
-[#231 の実測](https://github.com/ibis-ssl/Duck/pull/231) はコミット `3c0b8b8019a1f7fffdd814dc82cb1c3c071e4f0b`、実行 ID `local-20261211T094903Z-d687c8e966be4cdd971c3b7d40574128` に対応する。対象９参照がない状態から取得、構築、Duck の Vision・Tracker と Crane の通信、回収を確認した。時計進行確認は `start_timeout`、終了値 1 だった。環境の成立と試合の進行は別々に記録する。イメージ、通信、回収の確認先は [Windows の試合手順](README.md#設定例と起動)を参照する。#231 の `--on-penalty` は #241 では未提供。`PK` 発生時の停止・続行の切り替えは別工程とする。
+イメージの準備、通信、試行資源の回収の確認方法は[Windows の試合手順](README.md#設定例と起動)を参照する。#231 にあった `--on-penalty` は #241 では提供していない。PK 発生時に停止するか続行するかの切り替えは別工程とする。
 
 `--play-docker-match` の固定入力が不足している場合、`Proto` と Docker の読み取り検査で不足を確定し、実際に取得する固定 URL・コミット・参照・ハッシュ値、配置先と Docker 接続先を一つの計画として提示する。対話端末で明示的に `OK` を入力した場合だけ、その計画を再検査して取得・配置へ進む。拒否、入力終了、非対話端末、承認後の計画変更は取得や AppHost 起動の前に停止し、新しい計画は次回の明示的な起動で確認する。最初から入力が揃っていれば確認を省く。Windows 診断で固定 `Proto` や Docker イメージの不足も明示的に準備するコマンドは `--windows-match-diagnostic --prepare-missing` である。`--prepare-missing` はこの診断用であり、`--play-match` と `--play-docker-match` では受け付けない。
 
@@ -305,27 +361,40 @@ Windows 標準試合と Windows 診断では `--half-seconds` で各半、`--hal
 
 開始診断はこの判定を変更しない。初期 Simulator 配置は実行 ID、送信前の Referee command/stage/counter/packet timestamp/残り時間、UDP payload の長さと SHA-256、ローカル送信開始・完了時刻を記録する。配置後の Vision は既存 RuntimeHost health endpoint の新しい復号数と実受信時刻を、開始条件の結果が確定してから別タスクで最大3秒観測する。送信完了 UTC と実受信 UTC の両方があり、後者が新しい場合だけ「配置送信後」と分類し、片方でも欠ければ時刻未確認と記録する。開始処理はこの観測を待たず、未観測や観測エラーでも試合判定を変えない。Game Controller 操作ごとに送信前後の状態と時刻、Referee UDP の command/stage/counter/packet timestamp/残り時間と受信時刻を関連付ける。Referee StageTimeLeft は未設定と明示0を区別する。WS 操作メソッドの完了は送信完了としてだけ扱い、Game Controller の応答とは表示しない。
 
+### 得点後のセンター戻し
+
+たとえば青が得点し、ボールが青の攻撃先のゴールに残っているとします。Windows 標準試合では次の順で進みます。
+
+| 場面 | Duck の動作 |
+| --- | --- |
+| 審判が青に1点を加え、黄のキックオフを予告 | 得点確定が `HALT` 中なら次の `STOP` を待つ |
+| 同じ `STOP` で中央からの距離が再開を妨げている | 審判 UDP と Game Controller の応答を2回照合し、ボールだけを中央に置く |
+| 中央から再び離れ、同じ `STOP` で距離が再開を妨げている | 前回のローカル送信完了から1秒以上たった UDP と審判応答で、距離による待機を2回続けて確認する。同じ条件がそろうたびに再配置する |
+| 審判が正式な配置を指示 | 中央戻しの待機を解除する。正式配置の補助が有効なら通常の配置処理で指定位置を扱う |
+| ボールが中央に来た | 審判がキックオフの開始を判断する。Duck の中央戻しはボールだけを対象とする |
+
+通常ハーフの残り時間が正で、得点が確定し、審判 UDP と Game Controller API が次のキックオフ担当と明示的な中央座標 `(0, 0)` で一致したときに送信候補とします。再送には直前のローカル送信完了が必要です。その完了から1秒以上たった観測を再配置の判定に使います。転送先は起動時に確認したものを使います。
+
+[設定と起動手順](README.md#配置補助と-crane-の録画を選ぶ)にある `Testing:WindowsMatch` の `GoalCenterPlacement` は得点後の中央戻し、`OfficialBallPlacement` は正式配置の補助を指定します。標準の `--play-match` ではどちらも既定で有効です。
+
+`OfficialBallPlacement: false` にすると、審判の正式配置指令に対する最初の自動送信と、担当交代後の自動送信が止まります。設定にかかわらず、審判が配置指令と再開を判断し、Duck は `STOP` 中の明示的な手動配置に対応します。Windows 診断起動と Linux の試合はそれぞれ従来の処理を使います。
+
+実効値は `windows-match-result.json` の `goalCenterPlacement` と `officialBallPlacement`、中央戻しの送信時刻は MCAP の `/match/placement-send` の `GOAL_CENTER` で確認します。添付 `goal-center-observations.json` は同じ得点後の停止を1行にまとめます。`sentAtUtc` は最初の送信完了、`sendTimesUtc` は時刻が判明した全送信です。次の項目には、その得点後に観測できた時刻や位置を記録します。観測できなかった項目は `null` です。配置の成功は、送信記録とその後の観測を分けて確認します。
+
+- `centerObserved`：中央戻しの送信後、開始や別の指令より前にボールが1個だけ中央から150 mm以内に見えた時刻と位置。同じカメラで、それまでの最新より新しい撮影を2回以上受けた場合に記録します。この値が示すのはカメラがボールを中央付近で観測した時刻と位置です。
+- `prepareKickoffAtUtc`、`normalStartAtUtc`、`clockAdvancedAtUtc`：予告どおりの準備、開始、同じ開始指令での残り時間減少。中央戻しを判断した停止から続く指令だけを記録します。
+
+前後関係は受信時刻で判定し、審判の通知は中央戻しを判断した `STOP` からたどります。中央到達の観測対象は送信完了後から、同じ審判の新しい正式配置指令または試合開始の前までです。その指令が送信完了より前か同時に届いた場合、対象区間は空です。同じカメラの撮影時刻は元データのまま比較し、遅れて届いた古い撮影を除きます。
+
+配置性能を比較する試験では、評価したい配置の補助を無効にします。
+
 ### Linux フル試合 CI の進行証跡
 
 Linux の試合コントローラーは、既存の初回キックオフ手順で取得した `NORMAL_START` のステージ、指令番号、UDP パケット時刻を `initialKickoff` に保存する。その後の前半で、審判 UDP と GC API の指令がともに `NormalStart` またはともに `ForceStart` で、API のフェーズが `Running` の二点を採る。二点の指令と指令番号は同じで、UDP 時刻は初回キックオフより後かつ増加し、正の残り時間は厳密に減少する。再開の `ForceStart` は初回キックオフより後の指令番号を必要とする。
 
 CI は `match-result.json` のキックオフ、時計の二点、`POST_GAME` と、録画・資源ログを確認したゲート結果を照合する。試合時間の上限到達は不合格。既存の `MATCH_TRANSITION` ログに実行 ID と採用した二点を出し、証跡が欠けた場合は重複を除いた棄却理由を出す。
 
-旧採取規則の [run 45506489489](https://github.com/ibis-ssl/Duck/actions/runs/45506489489) では、初回キックオフ、前半の `ForceStart / Running`、黄 1–0 青での `POST_GAME`、証跡保存まで確認した。必須ゲートは `MATCH_IN_PLAY_PROGRESS_MISSING` で失敗した。当時の時計の生値と、`NormalStart / Running` の有効な二点が採れなかった理由は未確認。合成試験では従来の規則が正常キックオフ後の `ForceStart / Running` における時計の減少を採取しないことを再現した。
-
-### 2026-11-18の先行版実測（PR #146 現行候補の受入とは別）
-
-2026-11-18の先行版では、Windows上のRuntimeHostがビジョンデータ643件を復号し、トラッカーデータ315件を送信しました。これは先行版の実測で、PR #146 の現行候補の受入結果ではありません。Game Controllerのログには形状の更新とトラッカー送信元の切替が残っています。Craneはトラッカーを検出し、CM4の応答受信を記録しています。同日のCM4所有側だけを再作成した後、公開UDPポートが変わった状態で通信が復旧しました。これは11月18日の旧版で得た結果です。
-
-### PR #146 現行候補の受入状況
-
-PR #146 の現行候補では本人指示により受入を実施していません。11月18日の実測は先行版で得た結果であり、この候補の受入結果として扱いません。
-
-### 2026-11-19に中断した別候補の実機確認
-
-11月19日の実機確認は候補 `d04be004683775209a319bacccb968677cfe7578` を起動後、CM4の再作成前に`Ctrl+C` で中断しました。製品側でビジョンデータ、トラッカーデータ、CM4の応答を受信した確認、パケット件数、再作成後の通信復旧は採取していません。AppHostの記録値は0、端末の終了値は1で、出力回収は別に記録されています。この候補の実機受入は未完了です。[課題 #128 の旧版記録](https://github.com/ibis-ssl/Duck/issues/128)、[課題 #136 の実機中断記録](https://github.com/ibis-ssl/Duck/issues/136)。
-
-比較資料: [標準構成の既存実機検証](../reports/issue128-standard-dcp-helper-free-20261118.md)、[Windows と Docker 間の既存測定](../reports/issue128-relay-free-direct-path-20261118.md)。
+旧採取規則での試走結果と未確認点は、[Linux CI の検証記録](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#linux-フル試合-ci-の旧採取規則での結果)を参照する。
 
 ## Windows 標準試走の録画と再生
 
@@ -337,6 +406,22 @@ PR #146 の現行候補では本人指示により受入を実施していませ
 | Vision、Duck・TIGERs・ER-ForceのTracker | Visionの複数カメラを含む生受信パケットと受信時刻、3系統それぞれのTracker出力を保存する。未受信の入力は補わない。 |
 | 審判指令、Duckの配置指令送信 | 審判から受け取った指令と、シミュレーターへの送信記録を別の時系列に置く。送信を配置成功とは扱わない。 |
 | 実際に使った試合設定と終了結果 | `match-settings.json` と設定の原本を同じMCAPに添付する。前後半の秒数と、ビューワー独自の自動配置およびDuckの配置補助を区別する。 |
+
+### 自動審判の判定と試合指令を見比べる
+
+標準の Windows 試合（`--play-match`）では、試合ごとの `match-engine.json` で ER-Force の既知の判定を記録専用（`BEHAVIOR_LOG`）に設定し、試合録画に収録します。Game Controller の投票は従来の TIGERs 採用条件で進みます。Windows 診断モードの録画は従来の系列を使います。
+
+例えばボールが外に出たときは、同じ MCAP の次の 2 系列を時刻で照合します。
+
+| 確認したいこと | 系列と読み方 |
+| --- | --- |
+| 誰が何を判定したか | `/match/gc/autoref-event` の `origins` と `eventType` を見る。`logged` は記録のみ、`proposed` は提案、`accepted` は提案グループの採用を示す。 |
+| 実際にどの指令が配信されたか | `/match/referee` の審判 UDP で、Game Controller が停止を指示した時刻と指令を確認する。 |
+
+録画の確定時に Game Controller の `state-store.json.stream` を読み、録画区間内の判定を元の記録時刻で保存します。
+補助の状態ファイルがない場合は既存の試合録画を確定します。読み取りが途中で止まった場合は、読み取れた分を加えて確定します。
+
+### 録画の確定
 
 録画は既存転送と別の受信ソケットで行い、試合進行に指令を送りません。
 `--play-match` では出力ディレクトリ、Composeバインド、5系統の受信、ファイルの確定までを必須にし、録画なしへ切り替えて続行しません。
@@ -352,3 +437,28 @@ RuntimeHostの既存録画設定と通常運用は変更しません。RuntimeHo
 
 本人専用の再生ページへのアップロードでは、元のMCAPを送らず、再生に必要な座標・審判・配置指令と試合設定だけを抽出します。
 試合設定がない旧ファイルは「未記録」と表示し、推測で補いません。
+
+### 初回キックオフの提示待ち
+
+Game Controller が最初のキックオフを提示するまで、Windows の AppHost は受信済みの審判指令と、管理 API が返す次の操作を照合します。たとえば `STOP` が2回続いてから操作が可能になった場合、周回ごとに待ち2件と成立1件を残します。
+
+AppHost は各周回を診断送信器に渡すと同時に、開始待ちの表示用記録をメモリに保持します。送信器は既存の診断 HTTP 経由で RuntimeHost に送り、RuntimeHost が補助 MCAP に記録します。試合進行は既存の観測と送信を使います。診断の HTTP 応答とディスクへの書き込みは送信側と RuntimeHost が処理し、試合進行は次の処理へ進みます。録画を確定するとき、開始待ちの表示用記録は試合用 MCAP の `/duck/match/loop_diagnostic` に保存します。
+
+周回番号、管理 API の取得時刻、判定結果を記録します。読取りに失敗した周回には、当該試行の失敗を記録し、取得できなかった観測値を空にします。終了記録では最終試行と最終有効観測の周回番号を区別します。録画が分断された場合は時刻が一意に属する区間だけに記録し、保存できなかった周回数を `windows-match-recording-result.json` の `unarchivedKickoffOffers` で確認できます。
+
+`matchOutcome` は試合進行の判定結果です。実行全体の成否は `windows-match-result.json` の保存結果と終了コードも確認します。結果の保存に失敗した実行は `evidence_failed` になる場合があります。
+
+録画確定前に AppHost が異常終了した場合、RuntimeHost 側で確定した補助ファイルは独立した証跡として扱います。メモリだけに残った表示用記録は AppHost とともに失われます。
+
+### 試合用録画と RuntimeHost の補助診断
+
+| ファイル | 系列と役割 |
+| --- | --- |
+| `recording/match-capture.mcap` | 試合用の主録画です。Vision・追跡・審判に加え、`/duck/match/loop_diagnostic` に AppHost の初回キックオフ提示待ちと試合結果を保存します。`/duck/match/runtime_loop_diagnostic` は補助 MCAP と照合できた周回と終了記録だけを収録します。 |
+| `loop-diagnostics/duck-match-loop-<runId>.mcap` | RuntimeHost が既存の診断書き込み処理で作る補助原本です。本文ログとは別の `/duck/match/loop_diagnostic` に、初回キックオフの提示待ちを含む試合全体の型付き診断を保存します。結合後も原本を残します。 |
+
+初回キックオフの提示待ちは二つの系列に現れます。同じ判断の表示用記録と型付き原本なので、主録画で周回数を集計するときは目的に応じて片方の系列を使います。
+
+試合用録画を一つのファイルとして確定できる場合に、補助 MCAP を結合します。起動時の試合 ID、保存済みの試合結果、書き込み世代、送信台帳を照合し、同じ読み取りで取得した JSON と観測時刻・発行時刻・順序番号を保存します。補助 MCAP がない場合、読めない場合、試合・世代が異なる場合は、回収できた元の Vision・審判の録画と試合成否を維持します。試合用録画が未完了または分断の場合も、元の記録だけを回収します。`windows-match-recording-result.json` の `runtimeLoopJoin: verified` が結合済みを示します。
+
+送信と照合の詳細は [試合ループ診断の設計](issue-208-match-loop-diagnostics-design.md) を参照してください。

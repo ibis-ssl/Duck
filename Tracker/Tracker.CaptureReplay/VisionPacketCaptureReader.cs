@@ -3,11 +3,12 @@ using System.IO.Compression;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Tracker.Core;
+using SslGameLog;
 
 namespace Tracker.CaptureReplay;
 
 /// <summary>
-/// jsonl.gz 形式の vision packet capture を読み、schema version と payload を復元する。
+/// DuckのキャプチャーまたはSSL公式ログから生Visionを読み出す。
 /// </summary>
 internal static class VisionPacketCaptureReader
 {
@@ -19,6 +20,19 @@ internal static class VisionPacketCaptureReader
     public static IEnumerable<VisionPacketCaptureRecord> ReadRecords(string path)
     {
         using var fileStream = File.OpenRead(path);
+        var compressedLog = path.EndsWith(".log.gz", StringComparison.OrdinalIgnoreCase);
+        if (compressedLog || path.EndsWith(".log", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var record in SslGameLogReader.ReadVisionRecords(fileStream, compressedLog))
+            {
+                yield return new VisionPacketCaptureRecord(
+                    DateTimeOffset.UnixEpoch.AddTicks(record.ReceiverTimestampNs / 100),
+                    null,
+                    record.Payload, record.ReceiverTimestampNs);
+            }
+            yield break;
+        }
+
         using var gzipStream = new GZipStream(fileStream, CompressionMode.Decompress);
         using var reader = new StreamReader(gzipStream);
 
@@ -67,7 +81,7 @@ internal static class VisionPacketCaptureReader
 internal sealed record VisionPacketCaptureRecord(
     DateTimeOffset ReceivedAt,
     string? RemoteEndpoint,
-    byte[] Payload)
+    byte[] Payload, long? ReceiverTimestampNs = null)
 {
     /// <summary>
     /// 保存された binary payload を SSL_WrapperPacket として parse する。

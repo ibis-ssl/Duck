@@ -2,7 +2,7 @@
 
 ## 目的
 
-SSL-Vision の受信をきっかけに追跡し、結果が確定したら送信する。この処理を画面表示や診断データの再生から分離する。単体でも開発環境でも同じ実行体を使い、実時間処理に専念できる構造にする。
+SSL-Vision を受信した時点で追跡状態を更新し、選んだ方式で結果を送信する。この処理を画面表示や診断データの再生から分離する。単体でも開発環境でも同じ実行体を使い、実時間処理に専念できる構造にする。
 
 ## 実装方針
 
@@ -40,11 +40,7 @@ raw vision は SSL-Vision の検出情報を指し、カメラの画像や動画
 dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profile sim
 ```
 
-ロボット追跡は [ER-Force 方式](../Core/Details/tracker-robot-comparison.md)に統一した。`settings.Tracker.RobotTrackingMode` は省略するか `ErForce` を指定する。旧方式の `Duck` は指定できない。ボール追跡は変更しない。
-
-ER 方式の予測・補正には本家に合わせた定数を使う。従来のロボット用雑音や外れ値の設定は使わない。
-プロファイルの並べ替え待ち・統合幅とロボットの出力可視性の基準は使う。
-方式の指定が不正な場合は起動前に終了コード 2 で停止する。
+機体と球の追跡には[ER-Force周期世界](tracker-publication-modes.md)を使用する。配信周期は既定10ms、変更可能。追跡方式の切替設定は廃止し、旧指定が残る場合は明示的に起動を拒否する。設定の単位・出典は配信方式の設計に示す。
 
 `RuntimeHostCommandLine` は .NET のコマンドライン設定と対応表を使って `--profile <name>` または `--profile=<name>` を `Tracker:ActiveProfileName` に反映する。環境変数・設定ファイルからも設定を受け、`RuntimeTrackerConfigurationResolver` が既存の設定プロファイルを解決し、`TrackerRuntimeResolvedOptions` を生成する。CLI から設定プロファイルの定義は作らない。
 
@@ -55,7 +51,6 @@ ER 方式の予測・補正には本家に合わせた定数を使う。従来�
 | 適用順（後が優先） | 処理 |
 | --- | --- |
 | YAML | [合成ライブラリ](../../../Configuration/Configuration.Composition/README.md)が `when` を評価し、子を記述順に取り込んでから親の値を重ねる |
-| JSON | 既存利用者の `appsettings.json`、次に `appsettings.{環境名}.json` を適用。配布時の標準 JSON は空のオブジェクト |
 | 環境変数 | AppHost の `Tracker__ActiveProfileName=sim` などを反映する |
 | 起動引数 | `--profile fast` など、今回の起動に限った変更を反映する |
 
@@ -71,8 +66,7 @@ ER 方式の予測・補正には本家に合わせた定数を使う。従来�
 ログレベルなど、ホスト構築時に初めて判明する設定エラーも、受信・録画を開始せず終了コード 2 で停止する。
 いずれも設定値や例外の原文は表示しない。起動後の実行障害はこの設定エラーに含めない。
 
-YAML の変更は再起動で反映し、既存 JSON は従来の再読込を維持する。
-再読込後も追跡の有効・無効は起動時の値を維持し、すべての設定が動的に変わるわけではない。
+YAML の変更は次回起動時に反映する。実行中の自動再読込は行わない。
 
 | 入力・操作 | 条件 | 採用値・結果 |
 | --- | --- | --- |
@@ -82,11 +76,29 @@ YAML の変更は再起動で反映し、既存 JSON は従来の再読込を維
 | `--profile=` または値なし | 不正な CLI 指定 | 起動失敗。既定値で代用しない |
 | `--profile unknown` | 名前が設定にない | 設定解決で失敗 |
 | 設定の `ActiveProfileName` が空 | CLI の空指定とは別 | `default` が存在すれば採用、なければ失敗 |
-| `RuntimeHost:OperationLoopIntervalMilliseconds` | 既定値 16 ms | 受信がない間にも設定変更を確認する間隔。0 以下は起動時に拒否 |
+| `RuntimeHost:OperationLoopIntervalMilliseconds` | 既定値 10 ms | ER-Force周期世界の配信間隔。設定変更の確認にも使う。0 以下は起動時に拒否 |
 
-Vision の取り出しは、設定変更を確認する時刻まで待たない。`sim` の順序補正 10 ms（`ReorderWindowNs=10000000`）は、前後して届く撮影を待つための別の設定である。
+Vision の受信を受信順に保持し、定期通知で束を取り出して世界を一度照会する。
 
 運用時に調整する値は設定に出す。通信形式の項目名など、固定すべき契約は設定化しない。
+
+### 旧 JSON から移行する
+
+**古いファイルを残しても設定は反映されない。** RuntimeHost は `appsettings.json` と
+`appsettings.{環境名}.json` を開かない。内容が壊れていても起動を妨げず、YAML の代わりにも使わない。
+
+1. [配布 YAML](../../Tracker.RuntimeHost/appsettings.yaml) をコピーする。旧ファイルが空の `{}` だけなら移行は不要。
+2. `kind: duck.runtime` の `settings` の中で、変更していた項目を置き換える。
+3. [設定を確認](#起動せずに設定を確認する)してから、同じ `--RuntimeYaml` と引数で起動し直す。
+
+| 旧ファイルの使い方 | 移行先 |
+| --- | --- |
+| 受信ポートを変更 | `settings` → `VisionReceiver` の `Port: 12020`。数値は引用符で囲まない。 |
+| 環境名ごとに設定を変更 | 環境ごとの YAML を `--RuntimeYaml=/config/field.yaml` で選ぶ。環境名からは自動選択しない。 |
+| その場だけプロファイルを変更 | 環境変数 `Tracker__ActiveProfileName=fast` または起動引数 `--profile fast`。 |
+| `ObservationRegion: null` で全域に戻す | 取り込み先を含めて [観測領域](../Core/Details/tracker-architecture-observation-region.md) の指定を省く。 |
+
+AppHost 経由でも、RuntimeHost が読む設定ファイルは YAML のみ。AppHost 自体の設定や録画形式は変わらない。
 
 ### 起動せずに設定を確認する
 
@@ -140,7 +152,7 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- config e
 
 | 項目 | 条件 |
 | --- | --- |
-| `VisionReceiver:Port` | `1` ～ `65535` の整数を一つだけ指定する。JSON の `"Port": [11456]` は配列なので、優先度の高い設定で整数を指定しなければエラーになる。 |
+| `VisionReceiver:Port` | `1` ～ `65535` の整数を一つだけ指定する。YAML で `Port: [11456]` と書くと配列になるため、`Port: 11456` と書く。 |
 | `Testing:Diagnostics:Http:Port` | コンテナ外で診断を有効にした場合だけ、同じ範囲の整数を一つ指定する。省略時は `39108`。 |
 
 等号を含む値は `--Tracker:SourceName=x=y` や `--RuntimeYaml=run=qa.yaml` のように一つの引数にまとめる。
@@ -148,86 +160,15 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- config e
 
 ### 単体起動時の受信から送信まで
 
-**受信時に追跡を始め、確定時に送信する。** カメラの撮影時刻を基にまとめるため、入力 1 件に対して出力が 0 件のことも、複数件のこともある。
+[ER-Force周期世界の処理図・設定・障害復帰と録画契約](tracker-publication-modes.md#追跡世界の選択)を参照。受信したVisionを受信順に保持し、単調時計の周期時刻で世界を一回確定する。確定結果と同じpayloadをUDP配信、状態診断、録画に使う。
 
-![単体起動の代表的な処理](runtime-host-standalone.dio.svg)
+旧方式に関する[先行出力の比較記録](../../../reports/issue-317-camera-state-preview.md)・[以前の配信方式比較](tracker-publication-modes.md#旧方式の比較履歴製品の設定対象外)は調査履歴として保全する。
 
-| 図の処理名 | 実装関数名（定義への参照） | 説明 |
-| --- | --- | --- |
-| 起動・設定解決 | [`ApplyOverrides`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeHostCommandLine.cs#L21)、[`Resolve`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeTrackerConfigurationResolver.cs#L17)、[`AddRuntimeHost`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeHostServiceCollectionExtensions.cs#L19) | CLI 設定、設定プロファイルの解決と実行処理の登録。 |
-| 設定は有効？ | [`ValidateProfileArguments`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeHostCommandLine.cs#L41)、[`ResolveProfile`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeTrackerConfigurationResolver.cs#L55)、[`AddRuntimeHost`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeHostServiceCollectionExtensions.cs#L19) | CLI の指定と設定プロファイルの存在を検証する。設定確認間隔の検証は起動時に行う。 |
-| 起動失敗 | 分岐結果 | 不正な設定で起動を拒否する結果。独立した関数ではない。 |
-| 受信処理 | [`RunAsync`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeVisionReceiverService.cs#L55)（`RuntimeVisionReceiverService`） | 受信待ちを繰り返す。 |
-| 追跡処理 | [`RunAsync`](https://github.com/ibis-ssl/Duck/blob/6c588d8e1e3cae0f3c8a1781989f0655721fdbb7/Tracker/Tracker.RuntimeHost/RuntimeHostLifecycleService.cs#L42)（`RuntimeHostLifecycleService`） | 受信処理と並行して通知を待つ。 |
-| SSL-Vision UDP 受信待ち | [`RunAsync`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeVisionReceiverService.cs#L55)（`RuntimeVisionReceiverService`） | UDP の受信を待つ。 |
-| 復号できる？ | [`ProcessDatagram`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeVisionReceiverService.cs#L155) | 受信パケットの復号を試みる。 |
-| 破棄・記録 受信継続 | [`RecordDecodeFailure`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.RuntimeHost/RuntimeVisionReceiverService.cs#L441) | 復号失敗を記録し、受信待ちに戻る。 |
-| 保存して通知 | [`StorePacket`](https://github.com/ibis-ssl/Duck/blob/6c588d8e1e3cae0f3c8a1781989f0655721fdbb7/Tracker/Tracker.RuntimeHost/RuntimeVisionPacketBuffer.cs#L23) | カメラごとに最新分を選び、保存したときに追跡処理へ知らせる。 |
-| 最新値バッファ カメラごと | [`StorePacket`](https://github.com/ibis-ssl/Duck/blob/6c588d8e1e3cae0f3c8a1781989f0655721fdbb7/Tracker/Tracker.RuntimeHost/RuntimeVisionPacketBuffer.cs#L23)、[`TryTakeLatestBatch`](https://github.com/ibis-ssl/Duck/blob/6c588d8e1e3cae0f3c8a1781989f0655721fdbb7/Tracker/Tracker.RuntimeHost/RuntimeVisionPacketBuffer.cs#L84) | 最新値を保持し、取り出した分を除く。検出情報なしは別枠。 |
-| 受信通知待ち | [`WaitForPacketAsync`](https://github.com/ibis-ssl/Duck/blob/6c588d8e1e3cae0f3c8a1781989f0655721fdbb7/Tracker/Tracker.RuntimeHost/RuntimeVisionPacketBuffer.cs#L16) | 待機前に届いた通知も受け取れる。複数の通知は一つにまとめる。 |
-| 追跡有効・ 未処理あり？ | [`ProcessLatestPacket`](https://github.com/ibis-ssl/Duck/blob/6c588d8e1e3cae0f3c8a1781989f0655721fdbb7/Tracker/Tracker.RuntimeHost/RuntimeHostOperationLoop.cs#L75) | 追跡の有効性と未処理分の有無を確認し、受信時刻順に取り出す。 |
-| 処理なし 次の入力 | [`RunAsync`](https://github.com/ibis-ssl/Duck/blob/6c588d8e1e3cae0f3c8a1781989f0655721fdbb7/Tracker/Tracker.RuntimeHost/RuntimeHostLifecycleService.cs#L42)（`RuntimeHostLifecycleService`） | 追跡せず、次の受信通知を待つ。 |
-| 共通処理：追跡 | [`ProcessPacket`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.Core/Runtime/TrackerCoordinator.cs#L51) | 取り出した各パケットで追跡処理を呼ぶ。 |
-| 確定あり？ | [`DispatchResult`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.Core/Runtime/TrackerCoordinator.Dispatch.cs#L11) | 確定結果があるときだけ新規の追跡結果を更新する。 |
-| 出力なし 次の入力 | 分岐結果 | 確定しなければ、送信せず次の入力へ進む。 |
-| 最新状態を更新 | [`UpdateLatestFrame`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.Core/Runtime/TrackedSnapshotStore.cs#L44) | 確定した追跡結果の最新状態を更新する。 |
-| パケット生成 | [`Generate`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.Core/Proto/TrackerPacketGenerator.cs#L39) | 公式形式のパケットを作る。 |
-| UDP 送信 有効？ | [`Publish`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.Core/Runtime/UdpTrackerPacketPublisher.cs#L70) | UDP 送信設定を確認する。 |
-| 非送信 次の入力 | [`Publish`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.Core/Runtime/UdpTrackerPacketPublisher.cs#L70) | 送信無効なら UDP に送らず戻る。 |
-| UDP 送信 次の入力 | [`Publish`](https://github.com/ibis-ssl/Duck/blob/283530ab0da38f43cbc2e8d46bcd1a204ed0dc2f/Tracker/Tracker.Core/Runtime/UdpTrackerPacketPublisher.cs#L70) | 確定した結果を送信し、次の入力へ進む。 |
+### 入力の取り出しを受信通知に変えたときの遅延
 
-`RuntimeVisionReceiverService` は UDP を受信し、`SSL_WrapperPacket` を復号する。復号失敗は受信診断に記録して破棄し、次の受信を続ける。受信側は最新値バッファに保存して追跡側へ知らせ、計算の完了を待たずに次の受信へ進む。
+以下は受信キューの取り出しを比較した過去の測定で、現在の配信周期とは測定対象が異なる。受信通知の効果を測るため、計測時の main（`6416cae`）と、そこに #311 だけを加えた版（`02caa73`）を比較した。同じ試合録画の6区間（各方式で計5,976入力）を、Linuxの同一ホスト内で交互に再生し、追跡結果のUDPを別ソケットで受け取るまで測った。
 
-**同じカメラから複数届いたとき**
-
-`RuntimeVisionPacketBuffer` は、次の取り出しまでに届いた検出情報をカメラごとに 1 件だけ保持する。検出情報のないパケットは別枠で最後に届いた 1 件を保持する。
-
-- 通常は撮影時刻（`TCapture`）が新しい方を残す。フレーム番号では判定しない。
-- 時刻が同じか、どちらかが正の有限値でない場合は、後から届いた方を残す。
-- 形状の更新順を保つため、後から届いた方だけに形状がある場合や、両者の形状が異なる場合も後から届いた方を残す。先に届いた方に形状があり、別枠や別のカメラに異なる形状が残っている場合も同様。
-
-取り出す前に同じカメラから、新しい撮影（1.00 秒）、古い撮影（0.99 秒）の順で届くと、到着順だけで上書きする方式では古い方が追跡に渡る。形状の差がなければ、現在は受信時に新しい方を残す。すでに追跡処理へ渡した撮影は巻き戻さない。
-
-これは、[受信待ちの各撮影を順に処理する ER-Force](https://github.com/ibis-ssl/framework/blob/38563d11879b4b8dd4ee8009b1d49cc88fae8abf/src/amun/processor/tracking/tracker.cpp#L94-L152) の移植ではなく、カメラごとに 1 件に絞る Duck 独自の選択規則である。
-
-**確認範囲**：逆順を作った試験では、受信から追跡処理を経て送信した追跡結果と録画上の採否を照合した。比較した短縮試合 3 本の録画では、記録順で同じカメラの撮影時刻が逆行した例はなかった。試合中の停止を解消することは確認していない。
-
-録画中は受信した両方の原文を残す。追跡処理に渡さなかった方には、[採用しなかった理由](https://github.com/ibis-ssl/Duck/blob/fc72d3137d6874b9165526c96d75343be2360275/Tracker/Tracker.RuntimeHost/RuntimeVisionReceiverService.cs#L209)として `superseded-before-operation-loop` を記録する。
-
-**受信通知と設定変更の扱い**
-
-| きっかけ | RuntimeHost の処理 |
-| --- | --- |
-| 受信通知 | `ProcessLatestPacket` で設定変更を反映する。追跡が有効なら最新分をまとめて取り出し、受信時刻順に `TrackerCoordinator.ProcessPacket` へ渡す |
-| 取り出した後の受信 | 次の通知が残るため、処理中に届いた入力にも別の受信を待たずに対応する |
-| 設定確認の時刻だけが到来 | [`RefreshSettings`](https://github.com/ibis-ssl/Duck/blob/6c588d8e1e3cae0f3c8a1781989f0655721fdbb7/Tracker/Tracker.RuntimeHost/RuntimeHostOperationLoop.cs#L114) で設定変更を確認する。新たな撮影として扱わず、保留中の入力も強制確定しない |
-| 設定反映に失敗し、撮影を取り出せなかった場合 | 次の通知または設定確認で、バッファに残っている最新分だけを再試行する。取り出し済みの撮影は戻さない |
-| ホストの停止 | 受信通知と設定確認の待機を解除する。停止を理由に未確定の結果は送信しない |
-
-確定した追跡フレームごとに最新状態を更新し、パケットを生成する。UDP 送信が無効でもこの二つは行う。確定が 0 件なら新しい追跡結果は作らない（形状変更による状態の消去とは別）。
-
-| 処理 | 条件・例 | 結果 |
-| --- | --- | --- |
-| 受信 | 設定ファイルの `224.5.23.2:10020/UDP`、`ListenAddress` は `0.0.0.0` | 全 IPv4 で待ち受ける。設定を省略した型のポート既定値は 10006 |
-| 受信 | `InterfaceAddress` 未指定／指定 | 利用可能な IPv4 の候補／指定された IPv4 でマルチキャストに参加する |
-| 受信 | 参加候補なし、または全候補で参加失敗 | 起動時に受信を開始できない。一部で参加成功なら警告して継続 |
-| 受信 | マルチキャスト以外の IPv4 を指定 | マルチキャストに参加せず、指定した待受先で UDP を受ける |
-| 受信 | `VisionReceiver:Enabled=false` | 受信口を開かない |
-| 復号 | 正常／不正な通信形式 | 保存・受信診断の更新／破棄・復号失敗の記録と受信の継続 |
-| 保存 | 取り出す前に、形状なしでカメラ 0 の A、カメラ 1 の B、カメラ 0 の C を順に受信。C の撮影時刻が A より新しい | B、C の受信時刻順に処理。取り出した分は次の通知で再処理しない |
-| 保存 | 上と同じ受信順で、C の撮影時刻が A より古い | A、B の受信時刻順に処理。C は追跡に使わない |
-| 受信通知 | `Tracker:Enabled=false` または未処理分なし | 追跡処理を呼ばず、次の通知を待つ |
-| 確定 | 確定した追跡フレームが 0 件 | 新しい追跡スナップショットも UDP 送信もなし。次の入力を待つ |
-| 確定 | 追跡フレームが確定 | 最新スナップショットを更新し、公式形式のパケットを生成する |
-| 送信 | `Tracker:PublishUdp=true` | 例：`sim` では `224.5.23.2:11010/UDP` へ送信。送信元名と UUID はともに `ibis` |
-| 送信 | `Tracker:PublishUdp=false` | 最新状態の更新とパケット生成は行うが、UDP へ送信しない |
-| 送信 | 送信時に例外 | 失敗を統計に記録する |
-
-### 受信通知に変えるとどれだけ早くなるか
-
-周期待ちの削減を確認するため、計測時の main（`6416cae`）と、そこに #311 だけを加えた版（`02caa73`）を比較した。同じ試合録画の6区間（各方式で計5,976入力）を、Linuxの同一ホスト内で交互に再生し、追跡結果のUDPを別ソケットで受け取るまで測った。
-
-| 測る区間 | 指標 | 周期方式 | 受信通知方式 | 短縮 |
+| 測る区間 | 指標 | 周期で取り出す | 通知で取り出す | 短縮 |
 | --- | --- | ---: | ---: | ---: |
 | 出力を確定させたVision入力の復号開始からUDP受信まで | 中央値 | 4.784 ms | 0.354 ms | 4.430 ms（93%） |
 | 同上 | 95パーセンタイル | 15.057 ms | 1.751 ms | 13.306 ms（88%） |

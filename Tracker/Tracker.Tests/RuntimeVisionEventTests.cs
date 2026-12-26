@@ -49,7 +49,7 @@ public sealed class RuntimeVisionEventTests
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var engine = new ObservedEngine();
         var ticks = new ManualTicks();
-        using var host = BuildHost(engine, ticks);
+        using var host = BuildHost(engine, ticks, publishOnArrival: false);
         var buffer = host.Services.GetRequiredService<RuntimeVisionPacketBuffer>();
         var store = host.Services.GetRequiredService<TrackedSnapshotStore>();
         await host.StartAsync(limit.Token);
@@ -137,16 +137,17 @@ public sealed class RuntimeVisionEventTests
         }
     }
 
-    private static IHost BuildHost(ObservedEngine engine, ManualTicks ticks, ReloadErrors? errors = null)
+    private static IHost BuildHost(ObservedEngine engine, ManualTicks ticks, ReloadErrors? errors = null, bool publishOnArrival = true)
     {
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { DisableDefaults = true });
         builder.Configuration.AddInMemoryCollection();
         builder.Configuration["VisionReceiver:Enabled"] = "false";
         builder.Configuration["Tracker:Receive:Enabled"] = "false";
         builder.Configuration["Tracker:PublishUdp"] = "false";
+        builder.Configuration["Tracker:Profiles:default:Engine:PublishOnCameraArrival"] = publishOnArrival.ToString();
         builder.Configuration["Tracker:Profiles:default:Engine:ReorderWindowNs"] = "10000000";
         builder.Configuration["Tracker:Profiles:default:Engine:MergeWindowNs"] = "0";
-        builder.Services.AddRuntimeHost(builder.Configuration);
+        builder.Services.AddHistoricalRuntimeHost(builder.Configuration, periodicPublication: false);
         if (errors is not null)
         {
             builder.Services.AddSingleton<ILogger<RuntimeHostLifecycleService>>(errors);

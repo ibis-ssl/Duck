@@ -296,6 +296,7 @@ public sealed class TrackerPerformanceTests
                     "Profiles": {
                       "default": {
                         "Engine": {
+                          "PublishOnCameraArrival": false,
                           "ReorderWindowNs": 5000000,
                           "MergeWindowNs": 0
                         }

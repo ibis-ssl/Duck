@@ -3,8 +3,11 @@ using System.Net;
 using System.Net.Sockets;
 using Configuration.Composition;
 using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Configuration.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.Metrics;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.EventLog;
 using Tracker.Core;
 
 namespace Tracker.RuntimeHost;
@@ -16,10 +19,26 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
 
     internal IReadOnlyList<(int Order, bool IsIncluded)> VisionPortSteps { get; private set; } = [];
 
-    internal static async Task ConfigureAsync(
-        HostApplicationBuilder builder, string[] args, CancellationToken cancellationToken = default)
+    internal static async Task<HostApplicationBuilder> CreateBuilderAsync(
+        string[] args, CancellationToken cancellationToken = default)
     {
-        var configuration = builder.Configuration;
+        // 標準ビルダーは生成中に JSON を開く。後から提供元を削除しても、壊れた旧ファイルを避けられない。
+        var configuration = new ConfigurationManager();
+        if (!OperatingSystem.IsWindows()
+            || !string.Equals(Environment.CurrentDirectory, Environment.SystemDirectory, StringComparison.OrdinalIgnoreCase))
+        {
+            configuration[HostDefaults.ContentRootKey] = Environment.CurrentDirectory;
+        }
+        configuration.AddEnvironmentVariables("DOTNET_");
+        var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings
+        {
+            Configuration = configuration,
+            Args = args,
+        });
+
+        // 入口は環境変数・引数から決める。合成結果の優先度はその両方より低くする。
+        var yamlIndex = configuration.Sources.Count;
+        configuration.AddEnvironmentVariables();
         RuntimeHostCommandLine.ApplyOverrides(configuration, args);
         var root = builder.Environment.ContentRootPath;
         var path = configuration["RuntimeYaml"] is { } file
@@ -50,19 +69,41 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
         var yaml = new RuntimeHostYaml();
         yaml.AddMapping(instance.Settings, resolved, $"/instances/{Escape(instance.Name)}/settings", "", null);
 
-        // 従来の JSON 上書き、環境別 JSON、環境変数、CLI の優先順と再読込を維持します。
-        var sources = configuration.Sources;
-        var json = sources.OfType<JsonConfigurationSource>().First(source => source.Path == "appsettings.json");
-        sources.Insert(sources.IndexOf(json), yaml);
-        foreach (var source in sources.OfType<JsonConfigurationSource>().ToArray())
-        {
-            sources[sources.IndexOf(source)] = new RuntimeHostJsonSource(source);
-        }
+        configuration.Sources.Insert(yamlIndex, yaml);
+        RuntimeHostConfigurationInspection.ValidateVisionPort(configuration);
         Validate(configuration);
+        ConfigureHostServices(builder);
+        return builder;
     }
 
+    // 空のホストでもログの設定・出力先、計測、開発時のサービス検証は標準起動とそろえる。
+    private static void ConfigureHostServices(HostApplicationBuilder builder)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            builder.Logging.AddFilter<EventLogLoggerProvider>(level => level >= LogLevel.Warning);
+            builder.Logging.AddEventLog();
+        }
+        builder.Logging.AddConfiguration(builder.Configuration.GetSection("Logging"))
+            .AddConsole().AddDebug().AddEventSourceLogger()
+            .Configure(options => options.ActivityTrackingOptions =
+                ActivityTrackingOptions.SpanId | ActivityTrackingOptions.TraceId | ActivityTrackingOptions.ParentId);
+        builder.Metrics.AddConfiguration(builder.Configuration.GetSection("Metrics"));
+        if (builder.Environment.IsDevelopment())
+        {
+            builder.ConfigureContainer(new DefaultServiceProviderFactory(new ServiceProviderOptions
+            {
+                ValidateScopes = true,
+                ValidateOnBuild = true,
+            }));
+        }
+    }
+
+    /// <summary>ER-Force単一周期世界の構成・受信送信の値を起動前に検査する。</summary>
     private static void Validate(IConfiguration configuration)
     {
+        ValidateRemovedModeSettings(configuration);
+        ValidateBallModelShape(configuration);
         var vision = configuration.GetSection(RuntimeVisionReceiverOptions.SectionName).Get<RuntimeVisionReceiverOptions>() ?? new();
         var receive = configuration.GetSection(RuntimeTrackerReceiveOptions.SectionName).Get<RuntimeTrackerReceiveOptions>() ?? new();
         var host = configuration.GetSection(RuntimeHostOptions.SectionName).Get<RuntimeHostOptions>() ?? new();
@@ -85,6 +126,7 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
         }
     }
 
+    /// <summary>YAML合成結果を型に応じた構成値と来歴へ変換する。</summary>
     private void AddMapping(ConfigValue.Mapping map, ResolvedConfiguration resolved, string pointer,
         string prefix, Type? parent)
     {
@@ -97,6 +139,8 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
             }
 
             var key = prefix + name;
+            if (IsRemovedModeKey(key))
+                throw new InvalidDataException(MovedModeMessage);
             var path = $"{pointer}/{Escape(name)}";
             var expected = key switch
             {
@@ -119,6 +163,10 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
                 {
                     throw new InvalidDataException("Tracker:ObservationRegion が空です。");
                 }
+                if (expected == typeof(RuntimeErForceBallModelOptions) && child.Values.Count == 0)
+                {
+                    throw new InvalidDataException("ErForceBallModel は空の設定にせず、3係数を指定してください。");
+                }
                 AddMapping(child, resolved, path, key + ":", expected);
                 continue;
             }
@@ -133,7 +181,7 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
             {
                 ScalarValueKind.Boolean when expected == typeof(bool) => value.Boolean.ToString(),
                 ScalarValueKind.Integer when expected == typeof(long) || expected == typeof(int)
-                    || (parent == typeof(TrackerObservationRegion) && expected == typeof(double))
+                    || ((parent == typeof(TrackerObservationRegion) || parent == typeof(RuntimeErForceBallModelOptions)) && expected == typeof(double))
                     => value.Integer.ToString(CultureInfo.InvariantCulture),
                 ScalarValueKind.Double when expected == typeof(double) => value.Double.ToString("R", CultureInfo.InvariantCulture),
                 ScalarValueKind.String when expected == typeof(string) => value.String,
@@ -148,6 +196,35 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
             }
         }
     }
+
+    internal const string MovedModeMessage = "RuntimeHost:TrackingWorld と RuntimeHost:PublicationMode は廃止されました。ER-Forceの定期配信を使用します。設定から削除してください。";
+
+    /// <summary>YAML、環境変数、引数などに残る旧方式の切替設定を起動前に拒否する。</summary>
+    internal static void ValidateRemovedModeSettings(IConfiguration configuration)
+    {
+        if (configuration.GetSection("RuntimeHost").GetChildren().Any(section => IsRemovedModeKey(section.Path)))
+            throw new InvalidDataException(MovedModeMessage);
+    }
+
+    /// <summary>明示した球モデルには3つのスカラー係数が必要。YAML、引数、環境変数の合成後に検査する。</summary>
+    internal static void ValidateBallModelShape(IConfiguration configuration)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { nameof(RuntimeErForceBallModelOptions.RollingDeceleration), nameof(RuntimeErForceBallModelOptions.XyDamping), nameof(RuntimeErForceBallModelOptions.ZDamping) };
+        foreach (var profile in configuration.GetSection("Tracker:Profiles").GetChildren())
+        foreach (var model in profile.GetChildren().Where(section => string.Equals(section.Key, nameof(RuntimeTrackerProfileOptions.ErForceBallModel), StringComparison.OrdinalIgnoreCase)))
+        {
+            var coefficients = model.GetChildren().ToArray();
+            if (model.Value is not null || coefficients.Length != names.Count
+                || coefficients.Any(coefficient => !names.Contains(coefficient.Key) || coefficient.Value is null || coefficient.GetChildren().Any()))
+                throw new InvalidDataException("ErForceBallModel には地上減速度・水平・垂直速度倍率の3係数を指定してください。");
+        }
+    }
+
+    /// <summary>旧方式の切替キーかどうかを設定名の大文字小文字によらず判定する。</summary>
+    private static bool IsRemovedModeKey(string key) =>
+        string.Equals(key, "RuntimeHost:TrackingWorld", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(key, "RuntimeHost:PublicationMode", StringComparison.OrdinalIgnoreCase);
 
     internal ValueOrigin Origin(string key) => origins[key];
 

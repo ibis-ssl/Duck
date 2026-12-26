@@ -8,9 +8,9 @@ namespace Tracker.DebugHost.Tracking;
 public sealed class TrackerOptions
 {
     /// <summary>
-    /// tracker pipeline を有効化するかどうか。
+    /// 旧ローカル追跡の指定。true は製品起動時に移行エラーとなる。
     /// </summary>
-    public bool Enabled { get; init; } = true;
+    public bool Enabled { get; init; }
 
     /// <summary>
     /// tracker wrapper packet を UDP publish するかどうか。
@@ -160,6 +160,9 @@ public sealed class TrackerPublishProfileOptions
 /// </summary>
 public sealed class TrackerEngineProfileOptions
 {
+    /// <summary>カメラごとの受信で位置を配信し、順序補正の範囲内で届いた観測も反映する。省略時も先行出力する。</summary>
+    public bool PublishOnCameraArrival { get; init; } = true;
+
     /// <summary>
     /// event-time reorder buffer が遅延 packet を待つ幅。単位は ns。
     /// </summary>

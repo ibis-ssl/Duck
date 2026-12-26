@@ -5,6 +5,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Tracker.Core;
+using Tracker.DebugHost.Capture;
 using Tracker.DebugHost.Tracking;
 using Tracker.DebugHost.Vision;
 using Tracker.Diagnostics.Mcap;
@@ -156,12 +157,12 @@ public sealed class McapDiagnosticsHostLifecycleTests
         builder.Services.AddSingleton<ExternalTrackerSnapshotStore>();
         builder.Services.AddSingleton<VisionLiveComparisonSnapshotComposer>();
         builder.Services.AddSingleton<VisionLiveDisplaySnapshotProvider>();
-        builder.Services.AddSingleton<DiagnosticsSampleLogWriter>();
+        builder.Services.AddSingleton<ISampleCaptureInput, DiagnosticsSampleLogWriter>();
         builder.Services.AddSingleton<DiagnosticsSampleCaptureLoop>();
         builder.Services.AddHostedService<DiagnosticsSampleHostedService>();
         using var host = builder.Build();
         using var enableCapture = host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStarted
-            .Register(() => captureControl.SetEnabled(true));
+            .Register(() => captureControl.TryStart());
 
         var (failure, hostReturned) = await RunWithoutPublishingAsync(host);
 

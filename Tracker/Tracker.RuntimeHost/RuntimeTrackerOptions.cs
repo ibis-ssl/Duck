@@ -58,6 +58,9 @@ public sealed class RuntimeTrackerOptions
 /// </summary>
 public sealed class RuntimeTrackerProfileOptions
 {
+    /// <summary>球の物理モデル。省略時はプロファイルの既定係数を使う。</summary>
+    public RuntimeErForceBallModelOptions? ErForceBallModel { get; init; }
+
     /// <summary>
     /// profile 単位の official packet publish 宛先。
     /// </summary>
@@ -113,6 +116,9 @@ public sealed class RuntimeTrackerPublishOptions
 /// </summary>
 public sealed class RuntimeTrackerEngineOptions
 {
+    /// <summary>カメラごとの受信で位置を配信し、順序補正の範囲内で届いた観測も反映する。省略時も先行出力する。</summary>
+    public bool PublishOnCameraArrival { get; init; } = true;
+
     /// <summary>
     /// event-time reorder buffer が遅延 packet を待つ幅。単位は ns。
     /// </summary>
@@ -150,4 +156,15 @@ public sealed class RuntimeTrackerEngineOptions
     /// </summary>
     public double MeasurementNoiseVarianceScale { get; init; } =
         TrackerEngineSettings.DefaultMeasurementNoiseVarianceScale;
+}
+
+/// <summary>全係数を明示する球モデルの設定。</summary>
+public sealed class RuntimeErForceBallModelOptions
+{
+    /// <summary>地上球の減速度（m/s²）。</summary>
+    public double? RollingDeceleration { get; init; }
+    /// <summary>平面速度倍率（無次元、0～1）。</summary>
+    public double? XyDamping { get; init; }
+    /// <summary>垂直速度倍率（無次元、0～1）。</summary>
+    public double? ZDamping { get; init; }
 }

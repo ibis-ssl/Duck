@@ -15,6 +15,7 @@ internal static class TrackerRuntimeOptionsCloner
         return new TrackerRuntimeResolvedOptions
         {
             Enabled = options.Enabled,
+            SelectedWorld = options.SelectedWorld,
             EngineSettings = CloneSettings(options.EngineSettings),
             PublisherOptions = ClonePublisherOptions(options.PublisherOptions),
         };
@@ -36,6 +37,7 @@ internal static class TrackerRuntimeOptionsCloner
             RobotTrackingMode = settings.RobotTrackingMode,
             ErForceNearbyIdRejection = settings.ErForceNearbyIdRejection,
             ObservationRegion = region,
+            PublishOnCameraArrival = settings.PublishOnCameraArrival,
             ReorderWindowNs = settings.ReorderWindowNs,
             MergeWindowNs = settings.MergeWindowNs,
             GeometryResetFieldLengthThresholdMm = settings.GeometryResetFieldLengthThresholdMm,

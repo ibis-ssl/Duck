@@ -676,7 +676,7 @@ public sealed class BaseSimulationResourceRegistrationTests
         }
     }
 
-    /// <summary>選んだ試験経路に資源を登録し、Windows 標準試走でだけ Crane の録画を切り替えることを確認します。</summary>
+    /// <summary>Windows 標準試合でだけ Crane が Duck 専用ポートを選び、録画設定が反映されることを確認します。</summary>
     /// <returns>非同期試験の完了を表します。</returns>
     [Theory]
     [InlineData(false, "true", null)]
@@ -687,6 +687,7 @@ public sealed class BaseSimulationResourceRegistrationTests
         bool windowsCompose, string? craneRecordingOverride, string? expectedCraneRecordingArgument)
     {
         var builder = DistributedApplication.CreateBuilder([]);
+        var images = Duck.Testing.AppHost.FixedMatchDocker.ResolveWindowsMatchImages(null);
         using var matchConfiguration = new ConfigurationManager();
         if (craneRecordingOverride is not null)
             matchConfiguration.AddCommandLine([$"--{AppHostYaml.WindowsMatchCraneRecordingEnabledKey}={craneRecordingOverride}"]);
@@ -710,12 +711,12 @@ public sealed class BaseSimulationResourceRegistrationTests
                 builder,
                 new BaseSimulationRegistrationOptions(
                     "12346",
-                    "a52b6bd",
+                    windowsCompose ? images.Simulator : FixedMatchDocker.SimulatorTag,
                     "2020B",
                     "None",
                     "yellow",
-                    windowsCompose ? FixedMatchDocker.ResolveWindowsMatchCraneTag(null) : FixedMatchDocker.CraneTag,
-                    "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a",
+                    windowsCompose ? images.Crane : FixedMatchDocker.CraneTag,
+                    windowsCompose ? images.Cm4 : FixedMatchDocker.Cm4Tag,
                     "visibility_graph",
                     "base-test-" + Guid.NewGuid().ToString("N"),
                     "crane",
@@ -731,7 +732,8 @@ public sealed class BaseSimulationResourceRegistrationTests
                     MatchMode: !windowsCompose,
                     ComposeStack: compose,
                     WindowsMatchGameControllerMounts: mounts,
-                    WindowsMatchLegacyFeedback: true,
+                    HostRuntimeProfile: windowsCompose,
+                    StandardWindowsMatch: windowsCompose,
                     WindowsMatchCraneRecordingEnabled: WindowsDevelopmentMatchInputs.ReadCraneRecordingEnabled(matchConfiguration)),
                 _ => AddDuck(builder),
                 _ => { },
@@ -745,13 +747,14 @@ public sealed class BaseSimulationResourceRegistrationTests
                 Assert.Equal("tigersmannheim/sumatra:latest", services["tigers-blue"].Image);
                 Assert.Equal("tigersmannheim/auto-referee:latest", services["autoref-tigers"].Image);
                 var yaml = compose.RenderYaml();
-                var craneReference = "ghcr.io/ibis-ssl/crane:scenario-develop";
+                const string craneReference = "ghcr.io/ibis-ssl/crane:match-20ea45aa78a973d7e7accabe59296f800bfa986c";
                 Assert.Equal(craneReference, services["crane"].Image);
                 Assert.Contains(services["crane"].Command,
                     command => command.EndsWith($" {expectedCraneRecordingArgument}", StringComparison.Ordinal));
                 Assert.Contains(craneReference, yaml);
-                Assert.Contains(Launcher.BuildWindowsMatchPullCommands(Launcher.Options.Parse(["--play-match"])),
-                    command => command.SequenceEqual(new[] { "pull", "--platform", "linux/amd64", craneReference }));
+                var options = Launcher.Options.Parse(["--play-match"]);
+                var pulled = Launcher.BuildWindowsMatchPullCommands(options).Select(cmd => cmd[^1]).ToArray();
+                foreach (var service in new[] { "simulator", "cm4-sim", "crane" }) Assert.Contains(services[service].Image!, pulled);
                 Assert.Contains("--aiBlue", yaml);
                 Assert.Contains("--active", yaml);
                 var blueTrackerMount = Assert.Single(services["tigers-blue"].Mounts,
@@ -778,9 +781,20 @@ public sealed class BaseSimulationResourceRegistrationTests
                 Assert.Contains("/Sumatra/config/moduli/simulation_protocol.xml", yaml);
                 Assert.Contains("/config/moduli/autoreferee.xml", yaml);
                 Assert.Contains("224.5.23.2:11010", yaml);
-                Assert.Contains("feedback_format:=legacy", yaml);
-                Assert.Contains("--feedback-relay-port-base", yaml);
-                Assert.Contains("50800", yaml);
+                Assert.Equal("12400", services["crane"].Environment["CRANE_TARGET_PORT"]);
+                var cm4 = services["cm4-sim"].Command;
+                Assert.Contains(cm4.Zip(cm4.Skip(1)), pair => pair == ("--multicast-if", "127.0.0.1"));
+                Assert.Contains(cm4.Zip(cm4.Skip(1)), pair => pair == ("--feedback-port-base", "50100"));
+                Assert.Contains(cm4.Zip(cm4.Skip(1)), pair => pair == ("--in-port-base", "12400"));
+                Assert.DoesNotContain("--in-port", cm4);
+                Assert.DoesNotContain("--feedback-relay-port-base", cm4);
+                Assert.DoesNotContain("feedback_format:=", yaml);
+                Assert.Equal("port", services["crane"].Environment["CRANE_TRACKER_SOURCE"]);
+                Assert.True(services["crane"].SharesOwnerNamespace);
+                Assert.True(services["simulator"].SharesOwnerNamespace);
+                Assert.False(services["cm4-sim"].SharesOwnerNamespace);
+                var simulator = services["simulator"].Command;
+                Assert.Contains(simulator.Zip(simulator.Skip(1)), pair => pair == ("--ibis-feedback-format", "common"));
                 Assert.Contains("<staticHostname>127.0.0.1</staticHostname>", File.ReadAllText(Path.Combine(fixtureRoot, "sumatra-user.xml")));
                 foreach (var role in new[] { "tigers-blue", "autoref-tigers" })
                 {
@@ -874,6 +888,7 @@ public sealed class BaseSimulationResourceRegistrationTests
             Assert.Equal(CraneTargetAddressSettings.ScriptMountTarget, craneMount.Target);
             Assert.True(craneMount.IsReadOnly);
             var craneEnvironment = await GetResourceEnvironmentAsync(Assert.IsAssignableFrom<IResourceWithEnvironment>(resources.Crane.Resource));
+            Assert.DoesNotContain("CRANE_TRACKER_SOURCE", craneEnvironment.Keys);
             Assert.Equal("cm4-sim", craneEnvironment[CraneTargetAddressSettings.TargetAddressEnvironmentKey]);
             Assert.Equal("cm4-sim", craneEnvironment[CraneTargetAddressSettings.ExpectedResourceEnvironmentKey]);
         }
