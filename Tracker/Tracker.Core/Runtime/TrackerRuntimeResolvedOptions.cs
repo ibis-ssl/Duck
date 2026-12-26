@@ -10,6 +10,9 @@ public class TrackerRuntimeResolvedOptions
     /// </summary>
     public bool Enabled { get; init; }
 
+    /// <summary>ER-Force世界を選んだ場合の明示モデル。nullは通常世界。</summary>
+    public ErForceBallModel? SelectedWorld { get; init; }
+
     /// <summary>
     /// tracker engine に渡す解決済み設定。
     /// </summary>

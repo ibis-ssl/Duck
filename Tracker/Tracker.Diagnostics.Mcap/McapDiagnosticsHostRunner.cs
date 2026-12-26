@@ -72,6 +72,18 @@ public static class McapDiagnosticsHostRunner
 
         if (recordingFailure is not null)
         {
+            if (diagnosticsProvider.MatchLoopPublicationFailedRunId is { } runId)
+            {
+                var recovered = diagnosticsProvider.MatchLoopRecoveryMcapFileName;
+                var retainedPartial = diagnosticsProvider.MatchLoopRetainedPartialFileName;
+                Console.Error.WriteLine(
+                    $"duck_match_loop_finalization=failed run_id={runId} recovery_mcap={recovered ?? "-"} retained_partial={retainedPartial ?? "-"}");
+                if (recovered is not null)
+                {
+                    return;
+                }
+            }
+
             ExceptionDispatchInfo.Capture(recordingFailure).Throw();
         }
     }

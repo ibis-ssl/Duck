@@ -45,6 +45,12 @@ public sealed record DiagnosticsSampleRecord(
         var rawCameraId = snapshot.RawSnapshot.Detection?.CameraId;
         var trackedFrame = snapshot.TrackedSnapshot.LatestFrame;
         var trackedReceivedAt = snapshot.TrackedSnapshot.ReceivedAt?.ToUniversalTime();
+        // Viewer の tracked 値は同じ render tick の公式受信結果を使う。
+        var ownSources = snapshot.ExternalTrackerSnapshots
+            .Where(source => source.SourceRole == "own" && source.Packet.TrackedFrame is not null).ToArray();
+        var own = trackedFrame is null && ownSources.Length == 1 ? ownSources[0] : null;
+        var ownFrame = own?.Packet.TrackedFrame;
+        var ownSummary = own is null ? null : TrackerPacketSnapshotSemanticSummary.FromPacket(own.Packet, own.SourceRole, own.SourceLabel);
         return new DiagnosticsSampleRecord(
             SchemaVersion: CurrentSchemaVersion,
             SampleIndex: sampleIndex,
@@ -52,15 +58,15 @@ public sealed record DiagnosticsSampleRecord(
             SampleKind: DiagnosticsSampleKind,
             RawFrameNumber: rawFrameNumber,
             RawCameraId: rawCameraId,
-            WorldFrameCommitted: trackedFrame is not null,
-            RenderFrameNumber: trackedFrame?.FrameNumber,
+            WorldFrameCommitted: trackedFrame is not null || ownFrame is not null,
+            RenderFrameNumber: trackedFrame?.FrameNumber ?? ownFrame?.FrameNumber,
             RenderTickId: snapshot.RenderTickId,
             RawReceivedAt: snapshot.RawSnapshot.ReceivedAt?.ToUniversalTime(),
-            TrackedReceivedAt: trackedReceivedAt,
-            TrackedFrameNumber: trackedFrame?.FrameNumber,
-            TrackedFrameTimestampNs: trackedFrame?.DataTimestampNs,
+            TrackedReceivedAt: trackedReceivedAt ?? own?.ReceivedAt?.ToUniversalTime(),
+            TrackedFrameNumber: trackedFrame?.FrameNumber ?? ownFrame?.FrameNumber,
+            TrackedFrameTimestampNs: trackedFrame?.DataTimestampNs ?? ownSummary?.TrackedFrameTimestampNs,
             RawSemanticSummary: CreateRawSemanticSummary(snapshot.RawSnapshot),
-            TrackedSemanticSummary: trackedFrame is null ? null : CreateTrackedSemanticSummary(trackedFrame));
+            TrackedSemanticSummary: trackedFrame is null ? ownSummary : CreateTrackedSemanticSummary(trackedFrame));
     }
 
     private static TrackerPacketSnapshotSemanticSummary CreateRawSemanticSummary(VisionPacketSnapshot snapshot)
@@ -92,7 +98,10 @@ public sealed record DiagnosticsSampleRecord(
             Robots: robots);
     }
 
-    private static TrackerPacketSnapshotSemanticSummary CreateTrackedSemanticSummary(TrackerFrame frame)
+    /// <summary>旧録画のローカル追跡フレームの座標と表示情報を復元します。</summary>
+    /// <param name="frame">v1録画の追跡フレーム。</param>
+    /// <returns>ボールとロボットの座標・識別情報。</returns>
+    internal static TrackerPacketSnapshotSemanticSummary CreateTrackedSemanticSummary(TrackerFrame frame)
     {
         var balls = frame.Balls
             .Select((ball, index) => new TrackerPacketSnapshotBallSummary(
@@ -198,7 +207,7 @@ public static class DiagnosticsSampleLogReader
 /// <summary>
 /// CaptureOn session folder の diagnostics sample sidecar JSONL へ diagnostics sample tick を追記する。
 /// </summary>
-public sealed class DiagnosticsSampleLogWriter : IDisposable
+public sealed class DiagnosticsSampleLogWriter : IDisposable, Tracker.DebugHost.Capture.ISampleCaptureInput
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -254,9 +263,15 @@ public sealed class DiagnosticsSampleLogWriter : IDisposable
         }
     }
 
-    /// <summary>
-    /// fixed read-side snapshot を diagnostics sample sidecar に 1 record 追記する。
-    /// </summary>
+    /// <summary>旧形式の標本記録を停止します。</summary>
+    void Tracker.DebugHost.Capture.ISampleCaptureInput.CaptureOff() => Stop();
+
+    /// <summary>採取した画面標本を旧形式の記録へ渡します。</summary>
+    /// <param name="acquire">同じ描画時点の標本を取得する処理。</param>
+    void Tracker.DebugHost.Capture.ISampleCaptureInput.CaptureSample(Func<VisionLiveDisplayRenderSnapshot> acquire) => CaptureSample(acquire());
+
+    /// <summary>診断標本を旧形式の標本ファイルに1件追記します。</summary>
+    /// <param name="snapshot">採取時の表示標本。</param>
     public void CaptureSample(VisionLiveDisplayRenderSnapshot snapshot)
     {
         if (!session.Enabled)

@@ -219,7 +219,7 @@
 
 ### `TrackerCoordinator`
 
-`Tracker.Core` 側の実行時の責務境界として置く。RuntimeHost は `RuntimeHostOperationLoop` から、DebugHost は `VisionReceiverService` から `TrackerCoordinator.ProcessPacket` を呼び、UI に依存しない共通の追跡処理を利用する。
+`Tracker.Core` 側の実行時の責務境界として置く。製品の追跡は [RuntimeHost の ER-Force 周期世界](../../RuntimeHost/tracker-publication-modes.md#追跡世界の選択) に統一する。DebugHost は公式追跡パケットと生 Vision の受信・表示に用いる。下記の通常世界の役割と処理規則は過去形式の互換性と研究用の契約である。
 
 役割:
 
@@ -235,7 +235,7 @@
 - `UdpTrackerPacketPublisher` は、UI に依存しない送信処理として `Tracker.Core` に置いてよい
 - `Tracker.Core` の実行時処理のソースコードは `Tracker.DebugHost`、Blazor、診断処理やキャプチャーの書き込み・読み取り処理、`VisionPacketCaptureSession`、`TrackerRenderSnapshot`、`TrackerPacketSnapshotLog`、`TrackerSnapshotAlignmentLog` を参照しない
 - 診断ファイルの保存、render snapshot の記録、対応付けの記録、キャプチャーに属する補助ファイルのファイルパスへの依存は、DebugHost 側の別処理として扱う。これらを `Tracker.Core` の周期処理へ入れない
-- DebugHost の `VisionReceiverService` は、UDP のデコード、未加工入力の状態保存、キャプチャーの後に、`Tracker.Core` の `TrackerCoordinator.ProcessPacket` を呼ぶ接続用の処理とする
+- DebugHost の `VisionReceiverService` は UDP のデコード、未加工入力の状態保存、キャプチャーを担当する。製品では RuntimeHost を追跡計算の入口とする。
 - DebugHost の診断設定の解決結果は `TrackerResolvedOptions` に残せるが、`Tracker.Core` の周期処理が必要とする設定は `TrackerRuntimeResolvedOptions` として、`Tracker.Core` に置ける構造に分離する
 
 処理規則:
@@ -259,7 +259,7 @@
 
 ### `TrackedSnapshotStore`
 
-`Tracker.Core` 側の実行時の状態を読み取るための保存先とする。DebugHost の UI と RuntimeHost の診断処理は、この保存先を介して最新の追跡フレーム、適用中の設定プロファイル、送信統計を読む。
+`Tracker.Core` 側の実行時の状態を読み取るための保存先とする。従来は DebugHost の UI と RuntimeHost の診断処理が参照した。現在の RuntimeHost は公式周期結果を保存し、DebugHost は受信した公式パケットと生 Vision の状態を参照する。
 
 最低限の内容:
 
@@ -269,9 +269,27 @@
 - 送信成功回数 / 失敗回数
 - 設定プロファイルの切り替え直後に追跡結果が未確定であることを表す空の状態
 
-実行時の設定プロファイルの選択操作の UI 規則:
+過去のローカル追跡 UI の契約（互換試験・研究用）:
 
 - 追跡結果の詳細表示領域は、適用中の設定名の表示と、設定プロファイルの切り替えを要求する操作部を持つ
 - 適用中の設定プロファイルの表示には、`TrackedSnapshotStore.ActiveProfileName` の値を使う
 - 設定プロファイルの候補一覧は `TrackerOptions.Profiles` から作り、空なら現在の適用中の設定プロファイル 1 件だけを操作できない状態で表示する
 - 設定プロファイルの切り替え要求 UI は `ProfileSwitched` 直後に最新の追跡フレームが消去されても操作不能にならないよう、追跡結果の有無とは独立して描画する
+
+## ER-Force周期世界を選択した場合
+
+[ER-Force周期世界](../../RuntimeHost/tracker-publication-modes.md#追跡世界の選択)では、既存の公式 `TrackerWrapperPacket` を製品の公開値の容器とする。過去の通常世界における `TrackerFrame` と `TrackerUpdateResult` は保存済み記録の読取契約を保つ。ER-Force世界の内部候補にない可視性・品質・見えた時刻・旧方式のキック通知を埋めて通常 `TrackerFrame` に見せる必要はない。
+
+選択周期結果は、世界確定時刻（内部復元時計・公開時計を区別）、frame番号、適用プロファイル、リセット世代、公式パケットと送信の結果を含む小さな値スナップショットとする。既存 `ErForceBallComparisonOutput.CreatePacket` の1周期の確定結果を公式形式へ変換し、凍結した同一protobuf payloadを既存UDP送信・公開状態・録画の独立した各境界へ渡す。既存publisherのvoid Publishは送信無効でも正常復帰するため、選択側は確定した実効送信設定を同じ調停境界で参照する。無効なら送信を呼ばず `UdpDisabled`、有効で同期Publishが正常復帰なら `Sent`（送信先の受信確認は含まない）、例外なら `SendFailed` を記録する。無効/失敗でも同じ確定decode値・payloadを状態と周期録画に残し、次周期に再送しない。世代検査で抑止された周期は `SuppressedByReset` として確定公開payloadなしとし、未確定・処理停止と区別する。状態・録画は送信成功に依存しない。現在の通常publisher契約を変えず、同じ型の書き換えを防ぐ。単位変換は出力境界で一度だけ行う。
+
+| 項目 | ER-Force選択時の意味 |
+|---|---|
+| 球 | 元版の単一主球。副球・旧方式主球は混在させない。真の有限原点は存在する球であり、空リストと区別する。非有限成分・負高さは比較内部に保持して診断に分類し、当該球は出力リストに入れない。 |
+| 機体 | 同一世界の選択候補、青→黄・番号昇順。ID・位置・速度・向き・角速度が有限な機体だけを出力する。 |
+| 可視性・品質 | 固定元の公式出力では可視性フィールドは未設定。0や1として生成せず、protoのpresenceにより「未提供」を区別する。元版の内部候補信頼度は公開品質値・可視性と同義にしない。表示や要約が必要な場合も未設定を未知値として保持し、存在の判定に使わない。従来方式の既存可視性閾値は重ねて使わない。 |
+| 検知能力 | `DetectFlyingBalls` のみ。通常方式の副球検知・キック検知能力、旧方式の接触・場外・キック通知を公称しない。 |
+| 送信 | `SourceName`、UUID、送信先は既存設定を使用する。frame番号・公開時刻はプロセス内で単調。既に送った周期結果を再送しない。 |
+
+`TrackedSnapshotStore` には従来の受信確定 `LatestFrame` と用途が異なる「選択周期公開結果」を追加する（過去記録の読取互換を保持する）。製品では通常世界の `LatestFrame` を生成・混在させず、最新選択周期結果を `RuntimeVisionDiagnosticsHttpService` の最新番号・球数・機体数・更新時刻・モード・世代・障害/過負荷表示の根拠とする。選択状態の未確定・停止・リセット時は最新結果の有効性を世代で明示し、旧結果を現在値として表示しない。送信済み空リストとUDP未送信は外部受信側で異なる入力である。旧Tracker保持/タイムアウトについては受信側の契約に従い、内部の非有限除外・世代抑止だけでCrane側の旧状態が消えるとは保証しない。真の原点・空球リスト・未送信・可視性未設定を外部wire fixtureで別々に検査する。外部表示が公式パケットから可視性を参照する場合もpresenceを保持して位置の有無と未知の可視性を区別する。初版は新規GUIを作らず既存の外部表示とheadless診断の必要な箇所を対象とする。
+
+受信・制御通知は実際に適用したGeometryリセット、設定状態を表すものだけを返す。旧方式の `WorldFrameCommitted` や接触・キック・場外を周期結果に付け替えず、選択の周期公開結果は専用の返却口を使用する。既存 `ITrackerObserver` の通常世界の契約は維持する。選択録画は[選択周期世界の録画](../../DebugHost/match-recording-design.md#er-force周期世界を選択した録画)で、受信・制御結果と周期結果を別々に表す。選択状態から内部座標、外部公式パケット、表示、録画したバイトが対応することを検証する。

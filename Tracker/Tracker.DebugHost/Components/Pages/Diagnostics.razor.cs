@@ -73,7 +73,9 @@ public partial class Diagnostics : IDisposable
     private bool IsMcapSelected => selectedLogPath is not null &&
         string.Equals(Path.GetExtension(selectedLogPath), ".mcap", StringComparison.OrdinalIgnoreCase);
 
-    private string? McapEntrySummary => IsMcapSelected && snapshot is { Error: null } current
+    /// <summary>通常診断MCAPの表示行数と省略・除外件数を示します。</summary>
+    /// <value>手動録画の再生や読み取り失敗では null。</value>
+    private string? McapEntrySummary => IsMcapSelected && snapshot is { Error: null, Capture: null } current
         ? $"Displayed: {entries.Count}; Skipped: {current.SkippedLineCount}; Omitted by display limit: {current.OmittedEntryCount}."
             + (current.OmittedEntryCount > 0 ? " Omitted entries remain in the original MCAP file." : "")
         : null;
@@ -140,6 +142,7 @@ public partial class Diagnostics : IDisposable
     // log 選択時は entry、profile metadata、render snapshot index、選択 snapshot を同じ log に同期する。
     private void LoadSelectedFile()
     {
+        isProfileSettingsModalOpen = false;
         if (selectedLogPath is null)
         {
             snapshot = null;

@@ -7,6 +7,7 @@ src/SslProto/src/external/ssl-simulation-protocol/LICENSE
 src/Testing/Duck.Testing.Diagnostics/Duck.Testing.Diagnostics.csproj
 src/Tracker/Tracker.Core/Tracker.Core.csproj
 src/Tracker/Tracker.Diagnostics.Mcap/FoxgloveLog.schema.json
+src/Tracker/Tracker.Diagnostics.Mcap/MatchLoopDiagnostic.schema.json
 src/Tracker/Tracker.Diagnostics.Mcap/Tracker.Diagnostics.Mcap.csproj
 src/Tracker/Tracker.RuntimeHost/Dockerfile
 src/Tracker/Tracker.RuntimeHost/Dockerfile.source

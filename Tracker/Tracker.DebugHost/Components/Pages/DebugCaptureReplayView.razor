@@ -1,0 +1,184 @@
+@using System.Text.Json
+@using Tracker.DebugHost.Capture
+@using Tracker.DebugHost.Tracking
+@implements IDisposable
+
+<section class="capture-replay" aria-label="録画の再生">
+    <h2>DebugHost 録画</h2>
+    <details open>
+        <summary>Settings：@Value("appliedProfile")（録画時）</summary>
+        <p>この録画の再生にだけ使います。再生先の設定や通信先は変わりません。</p>
+        <dl>
+            <dt>受信プロファイル</dt><dd>@Value("appliedProfile")</dd>
+            <dt>採取間隔</dt><dd>@Value("sampleIntervalMilliseconds") ms</dd>
+            <dt>ボール比較の上限</dt><dd>@Recording.BallGate m</dd>
+        </dl>
+        @foreach (var (name, label) in SettingsSections.Where(s => Recording.Settings.TryGetProperty(s.Key, out _)))
+        {
+            <details><summary>@label</summary>
+                @if (name == "externalTrackerSettings" && Value(name).ValueKind == JsonValueKind.Null) { <p>配信元から未提供</p> }
+                else { <pre>@JsonSerializer.Serialize(Value(name), Pretty)</pre> }
+            </details>
+        }
+    </details>
+
+    @if (Recording.Samples.Count == 0)
+    {
+        <p role="status">標本なし</p>
+    }
+    else
+    {
+        var current = Recording.Samples[index];
+        var observation = current.Observation;
+        <h3>診断標本 @(index + 1) / @Recording.Samples.Count</h3>
+        <button @onclick="Previous" disabled="@(index == 0)">前へ</button>
+        <button @onclick="PlayOrPauseAsync" disabled="@(Recording.Samples.Count < 2)">@(playback is null ? "再生" : "一時停止")</button>
+        <button @onclick="Next" disabled="@(index == Recording.Samples.Count - 1)">次へ</button>
+        <input aria-label="診断標本" type="range" min="0" max="@(Recording.Samples.Count - 1)"
+               value="@index" @oninput="Seek" />
+        <p>標本 #@observation.SampleIndex · @observation.SampleReceivedAt.ToString("O")</p>
+        <label>表示元
+            <select aria-label="表示元" @bind="selectedSource">
+                <option value="vision">Vision</option>
+                @if (!Recording.Settings.TryGetProperty("settingsScope", out _)) { <option value="own">録画内の旧ローカル追跡</option> }
+                else if (observation.TrackedSemanticSummary is { } tracked)
+                {
+                    <option value="own">自チーム表示標本：@tracked.SourceName（@tracked.SourceLabel / UUID: @tracked.SourceUuid）</option>
+                }
+                else if (selectedSource == "own")
+                {
+                    <option value="own">自チーム表示標本（この標本には記録なし）</option>
+                }
+                @if (selectedSource is not ("own" or "vision") && !current.Sources.Any(s => s.SelectionKey == selectedSource))
+                {
+                    <option value="@selectedSource">前の表示元（この標本には記録なし）</option>
+                }
+                @foreach (var source in current.Sources)
+                {
+                    <option value="@source.SelectionKey">@source.DisplayName</option>
+                }
+            </select>
+        </label>
+        var summary = selectedSource switch
+        {
+            "vision" => observation.RawSemanticSummary,
+            "own" => observation.TrackedSemanticSummary,
+            _ => current.Sources.FirstOrDefault(s => s.SelectionKey == selectedSource)?.Packet?.Summary
+        };
+        @if (summary is null)
+        {
+            <p>この標本に対応する表示元の記録なし</p>
+        }
+        else
+        {
+            <p>フレーム #@summary.TrackedFrameNumber · ボール @summary.Balls.Count 個 · ロボット @summary.Robots.Count 台</p>
+            @if (current.Geometry?.Field is not null)
+            {
+                <VisionFieldCanvas Geometry="current.Geometry" Balls="DiagnosticsFieldViewFactory.CreateTrackerSourceBalls(summary)"
+                    RobotsYellow="DiagnosticsFieldViewFactory.CreateTrackerSourceYellowRobots(summary)"
+                    RobotsBlue="DiagnosticsFieldViewFactory.CreateTrackerSourceBlueRobots(summary)" />
+            }
+            else { <p>フィールド形状の記録なし</p> }
+            <details><summary>座標（mm）</summary>
+                <table><thead><tr><th>対象</th><th>X</th><th>Y</th></tr></thead>
+                <tbody>
+                    @foreach (var ball in summary.Balls) { <tr><td>ボール #@ball.Index</td><td>@ball.XMm</td><td>@ball.YMm</td></tr> }
+                    @foreach (var robot in summary.Robots) { <tr><td>@robot.Team #@robot.RobotId</td><td>@robot.XMm</td><td>@robot.YMm</td></tr> }
+                </tbody></table>
+            </details>
+        }
+        var ownFrames = current.Sources.Where(s => s.Packet?.Frame is not null && s.Packet.Summary.SourceRole == "own").Take(2).ToArray();
+        var ownFrame = ownFrames.Length == 1 ? ownFrames[0].Packet!.Frame : null;
+        <h4>外部の追跡結果との対応</h4>
+        @if (current.Sources.Count == 0) { <p>比較元なし</p> }
+        @foreach (var source in current.Sources)
+        {
+            <p>@source.DisplayName：
+                @if (source.Sequence is not int sequence) { <span>対応なし</span> }
+                else
+                {
+                    <span>記録 #@sequence、時刻差 @TimeSpan.FromTicks(source.DeltaTicks!.Value).TotalMilliseconds ms</span>
+                    @if (source.Packet?.Frame is { } external && source.Packet.Summary.SourceRole != "own" && (current.Frame is not null || ownFrame is not null))
+                    {
+                        var difference = current.Frame is { } legacy
+                            ? TrackerDifferenceCalculator.Calculate(legacy, external, Recording.BallGate)
+                            : TrackerDifferenceCalculator.Calculate(ownFrame!, external, Recording.BallGate);
+                        <span> · 対応ボール @difference.Balls.Matches.Count 個（@Recording.BallGate m 以内）</span>
+                    }
+                }
+            </p>
+        }
+    }
+</section>
+
+@code {
+    /// <summary>設定と全標本の整合性を検査した、選択中の単一録画です。</summary>
+    /// <value>親の診断ページが必ず指定する再生データです。現在の追跡設定には書き戻しません。</value>
+    [Parameter, EditorRequired] public DebugCaptureReplay Recording { get; set; } = null!;
+    private static readonly JsonSerializerOptions Pretty = new() { WriteIndented = true };
+    private static readonly (string Key, string Label)[] SettingsSections = [
+        ("externalTrackerSettings", "外部トラッカーの計算設定"), ("ownSource", "自チーム配信元の識別"), ("filePrefix", "録画名の接頭辞"), ("profiles", "旧録画のプロファイル定義"), ("runtimeOverrides", "適用した上書き"), ("engine", "適用したエンジン設定"),
+        ("effective", "実効しきい値"), ("observationRegion", "観測領域（null は全域）"), ("units", "単位"),
+        ("trackingEnabled", "追跡の有効状態"), ("visionReceiveEnabled", "Vision 受信の有効状態"),
+        ("visionReceive", "録画時の Vision 受信先"), ("trackerReceiveEnabled", "外部追跡受信の有効状態"),
+        ("trackerReceive", "録画時の外部追跡受信先"), ("publish", "録画時の配信設定")
+    ];
+    /// <summary>録画内の設定値を取得します。</summary>
+    /// <param name="key">録画設定の項目名。</param>
+    /// <returns>記録された設定値。</returns>
+    private JsonElement Value(string key) => Recording.Settings.GetProperty(key);
+    private string selectedSource = "vision";
+    private int index;
+    private CancellationTokenSource? playback;
+
+    /// <summary>再生を止めて直前の標本へ移ります。</summary>
+    private void Previous()
+    {
+        if (index <= 0) return;
+        Stop();
+        index--;
+    }
+
+    /// <summary>再生を止めて直後の標本へ移ります。</summary>
+    private void Next()
+    {
+        if (index >= Recording.Samples.Count - 1) return;
+        Stop();
+        index++;
+    }
+    /// <summary>スライダーで指定した標本へ移ります。</summary>
+    /// <param name="e">変更された標本番号を含むイベント。</param>
+    private void Seek(ChangeEventArgs e)
+    {
+        Stop();
+        if (int.TryParse(e.Value?.ToString(), out var n)) index = Math.Clamp(n, 0, Recording.Samples.Count - 1);
+    }
+
+    /// <summary>記録した標本の時刻差で再生を進め、再度選ぶと一時停止します。</summary>
+    /// <returns>再生が停止または完了するまで待機する処理。</returns>
+    private async Task PlayOrPauseAsync()
+    {
+        if (playback is not null) { Stop(); return; }
+        if (index == Recording.Samples.Count - 1) index = 0;
+        using var playing = new CancellationTokenSource();
+        playback = playing;
+        try
+        {
+            while (index < Recording.Samples.Count - 1)
+            {
+                var delta = Recording.Samples[index + 1].Observation.SampleReceivedAt - Recording.Samples[index].Observation.SampleReceivedAt;
+                await Task.Delay(TimeSpan.FromMilliseconds(Math.Clamp(delta.TotalMilliseconds, 1, int.MaxValue)), playing.Token);
+                playing.Token.ThrowIfCancellationRequested();
+                index++;
+                StateHasChanged();
+            }
+        }
+        catch (OperationCanceledException) when (playing.IsCancellationRequested) { }
+        finally { if (playback == playing) playback = null; }
+    }
+
+    /// <summary>現在の標本再生を停止し、再生中の状態を解除します。</summary>
+    private void Stop() { playback?.Cancel(); playback = null; }
+    /// <summary>録画切り替え時に、前の録画の再生を停止します。</summary>
+    public void Dispose() => Stop();
+}

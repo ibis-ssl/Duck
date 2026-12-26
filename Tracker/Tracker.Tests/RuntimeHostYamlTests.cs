@@ -20,9 +20,9 @@ public sealed class RuntimeHostYamlTests : IDisposable
 {
     private readonly DirectoryInfo root = Directory.CreateTempSubdirectory("duck-yaml-");
 
-    /// <summary>従来の値を維持し、全プロファイルがカメラ受信ごとの出力を有効にすることを確認します。</summary>
+    /// <summary>配信先・識別子・寸法条件を維持し、全プロファイルのER-Force球モデルを確認します。</summary>
     [Fact]
-    public async Task ShippedYamlPreservesLegacyValuesAndEnablesCameraUpdatesInAllProfiles()
+    public async Task ShippedYamlPreservesNetworkAndGeometryAndDefinesPhysicalModels()
     {
         var repo = new DirectoryInfo(AppContext.BaseDirectory);
         while (repo != null && !File.Exists(Path.Combine(repo.FullName, "Duck.slnx")))
@@ -34,7 +34,10 @@ public sealed class RuntimeHostYamlTests : IDisposable
             Path.Combine(repo.FullName, "tools", "Tracker.Performance", "runtimehost-baseline.json")).Build();
         var builder = await CreateBuilderAsync([]);
         var yaml = Assert.Single(((IConfigurationRoot)builder.Configuration).Providers.OfType<RuntimeHostYaml>());
-        foreach (var (key, expected) in baseline.AsEnumerable().Where(pair => pair.Value != null))
+        foreach (var (key, expected) in baseline.AsEnumerable().Where(pair => pair.Value != null
+            && (!pair.Key.StartsWith("Tracker:Profiles:", StringComparison.Ordinal)
+                || pair.Key.Contains(":Publish:", StringComparison.Ordinal)
+                || pair.Key.Contains(":Engine:GeometryReset", StringComparison.Ordinal))))
         {
             Assert.True(yaml.TryGet(key, out var actual), key);
             if (double.TryParse(expected, NumberStyles.Float, CultureInfo.InvariantCulture, out var number))
@@ -49,22 +52,16 @@ public sealed class RuntimeHostYamlTests : IDisposable
             Assert.Equal("appsettings.yaml", Path.GetFileName(yaml.Origin(key).File));
         }
 
-        Assert.Equal("Periodic", builder.Configuration["RuntimeHost:PublicationMode"]);
+        Assert.Null(builder.Configuration["RuntimeHost:PublicationMode"]);
+        Assert.Null(builder.Configuration["RuntimeHost:TrackingWorld"]);
         foreach (var profile in new[] { "sim", "default", "fast" })
         {
-            static string Resolve(IConfiguration config, string name)
-            {
-                var options = config.GetSection("Tracker").Get<RuntimeTrackerOptions>()!;
-                return JsonSerializer.Serialize(RuntimeTrackerConfigurationResolver.Resolve(
-                    new RuntimeTrackerOptions
-                    {
-                        ActiveProfileName = name, Profiles = options.Profiles, SourceName = options.SourceName,
-                        Uuid = options.Uuid, Enabled = options.Enabled, PublishUdp = options.PublishUdp
-                    }));
-            }
-            Assert.Equal(Resolve(baseline, profile), Resolve(builder.Configuration, profile));
-            var key = $"Tracker:Profiles:{profile}:Engine:PublishOnCameraArrival";
-            Assert.True(builder.Configuration.GetValue<bool>(key));
+            builder.Configuration["Tracker:ActiveProfileName"] = profile;
+            var options = builder.Configuration.GetSection("Tracker").Get<RuntimeTrackerOptions>()!;
+            var resolved = RuntimeTrackerConfigurationResolver.Resolve(options);
+            Assert.Equal(profile == "sim" ? new ErForceBallModel(.35,.71,.57) : new ErForceBallModel(.26,.69,.43), resolved.SelectedWorld);
+            Assert.Null(builder.Configuration[$"Tracker:Profiles:{profile}:Engine:PublishOnCameraArrival"]);
+            Assert.Empty(builder.Configuration.GetSection($"Tracker:Profiles:{profile}:BallTracker").GetChildren());
         }
     }
 
@@ -81,7 +78,7 @@ public sealed class RuntimeHostYamlTests : IDisposable
         {
             config["Profiles:custom:Engine:PublishOnCameraArrival"] = value;
         }
-        var runtime = RuntimeTrackerConfigurationResolver.Resolve(config.Get<RuntimeTrackerOptions>()!);
+        var runtime = RuntimeTrackerConfigurationResolver.ResolveHistorical(config.Get<RuntimeTrackerOptions>()!);
         var debug = TrackerConfigurationResolver.Resolve(config.Get<TrackerOptions>()!);
         Assert.Equal(expected, runtime.EngineSettings.PublishOnCameraArrival);
         Assert.Equal(expected, debug.EngineSettings.PublishOnCameraArrival);
@@ -155,7 +152,7 @@ public sealed class RuntimeHostYamlTests : IDisposable
             var config = (IConfigurationRoot)builder.Configuration;
             var tracker = RuntimeTrackerConfigurationResolver.Resolve(config.GetSection("Tracker").Get<RuntimeTrackerOptions>()!);
             Assert.Equal("sim", tracker.EngineSettings.ProfileName);
-            Assert.Equal(10_000_000, tracker.EngineSettings.ReorderWindowNs);
+            Assert.Equal(new ErForceBallModel(.35,.71,.57), tracker.SelectedWorld);
             Assert.Equal(11010, tracker.PublisherOptions.Port);
             Assert.False(tracker.PublisherOptions.PublishUdp);
             var receive = config.GetSection("Tracker:Receive").Get<RuntimeTrackerReceiveOptions>()!;
@@ -211,6 +208,77 @@ public sealed class RuntimeHostYamlTests : IDisposable
         {
             Assert.Equal("FileCountExceeded", error.Message);
         }
+    }
+
+    /// <summary>モデル未指定と、明示したモデルの空・不足・正常入力を区別する。</summary>
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("{}", false)]
+    [InlineData("{ RollingDeceleration: 0.26 }", false)]
+    [InlineData("{ RollingDeceleration: 0.26, XyDamping: 0.69, ZDamping: 0.43 }", true)]
+    [InlineData("{ RollingDeceleration: 0, XyDamping: 0, ZDamping: 0 }", true)]
+    [InlineData("{ RollingDeceleration: 0.26, XyDamping: 0.69, ZDamping: 0.43, Unknown: 1 }", false)]
+    public async Task ExplicitBallModelRequiresAllThreeScalarCoefficients(string? model, bool valid)
+    {
+        var profile = model is null ? "{}" : $"{{ ErForceBallModel: {model} }}";
+        Write("appsettings.yaml", $$"""
+            version: 1
+            instances:
+              - name: tracker
+                kind: duck.runtime
+                settings:
+                  Tracker:
+                    PublishUdp: false
+                    Profiles:
+                      default: {{profile}}
+            """);
+        if (!valid)
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() => CreateBuilderAsync([]));
+            return;
+        }
+
+        var builder = await CreateBuilderAsync([]);
+        builder.Services.AddRuntimeHost(builder.Configuration);
+        using var provider = builder.Services.BuildServiceProvider();
+        var expected = model?.Contains("ZDamping: 0 }", StringComparison.Ordinal) == true
+            ? new ErForceBallModel(0, 0, 0) : new ErForceBallModel(.26, .69, .43);
+        Assert.Equal(expected, provider.GetRequiredService<TrackerRuntimeResolvedOptions>().SelectedWorld);
+    }
+
+    /// <summary>合成後のモデル形状を検査して無視される引数や枝を拒否する。</summary>
+    [Theory]
+    [InlineData("=", false)]
+    [InlineData("=foo", false)]
+    [InlineData(":Unknown=1", false)]
+    [InlineData(":XyDamping:Nested=1", false)]
+    [InlineData(":XyDamping=0.5", true)]
+    public async Task ExplicitModelOverrideRequiresScalarCoefficient(string suffix, bool valid)
+    {
+        Write("appsettings.yaml", """
+            version: 1
+            instances:
+              - name: tracker
+                kind: duck.runtime
+                settings:
+                  Tracker:
+                    PublishUdp: false
+                    Profiles:
+                      default:
+                        ErForceBallModel: { RollingDeceleration: 0.26, XyDamping: 0.69, ZDamping: 0.43 }
+            """);
+        string[] args = ["--Tracker:Profiles:default:ErForceBallModel" + suffix];
+        if (!valid)
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() => CreateBuilderAsync(args));
+            return;
+        }
+
+        var builder = await CreateBuilderAsync(args);
+        builder.Services.AddRuntimeHost(builder.Configuration);
+        using var provider = builder.Services.BuildServiceProvider();
+        Assert.Equal(new ErForceBallModel(.26, .5, .43),
+            provider.GetRequiredService<TrackerRuntimeResolvedOptions>().SelectedWorld);
     }
 
     /// <summary>観測領域に欠落、余分な座標、型違い、非有限値、逆転があれば起動の前に拒否する。</summary>
