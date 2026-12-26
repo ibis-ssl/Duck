@@ -140,7 +140,8 @@ public sealed class HostDiagnosticsCompositionTests
     {
         var diagnostics = new RuntimeVisionReceiverDiagnostics();
         var store = new Tracker.Core.TrackedSnapshotStore("sim");
-        store.RecordPublishSuccess();
+        var sentAt = DateTimeOffset.UtcNow;
+        store.RecordPublishSuccess(42, sentAt);
         store.RecordPublishFailure();
 
         var output = RuntimeVisionDiagnosticsHttpService.GetHealth(
@@ -150,6 +151,17 @@ public sealed class HostDiagnosticsCompositionTests
         Assert.Equal("sim", output.ActiveProfileName);
         Assert.Equal(1, output.PublishSuccessCount);
         Assert.Equal(1, output.PublishFailureCount);
+        Assert.Null(output.LatestFrameNumber);
+        Assert.Equal(42u, output.LatestPublishedFrameNumber);
+        Assert.Equal(sentAt, output.LastPublishedAt);
+
+        store.ClearLatestFrame();
+        output = RuntimeVisionDiagnosticsHttpService.GetHealth(
+            diagnostics, Config(container: false), trackerSnapshotStore: store).Response.TrackerOutput;
+        Assert.NotNull(output);
+        Assert.Null(output.LatestPublishedFrameNumber);
+        Assert.Null(output.LastPublishedAt);
+        Assert.Equal(1, output.PublishSuccessCount);
     }
 
     /// <summary>Tracker 受信 health が observer 無効と観測欠落を区別することを確認します。</summary>

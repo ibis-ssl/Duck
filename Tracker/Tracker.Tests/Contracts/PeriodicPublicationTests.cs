@@ -1,4 +1,6 @@
 using Google.Protobuf;
+using System.Net;
+using System.Net.Sockets;
 using Tracker.Core;
 using static Tracker.Tests.Contracts.TrackerContractTestData;
 
@@ -10,8 +12,90 @@ public sealed partial class PeriodicPublicationTests
     private sealed class Sink : ITrackerPacketPublisher
     {
         internal List<TrackedFrame> Frames { get; } = [];
+        internal bool Fail { get; set; }
         public void ApplyConfiguration(TrackerPublisherOptions options) { }
-        public void Publish(TrackerWrapperPacket packet) => Frames.Add(TrackerWrapperPacket.Parser.ParseFrom(packet.ToByteArray()).TrackedFrame);
+        public void Publish(TrackerWrapperPacket packet)
+        {
+            if (Fail) throw new InvalidOperationException("test publication failure");
+            Frames.Add(TrackerWrapperPacket.Parser.ParseFrom(packet.ToByteArray()).TrackedFrame);
+        }
+    }
+
+    /// <summary>成功しなかった周期配信で診断上の送信番号や時刻を進めない。</summary>
+    [Fact]
+    public void FailedPublicationDoesNotAdvanceSuccessfulWireEvidence()
+    {
+        var (coordinator, sink, store, clock) = Create(true);
+        var time = Receive(10);
+        clock.At(time);
+        coordinator.ProcessPacket(CreateDetectionPacket(0, 0, [CreateBall(100)], [CreateRobot(8, 10)],
+            captureTimeSeconds: 10, sentTimeSeconds: 10.02), time);
+        coordinator.PublishPeriodic();
+        var before = store.GetSnapshot();
+        Assert.Equal(Assert.Single(sink.Frames).FrameNumber, before.LatestPublishedFrameNumber);
+        sink.Fail = true;
+        clock.At(Receive(10.1));
+        coordinator.PublishPeriodic();
+        var failed = store.GetSnapshot();
+        Assert.Equal(before.LatestPublishedFrameNumber, failed.LatestPublishedFrameNumber);
+        Assert.Equal(before.LastPublishedAt, failed.LastPublishedAt);
+        Assert.Equal(before.PublishSuccessCount, failed.PublishSuccessCount);
+        Assert.Equal(before.PublishFailureCount + 1, failed.PublishFailureCount);
+        sink.Fail = false;
+        clock.At(Receive(10.2));
+        coordinator.PublishPeriodic();
+        Assert.Equal(sink.Frames[^1].FrameNumber, store.GetSnapshot().LatestPublishedFrameNumber);
+        Assert.Equal(clock.GetUtcNow(), store.GetSnapshot().LastPublishedAt);
+    }
+
+    /// <summary>UDP 受信が成立した場合だけ送信済み番号を記録し、送信を無効化しても観測は確定する。</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task SuccessfulWireEvidenceRequiresEnabledUdp(bool periodic, bool enabled)
+    {
+        using var receiver = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var publisherOptions = new TrackerPublisherOptions
+        {
+            PublishUdp = enabled,
+            MulticastAddress = IPAddress.Loopback.ToString(),
+            Port = ((IPEndPoint)receiver.Client.LocalEndPoint!).Port,
+        };
+        using var publisher = new UdpTrackerPacketPublisher(publisherOptions);
+        var store = new TrackedSnapshotStore("sim");
+        var clock = new Clock();
+        var options = new TrackerRuntimeResolvedOptions
+        {
+            Enabled = true,
+            EngineSettings = new() { PublishOnCameraArrival = true, ReorderWindowNs = 10_000_000, MergeWindowNs = 20_000_000 },
+            PublisherOptions = publisherOptions,
+        };
+        var coordinator = new TrackerCoordinator(new TrackerEngine(), new("ibis", "ibis"), options, store, publisher, [], periodic, clock);
+        var time = Receive(10);
+        clock.At(time);
+        coordinator.ProcessPacket(CreateDetectionPacket(0, 0, [CreateBall(100)], [CreateRobot(8, 10)],
+            captureTimeSeconds: 10, sentTimeSeconds: 10.02), time);
+        coordinator.PublishPeriodic();
+        var snapshot = store.GetSnapshot();
+        Assert.NotNull(snapshot.LatestFrame);
+        Assert.Equal(0, snapshot.PublishFailureCount);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(enabled ? 2 : 0.1));
+        if (!enabled)
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await receiver.ReceiveAsync(timeout.Token));
+            Assert.Equal(1, snapshot.PublishSuccessCount);
+            Assert.Null(snapshot.LatestPublishedFrameNumber);
+            Assert.Null(snapshot.LastPublishedAt);
+            return;
+        }
+        var datagram = await receiver.ReceiveAsync(timeout.Token);
+        var packet = TrackerWrapperPacket.Parser.ParseFrom(datagram.Buffer);
+        Assert.Equal("ibis", packet.SourceName);
+        Assert.Equal(1, snapshot.PublishSuccessCount);
+        Assert.Equal(packet.TrackedFrame.FrameNumber, snapshot.LatestPublishedFrameNumber);
+        Assert.Equal(clock.GetUtcNow(), snapshot.LastPublishedAt);
     }
 
     private sealed class Clock : TimeProvider
@@ -85,6 +169,10 @@ public sealed partial class PeriodicPublicationTests
         Assert.Empty(periodic.Output.Frames[17].Robots);
         Assert.Empty(periodic.Output.Frames[17].Balls);
         Assert.Same(reference, periodic.Store.GetSnapshot().LatestFrame);
+        Assert.Equal(periodic.Output.Frames[^1].FrameNumber, periodic.Store.GetSnapshot().LatestPublishedFrameNumber);
+        Assert.NotEqual(reference.FrameNumber, periodic.Store.GetSnapshot().LatestPublishedFrameNumber);
+        Assert.Equal(periodic.Clock.GetUtcNow(), periodic.Store.GetSnapshot().LastPublishedAt);
+        Assert.Equal(arrival.Output.Frames[^1].FrameNumber, arrival.Store.GetSnapshot().LatestPublishedFrameNumber);
         for (uint i = 0; i < 8; i++)
         {
             var t = 11.5 + i * .02;

@@ -1,3 +1,5 @@
+using System.Net.WebSockets;
+using System.Text.Json;
 using Duck.Testing.AppHost;
 using Duck.Testing.Diagnostics;
 using System.Net;
@@ -6,6 +8,7 @@ using System.Text.Json;
 using Fizzy.McapSharp;
 using Tracker.Diagnostics.Mcap;
 using Duck.Testing.RefereeDriver;
+using RecordingWebSocket = Tracker.Tests.RefereeDriverNetworkAdapterTests.RecordingWebSocket;
 
 namespace Tracker.Tests;
 
@@ -1575,6 +1578,96 @@ public sealed class RefereeDriverFixtureTests
         Assert.Empty(control.Actions);
     }
 
+    /// <summary>起動診断を閉じた後、10対8の終了指令と再確認での見送りを区別し、記録の有無で送信・判定を変えないこと。</summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task ScoreEndEvidenceMatchesTheGuardedSocket(bool record, bool scoreStillMatches)
+    {
+        var diagnostics = new WindowsMatchStartDiagnostics("score-run");
+        diagnostics.Finish("clock_verified");
+        using var state = new RecordingWebSocket(
+            """
+            {"matchState":{"command":{"type":"STOP","forTeam":"UNKNOWN"},"gameState":{"type":"STOP","forTeam":"UNKNOWN"},
+              "stage":"NORMAL_SECOND_HALF","stageTimeLeft":"20s","teamState":{"BLUE":{"goals":10},"YELLOW":{"goals":8}},
+              "nextCommand":{"type":"KICKOFF","forTeam":"BLUE"}},
+             "gcState":{"continueActions":[{"type":"END_GAME","forTeam":"UNKNOWN","state":"READY_MANUAL","continuationIssues":[]}]}}
+            """);
+        using var send = new RecordingWebSocket("initial output");
+        var sockets = new Queue<WebSocket>([state, send]);
+        var wire = new GameControllerWebSocketControlClient(GameControllerWebSocketControlClient.DefaultEndpoint,
+            (_, _) => Task.FromResult(sockets.Dequeue()), diagnostics.RecordSendMilestone);
+        List<WindowsMatchGuardedSend>? sends = record ? [] : null;
+        var control = new Duck.Testing.AppHost.RecordingGameControllerControlClient(wire, diagnostics, sends);
+        var finalBlueScore = scoreStillMatches ? 10u : 11u;
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control,
+            new SequenceLifecycleObservationSource(
+                ScoreDifferenceObservation(10, 8, 101, requestSequence: 1),
+                ScoreDifferenceObservation(10, 8, 102, requestSequence: 2),
+                ScoreDifferenceObservation(finalBlueScore, 8, 103, requestSequence: 3),
+                Observation(4, Referee.Types.Command.Stop, 14, Referee.Types.Stage.PostGame, 104,
+                    "Stop", "Stop", "POST_GAME", null, blueScore: finalBlueScore, yellowScore: 8)));
+
+        var result = await fixture.ContinueMatchUntilPostGameAsync(ScoreMatchInitial(),
+            TimeSpan.FromSeconds(5), CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(Referee.Types.Stage.PostGame, result.LastSnapshot.Stage);
+        Assert.Equal(finalBlueScore, result.LastSnapshot.BlueScore);
+        Assert.Equal(8u, result.LastSnapshot.YellowScore);
+        Assert.Equal(scoreStillMatches ? RefereeMatchTerminationCause.ScoreDifference : RefereeMatchTerminationCause.Unknown,
+            result.Cause);
+        Assert.Equal(0, state.SendCalls);
+        Assert.Equal(scoreStillMatches ? 1 : 0, send.SendCalls);
+        if (scoreStillMatches)
+            Assert.Equal("""{"continue_action":{"type":"END_GAME","for_team":"UNKNOWN"}}""",
+                System.Text.Encoding.UTF8.GetString(send.SentBytes));
+        Assert.Empty(diagnostics.Snapshot());
+        var options = JsonSerializerOptions.Web;
+        var ordinary = JsonSerializer.Serialize(new { runId = "score-run", termination = result }, options);
+        var json = PostGameTransport.WithEvidence(ordinary, null, options, sends);
+        if (!record)
+        {
+            Assert.Equal(ordinary, json);
+            return;
+        }
+        using var document = JsonDocument.Parse(json);
+        var entry = Assert.Single(document.RootElement.GetProperty("guardedSends").EnumerateArray());
+        Assert.Equal("END_GAME", entry.GetProperty("commandName").GetString());
+        Assert.Equal(scoreStillMatches ? "send_completed_locally" : "send_skipped_after_socket_recheck",
+            entry.GetProperty("localSendOutcome").GetString());
+        Assert.False(document.RootElement.TryGetProperty("postGameTransportEvidence", out _));
+    }
+
+    /// <summary>再確認後に送信が失敗または中断した場合、例外を保ったまま試合中の全操作の結果不明を残すこと。</summary>
+    [Fact]
+    public async Task FailedGuardedSendsRemainUnknownWithoutRetryOrDeduplication()
+    {
+        var sends = new List<WindowsMatchGuardedSend>();
+        var diagnostics = new WindowsMatchStartDiagnostics();
+        diagnostics.Finish("clock_verified");
+        foreach (var action in new[] { GameControllerContinueAction.ForceStart, GameControllerContinueAction.EndGame })
+        {
+            Exception error = action == GameControllerContinueAction.EndGame
+                ? new WebSocketException() : new OperationCanceledException();
+            using var socket = new RecordingWebSocket("initial output", beforeSend: () => throw error);
+            var wire = new GameControllerWebSocketControlClient(GameControllerWebSocketControlClient.DefaultEndpoint,
+                (_, _) => Task.FromResult<WebSocket>(socket), diagnostics.RecordSendMilestone);
+            var control = new Duck.Testing.AppHost.RecordingGameControllerControlClient(wire, diagnostics, sends);
+
+            var thrown = await Record.ExceptionAsync(() =>
+                control.SendContinueActionAsync(action, _ => Task.FromResult(true), CancellationToken.None));
+
+            Assert.Same(error, thrown);
+            Assert.Equal(1, socket.SendCalls);
+        }
+        Assert.Equal(["FORCE_START", "END_GAME"], sends.Select(item => item.CommandName));
+        Assert.Equal(["send_canceled_outcome_unknown", "send_failed_outcome_unknown"],
+            sends.Select(item => item.LocalSendOutcome));
+    }
+
     /// <summary>初回の WebSocket 応答後、終了指令を送る前に得点が変わっていないか再確認すること。</summary>
     [Theory]
     [InlineData(11u, 8u, 10u, 8u, false)]
@@ -1604,6 +1697,59 @@ public sealed class RefereeDriverFixtureTests
             : RefereeMatchTerminationCause.Unknown, result.Cause);
         Assert.True(control.InitialOutputWasReceived);
         Assert.Equal(expectSend ? [GameControllerContinueAction.EndGame] : [], control.Actions);
+    }
+
+    /// <summary>得点確認の実際の製品ガードから拒否分岐と採用サンプルが届き、送信数と一致することを確認します。</summary>
+    [Theory]
+    [InlineData("stale", "lifecycle_stale")]
+    [InlineData("same_packet", "snapshot_not_newer")]
+    [InlineData("api_stage", "lifecycle_misaligned")]
+    [InlineData("no_continuation", "continuation_missing")]
+    [InlineData("phase", "continuation_misaligned")]
+    [InlineData("score_changed", "selected_score_changed")]
+    [InlineData("reported_score", "score_conflict")]
+    [InlineData("continuation_score", "continuation_score_conflict")]
+    [InlineData("missing_offer", "action_changed")]
+    [InlineData("pass", null)]
+    public async Task VerificationCapturesActualProductEndGameDecision(string scenario, string? reason)
+    {
+        var latest = ScoreDifferenceObservation(10, 8, 103, requestSequence: 3);
+        latest = scenario switch
+        {
+            "stale" => latest with { ObservationClock = TimeProvider.System },
+            "same_packet" => latest with { Udp = latest.Udp with { PacketTimestamp = 102 } },
+            "api_stage" => latest with { ApiStage = "NORMAL_FIRST_HALF" },
+            "no_continuation" => latest with { ApiContinuation = null },
+            "phase" => latest with { ApiContinuation = latest.ApiContinuation! with { Phase = "Halt" } },
+            "score_changed" => ScoreDifferenceObservation(11, 8, 103, requestSequence: 3),
+            "reported_score" => latest with { Udp = latest.Udp with { StageTimeLeftMicroseconds = 0 },
+                ApiSnapshot = latest.ApiSnapshot! with { BlueScore = 9 } },
+            "continuation_score" => latest with { ApiContinuation = latest.ApiContinuation! with { BlueScore = 9 } },
+            "missing_offer" => latest with { ApiContinuation = latest.ApiContinuation! with { ContinueActions = [] } },
+            _ => latest
+        };
+        var inner = new SocketBoundaryControlClient();
+        var trace = new WindowsScoreGuardTrace();
+        var control = new WindowsScoreVerificationControl(inner, _ => Task.FromResult(true),
+            _ => Task.FromResult<bool?>(false), trace);
+        var fixture = new RefereeDriverFixture(new FakeRefereeCommandSource(), control,
+            new SequenceLifecycleObservationSource(ScoreDifferenceObservation(10, 8, 101, requestSequence: 1),
+                ScoreDifferenceObservation(10, 8, 102, requestSequence: 2), latest,
+                Observation(4, Referee.Types.Command.Stop, 14, Referee.Types.Stage.PostGame, 104,
+                    "Stop", "Stop", "POST_GAME", null, blueScore: latest.Udp.BlueScore, yellowScore: 8)));
+        await fixture.ContinueMatchUntilPostGameAsync(ScoreMatchInitial(), TimeSpan.FromSeconds(5),
+            CancellationToken.None, null, null, null, onEndGameDecision: trace.ObserveProduct);
+
+        Assert.Equal(reason is null ? 1 : 0, inner.Actions.Count);
+        Assert.Equal(reason, trace.Rejection?.Reason);
+        Assert.Same(latest, trace.ProductSample);
+        if (reason is not null)
+        {
+            Assert.Equal("product_recheck", trace.Rejection!.Stage);
+            Assert.Equal(latest.Udp.PacketTimestamp, trace.Rejection.UdpTimestamp);
+            Assert.Equal(latest.Udp.BlueScore, trace.Rejection.UdpBlue);
+            Assert.Equal(latest.ApiSnapshot?.BlueScore, trace.Rejection.ApiBlue);
+        }
     }
 
     /// <summary>送信直前に新しい試合終了を確認したら、重ねて終了指令を送らないこと。</summary>

@@ -46,6 +46,12 @@ internal sealed class WindowsDevelopmentMatch(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        var standardWindowsMatch = stack.WindowsMatchEngineId is not null;
+        var verifyScore = PostGameTransport.Enabled(standardWindowsMatch, Environment.GetEnvironmentVariable("DUCK237_SCORE_VERIFICATION"));
+        var observePostGame = PostGameTransport.Enabled(standardWindowsMatch, Environment.GetEnvironmentVariable("DUCK237_POST_GAME_TRANSPORT"));
+        ulong? scoreVerificationBaselinePacketTimestamp = null;
+        var scoreHandoffAccepted = false;
+        var scoreGuardTrace = verifyScore ? new WindowsScoreGuardTrace() : null;
         var progress = new RefereeMatchProgress();
         var stage = "transport";
         var outcome = "transport_failed";
@@ -58,6 +64,8 @@ internal sealed class WindowsDevelopmentMatch(
         string? finalWorldModel = null;
         WindowsMatchTrackerSample? firstTracker = null;
         WindowsMatchTrackerSample? finalTracker = null;
+        PostGameTransportEvidence? postGameTransport = null;
+        List<WindowsMatchGuardedSend>? guardedSends = null;
         RefereeCommandSnapshot? kickoff = null;
         RefereeMatchTerminationResult? termination = null;
         GameControllerContinuationState? continuationAtFailure = null;
@@ -98,15 +106,108 @@ internal sealed class WindowsDevelopmentMatch(
             if (!endpoint.IsLoopback)
                 throw new InvalidOperationException("The development match only drives the locally published Game Controller.");
 
+            if (verifyScore || observePostGame)
+                guardedSends = [];
             var wireControl = new GameControllerWebSocketControlClient(endpoint, ConnectAsync, startDiagnostics.RecordSendMilestone);
-            var control = new RecordingGameControllerControlClient(wireControl, startDiagnostics);
+            var control = new RecordingGameControllerControlClient(wireControl, startDiagnostics, guardedSends);
             var udp = CreateMatchUdp(stack, runner);
-            using var referee = new UdpRefereeCommandSource(udp, observeOfficialPlacement: stack.WindowsMatchEngineId is not null);
+            await using var scoreReader = verifyScore
+                ? await WindowsScoreRefereeSession.OpenAsync(stack, runner, officialPlacementTransferId!, startup.Token) : null;
+            using var referee = new UdpRefereeCommandSource((IRefereePacketReceiver?)scoreReader ?? udp, observeOfficialPlacement: stack.WindowsMatchEngineId is not null);
             var recordedReferee = new RecordingRefereeCommandSource(referee, startDiagnostics);
-            var gcState = new GameControllerStateClient(endpoint, ConnectAsync);
+            var gcState = new GameControllerStateClient(endpoint, ConnectAsync,
+                verifyScore ? new GameControllerStateReadOptions { Timeout = TimeSpan.FromSeconds(1) } : null);
             var observation = new ComposeRefereeObservation(recordedReferee, gcState, yellowTeam,
                 startDiagnostics.RecordMatchConsistentReferee, requireFreshPacketTimestamp: true);
             var driver = new RefereeDriverFixture(recordedReferee, control, observation);
+            RefereeLifecycleObservation? terminalObservation = null;
+            if (verifyScore)
+            {
+                stage = "verification_handoff";
+                var controlBinding = await ComposeAsync(startup.Token, "port", "--protocol", "tcp",
+                    ComposeSimulationStack.OwnerServiceName, "8082");
+                if (controlBinding != $"127.0.0.1:{endpoint.Port}")
+                    throw new InvalidDataException("The referee API does not match the owned loopback binding.");
+
+                var initialVerification = await observation.WaitForNextAsync(0, startup.Token);
+                if (initialVerification.Udp is not { Stage: Referee.Types.Stage.NormalFirstHalfPre,
+                    Command: Referee.Types.Command.Stop, HasBlueScore: true, HasYellowScore: true,
+                    BlueScore: 0, YellowScore: 0, PacketTimestamp: { } baseline } ||
+                    !WindowsScoreVerification.IsFresh(baseline, DateTimeOffset.UtcNow) ||
+                    await driver.ReadAutoContinueAsync(startup.Token) != false)
+                    throw new InvalidDataException("Expected a fresh owned PRE/STOP with manual continuation.");
+
+                var containers = VerificationContainers(imageEvidence);
+                if (containers.Length != 3 || containers.Any(item => item.ContainerId is null || item.RuntimeImage is null))
+                    throw new InvalidDataException("The verification requires three pinned containers.");
+                var ready = Path.Combine(resultDirectory, "final-transport-ready.json");
+                await File.WriteAllTextAsync(ready + ".tmp", JsonSerializer.Serialize(new
+                {
+                    stack.RunId, sourceCommit, packetTimestamp = baseline, controlBinding, trackerBinding = trackerTransport, containers
+                }, JsonOptions), startup.Token);
+                File.Move(ready + ".tmp", ready);
+                var handoffPath = Path.Combine(resultDirectory, "score-preparation-complete.json");
+                while (!File.Exists(handoffPath))
+                    await Task.Delay(50, startup.Token);
+                var handoff = JsonSerializer.Deserialize<WindowsScoreVerificationHandoff>(
+                    await File.ReadAllTextAsync(handoffPath, startup.Token), JsonOptions)
+                    ?? throw new InvalidDataException("Missing score preparation handoff.");
+                await VerifyVerificationOwnershipAsync(startup.Token);
+                if (await driver.ReadAutoContinueAsync(startup.Token) != false)
+                    throw new InvalidDataException("The owned Game Controller is not in manual mode.");
+                var scoredStop = await observation.WaitForNextAsync(initialVerification.RequestSequence, startup.Token);
+                scoreVerificationBaselinePacketTimestamp = scoredStop.Udp.PacketTimestamp;
+                if (!WindowsScoreVerification.CanContinue(stack.RunId, sourceCommit, baseline, handoff, scoredStop,
+                    DateTimeOffset.UtcNow))
+                    throw new InvalidDataException("The score preparation handoff or live referee state does not match.");
+
+                var preparedIdentity = observePostGame
+                    ? PostGameTransport.CapturePreparedScore(scoredStop, yellowTeam) ?? throw new InvalidDataException("The prepared score lacks a fresh referee identity.")
+                    : null;
+                stage = "verification_score_termination";
+                var verificationDriver = new RefereeDriverFixture(recordedReferee,
+                    new WindowsScoreVerificationControl(control, async token =>
+                    {
+                        await VerifyVerificationOwnershipAsync(token);
+                        return await WindowsScoreVerification.RecheckAsync(stack.RunId, sourceCommit, baseline,
+                            handoff, driver.ReadAutoContinueAsync, ct => observation.WaitForNextAsync(0, ct), token, scoreGuardTrace);
+                    }, driver.ReadAutoContinueAsync, scoreGuardTrace), observation);
+                scoreHandoffAccepted = true;
+                termination = await verificationDriver.ContinueMatchUntilPostGameAsync(scoredStop.Udp, maximumDuration, startup.Token,
+                    (sample, _) => { if (sample.Udp.Stage == Referee.Types.Stage.PostGame) terminalObservation = sample; return Task.CompletedTask; },
+                    onDiagnostic: diagnostic => continuationDiagnostics.Add(diagnostic with { RunId = stack.RunId }),
+                    absoluteDeadline: null, onLoopDecision: startDiagnostics.RecordLoopDecision,
+                    onEndGameDecision: scoreGuardTrace!.ObserveProduct);
+                WindowsScoreVerification.RequireTermination(scoredStop.Udp, termination, guardedSends!,
+                    DateTimeOffset.UtcNow);
+                if (observePostGame)
+                {
+                    await RunPostGameTransportAsync(value => stage = value, async () =>
+                    {
+                        var refereeEvidence = PostGameTransport.RequirePostGame(termination, preparedIdentity, terminalObservation);
+                        await VerifyVerificationOwnershipAsync(startup.Token);
+                        using var verifiedTransport = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                        verifiedTransport.CancelAfter(TimeSpan.FromSeconds(25));
+                        await ReadPostGameAsync(refereeEvidence, verifiedTransport.Token);
+                    });
+                }
+                outcome = "passed";
+                return;
+
+                /// <summary>準備完了後も対象コンテナとループバックのポート公開先が変わっていないことを確認します。</summary>
+                async Task VerifyVerificationOwnershipAsync(CancellationToken token)
+                {
+                    var current = new List<WindowsMatchRunningImageEvidence>();
+                    await VerifyRunningImagesAsync(current, token);
+                    if (!containers.SequenceEqual(VerificationContainers(current)) ||
+                        controlBinding != await ComposeAsync(token, "port", "--protocol", "tcp",
+                            ComposeSimulationStack.OwnerServiceName, "8082") ||
+                        trackerTransport != await ComposeAsync(token, "port", "--protocol", "udp",
+                            ComposeSimulationStack.OwnerServiceName, UdpTransfer.LinuxTrackerTransportPort.ToString(CultureInfo.InvariantCulture)))
+                        throw new InvalidDataException("The verification containers or loopback bindings changed.");
+                }
+            }
+
             before = await WaitForVisionAsync(null, startup.Token);
             firstVision = await ReadLinuxVisionAsync(udp, startup.Token);
             firstTracker = await ReadLinuxTrackerAsync(udp, startup.Token);
@@ -138,7 +239,7 @@ internal sealed class WindowsDevelopmentMatch(
                 mcapArchiveEvidence, startup.Token);
             logger.LogInformation("Windows match transport passed; starting the initial kickoff.");
 
-            var standardWindowsMatch = stack.WindowsMatchEngineId is not null;
+            PostGameRefereeIdentity? kickoffIdentity = null;
             RefereeMatchDeadline? matchDeadline = null;
             stage = standardWindowsMatch ? "confirm_kickoff" : "start";
             using (var start = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken))
@@ -157,6 +258,8 @@ internal sealed class WindowsDevelopmentMatch(
                         var running = await WaitForVerifiedRunningAsync(initial.Udp, confirmed, observation.WaitForNextAsync,
                             startDiagnostics, stoppingToken);
                         kickoff = running.Udp;
+                        if (observePostGame)
+                            kickoffIdentity = PostGameTransport.CaptureKickoff(running, yellowTeam);
                         matchDeadline = new(TimeProvider.System, running.MatchedAtTimestamp!.Value, maximumDuration);
                         progress.RecordInitialRunning(running);
                         logger.LogInformation("WINDOWS_MATCH_RUNNING_VERIFIED run={RunId} counter={Counter} packet_us={Packet}",
@@ -244,6 +347,8 @@ internal sealed class WindowsDevelopmentMatch(
                 onLoopDecision: startDiagnostics.RecordLoopDecision,
                 onLoopObservation: async (sample, capture, token) =>
                 {
+                    if (observePostGame && sample.Udp.Stage == Referee.Types.Stage.PostGame)
+                        terminalObservation = sample;
                     if (matchDeadline is not null && progress.Evidence is null &&
                         ObserveContinuedClock(kickoff, progress, sample, startDiagnostics))
                     {
@@ -259,14 +364,65 @@ internal sealed class WindowsDevelopmentMatch(
 
             stage = "final_transport";
             using var final = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            final.CancelAfter(TimeSpan.FromSeconds(15));
-            var finalBaseline = await WaitForVisionAsync(after, final.Token);
-            finalTracker = await ReadLinuxTrackerAsync(udp, final.Token);
-            if (finalTracker.FrameNumber <= firstTracker.FrameNumber || finalTracker.Timestamp <= firstTracker.Timestamp)
-                throw new InvalidDataException("The Linux Tracker sample did not advance across the match.");
-            finalWorldModel = await WaitForCraneTrackerAsync(final.Token);
-            after = await WaitForVisionAsync(finalBaseline, final.Token);
+            if (observePostGame)
+            {
+                await RunPostGameTransportAsync(value => stage = value, () =>
+                {
+                    final.CancelAfter(TimeSpan.FromSeconds(25));
+                    return ReadPostGameAsync(PostGameTransport.RequirePostGame(termination, kickoffIdentity, terminalObservation), final.Token);
+                });
+            }
+            else
+            {
+                final.CancelAfter(TimeSpan.FromSeconds(15));
+                var finalBaseline = await WaitForVisionAsync(after, final.Token);
+                finalTracker = await ReadFinalTrackerAsync();
+                finalWorldModel = await WaitForCraneTrackerAsync(final.Token);
+                after = await WaitForVisionAsync(finalBaseline, final.Token);
+            }
             outcome = "passed";
+
+            async Task<WindowsMatchTrackerSample> ReadFinalTrackerAsync()
+            {
+                var sample = await ReadLinuxTrackerAsync(udp, final.Token);
+                if (sample.FrameNumber <= firstTracker.FrameNumber || sample.Timestamp <= firstTracker.Timestamp)
+                    throw new InvalidDataException("The Linux Tracker sample did not advance across the match.");
+                return sample;
+            }
+
+            /// <summary>終了後に Vision、Tracker、Crane が同じ試行のデータを更新し続けることを照合します。</summary>
+            async Task ReadPostGameAsync(PostGameRefereeEvidence refereeEvidence, CancellationToken token)
+            {
+                await RequireOriginalReceiversAsync(token);
+
+                var visionBoundary = DateTimeOffset.UtcNow;
+                var vision = await WaitForVisionAsync(after, token, visionBoundary);
+                var trackerBaseline = await ReadLinuxTrackerAsync(udp, token);
+                finalTracker = await ReadLinuxTrackerAsync(udp, token);
+                if (firstTracker is not null && (finalTracker.FrameNumber <= firstTracker.FrameNumber || finalTracker.Timestamp <= firstTracker.Timestamp))
+                    throw new InvalidDataException("The Linux Tracker sample did not advance across the match.");
+
+                var lower = await PostGameTransport.ReadCraneClockAsync(ComposeAsync, token);
+                var crane = await WaitForCraneTrackerAsync(token, new PostGameCraneBoundary(lower, refereeEvidence.Teams));
+                var upper = await PostGameTransport.ReadCraneClockAsync(ComposeAsync, token);
+                finalWorldModel = crane.Message;
+                var subsequentBoundary = DateTimeOffset.UtcNow;
+                after = await WaitForVisionAsync(vision, token, subsequentBoundary);
+                await RequireOriginalReceiversAsync(token);
+                postGameTransport = PostGameTransport.Confirm(refereeEvidence, visionBoundary, vision, trackerBaseline, finalTracker, lower,
+                    crane.Receipt ?? throw new InvalidDataException("Missing Crane checkpoints."), upper, subsequentBoundary, after);
+            }
+
+            /// <summary>終了後の受信先が終了前と同じ Compose コンテナであることを確認します。</summary>
+            async Task RequireOriginalReceiversAsync(CancellationToken token)
+            {
+                foreach (var service in new[] { "development-udp-transfer", "crane" })
+                {
+                    var expected = imageEvidence.Single(item => item.Service == service && item.VerificationStatus == "verified");
+                    if (expected.ContainerId is null || await ComposeAsync(token, "ps", "--quiet", service) != expected.ContainerId)
+                        throw new InvalidDataException($"The verified {service} container changed during post-game observation.");
+                }
+            }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
@@ -276,7 +432,7 @@ internal sealed class WindowsDevelopmentMatch(
         {
             failure = exception.Message;
             outcome = ClassifyFailureOutcome(stage, exception);
-            logger.LogError(exception, "Windows development match failed during {Stage}.", stage);
+            LogFailureStage(stage, exception, logger);
         }
         finally
         {
@@ -292,14 +448,14 @@ internal sealed class WindowsDevelopmentMatch(
             {
                 // `outcome` is the match result that will be persisted below. A later shutdown signal
                 // must not rewrite a confirmed start failure as a cancellation in the MCAP terminal record.
-                var loopMatchOutcome = ClassifyLoopMatchOutcome(outcome, kickoff is not null);
+                var loopMatchOutcome = ClassifyLoopMatchOutcome(outcome, kickoff is not null, scoreHandoffAccepted);
                 loopDiagnosticDelivery = await CompleteLoopDiagnosticsBestEffortAsync(loopDiagnosticSender,
                     TimeSpan.FromSeconds(15), loopMatchOutcome, logger, loopDiagnosticSender.DeliverySnapshot);
             }
             outcome = await PersistResultAndStopAsync(
-                Path.Combine(resultDirectory, "windows-match-result.json"),
+                Path.Combine(resultDirectory, WindowsMatchResult.FileName(verifyScore)),
                 outcome,
-                () => JsonSerializer.Serialize(new
+                () => SerializeMatchResult(PostGameTransport.WithEvidence(JsonSerializer.Serialize(new
                 {
                     status = outcome, stage, failure, sourceCommit, stack.RunId, stack.ProjectName, preflight,
                     runningImages = imageEvidence, trackerTransport, goalCenterPlacement, officialBallPlacement,
@@ -308,12 +464,42 @@ internal sealed class WindowsDevelopmentMatch(
                     startDiagnostics = startDiagnostics.Snapshot(), lateKickoffActions = startDiagnostics.LateSnapshot(), continuationDiagnostics, simulatorSetup, postSetupVision,
                     expectedLoopDiagnosticMcapFile,
                     loopDiagnosticDelivery,
-                }, JsonOptions),
+                }, JsonOptions), postGameTransport, JsonOptions, guardedSends), verifyScore, scoreVerificationBaselinePacketTimestamp,
+                    observePostGame, outcome == "passed" && postGameTransport is not null, scoreGuardTrace?.Rejection, scoreHandoffAccepted),
                 new { actions = startDiagnostics.Snapshot(), lateKickoffActions = startDiagnostics.LateSnapshot(), kickoffSummary = startDiagnostics.Summary, postDeadlineControllerRead, simulatorSetup, postSetupVision },
                 logger,
                 AppHostTerminationState.MarkFailed,
                 lifetime.StopApplication);
         }
+    }
+
+    /// <summary>得点検証に必要な三つのコンテナの ID と実行イメージをサービス順に取り出します。</summary>
+    private static WindowsVerificationContainer[] VerificationContainers(IEnumerable<WindowsMatchRunningImageEvidence> images) =>
+        images.Where(item => item.Service is "game-controller" or "development-udp-transfer" or "cm4-sim")
+            .Select(item => new WindowsVerificationContainer(item.Service, item.ContainerId, item.RuntimeImage))
+            .OrderBy(item => item.Service, StringComparer.Ordinal).ToArray();
+
+    /// <summary>標準試合の結果を保ち、得点検証では検証範囲と別途必要な片付け証拠を記録します。</summary>
+    internal static string SerializeMatchResult(string result, bool verifyScore, ulong? baselinePacketTimestamp = null,
+        bool verifyPostGameTransport = false, bool passed = false, WindowsScoreGuardRejection? rejection = null,
+        bool scoreHandoffAccepted = false)
+    {
+        if (!verifyScore)
+            return result;
+
+        var json = System.Text.Json.Nodes.JsonNode.Parse(result)!.AsObject();
+        json.Remove("finalTransport");
+        json["verificationScope"] = verifyPostGameTransport ? "score_and_post_game_transport" : "score_only";
+        json["postGameTransport"] = verifyPostGameTransport && passed ? "verified" : "not_verified";
+        if (json["postGameTransportEvidence"]?["referee"] is System.Text.Json.Nodes.JsonObject referee &&
+            referee.Remove("kickoffPacketTimestamp", out var preparedStamp))
+            referee["preparedStopPacketTimestamp"] = preparedStamp;
+        if (rejection is not null)
+            json["scoreGuardRejection"] = JsonSerializer.SerializeToNode(rejection, JsonOptions);
+        json["cleanupEvidenceRequired"] = true;
+        json["scoreVerificationBaselinePacketTimestamp"] = baselinePacketTimestamp;
+        json["scoreHandoffAccepted"] = scoreHandoffAccepted;
+        return json.ToJsonString(JsonOptions);
     }
 
     internal sealed class InitialKickoffDeadlineException : TimeoutException;
@@ -505,6 +691,22 @@ internal sealed class WindowsDevelopmentMatch(
         return progress.Evidence is not null;
     }
 
+    /// <summary>終了判定を確認した後、終了後通信の照合へ入ったことを記録してから観測します。</summary>
+    /// <param name="enterStage">結果・録画・ログで共有する段階を更新する処理。</param>
+    /// <param name="observe">終了後通信の照合処理。</param>
+    internal static Task RunPostGameTransportAsync(Action<string> enterStage, Func<Task> observe)
+    {
+        enterStage("post_game_transport");
+        return observe();
+    }
+
+    /// <summary>保存する結果と同じ失敗段階をログに残します。</summary>
+    /// <param name="stage">失敗した処理の段階。</param>
+    /// <param name="exception">発生した例外。</param>
+    /// <param name="logger">失敗を記録するログ出力先。</param>
+    internal static void LogFailureStage(string stage, Exception exception, ILogger logger) =>
+        logger.LogError(exception, "Windows development match failed during {Stage}.", stage);
+
     /// <summary>試合進行で失敗した段階と例外の種類から、保存する結果を分類します。</summary>
     /// <param name="stage">試合進行のどの段階で失敗したか。</param>
     /// <param name="exception">試合進行で発生した例外。</param>
@@ -524,12 +726,13 @@ internal sealed class WindowsDevelopmentMatch(
     /// <summary>保存する試合結果を型付き診断の終了区分に変換します。</summary>
     /// <param name="resolvedMatchOutcome">試合の確定結果。</param>
     /// <param name="kickoffObtained">初回キックオフを観測できたか。</param>
+    /// <param name="scoreHandoffAccepted">得点検証で確認済みの後半 STOP を試合継続処理へ渡したか。</param>
     /// <returns>完走、開始失敗、試合中の失敗、または取り消しを示す区分名。</returns>
-    internal static string ClassifyLoopMatchOutcome(string resolvedMatchOutcome, bool kickoffObtained)
+    internal static string ClassifyLoopMatchOutcome(string resolvedMatchOutcome, bool kickoffObtained, bool scoreHandoffAccepted = false)
     {
         if (resolvedMatchOutcome == "passed") return "match_completed";
         if (resolvedMatchOutcome == "cancelled") return "match_canceled";
-        if (resolvedMatchOutcome is "start_timeout" or "start_failed" || !kickoffObtained)
+        if (resolvedMatchOutcome is "start_timeout" or "start_failed" || !(kickoffObtained || scoreHandoffAccepted))
             return "match_start_failed";
         return "match_failed";
     }
@@ -1172,7 +1375,7 @@ internal sealed class WindowsDevelopmentMatch(
     }
 
     private async Task<RuntimeVisionHealthResponse> WaitForVisionAsync(RuntimeVisionHealthResponse? previous,
-        CancellationToken token)
+        CancellationToken token, DateTimeOffset? receivedAfter = null)
     {
         var uri = new UriBuilder(await visionHealth.GetValueAsync(token)
             ?? throw new InvalidOperationException("The RuntimeHost diagnostic endpoint has not been allocated."))
@@ -1190,7 +1393,8 @@ internal sealed class WindowsDevelopmentMatch(
                 {
                     await using var body = await response.Content.ReadAsStreamAsync(token);
                     var current = await JsonSerializer.DeserializeAsync<RuntimeVisionHealthResponse>(body, JsonOptions, token);
-                    if (current is not null && IsFreshTransport(current, previous))
+                    if (current is not null && IsFreshTransport(current, previous) &&
+                        (receivedAfter is null || PostGameTransport.IsNewVision(current, receivedAfter.Value, DateTimeOffset.UtcNow)))
                         return current;
                 }
             }
@@ -1211,15 +1415,25 @@ internal sealed class WindowsDevelopmentMatch(
         tracker.PublishSuccessCount > (previous?.TrackerOutput?.PublishSuccessCount ?? 0) &&
         tracker.PublishFailureCount == (previous?.TrackerOutput?.PublishFailureCount ?? 0);
 
-    private async Task<string> WaitForCraneTrackerAsync(CancellationToken token)
+    private async Task<string> WaitForCraneTrackerAsync(CancellationToken token) =>
+        (await WaitForCraneTrackerAsync(token, null)).Message;
+
+    private async Task<(string Message, PostGameReceipt? Receipt)> WaitForCraneTrackerAsync(
+        CancellationToken token, PostGameCraneBoundary? boundary)
     {
+        const string echo = "source /root/ibis_ws/install/setup.bash && exec ros2 topic echo --qos-durability volatile --once /world_model";
         while (true)
         {
             var result = await stack.RunComposeAsync(runner, token,
                 "exec", "-T", "crane", "timeout", "8s", "bash", "-lc",
-                "source /root/ibis_ws/install/setup.bash && exec ros2 topic echo --qos-durability volatile --once /world_model");
+                boundary is null ? echo : "readlink /proc/self/ns/time && " + echo);
             if (result.ExitCode == 0 && HasCraneTracker(result.StandardOutput))
-                return result.StandardOutput;
+            {
+                if (boundary is null)
+                    return (result.StandardOutput, null);
+                if (PostGameTransport.ReadReceipt(result.StandardOutput, boundary) is { } receipt)
+                    return (result.StandardOutput[(result.StandardOutput.IndexOf('\n') + 1)..], receipt);
+            }
             await Task.Delay(250, token);
         }
     }
@@ -1710,9 +1924,17 @@ internal sealed class WindowsMatchStartDiagnostics(
     }
 }
 
+/// <summary>再照合付き命令送信のローカルで確定した結果です。</summary>
+/// <param name="CommandName">送信を試みた審判命令名。</param>
+/// <param name="LocalSendOutcome">ローカル送信の成否または結果不明の区分。</param>
+/// <param name="ResultAtUtc">ローカル送信の結果を記録した UTC 時刻。</param>
+/// <param name="ErrorType">送信時の例外型。成功時は null。</param>
+internal sealed record WindowsMatchGuardedSend(
+    string CommandName, string LocalSendOutcome, DateTimeOffset ResultAtUtc, string? ErrorType = null);
+
 internal sealed class RecordingGameControllerControlClient(
-    IGameControllerControlClient inner, WindowsMatchStartDiagnostics diagnostics)
-    : IGameControllerControlClient, ITimedGameControllerControlClient
+    IGameControllerControlClient inner, WindowsMatchStartDiagnostics diagnostics,
+    List<WindowsMatchGuardedSend>? guardedSends = null) : IGameControllerControlClient, ITimedGameControllerControlClient
 {
     public Task<bool?> ReadAutoContinueAsync(CancellationToken cancellationToken) =>
         inner.ReadAutoContinueAsync(cancellationToken);
@@ -1761,13 +1983,36 @@ internal sealed class RecordingGameControllerControlClient(
         }
     }
 
-    // Kickoff diagnostics track startup sends only. The match driver records guarded
-    // continuation sends and can distinguish a rejected recheck from a local send.
     public Task<bool> SendContinueActionAsync(
         GameControllerContinueAction action,
         Func<CancellationToken, Task<bool>> validateAfterInitialOutput,
-        CancellationToken cancellationToken) =>
-        inner.SendContinueActionAsync(action, validateAfterInitialOutput, cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        if (guardedSends is null)
+            return inner.SendContinueActionAsync(action, validateAfterInitialOutput, cancellationToken);
+
+        return ObserveAsync();
+
+        async Task<bool> ObserveAsync()
+        {
+            var command = GameControllerWebSocketControlClient.GetContinueActionName(action);
+            bool sent;
+            try
+            {
+                sent = await inner.SendContinueActionAsync(action, validateAfterInitialOutput, cancellationToken);
+            }
+            catch (Exception error)
+            {
+                var outcome = error is OperationCanceledException
+                    ? "send_canceled_outcome_unknown" : "send_failed_outcome_unknown";
+                guardedSends.Add(new(command, outcome, DateTimeOffset.UtcNow, error.GetType().Name));
+                throw;
+            }
+            guardedSends.Add(new(command, sent ? "send_completed_locally" : "send_skipped_after_socket_recheck",
+                DateTimeOffset.UtcNow));
+            return sent;
+        }
+    }
 }
 
 internal sealed class RecordingRefereeCommandSource(
@@ -2112,6 +2357,16 @@ internal sealed class ComposeMatchUdp(Func<CancellationToken, string[], Task<str
     {
         var response = await compose(cancellationToken, [.. TransferExecutable, "--observe", "referee"])
             .ConfigureAwait(false);
+        try { return DecodeRefereeObservation(response); }
+        catch (FormatException exception)
+        {
+            throw new InvalidDataException("The Linux referee observer returned an invalid datagram.", exception);
+        }
+    }
+
+    /// <summary>転送した審判の受信 UTC ticks と Base64 本文を分離し、欠落や不正な時刻を識別します。</summary>
+    internal static RefereePacketReceiveResult DecodeRefereeObservation(string response)
+    {
         var separator = response.IndexOf(':');
         var payloadText = separator < 0 ? response.Trim() : response[(separator + 1)..].Trim();
         DateTimeOffset? receivedAtUtc = null;
@@ -2124,13 +2379,7 @@ internal sealed class ComposeMatchUdp(Func<CancellationToken, string[], Task<str
             receivedAtUtc = new DateTimeOffset(utcTicks, TimeSpan.Zero);
         else
             timestampDiagnostic = "timestamp_invalid";
-        byte[] payload;
-        try { payload = Convert.FromBase64String(payloadText); }
-        catch (FormatException exception)
-        {
-            throw new InvalidDataException("The Linux referee observer returned an invalid datagram.", exception);
-        }
-        return new(payload, receivedAtUtc, timestampDiagnostic);
+        return new(Convert.FromBase64String(payloadText), receivedAtUtc, timestampDiagnostic);
     }
 
     internal async Task<byte[]> ObserveAsync(string stream, CancellationToken token) =>

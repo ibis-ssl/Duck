@@ -12,6 +12,8 @@ public sealed class TrackedSnapshotStore
     private long profileGeneration;
     private long publishSuccessCount;
     private long publishFailureCount;
+    private uint? latestPublishedFrameNumber;
+    private DateTimeOffset? lastPublishedAt;
     private PublishedTrackerOutput? latestSelectedOutput;
 
     /// <summary>
@@ -39,6 +41,8 @@ public sealed class TrackedSnapshotStore
                 publishFailureCount)
             {
                 ProfileGeneration = profileGeneration,
+                LatestPublishedFrameNumber = latestPublishedFrameNumber,
+                LastPublishedAt = lastPublishedAt,
                 LatestSelectedOutput = latestSelectedOutput,
             };
         }
@@ -58,7 +62,7 @@ public sealed class TrackedSnapshotStore
     }
 
     /// <summary>
-    /// profile 名と publish 統計を維持したまま、最新 committed frame だけを消去する。
+    /// profile 名と publish 統計を維持したまま、最新の確定・送信フレーム情報を消去する。
     /// </summary>
     public void ClearLatestFrame()
     {
@@ -66,6 +70,8 @@ public sealed class TrackedSnapshotStore
         {
             latestFrame = null;
             receivedAt = null;
+            latestPublishedFrameNumber = null;
+            lastPublishedAt = null;
         }
     }
 
@@ -80,6 +86,8 @@ public sealed class TrackedSnapshotStore
             profileGeneration++;
             latestFrame = null;
             receivedAt = null;
+            latestPublishedFrameNumber = null;
+            lastPublishedAt = null;
         }
     }
 
@@ -95,7 +103,7 @@ public sealed class TrackedSnapshotStore
     }
 
     /// <summary>
-    /// tracker packet publish 成功回数を 1 増やす。
+    /// UDP を無効にした場合など、送信のない publisher 呼出しの正常完了を従来のカウンターだけに記録する。
     /// </summary>
     public void RecordPublishSuccess()
     {
@@ -105,14 +113,31 @@ public sealed class TrackedSnapshotStore
         }
     }
 
+    /// <summary>
+    /// publisher 呼出しの正常完了回数を 1 増やし、実際に送信したフレームを記録する。
+    /// </summary>
+    /// <param name="frameNumber">公式パケットのフレーム番号。</param>
+    /// <param name="publishedAt">送信に成功した時刻。</param>
+    public void RecordPublishSuccess(uint frameNumber, DateTimeOffset publishedAt)
+    {
+        lock (gate)
+        {
+            publishSuccessCount++;
+            latestPublishedFrameNumber = frameNumber;
+            lastPublishedAt = publishedAt;
+        }
+    }
+
     /// <summary>選択世界の周期結果を確定し、旧観測frameを混在させない。</summary>
-    internal void UpdateSelectedOutput(PublishedTrackerOutput? output, DateTimeOffset receivedAtUtc)
+    internal void UpdateSelectedOutput(PublishedTrackerOutput? output, DateTimeOffset receivedAtUtc, DateTimeOffset? sentAtUtc = null)
     {
         lock (gate)
         {
             latestSelectedOutput = output;
             latestFrame = null;
             receivedAt = output?.Payload is null ? null : receivedAtUtc;
+            latestPublishedFrameNumber = output?.Outcome == SelectedPublicationOutcome.Sent ? output.FrameNumber : null;
+            lastPublishedAt = sentAtUtc;
             if (output?.Outcome == SelectedPublicationOutcome.Sent) publishSuccessCount++;
             if (output?.Outcome == SelectedPublicationOutcome.SendFailed) publishFailureCount++;
         }

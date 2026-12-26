@@ -819,7 +819,10 @@ var windowsMatchCraneRecordingEnabled = standardWindowsMatch &&
     WindowsDevelopmentMatchInputs.ReadCraneRecordingEnabled(builder.Configuration);
 var goalCenterPlacement = WindowsDevelopmentMatchInputs.ReadGoalCenterPlacement(builder.Configuration, standardWindowsMatch);
 var officialBallPlacement = WindowsDevelopmentMatchInputs.ReadOfficialBallPlacement(builder.Configuration, standardWindowsMatch);
-var windowsMatchMcapArchiveEvidence = new WindowsMatchMcapArchiveEvidence();
+var windowsMatchMcapArchiveEvidence = new WindowsMatchMcapArchiveEvidence
+{
+    VerifyScore = standardWindowsMatch && Environment.GetEnvironmentVariable("DUCK237_SCORE_VERIFICATION") == "1",
+};
 if (useDevelopmentUdpTransfer &&
     (!hostRuntimeDockerPeripherals || testingMode != "base" ||
      !BaseSimulationResourceRegistration.UsesCm4Simulator(cranePlanner)))
@@ -1182,6 +1185,8 @@ if (trackerTransferInterface is { } developmentTrackerInterface)
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var preflight = await WindowsDevelopmentMatchInputs.ReadImagesAsync(stack, identityExpectedEngineId!,
             new DockerComposeCommandRunner(), deadline.Token, prepareWindowsMatchInputs);
+        if (standardWindowsMatch && Environment.GetEnvironmentVariable("DUCK237_SCORE_VERIFICATION") == "1")
+            stack.VerificationCleanupEngineId = preflight.EngineId;
         var gameControllerEndpoint = ((IResourceWithEndpoints)gameController.Resource).GetEndpoint("game-controller-control");
         var healthEndpoint = ((IResourceWithEndpoints)duck.Resource).GetEndpoint("vision-health");
         builder.Services.AddHostedService(services => new WindowsDevelopmentMatch(
@@ -1483,6 +1488,10 @@ if (testingMode == "base" && IsEnabled(builder.Configuration["Testing:DebugHost:
 try
 {
     builder.Build().Run();
+}
+catch (Exception error) when (AppHostTerminationState.ExitCode == AppHostTerminationState.VerificationEngineRefusedExitCode)
+{
+    Console.Error.WriteLine(error);
 }
 finally
 {

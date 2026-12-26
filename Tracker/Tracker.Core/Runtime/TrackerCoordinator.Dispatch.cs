@@ -65,7 +65,11 @@ public sealed partial class TrackerCoordinator
         {
             var packet = packetGenerator.Generate(frame);
             publisher.Publish(packet);
-            snapshotStore.RecordPublishSuccess();
+            // UDP 無効時は publisher が正常に戻っても送信していない。
+            if (currentPublisherOptions.PublishUdp)
+                snapshotStore.RecordPublishSuccess(packet.TrackedFrame.FrameNumber, clock.GetUtcNow());
+            else
+                snapshotStore.RecordPublishSuccess();
         }
         catch
         {

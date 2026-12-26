@@ -325,7 +325,9 @@ internal static class MatchLoopRecordingVerifier
 
             var status = ReadString(result, "status") ?? "";
             var kickoffObtained = result.TryGetProperty("kickoff", out var kickoff) && kickoff.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined);
-            var expectedOutcome = WindowsDevelopmentMatch.ClassifyLoopMatchOutcome(status, kickoffObtained);
+            var scoreHandoffAccepted = ReadString(result, "verificationScope") is ("score_only" or "score_and_post_game_transport")
+                && result.TryGetProperty("scoreHandoffAccepted", out var handoff) && handoff.ValueKind == JsonValueKind.True;
+            var expectedOutcome = WindowsDevelopmentMatch.ClassifyLoopMatchOutcome(status, kickoffObtained, scoreHandoffAccepted);
             if (outcomes.Count != 1 || !string.Equals(outcomes[0], expectedOutcome, StringComparison.Ordinal))
                 errors.Add($"Expected exactly one MCAP terminal outcome '{expectedOutcome}', found {outcomes.Count}.");
 

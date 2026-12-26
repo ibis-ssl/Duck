@@ -22,6 +22,488 @@ namespace Tracker.Tests;
 /// <summary>Windows 開発試合の準備と開始条件、審判やトラッカーの観測、配置要求や診断結果の記録を検証します。</summary>
 public sealed class WindowsDevelopmentMatchTests
 {
+    /// <summary>準備記録と現在の得点状態が一致する場合だけ既存の試合終了操作を使うことを確認します。</summary>
+    [Theory]
+    [InlineData("different_run", 0)]
+    [InlineData("stale", 0)]
+    [InlineData("mismatched_score", 0)]
+    [InlineData("missing_offer", 0)]
+    [InlineData("valid", 1)]
+    public async Task ScoreVerificationHandoffUsesExistingEndGame(string scenario, int expectedSends)
+    {
+        var time = new KickoffTestClock { Microseconds = 10_000_000 };
+        var now = time.GetUtcNow();
+        const ulong stamp = 9_920_000;
+        var udp = NormalSecondHalfStop(stamp, 10, 8, 400_000);
+        var remaining = TimeSpan.FromMilliseconds(400);
+        var continuation = EndGameContinuation(10, 8) with { StageTimeLeft = remaining };
+        var prepared = new WindowsScoreVerificationHandoff("run", "commit", stamp - 1, stamp, udp.CommandCounter);
+        var api = new GameControllerMatchSnapshot(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop,
+            "NORMAL_SECOND_HALF", remaining, BlueScore: 10, YellowScore: 8);
+        var observation = new RefereeLifecycleObservation(1, udp, "Stop", "Stop", "NORMAL_SECOND_HALF",
+            remaining, api, continuation);
+        var control = new ComposeBoundaryControlClient(continuation);
+        var evidence = new List<WindowsMatchGuardedSend>();
+
+        if (scenario == "different_run")
+            prepared = prepared with { RunId = "other" };
+        if (scenario == "stale")
+            now = now.AddSeconds(2);
+        if (scenario == "mismatched_score")
+            observation = observation with { ApiSnapshot = api with { BlueScore = 9 } };
+        if (scenario == "missing_offer")
+            observation = observation with { ApiContinuation = continuation with { ContinueActions = [] } };
+
+        if (WindowsScoreVerification.CanContinue("run", "commit", stamp - 1, prepared, observation, now))
+        {
+            var referee = new QueueRefereeCommandSource(new List<string>(),
+                NormalSecondHalfStop(stamp + 1, 10, 8, 400_000),
+                NormalSecondHalfStop(stamp + 2, 10, 8, 400_000),
+                NormalSecondHalfStop(stamp + 3, 10, 8, 400_000),
+                NormalSecondHalfStop(stamp + 4, 10, 8, 400_000),
+                NormalSecondHalfStop(stamp + 5, 10, 8, 400_000),
+                NormalSecondHalfStop(stamp + 6, 10, 8, 400_000),
+                PostGamePacket(stamp + 7, 10, 8), PostGamePacket(stamp + 8, 10, 8));
+            var responses = new Queue<string>([
+                LifecycleApiJson("NORMAL_SECOND_HALF", "0.4s", 10, 8),
+                LifecycleApiJson("NORMAL_SECOND_HALF", "0.4s", 10, 8),
+                LifecycleApiJson("NORMAL_SECOND_HALF", "0.4s", 10, 8),
+                LifecycleApiJson("POST_GAME", "0s", 10, 8)
+            ]);
+            var lifecycle = new ComposeRefereeObservation(referee,
+                CreateLifecycleClient(new List<string>(), responses, time), "ibis-yellow", timeProvider: time);
+            var driver = new RefereeDriverFixture(new NoCommandSource(), new WindowsScoreVerificationControl(
+                new RecordingGameControllerControlClient(control, new WindowsMatchStartDiagnostics(), evidence)), lifecycle);
+            var result = await driver.ContinueMatchUntilPostGameAsync(udp, TimeSpan.FromSeconds(1),
+                CancellationToken.None);
+            WindowsScoreVerification.RequireTermination(udp, result, evidence, now);
+        }
+
+        Assert.Equal(expectedSends, control.Actions.Count);
+        Assert.All(control.Actions, action => Assert.Equal(GameControllerContinueAction.EndGame, action));
+    }
+
+    /// <summary>送信直前に審判 UDP が古い場合は終了操作を送らないことを確認します。</summary>
+    [Fact]
+    public async Task ScoreVerificationStaleUdpAtSocketBoundarySendsNothing()
+    {
+        var stamp = (ulong)(DateTimeOffset.UtcNow.AddSeconds(-2).ToUnixTimeMilliseconds() * 1000);
+        var udp = NormalSecondHalfStop(101, 10, 8, 400_000) with { PacketTimestamp = stamp };
+        var remaining = TimeSpan.FromMilliseconds(400);
+        var continuation = EndGameContinuation(10, 8) with { StageTimeLeft = remaining };
+        var api = new GameControllerMatchSnapshot(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop,
+            "NORMAL_SECOND_HALF", remaining, BlueScore: 10, YellowScore: 8);
+        var observation = new RefereeLifecycleObservation(1, udp, "Stop", "Stop", "NORMAL_SECOND_HALF",
+            remaining, api, continuation);
+        var inner = new ComposeBoundaryControlClient(continuation);
+        var control = new WindowsScoreVerificationControl(inner, token => WindowsScoreVerification.RecheckAsync(
+            "run", "commit", stamp - 1, new("run", "commit", stamp - 1, stamp, udp.CommandCounter),
+            _ => Task.FromResult<bool?>(false), _ => Task.FromResult(observation), token));
+        Assert.False(await control.SendContinueActionAsync(GameControllerContinueAction.EndGame,
+            _ => throw new InvalidOperationException("Stale UDP must prevent the product gate."), CancellationToken.None));
+        Assert.Empty(inner.Actions);
+    }
+
+    /// <summary>送信直前に手動進行を確認できない場合は終了操作を送らないことを確認します。</summary>
+    [Fact]
+    public async Task ScoreVerificationRefusalAtSocketBoundarySendsNothing()
+    {
+        var inner = new ComposeBoundaryControlClient(EndGameContinuation(10, 8));
+        var control = new WindowsScoreVerificationControl(inner, token => WindowsScoreVerification.RecheckAsync(
+            "run", "commit", 100, new("run", "commit", 100, 101, 1), _ => Task.FromResult<bool?>(true),
+            _ => throw new InvalidOperationException("No observation is allowed after autoContinue changed."), token));
+        Assert.False(await control.SendContinueActionAsync(GameControllerContinueAction.EndGame,
+            _ => throw new InvalidOperationException("The product gate must not run after refusal."), CancellationToken.None));
+        Assert.Empty(inner.Actions);
+    }
+
+    /// <summary>得点終了の見送り段階を実際の送信数と照合し、通常結果と次の試行に影響しないことを確認します。</summary>
+    [Theory]
+    [InlineData("automatic", "initial_manual", "automatic", null)]
+    [InlineData("stale", "score_sample", "udp_timestamp", 17)]
+    [InlineData("counter", "score_sample", "udp_counter", 17)]
+    [InlineData("api", "score_sample", "api_state", 17)]
+    [InlineData("continuation", "score_sample", "continuation_state", 17)]
+    [InlineData("offer_missing", "score_sample", "end_game_not_ready", 17)]
+    [InlineData("observation_timeout", "score_sample", "deadline", null)]
+    [InlineData("product_rejected", "product_recheck", "selected_score_changed", 18)]
+    [InlineData("product_timeout", "product_recheck", "deadline", null)]
+    [InlineData("final_unknown", "final_manual", "manual_unknown", 18)]
+    [InlineData("pass", null, null, null)]
+    public async Task ScoreGuardReportsOnlyTheRejectedBoundary(string scenario, string? stage, string? reason,
+        int? sequence)
+    {
+        var stamp = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000;
+        if (scenario == "stale") stamp -= 2_000_000;
+        var remaining = TimeSpan.FromSeconds(45);
+        var udp = NormalSecondHalfStop(3, 10, 8, 45_000_000) with { PacketTimestamp = stamp };
+        var offers = EndGameContinuation(10, 8) with { StageTimeLeft = remaining };
+        var api = new GameControllerMatchSnapshot(GameControllerCommandKind.Stop, GameControllerMatchPhase.Stop,
+            "NORMAL_SECOND_HALF", remaining, BlueScore: 10, YellowScore: 8);
+        var sample = new RefereeLifecycleObservation(17, udp, "Stop", "Stop", "NORMAL_SECOND_HALF", remaining, api,
+            scenario == "offer_missing" ? offers with { ContinueActions = [] } : offers);
+        if (scenario == "api") sample = sample with { ApiSnapshot = api with { BlueScore = 9 } };
+        if (scenario == "continuation") sample = sample with { ApiContinuation = offers with { StageTimeLeft = null } };
+        var inner = new ComposeBoundaryControlClient(offers);
+        var trace = new WindowsScoreGuardTrace();
+        var control = new WindowsScoreVerificationControl(inner, token => WindowsScoreVerification.RecheckAsync(
+            "run", "commit", stamp - 1, new("run", "commit", stamp - 1, stamp, scenario == "counter" ? 4u : udp.CommandCounter),
+            _ => Task.FromResult<bool?>(scenario == "automatic"), async ct =>
+            {
+                if (scenario == "observation_timeout") await Task.Delay(Timeout.Infinite, ct);
+                return sample;
+            }, token, trace), _ => Task.FromResult<bool?>(scenario == "final_unknown" ? null : false), trace);
+        var sent = await control.SendContinueActionAsync(GameControllerContinueAction.EndGame, async ct =>
+        {
+            if (scenario == "product_timeout") await Task.Delay(Timeout.Infinite, ct);
+            trace.ObserveProduct(scenario == "product_rejected" ? "selected_score_changed" : null, sample with { RequestSequence = 18 });
+            return scenario != "product_rejected";
+        }, CancellationToken.None);
+        Assert.Equal(scenario == "pass", sent);
+        Assert.Equal(sent ? 1 : 0, inner.Actions.Count);
+        Assert.Throws<InvalidOperationException>(() => { _ = control.SendContinueActionAsync(
+            GameControllerContinueAction.EndGame, _ => Task.FromResult(true), CancellationToken.None); });
+        Assert.Equal(stage, trace.Rejection?.Stage);
+        Assert.Equal(reason, trace.Rejection?.Reason);
+        Assert.Equal((long?)sequence, trace.Rejection?.RequestSequence);
+        if (trace.Rejection is { } rejection)
+        {
+            Assert.True(rejection.WindowElapsedMs >= 0);
+            Assert.Equal(sequence.HasValue ? stamp : (ulong?)null, rejection.UdpTimestamp);
+            Assert.Equal(sequence.HasValue ? scenario != "offer_missing" : (bool?)null, rejection.ReadyManualEndGame);
+        }
+        var result = WindowsDevelopmentMatch.SerializeMatchResult("{}", true, rejection: trace.Rejection);
+        using var document = JsonDocument.Parse(result);
+        Assert.Equal(!sent, document.RootElement.TryGetProperty("scoreGuardRejection", out _));
+        Assert.Equal("{}", WindowsDevelopmentMatch.SerializeMatchResult("{}", false, rejection: trace.Rejection));
+    }
+
+    /// <summary>Engine ID が不一致または取得不能なら Compose を停止しないことを確認します。</summary>
+    [Theory]
+    [InlineData(0, "engine-id", true)]
+    [InlineData(0, "substitute", false)]
+    [InlineData(0, "", false)]
+    [InlineData(1, "engine-id", false)]
+    public async Task VerificationCleanupChecksActualEngineBeforeDown(int code, string id, bool shouldDown)
+    {
+        const string run = "verification-run";
+        var stack = new ComposeSimulationStack(ComposeSimulationStackRegistration.RunProjectName(run, run),
+            "fixture.compose.yaml", "docker", "desktop-linux", stackId: run, runId: run)
+            { VerificationCleanupEngineId = "engine-id" };
+        var runner = new CleanupBoundaryRunner(new(code, id, ""));
+        var refusals = 0;
+        if (shouldDown)
+            await ComposeSimulationStackOwner.RunCleanupCommandAsync(stack, runner, [], CancellationToken.None, () => refusals++);
+        else
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                ComposeSimulationStackOwner.RunCleanupCommandAsync(stack, runner, [], CancellationToken.None, () => refusals++));
+        Assert.Equal(new[] { "--context", "desktop-linux", "info", "--format", "{{.ID}}" }, runner.Calls[0]);
+        Assert.Equal(shouldDown ? 1 : 0, runner.Calls.Count(args => args.Contains("down")));
+        Assert.Equal(shouldDown ? 0 : 1, refusals);
+        Assert.Equal(Launcher.VerificationEngineRefusedExitCode, AppHostTerminationState.VerificationEngineRefusedExitCode);
+    }
+
+    /// <summary>検証停止直前の Engine 照合失敗と Docker 停止自体の失敗を区別します。</summary>
+    [Theory]
+    [InlineData("success", false, 1)]
+    [InlineData("second-info-throws", true, 0)]
+    [InlineData("second-info-changed", true, 0)]
+    [InlineData("final-endpoint-changed", true, 0)]
+    [InlineData("final-info-throws", true, 0)]
+    [InlineData("down-fails", false, 1)]
+    [InlineData("down-throws", false, 1)]
+    public async Task VerificationCleanupDistinguishesEngineRefusalFromDownFailure(string scenario, bool engineRefused, int downCount)
+    {
+        const string run = "verification-run";
+        var stack = new ComposeSimulationStack(ComposeSimulationStackRegistration.RunProjectName(run, run),
+            "fixture.compose.yaml", "docker", "desktop-linux", stackId: run, runId: run, windowsMatchEngineId: "engine-id")
+            { VerificationCleanupEngineId = "engine-id" };
+        var infoReads = 0;
+        var runner = new CleanupBoundaryRunner(new(0, "engine-id", ""), args =>
+        {
+            if (args[2] == "info" && args[^1] == "{{.ID}}")
+            {
+                if (++infoReads == 2 && scenario == "second-info-throws")
+                    throw new InvalidOperationException("second identity lookup failed");
+                return infoReads == 2 && scenario == "second-info-changed" ? new(0, "other", "") : null;
+            }
+            if (args[2] == "info")
+            {
+                if (scenario == "final-info-throws")
+                    throw new InvalidOperationException("final identity lookup failed");
+                return new(0, "engine-id|linux|amd64|1|Docker Desktop", "");
+            }
+            if (args[2] == "context")
+                return new(0, scenario == "final-endpoint-changed" ? "tcp://other:2375" :
+                    "npipe:////./pipe/dockerDesktopLinuxEngine", "");
+            if (args.Contains("down"))
+            {
+                if (scenario == "down-throws")
+                    throw new InvalidOperationException("down threw");
+                return scenario == "down-fails" ? new(15, "", "down failed") : new(0, "", "");
+            }
+            return null;
+        });
+
+        var exitCode = 0;
+        var action = () => ComposeSimulationStackOwner.RunCleanupCommandAsync(stack, runner, [], CancellationToken.None,
+            () => exitCode = AppHostTerminationState.VerificationEngineRefusedExitCode);
+        if (scenario == "success")
+            await action();
+        else
+            await Assert.ThrowsAnyAsync<InvalidOperationException>(action);
+        Assert.Equal(engineRefused ? 42 : 0, exitCode);
+        Assert.Equal(downCount, runner.Calls.Count(args => args.Contains("down")));
+    }
+
+    /// <summary>停止前の所有照合で、帰属が不明なコンテナまたはネットワークを拒否します。</summary>
+    [Theory]
+    [InlineData("owned", true)]
+    [InlineData("other-run", false)]
+    [InlineData("missing-labels", false)]
+    [InlineData("inspect-error", false)]
+    [InlineData("network-foreign", false)]
+    public async Task VerificationCleanupRefusesUnownedComposeResources(string scenario, bool shouldDown)
+    {
+        const string run = "verification-run";
+        var stack = new ComposeSimulationStack(ComposeSimulationStackRegistration.RunProjectName(run, run),
+            "fixture.compose.yaml", "docker", "desktop-linux", stackId: run, runId: run)
+            { VerificationCleanupEngineId = "engine-id" };
+        var builder = Aspire.Hosting.DistributedApplication.CreateBuilder();
+        _ = stack.AddService(builder, "cm4-sim", ComposeSimulationStack.OwnerServiceName, "cm4:locked", isOwner: true);
+        var runner = new CleanupBoundaryRunner(new(0, "engine-id", ""), args =>
+        {
+            if (args[2] == "info") return null;
+            if (args[2] == "ps")
+            {
+                Assert.Contains("--all", args);
+                return new(0, "running-id\nstopped-id", "");
+            }
+            if (args[2] == "container")
+            {
+                var stopped = args[^1] == "stopped-id";
+                if (stopped && scenario == "inspect-error") return new(1, "", "missing");
+                return new(0, stopped && scenario == "missing-labels" ? "null" :
+                    JsonSerializer.Serialize(Labels(stopped && scenario == "other-run" ? "other" : run)), "");
+            }
+            if (args[2] == "network" && args[3] == "ls") return new(0, "network-id", "");
+            if (args[2] == "network") return new(0, JsonSerializer.Serialize(new
+            {
+                Name = stack.NetworkName,
+                Labels = Labels(run),
+                Containers = new Dictionary<string, object> { [scenario == "network-foreign" ? "foreign" : "running-id"] = new { } },
+            }), "");
+            return new(0, "", "");
+        });
+        if (shouldDown)
+            await ComposeSimulationStackOwner.RunCleanupCommandAsync(stack, runner, ["--rmi", "local"], CancellationToken.None);
+        else
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                ComposeSimulationStackOwner.RunCleanupCommandAsync(stack, runner, [], CancellationToken.None));
+        var changes = runner.Calls.Where(args => args.Contains("down")).ToArray();
+        Assert.Equal(shouldDown ? 1 : 0, changes.Length);
+        if (shouldDown)
+        {
+            Assert.DoesNotContain("--rmi", changes[0]);
+            Assert.DoesNotContain("--volumes", changes[0]);
+            Assert.Contains("--remove-orphans=false", changes[0]);
+            Assert.DoesNotContain("--remove-orphans", changes[0]);
+        }
+
+        Dictionary<string, string> Labels(string ownerRun) => new()
+        {
+            ["duck.aspire.run"] = ownerRun, ["duck.aspire.stack"] = run, ["duck.aspire.owner"] = "duck-apphost",
+            ["com.docker.compose.project"] = stack.ProjectName, ["com.docker.compose.service"] = ComposeSimulationStack.OwnerServiceName,
+            ["duck.aspire.resource"] = "compose-cm4-sim", ["com.docker.compose.network"] = "duck-simulation",
+        };
+    }
+
+    /// <summary>標準の Compose 停止で従来の孤立コンテナ削除を維持します。</summary>
+    [Fact]
+    public async Task StandardCleanupRetainsOrphanRemoval()
+    {
+        var stack = new ComposeSimulationStack("standard", "fixture.compose.yaml", "docker");
+        var runner = new CleanupBoundaryRunner(new(0, "", ""));
+        await ComposeSimulationStackOwner.RunCleanupCommandAsync(stack, runner, [], CancellationToken.None);
+        var args = Assert.Single(runner.Calls);
+        Assert.Contains("--remove-orphans", args);
+        Assert.DoesNotContain("--remove-orphans=false", args);
+    }
+
+    /// <summary>Docker を呼ばずに Compose 停止の照会と変更を記録するテストランナーです。</summary>
+    private sealed class CleanupBoundaryRunner(ComposeCommandResult info, Func<string[], ComposeCommandResult?>? read = null) : IComposeCommandRunner
+    {
+        /// <summary>実行を要求された Docker 引数を順番に保持します。</summary>
+        public List<string[]> Calls { get; } = [];
+
+        /// <summary>模擬照会と停止要求を受け取り、シナリオに応じた応答を返します。</summary>
+        public Task<ComposeCommandResult> RunAsync(string executable, IReadOnlyList<string> arguments, CancellationToken token)
+        {
+            Calls.Add(arguments.ToArray());
+            return Task.FromResult(read?.Invoke(arguments.ToArray()) ?? (arguments.Contains("info") ? info : new ComposeCommandResult(0, "", "")));
+        }
+
+        /// <summary>停止テストではログ購読を要求しないことを確認します。</summary>
+        public IAsyncDisposable StartLogs(string executable, IReadOnlyList<string> arguments, Action<string> writeLine) =>
+            throw new NotSupportedException();
+    }
+
+    /// <summary>製品側で終了条件を照合した後に手動進行を再確認します。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task VerificationReadsManualModeAgainAfterProductValidation(bool changesToAutomatic)
+    {
+        var inner = new ComposeBoundaryControlClient(EndGameContinuation(10, 8));
+        var automatic = false;
+        var reads = 0;
+        var control = new WindowsScoreVerificationControl(inner, _ => Task.FromResult(!automatic), _ =>
+        {
+            reads++;
+            return Task.FromResult<bool?>(automatic);
+        });
+        var sent = await control.SendContinueActionAsync(GameControllerContinueAction.EndGame, _ =>
+        {
+            automatic = changesToAutomatic;
+            return Task.FromResult(true);
+        }, CancellationToken.None);
+        Assert.Equal(1, reads);
+        Assert.Equal(!changesToAutomatic, sent);
+        Assert.Equal(changesToAutomatic ? 0 : 1, inner.Actions.Count);
+    }
+
+    /// <summary>得点のみの検証では終了後通信を未確認として結果に記録します。</summary>
+    [Fact]
+    public void ScoreOnlyResultMarksPostGameTransportUnverified()
+    {
+        var result = new { status = "passed", finalTransport = (object?)null };
+        using var score = JsonDocument.Parse(WindowsDevelopmentMatch.SerializeMatchResult(JsonSerializer.Serialize(result, new JsonSerializerOptions(JsonSerializerDefaults.Web)), true, 9750000));
+        Assert.Equal("score_only", score.RootElement.GetProperty("verificationScope").GetString());
+        Assert.Equal("not_verified", score.RootElement.GetProperty("postGameTransport").GetString());
+        Assert.True(score.RootElement.GetProperty("cleanupEvidenceRequired").GetBoolean());
+        Assert.Equal(9750000UL, score.RootElement.GetProperty("scoreVerificationBaselinePacketTimestamp").GetUInt64());
+        Assert.False(score.RootElement.TryGetProperty("finalTransport", out _));
+        using var standard = JsonDocument.Parse(WindowsDevelopmentMatch.SerializeMatchResult(JsonSerializer.Serialize(result, new JsonSerializerOptions(JsonSerializerDefaults.Web)), false));
+        Assert.True(standard.RootElement.TryGetProperty("finalTransport", out _));
+        Assert.False(standard.RootElement.TryGetProperty("verificationScope", out _));
+    }
+
+    /// <summary>得点のみでも新しい POST_GAME と確定した送信一件を要求します。</summary>
+    [Theory]
+    [InlineData("fresh")]
+    [InlineData("older")]
+    [InlineData("stale")]
+    [InlineData("missing")]
+    [InlineData("not-post-game")]
+    [InlineData("wrong-cause")]
+    [InlineData("zero-sends")]
+    [InlineData("two-sends")]
+    [InlineData("unknown-send")]
+    public void ScoreOnlyRequiresNewPostGameAndExactlyOneKnownSend(string scenario)
+    {
+        var now = DateTimeOffset.FromUnixTimeSeconds(10);
+        var before = NormalSecondHalfStop(9_750_000, 10, 8, 400_000);
+        ulong? stamp = scenario switch
+        {
+            "older" => before.PacketTimestamp,
+            "stale" => 8_000_000UL,
+            "missing" => null,
+            _ => 9_900_000UL,
+        };
+        if (scenario == "stale")
+            before = before with { PacketTimestamp = 7_900_000 };
+        var last = before with { Stage = scenario == "not-post-game" ? before.Stage : Referee.Types.Stage.PostGame,
+            PacketTimestamp = stamp };
+        var termination = new RefereeMatchTerminationResult(RefereeMatchTerminationKind.PostGame, last,
+            scenario == "wrong-cause" ? RefereeMatchTerminationCause.ClockExpiry : RefereeMatchTerminationCause.ScoreDifference);
+        var send = new WindowsMatchGuardedSend("END_GAME", "send_completed_locally", now);
+        WindowsMatchGuardedSend[] actions = scenario switch
+        {
+            "zero-sends" => [],
+            "two-sends" => [send, send],
+            "unknown-send" => [send, send with { LocalSendOutcome = "send_failed_outcome_unknown" }],
+            _ => [send],
+        };
+        if (scenario == "fresh")
+            WindowsScoreVerification.RequireTermination(before, termination, actions, now);
+        else
+            Assert.Throws<InvalidDataException>(() => WindowsScoreVerification.RequireTermination(before, termination, actions, now));
+    }
+
+    /// <summary>得点終了判定の失敗と、終了後通信へ移行してからの失敗を結果 JSON・主録画・ログで区別します。</summary>
+    [Theory]
+    [InlineData(false, false, "verification_score_termination")]
+    [InlineData(true, false, "post_game_transport")]
+    [InlineData(true, true, "post_game_transport")]
+    public async Task ScoreVerificationRecordsTheActualFailureStage(bool scoreValid, bool communicationSucceeds, string expectedStage)
+    {
+        var now = DateTimeOffset.FromUnixTimeSeconds(10);
+        var before = NormalSecondHalfStop(9_750_000, 10, 8, 400_000);
+        var last = before with { Stage = Referee.Types.Stage.PostGame, PacketTimestamp = 9_900_000 };
+        var termination = new RefereeMatchTerminationResult(RefereeMatchTerminationKind.PostGame, last,
+            RefereeMatchTerminationCause.ScoreDifference);
+        WindowsMatchGuardedSend[] sends = scoreValid ? [new("END_GAME", "send_completed_locally", now)] : [];
+        var logger = new RecordingLogger<WindowsDevelopmentMatch>();
+        var stage = "verification_score_termination";
+        var observed = false;
+        var error = await Record.ExceptionAsync(async () =>
+        {
+            WindowsScoreVerification.RequireTermination(before, termination, sends, now);
+            await WindowsDevelopmentMatch.RunPostGameTransportAsync(value => stage = value, () =>
+            {
+                observed = true;
+                return communicationSucceeds ? Task.CompletedTask : Task.FromException(new IOException("Crane fixture failed."));
+            });
+        });
+        Assert.Equal(scoreValid, observed);
+        Assert.Equal(communicationSucceeds, error is null);
+        var status = error is null ? "passed" : WindowsDevelopmentMatch.ClassifyFailureOutcome(stage, error);
+        if (error is not null)
+        {
+            WindowsDevelopmentMatch.LogFailureStage(stage, error, logger);
+            Assert.Equal("transport_failed", status);
+            Assert.Contains(logger.Entries, entry => entry == $"Windows development match failed during {expectedStage}.");
+        }
+        else
+            Assert.Empty(logger.Entries);
+        Assert.Equal(expectedStage, stage);
+
+        var directory = Directory.CreateTempSubdirectory("duck-score-stage");
+        try
+        {
+            var resultPath = Path.Combine(directory.FullName, WindowsMatchResult.FileName(true));
+            var failed = false;
+            var stopped = false;
+            await WindowsDevelopmentMatch.PersistResultAndStopAsync(resultPath, status,
+                () => WindowsDevelopmentMatch.SerializeMatchResult(JsonSerializer.Serialize(new { status, stage }), true,
+                    baselinePacketTimestamp: before.PacketTimestamp, verifyPostGameTransport: true,
+                    passed: communicationSucceeds, scoreHandoffAccepted: true),
+                new { }, logger, () => failed = true, () => stopped = true);
+            Assert.Equal(!communicationSucceeds, failed);
+            Assert.True(stopped);
+            using var stored = JsonDocument.Parse(await File.ReadAllTextAsync(resultPath));
+            Assert.Equal(expectedStage, stored.RootElement.GetProperty("stage").GetString());
+            Assert.Equal(communicationSucceeds ? "verified" : "not_verified", stored.RootElement.GetProperty("postGameTransport").GetString());
+
+            var capture = Path.Combine(directory.FullName, "capture.jsonl");
+            await File.WriteAllLinesAsync(capture,
+            [
+                JsonSerializer.Serialize(new { kind = "observer_started", utc = now }),
+                JsonSerializer.Serialize(new { kind = "observer_stopped", utc = now.AddSeconds(1), allReceived = true }),
+            ]);
+            var archive = new WindowsMatchMcapArchiveEvidence { VerifyScore = true };
+            archive.RecordOutcome(status, stage, now);
+            var mcap = Path.Combine(directory.FullName, "match.mcap");
+            WindowsMatchMcapArchive.Write(directory.FullName, capture, mcap, archive);
+            var reader = new McapReaderFactory(mcap);
+            var row = Assert.Single(reader.ReadMessages(new McapMessageFilter { Topic = "/duck/match/loop_diagnostic" }));
+            using var recorded = JsonDocument.Parse(row.Data);
+            Assert.Equal(expectedStage, recorded.RootElement.GetProperty("stage").GetString());
+            Assert.Equal(status, recorded.RootElement.GetProperty("matchOutcome").GetString());
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     /// <summary>場外や二度触りに対する正式な配置条件が揃ったときだけ指定位置へボールだけを一度送信し、送信完了と失敗を区別して記録することを確認します。</summary>
     [Theory]
     [InlineData("official", true)]
@@ -1155,7 +1637,8 @@ public sealed class WindowsDevelopmentMatchTests
         }
     }
 
-    private static GameControllerStateClient CreateLifecycleClient(List<string> calls, Queue<string> apiResponses)
+    /// <summary>審判 API の応答と時刻を差し替えられる試験用クライアントを作ります。</summary>
+    private static GameControllerStateClient CreateLifecycleClient(List<string> calls, Queue<string> apiResponses, TimeProvider? time = null)
     {
         var readCount = 0;
         string? currentResponse = null;
@@ -1168,7 +1651,7 @@ public sealed class WindowsDevelopmentMatchTests
             if (currentResponse is null)
                 throw new InvalidOperationException("A lifecycle API response must be configured before it is read.");
             return Task.FromResult<WebSocket>(new LifecycleWebSocket(currentResponse));
-        });
+        }, timeProvider: time);
     }
 
     private static RefereeCommandSnapshot NormalSecondHalfStop(

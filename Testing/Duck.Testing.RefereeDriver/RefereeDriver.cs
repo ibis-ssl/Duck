@@ -1222,7 +1222,8 @@ public sealed class RefereeDriverFixture
         Action<RefereeContinuationDiagnostic>? onDiagnostic,
         RefereeMatchDeadline? absoluteDeadline,
         Action<RefereeLoopDecisionRecord>? onLoopDecision = null,
-        Func<RefereeLifecycleObservation, RefereeLoopDecisionCapture, CancellationToken, Task>? onLoopObservation = null)
+        Func<RefereeLifecycleObservation, RefereeLoopDecisionCapture, CancellationToken, Task>? onLoopObservation = null,
+        Action<string?, RefereeLifecycleObservation>? onEndGameDecision = null)
     {
         ArgumentNullException.ThrowIfNull(latestSnapshot);
         if (lifecycleObservations is null)
@@ -1680,8 +1681,21 @@ public sealed class RefereeDriverFixture
                 var latest = await lifecycleObservations.WaitForNextAsync(observation.RequestSequence, token)
                     .ConfigureAwait(false);
                 loopCapture.ObserveBoundary(RefereeLoopReadBoundary.Socket, latest);
+                bool Decision(string reason, string loopReason)
+                {
+                    if (candidate == GameControllerContinueAction.EndGame)
+                        onEndGameDecision?.Invoke(reason, latest);
+                    return RejectSocket(loopReason);
+                }
+
+                bool RejectLatest(string reason, string loopReason)
+                {
+                    lastSnapshot = latest.Udp;
+                    return Decision(reason, loopReason);
+                }
+
                 if (absoluteDeadline?.Remaining <= TimeSpan.Zero)
-                    return RejectSocket("deadline_reached");
+                    return Decision("match_deadline_after_read", "deadline_reached");
                 if (latest.RequestSequence <= observation.RequestSequence)
                 {
                     loopCapture.ResolveBoundary(RefereeLoopReadBoundary.Socket, "sequence_not_advanced");
@@ -1691,30 +1705,31 @@ public sealed class RefereeDriverFixture
                 EnsureNonRegressingSnapshot(observation.Udp, latest.Udp);
                 await ReportObservationAsync(latest, token).ConfigureAwait(false);
                 if (absoluteDeadline?.Remaining <= TimeSpan.Zero)
-                    return RejectSocket("deadline_reached");
+                    return Decision("match_deadline_after_observer", "deadline_reached");
                 if (!IsFreshLifecycleEvidence(latest))
                 {
                     lastSnapshot = latest.Udp;
-                    return RejectSocket("observation_stale");
+                    return Decision("lifecycle_stale", "observation_stale");
                 }
                 if (latest.Udp.Stage == Referee.Types.Stage.PostGame)
                 {
                     if (!IsConfirmedPostGame(observation.Udp, latest, allowMissingScores: false))
-                        return RejectSocket("post_game_not_confirmed");
+                        return Decision("post_game_unconfirmed", "post_game_not_confirmed");
                     socketBoundaryTerminal = new(RefereeMatchTerminationKind.PostGame, latest.Udp,
                         pendingEndGameCause ?? RefereeMatchTerminationCause.Unknown);
                     lastSnapshot = latest.Udp;
-                    return RejectSocket("post_game_confirmed_no_send");
+                    return Decision("post_game_confirmed", "post_game_confirmed_no_send");
                 }
 
                 var latestContinuation = latest.ApiContinuation;
-                if (!IsNewerSnapshot(observation.Udp, latest.Udp) ||
-                    !IsAlignedLifecycleObservation(latest) || latestContinuation is null ||
-                    !IsCurrentContinuationContext(latestContinuation, latest))
-                {
-                    lastSnapshot = latest.Udp;
-                    return RejectSocket("observation_mismatched");
-                }
+                if (!IsNewerSnapshot(observation.Udp, latest.Udp))
+                    return RejectLatest("snapshot_not_newer", "observation_mismatched");
+                if (!IsAlignedLifecycleObservation(latest))
+                    return RejectLatest("lifecycle_misaligned", "observation_mismatched");
+                if (latestContinuation is null)
+                    return RejectLatest("continuation_missing", "observation_mismatched");
+                if (!IsCurrentContinuationContext(latestContinuation, latest))
+                    return RejectLatest("continuation_misaligned", "observation_mismatched");
 
                 var latestDecision = latest with { ApiStageTimeLeft = latestContinuation.StageTimeLeft };
                 var latestAction = SelectNormalMatchContinueAction(latestDecision);
@@ -1722,27 +1737,21 @@ public sealed class RefereeDriverFixture
                 {
                     if (latestAction != GameControllerContinueAction.EndGame)
                     {
-                        lastSnapshot = latest.Udp;
-                        return RejectSocket("action_no_longer_selected");
+                        return RejectLatest("action_changed", "action_no_longer_selected");
                     }
                     if (HasReportedScoreConflict(latest.Udp, latest.ApiSnapshot))
                     {
-                        lastSnapshot = latest.Udp;
-                        return RejectSocket("reported_score_conflict");
+                        return RejectLatest("score_conflict", "reported_score_conflict");
                     }
                     var latestIsScoreEnd = IsScoreDifferenceEndGameCandidate(latestDecision);
-                    if (latestIsScoreEnd &&
-                        (!ContinuationScoreContextMatches(latestContinuation, latestDecision) ||
-                         scoreDifferenceCandidate && !SelectedScoreContextMatches(
-                             observation, actionContext!, latestDecision, latestContinuation)))
-                    {
-                        lastSnapshot = latest.Udp;
-                        return RejectSocket("score_context_mismatched");
-                    }
+                    if (latestIsScoreEnd && !ContinuationScoreContextMatches(latestContinuation, latestDecision))
+                        return RejectLatest("continuation_score_conflict", "score_context_mismatched");
+                    if (latestIsScoreEnd && scoreDifferenceCandidate &&
+                        !SelectedScoreContextMatches(observation, actionContext!, latestDecision, latestContinuation))
+                        return RejectLatest("selected_score_changed", "score_context_mismatched");
                     if (!ContinuationActionContextMatches(latestContinuation, latestDecision))
                     {
-                        lastSnapshot = latest.Udp;
-                        return RejectSocket("action_context_mismatched");
+                        return RejectLatest("continuation_action_misaligned", "action_context_mismatched");
                     }
                     scoreDifferenceCandidate = latestIsScoreEnd;
                 }
@@ -1758,8 +1767,7 @@ public sealed class RefereeDriverFixture
                         action.Type == latestActionName && action.ForTeam == "UNKNOWN" &&
                         action.State == "READY_MANUAL" && !action.HasContinuationIssues))
                 {
-                    lastSnapshot = latest.Udp;
-                    return RejectSocket("action_not_ready_manual_or_has_issues");
+                    return RejectLatest("action_not_ready_manual", "action_not_ready_manual_or_has_issues");
                 }
 
                 observation = latestDecision;
@@ -1767,7 +1775,8 @@ public sealed class RefereeDriverFixture
                 lastSnapshot = latest.Udp;
                 var attemptKey = $"{candidate}:{observation.Udp.CommandCounter}:{observation.ApiStage}";
                 if (!attemptedActions.Add(attemptKey))
-                    return RejectSocket("action_already_attempted");
+                    return Decision("duplicate_attempt", "action_already_attempted");
+                if (candidate == GameControllerContinueAction.EndGame) onEndGameDecision?.Invoke(null, latest);
                 loopCapture.ResolveBoundary(RefereeLoopReadBoundary.Socket, "validated");
                 loopCapture.RecordActionEvent("socket_boundary_validation", candidate, "approved");
                 return true;

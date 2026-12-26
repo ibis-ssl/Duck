@@ -6,6 +6,8 @@ public sealed partial class TrackerCoordinator
     private long selectedPeriod;
     private long? lastSelectedElapsed;
     private PublishedTrackerOutput? preparedSelectedOutput;
+    private (long Generation, DateTimeOffset ReceivedAt)? lastRegisteredDetection;
+    private DateTimeOffset? preparedDetectionReceivedAt;
 
     /// <summary>起動設定がER-Force世界かを示す。</summary>
     internal bool UsesSelectedWorld => appliedOptions.SelectedWorld is not null;
@@ -68,6 +70,8 @@ public sealed partial class TrackerCoordinator
                 }
             };
         }
+        if (result.Diagnostics.SelectedInput?.DetectionRegistered == true)
+            lastRegisteredDetection = (tracker.SelectedGeneration, receivedAt);
         return result;
     }
 
@@ -84,6 +88,8 @@ public sealed partial class TrackerCoordinator
             lastSelectedElapsed = elapsed;
             var output = ((TrackerEngine)engine).PrepareSelectedWorld(elapsed, ++selectedPeriod,
                 receiveGeneration, checked(periodicFrameNumber + 1), currentSettings, currentPublisherOptions);
+            preparedDetectionReceivedAt = lastRegisteredDetection is { } detection && detection.Generation == output.WorldGeneration
+                ? detection.ReceivedAt : null;
             preparedSelectedOutput = output;
             return output;
         }
@@ -111,7 +117,7 @@ public sealed partial class TrackerCoordinator
                     try
                     {
                         publisher.Publish(packet);
-                        output = output with { Outcome = SelectedPublicationOutcome.Sent };
+                        output = output with { Outcome = SelectedPublicationOutcome.Sent, LastAcceptedDetectionReceivedAt = preparedDetectionReceivedAt };
                     }
                     catch (Exception ex)
                     {
@@ -119,7 +125,8 @@ public sealed partial class TrackerCoordinator
                     }
                 }
             }
-            snapshotStore.UpdateSelectedOutput(output, recordedAt);
+            snapshotStore.UpdateSelectedOutput(output, recordedAt,
+                output.Outcome == SelectedPublicationOutcome.Sent ? clock.GetUtcNow() : null);
             return output;
         }
     }

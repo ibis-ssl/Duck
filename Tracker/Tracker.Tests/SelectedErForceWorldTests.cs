@@ -119,6 +119,8 @@ public sealed partial class SelectedErForceWorldTests
         Assert.Null(current.LatestFrame);
         var result = Assert.IsType<PublishedTrackerOutput>(current.LatestSelectedOutput);
         Assert.Equal(!enabled ? SelectedPublicationOutcome.UdpDisabled : fail ? SelectedPublicationOutcome.SendFailed : SelectedPublicationOutcome.Sent, result.Outcome);
+        Assert.Equal(enabled && !fail ? result.FrameNumber : null, current.LatestPublishedFrameNumber);
+        Assert.Equal(enabled && !fail ? clock.Utc : (DateTimeOffset?)null, current.LastPublishedAt);
         var frame = result.ReadPacket()!.TrackedFrame;
         Assert.Single(frame.Balls);
         Assert.Equal(0, frame.Balls[0].Pos.X);
@@ -130,6 +132,112 @@ public sealed partial class SelectedErForceWorldTests
         if (enabled && !fail) Assert.Equal(result.Payload, sink.Last!.ToByteString());
         coordinator.PublishPeriodic();
         Assert.Equal(result, store.GetSnapshot().LatestSelectedOutput);
+    }
+
+    /// <summary>送信完了時刻と入力時刻を分け、送信失敗または受信世代変更の直後は以前の送信証跡を返さない。</summary>
+    [Fact]
+    public void SelectedHealthExposesOnlyCurrentSuccessfulSend()
+    {
+        var clock = new Clock();
+        var fail = false;
+        var sink = new Sink(false, () =>
+        {
+            clock.Utc = clock.Utc.AddMilliseconds(3);
+            if (fail) throw new IOException("fixture send failure");
+        });
+        var options = SelectedOptions(true);
+        var store = new TrackedSnapshotStore();
+        var coordinator = CreateCoordinator(options, clock, store, sink);
+        var buffer = new RuntimeVisionPacketBuffer(clock, true, 10);
+        var loop = new RuntimeHostOperationLoop(buffer, coordinator, options, recordingSession: null, timeProvider: clock);
+        var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build();
+        RuntimeTrackerOutputHealth Health() => RuntimeVisionDiagnosticsHttpService.GetHealth(
+            new RuntimeVisionReceiverDiagnostics(), config, store, buffer, loop).Response.TrackerOutput!;
+
+        buffer.StorePacket(Packet(1, 100), clock.Utc);
+        clock.Advance(10_000_000);
+        var beforeSend = clock.Utc;
+        loop.PublishPeriodic();
+        var sent = Health();
+        Assert.Equal(sink.Last!.TrackedFrame.FrameNumber, sent.LatestPublishedFrameNumber);
+        Assert.Equal(beforeSend, sent.LastFrameReceivedAt);
+        Assert.Equal(beforeSend.AddMilliseconds(3), sent.LastPublishedAt);
+
+        fail = true;
+        clock.Advance(10_000_000);
+        loop.PublishPeriodic();
+        var failed = Health();
+        Assert.Equal("SendFailed", failed.SelectedOutcome);
+        Assert.NotNull(failed.LatestFrameNumber);
+        Assert.Null(failed.LatestPublishedFrameNumber);
+        Assert.Null(failed.LastPublishedAt);
+        Assert.Null(failed.LastAcceptedDetectionReceivedAt);
+
+        fail = false;
+        clock.Advance(10_000_000);
+        loop.PublishPeriodic();
+        Assert.NotNull(Health().LastPublishedAt);
+        for (uint i = 0; i < 65; i++) buffer.StorePacket(Packet(10 + i, 100.05), clock.Utc);
+        var reset = Health();
+        Assert.Equal("SuppressedByReset", reset.SelectedOutcome);
+        Assert.Null(reset.LatestPublishedFrameNumber);
+        Assert.Null(reset.LastPublishedAt);
+        Assert.Null(reset.LastAcceptedDetectionReceivedAt);
+        coordinator.ResetSelectedWorld("fixture-reset");
+        Assert.Null(store.GetSnapshot().LastPublishedAt);
+    }
+
+    /// <summary>境界前の Detection を周期再送しても、棄却 Detection や Geometry の受理を新規観測と誤認しない。</summary>
+    [Fact]
+    public void PostGameBoundaryRequiresRegisteredDetectionBehindThePublishedFrame()
+    {
+        var clock = new Clock();
+        var options = SelectedOptions(true);
+        var store = new TrackedSnapshotStore();
+        var coordinator = CreateCoordinator(options, clock, store, new Sink(false));
+        var buffer = new RuntimeVisionPacketBuffer(clock, true, 10);
+        var loop = new RuntimeHostOperationLoop(buffer, coordinator, options, recordingSession: null, timeProvider: clock);
+        var receiver = new RuntimeVisionReceiverDiagnostics(new Duck.Testing.Diagnostics.ServiceReceiveDiagnostics(timeProvider: clock));
+        var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build();
+        RuntimeVisionHealthResponse Health() => RuntimeVisionDiagnosticsHttpService.GetHealth(receiver, config, store, buffer, loop).Response;
+        void Receive(SSL_WrapperPacket packet)
+        {
+            receiver.RecordPacketReceived(receiver.BeginReceive(), packet.Detection is not null, "127.0.0.1:10001");
+            buffer.StorePacket(packet, clock.Utc);
+        }
+
+        var initial = Packet(1);
+        initial.Geometry = Geometry().Geometry;
+        var acceptedAt = clock.Utc;
+        Receive(initial);
+        clock.Advance(10_000_000);
+        loop.PublishPeriodic();
+        var previous = Health();
+        Assert.Equal(acceptedAt, previous.TrackerOutput!.LastAcceptedDetectionReceivedAt);
+        var boundary = clock.Utc;
+
+        clock.Advance(10_000_000);
+        var rejected = Packet(2, double.NaN);
+        rejected.Geometry = Geometry().Geometry;
+        Receive(rejected);
+        clock.Advance(10_000_000);
+        loop.PublishPeriodic();
+        var stale = Health();
+        Assert.True(stale.Diagnostics.LastReceivedAt > boundary);
+        Assert.True(stale.TrackerOutput!.LastFrameReceivedAt > boundary);
+        Assert.True(stale.TrackerOutput.LastPublishedAt > boundary);
+        Assert.True(stale.TrackerOutput.LatestPublishedFrameNumber > previous.TrackerOutput.LatestPublishedFrameNumber);
+        Assert.Equal(acceptedAt, stale.TrackerOutput.LastAcceptedDetectionReceivedAt);
+        Assert.False(Duck.Testing.AppHost.PostGameTransport.IsNewVision(stale, boundary, clock.Utc));
+
+        clock.Advance(10_000_000);
+        var freshAt = clock.Utc;
+        Receive(Packet(3, 100.04));
+        clock.Advance(10_000_000);
+        loop.PublishPeriodic();
+        var fresh = Health();
+        Assert.Equal(freshAt, fresh.TrackerOutput!.LastAcceptedDetectionReceivedAt);
+        Assert.True(Duck.Testing.AppHost.PostGameTransport.IsNewVision(fresh, boundary, clock.Utc));
     }
 
     /// <summary>同じフレームに新しい球が混じっても、機体と主球を同一世代で毎周期配信する。</summary>
@@ -493,7 +601,7 @@ public sealed partial class SelectedErForceWorldTests
     }
 
     /// <summary>同期送信の成功／例外と実際のpayloadを観測する。</summary>
-    private sealed class Sink(bool fail) : ITrackerPacketPublisher
+    private sealed class Sink(bool fail, Action? onPublish = null) : ITrackerPacketPublisher
     {
         /// <summary>送信呼出件数。</summary>
         internal int Attempts { get; private set; }
@@ -505,6 +613,7 @@ public sealed partial class SelectedErForceWorldTests
         public void Publish(TrackerWrapperPacket packet)
         {
             Attempts++;
+            onPublish?.Invoke();
             if (fail) throw new IOException("test send failure");
             Last = packet.Clone();
         }

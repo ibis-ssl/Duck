@@ -223,7 +223,7 @@ internal static class WindowsMatchMcapArchive
         foreach (var (name, mime) in new[]
         {
             ("ssl-game-controller.yaml","application/yaml"), ("ibis-vision-viewer.json","application/json"),
-            ("match-engine.json","application/json"), ("windows-match-result.json","application/json")
+            ("match-engine.json","application/json"), (WindowsMatchResult.FileName(evidence.VerifyScore),"application/json")
         })
         {
             var file = new FileInfo(Path.Combine(matchDirectory, name));
@@ -432,7 +432,7 @@ internal static class WindowsMatchMcapArchive
         var sources = segments.Select(FindSource).ToArray();
         var intervals = sources.Select(ReadInterval).ToArray();
         var (monitoringStarted, sends) = evidence.Snapshot();
-        var assigned = segments.Select(_ => new WindowsMatchMcapArchiveEvidence { RunId = runtimeRunId }).ToArray();
+        var assigned = segments.Select(_ => new WindowsMatchMcapArchiveEvidence { RunId = runtimeRunId, VerifyScore = evidence.VerifyScore }).ToArray();
         var runtimeLoopJoin = "not_requested";
         if (runtimeRunId is not null)
         {
@@ -443,7 +443,7 @@ internal static class WindowsMatchMcapArchive
                 {
                     var name = MatchLoopRecordingVerifier.ExpectedMcapFileName(runtimeRunId);
                     var directoryPath = Path.Combine(matchDirectory, "loop-diagnostics");
-                    using var result = JsonDocument.Parse(File.ReadAllText(Path.Combine(matchDirectory, "windows-match-result.json")));
+                    using var result = JsonDocument.Parse(File.ReadAllText(Path.Combine(matchDirectory, WindowsMatchResult.FileName(evidence.VerifyScore))));
                     var verified = MatchLoopRecordingVerifier.ReadVerifiedRecords(directoryPath, result.RootElement, runtimeRunId, name);
                     if (verified is not null)
                     {
@@ -749,6 +749,9 @@ internal sealed class WindowsMatchMcapArchiveEvidence
 
     /// <summary>主録画に保存する試合 ID です。指定がなければ試行ディレクトリの名前を使います。</summary>
     internal string? RunId { get; init; }
+
+    /// <summary>得点検証専用の試合結果を録画と照合する。</summary>
+    internal bool VerifyScore { get; init; }
     /// <summary>原本と台帳を照合し、完成した主録画へ元の順序で写せる補助診断です。</summary>
     internal IReadOnlyList<VerifiedRuntimeLoopRecord>? VerifiedRuntimeLoops { get; set; }
     /// <summary>主録画にも保存する終了判定です。まだ確定していない場合は null。</summary>
