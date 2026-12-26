@@ -5,6 +5,7 @@ namespace Tracker.Tests;
 /// <summary>固定コンテナ専用の審判読取りを、Docker や UDP の実通信なしで検証します。</summary>
 public sealed class WindowsScoreRefereeSessionTests
 {
+    /// <summary>要求と一致する応答だけを返し、通信エラー後は同じセッションで読み取りを続けないことを確認します。</summary>
     [Theory]
     [InlineData("ok")]
     [InlineData("foreign")]
@@ -38,6 +39,7 @@ public sealed class WindowsScoreRefereeSessionTests
         await Assert.ThrowsAsync<InvalidOperationException>(async () => { _ = await session.ReceiveAsync(testLimit.Token); });
     }
 
+    /// <summary>未固定の読み取り対象は Docker コマンドを呼ぶ前に拒否することを確認します。</summary>
     [Theory]
     [InlineData(null, "desktop-linux", 64)]
     [InlineData("engine", "other", 64)]

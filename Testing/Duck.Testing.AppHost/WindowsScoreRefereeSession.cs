@@ -91,6 +91,10 @@ internal sealed class WindowsScoreRefereeSession : IRefereePacketReceiver, IAsyn
         finally { Volatile.Write(ref reading, 0); }
     }
 
+    /// <summary>上限内の一行だけを読み取り、切断、長さ超過、余分な応答を拒否します。</summary>
+    /// <param name="limit">改行の手前までの最大文字数。</param>
+    /// <param name="token">読み取りを取り消すトークン。</param>
+    /// <returns>改行を除いた応答。</returns>
     private async Task<string> ReadLineAsync(int limit, CancellationToken token)
     {
         var buffer = new char[Math.Min(limit + 1, 4096)];

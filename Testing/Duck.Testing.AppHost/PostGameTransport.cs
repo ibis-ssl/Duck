@@ -8,13 +8,47 @@ using YamlDotNet.RepresentationModel;
 
 namespace Duck.Testing.AppHost;
 
+/// <summary>Crane の時刻名前空間と、その中で取得した単調時刻です。</summary>
+/// <param name="TimeNamespace">Linux の時刻名前空間。</param>
+/// <param name="MonotonicNs">単調時計のナノ秒値。</param>
 internal sealed record PostGameClock(string TimeNamespace, long MonotonicNs);
+/// <summary>試合中と終了後で照合する両チームの名前です。</summary>
+/// <param name="Yellow">黄色チーム名。</param>
+/// <param name="Blue">青色チーム名。</param>
 internal sealed record PostGameTeams(string Yellow, string Blue);
+/// <summary>開始時または得点準備時に観測した照合基準です。</summary>
+/// <param name="Teams">両チーム名。</param>
+/// <param name="SourceIdentifier">審判 UDP の送信元識別子。</param>
+/// <param name="PacketTimestamp">基準となる審判パケットの時刻。</param>
 internal sealed record PostGameRefereeIdentity(PostGameTeams Teams, string SourceIdentifier, ulong PacketTimestamp);
+/// <summary>同じ審判とチームによる新しい POST_GAME が確認できた証拠です。</summary>
+/// <param name="Teams">確認した両チーム名。</param>
+/// <param name="SourceIdentifier">確認した審判送信元。</param>
+/// <param name="KickoffPacketTimestamp">開始時または得点確定 STOP の基準パケット時刻。</param>
+/// <param name="PostGamePacketTimestamp">終了を確認した審判パケットの時刻。</param>
+/// <param name="TerminalObservationSequence">終了を確認した観測の要求番号。</param>
+/// <param name="VerifiedAtUtc">審判観測を照合した UTC 時刻。</param>
 internal sealed record PostGameRefereeEvidence(PostGameTeams Teams, string SourceIdentifier, ulong KickoffPacketTimestamp,
     ulong PostGamePacketTimestamp, long TerminalObservationSequence, DateTimeOffset VerifiedAtUtc);
+/// <summary>Crane の終了後受信を照合する時計とチームの境界です。</summary>
+/// <param name="Clock">受信観測開始前の Crane 単調時計。</param>
+/// <param name="Teams">審判と照合済みの両チーム名。</param>
 internal sealed record PostGameCraneBoundary(PostGameClock Clock, PostGameTeams Teams);
+/// <summary>Crane における新しい受信、解析、公開の証跡です。</summary>
+/// <param name="TimeNamespace">受信と時刻観測が共有する名前空間。</param>
+/// <param name="ReceivedNs">受信時の単調時計ナノ秒値。</param>
+/// <param name="ParsedUs">受信から解析までのマイクロ秒。</param>
+/// <param name="PublishedUs">受信から公開までのマイクロ秒。</param>
 internal sealed record PostGameReceipt(string TimeNamespace, long ReceivedNs, int ParsedUs, int PublishedUs);
+/// <summary>審判の終了と、その後の Vision・ibis Tracker・Crane 通信を順に確認した証拠です。</summary>
+/// <param name="Referee">審判の終了証拠。</param>
+/// <param name="VisionBoundaryUtc">最初の Vision 観測の開始時刻。</param>
+/// <param name="Vision">新しい Vision と Tracker 配信の診断。</param>
+/// <param name="TrackerBaseline">最初に受信した ibis の公式パケット。</param>
+/// <param name="AfterTracker">Tracker 観測後の Crane 時計。</param>
+/// <param name="Crane">Crane の受信・解析・公開の証跡。</param>
+/// <param name="AfterCrane">Crane 観測後の同じ単調時計。</param>
+/// <param name="SubsequentVisionBoundaryUtc">後続 Vision 観測の開始時刻。</param>
 internal sealed record PostGameTransportEvidence(
     PostGameRefereeEvidence Referee, DateTimeOffset VisionBoundaryUtc, RuntimeVisionHealthResponse Vision, WindowsMatchTrackerSample TrackerBaseline,
     PostGameClock AfterTracker, PostGameReceipt Crane, PostGameClock AfterCrane, DateTimeOffset SubsequentVisionBoundaryUtc);
@@ -22,8 +56,10 @@ internal sealed record PostGameTransportEvidence(
 /// <summary>終了後の通信だけを観測する。得点差終了の判定や END_GAME の回数はここでは判定しない。</summary>
 internal static class PostGameTransport
 {
+    /// <summary>標準 Windows 試合で明示的に選択された追加検証だけを有効にします。</summary>
     internal static bool Enabled(bool standardWindowsMatch, string? flag) => standardWindowsMatch && flag == "1";
 
+    /// <summary>新しい前半開始の UDP と審判 API を照合し、終了後の基準を取得します。</summary>
     internal static PostGameRefereeIdentity? CaptureKickoff(RefereeLifecycleObservation running, string expectedYellowTeam)
     {
         if (running is not
@@ -47,6 +83,7 @@ internal static class PostGameTransport
         return identity?.Teams.Yellow == expectedYellowTeam ? identity : null;
     }
 
+    /// <summary>確定した終了結果と同じ新しい POST_GAME の観測から、両チームと審判送信元を照合します。</summary>
     internal static PostGameRefereeEvidence RequirePostGame(RefereeMatchTerminationResult result,
         PostGameRefereeIdentity? kickoff, RefereeLifecycleObservation? terminal)
     {
@@ -69,10 +106,12 @@ internal static class PostGameTransport
             terminal.RequestSequence, clock.GetUtcNow());
     }
 
+    /// <summary>観測時計を備え、パケット時刻の鮮度を検証した審判観測か判定します。</summary>
     private static bool IsFreshMatchEvidence(RefereeLifecycleObservation observation) =>
         observation is { ObservationClock: not null, RequiresFreshPacketTimestamp: true } &&
         RefereeDriverFixture.IsFreshLifecycleEvidence(observation);
 
+    /// <summary>UDP と管理 API で一致するチーム名および UDP の送信元とパケット時刻を取得します。</summary>
     private static PostGameRefereeIdentity? ReadIdentity(RefereeLifecycleObservation observation)
     {
         var udp = observation.Udp;
@@ -88,7 +127,8 @@ internal static class PostGameTransport
         return new(new(udp.YellowTeamName, blue), source, timestamp);
     }
 
-    // Windows の時刻どうしだけを比較する。Linux で記録する Crane の時刻とは引き算しない。
+    /// <summary>Windows の観測区間内で、新しい Vision・受理 Detection・公式 UDP 送信成功を確認します。</summary>
+    /// <remarks>Linux の Crane 時計との時刻差には使用しません。</remarks>
     internal static bool IsNewVision(RuntimeVisionHealthResponse sample, DateTimeOffset boundary, DateTimeOffset now)
     {
         var output = sample.TrackerOutput;
@@ -97,6 +137,7 @@ internal static class PostGameTransport
             received > boundary && received <= now && output?.LastPublishedAt > boundary && output.LastPublishedAt <= now;
     }
 
+    /// <summary>同じ ibis 配信元から受け取った二つの公式パケットの番号と時刻が前進したことを確認します。</summary>
     internal static void RequireAdvance(RuntimeVisionHealthResponse vision, WindowsMatchTrackerSample previous,
         WindowsMatchTrackerSample current)
     {
@@ -108,8 +149,8 @@ internal static class PostGameTransport
             throw new InvalidDataException("No advancing ibis frames after the post-game Vision observation.");
     }
 
-    // Docker Desktop ではネットワークを共有していても各コンテナの時計が同じとは限らない。
-    // Crane の受信前後を同じコンテナの CLOCK_MONOTONIC で挟む。時計を読めなければ代用しない。
+    /// <summary>Crane コンテナ内で時刻名前空間と CLOCK_MONOTONIC を同時に取得します。</summary>
+    /// <remarks>受信観測の前後を同じ時計で挟むため、別コンテナの時計は代用しません。</remarks>
     internal static async Task<PostGameClock> ReadCraneClockAsync(
         Func<CancellationToken, string[], Task<string>> compose, CancellationToken token)
     {
@@ -118,6 +159,7 @@ internal static class PostGameTransport
             "-MTime::HiRes=clock_gettime,CLOCK_MONOTONIC", "-e", probe]));
     }
 
+    /// <summary>時刻名前空間と正の単調時刻を形式ごとに検証して読み取ります。</summary>
     internal static PostGameClock ParseClock(string output)
     {
         var fields = output.Trim().Split(' ');
@@ -127,7 +169,8 @@ internal static class PostGameTransport
         return new(fields[0], ns);
     }
 
-    // Crane は最初のチェックポイントに UDP 受信の絶対時刻を置く。古い入力の遅い公開を数えない。
+    /// <summary>同じ時刻名前空間と両チームで、境界後の UDP 受信から解析・公開までを確認します。</summary>
+    /// <remarks>最初のチェックポイントで受信時刻を照合するため、古い入力の遅い公開は対象外です。</remarks>
     internal static PostGameReceipt? ReadReceipt(string output, PostGameCraneBoundary boundary)
     {
         var newline = output.IndexOf('\n');
@@ -173,6 +216,7 @@ internal static class PostGameTransport
         return parsed.HasValue && published.HasValue ? new(timeNamespace, ns, parsed.Value, published.Value) : null;
     }
 
+    /// <summary>Tracker の送信成功番号と Crane の受信区間、および後続 Vision が前進した境界を照合して証拠を確定します。</summary>
     internal static PostGameTransportEvidence Confirm(PostGameRefereeEvidence referee, DateTimeOffset first,
         RuntimeVisionHealthResponse vision, WindowsMatchTrackerSample trackerBaseline, WindowsMatchTrackerSample finalTracker,
         PostGameClock lower,
@@ -191,6 +235,7 @@ internal static class PostGameTransport
         return new(referee, first, vision, trackerBaseline, lower, receipt, upper, last);
     }
 
+    /// <summary>試合結果 JSON に取得済みの終了後通信と再照合付き送信の証拠を追加します。</summary>
     internal static string WithEvidence(string result, PostGameTransportEvidence? evidence, JsonSerializerOptions options,
         IReadOnlyList<WindowsMatchGuardedSend>? guardedSends = null)
     {
@@ -203,6 +248,7 @@ internal static class PostGameTransport
         return document.ToJsonString(options);
     }
 
+    /// <summary>Crane が黄色側として、照合済みの両チームの審判状態を保持しているか判定します。</summary>
     private static bool MatchesCraneTeams(YamlMappingNode root, PostGameTeams teams) =>
         Scalar(root, "is_yellow") == "true" &&
         Get(root, "play_situation") is YamlMappingNode situation &&
@@ -210,9 +256,12 @@ internal static class PostGameTransport
         Get(referee, "yellow") is YamlMappingNode yellow && Scalar(yellow, "name") == teams.Yellow &&
         Get(referee, "blue") is YamlMappingNode blue && Scalar(blue, "name") == teams.Blue;
 
+    /// <summary>YAML のマッピングから指定キーの要素を取得します。</summary>
     private static YamlNode? Get(YamlMappingNode node, string key) =>
         node.Children.TryGetValue(new YamlScalarNode(key), out var value) ? value : null;
+    /// <summary>指定キーの YAML スカラー値を取得します。</summary>
     private static string? Scalar(YamlMappingNode node, string key) => (Get(node, key) as YamlScalarNode)?.Value;
+    /// <summary>指定したロボット一覧に使用可能な Tracker 観測があるか判定します。</summary>
     private static bool HasRobot(YamlMappingNode root, string key) => Get(root, key) is YamlSequenceNode list &&
         list.Children.OfType<YamlMappingNode>().Any(robot => Scalar(robot, "available_tracker") == "true");
 }
