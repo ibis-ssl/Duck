@@ -24,15 +24,16 @@ AppHost は、得点検証時に同じ Docker Engine と所有確認済みの中
 
 第1端末で、起動前に `$env:DUCK237_POST_GAME_TRANSPORT = "1"` も指定する。得点確定時の STOP と新しい POST_GAME のチーム・審判送信元を照合し、同じ所有コンテナで終了後の Vision → ibis Tracker → Crane → 次の Vision を順に観測する。
 
-周期配信では、観測確定番号と公式 UDP パケット番号は別系列である。HTTP 診断の `trackerOutput` で、次の情報を区別して確認する。
+ER-Force の周期配信では、Detection の受理、周期出力の確定、公式 UDP の送信成功を区別する。HTTP 診断の `trackerOutput` では次の値を使う。
 
 | フィールド | 意味と使い方 |
 | --- | --- |
-| `LatestFrameNumber`、`LastFrameReceivedAt` | 最新の観測確定番号と受信時刻。生 Vision の受信件数・時刻と合わせて新しい観測を確認する |
-| `LatestPublishedFrameNumber`、`LastPublishedAt` | UDP 送信が正常に完了した公式パケット番号と時刻。UDP 無効時はこの情報を更新せず、送信前・リセット後は空値とする |
-| `PublishSuccessCount` | publisher 呼出しの正常完了の累積件数。UDP 無効時の完了も含む。実送信は送信番号と時刻で確認する |
+| `latestFrameNumber`、`lastFrameReceivedAt` | 周期出力のフレーム番号と周期処理時刻。過去の観測を使った再送でも進む |
+| `lastAcceptedDetectionReceivedAt` | 送信成功した出力の周期確定前に、同世代で最後に登録した Detection の受信時刻。新規観測の判定に使う |
+| `latestPublishedFrameNumber`、`lastPublishedAt` | 現世代で公式 UDP 送信が成功したパケット番号と、送信完了直後の Windows 時刻。UDP 無効・送信失敗・世代変更時は空欄 |
+| `publishSuccessCount` | 公式 UDP 送信の累積成功件数。どのフレームをいつ送ったかは上の送信成功番号・時刻で確認する |
 
-終了後の最初の HTTP 観測では、生 Vision の受信件数と配信件数が前進したことを確認する。観測確定時刻と送信成功時刻が観測開始より後、読み取り時刻以前にあることも確認する。Linux で受信した ibis の2つの公式パケットは、名前と UUID が ibis であり、公式パケットのタイムスタンプは有限の正の値から厳密に前進し、番号も厳密に前進することを確認する。番号の照合には、最初の HTTP の送信成功番号を下限とし、後続 Vision の HTTP の送信成功番号を上限とする。すなわち、最初の送信成功番号 ≤ 1番目の受信番号 < 2番目の受信番号 ≤ 最後の送信成功番号とする。Crane の有効なボール・ロボットの Tracker 観測を含む WorldModel で、同一単調時計上の新しい受信・解析・公開を照合し、後続 Vision の前進を確認する。WorldModel の表示だけは受信の証拠に含めない。
+終了後の最初の HTTP 観測では、生 Vision の受信件数と配信件数が前進したことを確認する。生 Vision の最終受信時刻、同世代で登録した Detection の受信時刻、公式 UDP の送信成功時刻がすべて観測開始より後、読み取り時刻以前にあることも確認する。Linux で受信した ibis の2つの公式パケットは、名前と UUID が ibis であり、公式パケットのタイムスタンプは有限の正の値から厳密に前進し、番号も厳密に前進することを確認する。番号の照合には、最初の HTTP の送信成功番号を下限とし、後続 Vision の HTTP の送信成功番号を上限とする。すなわち、最初の送信成功番号 ≤ 1番目の受信番号 < 2番目の受信番号 ≤ 最後の送信成功番号とする。Crane の有効なボール・ロボットの Tracker 観測を含む WorldModel で、同一単調時計上の新しい受信・解析・公開を照合し、後続 Vision の前進を確認する。WorldModel の表示だけは受信の証拠に含めない。
 
 結果の `verificationScope` は `score_and_post_game_transport`。通信まで合格した場合は `postGameTransport: "verified"` と `postGameTransportEvidence` に時系列・配信元を保存する。結果 JSON では、HTTP 診断の各フィールド名を camelCase で記録する。試行後は第1端末で `Remove-Item Env:DUCK237_POST_GAME_TRANSPORT` を実行する。
 
