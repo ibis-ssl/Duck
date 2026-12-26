@@ -41,7 +41,7 @@ git submodule update --init -- SslProto/src/external/ssl-game-controller SslProt
 
 ### Tracker.DebugHost
 
-外部への送信を避けて推定結果を画面で確認する場合は、専用のループバック宛先でRuntimeHostを起動し、別のターミナルでDebugHostを起動します。
+外部への送信を避けて推定結果を画面で確認する場合は、専用のループバック宛先でRuntimeHostを起動し、別の端末画面でDebugHostを起動します。
 
 ```bash
 dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profile sim --Tracker:Profiles:sim:Publish:MulticastAddress=127.0.0.1 --Tracker:Profiles:sim:Publish:Port=11012
@@ -51,7 +51,7 @@ dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profil
 dotnet run --project Tracker/Tracker.DebugHost --launch-profile http -- --Tracker:Enabled=false --Tracker:Receive:Enabled=true --Tracker:Receive:MulticastAddress=127.0.0.1 --Tracker:Receive:Port=11012
 ```
 
-起動後に `http://localhost:5289` を開きます。この例では追跡結果を同じPCのDebugHostにだけUDP送信します。
+起動後に `http://localhost:5289` を開きます。この例では追跡結果を同じ機器で動くDebugHostにだけUDP送信します。
 画面操作と設定の変更は [DebugHost の利用手順](Tracker/Tracker.DebugHost/README.md)を参照してください。
 
 ### Tracker.RuntimeHost
@@ -73,7 +73,7 @@ dotnet run --project Tracker/Tracker.CaptureReplay -- --capture match.mcap
 ```
 
 `match.mcap` を録画のファイルパスに置き換えてください。保存時の追跡状態と判定イベントを処理順に表示します。
-生Visionのログ（公式SSL・JSONL）をER-Forceで新規計算する方法と保存済みMCAPの再生は [CaptureReplay の利用手順](Tracker/Tracker.CaptureReplay/README.md)を参照してください。
+カメラの検出記録（公式SSL・JSONL）からER-Forceで追跡結果を計算する手順と、保存済みMCAPを再生する手順は [CaptureReplay の利用手順](Tracker/Tracker.CaptureReplay/README.md)を参照してください。
 
 ## 開発とテスト
 
