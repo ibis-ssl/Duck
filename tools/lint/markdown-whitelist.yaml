@@ -506,6 +506,10 @@ entries:
     description: 構造化した情報を表す文書形式。
   - term: JSONL
     description: 1 行ごとに情報を保存する文書形式。
+  - term: YAML
+    description: 設定ファイルなどで使う構造化した文書形式。
+  - term: JAR
+    description: Java の実行に使う配布用ファイル形式。
   - term: UDP
     description: 受信や送信に使う通信方式。
   - term: HTTP
@@ -635,6 +639,12 @@ entries:
     description: 画面上でマウスが指す位置。
   - term: キック
     description: ロボットがボールを蹴る動作。
+  - term: キックオフ
+    description: 試合の開始や再開のために行うキック。
+  - term: PK
+    description: 試合で所定の位置からゴールを狙う罰則のキックを示す略語。
+  - term: ドリブル
+    description: ボールを扱いながら移動する動作。
   - term: キャッシュ
     description: 再読込や再計算を省くため保持する結果。
   - term: クライアント
@@ -889,6 +899,8 @@ entries:
     description: 別のブランチの変更を現在のブランチへ取り込む操作。
   - term: ブランチ
     description: Gitで履歴を分けて並行して作業する系列。
+  - term: タグ
+    description: Docker のイメージなどの版を識別する名前。
   - term: Aspire Dashboard
     aliases:
       - Dashboard
