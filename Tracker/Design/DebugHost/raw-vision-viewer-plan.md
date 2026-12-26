@@ -27,15 +27,26 @@
 
 DebugHost は RuntimeHost の追跡処理と別の実行体であり、SSL-Vision を直接受けて表示する。比較モードの外部追跡結果は [比較デバッグ設計](../Testing/tracker-comparison-debug-design.md) に従う。
 
-[全体図](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ)のうち、この文書では視覚情報の受信と画面更新を扱う。外部追跡との[ライブ表示と比較](debug-host-cli-ui-detail-design.md#ライブ表示と比較)、[CaptureOn の記録](debug-host-cli-ui-detail-design.md#captureon-の記録)は共通の設計を参照する。
+[全体図](debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ)のうち、この文書では視覚情報の受信と画面更新を扱う。外部追跡との[ライブ表示と比較](debug-host-cli-ui-detail-design.md#ライブ表示と比較)、[録画の現行設計](capture-on-recording-design.md)は共通の設計を参照する。
+
+### 現行の受信経路
+
+| 入力 | 処理 | 表示に使う状態 |
+| --- | --- | --- |
+| SSL-Vision の UDP パケット | [`VisionReceiverService.DecodeDatagram`](https://github.com/ibis-ssl/Duck/blob/d3dd80cab0d2dc9212b9a93d3f7c6e29a0824123/Tracker/Tracker.DebugHost/Vision/VisionReceiverService.cs#L152-L170) で復号、保存 | `VisionPacketStore` の検出情報とフィールド形状 |
+| RuntimeHost や他のトラッカーの公式形式の UDP パケット（`Tracker:Receive:Enabled=true`） | [`TrackerConnectionLibReceiverHostedService`](../../Tracker.DebugHost/Tracking/TrackerConnectionLibReceiverHostedService.cs) で受信 | `ExternalTrackerSnapshotStore` の追跡結果 |
+
+追跡計算は RuntimeHost が担当する。DebugHost は既定で視覚情報を表示し、追跡受信を有効にすると公式形式の追跡結果も表示する。画面更新時は保存先を各1回読み、ローカル追跡用の `TrackedSnapshot.LatestFrame` は空のままとなる。起動方法は [DebugHost の使い方](../../Tracker.DebugHost/README.md) を参照する。旧 `Tracker:Enabled=true` は移行エラーになる。
+
+以下の視覚受信・画面更新の図と関数表は、ローカル追跡が存在した固定コミット `c0697117` の履歴である。
 
 ### 視覚受信の詳細
 
-全体図の [**① 受信：比較構成の接続**](./debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、①-2 視覚受信の詳細です。視覚データを UDP で受け、自前追跡が有効な場合だけ追跡処理へ渡し、②の画面表示で読める状態にします。
+旧構成の①-2 視覚受信の詳細である。現行の経路は[現行の受信経路](#現行の受信経路)を参照する。
 
 入口：視覚 UDP の受信 → 復号し視覚状態を更新 → 自前追跡が有効なら確定結果も保持。復号失敗時はエラー数を更新する。
 
-![①-2 視覚受信の詳細](raw-vision-receive.dio.svg)
+![①-2 旧版の視覚受信の詳細（履歴）](raw-vision-receive.dio.svg)
 
 | 処理名 | 関数名 | 短い説明 |
 | --- | --- | --- |
@@ -50,15 +61,15 @@ DebugHost は RuntimeHost の追跡処理と別の実行体であり、SSL-Visio
 | 確定結果なし・あり | —（状態・概念） | なしなら新しい追跡結果を保存せず、ありなら保存先を更新する。 |
 | 自前追跡の最新結果を保持 | [`TrackedSnapshotStore.UpdateLatestFrame`](https://github.com/ibis-ssl/Duck/blob/c0697117fb1b6aa9a11c1541efb4e1682ef9d33e/Tracker/Tracker.Core/Runtime/TrackedSnapshotStore.cs#L44) | DebugHost 内の確定結果を保存する。 |
 
-各経路は停止や設定変更がなければ受信を継続する。[①-1 受信の全体構成](debug-host-cli-ui-detail-design.md#受信の全体構成)と[②-1 画面更新の詳細](#画面更新の詳細)を参照する。
+旧構成の各経路は停止や設定変更がなければ受信を継続する。[①-1 受信の全体構成](debug-host-cli-ui-detail-design.md#受信の全体構成)と[②-1 画面更新の詳細](#画面更新の詳細)を参照する。
 
 ### 画面更新の詳細
 
-全体図の [**② DebugHost：表示と準備判定**](./debug-host-cli-ui-detail-design.md#duck-全体から-debughost-へ) のうち、②-1 の画面更新の詳細です。[①-1 受信の全体構成](debug-host-cli-ui-detail-design.md#受信の全体構成)の三つの保存先を画面更新ごとに読み、描画と比較に渡します。自前追跡が無効の比較構成でも保存先を読み、`TrackedSnapshot.LatestFrame` は `null` となります。RuntimeHost の Duck の結果は外部追跡状態から取得します。
+旧構成の②-1 画面更新の詳細である。現行も [表示状態の取得処理](../../Tracker.DebugHost/Vision/VisionLiveDisplaySnapshotProvider.cs) で三つの保存先を各1回読む。現行の Duck の追跡結果は RuntimeHost が配信し、外部追跡状態から取得する。
 
 入口：`Home` の100 msの画面更新 → 3系統の最新状態を固定 → 描画と比較結果。
 
-![②-1 画面更新の詳細](raw-vision-display.dio.svg)
+![②-1 旧版の画面更新の詳細（履歴）](raw-vision-display.dio.svg)
 
 | 処理名 | 関数名 | 短い説明 |
 | --- | --- | --- |
@@ -74,9 +85,19 @@ DebugHost は RuntimeHost の追跡処理と別の実行体であり、SSL-Visio
 | --- | --- | --- |
 | 受信 | UDP 10020（同梱設定の解決値） | SSL-Vision を復号 |
 | 復号成功 | カメラ 0、観測フレーム 12 | 最新の検出情報とカメラ別状態を更新 |
+| 形状のみ復号成功 | 検出情報を含まない `SSL_WrapperPacket` | 最新のフィールド形状を更新、検出情報の準備判定は変化しない |
 | 復号失敗 | 不正な protobuf | エラー数を加算。直前の正常状態は維持 |
 | 表示更新 | 100 ms ごと | 最新の表示用状態から SVG を描く |
 | 投影 | 形状なし、座標 (0, 0) mm | 12000 × 9000 mm の既定フィールド、SVG (500, 360) |
+
+`/health/vision` は [準備判定](../../Tracker.DebugHost/Tracking/DebugHostHealthEndpoints.cs) で検出情報の受信診断を返す。通常起動の JSON 項目 `visionPacketsReceived` は復号済みの全パケット数、コンテナ起動では検出情報を含む復号成功数を表す。準備判定は診断識別情報、検出件数の増加、受信後5秒以内の鮮度で決まる。次の例は診断識別情報を設定した単一受信経路で、正常受信のみを順に行う場合である。識別情報がない通常起動でも HTTP 200 を返すが、`isReady` は false となる。
+
+| 入力・条件の例 | 通常起動 HTTP / 件数 | コンテナ起動 HTTP / 件数 | `isReady` |
+| --- | --- | --- | --- |
+| 起動後、形状のみ1件 | 200 / 1 | 503 / 0 | false |
+| 続いて検出情報1件（件数の基準を記録） | 200 / 2 | 503 / 1 | false |
+| さらに検出情報1件（件数の増加を確認） | 200 / 3 | 200 / 2 | true |
+| 以降の受信がなく、検出情報の鮮度が5秒を超過 | 200 / 3 | 503 / 2 | false |
 
 実装境界は [視覚受信処理](../../Tracker.DebugHost/Vision/VisionReceiverService.cs)、[受信状態の保持](../../Tracker.DebugHost/Vision/VisionPacketStore.cs)、[ライブ表示](../../Tracker.DebugHost/Components/Pages/Home.razor)、[座標変換](../../Tracker.DebugHost/Vision/VisionFieldProjection.cs) とする。
 
@@ -93,7 +114,7 @@ DebugHost は RuntimeHost の追跡処理と別の実行体であり、SSL-Visio
 
 - 起動時は `Tracker:ActiveProfileName` と同名の `VisionReceiver:Profiles.<name>` を優先する
 - 同名の設定プロファイルが無い場合は、最上位の `VisionReceiver` の値をそのまま使う
-- 実行中にトラッカーの設定プロファイルの切り替えが完了した後は、受信設定も同じ設定プロファイルの名前で再解決し、必要ならソケットを開き直す
+- 使用する設定プロファイルを変更するときは、設定を変更して DebugHost を再起動する
 
 ## 受信設計
 
@@ -103,7 +124,7 @@ DebugHost は RuntimeHost の追跡処理と別の実行体であり、SSL-Visio
 - 通信アドレスの再利用を有効にする
 - ソケットのバインドでは、`IPAddress.Any` と設定した通信ポートを使う
 - 取り消し要求が来るまで UDP パケットを継続受信する
-- 受信設定が切り替わったら現在の受信処理を取り消し、新しい設定でソケットを開き直す
+- 内部の受信設定変更通知（`ChangeToken`）を受けた場合は現在の受信処理を取り消し、新しい設定でソケットを開き直す。利用者の設定プロファイル変更は上記の再起動手順に従う
 
 設定された通信アドレスがマルチキャストの場合、参加するマルチキャストグループは次の規則で解決する。
 
@@ -248,7 +269,7 @@ raw vision viewer の主要コンポーネントは次の通り。
 
 ## 課題 #10 分割表示・重ね表示に使う表示元の設計
 
-raw vision viewer の分割表示・重ね表示で選択できる表示元[^source-term]の候補は、次の 4 種類に固定する。
+この節の4種類の表示元[^source-term]とローカル追跡の記述は旧構成を含む。現行の Duck の追跡結果は公式形式の受信元として表示する。旧比較層の `Tracked` に対応するローカル保存先 `TrackedSnapshot.LatestFrame` は空のままとなる。現行画面の `Tracked` タブは公式形式の受信結果を表示する。
 
 - `Raw Aggregate`[^raw-aggregate]
   - `VisionPacketStore` の集約表示用スナップショットを使う
@@ -297,6 +318,8 @@ raw vision viewer の分割表示・重ね表示で選択できる表示元[^sou
 - 欠落した層があってもフィールド全体を空にせず、凡例と詳細表示に欠落理由を出す
 
 ## 診断再生での時刻の対応付け
+
+この節と次の周期分離方針にある複数ファイル形式・採取周期の記述は当時の設計履歴である。現行の録画・再生は[手動録画の単一 MCAP](capture-on-recording-design.md#閲覧と互換性)を参照する。
 
 診断記録の再生・比較は、selected replay timeline tick[^selected-replay-timeline-tick]を同期基準にする。旧形式の既存制限[^old-format-current-limitation]では、`Vision Input` と自前トラッカーは、選択時点の render snapshot から得たスナップショットを使い、外部トラッカーは同じ `ReplayTimelineIndex`[^replay-timeline-index] の `saved-session-alignment`[^saved-session-alignment] にある対応記録を使う。この render snapshot の経路[^legacy-render-snapshot-sidecar]は `WorldFrameCommitted`[^world-frame-committed] に従うため、トラッカーの追跡結果の確定周期[^tracker-committed-frame-cadence]に制限され、新規キャプチャー[^new-capture]の目標経路としては扱わない。
 
@@ -362,7 +385,7 @@ diagnostics sample tick の周期は、トラッカーの追跡結果の確定�
 
 ## 受け入れ条件
 
-- RV-01：正常な検出情報と形状を独立して保持し、復号失敗で直前の正常状態を失わない。
+- RV-01：正常な検出情報と形状を独立して保持し、復号失敗で直前の正常状態を保持する。形状のみの受信は検出情報の準備判定と区別する。
 - RV-02：カメラ別と集約の表示切り替えで、同じ最新状態を参照する。
 - RV-03：形状がない場合も既定寸法と原点で投影できる。
 - RV-04：画面更新ごとに三つの保存先から各1回取得し、固定済みの状態から描画と比較を行う。
@@ -379,6 +402,7 @@ diagnostics sample tick の周期は、トラッカーの追跡結果の確定�
 | RV-04 | `RuntimeHostDebugHostReadSideSnapshotBoundaryTests` | 三つの保存先を各1回取得 |
 | RV-05 | `VisionReceiverConfigurationResolverTests` と同梱設定の照合 | 初期値 10006、同梱設定 10020 |
 | RV-01 | `HostDiagnosticsCompositionTests.DebugVisionUsesActualParserAndKeepsGeometryOutOfDetectionCount` | 実復号と検出件数を区別 |
+| RV-01 | 試験計画：形状のみ→検出情報2件→受信の鮮度の期限を超過 | 通常起動とコンテナ起動のHTTP状態・件数・準備判定が上表の条件に一致 |
 | RV-01 | 試験計画：正常・異常・正常の順に3パケット受信 | 異常後も受信を継続し、正常状態を更新 |
 
 - `VisionPacketStore` が検出情報のみを含むパケットを保持できる
@@ -400,7 +424,7 @@ diagnostics sample tick の周期は、トラッカーの追跡結果の確定�
 - 診断再生での時刻の対応付けの回帰検証では、選択した `ReplayTimelineIndex` に対象の外部表示元の対応記録が無い場合でも、selected replay timeline tick 自体は動かさない。同じ表示元の選択時点以前の `latest-before snapshot` を Field source と比較に使い、対応規則、スナップショットの実際の `receivedAt`、選択時点との差、古い記録または選択時点以前の記録を使用している状態を表示することを単体テストで先に固定する
 - 診断画面の欠落表示の回帰検証では、選択時点以前に同じ表示元のスナップショットが一切無い場合だけ `CandidateMissing` / `NoCandidateSnapshot` 相当になり、後続のスナップショットで代用せず、準備済みの層は残ることを単体テストで先に固定する
 - `RUNTIME-HOST-002` の TDD 契約は、RuntimeHost / DebugHost のプロジェクト依存境界と、DebugHost が読み取り側を担当する責務を固定する
-- `RUNTIME-HOST-003` の TDD 契約は、診断データの採取境界と旧形式の機能制限に関する契約を固定する。diagnostics sample tick がトラッカーの追跡結果の確定周期に依存せず、最新の未加工入力と追跡結果のスナップショットを保存することを確認する。また、診断画面の `Vision Input` が旧形式の render snapshot を保存した補助ファイルではなく diagnostics sample sidecar から復元されること、DebugHost の診断ログの保存・再生処理が RuntimeHost のトラッカーの周期処理やサーバーのライブ表示の処理の `UI render tick` におけるスナップショット契約を壊さないことを確認する。旧形式の render snapshot を保存した補助ファイルしか持たないキャプチャーは非対応または機能を制限した旧形式として扱い、処理負荷の大きい互換保証を持たないことも単体テストで先に固定する
+- `RUNTIME-HOST-003` の従来の複数ファイル形式に関する TDD 契約（履歴）は、当時の診断データの採取境界と旧形式の機能制限を固定する。当時の diagnostics sample tick がトラッカーの追跡結果の確定周期に依存せず、最新の未加工入力と追跡結果のスナップショットを保存することを確認する。また、診断画面の `Vision Input` が旧形式の render snapshot を保存した補助ファイルではなく diagnostics sample sidecar から復元されること、DebugHost の診断ログの保存・再生処理が RuntimeHost のトラッカーの周期処理やサーバーのライブ表示の処理の `UI render tick` におけるスナップショット契約を壊さないことを確認する。旧形式の render snapshot を保存した補助ファイルしか持たないキャプチャーは非対応または機能を制限した旧形式として扱い、処理負荷の大きい互換保証を持たないことも単体テストで先に固定する。現行の単一 MCAP の記録・再生は[手動録画の設計](capture-on-recording-design.md)に従う。
 
 ## 前提
 
