@@ -1,6 +1,6 @@
 # Tracker.DebugHost
 
-`Tracker.DebugHost` は SSL-Vision と RuntimeHost などから公式 UDP パケットを受信し、ブラウザーで未加工入力・追跡結果・比較と保存結果を閲覧する ASP.NET Core アプリケーションです。追跡計算は RuntimeHost が担当します。
+`Tracker.DebugHost` は SSL-Vision と RuntimeHost などから公式 UDP パケットを受信する ASP.NET Core アプリケーションです。未加工入力・追跡結果・比較・保存結果はブラウザーで閲覧します。追跡計算は RuntimeHost が担当します。
 
 本書で raw vision は SSL-Vision の検出情報を指す。カメラの画像や動画そのものではない。
 
