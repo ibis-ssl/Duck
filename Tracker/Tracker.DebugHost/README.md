@@ -467,7 +467,10 @@ CaptureOn 比較ログを手動で確認する場合は、次の順に証跡を�
 {
   "Tracker": {
     "Enabled": false,
-    "PublishUdp": false
+    "PublishUdp": false,
+    "Receive": {
+      "Enabled": false
+    }
   }
 }
 ```

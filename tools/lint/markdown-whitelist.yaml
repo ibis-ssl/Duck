@@ -451,6 +451,7 @@ entries:
   - term: raw vision
     aliases:
       - raw-vision
+      - 生 Vision
     description: 追跡処理前の SSL-Vision の検出情報を指す設計語。画像や動画そのものとは区別する。
   - term: Vision split / overlay
     description: 比較画面の表示方式をまとめた設計語。
