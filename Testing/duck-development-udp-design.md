@@ -320,7 +320,19 @@ S-03 は割り当てなしの場合の契約である。古い割り当てや通
 開発用の配置先にUDP転送プログラムと`Dockerfile`を置く。WindowsではAppHost内のサービスが、LinuxではDocker Compose内の専用コンテナが同じ転送処理を担う。現行 Docker Compose は CM4 を共有ネットワーク名前空間の起点として採用済みで、Simulator、Game Controller、Crane がその名前空間を共有する。採用しない方式は[適用範囲と採用しない経路](#適用範囲と採用しない経路)を参照する。起動ツールはWindows用の成果物を発行し、Docker Composeはその成果物から転送イメージを作成する。AppHostは公開されたLinux側UDPポートをWindows側の転送先に設定する。Linux転送コンテナは共有ネットワーク名前空間の従属側として再作成され、変更後の公開ポートはAppHostに反映される。
 
 ## 実機記録と受入状況
-Windows と Docker Desktop の固定構成では、先行版の標準起動で視覚データの復号、追跡結果の転送、Crane の受信を確認した。直接 AppHost の対戦モードでは統合版 `05baca7075f0115a2d126f75414e4efa46a9f4ed` が試合を完走し、録画の位置変化検査にも合格した。これは標準起動の完走や最終版の CI 合格を示すものではない。現行版での CM4 再生成後の宛先更新と、青機体の動きが AI の指令によるものかは未確認である。
+
+Windows 標準起動では、同じ試行の記録で通信成立と試合完走を別々に判定する。AppHost を直接起動した試合は、標準起動の完走判定には使わない。
+
+| 判定 | 必要な記録 |
+| --- | --- |
+| 通信成立 | Duck がビジョンを復号し、Crane が Duck の追跡結果を受信する。 |
+| 試合完走 | 同じハーフの2時点で試合時計が減少し、その試合が `POST_GAME` に達する。 |
+
+手順は[Windows 標準起動での試合確認](#windows-標準起動での試合確認)を参照する。過去の試走は起動経路と版を区別して読む。
+
+- [先行版の標準起動と AppHost 直接起動の記録](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#試合の実機記録と当時の受入状況)
+- Windows 標準起動の実測：[#231 の試走](https://github.com/ibis-ssl/Duck/pull/231#issuecomment-7611884309)、[#241 の試走](https://github.com/ibis-ssl/Duck/pull/241#issuecomment-7648322255)
+- CM4 再作成の検証：[先行版](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#2026-11-18の先行版実測pr-146-の候補の受入とは別)、[#146 の候補](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#pr-146-の候補の受入状況)、[中断した別候補](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#2026-11-19に中断した別候補の実機確認)
 
 ### Windows 標準起動での試合確認
 
@@ -336,7 +348,7 @@ Windows 標準試合は実行ごとの GC 初期状態で青の自陣を +X、�
 
 送信直前に、審判 UDP と Game Controller API で担当・目標位置・再開先を照合します。場外判定、審判の送信元、両チーム、得点も同じであることを確認します。指令番号だけが変わった場合や、送信結果が不明な場合は再送しません。得点後にボールを中央へ戻す処理は、この担当切替とは別です。
 
-[#231 の実測](https://github.com/ibis-ssl/Duck/pull/231) はコミット `3c0b8b8019a1f7fffdd814dc82cb1c3c071e4f0b`、実行 ID `local-20261211T094903Z-d687c8e966be4cdd971c3b7d40574128` に対応する。対象９参照がない状態から取得、構築、Duck の Vision・Tracker と Crane の通信、回収を確認した。時計進行確認は `start_timeout`、終了値 1 だった。環境の成立と試合の進行は別々に記録する。イメージ、通信、回収の確認先は [Windows の試合手順](README.md#設定例と起動)を参照する。#231 の `--on-penalty` は #241 では未提供。`PK` 発生時の停止・続行の切り替えは別工程とする。
+イメージの準備、通信、試行資源の回収の確認方法は[Windows の試合手順](README.md#設定例と起動)を参照する。#231 にあった `--on-penalty` は #241 では提供していない。PK 発生時に停止するか続行するかの切り替えは別工程とする。
 
 `--play-docker-match` の固定入力が不足している場合、`Proto` と Docker の読み取り検査で不足を確定し、実際に取得する固定 URL・コミット・参照・ハッシュ値、配置先と Docker 接続先を一つの計画として提示する。対話端末で明示的に `OK` を入力した場合だけ、その計画を再検査して取得・配置へ進む。拒否、入力終了、非対話端末、承認後の計画変更は取得や AppHost 起動の前に停止し、新しい計画は次回の明示的な起動で確認する。最初から入力が揃っていれば確認を省く。Windows 診断で固定 `Proto` や Docker イメージの不足も明示的に準備するコマンドは `--windows-match-diagnostic --prepare-missing` である。`--prepare-missing` はこの診断用であり、`--play-match` と `--play-docker-match` では受け付けない。
 
@@ -355,21 +367,7 @@ Linux の試合コントローラーは、既存の初回キックオフ手順�
 
 CI は `match-result.json` のキックオフ、時計の二点、`POST_GAME` と、録画・資源ログを確認したゲート結果を照合する。試合時間の上限到達は不合格。既存の `MATCH_TRANSITION` ログに実行 ID と採用した二点を出し、証跡が欠けた場合は重複を除いた棄却理由を出す。
 
-旧採取規則の [run 45506489489](https://github.com/ibis-ssl/Duck/actions/runs/45506489489) では、初回キックオフ、前半の `ForceStart / Running`、黄 1–0 青での `POST_GAME`、証跡保存まで確認した。必須ゲートは `MATCH_IN_PLAY_PROGRESS_MISSING` で失敗した。当時の時計の生値と、`NormalStart / Running` の有効な二点が採れなかった理由は未確認。合成試験では従来の規則が正常キックオフ後の `ForceStart / Running` における時計の減少を採取しないことを再現した。
-
-### 2026-11-18の先行版実測（PR #146 現行候補の受入とは別）
-
-2026-11-18の先行版では、Windows上のRuntimeHostがビジョンデータ643件を復号し、トラッカーデータ315件を送信しました。これは先行版の実測で、PR #146 の現行候補の受入結果ではありません。Game Controllerのログには形状の更新とトラッカー送信元の切替が残っています。Craneはトラッカーを検出し、CM4の応答受信を記録しています。同日のCM4所有側だけを再作成した後、公開UDPポートが変わった状態で通信が復旧しました。これは11月18日の旧版で得た結果です。
-
-### PR #146 現行候補の受入状況
-
-PR #146 の現行候補では本人指示により受入を実施していません。11月18日の実測は先行版で得た結果であり、この候補の受入結果として扱いません。
-
-### 2026-11-19に中断した別候補の実機確認
-
-11月19日の実機確認は候補 `d04be004683775209a319bacccb968677cfe7578` を起動後、CM4の再作成前に`Ctrl+C` で中断しました。製品側でビジョンデータ、トラッカーデータ、CM4の応答を受信した確認、パケット件数、再作成後の通信復旧は採取していません。AppHostの記録値は0、端末の終了値は1で、出力回収は別に記録されています。この候補の実機受入は未完了です。[課題 #128 の旧版記録](https://github.com/ibis-ssl/Duck/issues/128)、[課題 #136 の実機中断記録](https://github.com/ibis-ssl/Duck/issues/136)。
-
-比較資料: [標準構成の既存実機検証](../reports/issue128-standard-dcp-helper-free-20261118.md)、[Windows と Docker 間の既存測定](../reports/issue128-relay-free-direct-path-20261118.md)。
+旧採取規則での試走結果と未確認点は、[Linux CI の検証記録](../reports/issue-189-windows-docker-udp-verification-history-20261205.md#linux-フル試合-ci-の旧採取規則での結果)を参照する。
 
 ## Windows 標準試走の録画と再生
 
