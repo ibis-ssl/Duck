@@ -1,5 +1,7 @@
 #nullable enable
 using System.Diagnostics;
+using System.Globalization;
+using Google.Protobuf;
 using System.Net;
 using System.Net.WebSockets;
 using System.Text;
@@ -111,11 +113,7 @@ static async Task Run(string[] args, string commit, CancellationToken discoveryT
     async Task<Sample> Udp()
     {
         var wire = await Docker(token, "exec", transfer, "dotnet", "/app/Duck.Testing.DevelopmentUdpTransfer.dll", "--observe", "referee");
-        var p = Referee.Parser.ParseFrom(Convert.FromBase64String(wire));
-        var age = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000m - p.PacketTimestamp;
-        Require(age is >= -100_000 and <= 1_000_000, $"{DateTimeOffset.UtcNow:o} field=UDP.packetTimestamp age_us={age}");
-        return new(p.Stage.ToString(), p.Command.ToString(), p.Blue?.HasScore == true ? p.Blue.Score : -1L,
-            p.Yellow?.HasScore == true ? p.Yellow.Score : -1L, p.HasStageTimeLeft ? p.StageTimeLeft : 0, p.PacketTimestamp, p.CommandCounter, p.Blue?.Name, p.Yellow?.Name);
+        return DecodeScoreSample(wire);
     }
     Console.WriteLine($"run={run} gc={gc}");
     var directory = Path.GetFullPath(resultDirectory);
@@ -135,6 +133,22 @@ static async Task Run(string[] args, string commit, CancellationToken discoveryT
         timeout.CancelAfter(TimeSpan.FromSeconds(25));
         return ready;
     }, Path.Combine(directory, "score-preparation-complete.json"), token, connectWriter);
+}
+
+/// <summary>現行の審判転送形式から時刻付きの本文を復号し、審判パケットの鮮度を確認します。</summary>
+static Sample DecodeScoreSample(string wire)
+{
+    var separator = wire.IndexOf(':');
+    Require(separator > 0 && separator <= 19 &&
+        long.TryParse(wire.AsSpan(0, separator), NumberStyles.None, CultureInfo.InvariantCulture, out var ticks) &&
+        ticks >= DateTime.MinValue.Ticks && ticks <= DateTime.MaxValue.Ticks, "invalid referee receive timestamp");
+    var payload = Convert.FromBase64String(wire[(separator + 1)..].Trim());
+    Require(payload.Length is > 0 and <= 65507, "invalid referee UDP length");
+    var p = Referee.Parser.ParseFrom(payload);
+    var age = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000m - p.PacketTimestamp;
+    Require(age is >= -100_000 and <= 1_000_000, $"{DateTimeOffset.UtcNow:o} field=UDP.packetTimestamp age_us={age}");
+    return new(p.Stage.ToString(), p.Command.ToString(), p.Blue?.HasScore == true ? p.Blue.Score : -1L,
+        p.Yellow?.HasScore == true ? p.Yellow.Score : -1L, p.HasStageTimeLeft ? p.StageTimeLeft : 0, p.PacketTimestamp, p.CommandCounter, p.Blue?.Name, p.Yellow?.Name);
 }
 
 /// <summary>準備用クライアントで審判を後半 STOP と得点確定まで進め、終了操作を AppHost に委ねます。</summary>
@@ -459,9 +473,44 @@ static async Task MockReadyOwnership()
     }
 }
 
+/// <summary>現在の時刻付き転送形式を使って準備側の実際のデコード境界を確認します。</summary>
+static void MockRefereeObserverWire()
+{
+    var now = DateTimeOffset.UtcNow;
+    var packet = new Referee
+    {
+        PacketTimestamp = (ulong)(now.ToUnixTimeMilliseconds() * 1000),
+        Stage = Referee.Types.Stage.NormalSecondHalf,
+        Command = Referee.Types.Command.Stop,
+        CommandCounter = 8,
+        Blue = new() { Name = "Blue", Score = 10 },
+        Yellow = new() { Name = "Yellow", Score = 8 },
+        StageTimeLeft = 500_000,
+    };
+    var encoded = Convert.ToBase64String(packet.ToByteArray());
+    var wire = $"{now.UtcDateTime.Ticks}:{encoded}";
+    var sample = DecodeScoreSample(wire);
+    Require(sample.Blue == 10 && sample.Yellow == 8 && sample.Timestamp == packet.PacketTimestamp &&
+        sample.Counter == 8 && sample.Microseconds == 500_000, "timestamped referee payload differs");
+    Console.WriteLine("PASS referee wire timestamped payload");
+    packet.PacketTimestamp = (ulong)(now.AddSeconds(-10).ToUnixTimeMilliseconds() * 1000);
+    var stale = Convert.ToBase64String(packet.ToByteArray());
+    foreach (var (name, value) in new[] { ("missing-timestamp", encoded), ("invalid-timestamp", "bad:" + encoded),
+        ("out-of-range-timestamp", "9999999999999999999:" + encoded), ("overlong-timestamp", "00000000000000000001:" + encoded), ("empty-payload", $"{now.UtcDateTime.Ticks}:"),
+        ("invalid-payload", $"{now.UtcDateTime.Ticks}:##"), ("stale-packet", $"{now.UtcDateTime.Ticks}:{stale}") })
+    {
+        var rejected = false;
+        try { DecodeScoreSample(value); }
+        catch (Exception error) when (error is InvalidOperationException or FormatException) { rejected = true; }
+        Require(rejected, "referee wire was accepted: " + name);
+        Console.WriteLine("PASS referee wire rejected " + name);
+    }
+}
+
 /// <summary>得点準備と記録発行の成功・拒否条件を外部機器なしで検証します。</summary>
 static async Task Mock()
 {
+    MockRefereeObserverWire();
     await MockReadyOwnership();
     var mockId = new string('a', 64);
     var inspected = await InspectRunning([mockId], CancellationToken.None, (_, arguments) =>

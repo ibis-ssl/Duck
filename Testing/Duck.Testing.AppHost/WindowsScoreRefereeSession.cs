@@ -5,7 +5,7 @@ using Duck.Testing.RefereeDriver;
 namespace Duck.Testing.AppHost;
 
 /// <summary>所有を確認した試合専用中継で読取プロセスを一度開き、各要求の後に受信した審判パケットだけを返します。</summary>
-internal sealed class WindowsScoreRefereeSession : IRefereePacketReceiver, IAsyncDisposable
+internal sealed class WindowsScoreRefereeSession : IRefereePacketReceiver, IRefereeTimestampedPacketReceiver, IAsyncDisposable
 {
     // The command is constant. The shell treats the nonce only as printf data.
     internal const string RequestLoop = """
@@ -62,7 +62,11 @@ internal sealed class WindowsScoreRefereeSession : IRefereePacketReceiver, IAsyn
     }
 
     /// <summary>一件だけ要求し、同じ要求 ID の応答を返します。取消・切断・壊れた応答後は再利用しません。</summary>
-    public async ValueTask<ReadOnlyMemory<byte>> ReceiveAsync(CancellationToken token)
+    public async ValueTask<ReadOnlyMemory<byte>> ReceiveAsync(CancellationToken token) =>
+        (await ReceiveWithTimestampAsync(token)).Payload;
+
+    /// <summary>要求と一致する応答から Linux の受信 UTC と審判パケットを読み取ります。</summary>
+    public async ValueTask<RefereePacketReceiveResult> ReceiveWithTimestampAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (Interlocked.Exchange(ref reading, 1) != 0)
@@ -73,15 +77,20 @@ internal sealed class WindowsScoreRefereeSession : IRefereePacketReceiver, IAsyn
             var nonce = Guid.NewGuid().ToString("N");
             await process.StandardInput.WriteLineAsync(nonce.AsMemory(), token);
             await process.StandardInput.FlushAsync(token);
-            var line = await ReadLineAsync(33 + 87344, token);
+            // 要求 ID と空白、19桁以内の UTC ticks と区切り、UDP 最大長の Base64。
+            var line = await ReadLineAsync(33 + 19 + 1 + 87344, token);
             token.ThrowIfCancellationRequested();
             if (!line.StartsWith(nonce + " ", StringComparison.Ordinal) ||
                 line.Length <= 33)
                 throw new InvalidDataException("The referee reader returned no matching datagram.");
-            var packet = Convert.FromBase64String(line[33..]);
-            if (packet.Length is 0 or > 65507)
+            if (line.IndexOf(':', 33) - 33 > 19)
+                throw new InvalidDataException("The referee reader returned timestamp_invalid.");
+            var decoded = ComposeMatchUdp.DecodeRefereeObservation(line[33..]);
+            if (decoded.ReceivedAtUtc is null)
+                throw new InvalidDataException($"The referee reader returned {decoded.TimestampDiagnostic}.");
+            if (decoded.Payload.Length is 0 or > 65507)
                 throw new InvalidDataException("The referee reader returned an invalid UDP length.");
-            return packet;
+            return decoded;
         }
         catch
         {

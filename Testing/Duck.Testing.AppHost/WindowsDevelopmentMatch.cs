@@ -2357,6 +2357,16 @@ internal sealed class ComposeMatchUdp(Func<CancellationToken, string[], Task<str
     {
         var response = await compose(cancellationToken, [.. TransferExecutable, "--observe", "referee"])
             .ConfigureAwait(false);
+        try { return DecodeRefereeObservation(response); }
+        catch (FormatException exception)
+        {
+            throw new InvalidDataException("The Linux referee observer returned an invalid datagram.", exception);
+        }
+    }
+
+    /// <summary>転送した審判の受信 UTC ticks と Base64 本文を分離し、欠落や不正な時刻を識別します。</summary>
+    internal static RefereePacketReceiveResult DecodeRefereeObservation(string response)
+    {
         var separator = response.IndexOf(':');
         var payloadText = separator < 0 ? response.Trim() : response[(separator + 1)..].Trim();
         DateTimeOffset? receivedAtUtc = null;
@@ -2369,13 +2379,7 @@ internal sealed class ComposeMatchUdp(Func<CancellationToken, string[], Task<str
             receivedAtUtc = new DateTimeOffset(utcTicks, TimeSpan.Zero);
         else
             timestampDiagnostic = "timestamp_invalid";
-        byte[] payload;
-        try { payload = Convert.FromBase64String(payloadText); }
-        catch (FormatException exception)
-        {
-            throw new InvalidDataException("The Linux referee observer returned an invalid datagram.", exception);
-        }
-        return new(payload, receivedAtUtc, timestampDiagnostic);
+        return new(Convert.FromBase64String(payloadText), receivedAtUtc, timestampDiagnostic);
     }
 
     internal async Task<byte[]> ObserveAsync(string stream, CancellationToken token) =>
