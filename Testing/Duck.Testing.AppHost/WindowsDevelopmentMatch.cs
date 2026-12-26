@@ -182,11 +182,14 @@ internal sealed class WindowsDevelopmentMatch(
                     DateTimeOffset.UtcNow);
                 if (observePostGame)
                 {
-                    var refereeEvidence = PostGameTransport.RequirePostGame(termination, preparedIdentity, terminalObservation);
-                    await VerifyVerificationOwnershipAsync(startup.Token);
-                    using var verifiedTransport = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-                    verifiedTransport.CancelAfter(TimeSpan.FromSeconds(25));
-                    await ReadPostGameAsync(refereeEvidence, verifiedTransport.Token);
+                    await RunPostGameTransportAsync(value => stage = value, async () =>
+                    {
+                        var refereeEvidence = PostGameTransport.RequirePostGame(termination, preparedIdentity, terminalObservation);
+                        await VerifyVerificationOwnershipAsync(startup.Token);
+                        using var verifiedTransport = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                        verifiedTransport.CancelAfter(TimeSpan.FromSeconds(25));
+                        await ReadPostGameAsync(refereeEvidence, verifiedTransport.Token);
+                    });
                 }
                 outcome = "passed";
                 return;
@@ -363,9 +366,11 @@ internal sealed class WindowsDevelopmentMatch(
             using var final = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
             if (observePostGame)
             {
-                stage = "post_game_transport";
-                final.CancelAfter(TimeSpan.FromSeconds(25));
-                await ReadPostGameAsync(PostGameTransport.RequirePostGame(termination, kickoffIdentity, terminalObservation), final.Token);
+                await RunPostGameTransportAsync(value => stage = value, () =>
+                {
+                    final.CancelAfter(TimeSpan.FromSeconds(25));
+                    return ReadPostGameAsync(PostGameTransport.RequirePostGame(termination, kickoffIdentity, terminalObservation), final.Token);
+                });
             }
             else
             {
@@ -427,7 +432,7 @@ internal sealed class WindowsDevelopmentMatch(
         {
             failure = exception.Message;
             outcome = ClassifyFailureOutcome(stage, exception);
-            logger.LogError(exception, "Windows development match failed during {Stage}.", stage);
+            LogFailureStage(stage, exception, logger);
         }
         finally
         {
@@ -685,6 +690,22 @@ internal sealed class WindowsDevelopmentMatch(
         diagnostics.RecordClockSample(sample, progress.Evidence is not null, withinDeadline: true);
         return progress.Evidence is not null;
     }
+
+    /// <summary>終了判定を確認した後、終了後通信の照合へ入ったことを記録してから観測します。</summary>
+    /// <param name="enterStage">結果・録画・ログで共有する段階を更新する処理。</param>
+    /// <param name="observe">終了後通信の照合処理。</param>
+    internal static Task RunPostGameTransportAsync(Action<string> enterStage, Func<Task> observe)
+    {
+        enterStage("post_game_transport");
+        return observe();
+    }
+
+    /// <summary>保存する結果と同じ失敗段階をログに残します。</summary>
+    /// <param name="stage">失敗した処理の段階。</param>
+    /// <param name="exception">発生した例外。</param>
+    /// <param name="logger">失敗を記録するログ出力先。</param>
+    internal static void LogFailureStage(string stage, Exception exception, ILogger logger) =>
+        logger.LogError(exception, "Windows development match failed during {Stage}.", stage);
 
     /// <summary>試合進行で失敗した段階と例外の種類から、保存する結果を分類します。</summary>
     /// <param name="stage">試合進行のどの段階で失敗したか。</param>
@@ -1903,6 +1924,11 @@ internal sealed class WindowsMatchStartDiagnostics(
     }
 }
 
+/// <summary>再照合付き命令送信のローカルで確定した結果です。</summary>
+/// <param name="CommandName">送信を試みた審判命令名。</param>
+/// <param name="LocalSendOutcome">ローカル送信の成否または結果不明の区分。</param>
+/// <param name="ResultAtUtc">ローカル送信の結果を記録した UTC 時刻。</param>
+/// <param name="ErrorType">送信時の例外型。成功時は null。</param>
 internal sealed record WindowsMatchGuardedSend(
     string CommandName, string LocalSendOutcome, DateTimeOffset ResultAtUtc, string? ErrorType = null);
 

@@ -430,6 +430,80 @@ public sealed class WindowsDevelopmentMatchTests
             Assert.Throws<InvalidDataException>(() => WindowsScoreVerification.RequireTermination(before, termination, actions, now));
     }
 
+    /// <summary>得点終了判定の失敗と、終了後通信へ移行してからの失敗を結果 JSON・主録画・ログで区別します。</summary>
+    [Theory]
+    [InlineData(false, false, "verification_score_termination")]
+    [InlineData(true, false, "post_game_transport")]
+    [InlineData(true, true, "post_game_transport")]
+    public async Task ScoreVerificationRecordsTheActualFailureStage(bool scoreValid, bool communicationSucceeds, string expectedStage)
+    {
+        var now = DateTimeOffset.FromUnixTimeSeconds(10);
+        var before = NormalSecondHalfStop(9_750_000, 10, 8, 400_000);
+        var last = before with { Stage = Referee.Types.Stage.PostGame, PacketTimestamp = 9_900_000 };
+        var termination = new RefereeMatchTerminationResult(RefereeMatchTerminationKind.PostGame, last,
+            RefereeMatchTerminationCause.ScoreDifference);
+        WindowsMatchGuardedSend[] sends = scoreValid ? [new("END_GAME", "send_completed_locally", now)] : [];
+        var logger = new RecordingLogger<WindowsDevelopmentMatch>();
+        var stage = "verification_score_termination";
+        var observed = false;
+        var error = await Record.ExceptionAsync(async () =>
+        {
+            WindowsScoreVerification.RequireTermination(before, termination, sends, now);
+            await WindowsDevelopmentMatch.RunPostGameTransportAsync(value => stage = value, () =>
+            {
+                observed = true;
+                return communicationSucceeds ? Task.CompletedTask : Task.FromException(new IOException("Crane fixture failed."));
+            });
+        });
+        Assert.Equal(scoreValid, observed);
+        Assert.Equal(communicationSucceeds, error is null);
+        var status = error is null ? "passed" : WindowsDevelopmentMatch.ClassifyFailureOutcome(stage, error);
+        if (error is not null)
+        {
+            WindowsDevelopmentMatch.LogFailureStage(stage, error, logger);
+            Assert.Equal("transport_failed", status);
+            Assert.Contains(logger.Entries, entry => entry == $"Windows development match failed during {expectedStage}.");
+        }
+        else
+            Assert.Empty(logger.Entries);
+        Assert.Equal(expectedStage, stage);
+
+        var directory = Directory.CreateTempSubdirectory("duck-score-stage");
+        try
+        {
+            var resultPath = Path.Combine(directory.FullName, WindowsMatchResult.FileName(true));
+            var failed = false;
+            var stopped = false;
+            await WindowsDevelopmentMatch.PersistResultAndStopAsync(resultPath, status,
+                () => WindowsDevelopmentMatch.SerializeMatchResult(JsonSerializer.Serialize(new { status, stage }), true,
+                    baselinePacketTimestamp: before.PacketTimestamp, verifyPostGameTransport: true,
+                    passed: communicationSucceeds, scoreHandoffAccepted: true),
+                new { }, logger, () => failed = true, () => stopped = true);
+            Assert.Equal(!communicationSucceeds, failed);
+            Assert.True(stopped);
+            using var stored = JsonDocument.Parse(await File.ReadAllTextAsync(resultPath));
+            Assert.Equal(expectedStage, stored.RootElement.GetProperty("stage").GetString());
+            Assert.Equal(communicationSucceeds ? "verified" : "not_verified", stored.RootElement.GetProperty("postGameTransport").GetString());
+
+            var capture = Path.Combine(directory.FullName, "capture.jsonl");
+            await File.WriteAllLinesAsync(capture,
+            [
+                JsonSerializer.Serialize(new { kind = "observer_started", utc = now }),
+                JsonSerializer.Serialize(new { kind = "observer_stopped", utc = now.AddSeconds(1), allReceived = true }),
+            ]);
+            var archive = new WindowsMatchMcapArchiveEvidence { VerifyScore = true };
+            archive.RecordOutcome(status, stage, now);
+            var mcap = Path.Combine(directory.FullName, "match.mcap");
+            WindowsMatchMcapArchive.Write(directory.FullName, capture, mcap, archive);
+            var reader = new McapReaderFactory(mcap);
+            var row = Assert.Single(reader.ReadMessages(new McapMessageFilter { Topic = "/duck/match/loop_diagnostic" }));
+            using var recorded = JsonDocument.Parse(row.Data);
+            Assert.Equal(expectedStage, recorded.RootElement.GetProperty("stage").GetString());
+            Assert.Equal(status, recorded.RootElement.GetProperty("matchOutcome").GetString());
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     /// <summary>場外や二度触りに対する正式な配置条件が揃ったときだけ指定位置へボールだけを一度送信し、送信完了と失敗を区別して記録することを確認します。</summary>
     [Theory]
     [InlineData("official", true)]
