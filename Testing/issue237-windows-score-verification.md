@@ -9,7 +9,7 @@
 - GC の公式 API で、中立の前半開始前 STOP・0–0 から後半に移す。新しい後半 HALT を確認し、中立 STOP を要求する。新しい後半 STOP と正の残り時間を確認した後、黄8、青10の順に設定する。各操作直前に所有と実効設定を確認し、審判 UDP と新しい API 応答の段階・指令・カウンター・得点・時計の整合を再確認する。取得時刻から審判 UDP のタイムスタンプを引いた値は −100 ms 以上、1秒以下とし、API 応答の取得からも1秒以内に照合する。次段階を確定できない場合は停止する。
 - 準備側の書き込みは後半移行、中立 STOP、2件の得点更新の計4操作。書き込みの終了後、同じ Run の新しい後半 STOP・10–8・正の時計と有効な中立 END_GAME 候補を製品側で再確認し、既存の [ContinueMatchUntilPostGameAsync](Duck.Testing.RefereeDriver/RefereeDriver.cs) に引き渡す。引き渡し通知は Run の識別に使い、GC の実状態は API と UDP で確かめる。製品側では既存の時計満了優先、送信直前の再確認、重複防止を使う。
 
-AppHost は、得点検証時に同じ Docker Engine と所有確認済みの中継コンテナの完全 ID に結び付けた[審判 UDP の読み取り専用セッション](Duck.Testing.AppHost/WindowsScoreRefereeSession.cs)を一度開く。各要求の後に受信した新しいパケットを GC の API と照合する。切断や要求 ID の不一致が起きたセッションは使用を打ち切る。準備クライアントの操作と通常試合の起動手順は従来どおり。
+AppHost は、得点検証時に同じ Docker Engine と所有確認済みの中継コンテナの完全 ID に結び付けた[審判 UDP の読み取り専用セッション](Duck.Testing.AppHost/WindowsScoreRefereeSession.cs)を一度開く。各要求の後に受信した新しいパケットを GC の API と照合する。中継は Linux で UDP を受信した UTC の ticks と Base64 本文を一行で返す。AppHost と準備クライアントは時刻と本文を分離し、時刻欠落・不正な時刻・本文を拒否する。AppHost は Linux の受信 UTC を診断へ記録し、審判パケット自身の時刻を使う鮮度判定とは区別する。切断や要求 ID の不一致が起きたセッションは使用を打ち切る。準備クライアントの操作と通常試合の起動手順は従来どおり。
 
 ## 受入条件
 
