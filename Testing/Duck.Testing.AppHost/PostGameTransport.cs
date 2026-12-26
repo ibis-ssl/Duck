@@ -89,10 +89,13 @@ internal static class PostGameTransport
     }
 
     // Windows の時刻どうしだけを比較する。Linux で記録する Crane の時刻とは引き算しない。
-    internal static bool IsNewVision(RuntimeVisionHealthResponse sample, DateTimeOffset boundary, DateTimeOffset now) =>
-        sample.Diagnostics.LastReceivedAt > boundary && sample.Diagnostics.LastReceivedAt <= now &&
-        sample.TrackerOutput?.LastFrameReceivedAt > boundary && sample.TrackerOutput.LastFrameReceivedAt <= now &&
-        sample.TrackerOutput.LastPublishedAt > boundary && sample.TrackerOutput.LastPublishedAt <= now;
+    internal static bool IsNewVision(RuntimeVisionHealthResponse sample, DateTimeOffset boundary, DateTimeOffset now)
+    {
+        var output = sample.TrackerOutput;
+        var received = output?.TrackingWorld == "ErForce" ? output.LastAcceptedDetectionReceivedAt : output?.LastFrameReceivedAt;
+        return sample.Diagnostics.LastReceivedAt > boundary && sample.Diagnostics.LastReceivedAt <= now &&
+            received > boundary && received <= now && output?.LastPublishedAt > boundary && output.LastPublishedAt <= now;
+    }
 
     internal static void RequireAdvance(RuntimeVisionHealthResponse vision, WindowsMatchTrackerSample previous,
         WindowsMatchTrackerSample current)

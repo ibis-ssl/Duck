@@ -60,15 +60,15 @@ public sealed partial class TrackerEngine
         string? reason = packet.Detection is null ? null
             : !validDetection ? clock.RejectionReason
             : !registered ? world.Failure is null ? "erforce-camera-time-rejected" : "erforce-world-fault" : null;
-        return CreateResult(registered || packet.Geometry is not null, reason, geometryReset);
+        return CreateResult(registered || packet.Geometry is not null, reason, geometryReset, detectionRegistered: registered);
 
-        TrackerUpdateResult CreateResult(bool registered, string? reason, bool geometryReset = false) => new()
+        TrackerUpdateResult CreateResult(bool registered, string? reason, bool geometryReset = false, bool detectionRegistered = false) => new()
         {
             EmittedEvents = geometryReset ? [new TrackerEvent { Kind = TrackerEventKind.GeometryReset, ProfileName = settings.ProfileName }] : [],
             Diagnostics = new TrackerEngineDiagnostics
             {
                 SelectedInput = new SelectedInputResult(registered, reason ?? (registered ? null : "erforce-empty-wrapper"),
-                    Array.AsReadOnly(selectedResets.Skip(initialResets).ToArray()))
+                    Array.AsReadOnly(selectedResets.Skip(initialResets).ToArray())) { DetectionRegistered = detectionRegistered }
             }
         };
     }

@@ -101,7 +101,8 @@ public sealed class RuntimeVisionDiagnosticsHttpService(
             return new(snapshot.ActiveProfileName, snapshot.PublishSuccessCount, snapshot.PublishFailureCount, frame?.FrameNumber,
                 frame?.Robots.Count ?? 0, frame?.Balls.Count ?? 0, frame is null ? null : snapshot.ReceivedAt)
             { LatestPublishedFrameNumber = current ? snapshot.LatestPublishedFrameNumber : null,
-                LastPublishedAt = current ? snapshot.LastPublishedAt : null, TrackingWorld = "ErForce", SelectedOutcome = current ? selected!.Outcome.ToString() : suppressed ? SelectedPublicationOutcome.SuppressedByReset.ToString() : SelectedPublicationOutcome.Waiting.ToString(),
+                LastPublishedAt = current ? snapshot.LastPublishedAt : null,
+                LastAcceptedDetectionReceivedAt = current ? selected!.LastAcceptedDetectionReceivedAt : null, TrackingWorld = "ErForce", SelectedOutcome = current ? selected!.Outcome.ToString() : suppressed ? SelectedPublicationOutcome.SuppressedByReset.ToString() : SelectedPublicationOutcome.Waiting.ToString(),
                 SelectedReason = current ? selected!.Reason : suppressed ? "erforce-receive-generation-changed" : "erforce-awaiting-valid-input",
                 SelectedWorldGeneration = current ? selected!.WorldGeneration : null, Queue = queue,
                 SelectedInput = operationLoop?.GetSelectedInputHealth(),
@@ -563,7 +564,7 @@ public sealed record RuntimeVisionHealthResponse(
 /// <param name="LatestFrameNumber">最新の観測確定フレーム番号。</param>
 /// <param name="LatestRobotCount">最新フレームに含まれるロボット数。</param>
 /// <param name="LatestBallCount">最新フレームに含まれるボール数。</param>
-/// <param name="LastFrameReceivedAt">最新の観測確定フレームの受信時刻。</param>
+/// <param name="LastFrameReceivedAt">通常世界では観測の受信時刻、ER-Force 世界では周期出力を確定するときに採った時刻。</param>
 public sealed record RuntimeTrackerOutputHealth(
     string ActiveProfileName,
     long PublishSuccessCount,
@@ -578,6 +579,9 @@ public sealed record RuntimeTrackerOutputHealth(
 
     /// <summary>最新 Tracker パケットの送信成功時刻。</summary>
     public DateTimeOffset? LastPublishedAt { get; init; }
+    /// <summary>ER-Force の最新の公式 UDP 送信に対し、周期確定前に同じ世代で登録した最新 Detection の受信時刻。該当する入力・送信があるときに設定する。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? LastAcceptedDetectionReceivedAt { get; init; }
     /// <summary>選択追跡世界の識別。</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? TrackingWorld { get; init; }

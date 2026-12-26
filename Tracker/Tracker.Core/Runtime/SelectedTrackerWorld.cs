@@ -60,6 +60,9 @@ public sealed record PublishedTrackerOutput(
     ByteString? Payload, SelectedPublicationOutcome Outcome, string? Reason,
     IReadOnlyList<SelectedWorldReset> Resets)
 {
+    /// <summary>送信した周期の確定前に、同じ世界世代で最後に登録した Detection の受信時刻。</summary>
+    internal DateTimeOffset? LastAcceptedDetectionReceivedAt { get; init; }
+
     /// <summary>凍結payloadから独立した公式パケットを読み出す。</summary>
     /// <returns>独立した公式パケット。payload無しならnull。</returns>
     public TrackerWrapperPacket? ReadPacket() => Payload is null ? null : TrackerWrapperPacket.Parser.ParseFrom(Payload);
@@ -69,7 +72,11 @@ public sealed record PublishedTrackerOutput(
 /// <param name="Registered">検出またはGeometryが登録されたか。</param>
 /// <param name="Reason">非採用・部分登録・通知障害の理由。正常時null。</param>
 /// <param name="Resets">この入力による実初期化。</param>
-public sealed record SelectedInputResult(bool Registered, string? Reason, IReadOnlyList<SelectedWorldReset> Resets);
+public sealed record SelectedInputResult(bool Registered, string? Reason, IReadOnlyList<SelectedWorldReset> Resets)
+{
+    /// <summary>この受信で Detection の登録に成功したか。Geometry の登録は別に扱う。</summary>
+    internal bool DetectionRegistered { get; init; }
+}
 
 /// <summary>選択世界で用いる単調時計の整数ns変換。</summary>
 internal static class SelectedMonotonicClock

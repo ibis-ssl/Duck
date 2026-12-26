@@ -103,7 +103,9 @@ docker --context desktop-linux volume ls --filter "label=com.docker.compose.proj
 
 得点差終了の実 JSON では、`termination.cause == 1`（ScoreDifference）、`termination.lastSnapshot.stage == 13`（固定 GC Proto の POST_GAME）、`termination.lastSnapshot.packetTimestamp > scoreVerificationBaselinePacketTimestamp` を確認する。最後の値は、製品の継続処理に渡した後半の得点確定 STOP の UDP タイムスタンプとの比較である。両方の単位はマイクロ秒。欠測や同値は不合格とする。
 
-ER-Force 方式では、RuntimeHost の `latestPublishedFrameNumber` と `lastPublishedAt` は、同じ受信世代で公式 UDP 送信が成功したフレームと、送信呼び出しが戻った直後の Windows 時刻を示す。観測時刻と区別し、UDP 無効・送信失敗・世代変更時は空欄とする。Linux 側の ibis 受信と Crane 適用は後段の独立した証拠で照合する。
+通常試合がキックオフから始まるのに対し、得点検証は照合済みの後半 STOP を継続処理に渡した時点で始まる。得点結果の `scoreHandoffAccepted` がこの境界を記録する。引渡し前の失敗は MCAP の `match_start_failed`、引渡し後の得点検証・終了後通信の失敗は `match_failed` として照合する。
+
+ER-Force 方式では、RuntimeHost の `latestPublishedFrameNumber` と `lastPublishedAt` は、同じ受信世代で公式 UDP 送信が成功したフレームと、送信呼び出しが戻った直後の Windows 時刻を示す。この出力の周期確定時点で、同世代の Detection 受理に最後に成功したパケットの受信時刻を `lastAcceptedDetectionReceivedAt` に保持する。終了後の新規観測には境界を越えた受理が必要となる。棄却 Detection と同居する Geometry の登録や、過去の観測を使った周期再送は、新規観測に数えない。UDP 無効・送信失敗・世代変更時は空欄とする。Linux 側の ibis 受信と Crane 適用は後段の独立した証拠で照合する。
 
 ## 明示停止と失敗時回収
 
