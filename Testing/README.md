@@ -55,14 +55,14 @@ Windows 標準試合（`--play-match`）では、[apphost.yaml](Duck.Testing.App
 | 設定 | 既定値 | `true` のときの動作 |
 | --- | --- | --- |
 | `GoalCenterPlacement` | `true` | 得点後、審判が再開を待っている間にボールを中央に戻す |
-| `OfficialBallPlacement` | `true` | 通常ハーフで審判が指定した位置へボールを置く。担当交代後も対象 |
+| `OfficialBallPlacement` | `true` | 通常の前後半で、審判が指定した位置へボールを置く。担当交代後も対象 |
 | `CraneRecordingEnabled` | `false` | Duck の試合録画に加えて、Crane の ROS 録画を保存する |
 
 得点後の中央戻しだけを止めるなら `GoalCenterPlacement: false` にし、`OfficialBallPlacement` は `true` のままにします。補助の有効・無効にかかわらず、審判が再開を判定し、Duck は `STOP` 中に審判が明示した手動配置に対応します。[配置の判定条件と録画の見方](duck-development-udp-design.md#得点後のセンター戻し)。
 
-チームで共有する設定は、同梱 YAML の編集を試験用ブランチのコミットに含めてから起動します。ランチャーは、試合結果と実行したコミットを対応付けるため、作業ツリーがクリーンか確認します。
+チームで設定を共有するときは、同梱の設定ファイルを編集し、試験用ブランチにコミットしてから起動します。起動時には、試合結果と実行したコミットを対応付けるため、未コミットの変更が残っていないかを確認します。
 
-手元の試走だけ設定を変える場合は、作業ツリー外に設定を用意します。初回に、リポジトリの最上位で YAML 3ファイルを新しいフォルダへコピーします。
+手元の試走用に設定を変える場合は、リポジトリの外に設定を用意します。初回はリポジトリの最上位で次のコマンドを実行し、3つの YAML ファイルを新しいフォルダに複製してください。
 
 ```powershell
 $configDir = Join-Path $env:LOCALAPPDATA 'Duck-match-config'
@@ -76,14 +76,14 @@ if (-not (Test-Path -LiteralPath $configDir)) {
 }
 ```
 
-コピー先に YAML 3ファイルがそろったら、`apphost.yaml` の設定値を変更します。試走用の端末で入口のパスを一度指定し、その端末から起動します。同じ端末で値を変更するときは、ファイルを編集して次の試合を起動します。
+3ファイルがそろったら、複製した `apphost.yaml` を編集してください。試走に使う端末でこのファイルの場所を一度指定し、その端末から試合を起動します。次の試合で設定を変えるときは、同じファイルを編集してから起動してください。
 
 ```powershell
 $env:AppHostYaml = Join-Path $env:LOCALAPPDATA 'Duck-match-config/apphost.yaml'
 dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 ```
 
-`AppHostYaml` は入口のパスだけを渡します。個々の値を一時的に上書きする場合は、[AppHost の設定の優先順](../Tracker/Design/Testing/aspire-apphost-yaml.md#上書きの例)を参照してください。
+`AppHostYaml` が指定するのは、起動時に読み込む設定ファイルの場所です。個々の値を一時的に上書きする場合は、[AppHost の設定の優先順](../Tracker/Design/Testing/aspire-apphost-yaml.md#上書きの例)を参照してください。
 
 ### 試合時間を変える
 
