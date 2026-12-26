@@ -69,7 +69,19 @@ npm run lint:md
 bash tools/cloud/start-debughost.sh
 ```
 
-この入口は旧環境と同じく HTTP を `127.0.0.1:5289` に限定し、映像の受信先を `127.0.0.1:12020` にします。UDP 再送信を無効にし、出力先を `/workspace/.duck-env/packet-captures` にします。
+この入口は HTTP を `127.0.0.1:5289` に限定し、生 Vision を `127.0.0.1:12020`、公式追跡結果を `127.0.0.1:11012` で受信します。DebugHost は閲覧・記録専用で、出力先は `/workspace/.duck-env/packet-captures` です。
+
+追跡結果も表示する場合は、別の作業シェルで既存の SDK/環境設定を適用し、RuntimeHost を起動します。Vision は両プロセスに供給してください。ユニキャストで別々に送る場合は次の RuntimeHost 側の入力ポートと DebugHost 側の入力ポートの両方に送信します。
+
+```bash
+dotnet run --project Tracker/Tracker.RuntimeHost --no-build --no-restore -- \
+  --profile sim --VisionReceiver:MulticastAddress=127.0.0.1 \
+  --VisionReceiver:ListenAddress=127.0.0.1 --VisionReceiver:Port=12021 \
+  --Tracker:Profiles:sim:Publish:MulticastAddress=127.0.0.1 \
+  --Tracker:Profiles:sim:Publish:Port=11012
+```
+
+公式結果を受信すると DebugHost の Tracked から配信元を選べます。RuntimeHost の追跡設定を変更する場合は設定変更後に再起動します。
 
 ## 新しい作業シェルでの確認
 

@@ -697,8 +697,13 @@ public sealed class DockerContainerWrapperLifecycleTests
 
         using var fake = new FakeDockerClient(slowCreate: false, foreignImage: false);
         using var cancellation = new CancellationTokenSource();
-        var options = fake.Options() with { LogFollowerReapTimeoutMilliseconds = 0 };
-        var run = DockerContainerWrapper.RunAsync(options, cancellation.Token);
+        var options = fake.Options();
+        var run = DockerContainerWrapper.RunAsync(options, cancellation.Token, async (process, wait) =>
+        {
+            // 子プロセスは実際に片付け、終了待ちが時間切れになった結果だけを再現する。
+            await StopTestChildProcessAsync(process, wait);
+            return false;
+        });
         await WaitForReadyAsync(options.HealthPort);
         cancellation.Cancel();
 

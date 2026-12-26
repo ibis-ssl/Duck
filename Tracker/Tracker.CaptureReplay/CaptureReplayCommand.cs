@@ -53,6 +53,7 @@ public static class CaptureReplayCommand
         }
     }
 
+    /// <summary>入力形式と保存結果・再計算の経路を選んで実行する。</summary>
     private static int Replay(ReplayOptions options, TextWriter output, TextWriter errorOutput)
     {
         var inputPaths = ReplayInputPathResolver.Resolve(options.CapturePath!, options.SettingsPath);
@@ -80,11 +81,7 @@ public static class CaptureReplayCommand
                 var playback = RecordingMcapReader.ReadForPlayback(inputPaths.CapturePath);
                 if (!playback.HasRecordedResults)
                 {
-                    var canRecalculate = playback.EffectiveConfigurations.All(config =>
-                        RecordingMcapSettingsValidator.Read(config).RobotTrackingMode == RobotTrackingMode.ErForce);
-                    errorOutput.WriteLine(canRecalculate
-                        ? "MCAP に通常再生用の結果がありません。再計算には --recalculate を指定してください。"
-                        : "MCAP に通常再生用の結果がありません。従来方式 Duck の録画は再計算できません。");
+                    errorOutput.WriteLine("MCAP に通常再生用の結果がありません。保存した生 Vision を取り出し、新しい ER-Force 周期経路で再計算してください。");
                     return 2;
                 }
 
@@ -98,26 +95,44 @@ public static class CaptureReplayCommand
             }
 
             var recording = RecordingMcapReader.Read(inputPaths.CapturePath);
-            var settingsByGeneration = RecordingMcapSettingsValidator.ReadAll(recording);
-            var summary = CaptureReplayRunner.Run(
-                recording,
-                options.DetailFilters,
-                options.MaxDetails,
-                options.MaxDetailRobots);
-            WriteRecordingSummary(output, inputPaths.CapturePath, recording, settingsByGeneration, summary);
-            return WriteExpectations(output, options.Expectations, summary);
+            if (recording.IsSelectedWorld)
+            {
+                errorOutput.WriteLine("選択世界の録画は保存済み周期結果を再生できます。録画開始前の候補履歴等が不足するため完全な再計算は対象外です。--recalculateを外してください。");
+                return 2;
+            }
+            errorOutput.WriteLine("従来方式の MCAP は保存結果の再生に対応します。--recalculate を外してください。生 Vision の新規計算には ER-Force 周期経路を使用してください。");
+            return 2;
         }
 
         if (options.Recalculate)
         {
-            errorOutput.WriteLine("--recalculate requires a match recording MCAP.");
+            errorOutput.WriteLine("生 Vision は --recalculate を付けずに ER-Force 周期再計算できます。");
+            return 2;
+        }
+        if (HasSettingsOverrides(options.SettingsOverrides))
+        {
+            errorOutput.WriteLine("従来方式の gate・merge・reorder 等の調整引数は ER-Force 周期世界には適用しません。プロファイルの球モデルを指定してください。");
             return 2;
         }
 
-        var settings = TrackerSettingsFactory.Create(options.ProfileName, inputPaths.SettingsPath, options.SettingsOverrides);
+        TrackerEngineSettings settings;
+        try
+        {
+            settings = TrackerSettingsFactory.Create(options.ProfileName, inputPaths.SettingsPath, options.SettingsOverrides);
+        }
+        catch (Exception error) when (error is JsonException or ArgumentException)
+        {
+            errorOutput.WriteLine($"再計算用の設定が不正です: {error.Message}");
+            return 2;
+        }
         if (settings.RobotTrackingMode != RobotTrackingMode.ErForce)
         {
             errorOutput.WriteLine("従来方式 Duck の設定では再計算できません。");
+            return 2;
+        }
+        if (options.ProfileWasSpecified && !string.Equals(settings.ProfileName, options.ProfileName, StringComparison.OrdinalIgnoreCase))
+        {
+            errorOutput.WriteLine($"記録済みの有効プロファイルは {settings.ProfileName} です。別のプロファイルを使うには --settings でその設定を指定してください。");
             return 2;
         }
         FeedbackReplayComparison? feedbackComparison;
@@ -131,24 +146,47 @@ public static class CaptureReplayCommand
             if (options.FeedbackPath is not null) return 2;
             feedbackComparison = null;
         }
-        var legacySummary = CaptureReplayRunner.Run(
-            inputPaths.CapturePath,
-            settings,
-            options.DetailFilters,
-            options.MaxDetails,
-            options.MaxDetailRobots,
-            inputPaths.MetadataPath,
-            options.AnalyzeLatency,
-            options.MaxLatencyFrames,
-            !options.SkipTrackerSnapshots,
-            feedbackComparison);
-        WriteExistingSummary(output, inputPaths.CapturePath, inputPaths.SettingsPath, options.ProfileName, settings, legacySummary);
+        var (model, modelSource) = TrackerSettingsFactory.ResolvePeriodicBallModel(settings.ProfileName, inputPaths.SettingsPath);
+        ReplaySummary periodicSummary;
+        try
+        {
+            periodicSummary = PeriodicCaptureReplayRunner.Run(
+                inputPaths.CapturePath,
+                settings,
+                model,
+                options.DetailFilters,
+                options.MaxDetails,
+                options.MaxDetailRobots,
+                inputPaths.MetadataPath,
+                options.AnalyzeLatency,
+                options.MaxLatencyFrames,
+                !options.SkipTrackerSnapshots,
+                feedbackComparison);
+        }
+        catch (InvalidDataException error)
+        {
+            errorOutput.WriteLine(error.Message);
+            return 2;
+        }
+        output.WriteLine(FormattableString.Invariant($"mode=erforce-periodic intervalNs=10000000 ballModel={model.RollingDeceleration}/{model.XyDamping}/{model.ZDamping} ballModelSource={modelSource} runtimeQueueLoss=not-modeled"));
+        WriteExistingSummary(output, inputPaths.CapturePath, inputPaths.SettingsPath, settings.ProfileName, settings, periodicSummary);
         feedbackComparison?.WriteSummary(output);
-        return WriteExpectations(output, options.Expectations, legacySummary);
+        return WriteExpectations(output, options.Expectations, periodicSummary);
     }
 
+    /// <summary>録画した通常追跡結果または選択周期の公式結果を読み出す。</summary>
     private static void WritePlayback(TextWriter output, RecordingMcapSnapshot recording)
     {
+        if (recording.IsSelectedWorld)
+        {
+            output.WriteLine(JsonSerializer.Serialize(new { mode = "selected-periodic-playback", manifest = recording.Manifest, initialConfiguration = recording.EffectiveConfigurations[0] }, PlaybackJson));
+            foreach (var period in recording.PeriodicOutputs)
+            {
+                JsonElement? official = period.Payload is null ? null : JsonSerializer.Deserialize<JsonElement>(Google.Protobuf.JsonFormatter.Default.Format(TrackerWrapperPacket.Parser.ParseFrom(period.Payload)));
+                output.WriteLine(JsonSerializer.Serialize(new { period, official }, PlaybackJson));
+            }
+            return;
+        }
         var contexts = recording.PacketContexts.Where(context => context.EngineUpdateOrder.HasValue)
             .ToDictionary(context => context.EngineUpdateOrder!.Value);
         var raw = recording.RawPackets.ToDictionary(packet => packet.Sequence);
@@ -211,8 +249,7 @@ public static class CaptureReplayCommand
         output.WriteLine($"capture={capturePath}");
         output.WriteLine($"settingsFile={settingsPath ?? "(built-in defaults)"}");
         output.WriteLine($"profile={profileName}");
-        output.WriteLine(
-            $"settings=reorderWindowNs={settings.ReorderWindowNs} mergeWindowNs={settings.MergeWindowNs} ballGate={settings.BallTracker.Gate} ballOutlierLimitMm={settings.BallTracker.OutlierLimitMm} ballOutputVisibility={settings.BallTracker.OutputVisibilityThreshold} ballTrackLifetimeNs={settings.BallTracker.TrackLifetimeNs}");
+        output.WriteLine($"settings=geometryResetFieldLengthThresholdMm={settings.GeometryResetFieldLengthThresholdMm} geometryResetFieldWidthThresholdMm={settings.GeometryResetFieldWidthThresholdMm}");
         WriteReplaySummary(output, summary);
     }
 

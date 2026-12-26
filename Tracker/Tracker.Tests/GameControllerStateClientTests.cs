@@ -6,6 +6,80 @@ namespace Tracker.Tests;
 
 public sealed class GameControllerStateClientTests
 {
+    /// <summary>状態の取得時刻に WebSocket を閉じる待ち時間を含めないことを確認します。</summary>
+    [Fact]
+    public async Task ReadTimingIsCapturedBeforeWebSocketCloseCompletes()
+    {
+        var clock = new ReadDiagnosticClock();
+        using var socket = new RecordingWebSocket(clock.AdvanceOnClose,
+            """{"matchState":{"command":{"type":"HALT","forTeam":"UNKNOWN"},"gameState":{"type":"HALT"}}}""");
+        var client = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"),
+            (_, _) => Task.FromResult<WebSocket>(socket), timeProvider: clock);
+
+        var result = await client.ReadMatchStateWithTimingAsync(CancellationToken.None);
+
+        Assert.NotNull(result.Snapshot);
+        Assert.NotNull(result.AcquiredAtUtc);
+        Assert.NotNull(socket.CloseCompletedAtUtc);
+        Assert.True(result.AcquiredAtUtc < socket.CloseCompletedAtUtc);
+    }
+
+    /// <summary>試合状態と継続操作を取得し終えた時刻を、接続を閉じる前に記録することを確認します。</summary>
+    [Fact]
+    public async Task ContinuationTimestampIsCapturedAfterMatchAndActionsBeforeCloseCompletes()
+    {
+        var clock = new ReadDiagnosticClock();
+        using var socket = new RecordingWebSocket(clock.AdvanceOnClose,
+            """{"matchState":{"command":{"type":"HALT","forTeam":"UNKNOWN"},"gameState":{"type":"HALT"}}}""",
+            """{"gcState":{"continueActions":[]}}""");
+        var client = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"),
+            (_, _) => Task.FromResult<WebSocket>(socket), timeProvider: clock);
+
+        var result = await client.ReadContinuationStateWithTimingAsync(CancellationToken.None);
+
+        Assert.NotNull(result.State);
+        Assert.NotNull(result.AcquiredAtUtc);
+        Assert.NotNull(socket.CloseCompletedAtUtc);
+        Assert.True(result.AcquiredAtUtc < socket.CloseCompletedAtUtc);
+    }
+
+    /// <summary>継続状態の読み取り失敗時刻を、遅延する接続終了より前の時刻で記録することを確認します。</summary>
+    [Fact]
+    public async Task ContinuationFailureDiagnosticIsCapturedBeforeDelayedClose()
+    {
+        var clock = new ReadDiagnosticClock();
+        using var socket = new RecordingWebSocket(clock.AdvanceOnClose, "{");
+        var diagnostics = new List<GameControllerStateReadDiagnostic>();
+        var client = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"),
+            (_, _) => Task.FromResult<WebSocket>(socket), timeProvider: clock, onReadDiagnostic: diagnostics.Add);
+
+        var result = await client.ReadContinuationStateWithTimingAsync(CancellationToken.None);
+
+        Assert.Null(result.State);
+        Assert.Null(result.AcquiredAtUtc);
+        var failure = Assert.Single(diagnostics);
+        Assert.Equal(GameControllerStateReadDiagnosticKind.MalformedJson, failure.Kind);
+        Assert.NotNull(socket.CloseCompletedAtUtc);
+        Assert.True(failure.ObservedAtUtc < socket.CloseCompletedAtUtc);
+    }
+
+    /// <summary>解釈できない試合状態を取得済みとみなさず、取得時刻を付けないことを確認します。</summary>
+    [Fact]
+    public async Task UnknownMatchStateHasNoAcquisitionTimestamp()
+    {
+        var clock = new ReadDiagnosticClock();
+        using var socket = new RecordingWebSocket(clock.AdvanceOnClose,
+            """{"matchState":{"command":{"type":"UNKNOWN"},"gameState":{"type":"HALT"}}}""");
+        var client = new GameControllerStateClient(new Uri("ws://game-controller:8082/api/control"),
+            (_, _) => Task.FromResult<WebSocket>(socket), timeProvider: clock);
+
+        var result = await client.ReadMatchStateWithTimingAsync(CancellationToken.None);
+
+        Assert.Null(result.Snapshot);
+        Assert.Null(result.AcquiredAtUtc);
+        Assert.NotNull(socket.CloseCompletedAtUtc);
+    }
+
     /// <summary>初期の別Outputを成功にせず、内部URIでHALTのmatchStateまで読み、書込みは行わない。</summary>
     [Fact]
     public async Task ReadsMatchStateAfterInitialNonMatchOutputsWithoutWriting()
@@ -45,15 +119,31 @@ public sealed class GameControllerStateClientTests
         }
     }
 
-    private sealed class RecordingWebSocket(params string[] messages) : WebSocket
+    internal sealed class ReadDiagnosticClock : TimeProvider
     {
-        private readonly Queue<byte[]> messages = new(messages.Select(Encoding.UTF8.GetBytes));
+        private DateTimeOffset utc = DateTimeOffset.UnixEpoch.AddHours(1);
+        public override DateTimeOffset GetUtcNow() => utc;
+        public DateTimeOffset AdvanceOnClose() => utc = utc.AddSeconds(1);
+    }
+
+    internal sealed class RecordingWebSocket : WebSocket
+    {
+        private readonly Queue<byte[]> messages;
+        private readonly Func<DateTimeOffset>? advanceCloseTime;
         private WebSocketState state = WebSocketState.Open;
         private bool disposed;
+
+        public RecordingWebSocket(params string[] messages) : this(null, messages) { }
+        public RecordingWebSocket(Func<DateTimeOffset>? advanceCloseTime, params string[] messages)
+        {
+            this.advanceCloseTime = advanceCloseTime;
+            this.messages = new(messages.Select(Encoding.UTF8.GetBytes));
+        }
 
         public int ReceiveCalls { get; private set; }
         public int SendCalls { get; private set; }
         public int DisposeCalls { get; private set; }
+        public DateTimeOffset? CloseCompletedAtUtc { get; private set; }
         public int RemainingMessages => messages.Count;
         public List<string> ReceivedOutputNames { get; } = [];
         public override WebSocketCloseStatus? CloseStatus => null;
@@ -101,11 +191,14 @@ public sealed class GameControllerStateClientTests
             return Task.CompletedTask;
         }
 
-        public override Task CloseOutputAsync(
+        public override async Task CloseOutputAsync(
             WebSocketCloseStatus closeStatus,
             string? statusDescription,
-            CancellationToken cancellationToken) =>
-            CloseAsync(closeStatus, statusDescription, cancellationToken);
+            CancellationToken cancellationToken)
+        {
+            await CloseAsync(closeStatus, statusDescription, cancellationToken);
+            CloseCompletedAtUtc = advanceCloseTime?.Invoke() ?? DateTimeOffset.UtcNow;
+        }
 
         public override void Dispose()
         {

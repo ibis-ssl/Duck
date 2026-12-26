@@ -24,4 +24,8 @@ public sealed record TrackedSnapshot(
 
     /// <summary>最後に Tracker パケットの送信に成功した時刻。</summary>
     public DateTimeOffset? LastPublishedAt { get; init; }
+
+    /// <summary>選択世界の最新周期公開状態。通常世界のframeとは別の値。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public PublishedTrackerOutput? LatestSelectedOutput { get; init; }
 }

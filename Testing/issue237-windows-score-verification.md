@@ -103,6 +103,8 @@ docker --context desktop-linux volume ls --filter "label=com.docker.compose.proj
 
 得点差終了の実 JSON では、`termination.cause == 1`（ScoreDifference）、`termination.lastSnapshot.stage == 13`（固定 GC Proto の POST_GAME）、`termination.lastSnapshot.packetTimestamp > scoreVerificationBaselinePacketTimestamp` を確認する。最後の値は、製品の継続処理に渡した後半の得点確定 STOP の UDP タイムスタンプとの比較である。両方の単位はマイクロ秒。欠測や同値は不合格とする。
 
+ER-Force 方式では、RuntimeHost の `latestPublishedFrameNumber` と `lastPublishedAt` は、同じ受信世代で公式 UDP 送信が成功したフレームと、送信呼び出しが戻った直後の Windows 時刻を示す。観測時刻と区別し、UDP 無効・送信失敗・世代変更時は空欄とする。Linux 側の ibis 受信と Crane 適用は後段の独立した証拠で照合する。
+
 ## 明示停止と失敗時回収
 
 `--stop-persistent --stack-id <Run ID>` で検証 Run を明示停止する場合は、記録の Engine ID とローカル Docker Desktop の接続先を照合する。Run の資源をすべて確認した後、コンテナとネットワークを完全 ID で個別に削除し、同じ Engine で残存を確認する。所有が確定しない資源や他の接続先があれば、最初の削除前に中断する。個別操作を使い、既存の Compose マニフェスト、イメージ、ボリュームを保持する。

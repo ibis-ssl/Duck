@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="FoxgloveLog.schema.json" />
+    <EmbeddedResource Include="MatchLoopDiagnostic.schema.json" />
   </ItemGroup>
 
   <ItemGroup>

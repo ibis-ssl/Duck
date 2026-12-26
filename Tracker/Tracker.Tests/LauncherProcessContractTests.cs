@@ -177,6 +177,60 @@ public sealed class LauncherProcessContractTests
         Assert.False(Directory.Exists(cleanupAttempts[1]));
     }
 
+    /// <summary>二件目の取得失敗時は読み取り専用の Git pack を含む両方の一時領域だけを回収します。</summary>
+    [Fact]
+    public Task SecondFetchFailureRemovesOwnedReadOnlyPacks() => CheckSecondFetchCleanupAsync(linkOtherRun: false);
+
+    /// <summary>一時領域にリンクがあっても別の取得先にあるファイルと属性は変更されません。</summary>
+    [DirectorySymbolicLinksFact]
+    public Task SecondFetchFailureLeavesLinkedOtherRunUntouched() => CheckSecondFetchCleanupAsync(linkOtherRun: true);
+
+    private static async Task CheckSecondFetchCleanupAsync(bool linkOtherRun)
+    {
+        using var fixture = await SubmoduleFixture.CreateAsync();
+        var modules = Path.Combine(fixture.Root, ".git", "modules", "SslProto", "src", "external");
+        string[] names = ["ssl-game-controller", "ssl-simulation-protocol"];
+        string Saved(string name) => Path.Combine(fixture.Root, ".git", $"saved-{name}");
+        foreach (var name in names) Directory.Move(Path.Combine(modules, name), Saved(name));
+
+        var otherRun = Directory.CreateDirectory(Path.Combine(modules, "duck-proto-other-run"));
+        var sentinel = Path.Combine(otherRun.FullName, "keep.idx");
+        await File.WriteAllTextAsync(sentinel, "keep me");
+        File.SetAttributes(sentinel, File.GetAttributes(sentinel) | FileAttributes.ReadOnly);
+        var otherAttributes = File.GetAttributes(sentinel);
+        var areas = new List<string>();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Launcher.PrepareAndValidateProtoSubmodulesAsync(fixture.Root, prepareMissing: true,
+                fetchMissing: async (store, _, _) =>
+                {
+                    areas.Add(Path.GetDirectoryName(store)!);
+                    if (areas.Count == 2)
+                    {
+                        Directory.CreateDirectory(store);
+                        await File.WriteAllTextAsync(Path.Combine(store, "partial"), "partial");
+                        throw new IOException("second Proto fetch failed");
+                    }
+
+                    Directory.Move(Saved(names[0]), store);
+                    var packFiles = Directory.GetFiles(Path.Combine(store, "objects", "pack"), "pack-*");
+                    Assert.Contains(packFiles, f => f.EndsWith(".idx", StringComparison.Ordinal));
+                    Assert.Contains(packFiles, f => f.EndsWith(".pack", StringComparison.Ordinal));
+                    foreach (var file in packFiles)
+                        File.SetAttributes(file, File.GetAttributes(file) | FileAttributes.ReadOnly);
+                    if (linkOtherRun) CreateDirectoryLink(Path.Combine(store, "other-run"), otherRun.FullName);
+                }));
+
+        Assert.Contains("second Proto fetch failed", error.Message);
+        Assert.Contains("Stores placed by this run: none", error.Message);
+        Assert.DoesNotContain("Staging cleanup failed", error.Message);
+        Assert.Equal(2, areas.Distinct().Count());
+        Assert.All(areas, path => Assert.False(Directory.Exists(path)));
+        Assert.All(names, name => Assert.False(Directory.Exists(Path.Combine(modules, name))));
+        Assert.All(names, name => Assert.False(Directory.Exists(fixture.Worktree(name))));
+        Assert.True(Directory.Exists(Saved(names[1])));
+        AssertExternalTargetIsUnchanged(sentinel, otherAttributes);
+    }
+
     /// <summary>取得中に同じ配置先へ別の保管領域が現れると、その領域を残して一時領域だけを片付け、作業コピーを作らずに中止することを確認します。</summary>
     [Fact]
     public async Task PreparedModePreservesStoreThatAppearsDuringFetch()
@@ -1924,6 +1978,24 @@ public sealed class LauncherProcessContractTests
         Assert.Contains("final-out", lines[..^1]);
         Assert.Contains("final-err", lines[..^1]);
         Assert.Equal($"AppHost exited with code {exitCode}; stdout and stderr drained.", lines[^1]);
+    }
+
+    /// <summary>診断の検証を起動できなくても試合結果と AppHost の終了コードを変更しないことを確認します。</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(23)]
+    public async Task MatchRecordingVerifierStartFailurePreservesResultAndAppHostExit(int appHostExitCode)
+    {
+        using var directory = new TemporaryDirectory();
+        var resultPath = Path.Combine(directory.Path, "windows-match-result.json");
+        const string result = "{\"status\":\"start_failed\",\"runId\":\"same-run\"}";
+        await File.WriteAllTextAsync(resultPath, result);
+
+        var exit = await Launcher.VerifyLoopRecordingWithoutChangingMatchExitAsync(appHostExitCode,
+            () => throw new System.ComponentModel.Win32Exception("simulated verifier process start failure"));
+
+        Assert.Equal(appHostExitCode, exit);
+        Assert.Equal(result, await File.ReadAllTextAsync(resultPath));
     }
 
     /// <summary>AppHost が外部から停止された検証 Run は、出力回収後も自動で片付けないことを確認します。</summary>

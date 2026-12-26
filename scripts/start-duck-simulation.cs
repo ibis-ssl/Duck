@@ -36,6 +36,7 @@ static class Launcher
 
     /// <summary>引数を解釈し、ローカル Duck シミュレーションの起動または停止を実行します。</summary>
     /// <param name="args">起動モードやスタック ID を指定するコマンドライン引数です。</param>
+    /// <param name="sourceFile">リポジトリの位置を特定するランチャーのソースファイル。</param>
     /// <returns>処理の終了コードです。</returns>
     /// <exception cref="ArgumentException">引数の組み合わせまたは値が無効です。</exception>
     /// <exception cref="InvalidOperationException">必要な実行環境やリポジトリを確認できません。</exception>
@@ -69,6 +70,7 @@ static class Launcher
             var stackId = options.Persistent ? options.StackId : $"local-{DateTime.UtcNow:yyyyMMddTHHmmssZ}-{Guid.NewGuid():N}";
             ValidateStackId(stackId);
             var runId = stackId;
+            var expectedLoopDiagnosticMcapFile = $"duck-match-loop-{runId}.mcap";
             var lifetime = options.Persistent ? "persistent" : "session";
             var mode = options.StartupTestingMode;
             var artifactDirectory = Path.Combine(root, "artifacts", "duck-simulation", stackId);
@@ -226,6 +228,7 @@ static class Launcher
                 ["Testing__WindowsMatch__VisionNoise"] = options.PlayMatch ? options.VisionNoiseProfile : null,
                 ["Testing__Compose__StandardBaseEnabled"] = options.DockerMatch || options.HostRuntime ? null : "true",
                 ["Testing__Crane__Planner"] = options.DockerMatch ? "rvo2" : "visibility_graph",
+                ["Testing__WindowsMatch__ExpectedLoopDiagnosticMcapFile"] = options.PlayMatch ? expectedLoopDiagnosticMcapFile : null,
                 ["Testing__ContainerMode"] = "true",
                 ["RefereeDriver__Enabled"] = "false",
                 ["Testing__IdentityControl__DesktopBridgeEnabled"] = "true",
@@ -316,6 +319,14 @@ static class Launcher
                 exit == 0 ? FixedMatchDocker.AcquisitionOutcome.StartupCompleted : FixedMatchDocker.AcquisitionOutcome.StartupFailed,
                 exit == 0 ? FixedMatchDocker.AcquisitionReasonCode.None : FixedMatchDocker.AcquisitionReasonCode.AppHostExitedNonZero));
             startupFinished = true;
+            if (options.PlayMatch)
+            {
+                var resultPath = Path.Combine(artifactDirectory, WindowsMatchResult.FileName(verifyScore));
+                var mcapDirectory = Path.Combine(artifactDirectory, "loop-diagnostics");
+                _ = await VerifyLoopRecordingWithoutChangingMatchExitAsync(exit, () => CaptureAsync(appHostExe,
+                    ["--verify-match-loop-recording", mcapDirectory, resultPath, runId, expectedLoopDiagnosticMcapFile],
+                    root, environment));
+            }
             if (exit != 0)
             {
                 Console.Error.WriteLine($"AppHost exited with code {exit}. See '{artifactDirectory}'.");
@@ -1030,13 +1041,40 @@ static class Launcher
             {
                 if (cleanup is null)
                 {
-                    Directory.Delete(path, recursive: true);
+                    DeleteOwnedProtoStagingArea(path);
                 }
                 else cleanup(path);
             }
             catch (Exception ex) { failures.Add($"'{path}' ({ex.Message})"); }
         }
         return failures.ToArray();
+    }
+
+    /// <summary>この取得で作った一時領域だけを削除し、Windows の読み取り専用 Git オブジェクトを取り残しません。</summary>
+    /// <param name="path">今回の取得が確保した一時領域のパスです。</param>
+    private static void DeleteOwnedProtoStagingArea(string path)
+    {
+        try
+        {
+            Directory.Delete(path, recursive: true);
+        }
+        catch (Exception ex) when (OperatingSystem.IsWindows() && ex is IOException or UnauthorizedAccessException)
+        {
+            var area = new DirectoryInfo(path);
+            if (!area.Exists || area.Attributes.HasFlag(FileAttributes.ReparsePoint)) throw;
+
+            var changed = false;
+            var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = false, AttributesToSkip = FileAttributes.ReparsePoint };
+            foreach (var file in area.EnumerateFiles("*", options))
+            {
+                var attributes = file.Attributes;
+                if (!attributes.HasFlag(FileAttributes.ReadOnly)) continue;
+                file.Attributes = attributes & ~FileAttributes.ReadOnly;
+                changed = true;
+            }
+            if (!changed) throw;
+            Directory.Delete(path, recursive: true);
+        }
     }
 
     private static InvalidOperationException CreateStagingFailure(string message, IReadOnlyCollection<string> placedStores,
@@ -2390,6 +2428,29 @@ static class Launcher
     }
 
     private static Task<(int ExitCode, string Stdout, string Stderr)> CaptureAsync(string exe, params string[] args) => CaptureAsync(exe, args, Environment.CurrentDirectory, null);
+
+    /// <summary>試合の診断録画を別に検証し、結果を出力しても試合の終了コードは変更しません。</summary>
+    /// <param name="matchExitCode">AppHost が終了したときのコード。</param>
+    /// <param name="startVerification">診断の検証を起動し、終了コードと出力を受け取る処理。</param>
+    /// <returns>診断の起動や検証結果にかかわらず、AppHost の元の終了コード。</returns>
+    internal static async Task<int> VerifyLoopRecordingWithoutChangingMatchExitAsync(int matchExitCode,
+        Func<Task<(int ExitCode, string Stdout, string Stderr)>> startVerification)
+    {
+        try
+        {
+            var verification = await startVerification();
+            Console.Write(verification.Stdout);
+            Console.Error.Write(verification.Stderr);
+            if (verification.ExitCode != 0)
+                Console.Error.WriteLine("Loop-recording verification failed; the saved match outcome and AppHost exit code are unchanged.");
+        }
+        catch (Exception exception)
+        {
+            Console.Error.WriteLine($"Loop-recording verifier could not start; the saved match outcome and AppHost exit code are unchanged: {exception.Message}");
+        }
+        return matchExitCode;
+    }
+
     private static async Task<(int ExitCode, string Stdout, string Stderr)> CaptureAsync(string exe, string[] args, string cwd, IReadOnlyDictionary<string, string?>? env)
     {
         using var process = Start(exe, args, cwd, env, redirect: true);
@@ -2584,6 +2645,10 @@ static class Launcher
                               --half-time-seconds N          Windows half-time break (0-60, default 2)
                               --persistent [--stack-id ID]   Keep the Docker RuntimeHost stack after exit
                               --stop-persistent --stack-id ID
+
+                            Windows --play-match settings (both default to true):
+                              Testing__WindowsMatch__GoalCenterPlacement=false   Disable the post-goal center assist
+                              Testing__WindowsMatch__OfficialBallPlacement=false Disable official placement assistance
                             """);
                         Environment.Exit(0);
                         break;
@@ -3201,6 +3266,14 @@ internal static class FixedCm4TransportHelper
 namespace Duck.Testing.AppHost
 {
 #endif
+
+/// <summary>ランチャーと AppHost で同じ試行の結果ファイルを選ぶ。</summary>
+internal static class WindowsMatchResult
+{
+    /// <summary>通常の試合結果と隔離した得点検証の結果を区別する。</summary>
+    internal static string FileName(bool verifyScore) =>
+        verifyScore ? "windows-score-verification-result.json" : "windows-match-result.json";
+}
 
 /// <summary>Windows 試合の実時間上限を起動記録と監視処理で共有します。</summary>
 internal static class WindowsMatchTiming

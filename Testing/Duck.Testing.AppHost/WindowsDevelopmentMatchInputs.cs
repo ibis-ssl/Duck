@@ -23,11 +23,21 @@ internal static class WindowsDevelopmentMatchInputs
         digest is not null && Regex.IsMatch(digest, @"\Asha256:[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
 
     /// <summary>Windows 標準試走に限る Crane の別録画を読み、旧設定で未指定なら無効にします。</summary>
-    internal static bool ReadCraneRecordingEnabled(IConfiguration configuration)
+    internal static bool ReadCraneRecordingEnabled(IConfiguration configuration) =>
+        ReadSwitch(configuration, AppHostYaml.WindowsMatchCraneRecordingEnabledKey, false);
+
+    /// <summary>Windows 標準試合で得点後にボールを中央へ戻すかを読み、旧設定で未指定なら有効にします。</summary>
+    internal static bool ReadGoalCenterPlacement(IConfiguration configuration, bool standardWindowsMatch) =>
+        standardWindowsMatch && ReadSwitch(configuration, AppHostYaml.GoalCenterPlacementKey, true);
+
+    /// <summary>Windows 標準試合の正式配置補助を切り替えます。未指定時と診断起動では従来どおり有効です。</summary>
+    internal static bool ReadOfficialBallPlacement(IConfiguration configuration, bool standardWindowsMatch) =>
+        !standardWindowsMatch || ReadSwitch(configuration, AppHostYaml.OfficialBallPlacementKey, true);
+
+    private static bool ReadSwitch(IConfiguration configuration, string key, bool defaultValue)
     {
-        const string key = AppHostYaml.WindowsMatchCraneRecordingEnabledKey;
         var value = configuration[key];
-        if (value is null) return false;
+        if (value is null) return defaultValue;
         if (!bool.TryParse(value, out var enabled))
             throw new InvalidOperationException($"{key} must be true or false.");
         return enabled;
@@ -67,7 +77,7 @@ internal static class WindowsDevelopmentMatchInputs
     }
 
     internal static IReadOnlyList<ComposeBindMount> PrepareFixture(string directory, string fixtures, string yellowTeam, int halfSeconds = 45,
-        bool reverseInitialSides = false, int halfTimeSeconds = 2)
+        bool reverseInitialSides = false, int halfTimeSeconds = 2, bool recordErForceRefereeEvents = false)
     {
         if (halfTimeSeconds is < 0 or > 60)
             throw new ArgumentOutOfRangeException(nameof(halfTimeSeconds));
@@ -113,7 +123,23 @@ internal static class WindowsDevelopmentMatchInputs
         File.WriteAllText(statePath, state.ToJsonString() + "\n");
 
         var enginePath = Path.Combine(directory, "match-engine.json");
-        File.Copy(Path.Combine(fixtures, "engine-config-initial.json"), enginePath);
+        var engineFixturePath = Path.Combine(fixtures, "engine-config-initial.json");
+        if (recordErForceRefereeEvents)
+        {
+            var engine = JsonNode.Parse(File.ReadAllText(engineFixturePath))!.AsObject();
+            var autoRefConfigs = engine["autoRefConfigs"]?.AsObject() ?? new JsonObject();
+            var behavior = new JsonObject();
+            foreach (var eventType in GameEvent.Descriptor.FindFieldByName("type").EnumType.Values)
+                behavior[eventType.Name] = "BEHAVIOR_LOG";
+            autoRefConfigs[ErForceAutoRefIdentifier] = new JsonObject { ["gameEventBehavior"] = behavior };
+            if (engine["autoRefConfigs"] is null)
+                engine["autoRefConfigs"] = autoRefConfigs;
+            File.WriteAllText(enginePath, engine.ToJsonString() + "\n");
+        }
+        else
+        {
+            File.Copy(engineFixturePath, enginePath);
+        }
         return
         [
             new(configPath, "/config/ssl-game-controller.yaml", ReadOnly: true),
@@ -156,9 +182,12 @@ internal static class WindowsDevelopmentMatchInputs
     internal const int PassiveRefereePort = 11033;
     internal const int TigersTrackerPort = 11011;
     internal const int ErForceTrackerPort = 11012;
+    /// <summary>Game Controller の設定で ER-Force の自動審判を指定する識別名です。</summary>
+    internal const string ErForceAutoRefIdentifier = "ER-Force";
+    private const string RefereeUdpPort = "11003";
 
     internal static void AddPassiveTrackers(ComposeSimulationStack stack, IDistributedApplicationBuilder builder,
-        string appHostDirectory)
+        string appHostDirectory, bool recordErForceRefereeEvents = false)
     {
         var fixture = Path.Combine(appHostDirectory, "Fixtures", "simulation_protocol_comparison.xml");
         if (!File.Exists(fixture))
@@ -170,11 +199,11 @@ internal static class WindowsDevelopmentMatchInputs
                 "--trackerAddress", $"224.5.23.2:{TigersTrackerPort}"],
             mounts: [new ComposeBindMount(fixture, "/Sumatra/config/moduli/simulation_protocol_comparison.xml",
                 ReadOnly: true)]);
-        // A separate referee input keeps this tracking-only service out of match officiating.
+        // Standard matches preconfigure ER-Force as log-only. Other entry points keep it isolated.
         stack.AddService(builder, ErForceTrackerService, ErForceTrackerService, FixedMatchDocker.ErForceTrackerReference,
             command: ["--vision-port", "10020", "--tracker-port",
                 ErForceTrackerPort.ToString(System.Globalization.CultureInfo.InvariantCulture), "--gc-port",
-                PassiveRefereePort.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
+                recordErForceRefereeEvents ? RefereeUdpPort : PassiveRefereePort.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
     }
 
     private static bool IsObserverImage(string service) =>

@@ -33,7 +33,7 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-match
 
 ## トラッカーを単体で使う
 
-初回は次のコマンドで通信定義を準備します。DebugHost と RuntimeHost で現在の動きを追跡するには、別途 SSL-Vision 互換の送信元が必要です。
+初回は次のコマンドで通信定義を準備します。現在の動きを追跡するRuntimeHostと検出情報を表示するDebugHostには、別途 SSL-Vision 互換の送信元が必要です。
 
 ```bash
 git submodule update --init -- SslProto/src/external/ssl-game-controller SslProto/src/external/ssl-simulation-protocol
@@ -41,11 +41,17 @@ git submodule update --init -- SslProto/src/external/ssl-game-controller SslProt
 
 ### Tracker.DebugHost
 
+外部への送信を避けて推定結果を画面で確認する場合は、専用のループバック宛先でRuntimeHostを起動し、別のターミナルでDebugHostを起動します。
+
 ```bash
-dotnet run --project Tracker/Tracker.DebugHost --launch-profile http -- --Tracker:Enabled=true --Tracker:PublishUdp=false
+dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profile sim --Tracker:Profiles:sim:Publish:MulticastAddress=127.0.0.1 --Tracker:Profiles:sim:Publish:Port=11012
 ```
 
-起動後に `http://localhost:5289` を開きます。この例では追跡結果を画面に表示し、UDP では送信しません。
+```bash
+dotnet run --project Tracker/Tracker.DebugHost --launch-profile http -- --Tracker:Enabled=false --Tracker:Receive:Enabled=true --Tracker:Receive:MulticastAddress=127.0.0.1 --Tracker:Receive:Port=11012
+```
+
+起動後に `http://localhost:5289` を開きます。この例では追跡結果を同じPCのDebugHostにだけUDP送信します。
 画面操作と設定の変更は [DebugHost の利用手順](Tracker/Tracker.DebugHost/README.md)を参照してください。
 
 ### Tracker.RuntimeHost
@@ -54,7 +60,7 @@ dotnet run --project Tracker/Tracker.DebugHost --launch-profile http -- --Tracke
 dotnet run --project Tracker/Tracker.RuntimeHost --no-launch-profile -- --profile sim
 ```
 
-ロボットの追跡には [ER-Force 方式](Tracker/Design/Core/Details/tracker-robot-comparison.md)を使います。ボールの追跡は従来どおり Duck の方式です。旧方式で記録した試合も [保存結果を再生](Tracker/Tracker.CaptureReplay/README.md#試合録画の通常再生と再計算)できます。
+ロボットと球の追跡には [ER-Force 方式](Tracker/Design/RuntimeHost/tracker-publication-modes.md)を使います。方式指定は不要で、既定の配信間隔は10 msです。旧方式で記録した試合も [保存結果を再生](Tracker/Tracker.CaptureReplay/README.md#試合録画の通常再生と再計算)できます。
 
 同梱の `sim` 設定では、検出情報を `224.5.23.2:10020` で受信し、追跡結果を `TrackerWrapperPacket` として `224.5.23.2:11010` に送ります。
 [設定ファイル](Tracker/Tracker.RuntimeHost/appsettings.yaml)の `Tracker:ActiveProfileName` は既定の名前です。環境変数 `Tracker__ActiveProfileName` で変更でき、起動引数 `--profile` も指定した場合は後者を優先します。別の YAML で起動するには `--RuntimeYaml=/path/to/field.yaml` を渡します。
@@ -67,7 +73,7 @@ dotnet run --project Tracker/Tracker.CaptureReplay -- --capture match.mcap
 ```
 
 `match.mcap` を録画のファイルパスに置き換えてください。保存時の追跡状態と判定イベントを処理順に表示します。
-MCAP の再計算と JSONL キャプチャーの遅延分析は [CaptureReplay の利用手順](Tracker/Tracker.CaptureReplay/README.md)を参照してください。
+生Visionのログ（公式SSL・JSONL）をER-Forceで新規計算する方法と保存済みMCAPの再生は [CaptureReplay の利用手順](Tracker/Tracker.CaptureReplay/README.md)を参照してください。
 
 ## 開発とテスト
 

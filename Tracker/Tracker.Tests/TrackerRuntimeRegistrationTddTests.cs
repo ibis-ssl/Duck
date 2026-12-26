@@ -70,10 +70,7 @@ public class TrackerRuntimeRegistrationTddTests : IClassFixture<TrackerContractF
             NullLogger<TrackerPacketSnapshotLogWriter>.Instance);
         var manager = new MultiTrackerManager<TrackerPacketAdapter>(IbisUuid, IbisSourceName);
         using var recorder = new TrackerConnectionLibSnapshotRecorder(manager, writer);
-        var port = GetFreeUdpPort();
-        using var receiver = new UdpTrackerReceiver<TrackerPacketAdapter>(
-            port,
-            new TrackerWrapperPacketDeserializer());
+        using var receiver = CreateReceiver(out var port);
         receiver.PacketReceived += (packet, endpoint) =>
             manager.ProcessPacket(packet, endpoint, DateTimeOffset.UtcNow);
 
@@ -110,10 +107,7 @@ public class TrackerRuntimeRegistrationTddTests : IClassFixture<TrackerContractF
     [Fact]
     public async Task CaptureOffRace_WriterExceptionFromHandler_DoesNotStopLiveReceiverLoop()
     {
-        var port = GetFreeUdpPort();
-        using var receiver = new UdpTrackerReceiver<TrackerPacketAdapter>(
-            port,
-            new TrackerWrapperPacketDeserializer());
+        using var receiver = CreateReceiver(out var port);
         var handledCount = 0;
         receiver.PacketReceived += (_, _) =>
         {
@@ -185,10 +179,26 @@ public class TrackerRuntimeRegistrationTddTests : IClassFixture<TrackerContractF
         return condition();
     }
 
+    private static UdpTrackerReceiver<TrackerPacketAdapter> CreateReceiver(out int port)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            port = GetFreeUdpPort();
+            try
+            {
+                return new UdpTrackerReceiver<TrackerPacketAdapter>(port, new TrackerWrapperPacketDeserializer());
+            }
+            catch (SocketException exception) when (attempt == 0 && exception.SocketErrorCode == SocketError.AddressAlreadyInUse)
+            {
+                // 空き確認から受信器の確保までに使われた場合だけ、別のポートでやり直す。
+            }
+        }
+    }
+
     private static int GetFreeUdpPort()
     {
         using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-        socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        socket.Bind(new IPEndPoint(IPAddress.Any, 0));
         return ((IPEndPoint)socket.LocalEndPoint!).Port;
     }
 

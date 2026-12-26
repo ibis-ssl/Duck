@@ -7,7 +7,7 @@ using static Tracker.Tests.Contracts.TrackerContractTestData;
 namespace Tracker.Tests.Contracts;
 
 /// <summary>実エンジンの到着処理、時計の対応付けと公式パケットの配信境界を確認する。</summary>
-public sealed class PeriodicPublicationTests
+public sealed partial class PeriodicPublicationTests
 {
     private sealed class Sink : ITrackerPacketPublisher
     {

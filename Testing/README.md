@@ -30,7 +30,7 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-docker-match
 
 試合を自分で操作する場合は、引数なしで起動した後、Aspire Dashboard に表示されるゲームコントローラーの接続先を開きます。試合の通信だけを診断するなら `--windows-match-diagnostic` を使います。この診断は試合の受入結果には含めません。
 
-設定の入口は [apphost.yaml](Duck.Testing.AppHost/apphost.yaml) です。初期値は YAML にあり、起動ツールが経路に合わせて値を上書きします。たとえば `--play-match` は AppHost の `base` に対戦用資源を追加する経路で、`match` ではありません。直接起動のモード、別の YAML の使い方、上書きの順序は [AppHost の設定](../Tracker/Design/Testing/aspire-apphost-yaml.md)を参照してください。Duck 単体の `appsettings.yaml` とは別です。
+設定の入口は [apphost.yaml](Duck.Testing.AppHost/apphost.yaml) です。初期値は YAML にあり、起動ツールが経路に合わせて値を上書きします。たとえば `--play-match` は AppHost の `base` に対戦用資源を追加し、Windows 上で Duck を起動します。直接起動のモード、別の YAML の使い方、上書きの順序は [AppHost の設定](../Tracker/Design/Testing/aspire-apphost-yaml.md)を参照してください。Duck 単体の `appsettings.yaml` とは別です。
 
 ## 準備
 
@@ -46,17 +46,56 @@ git submodule update --init -- SslProto/src/external/ssl-game-controller SslProt
 
 ## 設定例と起動
 
+Windows 標準試合の機体帰還には、[128 バイトの共通形式](duck-development-udp-design.md#windows-標準試合の機体帰還)を使います。
+
+### 配置補助と Crane の録画を選ぶ
+
+Windows 標準試合（`--play-match`）では、[apphost.yaml](Duck.Testing.AppHost/apphost.yaml) の `instances` にある `name: apphost` の `settings.Testing.WindowsMatch` に、次の設定があります。
+
+| 設定 | 既定値 | `true` のときの動作 |
+| --- | --- | --- |
+| `GoalCenterPlacement` | `true` | 得点後、審判が再開を待っている間にボールを中央に戻す |
+| `OfficialBallPlacement` | `true` | 通常ハーフで審判が指定した位置へボールを置く。担当交代後も対象 |
+| `CraneRecordingEnabled` | `false` | Duck の試合録画に加えて、Crane の ROS 録画を保存する |
+
+得点後の中央戻しだけを止めるなら `GoalCenterPlacement: false` にし、`OfficialBallPlacement` は `true` のままにします。補助の有効・無効にかかわらず、審判が再開を判定し、Duck は `STOP` 中に審判が明示した手動配置に対応します。[配置の判定条件と録画の見方](duck-development-udp-design.md#得点後のセンター戻し)。
+
+チームで共有する設定は、同梱 YAML の編集を試験用ブランチのコミットに含めてから起動します。ランチャーは、試合結果と実行したコミットを対応付けるため、作業ツリーがクリーンか確認します。
+
+手元の試走だけ設定を変える場合は、作業ツリー外に設定を用意します。初回に、リポジトリの最上位で YAML 3ファイルを新しいフォルダへコピーします。
+
+```powershell
+$configDir = Join-Path $env:LOCALAPPDATA 'Duck-match-config'
+if (-not (Test-Path -LiteralPath $configDir)) {
+    New-Item -ItemType Directory -Path $configDir -ErrorAction Stop | Out-Null
+    Copy-Item -LiteralPath @(
+        'Testing/Duck.Testing.AppHost/apphost.yaml'
+        'Testing/Duck.Testing.AppHost/apphost-simulation.yaml'
+        'Testing/Duck.Testing.AppHost/apphost-match.yaml'
+    ) -Destination $configDir -ErrorAction Stop
+}
+```
+
+コピー先に YAML 3ファイルがそろったら、`apphost.yaml` の設定値を変更します。試走用の端末で入口のパスを一度指定し、その端末から起動します。同じ端末で値を変更するときは、ファイルを編集して次の試合を起動します。
+
+```powershell
+$env:AppHostYaml = Join-Path $env:LOCALAPPDATA 'Duck-match-config/apphost.yaml'
+dotnet run --file scripts/start-duck-simulation.cs -- --play-match
+```
+
+`AppHostYaml` は入口のパスだけを渡します。個々の値を一時的に上書きする場合は、[AppHost の設定の優先順](../Tracker/Design/Testing/aspire-apphost-yaml.md#上書きの例)を参照してください。
+
+### 試合時間を変える
+
 前後半を各5分、休憩なしにする例です。既定は各45秒、休憩2秒です。各半は1〜300秒、休憩は0〜60秒で指定できます。
 
 ```powershell
 dotnet run --file scripts/start-duck-simulation.cs -- --play-match --half-seconds 300 --half-time-seconds 0
 ```
 
-Windows 標準試合の機体帰還には、[128 バイトの共通形式](duck-development-udp-design.md#windows-標準試合の機体帰還)を使います。
+### Windows 標準試合の制約
 
-Windows 標準試走では Duck が試合を録画します。Crane が別に行う ROS の録画は既定で無効です。Crane の録画が必要な試走だけ、起動時の環境変数 `Testing__WindowsMatch__CraneRecordingEnabled` を `true` にしてください。AppHost YAML の項目は `Testing:WindowsMatch:CraneRecordingEnabled` です。Windows 診断や他の起動経路には適用しません。
-
-Windows 標準試合は `PREPARE_KICKOFF` から `NORMAL_START` の送信まで15秒、送信完了後の審判 UDP と Game Controller API の照合まで5秒、その後 `RUNNING` の確認まで10秒です。`RUNNING` から `POST_GAME` までの上限は各半148秒以下で休憩を含む合計が300秒以下なら5分、それ以外は30分です。停止中も時間が経過するため完走は保証されません。`PK` 戦と `PK` 中の停止・続行切替には対応しません。各段階と失敗条件は[試合の設計・制限](duck-development-udp-design.md#実機記録と受入状況)を参照してください。
+Windows 標準試合は `PREPARE_KICKOFF` から `NORMAL_START` の送信まで15秒、送信完了後の審判 UDP と Game Controller API の照合まで5秒、その後 `RUNNING` の確認まで10秒です。`RUNNING` から `POST_GAME` までの上限は各半148秒以下で休憩を含む合計が300秒以下なら5分、それ以外は30分です。上限には停止中の時間も含みます。自動進行の対象は通常の前後半です。PK 戦と PK 中の停止・続行切り替えは対象外です。各段階と失敗条件は[試合の設計・制限](duck-development-udp-design.md#実機記録と受入状況)を参照してください。
 
 ## 結果を確認する
 

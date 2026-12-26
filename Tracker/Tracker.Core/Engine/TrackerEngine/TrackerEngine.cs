@@ -71,13 +71,15 @@ public sealed partial class TrackerEngine : ITrackerEngine
         }
 
         cameraUpdates = effectiveSettings.PublishOnCameraArrival;
+        var comparisonAcceptsWrapper = worldComparison is null || packet is null || IsBallWorldWrapperInitialized(packet);
+        if (!comparisonAcceptsWrapper) worldComparison!.RejectWrapper();
         if (packet?.Geometry is not null)
         {
             var updatedGeometrySnapshot = CreateGeometrySnapshot(packet.Geometry);
-            if (ShouldResetForGeometryChange(updatedGeometrySnapshot, effectiveSettings))
+            if (ShouldResetForGeometryChange(geometrySnapshot, updatedGeometrySnapshot, effectiveSettings))
             {
                 // geometry 大変更では pending detection と tracking state を捨て、frame number は維持する。
-                ClearPendingStateAndAdvanceLateCutoff(effectiveSettings.MergeWindowNs);
+                ClearPendingStateAndAdvanceLateCutoff(effectiveSettings.MergeWindowNs, resetComparison: false);
                 emittedEvents.Add(new TrackerEvent
                 {
                     Kind = TrackerEventKind.GeometryReset,
@@ -87,6 +89,7 @@ public sealed partial class TrackerEngine : ITrackerEngine
             }
 
             geometrySnapshot = updatedGeometrySnapshot;
+            if (comparisonAcceptsWrapper) UpdateBallWorldGeometry(packet.Geometry, updatedGeometrySnapshot, effectiveSettings);
         }
 
         BufferedDetection? arrival = null;

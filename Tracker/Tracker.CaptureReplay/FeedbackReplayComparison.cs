@@ -16,6 +16,10 @@ internal sealed class FeedbackReplayComparison
     private readonly PriorityQueue<string, double> speedOutliers = new();
     private long previousVisionTime = -1;
     private bool visionClockRegression;
+    private bool periodicComparison;
+
+    /// <summary>周期照会時刻を比較基準として設定する。</summary>
+    internal void UsePeriodicComparison() => periodicComparison = true;
     private long records, decoded, skipped, missingTrack, missingTrackWithRaw, matched, missingSpeed, unknownSourceTime;
 
     private FeedbackReplayComparison(string path)
@@ -147,6 +151,32 @@ internal sealed class FeedbackReplayComparison
         }
     }
 
+    /// <summary>公式周期結果を同じ受信時計の照会時刻で帰還ログと比較する。観測元の帰属は推定しない。</summary>
+    internal void ObservePeriodic(TrackedFrame frame, long timestampNs)
+    {
+        periodicComparison = true;
+        if (visionClockRegression) return;
+        foreach (var (key, samples) in history)
+        {
+            var index = LatestAtOrBefore(samples, timestampNs);
+            if (index < 0) continue;
+            var observation = samples[index];
+            var age = timestampNs - observation.Time;
+            if (age > FreshnessNs) continue;
+            var robot = frame.Robots.FirstOrDefault(r => r.RobotId?.Id == key.Robot
+                && r.RobotId.Team == (key.Team == TrackerTeam.Yellow ? Team.Yellow : Team.Blue));
+            if (robot is null) { missingTrack++; continue; }
+            matched++;
+            if (observation.Speed is not { } speed || robot.Vel is null) { missingSpeed++; continue; }
+            var trackSpeed = double.Hypot(robot.Vel.X, robot.Vel.Y);
+            if (!double.IsFinite(trackSpeed)) { missingSpeed++; continue; }
+            var error = Math.Abs(trackSpeed - speed);
+            speedErrors.Add(error);
+            speedOutliers.Enqueue(FormattableString.Invariant($"feedbackSpeedOutlier timeNs={timestampNs} bag={observation.Bag} team={key.Team} robot={key.Robot} trackerMps={trackSpeed:F4} odomMps={speed:F4} differenceMps={error:F4} feedbackAgeMs={age/1e6:F3}"), error);
+            if (speedOutliers.Count > 10) speedOutliers.Dequeue();
+        }
+    }
+
     private static int LatestAtOrBefore(List<FeedbackSample> samples, long time)
     {
         int lo = 0, hi = samples.Count;
@@ -172,7 +202,9 @@ internal sealed class FeedbackReplayComparison
         WriteStats(output, "nearestRawPositionDifferenceMm", rawPositionErrors);
         foreach (var outlier in speedOutliers.UnorderedItems.OrderByDescending(item => item.Priority))
             output.WriteLine(outlier.Element);
-        output.WriteLine("feedbackUsedForCorrection=false comparisonTime=latest-source-vision-receipt-time");
+        output.WriteLine(periodicComparison
+            ? "feedbackUsedForCorrection=false comparisonTime=periodic-query-receive-clock rawProvenance=unavailable"
+            : "feedbackUsedForCorrection=false comparisonTime=latest-source-vision-receipt-time");
     }
 
     private static void WriteStats(TextWriter output, string metric, List<double> values)
