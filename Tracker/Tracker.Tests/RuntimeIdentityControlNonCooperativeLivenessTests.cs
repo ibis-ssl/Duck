@@ -35,9 +35,9 @@ public sealed class RuntimeIdentityControlNonCooperativeLivenessTests
         try
         {
             await output.Entered.WaitAsync(TimeSpan.FromSeconds(5));
-            clock.Advance(TimeSpan.FromMilliseconds(149));
+            Assert.Equal(0, clock.Advance(TimeSpan.FromMilliseconds(149)));
             Assert.False(relayTask.IsCompleted);
-            clock.Advance(TimeSpan.FromMilliseconds(1));
+            Assert.Equal(1, clock.Advance(TimeSpan.FromMilliseconds(1)));
             // 実時間の上限はテストのハングを検出するためのもの。中継の期限は上の時計で決める。
             Assert.Equal(2, await relayTask.WaitAsync(TimeSpan.FromSeconds(5)));
         }
